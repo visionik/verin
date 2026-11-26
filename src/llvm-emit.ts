@@ -207,7 +207,7 @@ class LlvmFnBuilder {
     this.emitTerm(`br i1 ${exp}, label %${trapLbl}, label %${okLbl}`);
 
     this.label(trapLbl);
-    this.emit(`call cold void @ss_trap_fuel(ptr %m)`);
+    this.emit(`call void @ss_trap_fuel(ptr %m) cold`);
     this.emitTerm(`unreachable`);
 
     this.label(okLbl);
@@ -485,6 +485,15 @@ class LlvmFnBuilder {
             const c = this.fresh("ii");
             const b = this.fresh("b");
             this.emit(`${c} = call i32 @ss_str_is_int(ptr %m, i64 ${obj})`);
+            this.emit(`${b} = icmp ne i32 ${c}, 0`);
+            return b;
+          }
+          if (m === "matches" && expr.args.length === 1) {
+            const obj = this.emitExpr(expr.callee.object);
+            const pat = this.emitExpr(expr.args[0]);
+            const c = this.fresh("mt");
+            const b = this.fresh("b");
+            this.emit(`${c} = call i32 @ss_str_matches(ptr %m, i64 ${obj}, i64 ${pat})`);
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
@@ -769,15 +778,22 @@ class LlvmFnBuilder {
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
         return b;
       }
-      if (name === "in_state" && expr.args.length === 1 && expr.args[0].kind === "string" && expr.args[0].parts.length === 1 && expr.args[0].parts[0].kind === "text") {
-        const stId = this.ir.checked.stateIds.get(expr.args[0].parts[0].value) ?? -1;
-        const sp = this.fresh("stp");
-        const cur = this.fresh("cur");
-        const eq = this.fresh("eq");
-        this.emit(`${sp} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 0`);
-        this.emit(`${cur} = load i32, ptr ${sp}, align 4`);
-        this.emit(`${eq} = icmp eq i32 ${cur}, ${stId}`);
-        return this.emitBoxBool(eq);
+      if ((name === "inState" || name === "in_state") && expr.args.length === 1) {
+        let stName: string | undefined;
+        if (expr.args[0].kind === "ident") stName = expr.args[0].name;
+        else if (expr.args[0].kind === "string" && expr.args[0].parts.length === 1 && expr.args[0].parts[0].kind === "text") {
+          stName = expr.args[0].parts[0].value;
+        }
+        if (stName !== undefined) {
+          const stId = this.ir.checked.stateIds.get(stName) ?? -1;
+          const sp = this.fresh("stp");
+          const cur = this.fresh("cur");
+          const eq = this.fresh("eq");
+          this.emit(`${sp} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 0`);
+          this.emit(`${cur} = load i32, ptr ${sp}, align 4`);
+          this.emit(`${eq} = icmp eq i32 ${cur}, ${stId}`);
+          return this.emitBoxBool(eq);
+        }
       }
       // User-defined `fn` direct fastcc call!
       if (this.userFnNames.has(name)) {
@@ -815,6 +831,16 @@ class LlvmFnBuilder {
         }
         const r = this.fresh("vr");
         this.emit(`${r} = call i64 @ss_machine_eval_view(ptr %m, i32 ${vId}, ptr ${arr}, i32 ${n})`);
+        return r;
+      }
+    }
+
+    // `json.encode(...)` direct runtime call
+    if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "json") {
+      if (expr.callee.prop === "encode" && expr.args.length >= 1) {
+        const v = this.emitExpr(expr.args[0]);
+        const r = this.fresh("je");
+        this.emit(`${r} = call i64 @ss_json_encode(ptr %m, i64 ${v})`);
         return r;
       }
     }
@@ -938,6 +964,57 @@ class LlvmFnBuilder {
   private emitPipe(expr: Extract<Expr, { kind: "pipe" }>): string {
     const left = this.emitExpr(expr.left);
     if (expr.stage.kind === "verb") {
+      // Native LLVM loop for `| where(pred)`
+      if (expr.stage.name === "where" && expr.stage.args.length === 1) {
+        const pred = expr.stage.args[0];
+        const out = this.fresh("wout");
+        const len = this.fresh("wlen");
+        const idxSlot = this.allocaSlot("i32", "wi_");
+        const subjPtr = this.fresh("wsp");
+        const prevSubj = this.fresh("wprev");
+        this.emit(`${subjPtr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+        this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
+        this.emit(`${out} = call i64 @ss_list_new(ptr %m)`);
+        this.emit(`${len} = call i32 @ss_iter_len(i64 ${left})`);
+        this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
+
+        const headLbl = this.freshLabel("wh_head");
+        const bodyLbl = this.freshLabel("wh_body");
+        const keepLbl = this.freshLabel("wh_keep");
+        const stepLbl = this.freshLabel("wh_step");
+        const exitLbl = this.freshLabel("wh_exit");
+        this.emitTerm(`br label %${headLbl}`);
+
+        this.label(headLbl);
+        const cur = this.fresh("wi");
+        const cmp = this.fresh("wcmp");
+        this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
+        this.emit(`${cmp} = icmp slt i32 ${cur}, ${len}`);
+        this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+
+        this.label(bodyLbl);
+        this.emitFuel(1, true);
+        const item = this.fresh("witem");
+        this.emit(`${item} = call i64 @ss_iter_get(i64 ${left}, i32 ${cur})`);
+        this.emit(`store i64 ${item}, ptr ${subjPtr}, align 8`);
+        const ok = this.emitBoolExpr(pred);
+        this.emitTerm(`br i1 ${ok}, label %${keepLbl}, label %${stepLbl}`);
+
+        this.label(keepLbl);
+        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${out}, i64 ${item})`);
+        this.emitTerm(`br label %${stepLbl}`);
+
+        this.label(stepLbl);
+        const nxt = this.fresh("wnxt");
+        this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
+        this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+        this.emitTerm(`br label %${headLbl}`);
+
+        this.label(exitLbl);
+        this.emit(`store i64 ${prevSubj}, ptr ${subjPtr}, align 8`);
+        return out;
+      }
+
       const argsL = this.fresh("pargs");
       this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
       for (const a of expr.stage.args) {
@@ -1209,9 +1286,7 @@ class LlvmFnBuilder {
               this.emit(`${nxt} = call i64 @ss_bin_op(ptr %m, i32 ${op}, i64 ${cur}, i64 ${rhs})`);
               valReg = nxt;
             }
-            const promoted = this.fresh("prom");
-            this.emit(`${promoted} = call i64 @ss_promote(ptr %m, i64 ${valReg})`);
-            this.emit(`store i64 ${promoted}, ptr ${p}, align 8`);
+            this.emit(`call void @ss_store_durable(ptr %m, ptr ${p}, i64 ${valReg})`);
           }
         }
         return;
@@ -1721,7 +1796,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const negRes = b.fresh("nres");
     b.emit(`${negRes} = sub nsw i32 0, ${invRes}`);
     b.emit(`${invIdx} = sub nsw i32 ${negRes}, 1`);
-    b.emit(`call cold void @ss_trap_invariant(ptr %m, i32 ${invIdx})`);
+    b.emit(`call void @ss_trap_invariant(ptr %m, i32 ${invIdx}) cold`);
     b.emitTerm(`unreachable`);
 
     b.label(okRetLbl);
@@ -1788,7 +1863,7 @@ entry:
     ``,
     `%SsArena = type { ptr, ptr }`,
     `%SsEmitBuf = type { ptr, i32, i32 }`,
-    `%SsRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %SsArena, %SsEmitBuf }`,
+    `%SsRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %SsArena, %SsEmitBuf, ptr, i32, i32 }`,
     machineStruct,
     ``,
     ...strings.emitGlobals(),
@@ -1804,9 +1879,10 @@ entry:
     `declare double @ss_unbox_f64(i64)`,
     `declare i32 @ss_unbox_i32(i64)`,
     `declare i32 @ss_is_truthy(i64)`,
-    `declare cold void @ss_trap_fuel(ptr) noreturn`,
-    `declare cold void @ss_trap_invariant(ptr, i32) noreturn`,
+    `declare void @ss_trap_fuel(ptr) cold noreturn`,
+    `declare void @ss_trap_invariant(ptr, i32) cold noreturn`,
     `declare i64 @ss_promote(ptr, i64)`,
+    `declare void @ss_store_durable(ptr, ptr, i64)`,
     `declare i64 @ss_str_lit(ptr, ptr, i32)`,
     `declare i64 @ss_str_concat(ptr, i64, i64)`,
     `declare i32 @ss_str_index_of(ptr, i64, i64, i32)`,
@@ -1818,6 +1894,8 @@ entry:
     `declare i64 @ss_str_trim(ptr, i64)`,
     `declare i64 @ss_str_split(ptr, i64, i64)`,
     `declare i32 @ss_str_is_int(ptr, i64)`,
+    `declare i32 @ss_str_matches(ptr, i64, i64)`,
+    `declare i64 @ss_json_encode(ptr, i64)`,
     `declare i64 @ss_to_str(ptr, i64)`,
     `declare double @ss_to_int(i64)`,
     `declare i64 @ss_list_new(ptr)`,

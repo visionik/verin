@@ -63,6 +63,7 @@ typedef struct SsRecEntry {
 typedef struct SsRec {
   uint32_t rc;
   uint32_t len;
+  uint32_t used; /* occupied + tombstones */
   uint32_t cap;
   uint32_t flags;
   SsRecEntry* entries;
@@ -114,6 +115,9 @@ typedef struct SsRtHeader {
   SsVal pending_args;         /* 13 (SsList or SS_NULL) */
   SsArena arena;              /* 14 */
   SsEmitBuf emits;            /* 15 */
+  SsVal* defer_free;          /* 16 */
+  uint32_t defer_len;         /* 17 */
+  uint32_t defer_cap;         /* 18 */
 } SsRtHeader;
 
 /* Runtime lifecycle */
@@ -131,8 +135,9 @@ int32_t ss_is_truthy(SsVal v);
 void ss_trap_fuel(SsRtHeader* h) __attribute__((cold, noreturn));
 void ss_trap_invariant(SsRtHeader* h, int32_t idx) __attribute__((cold, noreturn));
 
-/* Durable promotion (copies arena values to heap so they survive ss_rt_reset_step) */
+/* Durable promotion & release (copies arena values to heap and releases overwritten heap slots) */
 SsVal ss_promote(SsRtHeader* h, SsVal v);
+void ss_store_durable(SsRtHeader* h, SsVal* slot, SsVal v);
 
 /* Strings (zero-copy slices + SIMD memchr scanning) */
 SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len);
@@ -153,6 +158,8 @@ SsVal ss_str_after(SsRtHeader* h, SsVal s, SsVal delim);
 SsVal ss_str_uri_encode(SsRtHeader* h, SsVal s);
 SsVal ss_str_uri_decode(SsRtHeader* h, SsVal s);
 int32_t ss_str_is_int(SsRtHeader* h, SsVal s);
+int32_t ss_str_matches(SsRtHeader* h, SsVal s, SsVal pat);
+SsVal ss_json_encode(SsRtHeader* h, SsVal v);
 SsVal ss_to_str(SsRtHeader* h, SsVal v);
 double ss_to_int(SsVal v);
 
@@ -178,6 +185,7 @@ SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen);
 SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx);
 SsVal ss_rec_keys(SsRtHeader* h, SsVal obj);
 SsVal ss_rec_values(SsRtHeader* h, SsVal obj);
+SsVal ss_rec_entries(SsRtHeader* h, SsVal obj);
 
 /* Polymorphic operators & builtins */
 int32_t ss_val_len(SsVal v);

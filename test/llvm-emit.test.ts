@@ -69,7 +69,7 @@ test("2. LLVM IR emitter produces well-formed opaque-pointer .ll & C header for 
       assert.ok(ll.includes("define ptr @ss_machine_new("), `${name}: missing ss_machine_new`);
       assert.ok(ll.includes("define i32 @ss_machine_step_fast("), `${name}: missing ss_machine_step_fast`);
       assert.ok(ll.includes("define i64 @ss_machine_eval_view("), `${name}: missing ss_machine_eval_view`);
-      assert.ok(ll.includes("call cold void @ss_trap_invariant"), `${name}: missing cold invariant trap`);
+      assert.ok(ll.includes("call void @ss_trap_invariant"), `${name}: missing cold invariant trap`);
       // Verify balanced function braces
       const opens = (ll.match(/^define /gm) ?? []).length;
       const closes = (ll.match(/^}$/gm) ?? []).length;
@@ -144,10 +144,14 @@ int main(void) {
   ss_machine_set_input_failure_threshold(m, ss_box_f64(3.0));
   ss_machine_start(m);
 
-  /* 3 consecutive failures trip the circuit breaker from closed -> open! */
-  for (int i = 0; i < 3; i++) {
+  SsVal counts = ss_machine_eval_view(m, SS_VIEW_COUNTS, NULL, 0);
+  SsVal gen = ss_get_prop_lit((SsRtHeader*)m, counts, "generation", 10);
+  assert(ss_unbox_i32(gen) == 2);
+
+  /* failure_threshold = 3 -> > 3 (4th consecutive failure) trips closed -> open! */
+  for (int i = 0; i < 4; i++) {
     assert(ss_machine_step_fast(m, SS_EVENT_ALLOW, NULL, 0) == 1);
-    SsVal rargs[2] = { ss_box_f64(1.0), SS_FALSE };
+    SsVal rargs[2] = { gen, SS_FALSE };
     assert(ss_machine_step_fast(m, SS_EVENT_REPORT, rargs, 2) == 1);
   }
   SsRtHeader* h = (SsRtHeader*)m;
@@ -165,6 +169,47 @@ int main(void) {
     });
     const out = execFileSync(exePath, { encoding: "utf8" }).trim();
     assert.ok(out.startsWith("OK_NATIVE_GOBREAKER"), `Unexpected native output: ${out}`);
+
+    // Also verify quick-lru native Full-LTO eviction & deferred-release memory safety across 500 ops!
+    const lruSrc = readFileSync(join(process.cwd(), "ports/quick-lru.st"), "utf8");
+    const lruExe = join(dir, "quick_lru_test");
+    const lruDriver = `
+#include <assert.h>
+#include <stdio.h>
+#include "machine.h"
+
+int main(void) {
+  SsMachine* m = ss_machine_new(5000000, 1);
+  ss_machine_set_input_max_size(m, ss_box_f64(4.0));
+  ss_machine_set_input_default_max_age(m, ss_box_f64(0.0));
+  ss_machine_start(m);
+  SsVal keys[8];
+  for (int k = 0; k < 8; k++) {
+    char b[8];
+    int n = snprintf(b, sizeof(b), "k%d", k);
+    keys[k] = ss_promote((SsRtHeader*)m, ss_str_lit((SsRtHeader*)m, b, (uint32_t)n));
+  }
+  for (int i = 0; i < 500; i++) {
+    SsVal sargs[4] = { keys[i & 7], ss_box_f64((double)i), ss_box_f64(0.0), ss_box_f64(0.0) };
+    SsVal gargs[2] = { keys[i & 7], ss_box_f64(0.0) };
+    assert(ss_machine_step_fast(m, SS_EVENT_SET, sargs, 4) == 1);
+    assert(ss_machine_step_fast(m, SS_EVENT_GET, gargs, 2) == 1);
+  }
+  SsVal sz = ss_machine_eval_view(m, SS_VIEW_SIZE, NULL, 0);
+  assert(ss_unbox_i32(sz) == 4);
+  printf("OK_NATIVE_LRU size=%d\\n", ss_unbox_i32(sz));
+  ss_machine_free(m);
+  return 0;
+}
+`;
+    buildNativeBinary(compile(lruSrc, { baseDir: join(process.cwd(), "ports") }).checked, {
+      mode: "fast",
+      kind: "exe",
+      outPath: lruExe,
+      driverCSource: lruDriver,
+    });
+    const lruOut = execFileSync(lruExe, { encoding: "utf8" }).trim();
+    assert.equal(lruOut, "OK_NATIVE_LRU size=4");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
