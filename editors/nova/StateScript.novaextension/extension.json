@@ -1,0 +1,38 @@
+{
+  "identifier": "dev.visionik.StateScript",
+  "name": "StateScript",
+  "organization": "visionik",
+  "description": "Syntax highlighting, symbols sidebar, and Language Server (LSP) support for StateScript (.st).",
+  "version": "0.1.0",
+  "categories": ["languages"],
+  "main": "main.js",
+  "activationEvents": [
+    "onLanguage:statescript"
+  ],
+  "entitlements": {
+    "process": true,
+    "filesystem": "readonly"
+  },
+  "config": [
+    {
+      "key": "statescript.enableLsp",
+      "title": "Enable StateScript Language Server (LSP)",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "statescript.nodePath",
+      "title": "Node.js 22+ Executable Path",
+      "description": "Path to Node.js 22+ binary (e.g. /opt/homebrew/bin/node).",
+      "type": "path",
+      "default": "/opt/homebrew/bin/node"
+    },
+    {
+      "key": "statescript.cliPath",
+      "title": "StateScript CLI Path (src/cli.ts)",
+      "description": "Path to statescript/src/cli.ts for live LSP diagnostics and completions.",
+      "type": "path",
+      "default": ""
+    }
+  ]
+}
