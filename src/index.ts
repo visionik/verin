@@ -50,6 +50,7 @@ import {
   type StdioProtocolHandle,
   type StdioProtocolOptions,
 } from "./stdio-bridge.ts";
+import { generateTypeScriptBindings, type BindgenOptions } from "./bindgen.ts";
 
 export {
   parse,
@@ -93,6 +94,7 @@ export {
   serveTcpWasm,
   serveTcpFlow,
   runStdioProtocol,
+  generateTypeScriptBindings,
 };
 
 export type {
@@ -129,6 +131,7 @@ export type {
   TcpServerOptions,
   StdioProtocolHandle,
   StdioProtocolOptions,
+  BindgenOptions,
 };
 
 export interface CompileOptions extends ModuleResolveOptions {}

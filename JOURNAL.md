@@ -58,3 +58,7 @@
   - `within { fuel, calls, time } { ... }` monotonic host-enforced resource budgets
   - `version vN` + `migrate from vN { ... }` compiled into WASM export `migrate_state(idx)` + host `migrateMachine()` with hash-chained journal audit entries.
 - **Why:** Completes StateScript's signature durable-workflow safety guarantees directly inside compiled `.wasm`.
+
+### Milestone 4 — Track 4: Typed TypeScript Bindgen (`src/bindgen.ts` + `statescript bindgen`)
+- **What:** Added `generateTypeScriptBindings()` (`src/bindgen.ts`) and `statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Name] [--inline]` generating Node 22 native TypeScript (`erasableSyntaxOnly`) wrappers with typed `State`, `Event`, `EmitPort`, `Inputs`, `Vars`, `Capabilities`, and `init`/`step`/`createLive`/`migrate` helpers directly from the embedded `.wasm` manifest.
+- **Verified:** End-to-end test dynamically imports and executes the generated `.ts` wrapper against `examples/11-verified-deploy.st`.

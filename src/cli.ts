@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import {
   compile,
   initMachine,
@@ -20,6 +20,7 @@ import {
   emitTlaPlus,
   serveTcpWasm,
   serveTcpFlow,
+  generateTypeScriptBindings,
   type Snapshot,
 } from "./index.ts";
 
@@ -29,6 +30,7 @@ function usage(): never {
       "Usage:",
       "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]]",
       "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--snapshot store.json]",
+      "  statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Machine] [--inline]",
       "  statescript check <file.st>",
       "  statescript compile <file.st> [-o out.wasm] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
@@ -108,6 +110,30 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         process.on("SIGINT", shutdown);
         process.on("SIGTERM", shutdown);
       });
+    }
+  } else if (cmd === "bindgen") {
+    const isWasm = file.endsWith(".wasm");
+    const wasm = isWasm
+      ? new Uint8Array(readFileSync(file))
+      : compile(readFileSync(file, "utf8"), { baseDir }).wasm;
+    const outIdx = rest.indexOf("-o");
+    const outPath = outIdx >= 0 ? rest[outIdx + 1] : undefined;
+    const nameIdx = rest.indexOf("--name");
+    const name = nameIdx >= 0 ? rest[nameIdx + 1] : basename(file);
+    const inlineWasm = rest.includes("--inline") || !isWasm;
+    const runtimeIdx = rest.indexOf("--runtime");
+    const runtimeImport = runtimeIdx >= 0 ? rest[runtimeIdx + 1] : "statescript";
+    const ts = generateTypeScriptBindings(wasm, {
+      name,
+      wasmFile: isWasm ? `./${basename(file)}` : `./${basename(file).replace(/\.st$/, ".wasm")}`,
+      inlineWasm,
+      runtimeImport,
+    });
+    if (outPath) {
+      writeFileSync(outPath, ts, "utf8");
+      console.log(`Generated TypeScript bindings -> ${outPath} (${ts.length} bytes)`);
+    } else {
+      process.stdout.write(ts);
     }
   } else if (cmd === "check") {
     const src = readFileSync(file, "utf8");
