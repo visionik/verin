@@ -1,4 +1,4 @@
-import type { Expr, PipeStage, Program, Stmt } from "./ast.ts";
+import type { Expr, MatchArm, MatchPattern, PipeStage, Program, Stmt } from "./ast.ts";
 import { check, type CheckedProgram } from "./checker.ts";
 
 const VAL_I32 = 0x7f;
@@ -23,6 +23,7 @@ const OP_LOCAL_TEE = 0x22;
 const OP_I32_CONST = 0x41;
 const OP_I64_CONST = 0x42;
 const OP_F64_CONST = 0x44;
+const OP_I32_EQZ = 0x45;
 const OP_I32_EQ = 0x46;
 const OP_I32_GE_U = 0x4f;
 const OP_I32_ADD = 0x6a;
@@ -84,6 +85,14 @@ const IMPORTS: ImportDef[] = [
   /* 36 */ { name: "postpone_event", params: [], results: [] },
   /* 37 */ { name: "in_state", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
   /* 38 */ { name: "set_secret", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
+  /* 39 */ { name: "range_new", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 40 */ { name: "is_record", params: [VAL_I32], results: [VAL_I32] },
+  /* 41 */ { name: "has_prop", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 42 */ { name: "in_range", params: [VAL_I32, VAL_F64, VAL_F64, VAL_I32], results: [VAL_I32] },
+  /* 43 */ { name: "iter_open", params: [VAL_I32], results: [VAL_I32] },
+  /* 44 */ { name: "iter_next", params: [VAL_I32], results: [VAL_I32] },
+  /* 45 */ { name: "iter_value", params: [VAL_I32], results: [VAL_I32] },
+  /* 46 */ { name: "iter_close", params: [VAL_I32], results: [] },
 ];
 
 const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
@@ -520,6 +529,15 @@ class FnBuilder {
         this.emitExpr(expr.right, false);
         this.call(FN.bin_op);
         return;
+      case "range":
+        this.emitExpr(expr.start, false);
+        this.emitExpr(expr.end, false);
+        this.i32Const(expr.inclusive ? 1 : 0);
+        this.call(FN.range_new);
+        return;
+      case "match":
+        this.emitMatch(expr.subject, expr.arms);
+        return;
       case "ternary": {
         const res = this.allocI32();
         this.emitExpr(expr.cond, false);
@@ -723,6 +741,14 @@ class FnBuilder {
       this.emitTallyLoop(leftLocal, stage.args[0]);
       return;
     }
+    if (stage.name === "takeWhile" && stage.args.length === 1) {
+      this.emitTakeWhileLoop(leftLocal, stage.args[0]);
+      return;
+    }
+    if (stage.name === "find" && stage.args.length === 1) {
+      this.emitFindLoop(leftLocal, stage.args[0]);
+      return;
+    }
 
     const argsList = this.allocI32();
     this.call(FN.list_new);
@@ -911,6 +937,231 @@ class FnBuilder {
     this.localGet(argsList);
     this.i32Const(0);
     this.call(FN.call_host);
+  }
+
+  private emitTakeWhileLoop(srcLocal: number, pred: Expr): void {
+    const iterLocal = this.allocI32();
+    const outLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.call(FN.list_new);
+    this.localSet(outLocal);
+    this.localGet(srcLocal);
+    this.call(FN.iter_open);
+    this.localSet(iterLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(iterLocal);
+    this.call(FN.iter_next);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1);
+    this.localGet(iterLocal);
+    this.call(FN.iter_value);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.emitItemEval(itemLocal, pred);
+    this.call(FN.is_truthy);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.localGet(outLocal);
+    this.localGet(itemLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(iterLocal);
+    this.call(FN.iter_close);
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(outLocal);
+  }
+
+  private emitFindLoop(srcLocal: number, pred: Expr): void {
+    const iterLocal = this.allocI32();
+    const resLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.call(FN.null_const);
+    this.localSet(resLocal);
+    this.localGet(srcLocal);
+    this.call(FN.iter_open);
+    this.localSet(iterLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(iterLocal);
+    this.call(FN.iter_next);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1);
+    this.localGet(iterLocal);
+    this.call(FN.iter_value);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.emitItemEval(itemLocal, pred);
+    this.call(FN.is_truthy);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.localGet(itemLocal);
+    this.localSet(resLocal);
+    this.emit(OP_BR, ...uleb(2));
+    this.emit(OP_END);
+
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(iterLocal);
+    this.call(FN.iter_close);
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(resLocal);
+  }
+
+  private emitMatch(subject: Expr, arms: MatchArm[]): void {
+    const subjLocal = this.allocI32();
+    const resLocal = this.allocI32();
+    this.emitExpr(subject, false);
+    this.localSet(subjLocal);
+    this.call(FN.null_const);
+    this.localSet(resLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    for (const arm of arms) {
+      this.emitPatternMatch(subjLocal, arm.pattern);
+      this.emit(OP_IF, BLOCK_VOID);
+      if (arm.guard) {
+        this.emitExpr(arm.guard, false);
+        this.call(FN.is_truthy);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.emitMatchArmBody(arm.body, resLocal);
+        this.emit(OP_BR, ...uleb(2));
+        this.emit(OP_END);
+      } else {
+        this.emitMatchArmBody(arm.body, resLocal);
+        this.emit(OP_BR, ...uleb(1));
+      }
+      this.emit(OP_END);
+    }
+    this.emit(OP_END);
+
+    this.localGet(resLocal);
+  }
+
+  private emitMatchArmBody(body: Stmt[], resLocal: number): void {
+    for (let i = 0; i < body.length; i++) {
+      const st = body[i];
+      if (i === body.length - 1 && st.kind === "expr") {
+        this.emitExpr(st.expr, false);
+        this.localSet(resLocal);
+      } else {
+        this.emitStmt(st);
+      }
+    }
+  }
+
+  private emitPatternMatch(valLocal: number, pat: MatchPattern): void {
+    switch (pat.kind) {
+      case "wildcard":
+        this.i32Const(1);
+        return;
+      case "binding":
+        this.pushStrPtrLen(pat.name);
+        this.localGet(valLocal);
+        this.call(FN.set_local);
+        this.i32Const(1);
+        return;
+      case "literal":
+        this.i32Const(BIN_OP_CODES["=="]);
+        this.localGet(valLocal);
+        if (pat.value === null) {
+          this.call(FN.null_const);
+        } else if (typeof pat.value === "boolean") {
+          this.i32Const(pat.value ? 1 : 0);
+          this.call(FN.bool_const);
+        } else if (typeof pat.value === "string") {
+          this.emitStrHandle(pat.value);
+        } else if (Number.isInteger(pat.value)) {
+          this.i64Const(BigInt(pat.value));
+          this.call(FN.int_const);
+        } else {
+          this.f64Const(pat.value);
+          this.call(FN.float_const);
+        }
+        this.call(FN.bin_op);
+        this.call(FN.is_truthy);
+        return;
+      case "range":
+        this.localGet(valLocal);
+        this.f64Const(pat.start);
+        this.f64Const(pat.end);
+        this.i32Const(pat.inclusive ? 1 : 0);
+        this.call(FN.in_range);
+        return;
+      case "or": {
+        const okLocal = this.allocI32();
+        this.i32Const(0);
+        this.localSet(okLocal);
+        for (const sub of pat.patterns) {
+          this.localGet(okLocal);
+          this.emit(OP_I32_EQZ);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.emitPatternMatch(valLocal, sub);
+          this.localSet(okLocal);
+          this.emit(OP_END);
+        }
+        this.localGet(okLocal);
+        return;
+      }
+      case "record": {
+        const okLocal = this.allocI32();
+        const fieldLocal = this.allocI32();
+        this.i32Const(0);
+        this.localSet(okLocal);
+        this.localGet(valLocal);
+        this.call(FN.is_record);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.i32Const(1);
+        this.localSet(okLocal);
+        for (const f of pat.fields) {
+          this.localGet(okLocal);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.localGet(valLocal);
+          this.pushStrPtrLen(f.key);
+          this.call(FN.has_prop);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.localGet(valLocal);
+          this.pushStrPtrLen(f.key);
+          this.call(FN.get_prop);
+          this.localSet(fieldLocal);
+          this.emitPatternMatch(fieldLocal, f.pattern);
+          this.localSet(okLocal);
+          this.emit(OP_ELSE);
+          this.i32Const(0);
+          this.localSet(okLocal);
+          this.emit(OP_END);
+          this.emit(OP_END);
+        }
+        this.emit(OP_END);
+        this.localGet(okLocal);
+        return;
+      }
+    }
   }
 
   finish(): number[] {

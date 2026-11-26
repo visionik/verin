@@ -332,23 +332,23 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
 
-  const checkExpr = (expr: Expr): void => {
+  const checkExpr = (expr: Expr, fromState = ""): void => {
     switch (expr.kind) {
       case "string":
-        for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr);
+        for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
         return;
       case "list":
-        for (const it of expr.items) checkExpr(it);
+        for (const it of expr.items) checkExpr(it, fromState);
         return;
       case "record":
-        for (const e of expr.entries) checkExpr(e.value);
+        for (const e of expr.entries) checkExpr(e.value, fromState);
         return;
       case "prop":
-        checkExpr(expr.object);
+        checkExpr(expr.object, fromState);
         return;
       case "index":
-        checkExpr(expr.object);
-        checkExpr(expr.index);
+        checkExpr(expr.object, fromState);
+        checkExpr(expr.index, fromState);
         return;
       case "call": {
         const dotted = extractDottedPath(expr.callee);
@@ -360,50 +360,61 @@ export function check(rawProgram: Program): CheckedProgram {
             usedFlags.push({ key: expr.args[0].parts[0].value, span: expr.span });
           }
         }
-        checkExpr(expr.callee);
-        for (const a of expr.args) checkExpr(a);
-        for (const na of expr.namedArgs) checkExpr(na.value);
+        checkExpr(expr.callee, fromState);
+        for (const a of expr.args) checkExpr(a, fromState);
+        for (const na of expr.namedArgs) checkExpr(na.value, fromState);
         return;
       }
       case "shell":
         requireCap("sh", expr.span, "sh.exec");
-        for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr);
+        for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
         return;
       case "cd":
-        checkExpr(expr.dir);
-        for (const s of expr.body) checkStmt("", s);
+        checkExpr(expr.dir, fromState);
+        for (const s of expr.body) checkStmt(fromState, s);
         return;
       case "try":
       case "unary":
-        checkExpr(expr.expr);
+        checkExpr(expr.expr, fromState);
         return;
       case "binary":
-        checkExpr(expr.left);
-        checkExpr(expr.right);
+        checkExpr(expr.left, fromState);
+        checkExpr(expr.right, fromState);
+        return;
+      case "range":
+        checkExpr(expr.start, fromState);
+        checkExpr(expr.end, fromState);
+        return;
+      case "match":
+        checkExpr(expr.subject, fromState);
+        for (const arm of expr.arms) {
+          if (arm.guard) checkExpr(arm.guard, fromState);
+          for (const s of arm.body) checkStmt(fromState, s);
+        }
         return;
       case "ternary":
-        checkExpr(expr.cond);
-        checkExpr(expr.thenExpr);
-        checkExpr(expr.elseExpr);
+        checkExpr(expr.cond, fromState);
+        checkExpr(expr.thenExpr, fromState);
+        checkExpr(expr.elseExpr, fromState);
         return;
       case "lambda":
-        checkExpr(expr.body);
+        checkExpr(expr.body, fromState);
         return;
       case "pipe":
-        checkExpr(expr.left);
+        checkExpr(expr.left, fromState);
         if (expr.stage.kind === "shell") {
           requireCap("sh", expr.span, "sh.exec");
-          for (const p of expr.stage.parts) if (p.kind === "expr") checkExpr(p.expr);
+          for (const p of expr.stage.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
         } else if (expr.stage.kind === "verb") {
           const dotIdx = expr.stage.name.indexOf(".");
           if (dotIdx > 0) {
             const ns = expr.stage.name.slice(0, dotIdx);
             if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, expr.stage.name);
           }
-          for (const a of expr.stage.args) checkExpr(a);
-          for (const na of expr.stage.namedArgs) checkExpr(na.value);
+          for (const a of expr.stage.args) checkExpr(a, fromState);
+          for (const na of expr.stage.namedArgs) checkExpr(na.value, fromState);
         } else {
-          checkExpr(expr.stage.body);
+          checkExpr(expr.stage.body, fromState);
         }
         return;
       default:
@@ -415,35 +426,35 @@ export function check(rawProgram: Program): CheckedProgram {
   const checkStmt = (fromState: string, stmt: Stmt): void => {
     switch (stmt.kind) {
       case "assign":
-        checkExpr(stmt.value);
+        checkExpr(stmt.value, fromState);
         return;
       case "var":
-        checkExpr(stmt.decl.init);
+        checkExpr(stmt.decl.init, fromState);
         return;
       case "transition":
         stateHasTransitionOrReturn = true;
         checkTransition(fromState, stmt.target);
         return;
       case "emit":
-        for (const a of stmt.args) checkExpr(a);
+        for (const a of stmt.args) checkExpr(a, fromState);
         return;
       case "postpone":
         return;
       case "return":
         stateHasTransitionOrReturn = true;
-        if (stmt.value) checkExpr(stmt.value);
+        if (stmt.value) checkExpr(stmt.value, fromState);
         return;
       case "if":
-        checkExpr(stmt.cond);
+        checkExpr(stmt.cond, fromState);
         for (const s of stmt.thenBranch) checkStmt(fromState, s);
         for (const s of stmt.elseBranch) checkStmt(fromState, s);
         return;
       case "for":
-        checkExpr(stmt.iterable);
+        checkExpr(stmt.iterable, fromState);
         for (const s of stmt.body) checkStmt(fromState, s);
         return;
       case "expr":
-        checkExpr(stmt.expr);
+        checkExpr(stmt.expr, fromState);
         return;
     }
   };

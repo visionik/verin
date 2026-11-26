@@ -9,6 +9,8 @@ import type {
   GrammarDecl,
   InputDecl,
   MachineDecl,
+  MatchArm,
+  MatchPattern,
   OnHandler,
   Param,
   PipeStage,
@@ -879,7 +881,7 @@ class Parser {
   }
 
   private parseTernary(): Expr {
-    const cond = this.parseOr();
+    const cond = this.parseRange();
     if (this.check("?")) {
       const span = this.advance().span;
       const thenExpr = this.parseExpr();
@@ -888,6 +890,16 @@ class Parser {
       return { kind: "ternary", cond, thenExpr, elseExpr, span };
     }
     return cond;
+  }
+
+  private parseRange(): Expr {
+    const left = this.parseOr();
+    if (this.check("..") || this.check("..=")) {
+      const tok = this.advance();
+      const right = this.parseOr();
+      return { kind: "range", start: left, end: right, inclusive: tok.kind === "..=", span: tok.span };
+    }
+    return left;
   }
 
   private parseOr(): Expr {
@@ -1050,6 +1062,10 @@ class Parser {
       return { kind: "cd", dir, body, span: t.span };
     }
 
+    if (this.isKeyword("match")) {
+      return this.parseMatch();
+    }
+
     if (this.isKeyword("start")) {
       this.advance();
       let target: string | undefined;
@@ -1163,6 +1179,146 @@ class Parser {
     }
 
     throw new ParseError(`Unexpected token ${t.kind} ('${t.value}')`, t.span);
+  }
+
+  private parseMatch(): Expr {
+    const span = this.expectKeyword("match").span;
+    const subject = this.parseExpr();
+    this.expect("{");
+    const arms: MatchArm[] = [];
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      const armSpan = this.peek().span;
+      const pattern = this.parseMatchPattern();
+      let guard: Expr | undefined;
+      if (this.isKeyword("when")) {
+        this.advance();
+        guard = this.parseExpr();
+      }
+      this.expect("=>");
+      this.skipNewlines();
+      let body: Stmt[];
+      if (this.check("{") && !this.isRecordAhead()) {
+        body = this.parseBlock();
+      } else {
+        body = [this.parseStmt()];
+      }
+      arms.push({ pattern, guard, body, span: armSpan });
+      if (this.check(",")) this.advance();
+      this.skipSeps();
+    }
+    this.expect("}");
+    return { kind: "match", subject, arms, span };
+  }
+
+  private isRecordAhead(): boolean {
+    if (!this.check("{")) return false;
+    let off = 1;
+    while (this.peek(off).kind === "newline") off++;
+    return this.peek(off).kind === "ident" && this.peek(off + 1).kind === ":";
+  }
+
+  private parseMatchPattern(): MatchPattern {
+    const first = this.parseSinglePattern();
+    if (!this.check("|")) return first;
+    const patterns: MatchPattern[] = [first];
+    while (this.check("|")) {
+      this.advance();
+      patterns.push(this.parseSinglePattern());
+    }
+    return { kind: "or", patterns, span: first.span };
+  }
+
+  private parseSignedNumber(): { value: number; span: Span } {
+    let sign = 1;
+    const startSpan = this.peek().span;
+    if (this.check("-")) {
+      sign = -1;
+      this.advance();
+    }
+    const tok = this.peek();
+    if (tok.kind === "int" || tok.kind === "float") {
+      this.advance();
+      return { value: sign * Number(tok.value), span: startSpan };
+    }
+    throw new ParseError(`Expected number in match pattern, got '${tok.value}'`, tok.span);
+  }
+
+  private parseSinglePattern(): MatchPattern {
+    const t = this.peek();
+
+    if (
+      t.kind === "int" ||
+      t.kind === "float" ||
+      (t.kind === "-" && (this.peek(1).kind === "int" || this.peek(1).kind === "float"))
+    ) {
+      const start = this.parseSignedNumber();
+      if (this.check("..") || this.check("..=")) {
+        const inclusive = this.advance().kind === "..=";
+        const end = this.parseSignedNumber();
+        return { kind: "range", start: start.value, end: end.value, inclusive, span: start.span };
+      }
+      return { kind: "literal", value: start.value, span: start.span };
+    }
+
+    if (t.kind === "string") {
+      this.advance();
+      const parts = parseInterpolatedString(t.value, true);
+      const text = parts.map((p) => (p.kind === "text" ? p.value : "")).join("");
+      return { kind: "literal", value: text, span: t.span };
+    }
+
+    if (t.kind === "raw") {
+      this.advance();
+      return { kind: "literal", value: t.value, span: t.span };
+    }
+
+    if (t.kind === "{") {
+      this.advance();
+      const fields: Array<{ key: string; pattern: MatchPattern }> = [];
+      this.skipNewlines();
+      while (!this.check("}") && !this.check("eof")) {
+        if (this.check("..")) {
+          this.advance();
+          this.skipNewlines();
+          if (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+          }
+          break;
+        }
+        const keyTok = this.expect("ident");
+        if (this.check(":")) {
+          this.advance();
+          fields.push({ key: keyTok.value, pattern: this.parseMatchPattern() });
+        } else {
+          fields.push({
+            key: keyTok.value,
+            pattern: { kind: "binding", name: keyTok.value, span: keyTok.span },
+          });
+        }
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect("}");
+      return { kind: "record", fields, span: t.span };
+    }
+
+    if (t.kind === "ident") {
+      this.advance();
+      if (t.value === "_") return { kind: "wildcard", span: t.span };
+      if (t.value === "true") return { kind: "literal", value: true, span: t.span };
+      if (t.value === "false") return { kind: "literal", value: false, span: t.span };
+      if (t.value === "null") return { kind: "literal", value: null, span: t.span };
+      return { kind: "binding", name: t.value, span: t.span };
+    }
+
+    throw new ParseError(`Unexpected token in match pattern: ${t.kind} ('${t.value}')`, t.span);
   }
 
   private isParenLambda(): boolean {

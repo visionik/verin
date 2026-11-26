@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `src/stream.ts` pull-based streaming I/O engine with uniform dot-modifiers (`fs.read.stream`, `fs.write.stream`, `fs.read.batch`, `pty.write.stream`, `crypto.sha256.tap`), early `take(n)` fd-closing backpressure, `stream.lines`, `stream.chunks`, `stream.gzip`/`gunzip`, Tokio-style `stream.decode`/`encode` binary framing, `stream.parse`, `stream.batch`, `stream.ndjson`, and zero-keyword user-defined `: Source`/`: Transform`/`: Sink`/`: Codec` machines compiled to embedded `.wasm`.
   - `src/verify.ts` exhaustive bounded BFS model checker (`statescript verify`) over compiled `.wasm` verifying safety (`invariant` + `ensure`) and liveness (`eventually`, catching both livelock cycles and violating terminal states) with shortest counterexample traces, plus Z3 SMT-LIB2 exporter (`--emit-smt`).
   - `src/formal-emit.ts` 1:1 Lean 4 (`--emit-lean`) and TLA+ (`--emit-tla`) formal model exporters directly from StateScript AST/IR.
-  - Runnable examples `examples/07-release-flow.st` through `examples/11-verified-deploy.st` (`26/26` tests passing).
+  - Pattern matching (`match` expression & statement with literals, ranges, `|` or-patterns, bindings + `when` guards, structural record destructuring, `_` wildcard, and `->` state transitions), bounded ranges (`0..n`, `0..=n`), and pull-based early-stopping `takeWhile(pred)` / `find(pred)` pipe verbs compiled directly to `.wasm` (with documented intentional omission of unbounded `while` and deferred `break`/`continue`).
+  - Runnable examples `examples/07-release-flow.st` through `examples/11-verified-deploy.st` (`30/30` tests passing).
 
 ### Changed
 - Disambiguated `in` keyword overloading across the spec: `input` for machine startup parameters, `cd "dir" { }` for scoped working directory, `accept` / `emits` for protocol event contracts, reserving `in` strictly for `for x in list`.

@@ -13,6 +13,12 @@ export function toMermaid(checked: CheckedProgram): string {
         collectTransitions(s.elseBranch, out);
       } else if (s.kind === "for") {
         collectTransitions(s.body, out);
+      } else if (s.kind === "expr") {
+        if (s.expr.kind === "match") {
+          for (const arm of s.expr.arms) collectTransitions(arm.body, out);
+        } else if (s.expr.kind === "cd") {
+          collectTransitions(s.expr.body, out);
+        }
       }
     }
   };

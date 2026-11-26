@@ -62,9 +62,45 @@ Four desugaring rules cover shell-to-data, shell-to-shell, data-to-shell, and da
 Inside pipe-verb arguments, `.` refers to the current piped item (`.lines > 200`, `-.bytes`).
 
 ### Core Context-Reducing Pipe Verbs
-- **Collections/Tables:** `where(pred)`, `map(fn)`, `select(...)`, `sort(key)`, `uniq(key?)`, `group(key)`, `tally(key, val?)`, `take(n)`, `drop(n)`, `flat`, `len`
+- **Collections/Tables:** `where(pred)`, `map(fn)`, `select(...)`, `sort(key)`, `uniq(key?)`, `group(key)`, `tally(key, val?)`, `take(n)`, `drop(n)`, `takeWhile(pred)`, `find(pred)`, `flat`, `len`
 - **Text/Logs:** `lines`, `grep(pat, ctx?)`, `parse(template_or_grammar)`, `head(n)`, `tail(n)`, `json`, `trim`, `stderr`
 - **Concurrency/Batching:** `par(fn, limit?)` (bounded parallel execution returning `{ ok, failed }`), `ok`, `failed`
+
+---
+
+## 3.5 Control Flow, Pattern Matching & Bounded Loops
+
+### Pattern Matching (`match`)
+`match` works as both an expression and a statement, supporting literals, numeric ranges (`200..300`, `400..=499`), or-patterns (`401 | 403`), bindings with `when` guards, structural record destructuring (`{ kind: "error", code }`), `_` wildcard, block bodies, and direct state transitions (`-> target`):
+
+```js
+label = match status {
+  200..300 => "ok"
+  401 | 403 => "auth_error"
+  400..=499 => "client_error"
+  code when code >= 500 => "server_${code}"
+  _ => "unknown"
+}
+
+match msg {
+  { kind: "update", text } => pty.write(text)
+  { kind: "done" } => -> finished
+  _ => postpone
+}
+```
+
+### Bounded Ranges (`..` / `..=`) & Iteration
+- `start..end` (half-open) and `start..=end` (inclusive) produce bounded integer ranges usable in both `for` loops (`for i in 0..5 { ... }`) and pipelines (`0..10 | where(. % 2 == 0) | map(. * 10)`).
+- `takeWhile(pred)` and `find(pred)` work lazily over pull-based streams (stopping immediately and closing underlying file descriptors on match/stop) as well as lists and ranges.
+
+### Intentional Omission: Why No `while` (and No `break`/`continue` for Now)
+StateScript intentionally omits unbounded `while` / `loop` constructs:
+1. **Guaranteed handler termination (Lean 4 & `verify`):** Every state handler (`entry`, `exit`, `on`) is a total function guaranteed to finish in finite steps, keeping 1:1 Lean 4 (`--emit-lean`) exports clean without `partial` annotations or termination proofs.
+2. **Durability without footguns:** An in-handler `while (!ready) { poll() }` cannot checkpoint or survive restarts. Modeling ongoing polling/retries as a `state` + `after` timer checkpoints automatically, appears in Mermaid diagrams/OTel traces, and is livelock-checked by `statescript verify`.
+3. **Agent safety:** Without `while`, LLMs cannot accidentally generate infinite `while true` loops—they must either pick an explicit upper bound (`for attempt in 0..5`) or model the retry as a verifiable state transition.
+4. **Streaming & pipes cover unbounded I/O:** Reading until EOF or a stop condition is expressed via pull-based streams (`fs.read.stream(...) | lines | takeWhile(...)` / `| find(...)`).
+
+`break` and `continue` inside finite `for` loops are also intentionally deferred for now to keep the core minimal and expression-oriented (relying on `match`, `for x in 0..n`, `takeWhile`/`find`, and `->`/`return`). Unlike `while`, `break`/`continue` inside bounded `for` loops preserve guaranteed termination—so if real-world scripts consistently need imperative early loop exit, `break`/`continue` inside `for` would be the first addition we consider (still without `while`).
 
 ---
 
@@ -155,7 +191,8 @@ expr            = pipe_expr ;
 pipe_expr       = ternary_expr { "|" pipe_stage } ;
 pipe_stage      = call_expr | ident | shell_cmd | lambda ;
 
-ternary_expr    = or_expr [ "?" expr ":" expr ] ;
+ternary_expr    = range_expr [ "?" expr ":" expr ] ;
+range_expr      = or_expr [ ( ".." | "..=" ) or_expr ] ;
 or_expr         = and_expr { ( "||" | "??" ) and_expr } ;
 and_expr        = cmp_expr { "&&" cmp_expr } ;
 cmp_expr        = add_expr { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) add_expr } ;

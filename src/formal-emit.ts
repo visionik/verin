@@ -1,4 +1,4 @@
-import type { Expr, Stmt } from "./ast.ts";
+import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
 
 // ============================================================================
@@ -237,6 +237,12 @@ function findTransitionTarget(stmts: Stmt[]): string | undefined {
       const t = findTransitionTarget(s.thenBranch) ?? findTransitionTarget(s.elseBranch);
       if (t) return t;
     }
+    if (s.kind === "expr" && s.expr.kind === "match") {
+      for (const arm of s.expr.arms) {
+        const t = findTransitionTarget(arm.body);
+        if (t) return t;
+      }
+    }
   }
   return undefined;
 }
@@ -278,9 +284,45 @@ function exprToLean(expr: Expr, useCtx: boolean): string {
         return `(ms.state == State.${leanIdent(expr.args[0].name)})`;
       }
       return "true";
+    case "match": {
+      const subj = exprToLean(expr.subject, useCtx);
+      let chain = "0";
+      for (let i = expr.arms.length - 1; i >= 0; i--) {
+        const arm = expr.arms[i];
+        const lastStmt = arm.body[arm.body.length - 1];
+        const bodyStr = lastStmt?.kind === "expr" ? exprToLean(lastStmt.expr, useCtx) : "0";
+        const cond = patternCondLean(subj, arm.pattern, arm.guard, useCtx);
+        chain = cond === "true" ? bodyStr : `(if ${cond} then ${bodyStr} else ${chain})`;
+      }
+      return chain;
+    }
     default:
       return "true";
   }
+}
+
+function patternCondLean(subj: string, pat: MatchPattern, guard: Expr | undefined, useCtx: boolean): string {
+  const base = (() => {
+    switch (pat.kind) {
+      case "wildcard":
+      case "binding":
+        return "true";
+      case "literal":
+        if (typeof pat.value === "string") return `(${subj} == "${pat.value}")`;
+        if (typeof pat.value === "boolean") return `(${subj} == ${pat.value ? "true" : "false"})`;
+        if (pat.value === null) return "true";
+        return `(${subj} == ${Math.trunc(pat.value)})`;
+      case "range":
+        return `(${subj} >= ${Math.trunc(pat.start)} && ${subj} ${pat.inclusive ? "<=" : "<"} ${Math.trunc(pat.end)})`;
+      case "or":
+        return `(${pat.patterns.map((p) => patternCondLean(subj, p, undefined, useCtx)).join(" || ")})`;
+      case "record":
+        return "true";
+    }
+  })();
+  if (!guard) return base;
+  const g = exprToLean(guard, useCtx);
+  return base === "true" ? g : `(${base} && ${g})`;
 }
 
 function exprToLeanProp(expr: Expr): string {
@@ -358,7 +400,42 @@ function exprToTla(expr: Expr): string {
         return `(state = "${expr.args[0].name}")`;
       }
       return "TRUE";
+    case "match": {
+      const subj = exprToTla(expr.subject);
+      const clauses = expr.arms.map((arm) => {
+        const lastStmt = arm.body[arm.body.length - 1];
+        const bodyStr = lastStmt?.kind === "expr" ? exprToTla(lastStmt.expr) : "0";
+        if (arm.pattern.kind === "wildcard" && !arm.guard) return `OTHER -> ${bodyStr}`;
+        const cond = patternCondTla(subj, arm.pattern, arm.guard);
+        return `${cond} -> ${bodyStr}`;
+      });
+      return `(CASE ${clauses.join(" [] ")})`;
+    }
     default:
       return "TRUE";
   }
+}
+
+function patternCondTla(subj: string, pat: MatchPattern, guard: Expr | undefined): string {
+  const base = (() => {
+    switch (pat.kind) {
+      case "wildcard":
+      case "binding":
+        return "TRUE";
+      case "literal":
+        if (typeof pat.value === "string") return `(${subj} = "${pat.value}")`;
+        if (typeof pat.value === "boolean") return `(${subj} = ${pat.value ? "TRUE" : "FALSE"})`;
+        if (pat.value === null) return "TRUE";
+        return `(${subj} = ${Math.trunc(pat.value)})`;
+      case "range":
+        return `(${subj} >= ${Math.trunc(pat.start)} /\\ ${subj} ${pat.inclusive ? "<=" : "<"} ${Math.trunc(pat.end)})`;
+      case "or":
+        return `(${pat.patterns.map((p) => patternCondTla(subj, p, undefined)).join(" \\/ ")})`;
+      case "record":
+        return "TRUE";
+    }
+  })();
+  if (!guard) return base;
+  const g = exprToTla(guard);
+  return base === "TRUE" ? g : `(${base} /\\ ${g})`;
 }

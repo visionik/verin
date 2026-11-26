@@ -458,6 +458,8 @@ function createRuntime(
   let pendingTransition: { targetId: number; args: unknown[] } | null = null;
   let transitionedFlag = false;
   const emits: EmittedEvent[] = [];
+  const iterators = new Map<number, { it: Iterator<unknown>; value: unknown }>();
+  let nextIterId = 1;
   let ptyBuf = "";
   let fuelUsed = 0;
   const fuelLimit = options.fuelLimit ?? 1_000_000;
@@ -619,6 +621,67 @@ function createRuntime(
       return Array.isArray(v) ? v.length : 0;
     },
     iter_get: (listH: number, idx: number) => alloc((deref(listH) as unknown[])[idx]),
+    range_new: (startH: number, endH: number, inclusive: number) => {
+      const s = Math.trunc(Number(deref(startH)));
+      const e = Math.trunc(Number(deref(endH)));
+      const limit = inclusive ? e : e - 1;
+      if (!Number.isFinite(s) || !Number.isFinite(limit) || limit < s) return alloc([]);
+      const count = limit - s + 1;
+      if (count > 1_000_000) {
+        throw new Error(`Range ${s}..${inclusive ? "=" : ""}${e} exceeds maximum size (1,000,000)`);
+      }
+      const out = new Array<number>(count);
+      for (let i = 0; i < count; i++) out[i] = s + i;
+      return alloc(out);
+    },
+    is_record: (valH: number) => {
+      const v = deref(valH);
+      assertNotSecret(v);
+      return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Uint8Array) ? 1 : 0;
+    },
+    has_prop: (objH: number, kPtr: number, kLen: number) => {
+      const obj = deref(objH);
+      assertNotSecret(obj);
+      if (obj === null || typeof obj !== "object") return 0;
+      return readMemStr(kPtr, kLen) in (obj as Record<string, unknown>) ? 1 : 0;
+    },
+    in_range: (valH: number, start: number, end: number, inclusive: number) => {
+      const v = deref(valH);
+      assertNotSecret(v);
+      if (typeof v !== "number") return 0;
+      return v >= start && (inclusive ? v <= end : v < end) ? 1 : 0;
+    },
+    iter_open: (srcH: number) => {
+      const v = deref(srcH);
+      const it: Iterator<unknown> =
+        v instanceof StreamHandle
+          ? v[Symbol.iterator]()
+          : Array.isArray(v)
+            ? v[Symbol.iterator]()
+            : [][Symbol.iterator]();
+      const id = nextIterId++;
+      iterators.set(id, { it, value: undefined });
+      return id;
+    },
+    iter_next: (iterId: number) => {
+      const st = iterators.get(iterId);
+      if (!st) return 0;
+      const r = st.it.next();
+      if (r.done) return 0;
+      st.value = r.value;
+      return 1;
+    },
+    iter_value: (iterId: number) => {
+      const st = iterators.get(iterId);
+      return alloc(st?.value);
+    },
+    iter_close: (iterId: number) => {
+      const st = iterators.get(iterId);
+      if (st) {
+        st.it.return?.();
+        iterators.delete(iterId);
+      }
+    },
     sort_by_keys: (listH: number, keysH: number, desc: number) => {
       const list = deref(listH) as unknown[];
       const keys = deref(keysH) as any[];

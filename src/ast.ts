@@ -214,6 +214,21 @@ export type ShellPart =
   | { kind: "word"; value: string }
   | { kind: "expr"; expr: Expr };
 
+export type MatchPattern =
+  | { kind: "wildcard"; span: Span }
+  | { kind: "literal"; value: number | string | boolean | null; span: Span }
+  | { kind: "range"; start: number; end: number; inclusive: boolean; span: Span }
+  | { kind: "binding"; name: string; span: Span }
+  | { kind: "record"; fields: Array<{ key: string; pattern: MatchPattern }>; span: Span }
+  | { kind: "or"; patterns: MatchPattern[]; span: Span };
+
+export interface MatchArm {
+  pattern: MatchPattern;
+  guard?: Expr;
+  body: Stmt[];
+  span: Span;
+}
+
 export type Expr =
   | { kind: "int"; value: number; span: Span }
   | { kind: "float"; value: number; span: Span }
@@ -236,6 +251,8 @@ export type Expr =
   | { kind: "try"; expr: Expr; span: Span }
   | { kind: "unary"; op: "!" | "-"; expr: Expr; span: Span }
   | { kind: "binary"; op: string; left: Expr; right: Expr; span: Span }
+  | { kind: "range"; start: Expr; end: Expr; inclusive: boolean; span: Span }
+  | { kind: "match"; subject: Expr; arms: MatchArm[]; span: Span }
   | { kind: "ternary"; cond: Expr; thenExpr: Expr; elseExpr: Expr; span: Span }
   | { kind: "lambda"; params: string[]; body: Expr; span: Span }
   | { kind: "pipe"; left: Expr; stage: PipeStage; span: Span };

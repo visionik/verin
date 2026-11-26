@@ -15,7 +15,7 @@ export type TokenKind =
   | "newline"
   | "eof"
   // punctuation / operators
-  | "(" | ")" | "{" | "}" | "[" | "]" | "," | ":" | ";" | "."
+  | "(" | ")" | "{" | "}" | "[" | "]" | "," | ":" | ";" | "." | ".." | "..="
   | "|" | "?" | "??" | "=>" | "->" | ">>" | "~>" | "<->"
   | "=" | "+=" | "-=" | "==" | "!=" | "<" | "<=" | ">" | ">="
   | "+" | "-" | "*" | "/" | "%" | "!" | "&&" | "||";
@@ -124,10 +124,15 @@ export function lex(source: string): Token[] {
       continue;
     }
 
-    // Three-character operator: <->
+    // Three-character operators: <-> and ..=
     if (ch === "<" && peek(1) === "-" && peek(2) === ">") {
       advance(); advance(); advance();
       tokens.push({ kind: "<->", value: "<->", span: makeSpan(sLine, sCol, sOff) });
+      continue;
+    }
+    if (ch === "." && peek(1) === "." && peek(2) === "=") {
+      advance(); advance(); advance();
+      tokens.push({ kind: "..=", value: "..=", span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
@@ -268,7 +273,8 @@ export function lex(source: string): Token[] {
     if (
       two === "->" || two === "=>" || two === "==" || two === "!=" ||
       two === "<=" || two === ">=" || two === "&&" || two === "||" ||
-      two === "??" || two === "+=" || two === "-=" || two === ">>" || two === "~>"
+      two === "??" || two === "+=" || two === "-=" || two === ">>" || two === "~>" ||
+      two === ".."
     ) {
       advance(); advance();
       tokens.push({ kind: two as TokenKind, value: two, span: makeSpan(sLine, sCol, sOff) });
