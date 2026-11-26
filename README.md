@@ -95,6 +95,7 @@ final state timed_out
 
 ## Documentation & Examples
 
+- [**StateScript Whitepaper**](./docs/whitepaper.md) — executive TL;DR, the problems StateScript solves, 10 benefit-driven pillars with user stories, Mermaid diagrams, glossary, and 5 richly commented examples.
 - [**Language Specification & Grammar**](./docs/language-spec.md) — syntax, EBNF grammar, pipes, `<<<tag ... tag>>>`, scoped durability, `transact`/`sandbox`, `defer`/`errdefer`, OTP `restart`/`migrate`, budgets, and secrets.
 - [**Architecture & WASM Platform**](./docs/architecture.md) — 3-layer design, universal `init`/`step`/`migrate` WASM ABI, WIT capabilities (`fs`, `git`, `web`, `sh`, `pty`, `crypto`, `llm`), opaque handles, TS/JS bindings, and roadmap.
 - [**Security, Sandboxing & Governance**](./docs/security.md) — OCap attenuation, opaque secrets, taint/declassification, SSRF defenses, signed snapshots, hash-chained journals, authority/sign-off policies, actionable refusals, and fencing-token reservations.
