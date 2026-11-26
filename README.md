@@ -75,6 +75,26 @@ final state timedOut
 
 ---
 
+## When to Use StateScript (and When Not To)
+
+Think of StateScript as your **verifiable, durable, sandboxed control plane** — keep heavy compute in Rust/C/GPU, keep interactive UIs in TypeScript/React/Swift, and put state, protocols, retries, permissions, approvals, and agent plans in StateScript (`.wasm` + `statescript bindgen`).
+
+| Best For | Why StateScript Shines |
+|---|---|
+| **AI agent workflows & tool orchestration** | Monotonic `under caps(...)` & `budget(...)`, `sandbox`/`transact` FS rollback, SSRF-safe `web`, zero-escape `<<<tag ... tag>>>`, and a `<1,500`-token primer (`statescript skill`). |
+| **Long-lived durable workflows** (deploys, KYC, billing, approvals, Sagas) | Tiny JSON snapshots across hours/months, virtual timers, `repeat`/`retry` backoff+jitter, `parallel`/`race` Harel regions, `migrate from vN`, hash-chained journals, and live `view` queries. |
+| **Sans-I/O protocol clients, servers & codecs** | First-class RFC 5234 `abnf`/`ebnf` (`parse.prefix`), binary `frame` codecs, `postpone`, constant-time `crypto.eq` + `secret` handles, and `statescript sim` fuzzing. |
+| **Safety-critical control logic & policy engines** | Exhaustive BFS `statescript verify` (`invariant`, `ensure`, `eventually`) over the exact `.wasm` you ship, plus 1:1 Lean 4 / TLA+ / Z3 export. |
+| **Structured CLI, DevOps & data-triage pipelines** | Argv-safe `` $`...` ``, pull-based early-closing streams, and `\|` verbs (`where`, `sort`, `group`, `tally`, `par`) replacing brittle Bash/Python glue. |
+
+**Least Best For (use a different tool, or call it from StateScript as a capability/subprocess):**
+- **CPU-heavy compute, ML, graphics, audio/video, compression, or game engines** — opaque host handles and fuel metering trade raw SIMD/linear-memory speed for sandboxing and determinism (write kernels in Rust/C/Zig).
+- **Interactive frontend UIs / DOM / mobile apps** — StateScript is headless (though great as the embedded statechart brain under a React/SwiftUI app via `bindgen`).
+- **Systems programming, kernels, drivers, databases, or sub-microsecond hot loops** — no manual memory layout, raw pointers, or bare-metal atomics by design.
+- **Heavy third-party ecosystem glue** (PDFs, ImageMagick, Pandas, large vendor SDKs) — wrap those as a thin host capability or subprocess and let StateScript orchestrate them safely.
+
+---
+
 ## Documentation & Packages
 
 - [**StateScript Whitepaper**](./docs/whitepaper.md) — TL;DR, problems solved, 10 pillars with analogies, Mermaid diagrams, user stories, glossary, and 5 compile-verified examples.
