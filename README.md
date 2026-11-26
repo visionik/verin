@@ -99,7 +99,8 @@ final state timed_out
 - [**Architecture & WASM Platform**](./docs/architecture.md) — 3-layer design, universal `init`/`step`/`migrate` WASM ABI, WIT capabilities (`fs`, `git`, `web`, `sh`, `pty`, `crypto`, `llm`), opaque handles, TS/JS bindings, and roadmap.
 - [**Security, Sandboxing & Governance**](./docs/security.md) — OCap attenuation, opaque secrets, taint/declassification, SSRF defenses, signed snapshots, hash-chained journals, authority/sign-off policies, actionable refusals, and fencing-token reservations.
 - [**Protocol Implementations**](./docs/protocols.md) — Sans-I/O `protocol` machines (`accept`/`emits`), binary `frame` codecs, unified `grammar` (`abnf` + `ebnf`) streaming parsers, `postpone`, virtual timers, and `statescript sim`.
-- [**Examples**](./examples/) — `01-hello.st`, `02-release-pipeline.st`, `03-pr-fix-race.st`, `04-signed-webhook.st`, `05-accretive-ab.st`.
+- [**Platform: Flows, LSP, Telemetry, Flags, Testing & Docs**](./docs/platform.md) — Flow-Based Programming (`flow`) with 8 semantic edge verbs (`feeds`, `informs`, `gates`, `cancels`, `triggers`, `supervises`, `compensates`, `exchanges`), `statescript lsp`, OpenTelemetry, OpenFeature/Accretive flags, inline `test`, and `statescript doc`.
+- [**Examples**](./examples/) — `01-hello.st`, `02-release-pipeline.st`, `03-pr-fix-race.st`, `04-signed-webhook.st`, `05-accretive-ab.st`, `06-durable-approval.st`.
 - [**Changelog**](./CHANGELOG.md)
 
 ---
