@@ -8,8 +8,8 @@ StateScript makes protocols first-class so you can write a protocol **once**, ve
 
 ## 1. Five Native Protocol Primitives
 
-### A. Sans-I/O by Construction
-A StateScript `protocol` never owns a socket. Incoming frames/bytes arrive via `in` events; outgoing frames, app callbacks, and timers leave via `emit` and `after`/`every`. The compiled `.wasm` runs identically over TCP, WebSockets, stdio, HTTP, or an in-memory fuzzer.
+### A. Sans-I/O by Construction (`accept` / `emits`)
+A StateScript `protocol` never owns a socket. Incoming frames/bytes arrive via `accept` events; outgoing frames, app callbacks, and timers leave via `emits` / `emit` and `after`/`every`. The compiled `.wasm` runs identically over TCP, WebSockets, stdio, HTTP, or an in-memory fuzzer.
 
 ### B. Declarative Binary `frame` Codecs
 Inspired by Erlang/Gleam bit-syntax, `frame` compiles at `comptime` into both a bounds-checked **streaming incremental decoder** (`NeedMore | Ok(frame) | Err`) across arbitrary chunk boundaries and a symmetric encoder:
@@ -24,31 +24,39 @@ frame Packet {
 }
 ```
 
-### C. Native RFC 5234 `abnf` Streaming Grammars
-Most IETF protocols define text wire formats in ABNF. StateScript compiles `abnf` blocks at `comptime` into linear-time, zero-ReDoS streaming WASM parsers—usable in both protocol transitions and agent data pipelines:
+### C. Unified Streaming `grammar` (`abnf` + `ebnf`)
+Text wire formats and structured log/CLI formats share one internal linear-time Parser IR (zero ReDoS, explicit `max_bytes` bounds) with two clean frontends:
+- **`: abnf` (RFC 5234)** — copy-paste directly from IETF RFCs (`ALPHA`, `DIGIT`, `CRLF`, `SP`, `VCHAR`, `%x00-FF`).
+- **`: ebnf` (PEG-style)** — human-friendly syntax (`|`, `+`, `*`, `?`, `[a-z0-9]`) for custom logs, configs, and DSLs.
 
 ```js
-abnf HttpLine <<<abnf
+grammar HttpLine : abnf { max_bytes: 8kb } <<<abnf
   request-line   = method SP request-target SP HTTP-version CRLF
   method         = 1*ALPHA
   request-target = 1*VCHAR
   HTTP-version   = "HTTP/" DIGIT "." DIGIT
 abnf>>>
 
-// In a protocol:
-on recv(HttpLine { method, request_target }) -> routing(method, request_target)
+grammar LogLine : ebnf <<<ebnf
+  line  = ts " [" level "] " msg
+  level = "INFO" | "WARN" | "ERROR"
+  ts    = [0-9]+ "-" [0-9]+ "-" [0-9]+
+  msg   = [^\n]+
+ebnf>>>
 
-// In an agent log pipeline:
-fs.read("access.log") | lines | parse(HttpLine) | tally(.method)
+// Use in protocol state transitions OR agent data pipelines:
+on recv(HttpLine { method, request_target }) -> routing(method, request_target)
+fs.read("app.log")? | lines | parse(LogLine) | tally(.level)
 ```
 
 ### D. Exhaustiveness & `postpone`
-- **Exhaustive handling:** When a protocol declares its `in` event set, every non-final state must handle every event explicitly or declare a fallback (`on _ -> failed("protocol violation")`).
+- **Exhaustive handling:** When a protocol declares its `accept` event set, every non-final state must handle every event explicitly or declare a fallback (`on _ -> failed("protocol violation")`).
 - **`postpone` (Erlang `gen_statem` style):** Stashes an early incoming event (e.g., application data arriving during handshake/rekey) and automatically replays it in FIFO order upon entering the next state.
 
-### E. Virtual `after` / `every` Timers & `invariant`
+### E. Virtual `after` / `every` Timers, `crypto`, & `invariant`
 - `after 5s -> timed_out` (one-shot, auto-cancelled on state `exit`).
 - `every 30s { emit tx(Ping) }` (periodic keepalive, auto-cancelled on `exit`).
+- `use crypto` for constant-time comparison (`crypto.eq`) and CSPRNG (swapped for deterministic seeded RNG during simulation).
 - `invariant <expr>` checked on every transition during testing/simulation.
 
 ---
@@ -64,8 +72,8 @@ protocol MiniRpc {
     body: bytes[len],
   }
 
-  in  recv(Wire), send_req(id: int, data: bytes), close
-  out tx(Wire),   on_resp(id: int, data: bytes),  closed(reason: str)
+  accept recv(Wire), send_req(id: int, data: bytes), close
+  emits  tx(Wire),   on_resp(id: int, data: bytes),  closed(reason: str)
 
   var next_seq = 1
   var inflight = {}
@@ -121,5 +129,5 @@ protocol MiniRpc {
 
 Because every compiled protocol `.wasm` is tiny, pure, and uses virtual timers:
 - `statescript sim` instantiates N peers in memory wired through a seeded chaotic network (packet drops, duplicates, reordering, partitions, clock skew).
-- `frame` and `abnf` definitions automatically drive valid + boundary + fuzzed wire frame generation.
+- `frame` and `grammar` (`abnf` / `ebnf`) definitions automatically drive valid + boundary + fuzzed wire frame generation.
 - Every `invariant` is asserted across 100k+ transitions/sec, and any counterexample replays deterministically from its seed.
