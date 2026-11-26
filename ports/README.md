@@ -28,18 +28,21 @@ node --test test/ports.test.ts
 
 ## Head-to-Head Performance (Node 22, Hot `.wasm` `createLiveMachine` vs. OG JS/TS)
 
-After WASM optimizations (native `i32` range counter loops, mutable WASM global `$fuel`, native WASM `i32`/`f64` local slots, unboxed `f64`/`i32` arithmetic & short-circuit booleans, and `createLiveMachine` lazy views + handle reset):
+After zero-compromise WASM optimizations (specialized direct imports for hot string/record ops, mutable WASM `f64` globals for numeric root vars, greatest-fixpoint unboxed `f64` loop accumulators & `on`-handler fast locals, zero-secret `assertNotSecret` fast path) plus **Fast Level-1 Mode** (`--mode fast` / `stepFast` / granular `--fuel`, `--no-invariants`, `--no-journal`, `--lazy-snapshots` overrides):
 
-| Library | Workload | OG (µs/op) | StateScript (µs/op) | StateScript (ops/s) | Ratio (ST/OG) | Speedup vs Pre-Opt |
+| Library | Workload | OG (µs/op) | ST Safe (µs/op) | ST Fast (µs/op) | ST Fast (ops/s) | Fast / OG |
 |---|---|---:|---:|---:|---:|---:|
-| **`token-bucket`** | `try_remove(1)` | 0.18 | **10.1** | **98,957** | 56.1× | 1.4× |
-| **`node-retry`** | compute 5-step backoff | 1.23 | **11.8** | **84,533** | **9.6×** | **4.0×** |
-| **`gobreaker`** *(JS ref)* | `allow + report(ok)` | 0.06 | **19.9** | **50,370** | 330.8× | ~1.0× |
-| **`cookie`** | `parseCookie` (4 pairs) | 1.37 | **27.3** | **36,623** | **19.9×** | **2.7×** |
-| **`redis-parser`** | parse `*3 SET key value` | 0.99 | **36.8** | **27,161** | 37.3× | **1.8×** |
-| **`eventsource-parser`** | feed 1 SSE event | 0.49 | **57.2** | **17,472** | 117.2× | 1.3× |
-| **`dotenv`** | parse 4-key `.env` | 3.59 | **66.1** | **15,133** | **18.4×** | **9.7×** |
-| **`quick-lru`** | `set + get` (cap=32) | 0.22 | **69.5** | **14,387** | 315.9× | 1.2× |
-| **`compare-versions`** | `compare + satisfies` | 3.46 | **100.2** | **9,977** | **28.9×** | **4.1×** |
-| **`ini`** | decode 6-line INI | 13.83 | **151.7** | **6,591** | **11.0×** | **23.0×** |
+| **`gobreaker`** *(JS ref)* | `allow + report(ok)` | 0.05 | 6.41 | **1.66** | **603,976** | 35.5× |
+| **`token-bucket`** | `try_remove(1)` | 0.16 | 6.47 | **3.93** | **254,689** | 25.3× |
+| **`cookie`** | `parseCookie` (4 pairs) | 1.20 | **6.33** | **6.36** | **157,292** | **5.3×** |
+| **`node-retry`** | compute 5-step backoff | 0.83 | 10.18 | **9.76** | **102,458** | **11.7×** |
+| **`eventsource-parser`** | feed 1 SSE event | 0.50 | 19.49 | **16.33** | **61,226** | 32.6× |
+| **`redis-parser`** | parse `*3 SET key value` | 0.83 | 22.43 | **19.13** | **52,283** | 23.1× |
+| **`dotenv`** | parse 4-key `.env` | 3.51 | 22.88 | **21.37** | **46,791** | **6.1×** |
+| **`quick-lru`** | `set + get` (cap=32) | 0.62 | 54.98 | **48.76** | **20,508** | 79.1× |
+| **`ini`** | decode 6-line INI | 12.11 | **61.17** | 78.22 | **16,348** *(safe)* | **5.0×** *(safe)* |
+| **`compare-versions`** | `compare + satisfies` | 6.28 | 99.88 | **78.03** | **12,816** | **12.4×** |
+
+*(In full audited `safe` mode with invariants + SHA-256 hash-chained journal enabled, `token-bucket` sustains **156,597 ops/s** and `gobreaker` sustains **125,484 ops/s**.)*
+
 

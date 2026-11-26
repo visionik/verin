@@ -24,6 +24,10 @@ import {
   getAgentPrimer,
   formatStateScript,
   startPlaygroundServer,
+  type EmitWasmOptions,
+  type ExecutionMode,
+  type FuelMeteringMode,
+  type HostOptions,
   type Snapshot,
 } from "./index.ts";
 
@@ -31,13 +35,13 @@ function usage(): never {
   console.error(
     [
       "Usage:",
-      "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]]",
-      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--snapshot store.json]",
+      "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [mode flags]",
+      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--snapshot store.json] [mode flags]",
       "  statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Machine] [--inline]",
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
       "  statescript skill",
-      "  statescript compile <file.st> [-o out.wasm] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  statescript compile <file.st> [-o out.wasm] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
       "  statescript export <file.st> --format lean|tla|smt",
       "  statescript diagram <file.st>",
@@ -48,6 +52,14 @@ function usage(): never {
       "  statescript flow <file.st> [--send node:event[:arg1,arg2]]",
       "  statescript playground [--port 4173] [--host 127.0.0.1]",
       "  statescript lsp",
+      "",
+      "Mode & Performance Flags (individual switches override --mode preset):",
+      "  --mode safe|fast           Preset: safe (default) or fast (fuel=loops, no-invariants, no-journal, lazy-snapshots)",
+      "  --fuel full|loops|off      Compile-time fuel metering (default: full in safe, loops in fast)",
+      "  --fuel-limit <n>           Per-step fuel budget limit (default: 1000000)",
+      "  --invariants / --no-invariants         Toggle runtime invariant/ensure checks",
+      "  --journal / --no-journal               Toggle SHA-256 hash-chained journal",
+      "  --lazy-snapshots / --eager-snapshots   Toggle deferred snapshot/global flushing",
     ].join("\n"),
   );
   process.exit(1);
@@ -90,8 +102,46 @@ function parseScalar(raw: string): unknown {
   return raw;
 }
 
+function parseModeAndPerfFlags(rest: string[]): { emitOptions: EmitWasmOptions; hostOptions: HostOptions } {
+  const emitOptions: EmitWasmOptions = {};
+  const hostOptions: HostOptions = {};
+  for (let i = 0; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === "--mode" && rest[i + 1]) {
+      const m = rest[++i];
+      if (m !== "safe" && m !== "fast") {
+        throw new Error(`Invalid --mode '${m}' (expected 'safe' or 'fast')`);
+      }
+      emitOptions.mode = m as ExecutionMode;
+      hostOptions.mode = m as ExecutionMode;
+    } else if (flag === "--fuel" && rest[i + 1]) {
+      const f = rest[++i];
+      if (f !== "full" && f !== "loops" && f !== "off") {
+        throw new Error(`Invalid --fuel '${f}' (expected 'full', 'loops', or 'off')`);
+      }
+      emitOptions.fuelMetering = f as FuelMeteringMode;
+    } else if (flag === "--fuel-limit" && rest[i + 1]) {
+      hostOptions.fuelLimit = Number(rest[++i]);
+    } else if (flag === "--no-invariants") {
+      hostOptions.checkInvariants = false;
+    } else if (flag === "--invariants") {
+      hostOptions.checkInvariants = true;
+    } else if (flag === "--no-journal") {
+      hostOptions.recordJournal = false;
+    } else if (flag === "--journal") {
+      hostOptions.recordJournal = true;
+    } else if (flag === "--lazy-snapshots") {
+      hostOptions.lazySnapshots = true;
+    } else if (flag === "--eager-snapshots") {
+      hostOptions.lazySnapshots = false;
+    }
+  }
+  return { emitOptions, hostOptions };
+}
+
 function runCli(cmd: string, file: string, rest: string[]): void {
   const baseDir = dirname(file);
+  const { emitOptions, hostOptions } = parseModeAndPerfFlags(rest);
 
   if (cmd === "serve") {
     const src = readFileSync(file, "utf8");
@@ -109,6 +159,8 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         port,
         host,
         snapshotPath,
+        emitOptions,
+        hostOptions,
         onLog: (m) => console.error(m),
       }).then((handle) => {
         console.log(
@@ -121,10 +173,11 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         process.on("SIGTERM", shutdown);
       });
     } else {
-      const { wasm } = compile(src, { baseDir });
+      const { wasm } = compile(src, { baseDir, ...emitOptions });
       serveTcpWasm(wasm, {
         port,
         host,
+        hostOptions,
         onLog: (m) => console.error(m),
       }).then((handle) => {
         console.log(`StateScript TCP server listening on ${handle.host}:${handle.port} (${file}, ${wasm.byteLength}B wasm)`);
@@ -231,7 +284,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const tlaIdx = rest.indexOf("--emit-tla");
     const smtIdx = rest.indexOf("--emit-smt");
     const src = readFileSync(file, "utf8");
-    const { wasm, checked } = compile(src, { baseDir });
+    const { wasm, checked } = compile(src, { baseDir, ...emitOptions });
     writeFileSync(outPath, wasm);
     console.log(`Compiled ${file} -> ${outPath} (${wasm.byteLength} bytes)`);
     if (leanIdx >= 0 && rest[leanIdx + 1]) {
@@ -303,7 +356,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     console.log(JSON.stringify(runner.summary(), null, 2));
   } else if (cmd === "run") {
     const src = readFileSync(file, "utf8");
-    const { wasm } = compile(src, { baseDir });
+    const { wasm } = compile(src, { baseDir, ...emitOptions });
 
     const inputs: Record<string, unknown> = {};
     let snapshotPath: string | undefined;
@@ -328,10 +381,12 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       const name = colon >= 0 ? eventSpec.slice(0, colon) : eventSpec;
       const evArgs = colon >= 0 ? eventSpec.slice(colon + 1).split(",").map(parseScalar) : [];
       res = stepMachine(wasm, saved, { name, args: evArgs }, {
+        ...hostOptions,
         onPtyWrite: (chunk) => process.stdout.write(chunk),
       });
     } else {
       res = initMachine(wasm, inputs, {
+        ...hostOptions,
         onPtyWrite: (chunk) => process.stdout.write(chunk),
       });
     }

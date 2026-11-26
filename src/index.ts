@@ -1,7 +1,7 @@
 import { parse, parseResilient } from "./parser.ts";
 import { resolveProgramImports, type ModuleResolveOptions } from "./modules.ts";
 import { check, checkFlagHygiene, type CheckedProgram, type Diagnostic, type FlagRegistryEntry, type SymbolIndex } from "./checker.ts";
-import { emitWasm } from "./wasm-emit.ts";
+import { emitWasm, type EmitWasmOptions, type ExecutionMode, type FuelMeteringMode } from "./wasm-emit.ts";
 import { toMermaid } from "./diagram.ts";
 import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCase } from "./docgen.ts";
 import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
@@ -30,6 +30,7 @@ import {
   verifyJournal,
   InvariantViolationError,
   type EmittedEvent,
+  type FastStepResult,
   type HostOptions,
   type LiveMachine,
   type Snapshot,
@@ -121,9 +122,13 @@ export type {
   Diagnostic,
   DoctestCase,
   EmittedEvent,
+  EmitWasmOptions,
+  ExecutionMode,
+  FastStepResult,
   FlagRegistryEntry,
   FlowRunResult,
   FrameSpec,
+  FuelMeteringMode,
   HostOptions,
   InlineTestOutcome,
   InlineTestSuiteResult,
@@ -155,7 +160,7 @@ export type {
   PlaygroundServerOptions,
 };
 
-export interface CompileOptions extends ModuleResolveOptions {}
+export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {}
 
 export interface CompileResult {
   wasm: Uint8Array;
@@ -190,7 +195,7 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   if (errors.length > 0) {
     throw new CompileError(checked.diagnostics, source);
   }
-  const wasm = emitWasm(checked);
+  const wasm = emitWasm(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
   const mermaid = ast.flows.length > 0 ? flowToMermaid(ast.flows[0]) : toMermaid(checked);
   return { wasm, checked, mermaid };
 }

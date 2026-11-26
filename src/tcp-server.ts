@@ -12,7 +12,7 @@ import {
   type StepEvent,
   type StepResult,
 } from "./host.ts";
-import { emitWasm } from "./wasm-emit.ts";
+import { emitWasm, type EmitWasmOptions } from "./wasm-emit.ts";
 
 export interface TcpServerOptions {
   port?: number;
@@ -34,6 +34,8 @@ export interface TcpFlowServerOptions extends TcpServerOptions {
   flowName?: string;
   /** Optional path to persist singleton actor snapshots across server restarts. */
   snapshotPath?: string;
+  /** Optional WASM compiler options (`mode`, `fuelMetering`) for compiled flow nodes. */
+  emitOptions?: EmitWasmOptions;
 }
 
 export interface TcpFlowServerHandle extends TcpServerHandle {
@@ -242,7 +244,7 @@ export async function serveTcpFlow(
     const checked = check(subProg);
     const errs = checked.diagnostics.filter((d) => d.severity === "error");
     if (errs.length > 0) throw new Error(`Machine '${m.name}' check failed: ${errs.map((e) => e.message).join("; ")}`);
-    compiled.set(m.name, emitWasm(checked));
+    compiled.set(m.name, emitWasm(checked, options.emitOptions));
   }
   for (const p of program.protocols) {
     const subProg: Program = {
@@ -256,7 +258,7 @@ export async function serveTcpFlow(
     const checked = check(subProg);
     const errs = checked.diagnostics.filter((d) => d.severity === "error");
     if (errs.length > 0) throw new Error(`Protocol '${p.name}' check failed: ${errs.map((e) => e.message).join("; ")}`);
-    compiled.set(p.name, emitWasm(checked));
+    compiled.set(p.name, emitWasm(checked, options.emitOptions));
   }
 
   // Locate the per-connection TCP protocol node (accepts `data` or `frame` and emits `send`)
