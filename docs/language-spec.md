@@ -219,7 +219,8 @@ stmt            = use_stmt
                 | emit_stmt
                 | expr ;
 
-use_stmt        = "use" ident { "," ident } ;
+use_stmt        = "use" ( ident { "," ident } | module_path [ "as" ident ] ) ;
+module_path     = string | ( "." | ".." | ident ) { "/" ( ident | ".." ) } [ ".st" ] ;
 input_decl      = "input" ident ":" type_ref [ "=" expr ] ;
 var_decl        = [ "sealed" ] "var" ident [ ":" type_ref ] "=" expr ;
 secret_decl     = "secret" ident "=" expr ;

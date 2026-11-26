@@ -95,6 +95,8 @@ const IMPORTS: ImportDef[] = [
   /* 46 */ { name: "iter_close", params: [VAL_I32], results: [] },
   /* 47 */ { name: "state_arg_present", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
   /* 48 */ { name: "set_state_arg_default", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
+  /* 49 */ { name: "push_frame", params: [], results: [] },
+  /* 50 */ { name: "pop_frame", params: [], results: [] },
 ];
 
 const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
@@ -180,20 +182,36 @@ class StringPool {
   }
 }
 
+interface UserFnInfo {
+  funcIdx: number;
+  params: Array<{ name: string; defaultExpr?: Expr }>;
+}
+
 class FnBuilder {
   private code: number[] = [];
   private paramCount: number;
   private returnsI32: boolean;
+  private inUserFn: boolean;
   private extraI32Locals = 0;
   private pool: StringPool;
   private checked: CheckedProgram;
   private defaultDoneId: number;
+  private userFns: Map<string, UserFnInfo>;
 
-  constructor(paramCount: number, pool: StringPool, checked: CheckedProgram, returnsI32 = false) {
+  constructor(
+    paramCount: number,
+    pool: StringPool,
+    checked: CheckedProgram,
+    returnsI32 = false,
+    userFns: Map<string, UserFnInfo> = new Map(),
+    inUserFn = false,
+  ) {
     this.paramCount = paramCount;
     this.returnsI32 = returnsI32;
+    this.inUserFn = inUserFn;
     this.pool = pool;
     this.checked = checked;
+    this.userFns = userFns;
     this.defaultDoneId =
       checked.stateIds.get("done") ?? checked.manifest.states.find((s) => s.isFinal)?.id ?? 0;
   }
@@ -357,6 +375,16 @@ class FnBuilder {
         return;
       }
       case "return": {
+        if (this.inUserFn) {
+          const retLocal = this.allocI32();
+          if (stmt.value) this.emitExpr(stmt.value, false);
+          else this.call(FN.null_const);
+          this.localSet(retLocal);
+          this.call(FN.pop_frame);
+          this.localGet(retLocal);
+          this.emit(OP_RETURN);
+          return;
+        }
         this.i32Const(this.defaultDoneId);
         if (stmt.value) this.emitExpr(stmt.value, false);
         else this.call(FN.null_const);
@@ -609,6 +637,27 @@ class FnBuilder {
                 : "";
           this.pushStrPtrLen(stateName);
           this.call(FN.in_state);
+          return;
+        }
+
+        // Direct or module-qualified user `fn` call (native WASM function call!)
+        let directFn: UserFnInfo | undefined;
+        if (expr.callee.kind === "ident") {
+          directFn = this.userFns.get(expr.callee.name);
+        } else if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
+          directFn = this.userFns.get(`${expr.callee.object.name}__${expr.callee.prop}`);
+        }
+        if (directFn) {
+          for (let i = 0; i < directFn.params.length; i++) {
+            if (i < expr.args.length) {
+              this.emitExpr(expr.args[i], false);
+            } else if (directFn.params[i].defaultExpr) {
+              this.emitExpr(directFn.params[i].defaultExpr!, false);
+            } else {
+              this.call(FN.null_const);
+            }
+          }
+          this.call(directFn.funcIdx);
           return;
         }
 
@@ -1200,8 +1249,18 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   const tInvariants = getType([], [VAL_I32]);
   const tEventually = getType([], [VAL_I32]);
 
+  // Register native WASM indices for all user `fn` declarations
+  const baseIdx = IMPORTS.length;
+  const userFns = new Map<string, UserFnInfo>();
+  const userFnTypeIds: number[] = [];
+  checked.program.fns.forEach((fn, idx) => {
+    const funcIdx = baseIdx + 6 + idx;
+    userFns.set(fn.name, { funcIdx, params: fn.params });
+    userFnTypeIds.push(getType(fn.params.map(() => VAL_I32), [VAL_I32]));
+  });
+
   // 1. init_machine()
-  const initFn = new FnBuilder(0, pool, checked);
+  const initFn = new FnBuilder(0, pool, checked, false, userFns);
   for (const inp of checked.program.inputs) {
     if (inp.defaultExpr) {
       initFn.pushStrPtrLen(inp.name);
@@ -1228,7 +1287,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   }
 
   // 2. enter_state(state_id: i32)
-  const enterFn = new FnBuilder(1, pool, checked);
+  const enterFn = new FnBuilder(1, pool, checked, false, userFns);
   const terminalStateName = checked.implicitTerminalState;
   enterFn.emitBrTableSwitch(
     0,
@@ -1270,7 +1329,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   );
 
   // 3. exit_state(state_id: i32)
-  const exitFn = new FnBuilder(1, pool, checked);
+  const exitFn = new FnBuilder(1, pool, checked, false, userFns);
   exitFn.emitBrTableSwitch(
     0,
     checked.states.map((st) => () => {
@@ -1279,7 +1338,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   );
 
   // 4. handle_event(state_id: i32, event_id: i32) -> i32
-  const handleFn = new FnBuilder(2, pool, checked, true);
+  const handleFn = new FnBuilder(2, pool, checked, true, userFns);
   handleFn.emitBrTableSwitch(
     0,
     checked.states.map((st) => () => {
@@ -1365,7 +1424,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   handleFn.i32Const(0);
 
   // 5. check_invariants() -> i32 (1=ok; returns -(idx+1) on invariant/ensure failure!)
-  const invFn = new FnBuilder(0, pool, checked, true);
+  const invFn = new FnBuilder(0, pool, checked, true, userFns);
   const allSafety = [...checked.program.invariants, ...checked.program.ensures];
   allSafety.forEach((inv, idx) => {
     invFn.emitExpr(inv, false);
@@ -1380,7 +1439,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   invFn.i32Const(1);
 
   // 6. check_eventually() -> i32 (1=all `eventually` goals hold in current state, 0=not yet)
-  const evFn = new FnBuilder(0, pool, checked, true);
+  const evFn = new FnBuilder(0, pool, checked, true, userFns);
   for (const goal of checked.program.eventuallyProps) {
     evFn.emitExpr(goal, false);
     evFn.call(FN.is_truthy);
@@ -1392,6 +1451,32 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     evFn.emit(OP_END);
   }
   evFn.i32Const(1);
+
+  // 7+. User-defined `fn` declarations compiled as native WASM functions
+  const userFnBodies: number[][] = checked.program.fns.map((fn) => {
+    const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true);
+    b.call(FN.push_frame);
+    fn.params.forEach((p, idx) => {
+      b.pushStrPtrLen(p.name);
+      b.localGet(idx);
+      b.call(FN.set_local);
+    });
+    const retLocal = b.allocI32();
+    b.call(FN.null_const);
+    b.localSet(retLocal);
+    for (let i = 0; i < fn.body.length; i++) {
+      const st = fn.body[i];
+      if (i === fn.body.length - 1 && st.kind === "expr") {
+        b.emitExpr(st.expr, false);
+        b.localSet(retLocal);
+      } else {
+        b.emitStmt(st);
+      }
+    }
+    b.call(FN.pop_frame);
+    b.localGet(retLocal);
+    return b.finish();
+  });
 
   const sections: number[] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
@@ -1407,7 +1492,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   });
   sections.push(...encodeSection(2, importPayload));
 
-  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually];
+  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, ...userFnTypeIds];
   const funcPayload = [...uleb(defTypes.length), ...defTypes.flatMap((t) => uleb(t))];
   sections.push(...encodeSection(3, funcPayload));
 
@@ -1415,7 +1500,6 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   const minPages = Math.max(1, Math.ceil(dataBytes.length / 65536));
   sections.push(...encodeSection(5, [...uleb(1), 0x00, ...uleb(minPages)]));
 
-  const baseIdx = IMPORTS.length;
   const exports: Array<{ name: string; kind: number; idx: number }> = [
     { name: "memory", kind: 0x02, idx: 0 },
     { name: "init_machine", kind: 0x00, idx: baseIdx + 0 },
@@ -1429,7 +1513,15 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   for (const exp of exports) exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
   sections.push(...encodeSection(7, exportPayload));
 
-  const bodies = [initFn.finish(), enterFn.finish(), exitFn.finish(), handleFn.finish(), invFn.finish(), evFn.finish()];
+  const bodies = [
+    initFn.finish(),
+    enterFn.finish(),
+    exitFn.finish(),
+    handleFn.finish(),
+    invFn.finish(),
+    evFn.finish(),
+    ...userFnBodies,
+  ];
   sections.push(...encodeSection(10, [...uleb(bodies.length), ...bodies.flat()]));
 
   if (dataBytes.length > 0) {
@@ -1444,6 +1536,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     const subProg: Program = {
       ...m.program,
       uses: Array.from(new Set([...checked.program.uses, ...m.program.uses])),
+      fns: [...checked.program.fns, ...m.program.fns],
       frames: [...checked.program.frames, ...m.program.frames],
       grammars: [...checked.program.grammars, ...m.program.grammars],
       machines: [],

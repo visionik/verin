@@ -127,6 +127,16 @@ export interface HostOptions {
   telemetry?: TelemetrySink;
   shMocks?: Record<string, ShMockRule | ShMockRule[]>;
   seed?: number | string;
+  /** Set to false on hot server loops to skip per-event SHA-256 journal hashing. Defaults to true. */
+  recordJournal?: boolean;
+}
+
+export interface LiveMachine {
+  readonly manifest: EmbeddedManifest;
+  readonly snapshot: Snapshot;
+  readonly initialResult: StepResult;
+  step(event: StepEvent): StepResult;
+  getSnapshot(): Snapshot;
 }
 
 export class InvariantViolationError extends Error {
@@ -167,14 +177,31 @@ interface WasmExports {
   check_eventually?: () => number;
 }
 
-export function readManifest(wasmBytes: Uint8Array): EmbeddedManifest {
+interface CachedWasmModule {
+  mod: WebAssembly.Module;
+  manifest: EmbeddedManifest;
+  wasmHash: string;
+}
+
+const compiledModuleCache = new WeakMap<Uint8Array, CachedWasmModule>();
+
+function getCompiledModule(wasmBytes: Uint8Array): CachedWasmModule {
+  const hit = compiledModuleCache.get(wasmBytes);
+  if (hit) return hit;
   const mod = new WebAssembly.Module(wasmBytes as BufferSource);
   const sections = WebAssembly.Module.customSections(mod, "statescript.manifest");
   if (sections.length === 0) {
     throw new Error("WASM module is missing custom section 'statescript.manifest'");
   }
   const text = new TextDecoder().decode(new Uint8Array(sections[0]));
-  return JSON.parse(text) as EmbeddedManifest;
+  const manifest = JSON.parse(text) as EmbeddedManifest;
+  const entry: CachedWasmModule = { mod, manifest, wasmHash: sha256Hex(wasmBytes) };
+  compiledModuleCache.set(wasmBytes, entry);
+  return entry;
+}
+
+export function readManifest(wasmBytes: Uint8Array): EmbeddedManifest {
+  return getCompiledModule(wasmBytes).manifest;
 }
 
 export function verifyJournal(journal: JournalEntry[]): { ok: boolean; error?: string } {
@@ -217,12 +244,13 @@ export function initMachine(
   inputs: Record<string, unknown> = {},
   options: HostOptions = {},
 ): StepResult {
-  const manifest = readManifest(wasmBytes);
+  const cached = getCompiledModule(wasmBytes);
+  const manifest = cached.manifest;
   enforceCapabilities(manifest, options.allow);
 
   const snapshot: Snapshot = {
     version: manifest.version,
-    wasmHash: sha256Hex(wasmBytes),
+    wasmHash: cached.wasmHash,
     traceId: newTraceId(),
     state: manifest.initialState,
     stateArgs: {},
@@ -396,6 +424,158 @@ export function stepMachine(
   return rt.toStepResult(true);
 }
 
+/**
+ * High-throughput live WASM session: reuses a single compiled WebAssembly.Module
+ * and live WebAssembly.Instance across events without per-step JSON cloning.
+ */
+export function createLiveMachine(
+  wasmBytes: Uint8Array,
+  inputs: Record<string, unknown> = {},
+  options: HostOptions = {},
+  restoredSnapshot?: Snapshot,
+): LiveMachine {
+  const cached = getCompiledModule(wasmBytes);
+  const manifest = cached.manifest;
+  enforceCapabilities(manifest, options.allow);
+
+  const snapshot: Snapshot = restoredSnapshot
+    ? (JSON.parse(JSON.stringify(restoredSnapshot)) as Snapshot)
+    : {
+        version: manifest.version,
+        wasmHash: cached.wasmHash,
+        traceId: newTraceId(),
+        state: manifest.initialState,
+        stateArgs: {},
+        inputs: { ...inputs },
+        rootVars: {},
+        stateVars: {},
+        pinnedFlags: {},
+        postponed: [],
+        done: false,
+        transitionSeq: 0,
+        journal: [],
+      };
+  if (!Array.isArray(snapshot.postponed)) snapshot.postponed = [];
+  if (!snapshot.pinnedFlags) snapshot.pinnedFlags = {};
+  if (!snapshot.traceId) snapshot.traceId = newTraceId();
+
+  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
+  let initialResult: StepResult;
+  if (restoredSnapshot) {
+    rt.initSecretsOnly();
+    initialResult = rt.toStepResult(true);
+  } else {
+    if (options.recordJournal !== false) {
+      appendJournal(snapshot.journal, { kind: "init", toState: manifest.initialState });
+    }
+    rt.exports.init_machine();
+    rt.enterAndSettle(manifest.initialState, []);
+    rt.assertInvariants();
+    initialResult = rt.toStepResult(true);
+  }
+
+  return {
+    manifest,
+    snapshot,
+    initialResult,
+    step(event: StepEvent): StepResult {
+      if (snapshot.done) {
+        return {
+          ok: false,
+          refused: {
+            event: event.name,
+            state: snapshot.state,
+            reason: `Machine is already in final state '${snapshot.state}'`,
+            allowedEvents: [],
+          },
+          snapshot,
+          done: true,
+          eventuallySatisfied: true,
+          output: snapshot.output,
+          emits: [],
+          ptyOutput: "",
+          fuelUsed: 0,
+        };
+      }
+      rt.resetStepBuffers();
+      const stateEntry = rt.stateByName.get(snapshot.state);
+      if (!stateEntry) throw new Error(`Snapshot references unknown state '${snapshot.state}'`);
+
+      const eventId = manifest.eventIds[event.name] ?? manifest.eventIds["*"];
+      if (eventId === undefined) {
+        const allowed = [
+          ...stateEntry.events,
+          ...stateEntry.timers.map((_, idx) => `__timer_${stateEntry.name}_${idx}__`),
+        ];
+        const reason = `Event '${event.name}' is not allowed in state '${snapshot.state}'`;
+        if (options.recordJournal !== false) {
+          appendJournal(snapshot.journal, {
+            kind: "refusal",
+            fromState: snapshot.state,
+            event: event.name,
+            reason,
+            allowedEvents: allowed,
+          });
+        }
+        return {
+          ok: false,
+          refused: { event: event.name, state: snapshot.state, reason, allowedEvents: allowed },
+          snapshot,
+          done: snapshot.done,
+          eventuallySatisfied: rt.checkEventually(),
+          output: snapshot.output,
+          emits: [],
+          ptyOutput: "",
+          fuelUsed: 0,
+        };
+      }
+
+      rt.setCurrentEvent(event);
+      const handled = rt.exports.handle_event(stateEntry.id, eventId);
+      if (handled === 0) {
+        const allowed = [
+          ...stateEntry.events,
+          ...stateEntry.timers.map((_, idx) => `__timer_${stateEntry.name}_${idx}__`),
+        ];
+        const reason = `Event '${event.name}' was refused by state '${snapshot.state}' (guard failed or no handler)`;
+        if (options.recordJournal !== false) {
+          appendJournal(snapshot.journal, {
+            kind: "refusal",
+            fromState: snapshot.state,
+            event: event.name,
+            reason,
+            allowedEvents: allowed,
+          });
+        }
+        return {
+          ok: false,
+          refused: { event: event.name, state: snapshot.state, reason, allowedEvents: allowed },
+          snapshot,
+          done: snapshot.done,
+          eventuallySatisfied: rt.checkEventually(),
+          output: snapshot.output,
+          emits: [],
+          ptyOutput: "",
+          fuelUsed: rt.getFuelUsed(),
+        };
+      }
+
+      const pend = rt.takePendingTransition();
+      if (pend) {
+        rt.performTransition(stateEntry, pend.targetId, pend.args, event.name);
+        rt.replayPostponed();
+      } else {
+        rt.refreshWaiting();
+      }
+      rt.assertInvariants();
+      return rt.toStepResult(true);
+    },
+    getSnapshot(): Snapshot {
+      return JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+    },
+  };
+}
+
 export function cancelMachine(
   wasmBytes: Uint8Array,
   savedSnapshot: Snapshot,
@@ -454,11 +634,13 @@ function createRuntime(
   };
   const deref = (h: number): unknown => handles[h];
 
-  const locals = new Map<string, unknown>();
+  const localFrames: Array<Map<string, unknown>> = [new Map()];
+  const curLocals = () => localFrames[localFrames.length - 1];
   const secrets = new Map<string, SecretHandle>();
   if (options.texts) {
-    for (const [k, v] of Object.entries(options.texts)) locals.set(k, v);
+    for (const [k, v] of Object.entries(options.texts)) curLocals().set(k, v);
   }
+  const shouldJournal = options.recordJournal !== false;
 
   const cwdStack: string[] = [resolve(options.cwd ?? process.cwd())];
   let subjectHandle = 0;
@@ -526,7 +708,7 @@ function createRuntime(
     get_var: (nPtr: number, nLen: number) => {
       const name = readMemStr(nPtr, nLen);
       if (secrets.has(name)) return alloc(secrets.get(name));
-      if (locals.has(name)) return alloc(locals.get(name));
+      if (curLocals().has(name)) return alloc(curLocals().get(name));
       if (name in snapshot.stateArgs) return alloc(snapshot.stateArgs[name]);
       if (name in snapshot.stateVars) return alloc(snapshot.stateVars[name]);
       if (name in snapshot.rootVars) return alloc(snapshot.rootVars[name]);
@@ -537,12 +719,18 @@ function createRuntime(
       const name = readMemStr(nPtr, nLen);
       const val = deref(valH);
       assertNotSecret(val);
-      if (name in snapshot.stateVars) snapshot.stateVars[name] = val;
-      else if (name in snapshot.rootVars) snapshot.rootVars[name] = val;
-      else locals.set(name, val);
+      if (localFrames.length === 1 && name in snapshot.stateVars) snapshot.stateVars[name] = val;
+      else if (localFrames.length === 1 && name in snapshot.rootVars) snapshot.rootVars[name] = val;
+      else curLocals().set(name, val);
     },
     set_local: (nPtr: number, nLen: number, valH: number) => {
-      locals.set(readMemStr(nPtr, nLen), deref(valH));
+      curLocals().set(readMemStr(nPtr, nLen), deref(valH));
+    },
+    push_frame: () => {
+      localFrames.push(new Map());
+    },
+    pop_frame: () => {
+      if (localFrames.length > 1) localFrames.pop();
     },
     set_durable: (nPtr: number, nLen: number, valH: number, scopeKind: number) => {
       const name = readMemStr(nPtr, nLen);
@@ -1128,7 +1316,7 @@ function createRuntime(
       const target = args[0];
       // Support piping directly into a variable holding a StreamTap (e.g. `fs.read.stream(...) | hasher`)!
       if (ns === "pipe") {
-        const bound = locals.get(fn) ?? snapshot.stateVars[fn] ?? snapshot.rootVars[fn];
+        const bound = curLocals().get(fn) ?? snapshot.stateVars[fn] ?? snapshot.rootVars[fn];
         if (bound instanceof StreamTap) {
           return bound.attach(toStream(target));
         }
@@ -1242,7 +1430,7 @@ function createRuntime(
     throw new Error(`Unknown host call: ${ns}.${fn}`);
   };
 
-  const mod = new WebAssembly.Module(wasmBytes as BufferSource);
+  const mod = getCompiledModule(wasmBytes).mod;
   const inst = new WebAssembly.Instance(mod, { env });
   const exports = inst.exports as unknown as WasmExports;
   wasmMemory = exports.memory;
@@ -1311,12 +1499,14 @@ function createRuntime(
     next.params.forEach((paramName, idx) => {
       if (idx < args.length) snapshot.stateArgs[paramName] = args[idx];
     });
-    appendJournal(snapshot.journal, {
-      kind: "transition",
-      fromState: fromState.name,
-      toState: next.name,
-      event: viaEvent,
-    });
+    if (shouldJournal) {
+      appendJournal(snapshot.journal, {
+        kind: "transition",
+        fromState: fromState.name,
+        toState: next.name,
+        event: viaEvent,
+      });
+    }
 
     if (next.isFinal) {
       snapshot.done = true;
@@ -1340,9 +1530,10 @@ function createRuntime(
     for (let hop = 0; hop < 1000; hop++) {
       pendingTransition = null;
       transitionedFlag = false;
-      locals.clear();
+      localFrames.length = 1;
+      localFrames[0].clear();
       if (options.texts) {
-        for (const [k, v] of Object.entries(options.texts)) locals.set(k, v);
+        for (const [k, v] of Object.entries(options.texts)) localFrames[0].set(k, v);
       }
 
       exports.enter_state(cur.id);
@@ -1360,7 +1551,9 @@ function createRuntime(
         next.params.forEach((p, idx) => {
           snapshot.stateArgs[p] = nextTrans.args[idx];
         });
-        appendJournal(snapshot.journal, { kind: "transition", fromState: cur.name, toState: next.name });
+        if (shouldJournal) {
+          appendJournal(snapshot.journal, { kind: "transition", fromState: cur.name, toState: next.name });
+        }
         if (next.isFinal) {
           snapshot.done = true;
           snapshot.output =
@@ -1407,12 +1600,31 @@ function createRuntime(
     }
   };
 
+  const resetStepBuffers = () => {
+    handles.length = 1;
+    emits.length = 0;
+    ptyBuf = "";
+    fuelUsed = 0;
+    subjectHandle = 0;
+    pendingTransition = null;
+    transitionedFlag = false;
+    iterators.clear();
+    localFrames.length = 1;
+    localFrames[0].clear();
+    if (options.texts) {
+      for (const [k, v] of Object.entries(options.texts)) localFrames[0].set(k, v);
+    }
+  };
+
   return {
     exports,
+    stateByName,
     enterAndSettle,
     performTransition,
     refreshWaiting,
     assertInvariants,
+    checkEventually: () => (exports.check_eventually ? exports.check_eventually() !== 0 : true),
+    resetStepBuffers,
     replayPostponed,
     initSecretsOnly: () => {
       for (const sec of manifest.secrets ?? []) {
@@ -1421,11 +1633,17 @@ function createRuntime(
       }
     },
     setCurrentEvent: (ev: StepEvent) => { currentEvent = ev; },
+    takePendingTransition: () => {
+      const p = pendingTransition;
+      pendingTransition = null;
+      return p;
+    },
     consumePendingTransition: () => {
       const p = pendingTransition;
       pendingTransition = null;
       return p;
     },
+    getFuelUsed: () => fuelUsed,
     toStepResult: (ok: boolean, refused?: StepResult["refused"]): StepResult => ({
       ok,
       refused,
@@ -1433,7 +1651,7 @@ function createRuntime(
       done: snapshot.done,
       eventuallySatisfied: exports.check_eventually ? exports.check_eventually() !== 0 : true,
       output: snapshot.output,
-      emits,
+      emits: emits.slice(),
       ptyOutput: ptyBuf,
       fuelUsed,
     }),

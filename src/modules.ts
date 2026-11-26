@@ -1,0 +1,162 @@
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import type { FnDecl, Program } from "./ast.ts";
+import { parse } from "./parser.ts";
+
+export interface ModuleResolveOptions {
+  baseDir?: string;
+  modulePaths?: string[];
+  virtualModules?: Record<string, string>;
+}
+
+function defaultAlias(specifier: string): string {
+  const clean = specifier.replace(/\.st$/, "");
+  const parts = clean.split("/").filter(Boolean);
+  const last = parts[parts.length - 1] ?? "mod";
+  return last.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function resolveModuleFile(
+  specifier: string,
+  baseDir: string,
+  modulePaths: string[],
+  virtualModules?: Record<string, string>,
+): { key: string; source: string; dir: string } {
+  const candidates: string[] = [];
+  const withExt = specifier.endsWith(".st") ? specifier : `${specifier}.st`;
+
+  if (virtualModules) {
+    if (specifier in virtualModules) return { key: `virtual:${specifier}`, source: virtualModules[specifier], dir: baseDir };
+    if (withExt in virtualModules) return { key: `virtual:${withExt}`, source: virtualModules[withExt], dir: baseDir };
+  }
+
+  if (specifier.startsWith("./") || specifier.startsWith("../") || isAbsolute(specifier)) {
+    candidates.push(resolve(baseDir, withExt));
+    candidates.push(resolve(baseDir, specifier, "index.st"));
+  } else {
+    // Package import like `use acp/client` -> searches modulePaths, ./packages, ./lib, ./modules
+    const roots = [
+      ...modulePaths,
+      join(baseDir, "packages"),
+      join(baseDir, "lib"),
+      join(baseDir, "modules"),
+      join(process.cwd(), "packages"),
+      join(process.cwd(), "lib"),
+      join(process.cwd(), "modules"),
+    ];
+    for (const root of roots) {
+      candidates.push(resolve(root, withExt));
+      candidates.push(resolve(root, specifier, "index.st"));
+    }
+  }
+
+  for (const full of candidates) {
+    if (existsSync(full)) {
+      return { key: full, source: readFileSync(full, "utf8"), dir: dirname(full) };
+    }
+  }
+
+  throw new Error(
+    `Cannot resolve StateScript module '${specifier}' (searched: ${candidates.slice(0, 4).join(", ")})`,
+  );
+}
+
+/**
+ * Resolves `use ./mod` and `use pkg/sub` imports recursively (cycle-safe), merging
+ * imported `fn`, `frame`, `grammar`, `machine`, `protocol`, `edge`, and `use` capabilities
+ * into the target Program. Functions are registered both directly (`fnName`) and under their
+ * module namespace (`alias.fnName` -> `alias__fnName`).
+ */
+export function resolveProgramImports(
+  program: Program,
+  options: ModuleResolveOptions = {},
+  visited = new Set<string>(),
+): Program {
+  if (!program.imports || program.imports.length === 0) return program;
+
+  const baseDir = options.baseDir ?? process.cwd();
+  const modulePaths = options.modulePaths ?? [];
+
+  const mergedUses = new Set<string>(program.uses);
+  const importedFns: FnDecl[] = [];
+  const importedFrames = [...program.frames];
+  const importedGrammars = [...program.grammars];
+  const importedMachines = [...program.machines];
+  const importedProtocols = [...program.protocols];
+  const importedEdges = [...program.edges];
+
+  const seenFnNames = new Set(program.fns.map((f) => f.name));
+  const seenFrameNames = new Set(program.frames.map((f) => f.name));
+  const seenGrammarNames = new Set(program.grammars.map((g) => g.name));
+  const seenMachineNames = new Set(program.machines.map((m) => m.name));
+  const seenProtocolNames = new Set(program.protocols.map((p) => p.name));
+  const seenEdgeNames = new Set(program.edges.map((e) => e.name));
+
+  for (const imp of program.imports) {
+    const resolved = resolveModuleFile(imp.specifier, baseDir, modulePaths, options.virtualModules);
+    if (visited.has(resolved.key)) continue;
+    visited.add(resolved.key);
+
+    const modProg = resolveProgramImports(
+      parse(resolved.source),
+      { ...options, baseDir: resolved.dir },
+      visited,
+    );
+    const alias = imp.alias ?? defaultAlias(basename(imp.specifier, extname(imp.specifier)));
+
+    for (const cap of modProg.uses) mergedUses.add(cap);
+
+    for (const fn of modProg.fns) {
+      if (!seenFnNames.has(fn.name)) {
+        seenFnNames.add(fn.name);
+        importedFns.push(fn);
+      }
+      const qualified = `${alias}__${fn.name}`;
+      if (!seenFnNames.has(qualified)) {
+        seenFnNames.add(qualified);
+        importedFns.push({ ...fn, name: qualified });
+      }
+    }
+    for (const fr of modProg.frames) {
+      if (!seenFrameNames.has(fr.name)) {
+        seenFrameNames.add(fr.name);
+        importedFrames.push(fr);
+      }
+    }
+    for (const gr of modProg.grammars) {
+      if (!seenGrammarNames.has(gr.name)) {
+        seenGrammarNames.add(gr.name);
+        importedGrammars.push(gr);
+      }
+    }
+    for (const m of modProg.machines) {
+      if (!seenMachineNames.has(m.name)) {
+        seenMachineNames.add(m.name);
+        importedMachines.push(m);
+      }
+    }
+    for (const p of modProg.protocols) {
+      if (!seenProtocolNames.has(p.name)) {
+        seenProtocolNames.add(p.name);
+        importedProtocols.push(p);
+      }
+    }
+    for (const e of modProg.edges) {
+      if (!seenEdgeNames.has(e.name)) {
+        seenEdgeNames.add(e.name);
+        importedEdges.push(e);
+      }
+    }
+  }
+
+  return {
+    ...program,
+    uses: Array.from(mergedUses),
+    fns: [...importedFns, ...program.fns],
+    frames: importedFrames,
+    grammars: importedGrammars,
+    machines: importedMachines,
+    protocols: importedProtocols,
+    edges: importedEdges,
+  };
+}

@@ -158,14 +158,26 @@ export class FlowRunner {
     // Compile all named machines & protocols into isolated .wasm modules
     const compiled = new Map<string, Uint8Array>();
     for (const m of program.machines) {
-      const subProg: Program = { ...m.program, uses: [...program.uses, ...m.program.uses] };
+      const subProg: Program = {
+        ...m.program,
+        uses: Array.from(new Set([...program.uses, ...m.program.uses])),
+        fns: [...program.fns, ...m.program.fns],
+        frames: [...program.frames, ...m.program.frames],
+        grammars: [...program.grammars, ...m.program.grammars],
+      };
       const checked = check(subProg);
       const errs = checked.diagnostics.filter((d) => d.severity === "error");
       if (errs.length > 0) throw new Error(`Machine '${m.name}' check failed: ${errs.map((e) => e.message).join("; ")}`);
       compiled.set(m.name, emitWasm(checked));
     }
     for (const p of program.protocols) {
-      const subProg: Program = { ...p.program, uses: [...program.uses, ...p.program.uses] };
+      const subProg: Program = {
+        ...p.program,
+        uses: Array.from(new Set([...program.uses, ...p.program.uses])),
+        fns: [...program.fns, ...p.program.fns],
+        frames: [...program.frames, ...p.program.frames],
+        grammars: [...program.grammars, ...p.program.grammars],
+      };
       const checked = check(subProg);
       const errs = checked.diagnostics.filter((d) => d.severity === "error");
       if (errs.length > 0) throw new Error(`Protocol '${p.name}' check failed: ${errs.map((e) => e.message).join("; ")}`);

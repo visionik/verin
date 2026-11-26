@@ -19,9 +19,26 @@ export type SemanticEdgeVerb =
   | "compensates"
   | "exchanges";
 
+export interface ImportDecl {
+  specifier: string;
+  alias?: string;
+  span: Span;
+}
+
+export interface FnDecl {
+  doc?: string;
+  name: string;
+  params: Param[];
+  returnType?: string;
+  body: Stmt[];
+  span: Span;
+}
+
 export interface Program {
   doc?: string;
   uses: string[];
+  imports: ImportDecl[];
+  fns: FnDecl[];
   inputs: InputDecl[];
   vars: VarDecl[];
   secrets: SecretDecl[];

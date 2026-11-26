@@ -5,8 +5,10 @@ import type {
   FlowDecl,
   FlowEdgeDecl,
   FlowNodeDecl,
+  FnDecl,
   FrameDecl,
   GrammarDecl,
+  ImportDecl,
   InputDecl,
   MachineDecl,
   MatchArm,
@@ -82,6 +84,8 @@ export function parseResilient(source: string): ResilientParseResult {
 function emptyProgram(): Program {
   return {
     uses: [],
+    imports: [],
+    fns: [],
     inputs: [],
     vars: [],
     secrets: [],
@@ -194,12 +198,21 @@ class Parser {
           prog.doc = pendingDoc;
           pendingDoc = undefined;
         }
-        this.advance();
-        prog.uses.push(this.expect("ident").value);
-        while (this.check(",")) {
-          this.advance();
+        const useSpan = this.advance().span;
+        if (this.isModuleSpecifierAhead()) {
+          prog.imports.push(this.parseImportDecl(useSpan));
+        } else {
           prog.uses.push(this.expect("ident").value);
+          while (this.check(",")) {
+            this.advance();
+            prog.uses.push(this.expect("ident").value);
+          }
         }
+      } else if (this.isKeyword("fn")) {
+        const d = this.parseFnDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.fns.push(d);
       } else if (this.isKeyword("input")) {
         const d = this.parseInputDecl();
         d.doc = pendingDoc;
@@ -298,6 +311,65 @@ class Parser {
 
     if (pendingDoc && !prog.doc) prog.doc = pendingDoc;
     return prog;
+  }
+
+  private isModuleSpecifierAhead(): boolean {
+    const t = this.peek();
+    if (t.kind === "string" || t.kind === "." || t.kind === "..") return true;
+    if (t.kind === "ident" && this.peek(1).kind === "/") return true;
+    return false;
+  }
+
+  private parseImportDecl(span: Span): ImportDecl {
+    let specifier = "";
+    if (this.check("string")) {
+      specifier = this.advance().value;
+    } else {
+      // Collect path tokens like `./lib/http`, `../utils.st`, `acp/client`
+      while (
+        !this.check("newline") &&
+        !this.check(";") &&
+        !this.check("eof") &&
+        !this.check("}") &&
+        !this.isKeyword("as")
+      ) {
+        const tok = this.peek();
+        if (
+          tok.kind === "." ||
+          tok.kind === ".." ||
+          tok.kind === "/" ||
+          tok.kind === "-" ||
+          tok.kind === "ident" ||
+          tok.kind === "int"
+        ) {
+          specifier += this.advance().value;
+        } else {
+          break;
+        }
+      }
+      if (!specifier) {
+        throw new ParseError("Expected module path after 'use'", this.peek().span);
+      }
+    }
+    let alias: string | undefined;
+    if (this.isKeyword("as")) {
+      this.advance();
+      alias = this.expect("ident").value;
+    }
+    return { specifier, alias, span };
+  }
+
+  private parseFnDecl(): FnDecl {
+    const span = this.expectKeyword("fn").span;
+    const name = this.expect("ident").value;
+    const params = this.parseParamList();
+    let returnType: string | undefined;
+    if (this.check("->")) {
+      this.advance();
+      returnType = this.expect("ident").value;
+    }
+    const body = this.parseBlock();
+    return { name, params, returnType, body, span };
   }
 
   private parseEventSigList(): EventSig[] {

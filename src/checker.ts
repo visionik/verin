@@ -9,7 +9,7 @@ export interface Diagnostic {
 
 export interface SymbolDef {
   name: string;
-  kind: "state" | "input" | "var" | "secret" | "frame" | "grammar" | "machine" | "protocol" | "flow" | "node";
+  kind: "state" | "input" | "var" | "secret" | "frame" | "grammar" | "machine" | "protocol" | "flow" | "node" | "fn";
   detail: string;
   span: Span;
 }
@@ -163,6 +163,8 @@ export function check(rawProgram: Program): CheckedProgram {
       ...proto.program,
       doc: proto.doc ?? rawProgram.doc ?? proto.program.doc,
       uses: [...rawProgram.uses, ...proto.program.uses],
+      imports: [...rawProgram.imports, ...proto.program.imports],
+      fns: [...rawProgram.fns, ...proto.program.fns],
       frames: [...rawProgram.frames, ...proto.program.frames],
       grammars: [...rawProgram.grammars, ...proto.program.grammars],
       tests: [...rawProgram.tests, ...proto.program.tests],
@@ -518,6 +520,16 @@ export function check(rawProgram: Program): CheckedProgram {
   for (const ens of effectiveProgram.ensures) checkExpr(ens);
 
   const acceptNames = effectiveProgram.accepts.map((a) => a.name);
+
+  for (const fn of effectiveProgram.fns) {
+    symbols.defs.push({
+      name: fn.name,
+      kind: "fn",
+      detail: `fn ${fn.name}(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? ` -> ${fn.returnType}` : ""}`,
+      span: fn.span,
+    });
+    for (const s of fn.body) checkStmt("", s);
+  }
 
   for (const st of states) {
     stateHasTransitionOrReturn = false;

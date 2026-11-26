@@ -187,6 +187,7 @@
       <scope name="statescript.keyword">
         <strings>
           <string>use</string>
+          <string>as</string>
           <string>input</string>
           <string>var</string>
           <string>sealed</string>

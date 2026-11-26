@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import {
   compile,
   initMachine,
@@ -7,6 +8,7 @@ import {
   readManifest,
   simulateWasm,
   parse,
+  resolveProgramImports,
   check,
   FlowRunner,
   startStdioLsp,
@@ -17,6 +19,7 @@ import {
   emitLean4,
   emitTlaPlus,
   serveTcpWasm,
+  serveTcpFlow,
   type Snapshot,
 } from "./index.ts";
 
@@ -25,7 +28,7 @@ function usage(): never {
     [
       "Usage:",
       "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]]",
-      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1]",
+      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--snapshot store.json]",
       "  statescript check <file.st>",
       "  statescript compile <file.st> [-o out.wasm] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
@@ -62,38 +65,61 @@ function parseScalar(raw: string): unknown {
 }
 
 function runCli(cmd: string, file: string, rest: string[]): void {
+  const baseDir = dirname(file);
+
   if (cmd === "serve") {
     const src = readFileSync(file, "utf8");
-    const { wasm } = compile(src);
+    const prog = resolveProgramImports(parse(src), { baseDir });
     let port = 8080;
     let host = "127.0.0.1";
+    let snapshotPath: string | undefined;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--port" && rest[i + 1]) port = Number(rest[++i]);
       if (rest[i] === "--host" && rest[i + 1]) host = rest[++i];
+      if (rest[i] === "--snapshot" && rest[i + 1]) snapshotPath = rest[++i];
     }
-    serveTcpWasm(wasm, {
-      port,
-      host,
-      onLog: (m) => console.error(m),
-    }).then((handle) => {
-      console.log(`StateScript TCP server listening on ${handle.host}:${handle.port} (${file}, ${wasm.byteLength}B wasm)`);
-      const shutdown = () => {
-        handle.close().then(() => process.exit(0));
-      };
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
-    });
+    if (prog.flows.length > 0) {
+      serveTcpFlow(prog, {
+        port,
+        host,
+        snapshotPath,
+        onLog: (m) => console.error(m),
+      }).then((handle) => {
+        console.log(
+          `StateScript Flow TCP server '${handle.flowName}' listening on ${handle.host}:${handle.port} (${file})`,
+        );
+        const shutdown = () => {
+          handle.close().then(() => process.exit(0));
+        };
+        process.on("SIGINT", shutdown);
+        process.on("SIGTERM", shutdown);
+      });
+    } else {
+      const { wasm } = compile(src, { baseDir });
+      serveTcpWasm(wasm, {
+        port,
+        host,
+        onLog: (m) => console.error(m),
+      }).then((handle) => {
+        console.log(`StateScript TCP server listening on ${handle.host}:${handle.port} (${file}, ${wasm.byteLength}B wasm)`);
+        const shutdown = () => {
+          handle.close().then(() => process.exit(0));
+        };
+        process.on("SIGINT", shutdown);
+        process.on("SIGTERM", shutdown);
+      });
+    }
   } else if (cmd === "check") {
     const src = readFileSync(file, "utf8");
-    const { checked } = compile(src);
+    const { checked } = compile(src, { baseDir });
     console.log(JSON.stringify({ ok: true, manifest: checked.manifest, warnings: checked.diagnostics }, null, 2));
   } else if (cmd === "diagram") {
     const src = readFileSync(file, "utf8");
-    const { mermaid } = compile(src);
+    const { mermaid } = compile(src, { baseDir });
     process.stdout.write(mermaid);
   } else if (cmd === "doc") {
     const src = readFileSync(file, "utf8");
-    const { checked } = compile(src);
+    const { checked } = compile(src, { baseDir });
     process.stdout.write(generateMarkdownDocs(checked, file));
   } else if (cmd === "test") {
     const src = readFileSync(file, "utf8");
@@ -111,7 +137,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const tlaIdx = rest.indexOf("--emit-tla");
     const smtIdx = rest.indexOf("--emit-smt");
     const src = readFileSync(file, "utf8");
-    const { wasm, checked } = compile(src);
+    const { wasm, checked } = compile(src, { baseDir });
     writeFileSync(outPath, wasm);
     console.log(`Compiled ${file} -> ${outPath} (${wasm.byteLength} bytes)`);
     if (leanIdx >= 0 && rest[leanIdx + 1]) {
@@ -128,7 +154,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     }
   } else if (cmd === "verify") {
     const src = readFileSync(file, "utf8");
-    const { wasm } = compile(src);
+    const { wasm } = compile(src, { baseDir });
     let maxDepth = 12;
     let maxStates = 1500;
     for (let i = 0; i < rest.length; i++) {
@@ -140,7 +166,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     if (!res.ok) process.exit(1);
   } else if (cmd === "export") {
     const src = readFileSync(file, "utf8");
-    const { checked } = compile(src);
+    const { checked } = compile(src, { baseDir });
     const fmtIdx = rest.indexOf("--format");
     const fmt = fmtIdx >= 0 ? rest[fmtIdx + 1] : "lean";
     if (fmt === "lean") process.stdout.write(emitLean4(checked));
@@ -152,7 +178,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     console.log(JSON.stringify(readManifest(bytes), null, 2));
   } else if (cmd === "sim") {
     const src = readFileSync(file, "utf8");
-    const { wasm } = compile(src);
+    const { wasm } = compile(src, { baseDir });
     let seed = 42;
     let steps = 500;
     for (let i = 0; i < rest.length; i++) {
@@ -164,7 +190,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     if (!res.ok) process.exit(1);
   } else if (cmd === "flow") {
     const src = readFileSync(file, "utf8");
-    const prog = parse(src);
+    const prog = resolveProgramImports(parse(src), { baseDir });
     const checked = check(prog);
     const errs = checked.diagnostics.filter((d) => d.severity === "error");
     if (errs.length > 0) {
@@ -183,7 +209,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     console.log(JSON.stringify(runner.summary(), null, 2));
   } else if (cmd === "run") {
     const src = readFileSync(file, "utf8");
-    const { wasm } = compile(src);
+    const { wasm } = compile(src, { baseDir });
 
     const inputs: Record<string, unknown> = {};
     let snapshotPath: string | undefined;
