@@ -1,0 +1,1662 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse } from "./parser.ts";
+import { resolveProgramImports } from "./modules.ts";
+import { check } from "./checker.ts";
+import { emitWasm } from "./wasm-emit.ts";
+import { toMermaid } from "./diagram.ts";
+import { FlowRunner, flowToMermaid } from "./flow.ts";
+import { LspServer } from "./lsp.ts";
+import { formatStateScript } from "./fmt.ts";
+import { runInlineTests } from "./test-runner.ts";
+import { verifyWasm, emitSmtLib } from "./verify.ts";
+import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
+import { generateTypeScriptBindings } from "./bindgen.ts";
+import {
+  initMachine,
+  stepMachine,
+  readManifest,
+  type HostOptions,
+  type Snapshot,
+} from "./host.ts";
+
+export interface PlaygroundExample {
+  id: string;
+  title: string;
+  badge: string;
+  description: string;
+  source: string;
+}
+
+export const PLAYGROUND_EXAMPLES: PlaygroundExample[] = [
+  {
+    id: "cart-views",
+    title: "Shopping Cart (Views + Inline Tests)",
+    badge: "Statechart + Tests",
+    description: "Read-only compiled `view` properties, safety invariants, and editable inline `test` blocks.",
+    source: `/// Stateful cart with live WASM views, safety invariant, and editable tests.
+use pty
+
+var items = []
+var discount = 0
+
+view count: int = items.len
+view subtotal: int = items | sum("price")
+view total: int = subtotal - discount
+
+invariant total >= 0
+
+state open {
+  on add_item(name: str, price: int) {
+    if price > 0 {
+      items = [...items, { name: name, price: price }]
+      pty.write("Added " + name + " ($" + str(price) + ")\\n")
+    }
+  }
+  on apply_discount(amount: int) {
+    if amount >= 0 && amount <= subtotal {
+      discount = amount
+    }
+  }
+  on checkout -> paid({ count: count, total: total })
+  on cancel   -> cancelled
+  after 24h   -> expired
+}
+
+final state paid(receipt)
+final state cancelled
+final state expired
+
+test "adds items, applies discount, and checks out" {
+  run = start
+  assert run.state == "open"
+  assert run.count == 0
+  run.send(add_item("Coffee", 6))
+  run.send(add_item("Bagel", 4))
+  assert run.count == 2
+  assert run.subtotal == 10
+  run.send(apply_discount(2))
+  assert run.total == 8
+  run.send(checkout)
+  assert run.done
+  assert run.state == "paid"
+  assert run.output.total == 8
+}
+
+test "expires automatically after 24h on virtual clock" {
+  run = start
+  run.advance(24h)
+  assert run.done
+  assert run.state == "expired"
+}
+`,
+  },
+  {
+    id: "verified-deploy",
+    title: "Verified Durable Deploy (Safety + Liveness)",
+    badge: "Model Checker",
+    description: "Click Verify to exhaustively prove invariants & liveness — or delete `approved = true` to see the shortest counterexample!",
+    source: `/// Production deploy with approval gate, invariants, liveness, and durable retry.
+policy deployRetry = retry(after: 5s, backoff: 2x, cap: 1m, max: 3)
+
+var approved = false
+var attempts = 0
+
+// Try commenting out 'approved = true' below and clicking Verify!
+invariant !(inState(live) && !approved)
+ensure attempts <= 4
+eventually inState(live) || inState(aborted) || inState(timed_out)
+
+state pending {
+  on approve {
+    approved = true
+    -> deploying
+  }
+  on reject -> aborted
+  after 48h -> timed_out
+}
+
+state deploying {
+  attempts = attempts + 1
+  on deploy_ok   -> live
+  on deploy_fail -> retrying
+}
+
+state retrying {
+  retry under deployRetry -> aborted
+}
+
+final state live
+final state aborted
+final state timed_out
+
+test "happy path reaches live" {
+  run = start
+  run.send(approve)
+  assert run.state == "deploying"
+  run.send(deploy_ok)
+  assert run.done
+  assert run.state == "live"
+}
+
+test "timed out after 48h without approval" {
+  run = start
+  run.advance(48h)
+  assert run.done
+  assert run.state == "timed_out"
+}
+`,
+  },
+  {
+    id: "hierarchical-traits",
+    title: "Hierarchical `run` + `trait`/`has`",
+    badge: "Actor OOP",
+    description: "Compile-time `trait` composition (`Cancellable` + `Pausable` history) and durable sub-machine delegation.",
+    source: `/// Compose traits and delegate a durable child statechart into one .wasm.
+trait Cancellable {
+  on cancel(why: str) -> cancelled(why)
+  final state cancelled(why: str)
+}
+
+trait Pausable {
+  var paused_count = 0
+  on pause {
+    paused_count = paused_count + 1
+    -> paused
+  }
+  state paused {
+    on resume -> __prev__
+  }
+}
+
+machine HumanApproval(channel: str) {
+  state waiting {
+    on approve(by: str) -> approved(by)
+    on reject(why: str) -> rejected(why)
+    after 24h           -> expired
+  }
+  final state approved(by: str)
+  final state rejected(why: str)
+  final state expired
+}
+
+machine Release {
+  has Cancellable
+  has Pausable
+
+  var approver = ""
+
+  state review {
+    run HumanApproval("#releases") {
+      on approved(by) {
+        approver = by
+        -> deployed(by)
+      }
+      on rejected(why) -> aborted(why)
+      on expired       -> aborted("approval timed out")
+    }
+  }
+
+  final state deployed(by: str)
+  final state aborted(why: str)
+}
+
+test "pauses, resumes history, and completes child approval" {
+  run = start Release
+  run.send(pause)
+  assert run.state == "paused"
+  run.send(resume)
+  run.send(approve("alice"))
+  assert run.done
+  assert run.state == "deployed"
+  assert run.output == "alice"
+}
+
+test "parent cancel interrupts child approval cleanly" {
+  run = start Release
+  run.send(cancel("hotfix superseded"))
+  assert run.done
+  assert run.state == "cancelled"
+}
+`,
+  },
+  {
+    id: "abnf-http",
+    title: "Zero-CRLF HTTP/1.1 ABNF Codec",
+    badge: "ABNF Grammar",
+    description: "RFC 5234 ABNF grammar compiled directly into WASM pipes with `parse.prefix` and `crlf()`.",
+    source: `/// Pure WASM HTTP/1.1 parser & responder using RFC 5234 ABNF.
+grammar HttpLine : abnf <<<abnf
+  req-line = method SP path SP "HTTP/1.1" CRLF
+  method   = "GET" / "POST"
+  path     = "/" *(ALPHA / DIGIT / "/" / "-" / "_" / ".")
+abnf>>>
+
+fn format_response(status: str, body: str): str {
+  <<<$http
+    HTTP/1.1 \${status}
+    Content-Type: text/plain
+    Content-Length: \${body.byteLen}
+  http>>> | crlf(body)
+}
+
+var last_path = ""
+var last_response = ""
+
+state ready {
+  on recv(raw: str) {
+    parsed = raw | parse.prefix(HttpLine)
+    if !parsed.ok {
+      last_response = format_response("400 Bad Request", "invalid request line")
+      -> closed
+    }
+    last_path = parsed.path
+    reply = match last_path {
+      "/health" => format_response("200 OK", "ok")
+      "/hello"  => format_response("200 OK", "hello from StateScript WASM!")
+      _         => format_response("404 Not Found", "not found: " + last_path)
+    }
+    last_response = reply
+    -> served(reply)
+  }
+}
+
+final state served(response)
+final state closed
+
+test "parses GET /health via ABNF and returns 200 OK" {
+  run = start
+  run.send(recv("GET /health HTTP/1.1\\r\\n"))
+  assert run.done
+  assert run.state == "served"
+  assert run.vars.last_path == "/health"
+}
+
+test "rejects malformed request line with 400" {
+  run = start
+  run.send(recv("INVALID\\r\\n"))
+  assert run.done
+  assert run.state == "closed"
+}
+`,
+  },
+  {
+    id: "agent-pipeline",
+    title: "Agent Pipeline (`under` + `fn ?` + `try`)",
+    badge: "Data + Safety",
+    description: "Scoped `policy`/`under`, ergonomic `fn` `?` error propagation, `try { ... }`, and structured pipe verbs.",
+    source: `/// Safe agent log triage using policy/under, fn ? propagation, and structured pipes.
+use fs
+
+policy safeRead = budget(fuel: 50000, calls: 20), caps(fs: "ro")
+
+fn parse_budget_limit(raw: str): int {
+  n = int(raw)?
+  if n <= 0 { fail("limit must be positive") }
+  return n
+}
+
+fn safe_limit(raw: str): int {
+  res = try { parse_budget_limit(raw) }
+  if res.ok { return res.value }
+  return 2
+}
+
+var report = null
+
+state analyze {
+  under safeRead {
+    rows = fs.read("logs.json")?.text | json
+    limit = safe_limit("2")
+    top = rows
+      | where(.ms >= 100)
+      | sort(-.ms)
+      | take(limit)
+      | select("service", "ms")
+    total_ms = top | sum("ms")
+    report = { slowest: top, total_ms: total_ms, counts: rows | tally("service") }
+  }
+  -> done(report)
+}
+
+final state done(summary)
+
+test "filters, sorts, and aggregates slow log entries" {
+  run = start
+  assert run.done
+  assert run.state == "done"
+  assert run.output.slowest.len == 2
+  assert run.output.total_ms == 890
+}
+`,
+  },
+  {
+    id: "polymorphic-flow",
+    title: "Polymorphic `contract` + `flow`",
+    badge: "Multi-Actor Flow",
+    description: "Typed behavioral `contract` checking and multi-machine FBP wiring with channel backpressure policies.",
+    source: `/// Typed PaymentGateway contract + polymorphic Checkout flow.
+policy fastQueue = channel(buffer: 16, overflow: "block")
+policy lossyLog  = channel(buffer: 8, overflow: "drop_oldest")
+
+contract PaymentGateway {
+  accepts charge(amount: int)
+  emits   charged(tx: str)
+}
+
+machine StripeGateway : PaymentGateway {
+  state ready {
+    on charge(amount: int) {
+      emit charged("stripe_" + str(amount))
+    }
+  }
+}
+
+machine OrderService {
+  state idle {
+    on submit(amount: int) {
+      emit pay(amount)
+      -> awaiting_payment
+    }
+  }
+  state awaiting_payment {
+    on confirmed(tx: str) -> paid(tx)
+  }
+  final state paid(tx: str)
+}
+
+machine AuditLog {
+  var count = 0
+  state listening {
+    on record(tx: str) {
+      count = count + 1
+    }
+  }
+}
+
+flow Checkout(gw: PaymentGateway = StripeGateway()) {
+  orders = OrderService()
+  audit  = AuditLog()
+
+  orders.pay    feeds   gw.charge    under fastQueue
+  gw.charged    feeds   orders.confirmed under fastQueue
+  gw.charged    informs audit.record under lossyLog
+}
+`,
+  },
+];
+
+export interface PlaygroundServerOptions {
+  port?: number;
+  host?: string;
+  baseDir?: string;
+}
+
+export interface PlaygroundServerHandle {
+  url: string;
+  host: string;
+  port: number;
+  close(): Promise<void>;
+}
+
+function readJsonBody(req: IncomingMessage, maxBytes = 512 * 1024): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Request payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (e: any) {
+        reject(new Error(`Invalid JSON body: ${e?.message ?? e}`));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(body);
+}
+
+function createSandboxDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "statescript-pg-"));
+  const sampleLogs = [
+    { service: "api", ms: 42, ok: true },
+    { service: "db", ms: 540, ok: true },
+    { service: "api", ms: 350, ok: false },
+    { service: "auth", ms: 120, ok: true },
+    { service: "db", ms: 85, ok: true },
+  ];
+  writeFileSync(join(dir, "logs.json"), JSON.stringify(sampleLogs, null, 2) + "\n", "utf8");
+  writeFileSync(
+    join(dir, "logs.jsonl"),
+    sampleLogs.map((r) => JSON.stringify(r)).join("\n") + "\n",
+    "utf8",
+  );
+  writeFileSync(
+    join(dir, "notes.txt"),
+    "StateScript v0.2.0 sandbox workspace\nTry editing code & inline tests!\n",
+    "utf8",
+  );
+  return dir;
+}
+
+function makeSafeHostOptions(sandboxDir: string): HostOptions {
+  return {
+    cwd: sandboxDir,
+    fuelLimit: 500_000,
+    maxHostCalls: 200,
+    shMocks: {},
+  };
+}
+
+function compileSourceForPlayground(source: string, baseDir: string) {
+  const ast = resolveProgramImports(parse(source), { baseDir });
+  const checked = check(ast);
+  const errors = checked.diagnostics.filter((d) => d.severity === "error");
+  if (errors.length > 0) {
+    const err = new Error(errors.map((e) => e.message).join("\n"));
+    (err as any).diagnostics = checked.diagnostics;
+    throw err;
+  }
+  const isFlow = ast.flows.length > 0;
+  const mermaid = isFlow ? flowToMermaid(ast.flows[0]) : toMermaid(checked);
+  const wasm = isFlow ? new Uint8Array(0) : emitWasm(checked);
+  const manifest = isFlow ? null : readManifest(wasm);
+  return { ast, checked, wasm, mermaid, manifest, isFlow };
+}
+
+function analyzeWithLsp(source: string, baseDir: string) {
+  const lsp = new LspServer();
+  const uri = "file:///playground/main.st";
+  lsp.handleMessage({
+    jsonrpc: "2.0",
+    method: "textDocument/didOpen",
+    params: { textDocument: { uri, languageId: "statescript", version: 1, text: source } },
+  });
+  const notes = lsp.drainNotifications();
+  const diagNote = notes.find((n) => n.method === "textDocument/publishDiagnostics");
+  const diagnostics = diagNote?.params?.diagnostics ?? [];
+
+  let mermaid = "";
+  let wasmBytes = 0;
+  let manifest: unknown = null;
+  let isFlow = false;
+  let hasTests = false;
+  let inputs: Array<{ name: string; type: string; hasDefault: boolean }> = [];
+
+  try {
+    const compiled = compileSourceForPlayground(source, baseDir);
+    mermaid = compiled.mermaid;
+    wasmBytes = compiled.wasm.byteLength;
+    manifest = compiled.manifest;
+    isFlow = compiled.isFlow;
+    hasTests = compiled.ast.tests.length > 0;
+    inputs = compiled.ast.inputs.map((i) => ({
+      name: i.name,
+      type: i.type,
+      hasDefault: i.defaultExpr !== undefined,
+    }));
+  } catch {
+    // Diagnostics already captured via LspServer
+  }
+
+  return { diagnostics, mermaid, wasmBytes, manifest, isFlow, hasTests, inputs };
+}
+
+export async function startPlaygroundServer(
+  options: PlaygroundServerOptions = {},
+): Promise<PlaygroundServerHandle> {
+  const host = options.host ?? "127.0.0.1";
+  const requestedPort = options.port ?? 4173;
+  const baseDir = options.baseDir ?? process.cwd();
+  const sandboxDir = createSandboxDir();
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", `http://${host}`);
+      const path = url.pathname;
+
+      if (req.method === "GET" && path === "/") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(PLAYGROUND_HTML);
+        return;
+      }
+
+      if (req.method === "GET" && path === "/api/examples") {
+        sendJson(res, 200, { examples: PLAYGROUND_EXAMPLES });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/lsp/analyze") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        sendJson(res, 200, analyzeWithLsp(source, baseDir));
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/lsp/complete") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const line = Number(body.line ?? 0);
+        const character = Number(body.character ?? 0);
+        const lsp = new LspServer();
+        const uri = "file:///playground/main.st";
+        lsp.handleMessage({
+          jsonrpc: "2.0",
+          method: "textDocument/didOpen",
+          params: { textDocument: { uri, languageId: "statescript", version: 1, text: source } },
+        });
+        lsp.drainNotifications();
+        const resp = lsp.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "textDocument/completion",
+          params: { textDocument: { uri }, position: { line, character } },
+        });
+        const items = Array.isArray(resp?.result) ? resp.result : (resp?.result?.items ?? []);
+        sendJson(res, 200, { items });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/lsp/hover") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const line = Number(body.line ?? 0);
+        const character = Number(body.character ?? 0);
+        const lsp = new LspServer();
+        const uri = "file:///playground/main.st";
+        lsp.handleMessage({
+          jsonrpc: "2.0",
+          method: "textDocument/didOpen",
+          params: { textDocument: { uri, languageId: "statescript", version: 1, text: source } },
+        });
+        lsp.drainNotifications();
+        const resp = lsp.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "textDocument/hover",
+          params: { textDocument: { uri }, position: { line, character } },
+        });
+        sendJson(res, 200, { contents: resp?.result?.contents?.value ?? null });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/fmt") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        sendJson(res, 200, { formatted: formatStateScript(source) });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/init") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const inputs = body.inputs && typeof body.inputs === "object" ? body.inputs : {};
+        const compiled = compileSourceForPlayground(source, baseDir);
+        if (compiled.isFlow) {
+          const runner = new FlowRunner(compiled.ast);
+          sendJson(res, 200, {
+            ok: true,
+            isFlow: true,
+            mermaid: compiled.mermaid,
+            wasmBytes: 0,
+            flowSummary: runner.summary(),
+          });
+          return;
+        }
+        const hostOpts = makeSafeHostOptions(sandboxDir);
+        const step = initMachine(compiled.wasm, inputs, hostOpts);
+        sendJson(res, 200, {
+          ok: step.ok,
+          isFlow: false,
+          mermaid: compiled.mermaid,
+          wasmBytes: compiled.wasm.byteLength,
+          snapshot: step.snapshot,
+          views: step.views ?? {},
+          emits: step.emits,
+          ptyOutput: step.ptyOutput,
+          output: step.output,
+          done: step.done,
+          refused: step.refused ?? null,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/step") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const compiled = compileSourceForPlayground(source, baseDir);
+        if (compiled.isFlow) {
+          const runner = new FlowRunner(compiled.ast);
+          const events = Array.isArray(body.flowEvents) ? body.flowEvents : [];
+          for (const ev of events) {
+            if (ev?.node && ev?.name) {
+              runner.send(String(ev.node), {
+                name: String(ev.name),
+                args: Array.isArray(ev.args) ? ev.args : [],
+              });
+            }
+          }
+          sendJson(res, 200, {
+            ok: true,
+            isFlow: true,
+            flowSummary: runner.summary(),
+          });
+          return;
+        }
+        const snapshot = body.snapshot as Snapshot;
+        const ev = body.event as { name: string; args?: unknown[] };
+        if (!snapshot || !ev?.name) {
+          sendJson(res, 400, { ok: false, error: "Missing snapshot or event.name" });
+          return;
+        }
+        const hostOpts = makeSafeHostOptions(sandboxDir);
+        const step = stepMachine(
+          compiled.wasm,
+          snapshot,
+          { name: String(ev.name), args: Array.isArray(ev.args) ? ev.args : [] },
+          hostOpts,
+        );
+        sendJson(res, 200, {
+          ok: step.ok,
+          isFlow: false,
+          snapshot: step.snapshot,
+          views: step.views ?? {},
+          emits: step.emits,
+          ptyOutput: step.ptyOutput,
+          output: step.output,
+          done: step.done,
+          refused: step.refused ?? null,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/test") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const includeDoctests = Boolean(body.includeDoctests ?? true);
+        const hostOpts = makeSafeHostOptions(sandboxDir);
+        const result = runInlineTests(source, {
+          includeDoctests,
+          baseDir,
+          hostOptions: hostOpts,
+        });
+        sendJson(res, 200, { ok: result.failed === 0, ...result });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/verify") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const maxDepth = Math.min(24, Math.max(1, Number(body.maxDepth ?? 12)));
+        const maxStates = Math.min(5000, Math.max(10, Number(body.maxStates ?? 1500)));
+        const inputs = body.inputs && typeof body.inputs === "object" ? body.inputs : {};
+        const compiled = compileSourceForPlayground(source, baseDir);
+        if (compiled.isFlow) {
+          sendJson(res, 200, {
+            ok: true,
+            statesExplored: 0,
+            transitionsExplored: 0,
+            terminalStates: [],
+            exhaustive: true,
+            note: "Flow static topology & channel safety checked cleanly; single-machine BFS verify applies to machines/protocols.",
+          });
+          return;
+        }
+        const hostOpts = makeSafeHostOptions(sandboxDir);
+        const report = verifyWasm(compiled.wasm, {
+          maxDepth,
+          maxStates,
+          inputs,
+          hostOptions: hostOpts,
+        });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/export") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const format = String(body.format ?? "lean");
+        const compiled = compileSourceForPlayground(source, baseDir);
+        let content = "";
+        if (format === "lean") {
+          content = emitLean4(compiled.checked);
+        } else if (format === "tla") {
+          content = emitTlaPlus(compiled.checked);
+        } else if (format === "smt") {
+          content = emitSmtLib(compiled.checked);
+        } else if (format === "bindgen") {
+          if (compiled.isFlow) {
+            content = "// bindgen generates typed single-machine wrappers; select a machine or protocol example.\n";
+          } else {
+            content = generateTypeScriptBindings(compiled.wasm, {
+              name: "PlaygroundMachine",
+              inlineWasm: false,
+            });
+          }
+        } else if (format === "manifest") {
+          content = JSON.stringify(compiled.manifest ?? { flow: compiled.ast.flows[0]?.name }, null, 2);
+        } else {
+          sendJson(res, 400, { ok: false, error: `Unknown export format '${format}'` });
+          return;
+        }
+        sendJson(res, 200, { ok: true, format, content });
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: `Not found: ${path}` });
+    } catch (err: any) {
+      sendJson(res, 400, {
+        ok: false,
+        error: err?.message ?? String(err),
+        diagnostics: err?.diagnostics ?? undefined,
+      });
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(requestedPort, host, () => resolve());
+  });
+
+  const addr = server.address();
+  const actualPort = typeof addr === "object" && addr ? addr.port : requestedPort;
+  const displayHost = host === "0.0.0.0" ? "127.0.0.1" : host;
+
+  return {
+    url: `http://${displayHost}:${actualPort}`,
+    host,
+    port: actualPort,
+    close(): Promise<void> {
+      return new Promise((resolve, reject) => {
+        server.close((err) => {
+          try {
+            rmSync(sandboxDir, { recursive: true, force: true });
+          } catch {
+            // ignore cleanup errors
+          }
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    },
+  };
+}
+
+const PLAYGROUND_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StateScript Playground</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --panel-alt: #1c222b;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --accent-soft: rgba(88, 166, 255, 0.14);
+      --green: #3fb950;
+      --green-soft: rgba(63, 185, 80, 0.15);
+      --red: #f85149;
+      --red-soft: rgba(248, 81, 73, 0.15);
+      --amber: #d29922;
+      --amber-soft: rgba(210, 153, 34, 0.16);
+      --purple: #bc8cff;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; width: 100%;
+      background: var(--bg); color: var(--text); font-family: var(--sans);
+      overflow: hidden;
+    }
+    body { display: flex; flex-direction: column; }
+    header {
+      height: 52px; padding: 0 14px;
+      background: var(--panel); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+    }
+    .brand {
+      font-weight: 700; font-size: 15px; letter-spacing: -0.01em;
+      display: flex; align-items: center; gap: 8px; margin-right: 6px;
+    }
+    .brand-tag {
+      font-size: 11px; font-weight: 600; color: var(--accent);
+      background: var(--accent-soft); padding: 2px 7px; border-radius: 999px;
+      border: 1px solid rgba(88, 166, 255, 0.35);
+    }
+    select, button, input {
+      font-family: var(--sans); font-size: 13px; color: var(--text);
+      background: var(--panel-alt); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 10px; outline: none;
+    }
+    select:hover, button:hover { border-color: #484f58; }
+    button { cursor: pointer; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+    button.primary { background: #238636; border-color: #2ea043; color: #fff; }
+    button.primary:hover { background: #2ea043; }
+    button.accent { background: #1f6feb; border-color: #388bfd; color: #fff; }
+    button.accent:hover { background: #388bfd; }
+    button.ghost { background: transparent; }
+    button.sm { padding: 4px 8px; font-size: 12px; }
+    .spacer { flex: 1; }
+    .pill {
+      font-family: var(--mono); font-size: 11px; padding: 3px 8px;
+      border-radius: 999px; border: 1px solid var(--border); background: var(--bg);
+      color: var(--muted); white-space: nowrap;
+    }
+    .pill.ok { color: var(--green); border-color: rgba(63, 185, 80, 0.4); background: var(--green-soft); }
+    .pill.err { color: var(--red); border-color: rgba(248, 81, 73, 0.4); background: var(--red-soft); }
+    .pill.warn { color: var(--amber); border-color: rgba(210, 153, 34, 0.4); background: var(--amber-soft); }
+
+    main {
+      flex: 1; display: grid; grid-template-columns: 1.08fr 0.92fr;
+      min-height: 0; overflow: hidden;
+    }
+    .pane { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .pane-left { border-right: 1px solid var(--border); }
+    .subbar {
+      height: 36px; padding: 0 12px;
+      background: var(--panel); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted);
+      flex-shrink: 0;
+    }
+    .editor-wrap { flex: 1; position: relative; min-height: 0; }
+    #editor { width: 100%; height: 100%; }
+    #fallback-editor {
+      display: none; width: 100%; height: 100%; resize: none; border: 0;
+      background: var(--bg); color: var(--text); font-family: var(--mono);
+      font-size: 13px; line-height: 1.5; padding: 12px; outline: none;
+    }
+    .diag-bar {
+      max-height: 120px; overflow-y: auto; border-top: 1px solid var(--border);
+      background: var(--panel); padding: 6px 12px; font-family: var(--mono); font-size: 12px;
+      display: none;
+    }
+    .diag-item { padding: 3px 0; display: flex; gap: 8px; }
+    .diag-err { color: var(--red); }
+    .diag-warn { color: var(--amber); }
+
+    .tabs {
+      display: flex; background: var(--panel); border-bottom: 1px solid var(--border);
+      padding: 0 8px; gap: 4px; flex-shrink: 0; height: 38px; align-items: flex-end;
+    }
+    .tab {
+      border: none; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0;
+      background: transparent; color: var(--muted); padding: 8px 12px; font-size: 13px;
+    }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); background: var(--bg); }
+    .tab-panel { display: none; flex: 1; overflow-y: auto; padding: 14px; gap: 12px; flex-direction: column; }
+    .tab-panel.active { display: flex; }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px;
+    }
+    .card-title {
+      font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+      color: var(--muted); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between;
+    }
+    #mermaid-box {
+      background: #0b0f15; border-radius: 6px; padding: 12px;
+      min-height: 150px; overflow: auto; display: flex; justify-content: center;
+    }
+    #mermaid-box svg { max-width: 100%; height: auto; }
+    .event-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .event-btn {
+      background: var(--accent-soft); border-color: rgba(88, 166, 255, 0.4); color: #9ecbff;
+      font-family: var(--mono); font-size: 12px;
+    }
+    .event-btn:hover { background: rgba(88, 166, 255, 0.25); }
+    .timer-btn {
+      background: var(--amber-soft); border-color: rgba(210, 153, 34, 0.45); color: #f2cc60;
+      font-family: var(--mono); font-size: 12px;
+    }
+    .timer-btn:hover { background: rgba(210, 153, 34, 0.28); }
+    .kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+    .kv-item {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+    }
+    .kv-key { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .kv-val { font-family: var(--mono); font-size: 14px; color: var(--text); margin-top: 2px; word-break: break-word; }
+    pre.code {
+      margin: 0; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+      padding: 10px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
+      overflow-x: auto; white-space: pre-wrap; word-break: break-word;
+    }
+    .test-item {
+      border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px;
+      background: var(--bg); margin-bottom: 8px;
+    }
+    .test-item.pass { border-left: 3px solid var(--green); }
+    .test-item.fail { border-left: 3px solid var(--red); }
+    .test-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
+    .test-err { font-family: var(--mono); font-size: 12px; color: var(--red); margin-top: 6px; white-space: pre-wrap; }
+    .hint {
+      font-size: 12px; color: var(--muted); background: var(--accent-soft);
+      border: 1px solid rgba(88, 166, 255, 0.25); border-radius: 6px; padding: 8px 10px;
+    }
+    .export-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .export-bar button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+    @media (max-width: 960px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+      .pane-left { border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>StateScript</span>
+      <span class="brand-tag">v0.2.0 Playground</span>
+    </div>
+    <select id="example-select" title="Load example"></select>
+    <button id="btn-run" class="primary" title="Compile & Run (Ctrl/Cmd+Enter)">▶ Run / Reset</button>
+    <button id="btn-test" class="accent" title="Run Inline Tests (Ctrl/Cmd+Shift+Enter)">✓ Run Tests</button>
+    <button id="btn-verify" title="Exhaustive Model Check">◈ Verify</button>
+    <button id="btn-fmt" class="ghost" title="Format code (Shift+Alt+F)">Format</button>
+    <div class="spacer"></div>
+    <span id="wasm-pill" class="pill">0 B .wasm</span>
+    <span id="lsp-pill" class="pill ok">LSP Ready</span>
+  </header>
+
+  <main>
+    <section class="pane pane-left">
+      <div class="subbar">
+        <span id="example-desc">Interactive WASM compiler, live IntelliSense, and inline test runner.</span>
+        <span class="spacer"></span>
+        <span>Ctrl+Space: IntelliSense · Hover: Docs</span>
+      </div>
+      <div class="editor-wrap">
+        <div id="editor"></div>
+        <textarea id="fallback-editor" spellcheck="false"></textarea>
+      </div>
+      <div id="diag-bar" class="diag-bar"></div>
+    </section>
+
+    <section class="pane">
+      <div class="tabs">
+        <button class="tab active" data-tab="runner">Runner &amp; Diagram</button>
+        <button class="tab" data-tab="tests" id="tab-tests">Tests</button>
+        <button class="tab" data-tab="verify" id="tab-verify">Verify</button>
+        <button class="tab" data-tab="export">Export</button>
+      </div>
+
+      <div id="panel-runner" class="tab-panel active">
+        <div class="card">
+          <div class="card-title">
+            <span>Live Statechart / Flow</span>
+            <span id="state-pill" class="pill">idle</span>
+          </div>
+          <div id="mermaid-box"><span style="color:var(--muted);font-size:12px;">Click Run to inspect live statechart</span></div>
+        </div>
+
+        <div class="card" id="events-card">
+          <div class="card-title">
+            <span>Dispatch Event / Virtual Clock</span>
+            <input id="event-args" type="text" placeholder='Optional args, e.g. "Coffee", 6 or ["alice"]' style="width:240px;padding:3px 8px;font-size:12px;font-family:var(--mono);" />
+          </div>
+          <div id="events-list" class="event-row"></div>
+          <div id="refused-box" style="margin-top:8px;display:none;" class="test-err"></div>
+        </div>
+
+        <div class="card" id="views-card" style="display:none;">
+          <div class="card-title"><span>Live Views (WASM)</span></div>
+          <div id="views-grid" class="kv-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><span>Durable State &amp; Output</span></div>
+          <div id="vars-grid" class="kv-grid" style="margin-bottom:8px;"></div>
+          <pre id="output-box" class="code" style="display:none;"></pre>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Snapshot &amp; Hash-Chained Journal</span>
+            <span id="journal-pill" class="pill">0 entries</span>
+          </div>
+          <pre id="snapshot-box" class="code">Click "Run / Reset" to initialize the WASM machine.</pre>
+        </div>
+      </div>
+
+      <div id="panel-tests" class="tab-panel">
+        <div class="hint">
+          You can edit or add <code>test "name" { ... }</code> blocks directly in the left editor and click <strong>Run Tests</strong> (<code>Ctrl/Cmd+Shift+Enter</code>). Virtual clock timers (<code>run.advance(24h)</code>) run instantaneously.
+        </div>
+        <div id="tests-summary" style="font-size:13px;font-weight:600;"></div>
+        <div id="tests-list"></div>
+      </div>
+
+      <div id="panel-verify" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span>Exhaustive BFS Model Checker</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <label style="font-size:11px;color:var(--muted);">Depth <input id="verify-depth" type="number" value="12" min="1" max="24" style="width:56px;padding:2px 6px;" /></label>
+              <label style="font-size:11px;color:var(--muted);">Max States <input id="verify-states" type="number" value="1500" min="10" max="5000" style="width:74px;padding:2px 6px;" /></label>
+              <button id="btn-verify-run" class="sm accent">Run Verify</button>
+            </div>
+          </div>
+          <div id="verify-output" style="font-size:13px;color:var(--muted);">
+            Click <strong>Verify</strong> to exhaustively check <code>invariant</code>, <code>ensure</code>, and <code>eventually</code> properties over the compiled <code>.wasm</code>.
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-export" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span>Formal Models, TypeScript Bindings &amp; Manifest</span>
+            <button id="btn-copy-export" class="sm">Copy</button>
+          </div>
+          <div class="export-bar">
+            <button class="sm active" data-export="lean">Lean 4</button>
+            <button class="sm" data-export="tla">TLA+</button>
+            <button class="sm" data-export="smt">Z3 SMT-LIB2</button>
+            <button class="sm" data-export="bindgen">TypeScript bindgen</button>
+            <button class="sm" data-export="manifest">.wasm Manifest</button>
+          </div>
+          <pre id="export-box" class="code">Select a format to export from the current source.</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
+  <script>
+    (function() {
+      let examples = [];
+      let editor = null;
+      let useFallback = false;
+      let currentSnapshot = null;
+      let currentMermaid = "";
+      let currentIsFlow = false;
+      let flowEvents = [];
+      let activeExportFormat = "lean";
+      let analyzeTimer = null;
+      let mermaidCounter = 0;
+
+      if (window.mermaid) {
+        window.mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "loose" });
+      }
+
+      const fallbackEl = document.getElementById("fallback-editor");
+      function getSource() {
+        return useFallback ? fallbackEl.value : (editor ? editor.getValue() : "");
+      }
+      function setSource(src) {
+        if (useFallback) fallbackEl.value = src;
+        else if (editor) editor.setValue(src);
+      }
+
+      async function api(path, body) {
+        const res = await fetch(path, {
+          method: body ? "POST" : "GET",
+          headers: body ? { "Content-Type": "application/json" } : undefined,
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+        return data;
+      }
+
+      function parseEventArgs(raw) {
+        const s = raw.trim();
+        if (!s) return [];
+        try {
+          const parsed = JSON.parse(s.startsWith("[") ? s : "[" + s + "]");
+          return Array.isArray(parsed) ? parsed : [parsed];
+        } catch {
+          return s.split(",").map(p => {
+            const t = p.trim();
+            if (t === "true") return true;
+            if (t === "false") return false;
+            if (t === "null") return null;
+            if (/^-?\\d+(\\.\\d+)?$/.test(t)) return Number(t);
+            return t.replace(/^["']|["']$/g, "");
+          });
+        }
+      }
+
+      function highlightMermaid(mermaidSrc, activeState) {
+        if (!mermaidSrc) return "";
+        if (!activeState || !mermaidSrc.includes("stateDiagram")) return mermaidSrc;
+        const safe = String(activeState).replace(/[^a-zA-Z0-9_]/g, "");
+        if (!safe) return mermaidSrc;
+        return mermaidSrc + "\\n  classDef activeState fill:#1f6feb,stroke:#79c0ff,stroke-width:2.5px,color:#ffffff\\n  class " + safe + " activeState\\n";
+      }
+
+      async function renderMermaid(mermaidSrc, activeState) {
+        const box = document.getElementById("mermaid-box");
+        if (!mermaidSrc) {
+          box.innerHTML = '<span style="color:var(--muted);font-size:12px;">No diagram available (fix syntax errors first).</span>';
+          return;
+        }
+        const finalCode = highlightMermaid(mermaidSrc, activeState);
+        if (!window.mermaid) {
+          box.innerHTML = '<pre class="code">' + escapeHtml(finalCode) + '</pre>';
+          return;
+        }
+        try {
+          const id = "mmd_" + (++mermaidCounter);
+          const rendered = await window.mermaid.render(id, finalCode);
+          box.innerHTML = rendered.svg;
+        } catch (err) {
+          box.innerHTML = '<pre class="code">' + escapeHtml(finalCode) + '</pre>';
+        }
+      }
+
+      function escapeHtml(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+
+      function renderDiagnostics(diagnostics) {
+        const pill = document.getElementById("lsp-pill");
+        const bar = document.getElementById("diag-bar");
+        const errs = diagnostics.filter(d => d.severity === 1);
+        const warns = diagnostics.filter(d => d.severity === 2);
+
+        if (errs.length > 0) {
+          pill.className = "pill err";
+          pill.textContent = errs.length + " error" + (errs.length > 1 ? "s" : "");
+        } else if (warns.length > 0) {
+          pill.className = "pill warn";
+          pill.textContent = warns.length + " warning" + (warns.length > 1 ? "s" : "");
+        } else {
+          pill.className = "pill ok";
+          pill.textContent = "LSP OK";
+        }
+
+        if (diagnostics.length === 0) {
+          bar.style.display = "none";
+          bar.innerHTML = "";
+        } else {
+          bar.style.display = "block";
+          bar.innerHTML = diagnostics.map(d => {
+            const line = (d.range?.start?.line ?? 0) + 1;
+            const col = (d.range?.start?.character ?? 0) + 1;
+            const cls = d.severity === 1 ? "diag-err" : "diag-warn";
+            const tag = d.severity === 1 ? "ERR" : "WARN";
+            return '<div class="diag-item ' + cls + '"><span>[' + tag + ' ' + line + ':' + col + ']</span><span>' + escapeHtml(d.message) + '</span></div>';
+          }).join("");
+        }
+
+        if (editor && window.monaco) {
+          const model = editor.getModel();
+          if (model) {
+            const markers = diagnostics.map(d => ({
+              severity: d.severity === 1 ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
+              message: d.message,
+              startLineNumber: (d.range?.start?.line ?? 0) + 1,
+              startColumn: (d.range?.start?.character ?? 0) + 1,
+              endLineNumber: (d.range?.end?.line ?? d.range?.start?.line ?? 0) + 1,
+              endColumn: Math.max(2, (d.range?.end?.character ?? 0) + 1),
+            }));
+            monaco.editor.setModelMarkers(model, "statescript-lsp", markers);
+          }
+        }
+      }
+
+      async function analyzeLive() {
+        try {
+          const data = await api("/api/lsp/analyze", { source: getSource() });
+          renderDiagnostics(data.diagnostics || []);
+          document.getElementById("wasm-pill").textContent = data.isFlow
+            ? "Multi-Actor Flow"
+            : (data.wasmBytes ? data.wasmBytes + " B .wasm" : "— .wasm");
+          if (data.mermaid && data.mermaid !== currentMermaid) {
+            currentMermaid = data.mermaid;
+            await renderMermaid(currentMermaid, currentSnapshot?.state);
+          }
+        } catch (err) {
+          // ignore transient errors
+        }
+      }
+
+      function scheduleAnalyze() {
+        clearTimeout(analyzeTimer);
+        analyzeTimer = setTimeout(analyzeLive, 220);
+      }
+
+      function renderRunState(data) {
+        const statePill = document.getElementById("state-pill");
+        const eventsList = document.getElementById("events-list");
+        const refusedBox = document.getElementById("refused-box");
+        const viewsCard = document.getElementById("views-card");
+        const viewsGrid = document.getElementById("views-grid");
+        const varsGrid = document.getElementById("vars-grid");
+        const outputBox = document.getElementById("output-box");
+        const snapshotBox = document.getElementById("snapshot-box");
+        const journalPill = document.getElementById("journal-pill");
+
+        refusedBox.style.display = "none";
+
+        if (data.isFlow) {
+          currentIsFlow = true;
+          currentSnapshot = null;
+          statePill.className = "pill ok";
+          statePill.textContent = "FLOW READY";
+          eventsList.innerHTML = '<span style="color:var(--muted);font-size:12px;">Multi-actor flow validated. Send a node event via format <code>node:event</code> below or inspect the live topology above.</span>';
+          viewsCard.style.display = "none";
+          varsGrid.innerHTML = "";
+          outputBox.style.display = "none";
+          snapshotBox.textContent = JSON.stringify(data.flowSummary, null, 2);
+          journalPill.textContent = "flow";
+          return;
+        }
+
+        currentIsFlow = false;
+        currentSnapshot = data.snapshot;
+        const snap = data.snapshot;
+
+        if (data.done) {
+          statePill.className = "pill ok";
+          statePill.textContent = "FINAL: " + snap.state;
+        } else {
+          statePill.className = "pill warn";
+          statePill.textContent = "PAUSED: " + snap.state;
+        }
+
+        renderMermaid(currentMermaid, snap.state);
+
+        // Events & Timers
+        eventsList.innerHTML = "";
+        const allowed = snap.waiting?.events || [];
+        const timers = snap.waiting?.timers || [];
+
+        if (data.done) {
+          eventsList.innerHTML = '<span style="color:var(--green);font-size:12px;">Machine reached final state <code>' + escapeHtml(snap.state) + '</code>. Click <strong>Run / Reset</strong> to run again.</span>';
+        } else {
+          for (const evName of allowed) {
+            const btn = document.createElement("button");
+            btn.className = "event-btn sm";
+            btn.textContent = "⚡ " + evName;
+            btn.onclick = () => dispatchEvent(evName);
+            eventsList.appendChild(btn);
+          }
+          for (const t of timers) {
+            const btn = document.createElement("button");
+            btn.className = "timer-btn sm";
+            btn.textContent = "⏱ Fire " + t.kind + " (" + t.durationMs + "ms)";
+            btn.onclick = () => dispatchEvent(t.id, []);
+            eventsList.appendChild(btn);
+          }
+          if (allowed.length === 0 && timers.length === 0) {
+            eventsList.innerHTML = '<span style="color:var(--muted);font-size:12px;">No waiting events or timers.</span>';
+          }
+        }
+
+        if (data.refused) {
+          refusedBox.style.display = "block";
+          refusedBox.textContent = "Refused: " + JSON.stringify(data.refused);
+        }
+
+        // Views
+        const viewEntries = Object.entries(data.views || {});
+        if (viewEntries.length > 0) {
+          viewsCard.style.display = "block";
+          viewsGrid.innerHTML = viewEntries.map(([k, v]) =>
+            '<div class="kv-item"><div class="kv-key">view ' + escapeHtml(k) + '</div><div class="kv-val">' + escapeHtml(JSON.stringify(v)) + '</div></div>'
+          ).join("");
+        } else {
+          viewsCard.style.display = "none";
+        }
+
+        // Durable vars
+        const varEntries = Object.entries(snap.rootVars || {}).filter(([k]) => !k.startsWith("__"));
+        varsGrid.innerHTML = varEntries.length > 0
+          ? varEntries.map(([k, v]) =>
+              '<div class="kv-item"><div class="kv-key">var ' + escapeHtml(k) + '</div><div class="kv-val">' + escapeHtml(JSON.stringify(v)) + '</div></div>'
+            ).join("")
+          : '<span style="color:var(--muted);font-size:12px;">No top-level durable vars.</span>';
+
+        const outParts = [];
+        if (data.ptyOutput) outParts.push("PTY:\\n" + data.ptyOutput);
+        if (data.output !== undefined) outParts.push("Output: " + JSON.stringify(data.output, null, 2));
+        if (data.emits && data.emits.length > 0) outParts.push("Emits: " + JSON.stringify(data.emits, null, 2));
+        if (outParts.length > 0) {
+          outputBox.style.display = "block";
+          outputBox.textContent = outParts.join("\\n\\n");
+        } else {
+          outputBox.style.display = "none";
+        }
+
+        journalPill.textContent = (snap.journal?.length ?? 0) + " journal entries";
+        snapshotBox.textContent = JSON.stringify(snap, null, 2);
+      }
+
+      async function runMachine() {
+        switchTab("runner");
+        try {
+          const data = await api("/api/init", { source: getSource(), inputs: {} });
+          currentMermaid = data.mermaid || currentMermaid;
+          document.getElementById("wasm-pill").textContent = data.isFlow
+            ? "Multi-Actor Flow"
+            : data.wasmBytes + " B .wasm";
+          renderRunState(data);
+        } catch (err) {
+          document.getElementById("snapshot-box").textContent = "Error: " + err.message;
+        }
+      }
+
+      async function dispatchEvent(name, explicitArgs) {
+        if (!currentSnapshot) return;
+        const args = explicitArgs !== undefined
+          ? explicitArgs
+          : parseEventArgs(document.getElementById("event-args").value);
+        try {
+          const data = await api("/api/step", {
+            source: getSource(),
+            snapshot: currentSnapshot,
+            event: { name, args },
+          });
+          renderRunState(data);
+        } catch (err) {
+          const refusedBox = document.getElementById("refused-box");
+          refusedBox.style.display = "block";
+          refusedBox.textContent = "Step error: " + err.message;
+        }
+      }
+
+      async function runTests() {
+        switchTab("tests");
+        const summary = document.getElementById("tests-summary");
+        const list = document.getElementById("tests-list");
+        const tabBtn = document.getElementById("tab-tests");
+        summary.textContent = "Running inline tests...";
+        list.innerHTML = "";
+        try {
+          const data = await api("/api/test", { source: getSource(), includeDoctests: true });
+          const total = data.passed + data.failed;
+          tabBtn.textContent = total > 0 ? "Tests (" + data.passed + "/" + total + ")" : "Tests";
+          if (total === 0) {
+            summary.innerHTML = '<span style="color:var(--muted);">No <code>test "..." { ... }</code> blocks in this file yet. Add one in the editor!</span>';
+            return;
+          }
+          summary.innerHTML = data.failed === 0
+            ? '<span style="color:var(--green);">✓ All ' + data.passed + ' test' + (data.passed === 1 ? '' : 's') + ' passed</span>'
+            : '<span style="color:var(--red);">✗ ' + data.failed + ' failed</span>, ' + data.passed + ' passed';
+          list.innerHTML = data.results.map(r =>
+            '<div class="test-item ' + (r.passed ? 'pass' : 'fail') + '">' +
+              '<div class="test-head"><span>' + (r.passed ? '✓ ' : '✗ ') + escapeHtml(r.name) + '</span><span style="color:var(--muted);font-weight:400;font-family:var(--mono);font-size:11px;">' + r.durationMs + 'ms</span></div>' +
+              (r.error ? '<div class="test-err">' + escapeHtml(r.error) + '</div>' : '') +
+            '</div>'
+          ).join("");
+        } catch (err) {
+          tabBtn.textContent = "Tests (!)";
+          summary.innerHTML = '<span style="color:var(--red);">Test runner error</span>';
+          list.innerHTML = '<div class="test-err">' + escapeHtml(err.message) + '</div>';
+        }
+      }
+
+      async function runVerify() {
+        switchTab("verify");
+        const out = document.getElementById("verify-output");
+        out.innerHTML = "Running exhaustive BFS verification...";
+        try {
+          const maxDepth = Number(document.getElementById("verify-depth").value || 12);
+          const maxStates = Number(document.getElementById("verify-states").value || 1500);
+          const data = await api("/api/verify", { source: getSource(), maxDepth, maxStates });
+          if (data.note) {
+            out.innerHTML = '<div class="pill ok" style="display:inline-block;margin-bottom:8px;">FLOW CHECKED</div><div>' + escapeHtml(data.note) + '</div>';
+            return;
+          }
+          if (data.ok) {
+            out.innerHTML =
+              '<div class="pill ok" style="display:inline-block;margin-bottom:10px;">✓ VERIFIED SAFE &amp; LIVE</div>' +
+              '<div class="kv-grid">' +
+                '<div class="kv-item"><div class="kv-key">States Explored</div><div class="kv-val">' + data.statesExplored + '</div></div>' +
+                '<div class="kv-item"><div class="kv-key">Transitions</div><div class="kv-val">' + data.transitionsExplored + '</div></div>' +
+                '<div class="kv-item"><div class="kv-key">Exhaustive</div><div class="kv-val">' + data.exhaustive + '</div></div>' +
+                '<div class="kv-item"><div class="kv-key">Terminal States</div><div class="kv-val">' + escapeHtml((data.terminalStates || []).join(", ") || "none") + '</div></div>' +
+              '</div>';
+          } else {
+            const v = data.violation || {};
+            const steps = (v.counterexample || []).map((s, idx) =>
+              (idx + 1) + ". " + s.from + " --(" + s.event + (s.args?.length ? "(" + JSON.stringify(s.args) + ")" : "") + ")--> " + (s.to || "VIOLATION")
+            ).join("\\n");
+            out.innerHTML =
+              '<div class="pill err" style="display:inline-block;margin-bottom:10px;">✗ VIOLATION FOUND (' + escapeHtml(v.kind || "error") + ')</div>' +
+              '<div class="test-err" style="margin-bottom:10px;">' + escapeHtml(v.message || "Property violated") + '</div>' +
+              '<div class="card-title"><span>Shortest Counterexample Trace</span></div>' +
+              '<pre class="code">' + escapeHtml(steps || "(at initial state)") + '</pre>';
+          }
+        } catch (err) {
+          out.innerHTML = '<div class="test-err">' + escapeHtml(err.message) + '</div>';
+        }
+      }
+
+      async function runExport(format) {
+        activeExportFormat = format || activeExportFormat;
+        document.querySelectorAll("[data-export]").forEach(b => {
+          b.classList.toggle("active", b.getAttribute("data-export") === activeExportFormat);
+        });
+        const box = document.getElementById("export-box");
+        box.textContent = "Generating " + activeExportFormat + "...";
+        try {
+          const data = await api("/api/export", { source: getSource(), format: activeExportFormat });
+          box.textContent = data.content;
+        } catch (err) {
+          box.textContent = "Export error: " + err.message;
+        }
+      }
+
+      async function formatEditor() {
+        try {
+          const data = await api("/api/fmt", { source: getSource() });
+          if (data.formatted && data.formatted !== getSource()) {
+            setSource(data.formatted);
+          }
+        } catch (err) {
+          // ignore
+        }
+      }
+
+      function switchTab(name) {
+        document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.getAttribute("data-tab") === name));
+        document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === "panel-" + name));
+        if (name === "export") runExport(activeExportFormat);
+      }
+
+      function registerStateScriptMonaco(monaco) {
+        monaco.languages.register({ id: "statescript" });
+        monaco.languages.setMonarchTokensProvider("statescript", {
+          keywords: [
+            "use","as","input","var","sealed","secret","policy","under","trait","has",
+            "contract","view","machine","protocol","flow","state","final","entry","exit",
+            "on","after","every","run","repeat","until","retry","match","if","else","for",
+            "in","while","fn","return","emit","emits","accepts","fail","try","postpone",
+            "transact","sandbox","commit","rollback","errdefer","migrate","from",
+            "invariant","ensure","eventually","flag","grammar","frame","test","assert",
+            "feeds","gates","informs","triggers","cancels","true","false","null"
+          ],
+          tokenizer: {
+            root: [
+              [/\\/\\/\\/.*$/, "comment.doc"],
+              [/\\/\\/.*$/, "comment"],
+              [/<<<\\$?[a-zA-Z_]\\w*/, { token: "string.raw", next: "@rawBlock" }],
+              [/\\$\`/, { token: "string.shell", next: "@shell" }],
+              [/"([^"\\\\]|\\\\.)*"/, "string"],
+              [/\\b\\d+(\\.\\d+)?(ms|s|m|h|d|kb|mb|gb|x|%)\\b/, "number.unit"],
+              [/\\b\\d+(\\.\\d+)?\\b/, "number"],
+              [/->|=>|\\|/, "operator.arrow"],
+              [/[a-zA-Z_]\\w*/, { cases: { "@keywords": "keyword", "@default": "identifier" } }],
+            ],
+            rawBlock: [
+              [/[a-zA-Z_]\\w*>>>/, { token: "string.raw", next: "@pop" }],
+              [/./, "string.raw"],
+            ],
+            shell: [
+              [/\`/, { token: "string.shell", next: "@pop" }],
+              [/./, "string.shell"],
+            ],
+          },
+        });
+
+        monaco.languages.registerCompletionItemProvider("statescript", {
+          triggerCharacters: [".", "|", ">", " "],
+          provideCompletionItems: async (model, position) => {
+            try {
+              const data = await api("/api/lsp/complete", {
+                source: model.getValue(),
+                line: position.lineNumber - 1,
+                character: position.column - 1,
+              });
+              const word = model.getWordUntilPosition(position);
+              const range = {
+                startLineNumber: position.lineNumber,
+                endLineNumber: position.lineNumber,
+                startColumn: word.startColumn,
+                endColumn: word.endColumn,
+              };
+              const kindMap = {
+                3: monaco.languages.CompletionItemKind.Function,
+                6: monaco.languages.CompletionItemKind.Variable,
+                7: monaco.languages.CompletionItemKind.Class,
+                8: monaco.languages.CompletionItemKind.Interface,
+                9: monaco.languages.CompletionItemKind.Module,
+                10: monaco.languages.CompletionItemKind.Property,
+                13: monaco.languages.CompletionItemKind.Enum,
+                14: monaco.languages.CompletionItemKind.Keyword,
+              };
+              return {
+                suggestions: (data.items || []).map(it => ({
+                  label: it.label,
+                  kind: kindMap[it.kind] || monaco.languages.CompletionItemKind.Text,
+                  detail: it.detail || "",
+                  insertText: it.label,
+                  range,
+                })),
+              };
+            } catch {
+              return { suggestions: [] };
+            }
+          },
+        });
+
+        monaco.languages.registerHoverProvider("statescript", {
+          provideHover: async (model, position) => {
+            try {
+              const data = await api("/api/lsp/hover", {
+                source: model.getValue(),
+                line: position.lineNumber - 1,
+                character: position.column - 1,
+              });
+              if (!data.contents) return null;
+              return { contents: [{ value: data.contents }] };
+            } catch {
+              return null;
+            }
+          },
+        });
+      }
+
+      function initEditor(initialSource) {
+        if (typeof window.require === "function") {
+          window.require.config({ paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs" } });
+          window.require(["vs/editor/editor.main"], () => {
+            registerStateScriptMonaco(window.monaco);
+            editor = window.monaco.editor.create(document.getElementById("editor"), {
+              value: initialSource,
+              language: "statescript",
+              theme: "vs-dark",
+              minimap: { enabled: false },
+              fontSize: 13.5,
+              lineHeight: 21,
+              automaticLayout: true,
+              scrollBeyondLastLine: false,
+              tabSize: 2,
+              quickSuggestions: true,
+              suggestOnTriggerCharacters: true,
+            });
+            editor.onDidChangeModelContent(() => scheduleAnalyze());
+            editor.addCommand(window.monaco.KeyMod.CtrlCmd | window.monaco.KeyCode.Enter, () => runMachine());
+            editor.addCommand(window.monaco.KeyMod.CtrlCmd | window.monaco.KeyMod.Shift | window.monaco.KeyCode.Enter, () => runTests());
+            editor.addCommand(window.monaco.KeyMod.Shift | window.monaco.KeyMod.Alt | window.monaco.KeyCode.KeyF, () => formatEditor());
+            analyzeLive();
+            runMachine();
+          }, () => enableFallback(initialSource));
+        } else {
+          enableFallback(initialSource);
+        }
+      }
+
+      function enableFallback(initialSource) {
+        useFallback = true;
+        document.getElementById("editor").style.display = "none";
+        fallbackEl.style.display = "block";
+        fallbackEl.value = initialSource;
+        fallbackEl.addEventListener("input", scheduleAnalyze);
+        analyzeLive();
+        runMachine();
+      }
+
+      function loadExample(id) {
+        const ex = examples.find(e => e.id === id) || examples[0];
+        if (!ex) return;
+        document.getElementById("example-desc").textContent = ex.description;
+        document.getElementById("tab-tests").textContent = "Tests";
+        setSource(ex.source);
+        scheduleAnalyze();
+        runMachine();
+      }
+
+      // Wire UI controls
+      document.getElementById("example-select").addEventListener("change", e => loadExample(e.target.value));
+      document.getElementById("btn-run").addEventListener("click", runMachine);
+      document.getElementById("btn-test").addEventListener("click", runTests);
+      document.getElementById("btn-verify").addEventListener("click", runVerify);
+      document.getElementById("btn-verify-run").addEventListener("click", runVerify);
+      document.getElementById("btn-fmt").addEventListener("click", formatEditor);
+      document.getElementById("btn-copy-export").addEventListener("click", () => {
+        navigator.clipboard?.writeText(document.getElementById("export-box").textContent || "");
+      });
+      document.querySelectorAll(".tab").forEach(btn => {
+        btn.addEventListener("click", () => switchTab(btn.getAttribute("data-tab")));
+      });
+      document.querySelectorAll("[data-export]").forEach(btn => {
+        btn.addEventListener("click", () => runExport(btn.getAttribute("data-export")));
+      });
+
+      // Boot
+      api("/api/examples").then(data => {
+        examples = data.examples || [];
+        const sel = document.getElementById("example-select");
+        sel.innerHTML = examples.map(e =>
+          '<option value="' + escapeHtml(e.id) + '">' + escapeHtml(e.title) + ' — ' + escapeHtml(e.badge) + '</option>'
+        ).join("");
+        const first = examples[0];
+        document.getElementById("example-desc").textContent = first.description;
+        initEditor(first.source);
+      });
+    })();
+  </script>
+</body>
+</html>
+`;

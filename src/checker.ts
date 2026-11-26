@@ -210,9 +210,10 @@ export function check(rawProgram: Program): CheckedProgram {
     symbols.defs.push({ name: co.name, kind: "contract", detail: `contract ${co.name}`, span: co.span });
   }
 
-  // Expand `has TraitA, TraitB` and hierarchical `run ChildMachine(...)` on the outer program
-  effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
+  // Lower hierarchical `run ChildMachine(...)` FIRST so `expandTraits` sees every lowered
+  // child state (enabling `has Pausable` / `-> __prev__` history to resume exact child sub-states!)
   effectiveProgram = lowerChildRuns(effectiveProgram, rawProgram.machines, rawProgram.traits ?? [], diagnostics);
+  effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({

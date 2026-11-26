@@ -11,6 +11,7 @@ import {
   type StepResult,
 } from "./host.ts";
 import { parse } from "./parser.ts";
+import { resolveProgramImports } from "./modules.ts";
 import { buildPolicyTable, type PolicyTable } from "./policy.ts";
 
 export interface InlineTestOutcome {
@@ -70,9 +71,10 @@ class TestMachineHandle {
 
 export function runInlineTests(
   source: string,
-  options: { includeDoctests?: boolean; hostOptions?: HostOptions } = {},
+  options: { includeDoctests?: boolean; hostOptions?: HostOptions; baseDir?: string } = {},
 ): InlineTestSuiteResult {
-  const prog = parse(source);
+  const parsed = parse(source);
+  const prog = options.baseDir ? resolveProgramImports(parsed, { baseDir: options.baseDir }) : parsed;
   const checked = check(prog);
   const errs = checked.diagnostics.filter((d) => d.severity === "error");
   if (errs.length > 0) {
@@ -82,11 +84,30 @@ export function runInlineTests(
   const compiledMap = new Map<string, Uint8Array>();
   compiledMap.set("__default__", emitWasm(checked));
   for (const m of prog.machines) {
-    const sub: Program = { ...m.program, uses: [...prog.uses, ...m.program.uses] };
+    const sub: Program = {
+      ...m.program,
+      uses: [...prog.uses, ...m.program.uses],
+      policies: [...prog.policies, ...m.program.policies],
+      traits: [...prog.traits, ...m.program.traits],
+      contracts: [...prog.contracts, ...m.program.contracts],
+      fns: [...prog.fns, ...m.program.fns],
+      grammars: [...prog.grammars, ...m.program.grammars],
+      frames: [...prog.frames, ...m.program.frames],
+      machines: prog.machines.filter((other) => other.name !== m.name),
+    };
     compiledMap.set(m.name, emitWasm(check(sub)));
   }
   for (const p of prog.protocols) {
-    const sub: Program = { ...p.program, uses: [...prog.uses, ...p.program.uses] };
+    const sub: Program = {
+      ...p.program,
+      uses: [...prog.uses, ...p.program.uses],
+      policies: [...prog.policies, ...p.program.policies],
+      traits: [...prog.traits, ...p.program.traits],
+      contracts: [...prog.contracts, ...p.program.contracts],
+      fns: [...prog.fns, ...p.program.fns],
+      grammars: [...prog.grammars, ...p.program.grammars],
+      frames: [...prog.frames, ...p.program.frames],
+    };
     compiledMap.set(p.name, emitWasm(check(sub)));
   }
 
@@ -235,6 +256,26 @@ function executeTestBlock(
         return new TestMachineHandle(wasm, inputs, opts);
       }
       case "call": {
+        if (expr.callee.kind === "ident" && (expr.callee.name === "start" || expr.callee.name === "spawn")) {
+          let targetName = "__default__";
+          let inputs: Record<string, unknown> = {};
+          if (expr.args.length === 1) {
+            if (expr.args[0].kind === "ident" && compiledMap.has(expr.args[0].name)) {
+              targetName = expr.args[0].name;
+            } else {
+              const v = evalExpr(expr.args[0]);
+              if (typeof v === "string" && compiledMap.has(v)) targetName = v;
+              else if (v && typeof v === "object") inputs = v as Record<string, unknown>;
+            }
+          } else if (expr.args.length >= 2) {
+            targetName = expr.args[0].kind === "ident" ? expr.args[0].name : String(evalExpr(expr.args[0]));
+            const v = evalExpr(expr.args[1]);
+            if (v && typeof v === "object") inputs = v as Record<string, unknown>;
+          }
+          const wasm = compiledMap.get(targetName);
+          if (!wasm) throw new Error(`Unknown test target machine '${targetName}'`);
+          return new TestMachineHandle(wasm, inputs, { ...baseHostOptions });
+        }
         if (expr.callee.kind === "prop") {
           const target = evalExpr(expr.callee.object);
           const method = expr.callee.prop;

@@ -157,16 +157,33 @@ export function expandTraits(
     });
   }
 
+  const collectHandlerTargets = (gh: OnHandler): string[] => {
+    const targets: string[] = [];
+    if (gh.target?.state) targets.push(gh.target.state);
+    const walk = (stmts: Stmt[]) => {
+      for (const s of stmts) {
+        if (s.kind === "transition") targets.push(s.target.state);
+        else if (s.kind === "if") {
+          walk(s.thenBranch);
+          walk(s.elseBranch);
+        }
+      }
+    };
+    walk(gh.action);
+    return targets;
+  };
+
   // Attach global `on` and `after` handlers to every non-final host state that doesn't already handle them
   for (const st of mergedStates) {
     if (st.isFinal) continue;
     const existingEvents = new Set(st.onHandlers.map((h) => h.event));
     for (const gh of globalOns) {
       if (existingEvents.has(gh.event)) continue;
-      // Don't attach a self-entering global handler (e.g., `on pause -> paused`) onto `paused` itself
-      if (gh.target?.state === st.name) continue;
+      const targets = collectHandlerTargets(gh);
+      // Don't attach a self-entering global handler (e.g., `on pause { ... -> paused }`) onto `paused` itself
+      if (targets.includes(st.name)) continue;
       const action = [...gh.action];
-      if (gh.target && prevUsingStates.has(gh.target.state)) {
+      if (targets.some((t) => prevUsingStates.has(t))) {
         action.unshift({
           kind: "assign",
           name: "__prev_state",

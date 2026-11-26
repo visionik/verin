@@ -23,6 +23,7 @@ import {
   generateTypeScriptBindings,
   getAgentPrimer,
   formatStateScript,
+  startPlaygroundServer,
   type Snapshot,
 } from "./index.ts";
 
@@ -45,6 +46,7 @@ function usage(): never {
       "  statescript inspect <file.wasm>",
       "  statescript sim <file.st> [--seed 42] [--steps 500]",
       "  statescript flow <file.st> [--send node:event[:arg1,arg2]]",
+      "  statescript playground [--port 4173] [--host 127.0.0.1]",
       "  statescript lsp",
     ].join("\n"),
   );
@@ -58,6 +60,22 @@ if (cmd === "lsp") {
   startStdioLsp();
 } else if (cmd === "skill") {
   process.stdout.write(getAgentPrimer());
+} else if (cmd === "playground") {
+  let port = 4173;
+  let host = "127.0.0.1";
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--port" && args[i + 1]) port = Number(args[++i]);
+    if (args[i] === "--host" && args[i + 1]) host = args[++i];
+  }
+  startPlaygroundServer({ port, host, baseDir: process.cwd() }).then((handle) => {
+    console.log(`StateScript Playground listening at ${handle.url}`);
+    console.log("Press Ctrl+C to stop.");
+    const shutdown = () => {
+      handle.close().then(() => process.exit(0));
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
 } else {
   const file = args[1];
   if (!cmd || !file) usage();

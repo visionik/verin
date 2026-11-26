@@ -55,6 +55,13 @@ import {
 import { generateTypeScriptBindings, type BindgenOptions } from "./bindgen.ts";
 import { getAgentPrimer, AGENT_PRIMER } from "./skill.ts";
 import { formatStateScript } from "./fmt.ts";
+import {
+  startPlaygroundServer,
+  PLAYGROUND_EXAMPLES,
+  type PlaygroundExample,
+  type PlaygroundServerHandle,
+  type PlaygroundServerOptions,
+} from "./playground.ts";
 
 export {
   parse,
@@ -104,6 +111,8 @@ export {
   getAgentPrimer,
   AGENT_PRIMER,
   formatStateScript,
+  startPlaygroundServer,
+  PLAYGROUND_EXAMPLES,
 };
 
 export type {
@@ -141,6 +150,9 @@ export type {
   StdioProtocolHandle,
   StdioProtocolOptions,
   BindgenOptions,
+  PlaygroundExample,
+  PlaygroundServerHandle,
+  PlaygroundServerOptions,
 };
 
 export interface CompileOptions extends ModuleResolveOptions {}
