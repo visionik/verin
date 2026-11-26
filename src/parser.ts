@@ -1,5 +1,6 @@
 import type {
   ChildRunDecl,
+  ConcurrentRegionDecl,
   ContractDecl,
   EdgeDefDecl,
   EventSig,
@@ -18,6 +19,7 @@ import type {
   MatchPattern,
   MigrateDecl,
   OnHandler,
+  ParallelBranchDecl,
   Param,
   PipeStage,
   PolicyArg,
@@ -694,6 +696,17 @@ class Parser {
     return { name, dialect, source: rawTok.value, maxBytes, policyRef, span };
   }
 
+  private parsePolicyRefList(): PolicyRef[] {
+    this.expectKeyword("under");
+    const refs: PolicyRef[] = [this.parsePolicyRef()];
+    while (this.check(",")) {
+      this.advance();
+      this.skipNewlines();
+      refs.push(this.parsePolicyRef());
+    }
+    return refs;
+  }
+
   private parseMachineDecl(): MachineDecl {
     const span = this.expectKeyword("machine").span;
     const name = this.expect("ident").value;
@@ -704,15 +717,22 @@ class Parser {
       const cTok = this.expect("ident");
       contract = cTok.value;
     }
+    let underContexts: PolicyRef[] | undefined;
+    if (this.isKeyword("under")) {
+      underContexts = this.parsePolicyRefList();
+    }
     this.expect("{");
     const program = this.parseProgram(true);
     this.expect("}");
+    if (underContexts) {
+      program.underContexts = underContexts;
+    }
     for (const p of params) {
       if (!program.inputs.some((i) => i.name === p.name)) {
         program.inputs.push({ name: p.name, typeName: p.typeName, defaultExpr: p.defaultExpr, span });
       }
     }
-    return { name, contract, params, program, span };
+    return { name, contract, params, underContexts, program, span };
   }
 
   private parseProtocolDecl(): ProtocolDecl {
@@ -934,16 +954,102 @@ class Parser {
     return params;
   }
 
+  private isConcurrentRegionAhead(): boolean {
+    if (!(this.isKeyword("parallel") || this.isKeyword("race"))) return false;
+    if (this.peek(1).kind !== "{") return false;
+    let off = 2;
+    while (this.peek(off).kind === "newline" || this.peek(off).kind === ";") off++;
+    const first = this.peek(off);
+    if (first.kind !== "ident") return false;
+    const second = this.peek(off + 1);
+    if (second.kind === "{") return true; // inline region `kyc { state ... }`
+    if (second.kind === "=" && this.peek(off + 2).kind === "ident" && this.peek(off + 2).value === "run") {
+      return true; // `sec = run SecurityScan(...)`
+    }
+    return false;
+  }
+
+  private parseConcurrentRegionDecl(): ConcurrentRegionDecl {
+    const modeTok = this.advance();
+    const mode = modeTok.value as "parallel" | "race";
+    const span = modeTok.span;
+    this.expect("{");
+    this.skipSeps();
+    const branches: ParallelBranchDecl[] = [];
+    while (!this.check("}") && !this.check("eof")) {
+      const bTok = this.expect("ident");
+      const bSpan = bTok.span;
+      if (this.check("{")) {
+        this.advance();
+        const inlineProgram = this.parseProgram(true);
+        this.expect("}");
+        branches.push({
+          name: bTok.value,
+          args: [],
+          namedArgs: [],
+          inlineProgram,
+          span: bSpan,
+        });
+      } else {
+        this.expect("=");
+        this.expectKeyword("run");
+        const machine = this.expect("ident").value;
+        const args: Expr[] = [];
+        const namedArgs: Array<{ name: string; value: Expr }> = [];
+        if (this.check("(")) {
+          this.parseCallArgs(args, namedArgs);
+        }
+        branches.push({
+          name: bTok.value,
+          machine,
+          args,
+          namedArgs,
+          span: bSpan,
+        });
+      }
+      if (this.check(",")) this.advance();
+      this.skipSeps();
+    }
+    this.expect("}");
+
+    const handlers: OnHandler[] = [];
+    const timers: TimerHandler[] = [];
+    if (this.check("{")) {
+      this.advance();
+      this.skipSeps();
+      while (!this.check("}") && !this.check("eof")) {
+        if (this.isKeyword("on")) {
+          handlers.push(this.parseOnHandler());
+        } else if (this.isKeyword("after") || this.isKeyword("every")) {
+          timers.push(this.parseTimerHandler());
+        } else {
+          throw new ParseError(
+            `Expected 'on', 'after', or 'every' inside '${mode}' handler block, got '${this.peek().value}'`,
+            this.peek().span,
+          );
+        }
+        this.skipSeps();
+      }
+      this.expect("}");
+    }
+    return { mode, branches, handlers, timers, span };
+  }
+
   private parseStateDecl(isFinal: boolean): StateDecl {
     const span = isFinal ? this.expectKeyword("final").span : this.peek().span;
     this.expectKeyword("state");
     const name = this.expect("ident").value;
     const params = this.check("(") ? this.parseParamList() : [];
+    let underContexts: PolicyRef[] | undefined;
+    if (this.isKeyword("under")) {
+      underContexts = this.parsePolicyRefList();
+    }
 
     const state: StateDecl = {
       name,
       isFinal,
       params,
+      underContexts,
       vars: [],
       entry: [],
       exit: [],
@@ -970,6 +1076,8 @@ class Parser {
         state.vars.push(this.parseVarDecl(false));
       } else if (this.isKeyword("run") && this.peek(1).kind === "ident") {
         state.childRun = this.parseChildRunDecl();
+      } else if (this.isConcurrentRegionAhead()) {
+        state.concurrentRegion = this.parseConcurrentRegionDecl();
       } else if (this.isKeyword("on")) {
         state.onHandlers.push(this.parseOnHandler());
       } else if (this.isKeyword("after") || this.isKeyword("every")) {
@@ -1035,6 +1143,11 @@ class Parser {
       guard = this.parseExpr();
     }
 
+    let underContexts: PolicyRef[] | undefined;
+    if (this.isKeyword("under")) {
+      underContexts = this.parsePolicyRefList();
+    }
+
     let action: Stmt[] = [];
     let target: TransitionTarget | undefined;
 
@@ -1048,7 +1161,7 @@ class Parser {
       throw new ParseError("Expected '{' or '->' in 'on' handler", this.peek().span);
     }
 
-    return { event, params, guard, action, target, span };
+    return { event, params, guard, underContexts, action, target, span };
   }
 
   private parseTimerHandler(): TimerHandler {
@@ -1346,30 +1459,33 @@ class Parser {
   }
 
   private parsePipeStage(): PipeStage {
+    let stage: PipeStage;
     if (this.check("shell")) {
       const tok = this.advance();
-      return { kind: "shell", parts: parseShellCommand(tok.value) };
-    }
-
-    if (this.check("ident") && this.peek(1).kind === "=>") {
+      stage = { kind: "shell", parts: parseShellCommand(tok.value) };
+    } else if (this.check("ident") && this.peek(1).kind === "=>") {
       const param = this.advance().value;
       this.advance();
       const body = this.parseTernary();
-      return { kind: "lambda", params: [param], body };
-    }
+      stage = { kind: "lambda", params: [param], body };
+    } else {
+      let name = this.expect("ident").value;
+      while (this.check(".")) {
+        this.advance();
+        name += "." + this.expect("ident").value;
+      }
 
-    let name = this.expect("ident").value;
-    while (this.check(".")) {
-      this.advance();
-      name += "." + this.expect("ident").value;
+      const args: Expr[] = [];
+      const namedArgs: Array<{ name: string; value: Expr }> = [];
+      if (this.check("(")) {
+        this.parseCallArgs(args, namedArgs);
+      }
+      stage = { kind: "verb", name, args, namedArgs };
     }
-
-    const args: Expr[] = [];
-    const namedArgs: Array<{ name: string; value: Expr }> = [];
-    if (this.check("(")) {
-      this.parseCallArgs(args, namedArgs);
+    if (this.isKeyword("under")) {
+      stage.underContexts = this.parsePolicyRefList();
     }
-    return { kind: "verb", name, args, namedArgs };
+    return stage;
   }
 
   private parseTernary(): Expr {
@@ -1574,6 +1690,27 @@ class Parser {
       return { kind: "with_ctx", contexts, body, span: t.span };
     }
 
+    if ((this.isKeyword("parallel") || this.isKeyword("race")) && this.peek(1).kind === "{") {
+      const mode = this.advance().value as "parallel" | "race";
+      this.expect("{");
+      this.skipSeps();
+      const branches: Array<{ name: string; expr: Expr; span: Span }> = [];
+      while (!this.check("}") && !this.check("eof")) {
+        const bTok = this.expect("ident");
+        this.expect("=");
+        const expr = this.parseExpr();
+        branches.push({ name: bTok.value, expr, span: bTok.span });
+        if (this.check(",")) this.advance();
+        this.skipSeps();
+      }
+      this.expect("}");
+      let underContexts: PolicyRef[] | undefined;
+      if (this.isKeyword("under")) {
+        underContexts = this.parsePolicyRefList();
+      }
+      return { kind: "concurrent_expr", mode, branches, underContexts, span: t.span };
+    }
+
     if (this.isKeyword("match")) {
       return this.parseMatch();
     }
@@ -1723,13 +1860,18 @@ class Parser {
           this.disallowArrowLambda = prev;
         }
       }
-      this.expect("=>");
-      this.skipNewlines();
       let body: Stmt[];
-      if (this.check("{") && !this.isRecordAhead()) {
-        body = this.parseBlock();
+      if (this.check("->")) {
+        const target = this.parseTransitionTarget();
+        body = [{ kind: "transition", target, span: target.span }];
       } else {
-        body = [this.parseStmt()];
+        this.expect("=>");
+        this.skipNewlines();
+        if (this.check("{") && !this.isRecordAhead()) {
+          body = this.parseBlock();
+        } else {
+          body = [this.parseStmt()];
+        }
       }
       arms.push({ pattern, guard, body, span: armSpan });
       if (this.check(",")) this.advance();
@@ -1801,6 +1943,39 @@ class Parser {
     if (t.kind === "raw") {
       this.advance();
       return { kind: "literal", value: t.value, span: t.span };
+    }
+
+    if (t.kind === "[") {
+      this.advance();
+      const items: MatchPattern[] = [];
+      let rest: string | undefined;
+      this.skipNewlines();
+      while (!this.check("]") && !this.check("eof")) {
+        if (this.check("...")) {
+          this.advance();
+          if (this.check("ident")) {
+            rest = this.advance().value;
+          } else {
+            rest = "_";
+          }
+          this.skipNewlines();
+          if (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+          }
+          break;
+        }
+        items.push(this.parseMatchPattern());
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect("]");
+      return { kind: "list", items, rest, span: t.span };
     }
 
     if (t.kind === "{") {

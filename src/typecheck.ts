@@ -1,4 +1,4 @@
-import type { Expr, FnDecl, Program, Span, Stmt } from "./ast.ts";
+import type { Expr, FnDecl, MatchPattern, Program, Span, Stmt, ViewDecl } from "./ast.ts";
 
 export type TypeTag = "int" | "float" | "num" | "bool" | "str" | "bytes" | "list" | "record" | "null" | "any";
 
@@ -58,6 +58,18 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
 
   for (const fn of prog.fns) {
     fnMap.set(fn.name, fn);
+  }
+  // Register parameterized views as callable read-only functions in typecheck!
+  for (const vw of prog.views ?? []) {
+    if (vw.params.length > 0) {
+      fnMap.set(vw.name, {
+        name: vw.name,
+        params: vw.params,
+        returnType: vw.typeName,
+        body: vw.body,
+        span: vw.span,
+      });
+    }
   }
   for (const inp of prog.inputs) {
     const t = normalizeType(inp.typeName);
@@ -417,8 +429,36 @@ function inferExpr(
         if (expr.stage.name === "sum") return "num";
         if (expr.stage.name === "any" || expr.stage.name === "all") return "bool";
         if (expr.stage.name === "crlf") return "str";
+        if (expr.stage.name === "par") return "list";
       }
       return "any";
+    }
+    case "concurrent_expr": {
+      for (const br of expr.branches) inferExpr(br.expr, env, fnMap, diagnostics);
+      return "record";
+    }
+    case "match": {
+      inferExpr(expr.subject, env, fnMap, diagnostics);
+      const bindPat = (pat: MatchPattern, armEnv: Map<string, TypeTag>) => {
+        if (pat.kind === "binding") armEnv.set(pat.name, "any");
+        else if (pat.kind === "record") {
+          for (const f of pat.fields) bindPat(f.pattern, armEnv);
+        } else if (pat.kind === "list") {
+          for (const it of pat.items) bindPat(it, armEnv);
+          if (pat.rest && pat.rest !== "_") armEnv.set(pat.rest, "list");
+        } else if (pat.kind === "or") {
+          for (const p of pat.patterns) bindPat(p, armEnv);
+        }
+      };
+      let armType: TypeTag | null = null;
+      for (const arm of expr.arms) {
+        const armEnv = new Map(env);
+        bindPat(arm.pattern, armEnv);
+        if (arm.guard) inferExpr(arm.guard, armEnv, fnMap, diagnostics);
+        const t = checkStmts(arm.body, armEnv, fnMap, diagnostics);
+        armType = armType === null ? t : armType === t ? armType : "any";
+      }
+      return armType ?? "any";
     }
     default:
       return "any";

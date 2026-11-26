@@ -386,6 +386,83 @@ flow Checkout(gw: PaymentGateway = StripeGateway()) {
 }
 `,
   },
+  {
+    id: "v03-parallel-views",
+    title: "v0.3 Showcase (`parallel` + Views + List Match)",
+    badge: "v0.3 Concurrency",
+    description: "Harel `parallel` regions, state-level durable `under`, parameterized `view`s, and list match destructuring.",
+    source: `/// v0.3 Showcase: parallel Harel regions, parameterized views, list destructuring, and state-level under.
+policy fanout = budget(fuel: 100000, calls: 20)
+
+var cancelled_notes = []
+var stock = { tea: 10, coffee: 4 }
+
+view qty(sku: str): int = stock[sku] ?? 0
+view can_ship(sku: str, n: int): bool = n > 0 && qty(sku) >= n
+
+fn summarize_tags(tags: list): str {
+  return match tags {
+    []              => "none"
+    [only]          => only
+    [head, ...rest] => head + " (+" + str(rest.len) + " more)"
+  }
+}
+
+state preflight under fanout {
+  parallel {
+    sec {
+      state scanning {
+        on sec_ok(score: int) -> passed(score)
+        on sec_fail(why: str) -> failed(why)
+        exit { cancelled_notes = [...cancelled_notes, "sec_exit"] }
+      }
+      final state passed(score: int)
+      final state failed(why: str)
+    }
+    qa {
+      state testing {
+        on qa_ok(summary: str) -> passed(summary)
+        on qa_fail(why: str)   -> failed(why)
+        exit { cancelled_notes = [...cancelled_notes, "qa_exit"] }
+      }
+      final state passed(summary: str)
+      final state failed(why: str)
+    }
+  } {
+    on all_done(sec_score, qa_summary) -> ready({ score: sec_score, qa: qa_summary, tags: summarize_tags(["v0.3", "wasm", "verified"]) })
+    on any_failed(who, err)            -> aborted(who + ": " + err)
+    after 15m                          -> timed_out
+  }
+}
+
+final state ready(report)
+final state aborted(reason)
+final state timed_out
+
+test "parallel joins regardless of branch completion order" {
+  run = start
+  assert run.qty("tea") == 10
+  assert run.can_ship("coffee", 4) == true
+  assert run.can_ship("coffee", 5) == false
+
+  run.send(qa_ok("75/75 green"))
+  assert !run.done
+  run.send(sec_ok(99))
+  assert run.done
+  assert run.state == "ready"
+  assert run.output.score == 99
+  assert run.output.tags == "v0.3 (+2 more)"
+}
+
+test "parallel failure cancels sibling branch cleanly" {
+  run = start
+  run.send(sec_fail("CVE-9999"))
+  assert run.done
+  assert run.state == "aborted"
+  assert run.output == "sec: CVE-9999"
+}
+`,
+  },
 ];
 
 export interface PlaygroundServerOptions {
@@ -1490,7 +1567,7 @@ const PLAYGROUND_HTML = `<!doctype html>
           keywords: [
             "use","as","input","var","sealed","secret","policy","under","trait","has",
             "contract","view","machine","protocol","flow","state","final","entry","exit",
-            "on","after","every","run","repeat","until","retry","match","if","else","for",
+            "on","after","every","run","parallel","race","repeat","until","retry","match","if","else","for",
             "in","while","fn","return","emit","emits","accepts","fail","try","postpone",
             "transact","sandbox","commit","rollback","errdefer","migrate","from",
             "invariant","ensure","eventually","flag","grammar","frame","test","assert",

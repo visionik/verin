@@ -88,7 +88,7 @@ final state timedOut
 ## CLI Quickstart (Zero Dependencies, Node 22+)
 
 ```bash
-# Run the full test suite (75 tests)
+# Run the full test suite (81 tests)
 npm test
 
 # Print the ~1,000-token Agent Primer
@@ -121,4 +121,4 @@ node src/cli.ts lsp
 
 ## Status
 
-**v0.2.0** — Complete zero-dependency TypeScript compiler → standalone `.wasm` binary emitter + host runtime + formal verifier + LSP + interactive Playground (**75/75 tests passing**).
+**v0.3.0** — Complete zero-dependency TypeScript compiler → standalone `.wasm` binary emitter + host runtime + structured concurrency (`parallel`/`race`/`par`) + durable `under` + parameterized `view`s + list match destructuring + formal verifier + LSP + interactive Playground (**81/81 tests passing**).

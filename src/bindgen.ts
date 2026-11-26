@@ -82,13 +82,28 @@ export function generateTypeScriptBindings(
           .join("\n")
       : "  [key: string]: unknown;";
 
+  const zeroArgViews = (manifest.views ?? []).filter((v) => v.params.length === 0);
+  const paramViews = (manifest.views ?? []).filter((v) => v.params.length > 0);
   const viewsFields =
-    (manifest.views ?? []).length > 0
-      ? (manifest.views ?? [])
-          .filter((v) => v.params.length === 0)
-          .map((v) => `  readonly ${v.name}: ${tsType(v.typeName)};`)
-          .join("\n")
+    zeroArgViews.length > 0
+      ? zeroArgViews.map((v) => `  readonly ${v.name}: ${tsType(v.typeName)};`).join("\n")
       : "";
+
+  const paramViewFns = paramViews.map((v) => {
+    const fnName = `view${pascalCase(v.name)}`;
+    const specs = v.paramTypes ?? v.params.map((p) => ({ name: p, typeName: undefined, hasDefault: false }));
+    const tsParams = specs
+      .map((p) => `${p.name}${p.hasDefault ? "?" : ""}: ${tsType(p.typeName)}`)
+      .join(", ");
+    const argPass = specs.map((p) => p.name).join(", ");
+    const ret = tsType(v.typeName);
+    return [
+      "",
+      `export function ${fnName}(snapshot: Snapshot, ${tsParams}, options?: HostOptions): ${ret} {`,
+      `  return evalView(WASM_BYTES, snapshot, ${JSON.stringify(v.name)}, [${argPass}], options) as ${ret};`,
+      `}`,
+    ].join("\n");
+  });
 
   const capList = manifest.capabilities.map((c) => JSON.stringify(c)).join(", ");
 
@@ -102,6 +117,7 @@ export function generateTypeScriptBindings(
     `  createLiveMachine,`,
     `  migrateMachine,`,
     ...(viewsFields ? [`  evalViews,`] : []),
+    ...(paramViews.length > 0 ? [`  evalView,`] : []),
     `  type HostOptions,`,
     `  type LiveMachine,`,
     `  type Snapshot,`,
@@ -162,6 +178,7 @@ export function generateTypeScriptBindings(
           `}`,
         ]
       : []),
+    ...paramViewFns,
     "",
   );
 

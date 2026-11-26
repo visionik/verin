@@ -23,6 +23,7 @@ export interface LspMessage {
 const PIPE_VERBS = [
   { label: "where", detail: "Filter rows by predicate: where(.lines > 100)" },
   { label: "map", detail: "Transform each item: map({ path: .path })" },
+  { label: "par", detail: "Bounded concurrent map (zero data races): par(x => expr) under concurrency(limit: 4)" },
   { label: "select", detail: "Project specific fields: select(\"path\", \"lines\")" },
   { label: "sort", detail: "Sort by key: sort(-.lines)" },
   { label: "group", detail: "Group items by key: group(.service)" },
@@ -63,6 +64,7 @@ const POLICY_CONSTRUCTORS = [
   { label: "cwd", detail: "cwd(\"sub\") — scoped working directory" },
   { label: "grammar", detail: "grammar(max_bytes: 8kb) — grammar size limit" },
   { label: "frame", detail: "frame(max_bytes: 4kb) — binary frame size limit" },
+  { label: "concurrency", detail: "concurrency(limit: 4) — bounded parallel fan-out limit for | par(...)" },
 ];
 
 const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> = {
@@ -153,7 +155,7 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
 
 const CORE_KEYWORDS = [
   "use", "policy", "under", "state", "final", "on", "after", "every", "entry", "exit",
-  "var", "input", "secret", "view", "fn", "trait", "has", "contract", "run",
+  "var", "input", "secret", "view", "fn", "trait", "has", "contract", "run", "parallel", "race",
   "machine", "protocol", "flow", "frame", "grammar", "accepts", "emits", "emit", "postpone",
   "repeat", "until", "retry", "transact", "sandbox", "defer", "errdefer", "commit", "rollback",
   "invariant", "ensure", "eventually", "migrate", "version", "match", "if", "else", "for", "try", "return", "test", "assert", "start",

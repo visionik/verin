@@ -168,7 +168,7 @@ export interface LiveMachine {
   readonly snapshot: Snapshot;
   readonly initialResult: StepResult;
   step(event: StepEvent): StepResult;
-  view(name: string): unknown;
+  view(name: string, ...args: unknown[]): unknown;
   views(): Record<string, unknown>;
   getSnapshot(): Snapshot;
 }
@@ -605,8 +605,8 @@ export function createLiveMachine(
       rt.assertInvariants();
       return rt.toStepResult(true);
     },
-    view(name: string): unknown {
-      return rt.evalViewByName(name);
+    view(name: string, ...args: unknown[]): unknown {
+      return rt.evalViewByName(name, args);
     },
     views(): Record<string, unknown> {
       return rt.evalAllViews();
@@ -621,12 +621,15 @@ export function evalView(
   wasmBytes: Uint8Array,
   snapshot: Snapshot,
   viewName: string,
-  options: HostOptions = {},
+  argsOrOptions: unknown[] | HostOptions = {},
+  maybeOptions?: HostOptions,
 ): unknown {
+  const args = Array.isArray(argsOrOptions) ? argsOrOptions : [];
+  const options: HostOptions = Array.isArray(argsOrOptions) ? (maybeOptions ?? {}) : argsOrOptions;
   const manifest = readManifest(wasmBytes);
   const rt = createRuntime(wasmBytes, manifest, snapshot, options);
   rt.initSecretsOnly();
-  return rt.evalViewByName(viewName);
+  return rt.evalViewByName(viewName, args);
 }
 
 export function evalViews(
@@ -896,6 +899,16 @@ function createRuntime(
       if (Array.isArray(src)) target.push(...src);
       else if (src instanceof StreamHandle) target.push(...src.collect());
       return listH;
+    },
+    is_list: (valH: number) => {
+      const v = deref(valH);
+      assertNotSecret(v);
+      return Array.isArray(v) ? 1 : 0;
+    },
+    list_slice: (listH: number, start: number) => {
+      const v = deref(listH);
+      assertNotSecret(v);
+      return alloc(Array.isArray(v) ? v.slice(start) : []);
     },
     rec_new: () => alloc({}),
     rec_set: (recH: number, kPtr: number, kLen: number, valH: number) => {
@@ -2011,6 +2024,11 @@ function createRuntime(
           return target && typeof target === "object"
             ? Object.entries(target as Record<string, unknown>).map(([key, value]) => ({ key, value }))
             : [];
+        case "fail":
+        case "err":
+          return { ok: false, error: target === undefined ? "failed" : toText(target) };
+        case "ok":
+          return { ok: true, value: target };
         case "uniq":
           return Array.isArray(target) ? Array.from(new Set(target)) : target;
         case "tally_keys": {
@@ -2216,12 +2234,13 @@ function createRuntime(
     }
   };
 
-  const evalViewByName = (name: string): unknown => {
+  const evalViewByName = (name: string, args: unknown[] = []): unknown => {
     const viewList = manifest.views ?? [];
     const idx = viewList.findIndex((v) => v.name === name);
     if (idx < 0) throw new Error(`Unknown view '${name}'`);
     if (typeof exports.eval_view !== "function") return undefined;
-    const h = exports.eval_view(idx);
+    const argsH = args.length > 0 ? alloc(args) : 0;
+    const h = exports.eval_view(idx, argsH);
     return deref(h);
   };
 
@@ -2231,7 +2250,7 @@ function createRuntime(
     if (viewList.length === 0 || typeof exports.eval_view !== "function") return out;
     for (let i = 0; i < viewList.length; i++) {
       if (viewList[i].params.length === 0) {
-        out[viewList[i].name] = deref(exports.eval_view(i));
+        out[viewList[i].name] = deref(exports.eval_view(i, 0));
       }
     }
     return out;

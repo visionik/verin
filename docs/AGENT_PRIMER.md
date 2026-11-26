@@ -1,5 +1,5 @@
 # StateScript Agent Primer (~1000 tokens)
-`.st` compiles to sandboxed `.wasm`. Validate in 5ms: `statescript check <file.st> --json` (or print via `statescript skill`).
+`.st` compiles to sandboxed `.wasm`. Validate in 5ms: `statescript check <file.st> --json`.
 
 ## 5 Laws & Semantics
 1. `{...}` = code/decl blocks & JSON records (`{a: 1}`), NEVER directive config.
@@ -24,9 +24,10 @@ trait      = "trait" ident "{" program "}" ;  (* attach via: has TraitA, TraitB 
 contract   = "contract" ident "{" { "accepts" sigs | "emits" sigs | "view" ident [":" type] } "}" ;
 frame      = "frame" ident [ "(" pargs ")" | "under" pref ] "{" { ident ":" ftype [","] } "}" ;
 grammar    = "grammar" ident ":" ("abnf"|"ebnf") [ "(" pargs ")" | "under" pref ] raw ;
-state      = [ "final" ] "state" ident [ "(" params ")" ] [ "{" { entry | exit | var | child_run | on | timer | stmt } "}" ] ;
+state      = [ "final" ] "state" ident [ "(" params ")" ] [ "under" pref ] [ "{" { entry | exit | var | child_run | region | on | timer | stmt } "}" ] ;
 child_run  = "run" ident [ "(" args ")" ] [ "{" { on } "}" ] ;
-on         = "on" ( ident | "_" ) [ "(" idents ")" ] [ "when" expr ] ( block [ "->" target ] | "->" target ) ;
+region     = ("parallel"|"race") "{" { ident ( "=" "run" ident ["(" args ")"] | "{" program "}" ) } "}" [ "{" { on | timer } "}" ] ;
+on         = "on" ( ident | "_" ) [ "(" idents ")" ] [ "when" expr ] [ "under" pref ] ( block [ "->" target ] | "->" target ) ;
 timer      = ( "after" | "every" ) dur [ "when" expr ] ( block [ "->" target ] | "->" target ) ;
 repeat     = "repeat" block [ "else" ( "->" target | block ) ] ;
 retry      = "retry" [ "(" mixed_args ")" ] [ "under" pref ] [ "->" target | "else" ( "->" target | block ) ] ;
@@ -36,10 +37,11 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 ```
 
 ## Policies, Capabilities & Pipes
-- **Policies:** `budget(fuel:, calls:, time:)`, `retry(after:, backoff:, cap:, jitter:, max:)`, `caps(fs: "ro"|"none", web: [...])`, `channel(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")`, `flags(k: v)`, `seed(n)`, `cwd(dir)`, `grammar(max_bytes:)`, `frame(max_bytes:)`.
-- **Caps (`use` on line 1):** `fs` (read, read.stream, write, edit, glob, list, exists, stat, mkdir, remove, append), `web` (get, post, put, patch, delete, get.stream; SSRF-safe), `sh` (`` $`cmd $arg` ``), `sql` (exec, query, one), `kv` (get, set, del, has, keys, incr), `git` (status, diff, log, branch, sha), `clock` (now, iso), `rand` (int, float, uuid), `flags` (bool, str, int, live), `pty` (write, writeln).
-- **Built-in:** `json`, `data` (csv, ndjson), `math`, `crypto` (sha256, hmacSha256, eq, base64Encode/Decode), `str/int/float/bool/len`, `inState(s)`.
-- **Pipes (`|`):** `where`, `map`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `min`, `max`, `flat`, `chunk`, `reverse`, `lines`, `parse`, `parse.prefix`, `crlf`, `len`.
+- **Policies:** `budget(fuel:, calls:, time:)`, `retry(after:, backoff:, cap:, jitter:, max:)`, `caps(fs: "ro"|"none", web: [...])`, `channel(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")`, `concurrency(limit:)`, `flags(k: v)`, `seed(n)`, `cwd(dir)`, `grammar(max_bytes:)`, `frame(max_bytes:)`.
+- **Caps (`use` line 1):** `fs` (read/stream, write, edit, glob, list, exists, stat, mkdir, remove, append), `web` (get/stream, post, put, patch, delete; SSRF-safe), `sh` (`$`cmd``), `sql` (exec, query, one), `kv` (get, set, del, has, keys, incr), `git` (status, diff, log, branch, sha), `clock` (now, iso), `rand` (int, float, uuid), `flags` (bool, str, int, live), `pty` (write, writeln).
+- **Built-in:** `json`, `data` (csv, ndjson), `math`, `crypto` (sha256, hmacSha256, eq, base64Encode/Decode), `str/int/float/bool/len/fail/ok`, `inState(s)`.
+- **Pipes (`|`):** `where`, `map`, `par`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `min`, `max`, `flat`, `chunk`, `reverse`, `lines`, `parse`, `parse.prefix`, `crlf`, `len`.
+- **Concurrency & Match:** `parallel { a = e1; b = e2 }`, `race { ... }`, `match xs { [] => ...; [h, ...t] -> s }` (race-free).
 
 ## 3 Canonical Examples
 ```statescript

@@ -1,6 +1,12 @@
 import type { Expr, FlowDecl, PolicyRef, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
 import { compileGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
-import { checkMachineContract, expandTraits, lowerChildRuns } from "./compose.ts";
+import {
+  applyDurableUnderPolicies,
+  checkMachineContract,
+  expandTraits,
+  lowerChildRuns,
+  lowerConcurrentRegions,
+} from "./compose.ts";
 import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
 import { typecheckProgram } from "./typecheck.ts";
 
@@ -55,7 +61,12 @@ export interface CapabilityManifest {
   writes: boolean;
   inputs: Array<{ name: string; hasDefault: boolean }>;
   vars: Array<{ name: string; sealed: boolean }>;
-  views: Array<{ name: string; typeName?: string; params: string[] }>;
+  views: Array<{
+    name: string;
+    typeName?: string;
+    params: string[];
+    paramTypes?: Array<{ name: string; typeName?: string; hasDefault: boolean }>;
+  }>;
   secrets: Array<{ name: string; key: string }>;
   accepts: string[];
   emits: string[];
@@ -210,10 +221,12 @@ export function check(rawProgram: Program): CheckedProgram {
     symbols.defs.push({ name: co.name, kind: "contract", detail: `contract ${co.name}`, span: co.span });
   }
 
-  // Lower hierarchical `run ChildMachine(...)` FIRST so `expandTraits` sees every lowered
-  // child state (enabling `has Pausable` / `-> __prev__` history to resume exact child sub-states!)
+  // Lower hierarchical `run ChildMachine(...)` and `parallel`/`race` orthogonal regions FIRST
+  // so `expandTraits` and `applyDurableUnderPolicies` see every lowered child/composite state!
+  effectiveProgram = lowerConcurrentRegions(effectiveProgram, rawProgram.machines, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = lowerChildRuns(effectiveProgram, rawProgram.machines, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
+  effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({
@@ -436,6 +449,53 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
 
+  // Static zero-data-race check for `parallel { ... }`, `race { ... }`, and `| par(...)`
+  const outerDurableVars = new Set(effectiveProgram.vars.map((v) => v.name));
+  const checkNoConcurrentMutationStmts = (stmts: Stmt[], kindLabel: string, branchName: string) => {
+    for (const s of stmts) {
+      if (s.kind === "assign" && outerDurableVars.has(s.name)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Cannot mutate outer var '${s.name}' inside '${kindLabel}' branch '${branchName}' — return a value and combine after the join`,
+          span: s.span,
+        });
+      } else if (s.kind === "transition") {
+        diagnostics.push({
+          severity: "error",
+          message: `Cannot transition directly ('-> ${s.target.state}') inside expression '${kindLabel}' branch '${branchName}' — transition after the join`,
+          span: s.span,
+        });
+      } else if (s.kind === "if") {
+        checkNoConcurrentMutationStmts(s.thenBranch, kindLabel, branchName);
+        checkNoConcurrentMutationStmts(s.elseBranch, kindLabel, branchName);
+      } else if (s.kind === "for") {
+        checkNoConcurrentMutationStmts(s.body, kindLabel, branchName);
+      } else if (s.kind === "expr") {
+        checkNoConcurrentMutation(s.expr, kindLabel, branchName);
+      }
+    }
+  };
+  const checkNoConcurrentMutation = (e: Expr, kindLabel: string, branchName: string) => {
+    if (e.kind === "transact" || e.kind === "try_block" || e.kind === "with_ctx" || e.kind === "within" || e.kind === "cd") {
+      checkNoConcurrentMutationStmts(e.body, kindLabel, branchName);
+    } else if (e.kind === "match") {
+      for (const arm of e.arms) checkNoConcurrentMutationStmts(arm.body, kindLabel, branchName);
+    } else if (e.kind === "lambda") {
+      checkNoConcurrentMutation(e.body, kindLabel, branchName);
+    } else if (e.kind === "try" || e.kind === "try_propagate" || e.kind === "unary") {
+      checkNoConcurrentMutation(e.expr, kindLabel, branchName);
+    } else if (e.kind === "binary") {
+      checkNoConcurrentMutation(e.left, kindLabel, branchName);
+      checkNoConcurrentMutation(e.right, kindLabel, branchName);
+    } else if (e.kind === "pipe") {
+      checkNoConcurrentMutation(e.left, kindLabel, branchName);
+      if (e.stage.kind === "lambda") checkNoConcurrentMutation(e.stage.body, kindLabel, branchName);
+      else if (e.stage.kind === "verb") {
+        for (const a of e.stage.args) checkNoConcurrentMutation(a, kindLabel, branchName);
+      }
+    }
+  };
+
   const checkExpr = (expr: Expr, fromState = ""): void => {
     switch (expr.kind) {
       case "string":
@@ -497,6 +557,21 @@ export function check(rawProgram: Program): CheckedProgram {
         }
         for (const s of expr.body) checkStmt(fromState, s);
         return;
+      case "concurrent_expr": {
+        if (expr.underContexts) {
+          for (const ctxRef of expr.underContexts) {
+            const resolved = policyTable.resolveRef(ctxRef);
+            for (const entry of resolved) {
+              for (const arg of Object.values(entry.args)) checkExpr(arg.value, fromState);
+            }
+          }
+        }
+        for (const br of expr.branches) {
+          checkExpr(br.expr, fromState);
+          checkNoConcurrentMutation(br.expr, expr.mode, br.name);
+        }
+        return;
+      }
       case "try_propagate":
       case "try":
       case "unary":
@@ -527,6 +602,14 @@ export function check(rawProgram: Program): CheckedProgram {
         return;
       case "pipe":
         checkExpr(expr.left, fromState);
+        if (expr.stage.underContexts) {
+          for (const ctxRef of expr.stage.underContexts) {
+            const resolved = policyTable.resolveRef(ctxRef);
+            for (const entry of resolved) {
+              for (const arg of Object.values(entry.args)) checkExpr(arg.value, fromState);
+            }
+          }
+        }
         if (expr.stage.kind === "shell") {
           requireCap("sh", expr.span, "sh.exec");
           for (const p of expr.stage.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
@@ -536,7 +619,10 @@ export function check(rawProgram: Program): CheckedProgram {
             const ns = expr.stage.name.slice(0, dotIdx);
             if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, expr.stage.name);
           }
-          for (const a of expr.stage.args) checkExpr(a, fromState);
+          for (const a of expr.stage.args) {
+            checkExpr(a, fromState);
+            if (expr.stage.name === "par") checkNoConcurrentMutation(a, "par", "item");
+          }
           for (const na of expr.stage.namedArgs) checkExpr(na.value, fromState);
         } else {
           checkExpr(expr.stage.body, fromState);
@@ -740,13 +826,20 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
   for (const vw of effectiveProgram.views ?? []) {
+    const paramSig =
+      vw.params.length > 0
+        ? `(${vw.params.map((p) => `${p.name}${p.typeName ? `: ${p.typeName}` : ""}`).join(", ")})`
+        : "";
     symbols.defs.push({
       name: vw.name,
       kind: "view",
-      detail: `view ${vw.name}${vw.typeName ? `: ${vw.typeName}` : ""}`,
+      detail: `view ${vw.name}${paramSig}${vw.typeName ? `: ${vw.typeName}` : ""}`,
       span: vw.span,
     });
     checkViewPurity(vw.name, vw.body);
+    for (const p of vw.params) {
+      if (p.defaultExpr) checkExpr(p.defaultExpr, initialState);
+    }
     for (const st of vw.body) checkStmt(initialState, st);
   }
 
@@ -763,6 +856,11 @@ export function check(rawProgram: Program): CheckedProgram {
       name: v.name,
       typeName: v.typeName,
       params: v.params.map((p) => p.name),
+      paramTypes: v.params.map((p) => ({
+        name: p.name,
+        typeName: p.typeName,
+        hasDefault: p.defaultExpr !== undefined,
+      })),
     })),
     secrets: effectiveProgram.secrets.map((s) => {
       let key = s.name;

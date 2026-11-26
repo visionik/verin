@@ -95,6 +95,23 @@ export interface ChildRunDecl {
   span: Span;
 }
 
+export interface ParallelBranchDecl {
+  name: string;
+  machine?: string;
+  args: Expr[];
+  namedArgs: Array<{ name: string; value: Expr }>;
+  inlineProgram?: Program;
+  span: Span;
+}
+
+export interface ConcurrentRegionDecl {
+  mode: "parallel" | "race";
+  branches: ParallelBranchDecl[];
+  handlers: OnHandler[];
+  timers: TimerHandler[];
+  span: Span;
+}
+
 export interface FlowParamDecl {
   name: string;
   contractName?: string;
@@ -136,6 +153,7 @@ export interface Program {
   tests: TestDecl[];
   topStmts: Stmt[];
   initialState?: string;
+  underContexts?: PolicyRef[];
 }
 
 export interface TestDecl {
@@ -182,6 +200,7 @@ export interface MachineDecl {
   name: string;
   contract?: MachineContract;
   params: Param[];
+  underContexts?: PolicyRef[];
   program: Program;
   span: Span;
 }
@@ -262,11 +281,13 @@ export interface StateDecl {
   name: string;
   isFinal: boolean;
   params: Param[];
+  underContexts?: PolicyRef[];
   vars: VarDecl[];
   entry: Stmt[];
   exit: Stmt[];
   body: Stmt[];
   childRun?: ChildRunDecl;
+  concurrentRegion?: ConcurrentRegionDecl;
   onHandlers: OnHandler[];
   timers: TimerHandler[];
   span: Span;
@@ -276,6 +297,7 @@ export interface OnHandler {
   event: string; // "*" for wildcard
   params: string[];
   guard?: Expr;
+  underContexts?: PolicyRef[];
   action: Stmt[];
   target?: TransitionTarget;
   span: Span;
@@ -350,6 +372,7 @@ export type MatchPattern =
   | { kind: "range"; start: number; end: number; inclusive: boolean; span: Span }
   | { kind: "binding"; name: string; span: Span }
   | { kind: "record"; fields: Array<{ key: string; pattern: MatchPattern }>; span: Span }
+  | { kind: "list"; items: MatchPattern[]; rest?: string; span: Span }
   | { kind: "or"; patterns: MatchPattern[]; span: Span };
 
 export interface MatchArm {
@@ -381,6 +404,13 @@ export type Expr =
   | { kind: "transact"; mode: "transact" | "sandbox"; body: Stmt[]; span: Span }
   | { kind: "within"; budget: Array<{ key: string; value: Expr }>; body: Stmt[]; span: Span }
   | { kind: "with_ctx"; contexts: PolicyRef[]; body: Stmt[]; span: Span }
+  | {
+      kind: "concurrent_expr";
+      mode: "parallel" | "race";
+      branches: Array<{ name: string; expr: Expr; span: Span }>;
+      underContexts?: PolicyRef[];
+      span: Span;
+    }
   | { kind: "try_propagate"; expr: Expr; span: Span }
   | { kind: "try_block"; body: Stmt[]; span: Span }
   | { kind: "start"; target?: string; inputs?: Expr; withOpts?: Array<{ key: string; value: Expr }>; underContexts?: PolicyRef[]; span: Span }
@@ -394,6 +424,6 @@ export type Expr =
   | { kind: "pipe"; left: Expr; stage: PipeStage; span: Span };
 
 export type PipeStage =
-  | { kind: "verb"; name: string; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }> }
-  | { kind: "shell"; parts: ShellPart[] }
-  | { kind: "lambda"; params: string[]; body: Expr };
+  | { kind: "verb"; name: string; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; underContexts?: PolicyRef[] }
+  | { kind: "shell"; parts: ShellPart[]; underContexts?: PolicyRef[] }
+  | { kind: "lambda"; params: string[]; body: Expr; underContexts?: PolicyRef[] };

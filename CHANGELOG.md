@@ -5,6 +5,24 @@ All notable changes to **StateScript** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-11-26
+
+### Added
+- **Structured Concurrency (`parallel`, `race`, `| par(...)`):**
+  - Durable statechart `parallel { ... } { on all_done(...) -> ...; on any_failed(...) -> ... }` and `race { ... } { on won(...) -> ...; on all_failed(...) -> ... }` supporting both `name = run Machine(...)` and inline `name { state ... }` regions — statically lowered via Harel product into a single `.wasm` binary with full pause/resume durability, sibling exit-hook cancellation, Mermaid diagrams, and exhaustive `verifyWasm` interleaving proofs.
+  - Heterogeneous expression-level `parallel { a = expr; b = expr } [under policy]` and `race { a = expr; b = expr } [under policy]`.
+  - Homogeneous pipeline `list | par(x => expr) [under concurrency(limit: N)]` with deterministic input-order results and `concurrency(limit:)` policy kind.
+  - Static zero-data-race checker forbidding direct mutation of outer durable `var`s or raw transitions inside `parallel`/`race`/`par` branches.
+- **State-level, Machine-level, and Handler-level Durable `under`:** `state S under prod { ... }`, `machine M under caps(fs: "ro") { ... }`, and `on ev under budget(calls: 3) { ... }` apply monotonic policies across the entire state/machine lifecycle (including `repeat`/`retry` inheritance) and unwind on transition.
+- **List Match Destructuring:** `[]`, `[only]`, `["deploy", env, ...flags]`, nested records `[{ price }, ...rest]`, wildcards `[_, ..._]`, and direct transition arms `pat -> targetState` in `match`.
+- **Parameterized `view`s:** Pure read-only computed queries with typed/default parameters (`view qty(sku: str): int`, `view low_stock(threshold: int = 5): list { ... }`), callable in guards, other views, `evalView`, `LiveMachine.view`, inline `test`s, and strongly typed `statescript bindgen` (`viewQty(...)`).
+- **Interactive Browser Playground (`statescript playground`):** Zero-dependency local web server with Monaco Editor, live LSP IntelliSense (completions, hover, diagnostics), `statescript fmt`, editable inline `test` runner, active-state Mermaid visualization, virtual clock timers, exhaustive `verify`, and Lean 4/TLA+/SMT/bindgen export (7 curated examples).
+
+## [0.2.0] - 2026-11-26
+
+### Added
+- **5-Laws Unified Syntax & Typed `policy` / `under` System**, self-contained `repeat { ...; until ...; retry }`, Actor-Statechart OOP (`view`, `trait`/`has` with `-> __prev__` history, `contract`, polymorphic `flow`, hierarchical `run ChildMachine`), gradual typechecker (`src/typecheck.ts`), `fn` `?` propagation & `try { block }`, `statescript skill`, `statescript fmt`, `statescript check --json`, and standard packages (`acp/client`, `mcp/client`, `http/router`, `slack/approval`).
+
 ## [Unreleased]
 
 ### Added

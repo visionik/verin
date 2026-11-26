@@ -3,6 +3,7 @@ import { check } from "./checker.ts";
 import { emitWasm } from "./wasm-emit.ts";
 import { extractDoctests } from "./docgen.ts";
 import {
+  evalView,
   initMachine,
   stepMachine,
   type HostOptions,
@@ -66,6 +67,10 @@ class TestMachineHandle {
     }
     this.last = stepMachine(this.wasm, this.last.snapshot, { name: due.id, args: [] }, this.hostOptions);
     return { ok: this.last.ok, fired: due.id, state: this.last.snapshot.state };
+  }
+
+  evalView(name: string, args: unknown[] = []): unknown {
+    return evalView(this.wasm, this.last.snapshot, name, args, this.hostOptions);
   }
 }
 
@@ -293,6 +298,8 @@ function executeTestBlock(
               }
               return target.send(String(evalExpr(evArg)), expr.args.slice(1).map(evalExpr));
             }
+            // Parameterized (or 0-arg) read-only view call: `run.qty("tea")`
+            return target.evalView(method, expr.args.map(evalExpr));
           }
           if (Array.isArray(target) && method === "has") {
             return target.includes(evalExpr(expr.args[0]));

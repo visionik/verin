@@ -209,6 +209,8 @@
           <string>when</string>
           <string>after</string>
           <string>every</string>
+          <string>parallel</string>
+          <string>race</string>
           <string>repeat</string>
           <string>until</string>
           <string>retry</string>

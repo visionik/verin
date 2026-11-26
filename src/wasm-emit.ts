@@ -107,6 +107,8 @@ const IMPORTS: ImportDef[] = [
   /* 57 */ { name: "within_pop", params: [], results: [] },
   /* 58 */ { name: "list_extend", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
   /* 59 */ { name: "rec_merge", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 60 */ { name: "is_list", params: [VAL_I32], results: [VAL_I32] },
+  /* 61 */ { name: "list_slice", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
 ];
 
 const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
@@ -610,12 +612,13 @@ class FnBuilder {
           this.emitStrHandle(expr.name);
           return;
         }
-        // Zero-arg read-only `view` evaluates live via `eval_view(viewIdx)`
+        // Zero-arg read-only `view` evaluates live via `eval_view(viewIdx, 0)`
         const viewIdx = (this.checked.program.views ?? []).findIndex(
           (v) => v.name === expr.name && v.params.length === 0,
         );
         if (viewIdx >= 0) {
           this.i32Const(viewIdx);
+          this.i32Const(0);
           this.call(this.evalViewFuncIdx);
           return;
         }
@@ -1063,6 +1066,37 @@ class FnBuilder {
           return;
         }
 
+        // Direct read-only `view` call (0-arg or parameterized, e.g. `qty("tea")`, `low_stock(5)`)
+        if (expr.callee.kind === "ident") {
+          const vIdx = (this.checked.program.views ?? []).findIndex((v) => v.name === expr.callee.name);
+          if (vIdx >= 0) {
+            const vw = (this.checked.program.views ?? [])[vIdx];
+            const vArgs = this.allocI32();
+            this.call(FN.list_new);
+            this.localSet(vArgs);
+            for (let i = 0; i < vw.params.length; i++) {
+              const p = vw.params[i];
+              const named = expr.namedArgs.find((na) => na.name === p.name);
+              this.localGet(vArgs);
+              if (named) {
+                this.emitExpr(named.value, false);
+              } else if (i < expr.args.length) {
+                this.emitExpr(expr.args[i], false);
+              } else if (p.defaultExpr) {
+                this.emitExpr(p.defaultExpr, false);
+              } else {
+                this.call(FN.null_const);
+              }
+              this.call(FN.list_push);
+              this.emit(OP_DROP);
+            }
+            this.i32Const(vIdx);
+            this.localGet(vArgs);
+            this.call(this.evalViewFuncIdx);
+            return;
+          }
+        }
+
         let ns = "";
         let fnName = "";
         const argsList = this.allocI32();
@@ -1142,7 +1176,144 @@ class FnBuilder {
         this.call(FN.call_host);
         return;
       }
+      case "concurrent_expr": {
+        if (expr.underContexts && expr.underContexts.length > 0) {
+          this.emitExpr(
+            {
+              kind: "with_ctx",
+              contexts: expr.underContexts,
+              body: [{ kind: "expr", expr: { ...expr, underContexts: undefined }, span: expr.span }],
+              span: expr.span,
+            },
+            tryMode,
+          );
+          return;
+        }
+        if (expr.mode === "parallel") {
+          const recLocal = this.allocI32();
+          const valLocal = this.allocI32();
+          this.call(FN.rec_new);
+          this.localSet(recLocal);
+          for (const br of expr.branches) {
+            this.call(FN.push_frame);
+            this.emitExpr(br.expr, tryMode);
+            this.localSet(valLocal);
+            this.call(FN.pop_frame);
+            this.localGet(recLocal);
+            this.pushStrPtrLen(br.name);
+            this.localGet(valLocal);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+          }
+          this.localGet(recLocal);
+          return;
+        } else {
+          // `race { a = expr1; b = expr2 }`: first ok branch wins, returns { winner, value }
+          const wonLocal = this.allocI32();
+          const outLocal = this.allocI32();
+          const errsLocal = this.allocI32();
+          const brResLocal = this.allocI32();
+          this.i32Const(0);
+          this.localSet(wonLocal);
+          this.call(FN.null_const);
+          this.localSet(outLocal);
+          this.call(FN.rec_new);
+          this.localSet(errsLocal);
+
+          for (const br of expr.branches) {
+            this.localGet(wonLocal);
+            this.emit(OP_I32_EQZ);
+            this.emit(OP_IF, BLOCK_VOID);
+            this.call(FN.push_frame);
+            if (br.expr.kind === "transact") {
+              this.emitExpr(br.expr, false);
+            } else {
+              this.emitExpr(
+                { kind: "try_block", body: [{ kind: "expr", expr: br.expr, span: br.span }], span: br.span },
+                false,
+              );
+            }
+            this.localSet(brResLocal);
+            this.call(FN.pop_frame);
+
+            this.localGet(brResLocal);
+            this.pushStrPtrLen("ok");
+            this.call(FN.get_prop);
+            this.call(FN.is_truthy);
+            this.emit(OP_IF, BLOCK_VOID);
+            this.i32Const(1);
+            this.localSet(wonLocal);
+            this.call(FN.rec_new);
+            this.localSet(outLocal);
+            this.localGet(outLocal);
+            this.pushStrPtrLen("winner");
+            this.emitStrHandle(br.name);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+            this.localGet(outLocal);
+            this.pushStrPtrLen("value");
+            this.localGet(brResLocal);
+            this.pushStrPtrLen("value");
+            this.call(FN.get_prop);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+            this.emit(OP_ELSE);
+            this.localGet(errsLocal);
+            this.pushStrPtrLen(br.name);
+            this.localGet(brResLocal);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+            this.emit(OP_END);
+
+            this.emit(OP_END);
+          }
+
+          this.localGet(wonLocal);
+          this.emit(OP_I32_EQZ);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.call(FN.rec_new);
+          this.localSet(outLocal);
+          this.localGet(outLocal);
+          this.pushStrPtrLen("ok");
+          this.i32Const(0);
+          this.call(FN.bool_const);
+          this.call(FN.rec_set);
+          this.emit(OP_DROP);
+          this.localGet(outLocal);
+          this.pushStrPtrLen("winner");
+          this.call(FN.null_const);
+          this.call(FN.rec_set);
+          this.emit(OP_DROP);
+          this.localGet(outLocal);
+          this.pushStrPtrLen("errors");
+          this.localGet(errsLocal);
+          this.call(FN.rec_set);
+          this.emit(OP_DROP);
+          this.emit(OP_END);
+
+          this.localGet(outLocal);
+          return;
+        }
+      }
       case "pipe": {
+        if (expr.stage.underContexts && expr.stage.underContexts.length > 0) {
+          this.emitExpr(
+            {
+              kind: "with_ctx",
+              contexts: expr.stage.underContexts,
+              body: [
+                {
+                  kind: "expr",
+                  expr: { kind: "pipe", left: expr.left, stage: { ...expr.stage, underContexts: undefined }, span: expr.span },
+                  span: expr.span,
+                },
+              ],
+              span: expr.span,
+            },
+            tryMode,
+          );
+          return;
+        }
         this.emitPipe(expr.left, expr.stage, tryMode);
         return;
       }
@@ -1191,6 +1362,10 @@ class FnBuilder {
     }
     if (stage.name === "map" && stage.args.length === 1) {
       this.emitMapLoop(leftLocal, stage.args[0]);
+      return;
+    }
+    if (stage.name === "par" && stage.args.length === 1) {
+      this.emitParLoop(leftLocal, stage.args[0]);
       return;
     }
     if (stage.name === "sort" && stage.args.length === 1) {
@@ -1277,6 +1452,61 @@ class FnBuilder {
     } else {
       this.emitExpr(expr, false);
     }
+  }
+
+  private emitParLoop(listLocal: number, mapper: Expr): void {
+    const outLocal = this.allocI32();
+    const lenLocal = this.allocI32();
+    const idxLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const valLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.call(FN.list_new);
+    this.localSet(outLocal);
+    this.localGet(listLocal);
+    this.call(FN.iter_len);
+    this.localSet(lenLocal);
+    this.i32Const(0);
+    this.localSet(idxLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(idxLocal);
+    this.localGet(lenLocal);
+    this.emit(OP_I32_GE_U);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1);
+    this.localGet(listLocal);
+    this.localGet(idxLocal);
+    this.call(FN.iter_get);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.call(FN.push_frame);
+    this.emitItemEval(itemLocal, mapper);
+    this.localSet(valLocal);
+    this.call(FN.pop_frame);
+
+    this.localGet(outLocal);
+    this.localGet(valLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+
+    this.localGet(idxLocal);
+    this.i32Const(1);
+    this.emit(OP_I32_ADD);
+    this.localSet(idxLocal);
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(outLocal);
   }
 
   private emitWhereLoop(listLocal: number, pred: Expr): void {
@@ -1769,6 +1999,54 @@ class FnBuilder {
         this.localGet(okLocal);
         return;
       }
+      case "list": {
+        const okLocal = this.allocI32();
+        const itemLocal = this.allocI32();
+        const restLocal = this.allocI32();
+        this.i32Const(0);
+        this.localSet(okLocal);
+        this.localGet(valLocal);
+        this.call(FN.is_list);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.localGet(valLocal);
+        this.call(FN.iter_len);
+        this.i32Const(pat.items.length);
+        if (pat.rest !== undefined) {
+          this.emit(OP_I32_GE_U);
+        } else {
+          this.emit(OP_I32_EQ);
+        }
+        this.emit(OP_IF, BLOCK_VOID);
+        this.i32Const(1);
+        this.localSet(okLocal);
+        for (let i = 0; i < pat.items.length; i++) {
+          this.localGet(okLocal);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.localGet(valLocal);
+          this.i32Const(i);
+          this.call(FN.iter_get);
+          this.localSet(itemLocal);
+          this.emitPatternMatch(itemLocal, pat.items[i]);
+          this.localSet(okLocal);
+          this.emit(OP_END);
+        }
+        if (pat.rest !== undefined && pat.rest !== "_") {
+          this.localGet(okLocal);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.localGet(valLocal);
+          this.i32Const(pat.items.length);
+          this.call(FN.list_slice);
+          this.localSet(restLocal);
+          this.pushStrPtrLen(pat.rest);
+          this.localGet(restLocal);
+          this.call(FN.set_local);
+          this.emit(OP_END);
+        }
+        this.emit(OP_END);
+        this.emit(OP_END);
+        this.localGet(okLocal);
+        return;
+      }
     }
   }
 
@@ -1806,7 +2084,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   const tInvariants = getType([], [VAL_I32]);
   const tEventually = getType([], [VAL_I32]);
   const tMigrate = getType([VAL_I32], []);
-  const tEvalView = getType([VAL_I32], [VAL_I32]);
+  const tEvalView = getType([VAL_I32, VAL_I32], [VAL_I32]);
 
   // Register native WASM indices for all user `fn` declarations
   const baseIdx = IMPORTS.length;
@@ -2022,14 +2300,48 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     );
   }
 
-  // 8. eval_view(view_idx: i32) -> i32 (read-only derived `view` properties)
-  const viewFn = new FnBuilder(1, pool, checked, true, userFns, true);
+  // 8. eval_view(view_idx: i32, args_handle: i32) -> i32 (read-only 0-arg or parameterized `view` properties)
+  const viewFn = new FnBuilder(2, pool, checked, true, userFns, true);
   const viewDecls = checked.program.views ?? [];
   if (viewDecls.length > 0) {
     viewFn.emitBrTableSwitch(
       0,
       viewDecls.map((vw) => () => {
         viewFn.call(FN.push_frame);
+        const argsLenLocal = viewFn.allocI32();
+        viewFn.i32Const(0);
+        viewFn.localSet(argsLenLocal);
+        viewFn.localGet(1);
+        viewFn.emit(OP_IF, BLOCK_VOID);
+        viewFn.localGet(1);
+        viewFn.call(FN.iter_len);
+        viewFn.localSet(argsLenLocal);
+        viewFn.emit(OP_END);
+
+        for (let pi = 0; pi < vw.params.length; pi++) {
+          const p = vw.params[pi];
+          const pValLocal = viewFn.allocI32();
+          viewFn.localGet(argsLenLocal);
+          viewFn.i32Const(pi + 1);
+          viewFn.emit(OP_I32_GE_U);
+          viewFn.emit(OP_IF, BLOCK_VOID);
+          viewFn.localGet(1);
+          viewFn.i32Const(pi);
+          viewFn.call(FN.iter_get);
+          viewFn.localSet(pValLocal);
+          viewFn.emit(OP_ELSE);
+          if (p.defaultExpr) {
+            viewFn.emitExpr(p.defaultExpr, false);
+          } else {
+            viewFn.call(FN.null_const);
+          }
+          viewFn.localSet(pValLocal);
+          viewFn.emit(OP_END);
+          viewFn.pushStrPtrLen(p.name);
+          viewFn.localGet(pValLocal);
+          viewFn.call(FN.set_local);
+        }
+
         const resLocal = viewFn.allocI32();
         viewFn.call(FN.null_const);
         viewFn.localSet(resLocal);

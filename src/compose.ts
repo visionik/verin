@@ -3,6 +3,7 @@ import type {
   Expr,
   MachineDecl,
   OnHandler,
+  PolicyRef,
   Program,
   Span,
   StateDecl,
@@ -741,4 +742,664 @@ export function checkMachineContract(
       });
     }
   }
+}
+
+/**
+ * Applies durable machine-level (`machine M under p { ... }`), state-level (`state S under p { ... }`),
+ * and handler-level (`on ev under p { ... }`) monotonic `under` policies by wrapping each block
+ * in `with_ctx` BEFORE repeat desugaring so lexical `retry`, `budget`, `caps`, `flags`, `seed`, and `cwd`
+ * propagate automatically across the entire state lifecycle and unwind on transition.
+ */
+export function applyDurableUnderPolicies(prog: Program): Program {
+  const machinePolicies = prog.underContexts ?? [];
+  const hasAny =
+    machinePolicies.length > 0 ||
+    prog.states.some(
+      (s) =>
+        (s.underContexts && s.underContexts.length > 0) ||
+        s.onHandlers.some((h) => h.underContexts && h.underContexts.length > 0),
+    );
+  if (!hasAny) return prog;
+
+  const wrapStmts = (stmts: Stmt[], contexts: PolicyRef[], span: Span): Stmt[] => {
+    if (stmts.length === 0 || contexts.length === 0) return stmts;
+    return [
+      {
+        kind: "expr",
+        expr: { kind: "with_ctx", contexts, body: stmts, span },
+        span,
+      },
+    ];
+  };
+
+  return {
+    ...prog,
+    underContexts: undefined,
+    topStmts: machinePolicies.length > 0 ? wrapStmts(prog.topStmts, machinePolicies, prog.topStmts[0]?.span ?? { line: 1, col: 1 }) : prog.topStmts,
+    states: prog.states.map((st) => {
+      if (st.isFinal) return st;
+      const statePolicies = [...machinePolicies, ...(st.underContexts ?? [])];
+      return {
+        ...st,
+        underContexts: undefined,
+        entry: wrapStmts(st.entry, statePolicies, st.span),
+        body: wrapStmts(st.body, statePolicies, st.span),
+        onHandlers: st.onHandlers.map((h) => {
+          const combined = [...statePolicies, ...(h.underContexts ?? [])];
+          return {
+            ...h,
+            underContexts: undefined,
+            action: wrapStmts(h.action, combined, h.span),
+          };
+        }),
+        timers: st.timers.map((t) => ({
+          ...t,
+          action: wrapStmts(t.action, statePolicies, t.span),
+        })),
+      };
+    }),
+  };
+}
+
+const FAILURE_FINAL_RE = /^(fail|failed|error|errored|reject|rejected|abort|aborted|expired|timed_out|timedOut|cancelled|canceled)$/i;
+
+/**
+ * Harel orthogonal region static lowering for statechart `parallel { ... } { ... }` and `race { ... } { ... }`.
+ * Compiles 2+ concurrent branches (either `name = run Child(...)` or inline `name { state ... }`)
+ * into a single `.wasm` statechart with full snapshot durability, sibling exit-hook cancellation,
+ * Mermaid visualization, and exhaustive `verifyWasm` interleaving verification!
+ */
+export function lowerConcurrentRegions(
+  prog: Program,
+  extraMachines: MachineDecl[],
+  extraTraits: TraitDecl[],
+  diagnostics: ComposeDiagnostic[],
+): Program {
+  if (!prog.states.some((s) => s.concurrentRegion)) return prog;
+
+  const machineMap = new Map<string, MachineDecl>();
+  for (const m of extraMachines) machineMap.set(m.name, m);
+  for (const m of prog.machines) machineMap.set(m.name, m);
+
+  const mergedUses = new Set<string>(prog.uses);
+  const mergedPolicies = [...(prog.policies ?? [])];
+  const mergedFns = [...prog.fns];
+  const mergedFrames = [...prog.frames];
+  const mergedGrammars = [...prog.grammars];
+  const mergedVars: VarDecl[] = [...prog.vars];
+  const mergedInvariants = [...prog.invariants];
+
+  const seenPolicies = new Set(mergedPolicies.map((p) => p.name));
+  const seenFns = new Set(mergedFns.map((f) => f.name));
+  const seenFrames = new Set(mergedFrames.map((f) => f.name));
+  const seenGrammars = new Set(mergedGrammars.map((g) => g.name));
+  const seenVars = new Set(mergedVars.map((v) => v.name));
+
+  const outStates: StateDecl[] = [];
+
+  for (const parentState of prog.states) {
+    if (!parentState.concurrentRegion) {
+      outStates.push(parentState);
+      continue;
+    }
+
+    const region = parentState.concurrentRegion;
+    if (region.branches.length < 2) {
+      diagnostics.push({
+        severity: "error",
+        message: `'${region.mode}' block in state '${parentState.name}' requires at least 2 branches`,
+        span: region.span,
+      });
+      outStates.push({ ...parentState, concurrentRegion: undefined });
+      continue;
+    }
+
+    interface ResolvedBranch {
+      name: string;
+      prog: Program;
+      nonFinal: StateDecl[];
+      finalSet: Set<string>;
+      initStateName: string;
+      varRenames: Map<string, string>;
+      outVar: string;
+      finalVar: string;
+      initStmts: Stmt[];
+      renameExpr: (e: Expr) => Expr;
+      renameStmts: (stmts: Stmt[]) => Stmt[];
+    }
+
+    const resolvedBranches: ResolvedBranch[] = [];
+    let branchError = false;
+
+    for (const br of region.branches) {
+      let brProg: Program | undefined;
+      if (br.inlineProgram) {
+        brProg = br.inlineProgram;
+      } else if (br.machine) {
+        const decl = machineMap.get(br.machine);
+        if (!decl) {
+          diagnostics.push({
+            severity: "error",
+            message: `Unknown machine '${br.machine}' in '${region.mode}' branch '${br.name}' of state '${parentState.name}'`,
+            span: br.span,
+          });
+          branchError = true;
+          continue;
+        }
+        brProg = decl.program;
+      }
+      if (!brProg) continue;
+
+      brProg = lowerChildRuns(brProg, [...extraMachines, ...prog.machines], [...extraTraits, ...(prog.traits ?? [])], diagnostics);
+      brProg = expandTraits(brProg, [...extraTraits, ...(prog.traits ?? [])], diagnostics);
+      brProg = applyDurableUnderPolicies(brProg);
+
+      const nonFinal = brProg.states.filter((s) => !s.isFinal);
+      const finalSet = new Set(brProg.states.filter((s) => s.isFinal).map((s) => s.name));
+      if (nonFinal.length === 0) {
+        diagnostics.push({
+          severity: "error",
+          message: `Branch '${br.name}' in '${region.mode}' of state '${parentState.name}' has no non-final states`,
+          span: br.span,
+        });
+        branchError = true;
+        continue;
+      }
+
+      for (const u of brProg.uses) mergedUses.add(u);
+      for (const p of brProg.policies ?? []) {
+        if (!seenPolicies.has(p.name)) { seenPolicies.add(p.name); mergedPolicies.push(p); }
+      }
+      for (const fn of brProg.fns) {
+        if (!seenFns.has(fn.name)) { seenFns.add(fn.name); mergedFns.push(fn); }
+      }
+      for (const fr of brProg.frames) {
+        if (!seenFrames.has(fr.name)) { seenFrames.add(fr.name); mergedFrames.push(fr); }
+      }
+      for (const gr of brProg.grammars) {
+        if (!seenGrammars.has(gr.name)) { seenGrammars.add(gr.name); mergedGrammars.push(gr); }
+      }
+
+      const varPrefix = `__par_${parentState.name}__${br.name}__`;
+      const varRenames = new Map<string, string>();
+      const outVar = `${varPrefix}out`;
+      const finalVar = `${varPrefix}final`;
+
+      const addVar = (v: VarDecl) => {
+        if (!seenVars.has(v.name)) {
+          seenVars.add(v.name);
+          mergedVars.push(v);
+        }
+      };
+
+      addVar({ name: outVar, sealed: false, init: { kind: "null", span: br.span }, span: br.span });
+      addVar({ name: finalVar, sealed: false, init: { kind: "string", parts: [{ kind: "text", value: "" }], span: br.span }, span: br.span });
+
+      for (const inp of brProg.inputs) {
+        const renamed = `${varPrefix}${inp.name}`;
+        varRenames.set(inp.name, renamed);
+        addVar({ name: renamed, sealed: false, init: inp.defaultExpr ?? { kind: "null", span: inp.span }, span: inp.span });
+      }
+      for (const v of brProg.vars) {
+        const renamed = `${varPrefix}${v.name}`;
+        varRenames.set(v.name, renamed);
+        addVar({ ...v, name: renamed });
+      }
+
+      const renameExpr = (e: Expr): Expr => {
+        switch (e.kind) {
+          case "ident":
+            return varRenames.has(e.name) ? { ...e, name: varRenames.get(e.name)! } : e;
+          case "string":
+            return { ...e, parts: e.parts.map((p) => (p.kind === "expr" ? { ...p, expr: renameExpr(p.expr) } : p)) };
+          case "shell":
+            return { ...e, parts: e.parts.map((p) => (p.kind === "expr" ? { ...p, expr: renameExpr(p.expr) } : p)) };
+          case "list":
+            return { ...e, items: e.items.map(renameExpr) };
+          case "spread":
+            return { ...e, expr: renameExpr(e.expr) };
+          case "record":
+            return { ...e, entries: e.entries.map((en) => ({ ...en, value: renameExpr(en.value) })) };
+          case "prop":
+            return { ...e, object: renameExpr(e.object) };
+          case "index":
+            return { ...e, object: renameExpr(e.object), index: renameExpr(e.index) };
+          case "call":
+            return {
+              ...e,
+              callee: renameExpr(e.callee),
+              args: e.args.map(renameExpr),
+              namedArgs: e.namedArgs.map((na) => ({ ...na, value: renameExpr(na.value) })),
+            };
+          case "unary":
+          case "try":
+          case "try_propagate":
+            return { ...e, expr: renameExpr(e.expr) };
+          case "binary":
+            return { ...e, left: renameExpr(e.left), right: renameExpr(e.right) };
+          case "range":
+            return { ...e, start: renameExpr(e.start), end: renameExpr(e.end) };
+          case "ternary":
+            return { ...e, cond: renameExpr(e.cond), thenExpr: renameExpr(e.thenExpr), elseExpr: renameExpr(e.elseExpr) };
+          case "lambda":
+            return { ...e, body: renameExpr(e.body) };
+          case "pipe":
+            return {
+              ...e,
+              left: renameExpr(e.left),
+              stage:
+                e.stage.kind === "verb"
+                  ? { ...e.stage, args: e.stage.args.map(renameExpr), namedArgs: e.stage.namedArgs.map((na) => ({ ...na, value: renameExpr(na.value) })) }
+                  : e.stage.kind === "lambda"
+                    ? { ...e.stage, body: renameExpr(e.stage.body) }
+                    : { ...e.stage, parts: e.stage.parts.map((p) => (p.kind === "expr" ? { ...p, expr: renameExpr(p.expr) } : p)) },
+            };
+          case "match":
+            return {
+              ...e,
+              subject: renameExpr(e.subject),
+              arms: e.arms.map((a) => ({ ...a, guard: a.guard ? renameExpr(a.guard) : undefined, body: renameStmts(a.body) })),
+            };
+          case "transact":
+          case "try_block":
+          case "with_ctx":
+            return { ...e, body: renameStmts(e.body) };
+          case "concurrent_expr":
+            return { ...e, branches: e.branches.map((b) => ({ ...b, expr: renameExpr(b.expr) })) };
+          default:
+            return e;
+        }
+      };
+
+      const renameStmts = (stmts: Stmt[]): Stmt[] =>
+        stmts.map((s) => {
+          switch (s.kind) {
+            case "assign":
+              return { ...s, name: varRenames.get(s.name) ?? s.name, value: renameExpr(s.value) };
+            case "var":
+              return { ...s, decl: { ...s.decl, init: renameExpr(s.decl.init) } };
+            case "emit":
+              return { ...s, args: s.args.map(renameExpr) };
+            case "if":
+              return { ...s, cond: renameExpr(s.cond), thenBranch: renameStmts(s.thenBranch), elseBranch: renameStmts(s.elseBranch) };
+            case "for":
+              return { ...s, iterable: renameExpr(s.iterable), body: renameStmts(s.body) };
+            case "return":
+              return { ...s, value: s.value ? renameExpr(s.value) : undefined };
+            case "expr":
+              return { ...s, expr: renameExpr(s.expr) };
+            case "transition":
+              return { ...s, target: { ...s.target, args: s.target.args.map(renameExpr) } };
+            default:
+              return s;
+          }
+        });
+
+      const initStmts: Stmt[] = [
+        { kind: "assign", name: outVar, op: "=", value: { kind: "null", span: br.span }, span: br.span },
+        { kind: "assign", name: finalVar, op: "=", value: { kind: "string", parts: [{ kind: "text", value: "" }], span: br.span }, span: br.span },
+      ];
+      for (let i = 0; i < brProg.inputs.length; i++) {
+        const inp = brProg.inputs[i];
+        const renamed = varRenames.get(inp.name)!;
+        const named = br.namedArgs.find((na) => na.name === inp.name);
+        const val = named ? named.value : br.args[i] ?? inp.defaultExpr ?? { kind: "null", span: br.span };
+        initStmts.push({ kind: "assign", name: renamed, op: "=", value: val, span: br.span });
+      }
+      for (const v of brProg.vars) {
+        initStmts.push({ kind: "assign", name: varRenames.get(v.name)!, op: "=", value: renameExpr(v.init), span: v.span });
+      }
+
+      const initStateName = brProg.initialState ?? nonFinal[0].name;
+      const initStateObj = nonFinal.find((s) => s.name === initStateName) ?? nonFinal[0];
+      initStmts.push(...renameStmts(initStateObj.entry), ...renameStmts(initStateObj.body));
+
+      resolvedBranches.push({
+        name: br.name,
+        prog: brProg,
+        nonFinal,
+        finalSet,
+        initStateName: initStateObj.name,
+        varRenames,
+        outVar,
+        finalVar,
+        initStmts,
+        renameExpr,
+        renameStmts,
+      });
+    }
+
+    if (branchError || resolvedBranches.length < 2) {
+      outStates.push({ ...parentState, concurrentRegion: undefined });
+      continue;
+    }
+
+    const allDoneHandler = region.handlers.find((h) => h.event === "all_done" || h.event === "done");
+    const anyFailedHandler = region.handlers.find((h) => h.event === "any_failed" || h.event === "failed");
+    const wonHandler = region.handlers.find((h) => h.event === "won" || h.event === "done");
+    const allFailedHandler = region.handlers.find((h) => h.event === "all_failed" || h.event === "failed");
+
+    const sentinel = region.mode === "parallel" ? "__done__" : "__failed__";
+    const includeSentinel = region.mode === "parallel" || Boolean(allFailedHandler);
+
+    // Build Cartesian product of branch states
+    const perBranchOptions: string[][] = resolvedBranches.map((rb) => [
+      ...rb.nonFinal.map((s) => s.name),
+      ...(includeSentinel ? [sentinel] : []),
+    ]);
+
+    const tuples: string[][] = [];
+    const buildTuples = (idx: number, acc: string[]) => {
+      if (tuples.length > 65) return;
+      if (idx === perBranchOptions.length) {
+        if (acc.every((x) => x === sentinel)) return; // terminal combination triggers join handler directly
+        tuples.push([...acc]);
+        return;
+      }
+      for (const opt of perBranchOptions[idx]) {
+        acc.push(opt);
+        buildTuples(idx + 1, acc);
+        acc.pop();
+      }
+    };
+    buildTuples(0, []);
+
+    if (tuples.length > 64) {
+      diagnostics.push({
+        severity: "error",
+        message: `'${region.mode}' region in state '${parentState.name}' expands to >64 composite states; split into smaller sub-machines or a 'flow'`,
+        span: region.span,
+      });
+      outStates.push({ ...parentState, concurrentRegion: undefined });
+      continue;
+    }
+
+    const compositeName = (tuple: string[]) =>
+      `${parentState.name}__${tuple.map((s) => (s === "__done__" ? "done" : s === "__failed__" ? "failed" : s)).join("__")}`;
+
+    const initTuple = resolvedBranches.map((rb) => rb.initStateName);
+
+    // Parent entry state initializes all branches and transitions into initial composite state
+    const entryStmts: Stmt[] = [...parentState.body];
+    for (const rb of resolvedBranches) {
+      entryStmts.push(...rb.initStmts);
+    }
+    entryStmts.push({
+      kind: "transition",
+      target: { state: compositeName(initTuple), args: [], span: region.span },
+      span: region.span,
+    });
+
+    outStates.push({
+      ...parentState,
+      body: entryStmts,
+      concurrentRegion: undefined,
+      onHandlers: [],
+      timers: [],
+    });
+
+    const invokeJoinHandler = (handler: OnHandler | undefined, boundArgs: Expr[], span: Span): { stmts: Stmt[]; target?: TransitionTarget } => {
+      if (!handler) return { stmts: [] };
+      const stmts: Stmt[] = [];
+      for (let i = 0; i < handler.params.length; i++) {
+        stmts.push({
+          kind: "assign",
+          name: handler.params[i],
+          op: "=",
+          value: boundArgs[i] ?? { kind: "null", span },
+          span,
+        });
+      }
+      stmts.push(...handler.action);
+      return { stmts, target: handler.target };
+    };
+
+    const collectSiblingExits = (tuple: string[], excludeIdx: number): Stmt[] => {
+      const exits: Stmt[] = [];
+      for (let j = 0; j < resolvedBranches.length; j++) {
+        if (j === excludeIdx) continue;
+        const stName = tuple[j];
+        if (stName === sentinel) continue;
+        const stObj = resolvedBranches[j].nonFinal.find((s) => s.name === stName);
+        if (stObj && stObj.exit.length > 0) {
+          exits.push(...resolvedBranches[j].renameStmts(stObj.exit));
+        }
+      }
+      return exits;
+    };
+
+    const rewriteBranchTransition = (
+      tuple: string[],
+      branchIdx: number,
+      fromState: StateDecl,
+      target: TransitionTarget,
+    ): { stmts: Stmt[]; target?: TransitionTarget } => {
+      const rb = resolvedBranches[branchIdx];
+      const sp = target.span;
+      const stmts: Stmt[] = [];
+      if (fromState.exit.length > 0) {
+        stmts.push(...rb.renameStmts(fromState.exit));
+      }
+
+      if (rb.finalSet.has(target.state)) {
+        const outExpr: Expr = target.args.length > 0 ? rb.renameExpr(target.args[0]) : { kind: "null", span: sp };
+        stmts.push({ kind: "assign", name: rb.outVar, op: "=", value: outExpr, span: sp });
+        stmts.push({
+          kind: "assign",
+          name: rb.finalVar,
+          op: "=",
+          value: { kind: "string", parts: [{ kind: "text", value: target.state }], span: sp },
+          span: sp,
+        });
+        const isFail = FAILURE_FINAL_RE.test(target.state);
+
+        if (region.mode === "parallel") {
+          if (isFail && anyFailedHandler) {
+            stmts.push(...collectSiblingExits(tuple, branchIdx));
+            const joined = invokeJoinHandler(
+              anyFailedHandler,
+              [
+                { kind: "string", parts: [{ kind: "text", value: rb.name }], span: sp },
+                { kind: "ident", name: rb.outVar, span: sp },
+              ],
+              sp,
+            );
+            return { stmts: [...stmts, ...joined.stmts], target: joined.target };
+          }
+          const nextTuple = [...tuple];
+          nextTuple[branchIdx] = "__done__";
+          if (nextTuple.every((x) => x === "__done__")) {
+            const outExprs: Expr[] = resolvedBranches.map((b) => ({ kind: "ident", name: b.outVar, span: sp }));
+            const joined = invokeJoinHandler(allDoneHandler, outExprs, sp);
+            return { stmts: [...stmts, ...joined.stmts], target: joined.target };
+          }
+          return { stmts, target: { state: compositeName(nextTuple), args: [], span: sp } };
+        } else {
+          // race mode
+          if (isFail && allFailedHandler) {
+            const nextTuple = [...tuple];
+            nextTuple[branchIdx] = "__failed__";
+            if (nextTuple.every((x) => x === "__failed__")) {
+              const errRec: Expr = {
+                kind: "record",
+                entries: resolvedBranches.map((b) => ({
+                  key: b.name,
+                  value: { kind: "ident", name: b.outVar, span: sp },
+                })),
+                span: sp,
+              };
+              const joined = invokeJoinHandler(allFailedHandler, [errRec], sp);
+              return { stmts: [...stmts, ...joined.stmts], target: joined.target };
+            }
+            return { stmts, target: { state: compositeName(nextTuple), args: [], span: sp } };
+          }
+          // First winner! Cancel all active sibling branches!
+          stmts.push(...collectSiblingExits(tuple, branchIdx));
+          const joined = invokeJoinHandler(
+            wonHandler,
+            [
+              { kind: "string", parts: [{ kind: "text", value: rb.name }], span: sp },
+              { kind: "ident", name: rb.outVar, span: sp },
+            ],
+            sp,
+          );
+          return { stmts: [...stmts, ...joined.stmts], target: joined.target };
+        }
+      }
+
+      // Transition to another non-final state within branch `branchIdx`
+      const nextStObj = rb.nonFinal.find((s) => s.name === target.state);
+      if (nextStObj) {
+        for (let pi = 0; pi < nextStObj.params.length; pi++) {
+          const val = target.args[pi]
+            ? rb.renameExpr(target.args[pi])
+            : nextStObj.params[pi].defaultExpr
+              ? rb.renameExpr(nextStObj.params[pi].defaultExpr!)
+              : { kind: "null" as const, span: sp };
+          stmts.push({ kind: "assign", name: nextStObj.params[pi].name, op: "=", value: val, span: sp });
+        }
+        stmts.push(...rb.renameStmts(nextStObj.entry), ...rb.renameStmts(nextStObj.body));
+      }
+      const nextTuple = [...tuple];
+      nextTuple[branchIdx] = target.state;
+      return { stmts, target: { state: compositeName(nextTuple), args: [], span: sp } };
+    };
+
+    const rewriteBranchStmtsWithTransitions = (
+      stmts: Stmt[],
+      tuple: string[],
+      branchIdx: number,
+      fromState: StateDecl,
+    ): Stmt[] => {
+      const rb = resolvedBranches[branchIdx];
+      const out: Stmt[] = [];
+      for (const s of stmts) {
+        if (s.kind === "transition") {
+          const rw = rewriteBranchTransition(tuple, branchIdx, fromState, s.target);
+          out.push(...rw.stmts);
+          if (rw.target) out.push({ kind: "transition", target: rw.target, span: s.span });
+        } else if (s.kind === "if") {
+          out.push({
+            ...s,
+            cond: rb.renameExpr(s.cond),
+            thenBranch: rewriteBranchStmtsWithTransitions(s.thenBranch, tuple, branchIdx, fromState),
+            elseBranch: rewriteBranchStmtsWithTransitions(s.elseBranch, tuple, branchIdx, fromState),
+          });
+        } else if (s.kind === "for") {
+          out.push({
+            ...s,
+            iterable: rb.renameExpr(s.iterable),
+            body: rewriteBranchStmtsWithTransitions(s.body, tuple, branchIdx, fromState),
+          });
+        } else if (s.kind === "expr" && s.expr.kind === "match") {
+          out.push({
+            ...s,
+            expr: {
+              ...s.expr,
+              subject: rb.renameExpr(s.expr.subject),
+              arms: s.expr.arms.map((a) => ({
+                ...a,
+                guard: a.guard ? rb.renameExpr(a.guard) : undefined,
+                body: rewriteBranchStmtsWithTransitions(a.body, tuple, branchIdx, fromState),
+              })),
+            },
+          });
+        } else {
+          out.push(...rb.renameStmts([s]));
+        }
+      }
+      return out;
+    };
+
+    for (const tuple of tuples) {
+      const compOns: OnHandler[] = [];
+      const compTimers: TimerHandler[] = [];
+      const handledEvents = new Set<string>();
+
+      for (let bIdx = 0; bIdx < resolvedBranches.length; bIdx++) {
+        const stName = tuple[bIdx];
+        if (stName === sentinel) continue;
+        const rb = resolvedBranches[bIdx];
+        const bState = rb.nonFinal.find((s) => s.name === stName)!;
+
+        for (const h of bState.onHandlers) {
+          const action = rewriteBranchStmtsWithTransitions(h.action, tuple, bIdx, bState);
+          let target: TransitionTarget | undefined;
+          let extra: Stmt[] = [];
+          if (h.target) {
+            const rw = rewriteBranchTransition(tuple, bIdx, bState, h.target);
+            extra = rw.stmts;
+            target = rw.target;
+          }
+          compOns.push({
+            ...h,
+            guard: h.guard ? rb.renameExpr(h.guard) : undefined,
+            action: [...action, ...extra],
+            target,
+          });
+          handledEvents.add(h.event);
+        }
+
+        for (const t of bState.timers) {
+          const action = rewriteBranchStmtsWithTransitions(t.action, tuple, bIdx, bState);
+          let target: TransitionTarget | undefined;
+          let extra: Stmt[] = [];
+          if (t.target) {
+            const rw = rewriteBranchTransition(tuple, bIdx, bState, t.target);
+            extra = rw.stmts;
+            target = rw.target;
+          }
+          compTimers.push({
+            ...t,
+            guard: t.guard ? rb.renameExpr(t.guard) : undefined,
+            action: [...action, ...extra],
+            target,
+          });
+        }
+      }
+
+      // Attach region-level timers (`after 15m -> timed_out`, cancelling active branches)
+      for (const rt of region.timers) {
+        const exits = collectSiblingExits(tuple, -1);
+        compTimers.push({ ...rt, action: [...exits, ...rt.action] });
+      }
+      // Attach outer parent state's fallback onHandlers & timers (e.g., `on cancel`)
+      for (const ph of parentState.onHandlers) {
+        if (!handledEvents.has(ph.event)) {
+          const exits = collectSiblingExits(tuple, -1);
+          compOns.push({ ...ph, action: [...exits, ...ph.action] });
+        }
+      }
+      for (const pt of parentState.timers) {
+        const exits = collectSiblingExits(tuple, -1);
+        compTimers.push({ ...pt, action: [...exits, ...pt.action] });
+      }
+
+      outStates.push({
+        name: compositeName(tuple),
+        isFinal: false,
+        params: [],
+        underContexts: parentState.underContexts,
+        vars: [],
+        entry: [],
+        exit: [],
+        body: [],
+        onHandlers: compOns,
+        timers: compTimers,
+        span: region.span,
+      });
+    }
+  }
+
+  return {
+    ...prog,
+    uses: Array.from(mergedUses),
+    policies: mergedPolicies,
+    fns: mergedFns,
+    frames: mergedFrames,
+    grammars: mergedGrammars,
+    vars: mergedVars,
+    invariants: mergedInvariants,
+    states: outStates,
+  };
 }
