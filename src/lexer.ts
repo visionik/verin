@@ -11,6 +11,7 @@ export type TokenKind =
   | "raw"
   | "raw_interp"
   | "shell"
+  | "doc_comment"
   | "newline"
   | "eof"
   // punctuation / operators
@@ -76,6 +77,16 @@ export function lex(source: string): Token[] {
     }
 
     if (ch === "/" && peek(1) === "/") {
+      // Doc comment: /// ...
+      if (peek(2) === "/") {
+        const sLine = line, sCol = col, sOff = i;
+        advance(); advance(); advance();
+        if (peek() === " ") advance();
+        let text = "";
+        while (i < source.length && peek() !== "\n") text += advance();
+        tokens.push({ kind: "doc_comment", value: text, span: makeSpan(sLine, sCol, sOff) });
+        continue;
+      }
       while (i < source.length && peek() !== "\n") advance();
       continue;
     }
@@ -235,7 +246,7 @@ export function lex(source: string): Token[] {
         tokens.push({ kind: "duration", value: num, span: makeSpan(sLine, sCol, sOff) });
         continue;
       }
-      if ("smhd".includes(peek()) && !/[A-Za-z0-9_]/.test(peek(1))) {
+      if (peek().length === 1 && "smhd".includes(peek()) && !/[A-Za-z0-9_]/.test(peek(1))) {
         num += advance();
         tokens.push({ kind: "duration", value: num, span: makeSpan(sLine, sCol, sOff) });
         continue;

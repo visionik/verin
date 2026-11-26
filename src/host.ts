@@ -4,7 +4,25 @@ import { readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, relative, join } from "node:path";
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
 import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
+import {
+  newSpanId,
+  newTraceId,
+  scrubAttributes,
+  type OtelSpan,
+  type TelemetrySink,
+} from "./otel.ts";
 import { BIN_OP_CODES, UN_OP_CODES } from "./wasm-emit.ts";
+
+export interface FlagProvider {
+  evaluate(key: string, defaultValue: unknown, context: Record<string, unknown>): unknown;
+}
+
+export interface ShMockRule {
+  ok: boolean;
+  code?: number;
+  stdout?: string;
+  stderr?: string;
+}
 
 export interface EmbeddedManifest extends CapabilityManifest {
   eventIds: Record<string, number>;
@@ -17,12 +35,14 @@ export interface EmittedEvent {
 
 export interface JournalEntry {
   seq: number;
-  kind: "init" | "transition" | "refusal" | "finish" | "cancel" | "postpone";
+  kind: "init" | "transition" | "refusal" | "finish" | "cancel" | "postpone" | "flag_exposure";
   fromState?: string;
   toState?: string;
   event?: string;
   reason?: string;
   allowedEvents?: string[];
+  flagKey?: string;
+  flagValue?: unknown;
   prevHash: string;
   hash: string;
 }
@@ -30,11 +50,14 @@ export interface JournalEntry {
 export interface Snapshot {
   version: string;
   wasmHash: string;
+  traceId: string;
+  parentSpanId?: string;
   state: string;
   stateArgs: Record<string, unknown>;
   inputs: Record<string, unknown>;
   rootVars: Record<string, unknown>;
   stateVars: Record<string, unknown>;
+  pinnedFlags: Record<string, unknown>;
   postponed: StepEvent[];
   done: boolean;
   output?: unknown;
@@ -74,6 +97,10 @@ export interface HostOptions {
   onPtyWrite?: (chunk: string) => void;
   texts?: Record<string, string>;
   secrets?: Record<string, string>;
+  flags?: FlagProvider | Record<string, unknown>;
+  flagContext?: Record<string, unknown>;
+  telemetry?: TelemetrySink;
+  shMocks?: Record<string, ShMockRule | ShMockRule[]>;
 }
 
 export class InvariantViolationError extends Error {
@@ -169,11 +196,13 @@ export function initMachine(
   const snapshot: Snapshot = {
     version: manifest.version,
     wasmHash: sha256Hex(wasmBytes),
+    traceId: newTraceId(),
     state: manifest.initialState,
     stateArgs: {},
     inputs: { ...inputs },
     rootVars: {},
     stateVars: {},
+    pinnedFlags: {},
     postponed: [],
     done: false,
     transitionSeq: 0,
@@ -182,10 +211,27 @@ export function initMachine(
 
   appendJournal(snapshot.journal, { kind: "init", toState: manifest.initialState });
 
-  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
+  const rootSpanStart = Date.now();
+  const rootSpanId = newSpanId();
+  const rt = createRuntime(wasmBytes, manifest, snapshot, options, rootSpanId);
   rt.exports.init_machine();
   rt.enterAndSettle(manifest.initialState, []);
   rt.assertInvariants();
+  snapshot.parentSpanId = rootSpanId;
+  options.telemetry?.onSpan?.({
+    traceId: snapshot.traceId,
+    spanId: rootSpanId,
+    name: `machine.init:${manifest.initialState}`,
+    kind: "SERVER",
+    startTimeMs: rootSpanStart,
+    endTimeMs: Date.now(),
+    status: "OK",
+    attributes: {
+      "statescript.state": snapshot.state,
+      "statescript.done": snapshot.done,
+    },
+    events: [],
+  });
   return rt.toStepResult(true);
 }
 
@@ -200,6 +246,8 @@ export function stepMachine(
 
   const snapshot: Snapshot = JSON.parse(JSON.stringify(savedSnapshot)) as Snapshot;
   if (!Array.isArray(snapshot.postponed)) snapshot.postponed = [];
+  if (!snapshot.pinnedFlags) snapshot.pinnedFlags = {};
+  if (!snapshot.traceId) snapshot.traceId = newTraceId();
 
   if (snapshot.done) {
     return {
@@ -219,7 +267,10 @@ export function stepMachine(
     };
   }
 
-  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
+  const stepStart = Date.now();
+  const stepSpanId = newSpanId();
+  const prevParentSpan = snapshot.parentSpanId;
+  const rt = createRuntime(wasmBytes, manifest, snapshot, options, stepSpanId);
   // Restore secrets on each wakeup (never serialized into snapshot!)
   rt.initSecretsOnly();
 
@@ -244,6 +295,18 @@ export function stepMachine(
       reason,
       allowedEvents: allowed,
     });
+    options.telemetry?.onSpan?.({
+      traceId: snapshot.traceId,
+      spanId: stepSpanId,
+      parentSpanId: prevParentSpan,
+      name: `machine.step:${event.name}`,
+      kind: "SERVER",
+      startTimeMs: stepStart,
+      endTimeMs: Date.now(),
+      status: "ERROR",
+      attributes: { "statescript.state": snapshot.state, "statescript.refused": true },
+      events: [{ name: "refusal", timeMs: Date.now(), attributes: { reason } }],
+    });
     return rt.toStepResult(false, { event: event.name, state: snapshot.state, reason, allowedEvents: allowed });
   }
 
@@ -259,6 +322,18 @@ export function stepMachine(
       reason,
       allowedEvents: allowed,
     });
+    options.telemetry?.onSpan?.({
+      traceId: snapshot.traceId,
+      spanId: stepSpanId,
+      parentSpanId: prevParentSpan,
+      name: `machine.step:${event.name}`,
+      kind: "SERVER",
+      startTimeMs: stepStart,
+      endTimeMs: Date.now(),
+      status: "ERROR",
+      attributes: { "statescript.state": snapshot.state, "statescript.refused": true },
+      events: [{ name: "refusal", timeMs: Date.now(), attributes: { reason } }],
+    });
     return rt.toStepResult(false, { event: event.name, state: snapshot.state, reason, allowedEvents: allowed });
   }
 
@@ -273,6 +348,23 @@ export function stepMachine(
     rt.assertInvariants();
   }
 
+  snapshot.parentSpanId = stepSpanId;
+  options.telemetry?.onSpan?.({
+    traceId: snapshot.traceId,
+    spanId: stepSpanId,
+    parentSpanId: prevParentSpan,
+    name: `machine.step:${event.name}`,
+    kind: "SERVER",
+    startTimeMs: stepStart,
+    endTimeMs: Date.now(),
+    status: "OK",
+    attributes: {
+      "statescript.from_state": stateEntry.name,
+      "statescript.to_state": snapshot.state,
+      "statescript.done": snapshot.done,
+    },
+    events: [],
+  });
   return rt.toStepResult(true);
 }
 
@@ -313,11 +405,18 @@ function createRuntime(
   manifest: EmbeddedManifest,
   snapshot: Snapshot,
   options: HostOptions,
+  currentParentSpanId?: string,
 ) {
   const stateById = new Map<number, StateManifestEntry>(manifest.states.map((s) => [s.id, s]));
   const stateByName = new Map<string, StateManifestEntry>(manifest.states.map((s) => [s.name, s]));
   const frameByName = new Map<string, FrameSpec>((manifest.frames ?? []).map((f) => [f.name, f]));
   const grammarByName = new Map<string, CompiledGrammar>((manifest.grammars ?? []).map((g) => [g.name, g]));
+  const redactedKeys = new Set<string>([
+    ...(manifest.vars ?? []).filter((v) => v.sealed).map((v) => v.name),
+    ...(manifest.secrets ?? []).map((s) => s.name),
+    ...(manifest.secrets ?? []).map((s) => s.key),
+  ]);
+  const shMockCursor = new Map<string, number>();
 
   const handles: unknown[] = [null];
   const alloc = (val: unknown): number => {
@@ -554,6 +653,27 @@ function createRuntime(
         if (Array.isArray(a)) argv.push(...a.map(String));
         else argv.push(String(a));
       }
+      const cmdLine = argv.join(" ");
+      const shStart = Date.now();
+
+      // Support deterministic shell mocking (used by inline `test` blocks!)
+      if (options.shMocks && cmdLine in options.shMocks) {
+        const entry = options.shMocks[cmdLine];
+        const idx = shMockCursor.get(cmdLine) ?? 0;
+        const rule = Array.isArray(entry) ? entry[Math.min(idx, entry.length - 1)] : entry;
+        shMockCursor.set(cmdLine, idx + 1);
+        const mockRes = {
+          ok: rule.ok,
+          code: rule.code ?? (rule.ok ? 0 : 1),
+          stdout: rule.stdout ?? "",
+          stderr: rule.stderr ?? "",
+        };
+        if (!mockRes.ok && !tryMode) {
+          throw new Error(`Mocked shell command failed (exit ${mockRes.code}): ${cmdLine}`);
+        }
+        return alloc(mockRes);
+      }
+
       const cmd = argv[0];
       const cmdArgs = argv.slice(1);
       const stdinText = stdinH !== 0 ? toText(deref(stdinH)) : undefined;
@@ -564,6 +684,18 @@ function createRuntime(
           encoding: "utf8",
           stdio: ["pipe", "pipe", "pipe"],
         });
+        options.telemetry?.onSpan?.({
+          traceId: snapshot.traceId,
+          spanId: newSpanId(),
+          parentSpanId: currentParentSpanId,
+          name: `cap.sh.exec:${cmd}`,
+          kind: "CLIENT",
+          startTimeMs: shStart,
+          endTimeMs: Date.now(),
+          status: "OK",
+          attributes: { "sh.cmd": cmd, "sh.exit_code": 0 },
+          events: [],
+        });
         return alloc({ ok: true, code: 0, stdout, stderr: "" });
       } catch (err: any) {
         const res = {
@@ -572,16 +704,44 @@ function createRuntime(
           stdout: String(err.stdout ?? ""),
           stderr: String(err.stderr ?? err.message ?? ""),
         };
+        options.telemetry?.onSpan?.({
+          traceId: snapshot.traceId,
+          spanId: newSpanId(),
+          parentSpanId: currentParentSpanId,
+          name: `cap.sh.exec:${cmd}`,
+          kind: "CLIENT",
+          startTimeMs: shStart,
+          endTimeMs: Date.now(),
+          status: "ERROR",
+          attributes: { "sh.cmd": cmd, "sh.exit_code": res.code },
+          events: [],
+        });
         if (tryMode) return alloc(res);
-        throw new Error(`Shell command failed (exit ${res.code}): ${argv.join(" ")}\n${res.stderr}`);
+        throw new Error(`Shell command failed (exit ${res.code}): ${cmdLine}\n${res.stderr}`);
       }
     },
     call_host: (nsPtr: number, nsLen: number, fnPtr: number, fnLen: number, argsH: number, tryMode: number) => {
       const ns = readMemStr(nsPtr, nsLen);
       const fn = readMemStr(fnPtr, fnLen);
       const args = (deref(argsH) as any[]) ?? [];
+      const callStart = Date.now();
       try {
-        return alloc(dispatchHostCall(ns, fn, args));
+        const result = dispatchHostCall(ns, fn, args);
+        if (options.telemetry?.onSpan && !["pipe", "method", "builtin", "telemetry"].includes(ns)) {
+          options.telemetry.onSpan({
+            traceId: snapshot.traceId,
+            spanId: newSpanId(),
+            parentSpanId: currentParentSpanId,
+            name: `cap.${ns}.${fn}`,
+            kind: "CLIENT",
+            startTimeMs: callStart,
+            endTimeMs: Date.now(),
+            status: "OK",
+            attributes: { "statescript.capability": ns, "statescript.op": fn },
+            events: [],
+          });
+        }
+        return alloc(result);
       } catch (err: any) {
         if (tryMode) return alloc({ ok: false, error: err?.message ?? String(err) });
         throw err;
@@ -594,6 +754,52 @@ function createRuntime(
       const key = String(args[0]);
       const val = options.secrets?.[key] ?? process.env[key] ?? "";
       return new SecretHandle(key, val);
+    }
+
+    if (ns === "flags") {
+      const key = String(args[0]);
+      const defaultVal = args[1] ?? (fn === "bool" ? false : fn === "int" ? 0 : "");
+      const isLive = fn === "live";
+
+      // Sticky pin: once evaluated in this workflow run, keep pinned unless `flags.live`!
+      if (!isLive && key in snapshot.pinnedFlags) {
+        return snapshot.pinnedFlags[key];
+      }
+
+      const evalCtx = { ...snapshot.inputs, ...(options.flagContext ?? {}) };
+      let resolved: unknown = defaultVal;
+      if (options.flags) {
+        if (typeof (options.flags as FlagProvider).evaluate === "function") {
+          resolved = (options.flags as FlagProvider).evaluate(key, defaultVal, evalCtx);
+        } else if (key in (options.flags as Record<string, unknown>)) {
+          resolved = (options.flags as Record<string, unknown>)[key];
+        }
+      }
+      if (!isLive) {
+        snapshot.pinnedFlags[key] = resolved;
+        appendJournal(snapshot.journal, {
+          kind: "flag_exposure",
+          fromState: snapshot.state,
+          flagKey: key,
+          flagValue: resolved,
+        });
+      }
+      return resolved;
+    }
+
+    if (ns === "telemetry") {
+      const name = String(args[0]);
+      const value = Number(args[1] ?? 1);
+      const rawAttrs = (args[2] && typeof args[2] === "object" ? args[2] : {}) as Record<string, unknown>;
+      const attrs = scrubAttributes(rawAttrs, redactedKeys);
+      if (fn === "count") {
+        options.telemetry?.onMetric?.({ kind: "counter", name, value, timeMs: Date.now(), attributes: attrs });
+        return null;
+      }
+      if (fn === "gauge") {
+        options.telemetry?.onMetric?.({ kind: "gauge", name, value, timeMs: Date.now(), attributes: attrs });
+        return null;
+      }
     }
 
     if (ns === "crypto") {

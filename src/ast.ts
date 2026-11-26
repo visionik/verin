@@ -20,6 +20,7 @@ export type SemanticEdgeVerb =
   | "exchanges";
 
 export interface Program {
+  doc?: string;
   uses: string[];
   inputs: InputDecl[];
   vars: VarDecl[];
@@ -34,8 +35,15 @@ export interface Program {
   protocols: ProtocolDecl[];
   edges: EdgeDefDecl[];
   flows: FlowDecl[];
+  tests: TestDecl[];
   topStmts: Stmt[];
   initialState?: string;
+}
+
+export interface TestDecl {
+  name: string;
+  body: Stmt[];
+  span: Span;
 }
 
 export interface EventSig {
@@ -51,6 +59,7 @@ export interface SecretDecl {
 }
 
 export interface FrameDecl {
+  doc?: string;
   name: string;
   fields: FrameFieldSpec[];
   maxBytes?: number;
@@ -58,6 +67,7 @@ export interface FrameDecl {
 }
 
 export interface GrammarDecl {
+  doc?: string;
   name: string;
   dialect: GrammarDialect;
   source: string;
@@ -66,6 +76,7 @@ export interface GrammarDecl {
 }
 
 export interface MachineDecl {
+  doc?: string;
   name: string;
   params: Param[];
   program: Program;
@@ -73,6 +84,7 @@ export interface MachineDecl {
 }
 
 export interface ProtocolDecl {
+  doc?: string;
   name: string;
   program: Program;
   span: Span;
@@ -117,6 +129,7 @@ export interface FlowDecl {
 }
 
 export interface InputDecl {
+  doc?: string;
   name: string;
   typeName?: string;
   defaultExpr?: Expr;
@@ -124,6 +137,7 @@ export interface InputDecl {
 }
 
 export interface VarDecl {
+  doc?: string;
   name: string;
   typeName?: string;
   sealed: boolean;
@@ -137,6 +151,7 @@ export interface Param {
 }
 
 export interface StateDecl {
+  doc?: string;
   name: string;
   isFinal: boolean;
   params: Param[];
@@ -180,6 +195,7 @@ export type Stmt =
   | { kind: "transition"; target: TransitionTarget; span: Span }
   | { kind: "emit"; port: string; args: Expr[]; span: Span }
   | { kind: "postpone"; span: Span }
+  | { kind: "assert"; cond: Expr; message?: Expr; span: Span }
   | { kind: "return"; value?: Expr; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
   | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; span: Span }
@@ -211,6 +227,7 @@ export type Expr =
   | { kind: "call"; callee: Expr; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; span: Span }
   | { kind: "shell"; parts: ShellPart[]; span: Span }
   | { kind: "cd"; dir: Expr; body: Stmt[]; span: Span }
+  | { kind: "start"; target?: string; inputs?: Expr; withOpts?: Array<{ key: string; value: Expr }>; span: Span }
   | { kind: "try"; expr: Expr; span: Span }
   | { kind: "unary"; op: "!" | "-"; expr: Expr; span: Span }
   | { kind: "binary"; op: string; left: Expr; right: Expr; span: Span }

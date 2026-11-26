@@ -324,6 +324,9 @@ class FnBuilder {
         this.emit(OP_RETURN);
         return;
       }
+      case "assert":
+        // Inline `assert` statements only run in `test` blocks (stripped from production .wasm)
+        return;
       case "transition": {
         const targetId = this.checked.stateIds.get(stmt.target.state)!;
         const argsLocal = this.allocI32();
@@ -593,7 +596,7 @@ class FnBuilder {
 
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
           const base = expr.callee.object.name;
-          if (["pty", "fs", "git", "web", "sh", "data", "crypto", "host", "frame", "grammar"].includes(base)) {
+          if (["pty", "fs", "git", "web", "sh", "data", "crypto", "host", "frame", "grammar", "flags", "telemetry"].includes(base)) {
             ns = base;
             fnName = expr.callee.prop;
           } else {
@@ -653,6 +656,7 @@ class FnBuilder {
         return;
       }
       case "lambda":
+      case "start":
         this.call(FN.null_const);
         return;
     }

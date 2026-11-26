@@ -93,6 +93,7 @@ function emptyProgram(): Program {
     protocols: [],
     edges: [],
     flows: [],
+    tests: [],
     topStmts: [],
   };
 }
@@ -164,9 +165,31 @@ class Parser {
   parseProgram(stopAtBrace = false): Program {
     const prog = emptyProgram();
 
+    const collectDoc = (): string | undefined => {
+      const lines: string[] = [];
+      while (this.check("doc_comment")) {
+        lines.push(this.advance().value);
+        while (this.check("newline")) this.advance();
+      }
+      return lines.length > 0 ? lines.join("\n") : undefined;
+    };
+
     this.skipSeps();
+    let pendingDoc = collectDoc();
+    let isFirstItem = true;
+
     while (!this.check("eof") && !(stopAtBrace && this.check("}"))) {
+      if (this.check("doc_comment")) {
+        const extra = collectDoc();
+        pendingDoc = pendingDoc && extra ? `${pendingDoc}\n${extra}` : extra ?? pendingDoc;
+        continue;
+      }
+
       if (this.isKeyword("use")) {
+        if (isFirstItem && pendingDoc && !prog.doc) {
+          prog.doc = pendingDoc;
+          pendingDoc = undefined;
+        }
         this.advance();
         prog.uses.push(this.expect("ident").value);
         while (this.check(",")) {
@@ -174,48 +197,94 @@ class Parser {
           prog.uses.push(this.expect("ident").value);
         }
       } else if (this.isKeyword("input")) {
-        prog.inputs.push(this.parseInputDecl());
+        const d = this.parseInputDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.inputs.push(d);
       } else if (this.isKeyword("secret")) {
+        pendingDoc = undefined;
         prog.secrets.push(this.parseSecretDecl());
       } else if (this.isKeyword("frame")) {
-        prog.frames.push(this.parseFrameDecl());
+        const d = this.parseFrameDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.frames.push(d);
       } else if (this.isKeyword("grammar")) {
-        prog.grammars.push(this.parseGrammarDecl());
+        const d = this.parseGrammarDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.grammars.push(d);
       } else if (this.isKeyword("invariant")) {
+        pendingDoc = undefined;
         this.advance();
         prog.invariants.push(this.parseExpr());
       } else if (this.isKeyword("accept")) {
+        pendingDoc = undefined;
         this.advance();
         prog.accepts.push(...this.parseEventSigList());
       } else if (this.isKeyword("emits")) {
+        pendingDoc = undefined;
         this.advance();
         prog.emits.push(...this.parseEventSigList());
       } else if (this.isKeyword("machine")) {
-        prog.machines.push(this.parseMachineDecl());
+        const d = this.parseMachineDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.machines.push(d);
       } else if (this.isKeyword("protocol")) {
-        prog.protocols.push(this.parseProtocolDecl());
+        const d = this.parseProtocolDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.protocols.push(d);
       } else if (this.isKeyword("edge")) {
+        pendingDoc = undefined;
         prog.edges.push(this.parseEdgeDefDecl());
       } else if (this.isKeyword("flow")) {
+        pendingDoc = undefined;
         prog.flows.push(this.parseFlowDecl());
+      } else if (this.isKeyword("test") && this.peek(1).kind === "string") {
+        pendingDoc = undefined;
+        const span = this.advance().span;
+        const name = this.expect("string").value;
+        const body = this.parseBlock();
+        prog.tests.push({ name, body, span });
       } else if (this.isKeyword("initial") && this.peek(1).kind === ":") {
+        pendingDoc = undefined;
         this.advance();
         this.advance();
         prog.initialState = this.expect("ident").value;
       } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
-        prog.vars.push(this.parseVarDecl(true));
+        const d = this.parseVarDecl(true);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.vars.push(d);
       } else if (this.isKeyword("var")) {
-        prog.vars.push(this.parseVarDecl(false));
+        const d = this.parseVarDecl(false);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.vars.push(d);
       } else if (this.isKeyword("final") && this.isKeyword("state", 1)) {
-        prog.states.push(this.parseStateDecl(true));
+        const d = this.parseStateDecl(true);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.states.push(d);
       } else if (this.isKeyword("state")) {
-        prog.states.push(this.parseStateDecl(false));
+        const d = this.parseStateDecl(false);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.states.push(d);
       } else {
+        if (isFirstItem && pendingDoc && !prog.doc) {
+          prog.doc = pendingDoc;
+          pendingDoc = undefined;
+        }
         prog.topStmts.push(this.parseStmt());
       }
+      isFirstItem = false;
       this.skipSeps();
     }
 
+    if (pendingDoc && !prog.doc) prog.doc = pendingDoc;
     return prog;
   }
 
@@ -665,6 +734,17 @@ class Parser {
       return { kind: "postpone", span: t.span };
     }
 
+    if (this.isKeyword("assert")) {
+      this.advance();
+      const cond = this.parseExpr();
+      let message: Expr | undefined;
+      if (this.check(",")) {
+        this.advance();
+        message = this.parseExpr();
+      }
+      return { kind: "assert", cond, message, span: t.span };
+    }
+
     if (this.isKeyword("emit")) {
       this.advance();
       const port = this.expect("ident").value;
@@ -943,6 +1023,46 @@ class Parser {
       const dir = this.parseExpr();
       const body = this.parseBlock();
       return { kind: "cd", dir, body, span: t.span };
+    }
+
+    if (this.isKeyword("start")) {
+      this.advance();
+      let target: string | undefined;
+      let inputs: Expr | undefined;
+      if (this.check("ident") && !this.isKeyword("with")) {
+        target = this.advance().value;
+        if (this.check("(")) {
+          this.advance();
+          this.skipNewlines();
+          if (!this.check(")")) {
+            if (this.check("{")) {
+              inputs = this.parseExpr();
+            } else {
+              // named args: start Foo(repo: "a", sha: "b") -> record expr
+              const entries: Array<{ key: string; value: Expr }> = [];
+              while (!this.check(")") && !this.check("eof")) {
+                const k = this.expect("ident").value;
+                this.expect(":");
+                entries.push({ key: k, value: this.parseExpr() });
+                this.skipNewlines();
+                if (this.check(",")) { this.advance(); this.skipNewlines(); }
+                else break;
+              }
+              inputs = { kind: "record", entries, span: t.span };
+            }
+          }
+          this.skipNewlines();
+          this.expect(")");
+        }
+      } else if (this.check("{")) {
+        inputs = { kind: "record", entries: this.parseRecordEntries(), span: t.span };
+      }
+      let withOpts: Array<{ key: string; value: Expr }> | undefined;
+      if (this.isKeyword("with")) {
+        this.advance();
+        withOpts = this.parseRecordEntries();
+      }
+      return { kind: "start", target, inputs, withOpts, span: t.span };
     }
 
     if (t.kind === ".") {

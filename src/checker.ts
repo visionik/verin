@@ -57,9 +57,39 @@ export interface CheckedProgram {
   states: StateDecl[];
   stateIds: Map<string, number>;
   eventIds: Map<string, number>;
+  usedFlags: Array<{ key: string; span: Span }>;
   manifest: CapabilityManifest;
   symbols: SymbolIndex;
   diagnostics: Diagnostic[];
+}
+
+export interface FlagRegistryEntry {
+  status: "bet" | "accretive" | "dilutive" | "banked";
+}
+
+export function checkFlagHygiene(
+  checked: CheckedProgram,
+  registry: Record<string, FlagRegistryEntry>,
+): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  for (const ref of checked.usedFlags) {
+    const entry = registry[ref.key];
+    if (!entry) continue;
+    if (entry.status === "banked") {
+      out.push({
+        severity: "error",
+        message: `Stale 'banked' flag '${ref.key}': remove flag branch into core code`,
+        span: ref.span,
+      });
+    } else if (entry.status === "dilutive") {
+      out.push({
+        severity: "error",
+        message: `Flag '${ref.key}' is tombstoned as 'dilutive' and must not be re-enabled`,
+        span: ref.span,
+      });
+    }
+  }
+  return out;
 }
 
 const KNOWN_CAPABILITIES = new Set(["fs", "git", "web", "sh", "proc", "pty", "crypto", "llm", "flags", "telemetry"]);
@@ -86,9 +116,11 @@ export function check(rawProgram: Program): CheckedProgram {
     symbols.defs.push({ name: proto.name, kind: "protocol", detail: `protocol ${proto.name}`, span: proto.span });
     effectiveProgram = {
       ...proto.program,
+      doc: proto.doc ?? rawProgram.doc ?? proto.program.doc,
       uses: [...rawProgram.uses, ...proto.program.uses],
       frames: [...rawProgram.frames, ...proto.program.frames],
       grammars: [...rawProgram.grammars, ...proto.program.grammars],
+      tests: [...rawProgram.tests, ...proto.program.tests],
     };
   }
 
@@ -199,6 +231,7 @@ export function check(rawProgram: Program): CheckedProgram {
 
   const declaredCaps = new Set(effectiveProgram.uses);
   const usedCaps = new Set<string>();
+  const usedFlags: Array<{ key: string; span: Span }> = [];
   let hasWrites = false;
   const edges = new Map<string, Set<string>>();
 
@@ -263,6 +296,9 @@ export function check(rawProgram: Program): CheckedProgram {
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
           const ns = expr.callee.object.name;
           if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, `${ns}.${expr.callee.prop}`);
+          if (ns === "flags" && expr.args[0]?.kind === "string" && expr.args[0].parts[0]?.kind === "text") {
+            usedFlags.push({ key: expr.args[0].parts[0].value, span: expr.span });
+          }
         }
         checkExpr(expr.callee);
         for (const a of expr.args) checkExpr(a);
@@ -496,6 +532,7 @@ export function check(rawProgram: Program): CheckedProgram {
     states,
     stateIds,
     eventIds,
+    usedFlags,
     manifest,
     symbols,
     diagnostics,

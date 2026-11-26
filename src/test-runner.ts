@@ -1,0 +1,262 @@
+import type { Expr, Program, Stmt } from "./ast.ts";
+import { check } from "./checker.ts";
+import { emitWasm } from "./wasm-emit.ts";
+import { extractDoctests } from "./docgen.ts";
+import {
+  initMachine,
+  stepMachine,
+  type HostOptions,
+  type ShMockRule,
+  type Snapshot,
+  type StepResult,
+} from "./host.ts";
+import { parse } from "./parser.ts";
+
+export interface InlineTestOutcome {
+  name: string;
+  passed: boolean;
+  error?: string;
+  durationMs: number;
+}
+
+export interface InlineTestSuiteResult {
+  passed: number;
+  failed: number;
+  results: InlineTestOutcome[];
+}
+
+class TestMachineHandle {
+  private wasm: Uint8Array;
+  private hostOptions: HostOptions;
+  private last: StepResult;
+
+  constructor(wasm: Uint8Array, inputs: Record<string, unknown>, hostOptions: HostOptions) {
+    this.wasm = wasm;
+    this.hostOptions = hostOptions;
+    this.last = initMachine(wasm, inputs, hostOptions);
+  }
+
+  get state(): string { return this.last.snapshot.state; }
+  get done(): boolean { return this.last.done; }
+  get output(): unknown { return this.last.output; }
+  get pty(): string { return this.last.ptyOutput; }
+  get vars(): Record<string, unknown> { return this.last.snapshot.rootVars; }
+  get snapshot(): Snapshot { return this.last.snapshot; }
+
+  send(eventName: string, args: unknown[] = []): Record<string, unknown> {
+    this.last = stepMachine(this.wasm, this.last.snapshot, { name: eventName, args }, this.hostOptions);
+    return {
+      ok: this.last.ok,
+      state: this.last.snapshot.state,
+      done: this.last.done,
+      output: this.last.output,
+      allowed: this.last.refused?.allowedEvents ?? [],
+      refused: this.last.refused ?? null,
+    };
+  }
+
+  advance(durationMs: number): Record<string, unknown> {
+    const timers = this.last.snapshot.waiting?.timers ?? [];
+    const due = timers.find((t) => t.durationMs <= durationMs);
+    if (!due) {
+      return { ok: false, fired: null, state: this.last.snapshot.state };
+    }
+    this.last = stepMachine(this.wasm, this.last.snapshot, { name: due.id, args: [] }, this.hostOptions);
+    return { ok: this.last.ok, fired: due.id, state: this.last.snapshot.state };
+  }
+}
+
+export function runInlineTests(
+  source: string,
+  options: { includeDoctests?: boolean; hostOptions?: HostOptions } = {},
+): InlineTestSuiteResult {
+  const prog = parse(source);
+  const checked = check(prog);
+  const errs = checked.diagnostics.filter((d) => d.severity === "error");
+  if (errs.length > 0) {
+    throw new Error(`Compile errors before running tests:\n${errs.map((e) => e.message).join("\n")}`);
+  }
+
+  const compiledMap = new Map<string, Uint8Array>();
+  compiledMap.set("__default__", emitWasm(checked));
+  for (const m of prog.machines) {
+    const sub: Program = { ...m.program, uses: [...prog.uses, ...m.program.uses] };
+    compiledMap.set(m.name, emitWasm(check(sub)));
+  }
+  for (const p of prog.protocols) {
+    const sub: Program = { ...p.program, uses: [...prog.uses, ...p.program.uses] };
+    compiledMap.set(p.name, emitWasm(check(sub)));
+  }
+
+  const results: InlineTestOutcome[] = [];
+
+  for (const t of prog.tests) {
+    const t0 = Date.now();
+    try {
+      executeTestBlock(t.body, compiledMap, options.hostOptions ?? {});
+      results.push({ name: t.name, passed: true, durationMs: Date.now() - t0 });
+    } catch (err: any) {
+      results.push({
+        name: t.name,
+        passed: false,
+        error: err?.message ?? String(err),
+        durationMs: Date.now() - t0,
+      });
+    }
+  }
+
+  if (options.includeDoctests) {
+    const doctests = extractDoctests(checked);
+    for (const dt of doctests) {
+      const t0 = Date.now();
+      try {
+        const dtAst = parse(dt.source);
+        const dtChecked = check(dtAst);
+        const dtErrs = dtChecked.diagnostics.filter((d) => d.severity === "error");
+        if (dtErrs.length > 0) throw new Error(dtErrs.map((e) => e.message).join("; "));
+        const dtWasm = emitWasm(dtChecked);
+        initMachine(dtWasm, {}, options.hostOptions ?? {});
+        results.push({ name: dt.title, passed: true, durationMs: Date.now() - t0 });
+      } catch (err: any) {
+        results.push({
+          name: dt.title,
+          passed: false,
+          error: err?.message ?? String(err),
+          durationMs: Date.now() - t0,
+        });
+      }
+    }
+  }
+
+  return {
+    passed: results.filter((r) => r.passed).length,
+    failed: results.filter((r) => !r.passed).length,
+    results,
+  };
+}
+
+function executeTestBlock(
+  stmts: Stmt[],
+  compiledMap: Map<string, Uint8Array>,
+  baseHostOptions: HostOptions,
+): void {
+  const env = new Map<string, unknown>();
+
+  const evalExpr = (expr: Expr): any => {
+    switch (expr.kind) {
+      case "int":
+      case "float":
+      case "bool":
+      case "raw":
+      case "bytes":
+        return expr.value;
+      case "null":
+        return null;
+      case "string":
+        return expr.parts.map((p) => (p.kind === "text" ? p.value : String(evalExpr(p.expr)))).join("");
+      case "ident":
+        return env.has(expr.name) ? env.get(expr.name) : expr.name;
+      case "list":
+        return expr.items.map(evalExpr);
+      case "record": {
+        const obj: Record<string, unknown> = {};
+        for (const ent of expr.entries) obj[ent.key] = evalExpr(ent.value);
+        return obj;
+      }
+      case "prop": {
+        const obj = evalExpr(expr.object);
+        if (obj == null) return undefined;
+        if (expr.prop === "len" && (Array.isArray(obj) || typeof obj === "string")) return obj.length;
+        return obj[expr.prop];
+      }
+      case "index": {
+        const obj = evalExpr(expr.object);
+        const idx = evalExpr(expr.index);
+        return obj?.[idx];
+      }
+      case "unary": {
+        const v = evalExpr(expr.expr);
+        return expr.op === "!" ? !v : -v;
+      }
+      case "binary": {
+        const a = evalExpr(expr.left);
+        const b = evalExpr(expr.right);
+        switch (expr.op) {
+          case "+": return a + b;
+          case "-": return a - b;
+          case "*": return a * b;
+          case "/": return a / b;
+          case "==": return a === b;
+          case "!=": return a !== b;
+          case "<": return a < b;
+          case "<=": return a <= b;
+          case ">": return a > b;
+          case ">=": return a >= b;
+          case "&&": return Boolean(a) && Boolean(b);
+          case "||": return Boolean(a) || Boolean(b);
+          case "??": return a ?? b;
+          default: throw new Error(`Unsupported binary op '${expr.op}' in test`);
+        }
+      }
+      case "start": {
+        const wasm = compiledMap.get(expr.target ?? "__default__");
+        if (!wasm) throw new Error(`Unknown test target machine '${expr.target}'`);
+        const inputs = expr.inputs ? (evalExpr(expr.inputs) as Record<string, unknown>) : {};
+        const opts: HostOptions = { ...baseHostOptions };
+        if (expr.withOpts) {
+          for (const ent of expr.withOpts) {
+            const val = evalExpr(ent.value);
+            if (ent.key === "flags") opts.flags = val;
+            else if (ent.key === "secrets") opts.secrets = val;
+            else if (ent.key === "sh") opts.shMocks = val as Record<string, ShMockRule | ShMockRule[]>;
+          }
+        }
+        return new TestMachineHandle(wasm, inputs, opts);
+      }
+      case "call": {
+        if (expr.callee.kind === "prop") {
+          const target = evalExpr(expr.callee.object);
+          const method = expr.callee.prop;
+          if (target instanceof TestMachineHandle) {
+            if (method === "advance") {
+              return target.advance(Number(evalExpr(expr.args[0])));
+            }
+            if (method === "send") {
+              const evArg = expr.args[0];
+              if (evArg.kind === "call" && evArg.callee.kind === "ident") {
+                return target.send(evArg.callee.name, evArg.args.map(evalExpr));
+              }
+              if (evArg.kind === "ident") {
+                return target.send(evArg.name, []);
+              }
+              return target.send(String(evalExpr(evArg)), expr.args.slice(1).map(evalExpr));
+            }
+          }
+          if (Array.isArray(target) && method === "has") {
+            return target.includes(evalExpr(expr.args[0]));
+          }
+          if (typeof target === "string" && method === "has") {
+            return target.includes(String(evalExpr(expr.args[0])));
+          }
+        }
+        throw new Error(`Unsupported call in test block at ${expr.span.line}:${expr.span.col}`);
+      }
+      default:
+        throw new Error(`Unsupported expr '${expr.kind}' in test block`);
+    }
+  };
+
+  for (const st of stmts) {
+    if (st.kind === "assign") {
+      env.set(st.name, evalExpr(st.value));
+    } else if (st.kind === "assert") {
+      const ok = evalExpr(st.cond);
+      if (!ok) {
+        const msg = st.message ? String(evalExpr(st.message)) : `Assertion failed at line ${st.span.line}`;
+        throw new Error(msg);
+      }
+    } else if (st.kind === "expr") {
+      evalExpr(st.expr);
+    }
+  }
+}

@@ -10,6 +10,8 @@ import {
   check,
   FlowRunner,
   startStdioLsp,
+  generateMarkdownDocs,
+  runInlineTests,
   type Snapshot,
 } from "./index.ts";
 
@@ -21,6 +23,8 @@ function usage(): never {
       "  statescript check <file.st>",
       "  statescript compile <file.st> -o <out.wasm>",
       "  statescript diagram <file.st>",
+      "  statescript doc <file.st>",
+      "  statescript test <file.st> [--doc]",
       "  statescript inspect <file.wasm>",
       "  statescript sim <file.st> [--seed 42] [--steps 500]",
       "  statescript flow <file.st> [--send node:event[:arg1,arg2]]",
@@ -58,6 +62,19 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const src = readFileSync(file, "utf8");
     const { mermaid } = compile(src);
     process.stdout.write(mermaid);
+  } else if (cmd === "doc") {
+    const src = readFileSync(file, "utf8");
+    const { checked } = compile(src);
+    process.stdout.write(generateMarkdownDocs(checked, file));
+  } else if (cmd === "test") {
+    const src = readFileSync(file, "utf8");
+    const includeDoctests = rest.includes("--doc");
+    const res = runInlineTests(src, { includeDoctests });
+    for (const r of res.results) {
+      console.log(`${r.passed ? "PASS" : "FAIL"} ${r.name} (${r.durationMs}ms)${r.error ? `: ${r.error}` : ""}`);
+    }
+    console.log(`\n${res.passed} passed, ${res.failed} failed`);
+    if (res.failed > 0) process.exit(1);
   } else if (cmd === "compile") {
     const outIdx = rest.indexOf("-o");
     const outPath = outIdx >= 0 ? rest[outIdx + 1] : file.replace(/\.st$/, ".wasm");

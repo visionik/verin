@@ -27,7 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `src/sim.ts` seeded deterministic simulation tester (`statescript sim`) checking invariants and hash-chained journals across trajectories.
   - `src/flow.ts` multi-machine FBP scheduler with semantic edge verbs (`feeds`, `informs`, `gates`, `cancels`, `triggers`, `supervises`, `compensates`, `exchanges`), gate-deadlock & `informs`-backpressure static checks, and styled Mermaid `flowchart LR` generation.
   - `src/lsp.ts` zero-dependency JSON-RPC 2.0 Language Server (`statescript lsp`) with live diagnostics, context-aware completions, hover, go-to-definition, rename, and CodeLens.
-  - Runnable examples `examples/07-release-flow.st` and `examples/08-mini-protocol.st`.
+  - `src/otel.ts` zero-instrumentation OpenTelemetry trace/span/metric collector persisting `traceId`/`parentSpanId` across durable pauses and automatically scrubbing `sealed var` / `secret` attributes.
+  - Sticky OpenFeature / Accretive `flags` capability (`flags.bool`, `flags.str`, `flags.int`, `flags.live`) pinning per-run values into snapshots, journaling `flag_exposure` entries, plus `checkFlagHygiene()` for `banked`/`dilutive` checks.
+  - `src/test-runner.ts` inline `test "..." { ... }` blocks with virtual clock (`run.advance`), capability mocks, and `statescript test --doc` doctests (stripped from production `.wasm`).
+  - `src/docgen.ts` `///` doc comment support + `statescript doc` generating Markdown with Mermaid diagrams, capability manifests, and RFC-style ASCII bit-layout diagrams for `frame` structs.
+  - Runnable examples `examples/07-release-flow.st`, `examples/08-mini-protocol.st`, and `examples/09-documented-workflow.st` (`17/17` tests passing).
 
 ### Changed
 - Disambiguated `in` keyword overloading across the spec: `input` for machine startup parameters, `cd "dir" { }` for scoped working directory, `accept` / `emits` for protocol event contracts, reserving `in` strictly for `for x in list`.

@@ -1,7 +1,10 @@
 import { parse, parseResilient } from "./parser.ts";
-import { check, type CheckedProgram, type Diagnostic, type SymbolIndex } from "./checker.ts";
+import { check, checkFlagHygiene, type CheckedProgram, type Diagnostic, type FlagRegistryEntry, type SymbolIndex } from "./checker.ts";
 import { emitWasm } from "./wasm-emit.ts";
 import { toMermaid } from "./diagram.ts";
+import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCase } from "./docgen.ts";
+import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
+import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } from "./test-runner.ts";
 import {
   encodeFrame,
   decodeFrame,
@@ -32,8 +35,15 @@ export {
   parse,
   parseResilient,
   check,
+  checkFlagHygiene,
   emitWasm,
   toMermaid,
+  generateMarkdownDocs,
+  renderFrameAscii,
+  extractDoctests,
+  MemoryTelemetryCollector,
+  formatTraceparent,
+  runInlineTests,
   encodeFrame,
   decodeFrame,
   compileGrammar,
@@ -57,17 +67,24 @@ export type {
   CheckedProgram,
   CompiledGrammar,
   Diagnostic,
+  DoctestCase,
   EmittedEvent,
+  FlagRegistryEntry,
   FlowRunResult,
   FrameSpec,
   HostOptions,
+  InlineTestOutcome,
+  InlineTestSuiteResult,
   LspMessage,
+  OtelMetric,
+  OtelSpan,
   SimOptions,
   SimResult,
   Snapshot,
   StepEvent,
   StepResult,
   SymbolIndex,
+  TelemetrySink,
 };
 
 export interface CompileResult {
