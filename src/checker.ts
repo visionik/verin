@@ -1795,7 +1795,7 @@ function checkFlow(
       diagnostics.push({ severity: "error", message: `Unknown edge type '${w.edgeTypeName}' in flow '${flow.name}'`, span: w.span });
     }
     if (w.policyRef) {
-      const resolved = policyTable.resolveRefAs(w.policyRef, "pipe");
+      const resolved = policyTable.resolveRefAs(w.policyRef, "channel");
       if (resolved) {
         for (const [key, val] of Object.entries(resolved.args)) {
           mergedCfg.push({ key, value: val.value });

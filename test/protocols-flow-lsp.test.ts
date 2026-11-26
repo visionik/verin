@@ -238,7 +238,7 @@ test("5. multi-machine FBP `flow` executes feeds, gates, informs, triggers, canc
         flow BadInforms {
           a = A()
           b = B()
-          a.out informs b.x(overflow: "block")
+          a.out informs b.x under channel(overflow: "block")
         }
       `),
     /cannot use overflow: "block"/,

@@ -37,11 +37,11 @@ repeat     = "repeat" block [ "else" ( "->" target | block ) ] ;
 retry      = "retry" [ "(" mixed_args ")" ] [ "under" pref ] [ "->" target | "else" ( "->" target | block ) ] ;
 under_expr = "under" pref { "," pref } block ;
 try_expr   = "try" ( block | unary ) ;  (* postfix "?" propagates { ok: false } in transact/try/fn *)
-flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ "under" pref | "(" pargs ")" ] } "}" ;
+flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ "under" pref ] } "}" ;
 \`\`\`
 
 ## Policies, Capabilities & Pipes
-- **Policies:** \`budget(fuel:, calls:, time:)\`, \`retry(after:, backoff:, cap:, jitter:, max:)\`, \`caps(fs: "ro"|"none", web: [...])\`, \`pipe(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")\`, \`flags(k: v)\`, \`seed(n)\`, \`cwd(dir)\`, \`grammar(max_bytes:)\`, \`frame(max_bytes:)\`.
+- **Policies:** \`budget(fuel:, calls:, time:)\`, \`retry(after:, backoff:, cap:, jitter:, max:)\`, \`caps(fs: "ro"|"none", web: [...])\`, \`channel(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")\`, \`flags(k: v)\`, \`seed(n)\`, \`cwd(dir)\`, \`grammar(max_bytes:)\`, \`frame(max_bytes:)\`.
 - **Caps (\`use\` on line 1):** \`fs\` (read, read.stream, write, edit, glob, list, exists, stat, mkdir, remove, append), \`web\` (get, post, put, patch, delete, get.stream; SSRF-safe), \`sh\` (\`$\`cmd $arg\`\`), \`sql\` (exec, query, one), \`kv\` (get, set, del, has, keys, incr), \`git\` (status, diff, log, branch, sha), \`clock\` (now, iso), \`rand\` (int, float, uuid), \`flags\` (bool, str, int, live), \`pty\` (write, writeln).
 - **Built-in:** \`json\`, \`data\` (csv, ndjson), \`math\`, \`crypto\` (sha256, hmacSha256, eq, base64Encode/Decode), \`str/int/float/bool/len\`, \`inState(s)\`.
 - **Pipes (\`|\`):** \`where\`, \`map\`, \`select\`, \`sort\`, \`group\`, \`tally\`, \`take\`, \`takeWhile\`, \`dropWhile\`, \`find\`, \`any\`, \`all\`, \`sum\`, \`min\`, \`max\`, \`flat\`, \`chunk\`, \`reverse\`, \`lines\`, \`parse\`, \`parse.prefix\`, \`crlf\`, \`len\`.

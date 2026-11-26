@@ -1,6 +1,6 @@
 import type { Expr, PolicyArg, PolicyDecl, PolicyRef, Program, Span } from "./ast.ts";
 
-export type AtomicPolicyKind = "budget" | "retry" | "caps" | "pipe" | "flags" | "seed" | "grammar" | "frame" | "cwd";
+export type AtomicPolicyKind = "budget" | "retry" | "caps" | "channel" | "flags" | "seed" | "grammar" | "frame" | "cwd";
 
 export interface ResolvedPolicyEntry {
   kind: AtomicPolicyKind;
@@ -18,7 +18,7 @@ const BUILTIN_KINDS = new Set<AtomicPolicyKind>([
   "budget",
   "retry",
   "caps",
-  "pipe",
+  "channel",
   "flags",
   "seed",
   "grammar",
@@ -30,7 +30,7 @@ const ALLOWED_KEYS: Record<AtomicPolicyKind, Set<string> | null> = {
   budget: new Set(["fuel", "calls", "time", "cost"]),
   retry: new Set(["after", "backoff", "cap", "jitter", "max"]),
   caps: new Set(["fs", "web", "sh", "sql", "kv", "git"]),
-  pipe: new Set(["buffer", "cap", "overflow"]),
+  channel: new Set(["buffer", "cap", "overflow"]),
   flags: null, // arbitrary flag names
   seed: new Set(["_value", "seed"]),
   grammar: new Set(["max_bytes"]),

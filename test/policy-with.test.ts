@@ -178,10 +178,10 @@ test("4. `under caps(...)`, `under budget(...)`, `under flags(...)`, and `under 
   }
 });
 
-test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf under ...`, and `flow` `under` pipe policy", () => {
+test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf under ...`, and `flow` `under` channel policy", () => {
   const virtualModules = {
     "./policies": `
-      policy fastPipe   = pipe(buffer: 2, overflow: "drop_oldest")
+      policy fastChan   = channel(buffer: 2, overflow: "drop_oldest")
       policy strictHead = grammar(max_bytes: 1kb)
     `,
   };
@@ -213,7 +213,7 @@ test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf under
     flow Pipeline {
       p = Producer()
       c = Consumer()
-      p.out feeds c.item under policies.fastPipe
+      p.out feeds c.item under policies.fastChan
     }
   `;
 
@@ -249,7 +249,7 @@ test("6. Static checker catches wrong policy kind, unknown policy, unknown optio
   assert.ok(cyclic.diagnostics.some((d) => d.message.includes("Circular policy definition")));
 
   const badInforms = check(parse(`
-    policy blocking = pipe(buffer: 8, overflow: "block")
+    policy blocking = channel(buffer: 8, overflow: "block")
     machine A { state s { emit out(1) -> done } final state done }
     machine B { state s { on x(v) { } } }
     flow F {

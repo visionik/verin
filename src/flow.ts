@@ -99,7 +99,7 @@ function resolveEdgeConfig(
     }
   }
   if (wire.policyRef) {
-    const resolved = policyTable.resolveRefAs(wire.policyRef, "pipe");
+    const resolved = policyTable.resolveRefAs(wire.policyRef, "channel");
     if (resolved) {
       for (const [k, v] of Object.entries(resolved.args)) {
         const val = evalConstExpr(v.value);

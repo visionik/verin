@@ -795,7 +795,7 @@ class Parser {
           span: nTok.span,
         });
       } else {
-        // Wire: `node[.port] <verb|>>|~>|<-> target1[, target2] [under Policy | (k: v)]`
+        // Wire: `node[.port] <verb|>>|~>|<-> target1[, target2] [under Policy]`
         const from = this.parsePortRef();
         const verb = this.parseEdgeVerb();
         const targets: PortRef[] = [this.parsePortRef()];
@@ -804,16 +804,11 @@ class Parser {
           targets.push(this.parsePortRef());
         }
         let policyRef: PolicyRef | undefined;
-        let config: Array<{ key: string; value: Expr }> = [];
         if (this.isKeyword("under")) {
           this.advance();
           policyRef = this.parsePolicyRef();
-        } else if (this.check("(")) {
-          const pargs = this.parsePolicyArgs();
-          policyRef = { name: "pipe", args: pargs, span: from.span };
-          config = pargs.map((a) => ({ key: a.key, value: a.value }));
         }
-        wires.push({ from, verb, targets, policyRef, config, span: from.span });
+        wires.push({ from, verb, targets, policyRef, config: [], span: from.span });
       }
       this.skipSeps();
     }
