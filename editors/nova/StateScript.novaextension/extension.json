@@ -3,7 +3,10 @@
   "name": "StateScript",
   "organization": "visionik",
   "description": "Syntax highlighting, symbols sidebar, and Language Server (LSP) support for StateScript (.st).",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "license": "MIT",
+  "bugs": "https://github.com/visionik/statescript/issues",
+  "repository": "https://github.com/visionik/statescript",
   "categories": ["languages"],
   "main": "main.js",
   "activationEvents": [

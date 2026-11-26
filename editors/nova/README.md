@@ -4,18 +4,22 @@ Syntax highlighting, Symbols sidebar, embedded `<<<ts>>>`/`<<<sh>>>`/`<<<py>>>`/
 
 ## Install on Your Mac
 
-### Option A: Double-Click
-1. Clone/pull `visionik/statescript` on your Mac.
-2. In Finder, double-click **`editors/nova/StateScript.novaextension`**. Nova will install and activate it automatically.
+### Option A: Activate as Local Extension (Recommended for Dev)
+1. Enable **Nova → Settings → General → Extension Development**.
+2. Open the extension bundle in Nova:
+   ```bash
+   open -a Nova ~/projects/statescript/editors/nova/StateScript.novaextension
+   ```
+3. In Nova's menu bar, click **Extensions → Activate Project as Extension**.
 
-### Option B: Symlink (auto-updates on `git pull`)
+### Option B: Copy Into Nova's Extensions Folder (Note: use `cp -R`, not symlink!)
 ```bash
-ln -s ~/projects/statescript/editors/nova/StateScript.novaextension \
+rm -rf ~/Library/Application\ Support/Nova/Extensions/StateScript.novaextension
+cp -R ~/projects/statescript/editors/nova/StateScript.novaextension \
   ~/Library/Application\ Support/Nova/Extensions/StateScript.novaextension
 ```
+Then **quit and relaunch Nova** (`Cmd+Q`, reopen).
 
-## Enable Live LSP (Optional)
-- If you open the `statescript` repo itself in Nova, the extension auto-detects `src/cli.ts` and starts `statescript lsp` using `/opt/homebrew/bin/node` (Node 22+).
-- For other projects, open **Nova → Extensions → StateScript → Preferences** and set:
-  - **Node.js 22+ Executable Path** (e.g. `/opt/homebrew/bin/node`)
-  - **StateScript CLI Path** (e.g. `/Users/<you>/projects/statescript/src/cli.ts`)
+## Verify It Loaded
+- Open any `.st` file (e.g. `examples/09-documented-workflow.st`) and check the bottom-right syntax selector says **StateScript**.
+- If there are any issues, open **Extensions → Show Extension Console** in Nova to see load messages.
