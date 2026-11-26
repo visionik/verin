@@ -5,6 +5,22 @@ import { resolve, relative, join } from "node:path";
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
 import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 import {
+  createFileReadStream,
+  streamBatch,
+  streamChunks,
+  streamDecodeFrames,
+  streamEncodeFrames,
+  streamGunzip,
+  streamGzip,
+  StreamHandle,
+  streamLines,
+  streamNdjson,
+  streamParseGrammar,
+  StreamTap,
+  toStream,
+  writeStreamToFile,
+} from "./stream.ts";
+import {
   newSpanId,
   newTraceId,
   scrubAttributes,
@@ -26,6 +42,7 @@ export interface ShMockRule {
 
 export interface EmbeddedManifest extends CapabilityManifest {
   eventIds: Record<string, number>;
+  machineWasms?: Record<string, string>;
 }
 
 export interface EmittedEvent {
@@ -591,6 +608,11 @@ function createRuntime(
     get_subject: () => subjectHandle,
     iter_len: (listH: number) => {
       const v = deref(listH);
+      if (v instanceof StreamHandle) {
+        const arr = v.collect();
+        handles[listH] = arr;
+        return arr.length;
+      }
       return Array.isArray(v) ? v.length : 0;
     },
     iter_get: (listH: number, idx: number) => alloc((deref(listH) as unknown[])[idx]),
@@ -809,7 +831,7 @@ function createRuntime(
         if (a.length !== b.length) return false;
         return timingSafeEqual(a, b);
       }
-      if (fn === "hmac_sha256") {
+      if (fn === "hmac_sha256" || fn === "hmacSha256") {
         const key = args[0] instanceof SecretHandle ? args[0].revealForAuthorizedSink() : toText(args[0]);
         const data = toText(args[1]);
         return createHmac("sha256", key).update(data).digest("hex");
@@ -817,6 +839,108 @@ function createRuntime(
       if (fn === "sha256") {
         return createHash("sha256").update(toText(args[0])).digest("hex");
       }
+      if (fn === "sha256.tap") {
+        return new StreamTap("sha256");
+      }
+    }
+
+    if (ns === "stream") {
+      if (fn === "from") return toStream(args[0]);
+      if (fn === "range") {
+        const start = Number(args[0] ?? 0);
+        const end = Number(args[1] ?? start);
+        const a = args.length >= 2 ? start : 0;
+        const b = args.length >= 2 ? end : start;
+        return new StreamHandle<number>(function* () {
+          for (let i = a; i < b; i++) yield i;
+        });
+      }
+      const src = toStream(args[0]);
+      switch (fn) {
+        case "lines": return streamLines(src);
+        case "chunks": return streamChunks(src, Number(args[1] ?? 65536));
+        case "gzip": return streamGzip(src);
+        case "gunzip": return streamGunzip(src);
+        case "decode": {
+          const spec = frameByName.get(String(args[1]));
+          if (!spec) throw new Error(`Unknown frame '${args[1]}'`);
+          return streamDecodeFrames(src, spec);
+        }
+        case "encode": {
+          const spec = frameByName.get(String(args[1]));
+          if (!spec) throw new Error(`Unknown frame '${args[1]}'`);
+          return streamEncodeFrames(src, spec);
+        }
+        case "parse": {
+          const gram = grammarByName.get(String(args[1]));
+          if (!gram) throw new Error(`Unknown grammar '${args[1]}'`);
+          return streamParseGrammar(src, gram);
+        }
+        case "batch": return streamBatch(src, Number(args[1] ?? 10));
+        case "ndjson": return streamNdjson(src);
+        case "collect": return src.collect();
+        case "count": return src.count();
+        case "discard": {
+          for (const _ of src) { /* drain */ }
+          return null;
+        }
+        case "last": return src.last(Number(args[1] ?? 1));
+      }
+    }
+
+    if (ns === "machine_source") {
+      const mMeta = manifest.machines?.find((m) => m.name === fn);
+      const b64 = manifest.machineWasms?.[fn];
+      if (!mMeta || !b64) throw new Error(`Compiled machine '${fn}' not found in manifest`);
+      const subWasm = new Uint8Array(Buffer.from(b64, "base64"));
+      const subInputs: Record<string, unknown> = {};
+      mMeta.params.forEach((p, idx) => { subInputs[p] = args[idx]; });
+      return new StreamHandle<unknown>(function* () {
+        let cur = initMachine(subWasm, subInputs, options);
+        for (const em of cur.emits) if (em.port === "out") yield em.args[0];
+        while (!cur.done) {
+          cur = stepMachine(subWasm, cur.snapshot, { name: "pull" }, options);
+          for (const em of cur.emits) if (em.port === "out") yield em.args[0];
+          if (!cur.ok) break;
+        }
+      });
+    }
+
+    if (ns === "machine_stage") {
+      const mMeta = manifest.machines?.find((m) => m.name === fn);
+      const b64 = manifest.machineWasms?.[fn];
+      if (!mMeta || !b64) throw new Error(`Compiled machine '${fn}' not found in manifest`);
+      const subWasm = new Uint8Array(Buffer.from(b64, "base64"));
+      const upstream = toStream(args[0]);
+      const subInputs: Record<string, unknown> = {};
+      mMeta.params.forEach((p, idx) => { subInputs[p] = args[idx + 1]; });
+
+      if (mMeta.contract === "Sink") {
+        let cur = initMachine(subWasm, subInputs, options);
+        for (const item of upstream) {
+          if (cur.done) break;
+          cur = stepMachine(subWasm, cur.snapshot, { name: "item", args: [item] }, options);
+        }
+        if (!cur.done) {
+          cur = stepMachine(subWasm, cur.snapshot, { name: "eof" }, options);
+        }
+        return cur.output;
+      }
+
+      // Default: `: Transform` lazy pull-based WASM stream transform!
+      return new StreamHandle<unknown>(function* () {
+        let cur = initMachine(subWasm, subInputs, options);
+        for (const em of cur.emits) if (em.port === "out") yield em.args[0];
+        for (const item of upstream) {
+          if (cur.done) break;
+          cur = stepMachine(subWasm, cur.snapshot, { name: "item", args: [item] }, options);
+          for (const em of cur.emits) if (em.port === "out") yield em.args[0];
+        }
+        if (!cur.done) {
+          cur = stepMachine(subWasm, cur.snapshot, { name: "eof" }, options);
+          for (const em of cur.emits) if (em.port === "out") yield em.args[0];
+        }
+      }, upstream.stats);
     }
 
     if (ns === "frame") {
@@ -836,6 +960,17 @@ function createRuntime(
         options.onPtyWrite?.(chunk);
         return null;
       }
+      if (fn === "write.stream") {
+        const src = toStream(args[0]);
+        let count = 0;
+        for (const item of src) {
+          const chunk = toText(item);
+          ptyBuf += chunk;
+          options.onPtyWrite?.(chunk);
+          count++;
+        }
+        return { ok: true, chunks: count };
+      }
       if (fn === "writeln") {
         const chunk = toText(args[0]) + "\n";
         ptyBuf += chunk;
@@ -850,10 +985,38 @@ function createRuntime(
         const text = readFileSync(full, "utf8");
         return { path: String(args[0]), text, lines: text.split("\n").length, bytes: Buffer.byteLength(text, "utf8") };
       }
+      if (fn === "read.stream") {
+        const full = resolveConfinedPath(String(args[0]));
+        const opts = (args[1] && typeof args[1] === "object" ? args[1] : {}) as { chunkSize?: number };
+        return createFileReadStream(full, opts.chunkSize ?? 65536);
+      }
+      if (fn === "read.batch") {
+        const paths = (Array.isArray(args[0]) ? args[0] : []) as string[];
+        const ok: Array<{ input: string; value: unknown }> = [];
+        const failed: Array<{ input: string; error: string }> = [];
+        for (const p of paths) {
+          try {
+            const full = resolveConfinedPath(String(p));
+            const text = readFileSync(full, "utf8");
+            ok.push({ input: String(p), value: { path: String(p), text, lines: text.split("\n").length, bytes: Buffer.byteLength(text, "utf8") } });
+          } catch (e: any) {
+            failed.push({ input: String(p), error: e?.message ?? String(e) });
+          }
+        }
+        return { ok, failed };
+      }
       if (fn === "write") {
         const full = resolveConfinedPath(String(args[0]));
         writeFileSync(full, toText(args[1]), "utf8");
         return { ok: true, path: String(args[0]) };
+      }
+      if (fn === "write.stream") {
+        // When piped: source | fs.write.stream(path) -> args = [source, path]
+        const src = args[0];
+        const pathArg = String(args[1]);
+        const full = resolveConfinedPath(pathArg);
+        const res = writeStreamToFile(src, full);
+        return { ok: true, path: pathArg, bytes: res.bytes };
       }
       if (fn === "edit") {
         const full = resolveConfinedPath(String(args[0]));
@@ -875,11 +1038,22 @@ function createRuntime(
 
     if (ns === "pipe" || ns === "method" || ns === "builtin") {
       const target = args[0];
+      // Support piping directly into a variable holding a StreamTap (e.g. `fs.read.stream(...) | hasher`)!
+      if (ns === "pipe") {
+        const bound = locals.get(fn) ?? snapshot.stateVars[fn] ?? snapshot.rootVars[fn];
+        if (bound instanceof StreamTap) {
+          return bound.attach(toStream(target));
+        }
+      }
+      if (ns === "method" && fn === "digest" && target instanceof StreamTap) {
+        return target.digest();
+      }
       switch (fn) {
         case "parse": {
           const gramName = String(args[1] ?? "");
           const gram = grammarByName.get(gramName);
           if (!gram) throw new Error(`Unknown grammar '${gramName}'`);
+          if (target instanceof StreamHandle) return streamParseGrammar(target, gram);
           if (Array.isArray(target)) {
             const parsed: Array<Record<string, string>> = [];
             for (const item of target) {
@@ -893,31 +1067,41 @@ function createRuntime(
           return { ok: true, ...r.fields, _matched: r.matched };
         }
         case "lines":
+          if (target instanceof StreamHandle) return streamLines(target);
           return toText(target).replace(/\r\n/g, "\n").split("\n").filter((l, i, arr) => !(i === arr.length - 1 && l === ""));
         case "trim":
           return toText(target).trim();
+        case "starts":
+          return toText(target).startsWith(String(args[1] ?? ""));
+        case "ends":
+          return toText(target).endsWith(String(args[1] ?? ""));
         case "grep": {
           const pat = String(args[1] ?? "");
           const re = new RegExp(pat);
+          if (target instanceof StreamHandle) return target.filter((line) => re.test(toText(line)));
           if (Array.isArray(target)) return target.filter((line) => re.test(toText(line)));
           return toText(target).split("\n").filter((line) => re.test(line));
         }
         case "take":
         case "head": {
           const n = Number(args[1] ?? 10);
+          if (target instanceof StreamHandle) return target.take(n);
           if (Array.isArray(target)) return target.slice(0, n);
           return toText(target).split("\n").slice(0, n).join("\n");
         }
         case "tail": {
           const n = Number(args[1] ?? 10);
+          if (target instanceof StreamHandle) return target.last(n);
           if (Array.isArray(target)) return target.slice(-n);
           return toText(target).split("\n").slice(-n).join("\n");
         }
         case "drop": {
           const n = Number(args[1] ?? 0);
+          if (target instanceof StreamHandle) return target.drop(n);
           return Array.isArray(target) ? target.slice(n) : toText(target).slice(n);
         }
         case "len":
+          if (target instanceof StreamHandle) return target.count();
           return Array.isArray(target) || typeof target === "string" ? target.length : 0;
         case "json":
           return JSON.parse(toText(target));

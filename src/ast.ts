@@ -75,9 +75,12 @@ export interface GrammarDecl {
   span: Span;
 }
 
+export type MachineContract = "Source" | "Transform" | "Sink" | "Codec";
+
 export interface MachineDecl {
   doc?: string;
   name: string;
+  contract?: MachineContract;
   params: Param[];
   program: Program;
   span: Span;

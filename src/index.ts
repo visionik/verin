@@ -5,6 +5,7 @@ import { toMermaid } from "./diagram.ts";
 import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCase } from "./docgen.ts";
 import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
 import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } from "./test-runner.ts";
+import { StreamHandle, StreamTap, type StreamStats } from "./stream.ts";
 import {
   encodeFrame,
   decodeFrame,
@@ -44,6 +45,8 @@ export {
   MemoryTelemetryCollector,
   formatTraceparent,
   runInlineTests,
+  StreamHandle,
+  StreamTap,
   encodeFrame,
   decodeFrame,
   compileGrammar,

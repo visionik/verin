@@ -109,8 +109,11 @@ final state timed_out
 ## Try the v0.1 Spike (Zero Dependencies, Node 22+)
 
 ```bash
-# Run the full test suite (17 tests: WASM emitter, pipes, durable pause/resume, protocols, FBP flows, LSP, OTel, OpenFeature, docgen)
+# Run the full test suite (22 tests: WASM emitter, streams, pipes, durable pause/resume, protocols, FBP flows, LSP, OTel, OpenFeature, docgen)
 npm test
+
+# Run streaming I/O + user-defined `: Transform` machine example
+node src/cli.ts run examples/10-streaming-io.st
 
 # Run inline `test` blocks + executable doctests inside a .st file
 node src/cli.ts test examples/09-documented-workflow.st --doc

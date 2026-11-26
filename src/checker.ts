@@ -46,6 +46,7 @@ export interface CapabilityManifest {
   emits: string[];
   frames: FrameSpec[];
   grammars: CompiledGrammar[];
+  machines: Array<{ name: string; contract?: string; params: string[] }>;
   invariantCount: number;
   initialState: string;
   finalStates: string[];
@@ -92,18 +93,48 @@ export function checkFlagHygiene(
   return out;
 }
 
-const KNOWN_CAPABILITIES = new Set(["fs", "git", "web", "sh", "proc", "pty", "crypto", "llm", "flags", "telemetry"]);
+const KNOWN_CAPABILITIES = new Set([
+  "fs",
+  "git",
+  "web",
+  "sh",
+  "proc",
+  "pty",
+  "crypto",
+  "llm",
+  "flags",
+  "telemetry",
+  "stream",
+  "kv",
+  "sql",
+  "clock",
+  "rand",
+]);
 const WRITE_OPS = new Set([
   "fs.write",
+  "fs.write.stream",
   "fs.edit",
+  "fs.edit.batch",
   "fs.remove",
   "git.commit",
   "web.post",
+  "web.put",
+  "web.put.stream",
   "web.delete",
   "sh.exec",
   "pty.write",
+  "pty.write.stream",
   "pty.writeln",
 ]);
+
+function extractDottedPath(expr: Expr): string[] | null {
+  if (expr.kind === "ident") return [expr.name];
+  if (expr.kind === "prop") {
+    const base = extractDottedPath(expr.object);
+    return base ? [...base, expr.prop] : null;
+  }
+  return null;
+}
 
 export function check(rawProgram: Program): CheckedProgram {
   const diagnostics: Diagnostic[] = [];
@@ -128,9 +159,34 @@ export function check(rawProgram: Program): CheckedProgram {
     symbols.defs.push({
       name: m.name,
       kind: "machine",
-      detail: `machine ${m.name}(${m.params.map((p) => p.name).join(", ")})`,
+      detail: `machine ${m.name}(${m.params.map((p) => p.name).join(", ")})${m.contract ? ` : ${m.contract}` : ""}`,
       span: m.span,
     });
+    if (m.contract === "Transform") {
+      if (!m.program.accepts.some((a) => a.name === "item")) {
+        m.program.accepts.push({ name: "item", params: [{ name: "v" }], span: m.span });
+      }
+      if (!m.program.accepts.some((a) => a.name === "eof")) {
+        m.program.accepts.push({ name: "eof", params: [], span: m.span });
+      }
+      if (!m.program.emits.some((e) => e.name === "out")) {
+        m.program.emits.push({ name: "out", params: [{ name: "v" }], span: m.span });
+      }
+    } else if (m.contract === "Source") {
+      if (!m.program.accepts.some((a) => a.name === "pull")) {
+        m.program.accepts.push({ name: "pull", params: [], span: m.span });
+      }
+      if (!m.program.emits.some((e) => e.name === "out")) {
+        m.program.emits.push({ name: "out", params: [{ name: "v" }], span: m.span });
+      }
+    } else if (m.contract === "Sink") {
+      if (!m.program.accepts.some((a) => a.name === "item")) {
+        m.program.accepts.push({ name: "item", params: [{ name: "v" }], span: m.span });
+      }
+      if (!m.program.accepts.some((a) => a.name === "eof")) {
+        m.program.accepts.push({ name: "eof", params: [], span: m.span });
+      }
+    }
   }
   for (const f of rawProgram.flows) {
     symbols.defs.push({ name: f.name, kind: "flow", detail: `flow ${f.name}`, span: f.span });
@@ -292,10 +348,12 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.object);
         checkExpr(expr.index);
         return;
-      case "call":
-        if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
-          const ns = expr.callee.object.name;
-          if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, `${ns}.${expr.callee.prop}`);
+      case "call": {
+        const dotted = extractDottedPath(expr.callee);
+        if (dotted && dotted.length >= 2) {
+          const ns = dotted[0];
+          const op = dotted.join(".");
+          if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, op);
           if (ns === "flags" && expr.args[0]?.kind === "string" && expr.args[0].parts[0]?.kind === "text") {
             usedFlags.push({ key: expr.args[0].parts[0].value, span: expr.span });
           }
@@ -304,6 +362,7 @@ export function check(rawProgram: Program): CheckedProgram {
         for (const a of expr.args) checkExpr(a);
         for (const na of expr.namedArgs) checkExpr(na.value);
         return;
+      }
       case "shell":
         requireCap("sh", expr.span, "sh.exec");
         for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr);
@@ -509,6 +568,11 @@ export function check(rawProgram: Program): CheckedProgram {
     emits: effectiveProgram.emits.map((e) => e.name),
     frames,
     grammars,
+    machines: effectiveProgram.machines.map((m) => ({
+      name: m.name,
+      contract: m.contract,
+      params: m.params.map((p) => p.name),
+    })),
     invariantCount: effectiveProgram.invariants.length,
     initialState,
     finalStates: states.filter((s) => s.isFinal).map((s) => s.name),

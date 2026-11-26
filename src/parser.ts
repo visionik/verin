@@ -375,16 +375,27 @@ class Parser {
     const span = this.expectKeyword("machine").span;
     const name = this.expect("ident").value;
     const params = this.check("(") ? this.parseParamList() : [];
+    let contract: MachineDecl["contract"];
+    if (this.check(":")) {
+      this.advance();
+      const cTok = this.expect("ident");
+      if (cTok.value !== "Source" && cTok.value !== "Transform" && cTok.value !== "Sink" && cTok.value !== "Codec") {
+        throw new ParseError(
+          `Unknown machine contract '${cTok.value}' (expected Source, Transform, Sink, or Codec)`,
+          cTok.span,
+        );
+      }
+      contract = cTok.value;
+    }
     this.expect("{");
     const program = this.parseProgram(true);
     this.expect("}");
-    // Merge machine params as inputs if not already declared
     for (const p of params) {
       if (!program.inputs.some((i) => i.name === p.name)) {
         program.inputs.push({ name: p.name, typeName: p.typeName, span });
       }
     }
-    return { name, params, program, span };
+    return { name, contract, params, program, span };
   }
 
   private parseProtocolDecl(): ProtocolDecl {
@@ -627,6 +638,10 @@ class Parser {
       this.skipNewlines();
       while (!this.check(")") && !this.check("eof")) {
         params.push(this.expect("ident").value);
+        if (this.check(":")) {
+          this.advance();
+          this.expect("ident");
+        }
         this.skipNewlines();
         if (this.check(",")) {
           this.advance();

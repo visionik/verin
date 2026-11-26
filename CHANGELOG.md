@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Sticky OpenFeature / Accretive `flags` capability (`flags.bool`, `flags.str`, `flags.int`, `flags.live`) pinning per-run values into snapshots, journaling `flag_exposure` entries, plus `checkFlagHygiene()` for `banked`/`dilutive` checks.
   - `src/test-runner.ts` inline `test "..." { ... }` blocks with virtual clock (`run.advance`), capability mocks, and `statescript test --doc` doctests (stripped from production `.wasm`).
   - `src/docgen.ts` `///` doc comment support + `statescript doc` generating Markdown with Mermaid diagrams, capability manifests, and RFC-style ASCII bit-layout diagrams for `frame` structs.
-  - Runnable examples `examples/07-release-flow.st`, `examples/08-mini-protocol.st`, and `examples/09-documented-workflow.st` (`17/17` tests passing).
+  - `src/stream.ts` pull-based streaming I/O engine with uniform dot-modifiers (`fs.read.stream`, `fs.write.stream`, `fs.read.batch`, `pty.write.stream`, `crypto.sha256.tap`), early `take(n)` fd-closing backpressure, `stream.lines`, `stream.chunks`, `stream.gzip`/`gunzip`, Tokio-style `stream.decode`/`encode` binary framing, `stream.parse`, `stream.batch`, `stream.ndjson`, and zero-keyword user-defined `: Source`/`: Transform`/`: Sink`/`: Codec` machines compiled to embedded `.wasm`.
+  - Runnable examples `examples/07-release-flow.st` through `examples/10-streaming-io.st` (`22/22` tests passing).
 
 ### Changed
 - Disambiguated `in` keyword overloading across the spec: `input` for machine startup parameters, `cd "dir" { }` for scoped working directory, `accept` / `emits` for protocol event contracts, reserving `in` strictly for `for x in list`.

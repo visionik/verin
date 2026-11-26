@@ -1,5 +1,5 @@
-import type { Expr, PipeStage, Stmt } from "./ast.ts";
-import type { CheckedProgram } from "./checker.ts";
+import type { Expr, PipeStage, Program, Stmt } from "./ast.ts";
+import { check, type CheckedProgram } from "./checker.ts";
 
 const VAL_I32 = 0x7f;
 const VAL_I64 = 0x7e;
@@ -594,19 +594,23 @@ class FnBuilder {
         this.call(FN.list_new);
         this.localSet(argsList);
 
-        if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
-          const base = expr.callee.object.name;
-          if (["pty", "fs", "git", "web", "sh", "data", "crypto", "host", "frame", "grammar", "flags", "telemetry"].includes(base)) {
-            ns = base;
-            fnName = expr.callee.prop;
-          } else {
-            ns = "method";
-            fnName = expr.callee.prop;
-            this.localGet(argsList);
-            this.emitExpr(expr.callee.object, false);
-            this.call(FN.list_push);
-            this.emit(OP_DROP);
+        const capNamespaces = new Set([
+          "pty", "fs", "git", "web", "sh", "data", "crypto", "host",
+          "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
+        ]);
+        const extractChain = (e: Expr): string[] | null => {
+          if (e.kind === "ident") return [e.name];
+          if (e.kind === "prop") {
+            const b = extractChain(e.object);
+            return b ? [...b, e.prop] : null;
           }
+          return null;
+        };
+        const chain = extractChain(expr.callee);
+
+        if (chain && chain.length >= 2 && capNamespaces.has(chain[0])) {
+          ns = chain[0];
+          fnName = chain.slice(1).join(".");
         } else if (expr.callee.kind === "prop") {
           ns = "method";
           fnName = expr.callee.prop;
@@ -615,8 +619,13 @@ class FnBuilder {
           this.call(FN.list_push);
           this.emit(OP_DROP);
         } else if (expr.callee.kind === "ident") {
-          ns = "builtin";
-          fnName = expr.callee.name;
+          if (this.checked.manifest.machines.some((m) => m.name === expr.callee.name)) {
+            ns = "machine_source";
+            fnName = expr.callee.name;
+          } else {
+            ns = "builtin";
+            fnName = expr.callee.name;
+          }
         } else {
           throw new Error(`Unsupported callee kind: ${expr.callee.kind}`);
         }
@@ -743,7 +752,8 @@ class FnBuilder {
     }
 
     const dotIdx = stage.name.indexOf(".");
-    const ns = dotIdx > 0 ? stage.name.slice(0, dotIdx) : "pipe";
+    const isDeclaredMachine = dotIdx < 0 && this.checked.manifest.machines.some((m) => m.name === stage.name);
+    const ns = isDeclaredMachine ? "machine_stage" : dotIdx > 0 ? stage.name.slice(0, dotIdx) : "pipe";
     const fnName = dotIdx > 0 ? stage.name.slice(dotIdx + 1) : stage.name;
     this.pushStrPtrLen(ns);
     this.pushStrPtrLen(fnName);
@@ -1141,9 +1151,29 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     );
   }
 
+  // Compile any declared sub-machines (: Source, : Transform, : Sink, : Codec) into embedded .wasm modules
+  const machineWasms: Record<string, string> = {};
+  for (const m of checked.program.machines) {
+    const subProg: Program = {
+      ...m.program,
+      uses: Array.from(new Set([...checked.program.uses, ...m.program.uses])),
+      frames: [...checked.program.frames, ...m.program.frames],
+      grammars: [...checked.program.grammars, ...m.program.grammars],
+      machines: [],
+      flows: [],
+    };
+    const subChecked = check(subProg);
+    const subErrs = subChecked.diagnostics.filter((d) => d.severity === "error");
+    if (subErrs.length === 0) {
+      const subBytes = emitWasm(subChecked);
+      machineWasms[m.name] = Buffer.from(subBytes).toString("base64");
+    }
+  }
+
   const embeddedManifest = {
     ...checked.manifest,
     eventIds: Object.fromEntries(checked.eventIds.entries()),
+    machineWasms,
   };
   const manifestBytes = encodeUtf8(JSON.stringify(embeddedManifest));
   sections.push(...encodeSection(0, [...encodeName("statescript.manifest"), ...manifestBytes]));
