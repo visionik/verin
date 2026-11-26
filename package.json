@@ -1,0 +1,19 @@
+{
+  "name": "statescript",
+  "version": "0.1.0-alpha.1",
+  "description": "StateScript — durable statechart, shell-pipeline, and protocol language compiling to WebAssembly",
+  "type": "module",
+  "bin": {
+    "statescript": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/spike.test.ts",
+    "cli": "node src/cli.ts"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

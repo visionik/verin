@@ -1,0 +1,865 @@
+import type {
+  Expr,
+  InputDecl,
+  OnHandler,
+  Param,
+  PipeStage,
+  Program,
+  ShellPart,
+  Span,
+  StateDecl,
+  Stmt,
+  StringPart,
+  TimerHandler,
+  TransitionTarget,
+  VarDecl,
+} from "./ast.ts";
+import { lex, parseDurationMs, type Token, type TokenKind } from "./lexer.ts";
+
+export class ParseError extends Error {
+  span: Span;
+  constructor(message: string, span: Span) {
+    super(`ParseError at ${span.line}:${span.col}: ${message}`);
+    this.span = span;
+  }
+}
+
+export function parse(source: string): Program {
+  const tokens = lex(source);
+  const p = new Parser(tokens);
+  return p.parseProgram();
+}
+
+function parseExprFromString(src: string): Expr {
+  const tokens = lex(src);
+  const p = new Parser(tokens);
+  p.skipSeps();
+  const expr = p.parseExpr();
+  return expr;
+}
+
+class Parser {
+  private tokens: Token[];
+  private pos = 0;
+
+  constructor(tokens: Token[]) {
+    this.tokens = tokens;
+  }
+
+  private peek(offset = 0): Token {
+    return this.tokens[this.pos + offset] ?? this.tokens[this.tokens.length - 1];
+  }
+
+  private advance(): Token {
+    const t = this.peek();
+    if (this.pos < this.tokens.length - 1) this.pos++;
+    return t;
+  }
+
+  private check(kind: TokenKind, value?: string): boolean {
+    const t = this.peek();
+    if (t.kind !== kind) return false;
+    if (value !== undefined && t.value !== value) return false;
+    return true;
+  }
+
+  private isKeyword(kw: string, offset = 0): boolean {
+    const t = this.peek(offset);
+    return t.kind === "ident" && t.value === kw;
+  }
+
+  private expect(kind: TokenKind, value?: string): Token {
+    const t = this.peek();
+    if (!this.check(kind, value)) {
+      const want = value ? `'${value}'` : kind;
+      throw new ParseError(`Expected ${want}, got ${t.kind} ('${t.value}')`, t.span);
+    }
+    return this.advance();
+  }
+
+  private expectKeyword(kw: string): Token {
+    return this.expect("ident", kw);
+  }
+
+  skipSeps(): void {
+    while (this.check("newline") || this.check(";")) this.advance();
+  }
+
+  private skipNewlines(): void {
+    while (this.check("newline")) this.advance();
+  }
+
+  private peekPastNewlines(kind: TokenKind): boolean {
+    let off = 0;
+    while (this.peek(off).kind === "newline") off++;
+    return this.peek(off).kind === kind;
+  }
+
+  parseProgram(): Program {
+    const prog: Program = {
+      uses: [],
+      inputs: [],
+      vars: [],
+      states: [],
+      topStmts: [],
+    };
+
+    this.skipSeps();
+    while (!this.check("eof")) {
+      if (this.isKeyword("use")) {
+        this.advance();
+        prog.uses.push(this.expect("ident").value);
+        while (this.check(",")) {
+          this.advance();
+          prog.uses.push(this.expect("ident").value);
+        }
+      } else if (this.isKeyword("input")) {
+        prog.inputs.push(this.parseInputDecl());
+      } else if (this.isKeyword("initial") && this.peek(1).kind === ":") {
+        this.advance();
+        this.advance();
+        prog.initialState = this.expect("ident").value;
+      } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
+        prog.vars.push(this.parseVarDecl(true));
+      } else if (this.isKeyword("var")) {
+        prog.vars.push(this.parseVarDecl(false));
+      } else if (this.isKeyword("final") && this.isKeyword("state", 1)) {
+        prog.states.push(this.parseStateDecl(true));
+      } else if (this.isKeyword("state")) {
+        prog.states.push(this.parseStateDecl(false));
+      } else {
+        prog.topStmts.push(this.parseStmt());
+      }
+      this.skipSeps();
+    }
+
+    return prog;
+  }
+
+  private parseInputDecl(): InputDecl {
+    const span = this.expectKeyword("input").span;
+    const name = this.expect("ident").value;
+    let typeName: string | undefined;
+    if (this.check(":")) {
+      this.advance();
+      typeName = this.expect("ident").value;
+    }
+    let defaultExpr: Expr | undefined;
+    if (this.check("=")) {
+      this.advance();
+      defaultExpr = this.parseExpr();
+    }
+    return { name, typeName, defaultExpr, span };
+  }
+
+  private parseVarDecl(sealed: boolean): VarDecl {
+    const span = sealed ? this.expectKeyword("sealed").span : this.peek().span;
+    this.expectKeyword("var");
+    const name = this.expect("ident").value;
+    let typeName: string | undefined;
+    if (this.check(":")) {
+      this.advance();
+      typeName = this.expect("ident").value;
+    }
+    this.expect("=");
+    const init = this.parseExpr();
+    return { name, typeName, sealed, init, span };
+  }
+
+  private parseParamList(): Param[] {
+    const params: Param[] = [];
+    this.expect("(");
+    this.skipNewlines();
+    while (!this.check(")") && !this.check("eof")) {
+      const name = this.expect("ident").value;
+      let typeName: string | undefined;
+      if (this.check(":")) {
+        this.advance();
+        typeName = this.expect("ident").value;
+      }
+      params.push({ name, typeName });
+      this.skipNewlines();
+      if (this.check(",")) {
+        this.advance();
+        this.skipNewlines();
+      } else {
+        break;
+      }
+    }
+    this.expect(")");
+    return params;
+  }
+
+  private parseStateDecl(isFinal: boolean): StateDecl {
+    const span = isFinal ? this.expectKeyword("final").span : this.peek().span;
+    this.expectKeyword("state");
+    const name = this.expect("ident").value;
+    const params = this.check("(") ? this.parseParamList() : [];
+
+    const state: StateDecl = {
+      name,
+      isFinal,
+      params,
+      vars: [],
+      entry: [],
+      exit: [],
+      body: [],
+      onHandlers: [],
+      timers: [],
+      span,
+    };
+
+    if (!this.check("{")) {
+      return state;
+    }
+
+    this.expect("{");
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      if (this.isKeyword("entry") && this.peek(1).kind === "{") {
+        this.advance();
+        state.entry.push(...this.parseBlock());
+      } else if (this.isKeyword("exit") && this.peek(1).kind === "{") {
+        this.advance();
+        state.exit.push(...this.parseBlock());
+      } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
+        state.vars.push(this.parseVarDecl(true));
+      } else if (this.isKeyword("var")) {
+        state.vars.push(this.parseVarDecl(false));
+      } else if (this.isKeyword("on")) {
+        state.onHandlers.push(this.parseOnHandler());
+      } else if (this.isKeyword("after") || this.isKeyword("every")) {
+        state.timers.push(this.parseTimerHandler());
+      } else {
+        state.body.push(this.parseStmt());
+      }
+      this.skipSeps();
+    }
+    this.expect("}");
+    return state;
+  }
+
+  private parseOnHandler(): OnHandler {
+    const span = this.expectKeyword("on").span;
+    const evTok = this.expect("ident");
+    const event = evTok.value === "_" ? "*" : evTok.value;
+    const params: string[] = [];
+    if (this.check("(")) {
+      this.advance();
+      this.skipNewlines();
+      while (!this.check(")") && !this.check("eof")) {
+        params.push(this.expect("ident").value);
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+    }
+
+    let guard: Expr | undefined;
+    if (this.isKeyword("when")) {
+      this.advance();
+      guard = this.parseExpr();
+    }
+
+    let action: Stmt[] = [];
+    let target: TransitionTarget | undefined;
+
+    if (this.check("{")) {
+      action = this.parseBlock();
+      if (this.check("->")) {
+        target = this.parseTransitionTarget();
+      }
+    } else if (this.check("->")) {
+      target = this.parseTransitionTarget();
+      if (this.check("{")) {
+        action = this.parseBlock();
+      }
+    } else {
+      throw new ParseError("Expected '{' or '->' in 'on' handler", this.peek().span);
+    }
+
+    return { event, params, guard, action, target, span };
+  }
+
+  private parseTimerHandler(): TimerHandler {
+    const tok = this.advance();
+    const kind = tok.value as "after" | "every";
+    const durTok = this.expect("duration");
+    const durationMs = parseDurationMs(durTok.value);
+
+    let guard: Expr | undefined;
+    if (this.isKeyword("when")) {
+      this.advance();
+      guard = this.parseExpr();
+    }
+
+    let action: Stmt[] = [];
+    let target: TransitionTarget | undefined;
+    if (this.check("{")) {
+      action = this.parseBlock();
+      if (this.check("->")) target = this.parseTransitionTarget();
+    } else if (this.check("->")) {
+      target = this.parseTransitionTarget();
+      if (this.check("{")) action = this.parseBlock();
+    } else {
+      throw new ParseError(`Expected '{' or '->' in '${kind}' handler`, this.peek().span);
+    }
+
+    return { kind, durationMs, durationRaw: durTok.value, guard, action, target, span: tok.span };
+  }
+
+  private parseTransitionTarget(): TransitionTarget {
+    const span = this.expect("->").span;
+    const state = this.expect("ident").value;
+    const args: Expr[] = [];
+    if (this.check("(")) {
+      this.advance();
+      this.skipNewlines();
+      while (!this.check(")") && !this.check("eof")) {
+        args.push(this.parseExpr());
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+    }
+    return { state, args, span };
+  }
+
+  private parseBlock(): Stmt[] {
+    this.expect("{");
+    const stmts: Stmt[] = [];
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      stmts.push(this.parseStmt());
+      this.skipSeps();
+    }
+    this.expect("}");
+    return stmts;
+  }
+
+  private parseStmt(): Stmt {
+    const t = this.peek();
+
+    if (this.check("->")) {
+      const target = this.parseTransitionTarget();
+      return { kind: "transition", target, span: t.span };
+    }
+
+    if (this.isKeyword("return")) {
+      this.advance();
+      if (this.check("newline") || this.check(";") || this.check("}") || this.check("eof")) {
+        return { kind: "return", span: t.span };
+      }
+      return { kind: "return", value: this.parseExpr(), span: t.span };
+    }
+
+    if (this.isKeyword("if")) {
+      this.advance();
+      const cond = this.parseExpr();
+      const thenBranch = this.parseBlock();
+      let elseBranch: Stmt[] = [];
+      if (this.isKeyword("else")) {
+        this.advance();
+        if (this.isKeyword("if")) {
+          elseBranch = [this.parseStmt()];
+        } else {
+          elseBranch = this.parseBlock();
+        }
+      }
+      return { kind: "if", cond, thenBranch, elseBranch, span: t.span };
+    }
+
+    if (this.isKeyword("for")) {
+      this.advance();
+      const iterVar = this.expect("ident").value;
+      this.expectKeyword("in");
+      const iterable = this.parseExpr();
+      const body = this.parseBlock();
+      return { kind: "for", iterVar, iterable, body, span: t.span };
+    }
+
+    if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
+      const decl = this.parseVarDecl(true);
+      return { kind: "var", decl, span: decl.span };
+    }
+
+    if (this.isKeyword("var")) {
+      const decl = this.parseVarDecl(false);
+      return { kind: "var", decl, span: decl.span };
+    }
+
+    // Assignment: ident (= | += | -=) expr
+    if (
+      t.kind === "ident" &&
+      (this.peek(1).kind === "=" || this.peek(1).kind === "+=" || this.peek(1).kind === "-=")
+    ) {
+      const name = this.advance().value;
+      const op = this.advance().kind as "=" | "+=" | "-=";
+      const value = this.parseExpr();
+      return { kind: "assign", name, op, value, span: t.span };
+    }
+
+    const expr = this.parseExpr();
+    return { kind: "expr", expr, span: expr.span };
+  }
+
+  parseExpr(): Expr {
+    return this.parsePipe();
+  }
+
+  private parsePipe(): Expr {
+    let left = this.parseTernary();
+    while (this.peekPastNewlines("|")) {
+      this.skipNewlines();
+      const span = this.expect("|").span;
+      this.skipNewlines();
+      const stage = this.parsePipeStage();
+      left = { kind: "pipe", left, stage, span };
+    }
+    return left;
+  }
+
+  private parsePipeStage(): PipeStage {
+    // Shell command stage: | $`...`
+    if (this.check("shell")) {
+      const tok = this.advance();
+      return { kind: "shell", parts: parseShellCommand(tok.value) };
+    }
+
+    // Lambda stage: | x => expr
+    if (this.check("ident") && this.peek(1).kind === "=>") {
+      const param = this.advance().value;
+      this.advance(); // =>
+      const body = this.parseTernary();
+      return { kind: "lambda", params: [param], body };
+    }
+
+    // Verb call or bare verb: | grep("foo") or | lines or | fs.read
+    let name = this.expect("ident").value;
+    while (this.check(".")) {
+      this.advance();
+      name += "." + this.expect("ident").value;
+    }
+
+    const args: Expr[] = [];
+    const namedArgs: Array<{ name: string; value: Expr }> = [];
+    if (this.check("(")) {
+      this.parseCallArgs(args, namedArgs);
+    }
+    return { kind: "verb", name, args, namedArgs };
+  }
+
+  private parseTernary(): Expr {
+    const cond = this.parseOr();
+    if (this.check("?")) {
+      const span = this.advance().span;
+      const thenExpr = this.parseExpr();
+      this.expect(":");
+      const elseExpr = this.parseExpr();
+      return { kind: "ternary", cond, thenExpr, elseExpr, span };
+    }
+    return cond;
+  }
+
+  private parseOr(): Expr {
+    let left = this.parseAnd();
+    while (this.check("||") || this.check("??")) {
+      const op = this.advance();
+      const right = this.parseAnd();
+      left = { kind: "binary", op: op.value, left, right, span: op.span };
+    }
+    return left;
+  }
+
+  private parseAnd(): Expr {
+    let left = this.parseCmp();
+    while (this.check("&&")) {
+      const op = this.advance();
+      const right = this.parseCmp();
+      left = { kind: "binary", op: op.value, left, right, span: op.span };
+    }
+    return left;
+  }
+
+  private parseCmp(): Expr {
+    let left = this.parseAdd();
+    while (
+      this.check("==") || this.check("!=") ||
+      this.check("<") || this.check("<=") ||
+      this.check(">") || this.check(">=")
+    ) {
+      const op = this.advance();
+      const right = this.parseAdd();
+      left = { kind: "binary", op: op.value, left, right, span: op.span };
+    }
+    return left;
+  }
+
+  private parseAdd(): Expr {
+    let left = this.parseMul();
+    while (this.check("+") || this.check("-")) {
+      const op = this.advance();
+      const right = this.parseMul();
+      left = { kind: "binary", op: op.value, left, right, span: op.span };
+    }
+    return left;
+  }
+
+  private parseMul(): Expr {
+    let left = this.parseUnary();
+    while (this.check("*") || this.check("/") || this.check("%")) {
+      const op = this.advance();
+      const right = this.parseUnary();
+      left = { kind: "binary", op: op.value, left, right, span: op.span };
+    }
+    return left;
+  }
+
+  private parseUnary(): Expr {
+    if (this.check("!") || this.check("-")) {
+      const op = this.advance();
+      return { kind: "unary", op: op.value as "!" | "-", expr: this.parseUnary(), span: op.span };
+    }
+    if (this.isKeyword("try")) {
+      const span = this.advance().span;
+      return { kind: "try", expr: this.parseUnary(), span };
+    }
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): Expr {
+    let expr = this.parsePrimary();
+    while (true) {
+      if (this.check(".")) {
+        const span = this.advance().span;
+        const prop = this.expect("ident").value;
+        expr = { kind: "prop", object: expr, prop, span };
+      } else if (this.check("[")) {
+        const span = this.advance().span;
+        const index = this.parseExpr();
+        this.expect("]");
+        expr = { kind: "index", object: expr, index, span };
+      } else if (this.check("(")) {
+        const span = this.peek().span;
+        const args: Expr[] = [];
+        const namedArgs: Array<{ name: string; value: Expr }> = [];
+        this.parseCallArgs(args, namedArgs);
+        expr = { kind: "call", callee: expr, args, namedArgs, span };
+      } else {
+        break;
+      }
+    }
+    return expr;
+  }
+
+  private parseCallArgs(args: Expr[], namedArgs: Array<{ name: string; value: Expr }>): void {
+    this.expect("(");
+    this.skipNewlines();
+    while (!this.check(")") && !this.check("eof")) {
+      if (this.check("ident") && this.peek(1).kind === ":") {
+        const name = this.advance().value;
+        this.advance(); // :
+        namedArgs.push({ name, value: this.parseExpr() });
+      } else {
+        args.push(this.parseExpr());
+      }
+      this.skipNewlines();
+      if (this.check(",")) {
+        this.advance();
+        this.skipNewlines();
+      } else {
+        break;
+      }
+    }
+    this.expect(")");
+  }
+
+  private parsePrimary(): Expr {
+    const t = this.peek();
+
+    if (t.kind === "int") {
+      this.advance();
+      return { kind: "int", value: Number(t.value), span: t.span };
+    }
+    if (t.kind === "float") {
+      this.advance();
+      return { kind: "float", value: Number(t.value), span: t.span };
+    }
+    if (t.kind === "string") {
+      this.advance();
+      return { kind: "string", parts: parseInterpolatedString(t.value, true), span: t.span };
+    }
+    if (t.kind === "raw") {
+      this.advance();
+      return { kind: "raw", tag: t.tag ?? "", value: t.value, span: t.span };
+    }
+    if (t.kind === "raw_interp") {
+      this.advance();
+      return { kind: "string", parts: parseInterpolatedString(t.value, false), span: t.span };
+    }
+    if (t.kind === "shell") {
+      this.advance();
+      return { kind: "shell", parts: parseShellCommand(t.value), span: t.span };
+    }
+
+    // Scoped cd "dir" { ... }
+    if (this.isKeyword("cd")) {
+      this.advance();
+      const dir = this.parseExpr();
+      const body = this.parseBlock();
+      return { kind: "cd", dir, body, span: t.span };
+    }
+
+    // Implicit pipe subject `.` or `.prop`
+    if (t.kind === ".") {
+      this.advance();
+      if (this.check("ident")) {
+        const prop = this.advance().value;
+        return { kind: "subject_prop", prop, span: t.span };
+      }
+      return { kind: "subject", span: t.span };
+    }
+
+    // List literal
+    if (t.kind === "[") {
+      this.advance();
+      const items: Expr[] = [];
+      this.skipNewlines();
+      while (!this.check("]") && !this.check("eof")) {
+        items.push(this.parseExpr());
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect("]");
+      return { kind: "list", items, span: t.span };
+    }
+
+    // Record literal { key: val, shorthand }
+    if (t.kind === "{") {
+      this.advance();
+      const entries: Array<{ key: string; value: Expr }> = [];
+      this.skipNewlines();
+      while (!this.check("}") && !this.check("eof")) {
+        const keyTok = this.expect("ident");
+        if (this.check(":")) {
+          this.advance();
+          entries.push({ key: keyTok.value, value: this.parseExpr() });
+        } else {
+          entries.push({ key: keyTok.value, value: { kind: "ident", name: keyTok.value, span: keyTok.span } });
+        }
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect("}");
+      return { kind: "record", entries, span: t.span };
+    }
+
+    // Parenthesized expression or multi-param lambda
+    if (t.kind === "(") {
+      // Lookahead for (a, b) =>
+      if (this.isParenLambda()) {
+        this.advance();
+        const params: string[] = [];
+        this.skipNewlines();
+        while (!this.check(")")) {
+          params.push(this.expect("ident").value);
+          this.skipNewlines();
+          if (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+          }
+        }
+        this.expect(")");
+        this.expect("=>");
+        const body = this.parseExpr();
+        return { kind: "lambda", params, body, span: t.span };
+      }
+      this.advance();
+      this.skipNewlines();
+      const inner = this.parseExpr();
+      this.skipNewlines();
+      this.expect(")");
+      return inner;
+    }
+
+    if (t.kind === "ident") {
+      // Single-param lambda: x => expr
+      if (this.peek(1).kind === "=>") {
+        const param = this.advance().value;
+        this.advance(); // =>
+        const body = this.parseExpr();
+        return { kind: "lambda", params: [param], body, span: t.span };
+      }
+      this.advance();
+      if (t.value === "true") return { kind: "bool", value: true, span: t.span };
+      if (t.value === "false") return { kind: "bool", value: false, span: t.span };
+      if (t.value === "null") return { kind: "null", span: t.span };
+      return { kind: "ident", name: t.value, span: t.span };
+    }
+
+    throw new ParseError(`Unexpected token ${t.kind} ('${t.value}')`, t.span);
+  }
+
+  private isParenLambda(): boolean {
+    let off = 1;
+    while (this.peek(off).kind === "newline") off++;
+    while (this.peek(off).kind !== ")" && this.peek(off).kind !== "eof") {
+      if (this.peek(off).kind !== "ident") return false;
+      off++;
+      while (this.peek(off).kind === "newline") off++;
+      if (this.peek(off).kind === ",") {
+        off++;
+        while (this.peek(off).kind === "newline") off++;
+      } else if (this.peek(off).kind !== ")") {
+        return false;
+      }
+    }
+    return this.peek(off).kind === ")" && this.peek(off + 1).kind === "=>";
+  }
+}
+
+function parseInterpolatedString(raw: string, unescape: boolean): StringPart[] {
+  const parts: StringPart[] = [];
+  let textBuf = "";
+  let i = 0;
+
+  const flushText = () => {
+    if (textBuf.length > 0) {
+      parts.push({ kind: "text", value: textBuf });
+      textBuf = "";
+    }
+  };
+
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (unescape && ch === "\\" && i + 1 < raw.length) {
+      const next = raw[i + 1];
+      switch (next) {
+        case "n": textBuf += "\n"; break;
+        case "t": textBuf += "\t"; break;
+        case "r": textBuf += "\r"; break;
+        case "\\": textBuf += "\\"; break;
+        case '"': textBuf += '"'; break;
+        case "$": textBuf += "$"; break;
+        default: textBuf += next; break;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (ch === "$" && raw[i + 1] === "{") {
+      flushText();
+      i += 2;
+      let depth = 1;
+      let exprSrc = "";
+      while (i < raw.length && depth > 0) {
+        if (raw[i] === "{") depth++;
+        else if (raw[i] === "}") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        exprSrc += raw[i++];
+      }
+      parts.push({ kind: "expr", expr: parseExprFromString(exprSrc) });
+      continue;
+    }
+
+    textBuf += ch;
+    i++;
+  }
+
+  flushText();
+  if (parts.length === 0) parts.push({ kind: "text", value: "" });
+  return parts;
+}
+
+function parseShellCommand(raw: string): ShellPart[] {
+  const parts: ShellPart[] = [];
+  let i = 0;
+
+  while (i < raw.length) {
+    while (i < raw.length && /\s/.test(raw[i])) i++;
+    if (i >= raw.length) break;
+
+    if (raw[i] === "$" && raw[i + 1] === "{") {
+      i += 2;
+      let depth = 1;
+      let exprSrc = "";
+      while (i < raw.length && depth > 0) {
+        if (raw[i] === "{") depth++;
+        else if (raw[i] === "}") {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        exprSrc += raw[i++];
+      }
+      parts.push({ kind: "expr", expr: parseExprFromString(exprSrc) });
+      continue;
+    }
+
+    if (raw[i] === "$" && /[A-Za-z_]/.test(raw[i + 1] ?? "")) {
+      i++;
+      let name = "";
+      while (i < raw.length && /[A-Za-z0-9_]/.test(raw[i])) name += raw[i++];
+      parts.push({ kind: "expr", expr: { kind: "ident", name, span: { line: 1, col: 1 } } });
+      continue;
+    }
+
+    if (raw[i] === '"' || raw[i] === "'") {
+      const quote = raw[i++];
+      let buf = "";
+      while (i < raw.length && raw[i] !== quote) {
+        if (quote === '"' && raw[i] === "\\" && i + 1 < raw.length && '"\\`$'.includes(raw[i + 1])) {
+          buf += raw[i + 1];
+          i += 2;
+        } else {
+          buf += raw[i++];
+        }
+      }
+      if (raw[i] === quote) i++;
+      if (quote === '"' && buf.includes("${")) {
+        parts.push({
+          kind: "expr",
+          expr: { kind: "string", parts: parseInterpolatedString(buf, false), span: { line: 1, col: 1 } },
+        });
+      } else {
+        parts.push({ kind: "word", value: buf });
+      }
+      continue;
+    }
+
+    let word = "";
+    while (i < raw.length && !/\s/.test(raw[i])) {
+      word += raw[i++];
+    }
+    parts.push({ kind: "word", value: word });
+  }
+
+  return parts;
+}

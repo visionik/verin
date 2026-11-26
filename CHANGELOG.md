@@ -14,7 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/architecture.md` specifying the 3-layer WASM/WIT architecture, universal `init`/`step`/`migrate` durable ABI, opaque host handles, `pty` and `crypto` capabilities, BEAM-style WASM fuel preemption, TS/JS binding generation, future C11/LLVM/vLLM-CFG targets, and implementation milestones.
 - `docs/protocols.md` detailing Sans-I/O protocol support (`accept`/`emits`), binary `frame` codecs, unified `grammar` (`abnf` + `ebnf`) streaming parsers, exhaustiveness, `postpone`, virtual `every`/`after` timers, `invariant` checks, and deterministic simulation testing.
 - `docs/security.md` specifying the security, sandboxing, and governance model—combining WASM OCap attenuation, signed snapshots, SSRF-safe egress, capability manifests, and Duran-inspired tamper-evident hash-chained journals, authority/sign-off policies, actionable refusals, rule strength gradation, fencing-token reservations, and effect idempotency keys.
-- `examples/` directory with 5 runnable-spec StateScript examples (`01-hello.st` through `05-accretive-ab.st`).
+- `examples/` directory with 6 StateScript examples (`01-hello.st` through `06-durable-approval.st`).
+- Working zero-dependency v0.1 TypeScript compiler spike on Node 22+:
+  - `src/lexer.ts`, `src/ast.ts`, `src/parser.ts` supporting `use`, `input`, `var`, `state`/`final state`, `entry`/`exit`, `on`/`after`/`every`, `->`, `<<<tag ... tag>>>` (raw & `$` interpolated, inline & auto-dedented multi-line), `` $`...` `` argv-safe shell literals, and unified `|` pipelines with `.field` implicit subject.
+  - `src/checker.ts` with static target/arity validation, trap-state & unreachable-state detection, capability checks, and embedded capability manifest generation.
+  - `src/wasm-emit.ts` direct binary WebAssembly encoder (`\0asm` v1) emitting `br_table` state dispatch, WASM loop lowering for `where`/`map`/`sort`/`tally`/`for`, fuel ticks, UTF-8 string pool data section, and custom `"statescript.manifest"` section.
+  - `src/host.ts` WASM host kernel with opaque handles, `pty`/`fs`/`sh` capabilities, pause/resume JSON snapshots across fresh WASM instances, Duran-style actionable refusals, and tamper-evident SHA-256 hash-chained journal (`verifyJournal`).
+  - `src/diagram.ts` Mermaid `stateDiagram-v2` generator, `src/cli.ts` (`run`, `check`, `compile`, `inspect`, `diagram`), and `test/spike.test.ts` (7/7 passing).
 
 ### Changed
 - Disambiguated `in` keyword overloading across the spec: `input` for machine startup parameters, `cd "dir" { }` for scoped working directory, `accept` / `emits` for protocol event contracts, reserving `in` strictly for `for x in list`.

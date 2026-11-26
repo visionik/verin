@@ -104,6 +104,28 @@ final state timed_out
 
 ---
 
+## Try the v0.1 Spike (Zero Dependencies, Node 22+)
+
+```bash
+# Run the test suite (compiles to real .wasm + executes in V8 WebAssembly)
+npm test
+
+# Run Hello World (compiles examples/01-hello.st -> .wasm -> executes)
+node src/cli.ts run examples/01-hello.st --input name=StateScript
+
+# Compile a durable statechart to standalone .wasm (~3 KB!) & inspect its embedded capability manifest
+node src/cli.ts compile examples/06-durable-approval.st -o approval.wasm
+node src/cli.ts inspect approval.wasm
+
+# Generate a Mermaid statechart diagram directly from .st source
+node src/cli.ts diagram examples/06-durable-approval.st
+
+# Durable pause & resume across separate processes via JSON snapshot
+node src/cli.ts run examples/06-durable-approval.st --snapshot run.snap.json
+node src/cli.ts run examples/06-durable-approval.st --snapshot run.snap.json --event __timer_backoff_0__
+node src/cli.ts run examples/06-durable-approval.st --snapshot run.snap.json --event approve:alice
+```
+
 ## Status
 
-Early specification & spike phase (`0.1.0-draft`).
+Working v0.1 TypeScript compiler spike (direct `.wasm` binary emitter + zero-dep host runtime + `node:test` suite).

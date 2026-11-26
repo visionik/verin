@@ -1,0 +1,1121 @@
+import type { Expr, PipeStage, Stmt } from "./ast.ts";
+import type { CheckedProgram } from "./checker.ts";
+
+// WASM binary constants
+const VAL_I32 = 0x7f;
+const VAL_I64 = 0x7e;
+const VAL_F64 = 0x7c;
+const BLOCK_VOID = 0x40;
+
+const OP_BLOCK = 0x02;
+const OP_LOOP = 0x03;
+const OP_IF = 0x04;
+const OP_ELSE = 0x05;
+const OP_END = 0x0b;
+const OP_BR = 0x0c;
+const OP_BR_IF = 0x0d;
+const OP_BR_TABLE = 0x0e;
+const OP_RETURN = 0x0f;
+const OP_CALL = 0x10;
+const OP_DROP = 0x1a;
+const OP_LOCAL_GET = 0x20;
+const OP_LOCAL_SET = 0x21;
+const OP_LOCAL_TEE = 0x22;
+const OP_I32_CONST = 0x41;
+const OP_I64_CONST = 0x42;
+const OP_F64_CONST = 0x44;
+const OP_I32_EQ = 0x46;
+const OP_I32_GE_U = 0x4f;
+const OP_I32_ADD = 0x6a;
+
+export const BIN_OP_CODES: Record<string, number> = {
+  "+": 1, "-": 2, "*": 3, "/": 4, "%": 5,
+  "==": 6, "!=": 7, "<": 8, "<=": 9, ">": 10, ">=": 11,
+  "&&": 12, "||": 13, "??": 14,
+};
+
+export const UN_OP_CODES: Record<string, number> = {
+  "!": 1,
+  "-": 2,
+};
+
+interface ImportDef {
+  name: string;
+  params: number[];
+  results: number[];
+}
+
+const IMPORTS: ImportDef[] = [
+  /* 0  */ { name: "str_const", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 1  */ { name: "int_const", params: [VAL_I64], results: [VAL_I32] },
+  /* 2  */ { name: "float_const", params: [VAL_F64], results: [VAL_I32] },
+  /* 3  */ { name: "bool_const", params: [VAL_I32], results: [VAL_I32] },
+  /* 4  */ { name: "null_const", params: [], results: [VAL_I32] },
+  /* 5  */ { name: "list_new", params: [], results: [VAL_I32] },
+  /* 6  */ { name: "list_push", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 7  */ { name: "rec_new", params: [], results: [VAL_I32] },
+  /* 8  */ { name: "rec_set", params: [VAL_I32, VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 9  */ { name: "get_var", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 10 */ { name: "set_var", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
+  /* 11 */ { name: "set_durable", params: [VAL_I32, VAL_I32, VAL_I32, VAL_I32], results: [] },
+  /* 12 */ { name: "get_prop", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 13 */ { name: "get_index", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 14 */ { name: "bin_op", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 15 */ { name: "un_op", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 16 */ { name: "is_truthy", params: [VAL_I32], results: [VAL_I32] },
+  /* 17 */ { name: "call_host", params: [VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 18 */ { name: "call_shell", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 19 */ { name: "set_subject", params: [VAL_I32], results: [] },
+  /* 20 */ { name: "get_subject", params: [], results: [VAL_I32] },
+  /* 21 */ { name: "iter_len", params: [VAL_I32], results: [VAL_I32] },
+  /* 22 */ { name: "iter_get", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 23 */ { name: "transition", params: [VAL_I32, VAL_I32], results: [] },
+  /* 24 */ { name: "finish", params: [VAL_I32, VAL_I32], results: [] },
+  /* 25 */ { name: "event_arg", params: [VAL_I32], results: [VAL_I32] },
+  /* 26 */ { name: "push_cwd", params: [VAL_I32], results: [] },
+  /* 27 */ { name: "pop_cwd", params: [], results: [] },
+  /* 28 */ { name: "str_concat", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 29 */ { name: "sort_by_keys", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 30 */ { name: "fuel_tick", params: [VAL_I32], results: [] },
+  /* 31 */ { name: "input_present", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 32 */ { name: "set_input_default", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
+  /* 33 */ { name: "set_local", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
+  /* 34 */ { name: "has_transitioned", params: [], results: [VAL_I32] },
+];
+
+const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
+
+function uleb(value: number): number[] {
+  const out: number[] = [];
+  let v = value >>> 0;
+  do {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v !== 0) b |= 0x80;
+    out.push(b);
+  } while (v !== 0);
+  return out;
+}
+
+function sleb32(value: number): number[] {
+  const out: number[] = [];
+  let v = value | 0;
+  while (true) {
+    const b = v & 0x7f;
+    v >>= 7;
+    if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
+      out.push(b);
+      break;
+    }
+    out.push(b | 0x80);
+  }
+  return out;
+}
+
+function sleb64(value: bigint): number[] {
+  const out: number[] = [];
+  let v = value;
+  while (true) {
+    const b = Number(v & 0x7fn);
+    v >>= 7n;
+    if ((v === 0n && (b & 0x40) === 0) || (v === -1n && (b & 0x40) !== 0)) {
+      out.push(b);
+      break;
+    }
+    out.push(b | 0x80);
+  }
+  return out;
+}
+
+function f64Bytes(value: number): number[] {
+  const buf = new ArrayBuffer(8);
+  new DataView(buf).setFloat64(0, value, true);
+  return Array.from(new Uint8Array(buf));
+}
+
+function encodeUtf8(str: string): number[] {
+  return Array.from(new TextEncoder().encode(str));
+}
+
+function encodeName(str: string): number[] {
+  const bytes = encodeUtf8(str);
+  return [...uleb(bytes.length), ...bytes];
+}
+
+function encodeSection(id: number, payload: number[]): number[] {
+  return [id, ...uleb(payload.length), ...payload];
+}
+
+class StringPool {
+  private offsets = new Map<string, { ptr: number; len: number }>();
+  private chunks: number[] = [];
+
+  intern(str: string): { ptr: number; len: number } {
+    const existing = this.offsets.get(str);
+    if (existing) return existing;
+    const bytes = encodeUtf8(str);
+    const ptr = this.chunks.length;
+    for (const b of bytes) this.chunks.push(b);
+    const entry = { ptr, len: bytes.length };
+    this.offsets.set(str, entry);
+    return entry;
+  }
+
+  bytes(): number[] {
+    return this.chunks;
+  }
+}
+
+class FnBuilder {
+  private code: number[] = [];
+  private paramCount: number;
+  private returnsI32: boolean;
+  private extraI32Locals = 0;
+  private pool: StringPool;
+  private checked: CheckedProgram;
+  private defaultDoneId: number;
+
+  constructor(paramCount: number, pool: StringPool, checked: CheckedProgram, returnsI32 = false) {
+    this.paramCount = paramCount;
+    this.returnsI32 = returnsI32;
+    this.pool = pool;
+    this.checked = checked;
+    this.defaultDoneId =
+      checked.stateIds.get("done") ?? checked.manifest.states.find((s) => s.isFinal)?.id ?? 0;
+  }
+
+  allocI32(): number {
+    const idx = this.paramCount + this.extraI32Locals;
+    this.extraI32Locals++;
+    return idx;
+  }
+
+  emit(...bytes: number[]): void {
+    for (const b of bytes) this.code.push(b);
+  }
+
+  i32Const(v: number): void {
+    this.emit(OP_I32_CONST, ...sleb32(v));
+  }
+
+  i64Const(v: bigint): void {
+    this.emit(OP_I64_CONST, ...sleb64(v));
+  }
+
+  f64Const(v: number): void {
+    this.emit(OP_F64_CONST, ...f64Bytes(v));
+  }
+
+  localGet(idx: number): void {
+    this.emit(OP_LOCAL_GET, ...uleb(idx));
+  }
+
+  localSet(idx: number): void {
+    this.emit(OP_LOCAL_SET, ...uleb(idx));
+  }
+
+  localTee(idx: number): void {
+    this.emit(OP_LOCAL_TEE, ...uleb(idx));
+  }
+
+  call(fnIdx: number): void {
+    this.emit(OP_CALL, ...uleb(fnIdx));
+  }
+
+  pushStrPtrLen(s: string): void {
+    const { ptr, len } = this.pool.intern(s);
+    this.i32Const(ptr);
+    this.i32Const(len);
+  }
+
+  emitStrHandle(s: string): void {
+    this.pushStrPtrLen(s);
+    this.call(FN.str_const);
+  }
+
+  emitFuel(cost = 1): void {
+    this.i32Const(cost);
+    this.call(FN.fuel_tick);
+  }
+
+  emitBrTableSwitch(selectorLocal: number, caseBodies: Array<() => void>): void {
+    const n = caseBodies.length;
+    if (n === 0) return;
+    // Outer $done block + N case blocks
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    for (let i = 0; i < n; i++) {
+      this.emit(OP_BLOCK, BLOCK_VOID);
+    }
+    this.localGet(selectorLocal);
+    this.emit(OP_BR_TABLE, ...uleb(n));
+    for (let i = 0; i < n; i++) {
+      this.emit(...uleb(i));
+    }
+    this.emit(...uleb(n)); // default -> $done
+
+    for (let i = 0; i < n; i++) {
+      this.emit(OP_END); // close case i block
+      caseBodies[i]();
+      this.emit(OP_BR, ...uleb(n - 1 - i)); // jump to $done
+    }
+    this.emit(OP_END); // close $done
+  }
+
+  emitStmts(stmts: Stmt[], isTopImplicitMain = false): void {
+    for (let i = 0; i < stmts.length; i++) {
+      const st = stmts[i];
+      const isLast = i === stmts.length - 1;
+      if (isTopImplicitMain && isLast && st.kind === "expr") {
+        // Bare final expression in 1-shot script returns directly
+        this.emitExpr(st.expr, false);
+        const resLocal = this.allocI32();
+        this.localSet(resLocal);
+        this.i32Const(this.defaultDoneId);
+        this.localGet(resLocal);
+        this.call(FN.finish);
+        return;
+      }
+      this.emitStmt(st);
+    }
+  }
+
+  emitStmt(stmt: Stmt): void {
+    this.emitFuel(1);
+    switch (stmt.kind) {
+      case "var": {
+        this.pushStrPtrLen(stmt.decl.name);
+        this.emitExpr(stmt.decl.init, false);
+        this.i32Const(1); // state-scoped durable var
+        this.call(FN.set_durable);
+        return;
+      }
+      case "assign": {
+        if (stmt.op === "=") {
+          this.pushStrPtrLen(stmt.name);
+          this.emitExpr(stmt.value, false);
+          this.call(FN.set_var);
+        } else {
+          const opCode = stmt.op === "+=" ? BIN_OP_CODES["+"] : BIN_OP_CODES["-"];
+          this.pushStrPtrLen(stmt.name);
+          this.i32Const(opCode);
+          this.pushStrPtrLen(stmt.name);
+          this.call(FN.get_var);
+          this.emitExpr(stmt.value, false);
+          this.call(FN.bin_op);
+          this.call(FN.set_var);
+        }
+        return;
+      }
+      case "transition": {
+        const targetId = this.checked.stateIds.get(stmt.target.state)!;
+        const argsLocal = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(argsLocal);
+        for (const arg of stmt.target.args) {
+          this.localGet(argsLocal);
+          this.emitExpr(arg, false);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
+        }
+        this.i32Const(targetId);
+        this.localGet(argsLocal);
+        this.call(FN.transition);
+        if (this.returnsI32) this.i32Const(1);
+        this.emit(OP_RETURN);
+        return;
+      }
+      case "return": {
+        this.i32Const(this.defaultDoneId);
+        if (stmt.value) this.emitExpr(stmt.value, false);
+        else this.call(FN.null_const);
+        this.call(FN.finish);
+        if (this.returnsI32) this.i32Const(1);
+        this.emit(OP_RETURN);
+        return;
+      }
+      case "if": {
+        this.emitExpr(stmt.cond, false);
+        this.call(FN.is_truthy);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.emitStmts(stmt.thenBranch);
+        if (stmt.elseBranch.length > 0) {
+          this.emit(OP_ELSE);
+          this.emitStmts(stmt.elseBranch);
+        }
+        this.emit(OP_END);
+        return;
+      }
+      case "for": {
+        const listLocal = this.allocI32();
+        const lenLocal = this.allocI32();
+        const idxLocal = this.allocI32();
+        this.emitExpr(stmt.iterable, false);
+        this.localSet(listLocal);
+        this.localGet(listLocal);
+        this.call(FN.iter_len);
+        this.localSet(lenLocal);
+        this.i32Const(0);
+        this.localSet(idxLocal);
+
+        this.emit(OP_BLOCK, BLOCK_VOID);
+        this.emit(OP_LOOP, BLOCK_VOID);
+        this.localGet(idxLocal);
+        this.localGet(lenLocal);
+        this.emit(OP_I32_GE_U);
+        this.emit(OP_BR_IF, ...uleb(1));
+
+        this.emitFuel(1);
+        this.pushStrPtrLen(stmt.iterVar);
+        this.localGet(listLocal);
+        this.localGet(idxLocal);
+        this.call(FN.iter_get);
+        this.call(FN.set_local);
+
+        this.emitStmts(stmt.body);
+
+        this.localGet(idxLocal);
+        this.i32Const(1);
+        this.emit(OP_I32_ADD);
+        this.localSet(idxLocal);
+        this.emit(OP_BR, ...uleb(0));
+        this.emit(OP_END);
+        this.emit(OP_END);
+        return;
+      }
+      case "expr": {
+        this.emitExpr(stmt.expr, false);
+        this.emit(OP_DROP);
+        return;
+      }
+    }
+  }
+
+  emitExpr(expr: Expr, tryMode: boolean): void {
+    switch (expr.kind) {
+      case "int":
+        this.i64Const(BigInt(Math.trunc(expr.value)));
+        this.call(FN.int_const);
+        return;
+      case "float":
+        this.f64Const(expr.value);
+        this.call(FN.float_const);
+        return;
+      case "bool":
+        this.i32Const(expr.value ? 1 : 0);
+        this.call(FN.bool_const);
+        return;
+      case "null":
+        this.call(FN.null_const);
+        return;
+      case "raw":
+        this.emitStrHandle(expr.value);
+        return;
+      case "string": {
+        if (expr.parts.length === 0) {
+          this.emitStrHandle("");
+          return;
+        }
+        const first = expr.parts[0];
+        if (first.kind === "text") this.emitStrHandle(first.value);
+        else this.emitExpr(first.expr, false);
+        for (let i = 1; i < expr.parts.length; i++) {
+          const p = expr.parts[i];
+          if (p.kind === "text") this.emitStrHandle(p.value);
+          else this.emitExpr(p.expr, false);
+          this.call(FN.str_concat);
+        }
+        return;
+      }
+      case "ident":
+        this.pushStrPtrLen(expr.name);
+        this.call(FN.get_var);
+        return;
+      case "subject":
+        this.call(FN.get_subject);
+        return;
+      case "subject_prop":
+        this.call(FN.get_subject);
+        this.pushStrPtrLen(expr.prop);
+        this.call(FN.get_prop);
+        return;
+      case "list": {
+        const l = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(l);
+        for (const it of expr.items) {
+          this.localGet(l);
+          this.emitExpr(it, false);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
+        }
+        this.localGet(l);
+        return;
+      }
+      case "record": {
+        const r = this.allocI32();
+        this.call(FN.rec_new);
+        this.localSet(r);
+        for (const ent of expr.entries) {
+          this.localGet(r);
+          this.pushStrPtrLen(ent.key);
+          this.emitExpr(ent.value, false);
+          this.call(FN.rec_set);
+          this.emit(OP_DROP);
+        }
+        this.localGet(r);
+        return;
+      }
+      case "prop":
+        this.emitExpr(expr.object, false);
+        this.pushStrPtrLen(expr.prop);
+        this.call(FN.get_prop);
+        return;
+      case "index":
+        this.emitExpr(expr.object, false);
+        this.emitExpr(expr.index, false);
+        this.call(FN.get_index);
+        return;
+      case "try":
+        this.emitExpr(expr.expr, true);
+        return;
+      case "unary":
+        this.i32Const(UN_OP_CODES[expr.op]);
+        this.emitExpr(expr.expr, false);
+        this.call(FN.un_op);
+        return;
+      case "binary":
+        this.i32Const(BIN_OP_CODES[expr.op]);
+        this.emitExpr(expr.left, false);
+        this.emitExpr(expr.right, false);
+        this.call(FN.bin_op);
+        return;
+      case "ternary": {
+        const res = this.allocI32();
+        this.emitExpr(expr.cond, false);
+        this.call(FN.is_truthy);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.emitExpr(expr.thenExpr, false);
+        this.localSet(res);
+        this.emit(OP_ELSE);
+        this.emitExpr(expr.elseExpr, false);
+        this.localSet(res);
+        this.emit(OP_END);
+        this.localGet(res);
+        return;
+      }
+      case "cd": {
+        const dirLocal = this.allocI32();
+        this.emitExpr(expr.dir, false);
+        this.localSet(dirLocal);
+        this.localGet(dirLocal);
+        this.call(FN.push_cwd);
+        const res = this.allocI32();
+        this.call(FN.null_const);
+        this.localSet(res);
+        for (let i = 0; i < expr.body.length; i++) {
+          const st = expr.body[i];
+          if (i === expr.body.length - 1 && st.kind === "expr") {
+            this.emitExpr(st.expr, false);
+            this.localSet(res);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+        this.call(FN.pop_cwd);
+        this.localGet(res);
+        return;
+      }
+      case "shell": {
+        const argv = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(argv);
+        for (const p of expr.parts) {
+          this.localGet(argv);
+          if (p.kind === "word") this.emitStrHandle(p.value);
+          else this.emitExpr(p.expr, false);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
+        }
+        this.localGet(argv);
+        this.i32Const(0); // no stdin
+        this.i32Const(tryMode ? 1 : 0);
+        this.call(FN.call_shell);
+        return;
+      }
+      case "call": {
+        let ns = "";
+        let fnName = "";
+        const argsList = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(argsList);
+
+        if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
+          const base = expr.callee.object.name;
+          if (["pty", "fs", "git", "web", "sh", "data", "crypto", "host"].includes(base)) {
+            ns = base;
+            fnName = expr.callee.prop;
+          } else {
+            // Method call on a value: obj.method(args) -> call_host("method", method, [obj, ...args])
+            ns = "method";
+            fnName = expr.callee.prop;
+            this.localGet(argsList);
+            this.emitExpr(expr.callee.object, false);
+            this.call(FN.list_push);
+            this.emit(OP_DROP);
+          }
+        } else if (expr.callee.kind === "prop") {
+          ns = "method";
+          fnName = expr.callee.prop;
+          this.localGet(argsList);
+          this.emitExpr(expr.callee.object, false);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
+        } else if (expr.callee.kind === "ident") {
+          ns = "builtin";
+          fnName = expr.callee.name;
+        } else {
+          throw new Error(`Unsupported callee kind: ${expr.callee.kind}`);
+        }
+
+        for (const a of expr.args) {
+          this.localGet(argsList);
+          this.emitExpr(a, false);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
+        }
+        if (expr.namedArgs.length > 0) {
+          const opts = this.allocI32();
+          this.call(FN.rec_new);
+          this.localSet(opts);
+          for (const na of expr.namedArgs) {
+            this.localGet(opts);
+            this.pushStrPtrLen(na.name);
+            this.emitExpr(na.value, false);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+          }
+          this.localGet(argsList);
+          this.localGet(opts);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
+        }
+
+        this.pushStrPtrLen(ns);
+        this.pushStrPtrLen(fnName);
+        this.localGet(argsList);
+        this.i32Const(tryMode ? 1 : 0);
+        this.call(FN.call_host);
+        return;
+      }
+      case "pipe": {
+        this.emitPipe(expr.left, expr.stage, tryMode);
+        return;
+      }
+      case "lambda":
+        // Lambdas are compiled inline by pipe verbs; standalone returns null
+        this.call(FN.null_const);
+        return;
+    }
+  }
+
+  private emitPipe(left: Expr, stage: PipeStage, tryMode: boolean): void {
+    const leftLocal = this.allocI32();
+    this.emitExpr(left, false);
+    this.localSet(leftLocal);
+
+    // 1. Pipe into shell command: lhs | $`cmd ...`
+    if (stage.kind === "shell") {
+      const argv = this.allocI32();
+      this.call(FN.list_new);
+      this.localSet(argv);
+      for (const p of stage.parts) {
+        this.localGet(argv);
+        if (p.kind === "word") this.emitStrHandle(p.value);
+        else this.emitExpr(p.expr, false);
+        this.call(FN.list_push);
+        this.emit(OP_DROP);
+      }
+      this.localGet(argv);
+      this.localGet(leftLocal); // stdin!
+      this.i32Const(tryMode ? 1 : 0);
+      this.call(FN.call_shell);
+      return;
+    }
+
+    // 2. Pipe into lambda: lhs | x => expr
+    if (stage.kind === "lambda") {
+      const param = stage.params[0];
+      this.pushStrPtrLen(param);
+      this.localGet(leftLocal);
+      this.call(FN.set_local);
+      this.emitExpr(stage.body, tryMode);
+      return;
+    }
+
+    // 3. Compiled WASM loop pipe verbs: where, map, sort, tally
+    if (stage.name === "where" && stage.args.length === 1) {
+      this.emitWhereLoop(leftLocal, stage.args[0]);
+      return;
+    }
+    if (stage.name === "map" && stage.args.length === 1) {
+      this.emitMapLoop(leftLocal, stage.args[0]);
+      return;
+    }
+    if (stage.name === "sort" && stage.args.length === 1) {
+      this.emitSortLoop(leftLocal, stage.args[0]);
+      return;
+    }
+    if (stage.name === "tally" && stage.args.length >= 1) {
+      this.emitTallyLoop(leftLocal, stage.args[0]);
+      return;
+    }
+
+    // 4. Generic host pipe verb: lines, grep, trim, take, drop, len, json, uniq, select, fs.read...
+    const argsList = this.allocI32();
+    this.call(FN.list_new);
+    this.localSet(argsList);
+    this.localGet(argsList);
+    this.localGet(leftLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+
+    for (const a of stage.args) {
+      this.localGet(argsList);
+      this.emitExpr(a, false);
+      this.call(FN.list_push);
+      this.emit(OP_DROP);
+    }
+    if (stage.namedArgs.length > 0) {
+      const opts = this.allocI32();
+      this.call(FN.rec_new);
+      this.localSet(opts);
+      for (const na of stage.namedArgs) {
+        this.localGet(opts);
+        this.pushStrPtrLen(na.name);
+        this.emitExpr(na.value, false);
+        this.call(FN.rec_set);
+        this.emit(OP_DROP);
+      }
+      this.localGet(argsList);
+      this.localGet(opts);
+      this.call(FN.list_push);
+      this.emit(OP_DROP);
+    }
+
+    const dotIdx = stage.name.indexOf(".");
+    const ns = dotIdx > 0 ? stage.name.slice(0, dotIdx) : "pipe";
+    const fnName = dotIdx > 0 ? stage.name.slice(dotIdx + 1) : stage.name;
+    this.pushStrPtrLen(ns);
+    this.pushStrPtrLen(fnName);
+    this.localGet(argsList);
+    this.i32Const(tryMode ? 1 : 0);
+    this.call(FN.call_host);
+  }
+
+  private emitItemEval(itemLocal: number, expr: Expr): void {
+    if (expr.kind === "lambda" && expr.params.length > 0) {
+      this.pushStrPtrLen(expr.params[0]);
+      this.localGet(itemLocal);
+      this.call(FN.set_local);
+      this.emitExpr(expr.body, false);
+    } else {
+      this.emitExpr(expr, false);
+    }
+  }
+
+  private emitWhereLoop(listLocal: number, pred: Expr): void {
+    const outLocal = this.allocI32();
+    const lenLocal = this.allocI32();
+    const idxLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.call(FN.list_new);
+    this.localSet(outLocal);
+    this.localGet(listLocal);
+    this.call(FN.iter_len);
+    this.localSet(lenLocal);
+    this.i32Const(0);
+    this.localSet(idxLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(idxLocal);
+    this.localGet(lenLocal);
+    this.emit(OP_I32_GE_U);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1);
+    this.localGet(listLocal);
+    this.localGet(idxLocal);
+    this.call(FN.iter_get);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.emitItemEval(itemLocal, pred);
+    this.call(FN.is_truthy);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.localGet(outLocal);
+    this.localGet(itemLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.emit(OP_END);
+
+    this.localGet(idxLocal);
+    this.i32Const(1);
+    this.emit(OP_I32_ADD);
+    this.localSet(idxLocal);
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(outLocal);
+  }
+
+  private emitMapLoop(listLocal: number, mapper: Expr): void {
+    const outLocal = this.allocI32();
+    const lenLocal = this.allocI32();
+    const idxLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.call(FN.list_new);
+    this.localSet(outLocal);
+    this.localGet(listLocal);
+    this.call(FN.iter_len);
+    this.localSet(lenLocal);
+    this.i32Const(0);
+    this.localSet(idxLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(idxLocal);
+    this.localGet(lenLocal);
+    this.emit(OP_I32_GE_U);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1);
+    this.localGet(listLocal);
+    this.localGet(idxLocal);
+    this.call(FN.iter_get);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.localGet(outLocal);
+    this.emitItemEval(itemLocal, mapper);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+
+    this.localGet(idxLocal);
+    this.i32Const(1);
+    this.emit(OP_I32_ADD);
+    this.localSet(idxLocal);
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(outLocal);
+  }
+
+  private emitSortLoop(listLocal: number, keyExpr: Expr): void {
+    let desc = false;
+    let inner = keyExpr;
+    if (keyExpr.kind === "unary" && keyExpr.op === "-") {
+      desc = true;
+      inner = keyExpr.expr;
+    }
+    const keysLocal = this.allocI32();
+    this.emitMapLoop(listLocal, inner);
+    this.localSet(keysLocal);
+    this.localGet(listLocal);
+    this.localGet(keysLocal);
+    this.i32Const(desc ? 1 : 0);
+    this.call(FN.sort_by_keys);
+  }
+
+  private emitTallyLoop(listLocal: number, keyExpr: Expr): void {
+    const keysLocal = this.allocI32();
+    this.emitMapLoop(listLocal, keyExpr);
+    this.localSet(keysLocal);
+    const argsList = this.allocI32();
+    this.call(FN.list_new);
+    this.localSet(argsList);
+    this.localGet(argsList);
+    this.localGet(keysLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.pushStrPtrLen("pipe");
+    this.pushStrPtrLen("tally_keys");
+    this.localGet(argsList);
+    this.i32Const(0);
+    this.call(FN.call_host);
+  }
+
+  finish(): number[] {
+    const localsHeader =
+      this.extraI32Locals > 0
+        ? [...uleb(1), ...uleb(this.extraI32Locals), VAL_I32]
+        : [0];
+    const body = [...localsHeader, ...this.code, OP_END];
+    return [...uleb(body.length), ...body];
+  }
+}
+
+export function emitWasm(checked: CheckedProgram): Uint8Array {
+  const pool = new StringPool();
+
+  // Deduplicate function types
+  const types: Array<{ params: number[]; results: number[] }> = [];
+  const typeIndex = new Map<string, number>();
+  const getType = (params: number[], results: number[]): number => {
+    const key = `${params.join(",")}=>${results.join(",")}`;
+    const existing = typeIndex.get(key);
+    if (existing !== undefined) return existing;
+    const idx = types.length;
+    types.push({ params, results });
+    typeIndex.set(key, idx);
+    return idx;
+  };
+
+  const importTypeIds = IMPORTS.map((imp) => getType(imp.params, imp.results));
+
+  // Exported function types
+  const tInit = getType([], []);
+  const tEnter = getType([VAL_I32], []);
+  const tExit = getType([VAL_I32], []);
+  const tHandle = getType([VAL_I32, VAL_I32], [VAL_I32]);
+
+  // 1. init_machine(): populate default inputs and durable root vars
+  const initFn = new FnBuilder(0, pool, checked);
+  for (const inp of checked.program.inputs) {
+    if (inp.defaultExpr) {
+      initFn.pushStrPtrLen(inp.name);
+      initFn.call(FN.input_present);
+      initFn.emit(OP_I32_CONST, ...sleb32(0));
+      initFn.emit(OP_I32_EQ);
+      initFn.emit(OP_IF, BLOCK_VOID);
+      initFn.pushStrPtrLen(inp.name);
+      initFn.emitExpr(inp.defaultExpr, false);
+      initFn.call(FN.set_input_default);
+      initFn.emit(OP_END);
+    }
+  }
+  for (const v of checked.program.vars) {
+    initFn.pushStrPtrLen(v.name);
+    initFn.emitExpr(v.init, false);
+    initFn.i32Const(0); // root durable var
+    initFn.call(FN.set_durable);
+  }
+
+  // 2. enter_state(state_id: i32)
+  const enterFn = new FnBuilder(1, pool, checked);
+  const isImplicitSingle = checked.program.states.length === 0;
+  enterFn.emitBrTableSwitch(
+    0,
+    checked.states.map((st) => () => {
+      for (const v of st.vars) {
+        enterFn.pushStrPtrLen(v.name);
+        enterFn.emitExpr(v.init, false);
+        enterFn.i32Const(1); // state-scoped durable var
+        enterFn.call(FN.set_durable);
+      }
+      if (st.entry.length > 0) enterFn.emitStmts(st.entry);
+      if (st.body.length > 0) {
+        enterFn.emitStmts(st.body, isImplicitSingle && st.name === "__main__");
+      }
+      if (isImplicitSingle && st.name === "__main__") {
+        // Ensure implicit main finishes even if last stmt wasn't expr/return
+        enterFn.call(FN.has_transitioned);
+        enterFn.emit(OP_I32_CONST, ...sleb32(0));
+        enterFn.emit(OP_I32_EQ);
+        enterFn.emit(OP_IF, BLOCK_VOID);
+        enterFn.i32Const(checked.stateIds.get("done")!);
+        enterFn.call(FN.null_const);
+        enterFn.call(FN.finish);
+        enterFn.emit(OP_END);
+      }
+    }),
+  );
+
+  // 3. exit_state(state_id: i32)
+  const exitFn = new FnBuilder(1, pool, checked);
+  exitFn.emitBrTableSwitch(
+    0,
+    checked.states.map((st) => () => {
+      if (st.exit.length > 0) exitFn.emitStmts(st.exit);
+    }),
+  );
+
+  // 4. handle_event(state_id: i32, event_id: i32) -> i32 (1=handled, 0=refused)
+  const handleFn = new FnBuilder(2, pool, checked, true);
+  handleFn.emitBrTableSwitch(
+    0,
+    checked.states.map((st) => () => {
+      // Check `on` handlers
+      for (const h of st.onHandlers) {
+        const evId = checked.eventIds.get(h.event)!;
+        const isWildcard = h.event === "*";
+        if (!isWildcard) {
+          handleFn.localGet(1);
+          handleFn.i32Const(evId);
+          handleFn.emit(OP_I32_EQ);
+          handleFn.emit(OP_IF, BLOCK_VOID);
+        }
+
+        // Bind event params before evaluating guard & action
+        for (let pIdx = 0; pIdx < h.params.length; pIdx++) {
+          handleFn.pushStrPtrLen(h.params[pIdx]);
+          handleFn.i32Const(pIdx);
+          handleFn.call(FN.event_arg);
+          handleFn.call(FN.set_local);
+        }
+
+        const emitMatchedBody = () => {
+          if (h.action.length > 0) handleFn.emitStmts(h.action);
+          if (h.target) {
+            const targetId = checked.stateIds.get(h.target.state)!;
+            const argsLocal = handleFn.allocI32();
+            handleFn.call(FN.list_new);
+            handleFn.localSet(argsLocal);
+            for (const a of h.target.args) {
+              handleFn.localGet(argsLocal);
+              handleFn.emitExpr(a, false);
+              handleFn.call(FN.list_push);
+              handleFn.emit(OP_DROP);
+            }
+            handleFn.i32Const(targetId);
+            handleFn.localGet(argsLocal);
+            handleFn.call(FN.transition);
+          }
+          handleFn.i32Const(1);
+          handleFn.emit(OP_RETURN);
+        };
+
+        if (h.guard) {
+          handleFn.emitExpr(h.guard, false);
+          handleFn.call(FN.is_truthy);
+          handleFn.emit(OP_IF, BLOCK_VOID);
+          emitMatchedBody();
+          handleFn.emit(OP_END);
+        } else {
+          emitMatchedBody();
+        }
+
+        if (!isWildcard) {
+          handleFn.emit(OP_END);
+        }
+      }
+
+      // Check timer handlers (`after` / `every`)
+      st.timers.forEach((tm, idx) => {
+        const evId = checked.eventIds.get(`__timer_${st.name}_${idx}__`)!;
+        handleFn.localGet(1);
+        handleFn.i32Const(evId);
+        handleFn.emit(OP_I32_EQ);
+        handleFn.emit(OP_IF, BLOCK_VOID);
+        if (tm.action.length > 0) handleFn.emitStmts(tm.action);
+        if (tm.target) {
+          const targetId = checked.stateIds.get(tm.target.state)!;
+          const argsLocal = handleFn.allocI32();
+          handleFn.call(FN.list_new);
+          handleFn.localSet(argsLocal);
+          for (const a of tm.target.args) {
+            handleFn.localGet(argsLocal);
+            handleFn.emitExpr(a, false);
+            handleFn.call(FN.list_push);
+            handleFn.emit(OP_DROP);
+          }
+          handleFn.i32Const(targetId);
+          handleFn.localGet(argsLocal);
+          handleFn.call(FN.transition);
+        }
+        handleFn.i32Const(1);
+        handleFn.emit(OP_RETURN);
+        handleFn.emit(OP_END);
+      });
+    }),
+  );
+  handleFn.i32Const(0); // unhandled -> refused
+
+  // Assemble WASM binary sections
+  const sections: number[] = [
+    0x00, 0x61, 0x73, 0x6d, // magic \0asm
+    0x01, 0x00, 0x00, 0x00, // version 1
+  ];
+
+  // Section 1: Type
+  const typePayload = [...uleb(types.length)];
+  for (const t of types) {
+    typePayload.push(0x60, ...uleb(t.params.length), ...t.params, ...uleb(t.results.length), ...t.results);
+  }
+  sections.push(...encodeSection(1, typePayload));
+
+  // Section 2: Import
+  const importPayload = [...uleb(IMPORTS.length)];
+  IMPORTS.forEach((imp, idx) => {
+    importPayload.push(...encodeName("env"), ...encodeName(imp.name), 0x00, ...uleb(importTypeIds[idx]));
+  });
+  sections.push(...encodeSection(2, importPayload));
+
+  // Section 3: Function
+  const defTypes = [tInit, tEnter, tExit, tHandle];
+  const funcPayload = [...uleb(defTypes.length), ...defTypes.flatMap((t) => uleb(t))];
+  sections.push(...encodeSection(3, funcPayload));
+
+  // Section 5: Memory
+  const dataBytes = pool.bytes();
+  const minPages = Math.max(1, Math.ceil(dataBytes.length / 65536));
+  const memPayload = [...uleb(1), 0x00, ...uleb(minPages)];
+  sections.push(...encodeSection(5, memPayload));
+
+  // Section 7: Export
+  const baseIdx = IMPORTS.length;
+  const exports: Array<{ name: string; kind: number; idx: number }> = [
+    { name: "memory", kind: 0x02, idx: 0 },
+    { name: "init_machine", kind: 0x00, idx: baseIdx + 0 },
+    { name: "enter_state", kind: 0x00, idx: baseIdx + 1 },
+    { name: "exit_state", kind: 0x00, idx: baseIdx + 2 },
+    { name: "handle_event", kind: 0x00, idx: baseIdx + 3 },
+  ];
+  const exportPayload = [...uleb(exports.length)];
+  for (const exp of exports) {
+    exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
+  }
+  sections.push(...encodeSection(7, exportPayload));
+
+  // Section 10: Code
+  const bodies = [initFn.finish(), enterFn.finish(), exitFn.finish(), handleFn.finish()];
+  const codePayload = [...uleb(bodies.length), ...bodies.flat()];
+  sections.push(...encodeSection(10, codePayload));
+
+  // Section 11: Data (string pool at offset 0)
+  if (dataBytes.length > 0) {
+    const dataPayload = [
+      ...uleb(1),
+      0x00, // active memory 0
+      OP_I32_CONST, ...sleb32(0), OP_END,
+      ...uleb(dataBytes.length),
+      ...dataBytes,
+    ];
+    sections.push(...encodeSection(11, dataPayload));
+  }
+
+  // Custom Section 0: "statescript.manifest"
+  const embeddedManifest = {
+    ...checked.manifest,
+    eventIds: Object.fromEntries(checked.eventIds.entries()),
+  };
+  const manifestBytes = encodeUtf8(JSON.stringify(embeddedManifest));
+  const customPayload = [...encodeName("statescript.manifest"), ...manifestBytes];
+  sections.push(...encodeSection(0, customPayload));
+
+  return new Uint8Array(sections);
+}
