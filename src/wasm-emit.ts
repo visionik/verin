@@ -668,7 +668,7 @@ class FnBuilder {
         this.localSet(argsList);
 
         const capNamespaces = new Set([
-          "pty", "fs", "git", "web", "sh", "data", "crypto", "host",
+          "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
           "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
         ]);
         const extractChain = (e: Expr): string[] | null => {

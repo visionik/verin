@@ -28,6 +28,24 @@ import {
   type TelemetrySink,
 } from "./otel.ts";
 import { BIN_OP_CODES, UN_OP_CODES } from "./wasm-emit.ts";
+import {
+  fsAppend,
+  fsGlob,
+  fsMkdir,
+  fsRemove,
+  fsStatInfo,
+  gitExec,
+  gitLog,
+  gitStatus,
+  KvStore,
+  parseCsv,
+  SeededRng,
+  SqlHandle,
+  syncWebRequest,
+  webGetStream,
+  type WebMockResponse,
+  type WebPolicy,
+} from "./stdlib.ts";
 
 export interface FlagProvider {
   evaluate(key: string, defaultValue: unknown, context: Record<string, unknown>): unknown;
@@ -129,6 +147,19 @@ export interface HostOptions {
   seed?: number | string;
   /** Set to false on hot server loops to skip per-event SHA-256 journal hashing. Defaults to true. */
   recordJournal?: boolean;
+  /** SSRF egress policy for `use web` (`allowHosts`, `allowPrivate`, `timeoutMs`). */
+  webPolicy?: WebPolicy;
+  /** Deterministic HTTP mocks for `use web` in tests (`"GET https://..."` or `"https://..."`). */
+  webMocks?: Record<string, WebMockResponse>;
+  /** SQLite file path for `use sql` (defaults to in-memory `":memory:"`). */
+  sqlPath?: string;
+  /** Shared `SqlHandle` instance across calls/connections. */
+  sqlHandle?: SqlHandle;
+  /** Optional SQLite file path or backing Map for `use kv`. */
+  kvPath?: string;
+  kvStore?: Map<string, unknown>;
+  /** Virtual clock override (epoch ms) for deterministic `use clock`. */
+  clockNow?: () => number;
 }
 
 export interface LiveMachine {
@@ -625,6 +656,24 @@ function createRuntime(
     ...(manifest.secrets ?? []).map((s) => s.key),
   ]);
   const shMockCursor = new Map<string, number>();
+  let ownedSql: SqlHandle | null = null;
+  const getSql = (): SqlHandle => {
+    if (options.sqlHandle) return options.sqlHandle;
+    if (!ownedSql) {
+      const target = options.sqlPath && options.sqlPath !== ":memory:" ? resolveConfinedPath(options.sqlPath) : ":memory:";
+      ownedSql = new SqlHandle(target);
+    }
+    return ownedSql;
+  };
+  let ownedKv: KvStore | null = null;
+  const getKv = (): KvStore => {
+    if (!ownedKv) {
+      const target = options.kvPath ? resolveConfinedPath(options.kvPath) : undefined;
+      ownedKv = new KvStore(target, options.kvStore);
+    }
+    return ownedKv;
+  };
+  const rng = new SeededRng(options.seed ?? snapshot.traceId);
 
   const handles: unknown[] = [null];
   const alloc = (val: unknown): number => {
@@ -1118,6 +1167,117 @@ function createRuntime(
       if (fn === "sha256.tap") {
         return new StreamTap("sha256");
       }
+      if (fn === "base64Encode") {
+        return Buffer.from(toText(args[0]), "utf8").toString("base64");
+      }
+      if (fn === "base64Decode") {
+        return Buffer.from(toText(args[0]), "base64").toString("utf8");
+      }
+    }
+
+    if (ns === "web") {
+      const unwrapHeaders = (opts: any) => {
+        if (!opts || typeof opts !== "object" || !opts.headers || typeof opts.headers !== "object") return opts;
+        const cleanHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(opts.headers as Record<string, unknown>)) {
+          cleanHeaders[k] = v instanceof SecretHandle ? v.revealForAuthorizedSink() : String(v);
+        }
+        return { ...opts, headers: cleanHeaders };
+      };
+      if (fn === "get") {
+        const res = syncWebRequest("GET", String(args[0]), undefined, unwrapHeaders(args[1]), options.webPolicy, options.webMocks);
+        return { ok: res.ok, status: res.status, headers: res.headers, text: res.text, json: res.json };
+      }
+      if (fn === "get.stream") {
+        return webGetStream(String(args[0]), unwrapHeaders(args[1]), options.webPolicy, options.webMocks);
+      }
+      if (fn === "post" || fn === "put" || fn === "patch") {
+        const res = syncWebRequest(fn.toUpperCase(), String(args[0]), args[1], unwrapHeaders(args[2]), options.webPolicy, options.webMocks);
+        return { ok: res.ok, status: res.status, headers: res.headers, text: res.text, json: res.json };
+      }
+      if (fn === "delete") {
+        const res = syncWebRequest("DELETE", String(args[0]), undefined, unwrapHeaders(args[1]), options.webPolicy, options.webMocks);
+        return { ok: res.ok, status: res.status, headers: res.headers, text: res.text, json: res.json };
+      }
+      if (fn === "request") {
+        const cfg = unwrapHeaders(args[0] ?? {});
+        const res = syncWebRequest(
+          String(cfg.method ?? "GET"),
+          String(cfg.url ?? ""),
+          cfg.body,
+          cfg,
+          options.webPolicy,
+          options.webMocks,
+        );
+        return { ok: res.ok, status: res.status, headers: res.headers, text: res.text, json: res.json };
+      }
+    }
+
+    if (ns === "sql") {
+      const db = getSql();
+      if (fn === "exec") return db.exec(String(args[0]), Array.isArray(args[1]) ? args[1] : args.slice(1));
+      if (fn === "query") return db.query(String(args[0]), Array.isArray(args[1]) ? args[1] : args.slice(1));
+      if (fn === "one") return db.one(String(args[0]), Array.isArray(args[1]) ? args[1] : args.slice(1));
+    }
+
+    if (ns === "kv") {
+      const kv = getKv();
+      if (fn === "get") return kv.get(String(args[0]), args[1] ?? null);
+      if (fn === "set") return kv.set(String(args[0]), args[1]);
+      if (fn === "del") return kv.del(String(args[0]));
+      if (fn === "has") return kv.has(String(args[0]));
+      if (fn === "keys") return kv.keys(args[0] !== undefined ? String(args[0]) : "");
+      if (fn === "incr") return kv.incr(String(args[0]), args[1] !== undefined ? Number(args[1]) : 1);
+    }
+
+    if (ns === "git") {
+      const cwd = cwdStack[cwdStack.length - 1];
+      if (fn === "status") return gitStatus(cwd);
+      if (fn === "diff") return gitExec(cwd, args[0] ? ["diff", String(args[0])] : ["diff"]);
+      if (fn === "log") return gitLog(cwd, args[0] !== undefined ? Number(args[0]) : 10);
+      if (fn === "branch") return gitExec(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
+      if (fn === "sha") return gitExec(cwd, ["rev-parse", String(args[0] ?? "HEAD")]).trim();
+    }
+
+    if (ns === "clock") {
+      const now = options.clockNow ? options.clockNow() : Date.now();
+      if (fn === "now") return now;
+      if (fn === "iso") return new Date(now).toISOString();
+    }
+
+    if (ns === "rand") {
+      if (fn === "float") return rng.nextFloat();
+      if (fn === "int") return rng.nextInt(Number(args[0] ?? 0), Number(args[1] ?? 100));
+      if (fn === "uuid") return rng.nextUuid();
+    }
+
+    if (ns === "json") {
+      if (fn === "encode") {
+        assertNotSecret(args[0]);
+        return args[1] ? JSON.stringify(args[0], null, 2) : JSON.stringify(args[0]);
+      }
+      if (fn === "decode") return JSON.parse(toText(args[0]));
+    }
+
+    if (ns === "data") {
+      if (fn === "csv") return parseCsv(toText(args[0]));
+      if (fn === "ndjson") {
+        return toText(args[0])
+          .replace(/\r\n/g, "\n")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((l) => JSON.parse(l));
+      }
+    }
+
+    if (ns === "math") {
+      if (fn === "abs") return Math.abs(Number(args[0]));
+      if (fn === "floor") return Math.floor(Number(args[0]));
+      if (fn === "ceil") return Math.ceil(Number(args[0]));
+      if (fn === "round") return Math.round(Number(args[0]));
+      if (fn === "min") return Math.min(...args.map(Number));
+      if (fn === "max") return Math.max(...args.map(Number));
     }
 
     if (ns === "stream") {
@@ -1309,6 +1469,25 @@ function createRuntime(
           const st = statSync(join(full, name));
           return { name, kind: st.isDirectory() ? "dir" : "file", size: st.size };
         });
+      }
+      if (fn === "glob") {
+        const base = cwdStack[cwdStack.length - 1];
+        return fsGlob(base, String(args[0] ?? "**/*"));
+      }
+      if (fn === "exists") {
+        return fsStatInfo(resolveConfinedPath(String(args[0]))).exists;
+      }
+      if (fn === "stat") {
+        return fsStatInfo(resolveConfinedPath(String(args[0])));
+      }
+      if (fn === "mkdir") {
+        return fsMkdir(resolveConfinedPath(String(args[0])));
+      }
+      if (fn === "remove") {
+        return fsRemove(resolveConfinedPath(String(args[0])));
+      }
+      if (fn === "append") {
+        return fsAppend(resolveConfinedPath(String(args[0])), toText(args[1]));
       }
     }
 

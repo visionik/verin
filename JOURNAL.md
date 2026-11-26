@@ -1,0 +1,45 @@
+# StateScript v0.2 Autonomous Sprint Journal
+
+**Branch:** `feat/v0.2-autonomous-sprint` (branched from `main` at `c69d2ff`)  
+**Started:** 2026-11-26 09:30 UTC  
+**Baseline:** 44/44 tests passing, zero npm dependencies, Node v22.23.5
+
+---
+
+## Goals for This Sprint
+1. **Track 2 — Best-in-Class Zero-Dep System Library:**
+   - `use web`: SSRF-safe HTTP client (`web.get`, `web.post`, `web.put`, `web.delete`, `web.request`, `web.get.stream`) via persistent `worker_threads` + `SharedArrayBuffer` / `Atomics.wait` bridge (keeps WASM synchronous, sub-millisecond dispatch, private IP blocklist + optional allowlist).
+   - `use sql`: Durable SQLite via Node 22's native `node:sqlite` `DatabaseSync` (`sql.query`, `sql.exec`, `sql.one`, parameterized queries).
+   - `use kv`: Key-value store (`kv.get`, `kv.set`, `kv.del`, `kv.has`, `kv.keys`, `kv.incr`), backed by in-memory map or SQLite persistence.
+   - `use fs` additions: `fs.glob`, `fs.exists`, `fs.mkdir`, `fs.remove`, `fs.stat`, `fs.append`.
+   - `use git`: Structured read/write helpers (`git.status`, `git.diff`, `git.log`, `git.branch`, `git.sha`).
+   - `use clock` & `use rand`: Seeded-deterministic `clock.now`, `clock.iso`, `rand.int`, `rand.float`, `rand.uuid` (reproducible under `{ seed }` / virtual clock!).
+   - Pure Tier-1 stdlib: `json.encode`, `json.decode`, `data.csv`, `data.ndjson`, `crypto.sha256`, `crypto.base64Encode`, `crypto.base64Decode`.
+2. **Track 1 — `use acp/client` + Stdio JSON-RPC Subprocess Bridge:**
+   - `use proc`: Managed subprocess / stdio JSON-RPC capability (`proc.spawn`, `proc.send`, `proc.recv`, `proc.close`).
+   - `src/stdio-bridge.ts`: Drives any Sans-I/O NDJSON/JSON-RPC StateScript `protocol` against a real child process over stdin/stdout (just like `tcp-server.ts` drives raw TCP!).
+   - `packages/acp/client.st`: Real Agent Client Protocol (`initialize`, `session/new`, `session/prompt`, streaming `session/update`, permission sign-offs, cancellation) usable via `use acp/client` + verified with `statescript verify` and end-to-end live mock ACP agent subprocess test!
+3. **Track 3 — Safety & Durability Primitives:**
+   - `transact { ... }` (commit on normal exit, automatic rollback of durable state + filesystem snapshot on error/`rollback`)
+   - `sandbox { ... }` (copy-on-write / isolated dry-run, discards by default unless `commit` executes)
+   - `defer { ... }` and `errdefer { ... }` (LIFO scope-exit cleanup; `errdefer` fires only on error/rollback for Saga compensation)
+   - `within { fuel, time, calls } { ... }` (scoped host-enforced resource budgets)
+   - `?` postfix error propagation operator
+   - `migrate from vN { ... }` (live snapshot schema upgrade executed via `migrateMachine()`)
+4. **Track 4 — Packaging, CLI & Interop:**
+   - `package.json` `bin` entry + `statescript bindgen <file.st|file.wasm> [-o out.ts]` generating strongly typed TypeScript host wrappers (`init`, `step`, typed events/inputs/states/outputs).
+5. **Ergonomics, Agent Efficiency & Performance:**
+   - Optional chaining `?.`, record spread `{ ...base, key: val }`, negative list indexing `xs[-1]`, rich pipe verbs (`select`, `group`, `flat`, `sum`, `min`, `max`, `any`, `all`, `reduce`, `dropWhile`, `chunk`, `zip`, `reverse`).
+   - Pretty compiler diagnostics with source line + caret pointer.
+   - Performance tuning (compiled grammar cache, fast path optimizations) + reproducible benchmark suite (`statescript bench` / `scripts/bench.ts`).
+   - Updated Nova syntax highlighting (`StateScript.xml`), `README.md`, `CHANGELOG.md`, `docs/`.
+
+---
+
+## Decision & Progress Log
+*(Appended incrementally as each milestone lands and passes tests.)*
+
+### Milestone 1 — Track 2: Zero-Dep System Library (`src/stdlib.ts` + `src/host.ts`)
+- **What:** Added SSRF-safe `use web` (`get`, `post`, `put`, `patch`, `delete`, `request`, `get.stream`), native `node:sqlite` `use sql` (`exec`, `query`, `one`) & persistent/in-memory `use kv` (`get`, `set`, `del`, `has`, `keys`, `incr`), expanded `use fs` (`glob`, `exists`, `stat`, `mkdir`, `remove`, `append`), structured `use git` (`status`, `diff`, `log`, `branch`, `sha`), seeded-deterministic `use clock` & `use rand` (`int`, `float`, `uuid`), and Tier-1 pure `json`, `data.csv`, `data.ndjson`, `math`, and `crypto.base64Encode`/`base64Decode`.
+- **Why:** Makes StateScript immediately useful for real everyday scripts, webhooks, and persistent services with zero npm dependencies. Using a persistent `worker_threads` + `SharedArrayBuffer` + `Atomics.wait` bridge keeps WASM calls synchronous while using Node's real `fetch` and enforcing private-IP/metadata SSRF blocking by default.
+- **Note:** When testing `use web` against a local test HTTP server, the test server runs in an independent `Worker` thread so `Atomics.wait` on the main thread doesn't block its own test server.
