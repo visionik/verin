@@ -106,17 +106,20 @@ final state timed_out
 
 ---
 
-## Try the v0.1 Spike (Zero Dependencies, Node 22+)
+## Try the v0.2 Spike (Zero Dependencies, Node 22+)
 
 ```bash
-# Run the full test suite (44 tests: WASM emitter, fn, modules, streams, pipes, match/ranges/repeat, TCP HTTP/1.1 & actor flow servers, durable pause/resume, protocols, LSP, OTel, OpenFeature, formal verification)
+# Run the full test suite (57 tests: WASM emitter, fn, modules, stdlib sql/kv/web/git/fs, ACP client, transact/sandbox/defer/within/migrate, bindgen, streams, TCP HTTP/1.1 & actor flow servers, formal verification)
 npm test
 
-# Run a real HTTP/1.1 server implemented in StateScript over raw TCP
-node src/cli.ts serve examples/12-tcp-http-server.st --port 8080
+# Run the live performance benchmark suite
+npm run bench
 
 # Run a multi-client Actor + Flow HTTP/1.1 server with durable snapshot persistence
 node src/cli.ts serve examples/13-actor-http-server.st --port 8080 --snapshot store.json
+
+# Generate strongly-typed TypeScript host bindings from any .st or .wasm file
+node src/cli.ts bindgen examples/11-verified-deploy.st --name VerifiedDeploy --inline -o verified-deploy.ts
 
 # Exhaustive bounded model checking (`invariant` + `ensure` + `eventually`) & formal export (Lean 4 / TLA+ / SMT-LIB2)
 node src/cli.ts verify examples/11-verified-deploy.st

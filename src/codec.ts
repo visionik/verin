@@ -455,19 +455,20 @@ export function parseWithGrammar(
     if (depth > 128) throw new Error(`Grammar '${grammar.name}' exceeded max nesting depth`);
     switch (node.kind) {
       case "lit": {
-        const slice = input.slice(pos, pos + node.value.length);
-        if (slice.length < node.value.length) {
-          const prefix = node.value.slice(0, slice.length);
+        const vLen = node.value.length;
+        if (pos + vLen > input.length) {
+          const rem = input.slice(pos);
+          const prefix = node.value.slice(0, rem.length);
           const matchPrefix = node.caseInsensitive
-            ? slice.toLowerCase() === prefix.toLowerCase()
-            : slice === prefix;
+            ? rem.toLowerCase() === prefix.toLowerCase()
+            : rem === prefix;
           if (matchPrefix) reachedEnd = true;
           return null;
         }
-        const ok = node.caseInsensitive
-          ? slice.toLowerCase() === node.value.toLowerCase()
-          : slice === node.value;
-        return ok ? pos + node.value.length : null;
+        if (!node.caseInsensitive) {
+          return input.startsWith(node.value, pos) ? pos + vLen : null;
+        }
+        return input.slice(pos, pos + vLen).toLowerCase() === node.value.toLowerCase() ? pos + vLen : null;
       }
       case "range": {
         if (pos >= input.length) {

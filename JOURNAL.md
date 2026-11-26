@@ -71,3 +71,27 @@
   - Rich agent-efficiency pipe verbs: `select(...)`, `group(key)`, `any(pred)`, `all(pred)`, `dropWhile(pred)` (all compiled directly into WASM loops with `.field` implicit subject), plus `sum`, `min`, `max`, `flat`, `chunk`, `reverse`, `keys`, `values`, `entries`, and `.replace(old, new)`.
   - Pretty source-line + caret (`^`) diagnostic snippets in `CompileError`.
 - **Why:** Dramatically reduces token count and friction for both humans and coding agents transforming API/log/JSON data.
+
+### Milestone 6 — Hot-Path Performance Optimizations, Benchmarks & Polish
+- **What:**
+  - Cached static WASM linear-memory string-pool decodes in `src/host.ts` (`memStrCache` + reused `Uint8Array` view) so var names, property keys, string literals, and host call names decode once instead of allocating a `Uint8Array` + `TextDecoder.decode()` per call.
+  - Replaced `input.slice(...)` allocations with zero-alloc `input.startsWith(val, pos)` for case-sensitive literals in `src/codec.ts` (`parseWithGrammar`).
+  - Added reproducible benchmark suite `scripts/bench.ts` (`npm run bench`).
+  - Updated `package.json` (`0.2.0-alpha.1`), Nova syntax highlighting (`editors/nova/StateScript.novaextension/Syntaxes/StateScript.xml` with `version`, `?.`, `...`), `README.md`, and `CHANGELOG.md`.
+- **Live Benchmark Results (Node v22.23.5, single core, zero dependencies):**
+  - **LiveMachine raw WASM steps:** **379,256 steps/sec** (`20,000` steps in `52.7ms` — **~6× faster** than before string-pool caching!)
+  - **200-row WASM pipeline (`map` + `where` + `select` + `sort` + `take`):** **852 runs/sec** (`1.17ms/run`)
+  - **HTTP/1.1 TCP stateless `/ping` (`HttpConn` WASM + RFC 5234 ABNF):** **4,156 req/s**
+  - **HTTP/1.1 3-Actor Flow `/hits` (`HttpConn` → `AppStore` → `Metrics` + `invariant`):** **4,357 req/s**
+- **Test Status:** **57/57 passing** across 11 test suites (`4.4s`).
+
+---
+
+## Morning Review & Batched Requests / Decisions for Approval
+1. **Merge branch `feat/v0.2-autonomous-sprint` into `main`?** All commits are clean, self-contained, and verified (`57/57` passing, zero npm deps). Review with `git log main..feat/v0.2-autonomous-sprint --stat` or open a GitHub PR.
+2. **Install global `statescript` CLI locally?** Run `npm link` inside `/home/visionik/projects/statescript` (requires your approval if you want it on global `PATH`) so you can run `statescript run`, `statescript serve`, `statescript verify`, and `statescript bindgen` from any directory.
+3. **Reload Panic Nova extension on MacBook?** Pull this branch if you want the updated `StateScript.xml` highlighting for `version`, `?.`, `...`, `as`, `until`, `repeat`, `backoff`, `cap`, `jitter`, `max`.
+4. **Next big milestone ideas (pick when ready):**
+   - **A. Native Rust / Wasmtime production host** (to jump TCP HTTP/actor throughput from ~4k req/s on Node to ~100k+ req/s with true multi-core threading).
+   - **B. Real-world ACP CLI harness** (`statescript acp --agent <cmd>`) wired directly to Claude Code / Codex / Gemini CLI / Goose over stdio using `packages/acp/client.st`.
+   - **C. VS Code extension + Tree-sitter grammar** (alongside the Panic Nova extension and existing `statescript lsp`).

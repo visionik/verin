@@ -188,6 +188,7 @@
         <strings>
           <string>use</string>
           <string>as</string>
+          <string>version</string>
           <string>input</string>
           <string>var</string>
           <string>sealed</string>
@@ -306,7 +307,7 @@
         <expression>-&gt;|&lt;-&gt;|&gt;&gt;|~&gt;|=&gt;|\|</expression>
       </scope>
       <scope name="statescript.operator">
-        <expression>\.\.=|\.\.|==|!=|&lt;=|&gt;=|&amp;&amp;|\|\||\?\?|\+=|-=|[=+\-*/%!&lt;&gt;?]</expression>
+        <expression>\.\.\.|\.\.=|\.\.|\?\.|==|!=|&lt;=|&gt;=|&amp;&amp;|\|\||\?\?|\+=|-=|[=+\-*/%!&lt;&gt;?]</expression>
       </scope>
     </collection>
 

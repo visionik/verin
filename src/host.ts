@@ -789,9 +789,20 @@ function createRuntime(
   };
   const decoder = new TextDecoder();
   let wasmMemory: WebAssembly.Memory;
+  let wasmBytesView: Uint8Array | null = null;
+  const memStrCache = new Map<number, string>();
 
-  const readMemStr = (ptr: number, len: number): string =>
-    decoder.decode(new Uint8Array(wasmMemory.buffer, ptr, len));
+  const readMemStr = (ptr: number, len: number): string => {
+    const key = ptr * 65536 + len;
+    const cached = memStrCache.get(key);
+    if (cached !== undefined) return cached;
+    if (!wasmBytesView || wasmBytesView.buffer !== wasmMemory.buffer) {
+      wasmBytesView = new Uint8Array(wasmMemory.buffer);
+    }
+    const str = decoder.decode(wasmBytesView.subarray(ptr, ptr + len));
+    memStrCache.set(key, str);
+    return str;
+  };
 
   const assertNotSecret = (v: unknown) => {
     if (v instanceof SecretHandle) {
