@@ -691,6 +691,13 @@ class FnBuilder {
           this.emitExpr(expr.callee.object, false);
           this.call(FN.list_push);
           this.emit(OP_DROP);
+        } else if (expr.callee.kind === "subject_prop") {
+          ns = "method";
+          fnName = expr.callee.prop;
+          this.localGet(argsList);
+          this.call(FN.get_subject);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
         } else if (expr.callee.kind === "ident") {
           if (this.checked.manifest.machines.some((m) => m.name === expr.callee.name)) {
             ns = "machine_source";

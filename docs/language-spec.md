@@ -63,7 +63,7 @@ Inside pipe-verb arguments, `.` refers to the current piped item (`.lines > 200`
 
 ### Core Context-Reducing Pipe Verbs
 - **Collections/Tables:** `where(pred)`, `map(fn)`, `select(...)`, `sort(key)`, `uniq(key?)`, `group(key)`, `tally(key, val?)`, `take(n)`, `drop(n)`, `takeWhile(pred)`, `find(pred)`, `flat`, `len`
-- **Text/Logs:** `lines`, `grep(pat, ctx?)`, `parse(template_or_grammar)`, `head(n)`, `tail(n)`, `json`, `trim`, `stderr`
+- **Text/Logs:** `lines`, `grep(pat, ctx?)`, `parse(template_or_grammar)`, `parse.prefix(grammar)` (streaming prefix match returning `{ ok, needMore, consumed, rest, ...fields }`), `crlf(body?)` (CRLF wire normalization + optional blank-line-separated body), `join(sep)`, `head(n)`, `tail(n)`, `json`, `trim`, `stderr`
 - **Concurrency/Batching:** `par(fn, limit?)` (bounded parallel execution returning `{ ok, failed }`), `ok`, `failed`
 
 ---

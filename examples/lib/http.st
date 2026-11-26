@@ -1,30 +1,66 @@
-/// Reusable HTTP/1.1 wire helpers & RFC 5234 ABNF request-line grammar.
-/// Any file can import this with `use ./lib/http` and call `http.parseContentLength(...)`,
-/// `http.formatHttpResponse(...)`, or pipe into `| parse(RequestLine)`.
+/// Reusable HTTP/1.1 wire codec & RFC 5234 ABNF grammar — zero `\r\n` escapes anywhere!
+/// Import with `use ./lib/http`, then call `http.tryReadRequest(buf)` and `http.formatResponse(...)`.
 
-// Declarative RFC 5234 ABNF grammar compiled at check-time (no regexes, bounded to 4 KB).
-// Parses a line like "GET /items HTTP/1.1" into `{ ok: true, method: "GET", target: "/items", version: "1.1" }`.
-grammar RequestLine : abnf { max_bytes: 4kb } <<<abnf
-  request-line = method SP target SP "HTTP/" version
-  method       = 1*ALPHA
-  target       = 1*VCHAR
-  version      = DIGIT "." DIGIT
+// Declarative RFC 5234 ABNF grammar for an entire HTTP/1.1 header block (request line + headers + blank line).
+// `parse.prefix(HttpHead)` returns `{ ok: false, needMore: true }` on partial TCP packets,
+// `{ ok: false, needMore: false }` on invalid HTTP, or `{ ok: true, method, target, version, headers, rest }`.
+grammar HttpHead : abnf { max_bytes: 8kb } <<<abnf
+  http-head   = method SP target SP "HTTP/" version CRLF headers CRLF
+  method      = 1*ALPHA
+  target      = 1*VCHAR
+  version     = DIGIT "." DIGIT
+  headers     = *(header-line CRLF)
+  header-line = 1*VCHAR *(SP / HTAB / VCHAR)
 abnf>>>
 
-// Pure helper function compiled directly into a native WASM function.
-// Extracts the integer Content-Length header from lowercased HTTP headers (or 0 if absent).
-fn parseContentLength(headLower: str) -> int {
-  if headLower.has("content-length:") {
-    // Grab the substring after "content-length:", stop at the end of that header line, trim spaces, convert to int.
-    return int(headLower.after("content-length:").before("\r\n").trim())
+// Extracts integer Content-Length from parsed header lines (or 0 if omitted).
+fn parseContentLength(headers: str) -> int {
+  hit = headers | lines | find(.lower().starts("content-length:"))
+  if hit {
+    return int(hit.after(":").trim())
   }
   return 0
 }
 
-// Formats a valid HTTP/1.1 response string with accurate UTF-8 Content-Length (`body.byteLen`).
-// `keepAlive` has a default value (`true`), so callers can omit the 4th argument if desired.
-// The last expression in a `fn` body is automatically returned (no explicit `return` required).
-fn formatHttpResponse(status: str, contentType: str, body: str, keepAlive: bool = true) -> str {
+// Incrementally parses one complete HTTP/1.1 request (headers + Content-Length body) from a TCP buffer.
+// Returns:
+//   - `{ status: "needMore" }`           — partial TCP packet, wait for more bytes
+//   - `{ status: "bad" }`                — malformed HTTP request line (send 400)
+//   - `{ status: "ok", req, rest }`      — complete request + unconsumed trailing bytes for keep-alive
+fn tryReadRequest(buf: str) {
+  parsed = buf | parse.prefix(HttpHead)
+  if !parsed.ok {
+    if parsed.needMore { return { status: "needMore" } }
+    return { status: "bad" }
+  }
+  cl = parseContentLength(parsed.headers)
+  if parsed.rest.byteLen < cl {
+    return { status: "needMore" }
+  }
+  body = parsed.rest.slice(0, cl)
+  remaining = parsed.rest.slice(cl)
+  keepAlive = !parsed.headers.lower().has("connection: close")
+  return {
+    status: "ok",
+    req: {
+      method: parsed.method,
+      target: parsed.target,
+      version: parsed.version,
+      body: body,
+      keepAlive: keepAlive,
+    },
+    rest: remaining,
+  }
+}
+
+// Formats a valid HTTP/1.1 response visually using `<<<$http ... http>>> | crlf(body)`.
+// `crlf(body)` converts the header block to CRLF, adds the blank CRLF separator, and appends `body` verbatim.
+fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = true) -> str {
   conn = keepAlive ? "keep-alive" : "close"
-  "HTTP/1.1 ${status}\r\nContent-Type: ${contentType}\r\nContent-Length: ${body.byteLen}\r\nConnection: ${conn}\r\n\r\n${body}"
+  <<<$http
+    HTTP/1.1 ${status}
+    Content-Type: ${contentType}
+    Content-Length: ${body.byteLen}
+    Connection: ${conn}
+  http>>> | crlf(body)
 }

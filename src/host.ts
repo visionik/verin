@@ -1312,6 +1312,16 @@ function createRuntime(
       }
     }
 
+    if (ns === "parse" && fn === "prefix") {
+      const text = toText(args[0]);
+      const gramName = String(args[1] ?? "");
+      const gram = grammarByName.get(gramName);
+      if (!gram) throw new Error(`Unknown grammar '${gramName}'`);
+      const r = parseWithGrammar(gram, text, false);
+      if (!r.ok) return { ok: false, needMore: r.needMore, error: r.error };
+      return { ok: true, ...r.fields, matched: r.matched, consumed: r.consumed, rest: text.slice(r.consumed) };
+    }
+
     if (ns === "pipe" || ns === "method" || ns === "builtin") {
       const target = args[0];
       // Support piping directly into a variable holding a StreamTap (e.g. `fs.read.stream(...) | hasher`)!
@@ -1411,6 +1421,15 @@ function createRuntime(
           return Math.trunc(Number(target) || 0);
         case "str":
           return toText(target);
+        case "crlf": {
+          const normalized = toText(target).replace(/\r?\n/g, "\r\n");
+          if (args.length >= 2 && args[1] !== undefined) {
+            return normalized + "\r\n\r\n" + toText(args[1]);
+          }
+          return normalized;
+        }
+        case "join":
+          return Array.isArray(target) ? target.map(toText).join(String(args[1] ?? "")) : toText(target);
         case "uniq":
           return Array.isArray(target) ? Array.from(new Set(target)) : target;
         case "tally_keys": {

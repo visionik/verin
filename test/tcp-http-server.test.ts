@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { compile, serveTcpWasm, verifyWasm } from "../src/index.ts";
 
 const EXAMPLE_PATH = resolve(import.meta.dirname, "../examples/12-tcp-http-server.st");
+const BASE_DIR = dirname(EXAMPLE_PATH);
 
 function sendRawTcp(port: number, chunks: string[], delayMs = 0): Promise<string> {
   return new Promise((resolvePromise, reject) => {
@@ -31,7 +32,7 @@ function sendRawTcp(port: number, chunks: string[], delayMs = 0): Promise<string
 
 test("1. examples/12-tcp-http-server.st compiles to tiny .wasm and passes real HTTP/1.1 fetch (GET /, /health, POST /echo, 404)", async () => {
   const src = readFileSync(EXAMPLE_PATH, "utf8");
-  const { wasm } = compile(src);
+  const { wasm } = compile(src, { baseDir: BASE_DIR });
   assert.ok(wasm.byteLength < 10_000, `expected tiny WASM binary, got ${wasm.byteLength}B`);
 
   const srv = await serveTcpWasm(wasm, { port: 0 });
@@ -65,7 +66,7 @@ test("1. examples/12-tcp-http-server.st compiles to tiny .wasm and passes real H
 
 test("2. StateScript TCP HTTP/1.1 server survives brutal 1-byte TCP fragmentation (headers + POST body)", async () => {
   const src = readFileSync(EXAMPLE_PATH, "utf8");
-  const { wasm } = compile(src);
+  const { wasm } = compile(src, { baseDir: BASE_DIR });
   const srv = await serveTcpWasm(wasm, { port: 0 });
   try {
     const rawReq =
@@ -82,7 +83,7 @@ test("2. StateScript TCP HTTP/1.1 server survives brutal 1-byte TCP fragmentatio
 
 test("3. StateScript TCP HTTP/1.1 server supports persistent keep-alive connections and rejects malformed requests with 400", async () => {
   const src = readFileSync(EXAMPLE_PATH, "utf8");
-  const { wasm } = compile(src);
+  const { wasm } = compile(src, { baseDir: BASE_DIR });
   const srv = await serveTcpWasm(wasm, { port: 0 });
   try {
     // Two requests on ONE keep-alive TCP socket: first keeps open (#1), second closes (#2)
@@ -109,14 +110,14 @@ test("3. StateScript TCP HTTP/1.1 server supports persistent keep-alive connecti
 
 test("4. TcpHttpServer passes exhaustive safety verification and enforces idle TCP timeout", async () => {
   const src = readFileSync(EXAMPLE_PATH, "utf8");
-  const { wasm } = compile(src);
+  const { wasm } = compile(src, { baseDir: BASE_DIR });
 
   const checkRes = verifyWasm(wasm, { maxDepth: 6 });
   assert.equal(checkRes.ok, true);
 
   // Verify real idle timer closes an inactive TCP socket cleanly
   const fastTimeoutSrc = src.replace("after 15s", "after 60ms");
-  const { wasm: fastWasm } = compile(fastTimeoutSrc);
+  const { wasm: fastWasm } = compile(fastTimeoutSrc, { baseDir: BASE_DIR });
   const srv = await serveTcpWasm(fastWasm, { port: 0 });
   try {
     const start = Date.now();
