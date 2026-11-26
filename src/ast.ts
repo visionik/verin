@@ -1,15 +1,119 @@
+import type { FrameFieldSpec, GrammarDialect } from "./codec.ts";
+
 export interface Span {
   line: number;
   col: number;
+  endLine?: number;
+  endCol?: number;
+  offset?: number;
+  endOffset?: number;
 }
+
+export type SemanticEdgeVerb =
+  | "feeds"
+  | "informs"
+  | "triggers"
+  | "gates"
+  | "cancels"
+  | "supervises"
+  | "compensates"
+  | "exchanges";
 
 export interface Program {
   uses: string[];
   inputs: InputDecl[];
   vars: VarDecl[];
+  secrets: SecretDecl[];
+  frames: FrameDecl[];
+  grammars: GrammarDecl[];
+  invariants: Expr[];
+  accepts: EventSig[];
+  emits: EventSig[];
   states: StateDecl[];
+  machines: MachineDecl[];
+  protocols: ProtocolDecl[];
+  edges: EdgeDefDecl[];
+  flows: FlowDecl[];
   topStmts: Stmt[];
   initialState?: string;
+}
+
+export interface EventSig {
+  name: string;
+  params: Param[];
+  span: Span;
+}
+
+export interface SecretDecl {
+  name: string;
+  init: Expr;
+  span: Span;
+}
+
+export interface FrameDecl {
+  name: string;
+  fields: FrameFieldSpec[];
+  maxBytes?: number;
+  span: Span;
+}
+
+export interface GrammarDecl {
+  name: string;
+  dialect: GrammarDialect;
+  source: string;
+  maxBytes?: number;
+  span: Span;
+}
+
+export interface MachineDecl {
+  name: string;
+  params: Param[];
+  program: Program;
+  span: Span;
+}
+
+export interface ProtocolDecl {
+  name: string;
+  program: Program;
+  span: Span;
+}
+
+export interface EdgeDefDecl {
+  name: string;
+  config: Array<{ key: string; value: Expr }>;
+  span: Span;
+}
+
+export interface FlowNodeDecl {
+  name: string;
+  machine: string;
+  args: Expr[];
+  namedArgs: Array<{ name: string; value: Expr }>;
+  replicas: number;
+  withCaps?: Array<{ key: string; value: Expr }>;
+  span: Span;
+}
+
+export interface PortRef {
+  node: string;
+  port?: string;
+  span: Span;
+}
+
+export interface FlowEdgeDecl {
+  from: PortRef;
+  verb: SemanticEdgeVerb;
+  targets: PortRef[];
+  edgeTypeName?: string;
+  config: Array<{ key: string; value: Expr }>;
+  span: Span;
+}
+
+export interface FlowDecl {
+  name: string;
+  nodes: FlowNodeDecl[];
+  wires: FlowEdgeDecl[];
+  span: Span;
 }
 
 export interface InputDecl {
@@ -74,6 +178,8 @@ export type Stmt =
   | { kind: "assign"; name: string; op: "=" | "+=" | "-="; value: Expr; span: Span }
   | { kind: "var"; decl: VarDecl; span: Span }
   | { kind: "transition"; target: TransitionTarget; span: Span }
+  | { kind: "emit"; port: string; args: Expr[]; span: Span }
+  | { kind: "postpone"; span: Span }
   | { kind: "return"; value?: Expr; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
   | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; span: Span }
@@ -92,6 +198,7 @@ export type Expr =
   | { kind: "float"; value: number; span: Span }
   | { kind: "bool"; value: boolean; span: Span }
   | { kind: "null"; span: Span }
+  | { kind: "bytes"; value: string; span: Span }
   | { kind: "string"; parts: StringPart[]; span: Span }
   | { kind: "raw"; tag: string; value: string; span: Span }
   | { kind: "ident"; name: string; span: Span }

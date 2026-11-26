@@ -5,7 +5,9 @@ export type TokenKind =
   | "int"
   | "float"
   | "duration"
+  | "size"
   | "string"
+  | "bytes"
   | "raw"
   | "raw_interp"
   | "shell"
@@ -13,14 +15,14 @@ export type TokenKind =
   | "eof"
   // punctuation / operators
   | "(" | ")" | "{" | "}" | "[" | "]" | "," | ":" | ";" | "."
-  | "|" | "?" | "??" | "=>" | "->"
+  | "|" | "?" | "??" | "=>" | "->" | ">>" | "~>" | "<->"
   | "=" | "+=" | "-=" | "==" | "!=" | "<" | "<=" | ">" | ">="
   | "+" | "-" | "*" | "/" | "%" | "!" | "&&" | "||";
 
 export interface Token {
   kind: TokenKind;
   value: string;
-  tag?: string; // for raw/raw_interp
+  tag?: string;
   span: Span;
 }
 
@@ -49,31 +51,36 @@ export function lex(source: string): Token[] {
     }
     return ch;
   };
+  const makeSpan = (sLine: number, sCol: number, sOff: number): Span => ({
+    line: sLine,
+    col: sCol,
+    endLine: line,
+    endCol: col,
+    offset: sOff,
+    endOffset: i,
+  });
 
   while (i < source.length) {
     const ch = peek();
 
-    // Spaces and tabs
     if (ch === " " || ch === "\t" || ch === "\r") {
       advance();
       continue;
     }
 
-    // Newline
     if (ch === "\n") {
-      const span = { line, col };
+      const sLine = line, sCol = col, sOff = i;
       advance();
-      tokens.push({ kind: "newline", value: "\n", span });
+      tokens.push({ kind: "newline", value: "\n", span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
-    // Line comment //
     if (ch === "/" && peek(1) === "/") {
       while (i < source.length && peek() !== "\n") advance();
       continue;
     }
 
-    const span = { line, col };
+    const sLine = line, sCol = col, sOff = i;
 
     // Raw block: <<<[$][tag] ... [tag]>>>
     if (ch === "<" && peek(1) === "<" && peek(2) === "<") {
@@ -91,10 +98,9 @@ export function lex(source: string): Token[] {
       const bodyStart = i;
       const closeIdx = source.indexOf(closeMarker, bodyStart);
       if (closeIdx === -1) {
-        throw new LexError(`Unterminated raw block; expected closing '${closeMarker}'`, span);
+        throw new LexError(`Unterminated raw block; expected closing '${closeMarker}'`, { line: sLine, col: sCol });
       }
       const rawBody = source.slice(bodyStart, closeIdx);
-      // Advance i, line, col past closeMarker
       while (i < closeIdx + closeMarker.length) advance();
 
       const processed = processRawBlock(rawBody, source, closeIdx);
@@ -102,8 +108,40 @@ export function lex(source: string): Token[] {
         kind: interp ? "raw_interp" : "raw",
         value: processed,
         tag,
-        span,
+        span: makeSpan(sLine, sCol, sOff),
       });
+      continue;
+    }
+
+    // Three-character operator: <->
+    if (ch === "<" && peek(1) === "-" && peek(2) === ">") {
+      advance(); advance(); advance();
+      tokens.push({ kind: "<->", value: "<->", span: makeSpan(sLine, sCol, sOff) });
+      continue;
+    }
+
+    // Byte literal: b"..."
+    if (ch === "b" && peek(1) === '"') {
+      advance(); advance();
+      let buf = "";
+      let closed = false;
+      while (i < source.length) {
+        const c = peek();
+        if (c === '"') {
+          advance();
+          closed = true;
+          break;
+        }
+        if (c === "\\" && i + 1 < source.length) {
+          advance();
+          const esc = advance();
+          buf += esc === "n" ? "\n" : esc === "r" ? "\r" : esc === "t" ? "\t" : esc;
+          continue;
+        }
+        buf += advance();
+      }
+      if (!closed) throw new LexError("Unterminated byte literal", { line: sLine, col: sCol });
+      tokens.push({ kind: "bytes", value: buf, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
@@ -136,11 +174,11 @@ export function lex(source: string): Token[] {
         }
         buf += advance();
       }
-      tokens.push({ kind: "shell", value: buf, span });
+      tokens.push({ kind: "shell", value: buf, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
-    // Double-quoted string (supports ${...} interpolation, parsed later)
+    // Double-quoted string
     if (ch === '"') {
       advance();
       let buf = "";
@@ -171,33 +209,38 @@ export function lex(source: string): Token[] {
         }
         buf += advance();
       }
-      if (!closed) throw new LexError("Unterminated string literal", span);
-      tokens.push({ kind: "string", value: buf, span });
+      if (!closed) throw new LexError("Unterminated string literal", { line: sLine, col: sCol });
+      tokens.push({ kind: "string", value: buf, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
-    // Numbers & durations (e.g., 30s, 500ms, 24h, 3.14)
+    // Numbers, durations (30s, 500ms), and byte sizes (16kb, 1mb)
     if (/[0-9]/.test(ch)) {
       let num = "";
       while (i < source.length && /[0-9]/.test(peek())) num += advance();
       if (peek() === "." && /[0-9]/.test(peek(1))) {
         num += advance();
         while (i < source.length && /[0-9]/.test(peek())) num += advance();
-        tokens.push({ kind: "float", value: num, span });
+        tokens.push({ kind: "float", value: num, span: makeSpan(sLine, sCol, sOff) });
         continue;
       }
-      // Check duration suffix: ms | s | m | h | d
+      const nextTwo = (peek() + peek(1)).toLowerCase();
+      if ((nextTwo === "kb" || nextTwo === "mb") && !/[A-Za-z0-9_]/.test(peek(2))) {
+        num += advance() + advance();
+        tokens.push({ kind: "size", value: num, span: makeSpan(sLine, sCol, sOff) });
+        continue;
+      }
       if (peek() === "m" && peek(1) === "s" && !/[A-Za-z0-9_]/.test(peek(2))) {
         num += advance() + advance();
-        tokens.push({ kind: "duration", value: num, span });
+        tokens.push({ kind: "duration", value: num, span: makeSpan(sLine, sCol, sOff) });
         continue;
       }
       if ("smhd".includes(peek()) && !/[A-Za-z0-9_]/.test(peek(1))) {
         num += advance();
-        tokens.push({ kind: "duration", value: num, span });
+        tokens.push({ kind: "duration", value: num, span: makeSpan(sLine, sCol, sOff) });
         continue;
       }
-      tokens.push({ kind: "int", value: num, span });
+      tokens.push({ kind: "int", value: num, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
@@ -205,7 +248,7 @@ export function lex(source: string): Token[] {
     if (/[A-Za-z_]/.test(ch)) {
       let id = "";
       while (i < source.length && /[A-Za-z0-9_]/.test(peek())) id += advance();
-      tokens.push({ kind: "ident", value: id, span });
+      tokens.push({ kind: "ident", value: id, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
@@ -214,45 +257,40 @@ export function lex(source: string): Token[] {
     if (
       two === "->" || two === "=>" || two === "==" || two === "!=" ||
       two === "<=" || two === ">=" || two === "&&" || two === "||" ||
-      two === "??" || two === "+=" || two === "-="
+      two === "??" || two === "+=" || two === "-=" || two === ">>" || two === "~>"
     ) {
       advance(); advance();
-      tokens.push({ kind: two as TokenKind, value: two, span });
+      tokens.push({ kind: two as TokenKind, value: two, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
-    // Single-character punctuation/operators
     if ("(){}[].,:;|?=+-*/%!<>".includes(ch)) {
       advance();
-      tokens.push({ kind: ch as TokenKind, value: ch, span });
+      tokens.push({ kind: ch as TokenKind, value: ch, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
-    throw new LexError(`Unexpected character '${ch}'`, span);
+    throw new LexError(`Unexpected character '${ch}'`, { line: sLine, col: sCol });
   }
 
-  tokens.push({ kind: "eof", value: "", span: { line, col } });
+  tokens.push({ kind: "eof", value: "", span: makeSpan(line, col, i) });
   return tokens;
 }
 
 function processRawBlock(rawBody: string, fullSource: string, closeIdx: number): string {
-  // Multi-line mode: newline immediately follows opening <<<tag
   if (rawBody.startsWith("\n") || rawBody.startsWith("\r\n")) {
     let body = rawBody.startsWith("\r\n") ? rawBody.slice(2) : rawBody.slice(1);
-    // Find indentation of closing tag>>> line
     let lineStart = closeIdx;
     while (lineStart > 0 && fullSource[lineStart - 1] !== "\n") lineStart--;
     const closingIndent = fullSource.slice(lineStart, closeIdx);
     const indentLen = /^[ \t]*$/.test(closingIndent) ? closingIndent.length : 0;
 
-    // Strip the trailing indentation + single newline directly before closing tag
     if (indentLen > 0 && body.endsWith(closingIndent)) {
       body = body.slice(0, body.length - indentLen);
     }
     if (body.endsWith("\r\n")) body = body.slice(0, -2);
     else if (body.endsWith("\n")) body = body.slice(0, -1);
 
-    // Common minimum indentation across all non-empty lines (Ruby <<~EOF / textwrap.dedent)
     const lines = body.split("\n");
     let minIndent = Infinity;
     for (const ln of lines) {
@@ -268,7 +306,6 @@ function processRawBlock(rawBody: string, fullSource: string, closeIdx: number):
       .join("\n");
   }
 
-  // Inline mode: strip at most one leading and one trailing space
   let body = rawBody;
   if (body.startsWith(" ")) body = body.slice(1);
   if (body.endsWith(" ")) body = body.slice(0, -1);
@@ -286,4 +323,11 @@ export function parseDurationMs(raw: string): number {
     case "d": return n * 86_400_000;
     default: throw new Error(`Invalid duration: ${raw}`);
   }
+}
+
+export function parseSizeBytes(raw: string): number {
+  const lower = raw.toLowerCase();
+  if (lower.endsWith("kb")) return Number(lower.slice(0, -2)) * 1024;
+  if (lower.endsWith("mb")) return Number(lower.slice(0, -2)) * 1024 * 1024;
+  return Number(raw);
 }

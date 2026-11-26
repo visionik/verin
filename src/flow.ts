@@ -1,0 +1,401 @@
+import type { Expr, FlowDecl, FlowEdgeDecl, Program, SemanticEdgeVerb } from "./ast.ts";
+import { check } from "./checker.ts";
+import { emitWasm } from "./wasm-emit.ts";
+import {
+  cancelMachine,
+  initMachine,
+  stepMachine,
+  type EmittedEvent,
+  type HostOptions,
+  type Snapshot,
+  type StepEvent,
+} from "./host.ts";
+
+export interface FlowNodeRuntime {
+  name: string;
+  machineName: string;
+  wasm: Uint8Array;
+  snapshot: Snapshot | null; // null if dormant (waiting on `triggers`)
+  gatedBy: Set<string>;
+  dormant: boolean;
+  cancelled: boolean;
+  restarts: number;
+  maxRestarts: number;
+  ptyOutput: string;
+}
+
+export interface FlowQueue {
+  wireIndex: number;
+  fromNode: string;
+  fromPort: string;
+  toNode: string;
+  toPort: string;
+  verb: SemanticEdgeVerb;
+  cap: number;
+  overflow: "block" | "drop_oldest" | "drop_newest";
+  items: StepEvent[];
+  dropped: number;
+}
+
+export interface FlowTraceEntry {
+  step: number;
+  verb: SemanticEdgeVerb;
+  from: string;
+  to: string;
+  event: string;
+  args: unknown[];
+}
+
+export interface FlowRunResult {
+  flowName: string;
+  nodes: Record<
+    string,
+    {
+      state: string | null;
+      done: boolean;
+      cancelled: boolean;
+      dormant: boolean;
+      gated: boolean;
+      output: unknown;
+      rootVars: Record<string, unknown>;
+      ptyOutput: string;
+      restarts: number;
+    }
+  >;
+  trace: FlowTraceEntry[];
+  droppedPackets: number;
+  mermaid: string;
+}
+
+function evalConstExpr(expr: Expr): unknown {
+  switch (expr.kind) {
+    case "int":
+    case "float":
+    case "bool":
+      return expr.value;
+    case "null":
+      return null;
+    case "raw":
+    case "bytes":
+      return expr.value;
+    case "string":
+      return expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("");
+    default:
+      return undefined;
+  }
+}
+
+function resolveEdgeConfig(
+  wire: FlowEdgeDecl,
+  edgeDefs: Map<string, Array<{ key: string; value: Expr }>>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (wire.edgeTypeName) {
+    for (const ent of edgeDefs.get(wire.edgeTypeName) ?? []) {
+      out[ent.key] = evalConstExpr(ent.value);
+    }
+  }
+  for (const ent of wire.config) {
+    out[ent.key] = evalConstExpr(ent.value);
+  }
+  return out;
+}
+
+export function flowToMermaid(flow: FlowDecl): string {
+  const lines: string[] = ["flowchart LR"];
+  for (const n of flow.nodes) {
+    const label = n.replicas > 1 ? `${n.name}["${n.name}: ${n.machine} x${n.replicas}"]` : `${n.name}["${n.name}: ${n.machine}"]`;
+    lines.push(`  ${label}`);
+  }
+  for (const w of flow.wires) {
+    const srcLabel = w.from.port ? `.${w.from.port}` : "";
+    for (const t of w.targets) {
+      const dstLabel = t.port ? `.${t.port}` : "";
+      const portInfo =
+        srcLabel && dstLabel
+          ? ` (${srcLabel} -> ${dstLabel})`
+          : srcLabel || dstLabel
+            ? ` (${srcLabel || dstLabel})`
+            : "";
+      const edgeLabel = `${w.verb}${portInfo}`;
+      let arrow = "-->";
+      switch (w.verb) {
+        case "feeds": arrow = "==>"; break;
+        case "informs": arrow = "-.->"; break;
+        case "cancels": arrow = "--x"; break;
+        case "gates": arrow = "--o"; break;
+        case "supervises": arrow = "-.-o"; break;
+        case "compensates": arrow = "-.->"; break;
+        case "exchanges": arrow = "<-->"; break;
+        case "triggers": arrow = "-->"; break;
+      }
+      lines.push(`  ${w.from.node} ${arrow}|"${edgeLabel}"| ${t.node}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+
+export class FlowRunner {
+  readonly flow: FlowDecl;
+  readonly nodes = new Map<string, FlowNodeRuntime>();
+  readonly queues: FlowQueue[] = [];
+  readonly trace: FlowTraceEntry[] = [];
+  private program: Program;
+  private hostOptions: HostOptions;
+  private edgeConfigs: Record<string, unknown>[];
+  private stepCount = 0;
+
+  constructor(program: Program, flowName?: string, hostOptions: HostOptions = {}) {
+    this.program = program;
+    this.hostOptions = hostOptions;
+    const flow = flowName ? program.flows.find((f) => f.name === flowName) : program.flows[0];
+    if (!flow) throw new Error(`Flow '${flowName ?? "<default>"}' not found in program`);
+    this.flow = flow;
+
+    const edgeDefs = new Map(program.edges.map((e) => [e.name, e.config]));
+    this.edgeConfigs = flow.wires.map((w) => resolveEdgeConfig(w, edgeDefs));
+
+    // Compile all named machines & protocols into isolated .wasm modules
+    const compiled = new Map<string, Uint8Array>();
+    for (const m of program.machines) {
+      const subProg: Program = { ...m.program, uses: [...program.uses, ...m.program.uses] };
+      const checked = check(subProg);
+      const errs = checked.diagnostics.filter((d) => d.severity === "error");
+      if (errs.length > 0) throw new Error(`Machine '${m.name}' check failed: ${errs.map((e) => e.message).join("; ")}`);
+      compiled.set(m.name, emitWasm(checked));
+    }
+    for (const p of program.protocols) {
+      const subProg: Program = { ...p.program, uses: [...program.uses, ...p.program.uses] };
+      const checked = check(subProg);
+      const errs = checked.diagnostics.filter((d) => d.severity === "error");
+      if (errs.length > 0) throw new Error(`Protocol '${p.name}' check failed: ${errs.map((e) => e.message).join("; ")}`);
+      compiled.set(p.name, emitWasm(checked));
+    }
+
+    // Determine gated and triggered nodes
+    const gatedByMap = new Map<string, Set<string>>();
+    const triggeredNodes = new Set<string>();
+    const superviseMax = new Map<string, number>();
+
+    flow.wires.forEach((w, idx) => {
+      const cfg = this.edgeConfigs[idx];
+      for (const t of w.targets) {
+        if (w.verb === "gates") {
+          let set = gatedByMap.get(t.node);
+          if (!set) { set = new Set(); gatedByMap.set(t.node, set); }
+          set.add(`${w.from.node}.${w.from.port ?? "*"}`);
+        } else if (w.verb === "triggers" || w.verb === "compensates") {
+          triggeredNodes.add(t.node);
+        } else if (w.verb === "supervises") {
+          superviseMax.set(t.node, Number(cfg.max ?? 3));
+        }
+      }
+    });
+
+    // Instantiate node runtimes
+    for (const n of flow.nodes) {
+      const wasm = compiled.get(n.machine);
+      if (!wasm) throw new Error(`Flow node '${n.name}' references unknown machine '${n.machine}'`);
+      const dormant = triggeredNodes.has(n.name);
+      const gatedBy = gatedByMap.get(n.name) ?? new Set<string>();
+
+      const rt: FlowNodeRuntime = {
+        name: n.name,
+        machineName: n.machine,
+        wasm,
+        snapshot: null,
+        gatedBy,
+        dormant,
+        cancelled: false,
+        restarts: 0,
+        maxRestarts: superviseMax.get(n.name) ?? 0,
+        ptyOutput: "",
+      };
+      this.nodes.set(n.name, rt);
+    }
+
+    // Build bounded queues for dataflow (`feeds`, `informs`, `exchanges`)
+    flow.wires.forEach((w, idx) => {
+      const cfg = this.edgeConfigs[idx];
+      if (w.verb === "feeds" || w.verb === "informs" || w.verb === "exchanges") {
+        for (const t of w.targets) {
+          this.queues.push({
+            wireIndex: idx,
+            fromNode: w.from.node,
+            fromPort: w.from.port ?? "*",
+            toNode: t.node,
+            toPort: t.port ?? w.from.port ?? "msg",
+            verb: w.verb,
+            cap: Number(cfg.cap ?? 64),
+            overflow: (cfg.overflow as FlowQueue["overflow"]) ?? (w.verb === "informs" ? "drop_oldest" : "block"),
+            items: [],
+            dropped: 0,
+          });
+        }
+      }
+    });
+
+    // Boot all non-dormant, non-gated nodes immediately
+    for (const n of flow.nodes) {
+      const rt = this.nodes.get(n.name)!;
+      if (!rt.dormant && rt.gatedBy.size === 0) {
+        this.bootNode(n.name);
+      }
+    }
+    this.drain();
+  }
+
+  private getNodeInputs(nodeName: string, extra?: Record<string, unknown>): Record<string, unknown> {
+    const decl = this.flow.nodes.find((n) => n.name === nodeName)!;
+    const inputs: Record<string, unknown> = {};
+    for (const na of decl.namedArgs) inputs[na.name] = evalConstExpr(na.value);
+    if (extra) Object.assign(inputs, extra);
+    return inputs;
+  }
+
+  private bootNode(nodeName: string, extraInputs?: Record<string, unknown>): void {
+    const rt = this.nodes.get(nodeName)!;
+    if (rt.cancelled) return;
+    rt.dormant = false;
+    const res = initMachine(rt.wasm, this.getNodeInputs(nodeName, extraInputs), this.hostOptions);
+    rt.snapshot = res.snapshot;
+    rt.ptyOutput += res.ptyOutput;
+    this.routeEmits(nodeName, res.emits);
+  }
+
+  send(nodeName: string, event: StepEvent): void {
+    const rt = this.nodes.get(nodeName);
+    if (!rt) throw new Error(`Unknown flow node '${nodeName}'`);
+    if (rt.cancelled) return;
+    if (rt.dormant) this.bootNode(nodeName);
+    if (rt.gatedBy.size > 0 || !rt.snapshot || rt.snapshot.done) return;
+
+    try {
+      const res = stepMachine(rt.wasm, rt.snapshot, event, this.hostOptions);
+      rt.snapshot = res.snapshot;
+      rt.ptyOutput += res.ptyOutput;
+      this.routeEmits(nodeName, res.emits);
+    } catch (err) {
+      // Supervised restart on crash!
+      if (rt.restarts < rt.maxRestarts) {
+        rt.restarts++;
+        this.bootNode(nodeName);
+      } else {
+        throw err;
+      }
+    }
+    this.drain();
+  }
+
+  private routeEmits(fromNode: string, emits: EmittedEvent[]): void {
+    for (const em of emits) {
+      this.flow.wires.forEach((w, wireIdx) => {
+        if (w.from.node !== fromNode) return;
+        if (w.from.port && w.from.port !== em.port) return;
+
+        for (const t of w.targets) {
+          this.stepCount++;
+          this.trace.push({
+            step: this.stepCount,
+            verb: w.verb,
+            from: `${fromNode}.${em.port}`,
+            to: t.port ? `${t.node}.${t.port}` : t.node,
+            event: em.port,
+            args: em.args,
+          });
+
+          if (w.verb === "feeds" || w.verb === "informs" || w.verb === "exchanges") {
+            const q = this.queues.find((x) => x.wireIndex === wireIdx && x.toNode === t.node);
+            if (!q) continue;
+            const packet: StepEvent = { name: q.toPort, args: em.args };
+            if (q.items.length >= q.cap) {
+              if (q.overflow === "drop_oldest") {
+                q.items.shift();
+                q.dropped++;
+                q.items.push(packet);
+              } else if (q.overflow === "drop_newest") {
+                q.dropped++;
+              } else {
+                // block: hold packet (for v0.1 scheduler, enqueue and let drain prioritize consumer)
+                q.items.push(packet);
+              }
+            } else {
+              q.items.push(packet);
+            }
+          } else if (w.verb === "gates") {
+            const targetRt = this.nodes.get(t.node)!;
+            targetRt.gatedBy.delete(`${fromNode}.${w.from.port ?? "*"}`);
+            if (targetRt.gatedBy.size === 0 && !targetRt.dormant && !targetRt.snapshot && !targetRt.cancelled) {
+              this.bootNode(t.node);
+            }
+          } else if (w.verb === "cancels") {
+            const targetRt = this.nodes.get(t.node)!;
+            if (!targetRt.cancelled) {
+              targetRt.cancelled = true;
+              if (targetRt.snapshot && !targetRt.snapshot.done) {
+                const cancelled = cancelMachine(targetRt.wasm, targetRt.snapshot, `cancelled by ${fromNode}.${em.port}`, this.hostOptions);
+                targetRt.snapshot = cancelled.snapshot;
+                targetRt.ptyOutput += cancelled.ptyOutput;
+              }
+            }
+          } else if (w.verb === "triggers" || w.verb === "compensates") {
+            const targetRt = this.nodes.get(t.node)!;
+            if (targetRt.dormant && !targetRt.cancelled) {
+              this.bootNode(t.node);
+            }
+            if (t.port && targetRt.snapshot && !targetRt.snapshot.done) {
+              const res = stepMachine(targetRt.wasm, targetRt.snapshot, { name: t.port, args: em.args }, this.hostOptions);
+              targetRt.snapshot = res.snapshot;
+              targetRt.ptyOutput += res.ptyOutput;
+              this.routeEmits(t.node, res.emits);
+            }
+          }
+        }
+      });
+    }
+  }
+
+  drain(maxSteps = 256): void {
+    for (let i = 0; i < maxSteps; i++) {
+      let progressed = false;
+      for (const q of this.queues) {
+        if (q.items.length === 0) continue;
+        const target = this.nodes.get(q.toNode)!;
+        if (target.cancelled || target.dormant || target.gatedBy.size > 0 || !target.snapshot || target.snapshot.done) {
+          continue;
+        }
+        const ev = q.items.shift()!;
+        progressed = true;
+        const res = stepMachine(target.wasm, target.snapshot, ev, this.hostOptions);
+        target.snapshot = res.snapshot;
+        target.ptyOutput += res.ptyOutput;
+        this.routeEmits(target.name, res.emits);
+      }
+      if (!progressed) break;
+    }
+  }
+
+  summary(): FlowRunResult {
+    const nodesOut: FlowRunResult["nodes"] = {};
+    for (const [name, rt] of this.nodes) {
+      nodesOut[name] = {
+        state: rt.snapshot?.state ?? null,
+        done: rt.snapshot?.done ?? false,
+        cancelled: rt.cancelled,
+        dormant: rt.dormant,
+        gated: rt.gatedBy.size > 0,
+        output: rt.snapshot?.output,
+        rootVars: rt.snapshot?.rootVars ?? {},
+        ptyOutput: rt.ptyOutput,
+        restarts: rt.restarts,
+      };
+    }
+    return {
+      flowName: this.flow.name,
+      nodes: nodesOut,
+      trace: this.trace,
+      droppedPackets: this.queues.reduce((sum, q) => sum + q.dropped, 0),
+      mermaid: flowToMermaid(this.flow),
+    };
+  }
+}

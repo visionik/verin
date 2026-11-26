@@ -1,9 +1,28 @@
-import type { Expr, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
+import type { Expr, FlowDecl, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
+import { compileGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
   message: string;
   span?: Span;
+}
+
+export interface SymbolDef {
+  name: string;
+  kind: "state" | "input" | "var" | "secret" | "frame" | "grammar" | "machine" | "protocol" | "flow" | "node";
+  detail: string;
+  span: Span;
+}
+
+export interface SymbolRef {
+  name: string;
+  targetKind: SymbolDef["kind"];
+  span: Span;
+}
+
+export interface SymbolIndex {
+  defs: SymbolDef[];
+  refs: SymbolRef[];
 }
 
 export interface StateManifestEntry {
@@ -22,6 +41,12 @@ export interface CapabilityManifest {
   writes: boolean;
   inputs: Array<{ name: string; hasDefault: boolean }>;
   vars: Array<{ name: string; sealed: boolean }>;
+  secrets: Array<{ name: string; key: string }>;
+  accepts: string[];
+  emits: string[];
+  frames: FrameSpec[];
+  grammars: CompiledGrammar[];
+  invariantCount: number;
   initialState: string;
   finalStates: string[];
   states: StateManifestEntry[];
@@ -33,10 +58,11 @@ export interface CheckedProgram {
   stateIds: Map<string, number>;
   eventIds: Map<string, number>;
   manifest: CapabilityManifest;
+  symbols: SymbolIndex;
   diagnostics: Diagnostic[];
 }
 
-const KNOWN_CAPABILITIES = new Set(["fs", "git", "web", "sh", "proc", "pty", "crypto", "llm"]);
+const KNOWN_CAPABILITIES = new Set(["fs", "git", "web", "sh", "proc", "pty", "crypto", "llm", "flags", "telemetry"]);
 const WRITE_OPS = new Set([
   "fs.write",
   "fs.edit",
@@ -51,13 +77,65 @@ const WRITE_OPS = new Set([
 
 export function check(rawProgram: Program): CheckedProgram {
   const diagnostics: Diagnostic[] = [];
+  const symbols: SymbolIndex = { defs: [], refs: [] };
 
-  // Normalize 1-shot script (no explicit state blocks) into an implicit 2-state machine:
-  //   __main__ -> final done(result)
+  // If file contains a single `protocol Name { ... }` and no top-level states, check it directly as the outer machine!
+  let effectiveProgram = rawProgram;
+  if (rawProgram.states.length === 0 && rawProgram.topStmts.length === 0 && rawProgram.protocols.length === 1 && rawProgram.flows.length === 0) {
+    const proto = rawProgram.protocols[0];
+    symbols.defs.push({ name: proto.name, kind: "protocol", detail: `protocol ${proto.name}`, span: proto.span });
+    effectiveProgram = {
+      ...proto.program,
+      uses: [...rawProgram.uses, ...proto.program.uses],
+      frames: [...rawProgram.frames, ...proto.program.frames],
+      grammars: [...rawProgram.grammars, ...proto.program.grammars],
+    };
+  }
+
+  for (const m of rawProgram.machines) {
+    symbols.defs.push({
+      name: m.name,
+      kind: "machine",
+      detail: `machine ${m.name}(${m.params.map((p) => p.name).join(", ")})`,
+      span: m.span,
+    });
+  }
+  for (const f of rawProgram.flows) {
+    symbols.defs.push({ name: f.name, kind: "flow", detail: `flow ${f.name}`, span: f.span });
+    checkFlow(f, rawProgram, diagnostics, symbols);
+  }
+
+  // Compile frames & grammars at check/comptime
+  const frames: FrameSpec[] = [];
+  for (const fr of effectiveProgram.frames) {
+    symbols.defs.push({
+      name: fr.name,
+      kind: "frame",
+      detail: `frame ${fr.name} { ${fr.fields.map((x) => `${x.name}: ${x.type}`).join(", ")} }`,
+      span: fr.span,
+    });
+    frames.push({ name: fr.name, fields: fr.fields, maxBytes: fr.maxBytes });
+  }
+
+  const grammars: CompiledGrammar[] = [];
+  for (const gr of effectiveProgram.grammars) {
+    symbols.defs.push({
+      name: gr.name,
+      kind: "grammar",
+      detail: `grammar ${gr.name} : ${gr.dialect}`,
+      span: gr.span,
+    });
+    try {
+      grammars.push(compileGrammar(gr.name, gr.dialect, gr.source, gr.maxBytes));
+    } catch (err: any) {
+      diagnostics.push({ severity: "error", message: err.message, span: gr.span });
+    }
+  }
+
   let states: StateDecl[];
   let initialState: string;
 
-  if (rawProgram.states.length === 0) {
+  if (effectiveProgram.states.length === 0) {
     const mainState: StateDecl = {
       name: "__main__",
       isFinal: false,
@@ -65,7 +143,7 @@ export function check(rawProgram: Program): CheckedProgram {
       vars: [],
       entry: [],
       exit: [],
-      body: rawProgram.topStmts,
+      body: effectiveProgram.topStmts,
       onHandlers: [],
       timers: [],
       span: { line: 1, col: 1 },
@@ -85,8 +163,8 @@ export function check(rawProgram: Program): CheckedProgram {
     states = [mainState, doneState];
     initialState = "__main__";
   } else {
-    states = rawProgram.states;
-    initialState = rawProgram.initialState ?? states[0].name;
+    states = effectiveProgram.states;
+    initialState = effectiveProgram.initialState ?? states[0].name;
   }
 
   const stateIds = new Map<string, number>();
@@ -94,36 +172,38 @@ export function check(rawProgram: Program): CheckedProgram {
 
   for (const st of states) {
     if (stateByName.has(st.name)) {
-      diagnostics.push({
-        severity: "error",
-        message: `Duplicate state '${st.name}'`,
-        span: st.span,
-      });
+      diagnostics.push({ severity: "error", message: `Duplicate state '${st.name}'`, span: st.span });
     } else {
       stateIds.set(st.name, stateIds.size);
       stateByName.set(st.name, st);
+      if (effectiveProgram.states.length > 0) {
+        symbols.defs.push({
+          name: st.name,
+          kind: "state",
+          detail: `${st.isFinal ? "final " : ""}state ${st.name}(${st.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})`,
+          span: st.span,
+        });
+      }
     }
   }
 
   if (!stateByName.has(initialState)) {
-    diagnostics.push({
-      severity: "error",
-      message: `Initial state '${initialState}' is not declared`,
-    });
+    diagnostics.push({ severity: "error", message: `Initial state '${initialState}' is not declared` });
   }
 
-  // Collect all event names (including synthetic __timer_<idx>__ events)
   const eventIds = new Map<string, number>();
   const ensureEvent = (name: string) => {
     if (!eventIds.has(name)) eventIds.set(name, eventIds.size);
   };
+  for (const acc of effectiveProgram.accepts) ensureEvent(acc.name);
 
-  const declaredCaps = new Set(rawProgram.uses);
+  const declaredCaps = new Set(effectiveProgram.uses);
   const usedCaps = new Set<string>();
   let hasWrites = false;
   const edges = new Map<string, Set<string>>();
 
   const checkTransition = (fromState: string, target: TransitionTarget) => {
+    symbols.refs.push({ name: target.state, targetKind: "state", span: target.span });
     const dest = stateByName.get(target.state);
     if (!dest) {
       diagnostics.push({
@@ -164,9 +244,7 @@ export function check(rawProgram: Program): CheckedProgram {
   const checkExpr = (expr: Expr): void => {
     switch (expr.kind) {
       case "string":
-        for (const p of expr.parts) {
-          if (p.kind === "expr") checkExpr(p.expr);
-        }
+        for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr);
         return;
       case "list":
         for (const it of expr.items) checkExpr(it);
@@ -184,9 +262,7 @@ export function check(rawProgram: Program): CheckedProgram {
       case "call":
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
           const ns = expr.callee.object.name;
-          if (KNOWN_CAPABILITIES.has(ns)) {
-            requireCap(ns, expr.span, `${ns}.${expr.callee.prop}`);
-          }
+          if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, `${ns}.${expr.callee.prop}`);
         }
         checkExpr(expr.callee);
         for (const a of expr.args) checkExpr(a);
@@ -194,17 +270,13 @@ export function check(rawProgram: Program): CheckedProgram {
         return;
       case "shell":
         requireCap("sh", expr.span, "sh.exec");
-        for (const p of expr.parts) {
-          if (p.kind === "expr") checkExpr(p.expr);
-        }
+        for (const p of expr.parts) if (p.kind === "expr") checkExpr(p.expr);
         return;
       case "cd":
         checkExpr(expr.dir);
         for (const s of expr.body) checkStmt("", s);
         return;
       case "try":
-        checkExpr(expr.expr);
-        return;
       case "unary":
         checkExpr(expr.expr);
         return;
@@ -224,16 +296,12 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.left);
         if (expr.stage.kind === "shell") {
           requireCap("sh", expr.span, "sh.exec");
-          for (const p of expr.stage.parts) {
-            if (p.kind === "expr") checkExpr(p.expr);
-          }
+          for (const p of expr.stage.parts) if (p.kind === "expr") checkExpr(p.expr);
         } else if (expr.stage.kind === "verb") {
           const dotIdx = expr.stage.name.indexOf(".");
           if (dotIdx > 0) {
             const ns = expr.stage.name.slice(0, dotIdx);
-            if (KNOWN_CAPABILITIES.has(ns)) {
-              requireCap(ns, expr.span, expr.stage.name);
-            }
+            if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, expr.stage.name);
           }
           for (const a of expr.stage.args) checkExpr(a);
           for (const na of expr.stage.namedArgs) checkExpr(na.value);
@@ -259,6 +327,11 @@ export function check(rawProgram: Program): CheckedProgram {
         stateHasTransitionOrReturn = true;
         checkTransition(fromState, stmt.target);
         return;
+      case "emit":
+        for (const a of stmt.args) checkExpr(a);
+        return;
+      case "postpone":
+        return;
       case "return":
         stateHasTransitionOrReturn = true;
         if (stmt.value) checkExpr(stmt.value);
@@ -278,12 +351,31 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
 
-  for (const inp of rawProgram.inputs) {
+  for (const inp of effectiveProgram.inputs) {
+    symbols.defs.push({
+      name: inp.name,
+      kind: "input",
+      detail: `input ${inp.name}${inp.typeName ? `: ${inp.typeName}` : ""}`,
+      span: inp.span,
+    });
     if (inp.defaultExpr) checkExpr(inp.defaultExpr);
   }
-  for (const v of rawProgram.vars) {
+  for (const v of effectiveProgram.vars) {
+    symbols.defs.push({
+      name: v.name,
+      kind: "var",
+      detail: `${v.sealed ? "sealed " : ""}var ${v.name}`,
+      span: v.span,
+    });
     checkExpr(v.init);
   }
+  for (const sec of effectiveProgram.secrets) {
+    symbols.defs.push({ name: sec.name, kind: "secret", detail: `secret ${sec.name}`, span: sec.span });
+    checkExpr(sec.init);
+  }
+  for (const inv of effectiveProgram.invariants) checkExpr(inv);
+
+  const acceptNames = effectiveProgram.accepts.map((a) => a.name);
 
   for (const st of states) {
     stateHasTransitionOrReturn = false;
@@ -292,8 +384,10 @@ export function check(rawProgram: Program): CheckedProgram {
     for (const s of st.body) checkStmt(st.name, s);
     for (const s of st.exit) checkStmt(st.name, s);
 
+    const handledEvents = new Set<string>();
     for (const h of st.onHandlers) {
       ensureEvent(h.event);
+      handledEvents.add(h.event);
       if (h.guard) checkExpr(h.guard);
       for (const s of h.action) checkStmt(st.name, s);
       if (h.target) {
@@ -312,9 +406,21 @@ export function check(rawProgram: Program): CheckedProgram {
       }
     });
 
-    // Trap-state detection for explicit multi-state machines
+    // Protocol exhaustiveness check when `accept` events are declared
+    if (acceptNames.length > 0 && !st.isFinal && !handledEvents.has("*") && st.onHandlers.length > 0) {
+      for (const reqEv of acceptNames) {
+        if (!handledEvents.has(reqEv)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Non-exhaustive protocol state '${st.name}': missing handler for accepted event '${reqEv}' (add 'on ${reqEv}' or 'on _')`,
+            span: st.span,
+          });
+        }
+      }
+    }
+
     if (
-      rawProgram.states.length > 0 &&
+      effectiveProgram.states.length > 0 &&
       !st.isFinal &&
       !stateHasTransitionOrReturn &&
       st.onHandlers.length === 0 &&
@@ -328,8 +434,7 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   }
 
-  // Unreachable / dead-state detection (only for explicit multi-state machines)
-  if (rawProgram.states.length > 0 && stateByName.has(initialState)) {
+  if (effectiveProgram.states.length > 0 && stateByName.has(initialState)) {
     const reachable = new Set<string>();
     const queue = [initialState];
     while (queue.length > 0) {
@@ -342,11 +447,7 @@ export function check(rawProgram: Program): CheckedProgram {
     }
     for (const st of states) {
       if (!reachable.has(st.name)) {
-        diagnostics.push({
-          severity: "warning",
-          message: `Unreachable state '${st.name}'`,
-          span: st.span,
-        });
+        diagnostics.push({ severity: "warning", message: `Unreachable state '${st.name}'`, span: st.span });
       }
     }
   }
@@ -355,8 +456,24 @@ export function check(rawProgram: Program): CheckedProgram {
     version: "0.1.0",
     capabilities: Array.from(new Set([...declaredCaps, ...usedCaps])).sort(),
     writes: hasWrites,
-    inputs: rawProgram.inputs.map((i) => ({ name: i.name, hasDefault: i.defaultExpr !== undefined })),
-    vars: rawProgram.vars.map((v) => ({ name: v.name, sealed: v.sealed })),
+    inputs: effectiveProgram.inputs.map((i) => ({ name: i.name, hasDefault: i.defaultExpr !== undefined })),
+    vars: effectiveProgram.vars.map((v) => ({ name: v.name, sealed: v.sealed })),
+    secrets: effectiveProgram.secrets.map((s) => {
+      let key = s.name;
+      if (
+        s.init.kind === "call" &&
+        s.init.args[0]?.kind === "string" &&
+        s.init.args[0].parts[0]?.kind === "text"
+      ) {
+        key = s.init.args[0].parts[0].value;
+      }
+      return { name: s.name, key };
+    }),
+    accepts: acceptNames,
+    emits: effectiveProgram.emits.map((e) => e.name),
+    frames,
+    grammars,
+    invariantCount: effectiveProgram.invariants.length,
     initialState,
     finalStates: states.filter((s) => s.isFinal).map((s) => s.name),
     states: states.map((s) => ({
@@ -375,11 +492,93 @@ export function check(rawProgram: Program): CheckedProgram {
   };
 
   return {
-    program: rawProgram,
+    program: effectiveProgram,
     states,
     stateIds,
     eventIds,
     manifest,
+    symbols,
     diagnostics,
   };
+}
+
+function checkFlow(
+  flow: FlowDecl,
+  prog: Program,
+  diagnostics: Diagnostic[],
+  symbols: SymbolIndex,
+): void {
+  const nodeNames = new Set<string>();
+  const edgeDefs = new Map(prog.edges.map((e) => [e.name, e.config]));
+
+  for (const n of flow.nodes) {
+    if (nodeNames.has(n.name)) {
+      diagnostics.push({ severity: "error", message: `Duplicate flow node '${n.name}' in flow '${flow.name}'`, span: n.span });
+    }
+    nodeNames.add(n.name);
+    symbols.defs.push({ name: n.name, kind: "node", detail: `${n.name} = ${n.machine}()`, span: n.span });
+  }
+
+  const gateGraph = new Map<string, Set<string>>();
+
+  for (const w of flow.wires) {
+    symbols.refs.push({ name: w.from.node, targetKind: "node", span: w.from.span });
+    if (!nodeNames.has(w.from.node)) {
+      diagnostics.push({ severity: "error", message: `Unknown flow node '${w.from.node}' in flow '${flow.name}'`, span: w.from.span });
+    }
+    for (const t of w.targets) {
+      symbols.refs.push({ name: t.node, targetKind: "node", span: t.span });
+      if (!nodeNames.has(t.node)) {
+        diagnostics.push({ severity: "error", message: `Unknown flow target node '${t.node}' in flow '${flow.name}'`, span: t.span });
+      }
+      if (w.verb === "gates") {
+        let g = gateGraph.get(w.from.node);
+        if (!g) { g = new Set(); gateGraph.set(w.from.node, g); }
+        g.add(t.node);
+      }
+    }
+
+    // Merge named edge config + inline config
+    const mergedCfg = [...(w.edgeTypeName ? edgeDefs.get(w.edgeTypeName) ?? [] : []), ...w.config];
+    if (w.edgeTypeName && !edgeDefs.has(w.edgeTypeName)) {
+      diagnostics.push({ severity: "error", message: `Unknown edge type '${w.edgeTypeName}' in flow '${flow.name}'`, span: w.span });
+    }
+
+    // Semantic safety rule: `informs` forbids blocking backpressure!
+    if (w.verb === "informs") {
+      const ov = mergedCfg.find((c) => c.key === "overflow");
+      if (ov && ov.value.kind === "string" && ov.value.parts[0]?.kind === "text" && ov.value.parts[0].value === "block") {
+        diagnostics.push({
+          severity: "error",
+          message: `Semantic edge 'informs' from '${w.from.node}' cannot use overflow: "block" (observers must never backpressure producers)`,
+          span: w.span,
+        });
+      }
+    }
+  }
+
+  // Gate deadlock cycle detection (DFS)
+  const visited = new Set<string>();
+  const stack = new Set<string>();
+  const hasCycle = (node: string): boolean => {
+    if (stack.has(node)) return true;
+    if (visited.has(node)) return false;
+    visited.add(node);
+    stack.add(node);
+    for (const next of gateGraph.get(node) ?? []) {
+      if (hasCycle(next)) return true;
+    }
+    stack.delete(node);
+    return false;
+  };
+  for (const node of gateGraph.keys()) {
+    if (hasCycle(node)) {
+      diagnostics.push({
+        severity: "error",
+        message: `Gate deadlock cycle detected involving node '${node}' in flow '${flow.name}'`,
+        span: flow.span,
+      });
+      break;
+    }
+  }
 }

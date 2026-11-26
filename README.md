@@ -100,7 +100,7 @@ final state timed_out
 - [**Security, Sandboxing & Governance**](./docs/security.md) — OCap attenuation, opaque secrets, taint/declassification, SSRF defenses, signed snapshots, hash-chained journals, authority/sign-off policies, actionable refusals, and fencing-token reservations.
 - [**Protocol Implementations**](./docs/protocols.md) — Sans-I/O `protocol` machines (`accept`/`emits`), binary `frame` codecs, unified `grammar` (`abnf` + `ebnf`) streaming parsers, `postpone`, virtual timers, and `statescript sim`.
 - [**Platform: Flows, LSP, Telemetry, Flags, Testing & Docs**](./docs/platform.md) — Flow-Based Programming (`flow`) with 8 semantic edge verbs (`feeds`, `informs`, `gates`, `cancels`, `triggers`, `supervises`, `compensates`, `exchanges`), `statescript lsp`, OpenTelemetry, OpenFeature/Accretive flags, inline `test`, and `statescript doc`.
-- [**Examples**](./examples/) — `01-hello.st`, `02-release-pipeline.st`, `03-pr-fix-race.st`, `04-signed-webhook.st`, `05-accretive-ab.st`, `06-durable-approval.st`.
+- [**Examples**](./examples/) — `01-hello.st` through `08-mini-protocol.st` (including `06-durable-approval.st`, `07-release-flow.st`, `08-mini-protocol.st`).
 - [**Changelog**](./CHANGELOG.md)
 
 ---
@@ -108,7 +108,7 @@ final state timed_out
 ## Try the v0.1 Spike (Zero Dependencies, Node 22+)
 
 ```bash
-# Run the test suite (compiles to real .wasm + executes in V8 WebAssembly)
+# Run the full test suite (13 tests: WASM emitter, pipes, durable pause/resume, protocols, FBP flows, LSP)
 npm test
 
 # Run Hello World (compiles examples/01-hello.st -> .wasm -> executes)
@@ -118,13 +118,15 @@ node src/cli.ts run examples/01-hello.st --input name=StateScript
 node src/cli.ts compile examples/06-durable-approval.st -o approval.wasm
 node src/cli.ts inspect approval.wasm
 
-# Generate a Mermaid statechart diagram directly from .st source
-node src/cli.ts diagram examples/06-durable-approval.st
+# Deterministic protocol simulation (binary frame, ABNF, postpone, crypto.eq, invariants)
+node src/cli.ts sim examples/08-mini-protocol.st --seed 42 --steps 500
 
-# Durable pause & resume across separate processes via JSON snapshot
-node src/cli.ts run examples/06-durable-approval.st --snapshot run.snap.json
-node src/cli.ts run examples/06-durable-approval.st --snapshot run.snap.json --event __timer_backoff_0__
-node src/cli.ts run examples/06-durable-approval.st --snapshot run.snap.json --event approve:alice
+# Multi-machine FBP flow with semantic edges (feeds, gates, informs, triggers, cancels) + Mermaid diagram
+node src/cli.ts diagram examples/07-release-flow.st
+node src/cli.ts flow examples/07-release-flow.st --send ci:build:abc123 --send reviewer:approve:alice --send watchdog:trip:over_budget
+
+# Launch the zero-dep Language Server (JSON-RPC 2.0 over stdio)
+node src/cli.ts lsp
 ```
 
 ## Status

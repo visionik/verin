@@ -10,7 +10,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "node --test test/spike.test.ts",
+    "test": "node --test test/*.test.ts",
     "cli": "node src/cli.ts"
   },
   "engines": {

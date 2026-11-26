@@ -1,17 +1,23 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, relative, join } from "node:path";
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
+import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 import { BIN_OP_CODES, UN_OP_CODES } from "./wasm-emit.ts";
 
 export interface EmbeddedManifest extends CapabilityManifest {
   eventIds: Record<string, number>;
 }
 
+export interface EmittedEvent {
+  port: string;
+  args: unknown[];
+}
+
 export interface JournalEntry {
   seq: number;
-  kind: "init" | "transition" | "refusal" | "finish";
+  kind: "init" | "transition" | "refusal" | "finish" | "cancel" | "postpone";
   fromState?: string;
   toState?: string;
   event?: string;
@@ -29,6 +35,7 @@ export interface Snapshot {
   inputs: Record<string, unknown>;
   rootVars: Record<string, unknown>;
   stateVars: Record<string, unknown>;
+  postponed: StepEvent[];
   done: boolean;
   output?: unknown;
   waiting?: {
@@ -55,6 +62,7 @@ export interface StepResult {
   snapshot: Snapshot;
   done: boolean;
   output?: unknown;
+  emits: EmittedEvent[];
   ptyOutput: string;
   fuelUsed: number;
 }
@@ -65,6 +73,35 @@ export interface HostOptions {
   fuelLimit?: number;
   onPtyWrite?: (chunk: string) => void;
   texts?: Record<string, string>;
+  secrets?: Record<string, string>;
+}
+
+export class InvariantViolationError extends Error {
+  invariantIndex: number;
+  state: string;
+  constructor(invariantIndex: number, state: string) {
+    super(`Invariant #${invariantIndex + 1} violated in state '${state}'`);
+    this.invariantIndex = invariantIndex;
+    this.state = state;
+  }
+}
+
+class SecretHandle {
+  readonly keyName: string;
+  private readonly rawValue: string;
+  constructor(keyName: string, rawValue: string) {
+    this.keyName = keyName;
+    this.rawValue = rawValue;
+  }
+  revealForAuthorizedSink(): string {
+    return this.rawValue;
+  }
+  toString(): string {
+    throw new Error(`Secret '${this.keyName}' cannot be inspected or converted to string`);
+  }
+  toJSON(): string {
+    throw new Error(`Secret '${this.keyName}' cannot be serialized`);
+  }
 }
 
 interface WasmExports {
@@ -73,6 +110,7 @@ interface WasmExports {
   enter_state: (stateId: number) => void;
   exit_state: (stateId: number) => void;
   handle_event: (stateId: number, eventId: number) => number;
+  check_invariants: () => number;
 }
 
 export function readManifest(wasmBytes: Uint8Array): EmbeddedManifest {
@@ -103,8 +141,7 @@ export function verifyJournal(journal: JournalEntry[]): { ok: boolean; error?: s
 
 function hashJournalEntry(entry: Omit<JournalEntry, "hash"> & { hash?: string }): string {
   const { hash: _ignored, ...body } = entry;
-  const canonical = JSON.stringify(body);
-  return createHash("sha256").update(canonical).digest("hex");
+  return createHash("sha256").update(JSON.stringify(body)).digest("hex");
 }
 
 function appendJournal(
@@ -137,6 +174,7 @@ export function initMachine(
     inputs: { ...inputs },
     rootVars: {},
     stateVars: {},
+    postponed: [],
     done: false,
     transitionSeq: 0,
     journal: [],
@@ -147,6 +185,7 @@ export function initMachine(
   const rt = createRuntime(wasmBytes, manifest, snapshot, options);
   rt.exports.init_machine();
   rt.enterAndSettle(manifest.initialState, []);
+  rt.assertInvariants();
   return rt.toStepResult(true);
 }
 
@@ -159,8 +198,9 @@ export function stepMachine(
   const manifest = readManifest(wasmBytes);
   enforceCapabilities(manifest, options.allow);
 
-  // Clone snapshot so caller's saved copy stays immutable
   const snapshot: Snapshot = JSON.parse(JSON.stringify(savedSnapshot)) as Snapshot;
+  if (!Array.isArray(snapshot.postponed)) snapshot.postponed = [];
+
   if (snapshot.done) {
     return {
       ok: false,
@@ -173,23 +213,28 @@ export function stepMachine(
       snapshot,
       done: true,
       output: snapshot.output,
+      emits: [],
       ptyOutput: "",
       fuelUsed: 0,
     };
   }
+
+  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
+  // Restore secrets on each wakeup (never serialized into snapshot!)
+  rt.initSecretsOnly();
 
   const stateEntry = manifest.states.find((s) => s.name === snapshot.state);
   if (!stateEntry) {
     throw new Error(`Snapshot references unknown state '${snapshot.state}'`);
   }
 
-  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
-  const eventId = manifest.eventIds[event.name];
   const allowed = [
     ...stateEntry.events,
     ...stateEntry.timers.map((_, idx) => `__timer_${stateEntry.name}_${idx}__`),
   ];
 
+  // Match explicit event ID, or wildcard `*` handler if state has one!
+  const eventId = manifest.eventIds[event.name] ?? manifest.eventIds["*"];
   if (eventId === undefined) {
     const reason = `Event '${event.name}' is not allowed in state '${snapshot.state}'`;
     appendJournal(snapshot.journal, {
@@ -202,7 +247,7 @@ export function stepMachine(
     return rt.toStepResult(false, { event: event.name, state: snapshot.state, reason, allowedEvents: allowed });
   }
 
-  rt.setCurrentEventArgs(event.args ?? []);
+  rt.setCurrentEvent(event);
   const handled = rt.exports.handle_event(stateEntry.id, eventId);
 
   if (handled === 0) {
@@ -217,14 +262,39 @@ export function stepMachine(
     return rt.toStepResult(false, { event: event.name, state: snapshot.state, reason, allowedEvents: allowed });
   }
 
-  // If the event handler queued a transition, run exit -> commit -> enter -> settle!
   const pending = rt.consumePendingTransition();
   if (pending) {
     rt.performTransition(stateEntry, pending.targetId, pending.args, event.name);
+    rt.assertInvariants();
+    // Replay postponed events in FIFO order after transitioning into a new state!
+    rt.replayPostponed();
   } else {
     rt.refreshWaiting();
+    rt.assertInvariants();
   }
 
+  return rt.toStepResult(true);
+}
+
+export function cancelMachine(
+  wasmBytes: Uint8Array,
+  savedSnapshot: Snapshot,
+  reason = "cancelled",
+  options: HostOptions = {},
+): StepResult {
+  const manifest = readManifest(wasmBytes);
+  const snapshot: Snapshot = JSON.parse(JSON.stringify(savedSnapshot)) as Snapshot;
+  if (snapshot.done) {
+    return { ok: true, snapshot, done: true, output: snapshot.output, emits: [], ptyOutput: "", fuelUsed: 0 };
+  }
+  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
+  const cur = manifest.states.find((s) => s.name === snapshot.state);
+  if (cur) rt.exports.exit_state(cur.id);
+  snapshot.stateVars = {};
+  snapshot.done = true;
+  snapshot.waiting = undefined;
+  snapshot.output = { cancelled: true, reason };
+  appendJournal(snapshot.journal, { kind: "cancel", fromState: snapshot.state, reason });
   return rt.toStepResult(true);
 }
 
@@ -246,8 +316,9 @@ function createRuntime(
 ) {
   const stateById = new Map<number, StateManifestEntry>(manifest.states.map((s) => [s.id, s]));
   const stateByName = new Map<string, StateManifestEntry>(manifest.states.map((s) => [s.name, s]));
+  const frameByName = new Map<string, FrameSpec>((manifest.frames ?? []).map((f) => [f.name, f]));
+  const grammarByName = new Map<string, CompiledGrammar>((manifest.grammars ?? []).map((g) => [g.name, g]));
 
-  // Opaque host handle table (0 = null)
   const handles: unknown[] = [null];
   const alloc = (val: unknown): number => {
     if (val === null || val === undefined) return 0;
@@ -257,28 +328,34 @@ function createRuntime(
   const deref = (h: number): unknown => handles[h];
 
   const locals = new Map<string, unknown>();
+  const secrets = new Map<string, SecretHandle>();
   if (options.texts) {
-    for (const [k, v] of Object.entries(options.texts)) {
-      locals.set(k, v);
-    }
+    for (const [k, v] of Object.entries(options.texts)) locals.set(k, v);
   }
 
   const cwdStack: string[] = [resolve(options.cwd ?? process.cwd())];
   let subjectHandle = 0;
-  let currentEventArgs: unknown[] = [];
+  let currentEvent: StepEvent = { name: "", args: [] };
   let pendingTransition: { targetId: number; args: unknown[] } | null = null;
   let transitionedFlag = false;
+  const emits: EmittedEvent[] = [];
   let ptyBuf = "";
   let fuelUsed = 0;
   const fuelLimit = options.fuelLimit ?? 1_000_000;
   const decoder = new TextDecoder();
   let wasmMemory: WebAssembly.Memory;
 
-  const readMemStr = (ptr: number, len: number): string => {
-    return decoder.decode(new Uint8Array(wasmMemory.buffer, ptr, len));
+  const readMemStr = (ptr: number, len: number): string =>
+    decoder.decode(new Uint8Array(wasmMemory.buffer, ptr, len));
+
+  const assertNotSecret = (v: unknown) => {
+    if (v instanceof SecretHandle) {
+      throw new Error(`Secret '${v.keyName}' cannot be inspected, returned, or written outside authorized sinks`);
+    }
   };
 
   const toText = (v: unknown): string => {
+    assertNotSecret(v);
     if (v === null || v === undefined) return "";
     if (typeof v === "string") return v;
     if (typeof v === "object" && v !== null && "stdout" in v && typeof (v as { stdout: unknown }).stdout === "string") {
@@ -319,6 +396,7 @@ function createRuntime(
     },
     get_var: (nPtr: number, nLen: number) => {
       const name = readMemStr(nPtr, nLen);
+      if (secrets.has(name)) return alloc(secrets.get(name));
       if (locals.has(name)) return alloc(locals.get(name));
       if (name in snapshot.stateArgs) return alloc(snapshot.stateArgs[name]);
       if (name in snapshot.stateVars) return alloc(snapshot.stateVars[name]);
@@ -329,6 +407,7 @@ function createRuntime(
     set_var: (nPtr: number, nLen: number, valH: number) => {
       const name = readMemStr(nPtr, nLen);
       const val = deref(valH);
+      assertNotSecret(val);
       if (name in snapshot.stateVars) snapshot.stateVars[name] = val;
       else if (name in snapshot.rootVars) snapshot.rootVars[name] = val;
       else locals.set(name, val);
@@ -339,8 +418,15 @@ function createRuntime(
     set_durable: (nPtr: number, nLen: number, valH: number, scopeKind: number) => {
       const name = readMemStr(nPtr, nLen);
       const val = deref(valH);
+      assertNotSecret(val);
       if (scopeKind === 0) snapshot.rootVars[name] = val;
       else snapshot.stateVars[name] = val;
+    },
+    set_secret: (nPtr: number, nLen: number, valH: number) => {
+      const name = readMemStr(nPtr, nLen);
+      const v = deref(valH);
+      if (v instanceof SecretHandle) secrets.set(name, v);
+      else secrets.set(name, new SecretHandle(name, String(v ?? "")));
     },
     input_present: (nPtr: number, nLen: number) => {
       const name = readMemStr(nPtr, nLen);
@@ -352,6 +438,7 @@ function createRuntime(
     },
     get_prop: (objH: number, kPtr: number, kLen: number) => {
       const obj = deref(objH);
+      assertNotSecret(obj);
       const prop = readMemStr(kPtr, kLen);
       if (obj === null || obj === undefined) return 0;
       if (prop === "len") {
@@ -373,6 +460,8 @@ function createRuntime(
     bin_op: (op: number, lhsH: number, rhsH: number) => {
       const a = deref(lhsH) as any;
       const b = deref(rhsH) as any;
+      assertNotSecret(a);
+      assertNotSecret(b);
       switch (op) {
         case BIN_OP_CODES["+"]: return alloc(typeof a === "string" || typeof b === "string" ? String(a) + String(b) : a + b);
         case BIN_OP_CODES["-"]: return alloc(a - b);
@@ -405,10 +494,7 @@ function createRuntime(
       const v = deref(listH);
       return Array.isArray(v) ? v.length : 0;
     },
-    iter_get: (listH: number, idx: number) => {
-      const v = deref(listH) as unknown[];
-      return alloc(v[idx]);
-    },
+    iter_get: (listH: number, idx: number) => alloc((deref(listH) as unknown[])[idx]),
     sort_by_keys: (listH: number, keysH: number, desc: number) => {
       const list = deref(listH) as unknown[];
       const keys = deref(keysH) as any[];
@@ -419,27 +505,39 @@ function createRuntime(
       });
       return alloc(paired.map((p) => p.item));
     },
-    push_cwd: (dirH: number) => {
-      cwdStack.push(resolveConfinedPath(String(deref(dirH))));
-    },
-    pop_cwd: () => {
-      if (cwdStack.length > 1) cwdStack.pop();
-    },
-    event_arg: (idx: number) => alloc(currentEventArgs[idx]),
+    push_cwd: (dirH: number) => { cwdStack.push(resolveConfinedPath(String(deref(dirH)))); },
+    pop_cwd: () => { if (cwdStack.length > 1) cwdStack.pop(); },
+    event_arg: (idx: number) => alloc((currentEvent.args ?? [])[idx]),
     fuel_tick: (cost: number) => {
       fuelUsed += cost;
-      if (fuelUsed > fuelLimit) {
-        throw new Error(`Fuel budget exceeded (${fuelUsed} > ${fuelLimit})`);
-      }
+      if (fuelUsed > fuelLimit) throw new Error(`Fuel budget exceeded (${fuelUsed} > ${fuelLimit})`);
     },
+    emit_event: (pPtr: number, pLen: number, argsH: number) => {
+      const port = readMemStr(pPtr, pLen);
+      const args = (deref(argsH) as unknown[]) ?? [];
+      for (const a of args) assertNotSecret(a);
+      emits.push({ port, args });
+    },
+    postpone_event: () => {
+      snapshot.postponed.push({ name: currentEvent.name, args: currentEvent.args ? [...currentEvent.args] : [] });
+      appendJournal(snapshot.journal, {
+        kind: "postpone",
+        fromState: snapshot.state,
+        event: currentEvent.name,
+      });
+    },
+    in_state: (nPtr: number, nLen: number) => alloc(snapshot.state === readMemStr(nPtr, nLen)),
     transition: (targetId: number, argsListH: number) => {
-      pendingTransition = { targetId, args: (deref(argsListH) as unknown[]) ?? [] };
+      const args = (deref(argsListH) as unknown[]) ?? [];
+      for (const a of args) assertNotSecret(a);
+      pendingTransition = { targetId, args };
       transitionedFlag = true;
     },
     finish: (finalStateId: number, resultH: number) => {
       const st = stateById.get(finalStateId);
       const finalName = st?.name ?? "done";
       const val = deref(resultH);
+      assertNotSecret(val);
       snapshot.state = finalName;
       snapshot.done = true;
       snapshot.output = val;
@@ -452,6 +550,7 @@ function createRuntime(
       const rawArgs = deref(argvH) as unknown[];
       const argv: string[] = [];
       for (const a of rawArgs) {
+        assertNotSecret(a);
         if (Array.isArray(a)) argv.push(...a.map(String));
         else argv.push(String(a));
       }
@@ -491,7 +590,39 @@ function createRuntime(
   };
 
   const dispatchHostCall = (ns: string, fn: string, args: any[]): unknown => {
-    // 1. pty capability
+    if (ns === "host" && fn === "secret") {
+      const key = String(args[0]);
+      const val = options.secrets?.[key] ?? process.env[key] ?? "";
+      return new SecretHandle(key, val);
+    }
+
+    if (ns === "crypto") {
+      if (fn === "eq") {
+        const a = Buffer.from(toText(args[0]), "utf8");
+        const b = Buffer.from(toText(args[1]), "utf8");
+        if (a.length !== b.length) return false;
+        return timingSafeEqual(a, b);
+      }
+      if (fn === "hmac_sha256") {
+        const key = args[0] instanceof SecretHandle ? args[0].revealForAuthorizedSink() : toText(args[0]);
+        const data = toText(args[1]);
+        return createHmac("sha256", key).update(data).digest("hex");
+      }
+      if (fn === "sha256") {
+        return createHash("sha256").update(toText(args[0])).digest("hex");
+      }
+    }
+
+    if (ns === "frame") {
+      const spec = frameByName.get(String(args[0]));
+      if (!spec) throw new Error(`Unknown frame '${args[0]}'`);
+      if (fn === "encode") return encodeFrame(spec, args[1] ?? {});
+      if (fn === "decode") {
+        const raw = args[1] instanceof Uint8Array ? args[1] : new TextEncoder().encode(String(args[1] ?? ""));
+        return decodeFrame(spec, raw);
+      }
+    }
+
     if (ns === "pty") {
       if (fn === "write") {
         const chunk = toText(args[0]);
@@ -507,13 +638,11 @@ function createRuntime(
       }
     }
 
-    // 2. fs capability (confined to cwd root!)
     if (ns === "fs") {
       if (fn === "read") {
         const full = resolveConfinedPath(String(args[0]));
         const text = readFileSync(full, "utf8");
-        const lines = text.split("\n");
-        return { path: String(args[0]), text, lines: lines.length, bytes: Buffer.byteLength(text, "utf8") };
+        return { path: String(args[0]), text, lines: text.split("\n").length, bytes: Buffer.byteLength(text, "utf8") };
       }
       if (fn === "write") {
         const full = resolveConfinedPath(String(args[0]));
@@ -538,10 +667,25 @@ function createRuntime(
       }
     }
 
-    // 3. Pipe verbs & methods
     if (ns === "pipe" || ns === "method" || ns === "builtin") {
       const target = args[0];
       switch (fn) {
+        case "parse": {
+          const gramName = String(args[1] ?? "");
+          const gram = grammarByName.get(gramName);
+          if (!gram) throw new Error(`Unknown grammar '${gramName}'`);
+          if (Array.isArray(target)) {
+            const parsed: Array<Record<string, string>> = [];
+            for (const item of target) {
+              const r = parseWithGrammar(gram, toText(item), true);
+              if (r.ok) parsed.push({ ...r.fields, _matched: r.matched });
+            }
+            return parsed;
+          }
+          const r = parseWithGrammar(gram, toText(target), true);
+          if (!r.ok) return { ok: false, needMore: r.needMore, error: r.error };
+          return { ok: true, ...r.fields, _matched: r.matched };
+        }
         case "lines":
           return toText(target).replace(/\r\n/g, "\n").split("\n").filter((l, i, arr) => !(i === arr.length - 1 && l === ""));
         case "trim":
@@ -599,6 +743,13 @@ function createRuntime(
   const exports = inst.exports as unknown as WasmExports;
   wasmMemory = exports.memory;
 
+  const assertInvariants = () => {
+    const res = exports.check_invariants();
+    if (res < 0) {
+      throw new InvariantViolationError(-res - 1, snapshot.state);
+    }
+  };
+
   const refreshWaiting = () => {
     const cur = stateByName.get(snapshot.state);
     if (!cur || cur.isFinal) {
@@ -623,11 +774,8 @@ function createRuntime(
     args: unknown[],
     viaEvent?: string,
   ) => {
-    // 1. Run current state's exit block
     exports.exit_state(fromState.id);
-    // 2. Drop state-scoped durable vars on exit
     snapshot.stateVars = {};
-    // 3. Commit new state + typed stateArgs
     const next = stateById.get(targetId)!;
     snapshot.transitionSeq++;
     snapshot.state = next.name;
@@ -646,7 +794,6 @@ function createRuntime(
       snapshot.done = true;
       snapshot.output = args.length === 1 ? args[0] : args.length === 0 ? null : snapshot.stateArgs;
       snapshot.waiting = undefined;
-      // Still run entry of final state if any
       exports.enter_state(next.id);
       return;
     }
@@ -662,7 +809,6 @@ function createRuntime(
       snapshot.stateArgs[paramName] = args[idx];
     });
 
-    // Follow immediate active-state transitions until settling in a waiting or final state
     for (let hop = 0; hop < 64; hop++) {
       pendingTransition = null;
       transitionedFlag = false;
@@ -672,7 +818,6 @@ function createRuntime(
       }
 
       exports.enter_state(cur.id);
-
       if (snapshot.done) return;
 
       if (pendingTransition) {
@@ -687,11 +832,7 @@ function createRuntime(
         next.params.forEach((p, idx) => {
           snapshot.stateArgs[p] = nextTrans.args[idx];
         });
-        appendJournal(snapshot.journal, {
-          kind: "transition",
-          fromState: cur.name,
-          toState: next.name,
-        });
+        appendJournal(snapshot.journal, { kind: "transition", fromState: cur.name, toState: next.name });
         if (next.isFinal) {
           snapshot.done = true;
           snapshot.output =
@@ -708,11 +849,34 @@ function createRuntime(
         continue;
       }
 
-      // Settled in a waiting state!
       refreshWaiting();
       return;
     }
-    throw new Error("Exceeded maximum synchronous transition hops (64) — possible infinite transition cycle");
+    throw new Error("Exceeded maximum synchronous transition hops (64)");
+  };
+
+  const replayPostponed = () => {
+    if (snapshot.done || snapshot.postponed.length === 0) return;
+    const queued = snapshot.postponed.splice(0, snapshot.postponed.length);
+    for (const ev of queued) {
+      if (snapshot.done) break;
+      const cur = stateByName.get(snapshot.state);
+      if (!cur) break;
+      const evId = manifest.eventIds[ev.name] ?? manifest.eventIds["*"];
+      if (evId === undefined) continue;
+      currentEvent = ev;
+      const handled = exports.handle_event(cur.id, evId);
+      if (handled === 1) {
+        const pend = pendingTransition;
+        pendingTransition = null;
+        if (pend) {
+          performTransition(cur, pend.targetId, pend.args, ev.name);
+        } else {
+          refreshWaiting();
+        }
+        assertInvariants();
+      }
+    }
   };
 
   return {
@@ -720,7 +884,15 @@ function createRuntime(
     enterAndSettle,
     performTransition,
     refreshWaiting,
-    setCurrentEventArgs: (a: unknown[]) => { currentEventArgs = a; },
+    assertInvariants,
+    replayPostponed,
+    initSecretsOnly: () => {
+      for (const sec of manifest.secrets ?? []) {
+        const raw = options.secrets?.[sec.key] ?? process.env[sec.key] ?? "";
+        secrets.set(sec.name, new SecretHandle(sec.key, raw));
+      }
+    },
+    setCurrentEvent: (ev: StepEvent) => { currentEvent = ev; },
     consumePendingTransition: () => {
       const p = pendingTransition;
       pendingTransition = null;
@@ -732,6 +904,7 @@ function createRuntime(
       snapshot,
       done: snapshot.done,
       output: snapshot.output,
+      emits,
       ptyOutput: ptyBuf,
       fuelUsed,
     }),

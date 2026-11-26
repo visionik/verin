@@ -21,7 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `src/checker.ts` with static target/arity validation, trap-state & unreachable-state detection, capability checks, and embedded capability manifest generation.
   - `src/wasm-emit.ts` direct binary WebAssembly encoder (`\0asm` v1) emitting `br_table` state dispatch, WASM loop lowering for `where`/`map`/`sort`/`tally`/`for`, fuel ticks, UTF-8 string pool data section, and custom `"statescript.manifest"` section.
   - `src/host.ts` WASM host kernel with opaque handles, `pty`/`fs`/`sh` capabilities, pause/resume JSON snapshots across fresh WASM instances, Duran-style actionable refusals, and tamper-evident SHA-256 hash-chained journal (`verifyJournal`).
-  - `src/diagram.ts` Mermaid `stateDiagram-v2` generator, `src/cli.ts` (`run`, `check`, `compile`, `inspect`, `diagram`), and `test/spike.test.ts` (7/7 passing).
+  - `src/diagram.ts` Mermaid `stateDiagram-v2` generator, `src/cli.ts` (`run`, `check`, `compile`, `inspect`, `diagram`, `sim`, `flow`, `lsp`), and `test/spike.test.ts` + `test/protocols-flow-lsp.test.ts` (13/13 passing).
+  - `src/codec.ts` streaming binary `frame` codec (`u4`, `u8`, `u16be`/`le`, `u32be`/`le`, `bytes[len]`, `max_bytes`) and unified streaming Parser IR supporting both RFC 5234 `abnf` and PEG-style `ebnf` (usable in protocols and `| parse(...)` pipes).
+  - Protocol runtime features: `protocol` & `machine` blocks, `accept`/`emits` exhaustiveness checking, `emit`, `postpone` FIFO replay on state transitions, WASM-compiled `check_invariants()`, opaque `secret` handles, and constant-time `crypto.eq` / `crypto.hmac_sha256`.
+  - `src/sim.ts` seeded deterministic simulation tester (`statescript sim`) checking invariants and hash-chained journals across trajectories.
+  - `src/flow.ts` multi-machine FBP scheduler with semantic edge verbs (`feeds`, `informs`, `gates`, `cancels`, `triggers`, `supervises`, `compensates`, `exchanges`), gate-deadlock & `informs`-backpressure static checks, and styled Mermaid `flowchart LR` generation.
+  - `src/lsp.ts` zero-dependency JSON-RPC 2.0 Language Server (`statescript lsp`) with live diagnostics, context-aware completions, hover, go-to-definition, rename, and CodeLens.
+  - Runnable examples `examples/07-release-flow.st` and `examples/08-mini-protocol.st`.
 
 ### Changed
 - Disambiguated `in` keyword overloading across the spec: `input` for machine startup parameters, `cd "dir" { }` for scoped working directory, `accept` / `emits` for protocol event contracts, reserving `in` strictly for `for x in list`.
