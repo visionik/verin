@@ -1,5 +1,6 @@
 import type { Expr, FlowDecl, FlowEdgeDecl, Program, SemanticEdgeVerb } from "./ast.ts";
 import { check } from "./checker.ts";
+import { buildPolicyTable, type PolicyTable } from "./policy.ts";
 import { emitWasm } from "./wasm-emit.ts";
 import {
   cancelMachine,
@@ -88,6 +89,7 @@ function evalConstExpr(expr: Expr): unknown {
 function resolveEdgeConfig(
   wire: FlowEdgeDecl,
   edgeDefs: Map<string, Array<{ key: string; value: Expr }>>,
+  policyTable: PolicyTable,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (wire.edgeTypeName) {
@@ -95,8 +97,17 @@ function resolveEdgeConfig(
       out[ent.key] = evalConstExpr(ent.value);
     }
   }
+  if (wire.policyRef) {
+    const resolved = policyTable.resolveRefAs(wire.policyRef, "pipe");
+    if (resolved) {
+      for (const [k, v] of Object.entries(resolved.args)) {
+        const val = evalConstExpr(v.value);
+        out[k === "buffer" ? "cap" : k] = val;
+      }
+    }
+  }
   for (const ent of wire.config) {
-    out[ent.key] = evalConstExpr(ent.value);
+    out[ent.key === "buffer" ? "cap" : ent.key] = evalConstExpr(ent.value);
   }
   return out;
 }
@@ -153,7 +164,8 @@ export class FlowRunner {
     this.flow = flow;
 
     const edgeDefs = new Map(program.edges.map((e) => [e.name, e.config]));
-    this.edgeConfigs = flow.wires.map((w) => resolveEdgeConfig(w, edgeDefs));
+    const policyTable = buildPolicyTable(program);
+    this.edgeConfigs = flow.wires.map((w) => resolveEdgeConfig(w, edgeDefs, policyTable));
 
     // Compile all named machines & protocols into isolated .wasm modules
     const compiled = new Map<string, Uint8Array>();
@@ -161,6 +173,7 @@ export class FlowRunner {
       const subProg: Program = {
         ...m.program,
         uses: Array.from(new Set([...program.uses, ...m.program.uses])),
+        policies: [...(program.policies ?? []), ...(m.program.policies ?? [])],
         fns: [...program.fns, ...m.program.fns],
         frames: [...program.frames, ...m.program.frames],
         grammars: [...program.grammars, ...m.program.grammars],
@@ -174,6 +187,7 @@ export class FlowRunner {
       const subProg: Program = {
         ...p.program,
         uses: Array.from(new Set([...program.uses, ...p.program.uses])),
+        policies: [...(program.policies ?? []), ...(p.program.policies ?? [])],
         fns: [...program.fns, ...p.program.fns],
         frames: [...program.frames, ...p.program.frames],
         grammars: [...program.grammars, ...p.program.grammars],

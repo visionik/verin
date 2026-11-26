@@ -4,7 +4,7 @@
 // Declarative RFC 5234 ABNF grammar for an entire HTTP/1.1 header block (request line + headers + blank line).
 // `parse.prefix(HttpHead)` returns `{ ok: false, needMore: true }` on partial TCP packets,
 // `{ ok: false, needMore: false }` on invalid HTTP, or `{ ok: true, method, target, version, headers, rest }`.
-grammar HttpHead : abnf { max_bytes: 8kb } <<<abnf
+grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
   http-head   = method SP target SP "HTTP/" version CRLF headers CRLF
   method      = 1*ALPHA
   target      = 1*VCHAR

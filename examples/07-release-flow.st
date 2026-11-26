@@ -66,7 +66,8 @@ machine AuditLog {
   }
 }
 
-edge FastPipe = { cap: 16, overflow: "block" }
+policy FastPipe  = pipe(buffer: 16, overflow: "block")
+policy AuditPipe = pipe(buffer: 8, overflow: "drop_oldest")
 
 flow ReleaseFlow {
   ci       = Builder()
@@ -76,9 +77,9 @@ flow ReleaseFlow {
   watchdog = Watchdog()
   audit    = AuditLog()
 
-  ci.artifact      feeds       deployer.ship : FastPipe
+  ci.artifact      feeds       deployer.ship with FastPipe
   reviewer.ok      gates       deployer
-  deployer.shipped informs     audit.log     { cap: 8, overflow: "drop_oldest" }
+  deployer.shipped informs     audit.log     with AuditPipe
   deployer.failed  triggers    rollback.run
   watchdog.tripped cancels     ci, deployer
 }

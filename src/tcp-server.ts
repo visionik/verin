@@ -234,6 +234,7 @@ export async function serveTcpFlow(
     const subProg: Program = {
       ...m.program,
       uses: Array.from(new Set([...program.uses, ...m.program.uses])),
+      policies: [...(program.policies ?? []), ...(m.program.policies ?? [])],
       fns: [...program.fns, ...m.program.fns],
       frames: [...program.frames, ...m.program.frames],
       grammars: [...program.grammars, ...m.program.grammars],
@@ -247,6 +248,7 @@ export async function serveTcpFlow(
     const subProg: Program = {
       ...p.program,
       uses: Array.from(new Set([...program.uses, ...p.program.uses])),
+      policies: [...(program.policies ?? []), ...(p.program.policies ?? [])],
       fns: [...program.fns, ...p.program.fns],
       frames: [...program.frames, ...p.program.frames],
       grammars: [...program.grammars, ...p.program.grammars],

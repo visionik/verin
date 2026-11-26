@@ -111,21 +111,26 @@ stateDiagram-v2
 ---
 
 ### 2. Loops That Never Hang and Retries That Never Cause Outages
-*(Total Control Flow & Durable `repeat` — Intentionally No `while`)*
+*(Total Control Flow, Self-Contained `repeat` / `retry`, and Reusable `policy` — Intentionally No `while`)*
 
-**The Analogy:** An unbounded `while` loop is a car with no fuel gauge and no brakes — handy until an AI agent accidentally bricks the gas pedal. StateScript replaces `while` with two safer vehicles: a **fixed-lap track** (`for x in 0..n`) for quick local work, and a **scheduled courier with staggered departure times** (`repeat ... after 2s backoff 2x jitter 20% max 5`) for polling and retries.
+**The Analogy:** An unbounded `while` loop is a car with no fuel gauge and no brakes — handy until an AI agent accidentally bricks the gas pedal. StateScript replaces `while` with two safer vehicles: a **fixed-lap track** (`for x in 0..n`) for quick local work, and a **scheduled courier with staggered departure times** (`repeat { ...; until cond; retry(...) }`) for polling and retries.
 
 **The Simple Idea:** StateScript deliberately leaves out unbounded `while` loops so runaway infinite loops cannot happen by accident. Instead:
 - For data processing and local iteration, you use `match` (pattern matching), bounded ranges (`0..10`, `1..=5`), and early-stopping pipeline verbs (`takeWhile`, `find`).
-- For polling, **cursor pagination** (fetching API results page by page), and flaky network calls, you write one clean `repeat` block with automatic slowdowns, randomized timing, and a clear fallback if retries run out.
+- For polling, **cursor pagination** (fetching API results page by page), and flaky network calls, you write a self-contained `repeat { ... }` block where `until` clearly marks the stop condition and `retry(...)` — or a reusable `policy` — sets the schedule and fallback.
 
 ```js
-// Runs immediately (t = 0), slows down 2s -> 4s -> 8s (capped at 30s),
-// spreads clients by ±20% so they never stampede the server, and survives restarts mid-wait:
+// Define a reusable retry policy once (can be derived, bundled, or imported across files):
+policy fastBackoff = retry(after: 2s, backoff: 2x, cap: 30s, jitter: 20%, max: 5)
+
+// Attempt 1 runs immediately (t = 0), slows down 2s -> 4s -> 8s (cap 30s),
+// spreads clients by ±20% to prevent reconnect storms, and survives restarts mid-wait:
 var res = { ok: false }
 repeat {
   res = web.get("https://api.example.com/health")
-} until res.ok after 2s backoff 2x cap 30s jitter 20% max 5 else {
+  until res.ok
+  retry with fastBackoff
+} else {
   res = { ok: false, error: "downstream unreachable" }
 }
 ```
@@ -133,7 +138,7 @@ repeat {
 **Under the Hood:**
 - **Totality:** Because handlers contain no unbounded `while` loops, every individual step is a **total function** — mathematically guaranteed to finish in finite steps. This keeps formal verification tractable and stops AI agents from accidentally writing infinite loops.
 - **Automatic Statechart Lowering:** **Lowering** (also called *desugaring*) means the compiler automatically translates clean shorthand syntax into simpler underlying state-machine steps. A `repeat` block compiles directly into ordinary durable states: attempt 1 fires immediately at `t = 0`, waits only happen between retries, and variables carried across retries are saved automatically inside the durable snapshot.
-- **Exponential Backoff & Anti-Storm Jitter:** **Exponential backoff** multiplies wait time on each failure (`2s → 4s → 8s → ...`, capped at `cap 30s`). **Jitter** adds controlled randomness (`±20%` or `±500ms`) derived from a **SHA-256 hash** (a deterministic digital fingerprint) of each run's unique `traceId` — preventing **reconnect storms** (also called *thundering herds*, where thousands of disconnected clients slam a recovering server at the exact same millisecond) while staying 100% **deterministic** (producing identical, repeatable results every run) in tests when given a seed.
+- **Exponential Backoff & Anti-Storm Jitter:** **Exponential backoff** multiplies wait time on each failure (`2s → 4s → 8s → ...`, capped at `cap: 30s`). **Jitter** adds controlled randomness (`20%` or `500ms`) derived from a **SHA-256 hash** (a deterministic digital fingerprint) of each run's unique `traceId` — preventing **reconnect storms** (also called *thundering herds*, where thousands of disconnected clients slam a recovering server at the exact same millisecond) while staying 100% **deterministic** (producing identical, repeatable results every run) in tests when given a seed.
 
 ```mermaid
 stateDiagram-v2
@@ -145,7 +150,7 @@ stateDiagram-v2
 ```
 
 > **User Story — Devon, SRE:**
-> During a brief database hiccup, 4,000 microservices simultaneously entered a hand-rolled `while` retry loop with a fixed 5-second sleep, hammering the recovering database every 5 seconds until it collapsed again. Moving health-check and reconnect logic to StateScript's `repeat ... after 2s backoff 2x cap 30s jitter 25% max 8` spread those retries automatically across randomized windows — and survived container restarts mid-backoff without resetting attempt counts.
+> During a brief database hiccup, 4,000 microservices simultaneously entered a hand-rolled `while` retry loop with a fixed 5-second sleep, hammering the recovering database every 5 seconds until it collapsed again. Moving health-check and reconnect logic to a shared StateScript `policy dbRetry = retry(after: 2s, backoff: 2x, cap: 30s, jitter: 25%, max: 8)` and `retry with dbRetry` spread those retries automatically across randomized windows — and survived container restarts mid-backoff without resetting attempt counts.
 
 ---
 
@@ -242,20 +247,23 @@ flowchart LR
 ---
 
 ### 5. Ironclad Security Borders Built Into the Binary Itself
-*(Capability Sandboxing `use` + Embedded `.wasm` Manifest + `within` Budgets)*
+*(Capability Sandboxing `use` + Embedded `.wasm` Manifest + Scoped `policy` & `with` Contexts)*
 
-**The Analogy:** Most programming languages hand every script a master key to the entire building and hope it behaves. StateScript uses **hotel keycards**: a script's card only opens the exact rooms declared at line 1 (`use web`), expires after a strict time and compute budget (`within { fuel: 5000, time: 5s }`), and never lets anyone photocopy the master PIN (`secret`).
+**The Analogy:** Most programming languages hand every script a master key to the entire building and hope it behaves. StateScript uses **hotel keycards**: a script's card only opens the exact rooms declared at line 1 (`use web`), expires after a strict time and compute budget (`with budget(fuel: 5000, time: 3s) { ... }`), can narrow itself further for untrusted sub-steps (`with caps(fs: "ro") { ... }`), and never lets anyone photocopy the master PIN (`secret`).
 
-**The Simple Idea:** By default, a StateScript program has **zero** access to your filesystem, network, shell, database, clock, or random numbers. If it needs to call an API, it must declare `use web` at the top of the file. Before running a single instruction, the host reads the binary's built-in permission list and blocks anything outside policy.
+**The Simple Idea:** By default, a StateScript program has **zero** access to your filesystem, network, shell, database, clock, or random numbers. If it needs to call an API, it must declare `use web` at the top of the file. Before running a single instruction, the host reads the binary's built-in permission list and blocks anything outside policy — and inside your code, **`with`** lets you stack reusable **`policy`** ceilings (budgets, read-only permissions, domain allowlists, retry rules) onto any block cleanly.
 
 ```js
 use web  // Declared capability: network only — zero filesystem, shell, or DB access!
 
+policy tightBudget = budget(fuel: 5000, calls: 5, time: 3s)
+policy billingOnly = caps(web: ["api.example.com"])
+
 secret apiKey = host.secret("BILLING_API_KEY")  // Opaque: crashes if logged or serialized
 
-// Hard ceiling: at most 5,000 WASM steps, 5 host calls, and 3 seconds wall-clock time:
-report = within { fuel: 5000, calls: 5, time: 3s } {
-  // Automatically blocks 127.0.0.1, private LANs, and cloud metadata IPs (SSRF defense)
+// Stack policies flat with `with` — inner blocks can only tighten limits, never widen them:
+report = with tightBudget, billingOnly {
+  // Automatically blocks 127.0.0.1, private LANs, cloud metadata IPs, and any other domain:
   web.get("https://api.example.com/usage", { headers: { Authorization: apiKey } })
 }
 ```
@@ -264,10 +272,10 @@ report = within { fuel: 5000, calls: 5, time: 3s } {
 - **Object-Capability (OCap) Security:** **Capabilities** are explicit, unforgeable permissions (`use fs, web, sh, sql, kv, git, pty, clock, rand`). The compiler checks every call against the file's `use` header and embeds a JSON **Capability Manifest** inside a WASM custom section (`statescript.manifest`) — letting a host audit any `.wasm` binary *before executing a single instruction*.
 - **Default SSRF Defense:** **SSRF (Server-Side Request Forgery)** is an attack where untrusted code tricks a server into calling internal URLs like `127.0.0.1` (**loopback**, the machine itself), private LAN ranges, or cloud metadata endpoints (`169.254.169.254`). `use web` blocks all of them automatically unless explicitly allowlisted.
 - **Opaque `secret` Handles:** A `secret` value can be passed to approved **sinks** (specific safe destinations such as an HTTP `Authorization` header or cryptographic signing via `crypto.hmacSha256`), but throws an error immediately if code tries to print, log, return, or save it into a snapshot.
-- **Monotonic `within` Budgets:** `within { fuel, calls, time } { ... }` caps CPU work (**fuel**, a deterministic counter of WASM steps), host calls, and wall-clock time. Budgets are **monotonic** — inner blocks can only *tighten* limits, never widen them.
+- **Monotonic `with` Scopes (`budget`, `caps`, `retry`, `flags`, `seed`):** `with budget(fuel: 5000, calls: 5, time: 3s) { ... }` caps CPU work (**fuel**, a deterministic counter of WASM steps), host calls, and wall-clock time; `with caps(fs: "ro", web: [...]) { ... }` narrows filesystem and network rights for a single block. Budgets and capabilities are **monotonic** — inner `with` blocks can only *tighten* limits, never widen them, and all policies can be defined once (`policy prod = tightBudget, fastBackoff, readOnly`) and imported across files.
 
 > **User Story — Jordan, Security Engineer:**
-> Jordan needed to run customer-supplied and AI-generated automation inside a **multi-tenant SaaS** app (one cloud service shared by many separate customers) without booting slow **micro-VMs** (miniature virtual machines) on every request. With StateScript, every script compiles into a ~15 KB `.wasm` module whose manifest is verified in microseconds: read-only analytics scripts receive only `["sql"]` with `within { fuel: 50000, time: 2s }` and zero network or file access — eliminating an entire class of **prompt-injection** (tricking an AI agent via untrusted text into running malicious commands) and SSRF exploits.
+> Jordan needed to run customer-supplied and AI-generated automation inside a **multi-tenant SaaS** app (one cloud service shared by many separate customers) without booting slow **micro-VMs** (miniature virtual machines) on every request. With StateScript, every script compiles into a ~15 KB `.wasm` module whose manifest is verified in microseconds: read-only analytics scripts receive only `["sql"]` inside `with budget(fuel: 50000, time: 2s)` and zero network or file access — eliminating an entire class of **prompt-injection** (tricking an AI agent via untrusted text into running malicious commands) and SSRF exploits.
 
 ---
 
@@ -321,7 +329,7 @@ sequenceDiagram
 
 ```js
 // Declare HTTP/1.1 headers directly in standard RFC 5234 ABNF — survives 1-byte TCP splits:
-grammar HttpHead : abnf { max_bytes: 8kb } <<<abnf
+grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
   http-head   = method SP target SP "HTTP/" version CRLF headers CRLF
   method      = 1*ALPHA
   target      = 1*VCHAR
@@ -479,7 +487,7 @@ flowchart TD
   Z --> Z1["Sans-I/O ABNF/frame codecs + lock-free Actors + verify + Lean 4 / TLA+"]
 ```
 
-- **Why StateScript is ideal for X — AI Agent Code Mode:** Agents should never run unrestricted Bash or burn 40,000 tokens reading raw logs. StateScript gives agents a *native*, token-compact structured pipeline language with zero-escape raw blocks (`<<<tag>>>`), strict capability manifests, hard `within` resource budgets, and guaranteed termination (no accidental `while true` hangs).
+- **Why StateScript is ideal for X — AI Agent Code Mode:** Agents should never run unrestricted Bash or burn 40,000 tokens reading raw logs. StateScript gives agents a *native*, token-compact structured pipeline language with zero-escape raw blocks (`<<<tag>>>`), strict capability manifests, monotonic `with budget(...)` / `with caps(...)` scopes, and guaranteed termination (no accidental `while true` hangs).
 - **Why StateScript is ideal for Y — Durable Workflows & Operations Automation:** Operations code shouldn't require a Kubernetes cluster just to wait 24 hours for an approval or retry a flaky API safely. StateScript gives you tiny JSON-bookmark durability, automatic state + file rollback (`transact`/`sandbox`), Saga compensation (`errdefer`), storm-proof `repeat` retries, and `migrate from vN` live upgrades in a single portable file.
 - **Why StateScript is ideal for Z — Portable, Verified Network & Agent Protocols:** Protocol and concurrency bugs are expensive and notoriously hard to reproduce. StateScript lets you express protocols (HTTP/1.1, ACP, binary RPC) declaratively with `frame` and ABNF/EBNF `grammar`, compose concurrent actors safely via `flow`, fuzz them deterministically with `sim`, and mathematically prove their invariants with `verify`, Lean 4, and TLA+ — then embed the resulting `.wasm` anywhere via `bindgen`.
 
@@ -541,15 +549,18 @@ flowchart TD
 
 ## Appendix B: Five Ideal, Well-Commented StateScript Examples
 
-### Example 1 — AI Agent Repository Audit (Structured Pipeline + Budgets)
-*Demonstrates: capability sandboxing (`use fs`), `fs.glob`, structured `|` pipelines with `.` implicit subject, `select`, `within` resource budgets, and optional chaining `?.`.*
+### Example 1 — AI Agent Repository Audit (Structured Pipeline + Scoped `policy` & `with` Budget)
+*Demonstrates: capability sandboxing (`use fs`), reusable `policy` + `with` monotonic budget & read-only capability narrowing, `fs.glob`, structured `|` pipelines with `.` implicit subject, `select`, and optional chaining `?.`.*
 
 ```js
-/// Audits a TypeScript codebase inside a strict CPU/call budget and returns
+/// Audits a TypeScript codebase inside a strict read-only CPU/call budget and returns
 /// a compact JSON summary (hundreds of bytes instead of megabytes of raw files).
 use fs
 
-summary = within { fuel: 50000, calls: 200, time: 5s } {
+policy auditBudget = budget(fuel: 50000, calls: 200, time: 5s)
+policy readOnly    = caps(fs: "ro")
+
+summary = with auditBudget, readOnly {
   // Discover all TypeScript source files under `src/` (automatically skips `.git` & `node_modules`)
   files = fs.glob("src/**/*.ts")
     | map(fs.read)                          // Read each file into { path, text, lines, bytes }
@@ -579,13 +590,15 @@ return summary
 
 ---
 
-### Example 2 — Verified Durable Deploy Workflow (`invariant`, `eventually`, `repeat`, `transact`, `errdefer`)
-*Demonstrates: formal safety/liveness rules checked by `statescript verify` & Lean 4, durable `repeat` with exponential backoff + anti-storm jitter, `transact` + `errdefer` Saga rollback, and human approval pause/resume.*
+### Example 2 — Verified Durable Deploy Workflow (`invariant`, `eventually`, `policy`, `retry`, `transact`, `errdefer`)
+*Demonstrates: formal safety/liveness rules checked by `statescript verify` & Lean 4, reusable `policy` + durable `retry` with exponential backoff & anti-storm jitter, `transact` + `errdefer` Saga rollback, and human approval pause/resume.*
 
 ```js
 /// Production deployment workflow with exhaustive safety/liveness verification,
-/// automatic backoff + jitter retries, and transactional Saga rollback.
+/// reusable backoff + jitter retry policy, and transactional Saga rollback.
 use fs, sh, web
+
+policy ciRetry = retry(after: 5s, backoff: 2x, cap: 30s, jitter: 20%, max: 3)
 
 input sha: str
 var approved = false
@@ -603,7 +616,7 @@ state testing {
   if res.ok { -> review }
 
   // Retry up to 3 attempts with exponential backoff (5s -> 10s) and ±20% jitter
-  repeat after 5s backoff 2x cap 30s jitter 20% max 3 -> aborted
+  retry with ciRetry -> aborted
 }
 
 state review {
@@ -646,7 +659,7 @@ final state timedOut
 /// Reusable HTTP/1.1 codec module (`examples/lib/http.st`) — zero `\r\n` escapes anywhere!
 
 // Declarative RFC 5234 ABNF grammar matching request line + headers + blank line.
-grammar HttpHead : abnf { max_bytes: 8kb } <<<abnf
+grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
   http-head   = method SP target SP "HTTP/" version CRLF headers CRLF
   method      = 1*ALPHA
   target      = 1*VCHAR

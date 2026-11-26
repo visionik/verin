@@ -1,5 +1,6 @@
 import type { Expr, MatchArm, MatchPattern, PipeStage, Program, Stmt } from "./ast.ts";
 import { check, type CheckedProgram } from "./checker.ts";
+import { buildPolicyTable, type PolicyTable } from "./policy.ts";
 
 const VAL_I32 = 0x7f;
 const VAL_I64 = 0x7e;
@@ -204,10 +205,12 @@ class FnBuilder {
   private extraI32Locals = 0;
   private pool: StringPool;
   private checked: CheckedProgram;
+  private policyTable: PolicyTable;
   private defaultDoneId: number;
   private userFns: Map<string, UserFnInfo>;
   private activeTxErrLocal: number | null = null;
   private activeDeferList: Array<{ onErrorOnly: boolean; armedLocal: number; body: Stmt[] }> | null = null;
+  private activeWithDepth = 0;
 
   constructor(
     paramCount: number,
@@ -222,6 +225,7 @@ class FnBuilder {
     this.inUserFn = inUserFn;
     this.pool = pool;
     this.checked = checked;
+    this.policyTable = buildPolicyTable(checked.program);
     this.userFns = userFns;
     this.defaultDoneId =
       checked.stateIds.get("done") ?? checked.manifest.states.find((s) => s.isFinal)?.id ?? 0;
@@ -467,6 +471,7 @@ class FnBuilder {
           this.call(FN.list_push);
           this.emit(OP_DROP);
         }
+        for (let d = 0; d < this.activeWithDepth; d++) this.call(FN.within_pop);
         this.i32Const(targetId);
         this.localGet(argsLocal);
         this.call(FN.transition);
@@ -480,14 +485,19 @@ class FnBuilder {
           if (stmt.value) this.emitExpr(stmt.value, false);
           else this.call(FN.null_const);
           this.localSet(retLocal);
+          for (let d = 0; d < this.activeWithDepth; d++) this.call(FN.within_pop);
           this.call(FN.pop_frame);
           this.localGet(retLocal);
           this.emit(OP_RETURN);
           return;
         }
-        this.i32Const(this.defaultDoneId);
+        const retValLocal = this.allocI32();
         if (stmt.value) this.emitExpr(stmt.value, false);
         else this.call(FN.null_const);
+        this.localSet(retValLocal);
+        for (let d = 0; d < this.activeWithDepth; d++) this.call(FN.within_pop);
+        this.i32Const(this.defaultDoneId);
+        this.localGet(retValLocal);
         this.call(FN.finish);
         if (this.returnsI32) this.i32Const(1);
         this.emit(OP_RETURN);
@@ -706,6 +716,7 @@ class FnBuilder {
         }
         this.localGet(budgetLocal);
         this.call(FN.within_push);
+        this.activeWithDepth++;
         const resLocal = this.allocI32();
         this.call(FN.null_const);
         this.localSet(resLocal);
@@ -718,7 +729,105 @@ class FnBuilder {
             this.emitStmt(st);
           }
         }
+        this.activeWithDepth--;
         this.call(FN.within_pop);
+        this.localGet(resLocal);
+        return;
+      }
+      case "with_ctx": {
+        // Resolve all runtime context entries (`budget`, `caps`, `flags`, `seed`)
+        const budgetEntries: Array<[string, Expr]> = [];
+        const capsEntries: Array<[string, Expr]> = [];
+        const flagsEntries: Array<[string, Expr]> = [];
+        let seedExpr: Expr | undefined;
+        for (const ctx of expr.contexts) {
+          for (const ent of this.policyTable.resolveRef(ctx)) {
+            if (ent.kind === "budget") {
+              for (const [k, v] of Object.entries(ent.args)) budgetEntries.push([k, v.value]);
+            } else if (ent.kind === "caps") {
+              for (const [k, v] of Object.entries(ent.args)) capsEntries.push([k, v.value]);
+            } else if (ent.kind === "flags") {
+              for (const [k, v] of Object.entries(ent.args)) flagsEntries.push([k, v.value]);
+            } else if (ent.kind === "seed") {
+              const s = ent.args._value ?? ent.args.seed;
+              if (s) seedExpr = s.value;
+            }
+          }
+        }
+        const hasRuntime =
+          budgetEntries.length > 0 || capsEntries.length > 0 || flagsEntries.length > 0 || seedExpr !== undefined;
+        if (hasRuntime) {
+          const ctxLocal = this.allocI32();
+          this.call(FN.rec_new);
+          this.localSet(ctxLocal);
+          for (const [k, val] of budgetEntries) {
+            this.localGet(ctxLocal);
+            this.pushStrPtrLen(k);
+            this.emitExpr(val, false);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+          }
+          if (capsEntries.length > 0) {
+            const capsLocal = this.allocI32();
+            this.call(FN.rec_new);
+            this.localSet(capsLocal);
+            for (const [k, val] of capsEntries) {
+              this.localGet(capsLocal);
+              this.pushStrPtrLen(k);
+              this.emitExpr(val, false);
+              this.call(FN.rec_set);
+              this.emit(OP_DROP);
+            }
+            this.localGet(ctxLocal);
+            this.pushStrPtrLen("__caps");
+            this.localGet(capsLocal);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+          }
+          if (flagsEntries.length > 0) {
+            const flagsLocal = this.allocI32();
+            this.call(FN.rec_new);
+            this.localSet(flagsLocal);
+            for (const [k, val] of flagsEntries) {
+              this.localGet(flagsLocal);
+              this.pushStrPtrLen(k);
+              this.emitExpr(val, false);
+              this.call(FN.rec_set);
+              this.emit(OP_DROP);
+            }
+            this.localGet(ctxLocal);
+            this.pushStrPtrLen("__flags");
+            this.localGet(flagsLocal);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+          }
+          if (seedExpr !== undefined) {
+            this.localGet(ctxLocal);
+            this.pushStrPtrLen("__seed");
+            this.emitExpr(seedExpr, false);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+          }
+          this.localGet(ctxLocal);
+          this.call(FN.within_push);
+          this.activeWithDepth++;
+        }
+        const resLocal = this.allocI32();
+        this.call(FN.null_const);
+        this.localSet(resLocal);
+        for (let i = 0; i < expr.body.length; i++) {
+          const st = expr.body[i];
+          if (i === expr.body.length - 1 && st.kind === "expr") {
+            this.emitExpr(st.expr, false);
+            this.localSet(resLocal);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+        if (hasRuntime) {
+          this.activeWithDepth--;
+          this.call(FN.within_pop);
+        }
         this.localGet(resLocal);
         return;
       }

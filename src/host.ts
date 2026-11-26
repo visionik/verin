@@ -760,7 +760,19 @@ function createRuntime(
   let callLimit = Infinity;
   let callsUsed = 0;
   let deadlineMs = Infinity;
-  const budgetStack: Array<{ fuelLimit: number; callLimit: number; deadlineMs: number }> = [];
+  let fsMode: "rw" | "ro" | "none" = "rw";
+  let webAllowedHosts: Set<string> | null = null;
+  let scopedFlags: Record<string, unknown> = {};
+  let scopedRng: SeededRng | null = null;
+  const budgetStack: Array<{
+    fuelLimit: number;
+    callLimit: number;
+    deadlineMs: number;
+    fsMode: "rw" | "ro" | "none";
+    webAllowedHosts: Set<string> | null;
+    scopedFlags: Record<string, unknown>;
+    scopedRng: SeededRng | null;
+  }> = [];
   interface TxFrame {
     mode: "transact" | "sandbox";
     committed: boolean;
@@ -1144,10 +1156,40 @@ function createRuntime(
     },
     within_push: (budgetH: number) => {
       const cfg = (deref(budgetH) ?? {}) as Record<string, unknown>;
-      budgetStack.push({ fuelLimit, callLimit, deadlineMs });
+      budgetStack.push({
+        fuelLimit,
+        callLimit,
+        deadlineMs,
+        fsMode,
+        webAllowedHosts: webAllowedHosts ? new Set(webAllowedHosts) : null,
+        scopedFlags: { ...scopedFlags },
+        scopedRng,
+      });
       if (typeof cfg.fuel === "number") fuelLimit = Math.min(fuelLimit, fuelUsed + cfg.fuel);
       if (typeof cfg.calls === "number") callLimit = Math.min(callLimit, callsUsed + cfg.calls);
       if (typeof cfg.time === "number") deadlineMs = Math.min(deadlineMs, Date.now() + cfg.time);
+      if (cfg.__caps && typeof cfg.__caps === "object") {
+        const caps = cfg.__caps as Record<string, unknown>;
+        if (caps.fs === "none") {
+          fsMode = "none";
+        } else if (caps.fs === "ro" && fsMode === "rw") {
+          fsMode = "ro";
+        }
+        if (Array.isArray(caps.web)) {
+          const next = new Set(caps.web.map((h) => String(h).toLowerCase()));
+          if (webAllowedHosts === null) {
+            webAllowedHosts = next;
+          } else {
+            webAllowedHosts = new Set([...webAllowedHosts].filter((h) => next.has(h)));
+          }
+        }
+      }
+      if (cfg.__flags && typeof cfg.__flags === "object") {
+        scopedFlags = { ...scopedFlags, ...(cfg.__flags as Record<string, unknown>) };
+      }
+      if (typeof cfg.__seed === "number") {
+        scopedRng = new SeededRng(cfg.__seed);
+      }
     },
     within_pop: () => {
       const prev = budgetStack.pop();
@@ -1155,6 +1197,10 @@ function createRuntime(
         fuelLimit = prev.fuelLimit;
         callLimit = prev.callLimit;
         deadlineMs = prev.deadlineMs;
+        fsMode = prev.fsMode;
+        webAllowedHosts = prev.webAllowedHosts;
+        scopedFlags = prev.scopedFlags;
+        scopedRng = prev.scopedRng;
       }
     },
     emit_event: (pPtr: number, pLen: number, argsH: number) => {
@@ -1320,6 +1366,10 @@ function createRuntime(
       const defaultVal = args[1] ?? (fn === "bool" ? false : fn === "int" ? 0 : "");
       const isLive = fn === "live";
 
+      if (key in scopedFlags) {
+        return scopedFlags[key];
+      }
+
       // Sticky pin: once evaluated in this workflow run, keep pinned unless `flags.live`!
       if (!isLive && key in snapshot.pinnedFlags) {
         return snapshot.pinnedFlags[key];
@@ -1388,6 +1438,18 @@ function createRuntime(
     }
 
     if (ns === "web") {
+      const checkWebHostAllowed = (urlStr: string) => {
+        if (webAllowedHosts === null) return;
+        let host = "";
+        try {
+          host = new URL(urlStr).hostname.toLowerCase();
+        } catch {
+          throw new Error(`Capability denied: invalid URL '${urlStr}' under 'with caps(web: ...)'`);
+        }
+        if (!webAllowedHosts.has(host)) {
+          throw new Error(`Capability denied: host '${host}' blocked by 'with caps(web: ...)'`);
+        }
+      };
       const unwrapHeaders = (opts: any) => {
         if (!opts || typeof opts !== "object" || !opts.headers || typeof opts.headers !== "object") return opts;
         const cleanHeaders: Record<string, string> = {};
@@ -1397,22 +1459,27 @@ function createRuntime(
         return { ...opts, headers: cleanHeaders };
       };
       if (fn === "get") {
+        checkWebHostAllowed(String(args[0]));
         const res = syncWebRequest("GET", String(args[0]), undefined, unwrapHeaders(args[1]), options.webPolicy, options.webMocks);
         return { ok: res.ok, status: res.status, headers: res.headers, text: res.text, json: res.json };
       }
       if (fn === "get.stream") {
+        checkWebHostAllowed(String(args[0]));
         return webGetStream(String(args[0]), unwrapHeaders(args[1]), options.webPolicy, options.webMocks);
       }
       if (fn === "post" || fn === "put" || fn === "patch") {
+        checkWebHostAllowed(String(args[0]));
         const res = syncWebRequest(fn.toUpperCase(), String(args[0]), args[1], unwrapHeaders(args[2]), options.webPolicy, options.webMocks);
         return { ok: res.ok, status: res.status, headers: res.headers, text: res.text, json: res.json };
       }
       if (fn === "delete") {
+        checkWebHostAllowed(String(args[0]));
         const res = syncWebRequest("DELETE", String(args[0]), undefined, unwrapHeaders(args[1]), options.webPolicy, options.webMocks);
         return { ok: res.ok, status: res.status, headers: res.headers, text: res.text, json: res.json };
       }
       if (fn === "request") {
         const cfg = unwrapHeaders(args[0] ?? {});
+        checkWebHostAllowed(String(cfg.url ?? ""));
         const res = syncWebRequest(
           String(cfg.method ?? "GET"),
           String(cfg.url ?? ""),
@@ -1458,9 +1525,10 @@ function createRuntime(
     }
 
     if (ns === "rand") {
-      if (fn === "float") return rng.nextFloat();
-      if (fn === "int") return rng.nextInt(Number(args[0] ?? 0), Number(args[1] ?? 100));
-      if (fn === "uuid") return rng.nextUuid();
+      const activeRng = scopedRng ?? rng;
+      if (fn === "float") return activeRng.nextFloat();
+      if (fn === "int") return activeRng.nextInt(Number(args[0] ?? 0), Number(args[1] ?? 100));
+      if (fn === "uuid") return activeRng.nextUuid();
     }
 
     if (ns === "json") {
@@ -1628,6 +1696,15 @@ function createRuntime(
     }
 
     if (ns === "fs") {
+      if (fsMode === "none") {
+        throw new Error(`Capability denied: fs.${fn} blocked by 'with caps(fs: "none")'`);
+      }
+      if (
+        fsMode === "ro" &&
+        (fn === "write" || fn === "write.stream" || fn === "edit" || fn === "mkdir" || fn === "remove" || fn === "append")
+      ) {
+        throw new Error(`Capability denied: fs.${fn} blocked by 'with caps(fs: "ro")'`);
+      }
       if (fn === "read") {
         const full = resolveConfinedPath(String(args[0]));
         const text = readFileSync(full, "utf8");

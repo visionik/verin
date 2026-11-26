@@ -1,5 +1,6 @@
-import type { Expr, FlowDecl, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
+import type { Expr, FlowDecl, PolicyRef, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
 import { compileGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
+import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -9,7 +10,7 @@ export interface Diagnostic {
 
 export interface SymbolDef {
   name: string;
-  kind: "state" | "input" | "var" | "secret" | "frame" | "grammar" | "machine" | "protocol" | "flow" | "node" | "fn";
+  kind: "state" | "input" | "var" | "secret" | "frame" | "grammar" | "machine" | "protocol" | "flow" | "node" | "fn" | "policy";
   detail: string;
   span: Span;
 }
@@ -165,6 +166,7 @@ export function check(rawProgram: Program): CheckedProgram {
       doc: proto.doc ?? rawProgram.doc ?? proto.program.doc,
       uses: [...rawProgram.uses, ...proto.program.uses],
       imports: [...rawProgram.imports, ...proto.program.imports],
+      policies: [...(rawProgram.policies ?? []), ...(proto.program.policies ?? [])],
       fns: [...rawProgram.fns, ...proto.program.fns],
       frames: [...rawProgram.frames, ...proto.program.frames],
       grammars: [...rawProgram.grammars, ...proto.program.grammars],
@@ -205,9 +207,22 @@ export function check(rawProgram: Program): CheckedProgram {
       }
     }
   }
+  const policyTable = buildPolicyTable(effectiveProgram);
+  for (const pd of policyTable.diagnostics) {
+    diagnostics.push(pd);
+  }
+  for (const pol of effectiveProgram.policies ?? []) {
+    symbols.defs.push({
+      name: pol.name,
+      kind: "policy",
+      detail: `policy ${pol.name} = ${pol.items.map((it) => it.name).join(", ")}`,
+      span: pol.span,
+    });
+  }
+
   for (const f of rawProgram.flows) {
     symbols.defs.push({ name: f.name, kind: "flow", detail: `flow ${f.name}`, span: f.span });
-    checkFlow(f, rawProgram, diagnostics, symbols);
+    checkFlow(f, rawProgram, policyTable, diagnostics, symbols);
   }
 
   // Compile frames & grammars at check/comptime
@@ -224,6 +239,13 @@ export function check(rawProgram: Program): CheckedProgram {
 
   const grammars: CompiledGrammar[] = [];
   for (const gr of effectiveProgram.grammars) {
+    let maxBytes = gr.maxBytes;
+    if (gr.policyRef) {
+      const resolved = policyTable.resolveRefAs(gr.policyRef, "grammar");
+      if (resolved?.args.max_bytes && resolved.args.max_bytes.value.kind === "int") {
+        maxBytes = resolved.args.max_bytes.value.value;
+      }
+    }
     symbols.defs.push({
       name: gr.name,
       kind: "grammar",
@@ -231,7 +253,7 @@ export function check(rawProgram: Program): CheckedProgram {
       span: gr.span,
     });
     try {
-      grammars.push(compileGrammar(gr.name, gr.dialect, gr.source, gr.maxBytes));
+      grammars.push(compileGrammar(gr.name, gr.dialect, gr.source, maxBytes));
     } catch (err: any) {
       diagnostics.push({ severity: "error", message: err.message, span: gr.span });
     }
@@ -275,10 +297,13 @@ export function check(rawProgram: Program): CheckedProgram {
     initialState = effectiveProgram.initialState ?? states[0].name;
   }
 
-  const desugared = desugarRepeats(effectiveProgram, states, implicitTerminalState, diagnostics);
+  const desugared = desugarRepeats(effectiveProgram, states, implicitTerminalState, policyTable, diagnostics);
   effectiveProgram = desugared.program;
   states = desugared.states;
   implicitTerminalState = desugared.implicitTerminalState;
+  for (const pd of policyTable.diagnostics) {
+    if (!diagnostics.includes(pd)) diagnostics.push(pd);
+  }
 
   const stateIds = new Map<string, number>();
   const stateByName = new Map<string, StateDecl>();
@@ -409,6 +434,15 @@ export function check(rawProgram: Program): CheckedProgram {
         return;
       case "within":
         for (const b of expr.budget) checkExpr(b.value, fromState);
+        for (const s of expr.body) checkStmt(fromState, s);
+        return;
+      case "with_ctx":
+        for (const ctxRef of expr.contexts) {
+          const resolved = policyTable.resolveRef(ctxRef);
+          for (const entry of resolved) {
+            for (const arg of Object.values(entry.args)) checkExpr(arg.value, fromState);
+          }
+        }
         for (const s of expr.body) checkStmt(fromState, s);
         return;
       case "try_propagate":
@@ -705,7 +739,7 @@ function collectAssignedVars(stmts: Stmt[], out = new Set<string>()): Set<string
   const walkExpr = (e: Expr) => {
     if (e.kind === "match") {
       for (const arm of e.arms) collectAssignedVars(arm.body, out);
-    } else if (e.kind === "cd") {
+    } else if (e.kind === "cd" || e.kind === "transact" || e.kind === "within" || e.kind === "with_ctx") {
       collectAssignedVars(e.body, out);
     }
   };
@@ -758,6 +792,17 @@ function collectReferencedVars(stmts: Stmt[], extraExprs: Expr[] = [], out = new
         return;
       case "cd":
         walkExpr(e.dir);
+        collectReferencedVars(e.body, [], out);
+        return;
+      case "transact":
+        collectReferencedVars(e.body, [], out);
+        return;
+      case "within":
+        for (const b of e.budget) walkExpr(b.value);
+        collectReferencedVars(e.body, [], out);
+        return;
+      case "with_ctx":
+        for (const c of e.contexts) for (const a of c.args) walkExpr(a.value);
         collectReferencedVars(e.body, [], out);
         return;
       case "try":
@@ -832,6 +877,9 @@ function collectReferencedVars(stmts: Stmt[], extraExprs: Expr[] = [], out = new
         walkExpr(s.iterable);
         collectReferencedVars(s.body, [], out);
         break;
+      case "until":
+        walkExpr(s.cond);
+        break;
       case "repeat":
         if (s.body) collectReferencedVars(s.body, [], out);
         if (s.args) for (const a of s.args) walkExpr(a);
@@ -894,7 +942,7 @@ function stmtContainsStateRepeat(stmts: Stmt[]): { hasRepeat: boolean; needsCoun
   const walkExpr = (e: Expr) => {
     if (e.kind === "match") {
       for (const arm of e.arms) walkStmts(arm.body);
-    } else if (e.kind === "cd") {
+    } else if (e.kind === "cd" || e.kind === "transact" || e.kind === "within" || e.kind === "with_ctx") {
       walkStmts(e.body);
     }
   };
@@ -917,10 +965,24 @@ function stmtContainsStateRepeat(stmts: Stmt[]): { hasRepeat: boolean; needsCoun
   return { hasRepeat, needsCounter };
 }
 
+function stmtsContainBlockRepeat(stmts: Stmt[]): boolean {
+  for (const s of stmts) {
+    if (s.kind === "repeat" && s.body !== undefined) return true;
+    if (s.kind === "expr" && s.expr.kind === "with_ctx" && stmtsContainBlockRepeat(s.expr.body)) return true;
+  }
+  return false;
+}
+
+function wrapInWithCtx(stmts: Stmt[], runtimeContexts: PolicyRef[], span: Span): Stmt[] {
+  if (runtimeContexts.length === 0 || stmts.length === 0) return stmts;
+  return [{ kind: "expr", expr: { kind: "with_ctx", contexts: runtimeContexts, body: stmts, span }, span }];
+}
+
 function desugarRepeats(
   prog: Program,
   inputStates: StateDecl[],
   initialImplicitTerminal: string | undefined,
+  policyTable: PolicyTable,
   diagnostics: Diagnostic[],
 ): { program: Program; states: StateDecl[]; implicitTerminalState?: string } {
   const newVars = [...prog.vars];
@@ -937,15 +999,161 @@ function desugarRepeats(
     newVars.push({ name, sealed: false, init, span });
   };
 
+  // Pass 0: Resolve `policy` refs on `retry` / `repeat`, apply lexical `with <retryPolicy>`
+  // inheritance, and unwrap `with ... { repeat { ... } }` so durable repeats inside `with` work seamlessly.
+  const applyRetryData = (
+    rep: Extract<Stmt, { kind: "repeat" }>,
+    data: RetryPolicyData,
+  ): Extract<Stmt, { kind: "repeat" }> => ({
+    ...rep,
+    afterMs: rep.afterMs ?? data.afterMs,
+    afterRaw: rep.afterRaw ?? data.afterRaw,
+    backoffFactor: rep.backoffFactor ?? data.backoffFactor,
+    backoffCapMs: rep.backoffCapMs ?? data.backoffCapMs,
+    jitterPercent: rep.jitterPercent ?? data.jitterPercent,
+    jitterMs: rep.jitterMs ?? data.jitterMs,
+    max: rep.max ?? data.max,
+  });
+
+  const resolveRetryStmt = (
+    s: Extract<Stmt, { kind: "repeat" }>,
+    ambientRetry?: RetryPolicyData,
+  ): Extract<Stmt, { kind: "repeat" }> => {
+    const base = s.inheritRetry ? ambientRetry : undefined;
+    const entry = s.policyRef ? policyTable.resolveRefAs(s.policyRef, "retry") : null;
+    const data = extractRetryPolicyData(entry, base);
+    return applyRetryData(s, data);
+  };
+
+  const resolveExprPolicies = (e: Expr, ambientRetry?: RetryPolicyData): Expr => {
+    if (e.kind === "with_ctx") {
+      let nextRetry = ambientRetry;
+      for (const ctx of e.contexts) {
+        const entries = policyTable.resolveRef(ctx);
+        for (const ent of entries) {
+          if (ent.kind === "retry") {
+            nextRetry = extractRetryPolicyData(ent, nextRetry);
+          }
+        }
+      }
+      return { ...e, body: resolveStmtsPolicies(e.body, nextRetry) };
+    }
+    if (e.kind === "match") {
+      return { ...e, arms: e.arms.map((arm) => ({ ...arm, body: resolveStmtsPolicies(arm.body, ambientRetry) })) };
+    }
+    if (e.kind === "cd" || e.kind === "transact" || e.kind === "within") {
+      return { ...e, body: resolveStmtsPolicies(e.body, ambientRetry) };
+    }
+    return e;
+  };
+
+  const resolveStmtsPolicies = (stmts: Stmt[], ambientRetry?: RetryPolicyData): Stmt[] => {
+    const out: Stmt[] = [];
+    for (const s of stmts) {
+      if (s.kind === "expr" && s.expr.kind === "with_ctx" && stmtsContainBlockRepeat(s.expr.body)) {
+        // Extract ambient retry + runtime contexts and unwrap around inner repeats!
+        let nextRetry = ambientRetry;
+        const runtimeContexts: PolicyRef[] = [];
+        for (const ctx of s.expr.contexts) {
+          const entries = policyTable.resolveRef(ctx);
+          const hasRuntime = entries.some((ent) => ent.kind !== "retry");
+          if (hasRuntime) runtimeContexts.push(ctx);
+          for (const ent of entries) {
+            if (ent.kind === "retry") {
+              nextRetry = extractRetryPolicyData(ent, nextRetry);
+            }
+          }
+        }
+        const inner = resolveStmtsPolicies(s.expr.body, nextRetry);
+        for (const item of inner) {
+          if (item.kind === "repeat" && item.body !== undefined) {
+            out.push({
+              ...item,
+              body: wrapInWithCtx(item.body, runtimeContexts, s.span),
+              fallbackBlock: item.fallbackBlock ? wrapInWithCtx(item.fallbackBlock, runtimeContexts, s.span) : undefined,
+            });
+          } else {
+            out.push(...wrapInWithCtx([item], runtimeContexts, s.span));
+          }
+        }
+        continue;
+      }
+      if (s.kind === "repeat" && s.body !== undefined) {
+        // Option 3: scan body for inner `retry` directive and merge with ambient retry policy!
+        let merged = resolveRetryStmt(s, ambientRetry);
+        const cleanedBody: Stmt[] = [];
+        for (const bs of s.body) {
+          if (bs.kind === "repeat" && bs.body === undefined) {
+            const innerRetry = resolveRetryStmt(bs, ambientRetry);
+            merged = applyRetryData(
+              {
+                ...merged,
+                fallback: merged.fallback ?? innerRetry.fallback,
+                fallbackBlock: merged.fallbackBlock ?? innerRetry.fallbackBlock,
+              },
+              {
+                afterMs: innerRetry.afterMs,
+                afterRaw: innerRetry.afterRaw,
+                backoffFactor: innerRetry.backoffFactor,
+                backoffCapMs: innerRetry.backoffCapMs,
+                jitterPercent: innerRetry.jitterPercent,
+                jitterMs: innerRetry.jitterMs,
+                max: innerRetry.max,
+              },
+            );
+          } else {
+            cleanedBody.push(...resolveStmtsPolicies([bs], ambientRetry));
+          }
+        }
+        out.push({
+          ...merged,
+          body: cleanedBody,
+          fallbackBlock: merged.fallbackBlock ? resolveStmtsPolicies(merged.fallbackBlock, ambientRetry) : undefined,
+        });
+        continue;
+      }
+      if (s.kind === "repeat" && s.body === undefined) {
+        const resolved = resolveRetryStmt(s, ambientRetry);
+        out.push({
+          ...resolved,
+          fallbackBlock: resolved.fallbackBlock ? resolveStmtsPolicies(resolved.fallbackBlock, ambientRetry) : undefined,
+        });
+        continue;
+      }
+      if (s.kind === "if") {
+        out.push({
+          ...s,
+          thenBranch: resolveStmtsPolicies(s.thenBranch, ambientRetry),
+          elseBranch: resolveStmtsPolicies(s.elseBranch, ambientRetry),
+        });
+        continue;
+      }
+      if (s.kind === "for") {
+        out.push({ ...s, body: resolveStmtsPolicies(s.body, ambientRetry) });
+        continue;
+      }
+      if (s.kind === "assign") {
+        out.push({ ...s, value: resolveExprPolicies(s.value, ambientRetry) });
+        continue;
+      }
+      if (s.kind === "expr") {
+        out.push({ ...s, expr: resolveExprPolicies(s.expr, ambientRetry) });
+        continue;
+      }
+      out.push(s);
+    }
+    return out;
+  };
+
   // Pass 1: Lower block-form `repeat { ... }` into durable continuation states (works in Level-1 scripts & states!)
   let blockRepeatCounter = 0;
   const workStates: StateDecl[] = inputStates.map((st) => ({
     ...st,
-    entry: [...st.entry],
-    body: [...st.body],
-    exit: [...st.exit],
-    onHandlers: st.onHandlers.map((h) => ({ ...h, action: [...h.action] })),
-    timers: st.timers.map((t) => ({ ...t, action: [...t.action] })),
+    entry: resolveStmtsPolicies(st.entry),
+    body: resolveStmtsPolicies(st.body),
+    exit: resolveStmtsPolicies(st.exit),
+    onHandlers: st.onHandlers.map((h) => ({ ...h, action: resolveStmtsPolicies(h.action) })),
+    timers: st.timers.map((t) => ({ ...t, action: resolveStmtsPolicies(t.action) })),
   }));
 
   const lowerBlockRepeatInStmts = (
@@ -1009,18 +1217,55 @@ function desugarRepeats(
       span: rep.span,
     }));
 
+    const hasInlineUntilIn = (stmtsList: Stmt[]): boolean => {
+      for (const st of stmtsList) {
+        if (st.kind === "until") return true;
+        if (st.kind === "if" && (hasInlineUntilIn(st.thenBranch) || hasInlineUntilIn(st.elseBranch))) return true;
+        if (st.kind === "expr" && st.expr.kind === "with_ctx" && hasInlineUntilIn(st.expr.body)) return true;
+      }
+      return false;
+    };
+    const hasInlineUntil = hasInlineUntilIn(rep.body ?? []);
+
     const fallbackExits = Boolean(rep.fallback) || (rep.fallbackBlock !== undefined && stmtsAlwaysExit(rep.fallbackBlock));
     const hasTrailingHandlers = isStateBody && (ownerState.onHandlers.length > 0 || ownerState.timers.length > 0);
     const needsAfterState =
       after.length > 0 ||
       rep.until !== undefined ||
+      hasInlineUntil ||
       (rep.max !== undefined && !fallbackExits) ||
       hasTrailingHandlers;
 
+    const lowerInlineUntils = (stmtsList: Stmt[]): Stmt[] =>
+      stmtsList.map((st): Stmt => {
+        if (st.kind === "until") {
+          return {
+            kind: "if",
+            cond: st.cond,
+            thenBranch: [
+              ...(counterVar
+                ? [{ kind: "assign" as const, name: counterVar, op: "=" as const, value: { kind: "int" as const, value: 0, span: st.span }, span: st.span }]
+                : []),
+              { kind: "transition", target: { state: afterName, args: forwardParams, span: st.span }, span: st.span },
+            ],
+            elseBranch: [],
+            span: st.span,
+          };
+        }
+        if (st.kind === "if") {
+          return { ...st, thenBranch: lowerInlineUntils(st.thenBranch), elseBranch: lowerInlineUntils(st.elseBranch) };
+        }
+        if (st.kind === "expr" && st.expr.kind === "with_ctx") {
+          return { ...st, expr: { ...st.expr, body: lowerInlineUntils(st.expr.body) } };
+        }
+        return st;
+      });
+
     const stayStates = new Set<string>([loopName, waitName]);
+    const loweredBody = lowerInlineUntils(rep.body ?? []);
     const loopBody: Stmt[] = counterVar
-      ? resetCounterOnExit(rep.body ?? [], counterVar, stayStates)
-      : [...(rep.body ?? [])];
+      ? resetCounterOnExit(loweredBody, counterVar, stayStates)
+      : [...loweredBody];
 
     if (rep.until) {
       loopBody.push({
@@ -1213,7 +1458,7 @@ function desugarRepeats(
           arms: e.arms.map((arm) => ({ ...arm, body: rewriteStmts(arm.body) })),
         };
       }
-      if (e.kind === "cd") {
+      if (e.kind === "cd" || e.kind === "transact" || e.kind === "within" || e.kind === "with_ctx") {
         return { ...e, body: rewriteStmts(e.body) };
       }
       return e;
@@ -1406,6 +1651,7 @@ function desugarRepeats(
 function checkFlow(
   flow: FlowDecl,
   prog: Program,
+  policyTable: PolicyTable,
   diagnostics: Diagnostic[],
   symbols: SymbolIndex,
 ): void {
@@ -1415,6 +1661,9 @@ function checkFlow(
   for (const n of flow.nodes) {
     if (nodeNames.has(n.name)) {
       diagnostics.push({ severity: "error", message: `Duplicate flow node '${n.name}' in flow '${flow.name}'`, span: n.span });
+    }
+    if (n.withPolicy) {
+      policyTable.resolveRefAs(n.withPolicy, "caps");
     }
     nodeNames.add(n.name);
     symbols.defs.push({ name: n.name, kind: "node", detail: `${n.name} = ${n.machine}()`, span: n.span });
@@ -1439,11 +1688,22 @@ function checkFlow(
       }
     }
 
-    // Merge named edge config + inline config
-    const mergedCfg = [...(w.edgeTypeName ? edgeDefs.get(w.edgeTypeName) ?? [] : []), ...w.config];
+    // Merge named edge/policy config + inline config
+    const mergedCfg: Array<{ key: string; value: Expr }> = [
+      ...(w.edgeTypeName ? edgeDefs.get(w.edgeTypeName) ?? [] : []),
+    ];
     if (w.edgeTypeName && !edgeDefs.has(w.edgeTypeName)) {
       diagnostics.push({ severity: "error", message: `Unknown edge type '${w.edgeTypeName}' in flow '${flow.name}'`, span: w.span });
     }
+    if (w.policyRef) {
+      const resolved = policyTable.resolveRefAs(w.policyRef, "pipe");
+      if (resolved) {
+        for (const [key, val] of Object.entries(resolved.args)) {
+          mergedCfg.push({ key, value: val.value });
+        }
+      }
+    }
+    mergedCfg.push(...w.config);
 
     // Semantic safety rule: `informs` forbids blocking backpressure!
     if (w.verb === "informs") {

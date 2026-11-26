@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import type { FnDecl, Program } from "./ast.ts";
+import type { FnDecl, PolicyDecl, Program } from "./ast.ts";
 import { parse } from "./parser.ts";
 
 export interface ModuleResolveOptions {
@@ -78,6 +78,7 @@ export function resolveProgramImports(
   const modulePaths = options.modulePaths ?? [];
 
   const mergedUses = new Set<string>(program.uses);
+  const importedPolicies: PolicyDecl[] = [];
   const importedFns: FnDecl[] = [];
   const importedFrames = [...program.frames];
   const importedGrammars = [...program.grammars];
@@ -85,6 +86,7 @@ export function resolveProgramImports(
   const importedProtocols = [...program.protocols];
   const importedEdges = [...program.edges];
 
+  const seenPolicyNames = new Set((program.policies ?? []).map((p) => p.name));
   const seenFnNames = new Set(program.fns.map((f) => f.name));
   const seenFrameNames = new Set(program.frames.map((f) => f.name));
   const seenGrammarNames = new Set(program.grammars.map((g) => g.name));
@@ -105,6 +107,26 @@ export function resolveProgramImports(
     const alias = imp.alias ?? defaultAlias(basename(imp.specifier, extname(imp.specifier)));
 
     for (const cap of modProg.uses) mergedUses.add(cap);
+
+    const modPolicyNames = new Set((modProg.policies ?? []).map((p) => p.name));
+    for (const pol of modProg.policies ?? []) {
+      if (!seenPolicyNames.has(pol.name)) {
+        seenPolicyNames.add(pol.name);
+        importedPolicies.push(pol);
+      }
+      const qualified = `${alias}.${pol.name}`;
+      if (!seenPolicyNames.has(qualified)) {
+        seenPolicyNames.add(qualified);
+        // Rewrite internal references inside qualified copy so `policies.slowBackoff` resolves `policies.fastBackoff`
+        importedPolicies.push({
+          ...pol,
+          name: qualified,
+          items: pol.items.map((it) =>
+            modPolicyNames.has(it.name) ? { ...it, name: `${alias}.${it.name}` } : it,
+          ),
+        });
+      }
+    }
 
     for (const fn of modProg.fns) {
       if (!seenFnNames.has(fn.name)) {
@@ -152,6 +174,7 @@ export function resolveProgramImports(
   return {
     ...program,
     uses: Array.from(mergedUses),
+    policies: [...importedPolicies, ...(program.policies ?? [])],
     fns: [...importedFns, ...program.fns],
     frames: importedFrames,
     grammars: importedGrammars,

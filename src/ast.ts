@@ -40,11 +40,33 @@ export interface MigrateDecl {
   span: Span;
 }
 
+export type PolicyKind = "budget" | "retry" | "caps" | "pipe" | "flags" | "seed" | "grammar" | "bundle";
+
+export interface PolicyArg {
+  key: string;
+  value: Expr;
+  raw?: string;
+}
+
+export interface PolicyRef {
+  name: string;
+  args: PolicyArg[];
+  span: Span;
+}
+
+export interface PolicyDecl {
+  doc?: string;
+  name: string;
+  items: PolicyRef[];
+  span: Span;
+}
+
 export interface Program {
   doc?: string;
   version?: string;
   uses: string[];
   imports: ImportDecl[];
+  policies: PolicyDecl[];
   fns: FnDecl[];
   migrations: MigrateDecl[];
   inputs: InputDecl[];
@@ -99,6 +121,7 @@ export interface GrammarDecl {
   dialect: GrammarDialect;
   source: string;
   maxBytes?: number;
+  policyRef?: PolicyRef;
   span: Span;
 }
 
@@ -133,6 +156,7 @@ export interface FlowNodeDecl {
   namedArgs: Array<{ name: string; value: Expr }>;
   replicas: number;
   withCaps?: Array<{ key: string; value: Expr }>;
+  withPolicy?: PolicyRef;
   span: Span;
 }
 
@@ -147,6 +171,7 @@ export interface FlowEdgeDecl {
   verb: SemanticEdgeVerb;
   targets: PortRef[];
   edgeTypeName?: string;
+  policyRef?: PolicyRef;
   config: Array<{ key: string; value: Expr }>;
   span: Span;
 }
@@ -233,6 +258,8 @@ export type Stmt =
       kind: "repeat";
       body?: Stmt[];
       args?: Expr[];
+      policyRef?: PolicyRef;
+      inheritRetry?: boolean;
       until?: Expr;
       afterMs?: number;
       afterRaw?: string;
@@ -245,6 +272,7 @@ export type Stmt =
       fallbackBlock?: Stmt[];
       span: Span;
     }
+  | { kind: "until"; cond: Expr; span: Span }
   | { kind: "emit"; port: string; args: Expr[]; span: Span }
   | { kind: "postpone"; span: Span }
   | { kind: "assert"; cond: Expr; message?: Expr; span: Span }
@@ -300,6 +328,7 @@ export type Expr =
   | { kind: "cd"; dir: Expr; body: Stmt[]; span: Span }
   | { kind: "transact"; mode: "transact" | "sandbox"; body: Stmt[]; span: Span }
   | { kind: "within"; budget: Array<{ key: string; value: Expr }>; body: Stmt[]; span: Span }
+  | { kind: "with_ctx"; contexts: PolicyRef[]; body: Stmt[]; span: Span }
   | { kind: "try_propagate"; expr: Expr; span: Span }
   | { kind: "start"; target?: string; inputs?: Expr; withOpts?: Array<{ key: string; value: Expr }>; span: Span }
   | { kind: "try"; expr: Expr; span: Span }
