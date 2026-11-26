@@ -1612,6 +1612,7 @@ function createRuntime(
       if (fn === "round") return Math.round(Number(args[0]));
       if (fn === "min") return Math.min(...args.map(Number));
       if (fn === "max") return Math.max(...args.map(Number));
+      if (fn === "pow") return Math.pow(Number(args[0]), Number(args[1]));
     }
 
     if (ns === "stream") {
@@ -1921,7 +1922,56 @@ function createRuntime(
         case "json":
           return JSON.parse(toText(target));
         case "has":
+          if (Array.isArray(target)) return target.includes(args[1]);
+          if (target && typeof target === "object" && !(target instanceof Uint8Array)) {
+            return Object.prototype.hasOwnProperty.call(target, String(args[1] ?? ""));
+          }
           return toText(target).includes(String(args[1] ?? ""));
+        case "indexOf": {
+          const s = toText(target);
+          const sub = String(args[1] ?? "");
+          const from = args[2] !== undefined ? Number(args[2]) : 0;
+          return s.indexOf(sub, from);
+        }
+        case "charCode": {
+          const s = toText(target);
+          const idx = Number(args[1] ?? 0);
+          return idx >= 0 && idx < s.length ? s.charCodeAt(idx) : -1;
+        }
+        case "matches": {
+          const s = toText(target);
+          const pat = String(args[1] ?? "");
+          return new RegExp(pat).test(s);
+        }
+        case "isInt":
+          return /^-?\d+$/.test(toText(target));
+        case "uriEncode":
+          return encodeURIComponent(toText(target));
+        case "uriDecode": {
+          const s = toText(target);
+          try { return decodeURIComponent(s); } catch { return s; }
+        }
+        case "set": {
+          const key = String(args[1] ?? "");
+          if (key === "__proto__" || key === "constructor" || key === "prototype") {
+            return target && typeof target === "object" ? { ...(target as Record<string, unknown>) } : {};
+          }
+          const copy: Record<string, unknown> =
+            target && typeof target === "object" && !Array.isArray(target)
+              ? { ...(target as Record<string, unknown>) }
+              : {};
+          copy[key] = args[2];
+          return copy;
+        }
+        case "del": {
+          const key = String(args[1] ?? "");
+          const copy: Record<string, unknown> =
+            target && typeof target === "object" && !Array.isArray(target)
+              ? { ...(target as Record<string, unknown>) }
+              : {};
+          delete copy[key];
+          return copy;
+        }
         case "before": {
           const s = toText(target);
           const d = String(args[1] ?? "");
@@ -1935,10 +1985,10 @@ function createRuntime(
           return idx >= 0 ? s.slice(idx + d.length) : "";
         }
         case "slice": {
-          const s = toText(target);
           const start = Number(args[1] ?? 0);
           const end = args[2] !== undefined ? Number(args[2]) : undefined;
-          return s.slice(start, end);
+          if (Array.isArray(target)) return target.slice(start, end);
+          return toText(target).slice(start, end);
         }
         case "split":
           return toText(target).split(String(args[1] ?? ""));

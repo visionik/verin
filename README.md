@@ -100,6 +100,7 @@ Think of StateScript as your **verifiable, durable, sandboxed control plane** �
 - [**StateScript Whitepaper**](./docs/whitepaper.md) — TL;DR, problems solved, 10 pillars with analogies, Mermaid diagrams, user stories, glossary, and 5 compile-verified examples.
 - [**Agent Primer (`statescript skill`)**](./docs/AGENT_PRIMER.md) — ~1,000-token EBNF + 5 Laws + stdlib + examples spec for AI agents.
 - [**Standard Packages**](./packages/) — `use acp/client`, `use mcp/client`, `use http/router`, `use slack/approval`.
+- [**10 Real-World Library Ports**](./ports/README.md) — MIT/ISC/BSD ports (`gobreaker`, `eventsource-parser`, `node-retry`, `cookie`, `dotenv`, `ini`, `compare-versions`, `quick-lru`, `token-bucket`, `redis-parser`) with SLOC/complexity benchmarks & upstream bug fixes.
 - [**Examples**](./examples/) — `01-hello.st` through `14-acp-client.st` + `lib/http.st`.
 - [**Architecture, Spec, Security, Protocols & Platform Docs**](./docs/) — deep design specs and [`JOURNAL.md`](./JOURNAL.md).
 
@@ -108,7 +109,7 @@ Think of StateScript as your **verifiable, durable, sandboxed control plane** �
 ## CLI Quickstart (Zero Dependencies, Node 22+)
 
 ```bash
-# Run the full test suite (81 tests)
+# Run the full test suite (91 tests)
 npm test
 
 # Print the ~1,000-token Agent Primer
@@ -141,4 +142,4 @@ node src/cli.ts lsp
 
 ## Status
 
-**v0.3.0** — Complete zero-dependency TypeScript compiler → standalone `.wasm` binary emitter + host runtime + structured concurrency (`parallel`/`race`/`par`) + durable `under` + parameterized `view`s + list match destructuring + formal verifier + LSP + interactive Playground (**81/81 tests passing**).
+**v0.3.0** — Complete zero-dependency TypeScript compiler → standalone `.wasm` binary emitter + host runtime + structured concurrency (`parallel`/`race`/`par`) + durable `under` + parameterized `view`s + list match destructuring + formal verifier + LSP + interactive Playground + 10 real-world library ports (**91/91 tests passing**).
