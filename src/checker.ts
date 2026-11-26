@@ -72,6 +72,7 @@ export interface CheckedProgram {
   stateIds: Map<string, number>;
   eventIds: Map<string, number>;
   usedFlags: Array<{ key: string; span: Span }>;
+  implicitTerminalState?: string;
   manifest: CapabilityManifest;
   symbols: SymbolIndex;
   diagnostics: Diagnostic[];
@@ -168,8 +169,6 @@ export function check(rawProgram: Program): CheckedProgram {
     };
   }
 
-  effectiveProgram = desugarRepeats(effectiveProgram, diagnostics);
-
   for (const m of rawProgram.machines) {
     symbols.defs.push({
       name: m.name,
@@ -237,8 +236,10 @@ export function check(rawProgram: Program): CheckedProgram {
 
   let states: StateDecl[];
   let initialState: string;
+  let implicitTerminalState: string | undefined;
 
-  if (effectiveProgram.states.length === 0) {
+  const isImplicitLevel1 = effectiveProgram.states.length === 0;
+  if (isImplicitLevel1) {
     const mainState: StateDecl = {
       name: "__main__",
       isFinal: false,
@@ -265,10 +266,16 @@ export function check(rawProgram: Program): CheckedProgram {
     };
     states = [mainState, doneState];
     initialState = "__main__";
+    implicitTerminalState = "__main__";
   } else {
     states = effectiveProgram.states;
     initialState = effectiveProgram.initialState ?? states[0].name;
   }
+
+  const desugared = desugarRepeats(effectiveProgram, states, implicitTerminalState, diagnostics);
+  effectiveProgram = desugared.program;
+  states = desugared.states;
+  implicitTerminalState = desugared.implicitTerminalState;
 
   const stateIds = new Map<string, number>();
   const stateByName = new Map<string, StateDecl>();
@@ -644,13 +651,208 @@ export function check(rawProgram: Program): CheckedProgram {
     stateIds,
     eventIds,
     usedFlags,
+    implicitTerminalState,
     manifest,
     symbols,
     diagnostics,
   };
 }
 
-function stmtContainsRepeat(stmts: Stmt[]): { hasRepeat: boolean; needsCounter: boolean } {
+function stmtsAlwaysExit(stmts: Stmt[]): boolean {
+  for (const s of stmts) {
+    if (s.kind === "return" || s.kind === "transition") return true;
+  }
+  return false;
+}
+
+function collectAssignedVars(stmts: Stmt[], out = new Set<string>()): Set<string> {
+  const walkExpr = (e: Expr) => {
+    if (e.kind === "match") {
+      for (const arm of e.arms) collectAssignedVars(arm.body, out);
+    } else if (e.kind === "cd") {
+      collectAssignedVars(e.body, out);
+    }
+  };
+  for (const s of stmts) {
+    if (s.kind === "assign") out.add(s.name);
+    else if (s.kind === "if") {
+      collectAssignedVars(s.thenBranch, out);
+      collectAssignedVars(s.elseBranch, out);
+    } else if (s.kind === "for") {
+      collectAssignedVars(s.body, out);
+    } else if (s.kind === "repeat") {
+      if (s.body) collectAssignedVars(s.body, out);
+      if (s.fallbackBlock) collectAssignedVars(s.fallbackBlock, out);
+    } else if (s.kind === "expr") {
+      walkExpr(s.expr);
+    }
+  }
+  return out;
+}
+
+function collectReferencedVars(stmts: Stmt[], extraExprs: Expr[] = [], out = new Set<string>()): Set<string> {
+  const walkExpr = (e: Expr) => {
+    switch (e.kind) {
+      case "ident":
+        out.add(e.name);
+        return;
+      case "string":
+        for (const p of e.parts) if (p.kind === "expr") walkExpr(p.expr);
+        return;
+      case "shell":
+        for (const p of e.parts) if (p.kind === "expr") walkExpr(p.expr);
+        return;
+      case "list":
+        for (const it of e.items) walkExpr(it);
+        return;
+      case "record":
+        for (const ent of e.entries) walkExpr(ent.value);
+        return;
+      case "prop":
+        walkExpr(e.object);
+        return;
+      case "index":
+        walkExpr(e.object);
+        walkExpr(e.index);
+        return;
+      case "call":
+        walkExpr(e.callee);
+        for (const a of e.args) walkExpr(a);
+        for (const na of e.namedArgs) walkExpr(na.value);
+        return;
+      case "cd":
+        walkExpr(e.dir);
+        collectReferencedVars(e.body, [], out);
+        return;
+      case "try":
+      case "unary":
+        walkExpr(e.expr);
+        return;
+      case "binary":
+        walkExpr(e.left);
+        walkExpr(e.right);
+        return;
+      case "range":
+        walkExpr(e.start);
+        walkExpr(e.end);
+        return;
+      case "ternary":
+        walkExpr(e.cond);
+        walkExpr(e.thenExpr);
+        walkExpr(e.elseExpr);
+        return;
+      case "lambda":
+        walkExpr(e.body);
+        return;
+      case "match":
+        walkExpr(e.subject);
+        for (const arm of e.arms) {
+          if (arm.guard) walkExpr(arm.guard);
+          collectReferencedVars(arm.body, [], out);
+        }
+        return;
+      case "pipe":
+        walkExpr(e.left);
+        if (e.stage.kind === "shell") {
+          for (const p of e.stage.parts) if (p.kind === "expr") walkExpr(p.expr);
+        } else if (e.stage.kind === "verb") {
+          for (const a of e.stage.args) walkExpr(a);
+          for (const na of e.stage.namedArgs) walkExpr(na.value);
+        } else {
+          walkExpr(e.stage.body);
+        }
+        return;
+    }
+  };
+  for (const e of extraExprs) walkExpr(e);
+  for (const s of stmts) {
+    switch (s.kind) {
+      case "assign":
+        if (s.op === "+=" || s.op === "-=") out.add(s.name);
+        walkExpr(s.value);
+        break;
+      case "var":
+        walkExpr(s.decl.init);
+        break;
+      case "transition":
+        for (const a of s.target.args) walkExpr(a);
+        break;
+      case "emit":
+        for (const a of s.args) walkExpr(a);
+        break;
+      case "assert":
+        walkExpr(s.cond);
+        if (s.message) walkExpr(s.message);
+        break;
+      case "return":
+        if (s.value) walkExpr(s.value);
+        break;
+      case "if":
+        walkExpr(s.cond);
+        collectReferencedVars(s.thenBranch, [], out);
+        collectReferencedVars(s.elseBranch, [], out);
+        break;
+      case "for":
+        walkExpr(s.iterable);
+        collectReferencedVars(s.body, [], out);
+        break;
+      case "repeat":
+        if (s.body) collectReferencedVars(s.body, [], out);
+        if (s.args) for (const a of s.args) walkExpr(a);
+        if (s.until) walkExpr(s.until);
+        if (s.max) walkExpr(s.max);
+        if (s.fallback) for (const a of s.fallback.args) walkExpr(a);
+        if (s.fallbackBlock) collectReferencedVars(s.fallbackBlock, [], out);
+        break;
+      case "expr":
+        walkExpr(s.expr);
+        break;
+    }
+  }
+  return out;
+}
+
+function resetCounterOnExit(stmts: Stmt[], counterVar: string, stayStates: Set<string>): Stmt[] {
+  const out: Stmt[] = [];
+  for (const s of stmts) {
+    if (s.kind === "transition") {
+      if (!stayStates.has(s.target.state)) {
+        out.push({
+          kind: "assign",
+          name: counterVar,
+          op: "=",
+          value: { kind: "int", value: 0, span: s.span },
+          span: s.span,
+        });
+      }
+      out.push(s);
+    } else if (s.kind === "if") {
+      out.push({
+        ...s,
+        thenBranch: resetCounterOnExit(s.thenBranch, counterVar, stayStates),
+        elseBranch: resetCounterOnExit(s.elseBranch, counterVar, stayStates),
+      });
+    } else if (s.kind === "for") {
+      out.push({ ...s, body: resetCounterOnExit(s.body, counterVar, stayStates) });
+    } else if (s.kind === "expr" && s.expr.kind === "match") {
+      out.push({
+        ...s,
+        expr: {
+          ...s.expr,
+          arms: s.expr.arms.map((arm) => ({
+            ...arm,
+            body: resetCounterOnExit(arm.body, counterVar, stayStates),
+          })),
+        },
+      });
+    } else {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function stmtContainsStateRepeat(stmts: Stmt[]): { hasRepeat: boolean; needsCounter: boolean } {
   let hasRepeat = false;
   let needsCounter = false;
   const walkExpr = (e: Expr) => {
@@ -662,7 +864,7 @@ function stmtContainsRepeat(stmts: Stmt[]): { hasRepeat: boolean; needsCounter: 
   };
   const walkStmts = (list: Stmt[]) => {
     for (const s of list) {
-      if (s.kind === "repeat") {
+      if (s.kind === "repeat" && s.body === undefined) {
         hasRepeat = true;
         if (s.max !== undefined || s.backoffFactor !== undefined) needsCounter = true;
       } else if (s.kind === "if") {
@@ -679,28 +881,291 @@ function stmtContainsRepeat(stmts: Stmt[]): { hasRepeat: boolean; needsCounter: 
   return { hasRepeat, needsCounter };
 }
 
-function desugarRepeats(prog: Program, diagnostics: Diagnostic[]): Program {
+function desugarRepeats(
+  prog: Program,
+  inputStates: StateDecl[],
+  initialImplicitTerminal: string | undefined,
+  diagnostics: Diagnostic[],
+): { program: Program; states: StateDecl[]; implicitTerminalState?: string } {
   const newVars = [...prog.vars];
-  const synthesizedStates: StateDecl[] = [];
+  let implicitTerminalState = initialImplicitTerminal;
+  const knownNonLocal = new Set<string>([
+    ...newVars.map((v) => v.name),
+    ...prog.inputs.map((i) => i.name),
+    ...prog.secrets.map((s) => s.name),
+  ]);
 
-  const newStates = prog.states.map((st) => {
+  const ensureDurableVar = (name: string, span: Span, init: Expr = { kind: "null", span }) => {
+    if (knownNonLocal.has(name)) return;
+    knownNonLocal.add(name);
+    newVars.push({ name, sealed: false, init, span });
+  };
+
+  // Pass 1: Lower block-form `repeat { ... }` into durable continuation states (works in Level-1 scripts & states!)
+  let blockRepeatCounter = 0;
+  const workStates: StateDecl[] = inputStates.map((st) => ({
+    ...st,
+    entry: [...st.entry],
+    body: [...st.body],
+    exit: [...st.exit],
+    onHandlers: st.onHandlers.map((h) => ({ ...h, action: [...h.action] })),
+    timers: st.timers.map((t) => ({ ...t, action: [...t.action] })),
+  }));
+
+  const lowerBlockRepeatInStmts = (
+    ownerState: StateDecl,
+    stmts: Stmt[],
+    isStateBody: boolean,
+  ): { stmts: Stmt[]; added: StateDecl[] } => {
+    const idx = stmts.findIndex((s) => s.kind === "repeat" && s.body !== undefined);
+    if (idx === -1) return { stmts, added: [] };
+
+    const rep = stmts[idx] as Extract<Stmt, { kind: "repeat" }>;
+    const before = stmts.slice(0, idx);
+    const after = stmts.slice(idx + 1);
+    const added: StateDecl[] = [];
+
+    if (
+      rep.afterMs === undefined &&
+      (rep.backoffFactor !== undefined ||
+        rep.backoffCapMs !== undefined ||
+        rep.jitterPercent !== undefined ||
+        rep.jitterMs !== undefined)
+    ) {
+      diagnostics.push({
+        severity: "error",
+        message: "'repeat' backoff/cap/jitter requires an 'after <duration>' clause",
+        span: rep.span,
+      });
+    }
+
+    const repId = blockRepeatCounter++;
+    const loopName = `__${ownerState.name}_repeat_${repId}`;
+    const afterName = `__${ownerState.name}_repeat_${repId}_after`;
+    const waitName = `__${ownerState.name}_repeat_${repId}_wait`;
+
+    // Auto-promote local variables crossing the durable repeat boundary into root vars!
+    const stateParamNames = new Set(ownerState.params.map((p) => p.name));
+    const beforeAssigned = collectAssignedVars(before);
+    const repAndAfterRefs = collectReferencedVars([rep, ...after]);
+    for (const v of beforeAssigned) {
+      if (!stateParamNames.has(v) && repAndAfterRefs.has(v)) {
+        ensureDurableVar(v, rep.span);
+      }
+    }
+    const bodyAssigned = collectAssignedVars(rep.body ?? []);
+    const afterAndFallbackRefs = collectReferencedVars([...after, ...(rep.fallbackBlock ?? [])]);
+    for (const v of bodyAssigned) {
+      if (!stateParamNames.has(v) && afterAndFallbackRefs.has(v)) {
+        ensureDurableVar(v, rep.span);
+      }
+    }
+
+    const needsCounter = rep.max !== undefined || rep.backoffFactor !== undefined;
+    const counterVar = needsCounter ? `__${ownerState.name}_repeat_${repId}_count` : undefined;
+    if (counterVar) {
+      ensureDurableVar(counterVar, rep.span, { kind: "int", value: 0, span: rep.span });
+    }
+
+    const forwardParams: Expr[] = ownerState.params.map((p) => ({
+      kind: "ident",
+      name: p.name,
+      span: rep.span,
+    }));
+
+    const fallbackExits = Boolean(rep.fallback) || (rep.fallbackBlock !== undefined && stmtsAlwaysExit(rep.fallbackBlock));
+    const hasTrailingHandlers = isStateBody && (ownerState.onHandlers.length > 0 || ownerState.timers.length > 0);
+    const needsAfterState =
+      after.length > 0 ||
+      rep.until !== undefined ||
+      (rep.max !== undefined && !fallbackExits) ||
+      hasTrailingHandlers;
+
+    const stayStates = new Set<string>([loopName, waitName]);
+    const loopBody: Stmt[] = counterVar
+      ? resetCounterOnExit(rep.body ?? [], counterVar, stayStates)
+      : [...(rep.body ?? [])];
+
+    if (rep.until) {
+      loopBody.push({
+        kind: "if",
+        cond: rep.until,
+        thenBranch: [
+          ...(counterVar
+            ? [{ kind: "assign" as const, name: counterVar, op: "=" as const, value: { kind: "int" as const, value: 0, span: rep.span }, span: rep.span }]
+            : []),
+          { kind: "transition", target: { state: afterName, args: forwardParams, span: rep.span }, span: rep.span },
+        ],
+        elseBranch: [],
+        span: rep.span,
+      });
+    }
+
+    if (counterVar) {
+      loopBody.push({
+        kind: "assign",
+        name: counterVar,
+        op: "+=",
+        value: { kind: "int", value: 1, span: rep.span },
+        span: rep.span,
+      });
+    }
+
+    if (rep.max && counterVar) {
+      const maxBranch: Stmt[] = [
+        { kind: "assign", name: counterVar, op: "=", value: { kind: "int", value: 0, span: rep.span }, span: rep.span },
+      ];
+      if (rep.fallback) {
+        maxBranch.push({ kind: "transition", target: rep.fallback, span: rep.fallback.span });
+      } else if (rep.fallbackBlock) {
+        maxBranch.push(...rep.fallbackBlock);
+        if (!stmtsAlwaysExit(rep.fallbackBlock) && needsAfterState) {
+          maxBranch.push({ kind: "transition", target: { state: afterName, args: forwardParams, span: rep.span }, span: rep.span });
+        }
+      } else if (needsAfterState) {
+        maxBranch.push({ kind: "transition", target: { state: afterName, args: forwardParams, span: rep.span }, span: rep.span });
+      }
+      loopBody.push({
+        kind: "if",
+        cond: {
+          kind: "binary",
+          op: ">=",
+          left: { kind: "ident", name: counterVar, span: rep.span },
+          right: rep.max,
+          span: rep.span,
+        },
+        thenBranch: maxBranch,
+        elseBranch: [],
+        span: rep.span,
+      });
+    }
+
+    if (rep.afterMs !== undefined) {
+      added.push({
+        name: waitName,
+        isFinal: false,
+        params: ownerState.params.map((p) => ({ ...p })),
+        vars: [],
+        entry: [],
+        exit: [],
+        body: [],
+        onHandlers: [],
+        timers: [
+          {
+            kind: "after",
+            durationMs: rep.afterMs,
+            durationRaw: rep.afterRaw ?? `${rep.afterMs}ms`,
+            backoffFactor: rep.backoffFactor,
+            backoffCapMs: rep.backoffCapMs,
+            jitterPercent: rep.jitterPercent,
+            jitterMs: rep.jitterMs,
+            attemptVar: counterVar,
+            action: [],
+            target: { state: loopName, args: forwardParams, span: rep.span },
+            span: rep.span,
+          },
+        ],
+        span: rep.span,
+      });
+      loopBody.push({
+        kind: "transition",
+        target: { state: waitName, args: forwardParams, span: rep.span },
+        span: rep.span,
+      });
+    } else {
+      loopBody.push({
+        kind: "transition",
+        target: { state: loopName, args: forwardParams, span: rep.span },
+        span: rep.span,
+      });
+    }
+
+    added.push({
+      name: loopName,
+      isFinal: false,
+      params: ownerState.params.map((p) => ({ ...p })),
+      vars: [],
+      entry: [],
+      exit: [],
+      body: loopBody,
+      onHandlers: [],
+      timers: [],
+      span: rep.span,
+    });
+
+    if (needsAfterState) {
+      const afterBody = [...after];
+      if (!isStateBody && !stmtsAlwaysExit(afterBody)) {
+        afterBody.push({
+          kind: "transition",
+          target: { state: ownerState.name, args: forwardParams, span: rep.span },
+          span: rep.span,
+        });
+      }
+      added.push({
+        name: afterName,
+        isFinal: false,
+        params: ownerState.params.map((p) => ({ ...p })),
+        vars: [],
+        entry: [],
+        exit: [],
+        body: afterBody,
+        onHandlers: isStateBody ? ownerState.onHandlers : [],
+        timers: isStateBody ? ownerState.timers : [],
+        span: rep.span,
+      });
+      if (isStateBody) {
+        ownerState.onHandlers = [];
+        ownerState.timers = [];
+        if (implicitTerminalState === ownerState.name) {
+          implicitTerminalState = afterName;
+        }
+      }
+    }
+
+    const rewrittenStmts: Stmt[] = [
+      ...before,
+      ...(counterVar
+        ? [{ kind: "assign" as const, name: counterVar, op: "=" as const, value: { kind: "int" as const, value: 0, span: rep.span }, span: rep.span }]
+        : []),
+      { kind: "transition", target: { state: loopName, args: forwardParams, span: rep.span }, span: rep.span },
+    ];
+    return { stmts: rewrittenStmts, added };
+  };
+
+  for (let i = 0; i < workStates.length; i++) {
+    const st = workStates[i];
+    const bodyRes = lowerBlockRepeatInStmts(st, st.body, true);
+    st.body = bodyRes.stmts;
+    for (const ns of bodyRes.added) workStates.push(ns);
+
+    for (const h of st.onHandlers) {
+      const hRes = lowerBlockRepeatInStmts(st, h.action, false);
+      h.action = hRes.stmts;
+      for (const ns of hRes.added) workStates.push(ns);
+    }
+    for (const t of st.timers) {
+      const tRes = lowerBlockRepeatInStmts(st, t.action, false);
+      t.action = tRes.stmts;
+      for (const ns of tRes.added) workStates.push(ns);
+    }
+  }
+
+  // Pass 2: Lower state-level `repeat` (no block body) inside each state
+  const synthesizedStates: StateDecl[] = [];
+  const newStates = workStates.map((st) => {
     const allStmts: Stmt[] = [
       ...st.entry,
       ...st.body,
       ...st.onHandlers.flatMap((h) => h.action),
       ...st.timers.flatMap((t) => t.action),
     ];
-    const scan = stmtContainsRepeat(allStmts);
+    const scan = stmtContainsStateRepeat(allStmts);
     if (!scan.hasRepeat) return st;
 
     const counterVar = scan.needsCounter ? `__${st.name}_repeats` : undefined;
-    if (counterVar && !newVars.some((v) => v.name === counterVar)) {
-      newVars.push({
-        name: counterVar,
-        sealed: false,
-        init: { kind: "int", value: 0, span: st.span },
-        span: st.span,
-      });
+    if (counterVar) {
+      ensureDurableVar(counterVar, st.span, { kind: "int", value: 0, span: st.span });
     }
 
     let waitIdx = 0;
@@ -734,7 +1199,7 @@ function desugarRepeats(prog: Program, diagnostics: Diagnostic[]): Program {
           out.push(s);
           continue;
         }
-        if (s.kind === "repeat") {
+        if (s.kind === "repeat" && s.body === undefined) {
           if (
             s.afterMs === undefined &&
             (s.backoffFactor !== undefined ||
@@ -763,7 +1228,7 @@ function desugarRepeats(prog: Program, diagnostics: Diagnostic[]): Program {
             });
           }
 
-          if (s.max && s.fallback && counterVar) {
+          if (s.max && (s.fallback || s.fallbackBlock) && counterVar) {
             out.push({
               kind: "if",
               cond: {
@@ -781,7 +1246,9 @@ function desugarRepeats(prog: Program, diagnostics: Diagnostic[]): Program {
                   value: { kind: "int", value: 0, span: s.span },
                   span: s.span,
                 },
-                { kind: "transition", target: s.fallback, span: s.fallback.span },
+                ...(s.fallback
+                  ? [{ kind: "transition" as const, target: s.fallback, span: s.fallback.span }]
+                  : s.fallbackBlock ?? []),
               ],
               elseBranch: [],
               span: s.span,
@@ -888,10 +1355,15 @@ function desugarRepeats(prog: Program, diagnostics: Diagnostic[]): Program {
     };
   });
 
+  const finalStates = [...newStates, ...synthesizedStates];
   return {
-    ...prog,
-    vars: newVars,
-    states: [...newStates, ...synthesizedStates],
+    program: {
+      ...prog,
+      vars: newVars,
+      ...(prog.states.length > 0 ? { states: finalStates } : {}),
+    },
+    states: finalStates,
+    implicitTerminalState,
   };
 }
 

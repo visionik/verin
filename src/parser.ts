@@ -743,13 +743,17 @@ class Parser {
 
   private parseRepeatStmt(): Stmt {
     const span = this.expectKeyword("repeat").span;
+    let body: Stmt[] | undefined;
     let args: Expr[] | undefined;
-    if (this.check("(")) {
+    if (this.check("{")) {
+      body = this.parseBlock();
+    } else if (this.check("(")) {
       args = [];
       const named: Array<{ name: string; value: Expr }> = [];
       this.parseCallArgs(args, named);
     }
 
+    let until: Expr | undefined;
     let afterMs: number | undefined;
     let afterRaw: string | undefined;
     let backoffFactor: number | undefined;
@@ -758,15 +762,49 @@ class Parser {
     let jitterMs: number | undefined;
     let max: Expr | undefined;
     let fallback: TransitionTarget | undefined;
+    let fallbackBlock: Stmt[] | undefined;
 
-    while (
-      this.isKeyword("after") ||
-      this.isKeyword("backoff") ||
-      this.isKeyword("cap") ||
-      this.isKeyword("jitter") ||
-      this.isKeyword("max")
-    ) {
-      if (this.isKeyword("after")) {
+    const nextClauseAhead = (): boolean => {
+      if (
+        this.isKeyword("until") ||
+        this.isKeyword("after") ||
+        this.isKeyword("backoff") ||
+        this.isKeyword("cap") ||
+        this.isKeyword("jitter") ||
+        this.isKeyword("max") ||
+        this.isKeyword("else")
+      ) {
+        return true;
+      }
+      if (body !== undefined) {
+        let off = 0;
+        while (this.peek(off).kind === "newline") off++;
+        if (off === 0) return false;
+        const tok = this.peek(off);
+        if (tok.kind !== "ident") return false;
+        if (["until", "backoff", "cap", "jitter", "max", "else"].includes(tok.value)) {
+          return true;
+        }
+        if (tok.value === "after" && this.peek(off + 1).kind === "duration") {
+          const afterDur = this.peek(off + 2);
+          if (
+            afterDur.kind !== "->" &&
+            afterDur.kind !== "{" &&
+            !(afterDur.kind === "ident" && afterDur.value === "when")
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    while (nextClauseAhead()) {
+      this.skipNewlines();
+      if (this.isKeyword("until")) {
+        this.advance();
+        until = this.parseExpr();
+      } else if (this.isKeyword("after")) {
         this.advance();
         const durTok = this.expect("duration");
         afterRaw = durTok.value;
@@ -805,16 +843,33 @@ class Parser {
       } else if (this.isKeyword("max")) {
         this.advance();
         max = this.parseExpr();
-        if (!this.check("->")) {
-          throw new ParseError("Expected '-> <state>' fallback target after 'repeat ... max <n>'", this.peek().span);
+        if (this.check("->")) {
+          fallback = this.parseTransitionTarget();
+        } else if (this.check("{")) {
+          fallbackBlock = this.parseBlock();
         }
-        fallback = this.parseTransitionTarget();
+      } else if (this.isKeyword("else")) {
+        this.advance();
+        if (this.check("->")) {
+          fallback = this.parseTransitionTarget();
+        } else {
+          fallbackBlock = this.parseBlock();
+        }
       }
+    }
+
+    if (body === undefined && max !== undefined && !fallback && !fallbackBlock) {
+      throw new ParseError(
+        "Expected '-> <state>' or 'else { ... }' fallback after state-level 'repeat ... max <n>'",
+        span,
+      );
     }
 
     return {
       kind: "repeat",
+      body,
       args,
+      until,
       afterMs,
       afterRaw,
       backoffFactor,
@@ -823,6 +878,7 @@ class Parser {
       jitterMs,
       max,
       fallback,
+      fallbackBlock,
       span,
     };
   }

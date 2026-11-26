@@ -1229,7 +1229,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
 
   // 2. enter_state(state_id: i32)
   const enterFn = new FnBuilder(1, pool, checked);
-  const isImplicitSingle = checked.program.states.length === 0;
+  const terminalStateName = checked.implicitTerminalState;
   enterFn.emitBrTableSwitch(
     0,
     checked.states.map((st) => () => {
@@ -1252,10 +1252,11 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
         enterFn.call(FN.set_durable);
       }
       if (st.entry.length > 0) enterFn.emitStmts(st.entry);
+      const isTerminal = terminalStateName !== undefined && st.name === terminalStateName;
       if (st.body.length > 0) {
-        enterFn.emitStmts(st.body, isImplicitSingle && st.name === "__main__");
+        enterFn.emitStmts(st.body, isTerminal);
       }
-      if (isImplicitSingle && st.name === "__main__") {
+      if (isTerminal) {
         enterFn.call(FN.has_transitioned);
         enterFn.emit(OP_I32_CONST, ...sleb32(0));
         enterFn.emit(OP_I32_EQ);

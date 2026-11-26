@@ -331,3 +331,108 @@ final state done
   assert.equal(unboundedCheck.ok, false);
   assert.equal(unboundedCheck.violation?.kind, "liveness_cycle");
 });
+
+test("8. block repeat { ... } works in Level-1 scripts with immediate first run, backoff+jitter, auto-promoted vars, and continuation", () => {
+  const src = `
+use sh, pty
+
+url = "http://localhost:8080/health"
+
+repeat {
+  res = try $` + "`curl -sf $url`" + `
+} until res.ok after 2s backoff 2x cap 5s jitter 20% max 4 else {
+  return "timed out"
+}
+
+pty.write("healthy:" + res.stdout)
+return res.stdout
+`;
+
+  const { wasm } = compile(src);
+  const shMocks = {
+    "curl -sf http://localhost:8080/health": [
+      { ok: false, code: 7, stderr: "refused" },
+      { ok: false, code: 7, stderr: "refused" },
+      { ok: true, code: 0, stdout: "OK" },
+    ],
+  };
+
+  // Attempt 1 runs immediately at t=0, fails, schedules jittered wait around 2000ms
+  let cur = initMachine(wasm, {}, { allow: ["sh", "pty"], shMocks, seed: "blk-1" });
+  assert.equal(cur.done, false);
+  const t1 = cur.snapshot.waiting!.timers[0];
+  assert.equal(t1.baseDurationMs, 2000);
+  assert.ok(t1.durationMs >= 1600 && t1.durationMs <= 2400);
+
+  // Attempt 2 runs after wait 1, fails, schedules jittered wait around 4000ms
+  cur = stepMachine(wasm, cur.snapshot, { name: t1.id }, { allow: ["sh", "pty"], shMocks: { "curl -sf http://localhost:8080/health": { ok: false, code: 7 } }, seed: "blk-1" });
+  assert.equal(cur.done, false);
+  const t2 = cur.snapshot.waiting!.timers[0];
+  assert.equal(t2.baseDurationMs, 4000);
+  assert.ok(t2.durationMs >= 3200 && t2.durationMs <= 4800);
+
+  // Attempt 3 succeeds -> exits repeat -> runs continuation code with `res.stdout`!
+  cur = stepMachine(wasm, cur.snapshot, { name: t2.id }, { allow: ["sh", "pty"], shMocks: { "curl -sf http://localhost:8080/health": { ok: true, code: 0, stdout: "OK" } }, seed: "blk-1" });
+  assert.equal(cur.done, true);
+  assert.equal(cur.ptyOutput, "healthy:OK");
+  assert.equal(cur.output, "OK");
+});
+
+test("9. block repeat { ... } supports order-independent clauses (`max ... until ... else ...`) without `after`", () => {
+  const src = `
+input target: int = 3
+cursor = 0
+repeat {
+  cursor += 1
+} max 5 until cursor == target else {
+  return "truncated:" + str(cursor)
+}
+return "reached:" + str(cursor)
+`;
+
+  const { wasm } = compile(src);
+  assert.equal(initMachine(wasm, { target: 3 }).output, "reached:3");
+  assert.equal(initMachine(wasm, { target: 99 }).output, "truncated:5");
+});
+
+test("10. block repeat { ... } works inside explicit statechart states with `else -> target` and sequential repeats", () => {
+  const src = `
+use sh
+
+state deploying {
+  step = 0
+  repeat {
+    step += 1
+  } until step == 2
+
+  repeat {
+    res = try $` + "`healthcheck`" + `
+  } max 3 until res.ok after 1s else -> rollback
+
+  -> done(step)
+}
+
+final state done(steps)
+final state rollback
+`;
+
+  const { wasm } = compile(src);
+
+  // First repeat completes synchronously (step == 2), second repeat fails attempt 1 -> waits 1s
+  let cur = initMachine(wasm, {}, { allow: ["sh"], shMocks: { healthcheck: { ok: false, code: 1 } } });
+  assert.equal(cur.done, false);
+  assert.equal(cur.snapshot.waiting?.timers[0]?.durationMs, 1000);
+
+  // Succeed on attempt 2 -> transitions to done(2)
+  const okRes = stepMachine(wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id }, { allow: ["sh"], shMocks: { healthcheck: { ok: true, code: 0 } } });
+  assert.equal(okRes.snapshot.state, "done");
+  assert.equal(okRes.output, 2);
+
+  // Or fail attempts 2 and 3 -> hits max 3 -> transitions to rollback!
+  let failCur = cur;
+  for (let i = 0; i < 2; i++) {
+    failCur = stepMachine(wasm, failCur.snapshot, { name: failCur.snapshot.waiting!.timers[0].id }, { allow: ["sh"], shMocks: { healthcheck: { ok: false, code: 1 } } });
+  }
+  assert.equal(failCur.snapshot.state, "rollback");
+  assert.equal(failCur.done, true);
+});

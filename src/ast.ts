@@ -206,7 +206,9 @@ export type Stmt =
   | { kind: "transition"; target: TransitionTarget; span: Span }
   | {
       kind: "repeat";
+      body?: Stmt[];
       args?: Expr[];
+      until?: Expr;
       afterMs?: number;
       afterRaw?: string;
       backoffFactor?: number;
@@ -215,6 +217,7 @@ export type Stmt =
       jitterMs?: number;
       max?: Expr;
       fallback?: TransitionTarget;
+      fallbackBlock?: Stmt[];
       span: Span;
     }
   | { kind: "emit"; port: string; args: Expr[]; span: Span }
