@@ -582,6 +582,10 @@ function createRuntime(
         if (typeof obj === "string" || Array.isArray(obj)) return alloc(obj.length);
         if (typeof obj === "object") return alloc(Object.keys(obj).length);
       }
+      if (prop === "byteLen") {
+        if (typeof obj === "string") return alloc(Buffer.byteLength(obj, "utf8"));
+        if (obj instanceof Uint8Array) return alloc(obj.byteLength);
+      }
       if (typeof obj === "object" && prop in (obj as Record<string, unknown>)) {
         return alloc((obj as Record<string, unknown>)[prop]);
       }
@@ -600,7 +604,9 @@ function createRuntime(
       assertNotSecret(a);
       assertNotSecret(b);
       switch (op) {
-        case BIN_OP_CODES["+"]: return alloc(typeof a === "string" || typeof b === "string" ? String(a) + String(b) : a + b);
+        case BIN_OP_CODES["+"]:
+          if (Array.isArray(a) && Array.isArray(b)) return alloc([...a, ...b]);
+          return alloc(typeof a === "string" || typeof b === "string" ? String(a) + String(b) : a + b);
         case BIN_OP_CODES["-"]: return alloc(a - b);
         case BIN_OP_CODES["*"]: return alloc(a * b);
         case BIN_OP_CODES["/"]: return alloc(a / b);
@@ -1189,6 +1195,32 @@ function createRuntime(
           return JSON.parse(toText(target));
         case "has":
           return toText(target).includes(String(args[1] ?? ""));
+        case "before": {
+          const s = toText(target);
+          const d = String(args[1] ?? "");
+          const idx = s.indexOf(d);
+          return idx >= 0 ? s.slice(0, idx) : s;
+        }
+        case "after": {
+          const s = toText(target);
+          const d = String(args[1] ?? "");
+          const idx = s.indexOf(d);
+          return idx >= 0 ? s.slice(idx + d.length) : "";
+        }
+        case "slice": {
+          const s = toText(target);
+          const start = Number(args[1] ?? 0);
+          const end = args[2] !== undefined ? Number(args[2]) : undefined;
+          return s.slice(start, end);
+        }
+        case "split":
+          return toText(target).split(String(args[1] ?? ""));
+        case "lower":
+          return toText(target).toLowerCase();
+        case "upper":
+          return toText(target).toUpperCase();
+        case "int":
+          return Math.trunc(Number(target) || 0);
         case "str":
           return toText(target);
         case "uniq":

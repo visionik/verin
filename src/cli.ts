@@ -16,6 +16,7 @@ import {
   emitSmtLib,
   emitLean4,
   emitTlaPlus,
+  serveTcpWasm,
   type Snapshot,
 } from "./index.ts";
 
@@ -24,6 +25,7 @@ function usage(): never {
     [
       "Usage:",
       "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]]",
+      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1]",
       "  statescript check <file.st>",
       "  statescript compile <file.st> [-o out.wasm] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
@@ -60,7 +62,28 @@ function parseScalar(raw: string): unknown {
 }
 
 function runCli(cmd: string, file: string, rest: string[]): void {
-  if (cmd === "check") {
+  if (cmd === "serve") {
+    const src = readFileSync(file, "utf8");
+    const { wasm } = compile(src);
+    let port = 8080;
+    let host = "127.0.0.1";
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--port" && rest[i + 1]) port = Number(rest[++i]);
+      if (rest[i] === "--host" && rest[i + 1]) host = rest[++i];
+    }
+    serveTcpWasm(wasm, {
+      port,
+      host,
+      onLog: (m) => console.error(m),
+    }).then((handle) => {
+      console.log(`StateScript TCP server listening on ${handle.host}:${handle.port} (${file}, ${wasm.byteLength}B wasm)`);
+      const shutdown = () => {
+        handle.close().then(() => process.exit(0));
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    });
+  } else if (cmd === "check") {
     const src = readFileSync(file, "utf8");
     const { checked } = compile(src);
     console.log(JSON.stringify({ ok: true, manifest: checked.manifest, warnings: checked.diagnostics }, null, 2));

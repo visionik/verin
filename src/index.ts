@@ -33,6 +33,7 @@ import {
 import { FlowRunner, flowToMermaid, type FlowRunResult } from "./flow.ts";
 import { simulateWasm, type SimOptions, type SimResult } from "./sim.ts";
 import { LspServer, encodeLspFrame, startStdioLsp, type LspMessage } from "./lsp.ts";
+import { serveTcpWasm, type TcpServerHandle, type TcpServerOptions } from "./tcp-server.ts";
 
 export {
   parse,
@@ -70,6 +71,7 @@ export {
   LspServer,
   encodeLspFrame,
   startStdioLsp,
+  serveTcpWasm,
 };
 
 export type {
@@ -98,6 +100,8 @@ export type {
   VerifyResult,
   CounterexampleStep,
   StreamStats,
+  TcpServerHandle,
+  TcpServerOptions,
 };
 
 export interface CompileResult {
