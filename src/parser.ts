@@ -13,6 +13,7 @@ import type {
   MachineDecl,
   MatchArm,
   MatchPattern,
+  MigrateDecl,
   OnHandler,
   Param,
   PipeStage,
@@ -86,6 +87,7 @@ function emptyProgram(): Program {
     uses: [],
     imports: [],
     fns: [],
+    migrations: [],
     inputs: [],
     vars: [],
     secrets: [],
@@ -214,6 +216,21 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.fns.push(d);
+      } else if (this.isKeyword("version") && (this.peek(1).kind === "string" || this.peek(1).kind === "ident")) {
+        pendingDoc = undefined;
+        this.advance();
+        prog.version = this.advance().value;
+      } else if (this.isKeyword("migrate") && this.isKeyword("from", 1)) {
+        pendingDoc = undefined;
+        const mSpan = this.advance().span;
+        this.expectKeyword("from");
+        const verTok = this.peek();
+        if (verTok.kind !== "ident" && verTok.kind !== "string") {
+          throw new ParseError(`Expected version identifier after 'migrate from', got '${verTok.value}'`, verTok.span);
+        }
+        const fromVersion = this.advance().value;
+        const body = this.parseBlock();
+        prog.migrations.push({ fromVersion, body, span: mSpan });
       } else if (this.isKeyword("input")) {
         const d = this.parseInputDecl();
         d.doc = pendingDoc;
@@ -985,6 +1002,25 @@ class Parser {
       return { kind: "postpone", span: t.span };
     }
 
+    if (this.isKeyword("defer") || this.isKeyword("errdefer")) {
+      const onErrorOnly = this.advance().value === "errdefer";
+      const body = this.check("{") ? this.parseBlock() : [this.parseStmt()];
+      return { kind: "defer", onErrorOnly, body, span: t.span };
+    }
+
+    if (this.isKeyword("commit")) {
+      this.advance();
+      return { kind: "commit", span: t.span };
+    }
+
+    if (this.isKeyword("rollback")) {
+      this.advance();
+      if (this.check("newline") || this.check(";") || this.check("}") || this.check("eof")) {
+        return { kind: "rollback", span: t.span };
+      }
+      return { kind: "rollback", reason: this.parseExpr(), span: t.span };
+    }
+
     if (this.isKeyword("assert")) {
       this.advance();
       const cond = this.parseExpr();
@@ -1210,6 +1246,12 @@ class Parser {
         const namedArgs: Array<{ name: string; value: Expr }> = [];
         this.parseCallArgs(args, namedArgs);
         expr = { kind: "call", callee: expr, args, namedArgs, span };
+      } else if (
+        this.check("?") &&
+        ["newline", ";", "}", ")", ",", "]", "|", "eof"].includes(this.peek(1).kind)
+      ) {
+        const span = this.advance().span;
+        expr = { kind: "try_propagate", expr, span };
       } else {
         break;
       }
@@ -1284,6 +1326,19 @@ class Parser {
       const dir = this.parseExpr();
       const body = this.parseBlock();
       return { kind: "cd", dir, body, span: t.span };
+    }
+
+    if (this.isKeyword("transact") || this.isKeyword("sandbox")) {
+      const mode = this.advance().value as "transact" | "sandbox";
+      const body = this.parseBlock();
+      return { kind: "transact", mode, body, span: t.span };
+    }
+
+    if (this.isKeyword("within")) {
+      this.advance();
+      const budget = this.parseRecordEntries();
+      const body = this.parseBlock();
+      return { kind: "within", budget, body, span: t.span };
     }
 
     if (this.isKeyword("match")) {

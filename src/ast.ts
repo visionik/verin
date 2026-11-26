@@ -34,11 +34,19 @@ export interface FnDecl {
   span: Span;
 }
 
+export interface MigrateDecl {
+  fromVersion: string;
+  body: Stmt[];
+  span: Span;
+}
+
 export interface Program {
   doc?: string;
+  version?: string;
   uses: string[];
   imports: ImportDecl[];
   fns: FnDecl[];
+  migrations: MigrateDecl[];
   inputs: InputDecl[];
   vars: VarDecl[];
   secrets: SecretDecl[];
@@ -240,6 +248,9 @@ export type Stmt =
   | { kind: "emit"; port: string; args: Expr[]; span: Span }
   | { kind: "postpone"; span: Span }
   | { kind: "assert"; cond: Expr; message?: Expr; span: Span }
+  | { kind: "defer"; onErrorOnly: boolean; body: Stmt[]; span: Span }
+  | { kind: "commit"; span: Span }
+  | { kind: "rollback"; reason?: Expr; span: Span }
   | { kind: "return"; value?: Expr; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
   | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; span: Span }
@@ -286,6 +297,9 @@ export type Expr =
   | { kind: "call"; callee: Expr; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; span: Span }
   | { kind: "shell"; parts: ShellPart[]; span: Span }
   | { kind: "cd"; dir: Expr; body: Stmt[]; span: Span }
+  | { kind: "transact"; mode: "transact" | "sandbox"; body: Stmt[]; span: Span }
+  | { kind: "within"; budget: Array<{ key: string; value: Expr }>; body: Stmt[]; span: Span }
+  | { kind: "try_propagate"; expr: Expr; span: Span }
   | { kind: "start"; target?: string; inputs?: Expr; withOpts?: Array<{ key: string; value: Expr }>; span: Span }
   | { kind: "try"; expr: Expr; span: Span }
   | { kind: "unary"; op: "!" | "-"; expr: Expr; span: Span }

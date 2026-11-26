@@ -48,3 +48,13 @@
 - **What:** Built `packages/acp/client.st` (full JSON-RPC 2.0 ACP helpers + Sans-I/O `protocol AcpClient` statechart covering `initialize` → `session/new` → `session/prompt` → streaming `session/update` → `session/request_permission` → `promptDone`), `src/stdio-bridge.ts` (`runStdioProtocol` driving compiled `.wasm` protocols over real child process stdin/stdout pipes), `examples/14-acp-client.st`, and live end-to-end tests in `test/acp-client.test.ts`.
 - **Also:** Switched `node:sqlite` loading in `src/stdlib.ts` to lazy `createRequire` so non-SQLite scripts/tests run without Node 22's SQLite experimental warning.
 - **Why:** Dogfoods `use pkg/sub` package imports, native `fn`, `match`, `postpone`, `invariant`, and `verifyWasm` on a real AI agent protocol.
+
+### Milestone 3 — Track 3: Safety & Durability Primitives (`transact`, `sandbox`, `defer`/`errdefer`, `within`, `?`, `migrate from vN`)
+- **What:** Implemented full parser, checker, WASM codegen, and host runtime support for:
+  - `transact { ... }` (commit by default; rolls back durable vars AND filesystem writes/edits/appends/deletes on `rollback` or failing `?`)
+  - `sandbox { ... }` (discards durable state + filesystem changes by default unless `commit` executes)
+  - `defer` and `errdefer` (LIFO scope-exit cleanup with per-statement armed flags so unreached defers after an early error never run — full Saga compensation!)
+  - Postfix `?` error propagation operator (coexists unambiguously with ternary `cond ? a : b`)
+  - `within { fuel, calls, time } { ... }` monotonic host-enforced resource budgets
+  - `version vN` + `migrate from vN { ... }` compiled into WASM export `migrate_state(idx)` + host `migrateMachine()` with hash-chained journal audit entries.
+- **Why:** Completes StateScript's signature durable-workflow safety guarantees directly inside compiled `.wasm`.

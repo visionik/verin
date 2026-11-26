@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from "node:fs";
 import { resolve, relative, join } from "node:path";
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
 import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
@@ -70,7 +70,7 @@ export interface EmittedEvent {
 
 export interface JournalEntry {
   seq: number;
-  kind: "init" | "transition" | "refusal" | "finish" | "cancel" | "postpone" | "flag_exposure";
+  kind: "init" | "transition" | "refusal" | "finish" | "cancel" | "postpone" | "flag_exposure" | "migrate";
   fromState?: string;
   toState?: string;
   event?: string;
@@ -206,6 +206,7 @@ interface WasmExports {
   handle_event: (stateId: number, eventId: number) => number;
   check_invariants: () => number;
   check_eventually?: () => number;
+  migrate_state?: (fromIdx: number) => void;
 }
 
 interface CachedWasmModule {
@@ -607,6 +608,60 @@ export function createLiveMachine(
   };
 }
 
+export function migrateMachine(
+  newWasmBytes: Uint8Array,
+  oldSnapshot: Snapshot,
+  options: HostOptions = {},
+): StepResult {
+  const cached = getCompiledModule(newWasmBytes);
+  const manifest = cached.manifest;
+  enforceCapabilities(manifest, options.allow);
+
+  const snapshot: Snapshot = JSON.parse(JSON.stringify(oldSnapshot)) as Snapshot;
+  if (!Array.isArray(snapshot.postponed)) snapshot.postponed = [];
+  if (!snapshot.pinnedFlags) snapshot.pinnedFlags = {};
+  if (!snapshot.traceId) snapshot.traceId = newTraceId();
+
+  const fromVer = snapshot.version;
+  const migIdx = (manifest.migrations ?? []).indexOf(fromVer);
+  if (migIdx < 0) {
+    throw new Error(
+      `No 'migrate from ${fromVer}' handler declared in new module (available: [${(manifest.migrations ?? []).join(", ")}])`,
+    );
+  }
+
+  // Ensure newly declared v2 root vars exist in rootVars so assignments inside `migrate from` persist!
+  for (const v of manifest.vars ?? []) {
+    if (!(v.name in snapshot.rootVars)) snapshot.rootVars[v.name] = null;
+  }
+
+  const rt = createRuntime(newWasmBytes, manifest, snapshot, options);
+  rt.initSecretsOnly();
+  rt.exports.migrate_state?.(migIdx);
+  const pend = rt.consumePendingTransition();
+  if (pend) {
+    const next = manifest.states.find((s) => s.id === pend.targetId);
+    if (next) {
+      snapshot.state = next.name;
+      snapshot.stateArgs = {};
+      next.params.forEach((p, idx) => {
+        if (idx < pend.args.length) snapshot.stateArgs[p] = pend.args[idx];
+      });
+    }
+  }
+  snapshot.version = manifest.version;
+  snapshot.wasmHash = cached.wasmHash;
+  rt.refreshWaiting();
+  rt.assertInvariants();
+  appendJournal(snapshot.journal, {
+    kind: "migrate",
+    fromState: oldSnapshot.state,
+    toState: snapshot.state,
+    reason: `${fromVer} -> ${manifest.version}`,
+  });
+  return rt.toStepResult(true);
+}
+
 export function cancelMachine(
   wasmBytes: Uint8Array,
   savedSnapshot: Snapshot,
@@ -701,7 +756,37 @@ function createRuntime(
   let nextIterId = 1;
   let ptyBuf = "";
   let fuelUsed = 0;
-  const fuelLimit = options.fuelLimit ?? 1_000_000;
+  let fuelLimit = options.fuelLimit ?? 1_000_000;
+  let callLimit = Infinity;
+  let callsUsed = 0;
+  let deadlineMs = Infinity;
+  const budgetStack: Array<{ fuelLimit: number; callLimit: number; deadlineMs: number }> = [];
+  interface TxFrame {
+    mode: "transact" | "sandbox";
+    committed: boolean;
+    failed: boolean;
+    error?: string;
+    savedRootVars: Record<string, unknown>;
+    savedStateVars: Record<string, unknown>;
+    savedStateArgs: Record<string, unknown>;
+    fsBackups: Map<string, { existed: boolean; content?: Buffer }>;
+  }
+  const txStack: TxFrame[] = [];
+  const backupFileForTx = (fullPath: string) => {
+    for (const frame of txStack) {
+      if (!frame.fsBackups.has(fullPath)) {
+        if (existsSync(fullPath)) {
+          try {
+            frame.fsBackups.set(fullPath, { existed: true, content: readFileSync(fullPath) });
+          } catch {
+            frame.fsBackups.set(fullPath, { existed: true });
+          }
+        } else {
+          frame.fsBackups.set(fullPath, { existed: false });
+        }
+      }
+    }
+  };
   const decoder = new TextDecoder();
   let wasmMemory: WebAssembly.Memory;
 
@@ -957,6 +1042,86 @@ function createRuntime(
     fuel_tick: (cost: number) => {
       fuelUsed += cost;
       if (fuelUsed > fuelLimit) throw new Error(`Fuel budget exceeded (${fuelUsed} > ${fuelLimit})`);
+      if (deadlineMs !== Infinity && Date.now() > deadlineMs) {
+        throw new Error(`Time budget exceeded in 'within' block`);
+      }
+    },
+    tx_begin: (mode: number) => {
+      txStack.push({
+        mode: mode === 1 ? "sandbox" : "transact",
+        committed: false,
+        failed: false,
+        savedRootVars: JSON.parse(JSON.stringify(snapshot.rootVars)),
+        savedStateVars: JSON.parse(JSON.stringify(snapshot.stateVars)),
+        savedStateArgs: JSON.parse(JSON.stringify(snapshot.stateArgs)),
+        fsBackups: new Map(),
+      });
+    },
+    tx_commit: () => {
+      const top = txStack[txStack.length - 1];
+      if (top) top.committed = true;
+    },
+    tx_rollback: (reasonH: number) => {
+      const top = txStack[txStack.length - 1];
+      if (top) {
+        top.failed = true;
+        top.error = reasonH ? toText(deref(reasonH)) : "rollback";
+      }
+    },
+    tx_end: (valH: number) => {
+      const top = txStack.pop();
+      const val = deref(valH);
+      if (!top) return alloc({ ok: true, committed: true, rolledBack: false, value: val });
+      const shouldCommit = top.mode === "transact" ? !top.failed : top.committed && !top.failed;
+      if (!shouldCommit) {
+        snapshot.rootVars = top.savedRootVars;
+        snapshot.stateVars = top.savedStateVars;
+        snapshot.stateArgs = top.savedStateArgs;
+        for (const [filePath, bak] of top.fsBackups) {
+          if (bak.existed && bak.content !== undefined) {
+            writeFileSync(filePath, bak.content);
+          } else if (!bak.existed && existsSync(filePath)) {
+            rmSync(filePath, { recursive: true, force: true });
+          }
+        }
+        return alloc({
+          ok: false,
+          committed: false,
+          rolledBack: true,
+          error: top.error ?? (top.mode === "sandbox" ? "sandbox discarded" : "rollback"),
+        });
+      }
+      return alloc({ ok: true, committed: true, rolledBack: false, value: val });
+    },
+    check_propagate: (valH: number, inTx: number) => {
+      const val = deref(valH) as any;
+      const isErr = val && typeof val === "object" && val.ok === false;
+      if (!isErr) return 0;
+      const errMsg = String(val.error ?? val.stderr ?? "operation failed");
+      if (inTx === 1) {
+        const top = txStack[txStack.length - 1];
+        if (top) {
+          top.failed = true;
+          top.error = errMsg;
+        }
+        return 1;
+      }
+      throw new Error(`Error propagated via '?': ${errMsg}`);
+    },
+    within_push: (budgetH: number) => {
+      const cfg = (deref(budgetH) ?? {}) as Record<string, unknown>;
+      budgetStack.push({ fuelLimit, callLimit, deadlineMs });
+      if (typeof cfg.fuel === "number") fuelLimit = Math.min(fuelLimit, fuelUsed + cfg.fuel);
+      if (typeof cfg.calls === "number") callLimit = Math.min(callLimit, callsUsed + cfg.calls);
+      if (typeof cfg.time === "number") deadlineMs = Math.min(deadlineMs, Date.now() + cfg.time);
+    },
+    within_pop: () => {
+      const prev = budgetStack.pop();
+      if (prev) {
+        fuelLimit = prev.fuelLimit;
+        callLimit = prev.callLimit;
+        deadlineMs = prev.deadlineMs;
+      }
     },
     emit_event: (pPtr: number, pLen: number, argsH: number) => {
       const port = readMemStr(pPtr, pLen);
@@ -1071,6 +1236,19 @@ function createRuntime(
       const ns = readMemStr(nsPtr, nsLen);
       const fn = readMemStr(fnPtr, fnLen);
       const args = (deref(argsH) as any[]) ?? [];
+      if (!["pipe", "method", "builtin", "telemetry", "json", "data", "math", "parse"].includes(ns)) {
+        callsUsed++;
+        if (callsUsed > callLimit) {
+          const msg = `Call budget exceeded in 'within' block (${callsUsed} > ${callLimit})`;
+          if (tryMode) return alloc({ ok: false, error: msg });
+          throw new Error(msg);
+        }
+      }
+      if (deadlineMs !== Infinity && Date.now() > deadlineMs) {
+        const msg = `Time budget exceeded in 'within' block`;
+        if (tryMode) return alloc({ ok: false, error: msg });
+        throw new Error(msg);
+      }
       const callStart = Date.now();
       try {
         const result = dispatchHostCall(ns, fn, args);
@@ -1443,6 +1621,7 @@ function createRuntime(
       }
       if (fn === "write") {
         const full = resolveConfinedPath(String(args[0]));
+        backupFileForTx(full);
         writeFileSync(full, toText(args[1]), "utf8");
         return { ok: true, path: String(args[0]) };
       }
@@ -1451,11 +1630,13 @@ function createRuntime(
         const src = args[0];
         const pathArg = String(args[1]);
         const full = resolveConfinedPath(pathArg);
+        backupFileForTx(full);
         const res = writeStreamToFile(src, full);
         return { ok: true, path: pathArg, bytes: res.bytes };
       }
       if (fn === "edit") {
         const full = resolveConfinedPath(String(args[0]));
+        backupFileForTx(full);
         const oldStr = toText(args[1]);
         const newStr = toText(args[2]);
         const src = readFileSync(full, "utf8");
@@ -1484,10 +1665,14 @@ function createRuntime(
         return fsMkdir(resolveConfinedPath(String(args[0])));
       }
       if (fn === "remove") {
-        return fsRemove(resolveConfinedPath(String(args[0])));
+        const full = resolveConfinedPath(String(args[0]));
+        backupFileForTx(full);
+        return fsRemove(full);
       }
       if (fn === "append") {
-        return fsAppend(resolveConfinedPath(String(args[0])), toText(args[1]));
+        const full = resolveConfinedPath(String(args[0]));
+        backupFileForTx(full);
+        return fsAppend(full, toText(args[1]));
       }
     }
 

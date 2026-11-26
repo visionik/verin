@@ -61,6 +61,7 @@ export interface CapabilityManifest {
   invariantCount: number;
   eventuallyCount: number;
   ensureCount: number;
+  migrations: string[];
   initialState: string;
   finalStates: string[];
   states: StateManifestEntry[];
@@ -400,6 +401,14 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.dir, fromState);
         for (const s of expr.body) checkStmt(fromState, s);
         return;
+      case "transact":
+        for (const s of expr.body) checkStmt(fromState, s);
+        return;
+      case "within":
+        for (const b of expr.budget) checkExpr(b.value, fromState);
+        for (const s of expr.body) checkStmt(fromState, s);
+        return;
+      case "try_propagate":
       case "try":
       case "unary":
         checkExpr(expr.expr, fromState);
@@ -473,6 +482,13 @@ export function check(rawProgram: Program): CheckedProgram {
         for (const a of stmt.args) checkExpr(a, fromState);
         return;
       case "postpone":
+      case "commit":
+        return;
+      case "rollback":
+        if (stmt.reason) checkExpr(stmt.reason, fromState);
+        return;
+      case "defer":
+        for (const s of stmt.body) checkStmt(fromState, s);
         return;
       case "return":
         stateHasTransitionOrReturn = true;
@@ -529,6 +545,10 @@ export function check(rawProgram: Program): CheckedProgram {
       span: fn.span,
     });
     for (const s of fn.body) checkStmt("", s);
+  }
+
+  for (const mig of effectiveProgram.migrations) {
+    for (const s of mig.body) checkStmt("", s);
   }
 
   for (const st of states) {
@@ -607,7 +627,7 @@ export function check(rawProgram: Program): CheckedProgram {
   }
 
   const manifest: CapabilityManifest = {
-    version: "0.1.0",
+    version: effectiveProgram.version ?? "0.1.0",
     capabilities: Array.from(new Set([...declaredCaps, ...usedCaps])).sort(),
     writes: hasWrites,
     inputs: effectiveProgram.inputs.map((i) => ({ name: i.name, hasDefault: i.defaultExpr !== undefined })),
@@ -635,6 +655,7 @@ export function check(rawProgram: Program): CheckedProgram {
     invariantCount: effectiveProgram.invariants.length,
     eventuallyCount: effectiveProgram.eventuallyProps.length,
     ensureCount: effectiveProgram.ensures.length,
+    migrations: effectiveProgram.migrations.map((m) => m.fromVersion),
     initialState,
     finalStates: states.filter((s) => s.isFinal).map((s) => s.name),
     states: states.map((s) => ({

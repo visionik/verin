@@ -97,6 +97,13 @@ const IMPORTS: ImportDef[] = [
   /* 48 */ { name: "set_state_arg_default", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
   /* 49 */ { name: "push_frame", params: [], results: [] },
   /* 50 */ { name: "pop_frame", params: [], results: [] },
+  /* 51 */ { name: "tx_begin", params: [VAL_I32], results: [] },
+  /* 52 */ { name: "tx_commit", params: [], results: [] },
+  /* 53 */ { name: "tx_rollback", params: [VAL_I32], results: [] },
+  /* 54 */ { name: "tx_end", params: [VAL_I32], results: [VAL_I32] },
+  /* 55 */ { name: "check_propagate", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 56 */ { name: "within_push", params: [VAL_I32], results: [] },
+  /* 57 */ { name: "within_pop", params: [], results: [] },
 ];
 
 const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
@@ -197,6 +204,8 @@ class FnBuilder {
   private checked: CheckedProgram;
   private defaultDoneId: number;
   private userFns: Map<string, UserFnInfo>;
+  private activeTxErrLocal: number | null = null;
+  private activeDeferList: Array<{ onErrorOnly: boolean; armedLocal: number; body: Stmt[] }> | null = null;
 
   constructor(
     paramCount: number,
@@ -289,9 +298,19 @@ class FnBuilder {
   }
 
   emitStmts(stmts: Stmt[], isTopImplicitMain = false): void {
+    const hasLocalDefer = stmts.some((s) => s.kind === "defer");
+    if (hasLocalDefer && this.activeDeferList === null) {
+      this.emitScopedBlock(stmts, isTopImplicitMain, null);
+      return;
+    }
     for (let i = 0; i < stmts.length; i++) {
       const st = stmts[i];
       const isLast = i === stmts.length - 1;
+      if (this.activeTxErrLocal !== null) {
+        this.localGet(this.activeTxErrLocal);
+        this.emit(OP_I32_EQZ);
+        this.emit(OP_IF, BLOCK_VOID);
+      }
       if (isTopImplicitMain && isLast && st.kind === "expr") {
         this.emitExpr(st.expr, false);
         const resLocal = this.allocI32();
@@ -299,10 +318,67 @@ class FnBuilder {
         this.i32Const(this.defaultDoneId);
         this.localGet(resLocal);
         this.call(FN.finish);
-        return;
+      } else {
+        this.emitStmt(st);
       }
-      this.emitStmt(st);
+      if (this.activeTxErrLocal !== null) {
+        this.emit(OP_END);
+      }
     }
+  }
+
+  private emitScopedBlock(stmts: Stmt[], isTopImplicitMain: boolean, resultLocal: number | null): void {
+    const prevErr = this.activeTxErrLocal;
+    const prevDefers = this.activeDeferList;
+    const errLocal = prevErr ?? this.allocI32();
+    if (prevErr === null) {
+      this.i32Const(0);
+      this.localSet(errLocal);
+    }
+    const defers: Array<{ onErrorOnly: boolean; armedLocal: number; body: Stmt[] }> = [];
+    this.activeTxErrLocal = errLocal;
+    this.activeDeferList = defers;
+
+    for (let i = 0; i < stmts.length; i++) {
+      const st = stmts[i];
+      const isLast = i === stmts.length - 1;
+      this.localGet(errLocal);
+      this.emit(OP_I32_EQZ);
+      this.emit(OP_IF, BLOCK_VOID);
+      if (resultLocal !== null && isLast && st.kind === "expr") {
+        this.emitExpr(st.expr, false);
+        this.localSet(resultLocal);
+      } else if (isTopImplicitMain && isLast && st.kind === "expr") {
+        this.emitExpr(st.expr, false);
+        const r = this.allocI32();
+        this.localSet(r);
+        this.i32Const(this.defaultDoneId);
+        this.localGet(r);
+        this.call(FN.finish);
+      } else {
+        this.emitStmt(st);
+      }
+      this.emit(OP_END);
+    }
+
+    // Run armed defers in LIFO order
+    this.activeTxErrLocal = null;
+    this.activeDeferList = prevDefers;
+    for (let i = defers.length - 1; i >= 0; i--) {
+      const d = defers[i];
+      this.localGet(d.armedLocal);
+      this.emit(OP_IF, BLOCK_VOID);
+      if (d.onErrorOnly) {
+        this.localGet(errLocal);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.emitStmts(d.body);
+        this.emit(OP_END);
+      } else {
+        this.emitStmts(d.body);
+      }
+      this.emit(OP_END);
+    }
+    this.activeTxErrLocal = prevErr;
   }
 
   emitStmt(stmt: Stmt): void {
@@ -356,6 +432,28 @@ class FnBuilder {
       case "assert":
         // Inline `assert` statements only run in `test` blocks (stripped from production .wasm)
         return;
+      case "defer": {
+        if (this.activeDeferList) {
+          const armedLocal = this.allocI32();
+          this.i32Const(1);
+          this.localSet(armedLocal);
+          this.activeDeferList.push({ onErrorOnly: stmt.onErrorOnly, armedLocal, body: stmt.body });
+        }
+        return;
+      }
+      case "commit":
+        this.call(FN.tx_commit);
+        return;
+      case "rollback": {
+        if (stmt.reason) this.emitExpr(stmt.reason, false);
+        else this.call(FN.null_const);
+        this.call(FN.tx_rollback);
+        if (this.activeTxErrLocal !== null) {
+          this.i32Const(1);
+          this.localSet(this.activeTxErrLocal);
+        }
+        return;
+      }
       case "transition": {
         const targetId = this.checked.stateIds.get(stmt.target.state)!;
         const argsLocal = this.allocI32();
@@ -548,6 +646,67 @@ class FnBuilder {
       case "try":
         this.emitExpr(expr.expr, true);
         return;
+      case "try_propagate": {
+        const valLocal = this.allocI32();
+        this.emitExpr(expr.expr, true);
+        this.localTee(valLocal);
+        this.i32Const(this.activeTxErrLocal !== null ? 1 : 0);
+        this.call(FN.check_propagate);
+        this.emit(OP_IF, BLOCK_VOID);
+        if (this.activeTxErrLocal !== null) {
+          this.i32Const(1);
+          this.localSet(this.activeTxErrLocal);
+        }
+        this.emit(OP_END);
+        this.localGet(valLocal);
+        return;
+      }
+      case "transact": {
+        const resLocal = this.allocI32();
+        this.call(FN.null_const);
+        this.localSet(resLocal);
+        this.i32Const(expr.mode === "sandbox" ? 1 : 0);
+        this.call(FN.tx_begin);
+        const prevErr = this.activeTxErrLocal;
+        const txErrLocal = this.allocI32();
+        this.i32Const(0);
+        this.localSet(txErrLocal);
+        this.activeTxErrLocal = txErrLocal;
+        this.emitScopedBlock(expr.body, false, resLocal);
+        this.activeTxErrLocal = prevErr;
+        this.localGet(resLocal);
+        this.call(FN.tx_end);
+        return;
+      }
+      case "within": {
+        const budgetLocal = this.allocI32();
+        this.call(FN.rec_new);
+        this.localSet(budgetLocal);
+        for (const b of expr.budget) {
+          this.localGet(budgetLocal);
+          this.pushStrPtrLen(b.key);
+          this.emitExpr(b.value, false);
+          this.call(FN.rec_set);
+          this.emit(OP_DROP);
+        }
+        this.localGet(budgetLocal);
+        this.call(FN.within_push);
+        const resLocal = this.allocI32();
+        this.call(FN.null_const);
+        this.localSet(resLocal);
+        for (let i = 0; i < expr.body.length; i++) {
+          const st = expr.body[i];
+          if (i === expr.body.length - 1 && st.kind === "expr") {
+            this.emitExpr(st.expr, false);
+            this.localSet(resLocal);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+        this.call(FN.within_pop);
+        this.localGet(resLocal);
+        return;
+      }
       case "unary":
         this.i32Const(UN_OP_CODES[expr.op]);
         this.emitExpr(expr.expr, false);
@@ -1255,13 +1414,14 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   const tHandle = getType([VAL_I32, VAL_I32], [VAL_I32]);
   const tInvariants = getType([], [VAL_I32]);
   const tEventually = getType([], [VAL_I32]);
+  const tMigrate = getType([VAL_I32], []);
 
   // Register native WASM indices for all user `fn` declarations
   const baseIdx = IMPORTS.length;
   const userFns = new Map<string, UserFnInfo>();
   const userFnTypeIds: number[] = [];
   checked.program.fns.forEach((fn, idx) => {
-    const funcIdx = baseIdx + 6 + idx;
+    const funcIdx = baseIdx + 7 + idx;
     userFns.set(fn.name, { funcIdx, params: fn.params });
     userFnTypeIds.push(getType(fn.params.map(() => VAL_I32), [VAL_I32]));
   });
@@ -1459,7 +1619,18 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   }
   evFn.i32Const(1);
 
-  // 7+. User-defined `fn` declarations compiled as native WASM functions
+  // 7. migrate_state(from_idx: i32)
+  const migFn = new FnBuilder(1, pool, checked, false, userFns);
+  if (checked.program.migrations.length > 0) {
+    migFn.emitBrTableSwitch(
+      0,
+      checked.program.migrations.map((m) => () => {
+        migFn.emitStmts(m.body);
+      }),
+    );
+  }
+
+  // 8+. User-defined `fn` declarations compiled as native WASM functions
   const userFnBodies: number[][] = checked.program.fns.map((fn) => {
     const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true);
     b.call(FN.push_frame);
@@ -1499,7 +1670,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   });
   sections.push(...encodeSection(2, importPayload));
 
-  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, ...userFnTypeIds];
+  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, tMigrate, ...userFnTypeIds];
   const funcPayload = [...uleb(defTypes.length), ...defTypes.flatMap((t) => uleb(t))];
   sections.push(...encodeSection(3, funcPayload));
 
@@ -1515,6 +1686,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     { name: "handle_event", kind: 0x00, idx: baseIdx + 3 },
     { name: "check_invariants", kind: 0x00, idx: baseIdx + 4 },
     { name: "check_eventually", kind: 0x00, idx: baseIdx + 5 },
+    { name: "migrate_state", kind: 0x00, idx: baseIdx + 6 },
   ];
   const exportPayload = [...uleb(exports.length)];
   for (const exp of exports) exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
@@ -1527,6 +1699,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     handleFn.finish(),
     invFn.finish(),
     evFn.finish(),
+    migFn.finish(),
     ...userFnBodies,
   ];
   sections.push(...encodeSection(10, [...uleb(bodies.length), ...bodies.flat()]));
