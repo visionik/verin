@@ -599,11 +599,11 @@ export function createLiveMachine(
       if (pend) {
         rt.performTransition(stateEntry, pend.targetId, pend.args, event.name);
         rt.replayPostponed();
-      } else {
+      } else if (stateEntry.timers.length > 0 || !snapshot.waiting) {
         rt.refreshWaiting();
       }
       rt.assertInvariants();
-      return rt.toStepResult(true);
+      return rt.toStepResult(true, undefined, true);
     },
     view(name: string, ...args: unknown[]): unknown {
       return rt.evalViewByName(name, args);
@@ -740,6 +740,13 @@ function createRuntime(
   const stateByName = new Map<string, StateManifestEntry>(manifest.states.map((s) => [s.name, s]));
   const frameByName = new Map<string, FrameSpec>((manifest.frames ?? []).map((f) => [f.name, f]));
   const grammarByName = new Map<string, CompiledGrammar>((manifest.grammars ?? []).map((g) => [g.name, g]));
+  const viewList = manifest.views ?? [];
+  const viewIndexByName = new Map<string, number>(viewList.map((v, i) => [v.name, i]));
+  const zeroArgViews = viewList
+    .map((v, idx) => ({ name: v.name, idx, paramsLen: v.params.length }))
+    .filter((v) => v.paramsLen === 0);
+  const hasSafetyChecks = (manifest.invariantCount ?? 0) > 0 || (manifest.ensureCount ?? 0) > 0;
+  const hasEventuallyChecks = (manifest.eventuallyCount ?? 0) > 0;
   const redactedKeys = new Set<string>([
     ...(manifest.vars ?? []).filter((v) => v.sealed).map((v) => v.name),
     ...(manifest.secrets ?? []).map((s) => s.name),
@@ -774,7 +781,8 @@ function createRuntime(
   const deref = (h: number): unknown => handles[h];
 
   const localFrames: Array<Map<string, unknown>> = [new Map()];
-  const curLocals = () => localFrames[localFrames.length - 1];
+  let localFrameDepth = 1;
+  const curLocals = () => localFrames[localFrameDepth - 1];
   const secrets = new Map<string, SecretHandle>();
   if (options.texts) {
     for (const [k, v] of Object.entries(options.texts)) curLocals().set(k, v);
@@ -792,6 +800,23 @@ function createRuntime(
   let ptyBuf = "";
   let fuelUsed = 0;
   let fuelLimit = options.fuelLimit ?? 1_000_000;
+  let fuelGlobal: WebAssembly.Global | null = null;
+  let fuelGlobalStart = fuelLimit;
+  const syncFuelFromWasm = () => {
+    if (fuelGlobal) {
+      const rem = Number(fuelGlobal.value);
+      const delta = fuelGlobalStart - rem;
+      if (delta > 0) fuelUsed += delta;
+      fuelGlobalStart = rem;
+    }
+  };
+  const syncFuelToWasm = () => {
+    if (fuelGlobal) {
+      const rem = Math.max(0, Math.min(0x7fffffff, Math.trunc(fuelLimit - fuelUsed)));
+      fuelGlobal.value = rem;
+      fuelGlobalStart = rem;
+    }
+  };
   let callLimit = Infinity;
   let callsUsed = 0;
   let deadlineMs = Infinity;
@@ -910,6 +935,10 @@ function createRuntime(
       assertNotSecret(v);
       return alloc(Array.isArray(v) ? v.slice(start) : []);
     },
+    unbox_i32: (h: number) => Math.trunc(Number(deref(h)) || 0) | 0,
+    unbox_f64: (h: number) => Number(deref(h)),
+    box_i32: (v: number) => alloc(v),
+    box_f64: (v: number) => alloc(v),
     rec_new: () => alloc({}),
     rec_set: (recH: number, kPtr: number, kLen: number, valH: number) => {
       (deref(recH) as Record<string, unknown>)[readMemStr(kPtr, kLen)] = deref(valH);
@@ -938,18 +967,23 @@ function createRuntime(
       const name = readMemStr(nPtr, nLen);
       const val = deref(valH);
       assertNotSecret(val);
-      if (localFrames.length === 1 && name in snapshot.stateVars) snapshot.stateVars[name] = val;
-      else if (localFrames.length === 1 && name in snapshot.rootVars) snapshot.rootVars[name] = val;
+      if (localFrameDepth === 1 && name in snapshot.stateVars) snapshot.stateVars[name] = val;
+      else if (localFrameDepth === 1 && name in snapshot.rootVars) snapshot.rootVars[name] = val;
       else curLocals().set(name, val);
     },
     set_local: (nPtr: number, nLen: number, valH: number) => {
       curLocals().set(readMemStr(nPtr, nLen), deref(valH));
     },
     push_frame: () => {
-      localFrames.push(new Map());
+      if (localFrameDepth >= localFrames.length) {
+        localFrames.push(new Map());
+      } else {
+        localFrames[localFrameDepth].clear();
+      }
+      localFrameDepth++;
     },
     pop_frame: () => {
-      if (localFrames.length > 1) localFrames.pop();
+      if (localFrameDepth > 1) localFrameDepth--;
     },
     set_durable: (nPtr: number, nLen: number, valH: number, scopeKind: number) => {
       const name = readMemStr(nPtr, nLen);
@@ -1132,11 +1166,15 @@ function createRuntime(
     pop_cwd: () => { if (cwdStack.length > 1) cwdStack.pop(); },
     event_arg: (idx: number) => alloc((currentEvent.args ?? [])[idx]),
     fuel_tick: (cost: number) => {
+      syncFuelFromWasm();
       fuelUsed += cost;
-      if (fuelUsed > fuelLimit) throw new Error(`Fuel budget exceeded (${fuelUsed} > ${fuelLimit})`);
+      if (fuelUsed >= fuelLimit) {
+        throw new Error(`Fuel budget exceeded (${fuelUsed} > ${fuelLimit})`);
+      }
       if (deadlineMs !== Infinity && Date.now() > deadlineMs) {
         throw new Error(`Time budget exceeded in 'within' block`);
       }
+      syncFuelToWasm();
     },
     tx_begin: (mode: number) => {
       txStack.push({
@@ -1204,6 +1242,7 @@ function createRuntime(
       throw new Error(`Error propagated via '?': ${errMsg}`);
     },
     within_push: (budgetH: number) => {
+      syncFuelFromWasm();
       const cfg = (deref(budgetH) ?? {}) as Record<string, unknown>;
       budgetStack.push({
         fuelLimit,
@@ -1216,6 +1255,7 @@ function createRuntime(
         pushedCwd: typeof cfg.__cwd === "string",
       });
       if (typeof cfg.fuel === "number") fuelLimit = Math.min(fuelLimit, fuelUsed + cfg.fuel);
+      syncFuelToWasm();
       if (typeof cfg.calls === "number") callLimit = Math.min(callLimit, callsUsed + cfg.calls);
       if (typeof cfg.time === "number") deadlineMs = Math.min(deadlineMs, Date.now() + cfg.time);
       if (cfg.__caps && typeof cfg.__caps === "object") {
@@ -1245,6 +1285,7 @@ function createRuntime(
       }
     },
     within_pop: () => {
+      syncFuelFromWasm();
       const prev = budgetStack.pop();
       if (prev) {
         fuelLimit = prev.fuelLimit;
@@ -1256,6 +1297,7 @@ function createRuntime(
         scopedRng = prev.scopedRng;
         if (prev.pushedCwd && cwdStack.length > 1) cwdStack.pop();
       }
+      syncFuelToWasm();
     },
     emit_event: (pPtr: number, pLen: number, argsH: number) => {
       const port = readMemStr(pPtr, pLen);
@@ -2102,8 +2144,11 @@ function createRuntime(
   const inst = new WebAssembly.Instance(mod, { env });
   const exports = inst.exports as unknown as WasmExports;
   wasmMemory = exports.memory;
+  fuelGlobal = (inst.exports.fuel_remaining as WebAssembly.Global | undefined) ?? null;
+  syncFuelToWasm();
 
   const assertInvariants = () => {
+    if (!hasSafetyChecks) return;
     const res = exports.check_invariants();
     if (res < 0) {
       throw new InvariantViolationError(-res - 1, snapshot.state);
@@ -2198,7 +2243,7 @@ function createRuntime(
     for (let hop = 0; hop < 1000; hop++) {
       pendingTransition = null;
       transitionedFlag = false;
-      localFrames.length = 1;
+      localFrameDepth = 1;
       localFrames[0].clear();
       if (options.texts) {
         for (const [k, v] of Object.entries(options.texts)) localFrames[0].set(k, v);
@@ -2273,35 +2318,45 @@ function createRuntime(
     emits.length = 0;
     ptyBuf = "";
     fuelUsed = 0;
+    syncFuelToWasm();
     subjectHandle = 0;
     pendingTransition = null;
     transitionedFlag = false;
     iterators.clear();
-    localFrames.length = 1;
+    localFrameDepth = 1;
     localFrames[0].clear();
     if (options.texts) {
       for (const [k, v] of Object.entries(options.texts)) localFrames[0].set(k, v);
     }
   };
 
+  let viewCallDepth = 0;
   const evalViewByName = (name: string, args: unknown[] = []): unknown => {
-    const viewList = manifest.views ?? [];
-    const idx = viewList.findIndex((v) => v.name === name);
-    if (idx < 0) throw new Error(`Unknown view '${name}'`);
+    const idx = viewIndexByName.get(name);
+    if (idx === undefined) throw new Error(`Unknown view '${name}'`);
     if (typeof exports.eval_view !== "function") return undefined;
-    const argsH = args.length > 0 ? alloc(args) : 0;
-    const h = exports.eval_view(idx, argsH);
-    return deref(h);
+    const isOuter = viewCallDepth === 0;
+    viewCallDepth++;
+    if (isOuter) {
+      handles.length = 1;
+      fuelUsed = 0;
+      syncFuelToWasm();
+    }
+    try {
+      const argsH = args.length > 0 ? alloc(args) : 0;
+      const h = exports.eval_view(idx, argsH);
+      return deref(h);
+    } finally {
+      viewCallDepth--;
+    }
   };
 
   const evalAllViews = (): Record<string, unknown> => {
     const out: Record<string, unknown> = {};
-    const viewList = manifest.views ?? [];
-    if (viewList.length === 0 || typeof exports.eval_view !== "function") return out;
-    for (let i = 0; i < viewList.length; i++) {
-      if (viewList[i].params.length === 0) {
-        out[viewList[i].name] = deref(exports.eval_view(i, 0));
-      }
+    if (zeroArgViews.length === 0 || typeof exports.eval_view !== "function") return out;
+    for (let i = 0; i < zeroArgViews.length; i++) {
+      const v = zeroArgViews[i];
+      out[v.name] = deref(exports.eval_view(v.idx, 0));
     }
     return out;
   };
@@ -2313,7 +2368,7 @@ function createRuntime(
     performTransition,
     refreshWaiting,
     assertInvariants,
-    checkEventually: () => (exports.check_eventually ? exports.check_eventually() !== 0 : true),
+    checkEventually: () => (hasEventuallyChecks && exports.check_eventually ? exports.check_eventually() !== 0 : true),
     resetStepBuffers,
     replayPostponed,
     evalViewByName,
@@ -2335,18 +2390,37 @@ function createRuntime(
       pendingTransition = null;
       return p;
     },
-    getFuelUsed: () => fuelUsed,
-    toStepResult: (ok: boolean, refused?: StepResult["refused"]): StepResult => ({
-      ok,
-      refused,
-      snapshot,
-      done: snapshot.done,
-      eventuallySatisfied: exports.check_eventually ? exports.check_eventually() !== 0 : true,
-      output: snapshot.output,
-      ...(manifest.views && manifest.views.length > 0 ? { views: evalAllViews() } : {}),
-      emits: emits.slice(),
-      ptyOutput: ptyBuf,
-      fuelUsed,
-    }),
+    getFuelUsed: () => {
+      syncFuelFromWasm();
+      return fuelUsed;
+    },
+    toStepResult: (ok: boolean, refused?: StepResult["refused"], lazyViews = false): StepResult => {
+      syncFuelFromWasm();
+      const res: StepResult = {
+        ok,
+        refused,
+        snapshot,
+        done: snapshot.done,
+        eventuallySatisfied: hasEventuallyChecks && exports.check_eventually ? exports.check_eventually() !== 0 : true,
+        output: snapshot.output,
+        emits: emits.length > 0 ? emits.slice() : [],
+        ptyOutput: ptyBuf,
+        fuelUsed,
+      };
+      if (zeroArgViews.length > 0) {
+        if (lazyViews) {
+          Object.defineProperty(res, "views", {
+            enumerable: true,
+            configurable: true,
+            get() {
+              return evalAllViews();
+            },
+          });
+        } else {
+          res.views = evalAllViews();
+        }
+      }
+      return res;
+    },
   };
 }

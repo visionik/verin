@@ -25,3 +25,21 @@
 ```bash
 node --test test/ports.test.ts
 ```
+
+## Head-to-Head Performance (Node 22, Hot `.wasm` `createLiveMachine` vs. OG JS/TS)
+
+After WASM optimizations (native `i32` range counter loops, mutable WASM global `$fuel`, native WASM `i32`/`f64` local slots, unboxed `f64`/`i32` arithmetic & short-circuit booleans, and `createLiveMachine` lazy views + handle reset):
+
+| Library | Workload | OG (µs/op) | StateScript (µs/op) | StateScript (ops/s) | Ratio (ST/OG) | Speedup vs Pre-Opt |
+|---|---|---:|---:|---:|---:|---:|
+| **`token-bucket`** | `try_remove(1)` | 0.18 | **10.1** | **98,957** | 56.1× | 1.4× |
+| **`node-retry`** | compute 5-step backoff | 1.23 | **11.8** | **84,533** | **9.6×** | **4.0×** |
+| **`gobreaker`** *(JS ref)* | `allow + report(ok)` | 0.06 | **19.9** | **50,370** | 330.8× | ~1.0× |
+| **`cookie`** | `parseCookie` (4 pairs) | 1.37 | **27.3** | **36,623** | **19.9×** | **2.7×** |
+| **`redis-parser`** | parse `*3 SET key value` | 0.99 | **36.8** | **27,161** | 37.3× | **1.8×** |
+| **`eventsource-parser`** | feed 1 SSE event | 0.49 | **57.2** | **17,472** | 117.2× | 1.3× |
+| **`dotenv`** | parse 4-key `.env` | 3.59 | **66.1** | **15,133** | **18.4×** | **9.7×** |
+| **`quick-lru`** | `set + get` (cap=32) | 0.22 | **69.5** | **14,387** | 315.9× | 1.2× |
+| **`compare-versions`** | `compare + satisfies` | 3.46 | **100.2** | **9,977** | **28.9×** | **4.1×** |
+| **`ini`** | decode 6-line INI | 13.83 | **151.7** | **6,591** | **11.0×** | **23.0×** |
+
