@@ -100,6 +100,7 @@ final state timed_out
 - [**Security, Sandboxing & Governance**](./docs/security.md) — OCap attenuation, opaque secrets, taint/declassification, SSRF defenses, signed snapshots, hash-chained journals, authority/sign-off policies, actionable refusals, and fencing-token reservations.
 - [**Protocol Implementations**](./docs/protocols.md) — Sans-I/O `protocol` machines (`accept`/`emits`), binary `frame` codecs, unified `grammar` (`abnf` + `ebnf`) streaming parsers, `postpone`, virtual timers, and `statescript sim`.
 - [**Platform: Flows, LSP, Telemetry, Flags, Testing & Docs**](./docs/platform.md) — Flow-Based Programming (`flow`) with 8 semantic edge verbs (`feeds`, `informs`, `gates`, `cancels`, `triggers`, `supervises`, `compensates`, `exchanges`), `statescript lsp`, OpenTelemetry, OpenFeature/Accretive flags, inline `test`, and `statescript doc`.
+- [**System Library, Streams & Interop**](./docs/stdlib-and-interop.md) — `camelCase` convention, Tier 1 Pure + Tier 2 Capabilities, uniform `.stream`/`.batch` modifiers, zero-copy `stream` I/O, zero-keyword `: Source`/`: Transform`/`: Sink`/`: Codec` machine contracts, and `extern capability` / `wasm` / `mcp` / `openapi` / `graphql` with content-hash pinning.
 - [**Examples**](./examples/) — `01-hello.st` through `08-mini-protocol.st` (including `06-durable-approval.st`, `07-release-flow.st`, `08-mini-protocol.st`).
 - [**Changelog**](./CHANGELOG.md)
 

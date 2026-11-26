@@ -1,0 +1,191 @@
+# StateScript System Library, Streams & Interop
+
+StateScript's System Library combines **BODE + Go ergonomics** on the surface with **Deno + WASI 0.2 capability isolation** underneath.
+
+---
+
+## 1. Naming & Ergonomics Rules
+
+1. **`camelCase` by default** — all multi-word identifiers use `camelCase` (`maxBytes`, `distinctFrom`, `dropOldest`, `hmacSha256`, `waitFor`, `inState`).
+2. **Uniform dot-modifier hierarchy** — execution modes attach uniformly to operations across every module (never `readStream`, `writeStream`, or `readBatch`):
+   - `<cap>.<op>(...)` — eager single call (`fs.read`, `web.get`, `sql.query`, `llm.ask`)
+   - `<cap>.<op>.stream(...)` — pull-based zero-copy stream (`Source<T>` for reads, `Sink<T>` for writes)
+   - `<cap>.<op>.batch(...)` — concurrent fan-out returning `{ ok, failed }`
+   - `<cap>.<op>.tap(...)` — pass-through streaming side-tap (e.g., `crypto.sha256.tap()`)
+3. **One canonical way to do each thing** — flat, boring, memorable namespaces (`fs`, `git`, `web`, `sql`, `pty`, `crypto`, `flags`, `telemetry`, `llm`).
+4. **No `async`/`await` coloring** — capability calls read sequentially (`res = web.get(url)?`); concurrency is expressed via `.batch`, `par(...)`, `.stream`, and `flow`.
+5. **Strict Pure vs. Capability split** — Tier 1 pure modules require zero `use`; Tier 2 capabilities require explicit `use <cap>`, appear in the `.wasm` manifest, and are attenuable (`with { ... }`) and mockable in `statescript test`.
+
+---
+
+## 2. Tier 1 — Pure Core *(No `use` required · 100% deterministic in WASM)*
+
+| Module | Core Surface | Notes |
+| :--- | :--- | :--- |
+| **`str`** | `split`, `join`, `replace`, `trim`, `has`, `starts`, `ends`, `lower`, `upper`, `slice`, `len` | UTF-8 safe |
+| **`list`** *(+ pipe verbs)* | `where`, `map`, `select`, `sort`, `uniq`, `group`, `tally`, `take`, `drop`, `flat`, `zip`, `len`, `par` | `.` implicit subject |
+| **`map`** | `keys`, `values`, `entries`, `has`, `get`, `merge`, `pick`, `omit` | Deterministic key order |
+| **`bytes`** | `fromStr`, `toStr`, `toHex`, `fromHex`, `toBase64`, `fromBase64`, `readVarint`, `writeVarint`, `slice`, `concat`, `len` | Pairs with `frame` |
+| **`json` / `yaml` / `csv` / `toml`** | `parse`, `stringify` *(plus `\| json` shorthand)* | Zero-dep codecs |
+| **`path`** | `join`, `dir`, `base`, `ext`, `norm`, `rel` | Pure lexical only (no FS!) |
+| **`url`** | `parse`, `format`, `query` | Web-standard shape |
+| **`re`** | `match`, `findAll`, `replace`, `split` | Linear-time (RE2-style, no ReDoS) |
+| **`math`** | `min`, `max`, `clamp`, `abs`, `floor`, `ceil`, `round`, `sum`, `avg` | |
+| **`time`** | `parse`, `format`, `add`, `diff` | Pure RFC 3339 & durations *(wall clock lives in `use clock`)* |
+
+---
+
+## 3. Tier 2 — Capabilities *(Explicit `use <cap>` · Dual-Host: Local & Edge)*
+
+Grouped into 4 clean kits so any host (CLI, Node/Bun, Wasmtime, Cloudflare Worker, browser) only implements what a `.wasm` module actually requests.
+
+### A. Workspace & OS Kit
+| Module | Operations (supporting `.stream` / `.batch` where applicable) | Local Host | Edge Host |
+| :--- | :--- | :--- | :--- |
+| **`fs`** | `read`, `write`, `edit`, `patch`, `glob`, `grep`, `list`, `stat`, `exists`, `mkdir`, `move`, `copy`, `remove`, `open` | Confined OS FS + CoW `transact`/`sandbox` | Virtual FS / R2 / S3 / in-memory fork |
+| **`git`** | `status`, `diff`, `log`, `show`, `blame`, `branch`, `switch`, `commit`, `restore`, `stash` | Local `git` | GitHub API / git-wasm |
+| **`sh` / `proc`** | `` $`...` `` (`sh.exec`), `proc.start`, `proc.waitFor`, `proc.logs`, `proc.stop` | OS subprocesses | Remote sandbox / disabled |
+| **`pty`** | `write`, `writeln`, `read`, `spawn`, `match`, `resize`, `close` | Local TTY / `openpty` | WebSocket xterm stream / disabled |
+
+### B. Network & Storage Kit
+| Module | Operations | Local Host | Edge Host |
+| :--- | :--- | :--- | :--- |
+| **`web`** | `get`, `post`, `put`, `delete`, `request`, `fetch` *(SSRF-safe, `secret` auth sink)* | `fetch` + DNS/redirect guard | Edge `fetch` + allowlist |
+| **`kv`** | `get`, `set`, `del`, `list`, `cas` *(compare-and-swap)* | SQLite WAL | Cloudflare KV / Durable Objects |
+| **`sql`** | `query`, `exec`, `transact` *(parameterized only — zero SQL injection)* | `node:sqlite` / Postgres | Cloudflare D1 / Turso / Postgres |
+
+### C. Determinism & Crypto Kit *(virtualizable in `test` and `sim`)*
+| Module | Operations | Production | `test` / `sim` |
+| :--- | :--- | :--- | :--- |
+| **`clock`** | `now`, `mono` *(separate from `after`/`every` state timers)* | System clock | Virtual clock (`run.advance`) |
+| **`rand`** | `int`, `float`, `uuid`, `bytes` | CSPRNG | Seeded PRNG (`--seed`) |
+| **`crypto`** | `eq` *(constant-time)*, `sha256`, `hmacSha256`, `signEd25519`, `verifyEd25519`, `seal`/`open` | `node:crypto` / RustCrypto | Deterministic mock where needed |
+| **`host`** | `secret("KEY")`, `env("VAR")` *(allowlisted only)* | Keyring / env | Worker secrets |
+
+### D. Platform & Agent Kit
+| Module | Operations | Backed By |
+| :--- | :--- | :--- |
+| **`flags`** | `bool`, `str`, `int`, `json`, `bool.live` / `live` *(sticky per run by default)* | OpenFeature / `@deft/accretive` |
+| **`telemetry`** | `span`, `count`, `gauge`, `event` *(auto OTel traces + secret scrubbing)* | OpenTelemetry (OTLP) |
+| **`llm`** | `ask(prompt, as: Schema)`, `embed` | Model router / vLLM / Edge AI |
+
+---
+
+## 4. Superior Fast I/O & Unified `stream` Architecture
+
+Inspired by **Tokio** (`Framed`, `Bytes` zero-copy slices, cancellation), **Go** (tiny `Reader`/`Writer` composability), **Web Streams / Deno** (pull-based backpressure), and **Linux `splice`**:
+
+### Zero-Copy Host Splicing
+`Source<T>` and `Sink<T>` are opaque host-backed handles. When chaining host streams with `|`, **zero bytes enter WASM linear memory**—the host splices descriptors directly at native C/Rust speed while WASM governs capabilities, budgets, and cancellation:
+
+```js
+use fs, web, stream, crypto
+
+secret uploadKey = host.secret("STORAGE_KEY")
+hasher = crypto.sha256.tap()
+
+// 5 GB file -> SHA-256 tap -> native zstd -> HTTP PUT (0 bytes copied to WASM RAM!)
+fs.read.stream("backup.tar")
+  | hasher
+  | stream.zstd({ level: 3 })
+  | web.put.stream("https://storage.acme.dev/backup.tar.zst", { auth: uploadKey })?
+
+return { sha256: hasher.digest() }
+```
+
+### Uniform `.stream` Across All Capabilities
+```js
+// Logs (constant O(1) memory on multi-GB files)
+fs.read.stream("huge.log") | stream.lines() | grep("ERROR") | take(20)
+
+// Protocols & Tokio-style `Framed` decoding
+fs.read.stream("capture.bin") | stream.decode(Packet) | where(.kind == 4) | stream.batch(100) | sql.exec.stream("events")?
+web.get.stream("https://api.acme.dev/events")? | stream.parse(SseEvent) | take(5)
+
+// SQL -> NDJSON -> File
+sql.query.stream("SELECT id, kind, ms FROM runs")? | stream.ndjson() | fs.write.stream("runs.ndjson")
+
+// Live LLM token streaming to terminal PTY
+llm.ask.stream("Summarize this diff") | pty.write.stream()
+```
+
+### Core `stream` Stage Library
+- **Framing & Text:** `stream.chunks(64kb)`, `stream.lines()`, `stream.decode(Codec)`, `stream.encode(Codec)`, `stream.framed(Codec)`, `stream.parse(Grammar)`, `stream.ndjson()`
+- **Compression:** `stream.gzip()`, `stream.gunzip()`, `stream.zstd()`, `stream.unzstd()`
+- **Control & Fan-Out:** `stream.batch(n, { flush })`, `stream.throttle(rate)`, `stream.buffer(cap)`, `stream.tee(sink)`, `stream.merge(s1, s2)`
+- **Materializers:** `stream.collect()`, `stream.count()`, `stream.discard()`, `stream.last(n)`
+
+Pull-based backpressure is automatic everywhere, and every open stream is **automatically closed/cancelled** on `take(n)`, `within` timeout, `transact` rollback, or state `exit`.
+
+---
+
+## 5. User-Defined Streams, Framers & Codecs (Zero New Keywords)
+
+Rather than adding new reserved keywords (`codec`, `transform`, `source`, `sink`), StateScript uses **Go-style structural contracts on `machine`** via optional `: Contract` annotations:
+
+- **`machine M : Source`** → `accept pull` + `emits out(T)`
+- **`machine M : Transform`** → `accept item(A), eof` + `emits out(B)`
+- **`machine M : Sink`** → `accept item(T), eof` + `final state done(R)`
+- **`machine M : Codec`** → `accept decode(bytes), eof, encode(T)` + `emits decoded(T), encoded(bytes)`
+
+```js
+machine JoinStackTraces : Transform {
+  var current = ""
+
+  state running {
+    on item(line: str) {
+      if line.starts("  at ") || line.starts("\t") {
+        current += "\n" + line
+      } else {
+        if current.len > 0 { emit out(current) }
+        current = line
+      }
+    }
+    on eof {
+      if current.len > 0 { emit out(current) }
+      -> done
+    }
+  }
+
+  final state done
+}
+
+fs.read.stream("server.log") | stream.lines() | JoinStackTraces() | grep("TypeError") | take(10)
+```
+
+Because custom streams compile to the **exact same `machine` `init`/`step` WASM ABI**, they are automatically resumable across pauses, fuzzable with `statescript sim` (random TCP chunk splits), and usable in both `|` pipes and `flow` graphs. High-throughput codecs (`zstd`, `parquet`, `protobuf`) can also be implemented in Rust/Zig/C and imported as `.wasm` components.
+
+---
+
+## 6. Interop: JS/TS, Other WASM, MCP, OpenAPI & GraphQL
+
+All external integrations lower into **one shared Typed Capability IR**—meaning zero special cases in WASM codegen, automatic OTel spans, automatic idempotency keys, manifest tracking, taint enforcement, and 1-line test mocking:
+
+### A. JS / TS & npm Libraries (`extern capability`)
+```js
+extern capability stripe {
+  read  fn getCustomer(id: str) -> Customer
+  write fn charge(customerId: str, cents: int) -> ChargeResult
+}
+```
+The host binds any JS/TS function or npm SDK, and `statescript compile --emit-ts` emits typed TypeScript interfaces for the host adapter.
+
+### B. Other WASM Modules (Rust, Go, MoonBit, Python, or `.st`)
+```js
+use wasm "./imgResize.wasm" as img
+use wasm "pkg:accretive/stats@0.1.0" as stats
+```
+Imported `.wasm` modules receive zero ambient OS/network authority unless explicitly attenuated via `with { ... }`.
+
+### C. Schema-Driven APIs (`mcp`, `openapi`, `graphql`) — Content-Hash Pinned!
+```js
+use mcp     "github" as gh
+use openapi "./specs/stripe.json" as stripe
+use graphql "./specs/github.graphql" as ghGql
+```
+- **OpenAPI 3.x:** `GET`/`HEAD` → `read`; `POST`/`PUT`/`PATCH`/`DELETE` → `write`; `servers[0].url` pins SSRF allowlists; `securitySchemes` bind to opaque `secret` handles.
+- **GraphQL:** `query` → `read`; `mutation` → `write`; `subscription` → native `flow` output port; inline `<<<gql ... gql>>>` queries are validated against the schema **at compile time**.
+- **Content-hash pinning (`statescript.lock`):** Remote schemas are pinned by **SHA-256 of exact bytes** via `statescript lock` and verified on every compile—preventing silent breaking changes, supply-chain `servers` URL hijacking, and upstream prompt-injection drift.
+
+### Boundary Safety Invariant
+Across every interop boundary (JS/TS, WASM, MCP, OpenAPI, GraphQL), only **serializable values** and **opaque host handles** (`Text`, `Blob`, `Secret`, `Source`, `Sink`) cross—never live JS class instances, prototypes, or raw callbacks.
