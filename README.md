@@ -101,6 +101,7 @@ sandbox {
 
 - [**Language Specification & Grammar**](./docs/language-spec.md) — syntax, EBNF grammar, pipes, `<<<tag ... tag>>>`, scoped durability, `transact`/`sandbox`, `defer`/`errdefer`, budgets, and secrets.
 - [**Architecture & WASM Platform**](./docs/architecture.md) — 3-layer design, universal `init`/`step` WASM ABI, WIT capabilities, opaque handles, TS/JS bindings, and roadmap.
+- [**Security, Sandboxing & Governance**](./docs/security.md) — OCap attenuation, opaque secrets, taint/declassification, SSRF defenses, signed snapshots, hash-chained journals, authority/sign-off policies, actionable refusals, and fencing-token reservations.
 - [**Protocol Implementations**](./docs/protocols.md) — Sans-I/O `protocol` machines, binary `frame` codecs, native RFC 5234 `abnf` streaming grammars, `postpone`, virtual timers, and `statescript sim`.
 - [**Changelog**](./CHANGELOG.md)
 
