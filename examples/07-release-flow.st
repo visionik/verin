@@ -77,9 +77,9 @@ flow ReleaseFlow {
   watchdog = Watchdog()
   audit    = AuditLog()
 
-  ci.artifact      feeds       deployer.ship with FastPipe
+  ci.artifact      feeds       deployer.ship under FastPipe
   reviewer.ok      gates       deployer
-  deployer.shipped informs     audit.log     with AuditPipe
+  deployer.shipped informs     audit.log     under AuditPipe
   deployer.failed  triggers    rollback.run
   watchdog.tripped cancels     ci, deployer
 }

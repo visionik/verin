@@ -7,7 +7,7 @@ import { compile, initMachine, stepMachine, FlowRunner } from "../src/index.ts";
 import { parse } from "../src/parser.ts";
 import { check } from "../src/checker.ts";
 
-test("1. Option 3 repeat { ... until cond; retry(...) } and policy derivation + bundling", () => {
+test("1. Option 3 repeat { ... until cond; retry under policy } and policy derivation + bundling", () => {
   const src = `
     use sh
 
@@ -21,7 +21,7 @@ test("1. Option 3 repeat { ... until cond; retry(...) } and policy derivation + 
       tries += 1
       res = try $` + "`check`" + `
       until res.ok
-      retry with tightRetry
+      retry under tightRetry
     } else {
       outcome = "gave-up"
     }
@@ -35,19 +35,17 @@ test("1. Option 3 repeat { ... until cond; retry(...) } and policy derivation + 
   const compiled = compile(src);
   const shMocks = { check: { ok: false, code: 1, stderr: "down" } };
   let cur = initMachine(compiled.wasm, {}, { allow: ["sh"], shMocks });
-  // Attempt 1 fails -> waits 1s
   assert.equal(cur.snapshot.done, false);
   assert.equal(cur.snapshot.waiting?.timers.length, 1);
   assert.equal(cur.snapshot.waiting?.timers[0].durationMs, 1000);
 
-  // Attempt 2 fails -> hits max: 2 from derived `tightRetry` -> runs `else`!
   cur = stepMachine(compiled.wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id }, { allow: ["sh"], shMocks });
   assert.equal(cur.snapshot.done, true);
   assert.equal(cur.snapshot.output, "gave-up");
   assert.equal(cur.snapshot.rootVars.tries, 2);
 });
 
-test("2. Lexical `with prod { repeat { ...; until ...; retry } }` inherits retry policy & enforces budget", () => {
+test("2. Lexical `under prod { repeat { ...; until ...; retry } }` inherits retry policy & enforces budget", () => {
   const src = `
     use sh
 
@@ -58,7 +56,7 @@ test("2. Lexical `with prod { repeat { ...; until ...; retry } }` inherits retry
     var attempts = 0
     var status = "pending"
 
-    with prod {
+    under prod {
       repeat {
         attempts += 1
         r = try $` + "`ping`" + `
@@ -78,28 +76,25 @@ test("2. Lexical `with prod { repeat { ...; until ...; retry } }` inherits retry
   const okMock = { ping: { ok: true, code: 0, stdout: "pong" } };
 
   let cur = initMachine(compiled.wasm, {}, { allow: ["sh"], shMocks: failMock });
-  // Attempt 1 failed -> 2s wait
   assert.equal(cur.snapshot.done, false);
   assert.equal(cur.snapshot.waiting?.timers[0].durationMs, 2000);
 
-  // Attempt 2 failed -> backoff 2x => 4s wait
   cur = stepMachine(compiled.wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id }, { allow: ["sh"], shMocks: failMock });
   assert.equal(cur.snapshot.done, false);
   assert.equal(cur.snapshot.waiting?.timers[0].durationMs, 4000);
 
-  // Attempt 3 succeeds -> exits repeat -> returns "ok:3"
   cur = stepMachine(compiled.wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id }, { allow: ["sh"], shMocks: okMock });
   assert.equal(cur.snapshot.done, true);
   assert.equal(cur.snapshot.output, "ok:3");
 });
 
-test("3. State-level `retry(args) with policy(override) -> fallback` works cleanly", () => {
+test("3. State-level `retry(args) under policy(override) -> fallback` works cleanly", () => {
   const src = `
     policy pollPolicy = retry(after: 500ms, max: 5)
 
     state poll(cursor: int) {
       if cursor >= 3 { -> done(cursor) }
-      retry(cursor + 1) with pollPolicy(max: 2) -> stopped(cursor)
+      retry(cursor + 1) under pollPolicy(max: 2) -> stopped(cursor)
     }
 
     final state done(n)
@@ -108,17 +103,15 @@ test("3. State-level `retry(args) with policy(override) -> fallback` works clean
 
   const compiled = compile(src);
   let cur = initMachine(compiled.wasm, { cursor: 0 });
-  // cursor 0 -> retry(1) waits 500ms (count=1)
   assert.equal(cur.snapshot.done, false);
   assert.equal(cur.snapshot.waiting?.timers[0].durationMs, 500);
-  // cursor 1 -> count hits max: 2 -> transitions to stopped(1)!
   cur = stepMachine(compiled.wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id });
   assert.equal(cur.snapshot.done, true);
   assert.equal(cur.snapshot.state, "stopped");
   assert.equal(cur.snapshot.output, 1);
 });
 
-test("4. `with caps(...)`, `with budget(...)`, `with flags(...)`, and `with seed(...)` enforce monotonic scopes and unwind", () => {
+test("4. `under caps(...)`, `under budget(...)`, `under flags(...)`, and `under seed(...)` enforce monotonic scopes and unwind", () => {
   const dir = mkdtempSync(join(tmpdir(), "st-policy-"));
   writeFileSync(join(dir, "hello.txt"), "hello world", "utf8");
   try {
@@ -129,35 +122,29 @@ test("4. `with caps(...)`, `with budget(...)`, `with flags(...)`, and `with seed
       policy noFs     = caps(fs: "none")
       policy testEnv  = flags(canary: true), seed(42)
 
-      // 1. Read works inside readOnly, write is blocked (caught via try)
-      readOk = with readOnly {
+      readOk = under readOnly {
         fs.read("hello.txt").text
       }
-      writeBlocked = with readOnly {
+      writeBlocked = under readOnly {
         try fs.write("evil.txt", "nope")
       }
-      // Monotonic: inner cannot widen outer readOnly; outer none blocks even read
-      readBlocked = with readOnly {
-        with noFs {
+      readBlocked = under readOnly {
+        under noFs {
           try fs.read("hello.txt")
         }
       }
-      // After exiting with readOnly, write works again!
       fs.write("after.txt", "allowed")
 
-      // 2. Scoped flags & deterministic seed
-      r1 = with testEnv {
+      r1 = under testEnv {
         { flag: flags.bool("canary", false), n: rand.int(0, 100000) }
       }
-      r2 = with testEnv {
+      r2 = under testEnv {
         { flag: flags.bool("canary", false), n: rand.int(0, 100000) }
       }
-      // Outside with testEnv, flag reverts to default false
       flagAfter = flags.bool("canary", false)
 
-      // 3. Monotonic budget: inner cannot widen outer calls: 1
-      budgetHit = with budget(calls: 1) {
-        with budget(calls: 100) {
+      budgetHit = under budget(calls: 1) {
+        under budget(calls: 100) {
           fs.read("hello.txt")
           try fs.read("hello.txt")
         }
@@ -191,7 +178,7 @@ test("4. `with caps(...)`, `with budget(...)`, `with flags(...)`, and `with seed
   }
 });
 
-test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf(max_bytes: ...)`, and `flow` `with` pipe policy", () => {
+test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf under ...`, and `flow` `under` pipe policy", () => {
   const virtualModules = {
     "./policies": `
       policy fastPipe   = pipe(buffer: 2, overflow: "drop_oldest")
@@ -202,7 +189,7 @@ test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf(max_b
   const src = `
     use ./policies
 
-    grammar Line : abnf with policies.strictHead <<<abnf
+    grammar Line : abnf under policies.strictHead <<<abnf
       line = 1*ALPHA
     abnf>>>
 
@@ -226,7 +213,7 @@ test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf(max_b
     flow Pipeline {
       p = Producer()
       c = Consumer()
-      p.out feeds c.item with policies.fastPipe
+      p.out feeds c.item under policies.fastPipe
     }
   `;
 
@@ -234,7 +221,6 @@ test("5. Cross-module `policy` imports (`use ./policies`), `grammar : abnf(max_b
   const runner = new FlowRunner(compiled.checked.program, "Pipeline");
   const flowRes = runner.summary();
   assert.ok(flowRes.nodes.c);
-  // `buffer: 2, overflow: "drop_oldest"` drops item 1 when 3 items are emitted in one burst!
   assert.deepEqual(flowRes.nodes.c.rootVars.seen, [2, 3]);
   assert.equal(flowRes.droppedPackets, 1);
 });
@@ -243,7 +229,7 @@ test("6. Static checker catches wrong policy kind, unknown policy, unknown optio
   const wrongKind = check(parse(`
     policy tight = budget(fuel: 100)
     state s {
-      retry with tight -> done
+      retry under tight -> done
     }
     final state done
   `));
@@ -269,7 +255,7 @@ test("6. Static checker catches wrong policy kind, unknown policy, unknown optio
     flow F {
       a = A()
       b = B()
-      a.out informs b.x with blocking
+      a.out informs b.x under blocking
     }
   `));
   assert.ok(badInforms.diagnostics.some((d) => d.message.includes("cannot use overflow: \"block\"")));

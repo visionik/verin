@@ -1,5 +1,6 @@
-import type { Expr, FlowDecl, FlowEdgeDecl, Program, SemanticEdgeVerb } from "./ast.ts";
+import type { Expr, FlowDecl, FlowEdgeDecl, FlowNodeDecl, Program, SemanticEdgeVerb } from "./ast.ts";
 import { check } from "./checker.ts";
+import { checkMachineContract, expandTraits } from "./compose.ts";
 import { buildPolicyTable, type PolicyTable } from "./policy.ts";
 import { emitWasm } from "./wasm-emit.ts";
 import {
@@ -156,11 +157,44 @@ export class FlowRunner {
   private edgeConfigs: Record<string, unknown>[];
   private stepCount = 0;
 
-  constructor(program: Program, flowName?: string, hostOptions: HostOptions = {}) {
+  constructor(
+    program: Program,
+    flowName?: string,
+    hostOptions: HostOptions & { bindings?: Record<string, string> } = {},
+  ) {
     this.program = program;
     this.hostOptions = hostOptions;
-    const flow = flowName ? program.flows.find((f) => f.name === flowName) : program.flows[0];
-    if (!flow) throw new Error(`Flow '${flowName ?? "<default>"}' not found in program`);
+    const rawFlow = flowName ? program.flows.find((f) => f.name === flowName) : program.flows[0];
+    if (!rawFlow) throw new Error(`Flow '${flowName ?? "<default>"}' not found in program`);
+
+    // Resolve parameterized flow bindings (`flow Checkout(gw: PaymentGateway = StripeGateway())`)
+    const paramNodes: FlowNodeDecl[] = [];
+    for (const fp of rawFlow.params ?? []) {
+      const boundMachineName = hostOptions.bindings?.[fp.name] ?? fp.defaultMachine;
+      if (!boundMachineName) {
+        throw new Error(`Missing machine binding for flow parameter '${fp.name}' in flow '${rawFlow.name}'`);
+      }
+      if (fp.contractName) {
+        const mDecl = program.machines.find((m) => m.name === boundMachineName);
+        if (!mDecl) throw new Error(`Bound machine '${boundMachineName}' for parameter '${fp.name}' not found`);
+        const contractDiags: Array<{ severity: "error" | "warning"; message: string }> = [];
+        const expanded = expandTraits(mDecl.program, program.traits ?? [], contractDiags);
+        checkMachineContract({ ...mDecl, contract: fp.contractName }, expanded, program.contracts ?? [], contractDiags);
+        const errs = contractDiags.filter((d) => d.severity === "error");
+        if (errs.length > 0) {
+          throw new Error(`Flow parameter '${fp.name}' contract check failed: ${errs.map((e) => e.message).join("; ")}`);
+        }
+      }
+      paramNodes.push({
+        name: fp.name,
+        machine: boundMachineName,
+        args: fp.defaultArgs,
+        namedArgs: fp.defaultNamedArgs,
+        replicas: 1,
+        span: fp.span,
+      });
+    }
+    const flow: FlowDecl = { ...rawFlow, nodes: [...paramNodes, ...rawFlow.nodes] };
     this.flow = flow;
 
     const edgeDefs = new Map(program.edges.map((e) => [e.name, e.config]));
@@ -174,6 +208,9 @@ export class FlowRunner {
         ...m.program,
         uses: Array.from(new Set([...program.uses, ...m.program.uses])),
         policies: [...(program.policies ?? []), ...(m.program.policies ?? [])],
+        traits: [...(program.traits ?? []), ...(m.program.traits ?? [])],
+        contracts: [...(program.contracts ?? []), ...(m.program.contracts ?? [])],
+        machines: [...program.machines, ...m.program.machines],
         fns: [...program.fns, ...m.program.fns],
         frames: [...program.frames, ...m.program.frames],
         grammars: [...program.grammars, ...m.program.grammars],
@@ -188,6 +225,9 @@ export class FlowRunner {
         ...p.program,
         uses: Array.from(new Set([...program.uses, ...p.program.uses])),
         policies: [...(program.policies ?? []), ...(p.program.policies ?? [])],
+        traits: [...(program.traits ?? []), ...(p.program.traits ?? [])],
+        contracts: [...(program.contracts ?? []), ...(p.program.contracts ?? [])],
+        machines: [...program.machines, ...p.program.machines],
         fns: [...program.fns, ...p.program.fns],
         frames: [...program.frames, ...p.program.frames],
         grammars: [...program.grammars, ...p.program.grammars],

@@ -128,6 +128,7 @@ export interface StepResult {
   done: boolean;
   eventuallySatisfied: boolean;
   output?: unknown;
+  views?: Record<string, unknown>;
   emits: EmittedEvent[];
   ptyOutput: string;
   fuelUsed: number;
@@ -167,6 +168,8 @@ export interface LiveMachine {
   readonly snapshot: Snapshot;
   readonly initialResult: StepResult;
   step(event: StepEvent): StepResult;
+  view(name: string): unknown;
+  views(): Record<string, unknown>;
   getSnapshot(): Snapshot;
 }
 
@@ -602,10 +605,39 @@ export function createLiveMachine(
       rt.assertInvariants();
       return rt.toStepResult(true);
     },
+    view(name: string): unknown {
+      return rt.evalViewByName(name);
+    },
+    views(): Record<string, unknown> {
+      return rt.evalAllViews();
+    },
     getSnapshot(): Snapshot {
       return JSON.parse(JSON.stringify(snapshot)) as Snapshot;
     },
   };
+}
+
+export function evalView(
+  wasmBytes: Uint8Array,
+  snapshot: Snapshot,
+  viewName: string,
+  options: HostOptions = {},
+): unknown {
+  const manifest = readManifest(wasmBytes);
+  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
+  rt.initSecretsOnly();
+  return rt.evalViewByName(viewName);
+}
+
+export function evalViews(
+  wasmBytes: Uint8Array,
+  snapshot: Snapshot,
+  options: HostOptions = {},
+): Record<string, unknown> {
+  const manifest = readManifest(wasmBytes);
+  const rt = createRuntime(wasmBytes, manifest, snapshot, options);
+  rt.initSecretsOnly();
+  return rt.evalAllViews();
 }
 
 export function migrateMachine(
@@ -1447,7 +1479,7 @@ function createRuntime(
           throw new Error(`Capability denied: invalid URL '${urlStr}' under 'with caps(web: ...)'`);
         }
         if (!webAllowedHosts.has(host)) {
-          throw new Error(`Capability denied: host '${host}' blocked by 'with caps(web: ...)'`);
+          throw new Error(`Capability denied: host '${host}' blocked by 'under caps(web: ...)'`);
         }
       };
       const unwrapHeaders = (opts: any) => {
@@ -1697,13 +1729,13 @@ function createRuntime(
 
     if (ns === "fs") {
       if (fsMode === "none") {
-        throw new Error(`Capability denied: fs.${fn} blocked by 'with caps(fs: "none")'`);
+        throw new Error(`Capability denied: fs.${fn} blocked by 'under caps(fs: "none")'`);
       }
       if (
         fsMode === "ro" &&
         (fn === "write" || fn === "write.stream" || fn === "edit" || fn === "mkdir" || fn === "remove" || fn === "append")
       ) {
-        throw new Error(`Capability denied: fs.${fn} blocked by 'with caps(fs: "ro")'`);
+        throw new Error(`Capability denied: fs.${fn} blocked by 'under caps(fs: "ro")'`);
       }
       if (fn === "read") {
         const full = resolveConfinedPath(String(args[0]));
@@ -2175,6 +2207,27 @@ function createRuntime(
     }
   };
 
+  const evalViewByName = (name: string): unknown => {
+    const viewList = manifest.views ?? [];
+    const idx = viewList.findIndex((v) => v.name === name);
+    if (idx < 0) throw new Error(`Unknown view '${name}'`);
+    if (typeof exports.eval_view !== "function") return undefined;
+    const h = exports.eval_view(idx);
+    return deref(h);
+  };
+
+  const evalAllViews = (): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    const viewList = manifest.views ?? [];
+    if (viewList.length === 0 || typeof exports.eval_view !== "function") return out;
+    for (let i = 0; i < viewList.length; i++) {
+      if (viewList[i].params.length === 0) {
+        out[viewList[i].name] = deref(exports.eval_view(i));
+      }
+    }
+    return out;
+  };
+
   return {
     exports,
     stateByName,
@@ -2185,6 +2238,8 @@ function createRuntime(
     checkEventually: () => (exports.check_eventually ? exports.check_eventually() !== 0 : true),
     resetStepBuffers,
     replayPostponed,
+    evalViewByName,
+    evalAllViews,
     initSecretsOnly: () => {
       for (const sec of manifest.secrets ?? []) {
         const raw = options.secrets?.[sec.key] ?? process.env[sec.key] ?? "";
@@ -2210,6 +2265,7 @@ function createRuntime(
       done: snapshot.done,
       eventuallySatisfied: exports.check_eventually ? exports.check_eventually() !== 0 : true,
       output: snapshot.output,
+      ...(manifest.views && manifest.views.length > 0 ? { views: evalAllViews() } : {}),
       emits: emits.slice(),
       ptyOutput: ptyBuf,
       fuelUsed,

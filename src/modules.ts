@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import type { FnDecl, PolicyDecl, Program } from "./ast.ts";
+import type { ContractDecl, FnDecl, PolicyDecl, Program, TraitDecl } from "./ast.ts";
 import { parse } from "./parser.ts";
 
 export interface ModuleResolveOptions {
@@ -79,6 +79,8 @@ export function resolveProgramImports(
 
   const mergedUses = new Set<string>(program.uses);
   const importedPolicies: PolicyDecl[] = [];
+  const importedTraits: TraitDecl[] = [...(program.traits ?? [])];
+  const importedContracts: ContractDecl[] = [...(program.contracts ?? [])];
   const importedFns: FnDecl[] = [];
   const importedFrames = [...program.frames];
   const importedGrammars = [...program.grammars];
@@ -87,6 +89,8 @@ export function resolveProgramImports(
   const importedEdges = [...program.edges];
 
   const seenPolicyNames = new Set((program.policies ?? []).map((p) => p.name));
+  const seenTraitNames = new Set((program.traits ?? []).map((t) => t.name));
+  const seenContractNames = new Set((program.contracts ?? []).map((c) => c.name));
   const seenFnNames = new Set(program.fns.map((f) => f.name));
   const seenFrameNames = new Set(program.frames.map((f) => f.name));
   const seenGrammarNames = new Set(program.grammars.map((g) => g.name));
@@ -128,6 +132,18 @@ export function resolveProgramImports(
       }
     }
 
+    for (const tr of modProg.traits ?? []) {
+      if (!seenTraitNames.has(tr.name)) {
+        seenTraitNames.add(tr.name);
+        importedTraits.push(tr);
+      }
+    }
+    for (const co of modProg.contracts ?? []) {
+      if (!seenContractNames.has(co.name)) {
+        seenContractNames.add(co.name);
+        importedContracts.push(co);
+      }
+    }
     for (const fn of modProg.fns) {
       if (!seenFnNames.has(fn.name)) {
         seenFnNames.add(fn.name);
@@ -175,6 +191,8 @@ export function resolveProgramImports(
     ...program,
     uses: Array.from(mergedUses),
     policies: [...importedPolicies, ...(program.policies ?? [])],
+    traits: importedTraits,
+    contracts: importedContracts,
     fns: [...importedFns, ...program.fns],
     frames: importedFrames,
     grammars: importedGrammars,

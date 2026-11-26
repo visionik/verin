@@ -21,6 +21,20 @@ function pascalCase(raw: string): string {
  * Generates a strongly typed, Node 22 native TypeScript (`erasableSyntaxOnly`) wrapper
  * from a compiled StateScript `.wasm` binary's embedded capability manifest.
  */
+function tsType(stType?: string): string {
+  switch (stType) {
+    case "int":
+    case "float":
+      return "number";
+    case "bool":
+      return "boolean";
+    case "str":
+      return "string";
+    default:
+      return "unknown";
+  }
+}
+
 export function generateTypeScriptBindings(
   wasmBytes: Uint8Array,
   options: BindgenOptions = {},
@@ -68,6 +82,14 @@ export function generateTypeScriptBindings(
           .join("\n")
       : "  [key: string]: unknown;";
 
+  const viewsFields =
+    (manifest.views ?? []).length > 0
+      ? (manifest.views ?? [])
+          .filter((v) => v.params.length === 0)
+          .map((v) => `  readonly ${v.name}: ${tsType(v.typeName)};`)
+          .join("\n")
+      : "";
+
   const capList = manifest.capabilities.map((c) => JSON.stringify(c)).join(", ");
 
   const lines: string[] = [
@@ -79,6 +101,7 @@ export function generateTypeScriptBindings(
     `  stepMachine,`,
     `  createLiveMachine,`,
     `  migrateMachine,`,
+    ...(viewsFields ? [`  evalViews,`] : []),
     `  type HostOptions,`,
     `  type LiveMachine,`,
     `  type Snapshot,`,
@@ -99,6 +122,7 @@ export function generateTypeScriptBindings(
     `export interface ${name}Vars {`,
     varsFields || "  [key: string]: unknown;",
     `}`,
+    ...(viewsFields ? ["", `export interface ${name}Views {`, viewsFields, `}`] : []),
     "",
     `export const ${name}Capabilities = [${capList}] as const;`,
     "",
@@ -130,6 +154,14 @@ export function generateTypeScriptBindings(
     `export function migrate${name}(oldSnapshot: Snapshot, options?: HostOptions): StepResult {`,
     `  return migrateMachine(WASM_BYTES, oldSnapshot, options);`,
     `}`,
+    ...(viewsFields
+      ? [
+          "",
+          `export function views${name}(snapshot: Snapshot, options?: HostOptions): ${name}Views {`,
+          `  return evalViews(WASM_BYTES, snapshot, options) as unknown as ${name}Views;`,
+          `}`,
+        ]
+      : []),
     "",
   );
 

@@ -1,5 +1,6 @@
 import type { Expr, FlowDecl, PolicyRef, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
 import { compileGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
+import { checkMachineContract, expandTraits, lowerChildRuns } from "./compose.ts";
 import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
 
 export interface Diagnostic {
@@ -10,7 +11,7 @@ export interface Diagnostic {
 
 export interface SymbolDef {
   name: string;
-  kind: "state" | "input" | "var" | "secret" | "frame" | "grammar" | "machine" | "protocol" | "flow" | "node" | "fn" | "policy";
+  kind: "state" | "input" | "var" | "secret" | "frame" | "grammar" | "machine" | "protocol" | "flow" | "node" | "fn" | "policy" | "view" | "trait" | "contract";
   detail: string;
   span: Span;
 }
@@ -53,6 +54,7 @@ export interface CapabilityManifest {
   writes: boolean;
   inputs: Array<{ name: string; hasDefault: boolean }>;
   vars: Array<{ name: string; sealed: boolean }>;
+  views: Array<{ name: string; typeName?: string; params: string[] }>;
   secrets: Array<{ name: string; key: string }>;
   accepts: string[];
   emits: string[];
@@ -156,7 +158,8 @@ export function check(rawProgram: Program): CheckedProgram {
   const diagnostics: Diagnostic[] = [];
   const symbols: SymbolIndex = { defs: [], refs: [] };
 
-  // If file contains a single `protocol Name { ... }` and no top-level states, check it directly as the outer machine!
+  // If file contains a single `protocol Name { ... }` (or standalone `machine` definitions with no flow/topStmts),
+  // check the primary protocol / last machine directly as the outer machine!
   let effectiveProgram = rawProgram;
   if (rawProgram.states.length === 0 && rawProgram.topStmts.length === 0 && rawProgram.protocols.length === 1 && rawProgram.flows.length === 0) {
     const proto = rawProgram.protocols[0];
@@ -167,12 +170,48 @@ export function check(rawProgram: Program): CheckedProgram {
       uses: [...rawProgram.uses, ...proto.program.uses],
       imports: [...rawProgram.imports, ...proto.program.imports],
       policies: [...(rawProgram.policies ?? []), ...(proto.program.policies ?? [])],
+      traits: [...(rawProgram.traits ?? []), ...(proto.program.traits ?? [])],
+      contracts: [...(rawProgram.contracts ?? []), ...(proto.program.contracts ?? [])],
+      machines: [...rawProgram.machines, ...proto.program.machines],
       fns: [...rawProgram.fns, ...proto.program.fns],
       frames: [...rawProgram.frames, ...proto.program.frames],
       grammars: [...rawProgram.grammars, ...proto.program.grammars],
       tests: [...rawProgram.tests, ...proto.program.tests],
     };
+  } else if (
+    rawProgram.states.length === 0 &&
+    rawProgram.topStmts.length === 0 &&
+    rawProgram.protocols.length === 0 &&
+    rawProgram.flows.length === 0 &&
+    rawProgram.machines.length >= 1
+  ) {
+    const primary = rawProgram.machines[rawProgram.machines.length - 1];
+    effectiveProgram = {
+      ...primary.program,
+      doc: primary.doc ?? rawProgram.doc ?? primary.program.doc,
+      uses: Array.from(new Set([...rawProgram.uses, ...primary.program.uses])),
+      imports: [...rawProgram.imports, ...primary.program.imports],
+      policies: [...(rawProgram.policies ?? []), ...(primary.program.policies ?? [])],
+      traits: [...(rawProgram.traits ?? []), ...(primary.program.traits ?? [])],
+      contracts: [...(rawProgram.contracts ?? []), ...(primary.program.contracts ?? [])],
+      machines: [...rawProgram.machines, ...primary.program.machines],
+      fns: [...rawProgram.fns, ...primary.program.fns],
+      frames: [...rawProgram.frames, ...primary.program.frames],
+      grammars: [...rawProgram.grammars, ...primary.program.grammars],
+      tests: [...rawProgram.tests, ...primary.program.tests],
+    };
   }
+
+  for (const tr of rawProgram.traits ?? []) {
+    symbols.defs.push({ name: tr.name, kind: "trait", detail: `trait ${tr.name}`, span: tr.span });
+  }
+  for (const co of rawProgram.contracts ?? []) {
+    symbols.defs.push({ name: co.name, kind: "contract", detail: `contract ${co.name}`, span: co.span });
+  }
+
+  // Expand `has TraitA, TraitB` and hierarchical `run ChildMachine(...)` on the outer program
+  effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
+  effectiveProgram = lowerChildRuns(effectiveProgram, rawProgram.machines, rawProgram.traits ?? [], diagnostics);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({
@@ -205,6 +244,9 @@ export function check(rawProgram: Program): CheckedProgram {
       if (!m.program.accepts.some((a) => a.name === "eof")) {
         m.program.accepts.push({ name: "eof", params: [], span: m.span });
       }
+    } else if (m.contract) {
+      const expandedM = expandTraits(m.program, rawProgram.traits ?? [], diagnostics);
+      checkMachineContract(m, expandedM, rawProgram.contracts ?? [], diagnostics);
     }
   }
   const policyTable = buildPolicyTable(effectiveProgram);
@@ -663,12 +705,52 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   }
 
+  // Validate `view` declarations (read-only derived properties: no transitions or root var mutations)
+  const rootVarNames = new Set(effectiveProgram.vars.map((v) => v.name));
+  const checkViewPurity = (viewName: string, stmts: Stmt[]) => {
+    for (const s of stmts) {
+      if (s.kind === "transition") {
+        diagnostics.push({
+          severity: "error",
+          message: `View '${viewName}' must be read-only and cannot contain state transitions`,
+          span: s.span,
+        });
+      } else if (s.kind === "assign" && rootVarNames.has(s.name)) {
+        diagnostics.push({
+          severity: "error",
+          message: `View '${viewName}' must be read-only and cannot mutate var '${s.name}'`,
+          span: s.span,
+        });
+      } else if (s.kind === "if") {
+        checkViewPurity(viewName, s.thenBranch);
+        checkViewPurity(viewName, s.elseBranch);
+      } else if (s.kind === "for") {
+        checkViewPurity(viewName, s.body);
+      }
+    }
+  };
+  for (const vw of effectiveProgram.views ?? []) {
+    symbols.defs.push({
+      name: vw.name,
+      kind: "view",
+      detail: `view ${vw.name}${vw.typeName ? `: ${vw.typeName}` : ""}`,
+      span: vw.span,
+    });
+    checkViewPurity(vw.name, vw.body);
+    for (const st of vw.body) checkStmt(initialState, st);
+  }
+
   const manifest: CapabilityManifest = {
     version: effectiveProgram.version ?? "0.1.0",
     capabilities: Array.from(new Set([...declaredCaps, ...usedCaps])).sort(),
     writes: hasWrites,
     inputs: effectiveProgram.inputs.map((i) => ({ name: i.name, hasDefault: i.defaultExpr !== undefined })),
     vars: effectiveProgram.vars.map((v) => ({ name: v.name, sealed: v.sealed })),
+    views: (effectiveProgram.views ?? []).map((v) => ({
+      name: v.name,
+      typeName: v.typeName,
+      params: v.params.map((p) => p.name),
+    })),
     secrets: effectiveProgram.secrets.map((s) => {
       let key = s.name;
       if (
@@ -1657,6 +1739,11 @@ function checkFlow(
 ): void {
   const nodeNames = new Set<string>();
   const edgeDefs = new Map(prog.edges.map((e) => [e.name, e.config]));
+
+  for (const fp of flow.params ?? []) {
+    nodeNames.add(fp.name);
+    symbols.defs.push({ name: fp.name, kind: "node", detail: `${fp.name}: ${fp.contractName ?? "Machine"}`, span: fp.span });
+  }
 
   for (const n of flow.nodes) {
     if (nodeNames.has(n.name)) {

@@ -129,7 +129,7 @@ var res = { ok: false }
 repeat {
   res = web.get("https://api.example.com/health")
   until res.ok
-  retry with fastBackoff
+  retry under fastBackoff
 } else {
   res = { ok: false, error: "downstream unreachable" }
 }
@@ -150,7 +150,7 @@ stateDiagram-v2
 ```
 
 > **User Story — Devon, SRE:**
-> During a brief database hiccup, 4,000 microservices simultaneously entered a hand-rolled `while` retry loop with a fixed 5-second sleep, hammering the recovering database every 5 seconds until it collapsed again. Moving health-check and reconnect logic to a shared StateScript `policy dbRetry = retry(after: 2s, backoff: 2x, cap: 30s, jitter: 25%, max: 8)` and `retry with dbRetry` spread those retries automatically across randomized windows — and survived container restarts mid-backoff without resetting attempt counts.
+> During a brief database hiccup, 4,000 microservices simultaneously entered a hand-rolled `while` retry loop with a fixed 5-second sleep, hammering the recovering database every 5 seconds until it collapsed again. Moving health-check and reconnect logic to a shared StateScript `policy dbRetry = retry(after: 2s, backoff: 2x, cap: 30s, jitter: 25%, max: 8)` and `retry under dbRetry` spread those retries automatically across randomized windows — and survived container restarts mid-backoff without resetting attempt counts.
 
 ---
 
@@ -247,11 +247,11 @@ flowchart LR
 ---
 
 ### 5. Ironclad Security Borders Built Into the Binary Itself
-*(Capability Sandboxing `use` + Embedded `.wasm` Manifest + Scoped `policy` & `with` Contexts)*
+*(Capability Sandboxing `use` + Embedded `.wasm` Manifest + Scoped `policy` & `under` Governance)*
 
-**The Analogy:** Most programming languages hand every script a master key to the entire building and hope it behaves. StateScript uses **hotel keycards**: a script's card only opens the exact rooms declared at line 1 (`use web`), expires after a strict time and compute budget (`with budget(fuel: 5000, time: 3s) { ... }`), can narrow itself further for untrusted sub-steps (`with caps(fs: "ro") { ... }`), and never lets anyone photocopy the master PIN (`secret`).
+**The Analogy:** Most programming languages hand every script a master key to the entire building and hope it behaves. StateScript uses **hotel keycards**: a script's card only opens the exact rooms declared at line 1 (`use web`), expires after a strict time and compute budget (`under budget(fuel: 5000, time: 3s) { ... }`), can narrow itself further for untrusted sub-steps (`under caps(fs: "ro") { ... }`), and never lets anyone photocopy the master PIN (`secret`).
 
-**The Simple Idea:** By default, a StateScript program has **zero** access to your filesystem, network, shell, database, clock, or random numbers. If it needs to call an API, it must declare `use web` at the top of the file. Before running a single instruction, the host reads the binary's built-in permission list and blocks anything outside policy — and inside your code, **`with`** lets you stack reusable **`policy`** ceilings (budgets, read-only permissions, domain allowlists, retry rules) onto any block cleanly.
+**The Simple Idea:** By default, a StateScript program has **zero** access to your filesystem, network, shell, database, clock, or random numbers. If it needs to call an API, it must declare `use web` at the top of the file. Before running a single instruction, the host reads the binary's built-in permission list and blocks anything outside policy — and inside your code, **`under`** lets you stack reusable **`policy`** ceilings (budgets, read-only permissions, domain allowlists, retry rules) onto any block cleanly.
 
 ```js
 use web  // Declared capability: network only — zero filesystem, shell, or DB access!
@@ -261,8 +261,8 @@ policy billingOnly = caps(web: ["api.example.com"])
 
 secret apiKey = host.secret("BILLING_API_KEY")  // Opaque: crashes if logged or serialized
 
-// Stack policies flat with `with` — inner blocks can only tighten limits, never widen them:
-report = with tightBudget, billingOnly {
+// Stack policies flat with `under` — inner blocks can only tighten limits, never widen them:
+report = under tightBudget, billingOnly {
   // Automatically blocks 127.0.0.1, private LANs, cloud metadata IPs, and any other domain:
   web.get("https://api.example.com/usage", { headers: { Authorization: apiKey } })
 }
@@ -272,10 +272,10 @@ report = with tightBudget, billingOnly {
 - **Object-Capability (OCap) Security:** **Capabilities** are explicit, unforgeable permissions (`use fs, web, sh, sql, kv, git, pty, clock, rand`). The compiler checks every call against the file's `use` header and embeds a JSON **Capability Manifest** inside a WASM custom section (`statescript.manifest`) — letting a host audit any `.wasm` binary *before executing a single instruction*.
 - **Default SSRF Defense:** **SSRF (Server-Side Request Forgery)** is an attack where untrusted code tricks a server into calling internal URLs like `127.0.0.1` (**loopback**, the machine itself), private LAN ranges, or cloud metadata endpoints (`169.254.169.254`). `use web` blocks all of them automatically unless explicitly allowlisted.
 - **Opaque `secret` Handles:** A `secret` value can be passed to approved **sinks** (specific safe destinations such as an HTTP `Authorization` header or cryptographic signing via `crypto.hmacSha256`), but throws an error immediately if code tries to print, log, return, or save it into a snapshot.
-- **Monotonic `with` Scopes (`budget`, `caps`, `retry`, `flags`, `seed`):** `with budget(fuel: 5000, calls: 5, time: 3s) { ... }` caps CPU work (**fuel**, a deterministic counter of WASM steps), host calls, and wall-clock time; `with caps(fs: "ro", web: [...]) { ... }` narrows filesystem and network rights for a single block. Budgets and capabilities are **monotonic** — inner `with` blocks can only *tighten* limits, never widen them, and all policies can be defined once (`policy prod = tightBudget, fastBackoff, readOnly`) and imported across files.
+- **Monotonic `under` Governance (`budget`, `caps`, `retry`, `flags`, `seed`):** `under budget(fuel: 5000, calls: 5, time: 3s) { ... }` caps CPU work (**fuel**, a deterministic counter of WASM steps), host calls, and wall-clock time; `under caps(fs: "ro", web: [...]) { ... }` narrows filesystem and network rights for a single block. Budgets and capabilities are **monotonic** — inner `under` blocks can only *tighten* limits, never widen them, and all policies can be defined once (`policy prod = tightBudget, fastBackoff, readOnly`) and imported across files.
 
 > **User Story — Jordan, Security Engineer:**
-> Jordan needed to run customer-supplied and AI-generated automation inside a **multi-tenant SaaS** app (one cloud service shared by many separate customers) without booting slow **micro-VMs** (miniature virtual machines) on every request. With StateScript, every script compiles into a ~15 KB `.wasm` module whose manifest is verified in microseconds: read-only analytics scripts receive only `["sql"]` inside `with budget(fuel: 50000, time: 2s)` and zero network or file access — eliminating an entire class of **prompt-injection** (tricking an AI agent via untrusted text into running malicious commands) and SSRF exploits.
+> Jordan needed to run customer-supplied and AI-generated automation inside a **multi-tenant SaaS** app (one cloud service shared by many separate customers) without booting slow **micro-VMs** (miniature virtual machines) on every request. With StateScript, every script compiles into a ~15 KB `.wasm` module whose manifest is verified in microseconds: read-only analytics scripts receive only `["sql"]` `under budget(fuel: 50000, time: 2s)` and zero network or file access — eliminating an entire class of **prompt-injection** (tricking an AI agent via untrusted text into running malicious commands) and SSRF exploits.
 
 ---
 
@@ -379,7 +379,10 @@ flow ActorWebServer {
 ```
 
 **Under the Hood:**
-- **Actor Model + Flow-Based Programming (FBP):** Each `machine` or `protocol` in a `flow` compiles into its own isolated `.wasm` module with private state and communicates only via messages (the **Actor Model**), wired together as explicit black-box nodes (**Flow-Based Programming**).
+- **Actor Model + Flow-Based Programming (FBP) + Composition Over Inheritance:** Each `machine` or `protocol` in a `flow` compiles into its own isolated `.wasm` module with private state (`var`), read-only derived **`view`** properties (`view total: int = ...`), and message-passing communication (the **Actor Model**), wired together as explicit black-box nodes (**Flow-Based Programming**). Rather than fragile class inheritance, machines compose cleanly via:
+  - **Hierarchical Sub-Machines (`run ChildMachine(...)`):** Host a reusable verified statechart inside a state with nested durability and end-to-end `statescript verify` proofs.
+  - **Behavioral `trait`s (`has Cancellable, Pausable`):** Flatten shared cross-cutting states, `view`s, and `-> __prev__` history returns at compile time.
+  - **Behavioral `contract`s (`contract PaymentGateway`):** Enforce required `accept` events, `emits` ports, and `view`s at compile time and swap implementations cleanly in parameterized flows (`flow Checkout(gw: PaymentGateway = StripeGateway())`).
 - **Semantic Edge Safety:** StateScript's 8 edge verbs enforce real compile-time rules:
   - `feeds` (`>>`): bounded FIFO delivery.
   - `informs` (`~>`): non-blocking observer tap — the compiler **forbids** blocking overflow so slow loggers or metrics can never create **backpressure** (forcing fast production traffic to stall behind a slow observer).
@@ -487,7 +490,7 @@ flowchart TD
   Z --> Z1["Sans-I/O ABNF/frame codecs + lock-free Actors + verify + Lean 4 / TLA+"]
 ```
 
-- **Why StateScript is ideal for X — AI Agent Code Mode:** Agents should never run unrestricted Bash or burn 40,000 tokens reading raw logs. StateScript gives agents a *native*, token-compact structured pipeline language with zero-escape raw blocks (`<<<tag>>>`), strict capability manifests, monotonic `with budget(...)` / `with caps(...)` scopes, and guaranteed termination (no accidental `while true` hangs).
+- **Why StateScript is ideal for X — AI Agent Code Mode:** Agents should never run unrestricted Bash or burn 40,000 tokens reading raw logs. StateScript gives agents a *native*, token-compact structured pipeline language with zero-escape raw blocks (`<<<tag>>>`), strict capability manifests, monotonic `under budget(...)` / `under caps(...)` governance, and guaranteed termination (no accidental `while true` hangs).
 - **Why StateScript is ideal for Y — Durable Workflows & Operations Automation:** Operations code shouldn't require a Kubernetes cluster just to wait 24 hours for an approval or retry a flaky API safely. StateScript gives you tiny JSON-bookmark durability, automatic state + file rollback (`transact`/`sandbox`), Saga compensation (`errdefer`), storm-proof `repeat` retries, and `migrate from vN` live upgrades in a single portable file.
 - **Why StateScript is ideal for Z — Portable, Verified Network & Agent Protocols:** Protocol and concurrency bugs are expensive and notoriously hard to reproduce. StateScript lets you express protocols (HTTP/1.1, ACP, binary RPC) declaratively with `frame` and ABNF/EBNF `grammar`, compose concurrent actors safely via `flow`, fuzz them deterministically with `sim`, and mathematically prove their invariants with `verify`, Lean 4, and TLA+ — then embed the resulting `.wasm` anywhere via `bindgen`.
 
@@ -549,8 +552,8 @@ flowchart TD
 
 ## Appendix B: Five Ideal, Well-Commented StateScript Examples
 
-### Example 1 — AI Agent Repository Audit (Structured Pipeline + Scoped `policy` & `with` Budget)
-*Demonstrates: capability sandboxing (`use fs`), reusable `policy` + `with` monotonic budget & read-only capability narrowing, `fs.glob`, structured `|` pipelines with `.` implicit subject, `select`, and optional chaining `?.`.*
+### Example 1 — AI Agent Repository Audit (Structured Pipeline + Scoped `policy` & `under` Budget)
+*Demonstrates: capability sandboxing (`use fs`), reusable `policy` + `under` monotonic budget & read-only capability narrowing, `fs.glob`, structured `|` pipelines with `.` implicit subject, `select`, and optional chaining `?.`.*
 
 ```js
 /// Audits a TypeScript codebase inside a strict read-only CPU/call budget and returns
@@ -560,7 +563,7 @@ use fs
 policy auditBudget = budget(fuel: 50000, calls: 200, time: 5s)
 policy readOnly    = caps(fs: "ro")
 
-summary = with auditBudget, readOnly {
+summary = under auditBudget, readOnly {
   // Discover all TypeScript source files under `src/` (automatically skips `.git` & `node_modules`)
   files = fs.glob("src/**/*.ts")
     | map(fs.read)                          // Read each file into { path, text, lines, bytes }
@@ -591,7 +594,7 @@ return summary
 ---
 
 ### Example 2 — Verified Durable Deploy Workflow (`invariant`, `eventually`, `policy`, `retry`, `transact`, `errdefer`)
-*Demonstrates: formal safety/liveness rules checked by `statescript verify` & Lean 4, reusable `policy` + durable `retry` with exponential backoff & anti-storm jitter, `transact` + `errdefer` Saga rollback, and human approval pause/resume.*
+*Demonstrates: formal safety/liveness rules checked by `statescript verify` & Lean 4, reusable `policy` + durable `retry under` with exponential backoff & anti-storm jitter, `transact` + `errdefer` Saga rollback, and human approval pause/resume.*
 
 ```js
 /// Production deployment workflow with exhaustive safety/liveness verification,
@@ -616,7 +619,7 @@ state testing {
   if res.ok { -> review }
 
   // Retry up to 3 attempts with exponential backoff (5s -> 10s) and ±20% jitter
-  retry with ciRetry -> aborted
+  retry under ciRetry -> aborted
 }
 
 state review {

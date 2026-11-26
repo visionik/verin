@@ -61,12 +61,61 @@ export interface PolicyDecl {
   span: Span;
 }
 
+export interface ViewDecl {
+  doc?: string;
+  name: string;
+  params: Param[];
+  typeName?: string;
+  body: Stmt[];
+  span: Span;
+}
+
+export interface TraitDecl {
+  doc?: string;
+  name: string;
+  program: Program;
+  span: Span;
+}
+
+export interface ContractDecl {
+  doc?: string;
+  name: string;
+  accepts: EventSig[];
+  emits: EventSig[];
+  views: Array<{ name: string; typeName?: string; span: Span }>;
+  invariants: Expr[];
+  span: Span;
+}
+
+export interface ChildRunDecl {
+  machine: string;
+  args: Expr[];
+  namedArgs: Array<{ name: string; value: Expr }>;
+  handlers: OnHandler[];
+  span: Span;
+}
+
+export interface FlowParamDecl {
+  name: string;
+  contractName?: string;
+  defaultMachine?: string;
+  defaultArgs: Expr[];
+  defaultNamedArgs: Array<{ name: string; value: Expr }>;
+  span: Span;
+}
+
 export interface Program {
   doc?: string;
   version?: string;
   uses: string[];
   imports: ImportDecl[];
   policies: PolicyDecl[];
+  traits: TraitDecl[];
+  contracts: ContractDecl[];
+  hasTraits: Array<{ name: string; span: Span }>;
+  views: ViewDecl[];
+  globalOnHandlers: OnHandler[];
+  globalTimers: TimerHandler[];
   fns: FnDecl[];
   migrations: MigrateDecl[];
   inputs: InputDecl[];
@@ -125,7 +174,7 @@ export interface GrammarDecl {
   span: Span;
 }
 
-export type MachineContract = "Source" | "Transform" | "Sink" | "Codec";
+export type MachineContract = string;
 
 export interface MachineDecl {
   doc?: string;
@@ -178,6 +227,7 @@ export interface FlowEdgeDecl {
 
 export interface FlowDecl {
   name: string;
+  params?: FlowParamDecl[];
   nodes: FlowNodeDecl[];
   wires: FlowEdgeDecl[];
   span: Span;
@@ -215,6 +265,7 @@ export interface StateDecl {
   entry: Stmt[];
   exit: Stmt[];
   body: Stmt[];
+  childRun?: ChildRunDecl;
   onHandlers: OnHandler[];
   timers: TimerHandler[];
   span: Span;

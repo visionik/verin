@@ -1,10 +1,13 @@
 import type {
+  ChildRunDecl,
+  ContractDecl,
   EdgeDefDecl,
   EventSig,
   Expr,
   FlowDecl,
   FlowEdgeDecl,
   FlowNodeDecl,
+  FlowParamDecl,
   FnDecl,
   FrameDecl,
   GrammarDecl,
@@ -31,8 +34,10 @@ import type {
   Stmt,
   StringPart,
   TimerHandler,
+  TraitDecl,
   TransitionTarget,
   VarDecl,
+  ViewDecl,
 } from "./ast.ts";
 import type { FrameFieldSpec, GrammarDialect } from "./codec.ts";
 import { lex, parseDurationMs, parseSizeBytes, type Token, type TokenKind } from "./lexer.ts";
@@ -90,6 +95,12 @@ function emptyProgram(): Program {
     uses: [],
     imports: [],
     policies: [],
+    traits: [],
+    contracts: [],
+    hasTraits: [],
+    views: [],
+    globalOnHandlers: [],
+    globalTimers: [],
     fns: [],
     migrations: [],
     inputs: [],
@@ -220,6 +231,40 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.policies.push(d);
+      } else if (this.isKeyword("trait")) {
+        const d = this.parseTraitDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.traits.push(d);
+      } else if (this.isKeyword("contract")) {
+        const d = this.parseContractDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.contracts.push(d);
+      } else if (this.isKeyword("has") && this.peek(1).kind === "ident") {
+        pendingDoc = undefined;
+        this.advance();
+        while (true) {
+          const t = this.expect("ident");
+          prog.hasTraits.push({ name: t.value, span: t.span });
+          if (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+          } else {
+            break;
+          }
+        }
+      } else if (this.isKeyword("view") && this.peek(1).kind === "ident") {
+        const d = this.parseViewDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.views.push(d);
+      } else if (this.isKeyword("on") && this.peek(1).kind === "ident") {
+        pendingDoc = undefined;
+        prog.globalOnHandlers.push(this.parseOnHandler());
+      } else if ((this.isKeyword("after") || this.isKeyword("every")) && this.peek(1).kind === "duration") {
+        pendingDoc = undefined;
+        prog.globalTimers.push(this.parseTimerHandler());
       } else if (this.isKeyword("fn")) {
         const d = this.parseFnDecl();
         d.doc = pendingDoc;
@@ -453,6 +498,75 @@ class Parser {
     return { name, fields, maxBytes, span };
   }
 
+  private parseViewDecl(): ViewDecl {
+    const span = this.expectKeyword("view").span;
+    const name = this.expect("ident").value;
+    const params = this.check("(") ? this.parseParamList() : [];
+    let typeName: string | undefined;
+    if (this.check(":")) {
+      this.advance();
+      typeName = this.expect("ident").value;
+    }
+    let body: Stmt[];
+    if (this.check("=")) {
+      this.advance();
+      const expr = this.parseExpr();
+      body = [{ kind: "expr", expr, span: expr.span }];
+    } else {
+      body = this.parseBlock();
+    }
+    return { name, params, typeName, body, span };
+  }
+
+  private parseTraitDecl(): TraitDecl {
+    const span = this.expectKeyword("trait").span;
+    const name = this.expect("ident").value;
+    this.expect("{");
+    const program = this.parseProgram(true);
+    this.expect("}");
+    return { name, program, span };
+  }
+
+  private parseContractDecl(): ContractDecl {
+    const span = this.expectKeyword("contract").span;
+    const name = this.expect("ident").value;
+    this.expect("{");
+    const accepts: EventSig[] = [];
+    const emits: EventSig[] = [];
+    const views: Array<{ name: string; typeName?: string; span: Span }> = [];
+    const invariants: Expr[] = [];
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      if (this.isKeyword("accept")) {
+        this.advance();
+        accepts.push(...this.parseEventSigList());
+      } else if (this.isKeyword("emits")) {
+        this.advance();
+        emits.push(...this.parseEventSigList());
+      } else if (this.isKeyword("view")) {
+        this.advance();
+        const vTok = this.expect("ident");
+        let typeName: string | undefined;
+        if (this.check(":")) {
+          this.advance();
+          typeName = this.expect("ident").value;
+        }
+        views.push({ name: vTok.value, typeName, span: vTok.span });
+      } else if (this.isKeyword("invariant")) {
+        this.advance();
+        invariants.push(this.parseExpr());
+      } else {
+        throw new ParseError(
+          `Expected 'accept', 'emits', 'view', or 'invariant' in contract '${name}', got '${this.peek().value}'`,
+          this.peek().span,
+        );
+      }
+      this.skipSeps();
+    }
+    this.expect("}");
+    return { name, accepts, emits, views, invariants, span };
+  }
+
   private parsePolicyDecl(): PolicyDecl {
     const span = this.expectKeyword("policy").span;
     const name = this.expect("ident").value;
@@ -548,7 +662,7 @@ class Parser {
         }
       }
       policyRef = { name: "grammar", args: pargs, span };
-    } else if (this.isKeyword("with")) {
+    } else if (this.isKeyword("under")) {
       this.advance();
       policyRef = this.parsePolicyRef();
     } else if (this.check("{")) {
@@ -578,12 +692,6 @@ class Parser {
     if (this.check(":")) {
       this.advance();
       const cTok = this.expect("ident");
-      if (cTok.value !== "Source" && cTok.value !== "Transform" && cTok.value !== "Sink" && cTok.value !== "Codec") {
-        throw new ParseError(
-          `Unknown machine contract '${cTok.value}' (expected Source, Transform, Sink, or Codec)`,
-          cTok.span,
-        );
-      }
       contract = cTok.value;
     }
     this.expect("{");
@@ -617,13 +725,39 @@ class Parser {
   private parseFlowDecl(): FlowDecl {
     const span = this.expectKeyword("flow").span;
     const name = this.expect("ident").value;
+    const params: FlowParamDecl[] = [];
+    if (this.check("(")) {
+      this.advance();
+      this.skipNewlines();
+      while (!this.check(")") && !this.check("eof")) {
+        const pTok = this.expect("ident");
+        let contractName: string | undefined;
+        if (this.check(":")) {
+          this.advance();
+          contractName = this.expect("ident").value;
+        }
+        let defaultMachine: string | undefined;
+        const defaultArgs: Expr[] = [];
+        const defaultNamedArgs: Array<{ name: string; value: Expr }> = [];
+        if (this.check("=")) {
+          this.advance();
+          defaultMachine = this.expect("ident").value;
+          if (this.check("(")) this.parseCallArgs(defaultArgs, defaultNamedArgs);
+        }
+        params.push({ name: pTok.value, contractName, defaultMachine, defaultArgs, defaultNamedArgs, span: pTok.span });
+        this.skipNewlines();
+        if (this.check(",")) { this.advance(); this.skipNewlines(); }
+        else break;
+      }
+      this.expect(")");
+    }
     this.expect("{");
     const nodes: FlowNodeDecl[] = [];
     const wires: FlowEdgeDecl[] = [];
     this.skipSeps();
 
     while (!this.check("}") && !this.check("eof")) {
-      // Node declaration: `ident = Machine(...) [* N] [with { ... }]`
+      // Node declaration: `ident = Machine(...) [* N] [under Policy | with { ... }]`
       if (this.check("ident") && this.peek(1).kind === "=") {
         const nTok = this.advance();
         this.expect("=");
@@ -638,7 +772,10 @@ class Parser {
         }
         let withCaps: Array<{ key: string; value: Expr }> | undefined;
         let withPolicy: PolicyRef | undefined;
-        if (this.isKeyword("with")) {
+        if (this.isKeyword("under")) {
+          this.advance();
+          withPolicy = this.parsePolicyRef();
+        } else if (this.isKeyword("with")) {
           this.advance();
           if (this.check("{")) {
             withCaps = this.parseRecordEntries();
@@ -657,7 +794,7 @@ class Parser {
           span: nTok.span,
         });
       } else {
-        // Wire: `node[.port] <verb|>>|~>|<-> target1[, target2] [with Policy | (k: v) | : EdgeType | { cfg }]`
+        // Wire: `node[.port] <verb|>>|~>|<-> target1[, target2] [under Policy | (k: v) | : EdgeType | { cfg }]`
         const from = this.parsePortRef();
         const verb = this.parseEdgeVerb();
         const targets: PortRef[] = [this.parsePortRef()];
@@ -672,7 +809,7 @@ class Parser {
           edgeTypeName = this.expect("ident").value;
         }
         let config: Array<{ key: string; value: Expr }> = [];
-        if (this.isKeyword("with")) {
+        if (this.isKeyword("under")) {
           this.advance();
           policyRef = this.parsePolicyRef();
         } else if (this.check("(")) {
@@ -688,7 +825,7 @@ class Parser {
     }
 
     this.expect("}");
-    return { name, nodes, wires, span };
+    return { name, params: params.length > 0 ? params : undefined, nodes, wires, span };
   }
 
   private parsePortRef(): PortRef {
@@ -842,6 +979,8 @@ class Parser {
         state.vars.push(this.parseVarDecl(true));
       } else if (this.isKeyword("var")) {
         state.vars.push(this.parseVarDecl(false));
+      } else if (this.isKeyword("run") && this.peek(1).kind === "ident") {
+        state.childRun = this.parseChildRunDecl();
       } else if (this.isKeyword("on")) {
         state.onHandlers.push(this.parseOnHandler());
       } else if (this.isKeyword("after") || this.isKeyword("every")) {
@@ -853,6 +992,27 @@ class Parser {
     }
     this.expect("}");
     return state;
+  }
+
+  private parseChildRunDecl(): ChildRunDecl {
+    const span = this.expectKeyword("run").span;
+    const machine = this.expect("ident").value;
+    const args: Expr[] = [];
+    const namedArgs: Array<{ name: string; value: Expr }> = [];
+    if (this.check("(")) {
+      this.parseCallArgs(args, namedArgs);
+    }
+    const handlers: OnHandler[] = [];
+    if (this.check("{")) {
+      this.advance();
+      this.skipSeps();
+      while (!this.check("}") && !this.check("eof")) {
+        handlers.push(this.parseOnHandler());
+        this.skipSeps();
+      }
+      this.expect("}");
+    }
+    return { machine, args, namedArgs, handlers, span };
   }
 
   private parseOnHandler(): OnHandler {
@@ -1135,7 +1295,7 @@ class Parser {
 
     let policyRef: PolicyRef | undefined;
     let inheritRetry = false;
-    if (this.isKeyword("with")) {
+    if (this.isKeyword("under")) {
       this.advance();
       policyRef = this.parsePolicyRef();
       if (inlinePolicyArgs.length > 0) {
@@ -1143,7 +1303,7 @@ class Parser {
       }
     } else if (inlinePolicyArgs.length > 0) {
       policyRef = { name: "retry", args: inlinePolicyArgs, span };
-      inheritRetry = true; // allow partial override of enclosing `with <retryPolicy>`!
+      inheritRetry = true; // allow partial override of enclosing `under <retryPolicy>`!
     } else {
       inheritRetry = true;
     }
@@ -1531,7 +1691,7 @@ class Parser {
       return { kind: "transact", mode, body, span: t.span };
     }
 
-    if (this.isKeyword("with")) {
+    if (this.isKeyword("under")) {
       this.advance();
       const contexts: PolicyRef[] = [this.parsePolicyRef()];
       while (this.check(",")) {

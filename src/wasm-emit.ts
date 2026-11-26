@@ -211,6 +211,7 @@ class FnBuilder {
   private activeTxErrLocal: number | null = null;
   private activeDeferList: Array<{ onErrorOnly: boolean; armedLocal: number; body: Stmt[] }> | null = null;
   private activeWithDepth = 0;
+  private evalViewFuncIdx: number;
 
   constructor(
     paramCount: number,
@@ -227,6 +228,7 @@ class FnBuilder {
     this.checked = checked;
     this.policyTable = buildPolicyTable(checked.program);
     this.userFns = userFns;
+    this.evalViewFuncIdx = IMPORTS.length + 7;
     this.defaultDoneId =
       checked.stateIds.get("done") ?? checked.manifest.states.find((s) => s.isFinal)?.id ?? 0;
   }
@@ -604,6 +606,15 @@ class FnBuilder {
           this.checked.manifest.frames.some((f) => f.name === expr.name)
         ) {
           this.emitStrHandle(expr.name);
+          return;
+        }
+        // Zero-arg read-only `view` evaluates live via `eval_view(viewIdx)`
+        const viewIdx = (this.checked.program.views ?? []).findIndex(
+          (v) => v.name === expr.name && v.params.length === 0,
+        );
+        if (viewIdx >= 0) {
+          this.i32Const(viewIdx);
+          this.call(this.evalViewFuncIdx);
           return;
         }
         this.pushStrPtrLen(expr.name);
@@ -1687,13 +1698,14 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   const tInvariants = getType([], [VAL_I32]);
   const tEventually = getType([], [VAL_I32]);
   const tMigrate = getType([VAL_I32], []);
+  const tEvalView = getType([VAL_I32], [VAL_I32]);
 
   // Register native WASM indices for all user `fn` declarations
   const baseIdx = IMPORTS.length;
   const userFns = new Map<string, UserFnInfo>();
   const userFnTypeIds: number[] = [];
   checked.program.fns.forEach((fn, idx) => {
-    const funcIdx = baseIdx + 7 + idx;
+    const funcIdx = baseIdx + 8 + idx;
     userFns.set(fn.name, { funcIdx, params: fn.params });
     userFnTypeIds.push(getType(fn.params.map(() => VAL_I32), [VAL_I32]));
   });
@@ -1902,7 +1914,35 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     );
   }
 
-  // 8+. User-defined `fn` declarations compiled as native WASM functions
+  // 8. eval_view(view_idx: i32) -> i32 (read-only derived `view` properties)
+  const viewFn = new FnBuilder(1, pool, checked, true, userFns, true);
+  const viewDecls = checked.program.views ?? [];
+  if (viewDecls.length > 0) {
+    viewFn.emitBrTableSwitch(
+      0,
+      viewDecls.map((vw) => () => {
+        viewFn.call(FN.push_frame);
+        const resLocal = viewFn.allocI32();
+        viewFn.call(FN.null_const);
+        viewFn.localSet(resLocal);
+        for (let i = 0; i < vw.body.length; i++) {
+          const st = vw.body[i];
+          if (i === vw.body.length - 1 && st.kind === "expr") {
+            viewFn.emitExpr(st.expr, false);
+            viewFn.localSet(resLocal);
+          } else {
+            viewFn.emitStmt(st);
+          }
+        }
+        viewFn.call(FN.pop_frame);
+        viewFn.localGet(resLocal);
+        viewFn.emit(OP_RETURN);
+      }),
+    );
+  }
+  viewFn.call(FN.null_const);
+
+  // 9+. User-defined `fn` declarations compiled as native WASM functions
   const userFnBodies: number[][] = checked.program.fns.map((fn) => {
     const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true);
     b.call(FN.push_frame);
@@ -1942,7 +1982,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   });
   sections.push(...encodeSection(2, importPayload));
 
-  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, tMigrate, ...userFnTypeIds];
+  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, tMigrate, tEvalView, ...userFnTypeIds];
   const funcPayload = [...uleb(defTypes.length), ...defTypes.flatMap((t) => uleb(t))];
   sections.push(...encodeSection(3, funcPayload));
 
@@ -1959,6 +1999,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     { name: "check_invariants", kind: 0x00, idx: baseIdx + 4 },
     { name: "check_eventually", kind: 0x00, idx: baseIdx + 5 },
     { name: "migrate_state", kind: 0x00, idx: baseIdx + 6 },
+    { name: "eval_view", kind: 0x00, idx: baseIdx + 7 },
   ];
   const exportPayload = [...uleb(exports.length)];
   for (const exp of exports) exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
@@ -1972,6 +2013,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     invFn.finish(),
     evFn.finish(),
     migFn.finish(),
+    viewFn.finish(),
     ...userFnBodies,
   ];
   sections.push(...encodeSection(10, [...uleb(bodies.length), ...bodies.flat()]));

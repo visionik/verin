@@ -41,6 +41,7 @@ class TestMachineHandle {
   get output(): unknown { return this.last.output; }
   get pty(): string { return this.last.ptyOutput; }
   get vars(): Record<string, unknown> { return this.last.snapshot.rootVars; }
+  get views(): Record<string, unknown> { return this.last.views ?? {}; }
   get snapshot(): Snapshot { return this.last.snapshot; }
 
   send(eventName: string, args: unknown[] = []): Record<string, unknown> {
@@ -166,6 +167,9 @@ function executeTestBlock(
       case "prop": {
         const obj = evalExpr(expr.object);
         if (obj == null) return undefined;
+        if (obj instanceof TestMachineHandle && !(expr.prop in obj) && obj.views && expr.prop in obj.views) {
+          return obj.views[expr.prop];
+        }
         if (expr.prop === "len" && (Array.isArray(obj) || typeof obj === "string")) return obj.length;
         return obj[expr.prop];
       }
