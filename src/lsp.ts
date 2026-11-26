@@ -23,16 +23,140 @@ export interface LspMessage {
 const PIPE_VERBS = [
   { label: "where", detail: "Filter rows by predicate: where(.lines > 100)" },
   { label: "map", detail: "Transform each item: map({ path: .path })" },
+  { label: "select", detail: "Project specific fields: select(\"path\", \"lines\")" },
   { label: "sort", detail: "Sort by key: sort(-.lines)" },
+  { label: "group", detail: "Group items by key: group(.service)" },
   { label: "tally", detail: "Frequency count: tally(.kind)" },
   { label: "take", detail: "Keep first N items: take(10)" },
+  { label: "takeWhile", detail: "Stop early as soon as predicate is false: takeWhile(.ok)" },
   { label: "drop", detail: "Skip first N items: drop(5)" },
-  { label: "lines", detail: "Split text into lines" },
-  { label: "grep", detail: "Filter lines by regex: grep(\"TODO\")" },
-  { label: "parse", detail: "Parse using a declared grammar: parse(HttpLine)" },
-  { label: "trim", detail: "Trim whitespace" },
+  { label: "dropWhile", detail: "Skip leading items while predicate holds: dropWhile(.empty)" },
+  { label: "find", detail: "Return first matching item (closes streams early): find(.has(\"FATAL\"))" },
+  { label: "any", detail: "True if any item matches: any(.status >= 500)" },
+  { label: "all", detail: "True if every item matches: all(.ok)" },
+  { label: "sum", detail: "Sum numbers or a field: sum(\"lines\")" },
+  { label: "min", detail: "Minimum value or field: min(\"ms\")" },
+  { label: "max", detail: "Maximum value or field: max(\"ms\")" },
+  { label: "flat", detail: "Flatten nested lists one level" },
+  { label: "chunk", detail: "Split list into fixed-size batches: chunk(10)" },
+  { label: "reverse", detail: "Reverse list order" },
+  { label: "lines", detail: "Split text or stream into lines" },
+  { label: "grep", detail: "Filter lines matching pattern: grep(\"TODO\")" },
+  { label: "parse", detail: "Parse full input using a declared grammar: parse(HttpLine)" },
+  { label: "parse.prefix", detail: "Incremental streaming prefix parse (TCP-safe): parse.prefix(HttpHead)" },
+  { label: "crlf", detail: "Normalize headers to CRLF + optional body: crlf(body)" },
+  { label: "trim", detail: "Trim leading & trailing whitespace" },
   { label: "json", detail: "Parse JSON text" },
+  { label: "keys", detail: "Object keys list" },
+  { label: "values", detail: "Object values list" },
+  { label: "entries", detail: "Object [key, value] pairs" },
   { label: "len", detail: "Length of list or string" },
+];
+
+const POLICY_CONSTRUCTORS = [
+  { label: "budget", detail: "budget(fuel: 5000, calls: 20, time: 3s) — monotonic resource ceiling" },
+  { label: "retry", detail: "retry(after: 2s, backoff: 2x, cap: 30s, jitter: 20%, max: 5) — durable retry schedule" },
+  { label: "caps", detail: "caps(fs: \"ro\"|\"none\", web: [\"api.example.com\"]) — monotonic capability narrowing" },
+  { label: "channel", detail: "channel(buffer: 16, overflow: \"block\"|\"drop_oldest\"|\"drop_newest\") — flow wire queue" },
+  { label: "flags", detail: "flags(canary: true) — scoped sticky feature flags" },
+  { label: "seed", detail: "seed(42) — scoped deterministic RNG/jitter seed" },
+  { label: "cwd", detail: "cwd(\"sub\") — scoped working directory" },
+  { label: "grammar", detail: "grammar(max_bytes: 8kb) — grammar size limit" },
+  { label: "frame", detail: "frame(max_bytes: 4kb) — binary frame size limit" },
+];
+
+const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> = {
+  fs: [
+    { label: "read", detail: "fs.read(path) -> { path, text, lines, bytes }" },
+    { label: "read.stream", detail: "fs.read.stream(path, chunkSize: 65536) — lazy pull stream" },
+    { label: "write", detail: "fs.write(path, content) — transactional (rolled back on transact fail)" },
+    { label: "edit", detail: "fs.edit(path, oldText, newText) — transactional search-and-replace" },
+    { label: "append", detail: "fs.append(path, content)" },
+    { label: "glob", detail: "fs.glob(\"src/**/*.ts\") — skips .git & node_modules" },
+    { label: "list", detail: "fs.list(dir) -> [{ name, kind, size }]" },
+    { label: "exists", detail: "fs.exists(path) -> bool" },
+    { label: "stat", detail: "fs.stat(path) -> { exists, isFile, isDir, size }" },
+    { label: "mkdir", detail: "fs.mkdir(dir)" },
+    { label: "remove", detail: "fs.remove(path)" },
+  ],
+  web: [
+    { label: "get", detail: "web.get(url, opts?) — SSRF-safe sync HTTP GET" },
+    { label: "get.stream", detail: "web.get.stream(url, opts?) — streaming HTTP GET" },
+    { label: "post", detail: "web.post(url, body, opts?) — SSRF-safe HTTP POST" },
+    { label: "put", detail: "web.put(url, body, opts?)" },
+    { label: "patch", detail: "web.patch(url, body, opts?)" },
+    { label: "delete", detail: "web.delete(url, opts?)" },
+  ],
+  sql: [
+    { label: "exec", detail: "sql.exec(sql, params?) — native node:sqlite statement" },
+    { label: "query", detail: "sql.query(sql, params?) -> rows[]" },
+    { label: "one", detail: "sql.one(sql, params?) -> row | null" },
+  ],
+  kv: [
+    { label: "get", detail: "kv.get(key, default?)" },
+    { label: "set", detail: "kv.set(key, value)" },
+    { label: "del", detail: "kv.del(key)" },
+    { label: "has", detail: "kv.has(key) -> bool" },
+    { label: "keys", detail: "kv.keys(prefix?) -> str[]" },
+    { label: "incr", detail: "kv.incr(key, by?) -> int" },
+  ],
+  git: [
+    { label: "status", detail: "git.status() -> { branch, dirty, files }" },
+    { label: "diff", detail: "git.diff(ref?) -> str" },
+    { label: "log", detail: "git.log(limit?) -> commits[]" },
+    { label: "branch", detail: "git.branch() -> str" },
+    { label: "sha", detail: "git.sha(ref?) -> str" },
+  ],
+  json: [
+    { label: "encode", detail: "json.encode(val, pretty?) -> str" },
+    { label: "decode", detail: "json.decode(str) -> value" },
+  ],
+  crypto: [
+    { label: "sha256", detail: "crypto.sha256(text) -> hex" },
+    { label: "hmacSha256", detail: "crypto.hmacSha256(secret, data) -> hex" },
+    { label: "eq", detail: "crypto.eq(a, b) — constant-time comparison" },
+    { label: "base64Encode", detail: "crypto.base64Encode(text) -> str" },
+    { label: "base64Decode", detail: "crypto.base64Decode(b64) -> str" },
+  ],
+  flags: [
+    { label: "bool", detail: "flags.bool(key, default) — sticky per workflow run" },
+    { label: "str", detail: "flags.str(key, default) — sticky per workflow run" },
+    { label: "int", detail: "flags.int(key, default) — sticky per workflow run" },
+    { label: "live", detail: "flags.live(key, default) — unpinned live evaluation" },
+  ],
+  clock: [
+    { label: "now", detail: "clock.now() -> epoch ms" },
+    { label: "iso", detail: "clock.iso() -> ISO-8601 timestamp" },
+  ],
+  rand: [
+    { label: "int", detail: "rand.int(min, max) -> int (seeded via under seed(...))" },
+    { label: "float", detail: "rand.float() -> 0..1" },
+    { label: "uuid", detail: "rand.uuid() -> UUID v4" },
+  ],
+  pty: [
+    { label: "write", detail: "pty.write(text)" },
+    { label: "writeln", detail: "pty.writeln(text)" },
+  ],
+  data: [
+    { label: "csv", detail: "data.csv(text) -> records[]" },
+    { label: "ndjson", detail: "data.ndjson(text) -> records[]" },
+  ],
+  math: [
+    { label: "abs", detail: "math.abs(n)" },
+    { label: "floor", detail: "math.floor(n)" },
+    { label: "ceil", detail: "math.ceil(n)" },
+    { label: "round", detail: "math.round(n)" },
+    { label: "min", detail: "math.min(a, b)" },
+    { label: "max", detail: "math.max(a, b)" },
+  ],
+};
+
+const CORE_KEYWORDS = [
+  "use", "policy", "under", "state", "final", "on", "after", "every", "entry", "exit",
+  "var", "input", "secret", "view", "fn", "trait", "has", "contract", "run",
+  "machine", "protocol", "flow", "frame", "grammar", "accepts", "emits", "emit", "postpone",
+  "repeat", "until", "retry", "transact", "sandbox", "defer", "errdefer", "commit", "rollback",
+  "invariant", "ensure", "eventually", "migrate", "version", "match", "if", "else", "for", "try", "return", "test", "assert", "start",
 ];
 
 const EDGE_VERBS = [
@@ -46,7 +170,8 @@ const EDGE_VERBS = [
   { label: "exchanges", detail: "Correlated bidirectional request/reply (alias: <->)" },
 ];
 
-const CAPABILITIES = ["fs", "git", "web", "sh", "proc", "pty", "crypto", "llm", "flags", "telemetry"];
+const CAPABILITIES = ["fs", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto"];
+const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval"];
 
 export class LspServer {
   private docs = new Map<string, { text: string; checked?: CheckedProgram; parseErrors: Diagnostic[] }>();
@@ -178,7 +303,7 @@ export class LspServer {
     if (/->\s*[A-Za-z0-9_]*$/.test(lineText)) {
       const states = doc.checked?.manifest.states ?? [];
       return states
-        .filter((s) => s.name !== "__main__")
+        .filter((s) => s.name !== "__main__" && !s.name.startsWith("__"))
         .map((s) => ({
           label: s.name,
           kind: 7, // Class/State
@@ -186,22 +311,65 @@ export class LspServer {
         }));
     }
 
-    // 2. After `| ` -> suggest pipe verbs!
-    if (/\|\s*[A-Za-z0-9_]*$/.test(lineText)) {
+    // 2. After `ns.` -> suggest stdlib member functions!
+    const nsMatch = lineText.match(/\b([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z0-9_]*$/);
+    if (nsMatch && STDLIB_MEMBERS[nsMatch[1]]) {
+      return STDLIB_MEMBERS[nsMatch[1]].map((m) => ({ label: m.label, kind: 2, detail: m.detail }));
+    }
+
+    // 3. After `| ` -> suggest pipe verbs!
+    if (/\|\s*[A-Za-z0-9_.]*$/.test(lineText)) {
       return PIPE_VERBS.map((v) => ({ label: v.label, kind: 3, detail: v.detail }));
     }
 
-    // 3. After `use ` -> suggest capabilities!
-    if (/\buse\s+([A-Za-z0-9_,\s]*)$/.test(lineText)) {
-      return CAPABILITIES.map((c) => ({ label: c, kind: 9, detail: `StateScript capability '${c}'` }));
+    // 4. After `use ` -> suggest capabilities + standard packages!
+    if (/\buse\s+([A-Za-z0-9_,\s/]*)$/.test(lineText)) {
+      return [
+        ...CAPABILITIES.map((c) => ({ label: c, kind: 9, detail: `StateScript capability '${c}'` })),
+        ...STD_PACKAGES.map((p) => ({ label: p, kind: 9, detail: `Standard package 'packages/${p}.st'` })),
+      ];
     }
 
-    // 4. Inside a `flow` after `node.port ` -> suggest semantic edge verbs!
+    // 5. After `under ` -> suggest declared policies + built-in policy constructors!
+    if (/\bunder\s+(?:[A-Za-z0-9_.,()\s]*,\s*)?[A-Za-z0-9_]*$/.test(lineText)) {
+      const userPolicies = (doc.checked?.symbols.defs ?? [])
+        .filter((d) => d.kind === "policy")
+        .map((d) => ({ label: d.name, kind: 12, detail: d.detail }));
+      return [
+        ...userPolicies,
+        ...POLICY_CONSTRUCTORS.map((p) => ({ label: p.label, kind: 3, detail: p.detail })),
+      ];
+    }
+
+    // 6. After `has ` -> suggest declared traits!
+    if (/\bhas\s+(?:[A-Za-z0-9_,\s]*)$/.test(lineText)) {
+      return (doc.checked?.symbols.defs ?? [])
+        .filter((d) => d.kind === "trait")
+        .map((d) => ({ label: d.name, kind: 8, detail: d.detail }));
+    }
+
+    // 7. After `run ` -> suggest declared machines!
+    if (/\brun\s+[A-Za-z0-9_]*$/.test(lineText)) {
+      return (doc.checked?.symbols.defs ?? [])
+        .filter((d) => d.kind === "machine")
+        .map((d) => ({ label: d.name, kind: 7, detail: d.detail }));
+    }
+
+    // 8. Inside a `flow` after `node.port ` -> suggest semantic edge verbs!
     if (/^\s*[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?\s+[A-Za-z]*$/.test(lineText) && doc.text.includes("flow ")) {
       return EDGE_VERBS.map((v) => ({ label: v.label, kind: 14, detail: v.detail }));
     }
 
-    return [];
+    // 9. General fallback: declared symbols + core keywords + policy constructors!
+    const symItems = (doc.checked?.symbols.defs ?? [])
+      .filter((d) => !d.name.startsWith("__"))
+      .map((d) => ({
+        label: d.name,
+        kind: d.kind === "fn" ? 3 : d.kind === "var" || d.kind === "input" || d.kind === "view" ? 6 : 7,
+        detail: d.detail,
+      }));
+    const kwItems = CORE_KEYWORDS.map((k) => ({ label: k, kind: 14, detail: "StateScript keyword" }));
+    return [...symItems, ...kwItems];
   }
 
   private wordAt(text: string, pos: LspPosition): string | null {
@@ -215,17 +383,29 @@ export class LspServer {
 
   private hover(uri: string, pos: LspPosition): { contents: { kind: "markdown"; value: string } } | null {
     const doc = this.docs.get(uri);
-    if (!doc?.checked) return null;
+    if (!doc) return null;
     const word = this.wordAt(doc.text, pos);
     if (!word) return null;
 
-    const def = doc.checked.symbols.defs.find((d) => d.name === word);
+    const def = doc.checked?.symbols.defs.find((d) => d.name === word);
     if (def) {
       return { contents: { kind: "markdown", value: `\`\`\`statescript\n${def.detail}\n\`\`\`` } };
     }
     const edge = EDGE_VERBS.find((e) => e.label === word);
     if (edge) {
       return { contents: { kind: "markdown", value: `**Edge verb \`${edge.label}\`**: ${edge.detail}` } };
+    }
+    const pipe = PIPE_VERBS.find((p) => p.label === word);
+    if (pipe) {
+      return { contents: { kind: "markdown", value: `**Pipe verb \`${pipe.label}\`**: ${pipe.detail}` } };
+    }
+    const pol = POLICY_CONSTRUCTORS.find((p) => p.label === word);
+    if (pol) {
+      return { contents: { kind: "markdown", value: `**Policy \`${pol.label}\`**: ${pol.detail}` } };
+    }
+    if (STDLIB_MEMBERS[word]) {
+      const list = STDLIB_MEMBERS[word].map((m) => `- \`${m.detail}\``).join("\n");
+      return { contents: { kind: "markdown", value: `**Capability \`${word}\`**\n${list}` } };
     }
     return null;
   }

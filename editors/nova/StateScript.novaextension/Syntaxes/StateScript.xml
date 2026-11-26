@@ -163,7 +163,7 @@
 
       <scope name="statescript.definition.machine">
         <symbol type="struct" />
-        <expression>\b(machine|protocol|flow|frame|grammar)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
+        <expression>\b(machine|protocol|flow|frame|grammar|trait|contract|policy)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
         <capture number="1" name="statescript.keyword.construct" />
         <capture number="2" name="statescript.identifier.type.declare" />
       </scope>
@@ -177,7 +177,7 @@
 
       <scope name="statescript.definition.fn">
         <symbol type="function" />
-        <expression>\b(fn)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
+        <expression>\b(fn|view)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
         <capture number="1" name="statescript.keyword.construct" />
         <capture number="2" name="statescript.identifier.function" />
       </scope>
@@ -189,6 +189,13 @@
           <string>use</string>
           <string>as</string>
           <string>version</string>
+          <string>policy</string>
+          <string>under</string>
+          <string>trait</string>
+          <string>has</string>
+          <string>contract</string>
+          <string>view</string>
+          <string>run</string>
           <string>input</string>
           <string>var</string>
           <string>sealed</string>
@@ -196,36 +203,24 @@
           <string>initial</string>
           <string>state</string>
           <string>final</string>
-          <string>parallel</string>
-          <string>region</string>
           <string>entry</string>
           <string>exit</string>
           <string>on</string>
           <string>when</string>
-          <string>require</string>
           <string>after</string>
           <string>every</string>
           <string>repeat</string>
           <string>until</string>
-          <string>backoff</string>
-          <string>cap</string>
-          <string>jitter</string>
-          <string>max</string>
+          <string>retry</string>
           <string>postpone</string>
           <string>emit</string>
           <string>emits</string>
-          <string>accept</string>
-          <string>invoke</string>
-          <string>with</string>
-          <string>restart</string>
+          <string>accepts</string>
           <string>migrate</string>
           <string>from</string>
           <string>invariant</string>
           <string>eventually</string>
           <string>ensure</string>
-          <string>edge</string>
-          <string>extern</string>
-          <string>capability</string>
           <string>if</string>
           <string>else</string>
           <string>for</string>
@@ -233,17 +228,12 @@
           <string>match</string>
           <string>return</string>
           <string>try</string>
-          <string>cd</string>
           <string>transact</string>
           <string>sandbox</string>
           <string>commit</string>
           <string>rollback</string>
           <string>defer</string>
           <string>errdefer</string>
-          <string>within</string>
-          <string>checkpoint</string>
-          <string>wait</string>
-          <string>ask</string>
           <string>assert</string>
           <string>start</string>
         </strings>
