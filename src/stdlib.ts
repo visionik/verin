@@ -2,10 +2,16 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, appendFileSync } from "node:fs";
 import { isIP } from "node:net";
+import { createRequire } from "node:module";
 import { join, relative } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { StreamHandle } from "./stream.ts";
+
+const lazyRequire = createRequire(import.meta.url);
+function openSqlite(dbPath: string): any {
+  const { DatabaseSync } = lazyRequire("node:sqlite");
+  return new DatabaseSync(dbPath);
+}
 
 // ============================================================================
 // 1. SSRF-Safe Synchronous HTTP Client via Persistent Worker Thread
@@ -259,9 +265,9 @@ export function webGetStream(
 // ============================================================================
 
 export class SqlHandle {
-  private db: DatabaseSync;
+  private db: any;
   constructor(dbPath = ":memory:") {
-    this.db = new DatabaseSync(dbPath);
+    this.db = openSqlite(dbPath);
   }
   exec(query: string, params: unknown[] = []): { ok: true; changes: number; lastInsertRowid: number } {
     const stmt = this.db.prepare(query);
@@ -284,11 +290,11 @@ export class SqlHandle {
 
 export class KvStore {
   private mem?: Map<string, unknown>;
-  private db?: DatabaseSync;
+  private db?: any;
 
   constructor(sqlitePath?: string, backingMap?: Map<string, unknown>) {
     if (sqlitePath) {
-      this.db = new DatabaseSync(sqlitePath);
+      this.db = openSqlite(sqlitePath);
       this.db.exec("CREATE TABLE IF NOT EXISTS statescript_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     } else {
       this.mem = backingMap ?? new Map<string, unknown>();

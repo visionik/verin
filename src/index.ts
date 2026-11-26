@@ -44,6 +44,11 @@ import {
   type TcpServerHandle,
   type TcpServerOptions,
 } from "./tcp-server.ts";
+import {
+  runStdioProtocol,
+  type StdioProtocolHandle,
+  type StdioProtocolOptions,
+} from "./stdio-bridge.ts";
 
 export {
   parse,
@@ -85,6 +90,7 @@ export {
   startStdioLsp,
   serveTcpWasm,
   serveTcpFlow,
+  runStdioProtocol,
 };
 
 export type {
@@ -119,6 +125,8 @@ export type {
   TcpFlowServerOptions,
   TcpServerHandle,
   TcpServerOptions,
+  StdioProtocolHandle,
+  StdioProtocolOptions,
 };
 
 export interface CompileOptions extends ModuleResolveOptions {}

@@ -116,6 +116,7 @@ function parseExprFromString(src: string): Expr {
 class Parser {
   private tokens: Token[];
   private pos = 0;
+  private disallowArrowLambda = false;
 
   constructor(tokens: Token[]) {
     this.tokens = tokens;
@@ -1388,7 +1389,7 @@ class Parser {
     }
 
     if (t.kind === "ident") {
-      if (this.peek(1).kind === "=>") {
+      if (!this.disallowArrowLambda && this.peek(1).kind === "=>") {
         const param = this.advance().value;
         this.advance();
         const body = this.parseExpr();
@@ -1416,7 +1417,13 @@ class Parser {
       let guard: Expr | undefined;
       if (this.isKeyword("when")) {
         this.advance();
-        guard = this.parseExpr();
+        const prev = this.disallowArrowLambda;
+        this.disallowArrowLambda = true;
+        try {
+          guard = this.parseExpr();
+        } finally {
+          this.disallowArrowLambda = prev;
+        }
       }
       this.expect("=>");
       this.skipNewlines();
