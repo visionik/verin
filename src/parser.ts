@@ -580,7 +580,12 @@ class Parser {
         this.advance();
         typeName = this.expect("ident").value;
       }
-      params.push({ name, typeName });
+      let defaultExpr: Expr | undefined;
+      if (this.check("=")) {
+        this.advance();
+        defaultExpr = this.parseExpr();
+      }
+      params.push({ name, typeName, defaultExpr });
       this.skipNewlines();
       if (this.check(",")) {
         this.advance();
@@ -736,6 +741,92 @@ class Parser {
     return { state, args, span };
   }
 
+  private parseRepeatStmt(): Stmt {
+    const span = this.expectKeyword("repeat").span;
+    let args: Expr[] | undefined;
+    if (this.check("(")) {
+      args = [];
+      const named: Array<{ name: string; value: Expr }> = [];
+      this.parseCallArgs(args, named);
+    }
+
+    let afterMs: number | undefined;
+    let afterRaw: string | undefined;
+    let backoffFactor: number | undefined;
+    let backoffCapMs: number | undefined;
+    let jitterPercent: number | undefined;
+    let jitterMs: number | undefined;
+    let max: Expr | undefined;
+    let fallback: TransitionTarget | undefined;
+
+    while (
+      this.isKeyword("after") ||
+      this.isKeyword("backoff") ||
+      this.isKeyword("cap") ||
+      this.isKeyword("jitter") ||
+      this.isKeyword("max")
+    ) {
+      if (this.isKeyword("after")) {
+        this.advance();
+        const durTok = this.expect("duration");
+        afterRaw = durTok.value;
+        afterMs = parseDurationMs(durTok.value);
+      } else if (this.isKeyword("backoff")) {
+        this.advance();
+        const numTok = this.peek();
+        if (numTok.kind !== "int" && numTok.kind !== "float") {
+          throw new ParseError(`Expected numeric backoff factor (e.g. '2x'), got '${numTok.value}'`, numTok.span);
+        }
+        this.advance();
+        backoffFactor = Number(numTok.value);
+        if (this.check("ident") && this.peek().value === "x") {
+          this.advance();
+        }
+      } else if (this.isKeyword("cap")) {
+        this.advance();
+        const capTok = this.expect("duration");
+        backoffCapMs = parseDurationMs(capTok.value);
+      } else if (this.isKeyword("jitter")) {
+        this.advance();
+        const jTok = this.peek();
+        if (jTok.kind === "duration") {
+          this.advance();
+          jitterMs = parseDurationMs(jTok.value);
+        } else if (jTok.kind === "int" || jTok.kind === "float") {
+          this.advance();
+          jitterPercent = Number(jTok.value);
+          this.expect("%");
+        } else {
+          throw new ParseError(
+            `Expected jitter percentage (e.g. '20%') or duration (e.g. '500ms'), got '${jTok.value}'`,
+            jTok.span,
+          );
+        }
+      } else if (this.isKeyword("max")) {
+        this.advance();
+        max = this.parseExpr();
+        if (!this.check("->")) {
+          throw new ParseError("Expected '-> <state>' fallback target after 'repeat ... max <n>'", this.peek().span);
+        }
+        fallback = this.parseTransitionTarget();
+      }
+    }
+
+    return {
+      kind: "repeat",
+      args,
+      afterMs,
+      afterRaw,
+      backoffFactor,
+      backoffCapMs,
+      jitterPercent,
+      jitterMs,
+      max,
+      fallback,
+      span,
+    };
+  }
+
   private parseBlock(): Stmt[] {
     this.expect("{");
     const stmts: Stmt[] = [];
@@ -754,6 +845,10 @@ class Parser {
     if (this.check("->")) {
       const target = this.parseTransitionTarget();
       return { kind: "transition", target, span: t.span };
+    }
+
+    if (this.isKeyword("repeat")) {
+      return this.parseRepeatStmt();
     }
 
     if (this.isKeyword("postpone")) {

@@ -153,6 +153,7 @@ export interface VarDecl {
 export interface Param {
   name: string;
   typeName?: string;
+  defaultExpr?: Expr;
 }
 
 export interface StateDecl {
@@ -182,6 +183,11 @@ export interface TimerHandler {
   kind: "after" | "every";
   durationMs: number;
   durationRaw: string;
+  backoffFactor?: number;
+  backoffCapMs?: number;
+  jitterPercent?: number;
+  jitterMs?: number;
+  attemptVar?: string;
   guard?: Expr;
   action: Stmt[];
   target?: TransitionTarget;
@@ -198,6 +204,19 @@ export type Stmt =
   | { kind: "assign"; name: string; op: "=" | "+=" | "-="; value: Expr; span: Span }
   | { kind: "var"; decl: VarDecl; span: Span }
   | { kind: "transition"; target: TransitionTarget; span: Span }
+  | {
+      kind: "repeat";
+      args?: Expr[];
+      afterMs?: number;
+      afterRaw?: string;
+      backoffFactor?: number;
+      backoffCapMs?: number;
+      jitterPercent?: number;
+      jitterMs?: number;
+      max?: Expr;
+      fallback?: TransitionTarget;
+      span: Span;
+    }
   | { kind: "emit"; port: string; args: Expr[]; span: Span }
   | { kind: "postpone"; span: Span }
   | { kind: "assert"; cond: Expr; message?: Expr; span: Span }

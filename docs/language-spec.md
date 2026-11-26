@@ -93,6 +93,30 @@ match msg {
 - `start..end` (half-open) and `start..=end` (inclusive) produce bounded integer ranges usable in both `for` loops (`for i in 0..5 { ... }`) and pipelines (`0..10 | where(. % 2 == 0) | map(. * 10)`).
 - `takeWhile(pred)` and `find(pred)` work lazily over pull-based streams (stopping immediately and closing underlying file descriptors on match/stop) as well as lists and ranges.
 
+### Durable State-Loop Sugar: `repeat` (with Exponential Backoff & Anti-Storm Jitter)
+For `while`-style polling, retries, reconnects, cursor pagination, and agent loops, use `repeat` inside a `state`:
+
+```js
+// Reconnect / polling with exponential backoff, cap, jitter (prevents reconnect storms), and optional max:
+state connecting {
+  on connected -> ready
+  on failed {
+    repeat after 1s backoff 2x cap 30s jitter 20% max 8 -> aborted
+  }
+}
+
+// Cursor pagination with durable per-page checkpoints & state parameter defaults:
+state fetchPage(cursor: int = 0) {
+  total += 1
+  if cursor >= 10 { -> done(total) }
+  repeat(cursor + 1) max 50 -> truncated(total)
+}
+```
+
+- **Pure syntax sugar:** `repeat` desugars at check time into standard durable states, a durable counter `var` (automatically reset when transitioning to any other state), and an optional synthesized `after` wait state—so every iteration checkpoints durably, appears in Mermaid diagrams, and is verifiable by `statescript verify` / Lean 4 / TLA+.
+- **`max <n> -> <fallback>` is optional:** Omit `max` for ongoing polling/event loops (e.g., paired with an `after 24h` timeout); `statescript verify` will flag unbounded cycles if an `eventually` liveness goal requires termination.
+- **Anti-storm `jitter` (`jitter 20%` or `jitter 500ms`):** Applies hash-derived symmetric jitter in `[-span, +span]` around the (capped) backoff delay. In production, jitter derives from each machine run's unique `traceId` + `transitionSeq` so thousands of reconnecting clients spread out automatically; in tests and `statescript sim`, passing a `seed` makes jitter 100% deterministic and reproducible.
+
 ### Intentional Omission: Why No `while` (and No `break`/`continue` for Now)
 StateScript intentionally omits unbounded `while` / `loop` constructs:
 1. **Guaranteed handler termination (Lean 4 & `verify`):** Every state handler (`entry`, `exit`, `on`) is a total function guaranteed to finish in finite steps, keeping 1:1 Lean 4 (`--emit-lean`) exports clean without `partial` annotations or termination proofs.
@@ -163,6 +187,7 @@ stmt            = use_stmt
                 | fn_decl
                 | assign_stmt
                 | transition_stmt
+                | repeat_stmt
                 | if_stmt
                 | for_stmt
                 | defer_stmt
@@ -179,6 +204,8 @@ invariant_stmt  = "invariant" expr ;
 fn_decl         = "fn" ident "(" [ params ] ")" [ "->" type_ref ] block ;
 assign_stmt     = lvalue ( "=" | "+=" | "-=" ) expr ;
 transition_stmt = "->" ident [ "(" [ args ] ")" ] ;
+repeat_stmt     = "repeat" [ "(" [ args ] ")" ]
+                  { "after" duration | "backoff" number [ "x" ] | "cap" duration | "jitter" ( number "%" | duration ) | "max" expr transition_stmt } ;
 if_stmt         = "if" expr block { "else" "if" expr block } [ "else" block ] ;
 for_stmt        = "for" ident "in" expr block ;
 defer_stmt      = ( "defer" | "errdefer" ) ( block | stmt ) ;

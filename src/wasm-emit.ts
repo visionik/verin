@@ -93,6 +93,8 @@ const IMPORTS: ImportDef[] = [
   /* 44 */ { name: "iter_next", params: [VAL_I32], results: [VAL_I32] },
   /* 45 */ { name: "iter_value", params: [VAL_I32], results: [VAL_I32] },
   /* 46 */ { name: "iter_close", params: [VAL_I32], results: [] },
+  /* 47 */ { name: "state_arg_present", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 48 */ { name: "set_state_arg_default", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
 ];
 
 const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
@@ -1231,6 +1233,18 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   enterFn.emitBrTableSwitch(
     0,
     checked.states.map((st) => () => {
+      for (const p of st.params) {
+        if (p.defaultExpr) {
+          enterFn.pushStrPtrLen(p.name);
+          enterFn.call(FN.state_arg_present);
+          enterFn.emit(OP_I32_EQZ);
+          enterFn.emit(OP_IF, BLOCK_VOID);
+          enterFn.pushStrPtrLen(p.name);
+          enterFn.emitExpr(p.defaultExpr, false);
+          enterFn.call(FN.set_state_arg_default);
+          enterFn.emit(OP_END);
+        }
+      }
       for (const v of st.vars) {
         enterFn.pushStrPtrLen(v.name);
         enterFn.emitExpr(v.init, false);

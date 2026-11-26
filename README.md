@@ -109,7 +109,7 @@ final state timed_out
 ## Try the v0.1 Spike (Zero Dependencies, Node 22+)
 
 ```bash
-# Run the full test suite (30 tests: WASM emitter, streams, pipes, match/ranges, durable pause/resume, protocols, FBP flows, LSP, OTel, OpenFeature, formal verification)
+# Run the full test suite (33 tests: WASM emitter, streams, pipes, match/ranges/repeat, durable pause/resume, protocols, FBP flows, LSP, OTel, OpenFeature, formal verification)
 npm test
 
 # Exhaustive bounded model checking (`invariant` + `ensure` + `eventually`) & formal export (Lean 4 / TLA+ / SMT-LIB2)

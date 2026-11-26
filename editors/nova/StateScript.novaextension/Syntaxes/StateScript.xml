@@ -203,6 +203,11 @@
           <string>require</string>
           <string>after</string>
           <string>every</string>
+          <string>repeat</string>
+          <string>backoff</string>
+          <string>cap</string>
+          <string>jitter</string>
+          <string>max</string>
           <string>postpone</string>
           <string>emit</string>
           <string>emits</string>

@@ -25,6 +25,17 @@ export interface SymbolIndex {
   refs: SymbolRef[];
 }
 
+export interface TimerManifestEntry {
+  kind: "after" | "every";
+  durationMs: number;
+  durationRaw: string;
+  backoffFactor?: number;
+  backoffCapMs?: number;
+  jitterPercent?: number;
+  jitterMs?: number;
+  attemptVar?: string;
+}
+
 export interface StateManifestEntry {
   id: number;
   name: string;
@@ -32,7 +43,7 @@ export interface StateManifestEntry {
   params: string[];
   vars: string[];
   events: string[];
-  timers: Array<{ kind: "after" | "every"; durationMs: number; durationRaw: string }>;
+  timers: TimerManifestEntry[];
 }
 
 export interface CapabilityManifest {
@@ -156,6 +167,8 @@ export function check(rawProgram: Program): CheckedProgram {
       tests: [...rawProgram.tests, ...proto.program.tests],
     };
   }
+
+  effectiveProgram = desugarRepeats(effectiveProgram, diagnostics);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({
@@ -304,10 +317,15 @@ export function check(rawProgram: Program): CheckedProgram {
       });
       return;
     }
-    if (target.args.length !== dest.params.length) {
+    const requiredParams = dest.params.filter((p) => !p.defaultExpr).length;
+    if (target.args.length < requiredParams || target.args.length > dest.params.length) {
       diagnostics.push({
         severity: "error",
-        message: `State '${target.state}' expects ${dest.params.length} argument(s), got ${target.args.length}`,
+        message: `State '${target.state}' expects ${
+          requiredParams === dest.params.length
+            ? `${dest.params.length}`
+            : `${requiredParams}..${dest.params.length}`
+        } argument(s), got ${target.args.length}`,
         span: target.span,
       });
     }
@@ -434,6 +452,13 @@ export function check(rawProgram: Program): CheckedProgram {
       case "transition":
         stateHasTransitionOrReturn = true;
         checkTransition(fromState, stmt.target);
+        return;
+      case "repeat":
+        diagnostics.push({
+          severity: "error",
+          message: "'repeat' can only be used inside a declared 'state'",
+          span: stmt.span,
+        });
         return;
       case "emit":
         for (const a of stmt.args) checkExpr(a, fromState);
@@ -604,6 +629,11 @@ export function check(rawProgram: Program): CheckedProgram {
         kind: t.kind,
         durationMs: t.durationMs,
         durationRaw: t.durationRaw,
+        ...(t.backoffFactor !== undefined ? { backoffFactor: t.backoffFactor } : {}),
+        ...(t.backoffCapMs !== undefined ? { backoffCapMs: t.backoffCapMs } : {}),
+        ...(t.jitterPercent !== undefined ? { jitterPercent: t.jitterPercent } : {}),
+        ...(t.jitterMs !== undefined ? { jitterMs: t.jitterMs } : {}),
+        ...(t.attemptVar !== undefined ? { attemptVar: t.attemptVar } : {}),
       })),
     })),
   };
@@ -617,6 +647,251 @@ export function check(rawProgram: Program): CheckedProgram {
     manifest,
     symbols,
     diagnostics,
+  };
+}
+
+function stmtContainsRepeat(stmts: Stmt[]): { hasRepeat: boolean; needsCounter: boolean } {
+  let hasRepeat = false;
+  let needsCounter = false;
+  const walkExpr = (e: Expr) => {
+    if (e.kind === "match") {
+      for (const arm of e.arms) walkStmts(arm.body);
+    } else if (e.kind === "cd") {
+      walkStmts(e.body);
+    }
+  };
+  const walkStmts = (list: Stmt[]) => {
+    for (const s of list) {
+      if (s.kind === "repeat") {
+        hasRepeat = true;
+        if (s.max !== undefined || s.backoffFactor !== undefined) needsCounter = true;
+      } else if (s.kind === "if") {
+        walkStmts(s.thenBranch);
+        walkStmts(s.elseBranch);
+      } else if (s.kind === "for") {
+        walkStmts(s.body);
+      } else if (s.kind === "expr") {
+        walkExpr(s.expr);
+      }
+    }
+  };
+  walkStmts(stmts);
+  return { hasRepeat, needsCounter };
+}
+
+function desugarRepeats(prog: Program, diagnostics: Diagnostic[]): Program {
+  const newVars = [...prog.vars];
+  const synthesizedStates: StateDecl[] = [];
+
+  const newStates = prog.states.map((st) => {
+    const allStmts: Stmt[] = [
+      ...st.entry,
+      ...st.body,
+      ...st.onHandlers.flatMap((h) => h.action),
+      ...st.timers.flatMap((t) => t.action),
+    ];
+    const scan = stmtContainsRepeat(allStmts);
+    if (!scan.hasRepeat) return st;
+
+    const counterVar = scan.needsCounter ? `__${st.name}_repeats` : undefined;
+    if (counterVar && !newVars.some((v) => v.name === counterVar)) {
+      newVars.push({
+        name: counterVar,
+        sealed: false,
+        init: { kind: "int", value: 0, span: st.span },
+        span: st.span,
+      });
+    }
+
+    let waitIdx = 0;
+
+    const rewriteExpr = (e: Expr): Expr => {
+      if (e.kind === "match") {
+        return {
+          ...e,
+          arms: e.arms.map((arm) => ({ ...arm, body: rewriteStmts(arm.body) })),
+        };
+      }
+      if (e.kind === "cd") {
+        return { ...e, body: rewriteStmts(e.body) };
+      }
+      return e;
+    };
+
+    const rewriteStmts = (stmts: Stmt[]): Stmt[] => {
+      const out: Stmt[] = [];
+      for (const s of stmts) {
+        if (s.kind === "transition") {
+          if (counterVar && s.target.state !== st.name) {
+            out.push({
+              kind: "assign",
+              name: counterVar,
+              op: "=",
+              value: { kind: "int", value: 0, span: s.span },
+              span: s.span,
+            });
+          }
+          out.push(s);
+          continue;
+        }
+        if (s.kind === "repeat") {
+          if (
+            s.afterMs === undefined &&
+            (s.backoffFactor !== undefined ||
+              s.backoffCapMs !== undefined ||
+              s.jitterPercent !== undefined ||
+              s.jitterMs !== undefined)
+          ) {
+            diagnostics.push({
+              severity: "error",
+              message: "'repeat' backoff/cap/jitter requires an 'after <duration>' clause",
+              span: s.span,
+            });
+          }
+          const nextArgs: Expr[] =
+            s.args !== undefined
+              ? s.args
+              : st.params.map((p) => ({ kind: "ident", name: p.name, span: s.span }));
+
+          if (counterVar) {
+            out.push({
+              kind: "assign",
+              name: counterVar,
+              op: "+=",
+              value: { kind: "int", value: 1, span: s.span },
+              span: s.span,
+            });
+          }
+
+          if (s.max && s.fallback && counterVar) {
+            out.push({
+              kind: "if",
+              cond: {
+                kind: "binary",
+                op: ">=",
+                left: { kind: "ident", name: counterVar, span: s.span },
+                right: s.max,
+                span: s.span,
+              },
+              thenBranch: [
+                {
+                  kind: "assign",
+                  name: counterVar,
+                  op: "=",
+                  value: { kind: "int", value: 0, span: s.span },
+                  span: s.span,
+                },
+                { kind: "transition", target: s.fallback, span: s.fallback.span },
+              ],
+              elseBranch: [],
+              span: s.span,
+            });
+          }
+
+          if (s.afterMs !== undefined) {
+            const waitName = `__${st.name}_repeat_wait_${waitIdx++}`;
+            synthesizedStates.push({
+              name: waitName,
+              isFinal: false,
+              params: st.params.map((p) => ({ ...p })),
+              vars: [],
+              entry: [],
+              exit: [],
+              body: [],
+              onHandlers: [],
+              timers: [
+                {
+                  kind: "after",
+                  durationMs: s.afterMs,
+                  durationRaw: s.afterRaw ?? `${s.afterMs}ms`,
+                  backoffFactor: s.backoffFactor,
+                  backoffCapMs: s.backoffCapMs,
+                  jitterPercent: s.jitterPercent,
+                  jitterMs: s.jitterMs,
+                  attemptVar: counterVar,
+                  action: [],
+                  target: {
+                    state: st.name,
+                    args: st.params.map((p) => ({ kind: "ident", name: p.name, span: s.span })),
+                    span: s.span,
+                  },
+                  span: s.span,
+                },
+              ],
+              span: s.span,
+            });
+            out.push({
+              kind: "transition",
+              target: { state: waitName, args: nextArgs, span: s.span },
+              span: s.span,
+            });
+          } else {
+            out.push({
+              kind: "transition",
+              target: { state: st.name, args: nextArgs, span: s.span },
+              span: s.span,
+            });
+          }
+          continue;
+        }
+        if (s.kind === "if") {
+          out.push({
+            ...s,
+            thenBranch: rewriteStmts(s.thenBranch),
+            elseBranch: rewriteStmts(s.elseBranch),
+          });
+          continue;
+        }
+        if (s.kind === "for") {
+          out.push({ ...s, body: rewriteStmts(s.body) });
+          continue;
+        }
+        if (s.kind === "expr") {
+          out.push({ ...s, expr: rewriteExpr(s.expr) });
+          continue;
+        }
+        out.push(s);
+      }
+      return out;
+    };
+
+    return {
+      ...st,
+      entry: rewriteStmts(st.entry),
+      body: rewriteStmts(st.body),
+      onHandlers: st.onHandlers.map((h) => {
+        const action = rewriteStmts(h.action);
+        if (counterVar && h.target && h.target.state !== st.name) {
+          action.unshift({
+            kind: "assign",
+            name: counterVar,
+            op: "=",
+            value: { kind: "int", value: 0, span: h.span },
+            span: h.span,
+          });
+        }
+        return { ...h, action };
+      }),
+      timers: st.timers.map((t) => {
+        const action = rewriteStmts(t.action);
+        if (counterVar && t.target && t.target.state !== st.name) {
+          action.unshift({
+            kind: "assign",
+            name: counterVar,
+            op: "=",
+            value: { kind: "int", value: 0, span: t.span },
+            span: t.span,
+          });
+        }
+        return { ...t, action };
+      }),
+    };
+  });
+
+  return {
+    ...prog,
+    vars: newVars,
+    states: [...newStates, ...synthesizedStates],
   };
 }
 

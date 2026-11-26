@@ -80,7 +80,14 @@ export interface Snapshot {
   output?: unknown;
   waiting?: {
     events: string[];
-    timers: Array<{ id: string; kind: "after" | "every"; durationMs: number; durationRaw: string }>;
+    timers: Array<{
+      id: string;
+      kind: "after" | "every";
+      durationMs: number;
+      baseDurationMs?: number;
+      durationRaw: string;
+      attempt?: number;
+    }>;
   };
   transitionSeq: number;
   journal: JournalEntry[];
@@ -119,6 +126,7 @@ export interface HostOptions {
   flagContext?: Record<string, unknown>;
   telemetry?: TelemetrySink;
   shMocks?: Record<string, ShMockRule | ShMockRule[]>;
+  seed?: number | string;
 }
 
 export class InvariantViolationError extends Error {
@@ -556,6 +564,14 @@ function createRuntime(
     set_input_default: (nPtr: number, nLen: number, valH: number) => {
       const name = readMemStr(nPtr, nLen);
       snapshot.inputs[name] = deref(valH);
+    },
+    state_arg_present: (nPtr: number, nLen: number) => {
+      const name = readMemStr(nPtr, nLen);
+      return name in snapshot.stateArgs && snapshot.stateArgs[name] !== undefined ? 1 : 0;
+    },
+    set_state_arg_default: (nPtr: number, nLen: number, valH: number) => {
+      const name = readMemStr(nPtr, nLen);
+      snapshot.stateArgs[name] = deref(valH);
     },
     get_prop: (objH: number, kPtr: number, kLen: number) => {
       const obj = deref(objH);
@@ -1215,12 +1231,36 @@ function createRuntime(
     }
     snapshot.waiting = {
       events: cur.events,
-      timers: cur.timers.map((t, idx) => ({
-        id: `__timer_${cur.name}_${idx}__`,
-        kind: t.kind,
-        durationMs: t.durationMs,
-        durationRaw: t.durationRaw,
-      })),
+      timers: cur.timers.map((t, idx) => {
+        let delay = t.durationMs;
+        let attempt: number | undefined;
+        if (t.attemptVar) {
+          attempt = Math.max(1, Number(snapshot.rootVars[t.attemptVar] ?? 1));
+        }
+        if (t.backoffFactor !== undefined && t.backoffFactor > 0) {
+          const exp = Math.max(0, (attempt ?? 1) - 1);
+          delay = Math.round(delay * Math.pow(t.backoffFactor, exp));
+          if (t.backoffCapMs !== undefined) delay = Math.min(delay, t.backoffCapMs);
+        }
+        const baseDurationMs = delay;
+        if (t.jitterPercent !== undefined || t.jitterMs !== undefined) {
+          const span =
+            t.jitterPercent !== undefined ? delay * (t.jitterPercent / 100) : (t.jitterMs ?? 0);
+          // Hash-derived jitter in [-1, +1]: deterministic under explicit seed, naturally spread across traceIds!
+          const entropy = `${options.seed ?? snapshot.traceId}:${snapshot.state}:${snapshot.transitionSeq}:${attempt ?? 0}:${idx}`;
+          const digest = createHash("sha256").update(entropy).digest();
+          const u = (digest.readUInt32BE(0) / 0xffffffff) * 2 - 1;
+          delay = Math.max(1, Math.round(delay + u * span));
+        }
+        return {
+          id: `__timer_${cur.name}_${idx}__`,
+          kind: t.kind,
+          durationMs: delay,
+          ...(baseDurationMs !== delay || t.backoffFactor !== undefined ? { baseDurationMs } : {}),
+          durationRaw: t.durationRaw,
+          ...(attempt !== undefined ? { attempt } : {}),
+        };
+      }),
     };
   };
 
@@ -1237,7 +1277,7 @@ function createRuntime(
     snapshot.state = next.name;
     snapshot.stateArgs = {};
     next.params.forEach((paramName, idx) => {
-      snapshot.stateArgs[paramName] = args[idx];
+      if (idx < args.length) snapshot.stateArgs[paramName] = args[idx];
     });
     appendJournal(snapshot.journal, {
       kind: "transition",
@@ -1262,10 +1302,10 @@ function createRuntime(
     snapshot.state = cur.name;
     snapshot.stateArgs = {};
     cur.params.forEach((paramName, idx) => {
-      snapshot.stateArgs[paramName] = args[idx];
+      if (idx < args.length) snapshot.stateArgs[paramName] = args[idx];
     });
 
-    for (let hop = 0; hop < 64; hop++) {
+    for (let hop = 0; hop < 1000; hop++) {
       pendingTransition = null;
       transitionedFlag = false;
       locals.clear();

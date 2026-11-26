@@ -176,3 +176,158 @@ return {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("5. repeat sugar desugars exponential backoff, cap, max fallback, and counter reset on state re-entry", () => {
+  const src = `
+state connecting {
+  on connected -> ready
+  on failed {
+    repeat after 1s backoff 2x cap 3s max 4 -> aborted
+  }
+}
+
+state ready {
+  on disconnect -> connecting
+  on close -> done
+}
+
+final state done
+final state aborted
+`;
+
+  const { wasm } = compile(src);
+
+  // Attempt 1 fails -> wait 1000ms (1s * 2^0)
+  let cur = initMachine(wasm);
+  assert.equal(cur.snapshot.state, "connecting");
+  cur = stepMachine(wasm, cur.snapshot, { name: "failed" });
+  assert.equal(cur.snapshot.waiting?.timers[0]?.durationMs, 1000);
+  assert.equal(cur.snapshot.waiting?.timers[0]?.attempt, 1);
+
+  // Wake up -> Attempt 2 fails -> wait 2000ms (1s * 2^1)
+  cur = stepMachine(wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id });
+  assert.equal(cur.snapshot.state, "connecting");
+  cur = stepMachine(wasm, cur.snapshot, { name: "failed" });
+  assert.equal(cur.snapshot.waiting?.timers[0]?.durationMs, 2000);
+  assert.equal(cur.snapshot.waiting?.timers[0]?.attempt, 2);
+
+  // Wake up -> Attempt 3 fails -> wait 3000ms (capped from 4000ms -> 3000ms)
+  cur = stepMachine(wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id });
+  cur = stepMachine(wasm, cur.snapshot, { name: "failed" });
+  assert.equal(cur.snapshot.waiting?.timers[0]?.durationMs, 3000);
+  assert.equal(cur.snapshot.waiting?.timers[0]?.attempt, 3);
+
+  // Wake up -> succeeds to ready -> later disconnects back to connecting -> counter MUST be reset!
+  cur = stepMachine(wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id });
+  cur = stepMachine(wasm, cur.snapshot, { name: "connected" });
+  assert.equal(cur.snapshot.state, "ready");
+  cur = stepMachine(wasm, cur.snapshot, { name: "disconnect" });
+  assert.equal(cur.snapshot.state, "connecting");
+  cur = stepMachine(wasm, cur.snapshot, { name: "failed" });
+  assert.equal(cur.snapshot.waiting?.timers[0]?.durationMs, 1000);
+  assert.equal(cur.snapshot.waiting?.timers[0]?.attempt, 1);
+
+  // Now fail all the way to max 4 -> aborted
+  for (let i = 0; i < 3; i++) {
+    cur = stepMachine(wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id });
+    cur = stepMachine(wasm, cur.snapshot, { name: "failed" });
+  }
+  assert.equal(cur.snapshot.state, "aborted");
+  assert.equal(cur.done, true);
+});
+
+test("6. repeat jitter spreads reconnect storms across runs while remaining deterministic under seed", () => {
+  const src = `
+state connecting {
+  on connected -> done
+  on failed {
+    repeat after 10s backoff 2x cap 30s jitter 20% max 5 -> aborted
+  }
+}
+final state done
+final state aborted
+`;
+
+  const { wasm } = compile(src);
+
+  // 20 independent runs without seed -> all jittered within [8000, 12000] and well spread (anti-storm)
+  const delays = new Set<number>();
+  for (let i = 0; i < 20; i++) {
+    const s0 = initMachine(wasm);
+    const s1 = stepMachine(wasm, s0.snapshot, { name: "failed" });
+    const timer = s1.snapshot.waiting!.timers[0];
+    assert.equal(timer.baseDurationMs, 10000);
+    assert.ok(timer.durationMs >= 8000 && timer.durationMs <= 12000, `jittered delay ${timer.durationMs} out of [8000,12000]`);
+    delays.add(timer.durationMs);
+  }
+  assert.ok(delays.size >= 15, `expected high spread across 20 runs to prevent reconnect storms, got ${delays.size} distinct values`);
+
+  // Same explicit seed -> 100% deterministic across runs
+  const runSeeded = () => {
+    const out: number[] = [];
+    let cur = initMachine(wasm, {}, { seed: "storm-test-42" });
+    for (let i = 0; i < 3; i++) {
+      cur = stepMachine(wasm, cur.snapshot, { name: "failed" }, { seed: "storm-test-42" });
+      out.push(cur.snapshot.waiting!.timers[0].durationMs);
+      cur = stepMachine(wasm, cur.snapshot, { name: cur.snapshot.waiting!.timers[0].id }, { seed: "storm-test-42" });
+    }
+    return out;
+  };
+  assert.deepEqual(runSeeded(), runSeeded());
+});
+
+test("7. repeat(args) supports cursor pagination, optional max, and verifyWasm liveness checking", () => {
+  // 7a. Cursor pagination with state param default + max fallback
+  const pageSrc = `
+var seen = 0
+
+state fetchPage(cursor: int = 0) {
+  seen += 1
+  if cursor >= 10 { -> done(seen) }
+  repeat(cursor + 1) max 5 -> truncated(seen)
+}
+
+final state done(count)
+final state truncated(count)
+`;
+  const { wasm: pageWasm } = compile(pageSrc);
+  const pageRes = initMachine(pageWasm);
+  assert.equal(pageRes.snapshot.state, "truncated");
+  assert.equal(pageRes.output, 5);
+
+  // 7b. Bounded repeat satisfies `eventually` under exhaustive model checker
+  const boundedSrc = `
+eventually inState(done) || inState(aborted)
+
+state polling {
+  on ready -> done
+  on pending {
+    repeat after 2s jitter 500ms max 3 -> aborted
+  }
+}
+
+final state done
+final state aborted
+`;
+  const { wasm: boundedWasm } = compile(boundedSrc);
+  const boundedCheck = verifyWasm(boundedWasm, { maxDepth: 20 });
+  assert.equal(boundedCheck.ok, true);
+
+  // 7c. Optional max omitted -> compiles cleanly, and verifyWasm catches the livelock cycle!
+  const unboundedSrc = `
+eventually inState(done)
+
+state polling {
+  on ready -> done
+  on pending {
+    repeat after 2s jitter 500ms
+  }
+}
+
+final state done
+`;
+  const { wasm: unboundedWasm } = compile(unboundedSrc);
+  const unboundedCheck = verifyWasm(unboundedWasm, { maxDepth: 20 });
+  assert.equal(unboundedCheck.ok, false);
+  assert.equal(unboundedCheck.violation?.kind, "liveness_cycle");
+});
