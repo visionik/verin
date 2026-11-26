@@ -142,14 +142,22 @@ export interface CompileResult {
   mermaid: string;
 }
 
+export function formatDiagnostic(source: string, d: Diagnostic): string {
+  const header = `${d.severity.toUpperCase()}${d.span ? ` (${d.span.line}:${d.span.col})` : ""}: ${d.message}`;
+  if (!d.span || !source) return header;
+  const lines = source.split("\n");
+  const lineText = lines[d.span.line - 1];
+  if (lineText === undefined) return header;
+  const gutter = String(d.span.line);
+  const pad = " ".repeat(gutter.length);
+  const caretPad = " ".repeat(Math.max(0, d.span.col - 1));
+  return `${header}\n${pad} |\n${gutter} | ${lineText}\n${pad} | ${caretPad}^`;
+}
+
 export class CompileError extends Error {
   diagnostics: Diagnostic[];
-  constructor(diagnostics: Diagnostic[]) {
-    super(
-      diagnostics
-        .map((d) => `${d.severity.toUpperCase()}${d.span ? ` (${d.span.line}:${d.span.col})` : ""}: ${d.message}`)
-        .join("\n"),
-    );
+  constructor(diagnostics: Diagnostic[], source = "") {
+    super(diagnostics.map((d) => formatDiagnostic(source, d)).join("\n\n"));
     this.diagnostics = diagnostics;
   }
 }
@@ -159,7 +167,7 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   const checked = check(ast);
   const errors = checked.diagnostics.filter((d) => d.severity === "error");
   if (errors.length > 0) {
-    throw new CompileError(checked.diagnostics);
+    throw new CompileError(checked.diagnostics, source);
   }
   const wasm = emitWasm(checked);
   const mermaid = ast.flows.length > 0 ? flowToMermaid(ast.flows[0]) : toMermaid(checked);

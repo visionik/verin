@@ -368,6 +368,9 @@ export function check(rawProgram: Program): CheckedProgram {
       case "list":
         for (const it of expr.items) checkExpr(it, fromState);
         return;
+      case "spread":
+        checkExpr(expr.expr, fromState);
+        return;
       case "record":
         for (const e of expr.entries) checkExpr(e.value, fromState);
         return;

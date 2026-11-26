@@ -291,7 +291,8 @@ export type Expr =
   | { kind: "subject"; span: Span } // `.`
   | { kind: "subject_prop"; prop: string; span: Span } // `.prop`
   | { kind: "list"; items: Expr[]; span: Span }
-  | { kind: "record"; entries: Array<{ key: string; value: Expr }>; span: Span }
+  | { kind: "spread"; expr: Expr; span: Span }
+  | { kind: "record"; entries: Array<{ key: string; spread?: boolean; value: Expr }>; span: Span }
   | { kind: "prop"; object: Expr; prop: string; span: Span }
   | { kind: "index"; object: Expr; index: Expr; span: Span }
   | { kind: "call"; callee: Expr; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; span: Span }

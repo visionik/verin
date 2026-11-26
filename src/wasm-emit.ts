@@ -104,6 +104,8 @@ const IMPORTS: ImportDef[] = [
   /* 55 */ { name: "check_propagate", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
   /* 56 */ { name: "within_push", params: [VAL_I32], results: [] },
   /* 57 */ { name: "within_pop", params: [], results: [] },
+  /* 58 */ { name: "list_extend", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
+  /* 59 */ { name: "rec_merge", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
 ];
 
 const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
@@ -612,22 +614,35 @@ class FnBuilder {
         this.localSet(l);
         for (const it of expr.items) {
           this.localGet(l);
-          this.emitExpr(it, false);
-          this.call(FN.list_push);
+          if (it.kind === "spread") {
+            this.emitExpr(it.expr, false);
+            this.call(FN.list_extend);
+          } else {
+            this.emitExpr(it, false);
+            this.call(FN.list_push);
+          }
           this.emit(OP_DROP);
         }
         this.localGet(l);
         return;
       }
+      case "spread":
+        this.emitExpr(expr.expr, false);
+        return;
       case "record": {
         const r = this.allocI32();
         this.call(FN.rec_new);
         this.localSet(r);
         for (const ent of expr.entries) {
           this.localGet(r);
-          this.pushStrPtrLen(ent.key);
-          this.emitExpr(ent.value, false);
-          this.call(FN.rec_set);
+          if (ent.spread) {
+            this.emitExpr(ent.value, false);
+            this.call(FN.rec_merge);
+          } else {
+            this.pushStrPtrLen(ent.key);
+            this.emitExpr(ent.value, false);
+            this.call(FN.rec_set);
+          }
           this.emit(OP_DROP);
         }
         this.localGet(r);
@@ -962,8 +977,24 @@ class FnBuilder {
       this.emitTakeWhileLoop(leftLocal, stage.args[0]);
       return;
     }
+    if (stage.name === "dropWhile" && stage.args.length === 1) {
+      this.emitDropWhileLoop(leftLocal, stage.args[0]);
+      return;
+    }
     if (stage.name === "find" && stage.args.length === 1) {
       this.emitFindLoop(leftLocal, stage.args[0]);
+      return;
+    }
+    if (stage.name === "any" && stage.args.length === 1) {
+      this.emitQuantifierLoop(leftLocal, stage.args[0], true);
+      return;
+    }
+    if (stage.name === "all" && stage.args.length === 1) {
+      this.emitQuantifierLoop(leftLocal, stage.args[0], false);
+      return;
+    }
+    if (stage.name === "group" && stage.args.length === 1) {
+      this.emitGroupLoop(leftLocal, stage.args[0]);
       return;
     }
 
@@ -1248,6 +1279,138 @@ class FnBuilder {
     this.localGet(prevSubj);
     this.call(FN.set_subject);
     this.localGet(resLocal);
+  }
+
+  private emitDropWhileLoop(srcLocal: number, pred: Expr): void {
+    const iterLocal = this.allocI32();
+    const outLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const droppingLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.call(FN.list_new);
+    this.localSet(outLocal);
+    this.i32Const(1);
+    this.localSet(droppingLocal);
+    this.localGet(srcLocal);
+    this.call(FN.iter_open);
+    this.localSet(iterLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(iterLocal);
+    this.call(FN.iter_next);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1);
+    this.localGet(iterLocal);
+    this.call(FN.iter_value);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.localGet(droppingLocal);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.emitItemEval(itemLocal, pred);
+    this.call(FN.is_truthy);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.i32Const(0);
+    this.localSet(droppingLocal);
+    this.localGet(outLocal);
+    this.localGet(itemLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.emit(OP_END);
+    this.emit(OP_ELSE);
+    this.localGet(outLocal);
+    this.localGet(itemLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.emit(OP_END);
+
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(iterLocal);
+    this.call(FN.iter_close);
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(outLocal);
+  }
+
+  private emitQuantifierLoop(srcLocal: number, pred: Expr, isAny: boolean): void {
+    const iterLocal = this.allocI32();
+    const resLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.i32Const(isAny ? 0 : 1);
+    this.call(FN.bool_const);
+    this.localSet(resLocal);
+    this.localGet(srcLocal);
+    this.call(FN.iter_open);
+    this.localSet(iterLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(iterLocal);
+    this.call(FN.iter_next);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1);
+    this.localGet(iterLocal);
+    this.call(FN.iter_value);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.emitItemEval(itemLocal, pred);
+    this.call(FN.is_truthy);
+    if (!isAny) this.emit(OP_I32_EQZ);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.i32Const(isAny ? 1 : 0);
+    this.call(FN.bool_const);
+    this.localSet(resLocal);
+    this.emit(OP_BR, ...uleb(2));
+    this.emit(OP_END);
+
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(iterLocal);
+    this.call(FN.iter_close);
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(resLocal);
+  }
+
+  private emitGroupLoop(listLocal: number, keyExpr: Expr): void {
+    const keysLocal = this.allocI32();
+    this.emitMapLoop(listLocal, keyExpr);
+    this.localSet(keysLocal);
+    const argsList = this.allocI32();
+    this.call(FN.list_new);
+    this.localSet(argsList);
+    this.localGet(argsList);
+    this.localGet(listLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.localGet(argsList);
+    this.localGet(keysLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.pushStrPtrLen("pipe");
+    this.pushStrPtrLen("group_by_keys");
+    this.localGet(argsList);
+    this.i32Const(0);
+    this.call(FN.call_host);
   }
 
   private emitMatch(subject: Expr, arms: MatchArm[]): void {

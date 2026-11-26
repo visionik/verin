@@ -605,17 +605,26 @@ class Parser {
     );
   }
 
-  private parseRecordEntries(): Array<{ key: string; value: Expr }> {
+  private parseRecordEntries(): Array<{ key: string; spread?: boolean; value: Expr }> {
     this.expect("{");
-    const entries: Array<{ key: string; value: Expr }> = [];
+    const entries: Array<{ key: string; spread?: boolean; value: Expr }> = [];
     this.skipNewlines();
     while (!this.check("}") && !this.check("eof")) {
-      const keyTok = this.expect("ident");
-      if (this.check(":")) {
+      if (this.check("...")) {
         this.advance();
+        entries.push({ key: "...", spread: true, value: this.parseExpr() });
+      } else if (this.check("string")) {
+        const keyTok = this.advance();
+        this.expect(":");
         entries.push({ key: keyTok.value, value: this.parseExpr() });
       } else {
-        entries.push({ key: keyTok.value, value: { kind: "ident", name: keyTok.value, span: keyTok.span } });
+        const keyTok = this.expect("ident");
+        if (this.check(":")) {
+          this.advance();
+          entries.push({ key: keyTok.value, value: this.parseExpr() });
+        } else {
+          entries.push({ key: keyTok.value, value: { kind: "ident", name: keyTok.value, span: keyTok.span } });
+        }
       }
       this.skipNewlines();
       if (this.check(",")) {
@@ -1231,7 +1240,7 @@ class Parser {
   private parsePostfix(): Expr {
     let expr = this.parsePrimary();
     while (true) {
-      if (this.check(".")) {
+      if (this.check(".") || this.check("?.")) {
         const span = this.advance().span;
         const prop = this.expect("ident").value;
         expr = { kind: "prop", object: expr, prop, span };
@@ -1399,7 +1408,12 @@ class Parser {
       const items: Expr[] = [];
       this.skipNewlines();
       while (!this.check("]") && !this.check("eof")) {
-        items.push(this.parseExpr());
+        if (this.check("...")) {
+          const spSpan = this.advance().span;
+          items.push({ kind: "spread", expr: this.parseExpr(), span: spSpan });
+        } else {
+          items.push(this.parseExpr());
+        }
         this.skipNewlines();
         if (this.check(",")) {
           this.advance();
@@ -1500,7 +1514,9 @@ class Parser {
     if (!this.check("{")) return false;
     let off = 1;
     while (this.peek(off).kind === "newline") off++;
-    return this.peek(off).kind === "ident" && this.peek(off + 1).kind === ":";
+    const next = this.peek(off);
+    if (next.kind === "...") return true;
+    return (next.kind === "ident" || next.kind === "string") && this.peek(off + 1).kind === ":";
   }
 
   private parseMatchPattern(): MatchPattern {

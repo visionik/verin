@@ -62,3 +62,12 @@
 ### Milestone 4 — Track 4: Typed TypeScript Bindgen (`src/bindgen.ts` + `statescript bindgen`)
 - **What:** Added `generateTypeScriptBindings()` (`src/bindgen.ts`) and `statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Name] [--inline]` generating Node 22 native TypeScript (`erasableSyntaxOnly`) wrappers with typed `State`, `Event`, `EmitPort`, `Inputs`, `Vars`, `Capabilities`, and `init`/`step`/`createLive`/`migrate` helpers directly from the embedded `.wasm` manifest.
 - **Verified:** End-to-end test dynamically imports and executes the generated `.ts` wrapper against `examples/11-verified-deploy.st`.
+
+### Milestone 5 — Comfortable Syntax, Agent Efficiency & Pretty Diagnostics
+- **What:**
+  - Optional chaining `?.` (`user?.profile?.name ?? "anon"`)
+  - Record spread `{ ...base, key: val }`, list spread `[...xs, 4]`, and string-keyed record literals (`{ "Content-Type": "application/json" }`)
+  - Negative list and string indexing (`xs[-1]`, `"hello"[-1]`)
+  - Rich agent-efficiency pipe verbs: `select(...)`, `group(key)`, `any(pred)`, `all(pred)`, `dropWhile(pred)` (all compiled directly into WASM loops with `.field` implicit subject), plus `sum`, `min`, `max`, `flat`, `chunk`, `reverse`, `keys`, `values`, `entries`, and `.replace(old, new)`.
+  - Pretty source-line + caret (`^`) diagnostic snippets in `CompileError`.
+- **Why:** Dramatically reduces token count and friction for both humans and coding agents transforming API/log/JSON data.

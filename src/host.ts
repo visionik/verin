@@ -834,9 +834,25 @@ function createRuntime(
       (deref(listH) as unknown[]).push(deref(itemH));
       return listH;
     },
+    list_extend: (listH: number, srcH: number) => {
+      const target = deref(listH) as unknown[];
+      const src = deref(srcH);
+      if (Array.isArray(src)) target.push(...src);
+      else if (src instanceof StreamHandle) target.push(...src.collect());
+      return listH;
+    },
     rec_new: () => alloc({}),
     rec_set: (recH: number, kPtr: number, kLen: number, valH: number) => {
       (deref(recH) as Record<string, unknown>)[readMemStr(kPtr, kLen)] = deref(valH);
+      return recH;
+    },
+    rec_merge: (recH: number, srcH: number) => {
+      const target = deref(recH) as Record<string, unknown>;
+      const src = deref(srcH);
+      assertNotSecret(src);
+      if (src && typeof src === "object" && !Array.isArray(src)) {
+        Object.assign(target, src);
+      }
       return recH;
     },
     get_var: (nPtr: number, nLen: number) => {
@@ -916,7 +932,14 @@ function createRuntime(
     get_index: (objH: number, idxH: number) => {
       const obj = deref(objH);
       const idx = deref(idxH);
-      if (Array.isArray(obj) && typeof idx === "number") return alloc(obj[idx]);
+      if (Array.isArray(obj) && typeof idx === "number") {
+        const i = idx < 0 ? obj.length + idx : idx;
+        return alloc(obj[i]);
+      }
+      if (typeof obj === "string" && typeof idx === "number") {
+        const i = idx < 0 ? obj.length + idx : idx;
+        return alloc(obj[i] ?? null);
+      }
       if (obj && typeof obj === "object") return alloc((obj as Record<string, unknown>)[String(idx)]);
       return 0;
     },
@@ -1794,6 +1817,71 @@ function createRuntime(
         }
         case "join":
           return Array.isArray(target) ? target.map(toText).join(String(args[1] ?? "")) : toText(target);
+        case "replace":
+          return toText(target).replaceAll(String(args[1] ?? ""), String(args[2] ?? ""));
+        case "select": {
+          const fields = args.slice(1).map(String);
+          const proj = (item: any) => {
+            if (!item || typeof item !== "object") return item;
+            const out: Record<string, unknown> = {};
+            for (const f of fields) if (f in item) out[f] = item[f];
+            return out;
+          };
+          if (target instanceof StreamHandle) return target.collect().map(proj);
+          return Array.isArray(target) ? target.map(proj) : proj(target);
+        }
+        case "group_by_keys": {
+          const list = target as unknown[];
+          const keys = (args[1] as unknown[]) ?? [];
+          const out: Record<string, unknown[]> = {};
+          for (let i = 0; i < list.length; i++) {
+            const k = String(keys[i]);
+            if (!out[k]) out[k] = [];
+            out[k].push(list[i]);
+          }
+          return out;
+        }
+        case "sum": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          const field = args[1] !== undefined ? String(args[1]) : undefined;
+          let total = 0;
+          for (const it of arr) {
+            total += Number(field && it && typeof it === "object" ? (it as any)[field] : it) || 0;
+          }
+          return total;
+        }
+        case "min": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          if (arr.length === 0) return null;
+          return arr.reduce((a: any, b: any) => (b < a ? b : a));
+        }
+        case "max": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          if (arr.length === 0) return null;
+          return arr.reduce((a: any, b: any) => (b > a ? b : a));
+        }
+        case "flat": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [target];
+          return arr.flat(Number(args[1] ?? 1));
+        }
+        case "reverse":
+          if (Array.isArray(target)) return [...target].reverse();
+          return toText(target).split("").reverse().join("");
+        case "chunk": {
+          const size = Math.max(1, Math.trunc(Number(args[1] ?? 1)));
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          const out: unknown[][] = [];
+          for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+          return out;
+        }
+        case "keys":
+          return target && typeof target === "object" ? Object.keys(target as Record<string, unknown>) : [];
+        case "values":
+          return target && typeof target === "object" ? Object.values(target as Record<string, unknown>) : [];
+        case "entries":
+          return target && typeof target === "object"
+            ? Object.entries(target as Record<string, unknown>).map(([key, value]) => ({ key, value }))
+            : [];
         case "uniq":
           return Array.isArray(target) ? Array.from(new Set(target)) : target;
         case "tally_keys": {
