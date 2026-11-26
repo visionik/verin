@@ -55,87 +55,14 @@
   <collections>
     <collection name="comments">
       <scope name="statescript.comment.doc">
-        <expression>///.*$</expression>
+        <expression>\/\/\/.*$</expression>
       </scope>
       <scope name="statescript.comment.single">
-        <expression>//.*$</expression>
+        <expression>\/\/.*$</expression>
       </scope>
     </collection>
 
     <collection name="raw-blocks">
-      <!-- Embedded TypeScript raw blocks: <<<ts ... ts>>> -->
-      <scope name="statescript.raw.ts">
-        <starts-with>
-          <expression>&lt;&lt;&lt;(\$?)(ts)\b</expression>
-          <capture number="0" name="statescript.bracket" />
-          <capture number="2" name="statescript.identifier.type" />
-        </starts-with>
-        <ends-with>
-          <expression>ts&gt;&gt;&gt;</expression>
-          <capture number="0" name="statescript.bracket" />
-        </ends-with>
-        <subsyntax name="typescript">
-          <cut-off>
-            <expression>ts&gt;&gt;&gt;</expression>
-          </cut-off>
-        </subsyntax>
-      </scope>
-
-      <!-- Embedded Shell raw blocks: <<<sh ... sh>>> -->
-      <scope name="statescript.raw.sh">
-        <starts-with>
-          <expression>&lt;&lt;&lt;(\$?)(sh)\b</expression>
-          <capture number="0" name="statescript.bracket" />
-          <capture number="2" name="statescript.identifier.type" />
-        </starts-with>
-        <ends-with>
-          <expression>sh&gt;&gt;&gt;</expression>
-          <capture number="0" name="statescript.bracket" />
-        </ends-with>
-        <subsyntax name="shell">
-          <cut-off>
-            <expression>sh&gt;&gt;&gt;</expression>
-          </cut-off>
-        </subsyntax>
-      </scope>
-
-      <!-- Embedded JSON raw blocks: <<<json ... json>>> -->
-      <scope name="statescript.raw.json">
-        <starts-with>
-          <expression>&lt;&lt;&lt;(\$?)(json)\b</expression>
-          <capture number="0" name="statescript.bracket" />
-          <capture number="2" name="statescript.identifier.type" />
-        </starts-with>
-        <ends-with>
-          <expression>json&gt;&gt;&gt;</expression>
-          <capture number="0" name="statescript.bracket" />
-        </ends-with>
-        <subsyntax name="json">
-          <cut-off>
-            <expression>json&gt;&gt;&gt;</expression>
-          </cut-off>
-        </subsyntax>
-      </scope>
-
-      <!-- Embedded Python raw blocks: <<<py ... py>>> -->
-      <scope name="statescript.raw.py">
-        <starts-with>
-          <expression>&lt;&lt;&lt;(\$?)(py)\b</expression>
-          <capture number="0" name="statescript.bracket" />
-          <capture number="2" name="statescript.identifier.type" />
-        </starts-with>
-        <ends-with>
-          <expression>py&gt;&gt;&gt;</expression>
-          <capture number="0" name="statescript.bracket" />
-        </ends-with>
-        <subsyntax name="python">
-          <cut-off>
-            <expression>py&gt;&gt;&gt;</expression>
-          </cut-off>
-        </subsyntax>
-      </scope>
-
-      <!-- Generic raw / interpolated blocks: <<<[$][tag] ... [tag]>>> -->
       <scope name="statescript.string.raw">
         <starts-with>
           <expression>&lt;&lt;&lt;(\$?)([A-Za-z0-9_-]*)</expression>
@@ -143,7 +70,7 @@
           <capture number="2" name="statescript.identifier.type" />
         </starts-with>
         <ends-with>
-          <template>\2&gt;&gt;&gt;</template>
+          <expression>[A-Za-z0-9_-]*&gt;&gt;&gt;</expression>
           <capture number="0" name="statescript.bracket" />
         </ends-with>
       </scope>
@@ -195,7 +122,7 @@
           </scope>
         </subscopes>
       </scope>
-      <scope name="statescript.string.double">
+      <scope name="statescript.string.double-quoted">
         <starts-with>
           <expression>&quot;</expression>
         </starts-with>
@@ -245,7 +172,7 @@
         <symbol type="function" />
         <expression>\b(test)\s+(&quot;[^&quot;]*&quot;)</expression>
         <capture number="1" name="statescript.keyword.construct" />
-        <capture number="2" name="statescript.string.double" />
+        <capture number="2" name="statescript.string.double-quoted" />
       </scope>
 
       <scope name="statescript.definition.fn">
