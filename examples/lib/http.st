@@ -14,7 +14,7 @@ grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
 abnf>>>
 
 // Extracts integer Content-Length from parsed header lines (or 0 if omitted).
-fn parseContentLength(headers: str) -> int {
+fn parseContentLength(headers: str): int {
   hit = headers | lines | find(.lower().starts("content-length:"))
   if hit {
     return int(hit.after(":").trim())
@@ -55,7 +55,7 @@ fn tryReadRequest(buf: str) {
 
 // Formats a valid HTTP/1.1 response visually using `<<<$http ... http>>> | crlf(body)`.
 // `crlf(body)` converts the header block to CRLF, adds the blank CRLF separator, and appends `body` verbatim.
-fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = true) -> str {
+fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = true): str {
   conn = keepAlive ? "keep-alive" : "close"
   <<<$http
     HTTP/1.1 ${status}

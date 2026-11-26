@@ -804,6 +804,7 @@ function createRuntime(
     webAllowedHosts: Set<string> | null;
     scopedFlags: Record<string, unknown>;
     scopedRng: SeededRng | null;
+    pushedCwd?: boolean;
   }> = [];
   interface TxFrame {
     mode: "transact" | "sandbox";
@@ -1171,17 +1172,20 @@ function createRuntime(
       }
       return alloc({ ok: true, committed: true, rolledBack: false, value: val });
     },
-    check_propagate: (valH: number, inTx: number) => {
+    check_propagate: (valH: number, mode: number) => {
       const val = deref(valH) as any;
       const isErr = val && typeof val === "object" && val.ok === false;
       if (!isErr) return 0;
       const errMsg = String(val.error ?? val.stderr ?? "operation failed");
-      if (inTx === 1) {
+      if (mode === 1) {
         const top = txStack[txStack.length - 1];
         if (top) {
           top.failed = true;
           top.error = errMsg;
         }
+        return 1;
+      }
+      if (mode === 2) {
         return 1;
       }
       throw new Error(`Error propagated via '?': ${errMsg}`);
@@ -1196,6 +1200,7 @@ function createRuntime(
         webAllowedHosts: webAllowedHosts ? new Set(webAllowedHosts) : null,
         scopedFlags: { ...scopedFlags },
         scopedRng,
+        pushedCwd: typeof cfg.__cwd === "string",
       });
       if (typeof cfg.fuel === "number") fuelLimit = Math.min(fuelLimit, fuelUsed + cfg.fuel);
       if (typeof cfg.calls === "number") callLimit = Math.min(callLimit, callsUsed + cfg.calls);
@@ -1222,6 +1227,9 @@ function createRuntime(
       if (typeof cfg.__seed === "number") {
         scopedRng = new SeededRng(cfg.__seed);
       }
+      if (typeof cfg.__cwd === "string") {
+        cwdStack.push(resolveConfinedPath(cfg.__cwd));
+      }
     },
     within_pop: () => {
       const prev = budgetStack.pop();
@@ -1233,6 +1241,7 @@ function createRuntime(
         webAllowedHosts = prev.webAllowedHosts;
         scopedFlags = prev.scopedFlags;
         scopedRng = prev.scopedRng;
+        if (prev.pushedCwd && cwdStack.length > 1) cwdStack.pop();
       }
     },
     emit_event: (pPtr: number, pLen: number, argsH: number) => {

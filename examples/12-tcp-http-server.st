@@ -5,7 +5,7 @@
 use ./lib/http
 
 protocol TcpHttpServer {
-  accept connected(peer), data(chunk), closed
+  accepts connected(peer), data(chunk), closed
   emits send(bytes), close
 
   var buf = ""

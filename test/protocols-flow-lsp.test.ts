@@ -147,7 +147,7 @@ test("3. Sans-I/O protocol executes secret + crypto.eq + postpone FIFO replay + 
     () =>
       compile(`
         protocol BadProto {
-          accept ping, pong
+          accepts ping, pong
           state s1 {
             on ping -> done
           }
@@ -238,7 +238,7 @@ test("5. multi-machine FBP `flow` executes feeds, gates, informs, triggers, canc
         flow BadInforms {
           a = A()
           b = B()
-          a.out informs b.x { overflow: "block" }
+          a.out informs b.x(overflow: "block")
         }
       `),
     /cannot use overflow: "block"/,

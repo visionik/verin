@@ -177,12 +177,12 @@ return {
   }
 });
 
-test("5. repeat sugar desugars exponential backoff, cap, max fallback, and counter reset on state re-entry", () => {
+test("5. retry sugar desugars exponential backoff, cap, max fallback, and counter reset on state re-entry", () => {
   const src = `
 state connecting {
   on connected -> ready
   on failed {
-    repeat after 1s backoff 2x cap 3s max 4 -> aborted
+    retry(after: 1s, backoff: 2x, cap: 3s, max: 4) -> aborted
   }
 }
 
@@ -236,12 +236,12 @@ final state aborted
   assert.equal(cur.done, true);
 });
 
-test("6. repeat jitter spreads reconnect storms across runs while remaining deterministic under seed", () => {
+test("6. retry jitter spreads reconnect storms across runs while remaining deterministic under seed", () => {
   const src = `
 state connecting {
   on connected -> done
   on failed {
-    repeat after 10s backoff 2x cap 30s jitter 20% max 5 -> aborted
+    retry(after: 10s, backoff: 2x, cap: 30s, jitter: 20%, max: 5) -> aborted
   }
 }
 final state done
@@ -276,7 +276,7 @@ final state aborted
   assert.deepEqual(runSeeded(), runSeeded());
 });
 
-test("7. repeat(args) supports cursor pagination, optional max, and verifyWasm liveness checking", () => {
+test("7. retry(args, max:) supports cursor pagination, optional max, and verifyWasm liveness checking", () => {
   // 7a. Cursor pagination with state param default + max fallback
   const pageSrc = `
 var seen = 0
@@ -284,7 +284,7 @@ var seen = 0
 state fetchPage(cursor: int = 0) {
   seen += 1
   if cursor >= 10 { -> done(seen) }
-  repeat(cursor + 1) max 5 -> truncated(seen)
+  retry(cursor + 1, max: 5) -> truncated(seen)
 }
 
 final state done(count)
@@ -295,14 +295,14 @@ final state truncated(count)
   assert.equal(pageRes.snapshot.state, "truncated");
   assert.equal(pageRes.output, 5);
 
-  // 7b. Bounded repeat satisfies `eventually` under exhaustive model checker
+  // 7b. Bounded retry satisfies `eventually` under exhaustive model checker
   const boundedSrc = `
 eventually inState(done) || inState(aborted)
 
 state polling {
   on ready -> done
   on pending {
-    repeat after 2s jitter 500ms max 3 -> aborted
+    retry(after: 2s, jitter: 500ms, max: 3) -> aborted
   }
 }
 
@@ -320,7 +320,7 @@ eventually inState(done)
 state polling {
   on ready -> done
   on pending {
-    repeat after 2s jitter 500ms
+    retry(after: 2s, jitter: 500ms)
   }
 }
 
@@ -340,7 +340,9 @@ url = "http://localhost:8080/health"
 
 repeat {
   res = try $` + "`curl -sf $url`" + `
-} until res.ok after 2s backoff 2x cap 5s jitter 20% max 4 else {
+  until res.ok
+  retry(after: 2s, backoff: 2x, cap: 5s, jitter: 20%, max: 4)
+} else {
   return "timed out"
 }
 
@@ -378,13 +380,15 @@ return res.stdout
   assert.equal(cur.output, "OK");
 });
 
-test("9. block repeat { ... } supports order-independent clauses (`max ... until ... else ...`) without `after`", () => {
+test("9. block repeat { ... } supports bounded synchronous polling without `after`", () => {
   const src = `
 input target: int = 3
 cursor = 0
 repeat {
   cursor += 1
-} max 5 until cursor == target else {
+  until cursor == target
+  retry(max: 5)
+} else {
   return "truncated:" + str(cursor)
 }
 return "reached:" + str(cursor)
@@ -403,11 +407,14 @@ state deploying {
   step = 0
   repeat {
     step += 1
-  } until step == 2
+    until step == 2
+  }
 
   repeat {
     res = try $` + "`healthcheck`" + `
-  } max 3 until res.ok after 1s else -> rollback
+    until res.ok
+    retry(after: 1s, max: 3)
+  } else -> rollback
 
   -> done(step)
 }

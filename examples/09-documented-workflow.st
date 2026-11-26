@@ -61,9 +61,7 @@ final state aborted(reason)
 final state timed_out
 
 test "v1 path waits 30s, refuses illegal move, and completes on approve" {
-  run = start { repo: "acme/api", sha: "deadbeef" } with {
-    flags: { planner_v2: false }
-  }
+  run = start { repo: "acme/api", sha: "deadbeef" } under flags(planner_v2: false)
   assert run.state == "backoff"
   run.advance(30s)
   assert run.state == "review"
@@ -79,9 +77,7 @@ test "v1 path waits 30s, refuses illegal move, and completes on approve" {
 }
 
 test "v2 flag skips backoff straight to review" {
-  run = start { repo: "acme/api", sha: "cafebabe" } with {
-    flags: { planner_v2: true }
-  }
+  run = start { repo: "acme/api", sha: "cafebabe" } under flags(planner_v2: true)
   assert run.state == "review"
   run.send(approve("bob"))
   assert run.state == "done"

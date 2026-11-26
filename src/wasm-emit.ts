@@ -209,6 +209,8 @@ class FnBuilder {
   private defaultDoneId: number;
   private userFns: Map<string, UserFnInfo>;
   private activeTxErrLocal: number | null = null;
+  private activeTryErrLocal: number | null = null;
+  private activeTryErrValLocal: number | null = null;
   private activeDeferList: Array<{ onErrorOnly: boolean; armedLocal: number; body: Stmt[] }> | null = null;
   private activeWithDepth = 0;
   private evalViewFuncIdx: number;
@@ -686,15 +688,106 @@ class FnBuilder {
         const valLocal = this.allocI32();
         this.emitExpr(expr.expr, true);
         this.localTee(valLocal);
-        this.i32Const(this.activeTxErrLocal !== null ? 1 : 0);
-        this.call(FN.check_propagate);
-        this.emit(OP_IF, BLOCK_VOID);
         if (this.activeTxErrLocal !== null) {
           this.i32Const(1);
+          this.call(FN.check_propagate);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.i32Const(1);
           this.localSet(this.activeTxErrLocal);
+          this.emit(OP_END);
+        } else if (this.activeTryErrLocal !== null && this.activeTryErrValLocal !== null) {
+          this.i32Const(2);
+          this.call(FN.check_propagate);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.i32Const(1);
+          this.localSet(this.activeTryErrLocal);
+          this.localGet(valLocal);
+          this.localSet(this.activeTryErrValLocal);
+          this.emit(OP_END);
+        } else if (this.inUserFn) {
+          this.i32Const(2);
+          this.call(FN.check_propagate);
+          this.emit(OP_IF, BLOCK_VOID);
+          for (let d = 0; d < this.activeWithDepth; d++) this.call(FN.within_pop);
+          this.call(FN.pop_frame);
+          this.localGet(valLocal);
+          this.emit(OP_RETURN);
+          this.emit(OP_END);
+        } else {
+          this.i32Const(0);
+          this.call(FN.check_propagate);
+          this.emit(OP_DROP);
         }
-        this.emit(OP_END);
         this.localGet(valLocal);
+        return;
+      }
+      case "try_block": {
+        const resLocal = this.allocI32();
+        const errFlag = this.allocI32();
+        const errVal = this.allocI32();
+        this.call(FN.null_const);
+        this.localSet(resLocal);
+        this.i32Const(0);
+        this.localSet(errFlag);
+        this.call(FN.null_const);
+        this.localSet(errVal);
+
+        const prevTryErr = this.activeTryErrLocal;
+        const prevTryVal = this.activeTryErrValLocal;
+        this.activeTryErrLocal = errFlag;
+        this.activeTryErrValLocal = errVal;
+
+        for (let i = 0; i < expr.body.length; i++) {
+          const st = expr.body[i];
+          this.localGet(errFlag);
+          this.emit(OP_I32_EQZ);
+          this.emit(OP_IF, BLOCK_VOID);
+          if (i === expr.body.length - 1 && st.kind === "expr") {
+            this.emitExpr(st.expr, true);
+            this.localSet(resLocal);
+            // If the final expression itself evaluated to { ok: false }, treat as caught error
+            this.localGet(resLocal);
+            this.i32Const(2);
+            this.call(FN.check_propagate);
+            this.emit(OP_IF, BLOCK_VOID);
+            this.i32Const(1);
+            this.localSet(errFlag);
+            this.localGet(resLocal);
+            this.localSet(errVal);
+            this.emit(OP_END);
+          } else {
+            this.emitStmt(st);
+          }
+          this.emit(OP_END);
+        }
+
+        this.activeTryErrLocal = prevTryErr;
+        this.activeTryErrValLocal = prevTryVal;
+
+        const outLocal = this.allocI32();
+        this.localGet(errFlag);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.localGet(errVal);
+        this.localSet(outLocal);
+        this.emit(OP_ELSE);
+        const recLocal = this.allocI32();
+        this.call(FN.rec_new);
+        this.localSet(recLocal);
+        this.localGet(recLocal);
+        this.pushStrPtrLen("ok");
+        this.i32Const(1);
+        this.call(FN.bool_const);
+        this.call(FN.rec_set);
+        this.emit(OP_DROP);
+        this.localGet(recLocal);
+        this.pushStrPtrLen("value");
+        this.localGet(resLocal);
+        this.call(FN.rec_set);
+        this.emit(OP_DROP);
+        this.localGet(recLocal);
+        this.localSet(outLocal);
+        this.emit(OP_END);
+        this.localGet(outLocal);
         return;
       }
       case "transact": {
@@ -751,6 +844,7 @@ class FnBuilder {
         const capsEntries: Array<[string, Expr]> = [];
         const flagsEntries: Array<[string, Expr]> = [];
         let seedExpr: Expr | undefined;
+        let cwdExpr: Expr | undefined;
         for (const ctx of expr.contexts) {
           for (const ent of this.policyTable.resolveRef(ctx)) {
             if (ent.kind === "budget") {
@@ -762,11 +856,18 @@ class FnBuilder {
             } else if (ent.kind === "seed") {
               const s = ent.args._value ?? ent.args.seed;
               if (s) seedExpr = s.value;
+            } else if (ent.kind === "cwd") {
+              const d = ent.args._value ?? ent.args.path;
+              if (d) cwdExpr = d.value;
             }
           }
         }
         const hasRuntime =
-          budgetEntries.length > 0 || capsEntries.length > 0 || flagsEntries.length > 0 || seedExpr !== undefined;
+          budgetEntries.length > 0 ||
+          capsEntries.length > 0 ||
+          flagsEntries.length > 0 ||
+          seedExpr !== undefined ||
+          cwdExpr !== undefined;
         if (hasRuntime) {
           const ctxLocal = this.allocI32();
           this.call(FN.rec_new);
@@ -816,6 +917,13 @@ class FnBuilder {
             this.localGet(ctxLocal);
             this.pushStrPtrLen("__seed");
             this.emitExpr(seedExpr, false);
+            this.call(FN.rec_set);
+            this.emit(OP_DROP);
+          }
+          if (cwdExpr !== undefined) {
+            this.localGet(ctxLocal);
+            this.pushStrPtrLen("__cwd");
+            this.emitExpr(cwdExpr, false);
             this.call(FN.rec_set);
             this.emit(OP_DROP);
           }

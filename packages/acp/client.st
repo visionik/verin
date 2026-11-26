@@ -5,7 +5,7 @@
 /// statechart handling `initialize` -> `session/new` -> `session/prompt` -> streaming
 /// `session/update` chunks -> `session/request_permission` sign-offs -> clean shutdown.
 
-fn initRequest(id: int, clientName: str = "statescript") -> str {
+fn initRequest(id: int, clientName: str = "statescript"): str {
   json.encode({
     jsonrpc: "2.0",
     id: id,
@@ -18,7 +18,7 @@ fn initRequest(id: int, clientName: str = "statescript") -> str {
   })
 }
 
-fn newSessionRequest(id: int, cwd: str = ".") -> str {
+fn newSessionRequest(id: int, cwd: str = "."): str {
   json.encode({
     jsonrpc: "2.0",
     id: id,
@@ -27,7 +27,7 @@ fn newSessionRequest(id: int, cwd: str = ".") -> str {
   })
 }
 
-fn promptRequest(id: int, sessionId: str, text: str) -> str {
+fn promptRequest(id: int, sessionId: str, text: str): str {
   json.encode({
     jsonrpc: "2.0",
     id: id,
@@ -39,7 +39,7 @@ fn promptRequest(id: int, sessionId: str, text: str) -> str {
   })
 }
 
-fn cancelNotification(sessionId: str) -> str {
+fn cancelNotification(sessionId: str): str {
   json.encode({
     jsonrpc: "2.0",
     method: "session/cancel",
@@ -47,7 +47,7 @@ fn cancelNotification(sessionId: str) -> str {
   })
 }
 
-fn permissionResponse(id: int, optionId: str) -> str {
+fn permissionResponse(id: int, optionId: str): str {
   json.encode({
     jsonrpc: "2.0",
     id: id,
@@ -81,7 +81,7 @@ protocol AcpClient {
   input cwd: str = "."
   input clientName: str = "statescript"
 
-  accept started, msg(line), prompt(text), approve(optionId), cancel, shutdown, exited(code)
+  accepts started, msg(line), prompt(text), approve(optionId), cancel, shutdown, exited(code)
   emits send(line), ready(sessionId), chunk(text), permissionNeeded(req), promptDone(res), error(msg)
 
   var nextId = 1

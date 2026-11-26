@@ -11,6 +11,7 @@ import {
   type StepResult,
 } from "./host.ts";
 import { parse } from "./parser.ts";
+import { buildPolicyTable, type PolicyTable } from "./policy.ts";
 
 export interface InlineTestOutcome {
   name: string;
@@ -90,11 +91,12 @@ export function runInlineTests(
   }
 
   const results: InlineTestOutcome[] = [];
+  const policyTable = buildPolicyTable(prog);
 
   for (const t of prog.tests) {
     const t0 = Date.now();
     try {
-      executeTestBlock(t.body, compiledMap, options.hostOptions ?? {});
+      executeTestBlock(t.body, compiledMap, policyTable, options.hostOptions ?? {});
       results.push({ name: t.name, passed: true, durationMs: Date.now() - t0 });
     } catch (err: any) {
       results.push({
@@ -139,6 +141,7 @@ export function runInlineTests(
 function executeTestBlock(
   stmts: Stmt[],
   compiledMap: Map<string, Uint8Array>,
+  policyTable: PolicyTable,
   baseHostOptions: HostOptions,
 ): void {
   const env = new Map<string, unknown>();
@@ -207,6 +210,20 @@ function executeTestBlock(
         if (!wasm) throw new Error(`Unknown test target machine '${expr.target}'`);
         const inputs = expr.inputs ? (evalExpr(expr.inputs) as Record<string, unknown>) : {};
         const opts: HostOptions = { ...baseHostOptions };
+        if (expr.underContexts) {
+          for (const ctx of expr.underContexts) {
+            for (const ent of policyTable.resolveRef(ctx)) {
+              if (ent.kind === "flags") {
+                const flagObj: Record<string, unknown> = { ...((opts.flags as Record<string, unknown>) ?? {}) };
+                for (const [k, v] of Object.entries(ent.args)) flagObj[k] = evalExpr(v.value);
+                opts.flags = flagObj;
+              } else if (ent.kind === "seed") {
+                const s = ent.args._value ?? ent.args.seed;
+                if (s) opts.seed = Number(evalExpr(s.value));
+              }
+            }
+          }
+        }
         if (expr.withOpts) {
           for (const ent of expr.withOpts) {
             const val = evalExpr(ent.value);

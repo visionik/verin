@@ -16,12 +16,12 @@ const ACTOR_EXAMPLE = resolve(import.meta.dirname, "../examples/13-actor-http-se
 
 test("1. native WASM `fn` functions support recursion, local frame isolation, default params, and state calls", () => {
   const src = `
-fn fact(n: int) -> int {
+fn fact(n: int): int {
   if n <= 1 { return 1 }
   return n * fact(n - 1)
 }
 
-fn greet(who: str, prefix: str = "Hello") -> str {
+fn greet(who: str, prefix: str = "Hello"): str {
   msg = "\${prefix}, \${who}!"
   msg
 }
@@ -59,7 +59,7 @@ test("2. module imports support relative paths (`use ./lib/http`), aliases (`as`
     writeFileSync(
       join(dir, "packages", "acp", "client.st"),
       `
-fn makePrompt(text: str) -> str {
+fn makePrompt(text: str): str {
   "{\\"method\\":\\"session/prompt\\",\\"text\\":\\"\${text}\\"}"
 }
 `,
@@ -68,7 +68,7 @@ fn makePrompt(text: str) -> str {
     writeFileSync(
       join(dir, "helpers", "math.st"),
       `
-fn double(n: int) -> int { n * 2 }
+fn double(n: int): int = n * 2
 `,
       "utf8",
     );

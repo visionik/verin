@@ -339,7 +339,7 @@ grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
 abnf>>>
 
 // Format a wire-ready HTTP/1.1 response visually — ZERO "\r\n" noise anywhere:
-fn formatResponse(status: str, body: str) -> str {
+fn formatResponse(status: str, body: str): str {
   <<<$http
     HTTP/1.1 ${status}
     Content-Type: application/json
@@ -450,9 +450,7 @@ sql>>>
 ```js
 // Inline test right inside your workflow file (stripped from production .wasm automatically!):
 test "waits 30s, refuses illegal force_ship, and completes on approve" {
-  run = start { repo: "acme/api", sha: "deadbeef" } with {
-    flags: { planner_v2: false }     // Sticky feature flag pinned for this entire run
-  }
+  run = start { repo: "acme/api", sha: "deadbeef" } under flags(planner_v2: false)
   run.advance(30s)                   // Virtual clock: instant 30-second fast-forward!
   assert run.state == "review"
 
@@ -672,7 +670,7 @@ grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
 abnf>>>
 
 // Native WASM helper: finds Content-Length case-insensitively without regexes.
-fn parseContentLength(headers: str) -> int {
+fn parseContentLength(headers: str): int {
   hit = headers | lines | find(.lower().starts("content-length:"))
   if hit { return int(hit.after(":").trim()) }
   return 0
@@ -703,7 +701,7 @@ fn tryReadRequest(buf: str) {
 
 // Formats a wire-ready HTTP/1.1 response visually: `crlf(body)` converts the header block
 // to CRLF, adds the blank CRLF separator, and appends `body` verbatim (exact byteLen!).
-fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = true) -> str {
+fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = true): str {
   conn = keepAlive ? "keep-alive" : "close"
   <<<$http
     HTTP/1.1 ${status}
@@ -769,7 +767,7 @@ machine Metrics {
 // Spawned automatically per TCP socket with an injected `connId`.
 protocol HttpConn {
   input connId: str
-  accept connected(peer), data(chunk), reply(res), closed
+  accepts connected(peer), data(chunk), reply(res), closed
   emits ask(req), send(bytes), close
 
   var buf = ""

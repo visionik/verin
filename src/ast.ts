@@ -161,6 +161,7 @@ export interface FrameDecl {
   name: string;
   fields: FrameFieldSpec[];
   maxBytes?: number;
+  policyRef?: PolicyRef;
   span: Span;
 }
 
@@ -381,7 +382,8 @@ export type Expr =
   | { kind: "within"; budget: Array<{ key: string; value: Expr }>; body: Stmt[]; span: Span }
   | { kind: "with_ctx"; contexts: PolicyRef[]; body: Stmt[]; span: Span }
   | { kind: "try_propagate"; expr: Expr; span: Span }
-  | { kind: "start"; target?: string; inputs?: Expr; withOpts?: Array<{ key: string; value: Expr }>; span: Span }
+  | { kind: "try_block"; body: Stmt[]; span: Span }
+  | { kind: "start"; target?: string; inputs?: Expr; withOpts?: Array<{ key: string; value: Expr }>; underContexts?: PolicyRef[]; span: Span }
   | { kind: "try"; expr: Expr; span: Span }
   | { kind: "unary"; op: "!" | "-"; expr: Expr; span: Span }
   | { kind: "binary"; op: string; left: Expr; right: Expr; span: Span }

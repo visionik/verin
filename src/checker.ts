@@ -2,6 +2,7 @@ import type { Expr, FlowDecl, PolicyRef, Program, Span, StateDecl, Stmt, Transit
 import { compileGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 import { checkMachineContract, expandTraits, lowerChildRuns } from "./compose.ts";
 import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
+import { typecheckProgram } from "./typecheck.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -270,13 +271,20 @@ export function check(rawProgram: Program): CheckedProgram {
   // Compile frames & grammars at check/comptime
   const frames: FrameSpec[] = [];
   for (const fr of effectiveProgram.frames) {
+    let maxBytes = fr.maxBytes;
+    if (fr.policyRef) {
+      const resolved = policyTable.resolveRefAs(fr.policyRef, "frame");
+      if (resolved?.args.max_bytes && resolved.args.max_bytes.value.kind === "int") {
+        maxBytes = resolved.args.max_bytes.value.value;
+      }
+    }
     symbols.defs.push({
       name: fr.name,
       kind: "frame",
       detail: `frame ${fr.name} { ${fr.fields.map((x) => `${x.name}: ${x.type}`).join(", ")} }`,
       span: fr.span,
     });
-    frames.push({ name: fr.name, fields: fr.fields, maxBytes: fr.maxBytes });
+    frames.push({ name: fr.name, fields: fr.fields, maxBytes });
   }
 
   const grammars: CompiledGrammar[] = [];
@@ -472,6 +480,7 @@ export function check(rawProgram: Program): CheckedProgram {
         for (const s of expr.body) checkStmt(fromState, s);
         return;
       case "transact":
+      case "try_block":
         for (const s of expr.body) checkStmt(fromState, s);
         return;
       case "within":
@@ -739,6 +748,9 @@ export function check(rawProgram: Program): CheckedProgram {
     checkViewPurity(vw.name, vw.body);
     for (const st of vw.body) checkStmt(initialState, st);
   }
+
+  // Gradual static type checking (catches type mismatches on annotated inputs/vars/fns/views and operators)
+  typecheckProgram(effectiveProgram, diagnostics);
 
   const manifest: CapabilityManifest = {
     version: effectiveProgram.version ?? "0.1.0",

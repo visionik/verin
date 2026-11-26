@@ -182,7 +182,7 @@ test("2. `trait` + `has` composes Cancellable, Pausable (`-> __prev__` history),
 test("3. User-defined `contract` enforces behavioral compliance and powers polymorphic parameterized `flow`", () => {
   const src = `
     contract PaymentGateway {
-      accept charge(amount: int)
+      accepts charge(amount: int)
       emits  charged(provider: str, amount: int)
       view   healthy: bool
     }
@@ -243,7 +243,7 @@ test("3. User-defined `contract` enforces behavioral compliance and powers polym
   // Broken machine violating contract fails static check!
   const broken = check(parse(`
     contract PaymentGateway {
-      accept charge(amount: int)
+      accepts charge(amount: int)
       emits  charged(id: str)
       view   healthy: bool
     }

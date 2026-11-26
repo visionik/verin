@@ -109,18 +109,18 @@ return {
   }
 });
 
-test("3. `within { fuel, calls }` enforces monotonic host resource budgets", () => {
+test("3. `under budget(fuel:, calls:)` enforces monotonic host resource budgets", () => {
   const src = `
 use pty
 
-ok = within { fuel: 500, calls: 5 } {
+ok = under budget(fuel: 500, calls: 5) {
   pty.write("a")
   pty.write("b")
   "within-ok"
 }
 
 // Tight call budget exceeded
-over = within { calls: 1 } {
+over = under budget(calls: 1) {
   pty.write("1")
   pty.write("2")
 }
@@ -134,9 +134,9 @@ return { ok: ok, over: over }
     /Call budget exceeded/,
   );
 
-  // Also test fuel budget exhaustion inside `within`
+  // Also test fuel budget exhaustion inside `under budget(...)`
   const fuelSrc = `
-within { fuel: 15 } {
+under budget(fuel: 15) {
   sum = 0
   for i in 0..100 {
     sum += i

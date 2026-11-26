@@ -80,7 +80,7 @@ protocol HttpConn {
   // Unique connection ID injected by the TCP host (`"conn-1"`, `"conn-2"`, ...).
   input connId: str
 
-  accept connected(peer), data(chunk), reply(res), closed
+  accepts connected(peer), data(chunk), reply(res), closed
   emits ask(req), send(bytes), close
 
   var buf = ""

@@ -12,11 +12,11 @@ protocol MiniSession {
     body: bytes[len],
   }
 
-  grammar HelloLine : abnf { max_bytes: 1kb } <<<abnf
+  grammar HelloLine : abnf(max_bytes: 1kb) <<<abnf
     hello-line = "HELLO/" 1*DIGIT SP 1*ALPHA
   abnf>>>
 
-  accept hello(line, sig), send_data(payload), close
+  accepts hello(line, sig), send_data(payload), close
   emits  tx(msg), delivered(payload), closed(reason)
 
   var authed = false

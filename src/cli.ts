@@ -21,6 +21,8 @@ import {
   serveTcpWasm,
   serveTcpFlow,
   generateTypeScriptBindings,
+  getAgentPrimer,
+  formatStateScript,
   type Snapshot,
 } from "./index.ts";
 
@@ -31,7 +33,9 @@ function usage(): never {
       "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]]",
       "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--snapshot store.json]",
       "  statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Machine] [--inline]",
-      "  statescript check <file.st>",
+      "  statescript check <file.st> [--json]",
+      "  statescript fmt <file.st> [--write|-w] [--check]",
+      "  statescript skill",
       "  statescript compile <file.st> [-o out.wasm] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
       "  statescript export <file.st> --format lean|tla|smt",
@@ -52,6 +56,8 @@ const cmd = args[0];
 
 if (cmd === "lsp") {
   startStdioLsp();
+} else if (cmd === "skill") {
+  process.stdout.write(getAgentPrimer());
 } else {
   const file = args[1];
   if (!cmd || !file) usage();
@@ -137,8 +143,52 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     }
   } else if (cmd === "check") {
     const src = readFileSync(file, "utf8");
-    const { checked } = compile(src, { baseDir });
-    console.log(JSON.stringify({ ok: true, manifest: checked.manifest, warnings: checked.diagnostics }, null, 2));
+    const jsonMode = rest.includes("--json");
+    try {
+      const prog = resolveProgramImports(parse(src), { baseDir });
+      const checked = check(prog);
+      const errors = checked.diagnostics.filter((d) => d.severity === "error");
+      const warnings = checked.diagnostics.filter((d) => d.severity === "warning");
+      if (errors.length > 0) {
+        if (jsonMode) {
+          console.log(JSON.stringify({ ok: false, errors, warnings }, null, 2));
+        } else {
+          for (const e of errors) {
+            console.error(`Error${e.span ? ` (${e.span.line}:${e.span.col})` : ""}: ${e.message}`);
+          }
+        }
+        process.exit(1);
+      }
+      console.log(JSON.stringify({ ok: true, manifest: checked.manifest, warnings }, null, 2));
+    } catch (err: any) {
+      const span = err?.span;
+      if (jsonMode) {
+        console.log(
+          JSON.stringify(
+            { ok: false, errors: [{ severity: "error", message: err?.message ?? String(err), span }], warnings: [] },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.error(err?.message ?? String(err));
+      }
+      process.exit(1);
+    }
+  } else if (cmd === "fmt") {
+    const src = readFileSync(file, "utf8");
+    const formatted = formatStateScript(src);
+    if (rest.includes("--check")) {
+      if (formatted !== src) {
+        console.error(`${file} is not formatted (run: statescript fmt ${file} --write)`);
+        process.exit(1);
+      }
+    } else if (rest.includes("--write") || rest.includes("-w")) {
+      writeFileSync(file, formatted, "utf8");
+      console.log(`Formatted ${file}`);
+    } else {
+      process.stdout.write(formatted);
+    }
   } else if (cmd === "diagram") {
     const src = readFileSync(file, "utf8");
     const { mermaid } = compile(src, { baseDir });

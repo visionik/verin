@@ -53,6 +53,8 @@ import {
   type StdioProtocolOptions,
 } from "./stdio-bridge.ts";
 import { generateTypeScriptBindings, type BindgenOptions } from "./bindgen.ts";
+import { getAgentPrimer, AGENT_PRIMER } from "./skill.ts";
+import { formatStateScript } from "./fmt.ts";
 
 export {
   parse,
@@ -99,6 +101,9 @@ export {
   serveTcpFlow,
   runStdioProtocol,
   generateTypeScriptBindings,
+  getAgentPrimer,
+  AGENT_PRIMER,
+  formatStateScript,
 };
 
 export type {

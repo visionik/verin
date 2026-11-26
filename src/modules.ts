@@ -84,7 +84,7 @@ export function resolveProgramImports(
   const importedFns: FnDecl[] = [];
   const importedFrames = [...program.frames];
   const importedGrammars = [...program.grammars];
-  const importedMachines = [...program.machines];
+  const importedMachines: typeof program.machines = [];
   const importedProtocols = [...program.protocols];
   const importedEdges = [...program.edges];
 
@@ -196,7 +196,7 @@ export function resolveProgramImports(
     fns: [...importedFns, ...program.fns],
     frames: importedFrames,
     grammars: importedGrammars,
-    machines: importedMachines,
+    machines: [...importedMachines, ...program.machines],
     protocols: importedProtocols,
     edges: importedEdges,
   };
