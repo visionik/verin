@@ -1,0 +1,1157 @@
+#include "statescript_rt.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ===================== Inline NaN-boxing helpers ===================== */
+
+static inline bool ss_is_num(SsVal v) {
+  return (v & SS_QNAN_MASK) != SS_QNAN_MASK;
+}
+
+static inline bool ss_is_null(SsVal v) {
+  return v == SS_NULL;
+}
+
+static inline bool ss_is_bool(SsVal v) {
+  return (v & SS_TAG_MASK) == SS_TAG_BOOL;
+}
+
+static inline bool ss_is_str(SsVal v) {
+  return (v & SS_TAG_MASK) == SS_TAG_STR;
+}
+
+static inline bool ss_is_list_v(SsVal v) {
+  return (v & SS_TAG_MASK) == SS_TAG_LIST;
+}
+
+static inline bool ss_is_rec_v(SsVal v) {
+  return (v & SS_TAG_MASK) == SS_TAG_REC;
+}
+
+static inline SsStr* ss_as_str(SsVal v) {
+  return (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
+}
+
+static inline SsList* ss_as_list(SsVal v) {
+  return (SsList*)(uintptr_t)(v & SS_PTR_MASK);
+}
+
+static inline SsRec* ss_as_rec(SsVal v) {
+  return (SsRec*)(uintptr_t)(v & SS_PTR_MASK);
+}
+
+static inline SsVal ss_tag_ptr(uint64_t tag, const void* p) {
+  return tag | ((uint64_t)(uintptr_t)p & SS_PTR_MASK);
+}
+
+SsVal ss_box_f64(double d) {
+  uint64_t u;
+  memcpy(&u, &d, sizeof(u));
+  if ((u & SS_QNAN_MASK) == SS_QNAN_MASK) {
+    u = 0x7ff8000000000000ULL; /* canonical positive quiet NaN */
+  }
+  return u;
+}
+
+double ss_unbox_f64(SsVal v) {
+  if (ss_is_num(v)) {
+    double d;
+    memcpy(&d, &v, sizeof(d));
+    return d;
+  }
+  if (ss_is_bool(v)) return (v == SS_TRUE) ? 1.0 : 0.0;
+  if (ss_is_null(v)) return 0.0;
+  if (ss_is_str(v)) {
+    SsStr* s = ss_as_str(v);
+    if (s->len == 0) return 0.0;
+    char buf[64];
+    size_t n = s->len < sizeof(buf) - 1 ? s->len : sizeof(buf) - 1;
+    memcpy(buf, s->ptr, n);
+    buf[n] = '\0';
+    char* end = NULL;
+    double d = strtod(buf, &end);
+    return (end != buf) ? d : NAN;
+  }
+  return NAN;
+}
+
+int32_t ss_unbox_i32(SsVal v) {
+  double d = ss_unbox_f64(v);
+  if (!isfinite(d)) return 0;
+  return (int32_t)d;
+}
+
+int32_t ss_is_truthy(SsVal v) {
+  if (ss_is_null(v) || v == SS_FALSE) return 0;
+  if (v == SS_TRUE) return 1;
+  if (ss_is_num(v)) {
+    double d;
+    memcpy(&d, &v, sizeof(d));
+    return (d != 0.0 && !isnan(d)) ? 1 : 0;
+  }
+  if (ss_is_str(v)) return ss_as_str(v)->len > 0 ? 1 : 0;
+  return 1;
+}
+
+/* ===================== Fast Bump Arena ===================== */
+
+#define SS_ARENA_DEFAULT_CAP (64u * 1024u)
+
+static SsArenaSlab* ss_slab_new(size_t cap) {
+  SsArenaSlab* s = (SsArenaSlab*)malloc(sizeof(SsArenaSlab) + cap);
+  if (!s) abort();
+  s->next = NULL;
+  s->cap = cap;
+  s->used = 0;
+  return s;
+}
+
+static void* ss_arena_alloc(SsArena* a, size_t size) {
+  size = (size + 7u) & ~7u;
+  SsArenaSlab* cur = a->cur;
+  if (__builtin_expect(cur->used + size > cur->cap, 0)) {
+    size_t next_cap = cur->cap * 2u;
+    if (next_cap < size) next_cap = size;
+    SsArenaSlab* ns = ss_slab_new(next_cap);
+    cur->next = ns;
+    a->cur = ns;
+    cur = ns;
+  }
+  void* p = cur->data + cur->used;
+  cur->used += size;
+  return p;
+}
+
+void ss_rt_init(SsRtHeader* h, int32_t initial_state_id, int32_t fuel_limit, uint8_t fast_mode) {
+  memset(h, 0, sizeof(*h));
+  h->state_id = initial_state_id;
+  h->fuel_limit = fuel_limit > 0 ? fuel_limit : 1000000;
+  h->fuel_remaining = h->fuel_limit;
+  h->pending_target_id = -1;
+  h->check_invariants = fast_mode ? 0 : 1;
+  h->record_journal = fast_mode ? 0 : 1;
+  h->lazy_snapshots = fast_mode ? 1 : 0;
+  h->output = SS_NULL;
+  h->subject = SS_NULL;
+  h->pending_args = SS_NULL;
+  SsArenaSlab* slab = ss_slab_new(SS_ARENA_DEFAULT_CAP);
+  h->arena.head = slab;
+  h->arena.cur = slab;
+}
+
+void ss_rt_reset_step(SsRtHeader* h) {
+  SsArenaSlab* head = h->arena.head;
+  if (__builtin_expect(head->next != NULL, 0)) {
+    SsArenaSlab* s = head->next;
+    while (s) {
+      SsArenaSlab* nxt = s->next;
+      free(s);
+      s = nxt;
+    }
+    head->next = NULL;
+    h->arena.cur = head;
+  }
+  head->used = 0;
+  h->fuel_remaining = h->fuel_limit;
+  h->pending_target_id = -1;
+  h->pending_args = SS_NULL;
+  h->subject = SS_NULL;
+  h->emits.len = 0;
+}
+
+void ss_rt_destroy(SsRtHeader* h) {
+  SsArenaSlab* s = h->arena.head;
+  while (s) {
+    SsArenaSlab* nxt = s->next;
+    free(s);
+    s = nxt;
+  }
+  free(h->emits.items);
+  h->arena.head = NULL;
+  h->arena.cur = NULL;
+  h->emits.items = NULL;
+  h->emits.len = 0;
+  h->emits.cap = 0;
+}
+
+void ss_trap_fuel(SsRtHeader* h) {
+  (void)h;
+  fprintf(stderr, "StateScript runtime error: Fuel budget exceeded\n");
+  abort();
+}
+
+void ss_trap_invariant(SsRtHeader* h, int32_t idx) {
+  fprintf(stderr, "StateScript runtime error: Invariant #%d violated in state %d\n", idx + 1, h->state_id);
+  abort();
+}
+
+/* ===================== Strings (Zero-Copy Slices + SIMD memchr) ===================== */
+
+static inline uint32_t fnv1a_32(const char* p, uint32_t len) {
+  uint32_t h = 2166136261u;
+  for (uint32_t i = 0; i < len; i++) {
+    h ^= (uint8_t)p[i];
+    h *= 16777619u;
+  }
+  return h ? h : 1u;
+}
+
+static inline bool is_all_ascii(const char* p, uint32_t len) {
+  uint8_t acc = 0;
+  for (uint32_t i = 0; i < len; i++) acc |= (uint8_t)p[i];
+  return (acc & 0x80u) == 0;
+}
+
+static SsStr* ss_str_alloc_arena(SsRtHeader* h, const char* ptr, uint32_t len, uint32_t flags) {
+  SsStr* s = (SsStr*)ss_arena_alloc(&h->arena, sizeof(SsStr));
+  s->rc = 1;
+  s->len = len;
+  s->flags = flags | SS_STR_ARENA;
+  s->hash = 0;
+  s->ptr = ptr;
+  return s;
+}
+
+static SsStr* ss_str_copy_arena(SsRtHeader* h, const char* ptr, uint32_t len) {
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)len + 1u);
+  if (len > 0) memcpy(buf, ptr, len);
+  buf[len] = '\0';
+  return ss_str_alloc_arena(h, buf, len, is_all_ascii(buf, len) ? SS_STR_ASCII : 0u);
+}
+
+SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len) {
+  SsStr* s = ss_str_alloc_arena(h, ptr, len, SS_STR_STATIC | (is_all_ascii(ptr, len) ? SS_STR_ASCII : 0u));
+  return ss_tag_ptr(SS_TAG_STR, s);
+}
+
+static inline uint32_t ss_str_hash(SsStr* s) {
+  if (__builtin_expect(s->hash == 0, 0)) s->hash = fnv1a_32(s->ptr, s->len);
+  return s->hash;
+}
+
+static inline bool ss_str_eq(SsStr* a, SsStr* b) {
+  if (a == b) return true;
+  if (a->len != b->len) return false;
+  if (a->ptr == b->ptr) return true;
+  if (a->hash && b->hash && a->hash != b->hash) return false;
+  return a->len == 0 || memcmp(a->ptr, b->ptr, a->len) == 0;
+}
+
+static SsStr* ss_val_to_sstr(SsRtHeader* h, SsVal v) {
+  if (ss_is_str(v)) return ss_as_str(v);
+  if (ss_is_null(v)) return ss_str_alloc_arena(h, "", 0, SS_STR_ASCII | SS_STR_STATIC);
+  if (v == SS_TRUE) return ss_str_alloc_arena(h, "true", 4, SS_STR_ASCII | SS_STR_STATIC);
+  if (v == SS_FALSE) return ss_str_alloc_arena(h, "false", 5, SS_STR_ASCII | SS_STR_STATIC);
+  if (ss_is_num(v)) {
+    double d;
+    memcpy(&d, &v, sizeof(d));
+    char tmp[64];
+    int n;
+    if (isfinite(d) && floor(d) == d && fabs(d) < 9007199254740992.0) {
+      n = snprintf(tmp, sizeof(tmp), "%.0f", d);
+    } else {
+      n = snprintf(tmp, sizeof(tmp), "%.15g", d);
+    }
+    if (n < 0) n = 0;
+    return ss_str_copy_arena(h, tmp, (uint32_t)n);
+  }
+  return ss_str_alloc_arena(h, "[object]", 8, SS_STR_ASCII | SS_STR_STATIC);
+}
+
+SsVal ss_to_str(SsRtHeader* h, SsVal v) {
+  return ss_tag_ptr(SS_TAG_STR, ss_val_to_sstr(h, v));
+}
+
+double ss_to_int(SsVal v) {
+  double d = ss_unbox_f64(v);
+  if (!isfinite(d)) return 0.0;
+  return trunc(d);
+}
+
+SsVal ss_str_concat(SsRtHeader* h, SsVal a, SsVal b) {
+  SsStr* sa = ss_val_to_sstr(h, a);
+  SsStr* sb = ss_val_to_sstr(h, b);
+  if (sa->len == 0) return ss_tag_ptr(SS_TAG_STR, sb);
+  if (sb->len == 0) return ss_tag_ptr(SS_TAG_STR, sa);
+  uint32_t len = sa->len + sb->len;
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)len + 1u);
+  memcpy(buf, sa->ptr, sa->len);
+  memcpy(buf + sa->len, sb->ptr, sb->len);
+  buf[len] = '\0';
+  uint32_t flags = (sa->flags & sb->flags & SS_STR_ASCII);
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, len, flags));
+}
+
+int32_t ss_str_index_of(SsRtHeader* h, SsVal sv, SsVal sub_v, int32_t from) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* sub = ss_val_to_sstr(h, sub_v);
+  if (from < 0) from = 0;
+  if (sub->len == 0) return (uint32_t)from <= s->len ? from : (int32_t)s->len;
+  if ((uint32_t)from + sub->len > s->len) return -1;
+
+  const char* base = s->ptr;
+  const char* p = base + from;
+  const char* end = base + s->len - sub->len + 1;
+  uint8_t first = (uint8_t)sub->ptr[0];
+
+  if (sub->len == 1) {
+    const char* hit = (const char*)memchr(p, first, (size_t)(s->len - (uint32_t)from));
+    return hit ? (int32_t)(hit - base) : -1;
+  }
+
+  while (p < end) {
+    const char* hit = (const char*)memchr(p, first, (size_t)(end - p));
+    if (!hit) return -1;
+    if (memcmp(hit + 1, sub->ptr + 1, sub->len - 1) == 0) {
+      return (int32_t)(hit - base);
+    }
+    p = hit + 1;
+  }
+  return -1;
+}
+
+static void clamp_slice(int32_t len, int32_t* start, int32_t* end) {
+  int32_t s = *start < 0 ? len + *start : *start;
+  int32_t e = *end < 0 ? len + *end : *end;
+  if (s < 0) s = 0;
+  if (s > len) s = len;
+  if (e < 0) e = 0;
+  if (e > len) e = len;
+  if (e < s) e = s;
+  *start = s;
+  *end = e;
+}
+
+SsVal ss_str_slice2(SsRtHeader* h, SsVal v, int32_t start) {
+  if (ss_is_list_v(v)) return ss_list_slice(h, v, start);
+  SsStr* s = ss_val_to_sstr(h, v);
+  int32_t end = (int32_t)s->len;
+  clamp_slice((int32_t)s->len, &start, &end);
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + start, (uint32_t)(end - start), s->flags & SS_STR_ASCII));
+}
+
+SsVal ss_str_slice3(SsRtHeader* h, SsVal v, int32_t start, int32_t end) {
+  if (ss_is_list_v(v)) {
+    SsList* l = ss_as_list(v);
+    clamp_slice((int32_t)l->len, &start, &end);
+    SsVal out = ss_list_new(h);
+    for (int32_t i = start; i < end; i++) ss_list_push(h, out, l->items[i]);
+    return out;
+  }
+  SsStr* s = ss_val_to_sstr(h, v);
+  clamp_slice((int32_t)s->len, &start, &end);
+  /* Zero-copy slice: 0 malloc, 0 memcpy! */
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + start, (uint32_t)(end - start), s->flags & SS_STR_ASCII));
+}
+
+int32_t ss_str_starts(SsRtHeader* h, SsVal sv, SsVal pref_v) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* p = ss_val_to_sstr(h, pref_v);
+  if (p->len > s->len) return 0;
+  return (p->len == 0 || memcmp(s->ptr, p->ptr, p->len) == 0) ? 1 : 0;
+}
+
+int32_t ss_str_ends(SsRtHeader* h, SsVal sv, SsVal suf_v) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* sf = ss_val_to_sstr(h, suf_v);
+  if (sf->len > s->len) return 0;
+  return (sf->len == 0 || memcmp(s->ptr + (s->len - sf->len), sf->ptr, sf->len) == 0) ? 1 : 0;
+}
+
+int32_t ss_str_char_code(SsRtHeader* h, SsVal sv, int32_t idx) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if (idx < 0 || (uint32_t)idx >= s->len) return -1;
+  if (__builtin_expect((s->flags & SS_STR_ASCII) != 0, 1)) {
+    return (uint8_t)s->ptr[idx];
+  }
+  /* Minimal UTF-8 decode for BMP code points (incl. UTF-8 BOM U+FEFF = 65279) */
+  uint32_t pos = 0;
+  int32_t cur = 0;
+  while (pos < s->len) {
+    uint8_t c = (uint8_t)s->ptr[pos];
+    uint32_t cp = c;
+    uint32_t step = 1;
+    if ((c & 0xe0u) == 0xc0u && pos + 1 < s->len) {
+      cp = ((uint32_t)(c & 0x1fu) << 6) | (uint8_t)(s->ptr[pos + 1] & 0x3fu);
+      step = 2;
+    } else if ((c & 0xf0u) == 0xe0u && pos + 2 < s->len) {
+      cp = ((uint32_t)(c & 0x0fu) << 12) | ((uint32_t)(s->ptr[pos + 1] & 0x3fu) << 6) | (uint8_t)(s->ptr[pos + 2] & 0x3fu);
+      step = 3;
+    } else if ((c & 0xf8u) == 0xf0u && pos + 3 < s->len) {
+      cp = ((uint32_t)(c & 0x07u) << 18) | ((uint32_t)(s->ptr[pos + 1] & 0x3fu) << 12) |
+           ((uint32_t)(s->ptr[pos + 2] & 0x3fu) << 6) | (uint8_t)(s->ptr[pos + 3] & 0x3fu);
+      step = 4;
+    }
+    if (cur == idx) return (int32_t)cp;
+    pos += step;
+    cur++;
+  }
+  return -1;
+}
+
+static inline bool is_ws(uint8_t c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+SsVal ss_str_trim(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  uint32_t start = 0;
+  uint32_t end = s->len;
+  while (start < end && is_ws((uint8_t)s->ptr[start])) start++;
+  while (end > start && is_ws((uint8_t)s->ptr[end - 1])) end--;
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + start, end - start, s->flags & SS_STR_ASCII));
+}
+
+SsVal ss_str_split(SsRtHeader* h, SsVal sv, SsVal sep_v) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* sep = ss_val_to_sstr(h, sep_v);
+  SsVal out = ss_list_new(h);
+  if (sep->len == 0) {
+    for (uint32_t i = 0; i < s->len; i++) {
+      ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + i, 1, s->flags & SS_STR_ASCII)));
+    }
+    return out;
+  }
+  uint32_t pos = 0;
+  while (pos <= s->len) {
+    int32_t hit = ss_str_index_of(h, sv, sep_v, (int32_t)pos);
+    if (hit < 0) {
+      ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + pos, s->len - pos, s->flags & SS_STR_ASCII)));
+      break;
+    }
+    ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + pos, (uint32_t)hit - pos, s->flags & SS_STR_ASCII)));
+    pos = (uint32_t)hit + sep->len;
+  }
+  return out;
+}
+
+SsVal ss_str_lower(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)s->len + 1u);
+  for (uint32_t i = 0; i < s->len; i++) buf[i] = (char)tolower((unsigned char)s->ptr[i]);
+  buf[s->len] = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, s->len, s->flags & SS_STR_ASCII));
+}
+
+SsVal ss_str_upper(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)s->len + 1u);
+  for (uint32_t i = 0; i < s->len; i++) buf[i] = (char)toupper((unsigned char)s->ptr[i]);
+  buf[s->len] = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, s->len, s->flags & SS_STR_ASCII));
+}
+
+SsVal ss_str_replace(SsRtHeader* h, SsVal sv, SsVal from_v, SsVal to_v) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* from = ss_val_to_sstr(h, from_v);
+  SsStr* to = ss_val_to_sstr(h, to_v);
+  if (from->len == 0) return ss_tag_ptr(SS_TAG_STR, s);
+
+  /* Two-pass exact allocation in arena */
+  uint32_t count = 0;
+  uint32_t pos = 0;
+  while (pos + from->len <= s->len) {
+    int32_t hit = ss_str_index_of(h, sv, from_v, (int32_t)pos);
+    if (hit < 0) break;
+    count++;
+    pos = (uint32_t)hit + from->len;
+  }
+  if (count == 0) return ss_tag_ptr(SS_TAG_STR, s);
+  uint32_t out_len = s->len - count * from->len + count * to->len;
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)out_len + 1u);
+  char* dst = buf;
+  pos = 0;
+  while (pos <= s->len) {
+    int32_t hit = ss_str_index_of(h, sv, from_v, (int32_t)pos);
+    if (hit < 0) {
+      uint32_t rem = s->len - pos;
+      if (rem > 0) memcpy(dst, s->ptr + pos, rem);
+      dst += rem;
+      break;
+    }
+    uint32_t chunk = (uint32_t)hit - pos;
+    if (chunk > 0) memcpy(dst, s->ptr + pos, chunk);
+    dst += chunk;
+    if (to->len > 0) memcpy(dst, to->ptr, to->len);
+    dst += to->len;
+    pos = (uint32_t)hit + from->len;
+  }
+  *dst = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, out_len, is_all_ascii(buf, out_len) ? SS_STR_ASCII : 0u));
+}
+
+SsVal ss_str_before(SsRtHeader* h, SsVal sv, SsVal dv) {
+  int32_t idx = ss_str_index_of(h, sv, dv, 0);
+  if (idx < 0) return ss_to_str(h, sv);
+  return ss_str_slice3(h, sv, 0, idx);
+}
+
+SsVal ss_str_after(SsRtHeader* h, SsVal sv, SsVal dv) {
+  int32_t idx = ss_str_index_of(h, sv, dv, 0);
+  if (idx < 0) return ss_str_lit(h, "", 0);
+  SsStr* d = ss_val_to_sstr(h, dv);
+  return ss_str_slice2(h, sv, idx + (int32_t)d->len);
+}
+
+static inline int hex_val(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+SsVal ss_str_uri_encode(SsRtHeader* h, SsVal sv) {
+  static const char HEX[] = "0123456789ABCDEF";
+  SsStr* s = ss_val_to_sstr(h, sv);
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)s->len * 3u + 1u);
+  uint32_t out = 0;
+  for (uint32_t i = 0; i < s->len; i++) {
+    uint8_t c = (uint8_t)s->ptr[i];
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')') {
+      buf[out++] = (char)c;
+    } else {
+      buf[out++] = '%';
+      buf[out++] = HEX[c >> 4];
+      buf[out++] = HEX[c & 0x0fu];
+    }
+  }
+  buf[out] = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, out, SS_STR_ASCII));
+}
+
+SsVal ss_str_uri_decode(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if (!memchr(s->ptr, '%', s->len)) return ss_tag_ptr(SS_TAG_STR, s);
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)s->len + 1u);
+  uint32_t out = 0;
+  for (uint32_t i = 0; i < s->len; i++) {
+    if (s->ptr[i] == '%' && i + 2 < s->len) {
+      int hi = hex_val(s->ptr[i + 1]);
+      int lo = hex_val(s->ptr[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        buf[out++] = (char)((hi << 4) | lo);
+        i += 2;
+        continue;
+      }
+      return ss_tag_ptr(SS_TAG_STR, s); /* invalid escape -> return original */
+    }
+    buf[out++] = s->ptr[i];
+  }
+  buf[out] = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, out, is_all_ascii(buf, out) ? SS_STR_ASCII : 0u));
+}
+
+int32_t ss_str_is_int(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if (s->len == 0) return 0;
+  uint32_t i = (s->ptr[0] == '-') ? 1u : 0u;
+  if (i == s->len) return 0;
+  for (; i < s->len; i++) {
+    if (s->ptr[i] < '0' || s->ptr[i] > '9') return 0;
+  }
+  return 1;
+}
+
+/* ===================== Lists ===================== */
+
+SsVal ss_list_new(SsRtHeader* h) {
+  SsList* l = (SsList*)ss_arena_alloc(&h->arena, sizeof(SsList));
+  l->rc = 1;
+  l->len = 0;
+  l->cap = 8;
+  l->flags = SS_STR_ARENA;
+  l->items = (SsVal*)ss_arena_alloc(&h->arena, sizeof(SsVal) * l->cap);
+  return ss_tag_ptr(SS_TAG_LIST, l);
+}
+
+SsVal ss_list_push(SsRtHeader* h, SsVal lv, SsVal item) {
+  SsList* l = ss_as_list(lv);
+  if (__builtin_expect(l->len >= l->cap, 0)) {
+    uint32_t ncap = l->cap ? l->cap * 2u : 8u;
+    SsVal* nitems = (l->flags & SS_STR_ARENA)
+                        ? (SsVal*)ss_arena_alloc(&h->arena, sizeof(SsVal) * ncap)
+                        : (SsVal*)malloc(sizeof(SsVal) * ncap);
+    if (l->len > 0) memcpy(nitems, l->items, sizeof(SsVal) * l->len);
+    if (!(l->flags & SS_STR_ARENA)) free(l->items);
+    l->items = nitems;
+    l->cap = ncap;
+  }
+  l->items[l->len++] = (l->flags & SS_STR_ARENA) ? item : ss_promote(h, item);
+  return lv;
+}
+
+SsVal ss_list_extend(SsRtHeader* h, SsVal lv, SsVal src) {
+  if (!ss_is_list_v(src)) return lv;
+  SsList* s = ss_as_list(src);
+  for (uint32_t i = 0; i < s->len; i++) ss_list_push(h, lv, s->items[i]);
+  return lv;
+}
+
+SsVal ss_list_slice(SsRtHeader* h, SsVal lv, int32_t start) {
+  if (!ss_is_list_v(lv)) return ss_list_new(h);
+  SsList* l = ss_as_list(lv);
+  int32_t end = (int32_t)l->len;
+  clamp_slice((int32_t)l->len, &start, &end);
+  SsVal out = ss_list_new(h);
+  for (int32_t i = start; i < end; i++) ss_list_push(h, out, l->items[i]);
+  return out;
+}
+
+int32_t ss_is_list(SsVal v) {
+  return ss_is_list_v(v) ? 1 : 0;
+}
+
+int32_t ss_iter_len(SsVal v) {
+  return ss_is_list_v(v) ? (int32_t)ss_as_list(v)->len : 0;
+}
+
+SsVal ss_iter_get(SsVal v, int32_t idx) {
+  if (!ss_is_list_v(v)) return SS_NULL;
+  SsList* l = ss_as_list(v);
+  if (idx < 0 || (uint32_t)idx >= l->len) return SS_NULL;
+  return l->items[idx];
+}
+
+SsVal ss_list_join(SsRtHeader* h, SsVal lv, SsVal sep_v) {
+  if (!ss_is_list_v(lv)) return ss_to_str(h, lv);
+  SsList* l = ss_as_list(lv);
+  if (l->len == 0) return ss_str_lit(h, "", 0);
+  SsStr* sep = ss_val_to_sstr(h, sep_v);
+  SsStr** parts = (SsStr**)ss_arena_alloc(&h->arena, sizeof(SsStr*) * l->len);
+  uint32_t total = sep->len * (l->len - 1u);
+  for (uint32_t i = 0; i < l->len; i++) {
+    parts[i] = ss_val_to_sstr(h, l->items[i]);
+    total += parts[i]->len;
+  }
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)total + 1u);
+  char* dst = buf;
+  for (uint32_t i = 0; i < l->len; i++) {
+    if (i > 0 && sep->len > 0) {
+      memcpy(dst, sep->ptr, sep->len);
+      dst += sep->len;
+    }
+    if (parts[i]->len > 0) {
+      memcpy(dst, parts[i]->ptr, parts[i]->len);
+      dst += parts[i]->len;
+    }
+  }
+  *dst = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, total, is_all_ascii(buf, total) ? SS_STR_ASCII : 0u));
+}
+
+SsVal ss_list_reverse(SsRtHeader* h, SsVal v) {
+  if (ss_is_list_v(v)) {
+    SsList* l = ss_as_list(v);
+    SsVal out = ss_list_new(h);
+    for (int32_t i = (int32_t)l->len - 1; i >= 0; i--) ss_list_push(h, out, l->items[i]);
+    return out;
+  }
+  SsStr* s = ss_val_to_sstr(h, v);
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)s->len + 1u);
+  for (uint32_t i = 0; i < s->len; i++) buf[i] = s->ptr[s->len - 1u - i];
+  buf[s->len] = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, s->len, s->flags & SS_STR_ASCII));
+}
+
+/* ===================== Open-Addressed CoW Records ===================== */
+
+static bool is_proto_key(const char* k, uint32_t len) {
+  return (len == 9 && memcmp(k, "__proto__", 9) == 0) ||
+         (len == 11 && memcmp(k, "constructor", 11) == 0) ||
+         (len == 9 && memcmp(k, "prototype", 9) == 0);
+}
+
+static SsRec* ss_rec_alloc_arena(SsRtHeader* h, uint32_t cap) {
+  SsRec* r = (SsRec*)ss_arena_alloc(&h->arena, sizeof(SsRec));
+  r->rc = 1;
+  r->len = 0;
+  r->cap = cap;
+  r->flags = SS_STR_ARENA;
+  r->entries = (SsRecEntry*)ss_arena_alloc(&h->arena, sizeof(SsRecEntry) * cap);
+  memset(r->entries, 0, sizeof(SsRecEntry) * cap);
+  return r;
+}
+
+static void ss_rec_rehash(SsRtHeader* h, SsRec* r, uint32_t ncap) {
+  SsRecEntry* nent = (r->flags & SS_STR_ARENA)
+                         ? (SsRecEntry*)ss_arena_alloc(&h->arena, sizeof(SsRecEntry) * ncap)
+                         : (SsRecEntry*)calloc(ncap, sizeof(SsRecEntry));
+  if (r->flags & SS_STR_ARENA) memset(nent, 0, sizeof(SsRecEntry) * ncap);
+  uint32_t mask = ncap - 1u;
+  for (uint32_t i = 0; i < r->cap; i++) {
+    if (r->entries[i].state == 1) {
+      uint32_t slot = r->entries[i].hash & mask;
+      while (nent[slot].state == 1) slot = (slot + 1u) & mask;
+      nent[slot] = r->entries[i];
+    }
+  }
+  if (!(r->flags & SS_STR_ARENA)) free(r->entries);
+  r->entries = nent;
+  r->cap = ncap;
+}
+
+static void ss_rec_put_inplace(SsRtHeader* h, SsRec* r, SsStr* key, SsVal val) {
+  if ((r->len + 1u) * 10u >= r->cap * 7u) ss_rec_rehash(h, r, r->cap * 2u);
+  uint32_t kh = ss_str_hash(key);
+  uint32_t mask = r->cap - 1u;
+  uint32_t slot = kh & mask;
+  int32_t tomb = -1;
+  while (true) {
+    SsRecEntry* e = &r->entries[slot];
+    if (e->state == 0) {
+      uint32_t dst = tomb >= 0 ? (uint32_t)tomb : slot;
+      r->entries[dst].key = key;
+      r->entries[dst].val = val;
+      r->entries[dst].hash = kh;
+      r->entries[dst].state = 1;
+      r->len++;
+      return;
+    }
+    if (e->state == 2) {
+      if (tomb < 0) tomb = (int32_t)slot;
+    } else if (e->hash == kh && ss_str_eq(e->key, key)) {
+      e->val = val;
+      return;
+    }
+    slot = (slot + 1u) & mask;
+  }
+}
+
+static SsRecEntry* ss_rec_find(SsRec* r, const char* k, uint32_t klen, uint32_t kh) {
+  if (r->len == 0) return NULL;
+  uint32_t mask = r->cap - 1u;
+  uint32_t slot = kh & mask;
+  while (true) {
+    SsRecEntry* e = &r->entries[slot];
+    if (e->state == 0) return NULL;
+    if (e->state == 1 && e->hash == kh && e->key->len == klen && (klen == 0 || memcmp(e->key->ptr, k, klen) == 0)) {
+      return e;
+    }
+    slot = (slot + 1u) & mask;
+  }
+}
+
+SsVal ss_rec_new(SsRtHeader* h) {
+  return ss_tag_ptr(SS_TAG_REC, ss_rec_alloc_arena(h, 8));
+}
+
+SsVal ss_rec_set_lit(SsRtHeader* h, SsVal rv, const char* k, uint32_t klen, SsVal val) {
+  SsRec* r = ss_as_rec(rv);
+  SsStr* ks = ss_str_alloc_arena(h, k, klen, SS_STR_STATIC | (is_all_ascii(k, klen) ? SS_STR_ASCII : 0u));
+  ss_rec_put_inplace(h, r, ks, val);
+  return rv;
+}
+
+static SsRec* ss_rec_clone_arena(SsRtHeader* h, SsRec* src) {
+  SsRec* dst = ss_rec_alloc_arena(h, src ? src->cap : 8u);
+  if (src) {
+    dst->len = src->len;
+    memcpy(dst->entries, src->entries, sizeof(SsRecEntry) * src->cap);
+  }
+  return dst;
+}
+
+SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rv, SsVal kv, SsVal val) {
+  SsStr* key = ss_val_to_sstr(h, kv);
+  SsRec* src = ss_is_rec_v(rv) ? ss_as_rec(rv) : NULL;
+  if (is_proto_key(key->ptr, key->len)) {
+    return ss_tag_ptr(SS_TAG_REC, ss_rec_clone_arena(h, src));
+  }
+  /* Copy-on-Write: mutate in place if uniquely owned in step arena! */
+  SsRec* dst = (src && src->rc == 1 && (src->flags & SS_STR_ARENA)) ? src : ss_rec_clone_arena(h, src);
+  ss_rec_put_inplace(h, dst, key, val);
+  return ss_tag_ptr(SS_TAG_REC, dst);
+}
+
+SsVal ss_rec_del_dyn(SsRtHeader* h, SsVal rv, SsVal kv) {
+  SsStr* key = ss_val_to_sstr(h, kv);
+  SsRec* src = ss_is_rec_v(rv) ? ss_as_rec(rv) : NULL;
+  SsRec* dst = (src && src->rc == 1 && (src->flags & SS_STR_ARENA)) ? src : ss_rec_clone_arena(h, src);
+  SsRecEntry* e = ss_rec_find(dst, key->ptr, key->len, ss_str_hash(key));
+  if (e) {
+    e->state = 2;
+    dst->len--;
+  }
+  return ss_tag_ptr(SS_TAG_REC, dst);
+}
+
+SsVal ss_rec_merge(SsRtHeader* h, SsVal rv, SsVal src_v) {
+  if (!ss_is_rec_v(src_v)) return rv;
+  SsRec* dst = ss_as_rec(rv);
+  SsRec* src = ss_as_rec(src_v);
+  for (uint32_t i = 0; i < src->cap; i++) {
+    if (src->entries[i].state == 1) {
+      ss_rec_put_inplace(h, dst, src->entries[i].key, src->entries[i].val);
+    }
+  }
+  return rv;
+}
+
+int32_t ss_is_record(SsVal v) {
+  return ss_is_rec_v(v) ? 1 : 0;
+}
+
+int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen) {
+  if (!ss_is_rec_v(obj)) return 0;
+  return ss_rec_find(ss_as_rec(obj), k, klen, fnv1a_32(k, klen)) != NULL ? 1 : 0;
+}
+
+SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen) {
+  (void)h;
+  if (ss_is_null(obj)) return SS_NULL;
+  if (klen == 3 && memcmp(k, "len", 3) == 0) return ss_box_f64((double)ss_val_len(obj));
+  if (klen == 7 && memcmp(k, "byteLen", 7) == 0 && ss_is_str(obj)) return ss_box_f64((double)ss_as_str(obj)->len);
+  if (ss_is_rec_v(obj)) {
+    SsRecEntry* e = ss_rec_find(ss_as_rec(obj), k, klen, fnv1a_32(k, klen));
+    return e ? e->val : SS_NULL;
+  }
+  return SS_NULL;
+}
+
+SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx_v) {
+  if (ss_is_list_v(obj) && ss_is_num(idx_v)) {
+    SsList* l = ss_as_list(obj);
+    int32_t i = ss_unbox_i32(idx_v);
+    if (i < 0) i += (int32_t)l->len;
+    return (i >= 0 && (uint32_t)i < l->len) ? l->items[i] : SS_NULL;
+  }
+  if (ss_is_str(obj) && ss_is_num(idx_v)) {
+    SsStr* s = ss_as_str(obj);
+    int32_t i = ss_unbox_i32(idx_v);
+    if (i < 0) i += (int32_t)s->len;
+    if (i < 0 || (uint32_t)i >= s->len) return SS_NULL;
+    return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + i, 1, s->flags & SS_STR_ASCII));
+  }
+  if (ss_is_rec_v(obj)) {
+    SsStr* key = ss_val_to_sstr(h, idx_v);
+    SsRecEntry* e = ss_rec_find(ss_as_rec(obj), key->ptr, key->len, ss_str_hash(key));
+    return e ? e->val : SS_NULL;
+  }
+  return SS_NULL;
+}
+
+SsVal ss_rec_keys(SsRtHeader* h, SsVal obj) {
+  SsVal out = ss_list_new(h);
+  if (!ss_is_rec_v(obj)) return out;
+  SsRec* r = ss_as_rec(obj);
+  for (uint32_t i = 0; i < r->cap; i++) {
+    if (r->entries[i].state == 1) ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, r->entries[i].key));
+  }
+  return out;
+}
+
+SsVal ss_rec_values(SsRtHeader* h, SsVal obj) {
+  SsVal out = ss_list_new(h);
+  if (!ss_is_rec_v(obj)) return out;
+  SsRec* r = ss_as_rec(obj);
+  for (uint32_t i = 0; i < r->cap; i++) {
+    if (r->entries[i].state == 1) ss_list_push(h, out, r->entries[i].val);
+  }
+  return out;
+}
+
+/* ===================== Durable Heap Promotion ===================== */
+
+SsVal ss_promote(SsRtHeader* h, SsVal v) {
+  (void)h;
+  if (ss_is_num(v) || ss_is_null(v) || ss_is_bool(v)) return v;
+  if (ss_is_str(v)) {
+    SsStr* s = ss_as_str(v);
+    if (!(s->flags & SS_STR_ARENA)) return v;
+    SsStr* hs = (SsStr*)malloc(sizeof(SsStr) + (size_t)s->len + 1u);
+    if (!hs) abort();
+    char* data = (char*)(hs + 1);
+    if (s->len > 0) memcpy(data, s->ptr, s->len);
+    data[s->len] = '\0';
+    hs->rc = 1;
+    hs->len = s->len;
+    hs->flags = s->flags & ~SS_STR_ARENA;
+    hs->hash = s->hash;
+    hs->ptr = data;
+    return ss_tag_ptr(SS_TAG_STR, hs);
+  }
+  if (ss_is_list_v(v)) {
+    SsList* l = ss_as_list(v);
+    if (!(l->flags & SS_STR_ARENA)) return v;
+    SsList* hl = (SsList*)malloc(sizeof(SsList));
+    if (!hl) abort();
+    hl->rc = 1;
+    hl->len = l->len;
+    hl->cap = l->len > 8u ? l->len : 8u;
+    hl->flags = 0;
+    hl->items = (SsVal*)malloc(sizeof(SsVal) * hl->cap);
+    for (uint32_t i = 0; i < l->len; i++) hl->items[i] = ss_promote(h, l->items[i]);
+    return ss_tag_ptr(SS_TAG_LIST, hl);
+  }
+  if (ss_is_rec_v(v)) {
+    SsRec* r = ss_as_rec(v);
+    if (!(r->flags & SS_STR_ARENA)) return v;
+    SsRec* hr = (SsRec*)malloc(sizeof(SsRec));
+    if (!hr) abort();
+    hr->rc = 2; /* mark shared so future step mutations CoW safely */
+    hr->len = r->len;
+    hr->cap = r->cap;
+    hr->flags = 0;
+    hr->entries = (SsRecEntry*)calloc(r->cap, sizeof(SsRecEntry));
+    for (uint32_t i = 0; i < r->cap; i++) {
+      if (r->entries[i].state == 1) {
+        hr->entries[i].key = ss_as_str(ss_promote(h, ss_tag_ptr(SS_TAG_STR, r->entries[i].key)));
+        hr->entries[i].val = ss_promote(h, r->entries[i].val);
+        hr->entries[i].hash = r->entries[i].hash;
+        hr->entries[i].state = 1;
+      }
+    }
+    return ss_tag_ptr(SS_TAG_REC, hr);
+  }
+  return v;
+}
+
+/* ===================== Operators & Builtins ===================== */
+
+int32_t ss_val_len(SsVal v) {
+  if (ss_is_str(v)) return (int32_t)ss_as_str(v)->len;
+  if (ss_is_list_v(v)) return (int32_t)ss_as_list(v)->len;
+  if (ss_is_rec_v(v)) return (int32_t)ss_as_rec(v)->len;
+  return 0;
+}
+
+static bool ss_val_eq(SsVal a, SsVal b) {
+  if (a == b) {
+    if (ss_is_num(a)) {
+      double da;
+      memcpy(&da, &a, sizeof(da));
+      return !isnan(da);
+    }
+    return true;
+  }
+  if (ss_is_num(a) && ss_is_num(b)) {
+    double da, db;
+    memcpy(&da, &a, sizeof(da));
+    memcpy(&db, &b, sizeof(db));
+    return da == db;
+  }
+  if (ss_is_str(a) && ss_is_str(b)) return ss_str_eq(ss_as_str(a), ss_as_str(b));
+  return false;
+}
+
+int32_t ss_val_has(SsRtHeader* h, SsVal obj, SsVal key) {
+  if (ss_is_list_v(obj)) {
+    SsList* l = ss_as_list(obj);
+    for (uint32_t i = 0; i < l->len; i++) {
+      if (ss_val_eq(l->items[i], key)) return 1;
+    }
+    return 0;
+  }
+  if (ss_is_rec_v(obj)) {
+    SsStr* ks = ss_val_to_sstr(h, key);
+    return ss_rec_find(ss_as_rec(obj), ks->ptr, ks->len, ss_str_hash(ks)) != NULL ? 1 : 0;
+  }
+  return ss_str_index_of(h, obj, key, 0) >= 0 ? 1 : 0;
+}
+
+SsVal ss_bin_op(SsRtHeader* h, int32_t op, SsVal a, SsVal b) {
+  switch (op) {
+    case 1: /* + */
+      if (ss_is_list_v(a) && ss_is_list_v(b)) {
+        SsVal out = ss_list_new(h);
+        ss_list_extend(h, out, a);
+        ss_list_extend(h, out, b);
+        return out;
+      }
+      if (ss_is_str(a) || ss_is_str(b)) return ss_str_concat(h, a, b);
+      return ss_box_f64(ss_unbox_f64(a) + ss_unbox_f64(b));
+    case 2: return ss_box_f64(ss_unbox_f64(a) - ss_unbox_f64(b));
+    case 3: return ss_box_f64(ss_unbox_f64(a) * ss_unbox_f64(b));
+    case 4: return ss_box_f64(ss_unbox_f64(a) / ss_unbox_f64(b));
+    case 5: return ss_box_f64(fmod(ss_unbox_f64(a), ss_unbox_f64(b)));
+    case 6: return ss_val_eq(a, b) ? SS_TRUE : SS_FALSE;
+    case 7: return ss_val_eq(a, b) ? SS_FALSE : SS_TRUE;
+    case 8: /* < */
+      if (ss_is_str(a) && ss_is_str(b)) {
+        SsStr *sa = ss_as_str(a), *sb = ss_as_str(b);
+        uint32_t m = sa->len < sb->len ? sa->len : sb->len;
+        int c = m ? memcmp(sa->ptr, sb->ptr, m) : 0;
+        return (c < 0 || (c == 0 && sa->len < sb->len)) ? SS_TRUE : SS_FALSE;
+      }
+      return (ss_unbox_f64(a) < ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
+    case 9: return (ss_unbox_f64(a) <= ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
+    case 10: return (ss_unbox_f64(a) > ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
+    case 11: return (ss_unbox_f64(a) >= ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
+    case 12: return ss_is_truthy(a) ? b : a;
+    case 13: return ss_is_truthy(a) ? a : b;
+    case 14: return !ss_is_null(a) ? a : b;
+    default: return SS_NULL;
+  }
+}
+
+SsVal ss_un_op(SsRtHeader* h, int32_t op, SsVal a) {
+  (void)h;
+  if (op == 1) return ss_is_truthy(a) ? SS_FALSE : SS_TRUE;
+  if (op == 2) return ss_box_f64(-ss_unbox_f64(a));
+  return SS_NULL;
+}
+
+int32_t ss_in_range(SsVal v, double start, double end, int32_t inclusive) {
+  if (!ss_is_num(v)) return 0;
+  double d = ss_unbox_f64(v);
+  return (d >= start && (inclusive ? d <= end : d < end)) ? 1 : 0;
+}
+
+SsVal ss_range_new(SsRtHeader* h, SsVal start_v, SsVal end_v, int32_t inclusive) {
+  int32_t s = ss_unbox_i32(start_v);
+  int32_t e = ss_unbox_i32(end_v);
+  int32_t lim = inclusive ? e : e - 1;
+  SsVal out = ss_list_new(h);
+  for (int32_t i = s; i <= lim; i++) ss_list_push(h, out, ss_box_f64((double)i));
+  return out;
+}
+
+/* ===================== Machine Control & Math ===================== */
+
+SsVal ss_event_arg(SsRtHeader* h, uint32_t idx) {
+  return idx < h->event_argc ? h->event_args[idx] : SS_NULL;
+}
+
+void ss_emit_event(SsRtHeader* h, const char* port, uint32_t port_len, SsVal args_list) {
+  if (h->emits.len >= h->emits.cap) {
+    uint32_t ncap = h->emits.cap ? h->emits.cap * 2u : 8u;
+    h->emits.items = (SsEmit*)realloc(h->emits.items, sizeof(SsEmit) * ncap);
+    h->emits.cap = ncap;
+  }
+  SsEmit* em = &h->emits.items[h->emits.len++];
+  em->port = port;
+  em->port_len = port_len;
+  em->argc = 0;
+  if (ss_is_list_v(args_list)) {
+    SsList* l = ss_as_list(args_list);
+    uint32_t n = l->len < 8u ? l->len : 8u;
+    em->argc = n;
+    for (uint32_t i = 0; i < n; i++) em->args[i] = l->items[i];
+  }
+}
+
+void ss_transition(SsRtHeader* h, int32_t target_id, SsVal args_list) {
+  h->pending_target_id = target_id;
+  h->pending_args = args_list;
+}
+
+void ss_finish(SsRtHeader* h, int32_t final_id, SsVal result) {
+  h->state_id = final_id;
+  h->done = 1;
+  h->output = ss_promote(h, result);
+}
+
+SsVal ss_math_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal args_list) {
+  (void)h;
+  SsList* args = ss_is_list_v(args_list) ? ss_as_list(args_list) : NULL;
+  uint32_t n = args ? args->len : 0;
+  double a0 = n > 0 ? ss_unbox_f64(args->items[0]) : 0.0;
+  double a1 = n > 1 ? ss_unbox_f64(args->items[1]) : 0.0;
+  if (fn_len == 3 && memcmp(fn, "abs", 3) == 0) return ss_box_f64(fabs(a0));
+  if (fn_len == 5 && memcmp(fn, "floor", 5) == 0) return ss_box_f64(floor(a0));
+  if (fn_len == 4 && memcmp(fn, "ceil", 4) == 0) return ss_box_f64(ceil(a0));
+  if (fn_len == 5 && memcmp(fn, "round", 5) == 0) return ss_box_f64(floor(a0 + 0.5));
+  if (fn_len == 3 && memcmp(fn, "pow", 3) == 0) return ss_box_f64(pow(a0, a1));
+  if (fn_len == 3 && memcmp(fn, "min", 3) == 0) {
+    double m = a0;
+    for (uint32_t i = 1; i < n; i++) {
+      double x = ss_unbox_f64(args->items[i]);
+      if (x < m) m = x;
+    }
+    return ss_box_f64(m);
+  }
+  if (fn_len == 3 && memcmp(fn, "max", 3) == 0) {
+    double m = a0;
+    for (uint32_t i = 1; i < n; i++) {
+      double x = ss_unbox_f64(args->items[i]);
+      if (x > m) m = x;
+    }
+    return ss_box_f64(m);
+  }
+  return SS_NULL;
+}
+
+SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal target, SsVal args_list) {
+  SsList* args = ss_is_list_v(args_list) ? ss_as_list(args_list) : NULL;
+  uint32_t n = args ? args->len : 0;
+  SsVal a0 = n > 0 ? args->items[0] : SS_NULL;
+  SsVal a1 = n > 1 ? args->items[1] : SS_NULL;
+
+  if (fn_len == 5 && memcmp(fn, "lower", 5) == 0) return ss_str_lower(h, target);
+  if (fn_len == 5 && memcmp(fn, "upper", 5) == 0) return ss_str_upper(h, target);
+  if (fn_len == 7 && memcmp(fn, "replace", 7) == 0) return ss_str_replace(h, target, a0, a1);
+  if (fn_len == 6 && memcmp(fn, "before", 6) == 0) return ss_str_before(h, target, a0);
+  if (fn_len == 5 && memcmp(fn, "after", 5) == 0) return ss_str_after(h, target, a0);
+  if (fn_len == 9 && memcmp(fn, "uriEncode", 9) == 0) return ss_str_uri_encode(h, target);
+  if (fn_len == 9 && memcmp(fn, "uriDecode", 9) == 0) return ss_str_uri_decode(h, target);
+  if (fn_len == 5 && memcmp(fn, "isInt", 5) == 0) return ss_str_is_int(h, target) ? SS_TRUE : SS_FALSE;
+  if (fn_len == 4 && memcmp(fn, "join", 4) == 0) return ss_list_join(h, target, a0);
+  if (fn_len == 7 && memcmp(fn, "reverse", 7) == 0) return ss_list_reverse(h, target);
+  if (fn_len == 4 && memcmp(fn, "keys", 4) == 0) return ss_rec_keys(h, target);
+  if (fn_len == 6 && memcmp(fn, "values", 6) == 0) return ss_rec_values(h, target);
+  if (fn_len == 4 && memcmp(fn, "trim", 4) == 0) return ss_str_trim(h, target);
+  if (fn_len == 5 && memcmp(fn, "split", 5) == 0) return ss_str_split(h, target, a0);
+  if (fn_len == 3 && memcmp(fn, "len", 3) == 0) return ss_box_f64((double)ss_val_len(target));
+  if (fn_len == 3 && memcmp(fn, "has", 3) == 0) return ss_val_has(h, target, a0) ? SS_TRUE : SS_FALSE;
+  if (fn_len == 3 && memcmp(fn, "int", 3) == 0) return ss_box_f64(ss_to_int(target));
+  if (fn_len == 3 && memcmp(fn, "str", 3) == 0) return ss_to_str(h, target);
+  if (fn_len == 4 && memcmp(fn, "fail", 4) == 0) {
+    SsVal r = ss_rec_new(h);
+    ss_rec_set_lit(h, r, "ok", 2, SS_FALSE);
+    ss_rec_set_lit(h, r, "error", 5, ss_to_str(h, target));
+    return r;
+  }
+  if (fn_len == 2 && memcmp(fn, "ok", 2) == 0) {
+    SsVal r = ss_rec_new(h);
+    ss_rec_set_lit(h, r, "ok", 2, SS_TRUE);
+    ss_rec_set_lit(h, r, "value", 5, target);
+    return r;
+  }
+  return SS_NULL;
+}
+
+void ss_val_print(SsVal v) {
+  if (ss_is_null(v)) {
+    fputs("null", stdout);
+  } else if (v == SS_TRUE) {
+    fputs("true", stdout);
+  } else if (v == SS_FALSE) {
+    fputs("false", stdout);
+  } else if (ss_is_num(v)) {
+    double d;
+    memcpy(&d, &v, sizeof(d));
+    printf("%.15g", d);
+  } else if (ss_is_str(v)) {
+    SsStr* s = ss_as_str(v);
+    putchar('"');
+    fwrite(s->ptr, 1, s->len, stdout);
+    putchar('"');
+  } else if (ss_is_list_v(v)) {
+    SsList* l = ss_as_list(v);
+    putchar('[');
+    for (uint32_t i = 0; i < l->len; i++) {
+      if (i > 0) fputs(", ", stdout);
+      ss_val_print(l->items[i]);
+    }
+    putchar(']');
+  } else if (ss_is_rec_v(v)) {
+    SsRec* r = ss_as_rec(v);
+    putchar('{');
+    bool first = true;
+    for (uint32_t i = 0; i < r->cap; i++) {
+      if (r->entries[i].state == 1) {
+        if (!first) fputs(", ", stdout);
+        first = false;
+        putchar('"');
+        fwrite(r->entries[i].key->ptr, 1, r->entries[i].key->len, stdout);
+        fputs("\": ", stdout);
+        ss_val_print(r->entries[i].val);
+      }
+    }
+    putchar('}');
+  }
+}

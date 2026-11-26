@@ -1,0 +1,680 @@
+import type { Expr, MatchPattern, Stmt } from "./ast.ts";
+import type { CheckedProgram, StateManifestEntry } from "./checker.ts";
+import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
+
+/**
+ * Shared typed mid-end IR representation bridging `CheckedProgram` to
+ * native backends (LLVM IR `.ll`) and static unboxing passes.
+ */
+export type IrType = "f64" | "i64" | "i1" | "val";
+
+export interface IrFieldSlot {
+  name: string;
+  scope: "input" | "root" | "state_var" | "state_arg";
+  /** Byte-stable struct field index in `%MachineState` (after `SsRtHeader` at field 0). */
+  structFieldIdx: number;
+  irType: "f64" | "val";
+  sealed: boolean;
+}
+
+export interface IrStateMeta {
+  id: number;
+  name: string;
+  isFinal: boolean;
+  manifest: StateManifestEntry;
+}
+
+export interface IrViewMeta {
+  id: number;
+  name: string;
+  params: Array<{ name: string; hasDefault: boolean }>;
+  returnIrType: IrType;
+}
+
+export interface IrFnMeta {
+  name: string;
+  params: Array<{ name: string; hasDefault: boolean }>;
+  returnIrType: IrType;
+}
+
+export interface IrModule {
+  version: string;
+  mode: ExecutionMode;
+  fuelMetering: FuelMeteringMode;
+  initialStateId: number;
+  finalStateIds: Set<number>;
+  fields: IrFieldSlot[];
+  inputFieldByName: Map<string, IrFieldSlot>;
+  rootFieldByName: Map<string, IrFieldSlot>;
+  stateVarFieldByName: Map<string, IrFieldSlot>;
+  stateArgFieldByName: Map<string, IrFieldSlot>;
+  numericRootVars: Set<string>;
+  numericFnNames: Set<string>;
+  states: IrStateMeta[];
+  events: Array<{ id: number; name: string }>;
+  views: IrViewMeta[];
+  fns: IrFnMeta[];
+  checked: CheckedProgram;
+}
+
+export interface BuildIrOptions {
+  mode?: ExecutionMode;
+  fuelMetering?: FuelMeteringMode;
+}
+
+export function isExprNumericWith(
+  expr: Expr,
+  numericNames: Set<string>,
+  numericFnNames: Set<string>,
+): boolean {
+  switch (expr.kind) {
+    case "int":
+    case "float":
+      return true;
+    case "ident":
+      return numericNames.has(expr.name);
+    case "unary":
+      return expr.op === "-";
+    case "binary":
+      if (expr.op === "-" || expr.op === "*" || expr.op === "/") return true;
+      if (expr.op === "+") {
+        return (
+          isExprNumericWith(expr.left, numericNames, numericFnNames) &&
+          isExprNumericWith(expr.right, numericNames, numericFnNames)
+        );
+      }
+      return false;
+    case "ternary":
+      return (
+        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames) &&
+        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames)
+      );
+    case "prop":
+      return expr.prop === "len" || expr.prop === "byteLen";
+    case "call":
+      if (expr.callee.kind === "ident" && numericFnNames.has(expr.callee.name)) return true;
+      if (expr.callee.kind === "prop") {
+        const p = expr.callee.prop;
+        if (p === "indexOf" || p === "charCode") return true;
+        if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
+/**
+ * Greatest-fixpoint analysis identifying root `var`s that are provably numeric across every
+ * initialization and assignment — allowing raw unboxed `double` fields in `%MachineState`.
+ */
+export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Set<string>): Set<string> {
+  const excluded = new Set<string>();
+  for (const inp of checked.program.inputs) excluded.add(inp.name);
+  for (const sec of checked.program.secrets) excluded.add(sec.name);
+  for (const vw of checked.program.views ?? []) {
+    excluded.add(vw.name);
+    for (const p of vw.params) excluded.add(p.name);
+  }
+  for (const fn of checked.program.fns) {
+    for (const p of fn.params) excluded.add(p.name);
+  }
+  for (const st of checked.states) {
+    for (const v of st.vars) excluded.add(v.name);
+    for (const p of st.params) excluded.add(p.name);
+    for (const h of st.onHandlers) {
+      for (const p of h.params) excluded.add(p);
+    }
+  }
+
+  const rootAssigns = new Map<string, Array<{ value: Expr; blockId: number }>>();
+  const blockLocalAssigns = new Map<number, Map<string, Expr[]>>();
+  const blockRangeVars = new Map<number, Set<string>>();
+  const blockNonNum = new Map<number, Set<string>>();
+  let nextBlockId = 1;
+
+  const candidateNames = new Set<string>();
+  for (const v of checked.program.vars) {
+    if (!v.sealed && !excluded.has(v.name)) {
+      candidateNames.add(v.name);
+      rootAssigns.set(v.name, [{ value: v.init, blockId: 0 }]);
+    }
+  }
+  if (candidateNames.size === 0) return new Set();
+
+  const scanPat = (pat: MatchPattern, blockId: number) => {
+    if (pat.kind === "binding") {
+      excluded.add(pat.name);
+      blockNonNum.get(blockId)?.add(pat.name);
+    } else if (pat.kind === "record") {
+      for (const f of pat.fields) scanPat(f.pattern, blockId);
+    } else if (pat.kind === "list") {
+      for (const it of pat.items) scanPat(it, blockId);
+      if (pat.rest && pat.rest !== "_") {
+        excluded.add(pat.rest);
+        blockNonNum.get(blockId)?.add(pat.rest);
+      }
+    } else if (pat.kind === "or") {
+      for (const p of pat.patterns) scanPat(p, blockId);
+    }
+  };
+
+  const scanExpr = (e: Expr, inPureFn: boolean, blockId: number) => {
+    switch (e.kind) {
+      case "match":
+        scanExpr(e.subject, inPureFn, blockId);
+        for (const arm of e.arms) {
+          scanPat(arm.pattern, blockId);
+          if (arm.guard) scanExpr(arm.guard, inPureFn, blockId);
+          scanStmts(arm.body, inPureFn, blockId);
+        }
+        break;
+      case "lambda":
+        for (const p of e.params) {
+          excluded.add(p);
+          blockNonNum.get(blockId)?.add(p);
+        }
+        scanExpr(e.body, inPureFn, blockId);
+        break;
+      case "pipe":
+        scanExpr(e.left, inPureFn, blockId);
+        if (e.stage.kind === "lambda") {
+          for (const p of e.stage.params) {
+            excluded.add(p);
+            blockNonNum.get(blockId)?.add(p);
+          }
+          scanExpr(e.stage.body, inPureFn, blockId);
+        } else if (e.stage.kind === "verb") {
+          for (const a of e.stage.args) scanExpr(a, inPureFn, blockId);
+          for (const na of e.stage.namedArgs) scanExpr(na.value, inPureFn, blockId);
+        }
+        break;
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+      case "cd":
+        scanStmts(e.body, inPureFn, blockId);
+        break;
+      case "concurrent_expr":
+        for (const b of e.branches) scanExpr(b.expr, inPureFn, blockId);
+        break;
+      case "binary":
+        scanExpr(e.left, inPureFn, blockId);
+        scanExpr(e.right, inPureFn, blockId);
+        break;
+      case "unary":
+      case "try":
+      case "try_propagate":
+      case "spread":
+        scanExpr(e.expr, inPureFn, blockId);
+        break;
+      case "ternary":
+        scanExpr(e.cond, inPureFn, blockId);
+        scanExpr(e.thenExpr, inPureFn, blockId);
+        scanExpr(e.elseExpr, inPureFn, blockId);
+        break;
+      case "call":
+        scanExpr(e.callee, inPureFn, blockId);
+        for (const a of e.args) scanExpr(a, inPureFn, blockId);
+        for (const na of e.namedArgs) scanExpr(na.value, inPureFn, blockId);
+        break;
+      case "list":
+        for (const it of e.items) scanExpr(it, inPureFn, blockId);
+        break;
+      case "record":
+        for (const en of e.entries) scanExpr(en.value, inPureFn, blockId);
+        break;
+      case "prop":
+        scanExpr(e.object, inPureFn, blockId);
+        break;
+      case "index":
+        scanExpr(e.object, inPureFn, blockId);
+        scanExpr(e.index, inPureFn, blockId);
+        break;
+      case "string":
+      case "shell":
+        for (const p of e.parts) if (p.kind === "expr") scanExpr(p.expr, inPureFn, blockId);
+        break;
+    }
+  };
+
+  const scanStmts = (stmts: Stmt[], inPureFn: boolean, blockId: number) => {
+    for (const s of stmts) {
+      if (s.kind === "assign") {
+        if (inPureFn) {
+          excluded.add(s.name);
+        } else if (candidateNames.has(s.name)) {
+          rootAssigns.get(s.name)!.push({ value: s.value, blockId });
+        } else if (blockId > 0) {
+          const locals = blockLocalAssigns.get(blockId)!;
+          let arr = locals.get(s.name);
+          if (!arr) {
+            arr = [];
+            locals.set(s.name, arr);
+          }
+          arr.push(s.value);
+        }
+        scanExpr(s.value, inPureFn, blockId);
+      } else if (s.kind === "for") {
+        excluded.add(s.iterVar);
+        if (blockId > 0) {
+          if (s.iterable.kind === "range") blockRangeVars.get(blockId)!.add(s.iterVar);
+          else blockNonNum.get(blockId)!.add(s.iterVar);
+        }
+        scanExpr(s.iterable, inPureFn, blockId);
+        scanStmts(s.body, inPureFn, blockId);
+      } else if (s.kind === "if") {
+        scanExpr(s.cond, inPureFn, blockId);
+        scanStmts(s.thenBranch, inPureFn, blockId);
+        scanStmts(s.elseBranch, inPureFn, blockId);
+      } else if (s.kind === "return") {
+        if (s.value) scanExpr(s.value, inPureFn, blockId);
+      } else if (s.kind === "expr") {
+        scanExpr(s.expr, inPureFn, blockId);
+      } else if (s.kind === "emit") {
+        for (const a of s.args) scanExpr(a, inPureFn, blockId);
+      } else if (s.kind === "defer") {
+        scanStmts(s.body, inPureFn, blockId);
+      } else if (s.kind === "transition") {
+        for (const a of s.target.args) scanExpr(a, inPureFn, blockId);
+      }
+    }
+  };
+
+  const newBlock = (params: string[] = []): number => {
+    const id = nextBlockId++;
+    blockLocalAssigns.set(id, new Map());
+    blockRangeVars.set(id, new Set());
+    blockNonNum.set(id, new Set(params));
+    return id;
+  };
+
+  for (const fn of checked.program.fns) scanStmts(fn.body, true, 0);
+  for (const vw of checked.program.views ?? []) scanStmts(vw.body, true, 0);
+  for (const st of checked.states) {
+    scanStmts(st.entry, false, newBlock());
+    scanStmts(st.exit, false, newBlock());
+    scanStmts(st.body, false, newBlock());
+    for (const h of st.onHandlers) {
+      const bH = newBlock(h.params);
+      if (h.guard) scanExpr(h.guard, false, bH);
+      scanStmts(h.action, false, bH);
+      if (h.target) for (const a of h.target.args) scanExpr(a, false, bH);
+    }
+    for (const tm of st.timers) {
+      const bTm = newBlock();
+      scanStmts(tm.action, false, bTm);
+      if (tm.target) for (const a of tm.target.args) scanExpr(a, false, bTm);
+    }
+  }
+  for (const m of checked.program.migrations) scanStmts(m.body, false, newBlock());
+
+  const computeBlockLocalNums = (blockId: number, validSet: Set<string>): Set<string> => {
+    const numSet = new Set<string>(validSet);
+    if (blockId === 0) return numSet;
+    const locals = blockLocalAssigns.get(blockId)!;
+    const nonNum = blockNonNum.get(blockId)!;
+    for (const rv of blockRangeVars.get(blockId)!) {
+      if (!nonNum.has(rv) && !locals.has(rv)) numSet.add(rv);
+    }
+    for (const lname of locals.keys()) {
+      if (!nonNum.has(lname)) numSet.add(lname);
+    }
+    let lChanged = true;
+    while (lChanged) {
+      lChanged = false;
+      for (const [lname, exprs] of locals) {
+        if (!numSet.has(lname)) continue;
+        if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, numericFnNames))) {
+          numSet.delete(lname);
+          lChanged = true;
+        }
+      }
+    }
+    return numSet;
+  };
+
+  const valid = new Set<string>();
+  for (const name of candidateNames) {
+    if (!excluded.has(name)) valid.add(name);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const blockCache = new Map<number, Set<string>>();
+    const getNums = (bid: number) => {
+      let s = blockCache.get(bid);
+      if (!s) {
+        s = computeBlockLocalNums(bid, valid);
+        blockCache.set(bid, s);
+      }
+      return s;
+    };
+    for (const name of Array.from(valid)) {
+      const assigns = rootAssigns.get(name) ?? [];
+      if (!assigns.every((a) => isExprNumericWith(a.value, getNums(a.blockId), numericFnNames))) {
+        valid.delete(name);
+        changed = true;
+      }
+    }
+  }
+  return valid;
+}
+
+/**
+ * Greatest-fixpoint local variable type analysis for a `fn`, `view`, or `on` handler body.
+ * Returns `"f64"` for provably numeric locals (unboxed SSA registers) and `"val"` for dynamic locals.
+ */
+export function inferBlockLocalTypes(
+  ir: IrModule,
+  paramNames: string[],
+  body: Stmt[],
+  allowDurableOverride = false,
+): Map<string, "f64" | "val"> {
+  const paramSet = new Set(paramNames);
+  const durable = new Set<string>();
+  if (!allowDurableOverride) {
+    for (const f of ir.fields) durable.add(f.name);
+  }
+  const assigned = new Map<string, Expr[]>();
+  const nonNum = new Set<string>(paramNames);
+  const rangeVars = new Set<string>();
+  const allLocals = new Set<string>();
+
+  const markDyn = (name: string) => {
+    if (durable.has(name) || name === "_") return;
+    allLocals.add(name);
+    nonNum.add(name);
+  };
+
+  const scanPat = (pat: MatchPattern) => {
+    if (pat.kind === "binding") markDyn(pat.name);
+    else if (pat.kind === "record") for (const f of pat.fields) scanPat(f.pattern);
+    else if (pat.kind === "list") {
+      for (const it of pat.items) scanPat(it);
+      if (pat.rest && pat.rest !== "_") markDyn(pat.rest);
+    } else if (pat.kind === "or") for (const p of pat.patterns) scanPat(p);
+  };
+
+  const scanExpr = (e: Expr) => {
+    switch (e.kind) {
+      case "match":
+        scanExpr(e.subject);
+        for (const arm of e.arms) {
+          scanPat(arm.pattern);
+          if (arm.guard) scanExpr(arm.guard);
+          scanStmts(arm.body);
+        }
+        break;
+      case "lambda":
+        for (const p of e.params) markDyn(p);
+        scanExpr(e.body);
+        break;
+      case "pipe":
+        scanExpr(e.left);
+        if (e.stage.kind === "lambda") {
+          for (const p of e.stage.params) markDyn(p);
+          scanExpr(e.stage.body);
+        } else if (e.stage.kind === "verb") {
+          for (const a of e.stage.args) scanExpr(a);
+          for (const na of e.stage.namedArgs) scanExpr(na.value);
+        }
+        break;
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+      case "cd":
+        scanStmts(e.body);
+        break;
+      case "concurrent_expr":
+        for (const b of e.branches) scanExpr(b.expr);
+        break;
+      case "binary":
+        scanExpr(e.left);
+        scanExpr(e.right);
+        break;
+      case "unary":
+      case "try":
+      case "try_propagate":
+      case "spread":
+        scanExpr(e.expr);
+        break;
+      case "ternary":
+        scanExpr(e.cond);
+        scanExpr(e.thenExpr);
+        scanExpr(e.elseExpr);
+        break;
+      case "call":
+        scanExpr(e.callee);
+        for (const a of e.args) scanExpr(a);
+        for (const na of e.namedArgs) scanExpr(na.value);
+        break;
+      case "list":
+        for (const it of e.items) scanExpr(it);
+        break;
+      case "record":
+        for (const en of e.entries) scanExpr(en.value);
+        break;
+      case "prop":
+        scanExpr(e.object);
+        break;
+      case "index":
+        scanExpr(e.object);
+        scanExpr(e.index);
+        break;
+      case "string":
+      case "shell":
+        for (const p of e.parts) if (p.kind === "expr") scanExpr(p.expr);
+        break;
+    }
+  };
+
+  const scanStmts = (stmts: Stmt[]) => {
+    for (const s of stmts) {
+      if (s.kind === "assign") {
+        if (!durable.has(s.name) && !paramSet.has(s.name)) {
+          allLocals.add(s.name);
+          let list = assigned.get(s.name);
+          if (!list) {
+            list = [];
+            assigned.set(s.name, list);
+          }
+          list.push(s.value);
+        }
+        scanExpr(s.value);
+      } else if (s.kind === "for") {
+        scanExpr(s.iterable);
+        if (s.iterable.kind === "range") {
+          if (!durable.has(s.iterVar) && s.iterVar !== "_") {
+            allLocals.add(s.iterVar);
+            rangeVars.add(s.iterVar);
+          }
+        } else {
+          markDyn(s.iterVar);
+        }
+        scanStmts(s.body);
+      } else if (s.kind === "if") {
+        scanExpr(s.cond);
+        scanStmts(s.thenBranch);
+        scanStmts(s.elseBranch);
+      } else if (s.kind === "return") {
+        if (s.value) scanExpr(s.value);
+      } else if (s.kind === "expr") {
+        scanExpr(s.expr);
+      } else if (s.kind === "emit") {
+        for (const a of s.args) scanExpr(a);
+      } else if (s.kind === "defer") {
+        scanStmts(s.body);
+      } else if (s.kind === "transition") {
+        for (const a of s.target.args) scanExpr(a);
+      }
+    }
+  };
+
+  scanStmts(body);
+
+  const numSet = new Set<string>(ir.numericRootVars);
+  for (const rv of rangeVars) {
+    if (!nonNum.has(rv) && !assigned.has(rv)) numSet.add(rv);
+  }
+  for (const name of assigned.keys()) {
+    if (!nonNum.has(name)) numSet.add(name);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, exprs] of assigned) {
+      if (!numSet.has(name)) continue;
+      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames))) {
+        numSet.delete(name);
+        changed = true;
+      }
+    }
+  }
+
+  const out = new Map<string, "f64" | "val">();
+  for (const p of paramNames) out.set(p, "val");
+  for (const name of allLocals) {
+    if (paramSet.has(name)) continue;
+    out.set(name, numSet.has(name) ? "f64" : "val");
+  }
+  return out;
+}
+
+export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): IrModule {
+  const mode: ExecutionMode = options.mode ?? "safe";
+  const fuelMetering: FuelMeteringMode = options.fuelMetering ?? (mode === "fast" ? "loops" : "full");
+
+  const numericFnNames = new Set<string>(["int", "float", "len"]);
+  for (const fn of checked.program.fns) {
+    if (fn.returnType === "int" || fn.returnType === "float") numericFnNames.add(fn.name);
+  }
+  for (const vw of checked.program.views ?? []) {
+    if (vw.typeName === "int" || vw.typeName === "float") numericFnNames.add(vw.name);
+  }
+
+  const numericRootVars = inferNumericRootVars(checked, numericFnNames);
+
+  // Build flat `%MachineState` layout:
+  // Field 0 is always `%SsRtHeader`, followed by all durable slots at fixed indices 1..N!
+  const fields: IrFieldSlot[] = [];
+  const inputFieldByName = new Map<string, IrFieldSlot>();
+  const rootFieldByName = new Map<string, IrFieldSlot>();
+  const stateVarFieldByName = new Map<string, IrFieldSlot>();
+  const stateArgFieldByName = new Map<string, IrFieldSlot>();
+
+  let nextIdx = 1;
+  for (const inp of checked.program.inputs) {
+    const slot: IrFieldSlot = {
+      name: inp.name,
+      scope: "input",
+      structFieldIdx: nextIdx++,
+      irType: "val",
+      sealed: false,
+    };
+    fields.push(slot);
+    inputFieldByName.set(inp.name, slot);
+  }
+  for (const v of checked.program.vars) {
+    const slot: IrFieldSlot = {
+      name: v.name,
+      scope: "root",
+      structFieldIdx: nextIdx++,
+      irType: numericRootVars.has(v.name) ? "f64" : "val",
+      sealed: v.sealed,
+    };
+    fields.push(slot);
+    rootFieldByName.set(v.name, slot);
+  }
+  for (const st of checked.states) {
+    for (const v of st.vars) {
+      if (!stateVarFieldByName.has(v.name)) {
+        const slot: IrFieldSlot = {
+          name: v.name,
+          scope: "state_var",
+          structFieldIdx: nextIdx++,
+          irType: "val",
+          sealed: v.sealed,
+        };
+        fields.push(slot);
+        stateVarFieldByName.set(v.name, slot);
+      }
+    }
+    for (const p of st.params) {
+      if (!stateArgFieldByName.has(p.name)) {
+        const slot: IrFieldSlot = {
+          name: p.name,
+          scope: "state_arg",
+          structFieldIdx: nextIdx++,
+          irType: "val",
+          sealed: false,
+        };
+        fields.push(slot);
+        stateArgFieldByName.set(p.name, slot);
+      }
+    }
+  }
+
+  const states: IrStateMeta[] = checked.manifest.states.map((ms) => ({
+    id: ms.id,
+    name: ms.name,
+    isFinal: ms.isFinal,
+    manifest: ms,
+  }));
+  const initialStateId = checked.stateIds.get(checked.manifest.initialState) ?? 0;
+  const finalStateIds = new Set(states.filter((s) => s.isFinal).map((s) => s.id));
+
+  const events = Array.from(checked.eventIds.entries())
+    .map(([name, id]) => ({ id, name }))
+    .sort((a, b) => a.id - b.id);
+
+  const views: IrViewMeta[] = (checked.program.views ?? []).map((vw, id) => ({
+    id,
+    name: vw.name,
+    params: vw.params.map((p) => ({ name: p.name, hasDefault: p.defaultExpr !== undefined })),
+    returnIrType: vw.typeName === "int" || vw.typeName === "float" ? "f64" : "val",
+  }));
+
+  const fns: IrFnMeta[] = checked.program.fns.map((fn) => ({
+    name: fn.name,
+    params: fn.params.map((p) => ({ name: p.name, hasDefault: p.defaultExpr !== undefined })),
+    returnIrType: fn.returnType === "int" || fn.returnType === "float" ? "f64" : "val",
+  }));
+
+  return {
+    version: checked.manifest.version,
+    mode,
+    fuelMetering,
+    initialStateId,
+    finalStateIds,
+    fields,
+    inputFieldByName,
+    rootFieldByName,
+    stateVarFieldByName,
+    stateArgFieldByName,
+    numericRootVars,
+    numericFnNames,
+    states,
+    events,
+    views,
+    fns,
+    checked,
+  };
+}
+
+export function formatIrSummary(ir: IrModule): string {
+  const lines: string[] = [
+    `StateScript Mid-End IR (version=${ir.version}, mode=${ir.mode}, fuel=${ir.fuelMetering})`,
+    `%MachineState fields (${ir.fields.length} durable slots + SsRtHeader):`,
+  ];
+  for (const f of ir.fields) {
+    lines.push(`  [${f.structFieldIdx}] ${f.scope} ${f.name}: ${f.irType}${f.sealed ? " (sealed)" : ""}`);
+  }
+  lines.push(`States (${ir.states.length}): ${ir.states.map((s) => `${s.id}:${s.name}${s.isFinal ? "[final]" : ""}`).join(", ")}`);
+  lines.push(`Events (${ir.events.length}): ${ir.events.map((e) => `${e.id}:${e.name}`).join(", ")}`);
+  lines.push(`Views (${ir.views.length}): ${ir.views.map((v) => `${v.id}:${v.name}(${v.params.length})`).join(", ")}`);
+  lines.push(`Functions (${ir.fns.length}): ${ir.fns.map((f) => `${f.name}(${f.params.length})`).join(", ")}`);
+  return lines.join("\n");
+}

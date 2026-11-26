@@ -2,6 +2,15 @@ import { parse, parseResilient } from "./parser.ts";
 import { resolveProgramImports, type ModuleResolveOptions } from "./modules.ts";
 import { check, checkFlagHygiene, type CheckedProgram, type Diagnostic, type FlagRegistryEntry, type SymbolIndex } from "./checker.ts";
 import { emitWasm, type EmitWasmOptions, type ExecutionMode, type FuelMeteringMode } from "./wasm-emit.ts";
+import { buildIr, formatIrSummary, type BuildIrOptions, type IrFieldSlot, type IrModule, type IrType } from "./ir.ts";
+import { emitCHeader, emitLlvm, type EmitLlvmOptions } from "./llvm-emit.ts";
+import {
+  buildNativeBinary,
+  detectLlvmToolchain,
+  type LlvmToolchainInfo,
+  type NativeBuildOptions,
+  type NativeBuildResult,
+} from "./native-build.ts";
 import { toMermaid } from "./diagram.ts";
 import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCase } from "./docgen.ts";
 import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
@@ -71,6 +80,12 @@ export {
   check,
   checkFlagHygiene,
   emitWasm,
+  buildIr,
+  formatIrSummary,
+  emitLlvm,
+  emitCHeader,
+  detectLlvmToolchain,
+  buildNativeBinary,
   toMermaid,
   generateMarkdownDocs,
   renderFrameAscii,
@@ -122,6 +137,7 @@ export type {
   Diagnostic,
   DoctestCase,
   EmittedEvent,
+  EmitLlvmOptions,
   EmitWasmOptions,
   ExecutionMode,
   FastStepResult,
@@ -130,6 +146,13 @@ export type {
   FrameSpec,
   FuelMeteringMode,
   HostOptions,
+  BuildIrOptions,
+  IrFieldSlot,
+  IrModule,
+  IrType,
+  LlvmToolchainInfo,
+  NativeBuildOptions,
+  NativeBuildResult,
   InlineTestOutcome,
   InlineTestSuiteResult,
   LiveMachine,

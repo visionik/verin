@@ -3,6 +3,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import {
   compile,
+  emitLlvm,
+  emitCHeader,
+  buildNativeBinary,
   initMachine,
   stepMachine,
   readManifest,
@@ -41,7 +44,7 @@ function usage(): never {
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
       "  statescript skill",
-      "  statescript compile <file.st> [-o out.wasm] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--emit-header out.h] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
       "  statescript export <file.st> --format lean|tla|smt",
       "  statescript diagram <file.st>",
@@ -278,15 +281,41 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     console.log(`\n${res.passed} passed, ${res.failed} failed`);
     if (res.failed > 0) process.exit(1);
   } else if (cmd === "compile") {
+    const targetIdx = rest.indexOf("--target");
+    const target = targetIdx >= 0 ? rest[targetIdx + 1] : "wasm";
     const outIdx = rest.indexOf("-o");
-    const outPath = outIdx >= 0 ? rest[outIdx + 1] : file.replace(/\.st$/, ".wasm");
+    const defaultExt = target === "llvm" ? ".ll" : target === "native" ? ".so" : ".wasm";
+    const outPath = outIdx >= 0 ? rest[outIdx + 1] : file.replace(/\.st$/, defaultExt);
+    const hdrIdx = rest.indexOf("--emit-header");
+    const headerOutPath = hdrIdx >= 0 ? rest[hdrIdx + 1] : undefined;
     const leanIdx = rest.indexOf("--emit-lean");
     const tlaIdx = rest.indexOf("--emit-tla");
     const smtIdx = rest.indexOf("--emit-smt");
     const src = readFileSync(file, "utf8");
     const { wasm, checked } = compile(src, { baseDir, ...emitOptions });
-    writeFileSync(outPath, wasm);
-    console.log(`Compiled ${file} -> ${outPath} (${wasm.byteLength} bytes)`);
+    if (target === "llvm") {
+      const ll = emitLlvm(checked, emitOptions);
+      writeFileSync(outPath, ll, "utf8");
+      console.log(`Compiled ${file} -> ${outPath} (${Buffer.byteLength(ll, "utf8")} bytes LLVM IR)`);
+      if (headerOutPath) {
+        writeFileSync(headerOutPath, emitCHeader(checked, emitOptions), "utf8");
+        console.log(`Emitted C header -> ${headerOutPath}`);
+      }
+    } else if (target === "native") {
+      const res = buildNativeBinary(checked, {
+        ...emitOptions,
+        outPath,
+        headerOutPath,
+        kind: outPath.endsWith(".o") ? "object" : "shared",
+      });
+      console.log(`Compiled ${file} -> ${res.outPath} (LLVM Full LTO via ${res.clangVersion})`);
+      if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
+    } else if (target === "wasm") {
+      writeFileSync(outPath, wasm);
+      console.log(`Compiled ${file} -> ${outPath} (${wasm.byteLength} bytes)`);
+    } else {
+      throw new Error(`Unknown --target '${target}' (expected wasm, llvm, or native)`);
+    }
     if (leanIdx >= 0 && rest[leanIdx + 1]) {
       writeFileSync(rest[leanIdx + 1], emitLean4(checked));
       console.log(`Emitted Lean 4 -> ${rest[leanIdx + 1]}`);

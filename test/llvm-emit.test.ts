@@ -1,0 +1,171 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  buildIr,
+  buildNativeBinary,
+  compile,
+  detectLlvmToolchain,
+  emitCHeader,
+  emitLlvm,
+  formatIrSummary,
+} from "../src/index.ts";
+
+const PORTS = [
+  "gobreaker",
+  "eventsource-parser",
+  "node-retry",
+  "cookie",
+  "dotenv",
+  "ini",
+  "compare-versions",
+  "quick-lru",
+  "token-bucket",
+  "redis-parser",
+];
+
+test("1. Mid-end IR (buildIr) lowers all 10 real-world ports with flat %MachineState structs & unboxed f64 root fields", () => {
+  for (const name of PORTS) {
+    const src = readFileSync(join(process.cwd(), "ports", `${name}.st`), "utf8");
+    const { checked } = compile(src, { baseDir: join(process.cwd(), "ports") });
+    const ir = buildIr(checked, { mode: "fast" });
+    assert.equal(ir.mode, "fast");
+    assert.equal(ir.fuelMetering, "loops");
+    assert.ok(ir.states.length > 0, `${name} should have states`);
+    const summary = formatIrSummary(ir);
+    assert.ok(summary.includes("%MachineState"), `${name} IR summary missing %MachineState`);
+  }
+
+  // Verify numeric unboxing on stateful hot ports
+  const gbSrc = readFileSync(join(process.cwd(), "ports", "gobreaker.st"), "utf8");
+  const gbIr = buildIr(compile(gbSrc, { baseDir: join(process.cwd(), "ports") }).checked);
+  assert.ok(gbIr.numericRootVars.has("generation"), "gobreaker.generation should be unboxed f64");
+  assert.ok(gbIr.numericRootVars.has("requests"), "gobreaker.requests should be unboxed f64");
+  assert.ok(gbIr.numericRootVars.has("consecutive_failures"), "gobreaker.consecutive_failures should be unboxed f64");
+
+  const tbSrc = readFileSync(join(process.cwd(), "ports", "token-bucket.st"), "utf8");
+  const tbIr = buildIr(compile(tbSrc, { baseDir: join(process.cwd(), "ports") }).checked);
+  assert.ok(tbIr.numericRootVars.has("content"), "token-bucket.content should be unboxed f64");
+  assert.ok(tbIr.numericRootVars.has("accepted_count"), "token-bucket.accepted_count should be unboxed f64");
+  assert.ok(tbIr.numericRootVars.has("rejected_count"), "token-bucket.rejected_count should be unboxed f64");
+});
+
+test("2. LLVM IR emitter produces well-formed opaque-pointer .ll & C header for all 10 ports (safe + fast modes)", () => {
+  for (const name of PORTS) {
+    const src = readFileSync(join(process.cwd(), "ports", `${name}.st`), "utf8");
+    const { checked } = compile(src, { baseDir: join(process.cwd(), "ports") });
+
+    const llSafe = emitLlvm(checked, { mode: "safe" });
+    const llFast = emitLlvm(checked, { mode: "fast" });
+    const hdr = emitCHeader(checked, { symbolPrefix: name });
+
+    // Core structural invariants of emitted LLVM IR
+    for (const ll of [llSafe, llFast]) {
+      assert.ok(ll.includes("%SsRtHeader = type"), `${name}: missing %SsRtHeader`);
+      assert.ok(ll.includes("%MachineState = type"), `${name}: missing %MachineState`);
+      assert.ok(ll.includes("define ptr @ss_machine_new("), `${name}: missing ss_machine_new`);
+      assert.ok(ll.includes("define i32 @ss_machine_step_fast("), `${name}: missing ss_machine_step_fast`);
+      assert.ok(ll.includes("define i64 @ss_machine_eval_view("), `${name}: missing ss_machine_eval_view`);
+      assert.ok(ll.includes("call cold void @ss_trap_invariant"), `${name}: missing cold invariant trap`);
+      // Verify balanced function braces
+      const opens = (ll.match(/^define /gm) ?? []).length;
+      const closes = (ll.match(/^}$/gm) ?? []).length;
+      assert.equal(opens, closes, `${name}: unbalanced LLVM function definitions (${opens} vs ${closes})`);
+    }
+
+    // Fast mode (loops-only fuel) emits fewer fuel checks than safe mode (full fuel)
+    const safeFuelCalls = (llSafe.match(/@ss_trap_fuel/g) ?? []).length;
+    const fastFuelCalls = (llFast.match(/@ss_trap_fuel/g) ?? []).length;
+    assert.ok(fastFuelCalls <= safeFuelCalls, `${name}: fast mode should emit <= fuel checks than safe mode`);
+
+    // Header exports matching IDs
+    assert.ok(hdr.includes("ss_machine_step_fast"), `${name}: header missing ss_machine_step_fast`);
+    assert.ok(hdr.includes("#define SS_STATE_"), `${name}: header missing state ID defines`);
+  }
+});
+
+test("3. CLI `statescript compile --target llvm --emit-header` emits .ll and .h files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "statescript-llvm-cli-"));
+  try {
+    const llOut = join(dir, "gobreaker.ll");
+    const hOut = join(dir, "gobreaker.h");
+    const cli = join(process.cwd(), "src/cli.ts");
+    const stPath = join(process.cwd(), "ports/gobreaker.st");
+
+    execFileSync(process.execPath, [
+      cli,
+      "compile",
+      stPath,
+      "--target",
+      "llvm",
+      "--mode",
+      "fast",
+      "-o",
+      llOut,
+      "--emit-header",
+      hOut,
+    ]);
+
+    const ll = readFileSync(llOut, "utf8");
+    const h = readFileSync(hOut, "utf8");
+    assert.ok(ll.includes("mode=fast, fuel=loops"));
+    assert.ok(ll.includes("define i32 @ss_machine_step_fast"));
+    assert.ok(h.includes("#define SS_EVENT_ALLOW"));
+    assert.ok(h.includes("#define SS_EVENT_REPORT"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("4. Native Full-LTO LLVM compilation & live execution (runs automatically once clang is installed)", (t) => {
+  const tc = detectLlvmToolchain();
+  if (!tc.available) {
+    t.skip(`clang not installed yet — install with: ${tc.installHint}`);
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "statescript-native-run-"));
+  try {
+    // Compile gobreaker.st to a real native executable with Full LTO (-O3 -flto=full) and verify live behavior!
+    const src = readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8");
+    const { checked } = compile(src, { baseDir: join(process.cwd(), "ports") });
+    const exePath = join(dir, "gobreaker_test");
+    const driverC = `
+#include <assert.h>
+#include <stdio.h>
+#include "machine.h"
+
+int main(void) {
+  SsMachine* m = ss_machine_new(1000000, 1);
+  ss_machine_set_input_max_requests(m, ss_box_f64(2.0));
+  ss_machine_set_input_failure_threshold(m, ss_box_f64(3.0));
+  ss_machine_start(m);
+
+  /* 3 consecutive failures trip the circuit breaker from closed -> open! */
+  for (int i = 0; i < 3; i++) {
+    assert(ss_machine_step_fast(m, SS_EVENT_ALLOW, NULL, 0) == 1);
+    SsVal rargs[2] = { ss_box_f64(1.0), SS_FALSE };
+    assert(ss_machine_step_fast(m, SS_EVENT_REPORT, rargs, 2) == 1);
+  }
+  SsRtHeader* h = (SsRtHeader*)m;
+  assert(h->state_id == SS_STATE_OPEN);
+  printf("OK_NATIVE_GOBREAKER state=%d\\n", h->state_id);
+  ss_machine_free(m);
+  return 0;
+}
+`;
+    buildNativeBinary(checked, {
+      mode: "fast",
+      kind: "exe",
+      outPath: exePath,
+      driverCSource: driverC,
+    });
+    const out = execFileSync(exePath, { encoding: "utf8" }).trim();
+    assert.ok(out.startsWith("OK_NATIVE_GOBREAKER"), `Unexpected native output: ${out}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
