@@ -32,17 +32,17 @@ Measured on the exact same Linux x86_64 machine: **OG upstream JS/TS (V8)** vs. 
 
 | Library | Workload | OG (µs) | WASM Safe (µs) | WASM Fast (µs) | **LLVM Native (µs)** | **LLVM ops/s** | **LLVM vs OG** | **Native Bin** |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| **`gobreaker`** *(JS ref)* | `allow + report(ok)` | 0.05 | 6.41 | 1.66 | **0.055** | **18,338,193** | ~1.1× | **17 KB** |
-| **`token-bucket`** | `try_remove(1)` | 0.16 | 6.47 | 3.93 | **0.086** | **11,628,718** | **1.9× FASTER** | **22 KB** |
-| **`node-retry`** | compute 5-step backoff | 0.83 | 10.18 | 9.76 | **0.480** | **2,081,451** | **1.7× FASTER** | **15 KB** |
-| **`cookie`** | `parseCookie` (4 pairs) | 1.20 | 6.33 | 6.36 | **0.652** | **1,533,491** | **1.8× FASTER** | **22 KB** |
-| **`eventsource-parser`** | feed 1 SSE event | 0.50 | 19.49 | 16.33 | **2.040** | **490,208** | 4.1× | **29 KB** |
-| **`redis-parser`** | parse `*3 SET key value` | 0.83 | 22.43 | 19.13 | **2.308** | **433,350** | 2.8× | **30 KB** |
-| **`dotenv`** | parse 4-key `.env` | 3.51 | 22.88 | 21.37 | **2.989** | **334,608** | **1.2× FASTER** | **31 KB** |
-| **`compare-versions`** | `compare + satisfies` | 6.28 | 99.88 | 78.03 | **6.683** | **149,634** | ~1.06× | **39 KB** |
-| **`quick-lru`** | `set + get` (cap=32) | 0.62 | 54.98 | 48.76 | **6.804** | **146,976** | 11.0× | **30 KB** |
-| **`ini`** | decode 6-line INI | 12.11 | 61.17 | 78.22 | **8.827** | **113,282** | **1.4× FASTER** | **36 KB** |
+| **`gobreaker`** *(JS ref)* | `allow + report(ok)` | 0.05 | 6.41 | 1.66 | **0.031** | **32,309,134** | **1.6× FASTER** | **16 KB** |
+| **`token-bucket`** | `try_remove(1)` | 0.16 | 6.47 | 3.93 | **0.066** | **15,218,615** | **2.4× FASTER** | **17 KB** |
+| **`node-retry`** | compute 5-step backoff | 0.83 | 10.18 | 9.76 | **0.327** | **3,060,837** | **2.5× FASTER** | **13 KB** |
+| **`cookie`** | `parseCookie` (4 pairs) | 1.20 | 6.33 | 6.36 | **0.514** | **1,944,118** | **2.3× FASTER** | **21 KB** |
+| **`eventsource-parser`** | feed 1 SSE event | 0.50 | 19.49 | 16.33 | **1.399** | **714,652** | 2.80× | **26 KB** |
+| **`redis-parser`** | parse `*3 SET key value` | 0.83 | 22.43 | 19.13 | **1.450** | **689,463** | 1.75× | **27 KB** |
+| **`dotenv`** | parse 4-key `.env` | 3.51 | 22.88 | 21.37 | **1.527** | **654,747** | **2.3× FASTER** | **30 KB** |
+| **`quick-lru`** | `set + get` (cap=32) | 0.62 | 54.98 | 48.76 | **2.274** | **439,764** | 3.67× | **31 KB** |
+| **`compare-versions`** | `compare + satisfies` | 6.28 | 99.88 | 78.03 | **4.630** | **215,985** | **1.4× FASTER** | **32 KB** |
+| **`ini`** | decode 6-line INI | 12.11 | 61.17 | 78.22 | **5.380** | **185,867** | **2.3× FASTER** | **34 KB** |
 
-*(In full audited WASM `safe` mode with invariants + SHA-256 hash-chained journal enabled, `token-bucket` sustains **156,597 ops/s** and `gobreaker` sustains **125,484 ops/s**. LLVM Native binaries are **7×–46× faster** than WASM Fast and **beat V8 JS/TS outright on 5 of 10 libraries**, while matching it within ~1.06×–1.09× on 2 more!)*
+*(In full audited WASM `safe` mode with invariants + SHA-256 hash-chained journal enabled, `token-bucket` sustains **156,597 ops/s** and `gobreaker` sustains **125,484 ops/s**. LLVM Native binaries are **11×–60× faster** than WASM Fast and **beat V8 JS/TS outright on 7 of 10 libraries — by up to 2.5× faster** — in standalone 13–34 KB native binaries!)*
 
 

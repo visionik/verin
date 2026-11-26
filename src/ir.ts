@@ -310,8 +310,13 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
   }
   for (const m of checked.program.migrations) scanStmts(m.body, false, newBlock());
 
+  const numericInputNames = new Set<string>();
+  for (const inp of checked.program.inputs) {
+    if (inp.typeName === "int" || inp.typeName === "float") numericInputNames.add(inp.name);
+  }
+
   const computeBlockLocalNums = (blockId: number, validSet: Set<string>): Set<string> => {
-    const numSet = new Set<string>(validSet);
+    const numSet = new Set<string>([...validSet, ...numericInputNames]);
     if (blockId === 0) return numSet;
     const locals = blockLocalAssigns.get(blockId)!;
     const nonNum = blockNonNum.get(blockId)!;

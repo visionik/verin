@@ -18,18 +18,30 @@ const CAP_NAMESPACES = new Set([
 const SS_NULL = "18444492273895866368";   // 0xfff8000000000000ULL
 const SS_FALSE = "18444773748872577024";  // 0xfff9000000000000ULL
 const SS_TRUE = "18444773748872577025";   // 0xfff9000000000001ULL
+const SS_TAG_STR = "18445055223849287680"; // 0xfffa000000000000ULL
 
-function llvmEscapeStr(s: string): { encoded: string; byteLen: number } {
+function fnv1a32(bytes: Uint8Array): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h === 0 ? 1 : h;
+}
+
+function llvmEscapeStr(s: string): { encoded: string; byteLen: number; isAscii: boolean; hash: number } {
   const bytes = Buffer.from(s, "utf8");
   let out = "";
+  let asciiMask = 0;
   for (const b of bytes) {
+    asciiMask |= b;
     if (b >= 0x20 && b <= 0x7e && b !== 0x22 && b !== 0x5c) {
       out += String.fromCharCode(b);
     } else {
       out += "\\" + b.toString(16).padStart(2, "0").toUpperCase();
     }
   }
-  return { encoded: out + "\\00", byteLen: bytes.length };
+  return { encoded: out + "\\00", byteLen: bytes.length, isAscii: (asciiMask & 0x80) === 0, hash: fnv1a32(bytes) };
 }
 
 function llvmDouble(v: number): string {
@@ -52,24 +64,42 @@ function sanitizeSym(name: string): string {
 }
 
 class LlvmStringPool {
-  private map = new Map<string, { sym: string; byteLen: number; encoded: string }>();
-  private list: Array<{ sym: string; byteLen: number; encoded: string }> = [];
+  private map = new Map<
+    string,
+    { sym: string; sstrSym: string; byteLen: number; encoded: string; flags: number; hash: number }
+  >();
+  private list: Array<{
+    sym: string;
+    sstrSym: string;
+    byteLen: number;
+    encoded: string;
+    flags: number;
+    hash: number;
+  }> = [];
 
-  intern(s: string): { sym: string; byteLen: number } {
+  intern(s: string): { sym: string; sstrSym: string; byteLen: number; hash: number } {
     const hit = this.map.get(s);
-    if (hit) return { sym: hit.sym, byteLen: hit.byteLen };
-    const { encoded, byteLen } = llvmEscapeStr(s);
-    const sym = `@.str.${this.list.length}`;
-    const entry = { sym, byteLen, encoded };
+    if (hit) return { sym: hit.sym, sstrSym: hit.sstrSym, byteLen: hit.byteLen, hash: hit.hash };
+    const { encoded, byteLen, isAscii, hash } = llvmEscapeStr(s);
+    const id = this.list.length;
+    const sym = `@.str.${id}`;
+    const sstrSym = `@.sstr.${id}`;
+    const flags = 4 | (isAscii ? 1 : 0); // SS_STR_STATIC | SS_STR_ASCII
+    const entry = { sym, sstrSym, byteLen, encoded, flags, hash };
     this.map.set(s, entry);
     this.list.push(entry);
-    return { sym, byteLen };
+    return { sym, sstrSym, byteLen, hash };
   }
 
   emitGlobals(): string[] {
-    return this.list.map(
-      (e) => `${e.sym} = private unnamed_addr constant [${e.byteLen + 1} x i8] c"${e.encoded}", align 1`,
-    );
+    const out: string[] = [];
+    for (const e of this.list) {
+      out.push(`${e.sym} = private unnamed_addr constant [${e.byteLen + 1} x i8] c"${e.encoded}", align 1`);
+      out.push(
+        `${e.sstrSym} = private unnamed_addr constant %SsStr { i32 1, i32 ${e.byteLen}, i32 ${e.flags}, i32 ${e.hash}, ptr ${e.sym} }, align 8`,
+      );
+    }
+    return out;
   }
 }
 
@@ -230,9 +260,11 @@ class LlvmFnBuilder {
   }
 
   emitStrLit(s: string): string {
-    const { sym, byteLen } = this.strings.intern(s);
+    const { sstrSym } = this.strings.intern(s);
+    const pi = this.fresh("sp");
     const res = this.fresh("str");
-    this.emit(`${res} = call i64 @ss_str_lit(ptr %m, ptr ${sym}, i32 ${byteLen})`);
+    this.emit(`${pi} = ptrtoint ptr ${sstrSym} to i64`);
+    this.emit(`${res} = or i64 ${pi}, ${SS_TAG_STR}`);
     return res;
   }
 
@@ -290,6 +322,57 @@ class LlvmFnBuilder {
           const d = this.fresh("d");
           this.emit(`${d} = call double @ss_to_int(i64 ${v})`);
           return d;
+        }
+        // Hardware LLVM math intrinsics (zero SsList allocation, single SSE/AVX instruction!)
+        if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
+          const fn = expr.callee.prop;
+          if (fn === "abs" && expr.args.length === 1) {
+            const a = this.emitNumExpr(expr.args[0]);
+            const r = this.fresh("mabs");
+            this.emit(`${r} = call double @llvm.fabs.f64(double ${a})`);
+            return r;
+          }
+          if (fn === "floor" && expr.args.length === 1) {
+            const a = this.emitNumExpr(expr.args[0]);
+            const r = this.fresh("mflr");
+            this.emit(`${r} = call double @llvm.floor.f64(double ${a})`);
+            return r;
+          }
+          if (fn === "ceil" && expr.args.length === 1) {
+            const a = this.emitNumExpr(expr.args[0]);
+            const r = this.fresh("mcl");
+            this.emit(`${r} = call double @llvm.ceil.f64(double ${a})`);
+            return r;
+          }
+          if (fn === "round" && expr.args.length === 1) {
+            const a = this.emitNumExpr(expr.args[0]);
+            const h = this.fresh("mrh");
+            const r = this.fresh("mrnd");
+            this.emit(`${h} = fadd double ${a}, 5.0e-1`);
+            this.emit(`${r} = call double @llvm.floor.f64(double ${h})`);
+            return r;
+          }
+          if (fn === "pow" && expr.args.length === 2) {
+            const a = this.emitNumExpr(expr.args[0]);
+            const b = this.emitNumExpr(expr.args[1]);
+            const r = this.fresh("mpow");
+            this.emit(`${r} = call double @llvm.pow.f64(double ${a}, double ${b})`);
+            return r;
+          }
+          if (fn === "min" && expr.args.length === 2) {
+            const a = this.emitNumExpr(expr.args[0]);
+            const b = this.emitNumExpr(expr.args[1]);
+            const r = this.fresh("mmin");
+            this.emit(`${r} = call double @llvm.minnum.f64(double ${a}, double ${b})`);
+            return r;
+          }
+          if (fn === "max" && expr.args.length === 2) {
+            const a = this.emitNumExpr(expr.args[0]);
+            const b = this.emitNumExpr(expr.args[1]);
+            const r = this.fresh("mmax");
+            this.emit(`${r} = call double @llvm.maxnum.f64(double ${a}, double ${b})`);
+            return r;
+          }
         }
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
@@ -449,6 +532,15 @@ class LlvmFnBuilder {
           this.emit(`${cmp} = fcmp ${pred} double ${l}, ${r}`);
           return cmp;
         }
+        if (expr.op === "==" || expr.op === "!=") {
+          const a = this.emitExpr(expr.left);
+          const b = this.emitExpr(expr.right);
+          const eqI = this.fresh("eqi");
+          const cmp = this.fresh("eqb");
+          this.emit(`${eqI} = call i32 @ss_val_eq_i32(i64 ${a}, i64 ${b})`);
+          this.emit(`${cmp} = icmp ${expr.op === "==" ? "ne" : "eq"} i32 ${eqI}, 0`);
+          return cmp;
+        }
         break;
       case "call":
         if (this.isNonCapMethodCall(expr)) {
@@ -593,9 +685,9 @@ class LlvmFnBuilder {
         const subj = this.fresh("subv");
         this.emit(`${p} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
         this.emit(`${subj} = load i64, ptr ${p}, align 8`);
-        const { sym, byteLen } = this.strings.intern(expr.prop);
+        const { sym, byteLen, hash } = this.strings.intern(expr.prop);
         const r = this.fresh("sp");
-        this.emit(`${r} = call i64 @ss_get_prop_lit(ptr %m, i64 ${subj}, ptr ${sym}, i32 ${byteLen})`);
+        this.emit(`${r} = call i64 @ss_get_prop_h(ptr %m, i64 ${subj}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
         return r;
       }
       case "list": {
@@ -613,16 +705,18 @@ class LlvmFnBuilder {
         return l;
       }
       case "record": {
+        const hasSpread = expr.entries.some((e) => e.spread);
+        const cap = !hasSpread && expr.entries.length <= 2 ? 4 : !hasSpread && expr.entries.length <= 5 ? 8 : 16;
         const r = this.fresh("rec");
-        this.emit(`${r} = call i64 @ss_rec_new(ptr %m)`);
+        this.emit(`${r} = call i64 @ss_rec_new_cap(ptr %m, i32 ${cap})`);
         for (const en of expr.entries) {
           if (en.spread) {
             const sv = this.emitExpr(en.value);
             this.emit(`call i64 @ss_rec_merge(ptr %m, i64 ${r}, i64 ${sv})`);
           } else {
             const val = this.emitExpr(en.value);
-            const { sym, byteLen } = this.strings.intern(en.key);
-            this.emit(`call i64 @ss_rec_set_lit(ptr %m, i64 ${r}, ptr ${sym}, i32 ${byteLen}, i64 ${val})`);
+            const { sstrSym } = this.strings.intern(en.key);
+            this.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${r}, ptr ${sstrSym}, i64 ${val})`);
           }
         }
         return r;
@@ -638,9 +732,9 @@ class LlvmFnBuilder {
           this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
           return b;
         }
-        const { sym, byteLen } = this.strings.intern(expr.prop);
+        const { sym, byteLen, hash } = this.strings.intern(expr.prop);
         const r = this.fresh("pr");
-        this.emit(`${r} = call i64 @ss_get_prop_lit(ptr %m, i64 ${obj}, ptr ${sym}, i32 ${byteLen})`);
+        this.emit(`${r} = call i64 @ss_get_prop_h(ptr %m, i64 ${obj}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
         return r;
       }
       case "index": {
@@ -702,6 +796,16 @@ class LlvmFnBuilder {
           (this.isNumeric(expr.left) || this.isNumeric(expr.right))
         ) {
           return this.emitBoxBool(this.emitBoolExpr(expr));
+        }
+        if (expr.op === "==" || expr.op === "!=") {
+          return this.emitBoxBool(this.emitBoolExpr(expr));
+        }
+        if (expr.op === "+" && (expr.left.kind === "string" || expr.right.kind === "string")) {
+          const a = this.emitExpr(expr.left);
+          const b = this.emitExpr(expr.right);
+          const r = this.fresh("cat");
+          this.emit(`${r} = call i64 @ss_str_concat(ptr %m, i64 ${a}, i64 ${b})`);
+          return r;
         }
         const a = this.emitExpr(expr.left);
         const b = this.emitExpr(expr.right);
@@ -845,8 +949,24 @@ class LlvmFnBuilder {
       }
     }
 
-    // `math.*` direct runtime call
+    // `math.*` direct LLVM hardware intrinsics (zero SsList alloc!)
     if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
+      const fn = expr.callee.prop;
+      if (
+        (fn === "abs" || fn === "floor" || fn === "ceil" || fn === "round") &&
+        expr.args.length === 1
+      ) {
+        const d = this.emitNumExpr(expr);
+        const b = this.fresh("mb");
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if ((fn === "pow" || fn === "min" || fn === "max") && expr.args.length === 2) {
+        const d = this.emitNumExpr(expr);
+        const b = this.fresh("mb");
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
       const argsL = this.fresh("margs");
       this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
       for (const a of expr.args) {
@@ -943,6 +1063,86 @@ class LlvmFnBuilder {
         const k = this.emitExpr(expr.args[0]);
         const r = this.fresh("rd");
         this.emit(`${r} = call i64 @ss_rec_del_dyn(ptr %m, i64 ${obj}, i64 ${k})`);
+        return r;
+      }
+      if (m === "lower" && expr.args.length === 0) {
+        const r = this.fresh("lw");
+        this.emit(`${r} = call i64 @ss_str_lower(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "upper" && expr.args.length === 0) {
+        const r = this.fresh("up");
+        this.emit(`${r} = call i64 @ss_str_upper(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "replace" && expr.args.length === 2) {
+        const f = this.emitExpr(expr.args[0]);
+        const t = this.emitExpr(expr.args[1]);
+        const r = this.fresh("rp");
+        this.emit(`${r} = call i64 @ss_str_replace(ptr %m, i64 ${obj}, i64 ${f}, i64 ${t})`);
+        return r;
+      }
+      if (m === "before" && expr.args.length === 1) {
+        const d = this.emitExpr(expr.args[0]);
+        const r = this.fresh("bf");
+        this.emit(`${r} = call i64 @ss_str_before(ptr %m, i64 ${obj}, i64 ${d})`);
+        return r;
+      }
+      if (m === "after" && expr.args.length === 1) {
+        const d = this.emitExpr(expr.args[0]);
+        const r = this.fresh("af");
+        this.emit(`${r} = call i64 @ss_str_after(ptr %m, i64 ${obj}, i64 ${d})`);
+        return r;
+      }
+      if (m === "uriEncode" && expr.args.length === 0) {
+        const r = this.fresh("ue");
+        this.emit(`${r} = call i64 @ss_str_uri_encode(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "uriDecode" && expr.args.length === 0) {
+        const r = this.fresh("ud");
+        this.emit(`${r} = call i64 @ss_str_uri_decode(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "isInt" && expr.args.length === 0) {
+        const c = this.fresh("ii");
+        const b = this.fresh("b");
+        this.emit(`${c} = call i32 @ss_str_is_int(ptr %m, i64 ${obj})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (m === "matches" && expr.args.length === 1) {
+        const p = this.emitExpr(expr.args[0]);
+        const c = this.fresh("mt");
+        const b = this.fresh("b");
+        this.emit(`${c} = call i32 @ss_str_matches(ptr %m, i64 ${obj}, i64 ${p})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (m === "join" && expr.args.length === 1) {
+        const sep = this.emitExpr(expr.args[0]);
+        const r = this.fresh("jn");
+        this.emit(`${r} = call i64 @ss_list_join(ptr %m, i64 ${obj}, i64 ${sep})`);
+        return r;
+      }
+      if (m === "reverse" && expr.args.length === 0) {
+        const r = this.fresh("rv");
+        this.emit(`${r} = call i64 @ss_list_reverse(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "keys" && expr.args.length === 0) {
+        const r = this.fresh("ks");
+        this.emit(`${r} = call i64 @ss_rec_keys(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "values" && expr.args.length === 0) {
+        const r = this.fresh("vs");
+        this.emit(`${r} = call i64 @ss_rec_values(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "entries" && expr.args.length === 0) {
+        const r = this.fresh("es");
+        this.emit(`${r} = call i64 @ss_rec_entries(ptr %m, i64 ${obj})`);
         return r;
       }
       // Generic method fallback (`lower`, `upper`, `replace`, `join`, `before`, `after`, `uriEncode`, `uriDecode`, etc.)
@@ -1104,17 +1304,17 @@ class LlvmFnBuilder {
           this.emit(`${cur} = load i1, ptr ${okSlot}, align 1`);
           this.emitTerm(`br i1 ${cur}, label %${chkLbl}, label %${nextLbl}`);
           this.label(chkLbl);
-          const { sym, byteLen } = this.strings.intern(f.key);
+          const { sym, byteLen, hash } = this.strings.intern(f.key);
           const hasI = this.fresh("hp");
           const hasB = this.fresh("hpb");
           const fLbl = this.freshLabel("prec_f");
           const failLbl = this.freshLabel("prec_fail");
-          this.emit(`${hasI} = call i32 @ss_has_prop_lit(i64 ${valReg}, ptr ${sym}, i32 ${byteLen})`);
+          this.emit(`${hasI} = call i32 @ss_has_prop_h(i64 ${valReg}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
           this.emit(`${hasB} = icmp ne i32 ${hasI}, 0`);
           this.emitTerm(`br i1 ${hasB}, label %${fLbl}, label %${failLbl}`);
           this.label(fLbl);
           const fv = this.fresh("fv");
-          this.emit(`${fv} = call i64 @ss_get_prop_lit(ptr %m, i64 ${valReg}, ptr ${sym}, i32 ${byteLen})`);
+          this.emit(`${fv} = call i64 @ss_get_prop_h(ptr %m, i64 ${valReg}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
           const fm = this.emitPatternMatch(fv, f.pattern);
           this.emit(`store i1 ${fm}, ptr ${okSlot}, align 1`);
           this.emitTerm(`br label %${nextLbl}`);
@@ -1274,6 +1474,47 @@ class LlvmFnBuilder {
               this.emit(`store double ${nxt}, ptr ${p}, align 8`);
             }
           } else {
+            // O(1) in-place CoW fast paths for self-updating durable records & lists!
+            if (stmt.op === "=" && this.isNonCapMethodCall(stmt.value)) {
+              const calleeObj = stmt.value.callee.object;
+              const m = stmt.value.callee.prop;
+              if (calleeObj.kind === "ident" && calleeObj.name === stmt.name) {
+                if (m === "set" && stmt.value.args.length === 2) {
+                  const k = this.emitExpr(stmt.value.args[0]);
+                  const v = this.emitExpr(stmt.value.args[1]);
+                  this.emit(`call void @ss_rec_set_durable(ptr %m, ptr ${p}, i64 ${k}, i64 ${v})`);
+                  return;
+                }
+                if (m === "del" && stmt.value.args.length === 1) {
+                  const k = this.emitExpr(stmt.value.args[0]);
+                  this.emit(`call void @ss_rec_del_durable(ptr %m, ptr ${p}, i64 ${k})`);
+                  return;
+                }
+                if (
+                  m === "slice" &&
+                  stmt.value.args.length === 1 &&
+                  stmt.value.args[0].kind === "int" &&
+                  stmt.value.args[0].value === 1
+                ) {
+                  this.emit(`call void @ss_list_slice1_durable(ptr %m, ptr ${p})`);
+                  return;
+                }
+              }
+            }
+            if (
+              stmt.op === "=" &&
+              stmt.value.kind === "list" &&
+              stmt.value.items.length === 2 &&
+              stmt.value.items[0].kind === "spread" &&
+              stmt.value.items[0].expr.kind === "ident" &&
+              stmt.value.items[0].expr.name === stmt.name &&
+              stmt.value.items[1].kind !== "spread"
+            ) {
+              const item = this.emitExpr(stmt.value.items[1]);
+              this.emit(`call void @ss_list_append_durable(ptr %m, ptr ${p}, i64 ${item})`);
+              return;
+            }
+
             let valReg: string;
             if (stmt.op === "=") {
               valReg = this.emitExpr(stmt.value);
@@ -1292,14 +1533,30 @@ class LlvmFnBuilder {
         return;
       }
       case "emit": {
-        const argsL = this.fresh("eargs");
-        this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
-        for (const a of stmt.args) {
-          const av = this.emitExpr(a);
-          this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
-        }
         const { sym, byteLen } = this.strings.intern(stmt.port);
-        this.emit(`call void @ss_emit_event(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${argsL})`);
+        if (stmt.args.length === 0) {
+          this.emit(`call void @ss_emit0(ptr %m, ptr ${sym}, i32 ${byteLen})`);
+        } else if (stmt.args.length === 1) {
+          const a0 = this.emitExpr(stmt.args[0]);
+          this.emit(`call void @ss_emit1(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0})`);
+        } else if (stmt.args.length === 2) {
+          const a0 = this.emitExpr(stmt.args[0]);
+          const a1 = this.emitExpr(stmt.args[1]);
+          this.emit(`call void @ss_emit2(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1})`);
+        } else if (stmt.args.length === 3) {
+          const a0 = this.emitExpr(stmt.args[0]);
+          const a1 = this.emitExpr(stmt.args[1]);
+          const a2 = this.emitExpr(stmt.args[2]);
+          this.emit(`call void @ss_emit3(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1}, i64 ${a2})`);
+        } else {
+          const argsL = this.fresh("eargs");
+          this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+          for (const a of stmt.args) {
+            const av = this.emitExpr(a);
+            this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+          }
+          this.emit(`call void @ss_emit_event(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${argsL})`);
+        }
         return;
       }
       case "transition": {
@@ -1861,6 +2118,7 @@ entry:
     `; StateScript LLVM IR (opaque pointers, version=${ir.version}, mode=${ir.mode}, fuel=${ir.fuelMetering})`,
     options.targetTriple ? `target triple = "${options.targetTriple}"` : `; target triple = native host`,
     ``,
+    `%SsStr = type { i32, i32, i32, i32, ptr }`,
     `%SsArena = type { ptr, ptr }`,
     `%SsEmitBuf = type { ptr, i32, i32 }`,
     `%SsRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %SsArena, %SsEmitBuf, ptr, i32, i32 }`,
@@ -1872,6 +2130,12 @@ entry:
     `declare ptr @calloc(i64, i64)`,
     `declare void @free(ptr)`,
     `declare i1 @llvm.expect.i1(i1, i1)`,
+    `declare double @llvm.fabs.f64(double)`,
+    `declare double @llvm.floor.f64(double)`,
+    `declare double @llvm.ceil.f64(double)`,
+    `declare double @llvm.pow.f64(double, double)`,
+    `declare double @llvm.minnum.f64(double, double)`,
+    `declare double @llvm.maxnum.f64(double, double)`,
     `declare void @ss_rt_init(ptr, i32, i32, i8)`,
     `declare void @ss_rt_reset_step(ptr)`,
     `declare void @ss_rt_destroy(ptr)`,
@@ -1883,6 +2147,10 @@ entry:
     `declare void @ss_trap_invariant(ptr, i32) cold noreturn`,
     `declare i64 @ss_promote(ptr, i64)`,
     `declare void @ss_store_durable(ptr, ptr, i64)`,
+    `declare void @ss_rec_set_durable(ptr, ptr, i64, i64)`,
+    `declare void @ss_rec_del_durable(ptr, ptr, i64)`,
+    `declare void @ss_list_append_durable(ptr, ptr, i64)`,
+    `declare void @ss_list_slice1_durable(ptr, ptr)`,
     `declare i64 @ss_str_lit(ptr, ptr, i32)`,
     `declare i64 @ss_str_concat(ptr, i64, i64)`,
     `declare i32 @ss_str_index_of(ptr, i64, i64, i32)`,
@@ -1893,6 +2161,13 @@ entry:
     `declare i32 @ss_str_char_code(ptr, i64, i32)`,
     `declare i64 @ss_str_trim(ptr, i64)`,
     `declare i64 @ss_str_split(ptr, i64, i64)`,
+    `declare i64 @ss_str_lower(ptr, i64)`,
+    `declare i64 @ss_str_upper(ptr, i64)`,
+    `declare i64 @ss_str_replace(ptr, i64, i64, i64)`,
+    `declare i64 @ss_str_before(ptr, i64, i64)`,
+    `declare i64 @ss_str_after(ptr, i64, i64)`,
+    `declare i64 @ss_str_uri_encode(ptr, i64)`,
+    `declare i64 @ss_str_uri_decode(ptr, i64)`,
     `declare i32 @ss_str_is_int(ptr, i64)`,
     `declare i32 @ss_str_matches(ptr, i64, i64)`,
     `declare i64 @ss_json_encode(ptr, i64)`,
@@ -1905,16 +2180,26 @@ entry:
     `declare i32 @ss_is_list(i64)`,
     `declare i32 @ss_iter_len(i64)`,
     `declare i64 @ss_iter_get(i64, i32)`,
+    `declare i64 @ss_list_join(ptr, i64, i64)`,
+    `declare i64 @ss_list_reverse(ptr, i64)`,
     `declare i64 @ss_rec_new(ptr)`,
+    `declare i64 @ss_rec_new_cap(ptr, i32)`,
     `declare i64 @ss_rec_set_lit(ptr, i64, ptr, i32, i64)`,
+    `declare i64 @ss_rec_set_sstr(ptr, i64, ptr, i64)`,
     `declare i64 @ss_rec_set_dyn(ptr, i64, i64, i64)`,
     `declare i64 @ss_rec_del_dyn(ptr, i64, i64)`,
     `declare i64 @ss_rec_merge(ptr, i64, i64)`,
     `declare i32 @ss_is_record(i64)`,
     `declare i32 @ss_has_prop_lit(i64, ptr, i32)`,
+    `declare i32 @ss_has_prop_h(i64, ptr, i32, i32)`,
     `declare i64 @ss_get_prop_lit(ptr, i64, ptr, i32)`,
+    `declare i64 @ss_get_prop_h(ptr, i64, ptr, i32, i32)`,
     `declare i64 @ss_get_index(ptr, i64, i64)`,
+    `declare i64 @ss_rec_keys(ptr, i64)`,
+    `declare i64 @ss_rec_values(ptr, i64)`,
+    `declare i64 @ss_rec_entries(ptr, i64)`,
     `declare i32 @ss_val_len(i64)`,
+    `declare i32 @ss_val_eq_i32(i64, i64)`,
     `declare i32 @ss_val_has(ptr, i64, i64)`,
     `declare i64 @ss_bin_op(ptr, i32, i64, i64)`,
     `declare i64 @ss_un_op(ptr, i32, i64)`,
@@ -1922,6 +2207,10 @@ entry:
     `declare i64 @ss_range_new(ptr, i64, i64, i32)`,
     `declare i64 @ss_event_arg(ptr, i32)`,
     `declare void @ss_emit_event(ptr, ptr, i32, i64)`,
+    `declare void @ss_emit0(ptr, ptr, i32)`,
+    `declare void @ss_emit1(ptr, ptr, i32, i64)`,
+    `declare void @ss_emit2(ptr, ptr, i32, i64, i64)`,
+    `declare void @ss_emit3(ptr, ptr, i32, i64, i64, i64)`,
     `declare void @ss_transition(ptr, i32, i64)`,
     `declare void @ss_finish(ptr, i32, i64)`,
     `declare i64 @ss_math_call(ptr, ptr, i32, i64)`,

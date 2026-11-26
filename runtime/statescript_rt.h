@@ -135,9 +135,13 @@ int32_t ss_is_truthy(SsVal v);
 void ss_trap_fuel(SsRtHeader* h) __attribute__((cold, noreturn));
 void ss_trap_invariant(SsRtHeader* h, int32_t idx) __attribute__((cold, noreturn));
 
-/* Durable promotion & release (copies arena values to heap and releases overwritten heap slots) */
+/* Durable promotion, release & O(1) in-place CoW mutations */
 SsVal ss_promote(SsRtHeader* h, SsVal v);
 void ss_store_durable(SsRtHeader* h, SsVal* slot, SsVal v);
+void ss_rec_set_durable(SsRtHeader* h, SsVal* slot, SsVal key, SsVal val);
+void ss_rec_del_durable(SsRtHeader* h, SsVal* slot, SsVal key);
+void ss_list_append_durable(SsRtHeader* h, SsVal* slot, SsVal item);
+void ss_list_slice1_durable(SsRtHeader* h, SsVal* slot);
 
 /* Strings (zero-copy slices + SIMD memchr scanning) */
 SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len);
@@ -175,13 +179,17 @@ SsVal ss_list_join(SsRtHeader* h, SsVal list, SsVal sep);
 SsVal ss_list_reverse(SsRtHeader* h, SsVal v);
 
 SsVal ss_rec_new(SsRtHeader* h);
+SsVal ss_rec_new_cap(SsRtHeader* h, uint32_t cap);
 SsVal ss_rec_set_lit(SsRtHeader* h, SsVal rec, const char* k, uint32_t klen, SsVal val);
+SsVal ss_rec_set_sstr(SsRtHeader* h, SsVal rec, SsStr* key, SsVal val);
 SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rec, SsVal key, SsVal val);
 SsVal ss_rec_del_dyn(SsRtHeader* h, SsVal rec, SsVal key);
 SsVal ss_rec_merge(SsRtHeader* h, SsVal rec, SsVal src);
 int32_t ss_is_record(SsVal v);
 int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen);
+int32_t ss_has_prop_h(SsVal obj, const char* k, uint32_t klen, uint32_t hash);
 SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen);
+SsVal ss_get_prop_h(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen, uint32_t hash);
 SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx);
 SsVal ss_rec_keys(SsRtHeader* h, SsVal obj);
 SsVal ss_rec_values(SsRtHeader* h, SsVal obj);
@@ -189,15 +197,20 @@ SsVal ss_rec_entries(SsRtHeader* h, SsVal obj);
 
 /* Polymorphic operators & builtins */
 int32_t ss_val_len(SsVal v);
+int32_t ss_val_eq_i32(SsVal a, SsVal b);
 int32_t ss_val_has(SsRtHeader* h, SsVal obj, SsVal key);
 SsVal ss_bin_op(SsRtHeader* h, int32_t op, SsVal a, SsVal b);
 SsVal ss_un_op(SsRtHeader* h, int32_t op, SsVal a);
 int32_t ss_in_range(SsVal v, double start, double end, int32_t inclusive);
 SsVal ss_range_new(SsRtHeader* h, SsVal start, SsVal end, int32_t inclusive);
 
-/* Machine control & emits */
+/* Machine control & zero-alloc emits */
 SsVal ss_event_arg(SsRtHeader* h, uint32_t idx);
 void ss_emit_event(SsRtHeader* h, const char* port, uint32_t port_len, SsVal args_list);
+void ss_emit0(SsRtHeader* h, const char* port, uint32_t port_len);
+void ss_emit1(SsRtHeader* h, const char* port, uint32_t port_len, SsVal a0);
+void ss_emit2(SsRtHeader* h, const char* port, uint32_t port_len, SsVal a0, SsVal a1);
+void ss_emit3(SsRtHeader* h, const char* port, uint32_t port_len, SsVal a0, SsVal a1, SsVal a2);
 void ss_transition(SsRtHeader* h, int32_t target_id, SsVal args_list);
 void ss_finish(SsRtHeader* h, int32_t final_id, SsVal result);
 SsVal ss_math_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal args_list);
