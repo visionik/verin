@@ -48,6 +48,8 @@ export interface CapabilityManifest {
   grammars: CompiledGrammar[];
   machines: Array<{ name: string; contract?: string; params: string[] }>;
   invariantCount: number;
+  eventuallyCount: number;
+  ensureCount: number;
   initialState: string;
   finalStates: string[];
   states: StateManifestEntry[];
@@ -469,6 +471,8 @@ export function check(rawProgram: Program): CheckedProgram {
     checkExpr(sec.init);
   }
   for (const inv of effectiveProgram.invariants) checkExpr(inv);
+  for (const ev of effectiveProgram.eventuallyProps) checkExpr(ev);
+  for (const ens of effectiveProgram.ensures) checkExpr(ens);
 
   const acceptNames = effectiveProgram.accepts.map((a) => a.name);
 
@@ -574,6 +578,8 @@ export function check(rawProgram: Program): CheckedProgram {
       params: m.params.map((p) => p.name),
     })),
     invariantCount: effectiveProgram.invariants.length,
+    eventuallyCount: effectiveProgram.eventuallyProps.length,
+    ensureCount: effectiveProgram.ensures.length,
     initialState,
     finalStates: states.filter((s) => s.isFinal).map((s) => s.name),
     states: states.map((s) => ({

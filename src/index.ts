@@ -6,6 +6,8 @@ import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCa
 import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
 import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } from "./test-runner.ts";
 import { StreamHandle, StreamTap, type StreamStats } from "./stream.ts";
+import { verifyWasm, emitSmtLib, type VerifyOptions, type VerifyResult, type CounterexampleStep } from "./verify.ts";
+import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
 import {
   encodeFrame,
   decodeFrame,
@@ -47,6 +49,10 @@ export {
   runInlineTests,
   StreamHandle,
   StreamTap,
+  verifyWasm,
+  emitSmtLib,
+  emitLean4,
+  emitTlaPlus,
   encodeFrame,
   decodeFrame,
   compileGrammar,
@@ -88,6 +94,10 @@ export type {
   StepResult,
   SymbolIndex,
   TelemetrySink,
+  VerifyOptions,
+  VerifyResult,
+  CounterexampleStep,
+  StreamStats,
 };
 
 export interface CompileResult {

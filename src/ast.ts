@@ -28,6 +28,8 @@ export interface Program {
   frames: FrameDecl[];
   grammars: GrammarDecl[];
   invariants: Expr[];
+  eventuallyProps: Expr[];
+  ensures: Expr[];
   accepts: EventSig[];
   emits: EventSig[];
   states: StateDecl[];

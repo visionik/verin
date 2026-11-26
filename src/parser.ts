@@ -86,6 +86,8 @@ function emptyProgram(): Program {
     frames: [],
     grammars: [],
     invariants: [],
+    eventuallyProps: [],
+    ensures: [],
     accepts: [],
     emits: [],
     states: [],
@@ -218,6 +220,14 @@ class Parser {
         pendingDoc = undefined;
         this.advance();
         prog.invariants.push(this.parseExpr());
+      } else if (this.isKeyword("eventually")) {
+        pendingDoc = undefined;
+        this.advance();
+        prog.eventuallyProps.push(this.parseExpr());
+      } else if (this.isKeyword("ensure")) {
+        pendingDoc = undefined;
+        this.advance();
+        prog.ensures.push(this.parseExpr());
       } else if (this.isKeyword("accept")) {
         pendingDoc = undefined;
         this.advance();

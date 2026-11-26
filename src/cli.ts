@@ -12,6 +12,10 @@ import {
   startStdioLsp,
   generateMarkdownDocs,
   runInlineTests,
+  verifyWasm,
+  emitSmtLib,
+  emitLean4,
+  emitTlaPlus,
   type Snapshot,
 } from "./index.ts";
 
@@ -21,7 +25,9 @@ function usage(): never {
       "Usage:",
       "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]]",
       "  statescript check <file.st>",
-      "  statescript compile <file.st> -o <out.wasm>",
+      "  statescript compile <file.st> [-o out.wasm] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
+      "  statescript export <file.st> --format lean|tla|smt",
       "  statescript diagram <file.st>",
       "  statescript doc <file.st>",
       "  statescript test <file.st> [--doc]",
@@ -78,10 +84,46 @@ function runCli(cmd: string, file: string, rest: string[]): void {
   } else if (cmd === "compile") {
     const outIdx = rest.indexOf("-o");
     const outPath = outIdx >= 0 ? rest[outIdx + 1] : file.replace(/\.st$/, ".wasm");
+    const leanIdx = rest.indexOf("--emit-lean");
+    const tlaIdx = rest.indexOf("--emit-tla");
+    const smtIdx = rest.indexOf("--emit-smt");
     const src = readFileSync(file, "utf8");
-    const { wasm } = compile(src);
+    const { wasm, checked } = compile(src);
     writeFileSync(outPath, wasm);
     console.log(`Compiled ${file} -> ${outPath} (${wasm.byteLength} bytes)`);
+    if (leanIdx >= 0 && rest[leanIdx + 1]) {
+      writeFileSync(rest[leanIdx + 1], emitLean4(checked));
+      console.log(`Emitted Lean 4 -> ${rest[leanIdx + 1]}`);
+    }
+    if (tlaIdx >= 0 && rest[tlaIdx + 1]) {
+      writeFileSync(rest[tlaIdx + 1], emitTlaPlus(checked));
+      console.log(`Emitted TLA+ -> ${rest[tlaIdx + 1]}`);
+    }
+    if (smtIdx >= 0 && rest[smtIdx + 1]) {
+      writeFileSync(rest[smtIdx + 1], emitSmtLib(checked));
+      console.log(`Emitted SMT-LIB2 -> ${rest[smtIdx + 1]}`);
+    }
+  } else if (cmd === "verify") {
+    const src = readFileSync(file, "utf8");
+    const { wasm } = compile(src);
+    let maxDepth = 12;
+    let maxStates = 1500;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--depth" && rest[i + 1]) maxDepth = Number(rest[++i]);
+      if (rest[i] === "--max-states" && rest[i + 1]) maxStates = Number(rest[++i]);
+    }
+    const res = verifyWasm(wasm, { maxDepth, maxStates });
+    console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exit(1);
+  } else if (cmd === "export") {
+    const src = readFileSync(file, "utf8");
+    const { checked } = compile(src);
+    const fmtIdx = rest.indexOf("--format");
+    const fmt = fmtIdx >= 0 ? rest[fmtIdx + 1] : "lean";
+    if (fmt === "lean") process.stdout.write(emitLean4(checked));
+    else if (fmt === "tla") process.stdout.write(emitTlaPlus(checked));
+    else if (fmt === "smt") process.stdout.write(emitSmtLib(checked));
+    else throw new Error(`Unknown export format '${fmt}' (expected lean, tla, or smt)`);
   } else if (cmd === "inspect") {
     const bytes = new Uint8Array(readFileSync(file));
     console.log(JSON.stringify(readManifest(bytes), null, 2));

@@ -1,0 +1,372 @@
+import type { Expr } from "./ast.ts";
+import type { CheckedProgram } from "./checker.ts";
+import {
+  initMachine,
+  InvariantViolationError,
+  readManifest,
+  stepMachine,
+  type HostOptions,
+  type Snapshot,
+  type StepEvent,
+} from "./host.ts";
+
+export interface CounterexampleStep {
+  from: string;
+  event: string;
+  args: unknown[];
+  to?: string;
+}
+
+export interface VerifyOptions {
+  maxDepth?: number;
+  maxStates?: number;
+  inputs?: Record<string, unknown>;
+  hostOptions?: HostOptions;
+  eventDomains?: Record<string, unknown[][]>;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  statesExplored: number;
+  transitionsExplored: number;
+  terminalStates: string[];
+  exhaustive: boolean;
+  violation?: {
+    kind: "safety" | "liveness_terminal" | "liveness_cycle" | "runtime_error";
+    message: string;
+    counterexample: CounterexampleStep[];
+  };
+}
+
+interface GraphNode {
+  key: string;
+  snapshot: Snapshot;
+  depth: number;
+  eventuallySatisfied: boolean;
+  path: CounterexampleStep[];
+  outgoing: Array<{ event: string; args: unknown[]; toKey: string }>;
+}
+
+function canonicalKey(snap: Snapshot): string {
+  return JSON.stringify({
+    s: snap.state,
+    a: snap.stateArgs,
+    r: snap.rootVars,
+    v: snap.stateVars,
+    p: snap.postponed,
+    d: snap.done,
+  });
+}
+
+export function verifyWasm(wasmBytes: Uint8Array, options: VerifyOptions = {}): VerifyResult {
+  const maxDepth = options.maxDepth ?? 12;
+  const maxStates = options.maxStates ?? 1500;
+  const manifest = readManifest(wasmBytes);
+  const checkLiveness = (manifest.eventuallyCount ?? 0) > 0;
+
+  let initRes;
+  try {
+    initRes = initMachine(wasmBytes, options.inputs ?? {}, options.hostOptions ?? {});
+  } catch (err: any) {
+    return {
+      ok: false,
+      statesExplored: 1,
+      transitionsExplored: 0,
+      terminalStates: [],
+      exhaustive: false,
+      violation: {
+        kind: err instanceof InvariantViolationError ? "safety" : "runtime_error",
+        message: err?.message ?? String(err),
+        counterexample: [],
+      },
+    };
+  }
+
+  const rootKey = canonicalKey(initRes.snapshot);
+  const rootNode: GraphNode = {
+    key: rootKey,
+    snapshot: initRes.snapshot,
+    depth: 0,
+    eventuallySatisfied: initRes.eventuallySatisfied,
+    path: [],
+    outgoing: [],
+  };
+
+  const nodes = new Map<string, GraphNode>([[rootKey, rootNode]]);
+  const queue: GraphNode[] = [rootNode];
+  const terminalStates = new Set<string>();
+  let transitionsExplored = 0;
+  let truncated = false;
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.snapshot.done) {
+      terminalStates.add(cur.snapshot.state);
+      if (checkLiveness && !cur.eventuallySatisfied) {
+        return {
+          ok: false,
+          statesExplored: nodes.size,
+          transitionsExplored,
+          terminalStates: Array.from(terminalStates),
+          exhaustive: false,
+          violation: {
+            kind: "liveness_terminal",
+            message: `Liveness ('eventually') violated in terminal state '${cur.snapshot.state}'`,
+            counterexample: cur.path,
+          },
+        };
+      }
+      continue;
+    }
+
+    if (cur.depth >= maxDepth) {
+      truncated = true;
+      continue;
+    }
+
+    const candidates: StepEvent[] = [];
+    const waiting = cur.snapshot.waiting;
+    for (const tm of waiting?.timers ?? []) {
+      candidates.push({ name: tm.id, args: [] });
+    }
+    for (const evName of waiting?.events ?? []) {
+      if (evName === "*") continue;
+      const domain = options.eventDomains?.[evName];
+      if (domain && domain.length > 0) {
+        for (const args of domain) candidates.push({ name: evName, args });
+      } else {
+        candidates.push({ name: evName, args: ["v1", "v2"] });
+      }
+    }
+
+    for (const ev of candidates) {
+      const stepTrace: CounterexampleStep = {
+        from: cur.snapshot.state,
+        event: ev.name,
+        args: ev.args ?? [],
+      };
+      try {
+        const nextRes = stepMachine(wasmBytes, cur.snapshot, ev, options.hostOptions ?? {});
+        if (!nextRes.ok) continue;
+        transitionsExplored++;
+        stepTrace.to = nextRes.snapshot.state;
+        const nextKey = canonicalKey(nextRes.snapshot);
+        cur.outgoing.push({ event: ev.name, args: ev.args ?? [], toKey: nextKey });
+
+        if (!nodes.has(nextKey)) {
+          if (nodes.size >= maxStates) {
+            truncated = true;
+            continue;
+          }
+          const nextNode: GraphNode = {
+            key: nextKey,
+            snapshot: nextRes.snapshot,
+            depth: cur.depth + 1,
+            eventuallySatisfied: nextRes.eventuallySatisfied,
+            path: [...cur.path, stepTrace],
+            outgoing: [],
+          };
+          nodes.set(nextKey, nextNode);
+          queue.push(nextNode);
+        }
+      } catch (err: any) {
+        return {
+          ok: false,
+          statesExplored: nodes.size,
+          transitionsExplored: transitionsExplored + 1,
+          terminalStates: Array.from(terminalStates),
+          exhaustive: false,
+          violation: {
+            kind: err instanceof InvariantViolationError ? "safety" : "runtime_error",
+            message: err?.message ?? String(err),
+            counterexample: [...cur.path, stepTrace],
+          },
+        };
+      }
+    }
+  }
+
+  // Liveness cycle detection (livelock check): any reachable cycle where NO state satisfies `eventually`!
+  if (checkLiveness) {
+    const cycleViolation = findViolatingCycle(nodes);
+    if (cycleViolation) {
+      return {
+        ok: false,
+        statesExplored: nodes.size,
+        transitionsExplored,
+        terminalStates: Array.from(terminalStates),
+        exhaustive: !truncated,
+        violation: {
+          kind: "liveness_cycle",
+          message: `Livelock cycle detected: machine can loop forever without satisfying 'eventually'`,
+          counterexample: cycleViolation,
+        },
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    statesExplored: nodes.size,
+    transitionsExplored,
+    terminalStates: Array.from(terminalStates),
+    exhaustive: !truncated,
+  };
+}
+
+function findViolatingCycle(nodes: Map<string, GraphNode>): CounterexampleStep[] | null {
+  const color = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=on stack, 2=done
+  const stack: Array<{ node: GraphNode; via?: CounterexampleStep }> = [];
+
+  const dfs = (node: GraphNode): CounterexampleStep[] | null => {
+    if (node.eventuallySatisfied) {
+      color.set(node.key, 2);
+      return null;
+    }
+    color.set(node.key, 1);
+    for (const edge of node.outgoing) {
+      const next = nodes.get(edge.toKey);
+      if (!next || next.eventuallySatisfied) continue;
+      const c = color.get(next.key) ?? 0;
+      const step: CounterexampleStep = {
+        from: node.snapshot.state,
+        event: edge.event,
+        args: edge.args,
+        to: next.snapshot.state,
+      };
+      if (c === 1) {
+        // Found a non-eventually cycle! Return prefix path to `next` + cycle edges
+        const idx = stack.findIndex((s) => s.node.key === next.key);
+        const cycleSteps = stack
+          .slice(idx + 1)
+          .map((s) => s.via!)
+          .concat([step]);
+        return [...next.path, ...cycleSteps];
+      }
+      if (c === 0) {
+        stack.push({ node: next, via: step });
+        const hit = dfs(next);
+        stack.pop();
+        if (hit) return hit;
+      }
+    }
+    color.set(node.key, 2);
+    return null;
+  };
+
+  for (const node of nodes.values()) {
+    if ((color.get(node.key) ?? 0) === 0 && !node.eventuallySatisfied) {
+      stack.push({ node });
+      const hit = dfs(node);
+      stack.pop();
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+// ============================================================================
+// SMT-LIB2 (Z3) Exporter
+// ============================================================================
+
+export function emitSmtLib(checked: CheckedProgram): string {
+  const lines: string[] = [
+    "; Auto-generated by StateScript SMT-LIB2 backend (for Z3 / CVC5)",
+    "(set-logic ALL)",
+    "",
+  ];
+
+  // State enum datatype
+  const stateConstructors = checked.states.map((s) => `(${smtIdent(s.name)})`).join(" ");
+  lines.push(`(declare-datatypes ((State 0)) ((${stateConstructors})))`);
+  lines.push("");
+
+  // Durable variables
+  lines.push("(declare-const state State)");
+  lines.push("(declare-const state_next State)");
+  for (const v of checked.program.vars) {
+    const sort = inferSmtSort(v.init, v.typeName);
+    lines.push(`(declare-const ${smtIdent(v.name)} ${sort})`);
+    lines.push(`(declare-const ${smtIdent(v.name)}_next ${sort})`);
+  }
+  lines.push("");
+
+  // Initial state predicate
+  const initClauses = [`(= state ${smtIdent(checked.manifest.initialState)})`];
+  for (const v of checked.program.vars) {
+    initClauses.push(`(= ${smtIdent(v.name)} ${exprToSmt(v.init)})`);
+  }
+  lines.push(`(define-fun init () Bool (and ${initClauses.join(" ")}))`);
+
+  // Safety invariant (`invariant` + `ensure`)
+  const safetyExprs = [...checked.program.invariants, ...checked.program.ensures];
+  const safetyBody =
+    safetyExprs.length === 0
+      ? "true"
+      : safetyExprs.length === 1
+        ? exprToSmt(safetyExprs[0])
+        : `(and ${safetyExprs.map(exprToSmt).join(" ")})`;
+  lines.push(`(define-fun safety () Bool ${safetyBody})`);
+  lines.push("");
+
+  // Base-case check: does init satisfy safety?
+  lines.push("; Check base case: init => safety (unsat means verified!)");
+  lines.push("(assert init)");
+  lines.push("(assert (not safety))");
+  lines.push("(check-sat)");
+  return lines.join("\n") + "\n";
+}
+
+function smtIdent(name: string): string {
+  return name.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function inferSmtSort(expr: Expr, typeName?: string): string {
+  if (typeName === "bool" || expr.kind === "bool") return "Bool";
+  if (typeName === "str" || expr.kind === "string" || expr.kind === "raw") return "String";
+  return "Int";
+}
+
+function exprToSmt(expr: Expr): string {
+  switch (expr.kind) {
+    case "int":
+    case "float":
+      return expr.value < 0 ? `(- ${Math.abs(expr.value)})` : String(expr.value);
+    case "bool":
+      return expr.value ? "true" : "false";
+    case "string":
+      return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("").replace(/"/g, '""')}"`;
+    case "ident":
+      return smtIdent(expr.name);
+    case "unary":
+      return expr.op === "!" ? `(not ${exprToSmt(expr.expr)})` : `(- ${exprToSmt(expr.expr)})`;
+    case "binary": {
+      const map: Record<string, string> = {
+        "==": "=",
+        "&&": "and",
+        "||": "or",
+        "+": "+",
+        "-": "-",
+        "*": "*",
+        "<": "<",
+        "<=": "<=",
+        ">": ">",
+        ">=": ">=",
+      };
+      if (expr.op === "!=") return `(not (= ${exprToSmt(expr.left)} ${exprToSmt(expr.right)}))`;
+      const op = map[expr.op] ?? expr.op;
+      return `(${op} ${exprToSmt(expr.left)} ${exprToSmt(expr.right)})`;
+    }
+    case "call":
+      if (
+        expr.callee.kind === "ident" &&
+        (expr.callee.name === "inState" || expr.callee.name === "in_state") &&
+        expr.args[0]?.kind === "ident"
+      ) {
+        return `(= state ${smtIdent(expr.args[0].name)})`;
+      }
+      return "true";
+    default:
+      return "true";
+  }
+}

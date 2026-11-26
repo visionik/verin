@@ -1,0 +1,364 @@
+import type { Expr, Stmt } from "./ast.ts";
+import type { CheckedProgram } from "./checker.ts";
+
+// ============================================================================
+// Rung 4a: 1:1 Lean 4 Exporter (`--emit-lean`)
+// ============================================================================
+
+export function emitLean4(checked: CheckedProgram, moduleName = "StateScriptModel"): string {
+  const ns = sanitizeIdent(moduleName);
+  const lines: string[] = [
+    `/- Auto-generated 1:1 Lean 4 verification model from StateScript -/`,
+    `namespace ${ns}`,
+    "",
+  ];
+
+  // 1. State inductive
+  lines.push("inductive State where");
+  for (const st of checked.states) {
+    lines.push(`  | ${leanIdent(st.name)}`);
+  }
+  lines.push("  deriving Repr, DecidableEq");
+  lines.push("");
+
+  // 2. Event inductive
+  const events = Array.from(checked.eventIds.keys()).filter((e) => e !== "*");
+  lines.push("inductive Event where");
+  if (events.length === 0) {
+    lines.push("  | tick");
+  } else {
+    for (const ev of events) lines.push(`  | ${leanIdent(ev)}`);
+  }
+  lines.push("  deriving Repr, DecidableEq");
+  lines.push("");
+
+  // 3. Durable Context structure
+  lines.push("structure Context where");
+  if (checked.program.vars.length === 0) {
+    lines.push("  unit : Unit := ()");
+  } else {
+    for (const v of checked.program.vars) {
+      lines.push(`  ${leanIdent(v.name)} : ${inferLeanType(v.init, v.typeName)} := ${exprToLean(v.init, false)}`);
+    }
+  }
+  lines.push("  deriving Repr, DecidableEq");
+  lines.push("");
+
+  // 4. MachineState + initState
+  lines.push("structure MachineState where");
+  lines.push("  state : State");
+  lines.push("  ctx : Context");
+  lines.push("  deriving Repr, DecidableEq");
+  lines.push("");
+
+  lines.push("def initState : MachineState :=");
+  lines.push(`  { state := State.${leanIdent(checked.manifest.initialState)}, ctx := {} }`);
+  lines.push("");
+
+  // 5. Pure transition function `step : MachineState -> Event -> MachineState`
+  lines.push("def step (ms : MachineState) (ev : Event) : MachineState :=");
+  lines.push("  match ms.state, ev with");
+  for (const st of checked.states) {
+    // Group handlers by event name so multiple guarded handlers chain cleanly into `if ... else if ... else ms`!
+    const byEvent = new Map<string, typeof st.onHandlers>();
+    for (const h of st.onHandlers) {
+      if (h.event === "*") continue;
+      const list = byEvent.get(h.event) ?? [];
+      list.push(h);
+      byEvent.set(h.event, list);
+    }
+    for (const [evName, handlers] of byEvent) {
+      if (handlers.length === 1 && !handlers[0].guard) {
+        const h = handlers[0];
+        const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
+        const ctxUpdate = buildLeanCtxUpdate(h.action);
+        lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
+      } else {
+        lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} =>`);
+        let chain = "ms";
+        for (let idx = handlers.length - 1; idx >= 0; idx--) {
+          const h = handlers[idx];
+          const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
+          const ctxUpdate = buildLeanCtxUpdate(h.action);
+          const body = `{ state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`;
+          chain = h.guard ? `if ${exprToLean(h.guard, true)} then ${body} else ${chain}` : body;
+        }
+        lines.push(`      ${chain}`);
+      }
+    }
+    st.timers.forEach((tm, idx) => {
+      const evName = `__timer_${st.name}_${idx}__`;
+      const nextState = tm.target?.state ?? findTransitionTarget(tm.action) ?? st.name;
+      const ctxUpdate = buildLeanCtxUpdate(tm.action);
+      lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
+    });
+  }
+  lines.push("  | _, _ => ms");
+  lines.push("");
+
+  // 6. Safety Invariant (`invariant` + `ensure`)
+  const safetyProps = [...checked.program.invariants, ...checked.program.ensures];
+  const safetyExpr =
+    safetyProps.length === 0
+      ? "True"
+      : safetyProps.map((e) => exprToLeanProp(e)).join(" ∧ ");
+  lines.push(`def safetyInvariant (ms : MachineState) : Prop :=`);
+  lines.push(`  ${safetyExpr}`);
+  lines.push("");
+
+  // 7. Liveness Goal (`eventually`)
+  if (checked.program.eventuallyProps.length > 0) {
+    const liveExpr = checked.program.eventuallyProps.map((e) => exprToLeanProp(e)).join(" ∧ ");
+    lines.push("def livenessGoal (ms : MachineState) : Prop :=");
+    lines.push(`  ${liveExpr}`);
+    lines.push("");
+  }
+
+  // 8. Proof obligations
+  lines.push("theorem init_satisfies_invariant : safetyInvariant initState := by");
+  lines.push("  simp [safetyInvariant, initState]");
+  lines.push("");
+  lines.push("theorem step_preserves_invariant (ms : MachineState) (ev : Event)");
+  lines.push("    (h : safetyInvariant ms) : safetyInvariant (step ms ev) := by");
+  lines.push("  cases hs : ms.state <;> cases ev <;> simp [step, safetyInvariant, hs] at h ⊢ <;> try omega");
+  lines.push("");
+  lines.push(`end ${ns}`);
+  return lines.join("\n") + "\n";
+}
+
+// ============================================================================
+// Rung 4b: 1:1 TLA+ Exporter (`--emit-tla`)
+// ============================================================================
+
+export function emitTlaPlus(checked: CheckedProgram, moduleName = "StateScriptSpec"): string {
+  const mod = sanitizeIdent(moduleName);
+  const varNames = ["state", ...checked.program.vars.map((v) => sanitizeIdent(v.name))];
+  const lines: string[] = [
+    `---- MODULE ${mod} ----`,
+    "EXTENDS Naturals, Sequences, TLC",
+    "",
+    `VARIABLES ${varNames.join(", ")}`,
+    `vars == <<${varNames.join(", ")}>>`,
+    "",
+  ];
+
+  // Init
+  lines.push("Init ==");
+  lines.push(`  /\\ state = "${checked.manifest.initialState}"`);
+  for (const v of checked.program.vars) {
+    lines.push(`  /\\ ${sanitizeIdent(v.name)} = ${exprToTla(v.init)}`);
+  }
+  lines.push("");
+
+  // Actions
+  const actionNames: string[] = [];
+  const seenActions = new Map<string, number>();
+  const uniqueActionName = (base: string): string => {
+    const clean = sanitizeIdent(base);
+    const n = (seenActions.get(clean) ?? 0) + 1;
+    seenActions.set(clean, n);
+    return n === 1 ? clean : `${clean}_${n}`;
+  };
+  for (const st of checked.states) {
+    for (const h of st.onHandlers) {
+      if (h.event === "*") continue;
+      const act = uniqueActionName(`On_${st.name}_${h.event}`);
+      actionNames.push(act);
+      const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
+      lines.push(`${act} ==`);
+      lines.push(`  /\\ state = "${st.name}"`);
+      if (h.guard) lines.push(`  /\\ ${exprToTla(h.guard)}`);
+      lines.push(`  /\\ state' = "${nextState}"`);
+      emitTlaVarUpdates(lines, checked.program.vars.map((v) => v.name), h.action);
+      lines.push("");
+    }
+    st.timers.forEach((tm, idx) => {
+      const act = sanitizeIdent(`Timer_${st.name}_${idx}`);
+      actionNames.push(act);
+      const nextState = tm.target?.state ?? findTransitionTarget(tm.action) ?? st.name;
+      lines.push(`${act} ==`);
+      lines.push(`  /\\ state = "${st.name}"`);
+      lines.push(`  /\\ state' = "${nextState}"`);
+      emitTlaVarUpdates(lines, checked.program.vars.map((v) => v.name), tm.action);
+      lines.push("");
+    });
+  }
+
+  lines.push("Next ==");
+  if (actionNames.length === 0) {
+    lines.push("  UNCHANGED vars");
+  } else {
+    for (const act of actionNames) lines.push(`  \\/ ${act}`);
+  }
+  lines.push("");
+
+  // SafetyInv
+  const safety = [...checked.program.invariants, ...checked.program.ensures];
+  lines.push("SafetyInv ==");
+  if (safety.length === 0) lines.push("  TRUE");
+  else for (const s of safety) lines.push(`  /\\ ${exprToTla(s)}`);
+  lines.push("");
+
+  // Liveness
+  if (checked.program.eventuallyProps.length > 0) {
+    lines.push("Liveness ==");
+    for (const l of checked.program.eventuallyProps) {
+      lines.push(`  /\\ <>(${exprToTla(l)})`);
+    }
+    lines.push("");
+  }
+
+  lines.push("Spec == Init /\\ [][Next]_vars");
+  lines.push("====");
+  return lines.join("\n") + "\n";
+}
+
+function sanitizeIdent(s: string): string {
+  const clean = s.replace(/[^A-Za-z0-9_]/g, "_");
+  return /^[A-Za-z]/.test(clean) ? clean : `S_${clean}`;
+}
+
+function leanIdent(s: string): string {
+  const clean = sanitizeIdent(s);
+  const reserved = new Set(["end", "def", "match", "where", "if", "then", "else", "in", "do", "let", "return"]);
+  return reserved.has(clean) ? `${clean}_` : clean;
+}
+
+function inferLeanType(expr: Expr, typeName?: string): string {
+  if (typeName === "bool" || expr.kind === "bool") return "Bool";
+  if (typeName === "str" || expr.kind === "string" || expr.kind === "raw") return "String";
+  return "Int";
+}
+
+function findTransitionTarget(stmts: Stmt[]): string | undefined {
+  for (const s of stmts) {
+    if (s.kind === "transition") return s.target.state;
+    if (s.kind === "if") {
+      const t = findTransitionTarget(s.thenBranch) ?? findTransitionTarget(s.elseBranch);
+      if (t) return t;
+    }
+  }
+  return undefined;
+}
+
+function buildLeanCtxUpdate(stmts: Stmt[]): string {
+  const updates: string[] = [];
+  for (const s of stmts) {
+    if (s.kind === "assign") {
+      const k = leanIdent(s.name);
+      if (s.op === "=") updates.push(`${k} := ${exprToLean(s.value, true)}`);
+      else if (s.op === "+=") updates.push(`${k} := ms.ctx.${k} + ${exprToLean(s.value, true)}`);
+      else if (s.op === "-=") updates.push(`${k} := ms.ctx.${k} - ${exprToLean(s.value, true)}`);
+    }
+  }
+  return updates.length === 0 ? "ms.ctx" : `{ ms.ctx with ${updates.join(", ")} }`;
+}
+
+function exprToLean(expr: Expr, useCtx: boolean): string {
+  switch (expr.kind) {
+    case "int":
+    case "float":
+      return String(Math.trunc(expr.value));
+    case "bool":
+      return expr.value ? "true" : "false";
+    case "string":
+      return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
+    case "ident":
+      return useCtx ? `ms.ctx.${leanIdent(expr.name)}` : leanIdent(expr.name);
+    case "unary":
+      return expr.op === "!" ? `(!${exprToLean(expr.expr, useCtx)})` : `(-${exprToLean(expr.expr, useCtx)})`;
+    case "binary":
+      return `(${exprToLean(expr.left, useCtx)} ${expr.op} ${exprToLean(expr.right, useCtx)})`;
+    case "call":
+      if (
+        expr.callee.kind === "ident" &&
+        (expr.callee.name === "inState" || expr.callee.name === "in_state") &&
+        expr.args[0]?.kind === "ident"
+      ) {
+        return `(ms.state == State.${leanIdent(expr.args[0].name)})`;
+      }
+      return "true";
+    default:
+      return "true";
+  }
+}
+
+function exprToLeanProp(expr: Expr): string {
+  switch (expr.kind) {
+    case "bool":
+      return expr.value ? "True" : "False";
+    case "unary":
+      return expr.op === "!" ? `¬(${exprToLeanProp(expr.expr)})` : `(-${exprToLean(expr.expr, true)})`;
+    case "binary": {
+      if (expr.op === "&&") return `(${exprToLeanProp(expr.left)} ∧ ${exprToLeanProp(expr.right)})`;
+      if (expr.op === "||") return `(${exprToLeanProp(expr.left)} ∨ ${exprToLeanProp(expr.right)})`;
+      if (expr.op === "==") return `(${exprToLean(expr.left, true)} = ${exprToLean(expr.right, true)})`;
+      if (expr.op === "!=") return `(${exprToLean(expr.left, true)} ≠ ${exprToLean(expr.right, true)})`;
+      return `(${exprToLean(expr.left, true)} ${expr.op} ${exprToLean(expr.right, true)})`;
+    }
+    case "call":
+      if (
+        expr.callee.kind === "ident" &&
+        (expr.callee.name === "inState" || expr.callee.name === "in_state") &&
+        expr.args[0]?.kind === "ident"
+      ) {
+        return `(ms.state = State.${leanIdent(expr.args[0].name)})`;
+      }
+      return "True";
+    case "ident":
+      return `(ms.ctx.${leanIdent(expr.name)} = true)`;
+    default:
+      return "True";
+  }
+}
+
+function emitTlaVarUpdates(lines: string[], allVars: string[], stmts: Stmt[]): void {
+  const modified = new Map<string, string>();
+  for (const s of stmts) {
+    if (s.kind === "assign") {
+      const k = sanitizeIdent(s.name);
+      if (s.op === "=") modified.set(k, exprToTla(s.value));
+      else if (s.op === "+=") modified.set(k, `${k} + ${exprToTla(s.value)}`);
+      else if (s.op === "-=") modified.set(k, `${k} - ${exprToTla(s.value)}`);
+    }
+  }
+  const unchanged: string[] = [];
+  for (const raw of allVars) {
+    const k = sanitizeIdent(raw);
+    if (modified.has(k)) lines.push(`  /\\ ${k}' = ${modified.get(k)}`);
+    else unchanged.push(k);
+  }
+  if (unchanged.length === 1) lines.push(`  /\\ UNCHANGED ${unchanged[0]}`);
+  else if (unchanged.length > 1) lines.push(`  /\\ UNCHANGED <<${unchanged.join(", ")}>>`);
+}
+
+function exprToTla(expr: Expr): string {
+  switch (expr.kind) {
+    case "int":
+    case "float":
+      return String(Math.trunc(expr.value));
+    case "bool":
+      return expr.value ? "TRUE" : "FALSE";
+    case "string":
+      return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
+    case "ident":
+      return sanitizeIdent(expr.name);
+    case "unary":
+      return expr.op === "!" ? `~(${exprToTla(expr.expr)})` : `(-${exprToTla(expr.expr)})`;
+    case "binary": {
+      const map: Record<string, string> = { "==": "=", "!=": "#", "&&": "/\\", "||": "\\/" };
+      return `(${exprToTla(expr.left)} ${map[expr.op] ?? expr.op} ${exprToTla(expr.right)})`;
+    }
+    case "call":
+      if (
+        expr.callee.kind === "ident" &&
+        (expr.callee.name === "inState" || expr.callee.name === "in_state") &&
+        expr.args[0]?.kind === "ident"
+      ) {
+        return `(state = "${expr.args[0].name}")`;
+      }
+      return "TRUE";
+    default:
+      return "TRUE";
+  }
+}

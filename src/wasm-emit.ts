@@ -574,8 +574,12 @@ class FnBuilder {
         return;
       }
       case "call": {
-        // Built-in `in_state(stateName)` predicate for invariants!
-        if (expr.callee.kind === "ident" && expr.callee.name === "in_state" && expr.args.length === 1) {
+        // Built-in `inState(stateName)` / `in_state(stateName)` predicate for invariants & eventually!
+        if (
+          expr.callee.kind === "ident" &&
+          (expr.callee.name === "inState" || expr.callee.name === "in_state") &&
+          expr.args.length === 1
+        ) {
           const arg = expr.args[0];
           const stateName =
             arg.kind === "ident"
@@ -941,6 +945,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   const tExit = getType([VAL_I32], []);
   const tHandle = getType([VAL_I32, VAL_I32], [VAL_I32]);
   const tInvariants = getType([], [VAL_I32]);
+  const tEventually = getType([], [VAL_I32]);
 
   // 1. init_machine()
   const initFn = new FnBuilder(0, pool, checked);
@@ -1093,9 +1098,10 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   );
   handleFn.i32Const(0);
 
-  // 5. check_invariants() -> i32 (1=ok, 0=violated; returns -(idx+1) on failure!)
+  // 5. check_invariants() -> i32 (1=ok; returns -(idx+1) on invariant/ensure failure!)
   const invFn = new FnBuilder(0, pool, checked, true);
-  checked.program.invariants.forEach((inv, idx) => {
+  const allSafety = [...checked.program.invariants, ...checked.program.ensures];
+  allSafety.forEach((inv, idx) => {
     invFn.emitExpr(inv, false);
     invFn.call(FN.is_truthy);
     invFn.emit(OP_I32_CONST, ...sleb32(0));
@@ -1106,6 +1112,20 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     invFn.emit(OP_END);
   });
   invFn.i32Const(1);
+
+  // 6. check_eventually() -> i32 (1=all `eventually` goals hold in current state, 0=not yet)
+  const evFn = new FnBuilder(0, pool, checked, true);
+  for (const goal of checked.program.eventuallyProps) {
+    evFn.emitExpr(goal, false);
+    evFn.call(FN.is_truthy);
+    evFn.emit(OP_I32_CONST, ...sleb32(0));
+    evFn.emit(OP_I32_EQ);
+    evFn.emit(OP_IF, BLOCK_VOID);
+    evFn.i32Const(0);
+    evFn.emit(OP_RETURN);
+    evFn.emit(OP_END);
+  }
+  evFn.i32Const(1);
 
   const sections: number[] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
@@ -1121,7 +1141,7 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
   });
   sections.push(...encodeSection(2, importPayload));
 
-  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants];
+  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually];
   const funcPayload = [...uleb(defTypes.length), ...defTypes.flatMap((t) => uleb(t))];
   sections.push(...encodeSection(3, funcPayload));
 
@@ -1137,12 +1157,13 @@ export function emitWasm(checked: CheckedProgram): Uint8Array {
     { name: "exit_state", kind: 0x00, idx: baseIdx + 2 },
     { name: "handle_event", kind: 0x00, idx: baseIdx + 3 },
     { name: "check_invariants", kind: 0x00, idx: baseIdx + 4 },
+    { name: "check_eventually", kind: 0x00, idx: baseIdx + 5 },
   ];
   const exportPayload = [...uleb(exports.length)];
   for (const exp of exports) exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
   sections.push(...encodeSection(7, exportPayload));
 
-  const bodies = [initFn.finish(), enterFn.finish(), exitFn.finish(), handleFn.finish(), invFn.finish()];
+  const bodies = [initFn.finish(), enterFn.finish(), exitFn.finish(), handleFn.finish(), invFn.finish(), evFn.finish()];
   sections.push(...encodeSection(10, [...uleb(bodies.length), ...bodies.flat()]));
 
   if (dataBytes.length > 0) {

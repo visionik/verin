@@ -101,6 +101,7 @@ export interface StepResult {
   };
   snapshot: Snapshot;
   done: boolean;
+  eventuallySatisfied: boolean;
   output?: unknown;
   emits: EmittedEvent[];
   ptyOutput: string;
@@ -155,6 +156,7 @@ interface WasmExports {
   exit_state: (stateId: number) => void;
   handle_event: (stateId: number, eventId: number) => number;
   check_invariants: () => number;
+  check_eventually?: () => number;
 }
 
 export function readManifest(wasmBytes: Uint8Array): EmbeddedManifest {
@@ -277,6 +279,7 @@ export function stepMachine(
       },
       snapshot,
       done: true,
+      eventuallySatisfied: true,
       output: snapshot.output,
       emits: [],
       ptyOutput: "",
@@ -394,7 +397,7 @@ export function cancelMachine(
   const manifest = readManifest(wasmBytes);
   const snapshot: Snapshot = JSON.parse(JSON.stringify(savedSnapshot)) as Snapshot;
   if (snapshot.done) {
-    return { ok: true, snapshot, done: true, output: snapshot.output, emits: [], ptyOutput: "", fuelUsed: 0 };
+    return { ok: true, snapshot, done: true, eventuallySatisfied: true, output: snapshot.output, emits: [], ptyOutput: "", fuelUsed: 0 };
   }
   const rt = createRuntime(wasmBytes, manifest, snapshot, options);
   const cur = manifest.states.find((s) => s.name === snapshot.state);
@@ -1293,6 +1296,7 @@ function createRuntime(
       refused,
       snapshot,
       done: snapshot.done,
+      eventuallySatisfied: exports.check_eventually ? exports.check_eventually() !== 0 : true,
       output: snapshot.output,
       emits,
       ptyOutput: ptyBuf,

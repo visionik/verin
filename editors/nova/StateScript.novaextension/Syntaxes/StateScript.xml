@@ -213,6 +213,8 @@
           <string>migrate</string>
           <string>from</string>
           <string>invariant</string>
+          <string>eventually</string>
+          <string>ensure</string>
           <string>edge</string>
           <string>extern</string>
           <string>capability</string>
