@@ -1,7 +1,7 @@
 {
   "name": "statescript",
-  "version": "0.3.0",
-  "description": "StateScript — durable statechart, shell-pipeline, and protocol language compiling to WebAssembly",
+  "version": "0.4.0",
+  "description": "StateScript — durable statechart, shell-pipeline, and protocol language compiling to WebAssembly & LLVM native binaries",
   "type": "module",
   "bin": {
     "statescript": "./src/cli.ts"

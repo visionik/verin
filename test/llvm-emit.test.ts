@@ -12,6 +12,7 @@ import {
   emitCHeader,
   emitLlvm,
   formatIrSummary,
+  generateNativeBindings,
 } from "../src/index.ts";
 
 const PORTS = [
@@ -210,6 +211,107 @@ int main(void) {
     });
     const lruOut = execFileSync(lruExe, { encoding: "utf8" }).trim();
     assert.equal(lruOut, "OK_NATIVE_LRU size=4");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("5. Standalone native CLI executable (`compile --target native -o bin`) & live Python ctypes FFI bindgen", (t) => {
+  const tc = detectLlvmToolchain();
+  if (!tc.available) {
+    t.skip(`clang not installed yet — install with: ${tc.installHint}`);
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "statescript-native-cli-ffi-"));
+  try {
+    const cli = join(process.cwd(), "src/cli.ts");
+
+    // 1. Standalone native CLI executable for `ports/cookie.st` (zero Node.js at runtime!)
+    const cookieBin = join(dir, "cookie_cli");
+    execFileSync(process.execPath, [
+      cli,
+      "compile",
+      join(process.cwd(), "ports/cookie.st"),
+      "--target",
+      "native",
+      "--mode",
+      "fast",
+      "-o",
+      cookieBin,
+    ]);
+    const parsedOut = execFileSync(cookieBin, ["--view", "parse:session=abc; theme=dark"], { encoding: "utf8" }).trim();
+    const parsed = JSON.parse(parsedOut);
+    assert.equal(parsed.session, "abc");
+    assert.equal(parsed.theme, "dark");
+
+    // 2. Standalone native CLI executable for `ports/gobreaker.st` with --input & --event!
+    const gbBin = join(dir, "gb_cli");
+    execFileSync(process.execPath, [
+      cli,
+      "compile",
+      join(process.cwd(), "ports/gobreaker.st"),
+      "--target",
+      "native",
+      "-o",
+      gbBin,
+    ]);
+    const gbOut = execFileSync(
+      gbBin,
+      ["--input", "failure_threshold=1", "--event", "allow", "--event", "report:2,false", "--event", "allow", "--event", "report:2,false"],
+      { encoding: "utf8" },
+    ).trim();
+    assert.equal(JSON.parse(gbOut).state, "open");
+
+    // 3. Compile `libcookie.so` + generate Python ctypes bindings + execute live via `python3`!
+    const cookieSo = join(dir, "libcookie.so");
+    const cookiePy = join(dir, "cookie_bindings.py");
+    execFileSync(process.execPath, [
+      cli,
+      "compile",
+      join(process.cwd(), "ports/cookie.st"),
+      "--target",
+      "native",
+      "--mode",
+      "fast",
+      "-o",
+      cookieSo,
+    ]);
+    execFileSync(process.execPath, [
+      cli,
+      "bindgen",
+      join(process.cwd(), "ports/cookie.st"),
+      "--target",
+      "native",
+      "--lang",
+      "python",
+      "--name",
+      "Cookie",
+      "--lib",
+      cookieSo,
+      "-o",
+      cookiePy,
+    ]);
+    const pyOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import sys; sys.path.insert(0, ${JSON.stringify(dir)}); from cookie_bindings import CookieMachine; m = CookieMachine(); r = m.view(CookieMachine.VIEW_PARSE, "a=1; b=hello%20world"); m.close(); print(r["a"], r["b"])`,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    assert.equal(pyOut, "1 hello world");
+
+    // 4. Verify Go, Rust, and Node N-API native FFI bindings generate cleanly
+    const { checked } = compile(readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8"), {
+      baseDir: join(process.cwd(), "ports"),
+    });
+    const goCode = generateNativeBindings(checked, { name: "GoBreaker", lang: "go" });
+    const rustCode = generateNativeBindings(checked, { name: "GoBreaker", lang: "rust" });
+    const nodeCode = generateNativeBindings(checked, { name: "GoBreaker", lang: "node" });
+    assert.ok(goCode.includes('import "C"') && goCode.includes("EventAllow"));
+    assert.ok(rustCode.includes('extern "C"') && rustCode.includes("impl Drop for GoBreaker"));
+    assert.ok(nodeCode.includes("#include <node_api.h>") && nodeCode.includes("NAPI_MODULE"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

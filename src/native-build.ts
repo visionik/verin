@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CheckedProgram } from "./checker.ts";
+import { buildIr } from "./ir.ts";
 import { emitCHeader, emitLlvm, type EmitLlvmOptions } from "./llvm-emit.ts";
 
 export interface LlvmToolchainInfo {
@@ -59,6 +60,175 @@ export function detectLlvmToolchain(): LlvmToolchainInfo {
   } catch {
     return { available: false, hasLld: false, installHint };
   }
+}
+
+function sanitizeCName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_]/g, "_");
+}
+
+/**
+ * Generates a self-contained C11 CLI `main()` driver for `--target native` standalone executables.
+ * Supports `--input k=v`, `--event name[:arg1,arg2]`, `--view name[:arg1,arg2]`, `--mode safe|fast`, `--fuel-limit <n>`.
+ */
+export function emitNativeCliDriverC(checked: CheckedProgram): string {
+  const ir = buildIr(checked);
+  const stateTable = ir.states.map((s) => `  { ${s.id}, ${JSON.stringify(s.name)} },`).join("\n");
+  const eventTable = ir.events
+    .filter((e) => e.name !== "*" && !e.name.startsWith("__timer_"))
+    .map((e) => `  { ${e.id}, ${JSON.stringify(e.name)} },`)
+    .join("\n");
+  const viewTable = ir.views.map((v) => `  { ${v.id}, ${JSON.stringify(v.name)} },`).join("\n");
+  const inputSetters = ir.fields
+    .filter((f) => f.scope === "input")
+    .map(
+      (f) =>
+        `  if (strcmp(k, ${JSON.stringify(f.name)}) == 0) { ss_machine_set_input_${sanitizeCName(f.name)}(m, v); return 1; }`,
+    )
+    .join("\n");
+
+  return `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "machine.h"
+
+typedef struct { int32_t id; const char* name; } NamedId;
+static const NamedId STATES[] = {\n${stateTable}\n  { -1, NULL }\n};
+static const NamedId EVENTS[] = {\n${eventTable}\n  { -1, NULL }\n};
+static const NamedId VIEWS[] = {\n${viewTable}\n  { -1, NULL }\n};
+
+static const char* find_state_name(int32_t id) {
+  for (int i = 0; STATES[i].name; i++) if (STATES[i].id == id) return STATES[i].name;
+  return "unknown";
+}
+static int32_t find_id(const NamedId* tbl, const char* name) {
+  for (int i = 0; tbl[i].name; i++) if (strcmp(tbl[i].name, name) == 0) return tbl[i].id;
+  return -1;
+}
+static SsVal parse_scalar(SsRtHeader* h, const char* raw) {
+  if (strcmp(raw, "true") == 0) return SS_TRUE;
+  if (strcmp(raw, "false") == 0) return SS_FALSE;
+  if (strcmp(raw, "null") == 0) return SS_NULL;
+  char* end = NULL;
+  double d = strtod(raw, &end);
+  if (end != raw && *end == '\\0') return ss_box_f64(d);
+  return ss_str_lit(h, raw, (uint32_t)strlen(raw));
+}
+static int set_named_input(SsMachine* m, const char* k, SsVal v) {
+  (void)m; (void)k; (void)v;
+${inputSetters}
+  return 0;
+}
+static int32_t parse_args(SsRtHeader* h, const char* arg_str, SsVal* out, int32_t max_args) {
+  if (!arg_str || !*arg_str) return 0;
+  int32_t n = 0;
+  const char* p = arg_str;
+  while (*p && n < max_args) {
+    const char* comma = strchr(p, ',');
+    size_t len = comma ? (size_t)(comma - p) : strlen(p);
+    char buf[512];
+    if (len >= sizeof(buf)) len = sizeof(buf) - 1;
+    memcpy(buf, p, len);
+    buf[len] = '\\0';
+    out[n++] = parse_scalar(h, buf);
+    if (!comma) break;
+    p = comma + 1;
+  }
+  return n;
+}
+static void print_json_val(SsRtHeader* h, SsVal v) {
+  SsVal j = ss_json_encode(h, v);
+  SsStr* s = (SsStr*)(uintptr_t)(j & SS_PTR_MASK);
+  fwrite(s->ptr, 1, s->len, stdout);
+}
+
+int main(int argc, char** argv) {
+  int32_t fuel = 1000000;
+  uint8_t fast = ${ir.mode === "fast" ? 1 : 0};
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) fast = (strcmp(argv[++i], "fast") == 0) ? 1 : 0;
+    else if (strcmp(argv[i], "--fuel-limit") == 0 && i + 1 < argc) fuel = atoi(argv[++i]);
+  }
+  SsMachine* m = ss_machine_new(fuel, fast);
+  SsRtHeader* h = (SsRtHeader*)m;
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
+      const char* kv = argv[++i];
+      const char* eq = strchr(kv, '=');
+      if (eq) {
+        char kbuf[128];
+        size_t kl = (size_t)(eq - kv);
+        if (kl >= sizeof(kbuf)) kl = sizeof(kbuf) - 1;
+        memcpy(kbuf, kv, kl);
+        kbuf[kl] = '\\0';
+        set_named_input(m, kbuf, parse_scalar(h, eq + 1));
+      }
+    }
+  }
+  ss_machine_start(m);
+
+  int printed_view = 0;
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--event") == 0 && i + 1 < argc) {
+      const char* spec = argv[++i];
+      const char* colon = strchr(spec, ':');
+      char ename[128];
+      size_t el = colon ? (size_t)(colon - spec) : strlen(spec);
+      if (el >= sizeof(ename)) el = sizeof(ename) - 1;
+      memcpy(ename, spec, el);
+      ename[el] = '\\0';
+      int32_t ev_id = find_id(EVENTS, ename);
+      if (ev_id < 0) {
+        fprintf(stderr, "Unknown event '%s'\\n", ename);
+        ss_machine_free(m);
+        return 2;
+      }
+      SsVal args[8];
+      int32_t n = colon ? parse_args(h, colon + 1, args, 8) : 0;
+      if (!ss_machine_step_fast(m, ev_id, n > 0 ? args : NULL, n)) {
+        fprintf(stderr, "Event '%s' refused in state '%s'\\n", ename, find_state_name(h->state_id));
+        ss_machine_free(m);
+        return 2;
+      }
+    } else if (strcmp(argv[i], "--view") == 0 && i + 1 < argc) {
+      const char* spec = argv[++i];
+      const char* colon = strchr(spec, ':');
+      char vname[128];
+      size_t vl = colon ? (size_t)(colon - spec) : strlen(spec);
+      if (vl >= sizeof(vname)) vl = sizeof(vname) - 1;
+      memcpy(vname, spec, vl);
+      vname[vl] = '\\0';
+      int32_t vid = find_id(VIEWS, vname);
+      if (vid < 0) {
+        fprintf(stderr, "Unknown view '%s'\\n", vname);
+        ss_machine_free(m);
+        return 2;
+      }
+      ss_rt_reset_step(h);
+      SsVal args[8];
+      int32_t n = colon ? parse_args(h, colon + 1, args, 8) : 0;
+      SsVal res = ss_machine_eval_view(m, vid, n > 0 ? args : NULL, n);
+      print_json_val(h, res);
+      putchar('\\n');
+      printed_view = 1;
+    }
+  }
+  if (!printed_view) {
+    printf("{\\"state\\":\\"%s\\",\\"done\\":%s,\\"emits\\":[", find_state_name(h->state_id), h->done ? "true" : "false");
+    for (uint32_t i = 0; i < h->emits.len; i++) {
+      if (i > 0) putchar(',');
+      printf("{\\"port\\":\\"%.*s\\",\\"args\\":[", (int)h->emits.items[i].port_len, h->emits.items[i].port);
+      for (uint32_t j = 0; j < h->emits.items[i].argc; j++) {
+        if (j > 0) putchar(',');
+        print_json_val(h, h->emits.items[i].args[j]);
+      }
+      printf("]}");
+    }
+    printf("]}\\n");
+  }
+  ss_machine_free(m);
+  return 0;
+}
+`;
 }
 
 /**
@@ -126,7 +296,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       linkArgs.push("-shared", "-fPIC", llPath, rtBcPath, "-lm", "-o", options.outPath);
     } else {
       const driverPath = join(workDir, "driver.c");
-      writeFileSync(driverPath, options.driverCSource ?? "int main(void) { return 0; }\n", "utf8");
+      writeFileSync(driverPath, options.driverCSource ?? emitNativeCliDriverC(checked), "utf8");
       linkArgs.push(
         `-I${RUNTIME_DIR}`,
         `-I${workDir}`,

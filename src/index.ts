@@ -7,6 +7,7 @@ import { emitCHeader, emitLlvm, type EmitLlvmOptions } from "./llvm-emit.ts";
 import {
   buildNativeBinary,
   detectLlvmToolchain,
+  emitNativeCliDriverC,
   type LlvmToolchainInfo,
   type NativeBuildOptions,
   type NativeBuildResult,
@@ -62,7 +63,13 @@ import {
   type StdioProtocolHandle,
   type StdioProtocolOptions,
 } from "./stdio-bridge.ts";
-import { generateTypeScriptBindings, type BindgenOptions } from "./bindgen.ts";
+import {
+  generateTypeScriptBindings,
+  generateNativeBindings,
+  type BindgenOptions,
+  type NativeBindgenLang,
+  type NativeBindgenOptions,
+} from "./bindgen.ts";
 import { getAgentPrimer, AGENT_PRIMER } from "./skill.ts";
 import { formatStateScript } from "./fmt.ts";
 import {
@@ -86,6 +93,7 @@ export {
   emitCHeader,
   detectLlvmToolchain,
   buildNativeBinary,
+  emitNativeCliDriverC,
   toMermaid,
   generateMarkdownDocs,
   renderFrameAscii,
@@ -124,6 +132,7 @@ export {
   serveTcpFlow,
   runStdioProtocol,
   generateTypeScriptBindings,
+  generateNativeBindings,
   getAgentPrimer,
   AGENT_PRIMER,
   formatStateScript,
@@ -178,6 +187,8 @@ export type {
   StdioProtocolHandle,
   StdioProtocolOptions,
   BindgenOptions,
+  NativeBindgenLang,
+  NativeBindgenOptions,
   PlaygroundExample,
   PlaygroundServerHandle,
   PlaygroundServerOptions,

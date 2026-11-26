@@ -2,7 +2,7 @@
 
 > **Individually, many tools have pieces of this story: Go has great concurrency, Python has quick scripts, Temporal has durable workflows, Rust has safety, and Lean 4 has formal proofs. StateScript's unfair advantage is that all ten pillars live in one tiny, cohesive language that compiles to a single sandboxed `.wasm` binary.**
 
-**StateScript** is a small, durable statechart, structured-pipeline, and protocol language designed from day one to compile to WebAssembly (zero npm dependencies, Node 22+).
+**StateScript** is a small, durable statechart, structured-pipeline, and protocol language compiling to **both** standalone sandboxed WebAssembly (`.wasm`) and **Full-LTO LLVM native binaries** (`--target native`, zero npm dependencies, Node 22+).
 
 It is built for three overlapping worlds that currently force painful glue code:
 1. **AI Agent Code Mode** — compact, token-efficient structured pipelines (`|`) that keep bulk files/logs outside the LLM's context window under strict capability sandboxing (`use`) and monotonic `policy` / `under` budgets.
@@ -106,14 +106,39 @@ Think of StateScript as your **verifiable, durable, sandboxed control plane** �
 
 ---
 
+## Dual Targets (`wasm` & `llvm`/`native`) + Execution Modes (`safe` vs. `fast`)
+
+| Flag | Values | `safe` (default) | `fast` |
+|---|---|---|---|
+| `--target` | `wasm \| llvm \| native` | `wasm` | `wasm` / `native` (Full LTO `-O3 -flto=full`) |
+| `--mode` | `safe \| fast` | `safe` | `fast` |
+| `--fuel` | `full \| loops \| off` | `full` | `loops` |
+| `--invariants` / `--no-invariants` | boolean | `true` | `false` |
+| `--journal` / `--no-journal` | boolean | `true` | `false` |
+| `--eager-snapshots` / `--lazy-snapshots` | boolean | `eager` | `lazy` |
+
+Individual flags always override `--mode`. On our 10-library permissive-license benchmark suite ([`ports/README.md`](./ports/README.md)), LLVM native binaries are **13–35 KB**, **11×–60× faster than WASM**, and **beat hand-written V8 JS/TS on 7 of 10 libraries** (e.g., `gobreaker` **31 ns / 32M ops/s**, `token-bucket` **70 ns / 14.3M ops/s**, `node-retry` **2.5× faster**, `dotenv` **2.5× faster**, `ini` **2.4× faster**, `cookie` **2.3× faster**).
+
+---
+
 ## CLI Quickstart (Zero Dependencies, Node 22+)
 
 ```bash
-# Run the full test suite (91 tests)
+# Run the full test suite (WASM + LLVM native)
 npm test
 
 # Print the ~1,000-token Agent Primer
 node src/cli.ts skill
+
+# Compile to .wasm, LLVM IR (.ll), standalone native CLI binary, or native .so library
+node src/cli.ts compile ports/gobreaker.st --mode fast -o gobreaker.wasm
+node src/cli.ts compile ports/gobreaker.st --target llvm --mode fast -o gobreaker.ll --emit-header gobreaker.h
+node src/cli.ts compile ports/gobreaker.st --target native --mode fast -o gobreaker-cli
+node src/cli.ts compile ports/cookie.st --target native --mode fast -o libcookie.so
+
+# Generate TypeScript (.wasm) OR native FFI bindings (Python ctypes, Go cgo, Rust FFI, Node N-API)
+node src/cli.ts bindgen examples/11-verified-deploy.st --name VerifiedDeploy --inline -o verified-deploy.ts
+node src/cli.ts bindgen ports/cookie.st --target native --lang python --lib ./libcookie.so -o cookie_bindings.py
 
 # Launch the interactive browser Playground (Monaco IntelliSense + live Mermaid + Tests + Verify)
 node src/cli.ts playground --port 4173
@@ -124,9 +149,6 @@ node src/cli.ts fmt examples/lib/http.st --check
 
 # Run the multi-client Actor + Flow HTTP/1.1 server with durable snapshot persistence
 node src/cli.ts serve examples/13-actor-http-server.st --port 8080 --snapshot store.json
-
-# Generate strongly-typed TypeScript host bindings (including typed `view` getters)
-node src/cli.ts bindgen examples/11-verified-deploy.st --name VerifiedDeploy --inline -o verified-deploy.ts
 
 # Exhaustive model checking (`invariant` + `ensure` + `eventually`) & Lean 4 / TLA+ / Z3 export
 node src/cli.ts verify examples/11-verified-deploy.st
@@ -142,4 +164,4 @@ node src/cli.ts lsp
 
 ## Status
 
-**v0.3.0** — Complete zero-dependency TypeScript compiler → standalone `.wasm` binary emitter + host runtime + structured concurrency (`parallel`/`race`/`par`) + durable `under` + parameterized `view`s + list match destructuring + formal verifier + LSP + interactive Playground + 10 real-world library ports (**91/91 tests passing**).
+**v0.4.0** — Dual-target zero-dependency compiler (**WASM sandbox** + **Full-LTO LLVM native** binaries & multi-language FFI bindings for Python/Go/Rust/Node) + `safe`/`fast` execution modes & granular switches + structured concurrency (`parallel`/`race`/`par`) + durable `under` + parameterized `view`s + formal verifier + LSP + interactive Playground + SQLite open-source benchmark corpus.

@@ -36,6 +36,8 @@ typedef uint64_t SsVal;
 #define SS_STR_ASCII  1u
 #define SS_STR_ARENA  2u
 #define SS_STR_STATIC 4u
+#define SS_REC_FLAT   8u
+#define SS_REC_INLINE 16u
 
 typedef struct SsStr {
   uint32_t rc;
@@ -94,6 +96,45 @@ typedef struct SsEmitBuf {
   uint32_t cap;
 } SsEmitBuf;
 
+typedef struct SsJournalEntry {
+  uint32_t seq;
+  int32_t from_state;
+  int32_t to_state;
+  int32_t event_id;
+  char kind[16];
+  char prev_hash[65];
+  char hash[65];
+} SsJournalEntry;
+
+typedef struct SsTxFrame {
+  uint8_t mode;      /* 0 = transact, 1 = sandbox */
+  uint8_t committed;
+  uint8_t failed;
+  char error[128];
+  uint8_t* saved_durable;
+  size_t durable_size;
+} SsTxFrame;
+
+typedef struct SsPostponedEvent {
+  int32_t event_id;
+  uint32_t argc;
+  SsVal args[8];
+} SsPostponedEvent;
+
+typedef struct SsRtExtra {
+  SsJournalEntry* journal;
+  uint32_t journal_len;
+  uint32_t journal_cap;
+  SsTxFrame* tx_stack;
+  uint32_t tx_len;
+  uint32_t tx_cap;
+  SsPostponedEvent* postponed;
+  uint32_t postponed_len;
+  uint32_t postponed_cap;
+  uint64_t rng_state;
+  int32_t current_event_id;
+} SsRtExtra;
+
 /*
  * Embedded as field 0 of every LLVM-generated `%MachineState` struct.
  * Layout MUST stay synchronized with `%SsRtHeader` in `src/llvm-emit.ts`!
@@ -118,6 +159,7 @@ typedef struct SsRtHeader {
   SsVal* defer_free;          /* 16 */
   uint32_t defer_len;         /* 17 */
   uint32_t defer_cap;         /* 18 */
+  SsRtExtra* extra;           /* 19 (lazy-allocated journal/tx/postpone/rng) */
 } SsRtHeader;
 
 /* Runtime lifecycle */
@@ -142,15 +184,20 @@ void ss_rec_set_durable(SsRtHeader* h, SsVal* slot, SsVal key, SsVal val);
 void ss_rec_del_durable(SsRtHeader* h, SsVal* slot, SsVal key);
 void ss_list_append_durable(SsRtHeader* h, SsVal* slot, SsVal item);
 void ss_list_slice1_durable(SsRtHeader* h, SsVal* slot);
+void ss_list_remove_eq_durable(SsRtHeader* h, SsVal* slot, SsVal target);
+void ss_list_move_back_durable(SsRtHeader* h, SsVal* slot, SsVal target);
 
 /* Strings (zero-copy slices + SIMD memchr scanning) */
 SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len);
 SsVal ss_str_concat(SsRtHeader* h, SsVal a, SsVal b);
 int32_t ss_str_index_of(SsRtHeader* h, SsVal s, SsVal sub, int32_t from);
+int32_t ss_str_index_of_byte(SsRtHeader* h, SsVal s, int32_t ch, int32_t from);
 SsVal ss_str_slice2(SsRtHeader* h, SsVal v, int32_t start);
 SsVal ss_str_slice3(SsRtHeader* h, SsVal v, int32_t start, int32_t end);
 int32_t ss_str_starts(SsRtHeader* h, SsVal s, SsVal pref);
+int32_t ss_str_starts_byte(SsRtHeader* h, SsVal s, int32_t ch);
 int32_t ss_str_ends(SsRtHeader* h, SsVal s, SsVal suf);
+int32_t ss_str_ends_byte(SsRtHeader* h, SsVal s, int32_t ch);
 int32_t ss_str_char_code(SsRtHeader* h, SsVal s, int32_t idx);
 SsVal ss_str_trim(SsRtHeader* h, SsVal s);
 SsVal ss_str_split(SsRtHeader* h, SsVal s, SsVal sep);
@@ -164,8 +211,23 @@ SsVal ss_str_uri_decode(SsRtHeader* h, SsVal s);
 int32_t ss_str_is_int(SsRtHeader* h, SsVal s);
 int32_t ss_str_matches(SsRtHeader* h, SsVal s, SsVal pat);
 SsVal ss_json_encode(SsRtHeader* h, SsVal v);
+SsVal ss_json_decode(SsRtHeader* h, SsVal s);
 SsVal ss_to_str(SsRtHeader* h, SsVal v);
 double ss_to_int(SsVal v);
+
+/* Phase 2: SHA-256 journal, transact/sandbox, postpone, and native capabilities */
+void ss_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]);
+void ss_journal_append(SsRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id);
+int32_t ss_journal_verify(SsRtHeader* h);
+uint32_t ss_journal_len(SsRtHeader* h);
+void ss_tx_begin(SsRtHeader* h, int32_t mode, uint64_t machine_bytes);
+void ss_tx_commit(SsRtHeader* h);
+void ss_tx_rollback(SsRtHeader* h, SsVal reason);
+SsVal ss_tx_end(SsRtHeader* h, SsVal val, uint64_t machine_bytes);
+int32_t ss_check_propagate(SsRtHeader* h, SsVal val, int32_t mode);
+void ss_postpone_event(SsRtHeader* h, int32_t event_id);
+int32_t ss_pop_postponed(SsRtHeader* h, int32_t* out_event_id, SsVal out_args[8], int32_t* out_argc);
+SsVal ss_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, SsVal args_list);
 
 /* Lists & Records (CoW open-addressed hash maps) */
 SsVal ss_list_new(SsRtHeader* h);
@@ -180,6 +242,9 @@ SsVal ss_list_reverse(SsRtHeader* h, SsVal v);
 
 SsVal ss_rec_new(SsRtHeader* h);
 SsVal ss_rec_new_cap(SsRtHeader* h, uint32_t cap);
+SsVal ss_rec_make2(SsRtHeader* h, SsStr* k0, SsVal v0, SsStr* k1, SsVal v1);
+SsVal ss_rec_make3(SsRtHeader* h, SsStr* k0, SsVal v0, SsStr* k1, SsVal v1, SsStr* k2, SsVal v2);
+SsVal ss_rec_make4(SsRtHeader* h, SsStr* k0, SsVal v0, SsStr* k1, SsVal v1, SsStr* k2, SsVal v2, SsStr* k3, SsVal v3);
 SsVal ss_rec_set_lit(SsRtHeader* h, SsVal rec, const char* k, uint32_t klen, SsVal val);
 SsVal ss_rec_set_sstr(SsRtHeader* h, SsVal rec, SsStr* key, SsVal val);
 SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rec, SsVal key, SsVal val);
@@ -188,8 +253,10 @@ SsVal ss_rec_merge(SsRtHeader* h, SsVal rec, SsVal src);
 int32_t ss_is_record(SsVal v);
 int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen);
 int32_t ss_has_prop_h(SsVal obj, const char* k, uint32_t klen, uint32_t hash);
+int32_t ss_has_prop_sstr(SsVal obj, SsStr* key);
 SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen);
 SsVal ss_get_prop_h(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen, uint32_t hash);
+SsVal ss_get_prop_sstr(SsRtHeader* h, SsVal obj, SsStr* key);
 SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx);
 SsVal ss_rec_keys(SsRtHeader* h, SsVal obj);
 SsVal ss_rec_values(SsRtHeader* h, SsVal obj);

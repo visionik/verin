@@ -3,8 +3,8 @@
  * Combines The 5 Laws, compact EBNF grammar, capability/pipe cheat sheet,
  * 3 canonical examples, and top gotchas so any LLM writes valid StateScript on turn 1.
  */
-export const AGENT_PRIMER = `# StateScript Agent Primer (~1000 tokens)
-\`.st\` compiles to sandboxed \`.wasm\`. Validate in 5ms: \`statescript check <file.st> --json\`.
+export const AGENT_PRIMER = `# StateScript Primer (~1000 tokens)
+\`.st\` -> \`.wasm\` or Full-LTO native (\`--target wasm|llvm|native\`, \`--mode safe|fast\`). Check in 5ms: \`statescript check <f.st> --json\`.
 
 ## 5 Laws & Semantics
 1. \`{...}\` = code/decl blocks & JSON records (\`{a: 1}\`), NEVER directive config.
@@ -69,7 +69,7 @@ state testing {
 }
 state review { on approve { approved = true } -> deploying; on reject -> aborted }
 state deploying {
-  out = transact { slot = web.post("https://deploy.example.com/slots", {})?; errdefer web.delete("https://deploy.example.com/slots/" + slot.json.id); $\`./rollout.sh\`? }
+  out = transact { slot = web.post("https://api.example/slots", {})?; errdefer web.delete("https://api.example/slots/" + slot.json.id); $\`./rollout.sh\`? }
   if out.ok { -> done } else { -> aborted }
 }
 final state done

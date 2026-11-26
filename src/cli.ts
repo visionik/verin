@@ -24,6 +24,7 @@ import {
   serveTcpWasm,
   serveTcpFlow,
   generateTypeScriptBindings,
+  generateNativeBindings,
   getAgentPrimer,
   formatStateScript,
   startPlaygroundServer,
@@ -31,6 +32,7 @@ import {
   type ExecutionMode,
   type FuelMeteringMode,
   type HostOptions,
+  type NativeBindgenLang,
   type Snapshot,
 } from "./index.ts";
 
@@ -40,7 +42,7 @@ function usage(): never {
       "Usage:",
       "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [mode flags]",
       "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--snapshot store.json] [mode flags]",
-      "  statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Machine] [--inline]",
+      "  statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
       "  statescript skill",
@@ -192,14 +194,33 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       });
     }
   } else if (cmd === "bindgen") {
-    const isWasm = file.endsWith(".wasm");
-    const wasm = isWasm
-      ? new Uint8Array(readFileSync(file))
-      : compile(readFileSync(file, "utf8"), { baseDir }).wasm;
+    const targetIdx = rest.indexOf("--target");
+    const target = targetIdx >= 0 ? rest[targetIdx + 1] : "wasm";
     const outIdx = rest.indexOf("-o");
     const outPath = outIdx >= 0 ? rest[outIdx + 1] : undefined;
     const nameIdx = rest.indexOf("--name");
     const name = nameIdx >= 0 ? rest[nameIdx + 1] : basename(file);
+    if (target === "native") {
+      const langIdx = rest.indexOf("--lang");
+      const lang = (langIdx >= 0 ? rest[langIdx + 1] : "python") as NativeBindgenLang;
+      const libIdx = rest.indexOf("--lib");
+      const libPath = libIdx >= 0 ? rest[libIdx + 1] : undefined;
+      const hdrIdx = rest.indexOf("--header");
+      const headerFile = hdrIdx >= 0 ? rest[hdrIdx + 1] : undefined;
+      const { checked } = compile(readFileSync(file, "utf8"), { baseDir, ...emitOptions });
+      const code = generateNativeBindings(checked, { name, lang, libPath, headerFile });
+      if (outPath) {
+        writeFileSync(outPath, code, "utf8");
+        console.log(`Generated native ${lang} bindings -> ${outPath} (${code.length} bytes)`);
+      } else {
+        process.stdout.write(code);
+      }
+      return;
+    }
+    const isWasm = file.endsWith(".wasm");
+    const wasm = isWasm
+      ? new Uint8Array(readFileSync(file))
+      : compile(readFileSync(file, "utf8"), { baseDir }).wasm;
     const inlineWasm = rest.includes("--inline") || !isWasm;
     const runtimeIdx = rest.indexOf("--runtime");
     const runtimeImport = runtimeIdx >= 0 ? rest[runtimeIdx + 1] : "statescript";
@@ -302,13 +323,18 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         console.log(`Emitted C header -> ${headerOutPath}`);
       }
     } else if (target === "native") {
+      const kind = outPath.endsWith(".o")
+        ? "object"
+        : outPath.endsWith(".so") || outPath.endsWith(".dylib") || outPath.endsWith(".dll")
+          ? "shared"
+          : "exe";
       const res = buildNativeBinary(checked, {
         ...emitOptions,
         outPath,
         headerOutPath,
-        kind: outPath.endsWith(".o") ? "object" : "shared",
+        kind,
       });
-      console.log(`Compiled ${file} -> ${res.outPath} (LLVM Full LTO via ${res.clangVersion})`);
+      console.log(`Compiled ${file} -> ${res.outPath} (${kind}, LLVM Full LTO via ${res.clangVersion})`);
       if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
     } else if (target === "wasm") {
       writeFileSync(outPath, wasm);
