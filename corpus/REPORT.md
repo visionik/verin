@@ -1,15 +1,15 @@
 # StateScript Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source libraries, CLIs, protocols & servers; 604 recorded benchmark runs; 30 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source libraries, CLIs, protocols & servers; 614 recorded benchmark runs; 31 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
 - **Libraries Ported:** **208** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
-- **Total Code Compression (SLOC):** 37,937 → **17,317** (**-54.4%**)
-- **Total Complexity Reduction (McCabe CC):** 8,439 → **6,263** (**-25.8%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **135 / 208** libraries (median **1.39× FASTER than V8**)
-- **LLVM Native vs StateScript WASM Fast:** Median **19.6× faster**
-- **Binary Footprint:** Total `.wasm` = **1352.7 KB** (avg 6.5 KB); avg standalone LLVM native binary = **40.0 KB**
+- **Total Code Compression (SLOC):** 37,937 → **17,312** (**-54.4%**)
+- **Total Complexity Reduction (McCabe CC):** 8,439 → **6,254** (**-25.9%**)
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **137 / 208** libraries (median **1.46× FASTER than V8**)
+- **LLVM Native vs StateScript WASM Fast:** Median **19.7× faster**
+- **Binary Footprint:** Total `.wasm` = **1352.8 KB** (avg 6.5 KB); avg standalone LLVM native binary = **40.0 KB**
 
 ## 1. LOC, Complexity & Binary Size Corpus
 
@@ -205,15 +205,15 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 | 188 | `mime-type-is` | protocol | `jshttp/type-is` (MIT) | 98 | 71 | **-28%** | 29 | 23 | **-21%** | 5.4 KB | 37 KB |
 | 189 | `escape-string-regexp` | string-util | `sindresorhus/escape-string-regexp` (MIT) | 8 | 39 | +388% | 2 | 6 | +200% | 3.6 KB | 33 KB |
 | 190 | `indent-string` | string-util | `sindresorhus/indent-string` (MIT) | 31 | 33 | +7% | 10 | 12 | +20% | 9.2 KB | 36 KB |
-| 191 | `strip-indent` | string-util | `sindresorhus/strip-indent` (MIT) | 26 | 72 | +177% | 12 | 31 | +158% | 10.5 KB | 36 KB |
-| 192 | `humanize-url` | string-util | `sindresorhus/humanize-url` (MIT) | 14 | 62 | +343% | 4 | 28 | +600% | 10.2 KB | 38 KB |
+| 191 | `strip-indent` | string-util | `sindresorhus/strip-indent` (MIT) | 26 | 72 | +177% | 12 | 31 | +158% | 10.6 KB | 36 KB |
+| 192 | `humanize-url` | string-util | `sindresorhus/humanize-url` (MIT) | 14 | 62 | +343% | 4 | 28 | +600% | 10.3 KB | 38 KB |
 | 193 | `parse-ms` | string-util | `sindresorhus/parse-ms` (MIT) | 47 | 32 | **-32%** | 5 | 6 | +20% | 9.1 KB | 29 KB |
 | 194 | `hpack-int` | protocol | `indutny/hpack.js` (MIT) | 65 | 43 | **-34%** | 14 | 10 | **-29%** | 4.7 KB | 36 KB |
 | 195 | `sql-tokenizer` | parser | `taozhi8833998/node-sql-parser` (Apache-2.0) | 185 | 115 | **-38%** | 38 | 43 | +13% | 13.5 KB | 40 KB |
 | 196 | `fixed-window-limiter` | state-machine | `animir/node-rate-limiter-flexible` (ISC) | 135 | 67 | **-50%** | 24 | 9 | **-63%** | 4.4 KB | 36 KB |
 | 197 | `trie-autocomplete` | data-structure | `joshjung/trie-search` (MIT) | 148 | 52 | **-65%** | 29 | 21 | **-28%** | 4.5 KB | 48 KB |
 | 198 | `cron-human` | string-util | `bradymholt/cRonstrue` (MIT) | 240 | 107 | **-55%** | 44 | 32 | **-27%** | 6.5 KB | 43 KB |
-| 199 | `counting-bloom` | data-structure | `Callidon/bloom-filters` (MIT) | 120 | 63 | **-48%** | 22 | 21 | **-5%** | 10.2 KB | 43 KB |
+| 199 | `counting-bloom` | data-structure | `Callidon/bloom-filters` (MIT) | 120 | 58 | **-52%** | 22 | 12 | **-46%** | 10.1 KB | 38 KB |
 | 200 | `soundex-en` | string-util | `words/soundex-code` (MIT) | 55 | 49 | **-11%** | 14 | 14 | **0%** | 10.2 KB | 33 KB |
 | 201 | `markdown-toc` | parser | `jonschlinkert/markdown-toc` (MIT) | 140 | 50 | **-64%** | 28 | 21 | **-25%** | 9.7 KB | 43 KB |
 | 202 | `dns-name-codec` | protocol | `mafintosh/dns-packet` (MIT) | 112 | 67 | **-40%** | 24 | 24 | **0%** | 10.9 KB | 42 KB |
@@ -223,7 +223,7 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 | 206 | `jaro-winkler` | string-util | `jordanthomas/jaro-winkler` (MIT) | 78 | 53 | **-32%** | 18 | 25 | +39% | 10.1 KB | 32 KB |
 | 207 | `kmp-search` | string-util | `trekhleb/javascript-algorithms` (MIT) | 58 | 43 | **-26%** | 14 | 10 | **-29%** | 9.2 KB | 33 KB |
 | 208 | `crc8-smbus` | crypto | `alexgorbatchev/node-crc` (MIT) | 48 | 34 | **-29%** | 10 | 7 | **-30%** | 9.1 KB | 32 KB |
-| | **TOTAL (208)** | | **100% Permissive** | **37937** | **17317** | **-54.4%** | **8439** | **6263** | **-25.8%** | **1352.7 KB** | **8318 KB** |
+| | **TOTAL (208)** | | **100% Permissive** | **37937** | **17312** | **-54.4%** | **8439** | **6254** | **-25.9%** | **1352.8 KB** | **8313 KB** |
 
 ## 2. 3-Way Performance: OG (V8) vs StateScript WASM vs StateScript LLVM Native
 
@@ -417,21 +417,21 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 | 186 | `encode-url` | encode URL with spaces, %20, malformed %zz, brackets | 1.37 | 50.49 | 47.89 | 34.9× | **1.606** | **622,580** | 1.17× | **29.8×** |
 | 187 | `parse-url-fast` | fast-parse /api/v2/.../runs?limit=50&offset=100&sort=desc | 0.47 | 5.55 | 5.59 | 11.9× | **0.407** | **2,454,801** | **1.16× FASTER** | **13.7×** |
 | 188 | `mime-type-is` | match application/vnd.api+json against 4 candidates (+json) | 1.23 | 11.18 | 10.63 | 8.7× | **0.554** | **1,803,423** | **2.21× FASTER** | **19.2×** |
-| 189 | `escape-string-regexp` | escape 43B string with 13 regex metacharacters + hyphen | 1.64 | 60.01 | 69.01 | 42.1× | **1.335** | **748,802** | **1.23× FASTER** | **51.7×** |
-| 190 | `indent-string` | indent 5-line text (2 blank lines) by 4 spaces | 0.53 | 7.95 | 8.47 | 16.1× | **0.307** | **3,252,308** | **1.71× FASTER** | **27.6×** |
-| 191 | `strip-indent` | strip common 4-space indent from indented code block | 1.16 | 6.96 | 7.52 | 6.5× | **0.267** | **3,748,351** | **4.34× FASTER** | **28.2×** |
-| 192 | `humanize-url` | humanize https://www.Example.COM:443/docs//getting-started/?ref=nav#top | 2.27 | 13.17 | 12.86 | 5.7× | **0.769** | **1,299,820** | **2.95× FASTER** | **16.7×** |
-| 193 | `parse-ms` | decompose 1337000001.234567ms down to nanoseconds | 0.06 | 1.96 | 0.92 | 14.9× | **0.054** | **18,394,187** | **1.14× FASTER** | **17.0×** |
+| 189 | `escape-string-regexp` | escape 43B string with 13 regex metacharacters + hyphen | 1.98 | 69.83 | 85.13 | 43.1× | **1.433** | **697,624** | **1.38× FASTER** | **59.4×** |
+| 190 | `indent-string` | indent 5-line text (2 blank lines) by 4 spaces | 0.68 | 10.21 | 10.03 | 14.7× | **0.324** | **3,082,567** | **2.11× FASTER** | **30.9×** |
+| 191 | `strip-indent` | strip common 4-space indent from indented code block | 1.22 | 6.90 | 6.80 | 5.6× | **0.276** | **3,619,634** | **4.43× FASTER** | **24.6×** |
+| 192 | `humanize-url` | humanize https://www.Example.COM:443/docs//getting-started/?ref=nav#top | 3.25 | 16.38 | 16.81 | 5.2× | **0.804** | **1,243,308** | **4.04× FASTER** | **20.9×** |
+| 193 | `parse-ms` | decompose 1337000001.234567ms down to nanoseconds | 0.10 | 1.65 | 2.19 | 22.0× | **0.055** | **18,132,366** | **1.80× FASTER** | **39.6×** |
 | 194 | `hpack-int` | RFC 7541 C.1.2 encode+decode 1337 with 5-bit prefix | 0.20 | 9.64 | 6.61 | 32.9× | **0.098** | **10,170,250** | **2.04× FASTER** | **67.2×** |
 | 195 | `sql-tokenizer` | lex 135B SELECT query with comments, '' escape, >=, != | 9.11 | 73.65 | 75.29 | 8.3× | **1.998** | **500,436** | **4.56× FASTER** | **37.7×** |
 | 196 | `fixed-window-limiter` | acquire(now_ms, 1) with automatic 60s window rollover | 0.03 | 8.44 | 4.26 | 132.8× | **0.063** | **15,937,017** | 1.96× | **67.9×** |
 | 197 | `trie-autocomplete` | suggest('sta', topK=3) across 5 weighted indexed terms | 0.08 | 5.92 | 3.67 | 44.6× | **0.078** | **12,893,244** | **1.06× FASTER** | **47.4×** |
 | 198 | `cron-human` | translate '*/15 9-17 * * 1-5' to human English | 1.06 | 8.11 | 7.19 | 6.8× | **0.430** | **2,323,237** | **2.46× FASTER** | **16.7×** |
-| 199 | `counting-bloom` | has('alpha') 3-hash Counting Bloom membership lookup | 0.09 | 10.45 | 7.89 | 86.3× | **0.187** | **5,340,825** | 2.05× | **42.2×** |
-| 200 | `soundex-en` | encode American Soundex('Ashcraft') -> 'A261' | 0.47 | 19.33 | 18.24 | 38.5× | **0.476** | **2,102,258** | 1.00× | **38.3×** |
-| 201 | `markdown-toc` | extract 4 GFM headings + duplicate slug disambiguation | 3.08 | 31.21 | 31.03 | 10.1× | **1.719** | **581,711** | **1.79× FASTER** | **18.1×** |
-| 202 | `dns-name-codec` | RFC 1035 encode + decode 'api.statescript.dev' | 1.26 | 24.04 | 25.08 | 19.9× | **1.208** | **828,017** | **1.04× FASTER** | **20.8×** |
-| 203 | `hamming-ecc` | decode + auto-correct 1-bit flipped SECDED(8,4) codeword | 0.04 | 1.62 | 0.92 | 23.5× | **0.041** | **24,588,149** | 1.04× | **22.7×** |
+| 199 | `counting-bloom` | has('alpha') 3-hash Counting Bloom membership lookup | 0.11 | 5.01 | 4.26 | 39.5× | **0.034** | **29,368,576** | **3.17× FASTER** | **125.1×** |
+| 200 | `soundex-en` | encode American Soundex('Ashcraft') -> 'A261' | 0.53 | 18.34 | 19.96 | 37.4× | **0.430** | **2,323,188** | **1.24× FASTER** | **46.4×** |
+| 201 | `markdown-toc` | extract 4 GFM headings + duplicate slug disambiguation | 3.08 | 31.80 | 32.91 | 10.7× | **1.987** | **503,183** | **1.55× FASTER** | **16.6×** |
+| 202 | `dns-name-codec` | RFC 1035 encode + decode 'api.statescript.dev' | 1.25 | 24.88 | 23.50 | 18.9× | **1.282** | **780,155** | 1.03× | **18.3×** |
+| 203 | `hamming-ecc` | decode + auto-correct 1-bit flipped SECDED(8,4) codeword | 0.11 | 1.12 | 0.99 | 9.2× | **0.023** | **43,948,317** | **4.73× FASTER** | **43.3×** |
 | 204 | `murmurhash3-32` | MurmurHash3_x86_32 43B pangram | 0.18 | 3.05 | 3.37 | 18.6× | **0.083** | **12,085,907** | **2.18× FASTER** | **40.7×** |
 | 205 | `fnv1a-hash` | FNV-1a 32-bit hash of 43B pangram | 0.08 | 2.46 | 2.45 | 32.0× | **0.104** | **9,621,028** | 1.36× | **23.5×** |
 | 206 | `jaro-winkler` | Jaro-Winkler similarity('DIXON', 'DICKSONX') | 0.93 | 2.94 | 2.13 | 2.3× | **0.159** | **6,291,445** | **5.85× FASTER** | **13.4×** |
@@ -472,6 +472,7 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 | 28 | **Wave 14: Compiler Fast Paths (Ranks 1-8) — Typed fn ABI, Direct WASM View Exports, Inline %SsTypedBuf/%SsCursor/%SsStr GEP, String Switch+memcmp** | `llvm-emit.ts + wasm-emit.ts + wasm-lm.ts + host.ts` | Eliminated C helper calls and NaN-box round-trips inside hot loops; lifted LLVM Native up to 5.7x and WASM up to 3.1x on systems ports. | `e2f4e86` |
 | 29 | **Wave 15: Deep Systems Optimizations (Ranks 9-15) — WASM LmStr, Pure LLVM i32/u32 SSA Bitwise, Stack alloca Fixed Arrays, WASM v128 SIMD, AutoStructPool** | `wasm-lm.ts + wasm-emit.ts + llvm-emit.ts + host.ts + statescript_rt.c` | 9 of 12 upgraded v0.5 ports now beat V8 in LLVM Native (astar-grid 4.51x, sql-tokenizer 4.37x, xxhash32 3.43x, jaro-winkler 2.39x, murmurhash3-32 2.19x, dijkstra-path 2.06x, etag-http 1.48x, kmp-search 1.27x, hamming-ecc 1.20x at 30.6M ops/s). WASM jaro-winkler reached 25.2x over pre-v0.5 (528k ops/s). Unmodified legacy ports gained up to 10.3x (deepmerge 10.0x V8, fast-deep-equal 9.4x gain, flat-json 5.4x gain). 133/208 total corpus libraries beat V8 (avg 2.61x). | `e2f4e86` |
 | 30 | **Wave 16: Top-4 Follow-Up Wins — WASM Unboxed LmStruct & _f Views, Zero-Overhead View Binding, LLVM Hoisted Loop Fuel / Inline val_len / Unboxed Inputs, & SROA %SsValStruct C Views** | `wasm-emit.ts + wasm-lm.ts + host.ts + ir.ts + llvm-emit.ts` | Zero JS host calls on hamming-ecc, parse-ms, xxhash32, and jaro-winkler in WASM. parse-ms jumped 3.05x in WASM (0.92us = 1.09M ops/s) and 2.54x in LLVM (0.054us = 18.5M ops/s, flipping from 0.49x to 1.14x faster than V8). dns-name-codec flipped to 1.05x faster than V8. jaro-winkler hit 5.85x V8 (6.29M ops/s), sql-tokenizer 4.56x V8, astar-grid 4.54x V8, fnv1a-hash gained 2.13x in LLVM, and 136/208 total corpus libraries now beat V8. | `5137077` |
+| 31 | **Wave 17: A-D Follow-Up Perf Wins (Durable In-Place Typed Arrays, urem i32, Monomorphic Struct Decoder, SROA C Driver) + v0.6 Compile-Time match target & Two-Tier Inline wasm / unsafe wasm** | `checker.ts + typecheck.ts + ir.ts + target.ts + wat.ts + wasm-emit.ts + llvm-emit.ts + host.ts + statescript_rt.c` | counting-bloom: SLOC 63->58, WASM 7.89us->4.26us (1.85x), LLVM 0.187us->0.034us (5.50x, 29.4M ops/s, 3.16x faster than V8!); hamming-ecc: LLVM 0.041us->0.023us (43.5M ops/s, 4.73x faster than V8!); 12/12 upgraded v0.5 ports now beat V8 in LLVM Native; 122/122 tests pass with 0 npm deps. | `7c5ed28` |
 
 ## 4. Upstream Bugs Fixed & Architectural Improvements
 

@@ -46,6 +46,7 @@ import type {
 } from "./ast.ts";
 import type { FrameFieldSpec, GrammarDialect } from "./codec.ts";
 import { lex, parseDurationMs, parseSizeBytes, type Token, type TokenKind } from "./lexer.ts";
+import { getTargetMatchKind } from "./target.ts";
 
 export class ParseError extends Error {
   span: Span;
@@ -228,10 +229,18 @@ class Parser {
         if (this.isModuleSpecifierAhead()) {
           prog.imports.push(this.parseImportDecl(useSpan));
         } else {
-          prog.uses.push(this.expect("ident").value);
+          const readCapName = (): string => {
+            let cap = this.expect("ident").value;
+            while (this.check(".") && this.peek(1).kind === "ident") {
+              this.advance();
+              cap += "." + this.expect("ident").value;
+            }
+            return cap;
+          };
+          prog.uses.push(readCapName());
           while (this.check(",")) {
             this.advance();
-            prog.uses.push(this.expect("ident").value);
+            prog.uses.push(readCapName());
           }
         }
       } else if (this.isKeyword("enum") && this.peek(1).kind === "ident") {
@@ -1890,6 +1899,17 @@ class Parser {
       return this.parseMatch();
     }
 
+    if (this.check("wat_block")) {
+      const wt = this.advance();
+      return { kind: "inline_wasm", unsafe: false, rawWat: wt.value, span: wt.span };
+    }
+
+    if (this.isKeyword("unsafe") && this.peek(1).kind === "wat_block") {
+      const us = this.advance();
+      const wt = this.advance();
+      return { kind: "inline_wasm", unsafe: true, rawWat: wt.value, span: us.span };
+    }
+
     if (this.inTestBlock && this.isKeyword("start")) {
       this.advance();
       let target: string | undefined;
@@ -2082,7 +2102,16 @@ class Parser {
         }
       }
       let body: Stmt[];
-      if (this.check("->")) {
+      const isTargetMatch = getTargetMatchKind(subject) !== null;
+      if (isTargetMatch && (this.check("->") || this.check("=>"))) {
+        this.advance();
+        this.skipNewlines();
+        if (this.check("{") && !this.isRecordAhead()) {
+          body = this.parseBlock();
+        } else {
+          body = [this.parseStmt()];
+        }
+      } else if (this.check("->")) {
         const target = this.parseTransitionTarget();
         body = [{ kind: "transition", target, span: target.span }];
       } else {

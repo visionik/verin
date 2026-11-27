@@ -62,6 +62,7 @@ export interface EmbeddedManifest extends CapabilityManifest {
   eventIds: Record<string, number>;
   machineWasms?: Record<string, string>;
   numericRootGlobals?: string[];
+  durableTbufGlobals?: Array<{ name: string; elemKind: number; elemSize: number }>;
   fuelMetering?: FuelMeteringMode;
   heapBase?: number;
   structs?: Array<{ name: string; fields: string[]; fieldKinds?: Array<"f" | "b" | "h">; fieldOffsets?: number[] }>;
@@ -328,6 +329,7 @@ export function initMachine(
   const rootSpanId = newSpanId();
   const rt = createRuntime(wasmBytes, manifest, snapshot, options, rootSpanId);
   rt.exports.init_machine();
+  rt.pinDurableHeap();
   rt.enterAndSettle(manifest.initialState, []);
   rt.assertInvariants();
   rt.flushNumGlobals();
@@ -541,6 +543,7 @@ export function createLiveMachine(
       appendJournal(snapshot.journal, { kind: "init", toState: manifest.initialState });
     }
     rt.exports.init_machine();
+    rt.pinDurableHeap();
     rt.enterAndSettle(manifest.initialState, []);
     rt.assertInvariants();
     rt.flushNumGlobals();
@@ -864,6 +867,11 @@ export function cancelMachine(
 }
 
 function enforceCapabilities(manifest: EmbeddedManifest, allow?: string[]): void {
+  if (manifest.capabilities.includes("unsafe.wasm") && (!allow || !allow.includes("unsafe.wasm"))) {
+    throw new Error(
+      `Capability policy denied: module requires 'unsafe.wasm', which must be explicitly granted via options.allow`,
+    );
+  }
   if (!allow) return;
   const allowSet = new Set(allow);
   for (const cap of manifest.capabilities) {
@@ -934,6 +942,32 @@ function createRuntime(
     }
     return { u8: wasmBytesView, dv: wasmDv };
   };
+  // Opt C: Pre-compile monomorphic per-struct JS object-literal decoders (eliminates slow megamorphic rec[fname] loop!)
+  const fastStructDecoders: Array<((dv: DataView, derefFn: (h: number) => unknown, ptr: number) => Record<string, unknown>) | null> =
+    structSchemas.map((schema) => {
+      if (!schema || !schema.fieldKinds || !schema.fieldOffsets) return null;
+      const identRe = /^[A-Za-z_][A-Za-z0-9_]*$/;
+      const props: string[] = [];
+      for (let i = 0; i < schema.fields.length; i++) {
+        const fname = schema.fields[i];
+        if (!identRe.test(fname)) return null;
+        const k = schema.fieldKinds[i];
+        const off = schema.fieldOffsets[i];
+        if (k === "f") props.push(`${fname}: dv.getFloat64(p + ${off}, true)`);
+        else if (k === "b") props.push(`${fname}: dv.getInt32(p + ${off}, true) !== 0`);
+        else props.push(`${fname}: deref(dv.getInt32(p + ${off}, true))`);
+      }
+      try {
+        return new Function("dv", "deref", "p", `return { ${props.join(", ")} };`) as (
+          dv: DataView,
+          derefFn: (h: number) => unknown,
+          ptr: number,
+        ) => Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    });
+
   const decodeLm = (ptr: number, rawTypedArrays = false): unknown => {
     const { u8, dv } = getLmView();
     const kind = dv.getInt32(ptr, true);
@@ -1021,6 +1055,8 @@ function createRuntime(
     if (kind === 4) {
       // Struct: [0]=4, [4]=structId, [8]=nfields, [12]=byteSize, packed unboxed/handle fields
       const structId = dv.getInt32(ptr + 4, true);
+      const fastDec = fastStructDecoders[structId];
+      if (fastDec) return fastDec(dv, deref, ptr);
       const nfields = dv.getInt32(ptr + 8, true);
       const schema = structSchemas[structId];
       const kinds = schema?.fieldKinds;
@@ -2707,8 +2743,14 @@ function createRuntime(
   fuelGlobal = (inst.exports.fuel_remaining as WebAssembly.Global | undefined) ?? null;
   const heapPtrGlobal = (inst.exports.heap_ptr as WebAssembly.Global | undefined) ?? null;
   const heapBase = manifest.heapBase ?? 0;
+  let stepHeapBase = heapBase;
+  const pinDurableHeap = () => {
+    if (heapPtrGlobal && heapBase > 0) {
+      stepHeapBase = Math.max(heapBase, (((heapPtrGlobal.value as number) | 0) + 7) & ~7);
+    }
+  };
   const resetLmHeap = () => {
-    if (heapPtrGlobal && heapBase > 0) heapPtrGlobal.value = heapBase;
+    if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
   };
   syncFuelToWasm();
 
@@ -2717,17 +2759,66 @@ function createRuntime(
     const g = (inst.exports as Record<string, unknown>)[`__rv_${name}`] as WebAssembly.Global | undefined;
     if (g) numGlobals.push({ name, g });
   }
+  const durableTbufs: Array<{ name: string; elemKind: number; elemSize: number; g: WebAssembly.Global }> = [];
+  for (const dt of manifest.durableTbufGlobals ?? []) {
+    const g = (inst.exports as Record<string, unknown>)[`__dt_${dt.name}`] as WebAssembly.Global | undefined;
+    if (g) durableTbufs.push({ name: dt.name, elemKind: dt.elemKind, elemSize: dt.elemSize, g });
+  }
+  const lmAllocFnForDur = typeof exports.__lm_alloc === "function" ? (exports.__lm_alloc as (n: number) => number) : null;
+  const hydrateDurableTbuf = (dt: { name: string; elemKind: number; elemSize: number; g: WebAssembly.Global }) => {
+    if (!lmAllocFnForDur) return;
+    const raw = snapshot.rootVars[dt.name];
+    const arr = Array.isArray(raw) ? raw : [];
+    const len = arr.length;
+    const cap = len > 0 ? len : 1;
+    const hdr = lmAllocFnForDur(20);
+    const dp = lmAllocFnForDur(cap * dt.elemSize);
+    const { u8, dv } = getLmView();
+    dv.setInt32(hdr, 1, true);
+    dv.setInt32(hdr + 4, len, true);
+    dv.setInt32(hdr + 8, cap, true);
+    dv.setInt32(hdr + 12, dt.elemKind, true);
+    dv.setInt32(hdr + 16, dp, true);
+    for (let i = 0; i < len; i++) {
+      const v = Number(arr[i] ?? 0);
+      switch (dt.elemKind) {
+        case 0: u8[dp + i] = v & 0xff; break;
+        case 1: dv.setInt8(dp + i, v | 0); break;
+        case 2: dv.setUint16(dp + i * 2, v & 0xffff, true); break;
+        case 3: dv.setInt16(dp + i * 2, v | 0, true); break;
+        case 4: dv.setUint32(dp + i * 4, v >>> 0, true); break;
+        case 5: dv.setInt32(dp + i * 4, v | 0, true); break;
+        case 6: dv.setBigUint64(dp + i * 8, BigInt(Math.trunc(v)), true); break;
+        case 7: dv.setBigInt64(dp + i * 8, BigInt(Math.trunc(v)), true); break;
+        case 8: dv.setFloat32(dp + i * 4, v, true); break;
+        case 9: dv.setFloat64(dp + i * 8, v, true); break;
+      }
+    }
+    dt.g.value = (hdr | LM_TAG) | 0;
+  };
   const loadNumGlobals = () => {
     for (let i = 0; i < numGlobals.length; i++) {
       const ng = numGlobals[i];
       const v = snapshot.rootVars[ng.name];
       ng.g.value = typeof v === "number" ? v : Number(v ?? 0);
     }
+    if (durableTbufs.length > 0 && heapPtrGlobal && heapBase > 0) {
+      heapPtrGlobal.value = heapBase;
+      for (let i = 0; i < durableTbufs.length; i++) {
+        hydrateDurableTbuf(durableTbufs[i]);
+      }
+      pinDurableHeap();
+    }
   };
   const flushNumGlobals = () => {
     for (let i = 0; i < numGlobals.length; i++) {
       const ng = numGlobals[i];
       snapshot.rootVars[ng.name] = Number(ng.g.value);
+    }
+    for (let i = 0; i < durableTbufs.length; i++) {
+      const dt = durableTbufs[i];
+      const h = (dt.g.value as number) | 0;
+      if ((h & LM_TAG) !== 0) snapshot.rootVars[dt.name] = decodeLm(h & LM_PTR_MASK);
     }
   };
 
@@ -3029,7 +3120,7 @@ function createRuntime(
   let fastFuelTick = 0;
   const resetViewOuter = () => {
     if (handles.length > 1) handles.length = 1;
-    if (heapPtrGlobal && heapBase > 0) heapPtrGlobal.value = heapBase;
+    if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
     if (!isFastMode) {
       fuelUsed = 0;
       syncFuelToWasm();
@@ -3119,6 +3210,7 @@ function createRuntime(
     evalAllViews,
     loadNumGlobals,
     flushNumGlobals,
+    pinDurableHeap,
     initSecretsOnly: () => {
       for (const sec of manifest.secrets ?? []) {
         anySecretCreated = true;

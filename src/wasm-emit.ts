@@ -1,6 +1,8 @@
 import type { Expr, MatchArm, MatchPattern, PipeStage, Program, Stmt } from "./ast.ts";
 import { check, type CheckedProgram } from "./checker.ts";
 import { buildPolicyTable, type PolicyTable } from "./policy.ts";
+import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, stmtsUseUnsafeWasm, type CompileTarget } from "./target.ts";
+import { emitWatToWasm, parseAndValidateWat, type WatValType } from "./wat.ts";
 import { buildLmRuntime, LM_PTR_MASK, LM_TAG, type LmFnTable } from "./wasm-lm.ts";
 
 const VAL_I32 = 0x7f;
@@ -189,6 +191,8 @@ export interface EmitWasmOptions {
   mode?: ExecutionMode;
   /** Compile-time fuel metering: `"full"` (every stmt & loop), `"loops"` (loops only), or `"off"`. */
   fuelMetering?: FuelMeteringMode;
+  /** Compile-time target profile for `match target` resolution. */
+  target?: CompileTarget;
 }
 
 const CAP_NAMESPACES = new Set([
@@ -368,6 +372,7 @@ class FnBuilder {
   private pushedHostFrame = false;
   private fuelMetering: FuelMeteringMode;
   private numericRootGlobals: Map<string, number>;
+  private durableTbufGlobals: Map<string, number>;
   private varSpGlobalIdx: number;
   private lm: LmFnTable | null;
   private extraLocalTypes: number[] = [];
@@ -415,6 +420,7 @@ class FnBuilder {
     varSpGlobalIdx = 1,
     lm: LmFnTable | null = null,
     currentFnRetAbi: ValueAbi = "val",
+    durableTbufGlobals: Map<string, number> = new Map(),
   ) {
     this.paramCount = paramCount;
     this.returnsI32 = returnsI32;
@@ -422,6 +428,7 @@ class FnBuilder {
     this.currentFnRetAbi = currentFnRetAbi;
     this.fuelMetering = fuelMetering;
     this.numericRootGlobals = numericRootGlobals;
+    this.durableTbufGlobals = durableTbufGlobals;
     this.varSpGlobalIdx = varSpGlobalIdx;
     this.lm = lm;
     this.pool = pool;
@@ -543,6 +550,126 @@ class FnBuilder {
     const idx = this.paramCount + this.extraLocalTypes.length;
     this.extraLocalTypes.push(VAL_F64);
     return idx;
+  }
+
+  allocLocalOfType(valTypeByte: number): number {
+    const idx = this.paramCount + this.extraLocalTypes.length;
+    this.extraLocalTypes.push(valTypeByte);
+    return idx;
+  }
+
+  private emitInlineWasmRaw(expr: Extract<Expr, { kind: "inline_wasm" }>, wantF64: boolean): void {
+    const { parsed, errors } = parseAndValidateWat(expr.rawWat, expr.unsafe);
+    if (!parsed || errors.length > 0) {
+      throw new Error(`Invalid inline wasm block: ${errors.map((e) => e.message).join("; ")}`);
+    }
+    // Check if the block returns f64 (simple heuristic: ends with f64.* op) vs i32
+    const lastOp = parsed.instrs.length > 0 ? parsed.instrs[parsed.instrs.length - 1].op : "";
+    const watRet: WatValType = lastOp.startsWith("f64.") || lastOp === "f64x2.extract_lane" ? "f64" : "i32";
+    const resolvedCache = new Map<string, { slot: number; type: WatValType }>();
+    const paramTypeByName = new Map<string, string>();
+    for (const fn of this.checked.program.fns) {
+      for (const p of fn.params) {
+        if (p.typeName && !paramTypeByName.has(p.name)) paramTypeByName.set(p.name, p.typeName.trim());
+      }
+    }
+    const resolveBindingLocal = (ref: string): { slot: number; type: WatValType } | null => {
+      if (resolvedCache.has(ref)) return resolvedCache.get(ref)!;
+      const bare = ref.startsWith("$") ? ref.slice(1) : ref;
+      // Base-relative buffer bindings: `$buf.ptr` and `$buf.len`
+      if (bare.endsWith(".ptr") || bare.endsWith(".len")) {
+        const isPtr = bare.endsWith(".ptr");
+        const baseName = bare.slice(0, -4);
+        const hSlot = this.wasmLocals.get(baseName);
+        if (hSlot === undefined) return null;
+        const pTmp = this.allocI32();
+        const outSlot = this.allocI32();
+        this.localGet(hSlot);
+        this.i32Const(LM_PTR_MASK);
+        this.emit(OP_I32_AND);
+        this.localTee(pTmp);
+        if (isPtr) {
+          // TypedBuf (kind=1): dataPtr at +16; LmStr (kind=5) / StrBuilder (kind=2): dataPtr at +8/+12
+          this.emit(OP_I32_LOAD, 0x00, 0x00); // kind
+          this.i32Const(1);
+          this.emit(OP_I32_EQ);
+          this.emit(OP_IF, VAL_I32);
+          this.localGet(pTmp);
+          this.emit(OP_I32_LOAD, 0x00, 16);
+          this.emit(OP_ELSE);
+          this.localGet(pTmp);
+          this.emit(OP_I32_LOAD, 0x00, 0x00);
+          this.i32Const(5);
+          this.emit(OP_I32_EQ);
+          this.emit(OP_IF, VAL_I32);
+          this.localGet(pTmp);
+          this.emit(OP_I32_LOAD, 0x00, 8);
+          this.emit(OP_ELSE);
+          this.localGet(pTmp);
+          this.emit(OP_I32_LOAD, 0x00, 12);
+          this.emit(OP_END);
+          this.emit(OP_END);
+        } else {
+          // len is at +4 for TypedBuf, LmStr, and StrBuilder!
+          this.emit(OP_I32_LOAD, 0x00, 4);
+        }
+        this.localSet(outSlot);
+        const entry = { slot: outSlot, type: "i32" as WatValType };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      const fSlot = this.f64Locals.get(bare);
+      if (fSlot !== undefined) {
+        const tn = paramTypeByName.get(bare);
+        if (tn === "f64" || tn === "float" || tn === "f32") {
+          const entry = { slot: fSlot, type: "f64" as WatValType };
+          resolvedCache.set(ref, entry);
+          return entry;
+        }
+        const iSlot = this.allocI32();
+        this.localGet(fSlot);
+        this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
+        this.localSet(iSlot);
+        const entry = { slot: iSlot, type: "i32" as WatValType };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      const bSlot = this.boolLocals.get(bare);
+      if (bSlot !== undefined) {
+        const entry = { slot: bSlot, type: "i32" as WatValType };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      const wSlot = this.wasmLocals.get(bare);
+      if (wSlot !== undefined) {
+        const entry = { slot: wSlot, type: "i32" as WatValType };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      return null;
+    };
+
+    emitWatToWasm(
+      parsed,
+      {
+        allocLocalOfType: (vt) => this.allocLocalOfType(vt),
+        emit: (...bytes) => this.emit(...bytes),
+        emitLoopFuelCheck: () => this.emitFuel(1, true),
+        resolveBindingLocal,
+        resultMode: wantF64 ? "f64" : "val",
+      },
+      watRet,
+    );
+
+    if (wantF64) {
+      if (watRet === "i32") {
+        // Signed i32 -> f64 (preserves -1 for search kernels like find_byte!)
+        this.emit(OP_F64_CONVERT_I32_S);
+      }
+    } else {
+      if (watRet === "f64") this.call(FN.box_f64);
+      else this.call(FN.box_i32);
+    }
   }
 
   /**
@@ -905,7 +1032,12 @@ class FnBuilder {
         }
         return false;
       case "index":
-        if (this.lm && expr.index.kind !== "range" && expr.object.kind === "ident" && this.localNumArrays.has(expr.object.name)) {
+        if (
+          this.lm &&
+          expr.index.kind !== "range" &&
+          expr.object.kind === "ident" &&
+          (this.localNumArrays.has(expr.object.name) || this.durableTbufGlobals.has(expr.object.name))
+        ) {
           return true;
         }
         return false;
@@ -946,6 +1078,8 @@ class FnBuilder {
             "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(expr.stage.name)
         ) return true;
         return false;
+      case "inline_wasm":
+        return true;
       default:
         return false;
     }
@@ -1569,6 +1703,9 @@ class FnBuilder {
         this.emitExpr(expr, false);
         this.call(FN.unbox_f64);
         return;
+      case "inline_wasm":
+        this.emitInlineWasmRaw(expr, true);
+        return;
       case "ternary":
         this.emitBoolExpr(expr.cond);
         this.emit(OP_IF, VAL_F64);
@@ -2050,6 +2187,12 @@ class FnBuilder {
           }
           return;
         }
+        const dtIdx = this.durableTbufGlobals.get(stmt.name);
+        if (dtIdx !== undefined && stmt.op === "=") {
+          this.emitExpr(stmt.value, false);
+          this.emit(OP_GLOBAL_SET, ...uleb(dtIdx));
+          return;
+        }
         const gIdx = this.numericRootGlobals.get(stmt.name);
         if (gIdx !== undefined) {
           if (stmt.op === "=") {
@@ -2426,6 +2569,11 @@ class FnBuilder {
         const wSlot = this.wasmLocals.get(expr.name);
         if (wSlot !== undefined) {
           this.localGet(wSlot);
+          return;
+        }
+        const dtIdx = this.durableTbufGlobals.get(expr.name);
+        if (dtIdx !== undefined) {
+          this.emit(OP_GLOBAL_GET, ...uleb(dtIdx));
           return;
         }
         const gIdx = this.numericRootGlobals.get(expr.name);
@@ -3172,6 +3320,9 @@ class FnBuilder {
         return;
       case "match":
         this.emitMatch(expr.subject, expr.arms);
+        return;
+      case "inline_wasm":
+        this.emitInlineWasmRaw(expr, false);
         return;
       case "ternary": {
         const res = this.allocI32();
@@ -5242,6 +5393,9 @@ function analyzeNumericRootGlobals(checked: CheckedProgram): {
 }
 
 export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {}): Uint8Array {
+  const wasmTarget = options.target ?? defaultWasmTarget(true);
+  const loweredProg = lowerTargetMatchesInProgram(checked.program, wasmTarget);
+  checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, wasmTarget) };
   const fuelMetering: FuelMeteringMode = options.fuelMetering ?? (options.mode === "fast" ? "loops" : "full");
   const { names: numericRootNames, map: numericRootGlobals } = analyzeNumericRootGlobals(checked);
   const pool = new StringPool();
@@ -5299,6 +5453,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
       switch (e.kind) {
         case "typed_array":
         case "struct_lit":
+        case "inline_wasm":
           return true;
         case "struct_with":
           return true;
@@ -5369,9 +5524,33 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   });
   const directViewTypeIds = directViewInfos.map((dv) => dv.typeId);
 
-  // Global indices: K+1 = `$var_sp`, K+2 = `$heap_ptr` (bump allocator for WASM linear memory!)
+  // Global indices: K+1 = `$var_sp`, K+2 = `$heap_ptr`, K+3.. = durable typed-array globals (`__dt_<name>`)!
   const varSpGlobalIdx = 1 + numericRootNames.length;
   const heapPtrGlobalIdx = 2 + numericRootNames.length;
+  const dtElemSpec: Record<string, { elemKind: number; elemSize: number }> = {
+    u8: { elemKind: 0, elemSize: 1 }, i8: { elemKind: 1, elemSize: 1 },
+    u16: { elemKind: 2, elemSize: 2 }, i16: { elemKind: 3, elemSize: 2 },
+    u32: { elemKind: 4, elemSize: 4 }, i32: { elemKind: 5, elemSize: 4 },
+    u64: { elemKind: 6, elemSize: 8 }, i64: { elemKind: 7, elemSize: 8 },
+    f32: { elemKind: 8, elemSize: 4 }, f64: { elemKind: 9, elemSize: 8 },
+  };
+  const durableTbufInfos: Array<{ name: string; elemKind: number; elemSize: number; globalIdx: number }> = [];
+  const durableTbufGlobals = new Map<string, number>();
+  if (usesLm) {
+    for (const v of checked.program.vars) {
+      if (v.sealed || numericRootGlobals.has(v.name)) continue;
+      let elemType: string | null = null;
+      if (v.init.kind === "typed_array" && !v.init.soa && dtElemSpec[v.init.elemType]) {
+        elemType = v.init.elemType;
+      }
+      if (elemType) {
+        const spec = dtElemSpec[elemType];
+        const globalIdx = 3 + numericRootNames.length + durableTbufInfos.length;
+        durableTbufInfos.push({ name: v.name, elemKind: spec.elemKind, elemSize: spec.elemSize, globalIdx });
+        durableTbufGlobals.set(v.name, globalIdx);
+      }
+    }
+  }
   const lm = usesLm
     ? buildLmRuntime(baseIdx + 8 + checked.program.fns.length + directViewInfos.length, heapPtrGlobalIdx, getType, {
         null_const: FN.null_const,
@@ -5393,7 +5572,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     : { fns: null as LmFnTable | null, typeIds: [] as number[], bodies: [] as number[][] };
 
   // 1. init_machine()
-  const initFn = new FnBuilder(0, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const initFn = new FnBuilder(0, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   for (const inp of checked.program.inputs) {
     if (inp.defaultExpr) {
       initFn.pushStrPtrLen(inp.name);
@@ -5413,6 +5592,12 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     initFn.call(FN.set_secret);
   }
   for (const v of checked.program.vars) {
+    const dtIdx = durableTbufGlobals.get(v.name);
+    if (dtIdx !== undefined) {
+      initFn.emitExpr(v.init, false);
+      initFn.emit(OP_GLOBAL_SET, ...uleb(dtIdx));
+      continue;
+    }
     const gIdx = numericRootGlobals.get(v.name);
     if (gIdx !== undefined) {
       initFn.emitNumExpr(v.init);
@@ -5426,7 +5611,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   }
 
   // 2. enter_state(state_id: i32)
-  const enterFn = new FnBuilder(1, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const enterFn = new FnBuilder(1, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   const terminalStateName = checked.implicitTerminalState;
   enterFn.emitBrTableSwitch(
     0,
@@ -5468,7 +5653,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   );
 
   // 3. exit_state(state_id: i32)
-  const exitFn = new FnBuilder(1, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const exitFn = new FnBuilder(1, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   exitFn.emitBrTableSwitch(
     0,
     checked.states.map((st) => () => {
@@ -5477,7 +5662,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   );
 
   // 4. handle_event(state_id: i32, event_id: i32) -> i32
-  const handleFn = new FnBuilder(2, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const handleFn = new FnBuilder(2, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   handleFn.emitBrTableSwitch(
     0,
     checked.states.map((st) => () => {
@@ -5573,7 +5758,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   handleFn.i32Const(0);
 
   // 5. check_invariants() -> i32 (1=ok; returns -(idx+1) on invariant/ensure failure!)
-  const invFn = new FnBuilder(0, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const invFn = new FnBuilder(0, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   const allSafety = [...checked.program.invariants, ...checked.program.ensures];
   allSafety.forEach((inv, idx) => {
     invFn.emitBoolExpr(inv);
@@ -5586,7 +5771,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   invFn.i32Const(1);
 
   // 6. check_eventually() -> i32 (1=all `eventually` goals hold in current state, 0=not yet)
-  const evFn = new FnBuilder(0, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const evFn = new FnBuilder(0, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   for (const goal of checked.program.eventuallyProps) {
     evFn.emitBoolExpr(goal);
     evFn.emit(OP_I32_EQZ);
@@ -5598,7 +5783,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   evFn.i32Const(1);
 
   // 7. migrate_state(from_idx: i32)
-  const migFn = new FnBuilder(1, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const migFn = new FnBuilder(1, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   if (checked.program.migrations.length > 0) {
     migFn.emitBrTableSwitch(
       0,
@@ -5609,7 +5794,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   }
 
   // 8. eval_view(view_idx: i32, args_handle: i32) -> i32 (dispatches to compiled direct view functions!)
-  const viewFn = new FnBuilder(2, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+  const viewFn = new FnBuilder(2, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   if (directViewInfos.length > 0) {
     viewFn.emitBrTableSwitch(
       0,
@@ -5663,7 +5848,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   // 9+. User-defined `fn` declarations compiled as native typed WASM functions!
   const userFnBodies: number[][] = checked.program.fns.map((fn) => {
     const info = userFns.get(fn.name)!;
-    const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, info.retAbi);
+    const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, info.retAbi, durableTbufGlobals);
     b.setPushedHostFrame(false);
     b.bindFastLocals(
       fn.params.map((p, idx) => ({ name: p.name, slot: idx, mutable: p.mutable, typeName: p.typeName, abi: info.paramAbis[idx] })),
@@ -5692,7 +5877,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   // Direct typed view bodies (`__v_<pSig>_<rSig>__<name>`)
   const directViewBodies: number[][] = directViewInfos.map((dv) => {
     const vw = dv.vw;
-    const b = new FnBuilder(vw.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, dv.retAbi);
+    const b = new FnBuilder(vw.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, dv.retAbi, durableTbufGlobals);
     b.setPushedHostFrame(false);
     b.bindFastLocals(
       vw.params.map((p, idx) => ({ name: p.name, slot: idx, typeName: p.typeName, abi: dv.paramAbis[idx] })),
@@ -5742,7 +5927,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   const minPages = Math.max(4, Math.ceil((heapBase + 131072) / 65536));
   sections.push(...encodeSection(5, [...uleb(1), 0x00, ...uleb(minPages)]));
 
-  // Section 6: Global 0 = fuel_remaining; Globals 1..K = numeric root vars; K+1 = $var_sp; K+2 = $heap_ptr
+  // Section 6: Global 0 = fuel_remaining; Globals 1..K = numeric root vars; K+1 = $var_sp; K+2 = $heap_ptr; K+3.. = durable typed arrays
   const globalEntries: number[] = [
     VAL_I32, 0x01, OP_I32_CONST, ...sleb32(1_000_000), OP_END,
   ];
@@ -5752,13 +5937,17 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   }
   globalEntries.push(VAL_I32, 0x01, OP_I32_CONST, ...sleb32(varStackBase), OP_END);
   globalEntries.push(VAL_I32, 0x01, OP_I32_CONST, ...sleb32(heapBase), OP_END);
-  sections.push(...encodeSection(6, [...uleb(3 + numericRootNames.length), ...globalEntries]));
+  for (let i = 0; i < durableTbufInfos.length; i++) {
+    globalEntries.push(VAL_I32, 0x01, OP_I32_CONST, ...sleb32(0), OP_END);
+  }
+  sections.push(...encodeSection(6, [...uleb(3 + numericRootNames.length + durableTbufInfos.length), ...globalEntries]));
 
   const exports: Array<{ name: string; kind: number; idx: number }> = [
     { name: "memory", kind: 0x02, idx: 0 },
     { name: "fuel_remaining", kind: 0x03, idx: 0 },
     { name: "heap_ptr", kind: 0x03, idx: heapPtrGlobalIdx },
     ...numericRootNames.map((name, i) => ({ name: `__rv_${name}`, kind: 0x03, idx: 1 + i })),
+    ...durableTbufInfos.map((dt) => ({ name: `__dt_${dt.name}`, kind: 0x03, idx: dt.globalIdx })),
     { name: "init_machine", kind: 0x00, idx: baseIdx + 0 },
     { name: "enter_state", kind: 0x00, idx: baseIdx + 1 },
     { name: "exit_state", kind: 0x00, idx: baseIdx + 2 },
@@ -5815,11 +6004,29 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     }
   }
 
+  const usesUnsafeInTarget =
+    stmtsUseUnsafeWasm(checked.program.topStmts) ||
+    checked.program.fns.some((f) => stmtsUseUnsafeWasm(f.body)) ||
+    (checked.program.views ?? []).some((v) => stmtsUseUnsafeWasm(v.body)) ||
+    checked.states.some(
+      (s) =>
+        stmtsUseUnsafeWasm(s.entry) ||
+        stmtsUseUnsafeWasm(s.body) ||
+        stmtsUseUnsafeWasm(s.exit) ||
+        s.onHandlers.some((h) => stmtsUseUnsafeWasm(h.action)) ||
+        s.timers.some((t) => stmtsUseUnsafeWasm(t.action)),
+    );
+  const effectiveCaps = usesUnsafeInTarget
+    ? checked.manifest.capabilities
+    : checked.manifest.capabilities.filter((c) => c !== "unsafe.wasm");
+
   const embeddedManifest = {
     ...checked.manifest,
+    capabilities: effectiveCaps,
     eventIds: Object.fromEntries(checked.eventIds.entries()),
     machineWasms,
     numericRootGlobals: numericRootNames,
+    durableTbufGlobals: durableTbufInfos.map((d) => ({ name: d.name, elemKind: d.elemKind, elemSize: d.elemSize })),
     fuelMetering,
     heapBase,
     structs: (checked.program.structs ?? []).map((s) => {

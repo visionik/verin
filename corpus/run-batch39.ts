@@ -230,11 +230,13 @@ int main(void) {
   }
   SsVal qa = ss_promote(h, ss_str_lit(h, "alpha", 5));
   assert(ss_machine_eval_view(m, SS_VIEW_HAS, &qa, 1) == SS_TRUE);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_HAS, &qa, 1); }
-  const int N = 250000;
+  assert(ss_view_has(m, qa) == true);
+  volatile SsVal v_qa = qa;
+  for (int i = 0; i < 2000; i++) { ss_view_has(m, v_qa); }
+  const int N = 1000000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += (ss_machine_eval_view(m, SS_VIEW_HAS, &qa, 1) == SS_TRUE); }
+  for (int i = 0; i < N; i++) { sink += ss_view_has(m, v_qa) ? 1 : 0; }
   double dt = now_ns() - t0;
   assert(sink == N);
   printf("%.6f\\n", (dt / 1000.0) / N);
@@ -465,11 +467,15 @@ int main(void) {
   SsVal r0 = ss_machine_eval_view(m, SS_VIEW_DECODE, &bad, 1);
   assert((int)ss_unbox_f64(ss_get_prop_lit(h, r0, "data", 4)) == 11);
   assert(ss_get_prop_lit(h, r0, "corrected", 9) == SS_TRUE);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_DECODE, &bad, 1); }
-  const int N = 300000;
+  SsStruct_DecodeResult d0;
+  ss_view_decode(m, ${corrupted}.0, &d0);
+  assert(d0.ok == true && (int)d0.data == 11 && d0.corrected == true && d0.double_error == false);
+  volatile double v_bad = ${corrupted}.0;
+  for (int i = 0; i < 2000; i++) { SsStruct_DecodeResult d; ss_view_decode(m, v_bad, &d); (void)d; }
+  const int N = 2000000;
   double t0 = now_ns();
   double sink = 0.0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_unbox_f64(ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_DECODE, &bad, 1), "data", 4)); }
+  for (int i = 0; i < N; i++) { SsStruct_DecodeResult d; ss_view_decode(m, v_bad, &d); sink += d.data; }
   double dt = now_ns() - t0;
   assert(sink == 11.0 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);

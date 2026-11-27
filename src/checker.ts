@@ -9,6 +9,8 @@ import {
 } from "./compose.ts";
 import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
 import { typecheckProgram } from "./typecheck.ts";
+import { getTargetMatchKind, matchArmHasWildcard } from "./target.ts";
+import { parseAndValidateWat } from "./wat.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -613,13 +615,39 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.start, fromState);
         checkExpr(expr.end, fromState);
         return;
-      case "match":
+      case "match": {
+        const tKind = getTargetMatchKind(expr.subject);
+        if (tKind) {
+          if (!expr.arms.some((a) => matchArmHasWildcard(a.pattern))) {
+            diagnostics.push({
+              severity: "error",
+              message: `Compile-time 'match ${tKind === "target" ? "target" : `target.${tKind}`}' requires a portable fallback '_' arm`,
+              span: expr.span,
+            });
+          }
+          for (const arm of expr.arms) {
+            if (arm.guard) checkExpr(arm.guard, fromState);
+            for (const s of arm.body) checkStmt(fromState, s);
+          }
+          return;
+        }
         checkExpr(expr.subject, fromState);
         for (const arm of expr.arms) {
           if (arm.guard) checkExpr(arm.guard, fromState);
           for (const s of arm.body) checkStmt(fromState, s);
         }
         return;
+      }
+      case "inline_wasm": {
+        const { errors } = parseAndValidateWat(expr.rawWat, expr.unsafe);
+        for (const err of errors) {
+          diagnostics.push({ severity: "error", message: err.message, span: expr.span });
+        }
+        if (expr.unsafe) {
+          requireCap("unsafe.wasm", expr.span);
+        }
+        return;
+      }
       case "ternary":
         checkExpr(expr.cond, fromState);
         checkExpr(expr.thenExpr, fromState);
@@ -856,6 +884,12 @@ export function check(rawProgram: Program): CheckedProgram {
         diagnostics.push({
           severity: "error",
           message: `View '${viewName}' must be read-only and cannot mutate var '${s.name}'`,
+          span: s.span,
+        });
+      } else if (s.kind === "index_assign" && s.target.kind === "ident" && rootVarNames.has(s.target.name)) {
+        diagnostics.push({
+          severity: "error",
+          message: `View '${viewName}' must be read-only and cannot mutate var '${s.target.name}'`,
           span: s.span,
         });
       } else if (s.kind === "if") {

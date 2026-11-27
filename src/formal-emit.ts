@@ -1,14 +1,21 @@
 import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
+import { formalTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 
 // ============================================================================
 // Rung 4a: 1:1 Lean 4 Exporter (`--emit-lean`)
 // ============================================================================
 
 export function emitLean4(checked: CheckedProgram, moduleName = "StateScriptModel"): string {
+  const fTarget = formalTarget();
+  const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
+  checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };
   const ns = sanitizeIdent(moduleName);
   const lines: string[] = [
     `/- Auto-generated 1:1 Lean 4 verification model from StateScript -/`,
+    ...(formalProg.uses.includes("unsafe.wasm")
+      ? [`/- AUDIT NOTICE: source declares 'use unsafe.wasm'; modeling portable '_' fallback -/`]
+      : []),
     `namespace ${ns}`,
     "",
   ];
@@ -149,10 +156,16 @@ export function emitLean4(checked: CheckedProgram, moduleName = "StateScriptMode
 // ============================================================================
 
 export function emitTlaPlus(checked: CheckedProgram, moduleName = "StateScriptSpec"): string {
+  const fTarget = formalTarget();
+  const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
+  checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };
   const mod = sanitizeIdent(moduleName);
   const varNames = ["state", ...checked.program.vars.map((v) => sanitizeIdent(v.name))];
   const lines: string[] = [
     `---- MODULE ${mod} ----`,
+    ...(formalProg.uses.includes("unsafe.wasm")
+      ? [`\\* AUDIT NOTICE: source declares 'use unsafe.wasm'; modeling portable '_' fallback`]
+      : []),
     "EXTENDS Naturals, Sequences, TLC",
     "",
   ];

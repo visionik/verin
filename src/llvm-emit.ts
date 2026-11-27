@@ -1,6 +1,8 @@
 import type { EnumDecl, Expr, MatchArm, MatchPattern, Stmt, StructDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
 import { buildIr, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { defaultLlvmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
+import { emitWatToLlvm, parseAndValidateWat } from "./wat.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts";
 
 export interface EmitLlvmOptions extends EmitWasmOptions {
@@ -676,6 +678,27 @@ class LlvmFnBuilder {
 
   private u32PipeSubjects: string[] = [];
 
+  private isKnownU32Expr(e: Expr): boolean {
+    if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 0xffffffff;
+    if (e.kind === "ident") {
+      const loc = this.localSlots.get(e.name);
+      return loc?.ty === "u32";
+    }
+    if (e.kind === "call") {
+      if (e.callee.kind === "ident" && (e.callee.name === "u32" || e.callee.name === "u8" || e.callee.name === "u16")) return true;
+      if (e.callee.kind === "prop") {
+        const p = e.callee.prop;
+        if (["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
+        if (e.callee.object.kind === "prop" && (e.callee.object.prop === "wrap" || e.callee.object.prop === "clamp") && ["add", "sub", "mul"].includes(p)) return true;
+        if (e.callee.object.kind === "ident" && e.callee.object.name === "math" && ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
+      }
+    }
+    if (e.kind === "pipe" && e.stage.kind === "verb") {
+      return ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(e.stage.name);
+    }
+    return false;
+  }
+
   /** Rank 10: Keep bitwise/wrapping/u32 expressions in pure LLVM `i32` SSA registers (zero double round-trips!). */
   private emitExprAsU32(e: Expr): string {
     if (e.kind === "int") {
@@ -946,7 +969,8 @@ class LlvmFnBuilder {
 
   private isNumeric(expr: Expr): boolean {
     const combined = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames]);
-    return isExprNumericWith(expr, combined, this.ir.numericFnNames, this.ir.enumNames, new Set(this.localNumArrayElem.keys()));
+    const numArrs = new Set<string>([...this.localNumArrayElem.keys(), ...this.ir.durableNumArrays.keys()]);
+    return isExprNumericWith(expr, combined, this.ir.numericFnNames, this.ir.enumNames, numArrs);
   }
 
   /** Rank 7: Inline `%SsStr` GEP byte load (lets LLVM LICM hoist ptr/len & fuse 4x byte -> load i32!). */
@@ -1350,6 +1374,133 @@ class LlvmFnBuilder {
     return unb;
   }
 
+  /** Tier 1 & Base-Relative Tier 2 WAT -> LLVM IR translator (lowers v128 SIMD to <16 x i8>/<4 x i32>/<2 x double>!). */
+  private emitInlineWasmRaw(expr: Extract<Expr, { kind: "inline_wasm" }>): { reg: string; ty: "i32" | "i64" | "double" } {
+    const { parsed, errors } = parseAndValidateWat(expr.rawWat, expr.unsafe);
+    if (!parsed || errors.length > 0) {
+      throw new Error(`Invalid inline wasm block: ${errors.map((e) => e.message).join("; ")}`);
+    }
+    const lastOp = parsed.instrs.length > 0 ? parsed.instrs[parsed.instrs.length - 1].op : "";
+    const expectedRet: "i32" | "i64" | "double" =
+      lastOp.startsWith("f64.") || lastOp === "f64x2.extract_lane" ? "double" : "i32";
+    const resolvedCache = new Map<string, { ptr: string; irType: "i32" | "i64" | "double" | "ptr" }>();
+    const paramTypeByName = new Map<string, string>();
+    for (const fn of this.ir.checked.program.fns) {
+      for (const p of fn.params) {
+        if (p.typeName && !paramTypeByName.has(p.name)) paramTypeByName.set(p.name, p.typeName.trim());
+      }
+    }
+    const resolveBinding = (ref: string): { ptr: string; irType: "i32" | "i64" | "double" | "ptr" } | null => {
+      if (resolvedCache.has(ref)) return resolvedCache.get(ref)!;
+      const bare = ref.startsWith("$") ? ref.slice(1) : ref;
+      if (bare.endsWith(".ptr") || bare.endsWith(".len")) {
+        const isPtr = bare.endsWith(".ptr");
+        const baseName = bare.slice(0, -4);
+        const loc = this.localSlots.get(baseName);
+        if (!loc || loc.ty !== "val") return null;
+        const lv = this.fresh("wbo");
+        const tag = this.fresh("wbt");
+        const isTb = this.fresh("wbit");
+        const raw = this.fresh("wbr");
+        const bp = this.fresh("wbp");
+        this.emit(`${lv} = load i64, ptr ${loc.ptr}, align 8`);
+        this.emit(`${tag} = and i64 ${lv}, ${SS_TAG_MASK_S}`);
+        this.emit(`${isTb} = icmp eq i64 ${tag}, ${SS_TAG_TBUF_S}`);
+        this.emit(`${raw} = and i64 ${lv}, 281474976710655`);
+        this.emit(`${bp} = inttoptr i64 ${raw} to ptr`);
+        if (isPtr) {
+          const slot = this.allocaSlot("ptr", "wbptr_");
+          const tbLbl = this.freshLabel("wbp_tb");
+          const strLbl = this.freshLabel("wbp_str");
+          const doneLbl = this.freshLabel("wbp_ok");
+          this.emitTerm(`br i1 ${isTb}, label %${tbLbl}, label %${strLbl}`);
+          this.label(tbLbl);
+          const tdp = this.fresh("wtdp");
+          const tdv = this.fresh("wtdv");
+          this.emit(`${tdp} = getelementptr inbounds %SsTypedBuf, ptr ${bp}, i32 0, i32 7`);
+          this.emit(`${tdv} = load ptr, ptr ${tdp}, align 8`);
+          this.emit(`store ptr ${tdv}, ptr ${slot}, align 8`);
+          this.emitTerm(`br label %${doneLbl}`);
+          this.label(strLbl);
+          const sdp = this.fresh("wsdp");
+          const sdv = this.fresh("wsdv");
+          this.emit(`${sdp} = getelementptr inbounds %SsStr, ptr ${bp}, i32 0, i32 4`);
+          this.emit(`${sdv} = load ptr, ptr ${sdp}, align 8`);
+          this.emit(`store ptr ${sdv}, ptr ${slot}, align 8`);
+          this.emitTerm(`br label %${doneLbl}`);
+          this.label(doneLbl);
+          const entry = { ptr: slot, irType: "ptr" as const };
+          resolvedCache.set(ref, entry);
+          return entry;
+        } else {
+          // Both SsTypedBuf and SsStr store uint32_t len at field 1 (offset 4)!
+          const slot = this.allocaSlot("i32", "wblen_");
+          const lp = this.fresh("wlp");
+          const lval = this.fresh("wlv");
+          this.emit(`${lp} = getelementptr inbounds %SsStr, ptr ${bp}, i32 0, i32 1`);
+          this.emit(`${lval} = load i32, ptr ${lp}, align 4`);
+          this.emit(`store i32 ${lval}, ptr ${slot}, align 4`);
+          const entry = { ptr: slot, irType: "i32" as const };
+          resolvedCache.set(ref, entry);
+          return entry;
+        }
+      }
+      const loc = this.localSlots.get(bare);
+      if (!loc) return null;
+      if (loc.ty === "u32") {
+        const entry = { ptr: loc.ptr, irType: "i32" as const };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      if (loc.ty === "f64") {
+        const tn = paramTypeByName.get(bare);
+        if (tn === "f64" || tn === "float" || tn === "f32") {
+          const entry = { ptr: loc.ptr, irType: "double" as const };
+          resolvedCache.set(ref, entry);
+          return entry;
+        }
+        const slot = this.allocaSlot("i32", "wpi_");
+        const dv = this.fresh("wpd");
+        const i64v = this.fresh("wp64");
+        const i32v = this.fresh("wp32");
+        this.emit(`${dv} = load double, ptr ${loc.ptr}, align 8`);
+        this.emit(`${i64v} = fptosi double ${dv} to i64`);
+        this.emit(`${i32v} = trunc i64 ${i64v} to i32`);
+        this.emit(`store i32 ${i32v}, ptr ${slot}, align 4`);
+        const entry = { ptr: slot, irType: "i32" as const };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      if (loc.ty === "i1") {
+        const slot = this.allocaSlot("i32", "wpb_");
+        const bv = this.fresh("wpbv");
+        const zv = this.fresh("wpbz");
+        this.emit(`${bv} = load i1, ptr ${loc.ptr}, align 1`);
+        this.emit(`${zv} = zext i1 ${bv} to i32`);
+        this.emit(`store i32 ${zv}, ptr ${slot}, align 4`);
+        const entry = { ptr: slot, irType: "i32" as const };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      return null;
+    };
+
+    return emitWatToLlvm(
+      parsed,
+      {
+        fresh: (p) => this.fresh(p),
+        freshLabel: (p) => this.freshLabel(p),
+        allocaSlot: (t, p) => this.allocaSlot(t, p),
+        emit: (line) => this.emit(line),
+        emitTerm: (line) => this.emitTerm(line),
+        label: (name) => this.label(name),
+        isTerminated: () => this.terminated,
+        resolveBinding,
+      },
+      expectedRet,
+    );
+  }
+
   /** Rank 5 + Opt #4: Direct typed fastcc user fn call returning raw `double`, `i1`, `%SsValStruct_*`, or `i64`. */
   private emitUserFnCallRaw(name: string, expr: Extract<Expr, { kind: "call" }>): { reg: string; retAbi: LlvmRetAbi } {
     const decl = this.ir.checked.program.fns.find((f) => f.name === name)!;
@@ -1625,7 +1776,7 @@ class LlvmFnBuilder {
             this.emit(`${out} = load double, ptr ${slot}, align 8`);
             return out;
           }
-          const elemType = this.localNumArrayElem.get(expr.object.name);
+          const elemType = this.localNumArrayElem.get(expr.object.name) ?? (!this.localSlots.has(expr.object.name) ? this.ir.durableNumArrays.get(expr.object.name) : undefined);
           if (elemType) {
             const obj = this.emitExpr(expr.object);
             const idx = this.emitI32Expr(expr.index);
@@ -2004,6 +2155,49 @@ class LlvmFnBuilder {
           expr.op === "%" ||
           (expr.op === "+" && this.isNumeric(expr.left) && this.isNumeric(expr.right))
         ) {
+          // Opt B: Fast hardware `urem i32` for unsigned 32-bit `%` (avoids ~18ns external libc `fmod`!)
+          if (expr.op === "%" && this.isKnownU32Expr(expr.left)) {
+            const lu = this.emitExprAsU32(expr.left);
+            const r = this.emitNumExpr(expr.right);
+            const ri = this.fresh("mod_ri");
+            const rBack = this.fresh("mod_rb");
+            const isInt = this.fresh("mod_ii");
+            const isPos = this.fresh("mod_ip");
+            const isFast = this.fresh("mod_ok");
+            const expFast = this.fresh("mod_exp");
+            const fastLbl = this.freshLabel("mod_fast");
+            const slowLbl = this.freshLabel("mod_slow");
+            const doneLbl = this.freshLabel("mod_done");
+            const slot = this.allocaSlot("double", "mod_r_");
+            this.emit(`${ri} = fptosi double ${r} to i32`);
+            this.emit(`${rBack} = sitofp i32 ${ri} to double`);
+            this.emit(`${isInt} = fcmp oeq double ${rBack}, ${r}`);
+            this.emit(`${isPos} = icmp sgt i32 ${ri}, 0`);
+            this.emit(`${isFast} = and i1 ${isInt}, ${isPos}`);
+            this.emit(`${expFast} = call i1 @llvm.expect.i1(i1 ${isFast}, i1 true)`);
+            this.emitTerm(`br i1 ${expFast}, label %${fastLbl}, label %${slowLbl}`);
+
+            this.label(fastLbl);
+            const rem = this.fresh("mod_u");
+            const remD = this.fresh("mod_ud");
+            this.emit(`${rem} = urem i32 ${lu}, ${ri}`);
+            this.emit(`${remD} = uitofp i32 ${rem} to double`);
+            this.emit(`store double ${remD}, ptr ${slot}, align 8`);
+            this.emitTerm(`br label %${doneLbl}`);
+
+            this.label(slowLbl);
+            const ld = this.fresh("mod_ld");
+            const frem = this.fresh("mod_fr");
+            this.emit(`${ld} = uitofp i32 ${lu} to double`);
+            this.emit(`${frem} = frem double ${ld}, ${r}`);
+            this.emit(`store double ${frem}, ptr ${slot}, align 8`);
+            this.emitTerm(`br label %${doneLbl}`);
+
+            this.label(doneLbl);
+            const out = this.fresh("mod_o");
+            this.emit(`${out} = load double, ptr ${slot}, align 8`);
+            return out;
+          }
           const l = this.emitNumExpr(expr.left);
           const r = this.emitNumExpr(expr.right);
           const res = this.fresh("arith");
@@ -2021,6 +2215,13 @@ class LlvmFnBuilder {
           return res;
         }
         break;
+      case "inline_wasm": {
+        const { reg, ty } = this.emitInlineWasmRaw(expr);
+        if (ty === "double") return reg;
+        const d = this.fresh("watd");
+        this.emit(`${d} = sitofp ${ty} ${reg} to double`);
+        return d;
+      }
       case "ternary": {
         const cond = this.emitBoolExpr(expr.cond);
         const thenLbl = this.freshLabel("tern_t");
@@ -2840,6 +3041,17 @@ class LlvmFnBuilder {
       }
       case "call":
         return this.emitCall(expr);
+      case "inline_wasm": {
+        const { reg, ty } = this.emitInlineWasmRaw(expr);
+        let d = reg;
+        if (ty !== "double") {
+          d = this.fresh("watd");
+          this.emit(`${d} = sitofp ${ty} ${reg} to double`);
+        }
+        const b = this.fresh("watb");
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
       case "match":
         return this.emitMatch(expr.subject, expr.arms);
       case "try":
@@ -4757,10 +4969,20 @@ class LlvmFnBuilder {
             return;
           }
         }
+        // Opt D: If mutating a durable `var` typed array, trigger O(1) CoW check if inside a `transact`!
+        let durableElemType: string | undefined;
+        if (stmt.target.kind === "ident" && !this.localSlots.has(stmt.target.name) && this.ir.durableNumArrays.has(stmt.target.name)) {
+          const fld = this.lookupDurable(stmt.target.name);
+          if (fld) {
+            durableElemType = this.ir.durableNumArrays.get(stmt.target.name);
+            const fp = this.emitFieldPtr(fld.structFieldIdx);
+            this.emit(`call void @ss_tbuf_cow_durable(ptr %m, ptr ${fp})`);
+          }
+        }
         const obj = this.emitExpr(stmt.target);
         const idx = this.emitI32Expr(stmt.index);
+        const knownElem = stmt.target.kind === "ident" ? (this.localNumArrayElem.get(stmt.target.name) ?? durableElemType) : undefined;
         if (stmt.op === "=") {
-          const knownElem = stmt.target.kind === "ident" ? this.localNumArrayElem.get(stmt.target.name) : undefined;
           if (knownElem && this.isNumeric(stmt.value)) {
             const d = this.emitNumExpr(stmt.value);
             this.emitInlineTbufSetF64(obj, idx, d, knownElem);
@@ -4771,6 +4993,12 @@ class LlvmFnBuilder {
             const v = this.emitExpr(stmt.value);
             this.emit(`call void @ss_tbuf_set_i32(ptr %m, i64 ${obj}, i32 ${idx}, i64 ${v})`);
           }
+        } else if (knownElem && this.isNumeric(stmt.value)) {
+          const cur = this.emitInlineTbufGetF64(obj, idx, knownElem);
+          const rhs = this.emitNumExpr(stmt.value);
+          const nxt = this.fresh("tba");
+          this.emit(`${nxt} = ${stmt.op === "+=" ? "fadd" : "fsub"} double ${cur}, ${rhs}`);
+          this.emitInlineTbufSetF64(obj, idx, nxt, knownElem);
         } else {
           const v = this.emitExpr(stmt.value);
           this.emit(`call void @ss_tbuf_add_i32(ptr %m, i64 ${obj}, i32 ${idx}, i32 ${stmt.op === "+=" ? 1 : 2}, i64 ${v})`);
@@ -5197,6 +5425,9 @@ class LlvmFnBuilder {
 }
 
 export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {}): string {
+  const llvmTarget = options.target ?? defaultLlvmTarget();
+  const loweredProg = lowerTargetMatchesInProgram(checked.program, llvmTarget);
+  checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
   const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
   const strings = new LlvmStringPool();
   const autoStructs = new AutoStructPool();
@@ -6149,6 +6380,7 @@ entry:
     `declare double @ss_tbuf_get_f64(i64, i32)`,
     `declare void @ss_tbuf_set_i32(ptr, i64, i32, i64)`,
     `declare void @ss_tbuf_set_f64(i64, i32, double)`,
+    `declare void @ss_tbuf_cow_durable(ptr, ptr)`,
     `declare void @ss_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
     `declare i64 @ss_tbuf_push(ptr, i64, i64)`,
     `declare i64 @ss_tbuf_push_byte(ptr, i64, i32)`,
@@ -6205,6 +6437,9 @@ entry:
  * with strongly named state IDs, event IDs, view IDs, and input setters.
  */
 export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = {}): string {
+  const llvmTarget = options.target ?? defaultLlvmTarget();
+  const loweredProg = lowerTargetMatchesInProgram(checked.program, llvmTarget);
+  checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
   const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
   const guard = `SS_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
   const enumNamesHdr = new Set((checked.program.enums ?? []).map((e) => e.name));

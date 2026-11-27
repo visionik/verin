@@ -3460,6 +3460,28 @@ SsVal ss_json_decode(SsRtHeader* h, SsVal sv) {
 }
 
 /* Native transact / sandbox rollback via flat durable struct snapshot */
+void ss_tbuf_cow_durable(SsRtHeader* h, SsVal* slot) {
+  if (__builtin_expect(!h->extra || h->extra->tx_len == 0, 1)) return;
+  SsVal v = *slot;
+  if (!ss_is_tbuf_v(v)) return;
+  SsTypedBuf* tb = ss_as_tbuf(v);
+  if (tb->rc <= 1 && !(tb->flags & SS_STR_ARENA)) return;
+  SsTypedBuf* ht = (SsTypedBuf*)malloc(sizeof(SsTypedBuf));
+  if (!ht) abort();
+  ht->rc = 1;
+  ht->len = tb->len;
+  ht->cap = tb->cap > tb->len ? tb->cap : (tb->len > 8u ? tb->len : 8u);
+  ht->flags = 0;
+  ht->elem_kind = tb->elem_kind;
+  ht->elem_size = tb->elem_size;
+  ht->_pad = 0;
+  ht->data = (uint8_t*)malloc((size_t)ht->cap * (size_t)ht->elem_size);
+  if (!ht->data) abort();
+  if (tb->len > 0) memcpy(ht->data, tb->data, (size_t)tb->len * (size_t)tb->elem_size);
+  *slot = ss_tag_ptr(SS_TAG_TBUF, ht);
+  ss_defer_push(h, v);
+}
+
 void ss_tx_begin(SsRtHeader* h, int32_t mode, uint64_t machine_bytes) {
   SsRtExtra* ex = ss_extra(h);
   if (ex->tx_len >= ex->tx_cap) {
@@ -3475,6 +3497,14 @@ void ss_tx_begin(SsRtHeader* h, int32_t mode, uint64_t machine_bytes) {
   if (dsize > 0) {
     f->saved_durable = (uint8_t*)malloc(dsize);
     memcpy(f->saved_durable, ((const uint8_t*)h) + sizeof(SsRtHeader), dsize);
+    const SsVal* vals = (const SsVal*)f->saved_durable;
+    size_t nvals = dsize / sizeof(SsVal);
+    for (size_t i = 0; i < nvals; i++) {
+      if (ss_is_tbuf_v(vals[i])) {
+        SsTypedBuf* tb = ss_as_tbuf(vals[i]);
+        if (!(tb->flags & SS_STR_ARENA)) tb->rc++;
+      }
+    }
   }
 }
 
@@ -3505,8 +3535,22 @@ SsVal ss_tx_end(SsRtHeader* h, SsVal val, uint64_t machine_bytes) {
   }
   SsTxFrame f = h->extra->tx_stack[--h->extra->tx_len];
   bool should_commit = (f.mode == 0) ? !f.failed : (f.committed && !f.failed);
-  if (!should_commit && f.saved_durable && f.durable_size > 0) {
-    memcpy(((uint8_t*)h) + sizeof(SsRtHeader), f.saved_durable, f.durable_size);
+  if (f.saved_durable && f.durable_size > 0) {
+    SsVal* cur_vals = (SsVal*)(((uint8_t*)h) + sizeof(SsRtHeader));
+    const SsVal* saved_vals = (const SsVal*)f.saved_durable;
+    size_t nvals = f.durable_size / sizeof(SsVal);
+    if (!should_commit) {
+      for (size_t i = 0; i < nvals; i++) {
+        if (cur_vals[i] != saved_vals[i] && ss_is_tbuf_v(cur_vals[i])) ss_defer_push(h, cur_vals[i]);
+      }
+      memcpy(cur_vals, saved_vals, f.durable_size);
+    }
+    for (size_t i = 0; i < nvals; i++) {
+      if (ss_is_tbuf_v(saved_vals[i])) {
+        SsTypedBuf* tb = ss_as_tbuf(saved_vals[i]);
+        if (!(tb->flags & SS_STR_ARENA) && tb->rc > 1) tb->rc--;
+      }
+    }
   }
   free(f.saved_durable);
   SsVal r = ss_rec_new(h);

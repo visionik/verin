@@ -49,6 +49,7 @@ export interface IrModule {
   stateVarFieldByName: Map<string, IrFieldSlot>;
   stateArgFieldByName: Map<string, IrFieldSlot>;
   numericRootVars: Set<string>;
+  durableNumArrays: Map<string, string>;
   numericFnNames: Set<string>;
   enumNames: Set<string>;
   states: IrStateMeta[];
@@ -744,6 +745,20 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     returnIrType: isNumRet(fn.returnType) ? "f64" : "val",
   }));
 
+  const durableNumArrays = new Map<string, string>();
+  for (const v of checked.program.vars) {
+    if (v.init.kind === "typed_array" && !v.init.soa && SCALAR_CAST_NAMES.has(v.init.elemType)) {
+      durableNumArrays.set(v.name, v.init.elemType);
+    } else if (v.typeName) {
+      const t = v.typeName.trim();
+      if (t === "bytes") durableNumArrays.set(v.name, "u8");
+      else if (t.endsWith("[]") && !t.startsWith("soa ")) {
+        const el = t.slice(0, -2).trim();
+        if (SCALAR_CAST_NAMES.has(el)) durableNumArrays.set(v.name, el);
+      }
+    }
+  }
+
   return {
     version: checked.manifest.version,
     mode,
@@ -756,6 +771,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     stateVarFieldByName,
     stateArgFieldByName,
     numericRootVars,
+    durableNumArrays,
     numericFnNames,
     enumNames,
     states,

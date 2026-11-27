@@ -361,6 +361,7 @@ SsVal ss_tbuf_get_i32(SsRtHeader* h, SsVal tv, int32_t idx);
 double ss_tbuf_get_f64(SsVal tv, int32_t idx);
 void ss_tbuf_set_i32(SsRtHeader* h, SsVal tv, int32_t idx, SsVal val);
 void ss_tbuf_set_f64(SsVal tv, int32_t idx, double val);
+void ss_tbuf_cow_durable(SsRtHeader* h, SsVal* slot);
 void ss_tbuf_add_i32(SsRtHeader* h, SsVal tv, int32_t idx, int32_t op, SsVal val);
 SsVal ss_tbuf_push(SsRtHeader* h, SsVal tv, SsVal val);
 SsVal ss_tbuf_push_byte(SsRtHeader* h, SsVal tv, int32_t b);

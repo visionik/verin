@@ -1,11 +1,11 @@
 /// Counting Bloom Filter Statechart with Insert + Delete (MIT License).
-/// Idiomatic StateScript v0.5: hex primes, piped `.bxor`/`.wrap.add`/`.wrap.mul`/`.rotl`,
-/// `.byte()`, and clamping counter bounds!
+/// Idiomatic StateScript v0.5+: durable in-place `u8[]` counter array (`var buckets = u8[num_buckets]`),
+/// hex primes, piped `.bxor`/`.wrap.add`/`.wrap.mul`/`.rotl`, `.byte()`, and integer modulo!
 
 input num_buckets: i32 = 256
 input num_hashes: i32 = 3
 
-var buckets: record = {}
+var buckets: u8[] = u8[num_buckets]
 var item_count: i32 = 0
 
 invariant item_count >= 0
@@ -26,8 +26,8 @@ fn hash_rot(s: str, seed: u32): u32 {
   return h
 }
 
-fn bucket_idx(h1: u32, h2: u32, k: u32, m: i32): str {
-  return str(h1.wrap.add(k.wrap.mul(h2)) % m)
+fn bucket_idx(h1: u32, h2: u32, k: u32, m: i32): i32 {
+  return h1.wrap.add(k.wrap.mul(h2)) % m
 }
 
 view has(key: str): bool {
@@ -35,7 +35,7 @@ view has(key: str): bool {
   h2 = hash_rot(key, 17)
   for k in 0..num_hashes {
     b = bucket_idx(h1, h2, k, num_buckets)
-    if (buckets[b] ?? 0) <= 0 { return false }
+    if buckets[b] <= 0 { return false }
   }
   return true
 }
@@ -48,27 +48,22 @@ state active {
     h2 = hash_rot(key, 17)
     for k in 0..num_hashes {
       b = bucket_idx(h1, h2, k, num_buckets)
-      cur = buckets[b] ?? 0
-      if cur < 15 { buckets = buckets.set(b, cur + 1) }
+      cur = buckets[b]
+      if cur < 15 { buckets[b] = cur + 1 }
     }
     item_count += 1
   }
   on remove(key: str) {
     h1 = hash_fnv(key, 0)
     h2 = hash_rot(key, 17)
-    present = true
     for k in 0..num_hashes {
       b = bucket_idx(h1, h2, k, num_buckets)
-      if (buckets[b] ?? 0) <= 0 {
-        present = false
-        break
-      }
+      if buckets[b] <= 0 { return }
     }
-    if !present { return }
     for k in 0..num_hashes {
       b = bucket_idx(h1, h2, k, num_buckets)
-      cur = buckets[b] ?? 0
-      if cur > 1 { buckets = buckets.set(b, cur - 1) } else { buckets = buckets.del(b) }
+      cur = buckets[b]
+      if cur > 0 { buckets[b] = cur - 1 }
     }
     if item_count > 0 { item_count -= 1 }
   }

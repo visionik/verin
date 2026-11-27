@@ -11,6 +11,7 @@ export type TokenKind =
   | "raw"
   | "raw_interp"
   | "shell"
+  | "wat_block"
   | "doc_comment"
   | "newline"
   | "eof"
@@ -329,10 +330,57 @@ export function lex(source: string): Token[] {
       continue;
     }
 
-    // Identifiers / keywords
+    // Identifiers / keywords (and inline `wasm { ... }` WAT blocks!)
     if (/[A-Za-z_]/.test(ch)) {
       let id = "";
       while (i < source.length && /[A-Za-z0-9_]/.test(peek())) id += advance();
+      if (id === "wasm") {
+        let la = 0;
+        while (peek(la) === " " || peek(la) === "\t") la++;
+        const prevNonNl = (() => {
+          for (let k = tokens.length - 1; k >= 0; k--) {
+            if (tokens[k].kind !== "newline") return tokens[k];
+          }
+          return undefined;
+        })();
+        const blockedPrev = prevNonNl?.kind === "ident" && ["if", "when", "else", "while", "for", "match", "state", "on", "struct", "enum", "fn", "view", "var", "input"].includes(prevNonNl.value);
+        if (peek(la) === "{" && !blockedPrev) {
+          for (let s = 0; s < la; s++) advance();
+          advance(); // '{'
+          const bodyStart = i;
+          let depth = 1;
+          while (i < source.length && depth > 0) {
+            const c = peek();
+            if ((c === ";" && peek(1) === ";") || (c === "/" && peek(1) === "/")) {
+              while (i < source.length && peek() !== "\n") advance();
+              continue;
+            }
+            if (c === "(" && peek(1) === ";") {
+              advance(); advance();
+              let cDepth = 1;
+              while (i < source.length && cDepth > 0) {
+                if (peek() === "(" && peek(1) === ";") { cDepth++; advance(); advance(); }
+                else if (peek() === ";" && peek(1) === ")") { cDepth--; advance(); advance(); }
+                else advance();
+              }
+              continue;
+            }
+            if (c === "{") { depth++; advance(); continue; }
+            if (c === "}") {
+              depth--;
+              if (depth === 0) break;
+              advance();
+              continue;
+            }
+            advance();
+          }
+          if (depth !== 0) throw new LexError("Unterminated inline 'wasm { ... }' block", { line: sLine, col: sCol });
+          const rawWat = source.slice(bodyStart, i);
+          advance(); // closing '}'
+          tokens.push({ kind: "wat_block", value: rawWat, span: makeSpan(sLine, sCol, sOff) });
+          continue;
+        }
+      }
       tokens.push({ kind: "ident", value: id, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }

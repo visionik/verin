@@ -459,6 +459,7 @@ export type Expr =
   | { kind: "binary"; op: string; left: Expr; right: Expr; span: Span }
   | { kind: "range"; start: Expr; end: Expr; inclusive: boolean; span: Span }
   | { kind: "match"; subject: Expr; arms: MatchArm[]; span: Span }
+  | { kind: "inline_wasm"; unsafe: boolean; rawWat: string; span: Span }
   | { kind: "ternary"; cond: Expr; thenExpr: Expr; elseExpr: Expr; span: Span }
   | { kind: "lambda"; params: string[]; body: Expr; span: Span }
   | { kind: "pipe"; left: Expr; stage: PipeStage; span: Span };

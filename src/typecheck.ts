@@ -1,4 +1,5 @@
 import type { EnumDecl, Expr, FnDecl, MatchPattern, Program, Span, Stmt, StructDecl, ViewDecl } from "./ast.ts";
+import { getTargetMatchKind } from "./target.ts";
 
 export type TypeTag = "int" | "float" | "num" | "bool" | "str" | "bytes" | "list" | "record" | "null" | "any";
 
@@ -12,6 +13,7 @@ interface TypeCtx {
   fnMap: Map<string, FnDecl>;
   enumMap: Map<string, EnumDecl>;
   structMap: Map<string, StructDecl>;
+  durableTypedArrays: Set<string>;
   diagnostics: TypeDiagnostic[];
 }
 
@@ -123,7 +125,8 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
   const enumMap = new Map<string, EnumDecl>();
   const structMap = new Map<string, StructDecl>();
   const durableNames = new Set<string>();
-  const ctx: TypeCtx = { fnMap, enumMap, structMap, diagnostics };
+  const durableTypedArrays = new Set<string>();
+  const ctx: TypeCtx = { fnMap, enumMap, structMap, durableTypedArrays, diagnostics };
 
   for (const en of prog.enums ?? []) {
     if (enumMap.has(en.name)) {
@@ -213,6 +216,9 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
   }
   for (const v of prog.vars) {
     durableNames.add(v.name);
+    if (!v.sealed && v.init.kind === "typed_array" && !v.init.soa) {
+      durableTypedArrays.add(v.name);
+    }
     const declared = normalizeType(v.typeName, ctx);
     const inferred = inferExpr(v.init, globalTypes, globalNominal, durableNames, ctx);
     if (declared !== "any" && !isAssignable(declared, inferred)) {
@@ -398,7 +404,7 @@ function checkStmts(
         inferExpr(s.target, env, nomEnv, durableNames, ctx);
         inferExpr(s.index, env, nomEnv, durableNames, ctx);
         inferExpr(s.value, env, nomEnv, durableNames, ctx);
-        if (s.target.kind === "ident" && durableNames.has(s.target.name)) {
+        if (s.target.kind === "ident" && durableNames.has(s.target.name) && !ctx.durableTypedArrays.has(s.target.name)) {
           diagnostics.push({
             severity: "error",
             message: `Type error: cannot mutate durable statechart variable '${s.target.name}' in-place with indexed assignment`,
@@ -812,7 +818,17 @@ function inferExpr(
       for (const br of expr.branches) inferExpr(br.expr, env, nomEnv, durableNames, ctx);
       return "record";
     }
+    case "inline_wasm":
+      return "any";
     case "match": {
+      if (getTargetMatchKind(expr.subject)) {
+        let armType: TypeTag | null = null;
+        for (const arm of expr.arms) {
+          const t = checkStmts(arm.body, new Map(env), new Map(nomEnv), durableNames, ctx);
+          if (t !== "any") armType = armType === null ? t : armType === t ? armType : "any";
+        }
+        return armType ?? "any";
+      }
       inferExpr(expr.subject, env, nomEnv, durableNames, ctx);
       const subjNom = inferNominalExpr(expr.subject, nomEnv, ctx);
       let matchedEnumName: string | undefined = subjNom && enumMap.has(subjNom) ? subjNom : undefined;
