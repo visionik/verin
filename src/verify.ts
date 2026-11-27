@@ -279,6 +279,16 @@ export function emitSmtLib(checked: CheckedProgram): string {
   // State enum datatype
   const stateConstructors = checked.states.map((s) => `(${smtIdent(s.name)})`).join(" ");
   lines.push(`(declare-datatypes ((State 0)) ((${stateConstructors})))`);
+
+  // User-declared v0.5 nominal enums & structs
+  for (const en of checked.program.enums ?? []) {
+    const ctors = en.variants.map((v) => `(${smtIdent(en.name)}_${smtIdent(v.name)})`).join(" ");
+    lines.push(`(declare-datatypes ((${smtIdent(en.name)} 0)) ((${ctors})))`);
+  }
+  for (const st of checked.program.structs ?? []) {
+    const fields = st.fields.map((f) => `(${smtIdent(st.name)}_${smtIdent(f.name)} ${smtSortFromTypeName(f.typeName)})`).join(" ");
+    lines.push(`(declare-datatypes ((${smtIdent(st.name)} 0)) (((mk_${smtIdent(st.name)} ${fields}))))`);
+  }
   lines.push("");
 
   // Durable variables
@@ -294,7 +304,8 @@ export function emitSmtLib(checked: CheckedProgram): string {
   // Initial state predicate
   const initClauses = [`(= state ${smtIdent(checked.manifest.initialState)})`];
   for (const v of checked.program.vars) {
-    initClauses.push(`(= ${smtIdent(v.name)} ${exprToSmt(v.init)})`);
+    const sort = inferSmtSort(v.init, v.typeName);
+    initClauses.push(`(= ${smtIdent(v.name)} ${exprToSmtTyped(v.init, sort)})`);
   }
   lines.push(`(define-fun init () Bool (and ${initClauses.join(" ")}))`);
 
@@ -321,10 +332,35 @@ function smtIdent(name: string): string {
   return name.replace(/[^A-Za-z0-9_]/g, "_");
 }
 
-function inferSmtSort(expr: Expr, typeName?: string): string {
-  if (typeName === "bool" || expr.kind === "bool") return "Bool";
-  if (typeName === "str" || expr.kind === "string" || expr.kind === "raw") return "String";
+function smtSortFromTypeName(typeName?: string): string {
+  if (!typeName) return "Int";
+  const base = typeName.trim().replace(/\?$/, "").replace(/^soa\s+/, "");
+  if (base === "bool" || base === "boolean") return "Bool";
+  if (base === "str" || base === "string") return "String";
+  if (base === "u8" || base === "i8") return "(_ BitVec 8)";
+  if (base === "u16" || base === "i16") return "(_ BitVec 16)";
+  if (base === "u32" || base === "i32") return "(_ BitVec 32)";
+  if (base === "u64" || base === "i64") return "(_ BitVec 64)";
+  if (base === "f32" || base === "f64" || base === "float") return "Real";
+  if (/^[A-Z]/.test(base)) return smtIdent(base);
   return "Int";
+}
+
+function inferSmtSort(expr: Expr, typeName?: string): string {
+  if (typeName) return smtSortFromTypeName(typeName);
+  if (expr.kind === "bool") return "Bool";
+  if (expr.kind === "string" || expr.kind === "raw") return "String";
+  if (expr.kind === "struct_lit") return smtIdent(expr.structName);
+  return "Int";
+}
+
+function exprToSmtTyped(expr: Expr, sort: string): string {
+  if (sort.startsWith("(_ BitVec ") && expr.kind === "int") {
+    const bits = Number(sort.slice(10, -1));
+    const v = BigInt(Math.trunc(expr.value)) & ((1n << BigInt(bits)) - 1n);
+    return `(_ bv${v.toString()} ${bits})`;
+  }
+  return exprToSmt(expr);
 }
 
 function exprToSmt(expr: Expr): string {
@@ -338,6 +374,13 @@ function exprToSmt(expr: Expr): string {
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("").replace(/"/g, '""')}"`;
     case "ident":
       return smtIdent(expr.name);
+    case "prop":
+      if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
+        return `${smtIdent(expr.object.name)}_${smtIdent(expr.prop)}`;
+      }
+      return `(${smtIdent(expr.prop)} ${exprToSmt(expr.object)})`;
+    case "struct_lit":
+      return `(mk_${smtIdent(expr.structName)} ${expr.entries.map((e) => exprToSmt(e.value)).join(" ")})`;
     case "unary":
       return expr.op === "!" ? `(not ${exprToSmt(expr.expr)})` : `(- ${exprToSmt(expr.expr)})`;
     case "binary": {

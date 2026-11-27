@@ -13,6 +13,24 @@ export function emitLean4(checked: CheckedProgram, moduleName = "StateScriptMode
     "",
   ];
 
+  // 0. User-declared nominal enums & structs (v0.5)
+  for (const en of checked.program.enums ?? []) {
+    lines.push(`inductive ${leanIdent(en.name)} where`);
+    for (const v of en.variants) lines.push(`  | ${leanIdent(v.name)}`);
+    lines.push("  deriving Repr, DecidableEq");
+    lines.push("");
+  }
+  for (const st of checked.program.structs ?? []) {
+    lines.push(`structure ${leanIdent(st.name)} where`);
+    for (const f of st.fields) {
+      const ty = leanTypeFromName(f.typeName);
+      const def = f.defaultExpr ? ` := ${exprToLean(f.defaultExpr, false)}` : "";
+      lines.push(`  ${leanIdent(f.name)} : ${ty}${def}`);
+    }
+    lines.push("  deriving Repr, DecidableEq");
+    lines.push("");
+  }
+
   // 1. State inductive
   lines.push("inductive State where");
   for (const st of checked.states) {
@@ -137,10 +155,23 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "StateScriptSp
     `---- MODULE ${mod} ----`,
     "EXTENDS Naturals, Sequences, TLC",
     "",
-    `VARIABLES ${varNames.join(", ")}`,
-    `vars == <<${varNames.join(", ")}>>`,
-    "",
   ];
+
+  // Nominal enum & struct type definitions (v0.5)
+  for (const en of checked.program.enums ?? []) {
+    lines.push(`${sanitizeIdent(en.name)} == { ${en.variants.map((v) => `"${v.name}"`).join(", ")} }`);
+  }
+  for (const st of checked.program.structs ?? []) {
+    const fs = st.fields.map((f) => `${sanitizeIdent(f.name)} : ${tlaDomainForType(f.typeName)}`).join(", ");
+    lines.push(`${sanitizeIdent(st.name)} == [ ${fs} ]`);
+  }
+  if ((checked.program.enums?.length ?? 0) > 0 || (checked.program.structs?.length ?? 0) > 0) {
+    lines.push("");
+  }
+
+  lines.push(`VARIABLES ${varNames.join(", ")}`);
+  lines.push(`vars == <<${varNames.join(", ")}>>`);
+  lines.push("");
 
   // Init
   lines.push("Init ==");
@@ -224,9 +255,46 @@ function leanIdent(s: string): string {
   return reserved.has(clean) ? `${clean}_` : clean;
 }
 
+function leanTypeFromName(typeName?: string): string {
+  if (!typeName) return "Int";
+  let base = typeName.trim();
+  const isOpt = base.endsWith("?");
+  if (isOpt) base = base.slice(0, -1).trim();
+  if (base.startsWith("soa ")) base = base.slice(4).trim();
+  const isArr = base.endsWith("[]");
+  if (isArr) base = base.slice(0, -2).trim();
+  const scalarMap: Record<string, string> = {
+    bool: "Bool", boolean: "Bool",
+    str: "String", string: "String",
+    bytes: "ByteArray",
+    u8: "UInt8", u16: "UInt16", u32: "UInt32", u64: "UInt64",
+    i8: "Int8", i16: "Int16", i32: "Int32", i64: "Int64",
+    int: "Int", f32: "Float", f64: "Float", float: "Float",
+  };
+  let t = scalarMap[base] ?? (/^[A-Z]/.test(base) ? leanIdent(base) : "Int");
+  if (isArr) t = `Array ${t}`;
+  if (isOpt) t = `Option ${t}`;
+  return t;
+}
+
+function tlaDomainForType(typeName?: string): string {
+  if (!typeName) return "Int";
+  let base = typeName.trim().replace(/\?$/, "").replace(/^soa\s+/, "");
+  if (base.endsWith("[]")) return `Seq(${tlaDomainForType(base.slice(0, -2))})`;
+  if (base === "bool" || base === "boolean") return "BOOLEAN";
+  if (base === "str" || base === "string") return "STRING";
+  if (base === "u8") return "0..255";
+  if (base === "u16") return "0..65535";
+  if (base === "u32" || base === "u64") return "Nat";
+  if (/^[A-Z]/.test(base)) return sanitizeIdent(base);
+  return "Int";
+}
+
 function inferLeanType(expr: Expr, typeName?: string): string {
-  if (typeName === "bool" || expr.kind === "bool") return "Bool";
-  if (typeName === "str" || expr.kind === "string" || expr.kind === "raw") return "String";
+  if (typeName) return leanTypeFromName(typeName);
+  if (expr.kind === "bool") return "Bool";
+  if (expr.kind === "string" || expr.kind === "raw") return "String";
+  if (expr.kind === "struct_lit") return leanIdent(expr.structName);
   return "Int";
 }
 
@@ -271,6 +339,19 @@ function exprToLean(expr: Expr, useCtx: boolean): string {
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
     case "ident":
       return useCtx ? `ms.ctx.${leanIdent(expr.name)}` : leanIdent(expr.name);
+    case "prop":
+      if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
+        return `${leanIdent(expr.object.name)}.${leanIdent(expr.prop)}`;
+      }
+      return `${exprToLean(expr.object, useCtx)}.${leanIdent(expr.prop)}`;
+    case "struct_lit": {
+      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx)}`).join(", ");
+      return `{ ${fs} : ${leanIdent(expr.structName)} }`;
+    }
+    case "struct_with": {
+      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx)}`).join(", ");
+      return `{ ${exprToLean(expr.base, useCtx)} with ${fs} }`;
+    }
     case "unary":
       return expr.op === "!" ? `(!${exprToLean(expr.expr, useCtx)})` : `(-${exprToLean(expr.expr, useCtx)})`;
     case "binary":
@@ -312,6 +393,8 @@ function patternCondLean(subj: string, pat: MatchPattern, guard: Expr | undefine
         if (typeof pat.value === "boolean") return `(${subj} == ${pat.value ? "true" : "false"})`;
         if (pat.value === null) return "true";
         return `(${subj} == ${Math.trunc(pat.value)})`;
+      case "enum_variant":
+        return `(${subj} == ${leanIdent(pat.enumName)}.${leanIdent(pat.variant)})`;
       case "range":
         return `(${subj} >= ${Math.trunc(pat.start)} && ${subj} ${pat.inclusive ? "<=" : "<"} ${Math.trunc(pat.end)})`;
       case "or":
@@ -385,6 +468,19 @@ function exprToTla(expr: Expr): string {
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
     case "ident":
       return sanitizeIdent(expr.name);
+    case "prop":
+      if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
+        return `"${expr.prop}"`;
+      }
+      return `${exprToTla(expr.object)}.${sanitizeIdent(expr.prop)}`;
+    case "struct_lit": {
+      const fs = expr.entries.map((e) => `${sanitizeIdent(e.key)} |-> ${exprToTla(e.value)}`).join(", ");
+      return `[ ${fs} ]`;
+    }
+    case "struct_with": {
+      const fs = expr.entries.map((e) => `!.${sanitizeIdent(e.key)} = ${exprToTla(e.value)}`).join(", ");
+      return `[ ${exprToTla(expr.base)} EXCEPT ${fs} ]`;
+    }
     case "unary":
       return expr.op === "!" ? `~(${exprToTla(expr.expr)})` : `(-${exprToTla(expr.expr)})`;
     case "binary": {
@@ -427,6 +523,8 @@ function patternCondTla(subj: string, pat: MatchPattern, guard: Expr | undefined
         if (typeof pat.value === "boolean") return `(${subj} = ${pat.value ? "TRUE" : "FALSE"})`;
         if (pat.value === null) return "TRUE";
         return `(${subj} = ${Math.trunc(pat.value)})`;
+      case "enum_variant":
+        return `(${subj} = "${pat.variant}")`;
       case "range":
         return `(${subj} >= ${Math.trunc(pat.start)} /\\ ${subj} ${pat.inclusive ? "<=" : "<"} ${Math.trunc(pat.end)})`;
       case "or":

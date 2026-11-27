@@ -262,6 +262,8 @@ int32_t ss_str_char_code(SsRtHeader* h, SsVal s, int32_t idx);
 int32_t ss_str_single_byte(SsVal s);
 SsVal ss_str_trim(SsRtHeader* h, SsVal s);
 SsVal ss_str_split(SsRtHeader* h, SsVal s, SsVal sep);
+SsVal ss_str_lines(SsRtHeader* h, SsVal s);
+SsVal ss_str_chars(SsRtHeader* h, SsVal s);
 SsVal ss_str_lower(SsRtHeader* h, SsVal s);
 SsVal ss_str_upper(SsRtHeader* h, SsVal s);
 SsVal ss_str_replace(SsRtHeader* h, SsVal s, SsVal from, SsVal to);

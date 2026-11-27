@@ -2325,6 +2325,15 @@ function createRuntime(
           return toText(target).replace(/\r\n/g, "\n").split("\n").filter((l, i, arr) => !(i === arr.length - 1 && l === ""));
         case "trim":
           return toText(target).trim();
+        case "lines": {
+          const s = toText(target);
+          if (s.length === 0) return [];
+          const raw = s.split("\n");
+          if (raw.length > 0 && raw[raw.length - 1] === "") raw.pop();
+          return raw.map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+        }
+        case "chars":
+          return Array.from(toText(target));
         case "starts":
           return toText(target).startsWith(String(args[1] ?? ""));
         case "ends":

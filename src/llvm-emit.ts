@@ -133,6 +133,7 @@ class LlvmFnBuilder {
   private structDecls = new Map<string, StructDecl>();
   private structFieldIdx = new Map<string, Map<string, number>>();
   private localStructType = new Map<string, string>();
+  private localSoaType = new Map<string, string>();
   private fnReturnStruct = new Map<string, string>();
 
   constructor(
@@ -232,6 +233,7 @@ class LlvmFnBuilder {
     this.numericLocalNames.clear();
     this.aliasedLocals.clear();
     this.localStructType.clear();
+    this.localSoaType.clear();
     const markExprAliased = (e: Expr, targetName: string) => {
       switch (e.kind) {
         case "ident": if (e.name !== targetName) this.aliasedLocals.add(e.name); break;
@@ -264,25 +266,47 @@ class LlvmFnBuilder {
         this.localSlots.set(p.name, { ptr: slot, ty: "val" });
       }
       if (p.typeName) {
-        const base = p.typeName.replace(/\?$/, "").trim();
-        if (this.structDecls.has(base)) this.localStructType.set(p.name, base);
+        if (p.typeName.startsWith("soa ")) {
+          const sb = p.typeName.slice(4).replace(/\[\]\??$/, "").trim();
+          if (this.structDecls.has(sb)) {
+            this.localSoaType.set(p.name, sb);
+            this.localStructType.set(p.name, sb);
+          }
+        } else {
+          const base = p.typeName.replace(/\?$/, "").trim();
+          if (this.structDecls.has(base)) this.localStructType.set(p.name, base);
+        }
       }
     }
-    // Track locals provably assigned a single nominal struct type
+    // Track locals provably assigned a single nominal struct or `soa Struct[]` type
     const structAssigns = new Map<string, Set<string | null>>();
+    const soaAssigns = new Map<string, Set<string | null>>();
     const scanStructAssigns = (ss: Stmt[]) => {
       for (const s of ss) {
         if (s.kind === "assign") {
           let set = structAssigns.get(s.name);
           if (!set) { set = new Set(); structAssigns.set(s.name, set); }
           const ann = s.typeName ? s.typeName.replace(/\?$/, "").trim() : undefined;
-          const st = (ann && this.structDecls.has(ann)) ? ann : this.inferStructType(s.value) ?? null;
-          set.add(st);
+          if (s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
+            let sset = soaAssigns.get(s.name);
+            if (!sset) { sset = new Set(); soaAssigns.set(s.name, sset); }
+            sset.add(s.value.elemType);
+            set.add(s.value.elemType);
+          } else {
+            const st = (ann && this.structDecls.has(ann)) ? ann : this.inferStructType(s.value) ?? null;
+            set.add(st);
+          }
         } else if (s.kind === "if") { scanStructAssigns(s.thenBranch); scanStructAssigns(s.elseBranch); }
         else if (s.kind === "for") { scanStructAssigns(s.body); }
       }
     };
     scanStructAssigns(stmts);
+    for (const [name, set] of soaAssigns) {
+      if (set.size === 1) {
+        const only = Array.from(set)[0];
+        if (only) this.localSoaType.set(name, only);
+      }
+    }
     for (const [name, set] of structAssigns) {
       if (!this.localStructType.has(name) && set.size === 1) {
         const only = Array.from(set)[0];
@@ -309,6 +333,7 @@ class LlvmFnBuilder {
     this.numericLocalNames.clear();
     this.aliasedLocals.clear();
     this.localStructType.clear();
+    this.localSoaType.clear();
   }
 
   private numPipeSubjects: string[] = [];
@@ -641,6 +666,22 @@ class LlvmFnBuilder {
         if (expr.object.kind === "ident") {
           const ev = this.resolveEnumConst(expr.object.name, expr.prop);
           if (ev !== undefined) return llvmDouble(ev);
+          if (expr.prop === "len" && this.localSoaType.has(expr.object.name)) {
+            const obj = this.emitExpr(expr.object);
+            const raw = this.fresh("sl_raw");
+            const sp = this.fresh("sl_p");
+            const fp0 = this.fresh("sl_f0");
+            const col0 = this.fresh("sl_c0");
+            const n = this.fresh("sl_n");
+            const d = this.fresh("sl_d");
+            this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+            this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+            this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+            this.emit(`${col0} = load i64, ptr ${fp0}, align 8`);
+            this.emit(`${n} = call i32 @ss_val_len(i64 ${col0})`);
+            this.emit(`${d} = sitofp i32 ${n} to double`);
+            return d;
+          }
         }
         if (expr.prop === "len") {
           const obj = this.emitExpr(expr.object);
@@ -1417,10 +1458,23 @@ class LlvmFnBuilder {
         }
         const obj = this.emitExpr(expr.object);
         if (expr.prop === "len") {
+          const targetObj = (expr.object.kind === "ident" && this.localSoaType.has(expr.object.name))
+            ? (() => {
+                const raw = this.fresh("sl_raw");
+                const sp = this.fresh("sl_p");
+                const fp0 = this.fresh("sl_f0");
+                const col0 = this.fresh("sl_c0");
+                this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+                this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+                this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+                this.emit(`${col0} = load i64, ptr ${fp0}, align 8`);
+                return col0;
+              })()
+            : obj;
           const n = this.fresh("len");
           const d = this.fresh("ld");
           const b = this.fresh("lb");
-          this.emit(`${n} = call i32 @ss_val_len(i64 ${obj})`);
+          this.emit(`${n} = call i32 @ss_val_len(i64 ${targetObj})`);
           this.emit(`${d} = sitofp i32 ${n} to double`);
           this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
           return b;
@@ -1435,6 +1489,31 @@ class LlvmFnBuilder {
           u8: 0, i8: 1, u16: 2, i16: 3, u32: 4, i32: 5,
           u64: 6, i64: 7, f32: 8, f64: 9, bool: 10,
         };
+        if (expr.soa && this.structDecls.has(expr.elemType)) {
+          // Columnar SoA layout: packed SsStruct holding one contiguous SsTypedBuf per field!
+          const decl = this.structDecls.get(expr.elemType)!;
+          const len = expr.sizeExpr ? this.emitI32Expr(expr.sizeExpr) : "0";
+          const cap = expr.capExpr ? this.emitI32Expr(expr.capExpr) : len;
+          const sv = this.fresh("soa");
+          this.emit(`${sv} = call i64 @ss_struct_new(ptr %m, ptr @ss_sdesc_${sanitizeSym(decl.name)})`);
+          const raw = this.fresh("soa_raw");
+          const sp = this.fresh("soa_p");
+          const fp0 = this.fresh("soa_f0");
+          this.emit(`${raw} = and i64 ${sv}, 281474976710655`);
+          this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+          this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+          for (let i = 0; i < decl.fields.length; i++) {
+            const fld = decl.fields[i];
+            const fBase = fld.typeName.replace(/\?$/, "").trim();
+            const fKind = elemKindMap[fBase] ?? 11;
+            const col = this.fresh("col");
+            this.emit(`${col} = call i64 @ss_tbuf_new(ptr %m, i32 ${fKind}, i32 ${len}, i32 ${cap}, i32 0, i64 ${SS_NULL})`);
+            const slotP = this.fresh("soa_fp");
+            this.emit(`${slotP} = getelementptr inbounds i64, ptr ${fp0}, i32 ${i}`);
+            this.emit(`store i64 ${col}, ptr ${slotP}, align 8`);
+          }
+          return sv;
+        }
         const kind = elemKindMap[expr.elemType] ?? 11;
         const len = expr.sizeExpr ? this.emitI32Expr(expr.sizeExpr) : "0";
         const cap = expr.capExpr ? this.emitI32Expr(expr.capExpr) : len;
@@ -1445,6 +1524,38 @@ class LlvmFnBuilder {
         return r;
       }
       case "index": {
+        // SoA row access: `nodes[i]` -> reconstructs packed Struct from parallel columns!
+        if (expr.object.kind === "ident" && this.localSoaType.has(expr.object.name) && expr.index.kind !== "range") {
+          const decl = this.structDecls.get(this.localSoaType.get(expr.object.name)!)!;
+          const soaVal = this.emitExpr(expr.object);
+          const idx = this.emitI32Expr(expr.index);
+          const raw = this.fresh("sr_raw");
+          const sp = this.fresh("sr_p");
+          const cfp0 = this.fresh("sr_c0");
+          this.emit(`${raw} = and i64 ${soaVal}, 281474976710655`);
+          this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+          this.emit(`${cfp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+          const row = this.fresh("srow");
+          this.emit(`${row} = call i64 @ss_struct_new(ptr %m, ptr @ss_sdesc_${sanitizeSym(decl.name)})`);
+          const rraw = this.fresh("srr");
+          const rsp = this.fresh("srp");
+          const rfp0 = this.fresh("srf0");
+          this.emit(`${rraw} = and i64 ${row}, 281474976710655`);
+          this.emit(`${rsp} = inttoptr i64 ${rraw} to ptr`);
+          this.emit(`${rfp0} = getelementptr inbounds %SsStructHdr, ptr ${rsp}, i32 1`);
+          for (let i = 0; i < decl.fields.length; i++) {
+            const cp = this.fresh("scp");
+            const col = this.fresh("scol");
+            const fv = this.fresh("sfv");
+            const rp = this.fresh("srp");
+            this.emit(`${cp} = getelementptr inbounds i64, ptr ${cfp0}, i32 ${i}`);
+            this.emit(`${col} = load i64, ptr ${cp}, align 8`);
+            this.emit(`${fv} = call i64 @ss_tbuf_get_i32(ptr %m, i64 ${col}, i32 ${idx})`);
+            this.emit(`${rp} = getelementptr inbounds i64, ptr ${rfp0}, i32 ${i}`);
+            this.emit(`store i64 ${fv}, ptr ${rp}, align 8`);
+          }
+          return row;
+        }
         const obj = this.emitExpr(expr.object);
         if (expr.index.kind === "range") {
           const lo = this.emitI32Expr(expr.index.start);
@@ -2051,6 +2162,27 @@ class LlvmFnBuilder {
         return r;
       }
       if (m === "push" && expr.args.length === 1) {
+        if (expr.callee.object.kind === "ident" && this.localSoaType.has(expr.callee.object.name)) {
+          const decl = this.structDecls.get(this.localSoaType.get(expr.callee.object.name)!)!;
+          const row = this.emitExpr(expr.args[0]);
+          const raw = this.fresh("sp_raw");
+          const sp = this.fresh("sp_p");
+          const cfp0 = this.fresh("sp_c0");
+          this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+          this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+          this.emit(`${cfp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+          for (let i = 0; i < decl.fields.length; i++) {
+            const cp = this.fresh("scp");
+            const col = this.fresh("scol");
+            const { sstrSym } = this.strings.intern(decl.fields[i].name);
+            const fv = this.fresh("sfv");
+            this.emit(`${cp} = getelementptr inbounds i64, ptr ${cfp0}, i32 ${i}`);
+            this.emit(`${col} = load i64, ptr ${cp}, align 8`);
+            this.emit(`${fv} = call i64 @ss_get_prop_sstr(ptr %m, i64 ${row}, ptr ${sstrSym})`);
+            this.emit(`call i64 @ss_tbuf_push(ptr %m, i64 ${col}, i64 ${fv})`);
+          }
+          return obj;
+        }
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("sbp");
         this.emit(`${r} = call i64 @ss_tbuf_push(ptr %m, i64 ${obj}, i64 ${a0})`);
@@ -2310,6 +2442,167 @@ class LlvmFnBuilder {
     return SS_NULL;
   }
 
+  private tryEmitFusedPipe(expr: Extract<Expr, { kind: "pipe" }>): string | null {
+    // Flatten chained `|` stages: `source | where(p) | map(f) | take(k) | sum()` / `count()` / list!
+    const stages: Array<{ name: string; arg?: Expr }> = [];
+    let cur: Expr = expr;
+    while (cur.kind === "pipe" && cur.stage.kind === "verb") {
+      const n = cur.stage.name;
+      if ((n === "where" || n === "map" || n === "take") && cur.stage.args.length === 1) {
+        stages.unshift({ name: n, arg: cur.stage.args[0] });
+        cur = cur.left;
+      } else if ((n === "sum" || n === "count") && cur.stage.args.length === 0 && stages.length === 0) {
+        stages.unshift({ name: n });
+        cur = cur.left;
+      } else {
+        break;
+      }
+    }
+    const last = stages[stages.length - 1];
+    const isScalarSink = last && (last.name === "sum" || last.name === "count");
+    if (stages.length < 2 && !isScalarSink) return null;
+    if (stages.length === 0) return null;
+
+    const sink = isScalarSink ? stages.pop()!.name : "list";
+    const subjPtr = this.fresh("fsp");
+    const prevSubj = this.fresh("fprev");
+    this.emit(`${subjPtr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+    this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
+
+    const sumSlot = sink === "sum" ? this.allocaSlot("double", "fsum_") : null;
+    const cntSlot = sink === "count" ? this.allocaSlot("i32", "fcnt_") : null;
+    let outList = SS_NULL;
+    if (sumSlot) this.emit(`store double 0.0, ptr ${sumSlot}, align 8`);
+    else if (cntSlot) this.emit(`store i32 0, ptr ${cntSlot}, align 4`);
+    else {
+      outList = this.fresh("fout");
+      this.emit(`${outList} = call i64 @ss_list_new(ptr %m)`);
+    }
+
+    // Prepare take counters (one per `take(k)` stage)
+    const takeSlots = stages.map((st) => {
+      if (st.name !== "take") return null;
+      const lim = this.emitI32Expr(st.arg!);
+      const slot = this.allocaSlot("i32", "ftk_");
+      this.emit(`store i32 0, ptr ${slot}, align 4`);
+      return { slot, lim };
+    });
+
+    const isRange = cur.kind === "range";
+    const idxSlot = this.allocaSlot("i32", "fi_");
+    let endReg = "0";
+    let srcList = SS_NULL;
+    if (isRange) {
+      const startReg = this.emitI32Expr(cur.start);
+      endReg = this.emitI32Expr(cur.end);
+      this.emit(`store i32 ${startReg}, ptr ${idxSlot}, align 4`);
+    } else {
+      srcList = this.emitExpr(cur);
+      endReg = this.fresh("flen");
+      this.emit(`${endReg} = call i32 @ss_iter_len(i64 ${srcList})`);
+      this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
+    }
+
+    const headLbl = this.freshLabel("fp_head");
+    const bodyLbl = this.freshLabel("fp_body");
+    const stepLbl = this.freshLabel("fp_step");
+    const exitLbl = this.freshLabel("fp_exit");
+    this.emitTerm(`br label %${headLbl}`);
+
+    this.label(headLbl);
+    const iReg = this.fresh("fi");
+    const cmp = this.fresh("fcmp");
+    this.emit(`${iReg} = load i32, ptr ${idxSlot}, align 4`);
+    this.emit(`${cmp} = icmp ${isRange && cur.inclusive ? "sle" : "slt"} i32 ${iReg}, ${endReg}`);
+    this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+
+    this.label(bodyLbl);
+    this.emitFuel(1, true);
+    let itemReg: string;
+    if (isRange) {
+      const d = this.fresh("frd");
+      itemReg = this.fresh("frb");
+      this.emit(`${d} = sitofp i32 ${iReg} to double`);
+      this.emit(`${itemReg} = call i64 @ss_box_f64(double ${d})`);
+    } else {
+      itemReg = this.fresh("fit");
+      this.emit(`${itemReg} = call i64 @ss_iter_get(i64 ${srcList}, i32 ${iReg})`);
+    }
+    this.emit(`store i64 ${itemReg}, ptr ${subjPtr}, align 8`);
+
+    // Apply all fused stages inside the SAME loop!
+    for (let si = 0; si < stages.length; si++) {
+      const st = stages[si];
+      if (st.name === "where") {
+        const ok = this.emitBoolExpr(st.arg!);
+        const nextLbl = this.freshLabel("fp_ok");
+        this.emitTerm(`br i1 ${ok}, label %${nextLbl}, label %${stepLbl}`);
+        this.label(nextLbl);
+      } else if (st.name === "map") {
+        itemReg = this.emitExpr(st.arg!);
+        this.emit(`store i64 ${itemReg}, ptr ${subjPtr}, align 8`);
+      } else if (st.name === "take") {
+        const tk = takeSlots[si]!;
+        const c = this.fresh("tkc");
+        const ok = this.fresh("tkok");
+        const nxt = this.fresh("tkn");
+        const keepLbl = this.freshLabel("fp_tk");
+        this.emit(`${c} = load i32, ptr ${tk.slot}, align 4`);
+        this.emit(`${ok} = icmp slt i32 ${c}, ${tk.lim}`);
+        this.emitTerm(`br i1 ${ok}, label %${keepLbl}, label %${exitLbl}`);
+        this.label(keepLbl);
+        this.emit(`${nxt} = add nsw i32 ${c}, 1`);
+        this.emit(`store i32 ${nxt}, ptr ${tk.slot}, align 4`);
+      }
+    }
+
+    // Sink!
+    if (sumSlot) {
+      const curS = this.fresh("fsc");
+      const addD = this.fresh("fsa");
+      const nxtS = this.fresh("fsn");
+      this.emit(`${curS} = load double, ptr ${sumSlot}, align 8`);
+      this.emit(`${addD} = call double @ss_unbox_f64(i64 ${itemReg})`);
+      this.emit(`${nxtS} = fadd double ${curS}, ${addD}`);
+      this.emit(`store double ${nxtS}, ptr ${sumSlot}, align 8`);
+    } else if (cntSlot) {
+      const curC = this.fresh("fcc");
+      const nxtC = this.fresh("fcn");
+      this.emit(`${curC} = load i32, ptr ${cntSlot}, align 4`);
+      this.emit(`${nxtC} = add nsw i32 ${curC}, 1`);
+      this.emit(`store i32 ${nxtC}, ptr ${cntSlot}, align 4`);
+    } else {
+      this.emit(`call i64 @ss_list_push(ptr %m, i64 ${outList}, i64 ${itemReg})`);
+    }
+    this.emitTerm(`br label %${stepLbl}`);
+
+    this.label(stepLbl);
+    const nxtI = this.fresh("fnxt");
+    this.emit(`${nxtI} = add nsw i32 ${iReg}, 1`);
+    this.emit(`store i32 ${nxtI}, ptr ${idxSlot}, align 4`);
+    this.emitTerm(`br label %${headLbl}`);
+
+    this.label(exitLbl);
+    this.emit(`store i64 ${prevSubj}, ptr ${subjPtr}, align 8`);
+    if (sumSlot) {
+      const finalS = this.fresh("fss");
+      const boxS = this.fresh("fsb");
+      this.emit(`${finalS} = load double, ptr ${sumSlot}, align 8`);
+      this.emit(`${boxS} = call i64 @ss_box_f64(double ${finalS})`);
+      return boxS;
+    }
+    if (cntSlot) {
+      const finalC = this.fresh("fcs");
+      const dC = this.fresh("fcd");
+      const boxC = this.fresh("fcb");
+      this.emit(`${finalC} = load i32, ptr ${cntSlot}, align 4`);
+      this.emit(`${dC} = sitofp i32 ${finalC} to double`);
+      this.emit(`${boxC} = call i64 @ss_box_f64(double ${dC})`);
+      return boxC;
+    }
+    return outList;
+  }
+
   private emitPipe(expr: Extract<Expr, { kind: "pipe" }>): string {
     // Zero-alloc hardware LLVM bitwise/wrapping/clamping pipe!
     const bw = this.tryEmitPipeBitwiseNum(expr.left, expr.stage);
@@ -2318,6 +2611,9 @@ class LlvmFnBuilder {
       this.emit(`${b} = call i64 @ss_box_f64(double ${bw})`);
       return b;
     }
+    // Single-loop zero-intermediate-allocation pipe fusion (`where`/`map`/`take`/`sum`/`count`)!
+    const fused = this.tryEmitFusedPipe(expr);
+    if (fused !== null) return fused;
 
     const left = this.emitExpr(expr.left);
     if (expr.stage.kind === "verb") {
@@ -3167,6 +3463,176 @@ class LlvmFnBuilder {
         return;
       }
       case "for": {
+        // Lazy zero-alloc `for line in s.lines()` (zero intermediate SsList, zero-copy slices!)
+        if (
+          stmt.iterable.kind === "call" &&
+          stmt.iterable.callee.kind === "prop" &&
+          stmt.iterable.callee.prop === "lines" &&
+          stmt.iterable.args.length === 0
+        ) {
+          const sv = this.emitExpr(stmt.iterable.callee.object);
+          const slen = this.fresh("ll_len");
+          this.emit(`${slen} = call i32 @ss_val_len(i64 ${sv})`);
+          const posSlot = this.allocaSlot("i32", "ll_p_");
+          this.emit(`store i32 0, ptr ${posSlot}, align 4`);
+          const headLbl = this.freshLabel("ll_head");
+          const bodyLbl = this.freshLabel("ll_body");
+          const stepLbl = this.freshLabel("ll_step");
+          const exitLbl = this.freshLabel("ll_exit");
+          this.emitTerm(`br label %${headLbl}`);
+
+          this.label(headLbl);
+          const pos = this.fresh("llp");
+          const cont = this.fresh("llc");
+          this.emit(`${pos} = load i32, ptr ${posSlot}, align 4`);
+          this.emit(`${cont} = icmp slt i32 ${pos}, ${slen}`);
+          this.emitTerm(`br i1 ${cont}, label %${bodyLbl}, label %${exitLbl}`);
+
+          this.label(bodyLbl);
+          this.emitFuel(1, true);
+          const nl = this.fresh("llnl");
+          const hasNl = this.fresh("llh");
+          const endPos = this.fresh("llend");
+          const nextPos = this.fresh("llnxt");
+          this.emit(`${nl} = call i32 @ss_str_index_of_byte(ptr %m, i64 ${sv}, i32 10, i32 ${pos})`);
+          this.emit(`${hasNl} = icmp sge i32 ${nl}, 0`);
+          this.emit(`${endPos} = select i1 ${hasNl}, i32 ${nl}, i32 ${slen}`);
+          const nlPlus1 = this.fresh("llnp1");
+          this.emit(`${nlPlus1} = add nsw i32 ${nl}, 1`);
+          this.emit(`${nextPos} = select i1 ${hasNl}, i32 ${nlPlus1}, i32 ${slen}`);
+          // Strip optional trailing '\r'
+          const hasLen = this.fresh("llhl");
+          const endM1 = this.fresh("llem1");
+          const lastCh = this.fresh("llch");
+          const isCr = this.fresh("llcr");
+          const stripCr = this.fresh("llscr");
+          const sliceEnd = this.fresh("llse");
+          this.emit(`${hasLen} = icmp sgt i32 ${endPos}, ${pos}`);
+          this.emit(`${endM1} = sub nsw i32 ${endPos}, 1`);
+          this.emit(`${lastCh} = call i32 @ss_str_char_code(ptr %m, i64 ${sv}, i32 ${endM1})`);
+          this.emit(`${isCr} = icmp eq i32 ${lastCh}, 13`);
+          this.emit(`${stripCr} = and i1 ${hasLen}, ${isCr}`);
+          this.emit(`${sliceEnd} = select i1 ${stripCr}, i32 ${endM1}, i32 ${endPos}`);
+          const lineVal = this.fresh("llv");
+          this.emit(`${lineVal} = call i64 @ss_str_slice3(ptr %m, i64 ${sv}, i32 ${pos}, i32 ${sliceEnd})`);
+          const iterLoc = this.localSlots.get(stmt.iterVar);
+          if (iterLoc && iterLoc.ty === "val") {
+            this.emit(`store i64 ${lineVal}, ptr ${iterLoc.ptr}, align 8`);
+          }
+          this.emit(`store i32 ${nextPos}, ptr ${posSlot}, align 4`);
+          this.loopExitLabels.push(exitLbl);
+          this.loopContinueLabels.push(stepLbl);
+          this.emitStmts(stmt.body);
+          this.loopContinueLabels.pop();
+          this.loopExitLabels.pop();
+          if (!this.terminated) this.emitTerm(`br label %${stepLbl}`);
+          this.label(stepLbl);
+          this.emitTerm(`br label %${headLbl}`);
+          this.label(exitLbl);
+          return;
+        }
+        // Lazy zero-alloc `for ch in s.chars()` (zero intermediate SsList, zero-copy 1-byte slices!)
+        if (
+          stmt.iterable.kind === "call" &&
+          stmt.iterable.callee.kind === "prop" &&
+          stmt.iterable.callee.prop === "chars" &&
+          stmt.iterable.args.length === 0
+        ) {
+          const sv = this.emitExpr(stmt.iterable.callee.object);
+          const slen = this.fresh("cl_len");
+          this.emit(`${slen} = call i32 @ss_val_len(i64 ${sv})`);
+          const idxSlot = this.allocaSlot("i32", "cl_i_");
+          this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
+          const headLbl = this.freshLabel("cl_head");
+          const bodyLbl = this.freshLabel("cl_body");
+          const stepLbl = this.freshLabel("cl_step");
+          const exitLbl = this.freshLabel("cl_exit");
+          this.emitTerm(`br label %${headLbl}`);
+          this.label(headLbl);
+          const ci = this.fresh("cli");
+          const cmp = this.fresh("clc");
+          this.emit(`${ci} = load i32, ptr ${idxSlot}, align 4`);
+          this.emit(`${cmp} = icmp slt i32 ${ci}, ${slen}`);
+          this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+          this.label(bodyLbl);
+          this.emitFuel(1, true);
+          const ci1 = this.fresh("cli1");
+          const chVal = this.fresh("clv");
+          this.emit(`${ci1} = add nsw i32 ${ci}, 1`);
+          this.emit(`${chVal} = call i64 @ss_str_slice3(ptr %m, i64 ${sv}, i32 ${ci}, i32 ${ci1})`);
+          const iterLoc = this.localSlots.get(stmt.iterVar);
+          if (iterLoc && iterLoc.ty === "val") this.emit(`store i64 ${chVal}, ptr ${iterLoc.ptr}, align 8`);
+          this.loopExitLabels.push(exitLbl);
+          this.loopContinueLabels.push(stepLbl);
+          this.emitStmts(stmt.body);
+          this.loopContinueLabels.pop();
+          this.loopExitLabels.pop();
+          if (!this.terminated) this.emitTerm(`br label %${stepLbl}`);
+          this.label(stepLbl);
+          this.emit(`store i32 ${ci1}, ptr ${idxSlot}, align 4`);
+          this.emitTerm(`br label %${headLbl}`);
+          this.label(exitLbl);
+          return;
+        }
+        // Lazy zero-alloc `for tok in s.split(sep)` (zero intermediate SsList, zero-copy slices!)
+        if (
+          stmt.iterable.kind === "call" &&
+          stmt.iterable.callee.kind === "prop" &&
+          stmt.iterable.callee.prop === "split" &&
+          stmt.iterable.args.length === 1
+        ) {
+          const sv = this.emitExpr(stmt.iterable.callee.object);
+          const sepV = this.emitExpr(stmt.iterable.args[0]);
+          const slen = this.fresh("sp_len");
+          const sepLen = this.fresh("sp_slen");
+          this.emit(`${slen} = call i32 @ss_val_len(i64 ${sv})`);
+          this.emit(`${sepLen} = call i32 @ss_val_len(i64 ${sepV})`);
+          const posSlot = this.allocaSlot("i32", "sp_p_");
+          const doneSlot = this.allocaSlot("i1", "sp_d_");
+          this.emit(`store i32 0, ptr ${posSlot}, align 4`);
+          this.emit(`store i1 false, ptr ${doneSlot}, align 1`);
+          const headLbl = this.freshLabel("sp_head");
+          const bodyLbl = this.freshLabel("sp_body");
+          const stepLbl = this.freshLabel("sp_step");
+          const exitLbl = this.freshLabel("sp_exit");
+          this.emitTerm(`br label %${headLbl}`);
+          this.label(headLbl);
+          const isDone = this.fresh("spd");
+          this.emit(`${isDone} = load i1, ptr ${doneSlot}, align 1`);
+          this.emitTerm(`br i1 ${isDone}, label %${exitLbl}, label %${bodyLbl}`);
+          this.label(bodyLbl);
+          this.emitFuel(1, true);
+          const pos = this.fresh("spp");
+          const hit = this.fresh("sph");
+          const found = this.fresh("spf");
+          const endPos = this.fresh("spe");
+          const nextPos = this.fresh("spn");
+          const nextDone = this.fresh("spnd");
+          this.emit(`${pos} = load i32, ptr ${posSlot}, align 4`);
+          this.emit(`${hit} = call i32 @ss_str_index_of(ptr %m, i64 ${sv}, i64 ${sepV}, i32 ${pos})`);
+          this.emit(`${found} = icmp sge i32 ${hit}, 0`);
+          this.emit(`${endPos} = select i1 ${found}, i32 ${hit}, i32 ${slen}`);
+          const hitAdv = this.fresh("spha");
+          this.emit(`${hitAdv} = add nsw i32 ${hit}, ${sepLen}`);
+          this.emit(`${nextPos} = select i1 ${found}, i32 ${hitAdv}, i32 ${slen}`);
+          this.emit(`${nextDone} = xor i1 ${found}, true`);
+          const tokVal = this.fresh("spv");
+          this.emit(`${tokVal} = call i64 @ss_str_slice3(ptr %m, i64 ${sv}, i32 ${pos}, i32 ${endPos})`);
+          const iterLoc = this.localSlots.get(stmt.iterVar);
+          if (iterLoc && iterLoc.ty === "val") this.emit(`store i64 ${tokVal}, ptr ${iterLoc.ptr}, align 8`);
+          this.emit(`store i32 ${nextPos}, ptr ${posSlot}, align 4`);
+          this.emit(`store i1 ${nextDone}, ptr ${doneSlot}, align 1`);
+          this.loopExitLabels.push(exitLbl);
+          this.loopContinueLabels.push(stepLbl);
+          this.emitStmts(stmt.body);
+          this.loopContinueLabels.pop();
+          this.loopExitLabels.pop();
+          if (!this.terminated) this.emitTerm(`br label %${stepLbl}`);
+          this.label(stepLbl);
+          this.emitTerm(`br label %${headLbl}`);
+          this.label(exitLbl);
+          return;
+        }
         if (stmt.iterable.kind === "range") {
           const idxSlot = this.allocaSlot("i32", "fi_");
           const s = this.emitI32Expr(stmt.iterable.start);
@@ -3918,6 +4384,8 @@ entry:
     `declare i32 @ss_str_single_byte(i64)`,
     `declare i64 @ss_str_trim(ptr, i64)`,
     `declare i64 @ss_str_split(ptr, i64, i64)`,
+    `declare i64 @ss_str_lines(ptr, i64)`,
+    `declare i64 @ss_str_chars(ptr, i64)`,
     `declare i64 @ss_str_lower(ptr, i64)`,
     `declare i64 @ss_str_upper(ptr, i64)`,
     `declare i64 @ss_str_replace(ptr, i64, i64, i64)`,

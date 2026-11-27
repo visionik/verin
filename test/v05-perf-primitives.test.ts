@@ -10,7 +10,10 @@ import {
   compile,
   createLiveMachine,
   detectLlvmToolchain,
+  emitLean4,
   emitLlvm,
+  emitSmtLib,
+  emitTlaPlus,
   parse,
 } from "../src/index.ts";
 
@@ -235,6 +238,170 @@ final state done(r)
   const { wasm, llvm } = runDual(src, "run");
   assert.deepEqual(wasm, expected);
   assert.deepEqual(llvm, expected);
+});
+
+test("10. Phase 3: Zero-copy str slices, lazy s.lines()/s.split()/s.chars() loops, and single-loop | pipe fusion in WASM & LLVM", () => {
+  const src = `
+fn test_phase3_str_and_pipes(): record {
+  s = "  hello:world  "
+  sub = s[2..7]
+  tr = s.trim()
+  bef = tr.before(":")
+  aft = tr.after(":")
+
+  doc = "alpha\\r\\nbeta\\ngamma\\n"
+  line_lens = i32[](cap: 4)
+  for line in doc.lines() {
+    line_lens.push(line.len)
+  }
+
+  csv = "10,20,30,40"
+  csv_sum = 0
+  for tok in csv.split(",") {
+    v = tok.parse.i64()
+    if v != null { csv_sum += v }
+  }
+
+  ch_count = 0
+  for ch in "abcde".chars() {
+    if ch != "c" { ch_count += 1 }
+  }
+
+  // Single-loop fused pipelines (zero intermediate lists!)
+  fused_sum = 0..100 | where(. % 2 == 0) | map(. * 3) | take(5) | sum()
+  fused_cnt = 1..=20 | where(. % 3 == 0) | count()
+  fused_lst = [1, 2, 3, 4, 5, 6] | where(. % 2 == 1) | map(. * 10) | take(2)
+
+  return {
+    sub: sub,
+    bef: bef,
+    aft: aft,
+    line_lens: line_lens,
+    csv_sum: csv_sum,
+    ch_count: ch_count,
+    fused_sum: fused_sum,
+    fused_cnt: fused_cnt,
+    fused_lst: fused_lst
+  }
+}
+
+view run(): record = test_phase3_str_and_pipes()
+state ready { on go() -> done(test_phase3_str_and_pipes()) }
+final state done(r)
+`;
+  const { checked } = compile(src, { baseDir: process.cwd() });
+  const ll = emitLlvm(checked, { mode: "fast" });
+  // Verify lazy loops and single-loop pipe fusion emitted in LLVM IR!
+  assert.match(ll, /ll_head\./);
+  assert.match(ll, /fp_head\./);
+
+  const { wasm, llvm } = runDual(src, "run");
+  const expected = {
+    sub: "hello",
+    bef: "hello",
+    aft: "world",
+    line_lens: [5, 4, 5],
+    csv_sum: 100,
+    ch_count: 4,
+    fused_sum: (0 + 2 + 4 + 6 + 8) * 3, // 60
+    fused_cnt: 6, // 3, 6, 9, 12, 15, 18
+    fused_lst: [10, 30],
+  };
+  assert.deepEqual(wasm, expected);
+  assert.deepEqual(llvm, expected);
+});
+
+test("11. Phase 3: Columnar 'soa Struct[]' array layout in WASM linear memory & LLVM Native", () => {
+  const src = `
+struct Particle {
+  x: f64,
+  y: f64,
+  tag: u8
+}
+
+fn test_soa(): record {
+  pts = soa Particle[3]
+  pts.x[0] = 1.5
+  pts.y[0] = 2.5
+  pts.tag[0] = 7
+  pts.x[1] = 3.0
+  pts.y[1] = 4.0
+  pts.tag[1] = 8
+  pts.push(Particle { x: 5.5, y: 6.5, tag: 9 })
+
+  // Contiguous columnar SIMD scan over pts.x!
+  sum_x = 0.0
+  for i in 0..pts.len {
+    sum_x += pts.x[i]
+  }
+  row0 = pts[0]
+  row3 = pts[3]
+  return {
+    len: pts.len,
+    sum_x: sum_x,
+    row0: row0,
+    row3: row3,
+    col_tag: pts.tag
+  }
+}
+
+view run(): record = test_soa()
+state ready { on go() -> done(test_soa()) }
+final state done(r)
+`;
+  const { wasm, llvm } = runDual(src, "run");
+  const expected = {
+    len: 4,
+    sum_x: 10.0,
+    row0: { x: 1.5, y: 2.5, tag: 7 },
+    row3: { x: 5.5, y: 6.5, tag: 9 },
+    col_tag: [7, 8, 0, 9],
+  };
+  assert.deepEqual(wasm, expected);
+  assert.deepEqual(llvm, expected);
+});
+
+test("12. Phase 3: Lean 4, TLA+, and Z3 SMT-LIB2 emit native v0.5 enum, struct, UInt32/Int64, and BitVec models", () => {
+  const src = `
+enum Status: u8 { Idle, Running, Halted }
+struct Metrics {
+  ticks: u32 = 0,
+  total: i64 = 0,
+  status: Status = Status.Idle
+}
+var count: u32 = 0
+var delta: i64 = 0
+var phase: Status = Status.Idle
+invariant count >= 0
+state idle {
+  on start() {
+    count += 1
+    phase = Status.Running
+  } -> running
+}
+state running {
+  on stop() { phase = Status.Halted } -> done
+}
+final state done
+`;
+  const checked = check(parse(src));
+  assert.equal(checked.diagnostics.filter((d) => d.severity === "error").length, 0);
+
+  const lean = emitLean4(checked, "PerfModel");
+  assert.match(lean, /inductive Status where/);
+  assert.match(lean, /structure Metrics where/);
+  assert.match(lean, /ticks : UInt32/);
+  assert.match(lean, /total : Int64/);
+
+  const tla = emitTlaPlus(checked, "PerfSpec");
+  assert.match(tla, /Status == \{ "Idle", "Running", "Halted" \}/);
+  assert.match(tla, /Metrics == \[ ticks : Nat, total : Int, status : Status \]/);
+
+  const smt = emitSmtLib(checked);
+  assert.match(smt, /\(declare-datatypes \(\(Status 0\)\)/);
+  assert.match(smt, /\(declare-datatypes \(\(Metrics 0\)\)/);
+  assert.match(smt, /\(declare-const count \(_ BitVec 32\)\)/);
+  assert.match(smt, /\(declare-const delta \(_ BitVec 64\)\)/);
 });
 
 test("4. Phase 2A: Nominal enum, O(1) LLVM switch i32, struct defaults/shorthand/with/destructuring & auto-JSON", () => {

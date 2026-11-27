@@ -293,8 +293,9 @@ class FnBuilder {
   private varParamSlots = new Map<string, number>();
   private f64Locals = new Map<string, number>();
   private enumValues = new Map<string, Map<string, number>>();
-  private structDecls = new Map<string, { id: number; name: string; fields: Array<{ name: string; defaultExpr?: Expr }> }>();
+  private structDecls = new Map<string, { id: number; name: string; fields: Array<{ name: string; typeName: string; defaultExpr?: Expr }> }>();
   private localStructType = new Map<string, string>();
+  private localSoaType = new Map<string, string>();
   private fnReturnStruct = new Map<string, string>();
   private durableNames: Set<string>;
   private numericFnNames: Set<string>;
@@ -437,10 +438,12 @@ class FnBuilder {
    * Analyzes strictly-local variables in a `fn` or `view` body and promotes them to
    * native WASM local slots (boxed `i32` handles or unboxed `f64` numbers when provably numeric).
    */
-  bindFastLocals(paramBindings: Array<{ name: string; slot: number; mutable?: boolean }>, body: Stmt[]): void {
+  bindFastLocals(paramBindings: Array<{ name: string; slot: number; mutable?: boolean; typeName?: string }>, body: Stmt[]): void {
     this.wasmLocals.clear();
     this.varParamSlots.clear();
     this.f64Locals.clear();
+    this.localStructType.clear();
+    this.localSoaType.clear();
 
     const paramNames = new Set<string>();
     for (const pb of paramBindings) {
@@ -449,8 +452,21 @@ class FnBuilder {
       } else {
         this.wasmLocals.set(pb.name, pb.slot);
       }
+      if (pb.typeName?.startsWith("soa ")) {
+        const sb = pb.typeName.slice(4).replace(/\[\]\??$/, "").trim();
+        if (this.structDecls.has(sb)) this.localSoaType.set(pb.name, sb);
+      }
       paramNames.add(pb.name);
     }
+    const scanSoa = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign" && s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
+          this.localSoaType.set(s.name, s.value.elemType);
+        } else if (s.kind === "if") { scanSoa(s.thenBranch); scanSoa(s.elseBranch); }
+        else if (s.kind === "for") { scanSoa(s.body); }
+      }
+    };
+    scanSoa(body);
 
     const assignedExprs = new Map<string, Expr[]>();
     const nonNumericForced = new Set<string>();
@@ -944,6 +960,15 @@ class FnBuilder {
           }
         }
         if (expr.prop === "len") {
+          if (this.lm && expr.object.kind === "ident" && this.localSoaType.has(expr.object.name)) {
+            this.emitExpr(expr.object, false);
+            this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+            this.emit(OP_I32_LOAD, 0x00, 12);
+            this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+            this.emit(OP_I32_LOAD, 0x00, 4);
+            this.emit(OP_F64_CONVERT_I32_S);
+            return;
+          }
           this.emitValLenI32(() => this.emitExpr(expr.object, false));
           this.emit(OP_F64_CONVERT_I32_S);
           return;
@@ -1963,6 +1988,39 @@ class FnBuilder {
           u8: 0, i8: 1, u16: 2, i16: 3, u32: 4, i32: 5,
           u64: 6, i64: 7, f32: 8, f64: 9, bool: 10,
         };
+        if (expr.soa && this.lm && this.structDecls.has(expr.elemType)) {
+          // Columnar SoA layout in WASM linear memory: Struct of contiguous TypedBuf columns!
+          const decl = this.structDecls.get(expr.elemType)!;
+          const ptr = this.allocI32();
+          const lenL = this.allocI32();
+          const capL = this.allocI32();
+          if (expr.sizeExpr) this.emitExprAsI32(expr.sizeExpr);
+          else this.i32Const(0);
+          this.localSet(lenL);
+          if (expr.capExpr) this.emitExprAsI32(expr.capExpr);
+          else this.localGet(lenL);
+          this.localSet(capL);
+          this.i32Const(12 + decl.fields.length * 4);
+          this.call(this.lm.alloc);
+          this.localTee(ptr);
+          this.i32Const(4); this.emit(OP_I32_STORE, 0x00, 0x00);
+          this.localGet(ptr); this.i32Const(decl.id); this.emit(OP_I32_STORE, 0x00, 0x04);
+          this.localGet(ptr); this.i32Const(decl.fields.length); this.emit(OP_I32_STORE, 0x00, 0x08);
+          for (let i = 0; i < decl.fields.length; i++) {
+            const fBase = decl.fields[i].typeName.replace(/\?$/, "").trim();
+            const fKind = elemKindMap[fBase] ?? 11;
+            this.localGet(ptr);
+            this.i32Const(fKind);
+            this.localGet(lenL);
+            this.localGet(capL);
+            this.call(this.lm.tbuf_new);
+            this.emit(OP_I32_STORE, 0x00, ...uleb(12 + i * 4));
+          }
+          this.localGet(ptr);
+          this.i32Const(LM_TAG);
+          this.emit(OP_I32_OR);
+          return;
+        }
         const kind = elemKindMap[expr.elemType] ?? 11;
         const arrL = this.allocI32();
         this.i32Const(kind);
@@ -1971,12 +2029,12 @@ class FnBuilder {
         if (expr.capExpr) this.emitExprAsI32(expr.capExpr);
         else if (expr.sizeExpr) this.emitExprAsI32(expr.sizeExpr);
         else this.i32Const(8);
-        this.call(this.lm.tbuf_new);
+        this.call(this.lm!.tbuf_new);
         this.localSet(arrL);
         if (expr.fillExpr) {
           this.localGet(arrL);
           this.emitExpr(expr.fillExpr, false);
-          this.call(this.lm.tbuf_fill);
+          this.call(this.lm!.tbuf_fill);
         }
         this.localGet(arrL);
         return;
@@ -1988,6 +2046,26 @@ class FnBuilder {
             this.i64Const(BigInt(ev));
             this.call(FN.int_const);
             return;
+          }
+          // Direct zero-host-call column load or `.len` on `soa Struct[]` in linear memory!
+          if (this.lm && this.localSoaType.has(expr.object.name)) {
+            const decl = this.structDecls.get(this.localSoaType.get(expr.object.name)!)!;
+            if (expr.prop === "len") {
+              this.emitExpr(expr.object, false);
+              this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+              this.emit(OP_I32_LOAD, 0x00, 12); // col0 handle
+              this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+              this.emit(OP_I32_LOAD, 0x00, 4); // col0.len
+              this.call(FN.box_i32);
+              return;
+            }
+            const fIdx = decl.fields.findIndex((f) => f.name === expr.prop);
+            if (fIdx >= 0) {
+              this.emitExpr(expr.object, false);
+              this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+              this.emit(OP_I32_LOAD, 0x00, ...uleb(12 + fIdx * 4));
+              return;
+            }
           }
         }
         if (expr.prop === "len") {
@@ -2019,7 +2097,37 @@ class FnBuilder {
         this.call(FN.get_prop);
         return;
       case "index":
-        if (this.lm && expr.index.kind === "range") {
+        // SoA row access `nodes[i]` -> linear-memory Struct reconstructed from parallel columns!
+        if (this.lm && expr.object.kind === "ident" && this.localSoaType.has(expr.object.name) && expr.index.kind !== "range") {
+          const decl = this.structDecls.get(this.localSoaType.get(expr.object.name)!)!;
+          const soaPtr = this.allocI32();
+          const idxL = this.allocI32();
+          const rowPtr = this.allocI32();
+          this.emitExpr(expr.object, false);
+          this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+          this.localSet(soaPtr);
+          this.emitExprAsI32(expr.index);
+          this.localSet(idxL);
+          this.i32Const(12 + decl.fields.length * 4);
+          this.call(this.lm.alloc);
+          this.localTee(rowPtr);
+          this.i32Const(4); this.emit(OP_I32_STORE, 0x00, 0x00);
+          this.localGet(rowPtr); this.i32Const(decl.id); this.emit(OP_I32_STORE, 0x00, 0x04);
+          this.localGet(rowPtr); this.i32Const(decl.fields.length); this.emit(OP_I32_STORE, 0x00, 0x08);
+          for (let i = 0; i < decl.fields.length; i++) {
+            this.localGet(rowPtr);
+            this.localGet(soaPtr);
+            this.emit(OP_I32_LOAD, 0x00, ...uleb(12 + i * 4));
+            this.localGet(idxL);
+            this.call(this.lm.tbuf_get_h);
+            this.emit(OP_I32_STORE, 0x00, ...uleb(12 + i * 4));
+          }
+          this.localGet(rowPtr);
+          this.i32Const(LM_TAG);
+          this.emit(OP_I32_OR);
+          return;
+        }
+        if (expr.index.kind === "range") {
           this.emitExpr(expr.object, false);
           this.emitExprAsI32(expr.index.start);
           this.emitExprAsI32(expr.index.end);
@@ -2027,7 +2135,7 @@ class FnBuilder {
             this.i32Const(1);
             this.emit(OP_I32_ADD);
           }
-          this.call(this.lm.tbuf_slice);
+          this.call(this.lm ? this.lm.tbuf_slice : FN.str_slice3);
           return;
         }
         if (this.lm && this.isKnownNumeric(expr.index)) {
@@ -2700,6 +2808,29 @@ class FnBuilder {
           const m = expr.callee.prop;
           const obj = expr.callee.object;
           if (this.lm && m === "push" && expr.args.length === 1) {
+            if (obj.kind === "ident" && this.localSoaType.has(obj.name)) {
+              const decl = this.structDecls.get(this.localSoaType.get(obj.name)!)!;
+              const soaH = this.allocI32();
+              const soaPtr = this.allocI32();
+              const rowH = this.allocI32();
+              this.emitExpr(obj, false);
+              this.localTee(soaH);
+              this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND);
+              this.localSet(soaPtr);
+              this.emitExpr(expr.args[0], false);
+              this.localSet(rowH);
+              for (let i = 0; i < decl.fields.length; i++) {
+                this.localGet(soaPtr);
+                this.emit(OP_I32_LOAD, 0x00, ...uleb(12 + i * 4));
+                this.localGet(rowH);
+                this.pushStrPtrLen(decl.fields[i].name);
+                this.call(FN.get_prop);
+                this.call(this.lm.tbuf_push_h);
+                this.emit(OP_DROP);
+              }
+              this.localGet(soaH);
+              return;
+            }
             this.emitExpr(obj, false);
             this.emitExpr(expr.args[0], false);
             this.call(this.lm.tbuf_push_h);
@@ -3117,12 +3248,161 @@ class FnBuilder {
     }
   }
 
+  private tryEmitFusedPipe(left: Expr, stage: PipeStage): boolean {
+    if (stage.kind !== "verb") return false;
+    const stages: Array<{ name: string; arg?: Expr }> = [];
+    const n0 = stage.name;
+    if ((n0 === "where" || n0 === "map" || n0 === "take") && stage.args.length === 1) {
+      stages.unshift({ name: n0, arg: stage.args[0] });
+    } else if ((n0 === "sum" || n0 === "count") && stage.args.length === 0) {
+      stages.unshift({ name: n0 });
+    } else {
+      return false;
+    }
+    let cur: Expr = left;
+    while (cur.kind === "pipe" && cur.stage.kind === "verb") {
+      const n = cur.stage.name;
+      if ((n === "where" || n === "map" || n === "take") && cur.stage.args.length === 1) {
+        stages.unshift({ name: n, arg: cur.stage.args[0] });
+        cur = cur.left;
+      } else {
+        break;
+      }
+    }
+    const last = stages[stages.length - 1];
+    const isScalarSink = last.name === "sum" || last.name === "count";
+    if (stages.length < 2 && !isScalarSink) return false;
+
+    const sink = isScalarSink ? stages.pop()!.name : "list";
+    const prevSubj = this.allocI32();
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+
+    const sumL = sink === "sum" ? this.allocF64() : -1;
+    const cntL = sink === "count" ? this.allocI32() : -1;
+    const outL = sink === "list" ? this.allocI32() : -1;
+    if (sumL >= 0) { this.f64Const(0); this.localSet(sumL); }
+    else if (cntL >= 0) { this.i32Const(0); this.localSet(cntL); }
+    else { this.call(FN.list_new); this.localSet(outL); }
+
+    const takeLocals = stages.map((st) => {
+      if (st.name !== "take") return null;
+      const lim = this.allocI32();
+      const cnt = this.allocI32();
+      this.emitExprAsI32(st.arg!);
+      this.localSet(lim);
+      this.i32Const(0);
+      this.localSet(cnt);
+      return { lim, cnt };
+    });
+
+    const isRange = cur.kind === "range";
+    const idxL = this.allocI32();
+    const endL = this.allocI32();
+    const srcL = this.allocI32();
+    const itemL = this.allocI32();
+
+    if (isRange) {
+      this.emitExprAsI32(cur.start);
+      this.localSet(idxL);
+      this.emitExprAsI32(cur.end);
+      this.localSet(endL);
+    } else {
+      this.emitExpr(cur, false);
+      this.localTee(srcL);
+      this.call(FN.iter_len);
+      this.localSet(endL);
+      this.i32Const(0);
+      this.localSet(idxL);
+    }
+
+    // Outer exit block (br depth for break), loop, inner continue block (br depth 0 for continue!)
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(idxL);
+    this.localGet(endL);
+    this.emit(isRange && cur.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1, true);
+    this.emit(OP_BLOCK, BLOCK_VOID); // continue block (depth 0 = continue, depth 2 = break!)
+    if (isRange) {
+      this.localGet(idxL);
+      this.call(FN.box_i32);
+    } else {
+      this.localGet(srcL);
+      this.localGet(idxL);
+      this.call(FN.iter_get);
+    }
+    this.localTee(itemL);
+    this.call(FN.set_subject);
+
+    for (let si = 0; si < stages.length; si++) {
+      const st = stages[si];
+      if (st.name === "where") {
+        this.emitBoolExpr(st.arg!);
+        this.emit(OP_I32_EQZ);
+        this.emit(OP_BR_IF, ...uleb(0)); // continue!
+      } else if (st.name === "map") {
+        this.emitExpr(st.arg!, false);
+        this.localTee(itemL);
+        this.call(FN.set_subject);
+      } else if (st.name === "take") {
+        const tk = takeLocals[si]!;
+        this.localGet(tk.cnt);
+        this.localGet(tk.lim);
+        this.emit(OP_I32_GE_S);
+        this.emit(OP_BR_IF, ...uleb(2)); // break!
+        this.localGet(tk.cnt);
+        this.i32Const(1);
+        this.emit(OP_I32_ADD);
+        this.localSet(tk.cnt);
+      }
+    }
+
+    if (sumL >= 0) {
+      this.localGet(sumL);
+      this.localGet(itemL);
+      this.call(FN.unbox_f64);
+      this.emit(OP_F64_ADD);
+      this.localSet(sumL);
+    } else if (cntL >= 0) {
+      this.localGet(cntL);
+      this.i32Const(1);
+      this.emit(OP_I32_ADD);
+      this.localSet(cntL);
+    } else {
+      this.localGet(outL);
+      this.localGet(itemL);
+      this.call(FN.list_push);
+      this.emit(OP_DROP);
+    }
+    this.emit(OP_END); // end continue block
+
+    this.localGet(idxL);
+    this.i32Const(1);
+    this.emit(OP_I32_ADD);
+    this.localSet(idxL);
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END); // end loop
+    this.emit(OP_END); // end exit block
+
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    if (sumL >= 0) { this.localGet(sumL); this.call(FN.box_f64); }
+    else if (cntL >= 0) { this.localGet(cntL); this.call(FN.box_i32); }
+    else { this.localGet(outL); }
+    return true;
+  }
+
   private emitPipe(left: Expr, stage: PipeStage, tryMode: boolean): void {
     // Zero-host-call direct WASM bitwise/wrapping/clamping pipe!
     if (this.tryEmitPipeBitwiseAsF64(left, stage)) {
       this.call(FN.float_const);
       return;
     }
+    // Single-loop zero-intermediate-list pipe fusion (`where`/`map`/`take`/`sum`/`count`)!
+    if (this.tryEmitFusedPipe(left, stage)) return;
 
     const leftLocal = this.allocI32();
     this.emitExpr(left, false);

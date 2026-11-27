@@ -2873,31 +2873,63 @@ int32_t ss_str_find_last(SsRtHeader* h, SsVal sv, SsVal sub_v) {
 SsVal ss_str_trim_start(SsRtHeader* h, SsVal sv) {
   SsStr* s = ss_val_to_sstr(h, sv);
   uint32_t start = 0;
-  while (start < s->len && ((unsigned char)s->ptr[start] == ' ' || s->ptr[start] == '\t' || s->ptr[start] == '\n' || s->ptr[start] == '\r')) start++;
+  while (start < s->len && is_ws((uint8_t)s->ptr[start])) start++;
   if (start == 0) return ss_tag_ptr(SS_TAG_STR, s);
-  return ss_str_lit(h, s->ptr + start, s->len - start);
+  if (__builtin_expect((s->flags & SS_STR_BUILDER) != 0, 0)) s->rc++;
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + start, s->len - start, s->flags & SS_STR_ASCII));
 }
 
 SsVal ss_str_trim_end(SsRtHeader* h, SsVal sv) {
   SsStr* s = ss_val_to_sstr(h, sv);
   uint32_t end = s->len;
-  while (end > 0 && ((unsigned char)s->ptr[end - 1] == ' ' || s->ptr[end - 1] == '\t' || s->ptr[end - 1] == '\n' || s->ptr[end - 1] == '\r')) end--;
+  while (end > 0 && is_ws((uint8_t)s->ptr[end - 1])) end--;
   if (end == s->len) return ss_tag_ptr(SS_TAG_STR, s);
-  return ss_str_lit(h, s->ptr, end);
+  if (__builtin_expect((s->flags & SS_STR_BUILDER) != 0, 0)) s->rc++;
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr, end, s->flags & SS_STR_ASCII));
 }
 
 SsVal ss_str_strip_prefix(SsRtHeader* h, SsVal sv, SsVal pre_v) {
   SsStr* s = ss_val_to_sstr(h, sv);
   SsStr* pre = ss_val_to_sstr(h, pre_v);
   if (pre->len > s->len || memcmp(s->ptr, pre->ptr, pre->len) != 0) return SS_NULL;
-  return ss_str_lit(h, s->ptr + pre->len, s->len - pre->len);
+  if (__builtin_expect((s->flags & SS_STR_BUILDER) != 0, 0)) s->rc++;
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + pre->len, s->len - pre->len, s->flags & SS_STR_ASCII));
 }
 
 SsVal ss_str_strip_suffix(SsRtHeader* h, SsVal sv, SsVal suf_v) {
   SsStr* s = ss_val_to_sstr(h, sv);
   SsStr* suf = ss_val_to_sstr(h, suf_v);
   if (suf->len > s->len || memcmp(s->ptr + (s->len - suf->len), suf->ptr, suf->len) != 0) return SS_NULL;
-  return ss_str_lit(h, s->ptr, s->len - suf->len);
+  if (__builtin_expect((s->flags & SS_STR_BUILDER) != 0, 0)) s->rc++;
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr, s->len - suf->len, s->flags & SS_STR_ASCII));
+}
+
+SsVal ss_str_lines(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsVal out = ss_list_new(h);
+  if (s->len == 0) return out;
+  uint32_t pos = 0;
+  uint32_t ascii = s->flags & SS_STR_ASCII;
+  while (pos <= s->len) {
+    const char* nl = pos < s->len ? (const char*)memchr(s->ptr + pos, '\n', s->len - pos) : NULL;
+    uint32_t end = nl ? (uint32_t)(nl - s->ptr) : s->len;
+    uint32_t line_end = (end > pos && s->ptr[end - 1] == '\r') ? end - 1u : end;
+    ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + pos, line_end - pos, ascii)));
+    if (!nl) break;
+    pos = end + 1u;
+    if (pos == s->len) break;
+  }
+  return out;
+}
+
+SsVal ss_str_chars(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsVal out = ss_list_new(h);
+  uint32_t ascii = s->flags & SS_STR_ASCII;
+  for (uint32_t i = 0; i < s->len; i++) {
+    ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + i, 1, ascii)));
+  }
+  return out;
 }
 
 SsVal ss_str_parse_i64(SsRtHeader* h, SsVal sv) {
@@ -3103,6 +3135,8 @@ SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal targe
   }
   if (fn_len == 4 && memcmp(fn, "trim", 4) == 0) return ss_str_trim(h, target);
   if (fn_len == 5 && memcmp(fn, "split", 5) == 0) return ss_str_split(h, target, a0);
+  if (fn_len == 5 && memcmp(fn, "lines", 5) == 0) return ss_str_lines(h, target);
+  if (fn_len == 5 && memcmp(fn, "chars", 5) == 0) return ss_str_chars(h, target);
   if (fn_len == 3 && memcmp(fn, "len", 3) == 0) return ss_box_f64((double)ss_val_len(target));
   if (fn_len == 3 && memcmp(fn, "has", 3) == 0) return ss_val_has(h, target, a0) ? SS_TRUE : SS_FALSE;
   if (fn_len == 3 && memcmp(fn, "int", 3) == 0) return ss_box_f64(ss_to_int(target));
