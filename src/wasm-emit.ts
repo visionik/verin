@@ -40,12 +40,20 @@ const OP_F64_LE = 0x65;
 const OP_F64_GE = 0x66;
 const OP_I32_ADD = 0x6a;
 const OP_I32_SUB = 0x6b;
+const OP_I32_AND = 0x71;
+const OP_I32_OR = 0x72;
+const OP_I32_XOR = 0x73;
+const OP_I32_SHL = 0x74;
+const OP_I32_SHR_U = 0x76;
 const OP_F64_NEG = 0x9a;
 const OP_F64_ADD = 0xa0;
 const OP_F64_SUB = 0xa1;
 const OP_F64_MUL = 0xa2;
 const OP_F64_DIV = 0xa3;
+const OP_I32_WRAP_I64 = 0xa7;
+const OP_I64_TRUNC_F64_S = 0xb0;
 const OP_F64_CONVERT_I32_S = 0xb7;
+const OP_F64_CONVERT_I32_U = 0xb8;
 
 export const BIN_OP_CODES: Record<string, number> = {
   "+": 1, "-": 2, "*": 3, "/": 4, "%": 5,
@@ -562,10 +570,46 @@ class FnBuilder {
     return this.isKnownNumericWith(expr, new Set(this.f64Locals.keys()));
   }
 
+  private isShadowedLocal(name: string): boolean {
+    return (
+      this.wasmLocals.has(name) ||
+      this.f64Locals.has(name) ||
+      this.checked.program.vars.some((v) => v.name === name) ||
+      this.checked.program.inputs.some((i) => i.name === name)
+    );
+  }
+
   private isNonCapMethodCall(expr: Expr): expr is Extract<Expr, { kind: "call" }> & { callee: Extract<Expr, { kind: "prop" }> } {
     if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
-    if (expr.callee.object.kind === "ident" && CAP_NAMESPACES.has(expr.callee.object.name)) return false;
+    if (expr.callee.object.kind === "ident" && CAP_NAMESPACES.has(expr.callee.object.name) && !this.isShadowedLocal(expr.callee.object.name)) return false;
     if (expr.callee.object.kind === "ident" && this.userFns.has(`${expr.callee.object.name}__${expr.callee.prop}`)) return false;
+    return true;
+  }
+
+  private tryEmitMathBitwiseAsF64(expr: Extract<Expr, { kind: "call" }>): boolean {
+    if (
+      expr.callee.kind !== "prop" ||
+      expr.callee.object.kind !== "ident" ||
+      expr.callee.object.name !== "math" ||
+      expr.args.length !== 2 ||
+      expr.namedArgs.length > 0
+    ) {
+      return false;
+    }
+    const opMap: Record<string, number> = {
+      bxor: OP_I32_XOR,
+      band: OP_I32_AND,
+      bor: OP_I32_OR,
+      bshl: OP_I32_SHL,
+      bshr: OP_I32_SHR_U,
+    };
+    const op = opMap[expr.callee.prop];
+    if (op === undefined) return false;
+    this.emitNumExpr(expr.args[0]);
+    this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
+    this.emitNumExpr(expr.args[1]);
+    this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
+    this.emit(op, OP_F64_CONVERT_I32_U);
     return true;
   }
 
@@ -601,6 +645,7 @@ class FnBuilder {
         this.call(FN.unbox_f64);
         return;
       case "call":
+        if (this.tryEmitMathBitwiseAsF64(expr)) return;
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
           if (m === "indexOf" && (expr.args.length === 1 || expr.args.length === 2)) {
@@ -1838,6 +1883,12 @@ class FnBuilder {
           }
         }
 
+        // Direct WASM bitwise ops for math.bxor/band/bor/bshl/bshr (zero host call!)
+        if (this.tryEmitMathBitwiseAsF64(expr)) {
+          this.call(FN.float_const);
+          return;
+        }
+
         // Direct specialized WASM imports for hot string/collection methods (1 call instead of 5!)
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
@@ -1939,7 +1990,7 @@ class FnBuilder {
         };
         const chain = extractChain(expr.callee);
 
-        if (chain && chain.length >= 2 && capNamespaces.has(chain[0])) {
+        if (chain && chain.length >= 2 && capNamespaces.has(chain[0]) && !this.isShadowedLocal(chain[0])) {
           ns = chain[0];
           fnName = chain.slice(1).join(".");
         } else if (expr.callee.kind === "prop") {

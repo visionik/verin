@@ -178,10 +178,22 @@ class LlvmFnBuilder {
     this.localSlots.clear();
     this.numericLocalNames.clear();
     this.aliasedLocals.clear();
+    const markExprAliased = (e: Expr, targetName: string) => {
+      switch (e.kind) {
+        case "ident": if (e.name !== targetName) this.aliasedLocals.add(e.name); break;
+        case "ternary": markExprAliased(e.thenExpr, targetName); markExprAliased(e.elseExpr, targetName); break;
+        case "binary":
+          if (e.op === "??" || e.op === "||" || e.op === "&&") {
+            markExprAliased(e.left, targetName); markExprAliased(e.right, targetName);
+          }
+          break;
+        default: break;
+      }
+    };
     const scanAliases = (ss: Stmt[]) => {
       for (const s of ss) {
-        if (s.kind === "assign" && s.op === "=" && s.value.kind === "ident" && s.value.name !== s.name) {
-          this.aliasedLocals.add(s.value.name);
+        if (s.kind === "assign" && s.op === "=") {
+          markExprAliased(s.value, s.name);
         } else if (s.kind === "if") { scanAliases(s.thenBranch); scanAliases(s.elseBranch); }
         else if (s.kind === "for") { scanAliases(s.body); }
       }
@@ -261,11 +273,19 @@ class LlvmFnBuilder {
     return isExprNumericWith(expr, combined, this.ir.numericFnNames);
   }
 
+  private isShadowedLocalOrDurable(name: string): boolean {
+    return this.localSlots.has(name) || this.lookupDurable(name) !== undefined;
+  }
+
   private isNonCapMethodCall(
     expr: Expr,
   ): expr is Extract<Expr, { kind: "call" }> & { callee: Extract<Expr, { kind: "prop" }> } {
     if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
-    if (expr.callee.object.kind === "ident" && CAP_NAMESPACES.has(expr.callee.object.name)) return false;
+    if (
+      expr.callee.object.kind === "ident" &&
+      CAP_NAMESPACES.has(expr.callee.object.name) &&
+      !this.isShadowedLocalOrDurable(expr.callee.object.name)
+    ) return false;
     if (expr.callee.object.kind === "ident" && this.userFnNames.has(`${expr.callee.object.name}__${expr.callee.prop}`)) {
       return false;
     }
@@ -1219,7 +1239,8 @@ class LlvmFnBuilder {
       expr.callee.kind === "prop" &&
       expr.callee.object.kind === "ident" &&
       CAP_NAMESPACES.has(expr.callee.object.name) &&
-      expr.callee.object.name !== "math"
+      expr.callee.object.name !== "math" &&
+      !this.isShadowedLocalOrDurable(expr.callee.object.name)
     ) {
       const argsL = this.fresh("cargs");
       this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
@@ -1845,15 +1866,35 @@ class LlvmFnBuilder {
                 this.emit(`store i64 ${cur}, ptr ${loc.ptr}, align 8`);
                 return;
               }
+              // O(1) amortized in-place arena string builder for unaliased `s = s + rhs`!
+              if (
+                !this.aliasedLocals.has(stmt.name) &&
+                stmt.value.kind === "binary" &&
+                stmt.value.op === "+" &&
+                stmt.value.left.kind === "ident" &&
+                stmt.value.left.name === stmt.name
+              ) {
+                const cur = this.fresh("sc");
+                this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
+                const rhs = this.emitExpr(stmt.value.right);
+                const nxt = this.fresh("sp");
+                this.emit(`${nxt} = call i64 @ss_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
+                this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
+                return;
+              }
               const v = this.emitExpr(stmt.value);
               this.emit(`store i64 ${v}, ptr ${loc.ptr}, align 8`);
             } else {
               const cur = this.fresh("c");
               const rhs = this.emitExpr(stmt.value);
               const nxt = this.fresh("n");
-              const op = stmt.op === "+=" ? BIN_OP_CODES["+"] : BIN_OP_CODES["-"];
               this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
-              this.emit(`${nxt} = call i64 @ss_bin_op(ptr %m, i32 ${op}, i64 ${cur}, i64 ${rhs})`);
+              if (stmt.op === "+=" && !this.aliasedLocals.has(stmt.name)) {
+                this.emit(`${nxt} = call i64 @ss_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
+              } else {
+                const op = stmt.op === "+=" ? BIN_OP_CODES["+"] : BIN_OP_CODES["-"];
+                this.emit(`${nxt} = call i64 @ss_bin_op(ptr %m, i32 ${op}, i64 ${cur}, i64 ${rhs})`);
+              }
               this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
             }
           }
@@ -1920,6 +1961,21 @@ class LlvmFnBuilder {
                 if (moveTarget && JSON.stringify(moveTarget) === JSON.stringify(stmt.value.items[1])) {
                   const tv = this.emitExpr(moveTarget);
                   this.emit(`call void @ss_list_move_back_durable(ptr %m, ptr ${p}, i64 ${tv})`);
+                  return;
+                }
+                // Zero-malloc sliding window durable `xs = [...xs.slice(1), item]`!
+                const sp0 = stmt.value.items[0].expr;
+                if (
+                  this.isNonCapMethodCall(sp0) &&
+                  sp0.callee.prop === "slice" &&
+                  sp0.callee.object.kind === "ident" &&
+                  sp0.callee.object.name === stmt.name &&
+                  sp0.args.length === 1 &&
+                  sp0.args[0].kind === "int" &&
+                  sp0.args[0].value === 1
+                ) {
+                  const iv = this.emitExpr(stmt.value.items[1]);
+                  this.emit(`call void @ss_list_shift_push_durable(ptr %m, ptr ${p}, i64 ${iv})`);
                   return;
                 }
               }
@@ -2678,10 +2734,12 @@ entry:
     `declare void @ss_rec_del_durable(ptr, ptr, i64)`,
     `declare void @ss_list_append_durable(ptr, ptr, i64)`,
     `declare void @ss_list_slice1_durable(ptr, ptr)`,
+    `declare void @ss_list_shift_push_durable(ptr, ptr, i64)`,
     `declare void @ss_list_remove_eq_durable(ptr, ptr, i64)`,
     `declare void @ss_list_move_back_durable(ptr, ptr, i64)`,
     `declare i64 @ss_str_lit(ptr, ptr, i32)`,
     `declare i64 @ss_str_concat(ptr, i64, i64)`,
+    `declare i64 @ss_str_append_local(ptr, i64, i64)`,
     `declare i32 @ss_str_index_of(ptr, i64, i64, i32)`,
     `declare i32 @ss_str_index_of_byte(ptr, i64, i32, i32)`,
     `declare i64 @ss_str_slice2(ptr, i64, i32)`,

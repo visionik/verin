@@ -38,7 +38,7 @@ const EXPECTED_SLUGS = [
 
 test("1. All corpus ports compile cleanly to WASM and valid LLVM IR", () => {
   const files = readdirSync(CORPUS_PORTS).filter((f) => f.endsWith(".st")).sort();
-  assert.ok(files.length >= 40, `Expected >=40 corpus ports, got ${files.length}`);
+  assert.ok(files.length >= 60, `Expected >=60 corpus ports, got ${files.length}`);
   for (const file of files) {
     const slug = file.slice(0, -3);
     const src = readFileSync(join(CORPUS_PORTS, file), "utf8");
@@ -180,16 +180,29 @@ test("2. Corpus WASM parity, security bug-fixes, and native `break` verification
   assert.equal(bf.view("might_contain", "statescript"), true);
   const rpc = load("jsonrpc2");
   assert.equal(rpc.view("parse", '{"jsonrpc":"2.0","id":1,"method":"ping"}').type, "request");
+
+  // Batches 9-12 spot-checks
+  assert.deepEqual(load("forwarded-parse").view("parse", "127.0.0.1", "10.0.0.1, 10.0.0.2"), ["127.0.0.1", "10.0.0.2", "10.0.0.1"]);
+  assert.equal(load("range-parser").view("parse", 1000, "bytes=0-499,500-999", true).ranges.length, 1);
+  assert.ok(load("etag-gen").view("generate", "hello", false).startsWith('"5-'));
+  assert.equal(load("cache-control").view("parse", "public, max-age=300").maxAge, 300);
+  assert.equal(load("url-template").view("expand", "/u/{id}{?q}", { id: "a b", q: "1" }), "/u/a%20b?q=1");
+  assert.equal(load("levenshtein").view("distance", "kitten", "sitting"), 3);
+  assert.equal(load("varint-leb128").view("decode_signed", load("varint-leb128").view("encode_signed", -42), 0).value, -42);
+  assert.equal(load("base32-rfc4648").view("encode", "foo", "RFC4648", true), "MZXW6===");
+  assert.equal(load("luhn-card").view("validate", "4532015112830366"), true);
+  assert.equal(load("expr-eval").view("eval", "(2 + 3) * x", { x: 4 }).value, 20);
+  assert.equal(load("sql-where-eval").view("matches", "age > 18 AND role IN ('admin', 'ops')", { age: 25, role: "ops" }), true);
 });
 
-test("3. Corpus SQLite database (benchmarks.sqlite) contains >=50 permissive libraries with 3-way metrics", () => {
+test("3. Corpus SQLite database (benchmarks.sqlite) contains >=70 permissive libraries with 3-way metrics", () => {
   assert.ok(existsSync(DB_PATH), "corpus/benchmarks.sqlite must exist");
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
     const integrity = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
     assert.equal(integrity.integrity_check, "ok");
     const libCount = (db.prepare("SELECT COUNT(*) AS n FROM libraries").get() as { n: number }).n;
-    assert.ok(libCount >= 50, `Expected >=50 libraries in corpus DB, got ${libCount}`);
+    assert.ok(libCount >= 70, `Expected >=70 libraries in corpus DB, got ${libCount}`);
     const licenses = db.prepare("SELECT DISTINCT license FROM libraries").all() as Array<{ license: string }>;
     for (const { license } of licenses) {
       assert.match(license, /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0)$/, `Non-permissive license: ${license}`);

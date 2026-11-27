@@ -33,11 +33,12 @@ typedef uint64_t SsVal;
 #define SS_TAG_LIST   0xfffb000000000000ULL
 #define SS_TAG_REC    0xfffc000000000000ULL
 
-#define SS_STR_ASCII  1u
-#define SS_STR_ARENA  2u
-#define SS_STR_STATIC 4u
-#define SS_REC_FLAT   8u
-#define SS_REC_INLINE 16u
+#define SS_STR_ASCII   1u
+#define SS_STR_ARENA   2u
+#define SS_STR_STATIC  4u
+#define SS_REC_FLAT    8u
+#define SS_REC_INLINE  16u
+#define SS_STR_BUILDER 32u
 
 typedef struct SsStr {
   uint32_t rc;
@@ -46,6 +47,12 @@ typedef struct SsStr {
   uint32_t hash;
   const char* ptr;
 } SsStr;
+
+typedef struct SsStrBuilder {
+  SsStr base;
+  uint32_t cap;
+  uint32_t _pad;
+} SsStrBuilder;
 
 typedef struct SsList {
   uint32_t rc;
@@ -184,12 +191,14 @@ void ss_rec_set_durable(SsRtHeader* h, SsVal* slot, SsVal key, SsVal val);
 void ss_rec_del_durable(SsRtHeader* h, SsVal* slot, SsVal key);
 void ss_list_append_durable(SsRtHeader* h, SsVal* slot, SsVal item);
 void ss_list_slice1_durable(SsRtHeader* h, SsVal* slot);
+void ss_list_shift_push_durable(SsRtHeader* h, SsVal* slot, SsVal item);
 void ss_list_remove_eq_durable(SsRtHeader* h, SsVal* slot, SsVal target);
 void ss_list_move_back_durable(SsRtHeader* h, SsVal* slot, SsVal target);
 
 /* Strings (zero-copy slices + SIMD memchr scanning) */
 SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len);
 SsVal ss_str_concat(SsRtHeader* h, SsVal a, SsVal b);
+SsVal ss_str_append_local(SsRtHeader* h, SsVal a, SsVal b);
 int32_t ss_str_index_of(SsRtHeader* h, SsVal s, SsVal sub, int32_t from);
 int32_t ss_str_index_of_byte(SsRtHeader* h, SsVal s, int32_t ch, int32_t from);
 SsVal ss_str_slice2(SsRtHeader* h, SsVal v, int32_t start);
