@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   emitLlvm,
   formatIrSummary,
   generateNativeBindings,
+  resolveLtoMode,
 } from "../src/index.ts";
 
 const PORTS = [
@@ -162,12 +163,14 @@ int main(void) {
   return 0;
 }
 `;
-    buildNativeBinary(checked, {
+    const gbRes = buildNativeBinary(checked, {
       mode: "fast",
       kind: "exe",
+      lto: "full",
       outPath: exePath,
       driverCSource: driverC,
     });
+    assert.equal(gbRes.lto, "full");
     const out = execFileSync(exePath, { encoding: "utf8" }).trim();
     assert.ok(out.startsWith("OK_NATIVE_GOBREAKER"), `Unexpected native output: ${out}`);
 
@@ -312,6 +315,116 @@ test("5. Standalone native CLI executable (`compile --target native -o bin`) & l
     assert.ok(goCode.includes('import "C"') && goCode.includes("EventAllow"));
     assert.ok(rustCode.includes('extern "C"') && rustCode.includes("impl Drop for GoBreaker"));
     assert.ok(nodeCode.includes("#include <node_api.h>") && nodeCode.includes("NAPI_MODULE"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("6. Content-hashed runtime caching & LTO modes (off | thin | full) + CLI --lto/--opt", (t) => {
+  assert.equal(resolveLtoMode(false, "O3"), "off");
+  assert.equal(resolveLtoMode("off", "O3"), "off");
+  assert.equal(resolveLtoMode(true, "O3"), "full");
+  assert.equal(resolveLtoMode("full", "O0"), "full");
+  assert.equal(resolveLtoMode("thin", "O3"), "thin");
+  assert.equal(resolveLtoMode(undefined, "O3"), "thin");
+  assert.equal(resolveLtoMode(undefined, "O2"), "thin");
+  assert.equal(resolveLtoMode(undefined, "O1"), "off");
+  assert.equal(resolveLtoMode(undefined, "O0"), "off");
+
+  const tc = detectLlvmToolchain();
+  if (!tc.available) {
+    t.skip(`clang not installed yet — install with: ${tc.installHint}`);
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "statescript-rt-cache-test-"));
+  const isolatedCache = join(dir, "cache");
+  try {
+    const src = `
+machine Counter {
+  var total: number = 0
+  state active {
+    on add(n: number) { total = total + n }
+  }
+  view sum(): number { return total }
+}
+`;
+    const { checked } = compile(src, { mode: "fast" });
+
+    // 1. Cold vs warm cache hit with default ThinLTO (using isolated cache dir)
+    const thinExe1 = join(dir, "thin1");
+    const thinRes1 = buildNativeBinary(checked, {
+      mode: "fast",
+      kind: "exe",
+      outPath: thinExe1,
+      cacheDir: isolatedCache,
+    });
+    assert.equal(thinRes1.lto, "thin");
+    assert.equal(thinRes1.runtimeCacheHit, false);
+    assert.ok(thinRes1.runtimeCachePath && existsSync(thinRes1.runtimeCachePath));
+
+    const thinExe2 = join(dir, "thin2");
+    const thinRes2 = buildNativeBinary(checked, {
+      mode: "fast",
+      kind: "exe",
+      outPath: thinExe2,
+      cacheDir: isolatedCache,
+    });
+    assert.equal(thinRes2.lto, "thin");
+    assert.equal(thinRes2.runtimeCacheHit, true);
+    assert.equal(thinRes2.runtimeCachePath, thinRes1.runtimeCachePath);
+
+    // 2. Verify lto: "off" (uses default shared cache cleanly) and kind: "object" (skips runtime compile)
+    const offExe = join(dir, "off_exe");
+    const offRes = buildNativeBinary(checked, {
+      mode: "fast",
+      kind: "exe",
+      lto: "off",
+      optLevel: "O2",
+      outPath: offExe,
+    });
+    assert.equal(offRes.lto, "off");
+
+    const objPath = join(dir, "counter.o");
+    const objRes = buildNativeBinary(checked, {
+      mode: "fast",
+      kind: "object",
+      outPath: objPath,
+    });
+    assert.equal(objRes.runtimeCacheHit, false);
+    assert.ok(existsSync(objPath));
+
+    // 3. Verify identical live outputs across ThinLTO and no-LTO + CLI --lto off --opt O1
+    const expected = "15";
+    for (const exe of [thinExe1, thinExe2, offExe]) {
+      const out = execFileSync(exe, ["--event", "add:10", "--event", "add:5", "--view", "sum"], {
+        encoding: "utf8",
+      }).trim();
+      assert.equal(out, expected);
+    }
+
+    const cli = join(process.cwd(), "src/cli.ts");
+    const cliExe = join(dir, "cookie_fast_dev");
+    const cliLog = execFileSync(
+      process.execPath,
+      [
+        cli,
+        "compile",
+        join(process.cwd(), "ports/cookie.st"),
+        "--target",
+        "native",
+        "--lto",
+        "off",
+        "--opt",
+        "O1",
+        "-o",
+        cliExe,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.ok(cliLog.includes("LTO=off"), `Expected LTO=off in CLI output: ${cliLog}`);
+    const cookieOut = execFileSync(cliExe, ["--view", "parse:k=v"], { encoding: "utf8" }).trim();
+    assert.equal(JSON.parse(cookieOut).k, "v");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

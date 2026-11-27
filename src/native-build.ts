@@ -1,11 +1,24 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CheckedProgram } from "./checker.ts";
 import { buildIr } from "./ir.ts";
 import { emitCHeader, emitLlvm, type EmitLlvmOptions } from "./llvm-emit.ts";
+
+export type LtoMode = "off" | "thin" | "full";
+export type NativeOptLevel = "O0" | "O1" | "O2" | "O3";
 
 export interface LlvmToolchainInfo {
   available: boolean;
@@ -16,7 +29,7 @@ export interface LlvmToolchainInfo {
 }
 
 export interface NativeBuildOptions extends EmitLlvmOptions {
-  /** Output kind: `"shared"` (.so/.dylib), `"object"` (.o), or `"exe"` (requires `driverC` source). */
+  /** Output kind: `"shared"` (.so/.dylib), `"object"` (.o), or `"exe"` (requires `driverCSource` or auto-generates CLI). */
   kind?: "shared" | "object" | "exe";
   /** Output file path. */
   outPath: string;
@@ -25,11 +38,20 @@ export interface NativeBuildOptions extends EmitLlvmOptions {
   /** Optional C driver source file (containing `main()`) when `kind === "exe"`. */
   driverCSource?: string;
   /** Optimization level (`"O3"` default). */
-  optLevel?: "O0" | "O2" | "O3";
-  /** Enable Full LTO cross-boundary bitcode inlining (`true` default). */
-  lto?: boolean;
+  optLevel?: NativeOptLevel;
+  /**
+   * Link-Time Optimization mode:
+   * - `"thin"` (default for `O2`/`O3`): ThinLTO cross-module inlining + incremental LLD cache.
+   * - `"full"` (or `true`): Full LTO whole-program optimization.
+   * - `"off"` (or `false`, default for `O0`/`O1`): No LTO, links precompiled runtime `.o`.
+   */
+  lto?: boolean | LtoMode;
   /** Tune for current CPU (`-march=native`, `true` default). */
   marchNative?: boolean;
+  /** Custom directory for content-hashed runtime & ThinLTO caches (defaults to `getDefaultRuntimeCacheDir()`). */
+  cacheDir?: string;
+  /** Disable reading/writing the shared runtime & ThinLTO cache (`false` default). */
+  noCache?: boolean;
 }
 
 export interface NativeBuildResult {
@@ -37,29 +59,58 @@ export interface NativeBuildResult {
   headerPath?: string;
   llBytes: number;
   clangVersion: string;
+  lto: LtoMode;
+  runtimeCacheHit: boolean;
+  runtimeCachePath?: string;
 }
 
 const RUNTIME_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "runtime");
+const RUNTIME_CACHE_SCHEMA = "v1";
+
+let cachedToolchainPathKey: string | undefined;
+let cachedToolchainInfo: LlvmToolchainInfo | undefined;
+
+export function getDefaultRuntimeCacheDir(): string {
+  return join(tmpdir(), "statescript-rt-cache");
+}
+
+export function resolveLtoMode(lto: boolean | LtoMode | undefined, optLevel: NativeOptLevel): LtoMode {
+  if (lto === false || lto === "off") return "off";
+  if (lto === true || lto === "full") return "full";
+  if (lto === "thin") return "thin";
+  return optLevel === "O0" || optLevel === "O1" ? "off" : "thin";
+}
 
 export function detectLlvmToolchain(): LlvmToolchainInfo {
+  const pathKey = process.env.PATH ?? "";
+  if (cachedToolchainInfo && cachedToolchainPathKey === pathKey) {
+    return cachedToolchainInfo;
+  }
   const installHint = "sudo apt update && sudo apt install -y clang lld llvm";
+  let info: LlvmToolchainInfo;
   try {
     const clangPath = execFileSync("which", ["clang"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    if (!clangPath) return { available: false, hasLld: false, installHint };
-    const clangVersion = execFileSync(clangPath, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
-      .split("\n")[0]
-      .trim();
-    let hasLld = false;
-    try {
-      execFileSync("which", ["ld.lld"], { stdio: "ignore" });
-      hasLld = true;
-    } catch {
-      hasLld = false;
+    if (!clangPath) {
+      info = { available: false, hasLld: false, installHint };
+    } else {
+      const clangVersion = execFileSync(clangPath, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+        .split("\n")[0]
+        .trim();
+      let hasLld = false;
+      try {
+        execFileSync("which", ["ld.lld"], { stdio: "ignore" });
+        hasLld = true;
+      } catch {
+        hasLld = false;
+      }
+      info = { available: true, clangPath, clangVersion, hasLld, installHint };
     }
-    return { available: true, clangPath, clangVersion, hasLld, installHint };
   } catch {
-    return { available: false, hasLld: false, installHint };
+    info = { available: false, hasLld: false, installHint };
   }
+  cachedToolchainPathKey = pathKey;
+  cachedToolchainInfo = info;
+  return info;
 }
 
 function sanitizeCName(name: string): string {
@@ -111,7 +162,7 @@ static SsVal parse_scalar(SsRtHeader* h, const char* raw) {
   char* end = NULL;
   double d = strtod(raw, &end);
   if (end != raw && *end == '\\0') return ss_box_f64(d);
-  return ss_str_lit(h, raw, (uint32_t)strlen(raw));
+  return ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
 }
 static int set_named_input(SsMachine* m, const char* k, SsVal v) {
   (void)m; (void)k; (void)v;
@@ -231,9 +282,107 @@ int main(int argc, char** argv) {
 `;
 }
 
+function computeRuntimeCacheKey(params: {
+  clangVersion: string;
+  optLevel: NativeOptLevel;
+  marchNative: boolean;
+  fpic: boolean;
+  ltoMode: LtoMode;
+}): string {
+  const h = createHash("sha256");
+  h.update(`${RUNTIME_CACHE_SCHEMA}\0`);
+  h.update(`${params.clangVersion}\0`);
+  h.update(`${process.platform}\0${process.arch}\0`);
+  h.update(`${params.optLevel}\0${params.marchNative ? "native" : "generic"}\0`);
+  h.update(`${params.fpic ? "pic" : "nopic"}\0${params.ltoMode}\0`);
+  const entries = readdirSync(RUNTIME_DIR, { withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => e.name)
+    .sort();
+  for (const name of entries) {
+    h.update(`${name}\0`);
+    h.update(readFileSync(join(RUNTIME_DIR, name)));
+    h.update("\0");
+  }
+  return h.digest("hex").slice(0, 24);
+}
+
+function getOrBuildRuntimeArtifact(params: {
+  clangPath: string;
+  clangVersion: string;
+  rtC: string;
+  optLevel: NativeOptLevel;
+  marchNative: boolean;
+  fpic: boolean;
+  ltoMode: LtoMode;
+  workDir: string;
+  cacheDir: string;
+  noCache: boolean;
+}): { path: string; cacheHit: boolean } {
+  const opt = `-${params.optLevel}`;
+  const march = params.marchNative ? ["-march=native"] : [];
+  const ext = params.ltoMode === "full" ? "bc" : "o";
+  const ltoCompileFlags =
+    params.ltoMode === "full"
+      ? ["-emit-llvm", "-c"]
+      : params.ltoMode === "thin"
+        ? ["-flto=thin", "-c"]
+        : ["-c"];
+
+  const buildInto = (outFile: string) => {
+    const rtArgs = [
+      "-std=c11",
+      opt,
+      ...march,
+      ...(params.fpic ? ["-fPIC"] : []),
+      ...ltoCompileFlags,
+      `-I${RUNTIME_DIR}`,
+      params.rtC,
+      "-o",
+      outFile,
+    ];
+    execFileSync(params.clangPath, rtArgs, { stdio: "pipe" });
+  };
+
+  if (params.noCache) {
+    const uncachedPath = join(params.workDir, `statescript_rt.${ext}`);
+    buildInto(uncachedPath);
+    return { path: uncachedPath, cacheHit: false };
+  }
+
+  mkdirSync(params.cacheDir, { recursive: true });
+  const key = computeRuntimeCacheKey({
+    clangVersion: params.clangVersion,
+    optLevel: params.optLevel,
+    marchNative: params.marchNative,
+    fpic: params.fpic,
+    ltoMode: params.ltoMode,
+  });
+  const cachePath = join(
+    params.cacheDir,
+    `rt-${params.ltoMode}-${params.optLevel}-${params.fpic ? "pic" : "nopic"}-${key}.${ext}`,
+  );
+  if (existsSync(cachePath)) {
+    return { path: cachePath, cacheHit: true };
+  }
+
+  const tmpPath = join(
+    params.cacheDir,
+    `.tmp-${process.pid}-${randomBytes(4).toString("hex")}.${ext}`,
+  );
+  try {
+    buildInto(tmpPath);
+    renameSync(tmpPath, cachePath);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
+  return { path: cachePath, cacheHit: false };
+}
+
 /**
  * Compiles a checked StateScript program to a native binary / shared library / object
- * via LLVM IR (`.ll`) + C11 runtime bitcode (`.bc`) + Full LTO (`clang -O3 -flto=full`).
+ * via LLVM IR (`.ll`) + content-hashed cached C11 runtime (`.o`/`.bc`) + configurable LTO (`off` | `thin` | `full`).
  */
 export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildOptions): NativeBuildResult {
   const tc = detectLlvmToolchain();
@@ -254,46 +403,75 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     writeFileSync(options.headerOutPath, hdr, "utf8");
   }
 
+  const optLevel: NativeOptLevel = options.optLevel ?? "O3";
+  const opt = `-${optLevel}`;
+  const marchNative = options.marchNative !== false;
+  const march = marchNative ? ["-march=native"] : [];
+  const ltoMode = resolveLtoMode(options.lto, optLevel);
+  const kind = options.kind ?? "shared";
+  const cacheDir = options.cacheDir ?? getDefaultRuntimeCacheDir();
+  const noCache = options.noCache === true;
+  const clangVersion = tc.clangVersion ?? "clang";
+
   const workDir = mkdtempSync(join(tmpdir(), "statescript-llvm-"));
   try {
     const llPath = join(workDir, "module.ll");
     const hdrPath = join(workDir, "machine.h");
-    const rtBcPath = join(workDir, "statescript_rt.bc");
     writeFileSync(llPath, ll, "utf8");
     writeFileSync(hdrPath, hdr, "utf8");
 
-    const opt = `-${options.optLevel ?? "O3"}`;
-    const march = options.marchNative !== false ? ["-march=native"] : [];
-    const useLto = options.lto !== false;
-    const kind = options.kind ?? "shared";
+    let rtArtifactPath: string | undefined;
+    let runtimeCacheHit = false;
+    if (kind !== "object") {
+      // Step 1: Fetch or compile C11 runtime artifact (.o for off/thin, .bc for full) from content-hashed cache.
+      const rt = getOrBuildRuntimeArtifact({
+        clangPath: tc.clangPath,
+        clangVersion,
+        rtC,
+        optLevel,
+        marchNative,
+        fpic: kind === "shared",
+        ltoMode,
+        workDir,
+        cacheDir,
+        noCache,
+      });
+      rtArtifactPath = rt.path;
+      runtimeCacheHit = rt.cacheHit;
+    }
 
-    // Step 1: Compile C11 runtime to LLVM bitcode (.bc) so Full LTO inlines runtime ops into .ll loops!
-    const rtArgs = [
-      "-std=c11",
-      opt,
-      ...march,
-      ...(kind === "shared" ? ["-fPIC"] : []),
-      ...(useLto ? ["-emit-llvm", "-c"] : ["-c"]),
-      `-I${RUNTIME_DIR}`,
-      rtC,
-      "-o",
-      rtBcPath,
-    ];
-    execFileSync(tc.clangPath, rtArgs, { stdio: "pipe" });
+    // Step 2: Compile & link `.ll` (+ cached runtime + optional driver C) with selected LTO mode.
+    const ltoLinkFlags: string[] =
+      ltoMode === "full"
+        ? ["-flto=full"]
+        : ltoMode === "thin"
+          ? ["-flto=thin"]
+          : [];
 
-    // Step 2: Compile & link `.ll` + runtime `.bc` (+ optional driver C) with Full LTO!
+    const thinCacheFlags: string[] = [];
+    if (ltoMode === "thin" && kind !== "object" && !noCache) {
+      const thinCacheDir = join(cacheDir, "thinlto");
+      mkdirSync(thinCacheDir, { recursive: true });
+      if (tc.hasLld && process.platform === "linux") {
+        thinCacheFlags.push(`-Wl,--thinlto-cache-dir=${thinCacheDir}`);
+      } else if (process.platform === "darwin") {
+        thinCacheFlags.push(`-Wl,-cache_path_lto,${thinCacheDir}`);
+      }
+    }
+
     const linkArgs: string[] = [
       opt,
       ...march,
-      ...(useLto ? ["-flto=full"] : []),
+      ...(kind !== "object" ? ltoLinkFlags : []),
       ...(tc.hasLld && kind !== "object" ? ["-fuse-ld=lld"] : []),
+      ...thinCacheFlags,
       "-Wno-override-module",
     ];
 
     if (kind === "object") {
       linkArgs.push("-c", llPath, "-o", options.outPath);
     } else if (kind === "shared") {
-      linkArgs.push("-shared", "-fPIC", llPath, rtBcPath, "-lm", "-o", options.outPath);
+      linkArgs.push("-shared", "-fPIC", llPath, rtArtifactPath!, "-lm", "-o", options.outPath);
     } else {
       const driverPath = join(workDir, "driver.c");
       writeFileSync(driverPath, options.driverCSource ?? emitNativeCliDriverC(checked), "utf8");
@@ -301,7 +479,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         `-I${RUNTIME_DIR}`,
         `-I${workDir}`,
         llPath,
-        rtBcPath,
+        rtArtifactPath!,
         driverPath,
         "-lm",
         "-o",
@@ -315,7 +493,10 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       outPath: options.outPath,
       headerPath: options.headerOutPath,
       llBytes: Buffer.byteLength(ll, "utf8"),
-      clangVersion: tc.clangVersion ?? "clang",
+      clangVersion,
+      lto: ltoMode,
+      runtimeCacheHit,
+      runtimeCachePath: !noCache ? rtArtifactPath : undefined,
     };
   } finally {
     rmSync(workDir, { recursive: true, force: true });

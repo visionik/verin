@@ -32,7 +32,9 @@ import {
   type ExecutionMode,
   type FuelMeteringMode,
   type HostOptions,
+  type LtoMode,
   type NativeBindgenLang,
+  type NativeOptLevel,
   type Snapshot,
 } from "./index.ts";
 
@@ -46,7 +48,7 @@ function usage(): never {
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
       "  statescript skill",
-      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--emit-header out.h] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--no-cache] [--emit-header out.h] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
       "  statescript export <file.st> --format lean|tla|smt",
       "  statescript diagram <file.st>",
@@ -328,13 +330,37 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         : outPath.endsWith(".so") || outPath.endsWith(".dylib") || outPath.endsWith(".dll")
           ? "shared"
           : "exe";
+      const ltoIdx = rest.indexOf("--lto");
+      let lto: LtoMode | undefined;
+      if (ltoIdx >= 0 && rest[ltoIdx + 1]) {
+        const raw = rest[ltoIdx + 1];
+        if (raw !== "off" && raw !== "thin" && raw !== "full") {
+          throw new Error(`Invalid --lto '${raw}' (expected 'off', 'thin', or 'full')`);
+        }
+        lto = raw;
+      }
+      const optIdx = rest.indexOf("--opt");
+      let optLevel: NativeOptLevel | undefined;
+      if (optIdx >= 0 && rest[optIdx + 1]) {
+        const raw = rest[optIdx + 1];
+        if (raw !== "O0" && raw !== "O1" && raw !== "O2" && raw !== "O3") {
+          throw new Error(`Invalid --opt '${raw}' (expected 'O0', 'O1', 'O2', or 'O3')`);
+        }
+        optLevel = raw;
+      }
+      const noCache = rest.includes("--no-cache");
       const res = buildNativeBinary(checked, {
         ...emitOptions,
         outPath,
         headerOutPath,
         kind,
+        lto,
+        optLevel,
+        noCache,
       });
-      console.log(`Compiled ${file} -> ${res.outPath} (${kind}, LLVM Full LTO via ${res.clangVersion})`);
+      console.log(
+        `Compiled ${file} -> ${res.outPath} (${kind}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
+      );
       if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
     } else if (target === "wasm") {
       writeFileSync(outPath, wasm);

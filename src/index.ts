@@ -8,9 +8,13 @@ import {
   buildNativeBinary,
   detectLlvmToolchain,
   emitNativeCliDriverC,
+  getDefaultRuntimeCacheDir,
+  resolveLtoMode,
   type LlvmToolchainInfo,
+  type LtoMode,
   type NativeBuildOptions,
   type NativeBuildResult,
+  type NativeOptLevel,
 } from "./native-build.ts";
 import { toMermaid } from "./diagram.ts";
 import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCase } from "./docgen.ts";
@@ -94,6 +98,8 @@ export {
   detectLlvmToolchain,
   buildNativeBinary,
   emitNativeCliDriverC,
+  getDefaultRuntimeCacheDir,
+  resolveLtoMode,
   toMermaid,
   generateMarkdownDocs,
   renderFrameAscii,
@@ -160,8 +166,10 @@ export type {
   IrModule,
   IrType,
   LlvmToolchainInfo,
+  LtoMode,
   NativeBuildOptions,
   NativeBuildResult,
+  NativeOptLevel,
   InlineTestOutcome,
   InlineTestSuiteResult,
   LiveMachine,
