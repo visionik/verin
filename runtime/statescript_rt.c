@@ -518,6 +518,14 @@ int32_t ss_str_ends(SsRtHeader* h, SsVal sv, SsVal suf_v) {
   return (sf->len == 0 || memcmp(s->ptr + (s->len - sf->len), sf->ptr, sf->len) == 0) ? 1 : 0;
 }
 
+int32_t ss_str_single_byte(SsVal sv) {
+  if (__builtin_expect(ss_is_str(sv), 1)) {
+    SsStr* s = ss_as_str(sv);
+    if (__builtin_expect(s->len == 1, 1)) return (uint8_t)s->ptr[0];
+  }
+  return -1;
+}
+
 int32_t ss_str_char_code(SsRtHeader* h, SsVal sv, int32_t idx) {
   SsStr* s = ss_val_to_sstr(h, sv);
   if (idx < 0 || (uint32_t)idx >= s->len) return -1;
@@ -1463,6 +1471,27 @@ SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen) {
   return SS_NULL;
 }
 
+SsVal ss_get_index_i32(SsRtHeader* h, SsVal obj, int32_t i) {
+  if (__builtin_expect(ss_is_list_v(obj), 1)) {
+    SsList* l = ss_as_list(obj);
+    if (__builtin_expect(i < 0, 0)) i += (int32_t)l->len;
+    return __builtin_expect((uint32_t)i < l->len, 1) ? l->items[i] : SS_NULL;
+  }
+  if (ss_is_str(obj)) {
+    SsStr* s = ss_as_str(obj);
+    if (i < 0) i += (int32_t)s->len;
+    if (i < 0 || (uint32_t)i >= s->len) return SS_NULL;
+    return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + i, 1, s->flags & SS_STR_ASCII));
+  }
+  if (ss_is_rec_v(obj)) {
+    SsVal kv = ss_to_str(h, ss_box_f64((double)i));
+    SsStr* key = ss_as_str(kv);
+    SsRecEntry* e = ss_rec_find(ss_as_rec(obj), key->ptr, key->len, ss_str_hash(key));
+    return e ? e->val : SS_NULL;
+  }
+  return SS_NULL;
+}
+
 SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx_v) {
   if (ss_is_list_v(obj) && ss_is_num(idx_v)) {
     SsList* l = ss_as_list(obj);
@@ -1849,6 +1878,13 @@ int32_t ss_val_has(SsRtHeader* h, SsVal obj, SsVal key) {
   return ss_str_index_of(h, obj, key, 0) >= 0 ? 1 : 0;
 }
 
+static inline int ss_str_cmp_raw(const SsStr* sa, const SsStr* sb) {
+  uint32_t m = sa->len < sb->len ? sa->len : sb->len;
+  int c = m ? memcmp(sa->ptr, sb->ptr, m) : 0;
+  if (c != 0) return c;
+  return (sa->len > sb->len) - (sa->len < sb->len);
+}
+
 SsVal ss_bin_op(SsRtHeader* h, int32_t op, SsVal a, SsVal b) {
   switch (op) {
     case 1: /* + */
@@ -1867,16 +1903,17 @@ SsVal ss_bin_op(SsRtHeader* h, int32_t op, SsVal a, SsVal b) {
     case 6: return ss_val_eq(a, b) ? SS_TRUE : SS_FALSE;
     case 7: return ss_val_eq(a, b) ? SS_FALSE : SS_TRUE;
     case 8: /* < */
-      if (ss_is_str(a) && ss_is_str(b)) {
-        SsStr *sa = ss_as_str(a), *sb = ss_as_str(b);
-        uint32_t m = sa->len < sb->len ? sa->len : sb->len;
-        int c = m ? memcmp(sa->ptr, sb->ptr, m) : 0;
-        return (c < 0 || (c == 0 && sa->len < sb->len)) ? SS_TRUE : SS_FALSE;
-      }
+      if (ss_is_str(a) && ss_is_str(b)) return ss_str_cmp_raw(ss_as_str(a), ss_as_str(b)) < 0 ? SS_TRUE : SS_FALSE;
       return (ss_unbox_f64(a) < ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
-    case 9: return (ss_unbox_f64(a) <= ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
-    case 10: return (ss_unbox_f64(a) > ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
-    case 11: return (ss_unbox_f64(a) >= ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
+    case 9: /* <= */
+      if (ss_is_str(a) && ss_is_str(b)) return ss_str_cmp_raw(ss_as_str(a), ss_as_str(b)) <= 0 ? SS_TRUE : SS_FALSE;
+      return (ss_unbox_f64(a) <= ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
+    case 10: /* > */
+      if (ss_is_str(a) && ss_is_str(b)) return ss_str_cmp_raw(ss_as_str(a), ss_as_str(b)) > 0 ? SS_TRUE : SS_FALSE;
+      return (ss_unbox_f64(a) > ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
+    case 11: /* >= */
+      if (ss_is_str(a) && ss_is_str(b)) return ss_str_cmp_raw(ss_as_str(a), ss_as_str(b)) >= 0 ? SS_TRUE : SS_FALSE;
+      return (ss_unbox_f64(a) >= ss_unbox_f64(b)) ? SS_TRUE : SS_FALSE;
     case 12: return ss_is_truthy(a) ? b : a;
     case 13: return ss_is_truthy(a) ? a : b;
     case 14: return !ss_is_null(a) ? a : b;

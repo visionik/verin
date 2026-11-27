@@ -210,16 +210,35 @@ test("2. Corpus WASM parity, security bug-fixes, and native `break` verification
   const sig = wh.view("sign", '{"ok":true}', "sec", 1700000000);
   assert.equal(wh.view("verify", sig, '{"ok":true}', "sec", 1700000010, 300).ok, true);
   assert.equal(wh.view("verify", sig, '{"ok":true}', "sec", 1700009999, 300).ok, false);
+
+  // Batches 19-28 spot-checks (reaching 150 libraries!)
+  assert.equal(load("he-entities").view("decode", "&lt;a&gt; &amp; &#65; &#x42;"), "<a> & A B");
+  assert.equal(load("dot-prop").view("get_path", { a: { "v1.0": { p: [80, 443] } } }, "a.v1\\.0.p[1]", null), 443);
+  assert.equal(load("pluralize-en").view("plural", "City", 2), "Cities");
+  assert.equal(load("cron-validate").view("validate", "*/15 9-17 * JAN-JUN MON-FRI", false).valid, true);
+  assert.equal(load("parse-duration").view("parse", "1h 20m 30s", "s"), 4830);
+  assert.equal(load("bencode-codec").view("decode", "i-0e").ok, false);
+  assert.equal(load("proxy-addr").view("resolve", "127.0.0.1", "203.0.113.1, 10.0.0.5", ["loopback", "uniquelocal"]), "203.0.113.1");
+  assert.equal(load("negotiate-encoding").view("best", "gzip;q=0.8, br;q=1.0", ["gzip", "br"]), "br");
+  assert.equal(load("dijkstra-path").view("shortest_path", { a: { b: 4, c: 2 }, c: { b: 1 } }, "a", "b").cost, 3);
+  assert.deepEqual(load("hex-codec").view("decode", "deadbeef").bytes, [0xde, 0xad, 0xbe, 0xef]);
+  assert.equal(load("pretty-ms").view("format", 1152902500, false, false, false), "13d 8h 15m 2.5s");
+  assert.equal(load("ini-codec").view("parse", "[db.main]\nhost=127.0.0.1\n").db.main.host, "127.0.0.1");
+  assert.equal(load("decode-uri-safe").view("decode", "hello%20world%21%20100%25%20broken%ZZ%2"), "hello world! 100% broken%ZZ%2");
+  assert.equal(load("txml-parser").view("parse", '<a id="1">hi</a>').children[0].tagName, "a");
+  assert.equal(load("pg-escape").view("format", "SELECT %I WHERE x = %L", ["user", "a'b"]), 'SELECT "user" WHERE x = \'a\'\'b\'');
+  assert.equal(load("geohash-codec").view("encode", 37.7749, -122.4194, 9), "9q8yyk8yt");
+  assert.equal(load("vector-clock").view("compare", { a: 1, b: 2 }, { a: 2, b: 1 }), "concurrent");
 });
 
-test("3. Corpus SQLite database (benchmarks.sqlite) contains >=100 permissive libraries with 3-way metrics", () => {
+test("3. Corpus SQLite database (benchmarks.sqlite) contains >=150 permissive libraries with 3-way metrics", () => {
   assert.ok(existsSync(DB_PATH), "corpus/benchmarks.sqlite must exist");
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
     const integrity = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
     assert.equal(integrity.integrity_check, "ok");
     const libCount = (db.prepare("SELECT COUNT(*) AS n FROM libraries").get() as { n: number }).n;
-    assert.ok(libCount >= 100, `Expected >=100 libraries in corpus DB, got ${libCount}`);
+    assert.ok(libCount >= 150, `Expected >=150 libraries in corpus DB, got ${libCount}`);
     const licenses = db.prepare("SELECT DISTINCT license FROM libraries").all() as Array<{ license: string }>;
     for (const { license } of licenses) {
       assert.match(license, /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0)$/, `Non-permissive license: ${license}`);
@@ -227,13 +246,13 @@ test("3. Corpus SQLite database (benchmarks.sqlite) contains >=100 permissive li
     const benchSlugs = (db.prepare("SELECT COUNT(DISTINCT slug) AS n FROM benchmarks").get() as { n: number }).n;
     assert.equal(benchSlugs, libCount, "Every library must have recorded 3-way benchmarks");
     const optCount = (db.prepare("SELECT COUNT(*) AS n FROM optimizations").get() as { n: number }).n;
-    assert.ok(optCount >= 4, `Expected >=4 recorded compiler optimizations, got ${optCount}`);
+    assert.ok(optCount >= 7, `Expected >=7 recorded compiler optimizations, got ${optCount}`);
   } finally {
     db.close();
   }
 });
 
-test("4. Native `break` works identically in compiled LLVM Full-LTO binary", (t) => {
+test("4. Native `break`, `continue`, and O(1) string-char `match` switch work identically in compiled LLVM Full-LTO binary", (t) => {
   if (!detectLlvmToolchain().available) {
     t.skip("clang not installed");
     return;
@@ -250,6 +269,34 @@ test("4. Native `break` works identically in compiled LLVM Full-LTO binary", (t)
     const parsed = JSON.parse(out.trim());
     assert.equal(parsed.frames_parsed, 2);
     assert.equal(parsed.buffered_bytes, 0);
+
+    // Verify native `continue` + shadowed local capability + O(1) string-char switch in both WASM & LLVM Native
+    const contSrc = `
+fn sum_odd_hex(fs: str): int {
+  total = 0
+  for i in 0..fs.len {
+    v = match fs.slice(i, i + 1) {
+      "0" => 0, "1" => 1, "2" => 2, "3" => 3, "4" => 4,
+      "5" => 5, "6" => 6, "7" => 7, "8" => 8, "9" => 9,
+      "a" => 10, "b" => 11, "c" => 12, "d" => 13, "e" => 14, "f" => 15,
+      _ => -1,
+    }
+    if v < 0 || v % 2 == 0 { continue }
+    total += v
+  }
+  return total
+}
+view run(): int = sum_odd_hex("0123456789abcdefz")
+state ready { on go() -> done(sum_odd_hex("0123456789abcdefz")) }
+final state done(v)
+`;
+    const c2 = compile(contSrc, { baseDir: CORPUS_PORTS });
+    const wLive = createLiveMachine(c2.wasm, {}, { fuelLimit: 1_000_000 });
+    assert.equal(wLive.view("run"), 64); // 1+3+5+7+9+11+13+15 = 64
+    const exe2 = join(dir, "cont_native");
+    buildNativeBinary(c2.checked, { mode: "fast", kind: "exe", outPath: exe2 });
+    const out2 = execFileSync(exe2, ["--view", "run"], { encoding: "utf8" });
+    assert.equal(JSON.parse(out2.trim()), 64);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

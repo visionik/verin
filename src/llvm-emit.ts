@@ -44,6 +44,14 @@ function llvmEscapeStr(s: string): { encoded: string; byteLen: number; isAscii: 
   return { encoded: out + "\\00", byteLen: bytes.length, isAscii: (asciiMask & 0x80) === 0, hash: fnv1a32(bytes) };
 }
 
+const _f64Tmp = new Float64Array(1);
+const _u64Tmp = new BigUint64Array(_f64Tmp.buffer);
+function llvmBoxedDoubleConst(v: number): string | null {
+  if (!Number.isFinite(v)) return null;
+  _f64Tmp[0] = v;
+  return _u64Tmp[0].toString();
+}
+
 function llvmDouble(v: number): string {
   if (!Number.isFinite(v)) {
     const buf = new ArrayBuffer(8);
@@ -119,6 +127,7 @@ class LlvmFnBuilder {
   private viewIdByName: Map<string, number>;
   private defaultDoneId: number;
   private loopExitLabels: string[] = [];
+  private loopContinueLabels: string[] = [];
   private aliasedLocals = new Set<string>();
 
   constructor(
@@ -446,12 +455,32 @@ class LlvmFnBuilder {
         break;
       case "call":
         if (expr.callee.kind === "ident" && expr.callee.name === "int" && expr.args.length >= 1) {
-          const v = this.emitExpr(expr.args[0]);
+          const a0 = expr.args[0];
+          if (
+            a0.kind === "call" &&
+            a0.callee.kind === "prop" &&
+            a0.callee.object.kind === "ident" &&
+            a0.callee.object.name === "math" &&
+            (a0.callee.prop === "floor" || a0.callee.prop === "ceil" || a0.callee.prop === "round") &&
+            a0.args.length === 1
+          ) {
+            return this.emitNumExpr(a0);
+          }
+          if (this.isNumeric(a0)) {
+            const inner = this.emitNumExpr(a0);
+            const d = this.fresh("ti");
+            this.emit(`${d} = call double @llvm.trunc.f64(double ${inner})`);
+            return d;
+          }
+          const v = this.emitExpr(a0);
           const d = this.fresh("d");
           this.emit(`${d} = call double @ss_to_int(i64 ${v})`);
           return d;
         }
         if (expr.callee.kind === "ident" && expr.callee.name === "float" && expr.args.length >= 1) {
+          if (this.isNumeric(expr.args[0])) {
+            return this.emitNumExpr(expr.args[0]);
+          }
           const v = this.emitExpr(expr.args[0]);
           const d = this.fresh("d");
           this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
@@ -723,6 +752,20 @@ class LlvmFnBuilder {
             this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${cc}, ${chL}`);
             return cmp;
           }
+          // Zero-alloc 1-byte slice-vs-slice equality peephole: `a.slice(i, i + 1) == b.slice(j, j + 1)`
+          if (slL && slR) {
+            const objL = this.emitExpr(slL.obj);
+            const posL = this.emitI32Expr(slL.start);
+            const objR = this.emitExpr(slR.obj);
+            const posR = this.emitI32Expr(slR.start);
+            const ccL = this.fresh("sccl");
+            const ccR = this.fresh("sccr");
+            const cmp = this.fresh("sseq");
+            this.emit(`${ccL} = call i32 @ss_str_char_code(ptr %m, i64 ${objL}, i32 ${posL})`);
+            this.emit(`${ccR} = call i32 @ss_str_char_code(ptr %m, i64 ${objR}, i32 ${posR})`);
+            this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${ccL}, ${ccR}`);
+            return cmp;
+          }
           const a = this.emitExpr(expr.left);
           const b = this.emitExpr(expr.right);
           const eqI = this.fresh("eqi");
@@ -730,6 +773,20 @@ class LlvmFnBuilder {
           this.emit(`${eqI} = call i32 @ss_val_eq_i32(i64 ${a}, i64 ${b})`);
           this.emit(`${cmp} = icmp ${expr.op === "==" ? "ne" : "eq"} i32 ${eqI}, 0`);
           return cmp;
+        }
+        if (expr.op === "<" || expr.op === "<=" || expr.op === ">" || expr.op === ">=") {
+          const slL = LlvmFnBuilder.matchSingleByteSlice(expr.left);
+          const chR = LlvmFnBuilder.getAsciiSingleByte(expr.right);
+          if (slL && chR !== null) {
+            const obj = this.emitExpr(slL.obj);
+            const pos = this.emitI32Expr(slL.start);
+            const cc = this.fresh("scc");
+            const cmp = this.fresh("scmp");
+            const pred = expr.op === "<" ? "slt" : expr.op === "<=" ? "sle" : expr.op === ">" ? "sgt" : "sge";
+            this.emit(`${cc} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+            this.emit(`${cmp} = icmp ${pred} i32 ${cc}, ${chR}`);
+            return cmp;
+          }
         }
         break;
       case "call":
@@ -827,6 +884,8 @@ class LlvmFnBuilder {
     switch (expr.kind) {
       case "int":
       case "float": {
+        const imm = llvmBoxedDoubleConst(expr.value);
+        if (imm !== null) return imm;
         const r = this.fresh("num");
         this.emit(`${r} = call i64 @ss_box_f64(double ${llvmDouble(expr.value)})`);
         return r;
@@ -967,9 +1026,14 @@ class LlvmFnBuilder {
       }
       case "index": {
         const obj = this.emitExpr(expr.object);
-        const idx = this.emitExpr(expr.index);
         const r = this.fresh("ix");
-        this.emit(`${r} = call i64 @ss_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
+        if (this.isNumeric(expr.index)) {
+          const idx = this.emitI32Expr(expr.index);
+          this.emit(`${r} = call i64 @ss_get_index_i32(ptr %m, i64 ${obj}, i32 ${idx})`);
+        } else {
+          const idx = this.emitExpr(expr.index);
+          this.emit(`${r} = call i64 @ss_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
+        }
         return r;
       }
       case "unary": {
@@ -1873,6 +1937,99 @@ class LlvmFnBuilder {
       return out;
     }
 
+    // Fast path #2 (Wave 7): direct LLVM `switch i32` for single-byte ASCII string `match`!
+    // Turns 16-64 way char-dispatch tables (`hex_val`, `morse`, `base32`, `escape_html`, etc.)
+    // into O(1) hardware jump tables / .rodata LUTs, and eliminates slice allocs on `s.slice(i, i+1)`!
+    const strCharArms: Array<{ keys: number[]; arm: MatchArm }> = [];
+    let strDefaultArm: MatchArm | null = null;
+    let canStrSwitch = arms.length >= 2;
+    const seenChars = new Set<number>();
+    const asciiByte = (s: unknown): number | null => {
+      if (typeof s !== "string" || s.length !== 1) return null;
+      const c = s.charCodeAt(0);
+      return c < 128 ? c : null;
+    };
+    for (let idx = 0; idx < arms.length && canStrSwitch; idx++) {
+      const arm = arms[idx];
+      if (arm.guard) { canStrSwitch = false; break; }
+      const p = arm.pattern;
+      if (p.kind === "wildcard") {
+        if (idx !== arms.length - 1) { canStrSwitch = false; break; }
+        strDefaultArm = arm;
+      } else if (p.kind === "literal") {
+        const b = asciiByte(p.value);
+        if (b === null || seenChars.has(b)) { canStrSwitch = false; break; }
+        seenChars.add(b);
+        strCharArms.push({ keys: [b], arm });
+      } else if (p.kind === "or") {
+        const ks: number[] = [];
+        for (const sp of p.patterns) {
+          if (sp.kind !== "literal") { canStrSwitch = false; break; }
+          const b = asciiByte(sp.value);
+          if (b === null || seenChars.has(b)) { canStrSwitch = false; break; }
+          seenChars.add(b);
+          ks.push(b);
+        }
+        if (ks.length === 0) canStrSwitch = false;
+        else strCharArms.push({ keys: ks, arm });
+      } else {
+        canStrSwitch = false;
+      }
+    }
+
+    if (canStrSwitch && strCharArms.length >= 2) {
+      const resSlot = this.allocaSlot("i64", "msres_");
+      this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
+      const endLbl = this.freshLabel("csw_end");
+      const defLbl = this.freshLabel("csw_def");
+      const cc = this.fresh("csw_c");
+      const slSubj = LlvmFnBuilder.matchSingleByteSlice(subject);
+      if (slSubj) {
+        const obj = this.emitExpr(slSubj.obj);
+        const pos = this.emitI32Expr(slSubj.start);
+        this.emit(`${cc} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+      } else {
+        const sv = this.emitExpr(subject);
+        this.emit(`${cc} = call i32 @ss_str_single_byte(i64 ${sv})`);
+      }
+      const armLbls = strCharArms.map(() => this.freshLabel("csw_arm"));
+      const cases: string[] = [];
+      for (let i = 0; i < strCharArms.length; i++) {
+        for (const k of strCharArms[i].keys) {
+          cases.push(`i32 ${k}, label %${armLbls[i]}`);
+        }
+      }
+      this.emitTerm(`switch i32 ${cc}, label %${defLbl} [ ${cases.join(" ")} ]`);
+
+      const emitStrArmBody = (arm: MatchArm) => {
+        for (let i = 0; i < arm.body.length; i++) {
+          const st = arm.body[i];
+          if (i === arm.body.length - 1 && st.kind === "expr") {
+            const v = this.emitExpr(st.expr);
+            this.emit(`store i64 ${v}, ptr ${resSlot}, align 8`);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+        if (!this.terminated) this.emitTerm(`br label %${endLbl}`);
+      };
+
+      for (let i = 0; i < strCharArms.length; i++) {
+        this.label(armLbls[i]);
+        emitStrArmBody(strCharArms[i].arm);
+      }
+      this.label(defLbl);
+      if (strDefaultArm) {
+        emitStrArmBody(strDefaultArm);
+      } else {
+        this.emitTerm(`br label %${endLbl}`);
+      }
+      this.label(endLbl);
+      const out = this.fresh("csw_v");
+      this.emit(`${out} = load i64, ptr ${resSlot}, align 8`);
+      return out;
+    }
+
     const subj = this.emitExpr(subject);
     const resSlot = this.allocaSlot("i64", "mres_");
     this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
@@ -2183,6 +2340,13 @@ class LlvmFnBuilder {
         }
         return;
       }
+      case "continue": {
+        if (this.loopContinueLabels.length > 0) {
+          const contLbl = this.loopContinueLabels[this.loopContinueLabels.length - 1]!;
+          this.emitTerm(`br label %${contLbl}`);
+        }
+        return;
+      }
       case "for": {
         if (stmt.iterable.kind === "range") {
           const idxSlot = this.allocaSlot("i32", "fi_");
@@ -2191,6 +2355,7 @@ class LlvmFnBuilder {
           this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
           const headLbl = this.freshLabel("for_head");
           const bodyLbl = this.freshLabel("for_body");
+          const stepLbl = this.freshLabel("for_step");
           const exitLbl = this.freshLabel("for_exit");
           this.emitTerm(`br label %${headLbl}`);
 
@@ -2218,14 +2383,20 @@ class LlvmFnBuilder {
             }
           }
           this.loopExitLabels.push(exitLbl);
+          this.loopContinueLabels.push(stepLbl);
           this.emitStmts(stmt.body);
+          this.loopContinueLabels.pop();
           this.loopExitLabels.pop();
           if (!this.terminated) {
-            const nxt = this.fresh("fnxt");
-            this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
-            this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
-            this.emitTerm(`br label %${headLbl}`);
+            this.emitTerm(`br label %${stepLbl}`);
           }
+          this.label(stepLbl);
+          const curStep = this.fresh("fis");
+          const nxt = this.fresh("fnxt");
+          this.emit(`${curStep} = load i32, ptr ${idxSlot}, align 4`);
+          this.emit(`${nxt} = add nsw i32 ${curStep}, 1`);
+          this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+          this.emitTerm(`br label %${headLbl}`);
           this.label(exitLbl);
           return;
         }
@@ -2237,6 +2408,7 @@ class LlvmFnBuilder {
         this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
         const headLbl = this.freshLabel("forl_head");
         const bodyLbl = this.freshLabel("forl_body");
+        const stepLbl = this.freshLabel("forl_step");
         const exitLbl = this.freshLabel("forl_exit");
         this.emitTerm(`br label %${headLbl}`);
 
@@ -2256,14 +2428,20 @@ class LlvmFnBuilder {
           this.emit(`store i64 ${item}, ptr ${iterLoc.ptr}, align 8`);
         }
         this.loopExitLabels.push(exitLbl);
+        this.loopContinueLabels.push(stepLbl);
         this.emitStmts(stmt.body);
+        this.loopContinueLabels.pop();
         this.loopExitLabels.pop();
         if (!this.terminated) {
-          const nxt = this.fresh("flnxt");
-          this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
-          this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
-          this.emitTerm(`br label %${headLbl}`);
+          this.emitTerm(`br label %${stepLbl}`);
         }
+        this.label(stepLbl);
+        const curStep = this.fresh("flis");
+        const nxt = this.fresh("flnxt");
+        this.emit(`${curStep} = load i32, ptr ${idxSlot}, align 4`);
+        this.emit(`${nxt} = add nsw i32 ${curStep}, 1`);
+        this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+        this.emitTerm(`br label %${headLbl}`);
         this.label(exitLbl);
         return;
       }
@@ -2307,7 +2485,47 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const strings = new LlvmStringPool();
   const fnsOut: string[] = [];
 
-  // 1. User `fn` definitions (internal fastcc — inlined aggressively under -O3!)
+  // 1. User `fn` definitions (internal fastcc — mark small leaf helpers `alwaysinline`!)
+  const allUserFnNames = new Set(checked.program.fns.map((f) => f.name));
+  const isSmallLeafFn = (body: Stmt[]): boolean => {
+    let stmtCount = 0;
+    let callsUserFn = false;
+    const scanE = (e: Expr): void => {
+      if (callsUserFn) return;
+      if (e.kind === "call") {
+        if (e.callee.kind === "ident" && allUserFnNames.has(e.callee.name)) {
+          callsUserFn = true;
+          return;
+        }
+        scanE(e.callee);
+        for (const a of e.args) scanE(a);
+        for (const na of e.namedArgs) scanE(na.value);
+      } else if (e.kind === "binary") { scanE(e.left); scanE(e.right); }
+      else if (e.kind === "unary" || e.kind === "spread") { scanE(e.expr); }
+      else if (e.kind === "ternary") { scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); }
+      else if (e.kind === "prop") { scanE(e.object); }
+      else if (e.kind === "index") { scanE(e.object); scanE(e.index); }
+      else if (e.kind === "list") { for (const it of e.items) scanE(it); }
+      else if (e.kind === "record") { for (const en of e.entries) scanE(en.value); }
+      else if (e.kind === "match") {
+        scanE(e.subject);
+        for (const a of e.arms) { if (a.guard) scanE(a.guard); scanS(a.body); }
+      }
+    };
+    const scanS = (ss: Stmt[]): void => {
+      for (const s of ss) {
+        stmtCount++;
+        if (stmtCount > 14 || callsUserFn) return;
+        if (s.kind === "return" && s.value) scanE(s.value);
+        else if (s.kind === "assign") scanE(s.value);
+        else if (s.kind === "expr") scanE(s.expr);
+        else if (s.kind === "if") { scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch); }
+        else if (s.kind === "for") { stmtCount += 4; scanE(s.iterable); scanS(s.body); }
+      }
+    };
+    scanS(body);
+    return !callsUserFn && stmtCount <= 14;
+  };
   for (const fn of checked.program.fns) {
     const b = new LlvmFnBuilder(ir, strings, "i64", true);
     const paramRegs = fn.params.map((p, idx) => ({ name: p.name, reg: `%arg${idx}` }));
@@ -2330,7 +2548,8 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       b.emitTerm(`ret i64 ${rv}`);
     }
     const sigParams = ["ptr noalias %m", ...fn.params.map((_, i) => `i64 %arg${i}`)].join(", ");
-    fnsOut.push(b.finish(`define internal fastcc i64 @ss_fn_${sanitizeSym(fn.name)}(${sigParams})`));
+    const inlineAttr = isSmallLeafFn(fn.body) ? " alwaysinline" : "";
+    fnsOut.push(b.finish(`define internal fastcc i64 @ss_fn_${sanitizeSym(fn.name)}(${sigParams})${inlineAttr}`));
   }
 
   // 2. ss_machine_init(ptr %m)
@@ -2807,6 +3026,7 @@ entry:
     `declare i1 @llvm.expect.i1(i1, i1)`,
     `declare double @llvm.fabs.f64(double)`,
     `declare double @llvm.floor.f64(double)`,
+    `declare double @llvm.trunc.f64(double)`,
     `declare double @llvm.ceil.f64(double)`,
     `declare double @llvm.pow.f64(double, double)`,
     `declare double @llvm.minnum.f64(double, double)`,
@@ -2841,6 +3061,7 @@ entry:
     `declare i32 @ss_str_ends(ptr, i64, i64)`,
     `declare i32 @ss_str_ends_byte(ptr, i64, i32)`,
     `declare i32 @ss_str_char_code(ptr, i64, i32)`,
+    `declare i32 @ss_str_single_byte(i64)`,
     `declare i64 @ss_str_trim(ptr, i64)`,
     `declare i64 @ss_str_split(ptr, i64, i64)`,
     `declare i64 @ss_str_lower(ptr, i64)`,
@@ -2895,6 +3116,7 @@ entry:
     `declare i64 @ss_get_prop_h(ptr, i64, ptr, i32, i32)`,
     `declare i64 @ss_get_prop_sstr(ptr, i64, ptr)`,
     `declare i64 @ss_get_index(ptr, i64, i64)`,
+    `declare i64 @ss_get_index_i32(ptr, i64, i32)`,
     `declare i64 @ss_rec_keys(ptr, i64)`,
     `declare i64 @ss_rec_values(ptr, i64)`,
     `declare i64 @ss_rec_entries(ptr, i64)`,

@@ -281,6 +281,7 @@ class FnBuilder {
   private activeWithDepth = 0;
   private blockDepth = 0;
   private loopBreakDepths: number[] = [];
+  private loopContinueDepths: number[] = [];
   private evalViewFuncIdx: number;
 
   constructor(
@@ -1189,6 +1190,14 @@ class FnBuilder {
         }
         return;
       }
+      case "continue": {
+        if (this.loopContinueDepths.length > 0) {
+          const target = this.loopContinueDepths[this.loopContinueDepths.length - 1]!;
+          const rel = this.blockDepth - target;
+          this.emit(OP_BR, ...uleb(rel));
+        }
+        return;
+      }
       case "for": {
         // Optimization #1: Lazy pure-WASM i32 counter loop for `for i in start..end` (ZERO array allocation!)
         if (stmt.iterable.kind === "range") {
@@ -1228,9 +1237,14 @@ class FnBuilder {
             }
           }
 
+          this.emit(OP_BLOCK, BLOCK_VOID);
+          const continueTarget = this.blockDepth;
           this.loopBreakDepths.push(breakTarget);
+          this.loopContinueDepths.push(continueTarget);
           this.emitStmts(stmt.body);
+          this.loopContinueDepths.pop();
           this.loopBreakDepths.pop();
+          this.emit(OP_END);
 
           this.localGet(idxLocal);
           this.i32Const(1);
@@ -1276,9 +1290,14 @@ class FnBuilder {
           this.call(FN.set_local);
         }
 
+        this.emit(OP_BLOCK, BLOCK_VOID);
+        const continueTarget = this.blockDepth;
         this.loopBreakDepths.push(breakTarget);
+        this.loopContinueDepths.push(continueTarget);
         this.emitStmts(stmt.body);
+        this.loopContinueDepths.pop();
         this.loopBreakDepths.pop();
+        this.emit(OP_END);
 
         this.localGet(idxLocal);
         this.i32Const(1);

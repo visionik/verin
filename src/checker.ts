@@ -496,6 +496,22 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
 
+  const baseShadowedVars = new Set<string>([
+    ...effectiveProgram.inputs.map((i) => i.name),
+    ...effectiveProgram.vars.map((v) => v.name),
+  ]);
+  let activeLocals = new Set<string>(baseShadowedVars);
+  const withLocalScope = (names: string[], run: () => void) => {
+    const prev = activeLocals;
+    activeLocals = new Set<string>(prev);
+    for (const n of names) activeLocals.add(n);
+    try {
+      run();
+    } finally {
+      activeLocals = prev;
+    }
+  };
+
   const checkExpr = (expr: Expr, fromState = ""): void => {
     switch (expr.kind) {
       case "string":
@@ -522,8 +538,8 @@ export function check(rawProgram: Program): CheckedProgram {
         if (dotted && dotted.length >= 2) {
           const ns = dotted[0];
           const op = dotted.join(".");
-          if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, op);
-          if (ns === "flags" && expr.args[0]?.kind === "string" && expr.args[0].parts[0]?.kind === "text") {
+          if (KNOWN_CAPABILITIES.has(ns) && !activeLocals.has(ns)) requireCap(ns, expr.span, op);
+          if (ns === "flags" && !activeLocals.has(ns) && expr.args[0]?.kind === "string" && expr.args[0].parts[0]?.kind === "text") {
             usedFlags.push({ key: expr.args[0].parts[0].value, span: expr.span });
           }
         }
@@ -638,9 +654,11 @@ export function check(rawProgram: Program): CheckedProgram {
     switch (stmt.kind) {
       case "assign":
         checkExpr(stmt.value, fromState);
+        activeLocals.add(stmt.name);
         return;
       case "var":
         checkExpr(stmt.decl.init, fromState);
+        activeLocals.add(stmt.decl.name);
         return;
       case "transition":
         stateHasTransitionOrReturn = true;
@@ -676,7 +694,9 @@ export function check(rawProgram: Program): CheckedProgram {
         return;
       case "for":
         checkExpr(stmt.iterable, fromState);
-        for (const s of stmt.body) checkStmt(fromState, s);
+        withLocalScope([stmt.iterVar], () => {
+          for (const s of stmt.body) checkStmt(fromState, s);
+        });
         return;
       case "expr":
         checkExpr(stmt.expr, fromState);
@@ -719,7 +739,9 @@ export function check(rawProgram: Program): CheckedProgram {
       detail: `fn ${fn.name}(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? ` -> ${fn.returnType}` : ""}`,
       span: fn.span,
     });
-    for (const s of fn.body) checkStmt("", s);
+    withLocalScope(fn.params.map((p) => p.name), () => {
+      for (const s of fn.body) checkStmt("", s);
+    });
   }
 
   for (const mig of effectiveProgram.migrations) {
@@ -737,12 +759,14 @@ export function check(rawProgram: Program): CheckedProgram {
     for (const h of st.onHandlers) {
       ensureEvent(h.event);
       handledEvents.add(h.event);
-      if (h.guard) checkExpr(h.guard);
-      for (const s of h.action) checkStmt(st.name, s);
-      if (h.target) {
-        stateHasTransitionOrReturn = true;
-        checkTransition(st.name, h.target);
-      }
+      withLocalScope(h.params, () => {
+        if (h.guard) checkExpr(h.guard);
+        for (const s of h.action) checkStmt(st.name, s);
+        if (h.target) {
+          stateHasTransitionOrReturn = true;
+          checkTransition(st.name, h.target);
+        }
+      });
     }
 
     st.timers.forEach((tm, idx) => {
@@ -837,10 +861,12 @@ export function check(rawProgram: Program): CheckedProgram {
       span: vw.span,
     });
     checkViewPurity(vw.name, vw.body);
-    for (const p of vw.params) {
-      if (p.defaultExpr) checkExpr(p.defaultExpr, initialState);
-    }
-    for (const st of vw.body) checkStmt(initialState, st);
+    withLocalScope(vw.params.map((p) => p.name), () => {
+      for (const p of vw.params) {
+        if (p.defaultExpr) checkExpr(p.defaultExpr, initialState);
+      }
+      for (const st of vw.body) checkStmt(initialState, st);
+    });
   }
 
   // Gradual static type checking (catches type mismatches on annotated inputs/vars/fns/views and operators)

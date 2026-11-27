@@ -1422,6 +1422,11 @@ class Parser {
       return { kind: "break", span: t.span };
     }
 
+    if (this.isKeyword("continue")) {
+      this.advance();
+      return { kind: "continue", span: t.span };
+    }
+
     if (this.isKeyword("for")) {
       this.advance();
       const iterVar = this.expect("ident").value;
