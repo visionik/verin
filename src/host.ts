@@ -2286,6 +2286,12 @@ function createRuntime(
           return toText(target).toUpperCase();
         case "int":
           return Math.trunc(Number(target) || 0);
+        case "float": {
+          const n = Number(target);
+          return Number.isFinite(n) ? n : 0;
+        }
+        case "bool":
+          return Boolean(target);
         case "str":
           return toText(target);
         case "crlf": {

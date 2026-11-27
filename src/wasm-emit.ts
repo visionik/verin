@@ -271,6 +271,8 @@ class FnBuilder {
   private activeTryErrValLocal: number | null = null;
   private activeDeferList: Array<{ onErrorOnly: boolean; armedLocal: number; body: Stmt[] }> | null = null;
   private activeWithDepth = 0;
+  private blockDepth = 0;
+  private loopBreakDepths: number[] = [];
   private evalViewFuncIdx: number;
 
   constructor(
@@ -792,6 +794,11 @@ class FnBuilder {
   }
 
   emit(...bytes: number[]): void {
+    if (bytes.length > 0) {
+      const op = bytes[0];
+      if (op === OP_BLOCK || op === OP_LOOP || op === OP_IF) this.blockDepth++;
+      else if (op === OP_END) this.blockDepth--;
+    }
     for (const b of bytes) this.code.push(b);
   }
 
@@ -1126,6 +1133,14 @@ class FnBuilder {
         this.emit(OP_END);
         return;
       }
+      case "break": {
+        if (this.loopBreakDepths.length > 0) {
+          const target = this.loopBreakDepths[this.loopBreakDepths.length - 1]!;
+          const rel = this.blockDepth - target;
+          this.emit(OP_BR, ...uleb(rel));
+        }
+        return;
+      }
       case "for": {
         // Optimization #1: Lazy pure-WASM i32 counter loop for `for i in start..end` (ZERO array allocation!)
         if (stmt.iterable.kind === "range") {
@@ -1140,6 +1155,7 @@ class FnBuilder {
           const wSlot = this.wasmLocals.get(stmt.iterVar);
 
           this.emit(OP_BLOCK, BLOCK_VOID);
+          const breakTarget = this.blockDepth;
           this.emit(OP_LOOP, BLOCK_VOID);
           this.localGet(idxLocal);
           this.localGet(endLocal);
@@ -1164,7 +1180,9 @@ class FnBuilder {
             }
           }
 
+          this.loopBreakDepths.push(breakTarget);
           this.emitStmts(stmt.body);
+          this.loopBreakDepths.pop();
 
           this.localGet(idxLocal);
           this.i32Const(1);
@@ -1189,6 +1207,7 @@ class FnBuilder {
         this.localSet(idxLocal);
 
         this.emit(OP_BLOCK, BLOCK_VOID);
+        const breakTarget = this.blockDepth;
         this.emit(OP_LOOP, BLOCK_VOID);
         this.localGet(idxLocal);
         this.localGet(lenLocal);
@@ -1209,7 +1228,9 @@ class FnBuilder {
           this.call(FN.set_local);
         }
 
+        this.loopBreakDepths.push(breakTarget);
         this.emitStmts(stmt.body);
+        this.loopBreakDepths.pop();
 
         this.localGet(idxLocal);
         this.i32Const(1);

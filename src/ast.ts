@@ -354,6 +354,7 @@ export type Stmt =
   | { kind: "commit"; span: Span }
   | { kind: "rollback"; reason?: Expr; span: Span }
   | { kind: "return"; value?: Expr; span: Span }
+  | { kind: "break"; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
   | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; span: Span }
   | { kind: "expr"; expr: Expr; span: Span };

@@ -118,6 +118,7 @@ class LlvmFnBuilder {
   private userFnNames: Set<string>;
   private viewIdByName: Map<string, number>;
   private defaultDoneId: number;
+  private loopExitLabels: string[] = [];
 
   constructor(
     ir: IrModule,
@@ -669,8 +670,25 @@ class LlvmFnBuilder {
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
           if (m === "starts" && expr.args.length === 1) {
-            const obj = this.emitExpr(expr.callee.object);
+            // Peephole: `json.encode(x).starts("[")` -> O(1) ss_is_list(x), `starts("{")` -> ss_is_record(x)
             const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
+            if (
+              (byteCh === 91 || byteCh === 123) &&
+              expr.callee.object.kind === "call" &&
+              expr.callee.object.callee.kind === "prop" &&
+              expr.callee.object.callee.object.kind === "ident" &&
+              expr.callee.object.callee.object.name === "json" &&
+              expr.callee.object.callee.prop === "encode" &&
+              expr.callee.object.args.length === 1
+            ) {
+              const inner = this.emitExpr(expr.callee.object.args[0]);
+              const c = this.fresh("isk");
+              const b = this.fresh("b");
+              this.emit(`${c} = call i32 @${byteCh === 91 ? "ss_is_list" : "ss_is_record"}(i64 ${inner})`);
+              this.emit(`${b} = icmp ne i32 ${c}, 0`);
+              return b;
+            }
+            const obj = this.emitExpr(expr.callee.object);
             const c = this.fresh("st");
             const b = this.fresh("b");
             if (byteCh !== null) {
@@ -1199,12 +1217,17 @@ class LlvmFnBuilder {
       const m = expr.callee.prop;
       const obj = this.emitExpr(expr.callee.object);
       if (m === "indexOf" && (expr.args.length === 1 || expr.args.length === 2)) {
-        const sub = this.emitExpr(expr.args[0]);
         const from = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
+        const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
         const idx = this.fresh("idx");
         const d = this.fresh("d");
         const b = this.fresh("b");
-        this.emit(`${idx} = call i32 @ss_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
+        if (byteCh !== null) {
+          this.emit(`${idx} = call i32 @ss_str_index_of_byte(ptr %m, i64 ${obj}, i32 ${byteCh}, i32 ${from})`);
+        } else {
+          const sub = this.emitExpr(expr.args[0]);
+          this.emit(`${idx} = call i32 @ss_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
+        }
         this.emit(`${d} = sitofp i32 ${idx} to double`);
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
         return b;
@@ -1930,6 +1953,13 @@ class LlvmFnBuilder {
         }
         return;
       }
+      case "break": {
+        if (this.loopExitLabels.length > 0) {
+          const exitLbl = this.loopExitLabels[this.loopExitLabels.length - 1]!;
+          this.emitTerm(`br label %${exitLbl}`);
+        }
+        return;
+      }
       case "for": {
         if (stmt.iterable.kind === "range") {
           const idxSlot = this.allocaSlot("i32", "fi_");
@@ -1964,7 +1994,9 @@ class LlvmFnBuilder {
               this.emit(`store i64 ${b}, ptr ${iterLoc.ptr}, align 8`);
             }
           }
+          this.loopExitLabels.push(exitLbl);
           this.emitStmts(stmt.body);
+          this.loopExitLabels.pop();
           if (!this.terminated) {
             const nxt = this.fresh("fnxt");
             this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
@@ -2000,7 +2032,9 @@ class LlvmFnBuilder {
         if (iterLoc && iterLoc.ty === "val") {
           this.emit(`store i64 ${item}, ptr ${iterLoc.ptr}, align 8`);
         }
+        this.loopExitLabels.push(exitLbl);
         this.emitStmts(stmt.body);
+        this.loopExitLabels.pop();
         if (!this.terminated) {
           const nxt = this.fresh("flnxt");
           this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
