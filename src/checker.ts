@@ -526,6 +526,13 @@ export function check(rawProgram: Program): CheckedProgram {
       case "record":
         for (const e of expr.entries) checkExpr(e.value, fromState);
         return;
+      case "struct_lit":
+        for (const e of expr.entries) checkExpr(e.value, fromState);
+        return;
+      case "struct_with":
+        checkExpr(expr.base, fromState);
+        for (const e of expr.entries) checkExpr(e.value, fromState);
+        return;
       case "prop":
         checkExpr(expr.object, fromState);
         return;

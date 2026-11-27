@@ -121,11 +121,35 @@ export interface FlowParamDecl {
   span: Span;
 }
 
+export interface EnumDecl {
+  doc?: string;
+  name: string;
+  backingType?: string;
+  variants: Array<{ name: string; value: number }>;
+  span: Span;
+}
+
+export interface StructFieldDecl {
+  name: string;
+  typeName: string;
+  defaultExpr?: Expr;
+  span: Span;
+}
+
+export interface StructDecl {
+  doc?: string;
+  name: string;
+  fields: StructFieldDecl[];
+  span: Span;
+}
+
 export interface Program {
   doc?: string;
   version?: string;
   uses: string[];
   imports: ImportDecl[];
+  enums?: EnumDecl[];
+  structs?: StructDecl[];
   policies: PolicyDecl[];
   traits: TraitDecl[];
   contracts: ContractDecl[];
@@ -273,6 +297,7 @@ export interface VarDecl {
 export interface Param {
   name: string;
   typeName?: string;
+  mutable?: boolean;
   defaultExpr?: Expr;
 }
 
@@ -371,9 +396,10 @@ export type ShellPart =
 export type MatchPattern =
   | { kind: "wildcard"; span: Span }
   | { kind: "literal"; value: number | string | boolean | null; span: Span }
+  | { kind: "enum_variant"; enumName: string; variant: string; span: Span }
   | { kind: "range"; start: number; end: number; inclusive: boolean; span: Span }
   | { kind: "binding"; name: string; span: Span }
-  | { kind: "record"; fields: Array<{ key: string; pattern: MatchPattern }>; span: Span }
+  | { kind: "record"; structName?: string; fields: Array<{ key: string; pattern: MatchPattern }>; span: Span }
   | { kind: "list"; items: MatchPattern[]; rest?: string; span: Span }
   | { kind: "or"; patterns: MatchPattern[]; span: Span };
 
@@ -398,6 +424,8 @@ export type Expr =
   | { kind: "list"; items: Expr[]; span: Span }
   | { kind: "spread"; expr: Expr; span: Span }
   | { kind: "record"; entries: Array<{ key: string; spread?: boolean; value: Expr }>; span: Span }
+  | { kind: "struct_lit"; structName: string; entries: Array<{ key: string; value: Expr }>; span: Span }
+  | { kind: "struct_with"; base: Expr; entries: Array<{ key: string; value: Expr }>; span: Span }
   | { kind: "prop"; object: Expr; prop: string; span: Span }
   | { kind: "index"; object: Expr; index: Expr; span: Span }
   | { kind: "call"; callee: Expr; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; span: Span }

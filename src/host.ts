@@ -1296,8 +1296,32 @@ function createRuntime(
         case BIN_OP_CODES["*"]: return alloc(a * b);
         case BIN_OP_CODES["/"]: return alloc(a / b);
         case BIN_OP_CODES["%"]: return alloc(a % b);
-        case BIN_OP_CODES["=="]: return alloc(a === b);
-        case BIN_OP_CODES["!="]: return alloc(a !== b);
+        case BIN_OP_CODES["=="]: {
+          if (a === b) return alloc(true);
+          if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
+            const ka = Object.keys(a);
+            const kb = Object.keys(b);
+            if (ka.length !== kb.length) return alloc(false);
+            for (const k of ka) {
+              if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return alloc(false);
+            }
+            return alloc(true);
+          }
+          return alloc(false);
+        }
+        case BIN_OP_CODES["!="]: {
+          if (a === b) return alloc(false);
+          if (a && b && typeof a === "object" && typeof b === "object" && !Array.isArray(a) && !Array.isArray(b)) {
+            const ka = Object.keys(a);
+            const kb = Object.keys(b);
+            if (ka.length !== kb.length) return alloc(true);
+            for (const k of ka) {
+              if (!Object.prototype.hasOwnProperty.call(b, k) || a[k] !== b[k]) return alloc(true);
+            }
+            return alloc(false);
+          }
+          return alloc(true);
+        }
         case BIN_OP_CODES["<"]: return alloc(a < b);
         case BIN_OP_CODES["<="]: return alloc(a <= b);
         case BIN_OP_CODES[">"]: return alloc(a > b);

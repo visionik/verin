@@ -1,4 +1,4 @@
-import type { Expr, FnDecl, MatchPattern, Program, Span, Stmt, ViewDecl } from "./ast.ts";
+import type { EnumDecl, Expr, FnDecl, MatchPattern, Program, Span, Stmt, StructDecl, ViewDecl } from "./ast.ts";
 
 export type TypeTag = "int" | "float" | "num" | "bool" | "str" | "bytes" | "list" | "record" | "null" | "any";
 
@@ -8,9 +8,53 @@ export interface TypeDiagnostic {
   span?: Span;
 }
 
-function normalizeType(name?: string): TypeTag {
+interface TypeCtx {
+  fnMap: Map<string, FnDecl>;
+  enumMap: Map<string, EnumDecl>;
+  structMap: Map<string, StructDecl>;
+  diagnostics: TypeDiagnostic[];
+}
+
+function closestName(target: string, candidates: Iterable<string>): string | null {
+  let best: string | null = null;
+  let bestDist = Infinity;
+  for (const c of candidates) {
+    const d = editDist(target, c);
+    if (d < bestDist && d <= Math.max(2, Math.floor(c.length / 2))) {
+      bestDist = d;
+      best = c;
+    }
+  }
+  return best;
+}
+
+function editDist(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function normalizeType(name?: string, ctx?: TypeCtx): TypeTag {
   if (!name) return "any";
-  switch (name) {
+  let base = name.trim();
+  if (base.endsWith("?")) base = base.slice(0, -1).trim();
+  if (base.startsWith("soa ")) return "list";
+  if (base.endsWith("[]")) {
+    return base === "u8[]" ? "bytes" : "list";
+  }
+  if (ctx?.enumMap.has(base)) return "int";
+  if (ctx?.structMap.has(base)) return "record";
+  switch (base) {
     case "int":
     case "i8":
     case "u8":
@@ -32,7 +76,7 @@ function normalizeType(name?: string): TypeTag {
     case "list":
     case "record":
     case "null":
-      return name;
+      return base;
     case "string":
       return "str";
     case "number":
@@ -42,6 +86,14 @@ function normalizeType(name?: string): TypeTag {
     default:
       return "any";
   }
+}
+
+function extractNominalName(typeName: string | undefined, ctx: TypeCtx): string | undefined {
+  if (!typeName) return undefined;
+  let base = typeName.trim();
+  if (base.endsWith("?")) base = base.slice(0, -1).trim();
+  if (ctx.structMap.has(base) || ctx.enumMap.has(base)) return base;
+  return undefined;
 }
 
 function isAssignable(expected: TypeTag, actual: TypeTag): boolean {
@@ -66,7 +118,48 @@ function isNumeric(t: TypeTag): boolean {
  */
 export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): void {
   const globalTypes = new Map<string, TypeTag>();
+  const globalNominal = new Map<string, string>();
   const fnMap = new Map<string, FnDecl>();
+  const enumMap = new Map<string, EnumDecl>();
+  const structMap = new Map<string, StructDecl>();
+  const durableNames = new Set<string>();
+  const ctx: TypeCtx = { fnMap, enumMap, structMap, diagnostics };
+
+  for (const en of prog.enums ?? []) {
+    if (enumMap.has(en.name)) {
+      diagnostics.push({ severity: "error", message: `Duplicate enum declaration '${en.name}'`, span: en.span });
+    }
+    enumMap.set(en.name, en);
+    const seen = new Set<string>();
+    for (const v of en.variants) {
+      if (seen.has(v.name)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Duplicate variant '${v.name}' in enum '${en.name}'`,
+          span: en.span,
+        });
+      }
+      seen.add(v.name);
+    }
+  }
+
+  for (const st of prog.structs ?? []) {
+    if (structMap.has(st.name)) {
+      diagnostics.push({ severity: "error", message: `Duplicate struct declaration '${st.name}'`, span: st.span });
+    }
+    structMap.set(st.name, st);
+    const seen = new Set<string>();
+    for (const f of st.fields) {
+      if (seen.has(f.name)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Duplicate field '${f.name}' in struct '${st.name}'`,
+          span: f.span,
+        });
+      }
+      seen.add(f.name);
+    }
+  }
 
   for (const fn of prog.fns) {
     fnMap.set(fn.name, fn);
@@ -83,11 +176,32 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
       });
     }
   }
+
+  // Validate struct field defaults now that enums/structs/fns are registered
+  for (const st of prog.structs ?? []) {
+    for (const f of st.fields) {
+      if (f.defaultExpr) {
+        const expected = normalizeType(f.typeName, ctx);
+        const actual = inferExpr(f.defaultExpr, globalTypes, globalNominal, durableNames, ctx);
+        if (expected !== "any" && !isAssignable(expected, actual)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Type error: default value for '${st.name}.${f.name}' expects '${expected}', got '${actual}'`,
+            span: f.span,
+          });
+        }
+      }
+    }
+  }
+
   for (const inp of prog.inputs) {
-    const t = normalizeType(inp.typeName);
+    durableNames.add(inp.name);
+    const t = normalizeType(inp.typeName, ctx);
     globalTypes.set(inp.name, t);
+    const nom = extractNominalName(inp.typeName, ctx);
+    if (nom) globalNominal.set(inp.name, nom);
     if (inp.defaultExpr && t !== "any") {
-      const defT = inferExpr(inp.defaultExpr, globalTypes, fnMap, diagnostics);
+      const defT = inferExpr(inp.defaultExpr, globalTypes, globalNominal, durableNames, ctx);
       if (!isAssignable(t, defT)) {
         diagnostics.push({
           severity: "error",
@@ -98,8 +212,9 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
     }
   }
   for (const v of prog.vars) {
-    const declared = normalizeType(v.typeName);
-    const inferred = inferExpr(v.init, globalTypes, fnMap, diagnostics);
+    durableNames.add(v.name);
+    const declared = normalizeType(v.typeName, ctx);
+    const inferred = inferExpr(v.init, globalTypes, globalNominal, durableNames, ctx);
     if (declared !== "any" && !isAssignable(declared, inferred)) {
       diagnostics.push({
         severity: "error",
@@ -108,19 +223,25 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
       });
     }
     globalTypes.set(v.name, declared !== "any" ? declared : inferred === "null" ? "any" : inferred);
+    const nom = extractNominalName(v.typeName, ctx) ?? inferNominalExpr(v.init, globalNominal, ctx);
+    if (nom) globalNominal.set(v.name, nom);
   }
   for (const vw of prog.views ?? []) {
-    globalTypes.set(vw.name, normalizeType(vw.typeName));
+    globalTypes.set(vw.name, normalizeType(vw.typeName, ctx));
   }
 
   // Check user `fn` declarations
   for (const fn of prog.fns) {
     const env = new Map<string, TypeTag>(globalTypes);
+    const nomEnv = new Map<string, string>(globalNominal);
     for (const p of fn.params) {
-      env.set(p.name, normalizeType(p.typeName));
+      env.set(p.name, normalizeType(p.typeName, ctx));
+      const nom = extractNominalName(p.typeName, ctx);
+      if (nom) nomEnv.set(p.name, nom);
+      else nomEnv.delete(p.name);
     }
-    const expectedRet = normalizeType(fn.returnType);
-    const actualRet = checkStmts(fn.body, env, fnMap, diagnostics, expectedRet, `function '${fn.name}'`);
+    const expectedRet = normalizeType(fn.returnType, ctx);
+    const actualRet = checkStmts(fn.body, env, nomEnv, durableNames, ctx, expectedRet, `function '${fn.name}'`);
     if (expectedRet !== "any" && actualRet !== "any" && !isAssignable(expectedRet, actualRet)) {
       diagnostics.push({
         severity: "error",
@@ -133,9 +254,15 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
   // Check `view` declarations
   for (const vw of prog.views ?? []) {
     const env = new Map<string, TypeTag>(globalTypes);
-    for (const p of vw.params) env.set(p.name, normalizeType(p.typeName));
-    const expected = normalizeType(vw.typeName);
-    const actual = checkStmts(vw.body, env, fnMap, diagnostics, expected, `view '${vw.name}'`);
+    const nomEnv = new Map<string, string>(globalNominal);
+    for (const p of vw.params) {
+      env.set(p.name, normalizeType(p.typeName, ctx));
+      const nom = extractNominalName(p.typeName, ctx);
+      if (nom) nomEnv.set(p.name, nom);
+      else nomEnv.delete(p.name);
+    }
+    const expected = normalizeType(vw.typeName, ctx);
+    const actual = checkStmts(vw.body, env, nomEnv, durableNames, ctx, expected, `view '${vw.name}'`);
     if (expected !== "any" && actual !== "any" && !isAssignable(expected, actual)) {
       diagnostics.push({
         severity: "error",
@@ -146,13 +273,20 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
   }
 
   // Check top-level scripts and state bodies/handlers
-  checkStmts(prog.topStmts, new Map(globalTypes), fnMap, diagnostics);
+  checkStmts(prog.topStmts, new Map(globalTypes), new Map(globalNominal), durableNames, ctx);
   for (const st of prog.states) {
     const stEnv = new Map<string, TypeTag>(globalTypes);
-    for (const p of st.params) stEnv.set(p.name, normalizeType(p.typeName));
+    const stNom = new Map<string, string>(globalNominal);
+    const stDurable = new Set<string>(durableNames);
+    for (const p of st.params) {
+      stEnv.set(p.name, normalizeType(p.typeName, ctx));
+      const nom = extractNominalName(p.typeName, ctx);
+      if (nom) stNom.set(p.name, nom);
+    }
     for (const v of st.vars) {
-      const decl = normalizeType(v.typeName);
-      const inf = inferExpr(v.init, stEnv, fnMap, diagnostics);
+      stDurable.add(v.name);
+      const decl = normalizeType(v.typeName, ctx);
+      const inf = inferExpr(v.init, stEnv, stNom, stDurable, ctx);
       if (decl !== "any" && !isAssignable(decl, inf)) {
         diagnostics.push({
           severity: "error",
@@ -161,38 +295,84 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
         });
       }
       stEnv.set(v.name, decl !== "any" ? decl : inf === "null" ? "any" : inf);
+      const nom = extractNominalName(v.typeName, ctx) ?? inferNominalExpr(v.init, stNom, ctx);
+      if (nom) stNom.set(v.name, nom);
     }
-    checkStmts(st.entry, new Map(stEnv), fnMap, diagnostics);
-    checkStmts(st.body, new Map(stEnv), fnMap, diagnostics);
-    checkStmts(st.exit, new Map(stEnv), fnMap, diagnostics);
+    checkStmts(st.entry, new Map(stEnv), new Map(stNom), stDurable, ctx);
+    checkStmts(st.body, new Map(stEnv), new Map(stNom), stDurable, ctx);
+    checkStmts(st.exit, new Map(stEnv), new Map(stNom), stDurable, ctx);
     for (const h of st.onHandlers) {
       const hEnv = new Map(stEnv);
-      for (const p of h.params) hEnv.set(p, "any");
-      if (h.guard) inferExpr(h.guard, hEnv, fnMap, diagnostics);
-      checkStmts(h.action, hEnv, fnMap, diagnostics);
+      const hNom = new Map(stNom);
+      for (const p of h.params) { hEnv.set(p, "any"); hNom.delete(p); }
+      if (h.guard) inferExpr(h.guard, hEnv, hNom, stDurable, ctx);
+      checkStmts(h.action, hEnv, hNom, stDurable, ctx);
     }
     for (const t of st.timers) {
-      if (t.guard) inferExpr(t.guard, stEnv, fnMap, diagnostics);
-      checkStmts(t.action, new Map(stEnv), fnMap, diagnostics);
+      if (t.guard) inferExpr(t.guard, stEnv, stNom, stDurable, ctx);
+      checkStmts(t.action, new Map(stEnv), new Map(stNom), stDurable, ctx);
     }
+  }
+}
+
+function inferNominalExpr(expr: Expr, nomEnv: Map<string, string>, ctx: TypeCtx): string | undefined {
+  switch (expr.kind) {
+    case "struct_lit":
+      return ctx.structMap.has(expr.structName) ? expr.structName : undefined;
+    case "struct_with":
+      return inferNominalExpr(expr.base, nomEnv, ctx);
+    case "ident":
+      return nomEnv.get(expr.name);
+    case "prop":
+      if (expr.object.kind === "ident" && ctx.enumMap.has(expr.object.name)) {
+        return expr.object.name;
+      }
+      {
+        const baseNom = inferNominalExpr(expr.object, nomEnv, ctx);
+        if (baseNom) {
+          const st = ctx.structMap.get(baseNom);
+          const f = st?.fields.find((fd) => fd.name === expr.prop);
+          if (f) return extractNominalName(f.typeName, ctx);
+        }
+      }
+      return undefined;
+    case "call": {
+      if (expr.callee.kind === "ident") {
+        const fn = ctx.fnMap.get(expr.callee.name);
+        if (fn?.returnType) return extractNominalName(fn.returnType, ctx);
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
   }
 }
 
 function checkStmts(
   stmts: Stmt[],
   env: Map<string, TypeTag>,
-  fnMap: Map<string, FnDecl>,
-  diagnostics: TypeDiagnostic[],
+  nomEnv: Map<string, string>,
+  durableNames: Set<string>,
+  ctx: TypeCtx,
   expectedReturn: TypeTag = "any",
   ownerLabel?: string,
 ): TypeTag {
+  const { diagnostics } = ctx;
   let lastType: TypeTag = "any";
   for (let i = 0; i < stmts.length; i++) {
     const s = stmts[i];
     switch (s.kind) {
       case "assign": {
-        const valT = inferExpr(s.value, env, fnMap, diagnostics);
+        const valT = inferExpr(s.value, env, nomEnv, durableNames, ctx);
+        const declT = s.typeName ? normalizeType(s.typeName, ctx) : undefined;
         const prevT = env.get(s.name);
+        if (declT && declT !== "any" && !isAssignable(declT, valT)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Type error: '${s.name}' is declared as '${declT}', but assigned '${valT}'`,
+            span: s.span,
+          });
+        }
         if (s.op === "+=" || s.op === "-=") {
           if (prevT && prevT !== "any" && !isNumeric(prevT) && !(s.op === "+=" && prevT === "str")) {
             diagnostics.push({
@@ -208,13 +388,15 @@ function checkStmts(
             span: s.span,
           });
         } else if (!prevT) {
-          env.set(s.name, valT);
+          env.set(s.name, declT && declT !== "any" ? declT : valT);
         }
+        const nom = extractNominalName(s.typeName, ctx) ?? inferNominalExpr(s.value, nomEnv, ctx);
+        if (nom) nomEnv.set(s.name, nom);
         break;
       }
       case "var": {
-        const decl = normalizeType(s.decl.typeName);
-        const inf = inferExpr(s.decl.init, env, fnMap, diagnostics);
+        const decl = normalizeType(s.decl.typeName, ctx);
+        const inf = inferExpr(s.decl.init, env, nomEnv, durableNames, ctx);
         if (decl !== "any" && !isAssignable(decl, inf)) {
           diagnostics.push({
             severity: "error",
@@ -223,10 +405,12 @@ function checkStmts(
           });
         }
         env.set(s.decl.name, decl !== "any" ? decl : inf);
+        const nom = extractNominalName(s.decl.typeName, ctx) ?? inferNominalExpr(s.decl.init, nomEnv, ctx);
+        if (nom) nomEnv.set(s.decl.name, nom);
         break;
       }
       case "return": {
-        const retT = s.value ? inferExpr(s.value, env, fnMap, diagnostics) : "null";
+        const retT = s.value ? inferExpr(s.value, env, nomEnv, durableNames, ctx) : "null";
         if (expectedReturn !== "any" && ownerLabel && !isAssignable(expectedReturn, retT)) {
           diagnostics.push({
             severity: "error",
@@ -238,31 +422,33 @@ function checkStmts(
         break;
       }
       case "if":
-        inferExpr(s.cond, env, fnMap, diagnostics);
-        checkStmts(s.thenBranch, new Map(env), fnMap, diagnostics, expectedReturn, ownerLabel);
-        checkStmts(s.elseBranch, new Map(env), fnMap, diagnostics, expectedReturn, ownerLabel);
+        inferExpr(s.cond, env, nomEnv, durableNames, ctx);
+        checkStmts(s.thenBranch, new Map(env), new Map(nomEnv), durableNames, ctx, expectedReturn, ownerLabel);
+        checkStmts(s.elseBranch, new Map(env), new Map(nomEnv), durableNames, ctx, expectedReturn, ownerLabel);
         break;
       case "for": {
-        inferExpr(s.iterable, env, fnMap, diagnostics);
+        inferExpr(s.iterable, env, nomEnv, durableNames, ctx);
         const fEnv = new Map(env);
+        const fNom = new Map(nomEnv);
         fEnv.set(s.iterVar, "any");
-        checkStmts(s.body, fEnv, fnMap, diagnostics, expectedReturn, ownerLabel);
+        fNom.delete(s.iterVar);
+        checkStmts(s.body, fEnv, fNom, durableNames, ctx, expectedReturn, ownerLabel);
         break;
       }
       case "until":
-        inferExpr(s.cond, env, fnMap, diagnostics);
+        inferExpr(s.cond, env, nomEnv, durableNames, ctx);
         break;
       case "expr":
-        lastType = inferExpr(s.expr, env, fnMap, diagnostics);
+        lastType = inferExpr(s.expr, env, nomEnv, durableNames, ctx);
         break;
       case "emit":
-        for (const a of s.args) inferExpr(a, env, fnMap, diagnostics);
+        for (const a of s.args) inferExpr(a, env, nomEnv, durableNames, ctx);
         break;
       case "transition":
-        for (const a of s.target.args) inferExpr(a, env, fnMap, diagnostics);
+        for (const a of s.target.args) inferExpr(a, env, nomEnv, durableNames, ctx);
         break;
       case "defer":
-        checkStmts(s.body, new Map(env), fnMap, diagnostics);
+        checkStmts(s.body, new Map(env), new Map(nomEnv), durableNames, ctx);
         break;
       default:
         break;
@@ -271,12 +457,16 @@ function checkStmts(
   return lastType;
 }
 
+const BUILTIN_RECORD_PROPS = new Set(["len", "type", "keys", "values", "entries", "has", "get", "set", "delete", "merge", "pick", "omit"]);
+
 function inferExpr(
   expr: Expr,
   env: Map<string, TypeTag>,
-  fnMap: Map<string, FnDecl>,
-  diagnostics: TypeDiagnostic[],
+  nomEnv: Map<string, string>,
+  durableNames: Set<string>,
+  ctx: TypeCtx,
 ): TypeTag {
+  const { fnMap, enumMap, structMap, diagnostics } = ctx;
   switch (expr.kind) {
     case "int": return "int";
     case "float": return "float";
@@ -285,24 +475,108 @@ function inferExpr(
     case "string":
     case "raw":
       if (expr.kind === "string") {
-        for (const p of expr.parts) if (p.kind === "expr") inferExpr(p.expr, env, fnMap, diagnostics);
+        for (const p of expr.parts) if (p.kind === "expr") inferExpr(p.expr, env, nomEnv, durableNames, ctx);
       }
       return "str";
     case "bytes": return "bytes";
     case "list":
-      for (const it of expr.items) inferExpr(it, env, fnMap, diagnostics);
+      for (const it of expr.items) inferExpr(it, env, nomEnv, durableNames, ctx);
       return "list";
     case "record":
-      for (const e of expr.entries) inferExpr(e.value, env, fnMap, diagnostics);
+      for (const e of expr.entries) inferExpr(e.value, env, nomEnv, durableNames, ctx);
       return "record";
+    case "struct_lit": {
+      const st = structMap.get(expr.structName);
+      if (!st) {
+        const hint = closestName(expr.structName, structMap.keys());
+        diagnostics.push({
+          severity: "error",
+          message: `Unknown struct '${expr.structName}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+          span: expr.span,
+        });
+        for (const f of expr.entries) inferExpr(f.value, env, nomEnv, durableNames, ctx);
+        return "record";
+      }
+      const fieldMap = new Map(st.fields.map((f) => [f.name, f]));
+      const provided = new Set<string>();
+      for (const f of expr.entries) {
+        const ft = inferExpr(f.value, env, nomEnv, durableNames, ctx);
+        const decl = fieldMap.get(f.key);
+        if (!decl) {
+          const hint = closestName(f.key, fieldMap.keys());
+          diagnostics.push({
+            severity: "error",
+            message: `Struct '${st.name}' has no field '${f.key}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+            span: expr.span,
+          });
+        } else {
+          if (provided.has(f.key)) {
+            diagnostics.push({
+              severity: "error",
+              message: `Duplicate field '${f.key}' in '${st.name}' literal`,
+              span: expr.span,
+            });
+          }
+          provided.add(f.key);
+          const expected = normalizeType(decl.typeName, ctx);
+          if (expected !== "any" && !isAssignable(expected, ft)) {
+            diagnostics.push({
+              severity: "error",
+              message: `Type error: field '${st.name}.${f.key}' expects '${expected}', got '${ft}'`,
+              span: expr.span,
+            });
+          }
+        }
+      }
+      for (const decl of st.fields) {
+        if (!provided.has(decl.name) && !decl.defaultExpr) {
+          diagnostics.push({
+            severity: "error",
+            message: `Missing required field '${decl.name}' in '${st.name}' literal`,
+            span: expr.span,
+          });
+        }
+      }
+      return "record";
+    }
+    case "struct_with": {
+      inferExpr(expr.base, env, nomEnv, durableNames, ctx);
+      const baseNom = inferNominalExpr(expr.base, nomEnv, ctx);
+      const st = baseNom ? structMap.get(baseNom) : undefined;
+      const fieldMap = st ? new Map(st.fields.map((f) => [f.name, f])) : undefined;
+      for (const f of expr.entries) {
+        const ft = inferExpr(f.value, env, nomEnv, durableNames, ctx);
+        if (st && fieldMap) {
+          const decl = fieldMap.get(f.key);
+          if (!decl) {
+            const hint = closestName(f.key, fieldMap.keys());
+            diagnostics.push({
+              severity: "error",
+              message: `Struct '${st.name}' has no field '${f.key}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+              span: expr.span,
+            });
+          } else {
+            const expected = normalizeType(decl.typeName, ctx);
+            if (expected !== "any" && !isAssignable(expected, ft)) {
+              diagnostics.push({
+                severity: "error",
+                message: `Type error: field '${st.name}.${f.key}' expects '${expected}', got '${ft}'`,
+                span: expr.span,
+              });
+            }
+          }
+        }
+      }
+      return "record";
+    }
     case "range":
-      inferExpr(expr.start, env, fnMap, diagnostics);
-      inferExpr(expr.end, env, fnMap, diagnostics);
+      inferExpr(expr.start, env, nomEnv, durableNames, ctx);
+      inferExpr(expr.end, env, nomEnv, durableNames, ctx);
       return "list";
     case "ident":
       return env.get(expr.name) ?? "any";
     case "unary": {
-      const inner = inferExpr(expr.expr, env, fnMap, diagnostics);
+      const inner = inferExpr(expr.expr, env, nomEnv, durableNames, ctx);
       if (expr.op === "!") return "bool";
       if (inner !== "any" && !isNumeric(inner)) {
         diagnostics.push({
@@ -314,8 +588,8 @@ function inferExpr(
       return isNumeric(inner) ? inner : "num";
     }
     case "binary": {
-      const lt = inferExpr(expr.left, env, fnMap, diagnostics);
-      const rt = inferExpr(expr.right, env, fnMap, diagnostics);
+      const lt = inferExpr(expr.left, env, nomEnv, durableNames, ctx);
+      const rt = inferExpr(expr.right, env, nomEnv, durableNames, ctx);
       if (["==", "!=", "<", "<=", ">", ">=", "&&", "||"].includes(expr.op)) {
         return "bool";
       }
@@ -368,8 +642,8 @@ function inferExpr(
       return "any";
     }
     case "call": {
-      const argTypes = expr.args.map((a) => inferExpr(a, env, fnMap, diagnostics));
-      for (const na of expr.namedArgs) inferExpr(na.value, env, fnMap, diagnostics);
+      const argTypes = expr.args.map((a) => inferExpr(a, env, nomEnv, durableNames, ctx));
+      for (const na of expr.namedArgs) inferExpr(na.value, env, nomEnv, durableNames, ctx);
 
       // Built-in conversions
       if (expr.callee.kind === "ident") {
@@ -411,45 +685,89 @@ function inferExpr(
           });
         }
         for (let i = 0; i < Math.min(argTypes.length, fnDecl.params.length); i++) {
-          const pType = normalizeType(fnDecl.params[i].typeName);
+          const param = fnDecl.params[i];
+          const pType = normalizeType(param.typeName, ctx);
           if (pType !== "any" && !isAssignable(pType, argTypes[i])) {
             diagnostics.push({
               severity: "error",
-              message: `Type error: argument '${fnDecl.params[i].name}' of '${fnDecl.name}' expects '${pType}', got '${argTypes[i]}'`,
+              message: `Type error: argument '${param.name}' of '${fnDecl.name}' expects '${pType}', got '${argTypes[i]}'`,
               span: expr.span,
             });
           }
+          if (param.mutable) {
+            const arg = expr.args[i];
+            if (arg.kind !== "ident") {
+              diagnostics.push({
+                severity: "error",
+                message: `Type error: 'var' parameter '${param.name}' of '${fnDecl.name}' requires a local variable`,
+                span: expr.span,
+              });
+            } else if (durableNames.has(arg.name)) {
+              diagnostics.push({
+                severity: "error",
+                message: `Type error: cannot pass durable statechart variable '${arg.name}' to 'var' parameter '${param.name}' of '${fnDecl.name}'`,
+                span: expr.span,
+              });
+            }
+          }
         }
-        return normalizeType(fnDecl.returnType);
+        return normalizeType(fnDecl.returnType, ctx);
       }
       return "any";
     }
     case "prop": {
-      const objT = inferExpr(expr.object, env, fnMap, diagnostics);
+      if (expr.object.kind === "ident" && enumMap.has(expr.object.name)) {
+        const en = enumMap.get(expr.object.name)!;
+        const found = en.variants.some((v) => v.name === expr.prop);
+        if (!found) {
+          const hint = closestName(expr.prop, en.variants.map((v) => v.name));
+          diagnostics.push({
+            severity: "error",
+            message: `Enum '${en.name}' has no variant '${expr.prop}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+            span: expr.span,
+          });
+        }
+        return "int";
+      }
+      const objT = inferExpr(expr.object, env, nomEnv, durableNames, ctx);
       if (expr.prop === "len" || expr.prop === "byteLen") return "int";
+      const objNom = inferNominalExpr(expr.object, nomEnv, ctx);
+      if (objNom && structMap.has(objNom)) {
+        const st = structMap.get(objNom)!;
+        const fld = st.fields.find((f) => f.name === expr.prop);
+        if (fld) return normalizeType(fld.typeName, ctx);
+        if (!BUILTIN_RECORD_PROPS.has(expr.prop)) {
+          const hint = closestName(expr.prop, st.fields.map((f) => f.name));
+          diagnostics.push({
+            severity: "error",
+            message: `Struct '${st.name}' has no field '${expr.prop}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+            span: expr.span,
+          });
+        }
+      }
       void objT;
       return "any";
     }
     case "ternary": {
-      inferExpr(expr.cond, env, fnMap, diagnostics);
-      const t1 = inferExpr(expr.thenExpr, env, fnMap, diagnostics);
-      const t2 = inferExpr(expr.elseExpr, env, fnMap, diagnostics);
+      inferExpr(expr.cond, env, nomEnv, durableNames, ctx);
+      const t1 = inferExpr(expr.thenExpr, env, nomEnv, durableNames, ctx);
+      const t2 = inferExpr(expr.elseExpr, env, nomEnv, durableNames, ctx);
       return t1 === t2 ? t1 : "any";
     }
     case "transact":
     case "try_block":
-      checkStmts(expr.body, new Map(env), fnMap, diagnostics);
+      checkStmts(expr.body, new Map(env), new Map(nomEnv), durableNames, ctx);
       return "record";
     case "with_ctx":
     case "within":
-      return checkStmts(expr.body, new Map(env), fnMap, diagnostics);
+      return checkStmts(expr.body, new Map(env), new Map(nomEnv), durableNames, ctx);
     case "try":
-      inferExpr(expr.expr, env, fnMap, diagnostics);
+      inferExpr(expr.expr, env, nomEnv, durableNames, ctx);
       return "record";
     case "try_propagate":
-      return inferExpr(expr.expr, env, fnMap, diagnostics);
+      return inferExpr(expr.expr, env, nomEnv, durableNames, ctx);
     case "pipe": {
-      inferExpr(expr.left, env, fnMap, diagnostics);
+      inferExpr(expr.left, env, nomEnv, durableNames, ctx);
       if (expr.stage.kind === "verb") {
         if (
           expr.stage.name === "len" ||
@@ -465,29 +783,102 @@ function inferExpr(
       return "any";
     }
     case "concurrent_expr": {
-      for (const br of expr.branches) inferExpr(br.expr, env, fnMap, diagnostics);
+      for (const br of expr.branches) inferExpr(br.expr, env, nomEnv, durableNames, ctx);
       return "record";
     }
     case "match": {
-      inferExpr(expr.subject, env, fnMap, diagnostics);
-      const bindPat = (pat: MatchPattern, armEnv: Map<string, TypeTag>) => {
-        if (pat.kind === "binding") armEnv.set(pat.name, "any");
-        else if (pat.kind === "record") {
-          for (const f of pat.fields) bindPat(f.pattern, armEnv);
+      inferExpr(expr.subject, env, nomEnv, durableNames, ctx);
+      const subjNom = inferNominalExpr(expr.subject, nomEnv, ctx);
+      let matchedEnumName: string | undefined = subjNom && enumMap.has(subjNom) ? subjNom : undefined;
+      const coveredVariants = new Set<string>();
+      let hasCatchAll = false;
+
+      const checkPat = (pat: MatchPattern, armEnv: Map<string, TypeTag>, armNom: Map<string, string>, topLevel: boolean) => {
+        if (pat.kind === "wildcard") {
+          if (topLevel) hasCatchAll = true;
+        } else if (pat.kind === "binding") {
+          armEnv.set(pat.name, "any");
+          armNom.delete(pat.name);
+          if (topLevel) hasCatchAll = true;
+        } else if (pat.kind === "enum_variant") {
+          const en = enumMap.get(pat.enumName);
+          if (!en) {
+            diagnostics.push({ severity: "error", message: `Unknown enum '${pat.enumName}' in match pattern`, span: expr.span });
+          } else {
+            if (!matchedEnumName) matchedEnumName = pat.enumName;
+            const found = en.variants.some((v) => v.name === pat.variant);
+            if (!found) {
+              const hint = closestName(pat.variant, en.variants.map((v) => v.name));
+              diagnostics.push({
+                severity: "error",
+                message: `Enum '${en.name}' has no variant '${pat.variant}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+                span: expr.span,
+              });
+            } else if (topLevel && pat.enumName === matchedEnumName) {
+              coveredVariants.add(pat.variant);
+            }
+          }
+        } else if (pat.kind === "record") {
+          let stDecl: StructDecl | undefined;
+          if (pat.structName) {
+            stDecl = structMap.get(pat.structName);
+            if (!stDecl) {
+              const hint = closestName(pat.structName, structMap.keys());
+              diagnostics.push({
+                severity: "error",
+                message: `Unknown struct '${pat.structName}' in match pattern${hint ? `. Did you mean '${hint}'?` : ""}`,
+                span: expr.span,
+              });
+            }
+          }
+          for (const f of pat.fields) {
+            if (stDecl) {
+              const fld = stDecl.fields.find((fd) => fd.name === f.key);
+              if (!fld) {
+                const hint = closestName(f.key, stDecl.fields.map((fd) => fd.name));
+                diagnostics.push({
+                  severity: "error",
+                  message: `Struct '${stDecl.name}' has no field '${f.key}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+                  span: expr.span,
+                });
+              } else if (f.pattern.kind === "binding") {
+                armEnv.set(f.pattern.name, normalizeType(fld.typeName, ctx));
+                const fNom = extractNominalName(fld.typeName, ctx);
+                if (fNom) armNom.set(f.pattern.name, fNom);
+                else armNom.delete(f.pattern.name);
+                continue;
+              }
+            }
+            checkPat(f.pattern, armEnv, armNom, false);
+          }
         } else if (pat.kind === "list") {
-          for (const it of pat.items) bindPat(it, armEnv);
-          if (pat.rest && pat.rest !== "_") armEnv.set(pat.rest, "list");
+          for (const it of pat.items) checkPat(it, armEnv, armNom, false);
+          if (pat.rest && pat.rest !== "_") { armEnv.set(pat.rest, "list"); armNom.delete(pat.rest); }
         } else if (pat.kind === "or") {
-          for (const p of pat.patterns) bindPat(p, armEnv);
+          for (const p of pat.patterns) checkPat(p, armEnv, armNom, topLevel);
         }
       };
+
       let armType: TypeTag | null = null;
       for (const arm of expr.arms) {
         const armEnv = new Map(env);
-        bindPat(arm.pattern, armEnv);
-        if (arm.guard) inferExpr(arm.guard, armEnv, fnMap, diagnostics);
-        const t = checkStmts(arm.body, armEnv, fnMap, diagnostics);
+        const armNom = new Map(nomEnv);
+        checkPat(arm.pattern, armEnv, armNom, !arm.guard);
+        if (arm.guard) inferExpr(arm.guard, armEnv, armNom, durableNames, ctx);
+        const t = checkStmts(arm.body, armEnv, armNom, durableNames, ctx);
         armType = armType === null ? t : armType === t ? armType : "any";
+      }
+
+      if (matchedEnumName && !hasCatchAll) {
+        const en = enumMap.get(matchedEnumName)!;
+        const missing = en.variants.filter((v) => !coveredVariants.has(v.name)).map((v) => `${en.name}.${v.name}`);
+        if (missing.length > 0) {
+          diagnostics.push({
+            severity: "error",
+            message: `Non-exhaustive match on enum '${en.name}': missing ${missing.join(", ")}`,
+            span: expr.span,
+          });
+        }
       }
       return armType ?? "any";
     }

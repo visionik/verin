@@ -32,6 +32,9 @@ typedef uint64_t SsVal;
 #define SS_TAG_STR    0xfffa000000000000ULL
 #define SS_TAG_LIST   0xfffb000000000000ULL
 #define SS_TAG_REC    0xfffc000000000000ULL
+#define SS_TAG_STRUCT 0xfffd000000000000ULL
+#define SS_TAG_TBUF   0xfffe000000000000ULL
+#define SS_TAG_CURSOR 0xffff000000000000ULL
 
 #define SS_STR_ASCII   1u
 #define SS_STR_ARENA   2u
@@ -77,6 +80,20 @@ typedef struct SsRec {
   uint32_t flags;
   SsRecEntry* entries;
 } SsRec;
+
+typedef struct SsStructDesc {
+  const char* name;
+  uint32_t name_len;
+  uint32_t nfields;
+  const SsStr* const* field_names;
+} SsStructDesc;
+
+typedef struct SsStruct {
+  uint32_t rc;
+  uint32_t flags;
+  const SsStructDesc* desc;
+  SsVal fields[];
+} SsStruct;
 
 typedef struct SsArenaSlab {
   struct SsArenaSlab* next;
@@ -292,6 +309,14 @@ SsVal ss_get_index_i32(SsRtHeader* h, SsVal obj, int32_t idx);
 SsVal ss_rec_keys(SsRtHeader* h, SsVal obj);
 SsVal ss_rec_values(SsRtHeader* h, SsVal obj);
 SsVal ss_rec_entries(SsRtHeader* h, SsVal obj);
+
+/* Nominal Packed Structs (zero hash table, fixed-offset GEP slots, auto-JSON) */
+SsVal ss_struct_new(SsRtHeader* h, const SsStructDesc* desc);
+SsVal ss_struct_clone(SsRtHeader* h, SsVal sv);
+SsVal ss_struct_set_sstr(SsRtHeader* h, SsVal sv, SsStr* key, SsVal val);
+int32_t ss_is_struct_desc(SsVal v, const SsStructDesc* desc);
+SsVal ss_with_clone(SsRtHeader* h, SsVal base);
+SsVal ss_with_set_sstr(SsRtHeader* h, SsVal obj, SsStr* key, SsVal val);
 
 /* Polymorphic operators & builtins */
 int32_t ss_val_len(SsVal v);

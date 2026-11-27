@@ -6,9 +6,12 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   buildNativeBinary,
+  check,
   compile,
   createLiveMachine,
   detectLlvmToolchain,
+  emitLlvm,
+  parse,
 } from "../src/index.ts";
 
 function runDual(src: string, viewName: string, args: unknown[] = []): { wasm: any; llvm: any } {
@@ -230,6 +233,161 @@ final state done(r)
     ty: ["number", "string", "list", "record"],
   };
   const { wasm, llvm } = runDual(src, "run");
+  assert.deepEqual(wasm, expected);
+  assert.deepEqual(llvm, expected);
+});
+
+test("4. Phase 2A: Nominal enum, O(1) LLVM switch i32, struct defaults/shorthand/with/destructuring & auto-JSON", () => {
+  const src = `
+enum TokenKind: u8 {
+  Ident,
+  Number,
+  Keyword = 10,
+  Operator,
+  Eof = 255
+}
+
+struct Token {
+  kind: TokenKind,
+  start: i32,
+  end: i32,
+  line: u32 = 1
+}
+
+fn kind_label(k: TokenKind): str {
+  return match k {
+    TokenKind.Ident => "ident",
+    TokenKind.Number => "number",
+    TokenKind.Keyword => "keyword",
+    TokenKind.Operator => "op",
+    TokenKind.Eof => "eof"
+  }
+}
+
+fn make_and_update(): record {
+  kind = TokenKind.Keyword
+  start = 4
+  end = 10
+  t1 = Token { kind, start, end }
+  t2 = t1 with { end: 12, line: 2 }
+  desc = match t2 {
+    Token { kind: TokenKind.Keyword, start: s, end: e } => "kw:" + str(s) + "-" + str(e),
+    _ => "other"
+  }
+  return {
+    t1: t1,
+    t2: t2,
+    t1_line: t1.line,
+    t2_end: t2.end,
+    lbl_kw: kind_label(t1.kind),
+    lbl_op: kind_label(TokenKind.Operator),
+    lbl_eof: kind_label(TokenKind.Eof),
+    desc: desc,
+    eq_same: t1 == Token { kind: TokenKind.Keyword, start: 4, end: 10 },
+    eq_diff: t1 == t2
+  }
+}
+
+view run(): record = make_and_update()
+state ready { on go() -> done(make_and_update()) }
+final state done(r)
+`;
+  const { checked } = compile(src, { baseDir: process.cwd() });
+  const ll = emitLlvm(checked, { mode: "fast" });
+  // Verify enum match compiles to O(1) LLVM switch i32 jump table & struct descriptor is in .rodata!
+  assert.match(ll, /switch i32 %swi\d+, label %sw_def\.\d+ \[ i32 0,/);
+  assert.match(ll, /@ss_sdesc_Token = private unnamed_addr constant %SsStructDesc/);
+
+  const { wasm, llvm } = runDual(src, "run");
+  const expected = {
+    t1: { kind: 10, start: 4, end: 10, line: 1 },
+    t2: { kind: 10, start: 4, end: 12, line: 2 },
+    t1_line: 1,
+    t2_end: 12,
+    lbl_kw: "keyword",
+    lbl_op: "op",
+    lbl_eof: "eof",
+    desc: "kw:4-12",
+    eq_same: true,
+    eq_diff: false,
+  };
+  assert.deepEqual(wasm, expected);
+  assert.deepEqual(llvm, expected);
+});
+
+test("5. Phase 2A: Compile-time struct field typo, missing required field, enum exhaustiveness, and var param checks", () => {
+  // Typo in struct literal field
+  const c1 = check(parse(`
+struct Point { x: i32, y: i32 }
+fn f(): Point { return Point { x: 1, yz: 2 } }
+state s { on go() -> done(f()) }
+final state done(r)
+`));
+  assert.ok(c1.diagnostics.some((d) => d.message.includes("has no field 'yz'") && d.message.includes("Did you mean 'y'")));
+
+  // Missing required field without default
+  const c2 = check(parse(`
+struct Point { x: i32, y: i32 }
+fn f(): Point { return Point { x: 1 } }
+state s { on go() -> done(f()) }
+final state done(r)
+`));
+  assert.ok(c2.diagnostics.some((d) => d.message.includes("Missing required field 'y'")));
+
+  // Non-exhaustive enum match
+  const c3 = check(parse(`
+enum Color: u8 { Red, Green, Blue }
+fn f(c: Color): i32 {
+  return match c {
+    Color.Red => 1,
+    Color.Green => 2
+  }
+}
+state s { on go() -> done(f(Color.Red)) }
+final state done(r)
+`));
+  assert.ok(c3.diagnostics.some((d) => d.message.includes("Non-exhaustive match on enum 'Color'") && d.message.includes("Color.Blue")));
+
+  // Passing durable var to `var` param rejected
+  const c4 = check(parse(`
+var count: i32 = 0
+fn bump(var x: i32): i32 { x += 1; return x }
+state s { on go() { bump(count) } -> done(count) }
+final state done(r)
+`));
+  assert.ok(c4.diagnostics.some((d) => d.message.includes("cannot pass durable statechart variable 'count'")));
+});
+
+test("6. Phase 2A: Explicit 'var' parameters mutate caller locals across calls in WASM & LLVM", () => {
+  const src = `
+fn swap_vals(var a: i32, var b: i32): i32 {
+  tmp = a
+  a = b
+  b = tmp
+  return a + b
+}
+
+fn push_twice(var xs: list, v: i32): i32 {
+  xs = [...xs, v, v * 2]
+  return xs.len
+}
+
+fn test_var_params(): record {
+  x = 10
+  y = 25
+  s = swap_vals(x, y)
+  arr = [1]
+  n1 = push_twice(arr, 5)
+  n2 = push_twice(arr, 9)
+  return { x: x, y: y, s: s, arr: arr, n1: n1, n2: n2 }
+}
+
+view run(): record = test_var_params()
+state ready { on go() -> done(test_var_params()) }
+final state done(r)
+`;
+  const { wasm, llvm } = runDual(src, "run");
+  const expected = { x: 25, y: 10, s: 35, arr: [1, 5, 10, 9, 18], n1: 3, n2: 5 };
   assert.deepEqual(wasm, expected);
   assert.deepEqual(llvm, expected);
 });

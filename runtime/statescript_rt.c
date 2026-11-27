@@ -35,6 +35,10 @@ static inline bool ss_is_rec_v(SsVal v) {
   return (v & SS_TAG_MASK) == SS_TAG_REC;
 }
 
+static inline bool ss_is_struct_v(SsVal v) {
+  return (v & SS_TAG_MASK) == SS_TAG_STRUCT;
+}
+
 static inline SsStr* ss_as_str(SsVal v) {
   return (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
 }
@@ -45,6 +49,10 @@ static inline SsList* ss_as_list(SsVal v) {
 
 static inline SsRec* ss_as_rec(SsVal v) {
   return (SsRec*)(uintptr_t)(v & SS_PTR_MASK);
+}
+
+static inline SsStruct* ss_as_struct(SsVal v) {
+  return (SsStruct*)(uintptr_t)(v & SS_PTR_MASK);
 }
 
 static inline SsVal ss_tag_ptr(uint64_t tag, const void* p) {
@@ -283,7 +291,7 @@ static const SsStr SS_TY_REC    = { 1, 6, SS_STR_ASCII | SS_STR_STATIC, 0u, "rec
 SsVal ss_type_of(SsVal v) {
   if (ss_is_num(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_NUM);
   if (ss_is_str(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_STR);
-  if (ss_is_rec_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_REC);
+  if (ss_is_rec_v(v) || ss_is_struct_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_REC);
   if (ss_is_list_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_LIST);
   if (ss_is_bool(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_BOOL);
   return ss_tag_ptr(SS_TAG_STR, &SS_TY_NULL);
@@ -1039,6 +1047,17 @@ static void sb_append_json(SsStrBuf* sb, SsVal v) {
       }
     }
     sb_append(sb, "}", 1);
+  } else if (ss_is_struct_v(v)) {
+    SsStruct* st = ss_as_struct(v);
+    const SsStructDesc* d = st->desc;
+    sb_append(sb, "{", 1);
+    for (uint32_t i = 0; i < d->nfields; i++) {
+      if (i > 0) sb_append(sb, ",", 1);
+      sb_append_json(sb, ss_tag_ptr(SS_TAG_STR, d->field_names[i]));
+      sb_append(sb, ":", 1);
+      sb_append_json(sb, st->fields[i]);
+    }
+    sb_append(sb, "}", 1);
   }
 }
 
@@ -1421,9 +1440,83 @@ SsVal ss_rec_del_dyn(SsRtHeader* h, SsVal rv, SsVal kv) {
   return ss_tag_ptr(SS_TAG_REC, dst);
 }
 
+/* ===================== Nominal Packed Structs ===================== */
+
+static inline int32_t ss_struct_find_slot_sstr(const SsStructDesc* d, const SsStr* key) {
+  for (uint32_t i = 0; i < d->nfields; i++) {
+    const SsStr* fn = d->field_names[i];
+    if (fn == key) return (int32_t)i;
+    if (fn->len == key->len && (fn->len == 0 || memcmp(fn->ptr, key->ptr, fn->len) == 0)) return (int32_t)i;
+  }
+  return -1;
+}
+
+static inline int32_t ss_struct_find_slot_lit(const SsStructDesc* d, const char* k, uint32_t klen) {
+  for (uint32_t i = 0; i < d->nfields; i++) {
+    const SsStr* fn = d->field_names[i];
+    if (fn->len == klen && (klen == 0 || memcmp(fn->ptr, k, klen) == 0)) return (int32_t)i;
+  }
+  return -1;
+}
+
+SsVal ss_struct_new(SsRtHeader* h, const SsStructDesc* desc) {
+  size_t sz = sizeof(SsStruct) + sizeof(SsVal) * (size_t)desc->nfields;
+  SsStruct* st = (SsStruct*)ss_arena_alloc(&h->arena, sz);
+  st->rc = 1;
+  st->flags = SS_STR_ARENA;
+  st->desc = desc;
+  for (uint32_t i = 0; i < desc->nfields; i++) st->fields[i] = SS_NULL;
+  return ss_tag_ptr(SS_TAG_STRUCT, st);
+}
+
+SsVal ss_struct_clone(SsRtHeader* h, SsVal sv) {
+  if (!ss_is_struct_v(sv)) return sv;
+  SsStruct* src = ss_as_struct(sv);
+  const SsStructDesc* desc = src->desc;
+  size_t sz = sizeof(SsStruct) + sizeof(SsVal) * (size_t)desc->nfields;
+  SsStruct* dst = (SsStruct*)ss_arena_alloc(&h->arena, sz);
+  dst->rc = 1;
+  dst->flags = SS_STR_ARENA;
+  dst->desc = desc;
+  if (desc->nfields > 0) memcpy(dst->fields, src->fields, sizeof(SsVal) * (size_t)desc->nfields);
+  return ss_tag_ptr(SS_TAG_STRUCT, dst);
+}
+
+SsVal ss_struct_set_sstr(SsRtHeader* h, SsVal sv, SsStr* key, SsVal val) {
+  (void)h;
+  if (!ss_is_struct_v(sv)) return sv;
+  SsStruct* st = ss_as_struct(sv);
+  int32_t idx = ss_struct_find_slot_sstr(st->desc, key);
+  if (idx >= 0) st->fields[idx] = val;
+  return sv;
+}
+
+int32_t ss_is_struct_desc(SsVal v, const SsStructDesc* desc) {
+  if (!ss_is_struct_v(v)) return 0;
+  return ss_as_struct(v)->desc == desc ? 1 : 0;
+}
+
+SsVal ss_with_clone(SsRtHeader* h, SsVal base) {
+  if (ss_is_struct_v(base)) return ss_struct_clone(h, base);
+  if (ss_is_rec_v(base)) return ss_tag_ptr(SS_TAG_REC, ss_rec_clone_arena(h, ss_as_rec(base)));
+  return ss_rec_new(h);
+}
+
+SsVal ss_with_set_sstr(SsRtHeader* h, SsVal obj, SsStr* key, SsVal val) {
+  if (ss_is_struct_v(obj)) return ss_struct_set_sstr(h, obj, key, val);
+  return ss_rec_set_sstr(h, obj, key, val);
+}
+
 SsVal ss_rec_merge(SsRtHeader* h, SsVal rv, SsVal src_v) {
-  if (!ss_is_rec_v(src_v)) return rv;
   SsRec* dst = ss_as_rec(rv);
+  if (ss_is_struct_v(src_v)) {
+    SsStruct* st = ss_as_struct(src_v);
+    for (uint32_t i = 0; i < st->desc->nfields; i++) {
+      ss_rec_put_inplace(h, dst, (SsStr*)st->desc->field_names[i], st->fields[i]);
+    }
+    return rv;
+  }
+  if (!ss_is_rec_v(src_v)) return rv;
   SsRec* src = ss_as_rec(src_v);
   for (uint32_t i = 0; i < src->cap; i++) {
     if (src->entries[i].state == 1) {
@@ -1434,26 +1527,34 @@ SsVal ss_rec_merge(SsRtHeader* h, SsVal rv, SsVal src_v) {
 }
 
 int32_t ss_is_record(SsVal v) {
-  return ss_is_rec_v(v) ? 1 : 0;
+  return (ss_is_rec_v(v) || ss_is_struct_v(v)) ? 1 : 0;
 }
 
 int32_t ss_has_prop_sstr(SsVal obj, SsStr* key) {
-  if (!ss_is_rec_v(obj)) return 0;
-  return ss_rec_find_sstr(ss_as_rec(obj), key) != NULL ? 1 : 0;
+  if (ss_is_rec_v(obj)) return ss_rec_find_sstr(ss_as_rec(obj), key) != NULL ? 1 : 0;
+  if (ss_is_struct_v(obj)) return ss_struct_find_slot_sstr(ss_as_struct(obj)->desc, key) >= 0 ? 1 : 0;
+  return 0;
 }
 
 int32_t ss_has_prop_h(SsVal obj, const char* k, uint32_t klen, uint32_t hash) {
-  if (!ss_is_rec_v(obj)) return 0;
-  return ss_rec_find(ss_as_rec(obj), k, klen, hash) != NULL ? 1 : 0;
+  if (ss_is_rec_v(obj)) return ss_rec_find(ss_as_rec(obj), k, klen, hash) != NULL ? 1 : 0;
+  if (ss_is_struct_v(obj)) return ss_struct_find_slot_lit(ss_as_struct(obj)->desc, k, klen) >= 0 ? 1 : 0;
+  return 0;
 }
 
 int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen) {
-  if (!ss_is_rec_v(obj)) return 0;
-  return ss_rec_find(ss_as_rec(obj), k, klen, fnv1a_32(k, klen)) != NULL ? 1 : 0;
+  if (ss_is_rec_v(obj)) return ss_rec_find(ss_as_rec(obj), k, klen, fnv1a_32(k, klen)) != NULL ? 1 : 0;
+  if (ss_is_struct_v(obj)) return ss_struct_find_slot_lit(ss_as_struct(obj)->desc, k, klen) >= 0 ? 1 : 0;
+  return 0;
 }
 
 SsVal ss_get_prop_sstr(SsRtHeader* h, SsVal obj, SsStr* key) {
   (void)h;
+  if (__builtin_expect(ss_is_struct_v(obj), 0)) {
+    SsStruct* st = ss_as_struct(obj);
+    int32_t idx = ss_struct_find_slot_sstr(st->desc, key);
+    return idx >= 0 ? st->fields[idx] : SS_NULL;
+  }
   if (__builtin_expect(ss_is_rec_v(obj), 1)) {
     SsRecEntry* e = ss_rec_find_sstr(ss_as_rec(obj), key);
     return e ? e->val : SS_NULL;
@@ -1466,6 +1567,11 @@ SsVal ss_get_prop_sstr(SsRtHeader* h, SsVal obj, SsStr* key) {
 
 SsVal ss_get_prop_h(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen, uint32_t hash) {
   (void)h;
+  if (__builtin_expect(ss_is_struct_v(obj), 0)) {
+    SsStruct* st = ss_as_struct(obj);
+    int32_t idx = ss_struct_find_slot_lit(st->desc, k, klen);
+    return idx >= 0 ? st->fields[idx] : SS_NULL;
+  }
   if (__builtin_expect(ss_is_rec_v(obj), 1)) {
     SsRecEntry* e = ss_rec_find(ss_as_rec(obj), k, klen, hash);
     return e ? e->val : SS_NULL;
@@ -1479,6 +1585,11 @@ SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen) {
   if (ss_is_null(obj)) return SS_NULL;
   if (klen == 3 && memcmp(k, "len", 3) == 0) return ss_box_f64((double)ss_val_len(obj));
   if (klen == 7 && memcmp(k, "byteLen", 7) == 0 && ss_is_str(obj)) return ss_box_f64((double)ss_as_str(obj)->len);
+  if (ss_is_struct_v(obj)) {
+    SsStruct* st = ss_as_struct(obj);
+    int32_t idx = ss_struct_find_slot_lit(st->desc, k, klen);
+    return idx >= 0 ? st->fields[idx] : SS_NULL;
+  }
   if (ss_is_rec_v(obj)) {
     SsRecEntry* e = ss_rec_find(ss_as_rec(obj), k, klen, fnv1a_32(k, klen));
     return e ? e->val : SS_NULL;
@@ -1521,6 +1632,12 @@ SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx_v) {
     if (i < 0 || (uint32_t)i >= s->len) return SS_NULL;
     return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, s->ptr + i, 1, s->flags & SS_STR_ASCII));
   }
+  if (ss_is_struct_v(obj)) {
+    SsStr* key = ss_val_to_sstr(h, idx_v);
+    SsStruct* st = ss_as_struct(obj);
+    int32_t idx = ss_struct_find_slot_sstr(st->desc, key);
+    return idx >= 0 ? st->fields[idx] : SS_NULL;
+  }
   if (ss_is_rec_v(obj)) {
     SsStr* key = ss_val_to_sstr(h, idx_v);
     SsRecEntry* e = ss_rec_find(ss_as_rec(obj), key->ptr, key->len, ss_str_hash(key));
@@ -1531,6 +1648,13 @@ SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx_v) {
 
 SsVal ss_rec_keys(SsRtHeader* h, SsVal obj) {
   SsVal out = ss_list_new(h);
+  if (ss_is_struct_v(obj)) {
+    SsStruct* st = ss_as_struct(obj);
+    for (uint32_t i = 0; i < st->desc->nfields; i++) {
+      ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, st->desc->field_names[i]));
+    }
+    return out;
+  }
   if (!ss_is_rec_v(obj)) return out;
   SsRec* r = ss_as_rec(obj);
   for (uint32_t i = 0; i < r->cap; i++) {
@@ -1541,6 +1665,13 @@ SsVal ss_rec_keys(SsRtHeader* h, SsVal obj) {
 
 SsVal ss_rec_values(SsRtHeader* h, SsVal obj) {
   SsVal out = ss_list_new(h);
+  if (ss_is_struct_v(obj)) {
+    SsStruct* st = ss_as_struct(obj);
+    for (uint32_t i = 0; i < st->desc->nfields; i++) {
+      ss_list_push(h, out, st->fields[i]);
+    }
+    return out;
+  }
   if (!ss_is_rec_v(obj)) return out;
   SsRec* r = ss_as_rec(obj);
   for (uint32_t i = 0; i < r->cap; i++) {
@@ -1551,6 +1682,16 @@ SsVal ss_rec_values(SsRtHeader* h, SsVal obj) {
 
 SsVal ss_rec_entries(SsRtHeader* h, SsVal obj) {
   SsVal out = ss_list_new(h);
+  if (ss_is_struct_v(obj)) {
+    SsStruct* st = ss_as_struct(obj);
+    for (uint32_t i = 0; i < st->desc->nfields; i++) {
+      SsVal ent = ss_rec_new(h);
+      ss_rec_set_lit(h, ent, "key", 3, ss_tag_ptr(SS_TAG_STR, st->desc->field_names[i]));
+      ss_rec_set_lit(h, ent, "value", 5, st->fields[i]);
+      ss_list_push(h, out, ent);
+    }
+    return out;
+  }
   if (!ss_is_rec_v(obj)) return out;
   SsRec* r = ss_as_rec(obj);
   for (uint32_t i = 0; i < r->cap; i++) {
@@ -1601,6 +1742,12 @@ static void ss_release(SsVal v) {
       }
       if (!(r->flags & SS_REC_INLINE)) free(r->entries);
       free(r);
+    }
+  } else if (ss_is_struct_v(v)) {
+    SsStruct* st = ss_as_struct(v);
+    if (!(st->flags & SS_STR_ARENA) && --st->rc == 0) {
+      for (uint32_t i = 0; i < st->desc->nfields; i++) ss_release(st->fields[i]);
+      free(st);
     }
   }
 }
@@ -1679,6 +1826,18 @@ SsVal ss_promote(SsRtHeader* h, SsVal v) {
       }
     }
     return ss_tag_ptr(SS_TAG_REC, hr);
+  }
+  if (ss_is_struct_v(v)) {
+    SsStruct* st = ss_as_struct(v);
+    if (!(st->flags & SS_STR_ARENA)) { st->rc++; return v; }
+    uint32_t nf = st->desc->nfields;
+    SsStruct* hs = (SsStruct*)malloc(sizeof(SsStruct) + sizeof(SsVal) * (size_t)nf);
+    if (!hs) abort();
+    hs->rc = 1;
+    hs->flags = 0;
+    hs->desc = st->desc;
+    for (uint32_t i = 0; i < nf; i++) hs->fields[i] = ss_promote(h, st->fields[i]);
+    return ss_tag_ptr(SS_TAG_STRUCT, hs);
   }
   return v;
 }
@@ -1852,6 +2011,7 @@ int32_t ss_val_len(SsVal v) {
   if (ss_is_str(v)) return (int32_t)ss_as_str(v)->len;
   if (ss_is_list_v(v)) return (int32_t)ss_as_list(v)->len;
   if (ss_is_rec_v(v)) return (int32_t)ss_as_rec(v)->len;
+  if (ss_is_struct_v(v)) return (int32_t)ss_as_struct(v)->desc->nfields;
   return 0;
 }
 
@@ -1871,6 +2031,15 @@ static bool ss_val_eq(SsVal a, SsVal b) {
     memcpy(&db, &b, sizeof(db));
     return da == db;
   }
+  if (ss_is_struct_v(a) && ss_is_struct_v(b)) {
+    SsStruct* sa = ss_as_struct(a);
+    SsStruct* sb = ss_as_struct(b);
+    if (sa->desc != sb->desc) return false;
+    for (uint32_t i = 0; i < sa->desc->nfields; i++) {
+      if (!ss_val_eq(sa->fields[i], sb->fields[i])) return false;
+    }
+    return true;
+  }
   return false;
 }
 
@@ -1885,6 +2054,10 @@ int32_t ss_val_has(SsRtHeader* h, SsVal obj, SsVal key) {
       if (ss_val_eq(l->items[i], key)) return 1;
     }
     return 0;
+  }
+  if (ss_is_struct_v(obj)) {
+    SsStr* ks = ss_val_to_sstr(h, key);
+    return ss_struct_find_slot_sstr(ss_as_struct(obj)->desc, ks) >= 0 ? 1 : 0;
   }
   if (ss_is_rec_v(obj)) {
     SsStr* ks = ss_val_to_sstr(h, key);
@@ -2320,7 +2493,7 @@ SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal targe
       SsVal out = ss_list_new(h);
       for (uint32_t i = 0; i < l->len; i++) {
         SsVal item = l->items[i];
-        if (!ss_is_rec_v(item)) { ss_list_push(h, out, item); continue; }
+        if (!ss_is_rec_v(item) && !ss_is_struct_v(item)) { ss_list_push(h, out, item); continue; }
         SsVal proj = ss_rec_new(h);
         for (uint32_t j = 0; j < n; j++) {
           SsStr* fk = ss_val_to_sstr(h, args->items[j]);

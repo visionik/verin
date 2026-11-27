@@ -50,6 +50,7 @@ export interface IrModule {
   stateArgFieldByName: Map<string, IrFieldSlot>;
   numericRootVars: Set<string>;
   numericFnNames: Set<string>;
+  enumNames: Set<string>;
   states: IrStateMeta[];
   events: Array<{ id: number; name: string }>;
   views: IrViewMeta[];
@@ -75,6 +76,7 @@ export function isExprNumericWith(
   expr: Expr,
   numericNames: Set<string>,
   numericFnNames: Set<string>,
+  enumNames?: Set<string>,
 ): boolean {
   switch (expr.kind) {
     case "int":
@@ -88,18 +90,20 @@ export function isExprNumericWith(
       if (expr.op === "-" || expr.op === "*" || expr.op === "/" || expr.op === "%") return true;
       if (expr.op === "+") {
         return (
-          isExprNumericWith(expr.left, numericNames, numericFnNames) &&
-          isExprNumericWith(expr.right, numericNames, numericFnNames)
+          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames) &&
+          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames)
         );
       }
       return false;
     case "ternary":
       return (
-        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames) &&
-        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames)
+        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames) &&
+        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames)
       );
     case "prop":
-      return expr.prop === "len" || expr.prop === "byteLen";
+      if (expr.prop === "len" || expr.prop === "byteLen") return true;
+      if (enumNames && expr.object.kind === "ident" && enumNames.has(expr.object.name)) return true;
+      return false;
     case "call":
       if (
         expr.callee.kind === "ident" &&
@@ -126,7 +130,7 @@ export function isExprNumericWith(
           (a) =>
             a.body.length > 0 &&
             a.body[a.body.length - 1].kind === "expr" &&
-            isExprNumericWith((a.body[a.body.length - 1] as { kind: "expr"; expr: Expr }).expr, numericNames, numericFnNames),
+            isExprNumericWith((a.body[a.body.length - 1] as { kind: "expr"; expr: Expr }).expr, numericNames, numericFnNames, enumNames),
         )
       );
     default:
@@ -254,6 +258,13 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
         break;
       case "record":
         for (const en of e.entries) scanExpr(en.value, inPureFn, blockId);
+        break;
+      case "struct_lit":
+        for (const f of e.entries) scanExpr(f.value, inPureFn, blockId);
+        break;
+      case "struct_with":
+        scanExpr(e.base, inPureFn, blockId);
+        for (const f of e.entries) scanExpr(f.value, inPureFn, blockId);
         break;
       case "prop":
         scanExpr(e.object, inPureFn, blockId);
@@ -492,6 +503,13 @@ export function inferBlockLocalTypes(
       case "record":
         for (const en of e.entries) scanExpr(en.value);
         break;
+      case "struct_lit":
+        for (const f of e.entries) scanExpr(f.value);
+        break;
+      case "struct_with":
+        scanExpr(e.base);
+        for (const f of e.entries) scanExpr(f.value);
+        break;
       case "prop":
         scanExpr(e.object);
         break;
@@ -562,7 +580,7 @@ export function inferBlockLocalTypes(
     changed = false;
     for (const [name, exprs] of assigned) {
       if (!numSet.has(name)) continue;
-      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames))) {
+      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames, ir.enumNames))) {
         numSet.delete(name);
         changed = true;
       }
@@ -582,12 +600,14 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
   const mode: ExecutionMode = options.mode ?? "safe";
   const fuelMetering: FuelMeteringMode = options.fuelMetering ?? (mode === "fast" ? "loops" : "full");
 
+  const enumNames = new Set<string>((checked.program.enums ?? []).map((e) => e.name));
+  const isNumRet = (t?: string) => !!t && (SCALAR_CAST_NAMES.has(t) || enumNames.has(t));
   const numericFnNames = new Set<string>(["int", "float", "len"]);
   for (const fn of checked.program.fns) {
-    if (fn.returnType === "int" || fn.returnType === "float") numericFnNames.add(fn.name);
+    if (isNumRet(fn.returnType)) numericFnNames.add(fn.name);
   }
   for (const vw of checked.program.views ?? []) {
-    if (vw.typeName === "int" || vw.typeName === "float") numericFnNames.add(vw.name);
+    if (isNumRet(vw.typeName)) numericFnNames.add(vw.name);
   }
 
   const numericRootVars = inferNumericRootVars(checked, numericFnNames);
@@ -669,13 +689,13 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     id,
     name: vw.name,
     params: vw.params.map((p) => ({ name: p.name, hasDefault: p.defaultExpr !== undefined })),
-    returnIrType: vw.typeName === "int" || vw.typeName === "float" ? "f64" : "val",
+    returnIrType: isNumRet(vw.typeName) ? "f64" : "val",
   }));
 
   const fns: IrFnMeta[] = checked.program.fns.map((fn) => ({
     name: fn.name,
     params: fn.params.map((p) => ({ name: p.name, hasDefault: p.defaultExpr !== undefined })),
-    returnIrType: fn.returnType === "int" || fn.returnType === "float" ? "f64" : "val",
+    returnIrType: isNumRet(fn.returnType) ? "f64" : "val",
   }));
 
   return {
@@ -691,6 +711,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     stateArgFieldByName,
     numericRootVars,
     numericFnNames,
+    enumNames,
     states,
     events,
     views,

@@ -3,6 +3,7 @@ import type {
   ConcurrentRegionDecl,
   ContractDecl,
   EdgeDefDecl,
+  EnumDecl,
   EventSig,
   Expr,
   FlowDecl,
@@ -35,6 +36,8 @@ import type {
   StateDecl,
   Stmt,
   StringPart,
+  StructDecl,
+  StructFieldDecl,
   TimerHandler,
   TraitDecl,
   TransitionTarget,
@@ -96,6 +99,8 @@ function emptyProgram(): Program {
   return {
     uses: [],
     imports: [],
+    enums: [],
+    structs: [],
     policies: [],
     traits: [],
     contracts: [],
@@ -229,6 +234,16 @@ class Parser {
             prog.uses.push(this.expect("ident").value);
           }
         }
+      } else if (this.isKeyword("enum") && this.peek(1).kind === "ident") {
+        const d = this.parseEnumDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.enums!.push(d);
+      } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
+        const d = this.parseStructDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.structs!.push(d);
       } else if (this.isKeyword("policy")) {
         const d = this.parsePolicyDecl();
         d.doc = pendingDoc;
@@ -445,7 +460,7 @@ class Parser {
     let returnType: string | undefined;
     if (this.check(":")) {
       this.advance();
-      returnType = this.expect("ident").value;
+      returnType = this.parseTypeName();
     }
     let body: Stmt[];
     if (this.check("=")) {
@@ -525,7 +540,7 @@ class Parser {
     let typeName: string | undefined;
     if (this.check(":")) {
       this.advance();
-      typeName = this.expect("ident").value;
+      typeName = this.parseTypeName();
     }
     let body: Stmt[];
     if (this.check("=")) {
@@ -903,13 +918,84 @@ class Parser {
     return entries;
   }
 
+  private parseTypeName(): string {
+    let prefix = "";
+    if (this.isKeyword("soa")) {
+      this.advance();
+      prefix = "soa ";
+    }
+    let name = this.expect("ident").value;
+    while (this.check("[") && this.peek(1).kind === "]") {
+      this.advance();
+      this.advance();
+      name += "[]";
+    }
+    if (this.check("?")) {
+      this.advance();
+      name += "?";
+    }
+    return prefix + name;
+  }
+
+  private parseEnumDecl(): EnumDecl {
+    const span = this.expectKeyword("enum").span;
+    const name = this.expect("ident").value;
+    let backingType: string | undefined;
+    if (this.check(":")) {
+      this.advance();
+      backingType = this.parseTypeName();
+    }
+    this.expect("{");
+    const variants: Array<{ name: string; value: number }> = [];
+    let nextVal = 0;
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      const vName = this.expect("ident").value;
+      let val = nextVal;
+      if (this.check("=")) {
+        this.advance();
+        const neg = this.check("-") ? (this.advance(), -1) : 1;
+        val = neg * Number(this.expect("int").value);
+      }
+      variants.push({ name: vName, value: val });
+      nextVal = val + 1;
+      if (this.check(",")) this.advance();
+      this.skipSeps();
+    }
+    this.expect("}");
+    return { name, backingType, variants, span };
+  }
+
+  private parseStructDecl(): StructDecl {
+    const span = this.expectKeyword("struct").span;
+    const name = this.expect("ident").value;
+    this.expect("{");
+    const fields: StructFieldDecl[] = [];
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      const fTok = this.expect("ident");
+      this.expect(":");
+      const typeName = this.parseTypeName();
+      let defaultExpr: Expr | undefined;
+      if (this.check("=")) {
+        this.advance();
+        defaultExpr = this.parseExpr();
+      }
+      fields.push({ name: fTok.value, typeName, defaultExpr, span: fTok.span });
+      if (this.check(",")) this.advance();
+      this.skipSeps();
+    }
+    this.expect("}");
+    return { name, fields, span };
+  }
+
   private parseInputDecl(): InputDecl {
     const span = this.expectKeyword("input").span;
     const name = this.expect("ident").value;
     let typeName: string | undefined;
     if (this.check(":")) {
       this.advance();
-      typeName = this.expect("ident").value;
+      typeName = this.parseTypeName();
     }
     let defaultExpr: Expr | undefined;
     if (this.check("=")) {
@@ -926,7 +1012,7 @@ class Parser {
     let typeName: string | undefined;
     if (this.check(":")) {
       this.advance();
-      typeName = this.expect("ident").value;
+      typeName = this.parseTypeName();
     }
     this.expect("=");
     const init = this.parseExpr();
@@ -938,18 +1024,23 @@ class Parser {
     this.expect("(");
     this.skipNewlines();
     while (!this.check(")") && !this.check("eof")) {
+      let mutable = false;
+      if (this.isKeyword("var") && this.peek(1).kind === "ident") {
+        this.advance();
+        mutable = true;
+      }
       const name = this.expect("ident").value;
       let typeName: string | undefined;
       if (this.check(":")) {
         this.advance();
-        typeName = this.expect("ident").value;
+        typeName = this.parseTypeName();
       }
       let defaultExpr: Expr | undefined;
       if (this.check("=")) {
         this.advance();
         defaultExpr = this.parseExpr();
       }
-      params.push({ name, typeName, defaultExpr });
+      params.push({ name, typeName, mutable: mutable || undefined, defaultExpr });
       this.skipNewlines();
       if (this.check(",")) {
         this.advance();
@@ -1477,15 +1568,22 @@ class Parser {
     if (
       t.kind === "ident" &&
       this.peek(1).kind === ":" &&
-      this.peek(2).kind === "ident" &&
-      this.peek(3).kind === "="
+      this.peek(2).kind === "ident"
     ) {
-      const name = this.advance().value;
-      this.advance(); // ':'
-      const typeName = this.advance().value;
-      this.advance(); // '='
-      const value = this.parseExpr();
-      return { kind: "assign", name, typeName, op: "=", value, span: t.span };
+      // Look ahead past optional `soa`, `[]`, `?` to verify `=` follows
+      let off = 2;
+      if (this.peek(off).kind === "ident" && this.peek(off).value === "soa" && this.peek(off + 1).kind === "ident") off++;
+      off++;
+      while (this.peek(off).kind === "[" && this.peek(off + 1).kind === "]") off += 2;
+      if (this.peek(off).kind === "?") off++;
+      if (this.peek(off).kind === "=") {
+        const name = this.advance().value;
+        this.advance(); // ':'
+        const typeName = this.parseTypeName();
+        this.advance(); // '='
+        const value = this.parseExpr();
+        return { kind: "assign", name, typeName, op: "=", value, span: t.span };
+      }
     }
 
     if (
@@ -1657,6 +1755,11 @@ class Parser {
         const namedArgs: Array<{ name: string; value: Expr }> = [];
         this.parseCallArgs(args, namedArgs);
         expr = { kind: "call", callee: expr, args, namedArgs, span };
+      } else if (this.isKeyword("with") && this.peek(1).kind === "{") {
+        const span = this.advance().span;
+        const rawEntries = this.parseRecordEntries();
+        const entries = rawEntries.filter((e) => !e.spread).map((e) => ({ key: e.key, value: e.value }));
+        expr = { kind: "struct_with", base: expr, entries, span };
       } else if (
         this.check("?") &&
         ["newline", ";", "}", ")", ",", "]", "|", "eof"].includes(this.peek(1).kind)
@@ -1890,6 +1993,13 @@ class Parser {
         const body = this.parseExpr();
         return { kind: "lambda", params: [param], body, span: t.span };
       }
+      // Nominal struct literal: `Token { kind: K, start, end }` (PascalCase name + `{`)
+      if (/^[A-Z]/.test(t.value) && this.peek(1).kind === "{") {
+        this.advance();
+        const rawEntries = this.parseRecordEntries();
+        const entries = rawEntries.filter((e) => !e.spread).map((e) => ({ key: e.key, value: e.value }));
+        return { kind: "struct_lit", structName: t.value, entries, span: t.span };
+      }
       this.advance();
       if (t.value === "true") return { kind: "bool", value: true, span: t.span };
       if (t.value === "false") return { kind: "bool", value: false, span: t.span };
@@ -2080,6 +2190,37 @@ class Parser {
       if (t.value === "true") return { kind: "literal", value: true, span: t.span };
       if (t.value === "false") return { kind: "literal", value: false, span: t.span };
       if (t.value === "null") return { kind: "literal", value: null, span: t.span };
+      // Enum variant pattern: `TokenKind.Keyword`
+      if (this.check(".") && this.peek(1).kind === "ident") {
+        this.advance();
+        const variant = this.expect("ident").value;
+        return { kind: "enum_variant", enumName: t.value, variant, span: t.span };
+      }
+      // Struct destructuring pattern: `Token { kind: TokenKind.Keyword, start }`
+      if (/^[A-Z]/.test(t.value) && this.check("{")) {
+        this.advance();
+        const fields: Array<{ key: string; pattern: MatchPattern }> = [];
+        this.skipNewlines();
+        while (!this.check("}") && !this.check("eof")) {
+          if (this.check("..")) {
+            this.advance();
+            this.skipNewlines();
+            if (this.check(",")) { this.advance(); this.skipNewlines(); }
+            break;
+          }
+          const keyTok = this.expect("ident");
+          if (this.check(":")) {
+            this.advance();
+            fields.push({ key: keyTok.value, pattern: this.parseMatchPattern() });
+          } else {
+            fields.push({ key: keyTok.value, pattern: { kind: "binding", name: keyTok.value, span: keyTok.span } });
+          }
+          this.skipNewlines();
+          if (this.check(",")) { this.advance(); this.skipNewlines(); } else { break; }
+        }
+        this.expect("}");
+        return { kind: "record", structName: t.value, fields, span: t.span };
+      }
       return { kind: "binding", name: t.value, span: t.span };
     }
 
