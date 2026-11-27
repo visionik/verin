@@ -930,7 +930,7 @@ function createRuntime(
     }
     return { u8: wasmBytesView, dv: wasmDv };
   };
-  const decodeLm = (ptr: number): unknown => {
+  const decodeLm = (ptr: number, rawTypedArrays = false): unknown => {
     const { u8, dv } = getLmView();
     const kind = dv.getInt32(ptr, true);
     if (kind === 1) {
@@ -938,10 +938,42 @@ function createRuntime(
       const len = dv.getInt32(ptr + 4, true);
       const ek = dv.getInt32(ptr + 12, true);
       const dp = dv.getInt32(ptr + 16, true);
+      const buf = wasmMemory.buffer;
+      // Rank 11: Fast TypedArray view over wasm.memory.buffer (zero-copy when rawTypedArrays=true, fast Array.from otherwise)
+      if (ek === 0) {
+        const view = u8.subarray(dp, dp + len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
+      if (ek === 1) {
+        const view = new Int8Array(buf, dp, len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
+      if (ek === 2 && (dp & 1) === 0) {
+        const view = new Uint16Array(buf, dp, len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
+      if (ek === 3 && (dp & 1) === 0) {
+        const view = new Int16Array(buf, dp, len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
+      if (ek === 4 && (dp & 3) === 0) {
+        const view = new Uint32Array(buf, dp, len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
+      if (ek === 5 && (dp & 3) === 0) {
+        const view = new Int32Array(buf, dp, len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
+      if (ek === 8 && (dp & 3) === 0) {
+        const view = new Float32Array(buf, dp, len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
+      if (ek === 9 && (dp & 7) === 0) {
+        const view = new Float64Array(buf, dp, len);
+        return rawTypedArrays ? view : Array.from(view);
+      }
       const out = new Array(len);
       switch (ek) {
-        case 0: for (let i = 0; i < len; i++) out[i] = u8[dp + i]; break;
-        case 1: for (let i = 0; i < len; i++) out[i] = dv.getInt8(dp + i); break;
         case 2: for (let i = 0; i < len; i++) out[i] = dv.getUint16(dp + i * 2, true); break;
         case 3: for (let i = 0; i < len; i++) out[i] = dv.getInt16(dp + i * 2, true); break;
         case 4: for (let i = 0; i < len; i++) out[i] = dv.getUint32(dp + i * 4, true); break;
@@ -959,6 +991,12 @@ function createRuntime(
       // StrBuilder: [0]=2, [4]=len, [8]=cap, [12]=dataPtr
       const len = dv.getInt32(ptr + 4, true);
       const dp = dv.getInt32(ptr + 12, true);
+      return decoder.decode(u8.subarray(dp, dp + len));
+    }
+    if (kind === 5) {
+      // Rank 9 LmStr: [0]=5, [4]=len, [8]=dataPtr, [12]=flags
+      const len = dv.getInt32(ptr + 4, true);
+      const dp = dv.getInt32(ptr + 8, true);
       return decoder.decode(u8.subarray(dp, dp + len));
     }
     if (kind === 3) {
@@ -2850,6 +2888,40 @@ function createRuntime(
     }
   };
 
+  // Rank 9: Allocate UTF-8 string directly into WASM linear memory as `LmStr` (kind=5) once at view entry!
+  const lmAllocFn = typeof exports.__lm_alloc === "function" ? (exports.__lm_alloc as (n: number) => number) : null;
+  const allocLmStr = (s: string): number => {
+    if (!lmAllocFn) return alloc(s);
+    const n = s.length;
+    // Fast ASCII check & write (zero TextEncoder overhead for ASCII strings!)
+    let ascii = true;
+    for (let i = 0; i < n; i++) {
+      if (s.charCodeAt(i) >= 0x80) { ascii = false; break; }
+    }
+    if (ascii) {
+      const hdr = lmAllocFn(16 + n);
+      const dp = hdr + 16;
+      const { u8, dv } = getLmView();
+      dv.setInt32(hdr, 5, true);
+      dv.setInt32(hdr + 4, n, true);
+      dv.setInt32(hdr + 8, dp, true);
+      dv.setInt32(hdr + 12, 1, true);
+      for (let i = 0; i < n; i++) u8[dp + i] = s.charCodeAt(i);
+      return (hdr | LM_TAG) | 0;
+    }
+    const enc = textEncoder.encode(s);
+    const blen = enc.length;
+    const hdr = lmAllocFn(16 + blen);
+    const dp = hdr + 16;
+    const { u8, dv } = getLmView();
+    dv.setInt32(hdr, 5, true);
+    dv.setInt32(hdr + 4, blen, true);
+    dv.setInt32(hdr + 8, dp, true);
+    dv.setInt32(hdr + 12, 0, true);
+    u8.set(enc, dp);
+    return (hdr | LM_TAG) | 0;
+  };
+
   // Rank 6: Pre-bind direct typed WASM view exports (`__v_<pSig>_<rSig>__<name>`) to skip JS args array & eval_view dispatch!
   const fastViewByName = new Map<string, { arity: number; invoke: (args: unknown[]) => unknown }>();
   for (const [expName, expVal] of Object.entries(exports)) {
@@ -2865,7 +2937,7 @@ function createRuntime(
     const fn = expVal as (...a: number[]) => number;
     const arity = pSig.length;
     const convArg = (c: string, v: unknown): number =>
-      c === "f" ? Number(v) : c === "b" ? (v ? 1 : 0) : alloc(v);
+      c === "f" ? Number(v) : c === "b" ? (v ? 1 : 0) : c === "s" && typeof v === "string" ? allocLmStr(v) : alloc(v);
     const convRet = (r: number): unknown =>
       rSig === "f" ? r : rSig === "b" ? r !== 0 : deref(r);
     let invoke: (args: unknown[]) => unknown;

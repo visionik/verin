@@ -64,12 +64,17 @@ const OP_I32_SHL = 0x74;
 const OP_I32_SHR_U = 0x76;
 const OP_I32_ROTL = 0x77;
 const OP_I32_ROTR = 0x78;
+const OP_F64_ABS = 0x99;
 const OP_F64_NEG = 0x9a;
+const OP_F64_CEIL = 0x9b;
+const OP_F64_FLOOR = 0x9c;
 const OP_F64_TRUNC = 0x9d;
 const OP_F64_ADD = 0xa0;
 const OP_F64_SUB = 0xa1;
 const OP_F64_MUL = 0xa2;
 const OP_F64_DIV = 0xa3;
+const OP_F64_MIN = 0xa4;
+const OP_F64_MAX = 0xa5;
 const OP_I32_WRAP_I64 = 0xa7;
 const OP_I64_TRUNC_F64_S = 0xb0;
 const OP_F64_CONVERT_I32_S = 0xb7;
@@ -256,6 +261,7 @@ function encodeSection(id: number, payload: number[]): number[] {
 
 class StringPool {
   private offsets = new Map<string, { ptr: number; len: number }>();
+  private lmStrHandles = new Map<string, number>();
   private chunks: number[] = [];
 
   intern(str: string): { ptr: number; len: number } {
@@ -267,6 +273,25 @@ class StringPool {
     const entry = { ptr, len: bytes.length };
     this.offsets.set(str, entry);
     return entry;
+  }
+
+  /** Rank 9: Static 16-byte LmStr (kind=5) header in WASM data section -> ZERO runtime str_const calls! */
+  internLmStr(str: string): number {
+    const existing = this.lmStrHandles.get(str);
+    if (existing !== undefined) return existing;
+    const { ptr, len } = this.intern(str);
+    while ((this.chunks.length & 3) !== 0) this.chunks.push(0);
+    const hdr = this.chunks.length;
+    const pushI32 = (v: number) => {
+      this.chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+    };
+    pushI32(5);   // kind = 5 (LmStr)
+    pushI32(len); // byteLen
+    pushI32(ptr); // dataPtr
+    pushI32(1);   // flags = static
+    const h = (hdr | LM_TAG) | 0;
+    this.lmStrHandles.set(str, h);
+    return h;
   }
 
   bytes(): number[] {
@@ -1294,6 +1319,21 @@ class FnBuilder {
           return;
         }
         if (this.tryEmitMathBitwiseAsF64(expr)) return;
+        // Hardware WASM f64 math intrinsics (ZERO JS call_host!)
+        if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math" && expr.namedArgs.length === 0) {
+          const mf = expr.callee.prop;
+          if (expr.args.length === 1 && (mf === "abs" || mf === "floor" || mf === "ceil" || mf === "trunc")) {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(mf === "abs" ? OP_F64_ABS : mf === "floor" ? OP_F64_FLOOR : mf === "ceil" ? OP_F64_CEIL : OP_F64_TRUNC);
+            return;
+          }
+          if (expr.args.length === 2 && (mf === "min" || mf === "max")) {
+            this.emitNumExpr(expr.args[0]);
+            this.emitNumExpr(expr.args[1]);
+            this.emit(mf === "min" ? OP_F64_MIN : OP_F64_MAX);
+            return;
+          }
+        }
         // Fast unboxed scalar cast when arg is already numeric (zero JS host call!)
         if (expr.callee.kind === "ident" && expr.args.length === 1 && expr.namedArgs.length === 0 && this.isKnownNumeric(expr.args[0])) {
           const cn = expr.callee.name;
@@ -1304,6 +1344,9 @@ class FnBuilder {
           if (cn === "int" || cn === "i64" || cn === "u64") {
             this.emitNumExpr(expr.args[0]);
             this.emit(OP_F64_TRUNC);
+            // Match LLVM i64 (fptosi+sitofp) and JS int(): integers have no -0.0
+            this.f64Const(0);
+            this.emit(OP_F64_ADD);
             return;
           }
           if (cn === "u32") {
@@ -1398,7 +1441,8 @@ class FnBuilder {
             this.emitExpr(expr.callee.object, false);
             if (expr.args.length === 1) this.emitExprAsI32(expr.args[0]);
             else this.i32Const(0);
-            this.call(FN.str_char_code);
+            if (this.lm) this.call(this.lm.str_byte);
+            else this.call(FN.str_char_code);
             this.emit(OP_F64_CONVERT_I32_S);
             return;
           }
@@ -1593,6 +1637,13 @@ class FnBuilder {
           else this.emit(OP_F64_NE);
           return;
         }
+        if (this.lm && (expr.op === "==" || expr.op === "!=")) {
+          this.emitExpr(expr.left, false);
+          this.emitExpr(expr.right, false);
+          this.call(this.lm.str_eq);
+          if (expr.op === "!=") this.emit(OP_I32_EQZ);
+          return;
+        }
         this.emitExpr(expr, false);
         this.call(FN.is_truthy);
         return;
@@ -1700,6 +1751,10 @@ class FnBuilder {
   }
 
   emitStrHandle(s: string): void {
+    if (this.lm) {
+      this.i32Const(this.pool.internLmStr(s));
+      return;
+    }
     this.pushStrPtrLen(s);
     this.call(FN.str_const);
   }
@@ -3610,6 +3665,17 @@ class FnBuilder {
         break;
       }
     }
+    if (this.lm && stage.kind === "verb" && stage.name === "sum" && stage.args.length === 0) {
+      const isDirectNumArr =
+        (left.kind === "ident" && this.localNumArrays.has(left.name)) ||
+        (left.kind === "prop" && left.object.kind === "ident" && this.localSoaType.has(left.object.name));
+      if (isDirectNumArr) {
+        this.emitExpr(left, false);
+        this.call(this.lm.tbuf_sum_f64);
+        this.call(FN.box_f64);
+        return true;
+      }
+    }
     const last = stages[stages.length - 1];
     const isScalarSink = last.name === "sum" || last.name === "count";
     if (stages.length < 2 && !isScalarSink) return false;
@@ -4341,11 +4407,17 @@ class FnBuilder {
       this.emit(OP_I32_EQ);
       this.emit(OP_IF, BLOCK_VOID);
       for (const s of group) {
-        this.i32Const(BIN_OP_CODES["=="]);
-        this.localGet(subjLocal);
-        this.emitStrHandle(s);
-        this.call(FN.bin_op);
-        this.call(FN.is_truthy);
+        if (this.lm) {
+          this.localGet(subjLocal);
+          this.i32Const(this.pool.internLmStr(s));
+          this.call(this.lm.str_eq);
+        } else {
+          this.i32Const(BIN_OP_CODES["=="]);
+          this.localGet(subjLocal);
+          this.emitStrHandle(s);
+          this.call(FN.bin_op);
+          this.call(FN.is_truthy);
+        }
         this.emit(OP_IF, BLOCK_VOID);
         this.i32Const(1);
         this.localSet(matched);
@@ -4509,12 +4581,10 @@ class FnBuilder {
         return;
       case "enum_variant": {
         const ev = this.resolveEnumConst(pat.enumName, pat.variant) ?? 0;
-        this.i32Const(BIN_OP_CODES["=="]);
         this.localGet(valLocal);
-        this.i64Const(BigInt(ev));
-        this.call(FN.int_const);
-        this.call(FN.bin_op);
-        this.call(FN.is_truthy);
+        this.call(FN.unbox_f64);
+        this.f64Const(ev);
+        this.emit(OP_F64_EQ);
         return;
       }
       case "range":
@@ -5002,20 +5072,6 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     userFnTypeIds.push(getType(paramAbis.map(abiToWasmVal), [abiToWasmVal(retAbi)]));
   });
 
-  // Register direct typed view functions (`__v_<pSig>_<rSig>__<name>`) to eliminate JS arg boxing & eval_view dispatch!
-  const viewDecls = checked.program.views ?? [];
-  const directViewInfos = viewDecls.map((vw, idx) => {
-    const funcIdx = baseIdx + 8 + checked.program.fns.length + idx;
-    const paramAbis: ValueAbi[] = vw.params.map((p) => typeToAbi(p.typeName));
-    const rawRetAbi = typeToAbi(vw.returnType);
-    const retAbi: ValueAbi = rawRetAbi !== "val" && !exprHasTryPropagateOrNullReturn(vw.body) ? rawRetAbi : "val";
-    const typeId = getType(paramAbis.map(abiToWasmVal), [abiToWasmVal(retAbi)]);
-    const sigChar = (a: ValueAbi) => (a === "num" ? "f" : a === "bool" ? "b" : "h");
-    const exportName = `__v_${paramAbis.map(sigChar).join("")}_${sigChar(retAbi)}__${vw.name}`;
-    return { vw, funcIdx, paramAbis, retAbi, typeId, exportName };
-  });
-  const directViewTypeIds = directViewInfos.map((dv) => dv.typeId);
-
   // Tree-shake WASM linear-memory runtime: emit only if the program actually uses v0.5 linear-memory features!
   const programUsesLm = (): boolean => {
     if ((checked.program.structs ?? []).length > 0) return true;
@@ -5031,6 +5087,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "call":
           if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes")) return true;
           if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && e.callee.prop === "builder") return true;
+          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode")) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
         case "binary": return checkE(e.left) || checkE(e.right);
         case "unary": case "try": case "try_propagate": case "spread": return checkE(e.expr);
@@ -5076,6 +5133,22 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   };
   const usesLm = programUsesLm();
 
+  // Register direct typed view functions (`__v_<pSig>_<rSig>__<name>`) to eliminate JS arg boxing & eval_view dispatch!
+  const viewDecls = checked.program.views ?? [];
+  const directViewInfos = viewDecls.map((vw, idx) => {
+    const funcIdx = baseIdx + 8 + checked.program.fns.length + idx;
+    const paramAbis: ValueAbi[] = vw.params.map((p) => typeToAbi(p.typeName));
+    const rawRetAbi = typeToAbi(vw.returnType);
+    const retAbi: ValueAbi = rawRetAbi !== "val" && !exprHasTryPropagateOrNullReturn(vw.body) ? rawRetAbi : "val";
+    const typeId = getType(paramAbis.map(abiToWasmVal), [abiToWasmVal(retAbi)]);
+    const sigChar = (a: ValueAbi, typeName?: string) =>
+      a === "num" ? "f" : a === "bool" ? "b" : usesLm && typeName?.trim() === "str" ? "s" : "h";
+    const pSig = vw.params.map((p, i) => sigChar(paramAbis[i], p.typeName)).join("");
+    const exportName = `__v_${pSig}_${sigChar(retAbi)}__${vw.name}`;
+    return { vw, funcIdx, paramAbis, retAbi, typeId, exportName };
+  });
+  const directViewTypeIds = directViewInfos.map((dv) => dv.typeId);
+
   // Global indices: K+1 = `$var_sp`, K+2 = `$heap_ptr` (bump allocator for WASM linear memory!)
   const varSpGlobalIdx = 1 + numericRootNames.length;
   const heapPtrGlobalIdx = 2 + numericRootNames.length;
@@ -5091,6 +5164,8 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         get_index: FN.get_index,
         list_push: FN.list_push,
         str_slice3: FN.str_slice3,
+        str_char_code: FN.str_char_code,
+        bin_op: FN.bin_op,
         lm_copy_bytes: FN.lm_copy_bytes,
         lm_str_from_mem: FN.lm_str_from_mem,
         lm_host_index_set: FN.lm_host_index_set,
@@ -5472,6 +5547,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     { name: "check_eventually", kind: 0x00, idx: baseIdx + 5 },
     { name: "migrate_state", kind: 0x00, idx: baseIdx + 6 },
     { name: "eval_view", kind: 0x00, idx: baseIdx + 7 },
+    ...(lm.fns ? [{ name: "__lm_alloc", kind: 0x00, idx: lm.fns.alloc }] : []),
     ...directViewInfos.map((dv) => ({ name: dv.exportName, kind: 0x00, idx: dv.funcIdx })),
   ];
   const exportPayload = [...uleb(exports.length)];

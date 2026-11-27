@@ -81,6 +81,36 @@ function llvmBodyHasTryPropagateOrNullReturn(stmts: Stmt[]): boolean {
 interface LlvmUserFnAbi {
   paramAbis: LlvmParamAbi[];
   retAbi: LlvmRetAbi;
+  retStruct?: string; // Rank 13: register-returned small struct name (<= 8 fields)
+}
+
+class AutoStructPool {
+  private byShape = new Map<string, { sym: string; fields: string[] }>();
+  private list: Array<{ sym: string; fields: string[] }> = [];
+
+  intern(fields: string[]): string {
+    const key = fields.join("\0");
+    const hit = this.byShape.get(key);
+    if (hit) return hit.sym;
+    const sym = `@ss_arec_desc_${this.list.length}`;
+    const entry = { sym, fields };
+    this.byShape.set(key, entry);
+    this.list.push(entry);
+    return sym;
+  }
+
+  emitGlobals(strings: LlvmStringPool): string[] {
+    const out: string[] = [];
+    const recName = strings.intern("Record");
+    for (let i = 0; i < this.list.length; i++) {
+      const e = this.list[i];
+      const arrSym = `@ss_arec_fields_${i}`;
+      const fPtrs = e.fields.map((f) => `ptr ${strings.intern(f).sstrSym}`);
+      out.push(`${arrSym} = private unnamed_addr constant [${e.fields.length} x ptr] [ ${fPtrs.join(", ")} ], align 8`);
+      out.push(`${e.sym} = private unnamed_addr constant %SsStructDesc { ptr ${recName.sym}, i32 ${recName.byteLen}, i32 ${e.fields.length}, ptr ${arrSym} }, align 8`);
+    }
+    return out;
+  }
 }
 
 function fnv1a32(bytes: Uint8Array): number {
@@ -177,6 +207,7 @@ class LlvmStringPool {
 class LlvmFnBuilder {
   private ir: IrModule;
   private strings: LlvmStringPool;
+  private autoStructs: AutoStructPool;
   private allocas: string[] = [];
   private body: string[] = [];
   private tmpId = 0;
@@ -184,9 +215,11 @@ class LlvmFnBuilder {
   private terminated = false;
   private inUserFn: boolean;
   private returnType: "void" | "i32" | "i64" | "double" | "i1";
-  private localSlots = new Map<string, { ptr: string; ty: "f64" | "i1" | "val" }>();
+  private returnStructName?: string;
+  private localSlots = new Map<string, { ptr: string; ty: "f64" | "u32" | "i1" | "val" | "sval"; structName?: string }>();
   private numericLocalNames = new Set<string>();
   private localNumArrayElem = new Map<string, string>();
+  private localStackArrays = new Map<string, { ptr: string; len: number; elemType: string; irTy: string; align: number }>();
   private localCursors = new Set<string>();
   private userFnNames: Set<string>;
   private userFnAbis: Map<string, LlvmUserFnAbi>;
@@ -208,10 +241,14 @@ class LlvmFnBuilder {
     returnType: "void" | "i32" | "i64" | "double" | "i1",
     inUserFn = false,
     userFnAbis: Map<string, LlvmUserFnAbi> = new Map(),
+    autoStructs: AutoStructPool = new AutoStructPool(),
+    returnStructName?: string,
   ) {
     this.ir = ir;
     this.strings = strings;
+    this.autoStructs = autoStructs;
     this.returnType = returnType;
+    this.returnStructName = returnStructName;
     this.inUserFn = inUserFn;
     this.userFnNames = new Set(ir.fns.map((f) => f.name));
     this.userFnAbis = userFnAbis;
@@ -300,6 +337,7 @@ class LlvmFnBuilder {
     this.localSlots.clear();
     this.numericLocalNames.clear();
     this.localNumArrayElem.clear();
+    this.localStackArrays.clear();
     this.localCursors.clear();
     this.aliasedLocals.clear();
     this.localStructType.clear();
@@ -435,9 +473,125 @@ class LlvmFnBuilder {
         if (only) this.localStructType.set(name, only);
       }
     }
+    // Rank 10: Track locals explicitly typed `u32` (pure i32 SSA register, zero double round-trips!)
+    const u32TypedNames = new Set<string>();
+    const scanU32 = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign" && s.typeName?.trim() === "u32") u32TypedNames.add(s.name);
+        else if (s.kind === "if") { scanU32(s.thenBranch); scanU32(s.elseBranch); }
+        else if (s.kind === "for") scanU32(s.body);
+      }
+    };
+    scanU32(stmts);
+
+    // Rank 12: Detect non-escaping small fixed-size local typed arrays (stack `alloca [N x T]`!)
+    const stackArrCandidates = new Map<string, { len: number; elemType: string }>();
+    const stackArrCount = new Map<string, number>();
+    const stackArrEscaped = new Set<string>(paramNames);
+    const markEscapeExpr = (e: Expr, allowSafeIdent?: string) => {
+      switch (e.kind) {
+        case "ident":
+          if (e.name !== allowSafeIdent) stackArrEscaped.add(e.name);
+          break;
+        case "index":
+          if (e.index.kind === "range") {
+            markEscapeExpr(e.object);
+            markEscapeExpr(e.index.start);
+            markEscapeExpr(e.index.end);
+          } else {
+            // Safe read: `arr[idx]`
+            if (e.object.kind !== "ident") markEscapeExpr(e.object);
+            markEscapeExpr(e.index);
+          }
+          break;
+        case "prop":
+          if (e.prop === "len" && e.object.kind === "ident") {
+            // Safe read: `arr.len`
+          } else {
+            markEscapeExpr(e.object);
+          }
+          break;
+        case "binary": markEscapeExpr(e.left); markEscapeExpr(e.right); break;
+        case "unary": case "try": case "try_propagate": case "spread": markEscapeExpr(e.expr); break;
+        case "ternary": markEscapeExpr(e.cond); markEscapeExpr(e.thenExpr); markEscapeExpr(e.elseExpr); break;
+        case "call": markEscapeExpr(e.callee); for (const a of e.args) markEscapeExpr(a); for (const na of e.namedArgs) markEscapeExpr(na.value); break;
+        case "list": for (const it of e.items) markEscapeExpr(it); break;
+        case "record": for (const en of e.entries) markEscapeExpr(en.value); break;
+        case "struct_lit": for (const f of e.entries) markEscapeExpr(f.value); break;
+        case "struct_with": markEscapeExpr(e.base); for (const f of e.entries) markEscapeExpr(f.value); break;
+        case "typed_array":
+          if (e.sizeExpr) markEscapeExpr(e.sizeExpr);
+          if (e.fillExpr) markEscapeExpr(e.fillExpr);
+          if (e.capExpr) markEscapeExpr(e.capExpr);
+          break;
+        case "range": markEscapeExpr(e.start); markEscapeExpr(e.end); break;
+        case "string": case "shell": for (const p of e.parts) if (p.kind === "expr") markEscapeExpr(p.expr); break;
+        case "pipe": markEscapeExpr(e.left); if (e.stage.kind === "lambda") markEscapeExpr(e.stage.body); else if (e.stage.kind === "verb") for (const a of e.stage.args) markEscapeExpr(a); break;
+        case "match": markEscapeExpr(e.subject); for (const a of e.arms) { if (a.guard) markEscapeExpr(a.guard); scanStackEscape(a.body); } break;
+        case "lambda": markEscapeExpr(e.body); break;
+        case "transact": case "try_block": case "with_ctx": case "within": case "cd": scanStackEscape(e.body); break;
+        default: break;
+      }
+    };
+    const scanStackEscape = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign") {
+          stackArrCount.set(s.name, (stackArrCount.get(s.name) ?? 0) + 1);
+          if (
+            s.op === "=" &&
+            !this.lookupDurable(s.name) &&
+            s.value.kind === "typed_array" &&
+            !s.value.soa &&
+            !s.value.capExpr &&
+            s.value.sizeExpr?.kind === "int" &&
+            Number.isInteger(s.value.sizeExpr.value) &&
+            s.value.sizeExpr.value >= 1 &&
+            s.value.sizeExpr.value <= 256 &&
+            ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(s.value.elemType)
+          ) {
+            stackArrCandidates.set(s.name, { len: s.value.sizeExpr.value, elemType: s.value.elemType });
+            if (s.value.fillExpr) markEscapeExpr(s.value.fillExpr);
+          } else {
+            stackArrEscaped.add(s.name);
+            markEscapeExpr(s.value);
+          }
+        } else if (s.kind === "index_assign") {
+          if (s.op !== "=" || s.target.kind !== "ident") markEscapeExpr(s.target);
+          markEscapeExpr(s.index);
+          markEscapeExpr(s.value);
+        } else if (s.kind === "if") { markEscapeExpr(s.cond); scanStackEscape(s.thenBranch); scanStackEscape(s.elseBranch); }
+        else if (s.kind === "for") { markEscapeExpr(s.iterable); scanStackEscape(s.body); }
+        else if (s.kind === "return") { if (s.value) markEscapeExpr(s.value); }
+        else if (s.kind === "expr") { markEscapeExpr(s.expr); }
+        else if (s.kind === "emit") { for (const a of s.args) markEscapeExpr(a); }
+        else if (s.kind === "transition") { for (const a of s.target.args) markEscapeExpr(a); }
+        else if (s.kind === "defer") { scanStackEscape(s.body); }
+      }
+    };
+    scanStackEscape(stmts);
+    const stackIrMap: Record<string, { irTy: string; align: number }> = {
+      u8: { irTy: "i8", align: 1 }, i8: { irTy: "i8", align: 1 },
+      u16: { irTy: "i16", align: 2 }, i16: { irTy: "i16", align: 2 },
+      u32: { irTy: "i32", align: 4 }, i32: { irTy: "i32", align: 4 },
+      u64: { irTy: "i64", align: 8 }, i64: { irTy: "i64", align: 8 },
+      f32: { irTy: "float", align: 4 }, f64: { irTy: "double", align: 8 },
+    };
+    for (const [name, info] of stackArrCandidates) {
+      if (stackArrEscaped.has(name) || (stackArrCount.get(name) ?? 0) !== 1) continue;
+      const spec = stackIrMap[info.elemType]!;
+      const ptr = this.fresh(`sarr_${sanitizeSym(name)}_`);
+      this.allocas.push(`  ${ptr} = alloca [${info.len} x ${spec.irTy}], align ${Math.max(spec.align, 8)}`);
+      this.localStackArrays.set(name, { ptr, len: info.len, elemType: info.elemType, irTy: spec.irTy, align: spec.align });
+    }
+
     for (const [name, ty] of localTypes) {
-      if (this.localSlots.has(name)) continue;
-      if (ty === "f64") {
+      if (this.localSlots.has(name) || this.localStackArrays.has(name)) continue;
+      if (ty === "f64" && u32TypedNames.has(name)) {
+        const slot = this.allocaSlot("i32", `u_${sanitizeSym(name)}_`);
+        this.emit(`store i32 0, ptr ${slot}, align 4`);
+        this.localSlots.set(name, { ptr: slot, ty: "u32" });
+        this.numericLocalNames.add(name);
+      } else if (ty === "f64") {
         const slot = this.allocaSlot("double", `f_${sanitizeSym(name)}_`);
         this.emit(`store double 0.0, ptr ${slot}, align 8`);
         this.localSlots.set(name, { ptr: slot, ty: "f64" });
@@ -458,9 +612,44 @@ class LlvmFnBuilder {
     this.localSoaType.clear();
   }
 
-  private numPipeSubjects: string[] = [];
+  private u32PipeSubjects: string[] = [];
 
+  /** Rank 10: Keep bitwise/wrapping/u32 expressions in pure LLVM `i32` SSA registers (zero double round-trips!). */
   private emitExprAsU32(e: Expr): string {
+    if (e.kind === "int") {
+      return String((Math.trunc(e.value) >>> 0) | 0);
+    }
+    if (e.kind === "subject" && this.u32PipeSubjects.length > 0) {
+      return this.u32PipeSubjects[this.u32PipeSubjects.length - 1];
+    }
+    if (e.kind === "ident") {
+      const loc = this.localSlots.get(e.name);
+      if (loc && loc.ty === "u32") {
+        const r = this.fresh("u32");
+        this.emit(`${r} = load i32, ptr ${loc.ptr}, align 4`);
+        return r;
+      }
+    }
+    if (e.kind === "call") {
+      if (e.callee.kind === "ident" && (e.callee.name === "u32" || e.callee.name === "i32") && e.args.length === 1) {
+        return this.emitExprAsU32(e.args[0]);
+      }
+      if (
+        this.isNonCapMethodCall(e) &&
+        (e.callee.prop === "charCode" || (e.callee.prop === "byte" && !(e.callee.object.kind === "prop" && ["push", "peek", "next"].includes(e.callee.object.prop)))) &&
+        e.args.length <= 1
+      ) {
+        const obj = this.emitExpr(e.callee.object);
+        const pos = e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0";
+        return this.emitInlineStrByteI32(obj, pos);
+      }
+      const bw = this.tryEmitBitwiseCallI32(e);
+      if (bw !== null) return bw;
+    }
+    if (e.kind === "pipe") {
+      const bw = this.tryEmitPipeBitwiseI32(e.left, e.stage);
+      if (bw !== null) return bw;
+    }
     const da = this.emitNumExpr(e);
     const a64 = this.fresh("a64");
     const a32 = this.fresh("a32");
@@ -469,14 +658,13 @@ class LlvmFnBuilder {
     return a32;
   }
 
-  private emitBitwiseOpLlvm(op: string, emitA: () => string, emitB?: () => string): string | null {
+  private emitBitwiseOpI32(op: string, emitA: () => string, emitB?: () => string): string | null {
     const isBin = ["band", "bor", "bxor", "shl", "bshl", "shr", "bshr", "rotl", "rotr", "imul", "uadd",
       "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(op);
     if (isBin && emitB) {
       const a = emitA();
       const b = emitB();
       const r = this.fresh("bw");
-      const d = this.fresh("bwd");
       if (op === "band") this.emit(`${r} = and i32 ${a}, ${b}`);
       else if (op === "bor") this.emit(`${r} = or i32 ${a}, ${b}`);
       else if (op === "bxor") this.emit(`${r} = xor i32 ${a}, ${b}`);
@@ -503,30 +691,27 @@ class LlvmFnBuilder {
       } else if (op === "clamp.sub") {
         this.emit(`${r} = call i32 @llvm.usub.sat.i32(i32 ${a}, i32 ${b})`);
       }
-      this.emit(`${d} = uitofp i32 ${r} to double`);
-      return d;
+      return r;
     }
     if (["bnot", "popcnt", "clz", "ctz", "bswap"].includes(op)) {
       const a = emitA();
       const r = this.fresh("bw");
-      const d = this.fresh("bwd");
       if (op === "bnot") this.emit(`${r} = xor i32 ${a}, -1`);
       else if (op === "popcnt") this.emit(`${r} = call i32 @llvm.ctpop.i32(i32 ${a})`);
       else if (op === "clz") this.emit(`${r} = call i32 @llvm.ctlz.i32(i32 ${a}, i1 false)`);
       else if (op === "ctz") this.emit(`${r} = call i32 @llvm.cttz.i32(i32 ${a}, i1 false)`);
       else this.emit(`${r} = call i32 @llvm.bswap.i32(i32 ${a})`);
-      this.emit(`${d} = uitofp i32 ${r} to double`);
-      return d;
+      return r;
     }
     return null;
   }
 
-  private tryEmitBitwiseCallNum(expr: Extract<Expr, { kind: "call" }>): string | null {
+  private tryEmitBitwiseCallI32(expr: Extract<Expr, { kind: "call" }>): string | null {
     if (expr.namedArgs.length > 0) return null;
     if (expr.callee.kind === "subject_prop") {
       const subj: Expr = { kind: "subject", span: expr.span };
-      if (expr.args.length === 0) return this.emitBitwiseOpLlvm(expr.callee.prop, () => this.emitExprAsU32(subj));
-      if (expr.args.length === 1) return this.emitBitwiseOpLlvm(expr.callee.prop, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+      if (expr.args.length === 0) return this.emitBitwiseOpI32(expr.callee.prop, () => this.emitExprAsU32(subj));
+      if (expr.args.length === 1) return this.emitBitwiseOpI32(expr.callee.prop, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
     }
     if (
       expr.callee.kind === "prop" &&
@@ -535,7 +720,7 @@ class LlvmFnBuilder {
       expr.args.length === 1
     ) {
       const subj: Expr = { kind: "subject", span: expr.span };
-      return this.emitBitwiseOpLlvm(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+      return this.emitBitwiseOpI32(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
     }
     if (
       expr.callee.kind === "prop" &&
@@ -544,37 +729,46 @@ class LlvmFnBuilder {
       expr.args.length === 1
     ) {
       const recv = expr.callee.object.object;
-      return this.emitBitwiseOpLlvm(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+      return this.emitBitwiseOpI32(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
     }
     if (expr.callee.kind === "prop" && this.isNonCapMethodCall(expr)) {
       const op = expr.callee.prop;
       const recv = expr.callee.object;
-      if (expr.args.length === 0) return this.emitBitwiseOpLlvm(op, () => this.emitExprAsU32(recv));
-      if (expr.args.length === 1) return this.emitBitwiseOpLlvm(op, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+      if (expr.args.length === 0) return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv));
+      if (expr.args.length === 1) return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
     }
     return null;
   }
 
-  private tryEmitPipeBitwiseNum(left: Expr, stage: PipeStage): string | null {
+  private tryEmitPipeBitwiseI32(left: Expr, stage: PipeStage): string | null {
     if (stage.kind !== "verb" || stage.namedArgs.length > 0) return null;
     const op = stage.name;
     const isUn = ["bnot", "popcnt", "clz", "ctz", "bswap"].includes(op) && stage.args.length === 0;
     const isBin = ["band", "bor", "bxor", "shl", "shr", "rotl", "rotr", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(op) && stage.args.length === 1;
     if (!isUn && !isBin) return null;
-    const subjD = this.emitNumExpr(left);
-    this.numPipeSubjects.push(subjD);
-    const emitSubjU32 = () => {
-      const a64 = this.fresh("ps64");
-      const a32 = this.fresh("ps32");
-      this.emit(`${a64} = fptosi double ${subjD} to i64`);
-      this.emit(`${a32} = trunc i64 ${a64} to i32`);
-      return a32;
-    };
+    const subjU32 = this.emitExprAsU32(left);
+    this.u32PipeSubjects.push(subjU32);
     const res = isUn
-      ? this.emitBitwiseOpLlvm(op, emitSubjU32)
-      : this.emitBitwiseOpLlvm(op, emitSubjU32, () => this.emitExprAsU32(stage.args[0]));
-    this.numPipeSubjects.pop();
+      ? this.emitBitwiseOpI32(op, () => subjU32)
+      : this.emitBitwiseOpI32(op, () => subjU32, () => this.emitExprAsU32(stage.args[0]));
+    this.u32PipeSubjects.pop();
     return res;
+  }
+
+  private tryEmitBitwiseCallNum(expr: Extract<Expr, { kind: "call" }>): string | null {
+    const r = this.tryEmitBitwiseCallI32(expr);
+    if (r === null) return null;
+    const d = this.fresh("bwd");
+    this.emit(`${d} = uitofp i32 ${r} to double`);
+    return d;
+  }
+
+  private tryEmitPipeBitwiseNum(left: Expr, stage: PipeStage): string | null {
+    const r = this.tryEmitPipeBitwiseI32(left, stage);
+    if (r === null) return null;
+    const d = this.fresh("bwd");
+    this.emit(`${d} = uitofp i32 ${r} to double`);
+    return d;
   }
 
   private lookupDurable(name: string): IrFieldSlot | undefined {
@@ -1143,6 +1337,13 @@ class LlvmFnBuilder {
             this.emit(`${r} = load double, ptr ${loc.ptr}, align 8`);
             return r;
           }
+          if (loc.ty === "u32") {
+            const u = this.fresh("u");
+            const r = this.fresh("ud");
+            this.emit(`${u} = load i32, ptr ${loc.ptr}, align 4`);
+            this.emit(`${r} = uitofp i32 ${u} to double`);
+            return r;
+          }
           const v = this.fresh("v");
           const d = this.fresh("d");
           this.emit(`${v} = load i64, ptr ${loc.ptr}, align 8`);
@@ -1170,6 +1371,39 @@ class LlvmFnBuilder {
       }
       case "index":
         if (expr.index.kind !== "range" && expr.object.kind === "ident") {
+          const sa = this.localStackArrays.get(expr.object.name);
+          if (sa) {
+            const idx = this.emitI32Expr(expr.index);
+            const inb = this.fresh("sa_ok");
+            const inbLbl = this.freshLabel("sa_inb");
+            const doneLbl = this.freshLabel("sa_done");
+            const slot = this.allocaSlot("double", "sa_r_");
+            this.emit(`store double 0.0, ptr ${slot}, align 8`);
+            this.emit(`${inb} = icmp ult i32 ${idx}, ${sa.len}`);
+            this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+            this.label(inbLbl);
+            const ep = this.fresh("sa_ep");
+            const lv = this.fresh("sa_lv");
+            this.emit(`${ep} = getelementptr inbounds [${sa.len} x ${sa.irTy}], ptr ${sa.ptr}, i32 0, i32 ${idx}`);
+            this.emit(`${lv} = load ${sa.irTy}, ptr ${ep}, align ${sa.align}`);
+            if (sa.elemType === "f64") {
+              this.emit(`store double ${lv}, ptr ${slot}, align 8`);
+            } else if (sa.elemType === "f32") {
+              const dv = this.fresh("sa_dv");
+              this.emit(`${dv} = fpext float ${lv} to double`);
+              this.emit(`store double ${dv}, ptr ${slot}, align 8`);
+            } else {
+              const conv = sa.elemType.startsWith("u") ? "uitofp" : "sitofp";
+              const dv = this.fresh("sa_dv");
+              this.emit(`${dv} = ${conv} ${sa.irTy} ${lv} to double`);
+              this.emit(`store double ${dv}, ptr ${slot}, align 8`);
+            }
+            this.emitTerm(`br label %${doneLbl}`);
+            this.label(doneLbl);
+            const out = this.fresh("sa_out");
+            this.emit(`${out} = load double, ptr ${slot}, align 8`);
+            return out;
+          }
           const elemType = this.localNumArrayElem.get(expr.object.name);
           if (elemType) {
             const obj = this.emitExpr(expr.object);
@@ -1182,6 +1416,9 @@ class LlvmFnBuilder {
         if (expr.object.kind === "ident") {
           const ev = this.resolveEnumConst(expr.object.name, expr.prop);
           if (ev !== undefined) return llvmDouble(ev);
+          if (expr.prop === "len" && this.localStackArrays.has(expr.object.name)) {
+            return llvmDouble(this.localStackArrays.get(expr.object.name)!.len);
+          }
           if (expr.prop === "pos" && this.localCursors.has(expr.object.name)) {
             const obj = this.emitExpr(expr.object);
             const pos = this.emitInlineCursorPosI32(obj);
@@ -1260,8 +1497,10 @@ class LlvmFnBuilder {
         }
         break;
       case "subject":
-        if (this.numPipeSubjects.length > 0) {
-          return this.numPipeSubjects[this.numPipeSubjects.length - 1];
+        if (this.u32PipeSubjects.length > 0) {
+          const d = this.fresh("sud");
+          this.emit(`${d} = uitofp i32 ${this.u32PipeSubjects[this.u32PipeSubjects.length - 1]} to double`);
+          return d;
         }
         break;
       case "pipe": {
@@ -1860,6 +2099,15 @@ class LlvmFnBuilder {
             this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
             return b;
           }
+          if (loc.ty === "u32") {
+            const u = this.fresh("u");
+            const d = this.fresh("ud");
+            const b = this.fresh("ubx");
+            this.emit(`${u} = load i32, ptr ${loc.ptr}, align 4`);
+            this.emit(`${d} = uitofp i32 ${u} to double`);
+            this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+            return b;
+          }
           if (loc.ty === "i1") {
             const b = this.fresh("bi");
             this.emit(`${b} = load i1, ptr ${loc.ptr}, align 1`);
@@ -1925,16 +2173,34 @@ class LlvmFnBuilder {
       }
       case "record": {
         const hasSpread = expr.entries.some((e) => e.spread);
-        if (!hasSpread && (expr.entries.length === 2 || expr.entries.length === 3 || expr.entries.length === 4)) {
-          const kv: string[] = [];
+        // Rank 15: Auto-struct shape inference for closed literal records (zero hash table!)
+        if (!hasSpread && expr.entries.length >= 1) {
+          const seen = new Set<string>();
+          let allUnique = true;
+          const keys: string[] = [];
           for (const en of expr.entries) {
-            const { sstrSym } = this.strings.intern(en.key);
-            const val = this.emitExpr(en.value);
-            kv.push(`ptr ${sstrSym}, i64 ${val}`);
+            if (seen.has(en.key)) { allUnique = false; break; }
+            seen.add(en.key);
+            keys.push(en.key);
           }
-          const r = this.fresh("rec");
-          this.emit(`${r} = call i64 @ss_rec_make${expr.entries.length}(ptr %m, ${kv.join(", ")})`);
-          return r;
+          if (allUnique) {
+            const descSym = this.autoStructs.intern(keys);
+            const sv = this.fresh("ast");
+            this.emit(`${sv} = call i64 @ss_struct_new(ptr %m, ptr ${descSym})`);
+            const raw = this.fresh("ast_raw");
+            const sp = this.fresh("ast_p");
+            const fp0 = this.fresh("ast_f0");
+            this.emit(`${raw} = and i64 ${sv}, 281474976710655`);
+            this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+            this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+            for (let i = 0; i < expr.entries.length; i++) {
+              const val = this.emitExpr(expr.entries[i].value);
+              const slotP = this.fresh("ast_fp");
+              this.emit(`${slotP} = getelementptr inbounds i64, ptr ${fp0}, i32 ${i}`);
+              this.emit(`store i64 ${val}, ptr ${slotP}, align 8`);
+            }
+            return sv;
+          }
         }
         const cap = !hasSpread && expr.entries.length <= 2 ? 4 : !hasSpread && expr.entries.length <= 5 ? 8 : 16;
         const r = this.fresh("rec");
@@ -2058,6 +2324,10 @@ class LlvmFnBuilder {
             return out;
           }
         }
+        if (expr.object.kind === "ident" && expr.prop === "len" && this.localStackArrays.has(expr.object.name)) {
+          const boxed = llvmBoxedDoubleConst(this.localStackArrays.get(expr.object.name)!.len);
+          if (boxed !== null) return boxed;
+        }
         const obj = this.emitExpr(expr.object);
         if (expr.prop === "len") {
           const targetObj = (expr.object.kind === "ident" && this.localSoaType.has(expr.object.name))
@@ -2126,6 +2396,12 @@ class LlvmFnBuilder {
         return r;
       }
       case "index": {
+        if (expr.object.kind === "ident" && this.localStackArrays.has(expr.object.name) && expr.index.kind !== "range") {
+          const d = this.emitNumExpr(expr);
+          const b = this.fresh("sab");
+          this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+          return b;
+        }
         // SoA row access: `nodes[i]` -> reconstructs packed Struct from parallel columns!
         if (expr.object.kind === "ident" && this.localSoaType.has(expr.object.name) && expr.index.kind !== "range") {
           const decl = this.structDecls.get(this.localSoaType.get(expr.object.name)!)!;
@@ -3907,9 +4183,68 @@ class LlvmFnBuilder {
   emitStmt(stmt: Stmt): void {
     switch (stmt.kind) {
       case "assign": {
+        const sa = this.localStackArrays.get(stmt.name);
+        if (sa && stmt.op === "=" && stmt.value.kind === "typed_array") {
+          // Rank 12: Zero-init or fill-init stack-allocated fixed array (ZERO arena allocation!)
+          if (stmt.value.fillExpr) {
+            const fv = this.emitNumExpr(stmt.value.fillExpr);
+            const idxSlot = this.allocaSlot("i32", "saf_i_");
+            this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
+            const hLbl = this.freshLabel("saf_h");
+            const bLbl = this.freshLabel("saf_b");
+            const eLbl = this.freshLabel("saf_e");
+            this.emitTerm(`br label %${hLbl}`);
+            this.label(hLbl);
+            const ci = this.fresh("saf_c");
+            const cmp = this.fresh("saf_cmp");
+            this.emit(`${ci} = load i32, ptr ${idxSlot}, align 4`);
+            this.emit(`${cmp} = icmp slt i32 ${ci}, ${sa.len}`);
+            this.emitTerm(`br i1 ${cmp}, label %${bLbl}, label %${eLbl}`);
+            this.label(bLbl);
+            const ep = this.fresh("saf_ep");
+            this.emit(`${ep} = getelementptr inbounds [${sa.len} x ${sa.irTy}], ptr ${sa.ptr}, i32 0, i32 ${ci}`);
+            if (sa.elemType === "f64") {
+              this.emit(`store double ${fv}, ptr ${ep}, align 8`);
+            } else if (sa.elemType === "f32") {
+              const f32v = this.fresh("saf_f32");
+              this.emit(`${f32v} = fptrunc double ${fv} to float`);
+              this.emit(`store float ${f32v}, ptr ${ep}, align 4`);
+            } else if (sa.elemType === "i64" || sa.elemType === "u64") {
+              const i64v = this.fresh("saf_i64");
+              this.emit(`${i64v} = ${sa.elemType === "u64" ? "fptoui" : "fptosi"} double ${fv} to i64`);
+              this.emit(`store i64 ${i64v}, ptr ${ep}, align 8`);
+            } else {
+              const i64v = this.fresh("saf_i64");
+              const tr = this.fresh("saf_tr");
+              this.emit(`${i64v} = fptosi double ${fv} to i64`);
+              this.emit(`${tr} = trunc i64 ${i64v} to ${sa.irTy}`);
+              this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
+            }
+            const ni = this.fresh("saf_n");
+            this.emit(`${ni} = add nsw i32 ${ci}, 1`);
+            this.emit(`store i32 ${ni}, ptr ${idxSlot}, align 4`);
+            this.emitTerm(`br label %${hLbl}`);
+            this.label(eLbl);
+          } else {
+            this.emit(`store [${sa.len} x ${sa.irTy}] zeroinitializer, ptr ${sa.ptr}, align ${Math.max(sa.align, 8)}`);
+          }
+          return;
+        }
         const loc = this.localSlots.get(stmt.name);
         if (loc) {
-          if (loc.ty === "f64") {
+          if (loc.ty === "u32") {
+            if (stmt.op === "=") {
+              const u = this.emitExprAsU32(stmt.value);
+              this.emit(`store i32 ${u}, ptr ${loc.ptr}, align 4`);
+            } else {
+              const cur = this.fresh("uc");
+              const rhs = this.emitExprAsU32(stmt.value);
+              const nxt = this.fresh("un");
+              this.emit(`${cur} = load i32, ptr ${loc.ptr}, align 4`);
+              this.emit(`${nxt} = ${stmt.op === "+=" ? "add" : "sub"} i32 ${cur}, ${rhs}`);
+              this.emit(`store i32 ${nxt}, ptr ${loc.ptr}, align 4`);
+            }
+          } else if (loc.ty === "f64") {
             if (stmt.op === "=") {
               const d = this.emitNumExpr(stmt.value);
               this.emit(`store double ${d}, ptr ${loc.ptr}, align 8`);
@@ -4093,6 +4428,41 @@ class LlvmFnBuilder {
         return;
       }
       case "index_assign": {
+        if (stmt.op === "=" && stmt.target.kind === "ident") {
+          const sa = this.localStackArrays.get(stmt.target.name);
+          if (sa) {
+            const idx = this.emitI32Expr(stmt.index);
+            const valD = this.emitNumExpr(stmt.value);
+            const inb = this.fresh("sas_ok");
+            const inbLbl = this.freshLabel("sas_inb");
+            const doneLbl = this.freshLabel("sas_done");
+            this.emit(`${inb} = icmp ult i32 ${idx}, ${sa.len}`);
+            this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+            this.label(inbLbl);
+            const ep = this.fresh("sas_ep");
+            this.emit(`${ep} = getelementptr inbounds [${sa.len} x ${sa.irTy}], ptr ${sa.ptr}, i32 0, i32 ${idx}`);
+            if (sa.elemType === "f64") {
+              this.emit(`store double ${valD}, ptr ${ep}, align 8`);
+            } else if (sa.elemType === "f32") {
+              const fv = this.fresh("sas_f32");
+              this.emit(`${fv} = fptrunc double ${valD} to float`);
+              this.emit(`store float ${fv}, ptr ${ep}, align 4`);
+            } else if (sa.elemType === "i64" || sa.elemType === "u64") {
+              const iv = this.fresh("sas_i64");
+              this.emit(`${iv} = ${sa.elemType === "u64" ? "fptoui" : "fptosi"} double ${valD} to i64`);
+              this.emit(`store i64 ${iv}, ptr ${ep}, align 8`);
+            } else {
+              const iv64 = this.fresh("sas_i64");
+              const tr = this.fresh("sas_tr");
+              this.emit(`${iv64} = fptosi double ${valD} to i64`);
+              this.emit(`${tr} = trunc i64 ${iv64} to ${sa.irTy}`);
+              this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
+            }
+            this.emitTerm(`br label %${doneLbl}`);
+            this.label(doneLbl);
+            return;
+          }
+        }
         const obj = this.emitExpr(stmt.target);
         const idx = this.emitI32Expr(stmt.index);
         if (stmt.op === "=") {
@@ -4519,6 +4889,7 @@ class LlvmFnBuilder {
 export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {}): string {
   const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
   const strings = new LlvmStringPool();
+  const autoStructs = new AutoStructPool();
   const fnsOut: string[] = [];
 
   // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1 params & returns + `alwaysinline`!)
@@ -4590,7 +4961,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   for (const fn of checked.program.fns) {
     const abi = userFnAbis.get(fn.name)!;
     const llRet: "double" | "i1" | "i64" = abi.retAbi === "f64" ? "double" : abi.retAbi === "i1" ? "i1" : "i64";
-    const b = new LlvmFnBuilder(ir, strings, llRet, true, userFnAbis);
+    const b = new LlvmFnBuilder(ir, strings, llRet, true, userFnAbis, autoStructs);
     const paramRegs = fn.params.map((p, idx) => ({
       name: p.name,
       reg: `%arg${idx}`,
@@ -4639,7 +5010,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 2. ss_machine_init(ptr %m)
   {
-    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis);
+    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs);
     for (const inp of checked.program.inputs) {
       const slot = ir.inputFieldByName.get(inp.name)!;
       const p = b.emitFieldPtr(slot.structFieldIdx);
@@ -4678,7 +5049,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 3. ss_machine_enter_state(ptr %m, i32 %state_id)
   {
-    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis);
+    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs);
     const doneLbl = b.freshLabel("enter_done");
     const stateLabels = checked.states.map((st) => b.freshLabel(`enter_${sanitizeSym(st.name)}`));
     const cases = checked.states.map((st, idx) => `    i32 ${idx}, label %${stateLabels[idx]}`).join("\n");
@@ -4704,7 +5075,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 4. ss_machine_exit_state(ptr %m, i32 %state_id)
   {
-    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis);
+    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs);
     const doneLbl = b.freshLabel("exit_done");
     const stateLabels = checked.states.map((st) => b.freshLabel(`exit_${sanitizeSym(st.name)}`));
     const cases = checked.states.map((st, idx) => `    i32 ${idx}, label %${stateLabels[idx]}`).join("\n");
@@ -4721,7 +5092,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 5. ss_machine_handle_event(ptr %m, i32 %state_id, i32 %event_id) -> i32 (1=handled, 0=refused)
   {
-    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis);
+    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs);
     const refusedLbl = b.freshLabel("ev_refused");
     const stateLabels = checked.states.map((st) => b.freshLabel(`on_${sanitizeSym(st.name)}`));
     const cases = checked.states.map((st, idx) => `    i32 ${idx}, label %${stateLabels[idx]}`).join("\n");
@@ -4788,7 +5159,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 6. ss_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed)
   {
-    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis);
+    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs);
     const allSafety = [...checked.program.invariants, ...checked.program.ensures];
     allSafety.forEach((inv, idx) => {
       const ok = b.emitBoolExpr(inv);
@@ -4806,8 +5177,47 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   }
 
   // 7. ss_machine_eval_view(ptr %m, i32 %view_id, ptr %args, i32 %argc) -> i64
+  //    + Rank 13: direct typed C view entrypoints `ss_view_<name>(ptr %m, ...)`!
+  for (const vw of checked.program.views ?? []) {
+    const pAbis = vw.params.map((p) => typeToParamAbi(p));
+    const rAbi = typeToRetAbi(vw.returnType, vw.body);
+    const llRet: "double" | "i1" | "i64" = rAbi === "f64" ? "double" : rAbi === "i1" ? "i1" : "i64";
+    const vb = new LlvmFnBuilder(ir, strings, llRet, true, userFnAbis, autoStructs);
+    const pRegs = vw.params.map((p, i) => ({
+      name: p.name,
+      reg: `%arg${i}`,
+      typeName: p.typeName,
+      abi: pAbis[i],
+    }));
+    vb.bindLocals(pRegs, vw.body);
+    const rSlot = vb.allocaSlot(llRet, "dv_r_");
+    if (llRet === "double") vb.emit(`store double 0.0, ptr ${rSlot}, align 8`);
+    else if (llRet === "i1") vb.emit(`store i1 false, ptr ${rSlot}, align 1`);
+    else vb.emit(`store i64 ${SS_NULL}, ptr ${rSlot}, align 8`);
+    for (let i = 0; i < vw.body.length; i++) {
+      if (vb.isTerminated()) break;
+      const st = vw.body[i];
+      if (i === vw.body.length - 1 && st.kind === "expr") {
+        if (llRet === "double") vb.emit(`store double ${vb.emitNumExpr(st.expr)}, ptr ${rSlot}, align 8`);
+        else if (llRet === "i1") vb.emit(`store i1 ${vb.emitBoolExpr(st.expr)}, ptr ${rSlot}, align 1`);
+        else vb.emit(`store i64 ${vb.emitExpr(st.expr)}, ptr ${rSlot}, align 8`);
+      } else {
+        vb.emitStmt(st);
+      }
+    }
+    if (!vb.isTerminated()) {
+      const rv = vb.fresh("dvr");
+      vb.emit(`${rv} = load ${llRet}, ptr ${rSlot}, align ${llRet === "i1" ? 1 : 8}`);
+      vb.emitTerm(`ret ${llRet} ${rv}`);
+    }
+    const sigParams = [
+      "ptr noalias %m",
+      ...vw.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
+    ].join(", ");
+    fnsOut.push(vb.finish(`define ${llRet} @ss_view_${sanitizeSym(vw.name)}(${sigParams})`));
+  }
   {
-    const b = new LlvmFnBuilder(ir, strings, "i64", true, userFnAbis);
+    const b = new LlvmFnBuilder(ir, strings, "i64", true, userFnAbis, autoStructs);
     const viewDecls = checked.program.views ?? [];
     const defLbl = b.freshLabel("view_none");
     if (viewDecls.length > 0) {
@@ -5109,6 +5519,8 @@ entry:
     );
   }
 
+  const autoStructGlobals = autoStructs.emitGlobals(strings);
+
   const headerLines = [
     `; StateScript LLVM IR (opaque pointers, version=${ir.version}, mode=${ir.mode}, fuel=${ir.fuelMetering})`,
     options.targetTriple ? `target triple = "${options.targetTriple}"` : `; target triple = native host`,
@@ -5125,6 +5537,7 @@ entry:
     ``,
     ...strings.emitGlobals(),
     ...structDescGlobals,
+    ...autoStructGlobals,
     ``,
     `; External C11 runtime & LLVM intrinsics (inlined under clang -O3 -flto=full)`,
     `declare ptr @calloc(i64, i64)`,
@@ -5352,6 +5765,19 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     `void ss_machine_start(SsMachine* m);`,
     `int32_t ss_machine_step_fast(SsMachine* m, int32_t event_id, const SsVal* args, int32_t argc);`,
     `SsVal ss_machine_eval_view(SsMachine* m, int32_t view_id, const SsVal* args, int32_t argc);`,
+    ...((checked.program.views ?? []).map((vw) => {
+      const enumNames = new Set((checked.program.enums ?? []).map((e) => e.name));
+      const cTy = (t?: string): string => {
+        if (!t) return "SsVal";
+        const c = t.trim();
+        if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNames.has(c)) return "double";
+        if (c === "bool") return "bool";
+        return "SsVal";
+      };
+      const retC = llvmBodyHasTryPropagateOrNullReturn(vw.body) ? "SsVal" : cTy(vw.returnType);
+      const paramsC = ["SsMachine* m", ...vw.params.map((p) => `${cTy(p.typeName)} ${sanitizeSym(p.name)}`)].join(", ");
+      return `${retC} ss_view_${sanitizeSym(vw.name)}(${paramsC});`;
+    })),
     `SsVal ss_machine_snapshot_json(SsMachine* m);`,
     `int32_t ss_machine_check_invariants(SsMachine* m);`,
     `void ss_machine_free(SsMachine* m);`,

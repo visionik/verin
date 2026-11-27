@@ -1412,7 +1412,24 @@ SsVal ss_rec_new(SsRtHeader* h) {
   return ss_tag_ptr(SS_TAG_REC, ss_rec_alloc_arena(h, 8));
 }
 
+static SsRec* ss_struct_to_rec_arena(SsRtHeader* h, SsVal sv) {
+  SsStruct* st = ss_as_struct(sv);
+  uint32_t nf = st->desc->nfields;
+  uint32_t cap = 8u;
+  while (cap < nf * 2u) cap <<= 1u;
+  SsRec* dst = ss_rec_alloc_arena(h, cap);
+  for (uint32_t i = 0; i < nf; i++) {
+    ss_rec_put_inplace(h, dst, (SsStr*)st->desc->field_names[i], st->fields[i]);
+  }
+  return dst;
+}
+
 SsVal ss_rec_set_sstr(SsRtHeader* h, SsVal rv, SsStr* ks, SsVal val) {
+  if (ss_is_struct_v(rv)) {
+    SsRec* dst = ss_struct_to_rec_arena(h, rv);
+    ss_rec_put_inplace(h, dst, ks, val);
+    return ss_tag_ptr(SS_TAG_REC, dst);
+  }
   ss_rec_put_inplace(h, ss_as_rec(rv), ks, val);
   return rv;
 }
@@ -1443,6 +1460,11 @@ static SsRec* ss_rec_clone_arena(SsRtHeader* h, SsRec* src) {
 
 SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rv, SsVal kv, SsVal val) {
   SsStr* key = ss_val_to_sstr(h, kv);
+  if (ss_is_struct_v(rv)) {
+    SsRec* dst = ss_struct_to_rec_arena(h, rv);
+    if (!is_proto_key(key->ptr, key->len)) ss_rec_put_inplace(h, dst, key, val);
+    return ss_tag_ptr(SS_TAG_REC, dst);
+  }
   SsRec* src = ss_is_rec_v(rv) ? ss_as_rec(rv) : NULL;
   if (is_proto_key(key->ptr, key->len)) {
     return ss_tag_ptr(SS_TAG_REC, ss_rec_clone_arena(h, src));
@@ -1455,10 +1477,15 @@ SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rv, SsVal kv, SsVal val) {
 
 SsVal ss_rec_del_dyn(SsRtHeader* h, SsVal rv, SsVal kv) {
   SsStr* key = ss_val_to_sstr(h, kv);
-  SsRec* src = ss_is_rec_v(rv) ? ss_as_rec(rv) : NULL;
-  SsRec* dst = (src && src->rc == 1 && (src->flags & SS_STR_ARENA) && !(src->flags & SS_REC_FLAT))
-                   ? src
-                   : ss_rec_clone_arena(h, src);
+  SsRec* dst;
+  if (ss_is_struct_v(rv)) {
+    dst = ss_struct_to_rec_arena(h, rv);
+  } else {
+    SsRec* src = ss_is_rec_v(rv) ? ss_as_rec(rv) : NULL;
+    dst = (src && src->rc == 1 && (src->flags & SS_STR_ARENA) && !(src->flags & SS_REC_FLAT))
+              ? src
+              : ss_rec_clone_arena(h, src);
+  }
   SsRecEntry* e = ss_rec_find(dst, key->ptr, key->len, ss_str_hash(key));
   if (e) {
     e->state = 2;
