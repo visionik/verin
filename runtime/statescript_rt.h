@@ -43,6 +43,9 @@ typedef uint64_t SsVal;
 #define SS_REC_INLINE  16u
 #define SS_STR_BUILDER 32u
 #define SS_TBUF_SLICE  64u
+#define SS_TBUF_BITSET 128u
+#define SS_REC_MAP     256u
+#define SS_REC_LRU     512u
 
 typedef struct SsStr {
   uint32_t rc;
@@ -408,6 +411,45 @@ void ss_transition(SsRtHeader* h, int32_t target_id, SsVal args_list);
 void ss_finish(SsRtHeader* h, int32_t final_id, SsVal result);
 SsVal ss_math_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal args_list);
 SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal target, SsVal args_list);
+
+/* v0.6 S2 Pure Core & Modern Crypto Direct Entrypoints */
+SsVal ss_map_new(SsRtHeader* h, int32_t cap, int32_t lru_cap);
+void ss_map_cow_durable(SsRtHeader* h, SsVal* slot);
+SsVal ss_bitset_new(SsRtHeader* h, int32_t nbits);
+int32_t ss_bytes_find(SsRtHeader* h, SsVal bv, int32_t needle, int32_t from);
+int32_t ss_bytes_find_last(SsRtHeader* h, SsVal bv, int32_t needle);
+int32_t ss_bytes_find_bytes(SsRtHeader* h, SsVal bv, SsVal subv, int32_t from);
+int32_t ss_bytes_find_any(SsRtHeader* h, SsVal bv, SsVal setv, int32_t from);
+int32_t ss_bytes_count(SsRtHeader* h, SsVal bv, int32_t needle);
+int32_t ss_bytes_eq(SsRtHeader* h, SsVal av, SsVal bv);
+int32_t ss_bytes_cmp(SsRtHeader* h, SsVal av, SsVal bv);
+int32_t ss_bytes_starts(SsRtHeader* h, SsVal bv, SsVal pfxv);
+int32_t ss_bytes_ends(SsRtHeader* h, SsVal bv, SsVal sfxv);
+SsVal ss_bytes_xor(SsRtHeader* h, SsVal bv, SsVal maskv);
+double ss_bytes_crc32(SsRtHeader* h, SsVal bv);
+double ss_bytes_crc32c(SsRtHeader* h, SsVal bv);
+double ss_bytes_xxhash32(SsRtHeader* h, SsVal bv, uint32_t seed);
+int32_t ss_u8_is_digit(int32_t b);
+int32_t ss_u8_is_hex(int32_t b);
+int32_t ss_u8_is_alpha(int32_t b);
+int32_t ss_u8_is_alnum(int32_t b);
+int32_t ss_u8_is_ws(int32_t b);
+int32_t ss_u8_is_ascii(int32_t b);
+SsVal ss_cursor_take_digits(SsRtHeader* h, SsVal cv);
+SsVal ss_cursor_take_ident(SsRtHeader* h, SsVal cv);
+SsVal ss_cursor_take_until_any(SsRtHeader* h, SsVal cv, SsVal setv);
+int32_t ss_cursor_skip_while_in(SsRtHeader* h, SsVal cv, SsVal setv);
+SsVal ss_cursor_read_u64_dec(SsVal cv);
+SsVal ss_cursor_read_u64_hex(SsVal cv);
+SsVal ss_cursor_read_uleb128(SsVal cv);
+SsVal ss_cursor_read_zigzag(SsVal cv);
+SsVal ss_cursor_read_bits(SsVal cv, int32_t nbits);
+SsVal ss_tbuf_push_uleb128(SsRtHeader* h, SsVal tv, double val);
+SsVal ss_tbuf_push_zigzag(SsRtHeader* h, SsVal tv, double val);
+int32_t ss_glob_match(SsRtHeader* h, SsVal patv, SsVal txtv);
+int32_t ss_ip_cidr_has(SsRtHeader* h, SsVal cidrv, SsVal addrv);
+int32_t ss_ip_is_loopback(SsRtHeader* h, SsVal addrv);
+int32_t ss_tbuf_bsearch_val(SsVal tv, double target);
 
 /* Formatting / debug */
 void ss_val_print(SsVal v);

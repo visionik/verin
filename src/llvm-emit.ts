@@ -15,6 +15,7 @@ export interface EmitLlvmOptions extends EmitWasmOptions {
 const CAP_NAMESPACES = new Set([
   "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
+  "map", "glob", "path", "ip",
 ]);
 
 const SS_NULL = "18444492273895866368";   // 0xfff8000000000000ULL
@@ -3135,7 +3136,7 @@ class LlvmFnBuilder {
         this.emit(`${c} = icmp ne i32 ${t}, 0`);
         return this.emitBoxBool(c);
       }
-      if (name === "type_of" && expr.args.length >= 1) {
+      if (name === "type_of" && expr.args.length >= 1 && !this.userFnNames.has("type_of")) {
         const v = this.emitExpr(expr.args[0]);
         const r = this.fresh("ty");
         this.emit(`${r} = call i64 @ss_type_of(i64 ${v})`);
@@ -3269,23 +3270,72 @@ class LlvmFnBuilder {
       this.emit(`${r} = call i64 @ss_cursor_new(ptr %m, i64 ${inp})`);
       return r;
     }
+    // v0.6 `bitset(nbits)` packed durable u64[] BitSet constructor
+    if (expr.callee.kind === "ident" && expr.callee.name === "bitset") {
+      const n = expr.args.length >= 1 ? this.emitI32Expr(expr.args[0]) : "64";
+      const r = this.fresh("bs");
+      this.emit(`${r} = call i64 @ss_bitset_new(ptr %m, i32 ${n})`);
+      return r;
+    }
 
-    // Native capability calls (`pty.*`, `clock.*`, `rand.*`, `crypto.*`, `fs.*`, etc.)
+    // Native capability & pure namespace calls (`pty.*`, `clock.*`, `rand.*`, `crypto.*`, `bytes.*`, `map.*`, `glob.*`, `path.*`, `ip.*`, etc.)
+    const extractChain = (e: Expr): string[] | null => {
+      if (e.kind === "ident") return [e.name];
+      if (e.kind === "prop") {
+        const b = extractChain(e.object);
+        return b ? [...b, e.prop] : null;
+      }
+      return null;
+    };
+    const capChain = extractChain(expr.callee);
     if (
-      expr.callee.kind === "prop" &&
-      expr.callee.object.kind === "ident" &&
-      CAP_NAMESPACES.has(expr.callee.object.name) &&
-      expr.callee.object.name !== "math" &&
-      !this.isShadowedLocalOrDurable(expr.callee.object.name)
+      capChain &&
+      capChain.length >= 2 &&
+      CAP_NAMESPACES.has(capChain[0]) &&
+      capChain[0] !== "math" &&
+      !this.isShadowedLocalOrDurable(capChain[0])
     ) {
+      const ns = capChain[0];
+      const fn = capChain.slice(1).join(".");
+      // Zero-alloc direct LLVM fast paths for hot pure S2 ops!
+      if (ns === "glob" && fn === "match" && expr.args.length === 2) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const a1 = this.emitExpr(expr.args[1]);
+        const c = this.fresh("gm"); const b = this.fresh("gmb");
+        this.emit(`${c} = call i32 @ss_glob_match(ptr %m, i64 ${a0}, i64 ${a1})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (ns === "ip" && fn === "cidr.has" && expr.args.length === 2) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const a1 = this.emitExpr(expr.args[1]);
+        const c = this.fresh("ic"); const b = this.fresh("icb");
+        this.emit(`${c} = call i32 @ss_ip_cidr_has(ptr %m, i64 ${a0}, i64 ${a1})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (ns === "ip" && fn === "is.loopback" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const c = this.fresh("il"); const b = this.fresh("ilb");
+        this.emit(`${c} = call i32 @ss_ip_is_loopback(ptr %m, i64 ${a0})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
       const argsL = this.fresh("cargs");
       this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      if (ns === "map" && (fn === "new" || fn === "lru") && expr.args.length === 0) {
+        const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value;
+        if (capArg) {
+          const av = this.emitExpr(capArg);
+          this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        }
+      }
       for (const a of expr.args) {
         const av = this.emitExpr(a);
         this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
       }
-      const nsStr = this.strings.intern(expr.callee.object.name);
-      const fnStr = this.strings.intern(expr.callee.prop);
+      const nsStr = this.strings.intern(ns);
+      const fnStr = this.strings.intern(fn);
       const r = this.fresh("cap");
       this.emit(
         `${r} = call i64 @ss_cap_call(ptr %m, ptr ${nsStr.sym}, i32 ${nsStr.byteLen}, ptr ${fnStr.sym}, i32 ${fnStr.byteLen}, i64 ${argsL})`,
@@ -3357,15 +3407,59 @@ class LlvmFnBuilder {
       return r;
     }
 
-    // v0.5 Two-dot method namespaces (`s.uri.*`, `s.parse.*`, `s.is.*`, `s.eq.*`, `s.trim.*`, `s.strip.*`, `s.find.last`, `b.push.*`, `c.peek.*`, `c.next.*`, `c.skip.*`, `c.take.*`)
+    // v0.6 Three-dot method namespaces (`b.base64.url.encode()`, `c.take.until.any(set)`, `c.skip.while.in(set)`, `c.read.u64.dec()`, `c.read.u64.hex()`)
+    const s2DotMethodNs = new Set([
+      "uri", "parse", "is", "eq", "trim", "strip", "find", "push", "peek", "next", "skip", "take",
+      "hex", "base64", "utf8", "heap", "first", "read",
+    ]);
     if (
       expr.callee.kind === "prop" &&
       expr.callee.object.kind === "prop" &&
-      ["uri", "parse", "is", "eq", "trim", "strip", "find", "push", "peek", "next", "skip", "take"].includes(expr.callee.object.prop)
+      expr.callee.object.object.kind === "prop" &&
+      s2DotMethodNs.has(expr.callee.object.object.prop)
+    ) {
+      const mFull = `${expr.callee.object.object.prop}.${expr.callee.object.prop}.${expr.callee.prop}`;
+      const recv = this.emitExpr(expr.callee.object.object.object);
+      const argsL = this.fresh("m3args");
+      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      for (const a of expr.args) {
+        const av = this.emitExpr(a);
+        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+      }
+      const { sym, byteLen } = this.strings.intern(mFull);
+      const r = this.fresh("m3c");
+      this.emit(`${r} = call i64 @ss_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${recv}, i64 ${argsL})`);
+      return r;
+    }
+
+    // v0.5/v0.6 Two-dot method namespaces (`s.uri.*`, `s.parse.*`, `s.is.*`, `u8.is.*`, `b.hex.*`, `b.base64.*`, `b.utf8.*`, `a.heap.*`, `bs.first.*`, `c.read.*`, `c.take.*`, `c.skip.*`, `b.push.*`, `b.find.*`)
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "prop" &&
+      s2DotMethodNs.has(expr.callee.object.prop)
     ) {
       const ns = expr.callee.object.prop;
       const m = expr.callee.prop;
+      // Durable CoW guard for mutating 2-dot methods (`arr.heap.push`, `arr.heap.pop`, `b.push.*`)
+      if (
+        (ns === "heap" || ns === "push") &&
+        expr.callee.object.object.kind === "ident" &&
+        !this.localSlots.has(expr.callee.object.object.name)
+      ) {
+        const dSlot = this.lookupDurable(expr.callee.object.object.name);
+        if (dSlot && !dSlot.unboxedF64) {
+          const ptr = this.emitFieldPtr(dSlot.structFieldIdx);
+          this.emit(`call void @ss_tbuf_cow_durable(ptr %m, ptr ${ptr})`);
+        }
+      }
       const recv = this.emitExpr(expr.callee.object.object);
+      if (ns === "is" && this.isNumeric(expr.callee.object.object) && ["digit", "hex", "alpha", "alnum", "ws", "ascii"].includes(m)) {
+        const bi = this.emitI32Expr(expr.callee.object.object);
+        const c = this.fresh("u8i"); const b = this.fresh("u8ib");
+        this.emit(`${c} = call i32 @ss_u8_is_${m}(i32 ${bi})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
       if (ns === "peek" && m === "byte") {
         const v = this.fresh("cpb"); const d = this.fresh("cpbd"); const b = this.fresh("cpbb");
         this.emit(`${v} = call i32 @ss_cursor_peek_byte(i64 ${recv})`);
@@ -3493,16 +3587,60 @@ class LlvmFnBuilder {
         const d = this.emitNumExpr(expr.args[0]);
         const r = this.fresh("pbh"); this.emit(`${r} = call i64 @ss_str_builder_push_hex(ptr %m, i64 ${recv}, double ${d})`); return r;
       }
+      // Generic 2-dot method dispatch (`b.hex.encode`, `b.base64.encode`, `b.utf8.valid`, `b.find.bytes`, `b.find.any`, `a.heap.push`, `a.heap.pop`, `bs.first.one`, `bs.first.zero`, `c.take.digits`, `c.take.ident`, `c.read.uleb128`, `c.read.varint`, `c.read.zigzag`, `c.read.bits`, `b.push.uleb128`, `b.push.varint`, `b.push.zigzag`, `u8.is.*`)
+      const argsL = this.fresh("m2args");
+      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      for (const a of expr.args) {
+        const av = this.emitExpr(a);
+        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+      }
+      const { sym, byteLen } = this.strings.intern(`${ns}.${m}`);
+      const r = this.fresh("m2c");
+      this.emit(`${r} = call i64 @ss_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${recv}, i64 ${argsL})`);
+      return r;
     }
 
     // Specialized direct string/collection method calls (inlined under Full LTO!)
     if (this.isNonCapMethodCall(expr)) {
       const m = expr.callee.prop;
+      // Durable CoW guard before mutating a durable Map / BitSet / TypedBuf directly (`cache.set`, `cache.del`, `cache.evict`, `bits.set`, `bits.clear`, `buf.copy`)
+      if (
+        ["set", "del", "evict", "clear", "copy"].includes(m) &&
+        expr.callee.object.kind === "ident" &&
+        !this.localSlots.has(expr.callee.object.name)
+      ) {
+        const dSlot = this.lookupDurable(expr.callee.object.name);
+        if (dSlot && !dSlot.unboxedF64) {
+          const ptr = this.emitFieldPtr(dSlot.structFieldIdx);
+          this.emit(`call void @ss_map_cow_durable(ptr %m, ptr ${ptr})`);
+          this.emit(`call void @ss_tbuf_cow_durable(ptr %m, ptr ${ptr})`);
+        }
+      }
       const obj = this.emitExpr(expr.callee.object);
       if (m === "type" && expr.args.length === 0) {
         const r = this.fresh("ty");
         this.emit(`${r} = call i64 @ss_type_of(i64 ${obj})`);
         return r;
+      }
+      if (m === "crc32" && expr.args.length === 0) {
+        const d = this.fresh("c32"); const b = this.fresh("c32b");
+        this.emit(`${d} = call double @ss_bytes_crc32(ptr %m, i64 ${obj})`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (m === "crc32c" && expr.args.length === 0) {
+        const d = this.fresh("c32c"); const b = this.fresh("c32cb");
+        this.emit(`${d} = call double @ss_bytes_crc32c(ptr %m, i64 ${obj})`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (m === "bsearch" && expr.args.length === 1) {
+        const tv = this.emitNumExpr(expr.args[0]);
+        const idx = this.fresh("bsi"); const d = this.fresh("bsd"); const b = this.fresh("bsb");
+        this.emit(`${idx} = call i32 @ss_tbuf_bsearch_val(i64 ${obj}, double ${tv})`);
+        this.emit(`${d} = sitofp i32 ${idx} to double`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
       }
       if (m === "push" && expr.args.length === 1) {
         if (expr.callee.object.kind === "ident" && this.localSoaType.has(expr.callee.object.name)) {
@@ -6381,6 +6519,21 @@ entry:
     `declare void @ss_tbuf_set_i32(ptr, i64, i32, i64)`,
     `declare void @ss_tbuf_set_f64(i64, i32, double)`,
     `declare void @ss_tbuf_cow_durable(ptr, ptr)`,
+    `declare i64 @ss_map_new(ptr, i32, i32)`,
+    `declare void @ss_map_cow_durable(ptr, ptr)`,
+    `declare i64 @ss_bitset_new(ptr, i32)`,
+    `declare i32 @ss_u8_is_digit(i32)`,
+    `declare i32 @ss_u8_is_hex(i32)`,
+    `declare i32 @ss_u8_is_alpha(i32)`,
+    `declare i32 @ss_u8_is_alnum(i32)`,
+    `declare i32 @ss_u8_is_ws(i32)`,
+    `declare i32 @ss_u8_is_ascii(i32)`,
+    `declare i32 @ss_glob_match(ptr, i64, i64)`,
+    `declare i32 @ss_ip_cidr_has(ptr, i64, i64)`,
+    `declare i32 @ss_ip_is_loopback(ptr, i64)`,
+    `declare double @ss_bytes_crc32(ptr, i64)`,
+    `declare double @ss_bytes_crc32c(ptr, i64)`,
+    `declare i32 @ss_tbuf_bsearch_val(i64, double)`,
     `declare void @ss_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
     `declare i64 @ss_tbuf_push(ptr, i64, i64)`,
     `declare i64 @ss_tbuf_push_byte(ptr, i64, i32)`,

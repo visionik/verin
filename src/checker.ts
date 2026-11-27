@@ -872,6 +872,38 @@ export function check(rawProgram: Program): CheckedProgram {
 
   // Validate `view` declarations (read-only derived properties: no transitions or root var mutations)
   const rootVarNames = new Set(effectiveProgram.vars.map((v) => v.name));
+  const MUTATING_VIEW_METHODS = new Set(["set", "del", "evict", "clear", "push", "pop", "swap", "fill", "extend", "copy"]);
+  const checkExprViewPurity = (viewName: string, e: Expr) => {
+    if (e.kind === "call" && e.callee.kind === "prop") {
+      const m = e.callee.prop;
+      if (e.callee.object.kind === "ident" && rootVarNames.has(e.callee.object.name) && MUTATING_VIEW_METHODS.has(m)) {
+        diagnostics.push({
+          severity: "error",
+          message: `View '${viewName}' must be read-only and cannot mutate var '${e.callee.object.name}' via '.${m}()'`,
+          span: e.span,
+        });
+      } else if (
+        e.callee.object.kind === "prop" &&
+        e.callee.object.object.kind === "ident" &&
+        rootVarNames.has(e.callee.object.object.name) &&
+        e.callee.object.prop === "heap" &&
+        (m === "push" || m === "pop")
+      ) {
+        diagnostics.push({
+          severity: "error",
+          message: `View '${viewName}' must be read-only and cannot mutate var '${e.callee.object.object.name}' via '.heap.${m}()'`,
+          span: e.span,
+        });
+      }
+      for (const a of e.args) checkExprViewPurity(viewName, a);
+    } else if (e.kind === "binary") {
+      checkExprViewPurity(viewName, e.left); checkExprViewPurity(viewName, e.right);
+    } else if (e.kind === "unary" || e.kind === "try" || e.kind === "try_propagate") {
+      checkExprViewPurity(viewName, e.expr);
+    } else if (e.kind === "ternary") {
+      checkExprViewPurity(viewName, e.cond); checkExprViewPurity(viewName, e.thenExpr); checkExprViewPurity(viewName, e.elseExpr);
+    }
+  };
   const checkViewPurity = (viewName: string, stmts: Stmt[]) => {
     for (const s of stmts) {
       if (s.kind === "transition") {
@@ -892,7 +924,14 @@ export function check(rawProgram: Program): CheckedProgram {
           message: `View '${viewName}' must be read-only and cannot mutate var '${s.target.name}'`,
           span: s.span,
         });
+      } else if (s.kind === "expr") {
+        checkExprViewPurity(viewName, s.expr);
+      } else if (s.kind === "assign") {
+        checkExprViewPurity(viewName, s.value);
+      } else if (s.kind === "return" && s.value) {
+        checkExprViewPurity(viewName, s.value);
       } else if (s.kind === "if") {
+        checkExprViewPurity(viewName, s.cond);
         checkViewPurity(viewName, s.thenBranch);
         checkViewPurity(viewName, s.elseBranch);
       } else if (s.kind === "for") {

@@ -1,61 +1,48 @@
-/// Port of TTL-Expiring LRU Cache Statechart (MIT License).
-/// Spec: Bounded capacity + per-entry millisecond TTL expiration + O(1) CoW LRU eviction.
+/// Port of TTL-Expiring LRU Cache Statechart (MIT License) (v0.6 S2).
+/// Spec: Bounded capacity + per-entry millisecond TTL expiration + O(1) native `map.lru` eviction.
 ///
-/// Formally verified durable cache statechart:
-/// - Tracks `order` (LRU->MRU), `vals`, and `expires` timestamps.
-/// - `put(key, val, now_ms, ttl_ms)`: updates/promotes key, evicting least-recently-used
-///   key when `order.len >= max_size`.
-/// - `get(key, now_ms)`: checks TTL expiration (evicts stale entry on read!), promotes fresh
-///   hit to MRU, and emits `result(hit, value)`.
-/// - Formal `invariant`s prove `order.len <= max_size`, `hits >= 0`, `misses >= 0`, `evictions >= 0`.
+/// Formally verified durable cache statechart backed by native O(1) `map.lru(cap: max_size)`:
+/// - Zero O(N) list filtering on `get` or `put` — MRU promotion and LRU eviction are strictly O(1).
+/// - Formal `invariant`s prove `vals.len <= max_size`, `hits >= 0`, `misses >= 0`, `evictions >= 0`.
 
-input max_size: int = 64
+input max_size: i32 = 64
 
-var order: list = []
-var vals: record = {}
-var expires: record = {}
-var hits: int = 0
-var misses: int = 0
-var evictions: int = 0
+var vals = map.lru(cap: max_size)
+var expires = map.new(cap: max_size)
+var hits: i32 = 0
+var misses: i32 = 0
+var evictions: i32 = 0
 
-invariant order.len <= max_size
+invariant vals.len <= max_size
 invariant hits >= 0
 invariant misses >= 0
 invariant evictions >= 0
 
-view size(): int = order.len
-view stats(): record = { size: order.len, hits: hits, misses: misses, evictions: evictions }
+view size(): i32 = vals.len
+view stats(): record = { size: vals.len, hits: hits, misses: misses, evictions: evictions }
 view peek(key: str, now_ms: int): record {
   if !vals.has(key) { return { hit: false, value: null } }
-  exp = int(expires[key])
+  exp = int(expires.peek(key))
   if exp > 0 && now_ms >= exp { return { hit: false, value: null } }
-  return { hit: true, value: vals[key] }
+  return { hit: true, value: vals.peek(key) }
 }
 
 state active {
   on put(key: str, val, now_ms: int, ttl_ms: int) {
+    if max_size <= 0 { return }
     exp = ttl_ms > 0 ? now_ms + ttl_ms : 0
     if vals.has(key) {
-      vals = vals.set(key, val)
-      expires = expires.set(key, exp)
-      order = [...(order | where(. != key)), key]
+      vals.set(key, val)
+      expires.set(key, exp)
       return
     }
-    if order.len >= max_size && max_size > 0 {
-      victim = str(order[0])
-      order = [...order.slice(1), key]
-      vals = vals.del(victim)
-      expires = expires.del(victim)
-      vals = vals.set(key, val)
-      expires = expires.set(key, exp)
+    if vals.len >= max_size {
+      victim = vals.evict()
+      if victim != null { expires.del(str(victim.key)) }
       evictions += 1
-      return
     }
-    if max_size > 0 {
-      order = [...order, key]
-      vals = vals.set(key, val)
-      expires = expires.set(key, exp)
-    }
+    vals.set(key, val)
+    expires.set(key, exp)
   }
   on get(key: str, now_ms: int) {
     if !vals.has(key) {
@@ -63,18 +50,17 @@ state active {
       emit result(false, null)
       return
     }
-    exp = int(expires[key])
+    exp = int(expires.peek(key))
     if exp > 0 && now_ms >= exp {
-      order = order | where(. != key)
-      vals = vals.del(key)
-      expires = expires.del(key)
+      vals.del(key)
+      expires.del(key)
       misses += 1
       evictions += 1
       emit result(false, null)
       return
     }
-    order = [...(order | where(. != key)), key]
+    v = vals.get(key)
     hits += 1
-    emit result(true, vals[key])
+    emit result(true, v)
   }
 }

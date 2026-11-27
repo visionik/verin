@@ -2,6 +2,7 @@ import { createHash, type Hash } from "node:crypto";
 import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
+import { cryptoBlake3Hex } from "./s2-stdlib.ts";
 
 export interface StreamStats {
   chunksRead: number;
@@ -94,11 +95,29 @@ export class StreamHandle<T = unknown> {
 
 export class StreamTap {
   readonly kind = "stream_tap" as const;
-  private hasher: Hash;
+  private algo: string;
+  private hasher: Hash | null;
+  private chunks: Uint8Array[] = [];
   private finalDigest: string | null = null;
 
   constructor(algo = "sha256") {
-    this.hasher = createHash(algo);
+    this.algo = algo;
+    this.hasher = algo === "blake3" ? null : createHash(algo);
+  }
+
+  private finalize(): string {
+    if (this.finalDigest !== null) return this.finalDigest;
+    if (this.algo === "blake3") {
+      let total = 0;
+      for (const c of this.chunks) total += c.length;
+      const merged = new Uint8Array(total);
+      let off = 0;
+      for (const c of this.chunks) { merged.set(c, off); off += c.length; }
+      this.finalDigest = cryptoBlake3Hex(merged);
+      return this.finalDigest;
+    }
+    this.finalDigest = this.hasher!.digest("hex");
+    return this.finalDigest;
   }
 
   attach(source: StreamHandle<unknown>): StreamHandle<Uint8Array> {
@@ -106,17 +125,16 @@ export class StreamTap {
     return new StreamHandle<Uint8Array>(function* () {
       for (const item of source) {
         const buf = toUint8(item);
-        self.hasher.update(buf);
+        if (self.hasher) self.hasher.update(buf);
+        else self.chunks.push(buf);
         yield buf;
       }
-      self.finalDigest = self.hasher.digest("hex");
+      self.finalize();
     }, source.stats);
   }
 
   digest(): string {
-    if (this.finalDigest !== null) return this.finalDigest;
-    this.finalDigest = this.hasher.digest("hex");
-    return this.finalDigest;
+    return this.finalize();
   }
 }
 

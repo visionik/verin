@@ -95,3 +95,12 @@
    - **A. Native Rust / Wasmtime production host** (to jump TCP HTTP/actor throughput from ~4k req/s on Node to ~100k+ req/s with true multi-core threading).
    - **B. Real-world ACP CLI harness** (`statescript acp --agent <cmd>`) wired directly to Claude Code / Codex / Gemini CLI / Goose over stdio using `packages/acp/client.st`.
    - **C. VS Code extension + Tree-sitter grammar** (alongside the Panic Nova extension and existing `statescript lsp`).
+
+---
+
+## TODO / Backlog
+
+- [ ] **Standardize `match target` on `=>` (Option 1 — reserve `->` strictly for state transitions):**
+  - Remove the `->` arm alias in `match target` (`src/parser.ts`), keeping `=>` as the sole arm separator across all `match` value/block arms so **`->` always means a state transition** and **`=>` always means a match arm**.
+  - Emit a clear parser error with a fix hint if someone writes `->` for a value/block arm in `match target` (`"Use '=>' for match arms; '->' is reserved for state transitions"`).
+  - Update `test/v06-target-and-wasm.test.ts`, `docs/v0.6-targets-and-inline-wasm.md`, and `docs/statescript-intro.md` to use `=>` in `match target`.

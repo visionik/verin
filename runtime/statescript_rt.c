@@ -470,6 +470,7 @@ int32_t ss_str_index_of_byte(SsRtHeader* h, SsVal sv, int32_t ch, int32_t from) 
 }
 
 int32_t ss_str_index_of(SsRtHeader* h, SsVal sv, SsVal sub_v, int32_t from) {
+  if (ss_is_tbuf_v(sv)) return ss_bytes_find(h, sv, (int32_t)ss_unbox_f64(sub_v), from);
   SsStr* s = ss_val_to_sstr(h, sv);
   SsStr* sub = ss_val_to_sstr(h, sub_v);
   if (from < 0) from = 0;
@@ -539,6 +540,7 @@ int32_t ss_str_starts_byte(SsRtHeader* h, SsVal sv, int32_t ch) {
 }
 
 int32_t ss_str_starts(SsRtHeader* h, SsVal sv, SsVal pref_v) {
+  if (ss_is_tbuf_v(sv)) return ss_bytes_starts(h, sv, pref_v);
   SsStr* s = ss_val_to_sstr(h, sv);
   SsStr* p = ss_val_to_sstr(h, pref_v);
   if (p->len > s->len) return 0;
@@ -551,6 +553,7 @@ int32_t ss_str_ends_byte(SsRtHeader* h, SsVal sv, int32_t ch) {
 }
 
 int32_t ss_str_ends(SsRtHeader* h, SsVal sv, SsVal suf_v) {
+  if (ss_is_tbuf_v(sv)) return ss_bytes_ends(h, sv, suf_v);
   SsStr* s = ss_val_to_sstr(h, sv);
   SsStr* sf = ss_val_to_sstr(h, suf_v);
   if (sf->len > s->len) return 0;
@@ -1051,6 +1054,11 @@ static void sb_append_json(SsStrBuf* sb, SsVal v) {
     sb_append(sb, "]", 1);
   } else if (ss_is_rec_v(v)) {
     SsRec* r = ss_as_rec(v);
+    if (r->flags & SS_REC_MAP) {
+      extern void ss_map_append_json_fwd(SsStrBuf* sb, SsVal v);
+      ss_map_append_json_fwd(sb, v);
+      return;
+    }
     sb_append(sb, "{", 1);
     bool first = true;
     for (uint32_t i = 0; i < r->cap; i++) {
@@ -1076,6 +1084,28 @@ static void sb_append_json(SsStrBuf* sb, SsVal v) {
     sb_append(sb, "}", 1);
   } else if (ss_is_tbuf_v(v)) {
     SsTypedBuf* tb = ss_as_tbuf(v);
+    if (tb->flags & SS_TBUF_BITSET) {
+      sb_append(sb, "[", 1);
+      uint32_t nw = (tb->len + 63u) >> 6;
+      const uint64_t* w = (const uint64_t*)tb->data;
+      bool first = true;
+      for (uint32_t i = 0; i < nw; i++) {
+        uint64_t word = w[i];
+        while (word != 0) {
+          int bit = __builtin_ctzll(word);
+          uint32_t idx = (i << 6) + (uint32_t)bit;
+          if (idx < tb->len) {
+            if (!first) sb_append(sb, ",", 1);
+            first = false;
+            char tmp[24]; int k = snprintf(tmp, sizeof(tmp), "%u", idx);
+            if (k > 0) sb_append(sb, tmp, (size_t)k);
+          }
+          word &= word - 1ULL;
+        }
+      }
+      sb_append(sb, "]", 1);
+      return;
+    }
     sb_append(sb, "[", 1);
     for (uint32_t i = 0; i < tb->len; i++) {
       if (i > 0) sb_append(sb, ",", 1);
@@ -1458,7 +1488,16 @@ static SsRec* ss_rec_clone_arena(SsRtHeader* h, SsRec* src) {
   return dst;
 }
 
+static SsVal ss_map_get_fwd(SsRtHeader* h, SsVal mv, SsVal kv);
+static SsVal ss_map_set_fwd(SsRtHeader* h, SsVal mv, SsVal kv, SsVal val);
+static int32_t ss_map_del_fwd(SsRtHeader* h, SsVal mv, SsVal kv);
+static int32_t ss_map_has_fwd(SsRtHeader* h, SsVal mv, SsVal kv);
+static SsVal ss_map_keys_fwd(SsRtHeader* h, SsVal mv);
+
 SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rv, SsVal kv, SsVal val) {
+  if (ss_is_rec_v(rv) && (ss_as_rec(rv)->flags & SS_REC_MAP)) {
+    return ss_map_set_fwd(h, rv, kv, val);
+  }
   SsStr* key = ss_val_to_sstr(h, kv);
   if (ss_is_struct_v(rv)) {
     SsRec* dst = ss_struct_to_rec_arena(h, rv);
@@ -1476,6 +1515,9 @@ SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rv, SsVal kv, SsVal val) {
 }
 
 SsVal ss_rec_del_dyn(SsRtHeader* h, SsVal rv, SsVal kv) {
+  if (ss_is_rec_v(rv) && (ss_as_rec(rv)->flags & SS_REC_MAP)) {
+    return ss_map_del_fwd(h, rv, kv) ? SS_TRUE : SS_FALSE;
+  }
   SsStr* key = ss_val_to_sstr(h, kv);
   SsRec* dst;
   if (ss_is_struct_v(rv)) {
@@ -2109,7 +2151,11 @@ int32_t ss_has_prop_h(SsVal obj, const char* k, uint32_t klen, uint32_t hash) {
 }
 
 int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen) {
-  if (ss_is_rec_v(obj)) return ss_rec_find(ss_as_rec(obj), k, klen, fnv1a_32(k, klen)) != NULL ? 1 : 0;
+  if (ss_is_rec_v(obj)) {
+    SsRec* r = ss_as_rec(obj);
+    if (r->flags & SS_REC_MAP) return 0;
+    return ss_rec_find(r, k, klen, fnv1a_32(k, klen)) != NULL ? 1 : 0;
+  }
   if (ss_is_struct_v(obj)) return ss_struct_find_slot_lit(ss_as_struct(obj)->desc, k, klen) >= 0 ? 1 : 0;
   return 0;
 }
@@ -2225,6 +2271,7 @@ SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx_v) {
     return idx >= 0 ? st->fields[idx] : SS_NULL;
   }
   if (ss_is_rec_v(obj)) {
+    if (ss_as_rec(obj)->flags & SS_REC_MAP) return ss_map_get_fwd(h, obj, idx_v);
     SsStr* key = ss_val_to_sstr(h, idx_v);
     SsRecEntry* e = ss_rec_find(ss_as_rec(obj), key->ptr, key->len, ss_str_hash(key));
     return e ? e->val : SS_NULL;
@@ -2243,6 +2290,7 @@ SsVal ss_rec_keys(SsRtHeader* h, SsVal obj) {
   }
   if (!ss_is_rec_v(obj)) return out;
   SsRec* r = ss_as_rec(obj);
+  if (r->flags & SS_REC_MAP) return ss_map_keys_fwd(h, obj);
   for (uint32_t i = 0; i < r->cap; i++) {
     if (r->entries[i].state == 1) ss_list_push(h, out, ss_tag_ptr(SS_TAG_STR, r->entries[i].key));
   }
@@ -2442,6 +2490,17 @@ SsVal ss_promote(SsRtHeader* h, SsVal v) {
     if (!ht) abort();
     ht->rc = 1;
     ht->len = tb->len;
+    if (tb->flags & SS_TBUF_BITSET) {
+      uint32_t nw = (tb->len + 63u) >> 6;
+      ht->cap = nw > 0 ? nw : 1u;
+      ht->flags = SS_TBUF_BITSET;
+      ht->elem_kind = SS_ELEM_U64;
+      ht->elem_size = 8;
+      ht->_pad = 0;
+      ht->data = (uint8_t*)calloc(ht->cap, 8);
+      if (nw > 0) memcpy(ht->data, tb->data, (size_t)nw * 8u);
+      return ss_tag_ptr(SS_TAG_TBUF, ht);
+    }
     ht->cap = tb->len > 8u ? tb->len : 8u;
     ht->flags = 0;
     ht->elem_kind = tb->elem_kind;
@@ -2681,6 +2740,7 @@ int32_t ss_val_has(SsRtHeader* h, SsVal obj, SsVal key) {
     return ss_struct_find_slot_sstr(ss_as_struct(obj)->desc, ks) >= 0 ? 1 : 0;
   }
   if (ss_is_rec_v(obj)) {
+    if (ss_as_rec(obj)->flags & SS_REC_MAP) return ss_map_has_fwd(h, obj, key);
     SsStr* ks = ss_val_to_sstr(h, key);
     return ss_rec_find(ss_as_rec(obj), ks->ptr, ks->len, ss_str_hash(ks)) != NULL ? 1 : 0;
   }
@@ -2887,6 +2947,7 @@ int32_t ss_str_eq_nocase(SsRtHeader* h, SsVal av, SsVal bv) {
 }
 
 int32_t ss_str_find_last(SsRtHeader* h, SsVal sv, SsVal sub_v) {
+  if (ss_is_tbuf_v(sv)) return ss_bytes_find_last(h, sv, (int32_t)ss_unbox_f64(sub_v));
   SsStr* s = ss_val_to_sstr(h, sv);
   SsStr* sub = ss_val_to_sstr(h, sub_v);
   if (sub->len == 0) return (int32_t)s->len;
@@ -3060,8 +3121,12 @@ SsVal ss_str_builder_str(SsRtHeader* h, SsVal b) {
   return l->len > 0 ? l->items[0] : ss_str_lit(h, "", 0);
 }
 
+static int ss_s2_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal target, SsList* args, SsVal* out);
+
 SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal target, SsVal args_list) {
   SsList* args = ss_is_list_v(args_list) ? ss_as_list(args_list) : NULL;
+  SsVal s2_out = SS_NULL;
+  if (ss_s2_method_call(h, fn, fn_len, target, args, &s2_out)) return s2_out;
   uint32_t n = args ? args->len : 0;
   SsVal a0 = n > 0 ? args->items[0] : SS_NULL;
   SsVal a1 = n > 1 ? args->items[1] : SS_NULL;
@@ -3470,6 +3535,20 @@ void ss_tbuf_cow_durable(SsRtHeader* h, SsVal* slot) {
   if (!ht) abort();
   ht->rc = 1;
   ht->len = tb->len;
+  if (tb->flags & SS_TBUF_BITSET) {
+    uint32_t nw = (tb->len + 63u) >> 6;
+    ht->cap = nw > 0 ? nw : 1u;
+    ht->flags = SS_TBUF_BITSET;
+    ht->elem_kind = SS_ELEM_U64;
+    ht->elem_size = 8;
+    ht->_pad = 0;
+    ht->data = (uint8_t*)calloc(ht->cap, 8);
+    if (!ht->data) abort();
+    if (nw > 0) memcpy(ht->data, tb->data, (size_t)nw * 8u);
+    *slot = ss_tag_ptr(SS_TAG_TBUF, ht);
+    ss_defer_push(h, v);
+    return;
+  }
   ht->cap = tb->cap > tb->len ? tb->cap : (tb->len > 8u ? tb->len : 8u);
   ht->flags = 0;
   ht->elem_kind = tb->elem_kind;
@@ -3503,6 +3582,9 @@ void ss_tx_begin(SsRtHeader* h, int32_t mode, uint64_t machine_bytes) {
       if (ss_is_tbuf_v(vals[i])) {
         SsTypedBuf* tb = ss_as_tbuf(vals[i]);
         if (!(tb->flags & SS_STR_ARENA)) tb->rc++;
+      } else if (ss_is_rec_v(vals[i])) {
+        SsRec* r = ss_as_rec(vals[i]);
+        if (r->flags & SS_REC_MAP) r->rc++;
       }
     }
   }
@@ -3549,6 +3631,9 @@ SsVal ss_tx_end(SsRtHeader* h, SsVal val, uint64_t machine_bytes) {
       if (ss_is_tbuf_v(saved_vals[i])) {
         SsTypedBuf* tb = ss_as_tbuf(saved_vals[i]);
         if (!(tb->flags & SS_STR_ARENA) && tb->rc > 1) tb->rc--;
+      } else if (ss_is_rec_v(saved_vals[i])) {
+        SsRec* r = ss_as_rec(saved_vals[i]);
+        if ((r->flags & SS_REC_MAP) && r->rc > 1) r->rc--;
       }
     }
   }
@@ -3655,8 +3740,12 @@ static SsVal ss_base64_decode(SsRtHeader* h, SsStr* s) {
   return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, o, is_all_ascii(buf, o) ? SS_STR_ASCII : 0u));
 }
 
+#include "statescript_s2_rt.inc"
+
 SsVal ss_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, SsVal args_list) {
   SsList* args = ss_is_list_v(args_list) ? ss_as_list(args_list) : NULL;
+  SsVal s2_out = SS_NULL;
+  if (ss_s2_cap_call(h, ns, ns_len, fn, fn_len, args, &s2_out)) return s2_out;
   uint32_t n = args ? args->len : 0;
   SsVal a0 = n > 0 ? args->items[0] : SS_NULL;
   SsVal a1 = n > 1 ? args->items[1] : SS_NULL;

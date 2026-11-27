@@ -198,6 +198,7 @@ export interface EmitWasmOptions {
 const CAP_NAMESPACES = new Set([
   "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
+  "map", "glob", "path", "ip",
 ]);
 
 const FN: Record<string, number> = Object.fromEntries(IMPORTS.map((imp, idx) => [imp.name, idx]));
@@ -1224,6 +1225,9 @@ class FnBuilder {
     if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
     if (expr.callee.object.kind === "ident" && CAP_NAMESPACES.has(expr.callee.object.name) && !this.isShadowedLocal(expr.callee.object.name)) return false;
     if (expr.callee.object.kind === "ident" && this.userFns.has(`${expr.callee.object.name}__${expr.callee.prop}`)) return false;
+    const DOT_NS = new Set(["uri", "parse", "is", "eq", "trim", "strip", "find", "push", "hex", "base64", "utf8", "heap", "first", "take", "skip", "read"]);
+    if (expr.callee.object.kind === "prop" && DOT_NS.has(expr.callee.object.prop)) return false;
+    if (expr.callee.object.kind === "prop" && expr.callee.object.object.kind === "prop" && DOT_NS.has(expr.callee.object.object.prop)) return false;
     return true;
   }
 
@@ -3787,8 +3791,12 @@ class FnBuilder {
         const capNamespaces = new Set([
           "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
           "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes", "str",
+          "map", "glob", "path", "ip",
         ]);
-        const dotMethodNamespaces = new Set(["uri", "parse", "is", "eq", "trim", "strip", "find", "push"]);
+        const dotMethodNamespaces = new Set([
+          "uri", "parse", "is", "eq", "trim", "strip", "find", "push",
+          "hex", "base64", "utf8", "heap", "first", "take", "skip", "read",
+        ]);
         const extractChain = (e: Expr): string[] | null => {
           if (e.kind === "ident") return [e.name];
           if (e.kind === "prop") {
@@ -3798,10 +3806,31 @@ class FnBuilder {
           return null;
         };
         const chain = extractChain(expr.callee);
+        const is3DotMethod =
+          expr.callee.kind === "prop" &&
+          expr.callee.object.kind === "prop" &&
+          expr.callee.object.object.kind === "prop" &&
+          dotMethodNamespaces.has(expr.callee.object.object.prop);
 
         if (chain && chain.length >= 2 && capNamespaces.has(chain[0]) && !this.isShadowedLocal(chain[0])) {
           ns = chain[0];
           fnName = chain.slice(1).join(".");
+          if (ns === "map" && (fnName === "new" || fnName === "lru") && expr.args.length === 0) {
+            const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value;
+            if (capArg) {
+              this.localGet(argsList);
+              this.emitExpr(capArg, false);
+              this.call(FN.list_push);
+              this.emit(OP_DROP);
+            }
+          }
+        } else if (is3DotMethod && expr.callee.kind === "prop" && expr.callee.object.kind === "prop" && expr.callee.object.object.kind === "prop") {
+          ns = "method";
+          fnName = `${expr.callee.object.object.prop}.${expr.callee.object.prop}.${expr.callee.prop}`;
+          this.localGet(argsList);
+          this.emitExpr(expr.callee.object.object.object, false);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
         } else if (
           expr.callee.kind === "prop" &&
           expr.callee.object.kind === "prop" &&

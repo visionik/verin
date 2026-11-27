@@ -29,6 +29,69 @@ import {
 } from "./otel.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type ExecutionMode, type FuelMeteringMode } from "./wasm-emit.ts";
 import {
+  arrBsearch,
+  arrHeapPop,
+  arrHeapPush,
+  bytesBase64Decode,
+  bytesBase64Encode,
+  bytesCmp,
+  bytesCopy,
+  bytesCount,
+  bytesCrc32,
+  bytesCrc32c,
+  bytesEnds,
+  bytesEq,
+  bytesFind,
+  bytesFindAny,
+  bytesFindBytes,
+  bytesFindLast,
+  bytesHexDecode,
+  bytesHexEncode,
+  bytesStarts,
+  bytesUtf8Valid,
+  bytesXor,
+  bytesXxhash32,
+  bytesXxhash64Hex,
+  cryptoAeadOpen,
+  cryptoAeadSeal,
+  cryptoBlake3Bytes,
+  cryptoBlake3Hex,
+  cryptoEd25519Keygen,
+  cryptoEd25519Sign,
+  cryptoEd25519Verify,
+  cryptoEqBytes,
+  cryptoHkdfSha256,
+  cryptoHmacSha256Hex,
+  cryptoHmacSha512Hex,
+  cryptoScrypt,
+  cryptoSha256Bytes,
+  cryptoSha512Bytes,
+  cryptoSha512Hex,
+  cryptoX25519Keygen,
+  cryptoX25519Shared,
+  encodeUleb128,
+  encodeZigzag,
+  globMatch,
+  ipCidrHas,
+  ipIsLoopback,
+  ipIsPrivate,
+  ipParse,
+  pathBase,
+  pathDir,
+  pathExt,
+  pathJoin,
+  pathNorm,
+  SsBitSetObj,
+  SsMapObj,
+  toBytes,
+  u8IsAlnum,
+  u8IsAlpha,
+  u8IsAscii,
+  u8IsDigit,
+  u8IsHex,
+  u8IsWs,
+} from "./s2-stdlib.ts";
+import {
   fsAppend,
   fsGlob,
   fsMkdir,
@@ -968,6 +1031,7 @@ function createRuntime(
       }
     });
 
+  const lmPtrOf = new WeakMap<object, number>();
   const decodeLm = (ptr: number, rawTypedArrays = false): unknown => {
     const { u8, dv } = getLmView();
     const kind = dv.getInt32(ptr, true);
@@ -980,35 +1044,43 @@ function createRuntime(
       // Rank 11: Fast TypedArray view over wasm.memory.buffer (zero-copy when rawTypedArrays=true, fast Array.from otherwise)
       if (ek === 0) {
         const view = u8.subarray(dp, dp + len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       if (ek === 1) {
         const view = new Int8Array(buf, dp, len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       if (ek === 2 && (dp & 1) === 0) {
         const view = new Uint16Array(buf, dp, len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       if (ek === 3 && (dp & 1) === 0) {
         const view = new Int16Array(buf, dp, len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       if (ek === 4 && (dp & 3) === 0) {
         const view = new Uint32Array(buf, dp, len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       if (ek === 5 && (dp & 3) === 0) {
         const view = new Int32Array(buf, dp, len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       if (ek === 8 && (dp & 3) === 0) {
         const view = new Float32Array(buf, dp, len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       if (ek === 9 && (dp & 7) === 0) {
         const view = new Float64Array(buf, dp, len);
-        return rawTypedArrays ? view : Array.from(view);
+        if (rawTypedArrays) { lmPtrOf.set(view, ptr); return view; }
+        const a = Array.from(view); lmPtrOf.set(a, ptr); return a;
       }
       const out = new Array(len);
       switch (ek) {
@@ -1023,6 +1095,7 @@ function createRuntime(
         case 10: for (let i = 0; i < len; i++) out[i] = u8[dp + i] !== 0; break;
         default: for (let i = 0; i < len; i++) out[i] = deref(dv.getInt32(dp + i * 4, true)); break;
       }
+      lmPtrOf.set(out, ptr);
       return out;
     }
     if (kind === 2) {
@@ -1049,8 +1122,10 @@ function createRuntime(
       return decoder.decode(u8.subarray(dp, dp + len));
     }
     if (kind === 3) {
-      // Cursor: [0]=3, [4]=pos, [8]=len, [12]=dataPtr
-      return { pos: dv.getInt32(ptr + 4, true), len: dv.getInt32(ptr + 8, true) };
+      // Cursor: [0]=3, [4]=pos, [8]=len, [12]=dataPtr, [16]=bitOff
+      const c = { pos: dv.getInt32(ptr + 4, true), len: dv.getInt32(ptr + 8, true) };
+      lmPtrOf.set(c, ptr);
+      return c;
     }
     if (kind === 4) {
       // Struct: [0]=4, [4]=structId, [8]=nfields, [12]=byteSize, packed unboxed/handle fields
@@ -1170,6 +1245,7 @@ function createRuntime(
   const decoder = new TextDecoder();
   let wasmMemory: WebAssembly.Memory;
   let wasmBytesView: Uint8Array | null = null;
+  let lmAllocFn: ((n: number) => number) | null = null;
   const memStrCache = new Map<number, string>();
 
   const readMemStr = (ptr: number, len: number): string => {
@@ -1249,6 +1325,9 @@ function createRuntime(
     str_index_of: (strH: number, subH: number, from: number) => {
       const s = deref(strH);
       const sub = deref(subH);
+      if (s instanceof Uint8Array || (Array.isArray(s) && lmPtrOf.has(s))) {
+        return bytesFind(toBytes(s), Number(sub ?? 0), from);
+      }
       return (typeof s === "string" ? s : toText(s)).indexOf(typeof sub === "string" ? sub : String(sub ?? ""), from);
     },
     str_slice2: (valH: number, start: number) => {
@@ -1266,11 +1345,17 @@ function createRuntime(
     str_starts: (strH: number, prefH: number) => {
       const s = deref(strH);
       const p = deref(prefH);
+      if (s instanceof Uint8Array || (Array.isArray(s) && lmPtrOf.has(s))) {
+        return bytesStarts(toBytes(s), toBytes(p)) ? 1 : 0;
+      }
       return (typeof s === "string" ? s : toText(s)).startsWith(typeof p === "string" ? p : String(p ?? "")) ? 1 : 0;
     },
     str_ends: (strH: number, sufH: number) => {
       const s = deref(strH);
       const sf = deref(sufH);
+      if (s instanceof Uint8Array || (Array.isArray(s) && lmPtrOf.has(s))) {
+        return bytesEnds(toBytes(s), toBytes(sf)) ? 1 : 0;
+      }
       return (typeof s === "string" ? s : toText(s)).endsWith(typeof sf === "string" ? sf : String(sf ?? "")) ? 1 : 0;
     },
     str_char_code: (strH: number, idx: number) => {
@@ -1289,7 +1374,8 @@ function createRuntime(
     },
     val_len: (valH: number) => {
       const v = deref(valH);
-      if (typeof v === "string" || Array.isArray(v)) return v.length;
+      if (typeof v === "string" || Array.isArray(v) || v instanceof Uint8Array) return v.length;
+      if (v instanceof SsMapObj || v instanceof SsBitSetObj) return v.len;
       if (v === null || v === undefined) return 0;
       if (anySecretCreated) assertNotSecret(v);
       if (v instanceof StreamHandle) return v.count();
@@ -1303,6 +1389,7 @@ function createRuntime(
         assertNotSecret(target);
         assertNotSecret(k);
       }
+      if (target instanceof SsMapObj) return target.has(typeof k === "string" ? k : String(k ?? "")) ? 1 : 0;
       if (Array.isArray(target)) return target.includes(k) ? 1 : 0;
       if (target && typeof target === "object" && !(target instanceof Uint8Array)) {
         return Object.prototype.hasOwnProperty.call(target, typeof k === "string" ? k : String(k ?? "")) ? 1 : 0;
@@ -1317,6 +1404,10 @@ function createRuntime(
       if (anySecretCreated) {
         assertNotSecret(target);
         assertNotSecret(val);
+      }
+      if (target instanceof SsMapObj) {
+        target.set(key, val);
+        return alloc(target);
       }
       if (key === "__proto__" || key === "constructor" || key === "prototype") {
         return alloc(target && typeof target === "object" && !Array.isArray(target) ? { ...(target as Record<string, unknown>) } : {});
@@ -1333,6 +1424,7 @@ function createRuntime(
       const rawKey = deref(keyH);
       const key = typeof rawKey === "string" ? rawKey : String(rawKey ?? "");
       if (anySecretCreated) assertNotSecret(target);
+      if (target instanceof SsMapObj) return alloc(target.del(key));
       const copy: Record<string, unknown> =
         target && typeof target === "object" && !Array.isArray(target)
           ? { ...(target as Record<string, unknown>) }
@@ -1455,13 +1547,15 @@ function createRuntime(
       const prop = readMemStr(kPtr, kLen);
       if (obj === null || obj === undefined) return 0;
       if (prop === "len") {
-        if (typeof obj === "string" || Array.isArray(obj)) return alloc(obj.length);
+        if (typeof obj === "string" || Array.isArray(obj) || obj instanceof Uint8Array) return alloc(obj.length);
+        if (obj instanceof SsMapObj || obj instanceof SsBitSetObj) return alloc(obj.len);
         if (typeof obj === "object") return alloc(Object.keys(obj).length);
       }
       if (prop === "byteLen") {
         if (typeof obj === "string") return alloc(Buffer.byteLength(obj, "utf8"));
         if (obj instanceof Uint8Array) return alloc(obj.byteLength);
       }
+      if (obj instanceof SsMapObj) return alloc(obj.get(prop));
       if (typeof obj === "object" && prop in (obj as Record<string, unknown>)) {
         return alloc((obj as Record<string, unknown>)[prop]);
       }
@@ -1470,6 +1564,11 @@ function createRuntime(
     get_index: (objH: number, idxH: number) => {
       const obj = deref(objH);
       const idx = deref(idxH);
+      if (obj instanceof SsMapObj) return alloc(obj.get(typeof idx === "string" ? idx : String(idx ?? "")));
+      if (obj instanceof Uint8Array && typeof idx === "number") {
+        const i = idx < 0 ? obj.length + idx : idx;
+        return alloc(i >= 0 && i < obj.length ? obj[i] : null);
+      }
       if (Array.isArray(obj) && typeof idx === "number") {
         const i = idx < 0 ? obj.length + idx : idx;
         return alloc(obj[i]);
@@ -1877,7 +1976,7 @@ function createRuntime(
       const ns = readMemStr(nsPtr, nsLen);
       const fn = readMemStr(fnPtr, fnLen);
       const args = (deref(argsH) as any[]) ?? [];
-      if (!["pipe", "method", "builtin", "telemetry", "json", "data", "math", "parse", "str"].includes(ns)) {
+      if (!["pipe", "method", "builtin", "telemetry", "json", "data", "math", "parse", "str", "bytes", "map", "glob", "path", "ip"].includes(ns)) {
         callsUsed++;
         if (callsUsed > callLimit) {
           const msg = `Call budget exceeded in 'within' block (${callsUsed} > ${callLimit})`;
@@ -1976,22 +2075,42 @@ function createRuntime(
     }
 
     if (ns === "crypto") {
-      if (fn === "eq") {
-        const a = Buffer.from(toText(args[0]), "utf8");
-        const b = Buffer.from(toText(args[1]), "utf8");
-        if (a.length !== b.length) return false;
-        return timingSafeEqual(a, b);
+      if (fn === "eq") return cryptoEqBytes(toBytes(args[0]), toBytes(args[1]));
+      if (fn === "hmac_sha256" || fn === "hmacSha256" || fn === "hmac.sha256") {
+        return cryptoHmacSha256Hex(toBytes(args[0]), toBytes(args[1]));
       }
-      if (fn === "hmac_sha256" || fn === "hmacSha256") {
-        const key = args[0] instanceof SecretHandle ? args[0].revealForAuthorizedSink() : toText(args[0]);
-        const data = toText(args[1]);
-        return createHmac("sha256", key).update(data).digest("hex");
+      if (fn === "hmac.sha512") return cryptoHmacSha512Hex(toBytes(args[0]), toBytes(args[1]));
+      if (fn === "sha256") return createHash("sha256").update(toBytes(args[0])).digest("hex");
+      if (fn === "sha256.bytes") return cryptoSha256Bytes(toBytes(args[0]));
+      if (fn === "sha256.tap") return new StreamTap("sha256");
+      if (fn === "sha512") return cryptoSha512Hex(toBytes(args[0]));
+      if (fn === "sha512.bytes") return cryptoSha512Bytes(toBytes(args[0]));
+      if (fn === "sha512.tap") return new StreamTap("sha512");
+      if (fn === "blake3") return cryptoBlake3Hex(toBytes(args[0]));
+      if (fn === "blake3.bytes") return cryptoBlake3Bytes(toBytes(args[0]));
+      if (fn === "blake3.tap") return new StreamTap("blake3");
+      if (fn === "aead.aes256gcm.seal") {
+        return cryptoAeadSeal("aes-256-gcm", toBytes(args[0]), toBytes(args[1]), toBytes(args[2]), args[3] != null ? toBytes(args[3]) : undefined);
       }
-      if (fn === "sha256") {
-        return createHash("sha256").update(toText(args[0])).digest("hex");
+      if (fn === "aead.aes256gcm.open") {
+        return cryptoAeadOpen("aes-256-gcm", toBytes(args[0]), toBytes(args[1]), toBytes(args[2]), args[3] != null ? toBytes(args[3]) : undefined);
       }
-      if (fn === "sha256.tap") {
-        return new StreamTap("sha256");
+      if (fn === "aead.chacha20.seal") {
+        return cryptoAeadSeal("chacha20-poly1305", toBytes(args[0]), toBytes(args[1]), toBytes(args[2]), args[3] != null ? toBytes(args[3]) : undefined);
+      }
+      if (fn === "aead.chacha20.open") {
+        return cryptoAeadOpen("chacha20-poly1305", toBytes(args[0]), toBytes(args[1]), toBytes(args[2]), args[3] != null ? toBytes(args[3]) : undefined);
+      }
+      if (fn === "ed25519.keygen") return cryptoEd25519Keygen();
+      if (fn === "ed25519.sign") return cryptoEd25519Sign(toBytes(args[0]), toBytes(args[1]));
+      if (fn === "ed25519.verify") return cryptoEd25519Verify(toBytes(args[0]), toBytes(args[1]), toBytes(args[2]));
+      if (fn === "x25519.keygen") return cryptoX25519Keygen();
+      if (fn === "x25519.shared") return cryptoX25519Shared(toBytes(args[0]), toBytes(args[1]));
+      if (fn === "hkdf.sha256") {
+        return cryptoHkdfSha256(toBytes(args[0]), toBytes(args[1]), toBytes(args[2]), Number(args[3] ?? 32));
+      }
+      if (fn === "scrypt") {
+        return cryptoScrypt(toBytes(args[0]), toBytes(args[1]), Number(args[2] ?? 32), Number(args[3] ?? 16384));
       }
       if (fn === "base64Encode") {
         return Buffer.from(toText(args[0]), "utf8").toString("base64");
@@ -1999,6 +2118,37 @@ function createRuntime(
       if (fn === "base64Decode") {
         return Buffer.from(toText(args[0]), "base64").toString("utf8");
       }
+    }
+
+    if (ns === "bytes") {
+      if (fn === "hex.decode") return bytesHexDecode(toText(args[0]));
+      if (fn === "base64.decode") return bytesBase64Decode(toText(args[0]), false);
+      if (fn === "base64.url.decode") return bytesBase64Decode(toText(args[0]), true);
+    }
+
+    if (ns === "map") {
+      if (fn === "new") return new SsMapObj(0);
+      if (fn === "lru") return new SsMapObj(Number(args[0] ?? 64));
+    }
+
+    if (ns === "glob") {
+      if (fn === "match") return globMatch(toText(args[0]), toText(args[1]));
+      if (fn === "compile") return { __ssGlob: true, pattern: toText(args[0]) };
+    }
+
+    if (ns === "path") {
+      if (fn === "norm") return pathNorm(toText(args[0]));
+      if (fn === "join") return pathJoin(toText(args[0]), toText(args[1]));
+      if (fn === "dir") return pathDir(toText(args[0]));
+      if (fn === "base") return pathBase(toText(args[0]));
+      if (fn === "ext") return pathExt(toText(args[0]));
+    }
+
+    if (ns === "ip") {
+      if (fn === "parse") return ipParse(toText(args[0]));
+      if (fn === "cidr.has") return ipCidrHas(toText(args[0]), toText(args[1]));
+      if (fn === "is.private") return ipIsPrivate(toText(args[0]));
+      if (fn === "is.loopback") return ipIsLoopback(toText(args[0]));
     }
 
     if (ns === "web") {
@@ -2385,7 +2535,284 @@ function createRuntime(
     }
 
     if (ns === "pipe" || ns === "method" || ns === "builtin") {
+      if (ns === "builtin" && fn === "bitset") {
+        return new SsBitSetObj(Number(args[0] ?? 0));
+      }
       const target = args[0];
+      if (target && typeof target === "object" && (target as any).__ssGlob && fn === "match") {
+        return globMatch(String((target as any).pattern ?? ""), toText(args[1]));
+      }
+      if (target instanceof SsMapObj) {
+        if (fn === "get") return target.get(toText(args[1]));
+        if (fn === "peek") return target.peek(toText(args[1]));
+        if (fn === "set") return target.set(toText(args[1]), args[2]);
+        if (fn === "del") return target.del(toText(args[1]));
+        if (fn === "has") return target.has(toText(args[1]));
+        if (fn === "evict") return target.evict();
+        if (fn === "keys") return target.keys();
+      }
+      if (target instanceof SsBitSetObj) {
+        if (fn === "set") return target.set(Number(args[1] ?? 0));
+        if (fn === "clear") return target.clear(Number(args[1] ?? 0));
+        if (fn === "test") return target.test(Number(args[1] ?? 0));
+        if (fn === "count") return target.count();
+        if (fn === "first.one") return target.firstOne();
+        if (fn === "first.zero") return target.firstZero();
+        if (fn === "and" && args[1] instanceof SsBitSetObj) return target.and(args[1]);
+        if (fn === "or" && args[1] instanceof SsBitSetObj) return target.or(args[1]);
+      }
+      if (typeof target === "number" && fn.startsWith("is.")) {
+        const b = Math.trunc(target);
+        if (fn === "is.digit") return u8IsDigit(b);
+        if (fn === "is.hex") return u8IsHex(b);
+        if (fn === "is.alpha") return u8IsAlpha(b);
+        if (fn === "is.alnum") return u8IsAlnum(b);
+        if (fn === "is.ws") return u8IsWs(b);
+        if (fn === "is.ascii") return u8IsAscii(b);
+      }
+      // Extended Cursor scanners operating directly on WASM linear-memory Cursor header!
+      const lmCurPtr = target && typeof target === "object" ? lmPtrOf.get(target as object) : undefined;
+      if (lmCurPtr !== undefined) {
+        const { u8, dv } = getLmView();
+        const kind = dv.getInt32(lmCurPtr, true);
+        if (kind === 3) {
+          let pos = dv.getInt32(lmCurPtr + 4, true);
+          const len = dv.getInt32(lmCurPtr + 8, true);
+          const dp = dv.getInt32(lmCurPtr + 12, true);
+          if (fn === "take.digits") {
+            const start = pos;
+            while (pos < len && u8[dp + pos] >= 48 && u8[dp + pos] <= 57) pos++;
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            return decoder.decode(u8.subarray(dp + start, dp + pos));
+          }
+          if (fn === "take.ident") {
+            const start = pos;
+            if (pos < len && (u8IsAlpha(u8[dp + pos]) || u8[dp + pos] === 95)) {
+              pos++;
+              while (pos < len && (u8IsAlnum(u8[dp + pos]) || u8[dp + pos] === 95)) pos++;
+            }
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            return decoder.decode(u8.subarray(dp + start, dp + pos));
+          }
+          if (fn === "take.until.any") {
+            const setB = toBytes(args[1]);
+            const tbl = new Uint8Array(256);
+            for (let i = 0; i < setB.length; i++) tbl[setB[i]] = 1;
+            const start = pos;
+            while (pos < len && !tbl[u8[dp + pos]]) pos++;
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            return decoder.decode(u8.subarray(dp + start, dp + pos));
+          }
+          if (fn === "skip.while.in") {
+            const setB = toBytes(args[1]);
+            const tbl = new Uint8Array(256);
+            for (let i = 0; i < setB.length; i++) tbl[setB[i]] = 1;
+            const start = pos;
+            while (pos < len && tbl[u8[dp + pos]]) pos++;
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            return pos - start;
+          }
+          if (fn === "read.u64.dec") {
+            if (pos >= len || u8[dp + pos] < 48 || u8[dp + pos] > 57) return null;
+            let acc = 0n;
+            while (pos < len && u8[dp + pos] >= 48 && u8[dp + pos] <= 57) {
+              acc = acc * 10n + BigInt(u8[dp + pos++] - 48);
+            }
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            return Number(acc);
+          }
+          if (fn === "read.u64.hex") {
+            const hx = (c: number) => (c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1);
+            if (pos >= len || hx(u8[dp + pos]) < 0) return null;
+            let acc = 0n;
+            while (pos < len) {
+              const d = hx(u8[dp + pos]);
+              if (d < 0) break;
+              acc = (acc << 4n) | BigInt(d);
+              pos++;
+            }
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            return Number(acc);
+          }
+          if (fn === "read.uleb128" || fn === "read.varint" || fn === "read.zigzag") {
+            const saved = pos;
+            let acc = 0n;
+            let shift = 0n;
+            let ok = false;
+            while (pos < len && shift < 64n) {
+              const b = u8[dp + pos++];
+              acc |= BigInt(b & 0x7f) << shift;
+              if ((b & 0x80) === 0) { ok = true; break; }
+              shift += 7n;
+            }
+            if (!ok) { dv.setInt32(lmCurPtr + 4, saved, true); return null; }
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            if (fn === "read.zigzag") {
+              const s = (acc >> 1n) ^ -(acc & 1n);
+              return Number(s);
+            }
+            return Number(acc);
+          }
+          if (fn === "read.bits") {
+            const nbits = Math.trunc(Number(args[1] ?? 0));
+            if (nbits <= 0 || nbits > 53) return null;
+            let bitOff = dv.getInt32(lmCurPtr + 16, true) & 7;
+            const avail = (len - pos) * 8 - bitOff;
+            if (nbits > avail) return null;
+            let acc = 0;
+            for (let i = 0; i < nbits; i++) {
+              const bit = (u8[dp + pos] >>> (7 - bitOff)) & 1;
+              acc = acc * 2 + bit;
+              bitOff++;
+              if (bitOff === 8) { bitOff = 0; pos++; }
+            }
+            dv.setInt32(lmCurPtr + 4, pos, true);
+            dv.setInt32(lmCurPtr + 16, bitOff, true);
+            return acc;
+          }
+        } else if (kind === 1) {
+          // Mutating linear-memory TypedBuf operations (`copy`, `push.uleb128/varint/zigzag`, `heap.push/pop`)
+          const tlen = dv.getInt32(lmCurPtr + 4, true);
+          const tcap = dv.getInt32(lmCurPtr + 8, true);
+          const tek = dv.getInt32(lmCurPtr + 12, true);
+          const tdp = dv.getInt32(lmCurPtr + 16, true);
+          const esz = tek <= 1 || tek === 10 ? 1 : tek <= 3 ? 2 : tek === 6 || tek === 7 || tek === 9 ? 8 : 4;
+          const lmReadNum = (i: number): number => {
+            const off = tdp + i * esz;
+            if (tek === 0) return u8[off];
+            if (tek === 1) return dv.getInt8(off);
+            if (tek === 2) return dv.getUint16(off, true);
+            if (tek === 3) return dv.getInt16(off, true);
+            if (tek === 4) return dv.getUint32(off, true);
+            if (tek === 5) return dv.getInt32(off, true);
+            if (tek === 6) return Number(dv.getBigUint64(off, true));
+            if (tek === 7) return Number(dv.getBigInt64(off, true));
+            if (tek === 8) return dv.getFloat32(off, true);
+            return dv.getFloat64(off, true);
+          };
+          const lmWriteNum = (i: number, v: number): void => {
+            const { u8: u8w, dv: dvw } = getLmView();
+            const dp2 = dvw.getInt32(lmCurPtr + 16, true);
+            const off = dp2 + i * esz;
+            if (tek === 0) u8w[off] = v & 0xff;
+            else if (tek === 1) dvw.setInt8(off, v);
+            else if (tek === 2) dvw.setUint16(off, v, true);
+            else if (tek === 3) dvw.setInt16(off, v, true);
+            else if (tek === 4) dvw.setUint32(off, v >>> 0, true);
+            else if (tek === 5) dvw.setInt32(off, v | 0, true);
+            else if (tek === 6) dvw.setBigUint64(off, BigInt(Math.max(0, Math.trunc(v))), true);
+            else if (tek === 7) dvw.setBigInt64(off, BigInt(Math.trunc(v)), true);
+            else if (tek === 8) dvw.setFloat32(off, v, true);
+            else dvw.setFloat64(off, v, true);
+          };
+          const lmEnsureCap = (need: number): void => {
+            const curCap = getLmView().dv.getInt32(lmCurPtr + 8, true);
+            if (need <= curCap) return;
+            const ncap = Math.max(need, curCap > 0 ? curCap * 2 : 16);
+            const ndp = lmAllocFn!(ncap * esz);
+            const { u8: u8w, dv: dvw } = getLmView();
+            const oldDp = dvw.getInt32(lmCurPtr + 16, true);
+            const curLen = dvw.getInt32(lmCurPtr + 4, true);
+            if (curLen > 0) u8w.copyWithin(ndp, oldDp, oldDp + curLen * esz);
+            dvw.setInt32(lmCurPtr + 8, ncap, true);
+            dvw.setInt32(lmCurPtr + 16, ndp, true);
+          };
+          if (fn === "copy" && tek === 0) {
+            const dstOff = Math.trunc(Number(args[1] ?? 0));
+            const srcB = toBytes(args[2]);
+            const srcOff = Math.trunc(Number(args[3] ?? 0));
+            const reqLen = args[4] !== undefined ? Math.trunc(Number(args[4])) : undefined;
+            return bytesCopy(u8.subarray(tdp, tdp + tlen), dstOff, srcB, srcOff, reqLen);
+          }
+          if ((fn === "push.uleb128" || fn === "push.varint" || fn === "push.zigzag") && tek === 0) {
+            const enc = fn === "push.zigzag" ? encodeZigzag(Number(args[1] ?? 0)) : encodeUleb128(Number(args[1] ?? 0));
+            lmEnsureCap(tlen + enc.length);
+            const { u8: u8w, dv: dvw } = getLmView();
+            const dp2 = dvw.getInt32(lmCurPtr + 16, true);
+            for (let i = 0; i < enc.length; i++) u8w[dp2 + tlen + i] = enc[i];
+            dvw.setInt32(lmCurPtr + 4, tlen + enc.length, true);
+            return decodeLm(lmCurPtr);
+          }
+          if (fn === "heap.push") {
+            const val = Number(args[1] ?? 0);
+            lmEnsureCap(tlen + 1);
+            getLmView().dv.setInt32(lmCurPtr + 4, tlen + 1, true);
+            lmWriteNum(tlen, val);
+            let i = tlen;
+            while (i > 0) {
+              const p = (i - 1) >>> 1;
+              const pv = lmReadNum(p);
+              const iv = lmReadNum(i);
+              if (pv <= iv) break;
+              lmWriteNum(p, iv);
+              lmWriteNum(i, pv);
+              i = p;
+            }
+            return decodeLm(lmCurPtr);
+          }
+          if (fn === "heap.pop") {
+            if (tlen === 0) return null;
+            const top = lmReadNum(0);
+            const nlen = tlen - 1;
+            const last = lmReadNum(nlen);
+            getLmView().dv.setInt32(lmCurPtr + 4, nlen, true);
+            if (nlen > 0) {
+              lmWriteNum(0, last);
+              let i = 0;
+              while (true) {
+                let best = i;
+                const l = i * 2 + 1;
+                const r = l + 1;
+                if (l < nlen && lmReadNum(l) < lmReadNum(best)) best = l;
+                if (r < nlen && lmReadNum(r) < lmReadNum(best)) best = r;
+                if (best === i) break;
+                const bv = lmReadNum(best);
+                const iv = lmReadNum(i);
+                lmWriteNum(i, bv);
+                lmWriteNum(best, iv);
+                i = best;
+              }
+            }
+            return top;
+          }
+        }
+      }
+      // Generic `push` / `pop` / `bsearch` / `heap.push` / `heap.pop` on JS arrays
+      if (Array.isArray(target)) {
+        if (fn === "push") { target.push(args[1]); return target; }
+        if (fn === "pop") return target.length > 0 ? target.pop() : null;
+        if (fn === "bsearch") return arrBsearch(target as number[], Number(args[1] ?? 0));
+        if (fn === "heap.push") return arrHeapPush(target as number[], Number(args[1] ?? 0));
+        if (fn === "heap.pop") return arrHeapPop(target as number[]);
+      }
+      // `bytes.*` methods (work on Uint8Array, linear-memory u8[], and strings for crc/hex/base64/xor)
+      const isByteTarget = target instanceof Uint8Array || (Array.isArray(target) && lmCurPtr !== undefined);
+      if (isByteTarget) {
+        const tb = toBytes(target);
+        if (fn === "find") return bytesFind(tb, Number(args[1] ?? 0), Number(args[2] ?? 0));
+        if (fn === "find.last") return bytesFindLast(tb, Number(args[1] ?? 0));
+        if (fn === "count") return bytesCount(tb, Number(args[1] ?? 0));
+        if (fn === "eq") return bytesEq(tb, toBytes(args[1]));
+        if (fn === "cmp") return bytesCmp(tb, toBytes(args[1]));
+        if (fn === "starts") return bytesStarts(tb, toBytes(args[1]));
+        if (fn === "ends") return bytesEnds(tb, toBytes(args[1]));
+        if (fn === "copy" && target instanceof Uint8Array) {
+          return bytesCopy(target, Number(args[1] ?? 0), toBytes(args[2]), Number(args[3] ?? 0), args[4] !== undefined ? Number(args[4]) : undefined);
+        }
+      }
+      if (isByteTarget || typeof target === "string") {
+        if (fn === "find.bytes") return bytesFindBytes(toBytes(target), toBytes(args[1]), Number(args[2] ?? 0));
+        if (fn === "find.any") return bytesFindAny(toBytes(target), toBytes(args[1]), Number(args[2] ?? 0));
+        if (fn === "xor") return bytesXor(toBytes(target), toBytes(args[1]));
+        if (fn === "hex.encode") return bytesHexEncode(toBytes(target));
+        if (fn === "base64.encode") return bytesBase64Encode(toBytes(target), false);
+        if (fn === "base64.url.encode") return bytesBase64Encode(toBytes(target), true);
+        if (fn === "utf8.valid") return bytesUtf8Valid(toBytes(target));
+        if (fn === "crc32") return bytesCrc32(toBytes(target));
+        if (fn === "crc32c") return bytesCrc32c(toBytes(target));
+        if (fn === "xxhash32") return bytesXxhash32(toBytes(target), Number(args[1] ?? 0));
+        if (fn === "xxhash64") return bytesXxhash64Hex(toBytes(target), Number(args[1] ?? 0));
+      }
       if (target && typeof target === "object" && (target as any).__ssStrBuf) {
         const parts = (target as { parts: string[] }).parts;
         if (fn === "push") { parts.push(toText(args[1] ?? "")); return target; }
@@ -2796,7 +3223,18 @@ function createRuntime(
     }
     dt.g.value = (hdr | LM_TAG) | 0;
   };
+  const rehydrateS2Dict = (dict: Record<string, unknown>) => {
+    for (const k of Object.keys(dict)) {
+      const v = dict[k];
+      const m = SsMapObj.fromJSON(v);
+      if (m) { dict[k] = m; continue; }
+      const bs = SsBitSetObj.fromJSON(v);
+      if (bs) dict[k] = bs;
+    }
+  };
   const loadNumGlobals = () => {
+    rehydrateS2Dict(snapshot.rootVars);
+    rehydrateS2Dict(snapshot.stateVars);
     for (let i = 0; i < numGlobals.length; i++) {
       const ng = numGlobals[i];
       const v = snapshot.rootVars[ng.name];
@@ -3008,7 +3446,7 @@ function createRuntime(
   };
 
   // Rank 9 + Opt #2: Single-pass inline bump allocation of UTF-8 string into WASM linear memory as `LmStr` (kind=5)!
-  const lmAllocFn = typeof exports.__lm_alloc === "function" ? (exports.__lm_alloc as (n: number) => number) : null;
+  lmAllocFn = typeof exports.__lm_alloc === "function" ? (exports.__lm_alloc as (n: number) => number) : null;
   const allocLmStr = (s: string): number => {
     if (!lmAllocFn) return alloc(s);
     const n = s.length;

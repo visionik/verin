@@ -44,7 +44,7 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 ## Policies, Capabilities & Pipes
 - **Policies:** \`budget(fuel:, calls:, time:)\`, \`retry(after:, backoff:, cap:, jitter:, max:)\`, \`caps(fs: "ro"|"none", web: [...])\`, \`channel(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")\`, \`concurrency(limit:)\`, \`flags(k: v)\`, \`seed(n)\`, \`cwd(dir)\`, \`grammar(max_bytes:)\`, \`frame(max_bytes:)\`.
 - **Caps (\`use\` line 1):** \`fs\` (read/stream, write, edit, glob, list, exists, stat, mkdir, remove, append), \`web\` (get/stream, post, put, patch, delete; SSRF-safe), \`sh\` (\`$\`cmd\`\`), \`sql\` (exec, query, one), \`kv\` (get, set, del, has, keys, incr), \`git\` (status, diff, log, branch, sha), \`clock\` (now, iso), \`rand\` (int, float, uuid), \`flags\` (bool, str, int, live), \`pty\` (write, writeln).
-- **Built-in:** \`json\`, \`data\` (csv, ndjson), \`math\`, \`crypto\` (sha256, hmacSha256, eq, base64Encode/Decode), \`str/int/float/bool/len/fail/ok\`, \`inState(s)\`.
+- **Built-in:** \`json\`, \`data\`, \`math\`, \`bytes\`, \`map\` (new/lru), \`bitset\`, \`glob\`, \`path\`, \`ip\`, \`crypto\` (blake3/sha256/hmac/aead/ed25519/x25519/hkdf/scrypt), \`inState(s)\`.
 - **Pipes (\`|\`):** \`where\`, \`map\`, \`par\`, \`select\`, \`sort\`, \`group\`, \`tally\`, \`take\`, \`takeWhile\`, \`dropWhile\`, \`find\`, \`any\`, \`all\`, \`sum\`, \`min\`, \`max\`, \`flat\`, \`chunk\`, \`reverse\`, \`lines\`, \`parse\`, \`parse.prefix\`, \`crlf\`, \`len\`.
 - **Concurrency & Match:** \`parallel { a = e1; b = e2 }\`, \`race { ... }\`, \`match xs { [] => ...; [h, ...t] -> s }\` (race-free).
 

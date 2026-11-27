@@ -1,36 +1,25 @@
-/// Port of gustf/js-levenshtein (MIT License) — O(min(m, n)) Space Levenshtein Edit Distance.
+/// Port of gustf/js-levenshtein (MIT License) — O(min(m, n)) Space Levenshtein Edit Distance (v0.6 S2).
 /// Upstream: https://github.com/gustf/js-levenshtein/blob/master/index.js
 ///
-/// Computes exact Levenshtein edit distance & normalized similarity score:
+/// Zero-allocation in-place single-row `i32[]` DP with `s.byte(i)` direct reads:
 /// - Strips common prefix & suffix in O(k) before DP
-/// - Swaps strings so working row uses O(min(m, n)) space
+/// - Swaps strings so working row uses O(min(m, n)) contiguous `i32` slots
 /// - `similarity(a, b)` returns `1.0 - dist / max(a.len, b.len)` in `[0.0, 1.0]`.
 
-fn min3(a: int, b: int, c: int): int {
-  m = a < b ? a : b
-  return m < c ? m : c
-}
-
-fn edit_distance(sa: str, sb: str): int {
+fn edit_distance(sa: str, sb: str): i32 {
   if sa == sb { return 0 }
-  a = sa
-  b = sb
-  if a.len > b.len {
-    a = sb
-    b = sa
-  }
+  a = sa.len <= sb.len ? sa : sb
+  b = sa.len <= sb.len ? sb : sa
   la = a.len
   lb = b.len
-  // Strip common suffix
   for _s in 0..la {
-    if la <= 0 || a.charCode(la - 1) != b.charCode(lb - 1) { break }
+    if la <= 0 || a.byte(la - 1) != b.byte(lb - 1) { break }
     la -= 1
     lb -= 1
   }
-  // Strip common prefix
   off = 0
   for _p in 0..la {
-    if off >= la || a.charCode(off) != b.charCode(off) { break }
+    if off >= la || a.byte(off) != b.byte(off) { break }
     off += 1
   }
   la -= off
@@ -38,32 +27,35 @@ fn edit_distance(sa: str, sb: str): int {
   if la == 0 { return lb }
   if lb == 0 { return la }
 
-  prev = []
-  for j in 0..=la {
-    prev = [...prev, j]
-  }
+  row = i32[la + 1]
+  for j in 0..=la { row[j] = j }
   for i in 0..lb {
-    cb = b.charCode(off + i)
-    cur = [i + 1]
+    cb = b.byte(off + i)
+    prev_diag = row[0]
+    row[0] = i + 1
     for j in 0..la {
-      ca = a.charCode(off + j)
-      cost = ca == cb ? 0 : 1
-      d = min3(int(prev[j + 1]) + 1, int(cur[j]) + 1, int(prev[j]) + cost)
-      cur = [...cur, d]
+      above = row[j + 1]
+      cost = a.byte(off + j) == cb ? 0 : 1
+      m1 = above + 1
+      m2 = row[j] + 1
+      m3 = prev_diag + cost
+      best = m1 < m2 ? m1 : m2
+      if m3 < best { best = m3 }
+      prev_diag = above
+      row[j + 1] = best
     }
-    prev = cur
   }
-  return int(prev[la])
+  return row[la]
 }
 
-fn sim_score(a: str, b: str): float {
+fn sim_score(a: str, b: str): f64 {
   mx = a.len > b.len ? a.len : b.len
   if mx == 0 { return 1.0 }
-  return 1.0 - float(edit_distance(a, b)) / float(mx)
+  return 1.0 - f64(edit_distance(a, b)) / f64(mx)
 }
 
-view distance(a: str, b: str): int = edit_distance(a, b)
-view similarity(a: str, b: str): float = sim_score(a, b)
+view distance(a: str, b: str): i32 = edit_distance(a, b)
+view similarity(a: str, b: str): f64 = sim_score(a, b)
 
 state ready {
   on compare(a: str, b: str) -> done({ distance: edit_distance(a, b), similarity: sim_score(a, b) })

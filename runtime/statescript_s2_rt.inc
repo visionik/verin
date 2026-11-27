@@ -1,0 +1,2474 @@
+/*
+ * StateScript v0.6 High-Performance Pure Core & Modern Crypto Native C11 Runtime
+ * Included by `runtime/statescript_rt.c` — zero external library dependencies.
+ */
+
+#define ss_hash_bytes fnv1a_32
+#define ss_str_view_arena ss_str_lit
+
+/* Helper: extract raw byte pointer + length from SsVal (bytes/SsTypedBuf or SsStr) */
+static int ss_val_as_bytes(SsRtHeader* h, SsVal v, const uint8_t** out_ptr, uint32_t* out_len) {
+  if ((v & SS_TAG_MASK) == SS_TAG_TBUF) {
+    SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(v & SS_PTR_MASK);
+    *out_ptr = tb->data;
+    *out_len = tb->len * tb->elem_size;
+    return 1;
+  }
+  if ((v & SS_TAG_MASK) == SS_TAG_STR) {
+    SsStr* s = (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
+    *out_ptr = (const uint8_t*)s->ptr;
+    *out_len = s->len;
+    return 1;
+  }
+  SsStr* s = ss_val_to_sstr(h, v);
+  *out_ptr = (const uint8_t*)s->ptr;
+  *out_len = s->len;
+  return 1;
+}
+
+static SsVal ss_make_bytes(SsRtHeader* h, const uint8_t* src, uint32_t len) {
+  SsVal tv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)len, (int32_t)len, 0, SS_NULL);
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(tv & SS_PTR_MASK);
+  if (len > 0 && src) memcpy(tb->data, src, len);
+  return tv;
+}
+
+static void ss_hex_encode_raw(const uint8_t* src, uint32_t len, char* dst) {
+  static const char H[] = "0123456789abcdef";
+  for (uint32_t i = 0; i < len; i++) {
+    dst[i * 2] = H[src[i] >> 4];
+    dst[i * 2 + 1] = H[src[i] & 0xf];
+  }
+}
+
+/* ============================================================================
+ * 1. `bytes.*` — Scanning, Memory Ops, Encodings, & Hardware Checksums
+ * ============================================================================ */
+
+int32_t ss_bytes_find(SsRtHeader* h, SsVal bv, int32_t needle, int32_t from) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  if (from < 0) from = 0;
+  if ((uint32_t)from >= n) return -1;
+  const uint8_t* hit = (const uint8_t*)memchr(p + from, needle & 0xff, n - (uint32_t)from);
+  return hit ? (int32_t)(hit - p) : -1;
+}
+
+int32_t ss_bytes_find_last(SsRtHeader* h, SsVal bv, int32_t needle) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  uint8_t b = (uint8_t)(needle & 0xff);
+  for (int32_t i = (int32_t)n - 1; i >= 0; i--) {
+    if (p[i] == b) return i;
+  }
+  return -1;
+}
+
+int32_t ss_bytes_find_bytes(SsRtHeader* h, SsVal bv, SsVal subv, int32_t from) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  const uint8_t* q = NULL; uint32_t m = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  ss_val_as_bytes(h, subv, &q, &m);
+  if (from < 0) from = 0;
+  if (m == 0) return (uint32_t)from <= n ? from : -1;
+  if ((uint32_t)from > n || m > n - (uint32_t)from) return -1;
+  uint32_t limit = n - m;
+  uint8_t first = q[0];
+  for (uint32_t i = (uint32_t)from; i <= limit; ) {
+    const uint8_t* hit = (const uint8_t*)memchr(p + i, first, (limit - i) + 1);
+    if (!hit) return -1;
+    i = (uint32_t)(hit - p);
+    if (m == 1 || memcmp(p + i + 1, q + 1, m - 1) == 0) return (int32_t)i;
+    i++;
+  }
+  return -1;
+}
+
+int32_t ss_bytes_find_any(SsRtHeader* h, SsVal bv, SsVal setv, int32_t from) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  const uint8_t* s = NULL; uint32_t m = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  ss_val_as_bytes(h, setv, &s, &m);
+  if (from < 0) from = 0;
+  if (m == 0 || (uint32_t)from >= n) return -1;
+  uint8_t tbl[256];
+  memset(tbl, 0, sizeof(tbl));
+  for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
+  for (uint32_t i = (uint32_t)from; i < n; i++) {
+    if (tbl[p[i]]) return (int32_t)i;
+  }
+  return -1;
+}
+
+int32_t ss_bytes_count(SsRtHeader* h, SsVal bv, int32_t needle) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  uint8_t b = (uint8_t)(needle & 0xff);
+  int32_t c = 0;
+  for (uint32_t i = 0; i < n; i++) c += (p[i] == b);
+  return c;
+}
+
+int32_t ss_bytes_eq(SsRtHeader* h, SsVal av, SsVal bv) {
+  const uint8_t* a = NULL; uint32_t na = 0;
+  const uint8_t* b = NULL; uint32_t nb = 0;
+  ss_val_as_bytes(h, av, &a, &na);
+  ss_val_as_bytes(h, bv, &b, &nb);
+  if (na != nb) return 0;
+  return na == 0 || memcmp(a, b, na) == 0;
+}
+
+int32_t ss_bytes_cmp(SsRtHeader* h, SsVal av, SsVal bv) {
+  const uint8_t* a = NULL; uint32_t na = 0;
+  const uint8_t* b = NULL; uint32_t nb = 0;
+  ss_val_as_bytes(h, av, &a, &na);
+  ss_val_as_bytes(h, bv, &b, &nb);
+  uint32_t n = na < nb ? na : nb;
+  int r = n > 0 ? memcmp(a, b, n) : 0;
+  if (r != 0) return r < 0 ? -1 : 1;
+  return na < nb ? -1 : (na > nb ? 1 : 0);
+}
+
+int32_t ss_bytes_starts(SsRtHeader* h, SsVal bv, SsVal pfxv) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  const uint8_t* q = NULL; uint32_t m = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  ss_val_as_bytes(h, pfxv, &q, &m);
+  return m <= n && (m == 0 || memcmp(p, q, m) == 0);
+}
+
+int32_t ss_bytes_ends(SsRtHeader* h, SsVal bv, SsVal sfxv) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  const uint8_t* q = NULL; uint32_t m = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  ss_val_as_bytes(h, sfxv, &q, &m);
+  return m <= n && (m == 0 || memcmp(p + (n - m), q, m) == 0);
+}
+
+int32_t ss_bytes_copy(SsRtHeader* h, SsVal dstv, int32_t dst_off, SsVal srcv, int32_t src_off, int32_t len) {
+  if ((dstv & SS_TAG_MASK) != SS_TAG_TBUF) return 0;
+  SsTypedBuf* dst = (SsTypedBuf*)(uintptr_t)(dstv & SS_PTR_MASK);
+  uint32_t dn = dst->len * dst->elem_size;
+  const uint8_t* sp = NULL; uint32_t sn = 0;
+  ss_val_as_bytes(h, srcv, &sp, &sn);
+  if (dst_off < 0 || src_off < 0 || (uint32_t)dst_off >= dn || (uint32_t)src_off >= sn) return 0;
+  uint32_t max_src = sn - (uint32_t)src_off;
+  uint32_t max_dst = dn - (uint32_t)dst_off;
+  uint32_t n = len < 0 ? max_src : (uint32_t)len;
+  if (n > max_src) n = max_src;
+  if (n > max_dst) n = max_dst;
+  if (n > 0) memmove(dst->data + dst_off, sp + src_off, n);
+  return (int32_t)n;
+}
+
+SsVal ss_bytes_xor(SsRtHeader* h, SsVal bv, SsVal maskv) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  const uint8_t* m = NULL; uint32_t ml = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  ss_val_as_bytes(h, maskv, &m, &ml);
+  SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)n, (int32_t)n, 0, SS_NULL);
+  SsTypedBuf* out = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+  if (n == 0) return outv;
+  if (ml == 0) { memcpy(out->data, p, n); return outv; }
+  if (ml == 4) {
+    /* Fast WebSocket 4-byte mask path (auto-vectorizes to AVX2/NEON!) */
+    uint32_t mk;
+    memcpy(&mk, m, 4);
+    uint64_t mk8 = (uint64_t)mk | ((uint64_t)mk << 32);
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+      uint64_t v; memcpy(&v, p + i, 8); v ^= mk8; memcpy(out->data + i, &v, 8);
+    }
+    for (; i < n; i++) out->data[i] = p[i] ^ m[i & 3];
+    return outv;
+  }
+  for (uint32_t i = 0; i < n; i++) out->data[i] = p[i] ^ m[i % ml];
+  return outv;
+}
+
+static int ss_hex_nib(uint8_t c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+SsVal ss_bytes_hex_encode(SsRtHeader* h, SsVal bv) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)n * 2 + 1);
+  ss_hex_encode_raw(p, n, buf);
+  buf[n * 2] = '\0';
+  SsStr* s = (SsStr*)ss_arena_alloc(&h->arena, sizeof(SsStr));
+  s->rc = 1; s->len = n * 2; s->flags = SS_STR_ASCII | SS_STR_ARENA;
+  s->hash = ss_hash_bytes(buf, n * 2); s->ptr = buf;
+  return ss_tag_ptr(SS_TAG_STR, s);
+}
+
+SsVal ss_bytes_hex_decode(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if ((s->len & 1u) != 0) return SS_NULL;
+  uint32_t n = s->len >> 1;
+  SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)n, (int32_t)n, 0, SS_NULL);
+  SsTypedBuf* out = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+  for (uint32_t i = 0; i < n; i++) {
+    int hi = ss_hex_nib((uint8_t)s->ptr[i * 2]);
+    int lo = ss_hex_nib((uint8_t)s->ptr[i * 2 + 1]);
+    if (hi < 0 || lo < 0) return SS_NULL;
+    out->data[i] = (uint8_t)((hi << 4) | lo);
+  }
+  return outv;
+}
+
+SsVal ss_bytes_base64_encode(SsRtHeader* h, SsVal bv, int url_safe) {
+  static const char STD[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static const char URL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const char* T = url_safe ? URL : STD;
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  uint32_t max_out = ((n + 2) / 3) * 4;
+  char* out = (char*)ss_arena_alloc(&h->arena, max_out + 1);
+  uint32_t o = 0;
+  for (uint32_t i = 0; i < n; i += 3) {
+    uint32_t v = ((uint32_t)p[i]) << 16;
+    if (i + 1 < n) v |= ((uint32_t)p[i + 1]) << 8;
+    if (i + 2 < n) v |= (uint32_t)p[i + 2];
+    out[o++] = T[(v >> 18) & 63];
+    out[o++] = T[(v >> 12) & 63];
+    if (i + 1 < n) out[o++] = T[(v >> 6) & 63];
+    else if (!url_safe) out[o++] = '=';
+    if (i + 2 < n) out[o++] = T[v & 63];
+    else if (!url_safe) out[o++] = '=';
+  }
+  out[o] = '\0';
+  SsStr* s = (SsStr*)ss_arena_alloc(&h->arena, sizeof(SsStr));
+  s->rc = 1; s->len = o; s->flags = SS_STR_ASCII | SS_STR_ARENA;
+  s->hash = ss_hash_bytes(out, o); s->ptr = out;
+  return ss_tag_ptr(SS_TAG_STR, s);
+}
+
+SsVal ss_bytes_base64_decode(SsRtHeader* h, SsVal sv, int url_safe) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  const char* p = s->ptr; uint32_t n = s->len;
+  while (n > 0 && (p[0] == ' ' || p[0] == '\t' || p[0] == '\r' || p[0] == '\n')) { p++; n--; }
+  while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\r' || p[n - 1] == '\n')) n--;
+  uint32_t max_out = ((n + 3) / 4) * 3;
+  uint8_t* tmp = (uint8_t*)ss_arena_alloc(&h->arena, max_out + 1);
+  uint32_t o = 0, acc = 0; int bits = 0;
+  for (uint32_t i = 0; i < n; i++) {
+    uint8_t c = (uint8_t)p[i];
+    if (c == '=') break;
+    int v = -1;
+    if (c >= 'A' && c <= 'Z') v = c - 'A';
+    else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') v = c - '0' + 52;
+    else if (!url_safe && c == '+') v = 62;
+    else if (!url_safe && c == '/') v = 63;
+    else if (url_safe && c == '-') v = 62;
+    else if (url_safe && c == '_') v = 63;
+    else return SS_NULL;
+    acc = (acc << 6) | (uint32_t)v;
+    bits += 6;
+    if (bits >= 8) { bits -= 8; tmp[o++] = (uint8_t)((acc >> bits) & 0xff); }
+  }
+  return ss_make_bytes(h, tmp, o);
+}
+
+int32_t ss_bytes_utf8_valid(SsRtHeader* h, SsVal bv) {
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  uint32_t i = 0;
+  while (i < n) {
+    uint8_t b0 = p[i];
+    if (b0 < 0x80) { i++; continue; }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 >= n || (p[i + 1] & 0xc0) != 0x80) return 0;
+      i += 2;
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 2 >= n) return 0;
+      uint8_t b1 = p[i + 1], b2 = p[i + 2];
+      if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80) return 0;
+      if (b0 == 0xe0 && b1 < 0xa0) return 0;
+      if (b0 == 0xed && b1 >= 0xa0) return 0;
+      i += 3;
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 3 >= n) return 0;
+      uint8_t b1 = p[i + 1], b2 = p[i + 2], b3 = p[i + 3];
+      if ((b1 & 0xc0) != 0x80 || (b2 & 0xc0) != 0x80 || (b3 & 0xc0) != 0x80) return 0;
+      if (b0 == 0xf0 && b1 < 0x90) return 0;
+      if (b0 == 0xf4 && b1 >= 0x90) return 0;
+      i += 4;
+    } else return 0;
+  }
+  return 1;
+}
+
+/* Slice-by-4 CRC32 (IEEE) & CRC32C (Castagnoli) */
+static uint32_t ss_crc32_tbl[4][256];
+static uint32_t ss_crc32c_tbl[4][256];
+static int ss_crc_inited = 0;
+
+static void ss_init_crc_tables(void) {
+  if (ss_crc_inited) return;
+  for (uint32_t i = 0; i < 256; i++) {
+    uint32_t c1 = i, c2 = i;
+    for (int k = 0; k < 8; k++) {
+      c1 = (c1 & 1u) ? (0xedb88320u ^ (c1 >> 1)) : (c1 >> 1);
+      c2 = (c2 & 1u) ? (0x82f63b78u ^ (c2 >> 1)) : (c2 >> 1);
+    }
+    ss_crc32_tbl[0][i] = c1;
+    ss_crc32c_tbl[0][i] = c2;
+  }
+  for (uint32_t i = 0; i < 256; i++) {
+    uint32_t c1 = ss_crc32_tbl[0][i], c2 = ss_crc32c_tbl[0][i];
+    for (int s = 1; s < 4; s++) {
+      c1 = ss_crc32_tbl[0][c1 & 0xff] ^ (c1 >> 8);
+      c2 = ss_crc32c_tbl[0][c2 & 0xff] ^ (c2 >> 8);
+      ss_crc32_tbl[s][i] = c1;
+      ss_crc32c_tbl[s][i] = c2;
+    }
+  }
+  ss_crc_inited = 1;
+}
+
+static uint32_t ss_crc32_run(const uint32_t tbl[4][256], const uint8_t* p, uint32_t n) {
+  uint32_t c = 0xffffffffu;
+  uint32_t i = 0;
+  for (; i + 4 <= n; i += 4) {
+    uint32_t w; memcpy(&w, p + i, 4);
+    c ^= w;
+    c = tbl[3][c & 0xff] ^ tbl[2][(c >> 8) & 0xff] ^ tbl[1][(c >> 16) & 0xff] ^ tbl[0][c >> 24];
+  }
+  for (; i < n; i++) c = tbl[0][(c ^ p[i]) & 0xff] ^ (c >> 8);
+  return c ^ 0xffffffffu;
+}
+
+double ss_bytes_crc32(SsRtHeader* h, SsVal bv) {
+  ss_init_crc_tables();
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  return (double)ss_crc32_run(ss_crc32_tbl, p, n);
+}
+
+double ss_bytes_crc32c(SsRtHeader* h, SsVal bv) {
+  ss_init_crc_tables();
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+#if defined(__SSE4_2__)
+  uint64_t c = 0xffffffffULL;
+  uint32_t i = 0;
+  for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, p + i, 8); c = __builtin_ia32_crc32di(c, w); }
+  for (; i < n; i++) c = __builtin_ia32_crc32qi((uint32_t)c, p[i]);
+  return (double)((uint32_t)c ^ 0xffffffffu);
+#else
+  return (double)ss_crc32_run(ss_crc32c_tbl, p, n);
+#endif
+}
+
+static inline uint32_t ss_rotl32(uint32_t x, int r) { return (x << r) | (x >> (32 - r)); }
+static inline uint64_t ss_rotl64(uint64_t x, int r) { return (x << r) | (x >> (64 - r)); }
+
+double ss_bytes_xxhash32(SsRtHeader* h, SsVal bv, uint32_t seed) {
+  const uint32_t P1 = 2654435761u, P2 = 2246822519u, P3 = 3266489917u, P4 = 668265263u, P5 = 374761393u;
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  uint32_t i = 0, h32;
+  if (n >= 16) {
+    uint32_t v1 = seed + P1 + P2, v2 = seed + P2, v3 = seed, v4 = seed - P1;
+    while (i + 16 <= n) {
+      uint32_t k1, k2, k3, k4;
+      memcpy(&k1, p + i, 4); memcpy(&k2, p + i + 4, 4); memcpy(&k3, p + i + 8, 4); memcpy(&k4, p + i + 12, 4);
+      i += 16;
+      v1 = ss_rotl32(v1 + k1 * P2, 13) * P1;
+      v2 = ss_rotl32(v2 + k2 * P2, 13) * P1;
+      v3 = ss_rotl32(v3 + k3 * P2, 13) * P1;
+      v4 = ss_rotl32(v4 + k4 * P2, 13) * P1;
+    }
+    h32 = ss_rotl32(v1, 1) + ss_rotl32(v2, 7) + ss_rotl32(v3, 12) + ss_rotl32(v4, 18);
+  } else h32 = seed + P5;
+  h32 += n;
+  while (i + 4 <= n) { uint32_t k; memcpy(&k, p + i, 4); i += 4; h32 = ss_rotl32(h32 + k * P3, 17) * P4; }
+  while (i < n) { h32 = ss_rotl32(h32 + p[i++] * P5, 11) * P1; }
+  h32 = (h32 ^ (h32 >> 15)) * P2;
+  h32 = (h32 ^ (h32 >> 13)) * P3;
+  return (double)(h32 ^ (h32 >> 16));
+}
+
+static inline uint64_t ss_xxh64_round(uint64_t acc, uint64_t inp) {
+  return ss_rotl64(acc + inp * 14029467366897019727ULL, 31) * 11400714785074694791ULL;
+}
+static inline uint64_t ss_xxh64_merge(uint64_t acc, uint64_t val) {
+  return (acc ^ ss_xxh64_round(0, val)) * 11400714785074694791ULL + 9650029242287828579ULL;
+}
+
+SsVal ss_bytes_xxhash64(SsRtHeader* h, SsVal bv, uint64_t seed) {
+  const uint64_t P1 = 11400714785074694791ULL, P2 = 14029467366897019727ULL, P3 = 1609587929392839161ULL,
+                 P4 = 9650029242287828579ULL, P5 = 2870177450012600261ULL;
+  const uint8_t* p = NULL; uint32_t n = 0;
+  ss_val_as_bytes(h, bv, &p, &n);
+  uint32_t i = 0; uint64_t h64;
+  if (n >= 32) {
+    uint64_t v1 = seed + P1 + P2, v2 = seed + P2, v3 = seed, v4 = seed - P1;
+    while (i + 32 <= n) {
+      uint64_t k1, k2, k3, k4;
+      memcpy(&k1, p + i, 8); memcpy(&k2, p + i + 8, 8); memcpy(&k3, p + i + 16, 8); memcpy(&k4, p + i + 24, 8);
+      i += 32;
+      v1 = ss_xxh64_round(v1, k1); v2 = ss_xxh64_round(v2, k2);
+      v3 = ss_xxh64_round(v3, k3); v4 = ss_xxh64_round(v4, k4);
+    }
+    h64 = ss_rotl64(v1, 1) + ss_rotl64(v2, 7) + ss_rotl64(v3, 12) + ss_rotl64(v4, 18);
+    h64 = ss_xxh64_merge(h64, v1); h64 = ss_xxh64_merge(h64, v2);
+    h64 = ss_xxh64_merge(h64, v3); h64 = ss_xxh64_merge(h64, v4);
+  } else h64 = seed + P5;
+  h64 += (uint64_t)n;
+  while (i + 8 <= n) { uint64_t k; memcpy(&k, p + i, 8); i += 8; h64 = ss_rotl64(h64 ^ ss_xxh64_round(0, k), 27) * P1 + P4; }
+  if (i + 4 <= n) { uint32_t k; memcpy(&k, p + i, 4); i += 4; h64 = ss_rotl64(h64 ^ ((uint64_t)k * P1), 23) * P2 + P3; }
+  while (i < n) { h64 = ss_rotl64(h64 ^ ((uint64_t)p[i++] * P5), 11) * P1; }
+  h64 = (h64 ^ (h64 >> 33)) * P2;
+  h64 = (h64 ^ (h64 >> 29)) * P3;
+  h64 ^= h64 >> 32;
+  char hex[17];
+  snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)h64);
+  return ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, hex, 16));
+}
+
+/* ============================================================================
+ * 2. `crypto.*` — Zero-Dep C11 BLAKE3, SHA-512, HMAC, HKDF, scrypt,
+ *    ChaCha20-Poly1305, AES-256-GCM, X25519, & Ed25519
+ * ============================================================================ */
+
+/* --- 2a. BLAKE3 --- */
+static const uint32_t SS_B3_IV[8] = {
+  0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+  0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+};
+static const uint8_t SS_B3_PERM[16] = { 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8 };
+
+static inline void ss_b3_g(uint32_t s[16], int a, int b, int c, int d, uint32_t mx, uint32_t my) {
+  s[a] = s[a] + s[b] + mx; s[d] = ss_rotl32(s[d] ^ s[a], 16);
+  s[c] = s[c] + s[d];      s[b] = ss_rotl32(s[b] ^ s[c], 20);
+  s[a] = s[a] + s[b] + my; s[d] = ss_rotl32(s[d] ^ s[a], 24);
+  s[c] = s[c] + s[d];      s[b] = ss_rotl32(s[b] ^ s[c], 25);
+}
+
+static void ss_b3_compress(const uint32_t cv[8], const uint32_t bw[16], uint64_t counter, uint32_t blen, uint32_t flags, uint32_t out[16]) {
+  uint32_t s[16], m[16], tmp[16];
+  memcpy(s, cv, 32);
+  memcpy(s + 8, SS_B3_IV, 16);
+  s[12] = (uint32_t)counter; s[13] = (uint32_t)(counter >> 32);
+  s[14] = blen; s[15] = flags;
+  memcpy(m, bw, 64);
+  for (int r = 0; r < 7; r++) {
+    ss_b3_g(s, 0, 4, 8, 12, m[0], m[1]);  ss_b3_g(s, 1, 5, 9, 13, m[2], m[3]);
+    ss_b3_g(s, 2, 6, 10, 14, m[4], m[5]); ss_b3_g(s, 3, 7, 11, 15, m[6], m[7]);
+    ss_b3_g(s, 0, 5, 10, 15, m[8], m[9]); ss_b3_g(s, 1, 6, 11, 12, m[10], m[11]);
+    ss_b3_g(s, 2, 7, 8, 13, m[12], m[13]); ss_b3_g(s, 3, 4, 9, 14, m[14], m[15]);
+    if (r < 6) { for (int i = 0; i < 16; i++) tmp[i] = m[SS_B3_PERM[i]]; memcpy(m, tmp, 64); }
+  }
+  for (int i = 0; i < 8; i++) { out[i] = s[i] ^ s[i + 8]; out[i + 8] = s[i + 8] ^ cv[i]; }
+}
+
+static void ss_blake3_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
+  uint32_t stack[54][8];
+  int sp = 0;
+  uint32_t final_w[16];
+  int has_final = 0;
+  if (len == 0) {
+    uint32_t bw[16] = {0};
+    ss_b3_compress(SS_B3_IV, bw, 0, 0, 1u | 2u | 8u, final_w);
+    has_final = 1;
+  } else {
+    size_t pos = 0; uint64_t chunk_idx = 0;
+    while (pos < len) {
+      size_t clen = (len - pos) < 1024 ? (len - pos) : 1024;
+      int is_last_chunk = (pos + clen == len);
+      uint32_t cv[8]; memcpy(cv, SS_B3_IV, 32);
+      size_t boff = 0; int bcnt = 0;
+      while (boff < clen) {
+        size_t blen = (clen - boff) < 64 ? (clen - boff) : 64;
+        int is_last_blk = (boff + blen == clen);
+        uint8_t blk[64]; memset(blk, 0, 64); memcpy(blk, data + pos + boff, blen);
+        uint32_t bw[16]; memcpy(bw, blk, 64);
+        uint32_t fl = (bcnt == 0 ? 1u : 0u) | (is_last_blk ? 2u : 0u);
+        uint32_t res[16];
+        if (is_last_chunk && is_last_blk && sp == 0) {
+          ss_b3_compress(cv, bw, chunk_idx, (uint32_t)blen, fl | 8u, final_w);
+          has_final = 1;
+        } else {
+          ss_b3_compress(cv, bw, chunk_idx, (uint32_t)blen, fl, res);
+          memcpy(cv, res, 32);
+        }
+        boff += blen; bcnt++;
+      }
+      pos += clen;
+      if (!has_final) {
+        if (!is_last_chunk) {
+          uint64_t tc = chunk_idx + 1;
+          while ((tc & 1ULL) == 0) {
+            uint32_t bw[16], res[16];
+            memcpy(bw, stack[--sp], 32); memcpy(bw + 8, cv, 32);
+            ss_b3_compress(SS_B3_IV, bw, 0, 64, 4u, res);
+            memcpy(cv, res, 32); tc >>= 1;
+          }
+          memcpy(stack[sp++], cv, 32);
+        } else {
+          while (sp > 1) {
+            uint32_t bw[16], res[16];
+            memcpy(bw, stack[--sp], 32); memcpy(bw + 8, cv, 32);
+            ss_b3_compress(SS_B3_IV, bw, 0, 64, 4u, res);
+            memcpy(cv, res, 32);
+          }
+          uint32_t bw[16];
+          memcpy(bw, stack[--sp], 32); memcpy(bw + 8, cv, 32);
+          ss_b3_compress(SS_B3_IV, bw, 0, 64, 4u | 8u, final_w);
+          has_final = 1;
+        }
+      }
+      chunk_idx++;
+    }
+  }
+  memcpy(out, final_w, 32);
+}
+
+/* --- 2b. SHA-512 & HMAC-SHA512 --- */
+static const uint64_t SS_SHA512_K[80] = {
+  0x428a2f98d728ae22ULL,0x7137449123ef65cdULL,0xb5c0fbcfec4d3b2fULL,0xe9b5dba58189dbbcULL,
+  0x3956c25bf348b538ULL,0x59f111f1b605d019ULL,0x923f82a4af194f9bULL,0xab1c5ed5da6d8118ULL,
+  0xd807aa98a3030242ULL,0x12835b0145706fbeULL,0x243185be4ee4b28cULL,0x550c7dc3d5ffb4e2ULL,
+  0x72be5d74f27b896fULL,0x80deb1fe3b1696b1ULL,0x9bdc06a725c71235ULL,0xc19bf174cf692694ULL,
+  0xe49b69c19ef14ad2ULL,0xefbe4786384f25e3ULL,0x0fc19dc68b8cd5b5ULL,0x240ca1cc77ac9c65ULL,
+  0x2de92c6f592b0275ULL,0x4a7484aa6ea6e483ULL,0x5cb0a9dcbd41fbd4ULL,0x76f988da831153b5ULL,
+  0x983e5152ee66dfabULL,0xa831c66d2db43210ULL,0xb00327c898fb213fULL,0xbf597fc7beef0ee4ULL,
+  0xc6e00bf33da88fc2ULL,0xd5a79147930aa725ULL,0x06ca6351e003826fULL,0x142929670a0e6e70ULL,
+  0x27b70a8546d22ffcULL,0x2e1b21385c26c926ULL,0x4d2c6dfc5ac42aedULL,0x53380d139d95b3dfULL,
+  0x650a73548baf63deULL,0x766a0abb3c77b2a8ULL,0x81c2c92e47edaee6ULL,0x92722c851482353bULL,
+  0xa2bfe8a14cf10364ULL,0xa81a664bbc423001ULL,0xc24b8b70d0f89791ULL,0xc76c51a30654be30ULL,
+  0xd192e819d6ef5218ULL,0xd69906245565a910ULL,0xf40e35855771202aULL,0x106aa07032bbd1b8ULL,
+  0x19a4c116b8d2d0c8ULL,0x1e376c085141ab53ULL,0x2748774cdf8eeb99ULL,0x34b0bcb5e19b48a8ULL,
+  0x391c0cb3c5c95a63ULL,0x4ed8aa4ae3418acbULL,0x5b9cca4f7763e373ULL,0x682e6ff3d6b2b8a3ULL,
+  0x748f82ee5defb2fcULL,0x78a5636f43172f60ULL,0x84c87814a1f0ab72ULL,0x8cc702081a6439ecULL,
+  0x90befffa23631e28ULL,0xa4506cebde82bde9ULL,0xbef9a3f7b2c67915ULL,0xc67178f2e372532bULL,
+  0xca273eceea26619cULL,0xd186b8c721c0c207ULL,0xeada7dd6cde0eb1eULL,0xf57d4f7fee6ed178ULL,
+  0x06f067aa72176fbaULL,0x0a637dc5a2c898a6ULL,0x113f9804bef90daeULL,0x1b710b35131c471bULL,
+  0x28db77f523047d84ULL,0x32caab7b40c72493ULL,0x3c9ebe0a15c9bebcULL,0x431d67c49c100d4cULL,
+  0x4cc5d4becb3e42b6ULL,0x597f299cfc657e2aULL,0x5fcb6fab3ad6faecULL,0x6c44198c4a475817ULL
+};
+
+static inline uint64_t ss_rotr64(uint64_t x, int r) { return (x >> r) | (x << (64 - r)); }
+
+static void ss_sha512_block(uint64_t H[8], const uint8_t b[128]) {
+  uint64_t w[80];
+  for (int i = 0; i < 16; i++) {
+    w[i] = ((uint64_t)b[i*8]<<56)|((uint64_t)b[i*8+1]<<48)|((uint64_t)b[i*8+2]<<40)|((uint64_t)b[i*8+3]<<32)|
+           ((uint64_t)b[i*8+4]<<24)|((uint64_t)b[i*8+5]<<16)|((uint64_t)b[i*8+6]<<8)|(uint64_t)b[i*8+7];
+  }
+  for (int i = 16; i < 80; i++) {
+    uint64_t s0 = ss_rotr64(w[i-15], 1) ^ ss_rotr64(w[i-15], 8) ^ (w[i-15] >> 7);
+    uint64_t s1 = ss_rotr64(w[i-2], 19) ^ ss_rotr64(w[i-2], 61) ^ (w[i-2] >> 6);
+    w[i] = w[i-16] + s0 + w[i-7] + s1;
+  }
+  uint64_t a=H[0],b0=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
+  for (int i = 0; i < 80; i++) {
+    uint64_t S1 = ss_rotr64(e,14) ^ ss_rotr64(e,18) ^ ss_rotr64(e,41);
+    uint64_t ch = (e & f) ^ ((~e) & g);
+    uint64_t t1 = h + S1 + ch + SS_SHA512_K[i] + w[i];
+    uint64_t S0 = ss_rotr64(a,28) ^ ss_rotr64(a,34) ^ ss_rotr64(a,39);
+    uint64_t maj = (a & b0) ^ (a & c) ^ (b0 & c);
+    uint64_t t2 = S0 + maj;
+    h=g; g=f; f=e; e=d+t1; d=c; c=b0; b0=a; a=t1+t2;
+  }
+  H[0]+=a; H[1]+=b0; H[2]+=c; H[3]+=d; H[4]+=e; H[5]+=f; H[6]+=g; H[7]+=h;
+}
+
+static void ss_sha512_raw(const uint8_t* data, size_t len, uint8_t out[64]) {
+  uint64_t H[8] = {
+    0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+    0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL
+  };
+  size_t pos = 0;
+  while (pos + 128 <= len) { ss_sha512_block(H, data + pos); pos += 128; }
+  uint8_t tail[256]; memset(tail, 0, sizeof(tail));
+  size_t rem = len - pos;
+  if (rem > 0) memcpy(tail, data + pos, rem);
+  tail[rem] = 0x80;
+  size_t total_blocks = (rem + 1 + 16 <= 128) ? 128 : 256;
+  uint64_t bits_lo = (uint64_t)len * 8ULL;
+  uint64_t bits_hi = (uint64_t)len >> 61;
+  for (int i = 0; i < 8; i++) {
+    tail[total_blocks - 16 + i] = (uint8_t)(bits_hi >> (56 - i * 8));
+    tail[total_blocks - 8 + i] = (uint8_t)(bits_lo >> (56 - i * 8));
+  }
+  ss_sha512_block(H, tail);
+  if (total_blocks == 256) ss_sha512_block(H, tail + 128);
+  for (int i = 0; i < 8; i++) {
+    for (int j = 0; j < 8; j++) out[i * 8 + j] = (uint8_t)(H[i] >> (56 - j * 8));
+  }
+}
+
+static void ss_hmac_sha256_raw(const uint8_t* key, size_t klen, const uint8_t* msg, size_t mlen, uint8_t out[32]) {
+  uint8_t kb[64]; memset(kb, 0, 64);
+  if (klen > 64) ss_sha256_raw(key, klen, kb); else if (klen > 0) memcpy(kb, key, klen);
+  uint8_t* ibuf = (uint8_t*)malloc(64 + mlen);
+  for (int i = 0; i < 64; i++) ibuf[i] = kb[i] ^ 0x36;
+  if (mlen > 0) memcpy(ibuf + 64, msg, mlen);
+  uint8_t inner[32]; ss_sha256_raw(ibuf, 64 + mlen, inner);
+  free(ibuf);
+  uint8_t obuf[96];
+  for (int i = 0; i < 64; i++) obuf[i] = kb[i] ^ 0x5c;
+  memcpy(obuf + 64, inner, 32);
+  ss_sha256_raw(obuf, 96, out);
+}
+
+static void ss_hmac_sha512_raw(const uint8_t* key, size_t klen, const uint8_t* msg, size_t mlen, uint8_t out[64]) {
+  uint8_t kb[128]; memset(kb, 0, 128);
+  if (klen > 128) ss_sha512_raw(key, klen, kb); else if (klen > 0) memcpy(kb, key, klen);
+  uint8_t* ibuf = (uint8_t*)malloc(128 + mlen);
+  for (int i = 0; i < 128; i++) ibuf[i] = kb[i] ^ 0x36;
+  if (mlen > 0) memcpy(ibuf + 128, msg, mlen);
+  uint8_t inner[64]; ss_sha512_raw(ibuf, 128 + mlen, inner);
+  free(ibuf);
+  uint8_t obuf[192];
+  for (int i = 0; i < 128; i++) obuf[i] = kb[i] ^ 0x5c;
+  memcpy(obuf + 128, inner, 64);
+  ss_sha512_raw(obuf, 192, out);
+}
+
+/* --- 2c. HKDF-SHA256 (RFC 5869) --- */
+static void ss_hkdf_sha256_raw(const uint8_t* ikm, size_t ikm_len, const uint8_t* salt, size_t salt_len,
+                               const uint8_t* info, size_t info_len, uint8_t* out, size_t out_len) {
+  uint8_t zero_salt[32] = {0};
+  uint8_t prk[32];
+  if (!salt || salt_len == 0) ss_hmac_sha256_raw(zero_salt, 32, ikm, ikm_len, prk);
+  else ss_hmac_sha256_raw(salt, salt_len, ikm, ikm_len, prk);
+  uint8_t prev[32]; size_t prev_len = 0;
+  uint8_t* tmp = (uint8_t*)malloc(32 + info_len + 1);
+  size_t written = 0; uint8_t ctr = 1;
+  while (written < out_len) {
+    if (prev_len > 0) memcpy(tmp, prev, prev_len);
+    if (info_len > 0) memcpy(tmp + prev_len, info, info_len);
+    tmp[prev_len + info_len] = ctr++;
+    ss_hmac_sha256_raw(prk, 32, tmp, prev_len + info_len + 1, prev);
+    prev_len = 32;
+    size_t take = (out_len - written) < 32 ? (out_len - written) : 32;
+    memcpy(out + written, prev, take);
+    written += take;
+  }
+  free(tmp);
+}
+
+/* --- 2d. PBKDF2-HMAC-SHA256 & scrypt (RFC 7914) --- */
+static void ss_pbkdf2_sha256(const uint8_t* pw, size_t pw_len, const uint8_t* salt, size_t salt_len,
+                             uint32_t iters, uint8_t* out, size_t out_len) {
+  uint8_t* sb = (uint8_t*)malloc(salt_len + 4);
+  if (salt_len > 0) memcpy(sb, salt, salt_len);
+  size_t written = 0; uint32_t blk = 1;
+  while (written < out_len) {
+    sb[salt_len] = (uint8_t)(blk >> 24); sb[salt_len+1] = (uint8_t)(blk >> 16);
+    sb[salt_len+2] = (uint8_t)(blk >> 8); sb[salt_len+3] = (uint8_t)blk;
+    uint8_t u[32], t[32];
+    ss_hmac_sha256_raw(pw, pw_len, sb, salt_len + 4, u);
+    memcpy(t, u, 32);
+    for (uint32_t i = 1; i < iters; i++) {
+      ss_hmac_sha256_raw(pw, pw_len, u, 32, u);
+      for (int j = 0; j < 32; j++) t[j] ^= u[j];
+    }
+    size_t take = (out_len - written) < 32 ? (out_len - written) : 32;
+    memcpy(out + written, t, take);
+    written += take; blk++;
+  }
+  free(sb);
+}
+
+static void ss_salsa20_8(uint32_t B[16]) {
+  uint32_t x[16]; memcpy(x, B, 64);
+  for (int i = 0; i < 8; i += 2) {
+    x[ 4] ^= ss_rotl32(x[ 0]+x[12], 7); x[ 8] ^= ss_rotl32(x[ 4]+x[ 0], 9);
+    x[12] ^= ss_rotl32(x[ 8]+x[ 4],13); x[ 0] ^= ss_rotl32(x[12]+x[ 8],18);
+    x[ 9] ^= ss_rotl32(x[ 5]+x[ 1], 7); x[13] ^= ss_rotl32(x[ 9]+x[ 5], 9);
+    x[ 1] ^= ss_rotl32(x[13]+x[ 9],13); x[ 5] ^= ss_rotl32(x[ 1]+x[13],18);
+    x[14] ^= ss_rotl32(x[10]+x[ 6], 7); x[ 2] ^= ss_rotl32(x[14]+x[10], 9);
+    x[ 6] ^= ss_rotl32(x[ 2]+x[14],13); x[10] ^= ss_rotl32(x[ 6]+x[ 2],18);
+    x[ 3] ^= ss_rotl32(x[15]+x[11], 7); x[ 7] ^= ss_rotl32(x[ 3]+x[15], 9);
+    x[11] ^= ss_rotl32(x[ 7]+x[ 3],13); x[15] ^= ss_rotl32(x[11]+x[ 7],18);
+    x[ 1] ^= ss_rotl32(x[ 0]+x[ 3], 7); x[ 2] ^= ss_rotl32(x[ 1]+x[ 0], 9);
+    x[ 3] ^= ss_rotl32(x[ 2]+x[ 1],13); x[ 0] ^= ss_rotl32(x[ 3]+x[ 2],18);
+    x[ 6] ^= ss_rotl32(x[ 5]+x[ 4], 7); x[ 7] ^= ss_rotl32(x[ 6]+x[ 5], 9);
+    x[ 4] ^= ss_rotl32(x[ 7]+x[ 6],13); x[ 5] ^= ss_rotl32(x[ 4]+x[ 7],18);
+    x[11] ^= ss_rotl32(x[10]+x[ 9], 7); x[ 8] ^= ss_rotl32(x[11]+x[10], 9);
+    x[ 9] ^= ss_rotl32(x[ 8]+x[11],13); x[10] ^= ss_rotl32(x[ 9]+x[ 8],18);
+    x[12] ^= ss_rotl32(x[15]+x[14], 7); x[13] ^= ss_rotl32(x[12]+x[15], 9);
+    x[14] ^= ss_rotl32(x[13]+x[12],13); x[15] ^= ss_rotl32(x[14]+x[13],18);
+  }
+  for (int i = 0; i < 16; i++) B[i] += x[i];
+}
+
+static void ss_scrypt_blockmix(uint32_t* B, uint32_t* Y, uint32_t r) {
+  uint32_t X[16];
+  memcpy(X, B + (2 * r - 1) * 16, 64);
+  for (uint32_t i = 0; i < 2 * r; i++) {
+    for (int k = 0; k < 16; k++) X[k] ^= B[i * 16 + k];
+    ss_salsa20_8(X);
+    uint32_t dst = (i & 1u) ? (r + (i >> 1)) : (i >> 1);
+    memcpy(Y + dst * 16, X, 64);
+  }
+  memcpy(B, Y, (size_t)r * 128);
+}
+
+static void ss_scrypt_raw(const uint8_t* pw, size_t pw_len, const uint8_t* salt, size_t salt_len,
+                          uint32_t N, uint32_t r, uint32_t p, uint8_t* out, size_t out_len) {
+  size_t bsize = (size_t)128 * r;
+  uint8_t* B = (uint8_t*)malloc(bsize * p);
+  uint32_t* V = (uint32_t*)malloc(bsize * N);
+  uint32_t* Y = (uint32_t*)malloc(bsize);
+  ss_pbkdf2_sha256(pw, pw_len, salt, salt_len, 1, B, bsize * p);
+  for (uint32_t i = 0; i < p; i++) {
+    uint32_t* Xi = (uint32_t*)(B + i * bsize);
+    for (uint32_t k = 0; k < N; k++) {
+      memcpy(V + (size_t)k * 32 * r, Xi, bsize);
+      ss_scrypt_blockmix(Xi, Y, r);
+    }
+    for (uint32_t k = 0; k < N; k++) {
+      uint32_t j = Xi[(2 * r - 1) * 16] & (N - 1);
+      uint32_t* Vj = V + (size_t)j * 32 * r;
+      for (uint32_t m = 0; m < 32 * r; m++) Xi[m] ^= Vj[m];
+      ss_scrypt_blockmix(Xi, Y, r);
+    }
+  }
+  ss_pbkdf2_sha256(pw, pw_len, B, bsize * p, 1, out, out_len);
+  free(Y); free(V); free(B);
+}
+
+/* --- 2e. ChaCha20-Poly1305 AEAD (RFC 8439) --- */
+static inline void ss_chacha_qr(uint32_t s[16], int a, int b, int c, int d) {
+  s[a] += s[b]; s[d] = ss_rotl32(s[d] ^ s[a], 16);
+  s[c] += s[d]; s[b] = ss_rotl32(s[b] ^ s[c], 12);
+  s[a] += s[b]; s[d] = ss_rotl32(s[d] ^ s[a], 8);
+  s[c] += s[d]; s[b] = ss_rotl32(s[b] ^ s[c], 7);
+}
+
+static void ss_chacha20_block(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], uint8_t out[64]) {
+  uint32_t st[16], x[16];
+  st[0] = 0x61707865u; st[1] = 0x3320646eu; st[2] = 0x79622d32u; st[3] = 0x6b206574u;
+  memcpy(st + 4, key, 32);
+  st[12] = ctr;
+  memcpy(st + 13, nonce, 12);
+  memcpy(x, st, 64);
+  for (int i = 0; i < 10; i++) {
+    ss_chacha_qr(x, 0, 4, 8, 12); ss_chacha_qr(x, 1, 5, 9, 13);
+    ss_chacha_qr(x, 2, 6, 10, 14); ss_chacha_qr(x, 3, 7, 11, 15);
+    ss_chacha_qr(x, 0, 5, 10, 15); ss_chacha_qr(x, 1, 6, 11, 12);
+    ss_chacha_qr(x, 2, 7, 8, 13); ss_chacha_qr(x, 3, 4, 9, 14);
+  }
+  for (int i = 0; i < 16; i++) x[i] += st[i];
+  memcpy(out, x, 64);
+}
+
+static void ss_chacha20_xor(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], const uint8_t* in, uint8_t* out, size_t len) {
+  uint8_t blk[64];
+  for (size_t pos = 0; pos < len; pos += 64, ctr++) {
+    ss_chacha20_block(key, ctr, nonce, blk);
+    size_t n = (len - pos) < 64 ? (len - pos) : 64;
+    for (size_t i = 0; i < n; i++) out[pos + i] = in[pos + i] ^ blk[i];
+  }
+}
+
+/* Poly1305 (radix 2^26, constant-time) */
+typedef struct { uint32_t r[5], h[5], pad[4]; uint8_t buf[16]; size_t leftover; } SsPoly1305;
+
+static void ss_poly1305_init(SsPoly1305* st, const uint8_t key[32]) {
+  uint32_t t0, t1, t2, t3;
+  memcpy(&t0, key, 4); memcpy(&t1, key+4, 4); memcpy(&t2, key+8, 4); memcpy(&t3, key+12, 4);
+  st->r[0] = t0 & 0x3ffffffu;
+  st->r[1] = ((t0 >> 26) | (t1 << 6)) & 0x3ffff03u;
+  st->r[2] = ((t1 >> 20) | (t2 << 12)) & 0x3ffc0ffu;
+  st->r[3] = ((t2 >> 14) | (t3 << 18)) & 0x3f03fffu;
+  st->r[4] = (t3 >> 8) & 0x00fffffu;
+  memset(st->h, 0, sizeof(st->h));
+  memcpy(st->pad, key + 16, 16);
+  st->leftover = 0;
+}
+
+static void ss_poly1305_blocks(SsPoly1305* st, const uint8_t* m, size_t bytes, uint32_t hibit) {
+  uint32_t r0=st->r[0], r1=st->r[1], r2=st->r[2], r3=st->r[3], r4=st->r[4];
+  uint32_t s1=r1*5, s2=r2*5, s3=r3*5, s4=r4*5;
+  uint32_t h0=st->h[0], h1=st->h[1], h2=st->h[2], h3=st->h[3], h4=st->h[4];
+  while (bytes >= 16) {
+    uint32_t t0, t1, t2, t3;
+    memcpy(&t0, m, 4); memcpy(&t1, m+4, 4); memcpy(&t2, m+8, 4); memcpy(&t3, m+12, 4);
+    h0 += t0 & 0x3ffffffu;
+    h1 += ((t0 >> 26) | (t1 << 6)) & 0x3ffffffu;
+    h2 += ((t1 >> 20) | (t2 << 12)) & 0x3ffffffu;
+    h3 += ((t2 >> 14) | (t3 << 18)) & 0x3ffffffu;
+    h4 += (t3 >> 8) | hibit;
+    uint64_t d0 = (uint64_t)h0*r0 + (uint64_t)h1*s4 + (uint64_t)h2*s3 + (uint64_t)h3*s2 + (uint64_t)h4*s1;
+    uint64_t d1 = (uint64_t)h0*r1 + (uint64_t)h1*r0 + (uint64_t)h2*s4 + (uint64_t)h3*s3 + (uint64_t)h4*s2;
+    uint64_t d2 = (uint64_t)h0*r2 + (uint64_t)h1*r1 + (uint64_t)h2*r0 + (uint64_t)h3*s4 + (uint64_t)h4*s3;
+    uint64_t d3 = (uint64_t)h0*r3 + (uint64_t)h1*r2 + (uint64_t)h2*r1 + (uint64_t)h3*r0 + (uint64_t)h4*s4;
+    uint64_t d4 = (uint64_t)h0*r4 + (uint64_t)h1*r3 + (uint64_t)h2*r2 + (uint64_t)h3*r1 + (uint64_t)h4*r0;
+    uint32_t c;
+    c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffffu; d1 += c;
+    c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffffu; d2 += c;
+    c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffffu; d3 += c;
+    c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffffu; d4 += c;
+    c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffffu; h0 += c * 5;
+    c = h0 >> 26; h0 &= 0x3ffffffu; h1 += c;
+    m += 16; bytes -= 16;
+  }
+  st->h[0]=h0; st->h[1]=h1; st->h[2]=h2; st->h[3]=h3; st->h[4]=h4;
+}
+
+static void ss_poly1305_update(SsPoly1305* st, const uint8_t* m, size_t bytes) {
+  if (st->leftover > 0) {
+    size_t want = 16 - st->leftover;
+    if (want > bytes) want = bytes;
+    memcpy(st->buf + st->leftover, m, want);
+    bytes -= want; m += want; st->leftover += want;
+    if (st->leftover < 16) return;
+    ss_poly1305_blocks(st, st->buf, 16, 1u << 24);
+    st->leftover = 0;
+  }
+  if (bytes >= 16) {
+    size_t full = bytes & ~(size_t)15;
+    ss_poly1305_blocks(st, m, full, 1u << 24);
+    m += full; bytes -= full;
+  }
+  if (bytes > 0) { memcpy(st->buf, m, bytes); st->leftover = bytes; }
+}
+
+static void ss_poly1305_finish(SsPoly1305* st, uint8_t mac[16]) {
+  if (st->leftover > 0) {
+    st->buf[st->leftover] = 1;
+    for (size_t i = st->leftover + 1; i < 16; i++) st->buf[i] = 0;
+    ss_poly1305_blocks(st, st->buf, 16, 0);
+  }
+  uint32_t h0=st->h[0], h1=st->h[1], h2=st->h[2], h3=st->h[3], h4=st->h[4], c;
+  c = h1 >> 26; h1 &= 0x3ffffffu; h2 += c;
+  c = h2 >> 26; h2 &= 0x3ffffffu; h3 += c;
+  c = h3 >> 26; h3 &= 0x3ffffffu; h4 += c;
+  c = h4 >> 26; h4 &= 0x3ffffffu; h0 += c * 5;
+  c = h0 >> 26; h0 &= 0x3ffffffu; h1 += c;
+  uint32_t g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffffu;
+  uint32_t g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffffu;
+  uint32_t g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffffu;
+  uint32_t g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffffu;
+  uint32_t g4 = h4 + c - (1u << 26);
+  uint32_t mask = (g4 >> 31) - 1u;
+  g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
+  mask = ~mask;
+  h0 = (h0 & mask) | g0; h1 = (h1 & mask) | g1; h2 = (h2 & mask) | g2; h3 = (h3 & mask) | g3; h4 = (h4 & mask) | g4;
+  uint64_t f;
+  f = (uint64_t)((h0) | (h1 << 26)) + st->pad[0]; h0 = (uint32_t)f;
+  f = (uint64_t)((h1 >> 6) | (h2 << 20)) + st->pad[1] + (f >> 32); h1 = (uint32_t)f;
+  f = (uint64_t)((h2 >> 12) | (h3 << 14)) + st->pad[2] + (f >> 32); h2 = (uint32_t)f;
+  f = (uint64_t)((h3 >> 18) | (h4 << 8)) + st->pad[3] + (f >> 32); h3 = (uint32_t)f;
+  memcpy(mac, &h0, 4); memcpy(mac+4, &h1, 4); memcpy(mac+8, &h2, 4); memcpy(mac+12, &h3, 4);
+}
+
+static void ss_chacha20_poly1305_tag(const uint8_t key[32], const uint8_t nonce[12],
+                                     const uint8_t* aad, size_t aad_len, const uint8_t* ct, size_t ct_len, uint8_t tag[16]) {
+  uint8_t otk[64];
+  ss_chacha20_block(key, 0, nonce, otk);
+  SsPoly1305 poly; ss_poly1305_init(&poly, otk);
+  static const uint8_t Z[16] = {0};
+  if (aad_len > 0) { ss_poly1305_update(&poly, aad, aad_len); if (aad_len & 15) ss_poly1305_update(&poly, Z, 16 - (aad_len & 15)); }
+  if (ct_len > 0) { ss_poly1305_update(&poly, ct, ct_len); if (ct_len & 15) ss_poly1305_update(&poly, Z, 16 - (ct_len & 15)); }
+  uint64_t lens[2] = { (uint64_t)aad_len, (uint64_t)ct_len };
+  ss_poly1305_update(&poly, (const uint8_t*)lens, 16);
+  ss_poly1305_finish(&poly, tag);
+}
+
+/* --- 2f. AES-256-GCM AEAD (NIST SP 800-38D) --- */
+static const uint8_t SS_AES_SBOX[256] = {
+  0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+  0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+  0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+  0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+  0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+  0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+  0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+  0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+  0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+  0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+  0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+  0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+  0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+  0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+  0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+  0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+};
+
+static inline uint8_t ss_xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
+
+static void ss_aes256_expand(const uint8_t key[32], uint8_t rk[240]) {
+  static const uint8_t RCON[8] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 };
+  memcpy(rk, key, 32);
+  int rcon_i = 0;
+  for (int i = 32; i < 240; i += 4) {
+    uint8_t t[4]; memcpy(t, rk + i - 4, 4);
+    if ((i & 31) == 0) {
+      uint8_t tmp = t[0];
+      t[0] = SS_AES_SBOX[t[1]] ^ RCON[rcon_i++];
+      t[1] = SS_AES_SBOX[t[2]]; t[2] = SS_AES_SBOX[t[3]]; t[3] = SS_AES_SBOX[tmp];
+    } else if ((i & 31) == 16) {
+      for (int k = 0; k < 4; k++) t[k] = SS_AES_SBOX[t[k]];
+    }
+    for (int k = 0; k < 4; k++) rk[i + k] = rk[i - 32 + k] ^ t[k];
+  }
+}
+
+static void ss_aes256_enc_block(const uint8_t rk[240], const uint8_t in[16], uint8_t out[16]) {
+  uint8_t s[16];
+  for (int i = 0; i < 16; i++) s[i] = in[i] ^ rk[i];
+  for (int r = 1; r <= 14; r++) {
+    uint8_t t[16];
+    /* SubBytes + ShiftRows */
+    t[0]=SS_AES_SBOX[s[0]];  t[1]=SS_AES_SBOX[s[5]];  t[2]=SS_AES_SBOX[s[10]]; t[3]=SS_AES_SBOX[s[15]];
+    t[4]=SS_AES_SBOX[s[4]];  t[5]=SS_AES_SBOX[s[9]];  t[6]=SS_AES_SBOX[s[14]]; t[7]=SS_AES_SBOX[s[3]];
+    t[8]=SS_AES_SBOX[s[8]];  t[9]=SS_AES_SBOX[s[13]]; t[10]=SS_AES_SBOX[s[2]]; t[11]=SS_AES_SBOX[s[7]];
+    t[12]=SS_AES_SBOX[s[12]]; t[13]=SS_AES_SBOX[s[1]]; t[14]=SS_AES_SBOX[s[6]]; t[15]=SS_AES_SBOX[s[11]];
+    if (r < 14) {
+      for (int c = 0; c < 4; c++) {
+        uint8_t a0=t[c*4], a1=t[c*4+1], a2=t[c*4+2], a3=t[c*4+3];
+        uint8_t xr = a0^a1^a2^a3;
+        s[c*4]   = a0 ^ xr ^ ss_xtime(a0 ^ a1);
+        s[c*4+1] = a1 ^ xr ^ ss_xtime(a1 ^ a2);
+        s[c*4+2] = a2 ^ xr ^ ss_xtime(a2 ^ a3);
+        s[c*4+3] = a3 ^ xr ^ ss_xtime(a3 ^ a0);
+      }
+    } else memcpy(s, t, 16);
+    for (int i = 0; i < 16; i++) s[i] ^= rk[r * 16 + i];
+  }
+  memcpy(out, s, 16);
+}
+
+static void ss_ghash_mul(const uint8_t X[16], const uint8_t Y[16], uint8_t out[16]) {
+  uint8_t Z[16] = {0}, V[16];
+  memcpy(V, Y, 16);
+  for (int i = 0; i < 128; i++) {
+    uint8_t bit = (X[i >> 3] >> (7 - (i & 7))) & 1u;
+    uint8_t mask = (uint8_t)(0u - bit);
+    for (int k = 0; k < 16; k++) Z[k] ^= V[k] & mask;
+    uint8_t lsb = V[15] & 1u;
+    for (int k = 15; k > 0; k--) V[k] = (uint8_t)((V[k] >> 1) | (V[k - 1] << 7));
+    V[0] >>= 1;
+    V[0] ^= (uint8_t)(0xe1u & (0u - lsb));
+  }
+  memcpy(out, Z, 16);
+}
+
+static void ss_ghash_update(const uint8_t H[16], uint8_t Y[16], const uint8_t* data, size_t len) {
+  for (size_t pos = 0; pos < len; pos += 16) {
+    size_t n = (len - pos) < 16 ? (len - pos) : 16;
+    for (size_t i = 0; i < n; i++) Y[i] ^= data[pos + i];
+    ss_ghash_mul(Y, H, Y);
+  }
+}
+
+static void ss_aes256_gcm_crypt(const uint8_t rk[240], const uint8_t nonce[12], const uint8_t* in, uint8_t* out, size_t len) {
+  uint8_t ctr[16]; memcpy(ctr, nonce, 12); ctr[12]=0; ctr[13]=0; ctr[14]=0; ctr[15]=1;
+  for (size_t pos = 0; pos < len; pos += 16) {
+    uint32_t c = ((uint32_t)ctr[12]<<24)|((uint32_t)ctr[13]<<16)|((uint32_t)ctr[14]<<8)|ctr[15];
+    c++;
+    ctr[12]=(uint8_t)(c>>24); ctr[13]=(uint8_t)(c>>16); ctr[14]=(uint8_t)(c>>8); ctr[15]=(uint8_t)c;
+    uint8_t ks[16]; ss_aes256_enc_block(rk, ctr, ks);
+    size_t n = (len - pos) < 16 ? (len - pos) : 16;
+    for (size_t i = 0; i < n; i++) out[pos + i] = in[pos + i] ^ ks[i];
+  }
+}
+
+static void ss_aes256_gcm_tag(const uint8_t rk[240], const uint8_t nonce[12],
+                              const uint8_t* aad, size_t aad_len, const uint8_t* ct, size_t ct_len, uint8_t tag[16]) {
+  uint8_t H[16], Z[16] = {0}, Y[16] = {0};
+  ss_aes256_enc_block(rk, Z, H);
+  if (aad_len > 0) ss_ghash_update(H, Y, aad, aad_len);
+  if (ct_len > 0) ss_ghash_update(H, Y, ct, ct_len);
+  uint8_t lens[16];
+  uint64_t ab = (uint64_t)aad_len * 8ULL, cb = (uint64_t)ct_len * 8ULL;
+  for (int i = 0; i < 8; i++) { lens[i] = (uint8_t)(ab >> (56 - i * 8)); lens[8 + i] = (uint8_t)(cb >> (56 - i * 8)); }
+  ss_ghash_update(H, Y, lens, 16);
+  uint8_t j0[16]; memcpy(j0, nonce, 12); j0[12]=0; j0[13]=0; j0[14]=0; j0[15]=1;
+  uint8_t s0[16]; ss_aes256_enc_block(rk, j0, s0);
+  for (int i = 0; i < 16; i++) tag[i] = Y[i] ^ s0[i];
+}
+
+/* --- 2g. Curve25519: X25519 (RFC 7748) & Ed25519 (RFC 8032) --- */
+typedef int64_t ss_fe[16]; /* TweetNaCl-style 16x16-bit limbs mod 2^255-19 */
+
+static void ss_fe_car(ss_fe o) {
+  for (int i = 0; i < 16; i++) {
+    o[i] += (1LL << 16);
+    int64_t c = o[i] >> 16;
+    o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
+    o[i] -= c << 16;
+  }
+}
+static void ss_fe_sel(ss_fe p, ss_fe q, int b) {
+  int64_t c = ~(int64_t)(b - 1);
+  for (int i = 0; i < 16; i++) { int64_t t = c & (p[i] ^ q[i]); p[i] ^= t; q[i] ^= t; }
+}
+static void ss_fe_pack(uint8_t o[32], const ss_fe n) {
+  ss_fe m, t; memcpy(t, n, sizeof(t));
+  ss_fe_car(t); ss_fe_car(t); ss_fe_car(t);
+  for (int j = 0; j < 2; j++) {
+    m[0] = t[0] - 0xffed;
+    for (int i = 1; i < 15; i++) { m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1); m[i - 1] &= 0xffff; }
+    m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+    int b = (int)((m[15] >> 16) & 1);
+    m[14] &= 0xffff;
+    ss_fe_sel(t, m, 1 - b);
+  }
+  for (int i = 0; i < 16; i++) { o[2 * i] = (uint8_t)(t[i] & 0xff); o[2 * i + 1] = (uint8_t)(t[i] >> 8); }
+}
+static void ss_fe_unpack(ss_fe o, const uint8_t n[32]) {
+  for (int i = 0; i < 16; i++) o[i] = (int64_t)n[2 * i] + ((int64_t)n[2 * i + 1] << 8);
+  o[15] &= 0x7fff;
+}
+static void ss_fe_add(ss_fe o, const ss_fe a, const ss_fe b) { for (int i = 0; i < 16; i++) o[i] = a[i] + b[i]; }
+static void ss_fe_sub(ss_fe o, const ss_fe a, const ss_fe b) { for (int i = 0; i < 16; i++) o[i] = a[i] - b[i]; }
+static void ss_fe_mul(ss_fe o, const ss_fe a, const ss_fe b) {
+  int64_t t[31] = {0};
+  for (int i = 0; i < 16; i++) for (int j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
+  for (int i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
+  for (int i = 0; i < 16; i++) o[i] = t[i];
+  ss_fe_car(o); ss_fe_car(o);
+}
+static void ss_fe_sq(ss_fe o, const ss_fe a) { ss_fe_mul(o, a, a); }
+static void ss_fe_inv(ss_fe o, const ss_fe i) {
+  ss_fe c; memcpy(c, i, sizeof(c));
+  for (int a = 253; a >= 0; a--) { ss_fe_sq(c, c); if (a != 2 && a != 4) ss_fe_mul(c, c, i); }
+  memcpy(o, c, sizeof(c));
+}
+static void ss_fe_pow2523(ss_fe o, const ss_fe i) {
+  ss_fe c; memcpy(c, i, sizeof(c));
+  for (int a = 250; a >= 0; a--) { ss_fe_sq(c, c); if (a != 1) ss_fe_mul(c, c, i); }
+  memcpy(o, c, sizeof(c));
+}
+
+static void ss_x25519_scalarmult(uint8_t q[32], const uint8_t n[32], const uint8_t p[32]) {
+  static const ss_fe _121665 = { 0xdb41, 1 };
+  uint8_t z[32]; memcpy(z, n, 32);
+  z[0] &= 248; z[31] = (z[31] & 127) | 64;
+  ss_fe x, a = {1}, b = {0}, c = {0}, d = {1}, e, f;
+  ss_fe_unpack(x, p); memcpy(b, x, sizeof(x));
+  for (int i = 254; i >= 0; i--) {
+    int r = (z[i >> 3] >> (i & 7)) & 1;
+    ss_fe_sel(a, b, r); ss_fe_sel(c, d, r);
+    ss_fe_add(e, a, c); ss_fe_sub(a, a, c); ss_fe_add(c, b, d); ss_fe_sub(b, b, d);
+    ss_fe_sq(d, e); ss_fe_sq(f, a); ss_fe_mul(a, c, a); ss_fe_mul(c, b, e);
+    ss_fe_add(e, a, c); ss_fe_sub(a, a, c); ss_fe_sq(b, a); ss_fe_sub(c, d, f);
+    ss_fe_mul(a, c, _121665); ss_fe_add(a, a, d); ss_fe_mul(c, c, a); ss_fe_mul(a, d, f);
+    ss_fe_mul(d, b, x); ss_fe_sq(b, e);
+    ss_fe_sel(a, b, r); ss_fe_sel(c, d, r);
+  }
+  ss_fe_inv(c, c); ss_fe_mul(a, a, c); ss_fe_pack(q, a);
+}
+
+/* Ed25519 extended twisted Edwards coordinates */
+static const ss_fe SS_ED_D  = {0x78a3,0x1359,0x4dca,0x75eb,0xd8ab,0x4141,0x0a4d,0x0070,0xe898,0x7779,0x4079,0x8cc7,0xfe73,0x2b6f,0x6cee,0x5203};
+static const ss_fe SS_ED_D2 = {0xf159,0x26b2,0x9b94,0xebd6,0xb156,0x8283,0x149a,0x00e0,0xd130,0xeef3,0x80f2,0x198e,0xfce7,0x56df,0xd9dc,0x2406};
+static const ss_fe SS_ED_X  = {0xd51a,0x8f25,0x2d60,0xc956,0xa7b2,0x9525,0xc760,0x692c,0xdc5c,0xfdd6,0xe231,0xc0a4,0x53fe,0xcd6e,0x36d3,0x2169};
+static const ss_fe SS_ED_Y  = {0x6658,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666,0x6666};
+static const ss_fe SS_ED_I  = {0xa0b0,0x4a0e,0x1b27,0xc4ee,0xe478,0xad2f,0x1806,0x2f43,0xd7a7,0x3dfb,0x0099,0x2b4d,0xdf0b,0x4fc1,0x2480,0x2b83};
+static const uint64_t SS_ED_L[32] = {
+  0xed,0xd3,0xf5,0x5c,0x1a,0x63,0x12,0x58,0xd6,0x9c,0xf7,0xa2,0xde,0xf9,0xde,0x14,
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0x10
+};
+
+static void ss_ed_add(ss_fe p[4], ss_fe q[4]) {
+  ss_fe a, b, c, d, t, e, f, g, h;
+  ss_fe_sub(a, p[1], p[0]); ss_fe_sub(t, q[1], q[0]); ss_fe_mul(a, a, t);
+  ss_fe_add(b, p[0], p[1]); ss_fe_add(t, q[0], q[1]); ss_fe_mul(b, b, t);
+  ss_fe_mul(c, p[3], q[3]); ss_fe_mul(c, c, SS_ED_D2);
+  ss_fe_mul(d, p[2], q[2]); ss_fe_add(d, d, d);
+  ss_fe_sub(e, b, a); ss_fe_sub(f, d, c); ss_fe_add(g, d, c); ss_fe_add(h, b, a);
+  ss_fe_mul(p[0], e, f); ss_fe_mul(p[1], h, g); ss_fe_mul(p[2], g, f); ss_fe_mul(p[3], e, h);
+}
+static void ss_ed_cswap(ss_fe p[4], ss_fe q[4], int b) {
+  for (int i = 0; i < 4; i++) ss_fe_sel(p[i], q[i], b);
+}
+static void ss_ed_scalarmult(ss_fe p[4], ss_fe q[4], const uint8_t s[32]) {
+  memset(p, 0, sizeof(ss_fe) * 4); p[1][0] = 1; p[2][0] = 1;
+  for (int i = 255; i >= 0; i--) {
+    int b = (s[i >> 3] >> (i & 7)) & 1;
+    ss_ed_cswap(p, q, b); ss_ed_add(q, p); ss_ed_add(p, p); ss_ed_cswap(p, q, b);
+  }
+}
+static void ss_ed_scalarbase(ss_fe p[4], const uint8_t s[32]) {
+  ss_fe q[4]; memset(q, 0, sizeof(q));
+  memcpy(q[0], SS_ED_X, sizeof(ss_fe)); memcpy(q[1], SS_ED_Y, sizeof(ss_fe));
+  q[2][0] = 1; ss_fe_mul(q[3], SS_ED_X, SS_ED_Y);
+  ss_ed_scalarmult(p, q, s);
+}
+static void ss_ed_pack(uint8_t r[32], ss_fe p[4]) {
+  ss_fe tx, ty, zi;
+  ss_fe_inv(zi, p[2]); ss_fe_mul(tx, p[0], zi); ss_fe_mul(ty, p[1], zi);
+  ss_fe_pack(r, ty);
+  uint8_t xb[32]; ss_fe_pack(xb, tx);
+  r[31] ^= (uint8_t)((xb[0] & 1) << 7);
+}
+static int ss_ed_unpackneg(ss_fe r[4], const uint8_t p[32]) {
+  ss_fe t, chk, num, den, den2, den4, den6;
+  memset(r, 0, sizeof(ss_fe) * 4); r[2][0] = 1;
+  ss_fe_unpack(r[1], p);
+  ss_fe_sq(num, r[1]); ss_fe_mul(den, num, SS_ED_D);
+  ss_fe one = {1}; ss_fe_sub(num, num, one); ss_fe_add(den, den, one);
+  ss_fe_sq(den2, den); ss_fe_sq(den4, den2); ss_fe_mul(den6, den4, den2);
+  ss_fe_mul(t, den6, num); ss_fe_mul(t, t, den);
+  ss_fe_pow2523(t, t); ss_fe_mul(t, t, num); ss_fe_mul(t, t, den); ss_fe_mul(t, t, den);
+  ss_fe_mul(r[0], t, den);
+  ss_fe_sq(chk, r[0]); ss_fe_mul(chk, chk, den);
+  uint8_t c1[32], c2[32]; ss_fe_pack(c1, chk); ss_fe_pack(c2, num);
+  if (memcmp(c1, c2, 32) != 0) ss_fe_mul(r[0], r[0], SS_ED_I);
+  ss_fe_sq(chk, r[0]); ss_fe_mul(chk, chk, den);
+  ss_fe_pack(c1, chk);
+  if (memcmp(c1, c2, 32) != 0) return -1;
+  uint8_t xb[32]; ss_fe_pack(xb, r[0]);
+  if ((xb[0] & 1) == (p[31] >> 7)) { ss_fe zero = {0}; ss_fe_sub(r[0], zero, r[0]); }
+  ss_fe_mul(r[3], r[0], r[1]);
+  return 0;
+}
+static void ss_ed_modL(uint8_t r[32], int64_t x[64]) {
+  for (int i = 63; i >= 32; i--) {
+    int64_t carry = 0;
+    for (int j = i - 32; j < i - 12; j++) {
+      x[j] += carry - 16 * x[i] * (int64_t)SS_ED_L[j - (i - 32)];
+      carry = (x[j] + 128) >> 8; x[j] -= carry << 8;
+    }
+    x[i - 12] += carry; x[i] = 0;
+  }
+  int64_t carry = 0;
+  for (int j = 0; j < 32; j++) {
+    x[j] += carry - (x[31] >> 4) * (int64_t)SS_ED_L[j];
+    carry = x[j] >> 8; x[j] &= 255;
+  }
+  for (int j = 0; j < 32; j++) x[j] -= carry * (int64_t)SS_ED_L[j];
+  for (int i = 0; i < 32; i++) { x[i + 1] += x[i] >> 8; r[i] = (uint8_t)(x[i] & 255); }
+}
+static void ss_ed_reduce(uint8_t r[64]) {
+  int64_t x[64]; for (int i = 0; i < 64; i++) x[i] = r[i];
+  memset(r, 0, 64); ss_ed_modL(r, x);
+}
+static void ss_ed25519_pubkey(const uint8_t sk[32], uint8_t pk[32]) {
+  uint8_t d[64]; ss_sha512_raw(sk, 32, d);
+  d[0] &= 248; d[31] = (d[31] & 63) | 64;
+  ss_fe p[4]; ss_ed_scalarbase(p, d); ss_ed_pack(pk, p);
+}
+static void ss_ed25519_sign_raw(const uint8_t sk[32], const uint8_t* msg, size_t mlen, uint8_t sig[64]) {
+  uint8_t d[64], pk[32], r[64], hram[64];
+  ss_sha512_raw(sk, 32, d);
+  d[0] &= 248; d[31] = (d[31] & 63) | 64;
+  ss_fe p[4]; ss_ed_scalarbase(p, d); ss_ed_pack(pk, p);
+  uint8_t* buf = (uint8_t*)malloc(64 + mlen);
+  memcpy(buf, d + 32, 32); if (mlen > 0) memcpy(buf + 32, msg, mlen);
+  ss_sha512_raw(buf, 32 + mlen, r); ss_ed_reduce(r);
+  ss_ed_scalarbase(p, r); ss_ed_pack(sig, p);
+  memcpy(buf, sig, 32); memcpy(buf + 32, pk, 32); if (mlen > 0) memcpy(buf + 64, msg, mlen);
+  ss_sha512_raw(buf, 64 + mlen, hram); ss_ed_reduce(hram);
+  free(buf);
+  int64_t x[64] = {0};
+  for (int i = 0; i < 32; i++) x[i] = r[i];
+  for (int i = 0; i < 32; i++) for (int j = 0; j < 32; j++) x[i + j] += (int64_t)hram[i] * d[j];
+  ss_ed_modL(sig + 32, x);
+}
+static int ss_ed25519_verify_raw(const uint8_t pk[32], const uint8_t* msg, size_t mlen, const uint8_t sig[64]) {
+  ss_fe p[4], q[4];
+  if (ss_ed_unpackneg(q, pk) != 0) return 0;
+  uint8_t* buf = (uint8_t*)malloc(64 + mlen);
+  memcpy(buf, sig, 32); memcpy(buf + 32, pk, 32); if (mlen > 0) memcpy(buf + 64, msg, mlen);
+  uint8_t hram[64]; ss_sha512_raw(buf, 64 + mlen, hram); free(buf);
+  ss_ed_reduce(hram);
+  ss_ed_scalarmult(p, q, hram);
+  ss_ed_scalarbase(q, sig + 32);
+  ss_ed_add(p, q);
+  uint8_t t[32]; ss_ed_pack(t, p);
+  volatile uint8_t diff = 0;
+  for (int i = 0; i < 32; i++) diff |= t[i] ^ sig[i];
+  return diff == 0;
+}
+
+static void ss_random_bytes_os(SsRtHeader* h, uint8_t* out, size_t len) {
+  FILE* f = fopen("/dev/urandom", "rb");
+  if (f) { size_t got = fread(out, 1, len, f); fclose(f); if (got == len) return; }
+  SsRtExtra* ex = ss_extra(h);
+  for (size_t i = 0; i < len; i++) {
+    uint64_t x = ex->rng_state; x ^= x << 13; x ^= x >> 7; x ^= x << 17; ex->rng_state = x;
+    out[i] = (uint8_t)(x >> 56);
+  }
+}
+
+/* ============================================================================
+ * 3. `u8.is.*` Byte Predicates, `Cursor` ASCII/Varint/Bit Scanners, & Builder Varints
+ * ============================================================================ */
+
+#define SS_CLS_DIGIT 1u
+#define SS_CLS_HEX   2u
+#define SS_CLS_ALPHA 4u
+#define SS_CLS_WS    8u
+
+static uint8_t ss_ascii_cls(int32_t b) {
+  if (b < 0 || b > 127) return 0;
+  uint8_t c = 0;
+  if (b >= '0' && b <= '9') c |= SS_CLS_DIGIT | SS_CLS_HEX;
+  if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) c |= SS_CLS_ALPHA;
+  if ((b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) c |= SS_CLS_HEX;
+  if (b == ' ' || b == '\t' || b == '\n' || b == '\r') c |= SS_CLS_WS;
+  return c;
+}
+
+int32_t ss_u8_is_digit(int32_t b) { return (ss_ascii_cls(b) & SS_CLS_DIGIT) != 0; }
+int32_t ss_u8_is_hex(int32_t b)   { return (ss_ascii_cls(b) & SS_CLS_HEX) != 0; }
+int32_t ss_u8_is_alpha(int32_t b) { return (ss_ascii_cls(b) & SS_CLS_ALPHA) != 0; }
+int32_t ss_u8_is_alnum(int32_t b) { return (ss_ascii_cls(b) & (SS_CLS_ALPHA | SS_CLS_DIGIT)) != 0; }
+int32_t ss_u8_is_ws(int32_t b)    { return (ss_ascii_cls(b) & SS_CLS_WS) != 0; }
+int32_t ss_u8_is_ascii(int32_t b) { return b >= 0 && b <= 127; }
+
+SsVal ss_cursor_take_digits(SsRtHeader* h, SsVal cv) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR) return ss_tag_ptr(SS_TAG_STR, (void*)&SS_EMPTY_STR);
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  uint32_t start = c->pos;
+  while (c->pos < c->len && c->base[c->pos] >= '0' && c->base[c->pos] <= '9') c->pos++;
+  return ss_str_view_arena(h, (const char*)(c->base + start), c->pos - start);
+}
+
+SsVal ss_cursor_take_ident(SsRtHeader* h, SsVal cv) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR) return ss_tag_ptr(SS_TAG_STR, (void*)&SS_EMPTY_STR);
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  uint32_t start = c->pos;
+  if (c->pos < c->len && (ss_u8_is_alpha(c->base[c->pos]) || c->base[c->pos] == '_')) {
+    c->pos++;
+    while (c->pos < c->len && (ss_u8_is_alnum(c->base[c->pos]) || c->base[c->pos] == '_')) c->pos++;
+  }
+  return ss_str_view_arena(h, (const char*)(c->base + start), c->pos - start);
+}
+
+SsVal ss_cursor_take_until_any(SsRtHeader* h, SsVal cv, SsVal setv) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR) return ss_tag_ptr(SS_TAG_STR, (void*)&SS_EMPTY_STR);
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  const uint8_t* s = NULL; uint32_t m = 0;
+  ss_val_as_bytes(h, setv, &s, &m);
+  uint8_t tbl[256]; memset(tbl, 0, sizeof(tbl));
+  for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
+  uint32_t start = c->pos;
+  while (c->pos < c->len && !tbl[c->base[c->pos]]) c->pos++;
+  return ss_str_view_arena(h, (const char*)(c->base + start), c->pos - start);
+}
+
+int32_t ss_cursor_skip_while_in(SsRtHeader* h, SsVal cv, SsVal setv) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR) return 0;
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  const uint8_t* s = NULL; uint32_t m = 0;
+  ss_val_as_bytes(h, setv, &s, &m);
+  uint8_t tbl[256]; memset(tbl, 0, sizeof(tbl));
+  for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
+  uint32_t start = c->pos;
+  while (c->pos < c->len && tbl[c->base[c->pos]]) c->pos++;
+  return (int32_t)(c->pos - start);
+}
+
+SsVal ss_cursor_read_u64_dec(SsVal cv) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR) return SS_NULL;
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  if (c->pos >= c->len || c->base[c->pos] < '0' || c->base[c->pos] > '9') return SS_NULL;
+  uint64_t acc = 0;
+  while (c->pos < c->len && c->base[c->pos] >= '0' && c->base[c->pos] <= '9') {
+    acc = acc * 10ULL + (uint64_t)(c->base[c->pos++] - '0');
+  }
+  return ss_box_f64((double)acc);
+}
+
+SsVal ss_cursor_read_u64_hex(SsVal cv) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR) return SS_NULL;
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  if (c->pos >= c->len || ss_hex_nib(c->base[c->pos]) < 0) return SS_NULL;
+  uint64_t acc = 0;
+  while (c->pos < c->len) {
+    int d = ss_hex_nib(c->base[c->pos]);
+    if (d < 0) break;
+    acc = (acc << 4) | (uint64_t)d;
+    c->pos++;
+  }
+  return ss_box_f64((double)acc);
+}
+
+SsVal ss_cursor_read_uleb128(SsVal cv) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR) return SS_NULL;
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  uint32_t saved = c->pos;
+  uint64_t acc = 0; int shift = 0;
+  while (c->pos < c->len && shift < 64) {
+    uint8_t b = c->base[c->pos++];
+    acc |= (uint64_t)(b & 0x7fu) << shift;
+    if ((b & 0x80u) == 0) return ss_box_f64((double)acc);
+    shift += 7;
+  }
+  c->pos = saved;
+  return SS_NULL;
+}
+
+SsVal ss_cursor_read_zigzag(SsVal cv) {
+  SsVal u = ss_cursor_read_uleb128(cv);
+  if (u == SS_NULL) return SS_NULL;
+  uint64_t n = (uint64_t)ss_unbox_f64(u);
+  int64_t s = (int64_t)((n >> 1) ^ (0ULL - (n & 1ULL)));
+  return ss_box_f64((double)s);
+}
+
+SsVal ss_cursor_read_bits(SsVal cv, int32_t nbits) {
+  if ((cv & SS_TAG_MASK) != SS_TAG_CURSOR || nbits <= 0 || nbits > 53) return SS_NULL;
+  SsCursor* c = (SsCursor*)(uintptr_t)(cv & SS_PTR_MASK);
+  /* Sub-byte bit offset lives in upper 3 bits of flags (0..7) */
+  uint32_t bit_off = (c->flags >> 8) & 7u;
+  uint64_t avail_bits = ((uint64_t)(c->len - c->pos) << 3) - bit_off;
+  if ((uint64_t)nbits > avail_bits) return SS_NULL;
+  uint64_t acc = 0;
+  for (int32_t i = 0; i < nbits; i++) {
+    uint8_t bit = (c->base[c->pos] >> (7 - bit_off)) & 1u;
+    acc = (acc << 1) | bit;
+    bit_off++;
+    if (bit_off == 8) { bit_off = 0; c->pos++; }
+  }
+  c->flags = (c->flags & ~0x700u) | (bit_off << 8);
+  return ss_box_f64((double)acc);
+}
+
+SsVal ss_tbuf_push_uleb128(SsRtHeader* h, SsVal tv, double val) {
+  uint64_t v = val < 0.0 ? 0ULL : (uint64_t)val;
+  do {
+    uint8_t b = (uint8_t)(v & 0x7fu);
+    v >>= 7;
+    if (v != 0) b |= 0x80u;
+    tv = ss_tbuf_push_byte(h, tv, b);
+  } while (v != 0);
+  return tv;
+}
+
+SsVal ss_tbuf_push_zigzag(SsRtHeader* h, SsVal tv, double val) {
+  int64_t n = (int64_t)val;
+  uint64_t zz = (uint64_t)((n << 1) ^ (n >> 63));
+  return ss_tbuf_push_uleb128(h, tv, (double)zz);
+}
+
+/* ============================================================================
+ * 4. Native `SsMap` / `SsLruMap`, `SsBitSet`, & Typed-Array `bsearch` / `heap`
+ * ============================================================================ */
+
+typedef struct SsLruNode {
+  SsStr* key;
+  SsVal val;
+  uint32_t hash;
+  int32_t prev;
+  int32_t next;
+  uint8_t used;
+} SsLruNode;
+
+typedef struct SsMap {
+  SsRec base; /* base.flags |= SS_REC_MAP (and SS_REC_LRU if lru_cap > 0) */
+  uint32_t lru_cap;
+  int32_t head;      /* oldest (LRU) */
+  int32_t tail;      /* newest (MRU) */
+  int32_t free_head; /* intrusive freelist via node.next */
+  uint32_t node_cap;
+  uint32_t node_len;
+  SsLruNode* nodes;
+  int32_t* buckets;  /* -1 = empty, -2 = tombstone, >=0 = node index */
+  uint32_t bucket_cap;
+  uint32_t bucket_used;
+} SsMap;
+
+static uint32_t ss_next_pow2(uint32_t v) {
+  uint32_t p = 16;
+  while (p < v) p <<= 1;
+  return p;
+}
+
+static SsStr* ss_str_dup_heap(SsStr* s) {
+  SsStr* cp = (SsStr*)malloc(sizeof(SsStr) + s->len + 1);
+  cp->rc = 1; cp->len = s->len; cp->flags = s->flags & ~SS_STR_ARENA;
+  cp->hash = s->hash;
+  char* p = (char*)(cp + 1);
+  if (s->len > 0) memcpy(p, s->ptr, s->len);
+  p[s->len] = '\0';
+  cp->ptr = p;
+  return cp;
+}
+
+static SsVal ss_map_val_persist(SsRtHeader* h, SsVal v) {
+  if ((v & SS_TAG_MASK) == SS_TAG_STR) {
+    SsStr* s = (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
+    if (s->flags & SS_STR_ARENA) return ss_tag_ptr(SS_TAG_STR, ss_str_dup_heap(s));
+  }
+  (void)h;
+  return v;
+}
+
+static void ss_map_rehash(SsMap* m, uint32_t new_bcap) {
+  int32_t* nb = (int32_t*)malloc(sizeof(int32_t) * new_bcap);
+  for (uint32_t i = 0; i < new_bcap; i++) nb[i] = -1;
+  uint32_t mask = new_bcap - 1;
+  uint32_t used = 0;
+  for (uint32_t i = 0; i < m->node_len; i++) {
+    if (!m->nodes[i].used) continue;
+    uint32_t idx = m->nodes[i].hash & mask;
+    while (nb[idx] >= 0) idx = (idx + 1) & mask;
+    nb[idx] = (int32_t)i;
+    used++;
+  }
+  free(m->buckets);
+  m->buckets = nb;
+  m->bucket_cap = new_bcap;
+  m->bucket_used = used;
+}
+
+static void ss_map_unlink(SsMap* m, int32_t ni) {
+  SsLruNode* nd = &m->nodes[ni];
+  if (nd->prev >= 0) m->nodes[nd->prev].next = nd->next; else m->head = nd->next;
+  if (nd->next >= 0) m->nodes[nd->next].prev = nd->prev; else m->tail = nd->prev;
+  nd->prev = nd->next = -1;
+}
+
+static void ss_map_link_tail(SsMap* m, int32_t ni) {
+  SsLruNode* nd = &m->nodes[ni];
+  nd->prev = m->tail; nd->next = -1;
+  if (m->tail >= 0) m->nodes[m->tail].next = ni; else m->head = ni;
+  m->tail = ni;
+}
+
+static int32_t ss_map_find_bucket(const SsMap* m, const char* k, uint32_t klen, uint32_t hash) {
+  uint32_t mask = m->bucket_cap - 1;
+  uint32_t idx = hash & mask;
+  for (;;) {
+    int32_t ni = m->buckets[idx];
+    if (ni == -1) return -1;
+    if (ni >= 0) {
+      const SsLruNode* nd = &m->nodes[ni];
+      if (nd->hash == hash && nd->key->len == klen && (klen == 0 || memcmp(nd->key->ptr, k, klen) == 0)) {
+        return (int32_t)idx;
+      }
+    }
+    idx = (idx + 1) & mask;
+  }
+}
+
+SsVal ss_map_new(SsRtHeader* h, int32_t cap, int32_t lru_cap) {
+  (void)h;
+  SsMap* m = (SsMap*)calloc(1, sizeof(SsMap));
+  m->base.rc = 1;
+  m->base.flags = SS_REC_MAP | (lru_cap > 0 ? SS_REC_LRU : 0u);
+  m->lru_cap = lru_cap > 0 ? (uint32_t)lru_cap : 0u;
+  m->head = m->tail = m->free_head = -1;
+  uint32_t init = (cap > 0 ? (uint32_t)cap : (lru_cap > 0 ? (uint32_t)lru_cap : 16u));
+  m->node_cap = init < 8 ? 8 : init;
+  m->nodes = (SsLruNode*)calloc(m->node_cap, sizeof(SsLruNode));
+  m->bucket_cap = ss_next_pow2(m->node_cap * 2);
+  m->buckets = (int32_t*)malloc(sizeof(int32_t) * m->bucket_cap);
+  for (uint32_t i = 0; i < m->bucket_cap; i++) m->buckets[i] = -1;
+  return ss_tag_ptr(SS_TAG_REC, m);
+}
+
+static SsMap* ss_map_clone(const SsMap* src) {
+  SsMap* cp = (SsMap*)calloc(1, sizeof(SsMap));
+  *cp = *src;
+  cp->base.rc = 1;
+  cp->nodes = (SsLruNode*)malloc(sizeof(SsLruNode) * src->node_cap);
+  memcpy(cp->nodes, src->nodes, sizeof(SsLruNode) * src->node_cap);
+  for (uint32_t i = 0; i < cp->node_len; i++) {
+    if (cp->nodes[i].used && cp->nodes[i].key) cp->nodes[i].key = ss_str_dup_heap(cp->nodes[i].key);
+  }
+  cp->buckets = (int32_t*)malloc(sizeof(int32_t) * src->bucket_cap);
+  memcpy(cp->buckets, src->buckets, sizeof(int32_t) * src->bucket_cap);
+  return cp;
+}
+
+void ss_map_cow_durable(SsRtHeader* h, SsVal* slot) {
+  if (!slot || ((*slot) & SS_TAG_MASK) != SS_TAG_REC) return;
+  SsRec* r = (SsRec*)(uintptr_t)((*slot) & SS_PTR_MASK);
+  if (!(r->flags & SS_REC_MAP)) return;
+  if (r->rc <= 1) return;
+  r->rc--;
+  SsMap* cp = ss_map_clone((const SsMap*)r);
+  *slot = ss_tag_ptr(SS_TAG_REC, cp);
+  (void)h;
+}
+
+static SsVal ss_map_get_raw(SsRtHeader* h, SsMap* m, SsVal kv, int touch) {
+  SsStr* ks = ss_val_to_sstr(h, kv);
+  int32_t bi = ss_map_find_bucket(m, ks->ptr, ks->len, ss_str_hash(ks));
+  if (bi < 0) return SS_NULL;
+  int32_t ni = m->buckets[bi];
+  if (touch && m->lru_cap > 0 && ni != m->tail) {
+    ss_map_unlink(m, ni);
+    ss_map_link_tail(m, ni);
+  }
+  return m->nodes[ni].val;
+}
+
+static int32_t ss_map_del_raw(SsRtHeader* h, SsMap* m, SsVal kv) {
+  SsStr* ks = ss_val_to_sstr(h, kv);
+  int32_t bi = ss_map_find_bucket(m, ks->ptr, ks->len, ss_str_hash(ks));
+  if (bi < 0) return 0;
+  int32_t ni = m->buckets[bi];
+  m->buckets[bi] = -2;
+  ss_map_unlink(m, ni);
+  m->nodes[ni].used = 0;
+  m->nodes[ni].next = m->free_head;
+  m->free_head = ni;
+  m->base.len--;
+  return 1;
+}
+
+static SsVal ss_map_evict_raw(SsRtHeader* h, SsMap* m) {
+  if (m->head < 0) return SS_NULL;
+  int32_t ni = m->head;
+  SsLruNode nd = m->nodes[ni];
+  int32_t bi = ss_map_find_bucket(m, nd.key->ptr, nd.key->len, nd.hash);
+  if (bi >= 0) m->buckets[bi] = -2;
+  ss_map_unlink(m, ni);
+  m->nodes[ni].used = 0;
+  m->nodes[ni].next = m->free_head;
+  m->free_head = ni;
+  m->base.len--;
+  SsVal r = ss_rec_new(h);
+  ss_rec_set_lit(h, r, "key", 3, ss_tag_ptr(SS_TAG_STR, nd.key));
+  ss_rec_set_lit(h, r, "value", 5, nd.val);
+  return r;
+}
+
+static SsVal ss_map_set_raw(SsRtHeader* h, SsMap* m, SsVal kv, SsVal val) {
+  SsStr* ks = ss_val_to_sstr(h, kv);
+  uint32_t kh = ss_str_hash(ks);
+  SsVal pv = ss_map_val_persist(h, val);
+  int32_t bi = ss_map_find_bucket(m, ks->ptr, ks->len, kh);
+  if (bi >= 0) {
+    int32_t ni = m->buckets[bi];
+    m->nodes[ni].val = pv;
+    if (m->lru_cap > 0 && ni != m->tail) {
+      ss_map_unlink(m, ni);
+      ss_map_link_tail(m, ni);
+    }
+    return ss_tag_ptr(SS_TAG_REC, m);
+  }
+  if ((m->bucket_used + 1) * 10 >= m->bucket_cap * 7) {
+    ss_map_rehash(m, m->base.len * 2 >= m->bucket_cap ? m->bucket_cap * 2 : m->bucket_cap);
+  }
+  int32_t ni;
+  if (m->free_head >= 0) {
+    ni = m->free_head;
+    m->free_head = m->nodes[ni].next;
+  } else {
+    if (m->node_len >= m->node_cap) {
+      m->node_cap *= 2;
+      m->nodes = (SsLruNode*)realloc(m->nodes, sizeof(SsLruNode) * m->node_cap);
+    }
+    ni = (int32_t)m->node_len++;
+  }
+  m->nodes[ni].key = ss_str_dup_heap(ks);
+  m->nodes[ni].val = pv;
+  m->nodes[ni].hash = kh;
+  m->nodes[ni].used = 1;
+  m->nodes[ni].prev = m->nodes[ni].next = -1;
+  ss_map_link_tail(m, ni);
+  uint32_t mask = m->bucket_cap - 1;
+  uint32_t idx = kh & mask;
+  while (m->buckets[idx] >= 0) idx = (idx + 1) & mask;
+  if (m->buckets[idx] == -1) m->bucket_used++;
+  m->buckets[idx] = ni;
+  m->base.len++;
+  if (m->lru_cap > 0 && m->base.len > m->lru_cap && m->head >= 0) {
+    int32_t old = m->head;
+    int32_t obi = ss_map_find_bucket(m, m->nodes[old].key->ptr, m->nodes[old].key->len, m->nodes[old].hash);
+    if (obi >= 0) m->buckets[obi] = -2;
+    ss_map_unlink(m, old);
+    m->nodes[old].used = 0;
+    m->nodes[old].next = m->free_head;
+    m->free_head = old;
+    m->base.len--;
+  }
+  return ss_tag_ptr(SS_TAG_REC, m);
+}
+
+static SsVal ss_map_keys_raw(SsRtHeader* h, const SsMap* m) {
+  SsVal lst = ss_list_new(h);
+  for (int32_t ni = m->head; ni >= 0; ni = m->nodes[ni].next) {
+    ss_list_push(h, lst, ss_tag_ptr(SS_TAG_STR, m->nodes[ni].key));
+  }
+  return lst;
+}
+
+static SsVal ss_map_get_fwd(SsRtHeader* h, SsVal mv, SsVal kv) {
+  return ss_map_get_raw(h, (SsMap*)(uintptr_t)(mv & SS_PTR_MASK), kv, 1);
+}
+static SsVal ss_map_set_fwd(SsRtHeader* h, SsVal mv, SsVal kv, SsVal val) {
+  return ss_map_set_raw(h, (SsMap*)(uintptr_t)(mv & SS_PTR_MASK), kv, val);
+}
+static int32_t ss_map_del_fwd(SsRtHeader* h, SsVal mv, SsVal kv) {
+  return ss_map_del_raw(h, (SsMap*)(uintptr_t)(mv & SS_PTR_MASK), kv);
+}
+static int32_t ss_map_has_fwd(SsRtHeader* h, SsVal mv, SsVal kv) {
+  SsMap* m = (SsMap*)(uintptr_t)(mv & SS_PTR_MASK);
+  SsStr* ks = ss_val_to_sstr(h, kv);
+  return ss_map_find_bucket(m, ks->ptr, ks->len, ss_str_hash(ks)) >= 0 ? 1 : 0;
+}
+static SsVal ss_map_keys_fwd(SsRtHeader* h, SsVal mv) {
+  return ss_map_keys_raw(h, (const SsMap*)(uintptr_t)(mv & SS_PTR_MASK));
+}
+
+void ss_map_append_json_fwd(SsStrBuf* sb, SsVal v) {
+  const SsMap* m = (const SsMap*)(uintptr_t)(v & SS_PTR_MASK);
+  sb_append(sb, "{", 1);
+  bool first = true;
+  for (int32_t ni = m->head; ni >= 0; ni = m->nodes[ni].next) {
+    if (!first) sb_append(sb, ",", 1);
+    first = false;
+    sb_append_json(sb, ss_tag_ptr(SS_TAG_STR, m->nodes[ni].key));
+    sb_append(sb, ":", 1);
+    sb_append_json(sb, m->nodes[ni].val);
+  }
+  sb_append(sb, "}", 1);
+}
+
+/* --- BitSet (packed uint64_t[] inside SsTypedBuf with SS_TBUF_BITSET) --- */
+SsVal ss_bitset_new(SsRtHeader* h, int32_t nbits) {
+  if (nbits < 0) nbits = 0;
+  uint32_t nwords = ((uint32_t)nbits + 63u) >> 6;
+  SsVal tv = ss_tbuf_new(h, SS_ELEM_U64, (int32_t)nwords, (int32_t)(nwords > 0 ? nwords : 1), 0, SS_NULL);
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(tv & SS_PTR_MASK);
+  tb->flags |= SS_TBUF_BITSET;
+  tb->len = (uint32_t)nbits; /* bit length */
+  return tv;
+}
+
+static SsVal ss_bitset_set(SsVal bv, int32_t i) {
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(bv & SS_PTR_MASK);
+  if (i >= 0 && (uint32_t)i < tb->len) ((uint64_t*)tb->data)[(uint32_t)i >> 6] |= 1ULL << (i & 63);
+  return bv;
+}
+static SsVal ss_bitset_clear(SsVal bv, int32_t i) {
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(bv & SS_PTR_MASK);
+  if (i >= 0 && (uint32_t)i < tb->len) ((uint64_t*)tb->data)[(uint32_t)i >> 6] &= ~(1ULL << (i & 63));
+  return bv;
+}
+static int32_t ss_bitset_test(SsVal bv, int32_t i) {
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(bv & SS_PTR_MASK);
+  if (i < 0 || (uint32_t)i >= tb->len) return 0;
+  return (int32_t)((((const uint64_t*)tb->data)[(uint32_t)i >> 6] >> (i & 63)) & 1ULL);
+}
+static int32_t ss_bitset_count(SsVal bv) {
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(bv & SS_PTR_MASK);
+  uint32_t nw = (tb->len + 63u) >> 6;
+  const uint64_t* w = (const uint64_t*)tb->data;
+  int32_t total = 0;
+  for (uint32_t i = 0; i < nw; i++) total += __builtin_popcountll(w[i]);
+  return total;
+}
+static int32_t ss_bitset_first_one(SsVal bv) {
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(bv & SS_PTR_MASK);
+  uint32_t nw = (tb->len + 63u) >> 6;
+  const uint64_t* w = (const uint64_t*)tb->data;
+  for (uint32_t i = 0; i < nw; i++) {
+    if (w[i] != 0) {
+      int32_t idx = (int32_t)(i << 6) + __builtin_ctzll(w[i]);
+      return (uint32_t)idx < tb->len ? idx : -1;
+    }
+  }
+  return -1;
+}
+static int32_t ss_bitset_first_zero(SsVal bv) {
+  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(bv & SS_PTR_MASK);
+  uint32_t nw = (tb->len + 63u) >> 6;
+  const uint64_t* w = (const uint64_t*)tb->data;
+  for (uint32_t i = 0; i < nw; i++) {
+    uint64_t inv = ~w[i];
+    if (inv != 0) {
+      int32_t idx = (int32_t)(i << 6) + __builtin_ctzll(inv);
+      return (uint32_t)idx < tb->len ? idx : -1;
+    }
+  }
+  return -1;
+}
+static SsVal ss_bitset_binop(SsRtHeader* h, SsVal av, SsVal bv, int is_or) {
+  SsTypedBuf* a = (SsTypedBuf*)(uintptr_t)(av & SS_PTR_MASK);
+  SsTypedBuf* b = (SsTypedBuf*)(uintptr_t)(bv & SS_PTR_MASK);
+  uint32_t nbits = is_or ? (a->len > b->len ? a->len : b->len) : (a->len < b->len ? a->len : b->len);
+  SsVal outv = ss_bitset_new(h, (int32_t)nbits);
+  SsTypedBuf* o = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+  uint32_t nw = (nbits + 63u) >> 6;
+  uint32_t na = (a->len + 63u) >> 6, nb = (b->len + 63u) >> 6;
+  const uint64_t* wa = (const uint64_t*)a->data;
+  const uint64_t* wb = (const uint64_t*)b->data;
+  uint64_t* wo = (uint64_t*)o->data;
+  for (uint32_t i = 0; i < nw; i++) {
+    uint64_t va = i < na ? wa[i] : 0ULL;
+    uint64_t vb = i < nb ? wb[i] : 0ULL;
+    wo[i] = is_or ? (va | vb) : (va & vb);
+  }
+  return outv;
+}
+
+/* --- Typed-Array `bsearch`, `heap.push`, `heap.pop` --- */
+static int32_t ss_tbuf_bsearch(SsVal tv, double target) {
+  if ((tv & SS_TAG_MASK) == SS_TAG_TBUF) {
+    SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(tv & SS_PTR_MASK);
+    int32_t lo = 0, hi = (int32_t)tb->len - 1;
+    while (lo <= hi) {
+      int32_t mid = lo + ((hi - lo) >> 1);
+      double v = ss_tbuf_get_f64(tv, mid);
+      if (v == target) return mid;
+      if (v < target) lo = mid + 1; else hi = mid - 1;
+    }
+    return -(lo + 1);
+  }
+  if ((tv & SS_TAG_MASK) == SS_TAG_LIST) {
+    SsList* lst = (SsList*)(uintptr_t)(tv & SS_PTR_MASK);
+    int32_t lo = 0, hi = (int32_t)lst->len - 1;
+    while (lo <= hi) {
+      int32_t mid = lo + ((hi - lo) >> 1);
+      double v = ss_unbox_f64(lst->items[mid]);
+      if (v == target) return mid;
+      if (v < target) lo = mid + 1; else hi = mid - 1;
+    }
+    return -(lo + 1);
+  }
+  return -1;
+}
+
+static SsVal ss_tbuf_heap_push(SsRtHeader* h, SsVal tv, SsVal val) {
+  if ((tv & SS_TAG_MASK) == SS_TAG_TBUF) {
+    tv = ss_tbuf_push(h, tv, val);
+    SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(tv & SS_PTR_MASK);
+    int32_t i = (int32_t)tb->len - 1;
+    while (i > 0) {
+      int32_t p = (i - 1) >> 1;
+      if (ss_tbuf_get_f64(tv, p) <= ss_tbuf_get_f64(tv, i)) break;
+      ss_tbuf_swap(tv, p, i);
+      i = p;
+    }
+    return tv;
+  }
+  if ((tv & SS_TAG_MASK) == SS_TAG_LIST) {
+    tv = ss_list_append_local(h, tv, val);
+    SsList* lst = (SsList*)(uintptr_t)(tv & SS_PTR_MASK);
+    int32_t i = (int32_t)lst->len - 1;
+    while (i > 0) {
+      int32_t p = (i - 1) >> 1;
+      if (ss_unbox_f64(lst->items[p]) <= ss_unbox_f64(lst->items[i])) break;
+      SsVal tmp = lst->items[p]; lst->items[p] = lst->items[i]; lst->items[i] = tmp;
+      i = p;
+    }
+    return tv;
+  }
+  return tv;
+}
+
+static SsVal ss_tbuf_heap_pop(SsRtHeader* h, SsVal tv) {
+  if ((tv & SS_TAG_MASK) == SS_TAG_TBUF) {
+    SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(tv & SS_PTR_MASK);
+    if (tb->len == 0) return SS_NULL;
+    SsVal top = ss_tbuf_get_i32(h, tv, 0);
+    SsVal last = ss_tbuf_pop(h, tv);
+    if (tb->len > 0) {
+      ss_tbuf_set_i32(h, tv, 0, last);
+      int32_t i = 0, n = (int32_t)tb->len;
+      for (;;) {
+        int32_t best = i, l = i * 2 + 1, r = l + 1;
+        if (l < n && ss_tbuf_get_f64(tv, l) < ss_tbuf_get_f64(tv, best)) best = l;
+        if (r < n && ss_tbuf_get_f64(tv, r) < ss_tbuf_get_f64(tv, best)) best = r;
+        if (best == i) break;
+        ss_tbuf_swap(tv, i, best);
+        i = best;
+      }
+    }
+    return top;
+  }
+  if ((tv & SS_TAG_MASK) == SS_TAG_LIST) {
+    SsList* lst = (SsList*)(uintptr_t)(tv & SS_PTR_MASK);
+    if (lst->len == 0) return SS_NULL;
+    SsVal top = lst->items[0];
+    lst->len--;
+    if (lst->len > 0) {
+      lst->items[0] = lst->items[lst->len];
+      int32_t i = 0, n = (int32_t)lst->len;
+      for (;;) {
+        int32_t best = i, l = i * 2 + 1, r = l + 1;
+        if (l < n && ss_unbox_f64(lst->items[l]) < ss_unbox_f64(lst->items[best])) best = l;
+        if (r < n && ss_unbox_f64(lst->items[r]) < ss_unbox_f64(lst->items[best])) best = r;
+        if (best == i) break;
+        SsVal tmp = lst->items[i]; lst->items[i] = lst->items[best]; lst->items[best] = tmp;
+        i = best;
+      }
+    }
+    return top;
+  }
+  return SS_NULL;
+}
+
+/* ============================================================================
+ * 5. Linear-Time `glob`, Pure `path.*`, & Pure `ip.*` / `cidr`
+ * ============================================================================ */
+
+typedef struct { uint8_t kind; uint8_t ch; uint16_t cls_start; uint16_t cls_end; uint8_t neg; } SsGlobTok;
+
+static int32_t ss_glob_match_raw(const char* pat, uint32_t pn, const char* txt, uint32_t tn) {
+  /* Fast path 1: pure literal (no *, ?, [) */
+  int has_meta = 0;
+  for (uint32_t i = 0; i < pn; i++) {
+    char c = pat[i];
+    if (c == '*' || c == '?' || c == '[') { has_meta = 1; break; }
+  }
+  if (!has_meta) return pn == tn && (pn == 0 || memcmp(pat, txt, pn) == 0);
+  /* Fast path 2: `*.ext` (single leading `*`, rest literal without `/`) */
+  if (pn >= 2 && pat[0] == '*' && pat[1] != '*') {
+    int rest_lit = 1;
+    for (uint32_t i = 1; i < pn; i++) {
+      char c = pat[i];
+      if (c == '*' || c == '?' || c == '[' || c == '/') { rest_lit = 0; break; }
+    }
+    if (rest_lit) {
+      uint32_t slen = pn - 1;
+      if (tn < slen || memchr(txt, '/', tn) != NULL) return 0;
+      return memcmp(txt + (tn - slen), pat + 1, slen) == 0;
+    }
+  }
+  /* Fast path 3: prefix + slash-globstar */
+  if (pn >= 4 && pat[pn - 3] == '/' && pat[pn - 2] == '*' && pat[pn - 1] == '*') {
+    uint32_t plen = pn - 3;
+    int pfx_lit = 1;
+    for (uint32_t i = 0; i < plen; i++) {
+      char c = pat[i];
+      if (c == '*' || c == '?' || c == '[') { pfx_lit = 0; break; }
+    }
+    if (pfx_lit) {
+      return tn > plen && txt[plen] == '/' && memcmp(txt, pat, plen) == 0;
+    }
+  }
+  SsGlobTok stack_toks[128];
+  SsGlobTok* toks = pn < 128 ? stack_toks : (SsGlobTok*)malloc(sizeof(SsGlobTok) * (pn + 1));
+  uint32_t m = 0;
+  for (uint32_t i = 0; i < pn; ) {
+    char c = pat[i];
+    if (c == '*') {
+      int dbl = 0;
+      while (i < pn && pat[i] == '*') {
+        if (i + 1 < pn && pat[i + 1] == '*') dbl = 1;
+        i++;
+      }
+      if (dbl) {
+        int slash_opt = (i < pn && pat[i] == '/');
+        if (slash_opt) i++;
+        toks[m++] = (SsGlobTok){ slash_opt ? 4 : 3, 0, 0, 0, 0 };
+      } else {
+        toks[m++] = (SsGlobTok){ 2, 0, 0, 0, 0 };
+      }
+    } else if (c == '?') {
+      toks[m++] = (SsGlobTok){ 1, 0, 0, 0, 0 }; i++;
+    } else if (c == '[') {
+      uint32_t close = i + 1;
+      while (close < pn && pat[close] != ']') close++;
+      if (close < pn && close > i + 1) {
+        uint32_t k = i + 1; uint8_t neg = 0;
+        if (pat[k] == '!' || pat[k] == '^') { neg = 1; k++; }
+        toks[m++] = (SsGlobTok){ 5, 0, (uint16_t)k, (uint16_t)close, neg };
+        i = close + 1;
+      } else {
+        toks[m++] = (SsGlobTok){ 0, '[', 0, 0, 0 }; i++;
+      }
+    } else {
+      toks[m++] = (SsGlobTok){ 0, (uint8_t)c, 0, 0, 0 }; i++;
+    }
+  }
+  uint8_t s_cur[129], s_nxt[129];
+  uint8_t* cur = m < 128 ? s_cur : (uint8_t*)malloc(m + 1);
+  uint8_t* nxt = m < 128 ? s_nxt : (uint8_t*)malloc(m + 1);
+  memset(cur, 0, m + 1); cur[0] = 1;
+  for (uint32_t j = 0; j < m; j++) if (cur[j] && toks[j].kind >= 2 && toks[j].kind <= 4) cur[j + 1] = 1;
+  for (uint32_t i = 0; i < tn; i++) {
+    uint8_t ch = (uint8_t)txt[i];
+    memset(nxt, 0, m + 1);
+    for (uint32_t j = 0; j < m; j++) {
+      if (!cur[j]) continue;
+      SsGlobTok t = toks[j];
+      if (t.kind == 0) { if (ch == t.ch) nxt[j + 1] = 1; }
+      else if (t.kind == 1) { if (ch != '/') nxt[j + 1] = 1; }
+      else if (t.kind == 2) { if (ch != '/') nxt[j] = 1; }
+      else if (t.kind == 3) { nxt[j] = 1; }
+      else if (t.kind == 4) { nxt[j] = 1; if (ch == '/') nxt[j + 1] = 1; }
+      else if (t.kind == 5 && ch != '/') {
+        int hit = 0;
+        for (uint32_t k = t.cls_start; k < t.cls_end; ) {
+          if (k + 2 < t.cls_end && pat[k + 1] == '-') {
+            if (ch >= (uint8_t)pat[k] && ch <= (uint8_t)pat[k + 2]) hit = 1;
+            k += 3;
+          } else {
+            if (ch == (uint8_t)pat[k]) hit = 1;
+            k++;
+          }
+        }
+        if (t.neg ? !hit : hit) nxt[j + 1] = 1;
+      }
+    }
+    for (uint32_t j = 0; j < m; j++) if (nxt[j] && toks[j].kind >= 2 && toks[j].kind <= 4) nxt[j + 1] = 1;
+    uint8_t* tmp = cur; cur = nxt; nxt = tmp;
+  }
+  int32_t ans = cur[m];
+  if (m >= 128) { free(cur); free(nxt); }
+  if (pn >= 128) free(toks);
+  return ans;
+}
+
+int32_t ss_glob_match(SsRtHeader* h, SsVal patv, SsVal txtv) {
+  SsStr* p = ss_val_to_sstr(h, patv);
+  SsStr* t = ss_val_to_sstr(h, txtv);
+  return ss_glob_match_raw(p->ptr, p->len, t->ptr, t->len);
+}
+int32_t ss_tbuf_bsearch_val(SsVal tv, double target) {
+  return ss_tbuf_bsearch(tv, target);
+}
+
+static SsVal ss_path_norm_raw(SsRtHeader* h, const char* p, uint32_t n) {
+  if (n == 0) return ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, ".", 1));
+  int abs = (p[0] == '/');
+  const char** segs = (const char**)ss_arena_alloc(&h->arena, sizeof(const char*) * (n + 1));
+  uint32_t* lens = (uint32_t*)ss_arena_alloc(&h->arena, sizeof(uint32_t) * (n + 1));
+  uint32_t sp = 0, i = 0;
+  while (i < n) {
+    while (i < n && p[i] == '/') i++;
+    uint32_t s = i;
+    while (i < n && p[i] != '/') i++;
+    uint32_t l = i - s;
+    if (l == 0 || (l == 1 && p[s] == '.')) continue;
+    if (l == 2 && p[s] == '.' && p[s + 1] == '.') {
+      if (sp > 0 && !(lens[sp - 1] == 2 && segs[sp - 1][0] == '.' && segs[sp - 1][1] == '.')) sp--;
+      else if (!abs) { segs[sp] = ".."; lens[sp] = 2; sp++; }
+    } else { segs[sp] = p + s; lens[sp] = l; sp++; }
+  }
+  if (sp == 0) return ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, abs ? "/" : ".", 1));
+  uint32_t total = (uint32_t)abs;
+  for (uint32_t k = 0; k < sp; k++) total += lens[k] + (k > 0 ? 1u : 0u);
+  char* out = (char*)ss_arena_alloc(&h->arena, total + 1);
+  uint32_t o = 0;
+  if (abs) out[o++] = '/';
+  for (uint32_t k = 0; k < sp; k++) {
+    if (k > 0) out[o++] = '/';
+    memcpy(out + o, segs[k], lens[k]); o += lens[k];
+  }
+  out[o] = '\0';
+  SsStr* r = (SsStr*)ss_arena_alloc(&h->arena, sizeof(SsStr));
+  r->rc = 1; r->len = o; r->flags = SS_STR_ASCII | SS_STR_ARENA;
+  r->hash = ss_hash_bytes(out, o); r->ptr = out;
+  return ss_tag_ptr(SS_TAG_STR, r);
+}
+
+typedef struct { int version; uint8_t bytes[16]; uint32_t v4; } SsParsedIp;
+
+static int ss_ip_parse_raw(const char* raw, uint32_t n, SsParsedIp* out) {
+  while (n > 0 && ss_u8_is_ws((uint8_t)raw[0])) { raw++; n--; }
+  while (n > 0 && ss_u8_is_ws((uint8_t)raw[n - 1])) n--;
+  if (n == 0) return 0;
+  if (memchr(raw, ':', n) != NULL) {
+    /* IPv6 */
+    uint16_t left[8], right[8]; int nl = 0, nr = 0, seen_dc = 0;
+    uint32_t i = 0;
+    while (i < n) {
+      if (raw[i] == ':') {
+        if (i + 1 < n && raw[i + 1] == ':') {
+          if (seen_dc) return 0;
+          seen_dc = 1; i += 2; continue;
+        }
+        if (i == 0 || i + 1 == n) return 0;
+        i++; continue;
+      }
+      uint32_t val = 0, digits = 0;
+      while (i < n && raw[i] != ':') {
+        int d = ss_hex_nib((uint8_t)raw[i]);
+        if (d < 0 || digits >= 4) return 0;
+        val = (val << 4) | (uint32_t)d; digits++; i++;
+      }
+      if (digits == 0) return 0;
+      if (!seen_dc) { if (nl >= 8) return 0; left[nl++] = (uint16_t)val; }
+      else { if (nr >= 8) return 0; right[nr++] = (uint16_t)val; }
+    }
+    if (seen_dc) { if (nl + nr > 8) return 0; } else { if (nl != 8) return 0; }
+    uint16_t g[8] = {0};
+    for (int k = 0; k < nl; k++) g[k] = left[k];
+    for (int k = 0; k < nr; k++) g[8 - nr + k] = right[k];
+    out->version = 6; out->v4 = 0;
+    for (int k = 0; k < 8; k++) { out->bytes[k * 2] = (uint8_t)(g[k] >> 8); out->bytes[k * 2 + 1] = (uint8_t)(g[k] & 0xff); }
+    return 1;
+  }
+  /* IPv4 */
+  uint8_t b[4]; int part = 0; uint32_t i = 0;
+  while (part < 4) {
+    if (i >= n || raw[i] < '0' || raw[i] > '9') return 0;
+    if (raw[i] == '0' && i + 1 < n && raw[i + 1] >= '0' && raw[i + 1] <= '9') return 0;
+    uint32_t val = 0, digits = 0;
+    while (i < n && raw[i] >= '0' && raw[i] <= '9') {
+      val = val * 10 + (uint32_t)(raw[i] - '0'); digits++; i++;
+      if (digits > 3 || val > 255) return 0;
+    }
+    b[part++] = (uint8_t)val;
+    if (part < 4) { if (i >= n || raw[i] != '.') return 0; i++; }
+  }
+  if (i != n) return 0;
+  out->version = 4;
+  memcpy(out->bytes, b, 4);
+  out->v4 = ((uint32_t)b[0]<<24)|((uint32_t)b[1]<<16)|((uint32_t)b[2]<<8)|(uint32_t)b[3];
+  return 1;
+}
+
+static int32_t ss_ip_cidr_has_raw(const char* cidr, uint32_t clen, const char* addr, uint32_t alen) {
+  const char* slash = (const char*)memchr(cidr, '/', clen);
+  SsParsedIp net, ip;
+  if (!ss_ip_parse_raw(addr, alen, &ip)) return 0;
+  if (!slash) {
+    if (!ss_ip_parse_raw(cidr, clen, &net)) return 0;
+    if (net.version != ip.version) return 0;
+    return memcmp(net.bytes, ip.bytes, net.version == 4 ? 4 : 16) == 0;
+  }
+  uint32_t nlen = (uint32_t)(slash - cidr);
+  if (!ss_ip_parse_raw(cidr, nlen, &net) || net.version != ip.version) return 0;
+  uint32_t plen = clen - nlen - 1;
+  if (plen == 0 || plen > 3) return 0;
+  uint32_t pfx = 0;
+  for (uint32_t i = 0; i < plen; i++) {
+    char c = slash[1 + i]; if (c < '0' || c > '9') return 0;
+    pfx = pfx * 10 + (uint32_t)(c - '0');
+  }
+  uint32_t maxb = net.version == 4 ? 32u : 128u;
+  if (pfx > maxb) return 0;
+  if (net.version == 4) {
+    uint32_t mask = pfx == 0 ? 0u : (0xffffffffu << (32 - pfx));
+    return (net.v4 & mask) == (ip.v4 & mask);
+  }
+  uint32_t fb = pfx >> 3, rb = pfx & 7u;
+  if (fb > 0 && memcmp(net.bytes, ip.bytes, fb) != 0) return 0;
+  if (rb > 0) {
+    uint8_t mask = (uint8_t)(0xffu << (8 - rb));
+    if ((net.bytes[fb] & mask) != (ip.bytes[fb] & mask)) return 0;
+  }
+  return 1;
+}
+
+int32_t ss_ip_cidr_has(SsRtHeader* h, SsVal cidrv, SsVal addrv) {
+  SsStr* sc = ss_val_to_sstr(h, cidrv);
+  SsStr* sa = ss_val_to_sstr(h, addrv);
+  return ss_ip_cidr_has_raw(sc->ptr, sc->len, sa->ptr, sa->len);
+}
+
+int32_t ss_ip_is_loopback(SsRtHeader* h, SsVal addrv) {
+  SsStr* sa = ss_val_to_sstr(h, addrv);
+  SsParsedIp ip;
+  if (!ss_ip_parse_raw(sa->ptr, sa->len, &ip)) return 0;
+  if (ip.version == 4) return ip.bytes[0] == 127;
+  for (int i = 0; i < 15; i++) if (ip.bytes[i] != 0) return 0;
+  return ip.bytes[15] == 1;
+}
+
+/* ============================================================================
+ * 6. Unified S2 Dispatchers (hooked into `ss_cap_call` & `ss_method_call`)
+ * ============================================================================ */
+
+static int ss_s2_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len,
+                          SsList* args, SsVal* out) {
+  uint32_t n = args ? args->len : 0;
+  SsVal a0 = n > 0 ? args->items[0] : SS_NULL;
+  SsVal a1 = n > 1 ? args->items[1] : SS_NULL;
+  SsVal a2 = n > 2 ? args->items[2] : SS_NULL;
+  SsVal a3 = n > 3 ? args->items[3] : SS_NULL;
+
+  /* `bytes.*` static helpers */
+  if (ns_len == 5 && memcmp(ns, "bytes", 5) == 0) {
+    if (fn_len == 10 && memcmp(fn, "hex.decode", 10) == 0) { *out = ss_bytes_hex_decode(h, a0); return 1; }
+    if (fn_len == 13 && memcmp(fn, "base64.decode", 13) == 0) { *out = ss_bytes_base64_decode(h, a0, 0); return 1; }
+    if (fn_len == 17 && memcmp(fn, "base64.url.decode", 17) == 0) { *out = ss_bytes_base64_decode(h, a0, 1); return 1; }
+  }
+
+  /* `map.new` / `map.lru` */
+  if (ns_len == 3 && memcmp(ns, "map", 3) == 0) {
+    if (fn_len == 3 && memcmp(fn, "new", 3) == 0) {
+      int32_t cap = n > 0 ? (int32_t)ss_unbox_f64(a0) : 16;
+      *out = ss_map_new(h, cap, 0); return 1;
+    }
+    if (fn_len == 3 && memcmp(fn, "lru", 3) == 0) {
+      int32_t cap = n > 0 ? (int32_t)ss_unbox_f64(a0) : 64;
+      *out = ss_map_new(h, cap, cap > 0 ? cap : 64); return 1;
+    }
+  }
+
+  /* `glob.match` / `glob.compile` */
+  if (ns_len == 4 && memcmp(ns, "glob", 4) == 0) {
+    if (fn_len == 5 && memcmp(fn, "match", 5) == 0) {
+      SsStr* p = ss_val_to_sstr(h, a0); SsStr* t = ss_val_to_sstr(h, a1);
+      *out = ss_glob_match_raw(p->ptr, p->len, t->ptr, t->len) ? SS_TRUE : SS_FALSE; return 1;
+    }
+    if (fn_len == 7 && memcmp(fn, "compile", 7) == 0) {
+      SsVal r = ss_rec_new(h);
+      ss_rec_set_lit(h, r, "__ssGlob", 8, SS_TRUE);
+      ss_rec_set_lit(h, r, "pattern", 7, a0);
+      *out = r; return 1;
+    }
+  }
+
+  /* `path.*` */
+  if (ns_len == 4 && memcmp(ns, "path", 4) == 0) {
+    if (fn_len == 4 && memcmp(fn, "norm", 4) == 0) {
+      SsStr* s = ss_val_to_sstr(h, a0); *out = ss_path_norm_raw(h, s->ptr, s->len); return 1;
+    }
+    if (fn_len == 4 && memcmp(fn, "join", 4) == 0) {
+      SsStr* sa = ss_val_to_sstr(h, a0); SsStr* sb = ss_val_to_sstr(h, a1);
+      if (sa->len == 0) { *out = ss_path_norm_raw(h, sb->ptr, sb->len); return 1; }
+      if (sb->len == 0) { *out = ss_path_norm_raw(h, sa->ptr, sa->len); return 1; }
+      char* tmp = (char*)ss_arena_alloc(&h->arena, sa->len + sb->len + 2);
+      memcpy(tmp, sa->ptr, sa->len); tmp[sa->len] = '/'; memcpy(tmp + sa->len + 1, sb->ptr, sb->len);
+      *out = ss_path_norm_raw(h, tmp, sa->len + sb->len + 1); return 1;
+    }
+    if (fn_len == 3 && memcmp(fn, "dir", 3) == 0) {
+      SsStr* s = ss_val_to_sstr(h, a0);
+      uint32_t l = s->len; while (l > 1 && s->ptr[l - 1] == '/') l--;
+      int32_t idx = -1;
+      for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
+      if (idx < 0) { *out = ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, ".", 1)); return 1; }
+      int32_t end = idx;
+      while (end > 1 && s->ptr[end - 1] == '/') end--;
+      if (end == 0) *out = ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, "/", 1));
+      else *out = ss_str_view_arena(h, s->ptr, (uint32_t)end);
+      return 1;
+    }
+    if (fn_len == 4 && memcmp(fn, "base", 4) == 0) {
+      SsStr* s = ss_val_to_sstr(h, a0);
+      uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
+      if (l == 0) { *out = ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, (s->len > 0 && s->ptr[0] == '/') ? "/" : "", (s->len > 0 && s->ptr[0] == '/') ? 1 : 0)); return 1; }
+      int32_t idx = -1;
+      for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
+      *out = idx < 0 ? ss_str_view_arena(h, s->ptr, l) : ss_str_view_arena(h, s->ptr + idx + 1, l - (uint32_t)idx - 1);
+      return 1;
+    }
+    if (fn_len == 3 && memcmp(fn, "ext", 3) == 0) {
+      SsStr* s = ss_val_to_sstr(h, a0);
+      uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
+      uint32_t bstart = 0;
+      for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { bstart = (uint32_t)(i + 1); break; }
+      int32_t dot = -1;
+      for (int32_t i = (int32_t)l - 1; i > (int32_t)bstart; i--) if (s->ptr[i] == '.') { dot = i; break; }
+      *out = dot <= (int32_t)bstart ? ss_tag_ptr(SS_TAG_STR, (void*)&SS_EMPTY_STR) : ss_str_view_arena(h, s->ptr + dot, l - (uint32_t)dot);
+      return 1;
+    }
+  }
+
+  /* `ip.*` */
+  if (ns_len == 2 && memcmp(ns, "ip", 2) == 0) {
+    if (fn_len == 5 && memcmp(fn, "parse", 5) == 0) {
+      SsStr* s = ss_val_to_sstr(h, a0); SsParsedIp ip;
+      if (!ss_ip_parse_raw(s->ptr, s->len, &ip)) { *out = SS_NULL; return 1; }
+      SsVal r = ss_rec_new(h);
+      ss_rec_set_lit(h, r, "version", 7, ss_box_f64((double)ip.version));
+      ss_rec_set_lit(h, r, "v4", 2, ss_box_f64((double)ip.v4));
+      ss_rec_set_lit(h, r, "bytes", 5, ss_make_bytes(h, ip.bytes, ip.version == 4 ? 4 : 16));
+      *out = r; return 1;
+    }
+    if (fn_len == 8 && memcmp(fn, "cidr.has", 8) == 0) {
+      SsStr* sc = ss_val_to_sstr(h, a0); SsStr* sa = ss_val_to_sstr(h, a1);
+      *out = ss_ip_cidr_has_raw(sc->ptr, sc->len, sa->ptr, sa->len) ? SS_TRUE : SS_FALSE; return 1;
+    }
+    if (fn_len == 11 && memcmp(fn, "is.loopback", 11) == 0) {
+      SsStr* sa = ss_val_to_sstr(h, a0); SsParsedIp ip;
+      if (!ss_ip_parse_raw(sa->ptr, sa->len, &ip)) { *out = SS_FALSE; return 1; }
+      if (ip.version == 4) { *out = ip.bytes[0] == 127 ? SS_TRUE : SS_FALSE; return 1; }
+      int ok = (ip.bytes[15] == 1);
+      for (int i = 0; i < 15; i++) if (ip.bytes[i] != 0) ok = 0;
+      *out = ok ? SS_TRUE : SS_FALSE; return 1;
+    }
+    if (fn_len == 10 && memcmp(fn, "is.private", 10) == 0) {
+      SsStr* sa = ss_val_to_sstr(h, a0); SsParsedIp ip;
+      if (!ss_ip_parse_raw(sa->ptr, sa->len, &ip)) { *out = SS_FALSE; return 1; }
+      if (ip.version == 4) {
+        uint8_t a = ip.bytes[0], b = ip.bytes[1];
+        int priv = (a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a == 127);
+        *out = priv ? SS_TRUE : SS_FALSE; return 1;
+      }
+      int lo = (ip.bytes[15] == 1); for (int i = 0; i < 15; i++) if (ip.bytes[i] != 0) lo = 0;
+      int priv = ((ip.bytes[0] & 0xfe) == 0xfc) || (ip.bytes[0] == 0xfe && (ip.bytes[1] & 0xc0) == 0x80) || lo;
+      *out = priv ? SS_TRUE : SS_FALSE; return 1;
+    }
+  }
+
+  /* `crypto.*` modern suite */
+  if (ns_len == 6 && memcmp(ns, "crypto", 6) == 0) {
+    if (fn_len == 2 && memcmp(fn, "eq", 2) == 0) {
+      const uint8_t *pa = NULL, *pb = NULL; uint32_t na = 0, nb = 0;
+      ss_val_as_bytes(h, a0, &pa, &na); ss_val_as_bytes(h, a1, &pb, &nb);
+      if (na != nb) { *out = SS_FALSE; return 1; }
+      volatile uint8_t diff = 0;
+      for (uint32_t i = 0; i < na; i++) diff |= pa[i] ^ pb[i];
+      *out = diff == 0 ? SS_TRUE : SS_FALSE; return 1;
+    }
+    if (fn_len == 6 && memcmp(fn, "blake3", 6) == 0) {
+      const uint8_t* p = NULL; uint32_t l = 0; ss_val_as_bytes(h, a0, &p, &l);
+      uint8_t dig[32]; ss_blake3_raw(p, l, dig);
+      char hex[65]; ss_hex_encode_raw(dig, 32, hex);
+      *out = ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, hex, 64)); return 1;
+    }
+    if (fn_len == 12 && memcmp(fn, "blake3.bytes", 12) == 0) {
+      const uint8_t* p = NULL; uint32_t l = 0; ss_val_as_bytes(h, a0, &p, &l);
+      uint8_t dig[32]; ss_blake3_raw(p, l, dig);
+      *out = ss_make_bytes(h, dig, 32); return 1;
+    }
+    if (fn_len == 12 && memcmp(fn, "sha256.bytes", 12) == 0) {
+      const uint8_t* p = NULL; uint32_t l = 0; ss_val_as_bytes(h, a0, &p, &l);
+      uint8_t dig[32]; ss_sha256_raw(p, l, dig);
+      *out = ss_make_bytes(h, dig, 32); return 1;
+    }
+    if (fn_len == 6 && memcmp(fn, "sha512", 6) == 0) {
+      const uint8_t* p = NULL; uint32_t l = 0; ss_val_as_bytes(h, a0, &p, &l);
+      uint8_t dig[64]; ss_sha512_raw(p, l, dig);
+      char hex[129]; ss_hex_encode_raw(dig, 64, hex);
+      *out = ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, hex, 128)); return 1;
+    }
+    if (fn_len == 12 && memcmp(fn, "sha512.bytes", 12) == 0) {
+      const uint8_t* p = NULL; uint32_t l = 0; ss_val_as_bytes(h, a0, &p, &l);
+      uint8_t dig[64]; ss_sha512_raw(p, l, dig);
+      *out = ss_make_bytes(h, dig, 64); return 1;
+    }
+    if (fn_len == 11 && memcmp(fn, "hmac.sha256", 11) == 0) {
+      const uint8_t *pk = NULL, *pm = NULL; uint32_t lk = 0, lm = 0;
+      ss_val_as_bytes(h, a0, &pk, &lk); ss_val_as_bytes(h, a1, &pm, &lm);
+      uint8_t dig[32]; ss_hmac_sha256_raw(pk, lk, pm, lm, dig);
+      char hex[65]; ss_hex_encode_raw(dig, 32, hex);
+      *out = ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, hex, 64)); return 1;
+    }
+    if (fn_len == 11 && memcmp(fn, "hmac.sha512", 11) == 0) {
+      const uint8_t *pk = NULL, *pm = NULL; uint32_t lk = 0, lm = 0;
+      ss_val_as_bytes(h, a0, &pk, &lk); ss_val_as_bytes(h, a1, &pm, &lm);
+      uint8_t dig[64]; ss_hmac_sha512_raw(pk, lk, pm, lm, dig);
+      char hex[129]; ss_hex_encode_raw(dig, 64, hex);
+      *out = ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, hex, 128)); return 1;
+    }
+    if (fn_len == 19 && memcmp(fn, "aead.aes256gcm.seal", 19) == 0) {
+      const uint8_t *k=NULL,*nc=NULL,*pt=NULL,*ad=NULL; uint32_t kl=0,nl=0,pl=0,al=0;
+      ss_val_as_bytes(h, a0, &k, &kl); ss_val_as_bytes(h, a1, &nc, &nl); ss_val_as_bytes(h, a2, &pt, &pl);
+      if (n >= 4 && a3 != SS_NULL) ss_val_as_bytes(h, a3, &ad, &al);
+      if (kl != 32 || nl != 12) { *out = SS_NULL; return 1; }
+      uint8_t rk[240]; ss_aes256_expand(k, rk);
+      SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)(pl + 16), (int32_t)(pl + 16), 0, SS_NULL);
+      SsTypedBuf* ob = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+      ss_aes256_gcm_crypt(rk, nc, pt, ob->data, pl);
+      ss_aes256_gcm_tag(rk, nc, ad, al, ob->data, pl, ob->data + pl);
+      *out = outv; return 1;
+    }
+    if (fn_len == 19 && memcmp(fn, "aead.aes256gcm.open", 19) == 0) {
+      const uint8_t *k=NULL,*nc=NULL,*ct=NULL,*ad=NULL; uint32_t kl=0,nl=0,cl=0,al=0;
+      ss_val_as_bytes(h, a0, &k, &kl); ss_val_as_bytes(h, a1, &nc, &nl); ss_val_as_bytes(h, a2, &ct, &cl);
+      if (n >= 4 && a3 != SS_NULL) ss_val_as_bytes(h, a3, &ad, &al);
+      if (kl != 32 || nl != 12 || cl < 16) { *out = SS_NULL; return 1; }
+      uint8_t rk[240], exp_tag[16]; ss_aes256_expand(k, rk);
+      uint32_t pl = cl - 16;
+      ss_aes256_gcm_tag(rk, nc, ad, al, ct, pl, exp_tag);
+      volatile uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= exp_tag[i] ^ ct[pl + i];
+      if (diff != 0) { *out = SS_NULL; return 1; }
+      SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)pl, (int32_t)pl, 0, SS_NULL);
+      SsTypedBuf* ob = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+      ss_aes256_gcm_crypt(rk, nc, ct, ob->data, pl);
+      *out = outv; return 1;
+    }
+    if (fn_len == 18 && memcmp(fn, "aead.chacha20.seal", 18) == 0) {
+      const uint8_t *k=NULL,*nc=NULL,*pt=NULL,*ad=NULL; uint32_t kl=0,nl=0,pl=0,al=0;
+      ss_val_as_bytes(h, a0, &k, &kl); ss_val_as_bytes(h, a1, &nc, &nl); ss_val_as_bytes(h, a2, &pt, &pl);
+      if (n >= 4 && a3 != SS_NULL) ss_val_as_bytes(h, a3, &ad, &al);
+      if (kl != 32 || nl != 12) { *out = SS_NULL; return 1; }
+      SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)(pl + 16), (int32_t)(pl + 16), 0, SS_NULL);
+      SsTypedBuf* ob = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+      ss_chacha20_xor(k, 1, nc, pt, ob->data, pl);
+      ss_chacha20_poly1305_tag(k, nc, ad, al, ob->data, pl, ob->data + pl);
+      *out = outv; return 1;
+    }
+    if (fn_len == 18 && memcmp(fn, "aead.chacha20.open", 18) == 0) {
+      const uint8_t *k=NULL,*nc=NULL,*ct=NULL,*ad=NULL; uint32_t kl=0,nl=0,cl=0,al=0;
+      ss_val_as_bytes(h, a0, &k, &kl); ss_val_as_bytes(h, a1, &nc, &nl); ss_val_as_bytes(h, a2, &ct, &cl);
+      if (n >= 4 && a3 != SS_NULL) ss_val_as_bytes(h, a3, &ad, &al);
+      if (kl != 32 || nl != 12 || cl < 16) { *out = SS_NULL; return 1; }
+      uint32_t pl = cl - 16; uint8_t exp_tag[16];
+      ss_chacha20_poly1305_tag(k, nc, ad, al, ct, pl, exp_tag);
+      volatile uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= exp_tag[i] ^ ct[pl + i];
+      if (diff != 0) { *out = SS_NULL; return 1; }
+      SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)pl, (int32_t)pl, 0, SS_NULL);
+      SsTypedBuf* ob = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+      ss_chacha20_xor(k, 1, nc, ct, ob->data, pl);
+      *out = outv; return 1;
+    }
+    if (fn_len == 14 && memcmp(fn, "ed25519.keygen", 14) == 0) {
+      uint8_t sk[32], pk[32]; ss_random_bytes_os(h, sk, 32); ss_ed25519_pubkey(sk, pk);
+      SsVal r = ss_rec_new(h);
+      ss_rec_set_lit(h, r, "publicKey", 9, ss_make_bytes(h, pk, 32));
+      ss_rec_set_lit(h, r, "secretKey", 9, ss_make_bytes(h, sk, 32));
+      *out = r; return 1;
+    }
+    if (fn_len == 12 && memcmp(fn, "ed25519.sign", 12) == 0) {
+      const uint8_t *sk=NULL,*m=NULL; uint32_t skl=0,ml=0;
+      ss_val_as_bytes(h, a0, &sk, &skl); ss_val_as_bytes(h, a1, &m, &ml);
+      if (skl != 32) { *out = SS_NULL; return 1; }
+      uint8_t sig[64]; ss_ed25519_sign_raw(sk, m, ml, sig);
+      *out = ss_make_bytes(h, sig, 64); return 1;
+    }
+    if (fn_len == 14 && memcmp(fn, "ed25519.verify", 14) == 0) {
+      const uint8_t *pk=NULL,*m=NULL,*sg=NULL; uint32_t pkl=0,ml=0,sgl=0;
+      ss_val_as_bytes(h, a0, &pk, &pkl); ss_val_as_bytes(h, a1, &m, &ml); ss_val_as_bytes(h, a2, &sg, &sgl);
+      if (pkl != 32 || sgl != 64) { *out = SS_FALSE; return 1; }
+      *out = ss_ed25519_verify_raw(pk, m, ml, sg) ? SS_TRUE : SS_FALSE; return 1;
+    }
+    if (fn_len == 13 && memcmp(fn, "x25519.keygen", 13) == 0) {
+      uint8_t sk[32], pk[32], base[32] = {9}; ss_random_bytes_os(h, sk, 32);
+      ss_x25519_scalarmult(pk, sk, base);
+      SsVal r = ss_rec_new(h);
+      ss_rec_set_lit(h, r, "publicKey", 9, ss_make_bytes(h, pk, 32));
+      ss_rec_set_lit(h, r, "secretKey", 9, ss_make_bytes(h, sk, 32));
+      *out = r; return 1;
+    }
+    if (fn_len == 13 && memcmp(fn, "x25519.shared", 13) == 0) {
+      const uint8_t *sk=NULL,*pk=NULL; uint32_t skl=0,pkl=0;
+      ss_val_as_bytes(h, a0, &sk, &skl); ss_val_as_bytes(h, a1, &pk, &pkl);
+      if (skl != 32 || pkl != 32) { *out = SS_NULL; return 1; }
+      uint8_t sh[32]; ss_x25519_scalarmult(sh, sk, pk);
+      *out = ss_make_bytes(h, sh, 32); return 1;
+    }
+    if (fn_len == 11 && memcmp(fn, "hkdf.sha256", 11) == 0) {
+      const uint8_t *ikm=NULL,*salt=NULL,*info=NULL; uint32_t il=0,sl=0,infl=0;
+      ss_val_as_bytes(h, a0, &ikm, &il); ss_val_as_bytes(h, a1, &salt, &sl); ss_val_as_bytes(h, a2, &info, &infl);
+      uint32_t olen = n >= 4 ? (uint32_t)ss_unbox_f64(a3) : 32;
+      SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)olen, (int32_t)olen, 0, SS_NULL);
+      SsTypedBuf* ob = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+      ss_hkdf_sha256_raw(ikm, il, salt, sl, info, infl, ob->data, olen);
+      *out = outv; return 1;
+    }
+    if (fn_len == 6 && memcmp(fn, "scrypt", 6) == 0) {
+      const uint8_t *pw=NULL,*salt=NULL; uint32_t pwl=0,sl=0;
+      ss_val_as_bytes(h, a0, &pw, &pwl); ss_val_as_bytes(h, a1, &salt, &sl);
+      uint32_t olen = n >= 3 ? (uint32_t)ss_unbox_f64(a2) : 32;
+      uint32_t N = n >= 4 ? (uint32_t)ss_unbox_f64(a3) : 16384;
+      SsVal outv = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)olen, (int32_t)olen, 0, SS_NULL);
+      SsTypedBuf* ob = (SsTypedBuf*)(uintptr_t)(outv & SS_PTR_MASK);
+      ss_scrypt_raw(pw, pwl, salt, sl, N, 8, 1, ob->data, olen);
+      *out = outv; return 1;
+    }
+  }
+
+  return 0;
+}
+
+static int ss_s2_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal target, SsList* args, SsVal* out) {
+  uint32_t n = args ? args->len : 0;
+  SsVal a0 = n > 0 ? args->items[0] : SS_NULL;
+  SsVal a1 = n > 1 ? args->items[1] : SS_NULL;
+  SsVal a2 = n > 2 ? args->items[2] : SS_NULL;
+  SsVal a3 = n > 3 ? args->items[3] : SS_NULL;
+
+  /* Compiled glob object: `g.match(text)` */
+  if (fn_len == 5 && memcmp(fn, "match", 5) == 0 && (target & SS_TAG_MASK) == SS_TAG_REC &&
+      !(ss_as_rec(target)->flags & SS_REC_MAP) && ss_has_prop_lit(target, "__ssGlob", 8)) {
+    SsVal patv = ss_get_prop_lit(h, target, "pattern", 7);
+    SsStr* p = ss_val_to_sstr(h, patv); SsStr* t = ss_val_to_sstr(h, a0);
+    *out = ss_glob_match_raw(p->ptr, p->len, t->ptr, t->len) ? SS_TRUE : SS_FALSE; return 1;
+  }
+
+  /* `SsMap` / `SsLruMap` methods */
+  if ((target & SS_TAG_MASK) == SS_TAG_REC) {
+    SsRec* r = (SsRec*)(uintptr_t)(target & SS_PTR_MASK);
+    if (r->flags & SS_REC_MAP) {
+      SsMap* m = (SsMap*)r;
+      if (fn_len == 3 && memcmp(fn, "get", 3) == 0) { *out = ss_map_get_raw(h, m, a0, 1); return 1; }
+      if (fn_len == 4 && memcmp(fn, "peek", 4) == 0) { *out = ss_map_get_raw(h, m, a0, 0); return 1; }
+      if (fn_len == 3 && memcmp(fn, "set", 3) == 0) { *out = ss_map_set_raw(h, m, a0, a1); return 1; }
+      if (fn_len == 3 && memcmp(fn, "del", 3) == 0) { *out = ss_map_del_raw(h, m, a0) ? SS_TRUE : SS_FALSE; return 1; }
+      if (fn_len == 3 && memcmp(fn, "has", 3) == 0) {
+        SsStr* ks = ss_val_to_sstr(h, a0);
+        *out = ss_map_find_bucket(m, ks->ptr, ks->len, ss_str_hash(ks)) >= 0 ? SS_TRUE : SS_FALSE; return 1;
+      }
+      if (fn_len == 5 && memcmp(fn, "evict", 5) == 0) { *out = ss_map_evict_raw(h, m); return 1; }
+      if (fn_len == 4 && memcmp(fn, "keys", 4) == 0) { *out = ss_map_keys_raw(h, m); return 1; }
+    }
+  }
+
+  /* `SsBitSet` methods */
+  if ((target & SS_TAG_MASK) == SS_TAG_TBUF) {
+    SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(target & SS_PTR_MASK);
+    if (tb->flags & SS_TBUF_BITSET) {
+      if (fn_len == 3 && memcmp(fn, "set", 3) == 0) { *out = ss_bitset_set(target, (int32_t)ss_unbox_f64(a0)); return 1; }
+      if (fn_len == 5 && memcmp(fn, "clear", 5) == 0) { *out = ss_bitset_clear(target, (int32_t)ss_unbox_f64(a0)); return 1; }
+      if (fn_len == 4 && memcmp(fn, "test", 4) == 0) { *out = ss_bitset_test(target, (int32_t)ss_unbox_f64(a0)) ? SS_TRUE : SS_FALSE; return 1; }
+      if (fn_len == 5 && memcmp(fn, "count", 5) == 0) { *out = ss_box_f64((double)ss_bitset_count(target)); return 1; }
+      if (fn_len == 9 && memcmp(fn, "first.one", 9) == 0) { *out = ss_box_f64((double)ss_bitset_first_one(target)); return 1; }
+      if (fn_len == 10 && memcmp(fn, "first.zero", 10) == 0) { *out = ss_box_f64((double)ss_bitset_first_zero(target)); return 1; }
+      if (fn_len == 3 && memcmp(fn, "and", 3) == 0) { *out = ss_bitset_binop(h, target, a0, 0); return 1; }
+      if (fn_len == 2 && memcmp(fn, "or", 2) == 0) { *out = ss_bitset_binop(h, target, a0, 1); return 1; }
+    }
+  }
+
+  /* `u8.is.*` byte predicates on numeric values */
+  if ((target & SS_QNAN_MASK) != SS_QNAN_MASK) {
+    int32_t b = (int32_t)ss_unbox_f64(target);
+    if (fn_len == 8 && memcmp(fn, "is.digit", 8) == 0) { *out = ss_u8_is_digit(b) ? SS_TRUE : SS_FALSE; return 1; }
+    if (fn_len == 6 && memcmp(fn, "is.hex", 6) == 0) { *out = ss_u8_is_hex(b) ? SS_TRUE : SS_FALSE; return 1; }
+    if (fn_len == 8 && memcmp(fn, "is.alpha", 8) == 0) { *out = ss_u8_is_alpha(b) ? SS_TRUE : SS_FALSE; return 1; }
+    if (fn_len == 8 && memcmp(fn, "is.alnum", 8) == 0) { *out = ss_u8_is_alnum(b) ? SS_TRUE : SS_FALSE; return 1; }
+    if (fn_len == 5 && memcmp(fn, "is.ws", 5) == 0) { *out = ss_u8_is_ws(b) ? SS_TRUE : SS_FALSE; return 1; }
+    if (fn_len == 8 && memcmp(fn, "is.ascii", 8) == 0) { *out = ss_u8_is_ascii(b) ? SS_TRUE : SS_FALSE; return 1; }
+  }
+
+  /* `Cursor` extended scanners */
+  if ((target & SS_TAG_MASK) == SS_TAG_CURSOR) {
+    if (fn_len == 11 && memcmp(fn, "take.digits", 11) == 0) { *out = ss_cursor_take_digits(h, target); return 1; }
+    if (fn_len == 10 && memcmp(fn, "take.ident", 10) == 0) { *out = ss_cursor_take_ident(h, target); return 1; }
+    if (fn_len == 14 && memcmp(fn, "take.until.any", 14) == 0) { *out = ss_cursor_take_until_any(h, target, a0); return 1; }
+    if (fn_len == 13 && memcmp(fn, "skip.while.in", 13) == 0) { *out = ss_box_f64((double)ss_cursor_skip_while_in(h, target, a0)); return 1; }
+    if (fn_len == 12 && memcmp(fn, "read.u64.dec", 12) == 0) { *out = ss_cursor_read_u64_dec(target); return 1; }
+    if (fn_len == 12 && memcmp(fn, "read.u64.hex", 12) == 0) { *out = ss_cursor_read_u64_hex(target); return 1; }
+    if ((fn_len == 12 && memcmp(fn, "read.uleb128", 12) == 0) || (fn_len == 11 && memcmp(fn, "read.varint", 11) == 0)) {
+      *out = ss_cursor_read_uleb128(target); return 1;
+    }
+    if (fn_len == 11 && memcmp(fn, "read.zigzag", 11) == 0) { *out = ss_cursor_read_zigzag(target); return 1; }
+    if (fn_len == 9 && memcmp(fn, "read.bits", 9) == 0) { *out = ss_cursor_read_bits(target, (int32_t)ss_unbox_f64(a0)); return 1; }
+  }
+
+  /* Typed-array `bsearch` / `heap.push` / `heap.pop` & `bytes.builder` varints */
+  if ((target & SS_TAG_MASK) == SS_TAG_TBUF || (target & SS_TAG_MASK) == SS_TAG_LIST) {
+    if (fn_len == 7 && memcmp(fn, "bsearch", 7) == 0) { *out = ss_box_f64((double)ss_tbuf_bsearch(target, ss_unbox_f64(a0))); return 1; }
+    if (fn_len == 9 && memcmp(fn, "heap.push", 9) == 0) { *out = ss_tbuf_heap_push(h, target, a0); return 1; }
+    if (fn_len == 8 && memcmp(fn, "heap.pop", 8) == 0) { *out = ss_tbuf_heap_pop(h, target); return 1; }
+  }
+  if ((target & SS_TAG_MASK) == SS_TAG_TBUF) {
+    if ((fn_len == 12 && memcmp(fn, "push.uleb128", 12) == 0) || (fn_len == 11 && memcmp(fn, "push.varint", 11) == 0)) {
+      *out = ss_tbuf_push_uleb128(h, target, ss_unbox_f64(a0)); return 1;
+    }
+    if (fn_len == 11 && memcmp(fn, "push.zigzag", 11) == 0) {
+      *out = ss_tbuf_push_zigzag(h, target, ss_unbox_f64(a0)); return 1;
+    }
+  }
+
+  /* `bytes.*` methods (on `bytes`/SsTypedBuf, also works on `str` for CRC/hex/base64/xor!) */
+  if ((target & SS_TAG_MASK) == SS_TAG_TBUF || (target & SS_TAG_MASK) == SS_TAG_STR) {
+    if ((target & SS_TAG_MASK) == SS_TAG_TBUF) {
+      if (fn_len == 4 && memcmp(fn, "find", 4) == 0) { *out = ss_box_f64((double)ss_bytes_find(h, target, (int32_t)ss_unbox_f64(a0), n >= 2 ? (int32_t)ss_unbox_f64(a1) : 0)); return 1; }
+      if (fn_len == 9 && memcmp(fn, "find.last", 9) == 0) { *out = ss_box_f64((double)ss_bytes_find_last(h, target, (int32_t)ss_unbox_f64(a0))); return 1; }
+      if (fn_len == 5 && memcmp(fn, "count", 5) == 0) { *out = ss_box_f64((double)ss_bytes_count(h, target, (int32_t)ss_unbox_f64(a0))); return 1; }
+      if (fn_len == 2 && memcmp(fn, "eq", 2) == 0) { *out = ss_bytes_eq(h, target, a0) ? SS_TRUE : SS_FALSE; return 1; }
+      if (fn_len == 3 && memcmp(fn, "cmp", 3) == 0) { *out = ss_box_f64((double)ss_bytes_cmp(h, target, a0)); return 1; }
+      if (fn_len == 6 && memcmp(fn, "starts", 6) == 0) { *out = ss_bytes_starts(h, target, a0) ? SS_TRUE : SS_FALSE; return 1; }
+      if (fn_len == 4 && memcmp(fn, "ends", 4) == 0) { *out = ss_bytes_ends(h, target, a0) ? SS_TRUE : SS_FALSE; return 1; }
+      if (fn_len == 4 && memcmp(fn, "copy", 4) == 0) {
+        *out = ss_box_f64((double)ss_bytes_copy(h, target, (int32_t)ss_unbox_f64(a0), a1,
+          n >= 3 ? (int32_t)ss_unbox_f64(a2) : 0, n >= 4 ? (int32_t)ss_unbox_f64(a3) : -1));
+        return 1;
+      }
+    }
+    if (fn_len == 10 && memcmp(fn, "find.bytes", 10) == 0) { *out = ss_box_f64((double)ss_bytes_find_bytes(h, target, a0, n >= 2 ? (int32_t)ss_unbox_f64(a1) : 0)); return 1; }
+    if (fn_len == 8 && memcmp(fn, "find.any", 8) == 0) { *out = ss_box_f64((double)ss_bytes_find_any(h, target, a0, n >= 2 ? (int32_t)ss_unbox_f64(a1) : 0)); return 1; }
+    if (fn_len == 3 && memcmp(fn, "xor", 3) == 0) { *out = ss_bytes_xor(h, target, a0); return 1; }
+    if (fn_len == 10 && memcmp(fn, "hex.encode", 10) == 0) { *out = ss_bytes_hex_encode(h, target); return 1; }
+    if (fn_len == 13 && memcmp(fn, "base64.encode", 13) == 0) { *out = ss_bytes_base64_encode(h, target, 0); return 1; }
+    if (fn_len == 17 && memcmp(fn, "base64.url.encode", 17) == 0) { *out = ss_bytes_base64_encode(h, target, 1); return 1; }
+    if (fn_len == 10 && memcmp(fn, "utf8.valid", 10) == 0) { *out = ss_bytes_utf8_valid(h, target) ? SS_TRUE : SS_FALSE; return 1; }
+    if (fn_len == 5 && memcmp(fn, "crc32", 5) == 0) { *out = ss_box_f64(ss_bytes_crc32(h, target)); return 1; }
+    if (fn_len == 6 && memcmp(fn, "crc32c", 6) == 0) { *out = ss_box_f64(ss_bytes_crc32c(h, target)); return 1; }
+    if (fn_len == 8 && memcmp(fn, "xxhash32", 8) == 0) { *out = ss_box_f64(ss_bytes_xxhash32(h, target, n >= 1 ? (uint32_t)ss_unbox_f64(a0) : 0u)); return 1; }
+    if (fn_len == 8 && memcmp(fn, "xxhash64", 8) == 0) { *out = ss_bytes_xxhash64(h, target, n >= 1 ? (uint64_t)ss_unbox_f64(a0) : 0ULL); return 1; }
+  }
+
+  return 0;
+}
