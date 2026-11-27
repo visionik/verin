@@ -126,6 +126,7 @@ export interface EmbeddedManifest extends CapabilityManifest {
   machineWasms?: Record<string, string>;
   numericRootGlobals?: string[];
   durableTbufGlobals?: Array<{ name: string; elemKind: number; elemSize: number }>;
+  mode?: ExecutionMode;
   fuelMetering?: FuelMeteringMode;
   heapBase?: number;
   structs?: Array<{ name: string; fields: string[]; fieldKinds?: Array<"f" | "b" | "h">; fieldOffsets?: number[] }>;
@@ -213,7 +214,7 @@ export interface FastStepResult {
 export interface HostOptions {
   cwd?: string;
   allow?: string[];
-  /** Execution mode preset: `"safe"` (default) or `"fast"`. Individual switches below override the preset. */
+  /** Execution mode preset: `"safe"` (default), `"fast"`, or `"raw"` (zero fuel/invariants/journal). Individual switches below override the preset. */
   mode?: ExecutionMode;
   fuelLimit?: number;
   onPtyWrite?: (chunk: string) => void;
@@ -249,9 +250,15 @@ export interface LiveMachine {
   readonly manifest: EmbeddedManifest;
   readonly snapshot: Snapshot;
   readonly initialResult: StepResult;
+  readonly eventIds: Record<string, number>;
+  readonly rawExports: WebAssembly.Exports;
   step(event: StepEvent): StepResult;
   stepFast(eventName: string, args?: unknown[]): FastStepResult;
+  /** Zero-allocation raw event step (no result object, no journal, no invariant checks, integer eventId). */
+  stepRaw(eventId: number, a0?: unknown, a1?: unknown, a2?: unknown): boolean;
   view(name: string, ...args: unknown[]): unknown;
+  /** Returns a direct bound view function with zero per-call name lookup or fuel bookkeeping. */
+  rawView(name: string): (...args: unknown[]) => unknown;
   views(): Record<string, unknown>;
   getSnapshot(): Snapshot;
 }
@@ -383,7 +390,8 @@ export function initMachine(
     journal: [],
   };
 
-  const shouldJournal = options.recordJournal ?? options.mode !== "fast";
+  const isNonSafe = options.mode === "fast" || options.mode === "raw" || manifest.mode === "raw";
+  const shouldJournal = options.recordJournal ?? !isNonSafe;
   if (shouldJournal) {
     appendJournal(snapshot.journal, { kind: "init", toState: manifest.initialState });
   }
@@ -447,7 +455,8 @@ export function stepMachine(
     };
   }
 
-  const shouldJournal = options.recordJournal ?? options.mode !== "fast";
+  const isNonSafe = options.mode === "fast" || options.mode === "raw" || manifest.mode === "raw";
+  const shouldJournal = options.recordJournal ?? !isNonSafe;
   const stepStart = Date.now();
   const stepSpanId = newSpanId();
   const prevParentSpan = snapshot.parentSpanId;
@@ -591,7 +600,8 @@ export function createLiveMachine(
   if (!snapshot.pinnedFlags) snapshot.pinnedFlags = {};
   if (!snapshot.traceId) snapshot.traceId = newTraceId();
 
-  const isFastMode = options.mode === "fast";
+  const isRawMode = options.mode === "raw" || manifest.mode === "raw";
+  const isFastMode = options.mode === "fast" || isRawMode;
   const shouldJournal = options.recordJournal ?? !isFastMode;
   const isLazySnapshots = options.lazySnapshots ?? isFastMode;
 
@@ -613,10 +623,18 @@ export function createLiveMachine(
     initialResult = rt.toStepResult(true);
   }
 
+  const rawStepArgs1: unknown[] = [undefined];
+  const rawStepArgs2: unknown[] = [undefined, undefined];
+  const rawStepArgs3: unknown[] = [undefined, undefined, undefined];
+  let cachedStateName = snapshot.state;
+  let cachedStateEntry = rt.stateByName.get(snapshot.state);
+
   return {
     manifest,
     snapshot,
     initialResult,
+    eventIds: manifest.eventIds,
+    rawExports: rt.exports as unknown as WebAssembly.Exports,
     step(event: StepEvent): StepResult {
       if (snapshot.done) {
         return {
@@ -796,12 +814,51 @@ export function createLiveMachine(
         emits: rt.takeEmits(),
       };
     },
+    stepRaw(eventId: number, a0?: unknown, a1?: unknown, a2?: unknown): boolean {
+      if (snapshot.done) return false;
+      rt.resetStepBuffersRaw();
+      if (cachedStateName !== snapshot.state) {
+        cachedStateName = snapshot.state;
+        cachedStateEntry = rt.stateByName.get(snapshot.state);
+      }
+      const stateEntry = cachedStateEntry;
+      if (!stateEntry) return false;
+      const argc = arguments.length - 1;
+      let argsArr: unknown[] | undefined;
+      if (argc === 1) {
+        rawStepArgs1[0] = a0;
+        argsArr = rawStepArgs1;
+      } else if (argc === 2) {
+        rawStepArgs2[0] = a0;
+        rawStepArgs2[1] = a1;
+        argsArr = rawStepArgs2;
+      } else if (argc >= 3) {
+        rawStepArgs3[0] = a0;
+        rawStepArgs3[1] = a1;
+        rawStepArgs3[2] = a2;
+        argsArr = rawStepArgs3;
+      }
+      rt.setCurrentEventFast("", argsArr);
+      const handled = rt.exports.handle_event(stateEntry.id, eventId);
+      if (handled === 0) return false;
+      const pend = rt.takePendingTransition();
+      if (pend) {
+        rt.performTransition(stateEntry, pend.targetId, pend.args, "");
+        cachedStateName = snapshot.state;
+        cachedStateEntry = rt.stateByName.get(snapshot.state);
+        if (snapshot.postponed.length > 0) rt.replayPostponed();
+      }
+      return true;
+    },
     view(name: string, a0?: unknown, a1?: unknown, a2?: unknown): unknown {
       const argc = arguments.length - 1;
       if (argc <= 3) return rt.evalViewFast(name, argc, a0, a1, a2);
       const rest = new Array<unknown>(argc);
       for (let i = 0; i < argc; i++) rest[i] = arguments[i + 1];
       return rt.evalViewByName(name, rest);
+    },
+    rawView(name: string): (...args: unknown[]) => unknown {
+      return rt.getRawViewInvoker(name);
     },
     views(): Record<string, unknown> {
       return rt.evalAllViews();
@@ -869,7 +926,8 @@ export function migrateMachine(
     if (!(v.name in snapshot.rootVars)) snapshot.rootVars[v.name] = null;
   }
 
-  const shouldJournal = options.recordJournal ?? options.mode !== "fast";
+  const isNonSafe = options.mode === "fast" || options.mode === "raw" || manifest.mode === "raw";
+  const shouldJournal = options.recordJournal ?? !isNonSafe;
   const rt = createRuntime(newWasmBytes, manifest, snapshot, options);
   rt.initSecretsOnly();
   rt.loadNumGlobals();
@@ -912,7 +970,8 @@ export function cancelMachine(
   if (snapshot.done) {
     return { ok: true, snapshot, done: true, eventuallySatisfied: true, output: snapshot.output, emits: [], ptyOutput: "", fuelUsed: 0 };
   }
-  const shouldJournal = options.recordJournal ?? options.mode !== "fast";
+  const isNonSafe = options.mode === "fast" || options.mode === "raw" || manifest.mode === "raw";
+  const shouldJournal = options.recordJournal ?? !isNonSafe;
   const rt = createRuntime(wasmBytes, manifest, snapshot, options);
   rt.initSecretsOnly();
   rt.loadNumGlobals();
@@ -1165,7 +1224,8 @@ function createRuntime(
   if (options.texts) {
     for (const [k, v] of Object.entries(options.texts)) curLocals().set(k, v);
   }
-  const isFastMode = options.mode === "fast";
+  const isRawMode = options.mode === "raw" || manifest.mode === "raw";
+  const isFastMode = options.mode === "fast" || isRawMode;
   const shouldCheckInvariants = options.checkInvariants ?? !isFastMode;
   const shouldJournal = options.recordJournal ?? !isFastMode;
   const isLazySnapshots = options.lazySnapshots ?? isFastMode;
@@ -3432,8 +3492,10 @@ function createRuntime(
     resetLmHeap();
     if (emits.length > 0) emits.length = 0;
     if (ptyBuf.length > 0) ptyBuf = "";
-    fuelUsed = 0;
-    syncFuelToWasm();
+    if (!isRawMode) {
+      fuelUsed = 0;
+      syncFuelToWasm();
+    }
     subjectHandle = 0;
     pendingTransition = null;
     transitionedFlag = false;
@@ -3443,6 +3505,15 @@ function createRuntime(
     if (options.texts) {
       for (const [k, v] of Object.entries(options.texts)) localFrames[0].set(k, v);
     }
+  };
+  const resetStepBuffersRaw = () => {
+    if (handles.length > 1) handles.length = 1;
+    if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+    if (emits.length > 0) emits.length = 0;
+    pendingTransition = null;
+    transitionedFlag = false;
+    localFrameDepth = 1;
+    if (localFrames[0].size > 0) localFrames[0].clear();
   };
 
   // Rank 9 + Opt #2: Single-pass inline bump allocation of UTF-8 string into WASM linear memory as `LmStr` (kind=5)!
@@ -3559,6 +3630,7 @@ function createRuntime(
   const resetViewOuter = () => {
     if (handles.length > 1) handles.length = 1;
     if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+    if (isRawMode) return;
     if (!isFastMode) {
       fuelUsed = 0;
       syncFuelToWasm();
@@ -3566,6 +3638,47 @@ function createRuntime(
       fuelUsed = 0;
       fuelGlobal.value = fuelLimit > 0x7fffffff ? 0x7fffffff : fuelLimit;
     }
+  };
+  const getRawViewInvoker = (name: string): ((...args: unknown[]) => unknown) => {
+    const fast = fastViewByName.get(name);
+    if (fast) {
+      const arity = fast.arity;
+      const direct = fast.invokeDirect;
+      if (arity === 0) {
+        return () => {
+          if (handles.length > 1) handles.length = 1;
+          if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+          return direct(undefined, undefined, undefined);
+        };
+      }
+      if (arity === 1) {
+        return (a0: unknown) => {
+          if (handles.length > 1) handles.length = 1;
+          if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+          return direct(a0, undefined, undefined);
+        };
+      }
+      if (arity === 2) {
+        return (a0: unknown, a1: unknown) => {
+          if (handles.length > 1) handles.length = 1;
+          if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+          return direct(a0, a1, undefined);
+        };
+      }
+      if (arity === 3) {
+        return (a0: unknown, a1: unknown, a2: unknown) => {
+          if (handles.length > 1) handles.length = 1;
+          if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+          return direct(a0, a1, a2);
+        };
+      }
+      return (...args: unknown[]) => {
+        if (handles.length > 1) handles.length = 1;
+        if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+        return fast.invoke(args);
+      };
+    }
+    return (...args: unknown[]) => evalViewByName(name, args);
   };
   const evalViewFast = (name: string, argc: number, a0: unknown, a1: unknown, a2: unknown): unknown => {
     let fast = name === lastFastViewName ? lastFastView : undefined;
@@ -3642,9 +3755,11 @@ function createRuntime(
     assertInvariants,
     checkEventually: () => (hasEventuallyChecks && exports.check_eventually ? exports.check_eventually() !== 0 : true),
     resetStepBuffers,
+    resetStepBuffersRaw,
     replayPostponed,
     evalViewFast,
     evalViewByName,
+    getRawViewInvoker,
     evalAllViews,
     loadNumGlobals,
     flushNumGlobals,

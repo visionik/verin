@@ -8,11 +8,13 @@ import {
   buildIr,
   buildNativeBinary,
   compile,
+  createLiveMachine,
   detectLlvmToolchain,
   emitCHeader,
   emitLlvm,
   formatIrSummary,
   generateNativeBindings,
+  readManifest,
   resolveBuildProfile,
   resolveLtoMode,
 } from "../src/index.ts";
@@ -452,6 +454,106 @@ machine Counter {
       JSON.parse(execFileSync(cliDevExe, ["--view", "parse:a=42"], { encoding: "utf8" }).trim()).a,
       "42",
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("7. Raw mode (`--mode raw`) strips fuel, invariants, and journal on BOTH WASM & LLVM + raw exports", (t) => {
+  const src = `
+var acc: int = 0
+invariant acc < 100
+
+fn tri(n: int): int {
+  s = 0
+  for i in 0..n {
+    s = s + i
+  }
+  return s
+}
+
+state running {
+  on add(k: int) {
+    acc = acc + tri(k)
+  }
+}
+
+view total(): int { return acc }
+view calc(n: int): int { return tri(n) }
+`;
+  const { wasm, checked } = compile(src, { mode: "raw" });
+  const manifest = readManifest(wasm);
+  assert.equal(manifest.mode, "raw");
+  assert.equal(manifest.fuelMetering, "off");
+
+  // 1. WASM raw mode: runs with fuelLimit=1 (zero fuel traps), elides invariant (acc > 100 succeeds), zero journal!
+  const live = createLiveMachine(wasm, {}, { mode: "raw", fuelLimit: 1 });
+  assert.equal(live.snapshot.journal.length, 0);
+  const evAdd = live.eventIds.add;
+  assert.equal(live.stepRaw(evAdd, 50), true); // tri(50) = 1225 > 100 invariant & >> fuelLimit=1!
+  const rawTotal = live.rawView("total");
+  assert.equal(rawTotal(), 1225);
+  assert.equal(live.snapshot.journal.length, 0);
+
+  // Direct exported raw WASM function `__fn_f_f__tri`
+  const rawTri = live.rawExports.__fn_f_f__tri as (n: number) => number;
+  assert.equal(typeof rawTri, "function");
+  assert.equal(rawTri(100), 4950);
+
+  // 2. LLVM IR raw mode: zero fuel traps, zero journal calls, elided invariant check
+  const ll = emitLlvm(checked, { mode: "raw" });
+  assert.ok(ll.includes("mode=raw, fuel=off"), "Expected mode=raw, fuel=off header");
+  assert.ok(!ll.includes("call void @ss_trap_fuel"), "Raw LLVM IR must emit zero ss_trap_fuel calls");
+  assert.ok(!ll.includes("call void @ss_journal_append"), "Raw LLVM IR must emit zero ss_journal_append calls");
+  assert.ok(!ll.includes("call void @ss_trap_invariant"), "Raw LLVM IR must emit zero ss_trap_invariant calls");
+  assert.ok(ll.includes("define i32 @ss_machine_step_raw("), "Expected ss_machine_step_raw export");
+
+  const tc = detectLlvmToolchain();
+  if (!tc.available) {
+    t.skip(`clang not installed yet — install with: ${tc.installHint}`);
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "statescript-raw-mode-"));
+  try {
+    const exe = join(dir, "raw_test");
+    const driver = `
+#include <assert.h>
+#include <stdio.h>
+#include "machine.h"
+
+int main(void) {
+  SsMachine* m = ss_machine_new(1, 1); /* fuel_limit=1: would trap if fuel were active */
+  ss_machine_start(m);
+  SsVal a[1] = { ss_box_f64(50.0) };
+  assert(ss_machine_step_raw(m, SS_EVENT_ADD, a, 1) == 1);
+  assert(ss_view_total(m) == 1225.0);
+  assert(ss_view_calc(m, 100.0) == 4950.0);
+  assert(ss_journal_len((SsRtHeader*)m) == 0);
+  printf("OK_RAW %.0f %.0f\\n", ss_view_total(m), ss_view_calc(m, 100.0));
+  ss_machine_free(m);
+  return 0;
+}
+`;
+    buildNativeBinary(checked, { mode: "raw", kind: "exe", outPath: exe, driverCSource: driver });
+    const out = execFileSync(exe, { encoding: "utf8" }).trim();
+    assert.equal(out, "OK_RAW 1225 4950");
+
+    // 3. CLI `--mode raw` works end-to-end
+    const cli = join(process.cwd(), "src/cli.ts");
+    const cliBin = join(dir, "cookie_raw");
+    execFileSync(process.execPath, [
+      cli,
+      "compile",
+      join(process.cwd(), "ports/cookie.st"),
+      "--target",
+      "native",
+      "--mode",
+      "raw",
+      "-o",
+      cliBin,
+    ]);
+    assert.equal(JSON.parse(execFileSync(cliBin, ["--view", "parse:x=1"], { encoding: "utf8" }).trim()).x, "1");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

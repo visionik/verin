@@ -5418,7 +5418,7 @@ class LlvmFnBuilder {
           const idxSlot = this.allocaSlot("i32", "fi_");
           const s = this.emitI32Expr(stmt.iterable.start);
           const e = this.emitI32Expr(stmt.iterable.end);
-          if (this.ir.mode === "fast") {
+          if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off") {
             const span = this.fresh("fspan");
             this.emit(`${span} = sub i32 ${e}, ${s}`);
             if (stmt.iterable.inclusive) {
@@ -5444,7 +5444,7 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
 
           this.label(bodyLbl);
-          if (this.ir.mode !== "fast") this.emitFuel(1, true);
+          if (this.ir.mode === "safe") this.emitFuel(1, true);
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc) {
             if (iterLoc.ty === "f64") {
@@ -5919,21 +5919,23 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     fnsOut.push(b.finish(`define i32 @ss_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id)`));
   }
 
-  // 6. ss_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed)
+  // 6. ss_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed; elided in raw mode!)
   {
     const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
-    const allSafety = [...checked.program.invariants, ...checked.program.ensures];
-    allSafety.forEach((inv, idx) => {
-      const ok = b.emitBoolExpr(inv);
-      const exp = b.fresh("iexp");
-      const failLbl = b.freshLabel("inv_fail");
-      const nextLbl = b.freshLabel("inv_ok");
-      b.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${ok}, i1 true)`);
-      b.emitTerm(`br i1 ${exp}, label %${nextLbl}, label %${failLbl}`);
-      b.label(failLbl);
-      b.emitTerm(`ret i32 ${-(idx + 1)}`);
-      b.label(nextLbl);
-    });
+    if (ir.mode !== "raw") {
+      const allSafety = [...checked.program.invariants, ...checked.program.ensures];
+      allSafety.forEach((inv, idx) => {
+        const ok = b.emitBoolExpr(inv);
+        const exp = b.fresh("iexp");
+        const failLbl = b.freshLabel("inv_fail");
+        const nextLbl = b.freshLabel("inv_ok");
+        b.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${ok}, i1 true)`);
+        b.emitTerm(`br i1 ${exp}, label %${nextLbl}, label %${failLbl}`);
+        b.label(failLbl);
+        b.emitTerm(`ret i32 ${-(idx + 1)}`);
+        b.label(nextLbl);
+      });
+    }
     b.emitTerm(`ret i32 1`);
     fnsOut.push(b.finish(`define i32 @ss_machine_check_invariants(ptr noalias %m)`));
   }
@@ -6106,8 +6108,8 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   }
 
   // 8. ss_machine_step_fast(ptr %m, i32 %event_id, ptr %args, i32 %argc) -> i32
-  //    Single-call native hot path: resets step arena, dispatches handle_event, applies transition, checks invariants!
-  {
+  //    + ss_machine_step_raw(ptr %m, i32 %event_id, ptr %args, i32 %argc) -> i32 (skips arena reset, journal, invariants, postpone)
+  const emitStepFn = (fnName: string, skipArenaReset: boolean, isRawStep: boolean) => {
     const b = new LlvmFnBuilder(ir, strings, "i32", false);
     const doneP = b.fresh("dp");
     const isDone = b.fresh("done");
@@ -6120,7 +6122,9 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emitTerm(`br i1 ${isDoneB}, label %${retZero}, label %${runLbl}`);
 
     b.label(runLbl);
-    b.emit(`call void @ss_rt_reset_step(ptr %m)`);
+    if (!skipArenaReset) {
+      b.emit(`call void @ss_rt_reset_step(ptr %m)`);
+    }
     const eaP = b.fresh("eap");
     const ecP = b.fresh("ecp");
     b.emit(`${eaP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 10`);
@@ -6154,67 +6158,77 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emit(`call void @ss_machine_exit_state(ptr %m, i32 ${curSt})`);
     b.emit(`store i32 ${pendId}, ptr ${stP}, align 4`);
     b.emit(`store i32 -1, ptr ${pendP}, align 4`);
-    const transKind = strings.intern("transition");
-    b.emit(`call void @ss_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${curSt}, i32 ${pendId}, i32 %event_id)`);
+    if (!isRawStep) {
+      const transKind = strings.intern("transition");
+      b.emit(`call void @ss_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${curSt}, i32 ${pendId}, i32 %event_id)`);
+    }
     b.emit(`call void @ss_machine_enter_state(ptr %m, i32 ${pendId})`);
-    // Replay any postponed events in FIFO order after transitioning!
-    const popEv = b.allocaSlot("i32", "pev_");
-    const popArgc = b.allocaSlot("i32", "pac_");
-    const popArgs = b.fresh("pargs");
-    b.allocas.push(`  ${popArgs} = alloca [8 x i64], align 8`);
-    const repHead = b.freshLabel("rep_head");
-    const repBody = b.freshLabel("rep_body");
-    b.emitTerm(`br label %${repHead}`);
-    b.label(repHead);
-    const hasPop = b.fresh("hp");
-    const hasPopB = b.fresh("hpb");
-    b.emit(`${hasPop} = call i32 @ss_pop_postponed(ptr %m, ptr ${popEv}, ptr ${popArgs}, ptr ${popArgc})`);
-    b.emit(`${hasPopB} = icmp ne i32 ${hasPop}, 0`);
-    b.emitTerm(`br i1 ${hasPopB}, label %${repBody}, label %${invCheckLbl}`);
-    b.label(repBody);
-    const rEv = b.fresh("rev");
-    const rAc = b.fresh("rac");
-    b.emit(`${rEv} = load i32, ptr ${popEv}, align 4`);
-    b.emit(`${rAc} = load i32, ptr ${popArgc}, align 4`);
-    b.emit(`call i32 @ss_machine_step_fast(ptr %m, i32 ${rEv}, ptr ${popArgs}, i32 ${rAc})`);
-    b.emitTerm(`br label %${repHead}`);
+    if (!isRawStep || ir.hasPostpone) {
+      // Replay any postponed events in FIFO order after transitioning!
+      const popEv = b.allocaSlot("i32", "pev_");
+      const popArgc = b.allocaSlot("i32", "pac_");
+      const popArgs = b.fresh("pargs");
+      b.allocas.push(`  ${popArgs} = alloca [8 x i64], align 8`);
+      const repHead = b.freshLabel("rep_head");
+      const repBody = b.freshLabel("rep_body");
+      b.emitTerm(`br label %${repHead}`);
+      b.label(repHead);
+      const hasPop = b.fresh("hp");
+      const hasPopB = b.fresh("hpb");
+      b.emit(`${hasPop} = call i32 @ss_pop_postponed(ptr %m, ptr ${popEv}, ptr ${popArgs}, ptr ${popArgc})`);
+      b.emit(`${hasPopB} = icmp ne i32 ${hasPop}, 0`);
+      b.emitTerm(`br i1 ${hasPopB}, label %${repBody}, label %${invCheckLbl}`);
+      b.label(repBody);
+      const rEv = b.fresh("rev");
+      const rAc = b.fresh("rac");
+      b.emit(`${rEv} = load i32, ptr ${popEv}, align 4`);
+      b.emit(`${rAc} = load i32, ptr ${popArgc}, align 4`);
+      b.emit(`call i32 @${fnName}(ptr %m, i32 ${rEv}, ptr ${popArgs}, i32 ${rAc})`);
+      b.emitTerm(`br label %${repHead}`);
+    } else {
+      b.emitTerm(`br label %${invCheckLbl}`);
+    }
 
     b.label(invCheckLbl);
-    const invFlagP = b.fresh("ifp");
-    const invFlag = b.fresh("ifv");
-    const doInv = b.fresh("doinv");
-    const runInvLbl = b.freshLabel("step_do_inv");
-    const okRetLbl = b.freshLabel("step_ok");
-    b.emit(`${invFlagP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 5`);
-    b.emit(`${invFlag} = load i8, ptr ${invFlagP}, align 1`);
-    b.emit(`${doInv} = icmp ne i8 ${invFlag}, 0`);
-    b.emitTerm(`br i1 ${doInv}, label %${runInvLbl}, label %${okRetLbl}`);
+    if (!isRawStep) {
+      const invFlagP = b.fresh("ifp");
+      const invFlag = b.fresh("ifv");
+      const doInv = b.fresh("doinv");
+      const runInvLbl = b.freshLabel("step_do_inv");
+      const okRetLbl = b.freshLabel("step_ok");
+      b.emit(`${invFlagP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 5`);
+      b.emit(`${invFlag} = load i8, ptr ${invFlagP}, align 1`);
+      b.emit(`${doInv} = icmp ne i8 ${invFlag}, 0`);
+      b.emitTerm(`br i1 ${doInv}, label %${runInvLbl}, label %${okRetLbl}`);
 
-    b.label(runInvLbl);
-    const invRes = b.fresh("ires");
-    const invBad = b.fresh("ibad");
-    const invExp = b.fresh("iexp");
-    const trapLbl = b.freshLabel("step_inv_trap");
-    b.emit(`${invRes} = call i32 @ss_machine_check_invariants(ptr %m)`);
-    b.emit(`${invBad} = icmp slt i32 ${invRes}, 0`);
-    b.emit(`${invExp} = call i1 @llvm.expect.i1(i1 ${invBad}, i1 false)`);
-    b.emitTerm(`br i1 ${invExp}, label %${trapLbl}, label %${okRetLbl}`);
+      b.label(runInvLbl);
+      const invRes = b.fresh("ires");
+      const invBad = b.fresh("ibad");
+      const invExp = b.fresh("iexp");
+      const trapLbl = b.freshLabel("step_inv_trap");
+      b.emit(`${invRes} = call i32 @ss_machine_check_invariants(ptr %m)`);
+      b.emit(`${invBad} = icmp slt i32 ${invRes}, 0`);
+      b.emit(`${invExp} = call i1 @llvm.expect.i1(i1 ${invBad}, i1 false)`);
+      b.emitTerm(`br i1 ${invExp}, label %${trapLbl}, label %${okRetLbl}`);
 
-    b.label(trapLbl);
-    const invIdx = b.fresh("iidx");
-    const negRes = b.fresh("nres");
-    b.emit(`${negRes} = sub nsw i32 0, ${invRes}`);
-    b.emit(`${invIdx} = sub nsw i32 ${negRes}, 1`);
-    b.emit(`call void @ss_trap_invariant(ptr %m, i32 ${invIdx}) cold`);
-    b.emitTerm(`unreachable`);
+      b.label(trapLbl);
+      const invIdx = b.fresh("iidx");
+      const negRes = b.fresh("nres");
+      b.emit(`${negRes} = sub nsw i32 0, ${invRes}`);
+      b.emit(`${invIdx} = sub nsw i32 ${negRes}, 1`);
+      b.emit(`call void @ss_trap_invariant(ptr %m, i32 ${invIdx}) cold`);
+      b.emitTerm(`unreachable`);
 
-    b.label(okRetLbl);
+      b.label(okRetLbl);
+    }
     b.emitTerm(`ret i32 1`);
 
     b.label(retZero);
     b.emitTerm(`ret i32 0`);
-    fnsOut.push(b.finish(`define i32 @ss_machine_step_fast(ptr noalias %m, i32 %event_id, ptr %args, i32 %argc)`));
-  }
+    fnsOut.push(b.finish(`define i32 @${fnName}(ptr noalias %m, i32 %event_id, ptr %args, i32 %argc)`));
+  };
+  emitStepFn("ss_machine_step_fast", false, ir.mode === "raw");
+  emitStepFn("ss_machine_step_raw", true, true);
 
   // 8b. ss_machine_snapshot_json(ptr %m) -> i64 (SsStr containing durable JSON snapshot)
   {
@@ -6627,6 +6641,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     `SsMachine* ss_machine_new(int32_t fuel_limit, uint8_t fast_mode);`,
     `void ss_machine_start(SsMachine* m);`,
     `int32_t ss_machine_step_fast(SsMachine* m, int32_t event_id, const SsVal* args, int32_t argc);`,
+    `int32_t ss_machine_step_raw(SsMachine* m, int32_t event_id, const SsVal* args, int32_t argc);`,
     `SsVal ss_machine_eval_view(SsMachine* m, int32_t view_id, const SsVal* args, int32_t argc);`,
     ...((checked.program.views ?? []).map((vw) => {
       const cParamTy = (t?: string): string => {

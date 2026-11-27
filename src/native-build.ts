@@ -220,9 +220,12 @@ static void print_json_val(SsRtHeader* h, SsVal v) {
 
 int main(int argc, char** argv) {
   int32_t fuel = 1000000;
-  uint8_t fast = ${ir.mode === "fast" ? 1 : 0};
+  uint8_t fast = ${ir.mode === "fast" || ir.mode === "raw" ? 1 : 0};
   for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) fast = (strcmp(argv[++i], "fast") == 0) ? 1 : 0;
+    if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+      const char* m_arg = argv[++i];
+      fast = (strcmp(m_arg, "fast") == 0 || strcmp(m_arg, "raw") == 0) ? 1 : 0;
+    }
     else if (strcmp(argv[i], "--fuel-limit") == 0 && i + 1 < argc) fuel = atoi(argv[++i]);
   }
   SsMachine* m = ss_machine_new(fuel, fast);
@@ -502,6 +505,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     const linkArgs: string[] = [
       opt,
       ...march,
+      ...(options.mode === "raw" ? ["-fno-math-errno"] : []),
       ...(kind !== "object" ? ltoLinkFlags : []),
       ...(tc.hasLld && kind !== "object" ? ["-fuse-ld=lld"] : []),
       ...thinCacheFlags,

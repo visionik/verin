@@ -183,11 +183,11 @@ const IMPORTS: ImportDef[] = [
   /* 80 */ { name: "lm_host_index_set", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
 ];
 
-export type ExecutionMode = "safe" | "fast";
+export type ExecutionMode = "safe" | "fast" | "raw";
 export type FuelMeteringMode = "full" | "loops" | "off";
 
 export interface EmitWasmOptions {
-  /** Preset: `"safe"` (default) or `"fast"`. Individual flags override the preset. */
+  /** Preset: `"safe"` (default), `"fast"` (loop fuel + lazy snapshots), or `"raw"` (zero fuel/invariants/journal + direct raw exports). */
   mode?: ExecutionMode;
   /** Compile-time fuel metering: `"full"` (every stmt & loop), `"loops"` (loops only), or `"off"`. */
   fuelMetering?: FuelMeteringMode;
@@ -5425,7 +5425,10 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   const wasmTarget = options.target ?? defaultWasmTarget(true);
   const loweredProg = lowerTargetMatchesInProgram(checked.program, wasmTarget);
   checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, wasmTarget) };
-  const fuelMetering: FuelMeteringMode = options.fuelMetering ?? (options.mode === "fast" ? "loops" : "full");
+  const mode: ExecutionMode = options.mode ?? "safe";
+  const isRawMode = mode === "raw";
+  const fuelMetering: FuelMeteringMode =
+    options.fuelMetering ?? (isRawMode ? "off" : mode === "fast" ? "loops" : "full");
   const { names: numericRootNames, map: numericRootGlobals } = analyzeNumericRootGlobals(checked);
   const pool = new StringPool();
 
@@ -5786,28 +5789,32 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   );
   handleFn.i32Const(0);
 
-  // 5. check_invariants() -> i32 (1=ok; returns -(idx+1) on invariant/ensure failure!)
+  // 5. check_invariants() -> i32 (1=ok; returns -(idx+1) on invariant/ensure failure; elided in raw mode!)
   const invFn = new FnBuilder(0, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
-  const allSafety = [...checked.program.invariants, ...checked.program.ensures];
-  allSafety.forEach((inv, idx) => {
-    invFn.emitBoolExpr(inv);
-    invFn.emit(OP_I32_EQZ);
-    invFn.emit(OP_IF, BLOCK_VOID);
-    invFn.i32Const(-(idx + 1));
-    invFn.emit(OP_RETURN);
-    invFn.emit(OP_END);
-  });
+  if (!isRawMode) {
+    const allSafety = [...checked.program.invariants, ...checked.program.ensures];
+    allSafety.forEach((inv, idx) => {
+      invFn.emitBoolExpr(inv);
+      invFn.emit(OP_I32_EQZ);
+      invFn.emit(OP_IF, BLOCK_VOID);
+      invFn.i32Const(-(idx + 1));
+      invFn.emit(OP_RETURN);
+      invFn.emit(OP_END);
+    });
+  }
   invFn.i32Const(1);
 
-  // 6. check_eventually() -> i32 (1=all `eventually` goals hold in current state, 0=not yet)
+  // 6. check_eventually() -> i32 (1=all `eventually` goals hold in current state, 0=not yet; elided in raw mode!)
   const evFn = new FnBuilder(0, pool, checked, true, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
-  for (const goal of checked.program.eventuallyProps) {
-    evFn.emitBoolExpr(goal);
-    evFn.emit(OP_I32_EQZ);
-    evFn.emit(OP_IF, BLOCK_VOID);
-    evFn.i32Const(0);
-    evFn.emit(OP_RETURN);
-    evFn.emit(OP_END);
+  if (!isRawMode) {
+    for (const goal of checked.program.eventuallyProps) {
+      evFn.emitBoolExpr(goal);
+      evFn.emit(OP_I32_EQZ);
+      evFn.emit(OP_IF, BLOCK_VOID);
+      evFn.i32Const(0);
+      evFn.emit(OP_RETURN);
+      evFn.emit(OP_END);
+    }
   }
   evFn.i32Const(1);
 
@@ -5987,6 +5994,16 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     { name: "eval_view", kind: 0x00, idx: baseIdx + 7 },
     ...(lm.fns ? [{ name: "__lm_alloc", kind: 0x00, idx: lm.fns.alloc }] : []),
     ...directViewInfos.map((dv) => ({ name: dv.exportName, kind: 0x00, idx: dv.funcIdx })),
+    ...(isRawMode
+      ? checked.program.fns
+          .filter((fn) => fn.params.every((p) => !p.mutable))
+          .map((fn) => {
+            const info = userFns.get(fn.name)!;
+            const pSig = info.paramAbis.map((a) => (a === "num" ? "f" : a === "bool" ? "b" : "h")).join("");
+            const rSig = info.retAbi === "num" ? "f" : info.retAbi === "bool" ? "b" : "h";
+            return { name: `__fn_${pSig}_${rSig}__${fn.name}`, kind: 0x00, idx: info.funcIdx };
+          })
+      : []),
   ];
   const exportPayload = [...uleb(exports.length)];
   for (const exp of exports) exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
@@ -6056,6 +6073,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     machineWasms,
     numericRootGlobals: numericRootNames,
     durableTbufGlobals: durableTbufInfos.map((d) => ({ name: d.name, elemKind: d.elemKind, elemSize: d.elemSize })),
+    mode,
     fuelMetering,
     heapBase,
     structs: (checked.program.structs ?? []).map((s) => {

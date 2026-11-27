@@ -56,6 +56,7 @@ export interface IrModule {
   events: Array<{ id: number; name: string }>;
   views: IrViewMeta[];
   fns: IrFnMeta[];
+  hasPostpone: boolean;
   checked: CheckedProgram;
 }
 
@@ -637,7 +638,8 @@ export function inferBlockLocalTypes(
 
 export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): IrModule {
   const mode: ExecutionMode = options.mode ?? "safe";
-  const fuelMetering: FuelMeteringMode = options.fuelMetering ?? (mode === "fast" ? "loops" : "full");
+  const fuelMetering: FuelMeteringMode =
+    options.fuelMetering ?? (mode === "raw" ? "off" : mode === "fast" ? "loops" : "full");
 
   const enumNames = new Set<string>((checked.program.enums ?? []).map((e) => e.name));
   const isNumRet = (t?: string) => !!t && (SCALAR_CAST_NAMES.has(t) || enumNames.has(t));
@@ -759,6 +761,29 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     }
   }
 
+  const stmtsHavePostpone = (ss: Stmt[]): boolean => {
+    for (const s of ss) {
+      if (s.kind === "postpone") return true;
+      if (s.kind === "if" && (stmtsHavePostpone(s.thenBranch) || stmtsHavePostpone(s.elseBranch))) return true;
+      if (s.kind === "for" && stmtsHavePostpone(s.body)) return true;
+      if (s.kind === "defer" && stmtsHavePostpone(s.body)) return true;
+      if (s.kind === "expr" && s.expr.kind === "match" && s.expr.arms.some((a) => stmtsHavePostpone(a.body))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const hasPostpone =
+    stmtsHavePostpone(checked.program.topStmts) ||
+    checked.states.some(
+      (st) =>
+        stmtsHavePostpone(st.entry) ||
+        stmtsHavePostpone(st.body) ||
+        stmtsHavePostpone(st.exit) ||
+        st.onHandlers.some((h) => stmtsHavePostpone(h.action)) ||
+        st.timers.some((t) => stmtsHavePostpone(t.action)),
+    );
+
   return {
     version: checked.manifest.version,
     mode,
@@ -778,6 +803,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     events,
     views,
     fns,
+    hasPostpone,
     checked,
   };
 }

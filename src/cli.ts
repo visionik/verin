@@ -49,7 +49,7 @@ function usage(): never {
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
       "  statescript skill",
-      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
       "  statescript export <file.st> --format lean|tla|smt",
       "  statescript diagram <file.st>",
@@ -62,7 +62,7 @@ function usage(): never {
       "  statescript lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
-      "  --mode safe|fast           Preset: safe (default) or fast (fuel=loops, no-invariants, no-journal, lazy-snapshots)",
+      "  --mode safe|fast|raw       Preset: safe (default), fast (fuel=loops, lazy snapshots), or raw (zero fuel/invariants/journal + raw exports)",
       "  --fuel full|loops|off      Compile-time fuel metering (default: full in safe, loops in fast)",
       "  --fuel-limit <n>           Per-step fuel budget limit (default: 1000000)",
       "  --invariants / --no-invariants         Toggle runtime invariant/ensure checks",
@@ -124,8 +124,8 @@ function parseModeAndPerfFlags(rest: string[]): { emitOptions: EmitWasmOptions; 
     const flag = rest[i];
     if (flag === "--mode" && rest[i + 1]) {
       const m = rest[++i];
-      if (m !== "safe" && m !== "fast") {
-        throw new Error(`Invalid --mode '${m}' (expected 'safe' or 'fast')`);
+      if (m !== "safe" && m !== "fast" && m !== "raw") {
+        throw new Error(`Invalid --mode '${m}' (expected 'safe', 'fast', or 'raw')`);
       }
       emitOptions.mode = m as ExecutionMode;
       hostOptions.mode = m as ExecutionMode;
