@@ -533,6 +533,11 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.base, fromState);
         for (const e of expr.entries) checkExpr(e.value, fromState);
         return;
+      case "typed_array":
+        if (expr.sizeExpr) checkExpr(expr.sizeExpr, fromState);
+        if (expr.fillExpr) checkExpr(expr.fillExpr, fromState);
+        if (expr.capExpr) checkExpr(expr.capExpr, fromState);
+        return;
       case "prop":
         checkExpr(expr.object, fromState);
         return;
@@ -662,6 +667,11 @@ export function check(rawProgram: Program): CheckedProgram {
       case "assign":
         checkExpr(stmt.value, fromState);
         activeLocals.add(stmt.name);
+        return;
+      case "index_assign":
+        checkExpr(stmt.target, fromState);
+        checkExpr(stmt.index, fromState);
+        checkExpr(stmt.value, fromState);
         return;
       case "var":
         checkExpr(stmt.decl.init, fromState);
@@ -1076,6 +1086,11 @@ function collectReferencedVars(stmts: Stmt[], extraExprs: Expr[] = [], out = new
     switch (s.kind) {
       case "assign":
         if (s.op === "+=" || s.op === "-=") out.add(s.name);
+        walkExpr(s.value);
+        break;
+      case "index_assign":
+        walkExpr(s.target);
+        walkExpr(s.index);
         walkExpr(s.value);
         break;
       case "var":

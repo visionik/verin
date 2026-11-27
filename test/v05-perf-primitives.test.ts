@@ -391,3 +391,191 @@ final state done(r)
   assert.deepEqual(wasm, expected);
   assert.deepEqual(llvm, expected);
 });
+
+test("7. Phase 2B: Contiguous typed arrays (i32[], u8[], f64[], Struct[]), a[i] = v, swap/pop/fill/extend/slice/get, and var param heap", () => {
+  const src = `
+struct Pair {
+  k: i32,
+  v: i32
+}
+
+fn heap_push(var h: i32[], v: i32): i32 {
+  h.push(v)
+  i = h.len - 1
+  repeat until i <= 0 limit 64 {
+    p = int((i - 1) / 2)
+    if h[i] < h[p] {
+      h.swap(i, p)
+      i = p
+    } else {
+      break
+    }
+  }
+  return h.len
+}
+
+fn test_typed_arrays(): record {
+  a = i32[5]
+  a[0] = 10
+  a[2] = 30
+  a[2] += 5
+  a[2] -= 2
+  b = i32[4; -1]
+  b[1] = 42
+  sl = a[0..3]
+  out_of_bounds = a.get(99)
+  in_bounds = a.get(2)
+
+  h = i32[](cap: 16)
+  heap_push(h, 40)
+  heap_push(h, 10)
+  heap_push(h, 30)
+  heap_push(h, 5)
+  top_after_pop = h.pop()
+
+  fl = f64[3; 1.5]
+  fl[1] = 2.25
+  fl.extend(f64[2; 9.0])
+
+  pairs = Pair[](cap: 4)
+  pairs.push(Pair { k: 1, v: 100 })
+  pairs.push(Pair { k: 2, v: 200 })
+
+  c = u8[3]
+  c.fill(7)
+
+  return {
+    a: a,
+    b: b,
+    sl: sl,
+    oob: out_of_bounds,
+    inb: in_bounds,
+    heap_min: h[0],
+    heap_len: h.len,
+    popped: top_after_pop,
+    fl: fl,
+    pairs: pairs,
+    c: c
+  }
+}
+
+view run(): record = test_typed_arrays()
+state ready { on go() -> done(test_typed_arrays()) }
+final state done(r)
+`;
+  const { wasm, llvm } = runDual(src, "run");
+  const expected = {
+    a: [10, 0, 33, 0, 0],
+    b: [-1, 42, -1, -1],
+    sl: [10, 0, 33],
+    oob: null,
+    inb: 33,
+    heap_min: 5,
+    heap_len: 3,
+    popped: 40,
+    fl: [1.5, 2.25, 1.5, 9, 9],
+    pairs: [{ k: 1, v: 100 }, { k: 2, v: 200 }],
+    c: [7, 7, 7],
+  };
+  assert.deepEqual(wasm, expected);
+  assert.deepEqual(llvm, expected);
+});
+
+test("8. Phase 2B: bytes.builder(), endian reads/writes (u16be/le, u32be/le, u64be/le), and bytes(str) in WASM linear memory & LLVM", () => {
+  const src = `
+fn test_bytes_codec(): record {
+  bb = bytes.builder(cap: 32)
+  bb.push.u16be(0x1234)
+  bb.push.u16le(0x5678)
+  bb.push.u32be(0xDEAD_BEEF)
+  bb.push.u32le(0xCAFE_BABE)
+  bb.push.u64be(0x0001_0203_0405_0607)
+  bb.push.u64le(0x0001_0203_0405_0607)
+  bb.push.byte(0xAA)
+  raw = bb.bytes()
+  from_s = bytes("AB")
+  return {
+    len: raw.len,
+    r_u16be: raw.u16be(0),
+    r_u16le: raw.u16le(2),
+    r_u32be: raw.u32be(4),
+    r_u32le: raw.u32le(8),
+    r_u64be: raw.u64be(12),
+    r_u64le: raw.u64le(20),
+    last: raw[28],
+    from_s: from_s,
+    as_str: from_s.str()
+  }
+}
+
+view run(): record = test_bytes_codec()
+state ready { on go() -> done(test_bytes_codec()) }
+final state done(r)
+`;
+  const { wasm, llvm } = runDual(src, "run");
+  const expected = {
+    len: 29,
+    r_u16be: 0x1234,
+    r_u16le: 0x5678,
+    r_u32be: 0xdeadbeef,
+    r_u32le: 0xcafebabe,
+    r_u64be: 0x0001020304050607,
+    r_u64le: 0x0001020304050607,
+    last: 0xaa,
+    from_s: [65, 66],
+    as_str: "AB",
+  };
+  assert.deepEqual(wasm, expected);
+  assert.deepEqual(llvm, expected);
+});
+
+test("9. Phase 2B: Cursor(input) forward scanner in WASM linear memory & LLVM", () => {
+  const src = `
+fn scan_headers(input: str): record {
+  c = Cursor(input)
+  ws1 = c.skip.ws()
+  ate_get = c.eat("GET")
+  ate_post = c.eat("POST")
+  c.skip.ws()
+  path = c.take.until(b' ')
+  c.skip.ws()
+  first_ch = c.peek.byte()
+  next_ch = c.next.byte()
+  rem = c.remaining()
+  rest = c.take.until(b'\\n')
+  return {
+    ws1: ws1,
+    ate_get: ate_get,
+    ate_post: ate_post,
+    path: path,
+    first_ch: first_ch,
+    next_ch: next_ch,
+    rem: rem,
+    rest: rest,
+    eof: c.eof(),
+    pos: c.pos,
+    len: c.len
+  }
+}
+
+view run(): record = scan_headers("  GET /api/v1 HTTP/1.1")
+state ready { on go() -> done(scan_headers("  GET /api/v1 HTTP/1.1")) }
+final state done(r)
+`;
+  const { wasm, llvm } = runDual(src, "run");
+  const expected = {
+    ws1: 2,
+    ate_get: true,
+    ate_post: false,
+    path: "/api/v1",
+    first_ch: 72, // 'H'
+    next_ch: 72,
+    rem: 7,
+    rest: "TTP/1.1",
+    eof: true,
+    pos: 22,
+    len: 22,
+  };
+  assert.deepEqual(wasm, expected);
+  assert.deepEqual(llvm, expected);
+});

@@ -831,7 +831,57 @@ class LlvmFnBuilder {
             this.emit(`${d} = sitofp i32 ${idx} to double`);
             return d;
           }
-          if ((m === "charCode" || m === "byte") && expr.args.length <= 1) {
+          if (expr.callee.object.kind === "prop") {
+            const ns = expr.callee.object.prop;
+            if (ns === "peek" && m === "byte" && expr.args.length === 0) {
+              const recv = this.emitExpr(expr.callee.object.object);
+              const v = this.fresh("cpb"); const d = this.fresh("cpbd");
+              this.emit(`${v} = call i32 @ss_cursor_peek_byte(i64 ${recv})`);
+              this.emit(`${d} = sitofp i32 ${v} to double`);
+              return d;
+            }
+            if (ns === "next" && m === "byte" && expr.args.length === 0) {
+              const recv = this.emitExpr(expr.callee.object.object);
+              const v = this.fresh("cnb"); const d = this.fresh("cnbd");
+              this.emit(`${v} = call i32 @ss_cursor_next_byte(i64 ${recv})`);
+              this.emit(`${d} = sitofp i32 ${v} to double`);
+              return d;
+            }
+            if (ns === "skip" && m === "ws" && expr.args.length === 0) {
+              const recv = this.emitExpr(expr.callee.object.object);
+              const v = this.fresh("csw"); const d = this.fresh("cswd");
+              this.emit(`${v} = call i32 @ss_cursor_skip_ws(i64 ${recv})`);
+              this.emit(`${d} = sitofp i32 ${v} to double`);
+              return d;
+            }
+            if (ns === "skip" && m === "until" && expr.args.length === 1) {
+              const recv = this.emitExpr(expr.callee.object.object);
+              const ch = this.emitI32Expr(expr.args[0]);
+              const v = this.fresh("csu"); const d = this.fresh("csud");
+              this.emit(`${v} = call i32 @ss_cursor_skip_until(i64 ${recv}, i32 ${ch})`);
+              this.emit(`${d} = sitofp i32 ${v} to double`);
+              return d;
+            }
+          }
+          if (m === "remaining" && expr.args.length === 0) {
+            const obj = this.emitExpr(expr.callee.object);
+            const n = this.fresh("rem"); const d = this.fresh("remd");
+            this.emit(`${n} = call i32 @ss_cursor_remaining(i64 ${obj})`);
+            this.emit(`${d} = sitofp i32 ${n} to double`);
+            return d;
+          }
+          if (expr.args.length === 1 && ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
+            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+            const obj = this.emitExpr(expr.callee.object);
+            const off = this.emitI32Expr(expr.args[0]);
+            const d = this.fresh("end");
+            this.emit(`${d} = call double @ss_bytes_read_endian(i64 ${obj}, i32 ${endianMap[m]}, i32 ${off})`);
+            return d;
+          }
+          if (
+            (m === "charCode" || (m === "byte" && !(expr.callee.object.kind === "prop" && ["push", "peek", "next"].includes(expr.callee.object.prop)))) &&
+            expr.args.length <= 1
+          ) {
             const obj = this.emitExpr(expr.callee.object);
             const pos = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
             const cc = this.fresh("cc");
@@ -1380,8 +1430,34 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @ss_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
         return r;
       }
+      case "typed_array": {
+        const elemKindMap: Record<string, number> = {
+          u8: 0, i8: 1, u16: 2, i16: 3, u32: 4, i32: 5,
+          u64: 6, i64: 7, f32: 8, f64: 9, bool: 10,
+        };
+        const kind = elemKindMap[expr.elemType] ?? 11;
+        const len = expr.sizeExpr ? this.emitI32Expr(expr.sizeExpr) : "0";
+        const cap = expr.capExpr ? this.emitI32Expr(expr.capExpr) : len;
+        const hasFill = expr.fillExpr ? 1 : 0;
+        const fillVal = expr.fillExpr ? this.emitExpr(expr.fillExpr) : SS_NULL;
+        const r = this.fresh("tb");
+        this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 ${kind}, i32 ${len}, i32 ${cap}, i32 ${hasFill}, i64 ${fillVal})`);
+        return r;
+      }
       case "index": {
         const obj = this.emitExpr(expr.object);
+        if (expr.index.kind === "range") {
+          const lo = this.emitI32Expr(expr.index.start);
+          let hi = this.emitI32Expr(expr.index.end);
+          if (expr.index.inclusive) {
+            const hi1 = this.fresh("hi1");
+            this.emit(`${hi1} = add i32 ${hi}, 1`);
+            hi = hi1;
+          }
+          const r = this.fresh("sl");
+          this.emit(`${r} = call i64 @ss_tbuf_slice(ptr %m, i64 ${obj}, i32 ${lo}, i32 ${hi})`);
+          return r;
+        }
         const r = this.fresh("ix");
         if (this.isNumeric(expr.index)) {
           const idx = this.emitI32Expr(expr.index);
@@ -1701,6 +1777,45 @@ class LlvmFnBuilder {
       }
     }
 
+    // v0.5 `bytes.builder(cap: n)` and `bytes(arg)` BEFORE CAP_NAMESPACES
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "ident" &&
+      expr.callee.object.name === "bytes" &&
+      expr.callee.prop === "builder"
+    ) {
+      const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value ?? expr.args[0];
+      const cap = capArg ? this.emitI32Expr(capArg) : "16";
+      const r = this.fresh("bb");
+      this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 0, i32 0, i32 ${cap}, i32 0, i64 ${SS_NULL})`);
+      return r;
+    }
+    if (expr.callee.kind === "ident" && expr.callee.name === "bytes") {
+      const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value;
+      if (capArg) {
+        const cap = this.emitI32Expr(capArg);
+        const r = this.fresh("by");
+        this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 0, i32 0, i32 ${cap}, i32 0, i64 ${SS_NULL})`);
+        return r;
+      }
+      if (expr.args.length >= 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const r = this.fresh("by");
+        this.emit(`${r} = call i64 @ss_tbuf_from_str(ptr %m, i64 ${a0})`);
+        return r;
+      }
+      const r = this.fresh("by");
+      this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 0, i32 0, i32 16, i32 0, i64 ${SS_NULL})`);
+      return r;
+    }
+    // v0.5 `Cursor(input)` forward scanner constructor
+    if (expr.callee.kind === "ident" && expr.callee.name === "Cursor" && expr.args.length >= 1) {
+      const inp = this.emitExpr(expr.args[0]);
+      const r = this.fresh("cur");
+      this.emit(`${r} = call i64 @ss_cursor_new(ptr %m, i64 ${inp})`);
+      return r;
+    }
+
     // Native capability calls (`pty.*`, `clock.*`, `rand.*`, `crypto.*`, `fs.*`, etc.)
     if (
       expr.callee.kind === "prop" &&
@@ -1788,15 +1903,50 @@ class LlvmFnBuilder {
       return r;
     }
 
-    // v0.5 Two-dot method namespaces (`s.uri.*`, `s.parse.*`, `s.is.*`, `s.eq.*`, `s.trim.*`, `s.strip.*`, `s.find.last`, `b.push.*`)
+    // v0.5 Two-dot method namespaces (`s.uri.*`, `s.parse.*`, `s.is.*`, `s.eq.*`, `s.trim.*`, `s.strip.*`, `s.find.last`, `b.push.*`, `c.peek.*`, `c.next.*`, `c.skip.*`, `c.take.*`)
     if (
       expr.callee.kind === "prop" &&
       expr.callee.object.kind === "prop" &&
-      ["uri", "parse", "is", "eq", "trim", "strip", "find", "push"].includes(expr.callee.object.prop)
+      ["uri", "parse", "is", "eq", "trim", "strip", "find", "push", "peek", "next", "skip", "take"].includes(expr.callee.object.prop)
     ) {
       const ns = expr.callee.object.prop;
       const m = expr.callee.prop;
       const recv = this.emitExpr(expr.callee.object.object);
+      if (ns === "peek" && m === "byte") {
+        const v = this.fresh("cpb"); const d = this.fresh("cpbd"); const b = this.fresh("cpbb");
+        this.emit(`${v} = call i32 @ss_cursor_peek_byte(i64 ${recv})`);
+        this.emit(`${d} = sitofp i32 ${v} to double`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (ns === "next" && m === "byte") {
+        const v = this.fresh("cnb"); const d = this.fresh("cnbd"); const b = this.fresh("cnbb");
+        this.emit(`${v} = call i32 @ss_cursor_next_byte(i64 ${recv})`);
+        this.emit(`${d} = sitofp i32 ${v} to double`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (ns === "skip" && m === "ws") {
+        const v = this.fresh("csw"); const d = this.fresh("cswd"); const b = this.fresh("cswb");
+        this.emit(`${v} = call i32 @ss_cursor_skip_ws(i64 ${recv})`);
+        this.emit(`${d} = sitofp i32 ${v} to double`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (ns === "skip" && m === "until" && expr.args.length === 1) {
+        const ch = this.emitI32Expr(expr.args[0]);
+        const v = this.fresh("csu"); const d = this.fresh("csud"); const b = this.fresh("csub");
+        this.emit(`${v} = call i32 @ss_cursor_skip_until(i64 ${recv}, i32 ${ch})`);
+        this.emit(`${d} = sitofp i32 ${v} to double`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (ns === "take" && m === "until" && expr.args.length === 1) {
+        const ch = this.emitI32Expr(expr.args[0]);
+        const r = this.fresh("ctu");
+        this.emit(`${r} = call i64 @ss_cursor_take_until(ptr %m, i64 ${recv}, i32 ${ch})`);
+        return r;
+      }
       if (ns === "uri" && m === "encode") {
         const r = this.fresh("ue"); this.emit(`${r} = call i64 @ss_str_uri_encode(ptr %m, i64 ${recv})`); return r;
       }
@@ -1870,7 +2020,16 @@ class LlvmFnBuilder {
       }
       if (ns === "push" && m === "byte" && expr.args.length === 1) {
         const ch = this.emitI32Expr(expr.args[0]);
-        const r = this.fresh("pb"); this.emit(`${r} = call i64 @ss_str_builder_push_byte(ptr %m, i64 ${recv}, i32 ${ch})`); return r;
+        const r = this.fresh("pb"); this.emit(`${r} = call i64 @ss_tbuf_push_byte(ptr %m, i64 ${recv}, i32 ${ch})`); return r;
+      }
+      if (ns === "push" && expr.args.length === 1) {
+        const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+        if (m in endianMap) {
+          const d = this.emitNumExpr(expr.args[0]);
+          const r = this.fresh("pbe");
+          this.emit(`${r} = call i64 @ss_tbuf_push_endian(ptr %m, i64 ${recv}, i32 ${endianMap[m]}, double ${d})`);
+          return r;
+        }
       }
       if (ns === "push" && m === "int" && expr.args.length === 1) {
         const d = this.emitNumExpr(expr.args[0]);
@@ -1894,13 +2053,79 @@ class LlvmFnBuilder {
       if (m === "push" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("sbp");
-        this.emit(`${r} = call i64 @ss_str_builder_push(ptr %m, i64 ${obj}, i64 ${a0})`);
+        this.emit(`${r} = call i64 @ss_tbuf_push(ptr %m, i64 ${obj}, i64 ${a0})`);
         return r;
+      }
+      if (m === "pop" && expr.args.length === 0) {
+        const r = this.fresh("pop");
+        this.emit(`${r} = call i64 @ss_tbuf_pop(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if (m === "swap" && expr.args.length === 2) {
+        const i = this.emitI32Expr(expr.args[0]);
+        const j = this.emitI32Expr(expr.args[1]);
+        this.emit(`call void @ss_tbuf_swap(i64 ${obj}, i32 ${i}, i32 ${j})`);
+        return obj;
+      }
+      if (m === "fill" && expr.args.length === 1) {
+        const v = this.emitExpr(expr.args[0]);
+        this.emit(`call void @ss_tbuf_fill(ptr %m, i64 ${obj}, i64 ${v})`);
+        return obj;
+      }
+      if (m === "extend" && expr.args.length === 1) {
+        const src = this.emitExpr(expr.args[0]);
+        const r = this.fresh("ext");
+        this.emit(`${r} = call i64 @ss_tbuf_extend(ptr %m, i64 ${obj}, i64 ${src})`);
+        return r;
+      }
+      if (m === "get" && expr.args.length === 1) {
+        if (this.isNumeric(expr.args[0])) {
+          const idx = this.emitI32Expr(expr.args[0]);
+          const r = this.fresh("tg");
+          this.emit(`${r} = call i64 @ss_tbuf_get_i32(ptr %m, i64 ${obj}, i32 ${idx})`);
+          return r;
+        }
+        const idx = this.emitExpr(expr.args[0]);
+        const r = this.fresh("tg");
+        this.emit(`${r} = call i64 @ss_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
+        return r;
+      }
+      if (m === "bytes" && expr.args.length === 0) {
+        return obj;
       }
       if (m === "str" && expr.args.length === 0) {
         const r = this.fresh("sbs");
-        this.emit(`${r} = call i64 @ss_str_builder_str(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @ss_tbuf_to_str(ptr %m, i64 ${obj})`);
         return r;
+      }
+      if (expr.args.length === 1 && ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
+        const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+        const off = this.emitI32Expr(expr.args[0]);
+        const d = this.fresh("end");
+        const b = this.fresh("endb");
+        this.emit(`${d} = call double @ss_bytes_read_endian(i64 ${obj}, i32 ${endianMap[m]}, i32 ${off})`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (m === "remaining" && expr.args.length === 0) {
+        const n = this.fresh("rem"); const d = this.fresh("remd"); const b = this.fresh("remb");
+        this.emit(`${n} = call i32 @ss_cursor_remaining(i64 ${obj})`);
+        this.emit(`${d} = sitofp i32 ${n} to double`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (m === "eof" && expr.args.length === 0) {
+        const c = this.fresh("eof"); const b = this.fresh("eofb");
+        this.emit(`${c} = call i32 @ss_cursor_eof(i64 ${obj})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (m === "eat" && expr.args.length === 1) {
+        const pat = this.emitExpr(expr.args[0]);
+        const c = this.fresh("eat"); const b = this.fresh("eatb");
+        this.emit(`${c} = call i32 @ss_cursor_eat(i64 ${obj}, i64 ${pat})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
       }
       if ((m === "indexOf" || m === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
         const from = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
@@ -2837,6 +3062,23 @@ class LlvmFnBuilder {
         }
         return;
       }
+      case "index_assign": {
+        const obj = this.emitExpr(stmt.target);
+        const idx = this.emitI32Expr(stmt.index);
+        if (stmt.op === "=") {
+          if (this.isNumeric(stmt.value)) {
+            const d = this.emitNumExpr(stmt.value);
+            this.emit(`call void @ss_tbuf_set_f64(i64 ${obj}, i32 ${idx}, double ${d})`);
+          } else {
+            const v = this.emitExpr(stmt.value);
+            this.emit(`call void @ss_tbuf_set_i32(ptr %m, i64 ${obj}, i32 ${idx}, i64 ${v})`);
+          }
+        } else {
+          const v = this.emitExpr(stmt.value);
+          this.emit(`call void @ss_tbuf_add_i32(ptr %m, i64 ${obj}, i32 ${idx}, i32 ${stmt.op === "+=" ? 1 : 2}, i64 ${v})`);
+        }
+        return;
+      }
       case "emit": {
         const { sym, byteLen } = this.strings.intern(stmt.port);
         if (stmt.args.length === 0) {
@@ -3757,6 +3999,35 @@ entry:
     `declare i32 @ss_is_struct_desc(i64, ptr)`,
     `declare i64 @ss_with_clone(ptr, i64)`,
     `declare i64 @ss_with_set_sstr(ptr, i64, ptr, i64)`,
+    `declare i64 @ss_tbuf_new(ptr, i32, i32, i32, i32, i64)`,
+    `declare i64 @ss_tbuf_from_str(ptr, i64)`,
+    `declare i64 @ss_tbuf_get_i32(ptr, i64, i32)`,
+    `declare double @ss_tbuf_get_f64(i64, i32)`,
+    `declare void @ss_tbuf_set_i32(ptr, i64, i32, i64)`,
+    `declare void @ss_tbuf_set_f64(i64, i32, double)`,
+    `declare void @ss_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
+    `declare i64 @ss_tbuf_push(ptr, i64, i64)`,
+    `declare i64 @ss_tbuf_push_byte(ptr, i64, i32)`,
+    `declare i64 @ss_tbuf_push_endian(ptr, i64, i32, double)`,
+    `declare i64 @ss_tbuf_pop(ptr, i64)`,
+    `declare void @ss_tbuf_swap(i64, i32, i32)`,
+    `declare void @ss_tbuf_fill(ptr, i64, i64)`,
+    `declare i64 @ss_tbuf_extend(ptr, i64, i64)`,
+    `declare i64 @ss_tbuf_slice(ptr, i64, i32, i32)`,
+    `declare double @ss_bytes_read_endian(i64, i32, i32)`,
+    `declare i64 @ss_tbuf_to_str(ptr, i64)`,
+    `declare i64 @ss_cursor_new(ptr, i64)`,
+    `declare i32 @ss_cursor_remaining(i64)`,
+    `declare i32 @ss_cursor_pos(i64)`,
+    `declare i32 @ss_cursor_len(i64)`,
+    `declare i32 @ss_cursor_eof(i64)`,
+    `declare i32 @ss_cursor_peek_byte(i64)`,
+    `declare i32 @ss_cursor_next_byte(i64)`,
+    `declare i32 @ss_cursor_skip_ws(i64)`,
+    `declare i32 @ss_cursor_skip_until(i64, i32)`,
+    `declare i32 @ss_cursor_eat(i64, i64)`,
+    `declare i64 @ss_cursor_take_until(ptr, i64, i32)`,
+    `declare i64 @ss_cursor_slice(ptr, i64, i32, i32)`,
     `declare i32 @ss_val_len(i64)`,
     `declare i32 @ss_val_eq_i32(i64, i64)`,
     `declare i32 @ss_val_has(ptr, i64, i64)`,

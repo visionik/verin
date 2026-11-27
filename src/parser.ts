@@ -1597,6 +1597,14 @@ class Parser {
     }
 
     const expr = this.parseExpr();
+    if (
+      expr.kind === "index" &&
+      (this.check("=") || this.check("+=") || this.check("-="))
+    ) {
+      const op = this.advance().kind as "=" | "+=" | "-=";
+      const value = this.parseExpr();
+      return { kind: "index_assign", target: expr.object, index: expr.index, op, value, span: expr.span };
+    }
     return { kind: "expr", expr, span: expr.span };
   }
 
@@ -1999,6 +2007,45 @@ class Parser {
         const rawEntries = this.parseRecordEntries();
         const entries = rawEntries.filter((e) => !e.spread).map((e) => ({ key: e.key, value: e.value }));
         return { kind: "struct_lit", structName: t.value, entries, span: t.span };
+      }
+      // Typed array & SoA constructors: `i32[n]`, `i32[n; fill]`, `i32[]`, `i32[](cap: n)`, `Token[]`, `Token[](cap: n)`, `soa Node[n]`
+      const scalarArrayTypes = new Set([
+        "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "bool",
+      ]);
+      const isSoaArray = t.value === "soa" && this.peek(1).kind === "ident" && this.peek(2).kind === "[";
+      const isScalarArray = scalarArrayTypes.has(t.value) && this.peek(1).kind === "[";
+      const isStructEmptyArray = /^[A-Z]/.test(t.value) && this.peek(1).kind === "[" && this.peek(2).kind === "]";
+      if (isSoaArray || isScalarArray || isStructEmptyArray) {
+        const span = t.span;
+        let soa = false;
+        let elemType: string;
+        if (isSoaArray) {
+          this.advance(); // 'soa'
+          soa = true;
+          elemType = this.expect("ident").value;
+        } else {
+          elemType = this.advance().value;
+        }
+        this.expect("[");
+        let sizeExpr: Expr | undefined;
+        let fillExpr: Expr | undefined;
+        let capExpr: Expr | undefined;
+        if (!this.check("]")) {
+          sizeExpr = this.parseExpr();
+          if (this.check(";")) {
+            this.advance();
+            fillExpr = this.parseExpr();
+          }
+        }
+        this.expect("]");
+        if (this.check("(")) {
+          const args: Expr[] = [];
+          const namedArgs: Array<{ name: string; value: Expr }> = [];
+          this.parseCallArgs(args, namedArgs);
+          const capNamed = namedArgs.find((na) => na.name === "cap");
+          capExpr = capNamed ? capNamed.value : args[0];
+        }
+        return { kind: "typed_array", elemType, sizeExpr, fillExpr, capExpr, soa: soa || undefined, span };
       }
       this.advance();
       if (t.value === "true") return { kind: "bool", value: true, span: t.span };

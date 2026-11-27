@@ -351,6 +351,7 @@ export interface TransitionTarget {
 
 export type Stmt =
   | { kind: "assign"; name: string; typeName?: string; op: "=" | "+=" | "-="; value: Expr; span: Span }
+  | { kind: "index_assign"; target: Expr; index: Expr; op: "=" | "+=" | "-="; value: Expr; span: Span }
   | { kind: "var"; decl: VarDecl; span: Span }
   | { kind: "transition"; target: TransitionTarget; span: Span }
   | {
@@ -426,6 +427,15 @@ export type Expr =
   | { kind: "record"; entries: Array<{ key: string; spread?: boolean; value: Expr }>; span: Span }
   | { kind: "struct_lit"; structName: string; entries: Array<{ key: string; value: Expr }>; span: Span }
   | { kind: "struct_with"; base: Expr; entries: Array<{ key: string; value: Expr }>; span: Span }
+  | {
+      kind: "typed_array";
+      elemType: string;
+      sizeExpr?: Expr;
+      fillExpr?: Expr;
+      capExpr?: Expr;
+      soa?: boolean;
+      span: Span;
+    }
   | { kind: "prop"; object: Expr; prop: string; span: Span }
   | { kind: "index"; object: Expr; index: Expr; span: Span }
   | { kind: "call"; callee: Expr; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; span: Span }

@@ -63,6 +63,8 @@ export interface EmbeddedManifest extends CapabilityManifest {
   machineWasms?: Record<string, string>;
   numericRootGlobals?: string[];
   fuelMetering?: FuelMeteringMode;
+  heapBase?: number;
+  structs?: Array<{ name: string; fields: string[] }>;
 }
 
 export interface EmittedEvent {
@@ -916,7 +918,68 @@ function createRuntime(
     handles.push(val);
     return handles.length - 1;
   };
-  const deref = (h: number): unknown => handles[h];
+  const LM_TAG = 0x40000000;
+  const LM_PTR_MASK = 0x3fffffff;
+  const textEncoder = new TextEncoder();
+  const structSchemas = manifest.structs ?? [];
+  let wasmDv: DataView | null = null;
+  const getLmView = (): { u8: Uint8Array; dv: DataView } => {
+    if (!wasmDv || !wasmBytesView || wasmBytesView.buffer !== wasmMemory.buffer) {
+      wasmBytesView = new Uint8Array(wasmMemory.buffer);
+      wasmDv = new DataView(wasmMemory.buffer);
+    }
+    return { u8: wasmBytesView, dv: wasmDv };
+  };
+  const decodeLm = (ptr: number): unknown => {
+    const { u8, dv } = getLmView();
+    const kind = dv.getInt32(ptr, true);
+    if (kind === 1) {
+      // TypedBuf: [0]=1, [4]=len, [8]=cap, [12]=elemKind, [16]=dataPtr
+      const len = dv.getInt32(ptr + 4, true);
+      const ek = dv.getInt32(ptr + 12, true);
+      const dp = dv.getInt32(ptr + 16, true);
+      const out = new Array(len);
+      switch (ek) {
+        case 0: for (let i = 0; i < len; i++) out[i] = u8[dp + i]; break;
+        case 1: for (let i = 0; i < len; i++) out[i] = dv.getInt8(dp + i); break;
+        case 2: for (let i = 0; i < len; i++) out[i] = dv.getUint16(dp + i * 2, true); break;
+        case 3: for (let i = 0; i < len; i++) out[i] = dv.getInt16(dp + i * 2, true); break;
+        case 4: for (let i = 0; i < len; i++) out[i] = dv.getUint32(dp + i * 4, true); break;
+        case 5: for (let i = 0; i < len; i++) out[i] = dv.getInt32(dp + i * 4, true); break;
+        case 6: for (let i = 0; i < len; i++) out[i] = Number(dv.getBigUint64(dp + i * 8, true)); break;
+        case 7: for (let i = 0; i < len; i++) out[i] = Number(dv.getBigInt64(dp + i * 8, true)); break;
+        case 8: for (let i = 0; i < len; i++) out[i] = dv.getFloat32(dp + i * 4, true); break;
+        case 9: for (let i = 0; i < len; i++) out[i] = dv.getFloat64(dp + i * 8, true); break;
+        case 10: for (let i = 0; i < len; i++) out[i] = u8[dp + i] !== 0; break;
+        default: for (let i = 0; i < len; i++) out[i] = deref(dv.getInt32(dp + i * 4, true)); break;
+      }
+      return out;
+    }
+    if (kind === 2) {
+      // StrBuilder: [0]=2, [4]=len, [8]=cap, [12]=dataPtr
+      const len = dv.getInt32(ptr + 4, true);
+      const dp = dv.getInt32(ptr + 12, true);
+      return decoder.decode(u8.subarray(dp, dp + len));
+    }
+    if (kind === 3) {
+      // Cursor: [0]=3, [4]=pos, [8]=len, [12]=dataPtr
+      return { pos: dv.getInt32(ptr + 4, true), len: dv.getInt32(ptr + 8, true) };
+    }
+    if (kind === 4) {
+      // Struct: [0]=4, [4]=structId, [8]=nfields, [12 + i*4]=field_i handle
+      const structId = dv.getInt32(ptr + 4, true);
+      const nfields = dv.getInt32(ptr + 8, true);
+      const schema = structSchemas[structId];
+      const rec: Record<string, unknown> = {};
+      for (let i = 0; i < nfields; i++) {
+        const fname = schema?.fields[i] ?? `f${i}`;
+        rec[fname] = deref(dv.getInt32(ptr + 12 + i * 4, true));
+      }
+      return rec;
+    }
+    return null;
+  };
+  const deref = (h: number): unknown => ((h & LM_TAG) !== 0 ? decodeLm(h & LM_PTR_MASK) : handles[h]);
 
   const localFrames: Array<Map<string, unknown>> = [new Map()];
   let localFrameDepth = 1;
@@ -1174,6 +1237,39 @@ function createRuntime(
           : {};
       delete copy[key];
       return alloc(copy);
+    },
+    lm_copy_bytes: (valH: number, dstPtr: number, maxLen: number) => {
+      const v = deref(valH);
+      let bytes: Uint8Array;
+      if (typeof v === "string") {
+        bytes = textEncoder.encode(v);
+      } else if (typeof v === "number") {
+        bytes = new Uint8Array([Math.trunc(v) & 0xff]);
+      } else if (v instanceof Uint8Array) {
+        bytes = v;
+      } else if (Array.isArray(v)) {
+        bytes = new Uint8Array(v.length);
+        for (let i = 0; i < v.length; i++) bytes[i] = Number(v[i]) & 0xff;
+      } else {
+        bytes = textEncoder.encode(toText(v));
+      }
+      if (dstPtr === 0) return bytes.length;
+      const { u8 } = getLmView();
+      const n = Math.min(bytes.length, maxLen);
+      u8.set(bytes.subarray(0, n), dstPtr);
+      return n;
+    },
+    lm_str_from_mem: (ptr: number, len: number) => {
+      if (len <= 0) return alloc("");
+      const { u8 } = getLmView();
+      return alloc(decoder.decode(u8.subarray(ptr, ptr + len)));
+    },
+    lm_host_index_set: (objH: number, idx: number, valH: number) => {
+      const target = deref(objH);
+      if (Array.isArray(target)) {
+        const i = idx < 0 ? target.length + idx : idx;
+        if (i >= 0 && i < target.length) target[i] = deref(valH);
+      }
     },
     rec_new: () => alloc({}),
     rec_set: (recH: number, kPtr: number, kLen: number, valH: number) => {
@@ -2534,6 +2630,11 @@ function createRuntime(
   const exports = inst.exports as unknown as WasmExports;
   wasmMemory = exports.memory;
   fuelGlobal = (inst.exports.fuel_remaining as WebAssembly.Global | undefined) ?? null;
+  const heapPtrGlobal = (inst.exports.heap_ptr as WebAssembly.Global | undefined) ?? null;
+  const heapBase = manifest.heapBase ?? 0;
+  const resetLmHeap = () => {
+    if (heapPtrGlobal && heapBase > 0) heapPtrGlobal.value = heapBase;
+  };
   syncFuelToWasm();
 
   const numGlobals: Array<{ name: string; g: WebAssembly.Global }> = [];
@@ -2724,6 +2825,7 @@ function createRuntime(
 
   const resetStepBuffers = () => {
     handles.length = 1;
+    resetLmHeap();
     if (emits.length > 0) emits.length = 0;
     if (ptyBuf.length > 0) ptyBuf = "";
     fuelUsed = 0;
@@ -2748,6 +2850,7 @@ function createRuntime(
     viewCallDepth++;
     if (isOuter) {
       handles.length = 1;
+      resetLmHeap();
       fuelUsed = 0;
       syncFuelToWasm();
     }

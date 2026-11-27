@@ -42,6 +42,7 @@ typedef uint64_t SsVal;
 #define SS_REC_FLAT    8u
 #define SS_REC_INLINE  16u
 #define SS_STR_BUILDER 32u
+#define SS_TBUF_SLICE  64u
 
 typedef struct SsStr {
   uint32_t rc;
@@ -94,6 +95,39 @@ typedef struct SsStruct {
   const SsStructDesc* desc;
   SsVal fields[];
 } SsStruct;
+
+typedef enum SsElemKind {
+  SS_ELEM_U8   = 0,
+  SS_ELEM_I8   = 1,
+  SS_ELEM_U16  = 2,
+  SS_ELEM_I16  = 3,
+  SS_ELEM_U32  = 4,
+  SS_ELEM_I32  = 5,
+  SS_ELEM_U64  = 6,
+  SS_ELEM_I64  = 7,
+  SS_ELEM_F32  = 8,
+  SS_ELEM_F64  = 9,
+  SS_ELEM_BOOL = 10,
+  SS_ELEM_VAL  = 11
+} SsElemKind;
+
+typedef struct SsTypedBuf {
+  uint32_t rc;
+  uint32_t len;
+  uint32_t cap;
+  uint32_t flags;
+  uint8_t elem_kind;
+  uint8_t elem_size;
+  uint16_t _pad;
+  uint8_t* data;
+} SsTypedBuf;
+
+typedef struct SsCursor {
+  const uint8_t* base;
+  uint32_t pos;
+  uint32_t len;
+  uint32_t flags;
+} SsCursor;
 
 typedef struct SsArenaSlab {
   struct SsArenaSlab* next;
@@ -317,6 +351,39 @@ SsVal ss_struct_set_sstr(SsRtHeader* h, SsVal sv, SsStr* key, SsVal val);
 int32_t ss_is_struct_desc(SsVal v, const SsStructDesc* desc);
 SsVal ss_with_clone(SsRtHeader* h, SsVal base);
 SsVal ss_with_set_sstr(SsRtHeader* h, SsVal obj, SsStr* key, SsVal val);
+
+/* Contiguous Typed Arrays (`i32[]`, `u32[]`, `i64[]`, `f64[]`, `u8[]`/`bytes`, `Struct[]`) & `bytes.builder()` */
+SsVal ss_tbuf_new(SsRtHeader* h, int32_t elem_kind, int32_t len, int32_t cap, int32_t has_fill, SsVal fill_val);
+SsVal ss_tbuf_from_str(SsRtHeader* h, SsVal sv);
+SsVal ss_tbuf_get_i32(SsRtHeader* h, SsVal tv, int32_t idx);
+double ss_tbuf_get_f64(SsVal tv, int32_t idx);
+void ss_tbuf_set_i32(SsRtHeader* h, SsVal tv, int32_t idx, SsVal val);
+void ss_tbuf_set_f64(SsVal tv, int32_t idx, double val);
+void ss_tbuf_add_i32(SsRtHeader* h, SsVal tv, int32_t idx, int32_t op, SsVal val);
+SsVal ss_tbuf_push(SsRtHeader* h, SsVal tv, SsVal val);
+SsVal ss_tbuf_push_byte(SsRtHeader* h, SsVal tv, int32_t b);
+SsVal ss_tbuf_push_endian(SsRtHeader* h, SsVal tv, int32_t mode, double val);
+SsVal ss_tbuf_pop(SsRtHeader* h, SsVal tv);
+void ss_tbuf_swap(SsVal tv, int32_t i, int32_t j);
+void ss_tbuf_fill(SsRtHeader* h, SsVal tv, SsVal val);
+SsVal ss_tbuf_extend(SsRtHeader* h, SsVal tv, SsVal src);
+SsVal ss_tbuf_slice(SsRtHeader* h, SsVal tv, int32_t lo, int32_t hi);
+double ss_bytes_read_endian(SsVal tv, int32_t mode, int32_t off);
+SsVal ss_tbuf_to_str(SsRtHeader* h, SsVal tv);
+
+/* Forward Scanner `Cursor(input)` */
+SsVal ss_cursor_new(SsRtHeader* h, SsVal input);
+int32_t ss_cursor_remaining(SsVal cv);
+int32_t ss_cursor_pos(SsVal cv);
+int32_t ss_cursor_len(SsVal cv);
+int32_t ss_cursor_eof(SsVal cv);
+int32_t ss_cursor_peek_byte(SsVal cv);
+int32_t ss_cursor_next_byte(SsVal cv);
+int32_t ss_cursor_skip_ws(SsVal cv);
+int32_t ss_cursor_skip_until(SsVal cv, int32_t b);
+int32_t ss_cursor_eat(SsVal cv, SsVal pat);
+SsVal ss_cursor_take_until(SsRtHeader* h, SsVal cv, int32_t b);
+SsVal ss_cursor_slice(SsRtHeader* h, SsVal cv, int32_t lo, int32_t hi);
 
 /* Polymorphic operators & builtins */
 int32_t ss_val_len(SsVal v);

@@ -266,6 +266,11 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
         scanExpr(e.base, inPureFn, blockId);
         for (const f of e.entries) scanExpr(f.value, inPureFn, blockId);
         break;
+      case "typed_array":
+        if (e.sizeExpr) scanExpr(e.sizeExpr, inPureFn, blockId);
+        if (e.fillExpr) scanExpr(e.fillExpr, inPureFn, blockId);
+        if (e.capExpr) scanExpr(e.capExpr, inPureFn, blockId);
+        break;
       case "prop":
         scanExpr(e.object, inPureFn, blockId);
         break;
@@ -296,6 +301,10 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
           }
           arr.push(s.value);
         }
+        scanExpr(s.value, inPureFn, blockId);
+      } else if (s.kind === "index_assign") {
+        scanExpr(s.target, inPureFn, blockId);
+        scanExpr(s.index, inPureFn, blockId);
         scanExpr(s.value, inPureFn, blockId);
       } else if (s.kind === "for") {
         excluded.add(s.iterVar);
@@ -510,6 +519,11 @@ export function inferBlockLocalTypes(
         scanExpr(e.base);
         for (const f of e.entries) scanExpr(f.value);
         break;
+      case "typed_array":
+        if (e.sizeExpr) scanExpr(e.sizeExpr);
+        if (e.fillExpr) scanExpr(e.fillExpr);
+        if (e.capExpr) scanExpr(e.capExpr);
+        break;
       case "prop":
         scanExpr(e.object);
         break;
@@ -536,6 +550,10 @@ export function inferBlockLocalTypes(
           }
           list.push(s.value);
         }
+        scanExpr(s.value);
+      } else if (s.kind === "index_assign") {
+        scanExpr(s.target);
+        scanExpr(s.index);
         scanExpr(s.value);
       } else if (s.kind === "for") {
         scanExpr(s.iterable);

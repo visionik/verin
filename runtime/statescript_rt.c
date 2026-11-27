@@ -39,6 +39,14 @@ static inline bool ss_is_struct_v(SsVal v) {
   return (v & SS_TAG_MASK) == SS_TAG_STRUCT;
 }
 
+static inline bool ss_is_tbuf_v(SsVal v) {
+  return (v & SS_TAG_MASK) == SS_TAG_TBUF;
+}
+
+static inline bool ss_is_cursor_v(SsVal v) {
+  return (v & SS_TAG_MASK) == SS_TAG_CURSOR;
+}
+
 static inline SsStr* ss_as_str(SsVal v) {
   return (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
 }
@@ -53,6 +61,14 @@ static inline SsRec* ss_as_rec(SsVal v) {
 
 static inline SsStruct* ss_as_struct(SsVal v) {
   return (SsStruct*)(uintptr_t)(v & SS_PTR_MASK);
+}
+
+static inline SsTypedBuf* ss_as_tbuf(SsVal v) {
+  return (SsTypedBuf*)(uintptr_t)(v & SS_PTR_MASK);
+}
+
+static inline SsCursor* ss_as_cursor(SsVal v) {
+  return (SsCursor*)(uintptr_t)(v & SS_PTR_MASK);
 }
 
 static inline SsVal ss_tag_ptr(uint64_t tag, const void* p) {
@@ -292,7 +308,7 @@ SsVal ss_type_of(SsVal v) {
   if (ss_is_num(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_NUM);
   if (ss_is_str(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_STR);
   if (ss_is_rec_v(v) || ss_is_struct_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_REC);
-  if (ss_is_list_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_LIST);
+  if (ss_is_list_v(v) || ss_is_tbuf_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_LIST);
   if (ss_is_bool(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_BOOL);
   return ss_tag_ptr(SS_TAG_STR, &SS_TY_NULL);
 }
@@ -1058,6 +1074,14 @@ static void sb_append_json(SsStrBuf* sb, SsVal v) {
       sb_append_json(sb, st->fields[i]);
     }
     sb_append(sb, "}", 1);
+  } else if (ss_is_tbuf_v(v)) {
+    SsTypedBuf* tb = ss_as_tbuf(v);
+    sb_append(sb, "[", 1);
+    for (uint32_t i = 0; i < tb->len; i++) {
+      if (i > 0) sb_append(sb, ",", 1);
+      sb_append_json(sb, ss_tbuf_get_i32(NULL, v, (int32_t)i));
+    }
+    sb_append(sb, "]", 1);
   }
 }
 
@@ -1143,14 +1167,17 @@ SsVal ss_list_slice(SsRtHeader* h, SsVal lv, int32_t start) {
 }
 
 int32_t ss_is_list(SsVal v) {
-  return ss_is_list_v(v) ? 1 : 0;
+  return (ss_is_list_v(v) || ss_is_tbuf_v(v)) ? 1 : 0;
 }
 
 int32_t ss_iter_len(SsVal v) {
-  return ss_is_list_v(v) ? (int32_t)ss_as_list(v)->len : 0;
+  if (ss_is_list_v(v)) return (int32_t)ss_as_list(v)->len;
+  if (ss_is_tbuf_v(v)) return (int32_t)ss_as_tbuf(v)->len;
+  return 0;
 }
 
 SsVal ss_iter_get(SsVal v, int32_t idx) {
+  if (ss_is_tbuf_v(v)) return ss_tbuf_get_i32(NULL, v, idx);
   if (!ss_is_list_v(v)) return SS_NULL;
   SsList* l = ss_as_list(v);
   if (idx < 0 || (uint32_t)idx >= l->len) return SS_NULL;
@@ -1440,6 +1467,518 @@ SsVal ss_rec_del_dyn(SsRtHeader* h, SsVal rv, SsVal kv) {
   return ss_tag_ptr(SS_TAG_REC, dst);
 }
 
+/* ===================== Contiguous Typed Arrays & Cursor ===================== */
+
+static inline uint8_t ss_elem_size_for(int32_t kind) {
+  switch (kind) {
+    case SS_ELEM_U8: case SS_ELEM_I8: case SS_ELEM_BOOL: return 1;
+    case SS_ELEM_U16: case SS_ELEM_I16: return 2;
+    case SS_ELEM_U32: case SS_ELEM_I32: case SS_ELEM_F32: return 4;
+    default: return 8;
+  }
+}
+
+static inline SsVal ss_tbuf_read_elem(const SsTypedBuf* tb, uint32_t idx) {
+  const uint8_t* p = tb->data + (size_t)idx * (size_t)tb->elem_size;
+  switch (tb->elem_kind) {
+    case SS_ELEM_U8:   return ss_box_f64((double)(*p));
+    case SS_ELEM_I8:   return ss_box_f64((double)(*(const int8_t*)p));
+    case SS_ELEM_U16:  { uint16_t x; memcpy(&x, p, 2); return ss_box_f64((double)x); }
+    case SS_ELEM_I16:  { int16_t x; memcpy(&x, p, 2); return ss_box_f64((double)x); }
+    case SS_ELEM_U32:  { uint32_t x; memcpy(&x, p, 4); return ss_box_f64((double)x); }
+    case SS_ELEM_I32:  { int32_t x; memcpy(&x, p, 4); return ss_box_f64((double)x); }
+    case SS_ELEM_U64:  { uint64_t x; memcpy(&x, p, 8); return ss_box_f64((double)x); }
+    case SS_ELEM_I64:  { int64_t x; memcpy(&x, p, 8); return ss_box_f64((double)x); }
+    case SS_ELEM_F32:  { float x; memcpy(&x, p, 4); return ss_box_f64((double)x); }
+    case SS_ELEM_F64:  { double x; memcpy(&x, p, 8); return ss_box_f64(x); }
+    case SS_ELEM_BOOL: return (*p) ? SS_TRUE : SS_FALSE;
+    default:           { SsVal x; memcpy(&x, p, 8); return x; }
+  }
+}
+
+static inline double ss_tbuf_read_f64(const SsTypedBuf* tb, uint32_t idx) {
+  const uint8_t* p = tb->data + (size_t)idx * (size_t)tb->elem_size;
+  switch (tb->elem_kind) {
+    case SS_ELEM_U8:   return (double)(*p);
+    case SS_ELEM_I8:   return (double)(*(const int8_t*)p);
+    case SS_ELEM_U16:  { uint16_t x; memcpy(&x, p, 2); return (double)x; }
+    case SS_ELEM_I16:  { int16_t x; memcpy(&x, p, 2); return (double)x; }
+    case SS_ELEM_U32:  { uint32_t x; memcpy(&x, p, 4); return (double)x; }
+    case SS_ELEM_I32:  { int32_t x; memcpy(&x, p, 4); return (double)x; }
+    case SS_ELEM_U64:  { uint64_t x; memcpy(&x, p, 8); return (double)x; }
+    case SS_ELEM_I64:  { int64_t x; memcpy(&x, p, 8); return (double)x; }
+    case SS_ELEM_F32:  { float x; memcpy(&x, p, 4); return (double)x; }
+    case SS_ELEM_F64:  { double x; memcpy(&x, p, 8); return x; }
+    case SS_ELEM_BOOL: return (*p) ? 1.0 : 0.0;
+    default:           { SsVal x; memcpy(&x, p, 8); return ss_unbox_f64(x); }
+  }
+}
+
+static inline void ss_tbuf_write_elem(SsTypedBuf* tb, uint32_t idx, SsVal val) {
+  uint8_t* p = tb->data + (size_t)idx * (size_t)tb->elem_size;
+  switch (tb->elem_kind) {
+    case SS_ELEM_U8:   *p = (uint8_t)((int64_t)ss_unbox_f64(val) & 0xff); break;
+    case SS_ELEM_I8:   *(int8_t*)p = (int8_t)((int64_t)ss_unbox_f64(val)); break;
+    case SS_ELEM_U16:  { uint16_t x = (uint16_t)((int64_t)ss_unbox_f64(val) & 0xffff); memcpy(p, &x, 2); break; }
+    case SS_ELEM_I16:  { int16_t x = (int16_t)((int64_t)ss_unbox_f64(val)); memcpy(p, &x, 2); break; }
+    case SS_ELEM_U32:  { uint32_t x = (uint32_t)((int64_t)ss_unbox_f64(val)); memcpy(p, &x, 4); break; }
+    case SS_ELEM_I32:  { int32_t x = (int32_t)((int64_t)ss_unbox_f64(val)); memcpy(p, &x, 4); break; }
+    case SS_ELEM_U64:  { uint64_t x = (uint64_t)ss_unbox_f64(val); memcpy(p, &x, 8); break; }
+    case SS_ELEM_I64:  { int64_t x = (int64_t)ss_unbox_f64(val); memcpy(p, &x, 8); break; }
+    case SS_ELEM_F32:  { float x = (float)ss_unbox_f64(val); memcpy(p, &x, 4); break; }
+    case SS_ELEM_F64:  { double x = ss_unbox_f64(val); memcpy(p, &x, 8); break; }
+    case SS_ELEM_BOOL: *p = ss_is_truthy(val) ? 1u : 0u; break;
+    default:           memcpy(p, &val, 8); break;
+  }
+}
+
+static inline void ss_tbuf_write_f64(SsTypedBuf* tb, uint32_t idx, double d) {
+  uint8_t* p = tb->data + (size_t)idx * (size_t)tb->elem_size;
+  switch (tb->elem_kind) {
+    case SS_ELEM_U8:   *p = (uint8_t)((int64_t)d & 0xff); break;
+    case SS_ELEM_I8:   *(int8_t*)p = (int8_t)((int64_t)d); break;
+    case SS_ELEM_U16:  { uint16_t x = (uint16_t)((int64_t)d & 0xffff); memcpy(p, &x, 2); break; }
+    case SS_ELEM_I16:  { int16_t x = (int16_t)((int64_t)d); memcpy(p, &x, 2); break; }
+    case SS_ELEM_U32:  { uint32_t x = (uint32_t)((int64_t)d); memcpy(p, &x, 4); break; }
+    case SS_ELEM_I32:  { int32_t x = (int32_t)((int64_t)d); memcpy(p, &x, 4); break; }
+    case SS_ELEM_U64:  { uint64_t x = (uint64_t)d; memcpy(p, &x, 8); break; }
+    case SS_ELEM_I64:  { int64_t x = (int64_t)d; memcpy(p, &x, 8); break; }
+    case SS_ELEM_F32:  { float x = (float)d; memcpy(p, &x, 4); break; }
+    case SS_ELEM_F64:  memcpy(p, &d, 8); break;
+    case SS_ELEM_BOOL: *p = (d != 0.0) ? 1u : 0u; break;
+    default:           { SsVal x = ss_box_f64(d); memcpy(p, &x, 8); break; }
+  }
+}
+
+static void ss_tbuf_grow(SsRtHeader* h, SsTypedBuf* tb, uint32_t need) {
+  if (tb->cap >= need && !(tb->flags & SS_TBUF_SLICE)) return;
+  uint32_t ncap = tb->cap ? tb->cap * 2u : 16u;
+  while (ncap < need) ncap *= 2u;
+  size_t bytes = (size_t)ncap * (size_t)tb->elem_size;
+  uint8_t* nd = (tb->flags & SS_STR_ARENA)
+                    ? (uint8_t*)ss_arena_alloc(&h->arena, bytes)
+                    : (uint8_t*)malloc(bytes);
+  if (!nd) abort();
+  if (tb->len > 0 && tb->data) memcpy(nd, tb->data, (size_t)tb->len * (size_t)tb->elem_size);
+  if (!(tb->flags & (SS_STR_ARENA | SS_TBUF_SLICE))) free(tb->data);
+  tb->data = nd;
+  tb->cap = ncap;
+  tb->flags &= ~SS_TBUF_SLICE;
+}
+
+SsVal ss_tbuf_new(SsRtHeader* h, int32_t elem_kind, int32_t len, int32_t cap, int32_t has_fill, SsVal fill_val) {
+  if (len < 0) len = 0;
+  if (cap < len) cap = len;
+  if (cap < 8) cap = 8;
+  uint8_t es = ss_elem_size_for(elem_kind);
+  SsTypedBuf* tb = (SsTypedBuf*)ss_arena_alloc(&h->arena, sizeof(SsTypedBuf));
+  tb->rc = 1;
+  tb->len = (uint32_t)len;
+  tb->cap = (uint32_t)cap;
+  tb->flags = SS_STR_ARENA;
+  tb->elem_kind = (uint8_t)elem_kind;
+  tb->elem_size = es;
+  tb->_pad = 0;
+  size_t bytes = (size_t)cap * (size_t)es;
+  tb->data = (uint8_t*)ss_arena_alloc(&h->arena, bytes);
+  if (len > 0) {
+    if (has_fill) {
+      if (elem_kind == SS_ELEM_U8 || elem_kind == SS_ELEM_I8 || elem_kind == SS_ELEM_BOOL) {
+        uint8_t bv = elem_kind == SS_ELEM_BOOL ? (ss_is_truthy(fill_val) ? 1u : 0u) : (uint8_t)((int64_t)ss_unbox_f64(fill_val) & 0xff);
+        memset(tb->data, bv, (size_t)len);
+      } else {
+        for (uint32_t i = 0; i < (uint32_t)len; i++) ss_tbuf_write_elem(tb, i, fill_val);
+      }
+    } else if (elem_kind == SS_ELEM_VAL) {
+      SsVal* vp = (SsVal*)tb->data;
+      for (uint32_t i = 0; i < (uint32_t)len; i++) vp[i] = SS_NULL;
+    } else {
+      memset(tb->data, 0, (size_t)len * (size_t)es);
+    }
+  }
+  return ss_tag_ptr(SS_TAG_TBUF, tb);
+}
+
+SsVal ss_tbuf_from_str(SsRtHeader* h, SsVal sv) {
+  if (ss_is_tbuf_v(sv)) return sv;
+  if (ss_is_str(sv)) {
+    SsStr* s = ss_as_str(sv);
+    SsVal out = ss_tbuf_new(h, SS_ELEM_U8, (int32_t)s->len, (int32_t)(s->len > 8 ? s->len : 8), 0, SS_NULL);
+    if (s->len > 0) memcpy(ss_as_tbuf(out)->data, s->ptr, s->len);
+    return out;
+  }
+  if (ss_is_num(sv)) {
+    return ss_tbuf_new(h, SS_ELEM_U8, ss_unbox_i32(sv), ss_unbox_i32(sv), 0, SS_NULL);
+  }
+  return ss_tbuf_new(h, SS_ELEM_U8, 0, 16, 0, SS_NULL);
+}
+
+SsVal ss_tbuf_get_i32(SsRtHeader* h, SsVal tv, int32_t idx) {
+  if (__builtin_expect(ss_is_tbuf_v(tv), 1)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (__builtin_expect(idx < 0, 0)) idx += (int32_t)tb->len;
+    if (__builtin_expect((uint32_t)idx >= tb->len, 0)) return SS_NULL;
+    return ss_tbuf_read_elem(tb, (uint32_t)idx);
+  }
+  return h ? ss_get_index_i32(h, tv, idx) : SS_NULL;
+}
+
+double ss_tbuf_get_f64(SsVal tv, int32_t idx) {
+  if (__builtin_expect(ss_is_tbuf_v(tv), 1)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (__builtin_expect(idx < 0, 0)) idx += (int32_t)tb->len;
+    if (__builtin_expect((uint32_t)idx >= tb->len, 0)) return 0.0;
+    return ss_tbuf_read_f64(tb, (uint32_t)idx);
+  }
+  if (ss_is_list_v(tv)) {
+    SsList* l = ss_as_list(tv);
+    if (idx < 0) idx += (int32_t)l->len;
+    if ((uint32_t)idx >= l->len) return 0.0;
+    return ss_unbox_f64(l->items[idx]);
+  }
+  return 0.0;
+}
+
+void ss_tbuf_set_i32(SsRtHeader* h, SsVal tv, int32_t idx, SsVal val) {
+  (void)h;
+  if (__builtin_expect(ss_is_tbuf_v(tv), 1)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (__builtin_expect(idx < 0, 0)) idx += (int32_t)tb->len;
+    if (__builtin_expect((uint32_t)idx < tb->len, 1)) ss_tbuf_write_elem(tb, (uint32_t)idx, val);
+    return;
+  }
+  if (ss_is_list_v(tv)) {
+    SsList* l = ss_as_list(tv);
+    if (idx < 0) idx += (int32_t)l->len;
+    if ((uint32_t)idx < l->len) l->items[idx] = val;
+  }
+}
+
+void ss_tbuf_set_f64(SsVal tv, int32_t idx, double val) {
+  if (__builtin_expect(ss_is_tbuf_v(tv), 1)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (__builtin_expect(idx < 0, 0)) idx += (int32_t)tb->len;
+    if (__builtin_expect((uint32_t)idx < tb->len, 1)) ss_tbuf_write_f64(tb, (uint32_t)idx, val);
+    return;
+  }
+  if (ss_is_list_v(tv)) {
+    SsList* l = ss_as_list(tv);
+    if (idx < 0) idx += (int32_t)l->len;
+    if ((uint32_t)idx < l->len) l->items[idx] = ss_box_f64(val);
+  }
+}
+
+void ss_tbuf_add_i32(SsRtHeader* h, SsVal tv, int32_t idx, int32_t op, SsVal val) {
+  SsVal cur = ss_tbuf_get_i32(h, tv, idx);
+  double nxt = (op == 1) ? (ss_unbox_f64(cur) + ss_unbox_f64(val)) : (ss_unbox_f64(cur) - ss_unbox_f64(val));
+  ss_tbuf_set_f64(tv, idx, nxt);
+}
+
+SsVal ss_tbuf_push(SsRtHeader* h, SsVal tv, SsVal val) {
+  if (__builtin_expect(ss_is_tbuf_v(tv), 1)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (tb->elem_kind == SS_ELEM_U8 && ss_is_str(val)) {
+      SsStr* s = ss_as_str(val);
+      ss_tbuf_grow(h, tb, tb->len + s->len);
+      if (s->len > 0) memcpy(tb->data + tb->len, s->ptr, s->len);
+      tb->len += s->len;
+      return tv;
+    }
+    if (tb->elem_kind == SS_ELEM_U8 && ss_is_tbuf_v(val) && ss_as_tbuf(val)->elem_kind == SS_ELEM_U8) {
+      SsTypedBuf* src = ss_as_tbuf(val);
+      ss_tbuf_grow(h, tb, tb->len + src->len);
+      if (src->len > 0) memcpy(tb->data + tb->len, src->data, src->len);
+      tb->len += src->len;
+      return tv;
+    }
+    if (__builtin_expect(tb->len >= tb->cap || (tb->flags & SS_TBUF_SLICE), 0)) {
+      ss_tbuf_grow(h, tb, tb->len + 1u);
+    }
+    ss_tbuf_write_elem(tb, tb->len++, val);
+    return tv;
+  }
+  if (ss_is_list_v(tv)) {
+    if (ss_as_list(tv)->flags & SS_STR_BUILDER) return ss_str_builder_push(h, tv, val);
+    return ss_list_push(h, tv, val);
+  }
+  return tv;
+}
+
+SsVal ss_tbuf_push_byte(SsRtHeader* h, SsVal tv, int32_t b) {
+  if (ss_is_tbuf_v(tv)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (__builtin_expect(tb->len >= tb->cap || (tb->flags & SS_TBUF_SLICE), 0)) {
+      ss_tbuf_grow(h, tb, tb->len + 1u);
+    }
+    tb->data[tb->len++] = (uint8_t)(b & 0xff);
+    return tv;
+  }
+  return ss_str_builder_push_byte(h, tv, b);
+}
+
+/* mode: 0=u16be, 1=u16le, 2=u32be, 3=u32le, 4=u64be, 5=u64le */
+SsVal ss_tbuf_push_endian(SsRtHeader* h, SsVal tv, int32_t mode, double val) {
+  if (!ss_is_tbuf_v(tv)) return tv;
+  SsTypedBuf* tb = ss_as_tbuf(tv);
+  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : 8u;
+  ss_tbuf_grow(h, tb, tb->len + nb);
+  uint8_t* p = tb->data + tb->len;
+  uint64_t u = (uint64_t)(int64_t)val;
+  if (mode == 0) { p[0] = (uint8_t)(u >> 8); p[1] = (uint8_t)u; }
+  else if (mode == 1) { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); }
+  else if (mode == 2) { p[0] = (uint8_t)(u >> 24); p[1] = (uint8_t)(u >> 16); p[2] = (uint8_t)(u >> 8); p[3] = (uint8_t)u; }
+  else if (mode == 3) { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24); }
+  else if (mode == 4) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(u >> ((7 - i) * 8)); }
+  else { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(u >> (i * 8)); }
+  tb->len += nb;
+  return tv;
+}
+
+double ss_bytes_read_endian(SsVal tv, int32_t mode, int32_t off) {
+  const uint8_t* base = NULL;
+  uint32_t len = 0;
+  if (ss_is_tbuf_v(tv)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    base = tb->data;
+    len = tb->len * tb->elem_size;
+  } else if (ss_is_str(tv)) {
+    SsStr* s = ss_as_str(tv);
+    base = (const uint8_t*)s->ptr;
+    len = s->len;
+  } else return 0.0;
+  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : 8u;
+  if (off < 0 || (uint32_t)off + nb > len) return 0.0;
+  const uint8_t* p = base + (uint32_t)off;
+  if (mode == 0) return (double)(((uint32_t)p[0] << 8) | (uint32_t)p[1]);
+  if (mode == 1) return (double)(((uint32_t)p[1] << 8) | (uint32_t)p[0]);
+  if (mode == 2) return (double)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]);
+  if (mode == 3) return (double)(((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]);
+  uint64_t u = 0;
+  if (mode == 4) { for (int i = 0; i < 8; i++) u = (u << 8) | (uint64_t)p[i]; }
+  else { for (int i = 7; i >= 0; i--) u = (u << 8) | (uint64_t)p[i]; }
+  return (double)u;
+}
+
+SsVal ss_tbuf_pop(SsRtHeader* h, SsVal tv) {
+  (void)h;
+  if (ss_is_tbuf_v(tv)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (tb->len == 0) return SS_NULL;
+    tb->len--;
+    return ss_tbuf_read_elem(tb, tb->len);
+  }
+  if (ss_is_list_v(tv)) {
+    SsList* l = ss_as_list(tv);
+    if (l->len == 0) return SS_NULL;
+    return l->items[--l->len];
+  }
+  return SS_NULL;
+}
+
+void ss_tbuf_swap(SsVal tv, int32_t i, int32_t j) {
+  if (ss_is_tbuf_v(tv)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    if (i < 0) i += (int32_t)tb->len;
+    if (j < 0) j += (int32_t)tb->len;
+    if ((uint32_t)i >= tb->len || (uint32_t)j >= tb->len || i == j) return;
+    uint8_t tmp[8];
+    uint8_t* pi = tb->data + (size_t)i * (size_t)tb->elem_size;
+    uint8_t* pj = tb->data + (size_t)j * (size_t)tb->elem_size;
+    memcpy(tmp, pi, tb->elem_size);
+    memcpy(pi, pj, tb->elem_size);
+    memcpy(pj, tmp, tb->elem_size);
+  } else if (ss_is_list_v(tv)) {
+    SsList* l = ss_as_list(tv);
+    if (i < 0) i += (int32_t)l->len;
+    if (j < 0) j += (int32_t)l->len;
+    if ((uint32_t)i >= l->len || (uint32_t)j >= l->len || i == j) return;
+    SsVal tmp = l->items[i];
+    l->items[i] = l->items[j];
+    l->items[j] = tmp;
+  }
+}
+
+void ss_tbuf_fill(SsRtHeader* h, SsVal tv, SsVal val) {
+  (void)h;
+  if (ss_is_tbuf_v(tv)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    for (uint32_t i = 0; i < tb->len; i++) ss_tbuf_write_elem(tb, i, val);
+  } else if (ss_is_list_v(tv)) {
+    SsList* l = ss_as_list(tv);
+    for (uint32_t i = 0; i < l->len; i++) l->items[i] = val;
+  }
+}
+
+SsVal ss_tbuf_extend(SsRtHeader* h, SsVal tv, SsVal src) {
+  if (!ss_is_tbuf_v(tv)) return ss_list_extend(h, tv, src);
+  SsTypedBuf* tb = ss_as_tbuf(tv);
+  if (ss_is_tbuf_v(src)) {
+    SsTypedBuf* sb = ss_as_tbuf(src);
+    ss_tbuf_grow(h, tb, tb->len + sb->len);
+    if (tb->elem_kind == sb->elem_kind) {
+      if (sb->len > 0) memcpy(tb->data + (size_t)tb->len * tb->elem_size, sb->data, (size_t)sb->len * tb->elem_size);
+      tb->len += sb->len;
+    } else {
+      for (uint32_t i = 0; i < sb->len; i++) ss_tbuf_write_elem(tb, tb->len++, ss_tbuf_read_elem(sb, i));
+    }
+    return tv;
+  }
+  if (ss_is_list_v(src)) {
+    SsList* l = ss_as_list(src);
+    ss_tbuf_grow(h, tb, tb->len + l->len);
+    for (uint32_t i = 0; i < l->len; i++) ss_tbuf_write_elem(tb, tb->len++, l->items[i]);
+    return tv;
+  }
+  if (tb->elem_kind == SS_ELEM_U8 && ss_is_str(src)) {
+    SsStr* s = ss_as_str(src);
+    ss_tbuf_grow(h, tb, tb->len + s->len);
+    if (s->len > 0) memcpy(tb->data + tb->len, s->ptr, s->len);
+    tb->len += s->len;
+  }
+  return tv;
+}
+
+SsVal ss_tbuf_slice(SsRtHeader* h, SsVal tv, int32_t lo, int32_t hi) {
+  if (ss_is_tbuf_v(tv)) {
+    SsTypedBuf* src = ss_as_tbuf(tv);
+    int32_t n = (int32_t)src->len;
+    clamp_slice(n, &lo, &hi);
+    SsTypedBuf* sl = (SsTypedBuf*)ss_arena_alloc(&h->arena, sizeof(SsTypedBuf));
+    sl->rc = 1;
+    sl->len = (uint32_t)(hi - lo);
+    sl->cap = (uint32_t)(hi - lo);
+    sl->flags = SS_STR_ARENA | SS_TBUF_SLICE;
+    sl->elem_kind = src->elem_kind;
+    sl->elem_size = src->elem_size;
+    sl->_pad = 0;
+    sl->data = src->data + (size_t)lo * (size_t)src->elem_size;
+    return ss_tag_ptr(SS_TAG_TBUF, sl);
+  }
+  return ss_str_slice3(h, tv, lo, hi);
+}
+
+SsVal ss_tbuf_to_str(SsRtHeader* h, SsVal tv) {
+  if (ss_is_tbuf_v(tv)) {
+    SsTypedBuf* tb = ss_as_tbuf(tv);
+    return ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, (const char*)tb->data, tb->len));
+  }
+  return ss_str_builder_str(h, tv);
+}
+
+SsVal ss_cursor_new(SsRtHeader* h, SsVal input) {
+  SsCursor* c = (SsCursor*)ss_arena_alloc(&h->arena, sizeof(SsCursor));
+  c->pos = 0;
+  c->flags = SS_STR_ARENA;
+  if (ss_is_str(input)) {
+    SsStr* s = ss_as_str(input);
+    c->base = (const uint8_t*)s->ptr;
+    c->len = s->len;
+  } else if (ss_is_tbuf_v(input)) {
+    SsTypedBuf* tb = ss_as_tbuf(input);
+    c->base = tb->data;
+    c->len = tb->len * tb->elem_size;
+  } else {
+    c->base = (const uint8_t*)"";
+    c->len = 0;
+  }
+  return ss_tag_ptr(SS_TAG_CURSOR, c);
+}
+
+int32_t ss_cursor_remaining(SsVal cv) {
+  if (!ss_is_cursor_v(cv)) return 0;
+  SsCursor* c = ss_as_cursor(cv);
+  return c->pos < c->len ? (int32_t)(c->len - c->pos) : 0;
+}
+
+int32_t ss_cursor_pos(SsVal cv) {
+  return ss_is_cursor_v(cv) ? (int32_t)ss_as_cursor(cv)->pos : 0;
+}
+
+int32_t ss_cursor_len(SsVal cv) {
+  return ss_is_cursor_v(cv) ? (int32_t)ss_as_cursor(cv)->len : 0;
+}
+
+int32_t ss_cursor_eof(SsVal cv) {
+  if (!ss_is_cursor_v(cv)) return 1;
+  SsCursor* c = ss_as_cursor(cv);
+  return c->pos >= c->len ? 1 : 0;
+}
+
+int32_t ss_cursor_peek_byte(SsVal cv) {
+  if (!ss_is_cursor_v(cv)) return -1;
+  SsCursor* c = ss_as_cursor(cv);
+  return c->pos < c->len ? (int32_t)c->base[c->pos] : -1;
+}
+
+int32_t ss_cursor_next_byte(SsVal cv) {
+  if (!ss_is_cursor_v(cv)) return -1;
+  SsCursor* c = ss_as_cursor(cv);
+  return c->pos < c->len ? (int32_t)c->base[c->pos++] : -1;
+}
+
+int32_t ss_cursor_skip_ws(SsVal cv) {
+  if (!ss_is_cursor_v(cv)) return 0;
+  SsCursor* c = ss_as_cursor(cv);
+  uint32_t start = c->pos;
+  while (c->pos < c->len) {
+    uint8_t ch = c->base[c->pos];
+    if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') c->pos++;
+    else break;
+  }
+  return (int32_t)(c->pos - start);
+}
+
+int32_t ss_cursor_skip_until(SsVal cv, int32_t b) {
+  if (!ss_is_cursor_v(cv)) return 0;
+  SsCursor* c = ss_as_cursor(cv);
+  if (c->pos >= c->len) return (int32_t)c->pos;
+  const void* hit = memchr(c->base + c->pos, b & 0xff, c->len - c->pos);
+  if (hit) c->pos = (uint32_t)((const uint8_t*)hit - c->base);
+  else c->pos = c->len;
+  return (int32_t)c->pos;
+}
+
+int32_t ss_cursor_eat(SsVal cv, SsVal pat) {
+  if (!ss_is_cursor_v(cv)) return 0;
+  SsCursor* c = ss_as_cursor(cv);
+  if (ss_is_num(pat)) {
+    uint8_t b = (uint8_t)(ss_unbox_i32(pat) & 0xff);
+    if (c->pos < c->len && c->base[c->pos] == b) { c->pos++; return 1; }
+    return 0;
+  }
+  if (ss_is_str(pat)) {
+    SsStr* p = ss_as_str(pat);
+    if (c->pos + p->len <= c->len && (p->len == 0 || memcmp(c->base + c->pos, p->ptr, p->len) == 0)) {
+      c->pos += p->len;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+SsVal ss_cursor_take_until(SsRtHeader* h, SsVal cv, int32_t b) {
+  if (!ss_is_cursor_v(cv)) return ss_tag_ptr(SS_TAG_STR, &SS_EMPTY_STR);
+  SsCursor* c = ss_as_cursor(cv);
+  uint32_t start = c->pos;
+  if (c->pos < c->len) {
+    const void* hit = memchr(c->base + c->pos, b & 0xff, c->len - c->pos);
+    if (hit) c->pos = (uint32_t)((const uint8_t*)hit - c->base);
+    else c->pos = c->len;
+  }
+  uint32_t n = c->pos - start;
+  if (n == 0) return ss_tag_ptr(SS_TAG_STR, &SS_EMPTY_STR);
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, (const char*)(c->base + start), n, is_all_ascii((const char*)(c->base + start), n) ? SS_STR_ASCII : 0u));
+}
+
+SsVal ss_cursor_slice(SsRtHeader* h, SsVal cv, int32_t lo, int32_t hi) {
+  if (!ss_is_cursor_v(cv)) return ss_tag_ptr(SS_TAG_STR, &SS_EMPTY_STR);
+  SsCursor* c = ss_as_cursor(cv);
+  clamp_slice((int32_t)c->len, &lo, &hi);
+  uint32_t n = (uint32_t)(hi - lo);
+  if (n == 0) return ss_tag_ptr(SS_TAG_STR, &SS_EMPTY_STR);
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, (const char*)(c->base + lo), n, is_all_ascii((const char*)(c->base + lo), n) ? SS_STR_ASCII : 0u));
+}
+
 /* ===================== Nominal Packed Structs ===================== */
 
 static inline int32_t ss_struct_find_slot_sstr(const SsStructDesc* d, const SsStr* key) {
@@ -1550,6 +2089,11 @@ int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen) {
 
 SsVal ss_get_prop_sstr(SsRtHeader* h, SsVal obj, SsStr* key) {
   (void)h;
+  if (__builtin_expect(ss_is_cursor_v(obj), 0)) {
+    if (key->len == 3 && memcmp(key->ptr, "pos", 3) == 0) return ss_box_f64((double)ss_as_cursor(obj)->pos);
+    if (key->len == 3 && memcmp(key->ptr, "len", 3) == 0) return ss_box_f64((double)ss_as_cursor(obj)->len);
+    return SS_NULL;
+  }
   if (__builtin_expect(ss_is_struct_v(obj), 0)) {
     SsStruct* st = ss_as_struct(obj);
     int32_t idx = ss_struct_find_slot_sstr(st->desc, key);
@@ -1567,6 +2111,11 @@ SsVal ss_get_prop_sstr(SsRtHeader* h, SsVal obj, SsStr* key) {
 
 SsVal ss_get_prop_h(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen, uint32_t hash) {
   (void)h;
+  if (__builtin_expect(ss_is_cursor_v(obj), 0)) {
+    if (klen == 3 && memcmp(k, "pos", 3) == 0) return ss_box_f64((double)ss_as_cursor(obj)->pos);
+    if (klen == 3 && memcmp(k, "len", 3) == 0) return ss_box_f64((double)ss_as_cursor(obj)->len);
+    return SS_NULL;
+  }
   if (__builtin_expect(ss_is_struct_v(obj), 0)) {
     SsStruct* st = ss_as_struct(obj);
     int32_t idx = ss_struct_find_slot_lit(st->desc, k, klen);
@@ -1584,6 +2133,10 @@ SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen) {
   (void)h;
   if (ss_is_null(obj)) return SS_NULL;
   if (klen == 3 && memcmp(k, "len", 3) == 0) return ss_box_f64((double)ss_val_len(obj));
+  if (ss_is_cursor_v(obj)) {
+    if (klen == 3 && memcmp(k, "pos", 3) == 0) return ss_box_f64((double)ss_as_cursor(obj)->pos);
+    return SS_NULL;
+  }
   if (klen == 7 && memcmp(k, "byteLen", 7) == 0 && ss_is_str(obj)) return ss_box_f64((double)ss_as_str(obj)->len);
   if (ss_is_struct_v(obj)) {
     SsStruct* st = ss_as_struct(obj);
@@ -1598,6 +2151,9 @@ SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen) {
 }
 
 SsVal ss_get_index_i32(SsRtHeader* h, SsVal obj, int32_t i) {
+  if (__builtin_expect(ss_is_tbuf_v(obj), 0)) {
+    return ss_tbuf_get_i32(h, obj, i);
+  }
   if (__builtin_expect(ss_is_list_v(obj), 1)) {
     SsList* l = ss_as_list(obj);
     if (__builtin_expect(i < 0, 0)) i += (int32_t)l->len;
@@ -1619,6 +2175,9 @@ SsVal ss_get_index_i32(SsRtHeader* h, SsVal obj, int32_t i) {
 }
 
 SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx_v) {
+  if (ss_is_tbuf_v(obj) && ss_is_num(idx_v)) {
+    return ss_tbuf_get_i32(h, obj, ss_unbox_i32(idx_v));
+  }
   if (ss_is_list_v(obj) && ss_is_num(idx_v)) {
     SsList* l = ss_as_list(obj);
     int32_t i = ss_unbox_i32(idx_v);
@@ -1749,6 +2308,16 @@ static void ss_release(SsVal v) {
       for (uint32_t i = 0; i < st->desc->nfields; i++) ss_release(st->fields[i]);
       free(st);
     }
+  } else if (ss_is_tbuf_v(v)) {
+    SsTypedBuf* tb = ss_as_tbuf(v);
+    if (!(tb->flags & SS_STR_ARENA) && --tb->rc == 0) {
+      if (tb->elem_kind == SS_ELEM_VAL) {
+        SsVal* vp = (SsVal*)tb->data;
+        for (uint32_t i = 0; i < tb->len; i++) ss_release(vp[i]);
+      }
+      if (!(tb->flags & SS_TBUF_SLICE)) free(tb->data);
+      free(tb);
+    }
   }
 }
 
@@ -1838,6 +2407,29 @@ SsVal ss_promote(SsRtHeader* h, SsVal v) {
     hs->desc = st->desc;
     for (uint32_t i = 0; i < nf; i++) hs->fields[i] = ss_promote(h, st->fields[i]);
     return ss_tag_ptr(SS_TAG_STRUCT, hs);
+  }
+  if (ss_is_tbuf_v(v)) {
+    SsTypedBuf* tb = ss_as_tbuf(v);
+    if (!(tb->flags & SS_STR_ARENA)) { tb->rc++; return v; }
+    SsTypedBuf* ht = (SsTypedBuf*)malloc(sizeof(SsTypedBuf));
+    if (!ht) abort();
+    ht->rc = 1;
+    ht->len = tb->len;
+    ht->cap = tb->len > 8u ? tb->len : 8u;
+    ht->flags = 0;
+    ht->elem_kind = tb->elem_kind;
+    ht->elem_size = tb->elem_size;
+    ht->_pad = 0;
+    ht->data = (uint8_t*)malloc((size_t)ht->cap * (size_t)ht->elem_size);
+    if (!ht->data) abort();
+    if (tb->elem_kind == SS_ELEM_VAL) {
+      SsVal* dst = (SsVal*)ht->data;
+      const SsVal* src = (const SsVal*)tb->data;
+      for (uint32_t i = 0; i < tb->len; i++) dst[i] = ss_promote(h, src[i]);
+    } else if (tb->len > 0) {
+      memcpy(ht->data, tb->data, (size_t)tb->len * (size_t)tb->elem_size);
+    }
+    return ss_tag_ptr(SS_TAG_TBUF, ht);
   }
   return v;
 }
@@ -2010,6 +2602,8 @@ void ss_list_move_back_durable(SsRtHeader* h, SsVal* slot, SsVal target) {
 int32_t ss_val_len(SsVal v) {
   if (ss_is_str(v)) return (int32_t)ss_as_str(v)->len;
   if (ss_is_list_v(v)) return (int32_t)ss_as_list(v)->len;
+  if (ss_is_tbuf_v(v)) return (int32_t)ss_as_tbuf(v)->len;
+  if (ss_is_cursor_v(v)) return (int32_t)ss_as_cursor(v)->len;
   if (ss_is_rec_v(v)) return (int32_t)ss_as_rec(v)->len;
   if (ss_is_struct_v(v)) return (int32_t)ss_as_struct(v)->desc->nfields;
   return 0;
@@ -2369,6 +2963,7 @@ SsVal ss_str_parse_hex(SsRtHeader* h, SsVal sv) {
 
 SsVal ss_str_builder_new(SsRtHeader* h) {
   SsVal b = ss_list_new(h);
+  ss_as_list(b)->flags |= SS_STR_BUILDER;
   ss_list_push(h, b, ss_str_lit(h, "", 0));
   return b;
 }

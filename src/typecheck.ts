@@ -394,6 +394,19 @@ function checkStmts(
         if (nom) nomEnv.set(s.name, nom);
         break;
       }
+      case "index_assign": {
+        inferExpr(s.target, env, nomEnv, durableNames, ctx);
+        inferExpr(s.index, env, nomEnv, durableNames, ctx);
+        inferExpr(s.value, env, nomEnv, durableNames, ctx);
+        if (s.target.kind === "ident" && durableNames.has(s.target.name)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Type error: cannot mutate durable statechart variable '${s.target.name}' in-place with indexed assignment`,
+            span: s.span,
+          });
+        }
+        break;
+      }
       case "var": {
         const decl = normalizeType(s.decl.typeName, ctx);
         const inf = inferExpr(s.decl.init, env, nomEnv, durableNames, ctx);
@@ -569,6 +582,11 @@ function inferExpr(
       }
       return "record";
     }
+    case "typed_array":
+      if (expr.sizeExpr) inferExpr(expr.sizeExpr, env, nomEnv, durableNames, ctx);
+      if (expr.fillExpr) inferExpr(expr.fillExpr, env, nomEnv, durableNames, ctx);
+      if (expr.capExpr) inferExpr(expr.capExpr, env, nomEnv, durableNames, ctx);
+      return expr.elemType === "u8" ? "bytes" : "list";
     case "range":
       inferExpr(expr.start, env, nomEnv, durableNames, ctx);
       inferExpr(expr.end, env, nomEnv, durableNames, ctx);
@@ -655,7 +673,11 @@ function inferExpr(
       }
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
-        if (["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap", "byte", "find"].includes(p)) return "int";
+        if ([
+          "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
+          "byte", "find", "remaining", "u16be", "u16le", "u32be", "u32le", "u64be", "u64le",
+        ].includes(p)) return "int";
+        if (p === "eat" || p === "eof") return "bool";
         if (p === "type") return "str";
         if (expr.callee.object.kind === "prop") {
           const ns = expr.callee.object.prop;
@@ -663,6 +685,10 @@ function inferExpr(
           if (ns === "is" && ["empty", "blank", "int", "ascii"].includes(p)) return "bool";
           if (ns === "eq" && p === "nocase") return "bool";
           if (ns === "find" && p === "last") return "int";
+          if (ns === "next" && p === "byte") return "int";
+          if (ns === "peek" && p === "byte") return "int";
+          if (ns === "skip" && (p === "ws" || p === "until")) return "int";
+          if (ns === "take" && p === "until") return "str";
           if (ns === "uri" || ns === "trim" || ns === "strip") return "str";
           if (ns === "parse") return p === "f64" ? "float" : "int";
         }
