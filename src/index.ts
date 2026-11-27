@@ -18,6 +18,7 @@ import {
   type NativeBuildResult,
   type NativeOptLevel,
 } from "./native-build.ts";
+import { emitWasmRt, type EmitWasmRtOptions } from "./wasm-rt-emit.ts";
 import { toMermaid } from "./diagram.ts";
 import {
   buildWasmRtModule,
@@ -114,6 +115,7 @@ export {
   resolveBuildProfile,
   resolveLtoMode,
   buildWasmRtModule,
+  emitWasmRt,
   createWasmRtMachine,
   getPrecompiledRuntimeWasmModule,
   getPrecompiledRuntimeWasmPath,
@@ -189,6 +191,7 @@ export type {
   NativeBuildResult,
   NativeOptLevel,
   BuildWasmRtOptions,
+  EmitWasmRtOptions,
   WasmRtBuildResult,
   WasmRtMachine,
   WasmRtModuleMeta,

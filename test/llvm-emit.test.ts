@@ -14,6 +14,7 @@ import {
   detectLlvmToolchain,
   emitCHeader,
   emitLlvm,
+  emitWasmRt,
   formatIrSummary,
   generateNativeBindings,
   readManifest,
@@ -604,4 +605,131 @@ test("8. Precompiled runtime/statescript_rt.wasm links tiny user .wasm modules w
   const lm = createWasmRtMachine(levBuilt);
   assert.equal(lm.view("distance", "kitten", "sitting"), 3);
   lm.close();
+});
+
+test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links against runtime/statescript_rt.wasm", () => {
+  // Zero clang / wasm-ld needed — runs everywhere!
+
+  // 1. cookie.st
+  const cookieSrc = readFileSync(join(process.cwd(), "ports/cookie.st"), "utf8");
+  const cookieBuilt = emitWasmRt(compile(cookieSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
+    mode: "raw",
+  });
+  assert.ok(cookieBuilt.wasm.byteLength < 10_000, `Expected tiny user .wasm, got ${cookieBuilt.wasm.byteLength}B`);
+  const cm = createWasmRtMachine(cookieBuilt);
+  const parsed = cm.view("parse", "session=abc; theme=dark") as Record<string, string>;
+  assert.equal(parsed.session, "abc");
+  assert.equal(parsed.theme, "dark");
+  cm.close();
+
+  // 2. gobreaker.st durable state transitions
+  const gbSrc = readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8");
+  const gbBuilt = emitWasmRt(compile(gbSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
+    mode: "raw",
+  });
+  const gm = createWasmRtMachine(gbBuilt, { max_requests: 2, failure_threshold: 3 });
+  const counts = gm.view("counts") as { generation: number };
+  assert.equal(counts.generation, 2);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(gm.stepFast("allow").ok, true);
+    assert.equal(gm.stepFast("report", [counts.generation, false]).ok, true);
+  }
+  assert.equal(gm.stateName(), "open");
+  gm.close();
+
+  // 3. levenshtein.st + encode-url.st + cron-schedule.st + murmurhash3.st (unsigned 32-bit math + >4-field records + bool views)
+  const levBuilt = emitWasmRt(
+    compile(readFileSync(join(process.cwd(), "corpus/ports/levenshtein.st"), "utf8"), {
+      baseDir: join(process.cwd(), "corpus/ports"),
+      mode: "raw",
+    }).checked,
+    { mode: "raw" },
+  );
+  const lm = createWasmRtMachine(levBuilt);
+  assert.equal(lm.view("distance", "kitten", "sitting"), 3);
+  lm.close();
+
+  const urlBuilt = emitWasmRt(
+    compile(readFileSync(join(process.cwd(), "corpus/ports/encode-url.st"), "utf8"), {
+      baseDir: join(process.cwd(), "corpus/ports"),
+      mode: "raw",
+    }).checked,
+    { mode: "raw" },
+  );
+  const um = createWasmRtMachine(urlBuilt);
+  assert.equal(um.view("encode", "café"), "caf%C3%A9");
+  um.close();
+
+  const cronBuilt = emitWasmRt(
+    compile(readFileSync(join(process.cwd(), "corpus/ports/cron-schedule.st"), "utf8"), {
+      baseDir: join(process.cwd(), "corpus/ports"),
+      mode: "raw",
+    }).checked,
+    { mode: "raw" },
+  );
+  const crm = createWasmRtMachine(cronBuilt);
+  assert.equal(crm.view("match_date", "*/15 9-17 * * mon-fri", 2025, 1, 1, 9, 0, 0), true);
+  const nextTick = crm.view("next_utc", "*/15 9-17 * * mon-fri", 2025, 1, 1, 8, 50, 0) as Record<string, any>;
+  assert.equal(nextTick.ok, true);
+  assert.equal(nextTick.hour, 9);
+  assert.equal(nextTick.minute, 0);
+  crm.close();
+
+  const mhBuilt = emitWasmRt(
+    compile(readFileSync(join(process.cwd(), "corpus/ports/murmurhash3-32.st"), "utf8"), {
+      baseDir: join(process.cwd(), "corpus/ports"),
+      mode: "raw",
+    }).checked,
+    { mode: "raw" },
+  );
+  const mhm = createWasmRtMachine(mhBuilt);
+  const h = mhm.view("hash32", "hello world", 0) as number;
+  assert.equal(h, 0x5e928f0f);
+  mhm.close();
+
+  // 4. S2 stdlib & crypto directly via precompiled statescript_rt.wasm
+  const s2Src = `
+use crypto
+final state idle {}
+view test_s2(): record {
+  m = Map()
+  m.set("a", 42)
+  bs = BitSet(64)
+  bs.set(7)
+  return {
+    map_a: m.get("a"),
+    bit7: bs.test(7),
+    bit8: bs.test(8),
+    sha: crypto.sha256("abc"),
+    glob_ok: glob("src/*.ts", "src/main.ts"),
+    cidr_ok: ip.cidr.has("10.0.0.0/8", "10.1.2.3")
+  }
+}
+`;
+  const s2Built = emitWasmRt(compile(s2Src, { mode: "raw" }).checked, { mode: "raw" });
+  const s2m = createWasmRtMachine(s2Built);
+  const s2 = s2m.view("test_s2") as Record<string, any>;
+  assert.equal(s2.map_a, 42);
+  assert.equal(s2.bit7, true);
+  assert.equal(s2.bit8, false);
+  assert.equal(s2.sha, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert.equal(s2.glob_ok, true);
+  assert.equal(s2.cidr_ok, true);
+  s2m.close();
+
+  // 5. CLI `--target wasm-rt` works without clang
+  const dir = mkdtempSync(join(tmpdir(), "statescript-wasm-rt-cli-"));
+  try {
+    const outWasm = join(dir, "cookie_rt.wasm");
+    const cli = join(process.cwd(), "src/cli.ts");
+    const log = execFileSync(
+      process.execPath,
+      [cli, "compile", join(process.cwd(), "ports/cookie.st"), "--target", "wasm-rt", "--mode", "raw", "-o", outWasm],
+      { encoding: "utf8" },
+    );
+    assert.ok(log.includes("i64 wasm-rt, zero clang"), `Unexpected CLI log: ${log}`);
+    assert.ok(existsSync(outWasm));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

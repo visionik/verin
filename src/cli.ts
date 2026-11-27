@@ -4,6 +4,7 @@ import { basename, dirname } from "node:path";
 import {
   compile,
   emitLlvm,
+  emitWasmRt,
   emitCHeader,
   buildNativeBinary,
   initMachine,
@@ -49,7 +50,7 @@ function usage(): never {
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
       "  statescript skill",
-      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
       "  statescript export <file.st> --format lean|tla|smt",
       "  statescript diagram <file.st>",
@@ -387,8 +388,12 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     } else if (target === "wasm") {
       writeFileSync(outPath, wasm);
       console.log(`Compiled ${file} -> ${outPath} (${wasm.byteLength} bytes)`);
+    } else if (target === "wasm-rt") {
+      const built = emitWasmRt(checked, emitOptions);
+      writeFileSync(outPath, built.wasm);
+      console.log(`Compiled ${file} -> ${outPath} (${built.wasm.byteLength} bytes i64 wasm-rt, zero clang)`);
     } else {
-      throw new Error(`Unknown --target '${target}' (expected wasm, llvm, or native)`);
+      throw new Error(`Unknown --target '${target}' (expected wasm, wasm-rt, llvm, or native)`);
     }
     if (leanIdx >= 0 && rest[leanIdx + 1]) {
       writeFileSync(rest[leanIdx + 1], emitLean4(checked));

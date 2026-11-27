@@ -418,7 +418,8 @@ export function createWasmRtMachine(
     return utf8Dec.decode(u8.subarray(dataPtr, dataPtr + len));
   };
 
-  const unboxVal = (v: bigint): unknown => {
+  const unboxVal = (raw: bigint): unknown => {
+    const v = BigInt.asUintN(64, raw);
     const tag = v & SS_TAG_MASK;
     if (tag < SS_NULL) return unboxF64(v);
     if (v === SS_NULL) return null;
