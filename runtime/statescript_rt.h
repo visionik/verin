@@ -224,6 +224,7 @@ SsVal ss_json_encode(SsRtHeader* h, SsVal v);
 SsVal ss_json_decode(SsRtHeader* h, SsVal s);
 SsVal ss_to_str(SsRtHeader* h, SsVal v);
 double ss_to_int(SsVal v);
+SsVal ss_type_of(SsVal v);
 
 /* Phase 2: SHA-256 journal, transact/sandbox, postpone, and native capabilities */
 void ss_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]);

@@ -40,11 +40,13 @@ const OP_F64_LE = 0x65;
 const OP_F64_GE = 0x66;
 const OP_I32_ADD = 0x6a;
 const OP_I32_SUB = 0x6b;
+const OP_I32_MUL = 0x6c;
 const OP_I32_AND = 0x71;
 const OP_I32_OR = 0x72;
 const OP_I32_XOR = 0x73;
 const OP_I32_SHL = 0x74;
 const OP_I32_SHR_U = 0x76;
+const OP_I32_ROTL = 0x77;
 const OP_F64_NEG = 0x9a;
 const OP_F64_ADD = 0xa0;
 const OP_F64_SUB = 0xa1;
@@ -606,6 +608,9 @@ class FnBuilder {
       bor: OP_I32_OR,
       bshl: OP_I32_SHL,
       bshr: OP_I32_SHR_U,
+      imul: OP_I32_MUL,
+      uadd: OP_I32_ADD,
+      rotl: OP_I32_ROTL,
     };
     const op = opMap[expr.callee.prop];
     if (op === undefined) return false;

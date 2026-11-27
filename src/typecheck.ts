@@ -365,6 +365,7 @@ function inferExpr(
         if (expr.callee.name === "int") return "int";
         if (expr.callee.name === "float") return "float";
         if (expr.callee.name === "bool") return "bool";
+        if (expr.callee.name === "type_of") return "str";
         if (expr.callee.name === "len") return "int";
       }
 

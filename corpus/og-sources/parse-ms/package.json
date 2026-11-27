@@ -1,0 +1,43 @@
+{
+	"name": "parse-ms",
+	"version": "5.0.0",
+	"description": "Parse milliseconds into an object",
+	"license": "MIT",
+	"repository": "sindresorhus/parse-ms",
+	"funding": "https://github.com/sponsors/sindresorhus",
+	"author": "Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)",
+	"type": "module",
+	"exports": {
+		"types": "./index.d.ts",
+		"default": "./index.js"
+	},
+	"sideEffects": false,
+	"engines": {
+		"node": ">=22"
+	},
+	"scripts": {
+		"test": "xo && node --test && nz"
+	},
+	"files": [
+		"index.js",
+		"index.d.ts"
+	],
+	"keywords": [
+		"browser",
+		"parse",
+		"time",
+		"ms",
+		"milliseconds",
+		"microseconds",
+		"nanoseconds",
+		"duration",
+		"period",
+		"range",
+		"interval"
+	],
+	"devDependencies": {
+		"@typescript/native": "npm:typescript@^7.0.2",
+		"nz": "^0.1.0",
+		"xo": "^5.0.1"
+	}
+}

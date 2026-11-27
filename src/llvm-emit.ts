@@ -489,7 +489,7 @@ class LlvmFnBuilder {
         // Hardware LLVM math intrinsics (zero SsList allocation, single SSE/AVX/ALU instruction!)
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
           const fn = expr.callee.prop;
-          if ((fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr") && expr.args.length === 2) {
+          if ((fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr" || fn === "imul" || fn === "uadd" || fn === "rotl") && expr.args.length === 2) {
             const da = this.emitNumExpr(expr.args[0]);
             const db = this.emitNumExpr(expr.args[1]);
             const a64 = this.fresh("a64");
@@ -505,6 +505,9 @@ class LlvmFnBuilder {
             if (fn === "bxor") this.emit(`${r} = xor i32 ${a}, ${b}`);
             else if (fn === "band") this.emit(`${r} = and i32 ${a}, ${b}`);
             else if (fn === "bor") this.emit(`${r} = or i32 ${a}, ${b}`);
+            else if (fn === "imul") this.emit(`${r} = mul i32 ${a}, ${b}`);
+            else if (fn === "uadd") this.emit(`${r} = add i32 ${a}, ${b}`);
+            else if (fn === "rotl") this.emit(`${r} = call i32 @llvm.fshl.i32(i32 ${a}, i32 ${a}, i32 ${b})`);
             else if (fn === "bshl") {
               const sh = this.fresh("sh");
               this.emit(`${sh} = and i32 ${b}, 31`);
@@ -1217,6 +1220,12 @@ class LlvmFnBuilder {
         this.emit(`${c} = icmp ne i32 ${t}, 0`);
         return this.emitBoxBool(c);
       }
+      if (name === "type_of" && expr.args.length >= 1) {
+        const v = this.emitExpr(expr.args[0]);
+        const r = this.fresh("ty");
+        this.emit(`${r} = call i64 @ss_type_of(i64 ${v})`);
+        return r;
+      }
       if (name === "str" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
         const r = this.fresh("s");
@@ -1341,7 +1350,7 @@ class LlvmFnBuilder {
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
         return b;
       }
-      if ((fn === "pow" || fn === "min" || fn === "max" || fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr") && expr.args.length === 2) {
+      if ((fn === "pow" || fn === "min" || fn === "max" || fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr" || fn === "imul" || fn === "uadd" || fn === "rotl") && expr.args.length === 2) {
         const d = this.emitNumExpr(expr);
         const b = this.fresh("mb");
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
@@ -3031,6 +3040,7 @@ entry:
     `declare double @llvm.pow.f64(double, double)`,
     `declare double @llvm.minnum.f64(double, double)`,
     `declare double @llvm.maxnum.f64(double, double)`,
+    `declare i32 @llvm.fshl.i32(i32, i32, i32)`,
     `declare void @ss_rt_init(ptr, i32, i32, i8)`,
     `declare void @ss_rt_reset_step(ptr)`,
     `declare void @ss_rt_destroy(ptr)`,
@@ -3088,6 +3098,7 @@ entry:
     `declare i64 @ss_cap_call(ptr, ptr, i32, ptr, i32, i64)`,
     `declare i64 @ss_to_str(ptr, i64)`,
     `declare double @ss_to_int(i64)`,
+    `declare i64 @ss_type_of(i64)`,
     `declare i64 @ss_list_new(ptr)`,
     `declare i64 @ss_list_push(ptr, i64, i64)`,
     `declare i64 @ss_list_append_local(ptr, i64, i64)`,

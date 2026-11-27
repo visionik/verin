@@ -273,6 +273,21 @@ static const SsStr SS_EMPTY_STR = { 1, 0, SS_STR_ASCII | SS_STR_STATIC, 21661362
 static const SsStr SS_TRUE_STR  = { 1, 4, SS_STR_ASCII | SS_STR_STATIC, 1303515621u, "true" };
 static const SsStr SS_FALSE_STR = { 1, 5, SS_STR_ASCII | SS_STR_STATIC, 184981856u,  "false" };
 static const SsStr SS_OBJ_STR   = { 1, 8, SS_STR_ASCII | SS_STR_STATIC, 2609197493u, "[object]" };
+static const SsStr SS_TY_NULL   = { 1, 4, SS_STR_ASCII | SS_STR_STATIC, 0u, "null" };
+static const SsStr SS_TY_BOOL   = { 1, 4, SS_STR_ASCII | SS_STR_STATIC, 0u, "bool" };
+static const SsStr SS_TY_NUM    = { 1, 6, SS_STR_ASCII | SS_STR_STATIC, 0u, "number" };
+static const SsStr SS_TY_STR    = { 1, 6, SS_STR_ASCII | SS_STR_STATIC, 0u, "string" };
+static const SsStr SS_TY_LIST   = { 1, 4, SS_STR_ASCII | SS_STR_STATIC, 0u, "list" };
+static const SsStr SS_TY_REC    = { 1, 6, SS_STR_ASCII | SS_STR_STATIC, 0u, "record" };
+
+SsVal ss_type_of(SsVal v) {
+  if (ss_is_num(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_NUM);
+  if (ss_is_str(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_STR);
+  if (ss_is_rec_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_REC);
+  if (ss_is_list_v(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_LIST);
+  if (ss_is_bool(v)) return ss_tag_ptr(SS_TAG_STR, &SS_TY_BOOL);
+  return ss_tag_ptr(SS_TAG_STR, &SS_TY_NULL);
+}
 
 static SsStr ss_small_int_strs[256];
 static char ss_small_int_chars[256][4];
@@ -2030,6 +2045,18 @@ SsVal ss_math_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal args_li
     }
     return ss_box_f64(m);
   }
+  if (fn_len == 4 && memcmp(fn, "imul", 4) == 0) {
+    uint32_t ua = (uint32_t)(int64_t)a0, ub = (uint32_t)(int64_t)a1;
+    return ss_box_f64((double)(uint32_t)(ua * ub));
+  }
+  if (fn_len == 4 && memcmp(fn, "uadd", 4) == 0) {
+    uint32_t ua = (uint32_t)(int64_t)a0, ub = (uint32_t)(int64_t)a1;
+    return ss_box_f64((double)(uint32_t)(ua + ub));
+  }
+  if (fn_len == 4 && memcmp(fn, "rotl", 4) == 0) {
+    uint32_t ux = (uint32_t)(int64_t)a0, r = ((uint32_t)(int64_t)a1) & 31u;
+    return ss_box_f64((double)(r ? ((ux << r) | (ux >> (32u - r))) : ux));
+  }
   return SS_NULL;
 }
 
@@ -2140,6 +2167,7 @@ SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal targe
   if (fn_len == 3 && memcmp(fn, "int", 3) == 0) return ss_box_f64(ss_to_int(target));
   if (fn_len == 5 && memcmp(fn, "float", 5) == 0) return ss_box_f64(ss_unbox_f64(target));
   if (fn_len == 4 && memcmp(fn, "bool", 4) == 0) return ss_is_truthy(target) ? SS_TRUE : SS_FALSE;
+  if (fn_len == 7 && memcmp(fn, "type_of", 7) == 0) return ss_type_of(target);
   if (fn_len == 3 && memcmp(fn, "str", 3) == 0) return ss_to_str(h, target);
   if (fn_len == 4 && memcmp(fn, "fail", 4) == 0) {
     SsVal r = ss_rec_new(h);

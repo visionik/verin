@@ -38,7 +38,7 @@ const EXPECTED_SLUGS = [
 
 test("1. All corpus ports compile cleanly to WASM and valid LLVM IR", () => {
   const files = readdirSync(CORPUS_PORTS).filter((f) => f.endsWith(".st")).sort();
-  assert.ok(files.length >= 90, `Expected >=90 corpus ports, got ${files.length}`);
+  assert.ok(files.length >= 190, `Expected >=190 corpus ports, got ${files.length}`);
   for (const file of files) {
     const slug = file.slice(0, -3);
     const src = readFileSync(join(CORPUS_PORTS, file), "utf8");
@@ -229,16 +229,36 @@ test("2. Corpus WASM parity, security bug-fixes, and native `break` verification
   assert.equal(load("pg-escape").view("format", "SELECT %I WHERE x = %L", ["user", "a'b"]), 'SELECT "user" WHERE x = \'a\'\'b\'');
   assert.equal(load("geohash-codec").view("encode", 37.7749, -122.4194, 9), "9q8yyk8yt");
   assert.equal(load("vector-clock").view("compare", { a: 1, b: 2 }, { a: 2, b: 1 }), "concurrent");
+
+  // Batches 29-39 spot-checks (reaching 200+ libraries!)
+  assert.deepEqual(load("deepmerge").view("merge", { a: { x: 1 }, arr: [1] }, { a: { y: 2 }, arr: [2], __proto__: { bad: 1 } }), { a: { x: 1, y: 2 }, arr: [1, 2] });
+  assert.equal(load("xxhash32").view("hash32", "", 0), 0x02cc5d05);
+  assert.equal(load("parse-github-url").view("parse", "https://github.com/sindresorhus/got/blob/main/index.js").repo, "sindresorhus/got");
+  assert.equal(load("css-specificity").view("calculate", "ul#nav li.active a:hover::after")[0].specificity, "0,1,2,4");
+  assert.deepEqual(load("klona-clone").view("clone", { a: [1, { b: true }] }), { a: [1, { b: true }] });
+  assert.equal(load("etag-http").view("etag", "", false), '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"');
+  assert.equal(load("strip-ansi").view("strip", "\u001b[32mOK\u001b[0m"), "OK");
+  assert.equal(load("mime-type-is").view("is_type", "application/vnd.api+json; charset=utf-8", ["html", "+json"]), "application/vnd.api+json");
+  assert.equal(load("escape-string-regexp").view("escape", "a+b-c"), "a\\+b\\x2dc");
+  assert.equal(load("parse-ms").view("parse", 1337000001.234567).nanoseconds, 567);
+  assert.deepEqual(load("hpack-int").view("encode", 1337, 5, 0), [31, 154, 10]);
+  assert.equal(load("soundex-en").view("encode", "Ashcraft"), "A261");
+  const ham = load("hamming-ecc");
+  assert.equal(ham.view("decode", ham.view("encode", 11) ^ 16).data, 11);
+  assert.equal(load("murmurhash3-32").view("hash32", "hello", 0), 0x248bfa47);
+  assert.equal(load("fnv1a-hash").view("hex", "foobar"), "bf9cf968");
+  assert.deepEqual(load("kmp-search").view("find_all", "ABABDABACDABABCABABABABCABAB", "ABABCABAB"), [10, 19]);
+  assert.equal(load("crc8-smbus").view("smbus", "123456789"), 0xf4);
 });
 
-test("3. Corpus SQLite database (benchmarks.sqlite) contains >=150 permissive libraries with 3-way metrics", () => {
+test("3. Corpus SQLite database (benchmarks.sqlite) contains >=200 permissive libraries with 3-way metrics", () => {
   assert.ok(existsSync(DB_PATH), "corpus/benchmarks.sqlite must exist");
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
     const integrity = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
     assert.equal(integrity.integrity_check, "ok");
     const libCount = (db.prepare("SELECT COUNT(*) AS n FROM libraries").get() as { n: number }).n;
-    assert.ok(libCount >= 150, `Expected >=150 libraries in corpus DB, got ${libCount}`);
+    assert.ok(libCount >= 200, `Expected >=200 libraries in corpus DB, got ${libCount}`);
     const licenses = db.prepare("SELECT DISTINCT license FROM libraries").all() as Array<{ license: string }>;
     for (const { license } of licenses) {
       assert.match(license, /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0)$/, `Non-permissive license: ${license}`);
@@ -246,7 +266,7 @@ test("3. Corpus SQLite database (benchmarks.sqlite) contains >=150 permissive li
     const benchSlugs = (db.prepare("SELECT COUNT(DISTINCT slug) AS n FROM benchmarks").get() as { n: number }).n;
     assert.equal(benchSlugs, libCount, "Every library must have recorded 3-way benchmarks");
     const optCount = (db.prepare("SELECT COUNT(*) AS n FROM optimizations").get() as { n: number }).n;
-    assert.ok(optCount >= 7, `Expected >=7 recorded compiler optimizations, got ${optCount}`);
+    assert.ok(optCount >= 20, `Expected >=20 recorded compiler optimizations, got ${optCount}`);
   } finally {
     db.close();
   }
@@ -297,6 +317,33 @@ final state done(v)
     buildNativeBinary(c2.checked, { mode: "fast", kind: "exe", outPath: exe2 });
     const out2 = execFileSync(exe2, ["--view", "run"], { encoding: "utf8" });
     assert.equal(JSON.parse(out2.trim()), 64);
+
+    // Verify Wave 8 `type_of(v)` + Wave 9 `math.imul`/`math.rotl`/`math.uadd` in both WASM & LLVM Native
+    const wave89Src = `
+fn check_waves(): record {
+  a = math.imul(2654435761, 2246822519)
+  b = math.rotl(2147483649, 1)
+  c = math.uadd(4294967295, 5)
+  tags = [type_of(null), type_of(true), type_of(42), type_of("hi"), type_of([1]), type_of({ a: 1 })]
+  return { imul: a, rotl: b, uadd: c, tags: tags }
+}
+view run(): record = check_waves()
+state ready { on go() -> done(check_waves()) }
+final state done(r)
+`;
+    const c3 = compile(wave89Src, { baseDir: CORPUS_PORTS });
+    const w3 = createLiveMachine(c3.wasm, {}, { fuelLimit: 1_000_000 }).view("run");
+    const expected89 = {
+      imul: Math.imul(2654435761 | 0, 2246822519 | 0) >>> 0,
+      rotl: 3,
+      uadd: 4,
+      tags: ["null", "bool", "number", "string", "list", "record"],
+    };
+    assert.deepEqual(w3, expected89);
+    const exe3 = join(dir, "wave89_native");
+    buildNativeBinary(c3.checked, { mode: "fast", kind: "exe", outPath: exe3 });
+    const out3 = execFileSync(exe3, ["--view", "run"], { encoding: "utf8" });
+    assert.deepEqual(JSON.parse(out3.trim()), expected89);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

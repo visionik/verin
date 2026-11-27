@@ -13,15 +13,15 @@ fn is_safe_key(k: str): bool {
 fn merge_vals(target, source, depth: int) {
   if depth > 32 { return source }
   if target == null || source == null { return source }
-  et = json.encode(target)
-  es = json.encode(source)
-  if et.starts("[") && es.starts("[") {
+  tt = type_of(target)
+  ts = type_of(source)
+  if tt == "list" && ts == "list" {
     out = []
     for x in target { out = [...out, x] }
     for y in source { out = [...out, y] }
     return out
   }
-  if et.starts("{") && es.starts("{") {
+  if tt == "record" && ts == "record" {
     out = target
     for k in source.keys() {
       ks = str(k)

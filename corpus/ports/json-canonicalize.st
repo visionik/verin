@@ -27,8 +27,8 @@ fn sort_strs(xs: list): list {
 
 fn canonicalize_val(v, depth: int): str {
   if depth > 32 || v == null { return "null" }
-  enc = json.encode(v)
-  if enc.starts("{") {
+  tv = type_of(v)
+  if tv == "record" {
     ks = sort_strs(v.keys())
     out = "{"
     for i in 0..ks.len {
@@ -38,7 +38,7 @@ fn canonicalize_val(v, depth: int): str {
     }
     return out + "}"
   }
-  if enc.starts("[") {
+  if tv == "list" {
     out = "["
     for i in 0..v.len {
       if i > 0 { out = out + "," }
@@ -46,7 +46,7 @@ fn canonicalize_val(v, depth: int): str {
     }
     return out + "]"
   }
-  return enc
+  return json.encode(v)
 }
 
 view canonicalize(v): str = canonicalize_val(v, 0)

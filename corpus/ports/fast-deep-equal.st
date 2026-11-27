@@ -9,20 +9,17 @@
 fn deep_eq(a, b, depth: int): bool {
   if depth > 32 { return false }
   if a == b { return true }
-  if a == null || b == null { return false }
-  ea = json.encode(a)
-  eb = json.encode(b)
-  if ea == eb { return true }
-  // Lists: order-sensitive element-by-element recursion
-  if ea.starts("[") && eb.starts("[") {
+  ta = type_of(a)
+  tb = type_of(b)
+  if ta != tb { return false }
+  if ta == "list" {
     if a.len != b.len { return false }
     for i in 0..a.len {
       if !deep_eq(a[i], b[i], depth + 1) { return false }
     }
     return true
   }
-  // Records: order-independent key/value recursion
-  if ea.starts("{") && eb.starts("{") {
+  if ta == "record" {
     ka = a.keys()
     kb = b.keys()
     if ka.len != kb.len { return false }

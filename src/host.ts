@@ -1906,6 +1906,13 @@ function createRuntime(
       if (fn === "bor") return ((Number(args[0]) | 0) | (Number(args[1]) | 0)) >>> 0;
       if (fn === "bshl") return ((Number(args[0]) | 0) << (Number(args[1]) & 31)) >>> 0;
       if (fn === "bshr") return ((Number(args[0]) >>> 0) >>> (Number(args[1]) & 31)) >>> 0;
+      if (fn === "imul") return Math.imul(Number(args[0]) | 0, Number(args[1]) | 0) >>> 0;
+      if (fn === "uadd") return ((Number(args[0]) | 0) + (Number(args[1]) | 0)) >>> 0;
+      if (fn === "rotl") {
+        const x = Number(args[0]) >>> 0;
+        const r = Number(args[1]) & 31;
+        return ((x << r) | (x >>> ((32 - r) & 31))) >>> 0;
+      }
     }
 
     if (ns === "stream") {
@@ -2297,6 +2304,13 @@ function createRuntime(
         }
         case "bool":
           return Boolean(target);
+        case "type_of":
+          if (target === null || target === undefined) return "null";
+          if (typeof target === "boolean") return "bool";
+          if (typeof target === "number") return "number";
+          if (typeof target === "string") return "string";
+          if (Array.isArray(target)) return "list";
+          return "record";
         case "str":
           return toText(target);
         case "crlf": {

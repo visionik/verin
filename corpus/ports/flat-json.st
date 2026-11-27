@@ -16,8 +16,8 @@ fn flatten_into(v, prefix: str, delim: str, out: record, depth: int): record {
   if depth > 32 || v == null {
     return prefix == "" ? res : res.set(prefix, v)
   }
-  enc = json.encode(v)
-  if enc.starts("{") {
+  tv = type_of(v)
+  if tv == "record" {
     ks = v.keys()
     if ks.len == 0 {
       return prefix == "" ? res : res.set(prefix, v)
@@ -29,7 +29,7 @@ fn flatten_into(v, prefix: str, delim: str, out: record, depth: int): record {
     }
     return res
   }
-  if enc.starts("[") {
+  if tv == "list" {
     if v.len == 0 {
       return prefix == "" ? res : res.set(prefix, v)
     }
@@ -46,7 +46,7 @@ fn set_path_rec(obj: record, segs: list, idx: int, val): record {
   k = str(segs[idx])
   if !is_safe_key(k) { return obj }
   if idx == segs.len - 1 { return obj.set(k, val) }
-  child = obj.has(k) && obj[k] != null && json.encode(obj[k]).starts("{") ? obj[k] : {}
+  child = obj.has(k) && type_of(obj[k]) == "record" ? obj[k] : {}
   return obj.set(k, set_path_rec(child, segs, idx + 1, val))
 }
 
