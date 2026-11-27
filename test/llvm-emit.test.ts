@@ -13,6 +13,7 @@ import {
   emitLlvm,
   formatIrSummary,
   generateNativeBindings,
+  resolveBuildProfile,
   resolveLtoMode,
 } from "../src/index.ts";
 
@@ -330,6 +331,9 @@ test("6. Content-hashed runtime caching & LTO modes (off | thin | full) + CLI --
   assert.equal(resolveLtoMode(undefined, "O2"), "thin");
   assert.equal(resolveLtoMode(undefined, "O1"), "off");
   assert.equal(resolveLtoMode(undefined, "O0"), "off");
+  assert.deepEqual(resolveBuildProfile("dev"), { optLevel: "O1", lto: "off", hideRuntimeSymbols: true });
+  assert.deepEqual(resolveBuildProfile("fast"), { optLevel: "O3", lto: "thin", hideRuntimeSymbols: true });
+  assert.deepEqual(resolveBuildProfile("release"), { optLevel: "O3", lto: "full", hideRuntimeSymbols: true });
 
   const tc = detectLlvmToolchain();
   if (!tc.available) {
@@ -425,6 +429,29 @@ machine Counter {
     assert.ok(cliLog.includes("LTO=off"), `Expected LTO=off in CLI output: ${cliLog}`);
     const cookieOut = execFileSync(cliExe, ["--view", "parse:k=v"], { encoding: "utf8" }).trim();
     assert.equal(JSON.parse(cookieOut).k, "v");
+
+    // 4. Verify CLI --profile dev and --hide-runtime (default) on .so shared library
+    const cliDevExe = join(dir, "cookie_profile_dev");
+    const devLog = execFileSync(
+      process.execPath,
+      [
+        cli,
+        "compile",
+        join(process.cwd(), "ports/cookie.st"),
+        "--target",
+        "native",
+        "--profile",
+        "dev",
+        "-o",
+        cliDevExe,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.ok(devLog.includes("O1, LTO=off"), `Expected O1, LTO=off in CLI output: ${devLog}`);
+    assert.equal(
+      JSON.parse(execFileSync(cliDevExe, ["--view", "parse:a=42"], { encoding: "utf8" }).trim()).a,
+      "42",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

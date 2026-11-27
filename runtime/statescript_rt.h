@@ -9,6 +9,12 @@
 extern "C" {
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define SS_API __attribute__((visibility("default")))
+#else
+#define SS_API
+#endif
+
 /*
  * 64-bit NaN-boxed StateScript value (`SsVal`):
  *   - Any IEEE-754 double (except negative quiet-NaN prefix 0xfff8..) lives unboxed!
@@ -225,21 +231,21 @@ typedef struct SsRtHeader {
 
 /* Runtime lifecycle */
 void ss_rt_init(SsRtHeader* h, int32_t initial_state_id, int32_t fuel_limit, uint8_t fast_mode);
-void ss_rt_reset_step(SsRtHeader* h);
+SS_API void ss_rt_reset_step(SsRtHeader* h);
 void ss_rt_destroy(SsRtHeader* h);
 
 /* Boxing & unboxing */
-SsVal ss_box_f64(double d);
-double ss_unbox_f64(SsVal v);
-int32_t ss_unbox_i32(SsVal v);
-int32_t ss_is_truthy(SsVal v);
+SS_API SsVal ss_box_f64(double d);
+SS_API double ss_unbox_f64(SsVal v);
+SS_API int32_t ss_unbox_i32(SsVal v);
+SS_API int32_t ss_is_truthy(SsVal v);
 
 /* Traps (cold paths) */
 void ss_trap_fuel(SsRtHeader* h) __attribute__((cold, noreturn));
 void ss_trap_invariant(SsRtHeader* h, int32_t idx) __attribute__((cold, noreturn));
 
 /* Durable promotion, release & O(1) in-place CoW mutations */
-SsVal ss_promote(SsRtHeader* h, SsVal v);
+SS_API SsVal ss_promote(SsRtHeader* h, SsVal v);
 void ss_store_durable(SsRtHeader* h, SsVal* slot, SsVal v);
 void ss_rec_set_durable(SsRtHeader* h, SsVal* slot, SsVal key, SsVal val);
 void ss_rec_del_durable(SsRtHeader* h, SsVal* slot, SsVal key);
@@ -250,7 +256,7 @@ void ss_list_remove_eq_durable(SsRtHeader* h, SsVal* slot, SsVal target);
 void ss_list_move_back_durable(SsRtHeader* h, SsVal* slot, SsVal target);
 
 /* Strings (zero-copy slices + SIMD memchr scanning) */
-SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len);
+SS_API SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len);
 SsVal ss_str_concat(SsRtHeader* h, SsVal a, SsVal b);
 SsVal ss_str_append_local(SsRtHeader* h, SsVal a, SsVal b);
 int32_t ss_str_index_of(SsRtHeader* h, SsVal s, SsVal sub, int32_t from);
@@ -294,8 +300,8 @@ SsVal ss_str_builder_push_int(SsRtHeader* h, SsVal b, double v);
 SsVal ss_str_builder_push_hex(SsRtHeader* h, SsVal b, double v);
 SsVal ss_str_builder_str(SsRtHeader* h, SsVal b);
 int32_t ss_str_matches(SsRtHeader* h, SsVal s, SsVal pat);
-SsVal ss_json_encode(SsRtHeader* h, SsVal v);
-SsVal ss_json_decode(SsRtHeader* h, SsVal s);
+SS_API SsVal ss_json_encode(SsRtHeader* h, SsVal v);
+SS_API SsVal ss_json_decode(SsRtHeader* h, SsVal s);
 SsVal ss_to_str(SsRtHeader* h, SsVal v);
 double ss_to_int(SsVal v);
 SsVal ss_type_of(SsVal v);
@@ -303,8 +309,8 @@ SsVal ss_type_of(SsVal v);
 /* Phase 2: SHA-256 journal, transact/sandbox, postpone, and native capabilities */
 void ss_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]);
 void ss_journal_append(SsRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id);
-int32_t ss_journal_verify(SsRtHeader* h);
-uint32_t ss_journal_len(SsRtHeader* h);
+SS_API int32_t ss_journal_verify(SsRtHeader* h);
+SS_API uint32_t ss_journal_len(SsRtHeader* h);
 void ss_tx_begin(SsRtHeader* h, int32_t mode, uint64_t machine_bytes);
 void ss_tx_commit(SsRtHeader* h);
 void ss_tx_rollback(SsRtHeader* h, SsVal reason);
@@ -340,7 +346,7 @@ int32_t ss_is_record(SsVal v);
 int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen);
 int32_t ss_has_prop_h(SsVal obj, const char* k, uint32_t klen, uint32_t hash);
 int32_t ss_has_prop_sstr(SsVal obj, SsStr* key);
-SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen);
+SS_API SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen);
 SsVal ss_get_prop_h(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen, uint32_t hash);
 SsVal ss_get_prop_sstr(SsRtHeader* h, SsVal obj, SsStr* key);
 SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx);

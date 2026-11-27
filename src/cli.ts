@@ -34,6 +34,7 @@ import {
   type HostOptions,
   type LtoMode,
   type NativeBindgenLang,
+  type NativeBuildProfile,
   type NativeOptLevel,
   type Snapshot,
 } from "./index.ts";
@@ -48,7 +49,7 @@ function usage(): never {
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
       "  statescript skill",
-      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--no-cache] [--emit-header out.h] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
       "  statescript export <file.st> --format lean|tla|smt",
       "  statescript diagram <file.st>",
@@ -67,6 +68,13 @@ function usage(): never {
       "  --invariants / --no-invariants         Toggle runtime invariant/ensure checks",
       "  --journal / --no-journal               Toggle SHA-256 hash-chained journal",
       "  --lazy-snapshots / --eager-snapshots   Toggle deferred snapshot/global flushing",
+      "",
+      "Native LLVM Build Flags (--target native):",
+      "  --profile dev|fast|release Preset: fast (default: O3 + ThinLTO), dev (O1 + no LTO), release (O3 + Full LTO)",
+      "  --lto off|thin|full        Link-Time Optimization mode (default: thin for O2/O3, off for O0/O1)",
+      "  --opt O0|O1|O2|O3          Clang optimization level (default: O3)",
+      "  --hide-runtime / --export-runtime      Hide internal C11 runtime symbols in .so builds (default: hidden; keeps FFI ABI)",
+      "  --no-cache                 Disable content-hashed runtime & ThinLTO build cache",
     ].join("\n"),
   );
   process.exit(1);
@@ -330,6 +338,15 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         : outPath.endsWith(".so") || outPath.endsWith(".dylib") || outPath.endsWith(".dll")
           ? "shared"
           : "exe";
+      const profileIdx = rest.indexOf("--profile");
+      let profile: NativeBuildProfile | undefined;
+      if (profileIdx >= 0 && rest[profileIdx + 1]) {
+        const raw = rest[profileIdx + 1];
+        if (raw !== "dev" && raw !== "fast" && raw !== "release") {
+          throw new Error(`Invalid --profile '${raw}' (expected 'dev', 'fast', or 'release')`);
+        }
+        profile = raw;
+      }
       const ltoIdx = rest.indexOf("--lto");
       let lto: LtoMode | undefined;
       if (ltoIdx >= 0 && rest[ltoIdx + 1]) {
@@ -348,18 +365,23 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         }
         optLevel = raw;
       }
+      let hideRuntimeSymbols: boolean | undefined;
+      if (rest.includes("--hide-runtime")) hideRuntimeSymbols = true;
+      if (rest.includes("--export-runtime")) hideRuntimeSymbols = false;
       const noCache = rest.includes("--no-cache");
       const res = buildNativeBinary(checked, {
         ...emitOptions,
         outPath,
         headerOutPath,
         kind,
+        profile,
         lto,
         optLevel,
+        hideRuntimeSymbols,
         noCache,
       });
       console.log(
-        `Compiled ${file} -> ${res.outPath} (${kind}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
+        `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
       );
       if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
     } else if (target === "wasm") {
