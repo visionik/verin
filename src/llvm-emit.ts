@@ -6665,13 +6665,16 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
       if (retSLayout) {
         const paramsC = [
           "SsMachine* m",
-          ...vw.params.map((p) => `${cParamTy(p.typeName)} ${sanitizeSym(p.name)}`),
+          ...vw.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
           `${retSLayout.cTypeName}* out`,
         ].join(", ");
         return `void ss_view_${sanitizeSym(vw.name)}(${paramsC});`;
       }
       const retC = llvmBodyHasTryPropagateOrNullReturn(vw.body) ? "SsVal" : cRetTy(vw.typeName);
-      const paramsC = ["SsMachine* m", ...vw.params.map((p) => `${cParamTy(p.typeName)} ${sanitizeSym(p.name)}`)].join(", ");
+      const paramsC = [
+        "SsMachine* m",
+        ...vw.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
+      ].join(", ");
       return `${retC} ss_view_${sanitizeSym(vw.name)}(${paramsC});`;
     })),
     `SsVal ss_machine_snapshot_json(SsMachine* m);`,
