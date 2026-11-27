@@ -649,6 +649,14 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
   }
 
   const numericRootVars = inferNumericRootVars(checked, numericFnNames);
+  // Opt #3: Also track scalar-numeric `input` declarations as unboxed f64 fields in `%MachineState`!
+  const numericInputs = new Set<string>();
+  for (const inp of checked.program.inputs) {
+    if (isNumRet(inp.typeName)) {
+      numericInputs.add(inp.name);
+      numericRootVars.add(inp.name);
+    }
+  }
 
   // Build flat `%MachineState` layout:
   // Field 0 is always `%SsRtHeader`, followed by all durable slots at fixed indices 1..N!
@@ -664,7 +672,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
       name: inp.name,
       scope: "input",
       structFieldIdx: nextIdx++,
-      irType: "val",
+      irType: numericInputs.has(inp.name) ? "f64" : "val",
       sealed: false,
     };
     fields.push(slot);

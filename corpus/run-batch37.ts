@@ -316,11 +316,15 @@ int main(void) {
   SsVal r0 = ss_machine_eval_view(m, SS_VIEW_PARSE, &arg, 1);
   assert((int)ss_unbox_f64(ss_get_prop_lit(h, r0, "days", 4)) == ${ogOut.days});
   assert((int)ss_unbox_f64(ss_get_prop_lit(h, r0, "nanoseconds", 11)) == ${ogOut.nanoseconds});
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_PARSE, &arg, 1); }
-  const int N = 250000;
+  SsStruct_DurationParts p0;
+  ss_view_parse(m, ${sample}, &p0);
+  assert((int)p0.days == ${ogOut.days} && (int)p0.seconds == ${ogOut.seconds} && (int)p0.nanoseconds == ${ogOut.nanoseconds});
+  volatile double v_sample = ${sample};
+  for (int i = 0; i < 2000; i++) { SsStruct_DurationParts p; ss_view_parse(m, v_sample, &p); (void)p; }
+  const int N = 500000;
   double t0 = now_ns();
   double sink = 0.0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_unbox_f64(ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_PARSE, &arg, 1), "seconds", 7)); }
+  for (int i = 0; i < N; i++) { SsStruct_DurationParts p; ss_view_parse(m, v_sample, &p); sink += p.seconds; }
   double dt = now_ns() - t0;
   assert(sink == ${ogOut.seconds}.0 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);

@@ -64,7 +64,7 @@ export interface EmbeddedManifest extends CapabilityManifest {
   numericRootGlobals?: string[];
   fuelMetering?: FuelMeteringMode;
   heapBase?: number;
-  structs?: Array<{ name: string; fields: string[] }>;
+  structs?: Array<{ name: string; fields: string[]; fieldKinds?: Array<"f" | "b" | "h">; fieldOffsets?: number[] }>;
 }
 
 export interface EmittedEvent {
@@ -730,8 +730,12 @@ export function createLiveMachine(
         emits: rt.takeEmits(),
       };
     },
-    view(name: string, ...args: unknown[]): unknown {
-      return rt.evalViewByName(name, args);
+    view(name: string, a0?: unknown, a1?: unknown, a2?: unknown): unknown {
+      const argc = arguments.length - 1;
+      if (argc <= 3) return rt.evalViewFast(name, argc, a0, a1, a2);
+      const rest = new Array<unknown>(argc);
+      for (let i = 0; i < argc; i++) rest[i] = arguments[i + 1];
+      return rt.evalViewByName(name, rest);
     },
     views(): Record<string, unknown> {
       return rt.evalAllViews();
@@ -994,9 +998,20 @@ function createRuntime(
       return decoder.decode(u8.subarray(dp, dp + len));
     }
     if (kind === 5) {
-      // Rank 9 LmStr: [0]=5, [4]=len, [8]=dataPtr, [12]=flags
+      // Rank 9 LmStr: [0]=5, [4]=len, [8]=dataPtr, [12]=flags (bit 0 = known ASCII)
       const len = dv.getInt32(ptr + 4, true);
+      if (len === 0) return "";
       const dp = dv.getInt32(ptr + 8, true);
+      if (len <= 48) {
+        let ascii = true;
+        let out = "";
+        for (let i = 0; i < len; i++) {
+          const b = u8[dp + i];
+          if (b >= 0x80) { ascii = false; break; }
+          out += String.fromCharCode(b);
+        }
+        if (ascii) return out;
+      }
       return decoder.decode(u8.subarray(dp, dp + len));
     }
     if (kind === 3) {
@@ -1004,14 +1019,27 @@ function createRuntime(
       return { pos: dv.getInt32(ptr + 4, true), len: dv.getInt32(ptr + 8, true) };
     }
     if (kind === 4) {
-      // Struct: [0]=4, [4]=structId, [8]=nfields, [12 + i*4]=field_i handle
+      // Struct: [0]=4, [4]=structId, [8]=nfields, [12]=byteSize, packed unboxed/handle fields
       const structId = dv.getInt32(ptr + 4, true);
       const nfields = dv.getInt32(ptr + 8, true);
       const schema = structSchemas[structId];
+      const kinds = schema?.fieldKinds;
+      const offsets = schema?.fieldOffsets;
       const rec: Record<string, unknown> = {};
-      for (let i = 0; i < nfields; i++) {
-        const fname = schema?.fields[i] ?? `f${i}`;
-        rec[fname] = deref(dv.getInt32(ptr + 12 + i * 4, true));
+      if (kinds && offsets) {
+        for (let i = 0; i < nfields; i++) {
+          const fname = schema.fields[i] ?? `f${i}`;
+          const k = kinds[i];
+          const off = ptr + offsets[i];
+          if (k === "f") rec[fname] = dv.getFloat64(off, true);
+          else if (k === "b") rec[fname] = dv.getInt32(off, true) !== 0;
+          else rec[fname] = deref(dv.getInt32(off, true));
+        }
+      } else {
+        for (let i = 0; i < nfields; i++) {
+          const fname = schema?.fields[i] ?? `f${i}`;
+          rec[fname] = deref(dv.getInt32(ptr + 12 + i * 4, true));
+        }
       }
       return rec;
     }
@@ -2888,42 +2916,56 @@ function createRuntime(
     }
   };
 
-  // Rank 9: Allocate UTF-8 string directly into WASM linear memory as `LmStr` (kind=5) once at view entry!
+  // Rank 9 + Opt #2: Single-pass inline bump allocation of UTF-8 string into WASM linear memory as `LmStr` (kind=5)!
   const lmAllocFn = typeof exports.__lm_alloc === "function" ? (exports.__lm_alloc as (n: number) => number) : null;
   const allocLmStr = (s: string): number => {
     if (!lmAllocFn) return alloc(s);
     const n = s.length;
-    // Fast ASCII check & write (zero TextEncoder overhead for ASCII strings!)
-    let ascii = true;
-    for (let i = 0; i < n; i++) {
-      if (s.charCodeAt(i) >= 0x80) { ascii = false; break; }
-    }
-    if (ascii) {
-      const hdr = lmAllocFn(16 + n);
-      const dp = hdr + 16;
-      const { u8, dv } = getLmView();
-      dv.setInt32(hdr, 5, true);
-      dv.setInt32(hdr + 4, n, true);
-      dv.setInt32(hdr + 8, dp, true);
-      dv.setInt32(hdr + 12, 1, true);
-      for (let i = 0; i < n; i++) u8[dp + i] = s.charCodeAt(i);
-      return (hdr | LM_TAG) | 0;
+    const { u8, dv } = getLmView();
+    // Single-pass ASCII fast path: bump heapPtrGlobal directly in JS (zero WASM __lm_alloc call!)
+    if (heapPtrGlobal) {
+      const hdr = (heapPtrGlobal.value as number) | 0;
+      const need = (16 + n + 7) & ~7;
+      if (hdr > 0 && hdr + need <= u8.length) {
+        const dp = hdr + 16;
+        let ascii = true;
+        for (let i = 0; i < n; i++) {
+          const ch = s.charCodeAt(i);
+          if (ch >= 0x80) { ascii = false; break; }
+          u8[dp + i] = ch;
+        }
+        if (ascii) {
+          heapPtrGlobal.value = hdr + need;
+          dv.setInt32(hdr, 5, true);
+          dv.setInt32(hdr + 4, n, true);
+          dv.setInt32(hdr + 8, dp, true);
+          dv.setInt32(hdr + 12, 1, true);
+          return (hdr | LM_TAG) | 0;
+        }
+      }
     }
     const enc = textEncoder.encode(s);
     const blen = enc.length;
     const hdr = lmAllocFn(16 + blen);
     const dp = hdr + 16;
-    const { u8, dv } = getLmView();
-    dv.setInt32(hdr, 5, true);
-    dv.setInt32(hdr + 4, blen, true);
-    dv.setInt32(hdr + 8, dp, true);
-    dv.setInt32(hdr + 12, 0, true);
-    u8.set(enc, dp);
+    const { u8: u8b, dv: dvb } = getLmView();
+    dvb.setInt32(hdr, 5, true);
+    dvb.setInt32(hdr + 4, blen, true);
+    dvb.setInt32(hdr + 8, dp, true);
+    dvb.setInt32(hdr + 12, 0, true);
+    u8b.set(enc, dp);
     return (hdr | LM_TAG) | 0;
   };
 
-  // Rank 6: Pre-bind direct typed WASM view exports (`__v_<pSig>_<rSig>__<name>`) to skip JS args array & eval_view dispatch!
-  const fastViewByName = new Map<string, { arity: number; invoke: (args: unknown[]) => unknown }>();
+  // Rank 6 + Opt #2: Pre-bind direct typed WASM view exports (`__v_<pSig>_<rSig>__<name>`) with zero-rest-array & monomorphic IC!
+  interface FastViewEntry {
+    arity: number;
+    invoke: (args: unknown[]) => unknown;
+    invokeDirect: (a0: unknown, a1: unknown, a2: unknown) => unknown;
+  }
+  const fastViewByName = new Map<string, FastViewEntry>();
+  const makeArgConv = (c: string): ((v: unknown) => number) =>
+    c === "f" ? (v) => Number(v) : c === "b" ? (v) => (v ? 1 : 0) : c === "s" ? (v) => (typeof v === "string" ? allocLmStr(v) : alloc(v)) : (v) => alloc(v);
   for (const [expName, expVal] of Object.entries(exports)) {
     if (!expName.startsWith("__v_") || typeof expVal !== "function") continue;
     const sep = expName.indexOf("__", 4);
@@ -2936,44 +2978,101 @@ function createRuntime(
     const rSig = sigPart.slice(us + 1);
     const fn = expVal as (...a: number[]) => number;
     const arity = pSig.length;
-    const convArg = (c: string, v: unknown): number =>
-      c === "f" ? Number(v) : c === "b" ? (v ? 1 : 0) : c === "s" && typeof v === "string" ? allocLmStr(v) : alloc(v);
-    const convRet = (r: number): unknown =>
-      rSig === "f" ? r : rSig === "b" ? r !== 0 : deref(r);
+    const convRet: (r: number) => unknown =
+      rSig === "f" ? (r) => r : rSig === "b" ? (r) => r !== 0 : deref;
     let invoke: (args: unknown[]) => unknown;
+    let invokeDirect: (a0: unknown, a1: unknown, a2: unknown) => unknown;
     if (arity === 0) {
-      invoke = () => convRet(fn());
+      invokeDirect = rSig === "f" ? () => fn() : () => convRet(fn());
+      invoke = () => invokeDirect(undefined, undefined, undefined);
     } else if (arity === 1) {
-      const c0 = pSig[0];
-      invoke = (args) => convRet(fn(convArg(c0, args[0])));
+      const f0 = makeArgConv(pSig[0]);
+      invokeDirect =
+        pSig[0] === "f" && rSig === "f"
+          ? (a0) => fn(Number(a0))
+          : rSig === "f"
+            ? (a0) => fn(f0(a0))
+            : (a0) => convRet(fn(f0(a0)));
+      invoke = (args) => invokeDirect(args[0], undefined, undefined);
     } else if (arity === 2) {
-      const c0 = pSig[0], c1 = pSig[1];
-      invoke = (args) => convRet(fn(convArg(c0, args[0]), convArg(c1, args[1])));
+      const f0 = makeArgConv(pSig[0]);
+      const f1 = makeArgConv(pSig[1]);
+      invokeDirect =
+        rSig === "f"
+          ? (a0, a1) => fn(f0(a0), f1(a1))
+          : (a0, a1) => convRet(fn(f0(a0), f1(a1)));
+      invoke = (args) => invokeDirect(args[0], args[1], undefined);
     } else if (arity === 3) {
-      const c0 = pSig[0], c1 = pSig[1], c2 = pSig[2];
-      invoke = (args) => convRet(fn(convArg(c0, args[0]), convArg(c1, args[1]), convArg(c2, args[2])));
+      const f0 = makeArgConv(pSig[0]);
+      const f1 = makeArgConv(pSig[1]);
+      const f2 = makeArgConv(pSig[2]);
+      invokeDirect =
+        rSig === "f"
+          ? (a0, a1, a2) => fn(f0(a0), f1(a1), f2(a2))
+          : (a0, a1, a2) => convRet(fn(f0(a0), f1(a1), f2(a2)));
+      invoke = (args) => invokeDirect(args[0], args[1], args[2]);
     } else {
+      const convs = Array.from(pSig, makeArgConv);
       const raw = new Array<number>(arity);
       invoke = (args) => {
-        for (let i = 0; i < arity; i++) raw[i] = convArg(pSig[i], args[i]);
+        for (let i = 0; i < arity; i++) raw[i] = convs[i](args[i]);
         return convRet(fn(...raw));
       };
+      invokeDirect = () => undefined;
     }
-    fastViewByName.set(vName, { arity, invoke });
+    fastViewByName.set(vName, { arity, invoke, invokeDirect });
   }
 
   let viewCallDepth = 0;
+  let lastFastViewName = "";
+  let lastFastView: FastViewEntry | undefined;
+  let fastFuelTick = 0;
+  const resetViewOuter = () => {
+    if (handles.length > 1) handles.length = 1;
+    if (heapPtrGlobal && heapBase > 0) heapPtrGlobal.value = heapBase;
+    if (!isFastMode) {
+      fuelUsed = 0;
+      syncFuelToWasm();
+    } else if (fuelGlobal && (++fastFuelTick & 63) === 0 && (fuelGlobal.value as number) < 10_000_000) {
+      fuelUsed = 0;
+      fuelGlobal.value = fuelLimit > 0x7fffffff ? 0x7fffffff : fuelLimit;
+    }
+  };
+  const evalViewFast = (name: string, argc: number, a0: unknown, a1: unknown, a2: unknown): unknown => {
+    let fast = name === lastFastViewName ? lastFastView : undefined;
+    if (!fast) {
+      fast = fastViewByName.get(name);
+      if (fast) {
+        lastFastViewName = name;
+        lastFastView = fast;
+      }
+    }
+    if (fast && argc === fast.arity) {
+      if (viewCallDepth === 0) {
+        viewCallDepth = 1;
+        resetViewOuter();
+        try {
+          return fast.invokeDirect(a0, a1, a2);
+        } finally {
+          viewCallDepth = 0;
+        }
+      }
+      viewCallDepth++;
+      try {
+        return fast.invokeDirect(a0, a1, a2);
+      } finally {
+        viewCallDepth--;
+      }
+    }
+    const args = argc === 0 ? [] : argc === 1 ? [a0] : argc === 2 ? [a0, a1] : [a0, a1, a2];
+    return evalViewByName(name, args);
+  };
   const evalViewByName = (name: string, args: unknown[] = []): unknown => {
-    const fast = fastViewByName.get(name);
+    const fast = name === lastFastViewName ? lastFastView : fastViewByName.get(name);
     if (fast && args.length === fast.arity) {
       const isOuter = viewCallDepth === 0;
       viewCallDepth++;
-      if (isOuter) {
-        handles.length = 1;
-        resetLmHeap();
-        fuelUsed = 0;
-        syncFuelToWasm();
-      }
+      if (isOuter) resetViewOuter();
       try {
         return fast.invoke(args);
       } finally {
@@ -2985,12 +3084,7 @@ function createRuntime(
     if (typeof exports.eval_view !== "function") return undefined;
     const isOuter = viewCallDepth === 0;
     viewCallDepth++;
-    if (isOuter) {
-      handles.length = 1;
-      resetLmHeap();
-      fuelUsed = 0;
-      syncFuelToWasm();
-    }
+    if (isOuter) resetViewOuter();
     try {
       const argsH = args.length > 0 ? alloc(args) : 0;
       const h = exports.eval_view(idx, argsH);
@@ -3020,6 +3114,7 @@ function createRuntime(
     checkEventually: () => (hasEventuallyChecks && exports.check_eventually ? exports.check_eventually() !== 0 : true),
     resetStepBuffers,
     replayPostponed,
+    evalViewFast,
     evalViewByName,
     evalAllViews,
     loadNumGlobals,

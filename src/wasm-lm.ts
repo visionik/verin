@@ -406,9 +406,9 @@ export function buildLmRuntime(
     w.e(OP_IF, BLOCK_VOID);
     w.get(0); w.i32(11); w.e(OP_I32_EQ);
     w.e(OP_IF, BLOCK_VOID);
-    // Initialize VAL slots to null handle (0 is not null; call null_const once)
+    // Initialize VAL slots to null handle (handle 0 is null in host.ts)
     const nullH = w.allocI32();
-    w.call(imp.null_const); w.set(nullH);
+    w.i32(0); w.set(nullH);
     w.i32(0); w.set(i);
     w.e(OP_LOOP, BLOCK_VOID);
     w.get(i); w.get(1); w.e(OP_I32_LT_S);
@@ -592,7 +592,7 @@ export function buildLmRuntime(
     w.get(1); w.i32(0); w.e(OP_I32_LT_S);
     w.e(OP_IF, BLOCK_VOID); w.get(1); w.get(len); w.e(OP_I32_ADD); w.set(1); w.e(OP_END);
     w.get(1); w.get(len); w.e(OP_I32_GE_U);
-    w.e(OP_IF, BLOCK_VOID); w.call(imp.null_const); w.e(OP_RETURN); w.e(OP_END);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
     w.get(p); w.load32(12); w.set(ek);
     w.get(p); w.load32(16); w.set(dp);
     w.get(ek); w.i32(11); w.e(OP_I32_EQ);
@@ -730,7 +730,7 @@ export function buildLmRuntime(
     const out = w.allocI32();
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(4); w.tee(len); w.e(OP_I32_EQZ);
-    w.e(OP_IF, BLOCK_VOID); w.call(imp.null_const); w.e(OP_RETURN); w.e(OP_END);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
     w.get(0); w.get(len); w.i32(1); w.e(OP_I32_SUB); w.call(fns.tbuf_get_h); w.set(out);
     w.get(p); w.get(len); w.i32(1); w.e(OP_I32_SUB); w.store32(4);
     w.get(out);

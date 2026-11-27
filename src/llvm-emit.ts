@@ -25,7 +25,58 @@ const SS_TAG_TBUF_S = "-562949953421312";      // 0xfffe000000000000LL
 const SS_TAG_CURSOR_S = "-281474976710656";    // 0xffff000000000000LL
 
 type LlvmParamAbi = "val" | "f64" | "i1" | "mutptr";
-type LlvmRetAbi = "val" | "f64" | "i1";
+type LlvmRetAbi = "val" | "f64" | "i1" | `struct:${string}`;
+
+interface ScalarStructField {
+  name: string;
+  idx: number;
+  kind: "f64" | "i8";
+  llTy: "double" | "i8";
+  cTy: "double" | "bool";
+  defaultExpr?: Expr;
+}
+
+interface ScalarStructLayout {
+  name: string;
+  llTypeName: string;
+  cTypeName: string;
+  boxFn: string;
+  unboxFn: string;
+  fields: ScalarStructField[];
+}
+
+function buildScalarStructLayouts(checked: CheckedProgram, enumNames: Set<string>): Map<string, ScalarStructLayout> {
+  const out = new Map<string, ScalarStructLayout>();
+  for (const st of checked.program.structs ?? []) {
+    if (st.fields.length < 1 || st.fields.length > 12) continue;
+    const fields: ScalarStructField[] = [];
+    let ok = true;
+    for (let i = 0; i < st.fields.length; i++) {
+      const f = st.fields[i];
+      const tn = (f.typeName ?? "").trim();
+      if (!tn || tn.endsWith("?")) { ok = false; break; }
+      if (LLVM_SCALAR_NUM_TYPES.has(tn) || enumNames.has(tn)) {
+        fields.push({ name: f.name, idx: i, kind: "f64", llTy: "double", cTy: "double", defaultExpr: f.defaultExpr });
+      } else if (tn === "bool") {
+        fields.push({ name: f.name, idx: i, kind: "i8", llTy: "i8", cTy: "bool", defaultExpr: f.defaultExpr });
+      } else {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    const sym = sanitizeSym(st.name);
+    out.set(st.name, {
+      name: st.name,
+      llTypeName: `%SsValStruct_${sym}`,
+      cTypeName: `SsStruct_${sym}`,
+      boxFn: `@ss_box_struct_${sym}`,
+      unboxFn: `@ss_unbox_struct_${sym}`,
+      fields,
+    });
+  }
+  return out;
+}
 
 const LLVM_SCALAR_NUM_TYPES = new Set([
   "int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
@@ -231,6 +282,7 @@ class LlvmFnBuilder {
   private enumValues = new Map<string, Map<string, number>>();
   private structDecls = new Map<string, StructDecl>();
   private structFieldIdx = new Map<string, Map<string, number>>();
+  private scalarStructs = new Map<string, ScalarStructLayout>();
   private localStructType = new Map<string, string>();
   private localSoaType = new Map<string, string>();
   private fnReturnStruct = new Map<string, string>();
@@ -243,12 +295,14 @@ class LlvmFnBuilder {
     userFnAbis: Map<string, LlvmUserFnAbi> = new Map(),
     autoStructs: AutoStructPool = new AutoStructPool(),
     returnStructName?: string,
+    scalarStructs: Map<string, ScalarStructLayout> = new Map(),
   ) {
     this.ir = ir;
     this.strings = strings;
     this.autoStructs = autoStructs;
     this.returnType = returnType;
     this.returnStructName = returnStructName;
+    this.scalarStructs = scalarStructs;
     this.inUserFn = inUserFn;
     this.userFnNames = new Set(ir.fns.map((f) => f.name));
     this.userFnAbis = userFnAbis;
@@ -597,9 +651,17 @@ class LlvmFnBuilder {
         this.localSlots.set(name, { ptr: slot, ty: "f64" });
         this.numericLocalNames.add(name);
       } else {
-        const slot = this.allocaSlot("i64", `v_${sanitizeSym(name)}_`);
-        this.emit(`store i64 ${SS_NULL}, ptr ${slot}, align 8`);
-        this.localSlots.set(name, { ptr: slot, ty: "val" });
+        const stName = this.localStructType.get(name);
+        const sLayout = stName ? this.scalarStructs.get(stName) : undefined;
+        if (sLayout && !this.aliasedLocals.has(name) && !this.localSoaType.has(name)) {
+          const slot = this.allocaSlot(sLayout.llTypeName, `sv_${sanitizeSym(name)}_`);
+          this.emit(`store ${sLayout.llTypeName} zeroinitializer, ptr ${slot}, align 8`);
+          this.localSlots.set(name, { ptr: slot, ty: "sval", structName: stName });
+        } else {
+          const slot = this.allocaSlot("i64", `v_${sanitizeSym(name)}_`);
+          this.emit(`store i64 ${SS_NULL}, ptr ${slot}, align 8`);
+          this.localSlots.set(name, { ptr: slot, ty: "val" });
+        }
       }
     }
   }
@@ -810,6 +872,76 @@ class LlvmFnBuilder {
     this.emitTerm(`unreachable`);
 
     this.label(okLbl);
+  }
+
+  /** Opt #3: Hoisted loop fuel charge for statically bounded loops in fast mode (enables LLVM vectorization & unrolling!). */
+  emitFuelDyn(countI32: string): void {
+    if (this.ir.fuelMetering === "off") return;
+    const pos = this.fresh("fc_pos");
+    const cost = this.fresh("fc_cost");
+    const fptr = this.fresh("fuel_p");
+    const cur = this.fresh("fuel_cur");
+    const nxt = this.fresh("fuel_nxt");
+    const oob = this.fresh("fuel_oob");
+    const exp = this.fresh("fuel_exp");
+    const trapLbl = this.freshLabel("fuel_trap");
+    const okLbl = this.freshLabel("fuel_ok");
+
+    this.emit(`${pos} = icmp sgt i32 ${countI32}, 0`);
+    this.emit(`${cost} = select i1 ${pos}, i32 ${countI32}, i32 0`);
+    this.emit(`${fptr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 1`);
+    this.emit(`${cur} = load i32, ptr ${fptr}, align 4`);
+    this.emit(`${nxt} = sub i32 ${cur}, ${cost}`);
+    this.emit(`store i32 ${nxt}, ptr ${fptr}, align 4`);
+    this.emit(`${oob} = icmp sle i32 ${nxt}, 0`);
+    this.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${oob}, i1 false)`);
+    this.emitTerm(`br i1 ${exp}, label %${trapLbl}, label %${okLbl}`);
+
+    this.label(trapLbl);
+    this.emit(`call void @ss_trap_fuel(ptr %m) cold`);
+    this.emitTerm(`unreachable`);
+
+    this.label(okLbl);
+  }
+
+  /** Opt #3: Inline `ss_val_len` GEP load for `%SsStr` and `%SsTypedBuf` (both store uint32_t len at field 1 / offset 4!). */
+  private emitInlineValLenI32(obj: string): string {
+    const tag = this.fresh("vl_tag");
+    const isStr = this.fresh("vl_is");
+    const isTb = this.fresh("vl_it");
+    const isFast = this.fresh("vl_ok");
+    const fastLbl = this.freshLabel("vl_fast");
+    const slowLbl = this.freshLabel("vl_slow");
+    const doneLbl = this.freshLabel("vl_done");
+    const slot = this.allocaSlot("i32", "vl_r_");
+    this.emit(`${tag} = and i64 ${obj}, ${SS_TAG_MASK_S}`);
+    this.emit(`${isStr} = icmp eq i64 ${tag}, ${SS_TAG_STR_S}`);
+    this.emit(`${isTb} = icmp eq i64 ${tag}, ${SS_TAG_TBUF_S}`);
+    this.emit(`${isFast} = or i1 ${isStr}, ${isTb}`);
+    this.emitTerm(`br i1 ${isFast}, label %${fastLbl}, label %${slowLbl}`);
+
+    this.label(fastLbl);
+    const raw = this.fresh("vl_raw");
+    const ptr = this.fresh("vl_p");
+    const lp = this.fresh("vl_lp");
+    const lv = this.fresh("vl_v");
+    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+    this.emit(`${ptr} = inttoptr i64 ${raw} to ptr`);
+    this.emit(`${lp} = getelementptr inbounds %SsStr, ptr ${ptr}, i32 0, i32 1`);
+    this.emit(`${lv} = load i32, ptr ${lp}, align 4`);
+    this.emit(`store i32 ${lv}, ptr ${slot}, align 4`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(slowLbl);
+    const sv = this.fresh("vl_sv");
+    this.emit(`${sv} = call i32 @ss_val_len(i64 ${obj})`);
+    this.emit(`store i32 ${sv}, ptr ${slot}, align 4`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const out = this.fresh("vl_o");
+    this.emit(`${out} = load i32, ptr ${slot}, align 4`);
+    return out;
   }
 
   private isNumeric(expr: Expr): boolean {
@@ -1136,7 +1268,89 @@ class LlvmFnBuilder {
     return out;
   }
 
-  /** Rank 5: Direct typed fastcc user fn call returning raw `double`, `i1`, or `i64`. */
+  /** Opt #4: Emit a scalar struct directly as an unboxed LLVM `%SsValStruct_<Name>` SSA value (zero heap alloc, SROA!). */
+  emitScalarStructExpr(expr: Expr, structName: string): string {
+    const layout = this.scalarStructs.get(structName)!;
+    if (expr.kind === "struct_lit" && expr.structName === structName) {
+      const provided = new Map<string, Expr>();
+      for (const f of expr.entries) provided.set(f.key, f.value);
+      let acc = "undef";
+      for (const fld of layout.fields) {
+        const valExpr = provided.get(fld.name) ?? fld.defaultExpr;
+        let fv: string;
+        if (fld.kind === "f64") {
+          fv = valExpr ? this.emitNumExpr(valExpr) : "0.0";
+        } else {
+          const b = valExpr ? this.emitBoolExpr(valExpr) : "false";
+          const z = this.fresh("sbz");
+          this.emit(`${z} = zext i1 ${b} to i8`);
+          fv = z;
+        }
+        const nxt = this.fresh("svi");
+        this.emit(`${nxt} = insertvalue ${layout.llTypeName} ${acc}, ${fld.llTy} ${fv}, ${fld.idx}`);
+        acc = nxt;
+      }
+      return acc;
+    }
+    if (expr.kind === "struct_with" && this.inferStructType(expr.base) === structName) {
+      let acc = this.emitScalarStructExpr(expr.base, structName);
+      for (const f of expr.entries) {
+        const fld = layout.fields.find((d) => d.name === f.key);
+        if (!fld) continue;
+        let fv: string;
+        if (fld.kind === "f64") {
+          fv = this.emitNumExpr(f.value);
+        } else {
+          const b = this.emitBoolExpr(f.value);
+          const z = this.fresh("sbz");
+          this.emit(`${z} = zext i1 ${b} to i8`);
+          fv = z;
+        }
+        const nxt = this.fresh("svw");
+        this.emit(`${nxt} = insertvalue ${layout.llTypeName} ${acc}, ${fld.llTy} ${fv}, ${fld.idx}`);
+        acc = nxt;
+      }
+      return acc;
+    }
+    if (expr.kind === "ident") {
+      const loc = this.localSlots.get(expr.name);
+      if (loc && loc.ty === "sval" && loc.structName === structName) {
+        const v = this.fresh("svl");
+        this.emit(`${v} = load ${layout.llTypeName}, ptr ${loc.ptr}, align 8`);
+        return v;
+      }
+    }
+    if (expr.kind === "call" && expr.callee.kind === "ident" && this.userFnNames.has(expr.callee.name)) {
+      const abi = this.userFnAbis.get(expr.callee.name);
+      if (abi && abi.retAbi === `struct:${structName}`) {
+        return this.emitUserFnCallRaw(expr.callee.name, expr).reg;
+      }
+    }
+    if (expr.kind === "ternary") {
+      const slot = this.allocaSlot(layout.llTypeName, "svt_");
+      const cond = this.emitBoolExpr(expr.cond);
+      const tLbl = this.freshLabel("svt_then");
+      const eLbl = this.freshLabel("svt_else");
+      const mLbl = this.freshLabel("svt_end");
+      this.emitTerm(`br i1 ${cond}, label %${tLbl}, label %${eLbl}`);
+      this.label(tLbl);
+      this.emit(`store ${layout.llTypeName} ${this.emitScalarStructExpr(expr.thenExpr, structName)}, ptr ${slot}, align 8`);
+      this.emitTerm(`br label %${mLbl}`);
+      this.label(eLbl);
+      this.emit(`store ${layout.llTypeName} ${this.emitScalarStructExpr(expr.elseExpr, structName)}, ptr ${slot}, align 8`);
+      this.emitTerm(`br label %${mLbl}`);
+      this.label(mLbl);
+      const res = this.fresh("svtr");
+      this.emit(`${res} = load ${layout.llTypeName}, ptr ${slot}, align 8`);
+      return res;
+    }
+    const boxed = this.emitExpr(expr);
+    const unb = this.fresh("svu");
+    this.emit(`${unb} = call ${layout.llTypeName} ${layout.unboxFn}(i64 ${boxed})`);
+    return unb;
+  }
+
+  /** Rank 5 + Opt #4: Direct typed fastcc user fn call returning raw `double`, `i1`, `%SsValStruct_*`, or `i64`. */
   private emitUserFnCallRaw(name: string, expr: Extract<Expr, { kind: "call" }>): { reg: string; retAbi: LlvmRetAbi } {
     const decl = this.ir.checked.program.fns.find((f) => f.name === name)!;
     const abi = this.userFnAbis.get(name) ?? {
@@ -1188,7 +1402,14 @@ class LlvmFnBuilder {
         args.push(`i64 ${SS_NULL}`);
       }
     }
-    const llRet = abi.retAbi === "f64" ? "double" : abi.retAbi === "i1" ? "i1" : "i64";
+    const llRet =
+      abi.retAbi === "f64"
+        ? "double"
+        : abi.retAbi === "i1"
+          ? "i1"
+          : abi.retAbi.startsWith("struct:")
+            ? this.scalarStructs.get(abi.retAbi.slice(7))!.llTypeName
+            : "i64";
     const r = this.fresh("fnr");
     this.emit(`${r} = call fastcc ${llRet} @ss_fn_${sanitizeSym(name)}(${args.join(", ")})`);
     for (const wb of f64WriteBacks) {
@@ -1446,13 +1667,12 @@ class LlvmFnBuilder {
             const sp = this.fresh("sl_p");
             const fp0 = this.fresh("sl_f0");
             const col0 = this.fresh("sl_c0");
-            const n = this.fresh("sl_n");
-            const d = this.fresh("sl_d");
             this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
             this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
             this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
             this.emit(`${col0} = load i64, ptr ${fp0}, align 8`);
-            this.emit(`${n} = call i32 @ss_val_len(i64 ${col0})`);
+            const n = this.emitInlineValLenI32(col0);
+            const d = this.fresh("sl_d");
             this.emit(`${d} = sitofp i32 ${n} to double`);
             return d;
           }
@@ -1489,11 +1709,37 @@ class LlvmFnBuilder {
         }
         if (expr.prop === "len") {
           const obj = this.emitExpr(expr.object);
-          const n = this.fresh("len");
+          const n = this.emitInlineValLenI32(obj);
           const d = this.fresh("d");
-          this.emit(`${n} = call i32 @ss_val_len(i64 ${obj})`);
           this.emit(`${d} = sitofp i32 ${n} to double`);
           return d;
+        }
+        {
+          const stName = this.inferStructType(expr.object);
+          const sLayout = stName ? this.scalarStructs.get(stName) : undefined;
+          const fld = sLayout?.fields.find((f) => f.name === expr.prop);
+          if (sLayout && fld && fld.kind === "f64") {
+            if (expr.object.kind === "ident") {
+              const loc = this.localSlots.get(expr.object.name);
+              if (loc && loc.ty === "sval" && loc.structName === stName) {
+                const fp = this.fresh("sfp");
+                const fv = this.fresh("sfv");
+                this.emit(`${fp} = getelementptr inbounds ${sLayout.llTypeName}, ptr ${loc.ptr}, i32 0, i32 ${fld.idx}`);
+                this.emit(`${fv} = load double, ptr ${fp}, align 8`);
+                return fv;
+              }
+            }
+            if (
+              expr.object.kind === "struct_lit" ||
+              expr.object.kind === "struct_with" ||
+              (expr.object.kind === "call" && expr.object.callee.kind === "ident" && this.userFnAbis.get(expr.object.callee.name)?.retAbi === `struct:${stName}`)
+            ) {
+              const sv = this.emitScalarStructExpr(expr.object, stName!);
+              const fv = this.fresh("sfe");
+              this.emit(`${fv} = extractvalue ${sLayout.llTypeName} ${sv}, ${fld.idx}`);
+              return fv;
+            }
+          }
         }
         break;
       case "subject":
@@ -1947,6 +2193,38 @@ class LlvmFnBuilder {
           }
         }
         break;
+      case "prop": {
+        const stName = this.inferStructType(expr.object);
+        const sLayout = stName ? this.scalarStructs.get(stName) : undefined;
+        const fld = sLayout?.fields.find((f) => f.name === expr.prop);
+        if (sLayout && fld && fld.kind === "i8") {
+          if (expr.object.kind === "ident") {
+            const loc = this.localSlots.get(expr.object.name);
+            if (loc && loc.ty === "sval" && loc.structName === stName) {
+              const fp = this.fresh("sbp");
+              const fv = this.fresh("sbv");
+              const fb = this.fresh("sbb");
+              this.emit(`${fp} = getelementptr inbounds ${sLayout.llTypeName}, ptr ${loc.ptr}, i32 0, i32 ${fld.idx}`);
+              this.emit(`${fv} = load i8, ptr ${fp}, align 1`);
+              this.emit(`${fb} = icmp ne i8 ${fv}, 0`);
+              return fb;
+            }
+          }
+          if (
+            expr.object.kind === "struct_lit" ||
+            expr.object.kind === "struct_with" ||
+            (expr.object.kind === "call" && expr.object.callee.kind === "ident" && this.userFnAbis.get(expr.object.callee.name)?.retAbi === `struct:${stName}`)
+          ) {
+            const sv = this.emitScalarStructExpr(expr.object, stName!);
+            const fv = this.fresh("sbe");
+            const fb = this.fresh("sbb");
+            this.emit(`${fv} = extractvalue ${sLayout.llTypeName} ${sv}, ${fld.idx}`);
+            this.emit(`${fb} = icmp ne i8 ${fv}, 0`);
+            return fb;
+          }
+        }
+        break;
+      }
       case "call":
         if (expr.callee.kind === "ident" && this.userFnNames.has(expr.callee.name)) {
           const abi = this.userFnAbis.get(expr.callee.name);
@@ -2112,6 +2390,14 @@ class LlvmFnBuilder {
             const b = this.fresh("bi");
             this.emit(`${b} = load i1, ptr ${loc.ptr}, align 1`);
             return this.emitBoxBool(b);
+          }
+          if (loc.ty === "sval" && loc.structName) {
+            const sLayout = this.scalarStructs.get(loc.structName)!;
+            const sv = this.fresh("svb");
+            const bx = this.fresh("svbx");
+            this.emit(`${sv} = load ${sLayout.llTypeName}, ptr ${loc.ptr}, align 8`);
+            this.emit(`${bx} = call i64 ${sLayout.boxFn}(ptr %m, ${sLayout.llTypeName} ${sv})`);
+            return bx;
           }
           const v = this.fresh("lv");
           this.emit(`${v} = load i64, ptr ${loc.ptr}, align 8`);
@@ -2343,10 +2629,9 @@ class LlvmFnBuilder {
                 return col0;
               })()
             : obj;
-          const n = this.fresh("len");
+          const n = this.emitInlineValLenI32(targetObj);
           const d = this.fresh("ld");
           const b = this.fresh("lb");
-          this.emit(`${n} = call i32 @ss_val_len(i64 ${targetObj})`);
           this.emit(`${d} = sitofp i32 ${n} to double`);
           this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
           return b;
@@ -2652,10 +2937,9 @@ class LlvmFnBuilder {
       }
       if (name === "len" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
-        const n = this.fresh("n");
+        const n = this.emitInlineValLenI32(v);
         const d = this.fresh("d");
         const b = this.fresh("b");
-        this.emit(`${n} = call i32 @ss_val_len(i64 ${v})`);
         this.emit(`${d} = sitofp i32 ${n} to double`);
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
         return b;
@@ -2687,6 +2971,12 @@ class LlvmFnBuilder {
         }
         if (retAbi === "i1") {
           return this.emitBoxBool(reg);
+        }
+        if (retAbi.startsWith("struct:")) {
+          const sLayout = this.scalarStructs.get(retAbi.slice(7))!;
+          const b = this.fresh("fnst");
+          this.emit(`${b} = call i64 ${sLayout.boxFn}(ptr %m, ${sLayout.llTypeName} ${reg})`);
+          return b;
         }
         return reg;
       }
@@ -2935,8 +3225,8 @@ class LlvmFnBuilder {
         return b;
       }
       if (ns === "is" && m === "empty") {
-        const l = this.fresh("el"); const b = this.fresh("eb");
-        this.emit(`${l} = call i32 @ss_val_len(i64 ${recv})`);
+        const l = this.emitInlineValLenI32(recv);
+        const b = this.fresh("eb");
         this.emit(`${b} = icmp eq i32 ${l}, 0`);
         return this.emitBoxBool(b);
       }
@@ -4259,6 +4549,10 @@ class LlvmFnBuilder {
           } else if (loc.ty === "i1") {
             const b = this.emitBoolExpr(stmt.value);
             this.emit(`store i1 ${b}, ptr ${loc.ptr}, align 1`);
+          } else if (loc.ty === "sval" && loc.structName) {
+            const sLayout = this.scalarStructs.get(loc.structName)!;
+            const sv = this.emitScalarStructExpr(stmt.value, loc.structName);
+            this.emit(`store ${sLayout.llTypeName} ${sv}, ptr ${loc.ptr}, align 8`);
           } else {
             if (stmt.op === "=") {
               // O(1) CoW in-place local list append for `xs = [...xs, a, ...]`!
@@ -4525,6 +4819,12 @@ class LlvmFnBuilder {
       }
       case "return": {
         if (this.inUserFn) {
+          if (this.returnStructName) {
+            const sLayout = this.scalarStructs.get(this.returnStructName)!;
+            const sv = stmt.value ? this.emitScalarStructExpr(stmt.value, this.returnStructName) : "zeroinitializer";
+            this.emitTerm(`ret ${sLayout.llTypeName} ${sv}`);
+            return;
+          }
           if (this.returnType === "double") {
             const d = stmt.value ? this.emitNumExpr(stmt.value) : "0.0";
             this.emitTerm(`ret double ${d}`);
@@ -4590,8 +4890,7 @@ class LlvmFnBuilder {
           stmt.iterable.args.length === 0
         ) {
           const sv = this.emitExpr(stmt.iterable.callee.object);
-          const slen = this.fresh("ll_len");
-          this.emit(`${slen} = call i32 @ss_val_len(i64 ${sv})`);
+          const slen = this.emitInlineValLenI32(sv);
           const posSlot = this.allocaSlot("i32", "ll_p_");
           this.emit(`store i32 0, ptr ${posSlot}, align 4`);
           const headLbl = this.freshLabel("ll_head");
@@ -4658,8 +4957,7 @@ class LlvmFnBuilder {
           stmt.iterable.args.length === 0
         ) {
           const sv = this.emitExpr(stmt.iterable.callee.object);
-          const slen = this.fresh("cl_len");
-          this.emit(`${slen} = call i32 @ss_val_len(i64 ${sv})`);
+          const slen = this.emitInlineValLenI32(sv);
           const idxSlot = this.allocaSlot("i32", "cl_i_");
           this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
           const headLbl = this.freshLabel("cl_head");
@@ -4702,10 +5000,8 @@ class LlvmFnBuilder {
         ) {
           const sv = this.emitExpr(stmt.iterable.callee.object);
           const sepV = this.emitExpr(stmt.iterable.args[0]);
-          const slen = this.fresh("sp_len");
-          const sepLen = this.fresh("sp_slen");
-          this.emit(`${slen} = call i32 @ss_val_len(i64 ${sv})`);
-          this.emit(`${sepLen} = call i32 @ss_val_len(i64 ${sepV})`);
+          const slen = this.emitInlineValLenI32(sv);
+          const sepLen = this.emitInlineValLenI32(sepV);
           const posSlot = this.allocaSlot("i32", "sp_p_");
           const doneSlot = this.allocaSlot("i1", "sp_d_");
           this.emit(`store i32 0, ptr ${posSlot}, align 4`);
@@ -4756,6 +5052,17 @@ class LlvmFnBuilder {
           const idxSlot = this.allocaSlot("i32", "fi_");
           const s = this.emitI32Expr(stmt.iterable.start);
           const e = this.emitI32Expr(stmt.iterable.end);
+          if (this.ir.mode === "fast") {
+            const span = this.fresh("fspan");
+            this.emit(`${span} = sub i32 ${e}, ${s}`);
+            if (stmt.iterable.inclusive) {
+              const span1 = this.fresh("fspan1");
+              this.emit(`${span1} = add i32 ${span}, 1`);
+              this.emitFuelDyn(span1);
+            } else {
+              this.emitFuelDyn(span);
+            }
+          }
           this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
           const headLbl = this.freshLabel("for_head");
           const bodyLbl = this.freshLabel("for_body");
@@ -4771,7 +5078,7 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
 
           this.label(bodyLbl);
-          this.emitFuel(1, true);
+          if (this.ir.mode !== "fast") this.emitFuel(1, true);
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc) {
             if (iterLoc.ty === "f64") {
@@ -4875,7 +5182,10 @@ class LlvmFnBuilder {
     for (const a of this.allocas) lines.push(a);
     for (const b of this.body) lines.push(b);
     if (!this.terminated) {
-      if (this.returnType === "void") lines.push("  ret void");
+      if (this.returnStructName) {
+        const sLayout = this.scalarStructs.get(this.returnStructName)!;
+        lines.push(`  ret ${sLayout.llTypeName} zeroinitializer`);
+      } else if (this.returnType === "void") lines.push("  ret void");
       else if (this.returnType === "i32") lines.push("  ret i32 0");
       else if (this.returnType === "double") lines.push("  ret double 0.0");
       else if (this.returnType === "i1") lines.push("  ret i1 false");
@@ -4892,8 +5202,62 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const autoStructs = new AutoStructPool();
   const fnsOut: string[] = [];
 
-  // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1 params & returns + `alwaysinline`!)
+  // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1/%SsValStruct_* params & returns + `alwaysinline`!)
   const enumNameSet = new Set((checked.program.enums ?? []).map((e) => e.name));
+  const scalarStructs = buildScalarStructLayouts(checked, enumNameSet);
+  const scalarStructTypesIr: string[] = [];
+  for (const sLayout of scalarStructs.values()) {
+    scalarStructTypesIr.push(`${sLayout.llTypeName} = type { ${sLayout.fields.map((f) => f.llTy).join(", ")} }`);
+    // Box helper: %SsValStruct_<Name> -> arena-allocated SsStruct SsVal (only when struct escapes!)
+    const boxLines = [
+      `define internal i64 ${sLayout.boxFn}(ptr noalias %m, ${sLayout.llTypeName} %sv) alwaysinline {`,
+      `entry:`,
+      `  %st = call i64 @ss_struct_new(ptr %m, ptr @ss_sdesc_${sanitizeSym(sLayout.name)})`,
+      `  %raw = and i64 %st, 281474976710655`,
+      `  %sp = inttoptr i64 %raw to ptr`,
+      `  %f0 = getelementptr inbounds %SsStructHdr, ptr %sp, i32 1`,
+    ];
+    for (const fld of sLayout.fields) {
+      boxLines.push(`  %v${fld.idx} = extractvalue ${sLayout.llTypeName} %sv, ${fld.idx}`);
+      if (fld.kind === "f64") {
+        boxLines.push(`  %b${fld.idx} = call i64 @ss_box_f64(double %v${fld.idx})`);
+      } else {
+        boxLines.push(`  %c${fld.idx} = icmp ne i8 %v${fld.idx}, 0`);
+        boxLines.push(`  %b${fld.idx} = select i1 %c${fld.idx}, i64 ${SS_TRUE}, i64 ${SS_FALSE}`);
+      }
+      boxLines.push(`  %p${fld.idx} = getelementptr inbounds i64, ptr %f0, i32 ${fld.idx}`);
+      boxLines.push(`  store i64 %b${fld.idx}, ptr %p${fld.idx}, align 8`);
+    }
+    boxLines.push(`  ret i64 %st`, `}`);
+    fnsOut.push(boxLines.join("\n"));
+
+    // Unbox helper: boxed SsStruct SsVal -> %SsValStruct_<Name>
+    const unboxLines = [
+      `define internal ${sLayout.llTypeName} ${sLayout.unboxFn}(i64 %v) alwaysinline {`,
+      `entry:`,
+      `  %raw = and i64 %v, 281474976710655`,
+      `  %sp = inttoptr i64 %raw to ptr`,
+      `  %f0 = getelementptr inbounds %SsStructHdr, ptr %sp, i32 1`,
+    ];
+    let acc = "zeroinitializer";
+    for (const fld of sLayout.fields) {
+      unboxLines.push(`  %p${fld.idx} = getelementptr inbounds i64, ptr %f0, i32 ${fld.idx}`);
+      unboxLines.push(`  %rv${fld.idx} = load i64, ptr %p${fld.idx}, align 8`);
+      if (fld.kind === "f64") {
+        unboxLines.push(`  %d${fld.idx} = call double @ss_unbox_f64(i64 %rv${fld.idx})`);
+        unboxLines.push(`  %a${fld.idx} = insertvalue ${sLayout.llTypeName} ${acc}, double %d${fld.idx}, ${fld.idx}`);
+      } else {
+        unboxLines.push(`  %t${fld.idx} = call i32 @ss_is_truthy(i64 %rv${fld.idx})`);
+        unboxLines.push(`  %c${fld.idx} = icmp ne i32 %t${fld.idx}, 0`);
+        unboxLines.push(`  %z${fld.idx} = zext i1 %c${fld.idx} to i8`);
+        unboxLines.push(`  %a${fld.idx} = insertvalue ${sLayout.llTypeName} ${acc}, i8 %z${fld.idx}, ${fld.idx}`);
+      }
+      acc = `%a${fld.idx}`;
+    }
+    unboxLines.push(`  ret ${sLayout.llTypeName} ${acc}`, `}`);
+    fnsOut.push(unboxLines.join("\n"));
+  }
+
   const typeToParamAbi = (p: { mutable?: boolean; typeName?: string }): LlvmParamAbi => {
     if (p.mutable) return "mutptr";
     if (!p.typeName) return "val";
@@ -4908,6 +5272,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (llvmBodyHasTryPropagateOrNullReturn(body)) return "val";
     if (LLVM_SCALAR_NUM_TYPES.has(clean) || enumNameSet.has(clean)) return "f64";
     if (clean === "bool") return "i1";
+    if (scalarStructs.has(clean)) return `struct:${clean}`;
     return "val";
   };
   const userFnAbis = new Map<string, LlvmUserFnAbi>();
@@ -4960,8 +5325,19 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   };
   for (const fn of checked.program.fns) {
     const abi = userFnAbis.get(fn.name)!;
-    const llRet: "double" | "i1" | "i64" = abi.retAbi === "f64" ? "double" : abi.retAbi === "i1" ? "i1" : "i64";
-    const b = new LlvmFnBuilder(ir, strings, llRet, true, userFnAbis, autoStructs);
+    const retStructName = abi.retAbi.startsWith("struct:") ? abi.retAbi.slice(7) : undefined;
+    const retSLayout = retStructName ? scalarStructs.get(retStructName) : undefined;
+    const llRet: string = retSLayout ? retSLayout.llTypeName : abi.retAbi === "f64" ? "double" : abi.retAbi === "i1" ? "i1" : "i64";
+    const b = new LlvmFnBuilder(
+      ir,
+      strings,
+      retSLayout ? "i64" : (llRet as "double" | "i1" | "i64"),
+      true,
+      userFnAbis,
+      autoStructs,
+      retStructName,
+      scalarStructs,
+    );
     const paramRegs = fn.params.map((p, idx) => ({
       name: p.name,
       reg: `%arg${idx}`,
@@ -4971,14 +5347,18 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     }));
     b.bindLocals(paramRegs, fn.body);
     const retSlot = b.allocaSlot(llRet, "ret_");
-    if (llRet === "double") b.emit(`store double 0.0, ptr ${retSlot}, align 8`);
+    if (retSLayout) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align 8`);
+    else if (llRet === "double") b.emit(`store double 0.0, ptr ${retSlot}, align 8`);
     else if (llRet === "i1") b.emit(`store i1 false, ptr ${retSlot}, align 1`);
     else b.emit(`store i64 ${SS_NULL}, ptr ${retSlot}, align 8`);
     for (let i = 0; i < fn.body.length; i++) {
       if (b.isTerminated()) break;
       const st = fn.body[i];
       if (i === fn.body.length - 1 && st.kind === "expr") {
-        if (llRet === "double") {
+        if (retSLayout) {
+          const sv = b.emitScalarStructExpr(st.expr, retStructName!);
+          b.emit(`store ${llRet} ${sv}, ptr ${retSlot}, align 8`);
+        } else if (llRet === "double") {
           const d = b.emitNumExpr(st.expr);
           b.emit(`store double ${d}, ptr ${retSlot}, align 8`);
         } else if (llRet === "i1") {
@@ -5010,11 +5390,24 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 2. ss_machine_init(ptr %m)
   {
-    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs);
+    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs, undefined, scalarStructs);
     for (const inp of checked.program.inputs) {
       const slot = ir.inputFieldByName.get(inp.name)!;
       const p = b.emitFieldPtr(slot.structFieldIdx);
-      if (inp.defaultExpr) {
+      if (slot.irType === "f64") {
+        const cur = b.fresh("ivd");
+        const isUnset = b.fresh("iuno");
+        const defLbl = b.freshLabel("inp_def");
+        const okLbl = b.freshLabel("inp_ok");
+        b.emit(`${cur} = load double, ptr ${p}, align 8`);
+        b.emit(`${isUnset} = fcmp uno double ${cur}, 0.0`);
+        b.emitTerm(`br i1 ${isUnset}, label %${defLbl}, label %${okLbl}`);
+        b.label(defLbl);
+        const dv = inp.defaultExpr ? b.emitNumExpr(inp.defaultExpr) : "0.0";
+        b.emit(`store double ${dv}, ptr ${p}, align 8`);
+        b.emitTerm(`br label %${okLbl}`);
+        b.label(okLbl);
+      } else if (inp.defaultExpr) {
         const cur = b.fresh("iv");
         const isNull = b.fresh("inull");
         const defLbl = b.freshLabel("inp_def");
@@ -5049,7 +5442,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 3. ss_machine_enter_state(ptr %m, i32 %state_id)
   {
-    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs);
+    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs, undefined, scalarStructs);
     const doneLbl = b.freshLabel("enter_done");
     const stateLabels = checked.states.map((st) => b.freshLabel(`enter_${sanitizeSym(st.name)}`));
     const cases = checked.states.map((st, idx) => `    i32 ${idx}, label %${stateLabels[idx]}`).join("\n");
@@ -5075,7 +5468,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 4. ss_machine_exit_state(ptr %m, i32 %state_id)
   {
-    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs);
+    const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs, undefined, scalarStructs);
     const doneLbl = b.freshLabel("exit_done");
     const stateLabels = checked.states.map((st) => b.freshLabel(`exit_${sanitizeSym(st.name)}`));
     const cases = checked.states.map((st, idx) => `    i32 ${idx}, label %${stateLabels[idx]}`).join("\n");
@@ -5092,7 +5485,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 5. ss_machine_handle_event(ptr %m, i32 %state_id, i32 %event_id) -> i32 (1=handled, 0=refused)
   {
-    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs);
+    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
     const refusedLbl = b.freshLabel("ev_refused");
     const stateLabels = checked.states.map((st) => b.freshLabel(`on_${sanitizeSym(st.name)}`));
     const cases = checked.states.map((st, idx) => `    i32 ${idx}, label %${stateLabels[idx]}`).join("\n");
@@ -5159,7 +5552,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 6. ss_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed)
   {
-    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs);
+    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
     const allSafety = [...checked.program.invariants, ...checked.program.ensures];
     allSafety.forEach((inv, idx) => {
       const ok = b.emitBoolExpr(inv);
@@ -5177,12 +5570,24 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   }
 
   // 7. ss_machine_eval_view(ptr %m, i32 %view_id, ptr %args, i32 %argc) -> i64
-  //    + Rank 13: direct typed C view entrypoints `ss_view_<name>(ptr %m, ...)`!
+  //    + Rank 13 + Opt #4: direct typed C view entrypoints `ss_view_<name>(ptr %m, ...)`!
+  //    (Scalar structs use an explicit `ptr noalias %out` out-param for 100% portable C ABI across x86_64/ARM64/Win64!)
   for (const vw of checked.program.views ?? []) {
     const pAbis = vw.params.map((p) => typeToParamAbi(p));
-    const rAbi = typeToRetAbi(vw.returnType, vw.body);
-    const llRet: "double" | "i1" | "i64" = rAbi === "f64" ? "double" : rAbi === "i1" ? "i1" : "i64";
-    const vb = new LlvmFnBuilder(ir, strings, llRet, true, userFnAbis, autoStructs);
+    const rAbi = typeToRetAbi(vw.typeName, vw.body);
+    const retStructName = rAbi.startsWith("struct:") ? rAbi.slice(7) : undefined;
+    const retSLayout = retStructName ? scalarStructs.get(retStructName) : undefined;
+    const llRet: string = retSLayout ? "void" : rAbi === "f64" ? "double" : rAbi === "i1" ? "i1" : "i64";
+    const vb = new LlvmFnBuilder(
+      ir,
+      strings,
+      retSLayout ? "void" : (llRet as "double" | "i1" | "i64"),
+      true,
+      userFnAbis,
+      autoStructs,
+      undefined,
+      scalarStructs,
+    );
     const pRegs = vw.params.map((p, i) => ({
       name: p.name,
       reg: `%arg${i}`,
@@ -5190,6 +5595,57 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       abi: pAbis[i],
     }));
     vb.bindLocals(pRegs, vw.body);
+    if (retSLayout) {
+      // Emit body writing into `%out` via an internal helper or direct expression!
+      // Wrap body cleanly: if body is a single expr or ends with expr/return, call an internal fastcc view helper!
+      const helperName = `@ss_view_impl_${sanitizeSym(vw.name)}`;
+      const hb = new LlvmFnBuilder(
+        ir,
+        strings,
+        "i64",
+        true,
+        userFnAbis,
+        autoStructs,
+        retStructName,
+        scalarStructs,
+      );
+      hb.bindLocals(pRegs, vw.body);
+      const rSlot = hb.allocaSlot(retSLayout.llTypeName, "dv_r_");
+      hb.emit(`store ${retSLayout.llTypeName} zeroinitializer, ptr ${rSlot}, align 8`);
+      for (let i = 0; i < vw.body.length; i++) {
+        if (hb.isTerminated()) break;
+        const st = vw.body[i];
+        if (i === vw.body.length - 1 && st.kind === "expr") {
+          hb.emit(`store ${retSLayout.llTypeName} ${hb.emitScalarStructExpr(st.expr, retStructName!)}, ptr ${rSlot}, align 8`);
+        } else {
+          hb.emitStmt(st);
+        }
+      }
+      if (!hb.isTerminated()) {
+        const rv = hb.fresh("dvr");
+        hb.emit(`${rv} = load ${retSLayout.llTypeName}, ptr ${rSlot}, align 8`);
+        hb.emitTerm(`ret ${retSLayout.llTypeName} ${rv}`);
+      }
+      const hSigParams = [
+        "ptr noalias %m",
+        ...vw.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
+      ].join(", ");
+      fnsOut.push(hb.finish(`define internal fastcc ${retSLayout.llTypeName} ${helperName}(${hSigParams}) alwaysinline`));
+
+      const callArgs = [
+        "ptr %m",
+        ...vw.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
+      ].join(", ");
+      const sigParams = [
+        "ptr noalias %m",
+        ...vw.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
+        "ptr noalias %out",
+      ].join(", ");
+      fnsOut.push(
+        `define void @ss_view_${sanitizeSym(vw.name)}(${sigParams}) {\nentry:\n  %res = call fastcc ${retSLayout.llTypeName} ${helperName}(${callArgs})\n  store ${retSLayout.llTypeName} %res, ptr %out, align 8\n  ret void\n}`,
+      );
+      continue;
+    }
     const rSlot = vb.allocaSlot(llRet, "dv_r_");
     if (llRet === "double") vb.emit(`store double 0.0, ptr ${rSlot}, align 8`);
     else if (llRet === "i1") vb.emit(`store i1 false, ptr ${rSlot}, align 1`);
@@ -5217,7 +5673,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     fnsOut.push(vb.finish(`define ${llRet} @ss_view_${sanitizeSym(vw.name)}(${sigParams})`));
   }
   {
-    const b = new LlvmFnBuilder(ir, strings, "i64", true, userFnAbis, autoStructs);
+    const b = new LlvmFnBuilder(ir, strings, "i64", true, userFnAbis, autoStructs, undefined, scalarStructs);
     const viewDecls = checked.program.views ?? [];
     const defLbl = b.freshLabel("view_none");
     if (viewDecls.length > 0) {
@@ -5465,10 +5921,11 @@ entry:
   %raw = call ptr @calloc(i64 1, i64 %sz)
   call void @ss_rt_init(ptr %raw, i32 ${ir.initialStateId}, i32 %fuel_limit, i8 %fast_mode)
 ${ir.fields
-  .filter((f) => f.irType === "val")
-  .map(
-    (f) =>
-      `  %init_f_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %raw, i32 0, i32 ${f.structFieldIdx}\n  store i64 ${SS_NULL}, ptr %init_f_${f.structFieldIdx}, align 8`,
+  .filter((f) => f.irType === "val" || (f.scope === "input" && f.irType === "f64"))
+  .map((f) =>
+    f.irType === "f64"
+      ? `  %init_f_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %raw, i32 0, i32 ${f.structFieldIdx}\n  store i64 9221120237041090560, ptr %init_f_${f.structFieldIdx}, align 8`
+      : `  %init_f_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %raw, i32 0, i32 ${f.structFieldIdx}\n  store i64 ${SS_NULL}, ptr %init_f_${f.structFieldIdx}, align 8`,
   )
   .join("\n")}
   ret ptr %raw
@@ -5492,8 +5949,16 @@ entry:
   // Optional setter helpers for each declared `input` (zero-overhead C ABI!)
   const inputSetters = ir.fields
     .filter((f) => f.scope === "input")
-    .map(
-      (f) => `define void @ss_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
+    .map((f) =>
+      f.irType === "f64"
+        ? `define void @ss_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
+entry:
+  %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
+  %d = call double @ss_unbox_f64(i64 %val)
+  store double %d, ptr %p, align 8
+  ret void
+}`
+        : `define void @ss_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
 entry:
   %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
   %prom = call i64 @ss_promote(ptr %m, i64 %val)
@@ -5533,6 +5998,7 @@ entry:
     `%SsArena = type { ptr, ptr }`,
     `%SsEmitBuf = type { ptr, i32, i32 }`,
     `%SsRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %SsArena, %SsEmitBuf, ptr, i32, i32, ptr }`,
+    ...scalarStructTypesIr,
     machineStruct,
     ``,
     ...strings.emitGlobals(),
@@ -5741,6 +6207,14 @@ entry:
 export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = {}): string {
   const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
   const guard = `SS_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
+  const enumNamesHdr = new Set((checked.program.enums ?? []).map((e) => e.name));
+  const scalarStructsHdr = buildScalarStructLayouts(checked, enumNamesHdr);
+  const structTypedefsC: string[] = [];
+  for (const sLayout of scalarStructsHdr.values()) {
+    structTypedefsC.push(
+      `typedef struct ${sLayout.cTypeName} { ${sLayout.fields.map((f) => `${f.cTy} ${sanitizeSym(f.name)};`).join(" ")} } ${sLayout.cTypeName};`,
+    );
+  }
   const lines: string[] = [
     `#ifndef ${guard}`,
     `#define ${guard}`,
@@ -5751,6 +6225,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     `#endif`,
     ``,
     `typedef struct SsMachine SsMachine;`,
+    ...structTypedefsC,
     ``,
     `/* State IDs */`,
     ...ir.states.map((s) => `#define SS_STATE_${sanitizeSym(s.name).toUpperCase()} ${s.id}`),
@@ -5766,16 +6241,34 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     `int32_t ss_machine_step_fast(SsMachine* m, int32_t event_id, const SsVal* args, int32_t argc);`,
     `SsVal ss_machine_eval_view(SsMachine* m, int32_t view_id, const SsVal* args, int32_t argc);`,
     ...((checked.program.views ?? []).map((vw) => {
-      const enumNames = new Set((checked.program.enums ?? []).map((e) => e.name));
-      const cTy = (t?: string): string => {
+      const cParamTy = (t?: string): string => {
         if (!t) return "SsVal";
         const c = t.trim();
-        if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNames.has(c)) return "double";
+        if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesHdr.has(c)) return "double";
         if (c === "bool") return "bool";
         return "SsVal";
       };
-      const retC = llvmBodyHasTryPropagateOrNullReturn(vw.body) ? "SsVal" : cTy(vw.returnType);
-      const paramsC = ["SsMachine* m", ...vw.params.map((p) => `${cTy(p.typeName)} ${sanitizeSym(p.name)}`)].join(", ");
+      const cRetTy = (t?: string): string => {
+        if (!t) return "SsVal";
+        const c = t.trim();
+        if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesHdr.has(c)) return "double";
+        if (c === "bool") return "bool";
+        const sl = scalarStructsHdr.get(c);
+        if (sl) return sl.cTypeName;
+        return "SsVal";
+      };
+      const retClean = (vw.typeName ?? "").trim();
+      const retSLayout = !llvmBodyHasTryPropagateOrNullReturn(vw.body) ? scalarStructsHdr.get(retClean) : undefined;
+      if (retSLayout) {
+        const paramsC = [
+          "SsMachine* m",
+          ...vw.params.map((p) => `${cParamTy(p.typeName)} ${sanitizeSym(p.name)}`),
+          `${retSLayout.cTypeName}* out`,
+        ].join(", ");
+        return `void ss_view_${sanitizeSym(vw.name)}(${paramsC});`;
+      }
+      const retC = llvmBodyHasTryPropagateOrNullReturn(vw.body) ? "SsVal" : cRetTy(vw.typeName);
+      const paramsC = ["SsMachine* m", ...vw.params.map((p) => `${cParamTy(p.typeName)} ${sanitizeSym(p.name)}`)].join(", ");
       return `${retC} ss_view_${sanitizeSym(vw.name)}(${paramsC});`;
     })),
     `SsVal ss_machine_snapshot_json(SsMachine* m);`,
