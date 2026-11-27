@@ -544,7 +544,7 @@ class FnBuilder {
       case "unary":
         return expr.op === "-";
       case "binary":
-        if (expr.op === "-" || expr.op === "*" || expr.op === "/") return true;
+        if (expr.op === "-" || expr.op === "*" || expr.op === "/" || expr.op === "%") return true;
         if (expr.op === "+") {
           return this.isKnownNumericWith(expr.left, numSet) && this.isKnownNumericWith(expr.right, numSet);
         }
@@ -554,7 +554,10 @@ class FnBuilder {
       case "prop":
         return expr.prop === "len" || expr.prop === "byteLen";
       case "call":
-        if (expr.callee.kind === "ident" && this.numericFnNames.has(expr.callee.name)) return true;
+        if (
+          expr.callee.kind === "ident" &&
+          (expr.callee.name === "int" || expr.callee.name === "float" || this.numericFnNames.has(expr.callee.name))
+        ) return true;
         if (expr.callee.kind === "prop") {
           const p = expr.callee.prop;
           if (p === "indexOf" || p === "charCode") return true;

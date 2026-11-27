@@ -461,8 +461,16 @@ class LlvmFnBuilder {
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
           const fn = expr.callee.prop;
           if ((fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr") && expr.args.length === 2) {
-            const a = this.emitI32Expr(expr.args[0]);
-            const b = this.emitI32Expr(expr.args[1]);
+            const da = this.emitNumExpr(expr.args[0]);
+            const db = this.emitNumExpr(expr.args[1]);
+            const a64 = this.fresh("a64");
+            const b64 = this.fresh("b64");
+            const a = this.fresh("a32");
+            const b = this.fresh("b32");
+            this.emit(`${a64} = fptosi double ${da} to i64`);
+            this.emit(`${a} = trunc i64 ${a64} to i32`);
+            this.emit(`${b64} = fptosi double ${db} to i64`);
+            this.emit(`${b} = trunc i64 ${b64} to i32`);
             const r = this.fresh("bw");
             const d = this.fresh("bwd");
             if (fn === "bxor") this.emit(`${r} = xor i32 ${a}, ${b}`);
@@ -1781,6 +1789,90 @@ class LlvmFnBuilder {
   }
 
   private emitMatch(subject: Expr, arms: MatchArm[]): string {
+    // Fast path: direct LLVM `switch i32` for integer-literal match expressions (enables .rodata LUT / jump table!)
+    const intArms: Array<{ keys: number[]; arm: MatchArm }> = [];
+    let defaultArm: MatchArm | null = null;
+    let canSwitch = arms.length >= 2;
+    const seenKeys = new Set<number>();
+    for (let idx = 0; idx < arms.length && canSwitch; idx++) {
+      const arm = arms[idx];
+      if (arm.guard) { canSwitch = false; break; }
+      const p = arm.pattern;
+      if (p.kind === "wildcard") {
+        if (idx !== arms.length - 1) { canSwitch = false; break; }
+        defaultArm = arm;
+      } else if (p.kind === "literal" && typeof p.value === "number" && Number.isInteger(p.value) && p.value >= -2147483648 && p.value <= 2147483647) {
+        if (seenKeys.has(p.value)) { canSwitch = false; break; }
+        seenKeys.add(p.value);
+        intArms.push({ keys: [p.value], arm });
+      } else if (p.kind === "or" && p.patterns.every((sp) => sp.kind === "literal" && typeof sp.value === "number" && Number.isInteger(sp.value) && sp.value >= -2147483648 && sp.value <= 2147483647)) {
+        const ks: number[] = [];
+        for (const sp of p.patterns) {
+          const v = (sp as { kind: "literal"; value: number }).value;
+          if (seenKeys.has(v)) { canSwitch = false; break; }
+          seenKeys.add(v);
+          ks.push(v);
+        }
+        intArms.push({ keys: ks, arm });
+      } else {
+        canSwitch = false;
+      }
+    }
+
+    if (canSwitch && intArms.length >= 2) {
+      const resSlot = this.allocaSlot("i64", "mres_");
+      this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
+      const endLbl = this.freshLabel("sw_end");
+      const defLbl = this.freshLabel("sw_def");
+      const swLbl = this.freshLabel("sw_go");
+      const subjD = this.emitNumExpr(subject);
+      const subjI = this.fresh("swi");
+      const backD = this.fresh("swb");
+      const exact = this.fresh("swe");
+      this.emit(`${subjI} = fptosi double ${subjD} to i32`);
+      this.emit(`${backD} = sitofp i32 ${subjI} to double`);
+      this.emit(`${exact} = fcmp oeq double ${subjD}, ${backD}`);
+      this.emitTerm(`br i1 ${exact}, label %${swLbl}, label %${defLbl}`);
+
+      this.label(swLbl);
+      const armLbls = intArms.map(() => this.freshLabel("sw_arm"));
+      const cases: string[] = [];
+      for (let i = 0; i < intArms.length; i++) {
+        for (const k of intArms[i].keys) {
+          cases.push(`i32 ${k}, label %${armLbls[i]}`);
+        }
+      }
+      this.emitTerm(`switch i32 ${subjI}, label %${defLbl} [ ${cases.join(" ")} ]`);
+
+      const emitArmBody = (arm: MatchArm) => {
+        for (let i = 0; i < arm.body.length; i++) {
+          const st = arm.body[i];
+          if (i === arm.body.length - 1 && st.kind === "expr") {
+            const v = this.emitExpr(st.expr);
+            this.emit(`store i64 ${v}, ptr ${resSlot}, align 8`);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+        if (!this.terminated) this.emitTerm(`br label %${endLbl}`);
+      };
+
+      for (let i = 0; i < intArms.length; i++) {
+        this.label(armLbls[i]);
+        emitArmBody(intArms[i].arm);
+      }
+      this.label(defLbl);
+      if (defaultArm) {
+        emitArmBody(defaultArm);
+      } else {
+        this.emitTerm(`br label %${endLbl}`);
+      }
+      this.label(endLbl);
+      const out = this.fresh("sw_v");
+      this.emit(`${out} = load i64, ptr ${resSlot}, align 8`);
+      return out;
+    }
+
     const subj = this.emitExpr(subject);
     const resSlot = this.allocaSlot("i64", "mres_");
     this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);

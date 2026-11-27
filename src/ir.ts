@@ -76,7 +76,7 @@ export function isExprNumericWith(
     case "unary":
       return expr.op === "-";
     case "binary":
-      if (expr.op === "-" || expr.op === "*" || expr.op === "/") return true;
+      if (expr.op === "-" || expr.op === "*" || expr.op === "/" || expr.op === "%") return true;
       if (expr.op === "+") {
         return (
           isExprNumericWith(expr.left, numericNames, numericFnNames) &&
@@ -92,13 +92,26 @@ export function isExprNumericWith(
     case "prop":
       return expr.prop === "len" || expr.prop === "byteLen";
     case "call":
-      if (expr.callee.kind === "ident" && numericFnNames.has(expr.callee.name)) return true;
+      if (
+        expr.callee.kind === "ident" &&
+        (expr.callee.name === "int" || expr.callee.name === "float" || numericFnNames.has(expr.callee.name))
+      ) return true;
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
         if (p === "indexOf" || p === "charCode") return true;
         if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
       }
       return false;
+    case "match":
+      return (
+        expr.arms.length > 0 &&
+        expr.arms.every(
+          (a) =>
+            a.body.length > 0 &&
+            a.body[a.body.length - 1].kind === "expr" &&
+            isExprNumericWith((a.body[a.body.length - 1] as { kind: "expr"; expr: Expr }).expr, numericNames, numericFnNames),
+        )
+      );
     default:
       return false;
   }

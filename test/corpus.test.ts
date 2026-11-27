@@ -38,7 +38,7 @@ const EXPECTED_SLUGS = [
 
 test("1. All corpus ports compile cleanly to WASM and valid LLVM IR", () => {
   const files = readdirSync(CORPUS_PORTS).filter((f) => f.endsWith(".st")).sort();
-  assert.ok(files.length >= 60, `Expected >=60 corpus ports, got ${files.length}`);
+  assert.ok(files.length >= 90, `Expected >=90 corpus ports, got ${files.length}`);
   for (const file of files) {
     const slug = file.slice(0, -3);
     const src = readFileSync(join(CORPUS_PORTS, file), "utf8");
@@ -193,16 +193,33 @@ test("2. Corpus WASM parity, security bug-fixes, and native `break` verification
   assert.equal(load("luhn-card").view("validate", "4532015112830366"), true);
   assert.equal(load("expr-eval").view("eval", "(2 + 3) * x", { x: 4 }).value, 20);
   assert.equal(load("sql-where-eval").view("matches", "age > 18 AND role IN ('admin', 'ops')", { age: 25, role: "ops" }), true);
+
+  // Batches 13-18 spot-checks (reaching 100 libraries!)
+  assert.equal(load("basic-auth").view("verify", "Basic YWxpY2U6c2VjcmV0", "alice", "secret"), true);
+  assert.equal(load("crc32-check").view("crc32_hex", "The quick brown fox jumps over the lazy dog"), "414fa339");
+  assert.equal(load("utf8-codec").view("decode_bytes", [0xc0, 0x80]).ok, false);
+  assert.equal(load("escape-html").view("escape", "<a&b>"), "&lt;a&amp;b&gt;");
+  assert.equal(load("toposort-dag").view("sort", [["a", "b"], ["b", "a"]]).ok, false);
+  assert.equal(load("ipv6-addr").view("cidr_contains", "2001:db8::/32", "2001:db8::1"), true);
+  assert.equal(load("qs-nested").view("parse", "a[b]=1&__proto__[x]=2").a.b, "1");
+  assert.equal(load("uri-rfc3986").view("parse", "https://example.com:8443/p?q=1").port, "8443");
+  assert.equal(load("statuses-http").view("message", 418), "I'm a Teapot");
+  assert.equal(load("roman-numerals").view("to_roman", 1994), "MCMXCIV");
+  assert.equal(load("roman-numerals").view("from_roman", "IIII").ok, false);
+  const wh = load("hmac-webhook");
+  const sig = wh.view("sign", '{"ok":true}', "sec", 1700000000);
+  assert.equal(wh.view("verify", sig, '{"ok":true}', "sec", 1700000010, 300).ok, true);
+  assert.equal(wh.view("verify", sig, '{"ok":true}', "sec", 1700009999, 300).ok, false);
 });
 
-test("3. Corpus SQLite database (benchmarks.sqlite) contains >=70 permissive libraries with 3-way metrics", () => {
+test("3. Corpus SQLite database (benchmarks.sqlite) contains >=100 permissive libraries with 3-way metrics", () => {
   assert.ok(existsSync(DB_PATH), "corpus/benchmarks.sqlite must exist");
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
     const integrity = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
     assert.equal(integrity.integrity_check, "ok");
     const libCount = (db.prepare("SELECT COUNT(*) AS n FROM libraries").get() as { n: number }).n;
-    assert.ok(libCount >= 70, `Expected >=70 libraries in corpus DB, got ${libCount}`);
+    assert.ok(libCount >= 100, `Expected >=100 libraries in corpus DB, got ${libCount}`);
     const licenses = db.prepare("SELECT DISTINCT license FROM libraries").all() as Array<{ license: string }>;
     for (const { license } of licenses) {
       assert.match(license, /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0)$/, `Non-permissive license: ${license}`);
