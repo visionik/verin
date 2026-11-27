@@ -119,6 +119,7 @@ class LlvmFnBuilder {
   private viewIdByName: Map<string, number>;
   private defaultDoneId: number;
   private loopExitLabels: string[] = [];
+  private aliasedLocals = new Set<string>();
 
   constructor(
     ir: IrModule,
@@ -176,6 +177,16 @@ class LlvmFnBuilder {
   ): void {
     this.localSlots.clear();
     this.numericLocalNames.clear();
+    this.aliasedLocals.clear();
+    const scanAliases = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign" && s.op === "=" && s.value.kind === "ident" && s.value.name !== s.name) {
+          this.aliasedLocals.add(s.value.name);
+        } else if (s.kind === "if") { scanAliases(s.thenBranch); scanAliases(s.elseBranch); }
+        else if (s.kind === "for") { scanAliases(s.body); }
+      }
+    };
+    scanAliases(stmts);
     const paramNames = paramRegs.map((p) => p.name);
     const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn);
     for (const p of paramRegs) {
@@ -201,6 +212,7 @@ class LlvmFnBuilder {
   clearLocals(): void {
     this.localSlots.clear();
     this.numericLocalNames.clear();
+    this.aliasedLocals.clear();
   }
 
   private lookupDurable(name: string): IrFieldSlot | undefined {
@@ -419,9 +431,35 @@ class LlvmFnBuilder {
           this.emit(`${d} = call double @ss_to_int(i64 ${v})`);
           return d;
         }
-        // Hardware LLVM math intrinsics (zero SsList allocation, single SSE/AVX instruction!)
+        if (expr.callee.kind === "ident" && expr.callee.name === "float" && expr.args.length >= 1) {
+          const v = this.emitExpr(expr.args[0]);
+          const d = this.fresh("d");
+          this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
+          return d;
+        }
+        // Hardware LLVM math intrinsics (zero SsList allocation, single SSE/AVX/ALU instruction!)
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
           const fn = expr.callee.prop;
+          if ((fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr") && expr.args.length === 2) {
+            const a = this.emitI32Expr(expr.args[0]);
+            const b = this.emitI32Expr(expr.args[1]);
+            const r = this.fresh("bw");
+            const d = this.fresh("bwd");
+            if (fn === "bxor") this.emit(`${r} = xor i32 ${a}, ${b}`);
+            else if (fn === "band") this.emit(`${r} = and i32 ${a}, ${b}`);
+            else if (fn === "bor") this.emit(`${r} = or i32 ${a}, ${b}`);
+            else if (fn === "bshl") {
+              const sh = this.fresh("sh");
+              this.emit(`${sh} = and i32 ${b}, 31`);
+              this.emit(`${r} = shl i32 ${a}, ${sh}`);
+            } else {
+              const sh = this.fresh("sh");
+              this.emit(`${sh} = and i32 ${b}, 31`);
+              this.emit(`${r} = lshr i32 ${a}, ${sh}`);
+            }
+            this.emit(`${d} = uitofp i32 ${r} to double`);
+            return d;
+          }
           if (fn === "abs" && expr.args.length === 1) {
             const a = this.emitNumExpr(expr.args[0]);
             const r = this.fresh("mabs");
@@ -1071,6 +1109,22 @@ class LlvmFnBuilder {
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
         return b;
       }
+      if (name === "float" && expr.args.length >= 1) {
+        const v = this.emitExpr(expr.args[0]);
+        const d = this.fresh("d");
+        const b = this.fresh("b");
+        this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (name === "bool" && expr.args.length >= 1) {
+        const v = this.emitExpr(expr.args[0]);
+        const t = this.fresh("bt");
+        const c = this.fresh("bc");
+        this.emit(`${t} = call i32 @ss_is_truthy(i64 ${v})`);
+        this.emit(`${c} = icmp ne i32 ${t}, 0`);
+        return this.emitBoxBool(c);
+      }
       if (name === "str" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
         const r = this.fresh("s");
@@ -1194,7 +1248,7 @@ class LlvmFnBuilder {
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
         return b;
       }
-      if ((fn === "pow" || fn === "min" || fn === "max") && expr.args.length === 2) {
+      if ((fn === "pow" || fn === "min" || fn === "max" || fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr") && expr.args.length === 2) {
         const d = this.emitNumExpr(expr);
         const b = this.fresh("mb");
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
@@ -1770,6 +1824,27 @@ class LlvmFnBuilder {
             }
           } else {
             if (stmt.op === "=") {
+              // O(1) CoW in-place local list append for `xs = [...xs, a, ...]`!
+              if (
+                !this.aliasedLocals.has(stmt.name) &&
+                stmt.value.kind === "list" &&
+                stmt.value.items.length >= 2 &&
+                stmt.value.items[0].kind === "spread" &&
+                stmt.value.items[0].expr.kind === "ident" &&
+                stmt.value.items[0].expr.name === stmt.name &&
+                stmt.value.items.slice(1).every((it) => it.kind !== "spread")
+              ) {
+                let cur = this.fresh("lc");
+                this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
+                for (let k = 1; k < stmt.value.items.length; k++) {
+                  const it = this.emitExpr(stmt.value.items[k]);
+                  const nxt = this.fresh("lp");
+                  this.emit(`${nxt} = call i64 @ss_list_append_local(ptr %m, i64 ${cur}, i64 ${it})`);
+                  cur = nxt;
+                }
+                this.emit(`store i64 ${cur}, ptr ${loc.ptr}, align 8`);
+                return;
+              }
               const v = this.emitExpr(stmt.value);
               this.emit(`store i64 ${v}, ptr ${loc.ptr}, align 8`);
             } else {
@@ -2644,6 +2719,7 @@ entry:
     `declare double @ss_to_int(i64)`,
     `declare i64 @ss_list_new(ptr)`,
     `declare i64 @ss_list_push(ptr, i64, i64)`,
+    `declare i64 @ss_list_append_local(ptr, i64, i64)`,
     `declare i64 @ss_list_extend(ptr, i64, i64)`,
     `declare i64 @ss_list_slice(ptr, i64, i32)`,
     `declare i32 @ss_is_list(i64)`,

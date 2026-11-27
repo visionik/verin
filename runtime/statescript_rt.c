@@ -918,8 +918,34 @@ SsVal ss_list_push(SsRtHeader* h, SsVal lv, SsVal item) {
     l->items = nitems;
     l->cap = ncap;
   }
-  l->items[l->len++] = (l->flags & SS_STR_ARENA) ? item : ss_promote(h, item);
+  SsVal stored = (l->flags & SS_STR_ARENA) ? item : ss_promote(h, item);
+  l->items[l->len++] = stored;
+  if (ss_is_list_v(stored) && (ss_as_list(stored)->flags & SS_STR_ARENA)) ss_as_list(stored)->rc++;
+  else if (ss_is_rec_v(stored) && (ss_as_rec(stored)->flags & SS_STR_ARENA)) ss_as_rec(stored)->rc++;
   return lv;
+}
+
+SsVal ss_list_append_local(SsRtHeader* h, SsVal lv, SsVal item) {
+  if (__builtin_expect(ss_is_list_v(lv), 1)) {
+    SsList* l = ss_as_list(lv);
+    if (__builtin_expect(l->rc == 1 && (l->flags & SS_STR_ARENA), 1)) {
+      return ss_list_push(h, lv, item);
+    }
+    SsVal nl = ss_list_new(h);
+    SsList* dl = ss_as_list(nl);
+    uint32_t need = l->len + 1u;
+    if (need > dl->cap) {
+      uint32_t ncap = 8u;
+      while (ncap < need) ncap *= 2u;
+      dl->items = (SsVal*)ss_arena_alloc(&h->arena, sizeof(SsVal) * ncap);
+      dl->cap = ncap;
+    }
+    if (l->len > 0) memcpy(dl->items, l->items, sizeof(SsVal) * l->len);
+    dl->len = l->len;
+    return ss_list_push(h, nl, item);
+  }
+  SsVal nl = ss_list_new(h);
+  return ss_list_push(h, nl, item);
 }
 
 SsVal ss_list_extend(SsRtHeader* h, SsVal lv, SsVal src) {
@@ -1919,6 +1945,8 @@ SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal targe
   if (fn_len == 3 && memcmp(fn, "len", 3) == 0) return ss_box_f64((double)ss_val_len(target));
   if (fn_len == 3 && memcmp(fn, "has", 3) == 0) return ss_val_has(h, target, a0) ? SS_TRUE : SS_FALSE;
   if (fn_len == 3 && memcmp(fn, "int", 3) == 0) return ss_box_f64(ss_to_int(target));
+  if (fn_len == 5 && memcmp(fn, "float", 5) == 0) return ss_box_f64(ss_unbox_f64(target));
+  if (fn_len == 4 && memcmp(fn, "bool", 4) == 0) return ss_is_truthy(target) ? SS_TRUE : SS_FALSE;
   if (fn_len == 3 && memcmp(fn, "str", 3) == 0) return ss_to_str(h, target);
   if (fn_len == 4 && memcmp(fn, "fail", 4) == 0) {
     SsVal r = ss_rec_new(h);
@@ -1990,7 +2018,7 @@ static SsRtExtra* ss_extra(SsRtHeader* h) {
 
 static inline uint32_t rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
 
-void ss_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]) {
+static void ss_sha256_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
   static const uint32_t K[64] = {
     0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
     0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
@@ -2036,11 +2064,47 @@ void ss_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]) {
     H[0]+=a; H[1]+=b; H[2]+=c; H[3]+=d; H[4]+=e; H[5]+=f; H[6]+=g; H[7]+=hh;
   }
   if (msg != stack_msg) free(msg);
-  static const char HX[] = "0123456789abcdef";
   for (int i = 0; i < 8; i++) {
-    for (int j = 0; j < 8; j++) out_hex[i*8 + j] = HX[(H[i] >> (28 - j*4)) & 0xf];
+    out[i*4 + 0] = (uint8_t)(H[i] >> 24);
+    out[i*4 + 1] = (uint8_t)(H[i] >> 16);
+    out[i*4 + 2] = (uint8_t)(H[i] >> 8);
+    out[i*4 + 3] = (uint8_t)(H[i]);
+  }
+}
+
+void ss_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]) {
+  uint8_t digest[32];
+  ss_sha256_raw(data, len, digest);
+  static const char HX[] = "0123456789abcdef";
+  for (int i = 0; i < 32; i++) {
+    out_hex[i*2] = HX[digest[i] >> 4];
+    out_hex[i*2 + 1] = HX[digest[i] & 0xf];
   }
   out_hex[64] = '\0';
+}
+
+static void ss_hmac_sha256_hex(const uint8_t* key, size_t key_len, const uint8_t* msg, size_t msg_len, char out_hex[65]) {
+  uint8_t kblock[64];
+  memset(kblock, 0, 64);
+  if (key_len > 64) ss_sha256_raw(key, key_len, kblock);
+  else if (key_len > 0) memcpy(kblock, key, key_len);
+
+  uint8_t ipad[64], opad[64];
+  for (int i = 0; i < 64; i++) { ipad[i] = kblock[i] ^ 0x36; opad[i] = kblock[i] ^ 0x5c; }
+
+  uint8_t stack_in[320];
+  size_t in_len = 64u + msg_len;
+  uint8_t* in_buf = in_len <= sizeof(stack_in) ? stack_in : (uint8_t*)malloc(in_len);
+  memcpy(in_buf, ipad, 64);
+  if (msg_len > 0) memcpy(in_buf + 64, msg, msg_len);
+  uint8_t inner[32];
+  ss_sha256_raw(in_buf, in_len, inner);
+  if (in_buf != stack_in) free(in_buf);
+
+  uint8_t out_buf[96];
+  memcpy(out_buf, opad, 64);
+  memcpy(out_buf + 64, inner, 32);
+  ss_sha256_hex(out_buf, 96, out_hex);
 }
 
 void ss_journal_append(SsRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id) {
@@ -2293,6 +2357,37 @@ static SsVal ss_base64_encode(SsRtHeader* h, SsStr* s) {
   return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, o, SS_STR_ASCII));
 }
 
+static int b64_val(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+' || c == '-') return 62;
+  if (c == '/' || c == '_') return 63;
+  return -1;
+}
+
+static SsVal ss_base64_decode(SsRtHeader* h, SsStr* s) {
+  uint32_t max_len = (s->len / 4u + 1u) * 3u;
+  char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)max_len + 1u);
+  uint32_t o = 0;
+  uint32_t val = 0;
+  int bits = -8;
+  for (uint32_t i = 0; i < s->len; i++) {
+    unsigned char ch = (unsigned char)s->ptr[i];
+    if (ch == '=') break;
+    int d = b64_val(ch);
+    if (d < 0) continue;
+    val = (val << 6) | (uint32_t)d;
+    bits += 6;
+    if (bits >= 0) {
+      buf[o++] = (char)((val >> bits) & 0xffu);
+      bits -= 8;
+    }
+  }
+  buf[o] = '\0';
+  return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, o, is_all_ascii(buf, o) ? SS_STR_ASCII : 0u));
+}
+
 SsVal ss_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, SsVal args_list) {
   SsList* args = ss_is_list_v(args_list) ? ss_as_list(args_list) : NULL;
   uint32_t n = args ? args->len : 0;
@@ -2350,6 +2445,16 @@ SsVal ss_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn
     }
     if (fn_len == 12 && memcmp(fn, "base64Encode", 12) == 0) {
       return ss_base64_encode(h, ss_val_to_sstr(h, a0));
+    }
+    if (fn_len == 12 && memcmp(fn, "base64Decode", 12) == 0) {
+      return ss_base64_decode(h, ss_val_to_sstr(h, a0));
+    }
+    if (fn_len == 10 && memcmp(fn, "hmacSha256", 10) == 0) {
+      SsStr* sk = ss_val_to_sstr(h, a0);
+      SsStr* sm = ss_val_to_sstr(h, a1);
+      char hex[65];
+      ss_hmac_sha256_hex((const uint8_t*)sk->ptr, sk->len, (const uint8_t*)sm->ptr, sm->len, hex);
+      return ss_tag_ptr(SS_TAG_STR, ss_str_copy_arena(h, hex, 64));
     }
   }
   if (ns_len == 4 && memcmp(ns, "json", 4) == 0) {

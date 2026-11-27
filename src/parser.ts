@@ -137,6 +137,7 @@ class Parser {
   private pos = 0;
   private disallowArrowLambda = false;
 
+  private inTestBlock = false;
   constructor(tokens: Token[]) {
     this.tokens = tokens;
   }
@@ -342,7 +343,14 @@ class Parser {
         pendingDoc = undefined;
         const span = this.advance().span;
         const name = this.expect("string").value;
-        const body = this.parseBlock();
+        const prevTest = this.inTestBlock;
+        this.inTestBlock = true;
+        let body: Stmt[];
+        try {
+          body = this.parseBlock();
+        } finally {
+          this.inTestBlock = prevTest;
+        }
         prog.tests.push({ name, body, span });
       } else if (this.isKeyword("initial") && this.peek(1).kind === ":") {
         pendingDoc = undefined;
@@ -1720,7 +1728,7 @@ class Parser {
       return this.parseMatch();
     }
 
-    if (this.isKeyword("start")) {
+    if (this.inTestBlock && this.isKeyword("start")) {
       this.advance();
       let target: string | undefined;
       let inputs: Expr | undefined;
@@ -2066,15 +2074,37 @@ function parseInterpolatedString(raw: string, unescape: boolean): StringPart[] {
     if (unescape && ch === "\\" && i + 1 < raw.length) {
       const next = raw[i + 1];
       switch (next) {
-        case "n": textBuf += "\n"; break;
-        case "t": textBuf += "\t"; break;
-        case "r": textBuf += "\r"; break;
-        case "\\": textBuf += "\\"; break;
-        case '"': textBuf += '"'; break;
-        case "$": textBuf += "$"; break;
-        default: textBuf += next; break;
+        case "n": textBuf += "\n"; i += 2; break;
+        case "t": textBuf += "\t"; i += 2; break;
+        case "r": textBuf += "\r"; i += 2; break;
+        case "0": textBuf += "\0"; i += 2; break;
+        case "x": {
+          const hx = raw.slice(i + 2, i + 4);
+          if (/^[0-9a-fA-F]{2}$/.test(hx)) {
+            textBuf += String.fromCharCode(parseInt(hx, 16));
+            i += 4;
+          } else {
+            textBuf += next;
+            i += 2;
+          }
+          break;
+        }
+        case "u": {
+          const hx = raw.slice(i + 2, i + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(hx)) {
+            textBuf += String.fromCharCode(parseInt(hx, 16));
+            i += 6;
+          } else {
+            textBuf += next;
+            i += 2;
+          }
+          break;
+        }
+        case "\\": textBuf += "\\"; i += 2; break;
+        case '"': textBuf += '"'; i += 2; break;
+        case "$": textBuf += "$"; i += 2; break;
+        default: textBuf += next; i += 2; break;
       }
-      i += 2;
       continue;
     }
 

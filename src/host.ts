@@ -1901,6 +1901,11 @@ function createRuntime(
       if (fn === "min") return Math.min(...args.map(Number));
       if (fn === "max") return Math.max(...args.map(Number));
       if (fn === "pow") return Math.pow(Number(args[0]), Number(args[1]));
+      if (fn === "bxor") return ((Number(args[0]) | 0) ^ (Number(args[1]) | 0)) >>> 0;
+      if (fn === "band") return ((Number(args[0]) | 0) & (Number(args[1]) | 0)) >>> 0;
+      if (fn === "bor") return ((Number(args[0]) | 0) | (Number(args[1]) | 0)) >>> 0;
+      if (fn === "bshl") return ((Number(args[0]) | 0) << (Number(args[1]) & 31)) >>> 0;
+      if (fn === "bshr") return ((Number(args[0]) >>> 0) >>> (Number(args[1]) & 31)) >>> 0;
     }
 
     if (ns === "stream") {

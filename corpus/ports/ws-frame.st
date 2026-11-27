@@ -76,7 +76,7 @@ fn decode_one_frame(bytes: list, limit: int): record {
     for i in 0..plen {
       r = i % 4
       mk = r == 0 ? m0 : (r == 1 ? m1 : (r == 2 ? m2 : m3))
-      payload = [...payload, xor_byte(int(bytes[pstart + i]), mk)]
+      payload = [...payload, math.bxor(int(bytes[pstart + i]), mk)]
     }
   } else {
     for i in 0..plen {

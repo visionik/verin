@@ -36,11 +36,12 @@ const EXPECTED_SLUGS = [
   "memcached-proto",
 ];
 
-test("1. All 15 new corpus ports compile cleanly to WASM and valid LLVM IR", () => {
+test("1. All corpus ports compile cleanly to WASM and valid LLVM IR", () => {
   const files = readdirSync(CORPUS_PORTS).filter((f) => f.endsWith(".st")).sort();
-  assert.equal(files.length, EXPECTED_SLUGS.length);
-  for (const slug of EXPECTED_SLUGS) {
-    const src = readFileSync(join(CORPUS_PORTS, `${slug}.st`), "utf8");
+  assert.ok(files.length >= 40, `Expected >=40 corpus ports, got ${files.length}`);
+  for (const file of files) {
+    const slug = file.slice(0, -3);
+    const src = readFileSync(join(CORPUS_PORTS, file), "utf8");
     const { wasm, checked } = compile(src, { baseDir: CORPUS_PORTS });
     assert.ok(wasm.length > 500, `${slug}: expected non-trivial wasm binary`);
     const ll = emitLlvm(checked, { mode: "fast" });
@@ -151,16 +152,44 @@ test("2. Corpus WASM parity, security bug-fixes, and native `break` verification
   assert.equal(mc.step({ name: "feed", args: ["set k 0 0 2\r\n10\r\n"] }).emits[0].args[0], "STORED\r\n");
   assert.equal(mc.step({ name: "feed", args: ["decr k 50\r\n"] }).emits[0].args[0], "0\r\n");
   assert.equal(mc.step({ name: "feed", args: ["delete k\r\n"] }).emits[0].args[0], "DELETED\r\n");
+
+  // Batches 4-8 security & protocol spot-checks
+  const be = load("brace-expansion");
+  assert.deepEqual(be.view("expand", "a/{b,c}/{1..2}.ts"), ["a/b/1.ts", "a/b/2.ts", "a/c/1.ts", "a/c/2.ts"]);
+  const jwt = load("jwt-lite");
+  const tok = jwt.view("sign", { sub: "42" }, "secret");
+  assert.equal(jwt.view("verify", tok, "secret").ok, true);
+  assert.equal(jwt.view("verify", tok, "wrong").ok, false);
+  const ip = load("cidr-ip");
+  assert.equal(ip.view("is_private", "0177.0.0.1"), false); // CVE octal rejected
+  assert.equal(ip.view("contains", "10.0.0.0/8", "10.20.30.40"), true);
+  const stp = load("stomp-parser");
+  assert.equal(stp.step({ name: "feed", args: ["SEND\ndestination:/q/a\n\nhi\u0000"] }).emits[0].args[0], "SEND");
+  const raft = load("raft-election", { cluster_size: 5 });
+  raft.step({ name: "election_timeout" });
+  raft.step({ name: "vote_response", args: [1, true] });
+  const rLead = raft.step({ name: "vote_response", args: [1, true] });
+  assert.equal(rLead.emits[0].port, "became_leader");
+  assert.equal(raft.view("status").votes, 3);
+  const ansi = load("ansi-strip");
+  assert.equal(ansi.view("strip", "\u001b[31mred\u001b[0m"), "red");
+  const irc = load("irc-parser");
+  assert.equal(irc.view("parse", "@color=#fff :nick!u@h PRIVMSG #a :hi").command, "PRIVMSG");
+  const bf = load("bloom-filter", { num_bits: 256, num_hashes: 4 });
+  bf.step({ name: "add", args: ["statescript"] });
+  assert.equal(bf.view("might_contain", "statescript"), true);
+  const rpc = load("jsonrpc2");
+  assert.equal(rpc.view("parse", '{"jsonrpc":"2.0","id":1,"method":"ping"}').type, "request");
 });
 
-test("3. Corpus SQLite database (benchmarks.sqlite) contains >=25 permissive libraries with 3-way metrics", () => {
+test("3. Corpus SQLite database (benchmarks.sqlite) contains >=50 permissive libraries with 3-way metrics", () => {
   assert.ok(existsSync(DB_PATH), "corpus/benchmarks.sqlite must exist");
   const db = new DatabaseSync(DB_PATH, { readOnly: true });
   try {
     const integrity = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
     assert.equal(integrity.integrity_check, "ok");
     const libCount = (db.prepare("SELECT COUNT(*) AS n FROM libraries").get() as { n: number }).n;
-    assert.ok(libCount >= 25, `Expected >=25 libraries in corpus DB, got ${libCount}`);
+    assert.ok(libCount >= 50, `Expected >=50 libraries in corpus DB, got ${libCount}`);
     const licenses = db.prepare("SELECT DISTINCT license FROM libraries").all() as Array<{ license: string }>;
     for (const { license } of licenses) {
       assert.match(license, /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0)$/, `Non-permissive license: ${license}`);

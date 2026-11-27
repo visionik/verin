@@ -232,6 +232,7 @@ SsVal ss_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn
 /* Lists & Records (CoW open-addressed hash maps) */
 SsVal ss_list_new(SsRtHeader* h);
 SsVal ss_list_push(SsRtHeader* h, SsVal list, SsVal item);
+SsVal ss_list_append_local(SsRtHeader* h, SsVal list, SsVal item);
 SsVal ss_list_extend(SsRtHeader* h, SsVal list, SsVal src);
 SsVal ss_list_slice(SsRtHeader* h, SsVal list, int32_t start);
 int32_t ss_is_list(SsVal v);
