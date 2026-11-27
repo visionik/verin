@@ -105,7 +105,11 @@
   - Emit a clear parser error with a fix hint if someone writes `->` for a value/block arm in `match target` (`"Use '=>' for match arms; '->' is reserved for state transitions"`).
   - Update `test/v06-target-and-wasm.test.ts`, `docs/v0.6-targets-and-inline-wasm.md`, and `docs/statescript-intro.md` to use `=>` in `match target`.
 
-- [ ] **v0.7 Foundation — 64-bit NaN-boxed `SsVal` (`i64`) in `src/wasm-emit.ts` for a 100% Pure-WASM Runtime:**
-  - Switch `src/wasm-emit.ts` from 32-bit JS handle indices (`i32` into `host.ts`'s `handles[]` table + 81 JS `env.*` imports) to **64-bit NaN-boxed `SsVal` (`i64`)** matching the exact ABI of `src/llvm-emit.ts` and the precompiled `runtime/statescript_rt.wasm` (`SsStr`, `SsList`, `SsRec`, `SsStruct`, `SsTypedBuf`, `SsCursor`, `SsRtHeader`, arena + freelist allocator).
-  - User `.st` compiles in **~5 ms with zero external toolchain (`clang` not required)** into a tiny **~3–8 KB** `.wasm` that imports `memory` and `ss_*` directly from the precompiled `runtime/statescript_rt.wasm`.
-  - Eliminates all inner-loop WASM ↔ JS boundary crossings (WASM-to-WASM direct calls share linear memory at native speed in V8, SpiderMonkey, and Wasmtime), leaving JS imports only for real I/O capabilities (`fs`, `web`, `sh`, `sql`, `clock`, `rand`, `regex`).
+- [ ] **v0.7 Architecture Decision — Single C11 Runtime (`statescript_rt.c` + `statescript_s2_rt.inc`) + 64-bit NaN-boxed `SsVal` (`i64`) in `src/wasm-emit.ts`:**
+  - **Decision:** Use the single zero-dependency C11 runtime compiled to **both** native targets (via Clang ThinLTO) **and** precompiled `runtime/statescript_rt.wasm` (`206 KB`, built via `scripts/build-wasm-rt.sh`) instead of hand-writing a separate pure-WASM stdlib/crypto runtime or duplicating runtime logic in TypeScript (`host.ts` / `s2-stdlib.ts`).
+  - **Proven baseline (208/208 corpus ports, commit `9877620`):** Precompiled `statescript_rt.wasm` delivers **2.51× median / 3.48× mean / 56.9× peak** speedup over JS-host WASM (`13/208` beating V8 outright, `91/208` within 5× of V8, `7.6 KB` avg user `.wasm`), while LLVM Native beats V8 on **145/208** libraries (`1.66×` median in `raw`, `343 ms` warm ThinLTO build).
+  - **Next step (v0.7):** Switch `src/wasm-emit.ts` from 32-bit JS handle indices (`i32` into `host.ts`'s `handles[]` + 81 JS `env.*` imports) to **64-bit NaN-boxed `SsVal` (`i64`)** matching `src/llvm-emit.ts` and `runtime/statescript_rt.wasm`.
+  - **Resulting end-state:**
+    - End users get **~5 ms, zero-toolchain** `.st → ~5 KB .wasm` compilation (browser, edge, Node, Wasmtime) importing `memory` and `ss_*` directly from shipped `runtime/statescript_rt.wasm` (zero inner-loop JS crossings; JS imports only for real I/O capabilities `fs`/`web`/`sh`/`sql`/`clock`/`rand`/`regex`).
+    - Release builds with `clang` get **343 ms cached ThinLTO** native binaries (full CPU ISA / AVX / AES-NI) or optional single-file dead-stripped `.wasm`.
+    - Deletes ~3,000+ lines of duplicated JS pure-runtime code in `host.ts` / `s2-stdlib.ts` with 100% bit-for-bit parity between WASM and Native forever.
