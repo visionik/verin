@@ -1655,7 +1655,7 @@ function createRuntime(
       const ns = readMemStr(nsPtr, nsLen);
       const fn = readMemStr(fnPtr, fnLen);
       const args = (deref(argsH) as any[]) ?? [];
-      if (!["pipe", "method", "builtin", "telemetry", "json", "data", "math", "parse"].includes(ns)) {
+      if (!["pipe", "method", "builtin", "telemetry", "json", "data", "math", "parse", "str"].includes(ns)) {
         callsUsed++;
         if (callsUsed > callLimit) {
           const msg = `Call budget exceeded in 'within' block (${callsUsed} > ${callLimit})`;
@@ -2152,8 +2152,26 @@ function createRuntime(
       return { ok: true, ...r.fields, matched: r.matched, consumed: r.consumed, rest: text.slice(r.consumed) };
     }
 
+    if (ns === "str") {
+      if (fn === "builder") return { __ssStrBuf: true, parts: [] as string[] };
+      if (fn === "from.utf8" || fn === "from.ascii") {
+        const b = args[0];
+        if (b instanceof Uint8Array) return new TextDecoder("utf-8").decode(b);
+        if (Array.isArray(b)) return String.fromCharCode(...b.map((x) => Number(x) & 0xff));
+        return toText(b);
+      }
+    }
+
     if (ns === "pipe" || ns === "method" || ns === "builtin") {
       const target = args[0];
+      if (target && typeof target === "object" && (target as any).__ssStrBuf) {
+        const parts = (target as { parts: string[] }).parts;
+        if (fn === "push") { parts.push(toText(args[1] ?? "")); return target; }
+        if (fn === "push.byte") { parts.push(String.fromCharCode(Number(args[1] ?? 0) & 0xff)); return target; }
+        if (fn === "push.int") { parts.push(String(Math.trunc(Number(args[1] ?? 0)))); return target; }
+        if (fn === "push.hex") { parts.push((Math.trunc(Number(args[1] ?? 0)) >>> 0).toString(16)); return target; }
+        if (fn === "str") { return parts.join(""); }
+      }
       // Support piping directly into a variable holding a StreamTap (e.g. `fs.read.stream(...) | hasher`)!
       if (ns === "pipe") {
         const bound = curLocals().get(fn) ?? snapshot.stateVars[fn] ?? snapshot.rootVars[fn];
@@ -2227,13 +2245,20 @@ function createRuntime(
             return Object.prototype.hasOwnProperty.call(target, String(args[1] ?? ""));
           }
           return toText(target).includes(String(args[1] ?? ""));
-        case "indexOf": {
+        case "indexOf":
+        case "find": {
           const s = toText(target);
           const sub = String(args[1] ?? "");
           const from = args[2] !== undefined ? Number(args[2]) : 0;
           return s.indexOf(sub, from);
         }
-        case "charCode": {
+        case "find.last": {
+          const s = toText(target);
+          const sub = String(args[1] ?? "");
+          return s.lastIndexOf(sub);
+        }
+        case "charCode":
+        case "byte": {
           const s = toText(target);
           const idx = Number(args[1] ?? 0);
           return idx >= 0 && idx < s.length ? s.charCodeAt(idx) : -1;
@@ -2244,10 +2269,59 @@ function createRuntime(
           return new RegExp(pat).test(s);
         }
         case "isInt":
+        case "is.int":
           return /^-?\d+$/.test(toText(target));
+        case "is.empty":
+          return toText(target).length === 0;
+        case "is.blank":
+          return /^[ \t\n\r]*$/.test(toText(target));
+        case "is.ascii": {
+          const s = toText(target);
+          for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) > 127) return false;
+          return true;
+        }
+        case "eq.nocase":
+          return toText(target).toLowerCase() === toText(args[1] ?? "").toLowerCase();
+        case "trim.start":
+          return toText(target).replace(/^[ \t\n\r]+/, "");
+        case "trim.end":
+          return toText(target).replace(/[ \t\n\r]+$/, "");
+        case "strip.prefix": {
+          const s = toText(target);
+          const p = String(args[1] ?? "");
+          return s.startsWith(p) ? s.slice(p.length) : null;
+        }
+        case "strip.suffix": {
+          const s = toText(target);
+          const suf = String(args[1] ?? "");
+          return s.endsWith(suf) ? s.slice(0, s.length - suf.length) : null;
+        }
+        case "parse.i64": {
+          const s = toText(target);
+          if (!/^[+-]?\d+$/.test(s)) return null;
+          return Number(s);
+        }
+        case "parse.u64": {
+          const s = toText(target);
+          if (!/^\d+$/.test(s)) return null;
+          return Number(s);
+        }
+        case "parse.f64": {
+          const s = toText(target);
+          if (!s.length || /^\s|\s$/.test(s)) return null;
+          const v = Number(s);
+          return Number.isFinite(v) ? v : null;
+        }
+        case "parse.hex": {
+          const s = toText(target).replace(/^0[xX]/, "");
+          if (!/^[0-9A-Fa-f]+$/.test(s)) return null;
+          return parseInt(s, 16);
+        }
         case "uriEncode":
+        case "uri.encode":
           return encodeURIComponent(toText(target));
-        case "uriDecode": {
+        case "uriDecode":
+        case "uri.decode": {
           const s = toText(target);
           try { return decodeURIComponent(s); } catch { return s; }
         }
@@ -2297,14 +2371,34 @@ function createRuntime(
         case "upper":
           return toText(target).toUpperCase();
         case "int":
+        case "i64":
           return Math.trunc(Number(target) || 0);
-        case "float": {
+        case "i8":
+          return ((Math.trunc(Number(target) || 0) << 24) >> 24);
+        case "u8":
+          return (Math.trunc(Number(target) || 0) & 0xff);
+        case "i16":
+          return ((Math.trunc(Number(target) || 0) << 16) >> 16);
+        case "u16":
+          return (Math.trunc(Number(target) || 0) & 0xffff);
+        case "i32":
+          return (Math.trunc(Number(target) || 0) | 0);
+        case "u32":
+          return (Math.trunc(Number(target) || 0) >>> 0);
+        case "u64": {
+          const n = Math.trunc(Number(target) || 0);
+          return n < 0 ? 0 : n;
+        }
+        case "float":
+        case "f32":
+        case "f64": {
           const n = Number(target);
           return Number.isFinite(n) ? n : 0;
         }
         case "bool":
           return Boolean(target);
         case "type_of":
+        case "type":
           if (target === null || target === undefined) return "null";
           if (typeof target === "boolean") return "bool";
           if (typeof target === "number") return "number";

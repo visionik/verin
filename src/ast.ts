@@ -325,7 +325,7 @@ export interface TransitionTarget {
 }
 
 export type Stmt =
-  | { kind: "assign"; name: string; op: "=" | "+=" | "-="; value: Expr; span: Span }
+  | { kind: "assign"; name: string; typeName?: string; op: "=" | "+=" | "-="; value: Expr; span: Span }
   | { kind: "var"; decl: VarDecl; span: Span }
   | { kind: "transition"; target: TransitionTarget; span: Span }
   | {

@@ -1,5 +1,7 @@
 # StateScript Language Specification (v0.1 Draft)
 
+> **v0.5 High-Performance Systems Primitives:** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for scalar integer/float types (`i8..u64`, `f32`, `f64`), pipeable bitwise/wrapping/clamping ops, contiguous typed arrays & `bytes`, nominal `struct`/`enum`, zero-underscore `str` + `str.builder()`, `Cursor`, and `repeat until cond limit N`.
+
 ## 1. Design Principles
 1. **Great for agents** — minimal syntax, strong Python/JS/Shell priors, explicit `return` vs. silent host-held bindings.
 2. **Context-reducing data ops** — unified `|` structured pipelines with `.` implicit subject.

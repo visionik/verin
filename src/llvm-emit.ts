@@ -236,6 +236,125 @@ class LlvmFnBuilder {
     this.aliasedLocals.clear();
   }
 
+  private numPipeSubjects: string[] = [];
+
+  private emitExprAsU32(e: Expr): string {
+    const da = this.emitNumExpr(e);
+    const a64 = this.fresh("a64");
+    const a32 = this.fresh("a32");
+    this.emit(`${a64} = fptosi double ${da} to i64`);
+    this.emit(`${a32} = trunc i64 ${a64} to i32`);
+    return a32;
+  }
+
+  private emitBitwiseOpLlvm(op: string, emitA: () => string, emitB?: () => string): string | null {
+    const isBin = ["band", "bor", "bxor", "shl", "bshl", "shr", "bshr", "rotl", "rotr", "imul", "uadd",
+      "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(op);
+    if (isBin && emitB) {
+      const a = emitA();
+      const b = emitB();
+      const r = this.fresh("bw");
+      const d = this.fresh("bwd");
+      if (op === "band") this.emit(`${r} = and i32 ${a}, ${b}`);
+      else if (op === "bor") this.emit(`${r} = or i32 ${a}, ${b}`);
+      else if (op === "bxor") this.emit(`${r} = xor i32 ${a}, ${b}`);
+      else if (op === "shl" || op === "bshl") {
+        const sh = this.fresh("sh");
+        this.emit(`${sh} = and i32 ${b}, 31`);
+        this.emit(`${r} = shl i32 ${a}, ${sh}`);
+      } else if (op === "shr" || op === "bshr") {
+        const sh = this.fresh("sh");
+        this.emit(`${sh} = and i32 ${b}, 31`);
+        this.emit(`${r} = lshr i32 ${a}, ${sh}`);
+      } else if (op === "rotl") {
+        this.emit(`${r} = call i32 @llvm.fshl.i32(i32 ${a}, i32 ${a}, i32 ${b})`);
+      } else if (op === "rotr") {
+        this.emit(`${r} = call i32 @llvm.fshr.i32(i32 ${a}, i32 ${a}, i32 ${b})`);
+      } else if (op === "imul" || op === "wrap.mul") {
+        this.emit(`${r} = mul i32 ${a}, ${b}`);
+      } else if (op === "uadd" || op === "wrap.add") {
+        this.emit(`${r} = add i32 ${a}, ${b}`);
+      } else if (op === "wrap.sub") {
+        this.emit(`${r} = sub i32 ${a}, ${b}`);
+      } else if (op === "clamp.add") {
+        this.emit(`${r} = call i32 @llvm.uadd.sat.i32(i32 ${a}, i32 ${b})`);
+      } else if (op === "clamp.sub") {
+        this.emit(`${r} = call i32 @llvm.usub.sat.i32(i32 ${a}, i32 ${b})`);
+      }
+      this.emit(`${d} = uitofp i32 ${r} to double`);
+      return d;
+    }
+    if (["bnot", "popcnt", "clz", "ctz", "bswap"].includes(op)) {
+      const a = emitA();
+      const r = this.fresh("bw");
+      const d = this.fresh("bwd");
+      if (op === "bnot") this.emit(`${r} = xor i32 ${a}, -1`);
+      else if (op === "popcnt") this.emit(`${r} = call i32 @llvm.ctpop.i32(i32 ${a})`);
+      else if (op === "clz") this.emit(`${r} = call i32 @llvm.ctlz.i32(i32 ${a}, i1 false)`);
+      else if (op === "ctz") this.emit(`${r} = call i32 @llvm.cttz.i32(i32 ${a}, i1 false)`);
+      else this.emit(`${r} = call i32 @llvm.bswap.i32(i32 ${a})`);
+      this.emit(`${d} = uitofp i32 ${r} to double`);
+      return d;
+    }
+    return null;
+  }
+
+  private tryEmitBitwiseCallNum(expr: Extract<Expr, { kind: "call" }>): string | null {
+    if (expr.namedArgs.length > 0) return null;
+    if (expr.callee.kind === "subject_prop") {
+      const subj: Expr = { kind: "subject", span: expr.span };
+      if (expr.args.length === 0) return this.emitBitwiseOpLlvm(expr.callee.prop, () => this.emitExprAsU32(subj));
+      if (expr.args.length === 1) return this.emitBitwiseOpLlvm(expr.callee.prop, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+    }
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "subject_prop" &&
+      (expr.callee.object.prop === "wrap" || expr.callee.object.prop === "clamp") &&
+      expr.args.length === 1
+    ) {
+      const subj: Expr = { kind: "subject", span: expr.span };
+      return this.emitBitwiseOpLlvm(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+    }
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "prop" &&
+      (expr.callee.object.prop === "wrap" || expr.callee.object.prop === "clamp") &&
+      expr.args.length === 1
+    ) {
+      const recv = expr.callee.object.object;
+      return this.emitBitwiseOpLlvm(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+    }
+    if (expr.callee.kind === "prop" && this.isNonCapMethodCall(expr)) {
+      const op = expr.callee.prop;
+      const recv = expr.callee.object;
+      if (expr.args.length === 0) return this.emitBitwiseOpLlvm(op, () => this.emitExprAsU32(recv));
+      if (expr.args.length === 1) return this.emitBitwiseOpLlvm(op, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+    }
+    return null;
+  }
+
+  private tryEmitPipeBitwiseNum(left: Expr, stage: PipeStage): string | null {
+    if (stage.kind !== "verb" || stage.namedArgs.length > 0) return null;
+    const op = stage.name;
+    const isUn = ["bnot", "popcnt", "clz", "ctz", "bswap"].includes(op) && stage.args.length === 0;
+    const isBin = ["band", "bor", "bxor", "shl", "shr", "rotl", "rotr", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(op) && stage.args.length === 1;
+    if (!isUn && !isBin) return null;
+    const subjD = this.emitNumExpr(left);
+    this.numPipeSubjects.push(subjD);
+    const emitSubjU32 = () => {
+      const a64 = this.fresh("ps64");
+      const a32 = this.fresh("ps32");
+      this.emit(`${a64} = fptosi double ${subjD} to i64`);
+      this.emit(`${a32} = trunc i64 ${a64} to i32`);
+      return a32;
+    };
+    const res = isUn
+      ? this.emitBitwiseOpLlvm(op, emitSubjU32)
+      : this.emitBitwiseOpLlvm(op, emitSubjU32, () => this.emitExprAsU32(stage.args[0]));
+    this.numPipeSubjects.pop();
+    return res;
+  }
+
   private lookupDurable(name: string): IrFieldSlot | undefined {
     return (
       this.ir.stateArgFieldByName.get(name) ??
@@ -453,7 +572,46 @@ class LlvmFnBuilder {
           return d;
         }
         break;
-      case "call":
+      case "subject":
+        if (this.numPipeSubjects.length > 0) {
+          return this.numPipeSubjects[this.numPipeSubjects.length - 1];
+        }
+        break;
+      case "pipe": {
+        const bw = this.tryEmitPipeBitwiseNum(expr.left, expr.stage);
+        if (bw !== null) return bw;
+        break;
+      }
+      case "call": {
+        const bw = this.tryEmitBitwiseCallNum(expr);
+        if (bw !== null) return bw;
+        if (
+          expr.callee.kind === "ident" &&
+          expr.args.length >= 1 &&
+          ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"].includes(expr.callee.name)
+        ) {
+          const cn = expr.callee.name;
+          if (cn === "f32" || cn === "f64") return this.emitNumExpr(expr.args[0]);
+          const inner = this.emitNumExpr(expr.args[0]);
+          if (cn === "i64" || cn === "u64") {
+            const d = this.fresh("ti");
+            this.emit(`${d} = call double @llvm.trunc.f64(double ${inner})`);
+            return d;
+          }
+          const a64 = this.fresh("c64");
+          const a32 = this.fresh("c32");
+          this.emit(`${a64} = fptosi double ${inner} to i64`);
+          this.emit(`${a32} = trunc i64 ${a64} to i32`);
+          const res = this.fresh("cm");
+          const d = this.fresh("cd");
+          if (cn === "u8") { this.emit(`${res} = and i32 ${a32}, 255`); this.emit(`${d} = uitofp i32 ${res} to double`); }
+          else if (cn === "u16") { this.emit(`${res} = and i32 ${a32}, 65535`); this.emit(`${d} = uitofp i32 ${res} to double`); }
+          else if (cn === "u32") { this.emit(`${d} = uitofp i32 ${a32} to double`); }
+          else if (cn === "i8") { const t8 = this.fresh("t8"); this.emit(`${t8} = trunc i32 ${a32} to i8`); this.emit(`${res} = sext i8 ${t8} to i32`); this.emit(`${d} = sitofp i32 ${res} to double`); }
+          else if (cn === "i16") { const t16 = this.fresh("t16"); this.emit(`${t16} = trunc i32 ${a32} to i16`); this.emit(`${res} = sext i16 ${t16} to i32`); this.emit(`${d} = sitofp i32 ${res} to double`); }
+          else { this.emit(`${d} = sitofp i32 ${a32} to double`); }
+          return d;
+        }
         if (expr.callee.kind === "ident" && expr.callee.name === "int" && expr.args.length >= 1) {
           const a0 = expr.args[0];
           if (
@@ -570,7 +728,16 @@ class LlvmFnBuilder {
         }
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
-          if (m === "indexOf" && (expr.args.length === 1 || expr.args.length === 2)) {
+          if (expr.callee.object.kind === "prop" && expr.callee.object.prop === "find" && m === "last" && expr.args.length === 1) {
+            const obj = this.emitExpr(expr.callee.object.object);
+            const sub = this.emitExpr(expr.args[0]);
+            const idx = this.fresh("lidx");
+            const d = this.fresh("d");
+            this.emit(`${idx} = call i32 @ss_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
+            this.emit(`${d} = sitofp i32 ${idx} to double`);
+            return d;
+          }
+          if ((m === "indexOf" || m === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
             const obj = this.emitExpr(expr.callee.object);
             const from = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
             const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
@@ -585,7 +752,7 @@ class LlvmFnBuilder {
             this.emit(`${d} = sitofp i32 ${idx} to double`);
             return d;
           }
-          if (m === "charCode" && expr.args.length <= 1) {
+          if ((m === "charCode" || m === "byte") && expr.args.length <= 1) {
             const obj = this.emitExpr(expr.callee.object);
             const pos = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
             const cc = this.fresh("cc");
@@ -596,6 +763,7 @@ class LlvmFnBuilder {
           }
         }
         break;
+      }
       case "unary":
         if (expr.op === "-") {
           const inner = this.emitNumExpr(expr.expr);
@@ -1368,11 +1536,155 @@ class LlvmFnBuilder {
       return r;
     }
 
+    // v0.5 Bitwise / Wrapping / Clamping method calls (zero SsList alloc!)
+    {
+      const bw = this.tryEmitBitwiseCallNum(expr);
+      if (bw !== null) {
+        const b = this.fresh("bwb");
+        this.emit(`${b} = call i64 @ss_box_f64(double ${bw})`);
+        return b;
+      }
+    }
+
+    // v0.5 Scalar casts `u8(x)`..`u64(x)`, `f32(x)`, `f64(x)`
+    if (
+      expr.callee.kind === "ident" &&
+      expr.args.length >= 1 &&
+      ["i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"].includes(expr.callee.name)
+    ) {
+      const d = this.emitNumExpr(expr);
+      const b = this.fresh("scb");
+      this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+      return b;
+    }
+
+    // v0.5 `str.builder()` constructor
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "ident" &&
+      expr.callee.object.name === "str" &&
+      expr.callee.prop === "builder"
+    ) {
+      const r = this.fresh("sb");
+      this.emit(`${r} = call i64 @ss_str_builder_new(ptr %m)`);
+      return r;
+    }
+
+    // v0.5 Two-dot method namespaces (`s.uri.*`, `s.parse.*`, `s.is.*`, `s.eq.*`, `s.trim.*`, `s.strip.*`, `s.find.last`, `b.push.*`)
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "prop" &&
+      ["uri", "parse", "is", "eq", "trim", "strip", "find", "push"].includes(expr.callee.object.prop)
+    ) {
+      const ns = expr.callee.object.prop;
+      const m = expr.callee.prop;
+      const recv = this.emitExpr(expr.callee.object.object);
+      if (ns === "uri" && m === "encode") {
+        const r = this.fresh("ue"); this.emit(`${r} = call i64 @ss_str_uri_encode(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "uri" && m === "decode") {
+        const r = this.fresh("ud"); this.emit(`${r} = call i64 @ss_str_uri_decode(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "trim" && m === "start") {
+        const r = this.fresh("ts"); this.emit(`${r} = call i64 @ss_str_trim_start(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "trim" && m === "end") {
+        const r = this.fresh("te"); this.emit(`${r} = call i64 @ss_str_trim_end(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "strip" && m === "prefix" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const r = this.fresh("sp"); this.emit(`${r} = call i64 @ss_str_strip_prefix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
+      }
+      if (ns === "strip" && m === "suffix" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const r = this.fresh("ss"); this.emit(`${r} = call i64 @ss_str_strip_suffix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
+      }
+      if (ns === "eq" && m === "nocase" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const c = this.fresh("eqc"); const b = this.fresh("eqb");
+        this.emit(`${c} = call i32 @ss_str_eq_nocase(ptr %m, i64 ${recv}, i64 ${a0})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (ns === "find" && m === "last" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const idx = this.fresh("fl"); const d = this.fresh("fld"); const b = this.fresh("flb");
+        this.emit(`${idx} = call i32 @ss_str_find_last(ptr %m, i64 ${recv}, i64 ${a0})`);
+        this.emit(`${d} = sitofp i32 ${idx} to double`);
+        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        return b;
+      }
+      if (ns === "is" && m === "empty") {
+        const l = this.fresh("el"); const b = this.fresh("eb");
+        this.emit(`${l} = call i32 @ss_val_len(i64 ${recv})`);
+        this.emit(`${b} = icmp eq i32 ${l}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (ns === "is" && m === "blank") {
+        const c = this.fresh("ib"); const b = this.fresh("ibb");
+        this.emit(`${c} = call i32 @ss_str_is_blank(ptr %m, i64 ${recv})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (ns === "is" && m === "int") {
+        const c = this.fresh("ii"); const b = this.fresh("iib");
+        this.emit(`${c} = call i32 @ss_str_is_int(ptr %m, i64 ${recv})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (ns === "is" && m === "ascii") {
+        const c = this.fresh("ia"); const b = this.fresh("iab");
+        this.emit(`${c} = call i32 @ss_str_is_ascii(ptr %m, i64 ${recv})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
+      }
+      if (ns === "parse" && m === "i64") {
+        const r = this.fresh("pi"); this.emit(`${r} = call i64 @ss_str_parse_i64(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "parse" && m === "u64") {
+        const r = this.fresh("pu"); this.emit(`${r} = call i64 @ss_str_parse_u64(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "parse" && m === "f64") {
+        const r = this.fresh("pf"); this.emit(`${r} = call i64 @ss_str_parse_f64(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "parse" && m === "hex") {
+        const r = this.fresh("ph"); this.emit(`${r} = call i64 @ss_str_parse_hex(ptr %m, i64 ${recv})`); return r;
+      }
+      if (ns === "push" && m === "byte" && expr.args.length === 1) {
+        const ch = this.emitI32Expr(expr.args[0]);
+        const r = this.fresh("pb"); this.emit(`${r} = call i64 @ss_str_builder_push_byte(ptr %m, i64 ${recv}, i32 ${ch})`); return r;
+      }
+      if (ns === "push" && m === "int" && expr.args.length === 1) {
+        const d = this.emitNumExpr(expr.args[0]);
+        const r = this.fresh("pbi"); this.emit(`${r} = call i64 @ss_str_builder_push_int(ptr %m, i64 ${recv}, double ${d})`); return r;
+      }
+      if (ns === "push" && m === "hex" && expr.args.length === 1) {
+        const d = this.emitNumExpr(expr.args[0]);
+        const r = this.fresh("pbh"); this.emit(`${r} = call i64 @ss_str_builder_push_hex(ptr %m, i64 ${recv}, double ${d})`); return r;
+      }
+    }
+
     // Specialized direct string/collection method calls (inlined under Full LTO!)
     if (this.isNonCapMethodCall(expr)) {
       const m = expr.callee.prop;
       const obj = this.emitExpr(expr.callee.object);
-      if (m === "indexOf" && (expr.args.length === 1 || expr.args.length === 2)) {
+      if (m === "type" && expr.args.length === 0) {
+        const r = this.fresh("ty");
+        this.emit(`${r} = call i64 @ss_type_of(i64 ${obj})`);
+        return r;
+      }
+      if (m === "push" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const r = this.fresh("sbp");
+        this.emit(`${r} = call i64 @ss_str_builder_push(ptr %m, i64 ${obj}, i64 ${a0})`);
+        return r;
+      }
+      if (m === "str" && expr.args.length === 0) {
+        const r = this.fresh("sbs");
+        this.emit(`${r} = call i64 @ss_str_builder_str(ptr %m, i64 ${obj})`);
+        return r;
+      }
+      if ((m === "indexOf" || m === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
         const from = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
         const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
         const idx = this.fresh("idx");
@@ -1417,7 +1729,7 @@ class LlvmFnBuilder {
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
-      if (m === "charCode" && expr.args.length <= 1) {
+      if ((m === "charCode" || m === "byte") && expr.args.length <= 1) {
         const idx = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
         const cc = this.fresh("cc");
         const d = this.fresh("d");
@@ -1556,6 +1868,14 @@ class LlvmFnBuilder {
   }
 
   private emitPipe(expr: Extract<Expr, { kind: "pipe" }>): string {
+    // Zero-alloc hardware LLVM bitwise/wrapping/clamping pipe!
+    const bw = this.tryEmitPipeBitwiseNum(expr.left, expr.stage);
+    if (bw !== null) {
+      const b = this.fresh("pbwb");
+      this.emit(`${b} = call i64 @ss_box_f64(double ${bw})`);
+      return b;
+    }
+
     const left = this.emitExpr(expr.left);
     if (expr.stage.kind === "verb") {
       // Native LLVM loop for `| where(pred)`
@@ -3041,6 +3361,13 @@ entry:
     `declare double @llvm.minnum.f64(double, double)`,
     `declare double @llvm.maxnum.f64(double, double)`,
     `declare i32 @llvm.fshl.i32(i32, i32, i32)`,
+    `declare i32 @llvm.fshr.i32(i32, i32, i32)`,
+    `declare i32 @llvm.ctpop.i32(i32)`,
+    `declare i32 @llvm.ctlz.i32(i32, i1)`,
+    `declare i32 @llvm.cttz.i32(i32, i1)`,
+    `declare i32 @llvm.bswap.i32(i32)`,
+    `declare i32 @llvm.uadd.sat.i32(i32, i32)`,
+    `declare i32 @llvm.usub.sat.i32(i32, i32)`,
     `declare void @ss_rt_init(ptr, i32, i32, i8)`,
     `declare void @ss_rt_reset_step(ptr)`,
     `declare void @ss_rt_destroy(ptr)`,
@@ -3082,6 +3409,24 @@ entry:
     `declare i64 @ss_str_uri_encode(ptr, i64)`,
     `declare i64 @ss_str_uri_decode(ptr, i64)`,
     `declare i32 @ss_str_is_int(ptr, i64)`,
+    `declare i32 @ss_str_is_blank(ptr, i64)`,
+    `declare i32 @ss_str_is_ascii(ptr, i64)`,
+    `declare i32 @ss_str_eq_nocase(ptr, i64, i64)`,
+    `declare i32 @ss_str_find_last(ptr, i64, i64)`,
+    `declare i64 @ss_str_trim_start(ptr, i64)`,
+    `declare i64 @ss_str_trim_end(ptr, i64)`,
+    `declare i64 @ss_str_strip_prefix(ptr, i64, i64)`,
+    `declare i64 @ss_str_strip_suffix(ptr, i64, i64)`,
+    `declare i64 @ss_str_parse_i64(ptr, i64)`,
+    `declare i64 @ss_str_parse_u64(ptr, i64)`,
+    `declare i64 @ss_str_parse_f64(ptr, i64)`,
+    `declare i64 @ss_str_parse_hex(ptr, i64)`,
+    `declare i64 @ss_str_builder_new(ptr)`,
+    `declare i64 @ss_str_builder_push(ptr, i64, i64)`,
+    `declare i64 @ss_str_builder_push_byte(ptr, i64, i32)`,
+    `declare i64 @ss_str_builder_push_int(ptr, i64, double)`,
+    `declare i64 @ss_str_builder_push_hex(ptr, i64, double)`,
+    `declare i64 @ss_str_builder_str(ptr, i64)`,
     `declare i32 @ss_str_matches(ptr, i64, i64)`,
     `declare i64 @ss_json_encode(ptr, i64)`,
     `declare i64 @ss_json_decode(ptr, i64)`,

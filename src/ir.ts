@@ -62,6 +62,15 @@ export interface BuildIrOptions {
   fuelMetering?: FuelMeteringMode;
 }
 
+const BIT_METHOD_NAMES = new Set([
+  "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr",
+  "popcnt", "clz", "ctz", "bswap",
+  "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub",
+]);
+const SCALAR_CAST_NAMES = new Set([
+  "int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
+]);
+
 export function isExprNumericWith(
   expr: Expr,
   numericNames: Set<string>,
@@ -94,13 +103,21 @@ export function isExprNumericWith(
     case "call":
       if (
         expr.callee.kind === "ident" &&
-        (expr.callee.name === "int" || expr.callee.name === "float" || numericFnNames.has(expr.callee.name))
+        (SCALAR_CAST_NAMES.has(expr.callee.name) || numericFnNames.has(expr.callee.name))
       ) return true;
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
-        if (p === "indexOf" || p === "charCode") return true;
+        if (p === "indexOf" || p === "charCode" || p === "find" || p === "byte" || BIT_METHOD_NAMES.has(p)) return true;
+        if (expr.callee.object.kind === "prop") {
+          const ns = expr.callee.object.prop;
+          if (BIT_METHOD_NAMES.has(`${ns}.${p}`) || (ns === "find" && p === "last")) return true;
+        }
         if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
       }
+      if (expr.callee.kind === "subject_prop" && BIT_METHOD_NAMES.has(expr.callee.prop)) return true;
+      return false;
+    case "pipe":
+      if (expr.stage.kind === "verb" && BIT_METHOD_NAMES.has(expr.stage.name)) return true;
       return false;
     case "match":
       return (

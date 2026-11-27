@@ -18,6 +18,7 @@ const OP_BR_TABLE = 0x0e;
 const OP_RETURN = 0x0f;
 const OP_CALL = 0x10;
 const OP_DROP = 0x1a;
+const OP_SELECT = 0x1b;
 const OP_LOCAL_GET = 0x20;
 const OP_LOCAL_SET = 0x21;
 const OP_LOCAL_TEE = 0x22;
@@ -28,6 +29,7 @@ const OP_I64_CONST = 0x42;
 const OP_F64_CONST = 0x44;
 const OP_I32_EQZ = 0x45;
 const OP_I32_EQ = 0x46;
+const OP_I32_LT_U = 0x49;
 const OP_I32_GT_S = 0x4a;
 const OP_I32_LE_S = 0x4c;
 const OP_I32_GE_S = 0x4e;
@@ -38,6 +40,9 @@ const OP_F64_LT = 0x63;
 const OP_F64_GT = 0x64;
 const OP_F64_LE = 0x65;
 const OP_F64_GE = 0x66;
+const OP_I32_CLZ = 0x67;
+const OP_I32_CTZ = 0x68;
+const OP_I32_POPCNT = 0x69;
 const OP_I32_ADD = 0x6a;
 const OP_I32_SUB = 0x6b;
 const OP_I32_MUL = 0x6c;
@@ -47,6 +52,7 @@ const OP_I32_XOR = 0x73;
 const OP_I32_SHL = 0x74;
 const OP_I32_SHR_U = 0x76;
 const OP_I32_ROTL = 0x77;
+const OP_I32_ROTR = 0x78;
 const OP_F64_NEG = 0x9a;
 const OP_F64_ADD = 0xa0;
 const OP_F64_SUB = 0xa1;
@@ -322,14 +328,17 @@ class FnBuilder {
       for (const p of st.params) this.durableNames.add(p.name);
     }
 
-    this.numericFnNames = new Set<string>(["int", "float", "len"]);
+    const numTypeNames = new Set(["int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"]);
+    this.numericFnNames = new Set<string>(["int", "float", "len", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"]);
     for (const fn of checked.program.fns) {
-      if (fn.returnType === "int" || fn.returnType === "float") this.numericFnNames.add(fn.name);
+      if (fn.returnType && numTypeNames.has(fn.returnType)) this.numericFnNames.add(fn.name);
     }
     for (const vw of checked.program.views ?? []) {
-      if (vw.typeName === "int" || vw.typeName === "float") this.numericFnNames.add(vw.name);
+      if (vw.typeName && numTypeNames.has(vw.typeName)) this.numericFnNames.add(vw.name);
     }
   }
+
+  private f64PipeSubjects: number[] = [];
 
   setPushedHostFrame(pushed: boolean): void {
     this.pushedHostFrame = pushed;
@@ -563,9 +572,28 @@ class FnBuilder {
         ) return true;
         if (expr.callee.kind === "prop") {
           const p = expr.callee.prop;
-          if (p === "indexOf" || p === "charCode") return true;
+          if (
+            p === "indexOf" || p === "charCode" || p === "find" || p === "byte" ||
+            ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)
+          ) return true;
+          if (expr.callee.object.kind === "prop") {
+            const ns = expr.callee.object.prop;
+            if ((ns === "wrap" || ns === "clamp") && ["add", "sub", "mul"].includes(p)) return true;
+            if (ns === "find" && p === "last") return true;
+          }
           if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
         }
+        if (
+          expr.callee.kind === "subject_prop" &&
+          ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(expr.callee.prop)
+        ) return true;
+        return false;
+      case "pipe":
+        if (
+          expr.stage.kind === "verb" &&
+          ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
+            "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(expr.stage.name)
+        ) return true;
         return false;
       default:
         return false;
@@ -592,34 +620,184 @@ class FnBuilder {
     return true;
   }
 
-  private tryEmitMathBitwiseAsF64(expr: Extract<Expr, { kind: "call" }>): boolean {
-    if (
-      expr.callee.kind !== "prop" ||
-      expr.callee.object.kind !== "ident" ||
-      expr.callee.object.name !== "math" ||
-      expr.args.length !== 2 ||
-      expr.namedArgs.length > 0
-    ) {
-      return false;
-    }
-    const opMap: Record<string, number> = {
+  private emitBitwiseOpI32(opName: string, emitA: () => void, emitB?: () => void): boolean {
+    const binMap: Record<string, number> = {
       bxor: OP_I32_XOR,
       band: OP_I32_AND,
       bor: OP_I32_OR,
       bshl: OP_I32_SHL,
+      shl: OP_I32_SHL,
       bshr: OP_I32_SHR_U,
+      shr: OP_I32_SHR_U,
       imul: OP_I32_MUL,
+      "wrap.mul": OP_I32_MUL,
       uadd: OP_I32_ADD,
+      "wrap.add": OP_I32_ADD,
+      "wrap.sub": OP_I32_SUB,
       rotl: OP_I32_ROTL,
+      rotr: OP_I32_ROTR,
     };
-    const op = opMap[expr.callee.prop];
-    if (op === undefined) return false;
-    this.emitNumExpr(expr.args[0]);
+    if (binMap[opName] !== undefined && emitB) {
+      emitA();
+      emitB();
+      this.emit(binMap[opName], OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    if (opName === "clamp.add" && emitB) {
+      const aL = this.allocI32();
+      const sL = this.allocI32();
+      emitA();
+      this.localTee(aL);
+      emitB();
+      this.emit(OP_I32_ADD);
+      this.localSet(sL);
+      this.i32Const(-1);
+      this.localGet(sL);
+      this.localGet(sL);
+      this.localGet(aL);
+      this.emit(OP_I32_LT_U, OP_SELECT, OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    if (opName === "clamp.sub" && emitB) {
+      const aL = this.allocI32();
+      const bL = this.allocI32();
+      emitA();
+      this.localSet(aL);
+      emitB();
+      this.localSet(bL);
+      this.i32Const(0);
+      this.localGet(aL);
+      this.localGet(bL);
+      this.emit(OP_I32_SUB);
+      this.localGet(aL);
+      this.localGet(bL);
+      this.emit(OP_I32_LT_U, OP_SELECT, OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    if (opName === "bnot") {
+      emitA();
+      this.i32Const(-1);
+      this.emit(OP_I32_XOR, OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    if (opName === "popcnt") {
+      emitA();
+      this.emit(OP_I32_POPCNT, OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    if (opName === "clz") {
+      emitA();
+      this.emit(OP_I32_CLZ, OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    if (opName === "ctz") {
+      emitA();
+      this.emit(OP_I32_CTZ, OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    if (opName === "bswap") {
+      const aL = this.allocI32();
+      emitA();
+      this.localSet(aL);
+      // ((a & 0xFF) << 24) | ((a & 0xFF00) << 8) | ((a >>> 8) & 0xFF00) | (a >>> 24)
+      this.localGet(aL); this.i32Const(0xff); this.emit(OP_I32_AND); this.i32Const(24); this.emit(OP_I32_SHL);
+      this.localGet(aL); this.i32Const(0xff00); this.emit(OP_I32_AND); this.i32Const(8); this.emit(OP_I32_SHL);
+      this.emit(OP_I32_OR);
+      this.localGet(aL); this.i32Const(8); this.emit(OP_I32_SHR_U); this.i32Const(0xff00); this.emit(OP_I32_AND);
+      this.emit(OP_I32_OR);
+      this.localGet(aL); this.i32Const(24); this.emit(OP_I32_SHR_U);
+      this.emit(OP_I32_OR, OP_F64_CONVERT_I32_U);
+      return true;
+    }
+    return false;
+  }
+
+  private emitExprAsU32(e: Expr): void {
+    this.emitNumExpr(e);
     this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
-    this.emitNumExpr(expr.args[1]);
-    this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
-    this.emit(op, OP_F64_CONVERT_I32_U);
-    return true;
+  }
+
+  private tryEmitMathBitwiseAsF64(expr: Extract<Expr, { kind: "call" }>): boolean {
+    if (expr.namedArgs.length > 0) return false;
+    // math.bxor/band/bor/bshl/bshr/imul/uadd/rotl(a, b)
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "ident" &&
+      expr.callee.object.name === "math" &&
+      expr.args.length === 2
+    ) {
+      return this.emitBitwiseOpI32(
+        expr.callee.prop,
+        () => this.emitExprAsU32(expr.args[0]),
+        () => this.emitExprAsU32(expr.args[1]),
+      );
+    }
+    // Subject method call inside pipe: `.shr(15)`, `.band(0xFF)`, `.bnot()`, `.wrap.mul(P2)`
+    if (expr.callee.kind === "subject_prop") {
+      const op = expr.callee.prop;
+      const subjExpr: Expr = { kind: "subject", span: expr.span };
+      if (expr.args.length === 0) {
+        return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(subjExpr));
+      }
+      if (expr.args.length === 1) {
+        return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(subjExpr), () => this.emitExprAsU32(expr.args[0]));
+      }
+    }
+    // Two-dot subject call: `.wrap.mul(P2)`, `.clamp.sub(n)`
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "subject_prop" &&
+      (expr.callee.object.prop === "wrap" || expr.callee.object.prop === "clamp") &&
+      expr.args.length === 1
+    ) {
+      const op = `${expr.callee.object.prop}.${expr.callee.prop}`;
+      const subjExpr: Expr = { kind: "subject", span: expr.span };
+      return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(subjExpr), () => this.emitExprAsU32(expr.args[0]));
+    }
+    // Two-dot method call on value: `a.wrap.add(b)`, `a.clamp.sub(b)`
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "prop" &&
+      (expr.callee.object.prop === "wrap" || expr.callee.object.prop === "clamp") &&
+      expr.args.length === 1
+    ) {
+      const op = `${expr.callee.object.prop}.${expr.callee.prop}`;
+      const recv = expr.callee.object.object;
+      return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+    }
+    // Single-dot method call on value: `a.band(b)`, `a.shl(8)`, `a.rotl(13)`, `a.bnot()`, `a.popcnt()`, `a.bswap()`
+    if (expr.callee.kind === "prop" && this.isNonCapMethodCall(expr)) {
+      const op = expr.callee.prop;
+      const recv = expr.callee.object;
+      if (expr.args.length === 0) {
+        return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv));
+      }
+      if (expr.args.length === 1) {
+        return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+      }
+    }
+    return false;
+  }
+
+  private tryEmitPipeBitwiseAsF64(left: Expr, stage: PipeStage): boolean {
+    if (stage.kind !== "verb" || stage.namedArgs.length > 0) return false;
+    const op = stage.name;
+    const isUn = ["bnot", "popcnt", "clz", "ctz", "bswap"].includes(op) && stage.args.length === 0;
+    const isBin = ["band", "bor", "bxor", "shl", "shr", "rotl", "rotr", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(op) && stage.args.length === 1;
+    if (!isUn && !isBin) return false;
+    const subjF64 = this.allocF64();
+    this.emitNumExpr(left);
+    this.localSet(subjF64);
+    this.f64PipeSubjects.push(subjF64);
+    const ok = isUn
+      ? this.emitBitwiseOpI32(op, () => { this.localGet(subjF64); this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64); })
+      : this.emitBitwiseOpI32(
+          op,
+          () => { this.localGet(subjF64); this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64); },
+          () => this.emitExprAsU32(stage.args[0]),
+        );
+    this.f64PipeSubjects.pop();
+    return ok;
   }
 
   emitNumExpr(expr: Expr): void {
@@ -653,11 +831,24 @@ class FnBuilder {
         this.emitExpr(expr, false);
         this.call(FN.unbox_f64);
         return;
+      case "subject":
+        if (this.f64PipeSubjects.length > 0) {
+          this.localGet(this.f64PipeSubjects[this.f64PipeSubjects.length - 1]);
+          return;
+        }
+        this.call(FN.get_subject);
+        this.call(FN.unbox_f64);
+        return;
+      case "pipe":
+        if (this.tryEmitPipeBitwiseAsF64(expr.left, expr.stage)) return;
+        this.emitExpr(expr, false);
+        this.call(FN.unbox_f64);
+        return;
       case "call":
         if (this.tryEmitMathBitwiseAsF64(expr)) return;
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
-          if (m === "indexOf" && (expr.args.length === 1 || expr.args.length === 2)) {
+          if ((m === "indexOf" || m === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
             this.emitExpr(expr.callee.object, false);
             this.emitExpr(expr.args[0], false);
             if (expr.args.length === 2) this.emitExprAsI32(expr.args[1]);
@@ -666,7 +857,10 @@ class FnBuilder {
             this.emit(OP_F64_CONVERT_I32_S);
             return;
           }
-          if (m === "charCode" && expr.args.length <= 1) {
+          if (
+            (m === "charCode" || (m === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push"))) &&
+            expr.args.length <= 1
+          ) {
             this.emitExpr(expr.callee.object, false);
             if (expr.args.length === 1) this.emitExprAsI32(expr.args[0]);
             else this.i32Const(0);
@@ -1920,7 +2114,7 @@ class FnBuilder {
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
           const obj = expr.callee.object;
-          if (m === "indexOf" && (expr.args.length === 1 || expr.args.length === 2)) {
+          if ((m === "indexOf" || m === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
             this.emitExpr(obj, false);
             this.emitExpr(expr.args[0], false);
             if (expr.args.length === 2) this.emitExprAsI32(expr.args[1]);
@@ -1956,7 +2150,10 @@ class FnBuilder {
             this.call(FN.bool_const);
             return;
           }
-          if (m === "charCode" && expr.args.length <= 1) {
+          if (
+            (m === "charCode" || (m === "byte" && !(obj.kind === "prop" && obj.prop === "push"))) &&
+            expr.args.length <= 1
+          ) {
             this.emitExpr(obj, false);
             if (expr.args.length === 1) this.emitExprAsI32(expr.args[0]);
             else this.i32Const(0);
@@ -2005,8 +2202,9 @@ class FnBuilder {
 
         const capNamespaces = new Set([
           "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
-          "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
+          "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes", "str",
         ]);
+        const dotMethodNamespaces = new Set(["uri", "parse", "is", "eq", "trim", "strip", "find", "push"]);
         const extractChain = (e: Expr): string[] | null => {
           if (e.kind === "ident") return [e.name];
           if (e.kind === "prop") {
@@ -2020,6 +2218,17 @@ class FnBuilder {
         if (chain && chain.length >= 2 && capNamespaces.has(chain[0]) && !this.isShadowedLocal(chain[0])) {
           ns = chain[0];
           fnName = chain.slice(1).join(".");
+        } else if (
+          expr.callee.kind === "prop" &&
+          expr.callee.object.kind === "prop" &&
+          dotMethodNamespaces.has(expr.callee.object.prop)
+        ) {
+          ns = "method";
+          fnName = `${expr.callee.object.prop}.${expr.callee.prop}`;
+          this.localGet(argsList);
+          this.emitExpr(expr.callee.object.object, false);
+          this.call(FN.list_push);
+          this.emit(OP_DROP);
         } else if (expr.callee.kind === "prop") {
           ns = "method";
           fnName = expr.callee.prop;
@@ -2225,6 +2434,12 @@ class FnBuilder {
   }
 
   private emitPipe(left: Expr, stage: PipeStage, tryMode: boolean): void {
+    // Zero-host-call direct WASM bitwise/wrapping/clamping pipe!
+    if (this.tryEmitPipeBitwiseAsF64(left, stage)) {
+      this.call(FN.float_const);
+      return;
+    }
+
     const leftLocal = this.allocI32();
     this.emitExpr(left, false);
     this.localSet(leftLocal);

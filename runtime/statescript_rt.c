@@ -2060,6 +2060,179 @@ SsVal ss_math_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal args_li
   return SS_NULL;
 }
 
+/* v0.5 Zero-Underscore String Dot-Namespace & str.builder() Primitives */
+int32_t ss_str_is_blank(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  for (uint32_t i = 0; i < s->len; i++) {
+    unsigned char c = (unsigned char)s->ptr[i];
+    if (c != ' ' && c != '\t' && c != '\n' && c != '\r') return 0;
+  }
+  return 1;
+}
+
+int32_t ss_str_is_ascii(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  for (uint32_t i = 0; i < s->len; i++) {
+    if ((unsigned char)s->ptr[i] > 127u) return 0;
+  }
+  return 1;
+}
+
+int32_t ss_str_eq_nocase(SsRtHeader* h, SsVal av, SsVal bv) {
+  SsStr* a = ss_val_to_sstr(h, av);
+  SsStr* b = ss_val_to_sstr(h, bv);
+  if (a->len != b->len) return 0;
+  for (uint32_t i = 0; i < a->len; i++) {
+    unsigned char ca = (unsigned char)a->ptr[i];
+    unsigned char cb = (unsigned char)b->ptr[i];
+    if (ca >= 'A' && ca <= 'Z') ca += 32;
+    if (cb >= 'A' && cb <= 'Z') cb += 32;
+    if (ca != cb) return 0;
+  }
+  return 1;
+}
+
+int32_t ss_str_find_last(SsRtHeader* h, SsVal sv, SsVal sub_v) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* sub = ss_val_to_sstr(h, sub_v);
+  if (sub->len == 0) return (int32_t)s->len;
+  if (sub->len > s->len) return -1;
+  for (int32_t i = (int32_t)(s->len - sub->len); i >= 0; i--) {
+    if (memcmp(s->ptr + i, sub->ptr, sub->len) == 0) return i;
+  }
+  return -1;
+}
+
+SsVal ss_str_trim_start(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  uint32_t start = 0;
+  while (start < s->len && ((unsigned char)s->ptr[start] == ' ' || s->ptr[start] == '\t' || s->ptr[start] == '\n' || s->ptr[start] == '\r')) start++;
+  if (start == 0) return ss_tag_ptr(SS_TAG_STR, s);
+  return ss_str_lit(h, s->ptr + start, s->len - start);
+}
+
+SsVal ss_str_trim_end(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  uint32_t end = s->len;
+  while (end > 0 && ((unsigned char)s->ptr[end - 1] == ' ' || s->ptr[end - 1] == '\t' || s->ptr[end - 1] == '\n' || s->ptr[end - 1] == '\r')) end--;
+  if (end == s->len) return ss_tag_ptr(SS_TAG_STR, s);
+  return ss_str_lit(h, s->ptr, end);
+}
+
+SsVal ss_str_strip_prefix(SsRtHeader* h, SsVal sv, SsVal pre_v) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* pre = ss_val_to_sstr(h, pre_v);
+  if (pre->len > s->len || memcmp(s->ptr, pre->ptr, pre->len) != 0) return SS_NULL;
+  return ss_str_lit(h, s->ptr + pre->len, s->len - pre->len);
+}
+
+SsVal ss_str_strip_suffix(SsRtHeader* h, SsVal sv, SsVal suf_v) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  SsStr* suf = ss_val_to_sstr(h, suf_v);
+  if (suf->len > s->len || memcmp(s->ptr + (s->len - suf->len), suf->ptr, suf->len) != 0) return SS_NULL;
+  return ss_str_lit(h, s->ptr, s->len - suf->len);
+}
+
+SsVal ss_str_parse_i64(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if (s->len == 0) return SS_NULL;
+  uint32_t i = 0;
+  int neg = 0;
+  if (s->ptr[0] == '-') { neg = 1; i = 1; }
+  else if (s->ptr[0] == '+') { i = 1; }
+  if (i >= s->len) return SS_NULL;
+  int64_t acc = 0;
+  for (; i < s->len; i++) {
+    unsigned char c = (unsigned char)s->ptr[i];
+    if (c < '0' || c > '9') return SS_NULL;
+    acc = acc * 10 + (int64_t)(c - '0');
+  }
+  return ss_box_f64((double)(neg ? -acc : acc));
+}
+
+SsVal ss_str_parse_u64(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if (s->len == 0) return SS_NULL;
+  uint64_t acc = 0;
+  for (uint32_t i = 0; i < s->len; i++) {
+    unsigned char c = (unsigned char)s->ptr[i];
+    if (c < '0' || c > '9') return SS_NULL;
+    acc = acc * 10u + (uint64_t)(c - '0');
+  }
+  return ss_box_f64((double)acc);
+}
+
+SsVal ss_str_parse_f64(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if (s->len == 0 || s->len > 127) return SS_NULL;
+  char tmp[128];
+  memcpy(tmp, s->ptr, s->len);
+  tmp[s->len] = '\0';
+  if ((unsigned char)tmp[0] <= ' ') return SS_NULL;
+  char* endp = NULL;
+  double v = strtod(tmp, &endp);
+  if (endp != tmp + s->len || !isfinite(v)) return SS_NULL;
+  return ss_box_f64(v);
+}
+
+SsVal ss_str_parse_hex(SsRtHeader* h, SsVal sv) {
+  SsStr* s = ss_val_to_sstr(h, sv);
+  if (s->len == 0) return SS_NULL;
+  uint32_t i = 0;
+  if (s->len >= 2 && s->ptr[0] == '0' && (s->ptr[1] == 'x' || s->ptr[1] == 'X')) i = 2;
+  if (i >= s->len) return SS_NULL;
+  uint64_t acc = 0;
+  for (; i < s->len; i++) {
+    unsigned char c = (unsigned char)s->ptr[i];
+    uint64_t d;
+    if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
+    else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
+    else return SS_NULL;
+    acc = (acc << 4) | d;
+  }
+  return ss_box_f64((double)acc);
+}
+
+SsVal ss_str_builder_new(SsRtHeader* h) {
+  SsVal b = ss_list_new(h);
+  ss_list_push(h, b, ss_str_lit(h, "", 0));
+  return b;
+}
+
+SsVal ss_str_builder_push(SsRtHeader* h, SsVal b, SsVal sv) {
+  if (!ss_is_list_v(b)) return b;
+  SsList* l = ss_as_list(b);
+  if (l->len == 0) ss_list_push(h, b, ss_str_lit(h, "", 0));
+  l->items[0] = ss_str_append_local(h, l->items[0], sv);
+  return b;
+}
+
+SsVal ss_str_builder_push_byte(SsRtHeader* h, SsVal b, int32_t ch) {
+  char c = (char)(ch & 0xFF);
+  return ss_str_builder_push(h, b, ss_str_lit(h, &c, 1));
+}
+
+SsVal ss_str_builder_push_int(SsRtHeader* h, SsVal b, double v) {
+  char tmp[32];
+  int len = snprintf(tmp, sizeof(tmp), "%lld", (long long)(int64_t)v);
+  if (len < 0) len = 0;
+  return ss_str_builder_push(h, b, ss_str_lit(h, tmp, (uint32_t)len));
+}
+
+SsVal ss_str_builder_push_hex(SsRtHeader* h, SsVal b, double v) {
+  char tmp[32];
+  int len = snprintf(tmp, sizeof(tmp), "%llx", (unsigned long long)(uint64_t)(int64_t)v);
+  if (len < 0) len = 0;
+  return ss_str_builder_push(h, b, ss_str_lit(h, tmp, (uint32_t)len));
+}
+
+SsVal ss_str_builder_str(SsRtHeader* h, SsVal b) {
+  if (!ss_is_list_v(b)) return ss_to_str(h, b);
+  SsList* l = ss_as_list(b);
+  return l->len > 0 ? l->items[0] : ss_str_lit(h, "", 0);
+}
+
 SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal target, SsVal args_list) {
   SsList* args = ss_is_list_v(args_list) ? ss_as_list(args_list) : NULL;
   uint32_t n = args ? args->len : 0;

@@ -141,6 +141,42 @@ export function lex(source: string): Token[] {
       continue;
     }
 
+    // Single ASCII byte literal: b'a', b'\n', b'\r', b'\t', b'\0', b'\'', b'\\', b'\xNN'
+    if (ch === "b" && peek(1) === "'") {
+      advance(); advance();
+      let code: number;
+      if (peek() === "\\") {
+        advance();
+        const esc = advance();
+        if (esc === "n") code = 10;
+        else if (esc === "r") code = 13;
+        else if (esc === "t") code = 9;
+        else if (esc === "0") code = 0;
+        else if (esc === "'" || esc === "\\" || esc === '"') code = esc.charCodeAt(0);
+        else if (esc === "x") {
+          const hex = advance() + advance();
+          if (!/^[0-9A-Fa-f]{2}$/.test(hex)) {
+            throw new LexError(`Invalid hex byte escape '\\x${hex}'`, { line: sLine, col: sCol });
+          }
+          code = parseInt(hex, 16);
+        } else {
+          throw new LexError(`Unknown byte literal escape '\\${esc}'`, { line: sLine, col: sCol });
+        }
+      } else {
+        const c = advance();
+        code = c.charCodeAt(0);
+        if (code > 127) {
+          throw new LexError(`ASCII byte literal must be 0..127, got '${c}'`, { line: sLine, col: sCol });
+        }
+      }
+      if (peek() !== "'") {
+        throw new LexError("Unterminated ASCII byte literal; expected closing `'`", { line: sLine, col: sCol });
+      }
+      advance();
+      tokens.push({ kind: "int", value: String(code), span: makeSpan(sLine, sCol, sOff) });
+      continue;
+    }
+
     // Byte literal: b"..."
     if (ch === "b" && peek(1) === '"') {
       advance(); advance();
@@ -235,13 +271,41 @@ export function lex(source: string): Token[] {
       continue;
     }
 
-    // Numbers, durations (30s, 500ms), and byte sizes (16kb, 1mb)
+    // Numbers (decimal, 0x hex, 0b binary, _ separators), durations (30s, 500ms), and byte sizes (16kb, 1mb)
     if (/[0-9]/.test(ch)) {
+      if (ch === "0" && (peek(1) === "x" || peek(1) === "X")) {
+        advance(); advance();
+        let hex = "";
+        while (i < source.length && /[0-9A-Fa-f_]/.test(peek())) {
+          const c = advance();
+          if (c !== "_") hex += c;
+        }
+        if (hex.length === 0) throw new LexError("Invalid hex literal '0x'", { line: sLine, col: sCol });
+        tokens.push({ kind: "int", value: String(parseInt(hex, 16)), span: makeSpan(sLine, sCol, sOff) });
+        continue;
+      }
+      if (ch === "0" && (peek(1) === "b" || peek(1) === "B")) {
+        advance(); advance();
+        let bin = "";
+        while (i < source.length && /[01_]/.test(peek())) {
+          const c = advance();
+          if (c !== "_") bin += c;
+        }
+        if (bin.length === 0) throw new LexError("Invalid binary literal '0b'", { line: sLine, col: sCol });
+        tokens.push({ kind: "int", value: String(parseInt(bin, 2)), span: makeSpan(sLine, sCol, sOff) });
+        continue;
+      }
       let num = "";
-      while (i < source.length && /[0-9]/.test(peek())) num += advance();
+      while (i < source.length && /[0-9_]/.test(peek())) {
+        const c = advance();
+        if (c !== "_") num += c;
+      }
       if (peek() === "." && /[0-9]/.test(peek(1))) {
         num += advance();
-        while (i < source.length && /[0-9]/.test(peek())) num += advance();
+        while (i < source.length && /[0-9_]/.test(peek())) {
+          const c = advance();
+          if (c !== "_") num += c;
+        }
         tokens.push({ kind: "float", value: num, span: makeSpan(sLine, sCol, sOff) });
         continue;
       }

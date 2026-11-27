@@ -12,7 +12,19 @@ function normalizeType(name?: string): TypeTag {
   if (!name) return "any";
   switch (name) {
     case "int":
+    case "i8":
+    case "u8":
+    case "i16":
+    case "u16":
+    case "i32":
+    case "u32":
+    case "i64":
+    case "u64":
+      return "int";
     case "float":
+    case "f32":
+    case "f64":
+      return "float";
     case "num":
     case "bool":
     case "str":
@@ -362,11 +374,24 @@ function inferExpr(
       // Built-in conversions
       if (expr.callee.kind === "ident") {
         if (expr.callee.name === "str") return "str";
-        if (expr.callee.name === "int") return "int";
-        if (expr.callee.name === "float") return "float";
+        if (["int", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "len"].includes(expr.callee.name)) return "int";
+        if (["float", "f32", "f64"].includes(expr.callee.name)) return "float";
         if (expr.callee.name === "bool") return "bool";
         if (expr.callee.name === "type_of") return "str";
-        if (expr.callee.name === "len") return "int";
+      }
+      if (expr.callee.kind === "prop") {
+        const p = expr.callee.prop;
+        if (["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap", "byte", "find"].includes(p)) return "int";
+        if (p === "type") return "str";
+        if (expr.callee.object.kind === "prop") {
+          const ns = expr.callee.object.prop;
+          if ((ns === "wrap" || ns === "clamp") && ["add", "sub", "mul"].includes(p)) return "int";
+          if (ns === "is" && ["empty", "blank", "int", "ascii"].includes(p)) return "bool";
+          if (ns === "eq" && p === "nocase") return "bool";
+          if (ns === "find" && p === "last") return "int";
+          if (ns === "uri" || ns === "trim" || ns === "strip") return "str";
+          if (ns === "parse") return p === "f64" ? "float" : "int";
+        }
       }
 
       // Check user-defined `fn` signature (direct or module-qualified `mod.fn`)
@@ -426,7 +451,12 @@ function inferExpr(
     case "pipe": {
       inferExpr(expr.left, env, fnMap, diagnostics);
       if (expr.stage.kind === "verb") {
-        if (expr.stage.name === "len" || expr.stage.name === "count") return "int";
+        if (
+          expr.stage.name === "len" ||
+          expr.stage.name === "count" ||
+          ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
+            "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(expr.stage.name)
+        ) return "int";
         if (expr.stage.name === "sum") return "num";
         if (expr.stage.name === "any" || expr.stage.name === "all") return "bool";
         if (expr.stage.name === "crlf") return "str";

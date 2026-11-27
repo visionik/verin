@@ -1223,6 +1223,34 @@ class Parser {
 
   private parseRepeatStmt(): Stmt {
     const span = this.expectKeyword("repeat").span;
+    // Bounded terminating loop: `repeat until <cond> limit <max> { ... }`
+    if (this.isKeyword("until")) {
+      this.advance();
+      const cond = this.parseExpr();
+      this.expectKeyword("limit");
+      const maxExpr = this.parseExpr();
+      const body = this.parseBlock();
+      const guardBreak: Stmt = {
+        kind: "if",
+        cond,
+        thenBranch: [{ kind: "break", span }],
+        elseBranch: [],
+        span,
+      };
+      return {
+        kind: "for",
+        iterVar: "__ru",
+        iterable: {
+          kind: "range",
+          start: { kind: "int", value: 0, span },
+          end: maxExpr,
+          inclusive: false,
+          span,
+        },
+        body: [guardBreak, ...body],
+        span,
+      };
+    }
     const body = this.parseBlock();
 
     let fallback: TransitionTarget | undefined;
@@ -1444,6 +1472,20 @@ class Parser {
     if (this.isKeyword("var")) {
       const decl = this.parseVarDecl(false);
       return { kind: "var", decl, span: decl.span };
+    }
+
+    if (
+      t.kind === "ident" &&
+      this.peek(1).kind === ":" &&
+      this.peek(2).kind === "ident" &&
+      this.peek(3).kind === "="
+    ) {
+      const name = this.advance().value;
+      this.advance(); // ':'
+      const typeName = this.advance().value;
+      this.advance(); // '='
+      const value = this.parseExpr();
+      return { kind: "assign", name, typeName, op: "=", value, span: t.span };
     }
 
     if (
