@@ -1,109 +1,145 @@
 /// Port of A* Heuristic Grid Shortest-Path Planner (MIT License).
-/// Spec: Hart, Nilsson & Raphael (1968) — A* Search with Admissible Manhattan Heuristic.
-///
-/// Pure 4-directional grid pathfinder (`0` = open, `1` = wall):
-/// - Uses admissible Manhattan distance `|x1 - x2| + |y1 - y2|` guaranteeing optimal shortest paths.
-/// - Returns `{ found, steps, path }` with coordinate pairs `[[x, y], ...]` and rejects
-///   out-of-bounds or blocked start/goal cells cleanly.
+/// Idiomatic StateScript v0.5: flat contiguous `i32[]`/`u8[]` gscore/closed/parent arrays,
+/// O(log N) binary min-heap with `var` param mutation, and packed `struct PathResult`!
+/// Eliminates ALL string-keyed hash maps and O(N^2) open-set array rebuilds!
 
-fn iabs(x: int): int {
+struct PathResult {
+  found: bool,
+  steps: i32,
+  path: list
+}
+
+fn iabs(x: i32): i32 {
   return x < 0 ? 0 - x : x
 }
 
-fn cell_key(x: int, y: int): str {
-  return str(x) + "," + str(y)
+fn heap_push(var ids: i32[], var fs: i32[], id: i32, f: i32): i32 {
+  ids.push(id)
+  fs.push(f)
+  i = ids.len - 1
+  repeat until i <= 0 limit 64 {
+    p = int((i - 1) / 2)
+    if fs[i] < fs[p] {
+      ids.swap(i, p)
+      fs.swap(i, p)
+      i = p
+    } else {
+      break
+    }
+  }
+  return ids.len
 }
 
-fn astar_solve(grid: list, sx: int, sy: int, gx: int, gy: int): record {
+fn heap_pop(var ids: i32[], var fs: i32[]): i32 {
+  top = ids[0]
+  last_id = ids.pop()
+  last_f = fs.pop()
+  n = ids.len
+  if n > 0 {
+    ids[0] = last_id
+    fs[0] = last_f
+    i = 0
+    repeat until false limit 64 {
+      l = i * 2 + 1
+      if l >= n { break }
+      r = l + 1
+      best = (r < n && fs[r] < fs[l]) ? r : l
+      if fs[best] < fs[i] {
+        ids.swap(i, best)
+        fs.swap(i, best)
+        i = best
+      } else {
+        break
+      }
+    }
+  }
+  return top
+}
+
+fn astar_solve(grid: list, sx: i32, sy: i32, gx: i32, gy: i32): PathResult {
   h = grid.len
-  if h == 0 { return { found: false, steps: -1, path: [] } }
+  if h == 0 { return PathResult { found: false, steps: -1, path: [] } }
   w = grid[0].len
   if sx < 0 || sx >= w || sy < 0 || sy >= h || gx < 0 || gx >= w || gy < 0 || gy >= h {
-    return { found: false, steps: -1, path: [] }
+    return PathResult { found: false, steps: -1, path: [] }
   }
   if int(grid[sy][sx]) != 0 || int(grid[gy][gx]) != 0 {
-    return { found: false, steps: -1, path: [] }
+    return PathResult { found: false, steps: -1, path: [] }
   }
-  if sx == gx && sy == gy { return { found: true, steps: 0, path: [[sx, sy]] } }
+  if sx == gx && sy == gy { return PathResult { found: true, steps: 0, path: [[sx, sy]] } }
 
-  sk = cell_key(sx, sy)
-  gk = cell_key(gx, gy)
-  open = [{ x: sx, y: sy, k: sk, f: iabs(gx - sx) + iabs(gy - sy) }]
-  gscore = {}.set(sk, 0)
-  closed = {}
-  parent = {}
-
-  dx = [1, -1, 0, 0]
-  dy = [0, 0, 1, -1]
-  max_iter = w * h + 4
-  for _step in 0..max_iter {
-    if open.len == 0 { break }
-    // Pick node in open with lowest f-score
-    best_i = 0
-    best_f = int(open[0].f)
-    for i in 1..open.len {
-      fi = int(open[i].f)
-      if fi < best_f {
-        best_f = fi
-        best_i = i
-      }
+  size = w * h
+  inf = 1_000_000_000
+  walls = u8[size]
+  for ry in 0..h {
+    row = grid[ry]
+    base = ry * w
+    for rx in 0..w {
+      if int(row[rx]) != 0 { walls[base + rx] = 1 }
     }
-    cur = open[best_i]
-    // Remove best_i from open
-    next_open = []
-    for i in 0..open.len {
-      if i != best_i { next_open = [...next_open, open[i]] }
-    }
-    open = next_open
+  }
+  gscore = i32[size; inf]
+  closed = u8[size]
+  parent = i32[size; -1]
+  open_id = i32[](cap: size)
+  open_f = i32[](cap: size)
 
-    ck = str(cur.k)
-    if closed.has(ck) { continue }
-    if ck == gk { break }
-    closed = closed.set(ck, true)
-    cg = int(gscore[ck])
-    cx = int(cur.x)
-    cy = int(cur.y)
+  start_id = sy * w + sx
+  goal_id = gy * w + gx
+  gscore[start_id] = 0
+  heap_push(open_id, open_f, start_id, iabs(gx - sx) + iabs(gy - sy))
 
+  dx = i32[4]
+  dy = i32[4]
+  dx[0] = 1; dx[1] = -1; dx[2] = 0; dx[3] = 0
+  dy[0] = 0; dy[1] = 0; dy[2] = 1; dy[3] = -1
+
+  repeat until open_id.len == 0 limit 1_000_000 {
+    cid = heap_pop(open_id, open_f)
+    if closed[cid] != 0 { continue }
+    if cid == goal_id { break }
+    closed[cid] = 1
+    cg = gscore[cid]
+    cy = int(cid / w)
+    cx = cid - cy * w
     for d in 0..4 {
-      nx = cx + int(dx[d])
-      ny = cy + int(dy[d])
+      nx = cx + dx[d]
+      ny = cy + dy[d]
       if nx < 0 || nx >= w || ny < 0 || ny >= h { continue }
-      if int(grid[ny][nx]) != 0 { continue }
-      nk = cell_key(nx, ny)
-      if closed.has(nk) { continue }
+      nid = ny * w + nx
+      if walls[nid] != 0 || closed[nid] != 0 { continue }
       tg = cg + 1
-      if !gscore.has(nk) || tg < int(gscore[nk]) {
-        gscore = gscore.set(nk, tg)
-        parent = parent.set(nk, [cx, cy])
-        nf = tg + iabs(gx - nx) + iabs(gy - ny)
-        open = [...open, { x: nx, y: ny, k: nk, f: nf }]
+      if tg < gscore[nid] {
+        gscore[nid] = tg
+        parent[nid] = cid
+        heap_push(open_id, open_f, nid, tg + iabs(gx - nx) + iabs(gy - ny))
       }
     }
   }
 
-  if !gscore.has(gk) { return { found: false, steps: -1, path: [] } }
-  rev = [[gx, gy]]
-  px = gx
-  py = gy
-  for _k in 0..max_iter {
-    if px == sx && py == sy { break }
-    pk = cell_key(px, py)
-    if !parent.has(pk) { break }
-    pr = parent[pk]
-    px = int(pr[0])
-    py = int(pr[1])
-    rev = [...rev, [px, py]]
+  if gscore[goal_id] >= inf { return PathResult { found: false, steps: -1, path: [] } }
+  rev = i32[](cap: gscore[goal_id] + 1)
+  cur = goal_id
+  repeat until cur < 0 limit 1_000_000 {
+    rev.push(cur)
+    if cur == start_id { break }
+    cur = parent[cur]
   }
   path = []
   rn = rev.len
-  for i in 0..rn { path = [...path, rev[rn - 1 - i]] }
-  return { found: true, steps: int(gscore[gk]), path: path }
+  for i in 0..rn {
+    cell = rev[rn - 1 - i]
+    cy = int(cell / w)
+    cx = cell - cy * w
+    path = [...path, [cx, cy]]
+  }
+  return PathResult { found: true, steps: gscore[goal_id], path }
 }
 
-view find_path(grid: list, sx: int, sy: int, gx: int, gy: int): record = astar_solve(grid, sx, sy, gx, gy)
+view find_path(grid: list, sx: i32, sy: i32, gx: i32, gy: i32): PathResult = astar_solve(grid, sx, sy, gx, gy)
 
 state ready {
-  on plan(grid: list, sx: int, sy: int, gx: int, gy: int) -> done(astar_solve(grid, sx, sy, gx, gy))
+  on plan(grid: list, sx: i32, sy: i32, gx: i32, gy: i32) -> done(astar_solve(grid, sx, sy, gx, gy))
 }
 
 final state done(result)

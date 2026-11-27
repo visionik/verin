@@ -1,34 +1,33 @@
 /// Counting Bloom Filter Statechart with Insert + Delete (MIT License).
-/// Supports probabilistic membership testing AND safe element deletion via 4-bit saturated
-/// bucket counters using Wave 9 hardware `math.imul` + `math.rotl` double-hashing!
+/// Idiomatic StateScript v0.5: hex primes, piped `.bxor`/`.wrap.add`/`.wrap.mul`/`.rotl`,
+/// `.byte()`, and clamping counter bounds!
 
-input num_buckets: int = 256
-input num_hashes: int = 3
+input num_buckets: i32 = 256
+input num_hashes: i32 = 3
 
 var buckets: record = {}
-var item_count: int = 0
+var item_count: i32 = 0
 
 invariant item_count >= 0
 
-fn hash_fnv(s: str, seed: int): int {
-  h = math.uadd(2166136261, seed)
+fn hash_fnv(s: str, seed: u32): u32 {
+  h: u32 = u32(0x811C_9DC5).wrap.add(seed)
   for i in 0..s.len {
-    h = math.imul(math.bxor(h, s.charCode(i)), 16777619)
+    h = h | bxor(s.byte(i)) | wrap.mul(0x0100_0193)
   }
   return h
 }
 
-fn hash_rot(s: str, seed: int): int {
-  h = math.uadd(374761393, seed)
+fn hash_rot(s: str, seed: u32): u32 {
+  h: u32 = u32(0x1656_67B1).wrap.add(seed)
   for i in 0..s.len {
-    h = math.imul(math.rotl(math.uadd(h, s.charCode(i)), 7), 2654435761)
+    h = h | wrap.add(s.byte(i)) | rotl(7) | wrap.mul(0x9E37_79B1)
   }
   return h
 }
 
-fn bucket_idx(h1: int, h2: int, k: int, m: int): str {
-  idx = math.uadd(h1, math.imul(k, h2)) % m
-  return str(idx)
+fn bucket_idx(h1: u32, h2: u32, k: u32, m: i32): str {
+  return str(h1.wrap.add(k.wrap.mul(h2)) % m)
 }
 
 view has(key: str): bool {
@@ -41,7 +40,7 @@ view has(key: str): bool {
   return true
 }
 
-view count(): int = item_count
+view count(): i32 = item_count
 
 state active {
   on add(key: str) {

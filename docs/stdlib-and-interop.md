@@ -22,15 +22,16 @@ StateScript's System Library combines **BODE + Go ergonomics** on the surface wi
 
 | Module | Core Surface | Notes |
 | :--- | :--- | :--- |
-| **`str`** | `split`, `join`, `replace`, `trim`, `has`, `starts`, `ends`, `lower`, `upper`, `slice`, `len` | UTF-8 safe |
-| **`list`** *(+ pipe verbs)* | `where`, `map`, `select`, `sort`, `uniq`, `group`, `tally`, `take`, `drop`, `flat`, `zip`, `len`, `par` | `.` implicit subject |
-| **`map`** | `keys`, `values`, `entries`, `has`, `get`, `merge`, `pick`, `omit` | Deterministic key order |
-| **`bytes`** | `fromStr`, `toStr`, `toHex`, `fromHex`, `toBase64`, `fromBase64`, `readVarint`, `writeVarint`, `slice`, `concat`, `len` | Pairs with `frame` |
-| **`json` / `yaml` / `csv` / `toml`** | `parse`, `stringify` *(plus `\| json` shorthand)* | Zero-dep codecs |
+| **`str`** *(zero-underscore dot-hierarchy)* | `len`, `byte(i)`, `s[a..b]`, `slice`, `before`, `after`, `trim` / `trim.start` / `trim.end`, `strip.prefix` / `strip.suffix`, `find` / `find.last`, `starts`, `ends`, `has`, `eq.nocase`, `lines()`, `split(sep)`, `chars()`, `lower`, `upper`, `replace`, `repeat`, `uri.encode` / `uri.decode`, `parse.i64` / `parse.u64` / `parse.f64` / `parse.hex`, `is.empty` / `is.blank` / `is.int` / `is.ascii`, `str.from.utf8` / `str.from.ascii`, `str.builder(cap:)` (`.push`, `.push.byte`, `.push.int`, `.push.hex`, `.str()`) | Zero-copy `{ ptr, len }` slices in LLVM & WASM linear memory; lazy zero-alloc `lines`/`split`/`chars` |
+| **Bitwise / Wrapping / Clamping** *(method & `\|` pipe)* | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr`, `rotl`, `rotr`, `wrap.add`, `wrap.sub`, `wrap.mul`, `clamp.add`, `clamp.sub`, `popcnt`, `clz`, `ctz`, `bswap` | Identical as `a.op(b)` or `a \| op(b)`; lowers to single-instruction ALU ops (`imul`/`rol`/`ctpop`) |
+| **`list` & Typed Arrays** *(+ fused pipe verbs)* | `T[n]`, `T[n; fill]`, `T[](cap:)`, `soa Struct[]`, `a[i] = v`, `a[lo..hi]`, `get`, `push`, `pop`, `swap`, `fill`, `extend`; pipes: `where`, `map`, `select`, `sort`, `uniq`, `group`, `tally`, `take`, `drop`, `sum`, `count`, `flat`, `zip`, `len`, `par` | Contiguous flat arrays in LLVM & WASM linear memory; single-loop `where`/`map`/`take`/`sum`/`count` pipe fusion |
+| **`bytes` & `Cursor`** | `u16be`/`u16le`/`u32be`/`u32le`/`u64be`/`u64le`, `bytes.builder(cap:)` (`.push.u16be`/`.u32le`/`.u64be`/`.byte`, `.bytes()`), `Cursor(input)` (`.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`, `.skip.until(b)`, `.eat(pat)`, `.take.until(b)`), `fromStr`, `toStr`, `toHex`, `fromHex`, `toBase64`, `fromBase64` | WASM linear memory & LLVM `SsTypedBuf`/`SsCursor` (zero host round-trips) |
+| **`map` / `record` & Reflection** | `keys`, `values`, `entries`, `has`, `get`, `set`, `merge`, `pick`, `omit`, `v.type()` | Deterministic key order; `v.type()` returns runtime type name |
+| **`json` / `yaml` / `csv` / `toml`** | `parse`, `encode`, `decode`, `stringify` *(plus `\| json` shorthand)* | Zero-dep codecs; auto-marshals `struct` & `enum` |
 | **`path`** | `join`, `dir`, `base`, `ext`, `norm`, `rel` | Pure lexical only (no FS!) |
 | **`url`** | `parse`, `format`, `query` | Web-standard shape |
 | **`re`** | `match`, `findAll`, `replace`, `split` | Linear-time (RE2-style, no ReDoS) |
-| **`math`** | `min`, `max`, `clamp`, `abs`, `floor`, `ceil`, `round`, `sum`, `avg` | |
+| **`math`** | `min`, `max`, `clamp`, `abs`, `floor`, `ceil`, `round`, `sum`, `avg` | Unboxed native f64/i32 |
 | **`time`** | `parse`, `format`, `add`, `diff` | Pure RFC 3339 & durations *(wall clock lives in `use clock`)* |
 
 ---

@@ -101,7 +101,7 @@ export function isExprNumericWith(
         isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames)
       );
     case "prop":
-      if (expr.prop === "len" || expr.prop === "byteLen") return true;
+      if (expr.prop === "len" || expr.prop === "byteLen" || expr.prop === "pos") return true;
       if (enumNames && expr.object.kind === "ident" && enumNames.has(expr.object.name)) return true;
       return false;
     case "call":
@@ -111,10 +111,19 @@ export function isExprNumericWith(
       ) return true;
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
-        if (p === "indexOf" || p === "charCode" || p === "find" || p === "byte" || BIT_METHOD_NAMES.has(p)) return true;
+        if (
+          p === "indexOf" || p === "charCode" || p === "find" || p === "byte" || p === "remaining" ||
+          ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(p) ||
+          BIT_METHOD_NAMES.has(p)
+        ) return true;
         if (expr.callee.object.kind === "prop") {
           const ns = expr.callee.object.prop;
-          if (BIT_METHOD_NAMES.has(`${ns}.${p}`) || (ns === "find" && p === "last")) return true;
+          if (
+            BIT_METHOD_NAMES.has(`${ns}.${p}`) ||
+            (ns === "find" && p === "last") ||
+            ((ns === "peek" || ns === "next") && p === "byte") ||
+            (ns === "skip" && (p === "ws" || p === "until"))
+          ) return true;
         }
         if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
       }

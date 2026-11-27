@@ -1748,7 +1748,11 @@ class Parser {
   private parsePostfix(): Expr {
     let expr = this.parsePrimary();
     while (true) {
-      if (this.check(".") || this.check("?.")) {
+      if (
+        this.check(".") || this.check("?.") ||
+        this.peekPastNewlines(".") || this.peekPastNewlines("?.")
+      ) {
+        this.skipNewlines();
         const span = this.advance().span;
         const prop = this.expect("ident").value;
         expr = { kind: "prop", object: expr, prop, span };

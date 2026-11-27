@@ -36,11 +36,17 @@ try_expr   = "try" ( block | unary ) ;  (* postfix "?" propagates { ok: false } 
 flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ "under" pref ] } "}" ;
 ```
 
-## Policies, Capabilities & Pipes
+## Policies, Capabilities, Pipes & v0.5 Systems Primitives
 - **Policies:** `budget(fuel:, calls:, time:)`, `retry(after:, backoff:, cap:, jitter:, max:)`, `caps(fs: "ro"|"none", web: [...])`, `channel(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")`, `concurrency(limit:)`, `flags(k: v)`, `seed(n)`, `cwd(dir)`, `grammar(max_bytes:)`, `frame(max_bytes:)`.
 - **Caps (`use` line 1):** `fs` (read/stream, write, edit, glob, list, exists, stat, mkdir, remove, append), `web` (get/stream, post, put, patch, delete; SSRF-safe), `sh` (`$`cmd``), `sql` (exec, query, one), `kv` (get, set, del, has, keys, incr), `git` (status, diff, log, branch, sha), `clock` (now, iso), `rand` (int, float, uuid), `flags` (bool, str, int, live), `pty` (write, writeln).
-- **Built-in:** `json`, `data` (csv, ndjson), `math`, `crypto` (sha256, hmacSha256, eq, base64Encode/Decode), `str/int/float/bool/len/fail/ok`, `inState(s)`.
-- **Pipes (`|`):** `where`, `map`, `par`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `min`, `max`, `flat`, `chunk`, `reverse`, `lines`, `parse`, `parse.prefix`, `crlf`, `len`.
+- **Built-in:** `json`, `data` (csv, ndjson), `math`, `crypto` (sha256, hmacSha256, eq, base64Encode/Decode), `str/int/float/bool/len/fail/ok`, `inState(s)`, `v.type()`.
+- **Pipes (`|`):** `where`, `map`, `par`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `count`, `min`, `max`, `flat`, `chunk`, `reverse`, `lines`, `parse`, `parse.prefix`, `crlf`, `len` (single-loop fused for `where`/`map`/`take`/`sum`/`count`).
+- **v0.5 Systems Primitives (LLVM + WASM linear memory):**
+  - Scalars & literals: `bool`, `i8`/`u8`, `i16`/`u16`, `i32`/`u32`, `i64`/`u64`, `f32`/`f64`, `0xFF`, `0b1010`, `1_000`, `b'a'`.
+  - Nominal types & `var` params: `enum E: u8 { A, B }`, `struct S { x: i32 = 0 }` (supports `with { ... }`, destructuring, auto-JSON), `fn f(var a: i32[], v: i32)`.
+  - Flat typed arrays & builders: `i32[n]`, `i32[n; fill]`, `i32[](cap: n)`, `u8[]`/`bytes`, `Struct[]`, `soa Struct[]`, `a[i] = v`, `a[lo..hi]`, `a.push`/`pop`/`swap`/`fill`/`extend`/`get`, `bytes.builder(cap:)` (`.push.u16be`/`u32le`/`u64be`, `.bytes()`), `str.builder(cap:)` (`.push`, `.push.byte`/`int`/`hex`, `.str()`).
+  - Bitwise/wrapping/clamping (method & `|` pipe): `band`/`bor`/`bxor`/`bnot`/`shl`/`shr`/`rotl`/`rotr`/`wrap.add`/`sub`/`mul`/`clamp.add`/`sub`/`popcnt`/`clz`/`ctz`/`bswap`.
+  - Zero-copy `str` & bounded loops: `s[a..b]`, `s.byte(i)`, `s.find`/`find.last`, `s.trim.start`/`end`, `s.strip.prefix`/`suffix`, `s.uri.encode`/`decode`, `s.parse.i64`/`u64`/`f64`/`hex`, `s.is.empty`/`blank`/`int`/`ascii`, `s.eq.nocase`, lazy `s.lines()`/`split()`/`chars()`, `repeat until cond limit N { ... }`, `Cursor(input)` (`.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`/`until()`, `.eat()`, `.take.until()`).
 - **Concurrency & Match:** `parallel { a = e1; b = e2 }`, `race { ... }`, `match xs { [] => ...; [h, ...t] -> s }` (race-free).
 
 ## 3 Canonical Examples

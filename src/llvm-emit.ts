@@ -2534,12 +2534,35 @@ class LlvmFnBuilder {
     for (let si = 0; si < stages.length; si++) {
       const st = stages[si];
       if (st.name === "where") {
-        const ok = this.emitBoolExpr(st.arg!);
+        let ok: string;
+        if (st.arg!.kind === "lambda" && st.arg!.params.length > 0) {
+          const pname = st.arg!.params[0];
+          const prevSlot = this.localSlots.get(pname);
+          const lslot = this.allocaSlot("i64", `flam_${pname}_`);
+          this.emit(`store i64 ${itemReg}, ptr ${lslot}, align 8`);
+          this.localSlots.set(pname, lslot);
+          ok = this.emitBoolExpr(st.arg!.body);
+          if (prevSlot) this.localSlots.set(pname, prevSlot);
+          else this.localSlots.delete(pname);
+        } else {
+          ok = this.emitBoolExpr(st.arg!);
+        }
         const nextLbl = this.freshLabel("fp_ok");
         this.emitTerm(`br i1 ${ok}, label %${nextLbl}, label %${stepLbl}`);
         this.label(nextLbl);
       } else if (st.name === "map") {
-        itemReg = this.emitExpr(st.arg!);
+        if (st.arg!.kind === "lambda" && st.arg!.params.length > 0) {
+          const pname = st.arg!.params[0];
+          const prevSlot = this.localSlots.get(pname);
+          const lslot = this.allocaSlot("i64", `flam_${pname}_`);
+          this.emit(`store i64 ${itemReg}, ptr ${lslot}, align 8`);
+          this.localSlots.set(pname, lslot);
+          itemReg = this.emitExpr(st.arg!.body);
+          if (prevSlot) this.localSlots.set(pname, prevSlot);
+          else this.localSlots.delete(pname);
+        } else {
+          itemReg = this.emitExpr(st.arg!);
+        }
         this.emit(`store i64 ${itemReg}, ptr ${subjPtr}, align 8`);
       } else if (st.name === "take") {
         const tk = takeSlots[si]!;

@@ -65,6 +65,7 @@ const OP_I32_SHR_U = 0x76;
 const OP_I32_ROTL = 0x77;
 const OP_I32_ROTR = 0x78;
 const OP_F64_NEG = 0x9a;
+const OP_F64_TRUNC = 0x9d;
 const OP_F64_ADD = 0xa0;
 const OP_F64_SUB = 0xa1;
 const OP_F64_MUL = 0xa2;
@@ -685,7 +686,10 @@ class FnBuilder {
       case "call":
         if (
           expr.callee.kind === "ident" &&
-          (expr.callee.name === "int" || expr.callee.name === "float" || this.numericFnNames.has(expr.callee.name))
+          (
+            ["int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"].includes(expr.callee.name) ||
+            this.numericFnNames.has(expr.callee.name)
+          )
         ) return true;
         if (expr.callee.kind === "prop") {
           const p = expr.callee.prop;
@@ -727,6 +731,7 @@ class FnBuilder {
   private isShadowedLocal(name: string): boolean {
     return (
       this.wasmLocals.has(name) ||
+      this.varParamSlots.has(name) ||
       this.f64Locals.has(name) ||
       this.checked.program.vars.some((v) => v.name === name) ||
       this.checked.program.inputs.some((i) => i.name === name)
@@ -1011,6 +1016,41 @@ class FnBuilder {
         return;
       case "call":
         if (this.tryEmitMathBitwiseAsF64(expr)) return;
+        // Fast unboxed scalar cast when arg is already numeric (zero JS host call!)
+        if (expr.callee.kind === "ident" && expr.args.length === 1 && expr.namedArgs.length === 0 && this.isKnownNumeric(expr.args[0])) {
+          const cn = expr.callee.name;
+          if (cn === "float" || cn === "f64" || cn === "f32") {
+            this.emitNumExpr(expr.args[0]);
+            return;
+          }
+          if (cn === "int" || cn === "i64" || cn === "u64") {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(OP_F64_TRUNC);
+            return;
+          }
+          if (cn === "u32") {
+            this.emitExprAsU32(expr.args[0]);
+            this.emit(OP_F64_CONVERT_I32_U);
+            return;
+          }
+          if (cn === "i32") {
+            this.emitExprAsU32(expr.args[0]);
+            this.emit(OP_F64_CONVERT_I32_S);
+            return;
+          }
+          if (cn === "u8") {
+            this.emitExprAsU32(expr.args[0]);
+            this.i32Const(0xff);
+            this.emit(OP_I32_AND, OP_F64_CONVERT_I32_U);
+            return;
+          }
+          if (cn === "u16") {
+            this.emitExprAsU32(expr.args[0]);
+            this.i32Const(0xffff);
+            this.emit(OP_I32_AND, OP_F64_CONVERT_I32_U);
+            return;
+          }
+        }
         // Two-dot Cursor numeric methods in WASM linear memory (ZERO JS calls!)
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "prop") {
           const ns = expr.callee.object.prop;
@@ -3340,11 +3380,16 @@ class FnBuilder {
     for (let si = 0; si < stages.length; si++) {
       const st = stages[si];
       if (st.name === "where") {
-        this.emitBoolExpr(st.arg!);
+        if (st.arg!.kind === "lambda") {
+          this.emitItemEval(itemL, st.arg!);
+          this.call(FN.is_truthy);
+        } else {
+          this.emitBoolExpr(st.arg!);
+        }
         this.emit(OP_I32_EQZ);
         this.emit(OP_BR_IF, ...uleb(0)); // continue!
       } else if (st.name === "map") {
-        this.emitExpr(st.arg!, false);
+        this.emitItemEval(itemL, st.arg!);
         this.localTee(itemL);
         this.call(FN.set_subject);
       } else if (st.name === "take") {

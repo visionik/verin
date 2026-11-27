@@ -1,42 +1,39 @@
 /// Knuth-Morris-Pratt (KMP) O(N+M) Exact Substring Search (MIT License).
-/// Builds the longest proper prefix-suffix (LPS) failure table and finds all match offsets
-/// in strict linear time with zero worst-case quadratic blowup!
+/// Idiomatic StateScript v0.5: flat contiguous `i32[m]` LPS table with in-place `lps[i] = plen`
+/// and `i32[](cap: 16)` hits buffer (replaces string-keyed hash map completely!).
 
-fn kmp_find_all(text: str, pat: str): list {
+fn kmp_find_all(text: str, pat: str): i32[] {
   n = text.len
   m = pat.len
-  if m == 0 || m > n { return [] }
-  // Build LPS table in a record keyed by integer index string for O(1) mutation
-  lps = { "0": 0 }
+  if m == 0 || m > n { return i32[](cap: 0) }
+  lps = i32[m]
   plen = 0
   i = 1
-  for _b in 0..m * 2 + 2 {
-    if i >= m { break }
-    if pat.charCode(i) == pat.charCode(plen) {
+  repeat until i >= m limit 1_000_000 {
+    if pat.byte(i) == pat.byte(plen) {
       plen += 1
-      lps = lps.set(str(i), plen)
+      lps[i] = plen
       i += 1
     } else if plen != 0 {
-      plen = lps[str(plen - 1)] ?? 0
+      plen = lps[plen - 1]
     } else {
-      lps = lps.set(str(i), 0)
+      lps[i] = 0
       i += 1
     }
   }
-  hits = []
+  hits = i32[](cap: 16)
   ti = 0
   pi = 0
-  for _s in 0..n * 2 + 2 {
-    if ti >= n { break }
-    if text.charCode(ti) == pat.charCode(pi) {
+  repeat until ti >= n limit 2_000_000 {
+    if text.byte(ti) == pat.byte(pi) {
       ti += 1
       pi += 1
       if pi == m {
-        hits = [...hits, ti - m]
-        pi = lps[str(pi - 1)] ?? 0
+        hits.push(ti - m)
+        pi = lps[pi - 1]
       }
     } else if pi != 0 {
-      pi = lps[str(pi - 1)] ?? 0
+      pi = lps[pi - 1]
     } else {
       ti += 1
     }
@@ -44,7 +41,7 @@ fn kmp_find_all(text: str, pat: str): list {
   return hits
 }
 
-view find_all(text: str, pat: str): list = kmp_find_all(text, pat)
+view find_all(text: str, pat: str): i32[] = kmp_find_all(text, pat)
 
 state ready {
   on search(text: str, pat: str) -> done(kmp_find_all(text, pat))

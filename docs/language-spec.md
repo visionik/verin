@@ -1,6 +1,6 @@
-# StateScript Language Specification (v0.1 Draft)
+# StateScript Language Specification (v0.5)
 
-> **v0.5 High-Performance Systems Primitives:** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for scalar integer/float types (`i8..u64`, `f32`, `f64`), pipeable bitwise/wrapping/clamping ops, contiguous typed arrays & `bytes`, nominal `struct`/`enum`, zero-underscore `str` + `str.builder()`, `Cursor`, and `repeat until cond limit N`.
+> **v0.5 High-Performance Systems Primitives (Shipped):** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for full details and measured benchmarks across the 208-library corpus.
 
 ## 1. Design Principles
 1. **Great for agents** — minimal syntax, strong Python/JS/Shell priors, explicit `return` vs. silent host-held bindings.
@@ -17,9 +17,17 @@
 
 ### Identifiers, Comments & Literals
 - Line comments: `// ...`
-- Statements are terminated by newlines or `;`.
+- Statements are terminated by newlines or `;`. Multi-line `|` pipelines and multi-line `.method()` chains continue across newlines.
 - Durations: `<int>(ms|s|m|h|d)` (e.g. `500ms`, `30s`, `24h`, `14d`).
+- Numeric & byte literals: decimal with optional `_` separators (`1_000_000`), hexadecimal (`0x9E37_79B1`), binary (`0b1100_0000`), and ASCII single-byte `u8` literals (`b'a'`, `b'\n'`, `b'\''`).
 - Standard strings: `"Hello, ${name}!"` (supports `${expr}` interpolation and escapes); byte literals: `b"..."`.
+- Scalar primitive types: `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64` (`int`), `u64`, `f32`, `f64` (`float`). Lossless widening is automatic; narrowing/sign-changes are explicit (`u8(x)`, `i32(x)`, `u32(x)`).
+
+### Nominal `enum`, `struct`, `var` Parameters & Contiguous Typed Arrays (v0.5)
+- **`enum Name: u8 { A, B, C }`** — 1-byte discriminant, exhaustive `match` lowering to O(1) LLVM `switch i32`, Lean 4 `inductive`, TLA+ finite set, and Z3 `declare-datatypes`.
+- **`struct Name { field: Type [= default], ... }`** — packed LLVM `%Struct` / WASM linear-memory layout with zero-hash-table fixed-offset reads, shorthand construction (`Token { kind, start, end }`), functional update (`tok with { end: i }`), `match` destructuring, compile-time field validation, and automatic JSON serialization at `view`/CLI/`json.encode()` boundaries.
+- **Step-local mutability & `var` parameters:** Fresh locals inside `fn`/`view`/`on` are mutable in-place (`a[i] = v`, `a.push(v)`, `a.swap(i, j)`) with no `mut` keyword. Function parameters and durable `var`s are read-only by default; mark a parameter `var` (`fn heapPush(var h: i32[], v: i32)`) to mutate the caller's collection in-place.
+- **Contiguous typed arrays & `soa`:** `i32[n]`, `i32[n; fill]`, `i32[](cap: 64)`, `u8[]`/`bytes`, `f64[]`, `Struct[]`, and columnar `soa Struct[]`. Supports in-place `a[i] = v`, `.push()`, `.pop()`, `.swap(i, j)`, `.fill()`, `.extend()`, zero-copy slicing `a[lo..hi]`, and safe `a.get(i)` (`T?`).
 
 ### Zero-Escape Raw Blocks: `<<<tag ... tag>>>`
 Symmetric, collision-proof raw literals usable both inline and multi-line:
@@ -143,14 +151,13 @@ For `while`-style polling, retries, reconnects, cursor pagination, and agent loo
 - **Every trailing clause is optional & order-independent:** `until <expr>`, `after <dur>`, `backoff <n>[x]`, `cap <dur>`, `jitter <pct>% | <dur>`, `max <expr>`, and `else { ... }` / `else -> state` / `-> state` (`backoff`, `cap`, and `jitter` require `after`).
 - **Anti-storm `jitter` (`jitter 20%` or `jitter 500ms`):** Applies hash-derived symmetric jitter in `[-span, +span]` around the (capped) backoff delay. In production, jitter derives from each machine run's unique `traceId` + `transitionSeq` so thousands of reconnecting clients spread out automatically; in tests and `statescript sim`, passing a `seed` makes jitter 100% deterministic and reproducible.
 
-### Intentional Omission: Why No `while` (and No `break`/`continue` for Now)
-StateScript intentionally omits unbounded `while` / `loop` constructs:
+### Bounded Loops: `for`, `repeat until cond limit N`, & `Cursor` (No Unbounded `while`)
+StateScript intentionally omits unbounded `while` / `loop` constructs so every handler terminates provably:
 1. **Guaranteed handler termination (Lean 4 & `verify`):** Every state handler (`entry`, `exit`, `on`) is a total function guaranteed to finish in finite steps, keeping 1:1 Lean 4 (`--emit-lean`) exports clean without `partial` annotations or termination proofs.
-2. **Durability without footguns:** An in-handler `while (!ready) { poll() }` cannot checkpoint or survive restarts. Modeling ongoing polling/retries as a `state` + `after` timer checkpoints automatically, appears in Mermaid diagrams/OTel traces, and is livelock-checked by `statescript verify`.
-3. **Agent safety:** Without `while`, LLMs cannot accidentally generate infinite `while true` loops—they must either pick an explicit upper bound (`for attempt in 0..5`) or model the retry as a verifiable state transition.
-4. **Streaming & pipes cover unbounded I/O:** Reading until EOF or a stop condition is expressed via pull-based streams (`fs.read.stream(...) | lines | takeWhile(...)` / `| find(...)`).
-
-`break` and `continue` inside finite `for` loops are also intentionally deferred for now to keep the core minimal and expression-oriented (relying on `match`, `for x in 0..n`, `takeWhile`/`find`, and `->`/`return`). Unlike `while`, `break`/`continue` inside bounded `for` loops preserve guaranteed termination—so if real-world scripts consistently need imperative early loop exit, `break`/`continue` inside `for` would be the first addition we consider (still without `while`).
+2. **Statically bounded algorithmic loops (`repeat until cond limit N`):** Non-monotonic algorithms (KMP, DNS pointer jumps, A* heaps, binary search, lexers) use `repeat until cond limit N { ... }` with `break` and `continue` — provably terminating in $\le N$ steps with zero dummy counter variable.
+3. **Zero-copy forward scanner (`Cursor(input)`):** Compiles to a `(ptr, end)` pair in LLVM & WASM linear memory with `.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`, `.skip.until(b)`, `.eat(pat)`, and `.take.until(b)`.
+4. **Durability & streaming:** Long-running polling/retries use durable `repeat { ... } until cond after ... max N` state transitions, and unbounded I/O uses pull-based streams (`fs.read.stream(...) | lines | takeWhile(...)` / `| find(...)`).
+5. **Fused lazy pipelines:** `s.lines()`, `s.split(sep)`, `s.chars()` and `xs | where(...) | map(...) | take(n) | sum()` / `count()` fuse into a single zero-allocation loop.
 
 ---
 

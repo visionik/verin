@@ -1,65 +1,62 @@
 /// Port of Yann Collet's xxHash32 Fast Non-Cryptographic Hash (BSD-2-Clause License).
 /// Spec: https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md
 ///
-/// Uses Wave 9 hardware 32-bit unsigned intrinsics (`math.imul`, `math.rotl`, `math.uadd`)
-/// -> compiles to single-instruction `imul`, `rol`, `add` on LLVM Native and `i32.mul`/`i32.rotl`/`i32.add` on WASM!
-/// Matches reference `XXH32("", 0) == 0x02CC5D05` and `XXH32("statescript", 0)` bit-for-bit!
+/// Idiomatic StateScript v0.5: hex literals, `u32` typed locals, zero-underscore `.byte()`,
+/// `repeat until limit`, and uniform piped `| wrap.add | wrap.mul | rotl | bxor` compiled
+/// directly to hardware `imul`/`rol`/`add` (LLVM) and `i32.mul`/`i32.rotl`/`i32.add` (WASM)!
 
-fn read_u32_le(s: str, p: int): int {
-  return math.bor(
-    math.bor(s.charCode(p), math.bshl(s.charCode(p + 1), 8)),
-    math.bor(math.bshl(s.charCode(p + 2), 16), math.bshl(s.charCode(p + 3), 24))
-  )
+fn read_u32_le(s: str, p: i32): u32 {
+  return s.byte(p)
+    .bor(s.byte(p + 1).shl(8))
+    .bor(s.byte(p + 2).shl(16))
+    .bor(s.byte(p + 3).shl(24))
 }
 
-fn xxhash32_str(s: str, seed: int): int {
-  p1 = 2654435761
-  p2 = 2246822519
-  p3 = 3266489917
-  p4 = 668265263
-  p5 = 374761393
+fn xxhash32_str(s: str, seed: u32): u32 {
+  p1: u32 = 0x9E37_79B1
+  p2: u32 = 0x85EB_CA77
+  p3: u32 = 0xC2B2_AE3D
+  p4: u32 = 0x27D4_EB2F
+  p5: u32 = 0x1656_67B1
   n = s.len
   p = 0
-  h = 0
+  h: u32 = 0
   if n >= 16 {
-    v1 = math.uadd(math.uadd(seed, p1), p2)
-    v2 = math.uadd(seed, p2)
-    v3 = math.uadd(seed, 0)
-    v4 = math.uadd(seed, 0 - p1)
+    v1: u32 = seed.wrap.add(p1).wrap.add(p2)
+    v2: u32 = seed.wrap.add(p2)
+    v3: u32 = u32(seed)
+    v4: u32 = seed.wrap.sub(p1)
     lim = n - 16
-    for _k in 0..n {
-      if p > lim { break }
-      v1 = math.imul(math.rotl(math.uadd(v1, math.imul(read_u32_le(s, p), p2)), 13), p1)
-      v2 = math.imul(math.rotl(math.uadd(v2, math.imul(read_u32_le(s, p + 4), p2)), 13), p1)
-      v3 = math.imul(math.rotl(math.uadd(v3, math.imul(read_u32_le(s, p + 8), p2)), 13), p1)
-      v4 = math.imul(math.rotl(math.uadd(v4, math.imul(read_u32_le(s, p + 12), p2)), 13), p1)
+    repeat until p > lim limit 1_000_000 {
+      v1 = v1 | wrap.add(read_u32_le(s, p).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
+      v2 = v2 | wrap.add(read_u32_le(s, p + 4).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
+      v3 = v3 | wrap.add(read_u32_le(s, p + 8).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
+      v4 = v4 | wrap.add(read_u32_le(s, p + 12).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
       p += 16
     }
-    h = math.uadd(math.uadd(math.rotl(v1, 1), math.rotl(v2, 7)), math.uadd(math.rotl(v3, 12), math.rotl(v4, 18)))
+    h = v1.rotl(1).wrap.add(v2.rotl(7)).wrap.add(v3.rotl(12).wrap.add(v4.rotl(18)))
   } else {
-    h = math.uadd(seed, p5)
+    h = seed.wrap.add(p5)
   }
-  h = math.uadd(h, n)
-  for _w in 0..4 {
-    if p + 4 > n { break }
-    h = math.imul(math.rotl(math.uadd(h, math.imul(read_u32_le(s, p), p3)), 17), p4)
+  h = h.wrap.add(n)
+  repeat until p + 4 > n limit 4 {
+    h = h | wrap.add(read_u32_le(s, p).wrap.mul(p3)) | rotl(17) | wrap.mul(p4)
     p += 4
   }
-  for _b in 0..4 {
-    if p >= n { break }
-    h = math.imul(math.rotl(math.uadd(h, math.imul(s.charCode(p), p5)), 11), p1)
+  repeat until p >= n limit 4 {
+    h = h | wrap.add(s.byte(p).wrap.mul(p5)) | rotl(11) | wrap.mul(p1)
     p += 1
   }
-  h = math.imul(math.bxor(h, math.bshr(h, 15)), p2)
-  h = math.imul(math.bxor(h, math.bshr(h, 13)), p3)
-  h = math.bxor(h, math.bshr(h, 16))
   return h
+    | bxor(.shr(15)) | wrap.mul(p2)
+    | bxor(.shr(13)) | wrap.mul(p3)
+    | bxor(.shr(16))
 }
 
-view hash32(s: str, seed: int = 0): int = xxhash32_str(s, seed)
+view hash32(s: str, seed: u32 = 0): u32 = xxhash32_str(s, seed)
 
 state ready {
-  on digest(s: str, seed: int) -> done(xxhash32_str(s, seed))
+  on digest(s: str, seed: u32) -> done(xxhash32_str(s, seed))
 }
 
 final state done(hash)

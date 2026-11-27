@@ -1,68 +1,74 @@
 /// RFC 1035 DNS Wire Domain Name Label Encoder & Compression Pointer Decoder (MIT License).
-/// Encodes hostnames (`api.statescript.dev`) to RFC 1035 length-prefixed wire byte lists
-/// and decodes compressed DNS messages (`0xC0` pointers) with strict 16-hop anti-loop protection!
+/// Idiomatic StateScript v0.5: `bytes.builder()`, `str.builder()`, packed `struct DnsDecoded`,
+/// lazy `for lbl in s.split(".")`, and `repeat until limit 128`!
 
-fn encode_dns_name(host: str): list {
-  s = host.trim()
-  if s == "" || s == "." { return [0] }
-  if s.ends(".") { s = s.slice(0, s.len - 1) }
-  labels = s.split(".")
-  out = []
-  for lbl in labels {
-    if lbl.len == 0 || lbl.len > 63 { return [] }
-    out = [...out, lbl.len]
-    for i in 0..lbl.len {
-      out = [...out, lbl.charCode(i)]
-    }
-  }
-  out = [...out, 0]
-  return out
+struct DnsDecoded {
+  ok: bool,
+  name: str,
+  next: i32
 }
 
-fn decode_dns_name(bytes: list, offset: int): record {
-  n = bytes.len
+fn encode_dns_name(host: str): bytes {
+  s = host.trim()
+  if s == "" || s == "." { return u8[1] }
+  stripped = s.strip.suffix(".")
+  if stripped != null { s = stripped }
+  bb = bytes.builder(cap: s.len + 2)
+  for lbl in s.split(".") {
+    if lbl.len == 0 || lbl.len > 63 { return u8[](cap: 0) }
+    bb.push.byte(lbl.len)
+    for i in 0..lbl.len {
+      bb.push.byte(lbl.byte(i))
+    }
+  }
+  bb.push.byte(0)
+  return bb.bytes()
+}
+
+fn decode_dns_name(wire: list, offset: i32): DnsDecoded {
+  n = wire.len
   pos = offset
   jumped = false
   next_pos = offset
   jumps = 0
-  labels = []
-  for _step in 0..128 {
-    if pos < 0 || pos >= n { return { ok: false, name: "", next: offset } }
-    len_b = bytes[pos]
+  name_b = str.builder(cap: 64)
+  first = true
+  repeat until false limit 128 {
+    if pos < 0 || pos >= n { return DnsDecoded { ok: false, name: "", next: offset } }
+    len_b = wire[pos]
     if len_b == 0 {
       if !jumped { next_pos = pos + 1 }
-      return { ok: true, name: labels.join("."), next: next_pos }
+      return DnsDecoded { ok: true, name: name_b.str(), next: next_pos }
     }
     // Compression pointer: top 2 bits == 11 (0xC0)
-    if math.band(len_b, 192) == 192 {
-      if pos + 1 >= n { return { ok: false, name: "", next: offset } }
-      ptr = math.bor(math.bshl(math.band(len_b, 63), 8), bytes[pos + 1])
+    if len_b.band(0xC0) == 0xC0 {
+      if pos + 1 >= n { return DnsDecoded { ok: false, name: "", next: offset } }
+      ptr = len_b.band(0x3F).shl(8).bor(wire[pos + 1])
       if !jumped {
         next_pos = pos + 2
         jumped = true
       }
       jumps += 1
-      if jumps > 16 || ptr >= n { return { ok: false, name: "", next: offset } }
+      if jumps > 16 || ptr >= n { return DnsDecoded { ok: false, name: "", next: offset } }
       pos = ptr
       continue
     }
-    if len_b > 63 || pos + 1 + len_b > n { return { ok: false, name: "", next: offset } }
-    lbl = ""
-    chars = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if len_b > 63 || pos + 1 + len_b > n { return DnsDecoded { ok: false, name: "", next: offset } }
+    if !first { name_b.push.byte(b'.') }
+    first = false
     for k in 0..len_b {
-      ch = bytes[pos + 1 + k]
+      ch = wire[pos + 1 + k]
       if ch >= 32 && ch <= 126 {
-        lbl = lbl + chars.slice(ch - 32, ch - 31)
+        name_b.push.byte(ch)
       }
     }
-    labels = [...labels, lbl]
     pos = pos + 1 + len_b
   }
-  return { ok: false, name: "", next: offset }
+  return DnsDecoded { ok: false, name: "", next: offset }
 }
 
-view encode(host: str): list = encode_dns_name(host)
-view decode(bytes: list, offset: int = 0): record = decode_dns_name(bytes, offset)
+view encode(host: str): bytes = encode_dns_name(host)
+view decode(wire: list, offset: i32 = 0): DnsDecoded = decode_dns_name(wire, offset)
 
 state ready {
   on encode(host: str) -> done(encode_dns_name(host))
