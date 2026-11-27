@@ -77,6 +77,7 @@ export function isExprNumericWith(
   numericNames: Set<string>,
   numericFnNames: Set<string>,
   enumNames?: Set<string>,
+  numericArrayNames?: Set<string>,
 ): boolean {
   switch (expr.kind) {
     case "int":
@@ -90,19 +91,24 @@ export function isExprNumericWith(
       if (expr.op === "-" || expr.op === "*" || expr.op === "/" || expr.op === "%") return true;
       if (expr.op === "+") {
         return (
-          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames) &&
-          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames)
+          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames, numericArrayNames) &&
+          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames, numericArrayNames)
         );
       }
       return false;
     case "ternary":
       return (
-        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames) &&
-        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames)
+        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames, numericArrayNames) &&
+        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames, numericArrayNames)
       );
     case "prop":
       if (expr.prop === "len" || expr.prop === "byteLen" || expr.prop === "pos") return true;
       if (enumNames && expr.object.kind === "ident" && enumNames.has(expr.object.name)) return true;
+      return false;
+    case "index":
+      if (numericArrayNames && expr.index.kind !== "range" && expr.object.kind === "ident" && numericArrayNames.has(expr.object.name)) {
+        return true;
+      }
       return false;
     case "call":
       if (
@@ -435,6 +441,8 @@ export function inferBlockLocalTypes(
   paramNames: string[],
   body: Stmt[],
   allowDurableOverride = false,
+  extraNumParams?: Set<string>,
+  numericArrayNames?: Set<string>,
 ): Map<string, "f64" | "val"> {
   const paramSet = new Set(paramNames);
   const durable = new Set<string>();
@@ -596,6 +604,9 @@ export function inferBlockLocalTypes(
   scanStmts(body);
 
   const numSet = new Set<string>(ir.numericRootVars);
+  if (extraNumParams) {
+    for (const p of extraNumParams) numSet.add(p);
+  }
   for (const rv of rangeVars) {
     if (!nonNum.has(rv) && !assigned.has(rv)) numSet.add(rv);
   }
@@ -607,7 +618,7 @@ export function inferBlockLocalTypes(
     changed = false;
     for (const [name, exprs] of assigned) {
       if (!numSet.has(name)) continue;
-      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames, ir.enumNames))) {
+      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames, ir.enumNames, numericArrayNames))) {
         numSet.delete(name);
         changed = true;
       }

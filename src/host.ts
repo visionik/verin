@@ -2850,8 +2850,64 @@ function createRuntime(
     }
   };
 
+  // Rank 6: Pre-bind direct typed WASM view exports (`__v_<pSig>_<rSig>__<name>`) to skip JS args array & eval_view dispatch!
+  const fastViewByName = new Map<string, { arity: number; invoke: (args: unknown[]) => unknown }>();
+  for (const [expName, expVal] of Object.entries(exports)) {
+    if (!expName.startsWith("__v_") || typeof expVal !== "function") continue;
+    const sep = expName.indexOf("__", 4);
+    if (sep < 0) continue;
+    const sigPart = expName.slice(4, sep);
+    const vName = expName.slice(sep + 2);
+    const us = sigPart.indexOf("_");
+    if (us < 0) continue;
+    const pSig = sigPart.slice(0, us);
+    const rSig = sigPart.slice(us + 1);
+    const fn = expVal as (...a: number[]) => number;
+    const arity = pSig.length;
+    const convArg = (c: string, v: unknown): number =>
+      c === "f" ? Number(v) : c === "b" ? (v ? 1 : 0) : alloc(v);
+    const convRet = (r: number): unknown =>
+      rSig === "f" ? r : rSig === "b" ? r !== 0 : deref(r);
+    let invoke: (args: unknown[]) => unknown;
+    if (arity === 0) {
+      invoke = () => convRet(fn());
+    } else if (arity === 1) {
+      const c0 = pSig[0];
+      invoke = (args) => convRet(fn(convArg(c0, args[0])));
+    } else if (arity === 2) {
+      const c0 = pSig[0], c1 = pSig[1];
+      invoke = (args) => convRet(fn(convArg(c0, args[0]), convArg(c1, args[1])));
+    } else if (arity === 3) {
+      const c0 = pSig[0], c1 = pSig[1], c2 = pSig[2];
+      invoke = (args) => convRet(fn(convArg(c0, args[0]), convArg(c1, args[1]), convArg(c2, args[2])));
+    } else {
+      const raw = new Array<number>(arity);
+      invoke = (args) => {
+        for (let i = 0; i < arity; i++) raw[i] = convArg(pSig[i], args[i]);
+        return convRet(fn(...raw));
+      };
+    }
+    fastViewByName.set(vName, { arity, invoke });
+  }
+
   let viewCallDepth = 0;
   const evalViewByName = (name: string, args: unknown[] = []): unknown => {
+    const fast = fastViewByName.get(name);
+    if (fast && args.length === fast.arity) {
+      const isOuter = viewCallDepth === 0;
+      viewCallDepth++;
+      if (isOuter) {
+        handles.length = 1;
+        resetLmHeap();
+        fuelUsed = 0;
+        syncFuelToWasm();
+      }
+      try {
+        return fast.invoke(args);
+      } finally {
+        viewCallDepth--;
+      }
+    }
     const idx = viewIndexByName.get(name);
     if (idx === undefined) throw new Error(`Unknown view '${name}'`);
     if (typeof exports.eval_view !== "function") return undefined;

@@ -274,9 +274,64 @@ class StringPool {
   }
 }
 
+type ValueAbi = "val" | "num" | "bool";
+
+const WASM_SCALAR_NUM_TYPES = new Set([
+  "int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
+]);
+
+function isNumericArrayType(typeName?: string): boolean {
+  if (!typeName) return false;
+  const t = typeName.trim();
+  if (t === "bytes") return true;
+  if (t.endsWith("[]") && !t.startsWith("soa ")) {
+    const elem = t.slice(0, -2).trim();
+    return WASM_SCALAR_NUM_TYPES.has(elem);
+  }
+  return false;
+}
+
+function exprHasTryPropagateOrNullReturn(stmts: Stmt[]): boolean {
+  const checkE = (e: Expr): boolean => {
+    switch (e.kind) {
+      case "try_propagate": return true;
+      case "binary": return checkE(e.left) || checkE(e.right);
+      case "unary": case "try": case "spread": return checkE(e.expr);
+      case "ternary": return checkE(e.cond) || checkE(e.thenExpr) || checkE(e.elseExpr);
+      case "call": return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
+      case "prop": return checkE(e.object);
+      case "index": return checkE(e.object) || checkE(e.index);
+      case "list": return e.items.some(checkE);
+      case "record": return e.entries.some((en) => checkE(en.value));
+      case "struct_lit": return e.entries.some((f) => checkE(f.value));
+      case "struct_with": return checkE(e.base) || e.entries.some((f) => checkE(f.value));
+      case "pipe": return checkE(e.left) || (e.stage.kind === "lambda" ? checkE(e.stage.body) : e.stage.kind === "verb" ? e.stage.args.some(checkE) : false);
+      case "match": return checkE(e.subject) || e.arms.some((a) => (a.guard ? checkE(a.guard) : false) || checkS(a.body));
+      case "transact": case "try_block": case "with_ctx": case "within": case "cd": return checkS(e.body);
+      default: return false;
+    }
+  };
+  const checkS = (ss: Stmt[]): boolean => {
+    for (const s of ss) {
+      if (s.kind === "return") {
+        if (!s.value || s.value.kind === "null" || checkE(s.value)) return true;
+      } else if (s.kind === "assign" && checkE(s.value)) return true;
+      else if (s.kind === "index_assign" && (checkE(s.target) || checkE(s.index) || checkE(s.value))) return true;
+      else if (s.kind === "if" && (checkE(s.cond) || checkS(s.thenBranch) || checkS(s.elseBranch))) return true;
+      else if (s.kind === "for" && (checkE(s.iterable) || checkS(s.body))) return true;
+      else if (s.kind === "expr" && checkE(s.expr)) return true;
+      else if (s.kind === "defer" && checkS(s.body)) return true;
+    }
+    return false;
+  };
+  return checkS(stmts);
+}
+
 interface UserFnInfo {
   funcIdx: number;
-  params: Array<{ name: string; defaultExpr?: Expr; mutable?: boolean }>;
+  params: Array<{ name: string; defaultExpr?: Expr; mutable?: boolean; typeName?: string }>;
+  paramAbis: ValueAbi[];
+  retAbi: ValueAbi;
 }
 
 class FnBuilder {
@@ -284,6 +339,7 @@ class FnBuilder {
   private paramCount: number;
   private returnsI32: boolean;
   private inUserFn: boolean;
+  private currentFnRetAbi: ValueAbi = "val";
   private pushedHostFrame = false;
   private fuelMetering: FuelMeteringMode;
   private numericRootGlobals: Map<string, number>;
@@ -293,6 +349,8 @@ class FnBuilder {
   private wasmLocals = new Map<string, number>();
   private varParamSlots = new Map<string, number>();
   private f64Locals = new Map<string, number>();
+  private boolLocals = new Map<string, number>();
+  private localNumArrays = new Set<string>();
   private enumValues = new Map<string, Map<string, number>>();
   private structDecls = new Map<string, { id: number; name: string; fields: Array<{ name: string; typeName: string; defaultExpr?: Expr }> }>();
   private localStructType = new Map<string, string>();
@@ -326,10 +384,12 @@ class FnBuilder {
     numericRootGlobals: Map<string, number> = new Map(),
     varSpGlobalIdx = 1,
     lm: LmFnTable | null = null,
+    currentFnRetAbi: ValueAbi = "val",
   ) {
     this.paramCount = paramCount;
     this.returnsI32 = returnsI32;
     this.inUserFn = inUserFn;
+    this.currentFnRetAbi = currentFnRetAbi;
     this.fuelMetering = fuelMetering;
     this.numericRootGlobals = numericRootGlobals;
     this.varSpGlobalIdx = varSpGlobalIdx;
@@ -439,17 +499,27 @@ class FnBuilder {
    * Analyzes strictly-local variables in a `fn` or `view` body and promotes them to
    * native WASM local slots (boxed `i32` handles or unboxed `f64` numbers when provably numeric).
    */
-  bindFastLocals(paramBindings: Array<{ name: string; slot: number; mutable?: boolean; typeName?: string }>, body: Stmt[]): void {
+  bindFastLocals(paramBindings: Array<{ name: string; slot: number; mutable?: boolean; typeName?: string; abi?: ValueAbi }>, body: Stmt[]): void {
     this.wasmLocals.clear();
     this.varParamSlots.clear();
     this.f64Locals.clear();
+    this.boolLocals.clear();
+    this.localNumArrays.clear();
     this.localStructType.clear();
     this.localSoaType.clear();
 
     const paramNames = new Set<string>();
+    const paramNumNames = new Set<string>();
+    const paramBoolNames = new Set<string>();
     for (const pb of paramBindings) {
       if (pb.mutable) {
         this.varParamSlots.set(pb.name, pb.slot);
+      } else if (pb.abi === "num") {
+        this.f64Locals.set(pb.name, pb.slot);
+        paramNumNames.add(pb.name);
+      } else if (pb.abi === "bool") {
+        this.boolLocals.set(pb.name, pb.slot);
+        paramBoolNames.add(pb.name);
       } else {
         this.wasmLocals.set(pb.name, pb.slot);
       }
@@ -457,12 +527,29 @@ class FnBuilder {
         const sb = pb.typeName.slice(4).replace(/\[\]\??$/, "").trim();
         if (this.structDecls.has(sb)) this.localSoaType.set(pb.name, sb);
       }
+      if (isNumericArrayType(pb.typeName)) {
+        this.localNumArrays.add(pb.name);
+      }
       paramNames.add(pb.name);
     }
     const scanSoa = (ss: Stmt[]) => {
       for (const s of ss) {
-        if (s.kind === "assign" && s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
-          this.localSoaType.set(s.name, s.value.elemType);
+        if (s.kind === "assign") {
+          if (s.value.kind === "typed_array") {
+            if (s.value.soa && this.structDecls.has(s.value.elemType)) {
+              this.localSoaType.set(s.name, s.value.elemType);
+            } else if (!s.value.soa && WASM_SCALAR_NUM_TYPES.has(s.value.elemType)) {
+              this.localNumArrays.add(s.name);
+            }
+          } else if (
+            s.value.kind === "call" &&
+            ((s.value.callee.kind === "ident" && s.value.callee.name === "bytes") ||
+              (s.value.callee.kind === "prop" && s.value.callee.prop === "bytes" && s.value.args.length === 0))
+          ) {
+            this.localNumArrays.add(s.name);
+          } else if (isNumericArrayType(s.typeName)) {
+            this.localNumArrays.add(s.name);
+          }
         } else if (s.kind === "if") { scanSoa(s.thenBranch); scanSoa(s.elseBranch); }
         else if (s.kind === "for") { scanSoa(s.body); }
       }
@@ -623,7 +710,7 @@ class FnBuilder {
 
     // Greatest-fixpoint: determine which non-param locals are provably numeric on every assignment
     // (handles loop accumulators & counters like `pos = 0; pos = pos + 1` cleanly!)
-    const numSet = new Set<string>();
+    const numSet = new Set<string>(paramNumNames);
     for (const rv of rangeVars) {
       if (!paramNames.has(rv) && !nonNumericForced.has(rv) && !assignedExprs.has(rv)) {
         numSet.add(rv);
@@ -638,10 +725,29 @@ class FnBuilder {
     while (changed) {
       changed = false;
       for (const [name, exprs] of assignedExprs) {
-        if (!numSet.has(name)) continue;
+        if (!numSet.has(name) || paramNumNames.has(name)) continue;
         if (exprs.length === 0 || !exprs.every((ex) => this.isKnownNumericWith(ex, numSet))) {
           numSet.delete(name);
           changed = true;
+        }
+      }
+    }
+
+    // Greatest-fixpoint: determine which remaining non-param locals are provably boolean (native WASM i32 0/1)
+    const boolSet = new Set<string>(paramBoolNames);
+    for (const name of assignedExprs.keys()) {
+      if (!paramNames.has(name) && !nonNumericForced.has(name) && !numSet.has(name)) {
+        boolSet.add(name);
+      }
+    }
+    let bChanged = true;
+    while (bChanged) {
+      bChanged = false;
+      for (const [name, exprs] of assignedExprs) {
+        if (!boolSet.has(name) || paramBoolNames.has(name)) continue;
+        if (exprs.length === 0 || !exprs.every((ex) => this.isKnownBoolWith(ex, boolSet))) {
+          boolSet.delete(name);
+          bChanged = true;
         }
       }
     }
@@ -650,6 +756,8 @@ class FnBuilder {
       if (paramNames.has(name)) continue;
       if (numSet.has(name)) {
         this.f64Locals.set(name, this.allocF64());
+      } else if (boolSet.has(name)) {
+        this.boolLocals.set(name, this.allocI32());
       } else {
         this.wasmLocals.set(name, this.allocI32());
       }
@@ -660,6 +768,44 @@ class FnBuilder {
     this.wasmLocals.clear();
     this.varParamSlots.clear();
     this.f64Locals.clear();
+    this.boolLocals.clear();
+    this.localNumArrays.clear();
+  }
+
+  private isKnownBoolWith(expr: Expr, boolSet: Set<string>): boolean {
+    switch (expr.kind) {
+      case "bool":
+        return true;
+      case "ident":
+        return boolSet.has(expr.name);
+      case "unary":
+        return expr.op === "!";
+      case "binary":
+        return (
+          expr.op === "&&" || expr.op === "||" ||
+          expr.op === "==" || expr.op === "!=" ||
+          expr.op === "<" || expr.op === "<=" || expr.op === ">" || expr.op === ">="
+        );
+      case "ternary":
+        return this.isKnownBoolWith(expr.thenExpr, boolSet) && this.isKnownBoolWith(expr.elseExpr, boolSet);
+      case "call": {
+        if (expr.callee.kind === "ident") {
+          const fn = this.userFns.get(expr.callee.name);
+          if (fn && fn.retAbi === "bool") return true;
+        }
+        if (expr.callee.kind === "prop") {
+          const p = expr.callee.prop;
+          if (p === "eof" || p === "eat" || p === "starts" || p === "ends" || p === "has") return true;
+        }
+        return false;
+      }
+      default:
+        return false;
+    }
+  }
+
+  private isKnownBool(expr: Expr): boolean {
+    return this.isKnownBoolWith(expr, new Set(this.boolLocals.keys()));
   }
 
   private isKnownNumericWith(expr: Expr, numSet: Set<string>): boolean {
@@ -683,12 +829,18 @@ class FnBuilder {
         if (expr.prop === "len" || expr.prop === "byteLen" || expr.prop === "pos") return true;
         if (expr.object.kind === "ident" && this.enumValues.has(expr.object.name)) return true;
         return false;
+      case "index":
+        if (this.lm && expr.index.kind !== "range" && expr.object.kind === "ident" && this.localNumArrays.has(expr.object.name)) {
+          return true;
+        }
+        return false;
       case "call":
         if (
           expr.callee.kind === "ident" &&
           (
             ["int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"].includes(expr.callee.name) ||
-            this.numericFnNames.has(expr.callee.name)
+            this.numericFnNames.has(expr.callee.name) ||
+            this.userFns.get(expr.callee.name)?.retAbi === "num"
           )
         ) return true;
         if (expr.callee.kind === "prop") {
@@ -733,9 +885,130 @@ class FnBuilder {
       this.wasmLocals.has(name) ||
       this.varParamSlots.has(name) ||
       this.f64Locals.has(name) ||
+      this.boolLocals.has(name) ||
       this.checked.program.vars.some((v) => v.name === name) ||
       this.checked.program.inputs.some((i) => i.name === name)
     );
+  }
+
+  private lookupDirectFn(expr: Extract<Expr, { kind: "call" }>): UserFnInfo | undefined {
+    if (expr.callee.kind === "ident") {
+      return this.userFns.get(expr.callee.name);
+    }
+    if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
+      return this.userFns.get(`${expr.callee.object.name}__${expr.callee.prop}`);
+    }
+    return undefined;
+  }
+
+  private emitDirectFnCallRaw(directFn: UserFnInfo, expr: Extract<Expr, { kind: "call" }>): void {
+    const hasVarParams = directFn.params.some((p) => p.mutable);
+    if (!hasVarParams) {
+      for (let i = 0; i < directFn.params.length; i++) {
+        const abi = directFn.paramAbis[i] ?? "val";
+        const argE = i < expr.args.length ? expr.args[i] : directFn.params[i].defaultExpr;
+        if (abi === "num") {
+          if (argE) this.emitNumExpr(argE);
+          else this.f64Const(0);
+        } else if (abi === "bool") {
+          if (argE) this.emitBoolExpr(argE);
+          else this.i32Const(0);
+        } else {
+          if (argE) this.emitExpr(argE, false);
+          else this.call(FN.null_const);
+        }
+      }
+      this.call(directFn.funcIdx);
+      return;
+    }
+    // Allocate linear-memory ref cells from $var_sp for each `var` param
+    const varCells: Array<{ addrLocal: number; argName?: string }> = [];
+    const argLocals: number[] = [];
+    for (let i = 0; i < directFn.params.length; i++) {
+      const p = directFn.params[i];
+      const abi = directFn.paramAbis[i] ?? "val";
+      if (p.mutable) {
+        const addrLocal = this.allocI32();
+        this.emit(OP_GLOBAL_GET, ...uleb(this.varSpGlobalIdx));
+        this.localTee(addrLocal);
+        this.i32Const(4);
+        this.emit(OP_I32_ADD);
+        this.emit(OP_GLOBAL_SET, ...uleb(this.varSpGlobalIdx));
+        this.localGet(addrLocal);
+        if (i < expr.args.length) this.emitExpr(expr.args[i], false);
+        else this.call(FN.null_const);
+        this.emit(OP_I32_STORE, 0x02, 0x00);
+        argLocals.push(addrLocal);
+        const argE = i < expr.args.length ? expr.args[i] : undefined;
+        varCells.push({ addrLocal, argName: argE?.kind === "ident" ? argE.name : undefined });
+      } else if (abi === "num") {
+        const al = this.allocF64();
+        if (i < expr.args.length) this.emitNumExpr(expr.args[i]);
+        else if (p.defaultExpr) this.emitNumExpr(p.defaultExpr);
+        else this.f64Const(0);
+        this.localSet(al);
+        argLocals.push(al);
+      } else if (abi === "bool") {
+        const al = this.allocI32();
+        if (i < expr.args.length) this.emitBoolExpr(expr.args[i]);
+        else if (p.defaultExpr) this.emitBoolExpr(p.defaultExpr);
+        else this.i32Const(0);
+        this.localSet(al);
+        argLocals.push(al);
+      } else {
+        const al = this.allocI32();
+        if (i < expr.args.length) this.emitExpr(expr.args[i], false);
+        else if (p.defaultExpr) this.emitExpr(p.defaultExpr, false);
+        else this.call(FN.null_const);
+        this.localSet(al);
+        argLocals.push(al);
+      }
+    }
+    for (const al of argLocals) this.localGet(al);
+    const resLocal = directFn.retAbi === "num" ? this.allocF64() : this.allocI32();
+    this.call(directFn.funcIdx);
+    this.localSet(resLocal);
+    // Write back updated handles into caller's locals and restore $var_sp
+    for (const cell of varCells) {
+      if (cell.argName) {
+        const fSlot = this.f64Locals.get(cell.argName);
+        const bSlot = this.boolLocals.get(cell.argName);
+        const vpSlot = this.varParamSlots.get(cell.argName);
+        const wSlot = this.wasmLocals.get(cell.argName);
+        if (fSlot !== undefined) {
+          this.localGet(cell.addrLocal);
+          this.emit(OP_I32_LOAD, 0x02, 0x00);
+          this.call(FN.unbox_f64);
+          this.localSet(fSlot);
+        } else if (bSlot !== undefined) {
+          this.localGet(cell.addrLocal);
+          this.emit(OP_I32_LOAD, 0x02, 0x00);
+          this.call(FN.is_truthy);
+          this.localSet(bSlot);
+        } else if (vpSlot !== undefined) {
+          this.localGet(vpSlot);
+          this.localGet(cell.addrLocal);
+          this.emit(OP_I32_LOAD, 0x02, 0x00);
+          this.emit(OP_I32_STORE, 0x02, 0x00);
+        } else if (wSlot !== undefined) {
+          this.localGet(cell.addrLocal);
+          this.emit(OP_I32_LOAD, 0x02, 0x00);
+          this.localSet(wSlot);
+        } else {
+          this.pushStrPtrLen(cell.argName);
+          this.localGet(cell.addrLocal);
+          this.emit(OP_I32_LOAD, 0x02, 0x00);
+          this.call(FN.set_var);
+        }
+      }
+    }
+    if (varCells.length > 0) {
+      this.emit(OP_GLOBAL_GET, ...uleb(this.varSpGlobalIdx));
+      this.i32Const(varCells.length * 4);
+      this.emit(OP_I32_SUB);
+      this.emit(OP_GLOBAL_SET, ...uleb(this.varSpGlobalIdx));
+    }
+    this.localGet(resLocal);
   }
 
   private isNonCapMethodCall(expr: Expr): expr is Extract<Expr, { kind: "call" }> & { callee: Extract<Expr, { kind: "prop" }> } {
@@ -1014,7 +1287,12 @@ class FnBuilder {
         this.emitExpr(expr, false);
         this.call(FN.unbox_f64);
         return;
-      case "call":
+      case "call": {
+        const directFn = this.lookupDirectFn(expr);
+        if (directFn && directFn.retAbi === "num") {
+          this.emitDirectFnCallRaw(directFn, expr);
+          return;
+        }
         if (this.tryEmitMathBitwiseAsF64(expr)) return;
         // Fast unboxed scalar cast when arg is already numeric (zero JS host call!)
         if (expr.callee.kind === "ident" && expr.args.length === 1 && expr.namedArgs.length === 0 && this.isKnownNumeric(expr.args[0])) {
@@ -1128,6 +1406,7 @@ class FnBuilder {
         this.emitExpr(expr, false);
         this.call(FN.unbox_f64);
         return;
+      }
       case "unary":
         if (expr.op === "-") {
           this.emitNumExpr(expr.expr);
@@ -1142,8 +1421,24 @@ class FnBuilder {
           expr.op === "-" ||
           expr.op === "*" ||
           expr.op === "/" ||
+          expr.op === "%" ||
           (expr.op === "+" && this.isKnownNumeric(expr.left) && this.isKnownNumeric(expr.right))
         ) {
+          if (expr.op === "%") {
+            const aL = this.allocF64();
+            const bL = this.allocF64();
+            this.emitNumExpr(expr.left);
+            this.localSet(aL);
+            this.emitNumExpr(expr.right);
+            this.localSet(bL);
+            this.localGet(aL);
+            this.localGet(aL);
+            this.localGet(bL);
+            this.emit(OP_F64_DIV, OP_F64_TRUNC);
+            this.localGet(bL);
+            this.emit(OP_F64_MUL, OP_F64_SUB);
+            return;
+          }
           this.emitNumExpr(expr.left);
           this.emitNumExpr(expr.right);
           if (expr.op === "+") this.emit(OP_F64_ADD);
@@ -1175,6 +1470,16 @@ class FnBuilder {
       case "bool":
         this.i32Const(expr.value ? 1 : 0);
         return;
+      case "ident": {
+        const bSlot = this.boolLocals.get(expr.name);
+        if (bSlot !== undefined) {
+          this.localGet(bSlot);
+          return;
+        }
+        this.emitExpr(expr, false);
+        this.call(FN.is_truthy);
+        return;
+      }
       case "unary":
         if (expr.op === "!") {
           this.emitBoolExpr(expr.expr);
@@ -1184,9 +1489,43 @@ class FnBuilder {
         this.emitExpr(expr, false);
         this.call(FN.is_truthy);
         return;
-      case "call":
+      case "ternary":
+        this.emitBoolExpr(expr.cond);
+        this.emit(OP_IF, VAL_I32);
+        this.emitBoolExpr(expr.thenExpr);
+        this.emit(OP_ELSE);
+        this.emitBoolExpr(expr.elseExpr);
+        this.emit(OP_END);
+        return;
+      case "match":
+        this.emitMatchBool(expr.subject, expr.arms);
+        return;
+      case "call": {
+        const directFn = this.lookupDirectFn(expr);
+        if (directFn && directFn.retAbi === "bool") {
+          this.emitDirectFnCallRaw(directFn, expr);
+          return;
+        }
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
+          if (this.lm && m === "eof" && expr.args.length === 0) {
+            const p = this.allocI32();
+            this.emitExpr(expr.callee.object, false);
+            this.i32Const(LM_PTR_MASK);
+            this.emit(OP_I32_AND);
+            this.localTee(p);
+            this.emit(OP_I32_LOAD, 0x00, 0x04);
+            this.localGet(p);
+            this.emit(OP_I32_LOAD, 0x00, 0x08);
+            this.emit(OP_I32_GE_U);
+            return;
+          }
+          if (this.lm && m === "eat" && expr.args.length === 1) {
+            this.emitExpr(expr.callee.object, false);
+            this.emitExpr(expr.args[0], false);
+            this.call(this.lm.cursor_eat);
+            return;
+          }
           if (m === "starts" && expr.args.length === 1) {
             this.emitExpr(expr.callee.object, false);
             this.emitExpr(expr.args[0], false);
@@ -1209,6 +1548,7 @@ class FnBuilder {
         this.emitExpr(expr, false);
         this.call(FN.is_truthy);
         return;
+      }
       case "binary":
         if (expr.op === "&&") {
           this.emitBoolExpr(expr.left);
@@ -1226,6 +1566,16 @@ class FnBuilder {
           this.emit(OP_ELSE);
           this.emitBoolExpr(expr.right);
           this.emit(OP_END);
+          return;
+        }
+        if (
+          (expr.op === "==" || expr.op === "!=") &&
+          this.isKnownBool(expr.left) &&
+          this.isKnownBool(expr.right)
+        ) {
+          this.emitBoolExpr(expr.left);
+          this.emitBoolExpr(expr.right);
+          this.emit(expr.op === "==" ? OP_I32_EQ : OP_I32_NE);
           return;
         }
         if (
@@ -1502,6 +1852,12 @@ class FnBuilder {
           }
           return;
         }
+        const bSlot = this.boolLocals.get(stmt.name);
+        if (bSlot !== undefined && stmt.op === "=") {
+          this.emitBoolExpr(stmt.value);
+          this.localSet(bSlot);
+          return;
+        }
         const vpSlot = this.varParamSlots.get(stmt.name);
         if (vpSlot !== undefined) {
           if (stmt.op === "=") {
@@ -1662,6 +2018,28 @@ class FnBuilder {
       }
       case "return": {
         if (this.inUserFn) {
+          if (this.currentFnRetAbi === "num") {
+            const retLocal = this.allocF64();
+            if (stmt.value) this.emitNumExpr(stmt.value);
+            else this.f64Const(0);
+            this.localSet(retLocal);
+            for (let d = 0; d < this.activeWithDepth; d++) this.call(FN.within_pop);
+            if (this.pushedHostFrame) this.call(FN.pop_frame);
+            this.localGet(retLocal);
+            this.emit(OP_RETURN);
+            return;
+          }
+          if (this.currentFnRetAbi === "bool") {
+            const retLocal = this.allocI32();
+            if (stmt.value) this.emitBoolExpr(stmt.value);
+            else this.i32Const(0);
+            this.localSet(retLocal);
+            for (let d = 0; d < this.activeWithDepth; d++) this.call(FN.within_pop);
+            if (this.pushedHostFrame) this.call(FN.pop_frame);
+            this.localGet(retLocal);
+            this.emit(OP_RETURN);
+            return;
+          }
           const retLocal = this.allocI32();
           if (stmt.value) this.emitExpr(stmt.value, false);
           else this.call(FN.null_const);
@@ -1867,11 +2245,17 @@ class FnBuilder {
         return;
       }
       case "ident": {
-        // Fast path: native WASM local slot (`f64` unboxed, `var` param ref cell, or `i32` handle)
+        // Fast path: native WASM local slot (`f64` unboxed, `bool` i32, `var` param ref cell, or `i32` handle)
         const fSlot = this.f64Locals.get(expr.name);
         if (fSlot !== undefined) {
           this.localGet(fSlot);
           this.call(FN.box_f64);
+          return;
+        }
+        const bSlot = this.boolLocals.get(expr.name);
+        if (bSlot !== undefined) {
+          this.localGet(bSlot);
+          this.call(FN.bool_const);
           return;
         }
         const vpSlot = this.varParamSlots.get(expr.name);
@@ -2583,95 +2967,12 @@ class FnBuilder {
           return;
         }
 
-        // Direct or module-qualified user `fn` call (native WASM function call!)
-        let directFn: UserFnInfo | undefined;
-        if (expr.callee.kind === "ident") {
-          directFn = this.userFns.get(expr.callee.name);
-        } else if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
-          directFn = this.userFns.get(`${expr.callee.object.name}__${expr.callee.prop}`);
-        }
+        // Direct or module-qualified user `fn` call (native typed WASM function call!)
+        const directFn = this.lookupDirectFn(expr);
         if (directFn) {
-          const hasVarParams = directFn.params.some((p) => p.mutable);
-          if (!hasVarParams) {
-            for (let i = 0; i < directFn.params.length; i++) {
-              if (i < expr.args.length) {
-                this.emitExpr(expr.args[i], false);
-              } else if (directFn.params[i].defaultExpr) {
-                this.emitExpr(directFn.params[i].defaultExpr!, false);
-              } else {
-                this.call(FN.null_const);
-              }
-            }
-            this.call(directFn.funcIdx);
-            return;
-          }
-          // Allocate linear-memory ref cells from $var_sp for each `var` param
-          const varCells: Array<{ addrLocal: number; argName?: string }> = [];
-          const argLocals: number[] = [];
-          for (let i = 0; i < directFn.params.length; i++) {
-            const p = directFn.params[i];
-            if (p.mutable) {
-              const addrLocal = this.allocI32();
-              this.emit(OP_GLOBAL_GET, ...uleb(this.varSpGlobalIdx));
-              this.localTee(addrLocal);
-              this.i32Const(4);
-              this.emit(OP_I32_ADD);
-              this.emit(OP_GLOBAL_SET, ...uleb(this.varSpGlobalIdx));
-              this.localGet(addrLocal);
-              if (i < expr.args.length) this.emitExpr(expr.args[i], false);
-              else this.call(FN.null_const);
-              this.emit(OP_I32_STORE, 0x02, 0x00);
-              argLocals.push(addrLocal);
-              const argE = i < expr.args.length ? expr.args[i] : undefined;
-              varCells.push({ addrLocal, argName: argE?.kind === "ident" ? argE.name : undefined });
-            } else {
-              const al = this.allocI32();
-              if (i < expr.args.length) this.emitExpr(expr.args[i], false);
-              else if (p.defaultExpr) this.emitExpr(p.defaultExpr, false);
-              else this.call(FN.null_const);
-              this.localSet(al);
-              argLocals.push(al);
-            }
-          }
-          for (const al of argLocals) this.localGet(al);
-          const resLocal = this.allocI32();
-          this.call(directFn.funcIdx);
-          this.localSet(resLocal);
-          // Write back updated handles into caller's locals and restore $var_sp
-          for (const cell of varCells) {
-            if (cell.argName) {
-              const fSlot = this.f64Locals.get(cell.argName);
-              const vpSlot = this.varParamSlots.get(cell.argName);
-              const wSlot = this.wasmLocals.get(cell.argName);
-              if (fSlot !== undefined) {
-                this.localGet(cell.addrLocal);
-                this.emit(OP_I32_LOAD, 0x02, 0x00);
-                this.call(FN.unbox_f64);
-                this.localSet(fSlot);
-              } else if (vpSlot !== undefined) {
-                this.localGet(vpSlot);
-                this.localGet(cell.addrLocal);
-                this.emit(OP_I32_LOAD, 0x02, 0x00);
-                this.emit(OP_I32_STORE, 0x02, 0x00);
-              } else if (wSlot !== undefined) {
-                this.localGet(cell.addrLocal);
-                this.emit(OP_I32_LOAD, 0x02, 0x00);
-                this.localSet(wSlot);
-              } else {
-                this.pushStrPtrLen(cell.argName);
-                this.localGet(cell.addrLocal);
-                this.emit(OP_I32_LOAD, 0x02, 0x00);
-                this.call(FN.set_var);
-              }
-            }
-          }
-          if (varCells.length > 0) {
-            this.emit(OP_GLOBAL_GET, ...uleb(this.varSpGlobalIdx));
-            this.i32Const(varCells.length * 4);
-            this.emit(OP_I32_SUB);
-            this.emit(OP_GLOBAL_SET, ...uleb(this.varSpGlobalIdx));
-          }
-          this.localGet(resLocal);
+          this.emitDirectFnCallRaw(directFn, expr);
+          if (directFn.retAbi === "num") this.call(FN.box_f64);
+          else if (directFn.retAbi === "bool") this.call(FN.bool_const);
           return;
         }
 
@@ -4008,6 +4309,110 @@ class FnBuilder {
     this.call(FN.call_host);
   }
 
+  private collectStringLitPatterns(pat: MatchPattern): string[] | null {
+    if (pat.kind === "literal" && typeof pat.value === "string") return [pat.value];
+    if (pat.kind === "or") {
+      const out: string[] = [];
+      for (const p of pat.patterns) {
+        const sub = this.collectStringLitPatterns(p);
+        if (!sub) return null;
+        out.push(...sub);
+      }
+      return out;
+    }
+    return null;
+  }
+
+  private emitStringLitMatchWithLen(subjLocal: number, subjLenLocal: number, lits: string[]): void {
+    // Group string literals by length so non-matching lengths skip ALL JS bin_op calls in pure WASM!
+    const byLen = new Map<number, string[]>();
+    for (const s of lits) {
+      let arr = byLen.get(s.length);
+      if (!arr) { arr = []; byLen.set(s.length, arr); }
+      arr.push(s);
+    }
+    const matched = this.allocI32();
+    this.i32Const(0);
+    this.localSet(matched);
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    for (const [len, group] of byLen) {
+      this.localGet(subjLenLocal);
+      this.i32Const(len);
+      this.emit(OP_I32_EQ);
+      this.emit(OP_IF, BLOCK_VOID);
+      for (const s of group) {
+        this.i32Const(BIN_OP_CODES["=="]);
+        this.localGet(subjLocal);
+        this.emitStrHandle(s);
+        this.call(FN.bin_op);
+        this.call(FN.is_truthy);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.i32Const(1);
+        this.localSet(matched);
+        this.emit(OP_BR, ...uleb(2));
+        this.emit(OP_END);
+      }
+      this.emit(OP_BR, ...uleb(1));
+      this.emit(OP_END);
+    }
+    this.emit(OP_END);
+    this.localGet(matched);
+  }
+
+  private emitMatchBool(subject: Expr, arms: MatchArm[]): void {
+    const subjLocal = this.allocI32();
+    const resLocal = this.allocI32();
+    this.emitExpr(subject, false);
+    this.localSet(subjLocal);
+    this.i32Const(0);
+    this.localSet(resLocal);
+
+    let subjLenLocal = -1;
+    const armStrLits = arms.map((a) => this.collectStringLitPatterns(a.pattern));
+    if (armStrLits.some((x) => x !== null && x.length >= 2)) {
+      subjLenLocal = this.allocI32();
+      this.localGet(subjLocal);
+      this.call(FN.val_len);
+      this.localSet(subjLenLocal);
+    }
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    for (let ai = 0; ai < arms.length; ai++) {
+      const arm = arms[ai];
+      const strLits = armStrLits[ai];
+      if (subjLenLocal >= 0 && strLits) {
+        this.emitStringLitMatchWithLen(subjLocal, subjLenLocal, strLits);
+      } else {
+        this.emitPatternMatch(subjLocal, arm.pattern);
+      }
+      this.emit(OP_IF, BLOCK_VOID);
+      const emitBody = () => {
+        for (let i = 0; i < arm.body.length; i++) {
+          const st = arm.body[i];
+          if (i === arm.body.length - 1 && st.kind === "expr") {
+            this.emitBoolExpr(st.expr);
+            this.localSet(resLocal);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+      };
+      if (arm.guard) {
+        this.emitBoolExpr(arm.guard);
+        this.emit(OP_IF, BLOCK_VOID);
+        emitBody();
+        this.emit(OP_BR, ...uleb(2));
+        this.emit(OP_END);
+      } else {
+        emitBody();
+        this.emit(OP_BR, ...uleb(1));
+      }
+      this.emit(OP_END);
+    }
+    this.emit(OP_END);
+    this.localGet(resLocal);
+  }
+
   private emitMatch(subject: Expr, arms: MatchArm[]): void {
     const subjLocal = this.allocI32();
     const resLocal = this.allocI32();
@@ -4016,13 +4421,27 @@ class FnBuilder {
     this.call(FN.null_const);
     this.localSet(resLocal);
 
+    let subjLenLocal = -1;
+    const armStrLits = arms.map((a) => this.collectStringLitPatterns(a.pattern));
+    if (armStrLits.some((x) => x !== null && x.length >= 2)) {
+      subjLenLocal = this.allocI32();
+      this.localGet(subjLocal);
+      this.call(FN.val_len);
+      this.localSet(subjLenLocal);
+    }
+
     this.emit(OP_BLOCK, BLOCK_VOID);
-    for (const arm of arms) {
-      this.emitPatternMatch(subjLocal, arm.pattern);
+    for (let ai = 0; ai < arms.length; ai++) {
+      const arm = arms[ai];
+      const strLits = armStrLits[ai];
+      if (subjLenLocal >= 0 && strLits) {
+        this.emitStringLitMatchWithLen(subjLocal, subjLenLocal, strLits);
+      } else {
+        this.emitPatternMatch(subjLocal, arm.pattern);
+      }
       this.emit(OP_IF, BLOCK_VOID);
       if (arm.guard) {
-        this.emitExpr(arm.guard, false);
-        this.call(FN.is_truthy);
+        this.emitBoolExpr(arm.guard);
         this.emit(OP_IF, BLOCK_VOID);
         this.emitMatchArmBody(arm.body, resLocal);
         this.emit(OP_BR, ...uleb(2));
@@ -4560,15 +4979,42 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   const tMigrate = getType([VAL_I32], []);
   const tEvalView = getType([VAL_I32, VAL_I32], [VAL_I32]);
 
-  // Register native WASM indices for all user `fn` declarations
+  // Register native WASM indices for all user `fn` declarations with unboxed scalar ABIs!
+  const enumNameSet = new Set((checked.program.enums ?? []).map((e) => e.name));
+  const typeToAbi = (t?: string): ValueAbi => {
+    if (!t) return "val";
+    const clean = t.trim();
+    if (WASM_SCALAR_NUM_TYPES.has(clean) || enumNameSet.has(clean)) return "num";
+    if (clean === "bool") return "bool";
+    return "val";
+  };
+  const abiToWasmVal = (a: ValueAbi): number => (a === "num" ? VAL_F64 : VAL_I32);
+
   const baseIdx = IMPORTS.length;
   const userFns = new Map<string, UserFnInfo>();
   const userFnTypeIds: number[] = [];
   checked.program.fns.forEach((fn, idx) => {
     const funcIdx = baseIdx + 8 + idx;
-    userFns.set(fn.name, { funcIdx, params: fn.params });
-    userFnTypeIds.push(getType(fn.params.map(() => VAL_I32), [VAL_I32]));
+    const paramAbis: ValueAbi[] = fn.params.map((p) => (p.mutable ? "val" : typeToAbi(p.typeName)));
+    const rawRetAbi = typeToAbi(fn.returnType);
+    const retAbi: ValueAbi = rawRetAbi !== "val" && !exprHasTryPropagateOrNullReturn(fn.body) ? rawRetAbi : "val";
+    userFns.set(fn.name, { funcIdx, params: fn.params, paramAbis, retAbi });
+    userFnTypeIds.push(getType(paramAbis.map(abiToWasmVal), [abiToWasmVal(retAbi)]));
   });
+
+  // Register direct typed view functions (`__v_<pSig>_<rSig>__<name>`) to eliminate JS arg boxing & eval_view dispatch!
+  const viewDecls = checked.program.views ?? [];
+  const directViewInfos = viewDecls.map((vw, idx) => {
+    const funcIdx = baseIdx + 8 + checked.program.fns.length + idx;
+    const paramAbis: ValueAbi[] = vw.params.map((p) => typeToAbi(p.typeName));
+    const rawRetAbi = typeToAbi(vw.returnType);
+    const retAbi: ValueAbi = rawRetAbi !== "val" && !exprHasTryPropagateOrNullReturn(vw.body) ? rawRetAbi : "val";
+    const typeId = getType(paramAbis.map(abiToWasmVal), [abiToWasmVal(retAbi)]);
+    const sigChar = (a: ValueAbi) => (a === "num" ? "f" : a === "bool" ? "b" : "h");
+    const exportName = `__v_${paramAbis.map(sigChar).join("")}_${sigChar(retAbi)}__${vw.name}`;
+    return { vw, funcIdx, paramAbis, retAbi, typeId, exportName };
+  });
+  const directViewTypeIds = directViewInfos.map((dv) => dv.typeId);
 
   // Tree-shake WASM linear-memory runtime: emit only if the program actually uses v0.5 linear-memory features!
   const programUsesLm = (): boolean => {
@@ -4634,7 +5080,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   const varSpGlobalIdx = 1 + numericRootNames.length;
   const heapPtrGlobalIdx = 2 + numericRootNames.length;
   const lm = usesLm
-    ? buildLmRuntime(baseIdx + 8 + checked.program.fns.length, heapPtrGlobalIdx, getType, {
+    ? buildLmRuntime(baseIdx + 8 + checked.program.fns.length + directViewInfos.length, heapPtrGlobalIdx, getType, {
         null_const: FN.null_const,
         bool_const: FN.bool_const,
         box_i32: FN.box_i32,
@@ -4867,14 +5313,13 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     );
   }
 
-  // 8. eval_view(view_idx: i32, args_handle: i32) -> i32 (read-only 0-arg or parameterized `view` properties)
+  // 8. eval_view(view_idx: i32, args_handle: i32) -> i32 (dispatches to compiled direct view functions!)
   const viewFn = new FnBuilder(2, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
-  const viewDecls = checked.program.views ?? [];
-  if (viewDecls.length > 0) {
+  if (directViewInfos.length > 0) {
     viewFn.emitBrTableSwitch(
       0,
-      viewDecls.map((vw) => () => {
-        const paramBindings: Array<{ name: string; slot: number }> = [];
+      directViewInfos.map((dv) => () => {
+        const vw = dv.vw;
         if (vw.params.length > 0) {
           const argsLenLocal = viewFn.allocI32();
           viewFn.i32Const(0);
@@ -4888,66 +5333,87 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
 
           for (let pi = 0; pi < vw.params.length; pi++) {
             const p = vw.params[pi];
-            const pValLocal = viewFn.allocI32();
+            const abi = dv.paramAbis[pi];
             viewFn.localGet(argsLenLocal);
             viewFn.i32Const(pi + 1);
             viewFn.emit(OP_I32_GE_U);
-            viewFn.emit(OP_IF, BLOCK_VOID);
+            viewFn.emit(OP_IF, abi === "num" ? VAL_F64 : VAL_I32);
             viewFn.localGet(1);
             viewFn.i32Const(pi);
             viewFn.call(FN.iter_get);
-            viewFn.localSet(pValLocal);
+            if (abi === "num") viewFn.call(FN.unbox_f64);
+            else if (abi === "bool") viewFn.call(FN.is_truthy);
             viewFn.emit(OP_ELSE);
             if (p.defaultExpr) {
-              viewFn.emitExpr(p.defaultExpr, false);
+              if (abi === "num") viewFn.emitNumExpr(p.defaultExpr);
+              else if (abi === "bool") viewFn.emitBoolExpr(p.defaultExpr);
+              else viewFn.emitExpr(p.defaultExpr, false);
             } else {
-              viewFn.call(FN.null_const);
+              if (abi === "num") viewFn.f64Const(0);
+              else if (abi === "bool") viewFn.i32Const(0);
+              else viewFn.call(FN.null_const);
             }
-            viewFn.localSet(pValLocal);
             viewFn.emit(OP_END);
-            paramBindings.push({ name: p.name, slot: pValLocal });
           }
         }
-
-        // Bind strictly-local view variables directly to native WASM local slots (ZERO push_frame / Map!)
-        viewFn.setPushedHostFrame(false);
-        viewFn.bindFastLocals(paramBindings, vw.body);
-
-        const resLocal = viewFn.allocI32();
-        viewFn.call(FN.null_const);
-        viewFn.localSet(resLocal);
-        for (let i = 0; i < vw.body.length; i++) {
-          const st = vw.body[i];
-          if (i === vw.body.length - 1 && st.kind === "expr") {
-            viewFn.emitExpr(st.expr, false);
-            viewFn.localSet(resLocal);
-          } else {
-            viewFn.emitStmt(st);
-          }
-        }
-        viewFn.clearFastLocals();
-        viewFn.localGet(resLocal);
+        viewFn.call(dv.funcIdx);
+        if (dv.retAbi === "num") viewFn.call(FN.box_f64);
+        else if (dv.retAbi === "bool") viewFn.call(FN.bool_const);
         viewFn.emit(OP_RETURN);
       }),
     );
   }
   viewFn.call(FN.null_const);
 
-  // 9+. User-defined `fn` declarations compiled as native WASM functions with zero-overhead WASM local slots!
+  // 9+. User-defined `fn` declarations compiled as native typed WASM functions!
   const userFnBodies: number[][] = checked.program.fns.map((fn) => {
-    const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns);
+    const info = userFns.get(fn.name)!;
+    const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, info.retAbi);
     b.setPushedHostFrame(false);
     b.bindFastLocals(
-      fn.params.map((p, idx) => ({ name: p.name, slot: idx, mutable: p.mutable })),
+      fn.params.map((p, idx) => ({ name: p.name, slot: idx, mutable: p.mutable, typeName: p.typeName, abi: info.paramAbis[idx] })),
       fn.body,
     );
-    const retLocal = b.allocI32();
-    b.call(FN.null_const);
+    const retLocal = info.retAbi === "num" ? b.allocF64() : b.allocI32();
+    if (info.retAbi === "num") b.f64Const(0);
+    else if (info.retAbi === "bool") b.i32Const(0);
+    else b.call(FN.null_const);
     b.localSet(retLocal);
     for (let i = 0; i < fn.body.length; i++) {
       const st = fn.body[i];
       if (i === fn.body.length - 1 && st.kind === "expr") {
-        b.emitExpr(st.expr, false);
+        if (info.retAbi === "num") b.emitNumExpr(st.expr);
+        else if (info.retAbi === "bool") b.emitBoolExpr(st.expr);
+        else b.emitExpr(st.expr, false);
+        b.localSet(retLocal);
+      } else {
+        b.emitStmt(st);
+      }
+    }
+    b.localGet(retLocal);
+    return b.finish();
+  });
+
+  // Direct typed view bodies (`__v_<pSig>_<rSig>__<name>`)
+  const directViewBodies: number[][] = directViewInfos.map((dv) => {
+    const vw = dv.vw;
+    const b = new FnBuilder(vw.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, dv.retAbi);
+    b.setPushedHostFrame(false);
+    b.bindFastLocals(
+      vw.params.map((p, idx) => ({ name: p.name, slot: idx, typeName: p.typeName, abi: dv.paramAbis[idx] })),
+      vw.body,
+    );
+    const retLocal = dv.retAbi === "num" ? b.allocF64() : b.allocI32();
+    if (dv.retAbi === "num") b.f64Const(0);
+    else if (dv.retAbi === "bool") b.i32Const(0);
+    else b.call(FN.null_const);
+    b.localSet(retLocal);
+    for (let i = 0; i < vw.body.length; i++) {
+      const st = vw.body[i];
+      if (i === vw.body.length - 1 && st.kind === "expr") {
+        if (dv.retAbi === "num") b.emitNumExpr(st.expr);
+        else if (dv.retAbi === "bool") b.emitBoolExpr(st.expr);
+        else b.emitExpr(st.expr, false);
         b.localSet(retLocal);
       } else {
         b.emitStmt(st);
@@ -4971,7 +5437,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   });
   sections.push(...encodeSection(2, importPayload));
 
-  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, tMigrate, tEvalView, ...userFnTypeIds, ...lm.typeIds];
+  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, tMigrate, tEvalView, ...userFnTypeIds, ...directViewTypeIds, ...lm.typeIds];
   const funcPayload = [...uleb(defTypes.length), ...defTypes.flatMap((t) => uleb(t))];
   sections.push(...encodeSection(3, funcPayload));
 
@@ -5006,6 +5472,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     { name: "check_eventually", kind: 0x00, idx: baseIdx + 5 },
     { name: "migrate_state", kind: 0x00, idx: baseIdx + 6 },
     { name: "eval_view", kind: 0x00, idx: baseIdx + 7 },
+    ...directViewInfos.map((dv) => ({ name: dv.exportName, kind: 0x00, idx: dv.funcIdx })),
   ];
   const exportPayload = [...uleb(exports.length)];
   for (const exp of exports) exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
@@ -5021,6 +5488,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     migFn.finish(),
     viewFn.finish(),
     ...userFnBodies,
+    ...directViewBodies,
     ...lm.bodies,
   ];
   sections.push(...encodeSection(10, [...uleb(bodies.length), ...bodies.flat()]));
