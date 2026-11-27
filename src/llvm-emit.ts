@@ -4740,7 +4740,8 @@ class LlvmFnBuilder {
             const { sym } = this.strings.intern(it.key);
             const mc = this.fresh("msw_mc");
             const eq = this.fresh("msw_eq");
-            this.emit(`${mc} = call i32 @memcmp(ptr ${sptr}, ptr ${sym}, i64 ${len})`);
+            const sizeTy = this.ir.isWasm32 ? "i32" : "i64";
+            this.emit(`${mc} = call i32 @memcmp(ptr ${sptr}, ptr ${sym}, ${sizeTy} ${len})`);
             this.emit(`${eq} = icmp eq i32 ${mc}, 0`);
             this.emitTerm(`br i1 ${eq}, label %${armLbls[it.armIdx]}, label %${nextFail}`);
             if (gi + 1 < group.length) this.label(nextFail);
@@ -5563,10 +5564,12 @@ class LlvmFnBuilder {
 }
 
 export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {}): string {
+  const isWasm32 = (options.targetTriple ?? "").startsWith("wasm32");
+  const sizeTy = isWasm32 ? "i32" : "i64";
   const llvmTarget = options.target ?? defaultLlvmTarget();
   const loweredProg = lowerTargetMatchesInProgram(checked.program, llvmTarget);
   checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
-  const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
+  const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering, isWasm32 });
   const strings = new LlvmStringPool();
   const autoStructs = new AutoStructPool();
   const fnsOut: string[] = [];
@@ -6300,8 +6303,8 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 define ptr @ss_machine_new(i32 %fuel_limit, i8 %fast_mode) {
 entry:
   %szp = getelementptr %MachineState, ptr null, i32 1
-  %sz = ptrtoint ptr %szp to i64
-  %raw = call ptr @calloc(i64 1, i64 %sz)
+  %sz = ptrtoint ptr %szp to ${sizeTy}
+  %raw = call ptr @calloc(${sizeTy} 1, ${sizeTy} %sz)
   call void @ss_rt_init(ptr %raw, i32 ${ir.initialStateId}, i32 %fuel_limit, i8 %fast_mode)
 ${ir.fields
   .filter((f) => f.irType === "val" || (f.scope === "input" && f.irType === "f64"))
@@ -6377,7 +6380,7 @@ entry:
     `%SsTypedBuf = type { i32, i32, i32, i32, i8, i8, i16, ptr }`,
     `%SsCursor = type { ptr, i32, i32, i32 }`,
     `%SsStructDesc = type { ptr, i32, i32, ptr }`,
-    `%SsStructHdr = type { i32, i32, ptr }`,
+    isWasm32 ? `%SsStructHdr = type { i32, i32, ptr, i32 }` : `%SsStructHdr = type { i32, i32, ptr }`,
     `%SsArena = type { ptr, ptr }`,
     `%SsEmitBuf = type { ptr, i32, i32 }`,
     `%SsRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %SsArena, %SsEmitBuf, ptr, i32, i32, ptr }`,
@@ -6389,9 +6392,9 @@ entry:
     ...autoStructGlobals,
     ``,
     `; External C11 runtime & LLVM intrinsics (inlined under clang -O3 -flto=full)`,
-    `declare ptr @calloc(i64, i64)`,
+    `declare ptr @calloc(${sizeTy}, ${sizeTy})`,
     `declare void @free(ptr)`,
-    `declare i32 @memcmp(ptr, ptr, i64)`,
+    `declare i32 @memcmp(ptr, ptr, ${sizeTy})`,
     `declare i1 @llvm.expect.i1(i1, i1)`,
     `declare double @llvm.fabs.f64(double)`,
     `declare double @llvm.floor.f64(double)`,
@@ -6604,10 +6607,12 @@ entry:
  * with strongly named state IDs, event IDs, view IDs, and input setters.
  */
 export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = {}): string {
+  const isWasm32 = (options.targetTriple ?? "").startsWith("wasm32");
+  const sizeTy = isWasm32 ? "i32" : "i64";
   const llvmTarget = options.target ?? defaultLlvmTarget();
   const loweredProg = lowerTargetMatchesInProgram(checked.program, llvmTarget);
   checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
-  const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
+  const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering, isWasm32 });
   const guard = `SS_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
   const enumNamesHdr = new Set((checked.program.enums ?? []).map((e) => e.name));
   const scalarStructsHdr = buildScalarStructLayouts(checked, enumNamesHdr);

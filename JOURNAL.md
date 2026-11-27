@@ -104,3 +104,8 @@
   - Remove the `->` arm alias in `match target` (`src/parser.ts`), keeping `=>` as the sole arm separator across all `match` value/block arms so **`->` always means a state transition** and **`=>` always means a match arm**.
   - Emit a clear parser error with a fix hint if someone writes `->` for a value/block arm in `match target` (`"Use '=>' for match arms; '->' is reserved for state transitions"`).
   - Update `test/v06-target-and-wasm.test.ts`, `docs/v0.6-targets-and-inline-wasm.md`, and `docs/statescript-intro.md` to use `=>` in `match target`.
+
+- [ ] **v0.7 Foundation — 64-bit NaN-boxed `SsVal` (`i64`) in `src/wasm-emit.ts` for a 100% Pure-WASM Runtime:**
+  - Switch `src/wasm-emit.ts` from 32-bit JS handle indices (`i32` into `host.ts`'s `handles[]` table + 81 JS `env.*` imports) to **64-bit NaN-boxed `SsVal` (`i64`)** matching the exact ABI of `src/llvm-emit.ts` and the precompiled `runtime/statescript_rt.wasm` (`SsStr`, `SsList`, `SsRec`, `SsStruct`, `SsTypedBuf`, `SsCursor`, `SsRtHeader`, arena + freelist allocator).
+  - User `.st` compiles in **~5 ms with zero external toolchain (`clang` not required)** into a tiny **~3–8 KB** `.wasm` that imports `memory` and `ss_*` directly from the precompiled `runtime/statescript_rt.wasm`.
+  - Eliminates all inner-loop WASM ↔ JS boundary crossings (WASM-to-WASM direct calls share linear memory at native speed in V8, SpiderMonkey, and Wasmtime), leaving JS imports only for real I/O capabilities (`fs`, `web`, `sh`, `sql`, `clock`, `rand`, `regex`).

@@ -19,6 +19,16 @@ import {
   type NativeOptLevel,
 } from "./native-build.ts";
 import { toMermaid } from "./diagram.ts";
+import {
+  buildWasmRtModule,
+  createWasmRtMachine,
+  getPrecompiledRuntimeWasmModule,
+  getPrecompiledRuntimeWasmPath,
+  type BuildWasmRtOptions,
+  type WasmRtBuildResult,
+  type WasmRtMachine,
+  type WasmRtModuleMeta,
+} from "./wasm-rt.ts";
 import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCase } from "./docgen.ts";
 import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
 import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } from "./test-runner.ts";
@@ -103,6 +113,10 @@ export {
   getDefaultRuntimeCacheDir,
   resolveBuildProfile,
   resolveLtoMode,
+  buildWasmRtModule,
+  createWasmRtMachine,
+  getPrecompiledRuntimeWasmModule,
+  getPrecompiledRuntimeWasmPath,
   toMermaid,
   generateMarkdownDocs,
   renderFrameAscii,
@@ -174,6 +188,10 @@ export type {
   NativeBuildProfile,
   NativeBuildResult,
   NativeOptLevel,
+  BuildWasmRtOptions,
+  WasmRtBuildResult,
+  WasmRtMachine,
+  WasmRtModuleMeta,
   InlineTestOutcome,
   InlineTestSuiteResult,
   LiveMachine,

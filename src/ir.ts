@@ -57,12 +57,14 @@ export interface IrModule {
   views: IrViewMeta[];
   fns: IrFnMeta[];
   hasPostpone: boolean;
+  isWasm32?: boolean;
   checked: CheckedProgram;
 }
 
 export interface BuildIrOptions {
   mode?: ExecutionMode;
   fuelMetering?: FuelMeteringMode;
+  isWasm32?: boolean;
 }
 
 const BIT_METHOD_NAMES = new Set([
@@ -804,6 +806,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     views,
     fns,
     hasPostpone,
+    isWasm32: options.isWasm32 === true,
     checked,
   };
 }

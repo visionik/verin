@@ -7,8 +7,10 @@ import { join } from "node:path";
 import {
   buildIr,
   buildNativeBinary,
+  buildWasmRtModule,
   compile,
   createLiveMachine,
+  createWasmRtMachine,
   detectLlvmToolchain,
   emitCHeader,
   emitLlvm,
@@ -557,4 +559,49 @@ int main(void) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("8. Precompiled runtime/statescript_rt.wasm links tiny user .wasm modules with zero inner-loop JS crossings", (t) => {
+  const tc = detectLlvmToolchain();
+  if (!tc.available) {
+    t.skip(`clang/wasm-ld not installed yet — install with: ${tc.installHint}`);
+    return;
+  }
+
+  // 1. cookie.st view parity
+  const cookieSrc = readFileSync(join(process.cwd(), "ports/cookie.st"), "utf8");
+  const cookieBuilt = buildWasmRtModule(compile(cookieSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
+    mode: "raw",
+  });
+  assert.ok(cookieBuilt.wasm.byteLength < 20_000, `Expected tiny user .wasm, got ${cookieBuilt.wasm.byteLength}B`);
+  const cm = createWasmRtMachine(cookieBuilt);
+  const parsed = cm.view("parse", "session=abc; theme=dark") as Record<string, string>;
+  assert.equal(parsed.session, "abc");
+  assert.equal(parsed.theme, "dark");
+  cm.close();
+
+  // 2. gobreaker.st durable state machine transitions
+  const gbSrc = readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8");
+  const gbBuilt = buildWasmRtModule(compile(gbSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
+    mode: "raw",
+  });
+  const gm = createWasmRtMachine(gbBuilt, { max_requests: 2, failure_threshold: 3 });
+  const counts = gm.view("counts") as { generation: number };
+  assert.equal(counts.generation, 2);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(gm.stepFast("allow").ok, true);
+    assert.equal(gm.stepFast("report", [counts.generation, false]).ok, true);
+  }
+  assert.equal(gm.stateName(), "open");
+  gm.close();
+
+  // 3. levenshtein.st linear-memory DP parity
+  const levSrc = readFileSync(join(process.cwd(), "corpus/ports/levenshtein.st"), "utf8");
+  const levBuilt = buildWasmRtModule(
+    compile(levSrc, { baseDir: join(process.cwd(), "corpus/ports"), mode: "raw" }).checked,
+    { mode: "raw" },
+  );
+  const lm = createWasmRtMachine(levBuilt);
+  assert.equal(lm.view("distance", "kitten", "sitting"), 3);
+  lm.close();
 });
