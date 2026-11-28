@@ -155,7 +155,7 @@ const BIT_METHODS = new Set([
 const CAP_NAMESPACES = new Set([
   "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
-  "path", "ip", "u8",
+  "map", "glob", "path", "ip", "u8",
 ]);
 
 function uleb(v: number): number[] {
@@ -1165,6 +1165,11 @@ class WasmFnEmitter {
           return true;
         }
       }
+      if (obj.kind === "ident" && obj.name === "glob" && p === "match" && expr.args.length === 2) {
+        this.pushM(); this.emitValExpr(expr.args[0]); this.emitValExpr(expr.args[1]);
+        this.callImp("ss_glob_match", [I32, I64, I64], [I32]);
+        return true;
+      }
       // ip.cidr.has / ip.is.loopback
       if (obj.kind === "prop" && obj.object.kind === "ident" && obj.object.name === "ip") {
         if (obj.prop === "cidr" && p === "has" && expr.args.length === 2) {
@@ -1199,6 +1204,9 @@ class WasmFnEmitter {
         return true;
       }
       if (obj.kind === "prop" && obj.prop === "is" && (p === "int" || p === "blank" || p === "ascii") && expr.args.length === 0) {
+        if (p === "ascii" && this.isNumeric(obj.object)) {
+          this.emitI32Expr(obj.object); this.callImp("ss_u8_is_ascii", [I32], [I32]); return true;
+        }
         const fn = p === "int" ? "ss_str_is_int" : p === "blank" ? "ss_str_is_blank" : "ss_str_is_ascii";
         this.pushM(); this.emitValExpr(obj.object); this.callImp(fn, [I32, I64], [I32]); return true;
       }
@@ -1245,7 +1253,7 @@ class WasmFnEmitter {
         this.emitBitOpI32(obj.object, `${obj.prop}.${p}`, expr.args);
         return 2;
       }
-      if ((p === "charCode" || p === "byte") && expr.args.length === 1) {
+      if ((p === "charCode" || p === "byte") && expr.args.length === 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "peek" || obj.prop === "next"))) {
         // Inline zero-call SsStr byte load!
         const sv = this.allocLocal(I64);
         const sp = this.allocLocal(I32);
@@ -1987,7 +1995,7 @@ class WasmFnEmitter {
         this.callImp("ss_map_new", [I32, I32, I32], [I64]);
         return;
       }
-      if (name === "BitSet") {
+      if (name === "BitSet" || name === "bitset") {
         this.pushM();
         if (expr.args.length >= 1) this.emitI32Expr(expr.args[0]); else this.i32(64);
         this.callImp("ss_bitset_new", [I32, I32], [I64]);
@@ -2035,6 +2043,15 @@ class WasmFnEmitter {
           this.callImp("ss_math_call", [I32, I32, I32, I64], [I64]);
           return;
         }
+        if (ns === "map" && (fnName === "new" || fnName === "lru") && expr.args.length === 0) {
+          const capArg = expr.namedArgs?.find((na) => na.name === "cap")?.value;
+          const nRaw = this.pool.internRaw(ns);
+          const fRaw = this.pool.internRaw(fnName);
+          this.pushM(); this.i32(nRaw.ptr); this.i32(nRaw.len); this.i32(fRaw.ptr); this.i32(fRaw.len);
+          this.emitArgsList(capArg ? [capArg] : []);
+          this.callImp("ss_cap_call", [I32, I32, I32, I32, I32, I64], [I64]);
+          return;
+        }
         if (ns === "json" && fnName === "encode" && expr.args.length === 1) {
           this.pushM(); this.emitValExpr(expr.args[0]); this.callImp("ss_json_encode", [I32, I64], [I64]); return;
         }
@@ -2068,6 +2085,7 @@ class WasmFnEmitter {
       const METHOD_SUB_NS = new Set([
         "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "take", "skip", "peek", "next",
         "hex", "base64", "url", "utf8", "heap", "bit", "wrap", "clamp",
+        "while", "until", "u64", "first",
       ]);
       const mParts: string[] = [expr.callee.prop];
       let recv: Expr = expr.callee.object;
@@ -2076,6 +2094,24 @@ class WasmFnEmitter {
         recv = recv.object;
       }
       const mName = mParts.join(".");
+
+      // Durable CoW guard BEFORE mutating durable Map / LruMap / BitSet / TypedBuf methods!
+      if (
+        recv.kind === "ident" &&
+        !this.locals.has(recv.name) &&
+        (mName === "set" || mName === "del" || mName === "delete" || mName === "clear" || mName === "push" || mName === "pop" ||
+          mName === "swap" || mName === "fill" || mName === "extend" || mName === "heap.push" || mName === "heap.pop" ||
+          mName.startsWith("push.") || mName === "bit.set" || mName === "bit.clear")
+      ) {
+        const df = this.lookupDurableField(recv.name);
+        if (df && df.irType === "val") {
+          const slotOff = this.fieldOff(df);
+          this.pushM(); this.pushM(); this.i32(slotOff); this.op(OP_I32_ADD);
+          this.callImp("ss_map_cow_durable", [I32, I32], []);
+          this.pushM(); this.pushM(); this.i32(slotOff); this.op(OP_I32_ADD);
+          this.callImp("ss_tbuf_cow_durable", [I32, I32], []);
+        }
+      }
 
       // Direct fast paths for hot methods!
       if (mName === "slice") {
@@ -2309,25 +2345,6 @@ class WasmFnEmitter {
       if (mName === "take.until.any" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("ss_cursor_take_until_any", [I32, I64, I64], [I64]); return;
-      }
-
-      // Durable CoW guard before mutating durable Map / BitSet / TypedBuf methods!
-      if (
-        recv.kind === "ident" &&
-        !this.locals.has(recv.name) &&
-        (mName === "set" || mName === "del" || mName === "clear" || mName === "push" || mName === "pop" ||
-          mName === "swap" || mName === "fill" || mName === "extend" || mName === "heap.push" || mName === "heap.pop" ||
-          mName === "bit.set" || mName === "bit.clear")
-      ) {
-        const df = this.lookupDurableField(recv.name);
-        if (df && df.irType === "val") {
-          this.pushM(); this.pushM(); this.i32(this.fieldOff(df)); this.op(OP_I32_ADD);
-          if (mName === "set" || mName === "del" || mName === "clear") {
-            this.callImp("ss_map_cow_durable", [I32, I32], []);
-          } else {
-            this.callImp("ss_tbuf_cow_durable", [I32, I32], []);
-          }
-        }
       }
 
       // Universal C11 method dispatcher (`ss_method_call` handles ALL remaining str/bytes/Cursor/Map/LruMap/BitSet/tbuf/list/rec methods!)

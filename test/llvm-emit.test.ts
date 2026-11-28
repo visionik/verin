@@ -687,32 +687,75 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
   assert.equal(h, 0x5e928f0f);
   mhm.close();
 
-  // 4. S2 stdlib & crypto directly via precompiled statescript_rt.wasm
+  // 4. S2 stdlib & full crypto suite directly via precompiled statescript_rt.wasm (bit-for-bit vs OpenSSL)
   const s2Src = `
 use crypto
-final state idle {}
+var cache = map.lru(cap: 2)
+var bits = bitset(128)
+state ready {
+  on put(k: str, v: i32) { cache.set(k, v) }
+  on mark(i: i32) { bits.set(i) }
+  on fail_tx() {
+    _ = transact {
+      cache.set("temp", 999)
+      bits.set(100)
+      rollback "abort"
+    }
+  }
+}
 view test_s2(): record {
-  m = Map()
-  m.set("a", 42)
-  bs = BitSet(64)
-  bs.set(7)
+  key = crypto.hkdf.sha256(bytes("ikm-material"), bytes("salt-val"), bytes("statescript-aead"), 32)
+  nonce = bytes("0123456789ab")
+  aad = bytes("header-v1")
+  pt = bytes("confidential workflow state!")
+  ctAes = crypto.aead.aes256gcm.seal(key, nonce, pt, aad)
+  opAes = crypto.aead.aes256gcm.open(key, nonce, ctAes, aad)
+  ctCha = crypto.aead.chacha20.seal(key, nonce, pt, aad)
+  opCha = crypto.aead.chacha20.open(key, nonce, ctCha, aad)
+  kp = crypto.ed25519.keygen()
+  sig = crypto.ed25519.sign(kp.secretKey, pt)
+  alice = crypto.x25519.keygen()
+  bob = crypto.x25519.keygen()
+  shA = crypto.x25519.shared(alice.secretKey, bob.publicKey)
+  shB = crypto.x25519.shared(bob.secretKey, alice.publicKey)
   return {
-    map_a: m.get("a"),
-    bit7: bs.test(7),
-    bit8: bs.test(8),
-    sha: crypto.sha256("abc"),
-    glob_ok: glob("src/*.ts", "src/main.ts"),
+    cache_a: cache.peek("a"),
+    cache_temp: cache.peek("temp"),
+    bit_count: bits.count(),
+    bit7: bits.test(7),
+    bit100: bits.test(100),
+    sha256: crypto.sha256("abc"),
+    blake3: crypto.blake3(""),
+    hm256: crypto.hmac.sha256("secret-key", "payload"),
+    aes_ok: opAes != null && opAes.eq(pt),
+    cha_ok: opCha != null && opCha.eq(pt),
+    ed_ok: crypto.ed25519.verify(kp.publicKey, pt, sig),
+    x25519_ok: crypto.eq(shA, shB) && shA.len == 32,
+    scrypt_hex: crypto.scrypt(bytes("password"), bytes("NaCl"), 32, 1024).hex.encode(),
+    glob_ok: glob.match("src/**/*.ts", "src/a/main.ts"),
     cidr_ok: ip.cidr.has("10.0.0.0/8", "10.1.2.3")
   }
 }
 `;
   const s2Built = emitWasmRt(compile(s2Src, { mode: "raw" }).checked, { mode: "raw" });
   const s2m = createWasmRtMachine(s2Built);
+  s2m.step({ name: "put", args: ["a", 42] });
+  s2m.step({ name: "mark", args: [7] });
+  s2m.step({ name: "fail_tx", args: [] });
   const s2 = s2m.view("test_s2") as Record<string, any>;
-  assert.equal(s2.map_a, 42);
+  assert.equal(s2.cache_a, 42);
+  assert.equal(s2.cache_temp, null);
+  assert.equal(s2.bit_count, 1);
   assert.equal(s2.bit7, true);
-  assert.equal(s2.bit8, false);
-  assert.equal(s2.sha, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert.equal(s2.bit100, false);
+  assert.equal(s2.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  assert.equal(s2.blake3, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
+  assert.equal(s2.hm256, "10aa2e1c2538464ff75f0647271e3ba746bca3fcdeaf322c581bf5851e8cddb7");
+  assert.equal(s2.aes_ok, true);
+  assert.equal(s2.cha_ok, true);
+  assert.equal(s2.ed_ok, true);
+  assert.equal(s2.x25519_ok, true);
+  assert.equal(s2.scrypt_hex, "27b418c674c769d12501fbb1f53bac32df6514c0f28d043872b148b348961a79");
   assert.equal(s2.glob_ok, true);
   assert.equal(s2.cidr_ok, true);
   s2m.close();

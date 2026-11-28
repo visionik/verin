@@ -3320,7 +3320,7 @@ static void ss_sha256_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
   uint32_t H[8] = {
     0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
   };
-  size_t bit_len = len * 8u;
+  uint64_t bit_len = (uint64_t)len * 8ULL;
   size_t total = ((len + 9u + 63u) / 64u) * 64u;
   uint8_t stack_msg[256];
   uint8_t* msg = total <= sizeof(stack_msg) ? stack_msg : (uint8_t*)malloc(total);
@@ -3546,7 +3546,7 @@ void ss_tbuf_cow_durable(SsRtHeader* h, SsVal* slot) {
     if (!ht->data) abort();
     if (nw > 0) memcpy(ht->data, tb->data, (size_t)nw * 8u);
     *slot = ss_tag_ptr(SS_TAG_TBUF, ht);
-    ss_defer_push(h, v);
+    if (!(tb->flags & SS_STR_ARENA) && tb->rc > 1) tb->rc--;
     return;
   }
   ht->cap = tb->cap > tb->len ? tb->cap : (tb->len > 8u ? tb->len : 8u);
@@ -3558,7 +3558,7 @@ void ss_tbuf_cow_durable(SsRtHeader* h, SsVal* slot) {
   if (!ht->data) abort();
   if (tb->len > 0) memcpy(ht->data, tb->data, (size_t)tb->len * (size_t)tb->elem_size);
   *slot = ss_tag_ptr(SS_TAG_TBUF, ht);
-  ss_defer_push(h, v);
+  if (!(tb->flags & SS_STR_ARENA) && tb->rc > 1) tb->rc--;
 }
 
 void ss_tx_begin(SsRtHeader* h, int32_t mode, uint64_t machine_bytes) {
@@ -3626,14 +3626,27 @@ SsVal ss_tx_end(SsRtHeader* h, SsVal val, uint64_t machine_bytes) {
         if (cur_vals[i] != saved_vals[i] && ss_is_tbuf_v(cur_vals[i])) ss_defer_push(h, cur_vals[i]);
       }
       memcpy(cur_vals, saved_vals, f.durable_size);
-    }
-    for (size_t i = 0; i < nvals; i++) {
-      if (ss_is_tbuf_v(saved_vals[i])) {
-        SsTypedBuf* tb = ss_as_tbuf(saved_vals[i]);
-        if (!(tb->flags & SS_STR_ARENA) && tb->rc > 1) tb->rc--;
-      } else if (ss_is_rec_v(saved_vals[i])) {
-        SsRec* r = ss_as_rec(saved_vals[i]);
-        if ((r->flags & SS_REC_MAP) && r->rc > 1) r->rc--;
+      for (size_t i = 0; i < nvals; i++) {
+        if (ss_is_tbuf_v(saved_vals[i])) {
+          SsTypedBuf* tb = ss_as_tbuf(saved_vals[i]);
+          if (!(tb->flags & SS_STR_ARENA) && tb->rc > 1) tb->rc--;
+        } else if (ss_is_rec_v(saved_vals[i])) {
+          SsRec* r = ss_as_rec(saved_vals[i]);
+          if ((r->flags & SS_REC_MAP) && r->rc > 1) r->rc--;
+        }
+      }
+    } else {
+      for (size_t i = 0; i < nvals; i++) {
+        if (ss_is_tbuf_v(saved_vals[i])) {
+          SsTypedBuf* tb = ss_as_tbuf(saved_vals[i]);
+          if (!(tb->flags & SS_STR_ARENA)) {
+            if (cur_vals[i] != saved_vals[i]) ss_defer_push(h, saved_vals[i]);
+            else if (tb->rc > 1) tb->rc--;
+          }
+        } else if (ss_is_rec_v(saved_vals[i])) {
+          SsRec* r = ss_as_rec(saved_vals[i]);
+          if ((r->flags & SS_REC_MAP) && r->rc > 1) r->rc--;
+        }
       }
     }
   }
