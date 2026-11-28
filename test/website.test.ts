@@ -148,6 +148,12 @@ test "ships when approved" {
   assert.ok(formal.lean4.includes("inductive State"), "Lean 4 export");
   assert.ok(formal.tlaPlus.includes("MODULE"), "TLA+ export");
   assert.ok(formal.smtLib.includes("check-sat"), "SMT-LIB2 export");
+
+  // 1c. Verify pasting website/server.st (with `use ./lib/http2` and `use ../examples/lib/http`) compiles & verifies in-browser!
+  const serverSrc = readFileSync(resolve(WEBSITE_DIR, "server.st"), "utf8");
+  const cServer = browserEntry.compileInBrowser(serverSrc);
+  const pServer = browserEntry.verifyInBrowser(cServer);
+  assert.equal(pServer.ok, true, `expected website/server.st to verify cleanly in browser: ${JSON.stringify(pServer)}`);
 });
 
 test("2. website/server.st compiles, passes verifyWasm, and serves statescript.org over BOTH real HTTP/2 (multiplexed streams + >16KB chunked DATA + PING) AND HTTP/1.1 with traversal protection", async () => {

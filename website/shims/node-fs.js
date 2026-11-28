@@ -1,7 +1,9 @@
-// In-memory Virtual Filesystem (VFS) browser shim for `node:fs` so `use fs` pipelines run live!
+// In-memory Virtual Filesystem (VFS) browser shim for `node:fs` so `use fs` pipelines and module imports run live!
 import "./browser-init.js";
+import { BUNDLED_MODULES } from "./vfs-modules.js";
 
 const DEFAULT_VFS = {
+  ...BUNDLED_MODULES,
   "/workspace/README.md": `# Acme Payments Service\n\nCore payment authorization, retry queue, and webhook processor.\n`,
   "/workspace/package.json": `{"name":"acme-payments","version":"2.4.1","scripts":{"test":"node --test"}}\n`,
   "/workspace/src/auth.ts": Array.from({ length: 142 }, (_, i) => `// auth.ts line ${i + 1}: validate session token & RBAC scope`).join("\n") + "\n",

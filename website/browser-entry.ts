@@ -1,6 +1,7 @@
 // Browser entrypoint for StateScript Playground: 100% client-side compile, run, verify, diagram, format, formal export!
 import "./shims/browser-init.js";
 import { parse } from "./parser.js";
+import { resolveProgramImports } from "./modules.js";
 import { check } from "./checker.js";
 import { emitWasm } from "./wasm-emit.js";
 import { createLiveMachine, readManifest } from "./host.js";
@@ -13,7 +14,7 @@ import { resetVirtualFs, listVirtualFiles } from "./shims/node-fs.js";
 
 export function compileInBrowser(source: string) {
   const t0 = performance.now();
-  const ast = parse(source);
+  const ast = resolveProgramImports(parse(source), { baseDir: "/workspace" });
   const checked = check(ast);
   const wasm = emitWasm(checked, { mode: "safe" });
   const compileMs = performance.now() - t0;

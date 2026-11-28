@@ -56,6 +56,37 @@ for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs
   }
 }
 
+// 1b. Bundle repo `.st` library modules into the browser VFS so pasting `website/server.st`
+// (or any snippet using `use ./lib/http2`, `use ../examples/lib/http`, `use acp/client`, etc.)
+// compiles and verifies 100% client-side in the Playground!
+const bundledModules: Record<string, string> = {};
+if (existsSync(join(HERE, "lib", "http2.st"))) {
+  const h2 = readFileSync(join(HERE, "lib", "http2.st"), "utf8");
+  bundledModules["/workspace/lib/http2.st"] = h2;
+  bundledModules["/workspace/website/lib/http2.st"] = h2;
+}
+if (existsSync(join(ROOT, "examples", "lib", "http.st"))) {
+  const h1 = readFileSync(join(ROOT, "examples", "lib", "http.st"), "utf8");
+  bundledModules["/examples/lib/http.st"] = h1;
+  bundledModules["/workspace/examples/lib/http.st"] = h1;
+}
+const PKG_DIR = join(ROOT, "packages");
+if (existsSync(PKG_DIR)) {
+  for (const pkg of readdirSync(PKG_DIR)) {
+    const pdir = join(PKG_DIR, pkg);
+    if (!statSync(pdir).isDirectory()) continue;
+    for (const f of readdirSync(pdir)) {
+      if (!f.endsWith(".st")) continue;
+      bundledModules[`/workspace/packages/${pkg}/${f}`] = readFileSync(join(pdir, f), "utf8");
+    }
+  }
+}
+writeFileSync(
+  join(DIST, "engine", "shims", "vfs-modules.js"),
+  `export const BUNDLED_MODULES = ${JSON.stringify(bundledModules)};\n`,
+  "utf8",
+);
+
 // 2. Transpile pure-TS compiler modules into browser-ready ESM using Node 22 `stripTypeScriptTypes`!
 const ENGINE_FILES = [
   "ast.ts",
