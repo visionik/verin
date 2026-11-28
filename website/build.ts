@@ -6,7 +6,7 @@
  * completely client-side in the browser!
  */
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -115,13 +115,175 @@ writeFileSync(join(DIST, "engine", "browser-entry.js"), entryJs, "utf8");
 const db = new DatabaseSync(join(ROOT, "corpus", "benchmarks.sqlite"), { readOnly: true });
 const corpusLibs = db.prepare(`
   SELECT l.rowid AS id, l.slug, l.name, l.category, l.upstream_repo, l.upstream_url, l.license,
-         l.og_sloc, l.st_sloc, l.og_cc, l.st_cc, l.wasm_bytes, l.native_bytes, l.bugs_fixed,
+         l.og_lang, l.og_sloc, l.st_sloc, l.og_cc, l.st_cc, l.wasm_bytes, l.native_bytes,
+         l.bugs_fixed, l.notes, l.st_path, l.og_path,
          b.workload, b.og_us, b.wasm_safe_us, b.wasm_fast_us, b.llvm_us
   FROM libraries l
   JOIN benchmarks b ON b.id = (SELECT MAX(id) FROM benchmarks WHERE slug = l.slug)
   ORDER BY l.rowid ASC
 `).all() as Array<Record<string, any>>;
 db.close();
+
+// 3b. Generate per-library lazy-loaded side-by-side source bundles (`website/dist/corpus-src/<slug>.json`)
+const CORPUS_DIR = join(ROOT, "corpus");
+const CORPUS_SRC_DIST = join(DIST, "corpus-src");
+mkdirSync(CORPUS_SRC_DIST, { recursive: true });
+
+// Preload run-batch*.ts reference helpers once for the libraries without vendored `corpus/og-sources/<slug>/` files
+const batchSrcs = readdirSync(CORPUS_DIR)
+  .filter((f) => f.startsWith("run-batch") && f.endsWith(".ts"))
+  .map((file) => ({ file, text: readFileSync(join(CORPUS_DIR, file), "utf8") }));
+
+function extractTopLevelDecls(src: string): Array<{ name: string; code: string }> {
+  const decls: Array<{ name: string; code: string }> = [];
+  const re = /^(?:export\s+)?(?:class|function)\s+([A-Za-z0-9_]+)/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src))) {
+    const start = m.index;
+    let i = src.indexOf("{", start);
+    if (i === -1) continue;
+    let depth = 0;
+    let inStr: string | null = null;
+    for (; i < src.length; i++) {
+      const c = src[i];
+      if (inStr) {
+        if (c === "\\") { i++; continue; }
+        if (c === inStr) inStr = null;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") { inStr = c; continue; }
+      if (c === "/" && src[i + 1] === "/") { while (i < src.length && src[i] !== "\n") i++; continue; }
+      if (c === "{") depth++;
+      else if (c === "}") { depth--; if (depth === 0) { i++; break; } }
+    }
+    decls.push({ name: m[1], code: src.slice(start, i) });
+  }
+  return decls;
+}
+
+const batchDeclCache = new Map<string, Array<{ name: string; code: string }>>();
+function getBatchDecls(file: string, text: string) {
+  let d = batchDeclCache.get(file);
+  if (!d) {
+    d = extractTopLevelDecls(text);
+    batchDeclCache.set(file, d);
+  }
+  return d;
+}
+
+function collectOgFilesFromDir(dir: string, prefix = ""): Array<{ name: string; lang: string; code: string; html: string }> {
+  const out: Array<{ name: string; lang: string; code: string; html: string }> = [];
+  for (const ent of readdirSync(dir).sort()) {
+    const full = join(dir, ent);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      out.push(...collectOgFilesFromDir(full, prefix ? `${prefix}/${ent}` : ent));
+    } else if (/\.(js|mjs|cjs|ts|go|py|c|h|rs)$/i.test(ent)) {
+      const code = readFileSync(full, "utf8");
+      const ext = ent.split(".").pop()?.toLowerCase() || "js";
+      out.push({
+        name: prefix ? `${prefix}/${ent}` : ent,
+        lang: ext,
+        code,
+        html: highlightCode(code, ext),
+      });
+    }
+  }
+  return out;
+}
+
+let corpusSideBySideCount = 0;
+for (const lib of corpusLibs) {
+  // Resolve StateScript port source (.st)
+  const stRel = lib.st_path && existsSync(join(ROOT, lib.st_path))
+    ? lib.st_path
+    : (existsSync(join(CORPUS_DIR, "ports", `${lib.slug}.st`))
+      ? `corpus/ports/${lib.slug}.st`
+      : `ports/${lib.slug}.st`);
+  const stAbs = join(ROOT, stRel);
+  const stCode = existsSync(stAbs) ? readFileSync(stAbs, "utf8") : "";
+  const stHtml = highlightStateScript(stCode);
+
+  // Resolve Original / Reference source
+  let ogKind: "upstream" | "reference" = "upstream";
+  let ogFiles: Array<{ name: string; lang: string; code: string; html: string }> = [];
+  const ogDir = join(CORPUS_DIR, "og-sources", lib.slug);
+  if (existsSync(ogDir) && statSync(ogDir).isDirectory()) {
+    ogFiles = collectOgFilesFromDir(ogDir);
+  }
+  if (ogFiles.length === 0 && lib.og_path && existsSync(join(ROOT, lib.og_path)) && statSync(join(ROOT, lib.og_path)).isFile()) {
+    const code = readFileSync(join(ROOT, lib.og_path), "utf8");
+    const name = lib.og_path.split("/").pop() || "index.js";
+    const ext = name.split(".").pop()?.toLowerCase() || "js";
+    ogFiles = [{ name, lang: ext, code, html: highlightCode(code, ext) }];
+  }
+  if (ogFiles.length === 0) {
+    ogKind = "reference";
+    for (const b of batchSrcs) {
+      const idx = b.text.indexOf(`"${lib.slug}"`);
+      if (idx === -1) continue;
+      const win = b.text.slice(Math.max(0, idx - 2200), Math.min(b.text.length, idx + 2200));
+      const refNames = new Set([...win.matchAll(/\b([Rr]ef[A-Z][A-Za-z0-9_]*|[Oo]g[A-Z][A-Za-z0-9_]*)\b/g)].map((m) => m[1]));
+      const decls = getBatchDecls(b.file, b.text).filter((d) => refNames.has(d.name));
+      if (decls.length > 0) {
+        const code = decls.map((d) => d.code).join("\n\n");
+        ogFiles = [{ name: `${b.file} (${decls.map((d) => d.name).join(", ")})`, lang: "ts", code, html: highlightCode(code, "ts") }];
+        break;
+      }
+      // Fallback: inline snippet right before `loadWasm("<slug>"` inside the section block
+      const loadIdx = b.text.indexOf(`loadWasm("${lib.slug}"`);
+      if (loadIdx !== -1) {
+        const secStart = b.text.lastIndexOf("// ===", loadIdx);
+        if (secStart !== -1 && loadIdx - secStart < 2500) {
+          const code = b.text.slice(secStart, loadIdx).trim();
+          ogFiles = [{ name: `${b.file} (inline benchmark reference)`, lang: "ts", code, html: highlightCode(code, "ts") }];
+          break;
+        }
+      }
+    }
+  }
+
+  if (ogFiles.length > 0 && stCode) corpusSideBySideCount++;
+  lib.og_kind = ogKind;
+  lib.st_rel = stRel;
+
+  writeFileSync(
+    join(CORPUS_SRC_DIST, `${lib.slug}.json`),
+    JSON.stringify({
+      slug: lib.slug,
+      name: lib.name,
+      category: lib.category,
+      license: lib.license,
+      upstream_repo: lib.upstream_repo,
+      upstream_url: lib.upstream_url,
+      og_lang: lib.og_lang || "JavaScript",
+      og_kind: ogKind,
+      og_sloc: lib.og_sloc,
+      st_sloc: lib.st_sloc,
+      og_cc: lib.og_cc,
+      st_cc: lib.st_cc,
+      wasm_bytes: lib.wasm_bytes,
+      native_bytes: lib.native_bytes,
+      og_us: lib.og_us,
+      wasm_fast_us: lib.wasm_fast_us,
+      llvm_us: lib.llvm_us,
+      workload: lib.workload,
+      bugs_fixed: lib.bugs_fixed,
+      notes: lib.notes,
+      st: {
+        path: stRel,
+        githubUrl: `${REPO_BLOB}/${stRel}`,
+        code: stCode,
+        html: stHtml,
+      },
+      og: {
+        kind: ogKind,
+        files: ogFiles,
+      },
+    }),
+    "utf8",
+  );
+}
 
 const totalOgSloc = corpusLibs.reduce((a, r) => a + r.og_sloc, 0);
 const totalStSloc = corpusLibs.reduce((a, r) => a + r.st_sloc, 0);
@@ -810,15 +972,63 @@ const corpusHtml = pageShell({
             <th class="num sortable" data-sort="wasm_fast_us">WASM i64 &#8597;</th>
             <th class="num sortable" data-sort="llvm_us">LLVM Native &#8597;</th>
             <th class="num sortable" data-sort="speedup">LLVM vs V8 &#8597;</th>
+            <th class="num">Code</th>
           </tr>
         </thead>
         <tbody id="corpus-tbody">
-          <tr><td colspan="8" style="color:var(--ink-soft)">Loading ${corpusSummary.count} libraries&hellip;</td></tr>
+          <tr><td colspan="9" style="color:var(--ink-soft)">Loading ${corpusSummary.count} libraries&hellip;</td></tr>
         </tbody>
       </table>
     </div>
   </div>
 </section>
+
+<!-- Side-by-Side Source Comparison Modal -->
+<div id="corpus-modal" class="diff-modal" hidden role="dialog" aria-modal="true" aria-labelledby="cm-title">
+  <div class="diff-backdrop" data-close="1"></div>
+  <div class="diff-dialog">
+    <div class="diff-hdr">
+      <div class="diff-hdr-left">
+        <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap">
+          <h2 id="cm-title" class="diff-title"></h2>
+          <span id="cm-cat" class="pill"></span>
+          <span id="cm-lic" class="pill"></span>
+          <a id="cm-upstream" class="diff-link" href="#" target="_blank" rel="noopener">upstream ↗</a>
+        </div>
+        <div id="cm-metrics" class="diff-metrics"></div>
+      </div>
+      <div class="diff-hdr-actions">
+        <a id="cm-playground" class="pg-btn pg-btn-run" href="/playground">Open .st in Playground &rarr;</a>
+        <button id="cm-prev" class="pg-btn" type="button" title="Previous library (←)">&larr;</button>
+        <button id="cm-next" class="pg-btn" type="button" title="Next library (→)">&rarr;</button>
+        <button id="cm-close" class="pg-btn" type="button" title="Close (Esc)">&#10005;</button>
+      </div>
+    </div>
+    <div id="cm-note" class="diff-note" hidden></div>
+    <div class="diff-panes">
+      <div class="diff-pane">
+        <div class="diff-pane-bar">
+          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;min-width:0">
+            <span id="cm-og-label" class="diff-pane-title">Original</span>
+            <div id="cm-og-tabs" class="diff-file-tabs"></div>
+          </div>
+          <button id="cm-copy-og" class="pg-btn" style="padding:0.2rem 0.55rem;font-size:0.74rem" type="button">Copy</button>
+        </div>
+        <div id="cm-og-code" class="diff-code-wrap"></div>
+      </div>
+      <div class="diff-pane">
+        <div class="diff-pane-bar">
+          <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;min-width:0">
+            <span id="cm-st-label" class="diff-pane-title">StateScript (.st)</span>
+            <a id="cm-st-gh" class="diff-link" href="#" target="_blank" rel="noopener">GitHub ↗</a>
+          </div>
+          <button id="cm-copy-st" class="pg-btn" style="padding:0.2rem 0.55rem;font-size:0.74rem" type="button">Copy</button>
+        </div>
+        <div id="cm-st-code" class="diff-code-wrap"></div>
+      </div>
+    </div>
+  </div>
+</div>
 `,
 });
 writeFileSync(join(DIST, "corpus.html"), corpusHtml, "utf8");
@@ -1043,5 +1253,5 @@ console.log(
   `  Pages  : index.html, playground.html, docs.html, corpus.html, stats.html\n` +
   `  Engine : ${ENGINE_FILES.length + 1} browser ESM compiler modules + 5 shims\n` +
   `  Docs   : ${docsData.length} markdown guides compiled to docs-data.json\n` +
-  `  Corpus : ${corpusSummary.count} real libraries exported (${corpusSummary.slocPct}% SLOC, ${corpusSummary.beatV8}/${corpusSummary.count} beat V8)`,
+  `  Corpus : ${corpusSummary.count} real libraries exported (${corpusSummary.slocPct}% SLOC, ${corpusSummary.beatV8}/${corpusSummary.count} beat V8, ${corpusSideBySideCount}/${corpusSummary.count} side-by-side bundles)`,
 );

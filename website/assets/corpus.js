@@ -1,4 +1,5 @@
 // Interactive 208-Library Corpus & Benchmark Explorer backed by /corpus-data.json
+// Clicking any library opens a lazy-loaded Side-by-Side Original vs. StateScript source reviewer (/corpus-src/<slug>.json).
 (async function () {
   const tbody = document.getElementById("corpus-tbody");
   const searchEl = document.getElementById("corpus-search");
@@ -6,13 +7,39 @@
   const countEl = document.getElementById("corpus-count");
   if (!tbody) return;
 
+  const modalEl = document.getElementById("corpus-modal");
+  const cmTitle = document.getElementById("cm-title");
+  const cmCat = document.getElementById("cm-cat");
+  const cmLic = document.getElementById("cm-lic");
+  const cmUpstream = document.getElementById("cm-upstream");
+  const cmMetrics = document.getElementById("cm-metrics");
+  const cmNote = document.getElementById("cm-note");
+  const cmPlayground = document.getElementById("cm-playground");
+  const cmOgLabel = document.getElementById("cm-og-label");
+  const cmOgTabs = document.getElementById("cm-og-tabs");
+  const cmOgCode = document.getElementById("cm-og-code");
+  const cmStLabel = document.getElementById("cm-st-label");
+  const cmStGh = document.getElementById("cm-st-gh");
+  const cmStCode = document.getElementById("cm-st-code");
+  const cmCopyOg = document.getElementById("cm-copy-og");
+  const cmCopySt = document.getElementById("cm-copy-st");
+  const cmPrev = document.getElementById("cm-prev");
+  const cmNext = document.getElementById("cm-next");
+  const cmClose = document.getElementById("cm-close");
+
   const data = await fetch("/corpus-data.json").then((r) => r.json());
   const libs = data.libraries;
+  const srcCache = new Map();
+
   let activeCat = "all";
   let sortCol = "speedup";
   let sortDir = -1;
+  let lastFiltered = libs;
+  let openSlug = null;
+  let curOgText = "";
+  let curStText = "";
 
-  // Build category pills (top categories + all)
+  // Build category pills
   const catCounts = new Map();
   for (const l of libs) catCounts.set(l.category, (catCounts.get(l.category) || 0) + 1);
   const sortedCats = Array.from(catCounts.entries()).sort((a, b) => b[1] - a[1]);
@@ -51,6 +78,17 @@
     }
   }
 
+  function renderNumberedCode(highlightedHtml) {
+    const lines = String(highlightedHtml || "").split("\n");
+    // Drop single trailing empty line for cleaner visual alignment
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    const digits = String(lines.length).length;
+    const gutterW = Math.max(2.2, digits * 0.62 + 0.9);
+    return `<pre class="diff-pre" style="--ln-w:${gutterW}em">${lines.map((ln, idx) =>
+      `<span class="code-line"><span class="code-ln">${idx + 1}</span><span class="code-txt">${ln || " "}</span></span>`,
+    ).join("")}</pre>`;
+  }
+
   function render() {
     const q = (searchEl ? searchEl.value : "").trim().toLowerCase();
     const filtered = libs.filter((l) => {
@@ -70,12 +108,13 @@
       if (typeof va === "string") return va.localeCompare(vb) * sortDir;
       return (va - vb) * sortDir;
     });
+    lastFiltered = filtered;
 
-    if (countEl) countEl.textContent = `Showing ${filtered.length} of ${libs.length} ported open-source libraries`;
+    if (countEl) countEl.textContent = `Showing ${filtered.length} of ${libs.length} ported open-source libraries · Click any row to compare source`;
     tbody.innerHTML = filtered.map((l) => {
       const slocPct = l.og_sloc > 0 ? Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100) : 0;
       const speedup = l.llvm_us > 0 ? l.og_us / l.llvm_us : 0;
-      return `<tr>
+      return `<tr class="corpus-row" data-slug="${esc(l.slug)}" tabindex="0" title="Click to compare Original vs StateScript source">
         <td>
           <strong>${esc(l.slug)}</strong>
           <div style="font-size:0.77rem;color:var(--ink-soft)">${esc(l.upstream_repo)} · ${esc(l.license)}</div>
@@ -88,11 +127,176 @@
         <td class="num">${l.wasm_fast_us.toFixed(2)} &micro;s</td>
         <td class="num">${l.llvm_us.toFixed(3)} &micro;s</td>
         <td class="num ${speedup >= 1 ? "delta-fast" : ""}">${speedup.toFixed(2)}&times;</td>
+        <td class="num"><button class="btn btn-sm corpus-compare-btn" type="button" data-slug="${esc(l.slug)}">Compare &#8644;</button></td>
       </tr>`;
     }).join("");
   }
 
+  async function openCompare(slug, updateHash = true) {
+    if (!modalEl) return;
+    openSlug = slug;
+    if (updateHash) history.replaceState(null, "", "#" + encodeURIComponent(slug));
+
+    modalEl.hidden = false;
+    document.body.style.overflow = "hidden";
+    cmTitle.textContent = slug;
+    cmOgCode.innerHTML = `<div class="diff-loading">Loading original source&hellip;</div>`;
+    cmStCode.innerHTML = `<div class="diff-loading">Loading StateScript port&hellip;</div>`;
+
+    let bundle = srcCache.get(slug);
+    if (!bundle) {
+      try {
+        const res = await fetch(`/corpus-src/${encodeURIComponent(slug)}.json`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        bundle = await res.json();
+        srcCache.set(slug, bundle);
+      } catch (err) {
+        cmOgCode.innerHTML = `<div class="diff-loading">Could not load source bundle (${esc(err.message)}).</div>`;
+        cmStCode.innerHTML = "";
+        return;
+      }
+    }
+    if (openSlug !== slug) return;
+
+    const slocPct = bundle.og_sloc > 0 ? Math.round(((bundle.st_sloc - bundle.og_sloc) / bundle.og_sloc) * 100) : 0;
+    const speedup = bundle.llvm_us > 0 ? bundle.og_us / bundle.llvm_us : 0;
+
+    cmTitle.textContent = bundle.slug;
+    cmCat.textContent = bundle.category;
+    cmLic.textContent = bundle.license;
+    if (bundle.upstream_url) {
+      cmUpstream.href = bundle.upstream_url;
+      cmUpstream.textContent = `${bundle.upstream_repo} ↗`;
+      cmUpstream.style.display = "";
+    } else {
+      cmUpstream.style.display = "none";
+    }
+
+    cmMetrics.innerHTML =
+      `<span class="diff-chip">SLOC: <strong>${bundle.og_sloc} &rarr; ${bundle.st_sloc}</strong> (${slocPct > 0 ? "+" : ""}${slocPct}%)</span>` +
+      `<span class="diff-chip">Complexity: <strong>${bundle.og_cc} &rarr; ${bundle.st_cc}</strong></span>` +
+      `<span class="diff-chip">.wasm: <strong>${(bundle.wasm_bytes / 1024).toFixed(1)} KB</strong></span>` +
+      `<span class="diff-chip">LLVM vs V8: <strong style="color:${speedup >= 1 ? "#34d399" : "#e8edf5"}">${speedup.toFixed(2)}&times;</strong> (${bundle.og_us.toFixed(2)} &micro;s &rarr; ${bundle.llvm_us.toFixed(3)} &micro;s)</span>`;
+
+    const noteParts = [];
+    if (bundle.bugs_fixed) noteParts.push(`<strong>Hardening / Fixes:</strong> ${esc(bundle.bugs_fixed)}`);
+    if (bundle.workload) noteParts.push(`<strong>Workload:</strong> <code>${esc(bundle.workload)}</code>`);
+    if (noteParts.length > 0) {
+      cmNote.innerHTML = noteParts.join(" &nbsp;&middot;&nbsp; ");
+      cmNote.hidden = false;
+    } else {
+      cmNote.hidden = true;
+    }
+
+    // Right pane: StateScript (.st) port
+    curStText = bundle.st?.code || "";
+    cmStLabel.textContent = `StateScript Port · ${bundle.st?.path || bundle.slug + ".st"} (${bundle.st_sloc} SLOC)`;
+    cmStGh.href = bundle.st?.githubUrl || "https://github.com/visionik/statescript";
+    cmStCode.innerHTML = renderNumberedCode(bundle.st?.html || esc(curStText));
+    cmPlayground.href = "/playground#code=" + encodeURIComponent(btoa(unescape(encodeURIComponent(curStText))));
+
+    // Left pane: Original / Reference source (with multi-file tabs if >1 file)
+    const ogFiles = bundle.og?.files || [];
+    const kindBadge = bundle.og_kind === "upstream"
+      ? `Original ${bundle.og_lang}`
+      : `Reference ${bundle.og_lang} (Benchmark Harness)`;
+    cmOgLabel.textContent = `${kindBadge} (${bundle.og_sloc} SLOC)`;
+    cmOgTabs.innerHTML = "";
+
+    const showOgFile = (idx) => {
+      const f = ogFiles[idx];
+      if (!f) return;
+      curOgText = f.code || "";
+      cmOgCode.innerHTML = renderNumberedCode(f.html || esc(curOgText));
+      cmOgTabs.querySelectorAll(".diff-file-tab").forEach((b, i) => b.classList.toggle("active", i === idx));
+    };
+
+    if (ogFiles.length > 0) {
+      ogFiles.forEach((f, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "diff-file-tab" + (idx === 0 ? " active" : "");
+        btn.textContent = f.name;
+        btn.addEventListener("click", () => showOgFile(idx));
+        cmOgTabs.appendChild(btn);
+      });
+      showOgFile(0);
+    } else {
+      curOgText = "";
+      cmOgCode.innerHTML = `<div class="diff-loading">Original upstream source lives at <a href="${esc(bundle.upstream_url)}" target="_blank" rel="noopener">${esc(bundle.upstream_repo)} ↗</a></div>`;
+    }
+
+    // Update Prev/Next button states
+    const idx = lastFiltered.findIndex((l) => l.slug === slug);
+    if (cmPrev) cmPrev.disabled = idx <= 0;
+    if (cmNext) cmNext.disabled = idx === -1 || idx >= lastFiltered.length - 1;
+  }
+
+  function closeCompare() {
+    if (!modalEl) return;
+    modalEl.hidden = true;
+    document.body.style.overflow = "";
+    openSlug = null;
+    if (location.hash) history.replaceState(null, "", location.pathname);
+  }
+
+  function stepCompare(delta) {
+    if (!openSlug) return;
+    const idx = lastFiltered.findIndex((l) => l.slug === openSlug);
+    if (idx === -1) return;
+    const next = lastFiltered[idx + delta];
+    if (next) openCompare(next.slug);
+  }
+
+  // Row & button click delegation
+  tbody.addEventListener("click", (e) => {
+    const tr = e.target.closest("tr.corpus-row[data-slug]");
+    if (tr) openCompare(tr.getAttribute("data-slug"));
+  });
+  tbody.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      const tr = e.target.closest("tr.corpus-row[data-slug]");
+      if (tr) {
+        e.preventDefault();
+        openCompare(tr.getAttribute("data-slug"));
+      }
+    }
+  });
+
+  if (modalEl) {
+    modalEl.addEventListener("click", (e) => {
+      if (e.target.getAttribute("data-close") === "1") closeCompare();
+    });
+  }
+  if (cmClose) cmClose.addEventListener("click", closeCompare);
+  if (cmPrev) cmPrev.addEventListener("click", () => stepCompare(-1));
+  if (cmNext) cmNext.addEventListener("click", () => stepCompare(1));
+
+  async function copyWithFeedback(btn, text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      const orig = btn.textContent;
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = orig; }, 1200);
+    } catch {}
+  }
+  if (cmCopyOg) cmCopyOg.addEventListener("click", () => copyWithFeedback(cmCopyOg, curOgText));
+  if (cmCopySt) cmCopySt.addEventListener("click", () => copyWithFeedback(cmCopySt, curStText));
+
+  window.addEventListener("keydown", (e) => {
+    if (!openSlug) return;
+    if (e.key === "Escape") closeCompare();
+    else if (e.key === "ArrowLeft") stepCompare(-1);
+    else if (e.key === "ArrowRight") stepCompare(1);
+  });
+
   render();
+
+  // Deep-link support: /corpus#<slug>
+  const initialHash = decodeURIComponent((location.hash || "").replace(/^#/, ""));
+  if (initialHash && libs.some((l) => l.slug === initialHash)) {
+    openCompare(initialHash, false);
+  }
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));

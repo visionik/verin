@@ -69,7 +69,7 @@
             const slocPct = Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100);
             const speedup = l.llvm_us > 0 ? (l.og_us / l.llvm_us) : 0;
             return `<tr>
-              <td><strong>${esc(l.slug)}</strong><br><span style="color:var(--ink-soft);font-size:0.78rem">${esc(l.upstream_repo)} (${esc(l.license)})</span></td>
+              <td><a href="/corpus#${encodeURIComponent(l.slug)}"><strong>${esc(l.slug)}</strong></a><br><span style="color:var(--ink-soft);font-size:0.78rem">${esc(l.upstream_repo)} (${esc(l.license)})</span></td>
               <td><span class="pill">${esc(l.category)}</span></td>
               <td class="num">${l.og_sloc} &rarr; <strong>${l.st_sloc}</strong> <span class="delta-good">(${slocPct}%)</span></td>
               <td class="num">${(l.wasm_bytes / 1024).toFixed(1)} KB</td>

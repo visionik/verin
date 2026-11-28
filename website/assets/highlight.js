@@ -274,11 +274,104 @@ export function highlightCode(src, lang = "") {
         .replace(/(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;)/g, '<span class="tok-str">$1</span>');
     }).join("\n");
   }
-  if (l === "ts" || l === "typescript" || l === "js" || l === "javascript") {
-    // Reuse a lightweight JS/TS pass
-    return escHtml(src)
-      .replace(/(\/\/[^\n]*)/g, '<span class="tok-cmt">$1</span>')
-      .replace(/\b(import|export|from|const|let|var|function|async|await|return|if|else|for|of|in|new|try|catch|throw|type|interface)\b/g, '<span class="tok-kw">$1</span>');
+  if (l === "ts" || l === "typescript" || l === "js" || l === "javascript" || l === "mjs" || l === "cjs" || l === "go") {
+    return highlightCLike(src, l === "go");
   }
   return escHtml(src);
+}
+
+const JS_KEYWORDS = new Set([
+  "import", "export", "from", "default", "const", "let", "var", "function", "class",
+  "extends", "implements", "interface", "type", "enum", "async", "await", "return",
+  "if", "else", "for", "of", "in", "while", "do", "switch", "case", "break", "continue",
+  "new", "this", "super", "try", "catch", "finally", "throw", "typeof", "instanceof",
+  "void", "delete", "yield", "readonly", "public", "private", "protected", "static",
+  "module", "require", "as",
+]);
+
+const GO_KEYWORDS = new Set([
+  "package", "import", "func", "type", "struct", "interface", "const", "var", "return",
+  "if", "else", "for", "range", "switch", "case", "default", "break", "continue",
+  "go", "defer", "select", "chan", "map", "make", "new", "len", "cap", "append",
+  "fallthrough", "goto",
+]);
+
+const CLIKE_TYPES = new Set([
+  "string", "number", "boolean", "object", "any", "unknown", "never", "Uint8Array",
+  "Buffer", "Map", "Set", "Array", "Promise", "Error", "RegExp", "DataView",
+  "int", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float64",
+  "bool", "byte", "rune", "error", "time", "sync",
+]);
+
+function highlightCLike(src, isGo) {
+  const kwSet = isGo ? GO_KEYWORDS : JS_KEYWORDS;
+  const s = String(src ?? "");
+  const n = s.length;
+  let i = 0;
+  let out = "";
+  while (i < n) {
+    const ch = s[i];
+    const ch1 = s[i + 1] || "";
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      let j = i + 1;
+      while (j < n && (s[j] === " " || s[j] === "\t" || s[j] === "\r" || s[j] === "\n")) j++;
+      out += s.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "/" && ch1 === "/") {
+      let j = i + 2;
+      while (j < n && s[j] !== "\n") j++;
+      out += span("tok-cmt", s.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (ch === "/" && ch1 === "*") {
+      const end = s.indexOf("*/", i + 2);
+      const j = end === -1 ? n : end + 2;
+      out += span("tok-cmt", s.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < n && s[j] !== ch) {
+        if (s[j] === "\\" && ch !== "`" && j + 1 < n) j += 2;
+        else if (s[j] === "\\" && ch === "`" && !isGo && j + 1 < n) j += 2;
+        else j++;
+      }
+      if (j < n && s[j] === ch) j++;
+      out += span("tok-str", s.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      let j = i + 1;
+      while (j < n && /[0-9a-fA-FxXbBoO._eEn]/.test(s[j])) j++;
+      out += span("tok-num", s.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_$]/.test(s[j])) j++;
+      const w = s.slice(i, j);
+      if (w === "true" || w === "false" || w === "null" || w === "undefined" || w === "nil") {
+        out += span("tok-num", w);
+      } else if (kwSet.has(w)) {
+        out += span("tok-kw", w);
+      } else if (CLIKE_TYPES.has(w) || (/^[A-Z][A-Za-z0-9_]*$/.test(w) && s[j] !== "(")) {
+        out += span("tok-type", w);
+      } else if (s[j] === "(") {
+        out += span("tok-fn", w);
+      } else {
+        out += escHtml(w);
+      }
+      i = j;
+      continue;
+    }
+    out += escHtml(ch);
+    i++;
+  }
+  return out;
 }
