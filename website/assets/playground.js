@@ -664,6 +664,7 @@ function compileAndRun(restoredSnapshot) {
     totalFuel += curSession.live.initialResult?.fuelUsed || 0;
 
     // HUD metrics
+    hudCompile.style.color = "";
     hudCompile.textContent = `${curCompiled.compileMs.toFixed(1)} ms`;
     hudCompile.className = "hud-value hud-ok";
     hudWasm.textContent = `${(curCompiled.wasmBytes / 1024).toFixed(1)} KB`;
@@ -689,16 +690,24 @@ function compileAndRun(restoredSnapshot) {
     hudCompile.textContent = "ERROR";
     hudCompile.className = "hud-value";
     hudCompile.style.color = "#f87171";
+    hudProof.style.color = "";
     hudProof.textContent = "—";
     setError(err && err.message ? err.message : String(err));
   }
 }
 
 function runVerify(quiet = false) {
+  if (!quiet) {
+    // Recompile current editor text first so edits (e.g., deleting `approved = true`) are verified!
+    compileAndRun();
+    document.querySelector('.pg-tab[data-tab="proof"]')?.click();
+    return;
+  }
   if (!curCompiled) return;
   try {
     const v = verifyInBrowser(curCompiled);
     if (v.ok) {
+      hudProof.style.color = "";
       hudProof.textContent = `PASS (${v.statesExplored} st)`;
       hudProof.className = "hud-value hud-ok";
       outProof.textContent =
@@ -717,11 +726,9 @@ function runVerify(quiet = false) {
         `  Kind    : ${v.violation?.kind ?? "safety"}\n` +
         `  Message : ${v.violation?.message ?? JSON.stringify(v)}\n` +
         `  Trace   : ${JSON.stringify(v.violation?.counterexample ?? v.violation?.trace ?? [], null, 2)}`;
-      if (!quiet) {
-        document.querySelector('.pg-tab[data-tab="proof"]')?.click();
-      }
     }
   } catch (err) {
+    hudProof.style.color = "";
     hudProof.textContent = "N/A";
     outProof.textContent = `Verification note: ${err.message}`;
   }
