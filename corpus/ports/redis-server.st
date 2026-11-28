@@ -1,7 +1,8 @@
 /// Standalone In-Memory RESP2 Redis-Compatible Server Statechart (MIT License).
 /// Inspired by NodeRedis/RESP2 wire specification (https://redis.io/docs/reference/protocol-spec/).
 ///
-/// Full streaming Sans-I/O RESP2 command server:
+/// Full streaming Sans-I/O RESP2 command server upgraded to v0.6 O(1) `map.new(...)`,
+/// `str.builder()`, and `.byte()` scanning (zero regexes, zero full-map copies):
 /// - Parses fragmented `*N\r\n$L\r\n...\r\n` RESP2 array commands across arbitrary chunk splits
 /// - Executes `PING`, `ECHO`, `SET`, `GET`, `DEL`, `EXISTS`, `INCR`, `DECR`, `LPUSH`, `LPOP`, `LLEN`, `DBSIZE`
 /// - Isolates user keys with `"k:"` prefix (100% immune to `__proto__`/`constructor` collision)
@@ -11,8 +12,8 @@ input max_keys: int = 10000
 input max_buf_bytes: int = 65536
 
 var buf = ""
-var kv_store = {}
-var list_store = {}
+var kv_store = map.new(cap: 64)
+var list_store = map.new(cap: 64)
 var key_count = 0
 var commands_run = 0
 
@@ -20,31 +21,48 @@ invariant max_keys >= 1
 invariant key_count >= 0
 invariant key_count <= max_keys
 
+fn is_digits(s: str): bool {
+  n = s.len
+  if n == 0 { return false }
+  for i in 0..n {
+    c = s.byte(i)
+    if c < 48 || c > 57 { return false }
+  }
+  return true
+}
+
 fn resp_bulk(s: str): str {
-  return "$" + str(s.len) + "\r\n" + s + "\r\n"
+  sb = str.builder(cap: s.len + 16)
+  sb.push("$")
+  sb.push(str(s.len))
+  sb.push("\r\n")
+  sb.push(s)
+  sb.push("\r\n")
+  return sb.str()
 }
 
 fn try_parse_resp_cmd(s: str): record {
-  if !s.starts("*") { return { status: "err", error: "expected RESP array '*'" } }
+  slen = s.len
+  if slen == 0 || s.byte(0) != 42 { return { status: "err", error: "expected RESP array '*'" } }
   nl0 = s.indexOf("\r\n")
   if nl0 < 0 { return { status: "need" } }
   argc_s = s.slice(1, nl0)
-  if !argc_s.matches("^[0-9]+$") { return { status: "err", error: "bad array count" } }
+  if !is_digits(argc_s) { return { status: "err", error: "bad array count" } }
   argc = int(argc_s)
   if argc <= 0 || argc > 64 { return { status: "err", error: "invalid arg count" } }
   pos = nl0 + 2
   args = []
   for _i in 0..argc {
-    if pos >= s.len { return { status: "need" } }
-    if s.slice(pos, pos + 1) != "$" { return { status: "err", error: "expected bulk '$'" } }
+    if pos >= slen { return { status: "need" } }
+    if s.byte(pos) != 36 { return { status: "err", error: "expected bulk '$'" } }
     nl = s.indexOf("\r\n", pos)
     if nl < 0 { return { status: "need" } }
     len_s = s.slice(pos + 1, nl)
-    if !len_s.matches("^[0-9]+$") { return { status: "err", error: "bad bulk len" } }
+    if !is_digits(len_s) { return { status: "err", error: "bad bulk len" } }
     blen = int(len_s)
     data_start = nl + 2
-    if data_start + blen + 2 > s.len { return { status: "need" } }
-    if s.slice(data_start + blen, data_start + blen + 2) != "\r\n" {
+    if data_start + blen + 2 > slen { return { status: "need" } }
+    if s.byte(data_start + blen) != 13 || s.byte(data_start + blen + 1) != 10 {
       return { status: "err", error: "missing bulk CRLF" }
     }
     args = [...args, s.slice(data_start, data_start + blen)]
@@ -59,7 +77,7 @@ state ready {
       buf = ""
       emit reply("-ERR buffer overflow\r\n")
     } else {
-      buf = buf + chunk
+      buf = buf.len == 0 ? chunk : buf + chunk
       for _iter in 0..64 {
         if buf.len == 0 { break }
         parsed = try_parse_resp_cmd(buf)
@@ -91,7 +109,7 @@ state ready {
         } else if cmd == "GET" && args.len >= 2 {
           k = "k:" + str(args[1])
           if kv_store.has(k) {
-            emit reply(resp_bulk(str(kv_store[k])))
+            emit reply(resp_bulk(str(kv_store.get(k))))
           } else {
             emit reply("$-1\r\n")
           }
@@ -100,7 +118,7 @@ state ready {
           for j in 1..args.len {
             k = "k:" + str(args[j])
             if kv_store.has(k) {
-              kv_store = kv_store.del(k)
+              _ = kv_store.del(k)
               key_count -= 1
               removed += 1
             }
@@ -111,29 +129,33 @@ state ready {
           emit reply(kv_store.has(k) ? ":1\r\n" : ":0\r\n")
         } else if (cmd == "INCR" || cmd == "DECR") && args.len >= 2 {
           k = "k:" + str(args[1])
-          cur = kv_store.has(k) ? int(kv_store[k]) : 0
+          has_k = kv_store.has(k)
+          cur = has_k ? int(kv_store.get(k)) : 0
           nxt = cmd == "INCR" ? cur + 1 : cur - 1
-          is_new = !kv_store.has(k)
-          if is_new && key_count >= max_keys {
+          if !has_k && key_count >= max_keys {
             emit reply("-ERR OOM max_keys reached\r\n")
           } else {
             kv_store = kv_store.set(k, str(nxt))
-            if is_new { key_count += 1 }
+            if !has_k { key_count += 1 }
             emit reply(":" + str(nxt) + "\r\n")
           }
         } else if cmd == "LPUSH" && args.len >= 3 {
           lk = "l:" + str(args[1])
-          cur_l = list_store.has(lk) ? list_store[lk] : []
+          cur_l = list_store.has(lk) ? list_store.get(lk) : []
           nxt_l = [str(args[2]), ...cur_l]
           list_store = list_store.set(lk, nxt_l)
           emit reply(":" + str(nxt_l.len) + "\r\n")
         } else if cmd == "LPOP" && args.len >= 2 {
           lk = "l:" + str(args[1])
-          if list_store.has(lk) && list_store[lk].len > 0 {
-            cur_l = list_store[lk]
-            head = str(cur_l[0])
-            list_store = list_store.set(lk, cur_l.slice(1))
-            emit reply(resp_bulk(head))
+          if list_store.has(lk) {
+            cur_l = list_store.get(lk)
+            if cur_l.len > 0 {
+              head = str(cur_l[0])
+              list_store = list_store.set(lk, cur_l.slice(1))
+              emit reply(resp_bulk(head))
+            } else {
+              emit reply("$-1\r\n")
+            }
           } else {
             emit reply("$-1\r\n")
           }

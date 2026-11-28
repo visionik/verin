@@ -1447,12 +1447,20 @@ static SsStr* ss_str_dup_heap(SsStr* s) {
 }
 
 static SsVal ss_map_val_persist(SsRtHeader* h, SsVal v) {
-  if ((v & SS_TAG_MASK) == SS_TAG_STR) {
-    SsStr* s = (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
-    if (s->flags & SS_STR_ARENA) return ss_tag_ptr(SS_TAG_STR, ss_str_dup_heap(s));
+  return ss_promote(h, v);
+}
+
+void ss_map_free_fwd(SsRec* r) {
+  SsMap* m = (SsMap*)r;
+  for (uint32_t i = 0; i < m->node_len; i++) {
+    if (m->nodes[i].used) {
+      if (m->nodes[i].key) ss_release(ss_tag_ptr(SS_TAG_STR, m->nodes[i].key));
+      ss_release(m->nodes[i].val);
+    }
   }
-  (void)h;
-  return v;
+  free(m->nodes);
+  free(m->buckets);
+  free(m);
 }
 
 static void ss_map_rehash(SsMap* m, uint32_t new_bcap) {
@@ -1510,7 +1518,8 @@ SsVal ss_map_new(SsRtHeader* h, int32_t cap, int32_t lru_cap) {
   m->base.flags = SS_REC_MAP | (lru_cap > 0 ? SS_REC_LRU : 0u);
   m->lru_cap = lru_cap > 0 ? (uint32_t)lru_cap : 0u;
   m->head = m->tail = m->free_head = -1;
-  uint32_t init = (cap > 0 ? (uint32_t)cap : (lru_cap > 0 ? (uint32_t)lru_cap : 16u));
+  uint32_t lru_init = lru_cap > 0 ? ((uint32_t)lru_cap > 64u ? 64u : (uint32_t)lru_cap) : 16u;
+  uint32_t init = cap > 0 ? (uint32_t)cap : lru_init;
   m->node_cap = init < 8 ? 8 : init;
   m->nodes = (SsLruNode*)calloc(m->node_cap, sizeof(SsLruNode));
   m->bucket_cap = ss_next_pow2(m->node_cap * 2);
@@ -1526,7 +1535,10 @@ static SsMap* ss_map_clone(const SsMap* src) {
   cp->nodes = (SsLruNode*)malloc(sizeof(SsLruNode) * src->node_cap);
   memcpy(cp->nodes, src->nodes, sizeof(SsLruNode) * src->node_cap);
   for (uint32_t i = 0; i < cp->node_len; i++) {
-    if (cp->nodes[i].used && cp->nodes[i].key) cp->nodes[i].key = ss_str_dup_heap(cp->nodes[i].key);
+    if (cp->nodes[i].used) {
+      if (cp->nodes[i].key) cp->nodes[i].key = ss_str_dup_heap(cp->nodes[i].key);
+      cp->nodes[i].val = ss_promote(NULL, cp->nodes[i].val);
+    }
   }
   cp->buckets = (int32_t*)malloc(sizeof(int32_t) * src->bucket_cap);
   memcpy(cp->buckets, src->buckets, sizeof(int32_t) * src->bucket_cap);
@@ -1563,6 +1575,10 @@ static int32_t ss_map_del_raw(SsRtHeader* h, SsMap* m, SsVal kv) {
   int32_t ni = m->buckets[bi];
   m->buckets[bi] = -2;
   ss_map_unlink(m, ni);
+  if (m->nodes[ni].key) ss_defer_push(h, ss_tag_ptr(SS_TAG_STR, m->nodes[ni].key));
+  ss_defer_push(h, m->nodes[ni].val);
+  m->nodes[ni].key = NULL;
+  m->nodes[ni].val = SS_NULL;
   m->nodes[ni].used = 0;
   m->nodes[ni].next = m->free_head;
   m->free_head = ni;
@@ -1577,6 +1593,10 @@ static SsVal ss_map_evict_raw(SsRtHeader* h, SsMap* m) {
   int32_t bi = ss_map_find_bucket(m, nd.key->ptr, nd.key->len, nd.hash);
   if (bi >= 0) m->buckets[bi] = -2;
   ss_map_unlink(m, ni);
+  if (nd.key) ss_defer_push(h, ss_tag_ptr(SS_TAG_STR, nd.key));
+  ss_defer_push(h, nd.val);
+  m->nodes[ni].key = NULL;
+  m->nodes[ni].val = SS_NULL;
   m->nodes[ni].used = 0;
   m->nodes[ni].next = m->free_head;
   m->free_head = ni;
@@ -1594,7 +1614,9 @@ static SsVal ss_map_set_raw(SsRtHeader* h, SsMap* m, SsVal kv, SsVal val) {
   int32_t bi = ss_map_find_bucket(m, ks->ptr, ks->len, kh);
   if (bi >= 0) {
     int32_t ni = m->buckets[bi];
+    SsVal old_v = m->nodes[ni].val;
     m->nodes[ni].val = pv;
+    ss_defer_push(h, old_v);
     if (m->lru_cap > 0 && ni != m->tail) {
       ss_map_unlink(m, ni);
       ss_map_link_tail(m, ni);
@@ -1632,6 +1654,10 @@ static SsVal ss_map_set_raw(SsRtHeader* h, SsMap* m, SsVal kv, SsVal val) {
     int32_t obi = ss_map_find_bucket(m, m->nodes[old].key->ptr, m->nodes[old].key->len, m->nodes[old].hash);
     if (obi >= 0) m->buckets[obi] = -2;
     ss_map_unlink(m, old);
+    if (m->nodes[old].key) ss_defer_push(h, ss_tag_ptr(SS_TAG_STR, m->nodes[old].key));
+    ss_defer_push(h, m->nodes[old].val);
+    m->nodes[old].key = NULL;
+    m->nodes[old].val = SS_NULL;
     m->nodes[old].used = 0;
     m->nodes[old].next = m->free_head;
     m->free_head = old;

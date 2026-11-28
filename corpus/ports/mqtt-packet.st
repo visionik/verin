@@ -1,7 +1,8 @@
 /// Port of mqttjs/mqtt-packet (MIT License) — MQTT 3.1.1 Binary Packet Decoder & Encoder.
 /// Upstream: https://github.com/mqttjs/mqtt-packet/blob/main/parser.js
 ///
-/// Implements MQTT 3.1.1 wire framing over byte lists:
+/// Implements MQTT 3.1.1 wire framing over byte lists using v0.5/v0.6 `str.builder()`, `i32[]`,
+/// and hardware bit ops (`.shr`/`.shl`/`.band`/`.bor`):
 /// - Fixed header (packet type 1..14, DUP, QoS 0..2, RETAIN) with MQTT-2.2.2-1 flag validation
 /// - Variable-length Remaining Length (1..4 bytes, base-128 continuation bit)
 /// - Full decode for PUBLISH (topic, packet_id, payload), CONNACK, PUBACK, PINGREQ, PINGRESP, DISCONNECT
@@ -36,45 +37,40 @@ fn cmd_name(t: int): str {
 }
 
 fn decode_varint(bytes: list, start: int): record {
-  mult = 1
+  shift = 0
   val = 0
   n = bytes.len
   for i in 0..4 {
     if start + i >= n { return { status: "need_more", value: 0, used: 0 } }
     b = int(bytes[start + i])
-    val += (b % 128) * mult
+    val = val.bor(b.band(127).shl(shift))
     if b < 128 { return { status: "ok", value: val, used: i + 1 } }
-    mult = mult * 128
+    shift += 7
   }
   return { status: "error", value: 0, used: 0 }
 }
 
-fn ascii_char(code: int): str {
-  tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-  if code >= 32 && code <= 126 { return tbl.slice(code - 32, code - 31) }
-  return "?"
-}
-
 fn bytes_to_ascii(bytes: list, start: int, count: int): str {
-  out = ""
+  sb = str.builder(cap: count)
   for i in 0..count {
-    out = out + ascii_char(int(bytes[start + i]))
+    b = int(bytes[start + i])
+    sb.push.byte((b >= 32 && b <= 126) ? b : 63)
   }
-  return out
+  return sb.str()
 }
 
 fn decode_mqtt_packet(bytes: list, limit: int): record {
   n = bytes.len
   if n < 2 { return { status: "need_more", consumed: 0 } }
   b0 = int(bytes[0])
-  ptype = int(math.floor(b0 / 16))
-  hdr_flags = b0 % 16
+  ptype = b0.shr(4)
+  hdr_flags = b0.band(15)
   cmd = cmd_name(ptype)
   if cmd == "" { return { status: "error", error: "unknown mqtt packet type" } }
 
   // MQTT-2.2.2-1 reserved flag validation
   if ptype == 3 {
-    qos = int(math.floor(hdr_flags / 2)) % 4
+    qos = hdr_flags.shr(1).band(3)
     if qos == 3 { return { status: "error", error: "invalid QoS 3" } }
   } else if ptype == 6 || ptype == 8 || ptype == 10 {
     if hdr_flags != 2 { return { status: "error", error: "invalid reserved flags" } }
@@ -92,11 +88,11 @@ fn decode_mqtt_packet(bytes: list, limit: int): record {
   if n < total { return { status: "need_more", consumed: 0 } }
 
   if ptype == 3 {
-    dup = int(math.floor(hdr_flags / 8)) % 2 == 1
-    qos = int(math.floor(hdr_flags / 2)) % 4
-    retain = hdr_flags % 2 == 1
+    dup = hdr_flags.shr(3).band(1) == 1
+    qos = hdr_flags.shr(1).band(3)
+    retain = hdr_flags.band(1) == 1
     if rem_len < 2 { return { status: "error", error: "truncated publish topic" } }
-    tlen = int(bytes[hdr_len]) * 256 + int(bytes[hdr_len + 1])
+    tlen = int(bytes[hdr_len]).shl(8).bor(int(bytes[hdr_len + 1]))
     pos = hdr_len + 2
     if pos + tlen > total { return { status: "error", error: "topic length overflow" } }
     topic = bytes_to_ascii(bytes, pos, tlen)
@@ -104,12 +100,12 @@ fn decode_mqtt_packet(bytes: list, limit: int): record {
     msg_id = 0
     if qos > 0 {
       if pos + 2 > total { return { status: "error", error: "missing publish packet id" } }
-      msg_id = int(bytes[pos]) * 256 + int(bytes[pos + 1])
+      msg_id = int(bytes[pos]).shl(8).bor(int(bytes[pos + 1]))
       pos += 2
     }
     pay_len = total - pos
-    payload = []
-    for i in 0..pay_len { payload = [...payload, int(bytes[pos + i])] }
+    payload = i32[](cap: pay_len)
+    for i in 0..pay_len { payload.push(int(bytes[pos + i])) }
     return {
       status: "ok", cmd: cmd, dup: dup, qos: qos, retain: retain,
       topic: topic, message_id: msg_id, payload: payload, consumed: total
@@ -119,7 +115,7 @@ fn decode_mqtt_packet(bytes: list, limit: int): record {
   if ptype == 2 && rem_len == 2 {
     return {
       status: "ok", cmd: cmd,
-      session_present: int(bytes[hdr_len]) % 2 == 1,
+      session_present: int(bytes[hdr_len]).band(1) == 1,
       return_code: int(bytes[hdr_len + 1]),
       consumed: total
     }
@@ -128,7 +124,7 @@ fn decode_mqtt_packet(bytes: list, limit: int): record {
   if (ptype == 4 || ptype == 5 || ptype == 6 || ptype == 7) && rem_len == 2 {
     return {
       status: "ok", cmd: cmd,
-      message_id: int(bytes[hdr_len]) * 256 + int(bytes[hdr_len + 1]),
+      message_id: int(bytes[hdr_len]).shl(8).bor(int(bytes[hdr_len + 1])),
       consumed: total
     }
   }
@@ -140,15 +136,13 @@ view decode(bytes: list): record = decode_mqtt_packet(bytes, max_packet_bytes)
 
 state ready {
   on feed(chunk: list) {
-    for b in chunk { buf = [...buf, int(b)] }
+    buf = buf.len == 0 ? chunk : [...buf, ...chunk]
     for _step in 0..128 {
       r = decode_mqtt_packet(buf, max_packet_bytes)
       if r.status == "ok" {
         packets_decoded += 1
         emit packet(r)
-        rest = []
-        for i in r.consumed..buf.len { rest = [...rest, buf[i]] }
-        buf = rest
+        buf = buf.slice(r.consumed)
       } else if r.status == "error" {
         emit protocol_error(r.error)
         buf = []

@@ -1,10 +1,9 @@
 /// Port of fitzgen/glob-to-regexp (BSD-2-Clause License) — Zero-Regex Linear Glob Matcher.
 /// Upstream: https://github.com/fitzgen/glob-to-regexp/blob/master/index.js
 ///
-/// Matches POSIX/globstar file patterns (`*`, `**`, `?`, `{a,b}`, character classes)
-/// using a deterministic linear-time two-pointer / segment matcher:
+/// Upgraded to v0.6 linear-time `glob.match(...)` + `.byte()` single-segment matcher:
 /// - Zero dynamic RegExp compilation — 100% immune to catastrophic backtracking (ReDoS).
-/// - Supports `globstar` (`**` across `/` segments, `*` within single segment) and `?`.
+/// - Supports `globstar` (`**` across `/` segments, `*` within single segment), `?`, and `{a,b}`.
 
 fn match_seg(pat: str, text: str): bool {
   plen = pat.len
@@ -17,12 +16,12 @@ fn match_seg(pat: str, text: str): bool {
   for _step in 0..4096 {
     if ti >= tlen { break }
     if pi < plen {
-      pch = pat.slice(pi, pi + 1)
-      if pch == "*" {
+      pch = pat.byte(pi)
+      if pch == 42 {
         star_p = pi
         star_t = ti
         pi += 1
-      } else if pch == "?" || pch == text.slice(ti, ti + 1) {
+      } else if pch == 63 || pch == text.byte(ti) {
         pi += 1
         ti += 1
       } else if star_p >= 0 {
@@ -42,54 +41,40 @@ fn match_seg(pat: str, text: str): bool {
   }
 
   for _k in 0..plen {
-    if pi >= plen || pat.slice(pi, pi + 1) != "*" { break }
+    if pi >= plen || pat.byte(pi) != 42 { break }
     pi += 1
   }
   return pi == plen
-}
-
-fn match_glob_segs(psegs: list, pi: int, tsegs: list, ti: int): bool {
-  plen = psegs.len
-  tlen = tsegs.len
-  for _step in 0..256 {
-    if pi >= plen && ti >= tlen { return true }
-    if pi >= plen { return false }
-    p = psegs[pi]
-    if p == "**" {
-      if pi + 1 == plen { return true }
-      // Try consuming 0..remaining target segments
-      for skip in ti..=tlen {
-        if match_glob_segs(psegs, pi + 1, tsegs, skip) { return true }
-      }
-      return false
-    }
-    if ti >= tlen { return false }
-    if !match_seg(p, tsegs[ti]) { return false }
-    pi += 1
-    ti += 1
-  }
-  return false
 }
 
 fn glob_match(pattern: str, path: str, globstar: bool): bool {
   if !globstar {
     return match_seg(pattern, path)
   }
-  // Support simple {a,b} alternation at top level
+  // Support simple {a,b} alternation at top level without allocating split lists
   lb = pattern.indexOf("{")
   if lb >= 0 {
     rb = pattern.indexOf("}", lb + 1)
     if rb > lb {
       pre = pattern.slice(0, lb)
       post = pattern.slice(rb + 1)
-      alts = pattern.slice(lb + 1, rb).split(",")
-      for alt in alts {
-        if glob_match(pre + alt + post, path, globstar) { return true }
+      pos = lb + 1
+      for _k in 0..64 {
+        comma = pattern.indexOf(",", pos)
+        end = (comma >= 0 && comma < rb) ? comma : rb
+        alt = pattern.slice(pos, end)
+        if post.len == 0 && !alt.has("*") && !alt.has("?") && !alt.has("[") && !alt.has("{") {
+          if path.ends(alt) && glob_match(pre + alt, path, globstar) { return true }
+        } else {
+          if glob_match(pre + alt + post, path, globstar) { return true }
+        }
+        if end >= rb { break }
+        pos = end + 1
       }
       return false
     }
   }
-  return match_glob_segs(pattern.split("/"), 0, path.split("/"), 0)
+  return glob.match(pattern, path)
 }
 
 view matches(pattern: str, path: str, globstar: bool): bool = glob_match(pattern, path, globstar)

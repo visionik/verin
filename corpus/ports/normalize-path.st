@@ -1,38 +1,43 @@
 /// Port of jonschlinkert/normalize-path (MIT License) — Zero-RegExp Cross-Platform Path Normalizer.
 /// Upstream: https://github.com/jonschlinkert/normalize-path/blob/master/index.js
 ///
-/// Single-pass Windows/POSIX slash normalizer:
+/// Single-pass Windows/POSIX slash normalizer using v0.5/v0.6 `str.builder()` + `.byte()`:
 /// - Converts `\` -> `/`, collapses consecutive slashes (`///`, `\\`), preserves Win32
 ///   device namespaces (`\\?\C:\...` -> `//?/C:/...`), and optionally strips trailing `/`.
 
 fn norm_path(raw: str, strip_trailing: bool): str {
-  if raw == "\\" || raw == "/" { return "/" }
   n = raw.len
-  if n <= 1 { return raw }
-  prefix = ""
+  if n == 0 { return raw }
+  if n == 1 {
+    b0 = raw.byte(0)
+    return (b0 == 92 || b0 == 47) ? "/" : raw
+  }
+  is_dev = false
   start = 0
-  if n > 4 && raw.slice(0, 2) == "\\\\" && raw.slice(3, 4) == "\\" {
-    ch2 = raw.slice(2, 3)
-    if ch2 == "?" || ch2 == "." {
-      prefix = "//"
+  sb = str.builder(cap: n)
+  if n > 4 && raw.byte(0) == 92 && raw.byte(1) == 92 && raw.byte(3) == 92 {
+    ch2 = raw.byte(2)
+    if ch2 == 63 || ch2 == 46 {
+      is_dev = true
+      sb.push("//")
       start = 2
     }
   }
-  out = prefix
   prev_slash = false
   for i in start..n {
-    c = raw.slice(i, i + 1)
-    if c == "/" || c == "\\" {
+    b = raw.byte(i)
+    if b == 47 || b == 92 {
       if !prev_slash {
-        out = out + "/"
+        sb.push.byte(47)
         prev_slash = true
       }
     } else {
-      out = out + c
+      sb.push.byte(b)
       prev_slash = false
     }
   }
-  if strip_trailing && out.len > 1 && out.ends("/") && !(prefix == "//" && out == "//") {
+  out = sb.str()
+  if strip_trailing && out.len > 1 && out.byte(out.len - 1) == 47 && !(is_dev && out.len == 2) {
     return out.slice(0, out.len - 1)
   }
   return out

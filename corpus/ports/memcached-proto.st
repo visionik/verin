@@ -2,7 +2,8 @@
 /// Reference: https://github.com/memcached/memcached/blob/master/doc/protocol.txt
 /// Upstream client ref: 3rd-Eden/memcached (MIT)
 ///
-/// Full durable in-memory Memcached ASCII protocol server statechart:
+/// Full durable in-memory Memcached ASCII protocol server statechart upgraded to v0.6
+/// O(1) `map.new(...)`, `str.builder()`, and `.byte()` parsing (zero regexes):
 /// - Storage commands: `set`, `add`, `replace`, `append` with flags & byte framing
 /// - Retrieval commands: `get` / `gets` (multi-key support)
 /// - Mutations: `delete`, `incr`, `decr` (0-floor clamping per Memcached spec), `flush_all`
@@ -12,8 +13,8 @@
 input max_value_bytes: int = 65536
 
 var buf = ""
-var store = {}
-var flags_map = {}
+var store = map.new(cap: 64)
+var flags_map = map.new(cap: 64)
 var waiting_data = false
 var cur_cmd = ""
 var cur_key = ""
@@ -30,6 +31,16 @@ fn is_unsafe_key(k: str): bool {
   return k == "__proto__" || k == "constructor" || k == "prototype"
 }
 
+fn is_digits(s: str): bool {
+  n = s.len
+  if n == 0 { return false }
+  for i in 0..n {
+    c = s.byte(i)
+    if c < 48 || c > 57 { return false }
+  }
+  return true
+}
+
 fn split_spaces(s: str): list {
   raw = s.split(" ")
   out = []
@@ -41,12 +52,12 @@ fn split_spaces(s: str): list {
 
 state serving {
   on feed(chunk: str) {
-    buf = buf + chunk
+    buf = buf.len == 0 ? chunk : buf + chunk
     for _step in 0..1024 {
       if waiting_data {
         if buf.len < cur_bytes + 2 {
           break
-        } else if buf.slice(cur_bytes, cur_bytes + 2) != "\r\n" {
+        } else if buf.byte(cur_bytes) != 13 || buf.byte(cur_bytes + 1) != 10 {
           emit reply("CLIENT_ERROR bad data chunk\r\n")
           buf = ""
           waiting_data = false
@@ -83,7 +94,7 @@ state serving {
             if !store.has(cur_key) {
               emit reply("NOT_STORED\r\n")
             } else {
-              store = store.set(cur_key, str(store[cur_key]) + val)
+              store = store.set(cur_key, str(store.get(cur_key)) + val)
               emit reply("STORED\r\n")
             }
           } else {
@@ -119,24 +130,33 @@ state serving {
               }
             } else if cmd == "get" || cmd == "gets" {
               total_cmds += 1
-              resp = ""
+              sb = str.builder(cap: 64)
               for i in 1..toks.len {
                 k = toks[i]
                 if !is_unsafe_key(k) && store.has(k) {
                   cmd_hits += 1
-                  v = str(store[k])
-                  fl = flags_map.has(k) ? int(flags_map[k]) : 0
-                  resp = resp + "VALUE " + k + " " + str(fl) + " " + str(v.len) + "\r\n" + v + "\r\n"
+                  v = str(store.get(k))
+                  fl = flags_map.has(k) ? int(flags_map.get(k)) : 0
+                  sb.push("VALUE ")
+                  sb.push(k)
+                  sb.push(" ")
+                  sb.push(str(fl))
+                  sb.push(" ")
+                  sb.push(str(v.len))
+                  sb.push("\r\n")
+                  sb.push(v)
+                  sb.push("\r\n")
                 } else {
                   cmd_misses += 1
                 }
               }
-              emit reply(resp + "END\r\n")
+              sb.push("END\r\n")
+              emit reply(sb.str())
             } else if cmd == "delete" && toks.len >= 2 {
               total_cmds += 1
               k = toks[1]
               if !is_unsafe_key(k) && store.has(k) {
-                store = store.del(k)
+                _ = store.del(k)
                 emit reply("DELETED\r\n")
               } else {
                 emit reply("NOT_FOUND\r\n")
@@ -146,8 +166,8 @@ state serving {
               k = toks[1]
               delta = int(toks[2])
               if !is_unsafe_key(k) && store.has(k) {
-                cur_s = str(store[k]).trim()
-                if !cur_s.matches("^[0-9]+$") {
+                cur_s = str(store.get(k)).trim()
+                if !is_digits(cur_s) {
                   emit reply("CLIENT_ERROR cannot increment or decrement non-numeric value\r\n")
                 } else {
                   nv = cmd == "incr" ? int(cur_s) + delta : int(cur_s) - delta
@@ -160,15 +180,23 @@ state serving {
               }
             } else if cmd == "flush_all" {
               total_cmds += 1
-              store = {}
-              flags_map = {}
+              store = map.new(cap: 64)
+              flags_map = map.new(cap: 64)
               emit reply("OK\r\n")
             } else if cmd == "version" {
               total_cmds += 1
               emit reply("VERSION statescript-1.0\r\n")
             } else if cmd == "stats" {
               total_cmds += 1
-              emit reply("STAT total_cmds " + str(total_cmds) + "\r\nSTAT get_hits " + str(cmd_hits) + "\r\nSTAT get_misses " + str(cmd_misses) + "\r\nEND\r\n")
+              sb = str.builder(cap: 96)
+              sb.push("STAT total_cmds ")
+              sb.push(str(total_cmds))
+              sb.push("\r\nSTAT get_hits ")
+              sb.push(str(cmd_hits))
+              sb.push("\r\nSTAT get_misses ")
+              sb.push(str(cmd_misses))
+              sb.push("\r\nEND\r\n")
+              emit reply(sb.str())
             } else {
               emit reply("ERROR\r\n")
             }

@@ -1132,6 +1132,25 @@ export function buildLmRuntime(
     const p = w.allocI32();
     const kind = w.allocI32();
     const hdr = w.allocI32();
+    // Fallback for JS-host byte buffers (e.g. Uint8Array from bytes.base64.url.decode):
+    // copy UTF-8 bytes into linear-memory LmStr (kind=5) via imp.lm_copy_bytes.
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID);
+    const blen = w.allocI32();
+    const dp = w.allocI32();
+    w.get(0); w.i32(0); w.i32(0); w.call(imp.lm_copy_bytes); w.set(blen);
+    w.get(blen); w.call(fns.alloc); w.set(dp);
+    w.get(blen); w.i32(0); w.e(OP_I32_GT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.get(dp); w.get(blen); w.call(imp.lm_copy_bytes); w.e(OP_DROP);
+    w.e(OP_END);
+    w.i32(16); w.call(fns.alloc); w.set(hdr);
+    w.get(hdr); w.i32(5); w.store32(0);
+    w.get(hdr); w.get(blen); w.store32(4);
+    w.get(hdr); w.get(dp); w.store32(8);
+    w.get(hdr); w.i32(0); w.store32(12);
+    w.get(hdr); w.i32(LM_TAG); w.e(OP_I32_OR); w.e(OP_RETURN);
+    w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(0); w.set(kind);
     w.i32(16); w.call(fns.alloc); w.set(hdr);

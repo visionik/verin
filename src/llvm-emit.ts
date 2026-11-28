@@ -3306,6 +3306,24 @@ class LlvmFnBuilder {
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
+      if (ns === "bytes" && fn === "base64.url.decode" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const r = this.fresh("b64ud");
+        this.emit(`${r} = call i64 @ss_bytes_base64_decode(ptr %m, i64 ${a0}, i32 1)`);
+        return r;
+      }
+      if (ns === "bytes" && fn === "base64.decode" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const r = this.fresh("b64d");
+        this.emit(`${r} = call i64 @ss_bytes_base64_decode(ptr %m, i64 ${a0}, i32 0)`);
+        return r;
+      }
+      if (ns === "bytes" && fn === "hex.decode" && expr.args.length === 1) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const r = this.fresh("hexd");
+        this.emit(`${r} = call i64 @ss_bytes_hex_decode(ptr %m, i64 ${a0})`);
+        return r;
+      }
       if (ns === "ip" && fn === "cidr.has" && expr.args.length === 2) {
         const a0 = this.emitExpr(expr.args[0]);
         const a1 = this.emitExpr(expr.args[1]);
@@ -3420,6 +3438,11 @@ class LlvmFnBuilder {
     ) {
       const mFull = `${expr.callee.object.object.prop}.${expr.callee.object.prop}.${expr.callee.prop}`;
       const recv = this.emitExpr(expr.callee.object.object.object);
+      if (mFull === "base64.url.encode" && expr.args.length === 0) {
+        const r = this.fresh("b64ue");
+        this.emit(`${r} = call i64 @ss_bytes_base64_encode(ptr %m, i64 ${recv}, i32 1)`);
+        return r;
+      }
       const argsL = this.fresh("m3args");
       this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
       for (const a of expr.args) {
@@ -6550,6 +6573,9 @@ entry:
     `declare i32 @ss_ip_is_loopback(ptr, i64)`,
     `declare double @ss_bytes_crc32(ptr, i64)`,
     `declare double @ss_bytes_crc32c(ptr, i64)`,
+    `declare i64 @ss_bytes_base64_encode(ptr, i64, i32)`,
+    `declare i64 @ss_bytes_base64_decode(ptr, i64, i32)`,
+    `declare i64 @ss_bytes_hex_decode(ptr, i64)`,
     `declare i32 @ss_tbuf_bsearch_val(i64, double)`,
     `declare void @ss_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
     `declare i64 @ss_tbuf_push(ptr, i64, i64)`,

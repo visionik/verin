@@ -2,13 +2,13 @@
 /// Inspired by TIFF PackBits / standard RLE binary framing.
 ///
 /// Lossless byte-stream RLE compressor & bounded decompressor:
-/// - `encode(bytes)`: packs consecutive runs of length 1..255 into `[count, value]` pairs
-/// - `decode(pairs, max_bytes)`: inflates with strict `max_bytes` decompression-bomb DoS guard!
+/// - `encode(bytes)`: packs consecutive runs of length 1..255 into `[count, value]` pairs using `i32[]`
+/// - `decode(pairs, max_bytes)`: inflates in linear time with strict `max_bytes` DoS guard!
 
 fn encode_rle(bs: list): list {
   n = bs.len
   if n == 0 { return [] }
-  out = []
+  out = i32[](cap: n * 2)
   i = 0
   for _outer in 0..n {
     if i >= n { break }
@@ -18,7 +18,8 @@ fn encode_rle(bs: list): list {
       if i + run >= n || int(bs[i + run]) != val { break }
       run += 1
     }
-    out = [...out, run, val]
+    out.push(run)
+    out.push(val)
     i += run
   }
   return out
@@ -26,8 +27,8 @@ fn encode_rle(bs: list): list {
 
 fn decode_rle(enc: list, max_bytes: int): record {
   n = enc.len
-  if (n % 2) != 0 { return { ok: false, bytes: [], error: "odd RLE stream length" } }
-  out = []
+  if n.band(1) != 0 { return { ok: false, bytes: [], error: "odd RLE stream length" } }
+  out = i32[](cap: n * 2)
   i = 0
   for _p in 0..n {
     if i >= n { break }
@@ -37,7 +38,7 @@ fn decode_rle(enc: list, max_bytes: int): record {
       return { ok: false, bytes: [], error: "RLE decompression bomb limit exceeded" }
     }
     for _c in 0..cnt {
-      out = [...out, val]
+      out.push(val)
     }
     i += 2
   }

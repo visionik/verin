@@ -2412,6 +2412,11 @@ static void ss_release(SsVal v) {
   } else if (ss_is_rec_v(v)) {
     SsRec* r = ss_as_rec(v);
     if (!(r->flags & SS_STR_ARENA) && --r->rc == 0) {
+      if (r->flags & SS_REC_MAP) {
+        extern void ss_map_free_fwd(SsRec* r);
+        ss_map_free_fwd(r);
+        return;
+      }
       uint32_t lim = (r->flags & SS_REC_FLAT) ? r->len : r->cap;
       for (uint32_t i = 0; i < lim; i++) {
         if (r->entries[i].state == 1) {
@@ -2575,9 +2580,15 @@ void ss_store_durable(SsRtHeader* h, SsVal* slot, SsVal v) {
 
 /* O(1) in-place CoW mutation for durable `rec = rec.set(k, v)` when uniquely owned (rc == 1)! */
 void ss_rec_set_durable(SsRtHeader* h, SsVal* slot, SsVal kv, SsVal val) {
+  SsVal cur = *slot;
+  if (ss_is_rec_v(cur) && (ss_as_rec(cur)->flags & SS_REC_MAP)) {
+    extern void ss_map_cow_durable(SsRtHeader* h, SsVal* slot);
+    ss_map_cow_durable(h, slot);
+    ss_map_set_fwd(h, *slot, kv, val);
+    return;
+  }
   SsStr* key = ss_val_to_sstr(h, kv);
   if (is_proto_key(key->ptr, key->len)) return;
-  SsVal cur = *slot;
   if (__builtin_expect(ss_is_rec_v(cur), 1)) {
     SsRec* r = ss_as_rec(cur);
     if (__builtin_expect(!(r->flags & SS_STR_ARENA) && r->rc == 1, 1)) {
@@ -2621,8 +2632,14 @@ void ss_rec_set_durable(SsRtHeader* h, SsVal* slot, SsVal kv, SsVal val) {
 
 /* O(1) in-place CoW mutation for durable `rec = rec.del(k)` when uniquely owned (rc == 1)! */
 void ss_rec_del_durable(SsRtHeader* h, SsVal* slot, SsVal kv) {
-  SsStr* key = ss_val_to_sstr(h, kv);
   SsVal cur = *slot;
+  if (ss_is_rec_v(cur) && (ss_as_rec(cur)->flags & SS_REC_MAP)) {
+    extern void ss_map_cow_durable(SsRtHeader* h, SsVal* slot);
+    ss_map_cow_durable(h, slot);
+    ss_map_del_fwd(h, *slot, kv);
+    return;
+  }
+  SsStr* key = ss_val_to_sstr(h, kv);
   if (__builtin_expect(ss_is_rec_v(cur), 1)) {
     SsRec* r = ss_as_rec(cur);
     if (__builtin_expect(!(r->flags & SS_STR_ARENA) && r->rc == 1, 1)) {
