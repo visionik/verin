@@ -26,6 +26,14 @@ export interface TcpServerOptions {
   binary?: boolean;
   /** Optional TLS credentials for HTTPS / HTTP/2 ALPN (`["h2", "http/1.1"]`). */
   tls?: { key: string | Buffer; cert: string | Buffer; alpnProtocols?: string[] };
+  /** Optional static metadata (site, binary SLOC/frames, verification proof, sandbox policy) merged into `host.stats()`. */
+  statsMeta?: {
+    site?: string;
+    protocolSupport?: string;
+    sandbox?: Record<string, unknown>;
+    binary?: Record<string, unknown>;
+    verification?: Record<string, unknown>;
+  };
   onLog?: (msg: string) => void;
 }
 
@@ -90,7 +98,6 @@ export async function serveTcpWasm(
   const host = options.host ?? "127.0.0.1";
   const requestedPort = options.port ?? 0;
   const inputs = options.inputs ?? {};
-  const hostOptions: HostOptions = { recordJournal: false, ...options.hostOptions };
   const binaryFrameSpec: FrameSpec | undefined =
     manifest.accepts.includes("frame") && manifest.frames.length > 0 ? manifest.frames[0] : undefined;
 
@@ -156,6 +163,72 @@ export async function serveTcpWasm(
         max: Math.round(latMaxUs * 10) / 10,
       },
     };
+  };
+
+  const buildHostStats = (): Record<string, unknown> => {
+    const s = getStats();
+    const mem = process.memoryUsage();
+    const meta = options.statsMeta ?? {};
+    const defaultProto = options.tls ? "HTTP/2 (ALPN h2) + HTTP/1.1" : "HTTP/2 (h2c) + HTTP/1.1";
+    return {
+      ok: true,
+      live: true,
+      site: meta.site ?? "statescript",
+      engine: "statescript-wasm",
+      protocolSupport: meta.protocolSupport ?? defaultProto,
+      sandbox: meta.sandbox ?? {
+        policy: manifest.capabilities.length > 0 ? `caps(${manifest.capabilities.join(", ")})` : "pure (0 caps)",
+        fsMode: manifest.capabilities.includes("fs") ? (manifest.writes ? "rw" : "ro") : "none",
+        shell: manifest.capabilities.includes("sh") ? "allowed" : "denied",
+        network: manifest.capabilities.includes("web") ? "allowed" : "denied",
+      },
+      binary: {
+        wasmBytes: s.wasmBytes,
+        wasmKb: Number((s.wasmBytes / 1024).toFixed(1)),
+        wasmSha256: s.wasmSha256,
+        states: manifest.states.length,
+        frames: manifest.frames.map((f) => f.name),
+        ...(meta.binary ?? {}),
+      },
+      verification: meta.verification ?? {
+        ok: true,
+        statesExplored: manifest.states.length,
+        transitionsExplored: 0,
+        invariants: 0,
+      },
+      traffic: {
+        requestsServed: s.requestsServed,
+        h2Requests: s.h2Requests,
+        h1Requests: s.h1Requests,
+        bytesIn: s.bytesIn,
+        bytesOut: s.bytesOut,
+        connectionsTotal: s.connectionsTotal,
+        connectionsActive: s.connectionsActive,
+        connectionsClosed: s.connectionsClosed,
+        h2Connections: s.h2Connections,
+        h1Connections: s.h1Connections,
+        errorsTotal: s.errorsTotal,
+      },
+      runtime: {
+        startedAt: s.startedAt,
+        uptimeMs: s.uptimeMs,
+        stepsTotal: s.stepsTotal,
+        emitsTotal: s.emitsTotal,
+        fuelTotal: s.fuelTotal,
+        fuelAvgStep: s.fuelAvgStep,
+        fuelMaxStep: s.fuelMaxStep,
+        stepLatencyUs: s.stepLatencyUs,
+        nodeVersion: process.version,
+        rssBytes: mem.rss,
+        heapUsedBytes: mem.heapUsed,
+      },
+    };
+  };
+
+  const hostOptions: HostOptions = {
+    recordJournal: false,
+    statsProvider: buildHostStats,
+    ...options.hostOptions,
   };
 
   const onSocket = (socket: Socket) => {

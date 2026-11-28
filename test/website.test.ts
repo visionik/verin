@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import http2 from "node:http2";
 import { createConnection } from "node:net";
@@ -159,7 +159,6 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
   const proof = verifyWasm(wasm, { maxDepth: 4, maxStates: 60 });
   assert.equal(proof.ok, true, `server verifyWasm failed: ${JSON.stringify(proof)}`);
 
-  let srvRef: Awaited<ReturnType<typeof serveTcpWasm>> | null = null;
   const srv = await serveTcpWasm(wasm, {
     host: "127.0.0.1",
     port: 0,
@@ -167,26 +166,8 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     hostOptions: {
       cwd: DIST_DIR,
       fuelLimit: 50_000_000,
-      virtualFiles: {
-        "api/stats.json": () => {
-          const s = srvRef?.stats?.();
-          return JSON.stringify({
-            ok: true,
-            live: true,
-            binary: { wasmBytes: wasm.byteLength, wasmSha256: s?.wasmSha256 ?? "" },
-            traffic: {
-              requestsServed: s?.requestsServed ?? 0,
-              h2Requests: s?.h2Requests ?? 0,
-              h1Requests: s?.h1Requests ?? 0,
-              bytesIn: s?.bytesIn ?? 0,
-              bytesOut: s?.bytesOut ?? 0,
-            },
-          });
-        },
-      },
     },
   });
-  srvRef = srv;
   try {
     const base = `http://127.0.0.1:${srv.port}`;
 
@@ -342,5 +323,59 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     assert.match(docMd, /length:u24be/);
   } finally {
     await srv.close();
+  }
+});
+
+test("3. `statescript serve website/server.st --root website/dist --port 0 --verify` runs standalone with zero serve.ts wrapper and live host.stats()", async () => {
+  const child = spawn(
+    process.execPath,
+    [
+      resolve(ROOT, "src/cli.ts"),
+      "serve",
+      resolve(WEBSITE_DIR, "server.st"),
+      "--root",
+      DIST_DIR,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "0",
+      "--verify",
+      "--site",
+      "statescript.org",
+    ],
+    { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  try {
+    const port = await new Promise<number>((res, rej) => {
+      let out = "";
+      let err = "";
+      const timer = setTimeout(() => rej(new Error(`CLI serve timed out. stdout=${out} stderr=${err}`)), 10_000);
+      child.stdout.on("data", (d) => {
+        out += d.toString("utf8");
+        const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+        if (m) {
+          clearTimeout(timer);
+          res(Number(m[1]));
+        }
+      });
+      child.stderr.on("data", (d) => { err += d.toString("utf8"); });
+      child.on("exit", (code) => {
+        clearTimeout(timer);
+        rej(new Error(`CLI serve exited early (${code}). stdout=${out} stderr=${err}`));
+      });
+    });
+
+    const rStats = await fetch(`http://127.0.0.1:${port}/api/stats`, { headers: { Connection: "close" } });
+    assert.equal(rStats.status, 200);
+    const body = await rStats.json();
+    assert.equal(body.live, true);
+    assert.equal(body.site, "statescript.org");
+    assert.equal(body.verification.ok, true);
+    assert.ok(body.binary.serverSloc > 100, "expected serverSloc");
+    assert.ok(body.binary.http2Sloc > 100, "expected http2Sloc");
+    assert.ok(body.binary.wasmBytes > 10_000, "expected wasmBytes");
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise<void>((res) => child.once("exit", () => res()));
   }
 });

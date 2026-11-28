@@ -217,6 +217,8 @@ export interface HostOptions {
   allow?: string[];
   /** Read-only virtual files overlaid before disk lookup in `fs.read` (respects `caps(fs: "none")`). */
   virtualFiles?: Record<string, string | (() => string)>;
+  /** Optional read-only live runtime telemetry callback exposed to StateScript via `host.stats()`. */
+  statsProvider?: () => Record<string, unknown>;
   /** Execution mode preset: `"safe"` (default), `"fast"`, or `"raw"` (zero fuel/invariants/journal). Individual switches below override the preset. */
   mode?: ExecutionMode;
   fuelLimit?: number;
@@ -2169,6 +2171,9 @@ function createRuntime(
       const key = String(args[0]);
       const val = options.secrets?.[key] ?? process.env[key] ?? "";
       return new SecretHandle(key, val);
+    }
+    if (ns === "host" && fn === "stats") {
+      return options.statsProvider ? options.statsProvider() : { ok: true, live: false };
     }
 
     if (ns === "flags") {

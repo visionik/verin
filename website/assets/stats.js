@@ -189,7 +189,7 @@
       const data = await res.json();
 
       if (!data.live) {
-        setText("st-status-label", "Static Hosting Mode (no live serve.ts telemetry)");
+        setText("st-status-label", "Static Hosting Mode (no live host.stats telemetry)");
         const dot = $("st-status-pill");
         if (dot) dot.className = "pill";
         return;

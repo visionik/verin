@@ -11,7 +11,7 @@ Group=visionik
 WorkingDirectory=/home/visionik/projects/statescript
 Environment=NODE_ENV=production
 # Change --host to 127.0.0.1 if you want Cloudflare-Tunnel-only access (0.0.0.0 also allows Tailscale)
-ExecStart=/usr/bin/node /home/visionik/projects/statescript/website/serve.ts --host 0.0.0.0 --port 8080
+ExecStart=/usr/bin/node /home/visionik/projects/statescript/src/cli.ts serve /home/visionik/projects/statescript/website/server.st --root /home/visionik/projects/statescript/website/dist --host 0.0.0.0 --port 8080 --verify --site statescript.org
 Restart=always
 RestartSec=2
 LimitNOFILE=65536

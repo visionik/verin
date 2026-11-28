@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
 import {
   compile,
   emitLlvm,
@@ -45,7 +45,7 @@ function usage(): never {
     [
       "Usage:",
       "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [mode flags]",
-      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--snapshot store.json] [mode flags]",
+      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
       "  statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
       "  statescript check <file.st> [--json]",
       "  statescript fmt <file.st> [--write|-w] [--check]",
@@ -161,22 +161,46 @@ function runCli(cmd: string, file: string, rest: string[]): void {
 
   if (cmd === "serve") {
     const src = readFileSync(file, "utf8");
-    const prog = resolveProgramImports(parse(src), { baseDir });
-    let port = 8080;
-    let host = "127.0.0.1";
+    const rawProg = parse(src);
+    const prog = resolveProgramImports(rawProg, { baseDir });
+    let port = Number(process.env.PORT ?? "8080");
+    let host = process.env.HOST ?? "127.0.0.1";
+    let rootDir: string | undefined;
     let snapshotPath: string | undefined;
+    let binaryFlag: boolean | undefined;
+    let verifyFlag = false;
+    let tlsCert = process.env.TLS_CERT ?? "";
+    let tlsKey = process.env.TLS_KEY ?? "";
+    let siteName = "";
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--port" && rest[i + 1]) port = Number(rest[++i]);
-      if (rest[i] === "--host" && rest[i + 1]) host = rest[++i];
-      if (rest[i] === "--snapshot" && rest[i + 1]) snapshotPath = rest[++i];
+      else if (rest[i] === "--host" && rest[i + 1]) host = rest[++i];
+      else if ((rest[i] === "--root" || rest[i] === "--cwd") && rest[i + 1]) rootDir = resolve(rest[++i]);
+      else if (rest[i] === "--snapshot" && rest[i + 1]) snapshotPath = rest[++i];
+      else if (rest[i] === "--binary") binaryFlag = true;
+      else if (rest[i] === "--verify") verifyFlag = true;
+      else if (rest[i] === "--tls-cert" && rest[i + 1]) tlsCert = rest[++i];
+      else if (rest[i] === "--tls-key" && rest[i + 1]) tlsKey = rest[++i];
+      else if (rest[i] === "--site" && rest[i + 1]) siteName = rest[++i];
     }
+    const serveHostOptions: HostOptions = {
+      fuelLimit: 50_000_000,
+      ...hostOptions,
+      ...(rootDir ? { cwd: rootDir } : {}),
+    };
+    const tls =
+      tlsCert && tlsKey
+        ? { cert: readFileSync(tlsCert), key: readFileSync(tlsKey), alpnProtocols: ["h2", "http/1.1"] }
+        : undefined;
+
     if (prog.flows.length > 0) {
       serveTcpFlow(prog, {
         port,
         host,
         snapshotPath,
         emitOptions,
-        hostOptions,
+        hostOptions: serveHostOptions,
+        tls,
         onLog: (m) => console.error(m),
       }).then((handle) => {
         console.log(
@@ -189,14 +213,91 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         process.on("SIGTERM", shutdown);
       });
     } else {
-      const { wasm } = compile(src, { baseDir, ...emitOptions });
+      const compiled = compile(src, { baseDir, ...emitOptions });
+      const { wasm, checked } = compiled;
+      const proof = verifyFlag ? verifyWasm(wasm, { maxDepth: 4, maxStates: 60 }) : undefined;
+      if (proof && !proof.ok) {
+        console.error("Server safety verification failed:", proof);
+        process.exit(1);
+      }
+
+      // Auto-detect binary TCP mode if `on data(chunk: u8[])` (or protocol accepts `u8[]`) is declared!
+      const autoBinary =
+        binaryFlag ??
+        (checked.program.protocols?.some((p: any) =>
+          (p.accepts ?? []).some((a: any) => a.name === "data" && (a.params ?? []).some((pr: any) => pr.typeName === "u8[]" || pr.typeName === "bytes")),
+        ) ||
+          checked.program.states.some((s) =>
+            s.onHandlers.some((h) => h.event === "data" && (h.paramTypes ?? []).some((t: any) => t === "u8[]" || t === "bytes")),
+          ));
+
+      const countSloc = (s: string) =>
+        s.split(/\r?\n/).filter((l) => {
+          const t = l.trim();
+          return t.length > 0 && !t.startsWith("//");
+        }).length;
+      const serverSloc = countSloc(src);
+      let importedSloc = 0;
+      let http2Sloc = 0;
+      for (const imp of rawProg.imports ?? []) {
+        const spec = imp.specifier;
+        const modPath = resolve(baseDir, spec.endsWith(".st") ? spec : `${spec}.st`);
+        if (existsSync(modPath)) {
+          const mSloc = countSloc(readFileSync(modPath, "utf8"));
+          importedSloc += mSloc;
+          if (spec.includes("http2")) http2Sloc = mSloc;
+        }
+      }
+      const fsRoPolicy = checked.program.policies.find((p) => p.caps?.fs);
+      const policySummary = fsRoPolicy
+        ? `budget(fuel: ${fsRoPolicy.budget?.fuel ?? 20000000}, calls: ${fsRoPolicy.budget?.calls ?? 200}), caps(fs: "${fsRoPolicy.caps?.fs}")`
+        : undefined;
+      const protoLabel = tls ? "HTTP/2 (ALPN h2) + HTTP/1.1" : "HTTP/2 (h2c) + HTTP/1.1";
+
       serveTcpWasm(wasm, {
         port,
         host,
-        hostOptions,
+        binary: autoBinary,
+        tls,
+        hostOptions: serveHostOptions,
+        statsMeta: {
+          site: siteName || basename(file),
+          protocolSupport: protoLabel,
+          ...(policySummary
+            ? {
+                sandbox: {
+                  policy: policySummary,
+                  fsMode: fsRoPolicy?.caps?.fs ?? "ro",
+                  shell: checked.manifest.capabilities.includes("sh") ? "allowed" : "denied",
+                  network: checked.manifest.capabilities.includes("web") ? "allowed" : "denied",
+                },
+              }
+            : {}),
+          binary: {
+            serverSloc,
+            http2Sloc,
+            totalSloc: serverSloc + (http2Sloc || importedSloc),
+            states: checked.program.states.length,
+            frames: checked.program.frames.map((f) => f.name),
+          },
+          ...(proof
+            ? {
+                verification: {
+                  ok: proof.ok,
+                  statesExplored: proof.statesExplored,
+                  transitionsExplored: proof.transitionsExplored,
+                  invariants: checked.program.invariants.length,
+                },
+              }
+            : {}),
+        },
         onLog: (m) => console.error(m),
       }).then((handle) => {
-        console.log(`StateScript TCP server listening on ${handle.host}:${handle.port} (${file}, ${wasm.byteLength}B wasm)`);
+        const scheme = tls ? "https" : "http";
+        const verifyTag = proof ? ", verifyWasm=PASS" : "";
+        console.log(
+          `${siteName || basename(file)} running on ${scheme}://${handle.host}:${handle.port} [${protoLabel}] (${(wasm.byteLength / 1024).toFixed(1)} KB .wasm${verifyTag}, host.stats() live)`,
+        );
         const shutdown = () => {
           handle.close().then(() => process.exit(0));
         };

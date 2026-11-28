@@ -22,8 +22,8 @@ echo "==> 2. Installing systemd unit statescript-web.service..."
 install -m 0644 "${SCRIPT_DIR}/statescript-web.service" /etc/systemd/system/statescript-web.service
 systemctl daemon-reload
 
-# Stop any ad-hoc serve.ts process holding port 8080 before systemd takes over
-if pkill -f "node.*website/serve\.ts" 2>/dev/null; then
+# Stop any ad-hoc server process holding port 8080 before systemd takes over
+if pkill -f "node.*(website/serve\.ts|src/cli\.ts serve)" 2>/dev/null; then
   sleep 1
 fi
 

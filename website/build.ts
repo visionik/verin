@@ -851,6 +851,9 @@ const playgroundHtml = pageShell({
       <button id="pg-fmt" class="pg-btn" type="button">Format</button>
     </div>
     <div class="pg-toolbar-group">
+      <span class="pill" style="background:#0c1f1a;border-color:#065f46;color:#6ee7b7" title="Zero server round-trips: the actual StateScript .st to .wasm compiler, WebAssembly runtime, and model checker run locally in your browser tab.">
+        <span class="dot"></span>Real .st &rarr; .wasm compiler running in your browser
+      </span>
       <button id="pg-share" class="pg-btn" type="button">Share URL</button>
       <button id="pg-dl" class="pg-btn" type="button">Download .wasm</button>
     </div>

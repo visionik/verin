@@ -127,19 +127,12 @@ fn resolveStatic(method: str, target: str, proto: str): HttpResponse {
       body: "{\"ok\":true,\"site\":\"statescript.org\",\"protocol\":\"" + proto + "\",\"engine\":\"statescript-wasm\",\"sandbox\":\"fs:ro\"}",
       isHead: method == "HEAD"
     }
-    { method: "GET" | "HEAD", target: "/api/stats" } => {
-      body = "{\"ok\":true,\"live\":false,\"protocol\":\"" + proto + "\",\"engine\":\"statescript-wasm\",\"sandbox\":\"fs:ro\"}"
-      under serveSite {
-        f = try fs.read("api/stats.json")
-        if f != null && f.text != null { body = f.text }
-      }
-      HttpResponse {
-        code: "200",
-        type: "application/json; charset=utf-8",
-        cache: "no-store",
-        body: body,
-        isHead: method == "HEAD"
-      }
+    { method: "GET" | "HEAD", target: "/api/stats" } => HttpResponse {
+      code: "200",
+      type: "application/json; charset=utf-8",
+      cache: "no-store",
+      body: json.encode(host.stats()),
+      isHead: method == "HEAD"
     }
     { method: "GET" | "HEAD" } => {
       rel = routeToRelFile(target)
