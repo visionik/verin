@@ -12,7 +12,9 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "cli": "node src/cli.ts",
-    "bench": "node scripts/bench.ts"
+    "bench": "node scripts/bench.ts",
+    "site:build": "node website/build.ts",
+    "site:serve": "node website/serve.ts"
   },
   "engines": {
     "node": ">=22.18.0"

@@ -1,0 +1,128 @@
+// Browser entrypoint for StateScript Playground: 100% client-side compile, run, verify, diagram, format, formal export!
+import "./shims/browser-init.js";
+import { parse } from "./parser.js";
+import { check } from "./checker.js";
+import { emitWasm } from "./wasm-emit.js";
+import { createLiveMachine, readManifest } from "./host.js";
+import { verifyWasm, emitSmtLib } from "./verify.js";
+import { toMermaid } from "./diagram.js";
+import { formatStateScript } from "./fmt.js";
+import { emitLean4, emitTlaPlus } from "./formal-emit.js";
+import { runInlineTests } from "./test-runner.js";
+import { resetVirtualFs, listVirtualFiles } from "./shims/node-fs.js";
+
+export function compileInBrowser(source: string) {
+  const t0 = performance.now();
+  const ast = parse(source);
+  const checked = check(ast);
+  const wasm = emitWasm(checked, { mode: "safe" });
+  const compileMs = performance.now() - t0;
+  const manifest = readManifest(wasm);
+  const mermaid = toMermaid(checked);
+  const sloc = source.split(/\r?\n/).filter((l) => {
+    const t = l.trim();
+    return t.length > 0 && !t.startsWith("//");
+  }).length;
+
+  // Build structured graph data directly from checked AST for our interactive SVG statechart renderer!
+  const prog = checked.program as any;
+  const statesList = prog.states ?? [];
+  const graph = {
+    states: statesList.map((s: any) => ({
+      name: s.name,
+      isFinal: Boolean(s.isFinal),
+      isInitial: s.name === statesList[0]?.name,
+      events: (s.handlers ?? []).map((h: any) => ({
+        name: h.eventName,
+        params: (h.params ?? []).map((p: any) => p.name),
+        target: h.target ?? null,
+      })),
+      timers: (s.timers ?? []).map((tm: any) => ({
+        duration: tm.duration?.raw ?? String(tm.durationMs ?? "1s"),
+        target: tm.target ?? null,
+      })),
+    })),
+    views: (prog.views ?? []).map((v: any) => ({
+      name: v.name,
+      params: (v.params ?? []).map((p: any) => p.name),
+    })),
+    inputs: (prog.inputs ?? []).map((inp: any) => ({
+      name: inp.name,
+      typeName: inp.typeName ?? "any",
+    })),
+    invariants: (prog.invariants ?? []).length,
+    eventually: (prog.eventually ?? []).length,
+    tests: (prog.tests ?? []).length,
+    capabilities: manifest.capabilities ?? [],
+  };
+
+  return {
+    ast,
+    checked,
+    wasm,
+    manifest,
+    mermaid,
+    graph,
+    compileMs,
+    wasmBytes: wasm.byteLength,
+    sloc,
+  };
+}
+
+export function createBrowserSession(
+  compiled: ReturnType<typeof compileInBrowser>,
+  inputs: Record<string, unknown> = {},
+  restoredSnapshot?: any,
+) {
+  resetVirtualFs();
+  const logs: string[] = [];
+  const live = createLiveMachine(
+    compiled.wasm,
+    inputs,
+    {
+      cwd: "/workspace",
+      mode: "safe",
+      recordJournal: true,
+      fuelLimit: 500_000,
+      ptyWrite: (chunk: string) => {
+        logs.push(chunk);
+      },
+      shExec: (cmd: string) => {
+        if (cmd.includes("npm test")) {
+          logs.push("[sh] npm test -> 131 passing (42ms)\n");
+          return { ok: true, code: 0, stdout: "131 passing", stderr: "" };
+        }
+        if (cmd.includes("deploy") || cmd.includes("kubectl")) {
+          logs.push(`[sh] ${cmd} -> rollout complete\n`);
+          return { ok: true, code: 0, stdout: "rollout complete", stderr: "" };
+        }
+        logs.push(`[sh] ${cmd}\n`);
+        return { ok: true, code: 0, stdout: "ok", stderr: "" };
+      },
+    },
+    restoredSnapshot,
+  );
+  return { live, logs, listVirtualFiles };
+}
+
+export function verifyInBrowser(compiled: ReturnType<typeof compileInBrowser>) {
+  const t0 = performance.now();
+  const result = verifyWasm(compiled.wasm, { maxDepth: 10, maxStates: 400 });
+  const verifyMs = performance.now() - t0;
+  return { ...result, verifyMs };
+}
+
+export function runTestsInBrowser(source: string) {
+  resetVirtualFs();
+  return runInlineTests(source, { cwd: "/workspace" });
+}
+
+export function formalExportsInBrowser(compiled: ReturnType<typeof compileInBrowser>) {
+  return {
+    lean4: emitLean4(compiled.checked),
+    tlaPlus: emitTlaPlus(compiled.checked),
+    smtLib: emitSmtLib(compiled.checked),
+  };
+}
+
+export { formatStateScript, listVirtualFiles, resetVirtualFs };

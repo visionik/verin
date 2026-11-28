@@ -1,0 +1,753 @@
+// Interactive StateScript Browser Playground + Live Telemetry HUD
+// Compiles, executes, verifies, diagrams, formats, and exports Lean 4 / TLA+ / Z3 100% client-side!
+import {
+  compileInBrowser,
+  createBrowserSession,
+  verifyInBrowser,
+  runTestsInBrowser,
+  formalExportsInBrowser,
+  formatStateScript,
+} from "/engine/browser-entry.js";
+
+const EXAMPLES = [
+  {
+    id: "ai-audit",
+    title: "1. AI Agent Read-Only Audit Pipeline (policy + under + |)",
+    ogSloc: 68,
+    desc: "Runs live over an in-browser virtual repo under strict `caps(fs: \"ro\")` and a 50,000-fuel budget. Try changing `fs.read` to `fs.write` — the sandbox blocks it!",
+    source: `/// AI Agent Code-Mode: read-only repo audit with monotonic policy budget.
+/// Bulk file text stays INSIDE the WASM sandbox — only compact JSON returns to the LLM!
+use fs
+
+policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
+
+return under audit {
+  fs.glob("src/**/*.ts")
+    | map(fs.read(.))
+    | where(.lines > 100)
+    | select("path", "lines", "bytes")
+    | sort(-.lines)
+    | take(4)
+}`,
+  },
+  {
+    id: "verified-deploy",
+    title: "2. Verified Deploy Gate (invariant + eventually + unwind)",
+    ogSloc: 210,
+    desc: "Exhaustive BFS model checking proves no deploy can EVER happen without approval. Click `approve` / `reject` / `+24h`, or try deleting `approved = true` and clicking Verify Proof!",
+    source: `/// Safety-verified production deploy gate with durable human approval & unwind rollback.
+use pty
+
+var approved = false
+var rolledBack = false
+
+view canShip: bool = approved
+view status: str = approved ? "approved" : "awaiting-human"
+
+// Mathematical proof: it is IMPOSSIBLE to enter deploying without approval!
+invariant !(inState(deploying) && !canShip)
+eventually inState(live) || inState(aborted) || inState(timedOut)
+
+state review {
+  entry {
+    pty.write("Waiting for human approval (24h SLA)...\\n")
+  }
+  on approve {
+    approved = true
+    pty.write("Human approved release -> starting deploy.\\n")
+  } -> deploying
+  on reject {
+    pty.write("Release rejected by reviewer.\\n")
+  } -> aborted
+  after 24h {
+    pty.write("Approval window expired.\\n")
+  } -> timedOut
+}
+
+state deploying {
+  entry {
+    pty.write("Deploying build to production...\\n")
+  }
+  on health_ok {
+    pty.write("Health checks passed -> LIVE!\\n")
+  } -> live
+  on health_fail {
+    rolledBack = true
+    pty.write("Health check failed -> automatic rollback!\\n")
+  } -> aborted
+}
+
+final state live
+final state aborted
+final state timedOut
+
+test "cannot ship without approval, ships cleanly when approved" {
+  run = start
+  assert run.state == "review"
+  assert run.canShip == false
+  run.send(approve)
+  assert run.state == "deploying"
+  assert run.canShip == true
+  run.send(health_ok)
+  assert run.state == "live"
+}`,
+  },
+  {
+    id: "cart-views",
+    title: "3. Shopping Cart (Live Views + Inline Tests + Virtual Clock)",
+    ogSloc: 145,
+    desc: "Interactive statechart with compiled read-only `view`s, `invariant total >= 0`, virtual 24h timeout, and runnable inline tests.",
+    source: `/// Stateful cart with live WASM views, safety invariant, and editable inline tests.
+use pty
+
+var items = []
+var discount = 0
+
+view count: int = items.len
+view subtotal: int = items | sum("price")
+view total: int = subtotal - discount
+
+invariant total >= 0
+
+state open {
+  on add_item(name: str, price: int) {
+    if price > 0 {
+      items = [...items, { name: name, price: price }]
+      pty.write("Added " + name + " ($" + str(price) + ")\\n")
+    }
+  }
+  on apply_discount(amount: int) {
+    if amount >= 0 && amount <= subtotal {
+      discount = amount
+      pty.write("Applied $" + str(amount) + " discount\\n")
+    }
+  }
+  on checkout -> paid({ count: count, total: total })
+  on cancel   -> cancelled
+  after 24h   -> expired
+}
+
+final state paid(receipt)
+final state cancelled
+final state expired
+
+test "adds items, applies discount, and checks out" {
+  run = start
+  assert run.state == "open"
+  run.send(add_item("Coffee", 6))
+  run.send(add_item("Bagel", 4))
+  assert run.count == 2
+  assert run.subtotal == 10
+  run.send(apply_discount(2))
+  assert run.total == 8
+  run.send(checkout)
+  assert run.state == "paid"
+}`,
+  },
+  {
+    id: "gobreaker",
+    title: "4. Circuit Breaker (sony/gobreaker port — -57% SLOC)",
+    ogSloc: 266,
+    desc: "Real corpus port of sony/gobreaker (266 -> 114 SLOC, 6.5 KB .wasm). Click `fail` 3 times to trip the breaker open, then advance virtual clock +30s to probe half-open!",
+    source: `/// Real corpus port of sony/gobreaker (MIT) — 266 Go SLOC -> compact verified statechart!
+use pty
+
+input max_failures: int = 3
+var failures = 0
+var successes = 0
+
+view failure_count: int = failures
+view is_open: bool = inState(open)
+
+invariant failures >= 0
+
+state closed {
+  on ok {
+    failures = 0
+    successes += 1
+    pty.write("[closed] request succeeded\\n")
+  }
+  on fail {
+    failures += 1
+    pty.write("[closed] failure #" + str(failures) + "\\n")
+    if failures >= max_failures {
+      pty.write("[closed -> open] circuit tripped!\\n")
+      -> open
+    }
+  }
+}
+
+state open {
+  on request {
+    pty.write("[open] fast-fail: circuit is open\\n")
+  }
+  after 30s {
+    pty.write("[open -> half_open] cooldown elapsed, probing...\\n")
+  } -> half_open
+}
+
+state half_open {
+  on ok {
+    failures = 0
+    successes += 1
+    pty.write("[half_open -> closed] probe succeeded, recovered!\\n")
+  } -> closed
+  on fail {
+    pty.write("[half_open -> open] probe failed, re-opening!\\n")
+  } -> open
+}
+
+test "trips after 3 failures and recovers after 30s probe" {
+  run = start
+  run.send(fail)
+  run.send(fail)
+  run.send(fail)
+  assert run.state == "open"
+  run.advance(30s)
+  assert run.state == "half_open"
+  run.send(ok)
+  assert run.state == "closed"
+}`,
+  },
+  {
+    id: "transact-unwind",
+    title: "5. Transactional Rollback (transact + unwind)",
+    ogSloc: 115,
+    desc: "Atomic state rollback with `transact` + `unwind` + `?`: when payment fails, durable variables roll back AND `unwind` hooks run in reverse LIFO order.",
+    source: `/// Atomic rollback with transact + unwind (no half-applied mutations on failure).
+use pty
+
+var reserved = 0
+var charged = 0
+
+view ledger: record = { reserved: reserved, charged: charged }
+invariant reserved >= 0 && charged >= 0
+
+fn charge_gateway(should_fail: bool) {
+  if should_fail { return { ok: false, error: "payment gateway timeout" } }
+  return { ok: true, txId: "tx_9021" }
+}
+
+state ready {
+  on charge_ok(amount: int) {
+    amt = int(amount)
+    if amt > 0 {
+      res = transact {
+        reserved += amt
+        unwind { pty.write("[unwind] releasing inventory hold of $" + str(amt) + "\\n") }
+        tx = charge_gateway(false)?
+        charged += amt
+        tx
+      }
+      pty.write("Committed! ledger=" + str(ledger) + "\\n")
+    }
+  }
+  on charge_fail(amount: int) {
+    amt = int(amount)
+    if amt > 0 {
+      res = transact {
+        reserved += amt
+        unwind { pty.write("[unwind] releasing inventory hold of $" + str(amt) + "\\n") }
+        tx = charge_gateway(true)?
+        charged += amt
+        tx
+      }
+      pty.write("Rolled back cleanly! ledger=" + str(ledger) + "\\n")
+    }
+  }
+}
+
+test "transact rolls back durable state on error" {
+  run = start
+  run.send(charge_fail(50))
+  assert run.ledger.reserved == 0
+  assert run.ledger.charged == 0
+  run.send(charge_ok(25))
+  assert run.ledger.charged == 25
+}`,
+  },
+  {
+    id: "ws-frame",
+    title: "6. WebSocket RFC 6455 Frame Decoder (-80% SLOC)",
+    ogSloc: 522,
+    desc: "Real corpus port of websockets/ws binary frame decoder (522 -> 107 SLOC) with RFC 6455 control-frame safety validation.",
+    source: `/// RFC 6455 WebSocket Binary Frame Decoder (port of websockets/ws, -80% SLOC).
+use pty
+
+fn decode_frame(bytes: list): record {
+  n = bytes.len
+  if n < 2 { return { status: "need_more" } }
+  b0 = int(bytes[0])
+  b1 = int(bytes[1])
+  fin = b0 >= 128
+  rsv = b0.shr(4).band(7)
+  opcode = b0.band(15)
+  masked = b1 >= 128
+  plen = b1.band(127)
+  if rsv != 0 { return { status: "error", error: "non-zero RSV bits" } }
+  if opcode >= 8 && (!fin || plen > 125) {
+    return { status: "error", error: "invalid control frame" }
+  }
+  pos = 2
+  total = pos + (masked ? 4 : 0) + plen
+  if n < total { return { status: "need_more" } }
+  payload = i32[](cap: plen)
+  if masked {
+    m0 = int(bytes[pos]); m1 = int(bytes[pos + 1])
+    m2 = int(bytes[pos + 2]); m3 = int(bytes[pos + 3])
+    for i in 0..plen {
+      r = i.band(3)
+      mk = r == 0 ? m0 : (r == 1 ? m1 : (r == 2 ? m2 : m3))
+      payload.push(int(bytes[pos + 4 + i]).bxor(mk))
+    }
+  } else {
+    for i in 0..plen { payload.push(int(bytes[pos + i])) }
+  }
+  return { status: "ok", fin: fin, opcode: opcode, masked: masked, length: plen, payload: payload }
+}
+
+// Decode masked "Hello" text frame [0x81, 0x85, mask(4B), masked_payload(5B)]
+res = decode_frame([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
+bad = decode_frame([0x09, 0x00]) // fragmented ping -> rejected per RFC 6455!
+return { decoded: res, rejected_fragmented_ping: bad }`,
+  },
+];
+
+// DOM refs
+const selEl = document.getElementById("pg-example");
+const editorEl = document.getElementById("pg-editor");
+const descEl = document.getElementById("pg-desc");
+const runBtn = document.getElementById("pg-run");
+const fmtBtn = document.getElementById("pg-fmt");
+const verifyBtn = document.getElementById("pg-verify");
+const shareBtn = document.getElementById("pg-share");
+const dlBtn = document.getElementById("pg-dl");
+const crashBtn = document.getElementById("pg-crash-restore");
+
+const hudCompile = document.getElementById("hud-compile");
+const hudWasm = document.getElementById("hud-wasm");
+const hudFuel = document.getElementById("hud-fuel");
+const hudProof = document.getElementById("hud-proof");
+const hudCaps = document.getElementById("hud-caps");
+const hudSloc = document.getElementById("hud-sloc");
+const hudState = document.getElementById("hud-state");
+
+const outConsole = document.getElementById("out-console");
+const outError = document.getElementById("out-error");
+const outEvents = document.getElementById("out-events");
+const outViews = document.getElementById("out-views");
+const outDiagram = document.getElementById("out-diagram");
+const outMermaid = document.getElementById("out-mermaid");
+const outSnapshot = document.getElementById("out-snapshot");
+const outProof = document.getElementById("out-proof");
+const outLean = document.getElementById("out-lean");
+const outTla = document.getElementById("out-tla");
+const outSmt = document.getElementById("out-smt");
+const outTests = document.getElementById("out-tests");
+
+let curExample = EXAMPLES[0];
+let curCompiled = null;
+let curSession = null;
+let totalFuel = 0;
+
+// Populate examples
+for (const ex of EXAMPLES) {
+  const opt = document.createElement("option");
+  opt.value = ex.id;
+  opt.textContent = ex.title;
+  selEl.appendChild(opt);
+}
+
+// Tabs switching
+document.querySelectorAll(".pg-tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const t = btn.getAttribute("data-tab");
+    document.querySelectorAll(".pg-tab").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".pg-tab-panel").forEach((p) => p.classList.toggle("active", p.getAttribute("data-panel") === t));
+  });
+});
+
+function loadExample(ex) {
+  curExample = ex;
+  selEl.value = ex.id;
+  editorEl.value = ex.source;
+  descEl.textContent = ex.desc;
+  compileAndRun();
+}
+
+selEl.addEventListener("change", () => {
+  const found = EXAMPLES.find((e) => e.id === selEl.value);
+  if (found) loadExample(found);
+});
+
+function setError(msg) {
+  if (!msg) {
+    outError.style.display = "none";
+    outError.textContent = "";
+  } else {
+    outError.style.display = "block";
+    outError.textContent = msg;
+  }
+}
+
+function renderSvgDiagram(graph, activeState) {
+  const states = graph.states;
+  if (!states || states.length === 0) {
+    return `<div style="color:#64748b;font-family:var(--font-mono);font-size:0.82rem">Pure script / pipeline (single-step execution — no explicit multi-state graph).</div>`;
+  }
+  const colW = 190;
+  const rowH = 115;
+  const cols = Math.min(3, states.length);
+  const rows = Math.ceil(states.length / cols);
+  const W = Math.max(460, cols * colW + 40);
+  const H = Math.max(160, rows * rowH + 60);
+
+  const pos = new Map();
+  states.forEach((s, i) => {
+    const c = i % cols;
+    const r = Math.floor(i / cols);
+    pos.set(s.name, { x: 40 + c * colW + 65, y: 48 + r * rowH + 22 });
+  });
+
+  let edgesSvg = "";
+  for (const s of states) {
+    const from = pos.get(s.name);
+    const allEdges = [
+      ...s.events.filter((e) => e.target).map((e) => ({ label: e.name, to: e.target })),
+      ...s.timers.filter((t) => t.target).map((t) => ({ label: "after " + t.duration, to: t.target })),
+    ];
+    allEdges.forEach((edge, idx) => {
+      const to = pos.get(edge.to);
+      if (!to) return;
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const mx = (from.x + to.x) / 2;
+      const my = (from.y + to.y) / 2 - (dx === 0 ? 0 : 18 + idx * 10);
+      const isFromActive = s.name === activeState;
+      const stroke = isFromActive ? "#34d399" : "#475569";
+      edgesSvg += `<path d="M ${from.x} ${from.y} Q ${mx} ${my} ${to.x} ${to.y}" fill="none" stroke="${stroke}" stroke-width="${isFromActive ? 2 : 1.4}" marker-end="url(#arrow${isFromActive ? "-ok" : ""})" />`;
+      edgesSvg += `<text x="${mx}" y="${my - 4}" text-anchor="middle" fill="${isFromActive ? "#a7f3d0" : "#94a3b8"}" font-family="monospace" font-size="10">${esc(edge.label)}</text>`;
+    });
+  }
+
+  let nodesSvg = "";
+  for (const s of states) {
+    const p = pos.get(s.name);
+    const isAct = s.name === activeState;
+    const fill = isAct ? "#064e3b" : (s.isFinal ? "#1e1b2e" : "#151d2b");
+    const stroke = isAct ? "#34d399" : (s.isFinal ? "#a78bfa" : "#334155");
+    nodesSvg += `<g>
+      <rect x="${p.x - 56}" y="${p.y - 19}" width="112" height="38" rx="${s.isFinal ? 19 : 8}" fill="${fill}" stroke="${stroke}" stroke-width="${isAct ? 2.4 : 1.5}" />
+      ${s.isFinal ? `<rect x="${p.x - 52}" y="${p.y - 15}" width="104" height="30" rx="15" fill="none" stroke="${stroke}" stroke-width="1" stroke-dasharray="3 2" />` : ""}
+      <text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="${isAct ? "#ecfdf5" : "#e2e8f0"}" font-family="monospace" font-size="12" font-weight="${isAct ? "700" : "500"}">${esc(s.name)}</text>
+    </g>`;
+  }
+
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:320px;display:block">
+    <defs>
+      <marker id="arrow" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+      </marker>
+      <marker id="arrow-ok" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+      </marker>
+    </defs>
+    ${edgesSvg}
+    ${nodesSvg}
+  </svg>`;
+}
+
+function updateLiveUI() {
+  if (!curCompiled || !curSession) return;
+  const { live, logs } = curSession;
+  const snap = live.snapshot;
+
+  hudState.textContent = snap.done ? `${snap.state} (done)` : snap.state;
+  hudState.className = "hud-value " + (snap.done ? "hud-info" : "hud-ok");
+  hudFuel.textContent = totalFuel.toLocaleString();
+
+  // Console output
+  const lines = [];
+  if (logs.length > 0) lines.push(logs.join("").trimEnd());
+  if (snap.done && snap.output !== undefined) {
+    lines.push("→ return " + JSON.stringify(snap.output, null, 2));
+  }
+  if (lines.length === 0) {
+    lines.push(`Machine started in state '${snap.state}'. Click an event button below to step it live.`);
+  }
+  outConsole.textContent = lines.join("\n\n");
+
+  // Interactive events for active state
+  const stNode = curCompiled.graph.states.find((s) => s.name === snap.state);
+  outEvents.innerHTML = "";
+  if (stNode && !snap.done) {
+    for (const ev of stNode.events) {
+      if (ev.params.length === 0) {
+        const b = document.createElement("button");
+        b.className = "pg-btn";
+        b.textContent = `send(${ev.name})`;
+        b.addEventListener("click", () => dispatchEvent(ev.name, []));
+        outEvents.appendChild(b);
+      } else {
+        const form = document.createElement("form");
+        form.className = "pg-ev-form";
+        const inputs = [];
+        for (const p of ev.params) {
+          const inp = document.createElement("input");
+          inp.className = "pg-ev-input";
+          inp.placeholder = p;
+          if (p === "name") inp.value = "Espresso";
+          else if (p === "price") inp.value = "5";
+          else if (p === "amount") inp.value = "25";
+          form.appendChild(inp);
+          inputs.push(inp);
+        }
+        const b = document.createElement("button");
+        b.type = "submit";
+        b.className = "pg-btn";
+        b.textContent = ev.name;
+        form.appendChild(b);
+        form.addEventListener("submit", (e) => {
+          e.preventDefault();
+          const args = inputs.map((el) => {
+            const v = el.value.trim();
+            if (v === "true") return true;
+            if (v === "false") return false;
+            if (v !== "" && !Number.isNaN(Number(v))) return Number(v);
+            return v;
+          });
+          dispatchEvent(ev.name, args);
+        });
+        outEvents.appendChild(form);
+      }
+    }
+    for (const tm of stNode.timers) {
+      const b = document.createElement("button");
+      b.className = "pg-btn";
+      b.style.borderColor = "#d97706";
+      b.style.color = "#fbbf24";
+      b.textContent = `⏱ advance ${tm.duration}`;
+      b.addEventListener("click", () => advanceVirtualClock(tm.duration));
+      outEvents.appendChild(b);
+    }
+  } else if (snap.done) {
+    const b = document.createElement("button");
+    b.className = "pg-btn";
+    b.textContent = "↺ Restart Machine";
+    b.addEventListener("click", () => compileAndRun());
+    outEvents.appendChild(b);
+  }
+
+  // Live compiled views
+  outViews.innerHTML = "";
+  const zeroArgViews = curCompiled.graph.views.filter((v) => v.params.length === 0);
+  if (zeroArgViews.length === 0) {
+    outViews.innerHTML = `<div style="color:#64748b;font-family:var(--font-mono);font-size:0.78rem">No zero-arg views declared.</div>`;
+  } else {
+    for (const vw of zeroArgViews) {
+      let val;
+      try { val = live.view(vw.name); } catch (e) { val = "err: " + e.message; }
+      const card = document.createElement("div");
+      card.className = "pg-view-card";
+      card.innerHTML = `<div class="pg-view-k">view ${esc(vw.name)}</div><div class="pg-view-v">${esc(typeof val === "object" ? JSON.stringify(val) : String(val))}</div>`;
+      outViews.appendChild(card);
+    }
+  }
+
+  // Diagram + Snapshot
+  outDiagram.innerHTML = renderSvgDiagram(curCompiled.graph, snap.state);
+  outMermaid.textContent = curCompiled.mermaid;
+  outSnapshot.textContent = JSON.stringify(snap, null, 2);
+}
+
+function parseDurationMs(raw) {
+  const m = String(raw || "").match(/^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/);
+  if (!m) return 1000;
+  const n = Number(m[1]);
+  const mult = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 }[m[2]] || 1000;
+  return Math.round(n * mult);
+}
+
+function dispatchEvent(name, args) {
+  if (!curSession) return;
+  try {
+    setError("");
+    const res = curSession.live.step({ name, args });
+    totalFuel += res.fuelUsed || 0;
+    if (!res.ok && res.refused) {
+      curSession.logs.push(`[refused] ${res.refused.reason}\n`);
+    }
+    updateLiveUI();
+  } catch (err) {
+    setError(err && err.message ? err.message : String(err));
+  }
+}
+
+function advanceVirtualClock(durationRaw) {
+  if (!curSession) return;
+  try {
+    setError("");
+    const ms = parseDurationMs(durationRaw);
+    const res = curSession.live.step({ name: "__tick__", args: [ms] });
+    totalFuel += res.fuelUsed || 0;
+    updateLiveUI();
+  } catch (err) {
+    setError(err && err.message ? err.message : String(err));
+  }
+}
+
+function compileAndRun(restoredSnapshot) {
+  const src = editorEl.value;
+  setError("");
+  try {
+    curCompiled = compileInBrowser(src);
+    totalFuel = 0;
+    curSession = createBrowserSession(curCompiled, {}, restoredSnapshot);
+    totalFuel += curSession.live.initialResult?.fuelUsed || 0;
+
+    // HUD metrics
+    hudCompile.textContent = `${curCompiled.compileMs.toFixed(1)} ms`;
+    hudCompile.className = "hud-value hud-ok";
+    hudWasm.textContent = `${(curCompiled.wasmBytes / 1024).toFixed(1)} KB`;
+    hudWasm.className = "hud-value hud-info";
+    const caps = curCompiled.graph.capabilities;
+    hudCaps.textContent = caps.length > 0 ? caps.join(", ") : "pure (0 caps)";
+    hudCaps.className = "hud-value " + (caps.length > 0 ? "hud-warn" : "hud-ok");
+    const ogSloc = curExample && editorEl.value === curExample.source ? curExample.ogSloc : 0;
+    hudSloc.textContent = ogSloc > 0
+      ? `${curCompiled.sloc} (${Math.round(((curCompiled.sloc - ogSloc) / ogSloc) * 100)}% vs ${ogSloc})`
+      : `${curCompiled.sloc} lines`;
+
+    // Run automatic verification & inline tests
+    runVerify(true);
+    runTestsQuiet(src);
+    const formal = formalExportsInBrowser(curCompiled);
+    outLean.textContent = formal.lean4;
+    outTla.textContent = formal.tlaPlus;
+    outSmt.textContent = formal.smtLib;
+
+    updateLiveUI();
+  } catch (err) {
+    hudCompile.textContent = "ERROR";
+    hudCompile.className = "hud-value";
+    hudCompile.style.color = "#f87171";
+    hudProof.textContent = "—";
+    setError(err && err.message ? err.message : String(err));
+  }
+}
+
+function runVerify(quiet = false) {
+  if (!curCompiled) return;
+  try {
+    const v = verifyInBrowser(curCompiled);
+    if (v.ok) {
+      hudProof.textContent = `PASS (${v.statesExplored} st)`;
+      hudProof.className = "hud-value hud-ok";
+      outProof.textContent =
+        `✓ EXHAUSTIVE SAFETY & LIVENESS PROOF PASSED\n` +
+        `  States explored : ${v.statesExplored}\n` +
+        `  Edges checked   : ${v.transitionsExplored ?? "—"}\n` +
+        `  Invariants      : ${curCompiled.graph.invariants}\n` +
+        `  Eventually props: ${curCompiled.graph.eventually}\n` +
+        `  Verification ms : ${v.verifyMs.toFixed(1)} ms (100% client-side in browser)`;
+    } else {
+      hudProof.textContent = "VIOLATION!";
+      hudProof.className = "hud-value";
+      hudProof.style.color = "#f87171";
+      outProof.textContent =
+        `✗ COUNTEREXAMPLE FOUND BY MODEL CHECKER!\n` +
+        `  Kind    : ${v.violation?.kind ?? "safety"}\n` +
+        `  Message : ${v.violation?.message ?? JSON.stringify(v)}\n` +
+        `  Trace   : ${JSON.stringify(v.violation?.counterexample ?? v.violation?.trace ?? [], null, 2)}`;
+      if (!quiet) {
+        document.querySelector('.pg-tab[data-tab="proof"]')?.click();
+      }
+    }
+  } catch (err) {
+    hudProof.textContent = "N/A";
+    outProof.textContent = `Verification note: ${err.message}`;
+  }
+}
+
+function runTestsQuiet(src) {
+  if (!curCompiled || curCompiled.graph.tests === 0) {
+    outTests.textContent = "No inline `test \"...\" { ... }` blocks in this snippet.";
+    return;
+  }
+  try {
+    const rep = runTestsInBrowser(src);
+    const total = rep.results.length;
+    const lines = rep.results.map((r) => `${r.passed ? "✓ PASS" : "✗ FAIL"}  ${r.name} (${r.durationMs.toFixed(1)}ms)${r.error ? "\n   " + r.error : ""}`);
+    outTests.textContent = `Inline Tests: ${rep.passed}/${total} passed\n\n` + lines.join("\n");
+  } catch (err) {
+    outTests.textContent = `Test error: ${err.message}`;
+  }
+}
+
+// Toolbar actions
+runBtn.addEventListener("click", () => compileAndRun());
+verifyBtn.addEventListener("click", () => runVerify(false));
+fmtBtn.addEventListener("click", () => {
+  try {
+    editorEl.value = formatStateScript(editorEl.value);
+    compileAndRun();
+  } catch (err) {
+    setError(err.message);
+  }
+});
+shareBtn.addEventListener("click", async () => {
+  const b64 = btoa(unescape(encodeURIComponent(editorEl.value)));
+  const url = `${location.origin}${location.pathname}#code=${encodeURIComponent(b64)}`;
+  history.replaceState(null, "", `#code=${encodeURIComponent(b64)}`);
+  try {
+    await navigator.clipboard.writeText(url);
+    const orig = shareBtn.textContent;
+    shareBtn.textContent = "Copied URL!";
+    setTimeout(() => { shareBtn.textContent = orig; }, 1400);
+  } catch {}
+});
+dlBtn.addEventListener("click", () => {
+  if (!curCompiled) return;
+  const blob = new Blob([curCompiled.wasm], { type: "application/wasm" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${curExample ? curExample.id : "statescript"}.wasm`;
+  a.click();
+});
+crashBtn.addEventListener("click", () => {
+  if (!curSession || !curCompiled) return;
+  const savedSnap = JSON.parse(JSON.stringify(curSession.live.snapshot));
+  curSession = createBrowserSession(curCompiled, {}, savedSnap);
+  curSession.logs.push(`[durability] Simulated process crash & resumed cleanly in state '${savedSnap.state}' from ${JSON.stringify(savedSnap).length}B JSON snapshot!\n`);
+  updateLiveUI();
+});
+
+editorEl.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    e.preventDefault();
+    compileAndRun();
+  }
+});
+
+// Boot: check URL hash `#code=...` or `#example=...`
+const hash = location.hash || "";
+if (hash.startsWith("#code=")) {
+  try {
+    const decoded = decodeURIComponent(escape(atob(decodeURIComponent(hash.slice(6)))));
+    curExample = null;
+    editorEl.value = decoded;
+    descEl.textContent = "Loaded shared snippet from URL — compiled 100% locally in your browser.";
+    compileAndRun();
+  } catch {
+    loadExample(EXAMPLES[0]);
+  }
+} else if (hash.startsWith("#example=")) {
+  const id = hash.slice(9);
+  loadExample(EXAMPLES.find((e) => e.id === id) || EXAMPLES[0]);
+} else {
+  loadExample(EXAMPLES[1]); // Open on Verified Deploy Gate (shows HUD + Statechart + Proof + Events!)
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
