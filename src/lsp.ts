@@ -157,7 +157,7 @@ const CORE_KEYWORDS = [
   "use", "policy", "under", "state", "final", "on", "after", "every", "entry", "exit",
   "var", "input", "secret", "view", "fn", "trait", "has", "contract", "run", "parallel", "race",
   "machine", "protocol", "flow", "frame", "grammar", "accepts", "emits", "emit", "postpone",
-  "repeat", "until", "retry", "transact", "sandbox", "defer", "errdefer", "commit", "rollback",
+  "repeat", "until", "retry", "transact", "sandbox", "defer", "unwind", "errdefer", "commit", "rollback",
   "invariant", "ensure", "eventually", "migrate", "version", "match", "if", "else", "for", "try", "return", "test", "assert", "start",
 ];
 

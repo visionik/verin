@@ -20,19 +20,20 @@ txFail = transact {
   balance -= 40
   fs.write("config.txt", "v2-dirty")
   fs.write("temp.txt", "should-be-deleted")
-  errdefer pty.write("saga:undo-payment;")
+  unwind pty.write("saga:undo-payment;")
   defer pty.write("cleanup:always;")
   fs.edit("config.txt", "NON_EXISTENT_PATTERN", "x")?
-  // Unreached defer after failure MUST NOT run:
+  // Unreached unwind/errdefer after failure MUST NOT run:
   errdefer pty.write("UNREACHED;")
   "never"
 }
 
-// 1b. Succeeding transaction commits state & FS and runs defer (but NOT errdefer)
+// 1b. Succeeding transaction commits state & FS and runs defer (but NOT unwind/errdefer)
 txOk = transact {
   balance -= 25
   fs.write("config.txt", "v2-committed")
-  errdefer pty.write("SHOULD_NOT_RUN;")
+  unwind pty.write("SHOULD_NOT_RUN;")
+  errdefer pty.write("SHOULD_NOT_RUN_ALIAS;")
   defer pty.write("ok:cleanup;")
   "done-ok"
 }

@@ -193,7 +193,7 @@ Every StateScript file compiles to a state machine:
 - **`?` operator:** Propagates errors to the enclosing `transact` (triggering rollback) or state `on error(e)` handler.
 - **`transact { ... }`:** Commits filesystem/state mutations on normal exit; rolls back on `rollback` or unhandled `?` error.
 - **`sandbox { ... }`:** Isolated copy-on-write execution; **discards by default** unless `commit` is explicitly executed.
-- **`defer { ... }` / `errdefer { ... }`:** Scope-exit cleanup (`errdefer` runs only on error/rollback—enables concise Saga compensation for external APIs).
+- **`defer { ... }` / `unwind { ... }` (alias `errdefer`):** Scope-exit cleanup (`defer` runs unconditionally like `finally`; `unwind` runs only on error, `rollback`, or uncommitted `sandbox` discard—enables concise Saga compensation for external APIs).
 - **`within { time, fuel, calls, cost } { ... }`:** Hard host-enforced resource and cost budgets.
 - **`secret name = host.secret("KEY")`:** Opaque, non-inspectable credential handle.
 - **`grammar Name : abnf|ebnf [{ max_bytes }] <<<...>>>`:** Unified comptime streaming parser supporting both RFC 5234 ABNF and PEG-style EBNF.
@@ -242,7 +242,7 @@ repeat_stmt     = "repeat" ( block | [ "(" [ args ] ")" ] )
                   { "until" expr | "after" duration | "backoff" number [ "x" ] | "cap" duration | "jitter" ( number "%" | duration ) | "max" expr [ transition_stmt | block ] | "else" ( transition_stmt | block ) } ;
 if_stmt         = "if" expr block { "else" "if" expr block } [ "else" block ] ;
 for_stmt        = "for" ident "in" expr block ;
-defer_stmt      = ( "defer" | "errdefer" ) ( block | stmt ) ;
+defer_stmt      = ( "defer" | "unwind" | "errdefer" ) ( block | stmt ) ;
 return_stmt     = "return" [ expr ] ;
 emit_stmt       = "emit" ident [ "(" [ args ] ")" ] ;
 block           = "{" { stmt sep } [ expr ] "}" ;

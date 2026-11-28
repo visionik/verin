@@ -1569,7 +1569,7 @@ const PLAYGROUND_HTML = `<!doctype html>
             "contract","view","machine","protocol","flow","state","final","entry","exit",
             "on","after","every","run","parallel","race","repeat","until","retry","match","if","else","for",
             "in","while","fn","return","emit","emits","accepts","fail","try","postpone",
-            "transact","sandbox","commit","rollback","errdefer","migrate","from",
+            "transact","sandbox","commit","rollback","unwind","errdefer","migrate","from",
             "invariant","ensure","eventually","flag","grammar","frame","test","assert",
             "feeds","gates","informs","triggers","cancels","true","false","null"
           ],

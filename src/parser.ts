@@ -1483,8 +1483,14 @@ class Parser {
       return { kind: "postpone", span: t.span };
     }
 
-    if (this.isKeyword("defer") || this.isKeyword("errdefer")) {
-      const onErrorOnly = this.advance().value === "errdefer";
+    if (
+      this.isKeyword("defer") ||
+      this.isKeyword("errdefer") ||
+      (this.isKeyword("unwind") &&
+        !["=", "+=", "-=", "(", ".", "["].includes(this.peek(1).kind))
+    ) {
+      const kw = this.advance().value;
+      const onErrorOnly = kw === "unwind" || kw === "errdefer";
       const body = this.check("{") ? this.parseBlock() : [this.parseStmt()];
       return { kind: "defer", onErrorOnly, body, span: t.span };
     }
@@ -2103,15 +2109,13 @@ class Parser {
       }
       let body: Stmt[];
       const isTargetMatch = getTargetMatchKind(subject) !== null;
-      if (isTargetMatch && (this.check("->") || this.check("=>"))) {
-        this.advance();
-        this.skipNewlines();
-        if (this.check("{") && !this.isRecordAhead()) {
-          body = this.parseBlock();
-        } else {
-          body = [this.parseStmt()];
-        }
-      } else if (this.check("->")) {
+      if (isTargetMatch && this.check("->")) {
+        throw new ParseError(
+          "Use '=>' for match arms; '->' is reserved for state transitions",
+          this.peek().span,
+        );
+      }
+      if (this.check("->")) {
         const target = this.parseTransitionTarget();
         body = [{ kind: "transition", target, span: target.span }];
       } else {

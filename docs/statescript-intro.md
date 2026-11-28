@@ -26,7 +26,7 @@ Many real-world workflows—software deployments, customer onboarding, billing r
 
 Most durable workflow engines (such as Temporal) achieve this by **replaying** your code from line one every time a process wakes up, re-feeding past results from a history log. The catch is fragility: if you edit your code while a workflow is paused, replaying the old history against the new code can trigger non-determinism errors.
 
-StateScript avoids replay altogether by modeling workflows as **statecharts**—explicit, named states (`testing`, `review`, `deploying`) connected by clear transitions, timers, parallel branches, and built-in retry schedules. Because all active state lives in explicit variables rather than a hidden call stack, pausing a workflow simply saves a tiny, human-readable **JSON snapshot**. You can inspect live workflows safely through read-only **`view`s**, upgrade in-flight workflows cleanly using explicit version migration rules (`migrate from vN`), and wrap multi-step work in **`transact`** blocks with **`errdefer`** cleanup hooks so that if step three fails, both your local state and earlier external side effects (like a cloud resource you just created) are rolled back automatically.
+StateScript avoids replay altogether by modeling workflows as **statecharts**—explicit, named states (`testing`, `review`, `deploying`) connected by clear transitions, timers, parallel branches, and built-in retry schedules. Because all active state lives in explicit variables rather than a hidden call stack, pausing a workflow simply saves a tiny, human-readable **JSON snapshot**. You can inspect live workflows safely through read-only **`view`s**, upgrade in-flight workflows cleanly using explicit version migration rules (`migrate from vN`), and wrap multi-step work in **`transact`** blocks with **`unwind`** cleanup hooks so that if step three fails, both your local state and earlier external side effects (like a cloud resource you just created) are rolled back automatically.
 
 ```mermaid
 stateDiagram-v2
@@ -38,7 +38,7 @@ stateDiagram-v2
   review --> aborted : "on reject"
   review --> timedOut : "after 24h"
   deploying --> done : "transact commits"
-  deploying --> aborted : "failure triggers errdefer + rollback"
+  deploying --> aborted : "failure triggers unwind + rollback"
   done --> [*]
   aborted --> [*]
   timedOut --> [*]
@@ -101,8 +101,8 @@ Uniquely, StateScript includes its own zero-dependency WAT translator that compi
 
 ```mermaid
 flowchart TD
-  mt["match target (Pruned at Compile Time — 0 Runtime Cost)"] --> arm1["wasm.simd | llvm -> unsafe wasm (v128 SIMD Kernel)"]
-  mt --> arm2["_ -> Portable StateScript Fallback (Mandatory)"]
+  mt["match target (Pruned at Compile Time — 0 Runtime Cost)"] --> arm1["wasm.simd | llvm => unsafe wasm (v128 SIMD Kernel)"]
+  mt --> arm2["_ => Portable StateScript Fallback (Mandatory)"]
   arm1 --> wsimd["WebAssembly Binary (WASM v128 SIMD + Manifest: unsafe.wasm)"]
   arm1 --> lsimd["LLVM Native IR (16x i8 / 4x i32 Hardware Vectors)"]
   arm2 --> formal["Lean 4 / TLA+ / Z3 Formal Models (Always Verify Portable Arm)"]
@@ -151,7 +151,7 @@ flowchart LR
 Every snippet below is valid, compilable StateScript demonstrating one of the sections above.
 
 ### Example 1 — Durable Statechart, Transactional Rollback, & Formal Verification
-Pauses cleanly at `review` as a JSON snapshot, rolls back external reservations with `errdefer` if deployment fails, and proves both safety (`invariant`) and termination (`eventually`) on the compiled `.wasm` binary:
+Pauses cleanly at `review` as a JSON snapshot, rolls back external reservations with `unwind` if deployment fails, and proves both safety (`invariant`) and termination (`eventually`) on the compiled `.wasm` binary:
 
 ```st
 // Explicit capability manifest: this workflow may touch fs, shell, and HTTP.
@@ -190,10 +190,10 @@ state review {
 }
 
 state deploying {
-  // Atomic transaction: if any `?` step fails, `errdefer` undoes earlier side effects.
+  // Atomic transaction: if any `?` step fails, `unwind` undoes earlier side effects.
   out = transact {
     slot = web.post("https://deploy.example.com/slots", { sha: sha })?
-    errdefer web.delete("https://deploy.example.com/slots/" + slot.json.id)
+    unwind web.delete("https://deploy.example.com/slots/" + slot.json.id)
     fs.write(".deploy-sha", sha)
     $`./scripts/deploy.sh $sha`?  // `$sha` is passed as a single safe argv token
     "shipped"
@@ -293,7 +293,7 @@ fn hamming_distance(a: u32, b: u32): i32 {
 // strips out unused branches (0 runtime cost), and keeps `_` for portability & proofs.
 fn find_byte(buf: bytes, needle: u8): i32 {
   match target {
-    wasm.simd | llvm -> unsafe wasm {
+    wasm.simd | llvm => unsafe wasm {
       (local $i i32)
       (local $v_needle v128)      // 16-byte SIMD vector register
       (local $mask i32)
@@ -360,7 +360,7 @@ fn find_byte(buf: bytes, needle: u8): i32 {
     }
 
     // Mandatory portable fallback (also the canonical body verified by Lean 4 / TLA+ / Z3)
-    _ -> {
+    _ => {
       for i in 0..buf.len {
         if buf[i] == needle { return i }
       }

@@ -43,7 +43,7 @@ state review(report) {
 state deploying {
   transact {
     rel = web.post("https://deploy.acme.dev/releases", { sha }, { auth: deploy_key })?
-    errdefer web.delete("https://deploy.acme.dev/releases/" + rel.id, { auth: deploy_key })
+    unwind web.delete("https://deploy.acme.dev/releases/" + rel.id, { auth: deploy_key })
 
     fs.edit("RELEASE.md",
       <<<old

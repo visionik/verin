@@ -100,10 +100,9 @@
 
 ## TODO / Backlog
 
-- [ ] **Standardize `match target` on `=>` (Option 1 — reserve `->` strictly for state transitions):**
-  - Remove the `->` arm alias in `match target` (`src/parser.ts`), keeping `=>` as the sole arm separator across all `match` value/block arms so **`->` always means a state transition** and **`=>` always means a match arm**.
-  - Emit a clear parser error with a fix hint if someone writes `->` for a value/block arm in `match target` (`"Use '=>' for match arms; '->' is reserved for state transitions"`).
-  - Update `test/v06-target-and-wasm.test.ts`, `docs/v0.6-targets-and-inline-wasm.md`, and `docs/statescript-intro.md` to use `=>` in `match target`.
+- [x] **Standardize `match target` on `=>` (Option 1 — reserve `->` strictly for state transitions) + `unwind` keyword (alias `errdefer`):**
+  - Removed the `->` arm alias in `match target` (`src/parser.ts`), keeping `=>` as the sole arm separator across all `match` value/block arms with a clear parser error if `->` is used (`"Use '=>' for match arms; '->' is reserved for state transitions"`).
+  - Added `unwind` as the primary keyword for non-committed scope-exit compensation (errors, `rollback`, and uncommitted `sandbox` discard) while retaining `errdefer` as an accepted alias.
 
 - [ ] **v0.7 Architecture Decision — Single C11 Runtime (`statescript_rt.c` + `statescript_s2_rt.inc`) + 64-bit NaN-boxed `SsVal` (`i64`) in `src/wasm-emit.ts`:**
   - **Decision:** Use the single zero-dependency C11 runtime compiled to **both** native targets (via Clang ThinLTO) **and** precompiled `runtime/statescript_rt.wasm` (`206 KB`, built via `scripts/build-wasm-rt.sh`) instead of hand-writing a separate pure-WASM stdlib/crypto runtime or duplicating runtime logic in TypeScript (`host.ts` / `s2-stdlib.ts`).

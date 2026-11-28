@@ -148,17 +148,17 @@ test("2. Compile-time 'match target' resolves with zero runtime overhead on WASM
   const src = `
 fn backend_id(): i32 {
   match target {
-    wasm.simd                -> 101
-    llvm.x86_64 | llvm.arm64 -> 202
-    _                        -> 303
+    wasm.simd                => 101
+    llvm.x86_64 | llvm.arm64 => 202
+    _                        => 303
   }
 }
 
 fn os_label(): str {
   match target.os {
-    "linux" | "darwin" -> "unix"
-    "windows"          -> "win"
-    _                  -> "portable"
+    "linux" | "darwin" => "unix"
+    "windows"          => "win"
+    _                  => "portable"
   }
 }
 
@@ -193,14 +193,30 @@ final state done(v)
       compile(`
 fn bad(): i32 {
   match target {
-    wasm -> 1
-    llvm -> 2
+    wasm => 1
+    llvm => 2
   }
 }
 state ready { on go() -> done() }
 final state done
 `),
     /requires a portable fallback '_' arm/,
+  );
+
+  // '->' is reserved for state transitions; match target arms MUST use '=>'!
+  assert.throws(
+    () =>
+      compile(`
+fn bad_arrow(): i32 {
+  match target {
+    wasm -> 1
+    _    -> 2
+  }
+}
+state ready { on go() -> done() }
+final state done
+`),
+    /Use '=>' for match arms; '->' is reserved for state transitions/,
   );
 });
 
@@ -290,7 +306,7 @@ use unsafe.wasm
 
 fn find_byte(buf: bytes, needle: u8): i32 {
   match target {
-    wasm.simd | llvm -> unsafe wasm {
+    wasm.simd | llvm => unsafe wasm {
       (local $i i32)
       (local $v_needle v128)
       (local $mask i32)
@@ -356,7 +372,7 @@ fn find_byte(buf: bytes, needle: u8): i32 {
       )
       i32.const -1
     }
-    _ -> {
+    _ => {
       for i in 0..buf.len {
         if buf[i] == needle { return i }
       }
