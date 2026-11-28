@@ -958,13 +958,17 @@ transact {
     <h2 class="section-title">Zero runtime dependencies. One CLI. WASM or Native.</h2>
     <p class="section-lead">Requires Node 22+ (zero npm runtime packages). Add Clang/LLVM only if you want standalone native binaries.</p>
     <div class="install-box">
-      <code>git clone https://github.com/visionik/verin &amp;&amp; cd verin &amp;&amp; node src/cli.ts verify examples/11-verified-deploy.verin</code>
-      <button class="btn btn-sm" type="button" data-copy="git clone https://github.com/visionik/verin && cd verin && node src/cli.ts verify examples/11-verified-deploy.verin">Copy</button>
+      <code>npm i -g verin-lang &amp;&amp; verin skill</code>
+      <button class="btn btn-sm" type="button" data-copy="npm i -g verin-lang && verin skill">Copy</button>
     </div>
+    <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
+      Or run without installing: <code>npx verin-lang mcp --http --port 3100 --caps fs:ro,pty</code> &middot; <a href="https://www.npmjs.com/package/verin-lang" target="_blank" rel="noopener">npm: verin-lang ↗</a>
+    </p>
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:1.25rem">
       <a class="btn btn-primary" href="/playground">Try in Browser Playground &rarr;</a>
-      <a class="btn" href="/docs#intro">Read Introduction</a>
-      <a class="btn" href="/docs#agent-primer">AI Agent Primer (SKILL.md)</a>
+      <a class="btn" href="/docs/intro">Read Introduction</a>
+      <a class="btn" href="/faq">Read FAQ</a>
+      <a class="btn" href="/docs/agent-primer">AI Agent Primer (SKILL.md)</a>
     </div>
   </div>
 </section>

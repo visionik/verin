@@ -116,14 +116,25 @@ Think of Verin as a **verifiable, durable, sandboxed layer** that embeds cleanly
 ## CLI Quickstart (Zero Runtime Dependencies, Node 22+)
 
 ```bash
+# Install globally from npm (provides the `verin` CLI) — or run via `npx verin-lang ...`
+npm i -g verin-lang
+
+# Print the <1,500-token AI Agent Primer
+verin skill
+
+# Start the Verin MCP Code-Mode Sandbox (Streamable HTTP or stdio for Claude Code / Cursor / Codex)
+verin mcp --http --port 3100 --root . --caps fs:ro,pty --fuel 100000
+verin mcp --stdio --root . --caps fs:ro,pty
+```
+
+Or clone the repository to run the full 141-test suite and 208-library corpus:
+
+```bash
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 136-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, verify, website)
+# Run the full 141-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, website)
 npm test
-
-# Print the <1,500-token AI Agent Primer
-node src/cli.ts skill
 
 # Exhaustive BFS model checking & Lean 4 / TLA+ / Z3 export
 node src/cli.ts verify examples/11-verified-deploy.verin
@@ -147,6 +158,21 @@ node src/cli.ts lsp
 # Serve a Verin HTTP/2 + HTTP/1.1 WASM server locally
 node src/cli.ts serve website/server.verin --root website/dist --port 8080 --verify
 ```
+
+### MCP Client Config (Claude Code / Cursor / Codex / Antigravity)
+
+```json
+{
+  "mcpServers": {
+    "verin": {
+      "command": "npx",
+      "args": ["-y", "verin-lang", "mcp", "--stdio", "--root", ".", "--caps", "fs:ro,pty"]
+    }
+  }
+}
+```
+
+Exposes `verin_run` (sandboxed `.verin -> .wasm` execution under strict capabilities & fuel limits), `verin_verify` (BFS model checking + Lean 4/TLA+/Z3 export), `verin_check`, and `verin_skill`.
 
 *(Clang/LLVM is optional and only required for `--target native` builds. Everything else runs on Node 22+ with zero npm runtime packages.)*
 

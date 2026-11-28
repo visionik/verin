@@ -229,7 +229,8 @@ To keep human review fast even for engineers who have never written Verin before
 ### What is Verin's maturity today? Is it ready for production?
 
 Verin is **pre-1.0** and actively evolving, so you should evaluate it accordingly (ideal for internal tooling, sandboxed agent pipelines, protocol prototypes, and isolated workflows before committing mission-critical core systems). Today it ships with:
-- **136/136 passing tests** covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, FFI bindgen, verification, and inline WASM SIMD.
+- **141/141 passing tests** (verified in GitHub Actions CI with Clang/LLVM and Z3 SMT-LIB2 solver checks) covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, FFI bindgen, MCP Code-Mode Sandbox, verification, and inline WASM SIMD.
+- **Instant install via npm:** `npm i -g verin-lang` (or `npx verin-lang`) on Node 22+ with zero third-party runtime dependencies.
 - **208 parity-tested open-source library ports** with side-by-side source and 3-way benchmarks on the [208-Port Corpus](/corpus) page.
 - **Live dogfooding:** This website (`verin-lang.org`) is served in production by a verified Verin HTTP/2 + HTTP/1.1 WebAssembly server ([website/server.verin](https://github.com/visionik/verin/blob/main/website/server.verin) + [website/lib/http2.verin](https://github.com/visionik/verin/blob/main/website/lib/http2.verin)) running under `caps(fs: "ro")`, with live telemetry at [/stats](/stats).
 - **Zero-install evaluation:** Try compiling, stepping, crashing/restoring, and verifying directly in your browser in the [Interactive Playground](/playground).
