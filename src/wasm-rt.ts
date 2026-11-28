@@ -261,14 +261,24 @@ export function createWasmRtMachine(
 
   const rtMod = getPrecompiledRuntimeWasmModule();
   const reCache = new Map<string, RegExp>();
+  const portCache = new Map<number, string>();
+  const staticStrCache = new Map<number, string>();
   let memRef: WebAssembly.Memory | null = null;
   let u8Ref: Uint8Array | null = null;
+  let u32Ref: Uint32Array | null = null;
+  let i32Ref: Int32Array | null = null;
+  let f64Ref: Float64Array | null = null;
   let dvRef: DataView | null = null;
+  let nodeBufRef: Buffer | null = null;
   const syncMemViews = () => {
     const buf = memRef!.buffer;
     if (!u8Ref || u8Ref.buffer !== buf) {
       u8Ref = new Uint8Array(buf);
+      u32Ref = new Uint32Array(buf);
+      i32Ref = new Int32Array(buf);
+      f64Ref = new Float64Array(buf);
       dvRef = new DataView(buf);
+      nodeBufRef = typeof Buffer !== "undefined" ? Buffer.from(buf) : null;
     }
   };
   const getU8 = (): Uint8Array => {
@@ -335,25 +345,199 @@ export function createWasmRtMachine(
   // Pass fast_mode=1 so WASM doesn't unreachable-trap on invariants; JS invokes ss_machine_check_invariants and throws InvariantViolationError cleanly!
   const mPtr: number = modExp.ss_machine_new(fuelLimit, 1);
 
-  // Scratch arg array (8 x u64 = 64 bytes) & bump string scratch buffer in WASM memory
+  // Scratch arg array (8 x u64 = 64 bytes) & 128 KB bump scratch buffer in WASM memory
   const argBufPtr: number = rtExp.ss_wasm_alloc_bytes(64);
-  let strBufPtr: number = rtExp.ss_wasm_alloc_bytes(65536);
-  let strBufCap = 65536;
+  let strBufPtr: number = rtExp.ss_wasm_alloc_bytes(131072);
+  let strBufCap = 131072;
   let strCursor = 0;
 
-  const ensureStrBuf = (need: number) => {
+  const allocScratch = (bytes: number): number => {
+    const aligned = (bytes + 7) & ~7;
+    if (strCursor + aligned > strBufCap) {
+      if (strCursor === 0) {
+        rtExp.ss_wasm_free_bytes(strBufPtr);
+        strBufCap = Math.max(aligned, strBufCap * 2);
+        strBufPtr = rtExp.ss_wasm_alloc_bytes(strBufCap);
+      } else {
+        return -1;
+      }
+    }
+    const ptr = strBufPtr + strCursor;
+    strCursor += aligned;
+    return ptr;
+  };
+
+  const fnv1aBytes = (u8: Uint8Array, ptr: number, len: number): number => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < len; i++) {
+      h ^= u8[ptr + i];
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  };
+
+  // Zero-WASM-call string writer into bump scratch buffer (returns aligned SsStr* ptr or -1 if full).
+  const writeStrToScratch = (val: string, computeHash: boolean): number => {
+    const n = val.length;
+    const maxBytes = n * 3 + 1;
+    const need = (24 + maxBytes + 7) & ~7;
     if (strCursor + need > strBufCap) {
-      // Only resize when strCursor === 0 (never mid-call so earlier arg pointers stay valid)
       if (strCursor === 0) {
         rtExp.ss_wasm_free_bytes(strBufPtr);
         strBufCap = Math.max(need, strBufCap * 2);
         strBufPtr = rtExp.ss_wasm_alloc_bytes(strBufCap);
       } else {
-        // Fallback: allocate in runtime arena directly via ss_wasm_alloc_bytes
         return -1;
       }
     }
-    return strBufPtr + strCursor;
+    const base = strBufPtr + strCursor;
+    const dataPtr = base + 24;
+    const u8 = getU8();
+    let byteLen = n;
+    let ascii = true;
+    if (n <= 256) {
+      for (let i = 0; i < n; i++) {
+        const c = val.charCodeAt(i);
+        if (c > 127) { ascii = false; break; }
+        u8[dataPtr + i] = c;
+      }
+      if (!ascii) {
+        if (nodeBufRef) {
+          byteLen = nodeBufRef.write(val, dataPtr, maxBytes, "utf8");
+        } else {
+          const enc = utf8Enc.encode(val);
+          byteLen = enc.length;
+          u8.set(enc, dataPtr);
+        }
+      }
+    } else if (nodeBufRef) {
+      byteLen = nodeBufRef.write(val, dataPtr, maxBytes, "utf8");
+      ascii = byteLen === n;
+    } else {
+      const enc = utf8Enc.encode(val);
+      byteLen = enc.length;
+      ascii = byteLen === n;
+      u8.set(enc, dataPtr);
+    }
+    u8[dataPtr + byteLen] = 0;
+    const u32 = u32Ref!;
+    const bi = base >>> 2;
+    u32[bi + 0] = 1;                                                      // rc = 1
+    u32[bi + 1] = byteLen;                                                // len
+    u32[bi + 2] = ascii ? 3 : 2;                                          // SS_STR_ARENA | (ascii ? SS_STR_ASCII : 0)
+    u32[bi + 3] = computeHash ? fnv1aBytes(u8, dataPtr, byteLen) : 0;     // hash
+    u32[bi + 4] = dataPtr;                                                // ptr
+    strCursor = (base - strBufPtr) + ((24 + byteLen + 1 + 7) & ~7);
+    return base;
+  };
+
+  // Zero-WASM-call, zero-BigInt, zero-JSON SsVal writer directly to 8-byte aligned linear memory offset `off`.
+  const writeValAt = (val: unknown, off: number): void => {
+    syncMemViews();
+    const u32 = u32Ref!;
+    const oi = off >>> 2;
+    if (typeof val === "number") {
+      if ((off & 7) === 0) f64Ref![off >>> 3] = val;
+      else dvRef!.setFloat64(off, val, true);
+      return;
+    }
+    if (val === null || val === undefined) {
+      u32[oi] = 0;
+      u32[oi + 1] = 0xfff80000;
+      return;
+    }
+    if (typeof val === "boolean") {
+      u32[oi] = val ? 1 : 0;
+      u32[oi + 1] = 0xfff90000;
+      return;
+    }
+    if (typeof val === "string") {
+      const sPtr = writeStrToScratch(val, false);
+      if (sPtr >= 0) {
+        const u32b = u32Ref!;
+        u32b[oi] = sPtr;
+        u32b[oi + 1] = 0xfffa0000;
+        return;
+      }
+      const bv = boxViewValFallback(val);
+      getDV().setBigUint64(off, bv, true);
+      return;
+    }
+    if (Array.isArray(val)) {
+      const len = val.length;
+      const savedCursor = strCursor;
+      const hdr = allocScratch(24);
+      const itemsPtr = hdr >= 0 ? (len > 0 ? allocScratch(len * 8) : 0) : -1;
+      if (hdr >= 0 && (len === 0 || itemsPtr >= 0)) {
+        syncMemViews();
+        const u32b = u32Ref!;
+        const f64b = f64Ref!;
+        const hi = hdr >>> 2;
+        u32b[hi + 0] = 2;        // rc = 2 (immutable view in scratch; CoW on mutation)
+        u32b[hi + 1] = len;      // len
+        u32b[hi + 2] = len;      // cap
+        u32b[hi + 3] = 2;        // flags = SS_STR_ARENA
+        u32b[hi + 4] = itemsPtr; // items
+        const aligned8 = (itemsPtr & 7) === 0;
+        const baseF64 = itemsPtr >>> 3;
+        const dvB = dvRef!;
+        for (let i = 0; i < len; i++) {
+          const el = val[i];
+          if (typeof el === "number") {
+            if (aligned8) f64b[baseF64 + i] = el;
+            else dvB.setFloat64(itemsPtr + i * 8, el, true);
+          } else {
+            writeValAt(el, itemsPtr + i * 8);
+          }
+        }
+        syncMemViews();
+        u32Ref![oi] = hdr;
+        u32Ref![oi + 1] = 0xfffb0000;
+        return;
+      }
+      strCursor = savedCursor;
+    } else if (typeof val === "object" && !(val instanceof Uint8Array)) {
+      const obj = val as Record<string, unknown>;
+      const keys = Object.keys(obj);
+      const len = keys.length;
+      if (len <= 7) {
+        const savedCursor = strCursor;
+        const hdr = allocScratch(24);
+        const entriesPtr = hdr >= 0 ? (len > 0 ? allocScratch(len * 24) : 0) : -1;
+        if (hdr >= 0 && (len === 0 || entriesPtr >= 0)) {
+          let ok = true;
+          for (let i = 0; i < len; i++) {
+            const k = keys[i];
+            const kPtr = writeStrToScratch(k, true);
+            if (kPtr < 0) { ok = false; break; }
+            const ep = entriesPtr + i * 24;
+            const u32b = u32Ref!;
+            const ei = ep >>> 2;
+            u32b[ei + 0] = kPtr;                  // key
+            u32b[ei + 4] = u32b[(kPtr >>> 2) + 3];// hash
+            u8Ref![ep + 20] = 1;                  // state = occupied
+            writeValAt(obj[k], ep + 8);
+          }
+          if (ok) {
+            syncMemViews();
+            const u32c = u32Ref!;
+            const hi = hdr >>> 2;
+            u32c[hi + 0] = 2;          // rc = 2
+            u32c[hi + 1] = len;        // len
+            u32c[hi + 2] = len;        // used
+            u32c[hi + 3] = len;        // cap
+            u32c[hi + 4] = 2 | 8;      // SS_STR_ARENA | SS_REC_FLAT
+            u32c[hi + 5] = entriesPtr; // entries
+            u32c[oi] = hdr;
+            u32c[oi + 1] = 0xfffc0000;
+            return;
+          }
+        }
+        strCursor = savedCursor;
+      }
+    }
+    const bv = boxViewValFallback(val);
+    getDV().setBigUint64(off, bv, true);
   };
 
   const boxF64 = (d: number): bigint => {
@@ -366,48 +550,15 @@ export function createWasmRtMachine(
     return f64Scratch[0];
   };
 
-  // Zero-WASM-call string boxer for view() calls: writes 24-byte aligned SsStr header + UTF-8 bytes directly in linear memory!
-  // Uses SS_STR_ARENA (2) so ss_promote copies if ever promoted, and resets via strCursor = 0 on next call.
-  const boxViewVal = (val: unknown): bigint => {
-    if (val === null || val === undefined) return SS_NULL;
-    if (typeof val === "boolean") return val ? SS_TRUE : SS_FALSE;
-    if (typeof val === "number") return boxF64(val);
+  const boxViewValFallback = (val: unknown): bigint => {
     if (typeof val === "string") {
-      const n = val.length;
-      const maxBytes = n * 3 + 1;
-      const base = ensureStrBuf(24 + maxBytes);
-      if (base < 0) {
-        const enc = utf8Enc.encode(val);
-        const p: number = rtExp.ss_wasm_alloc_bytes(enc.length + 1);
-        getU8().set(enc, p);
-        getU8()[p + enc.length] = 0;
-        const sv = rtExp.ss_wasm_make_str(mPtr, p, enc.length) as bigint;
-        rtExp.ss_wasm_free_bytes(p);
-        return sv;
-      }
-      const dataPtr = base + 24;
-      const u8 = getU8();
-      let byteLen = n;
-      let ascii = true;
-      for (let i = 0; i < n; i++) {
-        const c = val.charCodeAt(i);
-        if (c > 127) { ascii = false; break; }
-        u8[dataPtr + i] = c;
-      }
-      if (!ascii) {
-        const enc = utf8Enc.encode(val);
-        byteLen = enc.length;
-        u8.set(enc, dataPtr);
-      }
-      u8[dataPtr + byteLen] = 0;
-      const dv = getDV();
-      dv.setUint32(base + 0, 1, true);                      // rc = 1
-      dv.setUint32(base + 4, byteLen, true);                // len
-      dv.setUint32(base + 8, ascii ? 3 : 2, true);          // flags = SS_STR_ARENA | (ascii ? SS_STR_ASCII : 0)
-      dv.setUint32(base + 12, 0, true);                     // hash = 0 (lazy)
-      dv.setUint32(base + 16, dataPtr, true);               // ptr
-      strCursor = (base - strBufPtr) + ((24 + byteLen + 1 + 7) & ~7);
-      return SS_TAG_STR | BigInt(base);
+      const enc = utf8Enc.encode(val);
+      const p: number = rtExp.ss_wasm_alloc_bytes(enc.length + 1);
+      getU8().set(enc, p);
+      getU8()[p + enc.length] = 0;
+      const sv = rtExp.ss_wasm_make_str(mPtr, p, enc.length) as bigint;
+      rtExp.ss_wasm_free_bytes(p);
+      return sv;
     }
     if (val instanceof Uint8Array) {
       const tb = rtExp.ss_tbuf_new(mPtr, 0, val.length, val.length > 8 ? val.length : 8, 0, SS_NULL) as bigint;
@@ -415,24 +566,36 @@ export function createWasmRtMachine(
       getU8().set(val, ptr);
       return tb;
     }
-    // Arrays / plain records: decode via JSON inside WASM once on entry
     const json = JSON.stringify(val);
     const enc = utf8Enc.encode(json);
-    const base = ensureStrBuf(24 + enc.length + 1);
+    const base = allocScratch(24 + enc.length + 1);
     const dataPtr = base >= 0 ? base + 24 : rtExp.ss_wasm_alloc_bytes(enc.length + 1);
     getU8().set(enc, dataPtr);
     getU8()[dataPtr + enc.length] = 0;
-    if (base >= 0) strCursor = (base - strBufPtr) + ((24 + enc.length + 1 + 7) & ~7);
     const jsStr = rtExp.ss_str_lit(mPtr, dataPtr, enc.length) as bigint;
     const dec = rtExp.ss_json_decode(mPtr, jsStr) as bigint;
     if (base < 0) rtExp.ss_wasm_free_bytes(dataPtr);
     return dec;
   };
 
-  // Durable-safe boxer for step() & inputs:
-  // Strings use zero-malloc strBufPtr with SS_STR_ARENA (outside h->arena so ss_rt_reset_step
-  // won't clobber them, yet ss_promote copies them if stored durably!).
-  // Lists/records decoded into h->arena are promoted so they survive ss_rt_reset_step.
+  // Fast SsVal boxer returning bigint (for direct ss_view_* calls with i64 params).
+  const boxViewVal = (val: unknown): bigint => {
+    if (val === null || val === undefined) return SS_NULL;
+    if (typeof val === "boolean") return val ? SS_TRUE : SS_FALSE;
+    if (typeof val === "number") return boxF64(val);
+    if (typeof val === "string") {
+      const sPtr = writeStrToScratch(val, false);
+      if (sPtr >= 0) return SS_TAG_STR | BigInt(sPtr);
+      return boxViewValFallback(val);
+    }
+    if (Array.isArray(val) || (typeof val === "object" && !(val instanceof Uint8Array))) {
+      writeValAt(val, argBufPtr);
+      return getDV().getBigUint64(argBufPtr, true);
+    }
+    return boxViewValFallback(val);
+  };
+
+  // Durable-safe boxer for inputs & snapshot restoration.
   const boxStepVal = (val: unknown): bigint => {
     if (
       val === null ||
@@ -451,19 +614,187 @@ export function createWasmRtMachine(
   };
 
   const readSsStrAt = (sPtr: number): string => {
-    const dv = getDV();
-    const u8 = u8Ref!;
-    const len = dv.getUint32(sPtr + 4, true);
+    syncMemViews();
+    const u32 = u32Ref!;
+    const si = sPtr >>> 2;
+    const flags = u32[si + 2];
+    if ((flags & 4) !== 0) {
+      // SS_STR_STATIC (.rodata immutable string): cache by pointer!
+      const cached = staticStrCache.get(sPtr);
+      if (cached !== undefined) return cached;
+      const len = u32[si + 1];
+      if (len === 0) { staticStrCache.set(sPtr, ""); return ""; }
+      const dataPtr = u32[si + 4];
+      const u8 = u8Ref!;
+      let s: string;
+      if ((flags & 1) !== 0 && len <= 128) {
+        s = "";
+        for (let i = 0; i < len; i++) s += String.fromCharCode(u8[dataPtr + i]);
+      } else {
+        s = nodeBufRef
+          ? nodeBufRef.toString((flags & 1) !== 0 ? "latin1" : "utf8", dataPtr, dataPtr + len)
+          : utf8Dec.decode(u8.subarray(dataPtr, dataPtr + len));
+      }
+      staticStrCache.set(sPtr, s);
+      return s;
+    }
+    const len = u32[si + 1];
     if (len === 0) return "";
-    const flags = dv.getUint32(sPtr + 8, true);
-    const dataPtr = dv.getUint32(sPtr + 16, true);
-    if ((flags & 1) !== 0 && len <= 48) {
-      // Fast inline ASCII path (avoids TextDecoder allocation for short keys/values)
+    const dataPtr = u32[si + 4];
+    const u8 = u8Ref!;
+    if ((flags & 1) !== 0 && len <= 128) {
       let out = "";
       for (let i = 0; i < len; i++) out += String.fromCharCode(u8[dataPtr + i]);
       return out;
     }
+    if (nodeBufRef) {
+      return (flags & 1) !== 0
+        ? nodeBufRef.toString("latin1", dataPtr, dataPtr + len)
+        : nodeBufRef.toString("utf8", dataPtr, dataPtr + len);
+    }
     return utf8Dec.decode(u8.subarray(dataPtr, dataPtr + len));
+  };
+
+  const readStaticPort = (pPtr: number, pLen: number): string => {
+    let cached = portCache.get(pPtr);
+    if (cached !== undefined) return cached;
+    syncMemViews();
+    const u8 = u8Ref!;
+    let s = "";
+    if (pLen <= 64) {
+      for (let i = 0; i < pLen; i++) s += String.fromCharCode(u8[pPtr + i]);
+    } else {
+      s = nodeBufRef
+        ? nodeBufRef.toString("latin1", pPtr, pPtr + pLen)
+        : utf8Dec.decode(u8.subarray(pPtr, pPtr + pLen));
+    }
+    portCache.set(pPtr, s);
+    return s;
+  };
+
+  // Zero-BigInt, zero-JSON pointer unboxer using direct Uint32/Int32/Float64Array views.
+  const unboxPtr = (hiTag: number, ptr: number): unknown => {
+    syncMemViews();
+    const u32 = u32Ref!;
+    const i32 = i32Ref!;
+    const u8 = u8Ref!;
+    const pi = ptr >>> 2;
+    if (hiTag === 0xfffa) {
+      return readSsStrAt(ptr);
+    }
+    if (hiTag === 0xfffe) {
+      const len = u32[pi + 1];
+      const flags = u32[pi + 3];
+      const elemKind = u8[ptr + 16];
+      const dataPtr = u32[pi + 5];
+      if ((flags & 128) !== 0) {
+        const jv = rtExp.ss_json_encode(mPtr, SS_TAG_TBUF | BigInt(ptr)) as bigint;
+        return JSON.parse(readSsStrAt(Number(jv & 0xffffffffn)));
+      }
+      if (elemKind === 0) return u8.slice(dataPtr, dataPtr + len);
+      const out = new Array<unknown>(len);
+      if (elemKind === 5) {
+        const di = dataPtr >>> 2;
+        for (let i = 0; i < len; i++) out[i] = i32[di + i];
+        return out;
+      }
+      if (elemKind === 4) {
+        const di = dataPtr >>> 2;
+        for (let i = 0; i < len; i++) out[i] = u32[di + i];
+        return out;
+      }
+      if (elemKind === 9) {
+        if ((dataPtr & 7) === 0) {
+          const df = dataPtr >>> 3;
+          const f64 = f64Ref!;
+          for (let i = 0; i < len; i++) out[i] = f64[df + i];
+        } else {
+          const dv = dvRef!;
+          for (let i = 0; i < len; i++) out[i] = dv.getFloat64(dataPtr + i * 8, true);
+        }
+        return out;
+      }
+      const dv = dvRef!;
+      switch (elemKind) {
+        case 1: for (let i = 0; i < len; i++) out[i] = dv.getInt8(dataPtr + i); break;
+        case 2: for (let i = 0; i < len; i++) out[i] = dv.getUint16(dataPtr + i * 2, true); break;
+        case 3: for (let i = 0; i < len; i++) out[i] = dv.getInt16(dataPtr + i * 2, true); break;
+        case 6: for (let i = 0; i < len; i++) out[i] = Number(dv.getBigUint64(dataPtr + i * 8, true)); break;
+        case 7: for (let i = 0; i < len; i++) out[i] = Number(dv.getBigInt64(dataPtr + i * 8, true)); break;
+        case 8: for (let i = 0; i < len; i++) out[i] = dv.getFloat32(dataPtr + i * 4, true); break;
+        case 10: for (let i = 0; i < len; i++) out[i] = u8[dataPtr + i] !== 0; break;
+        case 11: for (let i = 0; i < len; i++) out[i] = unboxAt(dataPtr + i * 8); break;
+      }
+      return out;
+    }
+    if (hiTag === 0xfffb) {
+      const len = u32[pi + 1];
+      const itemsPtr = u32[pi + 4];
+      const out = new Array<unknown>(len);
+      for (let i = 0; i < len; i++) {
+        out[i] = unboxAt(itemsPtr + i * 8);
+      }
+      return out;
+    }
+    if (hiTag === 0xfffc) {
+      const len = u32[pi + 1];
+      const cap = u32[pi + 3];
+      const flags = u32[pi + 4];
+      const out: Record<string, unknown> = {};
+      if ((flags & (256 | 512)) !== 0) {
+        let ni = i32[pi + 7]; // head at +28
+        const nodesPtr = u32[pi + 12]; // nodes at +48
+        while (ni >= 0) {
+          const np = nodesPtr + ni * 32;
+          const kPtr = u32[np >>> 2];
+          out[readSsStrAt(kPtr)] = unboxAt(np + 8);
+          ni = i32[(np + 24) >>> 2];
+        }
+        return out;
+      }
+      const entriesPtr = u32[pi + 5];
+      if ((flags & 8) !== 0) {
+        for (let i = 0; i < len; i++) {
+          const ep = entriesPtr + i * 24;
+          out[readSsStrAt(u32[ep >>> 2])] = unboxAt(ep + 8);
+        }
+      } else {
+        for (let i = 0; i < cap; i++) {
+          const ep = entriesPtr + i * 24;
+          if (u8[ep + 20] === 1) {
+            out[readSsStrAt(u32[ep >>> 2])] = unboxAt(ep + 8);
+          }
+        }
+      }
+      return out;
+    }
+    if (hiTag === 0xfffd) {
+      const descPtr = u32[pi + 2];
+      const dIdx = descPtr >>> 2;
+      const nfields = u32[dIdx + 2];
+      const namesPtr = u32[dIdx + 3];
+      const ni = namesPtr >>> 2;
+      const out: Record<string, unknown> = {};
+      for (let i = 0; i < nfields; i++) {
+        out[readSsStrAt(u32[ni + i])] = unboxAt(ptr + 16 + i * 8);
+      }
+      return out;
+    }
+    return null;
+  };
+
+  // Zero-BigInt SsVal reader directly from linear memory offset `off`.
+  const unboxAt = (off: number): unknown => {
+    const u32 = u32Ref!;
+    const oi = off >>> 2;
+    const hi = u32[oi + 1];
+    const hiTag = hi >>> 16;
+    if (hiTag < 0xfff8) {
+      return (off & 7) === 0 ? f64Ref![off >>> 3] : dvRef!.getFloat64(off, true);
+    }
+    if (hiTag === 0xfff8) return null;
+    if (hiTag === 0xfff9) return u32[oi] !== 0;
+    return unboxPtr(hiTag, u32[oi]);
   };
 
   const unboxVal = (raw: bigint): unknown => {
@@ -473,75 +804,7 @@ export function createWasmRtMachine(
     if (v === SS_NULL) return null;
     if (v === SS_FALSE) return false;
     if (v === SS_TRUE) return true;
-    const ptr = Number(v & 0xffffffffn);
-    if (tag === SS_TAG_STR) {
-      return readSsStrAt(ptr);
-    }
-    if (tag === SS_TAG_TBUF) {
-      const dv = getDV();
-      const len = dv.getUint32(ptr + 4, true);
-      const elemKind = u8Ref![ptr + 16];
-      const dataPtr = dv.getUint32(ptr + 20, true);
-      if (elemKind === 0) return u8Ref!.slice(dataPtr, dataPtr + len);
-      const jv = rtExp.ss_json_encode(mPtr, v) as bigint;
-      return JSON.parse(readSsStrAt(Number(jv & 0xffffffffn)));
-    }
-    if (tag === SS_TAG_LIST) {
-      const dv = getDV();
-      const len = dv.getUint32(ptr + 4, true);
-      const itemsPtr = dv.getUint32(ptr + 16, true);
-      const out = new Array<unknown>(len);
-      for (let i = 0; i < len; i++) {
-        out[i] = unboxVal(dv.getBigUint64(itemsPtr + i * 8, true));
-      }
-      return out;
-    }
-    if (tag === SS_TAG_REC) {
-      const dv = getDV();
-      const len = dv.getUint32(ptr + 4, true);
-      const cap = dv.getUint32(ptr + 12, true);
-      const flags = dv.getUint32(ptr + 16, true);
-      if ((flags & (256 | 512)) !== 0) {
-        const jv = rtExp.ss_json_encode(mPtr, v) as bigint;
-        return JSON.parse(readSsStrAt(Number(jv & 0xffffffffn)));
-      }
-      const entriesPtr = dv.getUint32(ptr + 20, true);
-      const out: Record<string, unknown> = {};
-      if ((flags & 8) !== 0) {
-        // SS_REC_FLAT: dense entries[0..len-1]
-        for (let i = 0; i < len; i++) {
-          const ep = entriesPtr + i * 24;
-          const kPtr = dv.getUint32(ep, true);
-          const val = dv.getBigUint64(ep + 8, true);
-          out[readSsStrAt(kPtr)] = unboxVal(val);
-        }
-      } else {
-        // Hash table: entries[0..cap-1] with state === 1
-        for (let i = 0; i < cap; i++) {
-          const ep = entriesPtr + i * 24;
-          if (u8Ref![ep + 20] === 1) {
-            const kPtr = dv.getUint32(ep, true);
-            const val = dv.getBigUint64(ep + 8, true);
-            out[readSsStrAt(kPtr)] = unboxVal(val);
-          }
-        }
-      }
-      return out;
-    }
-    if (tag === SS_TAG_STRUCT) {
-      const dv = getDV();
-      const descPtr = dv.getUint32(ptr + 8, true);
-      const nfields = dv.getUint32(descPtr + 8, true);
-      const namesPtr = dv.getUint32(descPtr + 12, true);
-      const out: Record<string, unknown> = {};
-      for (let i = 0; i < nfields; i++) {
-        const kPtr = dv.getUint32(namesPtr + i * 4, true);
-        const val = dv.getBigUint64(ptr + 16 + i * 8, true);
-        out[readSsStrAt(kPtr)] = unboxVal(val);
-      }
-      return out;
-    }
-    return null;
+    return unboxPtr(Number(tag >> 48n), Number(v & 0xffffffffn));
   };
 
   // Set inputs
@@ -585,17 +848,44 @@ export function createWasmRtMachine(
     }
   }
 
+  // Zero-WASM-call arena reset for pure view() calls when defer_len === 0 && head->next === NULL.
+  const mIdx = mPtr >>> 2;
+  const resetStepFast = (): void => {
+    syncMemViews();
+    const u32 = u32Ref!;
+    if (u32[mIdx + 22] !== 0) {
+      rtExp.ss_rt_reset_step(mPtr);
+      return;
+    }
+    const headPtr = u32[mIdx + 16];
+    const hi = headPtr >>> 2;
+    if (u32[hi] !== 0) {
+      rtExp.ss_rt_reset_step(mPtr);
+      return;
+    }
+    u32[hi + 2] = 0;              // head->used = 0
+    i32Ref![mIdx + 1] = fuelLimit;// fuel_remaining = fuel_limit
+    i32Ref![mIdx + 3] = -1;       // pending_target_id = -1
+    u32[mIdx + 8] = 0;            // subject = SS_NULL
+    u32[mIdx + 9] = 0xfff80000;
+    u32[mIdx + 14] = 0;           // pending_args = SS_NULL
+    u32[mIdx + 15] = 0xfff80000;
+    u32[mIdx + 19] = 0;           // emits.len = 0
+  };
+
+  // Zero-BigInt direct arg writer into argBufPtr.
   const writeArgs = (args: unknown[], forStep: boolean): number => {
-    const n = Math.min(args.length, 8);
+    const n = args.length < 8 ? args.length : 8;
     if (n === 0) return 0;
     strCursor = 0;
-    const boxed: bigint[] = new Array(n);
     for (let i = 0; i < n; i++) {
-      boxed[i] = forStep ? boxStepVal(args[i]) : boxViewVal(args[i]);
-    }
-    const dv = getDV();
-    for (let i = 0; i < n; i++) {
-      dv.setBigUint64(argBufPtr + i * 8, boxed[i], true);
+      const a = args[i];
+      if (!forStep || a === null || a === undefined || typeof a === "number" || typeof a === "boolean" || typeof a === "string" || Array.isArray(a) || (typeof a === "object" && !(a instanceof Uint8Array))) {
+        writeValAt(a, argBufPtr + i * 8);
+      } else {
+        const bv = boxStepVal(a);
+        getDV().setBigUint64(argBufPtr + i * 8, bv, true);
+      }
     }
     return n;
   };
@@ -612,7 +902,7 @@ export function createWasmRtMachine(
     const rKind = vm.retKind;
 
     const evalGeneric = (...args: unknown[]) => {
-      rtExp.ss_rt_reset_step(mPtr);
+      resetStepFast();
       const n = writeArgs(args, false);
       const res = modExp.ss_machine_eval_view(mPtr, vm.id, n > 0 ? argBufPtr : 0, n) as bigint;
       return unboxVal(res);
@@ -625,7 +915,7 @@ export function createWasmRtMachine(
 
       if (pKinds.length === 0) {
         return function () {
-          rtExp.ss_rt_reset_step(mPtr);
+          resetStepFast();
           return convOut(directFn(mPtr));
         };
       }
@@ -633,7 +923,7 @@ export function createWasmRtMachine(
         const k0 = pKinds[0];
         return function (a0?: unknown) {
           if (arguments.length !== 1) return evalGeneric(...Array.from(arguments));
-          rtExp.ss_rt_reset_step(mPtr);
+          resetStepFast();
           strCursor = 0;
           const v0 = k0 === "f64" ? Number(a0) : k0 === "bool" ? (a0 ? 1 : 0) : boxViewVal(a0);
           return convOut(directFn(mPtr, v0));
@@ -643,7 +933,7 @@ export function createWasmRtMachine(
         const [k0, k1] = pKinds;
         return function (a0?: unknown, a1?: unknown) {
           if (arguments.length !== 2) return evalGeneric(...Array.from(arguments));
-          rtExp.ss_rt_reset_step(mPtr);
+          resetStepFast();
           strCursor = 0;
           const v0 = k0 === "f64" ? Number(a0) : k0 === "bool" ? (a0 ? 1 : 0) : boxViewVal(a0);
           const v1 = k1 === "f64" ? Number(a1) : k1 === "bool" ? (a1 ? 1 : 0) : boxViewVal(a1);
@@ -654,7 +944,7 @@ export function createWasmRtMachine(
         const [k0, k1, k2] = pKinds;
         return function (a0?: unknown, a1?: unknown, a2?: unknown) {
           if (arguments.length !== 3) return evalGeneric(...Array.from(arguments));
-          rtExp.ss_rt_reset_step(mPtr);
+          resetStepFast();
           strCursor = 0;
           const v0 = k0 === "f64" ? Number(a0) : k0 === "bool" ? (a0 ? 1 : 0) : boxViewVal(a0);
           const v1 = k1 === "f64" ? Number(a1) : k1 === "bool" ? (a1 ? 1 : 0) : boxViewVal(a1);
@@ -676,21 +966,22 @@ export function createWasmRtMachine(
 
   const EMPTY_EMITS: Array<{ port: string; args: unknown[] }> = [];
   const readEmits = (): Array<{ port: string; args: unknown[] }> => {
-    const dv = getDV();
-    const len = dv.getUint32(mPtr + 76, true);
+    syncMemViews();
+    const u32 = u32Ref!;
+    const len = u32[mIdx + 19];
     if (len === 0) return EMPTY_EMITS;
-    const itemsPtr = dv.getUint32(mPtr + 72, true);
-    const u8 = u8Ref!;
+    const itemsPtr = u32[mIdx + 18];
     const out = new Array<{ port: string; args: unknown[] }>(len);
     for (let i = 0; i < len; i++) {
       const ep = itemsPtr + i * 80;
-      const pPtr = dv.getUint32(ep, true);
-      const pLen = dv.getUint32(ep + 4, true);
-      const argc = dv.getUint32(ep + 8, true);
-      const port = utf8Dec.decode(u8.subarray(pPtr, pPtr + pLen));
+      const ei = ep >>> 2;
+      const pPtr = u32[ei];
+      const pLen = u32[ei + 1];
+      const argc = u32[ei + 2];
+      const port = readStaticPort(pPtr, pLen);
       const args = new Array<unknown>(argc);
       for (let j = 0; j < argc; j++) {
-        args[j] = unboxVal(dv.getBigUint64(ep + 16 + j * 8, true));
+        args[j] = unboxAt(ep + 16 + j * 8);
       }
       out[i] = { port, args };
     }
@@ -754,10 +1045,9 @@ export function createWasmRtMachine(
     get rootVars() { return readRootVars(); },
   };
 
-  const runCheckedStep = (evName: string, id: number, evArgs: unknown[]): { ok: boolean; fuelUsed: number } => {
-    const prevState = getStateName();
+  const runCheckedStep = (evName: string, id: number, evArgs: unknown[], needFuel = true): { ok: boolean; fuelUsed: number } => {
+    const prevState = recordJournal ? getStateName() : "";
     const n = writeArgs(evArgs, true);
-    getDV().setInt32(mPtr + 4, fuelLimit, true);
     let ok: boolean;
     try {
       ok = modExp.ss_machine_step_fast(mPtr, id, n > 0 ? argBufPtr : 0, n) !== 0;
@@ -767,8 +1057,7 @@ export function createWasmRtMachine(
       }
       throw err;
     }
-    const rem = getDV().getInt32(mPtr + 4, true);
-    const fuelUsed = Math.max(0, fuelLimit - rem);
+    const fuelUsed = needFuel ? Math.max(0, fuelLimit - getDV().getInt32(mPtr + 4, true)) : 0;
     if (ok && checkInvariants && typeof modExp.ss_machine_check_invariants === "function") {
       const invRes: number = modExp.ss_machine_check_invariants(mPtr);
       if (invRes < 0) {
@@ -841,13 +1130,16 @@ export function createWasmRtMachine(
           refused: { reason: `Unhandled event '${eventName}' in state '${getStateName()}'` },
         };
       }
-      const { ok } = runCheckedStep(eventName, id, args);
+      const { ok } = runCheckedStep(eventName, id, args, false);
+      const dv = getDV();
+      const state = stateNames.get(dv.getInt32(mPtr, true)) ?? "unknown";
+      const done = u8Ref![mPtr + 16] !== 0;
       return {
         ok,
-        state: getStateName(),
-        done: getIsDone(),
+        state,
+        done,
         emits: readEmits(),
-        ...(ok ? {} : { refused: { reason: `Unhandled event '${eventName}' in state '${getStateName()}'` } }),
+        ...(ok ? {} : { refused: { reason: `Unhandled event '${eventName}' in state '${state}'` } }),
       };
     },
     stepRaw(eventId: number, a0?: unknown, a1?: unknown, a2?: unknown): boolean {
