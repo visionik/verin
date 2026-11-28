@@ -2480,9 +2480,13 @@ static int ss_s2_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsV
     }
   }
 
-  /* `u8.is.*` byte predicates on numeric values */
+  /* `u8.is.*` byte predicates & `n.has.bit(mask)` on numeric values */
   if ((target & SS_QNAN_MASK) != SS_QNAN_MASK) {
     int32_t b = (int32_t)ss_unbox_f64(target);
+    if (fn_len == 7 && memcmp(fn, "has.bit", 7) == 0) {
+      *out = (((uint32_t)(int64_t)ss_unbox_f64(target)) & ((uint32_t)(int64_t)ss_unbox_f64(a0))) != 0u ? SS_TRUE : SS_FALSE;
+      return 1;
+    }
     if (fn_len == 8 && memcmp(fn, "is.digit", 8) == 0) { *out = ss_u8_is_digit(b) ? SS_TRUE : SS_FALSE; return 1; }
     if (fn_len == 6 && memcmp(fn, "is.hex", 6) == 0) { *out = ss_u8_is_hex(b) ? SS_TRUE : SS_FALSE; return 1; }
     if (fn_len == 8 && memcmp(fn, "is.alpha", 8) == 0) { *out = ss_u8_is_alpha(b) ? SS_TRUE : SS_FALSE; return 1; }

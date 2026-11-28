@@ -698,6 +698,7 @@ function inferExpr(
           if (ns === "is" && ["empty", "blank", "int", "ascii"].includes(p)) return "bool";
           if (ns === "eq" && p === "nocase") return "bool";
           if ((ns === "has" || ns === "starts" || ns === "ends") && p === "any") return "bool";
+          if (ns === "has" && p === "bit") return "bool";
           if (ns === "find" && p === "last") return "int";
           if (ns === "next" && p === "byte") return "int";
           if (ns === "peek" && p === "byte") return "int";

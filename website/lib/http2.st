@@ -4,26 +4,34 @@
 ///   and automatic RFC ASCII wire diagram generation (`statescript doc`)
 /// - Nominal `enum H2Type: u8` frame registry + `struct H2Header`
 /// - Complete RFC 7541 Appendix B canonical Huffman decoder (all 256 symbols) + Static/Dynamic tables
+/// - Coalesced RFC 9113 flow-controlled `drainStreams` batching into a single `bytes.builder()`
 
 const H2_PREFACE = bytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
 const H2_INIT_WIN = 65535
 const H2_MAX_FRAME = 16384
 const H2_STREAM_MASK = 0x7fffffff
 
+// RFC 9113 frame flag bitmasks
+const H2_FLAG_END_STREAM = 1
+const H2_FLAG_ACK = 1
+const H2_FLAG_END_HEADERS = 4
+const H2_FLAG_PADDED = 8
+const H2_FLAG_PRIORITY = 32
+
 // RFC 7541 Appendix B canonical Huffman tables — decoded at compile time into immutable `.rodata`!
-const HUFF_COUNTS = bytes.hex.decode(
-  "00000000000a1a20060005030206020300000003080d1a1d0c040f131d0003"
-)
-const HUFF_SYMS = bytes.hex.decode(
-  "303132616365696f737420252d2e2f333435363738393d415f62646667686c6d" +
-  "6e7072753a42434445464748494a4b4c4d4e4f5051525354555657596a6b7176" +
-  "7778797a262a2c3b585a212228293f272b7c233e0024405b5d7e5e7d3c607b5c" +
-  "c3d0808283a2b8c2e0e299a1a7acb0b1b3d1d8d9e3e5e68184858688929a9ca0" +
-  "a3a4a9aaadb2b5b9babbbdbec4c6e4e8e90187898a8b8c8d8f93959697989b9d" +
-  "9ea5a6a8aeafb4b6b7bcbfc5e7ef098e9091949fabced7e1ecedc7cfeaebc0c1" +
-  "c8c9cacdd2d5dadbeef0f2f3ffcbccd3d4d6dddedff1f4f5f6f7f8fafbfcfdfe" +
-  "020304050607080b0c0e0f1011121314151718191a1b1c1d1e1f7fdcf90a0d16"
-)
+const HUFF_COUNTS = bytes.hex.decode(<<<hex
+  00000000000a1a20060005030206020300000003080d1a1d0c040f131d0003
+hex>>>)
+const HUFF_SYMS = bytes.hex.decode(<<<hex
+  303132616365696f737420252d2e2f333435363738393d415f62646667686c6d
+  6e7072753a42434445464748494a4b4c4d4e4f5051525354555657596a6b7176
+  7778797a262a2c3b585a212228293f272b7c233e0024405b5d7e5e7d3c607b5c
+  c3d0808283a2b8c2e0e299a1a7acb0b1b3d1d8d9e3e5e68184858688929a9ca0
+  a3a4a9aaadb2b5b9babbbdbec4c6e4e8e90187898a8b8c8d8f93959697989b9d
+  9ea5a6a8aeafb4b6b7bcbfc5e7ef098e9091949fabced7e1ecedc7cfeaebc0c1
+  c8c9cacdd2d5dadbeef0f2f3ffcbccd3d4d6dddedff1f4f5f6f7f8fafbfcfdfe
+  020304050607080b0c0e0f1011121314151718191a1b1c1d1e1f7fdcf90a0d16
+hex>>>)
 
 /// RFC 9113 Section 6 — HTTP/2 Frame Type Registry
 enum H2Type: u8 {
@@ -112,7 +120,7 @@ fn readHpackInt(buf: u8[], pos: int, end: int, prefixBits: int): record {
 
 fn readHpackStr(buf: u8[], pos: int, end: int): record {
   if pos >= end { return { ok: false, val: "", next: pos } }
-  huff = int(buf[pos]).band(128) != 0
+  huff = int(buf[pos]).has.bit(128)
   ir = readHpackInt(buf, pos, end, 7)
   if !ir.ok { return { ok: false, val: "", next: pos } }
   slen = int(ir.val)
@@ -206,7 +214,7 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
   for _step in 0..256 {
     if pos >= end { break }
     b = int(buf[pos])
-    if b.band(128) != 0 {
+    if b.has.bit(128) {
       // Indexed Header Field (1xxxxxxx)
       ir = readHpackInt(buf, pos, end, 7)
       if !ir.ok { break }
@@ -214,7 +222,7 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
       ent = lookupHpack(int(ir.val), dyn)
       if ent.name == ":method" { method = ent.value }
       else if ent.name == ":path" { reqPath = ent.value }
-    } else if b.band(64) != 0 {
+    } else if b.has.bit(64) {
       // Literal Header Field with Incremental Indexing (01xxxxxx)
       ir = readHpackInt(buf, pos, end, 6)
       if !ir.ok { break }
@@ -237,7 +245,7 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
       else if hname == ":path" { reqPath = hval }
       dyn = [H2Header { name: hname, value: hval }, ...dyn]
       if dyn.len > 64 { dyn = dyn.slice(0, 64) }
-    } else if b.band(32) != 0 {
+    } else if b.has.bit(32) {
       // Dynamic Table Size Update (001xxxxx)
       ir = readHpackInt(buf, pos, end, 5)
       if !ir.ok { break }
@@ -267,6 +275,19 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
     }
   }
   return { method: method, path: reqPath, dyn: dyn }
+}
+
+// Strip RFC 9113 HEADERS PADDED + PRIORITY framing and decode the HPACK header block
+fn decodeHeadersPayload(pay: u8[], flags: int, dynIn: list): record {
+  hbStart = 0
+  hbEnd = pay.len
+  if flags.has.bit(H2_FLAG_PADDED) && hbStart < hbEnd {
+    padLen = int(pay[hbStart])
+    hbStart += 1
+    hbEnd -= padLen
+  }
+  if flags.has.bit(H2_FLAG_PRIORITY) { hbStart += 5 }
+  return decodeHeaderBlock(pay, hbStart, hbEnd, dynIn)
 }
 
 fn pushHpackInt(bb: u8[], prefixBits: int, firstMask: int, val: int) {
@@ -313,11 +334,11 @@ fn encodeServerSettings(): u8[] {
 }
 
 fn encodeSettingsAck(): u8[] {
-  return H2Frame.encode({ ftype: H2Type.Settings, flags: 1, stream_id: 0 })
+  return H2Frame.encode({ ftype: H2Type.Settings, flags: H2_FLAG_ACK, stream_id: 0 })
 }
 
 fn encodePingAck(payload: u8[]): u8[] {
-  return H2Frame.encode({ ftype: H2Type.Ping, flags: 1, stream_id: 0, payload: payload })
+  return H2Frame.encode({ ftype: H2Type.Ping, flags: H2_FLAG_ACK, stream_id: 0, payload: payload })
 }
 
 fn encodeWindowUpdate(streamId: int, inc: int): u8[] {
@@ -326,7 +347,7 @@ fn encodeWindowUpdate(streamId: int, inc: int): u8[] {
   return H2Frame.encode({ ftype: H2Type.WindowUpdate, flags: 0, stream_id: streamId.band(H2_STREAM_MASK), payload: pay.bytes() })
 }
 
-// Encode HTTP/2 response HEADERS frame only (body streamed via encodeDataChunk with RFC 9113 flow control)
+// Encode HTTP/2 response HEADERS frame only (body streamed via drainStreams with RFC 9113 flow control)
 fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheControl: str, bodyByteLen: int, isHead: bool): u8[] {
   hdr = bytes.builder(cap: 256)
   match statusCode {
@@ -345,7 +366,7 @@ fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheCon
   sendBody = !isHead && bodyByteLen > 0
   return H2Frame.encode({
     ftype: H2Type.Headers,
-    flags: sendBody ? 4 : 5, // END_HEADERS (4) [+ END_STREAM (1)]
+    flags: sendBody ? H2_FLAG_END_HEADERS : H2_FLAG_END_HEADERS.bor(H2_FLAG_END_STREAM),
     stream_id: streamId.band(H2_STREAM_MASK),
     payload: hdr.bytes(),
   })
@@ -355,10 +376,37 @@ fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheCon
 fn encodeDataChunk(streamId: int, bodyBytes: u8[], off: int, chunkLen: int, isLast: bool): u8[] {
   return H2Frame.encode({
     ftype: H2Type.Data,
-    flags: isLast ? 1 : 0,
+    flags: isLast ? H2_FLAG_END_STREAM : 0,
     stream_id: streamId.band(H2_STREAM_MASK),
     payload: bodyBytes.slice(off, off + chunkLen),
   })
+}
+
+// Drain flow-controlled DATA frames across all active multiplexed streams into one coalesced `out` buffer!
+fn drainStreams(pendingIn: list, connWinIn: int, out: u8[]): record {
+  connWin = connWinIn
+  nextPending = []
+  for st in pendingIn {
+    curOff = int(st.off)
+    curWin = int(st.win)
+    tot = int(st.total)
+    if curOff < tot && curWin > 0 && connWin > 0 {
+      bs = st.bodyBytes
+      for _c in 0..64 {
+        if curOff >= tot || curWin <= 0 || connWin <= 0 { break }
+        clen = int(math.min(curWin, connWin, tot - curOff, H2_MAX_FRAME))
+        isLast = curOff + clen >= tot
+        out.extend(encodeDataChunk(int(st.sid), bs, curOff, clen, isLast))
+        curOff += clen
+        curWin -= clen
+        connWin -= clen
+      }
+    }
+    if curOff < tot {
+      nextPending = [...nextPending, { sid: st.sid, bodyBytes: st.bodyBytes, off: curOff, total: tot, win: curWin }]
+    }
+  }
+  return { pending: nextPending, connSendWin: connWin }
 }
 
 // Read 31-bit unsigned WINDOW_UPDATE increment from a 4-byte payload

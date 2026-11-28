@@ -1,9 +1,8 @@
 /// Hardened Dual-Protocol HTTP/2 (RFC 9113 h2/h2c) + HTTP/1.1 Static Server for statescript.org!
 /// Written 100% in StateScript — serves `website/dist/` behind Cloudflare (TLS/ALPN or Tunnel):
-/// - Auto-detects HTTP/2 client preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`) vs HTTP/1.1 on first bytes
-/// - Declarative `frame H2Frame` native codec + zero-alloc in-place `rawBuf.extend`/`rawBuf.consume`
-/// - Full RFC 9113 HTTP/2 multiplexed streams, SETTINGS, PING, WINDOW_UPDATE, GOAWAY, chunked DATA
-/// - Full RFC 7541 HPACK static + dynamic table + `.rodata` Appendix B Huffman decoding
+/// - Hierarchical statechart: `SiteHttpServer` auto-detects H2 vs H1 and delegates to `H2Session` / `H1Session`
+/// - Declarative `frame H2Frame` native codec + zero-alloc in-place `buf.extend`/`buf.consume`/`buf.clear`
+/// - Coalesced outgoing frame batching (1 `emit send` per TCP tick) + RFC 9113 flow-controlled DATA streaming
 /// - Strict read-only `fs` capability policy (`caps(fs: "ro")`) + path-traversal defense (`403`)
 /// - Cloudflare-tuned `Cache-Control`, security headers, `/health`, and `verifyWasm` invariant proof!
 use ../examples/lib/http
@@ -142,131 +141,215 @@ fn resolveStatic(method: str, target: str, proto: str): HttpResponse {
   }
 }
 
+// Pure HTTP/2 frame-batch processor: parses all complete frames, serves files, drains flow-controlled DATA
+// into a single coalesced `out` buffer (1 `emit send` per TCP packet instead of up to 64!).
+fn processH2Tick(bufIn: u8[], dynIn: list, connWinIn: int, pendingIn: list, includeServerSettings: bool): record {
+  buf = bufIn
+  dyn = dynIn
+  connWin = connWinIn
+  pending = pendingIn
+  served = 0
+  shouldClose = false
+  out = bytes.builder(cap: 1024)
+
+  if includeServerSettings { out.extend(http2.encodeServerSettings()) }
+
+  for _step in 0..128 {
+    dec = H2Frame.tryDecode(buf)
+    if dec.status != "ok" { break }
+    fr = dec.frame
+    ft = int(fr.ftype)
+    fl = int(fr.flags)
+    sid = int(fr.stream_id).band(http2.H2_STREAM_MASK)
+    pay = fr.payload
+    flen = int(fr.length)
+
+    match ft {
+      H2Type.Settings => {
+        if !fl.has.bit(http2.H2_FLAG_ACK) { out.extend(http2.encodeSettingsAck()) }
+      }
+      H2Type.Ping => {
+        if !fl.has.bit(http2.H2_FLAG_ACK) && flen == 8 { out.extend(http2.encodePingAck(pay)) }
+      }
+      H2Type.WindowUpdate => {
+        if flen == 4 {
+          inc = http2.readWindowInc(pay)
+          if sid == 0 {
+            connWin += inc
+          } else {
+            pending = pending | map(st => int(st.sid) == sid ? { ...st, win: int(st.win) + inc } : st)
+          }
+        }
+      }
+      H2Type.Data => {
+        if flen > 0 {
+          out.extend(http2.encodeWindowUpdate(0, flen))
+          if sid > 0 { out.extend(http2.encodeWindowUpdate(sid, flen)) }
+        }
+      }
+      H2Type.Headers => {
+        hdrs = http2.decodeHeadersPayload(pay, fl, dyn)
+        dyn = hdrs.dyn
+        served += 1
+        resp = resolveStatic(hdrs.method, hdrs.path, "h2")
+        bodyBytes = bytes(resp.body)
+        out.extend(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead))
+        if !resp.isHead && bodyBytes.len > 0 {
+          pending = [...pending, { sid: sid, bodyBytes: bodyBytes, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN }]
+        }
+      }
+      H2Type.GoAway => {
+        buf = buf.clear()
+        pending = []
+        shouldClose = true
+        break
+      }
+      _ => { }
+    }
+    buf = buf.consume(int(dec.consumed))
+  }
+
+  if !shouldClose && pending.len > 0 && connWin > 0 {
+    dr = http2.drainStreams(pending, connWin, out)
+    pending = dr.pending
+    connWin = int(dr.connSendWin)
+  }
+
+  return { out: out.bytes(), buf: buf, dyn: dyn, connWin: connWin, pending: pending, served: served, closed: shouldClose }
+}
+
+// Pure HTTP/1.1 request processor
+fn processH1Tick(h1In: str): record {
+  return match http.tryReadRequest(h1In) {
+    { status: "needMore" } => { out: "", rest: h1In, served: 0, close: false }
+    { status: "bad" } => {
+      out: HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } | formatH1Response(false),
+      rest: "",
+      served: 0,
+      close: true,
+    }
+    { status: "ok", req, rest } => {
+      out: resolveStatic(req.method, req.target, "http/1.1") | formatH1Response(req.keepAlive),
+      rest: rest,
+      served: 1,
+      close: !req.keepAlive,
+    }
+  }
+}
+
+/// Sub-state machine owning RFC 9113 HTTP/2 connection state (HPACK dynamic table + flow-control streams).
+machine H2Session {
+  input initialBuf
+  accepts connected(peer), data(chunk), closed
+  emits send(bytes), close
+
+  var buf = u8[](cap: 256)
+  var dynTable = []
+  var connSendWin = http2.H2_INIT_WIN
+  var pendingStreams = []
+  var served = 0
+
+  state active {
+    entry {
+      buf = buf.extend(initialBuf)
+      tick = processH2Tick(buf, dynTable, connSendWin, pendingStreams, true)
+      buf = tick.buf
+      dynTable = tick.dyn
+      connSendWin = int(tick.connWin)
+      pendingStreams = tick.pending
+      served += int(tick.served)
+      if tick.out.len > 0 { emit send(tick.out) }
+      if tick.closed {
+        emit close
+        -> done(served)
+      }
+    }
+
+    on connected(peer) { }
+    on data(chunk) {
+      buf = buf.extend(chunk)
+      tick = processH2Tick(buf, dynTable, connSendWin, pendingStreams, false)
+      buf = tick.buf
+      dynTable = tick.dyn
+      connSendWin = int(tick.connWin)
+      pendingStreams = tick.pending
+      served += int(tick.served)
+      if tick.out.len > 0 { emit send(tick.out) }
+      if tick.closed {
+        emit close
+        -> done(served)
+      }
+    }
+
+    on closed -> done(served)
+    after 60s { emit close } -> done(served)
+  }
+
+  final state done(total)
+}
+
+/// Sub-state machine owning HTTP/1.1 keep-alive framing state.
+machine H1Session {
+  input initialText
+  accepts connected(peer), data(chunk), closed
+  emits send(bytes), close
+
+  var h1Buf = ""
+  var served = 0
+
+  state active {
+    entry {
+      h1Buf = initialText
+      res = processH1Tick(h1Buf)
+      h1Buf = res.rest
+      served += int(res.served)
+      if res.out != "" { emit send(res.out) }
+      if res.close {
+        emit close
+        -> done(served)
+      }
+    }
+
+    on connected(peer) { }
+    on data(chunk) {
+      h1Buf = h1Buf + chunk.str()
+      res = processH1Tick(h1Buf)
+      h1Buf = res.rest
+      served += int(res.served)
+      if res.out != "" { emit send(res.out) }
+      if res.close {
+        emit close
+        -> done(served)
+      }
+    }
+
+    on closed -> done(served)
+    after 30s { emit close } -> done(served)
+  }
+
+  final state done(total)
+}
+
+/// Top-level protocol router: detects HTTP/2 vs HTTP/1.1 on first bytes, then runs the dedicated sub-machine.
 protocol SiteHttpServer {
   accepts connected(peer), data(chunk), closed
   emits send(bytes), close
 
   var rawBuf = u8[](cap: 0)
-  var h1Buf = ""
-  var dynTable = []
-  var connSendWin = http2.H2_INIT_WIN
-  var pendingStreams = []
   var requestsServed = 0
 
   invariant requestsServed >= 0
 
   state detecting {
-    on connected(peer) {
-      rawBuf = u8[](cap: 256)
-      h1Buf = ""
-      dynTable = []
-      connSendWin = http2.H2_INIT_WIN
-      pendingStreams = []
-    }
+    on connected(peer) { rawBuf = u8[](cap: 256) }
 
     on data(chunk) {
       rawBuf = rawBuf.extend(chunk)
-
       if http2.hasFullPreface(rawBuf) {
         rawBuf = rawBuf.consume(http2.H2_PREFACE.len)
-        emit send(http2.encodeServerSettings())
-        // Process any frames that arrived in the same TCP packet as the preface!
-        for _step in 0..64 {
-          dec = H2Frame.tryDecode(rawBuf)
-          if dec.status != "ok" { break }
-          fr = dec.frame
-          ft = int(fr.ftype)
-          fl = int(fr.flags)
-          sid = int(fr.stream_id).band(http2.H2_STREAM_MASK)
-          pay = fr.payload
-          flen = int(fr.length)
-          match ft {
-            H2Type.Settings => {
-              if fl.band(1) == 0 { emit send(http2.encodeSettingsAck()) }
-            }
-            H2Type.Ping => {
-              if fl.band(1) == 0 && flen == 8 { emit send(http2.encodePingAck(pay)) }
-            }
-            H2Type.WindowUpdate => {
-              if flen == 4 && sid == 0 { connSendWin += http2.readWindowInc(pay) }
-            }
-            H2Type.Headers => {
-              hbStart = 0
-              hbEnd = pay.len
-              if fl.band(8) != 0 && hbStart < hbEnd {
-                padLen = int(pay[hbStart])
-                hbStart += 1
-                hbEnd -= padLen
-              }
-              if fl.band(32) != 0 { hbStart += 5 }
-              hdrs = http2.decodeHeaderBlock(pay, hbStart, hbEnd, dynTable)
-              dynTable = hdrs.dyn
-              requestsServed += 1
-              resp = resolveStatic(hdrs.method, hdrs.path, "h2")
-              bodyBytes = bytes(resp.body)
-              emit send(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead))
-              if !resp.isHead && bodyBytes.len > 0 {
-                pendingStreams = [...pendingStreams, { sid: sid, body: resp.body, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN }]
-              }
-            }
-            H2Type.GoAway => {
-              rawBuf = rawBuf.consume(rawBuf.len)
-              emit close
-              -> closed
-            }
-            _ => { }
-          }
-          rawBuf = rawBuf.consume(int(dec.consumed))
-        }
-        // Drain flow-controlled DATA frames
-        nextPending = []
-        for st in pendingStreams {
-          curOff = int(st.off)
-          curWin = int(st.win)
-          tot = int(st.total)
-          if curOff < tot && curWin > 0 && connSendWin > 0 {
-            bs = bytes(str(st.body))
-            for _c in 0..64 {
-              if curOff >= tot || curWin <= 0 || connSendWin <= 0 { break }
-              avail = curWin < connSendWin ? curWin : connSendWin
-              rem = tot - curOff
-              clen = rem < avail ? rem : avail
-              if clen > http2.H2_MAX_FRAME { clen = http2.H2_MAX_FRAME }
-              isLast = curOff + clen >= tot
-              emit send(http2.encodeDataChunk(int(st.sid), bs, curOff, clen, isLast))
-              curOff += clen
-              curWin -= clen
-              connSendWin -= clen
-            }
-          }
-          if curOff < tot {
-            nextPending = [...nextPending, { sid: st.sid, body: st.body, off: curOff, total: tot, win: curWin }]
-          }
-        }
-        pendingStreams = nextPending
         -> h2
       } else if !http2.isPrefacePrefix(rawBuf) {
-        h1Buf = rawBuf.str()
-        rawBuf = rawBuf.consume(rawBuf.len)
-        match http.tryReadRequest(h1Buf) {
-          { status: "needMore" } => { -> h1 }
-          { status: "bad" } => {
-            emit send(HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } | formatH1Response(false))
-            emit close
-            -> closed
-          }
-          { status: "ok", req, rest } => {
-            h1Buf = rest
-            requestsServed += 1
-            emit send(resolveStatic(req.method, req.target, "http/1.1") | formatH1Response(req.keepAlive))
-            if !req.keepAlive {
-              emit close
-              -> closed
-            } else {
-              -> h1
-            }
-          }
-        }
+        -> h1
       }
     }
 
@@ -275,133 +358,15 @@ protocol SiteHttpServer {
   }
 
   state h2 {
-    on connected(peer) { }
-    on data(chunk) {
-      rawBuf = rawBuf.extend(chunk)
-
-      for _step in 0..128 {
-        dec = H2Frame.tryDecode(rawBuf)
-        if dec.status != "ok" { break }
-        fr = dec.frame
-        ft = int(fr.ftype)
-        fl = int(fr.flags)
-        sid = int(fr.stream_id).band(http2.H2_STREAM_MASK)
-        pay = fr.payload
-        flen = int(fr.length)
-
-        match ft {
-          H2Type.Settings => {
-            if fl.band(1) == 0 { emit send(http2.encodeSettingsAck()) }
-          }
-          H2Type.Ping => {
-            if fl.band(1) == 0 && flen == 8 { emit send(http2.encodePingAck(pay)) }
-          }
-          H2Type.WindowUpdate => {
-            if flen == 4 {
-              inc = http2.readWindowInc(pay)
-              if sid == 0 {
-                connSendWin += inc
-              } else {
-                pendingStreams = pendingStreams
-                  | map(st => int(st.sid) == sid ? { ...st, win: int(st.win) + inc } : st)
-              }
-            }
-          }
-          H2Type.Data => {
-            if flen > 0 {
-              emit send(http2.encodeWindowUpdate(0, flen))
-              if sid > 0 { emit send(http2.encodeWindowUpdate(sid, flen)) }
-            }
-          }
-          H2Type.Headers => {
-            hbStart = 0
-            hbEnd = pay.len
-            if fl.band(8) != 0 && hbStart < hbEnd {
-              padLen = int(pay[hbStart])
-              hbStart += 1
-              hbEnd -= padLen
-            }
-            if fl.band(32) != 0 { hbStart += 5 }
-            hdrs = http2.decodeHeaderBlock(pay, hbStart, hbEnd, dynTable)
-            dynTable = hdrs.dyn
-            requestsServed += 1
-            resp = resolveStatic(hdrs.method, hdrs.path, "h2")
-            bodyBytes = bytes(resp.body)
-            emit send(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead))
-            if !resp.isHead && bodyBytes.len > 0 {
-              pendingStreams = [...pendingStreams, { sid: sid, body: resp.body, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN }]
-            }
-          }
-          H2Type.GoAway => {
-            rawBuf = rawBuf.consume(rawBuf.len)
-            pendingStreams = []
-            emit close
-            -> closed
-          }
-          _ => { }
-        }
-        rawBuf = rawBuf.consume(int(dec.consumed))
-      }
-
-      // Drain flow-controlled DATA frames across all active multiplexed streams!
-      if pendingStreams.len > 0 && connSendWin > 0 {
-        nextPending = []
-        for st in pendingStreams {
-          curOff = int(st.off)
-          curWin = int(st.win)
-          tot = int(st.total)
-          if curOff < tot && curWin > 0 && connSendWin > 0 {
-            bs = bytes(str(st.body))
-            for _c in 0..64 {
-              if curOff >= tot || curWin <= 0 || connSendWin <= 0 { break }
-              avail = curWin < connSendWin ? curWin : connSendWin
-              rem = tot - curOff
-              clen = rem < avail ? rem : avail
-              if clen > http2.H2_MAX_FRAME { clen = http2.H2_MAX_FRAME }
-              isLast = curOff + clen >= tot
-              emit send(http2.encodeDataChunk(int(st.sid), bs, curOff, clen, isLast))
-              curOff += clen
-              curWin -= clen
-              connSendWin -= clen
-            }
-          }
-          if curOff < tot {
-            nextPending = [...nextPending, { sid: st.sid, body: st.body, off: curOff, total: tot, win: curWin }]
-          }
-        }
-        pendingStreams = nextPending
-      }
+    run H2Session(rawBuf) {
+      on done(served) { requestsServed += int(served) } -> closed
     }
-
-    on closed -> closed
-    after 60s { emit close } -> closed
   }
 
   state h1 {
-    on connected(peer) { }
-    on data(chunk) {
-      h1Buf = h1Buf + chunk.str()
-      match http.tryReadRequest(h1Buf) {
-        { status: "needMore" } => { }
-        { status: "bad" } => {
-          emit send(HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } | formatH1Response(false))
-          emit close
-          -> closed
-        }
-        { status: "ok", req, rest } => {
-          h1Buf = rest
-          requestsServed += 1
-          emit send(resolveStatic(req.method, req.target, "http/1.1") | formatH1Response(req.keepAlive))
-          if !req.keepAlive {
-            emit close
-            -> closed
-          }
-        }
-      }
+    run H1Session(rawBuf.str()) {
+      on done(served) { requestsServed += int(served) } -> closed
     }
-
-    on closed -> closed
-    after 30s { emit close } -> closed
   }
 
   final state closed

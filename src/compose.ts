@@ -413,6 +413,17 @@ export function lowerChildRuns(
           return { ...e, expr: renameExpr(e.expr) };
         case "record":
           return { ...e, entries: e.entries.map((en) => ({ ...en, value: renameExpr(en.value) })) };
+        case "struct_lit":
+          return { ...e, entries: e.entries.map((en) => ({ ...en, value: renameExpr(en.value) })) };
+        case "struct_with":
+          return { ...e, base: renameExpr(e.base), entries: e.entries.map((en) => ({ ...en, value: renameExpr(en.value) })) };
+        case "typed_array":
+          return {
+            ...e,
+            sizeExpr: e.sizeExpr ? renameExpr(e.sizeExpr) : undefined,
+            fillExpr: e.fillExpr ? renameExpr(e.fillExpr) : undefined,
+            capExpr: e.capExpr ? renameExpr(e.capExpr) : undefined,
+          };
         case "prop":
           return { ...e, object: renameExpr(e.object) };
         case "index":
@@ -518,6 +529,8 @@ export function lowerChildRuns(
         } else if (s.kind === "assign") {
           const name = childVarRenames.get(s.name) ?? s.name;
           out.push({ ...s, name, value: renameExpr(s.value) });
+        } else if (s.kind === "index_assign") {
+          out.push({ ...s, target: renameExpr(s.target), index: renameExpr(s.index), value: renameExpr(s.value) });
         } else if (s.kind === "var") {
           out.push({ ...s, decl: { ...s.decl, init: renameExpr(s.decl.init) } });
         } else if (s.kind === "if") {

@@ -2108,19 +2108,16 @@ class LlvmFnBuilder {
             this.emit(`${r} = call double @llvm.pow.f64(double ${a}, double ${b})`);
             return r;
           }
-          if (fn === "min" && expr.args.length === 2) {
-            const a = this.emitNumExpr(expr.args[0]);
-            const b = this.emitNumExpr(expr.args[1]);
-            const r = this.fresh("mmin");
-            this.emit(`${r} = call double @llvm.minnum.f64(double ${a}, double ${b})`);
-            return r;
-          }
-          if (fn === "max" && expr.args.length === 2) {
-            const a = this.emitNumExpr(expr.args[0]);
-            const b = this.emitNumExpr(expr.args[1]);
-            const r = this.fresh("mmax");
-            this.emit(`${r} = call double @llvm.maxnum.f64(double ${a}, double ${b})`);
-            return r;
+          if ((fn === "min" || fn === "max") && expr.args.length >= 2) {
+            const intrinsic = fn === "min" ? "@llvm.minnum.f64" : "@llvm.maxnum.f64";
+            let acc = this.emitNumExpr(expr.args[0]);
+            for (let i = 1; i < expr.args.length; i++) {
+              const nxt = this.emitNumExpr(expr.args[i]);
+              const r = this.fresh(fn === "min" ? "mmin" : "mmax");
+              this.emit(`${r} = call double ${intrinsic}(double ${acc}, double ${nxt})`);
+              acc = r;
+            }
+            return acc;
           }
         }
         if (this.isNonCapMethodCall(expr)) {
@@ -3475,7 +3472,7 @@ class LlvmFnBuilder {
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
         return b;
       }
-      if ((fn === "pow" || fn === "min" || fn === "max" || fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr" || fn === "imul" || fn === "uadd" || fn === "rotl") && expr.args.length === 2) {
+      if (((fn === "min" || fn === "max") && expr.args.length >= 2) || ((fn === "pow" || fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr" || fn === "imul" || fn === "uadd" || fn === "rotl") && expr.args.length === 2)) {
         const d = this.emitNumExpr(expr);
         const b = this.fresh("mb");
         this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
@@ -3639,6 +3636,15 @@ class LlvmFnBuilder {
       if (ns === "strip" && m === "suffix" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("ss"); this.emit(`${r} = call i64 @ss_str_strip_suffix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
+      }
+      if (ns === "has" && m === "bit" && expr.args.length === 1) {
+        const a = this.emitI32Expr(expr.callee.object.object);
+        const mask = this.emitI32Expr(expr.args[0]);
+        const masked = this.fresh("hb_a");
+        const nz = this.fresh("hb_nz");
+        this.emit(`${masked} = and i32 ${a}, ${mask}`);
+        this.emit(`${nz} = icmp ne i32 ${masked}, 0`);
+        return this.emitBoxBool(nz);
       }
       if (ns === "eq" && m === "nocase" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
@@ -3820,6 +3826,11 @@ class LlvmFnBuilder {
         const n = this.emitI32Expr(expr.args[0]);
         const r = this.fresh("cns");
         this.emit(`${r} = call i64 @ss_tbuf_consume(ptr %m, i64 ${obj}, i32 ${n})`);
+        return r;
+      }
+      if (m === "clear" && expr.args.length === 0) {
+        const r = this.fresh("clr");
+        this.emit(`${r} = call i64 @ss_tbuf_consume(ptr %m, i64 ${obj}, i32 2147483647)`);
         return r;
       }
       if (m === "get" && expr.args.length === 1) {

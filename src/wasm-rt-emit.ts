@@ -1573,8 +1573,16 @@ class WasmFnEmitter {
         if (p === "trunc" && expr.args.length === 1) { this.emitF64Expr(expr.args[0]); this.op(OP_F64_TRUNC); return true; }
         if (p === "sqrt" && expr.args.length === 1) { this.emitF64Expr(expr.args[0]); this.op(OP_F64_SQRT); return true; }
         if (p === "round" && expr.args.length === 1) { this.emitF64Expr(expr.args[0]); this.f64(0.5); this.op(OP_F64_ADD); this.op(OP_F64_FLOOR); return true; }
-        if (p === "min" && expr.args.length === 2) { this.emitF64Expr(expr.args[0]); this.emitF64Expr(expr.args[1]); this.op(OP_F64_MIN); return true; }
-        if (p === "max" && expr.args.length === 2) { this.emitF64Expr(expr.args[0]); this.emitF64Expr(expr.args[1]); this.op(OP_F64_MAX); return true; }
+        if (p === "min" && expr.args.length >= 2) {
+          this.emitF64Expr(expr.args[0]);
+          for (let i = 1; i < expr.args.length; i++) { this.emitF64Expr(expr.args[i]); this.op(OP_F64_MIN); }
+          return true;
+        }
+        if (p === "max" && expr.args.length >= 2) {
+          this.emitF64Expr(expr.args[0]);
+          for (let i = 1; i < expr.args.length; i++) { this.emitF64Expr(expr.args[i]); this.op(OP_F64_MAX); }
+          return true;
+        }
         if (p === "pow" && expr.args.length === 2) { this.emitF64Expr(expr.args[0]); this.emitF64Expr(expr.args[1]); this.callImp("pow", [F64, F64], [F64]); return true; }
       }
       if (p in ENDIAN_MODES && expr.args.length === 1 && !(obj.kind === "prop" && obj.prop === "push")) {
@@ -2523,6 +2531,16 @@ class WasmFnEmitter {
       if (mName === "consume" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
         this.callImp("ss_tbuf_consume", [I32, I64, I32], [I64]); return;
+      }
+      if (mName === "clear" && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(recv); this.i32(0x7fffffff);
+        this.callImp("ss_tbuf_consume", [I32, I64, I32], [I64]); return;
+      }
+      if (mName === "has.bit" && expr.args.length === 1) {
+        const c = this.allocLocal(I32);
+        this.emitI32Expr(recv); this.emitI32Expr(expr.args[0]); this.op(OP_I32_AND);
+        this.i32(0); this.op(OP_I32_NE); this.lset(c);
+        this.emitBoxBool(c); return;
       }
       if (mName === "take.until" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);

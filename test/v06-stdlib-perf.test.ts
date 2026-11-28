@@ -651,6 +651,15 @@ fn test_all_five(x: int): record {
   buf = buf.consume(100)
   lenAfterClear = buf.len
   buf = buf.extend(bytes("OK"))
+  buf = buf.clear()
+  lenAfterBufClear = buf.len
+  buf = buf.extend(bytes("OK"))
+
+  // Variadic math.min/max + bitflag predicate n.has.bit(mask)
+  vmin = math.min(100, 42, 7, 99, 18)
+  vmax = math.max(3, 19, 4, 88, 12)
+  hb1 = (0x25).has.bit(0x20)
+  hb0 = (0x25).has.bit(0x08)
 
   return {
     baseMask: BASE_MASK,
@@ -673,7 +682,9 @@ fn test_all_five(x: int): record {
     hPayBe: hd.frame.payload.u24be(0),
     remAfterFirst,
     lenAfterClear,
+    lenAfterBufClear,
     afterReuse: buf.str(),
+    vmin, vmax, hb1, hb0,
   }
 }
 
@@ -712,7 +723,12 @@ final state done
   assert.equal(safeRes.hPayBe, 0x010203);
   assert.equal(safeRes.remAfterFirst, "REST");
   assert.equal(safeRes.lenAfterClear, 0);
+  assert.equal(safeRes.lenAfterBufClear, 0);
   assert.equal(safeRes.afterReuse, "OK");
+  assert.equal(safeRes.vmin, 7);
+  assert.equal(safeRes.vmax, 88);
+  assert.equal(safeRes.hb1, true);
+  assert.equal(safeRes.hb0, false);
 
   assert.deepEqual(fastRes, safeRes);
   assert.deepEqual(llvmRes, safeRes);

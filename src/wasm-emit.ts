@@ -42,6 +42,7 @@ const OP_I64_CONST = 0x42;
 const OP_F64_CONST = 0x44;
 const OP_I32_EQZ = 0x45;
 const OP_I32_EQ = 0x46;
+const OP_I32_NE = 0x47;
 const OP_I32_LT_U = 0x49;
 const OP_I32_GT_S = 0x4a;
 const OP_I32_LE_S = 0x4c;
@@ -1568,10 +1569,12 @@ class FnBuilder {
             this.emit(mf === "abs" ? OP_F64_ABS : mf === "floor" ? OP_F64_FLOOR : mf === "ceil" ? OP_F64_CEIL : OP_F64_TRUNC);
             return;
           }
-          if (expr.args.length === 2 && (mf === "min" || mf === "max")) {
+          if (expr.args.length >= 2 && (mf === "min" || mf === "max")) {
             this.emitNumExpr(expr.args[0]);
-            this.emitNumExpr(expr.args[1]);
-            this.emit(mf === "min" ? OP_F64_MIN : OP_F64_MAX);
+            for (let i = 1; i < expr.args.length; i++) {
+              this.emitNumExpr(expr.args[i]);
+              this.emit(mf === "min" ? OP_F64_MIN : OP_F64_MAX);
+            }
             return;
           }
         }
@@ -3566,6 +3569,15 @@ class FnBuilder {
             this.call(this.lm.tbuf_push_byte);
             return;
           }
+          if (ns === "has" && m === "bit" && expr.args.length === 1) {
+            this.emitExprAsU32(expr.callee.object.object);
+            this.emitExprAsU32(expr.args[0]);
+            this.emit(OP_I32_AND);
+            this.i32Const(0);
+            this.emit(OP_I32_NE);
+            this.call(FN.bool_const);
+            return;
+          }
           if (ns === "push" && m === "int" && expr.args.length === 1) {
             this.emitExpr(expr.callee.object.object, false);
             this.emitNumExpr(expr.args[0]);
@@ -3685,6 +3697,12 @@ class FnBuilder {
           if (this.lm && m === "consume" && expr.args.length === 1) {
             this.emitExpr(obj, false);
             this.emitExprAsI32(expr.args[0]);
+            this.call(this.lm.tbuf_consume);
+            return;
+          }
+          if (this.lm && m === "clear" && expr.args.length === 0) {
+            this.emitExpr(obj, false);
+            this.i32Const(0x7fffffff);
             this.call(this.lm.tbuf_consume);
             return;
           }

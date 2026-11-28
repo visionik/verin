@@ -1128,7 +1128,7 @@ function createRuntime(
   const structSchemas = manifest.structs ?? [];
   let wasmDv: DataView | null = null;
   const getLmView = (): { u8: Uint8Array; dv: DataView } => {
-    if (!wasmDv || !wasmBytesView || wasmBytesView.buffer !== wasmMemory.buffer) {
+    if (!wasmDv || !wasmBytesView || wasmBytesView.buffer !== wasmMemory.buffer || wasmDv.buffer !== wasmMemory.buffer) {
       wasmBytesView = new Uint8Array(wasmMemory.buffer);
       wasmDv = new DataView(wasmMemory.buffer);
     }
@@ -1382,10 +1382,8 @@ function createRuntime(
     const key = ptr * 65536 + len;
     const cached = memStrCache.get(key);
     if (cached !== undefined) return cached;
-    if (!wasmBytesView || wasmBytesView.buffer !== wasmMemory.buffer) {
-      wasmBytesView = new Uint8Array(wasmMemory.buffer);
-    }
-    const str = decoder.decode(wasmBytesView.subarray(ptr, ptr + len));
+    const { u8 } = getLmView();
+    const str = decoder.decode(u8.subarray(ptr, ptr + len));
     memStrCache.set(key, str);
     return str;
   };
@@ -3089,6 +3087,8 @@ function createRuntime(
         }
         case "eq.nocase":
           return toText(target).toLowerCase() === toText(args[1] ?? "").toLowerCase();
+        case "has.bit":
+          return (((Number(target) | 0) & (Number(args[1] ?? 0) | 0)) !== 0);
         case "has.any": {
           const s = toText(target);
           const needles = args[1];
@@ -3204,6 +3204,11 @@ function createRuntime(
           if (target instanceof Uint8Array) return target.slice(n);
           if (Array.isArray(target)) { target.splice(0, n); return target; }
           return toText(target).slice(n);
+        }
+        case "clear": {
+          if (target instanceof Uint8Array) return new Uint8Array(0);
+          if (Array.isArray(target)) { target.length = 0; return target; }
+          return "";
         }
         case "split":
           return toText(target).split(String(args[1] ?? ""));
