@@ -6,7 +6,7 @@ import http2 from "node:http2";
 import { createConnection } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { compile, serveTcpWasm, verifyWasm } from "../src/index.ts";
+import { compile, decodeFrame, encodeFrame, generateMarkdownDocs, serveTcpWasm, verifyWasm } from "../src/index.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const WEBSITE_DIR = resolve(ROOT, "website");
@@ -105,7 +105,8 @@ test "ships when approved" {
 
 test("2. website/server.st compiles, passes verifyWasm, and serves statescript.org over BOTH real HTTP/2 (multiplexed streams + >16KB chunked DATA + PING) AND HTTP/1.1 with traversal protection", async () => {
   const src = readFileSync(resolve(WEBSITE_DIR, "server.st"), "utf8");
-  const { wasm } = compile(src, { baseDir: WEBSITE_DIR, mode: "safe" });
+  const compiled = compile(src, { baseDir: WEBSITE_DIR, mode: "safe" });
+  const { wasm } = compiled;
   assert.ok(wasm.byteLength < 96_000, `expected compact H2+H1 server .wasm, got ${wasm.byteLength}B`);
 
   const proof = verifyWasm(wasm, { maxDepth: 4, maxStates: 60 });
@@ -229,6 +230,25 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
       sock.on("error", rej);
     });
     assert.match(rawTrav, /^HTTP\/1\.1 403 Forbidden/);
+
+    // Verify RFC 9113 `frame H2Frame` (with u24be) round-trips through binary codec & generates ASCII wire diagram!
+    const h2FrameSpec = compiled.checked.program.frames.find((f) => f.name === "H2Frame");
+    assert.ok(h2FrameSpec, "expected imported frame H2Frame");
+    const wire = encodeFrame(h2FrameSpec, {
+      len: 4,
+      ftype: 8,
+      flags: 0,
+      stream_id: 1,
+      payload: new Uint8Array([0, 1, 0, 0]),
+    });
+    assert.equal(wire.length, 13);
+    const decoded = decodeFrame(h2FrameSpec, wire);
+    assert.equal(decoded.value.len, 4);
+    assert.equal(decoded.value.ftype, 8);
+    assert.equal(decoded.value.stream_id, 1);
+    const docMd = generateMarkdownDocs(compiled.checked, "website/server.st");
+    assert.match(docMd, /### `frame H2Frame`/);
+    assert.match(docMd, /len:u24be/);
   } finally {
     await srv.close();
   }

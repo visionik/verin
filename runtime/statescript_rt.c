@@ -515,6 +515,7 @@ static void clamp_slice(int32_t len, int32_t* start, int32_t* end) {
 
 SsVal ss_str_slice2(SsRtHeader* h, SsVal v, int32_t start) {
   if (ss_is_list_v(v)) return ss_list_slice(h, v, start);
+  if (ss_is_tbuf_v(v)) return ss_tbuf_slice(h, v, start, (int32_t)ss_as_tbuf(v)->len);
   SsStr* s = ss_val_to_sstr(h, v);
   int32_t end = (int32_t)s->len;
   clamp_slice((int32_t)s->len, &start, &end);
@@ -530,6 +531,7 @@ SsVal ss_str_slice3(SsRtHeader* h, SsVal v, int32_t start, int32_t end) {
     for (int32_t i = start; i < end; i++) ss_list_push(h, out, l->items[i]);
     return out;
   }
+  if (ss_is_tbuf_v(v)) return ss_tbuf_slice(h, v, start, end);
   SsStr* s = ss_val_to_sstr(h, v);
   clamp_slice((int32_t)s->len, &start, &end);
   if (__builtin_expect((s->flags & SS_STR_BUILDER) != 0, 0)) s->rc++;
@@ -1830,11 +1832,11 @@ SsVal ss_tbuf_push_byte(SsRtHeader* h, SsVal tv, int32_t b) {
   return ss_str_builder_push_byte(h, tv, b);
 }
 
-/* mode: 0=u16be, 1=u16le, 2=u32be, 3=u32le, 4=u64be, 5=u64le */
+/* mode: 0=u16be, 1=u16le, 2=u32be, 3=u32le, 4=u64be, 5=u64le, 6=u24be, 7=u24le */
 SsVal ss_tbuf_push_endian(SsRtHeader* h, SsVal tv, int32_t mode, double val) {
   if (!ss_is_tbuf_v(tv)) return tv;
   SsTypedBuf* tb = ss_as_tbuf(tv);
-  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : 8u;
+  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : (mode <= 5) ? 8u : 3u;
   ss_tbuf_grow(h, tb, tb->len + nb);
   uint8_t* p = tb->data + tb->len;
   uint64_t u = (uint64_t)(int64_t)val;
@@ -1843,7 +1845,9 @@ SsVal ss_tbuf_push_endian(SsRtHeader* h, SsVal tv, int32_t mode, double val) {
   else if (mode == 2) { p[0] = (uint8_t)(u >> 24); p[1] = (uint8_t)(u >> 16); p[2] = (uint8_t)(u >> 8); p[3] = (uint8_t)u; }
   else if (mode == 3) { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24); }
   else if (mode == 4) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(u >> ((7 - i) * 8)); }
-  else { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(u >> (i * 8)); }
+  else if (mode == 5) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(u >> (i * 8)); }
+  else if (mode == 6) { p[0] = (uint8_t)(u >> 16); p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)u; }
+  else { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); }
   tb->len += nb;
   return tv;
 }
@@ -1860,13 +1864,15 @@ double ss_bytes_read_endian(SsVal tv, int32_t mode, int32_t off) {
     base = (const uint8_t*)s->ptr;
     len = s->len;
   } else return 0.0;
-  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : 8u;
+  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : (mode <= 5) ? 8u : 3u;
   if (off < 0 || (uint32_t)off + nb > len) return 0.0;
   const uint8_t* p = base + (uint32_t)off;
   if (mode == 0) return (double)(((uint32_t)p[0] << 8) | (uint32_t)p[1]);
   if (mode == 1) return (double)(((uint32_t)p[1] << 8) | (uint32_t)p[0]);
   if (mode == 2) return (double)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]);
   if (mode == 3) return (double)(((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]);
+  if (mode == 6) return (double)(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2]);
+  if (mode == 7) return (double)(((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]);
   uint64_t u = 0;
   if (mode == 4) { for (int i = 0; i < 8; i++) u = (u << 8) | (uint64_t)p[i]; }
   else { for (int i = 7; i >= 0; i--) u = (u << 8) | (uint64_t)p[i]; }

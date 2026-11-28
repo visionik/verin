@@ -13,6 +13,7 @@ export function renderFrameAscii(spec: FrameSpec): string {
     if (t === "u4") return 4;
     if (t === "u8") return 8;
     if (t === "u16be" || t === "u16le") return 16;
+    if (t === "u24be" || t === "u24le") return 24;
     if (t === "u32be" || t === "u32le") return 32;
     return 32; // variable bytes[...] occupies full row
   };

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import type { ContractDecl, FnDecl, PolicyDecl, Program, TraitDecl } from "./ast.ts";
+import type { ContractDecl, EnumDecl, FnDecl, PolicyDecl, Program, StructDecl, TraitDecl } from "./ast.ts";
 import { parse } from "./parser.ts";
 
 export interface ModuleResolveOptions {
@@ -78,6 +78,8 @@ export function resolveProgramImports(
   const modulePaths = options.modulePaths ?? [];
 
   const mergedUses = new Set<string>(program.uses);
+  const importedEnums: EnumDecl[] = [...(program.enums ?? [])];
+  const importedStructs: StructDecl[] = [...(program.structs ?? [])];
   const importedPolicies: PolicyDecl[] = [];
   const importedTraits: TraitDecl[] = [...(program.traits ?? [])];
   const importedContracts: ContractDecl[] = [...(program.contracts ?? [])];
@@ -88,6 +90,8 @@ export function resolveProgramImports(
   const importedProtocols = [...program.protocols];
   const importedEdges = [...program.edges];
 
+  const seenEnumNames = new Set((program.enums ?? []).map((e) => e.name));
+  const seenStructNames = new Set((program.structs ?? []).map((s) => s.name));
   const seenPolicyNames = new Set((program.policies ?? []).map((p) => p.name));
   const seenTraitNames = new Set((program.traits ?? []).map((t) => t.name));
   const seenContractNames = new Set((program.contracts ?? []).map((c) => c.name));
@@ -132,6 +136,18 @@ export function resolveProgramImports(
       }
     }
 
+    for (const en of modProg.enums ?? []) {
+      if (!seenEnumNames.has(en.name)) {
+        seenEnumNames.add(en.name);
+        importedEnums.push(en);
+      }
+    }
+    for (const st of modProg.structs ?? []) {
+      if (!seenStructNames.has(st.name)) {
+        seenStructNames.add(st.name);
+        importedStructs.push(st);
+      }
+    }
     for (const tr of modProg.traits ?? []) {
       if (!seenTraitNames.has(tr.name)) {
         seenTraitNames.add(tr.name);
@@ -190,6 +206,8 @@ export function resolveProgramImports(
   return {
     ...program,
     uses: Array.from(mergedUses),
+    enums: importedEnums,
+    structs: importedStructs,
     policies: [...importedPolicies, ...(program.policies ?? [])],
     traits: importedTraits,
     contracts: importedContracts,

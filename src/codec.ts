@@ -49,6 +49,14 @@ export function encodeFrame(spec: FrameSpec, values: Record<string, unknown>): U
       flushBits();
       const n = Number(val ?? 0) >>> 0;
       bytes.push(n & 0xff, (n >> 8) & 0xff);
+    } else if (field.type === "u24be") {
+      flushBits();
+      const n = Number(val ?? 0) >>> 0;
+      bytes.push((n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+    } else if (field.type === "u24le") {
+      flushBits();
+      const n = Number(val ?? 0) >>> 0;
+      bytes.push(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff);
     } else if (field.type === "u32be") {
       flushBits();
       const n = Number(val ?? 0) >>> 0;
@@ -105,6 +113,14 @@ export function decodeFrame(spec: FrameSpec, chunk: Uint8Array): DecodeResult<Re
       if (offset + 2 > chunk.length) return { status: "need_more" };
       out[field.name] = chunk[offset] | (chunk[offset + 1] << 8);
       offset += 2;
+    } else if (field.type === "u24be") {
+      if (offset + 3 > chunk.length) return { status: "need_more" };
+      out[field.name] = ((chunk[offset] << 16) | (chunk[offset + 1] << 8) | chunk[offset + 2]) >>> 0;
+      offset += 3;
+    } else if (field.type === "u24le") {
+      if (offset + 3 > chunk.length) return { status: "need_more" };
+      out[field.name] = (chunk[offset] | (chunk[offset + 1] << 8) | (chunk[offset + 2] << 16)) >>> 0;
+      offset += 3;
     } else if (field.type === "u32be") {
       if (offset + 4 > chunk.length) return { status: "need_more" };
       out[field.name] =

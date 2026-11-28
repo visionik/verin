@@ -2521,6 +2521,31 @@ static int ss_s2_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsV
     }
   }
 
+  /* Multi-needle string predicates: `s.has.any(list)`, `s.starts.any(list)`, `s.ends.any(list)` */
+  if ((target & SS_TAG_MASK) == SS_TAG_STR && (a0 & SS_TAG_MASK) == SS_TAG_LIST) {
+    if (fn_len == 7 && memcmp(fn, "has.any", 7) == 0) {
+      SsList* nl = ss_as_list(a0);
+      for (uint32_t i = 0; i < nl->len; i++) {
+        if (ss_str_index_of(h, target, nl->items[i], 0) >= 0) { *out = SS_TRUE; return 1; }
+      }
+      *out = SS_FALSE; return 1;
+    }
+    if (fn_len == 10 && memcmp(fn, "starts.any", 10) == 0) {
+      SsList* nl = ss_as_list(a0);
+      for (uint32_t i = 0; i < nl->len; i++) {
+        if (ss_str_starts(h, target, nl->items[i])) { *out = SS_TRUE; return 1; }
+      }
+      *out = SS_FALSE; return 1;
+    }
+    if (fn_len == 8 && memcmp(fn, "ends.any", 8) == 0) {
+      SsList* nl = ss_as_list(a0);
+      for (uint32_t i = 0; i < nl->len; i++) {
+        if (ss_str_ends(h, target, nl->items[i])) { *out = SS_TRUE; return 1; }
+      }
+      *out = SS_FALSE; return 1;
+    }
+  }
+
   /* `bytes.*` methods (on `bytes`/SsTypedBuf, also works on `str` for CRC/hex/base64/xor!) */
   if ((target & SS_TAG_MASK) == SS_TAG_TBUF || (target & SS_TAG_MASK) == SS_TAG_STR) {
     if ((target & SS_TAG_MASK) == SS_TAG_TBUF) {

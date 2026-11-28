@@ -122,8 +122,10 @@ export function isExprNumericWith(
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
         if (
-          p === "indexOf" || p === "charCode" || p === "find" || p === "byte" || p === "remaining" ||
-          ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(p) ||
+          p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" ||
+          (p === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
+          (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
+            !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
           BIT_METHOD_NAMES.has(p)
         ) return true;
         if (expr.callee.object.kind === "prop") {

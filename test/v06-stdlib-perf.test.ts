@@ -504,3 +504,82 @@ final state done
 
   assert.deepEqual(llvmRes, wasmRes);
 });
+
+test("7. v0.6+: u24be/u24le endian read/write, Uint8Array slice+extend, and s.has/starts/ends.any across Safe WASM, Fast i64 WASM, and LLVM Native", () => {
+  const src = `
+fn test_u24_and_any(): record {
+  bb = bytes.builder(cap: 16)
+  bb.push.u24be(0x010203)
+  bb.push.u24le(0x040506)
+  bb.push.u16be(0x0708)
+  bb.push.u32be(0x0000002a)
+  b = bb.bytes()
+
+  // Slice + endian read on sliced bytes + hex decoded bytes
+  sub = b.slice(3, b.len)
+  hx = bytes.hex.decode("abcdef123456")
+
+  // Multi-needle string predicates
+  ha1 = "/a/../b".has.any(["..", "\\\\", "%2e"])
+  ha2 = "/assets/app.js".has.any(["..", "\\\\", "%2e"])
+  sa1 = "https://statescript.org".starts.any(["http://", "https://"])
+  sa2 = "ftp://example.com".starts.any(["http://", "https://"])
+  ea1 = "docs-data.json".ends.any([".html", ".json"])
+  ea2 = "style.css".ends.any([".html", ".json"])
+
+  // Concatenation via bytes.builder().extend on both u8[] and sliced bytes
+  merged = bytes.builder(cap: 16)
+  merged.extend(b.slice(0, 3))
+  merged.extend(hx.slice(0, 3))
+  mb = merged.bytes()
+
+  return {
+    len: b.len,
+    be24: b.u24be(0),
+    le24: b.u24le(3),
+    be16: b.u16be(6),
+    be32: b.u32be(8),
+    subLe24: sub.u24le(0),
+    hxBe24: hx.u24be(0),
+    hxLe24: hx.u24le(3),
+    mLen: mb.len,
+    m0: mb.u24be(0),
+    m1: mb.u24be(3),
+    ha1, ha2, sa1, sa2, ea1, ea2,
+  }
+}
+
+view run(): record = test_u24_and_any()
+state ready { on go() -> done() }
+final state done
+`;
+
+  const safeWasm = compile(src, { mode: "safe" }).wasm;
+  const safeRes = createLiveMachine(safeWasm, {}, { mode: "safe" }).view("run") as Record<string, unknown>;
+
+  const fastWasm = compile(src, { mode: "fast" }).wasm;
+  const fastRes = createLiveMachine(fastWasm, {}, { mode: "fast" }).view("run") as Record<string, unknown>;
+
+  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+
+  assert.equal(safeRes.len, 12);
+  assert.equal(safeRes.be24, 0x010203);
+  assert.equal(safeRes.le24, 0x040506);
+  assert.equal(safeRes.be16, 0x0708);
+  assert.equal(safeRes.be32, 0x2a);
+  assert.equal(safeRes.subLe24, 0x040506);
+  assert.equal(safeRes.hxBe24, 0xabcdef);
+  assert.equal(safeRes.hxLe24, 0x563412);
+  assert.equal(safeRes.mLen, 6);
+  assert.equal(safeRes.m0, 0x010203);
+  assert.equal(safeRes.m1, 0xabcdef);
+  assert.equal(safeRes.ha1, true);
+  assert.equal(safeRes.ha2, false);
+  assert.equal(safeRes.sa1, true);
+  assert.equal(safeRes.sa2, false);
+  assert.equal(safeRes.ea1, true);
+  assert.equal(safeRes.ea2, false);
+
+  assert.deepEqual(fastRes, safeRes);
+  assert.deepEqual(llvmRes, safeRes);
+});

@@ -1463,12 +1463,14 @@ function createRuntime(
     str_slice2: (valH: number, start: number) => {
       const v = deref(valH);
       if (typeof v === "string") return alloc(v.slice(start));
+      if (v instanceof Uint8Array) return alloc(v.slice(start));
       if (Array.isArray(v)) return alloc(v.slice(start));
       return alloc(toText(v).slice(start));
     },
     str_slice3: (valH: number, start: number, end: number) => {
       const v = deref(valH);
       if (typeof v === "string") return alloc(v.slice(start, end));
+      if (v instanceof Uint8Array) return alloc(v.slice(start, end));
       if (Array.isArray(v)) return alloc(v.slice(start, end));
       return alloc(toText(v).slice(start, end));
     },
@@ -1594,6 +1596,23 @@ function createRuntime(
         const i = idx < 0 ? target.length + idx : idx;
         if (i >= 0 && i < target.length) target[i] = deref(valH);
       }
+    },
+    lm_read_endian: (valH: number, mode: number, off: number) => {
+      const v = deref(valH);
+      const b = v instanceof Uint8Array ? v : typeof v === "string" ? textEncoder.encode(v) : Array.isArray(v) ? Uint8Array.from(v, (x) => Number(x) & 0xff) : null;
+      if (!b) return 0;
+      const nb = mode <= 1 ? 2 : mode <= 3 ? 4 : mode <= 5 ? 8 : 3;
+      if (off < 0 || off + nb > b.length) return 0;
+      if (mode === 0) return ((b[off] << 8) | b[off + 1]) >>> 0;
+      if (mode === 1) return ((b[off + 1] << 8) | b[off]) >>> 0;
+      if (mode === 2) return (((b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]) >>> 0);
+      if (mode === 3) return (((b[off + 3] << 24) | (b[off + 2] << 16) | (b[off + 1] << 8) | b[off]) >>> 0);
+      if (mode === 6) return (((b[off] << 16) | (b[off + 1] << 8) | b[off + 2]) >>> 0);
+      if (mode === 7) return (((b[off + 2] << 16) | (b[off + 1] << 8) | b[off]) >>> 0);
+      let u = 0n;
+      if (mode === 4) { for (let i = 0; i < 8; i++) u = (u << 8n) | BigInt(b[off + i]); }
+      else { for (let i = 7; i >= 0; i--) u = (u << 8n) | BigInt(b[off + i]); }
+      return Number(u);
     },
     rec_new: () => alloc({}),
     rec_set: (recH: number, kPtr: number, kLen: number, valH: number) => {
@@ -3070,6 +3089,33 @@ function createRuntime(
         }
         case "eq.nocase":
           return toText(target).toLowerCase() === toText(args[1] ?? "").toLowerCase();
+        case "has.any": {
+          const s = toText(target);
+          const needles = args[1];
+          if (!Array.isArray(needles)) return false;
+          for (const n of needles) {
+            if (s.includes(toText(n))) return true;
+          }
+          return false;
+        }
+        case "starts.any": {
+          const s = toText(target);
+          const needles = args[1];
+          if (!Array.isArray(needles)) return false;
+          for (const n of needles) {
+            if (s.startsWith(toText(n))) return true;
+          }
+          return false;
+        }
+        case "ends.any": {
+          const s = toText(target);
+          const needles = args[1];
+          if (!Array.isArray(needles)) return false;
+          for (const n of needles) {
+            if (s.endsWith(toText(n))) return true;
+          }
+          return false;
+        }
         case "trim.start":
           return toText(target).replace(/^[ \t\n\r]+/, "");
         case "trim.end":

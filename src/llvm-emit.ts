@@ -1033,6 +1033,7 @@ class LlvmFnBuilder {
       u16be: { id: 0, bytes: 2, be: true }, u16le: { id: 1, bytes: 2, be: false },
       u32be: { id: 2, bytes: 4, be: true }, u32le: { id: 3, bytes: 4, be: false },
       u64be: { id: 4, bytes: 8, be: true }, u64le: { id: 5, bytes: 8, be: false },
+      u24be: { id: 6, bytes: 3, be: true }, u24le: { id: 7, bytes: 3, be: false },
     };
     const info = endianMap[op]!;
     const tag = this.fresh("be_tag");
@@ -1073,19 +1074,57 @@ class LlvmFnBuilder {
     this.emit(`${dpP} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 7`);
     this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
     this.emit(`${ep} = getelementptr inbounds i8, ptr ${dp}, i32 ${off}`);
-    const irTy = info.bytes === 2 ? "i16" : info.bytes === 4 ? "i32" : "i64";
-    const lv = this.fresh("be_lv");
-    this.emit(`${lv} = load ${irTy}, ptr ${ep}, align 1`);
-    let val = lv;
-    if (info.be) {
-      const sw = this.fresh("be_sw");
-      this.emit(`${sw} = call ${irTy} @llvm.bswap.${irTy}(${irTy} ${lv})`);
-      val = sw;
+    if (info.bytes === 3) {
+      const ep1 = this.fresh("be_ep1");
+      const ep2 = this.fresh("be_ep2");
+      const b0 = this.fresh("be_b0");
+      const b1 = this.fresh("be_b1");
+      const b2 = this.fresh("be_b2");
+      const z0 = this.fresh("be_z0");
+      const z1 = this.fresh("be_z1");
+      const z2 = this.fresh("be_z2");
+      const s0 = this.fresh("be_s0");
+      const s1 = this.fresh("be_s1");
+      const o1 = this.fresh("be_o1");
+      const o2 = this.fresh("be_o2");
+      const dv = this.fresh("be_dv");
+      this.emit(`${ep1} = getelementptr inbounds i8, ptr ${ep}, i32 1`);
+      this.emit(`${ep2} = getelementptr inbounds i8, ptr ${ep}, i32 2`);
+      this.emit(`${b0} = load i8, ptr ${ep}, align 1`);
+      this.emit(`${b1} = load i8, ptr ${ep1}, align 1`);
+      this.emit(`${b2} = load i8, ptr ${ep2}, align 1`);
+      this.emit(`${z0} = zext i8 ${b0} to i32`);
+      this.emit(`${z1} = zext i8 ${b1} to i32`);
+      this.emit(`${z2} = zext i8 ${b2} to i32`);
+      if (info.be) {
+        this.emit(`${s0} = shl i32 ${z0}, 16`);
+        this.emit(`${s1} = shl i32 ${z1}, 8`);
+        this.emit(`${o1} = or i32 ${s0}, ${s1}`);
+        this.emit(`${o2} = or i32 ${o1}, ${z2}`);
+      } else {
+        this.emit(`${s0} = shl i32 ${z2}, 16`);
+        this.emit(`${s1} = shl i32 ${z1}, 8`);
+        this.emit(`${o1} = or i32 ${s0}, ${s1}`);
+        this.emit(`${o2} = or i32 ${o1}, ${z0}`);
+      }
+      this.emit(`${dv} = uitofp i32 ${o2} to double`);
+      this.emit(`store double ${dv}, ptr ${slot}, align 8`);
+      this.emitTerm(`br label %${doneLbl}`);
+    } else {
+      const irTy = info.bytes === 2 ? "i16" : info.bytes === 4 ? "i32" : "i64";
+      const lv = this.fresh("be_lv");
+      this.emit(`${lv} = load ${irTy}, ptr ${ep}, align 1`);
+      let val = lv;
+      if (info.be) {
+        const sw = this.fresh("be_sw");
+        this.emit(`${sw} = call ${irTy} @llvm.bswap.${irTy}(${irTy} ${lv})`);
+        val = sw;
+      }
+      const dv = this.fresh("be_dv");
+      this.emit(`${dv} = uitofp ${irTy} ${val} to double`);
+      this.emit(`store double ${dv}, ptr ${slot}, align 8`);
+      this.emitTerm(`br label %${doneLbl}`);
     }
-    const dv = this.fresh("be_dv");
-    this.emit(`${dv} = uitofp ${irTy} ${val} to double`);
-    this.emit(`store double ${dv}, ptr ${slot}, align 8`);
-    this.emitTerm(`br label %${doneLbl}`);
 
     this.label(slowLbl);
     const sv = this.fresh("be_sv");
@@ -2121,7 +2160,11 @@ class LlvmFnBuilder {
             this.emit(`${d} = sitofp i32 ${n} to double`);
             return d;
           }
-          if (expr.args.length === 1 && ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
+          if (
+            expr.args.length === 1 &&
+            ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m) &&
+            !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")
+          ) {
             const obj = this.emitExpr(expr.callee.object);
             const off = this.emitI32Expr(expr.args[0]);
             return this.emitInlineBytesReadEndian(obj, m, off);
@@ -3428,7 +3471,7 @@ class LlvmFnBuilder {
     // v0.6 Three-dot method namespaces (`b.base64.url.encode()`, `c.take.until.any(set)`, `c.skip.while.in(set)`, `c.read.u64.dec()`, `c.read.u64.hex()`)
     const s2DotMethodNs = new Set([
       "uri", "parse", "is", "eq", "trim", "strip", "find", "push", "peek", "next", "skip", "take",
-      "hex", "base64", "utf8", "heap", "first", "read",
+      "hex", "base64", "utf8", "heap", "first", "read", "has", "starts", "ends",
     ]);
     if (
       expr.callee.kind === "prop" &&
@@ -3594,7 +3637,7 @@ class LlvmFnBuilder {
         const r = this.fresh("pb"); this.emit(`${r} = call i64 @ss_tbuf_push_byte(ptr %m, i64 ${recv}, i32 ${ch})`); return r;
       }
       if (ns === "push" && expr.args.length === 1) {
-        const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+        const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
         if (m in endianMap) {
           const d = this.emitNumExpr(expr.args[0]);
           const r = this.fresh("pbe");
@@ -3734,8 +3777,8 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @ss_tbuf_to_str(ptr %m, i64 ${obj})`);
         return r;
       }
-      if (expr.args.length === 1 && ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
-        const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+      if (expr.args.length === 1 && ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
+        const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
         const off = this.emitI32Expr(expr.args[0]);
         const d = this.fresh("end");
         const b = this.fresh("endb");

@@ -681,7 +681,7 @@ function inferExpr(
         const p = expr.callee.prop;
         if ([
           "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
-          "byte", "find", "remaining", "u16be", "u16le", "u32be", "u32le", "u64be", "u64le",
+          "byte", "find", "remaining", "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le",
         ].includes(p)) return "int";
         if (p === "eat" || p === "eof") return "bool";
         if (p === "type") return "str";
@@ -690,6 +690,7 @@ function inferExpr(
           if ((ns === "wrap" || ns === "clamp") && ["add", "sub", "mul"].includes(p)) return "int";
           if (ns === "is" && ["empty", "blank", "int", "ascii"].includes(p)) return "bool";
           if (ns === "eq" && p === "nocase") return "bool";
+          if ((ns === "has" || ns === "starts" || ns === "ends") && p === "any") return "bool";
           if (ns === "find" && p === "last") return "int";
           if (ns === "next" && p === "byte") return "int";
           if (ns === "peek" && p === "byte") return "int";

@@ -181,6 +181,7 @@ const IMPORTS: ImportDef[] = [
   /* 78 */ { name: "lm_copy_bytes", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_I32] },
   /* 79 */ { name: "lm_str_from_mem", params: [VAL_I32, VAL_I32], results: [VAL_I32] },
   /* 80 */ { name: "lm_host_index_set", params: [VAL_I32, VAL_I32, VAL_I32], results: [] },
+  /* 81 */ { name: "lm_read_endian", params: [VAL_I32, VAL_I32, VAL_I32], results: [VAL_F64] },
 ];
 
 export type ExecutionMode = "safe" | "fast" | "raw";
@@ -1054,9 +1055,11 @@ class FnBuilder {
         if (expr.callee.kind === "prop") {
           const p = expr.callee.prop;
           if (
-            p === "indexOf" || p === "charCode" || p === "find" || p === "byte" || p === "remaining" ||
-            ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le",
-              "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)
+            p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" ||
+            (p === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
+            (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
+              !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
+            ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)
           ) return true;
           if (expr.callee.object.kind === "prop") {
             const ns = expr.callee.object.prop;
@@ -1225,7 +1228,7 @@ class FnBuilder {
     if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
     if (expr.callee.object.kind === "ident" && CAP_NAMESPACES.has(expr.callee.object.name) && !this.isShadowedLocal(expr.callee.object.name)) return false;
     if (expr.callee.object.kind === "ident" && this.userFns.has(`${expr.callee.object.name}__${expr.callee.prop}`)) return false;
-    const DOT_NS = new Set(["uri", "parse", "is", "eq", "trim", "strip", "find", "push", "hex", "base64", "utf8", "heap", "first", "take", "skip", "read"]);
+    const DOT_NS = new Set(["uri", "parse", "is", "eq", "trim", "strip", "find", "push", "hex", "base64", "utf8", "heap", "first", "take", "skip", "read", "has", "starts", "ends"]);
     if (expr.callee.object.kind === "prop" && DOT_NS.has(expr.callee.object.prop)) return false;
     if (expr.callee.object.kind === "prop" && expr.callee.object.object.kind === "prop" && DOT_NS.has(expr.callee.object.object.prop)) return false;
     return true;
@@ -1630,8 +1633,12 @@ class FnBuilder {
             this.emit(OP_F64_CONVERT_I32_S);
             return;
           }
-          if (expr.args.length === 1 && ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
-            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+          if (
+            expr.args.length === 1 &&
+            ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m) &&
+            !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")
+          ) {
+            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
             this.emitExpr(expr.callee.object, false);
             this.i32Const(endianMap[m]);
             this.emitExprAsI32(expr.args[0]);
@@ -3535,8 +3542,8 @@ class FnBuilder {
             this.call(this.lm.str_builder_push_hex);
             return;
           }
-          if (ns === "push" && expr.args.length === 1 && ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
-            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+          if (ns === "push" && expr.args.length === 1 && ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
+            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
             this.emitExpr(expr.callee.object.object, false);
             this.i32Const(endianMap[m]);
             this.emitNumExpr(expr.args[0]);
@@ -3660,8 +3667,8 @@ class FnBuilder {
             this.call(this.lm.str_builder_str);
             return;
           }
-          if (this.lm && expr.args.length === 1 && ["u16be", "u16le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
-            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5 };
+          if (this.lm && expr.args.length === 1 && ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
+            const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
             this.emitExpr(obj, false);
             this.i32Const(endianMap[m]);
             this.emitExprAsI32(expr.args[0]);
@@ -3796,6 +3803,7 @@ class FnBuilder {
         const dotMethodNamespaces = new Set([
           "uri", "parse", "is", "eq", "trim", "strip", "find", "push",
           "hex", "base64", "utf8", "heap", "first", "take", "skip", "read",
+          "has", "starts", "ends",
         ]);
         const extractChain = (e: Expr): string[] | null => {
           if (e.kind === "ident") return [e.name];
@@ -5600,6 +5608,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         lm_copy_bytes: FN.lm_copy_bytes,
         lm_str_from_mem: FN.lm_str_from_mem,
         lm_host_index_set: FN.lm_host_index_set,
+        lm_read_endian: FN.lm_read_endian,
       })
     : { fns: null as LmFnTable | null, typeIds: [] as number[], bodies: [] as number[][] };
 

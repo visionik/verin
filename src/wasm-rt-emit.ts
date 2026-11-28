@@ -149,7 +149,7 @@ const BIN_OP_CODES: Record<string, number> = {
 };
 
 const ENDIAN_MODES: Record<string, number> = {
-  u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5,
+  u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7,
 };
 
 const BIT_METHODS = new Set([
@@ -1549,7 +1549,7 @@ class WasmFnEmitter {
         if (p === "max" && expr.args.length === 2) { this.emitF64Expr(expr.args[0]); this.emitF64Expr(expr.args[1]); this.op(OP_F64_MAX); return true; }
         if (p === "pow" && expr.args.length === 2) { this.emitF64Expr(expr.args[0]); this.emitF64Expr(expr.args[1]); this.callImp("pow", [F64, F64], [F64]); return true; }
       }
-      if (p in ENDIAN_MODES && expr.args.length === 1) {
+      if (p in ENDIAN_MODES && expr.args.length === 1 && !(obj.kind === "prop" && obj.prop === "push")) {
         this.emitValExpr(obj); this.i32(ENDIAN_MODES[p]); this.emitI32Expr(expr.args[0]);
         this.callImp("ss_bytes_read_endian", [I64, I32, I32], [F64]);
         return true;
@@ -2240,7 +2240,7 @@ class WasmFnEmitter {
       const METHOD_SUB_NS = new Set([
         "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "take", "skip", "peek", "next",
         "hex", "base64", "url", "utf8", "heap", "bit", "wrap", "clamp",
-        "while", "until", "u64", "first",
+        "while", "until", "u64", "first", "has", "starts", "ends",
       ]);
       const mParts: string[] = [expr.callee.prop];
       let recv: Expr = expr.callee.object;
