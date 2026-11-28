@@ -20,6 +20,7 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     "playground.html",
     "docs.html",
     "corpus.html",
+    "stats.html",
     "favicon.svg",
     "robots.txt",
     "corpus-data.json",
@@ -29,10 +30,37 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     "assets/playground.js",
     "assets/docs.js",
     "assets/corpus.js",
+    "assets/stats.js",
     "engine/browser-entry.js",
+    "engine/shims/browser-init.js",
+    "engine/shims/node-crypto.js",
   ]) {
     assert.ok(existsSync(resolve(DIST_DIR, rel)), `missing built asset: ${rel}`);
   }
+
+  // Verify BrowserBuffer shim implements readUInt32BE (regression test for Playground "Try Live" hash.readUInt32BE error)
+  const shimCheck = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+      delete globalThis.Buffer;
+      const entry = await import(${JSON.stringify(pathToFileURL(resolve(DIST_DIR, "engine/browser-entry.js")).href)});
+      const cryptoShim = await import(${JSON.stringify(pathToFileURL(resolve(DIST_DIR, "engine/shims/node-crypto.js")).href)});
+      if (globalThis.Buffer?.name !== "BrowserBuffer") throw new Error("expected BrowserBuffer");
+      const digest = cryptoShim.createHash("sha256").update("statescript").digest();
+      const u32 = digest.readUInt32BE(0);
+      if (typeof u32 !== "number" || !Number.isFinite(u32)) throw new Error("invalid readUInt32BE");
+      const c = entry.compileInBrowser("var x = 1\\nstate s { on go { x += 1 } -> done }\\nfinal state done");
+      const s = entry.createBrowserSession(c);
+      s.live.step({ name: "go" });
+      if (s.live.snapshot.state !== "done") throw new Error("expected done state");
+      `,
+    ],
+    { cwd: ROOT, stdio: "pipe" },
+  );
+  assert.ok(shimCheck !== undefined);
 
   const corpus = JSON.parse(readFileSync(resolve(DIST_DIR, "corpus-data.json"), "utf8"));
   assert.ok(corpus.libraries.length >= 208, `expected >= 208 corpus libraries, got ${corpus.libraries.length}`);
@@ -112,12 +140,34 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
   const proof = verifyWasm(wasm, { maxDepth: 4, maxStates: 60 });
   assert.equal(proof.ok, true, `server verifyWasm failed: ${JSON.stringify(proof)}`);
 
+  let srvRef: Awaited<ReturnType<typeof serveTcpWasm>> | null = null;
   const srv = await serveTcpWasm(wasm, {
     host: "127.0.0.1",
     port: 0,
     binary: true,
-    hostOptions: { cwd: DIST_DIR, fuelLimit: 50_000_000 },
+    hostOptions: {
+      cwd: DIST_DIR,
+      fuelLimit: 50_000_000,
+      virtualFiles: {
+        "api/stats.json": () => {
+          const s = srvRef?.stats?.();
+          return JSON.stringify({
+            ok: true,
+            live: true,
+            binary: { wasmBytes: wasm.byteLength, wasmSha256: s?.wasmSha256 ?? "" },
+            traffic: {
+              requestsServed: s?.requestsServed ?? 0,
+              h2Requests: s?.h2Requests ?? 0,
+              h1Requests: s?.h1Requests ?? 0,
+              bytesIn: s?.bytesIn ?? 0,
+              bytesOut: s?.bytesOut ?? 0,
+            },
+          });
+        },
+      },
+    },
   });
+  srvRef = srv;
   try {
     const base = `http://127.0.0.1:${srv.port}`;
 
@@ -151,12 +201,14 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
       assert.ok(pingMs >= 0, "HTTP/2 PING ACK succeeded");
 
       // 2. Multiplexed concurrent HTTP/2 streams on ONE TCP connection (including >16KB chunked DATA!)
-      const [hHome, hPg, hDocs, hCorpus, hCss, hHealth, hCorpusJson, hDocsJson, hHead, hTrav, h404] =
+      const [hHome, hPg, hDocs, hCorpus, hStats, hApiStats, hCss, hHealth, hCorpusJson, hDocsJson, hHead, hTrav, h404] =
         await Promise.all([
           h2Req(client, "/"),
           h2Req(client, "/playground"),
           h2Req(client, "/docs"),
           h2Req(client, "/corpus"),
+          h2Req(client, "/stats"),
+          h2Req(client, "/api/stats"),
           h2Req(client, "/assets/styles.css"),
           h2Req(client, "/health"),
           h2Req(client, "/corpus-data.json"),
@@ -178,6 +230,16 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
       assert.match(hDocs.body, /docs-search/);
       assert.equal(hCorpus.status, 200);
       assert.match(hCorpus.body, /corpus-tbody/);
+      assert.equal(hStats.status, 200);
+      assert.match(hStats.body, /st-reqs-total/);
+      assert.equal(hApiStats.status, 200);
+      assert.match(String(hApiStats.headers["content-type"]), /application\/json/);
+      assert.equal(hApiStats.headers["cache-control"], "no-store");
+      const h2StatsJson = JSON.parse(hApiStats.body);
+      assert.equal(h2StatsJson.live, true);
+      assert.equal(h2StatsJson.binary.wasmBytes, wasm.byteLength);
+      assert.equal(h2StatsJson.binary.wasmSha256.length, 64);
+      assert.ok(h2StatsJson.traffic.bytesIn > 0);
       assert.equal(hCss.status, 200);
       assert.match(String(hCss.headers["content-type"]), /text\/css/);
 
@@ -217,6 +279,16 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     const rHealth1 = await fetch(`${base}/health`, { headers: { Connection: "close" } });
     assert.equal(rHealth1.status, 200);
     assert.equal((await rHealth1.json()).protocol, "http/1.1");
+
+    const rStats1 = await fetch(`${base}/api/stats`, { headers: { Connection: "close" } });
+    assert.equal(rStats1.status, 200);
+    const liveStats = await rStats1.json();
+    assert.equal(liveStats.live, true);
+    assert.ok(liveStats.traffic.requestsServed >= 10, `expected >= 10 requestsServed, got ${liveStats.traffic.requestsServed}`);
+    assert.ok(liveStats.traffic.h2Requests >= 10, `expected >= 10 h2Requests, got ${liveStats.traffic.h2Requests}`);
+    assert.ok(liveStats.traffic.h1Requests >= 2, `expected >= 2 h1Requests, got ${liveStats.traffic.h1Requests}`);
+    assert.ok(liveStats.traffic.bytesIn > 0, "expected bytesIn > 0");
+    assert.ok(liveStats.traffic.bytesOut > 100_000, "expected bytesOut > 100KB");
 
     // Security check: raw wire path traversal over HTTP/1.1 rejected with 403 Forbidden!
     const rawTrav = await new Promise<string>((res, rej) => {

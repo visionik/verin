@@ -118,6 +118,32 @@ if (typeof globalThis.Buffer === "undefined") {
       target.set(slice, targetStart);
       return slice.length;
     }
+    _dv() {
+      return new DataView(this.buffer, this.byteOffset, this.byteLength);
+    }
+    readUInt8(offset = 0) { return this[offset]; }
+    readInt8(offset = 0) { return this._dv().getInt8(offset); }
+    readUInt16BE(offset = 0) { return this._dv().getUint16(offset, false); }
+    readUInt16LE(offset = 0) { return this._dv().getUint16(offset, true); }
+    readInt16BE(offset = 0) { return this._dv().getInt16(offset, false); }
+    readInt16LE(offset = 0) { return this._dv().getInt16(offset, true); }
+    readUInt32BE(offset = 0) { return this._dv().getUint32(offset, false); }
+    readUInt32LE(offset = 0) { return this._dv().getUint32(offset, true); }
+    readInt32BE(offset = 0) { return this._dv().getInt32(offset, false); }
+    readInt32LE(offset = 0) { return this._dv().getInt32(offset, true); }
+    readBigUInt64BE(offset = 0) { return this._dv().getBigUint64(offset, false); }
+    readBigUInt64LE(offset = 0) { return this._dv().getBigUint64(offset, true); }
+    readFloatBE(offset = 0) { return this._dv().getFloat32(offset, false); }
+    readFloatLE(offset = 0) { return this._dv().getFloat32(offset, true); }
+    readDoubleBE(offset = 0) { return this._dv().getFloat64(offset, false); }
+    readDoubleLE(offset = 0) { return this._dv().getFloat64(offset, true); }
+    writeUInt8(value, offset = 0) { this[offset] = value & 0xff; return offset + 1; }
+    writeUInt16BE(value, offset = 0) { this._dv().setUint16(offset, value, false); return offset + 2; }
+    writeUInt16LE(value, offset = 0) { this._dv().setUint16(offset, value, true); return offset + 2; }
+    writeUInt32BE(value, offset = 0) { this._dv().setUint32(offset, value >>> 0, false); return offset + 4; }
+    writeUInt32LE(value, offset = 0) { this._dv().setUint32(offset, value >>> 0, true); return offset + 4; }
+    writeInt32BE(value, offset = 0) { this._dv().setInt32(offset, value | 0, false); return offset + 4; }
+    writeInt32LE(value, offset = 0) { this._dv().setInt32(offset, value | 0, true); return offset + 4; }
   }
 
   globalThis.Buffer = BrowserBuffer;

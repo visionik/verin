@@ -25,7 +25,7 @@ mkdirSync(join(DIST, "engine", "shims"), { recursive: true });
 for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.js", "node-misc.js"]) {
   copyFileSync(join(HERE, "shims", f), join(DIST, "engine", "shims", f));
 }
-for (const f of ["styles.css", "site.js", "playground.js", "docs.js", "corpus.js"]) {
+for (const f of ["styles.css", "site.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
   copyFileSync(join(HERE, "assets", f), join(DIST, "assets", f));
 }
 
@@ -239,7 +239,7 @@ const docsData = DOC_MANIFEST.filter((d) => existsSync(join(DOCS, d.file))).map(
 writeFileSync(join(DIST, "docs-data.json"), JSON.stringify({ docs: docsData }), "utf8");
 
 // 5. Shared chrome (navbar & footer)
-function renderNav(active: "home" | "playground" | "docs" | "corpus"): string {
+function renderNav(active: "home" | "playground" | "docs" | "corpus" | "stats"): string {
   return `<header class="nav">
   <div class="container nav-inner">
     <a class="brand" href="/">
@@ -251,6 +251,7 @@ function renderNav(active: "home" | "playground" | "docs" | "corpus"): string {
       <a href="/playground" class="${active === "playground" ? "active" : ""}">Playground</a>
       <a href="/docs" class="${active === "docs" ? "active" : ""}">Docs</a>
       <a href="/corpus" class="${active === "corpus" ? "active" : ""}">208-Port Corpus</a>
+      <a href="/stats" class="${active === "stats" ? "active" : ""}">Live Stats</a>
     </nav>
     <div class="nav-actions">
       <a class="btn btn-sm btn-ghost" href="https://github.com/visionik/statescript" target="_blank" rel="noopener">GitHub</a>
@@ -271,6 +272,7 @@ function renderFooter(): string {
       <a href="/playground">Playground</a>
       <a href="/docs">Documentation</a>
       <a href="/corpus">208-Library Benchmarks</a>
+      <a href="/stats">Live Server Stats</a>
       <a href="https://github.com/visionik/statescript" target="_blank" rel="noopener">GitHub</a>
     </div>
   </div>
@@ -280,7 +282,7 @@ function renderFooter(): string {
 function pageShell(opts: {
   title: string;
   description: string;
-  active: "home" | "playground" | "docs" | "corpus";
+  active: "home" | "playground" | "docs" | "corpus" | "stats";
   body: string;
   scripts?: string[];
   noFooter?: boolean;
@@ -779,6 +781,125 @@ const corpusHtml = pageShell({
 });
 writeFileSync(join(DIST, "corpus.html"), corpusHtml, "utf8");
 
+// 9b. Generate `stats.html` — Live Server Telemetry HUD (served by StateScript itself!)
+const statsHtml = pageShell({
+  title: "Live Server Stats — StateScript",
+  description: "Real-time telemetry from the verified StateScript HTTP/2 + HTTP/1.1 WebAssembly server serving statescript.org: requests served, bytes in/out, .wasm footprint, fuel, latency, and formal proof status.",
+  active: "stats",
+  scripts: ['<script src="/assets/stats.js"></script>'],
+  body: `
+<section class="section" style="padding:2.5rem 0 4rem;border-bottom:none">
+  <div class="container">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.5rem">
+      <div>
+        <div class="section-eyebrow">Dogfooded Production Telemetry</div>
+        <h1 class="section-title" style="margin-bottom:0.4rem">Live StateScript Server Stats</h1>
+        <p class="section-lead" style="margin:0">
+          Real-time metrics streamed from <code>/api/stats</code> by the verified StateScript HTTP/2 + HTTP/1.1 WebAssembly server (<code>website/server.st</code>) serving this exact page.
+        </p>
+      </div>
+      <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;padding-top:0.5rem">
+        <span id="st-status-pill" class="pill pill-ok"><span class="dot"></span><span id="st-status-label">Connecting&hellip;</span></span>
+        <button id="st-refresh" class="btn btn-sm" type="button">Refresh</button>
+        <button id="st-toggle" class="btn btn-sm btn-ghost" type="button">Pause</button>
+      </div>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:1.5rem">
+      <div class="card">
+        <div class="section-eyebrow" style="margin-bottom:0.25rem">Requests Served</div>
+        <div id="st-reqs-total" class="stat-val" style="font-size:2.1rem">—</div>
+        <div id="st-reqs-split" class="stat-lbl" style="margin-top:0.35rem">HTTP/2: — · HTTP/1.1: —</div>
+      </div>
+      <div class="card">
+        <div class="section-eyebrow" style="margin-bottom:0.25rem">Bytes In</div>
+        <div id="st-bytes-in" class="stat-val" style="font-size:2.1rem">—</div>
+        <div id="st-bytes-in-raw" class="stat-lbl" style="margin-top:0.35rem">— bytes received</div>
+      </div>
+      <div class="card">
+        <div class="section-eyebrow" style="margin-bottom:0.25rem">Bytes Out</div>
+        <div id="st-bytes-out" class="stat-val" style="font-size:2.1rem">—</div>
+        <div id="st-bytes-out-raw" class="stat-lbl" style="margin-top:0.35rem">— bytes transmitted</div>
+      </div>
+      <div class="card">
+        <div class="section-eyebrow" style="margin-bottom:0.25rem">Server .wasm Binary</div>
+        <div id="st-wasm-size" class="stat-val" style="font-size:2.1rem">—</div>
+        <div id="st-wasm-raw" class="stat-lbl" style="margin-top:0.35rem">— bytes · — SLOC</div>
+      </div>
+      <div class="card">
+        <div class="section-eyebrow" style="margin-bottom:0.25rem">Active Connections</div>
+        <div id="st-conns-active" class="stat-val" style="font-size:2.1rem">—</div>
+        <div id="st-conns-total" class="stat-lbl" style="margin-top:0.35rem">— total</div>
+      </div>
+      <div class="card">
+        <div class="section-eyebrow" style="margin-bottom:0.25rem">Server Uptime</div>
+        <div id="st-uptime" class="stat-val" style="font-size:2.1rem">—</div>
+        <div id="st-started" class="stat-lbl" style="margin-top:0.35rem">—</div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:1.5rem">
+      <div class="hud-panel" style="border-radius:14px;padding:1.25rem">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.6rem">
+          <div class="section-eyebrow" style="color:#34d399;margin:0">Live Throughput (req/s)</div>
+          <code id="st-rps-now" style="color:#e6edf3;background:transparent;font-size:0.95rem">0.0 req/s</code>
+        </div>
+        <svg id="st-spark-rps" viewBox="0 0 320 56" style="width:100%;height:56px;display:block"></svg>
+      </div>
+      <div class="hud-panel" style="border-radius:14px;padding:1.25rem">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.6rem">
+          <div class="section-eyebrow" style="color:#60a5fa;margin:0">Live Wire Bandwidth (in + out)</div>
+          <code id="st-bw-now" style="color:#e6edf3;background:transparent;font-size:0.95rem">0 B/s</code>
+        </div>
+        <svg id="st-spark-bw" viewBox="0 0 320 56" style="width:100%;height:56px;display:block"></svg>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="section-eyebrow">WASM Execution &amp; Fuel Telemetry</div>
+        <div class="table-wrap" style="margin-top:0.75rem">
+          <table>
+            <tbody>
+              <tr><td>WASM Step Latency (p50 / p95)</td><td class="num"><strong id="st-lat-p50">—</strong> / <strong id="st-lat-p95">—</strong></td></tr>
+              <tr><td>WASM Step Latency (avg / max)</td><td class="num"><span id="st-lat-avg">—</span> / <span id="st-lat-max">—</span></td></tr>
+              <tr><td>Total WASM Fuel Burned</td><td class="num" id="st-fuel-total">—</td></tr>
+              <tr><td>Avg / Max Fuel per Step</td><td class="num"><span id="st-fuel-avg">—</span> / <span id="st-fuel-max">—</span></td></tr>
+              <tr><td>Statechart Steps / Emits</td><td class="num"><span id="st-steps-total">—</span> / <span id="st-emits-total">—</span></td></tr>
+              <tr><td>Connection Errors</td><td class="num" id="st-errors-total">—</td></tr>
+              <tr><td>Host RSS / V8 Heap</td><td class="num"><span id="st-mem-rss">—</span> / <span id="st-mem-heap">—</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-eyebrow">Formal Proof &amp; Capability Sandbox</div>
+        <div class="table-wrap" style="margin-top:0.75rem">
+          <table>
+            <tbody>
+              <tr><td><code>verifyWasm</code> Model Check</td><td class="num"><strong id="st-verify-badge" style="color:var(--ok)">—</strong></td></tr>
+              <tr><td>State Space Proven</td><td class="num" id="st-verify-states">—</td></tr>
+              <tr><td>Safety Invariants</td><td class="num" id="st-verify-inv">—</td></tr>
+              <tr><td>Enforced Policy</td><td class="num"><code id="st-policy">—</code></td></tr>
+              <tr><td>Binary Source SLOC</td><td class="num" id="st-sloc-split">—</td></tr>
+              <tr><td>Wire Frames Declared</td><td class="num"><code id="st-frames">—</code></td></tr>
+              <tr><td>WASM SHA-256 / Runtime</td><td class="num"><code id="st-wasm-sha">—</code> · <span id="st-node-ver">—</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="margin-top:0.85rem;display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;color:var(--ink-soft)">
+          <span>Raw JSON endpoint: <a href="/api/stats"><code>/api/stats</code></a></span>
+          <span id="st-updated-at">—</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+`,
+});
+writeFileSync(join(DIST, "stats.html"), statsHtml, "utf8");
+
 // 10. Favicon & robots.txt
 writeFileSync(
   join(DIST, "favicon.svg"),
@@ -789,7 +910,7 @@ writeFileSync(join(DIST, "robots.txt"), "User-agent: *\nAllow: /\n", "utf8");
 
 console.log(
   `Built statescript.org static site -> ${DIST}\n` +
-  `  Pages  : index.html, playground.html, docs.html, corpus.html\n` +
+  `  Pages  : index.html, playground.html, docs.html, corpus.html, stats.html\n` +
   `  Engine : ${ENGINE_FILES.length + 1} browser ESM compiler modules + 5 shims\n` +
   `  Docs   : ${docsData.length} markdown guides compiled to docs-data.json\n` +
   `  Corpus : ${corpusSummary.count} real libraries exported (${corpusSummary.slocPct}% SLOC, ${corpusSummary.beatV8}/${corpusSummary.count} beat V8)`,

@@ -74,6 +74,7 @@ import {
   type TcpFlowServerHandle,
   type TcpServerHandle,
   type TcpServerOptions,
+  type TcpServerStats,
 } from "./tcp-server.ts";
 import {
   runStdioProtocol,
@@ -217,6 +218,7 @@ export type {
   TcpFlowServerOptions,
   TcpServerHandle,
   TcpServerOptions,
+  TcpServerStats,
   StdioProtocolHandle,
   StdioProtocolOptions,
   BindgenOptions,

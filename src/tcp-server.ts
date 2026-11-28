@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { performance } from "node:perf_hooks";
 import { createServer as createTlsServer } from "node:tls";
 import type { Program } from "./ast.ts";
 import { check } from "./checker.ts";
@@ -27,11 +29,36 @@ export interface TcpServerOptions {
   onLog?: (msg: string) => void;
 }
 
+export interface TcpServerStats {
+  startedAt: string;
+  uptimeMs: number;
+  wasmBytes: number;
+  wasmSha256: string;
+  connectionsTotal: number;
+  connectionsActive: number;
+  connectionsClosed: number;
+  errorsTotal: number;
+  h2Connections: number;
+  h1Connections: number;
+  requestsServed: number;
+  h2Requests: number;
+  h1Requests: number;
+  bytesIn: number;
+  bytesOut: number;
+  stepsTotal: number;
+  emitsTotal: number;
+  fuelTotal: number;
+  fuelAvgStep: number;
+  fuelMaxStep: number;
+  stepLatencyUs: { avg: number; p50: number; p95: number; max: number };
+}
+
 export interface TcpServerHandle {
   server: Server;
   port: number;
   host: string;
   activeConnections: () => number;
+  stats?: () => TcpServerStats;
   close: () => Promise<void>;
 }
 
@@ -70,12 +97,78 @@ export async function serveTcpWasm(
   const sockets = new Set<Socket>();
   const allTimers = new Set<ReturnType<typeof setTimeout>>();
 
+  const startedAtMs = Date.now();
+  const startedAtIso = new Date(startedAtMs).toISOString();
+  const wasmSha256 = createHash("sha256").update(wasmBytes).digest("hex");
+  let connectionsTotal = 0;
+  let connectionsClosed = 0;
+  let errorsTotal = 0;
+  let h2Connections = 0;
+  let h1Connections = 0;
+  let requestsServed = 0;
+  let h2Requests = 0;
+  let h1Requests = 0;
+  let bytesIn = 0;
+  let bytesOut = 0;
+  let stepsTotal = 0;
+  let emitsTotal = 0;
+  let fuelTotal = 0;
+  let fuelMaxStep = 0;
+  const latRing = new Float64Array(512);
+  let latCount = 0;
+  let latMaxUs = 0;
+  let latSumUs = 0;
+
+  const getStats = (): TcpServerStats => {
+    const n = Math.min(latCount, latRing.length);
+    let p50 = 0;
+    let p95 = 0;
+    if (n > 0) {
+      const sorted = Array.from(latRing.subarray(0, n)).sort((a, b) => a - b);
+      p50 = Math.round(sorted[Math.floor((n - 1) * 0.5)] * 10) / 10;
+      p95 = Math.round(sorted[Math.floor((n - 1) * 0.95)] * 10) / 10;
+    }
+    return {
+      startedAt: startedAtIso,
+      uptimeMs: Date.now() - startedAtMs,
+      wasmBytes: wasmBytes.byteLength,
+      wasmSha256,
+      connectionsTotal,
+      connectionsActive: sockets.size,
+      connectionsClosed,
+      errorsTotal,
+      h2Connections,
+      h1Connections,
+      requestsServed,
+      h2Requests,
+      h1Requests,
+      bytesIn,
+      bytesOut,
+      stepsTotal,
+      emitsTotal,
+      fuelTotal,
+      fuelAvgStep: stepsTotal > 0 ? Math.round(fuelTotal / stepsTotal) : 0,
+      fuelMaxStep,
+      stepLatencyUs: {
+        avg: latCount > 0 ? Math.round((latSumUs / latCount) * 10) / 10 : 0,
+        p50,
+        p95,
+        max: Math.round(latMaxUs * 10) / 10,
+      },
+    };
+  };
+
   const onSocket = (socket: Socket) => {
     sockets.add(socket);
+    connectionsTotal += 1;
     const peer = `${socket.remoteAddress ?? "unknown"}:${socket.remotePort ?? 0}`;
     const connTimers: Array<ReturnType<typeof setTimeout>> = [];
     let closed = false;
     let frameBuf: Uint8Array = new Uint8Array(0);
+    let detectedProto: "" | "h2" | "h1" = "";
+    let lastConnH2Served = 0;
+    let lastConnH1Served = 0;
+    let lastConnRootServed = 0;
 
     const clearConnTimers = () => {
       for (const t of connTimers) {
@@ -88,18 +181,73 @@ export async function serveTcpWasm(
     const live: LiveMachine = createLiveMachine(wasmBytes, inputs, hostOptions);
     let cur: StepResult = live.initialResult;
 
+    const recordStepTelemetry = (res: StepResult, dtUs: number) => {
+      stepsTotal += 1;
+      const fuel = Number(res.fuelUsed ?? 0);
+      fuelTotal += fuel;
+      if (fuel > fuelMaxStep) fuelMaxStep = fuel;
+      latRing[latCount % latRing.length] = dtUs;
+      latCount += 1;
+      latSumUs += dtUs;
+      if (dtUs > latMaxUs) latMaxUs = dtUs;
+
+      const st = res.snapshot.state;
+      if (!detectedProto) {
+        if (st === "h2" || st.startsWith("h2__")) {
+          detectedProto = "h2";
+          h2Connections += 1;
+        } else if (st === "h1" || st.startsWith("h1__")) {
+          detectedProto = "h1";
+          h1Connections += 1;
+        }
+      }
+      const rv = res.snapshot.rootVars ?? {};
+      const subH2 = Number(rv.__sub_h2__served ?? 0);
+      const subH1 = Number(rv.__sub_h1__served ?? 0);
+      if (subH2 > lastConnH2Served) {
+        const d = subH2 - lastConnH2Served;
+        h2Requests += d;
+        requestsServed += d;
+        lastConnH2Served = subH2;
+      }
+      if (subH1 > lastConnH1Served) {
+        const d = subH1 - lastConnH1Served;
+        h1Requests += d;
+        requestsServed += d;
+        lastConnH1Served = subH1;
+      }
+      if (subH2 === 0 && subH1 === 0) {
+        const rootS = Number(rv.requestsServed ?? 0);
+        if (rootS > lastConnRootServed) {
+          const d = rootS - lastConnRootServed;
+          requestsServed += d;
+          if (detectedProto === "h2") h2Requests += d;
+          else if (detectedProto === "h1") h1Requests += d;
+          lastConnRootServed = rootS;
+        }
+      }
+    };
+
     const applyEffects = (res: StepResult) => {
       for (const em of res.emits) {
+        emitsTotal += 1;
         if (em.port === "send") {
           const payload = em.args[0];
           if (payload instanceof Uint8Array) {
+            bytesOut += payload.byteLength;
             socket.write(payload);
           } else if (Array.isArray(payload)) {
-            socket.write(Uint8Array.from(payload as number[]));
+            const buf = Uint8Array.from(payload as number[]);
+            bytesOut += buf.byteLength;
+            socket.write(buf);
           } else if (binaryFrameSpec && payload && typeof payload === "object") {
-            socket.write(encodeFrame(binaryFrameSpec, payload as Record<string, unknown>));
+            const enc = encodeFrame(binaryFrameSpec, payload as Record<string, unknown>);
+            bytesOut += enc.byteLength;
+            socket.write(enc);
           } else {
-            socket.write(String(payload ?? ""), "utf8");
+            const str = String(payload ?? "");
+            bytesOut += Buffer.byteLength(str, "utf8");
+            socket.write(str, "utf8");
           }
         } else if (em.port === "close") {
           closed = true;
@@ -130,9 +278,13 @@ export async function serveTcpWasm(
     const dispatch = (ev: StepEvent) => {
       if (closed || cur.done) return;
       try {
+        const t0 = performance.now();
         cur = live.step(ev);
+        const dtUs = (performance.now() - t0) * 1000;
+        recordStepTelemetry(cur, dtUs);
         applyEffects(cur);
       } catch (err: any) {
+        errorsTotal += 1;
         options.onLog?.(`[tcp ${peer}] error: ${err?.message ?? String(err)}`);
         closed = true;
         clearConnTimers();
@@ -148,6 +300,7 @@ export async function serveTcpWasm(
 
     socket.on("data", (chunk: Buffer) => {
       if (closed || cur.done) return;
+      bytesIn += chunk.byteLength;
       if (binaryFrameSpec) {
         const merged = new Uint8Array(frameBuf.length + chunk.length);
         merged.set(frameBuf, 0);
@@ -173,7 +326,7 @@ export async function serveTcpWasm(
     });
 
     socket.on("close", () => {
-      sockets.delete(socket);
+      if (sockets.delete(socket)) connectionsClosed += 1;
       clearConnTimers();
       if (!closed && !cur.done && cur.snapshot.waiting?.events.includes("closed")) {
         dispatch({ name: "closed" });
@@ -182,7 +335,8 @@ export async function serveTcpWasm(
     });
 
     socket.on("error", () => {
-      sockets.delete(socket);
+      errorsTotal += 1;
+      if (sockets.delete(socket)) connectionsClosed += 1;
       clearConnTimers();
       closed = true;
     });
@@ -215,6 +369,7 @@ export async function serveTcpWasm(
     port,
     host,
     activeConnections: () => sockets.size,
+    stats: getStats,
     close: async () => {
       for (const t of allTimers) clearTimeout(t);
       allTimers.clear();

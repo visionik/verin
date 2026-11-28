@@ -215,6 +215,8 @@ export interface FastStepResult {
 export interface HostOptions {
   cwd?: string;
   allow?: string[];
+  /** Read-only virtual files overlaid before disk lookup in `fs.read` (respects `caps(fs: "none")`). */
+  virtualFiles?: Record<string, string | (() => string)>;
   /** Execution mode preset: `"safe"` (default), `"fast"`, or `"raw"` (zero fuel/invariants/journal). Individual switches below override the preset. */
   mode?: ExecutionMode;
   fuelLimit?: number;
@@ -2580,9 +2582,16 @@ function createRuntime(
         throw new Error(`Capability denied: fs.${fn} blocked by 'under caps(fs: "ro")'`);
       }
       if (fn === "read") {
-        const full = resolveConfinedPath(String(args[0]));
+        const reqPath = String(args[0]);
+        const vfs = options.virtualFiles;
+        if (vfs && Object.prototype.hasOwnProperty.call(vfs, reqPath)) {
+          const entry = vfs[reqPath];
+          const text = typeof entry === "function" ? entry() : entry;
+          return { path: reqPath, text, lines: text.split("\n").length, bytes: Buffer.byteLength(text, "utf8") };
+        }
+        const full = resolveConfinedPath(reqPath);
         const text = readFileSync(full, "utf8");
-        return { path: String(args[0]), text, lines: text.split("\n").length, bytes: Buffer.byteLength(text, "utf8") };
+        return { path: reqPath, text, lines: text.split("\n").length, bytes: Buffer.byteLength(text, "utf8") };
       }
       if (fn === "read.stream") {
         const full = resolveConfinedPath(String(args[0]));
