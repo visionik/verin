@@ -36,6 +36,9 @@ for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.j
 for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
   buildHasher.update(readFileSync(join(HERE, "assets", f)));
 }
+for (const f of readdirSync(DOCS).sort()) {
+  if (f.endsWith(".md")) buildHasher.update(readFileSync(join(DOCS, f)));
+}
 buildHasher.update(readFileSync(join(HERE, "browser-entry.ts")));
 const BUILD_VER = buildHasher.digest("hex").slice(0, 8);
 const assetUrl = (p: string) => `${p}?v=${BUILD_VER}`;
@@ -50,7 +53,9 @@ for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.j
 for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
   if (f.endsWith(".js")) {
     const raw = readFileSync(join(HERE, "assets", f), "utf8");
-    const bust = raw.replace(/(from\s+["']\/(?:engine|assets)\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`);
+    const bust = raw
+      .replace(/(from\s+["']\/(?:engine|assets)\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`)
+      .replace(/(fetch\(["']\/(?:docs-data|corpus-data)\.json)(["']\))/g, `$1?v=${BUILD_VER}$2`);
     writeFileSync(join(DIST, "assets", f), bust, "utf8");
   } else {
     copyFileSync(join(HERE, "assets", f), join(DIST, "assets", f));

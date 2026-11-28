@@ -111,6 +111,43 @@ No language can make an external HTTP API and a local disk write share a single 
 
 ---
 
+### What happens to in-flight durable workflows when we upgrade the code?
+
+Code upgrades are where replay-based workflow engines typically hurt most, because changing control flow can break replay of older event histories. Verin handles upgrades explicitly across two cases:
+
+1. **Compatible logic upgrades (same state names & schema):** Because a Verin snapshot stores only the current state name, active timers, and explicit `var` values (never a call stack or replay log), deploying updated handler logic, new transitions, or tighter policies resumes paused snapshots directly on the new `.wasm` binary with no replay non-determinism errors.
+2. **Breaking schema or state upgrades (`version` + `migrate from`):** When you add/transform durable `var`s or rename/remove states, bump `version` and declare an explicit `migrate from` block right in the `.verin` source:
+
+```verin
+version v2                                 // Bump module schema version
+var retries = 0                            // Existing durable var carried over from v1
+var maxRetries = 5                         // New durable var introduced in v2
+
+invariant retries <= maxRetries            // Re-checked immediately after migration!
+
+// Runs once when upgrading a paused v1 JSON snapshot into v2
+migrate from v1 {
+  maxRetries = 10                          // Initialize/backfill new v2 fields
+  retries += 1                             // Transform existing state if needed
+  -> ready                                 // Remap removed/renamed v1 state to v2 state
+}
+
+state ready {
+  on finish -> done
+}
+final state done
+```
+
+When the host calls `migrateMachine(wasmV2, oldSnapshot)` (also generated as `migrate<Name>()` by `verin bindgen`):
+- **Fail-closed version check:** If `v2.wasm` does not declare a `migrate from <oldVersion>` handler, migration fails cleanly with an explicit error instead of silently corrupting state.
+- **Invariant enforcement:** After running `migrate from` and updating `snapshot.version` and `snapshot.wasmHash`, the runtime immediately executes all `v2` `invariant` checks before returning the upgraded snapshot.
+- **Audit & trace continuity:** The original `traceId` is preserved and a hash-chained `"migrate"` entry (`v1 -> v2`) is appended to `snapshot.journal`.
+- **Testable before deploy:** Because snapshots are plain JSON, CI tests can replay archived production `v1` snapshots directly into `migrateMachine(wasmV2, snap)` before shipping.
+
+*(And for zero-migration rollouts, hosts can always keep `v1.wasm` running for old snapshots based on `snapshot.version` while routing new runs to `v2.wasm`.)*
+
+---
+
 ### How does Verin's durability differ from replay engines like Temporal?
 
 Replay-based workflow engines persist an append-only history of past activity results and re-execute your workflow function from line 1 every time it wakes up. That model is battle-tested, but editing control flow in a live workflow can trigger non-determinism errors unless every change is wrapped in explicit history-versioning branches.
