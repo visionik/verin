@@ -13,10 +13,16 @@ use fs
 policy serveSite = budget(fuel: 20000000, calls: 200), caps(fs: "ro")
 
 const BAD_PATH_TOKENS = ["..", "\\", "\0", "%2e", "%2E"]
-const NOT_FOUND_HTML =
-  "<!doctype html><html><head><title>404 — StateScript</title></head>" +
-  "<body style='font-family:system-ui;padding:4rem;background:#fafaf8;color:#111'>" +
-  "<h1>404 — Page Not Found</h1><p><a href='/'>Back to statescript.org</a></p></body></html>"
+const NOT_FOUND_HTML = <<<404
+  <!doctype html>
+  <html>
+    <head><title>404 — StateScript</title></head>
+    <body style="font-family:system-ui;padding:4rem;background:#fafaf8;color:#111">
+      <h1>404 — Page Not Found</h1>
+      <p><a href="/">Back to statescript.org</a></p>
+    </body>
+  </html>
+404>>>
 
 struct HttpResponse {
   code: str,
