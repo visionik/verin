@@ -1,5 +1,6 @@
-import type { Expr, FlowDecl, PolicyRef, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
+import type { ConstDecl, Expr, FlowDecl, FnDecl, FrameDecl, MatchPattern, PolicyRef, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
 import { compileGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
+import { parse } from "./parser.ts";
 import {
   applyDurableUnderPolicies,
   checkMachineContract,
@@ -183,6 +184,7 @@ export function check(rawProgram: Program): CheckedProgram {
       doc: proto.doc ?? rawProgram.doc ?? proto.program.doc,
       uses: [...rawProgram.uses, ...proto.program.uses],
       imports: [...rawProgram.imports, ...proto.program.imports],
+      consts: [...(rawProgram.consts ?? []), ...(proto.program.consts ?? [])],
       enums: [...(rawProgram.enums ?? []), ...(proto.program.enums ?? [])],
       structs: [...(rawProgram.structs ?? []), ...(proto.program.structs ?? [])],
       policies: [...(rawProgram.policies ?? []), ...(proto.program.policies ?? [])],
@@ -207,6 +209,7 @@ export function check(rawProgram: Program): CheckedProgram {
       doc: primary.doc ?? rawProgram.doc ?? primary.program.doc,
       uses: Array.from(new Set([...rawProgram.uses, ...primary.program.uses])),
       imports: [...rawProgram.imports, ...primary.program.imports],
+      consts: [...(rawProgram.consts ?? []), ...(primary.program.consts ?? [])],
       enums: [...(rawProgram.enums ?? []), ...(primary.program.enums ?? [])],
       structs: [...(rawProgram.structs ?? []), ...(primary.program.structs ?? [])],
       policies: [...(rawProgram.policies ?? []), ...(primary.program.policies ?? [])],
@@ -233,6 +236,8 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = lowerChildRuns(effectiveProgram, rawProgram.machines, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
+  effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
+  effectiveProgram = synthesizeFrameCodecs(effectiveProgram);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({
@@ -2065,4 +2070,734 @@ function checkFlow(
       break;
     }
   }
+}
+
+/**
+ * Compile-time constant folding & substitution for top-level `const NAME = expr` declarations.
+ * - Folds scalar/string/bool/null expressions to immediate literals (zero runtime cost across WASM, LLVM, and SMT).
+ * - Folds `bytes("...")` and `bytes.hex.decode("...")` into `.rodata` `bytes_lit` nodes (zero runtime allocation/hex-decode).
+ * - Enforces compile-time immutability when assigning to a non-shadowed `const`.
+ */
+function foldConstExpr(expr: Expr, env: Map<string, Expr>, diagnostics: Diagnostic[]): Expr {
+  const sp = expr.span;
+  const asStaticStr = (e: Expr): string | null => {
+    if (e.kind === "string" && e.parts.every((p) => p.kind === "text")) {
+      return e.parts.map((p) => (p.kind === "text" ? p.value : "")).join("");
+    }
+    if (e.kind === "raw") return e.value;
+    return null;
+  };
+  const asNum = (e: Expr): number | null => (e.kind === "int" || e.kind === "float" ? e.value : null);
+  const mkNum = (v: number): Expr => (Number.isInteger(v) && Math.abs(v) <= 0x1fffffffffffff ? { kind: "int", value: v, span: sp } : { kind: "float", value: v, span: sp });
+  const mkStr = (s: string): Expr => ({ kind: "string", parts: s.length > 0 ? [{ kind: "text", value: s }] : [], span: sp });
+
+  switch (expr.kind) {
+    case "ident":
+      return env.get(expr.name) ?? expr;
+    case "prop": {
+      if (expr.object.kind === "ident") {
+        const q = `${expr.object.name}.${expr.prop}`;
+        if (env.has(q)) return env.get(q)!;
+      }
+      return { ...expr, object: foldConstExpr(expr.object, env, diagnostics) };
+    }
+    case "unary": {
+      const inner = foldConstExpr(expr.expr, env, diagnostics);
+      if (expr.op === "-") {
+        const n = asNum(inner);
+        if (n !== null) return mkNum(-n);
+      }
+      if (expr.op === "!" && inner.kind === "bool") {
+        return { kind: "bool", value: !inner.value, span: sp };
+      }
+      return { ...expr, expr: inner };
+    }
+    case "binary": {
+      const l = foldConstExpr(expr.left, env, diagnostics);
+      const r = foldConstExpr(expr.right, env, diagnostics);
+      if (expr.op === "+") {
+        const ls = asStaticStr(l);
+        const rs = asStaticStr(r);
+        if (ls !== null && rs !== null) return mkStr(ls + rs);
+      }
+      const ln = asNum(l);
+      const rn = asNum(r);
+      if (ln !== null && rn !== null) {
+        if (expr.op === "+") return mkNum(ln + rn);
+        if (expr.op === "-") return mkNum(ln - rn);
+        if (expr.op === "*") return mkNum(ln * rn);
+        if (expr.op === "/" && rn !== 0) return mkNum(ln / rn);
+        if (expr.op === "%" && rn !== 0) return mkNum(ln % rn);
+        if (expr.op === "==") return { kind: "bool", value: ln === rn, span: sp };
+        if (expr.op === "!=") return { kind: "bool", value: ln !== rn, span: sp };
+        if (expr.op === "<") return { kind: "bool", value: ln < rn, span: sp };
+        if (expr.op === "<=") return { kind: "bool", value: ln <= rn, span: sp };
+        if (expr.op === ">") return { kind: "bool", value: ln > rn, span: sp };
+        if (expr.op === ">=") return { kind: "bool", value: ln >= rn, span: sp };
+      }
+      if (l.kind === "bool" && r.kind === "bool") {
+        if (expr.op === "&&") return { kind: "bool", value: l.value && r.value, span: sp };
+        if (expr.op === "||") return { kind: "bool", value: l.value || r.value, span: sp };
+        if (expr.op === "==") return { kind: "bool", value: l.value === r.value, span: sp };
+        if (expr.op === "!=") return { kind: "bool", value: l.value !== r.value, span: sp };
+      }
+      return { ...expr, left: l, right: r };
+    }
+    case "ternary": {
+      const c = foldConstExpr(expr.cond, env, diagnostics);
+      const t = foldConstExpr(expr.thenExpr, env, diagnostics);
+      const e = foldConstExpr(expr.elseExpr, env, diagnostics);
+      if (c.kind === "bool") return c.value ? t : e;
+      return { ...expr, cond: c, thenExpr: t, elseExpr: e };
+    }
+    case "list":
+      return { ...expr, items: expr.items.map((it) => foldConstExpr(it, env, diagnostics)) };
+    case "record":
+      return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: foldConstExpr(en.value, env, diagnostics) })) };
+    case "struct_lit":
+      return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: foldConstExpr(en.value, env, diagnostics) })) };
+    case "call": {
+      const args = expr.args.map((a) => foldConstExpr(a, env, diagnostics));
+      const namedArgs = expr.namedArgs.map((na) => ({ ...na, value: foldConstExpr(na.value, env, diagnostics) }));
+      // `bytes("...")` -> `.rodata` bytes_lit
+      if (expr.callee.kind === "ident" && expr.callee.name === "bytes" && args.length === 1 && namedArgs.length === 0) {
+        const s = asStaticStr(args[0]);
+        if (s !== null) {
+          const utf8 = new TextEncoder().encode(s);
+          let hex = "";
+          for (let i = 0; i < utf8.length; i++) hex += utf8[i].toString(16).padStart(2, "0");
+          return { kind: "bytes_lit", hex, span: sp };
+        }
+      }
+      // `bytes.hex.decode("...")` -> `.rodata` bytes_lit (compile-time hex decode + validation!)
+      if (
+        expr.callee.kind === "prop" &&
+        expr.callee.prop === "decode" &&
+        expr.callee.object.kind === "prop" &&
+        expr.callee.object.prop === "hex" &&
+        expr.callee.object.object.kind === "ident" &&
+        expr.callee.object.object.name === "bytes" &&
+        args.length === 1 &&
+        namedArgs.length === 0
+      ) {
+        const s = asStaticStr(args[0]);
+        if (s !== null) {
+          const clean = s.replace(/\s+/g, "");
+          if ((clean.length & 1) !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
+            diagnostics.push({
+              severity: "error",
+              message: `Invalid hex literal in const bytes.hex.decode(...)`,
+              span: sp,
+            });
+            return { kind: "bytes_lit", hex: "", span: sp };
+          }
+          return { kind: "bytes_lit", hex: clean.toLowerCase(), span: sp };
+        }
+      }
+      // Bitwise shifts/masks on constant ints: `(1).shl(14)` -> `16384`
+      if (expr.callee.kind === "prop" && args.length === 1 && namedArgs.length === 0) {
+        const obj = foldConstExpr(expr.callee.object, env, diagnostics);
+        const on = asNum(obj);
+        const an = asNum(args[0]);
+        if (on !== null && an !== null && Number.isInteger(on) && Number.isInteger(an)) {
+          if (expr.callee.prop === "shl") return mkNum((on << an) >>> 0);
+          if (expr.callee.prop === "shr") return mkNum(on >>> an);
+          if (expr.callee.prop === "band") return mkNum((on & an) >>> 0);
+          if (expr.callee.prop === "bor") return mkNum((on | an) >>> 0);
+          if (expr.callee.prop === "bxor") return mkNum((on ^ an) >>> 0);
+        }
+        return { ...expr, callee: { ...expr.callee, object: obj }, args, namedArgs };
+      }
+      return { ...expr, callee: foldConstExpr(expr.callee, env, diagnostics), args, namedArgs };
+    }
+    default:
+      return expr;
+  }
+}
+
+function collectPatternBindings(pat: MatchPattern, out: Set<string>): void {
+  if (pat.kind === "binding") out.add(pat.name);
+  else if (pat.kind === "record") {
+    for (const f of pat.fields) collectPatternBindings(f.pattern, out);
+  } else if (pat.kind === "list") {
+    for (const it of pat.items) collectPatternBindings(it, out);
+    if (pat.rest) out.add(pat.rest);
+  } else if (pat.kind === "or") {
+    for (const p of pat.patterns) collectPatternBindings(p, out);
+  }
+}
+
+function lowerConsts(prog: Program, diagnostics: Diagnostic[]): Program {
+  const constDecls = prog.consts ?? [];
+  if (constDecls.length === 0) return prog;
+
+  const constMap = new Map<string, Expr>();
+  const resolvedDecls: ConstDecl[] = [];
+  for (const cd of constDecls) {
+    const folded = foldConstExpr(cd.value, constMap, diagnostics);
+    constMap.set(cd.name, folded);
+    resolvedDecls.push({ ...cd, value: folded });
+  }
+
+  const substExpr = (e: Expr, shadowed: Set<string>): Expr => {
+    switch (e.kind) {
+      case "ident":
+        if (!shadowed.has(e.name) && constMap.has(e.name)) return constMap.get(e.name)!;
+        return e;
+      case "prop": {
+        if (e.object.kind === "ident" && !shadowed.has(e.object.name)) {
+          const q = `${e.object.name}.${e.prop}`;
+          if (constMap.has(q)) return constMap.get(q)!;
+        }
+        return { ...e, object: substExpr(e.object, shadowed) };
+      }
+      case "string":
+        return { ...e, parts: e.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: substExpr(p.expr, shadowed) } : p)) };
+      case "shell":
+        return { ...e, parts: e.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: substExpr(p.expr, shadowed) } : p)) };
+      case "list":
+        return { ...e, items: e.items.map((it) => substExpr(it, shadowed)) };
+      case "spread":
+      case "try":
+      case "try_propagate":
+        return { ...e, expr: substExpr(e.expr, shadowed) };
+      case "unary":
+        return { ...e, expr: substExpr(e.expr, shadowed) };
+      case "binary":
+        return { ...e, left: substExpr(e.left, shadowed), right: substExpr(e.right, shadowed) };
+      case "range":
+        return { ...e, start: substExpr(e.start, shadowed), end: substExpr(e.end, shadowed) };
+      case "ternary":
+        return { ...e, cond: substExpr(e.cond, shadowed), thenExpr: substExpr(e.thenExpr, shadowed), elseExpr: substExpr(e.elseExpr, shadowed) };
+      case "record":
+        return { ...e, entries: e.entries.map((en) => ({ ...en, value: substExpr(en.value, shadowed) })) };
+      case "struct_lit":
+        return { ...e, entries: e.entries.map((en) => ({ ...en, value: substExpr(en.value, shadowed) })) };
+      case "struct_with":
+        return { ...e, base: substExpr(e.base, shadowed), entries: e.entries.map((en) => ({ ...en, value: substExpr(en.value, shadowed) })) };
+      case "typed_array":
+        return {
+          ...e,
+          sizeExpr: e.sizeExpr ? substExpr(e.sizeExpr, shadowed) : undefined,
+          fillExpr: e.fillExpr ? substExpr(e.fillExpr, shadowed) : undefined,
+          capExpr: e.capExpr ? substExpr(e.capExpr, shadowed) : undefined,
+        };
+      case "index":
+        return { ...e, object: substExpr(e.object, shadowed), index: substExpr(e.index, shadowed) };
+      case "call":
+        return {
+          ...e,
+          callee: substExpr(e.callee, shadowed),
+          args: e.args.map((a) => substExpr(a, shadowed)),
+          namedArgs: e.namedArgs.map((na) => ({ ...na, value: substExpr(na.value, shadowed) })),
+        };
+      case "lambda": {
+        const next = new Set(shadowed);
+        for (const p of e.params) next.add(p);
+        return { ...e, body: substExpr(e.body, next) };
+      }
+      case "pipe": {
+        const left = substExpr(e.left, shadowed);
+        const st = e.stage;
+        if (st.kind === "verb") {
+          return {
+            ...e,
+            left,
+            stage: {
+              ...st,
+              args: st.args.map((a) => substExpr(a, shadowed)),
+              namedArgs: st.namedArgs.map((na) => ({ ...na, value: substExpr(na.value, shadowed) })),
+            },
+          };
+        }
+        if (st.kind === "lambda") {
+          const next = new Set(shadowed);
+          for (const p of st.params) next.add(p);
+          return { ...e, left, stage: { ...st, body: substExpr(st.body, next) } };
+        }
+        return {
+          ...e,
+          left,
+          stage: { ...st, parts: st.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: substExpr(p.expr, shadowed) } : p)) },
+        };
+      }
+      case "match":
+        return {
+          ...e,
+          subject: substExpr(e.subject, shadowed),
+          arms: e.arms.map((arm) => {
+            const next = new Set(shadowed);
+            collectPatternBindings(arm.pattern, next);
+            return {
+              ...arm,
+              guard: arm.guard ? substExpr(arm.guard, next) : undefined,
+              body: substStmts(arm.body, next),
+            };
+          }),
+        };
+      case "cd":
+        return { ...e, dir: substExpr(e.dir, shadowed), body: substStmts(e.body, new Set(shadowed)) };
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+        return { ...e, body: substStmts(e.body, new Set(shadowed)) };
+      case "within":
+        return {
+          ...e,
+          budget: e.budget.map((b) => ({ ...b, value: substExpr(b.value, shadowed) })),
+          body: substStmts(e.body, new Set(shadowed)),
+        };
+      case "concurrent_expr":
+        return {
+          ...e,
+          branches: e.branches.map((b) => ({ ...b, expr: substExpr(b.expr, shadowed) })),
+        };
+      case "start":
+        return {
+          ...e,
+          inputs: e.inputs ? substExpr(e.inputs, shadowed) : undefined,
+          withOpts: e.withOpts?.map((o) => ({ ...o, value: substExpr(o.value, shadowed) })),
+        };
+      default:
+        return e;
+    }
+  };
+
+  const substStmts = (stmts: Stmt[], shadowed: Set<string>): Stmt[] => {
+    if (!stmts || stmts.length === 0) return stmts;
+    const out: Stmt[] = [];
+    for (const s of stmts) {
+      switch (s.kind) {
+        case "assign": {
+          if (!shadowed.has(s.name) && constMap.has(s.name)) {
+            diagnostics.push({
+              severity: "error",
+              message: `Cannot reassign constant '${s.name}'`,
+              span: s.span,
+            });
+          }
+          const value = substExpr(s.value, shadowed);
+          shadowed.add(s.name);
+          out.push({ ...s, value });
+          break;
+        }
+        case "index_assign":
+          out.push({ ...s, target: substExpr(s.target, shadowed), index: substExpr(s.index, shadowed), value: substExpr(s.value, shadowed) });
+          break;
+        case "var":
+          shadowed.add(s.decl.name);
+          out.push({ ...s, decl: { ...s.decl, init: substExpr(s.decl.init, shadowed) } });
+          break;
+        case "transition":
+          out.push({ ...s, target: { ...s.target, args: s.target.args.map((a) => substExpr(a, shadowed)) } });
+          break;
+        case "emit":
+          out.push({ ...s, args: s.args.map((a) => substExpr(a, shadowed)) });
+          break;
+        case "return":
+          out.push({ ...s, value: s.value ? substExpr(s.value, shadowed) : undefined });
+          break;
+        case "if":
+          out.push({
+            ...s,
+            cond: substExpr(s.cond, shadowed),
+            thenBranch: substStmts(s.thenBranch, new Set(shadowed)),
+            elseBranch: substStmts(s.elseBranch, new Set(shadowed)),
+          });
+          break;
+        case "for": {
+          const iterable = substExpr(s.iterable, shadowed);
+          const next = new Set(shadowed);
+          next.add(s.iterVar);
+          out.push({ ...s, iterable, body: substStmts(s.body, next) });
+          break;
+        }
+        case "repeat":
+          out.push({
+            ...s,
+            body: s.body ? substStmts(s.body, new Set(shadowed)) : undefined,
+            args: s.args?.map((a) => substExpr(a, shadowed)),
+            until: s.until ? substExpr(s.until, shadowed) : undefined,
+            max: s.max ? substExpr(s.max, shadowed) : undefined,
+            fallback: s.fallback ? { ...s.fallback, args: s.fallback.args.map((a) => substExpr(a, shadowed)) } : undefined,
+            fallbackBlock: s.fallbackBlock ? substStmts(s.fallbackBlock, new Set(shadowed)) : undefined,
+          });
+          break;
+        case "until":
+          out.push({ ...s, cond: substExpr(s.cond, shadowed) });
+          break;
+        case "assert":
+          out.push({ ...s, cond: substExpr(s.cond, shadowed), message: s.message ? substExpr(s.message, shadowed) : undefined });
+          break;
+        case "defer":
+          out.push({ ...s, body: substStmts(s.body, new Set(shadowed)) });
+          break;
+        case "rollback":
+          out.push({ ...s, reason: s.reason ? substExpr(s.reason, shadowed) : undefined });
+          break;
+        case "expr":
+          out.push({ ...s, expr: substExpr(s.expr, shadowed) });
+          break;
+        default:
+          out.push(s);
+      }
+    }
+    return out;
+  };
+
+  const rootShadow = new Set<string>();
+  for (const inp of prog.inputs) rootShadow.add(inp.name);
+  for (const v of prog.vars) rootShadow.add(v.name);
+
+  return {
+    ...prog,
+    consts: resolvedDecls,
+    vars: prog.vars.map((v) => ({ ...v, init: substExpr(v.init, new Set()) })),
+    fns: prog.fns.map((fn) => {
+      const sh = new Set(fn.params.map((p) => p.name));
+      return {
+        ...fn,
+        params: fn.params.map((p) => ({ ...p, defaultExpr: p.defaultExpr ? substExpr(p.defaultExpr, new Set()) : undefined })),
+        body: substStmts(fn.body, sh),
+      };
+    }),
+    views: prog.views.map((vw) => {
+      const sh = new Set(rootShadow);
+      for (const p of vw.params) sh.add(p.name);
+      return { ...vw, body: substStmts(vw.body, sh) };
+    }),
+    invariants: prog.invariants.map((e) => substExpr(e, rootShadow)),
+    eventuallyProps: prog.eventuallyProps.map((e) => substExpr(e, rootShadow)),
+    ensures: prog.ensures.map((e) => substExpr(e, rootShadow)),
+    globalOnHandlers: prog.globalOnHandlers.map((h) => {
+      const sh = new Set(rootShadow);
+      for (const p of h.params) sh.add(p);
+      return {
+        ...h,
+        guard: h.guard ? substExpr(h.guard, sh) : undefined,
+        action: substStmts(h.action, sh),
+        target: h.target ? { ...h.target, args: h.target.args.map((a) => substExpr(a, sh)) } : undefined,
+      };
+    }),
+    globalTimers: prog.globalTimers.map((tm) => ({
+      ...tm,
+      guard: tm.guard ? substExpr(tm.guard, new Set(rootShadow)) : undefined,
+      action: substStmts(tm.action, new Set(rootShadow)),
+      target: tm.target ? { ...tm.target, args: tm.target.args.map((a) => substExpr(a, rootShadow)) } : undefined,
+    })),
+    states: prog.states.map((st) => {
+      const stSh = new Set(rootShadow);
+      for (const p of st.params) stSh.add(p.name);
+      for (const v of st.vars) stSh.add(v.name);
+      return {
+        ...st,
+        vars: st.vars.map((v) => ({ ...v, init: substExpr(v.init, new Set(rootShadow)) })),
+        entry: substStmts(st.entry, new Set(stSh)),
+        exit: substStmts(st.exit, new Set(stSh)),
+        body: substStmts(st.body, new Set(stSh)),
+        onHandlers: st.onHandlers.map((h) => {
+          const sh = new Set(stSh);
+          for (const p of h.params) sh.add(p);
+          return {
+            ...h,
+            guard: h.guard ? substExpr(h.guard, sh) : undefined,
+            action: substStmts(h.action, sh),
+            target: h.target ? { ...h.target, args: h.target.args.map((a) => substExpr(a, sh)) } : undefined,
+          };
+        }),
+        timers: st.timers.map((tm) => ({
+          ...tm,
+          guard: tm.guard ? substExpr(tm.guard, new Set(stSh)) : undefined,
+          action: substStmts(tm.action, new Set(stSh)),
+          target: tm.target ? { ...tm.target, args: tm.target.args.map((a) => substExpr(a, stSh)) } : undefined,
+        })),
+      };
+    }),
+    topStmts: substStmts(prog.topStmts, new Set(rootShadow)),
+    tests: prog.tests.map((t) => ({ ...t, body: substStmts(t.body, new Set()) })),
+  };
+}
+
+/**
+ * Synthesizes native inline binary codec helpers (`FrameName.encode(rec)`, `FrameName.tryDecode(buf)`,
+ * `FrameName.decode(buf)`) for every declared `frame FrameName { ... }` in the program.
+ * Runs at 100% native speed across Safe WASM, Fast i64 WASM, and LLVM Native!
+ */
+function synthesizeFrameCodecs(prog: Program): Program {
+  if (!prog.frames || prog.frames.length === 0) return prog;
+  const frameNames = new Set(prog.frames.map((f) => f.name));
+  // Tree-shake synthesized frame codecs: only synthesize `.encode` / `.tryDecode` / `.decode` methods
+  // that are actually referenced in the program (keeps doc-only frames zero-overhead in .wasm!).
+  const needed = new Set<string>();
+  const scanE = (e: Expr | undefined): void => {
+    if (!e) return;
+    switch (e.kind) {
+      case "call":
+        if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && frameNames.has(e.callee.object.name)) {
+          const m = e.callee.prop;
+          if (m === "encode" || m === "tryDecode" || m === "decode") {
+            needed.add(`${e.callee.object.name}__${m}`);
+            if (m === "decode") needed.add(`${e.callee.object.name}__tryDecode`);
+          }
+        }
+        scanE(e.callee);
+        for (const a of e.args) scanE(a);
+        for (const na of e.namedArgs) scanE(na.value);
+        break;
+      case "pipe":
+        scanE(e.left);
+        if (e.stage.kind === "verb") {
+          const dot = e.stage.name.indexOf(".");
+          if (dot > 0) {
+            const fn0 = e.stage.name.slice(0, dot);
+            const m = e.stage.name.slice(dot + 1);
+            if (frameNames.has(fn0) && (m === "encode" || m === "tryDecode" || m === "decode")) {
+              needed.add(`${fn0}__${m}`);
+              if (m === "decode") needed.add(`${fn0}__tryDecode`);
+            }
+          }
+          for (const a of e.stage.args) scanE(a);
+          for (const na of e.stage.namedArgs) scanE(na.value);
+        } else if (e.stage.kind === "lambda") {
+          scanE(e.stage.body);
+        } else {
+          for (const p of e.stage.parts) if (p.kind === "expr") scanE(p.expr);
+        }
+        break;
+      case "prop": scanE(e.object); break;
+      case "index": scanE(e.object); scanE(e.index); break;
+      case "binary": scanE(e.left); scanE(e.right); break;
+      case "unary": case "try": case "try_propagate": case "spread": scanE(e.expr); break;
+      case "ternary": scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); break;
+      case "range": scanE(e.start); scanE(e.end); break;
+      case "list": for (const it of e.items) scanE(it); break;
+      case "record": for (const en of e.entries) scanE(en.value); break;
+      case "struct_lit": for (const en of e.entries) scanE(en.value); break;
+      case "struct_with": scanE(e.base); for (const en of e.entries) scanE(en.value); break;
+      case "string": case "shell": for (const p of e.parts) if (p.kind === "expr") scanE(p.expr); break;
+      case "lambda": scanE(e.body); break;
+      case "match":
+        scanE(e.subject);
+        for (const arm of e.arms) { scanE(arm.guard); scanS(arm.body); }
+        break;
+      case "cd": scanE(e.dir); scanS(e.body); break;
+      case "transact": case "try_block": case "with_ctx": scanS(e.body); break;
+      case "within": for (const b of e.budget) scanE(b.value); scanS(e.body); break;
+      case "concurrent_expr": for (const b of e.branches) scanE(b.expr); break;
+      case "typed_array": scanE(e.sizeExpr); scanE(e.fillExpr); scanE(e.capExpr); break;
+      case "start": scanE(e.inputs); for (const o of e.withOpts ?? []) scanE(o.value); break;
+    }
+  };
+  const scanS = (stmts: Stmt[] | undefined): void => {
+    if (!stmts) return;
+    for (const s of stmts) {
+      switch (s.kind) {
+        case "assign": scanE(s.value); break;
+        case "index_assign": scanE(s.target); scanE(s.index); scanE(s.value); break;
+        case "var": scanE(s.decl.init); break;
+        case "transition": for (const a of s.target.args) scanE(a); break;
+        case "emit": for (const a of s.args) scanE(a); break;
+        case "return": scanE(s.value); break;
+        case "if": scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch); break;
+        case "for": scanE(s.iterable); scanS(s.body); break;
+        case "repeat":
+          scanS(s.body); scanE(s.until); scanE(s.max); scanS(s.fallbackBlock);
+          for (const a of s.args ?? []) scanE(a);
+          for (const a of s.fallback?.args ?? []) scanE(a);
+          break;
+        case "until": scanE(s.cond); break;
+        case "assert": scanE(s.cond); scanE(s.message); break;
+        case "defer": scanS(s.body); break;
+        case "rollback": scanE(s.reason); break;
+        case "expr": scanE(s.expr); break;
+      }
+    }
+  };
+  for (const v of prog.vars) scanE(v.init);
+  for (const fn of prog.fns) { for (const p of fn.params) scanE(p.defaultExpr); scanS(fn.body); }
+  for (const vw of prog.views) scanS(vw.body);
+  for (const e of prog.invariants) scanE(e);
+  for (const e of prog.eventuallyProps) scanE(e);
+  for (const e of prog.ensures) scanE(e);
+  for (const h of prog.globalOnHandlers) { scanE(h.guard); scanS(h.action); }
+  for (const tm of prog.globalTimers) { scanE(tm.guard); scanS(tm.action); }
+  for (const st of prog.states) {
+    for (const v of st.vars) scanE(v.init);
+    scanS(st.entry); scanS(st.exit); scanS(st.body);
+    for (const h of st.onHandlers) { scanE(h.guard); scanS(h.action); }
+    for (const tm of st.timers) { scanE(tm.guard); scanS(tm.action); }
+  }
+  scanS(prog.topStmts);
+  for (const t of prog.tests) scanS(t.body);
+
+  if (needed.size === 0) return prog;
+  const existing = new Set(prog.fns.map((f) => f.name));
+  const synthFns: FnDecl[] = [];
+
+  for (const fr of prog.frames) {
+    const encName = `${fr.name}__encode`;
+    const tryDecName = `${fr.name}__tryDecode`;
+    const decName = `${fr.name}__decode`;
+    const wantEnc = needed.has(encName) && !existing.has(encName);
+    const wantTryDec = needed.has(tryDecName) && !existing.has(tryDecName);
+    const wantDec = needed.has(decName) && !existing.has(decName);
+    if (!wantEnc && !wantTryDec && !wantDec) continue;
+
+    // Identify any `bytes[lenField]` length dependencies so `encode` auto-derives `lenField` from `payload.len` if omitted!
+    const lenFieldToPayload = new Map<string, string>();
+    for (const f of fr.fields) {
+      const m = /^bytes\[([A-Za-z_][A-Za-z0-9_]*)\]$/.exec(f.type);
+      if (m) lenFieldToPayload.set(m[1], f.name);
+    }
+
+    // Build `encode(rec)` body
+    const encLines: string[] = [];
+    let fixedHeaderBytes = 0;
+    let bitAcc = 0;
+    for (const f of fr.fields) {
+      const bm = /^u(\d+)$/.exec(f.type);
+      if (bm && Number(bm[1]) < 8) {
+        bitAcc += Number(bm[1]);
+        if (bitAcc >= 8) { fixedHeaderBytes += Math.floor(bitAcc / 8); bitAcc %= 8; }
+      } else {
+        if (bitAcc > 0) { fixedHeaderBytes += 1; bitAcc = 0; }
+        if (f.type === "u8") fixedHeaderBytes += 1;
+        else if (f.type === "u16be" || f.type === "u16le") fixedHeaderBytes += 2;
+        else if (f.type === "u24be" || f.type === "u24le") fixedHeaderBytes += 3;
+        else if (f.type === "u32be" || f.type === "u32le") fixedHeaderBytes += 4;
+      }
+    }
+    if (bitAcc > 0) fixedHeaderBytes += 1;
+
+    const payloadVars: string[] = [];
+    for (const f of fr.fields) {
+      if (/^bytes\[/.test(f.type)) {
+        const pv = `__p_${f.name}`;
+        payloadVars.push(pv);
+        encLines.push(`  ${pv} = rec.has("${f.name}") && rec["${f.name}"] != null ? rec["${f.name}"] : u8[](cap: 0)`);
+      }
+    }
+    const capExpr = payloadVars.length > 0 ? `${fixedHeaderBytes} + ${payloadVars.map((p) => `${p}.len`).join(" + ")}` : `${fixedHeaderBytes}`;
+    encLines.push(`  bb = bytes.builder(cap: ${capExpr})`);
+
+    let curBitBufExpr = "";
+    let curBits = 0;
+    const flushEncBits = () => {
+      if (curBits > 0) {
+        const shifted = curBits < 8 ? `(${curBitBufExpr}).shl(${8 - curBits})` : curBitBufExpr;
+        encLines.push(`  bb.push.byte((${shifted}).band(255))`);
+        curBitBufExpr = "";
+        curBits = 0;
+      }
+    };
+
+    for (const f of fr.fields) {
+      const bm = /^u(\d+)$/.exec(f.type);
+      const valExpr = lenFieldToPayload.has(f.name)
+        ? `(rec.has("${f.name}") && rec["${f.name}"] != null ? int(rec["${f.name}"]) : __p_${lenFieldToPayload.get(f.name)!}.len)`
+        : `(rec.has("${f.name}") && rec["${f.name}"] != null ? int(rec["${f.name}"]) : 0)`;
+      if (bm && Number(bm[1]) < 8) {
+        const bits = Number(bm[1]);
+        const mask = (1 << bits) - 1;
+        const part = `(${valExpr}).band(${mask})`;
+        curBitBufExpr = curBits === 0 ? part : `(${curBitBufExpr}).shl(${bits}).bor(${part})`;
+        curBits += bits;
+        if (curBits === 8) flushEncBits();
+        continue;
+      }
+      flushEncBits();
+      if (f.type === "u8") {
+        encLines.push(`  bb.push.byte(${valExpr})`);
+      } else if (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le"].includes(f.type)) {
+        encLines.push(`  bb.push.${f.type}(${valExpr})`);
+      } else if (/^bytes\[/.test(f.type)) {
+        encLines.push(`  bb.extend(__p_${f.name})`);
+      }
+    }
+    flushEncBits();
+    encLines.push(`  return bb.bytes()`);
+
+    // Build `tryDecode(buf)` body
+    const decLines: string[] = [];
+    decLines.push(`  off = 0`);
+    let decBitPos = 0;
+    let decBitByteVar = "";
+    const flushDecBits = () => {
+      if (decBitPos > 0) {
+        decBitPos = 0;
+        decBitByteVar = "";
+      }
+    };
+    const fieldBindings: string[] = [];
+    for (const f of fr.fields) {
+      const fv = `__f_${f.name}`;
+      fieldBindings.push(`${f.name}: ${fv}`);
+      const bm = /^u(\d+)$/.exec(f.type);
+      if (bm && Number(bm[1]) < 8) {
+        const bits = Number(bm[1]);
+        const mask = (1 << bits) - 1;
+        if (decBitPos === 0) {
+          decBitByteVar = `__bb_${f.name}`;
+          decLines.push(`  if buf.len < off + 1 { return { status: "needMore" } }`);
+          decLines.push(`  ${decBitByteVar} = int(buf[off])`);
+          decLines.push(`  off += 1`);
+        }
+        const shift = 8 - decBitPos - bits;
+        decLines.push(`  ${fv} = ${shift > 0 ? `${decBitByteVar}.shr(${shift}).band(${mask})` : `${decBitByteVar}.band(${mask})`}`);
+        decBitPos += bits;
+        if (decBitPos >= 8) flushDecBits();
+        continue;
+      }
+      flushDecBits();
+      if (f.type === "u8") {
+        decLines.push(`  if buf.len < off + 1 { return { status: "needMore" } }`);
+        decLines.push(`  ${fv} = int(buf[off])`);
+        decLines.push(`  off += 1`);
+      } else if (f.type === "u16be" || f.type === "u16le") {
+        decLines.push(`  if buf.len < off + 2 { return { status: "needMore" } }`);
+        decLines.push(`  ${fv} = buf.${f.type}(off)`);
+        decLines.push(`  off += 2`);
+      } else if (f.type === "u24be" || f.type === "u24le") {
+        decLines.push(`  if buf.len < off + 3 { return { status: "needMore" } }`);
+        decLines.push(`  ${fv} = buf.${f.type}(off)`);
+        decLines.push(`  off += 3`);
+      } else if (f.type === "u32be" || f.type === "u32le") {
+        decLines.push(`  if buf.len < off + 4 { return { status: "needMore" } }`);
+        decLines.push(`  ${fv} = buf.${f.type}(off)`);
+        decLines.push(`  off += 4`);
+      } else {
+        const bmBytes = /^bytes\[([A-Za-z_][A-Za-z0-9_]*)\]$/.exec(f.type);
+        if (bmBytes) {
+          const lf = `__f_${bmBytes[1]}`;
+          decLines.push(`  if buf.len < off + ${lf} { return { status: "needMore" } }`);
+          decLines.push(`  ${fv} = buf.slice(off, off + ${lf})`);
+          decLines.push(`  off += ${lf}`);
+        } else {
+          decLines.push(`  ${fv} = u8[](cap: 0)`);
+        }
+      }
+    }
+    decLines.push(`  return { status: "ok", frame: { ${fieldBindings.join(", ")} }, consumed: off }`);
+
+    const srcParts: string[] = [];
+    if (wantEnc) {
+      srcParts.push(`fn ${encName}(rec: record): u8[] {\n${encLines.join("\n")}\n}`);
+    }
+    if (wantTryDec) {
+      srcParts.push(`fn ${tryDecName}(buf: u8[]): record {\n${decLines.join("\n")}\n}`);
+    }
+    if (wantDec) {
+      srcParts.push(`fn ${decName}(buf: u8[]): record {\n  r = ${tryDecName}(buf)\n  return r.status == "ok" ? r.frame : null\n}`);
+    }
+    if (srcParts.length > 0) {
+      const parsed = parse(srcParts.join("\n\n"));
+      for (const fn of parsed.fns) {
+        existing.add(fn.name);
+        synthFns.push(fn);
+      }
+    }
+  }
+
+  if (synthFns.length === 0) return prog;
+  return { ...prog, fns: [...synthFns, ...prog.fns] };
 }

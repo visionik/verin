@@ -1958,6 +1958,27 @@ SsVal ss_tbuf_extend(SsRtHeader* h, SsVal tv, SsVal src) {
   return tv;
 }
 
+SsVal ss_tbuf_consume(SsRtHeader* h, SsVal tv, int32_t n) {
+  (void)h;
+  if (!ss_is_tbuf_v(tv) || n <= 0) return tv;
+  SsTypedBuf* tb = ss_as_tbuf(tv);
+  uint32_t un = (uint32_t)n;
+  if (un >= tb->len) {
+    tb->len = 0;
+    return tv;
+  }
+  if (tb->flags & (SS_TBUF_SLICE | SS_STR_STATIC)) {
+    tb->data += (size_t)un * (size_t)tb->elem_size;
+    tb->len -= un;
+    if (tb->cap >= un) tb->cap -= un;
+    return tv;
+  }
+  uint32_t rem = tb->len - un;
+  memmove(tb->data, tb->data + (size_t)un * (size_t)tb->elem_size, (size_t)rem * (size_t)tb->elem_size);
+  tb->len = rem;
+  return tv;
+}
+
 SsVal ss_tbuf_slice(SsRtHeader* h, SsVal tv, int32_t lo, int32_t hi) {
   if (ss_is_tbuf_v(tv)) {
     SsTypedBuf* src = ss_as_tbuf(tv);

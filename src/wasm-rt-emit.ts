@@ -238,6 +238,7 @@ class WasmDataPool {
   private buf: number[] = [];
   private rawCache = new Map<string, { ptr: number; len: number }>();
   private sstrCache = new Map<string, { sstrAddr: number; ptr: number; len: number; hash: number }>();
+  private bytesCache = new Map<string, number>();
 
   get size(): number {
     return this.buf.length;
@@ -289,6 +290,24 @@ class WasmDataPool {
     const entry = { sstrAddr, ptr: raw.ptr, len: raw.len, hash };
     this.sstrCache.set(s, entry);
     return entry;
+  }
+
+  internSsBytes(hex: string): number {
+    const existing = this.bytesCache.get(hex);
+    if (existing !== undefined) return existing;
+    const raw: number[] = [];
+    for (let i = 0; i < hex.length; i += 2) raw.push(parseInt(hex.slice(i, i + 2), 16) & 0xff);
+    const dataPtr = this.allocRawBytes(raw.length > 0 ? raw : [0], 4);
+    const hdr: number[] = [];
+    this.writeU32At(hdr, 1);          // rc = 1
+    this.writeU32At(hdr, raw.length); // len
+    this.writeU32At(hdr, raw.length); // cap
+    this.writeU32At(hdr, 68);         // flags = SS_STR_STATIC (4) | SS_TBUF_SLICE (64)
+    this.writeU32At(hdr, 256);        // elem_kind=0 (u8), elem_size=1, _pad=0
+    this.writeU32At(hdr, dataPtr);    // data ptr (wasm32 4B)
+    const addr = this.allocRawBytes(hdr, 4);
+    this.bytesCache.set(hex, addr);
+    return addr;
   }
 
   internStructDesc(name: string, fieldNames: string[]): number {
@@ -1190,6 +1209,15 @@ class WasmFnEmitter {
         },
       };
     }
+    if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
+      const qual = `${expr.callee.object.name}__${expr.callee.prop}`;
+      if (this.userFns.has(qual)) {
+        return {
+          ...expr,
+          callee: { kind: "ident", name: qual, span: expr.callee.span },
+        };
+      }
+    }
     return expr;
   }
 
@@ -1697,6 +1725,11 @@ class WasmFnEmitter {
       case "raw":
         this.emitStrConstVal(expr.value);
         return;
+      case "bytes_lit": {
+        const addr = this.pool.internSsBytes(expr.hex);
+        this.i64(SS_TAG_TBUF | BigInt(addr));
+        return;
+      }
       case "string": {
         if (expr.parts.length === 0) { this.emitStrConstVal(""); return; }
         if (expr.parts.length === 1 && expr.parts[0].kind === "text") {
@@ -2255,7 +2288,7 @@ class WasmFnEmitter {
         recv.kind === "ident" &&
         !this.locals.has(recv.name) &&
         (mName === "set" || mName === "del" || mName === "delete" || mName === "clear" || mName === "push" || mName === "pop" ||
-          mName === "swap" || mName === "fill" || mName === "extend" || mName === "heap.push" || mName === "heap.pop" ||
+          mName === "swap" || mName === "fill" || mName === "extend" || mName === "consume" || mName === "heap.push" || mName === "heap.pop" ||
           mName.startsWith("push.") || mName === "bit.set" || mName === "bit.clear")
       ) {
         const df = this.lookupDurableField(recv.name);
@@ -2487,6 +2520,10 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("ss_tbuf_extend", [I32, I64, I64], [I64]); return;
       }
+      if (mName === "consume" && expr.args.length === 1) {
+        this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
+        this.callImp("ss_tbuf_consume", [I32, I64, I32], [I64]); return;
+      }
       if (mName === "take.until" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
         this.callImp("ss_cursor_take_until", [I32, I64, I32], [I64]); return;
@@ -2536,21 +2573,34 @@ class WasmFnEmitter {
         this.emitBoolExpr(arm.guard);
         this.enterIf(VOID);
       }
-      for (let i = 0; i < arm.body.length; i++) {
-        const st = arm.body[i];
-        if (i === arm.body.length - 1 && st.kind === "expr") {
-          this.emitValExpr(st.expr);
-          this.lset(res);
-        } else {
-          this.emitStmt(st);
-        }
-      }
+      this.emitMatchArmBody(arm.body, res);
       this.br(this.depth - doneDepth);
       if (hasGuard) this.endBlock();
       this.endBlock();
     }
     this.endBlock();
     this.lget(res);
+  }
+
+  private emitMatchArmBody(body: Stmt[], res: number): void {
+    for (let i = 0; i < body.length; i++) {
+      const st = body[i];
+      if (i === body.length - 1 && st.kind === "expr") {
+        this.emitValExpr(st.expr);
+        this.lset(res);
+      } else if (i === body.length - 1 && st.kind === "if") {
+        this.emitBoolExpr(st.cond);
+        this.enterIf(VOID);
+        this.emitMatchArmBody(st.thenBranch, res);
+        if (st.elseBranch.length > 0) {
+          this.emitElse();
+          this.emitMatchArmBody(st.elseBranch, res);
+        }
+        this.endBlock();
+      } else {
+        this.emitStmt(st);
+      }
+    }
   }
 
   private emitPatternCheck(subjLocal: number, pat: MatchPattern): void {
@@ -2693,6 +2743,18 @@ class WasmFnEmitter {
         this.emitBitOpI32(expr.left, name, stage.args);
         this.op(OP_F64_CONVERT_I32_S);
         this.op(OP_I64_REINTERPRET_F64);
+        return;
+      }
+      const qual = name.replace(/\./g, "__");
+      const fnName = this.userFns.has(name) ? name : this.userFns.has(qual) ? qual : null;
+      if (fnName) {
+        this.emitValExpr({
+          kind: "call",
+          callee: { kind: "ident", name: fnName, span: expr.span },
+          args: [expr.left, ...stage.args],
+          namedArgs: stage.namedArgs,
+          span: expr.span,
+        });
         return;
       }
       const lv = this.allocLocal(I64);

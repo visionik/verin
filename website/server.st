@@ -1,8 +1,9 @@
 /// Hardened Dual-Protocol HTTP/2 (RFC 9113 h2/h2c) + HTTP/1.1 Static Server for statescript.org!
 /// Written 100% in StateScript — serves `website/dist/` behind Cloudflare (TLS/ALPN or Tunnel):
 /// - Auto-detects HTTP/2 client preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`) vs HTTP/1.1 on first bytes
+/// - Declarative `frame H2Frame` native codec + zero-alloc in-place `rawBuf.extend`/`rawBuf.consume`
 /// - Full RFC 9113 HTTP/2 multiplexed streams, SETTINGS, PING, WINDOW_UPDATE, GOAWAY, chunked DATA
-/// - Full RFC 7541 HPACK static + dynamic table + canonical Appendix B Huffman decoding
+/// - Full RFC 7541 HPACK static + dynamic table + `.rodata` Appendix B Huffman decoding
 /// - Strict read-only `fs` capability policy (`caps(fs: "ro")`) + path-traversal defense (`403`)
 /// - Cloudflare-tuned `Cache-Control`, security headers, `/health`, and `verifyWasm` invariant proof!
 use ../examples/lib/http
@@ -10,6 +11,12 @@ use ./lib/http2
 use fs
 
 policy serveSite = budget(fuel: 20000000, calls: 200), caps(fs: "ro")
+
+const BAD_PATH_TOKENS = ["..", "\\", "\0", "%2e", "%2E"]
+const NOT_FOUND_HTML =
+  "<!doctype html><html><head><title>404 — StateScript</title></head>" +
+  "<body style='font-family:system-ui;padding:4rem;background:#fafaf8;color:#111'>" +
+  "<h1>404 — Page Not Found</h1><p><a href='/'>Back to statescript.org</a></p></body></html>"
 
 struct HttpResponse {
   code: str,
@@ -19,19 +26,12 @@ struct HttpResponse {
   isHead: bool = false
 }
 
-fn concatBytes(a: u8[], b: u8[]): u8[] {
-  bb = bytes.builder(cap: a.len + b.len)
-  bb.extend(a)
-  bb.extend(b)
-  return bb.bytes()
-}
-
 fn isSafePath(p: str): bool {
-  return p.starts("/") && !p.has.any(["..", "\\", "\0", "%2e", "%2E"])
+  return p.starts("/") && !p.has.any(BAD_PATH_TOKENS)
 }
 
 fn routeToRelFile(rawTarget: str): str {
-  clean = rawTarget.before("?")
+  clean = rawTarget | before("?") | trim
   if !isSafePath(clean) { return "" }
   return match clean {
     "/" | "/index.html" => "index.html"
@@ -94,7 +94,7 @@ fn serveFile(rel: str, isHead: bool): HttpResponse {
   out = HttpResponse {
     code: "404",
     type: "text/html; charset=utf-8",
-    body: "<!doctype html><html><head><title>404 — StateScript</title></head><body style='font-family:system-ui;padding:4rem;background:#fafaf8;color:#111'><h1>404 — Page Not Found</h1><p><a href='/'>Back to statescript.org</a></p></body></html>",
+    body: NOT_FOUND_HTML,
     isHead: isHead
   }
   under serveSite {
@@ -122,7 +122,11 @@ fn resolveStatic(method: str, target: str, proto: str): HttpResponse {
     }
     { method: "GET" | "HEAD" } => {
       rel = routeToRelFile(target)
-      rel == "" ? HttpResponse { code: "403", type: "text/plain; charset=utf-8", body: "403 Forbidden\n", isHead: method == "HEAD" } : serveFile(rel, method == "HEAD")
+      if rel == "" {
+        HttpResponse { code: "403", type: "text/plain; charset=utf-8", body: "403 Forbidden\n", isHead: method == "HEAD" }
+      } else {
+        serveFile(rel, method == "HEAD")
+      }
     }
     _ => HttpResponse {
       code: "405",
@@ -139,7 +143,7 @@ protocol SiteHttpServer {
   var rawBuf = u8[](cap: 0)
   var h1Buf = ""
   var dynTable = []
-  var connSendWin = 65535
+  var connSendWin = http2.H2_INIT_WIN
   var pendingStreams = []
   var requestsServed = 0
 
@@ -147,66 +151,66 @@ protocol SiteHttpServer {
 
   state detecting {
     on connected(peer) {
-      rawBuf = u8[](cap: 0)
+      rawBuf = u8[](cap: 256)
       h1Buf = ""
       dynTable = []
-      connSendWin = 65535
+      connSendWin = http2.H2_INIT_WIN
       pendingStreams = []
     }
 
     on data(chunk) {
-      rawBuf = concatBytes(rawBuf, chunk)
+      rawBuf = rawBuf.extend(chunk)
 
       if http2.hasFullPreface(rawBuf) {
-        rawBuf = rawBuf.slice(24, rawBuf.len)
+        rawBuf = rawBuf.consume(http2.H2_PREFACE.len)
         emit send(http2.encodeServerSettings())
         // Process any frames that arrived in the same TCP packet as the preface!
         for _step in 0..64 {
-          fr = http2.tryReadFrame(rawBuf)
-          if fr.status != "ok" { break }
-          ft = int(fr.type)
+          dec = H2Frame.tryDecode(rawBuf)
+          if dec.status != "ok" { break }
+          fr = dec.frame
+          ft = int(fr.ftype)
           fl = int(fr.flags)
-          sid = int(fr.streamId)
-          ps = int(fr.payStart)
-          pe = int(fr.payEnd)
+          sid = int(fr.stream_id).band(http2.H2_STREAM_MASK)
+          pay = fr.payload
           flen = int(fr.length)
           match ft {
             H2Type.Settings => {
               if fl.band(1) == 0 { emit send(http2.encodeSettingsAck()) }
             }
             H2Type.Ping => {
-              if fl.band(1) == 0 && flen == 8 { emit send(http2.encodePingAck(rawBuf, ps)) }
+              if fl.band(1) == 0 && flen == 8 { emit send(http2.encodePingAck(pay)) }
             }
             H2Type.WindowUpdate => {
-              if flen == 4 && sid == 0 { connSendWin += http2.readWindowInc(rawBuf, ps) }
+              if flen == 4 && sid == 0 { connSendWin += http2.readWindowInc(pay) }
             }
             H2Type.Headers => {
-              hbStart = ps
-              hbEnd = pe
+              hbStart = 0
+              hbEnd = pay.len
               if fl.band(8) != 0 && hbStart < hbEnd {
-                padLen = int(rawBuf[hbStart])
+                padLen = int(pay[hbStart])
                 hbStart += 1
                 hbEnd -= padLen
               }
               if fl.band(32) != 0 { hbStart += 5 }
-              dec = http2.decodeHeaderBlock(rawBuf, hbStart, hbEnd, dynTable)
-              dynTable = dec.dyn
+              hdrs = http2.decodeHeaderBlock(pay, hbStart, hbEnd, dynTable)
+              dynTable = hdrs.dyn
               requestsServed += 1
-              resp = resolveStatic(dec.method, dec.path, "h2")
+              resp = resolveStatic(hdrs.method, hdrs.path, "h2")
               bodyBytes = bytes(resp.body)
               emit send(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead))
               if !resp.isHead && bodyBytes.len > 0 {
-                pendingStreams = [...pendingStreams, { sid: sid, body: resp.body, off: 0, total: bodyBytes.len, win: 65535 }]
+                pendingStreams = [...pendingStreams, { sid: sid, body: resp.body, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN }]
               }
             }
             H2Type.GoAway => {
-              rawBuf = u8[](cap: 0)
+              rawBuf = rawBuf.consume(rawBuf.len)
               emit close
               -> closed
             }
             _ => { }
           }
-          rawBuf = rawBuf.slice(int(fr.consumed), rawBuf.len)
+          rawBuf = rawBuf.consume(int(dec.consumed))
         }
         // Drain flow-controlled DATA frames
         nextPending = []
@@ -221,7 +225,7 @@ protocol SiteHttpServer {
               avail = curWin < connSendWin ? curWin : connSendWin
               rem = tot - curOff
               clen = rem < avail ? rem : avail
-              if clen > 16384 { clen = 16384 }
+              if clen > http2.H2_MAX_FRAME { clen = http2.H2_MAX_FRAME }
               isLast = curOff + clen >= tot
               emit send(http2.encodeDataChunk(int(st.sid), bs, curOff, clen, isLast))
               curOff += clen
@@ -237,19 +241,18 @@ protocol SiteHttpServer {
         -> h2
       } else if !http2.isPrefacePrefix(rawBuf) {
         h1Buf = rawBuf.str()
-        rawBuf = u8[](cap: 0)
+        rawBuf = rawBuf.consume(rawBuf.len)
         match http.tryReadRequest(h1Buf) {
           { status: "needMore" } => { -> h1 }
           { status: "bad" } => {
-            emit send(formatH1Response(HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" }, false))
+            emit send(HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } | formatH1Response(false))
             emit close
             -> closed
           }
           { status: "ok", req, rest } => {
             h1Buf = rest
             requestsServed += 1
-            resp = resolveStatic(req.method, req.target, "http/1.1")
-            emit send(formatH1Response(resp, req.keepAlive))
+            emit send(resolveStatic(req.method, req.target, "http/1.1") | formatH1Response(req.keepAlive))
             if !req.keepAlive {
               emit close
               -> closed
@@ -268,16 +271,16 @@ protocol SiteHttpServer {
   state h2 {
     on connected(peer) { }
     on data(chunk) {
-      rawBuf = concatBytes(rawBuf, chunk)
+      rawBuf = rawBuf.extend(chunk)
 
       for _step in 0..128 {
-        fr = http2.tryReadFrame(rawBuf)
-        if fr.status != "ok" { break }
-        ft = int(fr.type)
+        dec = H2Frame.tryDecode(rawBuf)
+        if dec.status != "ok" { break }
+        fr = dec.frame
+        ft = int(fr.ftype)
         fl = int(fr.flags)
-        sid = int(fr.streamId)
-        ps = int(fr.payStart)
-        pe = int(fr.payEnd)
+        sid = int(fr.stream_id).band(http2.H2_STREAM_MASK)
+        pay = fr.payload
         flen = int(fr.length)
 
         match ft {
@@ -285,23 +288,16 @@ protocol SiteHttpServer {
             if fl.band(1) == 0 { emit send(http2.encodeSettingsAck()) }
           }
           H2Type.Ping => {
-            if fl.band(1) == 0 && flen == 8 { emit send(http2.encodePingAck(rawBuf, ps)) }
+            if fl.band(1) == 0 && flen == 8 { emit send(http2.encodePingAck(pay)) }
           }
           H2Type.WindowUpdate => {
             if flen == 4 {
-              inc = http2.readWindowInc(rawBuf, ps)
+              inc = http2.readWindowInc(pay)
               if sid == 0 {
                 connSendWin += inc
               } else {
-                upd = []
-                for st in pendingStreams {
-                  if int(st.sid) == sid {
-                    upd = [...upd, { sid: st.sid, body: st.body, off: st.off, total: st.total, win: int(st.win) + inc }]
-                  } else {
-                    upd = [...upd, st]
-                  }
-                }
-                pendingStreams = upd
+                pendingStreams = pendingStreams
+                  | map(st => int(st.sid) == sid ? { ...st, win: int(st.win) + inc } : st)
               }
             }
           }
@@ -312,33 +308,33 @@ protocol SiteHttpServer {
             }
           }
           H2Type.Headers => {
-            hbStart = ps
-            hbEnd = pe
+            hbStart = 0
+            hbEnd = pay.len
             if fl.band(8) != 0 && hbStart < hbEnd {
-              padLen = int(rawBuf[hbStart])
+              padLen = int(pay[hbStart])
               hbStart += 1
               hbEnd -= padLen
             }
             if fl.band(32) != 0 { hbStart += 5 }
-            dec = http2.decodeHeaderBlock(rawBuf, hbStart, hbEnd, dynTable)
-            dynTable = dec.dyn
+            hdrs = http2.decodeHeaderBlock(pay, hbStart, hbEnd, dynTable)
+            dynTable = hdrs.dyn
             requestsServed += 1
-            resp = resolveStatic(dec.method, dec.path, "h2")
+            resp = resolveStatic(hdrs.method, hdrs.path, "h2")
             bodyBytes = bytes(resp.body)
             emit send(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead))
             if !resp.isHead && bodyBytes.len > 0 {
-              pendingStreams = [...pendingStreams, { sid: sid, body: resp.body, off: 0, total: bodyBytes.len, win: 65535 }]
+              pendingStreams = [...pendingStreams, { sid: sid, body: resp.body, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN }]
             }
           }
           H2Type.GoAway => {
-            rawBuf = u8[](cap: 0)
+            rawBuf = rawBuf.consume(rawBuf.len)
             pendingStreams = []
             emit close
             -> closed
           }
           _ => { }
         }
-        rawBuf = rawBuf.slice(int(fr.consumed), rawBuf.len)
+        rawBuf = rawBuf.consume(int(dec.consumed))
       }
 
       // Drain flow-controlled DATA frames across all active multiplexed streams!
@@ -355,7 +351,7 @@ protocol SiteHttpServer {
               avail = curWin < connSendWin ? curWin : connSendWin
               rem = tot - curOff
               clen = rem < avail ? rem : avail
-              if clen > 16384 { clen = 16384 }
+              if clen > http2.H2_MAX_FRAME { clen = http2.H2_MAX_FRAME }
               isLast = curOff + clen >= tot
               emit send(http2.encodeDataChunk(int(st.sid), bs, curOff, clen, isLast))
               curOff += clen
@@ -382,15 +378,14 @@ protocol SiteHttpServer {
       match http.tryReadRequest(h1Buf) {
         { status: "needMore" } => { }
         { status: "bad" } => {
-          emit send(formatH1Response(HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" }, false))
+          emit send(HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } | formatH1Response(false))
           emit close
           -> closed
         }
         { status: "ok", req, rest } => {
           h1Buf = rest
           requestsServed += 1
-          resp = resolveStatic(req.method, req.target, "http/1.1")
-          emit send(formatH1Response(resp, req.keepAlive))
+          emit send(resolveStatic(req.method, req.target, "http/1.1") | formatH1Response(req.keepAlive))
           if !req.keepAlive {
             emit close
             -> closed

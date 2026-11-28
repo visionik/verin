@@ -6,9 +6,11 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   buildNativeBinary,
+  check,
   compile,
   createLiveMachine,
   initMachine,
+  parse,
   stepMachine,
 } from "../src/index.ts";
 
@@ -579,6 +581,138 @@ final state done
   assert.equal(safeRes.sa2, false);
   assert.equal(safeRes.ea1, true);
   assert.equal(safeRes.ea2, false);
+
+  assert.deepEqual(fastRes, safeRes);
+  assert.deepEqual(llvmRes, safeRes);
+});
+
+test("8. v0.6+: top-level const (.rodata bytes_lit + immutability), multiline binary ops, expression if/else, inline Frame.encode/tryDecode, buf.consume(n), and user fn pipes across Safe WASM, Fast i64 WASM, and LLVM Native", () => {
+  // Verify compile-time immutability check on `const`
+  const badConst = check(parse(`const LIMIT = 10\nfn f() { LIMIT = 20 }\nstate s { on go() -> d }\nfinal state d`));
+  assert.ok(
+    badConst.diagnostics.some((d) => d.severity === "error" && d.message.includes("Cannot reassign constant 'LIMIT'")),
+    `expected const reassignment error, got ${JSON.stringify(badConst.diagnostics)}`,
+  );
+
+  const src = `
+const BASE_MASK = (1).shl(8) +
+  0x23
+const PREFACE = bytes("PRI * HTTP/2.0\\r\\n\\r\\nSM\\r\\n\\r\\n")
+const HEX_DATA = bytes.hex.decode(
+  "010203" +
+  "040506"
+)
+
+frame BitPkt {
+  ver: u4,
+  flags: u4,
+  length: u16be,
+  payload: bytes[length],
+}
+
+frame H2Mini {
+  length: u24be,
+  ftype: u8,
+  flags: u8,
+  stream_id: u32be,
+  payload: bytes[length],
+}
+
+fn mul_add(x: int, m: int, a: int): int { return x * m + a }
+fn inc(x: int): int { return x + 1 }
+
+fn test_all_five(x: int): record {
+  // Expression-valued if / else if / else standalone + inside match arm
+  e1 = if x < 0 { -1 } else if x == 0 { 0 } else { x * 10 }
+  e2 = match x {
+    1 | 2 => {
+      y = x + 5
+      if y > 6 { y * 4 } else { y }
+    }
+    _ => 99
+  }
+
+  // User fn pipelines: a | b | c
+  piped = x | mul_add(3, 2) | inc
+
+  // Inline bitfield frame encode/decode
+  bw = BitPkt.encode({ ver: 5, flags: 11, payload: HEX_DATA })
+  bd = BitPkt.decode(bw)
+
+  // Inline H2-style u24be frame encode + tryDecode + in-place buf.consume(n)
+  hw = H2Mini.encode({ ftype: 4, flags: 1, stream_id: 9, payload: HEX_DATA })
+  bb = bytes.builder(cap: 32)
+  bb.extend(hw)
+  bb.extend(bytes("REST"))
+  buf = bb.bytes()
+  hd = H2Mini.tryDecode(buf)
+  buf = buf.consume(int(hd.consumed))
+  remAfterFirst = buf.str()
+  buf = buf.consume(100)
+  lenAfterClear = buf.len
+  buf = buf.extend(bytes("OK"))
+
+  return {
+    baseMask: BASE_MASK,
+    prefLen: PREFACE.len,
+    prefStarts: PREFACE.starts(bytes("PRI *")),
+    hexBe: HEX_DATA.u24be(0),
+    hexLe: HEX_DATA.u24le(3),
+    e1, e2, piped,
+    bwLen: bw.len,
+    bVer: bd.ver,
+    bFlags: bd.flags,
+    bLen: bd.length,
+    bPayBe: bd.payload.u24be(0),
+    hwLen: hw.len,
+    hOk: hd.status == "ok",
+    hLen: hd.frame.length,
+    hType: hd.frame.ftype,
+    hFlags: hd.frame.flags,
+    hSid: hd.frame.stream_id,
+    hPayBe: hd.frame.payload.u24be(0),
+    remAfterFirst,
+    lenAfterClear,
+    afterReuse: buf.str(),
+  }
+}
+
+view run(): record = test_all_five(2)
+state ready { on go() -> done() }
+final state done
+`;
+
+  const safeWasm = compile(src, { mode: "safe" }).wasm;
+  const safeRes = createLiveMachine(safeWasm, {}, { mode: "safe" }).view("run") as Record<string, unknown>;
+
+  const fastWasm = compile(src, { mode: "fast" }).wasm;
+  const fastRes = createLiveMachine(fastWasm, {}, { mode: "fast" }).view("run") as Record<string, unknown>;
+
+  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+
+  assert.equal(safeRes.baseMask, 0x123);
+  assert.equal(safeRes.prefLen, 24);
+  assert.equal(safeRes.prefStarts, true);
+  assert.equal(safeRes.hexBe, 0x010203);
+  assert.equal(safeRes.hexLe, 0x060504);
+  assert.equal(safeRes.e1, 20);
+  assert.equal(safeRes.e2, 28);
+  assert.equal(safeRes.piped, 9);
+  assert.equal(safeRes.bwLen, 9);
+  assert.equal(safeRes.bVer, 5);
+  assert.equal(safeRes.bFlags, 11);
+  assert.equal(safeRes.bLen, 6);
+  assert.equal(safeRes.bPayBe, 0x010203);
+  assert.equal(safeRes.hwLen, 15);
+  assert.equal(safeRes.hOk, true);
+  assert.equal(safeRes.hLen, 6);
+  assert.equal(safeRes.hType, 4);
+  assert.equal(safeRes.hFlags, 1);
+  assert.equal(safeRes.hSid, 9);
+  assert.equal(safeRes.hPayBe, 0x010203);
+  assert.equal(safeRes.remAfterFirst, "REST");
+  assert.equal(safeRes.lenAfterClear, 0);
+  assert.equal(safeRes.afterReuse, "OK");
 
   assert.deepEqual(fastRes, safeRes);
   assert.deepEqual(llvmRes, safeRes);

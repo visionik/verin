@@ -3195,8 +3195,15 @@ function createRuntime(
         case "slice": {
           const start = Number(args[1] ?? 0);
           const end = args[2] !== undefined ? Number(args[2]) : undefined;
+          if (target instanceof Uint8Array) return target.slice(start, end);
           if (Array.isArray(target)) return target.slice(start, end);
           return toText(target).slice(start, end);
+        }
+        case "consume": {
+          const n = Math.max(0, Math.floor(Number(args[1] ?? 0)));
+          if (target instanceof Uint8Array) return target.slice(n);
+          if (Array.isArray(target)) { target.splice(0, n); return target; }
+          return toText(target).slice(n);
         }
         case "split":
           return toText(target).split(String(args[1] ?? ""));
@@ -3353,7 +3360,29 @@ function createRuntime(
     }
   };
   const resetLmHeap = () => {
-    if (heapPtrGlobal && stepHeapBase > 0) heapPtrGlobal.value = stepHeapBase;
+    if (heapPtrGlobal && stepHeapBase > 0) {
+      let floor = stepHeapBase;
+      if (durableTbufs.length > 0 && wasmMemory) {
+        const { dv } = getLmView();
+        for (let i = 0; i < durableTbufs.length; i++) {
+          const dt = durableTbufs[i];
+          const h = (dt.g.value as number) | 0;
+          if ((h & LM_TAG) !== 0) {
+            const p = h & LM_PTR_MASK;
+            if (p >= heapBase) {
+              const cap = dv.getUint32(p + 8, true);
+              const dp = dv.getUint32(p + 16, true);
+              const endHdr = (p + 20 + 7) & ~7;
+              const endData = (dp + cap * dt.elemSize + 7) & ~7;
+              if (endHdr > floor) floor = endHdr;
+              if (endData > floor) floor = endData;
+            }
+          }
+        }
+      }
+      stepHeapBase = floor;
+      heapPtrGlobal.value = floor;
+    }
   };
   syncFuelToWasm();
 

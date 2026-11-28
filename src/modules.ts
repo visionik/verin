@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import type { ContractDecl, EnumDecl, FnDecl, PolicyDecl, Program, StructDecl, TraitDecl } from "./ast.ts";
+import type { ConstDecl, ContractDecl, EnumDecl, FnDecl, PolicyDecl, Program, StructDecl, TraitDecl } from "./ast.ts";
 import { parse } from "./parser.ts";
 
 export interface ModuleResolveOptions {
@@ -78,6 +78,7 @@ export function resolveProgramImports(
   const modulePaths = options.modulePaths ?? [];
 
   const mergedUses = new Set<string>(program.uses);
+  const importedConsts: ConstDecl[] = [];
   const importedEnums: EnumDecl[] = [...(program.enums ?? [])];
   const importedStructs: StructDecl[] = [...(program.structs ?? [])];
   const importedPolicies: PolicyDecl[] = [];
@@ -90,6 +91,7 @@ export function resolveProgramImports(
   const importedProtocols = [...program.protocols];
   const importedEdges = [...program.edges];
 
+  const seenConstNames = new Set((program.consts ?? []).map((c) => c.name));
   const seenEnumNames = new Set((program.enums ?? []).map((e) => e.name));
   const seenStructNames = new Set((program.structs ?? []).map((s) => s.name));
   const seenPolicyNames = new Set((program.policies ?? []).map((p) => p.name));
@@ -136,6 +138,17 @@ export function resolveProgramImports(
       }
     }
 
+    for (const co of modProg.consts ?? []) {
+      if (!seenConstNames.has(co.name)) {
+        seenConstNames.add(co.name);
+        importedConsts.push(co);
+      }
+      const qualified = `${alias}.${co.name}`;
+      if (!seenConstNames.has(qualified)) {
+        seenConstNames.add(qualified);
+        importedConsts.push({ ...co, name: qualified });
+      }
+    }
     for (const en of modProg.enums ?? []) {
       if (!seenEnumNames.has(en.name)) {
         seenEnumNames.add(en.name);
@@ -206,6 +219,7 @@ export function resolveProgramImports(
   return {
     ...program,
     uses: Array.from(mergedUses),
+    consts: [...importedConsts, ...(program.consts ?? [])],
     enums: importedEnums,
     structs: importedStructs,
     policies: [...importedPolicies, ...(program.policies ?? [])],

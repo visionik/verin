@@ -1,9 +1,29 @@
 /// Pure StateScript RFC 9113 HTTP/2 Binary Framing & RFC 7541 HPACK Codec.
-/// - Declarative `frame H2Frame` wire specification (auto-generates RFC ASCII wire diagram!)
-/// - Nominal `enum H2Type: u8` frame types + `struct H2Header`
-/// - Zero-copy `bytes.builder()`, `u24be`/`u32be`/`u16be` endian primitives, and `bytes.starts`
-/// - Compact `bytes.hex.decode` RFC 7541 Appendix B canonical Huffman tables (all 256 symbols)
-/// - Full HPACK Static Table (61 entries) + Dynamic Table + Integer Prefix codec
+/// - Compile-time `.rodata` `const` tables (zero per-call allocation / zero runtime hex decode)
+/// - Declarative `frame H2Frame` with synthesized native `H2Frame.encode` / `H2Frame.tryDecode`
+///   and automatic RFC ASCII wire diagram generation (`statescript doc`)
+/// - Nominal `enum H2Type: u8` frame registry + `struct H2Header`
+/// - Complete RFC 7541 Appendix B canonical Huffman decoder (all 256 symbols) + Static/Dynamic tables
+
+const H2_PREFACE = bytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+const H2_INIT_WIN = 65535
+const H2_MAX_FRAME = 16384
+const H2_STREAM_MASK = 0x7fffffff
+
+// RFC 7541 Appendix B canonical Huffman tables — decoded at compile time into immutable `.rodata`!
+const HUFF_COUNTS = bytes.hex.decode(
+  "00000000000a1a20060005030206020300000003080d1a1d0c040f131d0003"
+)
+const HUFF_SYMS = bytes.hex.decode(
+  "303132616365696f737420252d2e2f333435363738393d415f62646667686c6d" +
+  "6e7072753a42434445464748494a4b4c4d4e4f5051525354555657596a6b7176" +
+  "7778797a262a2c3b585a212228293f272b7c233e0024405b5d7e5e7d3c607b5c" +
+  "c3d0808283a2b8c2e0e299a1a7acb0b1b3d1d8d9e3e5e68184858688929a9ca0" +
+  "a3a4a9aaadb2b5b9babbbdbec4c6e4e8e90187898a8b8c8d8f93959697989b9d" +
+  "9ea5a6a8aeafb4b6b7bcbfc5e7ef098e9091949fabced7e1ecedc7cfeaebc0c1" +
+  "c8c9cacdd2d5dadbeef0f2f3ffcbccd3d4d6dddedff1f4f5f6f7f8fafbfcfdfe" +
+  "020304050607080b0c0e0f1011121314151718191a1b1c1d1e1f7fdcf90a0d16"
+)
 
 /// RFC 9113 Section 6 — HTTP/2 Frame Type Registry
 enum H2Type: u8 {
@@ -20,11 +40,11 @@ enum H2Type: u8 {
 
 /// RFC 9113 Section 4.1 — HTTP/2 Binary Frame Wire Layout
 frame H2Frame {
-  len: u24be,
+  length: u24be,
   ftype: u8,
   flags: u8,
   stream_id: u32be,
-  payload: bytes[len],
+  payload: bytes[length],
 }
 
 struct H2Header {
@@ -32,20 +52,16 @@ struct H2Header {
   value: str
 }
 
-// 24-byte RFC 9113 HTTP/2 connection preface: "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 fn isPrefacePrefix(buf: u8[]): bool {
-  pref = bytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-  return buf.len >= pref.len ? buf.starts(pref) : pref.starts(buf)
+  return buf.len >= H2_PREFACE.len ? buf.starts(H2_PREFACE) : H2_PREFACE.starts(buf)
 }
 
 fn hasFullPreface(buf: u8[]): bool {
-  return buf.starts(bytes("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"))
+  return buf.starts(H2_PREFACE)
 }
 
 // RFC 7541 Appendix B canonical Huffman decoder (all 256 byte values, exact Kraft sum 2^30)
 fn decodeHuffman(buf: u8[], start: int, slen: int): str {
-  counts = bytes.hex.decode("00000000000a1a20060005030206020300000003080d1a1d0c040f131d0003")
-  syms = bytes.hex.decode("303132616365696f737420252d2e2f333435363738393d415f62646667686c6d6e7072753a42434445464748494a4b4c4d4e4f5051525354555657596a6b71767778797a262a2c3b585a212228293f272b7c233e0024405b5d7e5e7d3c607b5cc3d0808283a2b8c2e0e299a1a7acb0b1b3d1d8d9e3e5e68184858688929a9ca0a3a4a9aaadb2b5b9babbbdbec4c6e4e8e90187898a8b8c8d8f93959697989b9d9ea5a6a8aeafb4b6b7bcbfc5e7ef098e9091949fabced7e1ecedc7cfeaebc0c1c8c9cacdd2d5dadbeef0f2f3ffcbccd3d4d6dddedff1f4f5f6f7f8fafbfcfdfe020304050607080b0c0e0f1011121314151718191a1b1c1d1e1f7fdcf90a0d16")
   sb = str.builder(cap: slen * 2)
   code = 0
   first = 0
@@ -59,9 +75,9 @@ fn decodeHuffman(buf: u8[], start: int, slen: int): str {
       code = code.shl(1).bor(bit)
       clen += 1
       if clen <= 30 {
-        cnt = int(counts[clen])
+        cnt = int(HUFF_COUNTS[clen])
         if code - first < cnt {
-          sb.push.byte(int(syms[idx + (code - first)]))
+          sb.push.byte(int(HUFF_SYMS[idx + (code - first)]))
           code = 0
           first = 0
           idx = 0
@@ -102,10 +118,8 @@ fn readHpackStr(buf: u8[], pos: int, end: int): record {
   slen = int(ir.val)
   sStart = int(ir.next)
   if sStart + slen > end { return { ok: false, val: "", next: end } }
-  if huff {
-    return { ok: true, val: decodeHuffman(buf, sStart, slen), next: sStart + slen }
-  }
-  return { ok: true, val: buf.slice(sStart, sStart + slen).str(), next: sStart + slen }
+  val = if huff { decodeHuffman(buf, sStart, slen) } else { buf.slice(sStart, sStart + slen).str() }
+  return { ok: true, val: val, next: sStart + slen }
 }
 
 // RFC 7541 Appendix A Static Table (entries 1..61)
@@ -255,30 +269,6 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
   return { method: method, path: reqPath, dyn: dyn }
 }
 
-// Parse one RFC 9113 9-byte frame header + payload bounds using native endian readers
-fn tryReadFrame(buf: u8[]): record {
-  if buf.len < 9 { return { status: "needMore" } }
-  flen = buf.u24be(0)
-  if buf.len < 9 + flen { return { status: "needMore" } }
-  return {
-    status: "ok",
-    length: flen,
-    type: int(buf[3]),
-    flags: int(buf[4]),
-    streamId: buf.u32be(5).band(2147483647),
-    payStart: 9,
-    payEnd: 9 + flen,
-    consumed: 9 + flen,
-  }
-}
-
-fn pushFrameHeader(bb: u8[], flen: int, ftype: int, flags: int, streamId: int) {
-  bb.push.u24be(flen)
-  bb.push.byte(ftype)
-  bb.push.byte(flags)
-  bb.push.u32be(streamId.band(2147483647))
-}
-
 fn pushHpackInt(bb: u8[], prefixBits: int, firstMask: int, val: int) {
   maxP = (1).shl(prefixBits) - 1
   if val < maxP {
@@ -304,7 +294,7 @@ fn pushHpackStr(bb: u8[], s: str) {
 }
 
 fn pushLiteralHeader(bb: u8[], name: str, val: str) {
-  bb.push.byte(0) // Literal Header Field without Indexing — New Name
+  bb.push.byte(0)
   pushHpackStr(bb, name)
   pushHpackStr(bb, val)
 }
@@ -316,31 +306,24 @@ fn pushIndexedNameHeader(bb: u8[], staticIdx: int, val: str) {
 
 // Build initial server SETTINGS frame (MAX_CONCURRENT_STREAMS=128, MAX_FRAME_SIZE=16384)
 fn encodeServerSettings(): u8[] {
-  bb = bytes.builder(cap: 21)
-  pushFrameHeader(bb, 12, H2Type.Settings, 0, 0)
-  bb.push.u16be(3); bb.push.u32be(128)    // SETTINGS_MAX_CONCURRENT_STREAMS
-  bb.push.u16be(5); bb.push.u32be(16384)  // SETTINGS_MAX_FRAME_SIZE
-  return bb.bytes()
+  pay = bytes.builder(cap: 12)
+  pay.push.u16be(3); pay.push.u32be(128)
+  pay.push.u16be(5); pay.push.u32be(H2_MAX_FRAME)
+  return H2Frame.encode({ ftype: H2Type.Settings, flags: 0, stream_id: 0, payload: pay.bytes() })
 }
 
 fn encodeSettingsAck(): u8[] {
-  bb = bytes.builder(cap: 9)
-  pushFrameHeader(bb, 0, H2Type.Settings, 1, 0)
-  return bb.bytes()
+  return H2Frame.encode({ ftype: H2Type.Settings, flags: 1, stream_id: 0 })
 }
 
-fn encodePingAck(buf: u8[], start: int): u8[] {
-  bb = bytes.builder(cap: 17)
-  pushFrameHeader(bb, 8, H2Type.Ping, 1, 0)
-  bb.extend(buf.slice(start, start + 8))
-  return bb.bytes()
+fn encodePingAck(payload: u8[]): u8[] {
+  return H2Frame.encode({ ftype: H2Type.Ping, flags: 1, stream_id: 0, payload: payload })
 }
 
 fn encodeWindowUpdate(streamId: int, inc: int): u8[] {
-  bb = bytes.builder(cap: 13)
-  pushFrameHeader(bb, 4, H2Type.WindowUpdate, 0, streamId)
-  bb.push.u32be(inc.band(2147483647))
-  return bb.bytes()
+  pay = bytes.builder(cap: 4)
+  pay.push.u32be(inc.band(H2_STREAM_MASK))
+  return H2Frame.encode({ ftype: H2Type.WindowUpdate, flags: 0, stream_id: streamId.band(H2_STREAM_MASK), payload: pay.bytes() })
 }
 
 // Encode HTTP/2 response HEADERS frame only (body streamed via encodeDataChunk with RFC 9113 flow control)
@@ -360,23 +343,25 @@ fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheCon
   pushLiteralHeader(hdr, "x-powered-by", "StateScript-H2")
 
   sendBody = !isHead && bodyByteLen > 0
-  hdrFlags = sendBody ? 4 : 5 // END_HEADERS (4) [+ END_STREAM (1)]
-  hb = hdr.bytes()
-  bb = bytes.builder(cap: 9 + hb.len)
-  pushFrameHeader(bb, hb.len, H2Type.Headers, hdrFlags, streamId)
-  bb.extend(hb)
-  return bb.bytes()
+  return H2Frame.encode({
+    ftype: H2Type.Headers,
+    flags: sendBody ? 4 : 5, // END_HEADERS (4) [+ END_STREAM (1)]
+    stream_id: streamId.band(H2_STREAM_MASK),
+    payload: hdr.bytes(),
+  })
 }
 
 // Encode one RFC 9113 DATA frame slice `[off .. off + chunkLen)`
 fn encodeDataChunk(streamId: int, bodyBytes: u8[], off: int, chunkLen: int, isLast: bool): u8[] {
-  bb = bytes.builder(cap: 9 + chunkLen)
-  pushFrameHeader(bb, chunkLen, H2Type.Data, isLast ? 1 : 0, streamId)
-  bb.extend(bodyBytes.slice(off, off + chunkLen))
-  return bb.bytes()
+  return H2Frame.encode({
+    ftype: H2Type.Data,
+    flags: isLast ? 1 : 0,
+    stream_id: streamId.band(H2_STREAM_MASK),
+    payload: bodyBytes.slice(off, off + chunkLen),
+  })
 }
 
-// Read 31-bit unsigned WINDOW_UPDATE increment
-fn readWindowInc(buf: u8[], start: int): int {
-  return buf.u32be(start).band(2147483647)
+// Read 31-bit unsigned WINDOW_UPDATE increment from a 4-byte payload
+fn readWindowInc(payload: u8[]): int {
+  return payload.u32be(0).band(H2_STREAM_MASK)
 }

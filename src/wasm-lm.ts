@@ -293,6 +293,7 @@ export interface LmFnTable {
   str_byte: number;
   str_eq: number;
   tbuf_sum_f64: number;
+  tbuf_consume: number;
 }
 
 export interface LmCompiled {
@@ -342,6 +343,7 @@ export function buildLmRuntime(
     str_byte: nextIdx++,
     str_eq: nextIdx++,
     tbuf_sum_f64: nextIdx++,
+    tbuf_consume: nextIdx++,
   };
 
   const typeIds: number[] = [];
@@ -864,6 +866,18 @@ export function buildLmRuntime(
     const slen = w.allocI32();
     const es = w.allocI32();
     const i = w.allocI32();
+    const nh = w.allocI32();
+    // If target `h` is a JS-host Uint8Array / Array (e.g. hydrated durable var), lift into a fresh linear-memory u8[] first!
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.i32(0); w.i32(0); w.call(imp.lm_copy_bytes); w.set(len);
+    w.i32(0); w.get(len); w.get(len); w.i32(64); w.e(OP_I32_ADD); w.call(fns.tbuf_new); w.set(nh);
+    w.get(len); w.i32(0); w.e(OP_I32_GT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.get(nh); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.load32(16); w.get(len); w.call(imp.lm_copy_bytes); w.e(OP_DROP);
+    w.e(OP_END);
+    w.get(nh); w.get(1); w.call(fns.tbuf_extend); w.e(OP_RETURN);
+    w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(1); w.i32(LM_TAG); w.e(OP_I32_AND);
     w.e(OP_IF, BLOCK_VOID);
@@ -1199,14 +1213,24 @@ export function buildLmRuntime(
     w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(0); w.set(kind);
+    const slen = w.allocI32();
+    const sdp = w.allocI32();
+    w.get(p); w.load32(4); w.set(slen);
     w.i32(16); w.call(fns.alloc); w.set(hdr);
     w.get(hdr); w.i32(5); w.store32(0);
-    w.get(hdr); w.get(p); w.load32(4); w.store32(4);
-    w.get(hdr);
+    w.get(hdr); w.get(slen); w.store32(4);
     w.get(kind); w.i32(2); w.e(OP_I32_EQ);
-    w.e(OP_IF, VAL_I32); w.get(p); w.load32(12);
-    w.e(OP_ELSE); w.get(p); w.load32(16); w.e(OP_END);
-    w.store32(8);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(hdr); w.get(p); w.load32(12); w.store32(8);
+    w.e(OP_ELSE);
+    // Copy mutable TypedBuf bytes so subsequent in-place consume()/extend() cannot alias the string!
+    w.get(slen); w.call(fns.alloc); w.set(sdp);
+    w.get(slen); w.i32(0); w.e(OP_I32_GT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(sdp); w.get(p); w.load32(16); w.get(slen); w.memCopy();
+    w.e(OP_END);
+    w.get(hdr); w.get(sdp); w.store32(8);
+    w.e(OP_END);
     w.get(hdr); w.i32(0); w.store32(12);
     w.get(hdr); w.i32(LM_TAG); w.e(OP_I32_OR);
   });
@@ -1589,6 +1613,37 @@ export function buildLmRuntime(
     w.e(OP_END);
     w.e(OP_END);
     w.get(acc);
+  });
+
+  // 34. lm_tbuf_consume(h: i32, n: i32) -> i32 (in-place O(1)/memmove prefix consumption!)
+  addFn([VAL_I32, VAL_I32], [VAL_I32], (w) => {
+    const p = w.allocI32();
+    const len = w.allocI32();
+    const es = w.allocI32();
+    const rem = w.allocI32();
+    const dp = w.allocI32();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.get(1); w.i32(0x7fffffff); w.call(imp.str_slice3); w.e(OP_RETURN);
+    w.e(OP_END);
+    w.get(1); w.i32(0); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID); w.get(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
+    w.get(p); w.load32(4); w.set(len);
+    w.get(1); w.get(len); w.e(OP_I32_GE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(p); w.i32(0); w.store32(4);
+    w.get(0); w.e(OP_RETURN);
+    w.e(OP_END);
+    w.get(len); w.get(1); w.e(OP_I32_SUB); w.set(rem);
+    w.get(p); w.load32(12); w.call(fns.elem_size); w.set(es);
+    w.get(p); w.load32(16); w.set(dp);
+    w.get(dp);
+    w.get(dp); w.get(1); w.get(es); w.e(OP_I32_MUL); w.e(OP_I32_ADD);
+    w.get(rem); w.get(es); w.e(OP_I32_MUL);
+    w.memCopy();
+    w.get(p); w.get(rem); w.store32(4);
+    w.get(0);
   });
 
   return { fns, typeIds, bodies };

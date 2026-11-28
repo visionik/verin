@@ -379,6 +379,7 @@ SsVal ss_tbuf_pop(SsRtHeader* h, SsVal tv);
 void ss_tbuf_swap(SsVal tv, int32_t i, int32_t j);
 void ss_tbuf_fill(SsRtHeader* h, SsVal tv, SsVal val);
 SsVal ss_tbuf_extend(SsRtHeader* h, SsVal tv, SsVal src);
+SsVal ss_tbuf_consume(SsRtHeader* h, SsVal tv, int32_t n);
 SsVal ss_tbuf_slice(SsRtHeader* h, SsVal tv, int32_t lo, int32_t hi);
 double ss_bytes_read_endian(SsVal tv, int32_t mode, int32_t off);
 SsVal ss_tbuf_to_str(SsRtHeader* h, SsVal tv);

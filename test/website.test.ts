@@ -235,7 +235,7 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     const h2FrameSpec = compiled.checked.program.frames.find((f) => f.name === "H2Frame");
     assert.ok(h2FrameSpec, "expected imported frame H2Frame");
     const wire = encodeFrame(h2FrameSpec, {
-      len: 4,
+      length: 4,
       ftype: 8,
       flags: 0,
       stream_id: 1,
@@ -243,12 +243,12 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     });
     assert.equal(wire.length, 13);
     const decoded = decodeFrame(h2FrameSpec, wire);
-    assert.equal(decoded.value.len, 4);
+    assert.equal(decoded.value.length, 4);
     assert.equal(decoded.value.ftype, 8);
     assert.equal(decoded.value.stream_id, 1);
     const docMd = generateMarkdownDocs(compiled.checked, "website/server.st");
     assert.match(docMd, /### `frame H2Frame`/);
-    assert.match(docMd, /len:u24be/);
+    assert.match(docMd, /length:u24be/);
   } finally {
     await srv.close();
   }

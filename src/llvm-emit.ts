@@ -246,12 +246,40 @@ class LlvmStringPool {
     return { sym, sstrSym, byteLen, hash };
   }
 
+  private bytesMap = new Map<string, { sym: string; tbufSym: string; byteLen: number; encoded: string }>();
+  private bytesList: Array<{ sym: string; tbufSym: string; byteLen: number; encoded: string }> = [];
+
+  internBytes(hex: string): { sym: string; tbufSym: string; byteLen: number } {
+    const hit = this.bytesMap.get(hex);
+    if (hit) return { sym: hit.sym, tbufSym: hit.tbufSym, byteLen: hit.byteLen };
+    const byteLen = hex.length >>> 1;
+    let encoded = "";
+    for (let i = 0; i < hex.length; i += 2) {
+      encoded += "\\" + hex.slice(i, i + 2).toUpperCase();
+    }
+    if (byteLen === 0) encoded = "\\00";
+    const id = this.bytesList.length;
+    const sym = `@.bdata.${id}`;
+    const tbufSym = `@.btbuf.${id}`;
+    const entry = { sym, tbufSym, byteLen, encoded };
+    this.bytesMap.set(hex, entry);
+    this.bytesList.push(entry);
+    return { sym, tbufSym, byteLen };
+  }
+
   emitGlobals(): string[] {
     const out: string[] = [];
     for (const e of this.list) {
       out.push(`${e.sym} = private unnamed_addr constant [${e.byteLen + 1} x i8] c"${e.encoded}", align 1`);
       out.push(
         `${e.sstrSym} = private unnamed_addr constant %SsStr { i32 1, i32 ${e.byteLen}, i32 ${e.flags}, i32 ${e.hash}, ptr ${e.sym} }, align 8`,
+      );
+    }
+    for (const b of this.bytesList) {
+      const arrLen = b.byteLen > 0 ? b.byteLen : 1;
+      out.push(`${b.sym} = private unnamed_addr constant [${arrLen} x i8] c"${b.encoded}", align 8`);
+      out.push(
+        `${b.tbufSym} = private unnamed_addr constant %SsTypedBuf { i32 1, i32 ${b.byteLen}, i32 ${b.byteLen}, i32 68, i8 0, i8 1, i16 0, ptr ${b.sym} }, align 8`,
       );
     }
     return out;
@@ -2597,6 +2625,14 @@ class LlvmFnBuilder {
       case "bytes":
       case "raw":
         return this.emitStrLit(expr.value);
+      case "bytes_lit": {
+        const { tbufSym } = this.strings.internBytes(expr.hex);
+        const pi = this.fresh("bpi");
+        const tv = this.fresh("btv");
+        this.emit(`${pi} = ptrtoint ptr ${tbufSym} to i64`);
+        this.emit(`${tv} = or i64 ${pi}, ${SS_TAG_TBUF_S}`);
+        return tv;
+      }
       case "string": {
         if (expr.parts.length === 0) return this.emitStrLit("");
         let acc =
@@ -3259,6 +3295,29 @@ class LlvmFnBuilder {
       }
     }
 
+    // Module-qualified `mod.fn(...)` or synthesized `FrameName.encode/tryDecode/decode(...)`!
+    if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
+      const qual = `${expr.callee.object.name}__${expr.callee.prop}`;
+      if (this.userFnNames.has(qual)) {
+        const { reg, retAbi } = this.emitUserFnCallRaw(qual, expr);
+        if (retAbi === "f64") {
+          const b = this.fresh("fnb");
+          this.emit(`${b} = call i64 @ss_box_f64(double ${reg})`);
+          return b;
+        }
+        if (retAbi === "i1") {
+          return this.emitBoxBool(reg);
+        }
+        if (retAbi.startsWith("struct:")) {
+          const sLayout = this.scalarStructs.get(retAbi.slice(7))!;
+          const b = this.fresh("fnst");
+          this.emit(`${b} = call i64 ${sLayout.boxFn}(ptr %m, ${sLayout.llTypeName} ${reg})`);
+          return b;
+        }
+        return reg;
+      }
+    }
+
     // `json.encode(...)` / `json.decode(...)` direct runtime calls
     if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "json") {
       if (expr.callee.prop === "encode" && expr.args.length >= 1) {
@@ -3671,7 +3730,7 @@ class LlvmFnBuilder {
       const m = expr.callee.prop;
       // Durable CoW guard before mutating a durable Map / BitSet / TypedBuf directly (`cache.set`, `cache.del`, `cache.evict`, `bits.set`, `bits.clear`, `buf.copy`)
       if (
-        ["set", "del", "evict", "clear", "copy"].includes(m) &&
+        ["set", "del", "evict", "clear", "copy", "consume", "extend", "push", "pop", "swap", "fill"].includes(m) &&
         expr.callee.object.kind === "ident" &&
         !this.localSlots.has(expr.callee.object.name)
       ) {
@@ -3755,6 +3814,12 @@ class LlvmFnBuilder {
         const src = this.emitExpr(expr.args[0]);
         const r = this.fresh("ext");
         this.emit(`${r} = call i64 @ss_tbuf_extend(ptr %m, i64 ${obj}, i64 ${src})`);
+        return r;
+      }
+      if (m === "consume" && expr.args.length === 1) {
+        const n = this.emitI32Expr(expr.args[0]);
+        const r = this.fresh("cns");
+        this.emit(`${r} = call i64 @ss_tbuf_consume(ptr %m, i64 ${obj}, i32 ${n})`);
         return r;
       }
       if (m === "get" && expr.args.length === 1) {
@@ -4181,6 +4246,20 @@ class LlvmFnBuilder {
       this.emit(`${b} = call i64 @ss_box_f64(double ${bw})`);
       return b;
     }
+    // User-defined or module-qualified `fn` in pipeline: `x | myFn(a)` -> `myFn(x, a)`!
+    if (expr.stage.kind === "verb") {
+      const qual = expr.stage.name.replace(/\./g, "__");
+      const fnName = this.userFnNames.has(expr.stage.name) ? expr.stage.name : this.userFnNames.has(qual) ? qual : null;
+      if (fnName) {
+        return this.emitExpr({
+          kind: "call",
+          callee: { kind: "ident", name: fnName, span: expr.span },
+          args: [expr.left, ...expr.stage.args],
+          namedArgs: expr.stage.namedArgs,
+          span: expr.span,
+        });
+      }
+    }
     // Single-loop zero-intermediate-allocation pipe fusion (`where`/`map`/`take`/`sum`/`count`)!
     const fused = this.tryEmitFusedPipe(expr);
     if (fused !== null) return fused;
@@ -4577,15 +4656,7 @@ class LlvmFnBuilder {
       this.emitTerm(`switch i32 ${subjI}, label %${defLbl} [ ${cases.join(" ")} ]`);
 
       const emitArmBody = (arm: MatchArm) => {
-        for (let i = 0; i < arm.body.length; i++) {
-          const st = arm.body[i];
-          if (i === arm.body.length - 1 && st.kind === "expr") {
-            const v = this.emitExpr(st.expr);
-            this.emit(`store i64 ${v}, ptr ${resSlot}, align 8`);
-          } else {
-            this.emitStmt(st);
-          }
-        }
+        this.emitMatchArmBodyStmts(arm.body, resSlot);
         if (!this.terminated) this.emitTerm(`br label %${endLbl}`);
       };
 
@@ -4670,15 +4741,7 @@ class LlvmFnBuilder {
       this.emitTerm(`switch i32 ${cc}, label %${defLbl} [ ${cases.join(" ")} ]`);
 
       const emitStrArmBody = (arm: MatchArm) => {
-        for (let i = 0; i < arm.body.length; i++) {
-          const st = arm.body[i];
-          if (i === arm.body.length - 1 && st.kind === "expr") {
-            const v = this.emitExpr(st.expr);
-            this.emit(`store i64 ${v}, ptr ${resSlot}, align 8`);
-          } else {
-            this.emitStmt(st);
-          }
-        }
+        this.emitMatchArmBodyStmts(arm.body, resSlot);
         if (!this.terminated) this.emitTerm(`br label %${endLbl}`);
       };
 
@@ -4816,15 +4879,7 @@ class LlvmFnBuilder {
       }
 
       const emitMultiArmBody = (arm: MatchArm) => {
-        for (let i = 0; i < arm.body.length; i++) {
-          const st = arm.body[i];
-          if (i === arm.body.length - 1 && st.kind === "expr") {
-            const v = this.emitExpr(st.expr);
-            this.emit(`store i64 ${v}, ptr ${resSlot}, align 8`);
-          } else {
-            this.emitStmt(st);
-          }
-        }
+        this.emitMatchArmBodyStmts(arm.body, resSlot);
         if (!this.terminated) this.emitTerm(`br label %${endLbl}`);
       };
 
@@ -4860,15 +4915,7 @@ class LlvmFnBuilder {
         this.emitTerm(`br i1 ${g}, label %${bodyLbl}, label %${nextLbl}`);
         this.label(bodyLbl);
       }
-      for (let i = 0; i < arm.body.length; i++) {
-        const st = arm.body[i];
-        if (i === arm.body.length - 1 && st.kind === "expr") {
-          const v = this.emitExpr(st.expr);
-          this.emit(`store i64 ${v}, ptr ${resSlot}, align 8`);
-        } else {
-          this.emitStmt(st);
-        }
-      }
+      this.emitMatchArmBodyStmts(arm.body, resSlot);
       if (!this.terminated) this.emitTerm(`br label %${endLbl}`);
       this.label(nextLbl);
     }
@@ -4877,6 +4924,32 @@ class LlvmFnBuilder {
     const out = this.fresh("match_v");
     this.emit(`${out} = load i64, ptr ${resSlot}, align 8`);
     return out;
+  }
+
+  private emitMatchArmBodyStmts(body: Stmt[], resSlot: string): void {
+    for (let i = 0; i < body.length; i++) {
+      if (this.terminated) break;
+      const st = body[i];
+      if (i === body.length - 1 && st.kind === "expr") {
+        const v = this.emitExpr(st.expr);
+        this.emit(`store i64 ${v}, ptr ${resSlot}, align 8`);
+      } else if (i === body.length - 1 && st.kind === "if") {
+        const c = this.emitBoolExpr(st.cond);
+        const thenLbl = this.freshLabel("mif_then");
+        const elseLbl = this.freshLabel("mif_else");
+        const joinLbl = this.freshLabel("mif_end");
+        this.emitTerm(`br i1 ${c}, label %${thenLbl}, label %${elseLbl}`);
+        this.label(thenLbl);
+        this.emitMatchArmBodyStmts(st.thenBranch, resSlot);
+        if (!this.terminated) this.emitTerm(`br label %${joinLbl}`);
+        this.label(elseLbl);
+        if (st.elseBranch.length > 0) this.emitMatchArmBodyStmts(st.elseBranch, resSlot);
+        if (!this.terminated) this.emitTerm(`br label %${joinLbl}`);
+        this.label(joinLbl);
+      } else {
+        this.emitStmt(st);
+      }
+    }
   }
 
   emitStmts(stmts: Stmt[]): void {
@@ -6628,6 +6701,7 @@ entry:
     `declare void @ss_tbuf_swap(i64, i32, i32)`,
     `declare void @ss_tbuf_fill(ptr, i64, i64)`,
     `declare i64 @ss_tbuf_extend(ptr, i64, i64)`,
+    `declare i64 @ss_tbuf_consume(ptr, i64, i32)`,
     `declare i64 @ss_tbuf_slice(ptr, i64, i32, i32)`,
     `declare double @ss_bytes_read_endian(i64, i32, i32)`,
     `declare i64 @ss_tbuf_to_str(ptr, i64)`,

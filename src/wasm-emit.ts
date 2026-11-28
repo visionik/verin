@@ -268,6 +268,7 @@ function encodeSection(id: number, payload: number[]): number[] {
 class StringPool {
   private offsets = new Map<string, { ptr: number; len: number }>();
   private lmStrHandles = new Map<string, number>();
+  private lmBytesHandles = new Map<string, number>();
   private chunks: number[] = [];
 
   intern(str: string): { ptr: number; len: number } {
@@ -297,6 +298,30 @@ class StringPool {
     pushI32(1);   // flags = static
     const h = (hdr | LM_TAG) | 0;
     this.lmStrHandles.set(str, h);
+    return h;
+  }
+
+  /** Static 20-byte LM_TBUF (kind=1, u8[]) header in WASM .rodata -> ZERO runtime allocation/hex-decode! */
+  internLmBytes(hex: string): number {
+    const existing = this.lmBytesHandles.get(hex);
+    if (existing !== undefined) return existing;
+    const rawLen = hex.length >>> 1;
+    const dataPtr = this.chunks.length;
+    for (let i = 0; i < hex.length; i += 2) {
+      this.chunks.push(parseInt(hex.slice(i, i + 2), 16) & 0xff);
+    }
+    while ((this.chunks.length & 3) !== 0) this.chunks.push(0);
+    const hdr = this.chunks.length;
+    const pushI32 = (v: number) => {
+      this.chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+    };
+    pushI32(1);       // kind = 1 (TypedBuf)
+    pushI32(rawLen);  // len
+    pushI32(rawLen);  // cap
+    pushI32(0);       // elemKind = 0 (u8)
+    pushI32(dataPtr); // dataPtr
+    const h = (hdr | LM_TAG) | 0;
+    this.lmBytesHandles.set(hex, h);
     return h;
   }
 
@@ -2541,6 +2566,17 @@ class FnBuilder {
       case "raw":
         this.emitStrHandle(expr.value);
         return;
+      case "bytes_lit":
+        if (this.lm) {
+          this.i32Const(this.pool.internLmBytes(expr.hex));
+        } else {
+          const al = this.allocI32();
+          this.call(FN.list_new); this.localSet(al);
+          this.localGet(al); this.emitStrHandle(expr.hex); this.call(FN.list_push); this.emit(OP_DROP);
+          this.pushStrPtrLen("bytes"); this.pushStrPtrLen("hex.decode"); this.localGet(al); this.i32Const(0);
+          this.call(FN.call_host);
+        }
+        return;
       case "string": {
         if (expr.parts.length === 0) {
           this.emitStrHandle("");
@@ -3646,6 +3682,12 @@ class FnBuilder {
             this.call(this.lm.tbuf_extend);
             return;
           }
+          if (this.lm && m === "consume" && expr.args.length === 1) {
+            this.emitExpr(obj, false);
+            this.emitExprAsI32(expr.args[0]);
+            this.call(this.lm.tbuf_consume);
+            return;
+          }
           if (this.lm && m === "get" && expr.args.length === 1) {
             if (this.isKnownNumeric(expr.args[0])) {
               this.emitExpr(obj, false);
@@ -4222,6 +4264,24 @@ class FnBuilder {
     if (this.tryEmitPipeBitwiseAsF64(left, stage)) {
       this.call(FN.float_const);
       return;
+    }
+    // User-defined or module-qualified `fn` in pipeline: `x | myFn(a)` -> `myFn(x, a)`!
+    if (stage.kind === "verb") {
+      const qual = stage.name.replace(/\./g, "__");
+      const fnName = this.userFns.has(stage.name) ? stage.name : this.userFns.has(qual) ? qual : null;
+      if (fnName) {
+        this.emitExpr(
+          {
+            kind: "call",
+            callee: { kind: "ident", name: fnName, span: left.span },
+            args: [left, ...stage.args],
+            namedArgs: stage.namedArgs,
+            span: left.span,
+          },
+          tryMode,
+        );
+        return;
+      }
     }
     // Single-loop zero-intermediate-list pipe fusion (`where`/`map`/`take`/`sum`/`count`)!
     if (this.tryEmitFusedPipe(left, stage)) return;
@@ -4867,12 +4927,21 @@ class FnBuilder {
         this.emitPatternMatch(subjLocal, arm.pattern);
       }
       this.emit(OP_IF, BLOCK_VOID);
-      const emitBody = () => {
-        for (let i = 0; i < arm.body.length; i++) {
-          const st = arm.body[i];
-          if (i === arm.body.length - 1 && st.kind === "expr") {
+      const emitBody = (stmts: Stmt[]) => {
+        for (let i = 0; i < stmts.length; i++) {
+          const st = stmts[i];
+          if (i === stmts.length - 1 && st.kind === "expr") {
             this.emitBoolExpr(st.expr);
             this.localSet(resLocal);
+          } else if (i === stmts.length - 1 && st.kind === "if") {
+            this.emitBoolExpr(st.cond);
+            this.emit(OP_IF, BLOCK_VOID);
+            emitBody(st.thenBranch);
+            if (st.elseBranch.length > 0) {
+              this.emit(OP_ELSE);
+              emitBody(st.elseBranch);
+            }
+            this.emit(OP_END);
           } else {
             this.emitStmt(st);
           }
@@ -4881,11 +4950,11 @@ class FnBuilder {
       if (arm.guard) {
         this.emitBoolExpr(arm.guard);
         this.emit(OP_IF, BLOCK_VOID);
-        emitBody();
+        emitBody(arm.body);
         this.emit(OP_BR, ...uleb(2));
         this.emit(OP_END);
       } else {
-        emitBody();
+        emitBody(arm.body);
         this.emit(OP_BR, ...uleb(1));
       }
       this.emit(OP_END);
@@ -4943,6 +5012,15 @@ class FnBuilder {
       if (i === body.length - 1 && st.kind === "expr") {
         this.emitExpr(st.expr, false);
         this.localSet(resLocal);
+      } else if (i === body.length - 1 && st.kind === "if") {
+        this.emitBoolExpr(st.cond);
+        this.emit(OP_IF, BLOCK_VOID);
+        this.emitMatchArmBody(st.thenBranch, resLocal);
+        if (st.elseBranch.length > 0) {
+          this.emit(OP_ELSE);
+          this.emitMatchArmBody(st.elseBranch, resLocal);
+        }
+        this.emit(OP_END);
       } else {
         this.emitStmt(st);
       }

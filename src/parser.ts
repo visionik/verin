@@ -1,6 +1,7 @@
 import type {
   ChildRunDecl,
   ConcurrentRegionDecl,
+  ConstDecl,
   ContractDecl,
   EdgeDefDecl,
   EnumDecl,
@@ -100,6 +101,7 @@ function emptyProgram(): Program {
   return {
     uses: [],
     imports: [],
+    consts: [],
     enums: [],
     structs: [],
     policies: [],
@@ -243,6 +245,11 @@ class Parser {
             prog.uses.push(readCapName());
           }
         }
+      } else if (this.isKeyword("const") && this.peek(1).kind === "ident") {
+        const d = this.parseConstDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.consts!.push(d);
       } else if (this.isKeyword("enum") && this.peek(1).kind === "ident") {
         const d = this.parseEnumDecl();
         d.doc = pendingDoc;
@@ -944,6 +951,20 @@ class Parser {
       name += "?";
     }
     return prefix + name;
+  }
+
+  private parseConstDecl(): ConstDecl {
+    const span = this.expectKeyword("const").span;
+    const name = this.expect("ident").value;
+    let typeName: string | undefined;
+    if (this.check(":")) {
+      this.advance();
+      typeName = this.parseTypeName();
+    }
+    this.expect("=");
+    this.skipNewlines();
+    const value = this.parseExpr();
+    return { name, typeName, value, span };
   }
 
   private parseEnumDecl(): EnumDecl {
@@ -1673,8 +1694,11 @@ class Parser {
     const cond = this.parseRange();
     if (this.check("?")) {
       const span = this.advance().span;
+      this.skipNewlines();
       const thenExpr = this.parseExpr();
+      if (this.peekPastNewlines(":")) this.skipNewlines();
       this.expect(":");
+      this.skipNewlines();
       const elseExpr = this.parseExpr();
       return { kind: "ternary", cond, thenExpr, elseExpr, span };
     }
@@ -1685,6 +1709,7 @@ class Parser {
     const left = this.parseOr();
     if (this.check("..") || this.check("..=")) {
       const tok = this.advance();
+      this.skipNewlines();
       const right = this.parseOr();
       return { kind: "range", start: left, end: right, inclusive: tok.kind === "..=", span: tok.span };
     }
@@ -1695,6 +1720,7 @@ class Parser {
     let left = this.parseAnd();
     while (this.check("||") || this.check("??")) {
       const op = this.advance();
+      this.skipNewlines();
       const right = this.parseAnd();
       left = { kind: "binary", op: op.value, left, right, span: op.span };
     }
@@ -1705,6 +1731,7 @@ class Parser {
     let left = this.parseCmp();
     while (this.check("&&")) {
       const op = this.advance();
+      this.skipNewlines();
       const right = this.parseCmp();
       left = { kind: "binary", op: op.value, left, right, span: op.span };
     }
@@ -1719,6 +1746,7 @@ class Parser {
       this.check(">") || this.check(">=")
     ) {
       const op = this.advance();
+      this.skipNewlines();
       const right = this.parseAdd();
       left = { kind: "binary", op: op.value, left, right, span: op.span };
     }
@@ -1729,6 +1757,7 @@ class Parser {
     let left = this.parseMul();
     while (this.check("+") || this.check("-")) {
       const op = this.advance();
+      this.skipNewlines();
       const right = this.parseMul();
       left = { kind: "binary", op: op.value, left, right, span: op.span };
     }
@@ -1739,6 +1768,7 @@ class Parser {
     let left = this.parseUnary();
     while (this.check("*") || this.check("/") || this.check("%")) {
       const op = this.advance();
+      this.skipNewlines();
       const right = this.parseUnary();
       left = { kind: "binary", op: op.value, left, right, span: op.span };
     }
@@ -2025,6 +2055,30 @@ class Parser {
     }
 
     if (t.kind === "ident") {
+      if (t.value === "if") {
+        const ifSpan = this.advance().span;
+        const cond = this.parseExpr();
+        const thenBranch = this.parseBlock();
+        let elseBranch: Stmt[] = [];
+        if (this.isKeyword("else")) {
+          this.advance();
+          if (this.isKeyword("if")) {
+            const nested = this.parsePrimary();
+            elseBranch = [{ kind: "expr", expr: nested, span: nested.span }];
+          } else {
+            elseBranch = this.parseBlock();
+          }
+        }
+        return {
+          kind: "match",
+          subject: { kind: "null", span: ifSpan },
+          arms: [
+            { pattern: { kind: "wildcard", span: ifSpan }, guard: cond, body: thenBranch, span: ifSpan },
+            { pattern: { kind: "wildcard", span: ifSpan }, body: elseBranch, span: ifSpan },
+          ],
+          span: ifSpan,
+        };
+      }
       if (!this.disallowArrowLambda && this.peek(1).kind === "=>") {
         const param = this.advance().value;
         this.advance();

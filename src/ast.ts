@@ -143,11 +143,20 @@ export interface StructDecl {
   span: Span;
 }
 
+export interface ConstDecl {
+  doc?: string;
+  name: string;
+  typeName?: string;
+  value: Expr;
+  span: Span;
+}
+
 export interface Program {
   doc?: string;
   version?: string;
   uses: string[];
   imports: ImportDecl[];
+  consts?: ConstDecl[];
   enums?: EnumDecl[];
   structs?: StructDecl[];
   policies: PolicyDecl[];
@@ -417,6 +426,7 @@ export type Expr =
   | { kind: "bool"; value: boolean; span: Span }
   | { kind: "null"; span: Span }
   | { kind: "bytes"; value: string; span: Span }
+  | { kind: "bytes_lit"; hex: string; span: Span }
   | { kind: "string"; parts: StringPart[]; span: Span }
   | { kind: "raw"; tag: string; value: string; span: Span }
   | { kind: "ident"; name: string; span: Span }

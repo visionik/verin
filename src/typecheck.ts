@@ -440,11 +440,17 @@ function checkStmts(
         lastType = retT;
         break;
       }
-      case "if":
+      case "if": {
         inferExpr(s.cond, env, nomEnv, durableNames, ctx);
-        checkStmts(s.thenBranch, new Map(env), new Map(nomEnv), durableNames, ctx, expectedReturn, ownerLabel);
-        checkStmts(s.elseBranch, new Map(env), new Map(nomEnv), durableNames, ctx, expectedReturn, ownerLabel);
+        const thenT = checkStmts(s.thenBranch, new Map(env), new Map(nomEnv), durableNames, ctx, expectedReturn, ownerLabel);
+        const elseT = s.elseBranch.length > 0
+          ? checkStmts(s.elseBranch, new Map(env), new Map(nomEnv), durableNames, ctx, expectedReturn, ownerLabel)
+          : "any";
+        if (i === stmts.length - 1 && s.elseBranch.length > 0) {
+          lastType = thenT === elseT ? thenT : "any";
+        }
         break;
+      }
       case "for": {
         inferExpr(s.iterable, env, nomEnv, durableNames, ctx);
         const fEnv = new Map(env);
@@ -497,7 +503,8 @@ function inferExpr(
         for (const p of expr.parts) if (p.kind === "expr") inferExpr(p.expr, env, nomEnv, durableNames, ctx);
       }
       return "str";
-    case "bytes": return "bytes";
+    case "bytes":
+    case "bytes_lit": return "bytes";
     case "list":
       for (const it of expr.items) inferExpr(it, env, nomEnv, durableNames, ctx);
       return "list";
