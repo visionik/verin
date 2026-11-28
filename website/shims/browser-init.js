@@ -148,3 +148,19 @@ if (typeof globalThis.Buffer === "undefined") {
 
   globalThis.Buffer = BrowserBuffer;
 }
+
+// Minimal browser `process` shim for compiler/verifier/host modules (e.g., process.cwd(), process.env, process.arch)
+if (typeof globalThis.process === "undefined") {
+  globalThis.process = {
+    env: {},
+    argv: [],
+    platform: "linux",
+    arch: "x64",
+    version: "v22.0.0-browser",
+    versions: { node: "22.0.0" },
+    cwd: () => "/workspace",
+    nextTick: (fn, ...args) => Promise.resolve().then(() => fn(...args)),
+    stdout: { write() {} },
+    stderr: { write() {} },
+  };
+}

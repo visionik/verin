@@ -330,6 +330,9 @@
   }
 
   refresh();
+  setTimeout(() => {
+    if (!paused) refresh();
+  }, 900);
   setInterval(() => {
     if (!paused) refresh();
   }, 2000);

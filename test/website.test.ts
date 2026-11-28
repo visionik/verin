@@ -121,6 +121,7 @@ test "ships when approved" {
 }
 `;
   const cGate = browserEntry.compileInBrowser(gateSrc);
+  assert.ok(cGate.graph.states[0].events.some((e: any) => e.name === "approve" && e.target === "deploying"), "expected approve event edge in Playground graph");
   const proof = browserEntry.verifyInBrowser(cGate);
   assert.equal(proof.ok, true, `expected proof pass: ${JSON.stringify(proof)}`);
   const tRes = browserEntry.runTestsInBrowser(gateSrc);

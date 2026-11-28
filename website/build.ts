@@ -5,6 +5,7 @@
  * WASM execution, BFS model checking, diagramming, and Lean 4/TLA+/Z3 export
  * completely client-side in the browser!
  */
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -26,12 +27,33 @@ rmSync(DIST, { recursive: true, force: true });
 mkdirSync(join(DIST, "assets"), { recursive: true });
 mkdirSync(join(DIST, "engine", "shims"), { recursive: true });
 
-// 1. Copy shims & static assets
+// Compute deterministic build hash for cache-busting all CSS/JS/ESM URLs (prevents 24h stale browser cache!)
+const buildHasher = createHash("sha256");
 for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.js", "node-misc.js"]) {
-  copyFileSync(join(HERE, "shims", f), join(DIST, "engine", "shims", f));
+  buildHasher.update(readFileSync(join(HERE, "shims", f)));
 }
 for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
-  copyFileSync(join(HERE, "assets", f), join(DIST, "assets", f));
+  buildHasher.update(readFileSync(join(HERE, "assets", f)));
+}
+buildHasher.update(readFileSync(join(HERE, "browser-entry.ts")));
+const BUILD_VER = buildHasher.digest("hex").slice(0, 8);
+const assetUrl = (p: string) => `${p}?v=${BUILD_VER}`;
+
+// 1. Copy shims & static assets (rewriting absolute/relative ESM imports with ?v=BUILD_VER for instant cache-busting)
+for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.js", "node-misc.js"]) {
+  const raw = readFileSync(join(HERE, "shims", f), "utf8");
+  const bust = raw.replace(/(from\s+["']\.\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`)
+    .replace(/(import\s+["']\.\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`);
+  writeFileSync(join(DIST, "engine", "shims", f), bust, "utf8");
+}
+for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
+  if (f.endsWith(".js")) {
+    const raw = readFileSync(join(HERE, "assets", f), "utf8");
+    const bust = raw.replace(/(from\s+["']\/(?:engine|assets)\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`);
+    writeFileSync(join(DIST, "assets", f), bust, "utf8");
+  } else {
+    copyFileSync(join(HERE, "assets", f), join(DIST, "assets", f));
+  }
 }
 
 // 2. Transpile pure-TS compiler modules into browser-ready ESM using Node 22 `stripTypeScriptTypes`!
@@ -65,14 +87,14 @@ const ENGINE_FILES = [
 
 function rewriteImportsForBrowser(js: string, prependInit: boolean): string {
   const mapped = js
-    .replace(/from\s+["']node:crypto["']/g, 'from "./shims/node-crypto.js"')
-    .replace(/from\s+["']node:fs["']/g, 'from "./shims/node-fs.js"')
-    .replace(/from\s+["']node:path["']/g, 'from "./shims/node-path.js"')
-    .replace(/from\s+["']node:(?:child_process|net|zlib|module|worker_threads)["']/g, 'from "./shims/node-misc.js"')
-    .replace(/(from\s+["']\.\/[^"']+)\.ts(["'])/g, "$1.js$2")
+    .replace(/from\s+["']node:crypto["']/g, `from "./shims/node-crypto.js?v=${BUILD_VER}"`)
+    .replace(/from\s+["']node:fs["']/g, `from "./shims/node-fs.js?v=${BUILD_VER}"`)
+    .replace(/from\s+["']node:path["']/g, `from "./shims/node-path.js?v=${BUILD_VER}"`)
+    .replace(/from\s+["']node:(?:child_process|net|zlib|module|worker_threads)["']/g, `from "./shims/node-misc.js?v=${BUILD_VER}"`)
+    .replace(/(from\s+["']\.\/[^"']+)\.ts(["'])/g, `$1.js?v=${BUILD_VER}$2`)
     // Strip unused `import ... from "./wasm-rt.ts"` in browser host.ts (wasm_safe runs standalone in browser!)
-    .replace(/import\s+\{[^}]*\}\s+from\s+["']\.\/wasm-rt\.js["'];?/g, "const readWasmRtMeta = () => null; const createWasmRtMachine = () => { throw new Error('wasm-rt requires Node'); };");
-  return (prependInit ? 'import "./shims/browser-init.js";\n' : "") + mapped;
+    .replace(/import\s+\{[^}]*\}\s+from\s+["']\.\/wasm-rt\.js(?:\?v=[^"']*)?["'];?/g, "const readWasmRtMeta = () => null; const createWasmRtMachine = () => { throw new Error('wasm-rt requires Node'); };");
+  return (prependInit ? `import "./shims/browser-init.js?v=${BUILD_VER}";\n` : "") + mapped;
 }
 
 for (const file of ENGINE_FILES) {
@@ -84,7 +106,9 @@ for (const file of ENGINE_FILES) {
 
 // Transpile `website/browser-entry.ts`
 const entryTs = readFileSync(join(HERE, "browser-entry.ts"), "utf8");
-const entryJs = stripTypeScriptTypes(entryTs, { mode: "transform" });
+const entryJs = stripTypeScriptTypes(entryTs, { mode: "transform" })
+  .replace(/(from\s+["']\.\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`)
+  .replace(/(import\s+["']\.\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`);
 writeFileSync(join(DIST, "engine", "browser-entry.js"), entryJs, "utf8");
 
 // 3. Export live 208-library corpus data from `corpus/benchmarks.sqlite` (read-only so git stays clean!)
@@ -306,14 +330,14 @@ function pageShell(opts: {
   <title>${escHtml(opts.title)}</title>
   <meta name="description" content="${escHtml(opts.description)}" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/assets/styles.css" />
+  <link rel="stylesheet" href="${assetUrl("/assets/styles.css")}" />
 </head>
 <body>
 ${renderNav(opts.active)}
 ${opts.body}
 ${opts.noFooter ? "" : renderFooter()}
-<script src="/assets/site.js"></script>
-${(opts.scripts ?? []).map((s) => s).join("\n")}
+<script src="${assetUrl("/assets/site.js")}"></script>
+${(opts.scripts ?? []).map((s) => s.replace(/(src="\/assets\/[^"]+\.js)(")/g, `$1?v=${BUILD_VER}$2`)).join("\n")}
 </body>
 </html>`;
 }
@@ -819,7 +843,7 @@ const statsHtml = pageShell({
       <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;padding-top:0.5rem">
         <span id="st-status-pill" class="pill pill-ok"><span class="dot"></span><span id="st-status-label">Connecting&hellip;</span></span>
         <button id="st-refresh" class="btn btn-sm" type="button">Refresh</button>
-        <button id="st-toggle" class="btn btn-sm btn-ghost" type="button">Pause</button>
+        <button id="st-toggle" class="btn btn-sm" type="button">Pause</button>
       </div>
     </div>
 
@@ -928,12 +952,15 @@ const statsHtml = pageShell({
       </div>
 
       <div class="kpi-card">
-        <div class="kpi-label">WASM Fuel Burned</div>
-        <div id="st-fuel-total" class="kpi-val kpi-val-sm">—</div>
+        <div class="kpi-card-top">
+          <span class="kpi-label">WASM Fuel Burned</span>
+          <strong id="st-fuel-total" style="font-family:var(--font-mono);font-size:0.9rem;color:var(--ink)">—</strong>
+        </div>
         <div class="kpi-pair">
           <div class="kpi-mini"><div class="kpi-mini-k">Avg / Step</div><div id="st-fuel-avg" class="kpi-mini-v">—</div></div>
           <div class="kpi-mini"><div class="kpi-mini-k">Max / Step</div><div id="st-fuel-max" class="kpi-mini-v">—</div></div>
         </div>
+        <div class="kpi-sub">Deterministic gas metering per step</div>
       </div>
 
       <div class="kpi-card">

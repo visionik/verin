@@ -849,7 +849,7 @@ td.num, th.num { text-align: right; font-family: var(--font-mono); font-size: 0.
   font-family: var(--font-mono);
 }
 .pg-view-k { font-size: 0.72rem; color: var(--panel-muted); }
-.pg-view-v { font-size: 0.92rem; color: #34d399; font-weight: 700; margin-top: 0.15rem; word-break: break-all; }
+.pg-view-v { font-size: 0.92rem; color: #34d399; font-weight: 700; margin-top: 0.15rem; overflow-wrap: anywhere; }
 .pg-diagram-box {
   background: #080c13;
   border: 1px solid var(--panel-border);

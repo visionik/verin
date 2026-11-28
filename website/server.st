@@ -64,8 +64,9 @@ fn mimeFor(file: str): str {
 
 fn cacheControlFor(file: str): str {
   return match path.ext(file) {
-    ".html" | ".json" => "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
-    _                 => "public, max-age=86400, s-maxage=604800"
+    ".html" => "public, max-age=0, must-revalidate, s-maxage=3600, stale-while-revalidate=86400"
+    ".json" => "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
+    _       => "public, max-age=86400, s-maxage=604800"
   }
 }
 

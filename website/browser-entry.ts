@@ -32,14 +32,14 @@ export function compileInBrowser(source: string) {
       name: s.name,
       isFinal: Boolean(s.isFinal),
       isInitial: s.name === statesList[0]?.name,
-      events: (s.handlers ?? []).map((h: any) => ({
-        name: h.eventName,
-        params: (h.params ?? []).map((p: any) => p.name),
-        target: h.target ?? null,
+      events: (s.onHandlers ?? []).map((h: any) => ({
+        name: h.event,
+        params: (h.params ?? []).map((p: any) => (typeof p === "string" ? p : p.name)),
+        target: typeof h.target === "string" ? h.target : (h.target?.state ?? null),
       })),
       timers: (s.timers ?? []).map((tm: any) => ({
-        duration: tm.duration?.raw ?? String(tm.durationMs ?? "1s"),
-        target: tm.target ?? null,
+        duration: tm.durationRaw ?? (tm.durationMs ? `${tm.durationMs}ms` : "1s"),
+        target: typeof tm.target === "string" ? tm.target : (tm.target?.state ?? null),
       })),
     })),
     views: (prog.views ?? []).map((v: any) => ({
