@@ -421,6 +421,7 @@ function inlineMd(s: string): string {
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*]+)\*/g, "<em>$1</em>")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\[([^\]]+)\]\((\/[^)]+)\)/g, '<a href="$2">$1</a>')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, "<strong>$1</strong>");
 }
 
@@ -512,6 +513,7 @@ function mdToHtml(md: string): string {
 
 const DOC_MANIFEST = [
   { id: "intro", file: "verin-intro.md", title: "Introduction & Quickstart", group: "Start Here" },
+  { id: "faq", file: "faq.md", title: "Frequently Asked Questions", group: "Start Here" },
   { id: "agent-primer", file: "AGENT_PRIMER.md", title: "AI Agent Primer", group: "Start Here" },
   { id: "language-spec", file: "language-spec.md", title: "Language Specification", group: "Language & Semantics" },
   { id: "stdlib-interop", file: "stdlib-and-interop.md", title: "Stdlib, Bindgen & Interop", group: "Language & Semantics" },
@@ -567,6 +569,7 @@ function renderFooter(): string {
     <div class="footer-links">
       <a href="/playground">Playground</a>
       <a href="/docs">Documentation</a>
+      <a href="/docs#faq">FAQ</a>
       <a href="/corpus">208-Library Benchmarks</a>
       <a href="/stats">Live Server Stats</a>
       <a href="${SERVER_ST_URL}" target="_blank" rel="noopener">Server Source</a>
