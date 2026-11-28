@@ -497,19 +497,22 @@ code, pre, kbd { font-family: var(--font-mono); }
   margin: 0 0 2.2rem;
 }
 
-/* Pillar cards */
+/* Pillar cards (3x2 grid on desktop, 2x3 on tablet, 1-col on mobile) */
 .pillars {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.25rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.15rem;
 }
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 1.5rem;
+  padding: 1.4rem;
   box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
 }
+.card p { flex: 1; }
 .card-kicker {
   font-family: var(--font-mono);
   font-size: 0.75rem;
@@ -1183,7 +1186,7 @@ td.num, th.num { text-align: right; font-family: var(--font-mono); font-size: 0.
 
 /* Responsive */
 @media (max-width: 1080px) {
-  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-4, .pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 960px) {
   .hero-grid, .pillars, .compare-grid, .pg-main, .docs-layout, .grid-2, .grid-3, .grid-4, .diff-panes { grid-template-columns: 1fr; }

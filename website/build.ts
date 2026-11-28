@@ -598,14 +598,14 @@ state deploying {
     </p>
     <div class="pillars">
       <div class="card">
-        <div class="card-kicker">01 &middot; Safety You Can Prove</div>
+        <div class="card-kicker">01 &middot; Strict Sandboxing</div>
         <h3>Agents can&rsquo;t go rogue, even if they hallucinate</h3>
         <p>
-          Giving an LLM bash or Python means trusting a prompt not to delete prod. In StateScript, every file declares
-          the exact capabilities it needs (<code>use fs</code>), runs under monotonic <code>policy</code> budgets inside
-          a WebAssembly sandbox, and checks <code>invariant</code> / <code>eventually</code> rules with a built-in model checker before deployment.
+          Giving an LLM bash or Python means trusting a prompt not to touch production. In StateScript, every file declares
+          the exact permissions it needs (<code>use fs</code>) and runs under monotonic <code>policy</code> limits inside a
+          WebAssembly sandbox that can tighten budgets, never widen them.
         </p>
-        <div class="card-proof">Built-in BFS verifier + 1:1 export to <strong>Lean 4, TLA+, and Z3</strong>.</div>
+        <div class="card-proof">Inspectable <strong>.wasm capability manifest</strong> checked before the first instruction runs.</div>
       </div>
 
       <div class="card">
@@ -638,6 +638,28 @@ state deploying {
           or to a standalone ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM native binary that outperforms Node/V8 on the majority of real workloads.
         </p>
         <div class="card-proof">Beats V8 outright on <strong>${corpusSummary.beatV8} / ${corpusSummary.count} libraries</strong> (median <strong>${corpusSummary.medRatio}&times; faster</strong>).</div>
+      </div>
+
+      <div class="card">
+        <div class="card-kicker">05 &middot; Proofs, Not Just Spot Checks</div>
+        <h3>Catch the one-in-a-million edge case before it ships</h3>
+        <p>
+          Unit tests only check the paths someone remembered to write, while AI-generated code loves hiding bugs in rare
+          retry, timeout, or approval sequences. StateScript automatically checks every reachable state before deployment
+          and exports 1:1 proofs to <strong>Lean 4</strong>, <strong>TLA+</strong>, and <strong>Z3</strong> so critical rules are proven true, not just hoped true.
+        </p>
+        <div class="card-proof">Try breaking <code>approved = true</code> in the <a href="/playground#example=verified-deploy">Playground</a> to watch the checker catch it.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-kicker">06 &middot; Auditable by Humans</div>
+        <h3>Every file draws its own state diagram and wire spec</h3>
+        <p>
+          Reviewing AI-written code shouldn&rsquo;t mean reverse-engineering tangled callbacks. Every StateScript module
+          auto-generates clear Mermaid state diagrams, produces RFC-style ASCII packet diagrams from declarative binary
+          <code>frame</code> and <code>grammar</code> rules, and embeds its exact permission manifest into the binary.
+        </p>
+        <div class="card-proof">See it live on this site&rsquo;s own HTTP/2 server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> &middot; <a href="/stats">Live Stats</a>).</div>
       </div>
     </div>
   </div>
