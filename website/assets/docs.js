@@ -95,6 +95,12 @@
   function renderDoc() {
     const doc = docs.find((d) => d.id === activeId) || docs[0];
     if (!doc) return;
+    const navDocs = document.getElementById("nav-docs");
+    const navFaq = document.getElementById("nav-faq");
+    if (navDocs && navFaq) {
+      navDocs.classList.toggle("active", doc.id !== "faq");
+      navFaq.classList.toggle("active", doc.id === "faq");
+    }
     contentEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
         <span class="pill">${esc(doc.group)}</span>

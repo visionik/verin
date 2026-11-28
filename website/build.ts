@@ -575,7 +575,8 @@ function renderNav(active: "home" | "playground" | "docs" | "corpus" | "stats"):
     <nav class="nav-links" aria-label="Primary">
       <a href="/" class="${active === "home" ? "active" : ""}">Why Verin</a>
       <a href="/playground" class="${active === "playground" ? "active" : ""}">Playground</a>
-      <a href="/docs" class="${active === "docs" ? "active" : ""}">Docs</a>
+      <a href="/docs" id="nav-docs" class="${active === "docs" ? "active" : ""}">Docs</a>
+      <a href="/docs#faq" id="nav-faq">FAQ</a>
       <a href="/corpus" class="${active === "corpus" ? "active" : ""}">208-Port Corpus</a>
       <a href="/stats" class="${active === "stats" ? "active" : ""}">Live Stats</a>
     </nav>
