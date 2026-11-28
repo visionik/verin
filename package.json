@@ -1,5 +1,5 @@
 {
-  "name": "verin",
+  "name": "verin-lang",
   "version": "0.4.0",
   "description": "Verin — durable statechart, capability-sandboxed, formally verified language compiling to WebAssembly & LLVM native binaries",
   "license": "MIT",
@@ -26,6 +26,7 @@
   ],
   "type": "module",
   "bin": {
+    "verin-lang": "./dist/cli.js",
     "verin": "./dist/cli.js",
     "statescript": "./dist/cli.js"
   },

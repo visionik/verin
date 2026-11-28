@@ -368,7 +368,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       : compile(readFileSync(file, "utf8"), { baseDir }).wasm;
     const inlineWasm = rest.includes("--inline") || !isWasm;
     const runtimeIdx = rest.indexOf("--runtime");
-    const runtimeImport = runtimeIdx >= 0 ? rest[runtimeIdx + 1] : "verin";
+    const runtimeImport = runtimeIdx >= 0 ? rest[runtimeIdx + 1] : "verin-lang";
     const ts = generateTypeScriptBindings(wasm, {
       name,
       wasmFile: isWasm ? `./${basename(file)}` : `./${basename(file).replace(/\.(?:verin|st)$/, ".wasm")}`,
