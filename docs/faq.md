@@ -67,6 +67,29 @@ Skeptics rightly ask whether porting 208 libraries dropped edge cases, error mes
 
 ---
 
+### How can I reproduce the 208-library benchmarks and test suite myself?
+
+Every port, benchmark runner, and database row lives directly in the repository:
+
+```bash
+git clone https://github.com/visionik/verin
+cd verin
+
+# Run the full 136-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, verify, website)
+npm test
+
+# Inspect any individual port & verify its compiled .wasm binary
+node src/cli.ts verify ports/gobreaker.verin
+node src/cli.ts compile --target native corpus/ports/p-limit.verin -o /tmp/p-limit
+
+# Query corpus/benchmarks.sqlite directly or re-run any batch runner (e.g. corpus/run-batch*.ts)
+node corpus/run-batch1.ts
+```
+
+Note that standalone LLVM Native benchmarks require `clang` / LLVM on your machine; Safe WASM, Fast `i64` WASM, model checking, and inline tests require only Node 22+.
+
+---
+
 ### Why is Verin WASM slower than V8 on many benchmarks while LLVM Native is faster?
 
 Across all 208 libraries in `corpus/benchmarks.sqlite`:
