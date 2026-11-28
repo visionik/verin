@@ -851,7 +851,7 @@ quick-lru.verin     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap 
     <h2 class="section-title">Zero dependencies. One CLI. Compiles to WASM or Native.</h2>
     <p class="section-lead">Requires Node 22+ (zero npm runtime packages). Add Clang/LLVM only if you want standalone native binaries.</p>
     <div class="install-box">
-      <code>git clone https://github.com/visionik/verin &amp;&amp; cd statescript &amp;&amp; node src/cli.ts verify examples/11-verified-deploy.verin</code>
+      <code>git clone https://github.com/visionik/verin &amp;&amp; cd verin &amp;&amp; node src/cli.ts verify examples/11-verified-deploy.verin</code>
       <button class="btn btn-sm" type="button" data-copy="git clone https://github.com/visionik/verin && cd verin && node src/cli.ts verify examples/11-verified-deploy.verin">Copy</button>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:1.25rem">
