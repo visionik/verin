@@ -1,0 +1,26 @@
+[Unit]
+Description=StateScript.org Verified WASM HTTP/2 + HTTP/1.1 Server
+Documentation=https://github.com/visionik/statescript
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=visionik
+Group=visionik
+WorkingDirectory=/home/visionik/projects/statescript
+Environment=NODE_ENV=production
+# Change --host to 127.0.0.1 if you want Cloudflare-Tunnel-only access (0.0.0.0 also allows Tailscale)
+ExecStart=/usr/bin/node /home/visionik/projects/statescript/website/serve.ts --host 0.0.0.0 --port 8080
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+
+# Defense-in-depth on top of StateScript's WASM caps(fs: "ro") sandbox
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
