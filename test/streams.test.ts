@@ -205,8 +205,8 @@ test("5. zero-keyword user-defined `: Source`, `: Transform`, and `: Sink` machi
   assert.equal(res.done, true);
   assert.equal(res.output, 30);
 
-  // Also run examples/10-streaming-io.st (JoinStackTraces : Transform + pty.write.stream!)
-  const exSrc = readFileSync(new URL("../examples/10-streaming-io.st", import.meta.url), "utf8");
+  // Also run examples/10-streaming-io.verin (JoinStackTraces : Transform + pty.write.stream!)
+  const exSrc = readFileSync(new URL("../examples/10-streaming-io.verin", import.meta.url), "utf8");
   const exRes = runSource(exSrc);
   assert.equal(exRes.done, true);
   const out = exRes.output as { errors: number; first: string };

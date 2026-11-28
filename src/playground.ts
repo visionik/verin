@@ -9,7 +9,7 @@ import { emitWasm } from "./wasm-emit.ts";
 import { toMermaid } from "./diagram.ts";
 import { FlowRunner, flowToMermaid } from "./flow.ts";
 import { LspServer } from "./lsp.ts";
-import { formatStateScript } from "./fmt.ts";
+import { formatVerin } from "./fmt.ts";
 import { runInlineTests } from "./test-runner.ts";
 import { verifyWasm, emitSmtLib } from "./verify.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
@@ -255,7 +255,7 @@ state ready {
     last_path = parsed.path
     reply = match last_path {
       "/health" => format_response("200 OK", "ok")
-      "/hello"  => format_response("200 OK", "hello from StateScript WASM!")
+      "/hello"  => format_response("200 OK", "hello from Verin WASM!")
       _         => format_response("404 Not Found", "not found: " + last_path)
     }
     last_response = reply
@@ -514,7 +514,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 }
 
 function createSandboxDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "statescript-pg-"));
+  const dir = mkdtempSync(join(tmpdir(), "verin-pg-"));
   const sampleLogs = [
     { service: "api", ms: 42, ok: true },
     { service: "db", ms: 540, ok: true },
@@ -530,7 +530,7 @@ function createSandboxDir(): string {
   );
   writeFileSync(
     join(dir, "notes.txt"),
-    "StateScript v0.2.0 sandbox workspace\nTry editing code & inline tests!\n",
+    "Verin v0.4.0 sandbox workspace\nTry editing code & inline tests!\n",
     "utf8",
   );
   return dir;
@@ -563,11 +563,11 @@ function compileSourceForPlayground(source: string, baseDir: string) {
 
 function analyzeWithLsp(source: string, baseDir: string) {
   const lsp = new LspServer();
-  const uri = "file:///playground/main.st";
+  const uri = "file:///playground/main.verin";
   lsp.handleMessage({
     jsonrpc: "2.0",
     method: "textDocument/didOpen",
-    params: { textDocument: { uri, languageId: "statescript", version: 1, text: source } },
+    params: { textDocument: { uri, languageId: "verin", version: 1, text: source } },
   });
   const notes = lsp.drainNotifications();
   const diagNote = notes.find((n) => n.method === "textDocument/publishDiagnostics");
@@ -636,11 +636,11 @@ export async function startPlaygroundServer(
         const line = Number(body.line ?? 0);
         const character = Number(body.character ?? 0);
         const lsp = new LspServer();
-        const uri = "file:///playground/main.st";
+        const uri = "file:///playground/main.verin";
         lsp.handleMessage({
           jsonrpc: "2.0",
           method: "textDocument/didOpen",
-          params: { textDocument: { uri, languageId: "statescript", version: 1, text: source } },
+          params: { textDocument: { uri, languageId: "verin", version: 1, text: source } },
         });
         lsp.drainNotifications();
         const resp = lsp.handleMessage({
@@ -660,11 +660,11 @@ export async function startPlaygroundServer(
         const line = Number(body.line ?? 0);
         const character = Number(body.character ?? 0);
         const lsp = new LspServer();
-        const uri = "file:///playground/main.st";
+        const uri = "file:///playground/main.verin";
         lsp.handleMessage({
           jsonrpc: "2.0",
           method: "textDocument/didOpen",
-          params: { textDocument: { uri, languageId: "statescript", version: 1, text: source } },
+          params: { textDocument: { uri, languageId: "verin", version: 1, text: source } },
         });
         lsp.drainNotifications();
         const resp = lsp.handleMessage({
@@ -680,7 +680,7 @@ export async function startPlaygroundServer(
       if (req.method === "POST" && path === "/api/fmt") {
         const body = await readJsonBody(req);
         const source = typeof body.source === "string" ? body.source : "";
-        sendJson(res, 200, { formatted: formatStateScript(source) });
+        sendJson(res, 200, { formatted: formatVerin(source) });
         return;
       }
 
@@ -885,7 +885,7 @@ const PLAYGROUND_HTML = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StateScript Playground</title>
+  <title>Verin Playground</title>
   <style>
     :root {
       --bg: #0d1117;
@@ -1048,7 +1048,7 @@ const PLAYGROUND_HTML = `<!doctype html>
 <body>
   <header>
     <div class="brand">
-      <span>StateScript</span>
+      <span>Verin</span>
       <span class="brand-tag">v0.2.0 Playground</span>
     </div>
     <select id="example-select" title="Load example"></select>
@@ -1295,7 +1295,7 @@ const PLAYGROUND_HTML = `<!doctype html>
               endLineNumber: (d.range?.end?.line ?? d.range?.start?.line ?? 0) + 1,
               endColumn: Math.max(2, (d.range?.end?.character ?? 0) + 1),
             }));
-            monaco.editor.setModelMarkers(model, "statescript-lsp", markers);
+            monaco.editor.setModelMarkers(model, "verin-lsp", markers);
           }
         }
       }
@@ -1561,9 +1561,9 @@ const PLAYGROUND_HTML = `<!doctype html>
         if (name === "export") runExport(activeExportFormat);
       }
 
-      function registerStateScriptMonaco(monaco) {
-        monaco.languages.register({ id: "statescript" });
-        monaco.languages.setMonarchTokensProvider("statescript", {
+      function registerVerinMonaco(monaco) {
+        monaco.languages.register({ id: "verin" });
+        monaco.languages.setMonarchTokensProvider("verin", {
           keywords: [
             "use","as","input","var","sealed","secret","policy","under","trait","has",
             "contract","view","machine","protocol","flow","state","final","entry","exit",
@@ -1596,7 +1596,7 @@ const PLAYGROUND_HTML = `<!doctype html>
           },
         });
 
-        monaco.languages.registerCompletionItemProvider("statescript", {
+        monaco.languages.registerCompletionItemProvider("verin", {
           triggerCharacters: [".", "|", ">", " "],
           provideCompletionItems: async (model, position) => {
             try {
@@ -1637,7 +1637,7 @@ const PLAYGROUND_HTML = `<!doctype html>
           },
         });
 
-        monaco.languages.registerHoverProvider("statescript", {
+        monaco.languages.registerHoverProvider("verin", {
           provideHover: async (model, position) => {
             try {
               const data = await api("/api/lsp/hover", {
@@ -1658,10 +1658,10 @@ const PLAYGROUND_HTML = `<!doctype html>
         if (typeof window.require === "function") {
           window.require.config({ paths: { vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs" } });
           window.require(["vs/editor/editor.main"], () => {
-            registerStateScriptMonaco(window.monaco);
+            registerVerinMonaco(window.monaco);
             editor = window.monaco.editor.create(document.getElementById("editor"), {
               value: initialSource,
-              language: "statescript",
+              language: "verin",
               theme: "vs-dark",
               minimap: { enabled: false },
               fontSize: 13.5,

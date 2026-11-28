@@ -1,4 +1,4 @@
-/// Pure StateScript RFC 9113 HTTP/2 Binary Framing & RFC 7541 HPACK Codec.
+/// Pure Verin RFC 9113 HTTP/2 Binary Framing & RFC 7541 HPACK Codec.
 /// - Compile-time `.rodata` `const` tables (zero per-call allocation / zero runtime hex decode)
 /// - Declarative `frame H2Frame` with synthesized native `H2Frame.encode` / `H2Frame.tryDecode`
 ///   and automatic RFC ASCII wire diagram generation (`statescript doc`)
@@ -361,7 +361,7 @@ fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheCon
   pushLiteralHeader(hdr, "x-content-type-options", "nosniff")
   pushLiteralHeader(hdr, "x-frame-options", "DENY")
   pushLiteralHeader(hdr, "referrer-policy", "strict-origin-when-cross-origin")
-  pushLiteralHeader(hdr, "x-powered-by", "StateScript-H2")
+  pushLiteralHeader(hdr, "x-powered-by", "Verin-H2")
 
   sendBody = !isHead && bodyByteLen > 0
   return H2Frame.encode({

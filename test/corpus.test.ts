@@ -37,7 +37,7 @@ const EXPECTED_SLUGS = [
 ];
 
 test("1. All corpus ports compile cleanly to WASM and valid LLVM IR", () => {
-  const files = readdirSync(CORPUS_PORTS).filter((f) => f.endsWith(".st")).sort();
+  const files = readdirSync(CORPUS_PORTS).filter((f) => f.endsWith(".verin")).sort();
   assert.ok(files.length >= 190, `Expected >=190 corpus ports, got ${files.length}`);
   for (const file of files) {
     const slug = file.slice(0, -3);
@@ -53,7 +53,7 @@ test("1. All corpus ports compile cleanly to WASM and valid LLVM IR", () => {
 
 test("2. Corpus WASM parity, security bug-fixes, and native `break` verification across all 15 ports", () => {
   const load = (slug: string, inputs: Record<string, any> = {}) => {
-    const src = readFileSync(join(CORPUS_PORTS, `${slug}.st`), "utf8");
+    const src = readFileSync(join(CORPUS_PORTS, `${slug}.verin`), "utf8");
     const { wasm } = compile(src, { baseDir: CORPUS_PORTS });
     return createLiveMachine(wasm, inputs, { fuelLimit: 5_000_000 });
   };
@@ -279,7 +279,7 @@ test("4. Native `break`, `continue`, and O(1) string-char `match` switch work id
   }
   const dir = mkdtempSync(join(tmpdir(), "ss-break-test-"));
   try {
-    const src = readFileSync(join(CORPUS_PORTS, "nats-protocol.st"), "utf8");
+    const src = readFileSync(join(CORPUS_PORTS, "nats-protocol.verin"), "utf8");
     const { checked } = compile(src, { baseDir: CORPUS_PORTS });
     const exe = join(dir, "nats_native");
     buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe });

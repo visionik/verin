@@ -1,4 +1,4 @@
-# StateScript Test & Optimization Corpus Report
+# Verin Test & Optimization Corpus Report
 
 Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source libraries, CLIs, protocols & servers; 1154 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
@@ -8,7 +8,7 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 - **Total Code Compression (SLOC):** 38,032 → **17,206** (**-54.8%**)
 - **Total Complexity Reduction (McCabe CC):** 8,473 → **6,240** (**-26.4%**)
 - **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **147 / 208** libraries (median **1.53× FASTER than V8**)
-- **LLVM Native vs StateScript WASM Fast:** Median **7.8× faster**
+- **LLVM Native vs Verin WASM Fast:** Median **7.8× faster**
 - **Binary Footprint:** Total `.wasm` = **1635.8 KB** (avg 7.9 KB); avg standalone LLVM native binary = **47.1 KB**
 
 ## 1. LOC, Complexity & Binary Size Corpus
@@ -225,7 +225,7 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 | 208 | `crc8-smbus` | crypto | `alexgorbatchev/node-crc` (MIT) | 48 | 34 | **-29%** | 10 | 7 | **-30%** | 9.1 KB | 32 KB |
 | | **TOTAL (208)** | | **100% Permissive** | **38032** | **17206** | **-54.8%** | **8473** | **6240** | **-26.4%** | **1635.8 KB** | **9800 KB** |
 
-## 2. 3-Way Performance: OG (V8) vs StateScript WASM vs StateScript LLVM Native
+## 2. 3-Way Performance: OG (V8) vs Verin WASM vs Verin LLVM Native
 
 | # | Slug | Workload | OG (µs) | WASM Safe (µs) | WASM Fast (µs) | WASM/OG | **LLVM Native (µs)** | **LLVM ops/s** | **LLVM vs OG** | **LLVM vs WASM** |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -449,7 +449,7 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 | 5 | **Native `break` Statement in `for` Loops (WASM + LLVM)** | `src/ast.ts, src/parser.ts, src/wasm-emit.ts, src/llvm-emit.ts` | nats-protocol 13.74us->0.85us (16.2x, 1.96x faster than V8); memcached-proto 9.67us->1.60us (6.0x); http1-parser 2.80us->1.18us (2.4x, 3.13x faster than V8); ms 1.03us->0.53us (1.94x); WASM 2.4x-6.4x faster too. | `d5b28f0` |
 | 6 | **O(1) `json.encode(x).starts("[")` / `"{"` -> `ss_is_list`/`ss_is_record` Peephole** | `src/llvm-emit.ts` | json-pointer 3.09us->1.80us (1.72x faster than V8); mustache-lite 4.80us->3.77us; qss 1.87x faster than V8. | `d5b28f0` |
 | 7 | **SIMD Zero-Copy `memchr` Fast Path in `ss_str_replace` + 1-Byte `indexOf`** | `runtime/statescript_rt.c, src/llvm-emit.ts` | snarkdown 10.04us->4.28us (2.3x, 2.84x faster than V8); mustache-lite 1.28x faster; json-pointer 1.71x faster. | `d5b28f0` |
-| 8 | **Inline `int64` -> ASCII Formatter & Direct Range Field Parser** | `runtime/statescript_rt.c, corpus/ports/cron-schedule.st` | cron-schedule 80.07us->7.52us (10.7x faster, now 2.72x faster than V8; WASM 405us->73us, 5.5x faster). | `d5b28f0` |
+| 8 | **Inline `int64` -> ASCII Formatter & Direct Range Field Parser** | `runtime/statescript_rt.c, corpus/ports/cron-schedule.verin` | cron-schedule 80.07us->7.52us (10.7x faster, now 2.72x faster than V8; WASM 405us->73us, 5.5x faster). | `d5b28f0` |
 | 9 | **Hardware bitwise intrinsics (math.bxor/band/bor/bshl/bshr)** | `src/llvm-emit.ts, src/host.ts` | ws-frame LLVM decode dropped from ~1.51us to 0.371us (4.07x faster); enables zero-overhead bloom-filter & binary protocol bit-twiddling. | `cda890e` |
 | 10 | **O(1) CoW in-place local list append (ss_list_append_local)** | `src/llvm-emit.ts, runtime/statescript_rt.c` | Eliminates O(N^2) list copying across ws-frame, brace-expansion, yaml-lite, toml-lite, json-patch, irc-parser, syslog-rfc5424. | `cda890e` |
 | 11 | **Native zero-dep SHA-256 / HMAC-SHA256 / Base64 decode & float()/bool() builtins** | `runtime/statescript_rt.c, src/llvm-emit.ts` | jwt-lite HS256 sign/verify runs at 1.032us in LLVM (18.26x faster than Node V8); bytes runs at 0.868us (1.49x vs V8). | `cda890e` |
@@ -475,7 +475,7 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 | 31 | **Wave 17: A-D Follow-Up Perf Wins (Durable In-Place Typed Arrays, urem i32, Monomorphic Struct Decoder, SROA C Driver) + v0.6 Compile-Time match target & Two-Tier Inline wasm / unsafe wasm** | `checker.ts + typecheck.ts + ir.ts + target.ts + wat.ts + wasm-emit.ts + llvm-emit.ts + host.ts + statescript_rt.c` | counting-bloom: SLOC 63->58, WASM 7.89us->4.26us (1.85x), LLVM 0.187us->0.034us (5.50x, 29.4M ops/s, 3.16x faster than V8!); hamming-ecc: LLVM 0.041us->0.023us (43.5M ops/s, 4.73x faster than V8!); 12/12 upgraded v0.5 ports now beat V8 in LLVM Native; 122/122 tests pass with 0 npm deps. | `7c5ed28` |
 | 32 | **Wave 18: S2 Pure Core & Modern Crypto Stdlib — bytes.*, modern crypto.* (zero-dep C11 + node:crypto), Cursor ASCII/varint, u8.is.*, durable Map/LruMap & BitSet, bsearch/heap, linear-time glob, native path.*, & ip/cidr** | `s2-stdlib.ts + runtime/statescript_s2_rt.inc + host.ts + wasm-emit.ts + llvm-emit.ts + checker.ts + stream.ts` | crc32-check: 58->36 SLOC, LLVM 34.3x faster (0.052us, 2.69x vs V8); lru-ttl-cache: 65->55 SLOC, LLVM 13.6x faster (0.091us, 3.65x vs V8); posix-path: 96->41 SLOC (-57%), LLVM 8.47x faster (0.268us, 3.36x vs V8); proxy-addr: 81->53 SLOC, LLVM 9.15x faster (0.778us, 2.88x vs V8); consistent-hash: 104->94 SLOC, LLVM 17.3x faster (0.077us, 1.44x vs V8); bloom-filter: 59->48 SLOC, LLVM 3.92x faster (0.97x V8); levenshtein: 56->51 SLOC, WASM 27.4x & LLVM 9.18x faster; priority-heap: WASM 4.02x & LLVM 1.44x faster; gitignore-match: 135->67 SLOC (-50%), LLVM 1.48x faster. 127/127 tests pass (0 npm deps). | `5d1914a` |
 | 33 | **Zero-Dep Pure-TS i64 NaN-Boxed WASM + SIMD128 statescript_rt.wasm (Default fast/raw)** | `src/wasm-rt-emit.ts + runtime/statescript_rt.wasm` | 208/208 corpus pass (0 clang required, ~3-5ms compile, 7.6 KB avg user .wasm): 2.51x-2.58x median / 3.18x-3.25x mean / 22.3x-24.4x peak speedup vs legacy JS-host WASM Fast; 9/208 beating OG V8 outright in WASM; 84-85/208 within 5x of V8; 100% bit-for-bit S2 crypto/stdlib parity. | `109dc1c` |
-| 34 | **v0.6 Corpus Modernization Wave (10 Ports: map.lru/map.new, u8[]/i32[], str.builder, base64.url, glob.match, bit ops)** | `ports/quick-lru.st, corpus/ports/{base58-btc,rle-codec,mqtt-packet,ws-frame,redis-server,memcached-proto,base64url-codec,glob-match,normalize-path}.st, runtime/statescript_rt.c, runtime/statescript_s2_rt.inc, src/llvm-emit.ts, src/wasm-lm.ts` | quick-lru 5.2x faster (1.67->0.323us), base58-btc 3.5x faster (7.30->2.11us), base64url 3.4x faster (2.36->0.688us, 1.65x vs V8), glob-match 3.2x faster (4.43->1.37us, 1.28x vs V8), ws-frame 2.0x, memcached-proto 2.0x, mqtt-packet 1.8x, rle-codec 1.6x, normalize-path 1.6x, redis-server 1.1x. | `7f42bc2` |
+| 34 | **v0.6 Corpus Modernization Wave (10 Ports: map.lru/map.new, u8[]/i32[], str.builder, base64.url, glob.match, bit ops)** | `ports/quick-lru.verin, corpus/ports/{base58-btc,rle-codec,mqtt-packet,ws-frame,redis-server,memcached-proto,base64url-codec,glob-match,normalize-path}.st, runtime/statescript_rt.c, runtime/statescript_s2_rt.inc, src/llvm-emit.ts, src/wasm-lm.ts` | quick-lru 5.2x faster (1.67->0.323us), base58-btc 3.5x faster (7.30->2.11us), base64url 3.4x faster (2.36->0.688us, 1.65x vs V8), glob-match 3.2x faster (4.43->1.37us, 1.28x vs V8), ws-frame 2.0x, memcached-proto 2.0x, mqtt-packet 1.8x, rle-codec 1.6x, normalize-path 1.6x, redis-server 1.1x. | `7f42bc2` |
 | 35 | **Zero-JSON / Zero-BigInt Direct Linear-Memory Marshaling + .rodata String Cache in wasm-rt.ts** | `src/wasm-rt.ts` | 155/208 corpus ports faster in zero-clang i64 WASM (1.19x mean, 1.58x p90, up to 2.45x on cookie, 2.24x lru-ttl-cache, 2.21x ws-frame, 2.16x rle-codec); 3.01x median / 7.01x mean vs WASM Safe; 36/208 ports within 2x of V8. | `b92fbf9` |
 
 ## 4. Upstream Bugs Fixed & Architectural Improvements
@@ -660,7 +660,7 @@ Generated from `corpus/benchmarks.sqlite` (208 permissive-licensed open-source l
 - **`css-specificity`** (`keeganstreet/specificity`): Single-pass O(N) lexical scanner replacing OG's 14 sequential regex rewrite passes.
 - **`http-fresh`** (`jshttp/fresh`): Zero-regex RFC 7232/7234 HTTP conditional GET freshness evaluator + integer IMF-fixdate comparison (no Date.parse overhead).
 - **`strip-ansi`** (`chalk/strip-ansi`): O(N) zero-regex CSI/OSC/C1 escape stripper with zero-copy fast path for plain text; immune to ansi-regex ReDoS.
-- **`etag-http`** (`jshttp/etag`): Pure-StateScript RFC 7232 ETag using Wave 9 hardware math.rotl/uadd SHA-1 + Base64(20B) — zero Node crypto dependency.
+- **`etag-http`** (`jshttp/etag`): Pure-Verin RFC 7232 ETag using Wave 9 hardware math.rotl/uadd SHA-1 + Base64(20B) — zero Node crypto dependency.
 - **`json-merge-patch`** (`pierreinglebert/json-merge-patch`): Uses Wave 8 O(1) type_of(v); prototype-pollution-proof (__proto__/constructor safe by design).
 - **`base64url-codec`** (`brianloveswords/base64url`): Strict RFC 4648 §5 alphabet validator rejecting malformed +/=/len%4==1 tokens before decode.
 - **`http-forwarded`** (`jshttp/forwarded`): Single reverse-pass X-Forwarded-For parser matching jshttp/forwarded@0.2.0.

@@ -89,7 +89,7 @@ import {
   type NativeBindgenOptions,
 } from "./bindgen.ts";
 import { getAgentPrimer, AGENT_PRIMER } from "./skill.ts";
-import { formatStateScript } from "./fmt.ts";
+import { formatVerin, formatStateScript } from "./fmt.ts";
 import {
   startPlaygroundServer,
   PLAYGROUND_EXAMPLES,
@@ -161,6 +161,7 @@ export {
   generateNativeBindings,
   getAgentPrimer,
   AGENT_PRIMER,
+  formatVerin,
   formatStateScript,
   startPlaygroundServer,
   PLAYGROUND_EXAMPLES,

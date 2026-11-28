@@ -43,7 +43,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -54,7 +54,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -187,7 +187,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Rejects negative edge weights (prevents infinite loops in OG), avoids O(V log V) sort-on-every-push queue overhead, returns structured { found, cost, path }.",
       notes: "Weighted directed graph Dijkstra shortest-path solver.",
-      st_path: "corpus/ports/dijkstra-path.st",
+      st_path: "corpus/ports/dijkstra-path.verin",
       og_path: "corpus/og-sources/dijkstra-path/dijkstra.js",
     });
     recordBenchmark(db, { slug: "dijkstra-path", workload: "shortest_path 6-node weighted graph", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -246,7 +246,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict RFC 4648 Base16 codec rejecting odd lengths & non-hex digits with constant-time crypto.eq comparison.",
       notes: "RFC 4648 Base16 / Hex encoder, strict decoder & timing-safe comparator.",
-      st_path: "corpus/ports/hex-codec.st",
+      st_path: "corpus/ports/hex-codec.verin",
       og_path: "spec:rfc4648-base16",
     });
     recordBenchmark(db, { slug: "hex-codec", workload: "decode 16-byte (32-char) hex", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -311,7 +311,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Constant-work +/-window TOTP-SHA256 verifier using timing-safe crypto.eq with zero OpenSSL/npm dependency.",
       notes: "RFC 6238 TOTP / RFC 4226 HOTP-SHA256 MFA authenticator.",
-      st_path: "corpus/ports/totp-rfc6238.st",
+      st_path: "corpus/ports/totp-rfc6238.verin",
       og_path: "spec:rfc6238-totp",
     });
     recordBenchmark(db, { slug: "totp-rfc6238", workload: "verify +/-1 window TOTP-SHA256", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -385,7 +385,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Exact hi32/lo32 64-bit Snowflake bitfield codec with formal worker_id/seq/monotonicity invariants and fail-closed clock_skew rollback protection.",
       notes: "Twitter/Discord 64-bit Snowflake distributed ID generator statechart.",
-      st_path: "corpus/ports/snowflake-id.st",
+      st_path: "corpus/ports/snowflake-id.verin",
       og_path: "spec:twitter-archive/snowflake",
     });
     recordBenchmark(db, { slug: "snowflake-id", workload: "mint 64-bit Snowflake ID statechart step", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -459,7 +459,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Commutative, associative, idempotent LWW-Element-Set CRDT statechart with deterministic (ts, replica_id) tie-breaking and monotonic invariants.",
       notes: "Last-Write-Wins Element-Set CRDT replica statechart & lattice join.",
-      st_path: "corpus/ports/lww-crdt.st",
+      st_path: "corpus/ports/lww-crdt.verin",
       og_path: "spec:lww-element-set-crdt",
     });
     recordBenchmark(db, { slug: "lww-crdt", workload: "commutative lattice merge of 2 replicas", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

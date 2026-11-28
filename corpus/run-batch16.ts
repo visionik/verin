@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -177,7 +177,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 4291/5952 IPv6 parser, longest-zero compressor, expander, and 128-bit CIDR matcher rejecting double '::' & malformed groups.",
       notes: "RFC 4291 / RFC 5952 IPv6 address & CIDR toolkit.",
-      st_path: "corpus/ports/ipv6-addr.st",
+      st_path: "corpus/ports/ipv6-addr.verin",
       og_path: "corpus/og-sources/ipv6-addr/ipaddr.js",
     });
     recordBenchmark(db, { slug: "ipv6-addr", workload: "parse + IPv6 /32 CIDR match", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -235,7 +235,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Replaces hardcoded 3-level nested substitution regex with balanced-brace linear scanner supporting arbitrary nesting & cycle-safe depth <= 12.",
       notes: "Shell-style environment variable expander (${VAR:-default}).",
-      st_path: "corpus/ports/dotenv-expand.st",
+      st_path: "corpus/ports/dotenv-expand.verin",
       og_path: "corpus/og-sources/dotenv-expand/main.js",
     });
     recordBenchmark(db, { slug: "dotenv-expand", workload: "expand 4-var env w/ default", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -298,7 +298,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp SemVer 2.0 range engine (^, ~, >=, <=, ||, X-ranges, max_satisfying) completely immune to CVE-2022-25883 range ReDoS.",
       notes: "SemVer 2.0 range evaluator & max_satisfying resolver.",
-      st_path: "corpus/ports/semver-range.st",
+      st_path: "corpus/ports/semver-range.verin",
       og_path: "corpus/og-sources/semver-lite/semver.js",
     });
     recordBenchmark(db, { slug: "semver-range", workload: "max_satisfying(7 vers, OR range)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -362,7 +362,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass ISO 8601 duration parser & serializer cleanly distinguishing date M (months) vs time M (minutes).",
       notes: "ISO 8601 duration parser & serializer.",
-      st_path: "corpus/ports/duration-iso8601.st",
+      st_path: "corpus/ports/duration-iso8601.verin",
       og_path: "corpus/og-sources/duration-iso8601/index.js",
     });
     recordBenchmark(db, { slug: "duration-iso8601", workload: "parse P1Y2M3DT4H5M6.5S", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -420,7 +420,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Blocks __proto__/constructor/prototype at every nesting depth and enforces strict max_depth <= 5 & max_params <= 1000 (immune to CVE-2022-24999).",
       notes: "Nested bracket query-string parser.",
-      st_path: "corpus/ports/qs-nested.st",
+      st_path: "corpus/ports/qs-nested.verin",
       og_path: "corpus/og-sources/qs-nested/parse.js",
     });
     recordBenchmark(db, { slug: "qs-nested", workload: "parse 5 nested bracket params", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

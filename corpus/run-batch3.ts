@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -195,7 +195,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Blocks RFC 9112 §6.3 HTTP Request Smuggling (conflicting Content-Length + Transfer-Encoding: chunked); enforces strict max_header_bytes invariant.",
       notes: "Incremental HTTP/1.1 request, header, fixed-body, and chunked transfer parser statechart.",
-      st_path: "corpus/ports/http1-parser.st",
+      st_path: "corpus/ports/http1-parser.verin",
       og_path: "corpus/og-sources/http1-parser/http-parser.js",
     });
     recordBenchmark(db, { slug: "http1-parser", workload: "parse HTTP/1.1 POST+body", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -270,7 +270,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces RFC 6455 control-frame non-fragmentation, <=125B limit, RSV=0, and max_payload invariant in zero-dep portable statechart.",
       notes: "RFC 6455 WebSocket binary frame decoder/unmasker and encoder statechart.",
-      st_path: "corpus/ports/ws-frame.st",
+      st_path: "corpus/ports/ws-frame.verin",
       og_path: "corpus/og-sources/ws-frame/receiver.js",
     });
     recordBenchmark(db, { slug: "ws-frame", workload: "decode+unmask 11B frame", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -334,7 +334,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Replaces RegExp scanner with linear single-pass renderer; blocks __proto__/constructor/prototype template lookups.",
       notes: "Logic-less Mustache template engine supporting escaped/raw vars, sections, inverted sections, and list loops.",
-      st_path: "corpus/ports/mustache-lite.st",
+      st_path: "corpus/ports/mustache-lite.verin",
       og_path: "corpus/og-sources/mustache-lite/mustache.js",
     });
     recordBenchmark(db, { slug: "mustache-lite", workload: "render list+section tmpl", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -408,7 +408,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Formally enforces 0 <= active <= limit invariant on every transition; durable JSON-snapshottable FIFO queue survives restarts.",
       notes: "Durable concurrency bulkhead and FIFO queue scheduler statechart.",
-      st_path: "corpus/ports/p-limit.st",
+      st_path: "corpus/ports/p-limit.verin",
       og_path: "corpus/og-sources/p-limit/index.js",
     });
     recordBenchmark(db, { slug: "p-limit", workload: "submit + done slot cycle", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -481,7 +481,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces max_value_bytes DoS guard, prototype-safe key store, strict CRLF data-block validation, and 0-floor decr clamping.",
       notes: "Durable in-memory Memcached ASCII wire protocol server statechart (set/add/replace/append/get/delete/incr/decr/stats).",
-      st_path: "corpus/ports/memcached-proto.st",
+      st_path: "corpus/ports/memcached-proto.verin",
       og_path: "corpus/og-sources/memcached-proto/protocol.js",
     });
     recordBenchmark(db, { slug: "memcached-proto", workload: "set + get ASCII command", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

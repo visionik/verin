@@ -13,8 +13,8 @@ import {
   runSource,
 } from "../src/index.ts";
 
-test("1. examples/01-hello.st compiles to tiny .wasm and runs pty.write with default and custom inputs", () => {
-  const src = readFileSync(new URL("../examples/01-hello.st", import.meta.url), "utf8");
+test("1. examples/01-hello.verin compiles to tiny .wasm and runs pty.write with default and custom inputs", () => {
+  const src = readFileSync(new URL("../examples/01-hello.verin", import.meta.url), "utf8");
   const { wasm, checked } = compile(src);
 
   assert.ok(wasm.byteLength < 4096, `Expected tiny .wasm, got ${wasm.byteLength} bytes`);
@@ -125,7 +125,7 @@ test("3. unified | pipelines with .field subject, WASM where/map/sort/tally loop
 });
 
 test("4. full durable statechart pause/resume across WASM instances, timer wakeup, exit hook, actionable refusal, and hash-chained journal", () => {
-  const src = readFileSync(new URL("../examples/06-durable-approval.st", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../examples/06-durable-approval.verin", import.meta.url), "utf8");
   const { wasm, mermaid } = compile(src);
 
   assert.ok(mermaid.includes("stateDiagram-v2"));

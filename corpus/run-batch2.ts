@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -150,7 +150,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Replaces monolithic backtracking regex with linear scanner (zero ReDoS); neutralizes javascript:/data: XSS URLs.",
       notes: "Markdown-to-HTML compiler supporting headings, lists, blockquotes, fenced code, links, images, and inline styles.",
-      st_path: "corpus/ports/snarkdown.st",
+      st_path: "corpus/ports/snarkdown.verin",
       og_path: "corpus/og-sources/snarkdown/index.js",
     });
     recordBenchmark(db, { slug: "snarkdown", workload: "render 4-line Markdown", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -226,7 +226,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Fixes leaf-segment prototype pollution in OG set() (`/__proto__`); provides pure immutable set().",
       notes: "RFC 6901 JSON Pointer parser, compiler, lookup, and immutable setter.",
-      st_path: "corpus/ports/json-pointer.st",
+      st_path: "corpus/ports/json-pointer.verin",
       og_path: "corpus/og-sources/json-pointer/index.js",
     });
     recordBenchmark(db, { slug: "json-pointer", workload: "2x nested RFC 6901 get", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -242,7 +242,7 @@ int main(void) {
     const stRows = s.live.view("parse", csv, false);
     assert.deepEqual(stRows, ogRows);
     assert.equal(s.live.view("stringify", stRows, true), ogCsvStr.stringify(ogRows));
-    // Bug fix check: OG turns "user42" into NaN when typed=true; StateScript keeps "user42"!
+    // Bug fix check: OG turns "user42" into NaN when typed=true; Verin keeps "user42"!
     const typedRows = s.live.view("parse", "user42,3.14,true\n", true);
     assert.deepEqual(typedRows, [["user42", 3.14, true]]);
     assert.ok(Number.isNaN(ogCsvParse.parse("user42,3.14,true\n", { typed: true })[0][0]));
@@ -291,7 +291,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Fixes unanchored float regex in OG inferType() that corrupted alphanumeric strings like 'user42' into NaN.",
       notes: "RFC 4180 CSV finite-state parser and serializer with quoted fields, doubled quotes, and typed mode.",
-      st_path: "corpus/ports/csv-rfc4180.st",
+      st_path: "corpus/ports/csv-rfc4180.verin",
       og_path: "corpus/og-sources/csv-rfc4180/parse.js",
     });
     recordBenchmark(db, { slug: "csv-rfc4180", workload: "parse 3-row quoted CSV", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -358,7 +358,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Replaces RegExp with zero-regex linear scanner and structured {ok, ms} error reporting.",
       notes: "Human-readable duration parser and short/long formatter.",
-      st_path: "corpus/ports/ms.st",
+      st_path: "corpus/ports/ms.verin",
       og_path: "corpus/og-sources/ms/index.ts",
     });
     recordBenchmark(db, { slug: "ms", workload: "parse + format(long)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -439,7 +439,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces configurable max_payload DoS invariant and strict trailing CRLF verification; compresses 756-line 35-state switch into compact statechart.",
       notes: "Incremental streaming NATS wire protocol parser statechart (INFO/PING/PONG/+OK/-ERR/MSG/HMSG).",
-      st_path: "corpus/ports/nats-protocol.st",
+      st_path: "corpus/ports/nats-protocol.verin",
       og_path: "corpus/og-sources/nats-protocol/parser.ts",
     });
     recordBenchmark(db, { slug: "nats-protocol", workload: "parse MSG+PING frames", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

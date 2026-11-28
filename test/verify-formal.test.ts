@@ -9,8 +9,8 @@ import {
   verifyWasm,
 } from "../src/index.ts";
 
-test("1. exhaustive BFS model checker verifies safety (invariant + ensure) and liveness (eventually) on examples/11-verified-deploy.st", () => {
-  const src = readFileSync(new URL("../examples/11-verified-deploy.st", import.meta.url), "utf8");
+test("1. exhaustive BFS model checker verifies safety (invariant + ensure) and liveness (eventually) on examples/11-verified-deploy.verin", () => {
+  const src = readFileSync(new URL("../examples/11-verified-deploy.verin", import.meta.url), "utf8");
   const { wasm } = compile(src);
 
   const res = verifyWasm(wasm, { maxDepth: 15, maxStates: 500 });
@@ -98,7 +98,7 @@ test("3. model checker catches livelock cycles and violating terminal states via
 });
 
 test("4. Lean 4, TLA+, and Z3 SMT-LIB2 emitters generate complete 1:1 formal models from the same .st source", () => {
-  const src = readFileSync(new URL("../examples/11-verified-deploy.st", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../examples/11-verified-deploy.verin", import.meta.url), "utf8");
   const { checked } = compile(src);
 
   const lean = emitLean4(checked, "VerifiedDeploy");

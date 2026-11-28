@@ -1,10 +1,10 @@
 /**
- * Compact ~1,000-token Agent Primer for StateScript (`statescript skill`).
+ * Compact ~1,000-token Agent Primer for Verin (`verin skill`).
  * Combines The 5 Laws, compact EBNF grammar, capability/pipe cheat sheet,
- * 3 canonical examples, and top gotchas so any LLM writes valid StateScript on turn 1.
+ * 3 canonical examples, and top gotchas so any LLM writes valid Verin on turn 1.
  */
-export const AGENT_PRIMER = `# StateScript Primer (~1000 tokens)
-\`.st\` -> \`.wasm\` or Full-LTO native (\`--target wasm|llvm|native\`, \`--mode safe|fast\`). Check in 5ms: \`statescript check <f.st> --json\`.
+export const AGENT_PRIMER = `# Verin Primer (~1000 tokens)
+\`.verin\` -> \`.wasm\` or Full-LTO native (\`--target wasm|llvm|native\`, \`--mode safe|fast\`). Check in 5ms: \`verin check <f.verin> --json\`.
 
 ## 5 Laws & Semantics
 1. \`{...}\` = code/decl blocks & JSON records (\`{a: 1}\`), NEVER directive config.
@@ -49,13 +49,13 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 - **Concurrency & Match:** \`parallel { a = e1; b = e2 }\`, \`race { ... }\`, \`match xs { [] => ...; [h, ...t] -> s }\` (race-free).
 
 ## 3 Canonical Examples
-\`\`\`statescript
+\`\`\`verin
 // 1. Level-1 Agent Script
 use fs
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
 return under audit { fs.glob("src/**/*.ts") | map(fs.read) | where(.lines > 100) | select("path", "lines") | take(5) }
 \`\`\`
-\`\`\`statescript
+\`\`\`verin
 // 2. Verified Durable Statechart
 use fs, sh, web
 policy ciRetry = retry(after: 5s, backoff: 2x, cap: 30s, jitter: 20%, max: 3)
@@ -75,7 +75,7 @@ state deploying {
 final state done
 final state aborted
 \`\`\`
-\`\`\`statescript
+\`\`\`verin
 // 3. Composed Machine (trait/has, contract, view)
 trait Cancellable { on cancel(why) -> cancelled(why); final state cancelled(why) }
 contract Gateway { accepts charge(n: int); emits paid(n: int); view ok: bool }

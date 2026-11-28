@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -137,7 +137,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Durable monotonic ULID statechart with formal last_time >= 0 invariant, O(1) charCode Crockford lookup (no string split/reverse), and strict 48-bit overflow rejection.",
       notes: "Crockford Base32 ULID codec & monotonic generator.",
-      st_path: "corpus/ports/ulid-codec.st",
+      st_path: "corpus/ports/ulid-codec.verin",
       og_path: "corpus/og-sources/ulid-codec/index.js",
     });
     recordBenchmark(db, { slug: "ulid-codec", workload: "decodeTime(26-char ULID)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -195,7 +195,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Clean O(min(m,n)) space two-row DP with prefix/suffix trimming and normalized similarity score in [0,1].",
       notes: "Levenshtein edit distance & fuzzy similarity scorer.",
-      st_path: "corpus/ports/levenshtein.st",
+      st_path: "corpus/ports/levenshtein.verin",
       og_path: "corpus/og-sources/levenshtein/index.js",
     });
     recordBenchmark(db, { slug: "levenshtein", workload: "distance(14B, 13B)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -261,7 +261,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces strict max-8-byte continuation bound (blocks unbounded varint DoS) and adds ZigZag signed LEB128 support.",
       notes: "Protobuf/WASM unsigned & ZigZag signed LEB128 varint codec.",
-      st_path: "corpus/ports/varint-leb128.st",
+      st_path: "corpus/ports/varint-leb128.verin",
       og_path: "corpus/og-sources/varint-leb128/encode.js",
     });
     recordBenchmark(db, { slug: "varint-leb128", workload: "encode+decode 5B LEB128", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -270,7 +270,7 @@ int main(void) {
 
   // === 4. base32-rfc4648 ===
   {
-    const input = "Hello, StateScript RFC4648!";
+    const input = "Hello, Verin RFC4648!";
     const inputBuf = Buffer.from(input, "utf8");
     const ogOut = ogB32Enc(inputBuf, "RFC4648", { padding: true });
     const s = loadWasm("base32-rfc4648", {}, "safe");
@@ -289,7 +289,7 @@ int main(void) {
   SsMachine* m = ss_machine_new(50000000, 1);
   ss_machine_start(m);
   SsRtHeader* h = (SsRtHeader*)m;
-  const char* raw = "Hello, StateScript RFC4648!";
+  const char* raw = "Hello, Verin RFC4648!";
   SsVal inp = ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
   SsVal var = ss_promote(h, ss_str_lit(h, "RFC4648", 7));
   SsVal args[3] = { inp, var, SS_TRUE };
@@ -325,7 +325,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Unifies RFC 4648, RFC 4648-HEX, and Crockford Base32 encode + decode with strict alphabet validation in a single zero-dep module.",
       notes: "RFC 4648 / Crockford Base32 encoder & decoder.",
-      st_path: "corpus/ports/base32-rfc4648.st",
+      st_path: "corpus/ports/base32-rfc4648.verin",
       og_path: "corpus/og-sources/base32-rfc4648/encode.js",
     });
     recordBenchmark(db, { slug: "base32-rfc4648", workload: "encode 27B RFC 4648 Base32", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -386,7 +386,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Rejects non-digit letters cleanly (OG fast-luhn produced NaN on letters), accepts formatted spaces/hyphens, adds check_digit generator & BIN classifier.",
       notes: "ISO/IEC 7812 Luhn validator, check-digit generator & card BIN classifier.",
-      st_path: "corpus/ports/luhn-card.st",
+      st_path: "corpus/ports/luhn-card.verin",
       og_path: "corpus/og-sources/luhn-card/luhn.js",
     });
     recordBenchmark(db, { slug: "luhn-card", workload: "validate 16-digit PAN", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

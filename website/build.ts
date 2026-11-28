@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency static site generator & browser compiler bundler for statescript.org.
- * Outputs a 100% static site to `website/dist/` that runs StateScript compilation,
+ * Zero-dependency static site generator & browser compiler bundler for verin-lang.org.
+ * Outputs a 100% static site to `website/dist/` that runs Verin compilation,
  * WASM execution, BFS model checking, diagramming, and Lean 4/TLA+/Z3 export
  * completely client-side in the browser!
  */
@@ -11,11 +11,11 @@ import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { highlightCode, highlightStateScript } from "./assets/highlight.js";
+import { highlightCode, highlightVerin } from "./assets/highlight.js";
 
-const REPO_BLOB = "https://github.com/visionik/statescript/blob/main";
-const SERVER_ST_URL = `${REPO_BLOB}/website/server.st`;
-const HTTP2_ST_URL = `${REPO_BLOB}/website/lib/http2.st`;
+const REPO_BLOB = "https://github.com/visionik/verin/blob/main";
+const SERVER_ST_URL = `${REPO_BLOB}/website/server.verin`;
+const HTTP2_ST_URL = `${REPO_BLOB}/website/lib/http2.verin`;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -56,19 +56,19 @@ for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs
   }
 }
 
-// 1b. Bundle repo `.st` library modules into the browser VFS so pasting `website/server.st`
+// 1b. Bundle repo `.verin` library modules into the browser VFS so pasting `website/server.verin`
 // (or any snippet using `use ./lib/http2`, `use ../examples/lib/http`, `use acp/client`, etc.)
 // compiles and verifies 100% client-side in the Playground!
 const bundledModules: Record<string, string> = {};
-if (existsSync(join(HERE, "lib", "http2.st"))) {
-  const h2 = readFileSync(join(HERE, "lib", "http2.st"), "utf8");
-  bundledModules["/workspace/lib/http2.st"] = h2;
-  bundledModules["/workspace/website/lib/http2.st"] = h2;
+if (existsSync(join(HERE, "lib", "http2.verin"))) {
+  const h2 = readFileSync(join(HERE, "lib", "http2.verin"), "utf8");
+  bundledModules["/workspace/lib/http2.verin"] = h2;
+  bundledModules["/workspace/website/lib/http2.verin"] = h2;
 }
-if (existsSync(join(ROOT, "examples", "lib", "http.st"))) {
-  const h1 = readFileSync(join(ROOT, "examples", "lib", "http.st"), "utf8");
-  bundledModules["/examples/lib/http.st"] = h1;
-  bundledModules["/workspace/examples/lib/http.st"] = h1;
+if (existsSync(join(ROOT, "examples", "lib", "http.verin"))) {
+  const h1 = readFileSync(join(ROOT, "examples", "lib", "http.verin"), "utf8");
+  bundledModules["/examples/lib/http.verin"] = h1;
+  bundledModules["/workspace/examples/lib/http.verin"] = h1;
 }
 const PKG_DIR = join(ROOT, "packages");
 if (existsSync(PKG_DIR)) {
@@ -76,7 +76,7 @@ if (existsSync(PKG_DIR)) {
     const pdir = join(PKG_DIR, pkg);
     if (!statSync(pdir).isDirectory()) continue;
     for (const f of readdirSync(pdir)) {
-      if (!f.endsWith(".st")) continue;
+      if (!f.endsWith(".verin") && !f.endsWith(".st")) continue;
       bundledModules[`/workspace/packages/${pkg}/${f}`] = readFileSync(join(pdir, f), "utf8");
     }
   }
@@ -225,15 +225,15 @@ function collectOgFilesFromDir(dir: string, prefix = ""): Array<{ name: string; 
 
 let corpusSideBySideCount = 0;
 for (const lib of corpusLibs) {
-  // Resolve StateScript port source (.st)
+  // Resolve Verin port source (.verin)
   const stRel = lib.st_path && existsSync(join(ROOT, lib.st_path))
     ? lib.st_path
-    : (existsSync(join(CORPUS_DIR, "ports", `${lib.slug}.st`))
-      ? `corpus/ports/${lib.slug}.st`
-      : `ports/${lib.slug}.st`);
+    : (existsSync(join(CORPUS_DIR, "ports", `${lib.slug}.verin`))
+      ? `corpus/ports/${lib.slug}.verin`
+      : `ports/${lib.slug}.verin`);
   const stAbs = join(ROOT, stRel);
   const stCode = existsSync(stAbs) ? readFileSync(stAbs, "utf8") : "";
-  const stHtml = highlightStateScript(stCode);
+  const stHtml = highlightVerin(stCode);
 
   // Resolve Original / Reference source
   let ogKind: "upstream" | "reference" = "upstream";
@@ -442,7 +442,7 @@ function mdToHtml(md: string): string {
 }
 
 const DOC_MANIFEST = [
-  { id: "intro", file: "statescript-intro.md", title: "Introduction & Quickstart", group: "Start Here" },
+  { id: "intro", file: "verin-intro.md", title: "Introduction & Quickstart", group: "Start Here" },
   { id: "agent-primer", file: "AGENT_PRIMER.md", title: "AI Agent Primer", group: "Start Here" },
   { id: "language-spec", file: "language-spec.md", title: "Language Specification", group: "Language & Semantics" },
   { id: "stdlib-interop", file: "stdlib-and-interop.md", title: "Stdlib, Bindgen & Interop", group: "Language & Semantics" },
@@ -470,18 +470,18 @@ function renderNav(active: "home" | "playground" | "docs" | "corpus" | "stats"):
   return `<header class="nav">
   <div class="container nav-inner">
     <a class="brand" href="/">
-      <span class="brand-mark">st</span>
-      <span>StateScript</span>
+      <span class="brand-mark">vn</span>
+      <span>Verin</span>
     </a>
     <nav class="nav-links" aria-label="Primary">
-      <a href="/" class="${active === "home" ? "active" : ""}">Why StateScript</a>
+      <a href="/" class="${active === "home" ? "active" : ""}">Why Verin</a>
       <a href="/playground" class="${active === "playground" ? "active" : ""}">Playground</a>
       <a href="/docs" class="${active === "docs" ? "active" : ""}">Docs</a>
       <a href="/corpus" class="${active === "corpus" ? "active" : ""}">208-Port Corpus</a>
       <a href="/stats" class="${active === "stats" ? "active" : ""}">Live Stats</a>
     </nav>
     <div class="nav-actions">
-      <a class="btn btn-sm btn-ghost" href="https://github.com/visionik/statescript" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn btn-sm btn-ghost" href="https://github.com/visionik/verin" target="_blank" rel="noopener">GitHub</a>
       <a class="btn btn-sm btn-primary" href="/playground">Try Live</a>
       <button id="theme-toggle" class="theme-toggle" type="button" title="Toggle theme">☾</button>
     </div>
@@ -493,7 +493,7 @@ function renderFooter(): string {
   return `<footer class="footer">
   <div class="container footer-inner">
     <div>
-      <strong>statescript.org</strong> &middot; MIT License &middot; Served by a verified StateScript HTTP/2 + HTTP/1.1 WASM server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.st</code></a>) behind Cloudflare.
+      <strong>verin-lang.org</strong> &middot; MIT License &middot; Served by a verified Verin HTTP/2 + HTTP/1.1 WASM server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.verin</code></a>) behind Cloudflare.
     </div>
     <div class="footer-links">
       <a href="/playground">Playground</a>
@@ -501,7 +501,7 @@ function renderFooter(): string {
       <a href="/corpus">208-Library Benchmarks</a>
       <a href="/stats">Live Server Stats</a>
       <a href="${SERVER_ST_URL}" target="_blank" rel="noopener">Server Source</a>
-      <a href="https://github.com/visionik/statescript" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/visionik/verin" target="_blank" rel="noopener">GitHub</a>
     </div>
   </div>
 </footer>`;
@@ -537,7 +537,7 @@ ${(opts.scripts ?? []).map((s) => s.replace(/(src="\/assets\/[^"]+\.js)(")/g, `$
 
 // 6. Generate `index.html` (Outcome-First Real-World Landing Page)
 const indexHtml = pageShell({
-  title: "StateScript | Software AI Agents Can Write, and Humans Can Actually Trust",
+  title: "Verin | Software AI Agents Can Write, and Humans Can Actually Trust",
   description: "Durable workflows, strict capability sandboxing, built-in formal verification, and half the code, compiling to tiny WebAssembly and fast native binaries.",
   active: "home",
   body: `
@@ -549,7 +549,7 @@ const indexHtml = pageShell({
       <p class="hero-sub">
         AI can now generate thousands of lines of glue code in seconds, but reviewing it, sandboxing it,
         and keeping long-running workflows from breaking in production is a nightmare.
-        <strong>StateScript</strong> gives teams and agents one small, verifiable language that enforces permissions,
+        <strong>Verin</strong> gives teams and agents one small, verifiable language that enforces permissions,
         survives crashes cleanly, and cuts codebase size in half.
       </p>
       <div class="hero-cta">
@@ -579,10 +579,10 @@ const indexHtml = pageShell({
 
     <div class="panel">
       <div class="panel-bar">
-        <span class="panel-dots"><span></span><span></span><span></span>&nbsp;deploy-gate.st</span>
+        <span class="panel-dots"><span></span><span></span><span></span>&nbsp;deploy-gate.verin</span>
         <span><span class="hud-ok">&#10003; VERIFIED</span> &middot; <a href="/playground#example=verified-deploy" style="color:#7dd3fc">Run live &rarr;</a></span>
       </div>
-      <pre class="panel-code">${highlightStateScript(`// Permissions are explicit. Budgets cannot be escalated.
+      <pre class="panel-code">${highlightVerin(`// Permissions are explicit. Budgets cannot be escalated.
 use fs, sh
 policy ci = budget(fuel: 50000, time: 30s), caps(fs: "ro")
 
@@ -625,14 +625,14 @@ state deploying {
     <p class="section-lead">
       You don&rsquo;t need another syntax for writing for-loops. You need a way to ship reliable automation when
       AI agents are writing code, touching real systems, waiting hours for humans, and burning through context windows.
-      Here is what breaks with general-purpose glue code, and what StateScript solves out of the box.
+      Here is what breaks with general-purpose glue code, and what Verin solves out of the box.
     </p>
     <div class="pillars">
       <div class="card">
         <div class="card-kicker">01 &middot; Strict Sandboxing</div>
         <h3>Agents can&rsquo;t go rogue, even if they hallucinate</h3>
         <p>
-          Giving an LLM bash or Python means trusting a prompt not to touch production. In StateScript, every file declares
+          Giving an LLM bash or Python means trusting a prompt not to touch production. In Verin, every file declares
           the exact permissions it needs (<code>use fs</code>) and runs under monotonic <code>policy</code> limits inside a
           WebAssembly sandbox that can tighten budgets, never widen them.
         </p>
@@ -644,7 +644,7 @@ state deploying {
         <h3>Pause for 5 seconds or 5 days, with no replay traps</h3>
         <p>
           Long-running workflows crash, deploy mid-flight, or wait 24 hours for a human click. Instead of replaying
-          code from line 1 and exploding on nondeterminism, StateScript pauses into a tiny, inspectable JSON snapshot
+          code from line 1 and exploding on nondeterminism, Verin pauses into a tiny, inspectable JSON snapshot
           and resumes right where it stopped, with <code>transact</code> + <code>unwind</code> automatic rollback on failure.
         </p>
         <div class="card-proof">Try clicking <strong>&ldquo;Simulate Crash &amp; Restore&rdquo;</strong> live in the Playground.</div>
@@ -676,7 +676,7 @@ state deploying {
         <h3>Catch the one-in-a-million edge case before it ships</h3>
         <p>
           Unit tests only check the paths someone remembered to write, while AI-generated code loves hiding bugs in rare
-          retry, timeout, or approval sequences. StateScript automatically checks every reachable state before deployment
+          retry, timeout, or approval sequences. Verin automatically checks every reachable state before deployment
           and exports 1:1 proofs to <strong>Lean 4</strong>, <strong>TLA+</strong>, and <strong>Z3</strong> so critical rules are proven true, not just hoped true.
         </p>
         <div class="card-proof">Try breaking <code>approved = true</code> in the <a href="/playground#example=verified-deploy">Playground</a> to watch the checker catch it.</div>
@@ -686,11 +686,11 @@ state deploying {
         <div class="card-kicker">06 &middot; Auditable by Humans</div>
         <h3>Every file draws its own state diagram and wire spec</h3>
         <p>
-          Reviewing AI-written code shouldn&rsquo;t mean reverse-engineering tangled callbacks. Every StateScript module
+          Reviewing AI-written code shouldn&rsquo;t mean reverse-engineering tangled callbacks. Every Verin module
           auto-generates clear Mermaid state diagrams, produces RFC-style ASCII packet diagrams from declarative binary
           <code>frame</code> and <code>grammar</code> rules, and embeds its exact permission manifest into the binary.
         </p>
-        <div class="card-proof">See it live on this site&rsquo;s own HTTP/2 server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> &middot; <a href="/stats">Live Stats</a>).</div>
+        <div class="card-proof">See it live on this site&rsquo;s own HTTP/2 server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> &middot; <a href="/stats">Live Stats</a>).</div>
       </div>
     </div>
   </div>
@@ -699,8 +699,8 @@ state deploying {
 <section class="section section-subtle">
   <div class="container">
     <div class="section-eyebrow">Real-World Before &amp; After</div>
-    <h2 class="section-title">What teams actually replace with StateScript</h2>
-    <p class="section-lead">Pick a real scenario to compare typical production glue code against one verifiable StateScript module.</p>
+    <h2 class="section-title">What teams actually replace with Verin</h2>
+    <p class="section-lead">Pick a real scenario to compare typical production glue code against one verifiable Verin module.</p>
 
     <div class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="agent">AI Agent Code-Mode Sandbox</button>
@@ -727,7 +727,7 @@ results.sort(key=lambda r: -r["lines"])
 print(json.dumps(results[:5]))</pre>
         </div>
         <div class="panel">
-          <div class="panel-bar"><span>StateScript (1 sandboxed .wasm call)</span><span class="hud-ok">~180 tokens &middot; fs:ro enforced</span></div>
+          <div class="panel-bar"><span>Verin (1 sandboxed .wasm call)</span><span class="hud-ok">~180 tokens &middot; fs:ro enforced</span></div>
           <pre class="panel-code"><span class="tok-kw">use</span> fs
 
 <span class="tok-kw">policy</span> audit = budget(fuel: <span class="tok-num">50000</span>, calls: <span class="tok-num">200</span>, time: <span class="tok-num">5s</span>),
@@ -769,7 +769,7 @@ try {
 }</pre>
         </div>
         <div class="panel">
-          <div class="panel-bar"><span>StateScript (transact + unwind)</span><span class="hud-ok">Atomic state + LIFO undo</span></div>
+          <div class="panel-bar"><span>Verin (transact + unwind)</span><span class="hud-ok">Atomic state + LIFO undo</span></div>
           <pre class="panel-code"><span class="tok-kw">transact</span> {
   reserved += amount
   <span class="tok-kw">unwind</span> { releaseInventory(orderId) }
@@ -798,12 +798,12 @@ motdotla/dotenv parser      : 302 SLOC (prototype &amp; escape quirks)
 sindresorhus/quick-lru      : 258 SLOC (2x hidden memory overhead)</pre>
         </div>
         <div class="panel">
-          <div class="panel-bar"><span>StateScript Ports (Verified + Faster in Native LLVM)</span><span class="hud-ok">-55% SLOC &middot; 147/208 beat V8</span></div>
-          <pre class="panel-code">redis-parser.st  :  97 SLOC (-74%) &middot;  7.5 KB .wasm &middot; strict CRLF
-ws-frame.st      : 107 SLOC (-80%) &middot; 12.8 KB .wasm &middot; RFC 6455 guard
-nats-protocol.st : 127 SLOC (-82%) &middot;  7.0 KB .wasm &middot; 31 CC (-81%)
-dotenv.st        :  90 SLOC (-70%) &middot;  5.4 KB .wasm &middot; 2.74&times; vs V8
-quick-lru.st     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap inv</pre>
+          <div class="panel-bar"><span>Verin Ports (Verified + Faster in Native LLVM)</span><span class="hud-ok">-55% SLOC &middot; 147/208 beat V8</span></div>
+          <pre class="panel-code">redis-parser.verin  :  97 SLOC (-74%) &middot;  7.5 KB .wasm &middot; strict CRLF
+ws-frame.verin      : 107 SLOC (-80%) &middot; 12.8 KB .wasm &middot; RFC 6455 guard
+nats-protocol.verin : 127 SLOC (-82%) &middot;  7.0 KB .wasm &middot; 31 CC (-81%)
+dotenv.verin        :  90 SLOC (-70%) &middot;  5.4 KB .wasm &middot; 2.74&times; vs V8
+quick-lru.verin     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap inv</pre>
           <div class="panel-hud">
             <span><span class="hud-ok">Real tested ports, not toy Fibonacci benchmarks</span></span>
             <a href="/corpus" style="color:#7dd3fc">Explore all ${corpusSummary.count} ports &rarr;</a>
@@ -851,8 +851,8 @@ quick-lru.st     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap inv
     <h2 class="section-title">Zero dependencies. One CLI. Compiles to WASM or Native.</h2>
     <p class="section-lead">Requires Node 22+ (zero npm runtime packages). Add Clang/LLVM only if you want standalone native binaries.</p>
     <div class="install-box">
-      <code>git clone https://github.com/visionik/statescript &amp;&amp; cd statescript &amp;&amp; node src/cli.ts verify examples/11-verified-deploy.st</code>
-      <button class="btn btn-sm" type="button" data-copy="git clone https://github.com/visionik/statescript && cd statescript && node src/cli.ts verify examples/11-verified-deploy.st">Copy</button>
+      <code>git clone https://github.com/visionik/verin &amp;&amp; cd statescript &amp;&amp; node src/cli.ts verify examples/11-verified-deploy.verin</code>
+      <button class="btn btn-sm" type="button" data-copy="git clone https://github.com/visionik/verin && cd verin && node src/cli.ts verify examples/11-verified-deploy.verin">Copy</button>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:1.25rem">
       <a class="btn btn-primary" href="/playground">Try in Browser Playground &rarr;</a>
@@ -867,8 +867,8 @@ writeFileSync(join(DIST, "index.html"), indexHtml, "utf8");
 
 // 7. Generate `playground.html` — Interactive Playground + Live Telemetry HUD
 const playgroundHtml = pageShell({
-  title: "Playground | StateScript",
-  description: "Write, compile to WebAssembly, step events, inspect JSON durability snapshots, and formally verify StateScript right in your browser.",
+  title: "Playground | Verin",
+  description: "Write, compile to WebAssembly, step events, inspect JSON durability snapshots, and formally verify Verin right in your browser.",
   active: "playground",
   noFooter: true,
   scripts: ['<script type="module" src="/assets/playground.js"></script>'],
@@ -882,8 +882,8 @@ const playgroundHtml = pageShell({
       <button id="pg-fmt" class="pg-btn" type="button">Format</button>
     </div>
     <div class="pg-toolbar-group">
-      <span class="pill" style="background:#0c1f1a;border-color:#065f46;color:#6ee7b7" title="Zero server round-trips: the actual StateScript .st to .wasm compiler, WebAssembly runtime, and model checker run locally in your browser tab.">
-        <span class="dot"></span>Real .st &rarr; .wasm compiler running in your browser
+      <span class="pill" style="background:#0c1f1a;border-color:#065f46;color:#6ee7b7" title="Zero server round-trips: the actual Verin .verin to .wasm compiler, WebAssembly runtime, and model checker run locally in your browser tab.">
+        <span class="dot"></span>Real .verin &rarr; .wasm compiler running in your browser
       </span>
       <button id="pg-share" class="pg-btn" type="button">Share URL</button>
       <button id="pg-dl" class="pg-btn" type="button">Download .wasm</button>
@@ -902,10 +902,10 @@ const playgroundHtml = pageShell({
 
   <div class="pg-main">
     <div class="pg-editor-pane">
-      <div id="pg-desc" class="pg-example-desc">Loading StateScript compiler in your browser&hellip;</div>
+      <div id="pg-desc" class="pg-example-desc">Loading Verin compiler in your browser&hellip;</div>
       <div class="pg-editor-wrap">
         <pre id="pg-editor-hl" class="pg-editor-hl" aria-hidden="true"></pre>
-        <textarea id="pg-editor" class="pg-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="StateScript code editor"></textarea>
+        <textarea id="pg-editor" class="pg-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Verin code editor"></textarea>
       </div>
     </div>
 
@@ -971,8 +971,8 @@ writeFileSync(join(DIST, "playground.html"), playgroundHtml, "utf8");
 
 // 8. Generate `docs.html` — Technical Documentation Portal
 const docsHtml = pageShell({
-  title: "Documentation | StateScript",
-  description: "Complete StateScript language specification, AI agent primer, durability & rollback guide, security sandbox model, and compiler architecture.",
+  title: "Documentation | Verin",
+  description: "Complete Verin language specification, AI agent primer, durability & rollback guide, security sandbox model, and compiler architecture.",
   active: "docs",
   scripts: ['<script src="/assets/docs.js"></script>'],
   body: `
@@ -993,8 +993,8 @@ writeFileSync(join(DIST, "docs.html"), docsHtml, "utf8");
 
 // 9. Generate `corpus.html` — Interactive 208-Library Corpus Explorer
 const corpusHtml = pageShell({
-  title: `208-Library Corpus & Benchmarks | StateScript`,
-  description: `All ${corpusSummary.count} real permissively-licensed open-source libraries ported to StateScript, with SLOC compression, WASM footprint, and V8 vs LLVM benchmarks.`,
+  title: `208-Library Corpus & Benchmarks | Verin`,
+  description: `All ${corpusSummary.count} real permissively-licensed open-source libraries ported to Verin, with SLOC compression, WASM footprint, and V8 vs LLVM benchmarks.`,
   active: "corpus",
   scripts: ['<script src="/assets/corpus.js"></script>'],
   body: `
@@ -1054,7 +1054,7 @@ const corpusHtml = pageShell({
         <div id="cm-metrics" class="diff-metrics"></div>
       </div>
       <div class="diff-hdr-actions">
-        <a id="cm-playground" class="pg-btn pg-btn-run" href="/playground">Open .st in Playground &rarr;</a>
+        <a id="cm-playground" class="pg-btn pg-btn-run" href="/playground">Open .verin in Playground &rarr;</a>
         <button id="cm-prev" class="pg-btn" type="button" title="Previous library (←)">&larr;</button>
         <button id="cm-next" class="pg-btn" type="button" title="Next library (→)">&rarr;</button>
         <button id="cm-close" class="pg-btn" type="button" title="Close (Esc)">&#10005;</button>
@@ -1075,7 +1075,7 @@ const corpusHtml = pageShell({
       <div class="diff-pane">
         <div class="diff-pane-bar">
           <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;min-width:0">
-            <span id="cm-st-label" class="diff-pane-title">StateScript (.st)</span>
+            <span id="cm-st-label" class="diff-pane-title">Verin (.verin)</span>
             <a id="cm-st-gh" class="diff-link" href="#" target="_blank" rel="noopener">GitHub ↗</a>
           </div>
           <button id="cm-copy-st" class="pg-btn" style="padding:0.2rem 0.55rem;font-size:0.74rem" type="button">Copy</button>
@@ -1089,10 +1089,10 @@ const corpusHtml = pageShell({
 });
 writeFileSync(join(DIST, "corpus.html"), corpusHtml, "utf8");
 
-// 9b. Generate `stats.html` — Live Server Telemetry HUD (served by StateScript itself!)
+// 9b. Generate `stats.html` — Live Server Telemetry HUD (served by Verin itself!)
 const statsHtml = pageShell({
-  title: "Live Server Stats | StateScript",
-  description: "Real-time telemetry from the verified StateScript HTTP/2 + HTTP/1.1 WebAssembly server serving statescript.org: requests served, bytes in/out, .wasm footprint, fuel, latency, and formal proof status.",
+  title: "Live Server Stats | Verin",
+  description: "Real-time telemetry from the verified Verin HTTP/2 + HTTP/1.1 WebAssembly server serving verin-lang.org: requests served, bytes in/out, .wasm footprint, fuel, latency, and formal proof status.",
   active: "stats",
   scripts: ['<script src="/assets/stats.js"></script>'],
   body: `
@@ -1101,9 +1101,9 @@ const statsHtml = pageShell({
     <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:1.5rem">
       <div>
         <div class="section-eyebrow">Dogfooded Production Telemetry</div>
-        <h1 class="section-title" style="margin-bottom:0.4rem">Live StateScript Server Stats</h1>
+        <h1 class="section-title" style="margin-bottom:0.4rem">Live Verin Server Stats</h1>
         <p class="section-lead" style="margin:0">
-          Real-time metrics streamed from <a href="/api/stats"><code>/api/stats</code></a> by the verified StateScript HTTP/2 + HTTP/1.1 WebAssembly server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>website/lib/http2.st</code></a>) serving this exact page.
+          Real-time metrics streamed from <a href="/api/stats"><code>/api/stats</code></a> by the verified Verin HTTP/2 + HTTP/1.1 WebAssembly server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>website/lib/http2.verin</code></a>) serving this exact page.
         </p>
       </div>
       <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;padding-top:0.5rem">
@@ -1284,8 +1284,8 @@ const statsHtml = pageShell({
         <div class="kpi-label">Binary Provenance</div>
         <div class="kpi-sub">SHA-256: <code id="st-wasm-sha">—</code></div>
         <div class="kpi-pills" style="margin-top:0.35rem">
-          <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="${SERVER_ST_URL}" target="_blank" rel="noopener">server.st ↗</a>
-          <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="${HTTP2_ST_URL}" target="_blank" rel="noopener">http2.st ↗</a>
+          <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="${SERVER_ST_URL}" target="_blank" rel="noopener">server.verin ↗</a>
+          <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="${HTTP2_ST_URL}" target="_blank" rel="noopener">http2.verin ↗</a>
           <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="/api/stats">/api/stats</a>
         </div>
       </div>
@@ -1299,13 +1299,13 @@ writeFileSync(join(DIST, "stats.html"), statsHtml, "utf8");
 // 10. Favicon & robots.txt
 writeFileSync(
   join(DIST, "favicon.svg"),
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0e131b"/><text x="16" y="21" text-anchor="middle" font-family="monospace" font-size="14" font-weight="700" fill="#34d399">st</text></svg>`,
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0e131b"/><text x="16" y="21" text-anchor="middle" font-family="monospace" font-size="14" font-weight="700" fill="#34d399">vn</text></svg>`,
   "utf8",
 );
 writeFileSync(join(DIST, "robots.txt"), "User-agent: *\nAllow: /\n", "utf8");
 
 console.log(
-  `Built statescript.org static site -> ${DIST}\n` +
+  `Built verin-lang.org static site -> ${DIST}\n` +
   `  Pages  : index.html, playground.html, docs.html, corpus.html, stats.html\n` +
   `  Engine : ${ENGINE_FILES.length + 1} browser ESM compiler modules + 5 shims\n` +
   `  Docs   : ${docsData.length} markdown guides compiled to docs-data.json\n` +

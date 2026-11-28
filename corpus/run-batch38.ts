@@ -38,7 +38,7 @@ function bench(fn: (i: number) => unknown, iters = 20_000): number {
 }
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -49,7 +49,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -191,7 +191,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Bounded 8-byte continuation loop preventing DoS integer overflow on crafted HPACK streams.",
       notes: "RFC 7541 §5.1 HTTP/2 HPACK & HTTP/3 QPACK arbitrary N-bit prefix integer codec.",
-      st_path: "corpus/ports/hpack-int.st",
+      st_path: "corpus/ports/hpack-int.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "hpack-int", workload: "RFC 7541 C.1.2 encode+decode 1337 with 5-bit prefix", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -241,7 +241,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex single-pass O(N) SQL-92 lexer handling '' string escapes, -- & /* */ comments, multi-char ops.",
       notes: "ANSI SQL lexical tokenizer classifying keywords, identifiers, strings, numbers, operators, and punctuation.",
-      st_path: "corpus/ports/sql-tokenizer.st",
+      st_path: "corpus/ports/sql-tokenizer.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "sql-tokenizer", workload: "lex 135B SELECT query with comments, '' escape, >=, !=", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -305,7 +305,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Explicit open/throttled statechart with formal invariants (0 <= count <= max_requests) and automatic window rollover.",
       notes: "Distributed Fixed-Window API Rate Limiter statechart with quota & rejection telemetry.",
-      st_path: "corpus/ports/fixed-window-limiter.st",
+      st_path: "corpus/ports/fixed-window-limiter.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "fixed-window-limiter", workload: "acquire(now_ms, 1) with automatic 60s window rollover", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -378,7 +378,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "O(1) pre-ranked prefix index with deterministic frequency + lexicographic tie-breaking and formal invariants.",
       notes: "Prefix Trie Autocomplete & Frequency-Ranked Top-K Suggestion Engine statechart.",
-      st_path: "corpus/ports/trie-autocomplete.st",
+      st_path: "corpus/ports/trie-autocomplete.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "trie-autocomplete", workload: "suggest('sta', topK=3) across 5 weighted indexed terms", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -430,7 +430,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex 5-field POSIX + @macro cron humanizer with Wave 7 O(1) switch dispatch for DOW/months.",
       notes: "Cron expression to human-readable English translator.",
-      st_path: "corpus/ports/cron-human.st",
+      st_path: "corpus/ports/cron-human.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "cron-human", workload: "translate '*/15 9-17 * * 1-5' to human English", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

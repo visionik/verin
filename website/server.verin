@@ -1,8 +1,8 @@
-/// Hardened Dual-Protocol HTTP/2 (RFC 9113 h2/h2c) + HTTP/1.1 Static Server for statescript.org!
-/// Written 100% in StateScript — serves `website/dist/` behind Cloudflare (TLS/ALPN or Tunnel):
+/// Hardened Dual-Protocol HTTP/2 (RFC 9113 h2/h2c) + HTTP/1.1 Static Server for verin-lang.org!
+/// Written 100% in Verin — serves `website/dist/` behind Cloudflare (TLS/ALPN or Tunnel):
 /// - Hierarchical statechart: `SiteHttpServer` auto-detects H2 vs H1 and delegates to `H2Session` / `H1Session`
 /// - Declarative `frame H2Frame` native codec + zero-alloc in-place `buf.extend`/`buf.consume`/`buf.clear`
-/// - Coalesced outgoing frame batching (1 `emit send` per TCP tick) + RFC 9113 flow-controlled DATA streaming
+/// - Coalesced outgoing frame batching (1 `emit send` per TCP packet) + RFC 9113 flow-controlled DATA streaming
 /// - Strict read-only `fs` capability policy (`caps(fs: "ro")`) + path-traversal defense (`403`)
 /// - Cloudflare-tuned `Cache-Control`, security headers, `/health`, and `verifyWasm` invariant proof!
 use ../examples/lib/http
@@ -15,10 +15,10 @@ const BAD_PATH_TOKENS = ["..", "\\", "\0", "%2e", "%2E"]
 const NOT_FOUND_HTML = <<<404
   <!doctype html>
   <html>
-    <head><title>404 — StateScript</title></head>
+    <head><title>404 | Verin</title></head>
     <body style="font-family:system-ui;padding:4rem;background:#fafaf8;color:#111">
-      <h1>404 — Page Not Found</h1>
-      <p><a href="/">Back to statescript.org</a></p>
+      <h1>404: Page Not Found</h1>
+      <p><a href="/">Back to verin-lang.org</a></p>
     </body>
   </html>
 404>>>
@@ -92,7 +92,7 @@ fn formatH1Response(resp: HttpResponse, keepAlive: bool): str {
     X-Content-Type-Options: nosniff
     X-Frame-Options: DENY
     Referrer-Policy: strict-origin-when-cross-origin
-    X-Powered-By: StateScript-H2
+    X-Powered-By: Verin-H2
     Connection: ${conn}
   http>>> | crlf(outBody)
 }
@@ -124,7 +124,7 @@ fn resolveStatic(method: str, target: str, proto: str): HttpResponse {
     { method: "GET" | "HEAD", target: "/health" } => HttpResponse {
       code: "200",
       type: "application/json; charset=utf-8",
-      body: "{\"ok\":true,\"site\":\"statescript.org\",\"protocol\":\"" + proto + "\",\"engine\":\"statescript-wasm\",\"sandbox\":\"fs:ro\"}",
+      body: "{\"ok\":true,\"site\":\"verin-lang.org\",\"protocol\":\"" + proto + "\",\"engine\":\"verin-wasm\",\"sandbox\":\"fs:ro\"}",
       isHead: method == "HEAD"
     }
     { method: "GET" | "HEAD", target: "/api/stats" } => HttpResponse {

@@ -1,17 +1,17 @@
-# Introduction to StateScript
+# Introduction to Verin
 
-**StateScript** is a small, self-contained programming language designed to replace the patchwork of tools teams usually glue together to build modern systems. Instead of combining a scripting language, a workflow engine, a sandbox, a systems language, and a formal verifier, StateScript gives you long-running reliability, strict security, mathematical verification, and native performance in one cohesive language, with zero third-party runtime dependencies.
+**Verin** is a small, self-contained programming language designed to replace the patchwork of tools teams usually glue together to build modern systems. Instead of combining a scripting language, a workflow engine, a sandbox, a systems language, and a formal verifier, Verin gives you long-running reliability, strict security, mathematical verification, and native performance in one cohesive language, with zero third-party runtime dependencies.
 
-StateScript is built for both humans and AI agents, with a practical expectation of how modern software is increasingly produced: **AI agents will write most StateScript code, while humans review, audit, govern, and verify it.** Every design choice reflects that split: compact, regular syntax that fits cleanly in an agent's context window, paired with explicit permissions, inspectable snapshots, clear state diagrams, and machine-checked safety guarantees so humans can trust what agents ship.
+Verin is built for both humans and AI agents, with a practical expectation of how modern software is increasingly produced: **AI agents will write most Verin code, while humans review, audit, govern, and verify it.** Every design choice reflects that split: compact, regular syntax that fits cleanly in an agent's context window, paired with explicit permissions, inspectable snapshots, clear state diagrams, and machine-checked safety guarantees so humans can trust what agents ship.
 
-From a single `.st` source file, StateScript compiles to three targets:
+From a single `.verin` source file, Verin compiles to three targets:
 - **WebAssembly (`.wasm`):** a tiny, portable, sandboxed binary format that runs safely anywhere a host embeds it.
 - **Native machine code (via LLVM):** standalone executables, C libraries, or Python extensions compiled straight to your CPU's instructions, like C or Rust, with no garbage-collector pauses.
 - **Formal verification models:** mathematical translations of your program (for tools like Lean 4, TLA+, and Z3) that let you prove safety properties instead of relying on unit tests alone.
 
 ```mermaid
 flowchart LR
-  src["program.st (Single Source)"] --> fe["Shared Frontend: Parser, Type & Capability Checker"]
+  src["program.verin (Single Source)"] --> fe["Shared Frontend: Parser, Type & Capability Checker"]
   fe --> mt["Compile-Time 'match target' & WAT Lowering"]
   mt --> wasm["Sandboxed .wasm Binary (Manifest, Fuel, JSON Snapshots, WASM SIMD)"]
   mt --> llvm["Native LLVM Machine Code (Full-LTO Exe / C / Python FFI, No GC)"]
@@ -26,7 +26,7 @@ Many real-world workflows (software deployments, customer onboarding, billing re
 
 Most durable workflow engines (such as Temporal) achieve this by **replaying** your code from line one every time a process wakes up, re-feeding past results from a history log. The catch is fragility: if you edit your code while a workflow is paused, replaying the old history against the new code can trigger non-determinism errors.
 
-StateScript avoids replay altogether by modeling workflows as **statecharts**: explicit, named states (`testing`, `review`, `deploying`) connected by clear transitions, timers, parallel branches, and built-in retry schedules. Because all active state lives in explicit variables rather than a hidden call stack, pausing a workflow simply saves a tiny, human-readable **JSON snapshot**. You can inspect live workflows safely through read-only **`view`s**, upgrade in-flight workflows cleanly using explicit version migration rules (`migrate from vN`), and wrap multi-step work in **`transact`** blocks with **`unwind`** cleanup hooks so that if step three fails, both your local state and earlier external side effects (like a cloud resource you just created) are rolled back automatically.
+Verin avoids replay altogether by modeling workflows as **statecharts**: explicit, named states (`testing`, `review`, `deploying`) connected by clear transitions, timers, parallel branches, and built-in retry schedules. Because all active state lives in explicit variables rather than a hidden call stack, pausing a workflow simply saves a tiny, human-readable **JSON snapshot**. You can inspect live workflows safely through read-only **`view`s**, upgrade in-flight workflows cleanly using explicit version migration rules (`migrate from vN`), and wrap multi-step work in **`transact`** blocks with **`unwind`** cleanup hooks so that if step three fails, both your local state and earlier external side effects (like a cloud resource you just created) are rolled back automatically.
 
 ```mermaid
 stateDiagram-v2
@@ -48,11 +48,11 @@ stateDiagram-v2
 
 ## 2. Security You Can Inspect Before Running the Program ("Capability Security")
 
-In most languages, any piece of code (or any library it imports) automatically inherits the full permissions of the process running it. StateScript uses **capability security**: by default, a program can perform pure computation and nothing else. If it needs to read files, call an HTTP API, run a shell command, or access low-level memory, it must explicitly declare those permissions (`use fs`, `use web`, `use sh`) at the top of the file.
+In most languages, any piece of code (or any library it imports) automatically inherits the full permissions of the process running it. Verin uses **capability security**: by default, a program can perform pure computation and nothing else. If it needs to read files, call an HTTP API, run a shell command, or access low-level memory, it must explicitly declare those permissions (`use fs`, `use web`, `use sh`) at the top of the file.
 
 The compiler embeds that permission list directly into the compiled `.wasm` binary as an inspectable manifest. Before running a single instruction, the host application can see exactly what the module asks for and refuse to load it if anything is unauthorized. Inside the program itself, **`policy`** and **`under`** blocks let you restrict permissions and resource limits (such as execution "fuel" for a hard cap on compute steps, API call counts, or read-only filesystem access) for any sub-task. Restrictions are strictly **monotonic**: nested code can tighten its own limits further, never widen them.
 
-StateScript pairs this with practical built-in guardrails: shell commands pass interpolated variables safely as separate arguments (preventing command injection), HTTP requests block access to internal private networks by default (preventing SSRF attacks), secrets are marked and automatically scrubbed from logs and snapshots, and every loop is statically bounded so a program can never hang in an accidental infinite loop. Together, these properties make StateScript unusually well-suited for safely executing **AI-agent-generated code** and automated operational scripts.
+Verin pairs this with practical built-in guardrails: shell commands pass interpolated variables safely as separate arguments (preventing command injection), HTTP requests block access to internal private networks by default (preventing SSRF attacks), secrets are marked and automatically scrubbed from logs and snapshots, and every loop is statically bounded so a program can never hang in an accidental infinite loop. Together, these properties make Verin unusually well-suited for safely executing **AI-agent-generated code** and automated operational scripts.
 
 ```mermaid
 flowchart TD
@@ -69,7 +69,7 @@ flowchart TD
 
 High-level scripting and workflow languages are easy to write, while systems languages like C and Rust are fast largely because they give you tight control over memory layout, at the cost of manual memory management or Rust's strict borrow checker.
 
-StateScript bridges that gap with one simple ownership rule: **temporary data created inside a single step is fast and mutable in place, while long-lived workflow state is automatically protected for rollback and snapshots**. There are no raw pointers and no borrow-checker annotations. You can start with concise, high-level scripting and **data pipelines** (using the pipe operator `|` to pass the output of one step directly into the next from left to right, much like Unix shell pipes), and wherever speed matters, switch hot data to packed **`struct`s**, compact **`enum`s**, contiguous **typed arrays** (`u8[]`, `i32[]`, `f64[]`), **zero-copy string slices** (referencing part of an existing string without copying its bytes), or forward byte **`Cursor`s**. Even long-lived workflow arrays (`var buckets: u8[] = u8[N]`) support direct in-place updates while still rolling back cleanly on failed transactions and serializing into JSON snapshots.
+Verin bridges that gap with one simple ownership rule: **temporary data created inside a single step is fast and mutable in place, while long-lived workflow state is automatically protected for rollback and snapshots**. There are no raw pointers and no borrow-checker annotations. You can start with concise, high-level scripting and **data pipelines** (using the pipe operator `|` to pass the output of one step directly into the next from left to right, much like Unix shell pipes), and wherever speed matters, switch hot data to packed **`struct`s**, compact **`enum`s**, contiguous **typed arrays** (`u8[]`, `i32[]`, `f64[]`), **zero-copy string slices** (referencing part of an existing string without copying its bytes), or forward byte **`Cursor`s**. Even long-lived workflow arrays (`var buckets: u8[] = u8[N]`) support direct in-place updates while still rolling back cleanly on failed transactions and serializing into JSON snapshots.
 
 ```mermaid
 flowchart LR
@@ -83,7 +83,7 @@ flowchart LR
   dvar -- "Read-Only Access in Pure Views" --> vw["view queries (Compile-Time Purity Enforced)"]
 ```
 
-To verify this isn't just theory, we ported **208 real-world open-source libraries** into StateScript and benchmarked them against their original implementations. On its native LLVM backend, StateScript **beats Node.js/V8 on 147 of 208 libraries** (averaging **2.69× faster**, and up to **139.9×**), and beats V8 on **all 12 of 12** systems libraries upgraded with its high-performance primitives, hitting **43.9 million ops/sec** on error-correcting codes and **29.4 million ops/sec** on counting Bloom filters.
+To verify this isn't just theory, we ported **208 real-world open-source libraries** into Verin and benchmarked them against their original implementations. On its native LLVM backend, Verin **beats Node.js/V8 on 147 of 208 libraries** (averaging **2.69× faster**, and up to **139.9×**), and beats V8 on **all 12 of 12** systems libraries upgraded with its high-performance primitives, hitting **43.9 million ops/sec** on error-correcting codes and **29.4 million ops/sec** on counting Bloom filters.
 
 ---
 
@@ -91,18 +91,18 @@ To verify this isn't just theory, we ported **208 real-world open-source librari
 
 Eventually, systems programmers hit rare inner loops where they want platform-specific optimizations or **SIMD** (Single Instruction, Multiple Data: CPU instructions that process 16 bytes or multiple numbers at once). In C or Rust, this usually leads to tangled `#ifdef` conditionals that are hard to read and easy to break on other platforms.
 
-StateScript introduces a compile-time **`match target`** construct. You can write specialized branches for WebAssembly SIMD, x86-64, ARM64, or specific operating systems, and the compiler selects the matching branch *at build time*, stripping out the unused branches completely so there is **zero runtime overhead**. Crucially, the compiler statically requires a portable fallback branch (`_`), guaranteeing your code always runs on every platform and giving formal verification tools a clean, portable definition to prove.
+Verin introduces a compile-time **`match target`** construct. You can write specialized branches for WebAssembly SIMD, x86-64, ARM64, or specific operating systems, and the compiler selects the matching branch *at build time*, stripping out the unused branches completely so there is **zero runtime overhead**. Crucially, the compiler statically requires a portable fallback branch (`_`), guaranteeing your code always runs on every platform and giving formal verification tools a clean, portable definition to prove.
 
-For rare low-level compute kernels, StateScript also provides **two-tier inline WebAssembly**:
+For rare low-level compute kernels, Verin also provides **two-tier inline WebAssembly**:
 1. **Safe `wasm { ... }` blocks** let you write pure register math and `v128` SIMD instructions directly in WebAssembly text format (WAT). They require no special permissions, automatically meter loop fuel, and forbid raw memory access.
 2. **`unsafe wasm { ... }` blocks** unlock direct buffer-level SIMD memory operations (such as scanning 16 bytes per cycle), but require an explicit `use unsafe.wasm` permission that gets stamped into the binary manifest and is denied by hosts unless explicitly enabled.
 
-Uniquely, StateScript includes its own zero-dependency WAT translator that compiles those same inline blocks to **both WebAssembly SIMD and native LLVM vector instructions**, so you write a SIMD kernel once and get native speed on both targets.
+Uniquely, Verin includes its own zero-dependency WAT translator that compiles those same inline blocks to **both WebAssembly SIMD and native LLVM vector instructions**, so you write a SIMD kernel once and get native speed on both targets.
 
 ```mermaid
 flowchart TD
   mt["match target (Pruned at Compile Time, 0 Runtime Cost)"] --> arm1["wasm.simd | llvm => unsafe wasm (v128 SIMD Kernel)"]
-  mt --> arm2["_ => Portable StateScript Fallback (Mandatory)"]
+  mt --> arm2["_ => Portable Verin Fallback (Mandatory)"]
   arm1 --> wsimd["WebAssembly Binary (WASM v128 SIMD + Manifest: unsafe.wasm)"]
   arm1 --> lsimd["LLVM Native IR (16x i8 / 4x i32 Hardware Vectors)"]
   arm2 --> formal["Lean 4 / TLA+ / Z3 Formal Models (Always Verify Portable Arm)"]
@@ -113,32 +113,32 @@ flowchart TD
 
 ## 5. Built-In Networking Protocols, Parsers, and Mathematical Verification
 
-Because modern software spends much of its time talking over networks and parsing data, StateScript treats protocols and streaming as first-class citizens rather than bolt-on libraries:
+Because modern software spends much of its time talking over networks and parsing data, Verin treats protocols and streaming as first-class citizens rather than bolt-on libraries:
 - **Sans-I/O protocols** let you define network protocol logic cleanly separated from sockets and timers, making protocols deterministic and trivial to test.
 - **Declarative binary `frame` codecs** and **text `grammar` parsers** (supporting standard RFC ABNF/EBNF rules) automatically handle messy real-world networking issues like TCP packets arriving split into tiny, arbitrary chunks.
 - **Pull-based streams** only read as much data as downstream steps actually ask for, so piping a huge file through a filter and taking the first three matches immediately stops reading and closes the underlying OS file handle.
 
-When correctness is critical, you can write rules directly inside your program: **invariants** (conditions that must *always* be true, such as "never deploy without approval") and **liveness properties** (conditions that must *eventually* happen, such as "every run reaches done, aborted, or timed out"). Running `statescript verify` performs **exhaustive model checking**, systematically exploring every reachable state and event interleaving of the exact `.wasm` binary you plan to ship, and gives you the shortest step-by-step trace if it finds a bug. For even stronger guarantees, the same file exports 1:1 to **Lean 4**, **TLA+**, and **Z3**.
+When correctness is critical, you can write rules directly inside your program: **invariants** (conditions that must *always* be true, such as "never deploy without approval") and **liveness properties** (conditions that must *eventually* happen, such as "every run reaches done, aborted, or timed out"). Running `verin verify` performs **exhaustive model checking**, systematically exploring every reachable state and event interleaving of the exact `.wasm` binary you plan to ship, and gives you the shortest step-by-step trace if it finds a bug. For even stronger guarantees, the same file exports 1:1 to **Lean 4**, **TLA+**, and **Z3**.
 
 ```mermaid
 flowchart LR
   wire["Fragmented TCP / File Bytes"] --> codec["Binary 'frame' or RFC 'grammar' Decoder"]
   codec --> proto["Sans-I/O Protocol Statechart"]
   proto --> pull["Pull-Based Stream (take(3) Closes OS FD Immediately)"]
-  proto -. "Exact Same .wasm Binary" .-> verify["statescript verify (BFS Safety & Liveness + Lean 4 / TLA+ / Z3)"]
+  proto -. "Exact Same .wasm Binary" .-> verify["verin verify (BFS Safety & Liveness + Lean 4 / TLA+ / Z3)"]
 ```
 
 ---
 
 ## 6. Designed for Agents Writing Code and Humans Auditing It
 
-Because StateScript assumes AI agents will write the majority of the code while humans inspect and operate it, its syntax is intentionally compact, regular, and low-ceremony. Operations follow a predictable dot hierarchy (`s.trim.start()`, `s.parse.i64()`, `a.wrap.mul(b)`), data transformations flow left-to-right through `|` pipelines (with `.` referring to the current item in the pipe), and raw text blocks avoid nested escaping headaches. Across the 208-library benchmark corpus, StateScript implementations consistently use **fewer lines of code and lower control-flow complexity** than the original JavaScript, TypeScript, C, or Rust code, while often eliminating real upstream edge-case bugs along the way.
+Because Verin assumes AI agents will write the majority of the code while humans inspect and operate it, its syntax is intentionally compact, regular, and low-ceremony. Operations follow a predictable dot hierarchy (`s.trim.start()`, `s.parse.i64()`, `a.wrap.mul(b)`), data transformations flow left-to-right through `|` pipelines (with `.` referring to the current item in the pipe), and raw text blocks avoid nested escaping headaches. Across the 208-library benchmark corpus, Verin implementations consistently use **fewer lines of code and lower control-flow complexity** than the original JavaScript, TypeScript, C, or Rust code, while often eliminating real upstream edge-case bugs along the way.
 
-Everything ships in one lightweight, zero-dependency toolchain: compiler, deterministic code formatter (`statescript fmt`), documentation generator with automatic statechart and packet diagrams (`statescript doc`), inline virtual-clock testing, a randomized simulation fuzzer (`statescript sim`), and a compact `<1,500`-token language primer (`statescript skill`) built specifically so AI agents can learn the language accurately in a single prompt.
+Everything ships in one lightweight, zero-dependency toolchain: compiler, deterministic code formatter (`verin fmt`), documentation generator with automatic statechart and packet diagrams (`verin doc`), inline virtual-clock testing, a randomized simulation fuzzer (`verin sim`), and a compact `<1,500`-token language primer (`verin skill`) built specifically so AI agents can learn the language accurately in a single prompt.
 
 ```mermaid
 flowchart LR
-  skill["statescript skill (Sub-1,500-Token Primer)"] --> agent["AI Agent Writes Compact .st Program"]
+  skill["verin skill (Sub-1,500-Token Primer)"] --> agent["AI Agent Writes Compact .st Program"]
   agent --> check["Automated Checks: fmt, Type & Capability Check, verify"]
   check --> review["Human Audits Short Diff, Manifest, & Auto-Generated Diagrams"]
   review --> ship["Ship Sandboxed .wasm or Native LLVM Binary"]
@@ -148,12 +148,12 @@ flowchart LR
 
 ## Short Code Examples
 
-Every snippet below is valid, compilable StateScript demonstrating one of the sections above.
+Every snippet below is valid, compilable Verin demonstrating one of the sections above.
 
 ### Example 1: Durable Statechart, Transactional Rollback, & Formal Verification
 Pauses cleanly at `review` as a JSON snapshot, rolls back external reservations with `unwind` if deployment fails, and proves both safety (`invariant`) and termination (`eventually`) on the compiled `.wasm` binary:
 
-```st
+```verin
 // Explicit capability manifest: this workflow may touch fs, shell, and HTTP.
 use fs, sh, web
 
@@ -164,7 +164,7 @@ input sha: str                    // Immutable input supplied when the run start
 var approved: bool = false        // Durable state variable (saved in JSON snapshots)
 view canShip: bool = approved     // Read-only query callers can inspect at any time
 
-// Formal properties checked exhaustively by `statescript verify`:
+// Formal properties checked exhaustively by `verin verify`:
 invariant !(inState(deploying) && !canShip)
 eventually inState(done) || inState(aborted) || inState(timedOut)
 
@@ -210,7 +210,7 @@ final state timedOut
 ### Example 2: Capability Security & Monotonic Policies for AI Agents
 Declares `use fs` in the binary manifest, then narrows permissions inside `under audit` to **read-only** with strict compute fuel, call, and time caps. It uses the pipe operator (`|`) to filter and summarize files without dumping raw file contents into an LLM's context window:
 
-```st
+```verin
 // Declare filesystem access up front (baked into the .wasm manifest).
 use fs
 
@@ -232,7 +232,7 @@ return under audit {
 ### Example 3: Native-Speed Systems Primitives & Durable Typed Arrays
 Uses a contiguous `u8[]` durable array for C-speed `O(1)` updates, bitwise pipes (`|`) for zero-parenthesis hashing, automatic Copy-on-Write rollback inside `transact`, and read-only `view` queries, all with zero raw pointers and zero borrow checker:
 
-```st
+```verin
 input size: i32 = 1024
 var buckets: u8[] = u8[size]      // Contiguous durable byte array (in-place & snapshotable)
 
@@ -275,7 +275,7 @@ state ready {
 ### Example 4: Zero-Overhead `match target` & Two-Tier Inline `wasm` / `unsafe wasm`
 Shows both tiers of inline WebAssembly: **Tier 1** safe register math (no capability needed) and **Tier 2** capability-gated 16-byte SIMD byte search inside a compile-time `match target` with a mandatory portable `_` fallback, compiling to **both** WebAssembly SIMD and native LLVM vector instructions:
 
-```st
+```verin
 // Required ONLY for Tier 2 `unsafe wasm`; hosts deny this capability by default.
 use unsafe.wasm
 
@@ -381,7 +381,7 @@ final state done
 ### Example 5: Declarative Binary `frame` Codec & Early-Closing Pull Stream
 Defines a length-prefixed binary packet layout declaratively and pipes raw bytes from a file stream directly through `stream.decode(Packet)`. It reassembles packets even across arbitrary chunk boundaries, filters to `kind == 4`, and immediately stops and closes the OS file descriptor once 3 matching payloads are read:
 
-```st
+```verin
 use fs, stream
 
 // Declarative binary wire format: 4-bit version, 4-bit kind, big-endian u16 length,
@@ -403,9 +403,9 @@ return fs.read.stream("capture.bin")
 ```
 
 ### Example 6: Clean, Compact Data & String Processing
-Demonstrates StateScript's predictable dot-modifier hierarchy (`s.trim()`, `s.parse.i64()`), lazy zero-allocation splitting (`raw.split(",")`), explicit optional handling (`v != null`), and zero-boilerplate one-shot scripting (no `state` block needed when a script doesn't need to pause):
+Demonstrates Verin's predictable dot-modifier hierarchy (`s.trim()`, `s.parse.i64()`), lazy zero-allocation splitting (`raw.split(",")`), explicit optional handling (`v != null`), and zero-boilerplate one-shot scripting (no `state` block needed when a script doesn't need to pause):
 
-```st
+```verin
 input raw: str                    // Input string passed when invoking this script
 
 fn sum_csv_ints(text: str): i64 {

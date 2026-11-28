@@ -1,12 +1,12 @@
 import { parse } from "./parser.ts";
 
 /**
- * Canonical zero-dependency formatter for StateScript (`statescript fmt`).
+ * Canonical zero-dependency formatter for Verin (`verin fmt`).
  * - Normalizes indentation to 2 spaces based on `{}`/`()`/`[]` nesting + pipe continuations.
  * - Preserves `<<<tag ... tag>>>` / `<<<$tag ... tag>>>` raw blocks and comments verbatim.
  * - Idempotent (`format(format(s)) === format(s)`) and parse-verified before returning.
  */
-export function formatStateScript(source: string): string {
+export function formatVerin(source: string): string {
   // Verify input parses cleanly first so we never silently mangle broken syntax
   parse(source);
 
@@ -108,3 +108,6 @@ export function formatStateScript(source: string): string {
   parse(formatted);
   return formatted;
 }
+
+/** @deprecated Use `formatVerin` instead. */
+export const formatStateScript = formatVerin;

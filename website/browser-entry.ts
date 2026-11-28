@@ -1,4 +1,4 @@
-// Browser entrypoint for StateScript Playground: 100% client-side compile, run, verify, diagram, format, formal export!
+// Browser entrypoint for Verin Playground: 100% client-side compile, run, verify, diagram, format, formal export!
 import "./shims/browser-init.js";
 import { parse } from "./parser.js";
 import { resolveProgramImports } from "./modules.js";
@@ -7,7 +7,7 @@ import { emitWasm } from "./wasm-emit.js";
 import { createLiveMachine, readManifest } from "./host.js";
 import { verifyWasm, emitSmtLib } from "./verify.js";
 import { toMermaid } from "./diagram.js";
-import { formatStateScript } from "./fmt.js";
+import { formatVerin } from "./fmt.js";
 import { emitLean4, emitTlaPlus } from "./formal-emit.js";
 import { runInlineTests } from "./test-runner.js";
 import { resetVirtualFs, listVirtualFiles } from "./shims/node-fs.js";
@@ -126,4 +126,4 @@ export function formalExportsInBrowser(compiled: ReturnType<typeof compileInBrow
   };
 }
 
-export { formatStateScript, listVirtualFiles, resetVirtualFs };
+export { formatVerin, formatVerin as formatStateScript, listVirtualFiles, resetVirtualFs };

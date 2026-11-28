@@ -29,7 +29,7 @@ function bench(fn: (i: number) => void, iters: number, warmup = 300): number {
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(PORTS, `${slug}.st`), "utf8");
+  const src = readFileSync(join(PORTS, `${slug}.verin`), "utf8");
   const { wasm, checked } = compile(src, { baseDir: PORTS, mode });
   const live = createLiveMachine(wasm, inputs, {
     mode,
@@ -55,7 +55,7 @@ static double now_ns(void) {
 `;
 
 function runNativeBench(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(PORTS, `${slug}.st`), "utf8");
+  const src = readFileSync(join(PORTS, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: PORTS });
   const exe = join(NATIVE_DIR, `${slug}_bench`);
   buildNativeBinary(checked, {

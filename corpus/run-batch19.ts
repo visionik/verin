@@ -43,7 +43,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -54,7 +54,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -172,7 +172,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass HTML named + decimal + hex entity decoder/encoder with O(1) clean-text bailout.",
       notes: "HTML named & numeric entity decoder / encoder.",
-      st_path: "corpus/ports/he-entities.st",
+      st_path: "corpus/ports/he-entities.verin",
       og_path: "corpus/og-sources/he-entities/he.js",
     });
     recordBenchmark(db, { slug: "he-entities", workload: "decode 7 named+numeric entities", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -227,7 +227,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure integer relative timestamp formatter with zero JS Date/Intl overhead and small-int prehashed string cache.",
       notes: "Human-readable relative timestamp formatter.",
-      st_path: "corpus/ports/timeago-human.st",
+      st_path: "corpus/ports/timeago-human.verin",
       og_path: "corpus/og-sources/timeago-human/date.js",
     });
     recordBenchmark(db, { slug: "timeago-human", workload: "format(18000s -> '5 hours ago')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -283,7 +283,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Rejects octal leading-zero octets & >255 inputs while coalescing adjacent IPv4 CIDRs into minimal aligned supernets.",
       notes: "IPv4 CIDR block aggregator & minimal supernet merger.",
-      st_path: "corpus/ports/cidr-merge.st",
+      st_path: "corpus/ports/cidr-merge.verin",
       og_path: "spec:silverwind/cidr-tools",
     });
     recordBenchmark(db, { slug: "cidr-merge", workload: "merge 5 IPv4 CIDRs -> 2 supernets", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -341,7 +341,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict RFC 7638 canonical key ordering for EC/RSA/OKP/oct JWKs with native zero-dep SHA-256.",
       notes: "RFC 7638 JSON Web Key (JWK) thumbprint calculator.",
-      st_path: "corpus/ports/jwk-thumbprint.st",
+      st_path: "corpus/ports/jwk-thumbprint.verin",
       og_path: "spec:rfc7638/jwk",
     });
     recordBenchmark(db, { slug: "jwk-thumbprint", workload: "RFC 7638 EC P-256 thumbprint", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -401,7 +401,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp SemVer 2.0 release bumper (major/minor/patch/premajor/preminor/prepatch/prerelease) immune to SemVer ReDoS.",
       notes: "SemVer 2.0 version incrementer.",
-      st_path: "corpus/ports/semver-inc.st",
+      st_path: "corpus/ports/semver-inc.verin",
       og_path: "corpus/og-sources/semver-lite/semver.js",
     });
     recordBenchmark(db, { slug: "semver-inc", workload: "inc('1.4.2-beta.3', prerelease)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

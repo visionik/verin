@@ -27,7 +27,7 @@ import {
   generateTypeScriptBindings,
   generateNativeBindings,
   getAgentPrimer,
-  formatStateScript,
+  formatVerin,
   startPlaygroundServer,
   type EmitWasmOptions,
   type ExecutionMode,
@@ -44,23 +44,23 @@ function usage(): never {
   console.error(
     [
       "Usage:",
-      "  statescript run <file.st> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [mode flags]",
-      "  statescript serve <file.st> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
-      "  statescript bindgen <file.st|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
-      "  statescript check <file.st> [--json]",
-      "  statescript fmt <file.st> [--write|-w] [--check]",
-      "  statescript skill",
-      "  statescript compile <file.st> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
-      "  statescript verify <file.st> [--depth 12] [--max-states 1500]",
-      "  statescript export <file.st> --format lean|tla|smt",
-      "  statescript diagram <file.st>",
-      "  statescript doc <file.st>",
-      "  statescript test <file.st> [--doc]",
-      "  statescript inspect <file.wasm>",
-      "  statescript sim <file.st> [--seed 42] [--steps 500]",
-      "  statescript flow <file.st> [--send node:event[:arg1,arg2]]",
-      "  statescript playground [--port 4173] [--host 127.0.0.1]",
-      "  statescript lsp",
+      "  verin run <file.verin> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [mode flags]",
+      "  verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
+      "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
+      "  verin check <file.verin> [--json]",
+      "  verin fmt <file.verin> [--write|-w] [--check]",
+      "  verin skill",
+      "  verin compile <file.verin> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  verin verify <file.verin> [--depth 12] [--max-states 1500]",
+      "  verin export <file.verin> --format lean|tla|smt",
+      "  verin diagram <file.verin>",
+      "  verin doc <file.verin>",
+      "  verin test <file.verin> [--doc]",
+      "  verin inspect <file.wasm>",
+      "  verin sim <file.verin> [--seed 42] [--steps 500]",
+      "  verin flow <file.verin> [--send node:event[:arg1,arg2]]",
+      "  verin playground [--port 4173] [--host 127.0.0.1]",
+      "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
       "  --mode safe|fast|raw       Preset: safe (default), fast (fuel=loops, lazy snapshots), or raw (zero fuel/invariants/journal + raw exports)",
@@ -96,7 +96,7 @@ if (cmd === "lsp") {
     if (args[i] === "--host" && args[i + 1]) host = args[++i];
   }
   startPlaygroundServer({ port, host, baseDir: process.cwd() }).then((handle) => {
-    console.log(`StateScript Playground listening at ${handle.url}`);
+    console.log(`Verin Playground listening at ${handle.url}`);
     console.log("Press Ctrl+C to stop.");
     const shutdown = () => {
       handle.close().then(() => process.exit(0));
@@ -204,7 +204,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         onLog: (m) => console.error(m),
       }).then((handle) => {
         console.log(
-          `StateScript Flow TCP server '${handle.flowName}' listening on ${handle.host}:${handle.port} (${file})`,
+          `Verin Flow TCP server '${handle.flowName}' listening on ${handle.host}:${handle.port} (${file})`,
         );
         const shutdown = () => {
           handle.close().then(() => process.exit(0));
@@ -241,8 +241,10 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       let http2Sloc = 0;
       for (const imp of rawProg.imports ?? []) {
         const spec = imp.specifier;
-        const modPath = resolve(baseDir, spec.endsWith(".st") ? spec : `${spec}.st`);
-        if (existsSync(modPath)) {
+        const hasExt = spec.endsWith(".verin") || spec.endsWith(".st");
+        const candidates = hasExt ? [resolve(baseDir, spec)] : [resolve(baseDir, `${spec}.verin`), resolve(baseDir, `${spec}.st`)];
+        const modPath = candidates.find((p) => existsSync(p));
+        if (modPath) {
           const mSloc = countSloc(readFileSync(modPath, "utf8"));
           importedSloc += mSloc;
           if (spec.includes("http2")) http2Sloc = mSloc;
@@ -335,10 +337,10 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       : compile(readFileSync(file, "utf8"), { baseDir }).wasm;
     const inlineWasm = rest.includes("--inline") || !isWasm;
     const runtimeIdx = rest.indexOf("--runtime");
-    const runtimeImport = runtimeIdx >= 0 ? rest[runtimeIdx + 1] : "statescript";
+    const runtimeImport = runtimeIdx >= 0 ? rest[runtimeIdx + 1] : "verin";
     const ts = generateTypeScriptBindings(wasm, {
       name,
-      wasmFile: isWasm ? `./${basename(file)}` : `./${basename(file).replace(/\.st$/, ".wasm")}`,
+      wasmFile: isWasm ? `./${basename(file)}` : `./${basename(file).replace(/\.(?:verin|st)$/, ".wasm")}`,
       inlineWasm,
       runtimeImport,
     });
@@ -384,10 +386,10 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     }
   } else if (cmd === "fmt") {
     const src = readFileSync(file, "utf8");
-    const formatted = formatStateScript(src);
+    const formatted = formatVerin(src);
     if (rest.includes("--check")) {
       if (formatted !== src) {
-        console.error(`${file} is not formatted (run: statescript fmt ${file} --write)`);
+        console.error(`${file} is not formatted (run: verin fmt ${file} --write)`);
         process.exit(1);
       }
     } else if (rest.includes("--write") || rest.includes("-w")) {
@@ -418,7 +420,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const target = targetIdx >= 0 ? rest[targetIdx + 1] : "wasm";
     const outIdx = rest.indexOf("-o");
     const defaultExt = target === "llvm" ? ".ll" : target === "native" ? ".so" : ".wasm";
-    const outPath = outIdx >= 0 ? rest[outIdx + 1] : file.replace(/\.st$/, defaultExt);
+    const outPath = outIdx >= 0 ? rest[outIdx + 1] : file.replace(/\.(?:verin|st)$/, defaultExt);
     const hdrIdx = rest.indexOf("--emit-header");
     const headerOutPath = hdrIdx >= 0 ? rest[hdrIdx + 1] : undefined;
     const leanIdx = rest.indexOf("--emit-lean");

@@ -1,5 +1,5 @@
-# StateScript Agent Primer (~1000 tokens)
-`.st` compiles to sandboxed `.wasm`. Validate in 5ms: `statescript check <file.st> --json`.
+# Verin Agent Primer (~1000 tokens)
+`.verin` compiles to sandboxed `.wasm`. Validate in 5ms: `verin check <file.verin> --json`.
 
 ## 5 Laws & Semantics
 1. `{...}` = code/decl blocks & JSON records (`{a: 1}`), NEVER directive config.
@@ -50,13 +50,13 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 - **Concurrency & Match:** `parallel { a = e1; b = e2 }`, `race { ... }`, `match xs { [] => ...; [h, ...t] -> s }` (race-free).
 
 ## 3 Canonical Examples
-```statescript
+```verin
 // 1. Level-1 Agent Script
 use fs
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
 return under audit { fs.glob("src/**/*.ts") | map(fs.read) | where(.lines > 100) | select("path", "lines") | take(5) }
 ```
-```statescript
+```verin
 // 2. Verified Durable Statechart
 use fs, sh, web
 policy ciRetry = retry(after: 5s, backoff: 2x, cap: 30s, jitter: 20%, max: 3)
@@ -76,7 +76,7 @@ state deploying {
 final state done
 final state aborted
 ```
-```statescript
+```verin
 // 3. Composed Machine (trait/has, contract, view)
 trait Cancellable { on cancel(why) -> cancelled(why); final state cancelled(why) }
 contract Gateway { accepts charge(n: int); emits paid(n: int); view ok: bool }

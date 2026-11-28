@@ -13,7 +13,7 @@ import {
 const PORTS_DIR = join(process.cwd(), "ports");
 
 function loadPort(name: string) {
-  const src = readFileSync(join(PORTS_DIR, `${name}.st`), "utf8");
+  const src = readFileSync(join(PORTS_DIR, `${name}.verin`), "utf8");
   return compile(src, { baseDir: PORTS_DIR });
 }
 

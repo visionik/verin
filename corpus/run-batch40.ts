@@ -38,7 +38,7 @@ function bench(fn: () => unknown, iters = 20_000): number {
 }
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -49,7 +49,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -214,7 +214,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Wave 9 hardware math.imul / math.rotl / math.uadd — compiles to native imul+rol+add with bit-exact x86_32 MurmurHash3 parity.",
       notes: "Austin Appleby MurmurHash3 x86_32 non-cryptographic hash function.",
-      st_path: "corpus/ports/murmurhash3-32.st",
+      st_path: "corpus/ports/murmurhash3-32.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "murmurhash3-32", workload: "MurmurHash3_x86_32 43B pangram", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -265,7 +265,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Wave 9 hardware 32-bit math.imul FNV-1a prime multiplication (zero IEEE-754 precision loss).",
       notes: "Fowler-Noll-Vo FNV-1a 32-bit hash + 8-hex formatter.",
-      st_path: "corpus/ports/fnv1a-hash.st",
+      st_path: "corpus/ports/fnv1a-hash.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "fnv1a-hash", workload: "FNV-1a 32-bit hash of 43B pangram", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -316,7 +316,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Exact Winkler prefix-weighted similarity matching classic MARTHA/MARHTA and DIXON/DICKSONX benchmarks.",
       notes: "Jaro-Winkler string similarity distance metric [0.0, 1.0].",
-      st_path: "corpus/ports/jaro-winkler.st",
+      st_path: "corpus/ports/jaro-winkler.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "jaro-winkler", workload: "Jaro-Winkler similarity('DIXON', 'DICKSONX')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -368,7 +368,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict O(N+M) KMP LPS failure-table substring matcher with overlapping-match support.",
       notes: "Knuth-Morris-Pratt exact substring search returning all match offsets.",
-      st_path: "corpus/ports/kmp-search.st",
+      st_path: "corpus/ports/kmp-search.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "kmp-search", workload: "KMP find_all('ABABCABAB') in 28B periodic string", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -422,7 +422,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Verified standard check vectors: SMBus 0x07 ('123456789'->0xF4) and Dallas/Maxim 1-Wire 0x8C (->0xA1).",
       notes: "SMBus & Dallas/Maxim 1-Wire CRC-8 IoT/embedded checksum codec.",
-      st_path: "corpus/ports/crc8-smbus.st",
+      st_path: "corpus/ports/crc8-smbus.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "crc8-smbus", workload: "CRC-8 SMBus (poly 0x07) over 40B telemetry frame", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

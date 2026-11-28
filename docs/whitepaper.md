@@ -1,6 +1,6 @@
-# StateScript: One Small Language for Durable Workflows, AI Agents, and Verifiable Systems
+# Verin: One Small Language for Durable Workflows, AI Agents, and Verifiable Systems
 
-> **Individually, many tools have pieces of this story: Go has great concurrency, Python has quick scripts, Temporal has durable workflows, Rust has safety, and Lean 4 has formal proofs. StateScript's unfair advantage is that all ten pillars live in one tiny, cohesive language that compiles to a single sandboxed `.wasm` binary.**
+> **Individually, many tools have pieces of this story: Go has great concurrency, Python has quick scripts, Temporal has durable workflows, Rust has safety, and Lean 4 has formal proofs. Verin's unfair advantage is that all ten pillars live in one tiny, cohesive language that compiles to a single sandboxed `.wasm` binary.**
 
 ---
 
@@ -8,7 +8,7 @@
 
 Today's software teams glue together five completely different worlds just to ship everyday automation, AI agents, and backend services: fragile shell scripts, ad-hoc Python or TypeScript glue, heavyweight workflow servers, hand-rolled network parsers, and external container sandboxes. Every seam between those tools leaks bugs, security holes, operational overhead, and wasted AI budget.
 
-**StateScript** replaces that patchwork with **one small, readable language** designed for both humans and AI agents. Every StateScript file compiles directly into a standalone **WebAssembly (`.wasm`)** binary, a tiny, portable program format originally built for web browsers that runs almost anywhere in microseconds inside a **sandbox** (a locked virtual cage that blocks access to files, networks, and commands unless you explicitly hand it permission).
+**Verin** replaces that patchwork with **one small, readable language** designed for both humans and AI agents. Every Verin file compiles directly into a standalone **WebAssembly (`.wasm`)** binary, a tiny, portable program format originally built for web browsers that runs almost anywhere in microseconds inside a **sandbox** (a locked virtual cage that blocks access to files, networks, and commands unless you explicitly hand it permission).
 
 Here is what you get in one 20-30 KB file:
 
@@ -19,7 +19,7 @@ Here is what you get in one 20-30 KB file:
 
 ```mermaid
 flowchart LR
-  SRC["Single .st Source File"] --> COMP["StateScript Compiler"]
+  SRC["Single .st Source File"] --> COMP["Verin Compiler"]
   COMP --> WASM["Tiny Sandboxed .wasm Binary"]
   COMP --> VER["Automated Checker + Lean 4 / TLA+ / Z3"]
   COMP --> DOC["Auto-Generated Docs + Diagrams + TS Bindings"]
@@ -30,9 +30,9 @@ flowchart LR
 
 ---
 
-## The Problems StateScript Solves
+## The Problems Verin Solves
 
-Before diving into how StateScript works, it helps to recognize the four recurring pain points that push engineering teams into duct-taped architectures today.
+Before diving into how Verin works, it helps to recognize the four recurring pain points that push engineering teams into duct-taped architectures today.
 
 ### 1. The Glue-Code Tax
 A "simple" automation job almost always starts as a 20-line Bash script. Next week it needs structured JSON parsing (add Python or `jq`). The week after, an API flakes out and it needs retries with **backoff** (waiting progressively longer between retries; add a wrapper library). Then it needs a human approval step that pauses overnight (add a database plus a **cron job**, a scheduled background timer, or stand up a whole workflow server). Finally come secrets handling and **observability** (logs and traces showing what a running system actually did). By month three, 15 lines of business logic live buried inside 1,500 lines of brittle infrastructure glue.
@@ -54,12 +54,12 @@ flowchart TD
   P2["Unsafe Agent Execution"] --> PAIN
   P3["Replay-Fragile Workflows"] --> PAIN
   P4["Ad-Hoc Protocol & Concurrency Code"] --> PAIN
-  PAIN --> SS["StateScript: One Sandboxed, Durable, Verifiable .wasm Runtime"]
+  PAIN --> SS["Verin: One Sandboxed, Durable, Verifiable .wasm Runtime"]
 ```
 
 ---
 
-## The Ten Pillars of StateScript
+## The Ten Pillars of Verin
 
 Each capability below is designed to feel effortless on day one, and mathematically rigorous when the stakes are high.
 
@@ -68,9 +68,9 @@ Each capability below is designed to feel effortless on day one, and mathematica
 ### 1. Software That Remembers Where It Left Off: Without Replaying History
 *(Every File Is a Durable `.wasm` Statechart)*
 
-**The Analogy:** Imagine reading a 500-page novel. Replay-based workflow engines force you to re-read the book from Page 1 every time you pick it back up, and panic if anyone fixed a typo on Page 42. StateScript simply **puts a bookmark on Page 312** along with a sticky note of the two variables you care about.
+**The Analogy:** Imagine reading a 500-page novel. Replay-based workflow engines force you to re-read the book from Page 1 every time you pick it back up, and panic if anyone fixed a typo on Page 42. Verin simply **puts a bookmark on Page 312** along with a sticky note of the two variables you care about.
 
-**The Simple Idea:** Whether you write a 3-line quick script or a 14-day approval workflow, StateScript models your program as a **state machine** (a clear set of named steps and the allowed moves between them). When a workflow waits for a timer, a webhook, or a human click, it **serializes** (converts from live memory into storable text) a tiny JSON **snapshot**: just the current state name and its active variables, and goes completely to sleep using zero CPU or RAM. Days later, any fresh server loads that snapshot and resumes on the exact next line.
+**The Simple Idea:** Whether you write a 3-line quick script or a 14-day approval workflow, Verin models your program as a **state machine** (a clear set of named steps and the allowed moves between them). When a workflow waits for a timer, a webhook, or a human click, it **serializes** (converts from live memory into storable text) a tiny JSON **snapshot**: just the current state name and its active variables, and goes completely to sleep using zero CPU or RAM. Days later, any fresh server loads that snapshot and resumes on the exact next line.
 
 ```js
 state review {
@@ -87,7 +87,7 @@ migrate from v1 {
 }
 ```
 
-**Under the Hood:** Every `.st` file compiles to a standalone WebAssembly binary following the **Outer Machine Rule**:
+**Under the Hood:** Every `.verin` file compiles to a standalone WebAssembly binary following the **Outer Machine Rule**:
 - **Level 1 (Scripts):** Top-level statements compile into an implicit single state (`__main__`) that runs and finishes immediately. Zero boilerplate.
 - **Level 2 (Statecharts):** Top-level `input`, `var`, and `state` declarations define an explicit **statechart** (an enhanced state machine with entry/exit hooks, state-local parameters, and durable timers). Scoped `var` bindings save automatically while their state is active and vanish cleanly on exit.
 - **Hot Code Upgrades (`migrate from vN`):** When you deploy v2 while thousands of v1 snapshots are paused waiting for approvals, a `migrate from v1 { ... }` block upgrades those snapshots in place without breaking a single running job.
@@ -106,16 +106,16 @@ stateDiagram-v2
 ```
 
 > **User Story (Maya, Platform Engineer):**
-> Maya built a production release pipeline that runs tests, posts a Slack approval card, waits up to 24 hours for an on-call engineer, and then deploys. Previously, restarting the **CI worker** (automated build/test server) mid-wait killed pending approvals, and upgrading pipeline code broke in-flight jobs. With StateScript, her workflow pauses as a 400-byte JSON snapshot in **SQLite** (a lightweight single-file database), survives restarts effortlessly, and uses `migrate from v1` to upgrade 60 paused releases cleanly during a Friday deploy.
+> Maya built a production release pipeline that runs tests, posts a Slack approval card, waits up to 24 hours for an on-call engineer, and then deploys. Previously, restarting the **CI worker** (automated build/test server) mid-wait killed pending approvals, and upgrading pipeline code broke in-flight jobs. With Verin, her workflow pauses as a 400-byte JSON snapshot in **SQLite** (a lightweight single-file database), survives restarts effortlessly, and uses `migrate from v1` to upgrade 60 paused releases cleanly during a Friday deploy.
 
 ---
 
 ### 2. Loops That Never Hang and Retries That Never Cause Outages
 *(Total Control Flow, Self-Contained `repeat` / `retry`, and Reusable `policy`: Intentionally No `while`)*
 
-**The Analogy:** An unbounded `while` loop is a car with no fuel gauge and no brakes; handy until an AI agent accidentally bricks the gas pedal. StateScript replaces `while` with two safer vehicles: a **fixed-lap track** (`for x in 0..n`) for quick local work, and a **scheduled courier with staggered departure times** (`repeat { ...; until cond; retry(...) }`) for polling and retries.
+**The Analogy:** An unbounded `while` loop is a car with no fuel gauge and no brakes; handy until an AI agent accidentally bricks the gas pedal. Verin replaces `while` with two safer vehicles: a **fixed-lap track** (`for x in 0..n`) for quick local work, and a **scheduled courier with staggered departure times** (`repeat { ...; until cond; retry(...) }`) for polling and retries.
 
-**The Simple Idea:** StateScript deliberately leaves out unbounded `while` loops so runaway infinite loops cannot happen by accident. Instead:
+**The Simple Idea:** Verin deliberately leaves out unbounded `while` loops so runaway infinite loops cannot happen by accident. Instead:
 - For data processing and local iteration, you use `match` (pattern matching), bounded ranges (`0..10`, `1..=5`), and early-stopping pipeline verbs (`takeWhile`, `find`).
 - For polling, **cursor pagination** (fetching API results page by page), and flaky network calls, you write a self-contained `repeat { ... }` block where `until` clearly marks the stop condition and `retry(...)`: or a reusable `policy`: sets the schedule and fallback.
 
@@ -150,16 +150,16 @@ stateDiagram-v2
 ```
 
 > **User Story (Devon, SRE):**
-> During a brief database hiccup, 4,000 microservices simultaneously entered a hand-rolled `while` retry loop with a fixed 5-second sleep, hammering the recovering database every 5 seconds until it collapsed again. Moving health-check and reconnect logic to a shared StateScript `policy dbRetry = retry(after: 2s, backoff: 2x, cap: 30s, jitter: 25%, max: 8)` and `retry under dbRetry` spread those retries automatically across randomized windows, and survived container restarts mid-backoff without resetting attempt counts.
+> During a brief database hiccup, 4,000 microservices simultaneously entered a hand-rolled `while` retry loop with a fixed 5-second sleep, hammering the recovering database every 5 seconds until it collapsed again. Moving health-check and reconnect logic to a shared Verin `policy dbRetry = retry(after: 2s, backoff: 2x, cap: 30s, jitter: 25%, max: 8)` and `retry under dbRetry` spread those retries automatically across randomized windows, and survived container restarts mid-backoff without resetting attempt counts.
 
 ---
 
 ### 3. Catching Million-Dollar Bugs Before Code Ever Runs
 *(Built-In Formal Verification: `invariant` / `ensure` / `eventually` → `verify` → Lean 4 / TLA+ / Z3)*
 
-**The Analogy:** Normal unit tests are like walking into a 100-room building and checking five doorknobs to see if they are locked. StateScript's verifier is a **security robot that walks every hallway and tries every door handle** before you ever open the building to the public.
+**The Analogy:** Normal unit tests are like walking into a 100-room building and checking five doorknobs to see if they are locked. Verin's verifier is a **security robot that walks every hallway and tries every door handle** before you ever open the building to the public.
 
-**The Simple Idea:** You write plain rules right inside your `.st` file: things that must *always* stay true ("never deploy without human approval") and things that must *eventually* happen ("every workflow must finish, abort, or time out, and never get trapped forever"). With one command (`statescript verify`), StateScript explores *every reachable combination of states and events* and prints the exact shortest step-by-step trace if any rule can ever be broken.
+**The Simple Idea:** You write plain rules right inside your `.verin` file: things that must *always* stay true ("never deploy without human approval") and things that must *eventually* happen ("every workflow must finish, abort, or time out, and never get trapped forever"). With one command (`verin verify`), Verin explores *every reachable combination of states and events* and prints the exact shortest step-by-step trace if any rule can ever be broken.
 
 ```js
 // Safety rules (must ALWAYS hold after every single step):
@@ -170,7 +170,7 @@ ensure attempts <= 3
 eventually inState(done) || inState(aborted) || inState(timedOut)
 ```
 
-Running `statescript verify settlement.st` either confirms all reachable states are clean, or immediately hands you the shortest reproduction recipe:
+Running `verin verify settlement.verin` either confirms all reachable states are clean, or immediately hands you the shortest reproduction recipe:
 
 ```text
 ✗ Invariant violated: !(inState(settled) && !approved)
@@ -181,25 +181,25 @@ Running `statescript verify settlement.st` either confirms all reachable states 
     4. forceSettle -> settled   (approved=false)  <-- VIOLATION
 ```
 
-**Under the Hood:** StateScript provides a four-rung verification ladder from the exact same source file:
+**Under the Hood:** Verin provides a four-rung verification ladder from the exact same source file:
 1. **Static Safety Checks:** At compile time, catches unknown states, missing event handlers, undeclared permissions, and **trap states** (dead-end states a machine can enter but never leave).
 2. **Runtime Invariants (`invariant` / `ensure`):** Compiled directly into the `.wasm` binary (`check_invariants()`) so rules are also checked live after every transition.
-3. **Exhaustive Bounded Model Checking (`statescript verify`):** A **model checker** systematically walks the compiled `.wasm` state space using **Breadth-First Search (BFS)**: checking every 1-step path first, then every 2-step path, and so on, guaranteeing the **shortest counterexample trace** (the briefest concrete recipe proving a bug) and catching **livelocks** (infinite loops where the system stays busy moving between states without ever reaching an `eventually` goal).
+3. **Exhaustive Bounded Model Checking (`verin verify`):** A **model checker** systematically walks the compiled `.wasm` state space using **Breadth-First Search (BFS)**: checking every 1-step path first, then every 2-step path, and so on, guaranteeing the **shortest counterexample trace** (the briefest concrete recipe proving a bug) and catching **livelocks** (infinite loops where the system stays busy moving between states without ever reaching an `eventually` goal).
 4. **1:1 Formal Proof Exporters (`--emit-lean`, `--emit-tla`, `--emit-smt`):** Exports clean models to **Lean 4** (an interactive theorem prover for mathematical proofs over unbounded inputs), **TLA+** (Leslie Lamport's specification language for distributed systems), and **SMT-LIB2** (a universal math-logic format solved automatically by engines like **Z3** and **CVC5**).
 
 ```mermaid
 flowchart LR
-  ST["workflow.st (invariant + ensure + eventually)"] --> WASM[".wasm Binary"]
+  ST["workflow.verin (invariant + ensure + eventually)"] --> WASM[".wasm Binary"]
   ST --> LEAN["Lean 4 Proofs (--emit-lean)"]
   ST --> TLA["TLA+ Spec (--emit-tla)"]
   ST --> SMT["Z3 SMT-LIB2 (--emit-smt)"]
-  WASM --> BFS["statescript verify (Exhaustive BFS)"]
+  WASM --> BFS["verin verify (Exhaustive BFS)"]
   BFS --> OK["Verified: 23 states, 0 violations"]
   BFS --> CE["Shortest Counterexample Trace"]
 ```
 
 > **User Story (Priya, Fintech Architect):**
-> Priya's team built a payment-settlement workflow with retries, manual reviews, and cancellations. Every unit test passed. When they ran `statescript verify settlement.st`, the model checker explored 148 states in 40 milliseconds and caught a 4-step edge case: a late timer wakeup arriving right after a partial refund could push the machine into `settled` with `approved == false`. Fixing that single guard took 30 seconds, and prevented a double-payout incident.
+> Priya's team built a payment-settlement workflow with retries, manual reviews, and cancellations. Every unit test passed. When they ran `verin verify settlement.verin`, the model checker explored 148 states in 40 milliseconds and caught a 4-step edge case: a late timer wakeup arriving right after a partial refund could push the machine into `settled` with `approved == false`. Fixing that single guard took 30 seconds, and prevented a double-payout incident.
 
 ---
 
@@ -208,7 +208,7 @@ flowchart LR
 
 **The Analogy:** Imagine asking an assistant to find the five heaviest packages in a 10,000-box warehouse. You don't haul all 10,000 boxes into your office so you can weigh them on your desk; you send the assistant to the warehouse with a scale and have them bring back only the five labels.
 
-**The Simple Idea:** Traditional Unix pipes pass raw text between commands, forcing you to write fragile `awk`/`sed`/`grep` text-slicing incantations that break the moment a filename has a space. StateScript gives you **structured pipelines**: every step passes real typed data (lists, numbers, key-value records, or lazy byte streams) through one universal pipe symbol (`|`). Inside any pipeline step, a single dot (`.`) stands for "the current item," turning 30 lines of loops into one readable line.
+**The Simple Idea:** Traditional Unix pipes pass raw text between commands, forcing you to write fragile `awk`/`sed`/`grep` text-slicing incantations that break the moment a filename has a space. Verin gives you **structured pipelines**: every step passes real typed data (lists, numbers, key-value records, or lazy byte streams) through one universal pipe symbol (`|`). Inside any pipeline step, a single dot (`.`) stands for "the current item," turning 30 lines of loops into one readable line.
 
 ```js
 // 1. Pull-based streaming: stops on the FIRST "FATAL" line in a 10 GB log
@@ -228,7 +228,7 @@ diffStats = $`git diff --numstat $branch` | lines | take(20)
 ```
 
 **Under the Hood:**
-- **Argv-Safe Shell Literals (`` $`...` ``):** Instead of gluing variables into a shell string (which causes command-injection vulnerabilities and whitespace bugs), StateScript compiles `` $`git diff --numstat $branch` `` into an **argv array** (a list of separate OS arguments passed directly to the program, bypassing `/bin/sh`). Variables are never word-split, and non-zero exit codes fail fast by default (**`pipefail`**: stopping immediately when an earlier stage fails).
+- **Argv-Safe Shell Literals (`` $`...` ``):** Instead of gluing variables into a shell string (which causes command-injection vulnerabilities and whitespace bugs), Verin compiles `` $`git diff --numstat $branch` `` into an **argv array** (a list of separate OS arguments passed directly to the program, bypassing `/bin/sh`). Variables are never word-split, and non-zero exit codes fail fast by default (**`pipefail`**: stopping immediately when an earlier stage fails).
 - **Pull-Based Lazy Streaming (`fs.read.stream`, `web.get.stream`, `crypto.sha256.tap`):** Streams pull one small chunk at a time only when downstream code asks for it. As soon as `find(...)` or `take(3)` gets its answer, it immediately closes the **OS file descriptor** (the operating system's open-file handle) without reading the remaining gigabytes.
 - **Context-Reducing Verbs:** Built-in WASM-compiled verbs (`where`, `map`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `min`, `max`, `flat`, `chunk`) crunch massive datasets locally inside WASM and return only a compact JSON answer to the AI model's context window.
 
@@ -242,16 +242,16 @@ flowchart LR
 ```
 
 > **User Story (Alex, AI Agent Platform Lead):**
-> Alex's coding agent previously ran `grep` and `cat` via raw shell tools, burning ~35,000 prompt tokens per repository investigation and frequently overflowing its context window. Switching the agent's code sandbox to StateScript let it run the 6-stage structured pipeline above in 12 milliseconds, cutting token usage by 94% while improving answer accuracy.
+> Alex's coding agent previously ran `grep` and `cat` via raw shell tools, burning ~35,000 prompt tokens per repository investigation and frequently overflowing its context window. Switching the agent's code sandbox to Verin let it run the 6-stage structured pipeline above in 12 milliseconds, cutting token usage by 94% while improving answer accuracy.
 
 ---
 
 ### 5. Ironclad Security Borders Built Into the Binary Itself
 *(Capability Sandboxing `use` + Embedded `.wasm` Manifest + Scoped `policy` & `under` Governance)*
 
-**The Analogy:** Most programming languages hand every script a master key to the entire building and hope it behaves. StateScript uses **hotel keycards**: a script's card only opens the exact rooms declared at line 1 (`use web`), expires after a strict time and compute budget (`under budget(fuel: 5000, time: 3s) { ... }`), can narrow itself further for untrusted sub-steps (`under caps(fs: "ro") { ... }`), and never lets anyone photocopy the master PIN (`secret`).
+**The Analogy:** Most programming languages hand every script a master key to the entire building and hope it behaves. Verin uses **hotel keycards**: a script's card only opens the exact rooms declared at line 1 (`use web`), expires after a strict time and compute budget (`under budget(fuel: 5000, time: 3s) { ... }`), can narrow itself further for untrusted sub-steps (`under caps(fs: "ro") { ... }`), and never lets anyone photocopy the master PIN (`secret`).
 
-**The Simple Idea:** By default, a StateScript program has **zero** access to your filesystem, network, shell, database, clock, or random numbers. If it needs to call an API, it must declare `use web` at the top of the file. Before running a single instruction, the host reads the binary's built-in permission list and blocks anything outside policy, and inside your code, **`under`** lets you stack reusable **`policy`** ceilings (budgets, read-only permissions, domain allowlists, retry rules) onto any block cleanly.
+**The Simple Idea:** By default, a Verin program has **zero** access to your filesystem, network, shell, database, clock, or random numbers. If it needs to call an API, it must declare `use web` at the top of the file. Before running a single instruction, the host reads the binary's built-in permission list and blocks anything outside policy, and inside your code, **`under`** lets you stack reusable **`policy`** ceilings (budgets, read-only permissions, domain allowlists, retry rules) onto any block cleanly.
 
 ```js
 use web  // Declared capability: network only (zero filesystem, shell, or DB access!)
@@ -269,13 +269,13 @@ report = under tightBudget, billingOnly {
 ```
 
 **Under the Hood:**
-- **Object-Capability (OCap) Security:** **Capabilities** are explicit, unforgeable permissions (`use fs, web, sh, sql, kv, git, pty, clock, rand`). The compiler checks every call against the file's `use` header and embeds a JSON **Capability Manifest** inside a WASM custom section (`statescript.manifest`), letting a host audit any `.wasm` binary *before executing a single instruction*.
+- **Object-Capability (OCap) Security:** **Capabilities** are explicit, unforgeable permissions (`use fs, web, sh, sql, kv, git, pty, clock, rand`). The compiler checks every call against the file's `use` header and embeds a JSON **Capability Manifest** inside a WASM custom section (`verin.manifest`), letting a host audit any `.wasm` binary *before executing a single instruction*.
 - **Default SSRF Defense:** **SSRF (Server-Side Request Forgery)** is an attack where untrusted code tricks a server into calling internal URLs like `127.0.0.1` (**loopback**, the machine itself), private LAN ranges, or cloud metadata endpoints (`169.254.169.254`). `use web` blocks all of them automatically unless explicitly allowlisted.
 - **Opaque `secret` Handles:** A `secret` value can be passed to approved **sinks** (specific safe destinations such as an HTTP `Authorization` header or cryptographic signing via `crypto.hmacSha256`), but throws an error immediately if code tries to print, log, return, or save it into a snapshot.
 - **Monotonic `under` Governance (`budget`, `caps`, `retry`, `flags`, `seed`):** `under budget(fuel: 5000, calls: 5, time: 3s) { ... }` caps CPU work (**fuel**, a deterministic counter of WASM steps), host calls, and wall-clock time; `under caps(fs: "ro", web: [...]) { ... }` narrows filesystem and network rights for a single block. Budgets and capabilities are **monotonic**: inner `under` blocks can only *tighten* limits, never widen them, and all policies can be defined once (`policy prod = tightBudget, fastBackoff, readOnly`) and imported across files.
 
 > **User Story (Jordan, Security Engineer):**
-> Jordan needed to run customer-supplied and AI-generated automation inside a **multi-tenant SaaS** app (one cloud service shared by many separate customers) without booting slow **micro-VMs** (miniature virtual machines) on every request. With StateScript, every script compiles into a ~15 KB `.wasm` module whose manifest is verified in microseconds: read-only analytics scripts receive only `["sql"]` `under budget(fuel: 50000, time: 2s)` and zero network or file access, eliminating an entire class of **prompt-injection** (tricking an AI agent via untrusted text into running malicious commands) and SSRF exploits.
+> Jordan needed to run customer-supplied and AI-generated automation inside a **multi-tenant SaaS** app (one cloud service shared by many separate customers) without booting slow **micro-VMs** (miniature virtual machines) on every request. With Verin, every script compiles into a ~15 KB `.wasm` module whose manifest is verified in microseconds: read-only analytics scripts receive only `["sql"]` `under budget(fuel: 50000, time: 2s)` and zero network or file access, eliminating an entire class of **prompt-injection** (tricking an AI agent via untrusted text into running malicious commands) and SSRF exploits.
 
 ---
 
@@ -284,7 +284,7 @@ report = under tightBudget, billingOnly {
 
 **The Analogy:** Editing production systems without transactions is like remodeling a kitchen without shutting off the water main: if step 3 breaks, steps 1 and 2 have already flooded the floor. `transact` is an automatic **undo button** for your variables and files; `sandbox` is a **staging replica** that throws everything away unless you explicitly say `commit`.
 
-**The Simple Idea:** Wrap risky multi-step work in `transact { ... }`. If any step fails, propagated cleanly with a single `?` (which stops the block and triggers rollback on error), StateScript automatically restores modified durable variables, reverts edited files, deletes newly created files, and runs your external cleanup hooks (`errdefer`) in reverse order. Use `sandbox { ... }` when you want dry-run safety by default: experiment freely and discard everything unless `commit` runs.
+**The Simple Idea:** Wrap risky multi-step work in `transact { ... }`. If any step fails, propagated cleanly with a single `?` (which stops the block and triggers rollback on error), Verin automatically restores modified durable variables, reverts edited files, deletes newly created files, and runs your external cleanup hooks (`errdefer`) in reverse order. Use `sandbox { ... }` when you want dry-run safety by default: experiment freely and discard everything unless `commit` runs.
 
 ```js
 outcome = transact {
@@ -304,7 +304,7 @@ outcome = transact {
 
 ```mermaid
 sequenceDiagram
-  participant S as StateScript transact
+  participant S as Verin transact
   participant FS as Filesystem + Durable State
   participant API as External API
   S->>FS: Update state & write .deploy-sha
@@ -325,7 +325,7 @@ sequenceDiagram
 
 **The Analogy:** Mixing protocol logic directly with network sockets is like trying to play chess while carving the board at the same time. **Sans-I/O** ("without input/output") separates the *rules of the game* (pure state machine + declarative message formats) from the *wire* (live TCP sockets, subprocess stdio pipes, or simulated test harnesses).
 
-**The Simple Idea:** Instead of hand-slicing byte arrays and drowning in ugly `\r\n` escape sequences, StateScript lets you declare binary packets (`frame`) and text wire formats (`grammar` written in standard internet **ABNF** or **EBNF**: formal blueprints used in internet specifications like HTTP) right inside your protocol file. You even format HTTP responses visually using `| crlf(body)`, which handles required **`CRLF`** (`\r\n`, Carriage Return + Line Feed) line endings automatically.
+**The Simple Idea:** Instead of hand-slicing byte arrays and drowning in ugly `\r\n` escape sequences, Verin lets you declare binary packets (`frame`) and text wire formats (`grammar` written in standard internet **ABNF** or **EBNF**: formal blueprints used in internet specifications like HTTP) right inside your protocol file. You even format HTTP responses visually using `| crlf(body)`, which handles required **`CRLF`** (`\r\n`, Carriage Return + Line Feed) line endings automatically.
 
 ```js
 // Declare HTTP/1.1 headers directly in standard RFC 5234 ABNF: survives 1-byte TCP splits:
@@ -351,10 +351,10 @@ fn formatResponse(status: str, body: str): str {
 **Under the Hood:**
 - **Streaming Framing & Grammars:** Binary `frame` layouts (`u4`, `u8`, `u16be`, `u32be`, `bytes[len]`, `max_bytes`) and `parse.prefix(Grammar)` handle arbitrary **TCP fragmentation** (a single message arriving chopped into unpredictable tiny network chunks, even 1 byte at a time), returning `{ needMore: true }` until a complete message arrives.
 - **Exhaustiveness & `postpone`:** Declaring `accept` events makes the compiler statically verify that *every* state explicitly handles every possible incoming event. Using `postpone` stashes an early or **pipelined** (arriving before the prior request finishes) event in a **FIFO buffer** (First-In, First-Out waiting line) and replays it automatically upon entering the next state.
-- **Deterministic Simulation (`statescript sim`):** **Fuzzes** (bombards with thousands of randomized edge-case inputs) your protocol with seeded event orderings, chunk splits, and virtual timers; reproducing any crash identically from one integer `--seed`.
+- **Deterministic Simulation (`verin sim`):** **Fuzzes** (bombards with thousands of randomized edge-case inputs) your protocol with seeded event orderings, chunk splits, and virtual timers; reproducing any crash identically from one integer `--seed`.
 
 > **User Story (Marcus, Systems & Agent Infra Engineer):**
-> Marcus needed an **Agent Client Protocol (ACP)** client to drive coding agents over stdin/stdout **JSON-RPC** (a lightweight JSON request/response protocol), plus an internal HTTP/1.1 control server over raw TCP. In StateScript, `packages/acp/client.st` is 160 lines of pure Sans-I/O protocol with an invariant proving prompts can never fire before session handshake completes; verified exhaustively by `statescript verify` and importable anywhere with a single `use acp/client`.
+> Marcus needed an **Agent Client Protocol (ACP)** client to drive coding agents over stdin/stdout **JSON-RPC** (a lightweight JSON request/response protocol), plus an internal HTTP/1.1 control server over raw TCP. In Verin, `packages/acp/client.verin` is 160 lines of pure Sans-I/O protocol with an invariant proving prompts can never fire before session handshake completes; verified exhaustively by `verin verify` and importable anywhere with a single `use acp/client`.
 
 ---
 
@@ -380,15 +380,15 @@ flow ActorWebServer {
 
 **Under the Hood:**
 - **Actor Model + Flow-Based Programming (FBP) + Composition Over Inheritance:** Each `machine` or `protocol` in a `flow` compiles into its own isolated `.wasm` module with private state (`var`), read-only derived **`view`** properties (`view total: int = ...`), and message-passing communication (the **Actor Model**), wired together as explicit black-box nodes (**Flow-Based Programming**). Rather than fragile class inheritance, machines compose cleanly via:
-  - **Hierarchical Sub-Machines (`run ChildMachine(...)`):** Host a reusable verified statechart inside a state with nested durability and end-to-end `statescript verify` proofs.
+  - **Hierarchical Sub-Machines (`run ChildMachine(...)`):** Host a reusable verified statechart inside a state with nested durability and end-to-end `verin verify` proofs.
   - **Behavioral `trait`s (`has Cancellable, Pausable`):** Flatten shared cross-cutting states, `view`s, and `-> __prev__` history returns at compile time.
   - **Behavioral `contract`s (`contract PaymentGateway`):** Enforce required `accept` events, `emits` ports, and `view`s at compile time and swap implementations cleanly in parameterized flows (`flow Checkout(gw: PaymentGateway = StripeGateway())`).
-- **Semantic Edge Safety:** StateScript's 8 edge verbs enforce real compile-time rules:
+- **Semantic Edge Safety:** Verin's 8 edge verbs enforce real compile-time rules:
   - `feeds` (`>>`): bounded FIFO delivery.
   - `informs` (`~>`): non-blocking observer tap; the compiler **forbids** blocking overflow so slow loggers or metrics can never create **backpressure** (forcing fast production traffic to stall behind a slow observer).
   - `gates`: release-gate dependency; statically checked at compile time to rule out **gate-deadlock cycles**.
   - `cancels` / `supervises` / `compensates` / `exchanges` (`<->`): cascading cancellation, **OTP-style restarts** (automatically rebooting a crashed worker cleanly, a reliability pattern pioneered by Erlang/OTP), Saga compensation, and bidirectional request/reply.
-- **Durable Singleton Actors + Per-Socket Pools:** Running `statescript serve app.st --port 8080 --snapshot store.json` boots **singleton** actors (one shared instance serving everyone), spawns one isolated `LiveMachine` WASM instance per TCP socket (~379,000 raw steps/sec on Node 22), routes `connId`-tagged replies back to the exact client, and persists shared state across restarts.
+- **Durable Singleton Actors + Per-Socket Pools:** Running `verin serve app.verin --port 8080 --snapshot store.json` boots **singleton** actors (one shared instance serving everyone), spawns one isolated `LiveMachine` WASM instance per TCP socket (~379,000 raw steps/sec on Node 22), routes `connId`-tagged replies back to the exact client, and persists shared state across restarts.
 
 ```mermaid
 flowchart LR
@@ -401,14 +401,14 @@ flowchart LR
 ```
 
 > **User Story (Sam, Indie SaaS Founder):**
-> Sam wanted a lightweight stateful API server with persistent counters, live metrics, and zero external Redis or Docker setup. Using `examples/13-actor-http-server.st` (importing `use ./lib/http`), Sam runs a 3-actor HTTP/1.1 server directly over raw TCP handling >4,300 requests/second on a single Node 22 core, guaranteeing zero lost updates across concurrent `POST` requests, and surviving server restarts via `--snapshot store.json`.
+> Sam wanted a lightweight stateful API server with persistent counters, live metrics, and zero external Redis or Docker setup. Using `examples/13-actor-http-server.verin` (importing `use ./lib/http`), Sam runs a 3-actor HTTP/1.1 server directly over raw TCP handling >4,300 requests/second on a single Node 22 core, guaranteeing zero lost updates across concurrent `POST` requests, and surviving server restarts via `--snapshot store.json`.
 
 ---
 
 ### 9. Embedded Code, JSON, SQL, and Regexes With Zero Backslash Nightmares
 *(Zero-Escape Raw Blocks: `<<<tag ... tag>>>` and `<<<$tag ... tag>>>`)*
 
-**The Analogy:** Escaping quotes inside strings (`"{\"msg\":\"hello \\\"world\\\"\\n\"}"`) is like trying to whisper a secret through five layers of bubble wrap. StateScript's tagged raw blocks are a **clear glass box**: you pick any label (`json`, `sql`, `ts`, `re`, `http`), drop your content inside untouched, and close with the matching label.
+**The Analogy:** Escaping quotes inside strings (`"{\"msg\":\"hello \\\"world\\\"\\n\"}"`) is like trying to whisper a secret through five layers of bubble wrap. Verin's tagged raw blocks are a **clear glass box**: you pick any label (`json`, `sql`, `ts`, `re`, `http`), drop your content inside untouched, and close with the matching label.
 
 **The Simple Idea:** Anytime you embed JSON, SQL queries, **regular expressions** (pattern-matching expressions notorious for double-backslash clutter), HTTP headers, or generated TypeScript/Python code, wrap it in `<<<tag ... tag>>>`. No escaping quotes, backticks, or backslashes, and multi-line blocks automatically **dedent** (strip shared left-hand indentation) so your code stays neatly aligned. Add `$` (`<<<$tag ... tag>>>`) only when you explicitly want `${expr}` **interpolation** (plugging live variable values into text).
 
@@ -436,16 +436,16 @@ sql>>>
 - **Huge AI Agent Reliability Win:** Broken quote/backslash escaping is one of the single most frequent syntax errors when AI models generate code or file patches. Raw-by-default tagged blocks eliminate that entire failure mode.
 
 > **User Story (Tessa, Developer Tools Engineer):**
-> Tessa builds an AI refactoring agent that writes TypeScript patches, SQL migrations, and regex patterns into target repositories. Previously, 1 in 8 generated tool calls failed with unterminated strings or mangled `\n` escapes. With StateScript's `<<<ts ... ts>>>` and `<<<re ... re>>>` blocks, generated patches pass syntax validation cleanly on the first try and remain easy for humans to review.
+> Tessa builds an AI refactoring agent that writes TypeScript patches, SQL migrations, and regex patterns into target repositories. Previously, 1 in 8 generated tool calls failed with unterminated strings or mangled `\n` escapes. With Verin's `<<<ts ... ts>>>` and `<<<re ... re>>>` blocks, generated patches pass syntax validation cleanly on the first try and remain easy for humans to review.
 
 ---
 
 ### 10. Production Observability, Testing, Docs, and TypeScript Interop: Built In From Line One
 *(`test`, `doc`, `bindgen`, `lsp`, OpenTelemetry, Sticky `flags`, Hash-Chained Audit Journal)*
 
-**The Analogy:** Most languages hand you a bare engine and tell you to buy the dashboard, airbags, black-box flight recorder, owner's manual, and diagnostic scanner from seven different vendors. StateScript ships the **entire cockpit factory-installed**.
+**The Analogy:** Most languages hand you a bare engine and tell you to buy the dashboard, airbags, black-box flight recorder, owner's manual, and diagnostic scanner from seven different vendors. Verin ships the **entire cockpit factory-installed**.
 
-**The Simple Idea:** You write unit tests right inside your `.st` file using a **virtual clock** (a simulated clock you can fast-forward instantly, so testing a 24-hour timeout takes 1 millisecond). One command auto-generates Markdown documentation with diagrams (`statescript doc`); another gives your code editor autocomplete and live error highlights (`statescript lsp`); and another generates a strongly typed TypeScript wrapper (`statescript bindgen`) so your existing web app can call the compiled `.wasm` cleanly.
+**The Simple Idea:** You write unit tests right inside your `.verin` file using a **virtual clock** (a simulated clock you can fast-forward instantly, so testing a 24-hour timeout takes 1 millisecond). One command auto-generates Markdown documentation with diagrams (`verin doc`); another gives your code editor autocomplete and live error highlights (`verin lsp`); and another generates a strongly typed TypeScript wrapper (`verin bindgen`) so your existing web app can call the compiled `.wasm` cleanly.
 
 ```js
 // Inline test right inside your workflow file (stripped from production .wasm automatically!):
@@ -463,23 +463,23 @@ test "waits 30s, refuses illegal force_ship, and completes on approve" {
 ```
 
 **Under the Hood:**
-- **Inline `test` Blocks & Virtual Clocks:** `statescript test` runs inline `test "..." { ... }` blocks with mockable I/O and instant `run.advance(24h)` time jumps, and strips all test blocks completely from production `.wasm` builds.
+- **Inline `test` Blocks & Virtual Clocks:** `verin test` runs inline `test "..." { ... }` blocks with mockable I/O and instant `run.advance(24h)` time jumps, and strips all test blocks completely from production `.wasm` builds.
 - **Tamper-Evident Hash-Chained Audit Journal:** Every start, state transition, refused event, feature-flag check, and schema migration appends to a SHA-256 **hash chain** (each entry embeds the cryptographic fingerprint of the previous entry, so altering or deleting even one historical line breaks verification via `verifyJournal`).
 - **Zero-Instrumentation OpenTelemetry & Sticky Feature Flags:** **OpenTelemetry** (the industry standard for distributed performance tracing) **spans** (timed breadcrumb records) and `traceId`s persist automatically across multi-day sleeps, while `sealed var` and `secret` fields are automatically scrubbed. **Sticky feature flags** (`flags.bool`, `flags.str`) pin their evaluated value into the workflow snapshot on first read so an in-flight job never flips behavior halfway through when a flag toggles in production.
-- **Typed Interop (`statescript bindgen`) & Editor Support (`statescript lsp`):** `bindgen` reads any `.wasm` manifest and emits a strongly typed TypeScript wrapper (`State`, `Event`, `Inputs`, `init`, `step`, `createLive`, `migrate`). `statescript lsp` implements the **Language Server Protocol (LSP)**: the universal standard powering autocomplete, hover docs, and symbol rename across editors (including a native Panic Nova extension).
+- **Typed Interop (`verin bindgen`) & Editor Support (`verin lsp`):** `bindgen` reads any `.wasm` manifest and emits a strongly typed TypeScript wrapper (`State`, `Event`, `Inputs`, `init`, `step`, `createLive`, `migrate`). `verin lsp` implements the **Language Server Protocol (LSP)**: the universal standard powering autocomplete, hover docs, and symbol rename across editors (including a native Panic Nova extension).
 
 > **User Story (Liam, Engineering Manager):**
-> Liam's TypeScript web app needed to embed a compliance-critical onboarding workflow authored by a separate risk team. Instead of hand-maintaining **DTOs** (Data Transfer Objects; boilerplate data-shape definitions copied between services) and brittle **REST glue** (hand-coded HTTP endpoints just to talk between teams), the risk team runs `statescript verify` + `statescript doc` + `statescript bindgen onboarding.st --inline -o onboarding.ts`. Liam imports `initOnboarding` and `stepOnboarding` directly into TypeScript with full autocomplete, automatic OpenTelemetry spans, and cryptographic audit trails for every customer run.
+> Liam's TypeScript web app needed to embed a compliance-critical onboarding workflow authored by a separate risk team. Instead of hand-maintaining **DTOs** (Data Transfer Objects; boilerplate data-shape definitions copied between services) and brittle **REST glue** (hand-coded HTTP endpoints just to talk between teams), the risk team runs `verin verify` + `verin doc` + `verin bindgen onboarding.verin --inline -o onboarding.ts`. Liam imports `initOnboarding` and `stepOnboarding` directly into TypeScript with full autocomplete, automatic OpenTelemetry spans, and cryptographic audit trails for every customer run.
 
 ---
 
-## Conclusion: Why StateScript Is Ideal for X, Y, and Z
+## Conclusion: Why Verin Is Ideal for X, Y, and Z
 
-You no longer have to trade Python's approachability for Rust's safety, or give up Go's concurrency and Temporal's durability just to get Lean 4's mathematical certainty. StateScript unites all ten pillars in a single cohesive language that compiles into one tiny, portable, sandboxed `.wasm` binary.
+You no longer have to trade Python's approachability for Rust's safety, or give up Go's concurrency and Temporal's durability just to get Lean 4's mathematical certainty. Verin unites all ten pillars in a single cohesive language that compiles into one tiny, portable, sandboxed `.wasm` binary.
 
 ```mermaid
 flowchart TD
-  SS["StateScript (.st -> ~20 KB .wasm)"]
+  SS["Verin (.st -> ~20 KB .wasm)"]
   SS --> X["X: AI Agent Code Mode"]
   SS --> Y["Y: Durable Workflows & Automation"]
   SS --> Z["Z: Verified Network & Agent Protocols"]
@@ -488,11 +488,11 @@ flowchart TD
   Z --> Z1["Sans-I/O ABNF/frame codecs + lock-free Actors + verify + Lean 4 / TLA+"]
 ```
 
-- **Why StateScript is ideal for X; AI Agent Code Mode:** Agents should never run unrestricted Bash or burn 40,000 tokens reading raw logs. StateScript gives agents a *native*, token-compact structured pipeline language with zero-escape raw blocks (`<<<tag>>>`), strict capability manifests, monotonic `under budget(...)` / `under caps(...)` governance, and guaranteed termination (no accidental `while true` hangs).
-- **Why StateScript is ideal for Y; Durable Workflows & Operations Automation:** Operations code shouldn't require a Kubernetes cluster just to wait 24 hours for an approval or retry a flaky API safely. StateScript gives you tiny JSON-bookmark durability, automatic state + file rollback (`transact`/`sandbox`), Saga compensation (`errdefer`), storm-proof `repeat` retries, and `migrate from vN` live upgrades in a single portable file.
-- **Why StateScript is ideal for Z (Portable, Verified Network & Agent Protocols:** Protocol and concurrency bugs are expensive and notoriously hard to reproduce. StateScript lets you express protocols (HTTP/1.1, ACP, binary RPC) declaratively with `frame` and ABNF/EBNF `grammar`, compose concurrent actors safely via `flow`, fuzz them deterministically with `sim`, and mathematically prove their invariants with `verify`, Lean 4, and TLA+) then embed the resulting `.wasm` anywhere via `bindgen`.
+- **Why Verin is ideal for X; AI Agent Code Mode:** Agents should never run unrestricted Bash or burn 40,000 tokens reading raw logs. Verin gives agents a *native*, token-compact structured pipeline language with zero-escape raw blocks (`<<<tag>>>`), strict capability manifests, monotonic `under budget(...)` / `under caps(...)` governance, and guaranteed termination (no accidental `while true` hangs).
+- **Why Verin is ideal for Y; Durable Workflows & Operations Automation:** Operations code shouldn't require a Kubernetes cluster just to wait 24 hours for an approval or retry a flaky API safely. Verin gives you tiny JSON-bookmark durability, automatic state + file rollback (`transact`/`sandbox`), Saga compensation (`errdefer`), storm-proof `repeat` retries, and `migrate from vN` live upgrades in a single portable file.
+- **Why Verin is ideal for Z (Portable, Verified Network & Agent Protocols:** Protocol and concurrency bugs are expensive and notoriously hard to reproduce. Verin lets you express protocols (HTTP/1.1, ACP, binary RPC) declaratively with `frame` and ABNF/EBNF `grammar`, compose concurrent actors safely via `flow`, fuzz them deterministically with `sim`, and mathematically prove their invariants with `verify`, Lean 4, and TLA+) then embed the resulting `.wasm` anywhere via `bindgen`.
 
-**Bottom line:** StateScript makes the *safe, durable, verifiable* way to write software also the *shortest and easiest* way to write it.
+**Bottom line:** Verin makes the *safe, durable, verifiable* way to write software also the *shortest and easiest* way to write it.
 
 ---
 
@@ -503,9 +503,9 @@ flowchart TD
 | **ABNF / EBNF** | **Augmented / Extended Backus-Naur Form**: formal blueprint notations used in internet standards (like HTTP, email, and URLs) to define exact text syntax rules without brittle regular expressions. |
 | **ACP (Agent Client Protocol)** | An open JSON-RPC 2.0 protocol for editors and orchestrators to communicate with AI coding agents over stdio (`initialize`, `session/new`, `session/prompt`, `session/update`, permission requests). |
 | **Actor Model** | A concurrency design where independent units ("actors") keep completely private state and communicate only by sending messages, eliminating shared-memory locks and race conditions. |
-| **Ambient Access** | Silent, automatic permissions (such as full disk and network access) that ordinary programs inherit simply by running on a machine. StateScript grants zero ambient access. |
+| **Ambient Access** | Silent, automatic permissions (such as full disk and network access) that ordinary programs inherit simply by running on a machine. Verin grants zero ambient access. |
 | **Argv-Safe** | Passing a command and its arguments directly as a separate array of strings to the operating system (`execFile`) instead of a shell string, eliminating command-injection and whitespace-splitting bugs. |
-| **Backpressure** | Flow control where a slow consumer forces a fast producer to wait. In StateScript `flow`, `informs` edges are statically guaranteed never to apply backpressure to producers. |
+| **Backpressure** | Flow control where a slow consumer forces a fast producer to wait. In Verin `flow`, `informs` edges are statically guaranteed never to apply backpressure to producers. |
 | **Capability / OCap** | **Object-Capability security**: a model where code has zero default permissions and can only perform actions (`fs`, `web`, `sh`, `sql`) explicitly declared and granted as unforgeable capability tokens. |
 | **Cloud Metadata Endpoint** | A hidden internal IP address (like `169.254.169.254`) inside cloud servers (AWS/GCP/Azure) that serves instance credentials; a classic target of SSRF attacks. |
 | **Concurrency** | Handling many simultaneous clients, network connections, or background tasks at once without corrupting shared data. |
@@ -528,7 +528,7 @@ flowchart TD
 | **Livelock** | A bug where a system keeps moving between states forever without ever making progress toward finishing or reaching an `eventually` goal. |
 | **Lowering (Desugaring)** | A compiler automatically translating clean, high-level shorthand syntax (like `repeat`) into simpler underlying primitives (ordinary durable statechart states). |
 | **LSP (Language Server Protocol)** | The standard protocol editors (Nova, VS Code, Neovim, Zed) use to display live diagnostics, autocomplete, hover docs, go-to-definition, and symbol rename from a compiler. |
-| **Model Checker** | An automated tool (`statescript verify`) that exhaustively explores reachable states of a state machine to verify invariants and liveness or print the shortest counterexample trace. |
+| **Model Checker** | An automated tool (`verin verify`) that exhaustively explores reachable states of a state machine to verify invariants and liveness or print the shortest counterexample trace. |
 | **OpenTelemetry (OTel)** | The industry-standard open framework for distributed tracing (**spans** and `traceId`s) and metrics across services. |
 | **Race Condition** | A bug where two concurrent tasks read and overwrite the same shared data simultaneously, producing unpredictable or corrupted results depending on exact timing. |
 | **Saga Pattern** | Keeping multi-step work across external APIs reliable by pairing each forward step with a compensating undo step (`errdefer`) that runs automatically if a later step fails. |
@@ -542,13 +542,13 @@ flowchart TD
 | **Structured Pipeline** | Chaining step-by-step data transformations (`read \| filter \| select \| sort`) directly over real typed records (tables, lists, objects) instead of fragile raw-text scraping. |
 | **TCP / TCP Fragmentation** | **TCP** is the internet's reliable byte-stream transport; **fragmentation** occurs because TCP delivers bytes in arbitrary chunks that may split a single message across multiple packets. |
 | **TLA+** | **Temporal Logic of Actions**: a formal specification language created by Leslie Lamport for verifying concurrent and distributed systems. |
-| **Totality** | The guarantee that a function or step finishes in finite steps for every valid input (preserved in StateScript by omitting unbounded `while` loops). |
-| **Virtual Clock** | A simulated clock inside `statescript test` and `statescript sim` that can jump forward by hours or days in under a millisecond. |
+| **Totality** | The guarantee that a function or step finishes in finite steps for every valid input (preserved in Verin by omitting unbounded `while` loops). |
+| **Virtual Clock** | A simulated clock inside `verin test` and `verin sim` that can jump forward by hours or days in under a millisecond. |
 | **WebAssembly (WASM)** | A compact, portable, memory-safe binary instruction format (`.wasm`) that runs inside isolated sandboxes at near-native speed across servers, browsers, and edge runtimes. |
 
 ---
 
-## Appendix B: Five Ideal, Well-Commented StateScript Examples
+## Appendix B: Five Ideal, Well-Commented Verin Examples
 
 ### Example 1: AI Agent Repository Audit (Structured Pipeline + Scoped `policy` & `under` Budget)
 *Demonstrates: capability sandboxing (`use fs`), reusable `policy` + `under` monotonic budget & read-only capability narrowing, `fs.glob`, structured `|` pipelines with `.` implicit subject, `select`, and optional chaining `?.`.*
@@ -592,7 +592,7 @@ return summary
 ---
 
 ### Example 2: Verified Durable Deploy Workflow (`invariant`, `eventually`, `policy`, `retry`, `transact`, `errdefer`)
-*Demonstrates: formal safety/liveness rules checked by `statescript verify` & Lean 4, reusable `policy` + durable `retry under` with exponential backoff & anti-storm jitter, `transact` + `errdefer` Saga rollback, and human approval pause/resume.*
+*Demonstrates: formal safety/liveness rules checked by `verin verify` & Lean 4, reusable `policy` + durable `retry under` with exponential backoff & anti-storm jitter, `transact` + `errdefer` Saga rollback, and human approval pause/resume.*
 
 ```js
 /// Production deployment workflow with exhaustive safety/liveness verification,
@@ -657,7 +657,7 @@ final state timedOut
 *Demonstrates: RFC 5234 ABNF streaming prefix parsing (`parse.prefix`), pure native WASM `fn` helpers, implicit-subject pipe methods (`.lower().starts(...)`), and visual CRLF-normalized raw blocks.*
 
 ```js
-/// Reusable HTTP/1.1 codec module (`examples/lib/http.st`): zero `\r\n` escapes anywhere!
+/// Reusable HTTP/1.1 codec module (`examples/lib/http.verin`): zero `\r\n` escapes anywhere!
 
 // Declarative RFC 5234 ABNF grammar matching request line + headers + blank line.
 grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
@@ -718,7 +718,7 @@ fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = tr
 *Demonstrates: module imports, per-socket isolated `.wasm` protocol, singleton shared actor with serialized FIFO mailbox, non-blocking `informs` observer, `match` routing, `postpone`, and durable `--snapshot` persistence.*
 
 ```js
-/// Run live with: `node src/cli.ts serve examples/13-actor-http-server.st --port 8080 --snapshot store.json`
+/// Run live with: `node src/cli.ts serve examples/13-actor-http-server.verin --port 8080 --snapshot store.json`
 use ./lib/http
 
 // Singleton shared actor: processes requests strictly one-at-a-time (zero locks, zero races).

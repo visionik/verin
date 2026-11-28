@@ -39,7 +39,7 @@ function bench(fn: () => unknown, iters = 20_000): number {
 }
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -50,7 +50,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -122,7 +122,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Wave 7 O(1) LLVM switch jump table with zero-copy fast path replacing 2 global regex passes.",
       notes: "Unicode-safe RegExp special-character escaper matching sindresorhus/escape-string-regexp@5.0.0.",
-      st_path: "corpus/ports/escape-string-regexp.st",
+      st_path: "corpus/ports/escape-string-regexp.verin",
       og_path: "corpus/og-sources/escape-string-regexp/index.js",
     });
     recordBenchmark(db, { slug: "escape-string-regexp", workload: "escape 43B string with 13 regex metacharacters + hyphen", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -180,7 +180,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex O(N) indenter fixing OG's `$` replacement-pattern expansion quirk.",
       notes: "Multi-line string indenter skipping blank lines unless includeEmptyLines is true.",
-      st_path: "corpus/ports/indent-string.st",
+      st_path: "corpus/ports/indent-string.verin",
       og_path: "corpus/og-sources/indent-string/index.js",
     });
     recordBenchmark(db, { slug: "indent-string", workload: "indent 5-line text (2 blank lines) by 4 spaces", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -234,7 +234,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex O(N) stripIndent + dedent (eliminates dynamic `new RegExp` allocation on every call).",
       notes: "Common leading indentation stripper & template dedenter matching sindresorhus/strip-indent@4.1.1.",
-      st_path: "corpus/ports/strip-indent.st",
+      st_path: "corpus/ports/strip-indent.verin",
       og_path: "corpus/og-sources/strip-indent/index.js",
     });
     recordBenchmark(db, { slug: "strip-indent", workload: "strip common 4-space indent from indented code block", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -286,7 +286,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-dependency single-pass URL humanizer (eliminates OG's `normalize-url` + WHATWG `new URL()` overhead).",
       notes: "Display-friendly URL formatter stripping protocol, www., default ports, duplicate & trailing slashes.",
-      st_path: "corpus/ports/humanize-url.st",
+      st_path: "corpus/ports/humanize-url.verin",
       og_path: "corpus/og-sources/humanize-url/index.js",
     });
     recordBenchmark(db, { slug: "humanize-url", workload: "humanize https://www.Example.COM:443/docs//getting-started/?ref=nav#top", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -301,7 +301,7 @@ int main(void) {
     const f = loadWasm("parse-ms", {}, "fast");
     const stOut = s.live.view("parse", sample);
     assert.deepEqual(stOut, ogOut);
-    // StateScript cleanly normalizes IEEE-754 -0 to 0 (unlike JS Math.trunc(-0.0))
+    // Verin cleanly normalizes IEEE-754 -0 to 0 (unlike JS Math.trunc(-0.0))
     assert.deepEqual(s.live.view("parse", -90061001), JSON.parse(JSON.stringify(ogParseMs(-90061001))));
 
     const ogUs = bench(() => ogParseMs(sample), 200_000);
@@ -345,7 +345,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Exact nanosecond-precision sub-millisecond & negative duration decomposition with zero FP ULP drift.",
       notes: "Millisecond decomposer into {days, hours, minutes, seconds, milliseconds, microseconds, nanoseconds}.",
-      st_path: "corpus/ports/parse-ms.st",
+      st_path: "corpus/ports/parse-ms.verin",
       og_path: "corpus/og-sources/parse-ms/index.js",
     });
     recordBenchmark(db, { slug: "parse-ms", workload: "decompose 1337000001.234567ms down to nanoseconds", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

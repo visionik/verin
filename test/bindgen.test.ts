@@ -9,7 +9,7 @@ import { compile, generateTypeScriptBindings } from "../src/index.ts";
 test("1. statescript bindgen generates an executable, strongly-typed Node 22 TypeScript wrapper from .wasm", async () => {
   const dir = mkdtempSync(join(tmpdir(), "statescript-bindgen-"));
   try {
-    const examplePath = resolve(import.meta.dirname, "../examples/11-verified-deploy.st");
+    const examplePath = resolve(import.meta.dirname, "../examples/11-verified-deploy.verin");
     const { wasm } = compile(readFileSync(examplePath, "utf8"));
     const runtimeUrl = pathToFileURL(resolve(import.meta.dirname, "../src/index.ts")).href;
 

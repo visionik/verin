@@ -1,4 +1,4 @@
-# StateScript Language Specification (v0.5)
+# Verin Language Specification (v0.5)
 
 > **v0.5 High-Performance Systems Primitives (Shipped):** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for full details and measured benchmarks across the 208-library corpus.
 
@@ -9,7 +9,7 @@
 4. **Native shell ergonomics**: argv-safe `` $`...` `` command literals, `pipefail` by default, scoped `cd` and `with env`, and first-class `pty`.
 5. **WASM-native determinism**: explicit `use` capabilities, static effect checking, zero ambient I/O/clock/RNG.
 6. **Durable pause/resume**: scoped durable bindings + tiny serializable snapshots + `migrate` upgrades.
-7. **First-class statecharts & protocols**: every StateScript file is an outer machine.
+7. **First-class statecharts & protocols**: every Verin file is an outer machine.
 
 ---
 
@@ -147,12 +147,12 @@ For `while`-style polling, retries, reconnects, cursor pagination, and agent loo
    }
    ```
 
-- **Pure statechart desugaring:** Both forms desugar at check time into standard durable states, a durable counter `var` (automatically reset when exiting), and an optional synthesized `after` wait state, so every iteration checkpoints durably, appears in Mermaid diagrams, and is verifiable by `statescript verify` / Lean 4 / TLA+.
+- **Pure statechart desugaring:** Both forms desugar at check time into standard durable states, a durable counter `var` (automatically reset when exiting), and an optional synthesized `after` wait state, so every iteration checkpoints durably, appears in Mermaid diagrams, and is verifiable by `verin verify` / Lean 4 / TLA+.
 - **Every trailing clause is optional & order-independent:** `until <expr>`, `after <dur>`, `backoff <n>[x]`, `cap <dur>`, `jitter <pct>% | <dur>`, `max <expr>`, and `else { ... }` / `else -> state` / `-> state` (`backoff`, `cap`, and `jitter` require `after`).
-- **Anti-storm `jitter` (`jitter 20%` or `jitter 500ms`):** Applies hash-derived symmetric jitter in `[-span, +span]` around the (capped) backoff delay. In production, jitter derives from each machine run's unique `traceId` + `transitionSeq` so thousands of reconnecting clients spread out automatically; in tests and `statescript sim`, passing a `seed` makes jitter 100% deterministic and reproducible.
+- **Anti-storm `jitter` (`jitter 20%` or `jitter 500ms`):** Applies hash-derived symmetric jitter in `[-span, +span]` around the (capped) backoff delay. In production, jitter derives from each machine run's unique `traceId` + `transitionSeq` so thousands of reconnecting clients spread out automatically; in tests and `verin sim`, passing a `seed` makes jitter 100% deterministic and reproducible.
 
 ### Bounded Loops: `for`, `repeat until cond limit N`, & `Cursor` (No Unbounded `while`)
-StateScript intentionally omits unbounded `while` / `loop` constructs so every handler terminates provably:
+Verin intentionally omits unbounded `while` / `loop` constructs so every handler terminates provably:
 1. **Guaranteed handler termination (Lean 4 & `verify`):** Every state handler (`entry`, `exit`, `on`) is a total function guaranteed to finish in finite steps, keeping 1:1 Lean 4 (`--emit-lean`) exports clean without `partial` annotations or termination proofs.
 2. **Statically bounded algorithmic loops (`repeat until cond limit N`):** Non-monotonic algorithms (KMP, DNS pointer jumps, A* heaps, binary search, lexers) use `repeat until cond limit N { ... }` with `break` and `continue`: provably terminating in $\le N$ steps with zero dummy counter variable.
 3. **Zero-copy forward scanner (`Cursor(input)`):** Compiles to a `(ptr, end)` pair in LLVM & WASM linear memory with `.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`, `.skip.until(b)`, `.eat(pat)`, and `.take.until(b)`.
@@ -164,7 +164,7 @@ StateScript intentionally omits unbounded `while` / `loop` constructs so every h
 ## 4. Statecharts, Scoped Durability & OTP Supervision
 
 ### The Outer Machine Rule
-Every StateScript file compiles to a state machine:
+Every Verin file compiles to a state machine:
 - **Level 1 (One-shot script):** Top-level statements run in an implicit single state and terminate in `final done(return_value)`.
 - **Level 2 (Top-level statechart):** Top-level `input`, `var`, and `state` declarations define the outer machine directly (first declared `state` is initial unless `initial:` is specified).
 - **Level 3 (Composable machines & protocols):** Named `machine Name(...) { ... }` and `protocol Name { ... }` blocks can be invoked as supervised child machines via `invoke`.

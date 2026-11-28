@@ -9,7 +9,7 @@ import {
   stepMachine,
   createLiveMachine,
   verifyWasm,
-  formatStateScript,
+  formatVerin,
   getAgentPrimer,
   parse,
   check,
@@ -137,8 +137,8 @@ fn greet(name: str): str {
 return fs.glob("src/**")
 | take(3)
 `;
-  const f1 = formatStateScript(messy);
-  const f2 = formatStateScript(f1);
+  const f1 = formatVerin(messy);
+  const f2 = formatVerin(f1);
   assert.equal(f1, f2, "formatter must be idempotent");
   assert.ok(f1.includes("  msg = <<<$http\n"));
   assert.ok(f1.includes("  | take(3)\n"));
@@ -150,7 +150,7 @@ test("5. `statescript skill` primer is compact (<1500 tokens) and all 3 canonica
   const approxTokens = Math.ceil(primer.length / 4);
   assert.ok(approxTokens < 1500, `Expected compact primer, got ~${approxTokens} tokens`);
 
-  const blocks = [...primer.matchAll(/```statescript\n([\s\S]*?)```/g)].map((m) => m[1]);
+  const blocks = [...primer.matchAll(/```verin\n([\s\S]*?)```/g)].map((m) => m[1]);
   assert.equal(blocks.length, 3);
   for (let i = 0; i < blocks.length; i++) {
     const res = compile(blocks[i]);
@@ -159,7 +159,7 @@ test("5. `statescript skill` primer is compact (<1500 tokens) and all 3 canonica
 });
 
 test("6. Standard packages `mcp/client`, `http/router`, and `slack/approval` compile, run, and verify cleanly", () => {
-  // 6a. packages/mcp/client.st — verify safety invariant + handshake + tool call!
+  // 6a. packages/mcp/client.verin — verify safety invariant + handshake + tool call!
   const mcpSrc = `
     use mcp/client
     state init { -> done }
@@ -174,7 +174,7 @@ test("6. Standard packages `mcp/client`, `http/router`, and `slack/approval` com
   assert.equal(JSON.parse(mcpOut.list).method, "tools/list");
   assert.equal(JSON.parse(mcpOut.call).params.name, "search");
 
-  const mcpProto = compile(readFileSync("packages/mcp/client.st", "utf8"));
+  const mcpProto = compile(readFileSync("packages/mcp/client.verin", "utf8"));
   const mcpLive = createLiveMachine(mcpProto.wasm);
   mcpLive.step({ name: "started" });
   assert.equal(mcpLive.snapshot.state, "initializing");
@@ -189,7 +189,7 @@ test("6. Standard packages `mcp/client`, `http/router`, and `slack/approval` com
   assert.equal(rTool.emits.some((e) => e.port === "toolResult"), true);
   void mcpSrc;
 
-  // 6b. packages/http/router.st — zero-\r\n responses + route param extraction!
+  // 6b. packages/http/router.verin — zero-\r\n responses + route param extraction!
   const routerCompiled = compile(
     `use http/router
      res = router.jsonOk({ hello: "world" })
@@ -202,7 +202,7 @@ test("6. Standard packages `mcp/client`, `http/router`, and `slack/approval` com
   assert.ok(routerOut.res.startsWith("HTTP/1.1 200 OK\r\n"));
   assert.ok(routerOut.res.includes('\r\n\r\n{"hello":"world"}'));
 
-  // 6c. packages/slack/approval.st — hosted inside parent workflow via `run SlackApproval(...)` + exhaustive `verifyWasm`!
+  // 6c. packages/slack/approval.verin — hosted inside parent workflow via `run SlackApproval(...)` + exhaustive `verifyWasm`!
   const deploySrc = `
     use slack/approval
 

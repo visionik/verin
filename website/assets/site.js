@@ -1,4 +1,4 @@
-// Shared theme toggle, copy helpers, landing tabs, and corpus preview table for statescript.org
+// Shared theme toggle, copy helpers, landing tabs, and corpus preview table for verin-lang.org
 (function () {
   const root = document.documentElement;
   const saved = localStorage.getItem("ss-theme");

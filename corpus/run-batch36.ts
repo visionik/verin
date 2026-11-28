@@ -41,7 +41,7 @@ function bench(fn: () => unknown, iters = 20_000): number {
 }
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -52,7 +52,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -148,7 +148,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Single reverse-pass X-Forwarded-For parser matching jshttp/forwarded@0.2.0.",
       notes: "Express proxy address extractor ([socketAddr, ...reversed XFF]).",
-      st_path: "corpus/ports/http-forwarded.st",
+      st_path: "corpus/ports/http-forwarded.verin",
       og_path: "corpus/og-sources/http-forwarded/index.js",
     });
     recordBenchmark(db, { slug: "http-forwarded", workload: "parse 3-hop X-Forwarded-For proxy chain", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -206,7 +206,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex RFC 7230 token validator + O(1) hash-set deduplication replacing O(N^2) indexOf scans.",
       notes: "Express HTTP Vary header merger with case-preserving deduplication & wildcard absorption.",
-      st_path: "corpus/ports/http-vary.st",
+      st_path: "corpus/ports/http-vary.verin",
       og_path: "corpus/og-sources/http-vary/index.js",
     });
     recordBenchmark(db, { slug: "http-vary", workload: "merge + deduplicate 6 HTTP Vary header tokens", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -258,7 +258,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex single-pass URL percent-encoder with zero-copy fast path for clean URLs; parity with pillarjs/encodeurl@2.0.0.",
       notes: "Express safe URL percent-encoder preserving valid %XX sequences while escaping raw % and non-URL chars.",
-      st_path: "corpus/ports/encode-url.st",
+      st_path: "corpus/ports/encode-url.verin",
       og_path: "corpus/og-sources/encode-url/index.js",
     });
     recordBenchmark(db, { slug: "encode-url", workload: "encode URL with spaces, %20, malformed %zz, brackets", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -313,7 +313,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-dependency single-pass URL pathname/search/query splitter (eliminates deprecated node:url.parse fallback).",
       notes: "Express fast-path request URL parser matching pillarjs/parseurl@1.3.3.",
-      st_path: "corpus/ports/parse-url-fast.st",
+      st_path: "corpus/ports/parse-url-fast.verin",
       og_path: "corpus/og-sources/parse-url-fast/index.js",
     });
     recordBenchmark(db, { slug: "parse-url-fast", workload: "fast-parse /api/v2/.../runs?limit=50&offset=100&sort=desc", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -372,7 +372,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-dependency MIME wildcard & +suffix matcher (eliminates media-typer + mime-types + mime-db).",
       notes: "Express Content-Type matcher supporting shorthands, wildcards (text/*), and structured suffixes (+json).",
-      st_path: "corpus/ports/mime-type-is.st",
+      st_path: "corpus/ports/mime-type-is.verin",
       og_path: "corpus/og-sources/mime-type-is/index.js",
     });
     recordBenchmark(db, { slug: "mime-type-is", workload: "match application/vnd.api+json against 4 candidates (+json)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

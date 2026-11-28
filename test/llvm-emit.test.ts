@@ -37,7 +37,7 @@ const PORTS = [
 
 test("1. Mid-end IR (buildIr) lowers all 10 real-world ports with flat %MachineState structs & unboxed f64 root fields", () => {
   for (const name of PORTS) {
-    const src = readFileSync(join(process.cwd(), "ports", `${name}.st`), "utf8");
+    const src = readFileSync(join(process.cwd(), "ports", `${name}.verin`), "utf8");
     const { checked } = compile(src, { baseDir: join(process.cwd(), "ports") });
     const ir = buildIr(checked, { mode: "fast" });
     assert.equal(ir.mode, "fast");
@@ -48,13 +48,13 @@ test("1. Mid-end IR (buildIr) lowers all 10 real-world ports with flat %MachineS
   }
 
   // Verify numeric unboxing on stateful hot ports
-  const gbSrc = readFileSync(join(process.cwd(), "ports", "gobreaker.st"), "utf8");
+  const gbSrc = readFileSync(join(process.cwd(), "ports", "gobreaker.verin"), "utf8");
   const gbIr = buildIr(compile(gbSrc, { baseDir: join(process.cwd(), "ports") }).checked);
   assert.ok(gbIr.numericRootVars.has("generation"), "gobreaker.generation should be unboxed f64");
   assert.ok(gbIr.numericRootVars.has("requests"), "gobreaker.requests should be unboxed f64");
   assert.ok(gbIr.numericRootVars.has("consecutive_failures"), "gobreaker.consecutive_failures should be unboxed f64");
 
-  const tbSrc = readFileSync(join(process.cwd(), "ports", "token-bucket.st"), "utf8");
+  const tbSrc = readFileSync(join(process.cwd(), "ports", "token-bucket.verin"), "utf8");
   const tbIr = buildIr(compile(tbSrc, { baseDir: join(process.cwd(), "ports") }).checked);
   assert.ok(tbIr.numericRootVars.has("content"), "token-bucket.content should be unboxed f64");
   assert.ok(tbIr.numericRootVars.has("accepted_count"), "token-bucket.accepted_count should be unboxed f64");
@@ -63,7 +63,7 @@ test("1. Mid-end IR (buildIr) lowers all 10 real-world ports with flat %MachineS
 
 test("2. LLVM IR emitter produces well-formed opaque-pointer .ll & C header for all 10 ports (safe + fast modes)", () => {
   for (const name of PORTS) {
-    const src = readFileSync(join(process.cwd(), "ports", `${name}.st`), "utf8");
+    const src = readFileSync(join(process.cwd(), "ports", `${name}.verin`), "utf8");
     const { checked } = compile(src, { baseDir: join(process.cwd(), "ports") });
 
     const llSafe = emitLlvm(checked, { mode: "safe" });
@@ -101,7 +101,7 @@ test("3. CLI `statescript compile --target llvm --emit-header` emits .ll and .h 
     const llOut = join(dir, "gobreaker.ll");
     const hOut = join(dir, "gobreaker.h");
     const cli = join(process.cwd(), "src/cli.ts");
-    const stPath = join(process.cwd(), "ports/gobreaker.st");
+    const stPath = join(process.cwd(), "ports/gobreaker.verin");
 
     execFileSync(process.execPath, [
       cli,
@@ -138,7 +138,7 @@ test("4. Native Full-LTO LLVM compilation & live execution (runs automatically o
   const dir = mkdtempSync(join(tmpdir(), "statescript-native-run-"));
   try {
     // Compile gobreaker.st to a real native executable with Full LTO (-O3 -flto=full) and verify live behavior!
-    const src = readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8");
+    const src = readFileSync(join(process.cwd(), "ports/gobreaker.verin"), "utf8");
     const { checked } = compile(src, { baseDir: join(process.cwd(), "ports") });
     const exePath = join(dir, "gobreaker_test");
     const driverC = `
@@ -181,7 +181,7 @@ int main(void) {
     assert.ok(out.startsWith("OK_NATIVE_GOBREAKER"), `Unexpected native output: ${out}`);
 
     // Also verify quick-lru native Full-LTO eviction & deferred-release memory safety across 500 ops!
-    const lruSrc = readFileSync(join(process.cwd(), "ports/quick-lru.st"), "utf8");
+    const lruSrc = readFileSync(join(process.cwd(), "ports/quick-lru.verin"), "utf8");
     const lruExe = join(dir, "quick_lru_test");
     const lruDriver = `
 #include <assert.h>
@@ -236,12 +236,12 @@ test("5. Standalone native CLI executable (`compile --target native -o bin`) & l
   try {
     const cli = join(process.cwd(), "src/cli.ts");
 
-    // 1. Standalone native CLI executable for `ports/cookie.st` (zero Node.js at runtime!)
+    // 1. Standalone native CLI executable for `ports/cookie.verin` (zero Node.js at runtime!)
     const cookieBin = join(dir, "cookie_cli");
     execFileSync(process.execPath, [
       cli,
       "compile",
-      join(process.cwd(), "ports/cookie.st"),
+      join(process.cwd(), "ports/cookie.verin"),
       "--target",
       "native",
       "--mode",
@@ -254,12 +254,12 @@ test("5. Standalone native CLI executable (`compile --target native -o bin`) & l
     assert.equal(parsed.session, "abc");
     assert.equal(parsed.theme, "dark");
 
-    // 2. Standalone native CLI executable for `ports/gobreaker.st` with --input & --event!
+    // 2. Standalone native CLI executable for `ports/gobreaker.verin` with --input & --event!
     const gbBin = join(dir, "gb_cli");
     execFileSync(process.execPath, [
       cli,
       "compile",
-      join(process.cwd(), "ports/gobreaker.st"),
+      join(process.cwd(), "ports/gobreaker.verin"),
       "--target",
       "native",
       "-o",
@@ -278,7 +278,7 @@ test("5. Standalone native CLI executable (`compile --target native -o bin`) & l
     execFileSync(process.execPath, [
       cli,
       "compile",
-      join(process.cwd(), "ports/cookie.st"),
+      join(process.cwd(), "ports/cookie.verin"),
       "--target",
       "native",
       "--mode",
@@ -289,7 +289,7 @@ test("5. Standalone native CLI executable (`compile --target native -o bin`) & l
     execFileSync(process.execPath, [
       cli,
       "bindgen",
-      join(process.cwd(), "ports/cookie.st"),
+      join(process.cwd(), "ports/cookie.verin"),
       "--target",
       "native",
       "--lang",
@@ -312,7 +312,7 @@ test("5. Standalone native CLI executable (`compile --target native -o bin`) & l
     assert.equal(pyOut, "1 hello world");
 
     // 4. Verify Go, Rust, and Node N-API native FFI bindings generate cleanly
-    const { checked } = compile(readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8"), {
+    const { checked } = compile(readFileSync(join(process.cwd(), "ports/gobreaker.verin"), "utf8"), {
       baseDir: join(process.cwd(), "ports"),
     });
     const goCode = generateNativeBindings(checked, { name: "GoBreaker", lang: "go" });
@@ -419,7 +419,7 @@ machine Counter {
       [
         cli,
         "compile",
-        join(process.cwd(), "ports/cookie.st"),
+        join(process.cwd(), "ports/cookie.verin"),
         "--target",
         "native",
         "--lto",
@@ -442,7 +442,7 @@ machine Counter {
       [
         cli,
         "compile",
-        join(process.cwd(), "ports/cookie.st"),
+        join(process.cwd(), "ports/cookie.verin"),
         "--target",
         "native",
         "--profile",
@@ -548,7 +548,7 @@ int main(void) {
     execFileSync(process.execPath, [
       cli,
       "compile",
-      join(process.cwd(), "ports/cookie.st"),
+      join(process.cwd(), "ports/cookie.verin"),
       "--target",
       "native",
       "--mode",
@@ -562,7 +562,7 @@ int main(void) {
   }
 });
 
-test("8. Precompiled runtime/statescript_rt.wasm links tiny user .wasm modules with zero inner-loop JS crossings", (t) => {
+test("8. Precompiled runtime/verin_rt.wasm links tiny user .wasm modules with zero inner-loop JS crossings", (t) => {
   const tc = detectLlvmToolchain();
   if (!tc.available) {
     t.skip(`clang/wasm-ld not installed yet — install with: ${tc.installHint}`);
@@ -570,7 +570,7 @@ test("8. Precompiled runtime/statescript_rt.wasm links tiny user .wasm modules w
   }
 
   // 1. cookie.st view parity
-  const cookieSrc = readFileSync(join(process.cwd(), "ports/cookie.st"), "utf8");
+  const cookieSrc = readFileSync(join(process.cwd(), "ports/cookie.verin"), "utf8");
   const cookieBuilt = buildWasmRtModule(compile(cookieSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
     mode: "raw",
   });
@@ -582,7 +582,7 @@ test("8. Precompiled runtime/statescript_rt.wasm links tiny user .wasm modules w
   cm.close();
 
   // 2. gobreaker.st durable state machine transitions
-  const gbSrc = readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8");
+  const gbSrc = readFileSync(join(process.cwd(), "ports/gobreaker.verin"), "utf8");
   const gbBuilt = buildWasmRtModule(compile(gbSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
     mode: "raw",
   });
@@ -597,7 +597,7 @@ test("8. Precompiled runtime/statescript_rt.wasm links tiny user .wasm modules w
   gm.close();
 
   // 3. levenshtein.st linear-memory DP parity
-  const levSrc = readFileSync(join(process.cwd(), "corpus/ports/levenshtein.st"), "utf8");
+  const levSrc = readFileSync(join(process.cwd(), "corpus/ports/levenshtein.verin"), "utf8");
   const levBuilt = buildWasmRtModule(
     compile(levSrc, { baseDir: join(process.cwd(), "corpus/ports"), mode: "raw" }).checked,
     { mode: "raw" },
@@ -607,11 +607,11 @@ test("8. Precompiled runtime/statescript_rt.wasm links tiny user .wasm modules w
   lm.close();
 });
 
-test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links against runtime/statescript_rt.wasm", () => {
+test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links against runtime/verin_rt.wasm", () => {
   // Zero clang / wasm-ld needed — runs everywhere!
 
   // 1. cookie.st
-  const cookieSrc = readFileSync(join(process.cwd(), "ports/cookie.st"), "utf8");
+  const cookieSrc = readFileSync(join(process.cwd(), "ports/cookie.verin"), "utf8");
   const cookieBuilt = emitWasmRt(compile(cookieSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
     mode: "raw",
   });
@@ -623,7 +623,7 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
   cm.close();
 
   // 2. gobreaker.st durable state transitions
-  const gbSrc = readFileSync(join(process.cwd(), "ports/gobreaker.st"), "utf8");
+  const gbSrc = readFileSync(join(process.cwd(), "ports/gobreaker.verin"), "utf8");
   const gbBuilt = emitWasmRt(compile(gbSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
     mode: "raw",
   });
@@ -639,7 +639,7 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
 
   // 3. levenshtein.st + encode-url.st + cron-schedule.st + murmurhash3.st (unsigned 32-bit math + >4-field records + bool views)
   const levBuilt = emitWasmRt(
-    compile(readFileSync(join(process.cwd(), "corpus/ports/levenshtein.st"), "utf8"), {
+    compile(readFileSync(join(process.cwd(), "corpus/ports/levenshtein.verin"), "utf8"), {
       baseDir: join(process.cwd(), "corpus/ports"),
       mode: "raw",
     }).checked,
@@ -650,7 +650,7 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
   lm.close();
 
   const urlBuilt = emitWasmRt(
-    compile(readFileSync(join(process.cwd(), "corpus/ports/encode-url.st"), "utf8"), {
+    compile(readFileSync(join(process.cwd(), "corpus/ports/encode-url.verin"), "utf8"), {
       baseDir: join(process.cwd(), "corpus/ports"),
       mode: "raw",
     }).checked,
@@ -661,7 +661,7 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
   um.close();
 
   const cronBuilt = emitWasmRt(
-    compile(readFileSync(join(process.cwd(), "corpus/ports/cron-schedule.st"), "utf8"), {
+    compile(readFileSync(join(process.cwd(), "corpus/ports/cron-schedule.verin"), "utf8"), {
       baseDir: join(process.cwd(), "corpus/ports"),
       mode: "raw",
     }).checked,
@@ -676,7 +676,7 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
   crm.close();
 
   const mhBuilt = emitWasmRt(
-    compile(readFileSync(join(process.cwd(), "corpus/ports/murmurhash3-32.st"), "utf8"), {
+    compile(readFileSync(join(process.cwd(), "corpus/ports/murmurhash3-32.verin"), "utf8"), {
       baseDir: join(process.cwd(), "corpus/ports"),
       mode: "raw",
     }).checked,
@@ -687,7 +687,7 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
   assert.equal(h, 0x5e928f0f);
   mhm.close();
 
-  // 4. S2 stdlib & full crypto suite directly via precompiled statescript_rt.wasm (bit-for-bit vs OpenSSL)
+  // 4. S2 stdlib & full crypto suite directly via precompiled verin_rt.wasm (bit-for-bit vs OpenSSL)
   const s2Src = `
 use crypto
 var cache = map.lru(cap: 2)
@@ -767,7 +767,7 @@ view test_s2(): record {
     const cli = join(process.cwd(), "src/cli.ts");
     const log = execFileSync(
       process.execPath,
-      [cli, "compile", join(process.cwd(), "ports/cookie.st"), "--target", "wasm-rt", "--mode", "raw", "-o", outWasm],
+      [cli, "compile", join(process.cwd(), "ports/cookie.verin"), "--target", "wasm-rt", "--mode", "raw", "-o", outWasm],
       { encoding: "utf8" },
     );
     assert.ok(log.includes("i64 wasm-rt, zero clang"), `Unexpected CLI log: ${log}`);

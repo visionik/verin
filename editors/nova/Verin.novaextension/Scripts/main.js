@@ -3,14 +3,14 @@ let client = null;
 function startClient() {
   stopClient();
 
-  if (!nova.config.get("statescript.enableLsp", "boolean")) {
+  if (!nova.config.get("verin.enableLsp", "boolean")) {
     return;
   }
 
-  const nodePath = nova.config.get("statescript.nodePath", "string") || "/opt/homebrew/bin/node";
+  const nodePath = nova.config.get("verin.nodePath", "string") || "/opt/homebrew/bin/node";
   const cliPath = resolveCliPath();
   if (!cliPath) {
-    console.info("StateScript LSP: set 'statescript.cliPath' in Extension Preferences (or open the statescript repo) to enable live diagnostics.");
+    console.info("Verin LSP: set 'verin.cliPath' in Extension Preferences (or open the verin repo) to enable live diagnostics.");
     return;
   }
 
@@ -20,26 +20,26 @@ function startClient() {
   };
 
   const clientOptions = {
-    syntaxes: ["statescript"],
+    syntaxes: ["verin"],
   };
 
   try {
     client = new LanguageClient(
-      "statescript-lsp",
-      "StateScript Language Server",
+      "verin-lsp",
+      "Verin Language Server",
       serverOptions,
       clientOptions
     );
     client.start();
     nova.subscriptions.add(client);
-    console.info("StateScript LSP started:", cliPath);
+    console.info("Verin LSP started:", cliPath);
   } catch (err) {
-    console.error("Failed to start StateScript LSP:", err);
+    console.error("Failed to start Verin LSP:", err);
   }
 }
 
 function resolveCliPath() {
-  const configured = nova.config.get("statescript.cliPath", "string");
+  const configured = nova.config.get("verin.cliPath", "string");
   if (configured && nova.fs.stat(configured)) {
     return configured;
   }
@@ -61,9 +61,9 @@ function stopClient() {
 
 exports.activate = function () {
   startClient();
-  nova.config.onDidChange("statescript.enableLsp", startClient);
-  nova.config.onDidChange("statescript.nodePath", startClient);
-  nova.config.onDidChange("statescript.cliPath", startClient);
+  nova.config.onDidChange("verin.enableLsp", startClient);
+  nova.config.onDidChange("verin.nodePath", startClient);
+  nova.config.onDidChange("verin.cliPath", startClient);
 };
 
 exports.deactivate = function () {

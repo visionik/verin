@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -122,7 +122,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Replaces OG's O(n^2) slice loop across 10 keys with single-pass O(n) LLVM switch i32 char dispatch.",
       notes: "O(n) LaTeX special-character escaper.",
-      st_path: "corpus/ports/escape-latex.st",
+      st_path: "corpus/ports/escape-latex.verin",
       og_path: "corpus/og-sources/escape-latex/index.js",
     });
     recordBenchmark(db, { slug: "escape-latex", workload: "escape 40-char LaTeX string w/ 10 specials", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -181,7 +181,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure natural alphanumeric comparator & sorter avoiding OG's global String.alphabet mutation.",
       notes: "Natural alphanumeric comparator & sorter ('file2' < 'file10').",
-      st_path: "corpus/ports/natural-compare.st",
+      st_path: "corpus/ports/natural-compare.verin",
       og_path: "corpus/og-sources/natural-compare/index.js",
     });
     recordBenchmark(db, { slug: "natural-compare", workload: "compare('release-v1.2.10', 'release-v1.2.2')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -241,7 +241,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass decamelizer eliminating 4 Unicode lookbehind/lookahead regex passes.",
       notes: "Acronym-aware camelCase/PascalCase to snake_case converter.",
-      st_path: "corpus/ports/decamelize.st",
+      st_path: "corpus/ports/decamelize.verin",
       og_path: "corpus/og-sources/decamelize/index.js",
     });
     recordBenchmark(db, { slug: "decamelize", workload: "decamelize('dataForUSACountiesAndXMLHttpRequest')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -296,7 +296,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp AP/Chicago English Title Case formatter eliminating matchAll/Unicode regexes and preserving brand casing and domains.",
       notes: "AP/Chicago English Title Case formatter.",
-      st_path: "corpus/ports/title-case.st",
+      st_path: "corpus/ports/title-case.verin",
       og_path: "corpus/og-sources/title-case/index.js",
     });
     recordBenchmark(db, { slug: "title-case", workload: "title_case 12-word sentence w/ hyphens & brands", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -352,7 +352,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass path normalizer preserving Win32 device namespaces (\\\\?\\) without split/join intermediate arrays.",
       notes: "Cross-platform Windows/POSIX path slash normalizer.",
-      st_path: "corpus/ports/normalize-path.st",
+      st_path: "corpus/ports/normalize-path.verin",
       og_path: "corpus/og-sources/normalize-path/index.js",
     });
     recordBenchmark(db, { slug: "normalize-path", workload: "normalize Win32 namespace path w/ mixed slashes", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

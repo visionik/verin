@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { compile, createLiveMachine, parse, resolveProgramImports, serveTcpFlow } from "../src/index.ts";
 
 async function main() {
-  console.log("=== StateScript v0.2 Performance Benchmark ===\n");
+  console.log("=== Verin v0.2 Performance Benchmark ===\n");
 
   // 1. LiveMachine raw WASM actor stepping
   const counterWasm = compile(`
@@ -37,7 +37,7 @@ return top.len
   );
 
   // 3. Flow-backed TCP Actor HTTP/1.1 Server (10 concurrent keep-alive sockets)
-  const actorPath = resolve(import.meta.dirname, "../examples/13-actor-http-server.st");
+  const actorPath = resolve(import.meta.dirname, "../examples/13-actor-http-server.verin");
   const prog = resolveProgramImports(parse(readFileSync(actorPath, "utf8")), { baseDir: dirname(actorPath) });
   const srv = await serveTcpFlow(prog, { port: 0 });
   try {

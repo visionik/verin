@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -127,7 +127,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass JSONC single-line & block comment stripper preserving string literals and escaped quotes.",
       notes: "JSONC comment stripper (// and /* */) with whitespace preservation.",
-      st_path: "corpus/ports/strip-json-comments.st",
+      st_path: "corpus/ports/strip-json-comments.verin",
       og_path: "corpus/og-sources/strip-json-comments/index.js",
     });
     recordBenchmark(db, { slug: "strip-json-comments", workload: "strip // & /* */ comments from JSONC", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -191,7 +191,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp stack trace cleaner eliminating dynamic RegExp compilation per call & escape-string-regexp dep.",
       notes: "Node.js/V8 stack trace internal-frame filter & path cleaner.",
-      st_path: "corpus/ports/clean-stack.st",
+      st_path: "corpus/ports/clean-stack.verin",
       og_path: "corpus/og-sources/clean-stack/index.js",
     });
     recordBenchmark(db, { slug: "clean-stack", workload: "clean 5-frame stack trace w/ basePath", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -254,7 +254,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Eliminates OG's unbounded global cache memory leak & deprecated url.parse dependency with a pure zero-RegExp GitHub URL parser.",
       notes: "GitHub HTTPS/SSH/blob/tree repository URL parser.",
-      st_path: "corpus/ports/parse-github-url.st",
+      st_path: "corpus/ports/parse-github-url.verin",
       og_path: "corpus/og-sources/parse-github-url/index.js",
     });
     recordBenchmark(db, { slug: "parse-github-url", workload: "parse GitHub blob URL (owner/repo/branch/filepath)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -317,7 +317,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp linear O(n) RFC 5321/5322 email validator eliminating nested-quantifier regex backtracking via O(1) LLVM switch i32.",
       notes: "RFC 5321/5322 email syntax validator.",
-      st_path: "corpus/ports/email-validate.st",
+      st_path: "corpus/ports/email-validate.verin",
       og_path: "corpus/og-sources/email-validate/index.js",
     });
     recordBenchmark(db, { slug: "email-validate", workload: "validate('alice.smith+dev@sub.example.com')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -379,7 +379,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 2397 data: URI parser & native C11 Base64/percent decoder.",
       notes: "RFC 2397 data: URI parser & Base64/percent payload decoder.",
-      st_path: "corpus/ports/parse-data-url.st",
+      st_path: "corpus/ports/parse-data-url.verin",
       og_path: "corpus/og-sources/parse-data-url/common.js",
     });
     recordBenchmark(db, { slug: "parse-data-url", workload: "decode base64 JSON data: URI", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

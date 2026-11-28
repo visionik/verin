@@ -1,6 +1,6 @@
 [Unit]
-Description=StateScript.org Verified WASM HTTP/2 + HTTP/1.1 Server
-Documentation=https://github.com/visionik/statescript
+Description=Verin (verin-lang.org) Verified WASM HTTP/2 + HTTP/1.1 Server
+Documentation=https://github.com/visionik/verin
 After=network-online.target
 Wants=network-online.target
 
@@ -11,12 +11,12 @@ Group=visionik
 WorkingDirectory=/home/visionik/projects/statescript
 Environment=NODE_ENV=production
 # Change --host to 127.0.0.1 if you want Cloudflare-Tunnel-only access (0.0.0.0 also allows Tailscale)
-ExecStart=/usr/bin/node /home/visionik/projects/statescript/src/cli.ts serve /home/visionik/projects/statescript/website/server.st --root /home/visionik/projects/statescript/website/dist --host 0.0.0.0 --port 8080 --verify --site statescript.org
+ExecStart=/usr/bin/node /home/visionik/projects/statescript/src/cli.ts serve /home/visionik/projects/statescript/website/server.verin --root /home/visionik/projects/statescript/website/dist --host 0.0.0.0 --port 8080 --verify --site verin-lang.org
 Restart=always
 RestartSec=2
 LimitNOFILE=65536
 
-# Defense-in-depth on top of StateScript's WASM caps(fs: "ro") sandbox
+# Defense-in-depth on top of Verin's WASM caps(fs: "ro") sandbox
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

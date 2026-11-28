@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<syntax name="statescript">
+<syntax name="verin">
   <meta>
-    <name>StateScript</name>
+    <name>Verin</name>
     <type>script</type>
     <preferred-file-extension>st</preferred-file-extension>
   </meta>
@@ -54,54 +54,54 @@
 
   <collections>
     <collection name="comments">
-      <scope name="statescript.comment.doc">
+      <scope name="verin.comment.doc">
         <expression>\/\/\/.*$</expression>
       </scope>
-      <scope name="statescript.comment.single">
+      <scope name="verin.comment.single">
         <expression>\/\/.*$</expression>
       </scope>
     </collection>
 
     <collection name="raw-blocks">
-      <scope name="statescript.string.raw">
+      <scope name="verin.string.raw">
         <starts-with>
           <expression>&lt;&lt;&lt;(\$?)([A-Za-z0-9_-]*)</expression>
-          <capture number="0" name="statescript.bracket" />
-          <capture number="2" name="statescript.identifier.type" />
+          <capture number="0" name="verin.bracket" />
+          <capture number="2" name="verin.identifier.type" />
         </starts-with>
         <ends-with>
           <expression>[A-Za-z0-9_-]*&gt;&gt;&gt;</expression>
-          <capture number="0" name="statescript.bracket" />
+          <capture number="0" name="verin.bracket" />
         </ends-with>
       </scope>
     </collection>
 
     <collection name="shell">
-      <scope name="statescript.string.shell">
+      <scope name="verin.string.shell">
         <starts-with>
           <expression>\$`</expression>
-          <capture number="0" name="statescript.keyword" />
+          <capture number="0" name="verin.keyword" />
         </starts-with>
         <ends-with>
           <expression>`</expression>
-          <capture number="0" name="statescript.keyword" />
+          <capture number="0" name="verin.keyword" />
         </ends-with>
         <subscopes>
-          <scope name="statescript.interpolation">
+          <scope name="verin.interpolation">
             <starts-with>
               <expression>\$\{</expression>
-              <capture number="0" name="statescript.bracket" />
+              <capture number="0" name="verin.bracket" />
             </starts-with>
             <ends-with>
               <expression>\}</expression>
-              <capture number="0" name="statescript.bracket" />
+              <capture number="0" name="verin.bracket" />
             </ends-with>
             <subscopes>
               <include syntax="self" collection="literals" />
               <include syntax="self" collection="identifiers" />
             </subscopes>
           </scope>
-          <scope name="statescript.identifier.variable">
+          <scope name="verin.identifier.variable">
             <expression>\$[A-Za-z_][A-Za-z0-9_]*</expression>
           </scope>
         </subscopes>
@@ -109,7 +109,7 @@
     </collection>
 
     <collection name="strings">
-      <scope name="statescript.string.bytes">
+      <scope name="verin.string.bytes">
         <starts-with>
           <expression>b&quot;</expression>
         </starts-with>
@@ -117,12 +117,12 @@
           <expression>&quot;</expression>
         </ends-with>
         <subscopes>
-          <scope name="statescript.string.escape">
+          <scope name="verin.string.escape">
             <expression>\\.</expression>
           </scope>
         </subscopes>
       </scope>
-      <scope name="statescript.string.double-quoted">
+      <scope name="verin.string.double-quoted">
         <starts-with>
           <expression>&quot;</expression>
         </starts-with>
@@ -130,17 +130,17 @@
           <expression>&quot;</expression>
         </ends-with>
         <subscopes>
-          <scope name="statescript.string.escape">
+          <scope name="verin.string.escape">
             <expression>\\.</expression>
           </scope>
-          <scope name="statescript.interpolation">
+          <scope name="verin.interpolation">
             <starts-with>
               <expression>\$\{</expression>
-              <capture number="0" name="statescript.bracket" />
+              <capture number="0" name="verin.bracket" />
             </starts-with>
             <ends-with>
               <expression>\}</expression>
-              <capture number="0" name="statescript.bracket" />
+              <capture number="0" name="verin.bracket" />
             </ends-with>
             <subscopes>
               <include syntax="self" collection="literals" />
@@ -153,38 +153,38 @@
     </collection>
 
     <collection name="declarations">
-      <scope name="statescript.definition.state">
+      <scope name="verin.definition.state">
         <symbol type="class" />
         <expression>\b(?:(final|parallel)\s+)?(state)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
-        <capture number="1" name="statescript.keyword.modifier" />
-        <capture number="2" name="statescript.keyword.construct" />
-        <capture number="3" name="statescript.identifier.type.declare" />
+        <capture number="1" name="verin.keyword.modifier" />
+        <capture number="2" name="verin.keyword.construct" />
+        <capture number="3" name="verin.identifier.type.declare" />
       </scope>
 
-      <scope name="statescript.definition.machine">
+      <scope name="verin.definition.machine">
         <symbol type="struct" />
         <expression>\b(machine|protocol|flow|frame|grammar|trait|contract|policy)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
-        <capture number="1" name="statescript.keyword.construct" />
-        <capture number="2" name="statescript.identifier.type.declare" />
+        <capture number="1" name="verin.keyword.construct" />
+        <capture number="2" name="verin.identifier.type.declare" />
       </scope>
 
-      <scope name="statescript.definition.test">
+      <scope name="verin.definition.test">
         <symbol type="function" />
         <expression>\b(test)\s+(&quot;[^&quot;]*&quot;)</expression>
-        <capture number="1" name="statescript.keyword.construct" />
-        <capture number="2" name="statescript.string.double-quoted" />
+        <capture number="1" name="verin.keyword.construct" />
+        <capture number="2" name="verin.string.double-quoted" />
       </scope>
 
-      <scope name="statescript.definition.fn">
+      <scope name="verin.definition.fn">
         <symbol type="function" />
         <expression>\b(fn|view)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
-        <capture number="1" name="statescript.keyword.construct" />
-        <capture number="2" name="statescript.identifier.function" />
+        <capture number="1" name="verin.keyword.construct" />
+        <capture number="2" name="verin.identifier.function" />
       </scope>
     </collection>
 
     <collection name="keywords">
-      <scope name="statescript.keyword">
+      <scope name="verin.keyword">
         <strings>
           <string>use</string>
           <string>as</string>
@@ -241,7 +241,7 @@
         </strings>
       </scope>
 
-      <scope name="statescript.keyword.operator">
+      <scope name="verin.keyword.operator">
         <strings>
           <string>feeds</string>
           <string>informs</string>
@@ -254,7 +254,7 @@
         </strings>
       </scope>
 
-      <scope name="statescript.identifier.type">
+      <scope name="verin.identifier.type">
         <strings>
           <string>int</string>
           <string>float</string>
@@ -278,7 +278,7 @@
     </collection>
 
     <collection name="literals">
-      <scope name="statescript.value.boolean">
+      <scope name="verin.value.boolean">
         <strings>
           <string>true</string>
           <string>false</string>
@@ -286,30 +286,30 @@
           <string>none</string>
         </strings>
       </scope>
-      <scope name="statescript.value.number.duration">
+      <scope name="verin.value.number.duration">
         <expression>\b[0-9]+(ms|s|m|h|d|kb|mb)\b</expression>
       </scope>
-      <scope name="statescript.value.number">
+      <scope name="verin.value.number">
         <expression>\b[0-9]+(?:\.[0-9]+)?\b</expression>
       </scope>
     </collection>
 
     <collection name="operators">
-      <scope name="statescript.operator.transition">
+      <scope name="verin.operator.transition">
         <expression>-&gt;|&lt;-&gt;|&gt;&gt;|~&gt;|=&gt;|\|</expression>
       </scope>
-      <scope name="statescript.operator">
+      <scope name="verin.operator">
         <expression>\.\.\.|\.\.=|\.\.|\?\.|==|!=|&lt;=|&gt;=|&amp;&amp;|\|\||\?\?|\+=|-=|[=+\-*/%!&lt;&gt;?]</expression>
       </scope>
     </collection>
 
     <collection name="identifiers">
-      <scope name="statescript.identifier.function">
+      <scope name="verin.identifier.function">
         <expression>\b([A-Za-z_][A-Za-z0-9_]*)(?=\s*\()</expression>
       </scope>
-      <scope name="statescript.identifier.property">
+      <scope name="verin.identifier.property">
         <expression>\.([A-Za-z_][A-Za-z0-9_]*)</expression>
-        <capture number="1" name="statescript.identifier.property" />
+        <capture number="1" name="verin.identifier.property" />
       </scope>
     </collection>
   </collections>

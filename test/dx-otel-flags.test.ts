@@ -13,8 +13,8 @@ import {
   verifyJournal,
 } from "../src/index.ts";
 
-test("1. inline `test` blocks + virtual clock + doctests pass on examples/09-documented-workflow.st", () => {
-  const src = readFileSync(new URL("../examples/09-documented-workflow.st", import.meta.url), "utf8");
+test("1. inline `test` blocks + virtual clock + doctests pass on examples/09-documented-workflow.verin", () => {
+  const src = readFileSync(new URL("../examples/09-documented-workflow.verin", import.meta.url), "utf8");
   const res = runInlineTests(src, { includeDoctests: true });
 
   assert.equal(res.failed, 0, JSON.stringify(res.results, null, 2));
@@ -26,7 +26,7 @@ test("1. inline `test` blocks + virtual clock + doctests pass on examples/09-doc
 });
 
 test("2. zero-instrumentation OpenTelemetry persists traceId across pauses and scrubs sealed vars", () => {
-  const src = readFileSync(new URL("../examples/09-documented-workflow.st", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../examples/09-documented-workflow.verin", import.meta.url), "utf8");
   const { wasm } = compile(src);
   const otel = new MemoryTelemetryCollector();
 
@@ -109,9 +109,9 @@ test("3. sticky OpenFeature/Accretive flags pin per-run value across pauses, jou
 });
 
 test("4. `statescript doc` generates Markdown with /// docs, Mermaid diagram, capability manifest, and RFC ASCII frame diagram", () => {
-  const src = readFileSync(new URL("../examples/09-documented-workflow.st", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../examples/09-documented-workflow.verin", import.meta.url), "utf8");
   const { checked } = compile(src);
-  const md = generateMarkdownDocs(checked, "09-documented-workflow.st");
+  const md = generateMarkdownDocs(checked, "09-documented-workflow.verin");
 
   assert.ok(md.includes("Feature-flagged durable release workflow"));
   assert.ok(md.includes("```mermaid\nstateDiagram-v2"));

@@ -1,5 +1,5 @@
 // Interactive 208-Library Corpus & Benchmark Explorer backed by /corpus-data.json
-// Clicking any library opens a lazy-loaded Side-by-Side Original vs. StateScript source reviewer (/corpus-src/<slug>.json).
+// Clicking any library opens a lazy-loaded Side-by-Side Original vs. Verin source reviewer (/corpus-src/<slug>.json).
 (async function () {
   const tbody = document.getElementById("corpus-tbody");
   const searchEl = document.getElementById("corpus-search");
@@ -114,7 +114,7 @@
     tbody.innerHTML = filtered.map((l) => {
       const slocPct = l.og_sloc > 0 ? Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100) : 0;
       const speedup = l.llvm_us > 0 ? l.og_us / l.llvm_us : 0;
-      return `<tr class="corpus-row" data-slug="${esc(l.slug)}" tabindex="0" title="Click to compare Original vs StateScript source">
+      return `<tr class="corpus-row" data-slug="${esc(l.slug)}" tabindex="0" title="Click to compare Original vs Verin source">
         <td>
           <strong>${esc(l.slug)}</strong>
           <div style="font-size:0.77rem;color:var(--ink-soft)">${esc(l.upstream_repo)} · ${esc(l.license)}</div>
@@ -141,7 +141,7 @@
     document.body.style.overflow = "hidden";
     cmTitle.textContent = slug;
     cmOgCode.innerHTML = `<div class="diff-loading">Loading original source&hellip;</div>`;
-    cmStCode.innerHTML = `<div class="diff-loading">Loading StateScript port&hellip;</div>`;
+    cmStCode.innerHTML = `<div class="diff-loading">Loading Verin port&hellip;</div>`;
 
     let bundle = srcCache.get(slug);
     if (!bundle) {
@@ -188,11 +188,11 @@
       cmNote.hidden = true;
     }
 
-    // Right pane: StateScript (.st) port
-    curStText = bundle.st?.code || "";
-    cmStLabel.textContent = `StateScript Port · ${bundle.st?.path || bundle.slug + ".st"} (${bundle.st_sloc} SLOC)`;
-    cmStGh.href = bundle.st?.githubUrl || "https://github.com/visionik/statescript";
-    cmStCode.innerHTML = renderNumberedCode(bundle.st?.html || esc(curStText));
+    // Right pane: Verin (.verin) port
+    curStText = bundle.verin?.code || "";
+    cmStLabel.textContent = `Verin Port · ${bundle.verin?.path || bundle.slug + ".verin"} (${bundle.st_sloc} SLOC)`;
+    cmStGh.href = bundle.verin?.githubUrl || "https://github.com/visionik/verin";
+    cmStCode.innerHTML = renderNumberedCode(bundle.verin?.html || esc(curStText));
     cmPlayground.href = "/playground#code=" + encodeURIComponent(btoa(unescape(encodeURIComponent(curStText))));
 
     // Left pane: Original / Reference source (with multi-file tabs if >1 file)

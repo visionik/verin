@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -208,7 +208,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp linear wildcard matcher immune to catastrophic ReDoS on untrusted robots.txt rules; full RFC 9309 longest-match-wins precedence.",
       notes: "RFC 9309 robots.txt parser & evaluator.",
-      st_path: "corpus/ports/robots-txt.st",
+      st_path: "corpus/ports/robots-txt.verin",
       og_path: "corpus/og-sources/robots-txt/Robots.js",
     });
     recordBenchmark(db, { slug: "robots-txt", workload: "parse + isAllowed (RFC 9309)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -277,7 +277,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero dynamic RegExp compilation (immune to gitignore ReDoS) while supporting negation !, directory-only /, anchored /, and ** globstar.",
       notes: ".gitignore rule compiler & path filter.",
-      st_path: "corpus/ports/gitignore-match.st",
+      st_path: "corpus/ports/gitignore-match.verin",
       og_path: "corpus/og-sources/gitignore-match/index.js",
     });
     recordBenchmark(db, { slug: "gitignore-match", workload: "match 2 paths vs 4 rules", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -351,7 +351,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Bounded recursion depth (<= 16) prevents stack-exhaustion DoS on cyclic/deeply-nested JSON schemas; zero eval() or dynamic codegen.",
       notes: "JSON Schema Draft-07 core structural validator.",
-      st_path: "corpus/ports/json-schema-lite.st",
+      st_path: "corpus/ports/json-schema-lite.verin",
       og_path: "corpus/og-sources/json-schema-lite/validator.js",
     });
     recordBenchmark(db, { slug: "json-schema-lite", workload: "validate nested 3-prop object", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -416,7 +416,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-eval() recursive-descent math parser with explicit depth <= 24 cap, division-by-zero error reporting, and prototype-safe variable lookup.",
       notes: "Safe arithmetic expression parser & evaluator.",
-      st_path: "corpus/ports/expr-eval.st",
+      st_path: "corpus/ports/expr-eval.verin",
       og_path: "corpus/og-sources/expr-eval/bundle.js",
     });
     recordBenchmark(db, { slug: "expr-eval", workload: "parse+eval 6-op math expr", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -476,7 +476,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp LIKE matcher (no ReDoS on % wildcards), zero eval/SQL-injection risk, prototype-safe column lookups.",
       notes: "SQL WHERE predicate parser & JSON row filter.",
-      st_path: "corpus/ports/sql-where-eval.st",
+      st_path: "corpus/ports/sql-where-eval.verin",
       og_path: "spec:sql-where/predicate",
     });
     recordBenchmark(db, { slug: "sql-where-eval", workload: "parse+eval AND/OR/IN/LIKE", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

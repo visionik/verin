@@ -98,15 +98,15 @@
     contentEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
         <span class="pill">${esc(doc.group)}</span>
-        <a href="https://github.com/visionik/statescript/blob/main/docs/${esc(doc.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem;color:var(--ink-soft)">docs/${esc(doc.file)} ↗</a>
+        <a href="https://github.com/visionik/verin/blob/main/docs/${esc(doc.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem;color:var(--ink-soft)">docs/${esc(doc.file)} ↗</a>
       </div>
       ${doc.html}
     `;
-    // Add "Open in Playground →" buttons on StateScript code blocks
+    // Add "Open in Playground →" buttons on Verin code blocks
     contentEl.querySelectorAll("pre code").forEach((codeEl) => {
       const cls = codeEl.className || "";
       const txt = codeEl.textContent || "";
-      if (cls.includes("lang-st") || cls.includes("lang-statescript") || /\b(state |protocol |policy |invariant |on )/.test(txt)) {
+      if (cls.includes("lang-verin") || cls.includes("lang-verinatescript") || /\b(state |protocol |policy |invariant |on )/.test(txt)) {
         const pre = codeEl.parentElement;
         if (!pre) return;
         const bar = document.createElement("div");

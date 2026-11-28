@@ -1,4 +1,4 @@
-// Live Telemetry Dashboard for statescript.org (/stats) — polls /api/stats from the running StateScript WASM server.
+// Live Telemetry Dashboard for verin-lang.org (/stats) — polls /api/stats from the running Verin WASM server.
 // Renders card-based KPIs and time-series SVG charts with auto-scaled Y/X axes (B/s, KB/s, MB/s, GB/s & req/s).
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -305,8 +305,8 @@
       const slocEl = $("st-sloc-split");
       if (slocEl) {
         slocEl.innerHTML =
-          `<a href="https://github.com/visionik/statescript/blob/main/website/server.st" target="_blank" rel="noopener">server.st</a>: ${b.serverSloc || 0} SLOC &middot; ` +
-          `<a href="https://github.com/visionik/statescript/blob/main/website/lib/http2.st" target="_blank" rel="noopener">http2.st</a>: ${b.http2Sloc || 0} SLOC`;
+          `<a href="https://github.com/visionik/verin/blob/main/website/server.verin" target="_blank" rel="noopener">server.verin</a>: ${b.serverSloc || 0} SLOC &middot; ` +
+          `<a href="https://github.com/visionik/verin/blob/main/website/lib/http2.verin" target="_blank" rel="noopener">http2.verin</a>: ${b.http2Sloc || 0} SLOC`;
       }
       setText("st-updated-at", new Date().toLocaleTimeString());
     } catch (err) {

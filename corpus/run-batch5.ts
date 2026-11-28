@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -203,7 +203,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces max_frame_bytes DoS guard and STOMP 1.2 header escaping/unescaping in zero-regex streaming statechart.",
       notes: "Streaming STOMP 1.2 messaging protocol frame parser & encoder statechart.",
-      st_path: "corpus/ports/stomp-parser.st",
+      st_path: "corpus/ports/stomp-parser.verin",
       og_path: "corpus/og-sources/stomp-parser/parser.ts",
     });
     recordBenchmark(db, { slug: "stomp-parser", workload: "parse STOMP MESSAGE frame", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -277,7 +277,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces MQTT-2.2.2-1 reserved header flags, rejects QoS=3, bounds Remaining Length against max_packet_bytes.",
       notes: "MQTT 3.1.1 binary packet decoder and streaming statechart.",
-      st_path: "corpus/ports/mqtt-packet.st",
+      st_path: "corpus/ports/mqtt-packet.verin",
       og_path: "corpus/og-sources/mqtt-packet/parser.js",
     });
     recordBenchmark(db, { slug: "mqtt-packet", workload: "decode PUBLISH QoS1 pkt", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -364,7 +364,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Formal statechart enforces RFC 5321 command sequencing, max_recipients & max_message_bytes invariants, and §4.5.2 dot-unstuffing.",
       notes: "RFC 5321 SMTP server session statechart (EHLO/MAIL/RCPT/DATA/RSET/QUIT).",
-      st_path: "corpus/ports/smtp-server.st",
+      st_path: "corpus/ports/smtp-server.verin",
       og_path: "corpus/og-sources/smtp-server/smtp-connection.js",
     });
     recordBenchmark(db, { slug: "smtp-server", workload: "full 6-line SMTP mail tx", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -441,7 +441,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure atomic copy-on-write execution guarantees original document is untouched on mid-patch failure; blocks __proto__/constructor/prototype tokens.",
       notes: "RFC 6902 atomic JSON Patch engine (add/remove/replace/move/copy/test).",
-      st_path: "corpus/ports/json-patch.st",
+      st_path: "corpus/ports/json-patch.verin",
       og_path: "corpus/og-sources/json-patch/core.ts",
     });
     recordBenchmark(db, { slug: "json-patch", workload: "apply 4-op RFC 6902 patch", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -501,7 +501,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Compresses 1,200+ SLOC stateful parser into ~155 SLOC with prototype-safe table & key insertion.",
       notes: "TOML v1.0 config parser supporting tables, arrays of tables, inline tables, arrays, comments, and scalars.",
-      st_path: "corpus/ports/toml-lite.st",
+      st_path: "corpus/ports/toml-lite.verin",
       og_path: "corpus/og-sources/toml-lite/toml-parser.js",
     });
     recordBenchmark(db, { slug: "toml-lite", workload: "parse 10-line TOML config", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

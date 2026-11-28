@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -147,7 +147,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 3986 URI parser rejecting embedded CR/LF/TAB control chars and handling bracketed IPv6 hosts safely (immune to CVE-2022-0512).",
       notes: "RFC 3986 URI parser.",
-      st_path: "corpus/ports/uri-rfc3986.st",
+      st_path: "corpus/ports/uri-rfc3986.verin",
       og_path: "corpus/og-sources/uri-rfc3986/index.js",
     });
     recordBenchmark(db, { slug: "uri-rfc3986", workload: "parse full auth+port+query URI", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -208,7 +208,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 7232 HTTP conditional freshness evaluator supporting weak/strong ETag lists and Cache-Control: no-cache.",
       notes: "RFC 7232 HTTP cache freshness checker.",
-      st_path: "corpus/ports/fresh-http.st",
+      st_path: "corpus/ports/fresh-http.verin",
       og_path: "corpus/og-sources/fresh-http/index.js",
     });
     recordBenchmark(db, { slug: "fresh-http", workload: "is_fresh(If-None-Match 3 ETags)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -270,7 +270,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 7230 token validator blocks CRLF header injection and returns structured {ok, value, error} instead of throwing.",
       notes: "RFC 7231 HTTP Vary header deduplicating appender.",
-      st_path: "corpus/ports/vary-header.st",
+      st_path: "corpus/ports/vary-header.verin",
       og_path: "corpus/og-sources/vary-header/index.js",
     });
     recordBenchmark(db, { slug: "vary-header", workload: "append+dedup 3 Vary fields", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -326,7 +326,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Compiles full IANA HTTP status reason phrases & retry/redirect/empty predicates into a zero-alloc LLVM switch i32 jump table.",
       notes: "HTTP status code reason phrase & semantics classifier.",
-      st_path: "corpus/ports/statuses-http.st",
+      st_path: "corpus/ports/statuses-http.verin",
       og_path: "corpus/og-sources/statuses-http/index.js",
     });
     recordBenchmark(db, { slug: "statuses-http", workload: "message(200/503) switch LUT", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -387,7 +387,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 6838 Content-Type matcher supporting shorthands (json/html/urlencoded), wildcards, and +suffix structured syntax.",
       notes: "RFC 6838 HTTP Content-Type matcher.",
-      st_path: "corpus/ports/type-is-mime.st",
+      st_path: "corpus/ports/type-is-mime.verin",
       og_path: "corpus/og-sources/type-is-mime/index.js",
     });
     recordBenchmark(db, { slug: "type-is-mime", workload: "match_any(+json vs 3 pats)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -43,7 +43,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -54,7 +54,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -140,7 +140,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp route pattern compiler & injector avoiding dynamic RegExp compilation on untrusted patterns.",
       notes: "Express/Polka route pattern parser & parameter injector.",
-      st_path: "corpus/ports/regexparam.st",
+      st_path: "corpus/ports/regexparam.verin",
       og_path: "corpus/og-sources/regexparam/index.mjs",
     });
     recordBenchmark(db, { slug: "regexparam", workload: "parse '/api/v1/users/:id/posts/:postId?/*'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -200,7 +200,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Fixes real upstream replacement-order bug in decode-uri-component@0.4.1 (where %20 corrupts adjacent %21%20/%25%20 when malformed %ZZ is present) with a single-pass O(n) decoder.",
       notes: "Crash-free percent-encoded URI component decoder.",
-      st_path: "corpus/ports/decode-uri-safe.st",
+      st_path: "corpus/ports/decode-uri-safe.verin",
       og_path: "corpus/og-sources/decode-uri-safe/index.js",
     });
     recordBenchmark(db, { slug: "decode-uri-safe", workload: "decode malformed URI w/ %20 + %ZZ + %2", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -256,7 +256,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Skips malformed lines without ':' (OG corrupted keys via slice(0, -1)) and blocks __proto__/constructor/prototype header pollution.",
       notes: "Raw HTTP response header block parser with repeated-key merging.",
-      st_path: "corpus/ports/parse-headers.st",
+      st_path: "corpus/ports/parse-headers.verin",
       og_path: "corpus/og-sources/parse-headers/parse-headers.js",
     });
     recordBenchmark(db, { slug: "parse-headers", workload: "parse 5-line HTTP header block w/ dup Set-Cookie", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -320,7 +320,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp ANSI terminal style composer supporting nested reset re-opening without dynamic RegExp objects or closure-binding chains.",
       notes: "ANSI terminal color & style formatter with nested reset safety.",
-      st_path: "corpus/ports/kleur-ansi.st",
+      st_path: "corpus/ports/kleur-ansi.verin",
       og_path: "corpus/og-sources/kleur-ansi/index.mjs",
     });
     recordBenchmark(db, { slug: "kleur-ansi", workload: "bold+red style w/ nested ANSI reset", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -381,7 +381,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "RFC 6962 domain-separated SHA-256 Merkle tree (0:/1: prefixes) preventing second-preimage forgery with O(log N) inclusion proofs and constant-time crypto.eq verification.",
       notes: "RFC 6962 SHA-256 binary Merkle tree & inclusion proof verifier.",
-      st_path: "corpus/ports/merkle-tree.st",
+      st_path: "corpus/ports/merkle-tree.verin",
       og_path: "spec:rfc6962-merkle-tree",
     });
     recordBenchmark(db, { slug: "merkle-tree", workload: "compute 8-leaf SHA-256 Merkle root", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

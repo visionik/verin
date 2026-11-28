@@ -202,7 +202,7 @@ export class LspServer {
             renameProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
-          serverInfo: { name: "statescript-lsp", version: "0.1.0" },
+          serverInfo: { name: "verin-lsp", version: "0.1.0" },
         },
       };
     }
@@ -458,9 +458,9 @@ export class LspServer {
       if (def.kind === "flow" || def.kind === "protocol" || def.kind === "machine") {
         const range = spanToRange(def.span);
         lenses.push(
-          { range, command: { title: "▶ Run", command: "statescript.run", arguments: [uri, def.name] } },
-          { range, command: { title: "🗺 Diagram", command: "statescript.diagram", arguments: [uri, def.name] } },
-          { range, command: { title: "🧪 Sim", command: "statescript.sim", arguments: [uri, def.name] } },
+          { range, command: { title: "▶ Run", command: "verin.run", arguments: [uri, def.name] } },
+          { range, command: { title: "🗺 Diagram", command: "verin.diagram", arguments: [uri, def.name] } },
+          { range, command: { title: "🧪 Sim", command: "verin.sim", arguments: [uri, def.name] } },
         );
       }
     }

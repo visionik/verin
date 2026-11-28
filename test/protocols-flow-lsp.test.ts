@@ -113,7 +113,7 @@ test("2. unified `grammar` supports both RFC 5234 ABNF and EBNF — including in
 });
 
 test("3. Sans-I/O protocol executes secret + crypto.eq + postpone FIFO replay + invariant + exhaustiveness check", () => {
-  const src = readFileSync(new URL("../examples/08-mini-protocol.st", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../examples/08-mini-protocol.verin", import.meta.url), "utf8");
   const { wasm } = compile(src);
   const secrets = { SESSION_KEY: "super-secret-key" };
 
@@ -171,7 +171,7 @@ test("3. Sans-I/O protocol executes secret + crypto.eq + postpone FIFO replay + 
 });
 
 test("4. `statescript sim` runs reproducible deterministic simulation over MiniSession protocol", () => {
-  const src = readFileSync(new URL("../examples/08-mini-protocol.st", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../examples/08-mini-protocol.verin", import.meta.url), "utf8");
   const { wasm } = compile(src);
   const hostOptions = { secrets: { SESSION_KEY: "sim-key" } };
 
@@ -186,7 +186,7 @@ test("4. `statescript sim` runs reproducible deterministic simulation over MiniS
 });
 
 test("5. multi-machine FBP `flow` executes feeds, gates, informs, triggers, cancels + checker safety rules", () => {
-  const src = readFileSync(new URL("../examples/07-release-flow.st", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../examples/07-release-flow.verin", import.meta.url), "utf8");
   const prog = parse(src);
   const { mermaid } = compile(src);
 
@@ -262,10 +262,10 @@ test("5. multi-machine FBP `flow` executes feeds, gates, informs, triggers, canc
 
 test("6. zero-dep LspServer provides live diagnostics, completions, hover, definition, rename, codeLens, and framing", () => {
   const lsp = new LspServer();
-  const uri = "file:///demo.st";
+  const uri = "file:///demo.verin";
 
   const initResp = lsp.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-  assert.equal(initResp?.result.serverInfo.name, "statescript-lsp");
+  assert.equal(initResp?.result.serverInfo.name, "verin-lsp");
 
   // 1. Open valid file -> 0 error diagnostics
   const validSrc = [

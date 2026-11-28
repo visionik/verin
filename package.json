@@ -1,9 +1,10 @@
 {
-  "name": "statescript",
+  "name": "verin",
   "version": "0.4.0",
-  "description": "StateScript — durable statechart, shell-pipeline, and protocol language compiling to WebAssembly & LLVM native binaries",
+  "description": "Verin — durable statechart, capability-sandboxed, formally verified language compiling to WebAssembly & LLVM native binaries",
   "type": "module",
   "bin": {
+    "verin": "./src/cli.ts",
     "statescript": "./src/cli.ts"
   },
   "exports": {
@@ -14,7 +15,7 @@
     "cli": "node src/cli.ts",
     "bench": "node scripts/bench.ts",
     "site:build": "node website/build.ts",
-    "site:serve": "node website/serve.ts"
+    "site:serve": "node src/cli.ts serve website/server.verin --root website/dist --verify --site verin-lang.org"
   },
   "engines": {
     "node": ">=22.18.0"

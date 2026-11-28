@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -204,7 +204,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp linear parser immune to CVE-2022-25883 ReDoS; enforces strict SemVer 2.0 leading-zero rejection and §11 precedence.",
       notes: "SemVer 2.0 parser, comparator, incrementer, and version diff engine.",
-      st_path: "corpus/ports/semver-lite.st",
+      st_path: "corpus/ports/semver-lite.verin",
       og_path: "corpus/og-sources/semver-lite/semver.js",
     });
     recordBenchmark(db, { slug: "semver-lite", workload: "2x SemVer 2.0 compare", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -262,7 +262,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass CSI/OSC scanner with O(1) memchr bailout on plain text (no ReDoS).",
       notes: "VT100/ANSI escape sequence stripper and visible-length calculator.",
-      st_path: "corpus/ports/ansi-strip.st",
+      st_path: "corpus/ports/ansi-strip.verin",
       og_path: "corpus/og-sources/ansi-strip/index.js",
     });
     recordBenchmark(db, { slug: "ansi-strip", workload: "strip 6 ANSI CSI escapes", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -323,7 +323,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Blocks __proto__/constructor/prototype parameter keys and supports symmetric RFC 7231 quoting formatter.",
       notes: "RFC 7231 HTTP Content-Type media-type & quoted-parameter parser/formatter.",
-      st_path: "corpus/ports/content-type.st",
+      st_path: "corpus/ports/content-type.verin",
       og_path: "corpus/og-sources/content-type/index.js",
     });
     recordBenchmark(db, { slug: "content-type", workload: "parse quoted Content-Type", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -385,7 +385,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp linear RFC 7231 Accept quality-value & specificity ranker (immune to header ReDoS).",
       notes: "RFC 7231 HTTP Accept header quality-value (q=) content negotiator.",
-      st_path: "corpus/ports/accepts-negotiate.st",
+      st_path: "corpus/ports/accepts-negotiate.verin",
       og_path: "corpus/og-sources/accepts-negotiate/mediaType.js",
     });
     recordBenchmark(db, { slug: "accepts-negotiate", workload: "negotiate 5-type Accept", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -443,7 +443,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Safe-by-default YAML subset parser (zero !!js/function code execution risk, blocks __proto__/constructor pollution).",
       notes: "Indentation-aware YAML config & manifest parser supporting nested maps, sequences, comments, and typed scalars.",
-      st_path: "corpus/ports/yaml-lite.st",
+      st_path: "corpus/ports/yaml-lite.verin",
       og_path: "corpus/og-sources/yaml-lite/loader.js",
     });
     recordBenchmark(db, { slug: "yaml-lite", workload: "parse 9-line YAML manifest", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { compile, initMachine, runStdioProtocol, verifyWasm } from "../src/index.ts";
 
-const ACP_PKG = resolve(import.meta.dirname, "../packages/acp/client.st");
-const ACP_EXAMPLE = resolve(import.meta.dirname, "../examples/14-acp-client.st");
+const ACP_PKG = resolve(import.meta.dirname, "../packages/acp/client.verin");
+const ACP_EXAMPLE = resolve(import.meta.dirname, "../examples/14-acp-client.verin");
 
 test("1. `use acp/client` imports package cleanly and builds valid ACP JSON-RPC 2.0 payloads", () => {
   const src = readFileSync(ACP_EXAMPLE, "utf8");
@@ -20,7 +20,7 @@ test("1. `use acp/client` imports package cleanly and builds valid ACP JSON-RPC 
   assert.equal(out.prompt.params.prompt[0].text, "Hello ACP!");
 });
 
-test("2. packages/acp/client.st compiles to .wasm, passes exhaustive safety verifyWasm, and runs live against a real ACP subprocess over stdio", async () => {
+test("2. packages/acp/client.verin compiles to .wasm, passes exhaustive safety verifyWasm, and runs live against a real ACP subprocess over stdio", async () => {
   const src = readFileSync(ACP_PKG, "utf8");
   const { wasm } = compile(src);
 

@@ -40,7 +40,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -51,7 +51,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -167,7 +167,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces strict max_bytes decompression-bomb guard on RLE decode and validates even stream lengths.",
       notes: "Lossless Run-Length Encoding (RLE) byte codec.",
-      st_path: "corpus/ports/rle-codec.st",
+      st_path: "corpus/ports/rle-codec.verin",
       og_path: "spec:packbits/rle",
     });
     recordBenchmark(db, { slug: "rle-codec", workload: "RLE encode 15B run stream", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -224,7 +224,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Bidirectional ITU-R M.1677 Morse encoder & decoder collapsing consecutive spaces into single '/' word boundaries.",
       notes: "ITU-R M.1677 International Morse Code codec.",
-      st_path: "corpus/ports/morse-codec.st",
+      st_path: "corpus/ports/morse-codec.verin",
       og_path: "spec:itu-r/m1677",
     });
     recordBenchmark(db, { slug: "morse-codec", workload: "encode 20-char Morse msg", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -279,7 +279,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces canonical round-trip validation on decode (rejects non-canonical IIII/IC/VV) with LLVM switch i32 symbol table.",
       notes: "Strict canonical subtractive Roman numeral codec (1..3999).",
-      st_path: "corpus/ports/roman-numerals.st",
+      st_path: "corpus/ports/roman-numerals.verin",
       og_path: "spec:roman-numerals",
     });
     recordBenchmark(db, { slug: "roman-numerals", workload: "to_roman(1994) -> MCMXCIV", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -344,7 +344,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces strict timestamp replay-attack window + constant-time crypto.eq HMAC-SHA256 verification compiled natively with zero OpenSSL dependency.",
       notes: "Stripe/GitHub-style HMAC-SHA256 webhook signature verifier.",
-      st_path: "corpus/ports/hmac-webhook.st",
+      st_path: "corpus/ports/hmac-webhook.verin",
       og_path: "spec:stripe/webhook-signature",
     });
     recordBenchmark(db, { slug: "hmac-webhook", workload: "verify HMAC-SHA256 webhook", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -413,7 +413,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Unifies Circuit Breaker + Bulkhead Concurrency Cap + Token Bucket Rate Limiter into one formally verified statechart with 6 simultaneous invariants.",
       notes: "Composite Circuit Breaker + Bulkhead + Token Bucket Governor.",
-      st_path: "corpus/ports/circuit-bulkhead.st",
+      st_path: "corpus/ports/circuit-bulkhead.verin",
       og_path: "spec:resilience4j/governor",
     });
     recordBenchmark(db, { slug: "circuit-bulkhead", workload: "acquire + release(ok) cycle", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -72,7 +72,7 @@ function centerPad(s: string, width: number): string {
   return " ".repeat(left) + s + " ".repeat(right);
 }
 
-export function generateMarkdownDocs(checked: CheckedProgram, title = "StateScript Module"): string {
+export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Module"): string {
   const prog = checked.program;
   const manifest = checked.manifest;
   const out: string[] = [];
@@ -186,7 +186,7 @@ export function extractDoctests(checked: CheckedProgram): DoctestCase[] {
     ...checked.program.protocols.map((p) => ({ owner: `protocol ${p.name}`, doc: p.doc })),
   ];
 
-  const fenceRe = /```(?:statescript|st)\n([\s\S]*?)```/g;
+  const fenceRe = /```(?:verin|statescript|st)\n([\s\S]*?)```/g;
   for (const item of docSources) {
     if (!item.doc) continue;
     let idx = 0;

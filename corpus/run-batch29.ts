@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -133,7 +133,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-Intl SI/IEC byte & bit formatter with compiled LLVM switch i32 unit tables and exact 3-sig-fig formatting.",
       notes: "Human-readable SI & IEC byte/bit size formatter.",
-      st_path: "corpus/ports/pretty-bytes.st",
+      st_path: "corpus/ports/pretty-bytes.verin",
       og_path: "corpus/og-sources/pretty-bytes/index.js",
     });
     recordBenchmark(db, { slug: "pretty-bytes", workload: "format(1337000) -> '1.34 MB'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -200,7 +200,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Deterministic single-pass fuzzy subsequence scorer, HTML highlighter & stable ranker with zero temporary char arrays.",
       notes: "Fuzzy subsequence string matcher, scorer & highlighter.",
-      st_path: "corpus/ports/fuzzy-match.st",
+      st_path: "corpus/ports/fuzzy-match.verin",
       og_path: "corpus/og-sources/fuzzy-match/fuzzy.js",
     });
     recordBenchmark(db, { slug: "fuzzy-match", workload: "filter + highlight 5 candidates for 'sst'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -261,7 +261,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Immutable recursive JSON deep merge blocking __proto__/constructor/prototype at every depth with max_depth=32 DoS bound.",
       notes: "Immutable recursive nested JSON object & array deep merger.",
-      st_path: "corpus/ports/deepmerge.st",
+      st_path: "corpus/ports/deepmerge.verin",
       og_path: "corpus/og-sources/deepmerge/cjs.js",
     });
     recordBenchmark(db, { slug: "deepmerge", workload: "deep merge 2 nested config records + arrays", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -324,7 +324,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 1035/1123 FQDN validator enforcing 253-byte max domain length (missing in OG!) and strict label/TLD/Punycode rules.",
       notes: "RFC 1035/1123 FQDN DNS domain name validator.",
-      st_path: "corpus/ports/valid-domain.st",
+      st_path: "corpus/ports/valid-domain.verin",
       og_path: "corpus/og-sources/valid-domain/isFQDN.js",
     });
     recordBenchmark(db, { slug: "valid-domain", workload: "is_fqdn('api.v2.statescript.dev')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -379,7 +379,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass package.json author string parser eliminating author-regex dependency and ReDoS backtracking.",
       notes: "npm/package.json author string parser ('Name <email> (url)').",
-      st_path: "corpus/ports/parse-author.st",
+      st_path: "corpus/ports/parse-author.verin",
       og_path: "corpus/og-sources/parse-author/index.js",
     });
     recordBenchmark(db, { slug: "parse-author", workload: "parse 'Name <email> (url)' author string", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

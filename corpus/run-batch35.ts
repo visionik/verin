@@ -41,7 +41,7 @@ function bench(fn: () => unknown, iters = 20_000): number {
 }
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -52,7 +52,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -155,7 +155,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex RFC 7232/7234 HTTP conditional GET freshness evaluator + integer IMF-fixdate comparison (no Date.parse overhead).",
       notes: "Express/Connect HTTP cache freshness check (If-None-Match + If-Modified-Since + Cache-Control).",
-      st_path: "corpus/ports/http-fresh.st",
+      st_path: "corpus/ports/http-fresh.verin",
       og_path: "corpus/og-sources/http-fresh/index.js",
     });
     recordBenchmark(db, { slug: "http-fresh", workload: "evaluate If-None-Match + If-Modified-Since + Cache-Control", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -209,7 +209,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "O(N) zero-regex CSI/OSC/C1 escape stripper with zero-copy fast path for plain text; immune to ansi-regex ReDoS.",
       notes: "ANSI/VT100 terminal escape sequence stripper.",
-      st_path: "corpus/ports/strip-ansi.st",
+      st_path: "corpus/ports/strip-ansi.verin",
       og_path: "corpus/og-sources/strip-ansi/index.js",
     });
     recordBenchmark(db, { slug: "strip-ansi", workload: "strip CSI + OSC hyperlink ANSI escapes from test output", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -265,9 +265,9 @@ int main(void) {
       og_lang: "JavaScript",
       og_sloc: ogM.sloc, st_sloc: stM.sloc, og_cc: ogM.cc, st_cc: stM.cc,
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
-      bugs_fixed: "Pure-StateScript RFC 7232 ETag using Wave 9 hardware math.rotl/uadd SHA-1 + Base64(20B) — zero Node crypto dependency.",
+      bugs_fixed: "Pure-Verin RFC 7232 ETag using Wave 9 hardware math.rotl/uadd SHA-1 + Base64(20B) — zero Node crypto dependency.",
       notes: "Express/Connect HTTP strong & weak ETag generator matching jshttp/etag@1.8.1 byte-for-byte.",
-      st_path: "corpus/ports/etag-http.st",
+      st_path: "corpus/ports/etag-http.verin",
       og_path: "corpus/og-sources/etag-http/index.js",
     });
     recordBenchmark(db, { slug: "etag-http", workload: "compute strong SHA-1/Base64 HTTP ETag for 81B JSON", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -336,7 +336,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Uses Wave 8 O(1) type_of(v); prototype-pollution-proof (__proto__/constructor safe by design).",
       notes: "RFC 7396 JSON Merge Patch apply + generate with round-trip verification.",
-      st_path: "corpus/ports/json-merge-patch.st",
+      st_path: "corpus/ports/json-merge-patch.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "json-merge-patch", workload: "RFC 7396 Appendix A recursive merge-patch apply", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -396,7 +396,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict RFC 4648 §5 alphabet validator rejecting malformed +/=/len%4==1 tokens before decode.",
       notes: "RFC 4648 §5 Base64URL encode/decode/validate with automatic padding recovery.",
-      st_path: "corpus/ports/base64url-codec.st",
+      st_path: "corpus/ports/base64url-codec.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "base64url-codec", workload: "Base64URL encode + validate + decode 71B JWT payload", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -79,11 +79,11 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
   assert.match(introDoc.html, /class="mermaid" data-mermaid=/, "expected mermaid blocks wrapped for live rendering");
   assert.match(introDoc.html, /class="tok-st"/, "expected build-time StateScript syntax highlighting in docs");
 
-  // Verify website/server.st links to GitHub source on landing & stats pages
+  // Verify website/server.verin links to GitHub source on landing & stats pages
   const indexHtml = readFileSync(resolve(DIST_DIR, "index.html"), "utf8");
   const statsHtml = readFileSync(resolve(DIST_DIR, "stats.html"), "utf8");
-  assert.match(indexHtml, /https:\/\/github\.com\/visionik\/statescript\/blob\/main\/website\/server\.st/);
-  assert.match(statsHtml, /https:\/\/github\.com\/visionik\/statescript\/blob\/main\/website\/server\.st/);
+  assert.match(indexHtml, /https:\/\/github\.com\/visionik\/verin\/blob\/main\/website\/server\.verin/);
+  assert.match(statsHtml, /https:\/\/github\.com\/visionik\/verin\/blob\/main\/website\/server\.verin/);
 
   // Import the built browser-entry.js (using browser shims!) and run a real compile + verify + session + formal export!
   const browserEntry = await import(pathToFileURL(resolve(DIST_DIR, "engine/browser-entry.js")).href);
@@ -149,15 +149,15 @@ test "ships when approved" {
   assert.ok(formal.tlaPlus.includes("MODULE"), "TLA+ export");
   assert.ok(formal.smtLib.includes("check-sat"), "SMT-LIB2 export");
 
-  // 1c. Verify pasting website/server.st (with `use ./lib/http2` and `use ../examples/lib/http`) compiles & verifies in-browser!
-  const serverSrc = readFileSync(resolve(WEBSITE_DIR, "server.st"), "utf8");
+  // 1c. Verify pasting website/server.verin (with `use ./lib/http2` and `use ../examples/lib/http`) compiles & verifies in-browser!
+  const serverSrc = readFileSync(resolve(WEBSITE_DIR, "server.verin"), "utf8");
   const cServer = browserEntry.compileInBrowser(serverSrc);
   const pServer = browserEntry.verifyInBrowser(cServer);
-  assert.equal(pServer.ok, true, `expected website/server.st to verify cleanly in browser: ${JSON.stringify(pServer)}`);
+  assert.equal(pServer.ok, true, `expected website/server.verin to verify cleanly in browser: ${JSON.stringify(pServer)}`);
 });
 
-test("2. website/server.st compiles, passes verifyWasm, and serves statescript.org over BOTH real HTTP/2 (multiplexed streams + >16KB chunked DATA + PING) AND HTTP/1.1 with traversal protection", async () => {
-  const src = readFileSync(resolve(WEBSITE_DIR, "server.st"), "utf8");
+test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang.org over BOTH real HTTP/2 (multiplexed streams + >16KB chunked DATA + PING) AND HTTP/1.1 with traversal protection", async () => {
+  const src = readFileSync(resolve(WEBSITE_DIR, "server.verin"), "utf8");
   const compiled = compile(src, { baseDir: WEBSITE_DIR, mode: "safe" });
   const { wasm } = compiled;
   assert.ok(wasm.byteLength < 96_000, `expected compact H2+H1 server .wasm, got ${wasm.byteLength}B`);
@@ -220,13 +220,13 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
           h2Req(client, "/corpus-data.json"),
           h2Req(client, "/docs-data.json"),
           h2Req(client, "/", "HEAD"),
-          h2Req(client, "/../server.st"),
+          h2Req(client, "/../server.verin"),
           h2Req(client, "/does-not-exist"),
         ]);
 
       assert.equal(hHome.status, 200);
       assert.match(String(hHome.headers["content-type"]), /text\/html/);
-      assert.equal(hHome.headers["x-powered-by"], "StateScript-H2");
+      assert.equal(hHome.headers["x-powered-by"], "Verin-H2");
       assert.match(String(hHome.headers["cache-control"]), /s-maxage=3600/);
       assert.match(hHome.body, /Software AI agents can write/);
 
@@ -279,7 +279,7 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     // === B. HTTP/1.1 fallback on the EXACT SAME port! ===
     const rHome = await fetch(`${base}/`, { headers: { Connection: "close" } });
     assert.equal(rHome.status, 200);
-    assert.equal(rHome.headers.get("x-powered-by"), "StateScript-H2");
+    assert.equal(rHome.headers.get("x-powered-by"), "Verin-H2");
     assert.match(await rHome.text(), /Software AI agents can write/);
 
     const rHealth1 = await fetch(`${base}/health`, { headers: { Connection: "close" } });
@@ -299,7 +299,7 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     // Security check: raw wire path traversal over HTTP/1.1 rejected with 403 Forbidden!
     const rawTrav = await new Promise<string>((res, rej) => {
       const sock = createConnection({ host: "127.0.0.1", port: srv.port }, () => {
-        sock.write("GET /../server.st HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        sock.write("GET /../server.verin HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
       });
       let out = "";
       sock.setEncoding("utf8");
@@ -324,7 +324,7 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
     assert.equal(decoded.value.length, 4);
     assert.equal(decoded.value.ftype, 8);
     assert.equal(decoded.value.stream_id, 1);
-    const docMd = generateMarkdownDocs(compiled.checked, "website/server.st");
+    const docMd = generateMarkdownDocs(compiled.checked, "website/server.verin");
     assert.match(docMd, /### `frame H2Frame`/);
     assert.match(docMd, /length:u24be/);
   } finally {
@@ -332,13 +332,13 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
   }
 });
 
-test("3. `statescript serve website/server.st --root website/dist --port 0 --verify` runs standalone with zero serve.ts wrapper and live host.stats()", async () => {
+test("3. `statescript serve website/server.verin --root website/dist --port 0 --verify` runs standalone with zero serve.ts wrapper and live host.stats()", async () => {
   const child = spawn(
     process.execPath,
     [
       resolve(ROOT, "src/cli.ts"),
       "serve",
-      resolve(WEBSITE_DIR, "server.st"),
+      resolve(WEBSITE_DIR, "server.verin"),
       "--root",
       DIST_DIR,
       "--host",
@@ -347,7 +347,7 @@ test("3. `statescript serve website/server.st --root website/dist --port 0 --ver
       "0",
       "--verify",
       "--site",
-      "statescript.org",
+      "verin-lang.org",
     ],
     { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] },
   );
@@ -375,7 +375,7 @@ test("3. `statescript serve website/server.st --root website/dist --port 0 --ver
     assert.equal(rStats.status, 200);
     const body = await rStats.json();
     assert.equal(body.live, true);
-    assert.equal(body.site, "statescript.org");
+    assert.equal(body.site, "verin-lang.org");
     assert.equal(body.verification.ok, true);
     assert.ok(body.binary.serverSloc > 100, "expected serverSloc");
     assert.ok(body.binary.http2Sloc > 100, "expected http2Sloc");

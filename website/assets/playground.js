@@ -1,4 +1,4 @@
-// Interactive StateScript Browser Playground + Live Telemetry HUD
+// Interactive Verin Browser Playground + Live Telemetry HUD
 // Compiles, executes, verifies, diagrams, formats, and exports Lean 4 / TLA+ / Z3 100% client-side!
 import {
   compileInBrowser,
@@ -6,9 +6,9 @@ import {
   verifyInBrowser,
   runTestsInBrowser,
   formalExportsInBrowser,
-  formatStateScript,
+  formatVerin,
 } from "/engine/browser-entry.js";
-import { highlightStateScript } from "/assets/highlight.js";
+import { highlightVerin } from "/assets/highlight.js";
 
 const EXAMPLES = [
   {
@@ -360,7 +360,7 @@ function syncEditorHighlight() {
   if (!editorHlEl || !editorEl) return;
   const val = editorEl.value || "";
   // Trailing space after final newline keeps <pre> scroll height aligned with <textarea>
-  editorHlEl.innerHTML = highlightStateScript(val) + (val.endsWith("\n") ? " " : "");
+  editorHlEl.innerHTML = highlightVerin(val) + (val.endsWith("\n") ? " " : "");
   editorHlEl.scrollTop = editorEl.scrollTop;
   editorHlEl.scrollLeft = editorEl.scrollLeft;
 }
@@ -754,7 +754,7 @@ runBtn.addEventListener("click", () => compileAndRun());
 verifyBtn.addEventListener("click", () => runVerify(false));
 fmtBtn.addEventListener("click", () => {
   try {
-    editorEl.value = formatStateScript(editorEl.value);
+    editorEl.value = formatVerin(editorEl.value);
     syncEditorHighlight();
     compileAndRun();
   } catch (err) {

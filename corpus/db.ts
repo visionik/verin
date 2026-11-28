@@ -360,7 +360,7 @@ export function generateCorpusReport(
     const medVsWasm = median(llvmVsWasmSpeedups);
 
     const md: string[] = [];
-    md.push("# StateScript Test & Optimization Corpus Report");
+    md.push("# Verin Test & Optimization Corpus Report");
     md.push("");
     md.push(
       `Generated from \`corpus/benchmarks.sqlite\` (${libs.length} permissive-licensed open-source libraries, CLIs, protocols & servers; ${totalBenchRuns} recorded benchmark runs; ${opts.length} tracked compiler/runtime optimizations).`,
@@ -379,7 +379,7 @@ export function generateCorpusReport(
       `- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **${beatsV8} / ${latestBenches.length}** libraries (median **${medVsOg >= 1 ? `${medVsOg.toFixed(2)}× FASTER than V8` : `${(1 / Math.max(medVsOg, 0.001)).toFixed(2)}× of V8`}**)`,
     );
     md.push(
-      `- **LLVM Native vs StateScript WASM Fast:** Median **${medVsWasm.toFixed(1)}× faster**`,
+      `- **LLVM Native vs Verin WASM Fast:** Median **${medVsWasm.toFixed(1)}× faster**`,
     );
     md.push(
       `- **Binary Footprint:** Total \`.wasm\` = **${(totalWasmBytes / 1024).toFixed(1)} KB** (avg ${(totalWasmBytes / Math.max(libs.length, 1) / 1024).toFixed(1)} KB); avg standalone LLVM native binary = **${(totalNativeBytes / Math.max(libs.length, 1) / 1024).toFixed(1)} KB**`,
@@ -404,7 +404,7 @@ export function generateCorpusReport(
     );
     md.push("");
 
-    md.push("## 2. 3-Way Performance: OG (V8) vs StateScript WASM vs StateScript LLVM Native");
+    md.push("## 2. 3-Way Performance: OG (V8) vs Verin WASM vs Verin LLVM Native");
     md.push("");
     md.push(
       "| # | Slug | Workload | OG (µs) | WASM Safe (µs) | WASM Fast (µs) | WASM/OG | **LLVM Native (µs)** | **LLVM ops/s** | **LLVM vs OG** | **LLVM vs WASM** |",

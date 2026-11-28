@@ -1,4 +1,4 @@
-// Fast, zero-dependency, single-pass lexical syntax highlighter for StateScript (.st)
+// Fast, zero-dependency, single-pass lexical syntax highlighter for Verin (.verin)
 // Mirrors src/lexer.ts token rules without ever throwing on partial/in-progress edits.
 // Shared between website/build.ts (build-time static highlighting) and browser Playground (live highlighting).
 
@@ -43,10 +43,10 @@ function span(cls, text) {
 }
 
 /**
- * Single-pass O(n) StateScript lexer-based syntax highlighter.
+ * Single-pass O(n) Verin lexer-based syntax highlighter.
  * Preserves exact whitespace/characters (safe for overlaid <textarea> editors).
  */
-export function highlightStateScript(src) {
+export function highlightVerin(src) {
   const s = String(src ?? "");
   const n = s.length;
   let i = 0;
@@ -241,17 +241,17 @@ export function highlightStateScript(src) {
 
 /**
  * Light fallback highlighter for non-.st doc blocks (bash/sh/json/ts/js/wat),
- * while routing all StateScript blocks through highlightStateScript().
+ * while routing all Verin blocks through highlightVerin().
  */
 export function highlightCode(src, lang = "") {
   const l = String(lang || "").toLowerCase().trim();
-  if (l === "st" || l === "statescript") {
-    return highlightStateScript(src);
+  if (l === "verin" || l === "st" || l === "statescript") {
+    return highlightVerin(src);
   }
   if (!l || l === "text" || l === "txt") {
-    // Auto-detect StateScript snippets in untagged doc code fences
+    // Auto-detect Verin snippets in untagged doc code fences
     if (/\b(state |protocol |policy |invariant |eventually |machine |transact |unwind |view |frame )/.test(src)) {
-      return highlightStateScript(src);
+      return highlightVerin(src);
     }
     return escHtml(src);
   }
@@ -375,3 +375,5 @@ function highlightCLike(src, isGo) {
   }
   return out;
 }
+
+export const highlightStateScript = highlightVerin;

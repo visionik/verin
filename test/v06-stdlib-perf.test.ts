@@ -524,7 +524,7 @@ fn test_u24_and_any(): record {
   // Multi-needle string predicates
   ha1 = "/a/../b".has.any(["..", "\\\\", "%2e"])
   ha2 = "/assets/app.js".has.any(["..", "\\\\", "%2e"])
-  sa1 = "https://statescript.org".starts.any(["http://", "https://"])
+  sa1 = "https://verin-lang.org".starts.any(["http://", "https://"])
   sa2 = "ftp://example.com".starts.any(["http://", "https://"])
   ea1 = "docs-data.json".ends.any([".html", ".json"])
   ea2 = "style.css".ends.any([".html", ".json"])

@@ -12,7 +12,7 @@ import {
   serveTcpFlow,
 } from "../src/index.ts";
 
-const ACTOR_EXAMPLE = resolve(import.meta.dirname, "../examples/13-actor-http-server.st");
+const ACTOR_EXAMPLE = resolve(import.meta.dirname, "../examples/13-actor-http-server.verin");
 
 test("1. native WASM `fn` functions support recursion, local frame isolation, default params, and state calls", () => {
   const src = `

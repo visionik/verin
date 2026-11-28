@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -149,7 +149,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 8288 Link parser eliminating deprecated url.parse/querystring/xtend deps and blocking prototype-polluting rel/param keys.",
       notes: "RFC 8288 HTTP Link pagination header parser.",
-      st_path: "corpus/ports/link-header.st",
+      st_path: "corpus/ports/link-header.verin",
       og_path: "corpus/og-sources/link-header/index.js",
     });
     recordBenchmark(db, { slug: "link-header", workload: "parse 2-rel GitHub Link header", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -214,7 +214,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Wire-compatible HMAC-SHA256 base64 cookie signer & constant-time unsigner; fixes missing-dot slice bug.",
       notes: "Express/Connect HMAC-SHA256 signed cookie codec.",
-      st_path: "corpus/ports/cookie-signature.st",
+      st_path: "corpus/ports/cookie-signature.verin",
       og_path: "corpus/og-sources/cookie-signature/index.js",
     });
     recordBenchmark(db, { slug: "cookie-signature", workload: "unsign HMAC-SHA256 cookie", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -274,7 +274,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass compound duration parser supporting grouping separators and arbitrary target unit conversion.",
       notes: "Human compound duration string parser ('1h 20m 30s').",
-      st_path: "corpus/ports/parse-duration.st",
+      st_path: "corpus/ports/parse-duration.verin",
       og_path: "corpus/og-sources/parse-duration/index.js",
     });
     recordBenchmark(db, { slug: "parse-duration", workload: "parse('1h 20m 30s 500ms')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -338,7 +338,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Re-entrant pure BEP-3 Bencode codec fixing OG global-state mutation, rejecting i-0e/i03e, bounding recursion depth (32), and blocking prototype pollution.",
       notes: "BitTorrent BEP-3 Bencode decoder & encoder.",
-      st_path: "corpus/ports/bencode-codec.st",
+      st_path: "corpus/ports/bencode-codec.verin",
       og_path: "corpus/og-sources/bencode-codec/decode.js",
     });
     recordBenchmark(db, { slug: "bencode-codec", workload: "decode nested torrent metainfo dict", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -402,7 +402,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Sans-I/O streaming DJB Netstring statechart with formal buffer-bound invariants, leading-zero rejection, and DoS max_frame_bytes enforcement.",
       notes: "DJB Netstring streaming framing codec & statechart.",
-      st_path: "corpus/ports/netstring-codec.st",
+      st_path: "corpus/ports/netstring-codec.verin",
       og_path: "spec:djb/netstrings",
     });
     recordBenchmark(db, { slug: "netstring-codec", workload: "decode 4-frame netstring batch", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

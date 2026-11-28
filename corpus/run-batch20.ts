@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -137,7 +137,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure immutable dot-path get/has/set supporting escaped '\\.' literal dots while blocking __proto__/constructor/prototype at every segment.",
       notes: "Escaped dot-path nested object accessor.",
-      st_path: "corpus/ports/dot-prop.st",
+      st_path: "corpus/ports/dot-prop.verin",
       og_path: "corpus/og-sources/dot-prop/index.js",
     });
     recordBenchmark(db, { slug: "dot-prop", workload: "get_path('app.v1\\.0.ports.1')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -195,7 +195,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Replaces 150+ regex pluralization cascade with compiled match tables & linear suffix inflection preserving original casing.",
       notes: "English singular -> plural noun inflector.",
-      st_path: "corpus/ports/pluralize-en.st",
+      st_path: "corpus/ports/pluralize-en.verin",
       og_path: "corpus/og-sources/pluralize-en/pluralize.js",
     });
     recordBenchmark(db, { slug: "pluralize-en", workload: "plural('City', 2) -> 'Cities'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -253,7 +253,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass camelCase / PascalCase / snake_case / kebab-case identifier converter.",
       notes: "Identifier case converter (camel/pascal/snake/kebab).",
-      st_path: "corpus/ports/camelcase-conv.st",
+      st_path: "corpus/ports/camelcase-conv.verin",
       og_path: "corpus/og-sources/camelcase-conv/index.js",
     });
     recordBenchmark(db, { slug: "camelcase-conv", workload: "to_camel('http_response-header.max_age')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -312,7 +312,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict 5-field POSIX & 6-field Quartz cron validator with named JAN-DEC/SUN-SAT aliases and field-level error diagnostics.",
       notes: "POSIX & Quartz cron expression validator.",
-      st_path: "corpus/ports/cron-validate.st",
+      st_path: "corpus/ports/cron-validate.verin",
       og_path: "corpus/og-sources/cron-validate/index.js",
     });
     recordBenchmark(db, { slug: "cron-validate", workload: "validate 5-field alias cron", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -373,7 +373,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Prototype-safe round-trip .env parser & canonical shell-quoted serializer handling export prefixes and inline comments.",
       notes: "Round-trip .env parser & shell-quoted serializer.",
-      st_path: "corpus/ports/envfile-codec.st",
+      st_path: "corpus/ports/envfile-codec.verin",
       og_path: "spec:bevry/envfile",
     });
     recordBenchmark(db, { slug: "envfile-codec", workload: "parse + stringify 3-key .env", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

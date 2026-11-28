@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -193,7 +193,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "O(1) LLVM switch i32 Base32 Geohash decoder explicitly rejecting invalid alphabet chars (a/i/l/o) where OG silently returned NaN.",
       notes: "Base32 Geohash lat/lon encoder & bounding-box decoder.",
-      st_path: "corpus/ports/geohash-codec.st",
+      st_path: "corpus/ports/geohash-codec.verin",
       og_path: "corpus/og-sources/geohash-codec/main.js",
     });
     recordBenchmark(db, { slug: "geohash-codec", workload: "decode 9-char SF Geohash ('9q8yyk8yu')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -256,7 +256,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Sans-I/O RESP2/RESP3 streaming parser statechart with max_depth=16, max_bulk_bytes DoS protection, and formal buffer-bound invariants.",
       notes: "Redis RESP2/RESP3 wire framing codec & streaming statechart.",
-      st_path: "corpus/ports/resp3-codec.st",
+      st_path: "corpus/ports/resp3-codec.verin",
       og_path: "spec:redis/resp3",
     });
     recordBenchmark(db, { slug: "resp3-codec", workload: "decode *3 SET bulk-string RESP frame", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -317,7 +317,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Continuous-refill Token Bucket rate limiter statechart with formal tokens-in-[0,capacity] and monotonic counter invariants.",
       notes: "Continuous-refill Token Bucket rate limiter statechart.",
-      st_path: "corpus/ports/token-bucket.st",
+      st_path: "corpus/ports/token-bucket.verin",
       og_path: "spec:rfc2697-token-bucket",
     });
     recordBenchmark(db, { slug: "token-bucket", workload: "take(now_ms, 1) continuous-refill step", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -382,7 +382,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Causality-preserving Fidge-Mattern Vector Clock statechart with point-wise lattice merge, 4-way partial-order classifier, and monotonic invariants.",
       notes: "Distributed Vector Clock causality tracker statechart.",
-      st_path: "corpus/ports/vector-clock.st",
+      st_path: "corpus/ports/vector-clock.verin",
       og_path: "spec:fidge-mattern-vector-clock",
     });
     recordBenchmark(db, { slug: "vector-clock", workload: "compare 3-node vector clocks ('before')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -453,7 +453,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "O(32) Longest-Prefix-Match IPv4 routing table statechart using bitwise prefix bucketing with formal route_count >= 0 invariant.",
       notes: "RFC 4632 IPv4 Longest-Prefix-Match (LPM) routing table statechart.",
-      st_path: "corpus/ports/cidr-trie.st",
+      st_path: "corpus/ports/cidr-trie.verin",
       og_path: "spec:rfc4632-lpm-router",
     });
     recordBenchmark(db, { slug: "cidr-trie", workload: "LPM lookup('10.20.30.42') -> /24 gw-db", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

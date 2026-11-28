@@ -1,13 +1,13 @@
 # Security, Sandboxing & Governance
 
-StateScript treats security as a **language + WASM boundary + durable record** problem, combining strict WebAssembly capability isolation with tamper-evident governance primitives inspired by `deftai/duran`.
+Verin treats security as a **language + WASM boundary + durable record** problem, combining strict WebAssembly capability isolation with tamper-evident governance primitives inspired by `deftai/duran`.
 
 ---
 
 ## 1. Execution Sandboxing & Object Capabilities (OCap)
 
 ### Zero Ambient Authority
-A compiled StateScript `.wasm` module has **no** ambient access to filesystem, network, clock, randomness, environment variables, or subprocesses. Every external interaction enters through explicitly declared `use` capabilities.
+A compiled Verin `.wasm` module has **no** ambient access to filesystem, network, clock, randomness, environment variables, or subprocesses. Every external interaction enters through explicitly declared `use` capabilities.
 
 ### Capability Attenuation on `invoke`
 Parents can narrow (attenuate) capabilities passed to child machines or third-party `.wasm` plugins:
@@ -34,7 +34,7 @@ Because capabilities, static `` $`cmd` `` binaries, and write effects are known 
 Hosts verify the manifest (and optional module signature) **before instantiation**, if an updated module suddenly requests `web` or `sh`, execution fails closed before a single instruction runs.
 
 ### Control-Plane Immutability
-Following Duran's principle (**"agents build *on* it, not *into* it"**), the StateScript host runtime, policy files, journals, and snapshot stores are always outside agent-writable `fs` roots. Unlike post-hoc git diff hooks that detect forbidden writes *after* they happen, StateScript enforces write boundaries **before** disk mutation via WASM capabilities and `transact`/`sandbox` CoW overlays.
+Following Duran's principle (**"agents build *on* it, not *into* it"**), the Verin host runtime, policy files, journals, and snapshot stores are always outside agent-writable `fs` roots. Unlike post-hoc git diff hooks that detect forbidden writes *after* they happen, Verin enforces write boundaries **before** disk mutation via WASM capabilities and `transact`/`sandbox` CoW overlays.
 
 ---
 
@@ -119,4 +119,4 @@ Shared resources (stories, worktrees, deploy locks) use a standard `Reserve` sta
 
 - **Hard WASM `within` budgets:** Deterministically enforced instruction fuel, wall-clock timeout, call counts, and LLM/API cost ceilings, firing `on budget_exceeded(kind)` cleanly instead of hanging or overspending.
 - **Bounded protocol decoding:** Every `frame` and `abnf` parser enforces explicit `max_bytes`, nesting depth limits, and linear-time ($O(n)$) execution (zero ReDoS, Slowloris, or memory-bomb vectors).
-- **Constant-time `crypto` capability:** Built-in `crypto.eq` for MAC/token verification and CSPRNG via `use crypto` (swappable for a deterministic seeded mock under `statescript sim`).
+- **Constant-time `crypto` capability:** Built-in `crypto.eq` for MAC/token verification and CSPRNG via `use crypto` (swappable for a deterministic seeded mock under `verin sim`).

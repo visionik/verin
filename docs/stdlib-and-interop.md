@@ -1,6 +1,6 @@
-# StateScript System Library, Streams & Interop
+# Verin System Library, Streams & Interop
 
-StateScript's System Library combines **BODE + Go ergonomics** on the surface with **Deno + WASI 0.2 capability isolation** underneath.
+Verin's System Library combines **BODE + Go ergonomics** on the surface with **Deno + WASI 0.2 capability isolation** underneath.
 
 ---
 
@@ -14,7 +14,7 @@ StateScript's System Library combines **BODE + Go ergonomics** on the surface wi
    - `<cap>.<op>.tap(...)`: pass-through streaming side-tap (e.g., `crypto.sha256.tap()`)
 3. **One canonical way to do each thing**: flat, boring, memorable namespaces (`fs`, `git`, `web`, `sql`, `pty`, `crypto`, `flags`, `telemetry`, `llm`).
 4. **No `async`/`await` coloring**: capability calls read sequentially (`res = web.get(url)?`); concurrency is expressed via `.batch`, `par(...)`, `.stream`, and `flow`.
-5. **Strict Pure vs. Capability split**: Tier 1 pure modules require zero `use`; Tier 2 capabilities require explicit `use <cap>`, appear in the `.wasm` manifest, and are attenuable (`with { ... }`) and mockable in `statescript test`.
+5. **Strict Pure vs. Capability split**: Tier 1 pure modules require zero `use`; Tier 2 capabilities require explicit `use <cap>`, appear in the `.wasm` manifest, and are attenuable (`with { ... }`) and mockable in `verin test`.
 
 ---
 
@@ -124,7 +124,7 @@ Pull-based backpressure is automatic everywhere, and every open stream is **auto
 
 ## 5. User-Defined Streams, Framers & Codecs (Zero New Keywords)
 
-Rather than adding new reserved keywords (`codec`, `transform`, `source`, `sink`), StateScript uses **Go-style structural contracts on `machine`** via optional `: Contract` annotations:
+Rather than adding new reserved keywords (`codec`, `transform`, `source`, `sink`), Verin uses **Go-style structural contracts on `machine`** via optional `: Contract` annotations:
 
 - **`machine M : Source`** → `accept pull` + `emits out(T)`
 - **`machine M : Transform`** → `accept item(A), eof` + `emits out(B)`
@@ -156,7 +156,7 @@ machine JoinStackTraces : Transform {
 fs.read.stream("server.log") | stream.lines() | JoinStackTraces() | grep("TypeError") | take(10)
 ```
 
-Because custom streams compile to the **exact same `machine` `init`/`step` WASM ABI**, they are automatically resumable across pauses, fuzzable with `statescript sim` (random TCP chunk splits), and usable in both `|` pipes and `flow` graphs. High-throughput codecs (`zstd`, `parquet`, `protobuf`) can also be implemented in Rust/Zig/C and imported as `.wasm` components.
+Because custom streams compile to the **exact same `machine` `init`/`step` WASM ABI**, they are automatically resumable across pauses, fuzzable with `verin sim` (random TCP chunk splits), and usable in both `|` pipes and `flow` graphs. High-throughput codecs (`zstd`, `parquet`, `protobuf`) can also be implemented in Rust/Zig/C and imported as `.wasm` components.
 
 ---
 
@@ -171,9 +171,9 @@ extern capability stripe {
   write fn charge(customerId: str, cents: int) -> ChargeResult
 }
 ```
-The host binds any JS/TS function or npm SDK, and `statescript compile --emit-ts` emits typed TypeScript interfaces for the host adapter.
+The host binds any JS/TS function or npm SDK, and `verin compile --emit-ts` emits typed TypeScript interfaces for the host adapter.
 
-### B. Other WASM Modules (Rust, Go, MoonBit, Python, or `.st`)
+### B. Other WASM Modules (Rust, Go, MoonBit, Python, or `.verin`)
 ```js
 use wasm "./imgResize.wasm" as img
 use wasm "pkg:accretive/stats@0.1.0" as stats

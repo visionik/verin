@@ -4013,7 +4013,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     version: checked.program.version ?? "v1",
   };
 
-  // Section 0: Embedded `statescript.manifest` + `statescript.wasmrt` custom sections!
+  // Section 0: Embedded `verin.manifest` + `verin.wasmrt` custom sections!
   const embeddedManifest = {
     ...checked.manifest,
     capabilities: effectiveCaps,
@@ -4024,9 +4024,9 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     heapBase,
   };
   const manifestBytes = Array.from(Buffer.from(JSON.stringify(embeddedManifest), "utf8"));
-  sections.push(...encodeSection(0, [...encodeName("statescript.manifest"), ...manifestBytes]));
+  sections.push(...encodeSection(0, [...encodeName("verin.manifest"), ...manifestBytes]));
   const rtMetaBytes = Array.from(Buffer.from(JSON.stringify(meta), "utf8"));
-  sections.push(...encodeSection(0, [...encodeName("statescript.wasmrt"), ...rtMetaBytes]));
+  sections.push(...encodeSection(0, [...encodeName("verin.wasmrt"), ...rtMetaBytes]));
 
   return { wasm: new Uint8Array(sections), meta, llBytes: 0 };
 }

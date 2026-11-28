@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -123,7 +123,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp W3C CSP3 directive parser & canonical serializer enforcing first-occurrence-wins and blocking prototype-polluting directive names.",
       notes: "W3C Content-Security-Policy (CSP) header parser & serializer.",
-      st_path: "corpus/ports/csp-parser.st",
+      st_path: "corpus/ports/csp-parser.verin",
       og_path: "corpus/og-sources/csp-parser/index.js",
     });
     recordBenchmark(db, { slug: "csp-parser", workload: "parse 4-directive W3C CSP header", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -183,7 +183,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure recursive JSON flatten/unflatten enforcing max_depth=32 DoS bound and blocking __proto__/constructor/prototype at every path segment.",
       notes: "Nested JSON object flattener & unflattener.",
-      st_path: "corpus/ports/flat-json.st",
+      st_path: "corpus/ports/flat-json.verin",
       og_path: "corpus/og-sources/flat-json/index.js",
     });
     recordBenchmark(db, { slug: "flat-json", workload: "flatten nested 4-leaf object+array", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -242,7 +242,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp URL segment joiner preserving protocols, normalizing slashes, and merging repeated '?' queries into '&' without mutating input arrays.",
       notes: "RFC-aware URL segment joiner & normalizer.",
-      st_path: "corpus/ports/url-join.st",
+      st_path: "corpus/ports/url-join.verin",
       og_path: "corpus/og-sources/url-join/url-join.js",
     });
     recordBenchmark(db, { slug: "url-join", workload: "join 6-part HTTPS URL + query merge + hash", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -304,7 +304,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp, zero-FS-I/O PostgreSQL %I/%L/%s formatter & SQL-injection escaper with compiled reserved-word match table.",
       notes: "PostgreSQL SQL identifier, literal & format() escaper.",
-      st_path: "corpus/ports/pg-escape.st",
+      st_path: "corpus/ports/pg-escape.verin",
       og_path: "corpus/og-sources/pg-escape/index.js",
     });
     recordBenchmark(db, { slug: "pg-escape", workload: "format SELECT %I/%L/%s w/ quotes & backslashes", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -368,7 +368,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Order-independent structural deep equality with max_depth=32 stack-overflow DoS bound.",
       notes: "Structural deep equality comparator for nested JSON structures.",
-      st_path: "corpus/ports/fast-deep-equal.st",
+      st_path: "corpus/ports/fast-deep-equal.verin",
       og_path: "corpus/og-sources/fast-deep-equal/index.js",
     });
     recordBenchmark(db, { slug: "fast-deep-equal", workload: "deep-equal 3-level reordered nested object", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -143,7 +143,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-dependency millisecond formatter eliminating parse-ms dep and BigInt allocations while supporting short/verbose/compact/colon modes.",
       notes: "Human-readable millisecond duration formatter.",
-      st_path: "corpus/ports/pretty-ms.st",
+      st_path: "corpus/ports/pretty-ms.verin",
       og_path: "corpus/og-sources/pretty-ms/index.js",
     });
     recordBenchmark(db, { slug: "pretty-ms", workload: "format(1152902500) -> '13d 8h 15m 2.5s'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -208,7 +208,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp flexible SemVer/dotted version comparator handling wildcards, prereleases, and build metadata without ReDoS.",
       notes: "Flexible SemVer & dotted version comparator.",
-      st_path: "corpus/ports/compare-versions.st",
+      st_path: "corpus/ports/compare-versions.verin",
       og_path: "corpus/og-sources/compare-versions/compareVersions.js",
     });
     recordBenchmark(db, { slug: "compare-versions", workload: "compare('v1.10.0-beta.2', '1.10.0-beta.10')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -272,7 +272,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp Set-Cookie splitter & parser safely ignoring commas inside Expires dates and blocking prototype-polluting attribute keys.",
       notes: "RFC 6265bis HTTP Set-Cookie header splitter & parser.",
-      st_path: "corpus/ports/set-cookie-parser.st",
+      st_path: "corpus/ports/set-cookie-parser.verin",
       og_path: "corpus/og-sources/set-cookie-parser/set-cookie.js",
     });
     recordBenchmark(db, { slug: "set-cookie-parser", workload: "split + parse 2 combined Set-Cookie headers", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -332,7 +332,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp nested [section.sub] INI parser hardening against CVE-2020-7788 prototype pollution across every section & key segment.",
       notes: "Nested section INI configuration parser & serializer.",
-      st_path: "corpus/ports/ini-codec.st",
+      st_path: "corpus/ports/ini-codec.verin",
       og_path: "corpus/og-sources/ini-codec/ini.js",
     });
     recordBenchmark(db, { slug: "ini-codec", workload: "parse nested [db.primary] INI w/ arrays", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -388,7 +388,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Deterministic RFC 8785 JCS serializer with depth limit (32) preventing recursive stack-overflow DoS.",
       notes: "RFC 8785 JSON Canonicalization Scheme (JCS) serializer.",
-      st_path: "corpus/ports/json-canonicalize.st",
+      st_path: "corpus/ports/json-canonicalize.verin",
       og_path: "corpus/og-sources/json-canonicalize/canonicalize.js",
     });
     recordBenchmark(db, { slug: "json-canonicalize", workload: "RFC 8785 canonicalize nested object", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

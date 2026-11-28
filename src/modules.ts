@@ -10,7 +10,7 @@ export interface ModuleResolveOptions {
 }
 
 function defaultAlias(specifier: string): string {
-  const clean = specifier.replace(/\.st$/, "");
+  const clean = specifier.replace(/\.(?:verin|st)$/, "");
   const parts = clean.split("/").filter(Boolean);
   const last = parts[parts.length - 1] ?? "mod";
   return last.replace(/[^A-Za-z0-9_]/g, "_");
@@ -23,15 +23,20 @@ function resolveModuleFile(
   virtualModules?: Record<string, string>,
 ): { key: string; source: string; dir: string } {
   const candidates: string[] = [];
-  const withExt = specifier.endsWith(".st") ? specifier : `${specifier}.st`;
+  const hasKnownExt = specifier.endsWith(".verin") || specifier.endsWith(".st");
+  const withVerin = hasKnownExt ? specifier : `${specifier}.verin`;
+  const withSt = hasKnownExt ? specifier : `${specifier}.st`;
 
   if (virtualModules) {
     if (specifier in virtualModules) return { key: `virtual:${specifier}`, source: virtualModules[specifier], dir: baseDir };
-    if (withExt in virtualModules) return { key: `virtual:${withExt}`, source: virtualModules[withExt], dir: baseDir };
+    if (withVerin in virtualModules) return { key: `virtual:${withVerin}`, source: virtualModules[withVerin], dir: baseDir };
+    if (withSt in virtualModules) return { key: `virtual:${withSt}`, source: virtualModules[withSt], dir: baseDir };
   }
 
   if (specifier.startsWith("./") || specifier.startsWith("../") || isAbsolute(specifier)) {
-    candidates.push(resolve(baseDir, withExt));
+    candidates.push(resolve(baseDir, withVerin));
+    if (withSt !== withVerin) candidates.push(resolve(baseDir, withSt));
+    candidates.push(resolve(baseDir, specifier, "index.verin"));
     candidates.push(resolve(baseDir, specifier, "index.st"));
   } else {
     // Package import like `use acp/client` -> searches modulePaths, ./packages, ./lib, ./modules
@@ -45,7 +50,9 @@ function resolveModuleFile(
       join(process.cwd(), "modules"),
     ];
     for (const root of roots) {
-      candidates.push(resolve(root, withExt));
+      candidates.push(resolve(root, withVerin));
+      if (withSt !== withVerin) candidates.push(resolve(root, withSt));
+      candidates.push(resolve(root, specifier, "index.verin"));
       candidates.push(resolve(root, specifier, "index.st"));
     }
   }
@@ -57,7 +64,7 @@ function resolveModuleFile(
   }
 
   throw new Error(
-    `Cannot resolve StateScript module '${specifier}' (searched: ${candidates.slice(0, 4).join(", ")})`,
+    `Cannot resolve Verin module '${specifier}' (searched: ${candidates.slice(0, 4).join(", ")})`,
   );
 }
 

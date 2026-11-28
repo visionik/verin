@@ -6523,7 +6523,7 @@ entry:
   const autoStructGlobals = autoStructs.emitGlobals(strings);
 
   const headerLines = [
-    `; StateScript LLVM IR (opaque pointers, version=${ir.version}, mode=${ir.mode}, fuel=${ir.fuelMetering})`,
+    `; Verin LLVM IR (opaque pointers, version=${ir.version}, mode=${ir.mode}, fuel=${ir.fuelMetering})`,
     options.targetTriple ? `target triple = "${options.targetTriple}"` : `; target triple = native host`,
     ``,
     `%SsStr = type { i32, i32, i32, i32, ptr }`,
@@ -6779,7 +6779,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
   const lines: string[] = [
     `#ifndef ${guard}`,
     `#define ${guard}`,
-    `#include "statescript_rt.h"`,
+    `#include "verin_rt.h"`,
     ``,
     `#ifdef __cplusplus`,
     `extern "C" {`,

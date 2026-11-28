@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -171,7 +171,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-dependency bitwise u32 CIDR & X-Forwarded-For chain resolver eliminating forwarded/ipaddr.js deps and preventing spoofed-hop trust bypass.",
       notes: "Express trusted proxy IP chain & CIDR resolver.",
-      st_path: "corpus/ports/proxy-addr.st",
+      st_path: "corpus/ports/proxy-addr.verin",
       og_path: "corpus/og-sources/proxy-addr/index.js",
     });
     recordBenchmark(db, { slug: "proxy-addr", workload: "resolve 3-hop XFF against loopback+uniquelocal", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -236,7 +236,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 7231 Accept-Encoding parser & priority ranker with implicit identity fallback.",
       notes: "RFC 7231 Accept-Encoding quality & specificity negotiator.",
-      st_path: "corpus/ports/negotiate-encoding.st",
+      st_path: "corpus/ports/negotiate-encoding.verin",
       og_path: "corpus/og-sources/negotiate-encoding/encoding.js",
     });
     recordBenchmark(db, { slug: "negotiate-encoding", workload: "preferred 4-way Accept-Encoding", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -301,7 +301,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp BCP-47 Accept-Language parser & 3-tier specificity negotiator.",
       notes: "RFC 7231 / BCP-47 Accept-Language negotiator.",
-      st_path: "corpus/ports/negotiate-lang.st",
+      st_path: "corpus/ports/negotiate-lang.verin",
       og_path: "corpus/og-sources/negotiate-lang/language.js",
     });
     recordBenchmark(db, { slug: "negotiate-lang", workload: "preferred 4-locale Accept-Language", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -364,7 +364,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Deterministic single-pass POSIX shell lexer & safe single-quote escaper eliminating OG multi-regex chunker & Math.random sentinel hack (CVE-2021-42740).",
       notes: "POSIX shell command-line tokenizer & safe argument escaper.",
-      st_path: "corpus/ports/shell-quote.st",
+      st_path: "corpus/ports/shell-quote.verin",
       og_path: "corpus/og-sources/shell-quote/parse.js",
     });
     recordBenchmark(db, { slug: "shell-quote", workload: "parse pipeline cmd w/ quotes & $USER env", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -428,7 +428,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Sans-I/O NDJSON streaming statechart with formal max_line_bytes buffer-bound invariant, CRLF normalization, and malformed JSON fail-closed transitions.",
       notes: "NDJSON / JSON Lines streaming framing statechart.",
-      st_path: "corpus/ports/ndjson-framer.st",
+      st_path: "corpus/ports/ndjson-framer.verin",
       og_path: "spec:ndjson/ndjson-spec",
     });
     recordBenchmark(db, { slug: "ndjson-framer", workload: "decode 3-record NDJSON stream", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

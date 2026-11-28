@@ -295,7 +295,7 @@ export class KvStore {
   constructor(sqlitePath?: string, backingMap?: Map<string, unknown>) {
     if (sqlitePath) {
       this.db = openSqlite(sqlitePath);
-      this.db.exec("CREATE TABLE IF NOT EXISTS statescript_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+      this.db.exec("CREATE TABLE IF NOT EXISTS verin_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     } else {
       this.mem = backingMap ?? new Map<string, unknown>();
     }
@@ -303,7 +303,7 @@ export class KvStore {
 
   get(key: string, defaultVal: unknown = null): unknown {
     if (this.db) {
-      const row = this.db.prepare("SELECT v FROM statescript_kv WHERE k = ?").get(key) as { v: string } | undefined;
+      const row = this.db.prepare("SELECT v FROM verin_kv WHERE k = ?").get(key) as { v: string } | undefined;
       return row ? JSON.parse(row.v) : defaultVal;
     }
     return this.mem!.has(key) ? this.mem!.get(key) : defaultVal;
@@ -312,7 +312,7 @@ export class KvStore {
   set(key: string, value: unknown): boolean {
     if (this.db) {
       this.db
-        .prepare("INSERT INTO statescript_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+        .prepare("INSERT INTO verin_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
         .run(key, JSON.stringify(value));
     } else {
       this.mem!.set(key, value);
@@ -322,7 +322,7 @@ export class KvStore {
 
   del(key: string): boolean {
     if (this.db) {
-      const r = this.db.prepare("DELETE FROM statescript_kv WHERE k = ?").run(key);
+      const r = this.db.prepare("DELETE FROM verin_kv WHERE k = ?").run(key);
       return Number(r.changes) > 0;
     }
     return this.mem!.delete(key);
@@ -330,7 +330,7 @@ export class KvStore {
 
   has(key: string): boolean {
     if (this.db) {
-      const row = this.db.prepare("SELECT 1 FROM statescript_kv WHERE k = ?").get(key);
+      const row = this.db.prepare("SELECT 1 FROM verin_kv WHERE k = ?").get(key);
       return Boolean(row);
     }
     return this.mem!.has(key);
@@ -339,7 +339,7 @@ export class KvStore {
   keys(prefix = ""): string[] {
     if (this.db) {
       const rows = this.db
-        .prepare("SELECT k FROM statescript_kv WHERE k LIKE ? ORDER BY k")
+        .prepare("SELECT k FROM verin_kv WHERE k LIKE ? ORDER BY k")
         .all(`${prefix}%`) as Array<{ k: string }>;
       return rows.map((r) => r.k);
     }

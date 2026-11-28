@@ -173,8 +173,8 @@ export async function serveTcpWasm(
     return {
       ok: true,
       live: true,
-      site: meta.site ?? "statescript",
-      engine: "statescript-wasm",
+      site: meta.site ?? "verin",
+      engine: "verin-wasm",
       protocolSupport: meta.protocolSupport ?? defaultProto,
       sandbox: meta.sandbox ?? {
         policy: manifest.capabilities.length > 0 ? `caps(${manifest.capabilities.join(", ")})` : "pure (0 caps)",

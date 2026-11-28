@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "statescript_rt.h"
+#include "verin_rt.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -3864,7 +3864,7 @@ static SsVal ss_base64_decode(SsRtHeader* h, SsStr* s) {
   return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, o, is_all_ascii(buf, o) ? SS_STR_ASCII : 0u));
 }
 
-#include "statescript_s2_rt.inc"
+#include "verin_s2_rt.inc"
 
 SsVal ss_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, SsVal args_list) {
   SsList* args = ss_is_list_v(args_list) ? ss_as_list(args_list) : NULL;

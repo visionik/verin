@@ -1,12 +1,12 @@
-# StateScript Platform: Flows, LSP, Telemetry, Flags, Testing & Docs
+# Verin Platform: Flows, LSP, Telemetry, Flags, Testing & Docs
 
-Beyond individual statecharts and protocols, StateScript defines a cohesive platform model for composing multi-machine networks (**Flow-Based Programming**), IDE tooling (**AST & LSP**), and production operations (**OpenTelemetry**, **OpenFeature / Accretive**, **Testing**, and **Executable Docs**).
+Beyond individual statecharts and protocols, Verin defines a cohesive platform model for composing multi-machine networks (**Flow-Based Programming**), IDE tooling (**AST & LSP**), and production operations (**OpenTelemetry**, **OpenFeature / Accretive**, **Testing**, and **Executable Docs**).
 
 ---
 
 ## 1. Flow-Based Programming (`flow`) & Semantic Edge Verbs
 
-Every StateScript `machine` or `protocol` is already an isolated black-box FBP component:
+Every Verin `machine` or `protocol` is already an isolated black-box FBP component:
 - `input` parameters → Initial Information Packets (IIPs)
 - `accept` / `emits` → typed named input / output ports
 - Scoped `var`s + `state`s → isolated private state (zero shared memory)
@@ -60,7 +60,7 @@ flow ReleaseSystem {
 
 ---
 
-## 2. AST & Language Server (`statescript lsp`)
+## 2. AST & Language Server (`verin lsp`)
 
 ### Error-Tolerant AST & Semantic Index
 - Full source ranges (`{ start, end, startLine, startCol, endLine, endCol }`) on all AST nodes.
@@ -74,7 +74,7 @@ flow ReleaseSystem {
 4. **Hover**: state signatures, durable `var`s, timers, and capability effect classes (`read`/`write`/`exec`).
 5. **Semantic tokens & embedded highlighting**: color-coded edge verbs (`cancels`, `gates`, `feeds`) + TextMate injection for `<<<ts ... ts>>>`, `<<<sh ... sh>>>`, `<<<abnf ... abnf>>>`.
 6. **CodeLens & live diagrams**: inline `▶ Run | 🗺 Diagram | 🧪 Sim` triggers with live Mermaid side-panel rendering.
-7. *(Future)* Tree-sitter grammar for Neovim/Helix/Zed/GitHub, plus self-hosting the LSP wire framing state machine in StateScript itself.
+7. *(Future)* Tree-sitter grammar for Neovim/Helix/Zed/GitHub, plus self-hosting the LSP wire framing state machine in Verin itself.
 
 ---
 
@@ -95,11 +95,11 @@ flow ReleaseSystem {
 `use flags` connects to any **OpenFeature** provider or **`@deft/accretive`** registry:
 - **Sticky, journaled evaluation:** `flags.bool("planner_v2", default: false)` evaluates with runtime `factors` (`model`, `harness`, `region`), logs an `ExposureEvent` into the hash-chained journal, and pins the result for the run to prevent mid-workflow split-brain (explicit `flags.live(...)` opts into live re-evaluation).
 - **Native transition guards:** `on start when flags.bool("planner_v2", default: false) -> plan_v2`.
-- **Static flag hygiene:** `statescript check --flags registry.json` catches stale references to `banked` or `dilutive` flags in CI and LSP.
+- **Static flag hygiene:** `verin check --flags registry.json` catches stale references to `banked` or `dilutive` flags in CI and LSP.
 
 ---
 
-## 5. Testing (`statescript test` & `statescript sim`)
+## 5. Testing (`verin test` & `verin sim`)
 
 Built-in `test "..." { ... }` blocks (stripped from production `.wasm` output):
 
@@ -126,14 +126,14 @@ Four built-in test layers:
 1. **Inline scenario tests**: virtual clocks (`run.advance(24h)`), declarative capability mocks, snapshot round-trip checks.
 2. **Automatic reachability & graph coverage**: verifies all `final` states are reachable with zero trap states.
 3. **Snapshot migration tests**: replays archived `v1` snapshots against `v2.wasm` to verify `migrate from v1`.
-4. **Deterministic simulation (`statescript sim`)**: seeded chaotic network, `frame`/`grammar` fuzzing, and `invariant` verification at scale.
+4. **Deterministic simulation (`verin sim`)**: seeded chaotic network, `frame`/`grammar` fuzzing, and `invariant` verification at scale.
 
 ---
 
-## 6. Executable Documentation (`statescript doc`)
+## 6. Executable Documentation (`verin doc`)
 
-Doc comments (`///`) attach directly to `input`, `state`, `on`, `machine`, `protocol`, `flow`, `frame`, and `grammar` AST nodes. `statescript doc` generates always-in-sync Markdown/HTML containing:
+Doc comments (`///`) attach directly to `input`, `state`, `on`, `machine`, `protocol`, `flow`, `frame`, and `grammar` AST nodes. `verin doc` generates always-in-sync Markdown/HTML containing:
 1. Auto-generated **Mermaid statecharts and FBP flowcharts** (styled by semantic edge verb).
 2. **Contract & Security tables** (`input`s, `accept`/`emits` events, `require` sign-off policies, and the compiled **Capability Manifest**).
 3. **RFC-style wire specs**: ASCII bit-layout diagrams from `frame` declarations + formatted `abnf`/`ebnf` grammar blocks.
-4. **Doctests (`statescript test --doc`)**: compiles and executes code examples in `///` comments and `README.md` so documentation cannot rot.
+4. **Doctests (`verin test --doc`)**: compiles and executes code examples in `///` comments and `README.md` so documentation cannot rot.

@@ -40,7 +40,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -51,7 +51,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -210,7 +210,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp Shunting-Yard infix->RPN compiler & stack evaluator rejecting mismatched parens, unknown tokens, and division by zero.",
       notes: "Dijkstra Shunting-Yard infix-to-RPN compiler & stack VM.",
-      st_path: "corpus/ports/shunting-yard.st",
+      st_path: "corpus/ports/shunting-yard.verin",
       og_path: "spec:shunting-yard",
     });
     recordBenchmark(db, { slug: "shunting-yard", workload: "compile + eval 19-token infix expression", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -268,7 +268,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-OpenSSL RFC 5869 HKDF-SHA256 Extract+Expand KDF compiled natively with bounded block expansion.",
       notes: "RFC 5869 HKDF-SHA256 Key Derivation Function.",
-      st_path: "corpus/ports/hkdf-sha256.st",
+      st_path: "corpus/ports/hkdf-sha256.verin",
       og_path: "spec:rfc5869-hkdf",
     });
     recordBenchmark(db, { slug: "hkdf-sha256", workload: "HKDF-SHA256 extract + 3-block expand (96 bytes)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -344,7 +344,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "TTL-expiring LRU cache statechart leveraging O(1) CoW durable move-back & shift-push with 4 formal capacity/counter invariants.",
       notes: "TTL-expiring LRU cache statechart with formal invariants.",
-      st_path: "corpus/ports/lru-ttl-cache.st",
+      st_path: "corpus/ports/lru-ttl-cache.verin",
       og_path: "spec:lru-ttl-cache",
     });
     recordBenchmark(db, { slug: "lru-ttl-cache", workload: "TTL-checked LRU get + MRU promotion (32 keys)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -436,7 +436,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Formally verified LIFO compensating Saga orchestrator statechart with 4 invariants guaranteeing compensations_run <= steps_completed.",
       notes: "Distributed Saga orchestrator with LIFO compensating rollback stack.",
-      st_path: "corpus/ports/state-saga.st",
+      st_path: "corpus/ports/state-saga.verin",
       og_path: "spec:sagas-1987",
     });
     recordBenchmark(db, { slug: "state-saga", workload: "3-step forward Saga + full LIFO rollback", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -503,7 +503,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Optimal 4-way A* grid shortest-path solver with admissible Manhattan heuristic and bounds/obstacle validation.",
       notes: "A* heuristic grid shortest-path planner with obstacle avoidance.",
-      st_path: "corpus/ports/astar-grid.st",
+      st_path: "corpus/ports/astar-grid.verin",
       og_path: "spec:astar-1968",
     });
     recordBenchmark(db, { slug: "astar-grid", workload: "A* shortest path on 5x5 obstacle maze", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -18,7 +18,7 @@ test("1. Playground serves SPA HTML and all curated examples compile, run, and p
     const htmlRes = await fetch(`${srv.url}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.ok(html.includes("StateScript Playground"));
+    assert.ok(html.includes("Verin Playground"));
     assert.ok(html.includes("registerCompletionItemProvider"));
     assert.ok(html.includes("registerHoverProvider"));
 

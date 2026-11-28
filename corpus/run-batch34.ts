@@ -42,7 +42,7 @@ function bench(fn: () => unknown, iters = 20_000): number {
 }
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -186,7 +186,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero external dependencies (eliminates OG's entire 1,500-SLOC `semver` dep tree); O(N) zero-regex parser.",
       notes: "SemVer bump classifier (major/premajor/minor/preminor/patch/prepatch/prerelease/build).",
-      st_path: "corpus/ports/semver-diff.st",
+      st_path: "corpus/ports/semver-diff.verin",
       og_path: "corpus/og-sources/semver-diff/index.js",
     });
     recordBenchmark(db, { slug: "semver-diff", workload: "classify SemVer bump 1.2.3-alpha.1 -> 2.0.0-beta.2", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -247,7 +247,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "O(N) linear scanner replacing backtracking RegExp (CVE-2023-26115 ReDoS class).",
       notes: "Greedy word wrapper with width, indent, hard-cut, and trailing trim.",
-      st_path: "corpus/ports/word-wrap.st",
+      st_path: "corpus/ports/word-wrap.verin",
       og_path: "corpus/og-sources/word-wrap/index.js",
     });
     recordBenchmark(db, { slug: "word-wrap", workload: "wrap 124B paragraph to width 32 + indent + trim", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -306,7 +306,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Uses Wave 8 O(1) type_of(v) NaN-box tag inspection; structurally immune to __proto__ pollution.",
       notes: "Deep structural JSON cloner.",
-      st_path: "corpus/ports/klona-clone.st",
+      st_path: "corpus/ports/klona-clone.verin",
       og_path: "corpus/og-sources/klona-clone/json.js",
     });
     recordBenchmark(db, { slug: "klona-clone", workload: "deep-clone nested service config JSON tree", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -361,7 +361,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex WHATWG HTML §4.8.4.2.1 srcset parser eliminating 6 repeated regex allocations & substring copies.",
       notes: "WHATWG HTML <img srcset> responsive image descriptor parser.",
-      st_path: "corpus/ports/parse-srcset.st",
+      st_path: "corpus/ports/parse-srcset.verin",
       og_path: "corpus/og-sources/parse-srcset/parse-srcset.js",
     });
     recordBenchmark(db, { slug: "parse-srcset", workload: "parse 5-candidate HTML srcset (w + x descriptors)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -422,7 +422,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Single-pass O(N) lexical scanner replacing OG's 14 sequential regex rewrite passes.",
       notes: "W3C CSS Selectors Level 3 specificity calculator (0,a,b,c) & comparator.",
-      st_path: "corpus/ports/css-specificity.st",
+      st_path: "corpus/ports/css-specificity.verin",
       og_path: "corpus/og-sources/css-specificity/specificity.js",
     });
     recordBenchmark(db, { slug: "css-specificity", workload: "score 2 complex CSS selectors with :not/attr/::after", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

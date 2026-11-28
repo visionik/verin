@@ -12,7 +12,7 @@ import { defaultWasmTarget } from "./target.ts";
 import type { ExecutionMode } from "./wasm-emit.ts";
 
 const RUNTIME_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "runtime");
-const PRECOMPILED_RT_WASM_PATH = join(RUNTIME_DIR, "statescript_rt.wasm");
+const PRECOMPILED_RT_WASM_PATH = join(RUNTIME_DIR, "verin_rt.wasm");
 
 const SS_NULL = 0xfff8000000000000n;
 const SS_FALSE = 0xfff9000000000000n;
@@ -58,7 +58,10 @@ export interface WasmRtModuleMeta {
 export function readWasmRtMeta(wasmBytes: Uint8Array): WasmRtModuleMeta | null {
   try {
     const mod = new WebAssembly.Module(wasmBytes as unknown as BufferSource);
-    const secs = WebAssembly.Module.customSections(mod, "statescript.wasmrt");
+    const secs = [
+      ...WebAssembly.Module.customSections(mod, "verin.wasmrt"),
+      ...WebAssembly.Module.customSections(mod, "statescript.wasmrt"),
+    ];
     if (secs.length === 0) return null;
     return JSON.parse(utf8Dec.decode(new Uint8Array(secs[0]))) as WasmRtModuleMeta;
   } catch {
@@ -141,7 +144,7 @@ export function buildWasmRtModule(
     mode,
   };
 
-  const workDir = mkdtempSync(join(tmpdir(), "statescript-wasmrt-"));
+  const workDir = mkdtempSync(join(tmpdir(), "verin-wasmrt-"));
   try {
     const llPath = join(workDir, "module.ll");
     const objPath = join(workDir, "module.o");
@@ -243,7 +246,7 @@ export function createWasmRtMachine(
       inputs = maybeInputs ?? {};
     } else {
       const embedded = readWasmRtMeta(wasmBytes);
-      if (!embedded) throw new Error("WASM module is missing custom section 'statescript.wasmrt'");
+      if (!embedded) throw new Error("WASM module is missing custom section 'verin.wasmrt'");
       meta = embedded;
       inputs = (metaOrInputs as Record<string, unknown>) ?? {};
     }
@@ -988,7 +991,10 @@ export function createWasmRtMachine(
     return out;
   };
 
-  const manifestSecs = WebAssembly.Module.customSections(userMod, "statescript.manifest");
+  const manifestSecs = [
+    ...WebAssembly.Module.customSections(userMod, "verin.manifest"),
+    ...WebAssembly.Module.customSections(userMod, "statescript.manifest"),
+  ];
   const embeddedManifest =
     manifestSecs.length > 0 ? (JSON.parse(utf8Dec.decode(new Uint8Array(manifestSecs[0]))) as Record<string, any>) : undefined;
 

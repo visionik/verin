@@ -39,7 +39,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -50,7 +50,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -187,7 +187,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure RFC 8949 CBOR binary encoder & decoder enforcing max_depth=32 DoS bound, bounds checking, and prototype-safe maps.",
       notes: "RFC 8949 CBOR binary serialization encoder & decoder.",
-      st_path: "corpus/ports/cbor-lite.st",
+      st_path: "corpus/ports/cbor-lite.verin",
       og_path: "spec:rfc8949-cbor",
     });
     recordBenchmark(db, { slug: "cbor-lite", workload: "decode nested 4-field CBOR map+array", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -245,7 +245,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure MessagePack binary encoder & decoder with O(1) type_of() dispatch, max_depth=32 DoS bound, and prototype-safe maps.",
       notes: "MessagePack binary wire format encoder & decoder.",
-      st_path: "corpus/ports/msgpack-lite.st",
+      st_path: "corpus/ports/msgpack-lite.verin",
       og_path: "spec:msgpack",
     });
     recordBenchmark(db, { slug: "msgpack-lite", workload: "decode nested 4-field MessagePack map+array", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -302,7 +302,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Dual CRC-16/MODBUS (0x4B37) + CRC-16/CCITT-FALSE (0x29B1) compiled to tight unboxed hardware bitwise loops.",
       notes: "CRC-16/MODBUS & CRC-16/CCITT-FALSE industrial checksum codec.",
-      st_path: "corpus/ports/crc16-modbus.st",
+      st_path: "corpus/ports/crc16-modbus.verin",
       og_path: "spec:crc16-modbus",
     });
     recordBenchmark(db, { slug: "crc16-modbus", workload: "CRC-16/MODBUS on 50-byte RTU frame", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -358,7 +358,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Bit-exact 32-bit unsigned xxHash32 using split 16x16 imul32 avoiding IEEE-754 precision drift across WASM & LLVM Native.",
       notes: "Yann Collet's xxHash32 fast non-cryptographic hash function.",
-      st_path: "corpus/ports/xxhash32.st",
+      st_path: "corpus/ports/xxhash32.verin",
       og_path: "spec:Cyan4973/xxHash32",
     });
     recordBenchmark(db, { slug: "xxhash32", workload: "XXH32 on 43-byte pangram (stripe + tail)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -417,7 +417,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Normalizes inverted [hi, lo] intervals, coalesces overlapping/adjacent ranges, computes gaps, and provides O(log N) binary-search point queries.",
       notes: "Closed-interval coalescer, gap finder & binary-search query engine.",
-      st_path: "corpus/ports/interval-merge.st",
+      st_path: "corpus/ports/interval-merge.verin",
       og_path: "spec:interval-algebra",
     });
     recordBenchmark(db, { slug: "interval-merge", workload: "merge 6 unsorted overlapping intervals", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

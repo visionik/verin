@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -137,7 +137,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Adds IRCv3.2 tag unescaping (\\:, \\s, \\\\, \\r, \\n) and prototype-safe tag map insertion.",
       notes: "RFC 1459 / IRCv3.2 message parser with tags, prefix, command, params, and trailing text.",
-      st_path: "corpus/ports/irc-parser.st",
+      st_path: "corpus/ports/irc-parser.verin",
       og_path: "corpus/og-sources/irc-parser/index.js",
     });
     recordBenchmark(db, { slug: "irc-parser", workload: "parse IRCv3 PRIVMSG+tags", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -203,7 +203,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict PRI 0..191 bounds validation and zero-RegExp linear RFC 5424 header + structured-data parser.",
       notes: "RFC 5424 Syslog frame parser extracting PRI, facility, severity, header fields, structured data, and message.",
-      st_path: "corpus/ports/syslog-rfc5424.st",
+      st_path: "corpus/ports/syslog-rfc5424.verin",
       og_path: "corpus/og-sources/syslog-rfc5424/parse.js",
     });
     recordBenchmark(db, { slug: "syslog-rfc5424", workload: "parse RFC 5424 syslog+SD", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -271,7 +271,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Durable JSON-snapshottable Bloom filter with Kirsch-Mitzenmacher double hashing and formal bit/hash invariants.",
       notes: "Double-hashing Bloom filter statechart powered by hardware math.bxor/band/bor/bshl intrinsics.",
-      st_path: "corpus/ports/bloom-filter.st",
+      st_path: "corpus/ports/bloom-filter.verin",
       og_path: "corpus/og-sources/bloom-filter/bloomfilter.js",
     });
     recordBenchmark(db, { slug: "bloom-filter", workload: "hit + miss membership test", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -328,7 +328,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Formally proves 0 <= size <= capacity and 0 <= head < capacity at every transition; emits evicted(old) cleanly instead of throwing on empty.",
       notes: "Fixed-capacity circular ring buffer statechart with eviction notification.",
-      st_path: "corpus/ports/ring-buffer.st",
+      st_path: "corpus/ports/ring-buffer.verin",
       og_path: "corpus/og-sources/ring-buffer/index.js",
     });
     recordBenchmark(db, { slug: "ring-buffer", workload: "enq + deq cycle (cap=16)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -391,7 +391,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict RFC JSON-RPC 2.0 classification rejecting empty batches, mixed request/response fields, and non-2.0 versions in 62 SLOC vs 280+.",
       notes: "JSON-RPC 2.0 request/notification/response/error/batch parser and builder.",
-      st_path: "corpus/ports/jsonrpc2.st",
+      st_path: "corpus/ports/jsonrpc2.verin",
       og_path: "corpus/og-sources/jsonrpc2/jsonrpc.js",
     });
     recordBenchmark(db, { slug: "jsonrpc2", workload: "parse+validate RPC request", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -188,7 +188,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "O(1) memory weighted sliding-window counter with backward clock-jump clamp and formal non-negative invariants.",
       notes: "Durable sliding-window counter rate limiter statechart.",
-      st_path: "corpus/ports/sliding-window.st",
+      st_path: "corpus/ports/sliding-window.verin",
       og_path: "upstream:animir/node-rate-limiter-flexible",
     });
     recordBenchmark(db, { slug: "sliding-window", workload: "consume(1, now_ms)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -245,7 +245,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces strict 0 <= level <= capacity invariant and backward clock-jump protection with exact retry_after_ms.",
       notes: "Durable GCRA / leaky-bucket traffic shaper statechart.",
-      st_path: "corpus/ports/leaky-bucket.st",
+      st_path: "corpus/ports/leaky-bucket.verin",
       og_path: "upstream:jhurliman/node-rate-limiter",
     });
     recordBenchmark(db, { slug: "leaky-bucket", workload: "arrive(1.0, now_ms)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -339,7 +339,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Formally enforces Raft Election Safety invariant (!inState(leader) || votes_received * 2 > cluster_size) and at-most-one-vote-per-term.",
       notes: "3-state Raft consensus leader election & term monotonicity statechart.",
-      st_path: "corpus/ports/raft-election.st",
+      st_path: "corpus/ports/raft-election.verin",
       og_path: "upstream:raft.github.io/raft.pdf",
     });
     recordBenchmark(db, { slug: "raft-election", workload: "elect+quorum+stepdown", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -406,7 +406,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Guards RFC 1035 §4.1.4 compression pointers against infinite-loop DoS (max 16 hops) and validates label lengths <= 63.",
       notes: "RFC 1035 DNS binary header and QNAME label encoder/decoder.",
-      st_path: "corpus/ports/dns-wire.st",
+      st_path: "corpus/ports/dns-wire.verin",
       og_path: "corpus/og-sources/dns-wire/index.js",
     });
     recordBenchmark(db, { slug: "dns-wire", workload: "decode DNS A query pkt", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -472,7 +472,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp linear two-pointer segment matcher eliminates dynamic RegExp compilation & catastrophic backtracking (ReDoS).",
       notes: "Globstar (**), wildcard (*, ?), and {a,b} file path pattern matcher.",
-      st_path: "corpus/ports/glob-match.st",
+      st_path: "corpus/ports/glob-match.verin",
       og_path: "corpus/og-sources/glob-match/index.js",
     });
     recordBenchmark(db, { slug: "glob-match", workload: "globstar hit+miss match", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

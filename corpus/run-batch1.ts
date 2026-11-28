@@ -43,7 +43,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -54,7 +54,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, mode: "safe" | "fast") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, {}, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -171,7 +171,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Fixes OG exponential opts.boolean/opts.alias in-place mutation bug (2^N hang on opts reuse); blocks __proto__/constructor/prototype injection; fixes --flag= swallowing next argv.",
       notes: "CLI argv parser supporting clustered short flags, --no-*, -- passthrough, aliases, defaults, and coercion.",
-      st_path: "corpus/ports/mri.st",
+      st_path: "corpus/ports/mri.verin",
       og_path: "corpus/og-sources/mri/index.js",
     });
     recordBenchmark(db, { slug: "mri", workload: "parse 8-arg CLI argv", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -235,7 +235,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Preserves '=' inside values (e.g. base64 tokens); strips optional leading '?'; blocks prototype pollution keys.",
       notes: "URL query string decoder and encoder with type coercion and repeated-key array accumulation.",
-      st_path: "corpus/ports/qss.st",
+      st_path: "corpus/ports/qss.verin",
       og_path: "corpus/og-sources/qss/index.js",
     });
     recordBenchmark(db, { slug: "qss", workload: "decode 6-param query", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -317,7 +317,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Replaces dynamic RegExp (regexparam) with linear-time segment matching (zero ReDoS risk); strips query strings automatically.",
       notes: "Stateful HTTP method + middleware + param/wildcard URL router machine.",
-      st_path: "corpus/ports/trouter.st",
+      st_path: "corpus/ports/trouter.verin",
       og_path: "corpus/og-sources/trouter/index.mjs",
     });
     recordBenchmark(db, { slug: "trouter", workload: "find route (4 routes)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -391,7 +391,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Fixes operator-precedence bug `y.type | 2 === OTYPE` in exec(); fixes suffix strip to slice trailing suffix instead of first occurrence.",
       notes: "URL pattern tokenizer, route matcher, and param extractor with optional segments & suffixes.",
-      st_path: "corpus/ports/matchit.st",
+      st_path: "corpus/ports/matchit.verin",
       og_path: "corpus/og-sources/matchit/index.js",
     });
     recordBenchmark(db, { slug: "matchit", workload: "match+exec (5 routes)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -465,7 +465,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Bounded search prevents infinite loops on impossible dates (Feb 30); pure integer Gregorian/Sakamoto math avoids JS Date/Intl overhead.",
       notes: "5/6-field POSIX cron parser, matcher, and UTC next-tick scheduler statechart.",
-      st_path: "corpus/ports/cron-schedule.st",
+      st_path: "corpus/ports/cron-schedule.verin",
       og_path: "corpus/og-sources/cron-schedule/cron.ts",
     });
     recordBenchmark(db, { slug: "cron-schedule", workload: "parse + next_utc tick", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

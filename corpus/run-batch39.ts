@@ -38,7 +38,7 @@ function bench(fn: (i: number) => unknown, iters = 20_000): number {
 }
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -49,7 +49,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -256,7 +256,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Wave 9 hardware math.imul + math.rotl double-hashing with 4-bit saturated counters & safe deletion.",
       notes: "Counting Bloom Filter statechart supporting insert, delete, and O(k) membership checks.",
-      st_path: "corpus/ports/counting-bloom.st",
+      st_path: "corpus/ports/counting-bloom.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "counting-bloom", workload: "has('alpha') 3-hash Counting Bloom membership lookup", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -307,7 +307,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Wave 7 O(1) LLVM switch jump table for American Soundex with NARA H/W coalescing rules.",
       notes: "Knuth/NARA American Soundex phonetic indexer (Robert==Rupert==R163, Ashcraft==A261).",
-      st_path: "corpus/ports/soundex-en.st",
+      st_path: "corpus/ports/soundex-en.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "soundex-en", workload: "encode American Soundex('Ashcraft') -> 'A261'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -359,7 +359,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-regex GFM heading extractor skipping fenced code blocks with duplicate anchor disambiguation (-1, -2).",
       notes: "GitHub-Flavored Markdown Table-of-Contents & anchor slug generator.",
-      st_path: "corpus/ports/markdown-toc.st",
+      st_path: "corpus/ports/markdown-toc.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "markdown-toc", workload: "extract 4 GFM headings + duplicate slug disambiguation", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -421,7 +421,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict 16-hop anti-loop guard defeating CVE-style circular DNS compression pointer DoS attacks.",
       notes: "RFC 1035 DNS wire label encoder & compression pointer (0xC0) decoder.",
-      st_path: "corpus/ports/dns-name-codec.st",
+      st_path: "corpus/ports/dns-name-codec.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "dns-name-codec", workload: "RFC 1035 encode + decode 'api.statescript.dev'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -495,7 +495,7 @@ int main(void) {
       wasm_bytes: s.wasm.length, native_bytes: nat.nativeBytes,
       bugs_fixed: "Full 16-nibble x 8-bit single-error correction + 2-bit SECDED error detection verified exhaustively.",
       notes: "Hamming(7,4) + SECDED(8,4) Single-Error-Correcting Double-Error-Detecting codec.",
-      st_path: "corpus/ports/hamming-ecc.st",
+      st_path: "corpus/ports/hamming-ecc.verin",
       og_path: "inline-ref",
     });
     recordBenchmark(db, { slug: "hamming-ecc", workload: "decode + auto-correct 1-bit flipped SECDED(8,4) codeword", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

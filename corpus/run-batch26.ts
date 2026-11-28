@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -129,7 +129,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 6265 Cookie parser & Set-Cookie serializer with prototype-pollution blocking and header-injection CRLF/semicolon validation.",
       notes: "RFC 6265 HTTP Cookie parser & Set-Cookie serializer.",
-      st_path: "corpus/ports/cookie-rfc6265.st",
+      st_path: "corpus/ports/cookie-rfc6265.verin",
       og_path: "corpus/og-sources/cookie-rfc6265/index.js",
     });
     recordBenchmark(db, { slug: "cookie-rfc6265", workload: "parse 4-pair Cookie header w/ %20 + dup", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -190,7 +190,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 6838 strict media-type validator, parser & formatter using O(1) LLVM switch i32 character dispatch.",
       notes: "RFC 6838 MIME media type parser & formatter.",
-      st_path: "corpus/ports/media-typer.st",
+      st_path: "corpus/ports/media-typer.verin",
       og_path: "corpus/og-sources/media-typer/index.js",
     });
     recordBenchmark(db, { slug: "media-typer", workload: "parse('application/vnd.api+json')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -247,7 +247,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Single-pass extended+globstar glob-to-RegExp translator powered by O(1) LLVM switch i32 character dispatch.",
       notes: "Shell glob -> RegExp pattern compiler (extended + globstar).",
-      st_path: "corpus/ports/glob-to-regexp.st",
+      st_path: "corpus/ports/glob-to-regexp.verin",
       og_path: "corpus/og-sources/glob-to-regexp/index.js",
     });
     recordBenchmark(db, { slug: "glob-to-regexp", workload: "compile 'src/**/test_*.{ts,js,st}'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -304,7 +304,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure recursive XML/HTML DOM parser enforcing max_depth=32 DoS bound and blocking prototype-polluting attribute names.",
       notes: "Lightweight XML/HTML DOM parser with comments, CDATA & attributes.",
-      st_path: "corpus/ports/txml-parser.st",
+      st_path: "corpus/ports/txml-parser.verin",
       og_path: "corpus/og-sources/txml-parser/txml.js",
     });
     recordBenchmark(db, { slug: "txml-parser", workload: "parse nested XML feed w/ CDATA + comments + attrs", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -362,7 +362,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Deterministic replayable NanoID & custom-alphabet generator statechart using seeded xorshift64* PRNG with bounded length guard.",
       notes: "URL-safe NanoID & custom-alphabet ID generator.",
-      st_path: "corpus/ports/nanoid-gen.st",
+      st_path: "corpus/ports/nanoid-gen.verin",
       og_path: "corpus/og-sources/nanoid-gen/index.js",
     });
     recordBenchmark(db, { slug: "nanoid-gen", workload: "generate 21-char URL-safe NanoID", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

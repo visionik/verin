@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -153,7 +153,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 7617 Basic Auth parser/formatter with built-in timing-attack-safe verify() via constant-time crypto.eq.",
       notes: "RFC 7617 HTTP Basic authentication parser & verifier.",
-      st_path: "corpus/ports/basic-auth.st",
+      st_path: "corpus/ports/basic-auth.verin",
       og_path: "corpus/og-sources/basic-auth/index.js",
     });
     recordBenchmark(db, { slug: "basic-auth", workload: "parse Basic Auth header", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -214,7 +214,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 6266 & RFC 5987 parser/formatter with path-traversal basename stripping and prototype-safe parameter map.",
       notes: "RFC 6266 Content-Disposition header parser & formatter.",
-      st_path: "corpus/ports/content-disposition.st",
+      st_path: "corpus/ports/content-disposition.verin",
       og_path: "corpus/og-sources/content-disposition/index.js",
     });
     recordBenchmark(db, { slug: "content-disposition", workload: "parse RFC 6266 + RFC 5987 hdr", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -273,7 +273,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-dependency MIME & charset lookup compiled directly into match dispatch without shipping a 200KB mime-db JSON blob.",
       notes: "HTTP MIME extension & charset resolver.",
-      st_path: "corpus/ports/mime-lookup.st",
+      st_path: "corpus/ports/mime-lookup.verin",
       og_path: "corpus/og-sources/mime-lookup/index.js",
     });
     recordBenchmark(db, { slug: "mime-lookup", workload: "content_type('/.../app.json')", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -333,7 +333,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Pure RFC 3492 Bootstring codec with strict digit-range & delimiter validation (no deprecated Node punycode module dependency).",
       notes: "RFC 3492 Punycode / IDNA Bootstring encoder & decoder.",
-      st_path: "corpus/ports/punycode-lite.st",
+      st_path: "corpus/ports/punycode-lite.verin",
       og_path: "corpus/og-sources/punycode-lite/punycode.js",
     });
     recordBenchmark(db, { slug: "punycode-lite", workload: "decode RFC 3492 'bcher-kva'", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -342,7 +342,7 @@ int main(void) {
 
   // === 5. slugify-text ===
   {
-    const title = "  Hello World & 100% Fast StateScript -- Release v0.4!  ";
+    const title = "  Hello World & 100% Fast Verin -- Release v0.4!  ";
     const ogOut = ogSlugify(title, { lower: true, strict: true });
     const s = loadWasm("slugify-text", {}, "safe");
     const f = loadWasm("slugify-text", {}, "fast");
@@ -357,7 +357,7 @@ int main(void) {
   SsMachine* m = ss_machine_new(50000000, 1);
   ss_machine_start(m);
   SsRtHeader* h = (SsRtHeader*)m;
-  const char* raw = "  Hello World & 100% Fast StateScript -- Release v0.4!  ";
+  const char* raw = "  Hello World & 100% Fast Verin -- Release v0.4!  ";
   SsVal tv = ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
   SsVal sep = ss_promote(h, ss_str_lit(h, "-", 1));
   SsVal args[4] = { tv, sep, SS_TRUE, SS_TRUE };
@@ -394,7 +394,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass linear slug generator (eliminates split/reduce + 3 regex passes per call in OG simov/slugify).",
       notes: "Deterministic URL slug generator.",
-      st_path: "corpus/ports/slugify-text.st",
+      st_path: "corpus/ports/slugify-text.verin",
       og_path: "corpus/og-sources/slugify-text/slugify.js",
     });
     recordBenchmark(db, { slug: "slugify-text", workload: "slugify(56B title, strict+lower)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

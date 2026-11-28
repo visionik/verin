@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -155,7 +155,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Enforces max_expansions DoS cap (prevents exponential memory bomb / CVE-2025-5889); removes Math.random() escape sentinel hacks.",
       notes: "Bash brace expansion for comma sets, numeric/alpha ranges, steps, and nested products.",
-      st_path: "corpus/ports/brace-expansion.st",
+      st_path: "corpus/ports/brace-expansion.verin",
       og_path: "corpus/og-sources/brace-expansion/index.js",
     });
     recordBenchmark(db, { slug: "brace-expansion", workload: "expand src/{a,b}/{1..3}.ts", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -226,7 +226,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Compresses 529-line Babel path-browserify into clean ~95-line deterministic segment-stack normalizer.",
       notes: "POSIX path normalize, join, dirname, basename, extname, and is_absolute.",
-      st_path: "corpus/ports/posix-path.st",
+      st_path: "corpus/ports/posix-path.verin",
       og_path: "corpus/og-sources/posix-path/index.js",
     });
     recordBenchmark(db, { slug: "posix-path", workload: "normalize+basename+extname", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -294,7 +294,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Adds constant-time HS256 HMAC signing & verification (crypto.hmacSha256 + crypto.eq) and rejects alg:'none' attacks.",
       notes: "JWT Base64URL decoder plus HS256 signer and constant-time verifier.",
-      st_path: "corpus/ports/jwt-lite.st",
+      st_path: "corpus/ports/jwt-lite.verin",
       og_path: "corpus/og-sources/jwt-lite/index.ts",
     });
     recordBenchmark(db, { slug: "jwt-lite", workload: "decode JWT header+payload", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -309,7 +309,7 @@ int main(void) {
       assert.equal(s.live.view("parse", sample).bytes, ogBytes.parse(sample));
     }
     assert.equal(s.live.view("format", 1610612736, ""), ogBytes.format(1610612736));
-    // Bug fix check: OG silently returns 100 for "100xyz"; StateScript rejects!
+    // Bug fix check: OG silently returns 100 for "100xyz"; Verin rejects!
     assert.equal(ogBytes.parse("100xyz"), 100);
     assert.equal(s.live.view("parse", "100xyz").ok, false);
 
@@ -362,7 +362,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Rejects invalid unit suffixes (OG silently parsed '100xyz' as 100B); replaces RegExp with zero-regex linear scanner.",
       notes: "Human-readable byte-size parser and formatter (B/KB/MB/GB/TB/PB).",
-      st_path: "corpus/ports/bytes.st",
+      st_path: "corpus/ports/bytes.verin",
       og_path: "corpus/og-sources/bytes/index.js",
     });
     recordBenchmark(db, { slug: "bytes", workload: "parse(1.5GB)+format", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -426,7 +426,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Fixes CVE-2023-42282 / CVE-2024-29415: strictly rejects >255 octets & octal leading-zero SSRF bypasses (0177.0.0.1); classifies CGNAT/0.0.0.0/8 as private.",
       notes: "IPv4 parser, CIDR subnet calculator, containment matcher, and SSRF private-IP guard.",
-      st_path: "corpus/ports/cidr-ip.st",
+      st_path: "corpus/ports/cidr-ip.verin",
       og_path: "corpus/og-sources/cidr-ip/ip.js",
     });
     recordBenchmark(db, { slug: "cidr-ip", workload: "CIDR subnet contains", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

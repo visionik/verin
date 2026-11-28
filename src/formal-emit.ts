@@ -6,13 +6,13 @@ import { formalTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates }
 // Rung 4a: 1:1 Lean 4 Exporter (`--emit-lean`)
 // ============================================================================
 
-export function emitLean4(checked: CheckedProgram, moduleName = "StateScriptModel"): string {
+export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): string {
   const fTarget = formalTarget();
   const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
   checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };
   const ns = sanitizeIdent(moduleName);
   const lines: string[] = [
-    `/- Auto-generated 1:1 Lean 4 verification model from StateScript -/`,
+    `/- Auto-generated 1:1 Lean 4 verification model from Verin -/`,
     ...(formalProg.uses.includes("unsafe.wasm")
       ? [`/- AUDIT NOTICE: source declares 'use unsafe.wasm'; modeling portable '_' fallback -/`]
       : []),
@@ -155,7 +155,7 @@ export function emitLean4(checked: CheckedProgram, moduleName = "StateScriptMode
 // Rung 4b: 1:1 TLA+ Exporter (`--emit-tla`)
 // ============================================================================
 
-export function emitTlaPlus(checked: CheckedProgram, moduleName = "StateScriptSpec"): string {
+export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): string {
   const fTarget = formalTarget();
   const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
   checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };

@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -129,7 +129,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Adds full RFC 7239 Forwarded header parsing with prototype-safe key guards alongside X-Forwarded-For chain extraction.",
       notes: "Reverse-proxy client IP chain & RFC 7239 parser.",
-      st_path: "corpus/ports/forwarded-parse.st",
+      st_path: "corpus/ports/forwarded-parse.verin",
       og_path: "corpus/og-sources/forwarded-parse/index.js",
     });
     recordBenchmark(db, { slug: "forwarded-parse", workload: "parse 3-hop X-Forwarded-For", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -192,7 +192,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Rejects non-digit trailing garbage in byte positions (OG parseInt('10abc',10) silently accepted 10).",
       notes: "RFC 7233 HTTP Range header parser & interval combiner.",
-      st_path: "corpus/ports/range-parser.st",
+      st_path: "corpus/ports/range-parser.verin",
       og_path: "corpus/og-sources/range-parser/index.js",
     });
     recordBenchmark(db, { slug: "range-parser", workload: "parse+combine 4 byte ranges", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -201,7 +201,7 @@ int main(void) {
 
   // === 3. etag-gen ===
   {
-    const body = '{"status":"ok","items":[1,2,3,4,5],"message":"Hello StateScript HTTP ETag!"}';
+    const body = '{"status":"ok","items":[1,2,3,4,5],"message":"Hello Verin HTTP ETag!"}';
     const ogOut = ogEtag(body);
     const s = loadWasm("etag-gen", {}, "safe");
     const f = loadWasm("etag-gen", {}, "fast");
@@ -219,7 +219,7 @@ int main(void) {
   SsMachine* m = ss_machine_new(50000000, 1);
   ss_machine_start(m);
   SsRtHeader* h = (SsRtHeader*)m;
-  const char* raw = "{\\"status\\":\\"ok\\",\\"items\\":[1,2,3,4,5],\\"message\\":\\"Hello StateScript HTTP ETag!\\"}";
+  const char* raw = "{\\"status\\":\\"ok\\",\\"items\\":[1,2,3,4,5],\\"message\\":\\"Hello Verin HTTP ETag!\\"}";
   SsVal body = ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
   SsVal args[2] = { body, SS_FALSE };
   SsVal r0 = ss_machine_eval_view(m, SS_VIEW_GENERATE, args, 2);
@@ -254,7 +254,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Upgrades legacy SHA-1 digest to collision-resistant SHA-256 and adds RFC 7232 §2.3.2 strong/weak ETag matching.",
       notes: "RFC 7232 HTTP ETag generator & comparator.",
-      st_path: "corpus/ports/etag-gen.st",
+      st_path: "corpus/ports/etag-gen.verin",
       og_path: "corpus/og-sources/etag-gen/index.js",
     });
     recordBenchmark(db, { slug: "etag-gen", workload: "generate SHA-256 ETag (76B)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -319,7 +319,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp linear scanner (no header ReDoS) + rejects trailing non-digits in duration directives (OG parseInt('60abc') accepted 60).",
       notes: "RFC 9111 HTTP Cache-Control parser & formatter.",
-      st_path: "corpus/ports/cache-control.st",
+      st_path: "corpus/ports/cache-control.verin",
       og_path: "corpus/og-sources/cache-control/index.js",
     });
     recordBenchmark(db, { slug: "cache-control", workload: "parse 6-directive Cache-Control", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -382,7 +382,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 6570 URI Template Level 1-4 expander with strict RFC 3986 percent-encoding (eliminates regex replace callbacks).",
       notes: "RFC 6570 URI Template expander.",
-      st_path: "corpus/ports/url-template.st",
+      st_path: "corpus/ports/url-template.verin",
       og_path: "corpus/og-sources/url-template/url-template.js",
     });
     recordBenchmark(db, { slug: "url-template", workload: "expand RFC 6570 path+query*", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { dirname, resolve } from "node:path";
 import { compile, serveTcpWasm, verifyWasm } from "../src/index.ts";
 
-const EXAMPLE_PATH = resolve(import.meta.dirname, "../examples/12-tcp-http-server.st");
+const EXAMPLE_PATH = resolve(import.meta.dirname, "../examples/12-tcp-http-server.verin");
 const BASE_DIR = dirname(EXAMPLE_PATH);
 
 function sendRawTcp(port: number, chunks: string[], delayMs = 0): Promise<string> {
@@ -30,7 +30,7 @@ function sendRawTcp(port: number, chunks: string[], delayMs = 0): Promise<string
   });
 }
 
-test("1. examples/12-tcp-http-server.st compiles to tiny .wasm and passes real HTTP/1.1 fetch (GET /, /health, POST /echo, 404)", async () => {
+test("1. examples/12-tcp-http-server.verin compiles to tiny .wasm and passes real HTTP/1.1 fetch (GET /, /health, POST /echo, 404)", async () => {
   const src = readFileSync(EXAMPLE_PATH, "utf8");
   const { wasm } = compile(src, { baseDir: BASE_DIR });
   assert.ok(wasm.byteLength < 10_000, `expected tiny WASM binary, got ${wasm.byteLength}B`);

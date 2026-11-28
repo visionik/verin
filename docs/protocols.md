@@ -1,15 +1,15 @@
-# StateScript for Protocol Implementations
+# Verin for Protocol Implementations
 
 Protocols, including network wire protocols (HTTP, WebSocket, MQTT, Redis RESP, SSH, QUIC, Raft), agent/RPC protocols (MCP, LSP, JSON-RPC, SSE), and business/financial protocols (OAuth2, Sagas, escrow), are state machines with strict framing, timeouts, and unexpected-message rules.
 
-StateScript makes protocols first-class so you can write a protocol **once**, verify it with deterministic simulation testing, and embed the exact same ~30 KB `.wasm` module in Rust, Go, Python, TypeScript, and browsers.
+Verin makes protocols first-class so you can write a protocol **once**, verify it with deterministic simulation testing, and embed the exact same ~30 KB `.wasm` module in Rust, Go, Python, TypeScript, and browsers.
 
 ---
 
 ## 1. Five Native Protocol Primitives
 
 ### A. Sans-I/O by Construction (`accept` / `emits`)
-A StateScript `protocol` never owns a socket. Incoming frames/bytes arrive via `accept` events; outgoing frames, app callbacks, and timers leave via `emits` / `emit` and `after`/`every`. The compiled `.wasm` runs identically over TCP, WebSockets, stdio, HTTP, or an in-memory fuzzer.
+A Verin `protocol` never owns a socket. Incoming frames/bytes arrive via `accept` events; outgoing frames, app callbacks, and timers leave via `emits` / `emit` and `after`/`every`. The compiled `.wasm` runs identically over TCP, WebSockets, stdio, HTTP, or an in-memory fuzzer.
 
 ### B. Declarative Binary `frame` Codecs
 Inspired by Erlang/Gleam bit-syntax, `frame` compiles at `comptime` into both a bounds-checked **streaming incremental decoder** (`NeedMore | Ok(frame) | Err`) across arbitrary chunk boundaries and a symmetric encoder:
@@ -125,9 +125,9 @@ protocol MiniRpc {
 
 ---
 
-## 3. Deterministic Simulation Testing (`statescript sim`)
+## 3. Deterministic Simulation Testing (`verin sim`)
 
 Because every compiled protocol `.wasm` is tiny, pure, and uses virtual timers:
-- `statescript sim` instantiates N peers in memory wired through a seeded chaotic network (packet drops, duplicates, reordering, partitions, clock skew).
+- `verin sim` instantiates N peers in memory wired through a seeded chaotic network (packet drops, duplicates, reordering, partitions, clock skew).
 - `frame` and `grammar` (`abnf` / `ebnf`) definitions automatically drive valid + boundary + fuzzed wire frame generation.
 - Every `invariant` is asserted across 100k+ transitions/sec, and any counterexample replays deterministically from its seed.

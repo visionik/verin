@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -130,7 +130,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-allocation 16-entry nibble-table IEEE 802.3 CRC-32 with unsigned 32-bit result (eliminates JS signed int32 negative CRC pitfalls).",
       notes: "IEEE 802.3 CRC-32 checksum over strings & byte arrays.",
-      st_path: "corpus/ports/crc32-check.st",
+      st_path: "corpus/ports/crc32-check.verin",
       og_path: "corpus/og-sources/crc32-check/crc32.js",
     });
     recordBenchmark(db, { slug: "crc32-check", workload: "CRC-32 over 43B ASCII string", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -187,7 +187,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Returns canonical unsigned 32-bit RFC 1950 Adler-32 checksum with deferred NMAX modulo-65521 chunking.",
       notes: "RFC 1950 zlib Adler-32 rolling checksum.",
-      st_path: "corpus/ports/adler32-check.st",
+      st_path: "corpus/ports/adler32-check.verin",
       og_path: "corpus/og-sources/adler32-check/adler32.js",
     });
     recordBenchmark(db, { slug: "adler32-check", workload: "Adler-32 over 43B ASCII string", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -254,7 +254,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Strict RFC 3629 UTF-8 encoder/decoder rejecting overlong sequences, lone UTF-16 surrogates, and out-of-range > U+10FFFF code points.",
       notes: "RFC 3629 UTF-8 codepoint <-> byte codec.",
-      st_path: "corpus/ports/utf8-codec.st",
+      st_path: "corpus/ports/utf8-codec.verin",
       og_path: "corpus/og-sources/utf8-codec/utf8.js",
     });
     recordBenchmark(db, { slug: "utf8-codec", workload: "decode 1-4B mixed UTF-8 seq", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -319,7 +319,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Compresses 1,730-line diff bundle into clean 65-line exact LCS line diff + unified patch renderer.",
       notes: "Line-level LCS diff & unified patch formatter.",
-      st_path: "corpus/ports/diff-myers.st",
+      st_path: "corpus/ports/diff-myers.verin",
       og_path: "corpus/og-sources/diff-myers/diff.js",
     });
     recordBenchmark(db, { slug: "diff-myers", workload: "diff 5-line text + trace ops", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -386,7 +386,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp RFC 4122 / RFC 9562 UUID validator, parser, stringifier & deterministic SHA-256 v8 name UUID builder.",
       notes: "RFC 4122 / RFC 9562 UUID toolkit.",
-      st_path: "corpus/ports/uuid-rfc4122.st",
+      st_path: "corpus/ports/uuid-rfc4122.verin",
       og_path: "corpus/og-sources/uuid-rfc4122/parse.js",
     });
     recordBenchmark(db, { slug: "uuid-rfc4122", workload: "parse + stringify 16B UUID", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

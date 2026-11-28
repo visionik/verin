@@ -320,9 +320,12 @@ function getCompiledModule(wasmBytes: Uint8Array): CachedWasmModule {
   const hit = compiledModuleCache.get(wasmBytes);
   if (hit) return hit;
   const mod = new WebAssembly.Module(wasmBytes as BufferSource);
-  const sections = WebAssembly.Module.customSections(mod, "statescript.manifest");
+  const sections = [
+    ...WebAssembly.Module.customSections(mod, "verin.manifest"),
+    ...WebAssembly.Module.customSections(mod, "statescript.manifest"),
+  ];
   if (sections.length === 0) {
-    throw new Error("WASM module is missing custom section 'statescript.manifest'");
+    throw new Error("WASM module is missing custom section 'verin.manifest'");
   }
   const text = new TextDecoder().decode(new Uint8Array(sections[0]));
   const manifest = JSON.parse(text) as EmbeddedManifest;
@@ -445,8 +448,8 @@ export function initMachine(
     endTimeMs: Date.now(),
     status: "OK",
     attributes: {
-      "statescript.state": snapshot.state,
-      "statescript.done": snapshot.done,
+      "verin.state": snapshot.state,
+      "verin.done": snapshot.done,
     },
     events: [],
   });
@@ -557,7 +560,7 @@ export function stepMachine(
       startTimeMs: stepStart,
       endTimeMs: Date.now(),
       status: "ERROR",
-      attributes: { "statescript.state": snapshot.state, "statescript.refused": true },
+      attributes: { "verin.state": snapshot.state, "verin.refused": true },
       events: [{ name: "refusal", timeMs: Date.now(), attributes: { reason } }],
     });
     return rt.toStepResult(false, { event: event.name, state: snapshot.state, reason, allowedEvents: allowed });
@@ -586,7 +589,7 @@ export function stepMachine(
       startTimeMs: stepStart,
       endTimeMs: Date.now(),
       status: "ERROR",
-      attributes: { "statescript.state": snapshot.state, "statescript.refused": true },
+      attributes: { "verin.state": snapshot.state, "verin.refused": true },
       events: [{ name: "refusal", timeMs: Date.now(), attributes: { reason } }],
     });
     rt.flushNumGlobals();
@@ -616,9 +619,9 @@ export function stepMachine(
     endTimeMs: Date.now(),
     status: "OK",
     attributes: {
-      "statescript.from_state": stateEntry.name,
-      "statescript.to_state": snapshot.state,
-      "statescript.done": snapshot.done,
+      "verin.from_state": stateEntry.name,
+      "verin.to_state": snapshot.state,
+      "verin.done": snapshot.done,
     },
     events: [],
   });
@@ -2153,7 +2156,7 @@ function createRuntime(
             startTimeMs: callStart,
             endTimeMs: Date.now(),
             status: "OK",
-            attributes: { "statescript.capability": ns, "statescript.op": fn },
+            attributes: { "verin.capability": ns, "verin.op": fn },
             events: [],
           });
         }

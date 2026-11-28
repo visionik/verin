@@ -6207,7 +6207,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     }),
   };
   const manifestBytes = encodeUtf8(JSON.stringify(embeddedManifest));
-  sections.push(...encodeSection(0, [...encodeName("statescript.manifest"), ...manifestBytes]));
+  sections.push(...encodeSection(0, [...encodeName("verin.manifest"), ...manifestBytes]));
 
   return new Uint8Array(sections);
 }

@@ -87,7 +87,7 @@ let cachedToolchainPathKey: string | undefined;
 let cachedToolchainInfo: LlvmToolchainInfo | undefined;
 
 export function getDefaultRuntimeCacheDir(): string {
-  return join(tmpdir(), "statescript-rt-cache");
+  return join(tmpdir(), "verin-rt-cache");
 }
 
 export function resolveBuildProfile(profile: NativeBuildProfile | undefined): {
@@ -377,7 +377,7 @@ function getOrBuildRuntimeArtifact(params: {
   };
 
   if (params.noCache) {
-    const uncachedPath = join(params.workDir, `statescript_rt.${ext}`);
+    const uncachedPath = join(params.workDir, `verin_rt.${ext}`);
     buildInto(uncachedPath);
     return { path: uncachedPath, cacheHit: false };
   }
@@ -426,7 +426,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     );
   }
 
-  const rtC = join(RUNTIME_DIR, "statescript_rt.c");
+  const rtC = join(RUNTIME_DIR, "verin_rt.c");
   if (!existsSync(rtC)) {
     throw new Error(`Native runtime not found at ${rtC}`);
   }
@@ -455,7 +455,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
   const noCache = options.noCache === true;
   const clangVersion = tc.clangVersion ?? "clang";
 
-  const workDir = mkdtempSync(join(tmpdir(), "statescript-llvm-"));
+  const workDir = mkdtempSync(join(tmpdir(), "verin-llvm-"));
   try {
     const llPath = join(workDir, "module.ll");
     const hdrPath = join(workDir, "machine.h");

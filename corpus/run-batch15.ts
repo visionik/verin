@@ -42,7 +42,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -53,7 +53,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -134,7 +134,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp CSS hex/rgb/rgba color parser & hex formatter with strict [0..255] channel clamping.",
       notes: "CSS color string parser & hex formatter.",
-      st_path: "corpus/ports/color-parse.st",
+      st_path: "corpus/ports/color-parse.verin",
       og_path: "corpus/og-sources/color-parse/index.js",
     });
     recordBenchmark(db, { slug: "color-parse", workload: "parse rgba(30, 144, 255, 0.75)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -193,7 +193,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Compresses 237-line UMD filesize formatter into pure zero-RegExp IEC/SI/JEDEC formatter.",
       notes: "Human-readable IEC/SI file size formatter.",
-      st_path: "corpus/ports/human-filesize.st",
+      st_path: "corpus/ports/human-filesize.verin",
       og_path: "corpus/og-sources/human-filesize/filesize.cjs",
     });
     recordBenchmark(db, { slug: "human-filesize", workload: "format(1.5 MiB, iec)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -253,7 +253,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-RegExp single-pass HTML escaper with zero-copy clean-string bailout plus symmetric entity unescaper.",
       notes: "HTML entity escaper & unescaper.",
-      st_path: "corpus/ports/escape-html.st",
+      st_path: "corpus/ports/escape-html.verin",
       og_path: "corpus/og-sources/escape-html/index.js",
     });
     recordBenchmark(db, { slug: "escape-html", workload: "escape 54B HTML snippet (9 entities)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -316,7 +316,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Returns structured {ok, order, error} on cycles instead of throwing; prefixes keys to prevent __proto__/constructor collisions.",
       notes: "Kahn's algorithm DAG topological sort & cycle detector.",
-      st_path: "corpus/ports/toposort-dag.st",
+      st_path: "corpus/ports/toposort-dag.verin",
       og_path: "corpus/og-sources/toposort-dag/index.js",
     });
     recordBenchmark(db, { slug: "toposort-dag", workload: "toposort 6-node 6-edge DAG", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -378,7 +378,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Bitcoin/IPFS Base58 encoder/decoder preserving leading 0x00 bytes and returning structured errors on ambiguous chars (0,O,I,l).",
       notes: "Bitcoin / IPFS Base58 encoder & decoder.",
-      st_path: "corpus/ports/base58-btc.st",
+      st_path: "corpus/ports/base58-btc.verin",
       og_path: "corpus/og-sources/base58-btc/index.js",
     });
     recordBenchmark(db, { slug: "base58-btc", workload: "Base58 encode 13B payload", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });

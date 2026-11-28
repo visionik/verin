@@ -40,7 +40,7 @@ static double now_ns(void) {
 `;
 
 function compileAndBenchNative(slug: string, driverC: string): { us: number; nativeBytes: number } {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { checked } = compile(src, { baseDir: ST_DIR });
   const exe = join(TMP, `${slug}_bench`);
   buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
@@ -51,7 +51,7 @@ function compileAndBenchNative(slug: string, driverC: string): { us: number; nat
 }
 
 function loadWasm(slug: string, inputs: Record<string, any> = {}, mode: "safe" | "fast" = "safe") {
-  const src = readFileSync(join(ST_DIR, `${slug}.st`), "utf8");
+  const src = readFileSync(join(ST_DIR, `${slug}.verin`), "utf8");
   const { wasm } = compile(src, { baseDir: ST_DIR, mode });
   const live = createLiveMachine(wasm, inputs, { mode, recordJournal: false, fuelLimit: 50_000_000 });
   return { wasm, live, src };
@@ -218,7 +218,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Durable JSON-snapshottable binary min-heap with formal size >= 0 and pushed_total >= popped_total safety invariants.",
       notes: "O(log N) binary min-heap priority queue statechart.",
-      st_path: "corpus/ports/priority-heap.st",
+      st_path: "corpus/ports/priority-heap.verin",
       og_path: "corpus/og-sources/priority-heap/index.js",
     });
     recordBenchmark(db, { slug: "priority-heap", workload: "push + pop (size=16 heap)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -285,7 +285,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Zero-dep durable consistent hash ring with O(log(N*V)) binary search, distinct-replica placement, and formal ring invariants.",
       notes: "Consistent hash ring with virtual nodes.",
-      st_path: "corpus/ports/consistent-hash.st",
+      st_path: "corpus/ports/consistent-hash.verin",
       og_path: "corpus/og-sources/consistent-hash/index.js",
     });
     recordBenchmark(db, { slug: "consistent-hash", workload: "get(key) over 64-point ring", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -351,7 +351,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Flat node-ID table prevents __proto__/constructor key collisions present in plain-object tries and bounds DFS autocomplete output.",
       notes: "Prefix trie dictionary & autocomplete statechart.",
-      st_path: "corpus/ports/trie-router.st",
+      st_path: "corpus/ports/trie-router.verin",
       og_path: "corpus/og-sources/trie-router/trie.js",
     });
     recordBenchmark(db, { slug: "trie-router", workload: "find('app') autocomplete (3 hits)", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -417,7 +417,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Streaming Sans-I/O RESP2 server supporting 11 commands with prototype-isolated keys, max_keys OOM invariant, and arbitrary TCP chunk fragmentation.",
       notes: "In-memory RESP2 mini-Redis server statechart.",
-      st_path: "corpus/ports/redis-server.st",
+      st_path: "corpus/ports/redis-server.verin",
       og_path: "spec:redis/resp2",
     });
     recordBenchmark(db, { slug: "redis-server", workload: "RESP2 SET + GET round-trip", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
@@ -490,7 +490,7 @@ int main(void) {
       native_bytes: nat.nativeBytes,
       bugs_fixed: "Durable pub/sub SSE topic broker with automatic Last-Event-ID gapless replay and formal history.len <= max_history bounded-memory invariant.",
       notes: "Pub/Sub Server-Sent Events topic broker & replay buffer.",
-      st_path: "corpus/ports/sse-broker.st",
+      st_path: "corpus/ports/sse-broker.verin",
       og_path: "spec:whatwg/sse-broker",
     });
     recordBenchmark(db, { slug: "sse-broker", workload: "publish SSE event to 2 subs", og_us: ogUs, wasm_safe_us: wasmSafeUs, wasm_fast_us: wasmFastUs, llvm_us: nat.us });
