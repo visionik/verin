@@ -295,22 +295,162 @@ code, pre, kbd { font-family: var(--font-mono); }
 .tok-doc { color: #34d399; font-style: italic; }
 .tok-op { color: #c4b5fd; }
 
-/* Stats grids & HUD panels */
+/* Stats grids & HUD dashboard cards */
 .grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.25rem;
+  gap: 1.15rem;
 }
 .grid-3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.1rem;
+  gap: 1rem;
+}
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+}
+.dash-section-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 1.6rem 0 0.75rem;
+}
+.dash-section-title {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-soft);
+}
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.15rem 1.25rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+.kpi-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.kpi-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+}
+.kpi-val {
+  font-family: var(--font-mono);
+  font-size: 1.85rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.kpi-val-sm {
+  font-size: 1.32rem;
+}
+.kpi-sub {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--ink-soft);
+  line-height: 1.4;
+}
+.kpi-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+  margin-top: 0.15rem;
+}
+.kpi-mini {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.48rem 0.6rem;
+}
+.kpi-mini-k {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-soft);
+}
+.kpi-mini-v {
+  font-family: var(--font-mono);
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  margin-top: 0.1rem;
+}
+.kpi-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: flex;
+}
+.kpi-bar-seg-a { background: var(--ok); height: 100%; transition: width 0.3s ease; }
+.kpi-bar-seg-b { background: var(--blue); height: 100%; transition: width 0.3s ease; }
+.kpi-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.15rem;
 }
 .hud-panel {
   background: var(--panel-bg);
   color: var(--panel-ink);
   border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
   box-shadow: var(--shadow-md);
+  padding: 1.15rem 1.25rem;
+}
+.chart-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.6rem;
+}
+.chart-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--panel-muted);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.legend-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.chart-svg {
+  width: 100%;
+  height: 155px;
+  display: block;
 }
 
 /* Rendered Mermaid Diagrams */
@@ -846,8 +986,11 @@ td.num, th.num { text-align: right; font-family: var(--font-mono); font-size: 0.
 .cat-pill.active { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 
 /* Responsive */
+@media (max-width: 1080px) {
+  .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 960px) {
-  .hero-grid, .pillars, .compare-grid, .pg-main, .docs-layout, .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .hero-grid, .pillars, .compare-grid, .pg-main, .docs-layout, .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
   .hud-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pg-editor-pane { border-right: none; border-bottom: 1px solid var(--panel-border); }

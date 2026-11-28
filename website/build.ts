@@ -823,92 +823,177 @@ const statsHtml = pageShell({
       </div>
     </div>
 
-    <div class="grid-3" style="margin-bottom:1.5rem">
-      <div class="card">
-        <div class="section-eyebrow" style="margin-bottom:0.25rem">Requests Served</div>
-        <div id="st-reqs-total" class="stat-val" style="font-size:2.1rem">—</div>
-        <div id="st-reqs-split" class="stat-lbl" style="margin-top:0.35rem">HTTP/2: — · HTTP/1.1: —</div>
+    <div class="grid-3" style="margin-bottom:1.15rem">
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Requests Served</span>
+          <span id="st-proto-pill" class="pill">H2 + H1</span>
+        </div>
+        <div id="st-reqs-total" class="kpi-val">—</div>
+        <div class="kpi-bar" title="HTTP/2 (green) vs HTTP/1.1 (blue)">
+          <div id="st-bar-h2" class="kpi-bar-seg-a" style="width:50%"></div>
+          <div id="st-bar-h1" class="kpi-bar-seg-b" style="width:50%"></div>
+        </div>
+        <div id="st-reqs-split" class="kpi-sub">HTTP/2: — · HTTP/1.1: —</div>
       </div>
-      <div class="card">
-        <div class="section-eyebrow" style="margin-bottom:0.25rem">Bytes In</div>
-        <div id="st-bytes-in" class="stat-val" style="font-size:2.1rem">—</div>
-        <div id="st-bytes-in-raw" class="stat-lbl" style="margin-top:0.35rem">— bytes received</div>
+
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Bytes In</span>
+          <span class="pill" style="color:var(--ok)">RX</span>
+        </div>
+        <div id="st-bytes-in" class="kpi-val">—</div>
+        <div id="st-bytes-in-raw" class="kpi-sub">— bytes received</div>
       </div>
-      <div class="card">
-        <div class="section-eyebrow" style="margin-bottom:0.25rem">Bytes Out</div>
-        <div id="st-bytes-out" class="stat-val" style="font-size:2.1rem">—</div>
-        <div id="st-bytes-out-raw" class="stat-lbl" style="margin-top:0.35rem">— bytes transmitted</div>
+
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Bytes Out</span>
+          <span class="pill" style="color:var(--blue)">TX</span>
+        </div>
+        <div id="st-bytes-out" class="kpi-val">—</div>
+        <div id="st-bytes-out-raw" class="kpi-sub">— bytes transmitted</div>
       </div>
-      <div class="card">
-        <div class="section-eyebrow" style="margin-bottom:0.25rem">Server .wasm Binary</div>
-        <div id="st-wasm-size" class="stat-val" style="font-size:2.1rem">—</div>
-        <div id="st-wasm-raw" class="stat-lbl" style="margin-top:0.35rem">— bytes · — SLOC</div>
+
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Server .wasm Binary</span>
+          <a class="pill" href="${SERVER_ST_URL}" target="_blank" rel="noopener">source ↗</a>
+        </div>
+        <div id="st-wasm-size" class="kpi-val">—</div>
+        <div id="st-wasm-raw" class="kpi-sub">— bytes · — SLOC</div>
       </div>
-      <div class="card">
-        <div class="section-eyebrow" style="margin-bottom:0.25rem">Active Connections</div>
-        <div id="st-conns-active" class="stat-val" style="font-size:2.1rem">—</div>
-        <div id="st-conns-total" class="stat-lbl" style="margin-top:0.35rem">— total</div>
+
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Active Connections</span>
+          <span id="st-err-pill" class="pill pill-ok">0 errors</span>
+        </div>
+        <div id="st-conns-active" class="kpi-val">—</div>
+        <div id="st-conns-total" class="kpi-sub">— total</div>
       </div>
-      <div class="card">
-        <div class="section-eyebrow" style="margin-bottom:0.25rem">Server Uptime</div>
-        <div id="st-uptime" class="stat-val" style="font-size:2.1rem">—</div>
-        <div id="st-started" class="stat-lbl" style="margin-top:0.35rem">—</div>
+
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Server Uptime</span>
+          <span id="st-updated-at" class="kpi-sub">—</span>
+        </div>
+        <div id="st-uptime" class="kpi-val">—</div>
+        <div id="st-started" class="kpi-sub">—</div>
       </div>
     </div>
 
-    <div class="grid-2" style="margin-bottom:1.5rem">
-      <div class="hud-panel" style="border-radius:14px;padding:1.25rem">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.6rem">
-          <div class="section-eyebrow" style="color:#34d399;margin:0">Live Throughput (req/s)</div>
-          <code id="st-rps-now" style="color:#e6edf3;background:transparent;font-size:0.95rem">0.0 req/s</code>
+    <div class="grid-2" style="margin-bottom:0.5rem">
+      <div class="hud-panel">
+        <div class="chart-hdr">
+          <div>
+            <div class="section-eyebrow" style="color:#34d399;margin:0">Live Throughput (req/s)</div>
+            <div class="chart-legend" style="margin-top:0.25rem">
+              <span class="legend-item"><span class="legend-swatch" style="background:#34d399"></span>Now: <strong id="st-rps-now" style="color:#e8edf5">0.0 req/s</strong></span>
+              <span class="legend-item">Peak: <strong id="st-rps-peak" style="color:#cbd5e1">0.0 req/s</strong></span>
+            </div>
+          </div>
+          <span class="pill" style="background:#101826;border-color:#253041;color:#93a1b8">2s window</span>
         </div>
-        <svg id="st-spark-rps" viewBox="0 0 320 56" style="width:100%;height:56px;display:block"></svg>
+        <svg id="st-spark-rps" class="chart-svg" viewBox="0 0 460 155" role="img" aria-label="Live requests per second chart"></svg>
       </div>
-      <div class="hud-panel" style="border-radius:14px;padding:1.25rem">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:0.6rem">
-          <div class="section-eyebrow" style="color:#60a5fa;margin:0">Live Wire Bandwidth (in + out)</div>
-          <code id="st-bw-now" style="color:#e6edf3;background:transparent;font-size:0.95rem">0 B/s</code>
+
+      <div class="hud-panel">
+        <div class="chart-hdr">
+          <div>
+            <div class="section-eyebrow" style="color:#60a5fa;margin:0">Live Wire Bandwidth (B/s · KB/s · MB/s · GB/s)</div>
+            <div class="chart-legend" style="margin-top:0.25rem">
+              <span class="legend-item"><span class="legend-swatch" style="background:#60a5fa"></span>Out: <strong id="st-bw-out-now" style="color:#e8edf5">0 B/s</strong></span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#34d399"></span>In: <strong id="st-bw-in-now" style="color:#e8edf5">0 B/s</strong></span>
+              <span class="legend-item">Peak: <strong id="st-bw-peak" style="color:#cbd5e1">0 B/s</strong></span>
+            </div>
+          </div>
+          <code id="st-bw-now" style="color:#93c5fd;background:transparent;font-size:0.82rem">0 B/s total</code>
         </div>
-        <svg id="st-spark-bw" viewBox="0 0 320 56" style="width:100%;height:56px;display:block"></svg>
+        <svg id="st-spark-bw" class="chart-svg" viewBox="0 0 460 155" role="img" aria-label="Live wire bandwidth chart"></svg>
       </div>
     </div>
 
-    <div class="grid-2">
-      <div class="card">
-        <div class="section-eyebrow">WASM Execution &amp; Fuel Telemetry</div>
-        <div class="table-wrap" style="margin-top:0.75rem">
-          <table>
-            <tbody>
-              <tr><td>WASM Step Latency (p50 / p95)</td><td class="num"><strong id="st-lat-p50">—</strong> / <strong id="st-lat-p95">—</strong></td></tr>
-              <tr><td>WASM Step Latency (avg / max)</td><td class="num"><span id="st-lat-avg">—</span> / <span id="st-lat-max">—</span></td></tr>
-              <tr><td>Total WASM Fuel Burned</td><td class="num" id="st-fuel-total">—</td></tr>
-              <tr><td>Avg / Max Fuel per Step</td><td class="num"><span id="st-fuel-avg">—</span> / <span id="st-fuel-max">—</span></td></tr>
-              <tr><td>Statechart Steps / Emits</td><td class="num"><span id="st-steps-total">—</span> / <span id="st-emits-total">—</span></td></tr>
-              <tr><td>Connection Errors</td><td class="num" id="st-errors-total">—</td></tr>
-              <tr><td>Host RSS / V8 Heap</td><td class="num"><span id="st-mem-rss">—</span> / <span id="st-mem-heap">—</span></td></tr>
-            </tbody>
-          </table>
+    <div class="dash-section-hdr">
+      <span class="dash-section-title">WASM Execution &amp; Runtime</span>
+    </div>
+    <div class="grid-4">
+      <div class="kpi-card">
+        <div class="kpi-label">WASM Step Latency</div>
+        <div class="kpi-pair">
+          <div class="kpi-mini"><div class="kpi-mini-k">p50</div><div id="st-lat-p50" class="kpi-mini-v">—</div></div>
+          <div class="kpi-mini"><div class="kpi-mini-k">p95</div><div id="st-lat-p95" class="kpi-mini-v">—</div></div>
+        </div>
+        <div class="kpi-sub">avg <strong id="st-lat-avg">—</strong> · max <strong id="st-lat-max">—</strong></div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">WASM Fuel Burned</div>
+        <div id="st-fuel-total" class="kpi-val kpi-val-sm">—</div>
+        <div class="kpi-pair">
+          <div class="kpi-mini"><div class="kpi-mini-k">Avg / Step</div><div id="st-fuel-avg" class="kpi-mini-v">—</div></div>
+          <div class="kpi-mini"><div class="kpi-mini-k">Max / Step</div><div id="st-fuel-max" class="kpi-mini-v">—</div></div>
         </div>
       </div>
 
-      <div class="card">
-        <div class="section-eyebrow">Formal Proof &amp; Capability Sandbox</div>
-        <div class="table-wrap" style="margin-top:0.75rem">
-          <table>
-            <tbody>
-              <tr><td><code>verifyWasm</code> Model Check</td><td class="num"><strong id="st-verify-badge" style="color:var(--ok)">—</strong></td></tr>
-              <tr><td>State Space Proven</td><td class="num" id="st-verify-states">—</td></tr>
-              <tr><td>Safety Invariants</td><td class="num" id="st-verify-inv">—</td></tr>
-              <tr><td>Enforced Policy</td><td class="num"><code id="st-policy">—</code></td></tr>
-              <tr><td>Binary Source SLOC</td><td class="num" id="st-sloc-split">—</td></tr>
-              <tr><td>Wire Frames Declared</td><td class="num"><code id="st-frames">—</code></td></tr>
-              <tr><td>WASM SHA-256 / Runtime</td><td class="num"><code id="st-wasm-sha">—</code> · <span id="st-node-ver">—</span></td></tr>
-            </tbody>
-          </table>
+      <div class="kpi-card">
+        <div class="kpi-label">Statechart Activity</div>
+        <div class="kpi-pair">
+          <div class="kpi-mini"><div class="kpi-mini-k">Steps</div><div id="st-steps-total" class="kpi-mini-v">—</div></div>
+          <div class="kpi-mini"><div class="kpi-mini-k">Emits</div><div id="st-emits-total" class="kpi-mini-v">—</div></div>
         </div>
-        <div style="margin-top:0.85rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;font-size:0.82rem;color:var(--ink-soft)">
-          <span>Raw JSON: <a href="/api/stats"><code>/api/stats</code></a> &middot; Source: <a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> &middot; <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>website/lib/http2.st</code></a></span>
-          <span id="st-updated-at">—</span>
+        <div class="kpi-sub">Errors: <strong id="st-errors-total">0</strong> · States: <strong id="st-states-count">—</strong></div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Host Memory &amp; Runtime</div>
+        <div class="kpi-pair">
+          <div class="kpi-mini"><div class="kpi-mini-k">RSS</div><div id="st-mem-rss" class="kpi-mini-v">—</div></div>
+          <div class="kpi-mini"><div class="kpi-mini-k">V8 Heap</div><div id="st-mem-heap" class="kpi-mini-v">—</div></div>
+        </div>
+        <div class="kpi-sub">Host runtime: <code id="st-node-ver">—</code></div>
+      </div>
+    </div>
+
+    <div class="dash-section-hdr">
+      <span class="dash-section-title">Formal Verification, Sandbox &amp; Provenance</span>
+    </div>
+    <div class="grid-4">
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">verifyWasm Proof</span>
+          <span class="pill pill-ok">BFS</span>
+        </div>
+        <div id="st-verify-badge" class="kpi-val kpi-val-sm" style="color:var(--ok)">—</div>
+        <div id="st-verify-states" class="kpi-sub">—</div>
+        <div id="st-verify-inv" class="kpi-sub">—</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Capability Sandbox</div>
+        <div class="kpi-pills">
+          <span class="pill pill-ok">fs: ro</span>
+          <span class="pill pill-warn">shell: denied</span>
+          <span class="pill pill-warn">net: denied</span>
+        </div>
+        <div class="kpi-sub" style="margin-top:0.25rem"><code id="st-policy" style="font-size:0.71rem;word-break:break-word">—</code></div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Wire Frames &amp; Source</div>
+        <div class="kpi-pills">
+          <span class="pill">frame <strong id="st-frames">—</strong></span>
+        </div>
+        <div id="st-sloc-split" class="kpi-sub" style="margin-top:0.25rem">—</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">Binary Provenance</div>
+        <div class="kpi-sub">SHA-256: <code id="st-wasm-sha">—</code></div>
+        <div class="kpi-pills" style="margin-top:0.35rem">
+          <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="${SERVER_ST_URL}" target="_blank" rel="noopener">server.st ↗</a>
+          <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="${HTTP2_ST_URL}" target="_blank" rel="noopener">http2.st ↗</a>
+          <a class="btn btn-sm" style="font-size:0.74rem;padding:0.22rem 0.55rem" href="/api/stats">/api/stats</a>
         </div>
       </div>
     </div>
