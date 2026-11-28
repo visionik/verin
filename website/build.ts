@@ -166,10 +166,25 @@ const CORPUS_DIR = join(ROOT, "corpus");
 const CORPUS_SRC_DIST = join(DIST, "corpus-src");
 mkdirSync(CORPUS_SRC_DIST, { recursive: true });
 
-// Preload run-batch*.ts reference helpers once for the libraries without vendored `corpus/og-sources/<slug>/` files
-const batchSrcs = readdirSync(CORPUS_DIR)
-  .filter((f) => f.startsWith("run-batch") && f.endsWith(".ts"))
-  .map((file) => ({ file, text: readFileSync(join(CORPUS_DIR, file), "utf8") }));
+// Preload run-batch*.ts + seed-existing-ports.ts once for reference helpers & exact parity-runner provenance (208/208!)
+const runnerFiles = [
+  ...(existsSync(join(CORPUS_DIR, "seed-existing-ports.ts")) ? ["seed-existing-ports.ts"] : []),
+  ...readdirSync(CORPUS_DIR).filter((f) => f.startsWith("run-batch") && f.endsWith(".ts")).sort(),
+];
+const batchSrcs = runnerFiles.map((file) => ({ file, text: readFileSync(join(CORPUS_DIR, file), "utf8") }));
+
+function findParityRunner(slug: string): { file: string; line: number; githubUrl: string } | null {
+  for (const b of batchSrcs) {
+    let idx = b.text.indexOf(`"${slug}"`);
+    if (idx === -1) idx = b.text.indexOf(`'${slug}'`);
+    if (idx !== -1) {
+      const line = b.text.slice(0, idx).split("\n").length;
+      const rel = `corpus/${b.file}`;
+      return { file: rel, line, githubUrl: `${REPO_BLOB}/${rel}#L${line}` };
+    }
+  }
+  return null;
+}
 
 function extractTopLevelDecls(src: string): Array<{ name: string; code: string }> {
   const decls: Array<{ name: string; code: string }> = [];
@@ -281,8 +296,10 @@ for (const lib of corpusLibs) {
   }
 
   if (ogFiles.length > 0 && stCode) corpusSideBySideCount++;
+  const parityRunner = findParityRunner(lib.slug);
   lib.og_kind = ogKind;
   lib.st_rel = stRel;
+  lib.parity_runner = parityRunner;
 
   writeFileSync(
     join(CORPUS_SRC_DIST, `${lib.slug}.json`),
@@ -308,6 +325,7 @@ for (const lib of corpusLibs) {
       workload: lib.workload,
       bugs_fixed: lib.bugs_fixed,
       notes: lib.notes,
+      parity_runner: parityRunner,
       verin: {
         path: stRel,
         githubUrl: `${REPO_BLOB}/${stRel}`,
@@ -565,7 +583,7 @@ const docsData = DOC_MANIFEST.filter((d) => existsSync(join(DOCS, d.file))).map(
 writeFileSync(join(DIST, "docs-data.json"), JSON.stringify({ docs: docsData }), "utf8");
 
 // 5. Shared chrome (navbar & footer)
-function renderNav(active: "home" | "playground" | "docs" | "corpus" | "stats"): string {
+function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "stats"): string {
   return `<header class="nav">
   <div class="container nav-inner">
     <a class="brand" href="/">
@@ -576,7 +594,7 @@ function renderNav(active: "home" | "playground" | "docs" | "corpus" | "stats"):
       <a href="/" class="${active === "home" ? "active" : ""}">Why Verin</a>
       <a href="/playground" class="${active === "playground" ? "active" : ""}">Playground</a>
       <a href="/docs" id="nav-docs" class="${active === "docs" ? "active" : ""}">Docs</a>
-      <a href="/docs#faq" id="nav-faq">FAQ</a>
+      <a href="/faq" id="nav-faq" class="${active === "faq" ? "active" : ""}">FAQ</a>
       <a href="/corpus" class="${active === "corpus" ? "active" : ""}">208-Port Corpus</a>
       <a href="/stats" class="${active === "stats" ? "active" : ""}">Live Stats</a>
     </nav>
@@ -598,7 +616,7 @@ function renderFooter(): string {
     <div class="footer-links">
       <a href="/playground">Playground</a>
       <a href="/docs">Documentation</a>
-      <a href="/docs#faq">FAQ</a>
+      <a href="/faq">FAQ</a>
       <a href="/corpus">208-Library Benchmarks</a>
       <a href="/stats">Live Server Stats</a>
       <a href="${SERVER_ST_URL}" target="_blank" rel="noopener">Server Source</a>
@@ -611,11 +629,14 @@ function renderFooter(): string {
 function pageShell(opts: {
   title: string;
   description: string;
-  active: "home" | "playground" | "docs" | "corpus" | "stats";
+  active: "home" | "playground" | "docs" | "faq" | "corpus" | "stats";
+  canonicalPath?: string;
   body: string;
   scripts?: string[];
   noFooter?: boolean;
 }): string {
+  const canonical = `https://verin-lang.org${opts.canonicalPath ?? "/"}`;
+  const ogImg = `https://verin-lang.org/og-card.svg`;
   return `<!doctype html>
 <html lang="en" data-theme="light">
 <head>
@@ -623,6 +644,17 @@ function pageShell(opts: {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escHtml(opts.title)}</title>
   <meta name="description" content="${escHtml(opts.description)}" />
+  <link rel="canonical" href="${escHtml(canonical)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Verin" />
+  <meta property="og:title" content="${escHtml(opts.title)}" />
+  <meta property="og:description" content="${escHtml(opts.description)}" />
+  <meta property="og:url" content="${escHtml(canonical)}" />
+  <meta property="og:image" content="${ogImg}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escHtml(opts.title)}" />
+  <meta name="twitter:description" content="${escHtml(opts.description)}" />
+  <meta name="twitter:image" content="${ogImg}" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="${assetUrl("/assets/styles.css")}" />
 </head>
@@ -945,6 +977,7 @@ const playgroundHtml = pageShell({
   title: "Playground | Verin",
   description: "Write, compile to WebAssembly, step events, inspect JSON durability snapshots, and formally verify Verin right in your browser.",
   active: "playground",
+  canonicalPath: "/playground",
   noFooter: true,
   scripts: ['<script type="module" src="/assets/playground.js"></script>'],
   body: `
@@ -1044,58 +1077,72 @@ const playgroundHtml = pageShell({
 });
 writeFileSync(join(DIST, "playground.html"), playgroundHtml, "utf8");
 
-// 8. Generate `docs.html` — Technical Documentation Portal (pre-rendered with static nav & intro for SEO / crawlers!)
-const staticDocsNavHtml = (() => {
+// 8. Generate `docs.html`, `faq.html`, and individual SEO-friendly `docs/<id>.html` pages!
+function renderDocsPage(doc: typeof docsData[number], canonicalPath: string, navActive: "docs" | "faq" = "docs"): string {
   const groups = new Map<string, typeof docsData>();
   for (const d of docsData) {
     if (!groups.has(d.group)) groups.set(d.group, []);
     groups.get(d.group)!.push(d);
   }
-  let html = "";
+  let navHtml = "";
   for (const [grp, items] of groups.entries()) {
-    html += `<div class="docs-group-title">${escHtml(grp)}</div>`;
+    navHtml += `<div class="docs-group-title">${escHtml(grp)}</div>`;
     for (const d of items) {
-      const cls = d.id === "intro" ? "docs-nav-btn active" : "docs-nav-btn";
-      html += `<a class="${cls}" href="#${escHtml(d.id)}" data-doc="${escHtml(d.id)}" style="display:block;text-decoration:none">${escHtml(d.title)}</a>`;
+      const cls = d.id === doc.id ? "docs-nav-btn active" : "docs-nav-btn";
+      const href = d.id === "faq" ? "/faq" : `/docs/${escHtml(d.id)}`;
+      navHtml += `<a class="${cls}" href="${href}" data-doc="${escHtml(d.id)}" style="display:block;text-decoration:none">${escHtml(d.title)}</a>`;
     }
   }
-  return html;
-})();
-const defaultDoc = docsData[0];
-const staticDefaultDocHtml = defaultDoc
-  ? `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
-        <span class="pill">${escHtml(defaultDoc.group)}</span>
-        <a href="https://github.com/visionik/verin/blob/main/docs/${escHtml(defaultDoc.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem;color:var(--ink-soft)">docs/${escHtml(defaultDoc.file)} ↗</a>
+  const articleHtml = `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
+        <span class="pill">${escHtml(doc.group)}</span>
+        <a href="https://github.com/visionik/verin/blob/main/docs/${escHtml(doc.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem;color:var(--ink-soft)">docs/${escHtml(doc.file)} ↗</a>
       </div>
-      ${defaultDoc.html}`
-  : `<p style="color:var(--ink-soft)">Documentation unavailable.</p>`;
-
-const docsHtml = pageShell({
-  title: "Documentation & FAQ | Verin",
-  description: "Complete Verin language specification, FAQ, AI agent primer, durability & rollback guide, security sandbox model, and compiler architecture.",
-  active: "docs",
-  scripts: ['<script src="/assets/docs.js"></script>'],
-  body: `
+      ${doc.html}`;
+  const desc = doc.id === "faq"
+    ? "Frequently asked questions about Verin: Alan Kay OOP, LLM cold-start, 208-port benchmarks, durability across code upgrades, crash idempotency, formal verification bounds, and business adoption."
+    : `${doc.title} — Verin language documentation, examples, and technical reference.`;
+  return pageShell({
+    title: `${doc.title} | Verin`,
+    description: desc,
+    active: navActive,
+    canonicalPath,
+    scripts: ['<script src="/assets/docs.js"></script>'],
+    body: `
 <div class="container docs-layout">
   <aside class="docs-sidebar" aria-label="Documentation Navigation">
     <input id="docs-search" class="docs-search" type="search" placeholder="Search docs..." aria-label="Search documentation" />
-    <div id="docs-nav">${staticDocsNavHtml}</div>
+    <div id="docs-nav">${navHtml}</div>
   </aside>
   <main>
-    <article id="docs-content" class="docs-article">
-      ${staticDefaultDocHtml}
+    <article id="docs-content" class="docs-article" data-initial-doc="${escHtml(doc.id)}">
+      ${articleHtml}
     </article>
   </main>
 </div>
 `,
-});
-writeFileSync(join(DIST, "docs.html"), docsHtml, "utf8");
+  });
+}
+
+mkdirSync(join(DIST, "docs"), { recursive: true });
+writeFileSync(join(DIST, "docs.html"), renderDocsPage(docsData[0], "/docs", "docs"), "utf8");
+for (const d of docsData) {
+  const isFaq = d.id === "faq";
+  writeFileSync(
+    join(DIST, "docs", `${d.id}.html`),
+    renderDocsPage(d, isFaq ? "/faq" : `/docs/${d.id}`, isFaq ? "faq" : "docs"),
+    "utf8",
+  );
+  if (isFaq) {
+    writeFileSync(join(DIST, "faq.html"), renderDocsPage(d, "/faq", "faq"), "utf8");
+  }
+}
 
 // 9. Generate `corpus.html` — Interactive 208-Library Corpus Explorer
 const corpusHtml = pageShell({
   title: `208-Library Corpus & Benchmarks | Verin`,
   description: `All ${corpusSummary.count} permissively-licensed open-source libraries ported to Verin, with SLOC compression, WASM footprint, and fair OG vs Verin WASM and LLVM Native benchmarks.`,
   active: "corpus",
+  canonicalPath: "/corpus",
   scripts: ['<script src="/assets/corpus.js"></script>'],
   body: `
 <section class="section" style="padding:2.5rem 0 4rem;border-bottom:none">
@@ -1199,6 +1246,7 @@ const statsHtml = pageShell({
   title: "Live Server Stats | Verin",
   description: "Real-time telemetry from the verified Verin HTTP/2 + HTTP/1.1 WebAssembly server serving verin-lang.org: requests served, bytes in/out, .wasm footprint, fuel, latency, and formal proof status.",
   active: "stats",
+  canonicalPath: "/stats",
   scripts: ['<script src="/assets/stats.js"></script>'],
   body: `
 <section class="section" style="padding:2.5rem 0 4rem;border-bottom:none">
@@ -1403,19 +1451,66 @@ const statsHtml = pageShell({
 });
 writeFileSync(join(DIST, "stats.html"), statsHtml, "utf8");
 
-// 10. Favicon & robots.txt
+// 10. Favicon, OpenGraph social preview card, robots.txt & sitemap.xml
 writeFileSync(
   join(DIST, "favicon.svg"),
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0e131b"/><text x="16" y="21" text-anchor="middle" font-family="monospace" font-size="14" font-weight="700" fill="#34d399">vn</text></svg>`,
   "utf8",
 );
+writeFileSync(
+  join(DIST, "og-card.svg"),
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b111b"/>
+      <stop offset="100%" stop-color="#132234"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <rect x="64" y="64" width="68" height="68" rx="16" fill="#10252b" stroke="#34d399" stroke-width="2.5"/>
+  <text x="98" y="110" text-anchor="middle" font-family="ui-monospace, monospace" font-size="30" font-weight="700" fill="#34d399">vn</text>
+  <text x="152" y="111" font-family="system-ui, -apple-system, sans-serif" font-size="38" font-weight="700" fill="#f8fafc">Verin</text>
+  <text x="278" y="111" font-family="ui-monospace, monospace" font-size="22" fill="#94a3b8">verin-lang.org</text>
+  <text x="64" y="228" font-family="system-ui, -apple-system, sans-serif" font-size="54" font-weight="800" fill="#ffffff">Software AI agents can write,</text>
+  <text x="64" y="294" font-family="system-ui, -apple-system, sans-serif" font-size="54" font-weight="800" fill="#34d399">and humans can actually trust.</text>
+  <text x="64" y="362" font-family="system-ui, -apple-system, sans-serif" font-size="26" fill="#cbd5e1">Capability-sandboxed WASM &middot; JSON-snapshot durability &middot; Built-in model checking &middot; LLVM Native</text>
+  <g transform="translate(64, 428)">
+    <rect width="248" height="118" rx="14" fill="#111b2a" stroke="#1e293b" stroke-width="2"/>
+    <text x="22" y="54" font-family="ui-monospace, monospace" font-size="34" font-weight="700" fill="#34d399">${corpusSummary.slocPct}%</text>
+    <text x="22" y="88" font-family="system-ui, sans-serif" font-size="17" fill="#94a3b8">SLOC across ${corpusSummary.count} OSS ports</text>
+  </g>
+  <g transform="translate(336, 428)">
+    <rect width="248" height="118" rx="14" fill="#111b2a" stroke="#1e293b" stroke-width="2"/>
+    <text x="22" y="54" font-family="ui-monospace, monospace" font-size="34" font-weight="700" fill="#60a5fa">${corpusSummary.avgWasmKb} KB</text>
+    <text x="22" y="88" font-family="system-ui, sans-serif" font-size="17" fill="#94a3b8">Avg sandboxed .wasm</text>
+  </g>
+  <g transform="translate(608, 428)">
+    <rect width="268" height="118" rx="14" fill="#111b2a" stroke="#1e293b" stroke-width="2"/>
+    <text x="22" y="54" font-family="ui-monospace, monospace" font-size="34" font-weight="700" fill="#34d399">${corpusSummary.beatV8}/${corpusSummary.count}</text>
+    <text x="22" y="88" font-family="system-ui, sans-serif" font-size="17" fill="#94a3b8">LLVM faster (${corpusSummary.medRatio}x med)</text>
+  </g>
+  <g transform="translate(900, 428)">
+    <rect width="236" height="118" rx="14" fill="#111b2a" stroke="#1e293b" stroke-width="2"/>
+    <text x="22" y="54" font-family="ui-monospace, monospace" font-size="34" font-weight="700" fill="#f8fafc">0 deps</text>
+    <text x="22" y="88" font-family="system-ui, sans-serif" font-size="17" fill="#94a3b8">MIT &middot; Node 22+ / LLVM</text>
+  </g>
+</svg>`,
+  "utf8",
+);
 writeFileSync(join(DIST, "robots.txt"), "User-agent: *\nAllow: /\nSitemap: https://verin-lang.org/sitemap.xml\n", "utf8");
+const sitemapPaths = [
+  "/",
+  "/playground",
+  "/docs",
+  "/faq",
+  "/corpus",
+  "/stats",
+  ...docsData.filter((d) => d.id !== "faq").map((d) => `/docs/${d.id}`),
+];
 writeFileSync(
   join(DIST, "sitemap.xml"),
   `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
-    ["/", "/playground", "/docs", "/corpus", "/stats"]
-      .map((p) => `  <url><loc>https://verin-lang.org${p}</loc></url>`)
-      .join("\n") +
+    sitemapPaths.map((p) => `  <url><loc>https://verin-lang.org${p}</loc></url>`).join("\n") +
     `\n</urlset>\n`,
   "utf8",
 );

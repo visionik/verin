@@ -8,8 +8,20 @@
 
   const data = await fetch("/docs-data.json").then((r) => r.json());
   const docs = data.docs;
-  let activeId = (location.hash || "").replace(/^#/, "") || docs[0]?.id;
-  if (!docs.some((d) => d.id === activeId)) activeId = docs[0]?.id;
+  function detectInitialDoc() {
+    const hashId = (location.hash || "").replace(/^#/, "");
+    if (hashId && docs.some((d) => d.id === hashId)) return hashId;
+    const p = location.pathname.replace(/\/+$/, "");
+    if (p === "/faq") return "faq";
+    if (p.startsWith("/docs/")) {
+      const id = p.slice(6);
+      if (docs.some((d) => d.id === id)) return id;
+    }
+    const preId = contentEl.getAttribute("data-initial-doc");
+    if (preId && docs.some((d) => d.id === preId)) return preId;
+    return docs[0]?.id;
+  }
+  let activeId = detectInitialDoc();
 
   const groups = new Map();
   for (const d of docs) {
@@ -82,9 +94,11 @@
     }
     navEl.innerHTML = html || `<p style="color:var(--ink-soft);font-size:0.86rem">No matching docs.</p>`;
     navEl.querySelectorAll(".docs-nav-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
         activeId = btn.getAttribute("data-doc");
-        history.replaceState(null, "", "#" + activeId);
+        const targetUrl = activeId === "faq" ? "/faq" : `/docs/${activeId}`;
+        history.pushState({ docId: activeId }, "", targetUrl);
         renderNav(searchEl ? searchEl.value : "");
         renderDoc();
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -139,6 +153,11 @@
       renderNav(searchEl ? searchEl.value : "");
       renderDoc();
     }
+  });
+  window.addEventListener("popstate", () => {
+    activeId = detectInitialDoc();
+    renderNav(searchEl ? searchEl.value : "");
+    renderDoc();
   });
   window.addEventListener("ss-theme-change", () => renderMermaids());
 

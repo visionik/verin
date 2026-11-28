@@ -19,10 +19,15 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     "index.html",
     "playground.html",
     "docs.html",
+    "faq.html",
+    "docs/faq.html",
+    "docs/intro.html",
     "corpus.html",
     "stats.html",
     "favicon.svg",
+    "og-card.svg",
     "robots.txt",
+    "sitemap.xml",
     "corpus-data.json",
     "docs-data.json",
     "assets/styles.css",
@@ -74,10 +79,14 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     assert.ok(b.verin?.code?.length > 100, `expected .verin source for ${slug}`);
     assert.ok(b.og?.files?.length > 0 && b.og.files[0].code.length > 50, `expected OG/reference source for ${slug}`);
     assert.ok(typeof b.wasm_fast_us === "number" && b.wasm_fast_us > 0, `expected wasm_fast_us for ${slug}`);
+    assert.ok(b.parity_runner?.githubUrl?.includes("corpus/"), `expected parity_runner link for ${slug}`);
   }
   const corpusHtml = readFileSync(resolve(DIST_DIR, "corpus.html"), "utf8");
   assert.match(corpusHtml, /WASM vs OG/, "expected fair WASM vs OG column on /corpus");
   assert.match(corpusHtml, /LLVM vs OG/, "expected LLVM vs OG column on /corpus");
+  const faqHtml = readFileSync(resolve(DIST_DIR, "faq.html"), "utf8");
+  assert.match(faqHtml, /Alan Kay/, "expected static /faq page with Alan Kay OOP answer");
+  assert.match(faqHtml, /og:image/, "expected OpenGraph tags on /faq");
   const docs = JSON.parse(readFileSync(resolve(DIST_DIR, "docs-data.json"), "utf8"));
   assert.ok(docs.docs.length >= 10, `expected >= 10 compiled docs, got ${docs.docs.length}`);
   const introDoc = docs.docs.find((d: any) => d.id === "intro");
@@ -213,11 +222,14 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
       assert.ok(pingMs >= 0, "HTTP/2 PING ACK succeeded");
 
       // 2. Multiplexed concurrent HTTP/2 streams on ONE TCP connection (including >16KB chunked DATA!)
-      const [hHome, hPg, hDocs, hCorpus, hStats, hApiStats, hCss, hHealth, hCorpusJson, hDocsJson, hHead, hTrav, h404] =
+      const [hHome, hPg, hDocs, hFaq, hDocFaq, hOg, hCorpus, hStats, hApiStats, hCss, hHealth, hCorpusJson, hDocsJson, hHead, hTrav, h404] =
         await Promise.all([
           h2Req(client, "/"),
           h2Req(client, "/playground"),
           h2Req(client, "/docs"),
+          h2Req(client, "/faq"),
+          h2Req(client, "/docs/faq"),
+          h2Req(client, "/og-card.svg"),
           h2Req(client, "/corpus"),
           h2Req(client, "/stats"),
           h2Req(client, "/api/stats"),
@@ -240,6 +252,12 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
       assert.match(hPg.body, /Live Telemetry HUD/);
       assert.equal(hDocs.status, 200);
       assert.match(hDocs.body, /docs-search/);
+      assert.equal(hFaq.status, 200);
+      assert.match(hFaq.body, /Alan Kay/);
+      assert.equal(hDocFaq.status, 200);
+      assert.match(hDocFaq.body, /Alan Kay/);
+      assert.equal(hOg.status, 200);
+      assert.match(String(hOg.headers["content-type"]), /image\/svg\+xml/);
       assert.equal(hCorpus.status, 200);
       assert.match(hCorpus.body, /corpus-tbody/);
       assert.equal(hStats.status, 200);

@@ -343,6 +343,114 @@ res = decode_frame([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 
 bad = decode_frame([0x09, 0x00])           // Fragmented ping -> rejected per RFC 6455
 return { decoded: res, rejected_fragmented_ping: bad }`,
   },
+  {
+    id: "migrate-upgrade",
+    title: "7. Durable Schema Upgrade (version v2 + migrate from v1)",
+    ogSloc: 0,
+    desc: "Demonstrates hot-upgrading paused durable snapshots across code deploys (`version v2` + `migrate from v1`), with immediate invariant enforcement.",
+    source: `/// Durable code upgrade: migrate paused v1 JSON snapshots cleanly into v2.
+/// Unlike replay engines, paused state migrates explicitly without re-running line 1.
+use pty                                    // Console logging capability
+
+version v2                                 // Schema version stamped into every snapshot
+var retries = 0                            // Existing durable var carried over from v1
+var maxRetries = 5                         // New durable var introduced in v2
+
+view attempts_left: int = maxRetries - retries // Pure read-only view
+invariant retries >= 0 && retries <= maxRetries // Checked on every step & migration!
+
+// Runs once when host calls migrateMachine(wasmV2, v1Snapshot)
+migrate from v1 {
+  maxRetries = 10                          // Backfill new v2 field for legacy runs
+  retries += 1                             // Transform existing durable var
+  -> ready                                 // Remap renamed/removed v1 state to v2
+}
+
+state ready {
+  on retry_job {                           // Normal v2 execution after upgrade
+    if retries < maxRetries {
+      retries += 1
+      pty.write("Attempt #" + str(retries) + " of " + str(maxRetries) + "\\n")
+    }
+  }
+  on finish {
+    pty.write("Job finished on v2 after " + str(retries) + " retries.\\n")
+  } -> done
+}
+
+final state done
+
+test "tracks retries under v2 invariant and completes cleanly" {
+  run = start
+  assert run.state == "ready"
+  run.send(retry_job)
+  run.send(retry_job)
+  assert run.attempts_left == 3
+  run.send(finish)
+  assert run.state == "done"
+}`,
+  },
+  {
+    id: "contract-oop",
+    title: "8. Alan Kay Actor-OOP (contract + machine + trait + has)",
+    ogSloc: 0,
+    desc: "Private state, read-only views, message-only API, behavioral `contract` polymorphism, and `trait` + `has` composition without fragile class inheritance.",
+    source: `/// Actor-OOP without class inheritance: private state + messaging + contracts + traits.
+/// Satisfies Alan Kay's core OOP model while staying statically checkable & durable.
+use pty
+
+// Behavioral contract: any machine implementing these messages & views is swappable
+contract PaymentGateway {
+  accepts charge(amount: int)
+  emits   charged(amount: int), declined(reason: str)
+  view    total_charged: int
+}
+
+// Reusable cross-cutting trait (composed via \`has\`, never fragile \`extends\`)
+trait Cancellable {
+  on cancel {
+    pty.write("[trait Cancellable] gateway halted by operator.\\n")
+  } -> cancelled
+  final state cancelled
+}
+
+// Concrete machine implementing PaymentGateway + composing Cancellable
+machine MockGateway : PaymentGateway {
+  has Cancellable                          // Compose trait cleanly at compile time
+
+  accepts charge(amount: int)
+  emits   charged(amount: int), declined(reason: str)
+
+  var charged_cents = 0                    // Strictly private durable state
+  view total_charged: int = charged_cents  // Pure read-only view (cannot mutate)
+
+  invariant charged_cents >= 0             // Checked across explored states
+
+  state ready {
+    on charge(amount: int) {
+      if amount > 0 && amount <= 100000 {
+        charged_cents += amount
+        pty.write("Charged $" + str(amount) + " (total=" + str(charged_cents) + ")\\n")
+        emit charged(amount)               // Emit typed message to downstream flow
+      } else {
+        pty.write("Declined invalid amount: " + str(amount) + "\\n")
+        emit declined("amount out of bounds")
+      }
+    }
+  }
+}
+
+test "enforces contract bounds and trait cancellation" {
+  run = start
+  assert run.state == "ready"
+  run.send(charge(500))
+  assert run.total_charged == 500
+  run.send(charge(-10))                    // Declined; invariant stays true
+  assert run.total_charged == 500
+  run.send(cancel)                         // Handled by composed \`Cancellable\` trait
+  assert run.state == "cancelled"
+}`,
+  },
 ];
 
 // DOM refs

@@ -116,10 +116,13 @@
       const slocPct = l.og_sloc > 0 ? Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100) : 0;
       const wasmSpeedup = l.wasm_fast_us > 0 ? l.og_us / l.wasm_fast_us : 0;
       const speedup = l.llvm_us > 0 ? l.og_us / l.llvm_us : 0;
+      const parityHtml = l.parity_runner
+        ? ` · <a href="${esc(l.parity_runner.githubUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="color:var(--ok);text-decoration:none" title="View parity & benchmark runner on GitHub">parity test ↗</a>`
+        : "";
       return `<tr class="corpus-row" data-slug="${esc(l.slug)}" tabindex="0" title="Click to compare Original vs Verin source">
         <td>
           <strong>${esc(l.slug)}</strong>
-          <div style="font-size:0.77rem;color:var(--ink-soft)">${esc(l.upstream_repo)} · ${esc(l.og_lang || "JS")} · ${esc(l.license)}</div>
+          <div style="font-size:0.77rem;color:var(--ink-soft)">${esc(l.upstream_repo)} · ${esc(l.og_lang || "JS")} · ${esc(l.license)}${parityHtml}</div>
           ${l.bugs_fixed ? `<div style="font-size:0.75rem;color:var(--ink-muted);margin-top:0.2rem">${esc(l.bugs_fixed)}</div>` : ""}
         </td>
         <td><span class="pill">${esc(l.category)}</span></td>
@@ -187,6 +190,9 @@
     const noteParts = [];
     if (bundle.bugs_fixed) noteParts.push(`<strong>Hardening / Fixes:</strong> ${esc(bundle.bugs_fixed)}`);
     if (bundle.workload) noteParts.push(`<strong>Workload:</strong> <code>${esc(bundle.workload)}</code>`);
+    if (bundle.parity_runner) {
+      noteParts.push(`<strong>Parity &amp; Bench Runner:</strong> <a href="${esc(bundle.parity_runner.githubUrl)}" target="_blank" rel="noopener" style="color:#6ee7b7">${esc(bundle.parity_runner.file)}#L${bundle.parity_runner.line} ↗</a>`);
+    }
     if (noteParts.length > 0) {
       cmNote.innerHTML = noteParts.join(" &nbsp;&middot;&nbsp; ");
       cmNote.hidden = false;

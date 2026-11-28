@@ -38,10 +38,14 @@ fn isSafePath(p: str): bool {
 fn routeToRelFile(rawTarget: str): str {
   clean = rawTarget | before("?") | trim
   if !isSafePath(clean) { return "" }
+  if clean.starts("/docs/") && !clean.has(".") {
+    return clean.slice(1) + ".html"
+  }
   return match clean {
     "/" | "/index.html" => "index.html"
     "/playground"       => "playground.html"
     "/docs"             => "docs.html"
+    "/faq"              => "faq.html"
     "/corpus"           => "corpus.html"
     "/stats"            => "stats.html"
     _                   => clean.slice(1)
@@ -55,6 +59,7 @@ fn mimeFor(file: str): str {
     ".js"   => "application/javascript; charset=utf-8"
     ".json" => "application/json; charset=utf-8"
     ".svg"  => "image/svg+xml"
+    ".png"  => "image/png"
     ".wasm" => "application/wasm"
     ".txt"  => "text/plain; charset=utf-8"
     ".xml"  => "application/xml; charset=utf-8"

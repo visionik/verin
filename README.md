@@ -1,56 +1,64 @@
 # Verin
 
-> **Individually, many tools have pieces of this story: Go has great concurrency, Python has quick scripts, Temporal has durable workflows, Rust has safety, and Lean 4 has formal proofs. Verin's unfair advantage is that all ten pillars live in one tiny, cohesive language that compiles to a single sandboxed `.wasm` binary.**
+**Software AI agents can write, and humans can actually trust.**
 
-**Verin** is a small, durable statechart, structured-pipeline, and protocol language compiling to **both** standalone sandboxed WebAssembly (`.wasm`) and **Full-LTO LLVM native binaries** (`--target native`, zero npm dependencies, Node 22+).
+[Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [208-Port Corpus](https://verin-lang.org/corpus) · [Live Server Stats](https://verin-lang.org/stats)
 
-It is built for three overlapping worlds that currently force painful glue code:
-1. **AI Agent Code Mode** — compact, token-efficient structured pipelines (`|`) that keep bulk files/logs outside the LLM's context window under strict capability sandboxing (`use`) and monotonic `policy` / `under` budgets.
-2. **Durable Workflows** — pause for hours or days via tiny JSON snapshots without replay-from-line-1 `NonDeterminismError` fragility, with `transact`/`sandbox`/`errdefer`, durable `repeat`/`retry`, and hot `migrate from vN` upgrades.
-3. **Portable, Verified Protocols & Actors** — Sans-I/O `protocol` statecharts (`accepts`/`emits`), binary `frame` codecs, RFC ABNF/EBNF `grammar` parsers, lock-free `flow` actors (`under channel(...)`), read-only `view`s, `trait`/`has`, `contract`s, hierarchical `run Child(...)`, exhaustive model checking (`verin verify`), and 1:1 Lean 4 / TLA+ / Z3 export.
+**Verin** (`.verin`) is a small, zero-dependency programming language combining **capability sandboxing**, **JSON-snapshot durability**, **statechart model checking**, and **dual compilation** from one source file to:
+1. **Sandboxed WebAssembly (`.wasm`):** ~7.7 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
+2. **Full-LTO LLVM Native binaries (`--target native`):** ~47.4 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
+3. **Formal verification models:** built-in BFS model checking (`verin verify`) on the compiled `.wasm` binary plus 1:1 exports to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2**.
 
 ---
 
 ## Quick Taste
 
-### 1. Agent Read-Only Pipeline (`policy` + `under` + `|`)
-```js
+### 1. AI Agent Read-Only Audit Pipeline (`use`, `policy`, `under`, `|`)
+
+```verin
+// Request filesystem capability up front (baked into the .wasm binary manifest)
 use fs
 
+// Monotonic policy: nested code can tighten limits, never widen them
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
 
-return under audit {
-  fs.glob("src/**/*.ts")
-    | map(fs.read)
-    | where(.lines > 100)
-    | select("path", "lines", "bytes")
-    | sort(-.lines)
-    | take(5)
+// Filter inside the WASM sandbox; `|` pipes output, `.` is the current item
+return under audit {                      // Enforce read-only + fuel cap
+  fs.glob("src/**/*.ts")                  // 1. Match paths inside sandbox
+    | map(fs.read(.))                     // 2. Read files inside host (not LLM context)
+    | where(.lines > 100)                 // 3. Keep files > 100 lines
+    | select("path", "lines", "bytes")    // 4. Return metadata only
+    | sort(-.lines)                       // 5. Sort descending by line count
+    | take(5)                             // 6. Return top 5 as compact JSON
 }
 ```
 
-### 2. Verified Durable Statechart (`policy`, `view`, `repeat`/`retry`, `transact`/`errdefer`)
-```js
-use fs, sh, web
+### 2. Verified Durable Deploy Gate (`state`, `view`, `invariant`, `transact` + `unwind`)
 
+```verin
+use fs, sh, web                           // Explicit capability manifest
+
+// Reusable exponential backoff schedule with +/-20% anti-storm jitter
 policy ciRetry = retry(after: 5s, backoff: 2x, cap: 30s, jitter: 20%, max: 3)
 
-input sha: str
-var approved = false
-view canShip: bool = approved
+input sha: str                            // Immutable run input
+var approved = false                      // Durable state (persisted in JSON snapshots)
+view canShip: bool = approved             // Pure read-only view for callers & proofs
 
+// Checked by `verin verify` on the compiled .wasm binary before deploy:
 invariant !(inState(deploying) && !canShip)
 eventually inState(done) || inState(aborted) || inState(timedOut)
 
 state testing {
   repeat {
-    res = try $`npm test`
+    res = try $`npm test`                 // Argv-safe shell execution
     until res.ok
     retry under ciRetry
   } else -> aborted
   -> review
 }
 
+// Pauses cleanly as a JSON snapshot while waiting for human approval or 24h timer
 state review {
   on approve { approved = true } -> deploying
   on reject                      -> aborted
@@ -58,11 +66,12 @@ state review {
 }
 
 state deploying {
+  // Atomic state rollback + LIFO `unwind` cleanup on any `?` failure
   out = transact {
     slot = web.post("https://deploy.example.com/slots", { sha: sha })?
-    errdefer web.delete("https://deploy.example.com/slots/" + slot.json.id)
+    unwind web.delete("https://deploy.example.com/slots/" + slot.json.id)
     fs.write(".deploy-sha", sha)
-    $`./scripts/deploy.sh $sha`?
+    $`./scripts/deploy.sh $sha`?          // `$sha` passed as single safe argv token
     "shipped"
   }
   if out.ok { -> done } else { -> aborted }
@@ -75,93 +84,81 @@ final state timedOut
 
 ---
 
-## When to Use Verin (and When Not To)
+## Empirical Evidence: 208-Library Corpus
 
-Think of Verin as your **verifiable, durable, sandboxed control plane** — keep heavy compute in Rust/C/GPU, keep interactive UIs in TypeScript/React/Swift, and put state, protocols, retries, permissions, approvals, and agent plans in Verin (`.wasm` + `verin bindgen`).
+To measure Verin beyond micro-benchmarks, we ported **208 permissively licensed open-source libraries** (196 JavaScript, 11 TypeScript, 1 Go; MIT / ISC / BSD / Apache-2.0) and recorded 3-way benchmarks in [`corpus/benchmarks.sqlite`](./corpus/benchmarks.sqlite), inspectable side-by-side at **[verin-lang.org/corpus](https://verin-lang.org/corpus)**:
 
-| Best For | Why Verin Shines |
-|---|---|
-| **AI agent workflows & tool orchestration** | Monotonic `under caps(...)` & `budget(...)`, `sandbox`/`transact` FS rollback, SSRF-safe `web`, zero-escape `<<<tag ... tag>>>`, and a `<1,500`-token primer (`verin skill`). |
-| **Long-lived durable workflows** (deploys, KYC, billing, approvals, Sagas) | Tiny JSON snapshots across hours/months, virtual timers, `repeat`/`retry` backoff+jitter, `parallel`/`race` Harel regions, `migrate from vN`, hash-chained journals, and live `view` queries. |
-| **Sans-I/O protocol clients, servers & codecs** | First-class RFC 5234 `abnf`/`ebnf` (`parse.prefix`), binary `frame` codecs, `postpone`, constant-time `crypto.eq` + `secret` handles, and `verin sim` fuzzing. |
-| **Safety-critical control logic & policy engines** | Exhaustive BFS `verin verify` (`invariant`, `ensure`, `eventually`) over the exact `.wasm` you ship, plus 1:1 Lean 4 / TLA+ / Z3 export. |
-| **Structured CLI, DevOps & data-triage pipelines** | Argv-safe `` $`...` ``, pull-based early-closing streams, and `\|` verbs (`where`, `sort`, `group`, `tally`, `par`) replacing brittle Bash/Python glue. |
+| Metric | Measured Result (`corpus/benchmarks.sqlite`) |
+| :--- | :--- |
+| **Source lines (SLOC)** | `38,032 -> 17,206` (**-54.8%**) |
+| **Cyclomatic complexity** | `8,473 -> 6,240` (**-26.4%**) |
+| **Sandboxed `.wasm` size** | **7.7 KB** avg (3.2 KB to 17.2 KB) |
+| **LLVM Native binary size** | **47.4 KB** avg (29.5 KB to 203.8 KB) |
+| **Verin WASM (`i64`) vs OG** | Faster on **12 / 208** (median **0.19x**, max **2.96x**; pays JS-to-WASM marshaling + fuel metering in Node) |
+| **Verin LLVM Native vs OG** | Faster on **147 / 208** (median **1.53x**, geomean **1.58x**, range **0.05x to 49.71x**) |
 
-**Least Best For (use a different tool, or call it from Verin as a capability/subprocess):**
-- **CPU-heavy compute, ML, graphics, audio/video, compression, or game engines** — opaque host handles and fuel metering trade raw SIMD/linear-memory speed for sandboxing and determinism (write kernels in Rust/C/Zig).
-- **Interactive frontend UIs / DOM / mobile apps** — Verin is headless (though great as the embedded statechart brain under a React/SwiftUI app via `bindgen`).
-- **Systems programming, kernels, drivers, databases, or sub-microsecond hot loops** — no manual memory layout, raw pointers, or bare-metal atomics by design.
-- **Heavy third-party ecosystem glue** (PDFs, ImageMagick, Pandas, large vendor SDKs) — wrap those as a thin host capability or subprocess and let Verin orchestrate them safely.
+The two targets serve different roles: use **`.wasm`** when you want tiny, portable, zero-C-toolchain sandboxing (browsers, edge hosts, AI agent runners), and **LLVM Native** when you want standalone executables, FFI libraries, or high-throughput server workloads.
 
----
-
-## Documentation & Packages
-
-- [**Verin Whitepaper**](./docs/whitepaper.md) — TL;DR, problems solved, 10 pillars with analogies, Mermaid diagrams, user stories, glossary, and 5 compile-verified examples.
-- [**Agent Primer (`verin skill`)**](./docs/AGENT_PRIMER.md) — ~1,000-token EBNF + 5 Laws + stdlib + examples spec for AI agents.
-- [**Standard Packages**](./packages/) — `use acp/client`, `use mcp/client`, `use http/router`, `use slack/approval`.
-- [**10 Real-World Library Ports**](./ports/README.md) — MIT/ISC/BSD ports (`gobreaker`, `eventsource-parser`, `node-retry`, `cookie`, `dotenv`, `ini`, `compare-versions`, `quick-lru`, `token-bucket`, `redis-parser`) with SLOC/complexity benchmarks & upstream bug fixes.
-- [**Examples**](./examples/) — `01-hello.verin` through `14-acp-client.verin` + `lib/http.verin`.
-- [**Architecture, Spec, Security, Protocols & Platform Docs**](./docs/) — deep design specs and [`JOURNAL.md`](./JOURNAL.md).
+### Dogfooded Live in Production
+**[verin-lang.org](https://verin-lang.org)** is served directly by a verified Verin HTTP/2 + HTTP/1.1 WebAssembly server ([`website/server.verin`](./website/server.verin) + [`website/lib/http2.verin`](./website/lib/http2.verin)) running under `caps(fs: "ro")`, with live telemetry at **[verin-lang.org/stats](https://verin-lang.org/stats)**.
 
 ---
 
-## Dual Targets (`wasm` & `llvm`/`native`) + Execution Modes (`safe` vs. `fast`)
+## Where Verin Fits (and Where It Doesn't)
 
-| Flag | Values | `safe` (default) | `fast` |
-|---|---|---|---|
-| `--target` | `wasm \| llvm \| native` | `wasm` | `wasm` / `native` (Full LTO `-O3 -flto=full`) |
-| `--mode` | `safe \| fast` | `safe` | `fast` |
-| `--fuel` | `full \| loops \| off` | `full` | `loops` |
-| `--invariants` / `--no-invariants` | boolean | `true` | `false` |
-| `--journal` / `--no-journal` | boolean | `true` | `false` |
-| `--eager-snapshots` / `--lazy-snapshots` | boolean | `eager` | `lazy` |
+Think of Verin as a **verifiable, durable, sandboxed layer** that embeds cleanly into existing stacks via `verin bindgen` (TypeScript/Node, C, Python, Go, Rust):
 
-Individual flags always override `--mode`. On our 10-library permissive-license benchmark suite ([`ports/README.md`](./ports/README.md)), LLVM native binaries are **13–35 KB**, **11×–60× faster than WASM**, and **beat hand-written V8 JS/TS on 7 of 10 libraries** (e.g., `gobreaker` **31 ns / 32M ops/s**, `token-bucket` **70 ns / 14.3M ops/s**, `node-retry` **2.5× faster**, `dotenv` **2.5× faster**, `ini` **2.4× faster**, `cookie` **2.3× faster**).
+- **Strong fit:** AI-agent tool sandboxes, long-running workflows (approvals, retries, sagas, `migrate from vN`), Sans-I/O binary/text protocols (`frame`, `grammar`), safety-critical statecharts (`invariant`, `eventually`), and structured automation pipelines.
+- **Not trying to replace:** Web UI frameworks (React/SwiftUI), ML training ecosystems (PyTorch/NumPy), or OS kernels. Keep your existing stack and embed `.verin` modules where sandboxing, durability, or formal verification matter.
 
 ---
 
-## CLI Quickstart (Zero Dependencies, Node 22+)
+## CLI Quickstart (Zero Runtime Dependencies, Node 22+)
 
 ```bash
-# Run the full test suite (WASM + LLVM native)
+git clone https://github.com/visionik/verin
+cd verin
+
+# Run the full 136-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, verify, website)
 npm test
 
-# Print the ~1,000-token Agent Primer
+# Print the <1,500-token AI Agent Primer
 node src/cli.ts skill
 
-# Compile to .wasm, LLVM IR (.ll), standalone native CLI binary, or native .so library
-node src/cli.ts compile ports/gobreaker.verin --mode fast -o gobreaker.wasm
-node src/cli.ts compile ports/gobreaker.verin --target llvm --mode fast -o gobreaker.ll --emit-header gobreaker.h
-node src/cli.ts compile ports/gobreaker.verin --target native --mode fast -o gobreaker-cli
-node src/cli.ts compile ports/cookie.verin --target native --mode fast -o libcookie.so
-
-# Generate TypeScript (.wasm) OR native FFI bindings (Python ctypes, Go cgo, Rust FFI, Node N-API)
-node src/cli.ts bindgen examples/11-verified-deploy.verin --name VerifiedDeploy --inline -o verified-deploy.ts
-node src/cli.ts bindgen ports/cookie.verin --target native --lang python --lib ./libcookie.so -o cookie_bindings.py
-
-# Launch the interactive browser Playground (Monaco IntelliSense + live Mermaid + Tests + Verify)
-node src/cli.ts playground --port 4173
-
-# Validate with machine-readable JSON diagnostics & canonical auto-formatting
-node src/cli.ts check examples/13-actor-http-server.verin --json
-node src/cli.ts fmt examples/lib/http.verin --check
-
-# Run the multi-client Actor + Flow HTTP/1.1 server with durable snapshot persistence
-node src/cli.ts serve examples/13-actor-http-server.verin --port 8080 --snapshot store.json
-
-# Exhaustive model checking (`invariant` + `ensure` + `eventually`) & Lean 4 / TLA+ / Z3 export
+# Exhaustive BFS model checking & Lean 4 / TLA+ / Z3 export
 node src/cli.ts verify examples/11-verified-deploy.verin
 node src/cli.ts export examples/11-verified-deploy.verin --format lean
 
-# Run inline `test` blocks (virtual clocks) & generate Markdown docs
+# Compile to .wasm, LLVM IR (.ll), standalone native executable, or shared library (.so)
+node src/cli.ts compile ports/gobreaker.verin --mode fast -o /tmp/gobreaker.wasm
+node src/cli.ts compile corpus/ports/p-limit.verin --target native --mode fast -o /tmp/p-limit
+node src/cli.ts compile ports/cookie.verin --target native --mode fast -o /tmp/libcookie.so
+
+# Generate typed bindings (TypeScript, Python ctypes, Go cgo, Rust FFI, Node)
+node src/cli.ts bindgen examples/11-verified-deploy.verin --name VerifiedDeploy --inline -o /tmp/deploy.ts
+node src/cli.ts bindgen ports/cookie.verin --target native --lang python --lib /tmp/libcookie.so -o /tmp/cookie.py
+
+# Format, check, test inline blocks, generate Markdown + Mermaid docs, or run LSP
+node src/cli.ts fmt examples/lib/http.verin --check
 node src/cli.ts test examples/09-documented-workflow.verin --doc
 node src/cli.ts doc examples/09-documented-workflow.verin
-
-# Launch the zero-dep Language Server (JSON-RPC 2.0 over stdio)
 node src/cli.ts lsp
+
+# Serve a Verin HTTP/2 + HTTP/1.1 WASM server locally
+node src/cli.ts serve website/server.verin --root website/dist --port 8080 --verify
 ```
 
-## Status
+*(Clang/LLVM is optional and only required for `--target native` builds. Everything else runs on Node 22+ with zero npm runtime packages.)*
 
-**v0.4.0** — Dual-target zero-dependency compiler (**WASM sandbox** + **Full-LTO LLVM native** binaries & multi-language FFI bindings for Python/Go/Rust/Node) + `safe`/`fast` execution modes & granular switches + structured concurrency (`parallel`/`race`/`par`) + durable `under` + parameterized `view`s + formal verifier + LSP + interactive Playground + SQLite open-source benchmark corpus.
+---
+
+## Documentation & Key Files
+
+- [**Introduction & Quickstart**](./docs/verin-intro.md) — plain-English tour with Mermaid diagrams and 6 compiled examples.
+- [**FAQ**](./docs/faq.md) — honest answers for engineers & technical leaders (OOP / Alan Kay, LLM cold-start, apples-to-apples corpus scope, crash-before-checkpoint idempotency, code upgrades with `migrate from vN`, formal verification boundaries).
+- [**AI Agent Primer (`SKILL.md`)**](./docs/AGENT_PRIMER.md) — compact `<1,500`-token spec designed for LLM context windows.
+- [**Language Specification**](./docs/language-spec.md) · [**Stdlib & Interop**](./docs/stdlib-and-interop.md) · [**Protocols & Codecs**](./docs/protocols.md) · [**Security Model**](./docs/security.md) · [**Architecture**](./docs/architecture.md) · [**Platform & Flows**](./docs/platform.md) · [**v0.5 High-Perf Primitives**](./docs/v0.5-high-perf-spec.md) · [**v0.6 Targets & Inline WASM SIMD**](./docs/v0.6-targets-and-inline-wasm.md) · [**Whitepaper**](./docs/whitepaper.md)
+
+## License
+
+MIT — see [`package.json`](./package.json). Pre-1.0 (`v0.4.0`), actively developed.
