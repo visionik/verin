@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
 import type { Program } from "./ast.ts";
 import { check } from "./checker.ts";
 import { decodeFrame, encodeFrame, type FrameSpec } from "./codec.ts";
@@ -19,6 +20,10 @@ export interface TcpServerOptions {
   host?: string;
   inputs?: Record<string, unknown>;
   hostOptions?: HostOptions;
+  /** Pass raw Uint8Array chunks to `data(chunk)` instead of UTF-8 strings (required for binary protocols like HTTP/2). */
+  binary?: boolean;
+  /** Optional TLS credentials for HTTPS / HTTP/2 ALPN (`["h2", "http/1.1"]`). */
+  tls?: { key: string | Buffer; cert: string | Buffer; alpnProtocols?: string[] };
   onLog?: (msg: string) => void;
 }
 
@@ -65,7 +70,7 @@ export async function serveTcpWasm(
   const sockets = new Set<Socket>();
   const allTimers = new Set<ReturnType<typeof setTimeout>>();
 
-  const server = createServer((socket) => {
+  const onSocket = (socket: Socket) => {
     sockets.add(socket);
     const peer = `${socket.remoteAddress ?? "unknown"}:${socket.remotePort ?? 0}`;
     const connTimers: Array<ReturnType<typeof setTimeout>> = [];
@@ -89,6 +94,8 @@ export async function serveTcpWasm(
           const payload = em.args[0];
           if (payload instanceof Uint8Array) {
             socket.write(payload);
+          } else if (Array.isArray(payload)) {
+            socket.write(Uint8Array.from(payload as number[]));
           } else if (binaryFrameSpec && payload && typeof payload === "object") {
             socket.write(encodeFrame(binaryFrameSpec, payload as Record<string, unknown>));
           } else {
@@ -158,6 +165,8 @@ export async function serveTcpWasm(
           frameBuf = dec.rest;
           dispatch({ name: "frame", args: [dec.value] });
         }
+      } else if (options.binary) {
+        dispatch({ name: "data", args: [new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)] });
       } else {
         dispatch({ name: "data", args: [chunk.toString("utf8")] });
       }
@@ -177,7 +186,18 @@ export async function serveTcpWasm(
       clearConnTimers();
       closed = true;
     });
-  });
+  };
+
+  const server: Server = options.tls
+    ? createTlsServer(
+        {
+          key: options.tls.key,
+          cert: options.tls.cert,
+          ALPNProtocols: options.tls.alpnProtocols ?? ["h2", "http/1.1"],
+        },
+        onSocket,
+      )
+    : createServer(onSocket);
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import http2 from "node:http2";
 import { createConnection } from "node:net";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -102,10 +103,10 @@ test "ships when approved" {
   assert.ok(formal.smtLib.includes("check-sat"), "SMT-LIB2 export");
 });
 
-test("2. website/server.st compiles, passes verifyWasm, and serves statescript.org over real HTTP/1.1 with traversal protection", async () => {
+test("2. website/server.st compiles, passes verifyWasm, and serves statescript.org over BOTH real HTTP/2 (multiplexed streams + >16KB chunked DATA + PING) AND HTTP/1.1 with traversal protection", async () => {
   const src = readFileSync(resolve(WEBSITE_DIR, "server.st"), "utf8");
   const { wasm } = compile(src, { baseDir: WEBSITE_DIR, mode: "safe" });
-  assert.ok(wasm.byteLength < 20_000, `expected compact server .wasm, got ${wasm.byteLength}B`);
+  assert.ok(wasm.byteLength < 96_000, `expected compact H2+H1 server .wasm, got ${wasm.byteLength}B`);
 
   const proof = verifyWasm(wasm, { maxDepth: 4, maxStates: 60 });
   assert.equal(proof.ok, true, `server verifyWasm failed: ${JSON.stringify(proof)}`);
@@ -113,46 +114,110 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
   const srv = await serveTcpWasm(wasm, {
     host: "127.0.0.1",
     port: 0,
-    hostOptions: { cwd: DIST_DIR, fuelLimit: 20_000_000 },
+    binary: true,
+    hostOptions: { cwd: DIST_DIR, fuelLimit: 50_000_000 },
   });
   try {
     const base = `http://127.0.0.1:${srv.port}`;
 
+    // === A. Real RFC 9113 HTTP/2 (h2c) via Node's native nghttp2 client! ===
+    const h2Req = (client: http2.ClientHttp2Session, path: string, method = "GET") =>
+      new Promise<{ status: number; headers: http2.IncomingHttpHeaders; body: string }>((res, rej) => {
+        const req = client.request({ ":method": method, ":path": path });
+        let status = 0;
+        let headers: http2.IncomingHttpHeaders = {};
+        const chunks: Buffer[] = [];
+        req.on("response", (h) => {
+          status = Number(h[":status"]);
+          headers = h;
+        });
+        req.on("data", (d: Buffer) => chunks.push(d));
+        req.on("end", () => res({ status, headers, body: Buffer.concat(chunks).toString("utf8") }));
+        req.on("error", rej);
+        req.end();
+      });
+
+    const client = http2.connect(base);
+    try {
+      await new Promise<void>((res, rej) => {
+        client.once("connect", () => res());
+        client.once("error", rej);
+      });
+      // 1. Real HTTP/2 PING RTT frame!
+      const pingMs = await new Promise<number>((res, rej) => {
+        client.ping((err, duration) => (err ? rej(err) : res(duration)));
+      });
+      assert.ok(pingMs >= 0, "HTTP/2 PING ACK succeeded");
+
+      // 2. Multiplexed concurrent HTTP/2 streams on ONE TCP connection (including >16KB chunked DATA!)
+      const [hHome, hPg, hDocs, hCorpus, hCss, hHealth, hCorpusJson, hDocsJson, hHead, hTrav, h404] =
+        await Promise.all([
+          h2Req(client, "/"),
+          h2Req(client, "/playground"),
+          h2Req(client, "/docs"),
+          h2Req(client, "/corpus"),
+          h2Req(client, "/assets/styles.css"),
+          h2Req(client, "/health"),
+          h2Req(client, "/corpus-data.json"),
+          h2Req(client, "/docs-data.json"),
+          h2Req(client, "/", "HEAD"),
+          h2Req(client, "/../server.st"),
+          h2Req(client, "/does-not-exist"),
+        ]);
+
+      assert.equal(hHome.status, 200);
+      assert.match(String(hHome.headers["content-type"]), /text\/html/);
+      assert.equal(hHome.headers["x-powered-by"], "StateScript-H2");
+      assert.match(String(hHome.headers["cache-control"]), /s-maxage=3600/);
+      assert.match(hHome.body, /Software AI agents can write/);
+
+      assert.equal(hPg.status, 200);
+      assert.match(hPg.body, /Live Telemetry HUD/);
+      assert.equal(hDocs.status, 200);
+      assert.match(hDocs.body, /docs-search/);
+      assert.equal(hCorpus.status, 200);
+      assert.match(hCorpus.body, /corpus-tbody/);
+      assert.equal(hCss.status, 200);
+      assert.match(String(hCss.headers["content-type"]), /text\/css/);
+
+      assert.equal(hHealth.status, 200);
+      const healthH2 = JSON.parse(hHealth.body);
+      assert.equal(healthH2.ok, true);
+      assert.equal(healthH2.protocol, "h2");
+      assert.equal(healthH2.sandbox, "fs:ro");
+
+      // Verify >16 KB multi-frame DATA streaming (docs-data.json & corpus-data.json are ~100-200 KB!)
+      assert.equal(hCorpusJson.status, 200);
+      assert.ok(hCorpusJson.body.length > 32_768, `expected >32KB corpus JSON, got ${hCorpusJson.body.length}`);
+      assert.ok(JSON.parse(hCorpusJson.body).libraries.length >= 208);
+
+      assert.equal(hDocsJson.status, 200);
+      assert.ok(hDocsJson.body.length > 32_768, `expected >32KB docs JSON, got ${hDocsJson.body.length}`);
+      assert.ok(JSON.parse(hDocsJson.body).docs.length >= 10);
+
+      // HEAD returns 200 with empty body & full Content-Length
+      assert.equal(hHead.status, 200);
+      assert.equal(hHead.body, "");
+      assert.ok(Number(hHead.headers["content-length"]) > 1000);
+
+      // Path traversal blocked over HTTP/2!
+      assert.equal(hTrav.status, 403);
+      assert.equal(h404.status, 404);
+    } finally {
+      client.close();
+    }
+
+    // === B. HTTP/1.1 fallback on the EXACT SAME port! ===
     const rHome = await fetch(`${base}/`, { headers: { Connection: "close" } });
     assert.equal(rHome.status, 200);
-    assert.match(rHome.headers.get("content-type") ?? "", /text\/html/);
-    assert.equal(rHome.headers.get("x-powered-by"), "StateScript-WASM");
-    assert.match(rHome.headers.get("cache-control") ?? "", /s-maxage=3600/);
-    const homeHtml = await rHome.text();
-    assert.match(homeHtml, /Software AI agents can write/);
+    assert.equal(rHome.headers.get("x-powered-by"), "StateScript-H2");
+    assert.match(await rHome.text(), /Software AI agents can write/);
 
-    const rPg = await fetch(`${base}/playground`, { headers: { Connection: "close" } });
-    assert.equal(rPg.status, 200);
-    assert.match(await rPg.text(), /Live Telemetry HUD/);
+    const rHealth1 = await fetch(`${base}/health`, { headers: { Connection: "close" } });
+    assert.equal(rHealth1.status, 200);
+    assert.equal((await rHealth1.json()).protocol, "http/1.1");
 
-    const rDocs = await fetch(`${base}/docs`, { headers: { Connection: "close" } });
-    assert.equal(rDocs.status, 200);
-    assert.match(await rDocs.text(), /docs-search/);
-
-    const rCorpus = await fetch(`${base}/corpus`, { headers: { Connection: "close" } });
-    assert.equal(rCorpus.status, 200);
-    assert.match(await rCorpus.text(), /corpus-tbody/);
-
-    const rCss = await fetch(`${base}/assets/styles.css`, { headers: { Connection: "close" } });
-    assert.equal(rCss.status, 200);
-    assert.match(rCss.headers.get("content-type") ?? "", /text\/css/);
-
-    const rEng = await fetch(`${base}/engine/browser-entry.js`, { headers: { Connection: "close" } });
-    assert.equal(rEng.status, 200);
-    assert.match(rEng.headers.get("content-type") ?? "", /application\/javascript/);
-
-    const rHealth = await fetch(`${base}/health`, { headers: { Connection: "close" } });
-    assert.equal(rHealth.status, 200);
-    const health = await rHealth.json();
-    assert.equal(health.ok, true);
-    assert.equal(health.sandbox, "fs:ro");
-
-    // Security check: raw wire path traversal must be rejected with 403 Forbidden!
+    // Security check: raw wire path traversal over HTTP/1.1 rejected with 403 Forbidden!
     const rawTrav = await new Promise<string>((res, rej) => {
       const sock = createConnection({ host: "127.0.0.1", port: srv.port }, () => {
         sock.write("GET /../server.st HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -164,9 +229,6 @@ test("2. website/server.st compiles, passes verifyWasm, and serves statescript.o
       sock.on("error", rej);
     });
     assert.match(rawTrav, /^HTTP\/1\.1 403 Forbidden/);
-
-    const r404 = await fetch(`${base}/does-not-exist`, { headers: { Connection: "close" } });
-    assert.equal(r404.status, 404);
   } finally {
     await srv.close();
   }

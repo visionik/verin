@@ -265,7 +265,7 @@ function renderFooter(): string {
   return `<footer class="footer">
   <div class="container footer-inner">
     <div>
-      <strong>statescript.org</strong> &middot; MIT License &middot; Served by a verified StateScript HTTP/1.1 WASM server (<code>website/server.st</code>) behind Cloudflare.
+      <strong>statescript.org</strong> &middot; MIT License &middot; Served by a verified StateScript HTTP/2 + HTTP/1.1 WASM server (<code>website/server.st</code>) behind Cloudflare.
     </div>
     <div class="footer-links">
       <a href="/playground">Playground</a>
