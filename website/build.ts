@@ -374,29 +374,30 @@ const protocolAfterLines = protocolShowcaseSlugs.map((slug) => {
 }).join("\n");
 
 // Compile & verify the exact hero deploy-gate.verin snippet at build time so HUD stats are 100% real!
-const HERO_SNIPPET = `// Permissions are explicit. Budgets cannot be escalated.
-use fs, sh
-policy ci = budget(fuel: 50000, time: 30s), caps(fs: "ro")
+const HERO_SNIPPET = `// Explicit capabilities & monotonic budget (baked into the .wasm manifest)
+use fs, sh                                             // Only fs + shell allowed
+policy ci = budget(fuel: 50000, time: 30s), caps(fs: "ro") // Read-only + fuel cap
 
-var approved = false
-view canShip: bool = approved
+var approved = false                                   // Durable state (saved in JSON)
+view canShip: bool = approved                          // Read-only query for callers
 
-// Checked by verifyWasm before deployment:
-invariant !(inState(deploying) && !canShip)
-eventually inState(live) || inState(aborted) || inState(timedOut)
+// Formal rules checked by verifyWasm before deployment:
+invariant !(inState(deploying) && !canShip)            // Never deploy unapproved
+eventually inState(live) || inState(aborted) || inState(timedOut) // Must finish
 
+// First state is the entry point; pauses cleanly as JSON while waiting
 state review {
-  on approve { approved = true } -> deploying
+  on approve { approved = true } -> deploying          // Handle event & transition
   on reject                      -> aborted
-  after 24h                      -> timedOut
+  after 24h                      -> timedOut           // Durable virtual timer
 }
 
 state deploying {
-  on health_ok   -> live
-  on health_fail -> aborted
+  on health_ok   -> live                               // Release verified
+  on health_fail -> aborted                            // Trigger fallback path
 }
 
-final state live
+final state live                                       // Terminal states end the run
 final state aborted
 final state timedOut`;
 const heroCompiled = compile(HERO_SNIPPET, { mode: "safe" });
@@ -773,19 +774,22 @@ print(json.dumps(results[:5]))</pre>
         </div>
         <div class="panel">
           <div class="panel-bar"><span>Verin (1 sandboxed .wasm call)</span><span class="hud-ok">JSON summary only &middot; fs:ro enforced</span></div>
-          <pre class="panel-code"><span class="tok-kw">use</span> fs
+          <pre class="panel-code">${highlightVerin(`// Declare needed permissions up front (enforced by host)
+use fs                                    // Filesystem capability only
 
-<span class="tok-kw">policy</span> audit = budget(fuel: <span class="tok-num">50000</span>, calls: <span class="tok-num">200</span>, time: <span class="tok-num">5s</span>),
-               caps(fs: <span class="tok-str">"ro"</span>)
+// Monotonic policy: nested code can tighten limits, never widen them
+policy audit = budget(fuel: 50000, calls: 200, time: 5s),
+               caps(fs: "ro")             // Read-only access
 
-<span class="tok-kw">return</span> <span class="tok-kw">under</span> audit {
-  fs.glob(<span class="tok-str">"src/**/*.ts"</span>)
-    <span class="tok-op">|</span> map(fs.read(.))
-    <span class="tok-op">|</span> where(.lines &gt; <span class="tok-num">100</span>)
-    <span class="tok-op">|</span> select(<span class="tok-str">"path"</span>, <span class="tok-str">"lines"</span>, <span class="tok-str">"bytes"</span>)
-    <span class="tok-op">|</span> sort(-.lines)
-    <span class="tok-op">|</span> take(<span class="tok-num">5</span>)
-}</pre>
+// Filter inside the sandbox; \`|\` pipes output, \`.\` is the current item
+return under audit {                      // Run block under strict policy
+  fs.glob("src/**/*.ts")                  // List matching paths
+    | map(fs.read(.))                     // Read each file in host
+    | where(.lines > 100)                 // Keep files > 100 lines
+    | select("path", "lines", "bytes")    // Metadata only, no raw text
+    | sort(-.lines)                       // Descending by line count
+    | take(5)                             // Return top 5 as JSON
+}`)}</pre>
           <div class="panel-hud">
             <span><span class="hud-ok">Bulk file text stays inside the WASM host</span></span>
             <a href="/playground#example=ai-audit" style="color:#7dd3fc">Run in Playground &rarr;</a>
@@ -815,14 +819,16 @@ try {
         </div>
         <div class="panel">
           <div class="panel-bar"><span>Verin (transact + unwind)</span><span class="hud-ok">Atomic state + LIFO undo</span></div>
-          <pre class="panel-code"><span class="tok-kw">transact</span> {
-  reserved += amount
-  <span class="tok-kw">unwind</span> { releaseInventory(orderId) }
+          <pre class="panel-code">${highlightVerin(`// Atomic transaction: if any step fails, durable vars restore
+// automatically and \`unwind\` hooks run in reverse (LIFO) order.
+transact {
+  reserved += amount                      // Durable var (auto-rolled back)
+  unwind { releaseInventory(orderId) }    // Runs ONLY if transact fails
 
-  charge = <span class="tok-kw">try</span> chargeCard(orderId)
-  <span class="tok-kw">if</span> !charge.ok { <span class="tok-kw">return</span> err(charge.error) }
-  charged += amount
-}</pre>
+  charge = try chargeCard(orderId)        // Captures error as { ok, error }
+  if !charge.ok { return err(charge.error) } // Aborts & triggers unwind
+  charged += amount                       // Commits atomically on success
+}`)}</pre>
           <div class="panel-hud">
             <span><span class="hud-ok">Durable vars auto-rollback + unwind runs only on failure</span></span>
             <a href="/playground#example=transact-unwind" style="color:#7dd3fc">Run in Playground &rarr;</a>

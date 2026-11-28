@@ -16,19 +16,22 @@ const EXAMPLES = [
     title: "1. AI Agent Read-Only Audit Pipeline (policy + under + |)",
     ogSloc: 0,
     desc: "Runs live over an in-browser virtual repo under strict `caps(fs: \"ro\")` and a 50,000-fuel budget. Try changing `fs.read` to `fs.write`: the sandbox blocks it!",
-    source: `/// AI Agent Code-Mode: read-only repo audit with monotonic policy budget.
-/// Bulk file text stays INSIDE the WASM sandbox; only compact JSON returns to the LLM!
-use fs
+    source: `/// AI Agent Code-Mode: read-only repo audit with a monotonic policy budget.
+/// Bulk file text stays inside the WASM host; only the compact JSON summary returns.
+use fs                                     // Request filesystem capability (manifest)
 
+// Define hard limits: fuel (compute steps), host calls, wall time, read-only fs
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
 
-return under audit {
-  fs.glob("src/**/*.ts")
-    | map(fs.read(.))
-    | where(.lines > 100)
-    | select("path", "lines", "bytes")
-    | sort(-.lines)
-    | take(4)
+// Top-level \`return\` runs a single-step script (no state machine needed).
+// \`|\` pipes each stage left-to-right; \`.\` refers to the current item.
+return under audit {                       // Enforce \`audit\` policy for this block
+  fs.glob("src/**/*.ts")                   // 1. Match file paths in the sandbox
+    | map(fs.read(.))                      // 2. Read each file inside the host
+    | where(.lines > 100)                  // 3. Keep files longer than 100 lines
+    | select("path", "lines", "bytes")     // 4. Keep metadata only (drop raw text)
+    | sort(-.lines)                        // 5. Sort descending by line count
+    | take(4)                              // 6. Return top 4 entries as JSON
 }`,
   },
   {
@@ -37,30 +40,34 @@ return under audit {
     ogSloc: 0,
     desc: "BFS model checking (verifyWasm) explores all reachable states to check `invariant` and `eventually` rules. Click `approve` / `reject` / `+24h`, or delete `approved = true` and click Verify Proof!",
     source: `/// Safety-verified production deploy gate with durable human approval.
-use pty
+/// Pauses as a JSON snapshot while waiting for events or timers.
+use pty                                    // Terminal output capability only
 
+// Durable state variables (persisted automatically in every JSON snapshot)
 var approved = false
 var rolledBack = false
 
+// Read-only views: pure queries host callers can inspect at any time
 view canShip: bool = approved
 view status: str = approved ? "approved" : "awaiting-human"
 
-// Checked by verifyWasm (BFS) and exported to Lean 4 / TLA+ / Z3:
-invariant !(inState(deploying) && !canShip)
-eventually inState(live) || inState(aborted) || inState(timedOut)
+// Formal properties checked by verifyWasm (BFS) and exported to Lean 4 / TLA+ / Z3:
+invariant !(inState(deploying) && !canShip) // Safety: never deploy without approval
+eventually inState(live) || inState(aborted) || inState(timedOut) // Liveness: must end
 
+// First declared state is the initial state; \`->\` transitions to a target state
 state review {
-  entry {
+  entry {                                  // Runs once upon entering this state
     pty.write("Waiting for human approval (24h SLA)...\\n")
   }
-  on approve {
+  on approve {                             // External event handler
     approved = true
     pty.write("Human approved release -> starting deploy.\\n")
-  } -> deploying
+  } -> deploying                           // Transition after handler body finishes
   on reject {
     pty.write("Release rejected by reviewer.\\n")
   } -> aborted
-  after 24h {
+  after 24h {                              // Durable timer (testable via virtual clock)
     pty.write("Approval window expired.\\n")
   } -> timedOut
 }
@@ -78,15 +85,17 @@ state deploying {
   } -> aborted
 }
 
+// Terminal states: once entered, the workflow completes cleanly
 final state live
 final state aborted
 final state timedOut
 
+// Built-in inline tests run directly against the compiled .wasm binary
 test "cannot ship without approval, ships cleanly when approved" {
-  run = start
+  run = start                              // Start a fresh machine instance
   assert run.state == "review"
-  assert run.canShip == false
-  run.send(approve)
+  assert run.canShip == false              // Read compiled view directly
+  run.send(approve)                        // Dispatch an event
   assert run.state == "deploying"
   assert run.canShip == true
   run.send(health_ok)
@@ -98,44 +107,48 @@ test "cannot ship without approval, ships cleanly when approved" {
     title: "3. Shopping Cart (Live Views + Inline Tests + Virtual Clock)",
     ogSloc: 0,
     desc: "Interactive statechart with compiled read-only `view`s, `invariant total >= 0`, virtual 24h timeout, and runnable inline tests.",
-    source: `/// Stateful cart with live WASM views, safety invariant, and editable inline tests.
-use pty
+    source: `/// Stateful cart with live WASM views, safety invariant, and inline tests.
+use pty                                    // Console logging capability
 
+// Durable workflow variables saved in JSON snapshots across pauses
 var items = []
 var discount = 0
 
+// Pure read-only views (recomputed on demand; cannot mutate state)
 view count: int = items.len
-view subtotal: int = items | sum("price")
+view subtotal: int = items | sum("price")  // Pipe list into built-in \`sum\`
 view total: int = subtotal - discount
 
-invariant total >= 0
+// Checked on every reachable state transition by verifyWasm
+invariant total >= 0                       // Total can never go negative
 
 state open {
+  // Parameterized event handlers receive typed arguments from callers
   on add_item(name: str, price: int) {
     if price > 0 {
-      items = [...items, { name: name, price: price }]
+      items = [...items, { name: name, price: price }] // List spread + record literal
       pty.write("Added " + name + " ($" + str(price) + ")\\n")
     }
   }
   on apply_discount(amount: int) {
-    if amount >= 0 && amount <= subtotal {
+    if amount >= 0 && amount <= subtotal { // Guard keeps \`total >= 0\` true
       discount = amount
       pty.write("Applied $" + str(amount) + " discount\\n")
     }
   }
-  on checkout -> paid({ count: count, total: total })
+  on checkout -> paid({ count: count, total: total }) // Pass output payload to final state
   on cancel   -> cancelled
-  after 24h   -> expired
+  after 24h   -> expired                   // Auto-expire idle carts after 24h
 }
 
-final state paid(receipt)
+final state paid(receipt)                  // Final state carrying a receipt value
 final state cancelled
 final state expired
 
 test "adds items, applies discount, and checks out" {
   run = start
   assert run.state == "open"
-  run.send(add_item("Coffee", 6))
+  run.send(add_item("Coffee", 6))          // Send parameterized event
   run.send(add_item("Bagel", 4))
   assert run.count == 2
   assert run.subtotal == 10
@@ -151,17 +164,19 @@ test "adds items, applies discount, and checks out" {
     ogSloc: 0,
     desc: "Interactive circuit breaker demo (see /corpus#gobreaker for the full 114-SLOC benchmarked port of 266-SLOC sony/gobreaker). Click `fail` 3 times to trip open, then advance virtual clock +30s.",
     source: `/// Interactive circuit breaker demo (see /corpus#gobreaker for the full 114-SLOC port).
-use pty
+/// Trips closed -> open after \`max_failures\`, then probes half_open after 30s.
+use pty                                    // Console logging capability
 
-input max_failures: int = 3
-var failures = 0
+input max_failures: int = 3                // Immutable startup config with default
+var failures = 0                           // Durable counters across pauses
 var successes = 0
 
-view failure_count: int = failures
-view is_open: bool = inState(open)
+view failure_count: int = failures         // Live read-only views for host callers
+view is_open: bool = inState(open)         // Built-in state predicate
 
-invariant failures >= 0
+invariant failures >= 0                    // Verified across explored transitions
 
+// Normal operation: allow traffic until consecutive failures hit threshold
 state closed {
   on ok {
     failures = 0
@@ -173,20 +188,22 @@ state closed {
     pty.write("[closed] failure #" + str(failures) + "\\n")
     if failures >= max_failures {
       pty.write("[closed -> open] circuit tripped!\\n")
-      -> open
+      -> open                              // Explicit transition inside handler
     }
   }
 }
 
+// Tripped state: fast-fail requests until cooldown timer elapses
 state open {
   on request {
     pty.write("[open] fast-fail: circuit is open\\n")
   }
-  after 30s {
+  after 30s {                              // Durable cooldown timer
     pty.write("[open -> half_open] cooldown elapsed, probing...\\n")
   } -> half_open
 }
 
+// Probe state: single success closes breaker; failure re-opens it
 state half_open {
   on ok {
     failures = 0
@@ -198,13 +215,14 @@ state half_open {
   } -> open
 }
 
+// Inline test using \`run.advance(30s)\` virtual clock (no real sleeping!)
 test "trips after 3 failures and recovers after 30s probe" {
   run = start
   run.send(fail)
   run.send(fail)
   run.send(fail)
   assert run.state == "open"
-  run.advance(30s)
+  run.advance(30s)                         // Fast-forward virtual timer instantly
   assert run.state == "half_open"
   run.send(ok)
   assert run.state == "closed"
@@ -215,42 +233,47 @@ test "trips after 3 failures and recovers after 30s probe" {
     title: "5. Transactional Rollback (transact + unwind)",
     ogSloc: 0,
     desc: "Atomic state rollback with `transact` + `unwind` + `?`: when payment fails, durable variables roll back AND `unwind` hooks run in reverse LIFO order.",
-    source: `/// Atomic rollback with transact + unwind (no half-applied mutations on failure).
-use pty
+    source: `/// Atomic rollback with \`transact\` + \`unwind\` (no half-applied state on failure).
+/// Durable vars snapshot automatically; \`unwind\` runs ONLY if the block fails.
+use pty                                    // Console logging capability
 
-var reserved = 0
+var reserved = 0                           // Durable state vars (rolled back on fail)
 var charged = 0
 
-view ledger: record = { reserved: reserved, charged: charged }
+view ledger: record = { reserved: reserved, charged: charged } // Live snapshot view
 invariant reserved >= 0 && charged >= 0
 
+// Pure helper function returning a standard \`{ ok, ... }\` result record
 fn charge_gateway(should_fail: bool) {
   if should_fail { return { ok: false, error: "payment gateway timeout" } }
   return { ok: true, txId: "tx_9021" }
 }
 
 state ready {
+  // Happy path: \`transact\` commits both durable vars; \`unwind\` is skipped
   on charge_ok(amount: int) {
     amt = int(amount)
     if amt > 0 {
       res = transact {
-        reserved += amt
+        reserved += amt                    // Tentatively mutate durable var
         unwind { pty.write("[unwind] releasing inventory hold of $" + str(amt) + "\\n") }
-        tx = charge_gateway(false)?
-        charged += amt
+        tx = charge_gateway(false)?        // \`?\` unwraps ok or aborts transact
+        charged += amt                     // Commits together with \`reserved\`
         tx
       }
       pty.write("Committed! ledger=" + str(ledger) + "\\n")
     }
   }
+
+  // Failure path: \`?\` aborts \`transact\`, restores \`reserved\`, and runs \`unwind\`
   on charge_fail(amount: int) {
     amt = int(amount)
     if amt > 0 {
       res = transact {
-        reserved += amt
+        reserved += amt                    // Rolled back automatically on failure
         unwind { pty.write("[unwind] releasing inventory hold of $" + str(amt) + "\\n") }
-        tx = charge_gateway(true)?
-        charged += amt
+        tx = charge_gateway(true)?         // Fails here -> triggers rollback + unwind
+        charged += amt                     // Never reached
         tx
       }
       pty.write("Rolled back cleanly! ledger=" + str(ledger) + "\\n")
@@ -261,10 +284,10 @@ state ready {
 test "transact rolls back durable state on error" {
   run = start
   run.send(charge_fail(50))
-  assert run.ledger.reserved == 0
+  assert run.ledger.reserved == 0          // Durable var cleanly restored
   assert run.ledger.charged == 0
   run.send(charge_ok(25))
-  assert run.ledger.charged == 25
+  assert run.ledger.charged == 25          // Committed on success
 }`,
   },
   {
@@ -273,33 +296,41 @@ test "transact rolls back durable state on error" {
     ogSloc: 0,
     desc: "Compact interactive RFC 6455 binary frame decoder demo (see /corpus#ws-frame for the full 107-SLOC benchmarked port of 522-SLOC websockets/ws).",
     source: `/// Interactive RFC 6455 WebSocket Frame Decoder demo (see /corpus#ws-frame for full port).
+/// Demonstrates typed \`fn\`, contiguous typed arrays (\`i32[]\`), and bitwise methods.
 use pty
 
+// Pure function parsing a WebSocket frame header and unmasking its payload
 fn decode_frame(bytes: list): record {
   n = bytes.len
-  if n < 2 { return { status: "need_more" } }
-  b0 = int(bytes[0])
-  b1 = int(bytes[1])
-  fin = b0 >= 128
-  rsv = b0.shr(4).band(7)
-  opcode = b0.band(15)
-  masked = b1 >= 128
-  plen = b1.band(127)
+  if n < 2 { return { status: "need_more" } } // Header needs at least 2 bytes
+
+  b0 = int(bytes[0])                       // Byte 0: FIN + RSV(3) + opcode(4)
+  b1 = int(bytes[1])                       // Byte 1: MASK + payload len(7)
+  fin = b0 >= 128                          // Top bit: final fragment flag
+  rsv = b0.shr(4).band(7)                  // Bits 4..6: reserved (must be 0)
+  opcode = b0.band(15)                     // Low 4 bits: frame type (1=text, 9=ping)
+  masked = b1 >= 128                       // Top bit: client-to-server mask flag
+  plen = b1.band(127)                      // Low 7 bits: payload length (< 126)
+
+  // RFC 6455 validation rules enforced up front
   if rsv != 0 { return { status: "error", error: "non-zero RSV bits" } }
-  if opcode >= 8 && (!fin || plen > 125) {
+  if opcode >= 8 && (!fin || plen > 125) { // Control frames cannot fragment or exceed 125B
     return { status: "error", error: "invalid control frame" }
   }
+
   pos = 2
-  total = pos + (masked ? 4 : 0) + plen
+  total = pos + (masked ? 4 : 0) + plen    // Header + optional 4B mask key + payload
   if n < total { return { status: "need_more" } }
+
+  // Contiguous typed array pre-sized to \`plen\` (zero heap reallocs)
   payload = i32[](cap: plen)
   if masked {
-    m0 = int(bytes[pos]); m1 = int(bytes[pos + 1])
+    m0 = int(bytes[pos]); m1 = int(bytes[pos + 1])     // 4-byte XOR masking key
     m2 = int(bytes[pos + 2]); m3 = int(bytes[pos + 3])
-    for i in 0..plen {
-      r = i.band(3)
+    for i in 0..plen {                     // Bounded range loop (0 <= i < plen)
+      r = i.band(3)                        // Fast \`i % 4\` via bitmask
       mk = r == 0 ? m0 : (r == 1 ? m1 : (r == 2 ? m2 : m3))
-      payload.push(int(bytes[pos + 4 + i]).bxor(mk))
+      payload.push(int(bytes[pos + 4 + i]).bxor(mk))   // Unmask byte with XOR
     }
   } else {
     for i in 0..plen { payload.push(int(bytes[pos + i])) }
@@ -307,9 +338,9 @@ fn decode_frame(bytes: list): record {
   return { status: "ok", fin: fin, opcode: opcode, masked: masked, length: plen, payload: payload }
 }
 
-// Decode masked "Hello" text frame [0x81, 0x85, mask(4B), masked_payload(5B)]
+// Top-level execution: decode a masked "Hello" text frame + test RFC rejection
 res = decode_frame([0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58])
-bad = decode_frame([0x09, 0x00]) // fragmented ping -> rejected per RFC 6455!
+bad = decode_frame([0x09, 0x00])           // Fragmented ping -> rejected per RFC 6455
 return { decoded: res, rejected_fragmented_ping: bad }`,
   },
 ];

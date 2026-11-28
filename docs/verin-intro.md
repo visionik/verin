@@ -384,15 +384,15 @@ final state done
 Defines a length-prefixed binary packet layout declaratively and pipes raw bytes from a file stream directly through `stream.decode(Packet)`. It reassembles packets even across arbitrary chunk boundaries, filters to `kind == 4`, and immediately stops and closes the OS file descriptor once 3 matching payloads are read:
 
 ```verin
-use fs, stream
+use fs, stream                    // Filesystem + pull-stream capabilities
 
-// Declarative binary wire format: 4-bit version, 4-bit kind, big-endian u16 length,
-// followed by `len` bytes of payload.
+// Declarative binary wire format: bitfields, endianness, and length-prefixed slices
+// compile directly into streaming encoder/decoder state machines.
 frame Packet {
-  version: u4,
-  kind: u4,
-  len: u16be,
-  payload: bytes[len],
+  version: u4,                    // 4-bit protocol version
+  kind: u4,                       // 4-bit message kind
+  len: u16be,                     // Big-endian 16-bit payload length
+  payload: bytes[len],            // Length-prefixed payload bytes
 }
 
 // Pull-based binary stream: reads raw chunks on demand, decodes complete `Packet`
