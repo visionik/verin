@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 
 /* ===================== Inline NaN-boxing helpers ===================== */
 
@@ -662,15 +665,36 @@ SsVal ss_str_lower(SsRtHeader* h, SsVal sv) {
   uint32_t n = s->len;
   const char* p = s->ptr;
   uint32_t first = n;
-  for (uint32_t i = 0; i < n; i++) {
-    if ((unsigned)((uint8_t)p[i] - 'A') < 26u) { first = i; break; }
+  uint32_t i = 0;
+#if defined(__wasm_simd128__)
+  v128_t vA = wasm_i8x16_splat('A');
+  v128_t v26 = wasm_i8x16_splat(26);
+  v128_t v20 = wasm_i8x16_splat(0x20);
+  for (; i + 16 <= n; i += 16) {
+    v128_t ch = wasm_v128_load(p + i);
+    int32_t mask = wasm_i8x16_bitmask(wasm_u8x16_lt(wasm_i8x16_sub(ch, vA), v26));
+    if (mask != 0) { first = i + (uint32_t)__builtin_ctz((unsigned)mask); break; }
+  }
+#endif
+  if (first == n) {
+    for (; i < n; i++) {
+      if ((unsigned)((uint8_t)p[i] - 'A') < 26u) { first = i; break; }
+    }
   }
   if (first == n) return ss_tag_ptr(SS_TAG_STR, s);
   char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)n + 1u);
   if (first > 0) memcpy(buf, p, first);
-  for (uint32_t i = first; i < n; i++) {
-    uint8_t c = (uint8_t)p[i];
-    buf[i] = ((unsigned)(c - 'A') < 26u) ? (char)(c | 0x20u) : (char)c;
+  uint32_t j = first;
+#if defined(__wasm_simd128__)
+  for (; j + 16 <= n; j += 16) {
+    v128_t ch = wasm_v128_load(p + j);
+    v128_t is_up = wasm_u8x16_lt(wasm_i8x16_sub(ch, vA), v26);
+    wasm_v128_store(buf + j, wasm_v128_or(ch, wasm_v128_and(is_up, v20)));
+  }
+#endif
+  for (; j < n; j++) {
+    uint8_t c = (uint8_t)p[j];
+    buf[j] = ((unsigned)(c - 'A') < 26u) ? (char)(c | 0x20u) : (char)c;
   }
   buf[n] = '\0';
   return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, n, s->flags & SS_STR_ASCII));
@@ -681,15 +705,36 @@ SsVal ss_str_upper(SsRtHeader* h, SsVal sv) {
   uint32_t n = s->len;
   const char* p = s->ptr;
   uint32_t first = n;
-  for (uint32_t i = 0; i < n; i++) {
-    if ((unsigned)((uint8_t)p[i] - 'a') < 26u) { first = i; break; }
+  uint32_t i = 0;
+#if defined(__wasm_simd128__)
+  v128_t va = wasm_i8x16_splat('a');
+  v128_t v26 = wasm_i8x16_splat(26);
+  v128_t v20 = wasm_i8x16_splat(0x20);
+  for (; i + 16 <= n; i += 16) {
+    v128_t ch = wasm_v128_load(p + i);
+    int32_t mask = wasm_i8x16_bitmask(wasm_u8x16_lt(wasm_i8x16_sub(ch, va), v26));
+    if (mask != 0) { first = i + (uint32_t)__builtin_ctz((unsigned)mask); break; }
+  }
+#endif
+  if (first == n) {
+    for (; i < n; i++) {
+      if ((unsigned)((uint8_t)p[i] - 'a') < 26u) { first = i; break; }
+    }
   }
   if (first == n) return ss_tag_ptr(SS_TAG_STR, s);
   char* buf = (char*)ss_arena_alloc(&h->arena, (size_t)n + 1u);
   if (first > 0) memcpy(buf, p, first);
-  for (uint32_t i = first; i < n; i++) {
-    uint8_t c = (uint8_t)p[i];
-    buf[i] = ((unsigned)(c - 'a') < 26u) ? (char)(c - 32u) : (char)c;
+  uint32_t j = first;
+#if defined(__wasm_simd128__)
+  for (; j + 16 <= n; j += 16) {
+    v128_t ch = wasm_v128_load(p + j);
+    v128_t is_lo = wasm_u8x16_lt(wasm_i8x16_sub(ch, va), v26);
+    wasm_v128_store(buf + j, wasm_v128_xor(ch, wasm_v128_and(is_lo, v20)));
+  }
+#endif
+  for (; j < n; j++) {
+    uint8_t c = (uint8_t)p[j];
+    buf[j] = ((unsigned)(c - 'a') < 26u) ? (char)(c - 32u) : (char)c;
   }
   buf[n] = '\0';
   return ss_tag_ptr(SS_TAG_STR, ss_str_alloc_arena(h, buf, n, s->flags & SS_STR_ASCII));
@@ -2926,8 +2971,15 @@ int32_t ss_str_is_blank(SsRtHeader* h, SsVal sv) {
 
 int32_t ss_str_is_ascii(SsRtHeader* h, SsVal sv) {
   SsStr* s = ss_val_to_sstr(h, sv);
-  for (uint32_t i = 0; i < s->len; i++) {
-    if ((unsigned char)s->ptr[i] > 127u) return 0;
+  uint32_t i = 0, n = s->len;
+  const char* p = s->ptr;
+#if defined(__wasm_simd128__)
+  for (; i + 16 <= n; i += 16) {
+    if (wasm_i8x16_bitmask(wasm_v128_load(p + i)) != 0) return 0;
+  }
+#endif
+  for (; i < n; i++) {
+    if ((unsigned char)p[i] > 127u) return 0;
   }
   return 1;
 }
@@ -2936,7 +2988,22 @@ int32_t ss_str_eq_nocase(SsRtHeader* h, SsVal av, SsVal bv) {
   SsStr* a = ss_val_to_sstr(h, av);
   SsStr* b = ss_val_to_sstr(h, bv);
   if (a->len != b->len) return 0;
-  for (uint32_t i = 0; i < a->len; i++) {
+  uint32_t i = 0, n = a->len;
+#if defined(__wasm_simd128__)
+  if (n >= 16) {
+    v128_t vA = wasm_i8x16_splat('A');
+    v128_t v26 = wasm_i8x16_splat(26);
+    v128_t v20 = wasm_i8x16_splat(0x20);
+    for (; i + 16 <= n; i += 16) {
+      v128_t ca = wasm_v128_load(a->ptr + i);
+      v128_t cb = wasm_v128_load(b->ptr + i);
+      ca = wasm_v128_or(ca, wasm_v128_and(wasm_u8x16_lt(wasm_i8x16_sub(ca, vA), v26), v20));
+      cb = wasm_v128_or(cb, wasm_v128_and(wasm_u8x16_lt(wasm_i8x16_sub(cb, vA), v26), v20));
+      if (wasm_i8x16_bitmask(wasm_i8x16_eq(ca, cb)) != 0xffff) return 0;
+    }
+  }
+#endif
+  for (; i < n; i++) {
     unsigned char ca = (unsigned char)a->ptr[i];
     unsigned char cb = (unsigned char)b->ptr[i];
     if (ca >= 'A' && ca <= 'Z') ca += 32;

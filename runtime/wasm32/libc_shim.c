@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 
 /* Tiny host imports from JS for non-pure / rare primitives */
 __attribute__((import_module("env"), import_name("ss_host_pow")))
@@ -152,15 +155,7 @@ void* memcpy(void* dst, const void* src, size_t n) {
 }
 
 void* memmove(void* dst, const void* src, size_t n) {
-  uint8_t* d = (uint8_t*)dst;
-  const uint8_t* s = (const uint8_t*)src;
-  if (d == s || n == 0) return dst;
-  if (d < s) {
-    for (size_t i = 0; i < n; i++) d[i] = s[i];
-  } else {
-    for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
-  }
-  return dst;
+  return __builtin_memmove(dst, src, n);
 }
 
 void* memset(void* dst, int c, size_t n) {
@@ -171,7 +166,19 @@ __attribute__((visibility("default")))
 int memcmp(const void* s1, const void* s2, size_t n) {
   const uint8_t* a = (const uint8_t*)s1;
   const uint8_t* b = (const uint8_t*)s2;
-  for (size_t i = 0; i < n; i++) {
+  size_t i = 0;
+#if defined(__wasm_simd128__)
+  for (; i + 16 <= n; i += 16) {
+    v128_t va = wasm_v128_load(a + i);
+    v128_t vb = wasm_v128_load(b + i);
+    int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(va, vb));
+    if (mask != 0xffff) {
+      int diff = __builtin_ctz((unsigned)(~mask & 0xffff));
+      return (int)a[i + (size_t)diff] - (int)b[i + (size_t)diff];
+    }
+  }
+#endif
+  for (; i < n; i++) {
     if (a[i] != b[i]) return (int)a[i] - (int)b[i];
   }
   return 0;
@@ -180,7 +187,20 @@ int memcmp(const void* s1, const void* s2, size_t n) {
 void* memchr(const void* s, int c, size_t n) {
   const uint8_t* p = (const uint8_t*)s;
   uint8_t target = (uint8_t)c;
-  for (size_t i = 0; i < n; i++) {
+  size_t i = 0;
+#if defined(__wasm_simd128__)
+  if (n >= 16) {
+    v128_t vtarget = wasm_i8x16_splat((int8_t)target);
+    for (; i + 16 <= n; i += 16) {
+      v128_t chunk = wasm_v128_load(p + i);
+      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(chunk, vtarget));
+      if (mask != 0) {
+        return (void*)(p + i + (size_t)__builtin_ctz((unsigned)mask));
+      }
+    }
+  }
+#endif
+  for (; i < n; i++) {
     if (p[i] == target) return (void*)(p + i);
   }
   return NULL;
@@ -188,8 +208,22 @@ void* memchr(const void* s, int c, size_t n) {
 
 size_t strlen(const char* s) {
   const char* p = s;
+#if defined(__wasm_simd128__)
+  while (((uintptr_t)p & 15u) != 0) {
+    if (*p == '\0') return (size_t)(p - s);
+    p++;
+  }
+  v128_t zero = wasm_i8x16_splat(0);
+  for (;;) {
+    v128_t chunk = wasm_v128_load(p);
+    int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(chunk, zero));
+    if (mask != 0) return (size_t)(p - s) + (size_t)__builtin_ctz((unsigned)mask);
+    p += 16;
+  }
+#else
   while (*p) p++;
   return (size_t)(p - s);
+#endif
 }
 
 int strcmp(const char* s1, const char* s2) {

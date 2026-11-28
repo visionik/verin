@@ -58,7 +58,18 @@ int32_t ss_bytes_find_last(SsRtHeader* h, SsVal bv, int32_t needle) {
   const uint8_t* p = NULL; uint32_t n = 0;
   ss_val_as_bytes(h, bv, &p, &n);
   uint8_t b = (uint8_t)(needle & 0xff);
-  for (int32_t i = (int32_t)n - 1; i >= 0; i--) {
+  int32_t i = (int32_t)n;
+#if defined(__wasm_simd128__)
+  if (i >= 16) {
+    v128_t vb = wasm_i8x16_splat((int8_t)b);
+    while (i >= 16) {
+      i -= 16;
+      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
+      if (mask != 0) return i + (31 - __builtin_clz((unsigned)mask));
+    }
+  }
+#endif
+  for (i = i - 1; i >= 0; i--) {
     if (p[i] == b) return i;
   }
   return -1;
@@ -91,10 +102,33 @@ int32_t ss_bytes_find_any(SsRtHeader* h, SsVal bv, SsVal setv, int32_t from) {
   ss_val_as_bytes(h, setv, &s, &m);
   if (from < 0) from = 0;
   if (m == 0 || (uint32_t)from >= n) return -1;
+  uint32_t i = (uint32_t)from;
+#if defined(__wasm_simd128__)
+  if (m <= 4 && n - i >= 16) {
+    v128_t v0 = wasm_i8x16_splat((int8_t)s[0]);
+    v128_t v1 = wasm_i8x16_splat((int8_t)s[m > 1 ? 1 : 0]);
+    v128_t v2 = wasm_i8x16_splat((int8_t)s[m > 2 ? 2 : 0]);
+    v128_t v3 = wasm_i8x16_splat((int8_t)s[m > 3 ? 3 : 0]);
+    for (; i + 16 <= n; i += 16) {
+      v128_t ch = wasm_v128_load(p + i);
+      v128_t eq = wasm_v128_or(
+        wasm_v128_or(wasm_i8x16_eq(ch, v0), wasm_i8x16_eq(ch, v1)),
+        wasm_v128_or(wasm_i8x16_eq(ch, v2), wasm_i8x16_eq(ch, v3))
+      );
+      int32_t mask = wasm_i8x16_bitmask(eq);
+      if (mask != 0) return (int32_t)(i + (uint32_t)__builtin_ctz((unsigned)mask));
+    }
+    for (; i < n; i++) {
+      uint8_t c = p[i];
+      for (uint32_t k = 0; k < m; k++) if (c == s[k]) return (int32_t)i;
+    }
+    return -1;
+  }
+#endif
   uint8_t tbl[256];
   memset(tbl, 0, sizeof(tbl));
-  for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
-  for (uint32_t i = (uint32_t)from; i < n; i++) {
+  for (uint32_t k = 0; k < m; k++) tbl[s[k]] = 1;
+  for (; i < n; i++) {
     if (tbl[p[i]]) return (int32_t)i;
   }
   return -1;
@@ -105,7 +139,17 @@ int32_t ss_bytes_count(SsRtHeader* h, SsVal bv, int32_t needle) {
   ss_val_as_bytes(h, bv, &p, &n);
   uint8_t b = (uint8_t)(needle & 0xff);
   int32_t c = 0;
-  for (uint32_t i = 0; i < n; i++) c += (p[i] == b);
+  uint32_t i = 0;
+#if defined(__wasm_simd128__)
+  if (n >= 16) {
+    v128_t vb = wasm_i8x16_splat((int8_t)b);
+    for (; i + 16 <= n; i += 16) {
+      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
+      c += __builtin_popcount((unsigned)mask);
+    }
+  }
+#endif
+  for (; i < n; i++) c += (p[i] == b);
   return c;
 }
 
@@ -171,11 +215,17 @@ SsVal ss_bytes_xor(SsRtHeader* h, SsVal bv, SsVal maskv) {
   if (n == 0) return outv;
   if (ml == 0) { memcpy(out->data, p, n); return outv; }
   if (ml == 4) {
-    /* Fast WebSocket 4-byte mask path (auto-vectorizes to AVX2/NEON!) */
+    /* Fast WebSocket 4-byte mask path (16B/cycle WASM SIMD128 + AVX2/NEON!) */
     uint32_t mk;
     memcpy(&mk, m, 4);
-    uint64_t mk8 = (uint64_t)mk | ((uint64_t)mk << 32);
     uint32_t i = 0;
+#if defined(__wasm_simd128__)
+    v128_t vmk = wasm_i32x4_splat((int32_t)mk);
+    for (; i + 16 <= n; i += 16) {
+      wasm_v128_store(out->data + i, wasm_v128_xor(wasm_v128_load(p + i), vmk));
+    }
+#endif
+    uint64_t mk8 = (uint64_t)mk | ((uint64_t)mk << 32);
     for (; i + 8 <= n; i += 8) {
       uint64_t v; memcpy(&v, p + i, 8); v ^= mk8; memcpy(out->data + i, &v, 8);
     }
@@ -279,6 +329,10 @@ int32_t ss_bytes_utf8_valid(SsRtHeader* h, SsVal bv) {
   ss_val_as_bytes(h, bv, &p, &n);
   uint32_t i = 0;
   while (i < n) {
+#if defined(__wasm_simd128__)
+    while (i + 16 <= n && wasm_i8x16_bitmask(wasm_v128_load(p + i)) == 0) i += 16;
+    if (i >= n) break;
+#endif
     uint8_t b0 = p[i];
     if (b0 < 0x80) { i++; continue; }
     if (b0 >= 0xc2 && b0 <= 0xdf) {
