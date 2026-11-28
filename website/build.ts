@@ -10,6 +10,11 @@ import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { highlightCode, highlightStateScript } from "./assets/highlight.js";
+
+const REPO_BLOB = "https://github.com/visionik/statescript/blob/main";
+const SERVER_ST_URL = `${REPO_BLOB}/website/server.st`;
+const HTTP2_ST_URL = `${REPO_BLOB}/website/lib/http2.st`;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
@@ -25,7 +30,7 @@ mkdirSync(join(DIST, "engine", "shims"), { recursive: true });
 for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.js", "node-misc.js"]) {
   copyFileSync(join(HERE, "shims", f), join(DIST, "engine", "shims", f));
 }
-for (const f of ["styles.css", "site.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
+for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
   copyFileSync(join(HERE, "assets", f), join(DIST, "assets", f));
 }
 
@@ -156,7 +161,12 @@ function mdToHtml(md: string): string {
         codeBuf = [];
       } else {
         inCode = false;
-        out.push(`<pre><code class="lang-${escHtml(codeLang || "text")}">${escHtml(codeBuf.join("\n"))}</code></pre>`);
+        const rawCode = codeBuf.join("\n");
+        if (codeLang.toLowerCase() === "mermaid") {
+          out.push(`<div class="mermaid-wrap"><div class="mermaid" data-mermaid="${escHtml(rawCode)}">${escHtml(rawCode)}</div></div>`);
+        } else {
+          out.push(`<pre><code class="lang-${escHtml(codeLang || "text")}">${highlightCode(rawCode, codeLang)}</code></pre>`);
+        }
       }
       continue;
     }
@@ -266,13 +276,14 @@ function renderFooter(): string {
   return `<footer class="footer">
   <div class="container footer-inner">
     <div>
-      <strong>statescript.org</strong> &middot; MIT License &middot; Served by a verified StateScript HTTP/2 + HTTP/1.1 WASM server (<code>website/server.st</code>) behind Cloudflare.
+      <strong>statescript.org</strong> &middot; MIT License &middot; Served by a verified StateScript HTTP/2 + HTTP/1.1 WASM server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.st</code></a>) behind Cloudflare.
     </div>
     <div class="footer-links">
       <a href="/playground">Playground</a>
       <a href="/docs">Documentation</a>
       <a href="/corpus">208-Library Benchmarks</a>
       <a href="/stats">Live Server Stats</a>
+      <a href="${SERVER_ST_URL}" target="_blank" rel="noopener">Server Source</a>
       <a href="https://github.com/visionik/statescript" target="_blank" rel="noopener">GitHub</a>
     </div>
   </div>
@@ -354,32 +365,32 @@ const indexHtml = pageShell({
         <span class="panel-dots"><span></span><span></span><span></span>&nbsp;deploy-gate.st</span>
         <span><span class="hud-ok">&#10003; VERIFIED</span> &middot; <a href="/playground#example=verified-deploy" style="color:#7dd3fc">Run live &rarr;</a></span>
       </div>
-      <pre class="panel-code"><span class="tok-cmt">// Permissions are explicit. Budgets cannot be escalated.</span>
-<span class="tok-kw">use</span> fs, sh
-<span class="tok-kw">policy</span> ci = budget(fuel: <span class="tok-num">50000</span>, time: <span class="tok-num">30s</span>), caps(fs: <span class="tok-str">"ro"</span>)
+      <pre class="panel-code">${highlightStateScript(`// Permissions are explicit. Budgets cannot be escalated.
+use fs, sh
+policy ci = budget(fuel: 50000, time: 30s), caps(fs: "ro")
 
-<span class="tok-kw">var</span> approved = <span class="tok-num">false</span>
-<span class="tok-kw">view</span> canShip: bool = approved
+var approved = false
+view canShip: bool = approved
 
-<span class="tok-cmt">// Proven BEFORE a single line runs in production:</span>
-<span class="tok-st">invariant</span> !(inState(deploying) &amp;&amp; !canShip)
-<span class="tok-st">eventually</span> inState(live) || inState(aborted) || inState(timedOut)
+// Proven BEFORE a single line runs in production:
+invariant !(inState(deploying) && !canShip)
+eventually inState(live) || inState(aborted) || inState(timedOut)
 
-<span class="tok-kw">state</span> review {
-  <span class="tok-kw">on</span> approve { approved = <span class="tok-num">true</span> } <span class="tok-op">-&gt;</span> deploying
-  <span class="tok-kw">on</span> reject                      <span class="tok-op">-&gt;</span> aborted
-  <span class="tok-kw">after</span> <span class="tok-num">24h</span>                      <span class="tok-op">-&gt;</span> timedOut
+state review {
+  on approve { approved = true } -> deploying
+  on reject                      -> aborted
+  after 24h                      -> timedOut
 }
 
-<span class="tok-kw">state</span> deploying {
-  <span class="tok-kw">entry</span> {
-    <span class="tok-kw">transact</span> {
-      <span class="tok-kw">unwind</span> { sh.run(<span class="tok-str">"rollback-release"</span>) }
-      res = <span class="tok-kw">try</span> sh.run(<span class="tok-str">"deploy-prod"</span>)
-      <span class="tok-kw">if</span> res.ok { <span class="tok-op">-&gt;</span> live } <span class="tok-kw">else</span> { <span class="tok-op">-&gt;</span> aborted }
+state deploying {
+  entry {
+    transact {
+      unwind { sh.run("rollback-release") }
+      res = try sh.run("deploy-prod")
+      if res.ok { -> live } else { -> aborted }
     }
   }
-}</pre>
+}`)}</pre>
       <div class="panel-hud">
         <span><span class="hud-ok">PROOF: PASS</span> (all states checked)</span>
         <span><span class="hud-info">.WASM: 4.8 KB</span></span>
@@ -650,7 +661,10 @@ const playgroundHtml = pageShell({
   <div class="pg-main">
     <div class="pg-editor-pane">
       <div id="pg-desc" class="pg-example-desc">Loading StateScript compiler in your browser&hellip;</div>
-      <textarea id="pg-editor" class="pg-editor" spellcheck="false" aria-label="StateScript code editor"></textarea>
+      <div class="pg-editor-wrap">
+        <pre id="pg-editor-hl" class="pg-editor-hl" aria-hidden="true"></pre>
+        <textarea id="pg-editor" class="pg-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="StateScript code editor"></textarea>
+      </div>
     </div>
 
     <div class="pg-out-pane">
@@ -675,8 +689,12 @@ const playgroundHtml = pageShell({
       <div class="pg-tab-panel" data-panel="diagram">
         <div class="pg-section-hdr">Live Statechart (Active State Highlighted)</div>
         <div id="out-diagram" class="pg-diagram-box"></div>
-        <div class="pg-section-hdr">Generated Mermaid Diagram</div>
-        <pre id="out-mermaid" class="pg-console"></pre>
+        <div class="pg-section-hdr">Generated Mermaid Diagram (Rendered)</div>
+        <div id="out-mermaid-svg" class="pg-diagram-box" style="margin-bottom:0.65rem"></div>
+        <details>
+          <summary style="cursor:pointer;color:var(--panel-muted);font-family:var(--font-mono);font-size:0.75rem;margin-bottom:0.35rem">Mermaid source</summary>
+          <pre id="out-mermaid" class="pg-console"></pre>
+        </details>
       </div>
 
       <div class="pg-tab-panel" data-panel="snapshot">
@@ -795,7 +813,7 @@ const statsHtml = pageShell({
         <div class="section-eyebrow">Dogfooded Production Telemetry</div>
         <h1 class="section-title" style="margin-bottom:0.4rem">Live StateScript Server Stats</h1>
         <p class="section-lead" style="margin:0">
-          Real-time metrics streamed from <code>/api/stats</code> by the verified StateScript HTTP/2 + HTTP/1.1 WebAssembly server (<code>website/server.st</code>) serving this exact page.
+          Real-time metrics streamed from <a href="/api/stats"><code>/api/stats</code></a> by the verified StateScript HTTP/2 + HTTP/1.1 WebAssembly server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>website/lib/http2.st</code></a>) serving this exact page.
         </p>
       </div>
       <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;padding-top:0.5rem">
@@ -888,8 +906,8 @@ const statsHtml = pageShell({
             </tbody>
           </table>
         </div>
-        <div style="margin-top:0.85rem;display:flex;justify-content:space-between;align-items:center;font-size:0.82rem;color:var(--ink-soft)">
-          <span>Raw JSON endpoint: <a href="/api/stats"><code>/api/stats</code></a></span>
+        <div style="margin-top:0.85rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;font-size:0.82rem;color:var(--ink-soft)">
+          <span>Raw JSON: <a href="/api/stats"><code>/api/stats</code></a> &middot; Source: <a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.st</code></a> &middot; <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>website/lib/http2.st</code></a></span>
           <span id="st-updated-at">—</span>
         </div>
       </div>

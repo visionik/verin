@@ -1,4 +1,5 @@
 // Client-side searchable Documentation Portal backed by /docs-data.json
+// Includes lazy Mermaid v11 SVG diagram rendering with automatic Light/Dark theme re-rendering.
 (async function () {
   const navEl = document.getElementById("docs-nav");
   const contentEl = document.getElementById("docs-content");
@@ -14,6 +15,54 @@
   for (const d of docs) {
     if (!groups.has(d.group)) groups.set(d.group, []);
     groups.get(d.group).push(d);
+  }
+
+  let mermaidPromise = null;
+  let mermaidCounter = 0;
+
+  function loadMermaid() {
+    if (!mermaidPromise) {
+      mermaidPromise = import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs")
+        .then((mod) => mod.default || mod)
+        .catch(() => null);
+    }
+    return mermaidPromise;
+  }
+
+  async function renderMermaids() {
+    const nodes = Array.from(contentEl.querySelectorAll(".mermaid[data-mermaid]"));
+    if (nodes.length === 0) return;
+
+    const mermaid = await loadMermaid();
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+
+    if (!mermaid) {
+      // Offline / CDN-blocked fallback: display clean code block instead of broken text
+      for (const node of nodes) {
+        const src = node.getAttribute("data-mermaid") || "";
+        node.innerHTML = `<pre class="mermaid-src-fallback"><code>${esc(src)}</code></pre>`;
+      }
+      return;
+    }
+
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "loose",
+      theme: isDark ? "dark" : "neutral",
+      fontFamily: "ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif",
+    });
+
+    for (const node of nodes) {
+      const src = node.getAttribute("data-mermaid") || "";
+      if (!src.trim()) continue;
+      try {
+        const id = `ss-mmd-${++mermaidCounter}`;
+        const { svg } = await mermaid.render(id, src);
+        node.innerHTML = svg;
+      } catch {
+        node.innerHTML = `<pre class="mermaid-src-fallback"><code>${esc(src)}</code></pre>`;
+      }
+    }
   }
 
   function renderNav(filter = "") {
@@ -49,11 +98,11 @@
     contentEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
         <span class="pill">${esc(doc.group)}</span>
-        <span style="font-family:var(--font-mono);font-size:0.78rem;color:var(--ink-soft)">docs/${esc(doc.file)}</span>
+        <a href="https://github.com/visionik/statescript/blob/main/docs/${esc(doc.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem;color:var(--ink-soft)">docs/${esc(doc.file)} ↗</a>
       </div>
       ${doc.html}
     `;
-    // Add "Try in Playground" buttons on StateScript code blocks
+    // Add "Open in Playground →" buttons on StateScript code blocks
     contentEl.querySelectorAll("pre code").forEach((codeEl) => {
       const cls = codeEl.className || "";
       const txt = codeEl.textContent || "";
@@ -71,6 +120,7 @@
         pre.parentElement?.insertBefore(bar, pre);
       }
     });
+    renderMermaids();
   }
 
   if (searchEl) {
@@ -84,6 +134,7 @@
       renderDoc();
     }
   });
+  window.addEventListener("ss-theme-change", () => renderMermaids());
 
   renderNav();
   renderDoc();

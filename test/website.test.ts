@@ -27,6 +27,7 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     "docs-data.json",
     "assets/styles.css",
     "assets/site.js",
+    "assets/highlight.js",
     "assets/playground.js",
     "assets/docs.js",
     "assets/corpus.js",
@@ -66,6 +67,16 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
   assert.ok(corpus.libraries.length >= 208, `expected >= 208 corpus libraries, got ${corpus.libraries.length}`);
   const docs = JSON.parse(readFileSync(resolve(DIST_DIR, "docs-data.json"), "utf8"));
   assert.ok(docs.docs.length >= 10, `expected >= 10 compiled docs, got ${docs.docs.length}`);
+  const introDoc = docs.docs.find((d: any) => d.id === "intro");
+  assert.ok(introDoc, "expected intro doc");
+  assert.match(introDoc.html, /class="mermaid" data-mermaid=/, "expected mermaid blocks wrapped for live rendering");
+  assert.match(introDoc.html, /class="tok-st"/, "expected build-time StateScript syntax highlighting in docs");
+
+  // Verify website/server.st links to GitHub source on landing & stats pages
+  const indexHtml = readFileSync(resolve(DIST_DIR, "index.html"), "utf8");
+  const statsHtml = readFileSync(resolve(DIST_DIR, "stats.html"), "utf8");
+  assert.match(indexHtml, /https:\/\/github\.com\/visionik\/statescript\/blob\/main\/website\/server\.st/);
+  assert.match(statsHtml, /https:\/\/github\.com\/visionik\/statescript\/blob\/main\/website\/server\.st/);
 
   // Import the built browser-entry.js (using browser shims!) and run a real compile + verify + session + formal export!
   const browserEntry = await import(pathToFileURL(resolve(DIST_DIR, "engine/browser-entry.js")).href);

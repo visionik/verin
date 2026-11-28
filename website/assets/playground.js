@@ -8,6 +8,7 @@ import {
   formalExportsInBrowser,
   formatStateScript,
 } from "/engine/browser-entry.js";
+import { highlightStateScript } from "/assets/highlight.js";
 
 const EXAMPLES = [
   {
@@ -316,6 +317,7 @@ return { decoded: res, rejected_fragmented_ping: bad }`,
 // DOM refs
 const selEl = document.getElementById("pg-example");
 const editorEl = document.getElementById("pg-editor");
+const editorHlEl = document.getElementById("pg-editor-hl");
 const descEl = document.getElementById("pg-desc");
 const runBtn = document.getElementById("pg-run");
 const fmtBtn = document.getElementById("pg-fmt");
@@ -337,6 +339,7 @@ const outError = document.getElementById("out-error");
 const outEvents = document.getElementById("out-events");
 const outViews = document.getElementById("out-views");
 const outDiagram = document.getElementById("out-diagram");
+const outMermaidSvg = document.getElementById("out-mermaid-svg");
 const outMermaid = document.getElementById("out-mermaid");
 const outSnapshot = document.getElementById("out-snapshot");
 const outProof = document.getElementById("out-proof");
@@ -349,6 +352,59 @@ let curExample = EXAMPLES[0];
 let curCompiled = null;
 let curSession = null;
 let totalFuel = 0;
+let pgMermaidPromise = null;
+let pgMermaidSeq = 0;
+let lastMermaidSrc = "";
+
+function syncEditorHighlight() {
+  if (!editorHlEl || !editorEl) return;
+  const val = editorEl.value || "";
+  // Trailing space after final newline keeps <pre> scroll height aligned with <textarea>
+  editorHlEl.innerHTML = highlightStateScript(val) + (val.endsWith("\n") ? " " : "");
+  editorHlEl.scrollTop = editorEl.scrollTop;
+  editorHlEl.scrollLeft = editorEl.scrollLeft;
+}
+
+if (editorEl) {
+  editorEl.addEventListener("input", syncEditorHighlight);
+  editorEl.addEventListener("scroll", () => {
+    if (!editorHlEl) return;
+    editorHlEl.scrollTop = editorEl.scrollTop;
+    editorHlEl.scrollLeft = editorEl.scrollLeft;
+  });
+}
+
+async function renderPgMermaid(mermaidSrc) {
+  if (!outMermaidSvg) return;
+  const src = String(mermaidSrc || "").trim();
+  if (src === lastMermaidSrc) return;
+  lastMermaidSrc = src;
+  if (!src) {
+    outMermaidSvg.innerHTML = `<div style="color:#64748b;font-family:var(--font-mono);font-size:0.8rem">No Mermaid diagram for this snippet.</div>`;
+    return;
+  }
+  if (!pgMermaidPromise) {
+    pgMermaidPromise = import("https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs")
+      .then((mod) => {
+        const m = mod.default || mod;
+        m.initialize({ startOnLoad: false, securityLevel: "loose", theme: "dark" });
+        return m;
+      })
+      .catch(() => null);
+  }
+  const m = await pgMermaidPromise;
+  if (!m) {
+    outMermaidSvg.innerHTML = `<pre class="pg-console">${esc(src)}</pre>`;
+    return;
+  }
+  try {
+    const id = `pg-mmd-${++pgMermaidSeq}`;
+    const { svg } = await m.render(id, src);
+    outMermaidSvg.innerHTML = svg;
+  } catch {
+    outMermaidSvg.innerHTML = `<pre class="pg-console">${esc(src)}</pre>`;
+  }
+}
 
 // Populate examples
 for (const ex of EXAMPLES) {
@@ -371,6 +427,7 @@ function loadExample(ex) {
   curExample = ex;
   selEl.value = ex.id;
   editorEl.value = ex.source;
+  syncEditorHighlight();
   descEl.textContent = ex.desc;
   compileAndRun();
 }
@@ -557,6 +614,7 @@ function updateLiveUI() {
   // Diagram + Snapshot
   outDiagram.innerHTML = renderSvgDiagram(curCompiled.graph, snap.state);
   outMermaid.textContent = curCompiled.mermaid;
+  renderPgMermaid(curCompiled.mermaid);
   outSnapshot.textContent = JSON.stringify(snap, null, 2);
 }
 
@@ -690,6 +748,7 @@ verifyBtn.addEventListener("click", () => runVerify(false));
 fmtBtn.addEventListener("click", () => {
   try {
     editorEl.value = formatStateScript(editorEl.value);
+    syncEditorHighlight();
     compileAndRun();
   } catch (err) {
     setError(err.message);
@@ -736,6 +795,7 @@ if (hash.startsWith("#code=")) {
     const decoded = decodeURIComponent(escape(atob(decodeURIComponent(hash.slice(6)))));
     curExample = null;
     editorEl.value = decoded;
+    syncEditorHighlight();
     descEl.textContent = "Loaded shared snippet from URL — compiled 100% locally in your browser.";
     compileAndRun();
   } catch {

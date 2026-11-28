@@ -24,6 +24,7 @@
         root.setAttribute("data-theme", next);
         localStorage.setItem("ss-theme", next);
         updateThemeBtn();
+        window.dispatchEvent(new CustomEvent("ss-theme-change", { detail: next }));
       });
     }
 

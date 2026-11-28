@@ -133,7 +133,12 @@
       setText("st-verify-inv", `${fmtNum(v.invariants)} invariant(s) verified`);
       setText("st-policy", sb.policy || 'caps(fs: "ro")');
       setText("st-wasm-sha", (b.wasmSha256 || "").slice(0, 16) || "—");
-      setText("st-sloc-split", `server.st: ${b.serverSloc || 0} · http2.st: ${b.http2Sloc || 0}`);
+      const slocEl = $("st-sloc-split");
+      if (slocEl) {
+        slocEl.innerHTML =
+          `<a href="https://github.com/visionik/statescript/blob/main/website/server.st" target="_blank" rel="noopener">server.st</a>: ${b.serverSloc || 0} &middot; ` +
+          `<a href="https://github.com/visionik/statescript/blob/main/website/lib/http2.st" target="_blank" rel="noopener">http2.st</a>: ${b.http2Sloc || 0}`;
+      }
       setText("st-frames", (b.frames || []).join(", ") || "—");
       setText("st-mem-rss", fmtBytes(r.rssBytes));
       setText("st-mem-heap", fmtBytes(r.heapUsedBytes));
