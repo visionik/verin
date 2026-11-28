@@ -1,6 +1,6 @@
 # StateScript for Protocol Implementations
 
-Protocols—network wire protocols (HTTP, WebSocket, MQTT, Redis RESP, SSH, QUIC, Raft), agent/RPC protocols (MCP, LSP, JSON-RPC, SSE), and business/financial protocols (OAuth2, Sagas, escrow)—are state machines with strict framing, timeouts, and unexpected-message rules.
+Protocols, including network wire protocols (HTTP, WebSocket, MQTT, Redis RESP, SSH, QUIC, Raft), agent/RPC protocols (MCP, LSP, JSON-RPC, SSE), and business/financial protocols (OAuth2, Sagas, escrow), are state machines with strict framing, timeouts, and unexpected-message rules.
 
 StateScript makes protocols first-class so you can write a protocol **once**, verify it with deterministic simulation testing, and embed the exact same ~30 KB `.wasm` module in Rust, Go, Python, TypeScript, and browsers.
 
@@ -26,8 +26,8 @@ frame Packet {
 
 ### C. Unified Streaming `grammar` (`abnf` + `ebnf`)
 Text wire formats and structured log/CLI formats share one internal linear-time Parser IR (zero ReDoS, explicit `max_bytes` bounds) with two clean frontends:
-- **`: abnf` (RFC 5234)** — copy-paste directly from IETF RFCs (`ALPHA`, `DIGIT`, `CRLF`, `SP`, `VCHAR`, `%x00-FF`).
-- **`: ebnf` (PEG-style)** — human-friendly syntax (`|`, `+`, `*`, `?`, `[a-z0-9]`) for custom logs, configs, and DSLs.
+- **`: abnf` (RFC 5234)**: copy-paste directly from IETF RFCs (`ALPHA`, `DIGIT`, `CRLF`, `SP`, `VCHAR`, `%x00-FF`).
+- **`: ebnf` (PEG-style)**: human-friendly syntax (`|`, `+`, `*`, `?`, `[a-z0-9]`) for custom logs, configs, and DSLs.
 
 ```js
 grammar HttpLine : abnf { max_bytes: 8kb } <<<abnf

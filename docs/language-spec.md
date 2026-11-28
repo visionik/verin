@@ -3,13 +3,13 @@
 > **v0.5 High-Performance Systems Primitives (Shipped):** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for full details and measured benchmarks across the 208-library corpus.
 
 ## 1. Design Principles
-1. **Great for agents** — minimal syntax, strong Python/JS/Shell priors, explicit `return` vs. silent host-held bindings.
-2. **Context-reducing data ops** — unified `|` structured pipelines with `.` implicit subject.
-3. **Human-readable** — brace-delimited (resilient in JSON payloads), newline-separated statements, no `ctx.` noise.
-4. **Native shell ergonomics** — argv-safe `` $`...` `` command literals, `pipefail` by default, scoped `cd` and `with env`, and first-class `pty`.
-5. **WASM-native determinism** — explicit `use` capabilities, static effect checking, zero ambient I/O/clock/RNG.
-6. **Durable pause/resume** — scoped durable bindings + tiny serializable snapshots + `migrate` upgrades.
-7. **First-class statecharts & protocols** — every StateScript file is an outer machine.
+1. **Great for agents**: minimal syntax, strong Python/JS/Shell priors, explicit `return` vs. silent host-held bindings.
+2. **Context-reducing data ops**: unified `|` structured pipelines with `.` implicit subject.
+3. **Human-readable**: brace-delimited (resilient in JSON payloads), newline-separated statements, no `ctx.` noise.
+4. **Native shell ergonomics**: argv-safe `` $`...` `` command literals, `pipefail` by default, scoped `cd` and `with env`, and first-class `pty`.
+5. **WASM-native determinism**: explicit `use` capabilities, static effect checking, zero ambient I/O/clock/RNG.
+6. **Durable pause/resume**: scoped durable bindings + tiny serializable snapshots + `migrate` upgrades.
+7. **First-class statecharts & protocols**: every StateScript file is an outer machine.
 
 ---
 
@@ -24,8 +24,8 @@
 - Scalar primitive types: `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64` (`int`), `u64`, `f32`, `f64` (`float`). Lossless widening is automatic; narrowing/sign-changes are explicit (`u8(x)`, `i32(x)`, `u32(x)`).
 
 ### Nominal `enum`, `struct`, `var` Parameters & Contiguous Typed Arrays (v0.5)
-- **`enum Name: u8 { A, B, C }`** — 1-byte discriminant, exhaustive `match` lowering to O(1) LLVM `switch i32`, Lean 4 `inductive`, TLA+ finite set, and Z3 `declare-datatypes`.
-- **`struct Name { field: Type [= default], ... }`** — packed LLVM `%Struct` / WASM linear-memory layout with zero-hash-table fixed-offset reads, shorthand construction (`Token { kind, start, end }`), functional update (`tok with { end: i }`), `match` destructuring, compile-time field validation, and automatic JSON serialization at `view`/CLI/`json.encode()` boundaries.
+- **`enum Name: u8 { A, B, C }`**: 1-byte discriminant, exhaustive `match` lowering to O(1) LLVM `switch i32`, Lean 4 `inductive`, TLA+ finite set, and Z3 `declare-datatypes`.
+- **`struct Name { field: Type [= default], ... }`**: packed LLVM `%Struct` / WASM linear-memory layout with zero-hash-table fixed-offset reads, shorthand construction (`Token { kind, start, end }`), functional update (`tok with { end: i }`), `match` destructuring, compile-time field validation, and automatic JSON serialization at `view`/CLI/`json.encode()` boundaries.
 - **Step-local mutability & `var` parameters:** Fresh locals inside `fn`/`view`/`on` are mutable in-place (`a[i] = v`, `a.push(v)`, `a.swap(i, j)`) with no `mut` keyword. Function parameters and durable `var`s are read-only by default; mark a parameter `var` (`fn heapPush(var h: i32[], v: i32)`) to mutate the caller's collection in-place.
 - **Contiguous typed arrays & `soa`:** `i32[n]`, `i32[n; fill]`, `i32[](cap: 64)`, `u8[]`/`bytes`, `f64[]`, `Struct[]`, and columnar `soa Struct[]`. Supports in-place `a[i] = v`, `.push()`, `.pop()`, `.swap(i, j)`, `.fill()`, `.extend()`, zero-copy slicing `a[lo..hi]`, and safe `a.get(i)` (`T?`).
 
@@ -104,9 +104,9 @@ match msg {
 - `takeWhile(pred)` and `find(pred)` work lazily over pull-based streams (stopping immediately and closing underlying file descriptors on match/stop) as well as lists and ranges.
 
 ### Durable Loop Sugar: `repeat` (Block & State-Level, with Backoff & Anti-Storm Jitter)
-For `while`-style polling, retries, reconnects, cursor pagination, and agent loops, `repeat` works in **two forms** — both desugaring into ordinary durable states:
+For `while`-style polling, retries, reconnects, cursor pagination, and agent loops, `repeat` works in **two forms**: both desugaring into ordinary durable states:
 
-1. **Block form (`repeat { ... }`) — works anywhere (Level-1 scripts and inside `state` blocks):**
+1. **Block form (`repeat { ... }`); works anywhere (Level-1 scripts and inside `state` blocks):**
    ```js
    use sh, pty
 
@@ -130,7 +130,7 @@ For `while`-style polling, retries, reconnects, cursor pagination, and agent loo
    ```
    Variables referenced across a `repeat { ... }` boundary (`url`, `res`, `cursor`) are automatically promoted to durable snapshot variables so crashes/restarts mid-retry resume cleanly.
 
-2. **State-level form (`repeat[(args)] ...`) — re-enters the enclosing `state`:**
+2. **State-level form (`repeat[(args)] ...`); re-enters the enclosing `state`:**
    ```js
    state connecting {
      on connected -> ready
@@ -147,14 +147,14 @@ For `while`-style polling, retries, reconnects, cursor pagination, and agent loo
    }
    ```
 
-- **Pure statechart desugaring:** Both forms desugar at check time into standard durable states, a durable counter `var` (automatically reset when exiting), and an optional synthesized `after` wait state—so every iteration checkpoints durably, appears in Mermaid diagrams, and is verifiable by `statescript verify` / Lean 4 / TLA+.
+- **Pure statechart desugaring:** Both forms desugar at check time into standard durable states, a durable counter `var` (automatically reset when exiting), and an optional synthesized `after` wait state, so every iteration checkpoints durably, appears in Mermaid diagrams, and is verifiable by `statescript verify` / Lean 4 / TLA+.
 - **Every trailing clause is optional & order-independent:** `until <expr>`, `after <dur>`, `backoff <n>[x]`, `cap <dur>`, `jitter <pct>% | <dur>`, `max <expr>`, and `else { ... }` / `else -> state` / `-> state` (`backoff`, `cap`, and `jitter` require `after`).
 - **Anti-storm `jitter` (`jitter 20%` or `jitter 500ms`):** Applies hash-derived symmetric jitter in `[-span, +span]` around the (capped) backoff delay. In production, jitter derives from each machine run's unique `traceId` + `transitionSeq` so thousands of reconnecting clients spread out automatically; in tests and `statescript sim`, passing a `seed` makes jitter 100% deterministic and reproducible.
 
 ### Bounded Loops: `for`, `repeat until cond limit N`, & `Cursor` (No Unbounded `while`)
 StateScript intentionally omits unbounded `while` / `loop` constructs so every handler terminates provably:
 1. **Guaranteed handler termination (Lean 4 & `verify`):** Every state handler (`entry`, `exit`, `on`) is a total function guaranteed to finish in finite steps, keeping 1:1 Lean 4 (`--emit-lean`) exports clean without `partial` annotations or termination proofs.
-2. **Statically bounded algorithmic loops (`repeat until cond limit N`):** Non-monotonic algorithms (KMP, DNS pointer jumps, A* heaps, binary search, lexers) use `repeat until cond limit N { ... }` with `break` and `continue` — provably terminating in $\le N$ steps with zero dummy counter variable.
+2. **Statically bounded algorithmic loops (`repeat until cond limit N`):** Non-monotonic algorithms (KMP, DNS pointer jumps, A* heaps, binary search, lexers) use `repeat until cond limit N { ... }` with `break` and `continue`: provably terminating in $\le N$ steps with zero dummy counter variable.
 3. **Zero-copy forward scanner (`Cursor(input)`):** Compiles to a `(ptr, end)` pair in LLVM & WASM linear memory with `.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`, `.skip.until(b)`, `.eat(pat)`, and `.take.until(b)`.
 4. **Durability & streaming:** Long-running polling/retries use durable `repeat { ... } until cond after ... max N` state transitions, and unbounded I/O uses pull-based streams (`fs.read.stream(...) | lines | takeWhile(...)` / `| find(...)`).
 5. **Fused lazy pipelines:** `s.lines()`, `s.split(sep)`, `s.chars()` and `xs | where(...) | map(...) | take(n) | sum()` / `count()` fuse into a single zero-allocation loop.
@@ -170,21 +170,21 @@ Every StateScript file compiles to a state machine:
 - **Level 3 (Composable machines & protocols):** Named `machine Name(...) { ... }` and `protocol Name { ... }` blocks can be invoked as supervised child machines via `invoke`.
 
 ### Scoped Durable State (No `ctx.`)
-- **`input name: Type [= default]`** — durable, immutable machine startup parameter.
-- **`var name = expr`** at machine or state level — durable state serialized in snapshots while that scope is active; automatically dropped when leaving that state's scope (`exit`).
-- **`sealed var name = expr`** — encrypted at rest in snapshots and redacted from logs/receipts.
-- **`state name(param: Type)`** — typed state-local durable payload (prevents nullable global fields).
-- **Block-local bindings (`x = expr`)** inside handlers/blocks — ephemeral WASM locals.
+- **`input name: Type [= default]`**: durable, immutable machine startup parameter.
+- **`var name = expr`** at machine or state level; durable state serialized in snapshots while that scope is active; automatically dropped when leaving that state's scope (`exit`).
+- **`sealed var name = expr`**: encrypted at rest in snapshots and redacted from logs/receipts.
+- **`state name(param: Type)`**: typed state-local durable payload (prevents nullable global fields).
+- **Block-local bindings (`x = expr`)** inside handlers/blocks; ephemeral WASM locals.
 
 ### Transitions, Supervision & Upgrades
-- `-> target(args)` — exits active inner states (`exit` inner-to-outer), commits the snapshot, and enters `target` (`entry` outer-to-inner).
-- `on event(params) [when guard] [require policy] [action] -> target` — event-driven transition (states with `on`/`after` handlers pause automatically and yield a durable snapshot).
-- `after <duration>` — durable one-shot timer (auto-cancelled on `exit`).
-- `every <duration> { ... }` — periodic timer (auto-cancelled on `exit`).
-- `postpone` — stashes an incoming event to replay automatically upon entering the next state.
-- `parallel state name { region a { ... } region b { ... } }` — concurrent orthogonal regions with automatic cascading cancellation.
-- `invoke alias = Child(args) [with { caps }] [restart { strategy, max, within }]` — OCap-attenuated supervised child machine with Erlang/OTP restart policies.
-- `migrate from vN { ... }` — hot code upgrade transform for paused snapshots.
+- `-> target(args)`: exits active inner states (`exit` inner-to-outer), commits the snapshot, and enters `target` (`entry` outer-to-inner).
+- `on event(params) [when guard] [require policy] [action] -> target`: event-driven transition (states with `on`/`after` handlers pause automatically and yield a durable snapshot).
+- `after <duration>`: durable one-shot timer (auto-cancelled on `exit`).
+- `every <duration> { ... }`: periodic timer (auto-cancelled on `exit`).
+- `postpone`: stashes an incoming event to replay automatically upon entering the next state.
+- `parallel state name { region a { ... } region b { ... } }`: concurrent orthogonal regions with automatic cascading cancellation.
+- `invoke alias = Child(args) [with { caps }] [restart { strategy, max, within }]`: OCap-attenuated supervised child machine with Erlang/OTP restart policies.
+- `migrate from vN { ... }`: hot code upgrade transform for paused snapshots.
 
 ---
 
@@ -193,7 +193,7 @@ Every StateScript file compiles to a state machine:
 - **`?` operator:** Propagates errors to the enclosing `transact` (triggering rollback) or state `on error(e)` handler.
 - **`transact { ... }`:** Commits filesystem/state mutations on normal exit; rolls back on `rollback` or unhandled `?` error.
 - **`sandbox { ... }`:** Isolated copy-on-write execution; **discards by default** unless `commit` is explicitly executed.
-- **`defer { ... }` / `unwind { ... }` (alias `errdefer`):** Scope-exit cleanup (`defer` runs unconditionally like `finally`; `unwind` runs only on error, `rollback`, or uncommitted `sandbox` discard—enables concise Saga compensation for external APIs).
+- **`defer { ... }` / `unwind { ... }` (alias `errdefer`):** Scope-exit cleanup (`defer` runs unconditionally like `finally`; `unwind` runs only on error, `rollback`, or uncommitted `sandbox` discard, enables concise Saga compensation for external APIs).
 - **`within { time, fuel, calls, cost } { ... }`:** Hard host-enforced resource and cost budgets.
 - **`secret name = host.secret("KEY")`:** Opaque, non-inspectable credential handle.
 - **`grammar Name : abnf|ebnf [{ max_bytes }] <<<...>>>`:** Unified comptime streaming parser supporting both RFC 5234 ABNF and PEG-style EBNF.

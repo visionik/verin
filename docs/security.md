@@ -1,6 +1,6 @@
 # Security, Sandboxing & Governance
 
-StateScript treats security as a **language + WASM boundary + durable record** problem—combining strict WebAssembly capability isolation with tamper-evident governance primitives inspired by `deftai/duran`.
+StateScript treats security as a **language + WASM boundary + durable record** problem, combining strict WebAssembly capability isolation with tamper-evident governance primitives inspired by `deftai/duran`.
 
 ---
 
@@ -31,7 +31,7 @@ Because capabilities, static `` $`cmd` `` binaries, and write effects are known 
   "writes": true
 }
 ```
-Hosts verify the manifest (and optional module signature) **before instantiation**—if an updated module suddenly requests `web` or `sh`, execution fails closed before a single instruction runs.
+Hosts verify the manifest (and optional module signature) **before instantiation**, if an updated module suddenly requests `web` or `sh`, execution fails closed before a single instruction runs.
 
 ### Control-Plane Immutability
 Following Duran's principle (**"agents build *on* it, not *into* it"**), the StateScript host runtime, policy files, journals, and snapshot stores are always outside agent-writable `fs` roots. Unlike post-hoc git diff hooks that detect forbidden writes *after* they happen, StateScript enforces write boundaries **before** disk mutation via WASM capabilities and `transact`/`sandbox` CoW overlays.
@@ -66,7 +66,7 @@ Every accepted transition **and every refused move** is recorded before acting i
 - Periodic **external anchors** (stored in git commits, signed checkpoints, or external logs) catch tail truncation, whole-stream rewrites, and cross-stream reordering.
 
 ### Signed, Anti-Rollback Snapshots & `sealed` Fields
-- Snapshots are authenticated with HMAC/Ed25519 over `(wasm_hash, run_id, transition_seq, snapshot_bytes)` with strictly monotonic `transition_seq`—preventing state-skipping (e.g., forging `state deploying`) and rollback replay attacks.
+- Snapshots are authenticated with HMAC/Ed25519 over `(wasm_hash, run_id, transition_seq, snapshot_bytes)` with strictly monotonic `transition_seq`, preventing state-skipping (e.g., forging `state deploying`) and rollback replay attacks.
 - **`sealed var`:** Encrypted at rest inside persisted snapshots and automatically redacted from transition audit logs and agent receipts.
 
 ### Automatic Effect Idempotency Keys
@@ -90,20 +90,20 @@ state review(sha: str) {
   } -> deploying(sha)
 }
 ```
-- **Content-bound approvals:** Signatures bind to the exact artifact/commit hash—any subsequent edit automatically invalidates prior sign-offs.
+- **Content-bound approvals:** Signatures bind to the exact artifact/commit hash, any subsequent edit automatically invalidates prior sign-offs.
 - **Separation of duties:** The author/agent who produced the change cannot approve it unless policy explicitly permits self-approval.
 
 ### Actionable Refusals ("A 'No' Is Never a Dead End")
 When an event or tool call is refused (illegal state transition, missing sign-off, or policy denial):
 1. The refusal is **appended to the journal** for auditability.
-2. The caller receives a structured explanation containing **why** it was refused and **which moves or approvals are currently allowed**—allowing agents to recover cleanly instead of looping blindly.
+2. The caller receives a structured explanation containing **why** it was refused and **which moves or approvals are currently allowed**, allowing agents to recover cleanly instead of looping blindly.
 
 ### Rule Strength Gradation (`off | watch | advise | block`)
 Every security, taint, and governance policy rule supports four enforcement levels:
-- **`off`** — disabled
-- **`watch`** — log/meter silently in telemetry
-- **`advise`** — warn the agent/caller without blocking
-- **`block`** — hard fail closed
+- **`off`**: disabled
+- **`watch`**: log/meter silently in telemetry
+- **`advise`**: warn the agent/caller without blocking
+- **`block`**: hard fail closed
 
 This lets teams adopt strict policies incrementally without breaking existing workflows.
 
@@ -117,6 +117,6 @@ Shared resources (stories, worktrees, deploy locks) use a standard `Reserve` sta
 
 ## 5. Resource, Cost & Protocol Hardening
 
-- **Hard WASM `within` budgets:** Deterministically enforced instruction fuel, wall-clock timeout, call counts, and LLM/API cost ceilings—firing `on budget_exceeded(kind)` cleanly instead of hanging or overspending.
+- **Hard WASM `within` budgets:** Deterministically enforced instruction fuel, wall-clock timeout, call counts, and LLM/API cost ceilings, firing `on budget_exceeded(kind)` cleanly instead of hanging or overspending.
 - **Bounded protocol decoding:** Every `frame` and `abnf` parser enforces explicit `max_bytes`, nesting depth limits, and linear-time ($O(n)$) execution (zero ReDoS, Slowloris, or memory-bomb vectors).
 - **Constant-time `crypto` capability:** Built-in `crypto.eq` for MAC/token verification and CSPRNG via `use crypto` (swappable for a deterministic seeded mock under `statescript sim`).

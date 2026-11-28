@@ -6,19 +6,19 @@ StateScript's System Library combines **BODE + Go ergonomics** on the surface wi
 
 ## 1. Naming & Ergonomics Rules
 
-1. **`camelCase` by default** — all multi-word identifiers use `camelCase` (`maxBytes`, `distinctFrom`, `dropOldest`, `hmacSha256`, `waitFor`, `inState`).
-2. **Uniform dot-modifier hierarchy** — execution modes attach uniformly to operations across every module (never `readStream`, `writeStream`, or `readBatch`):
-   - `<cap>.<op>(...)` — eager single call (`fs.read`, `web.get`, `sql.query`, `llm.ask`)
-   - `<cap>.<op>.stream(...)` — pull-based zero-copy stream (`Source<T>` for reads, `Sink<T>` for writes)
-   - `<cap>.<op>.batch(...)` — concurrent fan-out returning `{ ok, failed }`
-   - `<cap>.<op>.tap(...)` — pass-through streaming side-tap (e.g., `crypto.sha256.tap()`)
-3. **One canonical way to do each thing** — flat, boring, memorable namespaces (`fs`, `git`, `web`, `sql`, `pty`, `crypto`, `flags`, `telemetry`, `llm`).
-4. **No `async`/`await` coloring** — capability calls read sequentially (`res = web.get(url)?`); concurrency is expressed via `.batch`, `par(...)`, `.stream`, and `flow`.
-5. **Strict Pure vs. Capability split** — Tier 1 pure modules require zero `use`; Tier 2 capabilities require explicit `use <cap>`, appear in the `.wasm` manifest, and are attenuable (`with { ... }`) and mockable in `statescript test`.
+1. **`camelCase` by default**: all multi-word identifiers use `camelCase` (`maxBytes`, `distinctFrom`, `dropOldest`, `hmacSha256`, `waitFor`, `inState`).
+2. **Uniform dot-modifier hierarchy**: execution modes attach uniformly to operations across every module (never `readStream`, `writeStream`, or `readBatch`):
+   - `<cap>.<op>(...)`: eager single call (`fs.read`, `web.get`, `sql.query`, `llm.ask`)
+   - `<cap>.<op>.stream(...)`: pull-based zero-copy stream (`Source<T>` for reads, `Sink<T>` for writes)
+   - `<cap>.<op>.batch(...)`: concurrent fan-out returning `{ ok, failed }`
+   - `<cap>.<op>.tap(...)`: pass-through streaming side-tap (e.g., `crypto.sha256.tap()`)
+3. **One canonical way to do each thing**: flat, boring, memorable namespaces (`fs`, `git`, `web`, `sql`, `pty`, `crypto`, `flags`, `telemetry`, `llm`).
+4. **No `async`/`await` coloring**: capability calls read sequentially (`res = web.get(url)?`); concurrency is expressed via `.batch`, `par(...)`, `.stream`, and `flow`.
+5. **Strict Pure vs. Capability split**: Tier 1 pure modules require zero `use`; Tier 2 capabilities require explicit `use <cap>`, appear in the `.wasm` manifest, and are attenuable (`with { ... }`) and mockable in `statescript test`.
 
 ---
 
-## 2. Tier 1 — Pure Core *(No `use` required · 100% deterministic in WASM)*
+## 2. Tier 1: Pure Core *(No `use` required · 100% deterministic in WASM)*
 
 | Module | Core Surface | Notes |
 | :--- | :--- | :--- |
@@ -38,7 +38,7 @@ StateScript's System Library combines **BODE + Go ergonomics** on the surface wi
 
 ---
 
-## 3. Tier 2 — Capabilities *(Explicit `use <cap>` · Dual-Host: Local & Edge)*
+## 3. Tier 2: Capabilities *(Explicit `use <cap>` · Dual-Host: Local & Edge)*
 
 Grouped into 4 clean kits so any host (CLI, Node/Bun, Wasmtime, Cloudflare Worker, browser) only implements what a `.wasm` module actually requests.
 
@@ -55,7 +55,7 @@ Grouped into 4 clean kits so any host (CLI, Node/Bun, Wasmtime, Cloudflare Worke
 | :--- | :--- | :--- | :--- |
 | **`web`** | `get`, `post`, `put`, `delete`, `request`, `fetch` *(SSRF-safe, `secret` auth sink)* | `fetch` + DNS/redirect guard | Edge `fetch` + allowlist |
 | **`kv`** | `get`, `set`, `del`, `list`, `cas` *(compare-and-swap)* | SQLite WAL | Cloudflare KV / Durable Objects |
-| **`sql`** | `query`, `exec`, `transact` *(parameterized only — zero SQL injection)* | `node:sqlite` / Postgres | Cloudflare D1 / Turso / Postgres |
+| **`sql`** | `query`, `exec`, `transact` *(parameterized only; zero SQL injection)* | `node:sqlite` / Postgres | Cloudflare D1 / Turso / Postgres |
 
 ### C. Determinism & Crypto Kit *(virtualizable in `test` and `sim`)*
 | Module | Operations | Production | `test` / `sim` |
@@ -79,7 +79,7 @@ Grouped into 4 clean kits so any host (CLI, Node/Bun, Wasmtime, Cloudflare Worke
 Inspired by **Tokio** (`Framed`, `Bytes` zero-copy slices, cancellation), **Go** (tiny `Reader`/`Writer` composability), **Web Streams / Deno** (pull-based backpressure), and **Linux `splice`**:
 
 ### Zero-Copy Host Splicing
-`Source<T>` and `Sink<T>` are opaque host-backed handles. When chaining host streams with `|`, **zero bytes enter WASM linear memory**—the host splices descriptors directly at native C/Rust speed while WASM governs capabilities, budgets, and cancellation:
+`Source<T>` and `Sink<T>` are opaque host-backed handles. When chaining host streams with `|`, **zero bytes enter WASM linear memory**, the host splices descriptors directly at native C/Rust speed while WASM governs capabilities, budgets, and cancellation:
 
 ```js
 use fs, web, stream, crypto
@@ -162,7 +162,7 @@ Because custom streams compile to the **exact same `machine` `init`/`step` WASM 
 
 ## 6. Interop: JS/TS, Other WASM, MCP, OpenAPI & GraphQL
 
-All external integrations lower into **one shared Typed Capability IR**—meaning zero special cases in WASM codegen, automatic OTel spans, automatic idempotency keys, manifest tracking, taint enforcement, and 1-line test mocking:
+All external integrations lower into **one shared Typed Capability IR**, meaning zero special cases in WASM codegen, automatic OTel spans, automatic idempotency keys, manifest tracking, taint enforcement, and 1-line test mocking:
 
 ### A. JS / TS & npm Libraries (`extern capability`)
 ```js
@@ -180,7 +180,7 @@ use wasm "pkg:accretive/stats@0.1.0" as stats
 ```
 Imported `.wasm` modules receive zero ambient OS/network authority unless explicitly attenuated via `with { ... }`.
 
-### C. Schema-Driven APIs (`mcp`, `openapi`, `graphql`) — Content-Hash Pinned!
+### C. Schema-Driven APIs (`mcp`, `openapi`, `graphql`): Content-Hash Pinned!
 ```js
 use mcp     "github" as gh
 use openapi "./specs/stripe.json" as stripe
@@ -188,7 +188,7 @@ use graphql "./specs/github.graphql" as ghGql
 ```
 - **OpenAPI 3.x:** `GET`/`HEAD` → `read`; `POST`/`PUT`/`PATCH`/`DELETE` → `write`; `servers[0].url` pins SSRF allowlists; `securitySchemes` bind to opaque `secret` handles.
 - **GraphQL:** `query` → `read`; `mutation` → `write`; `subscription` → native `flow` output port; inline `<<<gql ... gql>>>` queries are validated against the schema **at compile time**.
-- **Content-hash pinning (`statescript.lock`):** Remote schemas are pinned by **SHA-256 of exact bytes** via `statescript lock` and verified on every compile—preventing silent breaking changes, supply-chain `servers` URL hijacking, and upstream prompt-injection drift.
+- **Content-hash pinning (`statescript.lock`):** Remote schemas are pinned by **SHA-256 of exact bytes** via `statescript lock` and verified on every compile, preventing silent breaking changes, supply-chain `servers` URL hijacking, and upstream prompt-injection drift.
 
 ### Boundary Safety Invariant
-Across every interop boundary (JS/TS, WASM, MCP, OpenAPI, GraphQL), only **serializable values** and **opaque host handles** (`Text`, `Blob`, `Secret`, `Source`, `Sink`) cross—never live JS class instances, prototypes, or raw callbacks.
+Across every interop boundary (JS/TS, WASM, MCP, OpenAPI, GraphQL), only **serializable values** and **opaque host handles** (`Text`, `Blob`, `Secret`, `Source`, `Sink`) cross, never live JS class instances, prototypes, or raw callbacks.

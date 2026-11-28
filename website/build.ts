@@ -504,17 +504,17 @@ ${(opts.scripts ?? []).map((s) => s.replace(/(src="\/assets\/[^"]+\.js)(")/g, `$
 </html>`;
 }
 
-// 6. Generate `index.html` — Outcome-First Real-World Landing Page
+// 6. Generate `index.html` (Outcome-First Real-World Landing Page)
 const indexHtml = pageShell({
-  title: "StateScript — Software AI Agents Can Write, and Humans Can Actually Trust",
-  description: "Durable workflows, strict capability sandboxing, built-in formal verification, and half the code — compiling to tiny WebAssembly and fast native binaries.",
+  title: "StateScript | Software AI Agents Can Write, and Humans Can Actually Trust",
+  description: "Durable workflows, strict capability sandboxing, built-in formal verification, and half the code, compiling to tiny WebAssembly and fast native binaries.",
   active: "home",
   body: `
 <section class="hero">
   <div class="container hero-grid">
     <div>
       <span class="pill pill-ok"><span class="dot"></span>Built for the AI era &middot; Humans &amp; Agents</span>
-      <h1>Software AI agents can write&mdash;and humans can actually trust.</h1>
+      <h1>Software AI agents can write, and humans can actually trust.</h1>
       <p class="hero-sub">
         AI can now generate thousands of lines of glue code in seconds, but reviewing it, sandboxing it,
         and keeping long-running workflows from breaking in production is a nightmare.
@@ -594,7 +594,7 @@ state deploying {
     <p class="section-lead">
       You don&rsquo;t need another syntax for writing for-loops. You need a way to ship reliable automation when
       AI agents are writing code, touching real systems, waiting hours for humans, and burning through context windows.
-      Here is what breaks with general-purpose glue code&mdash;and what StateScript solves out of the box.
+      Here is what breaks with general-purpose glue code, and what StateScript solves out of the box.
     </p>
     <div class="pillars">
       <div class="card">
@@ -610,11 +610,11 @@ state deploying {
 
       <div class="card">
         <div class="card-kicker">02 &middot; Real Durability</div>
-        <h3>Pause for 5 seconds or 5 days&mdash;no replay traps</h3>
+        <h3>Pause for 5 seconds or 5 days, with no replay traps</h3>
         <p>
           Long-running workflows crash, deploy mid-flight, or wait 24 hours for a human click. Instead of replaying
           code from line 1 and exploding on nondeterminism, StateScript pauses into a tiny, inspectable JSON snapshot
-          and resumes right where it stopped&mdash;with <code>transact</code> + <code>unwind</code> automatic rollback on failure.
+          and resumes right where it stopped, with <code>transact</code> + <code>unwind</code> automatic rollback on failure.
         </p>
         <div class="card-proof">Try clicking <strong>&ldquo;Simulate Crash &amp; Restore&rdquo;</strong> live in the Playground.</div>
       </div>
@@ -694,7 +694,7 @@ print(json.dumps(results[:5]))</pre>
           </div>
         </div>
       </div>
-      <div class="compare-note"><strong>Why it matters:</strong> The host enforces <code>caps(fs: "ro")</code> and <code>fuel: 50000</code> at the WASM boundary&mdash;so even a prompt-injected agent literally cannot write files, leak secrets, or infinite-loop.</div>
+      <div class="compare-note"><strong>Why it matters:</strong> The host enforces <code>caps(fs: "ro")</code> and <code>fuel: 50000</code> at the WASM boundary, so even a prompt-injected agent literally cannot write files, leak secrets, or infinite-loop.</div>
     </div>
 
     <div class="compare-pane" data-pane="durability">
@@ -731,7 +731,7 @@ try {
           </div>
         </div>
       </div>
-      <div class="compare-note"><strong>Why it matters:</strong> <code>unwind</code> executes only when a scope fails or rolls back&mdash;keeping cleanup right next to the action it undoes, while <code>transact</code> snapshots and restores durable variables automatically.</div>
+      <div class="compare-note"><strong>Why it matters:</strong> <code>unwind</code> executes only when a scope fails or rolls back, keeping cleanup right next to the action it undoes, while <code>transact</code> snapshots and restores durable variables automatically.</div>
     </div>
 
     <div class="compare-pane" data-pane="protocol">
@@ -814,7 +814,7 @@ writeFileSync(join(DIST, "index.html"), indexHtml, "utf8");
 
 // 7. Generate `playground.html` — Interactive Playground + Live Telemetry HUD
 const playgroundHtml = pageShell({
-  title: "Playground — StateScript",
+  title: "Playground | StateScript",
   description: "Write, compile to WebAssembly, step events, inspect JSON durability snapshots, and formally verify StateScript right in your browser.",
   active: "playground",
   noFooter: true,
@@ -915,7 +915,7 @@ writeFileSync(join(DIST, "playground.html"), playgroundHtml, "utf8");
 
 // 8. Generate `docs.html` — Technical Documentation Portal
 const docsHtml = pageShell({
-  title: "Documentation — StateScript",
+  title: "Documentation | StateScript",
   description: "Complete StateScript language specification, AI agent primer, durability & rollback guide, security sandbox model, and compiler architecture.",
   active: "docs",
   scripts: ['<script src="/assets/docs.js"></script>'],
@@ -937,7 +937,7 @@ writeFileSync(join(DIST, "docs.html"), docsHtml, "utf8");
 
 // 9. Generate `corpus.html` — Interactive 208-Library Corpus Explorer
 const corpusHtml = pageShell({
-  title: `208-Library Corpus & Benchmarks — StateScript`,
+  title: `208-Library Corpus & Benchmarks | StateScript`,
   description: `All ${corpusSummary.count} real permissively-licensed open-source libraries ported to StateScript, with SLOC compression, WASM footprint, and V8 vs LLVM benchmarks.`,
   active: "corpus",
   scripts: ['<script src="/assets/corpus.js"></script>'],
@@ -1035,7 +1035,7 @@ writeFileSync(join(DIST, "corpus.html"), corpusHtml, "utf8");
 
 // 9b. Generate `stats.html` — Live Server Telemetry HUD (served by StateScript itself!)
 const statsHtml = pageShell({
-  title: "Live Server Stats — StateScript",
+  title: "Live Server Stats | StateScript",
   description: "Real-time telemetry from the verified StateScript HTTP/2 + HTTP/1.1 WebAssembly server serving statescript.org: requests served, bytes in/out, .wasm footprint, fuel, latency, and formal proof status.",
   active: "stats",
   scripts: ['<script src="/assets/stats.js"></script>'],

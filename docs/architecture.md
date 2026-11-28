@@ -38,7 +38,7 @@ StateScript is designed to run identically across **local agent harnesses** (rea
 
 ## 2. Universal WASM Execution ABI
 
-Every StateScript file—whether a 1-line script, a multi-day durable workflow, or a Sans-I/O wire protocol—compiles to the **same** WASM export surface:
+Every StateScript file (whether a 1-line script, a multi-day durable workflow, or a Sans-I/O wire protocol) compiles to the **same** WASM export surface:
 
 ```wit
 interface workflow {
@@ -54,10 +54,10 @@ Traditional replay engines (Temporal, Inngest, Cloudflare Workflows) replay an e
 StateScript splits durability cleanly into two tiers:
 1. **Across states (Coarse Snapshots):** Every `-> target(args)` transition commits a tiny (~200-byte), human-readable JSON/CBOR snapshot containing the active state path, typed state args, active scoped `var`s, and pending `after`/`every` timers. Pausing returns `{ waiting, snapshot }` and frees the WASM instance immediately.
 2. **Inside an active state (Micro-Journal):** Host calls (`fs`, `git`, `web`, `sh`, `pty`, `llm`) executed within a state body are journaled under `(transition_seq, call_idx)` with automatic deterministic idempotency keys and truncated atomically when the next `->` transition commits.
-3. **Hot upgrades (`migrate`):** Upgrading a deployed `.wasm` while thousands of workflows are paused runs the optional `migrate from vN` block over each snapshot cleanly—no replay drift.
+3. **Hot upgrades (`migrate`):** Upgrading a deployed `.wasm` while thousands of workflows are paused runs the optional `migrate from vN` block over each snapshot cleanly, no replay drift.
 
 ### BEAM-Style Preemptive Fairness via WASM Fuel
-Just as Erlang's BEAM VM preempts actors after ~4,000 reductions so no single process starves the scheduler, StateScript hosts meter WASM instruction fuel per step—multiplexing thousands of concurrent statecharts and protocols fairly on a single host thread.
+Just as Erlang's BEAM VM preempts actors after ~4,000 reductions so no single process starves the scheduler, StateScript hosts meter WASM instruction fuel per step, multiplexing thousands of concurrent statecharts and protocols fairly on a single host thread.
 
 ---
 
@@ -68,7 +68,7 @@ Heavy values (`Text`, `Table`, `Blob`, `CmdResult`) stay on the host behind comp
 - **Context reduction:** 50 MB of logs can be globbed, grepped, sorted, and aggregated at native host speed while only the final 10-row `return` payload enters an agent's context window.
 - **Zero-copy `texts` inputs:** Agent tool calls can pass large file contents out-of-band in `texts: Record<string, string>`, bound directly as host handles with zero JSON double-escaping or WASM copy overhead.
 - **Provenance / Taint tracking:** Handles carry lightweight provenance tags (`trusted` vs. `untrusted(source)`) propagated automatically through pipe verbs. Policies block untrusted values from flowing into `$` command names, `fs.write` paths, or outbound `web.post` URLs unless narrowed via `validate(...)`.
-- **Opaque `secret` handles:** Credentials (`secret tok = host.secret("GITHUB_TOKEN")`) cannot be printed, returned, logged, written to disk, or serialized—only passed to policy-authorized capability sinks.
+- **Opaque `secret` handles:** Credentials (`secret tok = host.secret("GITHUB_TOKEN")`) cannot be printed, returned, logged, written to disk, or serialized, only passed to policy-authorized capability sinks.
 
 ---
 
@@ -129,7 +129,7 @@ source.st
 ```
 
 ### Planned Milestones
-- **v0.1 (Spike) — Core Language & Reference IR Interpreter:** lexer (`<<<tag ... tag>>>`, `` $`...` ``), parser, checker, scoped durable `input`/`var`, `state`/`->`/`on`/`after`, pipe verbs, `pty.write`, and reference IR interpreter as test oracle.
-- **v0.2 — Direct WASM Backend & WIT Host:** direct WASM emitter (`br_table` state dispatch + opaque handle ABI), Node/Bun and Wasmtime hosts, generated `.d.ts` bindings.
-- **v0.3 — Durability, Sandboxing & Governance:** `transact`, `sandbox`, `errdefer`, `within` fuel/cost budgets, `secret` handles, provenance/taint policies, hash-chained journal + Duran-style `require` authority, SQLite WAL + Durable Object adapters.
-- **v0.4 — Protocols, Grammars & Simulation:** binary `frame` codecs, shared Parser IR with `abnf` + `ebnf` frontends, `postpone`, `every`, `invariant`, and `statescript sim` deterministic simulation tester.
+- **v0.1 (Spike); Core Language & Reference IR Interpreter:** lexer (`<<<tag ... tag>>>`, `` $`...` ``), parser, checker, scoped durable `input`/`var`, `state`/`->`/`on`/`after`, pipe verbs, `pty.write`, and reference IR interpreter as test oracle.
+- **v0.2; Direct WASM Backend & WIT Host:** direct WASM emitter (`br_table` state dispatch + opaque handle ABI), Node/Bun and Wasmtime hosts, generated `.d.ts` bindings.
+- **v0.3; Durability, Sandboxing & Governance:** `transact`, `sandbox`, `errdefer`, `within` fuel/cost budgets, `secret` handles, provenance/taint policies, hash-chained journal + Duran-style `require` authority, SQLite WAL + Durable Object adapters.
+- **v0.4; Protocols, Grammars & Simulation:** binary `frame` codecs, shared Parser IR with `abnf` + `ebnf` frontends, `postpone`, `every`, `invariant`, and `statescript sim` deterministic simulation tester.

@@ -84,8 +84,8 @@ machine Stripe : Gateway { has Cancellable; view ok: bool = true; state ready { 
 ```
 
 ## Top 5 Gotchas
-1. No `while` — use `repeat { ...; until cond; retry(...) }` or `for i in 0..n`.
+1. No `while`: use `repeat { ...; until cond; retry(...) }` or `for i in 0..n`.
 2. Declare `use` on line 1 for every capability.
 3. Types use `:`, NEVER `->` (`fn add(a: int, b: int): int = a + b`).
-4. No implicit `"str" + int` — use `str(n)` or `"${n}"`.
-5. `view`s are pure read-only — mutate state only in `on` handlers.
+4. No implicit `"str" + int`: use `str(n)` or `"${n}"`.
+5. `view`s are pure read-only; mutate state only in `on` handlers.

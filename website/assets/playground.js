@@ -15,9 +15,9 @@ const EXAMPLES = [
     id: "ai-audit",
     title: "1. AI Agent Read-Only Audit Pipeline (policy + under + |)",
     ogSloc: 68,
-    desc: "Runs live over an in-browser virtual repo under strict `caps(fs: \"ro\")` and a 50,000-fuel budget. Try changing `fs.read` to `fs.write` — the sandbox blocks it!",
+    desc: "Runs live over an in-browser virtual repo under strict `caps(fs: \"ro\")` and a 50,000-fuel budget. Try changing `fs.read` to `fs.write`: the sandbox blocks it!",
     source: `/// AI Agent Code-Mode: read-only repo audit with monotonic policy budget.
-/// Bulk file text stays INSIDE the WASM sandbox — only compact JSON returns to the LLM!
+/// Bulk file text stays INSIDE the WASM sandbox; only compact JSON returns to the LLM!
 use fs
 
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
@@ -147,10 +147,10 @@ test "adds items, applies discount, and checks out" {
   },
   {
     id: "gobreaker",
-    title: "4. Circuit Breaker (sony/gobreaker port — -57% SLOC)",
+    title: "4. Circuit Breaker (sony/gobreaker port, -57% SLOC)",
     ogSloc: 266,
     desc: "Real corpus port of sony/gobreaker (266 -> 114 SLOC, 6.5 KB .wasm). Click `fail` 3 times to trip the breaker open, then advance virtual clock +30s to probe half-open!",
-    source: `/// Real corpus port of sony/gobreaker (MIT) — 266 Go SLOC -> compact verified statechart!
+    source: `/// Real corpus port of sony/gobreaker (MIT): 266 Go SLOC -> compact verified statechart!
 use pty
 
 input max_failures: int = 3
@@ -450,7 +450,7 @@ function setError(msg) {
 function renderSvgDiagram(graph, activeState) {
   const states = graph.states;
   if (!states || states.length === 0) {
-    return `<div style="color:#64748b;font-family:var(--font-mono);font-size:0.82rem">Pure script / pipeline (single-step execution — no explicit multi-state graph).</div>`;
+    return `<div style="color:#64748b;font-family:var(--font-mono);font-size:0.82rem">Pure script / pipeline (single-step execution, no explicit multi-state graph).</div>`;
   }
   const colW = 190;
   const rowH = 115;
@@ -796,7 +796,7 @@ if (hash.startsWith("#code=")) {
     curExample = null;
     editorEl.value = decoded;
     syncEditorHighlight();
-    descEl.textContent = "Loaded shared snippet from URL — compiled 100% locally in your browser.";
+    descEl.textContent = "Loaded shared snippet from URL (compiled 100% locally in your browser).";
     compileAndRun();
   } catch {
     loadExample(EXAMPLES[0]);
