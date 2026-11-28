@@ -373,6 +373,29 @@ const protocolAfterLines = protocolShowcaseSlugs.map((slug) => {
   return `${name}: ${String(l.st_sloc).padStart(3)} SLOC (${delta}%) &middot; ${wasmKb} KB .wasm &middot; WASM ${wasmX}&times; &middot; LLVM ${llvmX}&times;`;
 }).join("\n");
 
+// Pre-render the 10-library featured corpus table statically into index.html for SEO & JS-off crawlers!
+const FEATURED_LANDING_SLUGS = [
+  "p-limit", "redis-parser", "ws-frame", "dotenv", "quick-lru",
+  "gobreaker", "nats-protocol", "jwt-lite", "glob-match", "base64url-codec",
+];
+const landingCorpusRowsHtml = FEATURED_LANDING_SLUGS
+  .map((s) => bySlug.get(s))
+  .filter(Boolean)
+  .map((l: any) => {
+    const slocPct = Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100);
+    const wasmRatio = l.wasm_fast_us > 0 ? (l.og_us / l.wasm_fast_us) : 0;
+    const speedup = l.llvm_us > 0 ? (l.og_us / l.llvm_us) : 0;
+    return `<tr>
+              <td><a href="/corpus#${encodeURIComponent(l.slug)}"><strong>${escHtml(l.slug)}</strong></a><br><span style="color:var(--ink-soft);font-size:0.78rem">${escHtml(l.upstream_repo)} (${escHtml(l.og_lang)} &middot; ${escHtml(l.license)})</span></td>
+              <td><span class="pill">${escHtml(l.category)}</span></td>
+              <td class="num">${l.og_sloc} &rarr; <strong>${l.st_sloc}</strong> <span class="delta-good">(${slocPct}%)</span></td>
+              <td class="num">${(l.wasm_bytes / 1024).toFixed(1)} KB</td>
+              <td class="num ${wasmRatio >= 1 ? "delta-fast" : ""}">${wasmRatio.toFixed(2)}&times;</td>
+              <td class="num ${speedup >= 1 ? "delta-fast" : ""}">${speedup.toFixed(2)}&times;</td>
+            </tr>`;
+  })
+  .join("\n");
+
 // Compile & verify the exact hero deploy-gate.verin snippet at build time so HUD stats are 100% real!
 const HERO_SNIPPET = `// Explicit capabilities & monotonic budget (baked into the .wasm manifest)
 use fs, sh                                             // Only fs + shell allowed
@@ -884,7 +907,7 @@ transact {
           </tr>
         </thead>
         <tbody id="landing-corpus-body">
-          <tr><td colspan="6" style="color:var(--ink-soft)">Loading live corpus metrics&hellip;</td></tr>
+          ${landingCorpusRowsHtml}
         </tbody>
       </table>
     </div>
@@ -1015,21 +1038,46 @@ const playgroundHtml = pageShell({
 });
 writeFileSync(join(DIST, "playground.html"), playgroundHtml, "utf8");
 
-// 8. Generate `docs.html` — Technical Documentation Portal
+// 8. Generate `docs.html` — Technical Documentation Portal (pre-rendered with static nav & intro for SEO / crawlers!)
+const staticDocsNavHtml = (() => {
+  const groups = new Map<string, typeof docsData>();
+  for (const d of docsData) {
+    if (!groups.has(d.group)) groups.set(d.group, []);
+    groups.get(d.group)!.push(d);
+  }
+  let html = "";
+  for (const [grp, items] of groups.entries()) {
+    html += `<div class="docs-group-title">${escHtml(grp)}</div>`;
+    for (const d of items) {
+      const cls = d.id === "intro" ? "docs-nav-btn active" : "docs-nav-btn";
+      html += `<a class="${cls}" href="#${escHtml(d.id)}" data-doc="${escHtml(d.id)}" style="display:block;text-decoration:none">${escHtml(d.title)}</a>`;
+    }
+  }
+  return html;
+})();
+const defaultDoc = docsData[0];
+const staticDefaultDocHtml = defaultDoc
+  ? `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem">
+        <span class="pill">${escHtml(defaultDoc.group)}</span>
+        <a href="https://github.com/visionik/verin/blob/main/docs/${escHtml(defaultDoc.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem;color:var(--ink-soft)">docs/${escHtml(defaultDoc.file)} ↗</a>
+      </div>
+      ${defaultDoc.html}`
+  : `<p style="color:var(--ink-soft)">Documentation unavailable.</p>`;
+
 const docsHtml = pageShell({
-  title: "Documentation | Verin",
-  description: "Complete Verin language specification, AI agent primer, durability & rollback guide, security sandbox model, and compiler architecture.",
+  title: "Documentation & FAQ | Verin",
+  description: "Complete Verin language specification, FAQ, AI agent primer, durability & rollback guide, security sandbox model, and compiler architecture.",
   active: "docs",
   scripts: ['<script src="/assets/docs.js"></script>'],
   body: `
 <div class="container docs-layout">
   <aside class="docs-sidebar" aria-label="Documentation Navigation">
     <input id="docs-search" class="docs-search" type="search" placeholder="Search docs..." aria-label="Search documentation" />
-    <div id="docs-nav"></div>
+    <div id="docs-nav">${staticDocsNavHtml}</div>
   </aside>
   <main>
     <article id="docs-content" class="docs-article">
-      <p style="color:var(--ink-soft)">Loading documentation&hellip;</p>
+      ${staticDefaultDocHtml}
     </article>
   </main>
 </div>
@@ -1176,6 +1224,7 @@ const statsHtml = pageShell({
           <div id="st-bar-h1" class="kpi-bar-seg-b" style="width:50%"></div>
         </div>
         <div id="st-reqs-split" class="kpi-sub">HTTP/2: — · HTTP/1.1: —</div>
+        <div class="kpi-sub" style="font-size:0.72rem;color:var(--ink-soft)">Cloudflare edge serves H2/H3 to browsers and proxies H1.1 to origin; server supports native h2c + H1.1.</div>
       </div>
 
       <div class="kpi-card">
@@ -1311,6 +1360,7 @@ const statsHtml = pageShell({
         <div id="st-verify-badge" class="kpi-val kpi-val-sm" style="color:var(--ok)">—</div>
         <div id="st-verify-states" class="kpi-sub">—</div>
         <div id="st-verify-inv" class="kpi-sub">—</div>
+        <div class="kpi-sub" style="font-size:0.72rem;color:var(--ink-soft)">Top-level protocol lifecycle states; H2/H1 framing runs in pure functions.</div>
       </div>
 
       <div class="kpi-card">
@@ -1353,7 +1403,16 @@ writeFileSync(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0e131b"/><text x="16" y="21" text-anchor="middle" font-family="monospace" font-size="14" font-weight="700" fill="#34d399">vn</text></svg>`,
   "utf8",
 );
-writeFileSync(join(DIST, "robots.txt"), "User-agent: *\nAllow: /\n", "utf8");
+writeFileSync(join(DIST, "robots.txt"), "User-agent: *\nAllow: /\nSitemap: https://verin-lang.org/sitemap.xml\n", "utf8");
+writeFileSync(
+  join(DIST, "sitemap.xml"),
+  `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+    ["/", "/playground", "/docs", "/corpus", "/stats"]
+      .map((p) => `  <url><loc>https://verin-lang.org${p}</loc></url>`)
+      .join("\n") +
+    `\n</urlset>\n`,
+  "utf8",
+);
 
 console.log(
   `Built verin-lang.org static site -> ${DIST}\n` +

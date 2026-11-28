@@ -1,21 +1,23 @@
 # Frequently Asked Questions (FAQ)
 
-Plain-English answers to the most common engineering questions about Verin, its architecture, and its honest tradeoffs.
+Plain-English, evidence-backed answers to the questions engineers, skeptics, and technical leaders ask most often about Verin.
 
 ---
 
-## Is Verin object-oriented?
+## Questions from Engineers & Skeptics
+
+### Is Verin object-oriented?
 
 If "object-oriented" means Java/C++ class inheritance hierarchies (`class Dog extends Animal`), then **no**. Verin intentionally omits class inheritance and mutable public fields.
 
-If "object-oriented" means the original idea coined by **Alan Kay** (creator of Smalltalk), then **yes, closely**:
+If "object-oriented" means the original definition coined by **Alan Kay** (creator of Smalltalk), then **yes, closely**:
 
 > "OOP to me means only messaging, local retention and protection and hiding of state-process, and extreme late-binding of all things."
 > (Alan Kay, email to Stefan Ram, July 23, 2003)
 
-In Verin, every `machine` is a self-contained stateful actor modeled on those core ideas:
+In Verin, every `machine` is a self-contained stateful actor built around those core ideas:
 
-- **Local retention, protection, and hiding of state-process:** A machine's durable `var` fields are strictly private and cannot be mutated from outside. Callers can inspect derived state only through pure, read-only `view` queries (`view total: int = ...`), which the compiler statically prevents from mutating state.
+- **Local retention, protection, and hiding of state-process:** A machine's durable `var` fields are strictly private and cannot be mutated from outside. Callers inspect derived state only through pure, read-only `view` queries (`view total: int = ...`), which the compiler statically prevents from mutating state.
 - **Messaging:** All interaction crosses explicit message boundaries via `accepts`, `on event(args)`, `emits`, and `flow` wiring (`feeds`, `exchanges`, `informs`). Because every machine has an explicit statechart lifecycle, illegal messages for the current state are automatically refused without writing a manual "State Design Pattern".
 - **Reuse and polymorphism without fragile inheritance:** Instead of `extends`, Verin composes behavior using hierarchical sub-machines (`run Child(...)`), compile-time `trait` composition (`has Cancellable, Auditable`), and behavioral `contract` interfaces (`machine Stripe : PaymentGateway`).
 
@@ -44,86 +46,130 @@ machine Cart {
 
 ---
 
-## Why build another programming language?
+### How can AI agents write a brand-new language that wasn't in their pretraining?
 
-Most teams building long-running automation or AI-agent tooling end up gluing together five separate systems: a scripting language, a workflow/replay engine, a container or VM sandbox, a systems language for hot paths, and ad-hoc tests or specs for safety.
+This is the single most important practical challenge for any new language aimed at AI workflows. Frontier LLMs have seen billions of tokens of TypeScript and Python and almost zero Verin during pretraining.
 
-Verin tests whether a single small language can cover those concerns coherently:
-1. **Explicit capabilities and monotonic budgets** checked at the `.wasm` boundary before execution.
-2. **Statechart durability** via small JSON snapshots instead of call-stack replay.
-3. **Built-in model checking** (`verifyWasm`) plus 1:1 Lean 4, TLA+, and Z3 exports.
-4. **Dual compilation** from one source file to tiny sandboxed `.wasm` modules or standalone LLVM Native binaries.
-
----
-
-## How does Verin's durability differ from replay engines like Temporal?
-
-Replay-based workflow engines persist a log of past activity results and re-execute your function from line 1 every time the workflow wakes up. That works well, but it means any change to control flow in a live workflow can trigger non-determinism errors unless guarded by explicit versioning branches.
-
-Verin models durable processes as explicit statecharts. All persistent state lives in declared `var` slots rather than an implicit call stack. Pausing simply serializes the current state name, active timers, and `var` values into a small JSON snapshot. Resuming restores that snapshot directly without replaying prior steps, `migrate from vN` handles explicit schema upgrades between versions, and `transact` + `unwind` roll back local state and external side effects on failure.
+Verin approaches the cold-start problem with three concrete mechanisms:
+1. **A compact, single-prompt primer (`verin skill` / `docs/AGENT_PRIMER.md`):** The core language is intentionally small and regular so the entire syntax, capability model, and canonical patterns fit in under 1,500 tokens of context.
+2. **A tight compiler and verifier feedback loop:** `verin` compiles in milliseconds, prints source-caret `CompileError` diagnostics with fix hints, enforces static type and capability checks, and returns shortest counterexample traces from `verifyWasm` when an invariant fails. Agents can self-correct deterministically before a human ever reviews the diff.
+3. **Honest status on LLM evals:** We have not yet published a formal `pass@1` benchmark comparing off-the-shelf frontier models writing Verin (with `SKILL.md`) vs TypeScript on identical tasks. Building and publishing an open, reproducible agent-coding eval is a top priority so teams can measure cold-start accuracy directly rather than taking it on faith.
 
 ---
 
-## Why is Verin WASM slower than V8 on many benchmarks while LLVM Native is faster?
+### Are the 208-port SLOC and speed numbers really apples-to-apples?
 
-Every benchmark in our 208-library corpus (`corpus/benchmarks.sqlite`, covering 196 JavaScript, 11 TypeScript, and 1 Go library) measures **both** targets fairly against the original implementation:
+Skeptics rightly ask whether porting 208 libraries dropped edge cases, error messages, or ecosystem shims. Here is the transparent breakdown of how the corpus (`corpus/benchmarks.sqlite`) was built:
 
-- **Verin WASM (`i64` Fast):** Faster than upstream on **12 / 208** libraries (up to **2.96x** on `css-specificity`), with a median of **0.19x** vs upstream. Calling a sandboxed `.wasm` module repeatedly from Node.js pays JS-to-WASM value marshaling overhead on every call plus deterministic fuel metering inside the sandbox.
-- **Verin LLVM Native (Full-LTO):** Faster than upstream on **147 / 208** libraries, with a median of **1.53x** (geometric mean **1.58x**, up to **49.71x** on `p-limit`). Native binaries run straight on the CPU with no JS bridge and no garbage-collector pauses.
-
-The two targets exist for different jobs: use **`.wasm`** (avg **7.7 KB**, zero C toolchain) when you want portable sandboxing in browsers, edge hosts, or AI-agent runners; use **LLVM Native** (avg **47.4 KB**) when you want standalone executables, C/Python/Go/Rust FFI libraries, or high-throughput server workloads.
-
----
-
-## Does `verifyWasm` prove my program has zero bugs?
-
-No single tool proves arbitrary software completely bug-free, and it is important to be precise about what `verifyWasm` does and does not check:
-
-- **What `verifyWasm` checks:** It runs breadth-first state-space exploration directly on the compiled `.wasm` binary, checking declared `invariant` and `ensure` conditions, deadlocks, and `eventually` liveness properties across reachable states and timers. When it finishes exploring the entire graph it reports `exhaustive: true`; when a statechart has an unbounded counter or large branching factor it stops at the configured state/depth limit and reports `exhaustive: false` (bounded check). On any violation, it returns the shortest counterexample trace.
-- **What external provers check:** For unbounded mathematical proofs over arbitrary integer ranges or distributed interleavings, Verin exports the same source file to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2** so you can discharge proofs with dedicated theorem provers and SMT solvers.
-- **What remains outside formal models:** Bugs in the host runtime, external network services, or properties you did not write an `invariant` or `eventually` rule for.
+- **Scope:** Each port targets the core algorithm, parser, state machine, or protocol logic of a permissively licensed library (196 JavaScript, 11 TypeScript, 1 Go). It does not port npm packaging boilerplate, CommonJS/ESM dual-build wrappers, CLI wrappers, or legacy Node/browser polyfills, which accounts for part of the `-54.8%` SLOC reduction alongside Verin's more compact syntax (`|`, `match`, `state`, `frame`).
+- **Parity & provenance:** Every port is parity-tested against upstream behavior and edge cases. On the [208-Port Corpus](/corpus) page, 157 libraries include the vendored upstream source files side by side with the `.verin` port, and 51 show the extracted reference benchmark harness alongside a direct link to the upstream repository so anyone can inspect line by line what is and is not included.
+- **Both targets reported fairly:** We show both **WASM (`i64`) vs OG** and **LLVM Native vs OG** on every row so neither target's tradeoffs are hidden.
 
 ---
 
-## How does Verin sandbox AI-agent-generated code?
+### Why is Verin WASM slower than V8 on many benchmarks while LLVM Native is faster?
 
-Rather than relying on prompts to ask an LLM not to run dangerous commands, Verin enforces permissions at the compiler and host boundary:
+Across all 208 libraries in `corpus/benchmarks.sqlite`:
 
-- **Deny by default:** Pure computation requires no capabilities. Accessing files (`use fs`), shell (`use sh`), HTTP (`use web`), or unsafe inline WASM (`use unsafe.wasm`) must be declared at the top of the file and is baked into the `.wasm` binary's capability manifest.
-- **Monotonic `policy` and `under` scopes:** A host or outer scope can restrict `fuel` (compute step cap), `calls`, `time`, and capability modes such as `caps(fs: "ro")`. Nested code can only tighten limits, never widen them.
-- **Built-in safety guardrails:** Loops are statically bounded, `sh` passes interpolated variables as separate argv tokens (avoiding shell injection), `web` blocks private/link-local IP ranges by default (SSRF protection), and `sealed var` secrets are scrubbed from snapshots and OpenTelemetry traces.
+- **Verin WASM (`i64` Fast):** Faster than upstream on **12 / 208** libraries (up to **2.96x** on `css-specificity`), with a median of **0.19x** vs upstream. Repeatedly invoking a sandboxed `.wasm` module from Node.js pays JS-to-WASM value marshaling overhead on every call plus deterministic fuel metering inside the sandbox.
+- **Verin LLVM Native (Full-LTO):** Faster than upstream on **147 / 208** libraries, with a median of **1.53x** (geometric mean **1.58x**, range **0.05x to 49.71x**). Native binaries run straight on the CPU with no JS bridge and no garbage-collector pauses.
+
+The two targets serve different jobs: use **`.wasm`** (avg **7.7 KB**, zero C toolchain) when you want portable sandboxing in browsers, edge hosts, or AI-agent runners; use **LLVM Native** (avg **47.4 KB**) when you want standalone executables, C/Python/Go/Rust FFI libraries, or high-throughput server workloads.
 
 ---
 
-## Does Verin have a garbage collector or a borrow checker?
+### What happens if the process crashes right between an external side effect and saving the snapshot?
 
-Neither. Verin separates data into two lifetime zones:
-- **Step-local data** (locals, packed `struct`s, `Cursor`s, temporary typed arrays) lives on the stack or in a step-local bump arena that resets cleanly when the step finishes, allowing in-place mutation with no GC pauses and no borrow-checker annotations.
-- **Durable statechart data** (`var` slots and durable typed arrays) persists across pauses and uses copy-on-write protection inside `transact` blocks so failed transactions roll back cleanly.
+This is the classic hard problem of all durable execution systems: suppose `chargeCard(orderId)` succeeds at Stripe, and the server loses power 1 millisecond later before the updated JSON snapshot flushes to disk.
+
+No language can make an external HTTP API and a local disk write share a single hardware atomic commit. Here is what Verin does and does not guarantee:
+- **In-flight errors and durable variables:** Inside a `transact { ... }` block, if a step returns an error (`?`), Verin atomically restores all durable `var` mutations (via copy-on-write) and executes registered `unwind` handlers in reverse (LIFO) order.
+- **Crash-before-checkpoint window:** Like Temporal, Restate, and every other durable execution engine, a hard crash between an external API call returning and the host persisting the next snapshot yields **at-least-once execution** on recovery. Every Verin run carries a deterministic `traceId` and monotonically increasing `transitionSeq`, which callers should pass as an **idempotency key** (for example `idempotencyKey: "${traceId}:${seq}"`) to external payment, provisioning, or write APIs so a post-crash retry safely deduplicates.
+
+---
+
+### How does Verin's durability differ from replay engines like Temporal?
+
+Replay-based workflow engines persist an append-only history of past activity results and re-execute your workflow function from line 1 every time it wakes up. That model is battle-tested, but editing control flow in a live workflow can trigger non-determinism errors unless every change is wrapped in explicit history-versioning branches.
+
+Verin avoids call-stack replay by modeling durable workflows as explicit statecharts. All persistent state lives in declared `var` slots rather than an implicit stack frame. Pausing serializes the current state name, active timers, and `var` values into a small, inspectable JSON snapshot. Resuming restores that snapshot directly, and `migrate from vN` defines explicit schema migrations when upgrading in-flight workflows.
+
+---
+
+### What are the real boundaries of `verifyWasm`? (Static vs. runtime guarantees)
+
+Experienced formal-methods engineers know state-space explosion happens quickly once unbounded data (strings, maps, arbitrary integers) enters the picture. Verin separates guarantees into four clear layers:
+
+1. **Compile-time static checks:** Capability declarations (`use`), policy monotonicity (`under` cannot widen limits), static loop bounds, type checks, and pure `view` checks (views cannot mutate `var`s).
+2. **Built-in model checker (`verifyWasm`):** Runs breadth-first exploration directly on the compiled `.wasm` binary over finite statechart states, events, and timers to check `invariant`, `ensure`, deadlocks, and `eventually` liveness. When exploration finishes completely it reports `exhaustive: true`; when a machine has large or unbounded data domains it stops at the configured state/depth cap and reports `exhaustive: false` (bounded check). On any failure it returns the shortest counterexample trace.
+   - *Note on `/api/stats`:* People inspecting this site's live `/api/stats` sometimes notice `website/server.verin` (693 SLOC) reports 3 explored states. That is expected: `verifyWasm` checks the top-level protocol lifecycle states, while HTTP/2 frame decoding and routing live inside pure functions invoked within those states.
+3. **External theorem provers & SMT solvers:** For unbounded mathematical proofs over arbitrary integer ranges or complex concurrency, Verin exports the same source to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2**.
+4. **Runtime-enforced sandbox limits:** `fuel` (compute steps), `calls`, wall-clock `time`, `caps(fs: "ro")`, SSRF IP blocks, and argv-safe shell execution are enforced by the host runtime at the `.wasm` boundary.
+
+---
+
+### Does Verin have a garbage collector or a borrow checker?
+
+Neither. Verin splits values into two lifetime zones:
+- **Step-local data** (locals, packed `struct`s, `Cursor`s, temporary typed arrays) lives on the stack or in a step-local bump arena that resets when a step completes, giving in-place mutation with no GC pauses and no borrow-checker annotations.
+- **Durable statechart data** (`var` slots and durable typed arrays) persists across pauses and uses copy-on-write rollback inside `transact` blocks.
 
 There are no raw pointers or manual `free()` calls in `.verin` code.
 
 ---
 
-## Can Verin replace Python, TypeScript, Go, or Rust for everything?
+### Why does `/api/stats` show HTTP/1.1 traffic when the site says HTTP/2?
 
-No. If you are building a large web frontend, training ML models, or relying on a massive existing package ecosystem, TypeScript, Python, Go, and Rust remain better fits.
+`website/server.verin` implements native RFC 9113 HTTP/2 (`h2c` multiplexed streams, `PING`, chunked `DATA` frames) alongside HTTP/1.1 on the same TCP port, verified directly against Node's native `nghttp2` client in `test/website.test.ts`.
 
-Verin is designed to **slot into** existing stacks where durability, strict sandboxing, protocol state machines, or verifiable agent workflows matter. `verin bindgen` generates typed wrappers for **TypeScript/Node**, **C**, **Python**, **Go**, and **Rust**, so you can keep your existing application and embed verified Verin modules where they help most.
-
----
-
-## What do I need to install to use Verin?
-
-- **Core toolchain (`.verin` to `.wasm`, `verify`, `fmt`, `test`, `doc`, `serve`, `bindgen`):** Only **Node 22+**, with **zero third-party npm runtime dependencies**.
-- **Native binaries (`--target native` / `--target llvm`):** Optional **Clang/LLVM** on your machine.
-- **Trying it out with zero install:** The [Interactive Playground](/playground) runs the real Verin compiler, WebAssembly runtime, BFS model checker, and Lean 4 / TLA+ / Z3 exporters locally in your browser.
+In production on `verin-lang.org`, **Cloudflare Tunnel** terminates external HTTP/2 and HTTP/3 from visitors at the edge and forwards origin requests over HTTP/1.1 by default, which is why the origin counter in [/stats](/stats) records HTTP/1.1 traffic from the tunnel while visitors connect to Cloudflare over HTTP/2 and HTTP/3.
 
 ---
 
-## Is Verin production-ready? What is it running today?
+## Questions from Engineering Leaders & Business Stakeholders
 
-Verin is **pre-1.0** (MIT licensed) and actively evolving. Today it ships with:
-- **136/136 passing test suites** covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, FFI bindgen, verification, and inline WASM SIMD.
-- **208 parity-tested open-source library ports** published with full side-by-side source and 3-way benchmarks on the [208-Port Corpus](/corpus) page.
+### Why consider Verin instead of sticking with TypeScript or Python?
+
+You do not need Verin for CRUD apps, UI frontends, or ML training. TypeScript and Python have massive ecosystems and remain the right default there.
+
+Verin targets a specific, fast-growing pain point: **AI-agent execution, long-running operational workflows, and untrusted or semi-trusted automation.** When teams give LLMs bash or Python, they end up bolting on containers, custom policy wrappers, workflow orchestrators, audit loggers, and brittle prompt guardrails. Verin collapses those operational controls (capability manifests, monotonic budgets, JSON snapshots, rollback, and statechart verification) into one small, auditable artifact.
+
+---
+
+### Can we adopt Verin incrementally without rewriting our stack?
+
+Yes. Verin is built to embed into existing systems rather than replace them. `verin bindgen` generates strongly typed wrappers for **TypeScript/Node**, **C**, **Python**, **Go**, and **Rust**. Teams can isolate a single high-risk workflow (such as a deployment approval gate, billing saga, protocol parser, or read-only AI agent audit tool) in a small `.verin` module and call it from their existing application.
+
+---
+
+### What is the hiring and onboarding cost of introducing a new language?
+
+Traditional new languages carry heavy training overhead because every developer has to author large volumes of idiomatic code from scratch. Verin is designed around a different split: **AI agents author most `.verin` code using the `<1,500`-token `verin skill` primer, while human engineers review, govern, and verify it.**
+
+To keep human review fast even for engineers who have never written Verin before, every module stays compact (over 50% fewer lines across our 208-library corpus), auto-generates Mermaid statechart diagrams and RFC-style wire diagrams (`verin doc`), and embeds a plain-English capability manifest right inside the compiled `.wasm` binary.
+
+---
+
+### How does Verin help with security governance, compliance, and auditing?
+
+- **Pre-execution inspection:** Every compiled `.wasm` binary embeds a readable capability manifest (`verin.manifest`) listing every requested permission (`fs`, `web`, `sh`, `unsafe.wasm`). Hosts deny undeclared capabilities before executing the first instruction.
+- **No silent privilege escalation:** `policy` and `under` scopes are strictly monotonic. A sub-task given `caps(fs: "ro")` and `fuel: 50000` cannot widen permissions back to read-write or extend its compute cap.
+- **Secret hygiene & traceability:** `sealed var` values are automatically scrubbed from snapshots and OpenTelemetry traces, and durable transitions carry deterministic trace metadata for post-incident audits.
+
+---
+
+### What is the license and vendor lock-in risk?
+
+- **License:** MIT (open source, permissive commercial use, no copyleft or per-seat licensing).
+- **Zero third-party runtime dependencies:** The compiler, verifier, formatter, doc generator, and server run on standard Node 22+ with zero npm runtime packages (and optional Clang/LLVM only for standalone native builds).
+- **Open artifacts:** Verin compiles to standard **WebAssembly (`.wasm`)**, standard **LLVM IR / C11**, standard **JSON snapshots**, and standard **Lean 4 / TLA+ / Z3** files. Your state and binaries are never trapped in a proprietary cloud service.
+
+---
+
+### What is Verin's maturity today? Is it ready for production?
+
+Verin is **pre-1.0** and actively evolving, so you should evaluate it accordingly (ideal for internal tooling, sandboxed agent pipelines, protocol prototypes, and isolated workflows before committing mission-critical core systems). Today it ships with:
+- **136/136 passing tests** covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, FFI bindgen, verification, and inline WASM SIMD.
+- **208 parity-tested open-source library ports** with side-by-side source and 3-way benchmarks on the [208-Port Corpus](/corpus) page.
 - **Live dogfooding:** This website (`verin-lang.org`) is served in production by a verified Verin HTTP/2 + HTTP/1.1 WebAssembly server ([website/server.verin](https://github.com/visionik/verin/blob/main/website/server.verin) + [website/lib/http2.verin](https://github.com/visionik/verin/blob/main/website/lib/http2.verin)) running under `caps(fs: "ro")`, with live telemetry at [/stats](/stats).
+- **Zero-install evaluation:** Try compiling, stepping, crashing/restoring, and verifying directly in your browser in the [Interactive Playground](/playground).
