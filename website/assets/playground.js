@@ -14,7 +14,7 @@ const EXAMPLES = [
   {
     id: "ai-audit",
     title: "1. AI Agent Read-Only Audit Pipeline (policy + under + |)",
-    ogSloc: 68,
+    ogSloc: 0,
     desc: "Runs live over an in-browser virtual repo under strict `caps(fs: \"ro\")` and a 50,000-fuel budget. Try changing `fs.read` to `fs.write`: the sandbox blocks it!",
     source: `/// AI Agent Code-Mode: read-only repo audit with monotonic policy budget.
 /// Bulk file text stays INSIDE the WASM sandbox; only compact JSON returns to the LLM!
@@ -33,10 +33,10 @@ return under audit {
   },
   {
     id: "verified-deploy",
-    title: "2. Verified Deploy Gate (invariant + eventually + unwind)",
-    ogSloc: 210,
-    desc: "Exhaustive BFS model checking proves no deploy can EVER happen without approval. Click `approve` / `reject` / `+24h`, or try deleting `approved = true` and clicking Verify Proof!",
-    source: `/// Safety-verified production deploy gate with durable human approval & unwind rollback.
+    title: "2. Verified Deploy Gate (invariant + eventually)",
+    ogSloc: 0,
+    desc: "BFS model checking (verifyWasm) explores all reachable states to check `invariant` and `eventually` rules. Click `approve` / `reject` / `+24h`, or delete `approved = true` and click Verify Proof!",
+    source: `/// Safety-verified production deploy gate with durable human approval.
 use pty
 
 var approved = false
@@ -45,7 +45,7 @@ var rolledBack = false
 view canShip: bool = approved
 view status: str = approved ? "approved" : "awaiting-human"
 
-// Mathematical proof: it is IMPOSSIBLE to enter deploying without approval!
+// Checked by verifyWasm (BFS) and exported to Lean 4 / TLA+ / Z3:
 invariant !(inState(deploying) && !canShip)
 eventually inState(live) || inState(aborted) || inState(timedOut)
 
@@ -96,7 +96,7 @@ test "cannot ship without approval, ships cleanly when approved" {
   {
     id: "cart-views",
     title: "3. Shopping Cart (Live Views + Inline Tests + Virtual Clock)",
-    ogSloc: 145,
+    ogSloc: 0,
     desc: "Interactive statechart with compiled read-only `view`s, `invariant total >= 0`, virtual 24h timeout, and runnable inline tests.",
     source: `/// Stateful cart with live WASM views, safety invariant, and editable inline tests.
 use pty
@@ -147,10 +147,10 @@ test "adds items, applies discount, and checks out" {
   },
   {
     id: "gobreaker",
-    title: "4. Circuit Breaker (sony/gobreaker port, -57% SLOC)",
-    ogSloc: 266,
-    desc: "Real corpus port of sony/gobreaker (266 -> 114 SLOC, 6.5 KB .wasm). Click `fail` 3 times to trip the breaker open, then advance virtual clock +30s to probe half-open!",
-    source: `/// Real corpus port of sony/gobreaker (MIT): 266 Go SLOC -> compact verified statechart!
+    title: "4. Circuit Breaker Demo (inspired by sony/gobreaker)",
+    ogSloc: 0,
+    desc: "Interactive circuit breaker demo (see /corpus#gobreaker for the full 114-SLOC benchmarked port of 266-SLOC sony/gobreaker). Click `fail` 3 times to trip open, then advance virtual clock +30s.",
+    source: `/// Interactive circuit breaker demo (see /corpus#gobreaker for the full 114-SLOC port).
 use pty
 
 input max_failures: int = 3
@@ -213,7 +213,7 @@ test "trips after 3 failures and recovers after 30s probe" {
   {
     id: "transact-unwind",
     title: "5. Transactional Rollback (transact + unwind)",
-    ogSloc: 115,
+    ogSloc: 0,
     desc: "Atomic state rollback with `transact` + `unwind` + `?`: when payment fails, durable variables roll back AND `unwind` hooks run in reverse LIFO order.",
     source: `/// Atomic rollback with transact + unwind (no half-applied mutations on failure).
 use pty
@@ -269,10 +269,10 @@ test "transact rolls back durable state on error" {
   },
   {
     id: "ws-frame",
-    title: "6. WebSocket RFC 6455 Frame Decoder (-80% SLOC)",
-    ogSloc: 522,
-    desc: "Real corpus port of websockets/ws binary frame decoder (522 -> 107 SLOC) with RFC 6455 control-frame safety validation.",
-    source: `/// RFC 6455 WebSocket Binary Frame Decoder (port of websockets/ws, -80% SLOC).
+    title: "6. WebSocket RFC 6455 Frame Decoder Demo",
+    ogSloc: 0,
+    desc: "Compact interactive RFC 6455 binary frame decoder demo (see /corpus#ws-frame for the full 107-SLOC benchmarked port of 522-SLOC websockets/ws).",
+    source: `/// Interactive RFC 6455 WebSocket Frame Decoder demo (see /corpus#ws-frame for full port).
 use pty
 
 fn decode_frame(bytes: list): record {
@@ -707,16 +707,20 @@ function runVerify(quiet = false) {
   try {
     const v = verifyInBrowser(curCompiled);
     if (v.ok) {
+      const modeHdr = v.exhaustive
+        ? "✓ EXHAUSTIVE SAFETY & LIVENESS CHECK PASSED"
+        : "✓ BOUNDED CHECK PASSED (reached state/depth cap; see Lean 4 / TLA+ / Z3 below for unbounded proofs)";
       hudProof.style.color = "";
-      hudProof.textContent = `PASS (${v.statesExplored} st)`;
+      hudProof.textContent = v.exhaustive ? `PASS (${v.statesExplored} st)` : `BOUNDED (${v.statesExplored} st)`;
       hudProof.className = "hud-value hud-ok";
       outProof.textContent =
-        `✓ EXHAUSTIVE SAFETY & LIVENESS PROOF PASSED\n` +
+        `${modeHdr}\n` +
         `  States explored : ${v.statesExplored}\n` +
         `  Edges checked   : ${v.transitionsExplored ?? "—"}\n` +
+        `  Exhaustive      : ${Boolean(v.exhaustive)}\n` +
         `  Invariants      : ${curCompiled.graph.invariants}\n` +
         `  Eventually props: ${curCompiled.graph.eventually}\n` +
-        `  Verification ms : ${v.verifyMs.toFixed(1)} ms (100% client-side in browser)`;
+        `  Verification ms : ${v.verifyMs.toFixed(1)} ms (local in browser)`;
     } else {
       hudProof.textContent = "VIOLATION!";
       hudProof.className = "hud-value";
@@ -777,7 +781,7 @@ dlBtn.addEventListener("click", () => {
   const blob = new Blob([curCompiled.wasm], { type: "application/wasm" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${curExample ? curExample.id : "statescript"}.wasm`;
+  a.download = `${curExample ? curExample.id : "verin"}.wasm`;
   a.click();
 });
 crashBtn.addEventListener("click", () => {

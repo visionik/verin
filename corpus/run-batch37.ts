@@ -91,21 +91,21 @@ try {
     const wasmFastUs = bench(() => f.live.view("escape", sample), 5_000);
     const nat = compileAndBenchNative("escape-string-regexp", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal inp = ss_promote(h, ss_str_lit(h, ${JSON.stringify(sample)}, ${sample.length}));
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_ESCAPE, &inp, 1);
-  assert(ss_val_eq_i32(r0, ss_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_ESCAPE, &inp, 1); }
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal inp = verin_promote(h, verin_str_lit(h, ${JSON.stringify(sample)}, ${sample.length}));
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_ESCAPE, &inp, 1);
+  assert(verin_val_eq_i32(r0, verin_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_ESCAPE, &inp, 1); }
   const int N = 200000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_ESCAPE, &inp, 1)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_ESCAPE, &inp, 1)); }
   double dt = now_ns() - t0;
   assert(sink == N * ${ogOut.length});
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
     const ogM = measureCode(readFileSync(join(OG_DIR, "escape-string-regexp/index.js"), "utf8"));
@@ -144,26 +144,26 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("indent", sample, 4, " ", false), 5_000);
     const nat = compileAndBenchNative("indent-string", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal args[4] = {
-    ss_promote(h, ss_str_lit(h, ${JSON.stringify(sample)}, ${sample.length})),
-    ss_box_f64(4.0),
-    ss_promote(h, ss_str_lit(h, " ", 1)),
-    SS_FALSE
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal args[4] = {
+    verin_promote(h, verin_str_lit(h, ${JSON.stringify(sample)}, ${sample.length})),
+    verin_box_f64(4.0),
+    verin_promote(h, verin_str_lit(h, " ", 1)),
+    VERIN_FALSE
   };
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_INDENT, args, 4);
-  assert(ss_val_eq_i32(r0, ss_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_INDENT, args, 4); }
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_INDENT, args, 4);
+  assert(verin_val_eq_i32(r0, verin_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_INDENT, args, 4); }
   const int N = 200000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_INDENT, args, 4)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_INDENT, args, 4)); }
   double dt = now_ns() - t0;
   assert(sink == N * ${ogOut.length});
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
     const ogM = measureCode(readFileSync(join(OG_DIR, "indent-string/index.js"), "utf8"));
@@ -202,21 +202,21 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("strip", sample), 5_000);
     const nat = compileAndBenchNative("strip-indent", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal inp = ss_promote(h, ss_str_lit(h, ${JSON.stringify(sample)}, ${sample.length}));
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_STRIP, &inp, 1);
-  assert(ss_val_eq_i32(r0, ss_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_STRIP, &inp, 1); }
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal inp = verin_promote(h, verin_str_lit(h, ${JSON.stringify(sample)}, ${sample.length}));
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_STRIP, &inp, 1);
+  assert(verin_val_eq_i32(r0, verin_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_STRIP, &inp, 1); }
   const int N = 200000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_STRIP, &inp, 1)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_STRIP, &inp, 1)); }
   double dt = now_ns() - t0;
   assert(sink == N * ${ogOut.length});
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
     const ogSrc = readFileSync(join(OG_DIR, "strip-indent/index.js"), "utf8") + "\n" + readFileSync(join(OG_DIR, "strip-indent/min-indent.js"), "utf8");
@@ -255,21 +255,21 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("humanize", sample), 5_000);
     const nat = compileAndBenchNative("humanize-url", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal inp = ss_promote(h, ss_str_lit(h, ${JSON.stringify(sample)}, ${sample.length}));
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_HUMANIZE, &inp, 1);
-  assert(ss_val_eq_i32(r0, ss_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_HUMANIZE, &inp, 1); }
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal inp = verin_promote(h, verin_str_lit(h, ${JSON.stringify(sample)}, ${sample.length}));
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_HUMANIZE, &inp, 1);
+  assert(verin_val_eq_i32(r0, verin_str_lit(h, ${JSON.stringify(ogOut)}, ${ogOut.length})) == 1);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_HUMANIZE, &inp, 1); }
   const int N = 200000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_HUMANIZE, &inp, 1)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_HUMANIZE, &inp, 1)); }
   double dt = now_ns() - t0;
   assert(sink == N * ${ogOut.length});
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
     const ogM = measureCode(readFileSync(join(OG_DIR, "humanize-url/index.js"), "utf8") + "\n" + refHumanizeUrl.toString());
@@ -309,26 +309,26 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("parse", sample), 5_000);
     const nat = compileAndBenchNative("parse-ms", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal arg = ss_box_f64(${sample});
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_PARSE, &arg, 1);
-  assert((int)ss_unbox_f64(ss_get_prop_lit(h, r0, "days", 4)) == ${ogOut.days});
-  assert((int)ss_unbox_f64(ss_get_prop_lit(h, r0, "nanoseconds", 11)) == ${ogOut.nanoseconds});
-  SsStruct_DurationParts p0;
-  ss_view_parse(m, ${sample}, &p0);
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal arg = verin_box_f64(${sample});
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_PARSE, &arg, 1);
+  assert((int)verin_unbox_f64(verin_get_prop_lit(h, r0, "days", 4)) == ${ogOut.days});
+  assert((int)verin_unbox_f64(verin_get_prop_lit(h, r0, "nanoseconds", 11)) == ${ogOut.nanoseconds});
+  VerinStruct_DurationParts p0;
+  verin_view_parse(m, ${sample}, &p0);
   assert((int)p0.days == ${ogOut.days} && (int)p0.seconds == ${ogOut.seconds} && (int)p0.nanoseconds == ${ogOut.nanoseconds});
   volatile double v_sample = ${sample};
-  for (int i = 0; i < 2000; i++) { SsStruct_DurationParts p; ss_view_parse(m, v_sample, &p); (void)p; }
+  for (int i = 0; i < 2000; i++) { VerinStruct_DurationParts p; verin_view_parse(m, v_sample, &p); (void)p; }
   const int N = 500000;
   double t0 = now_ns();
   double sink = 0.0;
-  for (int i = 0; i < N; i++) { SsStruct_DurationParts p; ss_view_parse(m, v_sample, &p); sink += p.seconds; }
+  for (int i = 0; i < N; i++) { VerinStruct_DurationParts p; verin_view_parse(m, v_sample, &p); sink += p.seconds; }
   double dt = now_ns() - t0;
   assert(sink == ${ogOut.seconds}.0 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
     const ogM = measureCode(readFileSync(join(OG_DIR, "parse-ms/index.js"), "utf8"));

@@ -231,7 +231,7 @@ export type {
 };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
-  /** WASM runtime target: `"auto"` (default — uses `i64` `statescript_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */
+  /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */
   runtime?: "auto" | "wasm-rt" | "legacy";
 }
 
@@ -240,7 +240,7 @@ const LEGACY_ONLY_CAPS = new Set([
   "telemetry", "flags", "proc", "host", "data",
 ]);
 
-/** Returns true when a checked program can run natively on the zero-clang `i64` `statescript_rt.wasm` runtime. */
+/** Returns true when a checked program can run natively on the zero-clang `i64` `verin_rt.wasm` runtime. */
 export function isWasmRtEligible(checked: CheckedProgram): boolean {
   const prog = checked.program;
   if (prog.flows.length > 0) return false;

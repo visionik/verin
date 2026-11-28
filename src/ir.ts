@@ -11,7 +11,7 @@ export type IrType = "f64" | "i64" | "i1" | "val";
 export interface IrFieldSlot {
   name: string;
   scope: "input" | "root" | "state_var" | "state_arg";
-  /** Byte-stable struct field index in `%MachineState` (after `SsRtHeader` at field 0). */
+  /** Byte-stable struct field index in `%MachineState` (after `VerinRtHeader` at field 0). */
   structFieldIdx: number;
   irType: "f64" | "val";
   sealed: boolean;
@@ -666,7 +666,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
   }
 
   // Build flat `%MachineState` layout:
-  // Field 0 is always `%SsRtHeader`, followed by all durable slots at fixed indices 1..N!
+  // Field 0 is always `%VerinRtHeader`, followed by all durable slots at fixed indices 1..N!
   const fields: IrFieldSlot[] = [];
   const inputFieldByName = new Map<string, IrFieldSlot>();
   const rootFieldByName = new Map<string, IrFieldSlot>();
@@ -816,7 +816,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
 export function formatIrSummary(ir: IrModule): string {
   const lines: string[] = [
     `StateScript Mid-End IR (version=${ir.version}, mode=${ir.mode}, fuel=${ir.fuelMetering})`,
-    `%MachineState fields (${ir.fields.length} durable slots + SsRtHeader):`,
+    `%MachineState fields (${ir.fields.length} durable slots + VerinRtHeader):`,
   ];
   for (const f of ir.fields) {
     lines.push(`  [${f.structFieldIdx}] ${f.scope} ${f.name}: ${f.irType}${f.sealed ? " (sealed)" : ""}`);

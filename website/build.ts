@@ -11,6 +11,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { compile, verifyWasm } from "../src/index.ts";
 import { highlightCode, highlightVerin } from "./assets/highlight.js";
 
 const REPO_BLOB = "https://github.com/visionik/verin/blob/main";
@@ -296,12 +297,13 @@ for (const lib of corpusLibs) {
       wasm_bytes: lib.wasm_bytes,
       native_bytes: lib.native_bytes,
       og_us: lib.og_us,
+      wasm_safe_us: lib.wasm_safe_us,
       wasm_fast_us: lib.wasm_fast_us,
       llvm_us: lib.llvm_us,
       workload: lib.workload,
       bugs_fixed: lib.bugs_fixed,
       notes: lib.notes,
-      st: {
+      verin: {
         path: stRel,
         githubUrl: `${REPO_BLOB}/${stRel}`,
         code: stCode,
@@ -325,8 +327,15 @@ const ccPct = (((totalStCc - totalOgCc) / totalOgCc) * 100).toFixed(1);
 const beatV8 = corpusLibs.filter((r) => r.llvm_us > 0 && r.og_us / r.llvm_us >= 1.0).length;
 const ratios = corpusLibs.filter((r) => r.llvm_us > 0).map((r) => r.og_us / r.llvm_us).sort((a, b) => a - b);
 const medRatio = ratios[Math.floor(ratios.length / 2)].toFixed(2);
+const maxLlvmRatio = ratios[ratios.length - 1].toFixed(2);
+const beatOgWasm = corpusLibs.filter((r) => r.wasm_fast_us > 0 && r.og_us / r.wasm_fast_us >= 1.0).length;
+const wasmRatios = corpusLibs.filter((r) => r.wasm_fast_us > 0).map((r) => r.og_us / r.wasm_fast_us).sort((a, b) => a - b);
+const medWasmRatio = wasmRatios[Math.floor(wasmRatios.length / 2)].toFixed(2);
+const maxWasmRatio = wasmRatios[wasmRatios.length - 1].toFixed(2);
 const avgWasmKb = (corpusLibs.reduce((a, r) => a + r.wasm_bytes, 0) / corpusLibs.length / 1024).toFixed(1);
 const avgNativeKb = (corpusLibs.reduce((a, r) => a + (r.native_bytes || 0), 0) / corpusLibs.length / 1024).toFixed(1);
+const langCounts: Record<string, number> = {};
+for (const r of corpusLibs) langCounts[r.og_lang] = (langCounts[r.og_lang] || 0) + 1;
 
 const corpusSummary = {
   count: corpusLibs.length,
@@ -336,10 +345,69 @@ const corpusSummary = {
   ccPct,
   beatV8,
   medRatio,
+  maxLlvmRatio,
+  beatOgWasm,
+  medWasmRatio,
+  maxWasmRatio,
   avgWasmKb,
   avgNativeKb,
+  langCounts,
 };
 writeFileSync(join(DIST, "corpus-data.json"), JSON.stringify({ summary: corpusSummary, libraries: corpusLibs }), "utf8");
+
+// Helper to render live measured rows for the homepage Before/After Protocol tab directly from benchmarks.sqlite
+const bySlug = new Map(corpusLibs.map((l) => [l.slug, l]));
+const protocolShowcaseSlugs = ["redis-parser", "ws-frame", "nats-protocol", "dotenv", "quick-lru"];
+const protocolBeforeLines = protocolShowcaseSlugs.map((slug) => {
+  const l = bySlug.get(slug)!;
+  const label = `${l.upstream_repo} (${l.og_lang})`.padEnd(36);
+  return `${label}: ${String(l.og_sloc).padStart(3)} SLOC &middot; ${String(l.og_cc).padStart(3)} CC &middot; ${l.og_us.toFixed(2)} &micro;s`;
+}).join("\n");
+const protocolAfterLines = protocolShowcaseSlugs.map((slug) => {
+  const l = bySlug.get(slug)!;
+  const name = `${l.slug}.verin`.padEnd(20);
+  const delta = Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100);
+  const wasmKb = (l.wasm_bytes / 1024).toFixed(1).padStart(4);
+  const wasmX = (l.og_us / l.wasm_fast_us).toFixed(2);
+  const llvmX = (l.og_us / l.llvm_us).toFixed(2);
+  return `${name}: ${String(l.st_sloc).padStart(3)} SLOC (${delta}%) &middot; ${wasmKb} KB .wasm &middot; WASM ${wasmX}&times; &middot; LLVM ${llvmX}&times;`;
+}).join("\n");
+
+// Compile & verify the exact hero deploy-gate.verin snippet at build time so HUD stats are 100% real!
+const HERO_SNIPPET = `// Permissions are explicit. Budgets cannot be escalated.
+use fs, sh
+policy ci = budget(fuel: 50000, time: 30s), caps(fs: "ro")
+
+var approved = false
+view canShip: bool = approved
+
+// Checked by verifyWasm before deployment:
+invariant !(inState(deploying) && !canShip)
+eventually inState(live) || inState(aborted) || inState(timedOut)
+
+state review {
+  on approve { approved = true } -> deploying
+  on reject                      -> aborted
+  after 24h                      -> timedOut
+}
+
+state deploying {
+  on health_ok   -> live
+  on health_fail -> aborted
+}
+
+final state live
+final state aborted
+final state timedOut`;
+const heroCompiled = compile(HERO_SNIPPET, { mode: "safe" });
+const heroProof = verifyWasm(heroCompiled.wasm);
+if (!heroProof.ok) {
+  throw new Error(`Hero snippet failed verifyWasm: ${JSON.stringify(heroProof)}`);
+}
+const heroWasmKb = (heroCompiled.wasm.byteLength / 1024).toFixed(1);
+const heroProofLabel = heroProof.exhaustive
+  ? `PASS (${heroProof.statesExplored} states, exhaustive)`
+  : `PASS (${heroProof.statesExplored} states, bounded)`;
 
 // 4. Convert all `docs/*.md` into searchable `docs-data.json`
 function escHtml(s: string): string {
@@ -560,15 +628,15 @@ const indexHtml = pageShell({
       <div class="hero-stats">
         <div>
           <div class="stat-val">${corpusSummary.slocPct}%</div>
-          <div class="stat-lbl">Less code across ${corpusSummary.count} real OSS ports</div>
+          <div class="stat-lbl">Less code across ${corpusSummary.count} OSS ports</div>
         </div>
         <div>
           <div class="stat-val">${corpusSummary.avgWasmKb} KB</div>
-          <div class="stat-lbl">Avg sandboxed .wasm binary</div>
+          <div class="stat-lbl">Avg sandboxed .wasm (WASM ${corpusSummary.medWasmRatio}&times; med vs OG)</div>
         </div>
         <div>
           <div class="stat-val">${corpusSummary.beatV8}/${corpusSummary.count}</div>
-          <div class="stat-lbl">Ports faster than V8 in native LLVM (${corpusSummary.medRatio}&times; med)</div>
+          <div class="stat-lbl">Faster than OG in LLVM Native (${corpusSummary.medRatio}&times; med)</div>
         </div>
         <div>
           <div class="stat-val">0</div>
@@ -582,35 +650,10 @@ const indexHtml = pageShell({
         <span class="panel-dots"><span></span><span></span><span></span>&nbsp;deploy-gate.verin</span>
         <span><span class="hud-ok">&#10003; VERIFIED</span> &middot; <a href="/playground#example=verified-deploy" style="color:#7dd3fc">Run live &rarr;</a></span>
       </div>
-      <pre class="panel-code">${highlightVerin(`// Permissions are explicit. Budgets cannot be escalated.
-use fs, sh
-policy ci = budget(fuel: 50000, time: 30s), caps(fs: "ro")
-
-var approved = false
-view canShip: bool = approved
-
-// Proven BEFORE a single line runs in production:
-invariant !(inState(deploying) && !canShip)
-eventually inState(live) || inState(aborted) || inState(timedOut)
-
-state review {
-  on approve { approved = true } -> deploying
-  on reject                      -> aborted
-  after 24h                      -> timedOut
-}
-
-state deploying {
-  entry {
-    transact {
-      unwind { sh.run("rollback-release") }
-      res = try sh.run("deploy-prod")
-      if res.ok { -> live } else { -> aborted }
-    }
-  }
-}`)}</pre>
+      <pre class="panel-code">${highlightVerin(HERO_SNIPPET)}</pre>
       <div class="panel-hud">
-        <span><span class="hud-ok">PROOF: PASS</span> (all states checked)</span>
-        <span><span class="hud-info">.WASM: 4.8 KB</span></span>
+        <span><span class="hud-ok">PROOF: ${heroProofLabel}</span></span>
+        <span><span class="hud-info">.WASM: ${heroWasmKb} KB</span></span>
         <span><span class="hud-warn">SANDBOX: fs:ro</span></span>
         <span>DURABLE: JSON snapshot</span>
       </div>
@@ -625,70 +668,72 @@ state deploying {
     <p class="section-lead">
       You don&rsquo;t need another syntax for writing for-loops. You need a way to ship reliable automation when
       AI agents are writing code, touching real systems, waiting hours for humans, and burning through context windows.
-      Here is what breaks with general-purpose glue code, and what Verin solves out of the box.
+      Here is what breaks with general-purpose glue code, and what Verin enforces by construction.
     </p>
     <div class="pillars">
       <div class="card">
         <div class="card-kicker">01 &middot; Strict Sandboxing</div>
-        <h3>Agents can&rsquo;t go rogue, even if they hallucinate</h3>
+        <h3>Capabilities enforced at the boundary, not by prompts</h3>
         <p>
           Giving an LLM bash or Python means trusting a prompt not to touch production. In Verin, every file declares
-          the exact permissions it needs (<code>use fs</code>) and runs under monotonic <code>policy</code> limits inside a
-          WebAssembly sandbox that can tighten budgets, never widen them.
+          the exact capabilities it requests (<code>use fs</code>) and runs under monotonic <code>policy</code> budgets
+          inside a WebAssembly sandbox where nested scopes can only tighten limits, never widen them.
         </p>
         <div class="card-proof">Inspectable <strong>.wasm capability manifest</strong> checked before the first instruction runs.</div>
       </div>
 
       <div class="card">
         <div class="card-kicker">02 &middot; Real Durability</div>
-        <h3>Pause for 5 seconds or 5 days, with no replay traps</h3>
+        <h3>Pause and resume via JSON snapshots, not history replay</h3>
         <p>
-          Long-running workflows crash, deploy mid-flight, or wait 24 hours for a human click. Instead of replaying
-          code from line 1 and exploding on nondeterminism, Verin pauses into a tiny, inspectable JSON snapshot
-          and resumes right where it stopped, with <code>transact</code> + <code>unwind</code> automatic rollback on failure.
+          Long-running workflows crash, restart mid-flight, or wait 24 hours for a human click. Instead of replaying
+          a call stack from line 1 and hitting nondeterminism errors, Verin persists explicit statechart variables as an
+          inspectable JSON snapshot and supports <code>transact</code> + <code>unwind</code> LIFO rollback on failure.
         </p>
         <div class="card-proof">Try clicking <strong>&ldquo;Simulate Crash &amp; Restore&rdquo;</strong> live in the Playground.</div>
       </div>
 
       <div class="card">
-        <div class="card-kicker">03 &middot; Half the Code</div>
-        <h3>Less for humans to review. Fewer tokens for agents to burn.</h3>
+        <div class="card-kicker">03 &middot; Shorter Code to Review</div>
+        <h3>Less boilerplate for humans to audit and agents to generate</h3>
         <p>
-          Verbose boilerplate slows down human code review and fills AI context windows with noise. Compact pipelines
-          (<code>|</code>), pattern matching, and first-class states cut real production libraries by more than half
-          while eliminating entire classes of bugs.
+          Verbose glue code slows down human review and fills agent context windows. Data pipelines
+          (<code>|</code>), pattern matching, bounded loops, and explicit statecharts cut real libraries by over half
+          while keeping control flow flat and inspectable.
         </p>
-        <div class="card-proof">Measured on <strong>${corpusSummary.count} real OSS ports</strong>: ${corpusSummary.totalOgSloc.toLocaleString()} &rarr; <strong>${corpusSummary.totalStSloc.toLocaleString()} SLOC (${corpusSummary.slocPct}%)</strong>, complexity <strong>${corpusSummary.ccPct}%</strong>.</div>
+        <div class="card-proof">Measured on <strong>${corpusSummary.count} OSS ports</strong> (196 JS, 11 TS, 1 Go): ${corpusSummary.totalOgSloc.toLocaleString()} &rarr; <strong>${corpusSummary.totalStSloc.toLocaleString()} SLOC (${corpusSummary.slocPct}%)</strong>, complexity <strong>${corpusSummary.ccPct}%</strong>.</div>
       </div>
 
       <div class="card">
-        <div class="card-kicker">04 &middot; Tiny &amp; Fast Everywhere</div>
-        <h3>Zero-dependency WASM in browsers, native LLVM speed on servers</h3>
+        <div class="card-kicker">04 &middot; Two Targets, Honest Tradeoffs</div>
+        <h3>Sandboxed WASM for portability, LLVM Native for hot paths</h3>
         <p>
-          One source file compiles directly to a ~${corpusSummary.avgWasmKb} KB sandboxed <code>.wasm</code> module (with zero C toolchain required)
-          or to a standalone ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM native binary that outperforms Node/V8 on the majority of real workloads.
+          One source file compiles with zero C toolchain to a ~${corpusSummary.avgWasmKb} KB sandboxed <code>.wasm</code> module
+          (median <strong>${corpusSummary.medWasmRatio}&times;</strong> vs OG in Node due to JS-to-WASM marshaling and fuel metering; faster on ${corpusSummary.beatOgWasm}/${corpusSummary.count}),
+          or to a ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM native binary when raw server throughput matters.
         </p>
-        <div class="card-proof">Beats V8 outright on <strong>${corpusSummary.beatV8} / ${corpusSummary.count} libraries</strong> (median <strong>${corpusSummary.medRatio}&times; faster</strong>).</div>
+        <div class="card-proof">LLVM Native beats OG on <strong>${corpusSummary.beatV8} / ${corpusSummary.count}</strong> libraries (median <strong>${corpusSummary.medRatio}&times;</strong>, range 0.05&times; to ${corpusSummary.maxLlvmRatio}&times;). <a href="/corpus">See both in the Corpus &rarr;</a></div>
       </div>
 
       <div class="card">
-        <div class="card-kicker">05 &middot; Proofs, Not Just Spot Checks</div>
-        <h3>Catch the one-in-a-million edge case before it ships</h3>
+        <div class="card-kicker">05 &middot; Model Checking &amp; Formal Exports</div>
+        <h3>Check statechart invariants on the compiled binary before deploy</h3>
         <p>
-          Unit tests only check the paths someone remembered to write, while AI-generated code loves hiding bugs in rare
-          retry, timeout, or approval sequences. Verin automatically checks every reachable state before deployment
-          and exports 1:1 proofs to <strong>Lean 4</strong>, <strong>TLA+</strong>, and <strong>Z3</strong> so critical rules are proven true, not just hoped true.
+          Unit tests only exercise the paths someone thought to write. Verin&rsquo;s built-in BFS checker (<code>verifyWasm</code>)
+          explores reachable states and timers on the compiled <code>.wasm</code> binary to check <code>invariant</code> and
+          <code>eventually</code> rules, returning the shortest counterexample on failure. For unbounded proofs, the same source exports
+          to <strong>Lean 4</strong>, <strong>TLA+</strong>, and <strong>Z3</strong>.
         </p>
-        <div class="card-proof">Try breaking <code>approved = true</code> in the <a href="/playground#example=verified-deploy">Playground</a> to watch the checker catch it.</div>
+        <div class="card-proof">Try deleting <code>approved = true</code> in the <a href="/playground#example=verified-deploy">Playground</a> and clicking Verify Proof.</div>
       </div>
 
       <div class="card">
         <div class="card-kicker">06 &middot; Auditable by Humans</div>
-        <h3>Every file draws its own state diagram and wire spec</h3>
+        <h3>Every file generates its own state diagram and wire spec</h3>
         <p>
           Reviewing AI-written code shouldn&rsquo;t mean reverse-engineering tangled callbacks. Every Verin module
-          auto-generates clear Mermaid state diagrams, produces RFC-style ASCII packet diagrams from declarative binary
-          <code>frame</code> and <code>grammar</code> rules, and embeds its exact permission manifest into the binary.
+          generates Mermaid state diagrams, RFC-style ASCII packet layouts from declarative binary
+          <code>frame</code> and <code>grammar</code> rules, and an embedded binary capability manifest.
         </p>
         <div class="card-proof">See it live on this site&rsquo;s own HTTP/2 server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> &middot; <a href="/stats">Live Stats</a>).</div>
       </div>
@@ -711,15 +756,15 @@ state deploying {
     <div class="compare-pane active" data-pane="agent">
       <div class="compare-grid">
         <div class="panel">
-          <div class="panel-bar"><span>Typical Agent Tool Loop (Python / TS + 5 MCP calls)</span><span class="hud-warn">~18,000 tokens burned</span></div>
-          <pre class="panel-code"><span class="tok-cmt"># 1. Agent calls list_files() -> dumps 400 paths into context</span>
-<span class="tok-cmt"># 2. Agent calls read_file() 12 times -> 60 KB raw code in context</span>
-<span class="tok-cmt"># 3. Runs unsandboxed shell with full env vars &amp; write access</span>
-<span class="tok-cmt"># 4. No hard fuel/time cap; runaway loop burns $$$</span>
+          <div class="panel-bar"><span>Typical Agent Tool Loop (Python / TS + multi-call MCP)</span><span class="hud-warn">Raw files enter LLM context</span></div>
+          <pre class="panel-code"><span class="tok-cmt"># 1. Agent calls list_files() -> returns full path listing to context</span>
+<span class="tok-cmt"># 2. Agent calls read_file() in a loop -> raw source text fills context</span>
+<span class="tok-cmt"># 3. Unsandboxed scripts inherit ambient process permissions &amp; env</span>
+<span class="tok-cmt"># 4. No fuel cap at the VM boundary for runaway loops</span>
 files = glob.glob("src/**/*.ts", recursive=True)
 results = []
 for f in files:
-    txt = open(f).read() # hope prompt didn't ask for /etc/passwd!
+    txt = open(f).read() # no read-only or path policy enforced by VM
     lines = txt.count("\\n")
     if lines &gt; 100:
         results.append({"path": f, "lines": lines, "bytes": len(txt)})
@@ -727,7 +772,7 @@ results.sort(key=lambda r: -r["lines"])
 print(json.dumps(results[:5]))</pre>
         </div>
         <div class="panel">
-          <div class="panel-bar"><span>Verin (1 sandboxed .wasm call)</span><span class="hud-ok">~180 tokens &middot; fs:ro enforced</span></div>
+          <div class="panel-bar"><span>Verin (1 sandboxed .wasm call)</span><span class="hud-ok">JSON summary only &middot; fs:ro enforced</span></div>
           <pre class="panel-code"><span class="tok-kw">use</span> fs
 
 <span class="tok-kw">policy</span> audit = budget(fuel: <span class="tok-num">50000</span>, calls: <span class="tok-num">200</span>, time: <span class="tok-num">5s</span>),
@@ -742,12 +787,12 @@ print(json.dumps(results[:5]))</pre>
     <span class="tok-op">|</span> take(<span class="tok-num">5</span>)
 }</pre>
           <div class="panel-hud">
-            <span><span class="hud-ok">Bulk file text never enters LLM context</span></span>
+            <span><span class="hud-ok">Bulk file text stays inside the WASM host</span></span>
             <a href="/playground#example=ai-audit" style="color:#7dd3fc">Run in Playground &rarr;</a>
           </div>
         </div>
       </div>
-      <div class="compare-note"><strong>Why it matters:</strong> The host enforces <code>caps(fs: "ro")</code> and <code>fuel: 50000</code> at the WASM boundary, so even a prompt-injected agent literally cannot write files, leak secrets, or infinite-loop.</div>
+      <div class="compare-note"><strong>Why it matters:</strong> The host enforces <code>caps(fs: "ro")</code> and <code>fuel: 50000</code> at the WASM boundary, rejecting write calls and trapping runaway computation while returning only the filtered JSON summary.</div>
     </div>
 
     <div class="compare-pane" data-pane="durability">
@@ -790,27 +835,19 @@ try {
     <div class="compare-pane" data-pane="protocol">
       <div class="compare-grid">
         <div class="panel">
-          <div class="panel-bar"><span>Upstream Open-Source JS/TS Libraries</span><span class="hud-warn">Heavy boilerplate + edge-case bugs</span></div>
-          <pre class="panel-code">NodeRedis/node-redis-parser : 370 SLOC (bare CR smuggling bug)
-websockets/ws frame parser  : 522 SLOC (JS Buffer state sprawl)
-nats-io/nats.js protocol    : 704 SLOC (167 cyclomatic complexity)
-motdotla/dotenv parser      : 302 SLOC (prototype &amp; escape quirks)
-sindresorhus/quick-lru      : 258 SLOC (2x hidden memory overhead)</pre>
+          <div class="panel-bar"><span>Upstream Open-Source JS/TS Libraries</span><span class="hud-warn">Measured from benchmarks.sqlite</span></div>
+          <pre class="panel-code">${protocolBeforeLines}</pre>
         </div>
         <div class="panel">
-          <div class="panel-bar"><span>Verin Ports (Verified + Faster in Native LLVM)</span><span class="hud-ok">-55% SLOC &middot; 147/208 beat V8</span></div>
-          <pre class="panel-code">redis-parser.verin  :  97 SLOC (-74%) &middot;  7.5 KB .wasm &middot; strict CRLF
-ws-frame.verin      : 107 SLOC (-80%) &middot; 12.8 KB .wasm &middot; RFC 6455 guard
-nats-protocol.verin : 127 SLOC (-82%) &middot;  7.0 KB .wasm &middot; 31 CC (-81%)
-dotenv.verin        :  90 SLOC (-70%) &middot;  5.4 KB .wasm &middot; 2.74&times; vs V8
-quick-lru.verin     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap inv</pre>
+          <div class="panel-bar"><span>Verin Ports (Both WASM &amp; LLVM Shown)</span><span class="hud-ok">${corpusSummary.slocPct}% SLOC overall &middot; ${corpusSummary.beatV8}/${corpusSummary.count} LLVM &ge;1&times;</span></div>
+          <pre class="panel-code">${protocolAfterLines}</pre>
           <div class="panel-hud">
-            <span><span class="hud-ok">Real tested ports, not toy Fibonacci benchmarks</span></span>
+            <span><span class="hud-ok">Exact measured numbers (including ports slower than V8)</span></span>
             <a href="/corpus" style="color:#7dd3fc">Explore all ${corpusSummary.count} ports &rarr;</a>
           </div>
         </div>
       </div>
-      <div class="compare-note"><strong>Why it matters:</strong> Every claim on this page is backed by ${corpusSummary.count} permissively licensed open-source libraries ported, parity-tested, and benchmarked against their upstream V8 implementations.</div>
+      <div class="compare-note"><strong>Why it matters:</strong> All numbers above are generated directly from <code>corpus/benchmarks.sqlite</code> across ${corpusSummary.count} permissively licensed libraries (196 JS, 11 TS, 1 Go), showing both sandboxed WASM and LLVM Native side by side against upstream.</div>
     </div>
   </div>
 </section>
@@ -819,9 +856,9 @@ quick-lru.verin     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap 
   <div class="container">
     <div style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:1rem;margin-bottom:1.5rem">
       <div>
-        <div class="section-eyebrow">Real Evidence, Not Micro-Benchmarks</div>
-        <h2 class="section-title" style="margin-bottom:0.35rem">${corpusSummary.count} Real Open-Source Libraries Ported &amp; Measured</h2>
-        <p style="margin:0;color:var(--ink-muted)">Live data exported directly from <code>corpus/benchmarks.sqlite</code>.</p>
+        <div class="section-eyebrow">Empirical Corpus Evidence</div>
+        <h2 class="section-title" style="margin-bottom:0.35rem">${corpusSummary.count} Open-Source Libraries Ported &amp; Measured</h2>
+        <p style="margin:0;color:var(--ink-muted)">Live data exported directly from <code>corpus/benchmarks.sqlite</code> (both WASM <code>i64</code> and LLVM Native compared against OG).</p>
       </div>
       <a class="btn" href="/corpus">Explore Full ${corpusSummary.count}-Library Table &rarr;</a>
     </div>
@@ -833,8 +870,8 @@ quick-lru.verin     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap 
             <th>Category</th>
             <th class="num">SLOC Compression</th>
             <th class="num">.wasm Size</th>
-            <th class="num">Native Bin</th>
-            <th class="num">LLVM vs V8</th>
+            <th class="num">WASM vs OG</th>
+            <th class="num">LLVM vs OG</th>
           </tr>
         </thead>
         <tbody id="landing-corpus-body">
@@ -847,8 +884,8 @@ quick-lru.verin     :  98 SLOC (-62%) &middot;  6.6 KB .wasm &middot; exact cap 
 
 <section class="section section-subtle">
   <div class="container">
-    <div class="section-eyebrow">Get Started in 30 Seconds</div>
-    <h2 class="section-title">Zero dependencies. One CLI. Compiles to WASM or Native.</h2>
+    <div class="section-eyebrow">Quick Start</div>
+    <h2 class="section-title">Zero runtime dependencies. One CLI. WASM or Native.</h2>
     <p class="section-lead">Requires Node 22+ (zero npm runtime packages). Add Clang/LLVM only if you want standalone native binaries.</p>
     <div class="install-box">
       <code>git clone https://github.com/visionik/verin &amp;&amp; cd verin &amp;&amp; node src/cli.ts verify examples/11-verified-deploy.verin</code>
@@ -994,20 +1031,24 @@ writeFileSync(join(DIST, "docs.html"), docsHtml, "utf8");
 // 9. Generate `corpus.html` — Interactive 208-Library Corpus Explorer
 const corpusHtml = pageShell({
   title: `208-Library Corpus & Benchmarks | Verin`,
-  description: `All ${corpusSummary.count} real permissively-licensed open-source libraries ported to Verin, with SLOC compression, WASM footprint, and V8 vs LLVM benchmarks.`,
+  description: `All ${corpusSummary.count} permissively-licensed open-source libraries ported to Verin, with SLOC compression, WASM footprint, and fair OG vs Verin WASM and LLVM Native benchmarks.`,
   active: "corpus",
   scripts: ['<script src="/assets/corpus.js"></script>'],
   body: `
 <section class="section" style="padding:2.5rem 0 4rem;border-bottom:none">
   <div class="container">
     <div class="section-eyebrow">Empirical Corpus Evidence</div>
-    <h1 class="section-title" style="margin-bottom:0.5rem">${corpusSummary.count} Real Open-Source Libraries Ported &amp; Benchmarked</h1>
-    <p class="section-lead" style="margin-bottom:1.5rem">
-      Every library below is permissively licensed (MIT / ISC / BSD / Apache-2.0), parity-tested against upstream,
-      and measured across V8 JS/TS, zero-clang <code>i64</code> WASM, and Full-LTO LLVM Native.
+    <h1 class="section-title" style="margin-bottom:0.5rem">${corpusSummary.count} Open-Source Libraries Ported &amp; Benchmarked</h1>
+    <p class="section-lead" style="margin-bottom:1.15rem">
+      Every library below is permissively licensed (MIT / ISC / BSD / Apache-2.0; ${corpusSummary.langCounts.JavaScript || 0} JS, ${corpusSummary.langCounts.TypeScript || 0} TS, ${corpusSummary.langCounts.Go || 0} Go), parity-tested against upstream,
+      and measured across OG, sandboxed <code>i64</code> WASM, and Full-LTO LLVM Native.
       Total SLOC: <strong>${corpusSummary.totalOgSloc.toLocaleString()} &rarr; ${corpusSummary.totalStSloc.toLocaleString()} (${corpusSummary.slocPct}%)</strong> &middot;
-      LLVM beats V8 on <strong>${corpusSummary.beatV8}/${corpusSummary.count}</strong> (median <strong>${corpusSummary.medRatio}&times;</strong>) &middot;
       Avg <code>.wasm</code>: <strong>${corpusSummary.avgWasmKb} KB</strong>.
+    </p>
+    <p style="margin:0 0 1.5rem;color:var(--ink-muted);font-size:0.93rem">
+      <strong>Fair speed comparison (both targets vs OG):</strong>
+      <strong>Verin WASM (<code>i64</code>):</strong> faster than OG on <strong>${corpusSummary.beatOgWasm}/${corpusSummary.count}</strong> libraries (median <strong>${corpusSummary.medWasmRatio}&times;</strong>, max <strong>${corpusSummary.maxWasmRatio}&times;</strong>; slower on most micro-calls due to JS-to-WASM marshaling and fuel metering) &middot;
+      <strong>Verin LLVM Native:</strong> faster than OG on <strong>${corpusSummary.beatV8}/${corpusSummary.count}</strong> libraries (median <strong>${corpusSummary.medRatio}&times;</strong>, max <strong>${corpusSummary.maxLlvmRatio}&times;</strong>).
     </p>
 
     <div class="filter-row">
@@ -1024,15 +1065,16 @@ const corpusHtml = pageShell({
             <th>Category</th>
             <th class="num sortable" data-sort="sloc_delta">SLOC &#8597;</th>
             <th class="num sortable" data-sort="wasm_bytes">.wasm &#8597;</th>
-            <th class="num">OG V8</th>
+            <th class="num">OG (V8/Go)</th>
             <th class="num sortable" data-sort="wasm_fast_us">WASM i64 &#8597;</th>
+            <th class="num sortable" data-sort="wasm_speedup">WASM vs OG &#8597;</th>
             <th class="num sortable" data-sort="llvm_us">LLVM Native &#8597;</th>
-            <th class="num sortable" data-sort="speedup">LLVM vs V8 &#8597;</th>
+            <th class="num sortable" data-sort="speedup">LLVM vs OG &#8597;</th>
             <th class="num">Code</th>
           </tr>
         </thead>
         <tbody id="corpus-tbody">
-          <tr><td colspan="9" style="color:var(--ink-soft)">Loading ${corpusSummary.count} libraries&hellip;</td></tr>
+          <tr><td colspan="10" style="color:var(--ink-soft)">Loading ${corpusSummary.count} libraries&hellip;</td></tr>
         </tbody>
       </table>
     </div>

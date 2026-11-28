@@ -46,8 +46,8 @@ test("1. All corpus ports compile cleanly to WASM and valid LLVM IR", () => {
     assert.ok(wasm.length > 500, `${slug}: expected non-trivial wasm binary`);
     const ll = emitLlvm(checked, { mode: "fast" });
     const hdr = emitCHeader(checked);
-    assert.ok(ll.includes("define void @ss_machine_start"), `${slug}: expected LLVM start fn`);
-    assert.ok(hdr.includes("ss_machine_new"), `${slug}: expected C header`);
+    assert.ok(ll.includes("define void @verin_machine_start"), `${slug}: expected LLVM start fn`);
+    assert.ok(hdr.includes("verin_machine_new"), `${slug}: expected C header`);
   }
 });
 

@@ -8,7 +8,7 @@ import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts"
 export interface EmitLlvmOptions extends EmitWasmOptions {
   /** Optional LLVM target triple (defaults to host / unspecified so `clang` picks native target). */
   targetTriple?: string;
-  /** Prefix for exported C symbols (defaults to `"ss_machine"`). */
+  /** Prefix for exported C symbols (defaults to `"verin_machine"`). */
   symbolPrefix?: string;
 }
 
@@ -18,14 +18,14 @@ const CAP_NAMESPACES = new Set([
   "map", "glob", "path", "ip",
 ]);
 
-const SS_NULL = "18444492273895866368";   // 0xfff8000000000000ULL
-const SS_FALSE = "18444773748872577024";  // 0xfff9000000000000ULL
-const SS_TRUE = "18444773748872577025";   // 0xfff9000000000001ULL
-const SS_TAG_STR = "18445055223849287680"; // 0xfffa000000000000ULL
-const SS_TAG_MASK_S = "-281474976710656";      // 0xffff000000000000LL
-const SS_TAG_STR_S = "-1688849860263936";      // 0xfffa000000000000LL
-const SS_TAG_TBUF_S = "-562949953421312";      // 0xfffe000000000000LL
-const SS_TAG_CURSOR_S = "-281474976710656";    // 0xffff000000000000LL
+const VERIN_NULL = "18444492273895866368";   // 0xfff8000000000000ULL
+const VERIN_FALSE = "18444773748872577024";  // 0xfff9000000000000ULL
+const VERIN_TRUE = "18444773748872577025";   // 0xfff9000000000001ULL
+const VERIN_TAG_STR = "18445055223849287680"; // 0xfffa000000000000ULL
+const VERIN_TAG_MASK_S = "-281474976710656";      // 0xffff000000000000LL
+const VERIN_TAG_STR_S = "-1688849860263936";      // 0xfffa000000000000LL
+const VERIN_TAG_TBUF_S = "-562949953421312";      // 0xfffe000000000000LL
+const VERIN_TAG_CURSOR_S = "-281474976710656";    // 0xffff000000000000LL
 
 type LlvmParamAbi = "val" | "f64" | "i1" | "mutptr";
 type LlvmRetAbi = "val" | "f64" | "i1" | `struct:${string}`;
@@ -71,10 +71,10 @@ function buildScalarStructLayouts(checked: CheckedProgram, enumNames: Set<string
     const sym = sanitizeSym(st.name);
     out.set(st.name, {
       name: st.name,
-      llTypeName: `%SsValStruct_${sym}`,
-      cTypeName: `SsStruct_${sym}`,
-      boxFn: `@ss_box_struct_${sym}`,
-      unboxFn: `@ss_unbox_struct_${sym}`,
+      llTypeName: `%VerinValStruct_${sym}`,
+      cTypeName: `VerinStruct_${sym}`,
+      boxFn: `@verin_box_struct_${sym}`,
+      unboxFn: `@verin_unbox_struct_${sym}`,
       fields,
     });
   }
@@ -146,7 +146,7 @@ class AutoStructPool {
     const key = fields.join("\0");
     const hit = this.byShape.get(key);
     if (hit) return hit.sym;
-    const sym = `@ss_arec_desc_${this.list.length}`;
+    const sym = `@verin_arec_desc_${this.list.length}`;
     const entry = { sym, fields };
     this.byShape.set(key, entry);
     this.list.push(entry);
@@ -158,10 +158,10 @@ class AutoStructPool {
     const recName = strings.intern("Record");
     for (let i = 0; i < this.list.length; i++) {
       const e = this.list[i];
-      const arrSym = `@ss_arec_fields_${i}`;
+      const arrSym = `@verin_arec_fields_${i}`;
       const fPtrs = e.fields.map((f) => `ptr ${strings.intern(f).sstrSym}`);
       out.push(`${arrSym} = private unnamed_addr constant [${e.fields.length} x ptr] [ ${fPtrs.join(", ")} ], align 8`);
-      out.push(`${e.sym} = private unnamed_addr constant %SsStructDesc { ptr ${recName.sym}, i32 ${recName.byteLen}, i32 ${e.fields.length}, ptr ${arrSym} }, align 8`);
+      out.push(`${e.sym} = private unnamed_addr constant %VerinStructDesc { ptr ${recName.sym}, i32 ${recName.byteLen}, i32 ${e.fields.length}, ptr ${arrSym} }, align 8`);
     }
     return out;
   }
@@ -239,7 +239,7 @@ class LlvmStringPool {
     const id = this.list.length;
     const sym = `@.str.${id}`;
     const sstrSym = `@.sstr.${id}`;
-    const flags = 4 | (isAscii ? 1 : 0); // SS_STR_STATIC | SS_STR_ASCII
+    const flags = 4 | (isAscii ? 1 : 0); // VERIN_STR_STATIC | VERIN_STR_ASCII
     const entry = { sym, sstrSym, byteLen, encoded, flags, hash };
     this.map.set(s, entry);
     this.list.push(entry);
@@ -272,14 +272,14 @@ class LlvmStringPool {
     for (const e of this.list) {
       out.push(`${e.sym} = private unnamed_addr constant [${e.byteLen + 1} x i8] c"${e.encoded}", align 1`);
       out.push(
-        `${e.sstrSym} = private unnamed_addr constant %SsStr { i32 1, i32 ${e.byteLen}, i32 ${e.flags}, i32 ${e.hash}, ptr ${e.sym} }, align 8`,
+        `${e.sstrSym} = private unnamed_addr constant %VerinStr { i32 1, i32 ${e.byteLen}, i32 ${e.flags}, i32 ${e.hash}, ptr ${e.sym} }, align 8`,
       );
     }
     for (const b of this.bytesList) {
       const arrLen = b.byteLen > 0 ? b.byteLen : 1;
       out.push(`${b.sym} = private unnamed_addr constant [${arrLen} x i8] c"${b.encoded}", align 8`);
       out.push(
-        `${b.tbufSym} = private unnamed_addr constant %SsTypedBuf { i32 1, i32 ${b.byteLen}, i32 ${b.byteLen}, i32 68, i8 0, i8 1, i16 0, ptr ${b.sym} }, align 8`,
+        `${b.tbufSym} = private unnamed_addr constant %VerinTypedBuf { i32 1, i32 ${b.byteLen}, i32 ${b.byteLen}, i32 68, i8 0, i8 1, i16 0, ptr ${b.sym} }, align 8`,
       );
     }
     return out;
@@ -690,7 +690,7 @@ class LlvmFnBuilder {
           this.localSlots.set(name, { ptr: slot, ty: "sval", structName: stName });
         } else {
           const slot = this.allocaSlot("i64", `v_${sanitizeSym(name)}_`);
-          this.emit(`store i64 ${SS_NULL}, ptr ${slot}, align 8`);
+          this.emit(`store i64 ${VERIN_NULL}, ptr ${slot}, align 8`);
           this.localSlots.set(name, { ptr: slot, ty: "val" });
         }
       }
@@ -911,7 +911,7 @@ class LlvmFnBuilder {
     const trapLbl = this.freshLabel("fuel_trap");
     const okLbl = this.freshLabel("fuel_ok");
 
-    this.emit(`${fptr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 1`);
+    this.emit(`${fptr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 1`);
     this.emit(`${cur} = load i32, ptr ${fptr}, align 4`);
     this.emit(`${nxt} = sub nsw i32 ${cur}, ${cost}`);
     this.emit(`store i32 ${nxt}, ptr ${fptr}, align 4`);
@@ -920,7 +920,7 @@ class LlvmFnBuilder {
     this.emitTerm(`br i1 ${exp}, label %${trapLbl}, label %${okLbl}`);
 
     this.label(trapLbl);
-    this.emit(`call void @ss_trap_fuel(ptr %m) cold`);
+    this.emit(`call void @verin_trap_fuel(ptr %m) cold`);
     this.emitTerm(`unreachable`);
 
     this.label(okLbl);
@@ -941,7 +941,7 @@ class LlvmFnBuilder {
 
     this.emit(`${pos} = icmp sgt i32 ${countI32}, 0`);
     this.emit(`${cost} = select i1 ${pos}, i32 ${countI32}, i32 0`);
-    this.emit(`${fptr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 1`);
+    this.emit(`${fptr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 1`);
     this.emit(`${cur} = load i32, ptr ${fptr}, align 4`);
     this.emit(`${nxt} = sub i32 ${cur}, ${cost}`);
     this.emit(`store i32 ${nxt}, ptr ${fptr}, align 4`);
@@ -950,13 +950,13 @@ class LlvmFnBuilder {
     this.emitTerm(`br i1 ${exp}, label %${trapLbl}, label %${okLbl}`);
 
     this.label(trapLbl);
-    this.emit(`call void @ss_trap_fuel(ptr %m) cold`);
+    this.emit(`call void @verin_trap_fuel(ptr %m) cold`);
     this.emitTerm(`unreachable`);
 
     this.label(okLbl);
   }
 
-  /** Opt #3: Inline `ss_val_len` GEP load for `%SsStr` and `%SsTypedBuf` (both store uint32_t len at field 1 / offset 4!). */
+  /** Opt #3: Inline `verin_val_len` GEP load for `%VerinStr` and `%VerinTypedBuf` (both store uint32_t len at field 1 / offset 4!). */
   private emitInlineValLenI32(obj: string): string {
     const tag = this.fresh("vl_tag");
     const isStr = this.fresh("vl_is");
@@ -966,9 +966,9 @@ class LlvmFnBuilder {
     const slowLbl = this.freshLabel("vl_slow");
     const doneLbl = this.freshLabel("vl_done");
     const slot = this.allocaSlot("i32", "vl_r_");
-    this.emit(`${tag} = and i64 ${obj}, ${SS_TAG_MASK_S}`);
-    this.emit(`${isStr} = icmp eq i64 ${tag}, ${SS_TAG_STR_S}`);
-    this.emit(`${isTb} = icmp eq i64 ${tag}, ${SS_TAG_TBUF_S}`);
+    this.emit(`${tag} = and i64 ${obj}, ${VERIN_TAG_MASK_S}`);
+    this.emit(`${isStr} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
+    this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
     this.emit(`${isFast} = or i1 ${isStr}, ${isTb}`);
     this.emitTerm(`br i1 ${isFast}, label %${fastLbl}, label %${slowLbl}`);
 
@@ -979,14 +979,14 @@ class LlvmFnBuilder {
     const lv = this.fresh("vl_v");
     this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
     this.emit(`${ptr} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %SsStr, ptr ${ptr}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${ptr}, i32 0, i32 1`);
     this.emit(`${lv} = load i32, ptr ${lp}, align 4`);
     this.emit(`store i32 ${lv}, ptr ${slot}, align 4`);
     this.emitTerm(`br label %${doneLbl}`);
 
     this.label(slowLbl);
     const sv = this.fresh("vl_sv");
-    this.emit(`${sv} = call i32 @ss_val_len(i64 ${obj})`);
+    this.emit(`${sv} = call i32 @verin_val_len(i64 ${obj})`);
     this.emit(`store i32 ${sv}, ptr ${slot}, align 4`);
     this.emitTerm(`br label %${doneLbl}`);
 
@@ -1002,7 +1002,7 @@ class LlvmFnBuilder {
     return isExprNumericWith(expr, combined, this.ir.numericFnNames, this.ir.enumNames, numArrs);
   }
 
-  /** Rank 7: Inline `%SsStr` GEP byte load (lets LLVM LICM hoist ptr/len & fuse 4x byte -> load i32!). */
+  /** Rank 7: Inline `%VerinStr` GEP byte load (lets LLVM LICM hoist ptr/len & fuse 4x byte -> load i32!). */
   private emitInlineStrByteI32(obj: string, pos: string): string {
     const tag = this.fresh("sb_tag");
     const isStr = this.fresh("sb_is");
@@ -1012,8 +1012,8 @@ class LlvmFnBuilder {
     const doneLbl = this.freshLabel("sb_done");
     const slot = this.allocaSlot("i32", "sb_r_");
     this.emit(`store i32 -1, ptr ${slot}, align 4`);
-    this.emit(`${tag} = and i64 ${obj}, ${SS_TAG_MASK_S}`);
-    this.emit(`${isStr} = icmp eq i64 ${tag}, ${SS_TAG_STR_S}`);
+    this.emit(`${tag} = and i64 ${obj}, ${VERIN_TAG_MASK_S}`);
+    this.emit(`${isStr} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
     this.emitTerm(`br i1 ${isStr}, label %${fastLbl}, label %${slowLbl}`);
 
     this.label(fastLbl);
@@ -1024,7 +1024,7 @@ class LlvmFnBuilder {
     const inb = this.fresh("sb_ok");
     this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
     this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %SsStr, ptr ${sp}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 1`);
     this.emit(`${slen} = load i32, ptr ${lp}, align 4`);
     this.emit(`${inb} = icmp ult i32 ${pos}, ${slen}`);
     this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
@@ -1035,7 +1035,7 @@ class LlvmFnBuilder {
     const bp = this.fresh("sb_bp");
     const b8 = this.fresh("sb_b8");
     const b32 = this.fresh("sb_b32");
-    this.emit(`${pp} = getelementptr inbounds %SsStr, ptr ${sp}, i32 0, i32 4`);
+    this.emit(`${pp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 4`);
     this.emit(`${dp} = load ptr, ptr ${pp}, align 8`);
     this.emit(`${bp} = getelementptr inbounds i8, ptr ${dp}, i32 ${pos}`);
     this.emit(`${b8} = load i8, ptr ${bp}, align 1`);
@@ -1045,7 +1045,7 @@ class LlvmFnBuilder {
 
     this.label(slowLbl);
     const sv = this.fresh("sb_sv");
-    this.emit(`${sv} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+    this.emit(`${sv} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
     this.emit(`store i32 ${sv}, ptr ${slot}, align 4`);
     this.emitTerm(`br label %${doneLbl}`);
 
@@ -1055,7 +1055,7 @@ class LlvmFnBuilder {
     return out;
   }
 
-  /** Rank 7: Inline unaligned endian read on `%SsTypedBuf` (`u16be..u64le`). */
+  /** Rank 7: Inline unaligned endian read on `%VerinTypedBuf` (`u16be..u64le`). */
   private emitInlineBytesReadEndian(obj: string, op: string, off: string): string {
     const endianMap: Record<string, { id: number; bytes: number; be: boolean }> = {
       u16be: { id: 0, bytes: 2, be: true }, u16le: { id: 1, bytes: 2, be: false },
@@ -1072,8 +1072,8 @@ class LlvmFnBuilder {
     const doneLbl = this.freshLabel("be_done");
     const slot = this.allocaSlot("double", "be_r_");
     this.emit(`store double 0.0, ptr ${slot}, align 8`);
-    this.emit(`${tag} = and i64 ${obj}, ${SS_TAG_MASK_S}`);
-    this.emit(`${isTb} = icmp eq i64 ${tag}, ${SS_TAG_TBUF_S}`);
+    this.emit(`${tag} = and i64 ${obj}, ${VERIN_TAG_MASK_S}`);
+    this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
     this.emitTerm(`br i1 ${isTb}, label %${fastLbl}, label %${slowLbl}`);
 
     this.label(fastLbl);
@@ -1087,7 +1087,7 @@ class LlvmFnBuilder {
     const ok = this.fresh("be_ok");
     this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
     this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
     this.emit(`${len} = load i32, ptr ${lp}, align 4`);
     this.emit(`${endOff} = add i32 ${off}, ${info.bytes}`);
     this.emit(`${ok1} = icmp sge i32 ${off}, 0`);
@@ -1099,7 +1099,7 @@ class LlvmFnBuilder {
     const dpP = this.fresh("be_dpp");
     const dp = this.fresh("be_dp");
     const ep = this.fresh("be_ep");
-    this.emit(`${dpP} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
     this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
     this.emit(`${ep} = getelementptr inbounds i8, ptr ${dp}, i32 ${off}`);
     if (info.bytes === 3) {
@@ -1156,7 +1156,7 @@ class LlvmFnBuilder {
 
     this.label(slowLbl);
     const sv = this.fresh("be_sv");
-    this.emit(`${sv} = call double @ss_bytes_read_endian(i64 ${obj}, i32 ${info.id}, i32 ${off})`);
+    this.emit(`${sv} = call double @verin_bytes_read_endian(i64 ${obj}, i32 ${info.id}, i32 ${off})`);
     this.emit(`store double ${sv}, ptr ${slot}, align 8`);
     this.emitTerm(`br label %${doneLbl}`);
 
@@ -1166,7 +1166,7 @@ class LlvmFnBuilder {
     return out;
   }
 
-  /** Ranks 1 & 8: Inline `%SsTypedBuf` element load directly to `double` (zero C call!). */
+  /** Ranks 1 & 8: Inline `%VerinTypedBuf` element load directly to `double` (zero C call!). */
   private emitInlineTbufGetF64(obj: string, idx: string, elemType: string): string {
     const raw = this.fresh("tg_raw");
     const tp = this.fresh("tg_tp");
@@ -1179,7 +1179,7 @@ class LlvmFnBuilder {
     this.emit(`store double 0.0, ptr ${slot}, align 8`);
     this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
     this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
     this.emit(`${len} = load i32, ptr ${lp}, align 4`);
     this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
     this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
@@ -1187,7 +1187,7 @@ class LlvmFnBuilder {
     this.label(inbLbl);
     const dpP = this.fresh("tg_dpp");
     const dp = this.fresh("tg_dp");
-    this.emit(`${dpP} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
     this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
     const ep = this.fresh("tg_ep");
     const lv = this.fresh("tg_lv");
@@ -1216,7 +1216,7 @@ class LlvmFnBuilder {
     return out;
   }
 
-  /** Ranks 1 & 8: Inline `%SsTypedBuf` element store directly from `double` (zero C call!). */
+  /** Ranks 1 & 8: Inline `%VerinTypedBuf` element store directly from `double` (zero C call!). */
   private emitInlineTbufSetF64(obj: string, idx: string, valD: string, elemType: string): void {
     const raw = this.fresh("ts_raw");
     const tp = this.fresh("ts_tp");
@@ -1227,7 +1227,7 @@ class LlvmFnBuilder {
     const doneLbl = this.freshLabel("ts_done");
     this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
     this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
     this.emit(`${len} = load i32, ptr ${lp}, align 4`);
     this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
     this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
@@ -1236,7 +1236,7 @@ class LlvmFnBuilder {
     const dpP = this.fresh("ts_dpp");
     const dp = this.fresh("ts_dp");
     const ep = this.fresh("ts_ep");
-    this.emit(`${dpP} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
     this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
     if (elemType === "f64") {
       this.emit(`${ep} = getelementptr inbounds double, ptr ${dp}, i32 ${idx}`);
@@ -1265,7 +1265,7 @@ class LlvmFnBuilder {
     this.label(doneLbl);
   }
 
-  /** Ranks 2 & 8: Inline `%SsCursor` GEP helpers (pos, eof, remaining, peek.byte, next.byte). */
+  /** Ranks 2 & 8: Inline `%VerinCursor` GEP helpers (pos, eof, remaining, peek.byte, next.byte). */
   private emitCursorPtr(obj: string): string {
     const raw = this.fresh("cp_raw");
     const cp = this.fresh("cp_p");
@@ -1278,7 +1278,7 @@ class LlvmFnBuilder {
     const cp = this.emitCursorPtr(obj);
     const pp = this.fresh("cpos_p");
     const pos = this.fresh("cpos");
-    this.emit(`${pp} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 1`);
+    this.emit(`${pp} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 1`);
     this.emit(`${pos} = load i32, ptr ${pp}, align 4`);
     return pos;
   }
@@ -1290,8 +1290,8 @@ class LlvmFnBuilder {
     const pos = this.fresh("ce_pos");
     const len = this.fresh("ce_len");
     const eof = this.fresh("ce_eof");
-    this.emit(`${pp} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 1`);
-    this.emit(`${lp} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 2`);
+    this.emit(`${pp} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 2`);
     this.emit(`${pos} = load i32, ptr ${pp}, align 4`);
     this.emit(`${len} = load i32, ptr ${lp}, align 4`);
     this.emit(`${eof} = icmp uge i32 ${pos}, ${len}`);
@@ -1307,8 +1307,8 @@ class LlvmFnBuilder {
     const ok = this.fresh("cr_ok");
     const diff = this.fresh("cr_d");
     const res = this.fresh("cr_r");
-    this.emit(`${pp} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 1`);
-    this.emit(`${lp} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 2`);
+    this.emit(`${pp} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 2`);
     this.emit(`${pos} = load i32, ptr ${pp}, align 4`);
     this.emit(`${len} = load i32, ptr ${lp}, align 4`);
     this.emit(`${ok} = icmp ult i32 ${pos}, ${len}`);
@@ -1328,8 +1328,8 @@ class LlvmFnBuilder {
     const doneLbl = this.freshLabel("cb_done");
     const slot = this.allocaSlot("i32", "cb_r_");
     this.emit(`store i32 -1, ptr ${slot}, align 4`);
-    this.emit(`${pp} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 1`);
-    this.emit(`${lp} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 2`);
+    this.emit(`${pp} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 1`);
+    this.emit(`${lp} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 2`);
     this.emit(`${pos} = load i32, ptr ${pp}, align 4`);
     this.emit(`${len} = load i32, ptr ${lp}, align 4`);
     this.emit(`${ok} = icmp ult i32 ${pos}, ${len}`);
@@ -1341,7 +1341,7 @@ class LlvmFnBuilder {
     const ep = this.fresh("cb_ep");
     const b8 = this.fresh("cb_b8");
     const b32 = this.fresh("cb_b32");
-    this.emit(`${bp0} = getelementptr inbounds %SsCursor, ptr ${cp}, i32 0, i32 0`);
+    this.emit(`${bp0} = getelementptr inbounds %VerinCursor, ptr ${cp}, i32 0, i32 0`);
     this.emit(`${base} = load ptr, ptr ${bp0}, align 8`);
     this.emit(`${ep} = getelementptr inbounds i8, ptr ${base}, i32 ${pos}`);
     this.emit(`${b8} = load i8, ptr ${ep}, align 1`);
@@ -1360,7 +1360,7 @@ class LlvmFnBuilder {
     return out;
   }
 
-  /** Opt #4: Emit a scalar struct directly as an unboxed LLVM `%SsValStruct_<Name>` SSA value (zero heap alloc, SROA!). */
+  /** Opt #4: Emit a scalar struct directly as an unboxed LLVM `%VerinValStruct_<Name>` SSA value (zero heap alloc, SROA!). */
   emitScalarStructExpr(expr: Expr, structName: string): string {
     const layout = this.scalarStructs.get(structName)!;
     if (expr.kind === "struct_lit" && expr.structName === structName) {
@@ -1472,8 +1472,8 @@ class LlvmFnBuilder {
         const raw = this.fresh("wbr");
         const bp = this.fresh("wbp");
         this.emit(`${lv} = load i64, ptr ${loc.ptr}, align 8`);
-        this.emit(`${tag} = and i64 ${lv}, ${SS_TAG_MASK_S}`);
-        this.emit(`${isTb} = icmp eq i64 ${tag}, ${SS_TAG_TBUF_S}`);
+        this.emit(`${tag} = and i64 ${lv}, ${VERIN_TAG_MASK_S}`);
+        this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
         this.emit(`${raw} = and i64 ${lv}, 281474976710655`);
         this.emit(`${bp} = inttoptr i64 ${raw} to ptr`);
         if (isPtr) {
@@ -1485,14 +1485,14 @@ class LlvmFnBuilder {
           this.label(tbLbl);
           const tdp = this.fresh("wtdp");
           const tdv = this.fresh("wtdv");
-          this.emit(`${tdp} = getelementptr inbounds %SsTypedBuf, ptr ${bp}, i32 0, i32 7`);
+          this.emit(`${tdp} = getelementptr inbounds %VerinTypedBuf, ptr ${bp}, i32 0, i32 7`);
           this.emit(`${tdv} = load ptr, ptr ${tdp}, align 8`);
           this.emit(`store ptr ${tdv}, ptr ${slot}, align 8`);
           this.emitTerm(`br label %${doneLbl}`);
           this.label(strLbl);
           const sdp = this.fresh("wsdp");
           const sdv = this.fresh("wsdv");
-          this.emit(`${sdp} = getelementptr inbounds %SsStr, ptr ${bp}, i32 0, i32 4`);
+          this.emit(`${sdp} = getelementptr inbounds %VerinStr, ptr ${bp}, i32 0, i32 4`);
           this.emit(`${sdv} = load ptr, ptr ${sdp}, align 8`);
           this.emit(`store ptr ${sdv}, ptr ${slot}, align 8`);
           this.emitTerm(`br label %${doneLbl}`);
@@ -1501,11 +1501,11 @@ class LlvmFnBuilder {
           resolvedCache.set(ref, entry);
           return entry;
         } else {
-          // Both SsTypedBuf and SsStr store uint32_t len at field 1 (offset 4)!
+          // Both VerinTypedBuf and VerinStr store uint32_t len at field 1 (offset 4)!
           const slot = this.allocaSlot("i32", "wblen_");
           const lp = this.fresh("wlp");
           const lval = this.fresh("wlv");
-          this.emit(`${lp} = getelementptr inbounds %SsStr, ptr ${bp}, i32 0, i32 1`);
+          this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${bp}, i32 0, i32 1`);
           this.emit(`${lval} = load i32, ptr ${lp}, align 4`);
           this.emit(`store i32 ${lval}, ptr ${slot}, align 4`);
           const entry = { ptr: slot, irType: "i32" as const };
@@ -1569,7 +1569,7 @@ class LlvmFnBuilder {
     );
   }
 
-  /** Rank 5 + Opt #4: Direct typed fastcc user fn call returning raw `double`, `i1`, `%SsValStruct_*`, or `i64`. */
+  /** Rank 5 + Opt #4: Direct typed fastcc user fn call returning raw `double`, `i1`, `%VerinValStruct_*`, or `i64`. */
   private emitUserFnCallRaw(name: string, expr: Extract<Expr, { kind: "call" }>): { reg: string; retAbi: LlvmRetAbi } {
     const decl = this.ir.checked.program.fns.find((f) => f.name === name)!;
     const abi = this.userFnAbis.get(name) ?? {
@@ -1594,7 +1594,7 @@ class LlvmFnBuilder {
             const dv = this.fresh("vd");
             const bv = this.fresh("vb");
             this.emit(`${dv} = load double, ptr ${loc.ptr}, align 8`);
-            this.emit(`${bv} = call i64 @ss_box_f64(double ${dv})`);
+            this.emit(`${bv} = call i64 @verin_box_f64(double ${dv})`);
             this.emit(`store i64 ${bv}, ptr ${tmpSlot}, align 8`);
             args.push(`ptr ${tmpSlot}`);
             f64WriteBacks.push({ tmpSlot, dstPtr: loc.ptr });
@@ -1602,7 +1602,7 @@ class LlvmFnBuilder {
           }
         }
         const tmpSlot = this.allocaSlot("i64", "varg_");
-        const av = argExpr ? this.emitExpr(argExpr) : SS_NULL;
+        const av = argExpr ? this.emitExpr(argExpr) : VERIN_NULL;
         this.emit(`store i64 ${av}, ptr ${tmpSlot}, align 8`);
         args.push(`ptr ${tmpSlot}`);
       } else if (pAbi === "f64") {
@@ -1618,7 +1618,7 @@ class LlvmFnBuilder {
       } else if (param.defaultExpr) {
         args.push(`i64 ${this.emitExpr(param.defaultExpr!)}`);
       } else {
-        args.push(`i64 ${SS_NULL}`);
+        args.push(`i64 ${VERIN_NULL}`);
       }
     }
     const llRet =
@@ -1630,12 +1630,12 @@ class LlvmFnBuilder {
             ? this.scalarStructs.get(abi.retAbi.slice(7))!.llTypeName
             : "i64";
     const r = this.fresh("fnr");
-    this.emit(`${r} = call fastcc ${llRet} @ss_fn_${sanitizeSym(name)}(${args.join(", ")})`);
+    this.emit(`${r} = call fastcc ${llRet} @verin_fn_${sanitizeSym(name)}(${args.join(", ")})`);
     for (const wb of f64WriteBacks) {
       const nv = this.fresh("vwb");
       const nd = this.fresh("vwbd");
       this.emit(`${nv} = load i64, ptr ${wb.tmpSlot}, align 8`);
-      this.emit(`${nd} = call double @ss_unbox_f64(i64 ${nv})`);
+      this.emit(`${nd} = call double @verin_unbox_f64(i64 ${nv})`);
       this.emit(`store double ${nd}, ptr ${wb.dstPtr}, align 8`);
     }
     return { reg: r, retAbi: abi.retAbi };
@@ -1760,7 +1760,7 @@ class LlvmFnBuilder {
     const pi = this.fresh("sp");
     const res = this.fresh("str");
     this.emit(`${pi} = ptrtoint ptr ${sstrSym} to i64`);
-    this.emit(`${res} = or i64 ${pi}, ${SS_TAG_STR}`);
+    this.emit(`${res} = or i64 ${pi}, ${VERIN_TAG_STR}`);
     return res;
   }
 
@@ -1787,7 +1787,7 @@ class LlvmFnBuilder {
           const v = this.fresh("v");
           const d = this.fresh("d");
           this.emit(`${v} = load i64, ptr ${loc.ptr}, align 8`);
-          this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
+          this.emit(`${d} = call double @verin_unbox_f64(i64 ${v})`);
           return d;
         }
         const fld = this.lookupDurable(expr.name);
@@ -1801,12 +1801,12 @@ class LlvmFnBuilder {
           const v = this.fresh("v");
           const d = this.fresh("d");
           this.emit(`${v} = load i64, ptr ${p}, align 8`);
-          this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
+          this.emit(`${d} = call double @verin_unbox_f64(i64 ${v})`);
           return d;
         }
         const v = this.emitExpr(expr);
         const d = this.fresh("d");
-        this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
+        this.emit(`${d} = call double @verin_unbox_f64(i64 ${v})`);
         return d;
       }
       case "index":
@@ -1875,7 +1875,7 @@ class LlvmFnBuilder {
             const d = this.fresh("tl_d");
             this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
             this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-            this.emit(`${lp} = getelementptr inbounds %SsTypedBuf, ptr ${tp}, i32 0, i32 1`);
+            this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
             this.emit(`${n} = load i32, ptr ${lp}, align 4`);
             this.emit(`${d} = sitofp i32 ${n} to double`);
             return d;
@@ -1888,7 +1888,7 @@ class LlvmFnBuilder {
             const col0 = this.fresh("sl_c0");
             this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
             this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-            this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+            this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
             this.emit(`${col0} = load i64, ptr ${fp0}, align 8`);
             const n = this.emitInlineValLenI32(col0);
             const d = this.fresh("sl_d");
@@ -1904,8 +1904,8 @@ class LlvmFnBuilder {
           const slowLbl = this.freshLabel("pos_slow");
           const doneLbl = this.freshLabel("pos_done");
           const slot = this.allocaSlot("double", "pos_r_");
-          this.emit(`${tag} = and i64 ${obj}, ${SS_TAG_MASK_S}`);
-          this.emit(`${isCur} = icmp eq i64 ${tag}, ${SS_TAG_CURSOR_S}`);
+          this.emit(`${tag} = and i64 ${obj}, ${VERIN_TAG_MASK_S}`);
+          this.emit(`${isCur} = icmp eq i64 ${tag}, ${VERIN_TAG_CURSOR_S}`);
           this.emitTerm(`br i1 ${isCur}, label %${fastLbl}, label %${slowLbl}`);
           this.label(fastLbl);
           const pos = this.emitInlineCursorPosI32(obj);
@@ -1917,8 +1917,8 @@ class LlvmFnBuilder {
           const { sstrSym } = this.strings.intern("pos");
           const pv = this.fresh("pv");
           const pvd = this.fresh("pvd");
-          this.emit(`${pv} = call i64 @ss_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
-          this.emit(`${pvd} = call double @ss_unbox_f64(i64 ${pv})`);
+          this.emit(`${pv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
+          this.emit(`${pvd} = call double @verin_unbox_f64(i64 ${pv})`);
           this.emit(`store double ${pvd}, ptr ${slot}, align 8`);
           this.emitTerm(`br label %${doneLbl}`);
           this.label(doneLbl);
@@ -2029,7 +2029,7 @@ class LlvmFnBuilder {
           }
           const v = this.emitExpr(a0);
           const d = this.fresh("d");
-          this.emit(`${d} = call double @ss_to_int(i64 ${v})`);
+          this.emit(`${d} = call double @verin_to_int(i64 ${v})`);
           return d;
         }
         if (expr.callee.kind === "ident" && expr.callee.name === "float" && expr.args.length >= 1) {
@@ -2038,10 +2038,10 @@ class LlvmFnBuilder {
           }
           const v = this.emitExpr(expr.args[0]);
           const d = this.fresh("d");
-          this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
+          this.emit(`${d} = call double @verin_unbox_f64(i64 ${v})`);
           return d;
         }
-        // Hardware LLVM math intrinsics (zero SsList allocation, single SSE/AVX/ALU instruction!)
+        // Hardware LLVM math intrinsics (zero VerinList allocation, single SSE/AVX/ALU instruction!)
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
           const fn = expr.callee.prop;
           if ((fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr" || fn === "imul" || fn === "uadd" || fn === "rotl") && expr.args.length === 2) {
@@ -2127,7 +2127,7 @@ class LlvmFnBuilder {
             const sub = this.emitExpr(expr.args[0]);
             const idx = this.fresh("lidx");
             const d = this.fresh("d");
-            this.emit(`${idx} = call i32 @ss_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
+            this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
             this.emit(`${d} = sitofp i32 ${idx} to double`);
             return d;
           }
@@ -2138,10 +2138,10 @@ class LlvmFnBuilder {
             const idx = this.fresh("idx");
             const d = this.fresh("d");
             if (byteCh !== null) {
-              this.emit(`${idx} = call i32 @ss_str_index_of_byte(ptr %m, i64 ${obj}, i32 ${byteCh}, i32 ${from})`);
+              this.emit(`${idx} = call i32 @verin_str_index_of_byte(ptr %m, i64 ${obj}, i32 ${byteCh}, i32 ${from})`);
             } else {
               const sub = this.emitExpr(expr.args[0]);
-              this.emit(`${idx} = call i32 @ss_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
+              this.emit(`${idx} = call i32 @verin_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
             }
             this.emit(`${d} = sitofp i32 ${idx} to double`);
             return d;
@@ -2165,7 +2165,7 @@ class LlvmFnBuilder {
             if (ns === "skip" && m === "ws" && expr.args.length === 0) {
               const recv = this.emitExpr(expr.callee.object.object);
               const v = this.fresh("csw"); const d = this.fresh("cswd");
-              this.emit(`${v} = call i32 @ss_cursor_skip_ws(i64 ${recv})`);
+              this.emit(`${v} = call i32 @verin_cursor_skip_ws(i64 ${recv})`);
               this.emit(`${d} = sitofp i32 ${v} to double`);
               return d;
             }
@@ -2173,7 +2173,7 @@ class LlvmFnBuilder {
               const recv = this.emitExpr(expr.callee.object.object);
               const ch = this.emitI32Expr(expr.args[0]);
               const v = this.fresh("csu"); const d = this.fresh("csud");
-              this.emit(`${v} = call i32 @ss_cursor_skip_until(i64 ${recv}, i32 ${ch})`);
+              this.emit(`${v} = call i32 @verin_cursor_skip_until(i64 ${recv}, i32 ${ch})`);
               this.emit(`${d} = sitofp i32 ${v} to double`);
               return d;
             }
@@ -2314,7 +2314,7 @@ class LlvmFnBuilder {
     }
     const v = this.emitExpr(expr);
     const d = this.fresh("d");
-    this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
+    this.emit(`${d} = call double @verin_unbox_f64(i64 ${v})`);
     return d;
   }
 
@@ -2328,7 +2328,7 @@ class LlvmFnBuilder {
     }
     const v = this.emitExpr(expr);
     const r = this.fresh("i");
-    this.emit(`${r} = call i32 @ss_unbox_i32(i64 ${v})`);
+    this.emit(`${r} = call i32 @verin_unbox_i32(i64 ${v})`);
     return r;
   }
 
@@ -2403,7 +2403,7 @@ class LlvmFnBuilder {
           return cmp;
         }
         if (expr.op === "==" || expr.op === "!=") {
-          // 1-byte slice equality peephole: `s.slice(i, i + 1) == "x"` -> `ss_str_char_code(s, i) == code`
+          // 1-byte slice equality peephole: `s.slice(i, i + 1) == "x"` -> `verin_str_char_code(s, i) == code`
           const slL = LlvmFnBuilder.matchSingleByteSlice(expr.left);
           const chR = LlvmFnBuilder.getAsciiSingleByte(expr.right);
           if (slL && chR !== null) {
@@ -2411,7 +2411,7 @@ class LlvmFnBuilder {
             const pos = this.emitI32Expr(slL.start);
             const cc = this.fresh("scc");
             const cmp = this.fresh("seq");
-            this.emit(`${cc} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+            this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
             this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${cc}, ${chR}`);
             return cmp;
           }
@@ -2422,7 +2422,7 @@ class LlvmFnBuilder {
             const pos = this.emitI32Expr(slR.start);
             const cc = this.fresh("scc");
             const cmp = this.fresh("seq");
-            this.emit(`${cc} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+            this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
             this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${cc}, ${chL}`);
             return cmp;
           }
@@ -2435,8 +2435,8 @@ class LlvmFnBuilder {
             const ccL = this.fresh("sccl");
             const ccR = this.fresh("sccr");
             const cmp = this.fresh("sseq");
-            this.emit(`${ccL} = call i32 @ss_str_char_code(ptr %m, i64 ${objL}, i32 ${posL})`);
-            this.emit(`${ccR} = call i32 @ss_str_char_code(ptr %m, i64 ${objR}, i32 ${posR})`);
+            this.emit(`${ccL} = call i32 @verin_str_char_code(ptr %m, i64 ${objL}, i32 ${posL})`);
+            this.emit(`${ccR} = call i32 @verin_str_char_code(ptr %m, i64 ${objR}, i32 ${posR})`);
             this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${ccL}, ${ccR}`);
             return cmp;
           }
@@ -2444,7 +2444,7 @@ class LlvmFnBuilder {
           const b = this.emitExpr(expr.right);
           const eqI = this.fresh("eqi");
           const cmp = this.fresh("eqb");
-          this.emit(`${eqI} = call i32 @ss_val_eq_i32(i64 ${a}, i64 ${b})`);
+          this.emit(`${eqI} = call i32 @verin_val_eq_i32(i64 ${a}, i64 ${b})`);
           this.emit(`${cmp} = icmp ${expr.op === "==" ? "ne" : "eq"} i32 ${eqI}, 0`);
           return cmp;
         }
@@ -2457,7 +2457,7 @@ class LlvmFnBuilder {
             const cc = this.fresh("scc");
             const cmp = this.fresh("scmp");
             const pred = expr.op === "<" ? "slt" : expr.op === "<=" ? "sle" : expr.op === ">" ? "sgt" : "sge";
-            this.emit(`${cc} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+            this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
             this.emit(`${cmp} = icmp ${pred} i32 ${cc}, ${chR}`);
             return cmp;
           }
@@ -2513,12 +2513,12 @@ class LlvmFnBuilder {
             const pat = this.emitExpr(expr.args[0]);
             const c = this.fresh("eat");
             const b = this.fresh("eatb");
-            this.emit(`${c} = call i32 @ss_cursor_eat(i64 ${obj}, i64 ${pat})`);
+            this.emit(`${c} = call i32 @verin_cursor_eat(i64 ${obj}, i64 ${pat})`);
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
           if (m === "starts" && expr.args.length === 1) {
-            // Peephole: `json.encode(x).starts("[")` -> O(1) ss_is_list(x), `starts("{")` -> ss_is_record(x)
+            // Peephole: `json.encode(x).starts("[")` -> O(1) verin_is_list(x), `starts("{")` -> verin_is_record(x)
             const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
             if (
               (byteCh === 91 || byteCh === 123) &&
@@ -2532,7 +2532,7 @@ class LlvmFnBuilder {
               const inner = this.emitExpr(expr.callee.object.args[0]);
               const c = this.fresh("isk");
               const b = this.fresh("b");
-              this.emit(`${c} = call i32 @${byteCh === 91 ? "ss_is_list" : "ss_is_record"}(i64 ${inner})`);
+              this.emit(`${c} = call i32 @${byteCh === 91 ? "verin_is_list" : "verin_is_record"}(i64 ${inner})`);
               this.emit(`${b} = icmp ne i32 ${c}, 0`);
               return b;
             }
@@ -2540,10 +2540,10 @@ class LlvmFnBuilder {
             const c = this.fresh("st");
             const b = this.fresh("b");
             if (byteCh !== null) {
-              this.emit(`${c} = call i32 @ss_str_starts_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
+              this.emit(`${c} = call i32 @verin_str_starts_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
             } else {
               const arg = this.emitExpr(expr.args[0]);
-              this.emit(`${c} = call i32 @ss_str_starts(ptr %m, i64 ${obj}, i64 ${arg})`);
+              this.emit(`${c} = call i32 @verin_str_starts(ptr %m, i64 ${obj}, i64 ${arg})`);
             }
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
@@ -2554,10 +2554,10 @@ class LlvmFnBuilder {
             const c = this.fresh("en");
             const b = this.fresh("b");
             if (byteCh !== null) {
-              this.emit(`${c} = call i32 @ss_str_ends_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
+              this.emit(`${c} = call i32 @verin_str_ends_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
             } else {
               const arg = this.emitExpr(expr.args[0]);
-              this.emit(`${c} = call i32 @ss_str_ends(ptr %m, i64 ${obj}, i64 ${arg})`);
+              this.emit(`${c} = call i32 @verin_str_ends(ptr %m, i64 ${obj}, i64 ${arg})`);
             }
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
@@ -2567,7 +2567,7 @@ class LlvmFnBuilder {
             const arg = this.emitExpr(expr.args[0]);
             const c = this.fresh("hs");
             const b = this.fresh("b");
-            this.emit(`${c} = call i32 @ss_val_has(ptr %m, i64 ${obj}, i64 ${arg})`);
+            this.emit(`${c} = call i32 @verin_val_has(ptr %m, i64 ${obj}, i64 ${arg})`);
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
@@ -2575,7 +2575,7 @@ class LlvmFnBuilder {
             const obj = this.emitExpr(expr.callee.object);
             const c = this.fresh("ii");
             const b = this.fresh("b");
-            this.emit(`${c} = call i32 @ss_str_is_int(ptr %m, i64 ${obj})`);
+            this.emit(`${c} = call i32 @verin_str_is_int(ptr %m, i64 ${obj})`);
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
@@ -2584,7 +2584,7 @@ class LlvmFnBuilder {
             const pat = this.emitExpr(expr.args[0]);
             const c = this.fresh("mt");
             const b = this.fresh("b");
-            this.emit(`${c} = call i32 @ss_str_matches(ptr %m, i64 ${obj}, i64 ${pat})`);
+            this.emit(`${c} = call i32 @verin_str_matches(ptr %m, i64 ${obj}, i64 ${pat})`);
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
@@ -2594,14 +2594,14 @@ class LlvmFnBuilder {
     const v = this.emitExpr(expr);
     const t = this.fresh("tr");
     const b = this.fresh("b");
-    this.emit(`${t} = call i32 @ss_is_truthy(i64 ${v})`);
+    this.emit(`${t} = call i32 @verin_is_truthy(i64 ${v})`);
     this.emit(`${b} = icmp ne i32 ${t}, 0`);
     return b;
   }
 
   emitBoxBool(bReg: string): string {
     const r = this.fresh("bb");
-    this.emit(`${r} = select i1 ${bReg}, i64 ${SS_TRUE}, i64 ${SS_FALSE}`);
+    this.emit(`${r} = select i1 ${bReg}, i64 ${VERIN_TRUE}, i64 ${VERIN_FALSE}`);
     return r;
   }
 
@@ -2612,13 +2612,13 @@ class LlvmFnBuilder {
         const imm = llvmBoxedDoubleConst(expr.value);
         if (imm !== null) return imm;
         const r = this.fresh("num");
-        this.emit(`${r} = call i64 @ss_box_f64(double ${llvmDouble(expr.value)})`);
+        this.emit(`${r} = call i64 @verin_box_f64(double ${llvmDouble(expr.value)})`);
         return r;
       }
       case "bool":
-        return expr.value ? SS_TRUE : SS_FALSE;
+        return expr.value ? VERIN_TRUE : VERIN_FALSE;
       case "null":
-        return SS_NULL;
+        return VERIN_NULL;
       case "bytes":
       case "raw":
         return this.emitStrLit(expr.value);
@@ -2627,7 +2627,7 @@ class LlvmFnBuilder {
         const pi = this.fresh("bpi");
         const tv = this.fresh("btv");
         this.emit(`${pi} = ptrtoint ptr ${tbufSym} to i64`);
-        this.emit(`${tv} = or i64 ${pi}, ${SS_TAG_TBUF_S}`);
+        this.emit(`${tv} = or i64 ${pi}, ${VERIN_TAG_TBUF_S}`);
         return tv;
       }
       case "string": {
@@ -2640,7 +2640,7 @@ class LlvmFnBuilder {
           const p = expr.parts[i];
           const rhs = p.kind === "text" ? this.emitStrLit(p.value) : this.emitExpr(p.expr);
           const next = this.fresh("cat");
-          this.emit(`${next} = call i64 @ss_str_concat(ptr %m, i64 ${acc}, i64 ${rhs})`);
+          this.emit(`${next} = call i64 @verin_str_concat(ptr %m, i64 ${acc}, i64 ${rhs})`);
           acc = next;
         }
         return acc;
@@ -2652,7 +2652,7 @@ class LlvmFnBuilder {
             const d = this.fresh("d");
             const b = this.fresh("bx");
             this.emit(`${d} = load double, ptr ${loc.ptr}, align 8`);
-            this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+            this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
             return b;
           }
           if (loc.ty === "u32") {
@@ -2661,7 +2661,7 @@ class LlvmFnBuilder {
             const b = this.fresh("ubx");
             this.emit(`${u} = load i32, ptr ${loc.ptr}, align 4`);
             this.emit(`${d} = uitofp i32 ${u} to double`);
-            this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+            this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
             return b;
           }
           if (loc.ty === "i1") {
@@ -2688,7 +2688,7 @@ class LlvmFnBuilder {
             const d = this.fresh("gd");
             const b = this.fresh("gbx");
             this.emit(`${d} = load double, ptr ${p}, align 8`);
-            this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+            this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
             return b;
           }
           const v = this.fresh("gv");
@@ -2699,38 +2699,38 @@ class LlvmFnBuilder {
         const vId = this.viewIdByName.get(expr.name);
         if (vId !== undefined) {
           const r = this.fresh("vw");
-          this.emit(`${r} = call i64 @ss_machine_eval_view(ptr %m, i32 ${vId}, ptr null, i32 0)`);
+          this.emit(`${r} = call i64 @verin_machine_eval_view(ptr %m, i32 ${vId}, ptr null, i32 0)`);
           return r;
         }
-        return SS_NULL;
+        return VERIN_NULL;
       }
       case "subject": {
         const p = this.fresh("subp");
         const v = this.fresh("subv");
-        this.emit(`${p} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+        this.emit(`${p} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
         this.emit(`${v} = load i64, ptr ${p}, align 8`);
         return v;
       }
       case "subject_prop": {
         const p = this.fresh("subp");
         const subj = this.fresh("subv");
-        this.emit(`${p} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+        this.emit(`${p} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
         this.emit(`${subj} = load i64, ptr ${p}, align 8`);
         const { sym, byteLen, hash } = this.strings.intern(expr.prop);
         const r = this.fresh("sp");
-        this.emit(`${r} = call i64 @ss_get_prop_h(ptr %m, i64 ${subj}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
+        this.emit(`${r} = call i64 @verin_get_prop_h(ptr %m, i64 ${subj}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
         return r;
       }
       case "list": {
         const l = this.fresh("lst");
-        this.emit(`${l} = call i64 @ss_list_new(ptr %m)`);
+        this.emit(`${l} = call i64 @verin_list_new(ptr %m)`);
         for (const it of expr.items) {
           if (it.kind === "spread") {
             const sv = this.emitExpr(it.expr);
-            this.emit(`call i64 @ss_list_extend(ptr %m, i64 ${l}, i64 ${sv})`);
+            this.emit(`call i64 @verin_list_extend(ptr %m, i64 ${l}, i64 ${sv})`);
           } else {
             const iv = this.emitExpr(it);
-            this.emit(`call i64 @ss_list_push(ptr %m, i64 ${l}, i64 ${iv})`);
+            this.emit(`call i64 @verin_list_push(ptr %m, i64 ${l}, i64 ${iv})`);
           }
         }
         return l;
@@ -2750,13 +2750,13 @@ class LlvmFnBuilder {
           if (allUnique) {
             const descSym = this.autoStructs.intern(keys);
             const sv = this.fresh("ast");
-            this.emit(`${sv} = call i64 @ss_struct_new(ptr %m, ptr ${descSym})`);
+            this.emit(`${sv} = call i64 @verin_struct_new(ptr %m, ptr ${descSym})`);
             const raw = this.fresh("ast_raw");
             const sp = this.fresh("ast_p");
             const fp0 = this.fresh("ast_f0");
             this.emit(`${raw} = and i64 ${sv}, 281474976710655`);
             this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-            this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+            this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
             for (let i = 0; i < expr.entries.length; i++) {
               const val = this.emitExpr(expr.entries[i].value);
               const slotP = this.fresh("ast_fp");
@@ -2768,30 +2768,30 @@ class LlvmFnBuilder {
         }
         const cap = !hasSpread && expr.entries.length <= 2 ? 4 : !hasSpread && expr.entries.length <= 5 ? 8 : 16;
         const r = this.fresh("rec");
-        this.emit(`${r} = call i64 @ss_rec_new_cap(ptr %m, i32 ${cap})`);
+        this.emit(`${r} = call i64 @verin_rec_new_cap(ptr %m, i32 ${cap})`);
         for (const en of expr.entries) {
           if (en.spread) {
             const sv = this.emitExpr(en.value);
-            this.emit(`call i64 @ss_rec_merge(ptr %m, i64 ${r}, i64 ${sv})`);
+            this.emit(`call i64 @verin_rec_merge(ptr %m, i64 ${r}, i64 ${sv})`);
           } else {
             const val = this.emitExpr(en.value);
             const { sstrSym } = this.strings.intern(en.key);
-            this.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${r}, ptr ${sstrSym}, i64 ${val})`);
+            this.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${r}, ptr ${sstrSym}, i64 ${val})`);
           }
         }
         return r;
       }
       case "struct_lit": {
         const decl = this.structDecls.get(expr.structName);
-        if (!decl) return SS_NULL;
+        if (!decl) return VERIN_NULL;
         const sv = this.fresh("st");
-        this.emit(`${sv} = call i64 @ss_struct_new(ptr %m, ptr @ss_sdesc_${sanitizeSym(decl.name)})`);
+        this.emit(`${sv} = call i64 @verin_struct_new(ptr %m, ptr @verin_sdesc_${sanitizeSym(decl.name)})`);
         const raw = this.fresh("st_raw");
         const sp = this.fresh("st_p");
         const fp0 = this.fresh("st_f0");
         this.emit(`${raw} = and i64 ${sv}, 281474976710655`);
         this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-        this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+        this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
         const provided = new Map<string, Expr>();
         for (const f of expr.entries) provided.set(f.key, f.value);
         for (let i = 0; i < decl.fields.length; i++) {
@@ -2811,13 +2811,13 @@ class LlvmFnBuilder {
         if (baseStruct) {
           const fm = this.structFieldIdx.get(baseStruct)!;
           const sv = this.fresh("stw");
-          this.emit(`${sv} = call i64 @ss_struct_clone(ptr %m, i64 ${baseVal})`);
+          this.emit(`${sv} = call i64 @verin_struct_clone(ptr %m, i64 ${baseVal})`);
           const raw = this.fresh("stw_raw");
           const sp = this.fresh("stw_p");
           const fp0 = this.fresh("stw_f0");
           this.emit(`${raw} = and i64 ${sv}, 281474976710655`);
           this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-          this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+          this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
           for (const f of expr.entries) {
             const idx = fm.get(f.key);
             if (idx === undefined) continue;
@@ -2829,11 +2829,11 @@ class LlvmFnBuilder {
           return sv;
         }
         const cl = this.fresh("wcl");
-        this.emit(`${cl} = call i64 @ss_with_clone(ptr %m, i64 ${baseVal})`);
+        this.emit(`${cl} = call i64 @verin_with_clone(ptr %m, i64 ${baseVal})`);
         for (const f of expr.entries) {
           const v = this.emitExpr(f.value);
           const { sstrSym } = this.strings.intern(f.key);
-          this.emit(`call i64 @ss_with_set_sstr(ptr %m, i64 ${cl}, ptr ${sstrSym}, i64 ${v})`);
+          this.emit(`call i64 @verin_with_set_sstr(ptr %m, i64 ${cl}, ptr ${sstrSym}, i64 ${v})`);
         }
         return cl;
       }
@@ -2844,7 +2844,7 @@ class LlvmFnBuilder {
             const boxed = llvmBoxedDoubleConst(ev);
             if (boxed !== null) return boxed;
             const b = this.fresh("eb");
-            this.emit(`${b} = call i64 @ss_box_f64(double ${llvmDouble(ev)})`);
+            this.emit(`${b} = call i64 @verin_box_f64(double ${llvmDouble(ev)})`);
             return b;
           }
         }
@@ -2871,7 +2871,7 @@ class LlvmFnBuilder {
             const fv = this.fresh("st_fv");
             this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
             this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-            this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+            this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
             this.emit(`${fp} = getelementptr inbounds i64, ptr ${fp0}, i32 ${slotIdx}`);
             this.emit(`${fv} = load i64, ptr ${fp}, align 8`);
             this.emit(`store i64 ${fv}, ptr ${resSlot}, align 8`);
@@ -2879,7 +2879,7 @@ class LlvmFnBuilder {
             this.label(slowLbl);
             const { sstrSym } = this.strings.intern(expr.prop);
             const sv = this.fresh("pr");
-            this.emit(`${sv} = call i64 @ss_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
+            this.emit(`${sv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
             this.emit(`store i64 ${sv}, ptr ${resSlot}, align 8`);
             this.emitTerm(`br label %${joinLbl}`);
             this.label(joinLbl);
@@ -2902,7 +2902,7 @@ class LlvmFnBuilder {
                 const col0 = this.fresh("sl_c0");
                 this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
                 this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-                this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+                this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
                 this.emit(`${col0} = load i64, ptr ${fp0}, align 8`);
                 return col0;
               })()
@@ -2911,12 +2911,12 @@ class LlvmFnBuilder {
           const d = this.fresh("ld");
           const b = this.fresh("lb");
           this.emit(`${d} = sitofp i32 ${n} to double`);
-          this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+          this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
           return b;
         }
         const { sstrSym } = this.strings.intern(expr.prop);
         const r = this.fresh("pr");
-        this.emit(`${r} = call i64 @ss_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
+        this.emit(`${r} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
         return r;
       }
       case "typed_array": {
@@ -2925,24 +2925,24 @@ class LlvmFnBuilder {
           u64: 6, i64: 7, f32: 8, f64: 9, bool: 10,
         };
         if (expr.soa && this.structDecls.has(expr.elemType)) {
-          // Columnar SoA layout: packed SsStruct holding one contiguous SsTypedBuf per field!
+          // Columnar SoA layout: packed VerinStruct holding one contiguous VerinTypedBuf per field!
           const decl = this.structDecls.get(expr.elemType)!;
           const len = expr.sizeExpr ? this.emitI32Expr(expr.sizeExpr) : "0";
           const cap = expr.capExpr ? this.emitI32Expr(expr.capExpr) : len;
           const sv = this.fresh("soa");
-          this.emit(`${sv} = call i64 @ss_struct_new(ptr %m, ptr @ss_sdesc_${sanitizeSym(decl.name)})`);
+          this.emit(`${sv} = call i64 @verin_struct_new(ptr %m, ptr @verin_sdesc_${sanitizeSym(decl.name)})`);
           const raw = this.fresh("soa_raw");
           const sp = this.fresh("soa_p");
           const fp0 = this.fresh("soa_f0");
           this.emit(`${raw} = and i64 ${sv}, 281474976710655`);
           this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-          this.emit(`${fp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+          this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
           for (let i = 0; i < decl.fields.length; i++) {
             const fld = decl.fields[i];
             const fBase = fld.typeName.replace(/\?$/, "").trim();
             const fKind = elemKindMap[fBase] ?? 11;
             const col = this.fresh("col");
-            this.emit(`${col} = call i64 @ss_tbuf_new(ptr %m, i32 ${fKind}, i32 ${len}, i32 ${cap}, i32 0, i64 ${SS_NULL})`);
+            this.emit(`${col} = call i64 @verin_tbuf_new(ptr %m, i32 ${fKind}, i32 ${len}, i32 ${cap}, i32 0, i64 ${VERIN_NULL})`);
             const slotP = this.fresh("soa_fp");
             this.emit(`${slotP} = getelementptr inbounds i64, ptr ${fp0}, i32 ${i}`);
             this.emit(`store i64 ${col}, ptr ${slotP}, align 8`);
@@ -2953,16 +2953,16 @@ class LlvmFnBuilder {
         const len = expr.sizeExpr ? this.emitI32Expr(expr.sizeExpr) : "0";
         const cap = expr.capExpr ? this.emitI32Expr(expr.capExpr) : len;
         const hasFill = expr.fillExpr ? 1 : 0;
-        const fillVal = expr.fillExpr ? this.emitExpr(expr.fillExpr) : SS_NULL;
+        const fillVal = expr.fillExpr ? this.emitExpr(expr.fillExpr) : VERIN_NULL;
         const r = this.fresh("tb");
-        this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 ${kind}, i32 ${len}, i32 ${cap}, i32 ${hasFill}, i64 ${fillVal})`);
+        this.emit(`${r} = call i64 @verin_tbuf_new(ptr %m, i32 ${kind}, i32 ${len}, i32 ${cap}, i32 ${hasFill}, i64 ${fillVal})`);
         return r;
       }
       case "index": {
         if (expr.object.kind === "ident" && this.localStackArrays.has(expr.object.name) && expr.index.kind !== "range") {
           const d = this.emitNumExpr(expr);
           const b = this.fresh("sab");
-          this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+          this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
           return b;
         }
         // SoA row access: `nodes[i]` -> reconstructs packed Struct from parallel columns!
@@ -2975,15 +2975,15 @@ class LlvmFnBuilder {
           const cfp0 = this.fresh("sr_c0");
           this.emit(`${raw} = and i64 ${soaVal}, 281474976710655`);
           this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-          this.emit(`${cfp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+          this.emit(`${cfp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
           const row = this.fresh("srow");
-          this.emit(`${row} = call i64 @ss_struct_new(ptr %m, ptr @ss_sdesc_${sanitizeSym(decl.name)})`);
+          this.emit(`${row} = call i64 @verin_struct_new(ptr %m, ptr @verin_sdesc_${sanitizeSym(decl.name)})`);
           const rraw = this.fresh("srr");
           const rsp = this.fresh("srp");
           const rfp0 = this.fresh("srf0");
           this.emit(`${rraw} = and i64 ${row}, 281474976710655`);
           this.emit(`${rsp} = inttoptr i64 ${rraw} to ptr`);
-          this.emit(`${rfp0} = getelementptr inbounds %SsStructHdr, ptr ${rsp}, i32 1`);
+          this.emit(`${rfp0} = getelementptr inbounds %VerinStructHdr, ptr ${rsp}, i32 1`);
           for (let i = 0; i < decl.fields.length; i++) {
             const cp = this.fresh("scp");
             const col = this.fresh("scol");
@@ -2991,7 +2991,7 @@ class LlvmFnBuilder {
             const rp = this.fresh("srp");
             this.emit(`${cp} = getelementptr inbounds i64, ptr ${cfp0}, i32 ${i}`);
             this.emit(`${col} = load i64, ptr ${cp}, align 8`);
-            this.emit(`${fv} = call i64 @ss_tbuf_get_i32(ptr %m, i64 ${col}, i32 ${idx})`);
+            this.emit(`${fv} = call i64 @verin_tbuf_get_i32(ptr %m, i64 ${col}, i32 ${idx})`);
             this.emit(`${rp} = getelementptr inbounds i64, ptr ${rfp0}, i32 ${i}`);
             this.emit(`store i64 ${fv}, ptr ${rp}, align 8`);
           }
@@ -3007,16 +3007,16 @@ class LlvmFnBuilder {
             hi = hi1;
           }
           const r = this.fresh("sl");
-          this.emit(`${r} = call i64 @ss_tbuf_slice(ptr %m, i64 ${obj}, i32 ${lo}, i32 ${hi})`);
+          this.emit(`${r} = call i64 @verin_tbuf_slice(ptr %m, i64 ${obj}, i32 ${lo}, i32 ${hi})`);
           return r;
         }
         const r = this.fresh("ix");
         if (this.isNumeric(expr.index)) {
           const idx = this.emitI32Expr(expr.index);
-          this.emit(`${r} = call i64 @ss_get_index_i32(ptr %m, i64 ${obj}, i32 ${idx})`);
+          this.emit(`${r} = call i64 @verin_get_index_i32(ptr %m, i64 ${obj}, i32 ${idx})`);
         } else {
           const idx = this.emitExpr(expr.index);
-          this.emit(`${r} = call i64 @ss_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
+          this.emit(`${r} = call i64 @verin_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
         }
         return r;
       }
@@ -3025,12 +3025,12 @@ class LlvmFnBuilder {
         if (expr.op === "-") {
           const d = this.emitNumExpr(expr);
           const b = this.fresh("nb");
-          this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+          this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
           return b;
         }
         const a = this.emitExpr(expr.expr);
         const r = this.fresh("un");
-        this.emit(`${r} = call i64 @ss_un_op(ptr %m, i32 ${UN_OP_CODES[expr.op] ?? 0}, i64 ${a})`);
+        this.emit(`${r} = call i64 @verin_un_op(ptr %m, i32 ${UN_OP_CODES[expr.op] ?? 0}, i64 ${a})`);
         return r;
       }
       case "binary": {
@@ -3040,7 +3040,7 @@ class LlvmFnBuilder {
           this.emit(`store i64 ${lhs}, ptr ${slot}, align 8`);
           const tr = this.fresh("tr");
           const cond = this.fresh("b");
-          this.emit(`${tr} = call i32 @ss_is_truthy(i64 ${lhs})`);
+          this.emit(`${tr} = call i32 @verin_is_truthy(i64 ${lhs})`);
           this.emit(`${cond} = icmp ne i32 ${tr}, 0`);
           const rhsLbl = this.freshLabel("bin_rhs");
           const endLbl = this.freshLabel("bin_end");
@@ -3064,7 +3064,7 @@ class LlvmFnBuilder {
         ) {
           const d = this.emitNumExpr(expr);
           const b = this.fresh("ab");
-          this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+          this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
           return b;
         }
         if (
@@ -3080,13 +3080,13 @@ class LlvmFnBuilder {
           const a = this.emitExpr(expr.left);
           const b = this.emitExpr(expr.right);
           const r = this.fresh("cat");
-          this.emit(`${r} = call i64 @ss_str_concat(ptr %m, i64 ${a}, i64 ${b})`);
+          this.emit(`${r} = call i64 @verin_str_concat(ptr %m, i64 ${a}, i64 ${b})`);
           return r;
         }
         const a = this.emitExpr(expr.left);
         const b = this.emitExpr(expr.right);
         const r = this.fresh("bin");
-        this.emit(`${r} = call i64 @ss_bin_op(ptr %m, i32 ${BIN_OP_CODES[expr.op] ?? 0}, i64 ${a}, i64 ${b})`);
+        this.emit(`${r} = call i64 @verin_bin_op(ptr %m, i32 ${BIN_OP_CODES[expr.op] ?? 0}, i64 ${a}, i64 ${b})`);
         return r;
       }
       case "ternary": {
@@ -3113,7 +3113,7 @@ class LlvmFnBuilder {
         const s = this.emitExpr(expr.start);
         const e = this.emitExpr(expr.end);
         const r = this.fresh("rng");
-        this.emit(`${r} = call i64 @ss_range_new(ptr %m, i64 ${s}, i64 ${e}, i32 ${expr.inclusive ? 1 : 0})`);
+        this.emit(`${r} = call i64 @verin_range_new(ptr %m, i64 ${s}, i64 ${e}, i32 ${expr.inclusive ? 1 : 0})`);
         return r;
       }
       case "call":
@@ -3126,7 +3126,7 @@ class LlvmFnBuilder {
           this.emit(`${d} = sitofp ${ty} ${reg} to double`);
         }
         const b = this.fresh("watb");
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       case "match":
@@ -3141,9 +3141,9 @@ class LlvmFnBuilder {
         const sz = this.fresh("msz");
         this.emit(`${szp} = getelementptr %MachineState, ptr null, i32 1`);
         this.emit(`${sz} = ptrtoint ptr ${szp} to i64`);
-        this.emit(`call void @ss_tx_begin(ptr %m, i32 ${expr.mode === "sandbox" ? 1 : 0}, i64 ${sz})`);
+        this.emit(`call void @verin_tx_begin(ptr %m, i32 ${expr.mode === "sandbox" ? 1 : 0}, i64 ${sz})`);
         const valSlot = this.allocaSlot("i64", "txv_");
-        this.emit(`store i64 ${SS_NULL}, ptr ${valSlot}, align 8`);
+        this.emit(`store i64 ${VERIN_NULL}, ptr ${valSlot}, align 8`);
         for (let i = 0; i < expr.body.length; i++) {
           if (this.terminated) break;
           const st = expr.body[i];
@@ -3157,14 +3157,14 @@ class LlvmFnBuilder {
         const v = this.fresh("txv");
         const res = this.fresh("txr");
         this.emit(`${v} = load i64, ptr ${valSlot}, align 8`);
-        this.emit(`${res} = call i64 @ss_tx_end(ptr %m, i64 ${v}, i64 ${sz})`);
+        this.emit(`${res} = call i64 @verin_tx_end(ptr %m, i64 ${v}, i64 ${sz})`);
         return res;
       }
       case "try_block":
       case "with_ctx":
       case "within": {
         const valSlot = this.allocaSlot("i64", "blkv_");
-        this.emit(`store i64 ${SS_NULL}, ptr ${valSlot}, align 8`);
+        this.emit(`store i64 ${VERIN_NULL}, ptr ${valSlot}, align 8`);
         for (let i = 0; i < expr.body.length; i++) {
           if (this.terminated) break;
           const st = expr.body[i];
@@ -3180,7 +3180,7 @@ class LlvmFnBuilder {
         return v;
       }
       default:
-        return SS_NULL;
+        return VERIN_NULL;
     }
   }
 
@@ -3192,36 +3192,36 @@ class LlvmFnBuilder {
         const v = this.emitExpr(expr.args[0]);
         const d = this.fresh("d");
         const b = this.fresh("b");
-        this.emit(`${d} = call double @ss_to_int(i64 ${v})`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${d} = call double @verin_to_int(i64 ${v})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (name === "float" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
         const d = this.fresh("d");
         const b = this.fresh("b");
-        this.emit(`${d} = call double @ss_unbox_f64(i64 ${v})`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${d} = call double @verin_unbox_f64(i64 ${v})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (name === "bool" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
         const t = this.fresh("bt");
         const c = this.fresh("bc");
-        this.emit(`${t} = call i32 @ss_is_truthy(i64 ${v})`);
+        this.emit(`${t} = call i32 @verin_is_truthy(i64 ${v})`);
         this.emit(`${c} = icmp ne i32 ${t}, 0`);
         return this.emitBoxBool(c);
       }
       if (name === "type_of" && expr.args.length >= 1 && !this.userFnNames.has("type_of")) {
         const v = this.emitExpr(expr.args[0]);
         const r = this.fresh("ty");
-        this.emit(`${r} = call i64 @ss_type_of(i64 ${v})`);
+        this.emit(`${r} = call i64 @verin_type_of(i64 ${v})`);
         return r;
       }
       if (name === "str" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
         const r = this.fresh("s");
-        this.emit(`${r} = call i64 @ss_to_str(ptr %m, i64 ${v})`);
+        this.emit(`${r} = call i64 @verin_to_str(ptr %m, i64 ${v})`);
         return r;
       }
       if (name === "len" && expr.args.length >= 1) {
@@ -3230,7 +3230,7 @@ class LlvmFnBuilder {
         const d = this.fresh("d");
         const b = this.fresh("b");
         this.emit(`${d} = sitofp i32 ${n} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if ((name === "inState" || name === "in_state") && expr.args.length === 1) {
@@ -3244,7 +3244,7 @@ class LlvmFnBuilder {
           const sp = this.fresh("stp");
           const cur = this.fresh("cur");
           const eq = this.fresh("eq");
-          this.emit(`${sp} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 0`);
+          this.emit(`${sp} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0`);
           this.emit(`${cur} = load i32, ptr ${sp}, align 4`);
           this.emit(`${eq} = icmp eq i32 ${cur}, ${stId}`);
           return this.emitBoxBool(eq);
@@ -3255,7 +3255,7 @@ class LlvmFnBuilder {
         const { reg, retAbi } = this.emitUserFnCallRaw(name, expr);
         if (retAbi === "f64") {
           const b = this.fresh("fnb");
-          this.emit(`${b} = call i64 @ss_box_f64(double ${reg})`);
+          this.emit(`${b} = call i64 @verin_box_f64(double ${reg})`);
           return b;
         }
         if (retAbi === "i1") {
@@ -3275,7 +3275,7 @@ class LlvmFnBuilder {
         const n = expr.args.length;
         if (n === 0) {
           const r = this.fresh("vr");
-          this.emit(`${r} = call i64 @ss_machine_eval_view(ptr %m, i32 ${vId}, ptr null, i32 0)`);
+          this.emit(`${r} = call i64 @verin_machine_eval_view(ptr %m, i32 ${vId}, ptr null, i32 0)`);
           return r;
         }
         const arr = this.fresh("vargs");
@@ -3287,7 +3287,7 @@ class LlvmFnBuilder {
           this.emit(`store i64 ${v}, ptr ${ep}, align 8`);
         }
         const r = this.fresh("vr");
-        this.emit(`${r} = call i64 @ss_machine_eval_view(ptr %m, i32 ${vId}, ptr ${arr}, i32 ${n})`);
+        this.emit(`${r} = call i64 @verin_machine_eval_view(ptr %m, i32 ${vId}, ptr ${arr}, i32 ${n})`);
         return r;
       }
     }
@@ -3299,7 +3299,7 @@ class LlvmFnBuilder {
         const { reg, retAbi } = this.emitUserFnCallRaw(qual, expr);
         if (retAbi === "f64") {
           const b = this.fresh("fnb");
-          this.emit(`${b} = call i64 @ss_box_f64(double ${reg})`);
+          this.emit(`${b} = call i64 @verin_box_f64(double ${reg})`);
           return b;
         }
         if (retAbi === "i1") {
@@ -3320,13 +3320,13 @@ class LlvmFnBuilder {
       if (expr.callee.prop === "encode" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
         const r = this.fresh("je");
-        this.emit(`${r} = call i64 @ss_json_encode(ptr %m, i64 ${v})`);
+        this.emit(`${r} = call i64 @verin_json_encode(ptr %m, i64 ${v})`);
         return r;
       }
       if (expr.callee.prop === "decode" && expr.args.length >= 1) {
         const v = this.emitExpr(expr.args[0]);
         const r = this.fresh("jd");
-        this.emit(`${r} = call i64 @ss_json_decode(ptr %m, i64 ${v})`);
+        this.emit(`${r} = call i64 @verin_json_decode(ptr %m, i64 ${v})`);
         return r;
       }
     }
@@ -3341,7 +3341,7 @@ class LlvmFnBuilder {
       const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value ?? expr.args[0];
       const cap = capArg ? this.emitI32Expr(capArg) : "16";
       const r = this.fresh("bb");
-      this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 0, i32 0, i32 ${cap}, i32 0, i64 ${SS_NULL})`);
+      this.emit(`${r} = call i64 @verin_tbuf_new(ptr %m, i32 0, i32 0, i32 ${cap}, i32 0, i64 ${VERIN_NULL})`);
       return r;
     }
     if (expr.callee.kind === "ident" && expr.callee.name === "bytes") {
@@ -3349,31 +3349,31 @@ class LlvmFnBuilder {
       if (capArg) {
         const cap = this.emitI32Expr(capArg);
         const r = this.fresh("by");
-        this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 0, i32 0, i32 ${cap}, i32 0, i64 ${SS_NULL})`);
+        this.emit(`${r} = call i64 @verin_tbuf_new(ptr %m, i32 0, i32 0, i32 ${cap}, i32 0, i64 ${VERIN_NULL})`);
         return r;
       }
       if (expr.args.length >= 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("by");
-        this.emit(`${r} = call i64 @ss_tbuf_from_str(ptr %m, i64 ${a0})`);
+        this.emit(`${r} = call i64 @verin_tbuf_from_str(ptr %m, i64 ${a0})`);
         return r;
       }
       const r = this.fresh("by");
-      this.emit(`${r} = call i64 @ss_tbuf_new(ptr %m, i32 0, i32 0, i32 16, i32 0, i64 ${SS_NULL})`);
+      this.emit(`${r} = call i64 @verin_tbuf_new(ptr %m, i32 0, i32 0, i32 16, i32 0, i64 ${VERIN_NULL})`);
       return r;
     }
     // v0.5 `Cursor(input)` forward scanner constructor
     if (expr.callee.kind === "ident" && expr.callee.name === "Cursor" && expr.args.length >= 1) {
       const inp = this.emitExpr(expr.args[0]);
       const r = this.fresh("cur");
-      this.emit(`${r} = call i64 @ss_cursor_new(ptr %m, i64 ${inp})`);
+      this.emit(`${r} = call i64 @verin_cursor_new(ptr %m, i64 ${inp})`);
       return r;
     }
     // v0.6 `bitset(nbits)` packed durable u64[] BitSet constructor
     if (expr.callee.kind === "ident" && expr.callee.name === "bitset") {
       const n = expr.args.length >= 1 ? this.emitI32Expr(expr.args[0]) : "64";
       const r = this.fresh("bs");
-      this.emit(`${r} = call i64 @ss_bitset_new(ptr %m, i32 ${n})`);
+      this.emit(`${r} = call i64 @verin_bitset_new(ptr %m, i32 ${n})`);
       return r;
     }
 
@@ -3401,66 +3401,66 @@ class LlvmFnBuilder {
         const a0 = this.emitExpr(expr.args[0]);
         const a1 = this.emitExpr(expr.args[1]);
         const c = this.fresh("gm"); const b = this.fresh("gmb");
-        this.emit(`${c} = call i32 @ss_glob_match(ptr %m, i64 ${a0}, i64 ${a1})`);
+        this.emit(`${c} = call i32 @verin_glob_match(ptr %m, i64 ${a0}, i64 ${a1})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "bytes" && fn === "base64.url.decode" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("b64ud");
-        this.emit(`${r} = call i64 @ss_bytes_base64_decode(ptr %m, i64 ${a0}, i32 1)`);
+        this.emit(`${r} = call i64 @verin_bytes_base64_decode(ptr %m, i64 ${a0}, i32 1)`);
         return r;
       }
       if (ns === "bytes" && fn === "base64.decode" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("b64d");
-        this.emit(`${r} = call i64 @ss_bytes_base64_decode(ptr %m, i64 ${a0}, i32 0)`);
+        this.emit(`${r} = call i64 @verin_bytes_base64_decode(ptr %m, i64 ${a0}, i32 0)`);
         return r;
       }
       if (ns === "bytes" && fn === "hex.decode" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("hexd");
-        this.emit(`${r} = call i64 @ss_bytes_hex_decode(ptr %m, i64 ${a0})`);
+        this.emit(`${r} = call i64 @verin_bytes_hex_decode(ptr %m, i64 ${a0})`);
         return r;
       }
       if (ns === "ip" && fn === "cidr.has" && expr.args.length === 2) {
         const a0 = this.emitExpr(expr.args[0]);
         const a1 = this.emitExpr(expr.args[1]);
         const c = this.fresh("ic"); const b = this.fresh("icb");
-        this.emit(`${c} = call i32 @ss_ip_cidr_has(ptr %m, i64 ${a0}, i64 ${a1})`);
+        this.emit(`${c} = call i32 @verin_ip_cidr_has(ptr %m, i64 ${a0}, i64 ${a1})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "ip" && fn === "is.loopback" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const c = this.fresh("il"); const b = this.fresh("ilb");
-        this.emit(`${c} = call i32 @ss_ip_is_loopback(ptr %m, i64 ${a0})`);
+        this.emit(`${c} = call i32 @verin_ip_is_loopback(ptr %m, i64 ${a0})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       const argsL = this.fresh("cargs");
-      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       if (ns === "map" && (fn === "new" || fn === "lru") && expr.args.length === 0) {
         const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value;
         if (capArg) {
           const av = this.emitExpr(capArg);
-          this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+          this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
         }
       }
       for (const a of expr.args) {
         const av = this.emitExpr(a);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
       }
       const nsStr = this.strings.intern(ns);
       const fnStr = this.strings.intern(fn);
       const r = this.fresh("cap");
       this.emit(
-        `${r} = call i64 @ss_cap_call(ptr %m, ptr ${nsStr.sym}, i32 ${nsStr.byteLen}, ptr ${fnStr.sym}, i32 ${fnStr.byteLen}, i64 ${argsL})`,
+        `${r} = call i64 @verin_cap_call(ptr %m, ptr ${nsStr.sym}, i32 ${nsStr.byteLen}, ptr ${fnStr.sym}, i32 ${fnStr.byteLen}, i64 ${argsL})`,
       );
       return r;
     }
 
-    // `math.*` direct LLVM hardware intrinsics (zero SsList alloc!)
+    // `math.*` direct LLVM hardware intrinsics (zero VerinList alloc!)
     if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
       const fn = expr.callee.prop;
       if (
@@ -3469,33 +3469,33 @@ class LlvmFnBuilder {
       ) {
         const d = this.emitNumExpr(expr);
         const b = this.fresh("mb");
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (((fn === "min" || fn === "max") && expr.args.length >= 2) || ((fn === "pow" || fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr" || fn === "imul" || fn === "uadd" || fn === "rotl") && expr.args.length === 2)) {
         const d = this.emitNumExpr(expr);
         const b = this.fresh("mb");
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       const argsL = this.fresh("margs");
-      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       for (const a of expr.args) {
         const av = this.emitExpr(a);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
       }
       const { sym, byteLen } = this.strings.intern(expr.callee.prop);
       const r = this.fresh("mr");
-      this.emit(`${r} = call i64 @ss_math_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${argsL})`);
+      this.emit(`${r} = call i64 @verin_math_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${argsL})`);
       return r;
     }
 
-    // v0.5 Bitwise / Wrapping / Clamping method calls (zero SsList alloc!)
+    // v0.5 Bitwise / Wrapping / Clamping method calls (zero VerinList alloc!)
     {
       const bw = this.tryEmitBitwiseCallNum(expr);
       if (bw !== null) {
         const b = this.fresh("bwb");
-        this.emit(`${b} = call i64 @ss_box_f64(double ${bw})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${bw})`);
         return b;
       }
     }
@@ -3508,7 +3508,7 @@ class LlvmFnBuilder {
     ) {
       const d = this.emitNumExpr(expr);
       const b = this.fresh("scb");
-      this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+      this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
       return b;
     }
 
@@ -3520,7 +3520,7 @@ class LlvmFnBuilder {
       expr.callee.prop === "builder"
     ) {
       const r = this.fresh("sb");
-      this.emit(`${r} = call i64 @ss_str_builder_new(ptr %m)`);
+      this.emit(`${r} = call i64 @verin_str_builder_new(ptr %m)`);
       return r;
     }
 
@@ -3539,18 +3539,18 @@ class LlvmFnBuilder {
       const recv = this.emitExpr(expr.callee.object.object.object);
       if (mFull === "base64.url.encode" && expr.args.length === 0) {
         const r = this.fresh("b64ue");
-        this.emit(`${r} = call i64 @ss_bytes_base64_encode(ptr %m, i64 ${recv}, i32 1)`);
+        this.emit(`${r} = call i64 @verin_bytes_base64_encode(ptr %m, i64 ${recv}, i32 1)`);
         return r;
       }
       const argsL = this.fresh("m3args");
-      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       for (const a of expr.args) {
         const av = this.emitExpr(a);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
       }
       const { sym, byteLen } = this.strings.intern(mFull);
       const r = this.fresh("m3c");
-      this.emit(`${r} = call i64 @ss_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${recv}, i64 ${argsL})`);
+      this.emit(`${r} = call i64 @verin_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${recv}, i64 ${argsL})`);
       return r;
     }
 
@@ -3571,71 +3571,71 @@ class LlvmFnBuilder {
         const dSlot = this.lookupDurable(expr.callee.object.object.name);
         if (dSlot && !dSlot.unboxedF64) {
           const ptr = this.emitFieldPtr(dSlot.structFieldIdx);
-          this.emit(`call void @ss_tbuf_cow_durable(ptr %m, ptr ${ptr})`);
+          this.emit(`call void @verin_tbuf_cow_durable(ptr %m, ptr ${ptr})`);
         }
       }
       const recv = this.emitExpr(expr.callee.object.object);
       if (ns === "is" && this.isNumeric(expr.callee.object.object) && ["digit", "hex", "alpha", "alnum", "ws", "ascii"].includes(m)) {
         const bi = this.emitI32Expr(expr.callee.object.object);
         const c = this.fresh("u8i"); const b = this.fresh("u8ib");
-        this.emit(`${c} = call i32 @ss_u8_is_${m}(i32 ${bi})`);
+        this.emit(`${c} = call i32 @verin_u8_is_${m}(i32 ${bi})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "peek" && m === "byte") {
         const v = this.fresh("cpb"); const d = this.fresh("cpbd"); const b = this.fresh("cpbb");
-        this.emit(`${v} = call i32 @ss_cursor_peek_byte(i64 ${recv})`);
+        this.emit(`${v} = call i32 @verin_cursor_peek_byte(i64 ${recv})`);
         this.emit(`${d} = sitofp i32 ${v} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (ns === "next" && m === "byte") {
         const v = this.fresh("cnb"); const d = this.fresh("cnbd"); const b = this.fresh("cnbb");
-        this.emit(`${v} = call i32 @ss_cursor_next_byte(i64 ${recv})`);
+        this.emit(`${v} = call i32 @verin_cursor_next_byte(i64 ${recv})`);
         this.emit(`${d} = sitofp i32 ${v} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (ns === "skip" && m === "ws") {
         const v = this.fresh("csw"); const d = this.fresh("cswd"); const b = this.fresh("cswb");
-        this.emit(`${v} = call i32 @ss_cursor_skip_ws(i64 ${recv})`);
+        this.emit(`${v} = call i32 @verin_cursor_skip_ws(i64 ${recv})`);
         this.emit(`${d} = sitofp i32 ${v} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (ns === "skip" && m === "until" && expr.args.length === 1) {
         const ch = this.emitI32Expr(expr.args[0]);
         const v = this.fresh("csu"); const d = this.fresh("csud"); const b = this.fresh("csub");
-        this.emit(`${v} = call i32 @ss_cursor_skip_until(i64 ${recv}, i32 ${ch})`);
+        this.emit(`${v} = call i32 @verin_cursor_skip_until(i64 ${recv}, i32 ${ch})`);
         this.emit(`${d} = sitofp i32 ${v} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (ns === "take" && m === "until" && expr.args.length === 1) {
         const ch = this.emitI32Expr(expr.args[0]);
         const r = this.fresh("ctu");
-        this.emit(`${r} = call i64 @ss_cursor_take_until(ptr %m, i64 ${recv}, i32 ${ch})`);
+        this.emit(`${r} = call i64 @verin_cursor_take_until(ptr %m, i64 ${recv}, i32 ${ch})`);
         return r;
       }
       if (ns === "uri" && m === "encode") {
-        const r = this.fresh("ue"); this.emit(`${r} = call i64 @ss_str_uri_encode(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("ue"); this.emit(`${r} = call i64 @verin_str_uri_encode(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "uri" && m === "decode") {
-        const r = this.fresh("ud"); this.emit(`${r} = call i64 @ss_str_uri_decode(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("ud"); this.emit(`${r} = call i64 @verin_str_uri_decode(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "trim" && m === "start") {
-        const r = this.fresh("ts"); this.emit(`${r} = call i64 @ss_str_trim_start(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("ts"); this.emit(`${r} = call i64 @verin_str_trim_start(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "trim" && m === "end") {
-        const r = this.fresh("te"); this.emit(`${r} = call i64 @ss_str_trim_end(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("te"); this.emit(`${r} = call i64 @verin_str_trim_end(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "strip" && m === "prefix" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("sp"); this.emit(`${r} = call i64 @ss_str_strip_prefix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
+        const r = this.fresh("sp"); this.emit(`${r} = call i64 @verin_str_strip_prefix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
       }
       if (ns === "strip" && m === "suffix" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("ss"); this.emit(`${r} = call i64 @ss_str_strip_suffix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
+        const r = this.fresh("ss"); this.emit(`${r} = call i64 @verin_str_strip_suffix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
       }
       if (ns === "has" && m === "bit" && expr.args.length === 1) {
         const a = this.emitI32Expr(expr.callee.object.object);
@@ -3649,16 +3649,16 @@ class LlvmFnBuilder {
       if (ns === "eq" && m === "nocase" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const c = this.fresh("eqc"); const b = this.fresh("eqb");
-        this.emit(`${c} = call i32 @ss_str_eq_nocase(ptr %m, i64 ${recv}, i64 ${a0})`);
+        this.emit(`${c} = call i32 @verin_str_eq_nocase(ptr %m, i64 ${recv}, i64 ${a0})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "find" && m === "last" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
         const idx = this.fresh("fl"); const d = this.fresh("fld"); const b = this.fresh("flb");
-        this.emit(`${idx} = call i32 @ss_str_find_last(ptr %m, i64 ${recv}, i64 ${a0})`);
+        this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${recv}, i64 ${a0})`);
         this.emit(`${d} = sitofp i32 ${idx} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (ns === "is" && m === "empty") {
@@ -3669,65 +3669,65 @@ class LlvmFnBuilder {
       }
       if (ns === "is" && m === "blank") {
         const c = this.fresh("ib"); const b = this.fresh("ibb");
-        this.emit(`${c} = call i32 @ss_str_is_blank(ptr %m, i64 ${recv})`);
+        this.emit(`${c} = call i32 @verin_str_is_blank(ptr %m, i64 ${recv})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "is" && m === "int") {
         const c = this.fresh("ii"); const b = this.fresh("iib");
-        this.emit(`${c} = call i32 @ss_str_is_int(ptr %m, i64 ${recv})`);
+        this.emit(`${c} = call i32 @verin_str_is_int(ptr %m, i64 ${recv})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "is" && m === "ascii") {
         const c = this.fresh("ia"); const b = this.fresh("iab");
-        this.emit(`${c} = call i32 @ss_str_is_ascii(ptr %m, i64 ${recv})`);
+        this.emit(`${c} = call i32 @verin_str_is_ascii(ptr %m, i64 ${recv})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "parse" && m === "i64") {
-        const r = this.fresh("pi"); this.emit(`${r} = call i64 @ss_str_parse_i64(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("pi"); this.emit(`${r} = call i64 @verin_str_parse_i64(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "parse" && m === "u64") {
-        const r = this.fresh("pu"); this.emit(`${r} = call i64 @ss_str_parse_u64(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("pu"); this.emit(`${r} = call i64 @verin_str_parse_u64(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "parse" && m === "f64") {
-        const r = this.fresh("pf"); this.emit(`${r} = call i64 @ss_str_parse_f64(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("pf"); this.emit(`${r} = call i64 @verin_str_parse_f64(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "parse" && m === "hex") {
-        const r = this.fresh("ph"); this.emit(`${r} = call i64 @ss_str_parse_hex(ptr %m, i64 ${recv})`); return r;
+        const r = this.fresh("ph"); this.emit(`${r} = call i64 @verin_str_parse_hex(ptr %m, i64 ${recv})`); return r;
       }
       if (ns === "push" && m === "byte" && expr.args.length === 1) {
         const ch = this.emitI32Expr(expr.args[0]);
-        const r = this.fresh("pb"); this.emit(`${r} = call i64 @ss_tbuf_push_byte(ptr %m, i64 ${recv}, i32 ${ch})`); return r;
+        const r = this.fresh("pb"); this.emit(`${r} = call i64 @verin_tbuf_push_byte(ptr %m, i64 ${recv}, i32 ${ch})`); return r;
       }
       if (ns === "push" && expr.args.length === 1) {
         const endianMap: Record<string, number> = { u16be: 0, u16le: 1, u32be: 2, u32le: 3, u64be: 4, u64le: 5, u24be: 6, u24le: 7 };
         if (m in endianMap) {
           const d = this.emitNumExpr(expr.args[0]);
           const r = this.fresh("pbe");
-          this.emit(`${r} = call i64 @ss_tbuf_push_endian(ptr %m, i64 ${recv}, i32 ${endianMap[m]}, double ${d})`);
+          this.emit(`${r} = call i64 @verin_tbuf_push_endian(ptr %m, i64 ${recv}, i32 ${endianMap[m]}, double ${d})`);
           return r;
         }
       }
       if (ns === "push" && m === "int" && expr.args.length === 1) {
         const d = this.emitNumExpr(expr.args[0]);
-        const r = this.fresh("pbi"); this.emit(`${r} = call i64 @ss_str_builder_push_int(ptr %m, i64 ${recv}, double ${d})`); return r;
+        const r = this.fresh("pbi"); this.emit(`${r} = call i64 @verin_str_builder_push_int(ptr %m, i64 ${recv}, double ${d})`); return r;
       }
       if (ns === "push" && m === "hex" && expr.args.length === 1) {
         const d = this.emitNumExpr(expr.args[0]);
-        const r = this.fresh("pbh"); this.emit(`${r} = call i64 @ss_str_builder_push_hex(ptr %m, i64 ${recv}, double ${d})`); return r;
+        const r = this.fresh("pbh"); this.emit(`${r} = call i64 @verin_str_builder_push_hex(ptr %m, i64 ${recv}, double ${d})`); return r;
       }
       // Generic 2-dot method dispatch (`b.hex.encode`, `b.base64.encode`, `b.utf8.valid`, `b.find.bytes`, `b.find.any`, `a.heap.push`, `a.heap.pop`, `bs.first.one`, `bs.first.zero`, `c.take.digits`, `c.take.ident`, `c.read.uleb128`, `c.read.varint`, `c.read.zigzag`, `c.read.bits`, `b.push.uleb128`, `b.push.varint`, `b.push.zigzag`, `u8.is.*`)
       const argsL = this.fresh("m2args");
-      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       for (const a of expr.args) {
         const av = this.emitExpr(a);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
       }
       const { sym, byteLen } = this.strings.intern(`${ns}.${m}`);
       const r = this.fresh("m2c");
-      this.emit(`${r} = call i64 @ss_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${recv}, i64 ${argsL})`);
+      this.emit(`${r} = call i64 @verin_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${recv}, i64 ${argsL})`);
       return r;
     }
 
@@ -3743,34 +3743,34 @@ class LlvmFnBuilder {
         const dSlot = this.lookupDurable(expr.callee.object.name);
         if (dSlot && !dSlot.unboxedF64) {
           const ptr = this.emitFieldPtr(dSlot.structFieldIdx);
-          this.emit(`call void @ss_map_cow_durable(ptr %m, ptr ${ptr})`);
-          this.emit(`call void @ss_tbuf_cow_durable(ptr %m, ptr ${ptr})`);
+          this.emit(`call void @verin_map_cow_durable(ptr %m, ptr ${ptr})`);
+          this.emit(`call void @verin_tbuf_cow_durable(ptr %m, ptr ${ptr})`);
         }
       }
       const obj = this.emitExpr(expr.callee.object);
       if (m === "type" && expr.args.length === 0) {
         const r = this.fresh("ty");
-        this.emit(`${r} = call i64 @ss_type_of(i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_type_of(i64 ${obj})`);
         return r;
       }
       if (m === "crc32" && expr.args.length === 0) {
         const d = this.fresh("c32"); const b = this.fresh("c32b");
-        this.emit(`${d} = call double @ss_bytes_crc32(ptr %m, i64 ${obj})`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${d} = call double @verin_bytes_crc32(ptr %m, i64 ${obj})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "crc32c" && expr.args.length === 0) {
         const d = this.fresh("c32c"); const b = this.fresh("c32cb");
-        this.emit(`${d} = call double @ss_bytes_crc32c(ptr %m, i64 ${obj})`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${d} = call double @verin_bytes_crc32c(ptr %m, i64 ${obj})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "bsearch" && expr.args.length === 1) {
         const tv = this.emitNumExpr(expr.args[0]);
         const idx = this.fresh("bsi"); const d = this.fresh("bsd"); const b = this.fresh("bsb");
-        this.emit(`${idx} = call i32 @ss_tbuf_bsearch_val(i64 ${obj}, double ${tv})`);
+        this.emit(`${idx} = call i32 @verin_tbuf_bsearch_val(i64 ${obj}, double ${tv})`);
         this.emit(`${d} = sitofp i32 ${idx} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "push" && expr.args.length === 1) {
@@ -3782,7 +3782,7 @@ class LlvmFnBuilder {
           const cfp0 = this.fresh("sp_c0");
           this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
           this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-          this.emit(`${cfp0} = getelementptr inbounds %SsStructHdr, ptr ${sp}, i32 1`);
+          this.emit(`${cfp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
           for (let i = 0; i < decl.fields.length; i++) {
             const cp = this.fresh("scp");
             const col = this.fresh("scol");
@@ -3790,59 +3790,59 @@ class LlvmFnBuilder {
             const fv = this.fresh("sfv");
             this.emit(`${cp} = getelementptr inbounds i64, ptr ${cfp0}, i32 ${i}`);
             this.emit(`${col} = load i64, ptr ${cp}, align 8`);
-            this.emit(`${fv} = call i64 @ss_get_prop_sstr(ptr %m, i64 ${row}, ptr ${sstrSym})`);
-            this.emit(`call i64 @ss_tbuf_push(ptr %m, i64 ${col}, i64 ${fv})`);
+            this.emit(`${fv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${row}, ptr ${sstrSym})`);
+            this.emit(`call i64 @verin_tbuf_push(ptr %m, i64 ${col}, i64 ${fv})`);
           }
           return obj;
         }
         const a0 = this.emitExpr(expr.args[0]);
         const r = this.fresh("sbp");
-        this.emit(`${r} = call i64 @ss_tbuf_push(ptr %m, i64 ${obj}, i64 ${a0})`);
+        this.emit(`${r} = call i64 @verin_tbuf_push(ptr %m, i64 ${obj}, i64 ${a0})`);
         return r;
       }
       if (m === "pop" && expr.args.length === 0) {
         const r = this.fresh("pop");
-        this.emit(`${r} = call i64 @ss_tbuf_pop(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_tbuf_pop(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "swap" && expr.args.length === 2) {
         const i = this.emitI32Expr(expr.args[0]);
         const j = this.emitI32Expr(expr.args[1]);
-        this.emit(`call void @ss_tbuf_swap(i64 ${obj}, i32 ${i}, i32 ${j})`);
+        this.emit(`call void @verin_tbuf_swap(i64 ${obj}, i32 ${i}, i32 ${j})`);
         return obj;
       }
       if (m === "fill" && expr.args.length === 1) {
         const v = this.emitExpr(expr.args[0]);
-        this.emit(`call void @ss_tbuf_fill(ptr %m, i64 ${obj}, i64 ${v})`);
+        this.emit(`call void @verin_tbuf_fill(ptr %m, i64 ${obj}, i64 ${v})`);
         return obj;
       }
       if (m === "extend" && expr.args.length === 1) {
         const src = this.emitExpr(expr.args[0]);
         const r = this.fresh("ext");
-        this.emit(`${r} = call i64 @ss_tbuf_extend(ptr %m, i64 ${obj}, i64 ${src})`);
+        this.emit(`${r} = call i64 @verin_tbuf_extend(ptr %m, i64 ${obj}, i64 ${src})`);
         return r;
       }
       if (m === "consume" && expr.args.length === 1) {
         const n = this.emitI32Expr(expr.args[0]);
         const r = this.fresh("cns");
-        this.emit(`${r} = call i64 @ss_tbuf_consume(ptr %m, i64 ${obj}, i32 ${n})`);
+        this.emit(`${r} = call i64 @verin_tbuf_consume(ptr %m, i64 ${obj}, i32 ${n})`);
         return r;
       }
       if (m === "clear" && expr.args.length === 0) {
         const r = this.fresh("clr");
-        this.emit(`${r} = call i64 @ss_tbuf_consume(ptr %m, i64 ${obj}, i32 2147483647)`);
+        this.emit(`${r} = call i64 @verin_tbuf_consume(ptr %m, i64 ${obj}, i32 2147483647)`);
         return r;
       }
       if (m === "get" && expr.args.length === 1) {
         if (this.isNumeric(expr.args[0])) {
           const idx = this.emitI32Expr(expr.args[0]);
           const r = this.fresh("tg");
-          this.emit(`${r} = call i64 @ss_tbuf_get_i32(ptr %m, i64 ${obj}, i32 ${idx})`);
+          this.emit(`${r} = call i64 @verin_tbuf_get_i32(ptr %m, i64 ${obj}, i32 ${idx})`);
           return r;
         }
         const idx = this.emitExpr(expr.args[0]);
         const r = this.fresh("tg");
-        this.emit(`${r} = call i64 @ss_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
+        this.emit(`${r} = call i64 @verin_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
         return r;
       }
       if (m === "bytes" && expr.args.length === 0) {
@@ -3850,7 +3850,7 @@ class LlvmFnBuilder {
       }
       if (m === "str" && expr.args.length === 0) {
         const r = this.fresh("sbs");
-        this.emit(`${r} = call i64 @ss_tbuf_to_str(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_tbuf_to_str(ptr %m, i64 ${obj})`);
         return r;
       }
       if (expr.args.length === 1 && ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(m)) {
@@ -3858,27 +3858,27 @@ class LlvmFnBuilder {
         const off = this.emitI32Expr(expr.args[0]);
         const d = this.fresh("end");
         const b = this.fresh("endb");
-        this.emit(`${d} = call double @ss_bytes_read_endian(i64 ${obj}, i32 ${endianMap[m]}, i32 ${off})`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${d} = call double @verin_bytes_read_endian(i64 ${obj}, i32 ${endianMap[m]}, i32 ${off})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "remaining" && expr.args.length === 0) {
         const n = this.fresh("rem"); const d = this.fresh("remd"); const b = this.fresh("remb");
-        this.emit(`${n} = call i32 @ss_cursor_remaining(i64 ${obj})`);
+        this.emit(`${n} = call i32 @verin_cursor_remaining(i64 ${obj})`);
         this.emit(`${d} = sitofp i32 ${n} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "eof" && expr.args.length === 0) {
         const c = this.fresh("eof"); const b = this.fresh("eofb");
-        this.emit(`${c} = call i32 @ss_cursor_eof(i64 ${obj})`);
+        this.emit(`${c} = call i32 @verin_cursor_eof(i64 ${obj})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (m === "eat" && expr.args.length === 1) {
         const pat = this.emitExpr(expr.args[0]);
         const c = this.fresh("eat"); const b = this.fresh("eatb");
-        this.emit(`${c} = call i32 @ss_cursor_eat(i64 ${obj}, i64 ${pat})`);
+        this.emit(`${c} = call i32 @verin_cursor_eat(i64 ${obj}, i64 ${pat})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
@@ -3889,33 +3889,33 @@ class LlvmFnBuilder {
         const d = this.fresh("d");
         const b = this.fresh("b");
         if (byteCh !== null) {
-          this.emit(`${idx} = call i32 @ss_str_index_of_byte(ptr %m, i64 ${obj}, i32 ${byteCh}, i32 ${from})`);
+          this.emit(`${idx} = call i32 @verin_str_index_of_byte(ptr %m, i64 ${obj}, i32 ${byteCh}, i32 ${from})`);
         } else {
           const sub = this.emitExpr(expr.args[0]);
-          this.emit(`${idx} = call i32 @ss_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
+          this.emit(`${idx} = call i32 @verin_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
         }
         this.emit(`${d} = sitofp i32 ${idx} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "slice" && expr.args.length === 1) {
         const st = this.emitI32Expr(expr.args[0]);
         const r = this.fresh("sl");
-        this.emit(`${r} = call i64 @ss_str_slice2(ptr %m, i64 ${obj}, i32 ${st})`);
+        this.emit(`${r} = call i64 @verin_str_slice2(ptr %m, i64 ${obj}, i32 ${st})`);
         return r;
       }
       if (m === "slice" && expr.args.length === 2) {
         const st = this.emitI32Expr(expr.args[0]);
         const en = this.emitI32Expr(expr.args[1]);
         const r = this.fresh("sl");
-        this.emit(`${r} = call i64 @ss_str_slice3(ptr %m, i64 ${obj}, i32 ${st}, i32 ${en})`);
+        this.emit(`${r} = call i64 @verin_str_slice3(ptr %m, i64 ${obj}, i32 ${st}, i32 ${en})`);
         return r;
       }
       if (m === "starts" && expr.args.length === 1) {
         const p = this.emitExpr(expr.args[0]);
         const c = this.fresh("c");
         const b = this.fresh("b");
-        this.emit(`${c} = call i32 @ss_str_starts(ptr %m, i64 ${obj}, i64 ${p})`);
+        this.emit(`${c} = call i32 @verin_str_starts(ptr %m, i64 ${obj}, i64 ${p})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
@@ -3923,7 +3923,7 @@ class LlvmFnBuilder {
         const p = this.emitExpr(expr.args[0]);
         const c = this.fresh("c");
         const b = this.fresh("b");
-        this.emit(`${c} = call i32 @ss_str_ends(ptr %m, i64 ${obj}, i64 ${p})`);
+        this.emit(`${c} = call i32 @verin_str_ends(ptr %m, i64 ${obj}, i64 ${p})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
@@ -3932,27 +3932,27 @@ class LlvmFnBuilder {
         const cc = this.fresh("cc");
         const d = this.fresh("d");
         const b = this.fresh("b");
-        this.emit(`${cc} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${idx})`);
+        this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${idx})`);
         this.emit(`${d} = sitofp i32 ${cc} to double`);
-        this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "trim" && expr.args.length === 0) {
         const r = this.fresh("tr");
-        this.emit(`${r} = call i64 @ss_str_trim(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_str_trim(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "split" && expr.args.length === 1) {
         const sep = this.emitExpr(expr.args[0]);
         const r = this.fresh("sp");
-        this.emit(`${r} = call i64 @ss_str_split(ptr %m, i64 ${obj}, i64 ${sep})`);
+        this.emit(`${r} = call i64 @verin_str_split(ptr %m, i64 ${obj}, i64 ${sep})`);
         return r;
       }
       if (m === "has" && expr.args.length === 1) {
         const k = this.emitExpr(expr.args[0]);
         const c = this.fresh("c");
         const b = this.fresh("b");
-        this.emit(`${c} = call i32 @ss_val_has(ptr %m, i64 ${obj}, i64 ${k})`);
+        this.emit(`${c} = call i32 @verin_val_has(ptr %m, i64 ${obj}, i64 ${k})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
@@ -3960,58 +3960,58 @@ class LlvmFnBuilder {
         const k = this.emitExpr(expr.args[0]);
         const v = this.emitExpr(expr.args[1]);
         const r = this.fresh("rs");
-        this.emit(`${r} = call i64 @ss_rec_set_dyn(ptr %m, i64 ${obj}, i64 ${k}, i64 ${v})`);
+        this.emit(`${r} = call i64 @verin_rec_set_dyn(ptr %m, i64 ${obj}, i64 ${k}, i64 ${v})`);
         return r;
       }
       if (m === "del" && expr.args.length === 1) {
         const k = this.emitExpr(expr.args[0]);
         const r = this.fresh("rd");
-        this.emit(`${r} = call i64 @ss_rec_del_dyn(ptr %m, i64 ${obj}, i64 ${k})`);
+        this.emit(`${r} = call i64 @verin_rec_del_dyn(ptr %m, i64 ${obj}, i64 ${k})`);
         return r;
       }
       if (m === "lower" && expr.args.length === 0) {
         const r = this.fresh("lw");
-        this.emit(`${r} = call i64 @ss_str_lower(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_str_lower(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "upper" && expr.args.length === 0) {
         const r = this.fresh("up");
-        this.emit(`${r} = call i64 @ss_str_upper(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_str_upper(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "replace" && expr.args.length === 2) {
         const f = this.emitExpr(expr.args[0]);
         const t = this.emitExpr(expr.args[1]);
         const r = this.fresh("rp");
-        this.emit(`${r} = call i64 @ss_str_replace(ptr %m, i64 ${obj}, i64 ${f}, i64 ${t})`);
+        this.emit(`${r} = call i64 @verin_str_replace(ptr %m, i64 ${obj}, i64 ${f}, i64 ${t})`);
         return r;
       }
       if (m === "before" && expr.args.length === 1) {
         const d = this.emitExpr(expr.args[0]);
         const r = this.fresh("bf");
-        this.emit(`${r} = call i64 @ss_str_before(ptr %m, i64 ${obj}, i64 ${d})`);
+        this.emit(`${r} = call i64 @verin_str_before(ptr %m, i64 ${obj}, i64 ${d})`);
         return r;
       }
       if (m === "after" && expr.args.length === 1) {
         const d = this.emitExpr(expr.args[0]);
         const r = this.fresh("af");
-        this.emit(`${r} = call i64 @ss_str_after(ptr %m, i64 ${obj}, i64 ${d})`);
+        this.emit(`${r} = call i64 @verin_str_after(ptr %m, i64 ${obj}, i64 ${d})`);
         return r;
       }
       if (m === "uriEncode" && expr.args.length === 0) {
         const r = this.fresh("ue");
-        this.emit(`${r} = call i64 @ss_str_uri_encode(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_str_uri_encode(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "uriDecode" && expr.args.length === 0) {
         const r = this.fresh("ud");
-        this.emit(`${r} = call i64 @ss_str_uri_decode(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_str_uri_decode(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "isInt" && expr.args.length === 0) {
         const c = this.fresh("ii");
         const b = this.fresh("b");
-        this.emit(`${c} = call i32 @ss_str_is_int(ptr %m, i64 ${obj})`);
+        this.emit(`${c} = call i32 @verin_str_is_int(ptr %m, i64 ${obj})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
@@ -4019,50 +4019,50 @@ class LlvmFnBuilder {
         const p = this.emitExpr(expr.args[0]);
         const c = this.fresh("mt");
         const b = this.fresh("b");
-        this.emit(`${c} = call i32 @ss_str_matches(ptr %m, i64 ${obj}, i64 ${p})`);
+        this.emit(`${c} = call i32 @verin_str_matches(ptr %m, i64 ${obj}, i64 ${p})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (m === "join" && expr.args.length === 1) {
         const sep = this.emitExpr(expr.args[0]);
         const r = this.fresh("jn");
-        this.emit(`${r} = call i64 @ss_list_join(ptr %m, i64 ${obj}, i64 ${sep})`);
+        this.emit(`${r} = call i64 @verin_list_join(ptr %m, i64 ${obj}, i64 ${sep})`);
         return r;
       }
       if (m === "reverse" && expr.args.length === 0) {
         const r = this.fresh("rv");
-        this.emit(`${r} = call i64 @ss_list_reverse(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_list_reverse(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "keys" && expr.args.length === 0) {
         const r = this.fresh("ks");
-        this.emit(`${r} = call i64 @ss_rec_keys(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_rec_keys(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "values" && expr.args.length === 0) {
         const r = this.fresh("vs");
-        this.emit(`${r} = call i64 @ss_rec_values(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_rec_values(ptr %m, i64 ${obj})`);
         return r;
       }
       if (m === "entries" && expr.args.length === 0) {
         const r = this.fresh("es");
-        this.emit(`${r} = call i64 @ss_rec_entries(ptr %m, i64 ${obj})`);
+        this.emit(`${r} = call i64 @verin_rec_entries(ptr %m, i64 ${obj})`);
         return r;
       }
       // Generic method fallback (`lower`, `upper`, `replace`, `join`, `before`, `after`, `uriEncode`, `uriDecode`, etc.)
       const argsL = this.fresh("margs");
-      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       for (const a of expr.args) {
         const av = this.emitExpr(a);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
       }
       const { sym, byteLen } = this.strings.intern(m);
       const r = this.fresh("mc");
-      this.emit(`${r} = call i64 @ss_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${obj}, i64 ${argsL})`);
+      this.emit(`${r} = call i64 @verin_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${obj}, i64 ${argsL})`);
       return r;
     }
 
-    return SS_NULL;
+    return VERIN_NULL;
   }
 
   private tryEmitFusedPipe(expr: Extract<Expr, { kind: "pipe" }>): string | null {
@@ -4089,17 +4089,17 @@ class LlvmFnBuilder {
     const sink = isScalarSink ? stages.pop()!.name : "list";
     const subjPtr = this.fresh("fsp");
     const prevSubj = this.fresh("fprev");
-    this.emit(`${subjPtr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+    this.emit(`${subjPtr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
     this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
 
     const sumSlot = sink === "sum" ? this.allocaSlot("double", "fsum_") : null;
     const cntSlot = sink === "count" ? this.allocaSlot("i32", "fcnt_") : null;
-    let outList = SS_NULL;
+    let outList = VERIN_NULL;
     if (sumSlot) this.emit(`store double 0.0, ptr ${sumSlot}, align 8`);
     else if (cntSlot) this.emit(`store i32 0, ptr ${cntSlot}, align 4`);
     else {
       outList = this.fresh("fout");
-      this.emit(`${outList} = call i64 @ss_list_new(ptr %m)`);
+      this.emit(`${outList} = call i64 @verin_list_new(ptr %m)`);
     }
 
     // Prepare take counters (one per `take(k)` stage)
@@ -4114,7 +4114,7 @@ class LlvmFnBuilder {
     const isRange = cur.kind === "range";
     const idxSlot = this.allocaSlot("i32", "fi_");
     let endReg = "0";
-    let srcList = SS_NULL;
+    let srcList = VERIN_NULL;
     if (isRange) {
       const startReg = this.emitI32Expr(cur.start);
       endReg = this.emitI32Expr(cur.end);
@@ -4122,7 +4122,7 @@ class LlvmFnBuilder {
     } else {
       srcList = this.emitExpr(cur);
       endReg = this.fresh("flen");
-      this.emit(`${endReg} = call i32 @ss_iter_len(i64 ${srcList})`);
+      this.emit(`${endReg} = call i32 @verin_iter_len(i64 ${srcList})`);
       this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
     }
 
@@ -4146,10 +4146,10 @@ class LlvmFnBuilder {
       const d = this.fresh("frd");
       itemReg = this.fresh("frb");
       this.emit(`${d} = sitofp i32 ${iReg} to double`);
-      this.emit(`${itemReg} = call i64 @ss_box_f64(double ${d})`);
+      this.emit(`${itemReg} = call i64 @verin_box_f64(double ${d})`);
     } else {
       itemReg = this.fresh("fit");
-      this.emit(`${itemReg} = call i64 @ss_iter_get(i64 ${srcList}, i32 ${iReg})`);
+      this.emit(`${itemReg} = call i64 @verin_iter_get(i64 ${srcList}, i32 ${iReg})`);
     }
     this.emit(`store i64 ${itemReg}, ptr ${subjPtr}, align 8`);
 
@@ -4208,7 +4208,7 @@ class LlvmFnBuilder {
       const addD = this.fresh("fsa");
       const nxtS = this.fresh("fsn");
       this.emit(`${curS} = load double, ptr ${sumSlot}, align 8`);
-      this.emit(`${addD} = call double @ss_unbox_f64(i64 ${itemReg})`);
+      this.emit(`${addD} = call double @verin_unbox_f64(i64 ${itemReg})`);
       this.emit(`${nxtS} = fadd double ${curS}, ${addD}`);
       this.emit(`store double ${nxtS}, ptr ${sumSlot}, align 8`);
     } else if (cntSlot) {
@@ -4218,7 +4218,7 @@ class LlvmFnBuilder {
       this.emit(`${nxtC} = add nsw i32 ${curC}, 1`);
       this.emit(`store i32 ${nxtC}, ptr ${cntSlot}, align 4`);
     } else {
-      this.emit(`call i64 @ss_list_push(ptr %m, i64 ${outList}, i64 ${itemReg})`);
+      this.emit(`call i64 @verin_list_push(ptr %m, i64 ${outList}, i64 ${itemReg})`);
     }
     this.emitTerm(`br label %${stepLbl}`);
 
@@ -4234,7 +4234,7 @@ class LlvmFnBuilder {
       const finalS = this.fresh("fss");
       const boxS = this.fresh("fsb");
       this.emit(`${finalS} = load double, ptr ${sumSlot}, align 8`);
-      this.emit(`${boxS} = call i64 @ss_box_f64(double ${finalS})`);
+      this.emit(`${boxS} = call i64 @verin_box_f64(double ${finalS})`);
       return boxS;
     }
     if (cntSlot) {
@@ -4243,7 +4243,7 @@ class LlvmFnBuilder {
       const boxC = this.fresh("fcb");
       this.emit(`${finalC} = load i32, ptr ${cntSlot}, align 4`);
       this.emit(`${dC} = sitofp i32 ${finalC} to double`);
-      this.emit(`${boxC} = call i64 @ss_box_f64(double ${dC})`);
+      this.emit(`${boxC} = call i64 @verin_box_f64(double ${dC})`);
       return boxC;
     }
     return outList;
@@ -4254,7 +4254,7 @@ class LlvmFnBuilder {
     const bw = this.tryEmitPipeBitwiseNum(expr.left, expr.stage);
     if (bw !== null) {
       const b = this.fresh("pbwb");
-      this.emit(`${b} = call i64 @ss_box_f64(double ${bw})`);
+      this.emit(`${b} = call i64 @verin_box_f64(double ${bw})`);
       return b;
     }
     // User-defined or module-qualified `fn` in pipeline: `x | myFn(a)` -> `myFn(x, a)`!
@@ -4285,10 +4285,10 @@ class LlvmFnBuilder {
         const idxSlot = this.allocaSlot("i32", "wi_");
         const subjPtr = this.fresh("wsp");
         const prevSubj = this.fresh("wprev");
-        this.emit(`${subjPtr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+        this.emit(`${subjPtr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
         this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
-        this.emit(`${out} = call i64 @ss_list_new(ptr %m)`);
-        this.emit(`${len} = call i32 @ss_iter_len(i64 ${left})`);
+        this.emit(`${out} = call i64 @verin_list_new(ptr %m)`);
+        this.emit(`${len} = call i32 @verin_iter_len(i64 ${left})`);
         this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
 
         const headLbl = this.freshLabel("wh_head");
@@ -4308,13 +4308,13 @@ class LlvmFnBuilder {
         this.label(bodyLbl);
         this.emitFuel(1, true);
         const item = this.fresh("witem");
-        this.emit(`${item} = call i64 @ss_iter_get(i64 ${left}, i32 ${cur})`);
+        this.emit(`${item} = call i64 @verin_iter_get(i64 ${left}, i32 ${cur})`);
         this.emit(`store i64 ${item}, ptr ${subjPtr}, align 8`);
         const ok = this.emitBoolExpr(pred);
         this.emitTerm(`br i1 ${ok}, label %${keepLbl}, label %${stepLbl}`);
 
         this.label(keepLbl);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${out}, i64 ${item})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${out}, i64 ${item})`);
         this.emitTerm(`br label %${stepLbl}`);
 
         this.label(stepLbl);
@@ -4336,10 +4336,10 @@ class LlvmFnBuilder {
         const idxSlot = this.allocaSlot("i32", "mi_");
         const subjPtr = this.fresh("msp");
         const prevSubj = this.fresh("mprev");
-        this.emit(`${subjPtr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+        this.emit(`${subjPtr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
         this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
-        this.emit(`${out} = call i64 @ss_list_new(ptr %m)`);
-        this.emit(`${len} = call i32 @ss_iter_len(i64 ${left})`);
+        this.emit(`${out} = call i64 @verin_list_new(ptr %m)`);
+        this.emit(`${len} = call i32 @verin_iter_len(i64 ${left})`);
         this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
         const headLbl = this.freshLabel("mp_head");
         const bodyLbl = this.freshLabel("mp_body");
@@ -4354,10 +4354,10 @@ class LlvmFnBuilder {
         this.label(bodyLbl);
         this.emitFuel(1, true);
         const item = this.fresh("mitem");
-        this.emit(`${item} = call i64 @ss_iter_get(i64 ${left}, i32 ${cur})`);
+        this.emit(`${item} = call i64 @verin_iter_get(i64 ${left}, i32 ${cur})`);
         this.emit(`store i64 ${item}, ptr ${subjPtr}, align 8`);
         const mv = this.emitExpr(mapper);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${out}, i64 ${mv})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${out}, i64 ${mv})`);
         const nxt = this.fresh("mnxt");
         this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
         this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
@@ -4372,14 +4372,14 @@ class LlvmFnBuilder {
         const pred = expr.stage.args[0];
         const kind = expr.stage.name;
         const resSlot = this.allocaSlot("i64", "qres_");
-        this.emit(`store i64 ${kind === "any" ? SS_FALSE : kind === "all" ? SS_TRUE : SS_NULL}, ptr ${resSlot}, align 8`);
+        this.emit(`store i64 ${kind === "any" ? VERIN_FALSE : kind === "all" ? VERIN_TRUE : VERIN_NULL}, ptr ${resSlot}, align 8`);
         const len = this.fresh("qlen");
         const idxSlot = this.allocaSlot("i32", "qi_");
         const subjPtr = this.fresh("qsp");
         const prevSubj = this.fresh("qprev");
-        this.emit(`${subjPtr} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 9`);
+        this.emit(`${subjPtr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
         this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
-        this.emit(`${len} = call i32 @ss_iter_len(i64 ${left})`);
+        this.emit(`${len} = call i32 @verin_iter_len(i64 ${left})`);
         this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
         const headLbl = this.freshLabel("q_head");
         const bodyLbl = this.freshLabel("q_body");
@@ -4396,13 +4396,13 @@ class LlvmFnBuilder {
         this.label(bodyLbl);
         this.emitFuel(1, true);
         const item = this.fresh("qitem");
-        this.emit(`${item} = call i64 @ss_iter_get(i64 ${left}, i32 ${cur})`);
+        this.emit(`${item} = call i64 @verin_iter_get(i64 ${left}, i32 ${cur})`);
         this.emit(`store i64 ${item}, ptr ${subjPtr}, align 8`);
         const ok = this.emitBoolExpr(pred);
         if (kind === "all") this.emitTerm(`br i1 ${ok}, label %${stepLbl}, label %${hitLbl}`);
         else this.emitTerm(`br i1 ${ok}, label %${hitLbl}, label %${stepLbl}`);
         this.label(hitLbl);
-        this.emit(`store i64 ${kind === "any" ? SS_TRUE : kind === "all" ? SS_FALSE : item}, ptr ${resSlot}, align 8`);
+        this.emit(`store i64 ${kind === "any" ? VERIN_TRUE : kind === "all" ? VERIN_FALSE : item}, ptr ${resSlot}, align 8`);
         this.emitTerm(`br label %${exitLbl}`);
         this.label(stepLbl);
         const nxt = this.fresh("qnxt");
@@ -4417,14 +4417,14 @@ class LlvmFnBuilder {
       }
 
       const argsL = this.fresh("pargs");
-      this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+      this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       for (const a of expr.stage.args) {
         const av = this.emitExpr(a);
-        this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
       }
       const { sym, byteLen } = this.strings.intern(expr.stage.name);
       const r = this.fresh("pr");
-      this.emit(`${r} = call i64 @ss_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${left}, i64 ${argsL})`);
+      this.emit(`${r} = call i64 @verin_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${left}, i64 ${argsL})`);
       return r;
     }
     return left;
@@ -4439,7 +4439,7 @@ class LlvmFnBuilder {
         if (loc) {
           if (loc.ty === "f64") {
             const d = this.fresh("pd");
-            this.emit(`${d} = call double @ss_unbox_f64(i64 ${valReg})`);
+            this.emit(`${d} = call double @verin_unbox_f64(i64 ${valReg})`);
             this.emit(`store double ${d}, ptr ${loc.ptr}, align 8`);
           } else {
             this.emit(`store i64 ${valReg}, ptr ${loc.ptr}, align 8`);
@@ -4448,26 +4448,26 @@ class LlvmFnBuilder {
         return "true";
       }
       case "literal": {
-        let litReg = SS_NULL;
-        if (pat.value === null) litReg = SS_NULL;
-        else if (typeof pat.value === "boolean") litReg = pat.value ? SS_TRUE : SS_FALSE;
+        let litReg = VERIN_NULL;
+        if (pat.value === null) litReg = VERIN_NULL;
+        else if (typeof pat.value === "boolean") litReg = pat.value ? VERIN_TRUE : VERIN_FALSE;
         else if (typeof pat.value === "string") litReg = this.emitStrLit(pat.value);
         else {
           const n = this.fresh("pl");
-          this.emit(`${n} = call i64 @ss_box_f64(double ${llvmDouble(pat.value)})`);
+          this.emit(`${n} = call i64 @verin_box_f64(double ${llvmDouble(pat.value)})`);
           litReg = n;
         }
         const eq = this.fresh("peq");
         const b = this.fresh("pb");
-        this.emit(`${eq} = call i64 @ss_bin_op(ptr %m, i32 ${BIN_OP_CODES["=="]}, i64 ${valReg}, i64 ${litReg})`);
-        this.emit(`${b} = icmp eq i64 ${eq}, ${SS_TRUE}`);
+        this.emit(`${eq} = call i64 @verin_bin_op(ptr %m, i32 ${BIN_OP_CODES["=="]}, i64 ${valReg}, i64 ${litReg})`);
+        this.emit(`${b} = icmp eq i64 ${eq}, ${VERIN_TRUE}`);
         return b;
       }
       case "range": {
         const c = this.fresh("pr");
         const b = this.fresh("pb");
         this.emit(
-          `${c} = call i32 @ss_in_range(i64 ${valReg}, double ${llvmDouble(pat.start)}, double ${llvmDouble(pat.end)}, i32 ${pat.inclusive ? 1 : 0})`,
+          `${c} = call i32 @verin_in_range(i64 ${valReg}, double ${llvmDouble(pat.start)}, double ${llvmDouble(pat.end)}, i32 ${pat.inclusive ? 1 : 0})`,
         );
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return b;
@@ -4495,12 +4495,12 @@ class LlvmFnBuilder {
         const ev = this.resolveEnumConst(pat.enumName, pat.variant) ?? 0;
         const litReg = llvmBoxedDoubleConst(ev) ?? (() => {
           const n = this.fresh("pl");
-          this.emit(`${n} = call i64 @ss_box_f64(double ${llvmDouble(ev)})`);
+          this.emit(`${n} = call i64 @verin_box_f64(double ${llvmDouble(ev)})`);
           return n;
         })();
         const eq = this.fresh("peq");
         const b = this.fresh("pb");
-        this.emit(`${eq} = call i32 @ss_val_eq_i32(i64 ${valReg}, i64 ${litReg})`);
+        this.emit(`${eq} = call i32 @verin_val_eq_i32(i64 ${valReg}, i64 ${litReg})`);
         this.emit(`${b} = icmp ne i32 ${eq}, 0`);
         return b;
       }
@@ -4509,9 +4509,9 @@ class LlvmFnBuilder {
         const isRecI = this.fresh("ir");
         const isRec = this.fresh("irb");
         if (pat.structName && this.structDecls.has(pat.structName)) {
-          this.emit(`${isRecI} = call i32 @ss_is_struct_desc(i64 ${valReg}, ptr @ss_sdesc_${sanitizeSym(pat.structName)})`);
+          this.emit(`${isRecI} = call i32 @verin_is_struct_desc(i64 ${valReg}, ptr @verin_sdesc_${sanitizeSym(pat.structName)})`);
         } else {
-          this.emit(`${isRecI} = call i32 @ss_is_record(i64 ${valReg})`);
+          this.emit(`${isRecI} = call i32 @verin_is_record(i64 ${valReg})`);
         }
         this.emit(`${isRec} = icmp ne i32 ${isRecI}, 0`);
         this.emit(`store i1 ${isRec}, ptr ${okSlot}, align 1`);
@@ -4527,12 +4527,12 @@ class LlvmFnBuilder {
           const hasB = this.fresh("hpb");
           const fLbl = this.freshLabel("prec_f");
           const failLbl = this.freshLabel("prec_fail");
-          this.emit(`${hasI} = call i32 @ss_has_prop_h(i64 ${valReg}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
+          this.emit(`${hasI} = call i32 @verin_has_prop_h(i64 ${valReg}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
           this.emit(`${hasB} = icmp ne i32 ${hasI}, 0`);
           this.emitTerm(`br i1 ${hasB}, label %${fLbl}, label %${failLbl}`);
           this.label(fLbl);
           const fv = this.fresh("fv");
-          this.emit(`${fv} = call i64 @ss_get_prop_h(ptr %m, i64 ${valReg}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
+          this.emit(`${fv} = call i64 @verin_get_prop_h(ptr %m, i64 ${valReg}, ptr ${sym}, i32 ${byteLen}, i32 ${hash})`);
           const fm = this.emitPatternMatch(fv, f.pattern);
           this.emit(`store i1 ${fm}, ptr ${okSlot}, align 1`);
           this.emitTerm(`br label %${nextLbl}`);
@@ -4552,13 +4552,13 @@ class LlvmFnBuilder {
         const isLB = this.fresh("ilb");
         const lenLbl = this.freshLabel("plst_len");
         const endLbl = this.freshLabel("plst_end");
-        this.emit(`${isLI} = call i32 @ss_is_list(i64 ${valReg})`);
+        this.emit(`${isLI} = call i32 @verin_is_list(i64 ${valReg})`);
         this.emit(`${isLB} = icmp ne i32 ${isLI}, 0`);
         this.emitTerm(`br i1 ${isLB}, label %${lenLbl}, label %${endLbl}`);
         this.label(lenLbl);
         const ln = this.fresh("ln");
         const lenOk = this.fresh("lok");
-        this.emit(`${ln} = call i32 @ss_iter_len(i64 ${valReg})`);
+        this.emit(`${ln} = call i32 @verin_iter_len(i64 ${valReg})`);
         this.emit(`${lenOk} = icmp ${pat.rest !== undefined ? "sge" : "eq"} i32 ${ln}, ${pat.items.length}`);
         this.emit(`store i1 ${lenOk}, ptr ${okSlot}, align 1`);
         for (let i = 0; i < pat.items.length; i++) {
@@ -4569,7 +4569,7 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cur}, label %${itemLbl}, label %${nextLbl}`);
           this.label(itemLbl);
           const iv = this.fresh("iv");
-          this.emit(`${iv} = call i64 @ss_iter_get(i64 ${valReg}, i32 ${i})`);
+          this.emit(`${iv} = call i64 @verin_iter_get(i64 ${valReg}, i32 ${i})`);
           const im = this.emitPatternMatch(iv, pat.items[i]);
           this.emit(`store i1 ${im}, ptr ${okSlot}, align 1`);
           this.emitTerm(`br label %${nextLbl}`);
@@ -4582,7 +4582,7 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cur}, label %${rLbl}, label %${endLbl}`);
           this.label(rLbl);
           const rv = this.fresh("rv");
-          this.emit(`${rv} = call i64 @ss_list_slice(ptr %m, i64 ${valReg}, i32 ${pat.items.length})`);
+          this.emit(`${rv} = call i64 @verin_list_slice(ptr %m, i64 ${valReg}, i32 ${pat.items.length})`);
           const loc = this.localSlots.get(pat.rest);
           if (loc && loc.ty === "val") this.emit(`store i64 ${rv}, ptr ${loc.ptr}, align 8`);
           this.emitTerm(`br label %${endLbl}`);
@@ -4643,7 +4643,7 @@ class LlvmFnBuilder {
 
     if (canSwitch && intArms.length >= 2) {
       const resSlot = this.allocaSlot("i64", "mres_");
-      this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
+      this.emit(`store i64 ${VERIN_NULL}, ptr ${resSlot}, align 8`);
       const endLbl = this.freshLabel("sw_end");
       const defLbl = this.freshLabel("sw_def");
       const swLbl = this.freshLabel("sw_go");
@@ -4729,7 +4729,7 @@ class LlvmFnBuilder {
 
     if (canStrSwitch && strCharArms.length >= 2) {
       const resSlot = this.allocaSlot("i64", "msres_");
-      this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
+      this.emit(`store i64 ${VERIN_NULL}, ptr ${resSlot}, align 8`);
       const endLbl = this.freshLabel("csw_end");
       const defLbl = this.freshLabel("csw_def");
       const cc = this.fresh("csw_c");
@@ -4737,10 +4737,10 @@ class LlvmFnBuilder {
       if (slSubj) {
         const obj = this.emitExpr(slSubj.obj);
         const pos = this.emitI32Expr(slSubj.start);
-        this.emit(`${cc} = call i32 @ss_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+        this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
       } else {
         const sv = this.emitExpr(subject);
-        this.emit(`${cc} = call i32 @ss_str_single_byte(i64 ${sv})`);
+        this.emit(`${cc} = call i32 @verin_str_single_byte(i64 ${sv})`);
       }
       const armLbls = strCharArms.map(() => this.freshLabel("csw_arm"));
       const cases: string[] = [];
@@ -4804,7 +4804,7 @@ class LlvmFnBuilder {
 
     if (canMultiStrSwitch && seenStrs.size >= 3) {
       const resSlot = this.allocaSlot("i64", "msw_r_");
-      this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
+      this.emit(`store i64 ${VERIN_NULL}, ptr ${resSlot}, align 8`);
       const endLbl = this.freshLabel("msw_end");
       const defLbl = this.freshLabel("msw_def");
       const strLbl = this.freshLabel("msw_str");
@@ -4812,8 +4812,8 @@ class LlvmFnBuilder {
       const subj = this.emitExpr(subject);
       const tag = this.fresh("msw_tag");
       const isStr = this.fresh("msw_is");
-      this.emit(`${tag} = and i64 ${subj}, ${SS_TAG_MASK_S}`);
-      this.emit(`${isStr} = icmp eq i64 ${tag}, ${SS_TAG_STR_S}`);
+      this.emit(`${tag} = and i64 ${subj}, ${VERIN_TAG_MASK_S}`);
+      this.emit(`${isStr} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
       this.emitTerm(`br i1 ${isStr}, label %${strLbl}, label %${defLbl}`);
 
       this.label(strLbl);
@@ -4825,8 +4825,8 @@ class LlvmFnBuilder {
       const sptr = this.fresh("msw_ptr");
       this.emit(`${raw} = and i64 ${subj}, 281474976710655`);
       this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
-      this.emit(`${lp} = getelementptr inbounds %SsStr, ptr ${sp}, i32 0, i32 1`);
-      this.emit(`${pp} = getelementptr inbounds %SsStr, ptr ${sp}, i32 0, i32 4`);
+      this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 1`);
+      this.emit(`${pp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 4`);
       this.emit(`${slen} = load i32, ptr ${lp}, align 4`);
       this.emit(`${sptr} = load ptr, ptr ${pp}, align 8`);
 
@@ -4910,7 +4910,7 @@ class LlvmFnBuilder {
 
     const subj = this.emitExpr(subject);
     const resSlot = this.allocaSlot("i64", "mres_");
-    this.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
+    this.emit(`store i64 ${VERIN_NULL}, ptr ${resSlot}, align 8`);
     const endLbl = this.freshLabel("match_end");
 
     for (const arm of arms) {
@@ -5071,7 +5071,7 @@ class LlvmFnBuilder {
                 for (let k = 1; k < stmt.value.items.length; k++) {
                   const it = this.emitExpr(stmt.value.items[k]);
                   const nxt = this.fresh("lp");
-                  this.emit(`${nxt} = call i64 @ss_list_append_local(ptr %m, i64 ${cur}, i64 ${it})`);
+                  this.emit(`${nxt} = call i64 @verin_list_append_local(ptr %m, i64 ${cur}, i64 ${it})`);
                   cur = nxt;
                 }
                 this.emit(`store i64 ${cur}, ptr ${loc.ptr}, align 8`);
@@ -5089,7 +5089,7 @@ class LlvmFnBuilder {
                 this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
                 const rhs = this.emitExpr(stmt.value.right);
                 const nxt = this.fresh("sp");
-                this.emit(`${nxt} = call i64 @ss_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
+                this.emit(`${nxt} = call i64 @verin_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
                 this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
                 return;
               }
@@ -5101,10 +5101,10 @@ class LlvmFnBuilder {
               const nxt = this.fresh("n");
               this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
               if (stmt.op === "+=" && !this.aliasedLocals.has(stmt.name)) {
-                this.emit(`${nxt} = call i64 @ss_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
+                this.emit(`${nxt} = call i64 @verin_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
               } else {
                 const op = stmt.op === "+=" ? BIN_OP_CODES["+"] : BIN_OP_CODES["-"];
-                this.emit(`${nxt} = call i64 @ss_bin_op(ptr %m, i32 ${op}, i64 ${cur}, i64 ${rhs})`);
+                this.emit(`${nxt} = call i64 @verin_bin_op(ptr %m, i32 ${op}, i64 ${cur}, i64 ${rhs})`);
               }
               this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
             }
@@ -5135,12 +5135,12 @@ class LlvmFnBuilder {
                 if (m === "set" && stmt.value.args.length === 2) {
                   const k = this.emitExpr(stmt.value.args[0]);
                   const v = this.emitExpr(stmt.value.args[1]);
-                  this.emit(`call void @ss_rec_set_durable(ptr %m, ptr ${p}, i64 ${k}, i64 ${v})`);
+                  this.emit(`call void @verin_rec_set_durable(ptr %m, ptr ${p}, i64 ${k}, i64 ${v})`);
                   return;
                 }
                 if (m === "del" && stmt.value.args.length === 1) {
                   const k = this.emitExpr(stmt.value.args[0]);
-                  this.emit(`call void @ss_rec_del_durable(ptr %m, ptr ${p}, i64 ${k})`);
+                  this.emit(`call void @verin_rec_del_durable(ptr %m, ptr ${p}, i64 ${k})`);
                   return;
                 }
                 if (
@@ -5149,7 +5149,7 @@ class LlvmFnBuilder {
                   stmt.value.args[0].kind === "int" &&
                   stmt.value.args[0].value === 1
                 ) {
-                  this.emit(`call void @ss_list_slice1_durable(ptr %m, ptr ${p})`);
+                  this.emit(`call void @verin_list_slice1_durable(ptr %m, ptr ${p})`);
                   return;
                 }
               }
@@ -5159,7 +5159,7 @@ class LlvmFnBuilder {
               const remTarget = this.matchWhereNotEq(stmt.value, stmt.name);
               if (remTarget) {
                 const tv = this.emitExpr(remTarget);
-                this.emit(`call void @ss_list_remove_eq_durable(ptr %m, ptr ${p}, i64 ${tv})`);
+                this.emit(`call void @verin_list_remove_eq_durable(ptr %m, ptr ${p}, i64 ${tv})`);
                 return;
               }
               if (
@@ -5171,7 +5171,7 @@ class LlvmFnBuilder {
                 const moveTarget = this.matchWhereNotEq(stmt.value.items[0].expr, stmt.name);
                 if (moveTarget && JSON.stringify(moveTarget) === JSON.stringify(stmt.value.items[1])) {
                   const tv = this.emitExpr(moveTarget);
-                  this.emit(`call void @ss_list_move_back_durable(ptr %m, ptr ${p}, i64 ${tv})`);
+                  this.emit(`call void @verin_list_move_back_durable(ptr %m, ptr ${p}, i64 ${tv})`);
                   return;
                 }
                 // Zero-malloc sliding window durable `xs = [...xs.slice(1), item]`!
@@ -5186,7 +5186,7 @@ class LlvmFnBuilder {
                   sp0.args[0].value === 1
                 ) {
                   const iv = this.emitExpr(stmt.value.items[1]);
-                  this.emit(`call void @ss_list_shift_push_durable(ptr %m, ptr ${p}, i64 ${iv})`);
+                  this.emit(`call void @verin_list_shift_push_durable(ptr %m, ptr ${p}, i64 ${iv})`);
                   return;
                 }
               }
@@ -5201,7 +5201,7 @@ class LlvmFnBuilder {
               stmt.value.items[1].kind !== "spread"
             ) {
               const item = this.emitExpr(stmt.value.items[1]);
-              this.emit(`call void @ss_list_append_durable(ptr %m, ptr ${p}, i64 ${item})`);
+              this.emit(`call void @verin_list_append_durable(ptr %m, ptr ${p}, i64 ${item})`);
               return;
             }
 
@@ -5214,10 +5214,10 @@ class LlvmFnBuilder {
               const nxt = this.fresh("n");
               const op = stmt.op === "+=" ? BIN_OP_CODES["+"] : BIN_OP_CODES["-"];
               this.emit(`${cur} = load i64, ptr ${p}, align 8`);
-              this.emit(`${nxt} = call i64 @ss_bin_op(ptr %m, i32 ${op}, i64 ${cur}, i64 ${rhs})`);
+              this.emit(`${nxt} = call i64 @verin_bin_op(ptr %m, i32 ${op}, i64 ${cur}, i64 ${rhs})`);
               valReg = nxt;
             }
-            this.emit(`call void @ss_store_durable(ptr %m, ptr ${p}, i64 ${valReg})`);
+            this.emit(`call void @verin_store_durable(ptr %m, ptr ${p}, i64 ${valReg})`);
           }
         }
         return;
@@ -5265,7 +5265,7 @@ class LlvmFnBuilder {
           if (fld) {
             durableElemType = this.ir.durableNumArrays.get(stmt.target.name);
             const fp = this.emitFieldPtr(fld.structFieldIdx);
-            this.emit(`call void @ss_tbuf_cow_durable(ptr %m, ptr ${fp})`);
+            this.emit(`call void @verin_tbuf_cow_durable(ptr %m, ptr ${fp})`);
           }
         }
         const obj = this.emitExpr(stmt.target);
@@ -5277,10 +5277,10 @@ class LlvmFnBuilder {
             this.emitInlineTbufSetF64(obj, idx, d, knownElem);
           } else if (this.isNumeric(stmt.value)) {
             const d = this.emitNumExpr(stmt.value);
-            this.emit(`call void @ss_tbuf_set_f64(i64 ${obj}, i32 ${idx}, double ${d})`);
+            this.emit(`call void @verin_tbuf_set_f64(i64 ${obj}, i32 ${idx}, double ${d})`);
           } else {
             const v = this.emitExpr(stmt.value);
-            this.emit(`call void @ss_tbuf_set_i32(ptr %m, i64 ${obj}, i32 ${idx}, i64 ${v})`);
+            this.emit(`call void @verin_tbuf_set_i32(ptr %m, i64 ${obj}, i32 ${idx}, i64 ${v})`);
           }
         } else if (knownElem && this.isNumeric(stmt.value)) {
           const cur = this.emitInlineTbufGetF64(obj, idx, knownElem);
@@ -5290,46 +5290,46 @@ class LlvmFnBuilder {
           this.emitInlineTbufSetF64(obj, idx, nxt, knownElem);
         } else {
           const v = this.emitExpr(stmt.value);
-          this.emit(`call void @ss_tbuf_add_i32(ptr %m, i64 ${obj}, i32 ${idx}, i32 ${stmt.op === "+=" ? 1 : 2}, i64 ${v})`);
+          this.emit(`call void @verin_tbuf_add_i32(ptr %m, i64 ${obj}, i32 ${idx}, i32 ${stmt.op === "+=" ? 1 : 2}, i64 ${v})`);
         }
         return;
       }
       case "emit": {
         const { sym, byteLen } = this.strings.intern(stmt.port);
         if (stmt.args.length === 0) {
-          this.emit(`call void @ss_emit0(ptr %m, ptr ${sym}, i32 ${byteLen})`);
+          this.emit(`call void @verin_emit0(ptr %m, ptr ${sym}, i32 ${byteLen})`);
         } else if (stmt.args.length === 1) {
           const a0 = this.emitExpr(stmt.args[0]);
-          this.emit(`call void @ss_emit1(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0})`);
+          this.emit(`call void @verin_emit1(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0})`);
         } else if (stmt.args.length === 2) {
           const a0 = this.emitExpr(stmt.args[0]);
           const a1 = this.emitExpr(stmt.args[1]);
-          this.emit(`call void @ss_emit2(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1})`);
+          this.emit(`call void @verin_emit2(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1})`);
         } else if (stmt.args.length === 3) {
           const a0 = this.emitExpr(stmt.args[0]);
           const a1 = this.emitExpr(stmt.args[1]);
           const a2 = this.emitExpr(stmt.args[2]);
-          this.emit(`call void @ss_emit3(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1}, i64 ${a2})`);
+          this.emit(`call void @verin_emit3(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1}, i64 ${a2})`);
         } else {
           const argsL = this.fresh("eargs");
-          this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+          this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
           for (const a of stmt.args) {
             const av = this.emitExpr(a);
-            this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+            this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
           }
-          this.emit(`call void @ss_emit_event(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${argsL})`);
+          this.emit(`call void @verin_emit_event(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${argsL})`);
         }
         return;
       }
       case "transition": {
         const targetId = this.ir.checked.stateIds.get(stmt.target.state)!;
         const argsL = this.fresh("targs");
-        this.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+        this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
         for (const a of stmt.target.args) {
           const av = this.emitExpr(a);
-          this.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+          this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
         }
-        this.emit(`call void @ss_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
+        this.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
         if (this.returnType === "i32") this.emitTerm(`ret i32 1`);
         else if (this.returnType === "void") this.emitTerm(`ret void`);
         return;
@@ -5352,11 +5352,11 @@ class LlvmFnBuilder {
             this.emitTerm(`ret i1 ${b}`);
             return;
           }
-          const val = stmt.value ? this.emitExpr(stmt.value) : SS_NULL;
+          const val = stmt.value ? this.emitExpr(stmt.value) : VERIN_NULL;
           this.emitTerm(`ret i64 ${val}`);
         } else {
-          const val = stmt.value ? this.emitExpr(stmt.value) : SS_NULL;
-          this.emit(`call void @ss_finish(ptr %m, i32 ${this.defaultDoneId}, i64 ${val})`);
+          const val = stmt.value ? this.emitExpr(stmt.value) : VERIN_NULL;
+          this.emit(`call void @verin_finish(ptr %m, i32 ${this.defaultDoneId}, i64 ${val})`);
           if (this.returnType === "i32") this.emitTerm(`ret i32 1`);
           else if (this.returnType === "void") this.emitTerm(`ret void`);
         }
@@ -5399,7 +5399,7 @@ class LlvmFnBuilder {
         return;
       }
       case "for": {
-        // Lazy zero-alloc `for line in s.lines()` (zero intermediate SsList, zero-copy slices!)
+        // Lazy zero-alloc `for line in s.lines()` (zero intermediate VerinList, zero-copy slices!)
         if (
           stmt.iterable.kind === "call" &&
           stmt.iterable.callee.kind === "prop" &&
@@ -5429,7 +5429,7 @@ class LlvmFnBuilder {
           const hasNl = this.fresh("llh");
           const endPos = this.fresh("llend");
           const nextPos = this.fresh("llnxt");
-          this.emit(`${nl} = call i32 @ss_str_index_of_byte(ptr %m, i64 ${sv}, i32 10, i32 ${pos})`);
+          this.emit(`${nl} = call i32 @verin_str_index_of_byte(ptr %m, i64 ${sv}, i32 10, i32 ${pos})`);
           this.emit(`${hasNl} = icmp sge i32 ${nl}, 0`);
           this.emit(`${endPos} = select i1 ${hasNl}, i32 ${nl}, i32 ${slen}`);
           const nlPlus1 = this.fresh("llnp1");
@@ -5444,12 +5444,12 @@ class LlvmFnBuilder {
           const sliceEnd = this.fresh("llse");
           this.emit(`${hasLen} = icmp sgt i32 ${endPos}, ${pos}`);
           this.emit(`${endM1} = sub nsw i32 ${endPos}, 1`);
-          this.emit(`${lastCh} = call i32 @ss_str_char_code(ptr %m, i64 ${sv}, i32 ${endM1})`);
+          this.emit(`${lastCh} = call i32 @verin_str_char_code(ptr %m, i64 ${sv}, i32 ${endM1})`);
           this.emit(`${isCr} = icmp eq i32 ${lastCh}, 13`);
           this.emit(`${stripCr} = and i1 ${hasLen}, ${isCr}`);
           this.emit(`${sliceEnd} = select i1 ${stripCr}, i32 ${endM1}, i32 ${endPos}`);
           const lineVal = this.fresh("llv");
-          this.emit(`${lineVal} = call i64 @ss_str_slice3(ptr %m, i64 ${sv}, i32 ${pos}, i32 ${sliceEnd})`);
+          this.emit(`${lineVal} = call i64 @verin_str_slice3(ptr %m, i64 ${sv}, i32 ${pos}, i32 ${sliceEnd})`);
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc && iterLoc.ty === "val") {
             this.emit(`store i64 ${lineVal}, ptr ${iterLoc.ptr}, align 8`);
@@ -5466,7 +5466,7 @@ class LlvmFnBuilder {
           this.label(exitLbl);
           return;
         }
-        // Lazy zero-alloc `for ch in s.chars()` (zero intermediate SsList, zero-copy 1-byte slices!)
+        // Lazy zero-alloc `for ch in s.chars()` (zero intermediate VerinList, zero-copy 1-byte slices!)
         if (
           stmt.iterable.kind === "call" &&
           stmt.iterable.callee.kind === "prop" &&
@@ -5493,7 +5493,7 @@ class LlvmFnBuilder {
           const ci1 = this.fresh("cli1");
           const chVal = this.fresh("clv");
           this.emit(`${ci1} = add nsw i32 ${ci}, 1`);
-          this.emit(`${chVal} = call i64 @ss_str_slice3(ptr %m, i64 ${sv}, i32 ${ci}, i32 ${ci1})`);
+          this.emit(`${chVal} = call i64 @verin_str_slice3(ptr %m, i64 ${sv}, i32 ${ci}, i32 ${ci1})`);
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc && iterLoc.ty === "val") this.emit(`store i64 ${chVal}, ptr ${iterLoc.ptr}, align 8`);
           this.loopExitLabels.push(exitLbl);
@@ -5508,7 +5508,7 @@ class LlvmFnBuilder {
           this.label(exitLbl);
           return;
         }
-        // Lazy zero-alloc `for tok in s.split(sep)` (zero intermediate SsList, zero-copy slices!)
+        // Lazy zero-alloc `for tok in s.split(sep)` (zero intermediate VerinList, zero-copy slices!)
         if (
           stmt.iterable.kind === "call" &&
           stmt.iterable.callee.kind === "prop" &&
@@ -5541,7 +5541,7 @@ class LlvmFnBuilder {
           const nextPos = this.fresh("spn");
           const nextDone = this.fresh("spnd");
           this.emit(`${pos} = load i32, ptr ${posSlot}, align 4`);
-          this.emit(`${hit} = call i32 @ss_str_index_of(ptr %m, i64 ${sv}, i64 ${sepV}, i32 ${pos})`);
+          this.emit(`${hit} = call i32 @verin_str_index_of(ptr %m, i64 ${sv}, i64 ${sepV}, i32 ${pos})`);
           this.emit(`${found} = icmp sge i32 ${hit}, 0`);
           this.emit(`${endPos} = select i1 ${found}, i32 ${hit}, i32 ${slen}`);
           const hitAdv = this.fresh("spha");
@@ -5549,7 +5549,7 @@ class LlvmFnBuilder {
           this.emit(`${nextPos} = select i1 ${found}, i32 ${hitAdv}, i32 ${slen}`);
           this.emit(`${nextDone} = xor i1 ${found}, true`);
           const tokVal = this.fresh("spv");
-          this.emit(`${tokVal} = call i64 @ss_str_slice3(ptr %m, i64 ${sv}, i32 ${pos}, i32 ${endPos})`);
+          this.emit(`${tokVal} = call i64 @verin_str_slice3(ptr %m, i64 ${sv}, i32 ${pos}, i32 ${endPos})`);
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc && iterLoc.ty === "val") this.emit(`store i64 ${tokVal}, ptr ${iterLoc.ptr}, align 8`);
           this.emit(`store i32 ${nextPos}, ptr ${posSlot}, align 4`);
@@ -5606,7 +5606,7 @@ class LlvmFnBuilder {
               const d = this.fresh("fid");
               const b = this.fresh("fib");
               this.emit(`${d} = sitofp i32 ${cur} to double`);
-              this.emit(`${b} = call i64 @ss_box_f64(double ${d})`);
+              this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
               this.emit(`store i64 ${b}, ptr ${iterLoc.ptr}, align 8`);
             }
           }
@@ -5631,7 +5631,7 @@ class LlvmFnBuilder {
         // Generic list iteration
         const lst = this.emitExpr(stmt.iterable);
         const len = this.fresh("flen");
-        this.emit(`${len} = call i32 @ss_iter_len(i64 ${lst})`);
+        this.emit(`${len} = call i32 @verin_iter_len(i64 ${lst})`);
         const idxSlot = this.allocaSlot("i32", "fli_");
         this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
         const headLbl = this.freshLabel("forl_head");
@@ -5650,7 +5650,7 @@ class LlvmFnBuilder {
         this.label(bodyLbl);
         this.emitFuel(1, true);
         const item = this.fresh("fitem");
-        this.emit(`${item} = call i64 @ss_iter_get(i64 ${lst}, i32 ${cur})`);
+        this.emit(`${item} = call i64 @verin_iter_get(i64 ${lst}, i32 ${cur})`);
         const iterLoc = this.localSlots.get(stmt.iterVar);
         if (iterLoc && iterLoc.ty === "val") {
           this.emit(`store i64 ${item}, ptr ${iterLoc.ptr}, align 8`);
@@ -5677,15 +5677,15 @@ class LlvmFnBuilder {
         this.emitExpr(stmt.expr);
         return;
       case "commit":
-        this.emit(`call void @ss_tx_commit(ptr %m)`);
+        this.emit(`call void @verin_tx_commit(ptr %m)`);
         return;
       case "rollback": {
-        const reason = stmt.reason ? this.emitExpr(stmt.reason) : SS_NULL;
-        this.emit(`call void @ss_tx_rollback(ptr %m, i64 ${reason})`);
+        const reason = stmt.reason ? this.emitExpr(stmt.reason) : VERIN_NULL;
+        this.emit(`call void @verin_tx_rollback(ptr %m, i64 ${reason})`);
         return;
       }
       case "postpone":
-        this.emit(`call void @ss_postpone_event(ptr %m, i32 %event_id)`);
+        this.emit(`call void @verin_postpone_event(ptr %m, i32 %event_id)`);
         if (this.returnType === "i32") this.emitTerm(`ret i32 1`);
         return;
       case "assert":
@@ -5706,7 +5706,7 @@ class LlvmFnBuilder {
       else if (this.returnType === "i32") lines.push("  ret i32 0");
       else if (this.returnType === "double") lines.push("  ret double 0.0");
       else if (this.returnType === "i1") lines.push("  ret i1 false");
-      else lines.push(`  ret i64 ${SS_NULL}`);
+      else lines.push(`  ret i64 ${VERIN_NULL}`);
     }
     lines.push("}");
     return lines.join("\n");
@@ -5724,28 +5724,28 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const autoStructs = new AutoStructPool();
   const fnsOut: string[] = [];
 
-  // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1/%SsValStruct_* params & returns + `alwaysinline`!)
+  // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1/%VerinValStruct_* params & returns + `alwaysinline`!)
   const enumNameSet = new Set((checked.program.enums ?? []).map((e) => e.name));
   const scalarStructs = buildScalarStructLayouts(checked, enumNameSet);
   const scalarStructTypesIr: string[] = [];
   for (const sLayout of scalarStructs.values()) {
     scalarStructTypesIr.push(`${sLayout.llTypeName} = type { ${sLayout.fields.map((f) => f.llTy).join(", ")} }`);
-    // Box helper: %SsValStruct_<Name> -> arena-allocated SsStruct SsVal (only when struct escapes!)
+    // Box helper: %VerinValStruct_<Name> -> arena-allocated VerinStruct VerinVal (only when struct escapes!)
     const boxLines = [
       `define internal i64 ${sLayout.boxFn}(ptr noalias %m, ${sLayout.llTypeName} %sv) alwaysinline {`,
       `entry:`,
-      `  %st = call i64 @ss_struct_new(ptr %m, ptr @ss_sdesc_${sanitizeSym(sLayout.name)})`,
+      `  %st = call i64 @verin_struct_new(ptr %m, ptr @verin_sdesc_${sanitizeSym(sLayout.name)})`,
       `  %raw = and i64 %st, 281474976710655`,
       `  %sp = inttoptr i64 %raw to ptr`,
-      `  %f0 = getelementptr inbounds %SsStructHdr, ptr %sp, i32 1`,
+      `  %f0 = getelementptr inbounds %VerinStructHdr, ptr %sp, i32 1`,
     ];
     for (const fld of sLayout.fields) {
       boxLines.push(`  %v${fld.idx} = extractvalue ${sLayout.llTypeName} %sv, ${fld.idx}`);
       if (fld.kind === "f64") {
-        boxLines.push(`  %b${fld.idx} = call i64 @ss_box_f64(double %v${fld.idx})`);
+        boxLines.push(`  %b${fld.idx} = call i64 @verin_box_f64(double %v${fld.idx})`);
       } else {
         boxLines.push(`  %c${fld.idx} = icmp ne i8 %v${fld.idx}, 0`);
-        boxLines.push(`  %b${fld.idx} = select i1 %c${fld.idx}, i64 ${SS_TRUE}, i64 ${SS_FALSE}`);
+        boxLines.push(`  %b${fld.idx} = select i1 %c${fld.idx}, i64 ${VERIN_TRUE}, i64 ${VERIN_FALSE}`);
       }
       boxLines.push(`  %p${fld.idx} = getelementptr inbounds i64, ptr %f0, i32 ${fld.idx}`);
       boxLines.push(`  store i64 %b${fld.idx}, ptr %p${fld.idx}, align 8`);
@@ -5753,23 +5753,23 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     boxLines.push(`  ret i64 %st`, `}`);
     fnsOut.push(boxLines.join("\n"));
 
-    // Unbox helper: boxed SsStruct SsVal -> %SsValStruct_<Name>
+    // Unbox helper: boxed VerinStruct VerinVal -> %VerinValStruct_<Name>
     const unboxLines = [
       `define internal ${sLayout.llTypeName} ${sLayout.unboxFn}(i64 %v) alwaysinline {`,
       `entry:`,
       `  %raw = and i64 %v, 281474976710655`,
       `  %sp = inttoptr i64 %raw to ptr`,
-      `  %f0 = getelementptr inbounds %SsStructHdr, ptr %sp, i32 1`,
+      `  %f0 = getelementptr inbounds %VerinStructHdr, ptr %sp, i32 1`,
     ];
     let acc = "zeroinitializer";
     for (const fld of sLayout.fields) {
       unboxLines.push(`  %p${fld.idx} = getelementptr inbounds i64, ptr %f0, i32 ${fld.idx}`);
       unboxLines.push(`  %rv${fld.idx} = load i64, ptr %p${fld.idx}, align 8`);
       if (fld.kind === "f64") {
-        unboxLines.push(`  %d${fld.idx} = call double @ss_unbox_f64(i64 %rv${fld.idx})`);
+        unboxLines.push(`  %d${fld.idx} = call double @verin_unbox_f64(i64 %rv${fld.idx})`);
         unboxLines.push(`  %a${fld.idx} = insertvalue ${sLayout.llTypeName} ${acc}, double %d${fld.idx}, ${fld.idx}`);
       } else {
-        unboxLines.push(`  %t${fld.idx} = call i32 @ss_is_truthy(i64 %rv${fld.idx})`);
+        unboxLines.push(`  %t${fld.idx} = call i32 @verin_is_truthy(i64 %rv${fld.idx})`);
         unboxLines.push(`  %c${fld.idx} = icmp ne i32 %t${fld.idx}, 0`);
         unboxLines.push(`  %z${fld.idx} = zext i1 %c${fld.idx} to i8`);
         unboxLines.push(`  %a${fld.idx} = insertvalue ${sLayout.llTypeName} ${acc}, i8 %z${fld.idx}, ${fld.idx}`);
@@ -5872,7 +5872,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (retSLayout) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align 8`);
     else if (llRet === "double") b.emit(`store double 0.0, ptr ${retSlot}, align 8`);
     else if (llRet === "i1") b.emit(`store i1 false, ptr ${retSlot}, align 1`);
-    else b.emit(`store i64 ${SS_NULL}, ptr ${retSlot}, align 8`);
+    else b.emit(`store i64 ${VERIN_NULL}, ptr ${retSlot}, align 8`);
     for (let i = 0; i < fn.body.length; i++) {
       if (b.isTerminated()) break;
       const st = fn.body[i];
@@ -5907,10 +5907,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       }),
     ].join(", ");
     const inlineAttr = isSmallLeafFn(fn.body) ? " alwaysinline" : "";
-    fnsOut.push(b.finish(`define internal fastcc ${llRet} @ss_fn_${sanitizeSym(fn.name)}(${sigParams})${inlineAttr}`));
+    fnsOut.push(b.finish(`define internal fastcc ${llRet} @verin_fn_${sanitizeSym(fn.name)}(${sigParams})${inlineAttr}`));
   }
 
-  // 2. ss_machine_init(ptr %m)
+  // 2. verin_machine_init(ptr %m)
   {
     const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs, undefined, scalarStructs);
     for (const inp of checked.program.inputs) {
@@ -5935,12 +5935,12 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         const defLbl = b.freshLabel("inp_def");
         const okLbl = b.freshLabel("inp_ok");
         b.emit(`${cur} = load i64, ptr ${p}, align 8`);
-        b.emit(`${isNull} = icmp eq i64 ${cur}, ${SS_NULL}`);
+        b.emit(`${isNull} = icmp eq i64 ${cur}, ${VERIN_NULL}`);
         b.emitTerm(`br i1 ${isNull}, label %${defLbl}, label %${okLbl}`);
         b.label(defLbl);
         const dv = b.emitExpr(inp.defaultExpr);
         const prom = b.fresh("iprom");
-        b.emit(`${prom} = call i64 @ss_promote(ptr %m, i64 ${dv})`);
+        b.emit(`${prom} = call i64 @verin_promote(ptr %m, i64 ${dv})`);
         b.emit(`store i64 ${prom}, ptr ${p}, align 8`);
         b.emitTerm(`br label %${okLbl}`);
         b.label(okLbl);
@@ -5955,14 +5955,14 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       } else {
         const val = b.emitExpr(v.init);
         const prom = b.fresh("rprom");
-        b.emit(`${prom} = call i64 @ss_promote(ptr %m, i64 ${val})`);
+        b.emit(`${prom} = call i64 @verin_promote(ptr %m, i64 ${val})`);
         b.emit(`store i64 ${prom}, ptr ${p}, align 8`);
       }
     }
-    fnsOut.push(b.finish(`define void @ss_machine_init(ptr noalias %m)`));
+    fnsOut.push(b.finish(`define void @verin_machine_init(ptr noalias %m)`));
   }
 
-  // 3. ss_machine_enter_state(ptr %m, i32 %state_id)
+  // 3. verin_machine_enter_state(ptr %m, i32 %state_id)
   {
     const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs, undefined, scalarStructs);
     const doneLbl = b.freshLabel("enter_done");
@@ -5976,7 +5976,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         const p = b.emitFieldPtr(slot.structFieldIdx);
         const val = b.emitExpr(v.init);
         const prom = b.fresh("svprom");
-        b.emit(`${prom} = call i64 @ss_promote(ptr %m, i64 ${val})`);
+        b.emit(`${prom} = call i64 @verin_promote(ptr %m, i64 ${val})`);
         b.emit(`store i64 ${prom}, ptr ${p}, align 8`);
       }
       if (st.entry.length > 0) b.emitStmts(st.entry);
@@ -5985,10 +5985,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     });
     b.label(doneLbl);
     b.emitTerm(`ret void`);
-    fnsOut.push(b.finish(`define void @ss_machine_enter_state(ptr noalias %m, i32 %state_id)`));
+    fnsOut.push(b.finish(`define void @verin_machine_enter_state(ptr noalias %m, i32 %state_id)`));
   }
 
-  // 4. ss_machine_exit_state(ptr %m, i32 %state_id)
+  // 4. verin_machine_exit_state(ptr %m, i32 %state_id)
   {
     const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs, undefined, scalarStructs);
     const doneLbl = b.freshLabel("exit_done");
@@ -6002,10 +6002,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     });
     b.label(doneLbl);
     b.emitTerm(`ret void`);
-    fnsOut.push(b.finish(`define void @ss_machine_exit_state(ptr noalias %m, i32 %state_id)`));
+    fnsOut.push(b.finish(`define void @verin_machine_exit_state(ptr noalias %m, i32 %state_id)`));
   }
 
-  // 5. ss_machine_handle_event(ptr %m, i32 %state_id, i32 %event_id) -> i32 (1=handled, 0=refused)
+  // 5. verin_machine_handle_event(ptr %m, i32 %state_id, i32 %event_id) -> i32 (1=handled, 0=refused)
   {
     const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
     const refusedLbl = b.freshLabel("ev_refused");
@@ -6030,7 +6030,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         const paramRegs: Array<{ name: string; reg: string }> = [];
         for (let pIdx = 0; pIdx < h.params.length; pIdx++) {
           const r = b.fresh("ea");
-          b.emit(`${r} = call i64 @ss_event_arg(ptr %m, i32 ${pIdx})`);
+          b.emit(`${r} = call i64 @verin_event_arg(ptr %m, i32 ${pIdx})`);
           paramRegs.push({ name: h.params[pIdx], reg: r });
         }
         const scanStmts: Stmt[] = [
@@ -6052,12 +6052,12 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
           if (h.target) {
             const targetId = checked.stateIds.get(h.target.state)!;
             const argsL = b.fresh("targs");
-            b.emit(`${argsL} = call i64 @ss_list_new(ptr %m)`);
+            b.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
             for (const a of h.target.args) {
               const av = b.emitExpr(a);
-              b.emit(`call i64 @ss_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+              b.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
             }
-            b.emit(`call void @ss_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
+            b.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
           }
           b.emitTerm(`ret i32 1`);
         }
@@ -6069,10 +6069,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
     b.label(refusedLbl);
     b.emitTerm(`ret i32 0`);
-    fnsOut.push(b.finish(`define i32 @ss_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id)`));
+    fnsOut.push(b.finish(`define i32 @verin_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id)`));
   }
 
-  // 6. ss_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed; elided in raw mode!)
+  // 6. verin_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed; elided in raw mode!)
   {
     const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
     if (ir.mode !== "raw") {
@@ -6090,11 +6090,11 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       });
     }
     b.emitTerm(`ret i32 1`);
-    fnsOut.push(b.finish(`define i32 @ss_machine_check_invariants(ptr noalias %m)`));
+    fnsOut.push(b.finish(`define i32 @verin_machine_check_invariants(ptr noalias %m)`));
   }
 
-  // 7. ss_machine_eval_view(ptr %m, i32 %view_id, ptr %args, i32 %argc) -> i64
-  //    + Rank 13 + Opt #4: direct typed C view entrypoints `ss_view_<name>(ptr %m, ...)`!
+  // 7. verin_machine_eval_view(ptr %m, i32 %view_id, ptr %args, i32 %argc) -> i64
+  //    + Rank 13 + Opt #4: direct typed C view entrypoints `verin_view_<name>(ptr %m, ...)`!
   //    (Scalar structs use an explicit `ptr noalias %out` out-param for 100% portable C ABI across x86_64/ARM64/Win64!)
   for (const vw of checked.program.views ?? []) {
     const pAbis = vw.params.map((p) => typeToParamAbi(p));
@@ -6122,7 +6122,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (retSLayout) {
       // Emit body writing into `%out` via an internal helper or direct expression!
       // Wrap body cleanly: if body is a single expr or ends with expr/return, call an internal fastcc view helper!
-      const helperName = `@ss_view_impl_${sanitizeSym(vw.name)}`;
+      const helperName = `@verin_view_impl_${sanitizeSym(vw.name)}`;
       const hb = new LlvmFnBuilder(
         ir,
         strings,
@@ -6166,14 +6166,14 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         "ptr noalias %out",
       ].join(", ");
       fnsOut.push(
-        `define void @ss_view_${sanitizeSym(vw.name)}(${sigParams}) {\nentry:\n  %res = call fastcc ${retSLayout.llTypeName} ${helperName}(${callArgs})\n  store ${retSLayout.llTypeName} %res, ptr %out, align 8\n  ret void\n}`,
+        `define void @verin_view_${sanitizeSym(vw.name)}(${sigParams}) {\nentry:\n  %res = call fastcc ${retSLayout.llTypeName} ${helperName}(${callArgs})\n  store ${retSLayout.llTypeName} %res, ptr %out, align 8\n  ret void\n}`,
       );
       continue;
     }
     const rSlot = vb.allocaSlot(llRet, "dv_r_");
     if (llRet === "double") vb.emit(`store double 0.0, ptr ${rSlot}, align 8`);
     else if (llRet === "i1") vb.emit(`store i1 false, ptr ${rSlot}, align 1`);
-    else vb.emit(`store i64 ${SS_NULL}, ptr ${rSlot}, align 8`);
+    else vb.emit(`store i64 ${VERIN_NULL}, ptr ${rSlot}, align 8`);
     for (let i = 0; i < vw.body.length; i++) {
       if (vb.isTerminated()) break;
       const st = vw.body[i];
@@ -6194,7 +6194,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       "ptr noalias %m",
       ...vw.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
     ].join(", ");
-    fnsOut.push(vb.finish(`define ${llRet} @ss_view_${sanitizeSym(vw.name)}(${sigParams})`));
+    fnsOut.push(vb.finish(`define ${llRet} @verin_view_${sanitizeSym(vw.name)}(${sigParams})`));
   }
   {
     const b = new LlvmFnBuilder(ir, strings, "i64", true, userFnAbis, autoStructs, undefined, scalarStructs);
@@ -6224,7 +6224,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
           b.emit(`store i64 ${av}, ptr ${pSlot}, align 8`);
           b.emitTerm(`br label %${joinLbl}`);
           b.label(dfltLbl);
-          const dv = p.defaultExpr ? b.emitExpr(p.defaultExpr) : SS_NULL;
+          const dv = p.defaultExpr ? b.emitExpr(p.defaultExpr) : VERIN_NULL;
           b.emit(`store i64 ${dv}, ptr ${pSlot}, align 8`);
           b.emitTerm(`br label %${joinLbl}`);
           b.label(joinLbl);
@@ -6234,7 +6234,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         }
         b.bindLocals(paramRegs, vw.body);
         const resSlot = b.allocaSlot("i64", "vres_");
-        b.emit(`store i64 ${SS_NULL}, ptr ${resSlot}, align 8`);
+        b.emit(`store i64 ${VERIN_NULL}, ptr ${resSlot}, align 8`);
         for (let i = 0; i < vw.body.length; i++) {
           if (b.isTerminated()) break;
           const st = vw.body[i];
@@ -6256,12 +6256,12 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       b.emitTerm(`br label %${defLbl}`);
     }
     b.label(defLbl);
-    b.emitTerm(`ret i64 ${SS_NULL}`);
-    fnsOut.push(b.finish(`define i64 @ss_machine_eval_view(ptr noalias %m, i32 %view_id, ptr %args, i32 %argc)`));
+    b.emitTerm(`ret i64 ${VERIN_NULL}`);
+    fnsOut.push(b.finish(`define i64 @verin_machine_eval_view(ptr noalias %m, i32 %view_id, ptr %args, i32 %argc)`));
   }
 
-  // 8. ss_machine_step_fast(ptr %m, i32 %event_id, ptr %args, i32 %argc) -> i32
-  //    + ss_machine_step_raw(ptr %m, i32 %event_id, ptr %args, i32 %argc) -> i32 (skips arena reset, journal, invariants, postpone)
+  // 8. verin_machine_step_fast(ptr %m, i32 %event_id, ptr %args, i32 %argc) -> i32
+  //    + verin_machine_step_raw(ptr %m, i32 %event_id, ptr %args, i32 %argc) -> i32 (skips arena reset, journal, invariants, postpone)
   const emitStepFn = (fnName: string, skipArenaReset: boolean, isRawStep: boolean) => {
     const b = new LlvmFnBuilder(ir, strings, "i32", false);
     const doneP = b.fresh("dp");
@@ -6269,20 +6269,20 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const isDoneB = b.fresh("doneb");
     const runLbl = b.freshLabel("step_run");
     const retZero = b.freshLabel("step_refused");
-    b.emit(`${doneP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 4`);
+    b.emit(`${doneP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4`);
     b.emit(`${isDone} = load i8, ptr ${doneP}, align 1`);
     b.emit(`${isDoneB} = icmp ne i8 ${isDone}, 0`);
     b.emitTerm(`br i1 ${isDoneB}, label %${retZero}, label %${runLbl}`);
 
     b.label(runLbl);
     if (!skipArenaReset) {
-      b.emit(`call void @ss_rt_reset_step(ptr %m)`);
+      b.emit(`call void @verin_rt_reset_step(ptr %m)`);
     }
     const eaP = b.fresh("eap");
     const ecP = b.fresh("ecp");
-    b.emit(`${eaP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 10`);
+    b.emit(`${eaP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 10`);
     b.emit(`store ptr %args, ptr ${eaP}, align 8`);
-    b.emit(`${ecP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 11`);
+    b.emit(`${ecP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 11`);
     b.emit(`store i32 %argc, ptr ${ecP}, align 4`);
 
     const stP = b.fresh("stp");
@@ -6290,9 +6290,9 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const handled = b.fresh("h");
     const okB = b.fresh("okb");
     const postLbl = b.freshLabel("step_post");
-    b.emit(`${stP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 0`);
+    b.emit(`${stP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0`);
     b.emit(`${curSt} = load i32, ptr ${stP}, align 4`);
-    b.emit(`${handled} = call i32 @ss_machine_handle_event(ptr %m, i32 ${curSt}, i32 %event_id)`);
+    b.emit(`${handled} = call i32 @verin_machine_handle_event(ptr %m, i32 ${curSt}, i32 %event_id)`);
     b.emit(`${okB} = icmp ne i32 ${handled}, 0`);
     b.emitTerm(`br i1 ${okB}, label %${postLbl}, label %${retZero}`);
 
@@ -6302,20 +6302,20 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const hasTrans = b.fresh("ht");
     const transLbl = b.freshLabel("step_trans");
     const invCheckLbl = b.freshLabel("step_inv");
-    b.emit(`${pendP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 3`);
+    b.emit(`${pendP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 3`);
     b.emit(`${pendId} = load i32, ptr ${pendP}, align 4`);
     b.emit(`${hasTrans} = icmp sge i32 ${pendId}, 0`);
     b.emitTerm(`br i1 ${hasTrans}, label %${transLbl}, label %${invCheckLbl}`);
 
     b.label(transLbl);
-    b.emit(`call void @ss_machine_exit_state(ptr %m, i32 ${curSt})`);
+    b.emit(`call void @verin_machine_exit_state(ptr %m, i32 ${curSt})`);
     b.emit(`store i32 ${pendId}, ptr ${stP}, align 4`);
     b.emit(`store i32 -1, ptr ${pendP}, align 4`);
     if (!isRawStep) {
       const transKind = strings.intern("transition");
-      b.emit(`call void @ss_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${curSt}, i32 ${pendId}, i32 %event_id)`);
+      b.emit(`call void @verin_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${curSt}, i32 ${pendId}, i32 %event_id)`);
     }
-    b.emit(`call void @ss_machine_enter_state(ptr %m, i32 ${pendId})`);
+    b.emit(`call void @verin_machine_enter_state(ptr %m, i32 ${pendId})`);
     if (!isRawStep || ir.hasPostpone) {
       // Replay any postponed events in FIFO order after transitioning!
       const popEv = b.allocaSlot("i32", "pev_");
@@ -6328,7 +6328,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       b.label(repHead);
       const hasPop = b.fresh("hp");
       const hasPopB = b.fresh("hpb");
-      b.emit(`${hasPop} = call i32 @ss_pop_postponed(ptr %m, ptr ${popEv}, ptr ${popArgs}, ptr ${popArgc})`);
+      b.emit(`${hasPop} = call i32 @verin_pop_postponed(ptr %m, ptr ${popEv}, ptr ${popArgs}, ptr ${popArgc})`);
       b.emit(`${hasPopB} = icmp ne i32 ${hasPop}, 0`);
       b.emitTerm(`br i1 ${hasPopB}, label %${repBody}, label %${invCheckLbl}`);
       b.label(repBody);
@@ -6349,7 +6349,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       const doInv = b.fresh("doinv");
       const runInvLbl = b.freshLabel("step_do_inv");
       const okRetLbl = b.freshLabel("step_ok");
-      b.emit(`${invFlagP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 5`);
+      b.emit(`${invFlagP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 5`);
       b.emit(`${invFlag} = load i8, ptr ${invFlagP}, align 1`);
       b.emit(`${doInv} = icmp ne i8 ${invFlag}, 0`);
       b.emitTerm(`br i1 ${doInv}, label %${runInvLbl}, label %${okRetLbl}`);
@@ -6359,7 +6359,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       const invBad = b.fresh("ibad");
       const invExp = b.fresh("iexp");
       const trapLbl = b.freshLabel("step_inv_trap");
-      b.emit(`${invRes} = call i32 @ss_machine_check_invariants(ptr %m)`);
+      b.emit(`${invRes} = call i32 @verin_machine_check_invariants(ptr %m)`);
       b.emit(`${invBad} = icmp slt i32 ${invRes}, 0`);
       b.emit(`${invExp} = call i1 @llvm.expect.i1(i1 ${invBad}, i1 false)`);
       b.emitTerm(`br i1 ${invExp}, label %${trapLbl}, label %${okRetLbl}`);
@@ -6369,7 +6369,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       const negRes = b.fresh("nres");
       b.emit(`${negRes} = sub nsw i32 0, ${invRes}`);
       b.emit(`${invIdx} = sub nsw i32 ${negRes}, 1`);
-      b.emit(`call void @ss_trap_invariant(ptr %m, i32 ${invIdx}) cold`);
+      b.emit(`call void @verin_trap_invariant(ptr %m, i32 ${invIdx}) cold`);
       b.emitTerm(`unreachable`);
 
       b.label(okRetLbl);
@@ -6380,38 +6380,38 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emitTerm(`ret i32 0`);
     fnsOut.push(b.finish(`define i32 @${fnName}(ptr noalias %m, i32 %event_id, ptr %args, i32 %argc)`));
   };
-  emitStepFn("ss_machine_step_fast", false, ir.mode === "raw");
-  emitStepFn("ss_machine_step_raw", true, true);
+  emitStepFn("verin_machine_step_fast", false, ir.mode === "raw");
+  emitStepFn("verin_machine_step_raw", true, true);
 
-  // 8b. ss_machine_snapshot_json(ptr %m) -> i64 (SsStr containing durable JSON snapshot)
+  // 8b. verin_machine_snapshot_json(ptr %m) -> i64 (VerinStr containing durable JSON snapshot)
   {
     const b = new LlvmFnBuilder(ir, strings, "i64", false);
     const snap = b.fresh("sn");
     const rvars = b.fresh("rv");
-    b.emit(`${snap} = call i64 @ss_rec_new(ptr %m)`);
-    b.emit(`${rvars} = call i64 @ss_rec_new(ptr %m)`);
+    b.emit(`${snap} = call i64 @verin_rec_new(ptr %m)`);
+    b.emit(`${rvars} = call i64 @verin_rec_new(ptr %m)`);
     const stP = b.fresh("stp");
     const stId = b.fresh("stid");
     const stD = b.fresh("std");
     const stV = b.fresh("stv");
-    b.emit(`${stP} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 0`);
+    b.emit(`${stP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0`);
     b.emit(`${stId} = load i32, ptr ${stP}, align 4`);
     b.emit(`${stD} = sitofp i32 ${stId} to double`);
-    b.emit(`${stV} = call i64 @ss_box_f64(double ${stD})`);
+    b.emit(`${stV} = call i64 @verin_box_f64(double ${stD})`);
     const kStateId = strings.intern("state_id");
-    b.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kStateId.sstrSym}, i64 ${stV})`);
+    b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kStateId.sstrSym}, i64 ${stV})`);
     const kVer = strings.intern("version");
     const vVer = b.emitStrLit(ir.version);
-    b.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kVer.sstrSym}, i64 ${vVer})`);
+    b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kVer.sstrSym}, i64 ${vVer})`);
     const kDone = strings.intern("done");
     const dp = b.fresh("dp");
     const dv = b.fresh("dv");
     const db = b.fresh("db");
-    b.emit(`${dp} = getelementptr inbounds %SsRtHeader, ptr %m, i32 0, i32 4`);
+    b.emit(`${dp} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4`);
     b.emit(`${dv} = load i8, ptr ${dp}, align 1`);
     b.emit(`${db} = icmp ne i8 ${dv}, 0`);
     const dBox = b.emitBoxBool(db);
-    b.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kDone.sstrSym}, i64 ${dBox})`);
+    b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kDone.sstrSym}, i64 ${dBox})`);
 
     for (const f of ir.fields) {
       if (f.scope !== "root" || f.sealed) continue;
@@ -6421,62 +6421,62 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         const d = b.fresh("fd");
         const bv = b.fresh("fb");
         b.emit(`${d} = load double, ptr ${fp}, align 8`);
-        b.emit(`${bv} = call i64 @ss_box_f64(double ${d})`);
-        b.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${rvars}, ptr ${fk.sstrSym}, i64 ${bv})`);
+        b.emit(`${bv} = call i64 @verin_box_f64(double ${d})`);
+        b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${rvars}, ptr ${fk.sstrSym}, i64 ${bv})`);
       } else {
         const v = b.fresh("fv");
         b.emit(`${v} = load i64, ptr ${fp}, align 8`);
-        b.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${rvars}, ptr ${fk.sstrSym}, i64 ${v})`);
+        b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${rvars}, ptr ${fk.sstrSym}, i64 ${v})`);
       }
     }
     const kRootVars = strings.intern("rootVars");
-    b.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kRootVars.sstrSym}, i64 ${rvars})`);
+    b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kRootVars.sstrSym}, i64 ${rvars})`);
     const jlen = b.fresh("jl");
     const jld = b.fresh("jld");
     const jlv = b.fresh("jlv");
-    b.emit(`${jlen} = call i32 @ss_journal_len(ptr %m)`);
+    b.emit(`${jlen} = call i32 @verin_journal_len(ptr %m)`);
     b.emit(`${jld} = sitofp i32 ${jlen} to double`);
-    b.emit(`${jlv} = call i64 @ss_box_f64(double ${jld})`);
+    b.emit(`${jlv} = call i64 @verin_box_f64(double ${jld})`);
     const kJlen = strings.intern("journalLen");
-    b.emit(`call i64 @ss_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kJlen.sstrSym}, i64 ${jlv})`);
+    b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kJlen.sstrSym}, i64 ${jlv})`);
     const outJson = b.fresh("sjson");
-    b.emit(`${outJson} = call i64 @ss_json_encode(ptr %m, i64 ${snap})`);
+    b.emit(`${outJson} = call i64 @verin_json_encode(ptr %m, i64 ${snap})`);
     b.emitTerm(`ret i64 ${outJson}`);
-    fnsOut.push(b.finish(`define i64 @ss_machine_snapshot_json(ptr noalias %m)`));
+    fnsOut.push(b.finish(`define i64 @verin_machine_snapshot_json(ptr noalias %m)`));
   }
 
-  // 9. ss_machine_new / ss_machine_set_input / ss_machine_start / ss_machine_free
+  // 9. verin_machine_new / verin_machine_set_input / verin_machine_start / verin_machine_free
   const fieldTypes = ir.fields.map((f) => (f.irType === "f64" ? "double" : "i64"));
-  const machineStruct = `%MachineState = type { %SsRtHeader${fieldTypes.length > 0 ? ", " + fieldTypes.join(", ") : ""} }`;
+  const machineStruct = `%MachineState = type { %VerinRtHeader${fieldTypes.length > 0 ? ", " + fieldTypes.join(", ") : ""} }`;
 
   const lifecycleIr = `
-define ptr @ss_machine_new(i32 %fuel_limit, i8 %fast_mode) {
+define ptr @verin_machine_new(i32 %fuel_limit, i8 %fast_mode) {
 entry:
   %szp = getelementptr %MachineState, ptr null, i32 1
   %sz = ptrtoint ptr %szp to ${sizeTy}
   %raw = call ptr @calloc(${sizeTy} 1, ${sizeTy} %sz)
-  call void @ss_rt_init(ptr %raw, i32 ${ir.initialStateId}, i32 %fuel_limit, i8 %fast_mode)
+  call void @verin_rt_init(ptr %raw, i32 ${ir.initialStateId}, i32 %fuel_limit, i8 %fast_mode)
 ${ir.fields
   .filter((f) => f.irType === "val" || (f.scope === "input" && f.irType === "f64"))
   .map((f) =>
     f.irType === "f64"
       ? `  %init_f_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %raw, i32 0, i32 ${f.structFieldIdx}\n  store i64 9221120237041090560, ptr %init_f_${f.structFieldIdx}, align 8`
-      : `  %init_f_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %raw, i32 0, i32 ${f.structFieldIdx}\n  store i64 ${SS_NULL}, ptr %init_f_${f.structFieldIdx}, align 8`,
+      : `  %init_f_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %raw, i32 0, i32 ${f.structFieldIdx}\n  store i64 ${VERIN_NULL}, ptr %init_f_${f.structFieldIdx}, align 8`,
   )
   .join("\n")}
   ret ptr %raw
 }
 
-define void @ss_machine_start(ptr noalias %m) {
+define void @verin_machine_start(ptr noalias %m) {
 entry:
-  call void @ss_machine_init(ptr %m)
-  call void @ss_machine_enter_state(ptr %m, i32 ${ir.initialStateId})
+  call void @verin_machine_init(ptr %m)
+  call void @verin_machine_enter_state(ptr %m, i32 ${ir.initialStateId})
   ret void
 }
 
-define void @ss_machine_free(ptr %m) {
+define void @verin_machine_free(ptr %m) {
 entry:
-  call void @ss_rt_destroy(ptr %m)
+  call void @verin_rt_destroy(ptr %m)
   call void @free(ptr %m)
   ret void
 }
@@ -6487,17 +6487,17 @@ entry:
     .filter((f) => f.scope === "input")
     .map((f) =>
       f.irType === "f64"
-        ? `define void @ss_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
+        ? `define void @verin_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
 entry:
   %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
-  %d = call double @ss_unbox_f64(i64 %val)
+  %d = call double @verin_unbox_f64(i64 %val)
   store double %d, ptr %p, align 8
   ret void
 }`
-        : `define void @ss_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
+        : `define void @verin_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
 entry:
   %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
-  %prom = call i64 @ss_promote(ptr %m, i64 %val)
+  %prom = call i64 @verin_promote(ptr %m, i64 %val)
   store i64 %prom, ptr %p, align 8
   ret void
 }`,
@@ -6509,14 +6509,14 @@ entry:
     const sSym = sanitizeSym(st.name);
     const nameStr = strings.intern(st.name);
     const fieldPtrs = st.fields.map((f) => `ptr ${strings.intern(f.name).sstrSym}`);
-    const arrSym = `@ss_sfields_${sSym}`;
+    const arrSym = `@verin_sfields_${sSym}`;
     if (st.fields.length > 0) {
       structDescGlobals.push(
         `${arrSym} = private unnamed_addr constant [${st.fields.length} x ptr] [ ${fieldPtrs.join(", ")} ], align 8`,
       );
     }
     structDescGlobals.push(
-      `@ss_sdesc_${sSym} = private unnamed_addr constant %SsStructDesc { ptr ${nameStr.sym}, i32 ${nameStr.byteLen}, i32 ${st.fields.length}, ptr ${st.fields.length > 0 ? arrSym : "null"} }, align 8`,
+      `@verin_sdesc_${sSym} = private unnamed_addr constant %VerinStructDesc { ptr ${nameStr.sym}, i32 ${nameStr.byteLen}, i32 ${st.fields.length}, ptr ${st.fields.length > 0 ? arrSym : "null"} }, align 8`,
     );
   }
 
@@ -6526,14 +6526,14 @@ entry:
     `; Verin LLVM IR (opaque pointers, version=${ir.version}, mode=${ir.mode}, fuel=${ir.fuelMetering})`,
     options.targetTriple ? `target triple = "${options.targetTriple}"` : `; target triple = native host`,
     ``,
-    `%SsStr = type { i32, i32, i32, i32, ptr }`,
-    `%SsTypedBuf = type { i32, i32, i32, i32, i8, i8, i16, ptr }`,
-    `%SsCursor = type { ptr, i32, i32, i32 }`,
-    `%SsStructDesc = type { ptr, i32, i32, ptr }`,
-    isWasm32 ? `%SsStructHdr = type { i32, i32, ptr, i32 }` : `%SsStructHdr = type { i32, i32, ptr }`,
-    `%SsArena = type { ptr, ptr }`,
-    `%SsEmitBuf = type { ptr, i32, i32 }`,
-    `%SsRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %SsArena, %SsEmitBuf, ptr, i32, i32, ptr }`,
+    `%VerinStr = type { i32, i32, i32, i32, ptr }`,
+    `%VerinTypedBuf = type { i32, i32, i32, i32, i8, i8, i16, ptr }`,
+    `%VerinCursor = type { ptr, i32, i32, i32 }`,
+    `%VerinStructDesc = type { ptr, i32, i32, ptr }`,
+    isWasm32 ? `%VerinStructHdr = type { i32, i32, ptr, i32 }` : `%VerinStructHdr = type { i32, i32, ptr }`,
+    `%VerinArena = type { ptr, ptr }`,
+    `%VerinEmitBuf = type { ptr, i32, i32 }`,
+    `%VerinRtHeader = type { i32, i32, i32, i32, i8, i8, i8, i8, i64, i64, ptr, i32, i32, i64, %VerinArena, %VerinEmitBuf, ptr, i32, i32, ptr }`,
     ...scalarStructTypesIr,
     machineStruct,
     ``,
@@ -6563,188 +6563,188 @@ entry:
     `declare i64 @llvm.bswap.i64(i64)`,
     `declare i32 @llvm.uadd.sat.i32(i32, i32)`,
     `declare i32 @llvm.usub.sat.i32(i32, i32)`,
-    `declare void @ss_rt_init(ptr, i32, i32, i8)`,
-    `declare void @ss_rt_reset_step(ptr)`,
-    `declare void @ss_rt_destroy(ptr)`,
-    `declare i64 @ss_box_f64(double)`,
-    `declare double @ss_unbox_f64(i64)`,
-    `declare i32 @ss_unbox_i32(i64)`,
-    `declare i32 @ss_is_truthy(i64)`,
-    `declare void @ss_trap_fuel(ptr) cold noreturn`,
-    `declare void @ss_trap_invariant(ptr, i32) cold noreturn`,
-    `declare i64 @ss_promote(ptr, i64)`,
-    `declare void @ss_store_durable(ptr, ptr, i64)`,
-    `declare void @ss_rec_set_durable(ptr, ptr, i64, i64)`,
-    `declare void @ss_rec_del_durable(ptr, ptr, i64)`,
-    `declare void @ss_list_append_durable(ptr, ptr, i64)`,
-    `declare void @ss_list_slice1_durable(ptr, ptr)`,
-    `declare void @ss_list_shift_push_durable(ptr, ptr, i64)`,
-    `declare void @ss_list_remove_eq_durable(ptr, ptr, i64)`,
-    `declare void @ss_list_move_back_durable(ptr, ptr, i64)`,
-    `declare i64 @ss_str_lit(ptr, ptr, i32)`,
-    `declare i64 @ss_str_concat(ptr, i64, i64)`,
-    `declare i64 @ss_str_append_local(ptr, i64, i64)`,
-    `declare i32 @ss_str_index_of(ptr, i64, i64, i32)`,
-    `declare i32 @ss_str_index_of_byte(ptr, i64, i32, i32)`,
-    `declare i64 @ss_str_slice2(ptr, i64, i32)`,
-    `declare i64 @ss_str_slice3(ptr, i64, i32, i32)`,
-    `declare i32 @ss_str_starts(ptr, i64, i64)`,
-    `declare i32 @ss_str_starts_byte(ptr, i64, i32)`,
-    `declare i32 @ss_str_ends(ptr, i64, i64)`,
-    `declare i32 @ss_str_ends_byte(ptr, i64, i32)`,
-    `declare i32 @ss_str_char_code(ptr, i64, i32)`,
-    `declare i32 @ss_str_single_byte(i64)`,
-    `declare i64 @ss_str_trim(ptr, i64)`,
-    `declare i64 @ss_str_split(ptr, i64, i64)`,
-    `declare i64 @ss_str_lines(ptr, i64)`,
-    `declare i64 @ss_str_chars(ptr, i64)`,
-    `declare i64 @ss_str_lower(ptr, i64)`,
-    `declare i64 @ss_str_upper(ptr, i64)`,
-    `declare i64 @ss_str_replace(ptr, i64, i64, i64)`,
-    `declare i64 @ss_str_before(ptr, i64, i64)`,
-    `declare i64 @ss_str_after(ptr, i64, i64)`,
-    `declare i64 @ss_str_uri_encode(ptr, i64)`,
-    `declare i64 @ss_str_uri_decode(ptr, i64)`,
-    `declare i32 @ss_str_is_int(ptr, i64)`,
-    `declare i32 @ss_str_is_blank(ptr, i64)`,
-    `declare i32 @ss_str_is_ascii(ptr, i64)`,
-    `declare i32 @ss_str_eq_nocase(ptr, i64, i64)`,
-    `declare i32 @ss_str_find_last(ptr, i64, i64)`,
-    `declare i64 @ss_str_trim_start(ptr, i64)`,
-    `declare i64 @ss_str_trim_end(ptr, i64)`,
-    `declare i64 @ss_str_strip_prefix(ptr, i64, i64)`,
-    `declare i64 @ss_str_strip_suffix(ptr, i64, i64)`,
-    `declare i64 @ss_str_parse_i64(ptr, i64)`,
-    `declare i64 @ss_str_parse_u64(ptr, i64)`,
-    `declare i64 @ss_str_parse_f64(ptr, i64)`,
-    `declare i64 @ss_str_parse_hex(ptr, i64)`,
-    `declare i64 @ss_str_builder_new(ptr)`,
-    `declare i64 @ss_str_builder_push(ptr, i64, i64)`,
-    `declare i64 @ss_str_builder_push_byte(ptr, i64, i32)`,
-    `declare i64 @ss_str_builder_push_int(ptr, i64, double)`,
-    `declare i64 @ss_str_builder_push_hex(ptr, i64, double)`,
-    `declare i64 @ss_str_builder_str(ptr, i64)`,
-    `declare i32 @ss_str_matches(ptr, i64, i64)`,
-    `declare i64 @ss_json_encode(ptr, i64)`,
-    `declare i64 @ss_json_decode(ptr, i64)`,
-    `declare void @ss_journal_append(ptr, ptr, i32, i32, i32)`,
-    `declare i32 @ss_journal_verify(ptr)`,
-    `declare i32 @ss_journal_len(ptr)`,
-    `declare void @ss_tx_begin(ptr, i32, i64)`,
-    `declare void @ss_tx_commit(ptr)`,
-    `declare void @ss_tx_rollback(ptr, i64)`,
-    `declare i64 @ss_tx_end(ptr, i64, i64)`,
-    `declare i32 @ss_check_propagate(ptr, i64, i32)`,
-    `declare void @ss_postpone_event(ptr, i32)`,
-    `declare i32 @ss_pop_postponed(ptr, ptr, ptr, ptr)`,
-    `declare i64 @ss_cap_call(ptr, ptr, i32, ptr, i32, i64)`,
-    `declare i64 @ss_to_str(ptr, i64)`,
-    `declare double @ss_to_int(i64)`,
-    `declare i64 @ss_type_of(i64)`,
-    `declare i64 @ss_list_new(ptr)`,
-    `declare i64 @ss_list_push(ptr, i64, i64)`,
-    `declare i64 @ss_list_append_local(ptr, i64, i64)`,
-    `declare i64 @ss_list_extend(ptr, i64, i64)`,
-    `declare i64 @ss_list_slice(ptr, i64, i32)`,
-    `declare i32 @ss_is_list(i64)`,
-    `declare i32 @ss_iter_len(i64)`,
-    `declare i64 @ss_iter_get(i64, i32)`,
-    `declare i64 @ss_list_join(ptr, i64, i64)`,
-    `declare i64 @ss_list_reverse(ptr, i64)`,
-    `declare i64 @ss_rec_new(ptr)`,
-    `declare i64 @ss_rec_new_cap(ptr, i32)`,
-    `declare i64 @ss_rec_make2(ptr, ptr, i64, ptr, i64)`,
-    `declare i64 @ss_rec_make3(ptr, ptr, i64, ptr, i64, ptr, i64)`,
-    `declare i64 @ss_rec_make4(ptr, ptr, i64, ptr, i64, ptr, i64, ptr, i64)`,
-    `declare i64 @ss_rec_set_lit(ptr, i64, ptr, i32, i64)`,
-    `declare i64 @ss_rec_set_sstr(ptr, i64, ptr, i64)`,
-    `declare i64 @ss_rec_set_dyn(ptr, i64, i64, i64)`,
-    `declare i64 @ss_rec_del_dyn(ptr, i64, i64)`,
-    `declare i64 @ss_rec_merge(ptr, i64, i64)`,
-    `declare i32 @ss_is_record(i64)`,
-    `declare i32 @ss_has_prop_lit(i64, ptr, i32)`,
-    `declare i32 @ss_has_prop_h(i64, ptr, i32, i32)`,
-    `declare i32 @ss_has_prop_sstr(i64, ptr)`,
-    `declare i64 @ss_get_prop_lit(ptr, i64, ptr, i32)`,
-    `declare i64 @ss_get_prop_h(ptr, i64, ptr, i32, i32)`,
-    `declare i64 @ss_get_prop_sstr(ptr, i64, ptr)`,
-    `declare i64 @ss_get_index(ptr, i64, i64)`,
-    `declare i64 @ss_get_index_i32(ptr, i64, i32)`,
-    `declare i64 @ss_rec_keys(ptr, i64)`,
-    `declare i64 @ss_rec_values(ptr, i64)`,
-    `declare i64 @ss_rec_entries(ptr, i64)`,
-    `declare i64 @ss_struct_new(ptr, ptr)`,
-    `declare i64 @ss_struct_clone(ptr, i64)`,
-    `declare i64 @ss_struct_set_sstr(ptr, i64, ptr, i64)`,
-    `declare i32 @ss_is_struct_desc(i64, ptr)`,
-    `declare i64 @ss_with_clone(ptr, i64)`,
-    `declare i64 @ss_with_set_sstr(ptr, i64, ptr, i64)`,
-    `declare i64 @ss_tbuf_new(ptr, i32, i32, i32, i32, i64)`,
-    `declare i64 @ss_tbuf_from_str(ptr, i64)`,
-    `declare i64 @ss_tbuf_get_i32(ptr, i64, i32)`,
-    `declare double @ss_tbuf_get_f64(i64, i32)`,
-    `declare void @ss_tbuf_set_i32(ptr, i64, i32, i64)`,
-    `declare void @ss_tbuf_set_f64(i64, i32, double)`,
-    `declare void @ss_tbuf_cow_durable(ptr, ptr)`,
-    `declare i64 @ss_map_new(ptr, i32, i32)`,
-    `declare void @ss_map_cow_durable(ptr, ptr)`,
-    `declare i64 @ss_bitset_new(ptr, i32)`,
-    `declare i32 @ss_u8_is_digit(i32)`,
-    `declare i32 @ss_u8_is_hex(i32)`,
-    `declare i32 @ss_u8_is_alpha(i32)`,
-    `declare i32 @ss_u8_is_alnum(i32)`,
-    `declare i32 @ss_u8_is_ws(i32)`,
-    `declare i32 @ss_u8_is_ascii(i32)`,
-    `declare i32 @ss_glob_match(ptr, i64, i64)`,
-    `declare i32 @ss_ip_cidr_has(ptr, i64, i64)`,
-    `declare i32 @ss_ip_is_loopback(ptr, i64)`,
-    `declare double @ss_bytes_crc32(ptr, i64)`,
-    `declare double @ss_bytes_crc32c(ptr, i64)`,
-    `declare i64 @ss_bytes_base64_encode(ptr, i64, i32)`,
-    `declare i64 @ss_bytes_base64_decode(ptr, i64, i32)`,
-    `declare i64 @ss_bytes_hex_decode(ptr, i64)`,
-    `declare i32 @ss_tbuf_bsearch_val(i64, double)`,
-    `declare void @ss_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
-    `declare i64 @ss_tbuf_push(ptr, i64, i64)`,
-    `declare i64 @ss_tbuf_push_byte(ptr, i64, i32)`,
-    `declare i64 @ss_tbuf_push_endian(ptr, i64, i32, double)`,
-    `declare i64 @ss_tbuf_pop(ptr, i64)`,
-    `declare void @ss_tbuf_swap(i64, i32, i32)`,
-    `declare void @ss_tbuf_fill(ptr, i64, i64)`,
-    `declare i64 @ss_tbuf_extend(ptr, i64, i64)`,
-    `declare i64 @ss_tbuf_consume(ptr, i64, i32)`,
-    `declare i64 @ss_tbuf_slice(ptr, i64, i32, i32)`,
-    `declare double @ss_bytes_read_endian(i64, i32, i32)`,
-    `declare i64 @ss_tbuf_to_str(ptr, i64)`,
-    `declare i64 @ss_cursor_new(ptr, i64)`,
-    `declare i32 @ss_cursor_remaining(i64)`,
-    `declare i32 @ss_cursor_pos(i64)`,
-    `declare i32 @ss_cursor_len(i64)`,
-    `declare i32 @ss_cursor_eof(i64)`,
-    `declare i32 @ss_cursor_peek_byte(i64)`,
-    `declare i32 @ss_cursor_next_byte(i64)`,
-    `declare i32 @ss_cursor_skip_ws(i64)`,
-    `declare i32 @ss_cursor_skip_until(i64, i32)`,
-    `declare i32 @ss_cursor_eat(i64, i64)`,
-    `declare i64 @ss_cursor_take_until(ptr, i64, i32)`,
-    `declare i64 @ss_cursor_slice(ptr, i64, i32, i32)`,
-    `declare i32 @ss_val_len(i64)`,
-    `declare i32 @ss_val_eq_i32(i64, i64)`,
-    `declare i32 @ss_val_has(ptr, i64, i64)`,
-    `declare i64 @ss_bin_op(ptr, i32, i64, i64)`,
-    `declare i64 @ss_un_op(ptr, i32, i64)`,
-    `declare i32 @ss_in_range(i64, double, double, i32)`,
-    `declare i64 @ss_range_new(ptr, i64, i64, i32)`,
-    `declare i64 @ss_event_arg(ptr, i32)`,
-    `declare void @ss_emit_event(ptr, ptr, i32, i64)`,
-    `declare void @ss_emit0(ptr, ptr, i32)`,
-    `declare void @ss_emit1(ptr, ptr, i32, i64)`,
-    `declare void @ss_emit2(ptr, ptr, i32, i64, i64)`,
-    `declare void @ss_emit3(ptr, ptr, i32, i64, i64, i64)`,
-    `declare void @ss_transition(ptr, i32, i64)`,
-    `declare void @ss_finish(ptr, i32, i64)`,
-    `declare i64 @ss_math_call(ptr, ptr, i32, i64)`,
-    `declare i64 @ss_method_call(ptr, ptr, i32, i64, i64)`,
+    `declare void @verin_rt_init(ptr, i32, i32, i8)`,
+    `declare void @verin_rt_reset_step(ptr)`,
+    `declare void @verin_rt_destroy(ptr)`,
+    `declare i64 @verin_box_f64(double)`,
+    `declare double @verin_unbox_f64(i64)`,
+    `declare i32 @verin_unbox_i32(i64)`,
+    `declare i32 @verin_is_truthy(i64)`,
+    `declare void @verin_trap_fuel(ptr) cold noreturn`,
+    `declare void @verin_trap_invariant(ptr, i32) cold noreturn`,
+    `declare i64 @verin_promote(ptr, i64)`,
+    `declare void @verin_store_durable(ptr, ptr, i64)`,
+    `declare void @verin_rec_set_durable(ptr, ptr, i64, i64)`,
+    `declare void @verin_rec_del_durable(ptr, ptr, i64)`,
+    `declare void @verin_list_append_durable(ptr, ptr, i64)`,
+    `declare void @verin_list_slice1_durable(ptr, ptr)`,
+    `declare void @verin_list_shift_push_durable(ptr, ptr, i64)`,
+    `declare void @verin_list_remove_eq_durable(ptr, ptr, i64)`,
+    `declare void @verin_list_move_back_durable(ptr, ptr, i64)`,
+    `declare i64 @verin_str_lit(ptr, ptr, i32)`,
+    `declare i64 @verin_str_concat(ptr, i64, i64)`,
+    `declare i64 @verin_str_append_local(ptr, i64, i64)`,
+    `declare i32 @verin_str_index_of(ptr, i64, i64, i32)`,
+    `declare i32 @verin_str_index_of_byte(ptr, i64, i32, i32)`,
+    `declare i64 @verin_str_slice2(ptr, i64, i32)`,
+    `declare i64 @verin_str_slice3(ptr, i64, i32, i32)`,
+    `declare i32 @verin_str_starts(ptr, i64, i64)`,
+    `declare i32 @verin_str_starts_byte(ptr, i64, i32)`,
+    `declare i32 @verin_str_ends(ptr, i64, i64)`,
+    `declare i32 @verin_str_ends_byte(ptr, i64, i32)`,
+    `declare i32 @verin_str_char_code(ptr, i64, i32)`,
+    `declare i32 @verin_str_single_byte(i64)`,
+    `declare i64 @verin_str_trim(ptr, i64)`,
+    `declare i64 @verin_str_split(ptr, i64, i64)`,
+    `declare i64 @verin_str_lines(ptr, i64)`,
+    `declare i64 @verin_str_chars(ptr, i64)`,
+    `declare i64 @verin_str_lower(ptr, i64)`,
+    `declare i64 @verin_str_upper(ptr, i64)`,
+    `declare i64 @verin_str_replace(ptr, i64, i64, i64)`,
+    `declare i64 @verin_str_before(ptr, i64, i64)`,
+    `declare i64 @verin_str_after(ptr, i64, i64)`,
+    `declare i64 @verin_str_uri_encode(ptr, i64)`,
+    `declare i64 @verin_str_uri_decode(ptr, i64)`,
+    `declare i32 @verin_str_is_int(ptr, i64)`,
+    `declare i32 @verin_str_is_blank(ptr, i64)`,
+    `declare i32 @verin_str_is_ascii(ptr, i64)`,
+    `declare i32 @verin_str_eq_nocase(ptr, i64, i64)`,
+    `declare i32 @verin_str_find_last(ptr, i64, i64)`,
+    `declare i64 @verin_str_trim_start(ptr, i64)`,
+    `declare i64 @verin_str_trim_end(ptr, i64)`,
+    `declare i64 @verin_str_strip_prefix(ptr, i64, i64)`,
+    `declare i64 @verin_str_strip_suffix(ptr, i64, i64)`,
+    `declare i64 @verin_str_parse_i64(ptr, i64)`,
+    `declare i64 @verin_str_parse_u64(ptr, i64)`,
+    `declare i64 @verin_str_parse_f64(ptr, i64)`,
+    `declare i64 @verin_str_parse_hex(ptr, i64)`,
+    `declare i64 @verin_str_builder_new(ptr)`,
+    `declare i64 @verin_str_builder_push(ptr, i64, i64)`,
+    `declare i64 @verin_str_builder_push_byte(ptr, i64, i32)`,
+    `declare i64 @verin_str_builder_push_int(ptr, i64, double)`,
+    `declare i64 @verin_str_builder_push_hex(ptr, i64, double)`,
+    `declare i64 @verin_str_builder_str(ptr, i64)`,
+    `declare i32 @verin_str_matches(ptr, i64, i64)`,
+    `declare i64 @verin_json_encode(ptr, i64)`,
+    `declare i64 @verin_json_decode(ptr, i64)`,
+    `declare void @verin_journal_append(ptr, ptr, i32, i32, i32)`,
+    `declare i32 @verin_journal_verify(ptr)`,
+    `declare i32 @verin_journal_len(ptr)`,
+    `declare void @verin_tx_begin(ptr, i32, i64)`,
+    `declare void @verin_tx_commit(ptr)`,
+    `declare void @verin_tx_rollback(ptr, i64)`,
+    `declare i64 @verin_tx_end(ptr, i64, i64)`,
+    `declare i32 @verin_check_propagate(ptr, i64, i32)`,
+    `declare void @verin_postpone_event(ptr, i32)`,
+    `declare i32 @verin_pop_postponed(ptr, ptr, ptr, ptr)`,
+    `declare i64 @verin_cap_call(ptr, ptr, i32, ptr, i32, i64)`,
+    `declare i64 @verin_to_str(ptr, i64)`,
+    `declare double @verin_to_int(i64)`,
+    `declare i64 @verin_type_of(i64)`,
+    `declare i64 @verin_list_new(ptr)`,
+    `declare i64 @verin_list_push(ptr, i64, i64)`,
+    `declare i64 @verin_list_append_local(ptr, i64, i64)`,
+    `declare i64 @verin_list_extend(ptr, i64, i64)`,
+    `declare i64 @verin_list_slice(ptr, i64, i32)`,
+    `declare i32 @verin_is_list(i64)`,
+    `declare i32 @verin_iter_len(i64)`,
+    `declare i64 @verin_iter_get(i64, i32)`,
+    `declare i64 @verin_list_join(ptr, i64, i64)`,
+    `declare i64 @verin_list_reverse(ptr, i64)`,
+    `declare i64 @verin_rec_new(ptr)`,
+    `declare i64 @verin_rec_new_cap(ptr, i32)`,
+    `declare i64 @verin_rec_make2(ptr, ptr, i64, ptr, i64)`,
+    `declare i64 @verin_rec_make3(ptr, ptr, i64, ptr, i64, ptr, i64)`,
+    `declare i64 @verin_rec_make4(ptr, ptr, i64, ptr, i64, ptr, i64, ptr, i64)`,
+    `declare i64 @verin_rec_set_lit(ptr, i64, ptr, i32, i64)`,
+    `declare i64 @verin_rec_set_sstr(ptr, i64, ptr, i64)`,
+    `declare i64 @verin_rec_set_dyn(ptr, i64, i64, i64)`,
+    `declare i64 @verin_rec_del_dyn(ptr, i64, i64)`,
+    `declare i64 @verin_rec_merge(ptr, i64, i64)`,
+    `declare i32 @verin_is_record(i64)`,
+    `declare i32 @verin_has_prop_lit(i64, ptr, i32)`,
+    `declare i32 @verin_has_prop_h(i64, ptr, i32, i32)`,
+    `declare i32 @verin_has_prop_sstr(i64, ptr)`,
+    `declare i64 @verin_get_prop_lit(ptr, i64, ptr, i32)`,
+    `declare i64 @verin_get_prop_h(ptr, i64, ptr, i32, i32)`,
+    `declare i64 @verin_get_prop_sstr(ptr, i64, ptr)`,
+    `declare i64 @verin_get_index(ptr, i64, i64)`,
+    `declare i64 @verin_get_index_i32(ptr, i64, i32)`,
+    `declare i64 @verin_rec_keys(ptr, i64)`,
+    `declare i64 @verin_rec_values(ptr, i64)`,
+    `declare i64 @verin_rec_entries(ptr, i64)`,
+    `declare i64 @verin_struct_new(ptr, ptr)`,
+    `declare i64 @verin_struct_clone(ptr, i64)`,
+    `declare i64 @verin_struct_set_sstr(ptr, i64, ptr, i64)`,
+    `declare i32 @verin_is_struct_desc(i64, ptr)`,
+    `declare i64 @verin_with_clone(ptr, i64)`,
+    `declare i64 @verin_with_set_sstr(ptr, i64, ptr, i64)`,
+    `declare i64 @verin_tbuf_new(ptr, i32, i32, i32, i32, i64)`,
+    `declare i64 @verin_tbuf_from_str(ptr, i64)`,
+    `declare i64 @verin_tbuf_get_i32(ptr, i64, i32)`,
+    `declare double @verin_tbuf_get_f64(i64, i32)`,
+    `declare void @verin_tbuf_set_i32(ptr, i64, i32, i64)`,
+    `declare void @verin_tbuf_set_f64(i64, i32, double)`,
+    `declare void @verin_tbuf_cow_durable(ptr, ptr)`,
+    `declare i64 @verin_map_new(ptr, i32, i32)`,
+    `declare void @verin_map_cow_durable(ptr, ptr)`,
+    `declare i64 @verin_bitset_new(ptr, i32)`,
+    `declare i32 @verin_u8_is_digit(i32)`,
+    `declare i32 @verin_u8_is_hex(i32)`,
+    `declare i32 @verin_u8_is_alpha(i32)`,
+    `declare i32 @verin_u8_is_alnum(i32)`,
+    `declare i32 @verin_u8_is_ws(i32)`,
+    `declare i32 @verin_u8_is_ascii(i32)`,
+    `declare i32 @verin_glob_match(ptr, i64, i64)`,
+    `declare i32 @verin_ip_cidr_has(ptr, i64, i64)`,
+    `declare i32 @verin_ip_is_loopback(ptr, i64)`,
+    `declare double @verin_bytes_crc32(ptr, i64)`,
+    `declare double @verin_bytes_crc32c(ptr, i64)`,
+    `declare i64 @verin_bytes_base64_encode(ptr, i64, i32)`,
+    `declare i64 @verin_bytes_base64_decode(ptr, i64, i32)`,
+    `declare i64 @verin_bytes_hex_decode(ptr, i64)`,
+    `declare i32 @verin_tbuf_bsearch_val(i64, double)`,
+    `declare void @verin_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
+    `declare i64 @verin_tbuf_push(ptr, i64, i64)`,
+    `declare i64 @verin_tbuf_push_byte(ptr, i64, i32)`,
+    `declare i64 @verin_tbuf_push_endian(ptr, i64, i32, double)`,
+    `declare i64 @verin_tbuf_pop(ptr, i64)`,
+    `declare void @verin_tbuf_swap(i64, i32, i32)`,
+    `declare void @verin_tbuf_fill(ptr, i64, i64)`,
+    `declare i64 @verin_tbuf_extend(ptr, i64, i64)`,
+    `declare i64 @verin_tbuf_consume(ptr, i64, i32)`,
+    `declare i64 @verin_tbuf_slice(ptr, i64, i32, i32)`,
+    `declare double @verin_bytes_read_endian(i64, i32, i32)`,
+    `declare i64 @verin_tbuf_to_str(ptr, i64)`,
+    `declare i64 @verin_cursor_new(ptr, i64)`,
+    `declare i32 @verin_cursor_remaining(i64)`,
+    `declare i32 @verin_cursor_pos(i64)`,
+    `declare i32 @verin_cursor_len(i64)`,
+    `declare i32 @verin_cursor_eof(i64)`,
+    `declare i32 @verin_cursor_peek_byte(i64)`,
+    `declare i32 @verin_cursor_next_byte(i64)`,
+    `declare i32 @verin_cursor_skip_ws(i64)`,
+    `declare i32 @verin_cursor_skip_until(i64, i32)`,
+    `declare i32 @verin_cursor_eat(i64, i64)`,
+    `declare i64 @verin_cursor_take_until(ptr, i64, i32)`,
+    `declare i64 @verin_cursor_slice(ptr, i64, i32, i32)`,
+    `declare i32 @verin_val_len(i64)`,
+    `declare i32 @verin_val_eq_i32(i64, i64)`,
+    `declare i32 @verin_val_has(ptr, i64, i64)`,
+    `declare i64 @verin_bin_op(ptr, i32, i64, i64)`,
+    `declare i64 @verin_un_op(ptr, i32, i64)`,
+    `declare i32 @verin_in_range(i64, double, double, i32)`,
+    `declare i64 @verin_range_new(ptr, i64, i64, i32)`,
+    `declare i64 @verin_event_arg(ptr, i32)`,
+    `declare void @verin_emit_event(ptr, ptr, i32, i64)`,
+    `declare void @verin_emit0(ptr, ptr, i32)`,
+    `declare void @verin_emit1(ptr, ptr, i32, i64)`,
+    `declare void @verin_emit2(ptr, ptr, i32, i64, i64)`,
+    `declare void @verin_emit3(ptr, ptr, i32, i64, i64, i64)`,
+    `declare void @verin_transition(ptr, i32, i64)`,
+    `declare void @verin_finish(ptr, i32, i64)`,
+    `declare i64 @verin_math_call(ptr, ptr, i32, i64)`,
+    `declare i64 @verin_method_call(ptr, ptr, i32, i64, i64)`,
     ``,
     ...fnsOut,
     ``,
@@ -6767,7 +6767,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
   const loweredProg = lowerTargetMatchesInProgram(checked.program, llvmTarget);
   checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
   const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering, isWasm32 });
-  const guard = `SS_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
+  const guard = `VERIN_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
   const enumNamesHdr = new Set((checked.program.enums ?? []).map((e) => e.name));
   const scalarStructsHdr = buildScalarStructLayouts(checked, enumNamesHdr);
   const structTypedefsC: string[] = [];
@@ -6785,63 +6785,63 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     `extern "C" {`,
     `#endif`,
     ``,
-    `typedef struct SsMachine SsMachine;`,
+    `typedef struct VerinMachine VerinMachine;`,
     ...structTypedefsC,
     ``,
     `/* State IDs */`,
-    ...ir.states.map((s) => `#define SS_STATE_${sanitizeSym(s.name).toUpperCase()} ${s.id}`),
+    ...ir.states.map((s) => `#define VERIN_STATE_${sanitizeSym(s.name).toUpperCase()} ${s.id}`),
     ``,
     `/* Event IDs */`,
-    ...ir.events.map((e) => `#define SS_EVENT_${sanitizeSym(e.name).toUpperCase()} ${e.id}`),
+    ...ir.events.map((e) => `#define VERIN_EVENT_${sanitizeSym(e.name).toUpperCase()} ${e.id}`),
     ``,
     `/* View IDs */`,
-    ...ir.views.map((v) => `#define SS_VIEW_${sanitizeSym(v.name).toUpperCase()} ${v.id}`),
+    ...ir.views.map((v) => `#define VERIN_VIEW_${sanitizeSym(v.name).toUpperCase()} ${v.id}`),
     ``,
-    `SsMachine* ss_machine_new(int32_t fuel_limit, uint8_t fast_mode);`,
-    `void ss_machine_start(SsMachine* m);`,
-    `int32_t ss_machine_step_fast(SsMachine* m, int32_t event_id, const SsVal* args, int32_t argc);`,
-    `int32_t ss_machine_step_raw(SsMachine* m, int32_t event_id, const SsVal* args, int32_t argc);`,
-    `SsVal ss_machine_eval_view(SsMachine* m, int32_t view_id, const SsVal* args, int32_t argc);`,
+    `VerinMachine* verin_machine_new(int32_t fuel_limit, uint8_t fast_mode);`,
+    `void verin_machine_start(VerinMachine* m);`,
+    `int32_t verin_machine_step_fast(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
+    `int32_t verin_machine_step_raw(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
+    `VerinVal verin_machine_eval_view(VerinMachine* m, int32_t view_id, const VerinVal* args, int32_t argc);`,
     ...((checked.program.views ?? []).map((vw) => {
       const cParamTy = (t?: string): string => {
-        if (!t) return "SsVal";
+        if (!t) return "VerinVal";
         const c = t.trim();
         if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesHdr.has(c)) return "double";
         if (c === "bool") return "bool";
-        return "SsVal";
+        return "VerinVal";
       };
       const cRetTy = (t?: string): string => {
-        if (!t) return "SsVal";
+        if (!t) return "VerinVal";
         const c = t.trim();
         if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesHdr.has(c)) return "double";
         if (c === "bool") return "bool";
         const sl = scalarStructsHdr.get(c);
         if (sl) return sl.cTypeName;
-        return "SsVal";
+        return "VerinVal";
       };
       const retClean = (vw.typeName ?? "").trim();
       const retSLayout = !llvmBodyHasTryPropagateOrNullReturn(vw.body) ? scalarStructsHdr.get(retClean) : undefined;
       if (retSLayout) {
         const paramsC = [
-          "SsMachine* m",
+          "VerinMachine* m",
           ...vw.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
           `${retSLayout.cTypeName}* out`,
         ].join(", ");
-        return `void ss_view_${sanitizeSym(vw.name)}(${paramsC});`;
+        return `void verin_view_${sanitizeSym(vw.name)}(${paramsC});`;
       }
-      const retC = llvmBodyHasTryPropagateOrNullReturn(vw.body) ? "SsVal" : cRetTy(vw.typeName);
+      const retC = llvmBodyHasTryPropagateOrNullReturn(vw.body) ? "VerinVal" : cRetTy(vw.typeName);
       const paramsC = [
-        "SsMachine* m",
+        "VerinMachine* m",
         ...vw.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
       ].join(", ");
-      return `${retC} ss_view_${sanitizeSym(vw.name)}(${paramsC});`;
+      return `${retC} verin_view_${sanitizeSym(vw.name)}(${paramsC});`;
     })),
-    `SsVal ss_machine_snapshot_json(SsMachine* m);`,
-    `int32_t ss_machine_check_invariants(SsMachine* m);`,
-    `void ss_machine_free(SsMachine* m);`,
+    `VerinVal verin_machine_snapshot_json(VerinMachine* m);`,
+    `int32_t verin_machine_check_invariants(VerinMachine* m);`,
+    `void verin_machine_free(VerinMachine* m);`,
     ...ir.fields
       .filter((f) => f.scope === "input")
-      .map((f) => `void ss_machine_set_input_${sanitizeSym(f.name)}(SsMachine* m, SsVal val);`),
+      .map((f) => `void verin_machine_set_input_${sanitizeSym(f.name)}(VerinMachine* m, VerinVal val);`),
     ``,
     `#ifdef __cplusplus`,
     `}`,

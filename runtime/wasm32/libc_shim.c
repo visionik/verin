@@ -14,20 +14,20 @@
 #endif
 
 /* Tiny host imports from JS for non-pure / rare primitives */
-__attribute__((import_module("env"), import_name("ss_host_pow")))
-extern double ss_host_pow(double x, double y);
+__attribute__((import_module("env"), import_name("verin_host_pow")))
+extern double verin_host_pow(double x, double y);
 
-__attribute__((import_module("env"), import_name("ss_host_fmt_f64")))
-extern uint32_t ss_host_fmt_f64(double x, char* out, uint32_t cap);
+__attribute__((import_module("env"), import_name("verin_host_fmt_f64")))
+extern uint32_t verin_host_fmt_f64(double x, char* out, uint32_t cap);
 
-__attribute__((import_module("env"), import_name("ss_host_regex_test")))
-extern int32_t ss_host_regex_test(const char* str, uint32_t slen, const char* pat, uint32_t plen);
+__attribute__((import_module("env"), import_name("verin_host_regex_test")))
+extern int32_t verin_host_regex_test(const char* str, uint32_t slen, const char* pat, uint32_t plen);
 
-__attribute__((import_module("env"), import_name("ss_host_now_ms")))
-extern double ss_host_now_ms(void);
+__attribute__((import_module("env"), import_name("verin_host_now_ms")))
+extern double verin_host_now_ms(void);
 
-__attribute__((import_module("env"), import_name("ss_host_random_bytes")))
-extern void ss_host_random_bytes(uint8_t* ptr, uint32_t len);
+__attribute__((import_module("env"), import_name("verin_host_random_bytes")))
+extern void verin_host_random_bytes(uint8_t* ptr, uint32_t len);
 
 /* =========================================================================
  * 1. O(1) Segregated-Freelist Allocator backed by WASM memory.grow
@@ -65,7 +65,7 @@ static inline uint32_t size_to_bin(uint32_t sz, uint32_t* out_cap) {
 }
 
 __attribute__((visibility("default")))
-void ss_wasm_init_heap(uint32_t min_addr) {
+void verin_wasm_init_heap(uint32_t min_addr) {
   uint32_t base = (uint32_t)(uintptr_t)&__heap_base;
   if (min_addr > base) base = min_addr;
   if (g_heap_floor > base) base = g_heap_floor;
@@ -83,7 +83,7 @@ void ss_wasm_init_heap(uint32_t min_addr) {
 }
 
 static void* bump_alloc(uint32_t total) {
-  if (g_heap_cur == 0) ss_wasm_init_heap(0);
+  if (g_heap_cur == 0) verin_wasm_init_heap(0);
   uint32_t p = align8(g_heap_cur);
   uint32_t next = p + total;
   if (next < p) __builtin_trap();
@@ -288,7 +288,7 @@ double pow(double x, double y) {
     }
     return r;
   }
-  return ss_host_pow(x, y);
+  return verin_host_pow(x, y);
 }
 
 __attribute__((visibility("default")))
@@ -523,7 +523,7 @@ int snprintf(char* buf, size_t size, const char* fmt, ...) {
       } else if (d == (double)(int64_t)d && d >= -9007199254740992.0 && d <= 9007199254740992.0 && !(d == 0.0 && __builtin_signbit(d))) {
         n = fmt_i64(tmp, (int64_t)d, 0, 0);
       } else {
-        n = (int)ss_host_fmt_f64(d, tmp, sizeof(tmp));
+        n = (int)verin_host_fmt_f64(d, tmp, sizeof(tmp));
       }
     }
     for (int i = 0; i < n; i++) EMIT_CH(tmp[i]);
@@ -547,7 +547,7 @@ FILE* fopen(const char* path, const char* mode) {
 int fclose(FILE* f) { (void)f; return 0; }
 size_t fread(void* ptr, size_t size, size_t nmemb, FILE* stream) {
   if (stream == &g_urandom) {
-    ss_host_random_bytes((uint8_t*)ptr, (uint32_t)(size * nmemb));
+    verin_host_random_bytes((uint8_t*)ptr, (uint32_t)(size * nmemb));
     return nmemb;
   }
   return 0;
@@ -571,7 +571,7 @@ int regcomp(regex_t* preg, const char* regex, int cflags) {
 int regexec(const regex_t* preg, const char* string, size_t nmatch, regmatch_t pmatch[], int eflags) {
   (void)nmatch; (void)pmatch; (void)eflags;
   if (!preg || !preg->pattern) return 1;
-  int32_t matched = ss_host_regex_test(string, (uint32_t)strlen(string), preg->pattern, (uint32_t)preg->len);
+  int32_t matched = verin_host_regex_test(string, (uint32_t)strlen(string), preg->pattern, (uint32_t)preg->len);
   return matched ? 0 : 1;
 }
 
@@ -581,7 +581,7 @@ void regfree(regex_t* preg) {
 
 int clock_gettime(int clk_id, struct timespec* tp) {
   (void)clk_id;
-  double ms = ss_host_now_ms();
+  double ms = verin_host_now_ms();
   int64_t sec = (int64_t)(ms / 1000.0);
   long nsec = (long)((ms - (double)sec * 1000.0) * 1000000.0);
   tp->tv_sec = sec;
@@ -590,7 +590,7 @@ int clock_gettime(int clk_id, struct timespec* tp) {
 }
 
 time_t time(time_t* tloc) {
-  time_t s = (time_t)(ss_host_now_ms() / 1000.0);
+  time_t s = (time_t)(verin_host_now_ms() / 1000.0);
   if (tloc) *tloc = s;
   return s;
 }
@@ -625,45 +625,45 @@ struct tm* gmtime_r(const time_t* timep, struct tm* res) {
 }
 
 /* =========================================================================
- * 7. JS ↔ WASM Boundary Helpers (read/write SsStr directly in linear memory)
+ * 7. JS ↔ WASM Boundary Helpers (read/write VerinStr directly in linear memory)
  * ========================================================================= */
-#include "statescript_rt.h"
+#include "verin_rt.h"
 
 __attribute__((visibility("default")))
-uint32_t ss_wasm_str_ptr(SsVal v) {
-  SsStr* s = (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
+uint32_t verin_wasm_str_ptr(VerinVal v) {
+  VerinStr* s = (VerinStr*)(uintptr_t)(v & VERIN_PTR_MASK);
   return (uint32_t)(uintptr_t)s->ptr;
 }
 
 __attribute__((visibility("default")))
-uint32_t ss_wasm_str_len(SsVal v) {
-  SsStr* s = (SsStr*)(uintptr_t)(v & SS_PTR_MASK);
+uint32_t verin_wasm_str_len(VerinVal v) {
+  VerinStr* s = (VerinStr*)(uintptr_t)(v & VERIN_PTR_MASK);
   return s->len;
 }
 
 __attribute__((visibility("default")))
-uint32_t ss_wasm_tbuf_ptr(SsVal v) {
-  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(v & SS_PTR_MASK);
+uint32_t verin_wasm_tbuf_ptr(VerinVal v) {
+  VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(v & VERIN_PTR_MASK);
   return (uint32_t)(uintptr_t)tb->data;
 }
 
 __attribute__((visibility("default")))
-uint32_t ss_wasm_tbuf_len(SsVal v) {
-  SsTypedBuf* tb = (SsTypedBuf*)(uintptr_t)(v & SS_PTR_MASK);
+uint32_t verin_wasm_tbuf_len(VerinVal v) {
+  VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(v & VERIN_PTR_MASK);
   return tb->len;
 }
 
 __attribute__((visibility("default")))
-uint32_t ss_wasm_alloc_bytes(uint32_t len) {
+uint32_t verin_wasm_alloc_bytes(uint32_t len) {
   return (uint32_t)(uintptr_t)malloc(len ? len : 1u);
 }
 
 __attribute__((visibility("default")))
-void ss_wasm_free_bytes(uint32_t ptr) {
+void verin_wasm_free_bytes(uint32_t ptr) {
   free((void*)(uintptr_t)ptr);
 }
 
 __attribute__((visibility("default")))
-SsVal ss_wasm_make_str(SsRtHeader* h, const char* ptr, uint32_t len) {
-  return ss_promote(h, ss_str_lit(h, ptr, len));
+VerinVal verin_wasm_make_str(VerinRtHeader* h, const char* ptr, uint32_t len) {
+  return verin_promote(h, verin_str_lit(h, ptr, len));
 }

@@ -79,7 +79,7 @@ Grouped into 4 clean kits so any host (CLI, Node/Bun, Wasmtime, Cloudflare Worke
 Inspired by **Tokio** (`Framed`, `Bytes` zero-copy slices, cancellation), **Go** (tiny `Reader`/`Writer` composability), **Web Streams / Deno** (pull-based backpressure), and **Linux `splice`**:
 
 ### Zero-Copy Host Splicing
-`Source<T>` and `Sink<T>` are opaque host-backed handles. When chaining host streams with `|`, **zero bytes enter WASM linear memory**, the host splices descriptors directly at native C/Rust speed while WASM governs capabilities, budgets, and cancellation:
+`Source<T>` and `Sink<T>` are opaque host-backed handles. When chaining host streams with `|`, **zero bytes enter WASM linear memory**, the host splices descriptors directly at native host speed while WASM governs capabilities, budgets, and cancellation:
 
 ```js
 use fs, web, stream, crypto

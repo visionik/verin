@@ -65,7 +65,7 @@ flowchart TD
 
 ---
 
-## 3. Native C/Rust-Class Speed Without Fighting a Borrow Checker
+## 3. Native LLVM Speed Without Fighting a Borrow Checker
 
 High-level scripting and workflow languages are easy to write, while systems languages like C and Rust are fast largely because they give you tight control over memory layout, at the cost of manual memory management or Rust's strict borrow checker.
 
@@ -83,7 +83,9 @@ flowchart LR
   dvar -- "Read-Only Access in Pure Views" --> vw["view queries (Compile-Time Purity Enforced)"]
 ```
 
-To verify this isn't just theory, we ported **208 real-world open-source libraries** into Verin and benchmarked them against their original implementations. On its native LLVM backend, Verin **beats Node.js/V8 on 147 of 208 libraries** (averaging **2.69× faster**, and up to **139.9×**), and beats V8 on **all 12 of 12** systems libraries upgraded with its high-performance primitives, hitting **43.9 million ops/sec** on error-correcting codes and **29.4 million ops/sec** on counting Bloom filters.
+To measure this on real code, we ported **208 open-source libraries** (196 JavaScript, 11 TypeScript, 1 Go) into Verin and recorded 3-way timings in `corpus/benchmarks.sqlite`. Each target has an explicit tradeoff:
+- **LLVM Native (Full-LTO):** Faster than the upstream implementation on **147 of 208 libraries** (median **1.53×**, geometric mean **1.58×**, up to **49.71×** on `p-limit`), reaching **43.9M ops/sec** on `hamming-ecc` (4.72× vs V8) and **29.4M ops/sec** on `counting-bloom` (3.17× vs V8).
+- **Sandboxed WASM (`i64` Fast):** Faster than upstream on **12 of 208 libraries** (up to **2.96×** on `css-specificity`), with a median of **0.19×** vs upstream due to JS-to-WASM marshaling and deterministic fuel metering; WASM optimizes for tiny portable sandboxes (avg **7.7 KB**), while LLVM Native targets hot server loops.
 
 ---
 
@@ -132,13 +134,13 @@ flowchart LR
 
 ## 6. Designed for Agents Writing Code and Humans Auditing It
 
-Because Verin assumes AI agents will write the majority of the code while humans inspect and operate it, its syntax is intentionally compact, regular, and low-ceremony. Operations follow a predictable dot hierarchy (`s.trim.start()`, `s.parse.i64()`, `a.wrap.mul(b)`), data transformations flow left-to-right through `|` pipelines (with `.` referring to the current item in the pipe), and raw text blocks avoid nested escaping headaches. Across the 208-library benchmark corpus, Verin implementations consistently use **fewer lines of code and lower control-flow complexity** than the original JavaScript, TypeScript, C, or Rust code, while often eliminating real upstream edge-case bugs along the way.
+Because Verin assumes AI agents will write the majority of the code while humans inspect and operate it, its syntax is intentionally compact, regular, and low-ceremony. Operations follow a predictable dot hierarchy (`s.trim.start()`, `s.parse.i64()`, `a.wrap.mul(b)`), data transformations flow left-to-right through `|` pipelines (with `.` referring to the current item in the pipe), and raw text blocks avoid nested escaping headaches. Across the 208-library benchmark corpus (196 JavaScript, 11 TypeScript, and 1 Go), Verin ports total **17,206 SLOC vs 38,032 upstream SLOC (-54.8%)** and **6,240 vs 8,473 cyclomatic complexity (-26.4%)**, while adding explicit bounds and invariants.
 
 Everything ships in one lightweight, zero-dependency toolchain: compiler, deterministic code formatter (`verin fmt`), documentation generator with automatic statechart and packet diagrams (`verin doc`), inline virtual-clock testing, a randomized simulation fuzzer (`verin sim`), and a compact `<1,500`-token language primer (`verin skill`) built specifically so AI agents can learn the language accurately in a single prompt.
 
 ```mermaid
 flowchart LR
-  skill["verin skill (Sub-1,500-Token Primer)"] --> agent["AI Agent Writes Compact .st Program"]
+  skill["verin skill (Sub-1,500-Token Primer)"] --> agent["AI Agent Writes Compact .verin Program"]
   agent --> check["Automated Checks: fmt, Type & Capability Check, verify"]
   check --> review["Human Audits Short Diff, Manifest, & Auto-Generated Diagrams"]
   review --> ship["Ship Sandboxed .wasm or Native LLVM Binary"]

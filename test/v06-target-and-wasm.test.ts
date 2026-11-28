@@ -24,15 +24,15 @@ function runNativeViewJson(src: string, viewConst: string, argsC = "", argc = 0)
     const driver = `#include "machine.h"
 #include <stdio.h>
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   ${argsC}
-  SsVal r = ss_machine_eval_view(m, ${viewConst}, ${argc > 0 ? "args" : "NULL"}, ${argc});
-  SsVal j = ss_json_encode(h, r);
-  SsStr* js = (SsStr*)(uintptr_t)(j & SS_PTR_MASK);
+  VerinVal r = verin_machine_eval_view(m, ${viewConst}, ${argc > 0 ? "args" : "NULL"}, ${argc});
+  VerinVal j = verin_json_encode(h, r);
+  VerinStr* js = (VerinStr*)(uintptr_t)(j & VERIN_PTR_MASK);
   fwrite(js->ptr, 1, js->len, stdout);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`;
     buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driver });
@@ -105,21 +105,21 @@ state ready {
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_set_input_size(m, ss_box_f64(8.0));
-  ss_machine_start(m);
-  SsVal a1[2] = { ss_box_f64(2.0), ss_box_f64(5.0) };
-  ss_machine_step_fast(m, SS_EVENT_BUMP, a1, 2);
-  SsVal a2[2] = { ss_box_f64(5.0), ss_box_f64(7.0) };
-  ss_machine_step_fast(m, SS_EVENT_BUMP, a2, 2);
-  assert((int)ss_view_get_at(m, 2.0) == 5);
-  assert((int)ss_view_sum_all(m) == 12);
-  SsVal txA[1] = { ss_box_f64(2.0) };
-  ss_machine_step_fast(m, SS_EVENT_FAILED_TX, txA, 1);
-  assert((int)ss_view_get_at(m, 2.0) == 5);
-  assert((int)ss_view_sum_all(m) == 12);
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_set_input_size(m, verin_box_f64(8.0));
+  verin_machine_start(m);
+  VerinVal a1[2] = { verin_box_f64(2.0), verin_box_f64(5.0) };
+  verin_machine_step_fast(m, VERIN_EVENT_BUMP, a1, 2);
+  VerinVal a2[2] = { verin_box_f64(5.0), verin_box_f64(7.0) };
+  verin_machine_step_fast(m, VERIN_EVENT_BUMP, a2, 2);
+  assert((int)verin_view_get_at(m, 2.0) == 5);
+  assert((int)verin_view_sum_all(m) == 12);
+  VerinVal txA[1] = { verin_box_f64(2.0) };
+  verin_machine_step_fast(m, VERIN_EVENT_FAILED_TX, txA, 1);
+  assert((int)verin_view_get_at(m, 2.0) == 5);
+  assert((int)verin_view_sum_all(m) == 12);
   printf("OK\\n");
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`,
     });
@@ -175,9 +175,9 @@ final state done(v)
   assert.equal(live.view("os"), "portable");
 
   // LLVM Native picks `llvm.x86_64 | llvm.arm64` -> 202, and host OS ("linux"/"darwin" -> "unix")
-  assert.equal(runNativeViewJson(src, "SS_VIEW_BID"), 202);
+  assert.equal(runNativeViewJson(src, "VERIN_VIEW_BID"), 202);
   const expectedOs = process.platform === "win32" ? "win" : "unix";
-  assert.equal(runNativeViewJson(src, "SS_VIEW_OS"), expectedOs);
+  assert.equal(runNativeViewJson(src, "VERIN_VIEW_OS"), expectedOs);
 
   // Formal backends (Lean 4 / TLA+ / Z3) ALWAYS model the canonical `_` portable arm (303)!
   const lean = emitLean4(checked, "TargetModel");
@@ -259,11 +259,11 @@ final state done
 
   // Same Tier 1 `wasm { ... }` compiles directly to native LLVM IR too!
   assert.equal(
-    runNativeViewJson(src, "SS_VIEW_PX", "SsVal args[2] = { ss_box_f64(170.0), ss_box_f64(240.0) };", 2),
+    runNativeViewJson(src, "VERIN_VIEW_PX", "VerinVal args[2] = { verin_box_f64(170.0), verin_box_f64(240.0) };", 2),
     4,
   );
   assert.equal(
-    runNativeViewJson(src, "SS_VIEW_S4", "SsVal args[2] = { ss_box_f64(19.0), ss_box_f64(23.0) };", 2),
+    runNativeViewJson(src, "VERIN_VIEW_S4", "VerinVal args[2] = { verin_box_f64(19.0), verin_box_f64(23.0) };", 2),
     42,
   );
 
@@ -410,8 +410,8 @@ final state done
   assert.equal(
     runNativeViewJson(
       src,
-      "SS_VIEW_FIND_IN_STR",
-      `SsVal args[2] = { ss_str_lit(h, "${sample}", ${sample.length}), ss_box_f64(44.0) };`,
+      "VERIN_VIEW_FIND_IN_STR",
+      `VerinVal args[2] = { verin_str_lit(h, "${sample}", ${sample.length}), verin_box_f64(44.0) };`,
       2,
     ),
     36,
@@ -419,8 +419,8 @@ final state done
   assert.equal(
     runNativeViewJson(
       src,
-      "SS_VIEW_FIND_IN_STR",
-      `SsVal args[2] = { ss_str_lit(h, "${sample}", ${sample.length}), ss_box_f64(33.0) };`,
+      "VERIN_VIEW_FIND_IN_STR",
+      `VerinVal args[2] = { verin_str_lit(h, "${sample}", ${sample.length}), verin_box_f64(33.0) };`,
       2,
     ),
     41,
@@ -428,8 +428,8 @@ final state done
   assert.equal(
     runNativeViewJson(
       src,
-      "SS_VIEW_FIND_IN_STR",
-      `SsVal args[2] = { ss_str_lit(h, "${sample}", ${sample.length}), ss_box_f64(90.0) };`,
+      "VERIN_VIEW_FIND_IN_STR",
+      `VerinVal args[2] = { verin_str_lit(h, "${sample}", ${sample.length}), verin_box_f64(90.0) };`,
       2,
     ),
     -1,

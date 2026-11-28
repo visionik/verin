@@ -2,7 +2,7 @@
  * StateScript v0.6 High-Performance Pure Core & Modern Crypto Runtime (`src/s2-stdlib.ts`)
  *
  * Zero npm dependencies (Node 22 built-in `node:crypto` only for hardware-backed crypto).
- * Provides exact parity with `runtime/statescript_s2_rt.inc` for:
+ * Provides exact parity with `runtime/verin_s2_rt.inc` for:
  *   - `bytes.*`: SIMD-style find/count/eq/cmp/copy/xor, hex/base64/base64url/utf8, crc32/crc32c/xxhash32/xxhash64
  *   - `crypto.*`: blake3, sha256.bytes, sha512, hmac.sha256/512, AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519, HKDF, scrypt, eq
  *   - `u8.is.*` byte predicates & `Cursor` ASCII/varint/bit scanners
@@ -703,7 +703,7 @@ export function encodeZigzag(val: number): number[] {
 // 4. First-Class `Map` / `LruMap`, `BitSet`, & Typed-Array `bsearch` / `heap`
 // ============================================================================
 
-export class SsMapObj {
+export class VerinMapObj {
   readonly __ssKind = "map" as const;
   readonly lruCap: number; // 0 = regular Map, >0 = LRU Map with max capacity
   readonly map: Map<string, unknown>;
@@ -758,8 +758,8 @@ export class SsMapObj {
     return Array.from(this.map.keys());
   }
 
-  clone(): SsMapObj {
-    return new SsMapObj(this.lruCap, this.map.entries());
+  clone(): VerinMapObj {
+    return new VerinMapObj(this.lruCap, this.map.entries());
   }
 
   toJSON(): Record<string, unknown> {
@@ -768,14 +768,14 @@ export class SsMapObj {
     return { __ssMap: true, lruCap: this.lruCap, entries: Array.from(this.map.entries()) };
   }
 
-  static fromJSON(raw: unknown): SsMapObj | null {
+  static fromJSON(raw: unknown): VerinMapObj | null {
     if (!raw || typeof raw !== "object" || !(raw as Record<string, unknown>).__ssMap) return null;
     const r = raw as { lruCap?: number; entries?: [string, unknown][] };
-    return new SsMapObj(r.lruCap ?? 0, r.entries ?? []);
+    return new VerinMapObj(r.lruCap ?? 0, r.entries ?? []);
   }
 }
 
-export class SsBitSetObj {
+export class VerinBitSetObj {
   readonly __ssKind = "bitset" as const;
   readonly nbits: number;
   readonly words: Uint32Array;
@@ -841,32 +841,32 @@ export class SsBitSetObj {
     return -1;
   }
 
-  and(other: SsBitSetObj): SsBitSetObj {
-    const out = new SsBitSetObj(Math.min(this.nbits, other.nbits));
+  and(other: VerinBitSetObj): VerinBitSetObj {
+    const out = new VerinBitSetObj(Math.min(this.nbits, other.nbits));
     for (let i = 0; i < out.words.length; i++) out.words[i] = (this.words[i] & other.words[i]) >>> 0;
     return out;
   }
 
-  or(other: SsBitSetObj): SsBitSetObj {
-    const out = new SsBitSetObj(Math.max(this.nbits, other.nbits));
+  or(other: VerinBitSetObj): VerinBitSetObj {
+    const out = new VerinBitSetObj(Math.max(this.nbits, other.nbits));
     for (let i = 0; i < out.words.length; i++) {
       out.words[i] = ((this.words[i] ?? 0) | (other.words[i] ?? 0)) >>> 0;
     }
     return out;
   }
 
-  clone(): SsBitSetObj {
-    return new SsBitSetObj(this.nbits, this.words);
+  clone(): VerinBitSetObj {
+    return new VerinBitSetObj(this.nbits, this.words);
   }
 
   toJSON(): Record<string, unknown> {
     return { __ssBitSet: true, nbits: this.nbits, words: Array.from(this.words) };
   }
 
-  static fromJSON(raw: unknown): SsBitSetObj | null {
+  static fromJSON(raw: unknown): VerinBitSetObj | null {
     if (!raw || typeof raw !== "object" || !(raw as Record<string, unknown>).__ssBitSet) return null;
     const r = raw as { nbits?: number; words?: number[] };
-    return new SsBitSetObj(r.nbits ?? 0, new Uint32Array(r.words ?? []));
+    return new VerinBitSetObj(r.nbits ?? 0, new Uint32Array(r.words ?? []));
   }
 }
 

@@ -463,7 +463,7 @@ final state done(r)
   const ll = emitLlvm(checked, { mode: "fast" });
   // Verify enum match compiles to O(1) LLVM switch i32 jump table & struct descriptor is in .rodata!
   assert.match(ll, /switch i32 %swi\d+, label %sw_def\.\d+ \[ i32 0,/);
-  assert.match(ll, /@ss_sdesc_Token = private unnamed_addr constant %SsStructDesc/);
+  assert.match(ll, /@verin_sdesc_Token = private unnamed_addr constant %VerinStructDesc/);
 
   const { wasm, llvm } = runDual(src, "run");
   const expected = {

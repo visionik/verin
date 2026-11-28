@@ -1,5 +1,5 @@
-#ifndef STATESCRIPT_RT_H
-#define STATESCRIPT_RT_H
+#ifndef VERIN_RT_H
+#define VERIN_RT_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -10,117 +10,117 @@ extern "C" {
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
-#define SS_API __attribute__((visibility("default")))
+#define VERIN_API __attribute__((visibility("default")))
 #else
-#define SS_API
+#define VERIN_API
 #endif
 
 /*
- * 64-bit NaN-boxed StateScript value (`SsVal`):
+ * 64-bit NaN-boxed StateScript value (`VerinVal`):
  *   - Any IEEE-754 double (except negative quiet-NaN prefix 0xfff8..) lives unboxed!
  *   - Quiet-NaN tagged payloads (bits 63..48):
  *       0xfff8: null
  *       0xfff9: bool (bit 0 = 0|1)
- *       0xfffa: SsStr*  (48-bit pointer)
- *       0xfffb: SsList* (48-bit pointer)
- *       0xfffc: SsRec*  (48-bit pointer)
+ *       0xfffa: VerinStr*  (48-bit pointer)
+ *       0xfffb: VerinList* (48-bit pointer)
+ *       0xfffc: VerinRec*  (48-bit pointer)
  */
-typedef uint64_t SsVal;
+typedef uint64_t VerinVal;
 
-#define SS_QNAN_MASK  0xfff8000000000000ULL
-#define SS_TAG_MASK   0xffff000000000000ULL
-#define SS_PTR_MASK   0x0000ffffffffffffULL
+#define VERIN_QNAN_MASK  0xfff8000000000000ULL
+#define VERIN_TAG_MASK   0xffff000000000000ULL
+#define VERIN_PTR_MASK   0x0000ffffffffffffULL
 
-#define SS_NULL       0xfff8000000000000ULL
-#define SS_TAG_BOOL   0xfff9000000000000ULL
-#define SS_FALSE      0xfff9000000000000ULL
-#define SS_TRUE       0xfff9000000000001ULL
-#define SS_TAG_STR    0xfffa000000000000ULL
-#define SS_TAG_LIST   0xfffb000000000000ULL
-#define SS_TAG_REC    0xfffc000000000000ULL
-#define SS_TAG_STRUCT 0xfffd000000000000ULL
-#define SS_TAG_TBUF   0xfffe000000000000ULL
-#define SS_TAG_CURSOR 0xffff000000000000ULL
+#define VERIN_NULL       0xfff8000000000000ULL
+#define VERIN_TAG_BOOL   0xfff9000000000000ULL
+#define VERIN_FALSE      0xfff9000000000000ULL
+#define VERIN_TRUE       0xfff9000000000001ULL
+#define VERIN_TAG_STR    0xfffa000000000000ULL
+#define VERIN_TAG_LIST   0xfffb000000000000ULL
+#define VERIN_TAG_REC    0xfffc000000000000ULL
+#define VERIN_TAG_STRUCT 0xfffd000000000000ULL
+#define VERIN_TAG_TBUF   0xfffe000000000000ULL
+#define VERIN_TAG_CURSOR 0xffff000000000000ULL
 
-#define SS_STR_ASCII   1u
-#define SS_STR_ARENA   2u
-#define SS_STR_STATIC  4u
-#define SS_REC_FLAT    8u
-#define SS_REC_INLINE  16u
-#define SS_STR_BUILDER 32u
-#define SS_TBUF_SLICE  64u
-#define SS_TBUF_BITSET 128u
-#define SS_REC_MAP     256u
-#define SS_REC_LRU     512u
+#define VERIN_STR_ASCII   1u
+#define VERIN_STR_ARENA   2u
+#define VERIN_STR_STATIC  4u
+#define VERIN_REC_FLAT    8u
+#define VERIN_REC_INLINE  16u
+#define VERIN_STR_BUILDER 32u
+#define VERIN_TBUF_SLICE  64u
+#define VERIN_TBUF_BITSET 128u
+#define VERIN_REC_MAP     256u
+#define VERIN_REC_LRU     512u
 
-typedef struct SsStr {
+typedef struct VerinStr {
   uint32_t rc;
   uint32_t len;
   uint32_t flags;
   uint32_t hash;
   const char* ptr;
-} SsStr;
+} VerinStr;
 
-typedef struct SsStrBuilder {
-  SsStr base;
+typedef struct VerinStrBuilder {
+  VerinStr base;
   uint32_t cap;
   uint32_t _pad;
-} SsStrBuilder;
+} VerinStrBuilder;
 
-typedef struct SsList {
+typedef struct VerinList {
   uint32_t rc;
   uint32_t len;
   uint32_t cap;
   uint32_t flags;
-  SsVal* items;
-} SsList;
+  VerinVal* items;
+} VerinList;
 
-typedef struct SsRecEntry {
-  SsStr* key;
-  SsVal val;
+typedef struct VerinRecEntry {
+  VerinStr* key;
+  VerinVal val;
   uint32_t hash;
   uint8_t state; /* 0 = empty, 1 = occupied, 2 = tombstone */
-} SsRecEntry;
+} VerinRecEntry;
 
-typedef struct SsRec {
+typedef struct VerinRec {
   uint32_t rc;
   uint32_t len;
   uint32_t used; /* occupied + tombstones */
   uint32_t cap;
   uint32_t flags;
-  SsRecEntry* entries;
-} SsRec;
+  VerinRecEntry* entries;
+} VerinRec;
 
-typedef struct SsStructDesc {
+typedef struct VerinStructDesc {
   const char* name;
   uint32_t name_len;
   uint32_t nfields;
-  const SsStr* const* field_names;
-} SsStructDesc;
+  const VerinStr* const* field_names;
+} VerinStructDesc;
 
-typedef struct SsStruct {
+typedef struct VerinStruct {
   uint32_t rc;
   uint32_t flags;
-  const SsStructDesc* desc;
-  SsVal fields[];
-} SsStruct;
+  const VerinStructDesc* desc;
+  VerinVal fields[];
+} VerinStruct;
 
-typedef enum SsElemKind {
-  SS_ELEM_U8   = 0,
-  SS_ELEM_I8   = 1,
-  SS_ELEM_U16  = 2,
-  SS_ELEM_I16  = 3,
-  SS_ELEM_U32  = 4,
-  SS_ELEM_I32  = 5,
-  SS_ELEM_U64  = 6,
-  SS_ELEM_I64  = 7,
-  SS_ELEM_F32  = 8,
-  SS_ELEM_F64  = 9,
-  SS_ELEM_BOOL = 10,
-  SS_ELEM_VAL  = 11
-} SsElemKind;
+typedef enum VerinElemKind {
+  VERIN_ELEM_U8   = 0,
+  VERIN_ELEM_I8   = 1,
+  VERIN_ELEM_U16  = 2,
+  VERIN_ELEM_I16  = 3,
+  VERIN_ELEM_U32  = 4,
+  VERIN_ELEM_I32  = 5,
+  VERIN_ELEM_U64  = 6,
+  VERIN_ELEM_I64  = 7,
+  VERIN_ELEM_F32  = 8,
+  VERIN_ELEM_F64  = 9,
+  VERIN_ELEM_BOOL = 10,
+  VERIN_ELEM_VAL  = 11
+} VerinElemKind;
 
-typedef struct SsTypedBuf {
+typedef struct VerinTypedBuf {
   uint32_t rc;
   uint32_t len;
   uint32_t cap;
@@ -129,41 +129,41 @@ typedef struct SsTypedBuf {
   uint8_t elem_size;
   uint16_t _pad;
   uint8_t* data;
-} SsTypedBuf;
+} VerinTypedBuf;
 
-typedef struct SsCursor {
+typedef struct VerinCursor {
   const uint8_t* base;
   uint32_t pos;
   uint32_t len;
   uint32_t flags;
-} SsCursor;
+} VerinCursor;
 
-typedef struct SsArenaSlab {
-  struct SsArenaSlab* next;
+typedef struct VerinArenaSlab {
+  struct VerinArenaSlab* next;
   size_t cap;
   size_t used;
   uint8_t data[];
-} SsArenaSlab;
+} VerinArenaSlab;
 
-typedef struct SsArena {
-  SsArenaSlab* head;
-  SsArenaSlab* cur;
-} SsArena;
+typedef struct VerinArena {
+  VerinArenaSlab* head;
+  VerinArenaSlab* cur;
+} VerinArena;
 
-typedef struct SsEmit {
+typedef struct VerinEmit {
   const char* port;
   uint32_t port_len;
   uint32_t argc;
-  SsVal args[8];
-} SsEmit;
+  VerinVal args[8];
+} VerinEmit;
 
-typedef struct SsEmitBuf {
-  SsEmit* items;
+typedef struct VerinEmitBuf {
+  VerinEmit* items;
   uint32_t len;
   uint32_t cap;
-} SsEmitBuf;
+} VerinEmitBuf;
 
-typedef struct SsJournalEntry {
+typedef struct VerinJournalEntry {
   uint32_t seq;
   int32_t from_state;
   int32_t to_state;
@@ -171,42 +171,42 @@ typedef struct SsJournalEntry {
   char kind[16];
   char prev_hash[65];
   char hash[65];
-} SsJournalEntry;
+} VerinJournalEntry;
 
-typedef struct SsTxFrame {
+typedef struct VerinTxFrame {
   uint8_t mode;      /* 0 = transact, 1 = sandbox */
   uint8_t committed;
   uint8_t failed;
   char error[128];
   uint8_t* saved_durable;
   size_t durable_size;
-} SsTxFrame;
+} VerinTxFrame;
 
-typedef struct SsPostponedEvent {
+typedef struct VerinPostponedEvent {
   int32_t event_id;
   uint32_t argc;
-  SsVal args[8];
-} SsPostponedEvent;
+  VerinVal args[8];
+} VerinPostponedEvent;
 
-typedef struct SsRtExtra {
-  SsJournalEntry* journal;
+typedef struct VerinRtExtra {
+  VerinJournalEntry* journal;
   uint32_t journal_len;
   uint32_t journal_cap;
-  SsTxFrame* tx_stack;
+  VerinTxFrame* tx_stack;
   uint32_t tx_len;
   uint32_t tx_cap;
-  SsPostponedEvent* postponed;
+  VerinPostponedEvent* postponed;
   uint32_t postponed_len;
   uint32_t postponed_cap;
   uint64_t rng_state;
   int32_t current_event_id;
-} SsRtExtra;
+} VerinRtExtra;
 
 /*
  * Embedded as field 0 of every LLVM-generated `%MachineState` struct.
- * Layout MUST stay synchronized with `%SsRtHeader` in `src/llvm-emit.ts`!
+ * Layout MUST stay synchronized with `%VerinRtHeader` in `src/llvm-emit.ts`!
  */
-typedef struct SsRtHeader {
+typedef struct VerinRtHeader {
   int32_t state_id;           /* 0 */
   int32_t fuel_remaining;     /* 1 */
   int32_t fuel_limit;         /* 2 */
@@ -215,254 +215,254 @@ typedef struct SsRtHeader {
   uint8_t check_invariants;   /* 5 */
   uint8_t record_journal;     /* 6 */
   uint8_t lazy_snapshots;     /* 7 */
-  SsVal output;               /* 8 */
-  SsVal subject;              /* 9 */
-  const SsVal* event_args;    /* 10 */
+  VerinVal output;               /* 8 */
+  VerinVal subject;              /* 9 */
+  const VerinVal* event_args;    /* 10 */
   uint32_t event_argc;        /* 11 */
   uint32_t transition_seq;    /* 12 */
-  SsVal pending_args;         /* 13 (SsList or SS_NULL) */
-  SsArena arena;              /* 14 */
-  SsEmitBuf emits;            /* 15 */
-  SsVal* defer_free;          /* 16 */
+  VerinVal pending_args;         /* 13 (VerinList or VERIN_NULL) */
+  VerinArena arena;              /* 14 */
+  VerinEmitBuf emits;            /* 15 */
+  VerinVal* defer_free;          /* 16 */
   uint32_t defer_len;         /* 17 */
   uint32_t defer_cap;         /* 18 */
-  SsRtExtra* extra;           /* 19 (lazy-allocated journal/tx/postpone/rng) */
-} SsRtHeader;
+  VerinRtExtra* extra;           /* 19 (lazy-allocated journal/tx/postpone/rng) */
+} VerinRtHeader;
 
 /* Runtime lifecycle */
-void ss_rt_init(SsRtHeader* h, int32_t initial_state_id, int32_t fuel_limit, uint8_t fast_mode);
-SS_API void ss_rt_reset_step(SsRtHeader* h);
-void ss_rt_destroy(SsRtHeader* h);
+void verin_rt_init(VerinRtHeader* h, int32_t initial_state_id, int32_t fuel_limit, uint8_t fast_mode);
+VERIN_API void verin_rt_reset_step(VerinRtHeader* h);
+void verin_rt_destroy(VerinRtHeader* h);
 
 /* Boxing & unboxing */
-SS_API SsVal ss_box_f64(double d);
-SS_API double ss_unbox_f64(SsVal v);
-SS_API int32_t ss_unbox_i32(SsVal v);
-SS_API int32_t ss_is_truthy(SsVal v);
+VERIN_API VerinVal verin_box_f64(double d);
+VERIN_API double verin_unbox_f64(VerinVal v);
+VERIN_API int32_t verin_unbox_i32(VerinVal v);
+VERIN_API int32_t verin_is_truthy(VerinVal v);
 
 /* Traps (cold paths) */
-void ss_trap_fuel(SsRtHeader* h) __attribute__((cold, noreturn));
-void ss_trap_invariant(SsRtHeader* h, int32_t idx) __attribute__((cold, noreturn));
+void verin_trap_fuel(VerinRtHeader* h) __attribute__((cold, noreturn));
+void verin_trap_invariant(VerinRtHeader* h, int32_t idx) __attribute__((cold, noreturn));
 
 /* Durable promotion, release & O(1) in-place CoW mutations */
-SS_API SsVal ss_promote(SsRtHeader* h, SsVal v);
-void ss_store_durable(SsRtHeader* h, SsVal* slot, SsVal v);
-void ss_rec_set_durable(SsRtHeader* h, SsVal* slot, SsVal key, SsVal val);
-void ss_rec_del_durable(SsRtHeader* h, SsVal* slot, SsVal key);
-void ss_list_append_durable(SsRtHeader* h, SsVal* slot, SsVal item);
-void ss_list_slice1_durable(SsRtHeader* h, SsVal* slot);
-void ss_list_shift_push_durable(SsRtHeader* h, SsVal* slot, SsVal item);
-void ss_list_remove_eq_durable(SsRtHeader* h, SsVal* slot, SsVal target);
-void ss_list_move_back_durable(SsRtHeader* h, SsVal* slot, SsVal target);
+VERIN_API VerinVal verin_promote(VerinRtHeader* h, VerinVal v);
+void verin_store_durable(VerinRtHeader* h, VerinVal* slot, VerinVal v);
+void verin_rec_set_durable(VerinRtHeader* h, VerinVal* slot, VerinVal key, VerinVal val);
+void verin_rec_del_durable(VerinRtHeader* h, VerinVal* slot, VerinVal key);
+void verin_list_append_durable(VerinRtHeader* h, VerinVal* slot, VerinVal item);
+void verin_list_slice1_durable(VerinRtHeader* h, VerinVal* slot);
+void verin_list_shift_push_durable(VerinRtHeader* h, VerinVal* slot, VerinVal item);
+void verin_list_remove_eq_durable(VerinRtHeader* h, VerinVal* slot, VerinVal target);
+void verin_list_move_back_durable(VerinRtHeader* h, VerinVal* slot, VerinVal target);
 
 /* Strings (zero-copy slices + SIMD memchr scanning) */
-SS_API SsVal ss_str_lit(SsRtHeader* h, const char* ptr, uint32_t len);
-SsVal ss_str_concat(SsRtHeader* h, SsVal a, SsVal b);
-SsVal ss_str_append_local(SsRtHeader* h, SsVal a, SsVal b);
-int32_t ss_str_index_of(SsRtHeader* h, SsVal s, SsVal sub, int32_t from);
-int32_t ss_str_index_of_byte(SsRtHeader* h, SsVal s, int32_t ch, int32_t from);
-SsVal ss_str_slice2(SsRtHeader* h, SsVal v, int32_t start);
-SsVal ss_str_slice3(SsRtHeader* h, SsVal v, int32_t start, int32_t end);
-int32_t ss_str_starts(SsRtHeader* h, SsVal s, SsVal pref);
-int32_t ss_str_starts_byte(SsRtHeader* h, SsVal s, int32_t ch);
-int32_t ss_str_ends(SsRtHeader* h, SsVal s, SsVal suf);
-int32_t ss_str_ends_byte(SsRtHeader* h, SsVal s, int32_t ch);
-int32_t ss_str_char_code(SsRtHeader* h, SsVal s, int32_t idx);
-int32_t ss_str_single_byte(SsVal s);
-SsVal ss_str_trim(SsRtHeader* h, SsVal s);
-SsVal ss_str_split(SsRtHeader* h, SsVal s, SsVal sep);
-SsVal ss_str_lines(SsRtHeader* h, SsVal s);
-SsVal ss_str_chars(SsRtHeader* h, SsVal s);
-SsVal ss_str_lower(SsRtHeader* h, SsVal s);
-SsVal ss_str_upper(SsRtHeader* h, SsVal s);
-SsVal ss_str_replace(SsRtHeader* h, SsVal s, SsVal from, SsVal to);
-SsVal ss_str_before(SsRtHeader* h, SsVal s, SsVal delim);
-SsVal ss_str_after(SsRtHeader* h, SsVal s, SsVal delim);
-SsVal ss_str_uri_encode(SsRtHeader* h, SsVal s);
-SsVal ss_str_uri_decode(SsRtHeader* h, SsVal s);
-int32_t ss_str_is_int(SsRtHeader* h, SsVal s);
-int32_t ss_str_is_blank(SsRtHeader* h, SsVal s);
-int32_t ss_str_is_ascii(SsRtHeader* h, SsVal s);
-int32_t ss_str_eq_nocase(SsRtHeader* h, SsVal a, SsVal b);
-int32_t ss_str_find_last(SsRtHeader* h, SsVal s, SsVal sub);
-SsVal ss_str_trim_start(SsRtHeader* h, SsVal s);
-SsVal ss_str_trim_end(SsRtHeader* h, SsVal s);
-SsVal ss_str_strip_prefix(SsRtHeader* h, SsVal s, SsVal pre);
-SsVal ss_str_strip_suffix(SsRtHeader* h, SsVal s, SsVal suf);
-SsVal ss_str_parse_i64(SsRtHeader* h, SsVal s);
-SsVal ss_str_parse_u64(SsRtHeader* h, SsVal s);
-SsVal ss_str_parse_f64(SsRtHeader* h, SsVal s);
-SsVal ss_str_parse_hex(SsRtHeader* h, SsVal s);
-SsVal ss_str_builder_new(SsRtHeader* h);
-SsVal ss_str_builder_push(SsRtHeader* h, SsVal b, SsVal s);
-SsVal ss_str_builder_push_byte(SsRtHeader* h, SsVal b, int32_t ch);
-SsVal ss_str_builder_push_int(SsRtHeader* h, SsVal b, double v);
-SsVal ss_str_builder_push_hex(SsRtHeader* h, SsVal b, double v);
-SsVal ss_str_builder_str(SsRtHeader* h, SsVal b);
-int32_t ss_str_matches(SsRtHeader* h, SsVal s, SsVal pat);
-SS_API SsVal ss_json_encode(SsRtHeader* h, SsVal v);
-SS_API SsVal ss_json_decode(SsRtHeader* h, SsVal s);
-SsVal ss_to_str(SsRtHeader* h, SsVal v);
-double ss_to_int(SsVal v);
-SsVal ss_type_of(SsVal v);
+VERIN_API VerinVal verin_str_lit(VerinRtHeader* h, const char* ptr, uint32_t len);
+VerinVal verin_str_concat(VerinRtHeader* h, VerinVal a, VerinVal b);
+VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b);
+int32_t verin_str_index_of(VerinRtHeader* h, VerinVal s, VerinVal sub, int32_t from);
+int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal s, int32_t ch, int32_t from);
+VerinVal verin_str_slice2(VerinRtHeader* h, VerinVal v, int32_t start);
+VerinVal verin_str_slice3(VerinRtHeader* h, VerinVal v, int32_t start, int32_t end);
+int32_t verin_str_starts(VerinRtHeader* h, VerinVal s, VerinVal pref);
+int32_t verin_str_starts_byte(VerinRtHeader* h, VerinVal s, int32_t ch);
+int32_t verin_str_ends(VerinRtHeader* h, VerinVal s, VerinVal suf);
+int32_t verin_str_ends_byte(VerinRtHeader* h, VerinVal s, int32_t ch);
+int32_t verin_str_char_code(VerinRtHeader* h, VerinVal s, int32_t idx);
+int32_t verin_str_single_byte(VerinVal s);
+VerinVal verin_str_trim(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_split(VerinRtHeader* h, VerinVal s, VerinVal sep);
+VerinVal verin_str_lines(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_chars(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_lower(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_upper(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_replace(VerinRtHeader* h, VerinVal s, VerinVal from, VerinVal to);
+VerinVal verin_str_before(VerinRtHeader* h, VerinVal s, VerinVal delim);
+VerinVal verin_str_after(VerinRtHeader* h, VerinVal s, VerinVal delim);
+VerinVal verin_str_uri_encode(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_uri_decode(VerinRtHeader* h, VerinVal s);
+int32_t verin_str_is_int(VerinRtHeader* h, VerinVal s);
+int32_t verin_str_is_blank(VerinRtHeader* h, VerinVal s);
+int32_t verin_str_is_ascii(VerinRtHeader* h, VerinVal s);
+int32_t verin_str_eq_nocase(VerinRtHeader* h, VerinVal a, VerinVal b);
+int32_t verin_str_find_last(VerinRtHeader* h, VerinVal s, VerinVal sub);
+VerinVal verin_str_trim_start(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_trim_end(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_strip_prefix(VerinRtHeader* h, VerinVal s, VerinVal pre);
+VerinVal verin_str_strip_suffix(VerinRtHeader* h, VerinVal s, VerinVal suf);
+VerinVal verin_str_parse_i64(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_parse_u64(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_parse_f64(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_parse_hex(VerinRtHeader* h, VerinVal s);
+VerinVal verin_str_builder_new(VerinRtHeader* h);
+VerinVal verin_str_builder_push(VerinRtHeader* h, VerinVal b, VerinVal s);
+VerinVal verin_str_builder_push_byte(VerinRtHeader* h, VerinVal b, int32_t ch);
+VerinVal verin_str_builder_push_int(VerinRtHeader* h, VerinVal b, double v);
+VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v);
+VerinVal verin_str_builder_str(VerinRtHeader* h, VerinVal b);
+int32_t verin_str_matches(VerinRtHeader* h, VerinVal s, VerinVal pat);
+VERIN_API VerinVal verin_json_encode(VerinRtHeader* h, VerinVal v);
+VERIN_API VerinVal verin_json_decode(VerinRtHeader* h, VerinVal s);
+VerinVal verin_to_str(VerinRtHeader* h, VerinVal v);
+double verin_to_int(VerinVal v);
+VerinVal verin_type_of(VerinVal v);
 
 /* Phase 2: SHA-256 journal, transact/sandbox, postpone, and native capabilities */
-void ss_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]);
-void ss_journal_append(SsRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id);
-SS_API int32_t ss_journal_verify(SsRtHeader* h);
-SS_API uint32_t ss_journal_len(SsRtHeader* h);
-void ss_tx_begin(SsRtHeader* h, int32_t mode, uint64_t machine_bytes);
-void ss_tx_commit(SsRtHeader* h);
-void ss_tx_rollback(SsRtHeader* h, SsVal reason);
-SsVal ss_tx_end(SsRtHeader* h, SsVal val, uint64_t machine_bytes);
-int32_t ss_check_propagate(SsRtHeader* h, SsVal val, int32_t mode);
-void ss_postpone_event(SsRtHeader* h, int32_t event_id);
-int32_t ss_pop_postponed(SsRtHeader* h, int32_t* out_event_id, SsVal out_args[8], int32_t* out_argc);
-SsVal ss_cap_call(SsRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, SsVal args_list);
+void verin_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]);
+void verin_journal_append(VerinRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id);
+VERIN_API int32_t verin_journal_verify(VerinRtHeader* h);
+VERIN_API uint32_t verin_journal_len(VerinRtHeader* h);
+void verin_tx_begin(VerinRtHeader* h, int32_t mode, uint64_t machine_bytes);
+void verin_tx_commit(VerinRtHeader* h);
+void verin_tx_rollback(VerinRtHeader* h, VerinVal reason);
+VerinVal verin_tx_end(VerinRtHeader* h, VerinVal val, uint64_t machine_bytes);
+int32_t verin_check_propagate(VerinRtHeader* h, VerinVal val, int32_t mode);
+void verin_postpone_event(VerinRtHeader* h, int32_t event_id);
+int32_t verin_pop_postponed(VerinRtHeader* h, int32_t* out_event_id, VerinVal out_args[8], int32_t* out_argc);
+VerinVal verin_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, VerinVal args_list);
 
 /* Lists & Records (CoW open-addressed hash maps) */
-SsVal ss_list_new(SsRtHeader* h);
-SsVal ss_list_push(SsRtHeader* h, SsVal list, SsVal item);
-SsVal ss_list_append_local(SsRtHeader* h, SsVal list, SsVal item);
-SsVal ss_list_extend(SsRtHeader* h, SsVal list, SsVal src);
-SsVal ss_list_slice(SsRtHeader* h, SsVal list, int32_t start);
-int32_t ss_is_list(SsVal v);
-int32_t ss_iter_len(SsVal v);
-SsVal ss_iter_get(SsVal v, int32_t idx);
-SsVal ss_list_join(SsRtHeader* h, SsVal list, SsVal sep);
-SsVal ss_list_reverse(SsRtHeader* h, SsVal v);
+VerinVal verin_list_new(VerinRtHeader* h);
+VerinVal verin_list_push(VerinRtHeader* h, VerinVal list, VerinVal item);
+VerinVal verin_list_append_local(VerinRtHeader* h, VerinVal list, VerinVal item);
+VerinVal verin_list_extend(VerinRtHeader* h, VerinVal list, VerinVal src);
+VerinVal verin_list_slice(VerinRtHeader* h, VerinVal list, int32_t start);
+int32_t verin_is_list(VerinVal v);
+int32_t verin_iter_len(VerinVal v);
+VerinVal verin_iter_get(VerinVal v, int32_t idx);
+VerinVal verin_list_join(VerinRtHeader* h, VerinVal list, VerinVal sep);
+VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v);
 
-SsVal ss_rec_new(SsRtHeader* h);
-SsVal ss_rec_new_cap(SsRtHeader* h, uint32_t cap);
-SsVal ss_rec_make2(SsRtHeader* h, SsStr* k0, SsVal v0, SsStr* k1, SsVal v1);
-SsVal ss_rec_make3(SsRtHeader* h, SsStr* k0, SsVal v0, SsStr* k1, SsVal v1, SsStr* k2, SsVal v2);
-SsVal ss_rec_make4(SsRtHeader* h, SsStr* k0, SsVal v0, SsStr* k1, SsVal v1, SsStr* k2, SsVal v2, SsStr* k3, SsVal v3);
-SsVal ss_rec_set_lit(SsRtHeader* h, SsVal rec, const char* k, uint32_t klen, SsVal val);
-SsVal ss_rec_set_sstr(SsRtHeader* h, SsVal rec, SsStr* key, SsVal val);
-SsVal ss_rec_set_dyn(SsRtHeader* h, SsVal rec, SsVal key, SsVal val);
-SsVal ss_rec_del_dyn(SsRtHeader* h, SsVal rec, SsVal key);
-SsVal ss_rec_merge(SsRtHeader* h, SsVal rec, SsVal src);
-int32_t ss_is_record(SsVal v);
-int32_t ss_has_prop_lit(SsVal obj, const char* k, uint32_t klen);
-int32_t ss_has_prop_h(SsVal obj, const char* k, uint32_t klen, uint32_t hash);
-int32_t ss_has_prop_sstr(SsVal obj, SsStr* key);
-SS_API SsVal ss_get_prop_lit(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen);
-SsVal ss_get_prop_h(SsRtHeader* h, SsVal obj, const char* k, uint32_t klen, uint32_t hash);
-SsVal ss_get_prop_sstr(SsRtHeader* h, SsVal obj, SsStr* key);
-SsVal ss_get_index(SsRtHeader* h, SsVal obj, SsVal idx);
-SsVal ss_get_index_i32(SsRtHeader* h, SsVal obj, int32_t idx);
-SsVal ss_rec_keys(SsRtHeader* h, SsVal obj);
-SsVal ss_rec_values(SsRtHeader* h, SsVal obj);
-SsVal ss_rec_entries(SsRtHeader* h, SsVal obj);
+VerinVal verin_rec_new(VerinRtHeader* h);
+VerinVal verin_rec_new_cap(VerinRtHeader* h, uint32_t cap);
+VerinVal verin_rec_make2(VerinRtHeader* h, VerinStr* k0, VerinVal v0, VerinStr* k1, VerinVal v1);
+VerinVal verin_rec_make3(VerinRtHeader* h, VerinStr* k0, VerinVal v0, VerinStr* k1, VerinVal v1, VerinStr* k2, VerinVal v2);
+VerinVal verin_rec_make4(VerinRtHeader* h, VerinStr* k0, VerinVal v0, VerinStr* k1, VerinVal v1, VerinStr* k2, VerinVal v2, VerinStr* k3, VerinVal v3);
+VerinVal verin_rec_set_lit(VerinRtHeader* h, VerinVal rec, const char* k, uint32_t klen, VerinVal val);
+VerinVal verin_rec_set_sstr(VerinRtHeader* h, VerinVal rec, VerinStr* key, VerinVal val);
+VerinVal verin_rec_set_dyn(VerinRtHeader* h, VerinVal rec, VerinVal key, VerinVal val);
+VerinVal verin_rec_del_dyn(VerinRtHeader* h, VerinVal rec, VerinVal key);
+VerinVal verin_rec_merge(VerinRtHeader* h, VerinVal rec, VerinVal src);
+int32_t verin_is_record(VerinVal v);
+int32_t verin_has_prop_lit(VerinVal obj, const char* k, uint32_t klen);
+int32_t verin_has_prop_h(VerinVal obj, const char* k, uint32_t klen, uint32_t hash);
+int32_t verin_has_prop_sstr(VerinVal obj, VerinStr* key);
+VERIN_API VerinVal verin_get_prop_lit(VerinRtHeader* h, VerinVal obj, const char* k, uint32_t klen);
+VerinVal verin_get_prop_h(VerinRtHeader* h, VerinVal obj, const char* k, uint32_t klen, uint32_t hash);
+VerinVal verin_get_prop_sstr(VerinRtHeader* h, VerinVal obj, VerinStr* key);
+VerinVal verin_get_index(VerinRtHeader* h, VerinVal obj, VerinVal idx);
+VerinVal verin_get_index_i32(VerinRtHeader* h, VerinVal obj, int32_t idx);
+VerinVal verin_rec_keys(VerinRtHeader* h, VerinVal obj);
+VerinVal verin_rec_values(VerinRtHeader* h, VerinVal obj);
+VerinVal verin_rec_entries(VerinRtHeader* h, VerinVal obj);
 
 /* Nominal Packed Structs (zero hash table, fixed-offset GEP slots, auto-JSON) */
-SsVal ss_struct_new(SsRtHeader* h, const SsStructDesc* desc);
-SsVal ss_struct_clone(SsRtHeader* h, SsVal sv);
-SsVal ss_struct_set_sstr(SsRtHeader* h, SsVal sv, SsStr* key, SsVal val);
-int32_t ss_is_struct_desc(SsVal v, const SsStructDesc* desc);
-SsVal ss_with_clone(SsRtHeader* h, SsVal base);
-SsVal ss_with_set_sstr(SsRtHeader* h, SsVal obj, SsStr* key, SsVal val);
+VerinVal verin_struct_new(VerinRtHeader* h, const VerinStructDesc* desc);
+VerinVal verin_struct_clone(VerinRtHeader* h, VerinVal sv);
+VerinVal verin_struct_set_sstr(VerinRtHeader* h, VerinVal sv, VerinStr* key, VerinVal val);
+int32_t verin_is_struct_desc(VerinVal v, const VerinStructDesc* desc);
+VerinVal verin_with_clone(VerinRtHeader* h, VerinVal base);
+VerinVal verin_with_set_sstr(VerinRtHeader* h, VerinVal obj, VerinStr* key, VerinVal val);
 
 /* Contiguous Typed Arrays (`i32[]`, `u32[]`, `i64[]`, `f64[]`, `u8[]`/`bytes`, `Struct[]`) & `bytes.builder()` */
-SsVal ss_tbuf_new(SsRtHeader* h, int32_t elem_kind, int32_t len, int32_t cap, int32_t has_fill, SsVal fill_val);
-SsVal ss_tbuf_from_str(SsRtHeader* h, SsVal sv);
-SsVal ss_tbuf_get_i32(SsRtHeader* h, SsVal tv, int32_t idx);
-double ss_tbuf_get_f64(SsVal tv, int32_t idx);
-void ss_tbuf_set_i32(SsRtHeader* h, SsVal tv, int32_t idx, SsVal val);
-void ss_tbuf_set_f64(SsVal tv, int32_t idx, double val);
-void ss_tbuf_cow_durable(SsRtHeader* h, SsVal* slot);
-void ss_tbuf_add_i32(SsRtHeader* h, SsVal tv, int32_t idx, int32_t op, SsVal val);
-SsVal ss_tbuf_push(SsRtHeader* h, SsVal tv, SsVal val);
-SsVal ss_tbuf_push_byte(SsRtHeader* h, SsVal tv, int32_t b);
-SsVal ss_tbuf_push_endian(SsRtHeader* h, SsVal tv, int32_t mode, double val);
-SsVal ss_tbuf_pop(SsRtHeader* h, SsVal tv);
-void ss_tbuf_swap(SsVal tv, int32_t i, int32_t j);
-void ss_tbuf_fill(SsRtHeader* h, SsVal tv, SsVal val);
-SsVal ss_tbuf_extend(SsRtHeader* h, SsVal tv, SsVal src);
-SsVal ss_tbuf_consume(SsRtHeader* h, SsVal tv, int32_t n);
-SsVal ss_tbuf_slice(SsRtHeader* h, SsVal tv, int32_t lo, int32_t hi);
-double ss_bytes_read_endian(SsVal tv, int32_t mode, int32_t off);
-SsVal ss_tbuf_to_str(SsRtHeader* h, SsVal tv);
+VerinVal verin_tbuf_new(VerinRtHeader* h, int32_t elem_kind, int32_t len, int32_t cap, int32_t has_fill, VerinVal fill_val);
+VerinVal verin_tbuf_from_str(VerinRtHeader* h, VerinVal sv);
+VerinVal verin_tbuf_get_i32(VerinRtHeader* h, VerinVal tv, int32_t idx);
+double verin_tbuf_get_f64(VerinVal tv, int32_t idx);
+void verin_tbuf_set_i32(VerinRtHeader* h, VerinVal tv, int32_t idx, VerinVal val);
+void verin_tbuf_set_f64(VerinVal tv, int32_t idx, double val);
+void verin_tbuf_cow_durable(VerinRtHeader* h, VerinVal* slot);
+void verin_tbuf_add_i32(VerinRtHeader* h, VerinVal tv, int32_t idx, int32_t op, VerinVal val);
+VerinVal verin_tbuf_push(VerinRtHeader* h, VerinVal tv, VerinVal val);
+VerinVal verin_tbuf_push_byte(VerinRtHeader* h, VerinVal tv, int32_t b);
+VerinVal verin_tbuf_push_endian(VerinRtHeader* h, VerinVal tv, int32_t mode, double val);
+VerinVal verin_tbuf_pop(VerinRtHeader* h, VerinVal tv);
+void verin_tbuf_swap(VerinVal tv, int32_t i, int32_t j);
+void verin_tbuf_fill(VerinRtHeader* h, VerinVal tv, VerinVal val);
+VerinVal verin_tbuf_extend(VerinRtHeader* h, VerinVal tv, VerinVal src);
+VerinVal verin_tbuf_consume(VerinRtHeader* h, VerinVal tv, int32_t n);
+VerinVal verin_tbuf_slice(VerinRtHeader* h, VerinVal tv, int32_t lo, int32_t hi);
+double verin_bytes_read_endian(VerinVal tv, int32_t mode, int32_t off);
+VerinVal verin_tbuf_to_str(VerinRtHeader* h, VerinVal tv);
 
 /* Forward Scanner `Cursor(input)` */
-SsVal ss_cursor_new(SsRtHeader* h, SsVal input);
-int32_t ss_cursor_remaining(SsVal cv);
-int32_t ss_cursor_pos(SsVal cv);
-int32_t ss_cursor_len(SsVal cv);
-int32_t ss_cursor_eof(SsVal cv);
-int32_t ss_cursor_peek_byte(SsVal cv);
-int32_t ss_cursor_next_byte(SsVal cv);
-int32_t ss_cursor_skip_ws(SsVal cv);
-int32_t ss_cursor_skip_until(SsVal cv, int32_t b);
-int32_t ss_cursor_eat(SsVal cv, SsVal pat);
-SsVal ss_cursor_take_until(SsRtHeader* h, SsVal cv, int32_t b);
-SsVal ss_cursor_slice(SsRtHeader* h, SsVal cv, int32_t lo, int32_t hi);
+VerinVal verin_cursor_new(VerinRtHeader* h, VerinVal input);
+int32_t verin_cursor_remaining(VerinVal cv);
+int32_t verin_cursor_pos(VerinVal cv);
+int32_t verin_cursor_len(VerinVal cv);
+int32_t verin_cursor_eof(VerinVal cv);
+int32_t verin_cursor_peek_byte(VerinVal cv);
+int32_t verin_cursor_next_byte(VerinVal cv);
+int32_t verin_cursor_skip_ws(VerinVal cv);
+int32_t verin_cursor_skip_until(VerinVal cv, int32_t b);
+int32_t verin_cursor_eat(VerinVal cv, VerinVal pat);
+VerinVal verin_cursor_take_until(VerinRtHeader* h, VerinVal cv, int32_t b);
+VerinVal verin_cursor_slice(VerinRtHeader* h, VerinVal cv, int32_t lo, int32_t hi);
 
 /* Polymorphic operators & builtins */
-int32_t ss_val_len(SsVal v);
-int32_t ss_val_eq_i32(SsVal a, SsVal b);
-int32_t ss_val_has(SsRtHeader* h, SsVal obj, SsVal key);
-SsVal ss_bin_op(SsRtHeader* h, int32_t op, SsVal a, SsVal b);
-SsVal ss_un_op(SsRtHeader* h, int32_t op, SsVal a);
-int32_t ss_in_range(SsVal v, double start, double end, int32_t inclusive);
-SsVal ss_range_new(SsRtHeader* h, SsVal start, SsVal end, int32_t inclusive);
+int32_t verin_val_len(VerinVal v);
+int32_t verin_val_eq_i32(VerinVal a, VerinVal b);
+int32_t verin_val_has(VerinRtHeader* h, VerinVal obj, VerinVal key);
+VerinVal verin_bin_op(VerinRtHeader* h, int32_t op, VerinVal a, VerinVal b);
+VerinVal verin_un_op(VerinRtHeader* h, int32_t op, VerinVal a);
+int32_t verin_in_range(VerinVal v, double start, double end, int32_t inclusive);
+VerinVal verin_range_new(VerinRtHeader* h, VerinVal start, VerinVal end, int32_t inclusive);
 
 /* Machine control & zero-alloc emits */
-SsVal ss_event_arg(SsRtHeader* h, uint32_t idx);
-void ss_emit_event(SsRtHeader* h, const char* port, uint32_t port_len, SsVal args_list);
-void ss_emit0(SsRtHeader* h, const char* port, uint32_t port_len);
-void ss_emit1(SsRtHeader* h, const char* port, uint32_t port_len, SsVal a0);
-void ss_emit2(SsRtHeader* h, const char* port, uint32_t port_len, SsVal a0, SsVal a1);
-void ss_emit3(SsRtHeader* h, const char* port, uint32_t port_len, SsVal a0, SsVal a1, SsVal a2);
-void ss_transition(SsRtHeader* h, int32_t target_id, SsVal args_list);
-void ss_finish(SsRtHeader* h, int32_t final_id, SsVal result);
-SsVal ss_math_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal args_list);
-SsVal ss_method_call(SsRtHeader* h, const char* fn, uint32_t fn_len, SsVal target, SsVal args_list);
+VerinVal verin_event_arg(VerinRtHeader* h, uint32_t idx);
+void verin_emit_event(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal args_list);
+void verin_emit0(VerinRtHeader* h, const char* port, uint32_t port_len);
+void verin_emit1(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0);
+void verin_emit2(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0, VerinVal a1);
+void verin_emit3(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0, VerinVal a1, VerinVal a2);
+void verin_transition(VerinRtHeader* h, int32_t target_id, VerinVal args_list);
+void verin_finish(VerinRtHeader* h, int32_t final_id, VerinVal result);
+VerinVal verin_math_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, VerinVal args_list);
+VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, VerinVal target, VerinVal args_list);
 
 /* v0.6 S2 Pure Core & Modern Crypto Direct Entrypoints */
-SsVal ss_map_new(SsRtHeader* h, int32_t cap, int32_t lru_cap);
-void ss_map_cow_durable(SsRtHeader* h, SsVal* slot);
-SsVal ss_bitset_new(SsRtHeader* h, int32_t nbits);
-int32_t ss_bytes_find(SsRtHeader* h, SsVal bv, int32_t needle, int32_t from);
-int32_t ss_bytes_find_last(SsRtHeader* h, SsVal bv, int32_t needle);
-int32_t ss_bytes_find_bytes(SsRtHeader* h, SsVal bv, SsVal subv, int32_t from);
-int32_t ss_bytes_find_any(SsRtHeader* h, SsVal bv, SsVal setv, int32_t from);
-int32_t ss_bytes_count(SsRtHeader* h, SsVal bv, int32_t needle);
-int32_t ss_bytes_eq(SsRtHeader* h, SsVal av, SsVal bv);
-int32_t ss_bytes_cmp(SsRtHeader* h, SsVal av, SsVal bv);
-int32_t ss_bytes_starts(SsRtHeader* h, SsVal bv, SsVal pfxv);
-int32_t ss_bytes_ends(SsRtHeader* h, SsVal bv, SsVal sfxv);
-SsVal ss_bytes_xor(SsRtHeader* h, SsVal bv, SsVal maskv);
-double ss_bytes_crc32(SsRtHeader* h, SsVal bv);
-double ss_bytes_crc32c(SsRtHeader* h, SsVal bv);
-double ss_bytes_xxhash32(SsRtHeader* h, SsVal bv, uint32_t seed);
-int32_t ss_u8_is_digit(int32_t b);
-int32_t ss_u8_is_hex(int32_t b);
-int32_t ss_u8_is_alpha(int32_t b);
-int32_t ss_u8_is_alnum(int32_t b);
-int32_t ss_u8_is_ws(int32_t b);
-int32_t ss_u8_is_ascii(int32_t b);
-SsVal ss_cursor_take_digits(SsRtHeader* h, SsVal cv);
-SsVal ss_cursor_take_ident(SsRtHeader* h, SsVal cv);
-SsVal ss_cursor_take_until_any(SsRtHeader* h, SsVal cv, SsVal setv);
-int32_t ss_cursor_skip_while_in(SsRtHeader* h, SsVal cv, SsVal setv);
-SsVal ss_cursor_read_u64_dec(SsVal cv);
-SsVal ss_cursor_read_u64_hex(SsVal cv);
-SsVal ss_cursor_read_uleb128(SsVal cv);
-SsVal ss_cursor_read_zigzag(SsVal cv);
-SsVal ss_cursor_read_bits(SsVal cv, int32_t nbits);
-SsVal ss_tbuf_push_uleb128(SsRtHeader* h, SsVal tv, double val);
-SsVal ss_tbuf_push_zigzag(SsRtHeader* h, SsVal tv, double val);
-int32_t ss_glob_match(SsRtHeader* h, SsVal patv, SsVal txtv);
-int32_t ss_ip_cidr_has(SsRtHeader* h, SsVal cidrv, SsVal addrv);
-int32_t ss_ip_is_loopback(SsRtHeader* h, SsVal addrv);
-int32_t ss_tbuf_bsearch_val(SsVal tv, double target);
+VerinVal verin_map_new(VerinRtHeader* h, int32_t cap, int32_t lru_cap);
+void verin_map_cow_durable(VerinRtHeader* h, VerinVal* slot);
+VerinVal verin_bitset_new(VerinRtHeader* h, int32_t nbits);
+int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t from);
+int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle);
+int32_t verin_bytes_find_bytes(VerinRtHeader* h, VerinVal bv, VerinVal subv, int32_t from);
+int32_t verin_bytes_find_any(VerinRtHeader* h, VerinVal bv, VerinVal setv, int32_t from);
+int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle);
+int32_t verin_bytes_eq(VerinRtHeader* h, VerinVal av, VerinVal bv);
+int32_t verin_bytes_cmp(VerinRtHeader* h, VerinVal av, VerinVal bv);
+int32_t verin_bytes_starts(VerinRtHeader* h, VerinVal bv, VerinVal pfxv);
+int32_t verin_bytes_ends(VerinRtHeader* h, VerinVal bv, VerinVal sfxv);
+VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv);
+double verin_bytes_crc32(VerinRtHeader* h, VerinVal bv);
+double verin_bytes_crc32c(VerinRtHeader* h, VerinVal bv);
+double verin_bytes_xxhash32(VerinRtHeader* h, VerinVal bv, uint32_t seed);
+int32_t verin_u8_is_digit(int32_t b);
+int32_t verin_u8_is_hex(int32_t b);
+int32_t verin_u8_is_alpha(int32_t b);
+int32_t verin_u8_is_alnum(int32_t b);
+int32_t verin_u8_is_ws(int32_t b);
+int32_t verin_u8_is_ascii(int32_t b);
+VerinVal verin_cursor_take_digits(VerinRtHeader* h, VerinVal cv);
+VerinVal verin_cursor_take_ident(VerinRtHeader* h, VerinVal cv);
+VerinVal verin_cursor_take_until_any(VerinRtHeader* h, VerinVal cv, VerinVal setv);
+int32_t verin_cursor_skip_while_in(VerinRtHeader* h, VerinVal cv, VerinVal setv);
+VerinVal verin_cursor_read_u64_dec(VerinVal cv);
+VerinVal verin_cursor_read_u64_hex(VerinVal cv);
+VerinVal verin_cursor_read_uleb128(VerinVal cv);
+VerinVal verin_cursor_read_zigzag(VerinVal cv);
+VerinVal verin_cursor_read_bits(VerinVal cv, int32_t nbits);
+VerinVal verin_tbuf_push_uleb128(VerinRtHeader* h, VerinVal tv, double val);
+VerinVal verin_tbuf_push_zigzag(VerinRtHeader* h, VerinVal tv, double val);
+int32_t verin_glob_match(VerinRtHeader* h, VerinVal patv, VerinVal txtv);
+int32_t verin_ip_cidr_has(VerinRtHeader* h, VerinVal cidrv, VerinVal addrv);
+int32_t verin_ip_is_loopback(VerinRtHeader* h, VerinVal addrv);
+int32_t verin_tbuf_bsearch_val(VerinVal tv, double target);
 
 /* Formatting / debug */
-void ss_val_print(SsVal v);
+void verin_val_print(VerinVal v);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* STATESCRIPT_RT_H */
+#endif /* VERIN_RT_H */

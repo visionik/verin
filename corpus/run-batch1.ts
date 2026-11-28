@@ -118,38 +118,38 @@ try {
     const wasmFastUs = bench(() => f.live.view("parse", argv, opts), 4_000);
     const nat = compileAndBenchNative("mri", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* toks[] = {"-abc", "--port", "8080", "--host=127.0.0.1", "--no-color", "serve", "--", "--extra"};
-  SsVal argv = ss_list_new(h);
-  for (int i = 0; i < 8; i++) argv = ss_list_push(h, argv, ss_str_lit(h, toks[i], (uint32_t)strlen(toks[i])));
-  argv = ss_promote(h, argv);
-  SsVal opts = ss_rec_new(h);
-  SsVal al = ss_rec_new(h);
-  al = ss_rec_set_lit(h, al, "p", 1, ss_str_lit(h, "port", 4));
-  SsVal def = ss_rec_new(h);
-  def = ss_rec_set_lit(h, def, "env", 3, ss_str_lit(h, "prod", 4));
-  SsVal bl = ss_list_new(h);
-  bl = ss_list_push(h, bl, ss_str_lit(h, "a", 1));
-  bl = ss_list_push(h, bl, ss_str_lit(h, "b", 1));
-  opts = ss_rec_set_lit(h, opts, "alias", 5, al);
-  opts = ss_rec_set_lit(h, opts, "boolean", 7, bl);
-  opts = ss_rec_set_lit(h, opts, "default", 7, def);
-  opts = ss_promote(h, opts);
-  SsVal args[2] = { argv, opts };
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, r0, "port", 4)) == 8080);
-  assert(ss_get_prop_lit(h, r0, "color", 5) == SS_FALSE);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2); }
+  VerinVal argv = verin_list_new(h);
+  for (int i = 0; i < 8; i++) argv = verin_list_push(h, argv, verin_str_lit(h, toks[i], (uint32_t)strlen(toks[i])));
+  argv = verin_promote(h, argv);
+  VerinVal opts = verin_rec_new(h);
+  VerinVal al = verin_rec_new(h);
+  al = verin_rec_set_lit(h, al, "p", 1, verin_str_lit(h, "port", 4));
+  VerinVal def = verin_rec_new(h);
+  def = verin_rec_set_lit(h, def, "env", 3, verin_str_lit(h, "prod", 4));
+  VerinVal bl = verin_list_new(h);
+  bl = verin_list_push(h, bl, verin_str_lit(h, "a", 1));
+  bl = verin_list_push(h, bl, verin_str_lit(h, "b", 1));
+  opts = verin_rec_set_lit(h, opts, "alias", 5, al);
+  opts = verin_rec_set_lit(h, opts, "boolean", 7, bl);
+  opts = verin_rec_set_lit(h, opts, "default", 7, def);
+  opts = verin_promote(h, opts);
+  VerinVal args[2] = { argv, opts };
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, r0, "port", 4)) == 8080);
+  assert(verin_get_prop_lit(h, r0, "color", 5) == VERIN_FALSE);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2); }
   const int N = 100000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2)); }
   double dt = now_ns() - t0;
   assert(sink > 0);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -196,24 +196,24 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("decode", qs), 6_000);
     const nat = compileAndBenchNative("qss", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* raw = "foo=bar&num=42&flag=true&tag=a&tag=b&msg=hello%20world";
-  SsVal s = ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
-  SsVal args[1] = { s };
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_DECODE, args, 1);
-  assert(ss_val_len(r0) == 5);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, r0, "num", 3)) == 42);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_DECODE, args, 1); }
+  VerinVal s = verin_promote(h, verin_str_lit(h, raw, (uint32_t)strlen(raw)));
+  VerinVal args[1] = { s };
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_DECODE, args, 1);
+  assert(verin_val_len(r0) == 5);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, r0, "num", 3)) == 42);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_DECODE, args, 1); }
   const int N = 200000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_DECODE, args, 1)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_DECODE, args, 1)); }
   double dt = now_ns() - t0;
   assert(sink == 5 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -270,31 +270,31 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("find", "GET", url), 6_000);
     const nat = compileAndBenchNative("trouter", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal u1[2] = { ss_promote(h, ss_str_lit(h, "/api", 4)), ss_promote(h, ss_str_lit(h, "mw_auth", 7)) };
-  ss_machine_step_fast(m, SS_EVENT_USE, u1, 2);
-  SsVal a1[3] = { ss_promote(h, ss_str_lit(h, "GET", 3)), ss_promote(h, ss_str_lit(h, "/api/users/:id/posts/:postId", 28)), ss_promote(h, ss_str_lit(h, "get_post", 8)) };
-  ss_machine_step_fast(m, SS_EVENT_ADD, a1, 3);
-  SsVal a2[3] = { ss_promote(h, ss_str_lit(h, "POST", 4)), ss_promote(h, ss_str_lit(h, "/api/users", 10)), ss_promote(h, ss_str_lit(h, "create_user", 11)) };
-  ss_machine_step_fast(m, SS_EVENT_ADD, a2, 3);
-  SsVal a3[3] = { ss_promote(h, ss_str_lit(h, "GET", 3)), ss_promote(h, ss_str_lit(h, "/static/*", 9)), ss_promote(h, ss_str_lit(h, "serve_static", 12)) };
-  ss_machine_step_fast(m, SS_EVENT_ADD, a3, 3);
-  SsVal meth = ss_promote(h, ss_str_lit(h, "GET", 3));
-  SsVal path = ss_promote(h, ss_str_lit(h, "/api/users/42/posts/99", 22));
-  SsVal fargs[2] = { meth, path };
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_FIND, fargs, 2);
-  assert(ss_val_len(ss_get_prop_lit(h, r0, "handlers", 8)) == 2);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_FIND, fargs, 2); }
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal u1[2] = { verin_promote(h, verin_str_lit(h, "/api", 4)), verin_promote(h, verin_str_lit(h, "mw_auth", 7)) };
+  verin_machine_step_fast(m, VERIN_EVENT_USE, u1, 2);
+  VerinVal a1[3] = { verin_promote(h, verin_str_lit(h, "GET", 3)), verin_promote(h, verin_str_lit(h, "/api/users/:id/posts/:postId", 28)), verin_promote(h, verin_str_lit(h, "get_post", 8)) };
+  verin_machine_step_fast(m, VERIN_EVENT_ADD, a1, 3);
+  VerinVal a2[3] = { verin_promote(h, verin_str_lit(h, "POST", 4)), verin_promote(h, verin_str_lit(h, "/api/users", 10)), verin_promote(h, verin_str_lit(h, "create_user", 11)) };
+  verin_machine_step_fast(m, VERIN_EVENT_ADD, a2, 3);
+  VerinVal a3[3] = { verin_promote(h, verin_str_lit(h, "GET", 3)), verin_promote(h, verin_str_lit(h, "/static/*", 9)), verin_promote(h, verin_str_lit(h, "serve_static", 12)) };
+  verin_machine_step_fast(m, VERIN_EVENT_ADD, a3, 3);
+  VerinVal meth = verin_promote(h, verin_str_lit(h, "GET", 3));
+  VerinVal path = verin_promote(h, verin_str_lit(h, "/api/users/42/posts/99", 22));
+  VerinVal fargs[2] = { meth, path };
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_FIND, fargs, 2);
+  assert(verin_val_len(verin_get_prop_lit(h, r0, "handlers", 8)) == 2);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_FIND, fargs, 2); }
   const int N = 150000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); SsVal r = ss_machine_eval_view(m, SS_VIEW_FIND, fargs, 2); sink += ss_val_len(ss_get_prop_lit(h, r, "handlers", 8)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); VerinVal r = verin_machine_eval_view(m, VERIN_VIEW_FIND, fargs, 2); sink += verin_val_len(verin_get_prop_lit(h, r, "handlers", 8)); }
   double dt = now_ns() - t0;
   assert(sink == 2 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -344,32 +344,32 @@ int main(void) {
     const wasmFastUs = bench(() => { const m = f.live.view("match_routes", url, stRoutes); f.live.view("exec", url, m); }, 5_000);
     const nat = compileAndBenchNative("matchit", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* pats[] = {"/", "/users/:id", "/users/:id/books/:title?", "/files/:name.json", "/assets/*"};
-  SsVal all = ss_list_new(h);
+  VerinVal all = verin_list_new(h);
   for (int i = 0; i < 5; i++) {
-    SsVal pa[1] = { ss_str_lit(h, pats[i], (uint32_t)strlen(pats[i])) };
-    all = ss_list_push(h, all, ss_machine_eval_view(m, SS_VIEW_PARSE, pa, 1));
+    VerinVal pa[1] = { verin_str_lit(h, pats[i], (uint32_t)strlen(pats[i])) };
+    all = verin_list_push(h, all, verin_machine_eval_view(m, VERIN_VIEW_PARSE, pa, 1));
   }
-  all = ss_promote(h, all);
-  SsVal url = ss_promote(h, ss_str_lit(h, "/users/42/books/dune", 20));
-  SsVal margs[2] = { url, all };
-  SsVal hit = ss_machine_eval_view(m, SS_VIEW_MATCH_ROUTES, margs, 2);
-  assert(ss_val_len(hit) == 4);
-  SsVal eargs[2] = { url, hit };
-  SsVal ex = ss_machine_eval_view(m, SS_VIEW_EXEC, eargs, 2);
-  assert(ss_val_len(ex) == 2);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); SsVal r = ss_machine_eval_view(m, SS_VIEW_MATCH_ROUTES, margs, 2); SsVal ea[2] = { url, r }; ss_machine_eval_view(m, SS_VIEW_EXEC, ea, 2); }
+  all = verin_promote(h, all);
+  VerinVal url = verin_promote(h, verin_str_lit(h, "/users/42/books/dune", 20));
+  VerinVal margs[2] = { url, all };
+  VerinVal hit = verin_machine_eval_view(m, VERIN_VIEW_MATCH_ROUTES, margs, 2);
+  assert(verin_val_len(hit) == 4);
+  VerinVal eargs[2] = { url, hit };
+  VerinVal ex = verin_machine_eval_view(m, VERIN_VIEW_EXEC, eargs, 2);
+  assert(verin_val_len(ex) == 2);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); VerinVal r = verin_machine_eval_view(m, VERIN_VIEW_MATCH_ROUTES, margs, 2); VerinVal ea[2] = { url, r }; verin_machine_eval_view(m, VERIN_VIEW_EXEC, ea, 2); }
   const int N = 150000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); SsVal r = ss_machine_eval_view(m, SS_VIEW_MATCH_ROUTES, margs, 2); SsVal ea[2] = { url, r }; sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_EXEC, ea, 2)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); VerinVal r = verin_machine_eval_view(m, VERIN_VIEW_MATCH_ROUTES, margs, 2); VerinVal ea[2] = { url, r }; sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_EXEC, ea, 2)); }
   double dt = now_ns() - t0;
   assert(sink == 2 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -424,23 +424,23 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("next_utc", expr, 2026, 3, 14, 16, 46, 0), 1_000);
     const nat = compileAndBenchNative("cron-schedule", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal ex = ss_promote(h, ss_str_lit(h, "*/15 9-17 * * mon-fri", 21));
-  SsVal args[7] = { ex, ss_box_f64(2026), ss_box_f64(3), ss_box_f64(14), ss_box_f64(16), ss_box_f64(46), ss_box_f64(0) };
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_NEXT_UTC, args, 7);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, r0, "day", 3)) == 16);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, r0, "hour", 4)) == 9);
-  for (int i = 0; i < 500; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_NEXT_UTC, args, 7); }
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal ex = verin_promote(h, verin_str_lit(h, "*/15 9-17 * * mon-fri", 21));
+  VerinVal args[7] = { ex, verin_box_f64(2026), verin_box_f64(3), verin_box_f64(14), verin_box_f64(16), verin_box_f64(46), verin_box_f64(0) };
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_NEXT_UTC, args, 7);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, r0, "day", 3)) == 16);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, r0, "hour", 4)) == 9);
+  for (int i = 0; i < 500; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_NEXT_UTC, args, 7); }
   const int N = 50000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); SsVal r = ss_machine_eval_view(m, SS_VIEW_NEXT_UTC, args, 7); sink += ss_unbox_i32(ss_get_prop_lit(h, r, "day", 3)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); VerinVal r = verin_machine_eval_view(m, VERIN_VIEW_NEXT_UTC, args, 7); sink += verin_unbox_i32(verin_get_prop_lit(h, r, "day", 3)); }
   double dt = now_ns() - t0;
   assert(sink == 16 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 

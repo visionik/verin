@@ -82,8 +82,8 @@ import {
   pathExt,
   pathJoin,
   pathNorm,
-  SsBitSetObj,
-  SsMapObj,
+  VerinBitSetObj,
+  VerinMapObj,
   toBytes,
   u8IsAlnum,
   u8IsAlpha,
@@ -1512,7 +1512,7 @@ function createRuntime(
     val_len: (valH: number) => {
       const v = deref(valH);
       if (typeof v === "string" || Array.isArray(v) || v instanceof Uint8Array) return v.length;
-      if (v instanceof SsMapObj || v instanceof SsBitSetObj) return v.len;
+      if (v instanceof VerinMapObj || v instanceof VerinBitSetObj) return v.len;
       if (v === null || v === undefined) return 0;
       if (anySecretCreated) assertNotSecret(v);
       if (v instanceof StreamHandle) return v.count();
@@ -1526,7 +1526,7 @@ function createRuntime(
         assertNotSecret(target);
         assertNotSecret(k);
       }
-      if (target instanceof SsMapObj) return target.has(typeof k === "string" ? k : String(k ?? "")) ? 1 : 0;
+      if (target instanceof VerinMapObj) return target.has(typeof k === "string" ? k : String(k ?? "")) ? 1 : 0;
       if (Array.isArray(target)) return target.includes(k) ? 1 : 0;
       if (target && typeof target === "object" && !(target instanceof Uint8Array)) {
         return Object.prototype.hasOwnProperty.call(target, typeof k === "string" ? k : String(k ?? "")) ? 1 : 0;
@@ -1542,7 +1542,7 @@ function createRuntime(
         assertNotSecret(target);
         assertNotSecret(val);
       }
-      if (target instanceof SsMapObj) {
+      if (target instanceof VerinMapObj) {
         target.set(key, val);
         return alloc(target);
       }
@@ -1561,7 +1561,7 @@ function createRuntime(
       const rawKey = deref(keyH);
       const key = typeof rawKey === "string" ? rawKey : String(rawKey ?? "");
       if (anySecretCreated) assertNotSecret(target);
-      if (target instanceof SsMapObj) return alloc(target.del(key));
+      if (target instanceof VerinMapObj) return alloc(target.del(key));
       const copy: Record<string, unknown> =
         target && typeof target === "object" && !Array.isArray(target)
           ? { ...(target as Record<string, unknown>) }
@@ -1702,14 +1702,14 @@ function createRuntime(
       if (obj === null || obj === undefined) return 0;
       if (prop === "len") {
         if (typeof obj === "string" || Array.isArray(obj) || obj instanceof Uint8Array) return alloc(obj.length);
-        if (obj instanceof SsMapObj || obj instanceof SsBitSetObj) return alloc(obj.len);
+        if (obj instanceof VerinMapObj || obj instanceof VerinBitSetObj) return alloc(obj.len);
         if (typeof obj === "object") return alloc(Object.keys(obj).length);
       }
       if (prop === "byteLen") {
         if (typeof obj === "string") return alloc(Buffer.byteLength(obj, "utf8"));
         if (obj instanceof Uint8Array) return alloc(obj.byteLength);
       }
-      if (obj instanceof SsMapObj) return alloc(obj.get(prop));
+      if (obj instanceof VerinMapObj) return alloc(obj.get(prop));
       if (typeof obj === "object" && prop in (obj as Record<string, unknown>)) {
         return alloc((obj as Record<string, unknown>)[prop]);
       }
@@ -1718,7 +1718,7 @@ function createRuntime(
     get_index: (objH: number, idxH: number) => {
       const obj = deref(objH);
       const idx = deref(idxH);
-      if (obj instanceof SsMapObj) return alloc(obj.get(typeof idx === "string" ? idx : String(idx ?? "")));
+      if (obj instanceof VerinMapObj) return alloc(obj.get(typeof idx === "string" ? idx : String(idx ?? "")));
       if (obj instanceof Uint8Array && typeof idx === "number") {
         const i = idx < 0 ? obj.length + idx : idx;
         return alloc(i >= 0 && i < obj.length ? obj[i] : null);
@@ -2284,8 +2284,8 @@ function createRuntime(
     }
 
     if (ns === "map") {
-      if (fn === "new") return new SsMapObj(0);
-      if (fn === "lru") return new SsMapObj(Number(args[0] ?? 64));
+      if (fn === "new") return new VerinMapObj(0);
+      if (fn === "lru") return new VerinMapObj(Number(args[0] ?? 64));
     }
 
     if (ns === "glob") {
@@ -2700,13 +2700,13 @@ function createRuntime(
 
     if (ns === "pipe" || ns === "method" || ns === "builtin") {
       if (ns === "builtin" && fn === "bitset") {
-        return new SsBitSetObj(Number(args[0] ?? 0));
+        return new VerinBitSetObj(Number(args[0] ?? 0));
       }
       const target = args[0];
       if (target && typeof target === "object" && (target as any).__ssGlob && fn === "match") {
         return globMatch(String((target as any).pattern ?? ""), toText(args[1]));
       }
-      if (target instanceof SsMapObj) {
+      if (target instanceof VerinMapObj) {
         if (fn === "get") return target.get(toText(args[1]));
         if (fn === "peek") return target.peek(toText(args[1]));
         if (fn === "set") return target.set(toText(args[1]), args[2]);
@@ -2715,15 +2715,15 @@ function createRuntime(
         if (fn === "evict") return target.evict();
         if (fn === "keys") return target.keys();
       }
-      if (target instanceof SsBitSetObj) {
+      if (target instanceof VerinBitSetObj) {
         if (fn === "set") return target.set(Number(args[1] ?? 0));
         if (fn === "clear") return target.clear(Number(args[1] ?? 0));
         if (fn === "test") return target.test(Number(args[1] ?? 0));
         if (fn === "count") return target.count();
         if (fn === "first.one") return target.firstOne();
         if (fn === "first.zero") return target.firstZero();
-        if (fn === "and" && args[1] instanceof SsBitSetObj) return target.and(args[1]);
-        if (fn === "or" && args[1] instanceof SsBitSetObj) return target.or(args[1]);
+        if (fn === "and" && args[1] instanceof VerinBitSetObj) return target.and(args[1]);
+        if (fn === "or" && args[1] instanceof VerinBitSetObj) return target.or(args[1]);
       }
       if (typeof target === "number" && fn.startsWith("is.")) {
         const b = Math.trunc(target);
@@ -3453,9 +3453,9 @@ function createRuntime(
   const rehydrateS2Dict = (dict: Record<string, unknown>) => {
     for (const k of Object.keys(dict)) {
       const v = dict[k];
-      const m = SsMapObj.fromJSON(v);
+      const m = VerinMapObj.fromJSON(v);
       if (m) { dict[k] = m; continue; }
-      const bs = SsBitSetObj.fromJSON(v);
+      const bs = VerinBitSetObj.fromJSON(v);
       if (bs) dict[k] = bs;
     }
   };

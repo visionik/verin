@@ -67,13 +67,14 @@
           const rows = featuredSlugs.map((s) => bySlug.get(s)).filter(Boolean);
           previewBody.innerHTML = rows.map((l) => {
             const slocPct = Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100);
+            const wasmRatio = l.wasm_fast_us > 0 ? (l.og_us / l.wasm_fast_us) : 0;
             const speedup = l.llvm_us > 0 ? (l.og_us / l.llvm_us) : 0;
             return `<tr>
-              <td><a href="/corpus#${encodeURIComponent(l.slug)}"><strong>${esc(l.slug)}</strong></a><br><span style="color:var(--ink-soft);font-size:0.78rem">${esc(l.upstream_repo)} (${esc(l.license)})</span></td>
+              <td><a href="/corpus#${encodeURIComponent(l.slug)}"><strong>${esc(l.slug)}</strong></a><br><span style="color:var(--ink-soft);font-size:0.78rem">${esc(l.upstream_repo)} (${esc(l.og_lang)} &middot; ${esc(l.license)})</span></td>
               <td><span class="pill">${esc(l.category)}</span></td>
               <td class="num">${l.og_sloc} &rarr; <strong>${l.st_sloc}</strong> <span class="delta-good">(${slocPct}%)</span></td>
               <td class="num">${(l.wasm_bytes / 1024).toFixed(1)} KB</td>
-              <td class="num">${l.native_bytes ? Math.round(l.native_bytes / 1024) + " KB" : "—"}</td>
+              <td class="num ${wasmRatio >= 1 ? "delta-fast" : ""}">${wasmRatio.toFixed(2)}&times;</td>
               <td class="num ${speedup >= 1 ? "delta-fast" : ""}">${speedup.toFixed(2)}&times;</td>
             </tr>`;
           }).join("");

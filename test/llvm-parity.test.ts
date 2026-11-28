@@ -94,45 +94,45 @@ final state done(out)
 
 int main(void) {
   /* Boot in safe mode (fast_mode = 0) so SHA-256 hash-chained journal is active! */
-  SsMachine* m = ss_machine_new(1000000, 0);
-  SsRtHeader* h = (SsRtHeader*)m;
-  ss_machine_start(m);
+  VerinMachine* m = verin_machine_new(1000000, 0);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  verin_machine_start(m);
 
   /* 1. Pipes, JSON decode, SHA-256, timing-safe eq, base64, clock */
-  SsVal pv = ss_machine_eval_view(m, SS_VIEW_PIPES_CHECK, NULL, 0);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, pv, "total", 5)) == 30);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, pv, "evensLen", 8)) == 2);
-  assert(ss_get_prop_lit(h, pv, "has4", 4) == SS_TRUE);
-  assert(ss_get_prop_lit(h, pv, "allPos", 6) == SS_TRUE);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, pv, "firstBig", 8)) == 4);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, pv, "decodedK", 8)) == 42);
-  assert(ss_unbox_i32(ss_get_prop_lit(h, pv, "digestLen", 9)) == 64);
-  assert(ss_get_prop_lit(h, pv, "eqOk", 4) == SS_TRUE);
-  assert(ss_get_prop_lit(h, pv, "nowOk", 5) == SS_TRUE);
+  VerinVal pv = verin_machine_eval_view(m, VERIN_VIEW_PIPES_CHECK, NULL, 0);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, pv, "total", 5)) == 30);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, pv, "evensLen", 8)) == 2);
+  assert(verin_get_prop_lit(h, pv, "has4", 4) == VERIN_TRUE);
+  assert(verin_get_prop_lit(h, pv, "allPos", 6) == VERIN_TRUE);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, pv, "firstBig", 8)) == 4);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, pv, "decodedK", 8)) == 42);
+  assert(verin_unbox_i32(verin_get_prop_lit(h, pv, "digestLen", 9)) == 64);
+  assert(verin_get_prop_lit(h, pv, "eqOk", 4) == VERIN_TRUE);
+  assert(verin_get_prop_lit(h, pv, "nowOk", 5) == VERIN_TRUE);
 
   /* 2. Postpone deposit(25) while locked, then unlock -> FIFO replay deposits 25! */
-  SsVal d25[1] = { ss_box_f64(25.0) };
-  assert(ss_machine_step_fast(m, SS_EVENT_DEPOSIT, d25, 1) == 1);
-  assert(h->state_id == SS_STATE_LOCKED);
-  assert(ss_machine_step_fast(m, SS_EVENT_UNLOCK, NULL, 0) == 1);
-  assert(h->state_id == SS_STATE_OPEN);
+  VerinVal d25[1] = { verin_box_f64(25.0) };
+  assert(verin_machine_step_fast(m, VERIN_EVENT_DEPOSIT, d25, 1) == 1);
+  assert(h->state_id == VERIN_STATE_LOCKED);
+  assert(verin_machine_step_fast(m, VERIN_EVENT_UNLOCK, NULL, 0) == 1);
+  assert(h->state_id == VERIN_STATE_OPEN);
 
   /* 3. transact rollback restores durable balance (125 -> 125) */
-  SsVal d50[1] = { ss_box_f64(50.0) };
-  assert(ss_machine_step_fast(m, SS_EVENT_TX_ROLLBACK_TEST, d50, 1) == 1);
+  VerinVal d50[1] = { verin_box_f64(50.0) };
+  assert(verin_machine_step_fast(m, VERIN_EVENT_TX_ROLLBACK_TEST, d50, 1) == 1);
   /* 4. sandbox discards mutations by default (125 -> 125) */
-  assert(ss_machine_step_fast(m, SS_EVENT_SANDBOX_DISCARD, d50, 1) == 1);
+  assert(verin_machine_step_fast(m, VERIN_EVENT_SANDBOX_DISCARD, d50, 1) == 1);
   /* 5. transact commit persists (+10 -> 135) */
-  SsVal d10[1] = { ss_box_f64(10.0) };
-  assert(ss_machine_step_fast(m, SS_EVENT_TX_COMMIT_TEST, d10, 1) == 1);
+  VerinVal d10[1] = { verin_box_f64(10.0) };
+  assert(verin_machine_step_fast(m, VERIN_EVENT_TX_COMMIT_TEST, d10, 1) == 1);
 
   /* 6. Verify SHA-256 hash-chained journal + JSON snapshot */
-  assert(ss_journal_len(h) >= 1);
-  assert(ss_journal_verify(h) == 1);
-  SsVal snap_v = ss_machine_snapshot_json(m);
-  SsStr* snap = (SsStr*)(uintptr_t)(snap_v & SS_PTR_MASK);
+  assert(verin_journal_len(h) >= 1);
+  assert(verin_journal_verify(h) == 1);
+  VerinVal snap_v = verin_machine_snapshot_json(m);
+  VerinStr* snap = (VerinStr*)(uintptr_t)(snap_v & VERIN_PTR_MASK);
   printf("%.*s\\n", (int)snap->len, snap->ptr);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }
 `;

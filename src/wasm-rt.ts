@@ -14,15 +14,15 @@ import type { ExecutionMode } from "./wasm-emit.ts";
 const RUNTIME_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "runtime");
 const PRECOMPILED_RT_WASM_PATH = join(RUNTIME_DIR, "verin_rt.wasm");
 
-const SS_NULL = 0xfff8000000000000n;
-const SS_FALSE = 0xfff9000000000000n;
-const SS_TRUE = 0xfff9000000000001n;
-const SS_TAG_MASK = 0xffff000000000000n;
-const SS_TAG_STR = 0xfffa000000000000n;
-const SS_TAG_LIST = 0xfffb000000000000n;
-const SS_TAG_REC = 0xfffc000000000000n;
-const SS_TAG_STRUCT = 0xfffd000000000000n;
-const SS_TAG_TBUF = 0xfffe000000000000n;
+const VERIN_NULL = 0xfff8000000000000n;
+const VERIN_FALSE = 0xfff9000000000000n;
+const VERIN_TRUE = 0xfff9000000000001n;
+const VERIN_TAG_MASK = 0xffff000000000000n;
+const VERIN_TAG_STR = 0xfffa000000000000n;
+const VERIN_TAG_LIST = 0xfffb000000000000n;
+const VERIN_TAG_REC = 0xfffc000000000000n;
+const VERIN_TAG_STRUCT = 0xfffd000000000000n;
+const VERIN_TAG_TBUF = 0xfffe000000000000n;
 
 let cachedRtModule: WebAssembly.Module | null = null;
 const f64Scratch = new Float64Array(1);
@@ -99,7 +99,7 @@ export function getPrecompiledRuntimeWasmModule(): WebAssembly.Module {
 /**
  * Compiles a checked StateScript program into a tiny user `.wasm` module (~4-12 KB)
  * that imports `memory` and all `ss_*` runtime functions directly from the precompiled
- * `runtime/statescript_rt.wasm` (WASM-to-WASM direct calls, zero JS crossings inside loops!).
+ * `runtime/verin_rt.wasm` (WASM-to-WASM direct calls, zero JS crossings inside loops!).
  */
 export function buildWasmRtModule(
   checked: CheckedProgram,
@@ -134,13 +134,13 @@ export function buildWasmRtModule(
     views: (checked.program.views ?? []).map((vw, id) => ({
       id,
       name: vw.name,
-      exportName: `ss_view_${sanitizeSym(vw.name)}`,
+      exportName: `verin_view_${sanitizeSym(vw.name)}`,
       paramKinds: vw.params.map((p) => paramKind(p.typeName)),
       retKind: paramKind(vw.typeName),
     })),
     inputs: ir.fields
       .filter((f) => f.scope === "input")
-      .map((f) => ({ name: f.name, setterName: `ss_machine_set_input_${sanitizeSym(f.name)}` })),
+      .map((f) => ({ name: f.name, setterName: `verin_machine_set_input_${sanitizeSym(f.name)}` })),
     mode,
   };
 
@@ -169,8 +169,8 @@ export function buildWasmRtModule(
       { stdio: "pipe" },
     );
 
-    // Place user module .data + 64KB stack starting at 131072 (above statescript_rt.wasm's [0..90KB]).
-    // Dynamic malloc starts at max(262144, module.__heap_base) via ss_wasm_init_heap().
+    // Place user module .data + 64KB stack starting at 131072 (above verin_rt.wasm's [0..90KB]).
+    // Dynamic malloc starts at max(262144, module.__heap_base) via verin_wasm_init_heap().
     execFileSync(
       "wasm-ld",
       [
@@ -295,8 +295,8 @@ export function createWasmRtMachine(
 
   const rtInst = new WebAssembly.Instance(rtMod, {
     env: {
-      ss_host_pow: (x: number, y: number) => Math.pow(x, y),
-      ss_host_fmt_f64: (x: number, ptr: number, cap: number): number => {
+      verin_host_pow: (x: number, y: number) => Math.pow(x, y),
+      verin_host_fmt_f64: (x: number, ptr: number, cap: number): number => {
         const s = Number.isFinite(x) ? Number(x.toPrecision(15)).toString() : String(x);
         const bytes = utf8Enc.encode(s);
         const n = Math.min(bytes.length, Math.max(0, cap - 1));
@@ -305,7 +305,7 @@ export function createWasmRtMachine(
         u8[ptr + n] = 0;
         return n;
       },
-      ss_host_regex_test: (sptr: number, slen: number, pptr: number, plen: number): number => {
+      verin_host_regex_test: (sptr: number, slen: number, pptr: number, plen: number): number => {
         const u8 = getU8();
         const pat = utf8Dec.decode(u8.subarray(pptr, pptr + plen));
         let re = reCache.get(pat);
@@ -321,8 +321,8 @@ export function createWasmRtMachine(
         const str = utf8Dec.decode(u8.subarray(sptr, sptr + slen));
         return re.test(str) ? 1 : 0;
       },
-      ss_host_now_ms: () => Date.now(),
-      ss_host_random_bytes: (ptr: number, len: number) => {
+      verin_host_now_ms: () => Date.now(),
+      verin_host_random_bytes: (ptr: number, len: number) => {
         randomFillSync(getU8(), ptr, len);
       },
     },
@@ -339,18 +339,18 @@ export function createWasmRtMachine(
     typeof modExp.__heap_base === "object" && modExp.__heap_base !== null
       ? Number(modExp.__heap_base.value)
       : 262144;
-  rtExp.ss_wasm_init_heap(modHeapBase);
+  rtExp.verin_wasm_init_heap(modHeapBase);
 
   const mode = options.mode ?? meta.mode ?? "fast";
   const fuelLimit = options.fuelLimit ?? 50_000_000;
   const checkInvariants = options.checkInvariants ?? (mode === "safe");
   const recordJournal = options.recordJournal ?? (mode === "safe");
-  // Pass fast_mode=1 so WASM doesn't unreachable-trap on invariants; JS invokes ss_machine_check_invariants and throws InvariantViolationError cleanly!
-  const mPtr: number = modExp.ss_machine_new(fuelLimit, 1);
+  // Pass fast_mode=1 so WASM doesn't unreachable-trap on invariants; JS invokes verin_machine_check_invariants and throws InvariantViolationError cleanly!
+  const mPtr: number = modExp.verin_machine_new(fuelLimit, 1);
 
   // Scratch arg array (8 x u64 = 64 bytes) & 128 KB bump scratch buffer in WASM memory
-  const argBufPtr: number = rtExp.ss_wasm_alloc_bytes(64);
-  let strBufPtr: number = rtExp.ss_wasm_alloc_bytes(131072);
+  const argBufPtr: number = rtExp.verin_wasm_alloc_bytes(64);
+  let strBufPtr: number = rtExp.verin_wasm_alloc_bytes(131072);
   let strBufCap = 131072;
   let strCursor = 0;
 
@@ -358,9 +358,9 @@ export function createWasmRtMachine(
     const aligned = (bytes + 7) & ~7;
     if (strCursor + aligned > strBufCap) {
       if (strCursor === 0) {
-        rtExp.ss_wasm_free_bytes(strBufPtr);
+        rtExp.verin_wasm_free_bytes(strBufPtr);
         strBufCap = Math.max(aligned, strBufCap * 2);
-        strBufPtr = rtExp.ss_wasm_alloc_bytes(strBufCap);
+        strBufPtr = rtExp.verin_wasm_alloc_bytes(strBufCap);
       } else {
         return -1;
       }
@@ -379,16 +379,16 @@ export function createWasmRtMachine(
     return h >>> 0;
   };
 
-  // Zero-WASM-call string writer into bump scratch buffer (returns aligned SsStr* ptr or -1 if full).
+  // Zero-WASM-call string writer into bump scratch buffer (returns aligned VerinStr* ptr or -1 if full).
   const writeStrToScratch = (val: string, computeHash: boolean): number => {
     const n = val.length;
     const maxBytes = n * 3 + 1;
     const need = (24 + maxBytes + 7) & ~7;
     if (strCursor + need > strBufCap) {
       if (strCursor === 0) {
-        rtExp.ss_wasm_free_bytes(strBufPtr);
+        rtExp.verin_wasm_free_bytes(strBufPtr);
         strBufCap = Math.max(need, strBufCap * 2);
-        strBufPtr = rtExp.ss_wasm_alloc_bytes(strBufCap);
+        strBufPtr = rtExp.verin_wasm_alloc_bytes(strBufCap);
       } else {
         return -1;
       }
@@ -427,14 +427,14 @@ export function createWasmRtMachine(
     const bi = base >>> 2;
     u32[bi + 0] = 1;                                                      // rc = 1
     u32[bi + 1] = byteLen;                                                // len
-    u32[bi + 2] = ascii ? 3 : 2;                                          // SS_STR_ARENA | (ascii ? SS_STR_ASCII : 0)
+    u32[bi + 2] = ascii ? 3 : 2;                                          // VERIN_STR_ARENA | (ascii ? VERIN_STR_ASCII : 0)
     u32[bi + 3] = computeHash ? fnv1aBytes(u8, dataPtr, byteLen) : 0;     // hash
     u32[bi + 4] = dataPtr;                                                // ptr
     strCursor = (base - strBufPtr) + ((24 + byteLen + 1 + 7) & ~7);
     return base;
   };
 
-  // Zero-WASM-call, zero-BigInt, zero-JSON SsVal writer directly to 8-byte aligned linear memory offset `off`.
+  // Zero-WASM-call, zero-BigInt, zero-JSON VerinVal writer directly to 8-byte aligned linear memory offset `off`.
   const writeValAt = (val: unknown, off: number): void => {
     syncMemViews();
     const u32 = u32Ref!;
@@ -479,7 +479,7 @@ export function createWasmRtMachine(
         u32b[hi + 0] = 2;        // rc = 2 (immutable view in scratch; CoW on mutation)
         u32b[hi + 1] = len;      // len
         u32b[hi + 2] = len;      // cap
-        u32b[hi + 3] = 2;        // flags = SS_STR_ARENA
+        u32b[hi + 3] = 2;        // flags = VERIN_STR_ARENA
         u32b[hi + 4] = itemsPtr; // items
         const aligned8 = (itemsPtr & 7) === 0;
         const baseF64 = itemsPtr >>> 3;
@@ -529,7 +529,7 @@ export function createWasmRtMachine(
             u32c[hi + 1] = len;        // len
             u32c[hi + 2] = len;        // used
             u32c[hi + 3] = len;        // cap
-            u32c[hi + 4] = 2 | 8;      // SS_STR_ARENA | SS_REC_FLAT
+            u32c[hi + 4] = 2 | 8;      // VERIN_STR_ARENA | VERIN_REC_FLAT
             u32c[hi + 5] = entriesPtr; // entries
             u32c[oi] = hdr;
             u32c[oi + 1] = 0xfffc0000;
@@ -556,39 +556,39 @@ export function createWasmRtMachine(
   const boxViewValFallback = (val: unknown): bigint => {
     if (typeof val === "string") {
       const enc = utf8Enc.encode(val);
-      const p: number = rtExp.ss_wasm_alloc_bytes(enc.length + 1);
+      const p: number = rtExp.verin_wasm_alloc_bytes(enc.length + 1);
       getU8().set(enc, p);
       getU8()[p + enc.length] = 0;
-      const sv = rtExp.ss_wasm_make_str(mPtr, p, enc.length) as bigint;
-      rtExp.ss_wasm_free_bytes(p);
+      const sv = rtExp.verin_wasm_make_str(mPtr, p, enc.length) as bigint;
+      rtExp.verin_wasm_free_bytes(p);
       return sv;
     }
     if (val instanceof Uint8Array) {
-      const tb = rtExp.ss_tbuf_new(mPtr, 0, val.length, val.length > 8 ? val.length : 8, 0, SS_NULL) as bigint;
-      const ptr: number = rtExp.ss_wasm_tbuf_ptr(tb);
+      const tb = rtExp.verin_tbuf_new(mPtr, 0, val.length, val.length > 8 ? val.length : 8, 0, VERIN_NULL) as bigint;
+      const ptr: number = rtExp.verin_wasm_tbuf_ptr(tb);
       getU8().set(val, ptr);
       return tb;
     }
     const json = JSON.stringify(val);
     const enc = utf8Enc.encode(json);
     const base = allocScratch(24 + enc.length + 1);
-    const dataPtr = base >= 0 ? base + 24 : rtExp.ss_wasm_alloc_bytes(enc.length + 1);
+    const dataPtr = base >= 0 ? base + 24 : rtExp.verin_wasm_alloc_bytes(enc.length + 1);
     getU8().set(enc, dataPtr);
     getU8()[dataPtr + enc.length] = 0;
-    const jsStr = rtExp.ss_str_lit(mPtr, dataPtr, enc.length) as bigint;
-    const dec = rtExp.ss_json_decode(mPtr, jsStr) as bigint;
-    if (base < 0) rtExp.ss_wasm_free_bytes(dataPtr);
+    const jsStr = rtExp.verin_str_lit(mPtr, dataPtr, enc.length) as bigint;
+    const dec = rtExp.verin_json_decode(mPtr, jsStr) as bigint;
+    if (base < 0) rtExp.verin_wasm_free_bytes(dataPtr);
     return dec;
   };
 
-  // Fast SsVal boxer returning bigint (for direct ss_view_* calls with i64 params).
+  // Fast VerinVal boxer returning bigint (for direct verin_view_* calls with i64 params).
   const boxViewVal = (val: unknown): bigint => {
-    if (val === null || val === undefined) return SS_NULL;
-    if (typeof val === "boolean") return val ? SS_TRUE : SS_FALSE;
+    if (val === null || val === undefined) return VERIN_NULL;
+    if (typeof val === "boolean") return val ? VERIN_TRUE : VERIN_FALSE;
     if (typeof val === "number") return boxF64(val);
     if (typeof val === "string") {
       const sPtr = writeStrToScratch(val, false);
-      if (sPtr >= 0) return SS_TAG_STR | BigInt(sPtr);
+      if (sPtr >= 0) return VERIN_TAG_STR | BigInt(sPtr);
       return boxViewValFallback(val);
     }
     if (Array.isArray(val) || (typeof val === "object" && !(val instanceof Uint8Array))) {
@@ -610,8 +610,8 @@ export function createWasmRtMachine(
       return boxViewVal(val);
     }
     const v = boxViewVal(val);
-    if ((v & SS_TAG_MASK) >= SS_TAG_STR) {
-      return rtExp.ss_promote(mPtr, v) as bigint;
+    if ((v & VERIN_TAG_MASK) >= VERIN_TAG_STR) {
+      return rtExp.verin_promote(mPtr, v) as bigint;
     }
     return v;
   };
@@ -622,7 +622,7 @@ export function createWasmRtMachine(
     const si = sPtr >>> 2;
     const flags = u32[si + 2];
     if ((flags & 4) !== 0) {
-      // SS_STR_STATIC (.rodata immutable string): cache by pointer!
+      // VERIN_STR_STATIC (.rodata immutable string): cache by pointer!
       const cached = staticStrCache.get(sPtr);
       if (cached !== undefined) return cached;
       const len = u32[si + 1];
@@ -691,7 +691,7 @@ export function createWasmRtMachine(
       const elemKind = u8[ptr + 16];
       const dataPtr = u32[pi + 5];
       if ((flags & 128) !== 0) {
-        const jv = rtExp.ss_json_encode(mPtr, SS_TAG_TBUF | BigInt(ptr)) as bigint;
+        const jv = rtExp.verin_json_encode(mPtr, VERIN_TAG_TBUF | BigInt(ptr)) as bigint;
         return JSON.parse(readSsStrAt(Number(jv & 0xffffffffn)));
       }
       if (elemKind === 0) return u8.slice(dataPtr, dataPtr + len);
@@ -786,7 +786,7 @@ export function createWasmRtMachine(
     return null;
   };
 
-  // Zero-BigInt SsVal reader directly from linear memory offset `off`.
+  // Zero-BigInt VerinVal reader directly from linear memory offset `off`.
   const unboxAt = (off: number): unknown => {
     const u32 = u32Ref!;
     const oi = off >>> 2;
@@ -802,11 +802,11 @@ export function createWasmRtMachine(
 
   const unboxVal = (raw: bigint): unknown => {
     const v = BigInt.asUintN(64, raw);
-    const tag = v & SS_TAG_MASK;
-    if (tag < SS_NULL) return unboxF64(v);
-    if (v === SS_NULL) return null;
-    if (v === SS_FALSE) return false;
-    if (v === SS_TRUE) return true;
+    const tag = v & VERIN_TAG_MASK;
+    if (tag < VERIN_NULL) return unboxF64(v);
+    if (v === VERIN_NULL) return null;
+    if (v === VERIN_FALSE) return false;
+    if (v === VERIN_TRUE) return true;
     return unboxPtr(Number(tag >> 48n), Number(v & 0xffffffffn));
   };
 
@@ -817,7 +817,7 @@ export function createWasmRtMachine(
       modExp[inp.setterName](mPtr, boxStepVal(inputs[inp.name]));
     }
   }
-  modExp.ss_machine_start(mPtr);
+  modExp.verin_machine_start(mPtr);
 
   const eventIds: Record<string, number> = {};
   for (const e of meta.events) eventIds[e.name] = e.id;
@@ -845,7 +845,7 @@ export function createWasmRtMachine(
         } else {
           strCursor = 0;
           const bv = boxStepVal(val);
-          rtExp.ss_store_durable(mPtr, mPtr + f.offset, bv);
+          rtExp.verin_store_durable(mPtr, mPtr + f.offset, bv);
         }
       }
     }
@@ -857,21 +857,21 @@ export function createWasmRtMachine(
     syncMemViews();
     const u32 = u32Ref!;
     if (u32[mIdx + 22] !== 0) {
-      rtExp.ss_rt_reset_step(mPtr);
+      rtExp.verin_rt_reset_step(mPtr);
       return;
     }
     const headPtr = u32[mIdx + 16];
     const hi = headPtr >>> 2;
     if (u32[hi] !== 0) {
-      rtExp.ss_rt_reset_step(mPtr);
+      rtExp.verin_rt_reset_step(mPtr);
       return;
     }
     u32[hi + 2] = 0;              // head->used = 0
     i32Ref![mIdx + 1] = fuelLimit;// fuel_remaining = fuel_limit
     i32Ref![mIdx + 3] = -1;       // pending_target_id = -1
-    u32[mIdx + 8] = 0;            // subject = SS_NULL
+    u32[mIdx + 8] = 0;            // subject = VERIN_NULL
     u32[mIdx + 9] = 0xfff80000;
-    u32[mIdx + 14] = 0;           // pending_args = SS_NULL
+    u32[mIdx + 14] = 0;           // pending_args = VERIN_NULL
     u32[mIdx + 15] = 0xfff80000;
     u32[mIdx + 19] = 0;           // emits.len = 0
   };
@@ -893,9 +893,9 @@ export function createWasmRtMachine(
     return n;
   };
 
-  const stepFn = mode === "raw" && typeof modExp.ss_machine_step_raw === "function"
-    ? modExp.ss_machine_step_raw
-    : modExp.ss_machine_step_fast;
+  const stepFn = mode === "raw" && typeof modExp.verin_machine_step_raw === "function"
+    ? modExp.verin_machine_step_raw
+    : modExp.verin_machine_step_fast;
 
   const makeViewInvoker = (name: string): ((...args: unknown[]) => unknown) => {
     const vm = viewByName.get(name);
@@ -907,11 +907,11 @@ export function createWasmRtMachine(
     const evalGeneric = (...args: unknown[]) => {
       resetStepFast();
       const n = writeArgs(args, false);
-      const res = modExp.ss_machine_eval_view(mPtr, vm.id, n > 0 ? argBufPtr : 0, n) as bigint;
+      const res = modExp.verin_machine_eval_view(mPtr, vm.id, n > 0 ? argBufPtr : 0, n) as bigint;
       return unboxVal(res);
     };
 
-    // Fast path: direct typed `ss_view_<name>` when caller passes exact arity and no scalar-struct out-param
+    // Fast path: direct typed `verin_view_<name>` when caller passes exact arity and no scalar-struct out-param
     if (typeof directFn === "function" && directFn.length === pKinds.length + 1) {
       const convOut = (r: any): unknown =>
         rKind === "f64" ? Number(r) : rKind === "bool" ? r !== 0 : unboxVal(r as bigint);
@@ -1013,7 +1013,7 @@ export function createWasmRtMachine(
 
   const getOutput = (): unknown => {
     const raw = getDV().getBigUint64(mPtr + 24, true);
-    if (raw === SS_NULL) return undefined;
+    if (raw === VERIN_NULL) return undefined;
     return unboxVal(raw);
   };
 
@@ -1056,7 +1056,7 @@ export function createWasmRtMachine(
     const n = writeArgs(evArgs, true);
     let ok: boolean;
     try {
-      ok = modExp.ss_machine_step_fast(mPtr, id, n > 0 ? argBufPtr : 0, n) !== 0;
+      ok = modExp.verin_machine_step_fast(mPtr, id, n > 0 ? argBufPtr : 0, n) !== 0;
     } catch (err) {
       if (getDV().getInt32(mPtr + 4, true) < 0) {
         throw new Error(`Fuel budget exceeded (limit=${fuelLimit})`);
@@ -1064,8 +1064,8 @@ export function createWasmRtMachine(
       throw err;
     }
     const fuelUsed = needFuel ? Math.max(0, fuelLimit - getDV().getInt32(mPtr + 4, true)) : 0;
-    if (ok && checkInvariants && typeof modExp.ss_machine_check_invariants === "function") {
-      const invRes: number = modExp.ss_machine_check_invariants(mPtr);
+    if (ok && checkInvariants && typeof modExp.verin_machine_check_invariants === "function") {
+      const invRes: number = modExp.verin_machine_check_invariants(mPtr);
       if (invRes < 0) {
         const idx = -invRes - 1;
         const stName = getStateName();
@@ -1187,9 +1187,9 @@ export function createWasmRtMachine(
     close(): void {
       if (closed) return;
       closed = true;
-      modExp.ss_machine_free(mPtr);
-      rtExp.ss_wasm_free_bytes(argBufPtr);
-      rtExp.ss_wasm_free_bytes(strBufPtr);
+      modExp.verin_machine_free(mPtr);
+      rtExp.verin_wasm_free_bytes(argBufPtr);
+      rtExp.verin_wasm_free_bytes(strBufPtr);
     },
   };
 }

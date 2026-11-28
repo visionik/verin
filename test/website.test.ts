@@ -65,13 +65,19 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
 
   const corpus = JSON.parse(readFileSync(resolve(DIST_DIR, "corpus-data.json"), "utf8"));
   assert.ok(corpus.libraries.length >= 208, `expected >= 208 corpus libraries, got ${corpus.libraries.length}`);
+  assert.ok(Number(corpus.summary.medWasmRatio) > 0, "expected WASM vs OG median ratio in corpus summary");
+  assert.ok(typeof corpus.summary.beatOgWasm === "number", "expected beatOgWasm count in corpus summary");
   for (const slug of ["gobreaker", "ws-frame", "redis-server", "trie-autocomplete"]) {
     const bundlePath = resolve(DIST_DIR, "corpus-src", `${slug}.json`);
     assert.ok(existsSync(bundlePath), `missing corpus side-by-side bundle: ${slug}.json`);
     const b = JSON.parse(readFileSync(bundlePath, "utf8"));
-    assert.ok(b.st?.code?.length > 100, `expected .st source for ${slug}`);
+    assert.ok(b.verin?.code?.length > 100, `expected .verin source for ${slug}`);
     assert.ok(b.og?.files?.length > 0 && b.og.files[0].code.length > 50, `expected OG/reference source for ${slug}`);
+    assert.ok(typeof b.wasm_fast_us === "number" && b.wasm_fast_us > 0, `expected wasm_fast_us for ${slug}`);
   }
+  const corpusHtml = readFileSync(resolve(DIST_DIR, "corpus.html"), "utf8");
+  assert.match(corpusHtml, /WASM vs OG/, "expected fair WASM vs OG column on /corpus");
+  assert.match(corpusHtml, /LLVM vs OG/, "expected LLVM vs OG column on /corpus");
   const docs = JSON.parse(readFileSync(resolve(DIST_DIR, "docs-data.json"), "utf8"));
   assert.ok(docs.docs.length >= 10, `expected >= 10 compiled docs, got ${docs.docs.length}`);
   const introDoc = docs.docs.find((d: any) => d.id === "intro");

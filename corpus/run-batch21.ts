@@ -111,23 +111,23 @@ try {
     const wasmFastUs = bench(() => f.live.view("parse", hdr, 2000), 3_000);
     const nat = compileAndBenchNative("link-header", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* raw = ${JSON.stringify(hdr)};
-  SsVal hv = ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
-  SsVal args[2] = { hv, ss_box_f64(2000.0) };
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2);
-  assert(ss_val_len(r0) == 2);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2); }
+  VerinVal hv = verin_promote(h, verin_str_lit(h, raw, (uint32_t)strlen(raw)));
+  VerinVal args[2] = { hv, verin_box_f64(2000.0) };
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2);
+  assert(verin_val_len(r0) == 2);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2); }
   const int N = 100000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2)); }
   double dt = now_ns() - t0;
   assert(sink == 2 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -174,25 +174,25 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("unsign", ogSigned, secret), 2_000);
     const nat = compileAndBenchNative("cookie-signature", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* sg = ${JSON.stringify(ogSigned)};
   const char* sc = ${JSON.stringify(secret)};
-  SsVal args[2] = {
-    ss_promote(h, ss_str_lit(h, sg, (uint32_t)strlen(sg))),
-    ss_promote(h, ss_str_lit(h, sc, (uint32_t)strlen(sc)))
+  VerinVal args[2] = {
+    verin_promote(h, verin_str_lit(h, sg, (uint32_t)strlen(sg))),
+    verin_promote(h, verin_str_lit(h, sc, (uint32_t)strlen(sc)))
   };
-  assert(ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_UNSIGN, args, 2), "valid", 5) == SS_TRUE);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_UNSIGN, args, 2); }
+  assert(verin_get_prop_lit(h, verin_machine_eval_view(m, VERIN_VIEW_UNSIGN, args, 2), "valid", 5) == VERIN_TRUE);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_UNSIGN, args, 2); }
   const int N = 120000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += (ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_UNSIGN, args, 2), "valid", 5) == SS_TRUE); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += (verin_get_prop_lit(h, verin_machine_eval_view(m, VERIN_VIEW_UNSIGN, args, 2), "valid", 5) == VERIN_TRUE); }
   double dt = now_ns() - t0;
   assert(sink == N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -236,23 +236,23 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("parse", sample, "ms"), 5_000);
     const nat = compileAndBenchNative("parse-duration", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal args[2] = {
-    ss_promote(h, ss_str_lit(h, "1h 20m 30s 500ms", 16)),
-    ss_promote(h, ss_str_lit(h, "ms", 2))
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal args[2] = {
+    verin_promote(h, verin_str_lit(h, "1h 20m 30s 500ms", 16)),
+    verin_promote(h, verin_str_lit(h, "ms", 2))
   };
-  assert(ss_unbox_f64(ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2)) == 4830500.0);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2); }
+  assert(verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2)) == 4830500.0);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2); }
   const int N = 200000;
   double t0 = now_ns();
   double sink = 0.0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_unbox_f64(ss_machine_eval_view(m, SS_VIEW_PARSE, args, 2)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_PARSE, args, 2)); }
   double dt = now_ns() - t0;
   assert(sink > 0.0);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -301,21 +301,21 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("decode", sample), 4_000);
     const nat = compileAndBenchNative("bencode-codec", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* raw = ${JSON.stringify(sample)};
-  SsVal sv = ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
-  assert(ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_DECODE, &sv, 1), "ok", 2) == SS_TRUE);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_DECODE, &sv, 1); }
+  VerinVal sv = verin_promote(h, verin_str_lit(h, raw, (uint32_t)strlen(raw)));
+  assert(verin_get_prop_lit(h, verin_machine_eval_view(m, VERIN_VIEW_DECODE, &sv, 1), "ok", 2) == VERIN_TRUE);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_DECODE, &sv, 1); }
   const int N = 150000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += (ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_DECODE, &sv, 1), "ok", 2) == SS_TRUE); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += (verin_get_prop_lit(h, verin_machine_eval_view(m, VERIN_VIEW_DECODE, &sv, 1), "ok", 2) == VERIN_TRUE); }
   double dt = now_ns() - t0;
   assert(sink == N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -367,21 +367,21 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("decode_all", wire), 5_000);
     const nat = compileAndBenchNative("netstring-codec", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* raw = ${JSON.stringify(wire)};
-  SsVal sv = ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
-  assert(ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_DECODE_ALL, &sv, 1), "ok", 2) == SS_TRUE);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_DECODE_ALL, &sv, 1); }
+  VerinVal sv = verin_promote(h, verin_str_lit(h, raw, (uint32_t)strlen(raw)));
+  assert(verin_get_prop_lit(h, verin_machine_eval_view(m, VERIN_VIEW_DECODE_ALL, &sv, 1), "ok", 2) == VERIN_TRUE);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_DECODE_ALL, &sv, 1); }
   const int N = 200000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += (ss_get_prop_lit(h, ss_machine_eval_view(m, SS_VIEW_DECODE_ALL, &sv, 1), "ok", 2) == SS_TRUE); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += (verin_get_prop_lit(h, verin_machine_eval_view(m, VERIN_VIEW_DECODE_ALL, &sv, 1), "ok", 2) == VERIN_TRUE); }
   double dt = now_ns() - t0;
   assert(sink == N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 

@@ -230,13 +230,13 @@ export function generateNativeBindings(
     const inputSetters = inputs
       .map(
         (inp) =>
-          `        if ${JSON.stringify(inp.name)} in inputs:\n            self._lib.ss_machine_set_input_${sanitizeCIdent(inp.name)}(self._m, self._box(inputs[${JSON.stringify(inp.name)}]))`,
+          `        if ${JSON.stringify(inp.name)} in inputs:\n            self._lib.verin_machine_set_input_${sanitizeCIdent(inp.name)}(self._m, self._box(inputs[${JSON.stringify(inp.name)}]))`,
       )
       .join("\n");
     const inputArgtypes = inputs
       .map(
         (inp) =>
-          `        self._lib.ss_machine_set_input_${sanitizeCIdent(inp.name)}.argtypes = [ctypes.c_void_p, ctypes.c_uint64]`,
+          `        self._lib.verin_machine_set_input_${sanitizeCIdent(inp.name)}.argtypes = [ctypes.c_void_p, ctypes.c_uint64]`,
       )
       .join("\n");
 
@@ -246,9 +246,9 @@ import json
 import struct
 from pathlib import Path
 
-SS_NULL = 0xFFF8000000000000
-SS_FALSE = 0xFFF9000000000000
-SS_TRUE = 0xFFF9000000000001
+VERIN_NULL = 0xFFF8000000000000
+VERIN_FALSE = 0xFFF9000000000000
+VERIN_TRUE = 0xFFF9000000000001
 
 
 class ${name}Machine:
@@ -260,48 +260,48 @@ ${viewConsts ? "\n" + viewConsts : ""}
 
     def __init__(self, inputs=None, lib_path=${JSON.stringify(libPath)}, fuel_limit=1_000_000, fast_mode=True):
         self._lib = ctypes.CDLL(str(Path(lib_path)))
-        self._lib.ss_machine_new.argtypes = [ctypes.c_int32, ctypes.c_uint8]
-        self._lib.ss_machine_new.restype = ctypes.c_void_p
-        self._lib.ss_machine_start.argtypes = [ctypes.c_void_p]
-        self._lib.ss_machine_free.argtypes = [ctypes.c_void_p]
-        self._lib.ss_machine_step_fast.argtypes = [
+        self._lib.verin_machine_new.argtypes = [ctypes.c_int32, ctypes.c_uint8]
+        self._lib.verin_machine_new.restype = ctypes.c_void_p
+        self._lib.verin_machine_start.argtypes = [ctypes.c_void_p]
+        self._lib.verin_machine_free.argtypes = [ctypes.c_void_p]
+        self._lib.verin_machine_step_fast.argtypes = [
             ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_uint64), ctypes.c_int32
         ]
-        self._lib.ss_machine_step_fast.restype = ctypes.c_int32
-        self._lib.ss_machine_eval_view.argtypes = [
+        self._lib.verin_machine_step_fast.restype = ctypes.c_int32
+        self._lib.verin_machine_eval_view.argtypes = [
             ctypes.c_void_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_uint64), ctypes.c_int32
         ]
-        self._lib.ss_machine_eval_view.restype = ctypes.c_uint64
-        self._lib.ss_rt_reset_step.argtypes = [ctypes.c_void_p]
-        self._lib.ss_str_lit.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
-        self._lib.ss_str_lit.restype = ctypes.c_uint64
-        self._lib.ss_box_f64.argtypes = [ctypes.c_double]
-        self._lib.ss_box_f64.restype = ctypes.c_uint64
-        self._lib.ss_json_encode.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-        self._lib.ss_json_encode.restype = ctypes.c_uint64
+        self._lib.verin_machine_eval_view.restype = ctypes.c_uint64
+        self._lib.verin_rt_reset_step.argtypes = [ctypes.c_void_p]
+        self._lib.verin_str_lit.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        self._lib.verin_str_lit.restype = ctypes.c_uint64
+        self._lib.verin_box_f64.argtypes = [ctypes.c_double]
+        self._lib.verin_box_f64.restype = ctypes.c_uint64
+        self._lib.verin_json_encode.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+        self._lib.verin_json_encode.restype = ctypes.c_uint64
 ${inputArgtypes}
 
-        self._m = self._lib.ss_machine_new(fuel_limit, 1 if fast_mode else 0)
+        self._m = self._lib.verin_machine_new(fuel_limit, 1 if fast_mode else 0)
         self._closed = False
         if inputs:
 ${inputSetters || "            pass"}
-        self._lib.ss_machine_start(self._m)
+        self._lib.verin_machine_start(self._m)
 
     def _box(self, val):
         if val is None:
-            return SS_NULL
+            return VERIN_NULL
         if isinstance(val, bool):
-            return SS_TRUE if val else SS_FALSE
+            return VERIN_TRUE if val else VERIN_FALSE
         if isinstance(val, (int, float)):
-            return self._lib.ss_box_f64(float(val))
+            return self._lib.verin_box_f64(float(val))
         if isinstance(val, str):
             b = val.encode("utf-8")
-            return self._lib.ss_str_lit(self._m, b, len(b))
+            return self._lib.verin_str_lit(self._m, b, len(b))
         raise TypeError(f"Unsupported argument type: {type(val)}")
 
     def _decode(self, val):
-        jval = self._lib.ss_json_encode(self._m, val)
-        # SsStr layout: { uint32 rc, uint32 len, uint32 flags, uint32 hash, const char* ptr }
+        jval = self._lib.verin_json_encode(self._m, val)
+        # VerinStr layout: { uint32 rc, uint32 len, uint32 flags, uint32 hash, const char* ptr }
         ptr = jval & 0x0000FFFFFFFFFFFF
         raw_len = ctypes.c_uint32.from_address(ptr + 4).value
         str_ptr = ctypes.c_void_p.from_address(ptr + 16).value
@@ -319,23 +319,23 @@ ${inputSetters || "            pass"}
     def step(self, event_id, *args):
         n = len(args)
         if n == 0:
-            return self._lib.ss_machine_step_fast(self._m, event_id, None, 0) == 1
+            return self._lib.verin_machine_step_fast(self._m, event_id, None, 0) == 1
         arr = (ctypes.c_uint64 * n)(*(self._box(a) for a in args))
-        return self._lib.ss_machine_step_fast(self._m, event_id, arr, n) == 1
+        return self._lib.verin_machine_step_fast(self._m, event_id, arr, n) == 1
 
     def view(self, view_id, *args):
-        self._lib.ss_rt_reset_step(self._m)
+        self._lib.verin_rt_reset_step(self._m)
         n = len(args)
         if n == 0:
-            val = self._lib.ss_machine_eval_view(self._m, view_id, None, 0)
+            val = self._lib.verin_machine_eval_view(self._m, view_id, None, 0)
         else:
             arr = (ctypes.c_uint64 * n)(*(self._box(a) for a in args))
-            val = self._lib.ss_machine_eval_view(self._m, view_id, arr, n)
+            val = self._lib.verin_machine_eval_view(self._m, view_id, arr, n)
         return self._decode(val)
 
     def close(self):
         if not self._closed and self._m:
-            self._lib.ss_machine_free(self._m)
+            self._lib.verin_machine_free(self._m)
             self._m = None
             self._closed = True
 
@@ -373,7 +373,7 @@ ${vwConsts}
 )
 
 type ${name} struct {
-	m *C.SsMachine
+	m *C.VerinMachine
 }
 
 func New(fuelLimit int32, fastMode bool) *${name} {
@@ -381,29 +381,29 @@ func New(fuelLimit int32, fastMode bool) *${name} {
 	if fastMode {
 		fm = 1
 	}
-	m := C.ss_machine_new(C.int32_t(fuelLimit), fm)
-	C.ss_machine_start(m)
+	m := C.verin_machine_new(C.int32_t(fuelLimit), fm)
+	C.verin_machine_start(m)
 	return &${name}{m: m}
 }
 
-func (x *${name}) StepFast(eventID int32, args ...C.SsVal) bool {
+func (x *${name}) StepFast(eventID int32, args ...C.VerinVal) bool {
 	if len(args) == 0 {
-		return C.ss_machine_step_fast(x.m, C.int32_t(eventID), nil, 0) != 0
+		return C.verin_machine_step_fast(x.m, C.int32_t(eventID), nil, 0) != 0
 	}
-	return C.ss_machine_step_fast(x.m, C.int32_t(eventID), (*C.SsVal)(unsafe.Pointer(&args[0])), C.int32_t(len(args))) != 0
+	return C.verin_machine_step_fast(x.m, C.int32_t(eventID), (*C.VerinVal)(unsafe.Pointer(&args[0])), C.int32_t(len(args))) != 0
 }
 
-func (x *${name}) EvalView(viewID int32, args ...C.SsVal) C.SsVal {
-	C.ss_rt_reset_step((*C.SsRtHeader)(unsafe.Pointer(x.m)))
+func (x *${name}) EvalView(viewID int32, args ...C.VerinVal) C.VerinVal {
+	C.verin_rt_reset_step((*C.VerinRtHeader)(unsafe.Pointer(x.m)))
 	if len(args) == 0 {
-		return C.ss_machine_eval_view(x.m, C.int32_t(viewID), nil, 0)
+		return C.verin_machine_eval_view(x.m, C.int32_t(viewID), nil, 0)
 	}
-	return C.ss_machine_eval_view(x.m, C.int32_t(viewID), (*C.SsVal)(unsafe.Pointer(&args[0])), C.int32_t(len(args)))
+	return C.verin_machine_eval_view(x.m, C.int32_t(viewID), (*C.VerinVal)(unsafe.Pointer(&args[0])), C.int32_t(len(args)))
 }
 
 func (x *${name}) Close() {
 	if x.m != nil {
-		C.ss_machine_free(x.m)
+		C.verin_machine_free(x.m)
 		x.m = nil
 	}
 }
@@ -421,23 +421,23 @@ func (x *${name}) Close() {
     return `// Auto-generated by \`verin bindgen --target native --lang rust\`
 use core::ffi::c_void;
 
-pub type SsVal = u64;
-pub const SS_NULL: SsVal = 0xFFF8_0000_0000_0000;
-pub const SS_FALSE: SsVal = 0xFFF9_0000_0000_0000;
-pub const SS_TRUE: SsVal = 0xFFF9_0000_0000_0001;
+pub type VerinVal = u64;
+pub const VERIN_NULL: VerinVal = 0xFFF8_0000_0000_0000;
+pub const VERIN_FALSE: VerinVal = 0xFFF9_0000_0000_0000;
+pub const VERIN_TRUE: VerinVal = 0xFFF9_0000_0000_0001;
 
 ${evConsts}
 ${vwConsts}
 
 extern "C" {
-    fn ss_machine_new(fuel_limit: i32, fast_mode: u8) -> *mut c_void;
-    fn ss_machine_start(m: *mut c_void);
-    fn ss_machine_step_fast(m: *mut c_void, event_id: i32, args: *const SsVal, argc: i32) -> i32;
-    fn ss_machine_eval_view(m: *mut c_void, view_id: i32, args: *const SsVal, argc: i32) -> SsVal;
-    fn ss_rt_reset_step(m: *mut c_void);
-    fn ss_machine_free(m: *mut c_void);
-    fn ss_box_f64(d: f64) -> SsVal;
-    fn ss_unbox_f64(v: SsVal) -> f64;
+    fn verin_machine_new(fuel_limit: i32, fast_mode: u8) -> *mut c_void;
+    fn verin_machine_start(m: *mut c_void);
+    fn verin_machine_step_fast(m: *mut c_void, event_id: i32, args: *const VerinVal, argc: i32) -> i32;
+    fn verin_machine_eval_view(m: *mut c_void, view_id: i32, args: *const VerinVal, argc: i32) -> VerinVal;
+    fn verin_rt_reset_step(m: *mut c_void);
+    fn verin_machine_free(m: *mut c_void);
+    fn verin_box_f64(d: f64) -> VerinVal;
+    fn verin_unbox_f64(v: VerinVal) -> f64;
 }
 
 pub struct ${name} {
@@ -447,23 +447,23 @@ pub struct ${name} {
 impl ${name} {
     pub fn new(fuel_limit: i32, fast_mode: bool) -> Self {
         unsafe {
-            let ptr = ss_machine_new(fuel_limit, if fast_mode { 1 } else { 0 });
-            ss_machine_start(ptr);
+            let ptr = verin_machine_new(fuel_limit, if fast_mode { 1 } else { 0 });
+            verin_machine_start(ptr);
             Self { ptr }
         }
     }
 
-    pub fn box_f64(d: f64) -> SsVal { unsafe { ss_box_f64(d) } }
-    pub fn unbox_f64(v: SsVal) -> f64 { unsafe { ss_unbox_f64(v) } }
+    pub fn box_f64(d: f64) -> VerinVal { unsafe { verin_box_f64(d) } }
+    pub fn unbox_f64(v: VerinVal) -> f64 { unsafe { verin_unbox_f64(v) } }
 
-    pub fn step_fast(&mut self, event_id: i32, args: &[SsVal]) -> bool {
-        unsafe { ss_machine_step_fast(self.ptr, event_id, args.as_ptr(), args.len() as i32) != 0 }
+    pub fn step_fast(&mut self, event_id: i32, args: &[VerinVal]) -> bool {
+        unsafe { verin_machine_step_fast(self.ptr, event_id, args.as_ptr(), args.len() as i32) != 0 }
     }
 
-    pub fn eval_view(&mut self, view_id: i32, args: &[SsVal]) -> SsVal {
+    pub fn eval_view(&mut self, view_id: i32, args: &[VerinVal]) -> VerinVal {
         unsafe {
-            ss_rt_reset_step(self.ptr);
-            ss_machine_eval_view(self.ptr, view_id, args.as_ptr(), args.len() as i32)
+            verin_rt_reset_step(self.ptr);
+            verin_machine_eval_view(self.ptr, view_id, args.as_ptr(), args.len() as i32)
         }
     }
 }
@@ -471,7 +471,7 @@ impl ${name} {
 impl Drop for ${name} {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            unsafe { ss_machine_free(self.ptr); }
+            unsafe { verin_machine_free(self.ptr); }
             self.ptr = core::ptr::null_mut();
         }
     }
@@ -487,7 +487,7 @@ impl Drop for ${name} {
 
 static void finalize_machine(napi_env env, void* data, void* hint) {
   (void)env; (void)hint;
-  if (data) ss_machine_free((SsMachine*)data);
+  if (data) verin_machine_free((VerinMachine*)data);
 }
 
 static napi_value js_create(napi_env env, napi_callback_info info) {
@@ -498,8 +498,8 @@ static napi_value js_create(napi_env env, napi_callback_info info) {
   bool fast = true;
   if (argc >= 1) napi_get_value_int32(env, argv[0], &fuel);
   if (argc >= 2) napi_get_value_bool(env, argv[1], &fast);
-  SsMachine* m = ss_machine_new(fuel, fast ? 1 : 0);
-  ss_machine_start(m);
+  VerinMachine* m = verin_machine_new(fuel, fast ? 1 : 0);
+  verin_machine_start(m);
   napi_value ext;
   napi_create_external(env, m, finalize_machine, NULL, &ext);
   return ext;
@@ -509,11 +509,11 @@ static napi_value js_step_fast(napi_env env, napi_callback_info info) {
   size_t argc = 10;
   napi_value argv[10];
   napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-  SsMachine* m = NULL;
+  VerinMachine* m = NULL;
   int32_t ev_id = 0;
   napi_get_value_external(env, argv[0], (void**)&m);
   napi_get_value_int32(env, argv[1], &ev_id);
-  SsVal sargs[8];
+  VerinVal sargs[8];
   int32_t n = (int32_t)(argc > 2 ? argc - 2 : 0);
   if (n > 8) n = 8;
   for (int32_t i = 0; i < n; i++) {
@@ -522,23 +522,23 @@ static napi_value js_step_fast(napi_env env, napi_callback_info info) {
     if (vt == napi_number) {
       double d;
       napi_get_value_double(env, argv[i + 2], &d);
-      sargs[i] = ss_box_f64(d);
+      sargs[i] = verin_box_f64(d);
     } else if (vt == napi_boolean) {
       bool b;
       napi_get_value_bool(env, argv[i + 2], &b);
-      sargs[i] = b ? SS_TRUE : SS_FALSE;
+      sargs[i] = b ? VERIN_TRUE : VERIN_FALSE;
     } else if (vt == napi_string) {
       size_t slen = 0;
       napi_get_value_string_utf8(env, argv[i + 2], NULL, 0, &slen);
       char* tmp = (char*)malloc(slen + 1);
       napi_get_value_string_utf8(env, argv[i + 2], tmp, slen + 1, &slen);
-      sargs[i] = ss_str_lit((SsRtHeader*)m, tmp, (uint32_t)slen);
+      sargs[i] = verin_str_lit((VerinRtHeader*)m, tmp, (uint32_t)slen);
       free(tmp);
     } else {
-      sargs[i] = SS_NULL;
+      sargs[i] = VERIN_NULL;
     }
   }
-  int32_t ok = ss_machine_step_fast(m, ev_id, n > 0 ? sargs : NULL, n);
+  int32_t ok = verin_machine_step_fast(m, ev_id, n > 0 ? sargs : NULL, n);
   napi_value res;
   napi_get_boolean(env, ok != 0, &res);
   return res;

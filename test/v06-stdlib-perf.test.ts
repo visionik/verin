@@ -22,15 +22,15 @@ function runNativeViewJson(src: string, viewConst: string, argsC = "", argc = 0)
     const driver = `#include "machine.h"
 #include <stdio.h>
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   ${argsC}
-  SsVal r = ss_machine_eval_view(m, ${viewConst}, ${argc > 0 ? "args" : "NULL"}, ${argc});
-  SsVal j = ss_json_encode(h, r);
-  SsStr* js = (SsStr*)(uintptr_t)(j & SS_PTR_MASK);
+  VerinVal r = verin_machine_eval_view(m, ${viewConst}, ${argc > 0 ? "args" : "NULL"}, ${argc});
+  VerinVal j = verin_json_encode(h, r);
+  VerinStr* js = (VerinStr*)(uintptr_t)(j & VERIN_PTR_MASK);
   fwrite(js->ptr, 1, js->len, stdout);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`;
     buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driver });
@@ -102,7 +102,7 @@ final state done
   const { wasm } = compile(src, { mode: "fast" });
   const live = createLiveMachine(wasm, {}, { mode: "fast" });
   const wasmRes = live.view("run") as Record<string, unknown>;
-  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+  const llvmRes = runNativeViewJson(src, "VERIN_VIEW_RUN") as Record<string, unknown>;
 
   // Official standard test vectors!
   assert.equal(wasmRes.c32, 0xcbf43926);   // IEEE CRC32("123456789")
@@ -194,7 +194,7 @@ final state done
   const { wasm } = compile(src, { mode: "fast" });
   const live = createLiveMachine(wasm, {}, { mode: "fast", allow: ["crypto"] });
   const wasmRes = live.view("run") as Record<string, unknown>;
-  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+  const llvmRes = runNativeViewJson(src, "VERIN_VIEW_RUN") as Record<string, unknown>;
 
   // Official BLAKE3("") vector!
   assert.equal(wasmRes.b3Empty, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262");
@@ -261,7 +261,7 @@ final state done
   const { wasm } = compile(src, { mode: "fast" });
   const live = createLiveMachine(wasm, {}, { mode: "fast" });
   const wasmRes = live.view("run") as Record<string, unknown>;
-  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+  const llvmRes = runNativeViewJson(src, "VERIN_VIEW_RUN") as Record<string, unknown>;
 
   assert.equal(wasmRes.d1, true);
   assert.equal(wasmRes.d0, false);
@@ -365,7 +365,7 @@ state ready {
 
   // bsearch + heap parity (WASM == LLVM)
   const bhWasm = live.view("test_bsearch_heap") as Record<string, unknown>;
-  const bhLlvm = runNativeViewJson(src, "SS_VIEW_TEST_BSEARCH_HEAP") as Record<string, unknown>;
+  const bhLlvm = runNativeViewJson(src, "VERIN_VIEW_TEST_BSEARCH_HEAP") as Record<string, unknown>;
   assert.deepEqual(bhWasm, { hit: 2, miss: -3, p1: 10, p2: 20, p3: 30, rem: 1 });
   assert.deepEqual(bhLlvm, bhWasm);
 
@@ -381,33 +381,33 @@ state ready {
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal pa[2] = { ss_str_lit(h, "a", 1), ss_box_f64(1.0) };
-  SsVal pb[2] = { ss_str_lit(h, "b", 1), ss_box_f64(2.0) };
-  SsVal pc[2] = { ss_str_lit(h, "c", 1), ss_box_f64(3.0) };
-  SsVal ta[1] = { ss_str_lit(h, "a", 1) };
-  ss_machine_step_fast(m, SS_EVENT_PUT, pa, 2);
-  ss_machine_step_fast(m, SS_EVENT_PUT, pb, 2);
-  ss_machine_step_fast(m, SS_EVENT_TOUCH, ta, 1);
-  ss_machine_step_fast(m, SS_EVENT_PUT, pc, 2);
-  assert((int)ss_view_cache_len(m) == 2);
-  SsVal m0[1] = { ss_box_f64(0.0) };
-  SsVal m1[1] = { ss_box_f64(1.0) };
-  SsVal m70[1] = { ss_box_f64(70.0) };
-  ss_machine_step_fast(m, SS_EVENT_MARK, m0, 1);
-  ss_machine_step_fast(m, SS_EVENT_MARK, m1, 1);
-  ss_machine_step_fast(m, SS_EVENT_MARK, m70, 1);
-  assert((int)ss_view_bit_count(m) == 3);
-  assert((int)ss_view_first_one(m) == 0);
-  assert((int)ss_view_first_zero(m) == 2);
-  ss_machine_step_fast(m, SS_EVENT_FAILED_TX, NULL, 0);
-  assert((int)ss_view_bit_count(m) == 3);
-  assert(ss_view_bit_test(m, 100.0) == false);
-  assert((int)ss_view_cache_len(m) == 2);
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal pa[2] = { verin_str_lit(h, "a", 1), verin_box_f64(1.0) };
+  VerinVal pb[2] = { verin_str_lit(h, "b", 1), verin_box_f64(2.0) };
+  VerinVal pc[2] = { verin_str_lit(h, "c", 1), verin_box_f64(3.0) };
+  VerinVal ta[1] = { verin_str_lit(h, "a", 1) };
+  verin_machine_step_fast(m, VERIN_EVENT_PUT, pa, 2);
+  verin_machine_step_fast(m, VERIN_EVENT_PUT, pb, 2);
+  verin_machine_step_fast(m, VERIN_EVENT_TOUCH, ta, 1);
+  verin_machine_step_fast(m, VERIN_EVENT_PUT, pc, 2);
+  assert((int)verin_view_cache_len(m) == 2);
+  VerinVal m0[1] = { verin_box_f64(0.0) };
+  VerinVal m1[1] = { verin_box_f64(1.0) };
+  VerinVal m70[1] = { verin_box_f64(70.0) };
+  verin_machine_step_fast(m, VERIN_EVENT_MARK, m0, 1);
+  verin_machine_step_fast(m, VERIN_EVENT_MARK, m1, 1);
+  verin_machine_step_fast(m, VERIN_EVENT_MARK, m70, 1);
+  assert((int)verin_view_bit_count(m) == 3);
+  assert((int)verin_view_first_one(m) == 0);
+  assert((int)verin_view_first_zero(m) == 2);
+  verin_machine_step_fast(m, VERIN_EVENT_FAILED_TX, NULL, 0);
+  assert((int)verin_view_bit_count(m) == 3);
+  assert(verin_view_bit_test(m, 100.0) == false);
+  assert((int)verin_view_cache_len(m) == 2);
   printf("OK\\n");
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`,
     });
@@ -479,7 +479,7 @@ final state done
   const { wasm } = compile(src, { mode: "fast" });
   const live = createLiveMachine(wasm, {}, { mode: "fast" });
   const wasmRes = live.view("run") as Record<string, unknown>;
-  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+  const llvmRes = runNativeViewJson(src, "VERIN_VIEW_RUN") as Record<string, unknown>;
 
   assert.equal(wasmRes.g1, true);
   assert.equal(wasmRes.g2, true);
@@ -562,7 +562,7 @@ final state done
   const fastWasm = compile(src, { mode: "fast" }).wasm;
   const fastRes = createLiveMachine(fastWasm, {}, { mode: "fast" }).view("run") as Record<string, unknown>;
 
-  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+  const llvmRes = runNativeViewJson(src, "VERIN_VIEW_RUN") as Record<string, unknown>;
 
   assert.equal(safeRes.len, 12);
   assert.equal(safeRes.be24, 0x010203);
@@ -699,7 +699,7 @@ final state done
   const fastWasm = compile(src, { mode: "fast" }).wasm;
   const fastRes = createLiveMachine(fastWasm, {}, { mode: "fast" }).view("run") as Record<string, unknown>;
 
-  const llvmRes = runNativeViewJson(src, "SS_VIEW_RUN") as Record<string, unknown>;
+  const llvmRes = runNativeViewJson(src, "VERIN_VIEW_RUN") as Record<string, unknown>;
 
   assert.equal(safeRes.baseMask, 0x123);
   assert.equal(safeRes.prefLen, 24);

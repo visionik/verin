@@ -72,6 +72,7 @@
       case "sloc_delta": return l.og_sloc > 0 ? (l.st_sloc - l.og_sloc) / l.og_sloc : 0;
       case "wasm_bytes": return l.wasm_bytes;
       case "wasm_fast_us": return l.wasm_fast_us || 9999;
+      case "wasm_speedup": return l.wasm_fast_us > 0 ? l.og_us / l.wasm_fast_us : 0;
       case "llvm_us": return l.llvm_us || 9999;
       case "speedup": return l.llvm_us > 0 ? l.og_us / l.llvm_us : 0;
       default: return l.id;
@@ -113,11 +114,12 @@
     if (countEl) countEl.textContent = `Showing ${filtered.length} of ${libs.length} ported open-source libraries · Click any row to compare source`;
     tbody.innerHTML = filtered.map((l) => {
       const slocPct = l.og_sloc > 0 ? Math.round(((l.st_sloc - l.og_sloc) / l.og_sloc) * 100) : 0;
+      const wasmSpeedup = l.wasm_fast_us > 0 ? l.og_us / l.wasm_fast_us : 0;
       const speedup = l.llvm_us > 0 ? l.og_us / l.llvm_us : 0;
       return `<tr class="corpus-row" data-slug="${esc(l.slug)}" tabindex="0" title="Click to compare Original vs Verin source">
         <td>
           <strong>${esc(l.slug)}</strong>
-          <div style="font-size:0.77rem;color:var(--ink-soft)">${esc(l.upstream_repo)} · ${esc(l.license)}</div>
+          <div style="font-size:0.77rem;color:var(--ink-soft)">${esc(l.upstream_repo)} · ${esc(l.og_lang || "JS")} · ${esc(l.license)}</div>
           ${l.bugs_fixed ? `<div style="font-size:0.75rem;color:var(--ink-muted);margin-top:0.2rem">${esc(l.bugs_fixed)}</div>` : ""}
         </td>
         <td><span class="pill">${esc(l.category)}</span></td>
@@ -125,6 +127,7 @@
         <td class="num">${(l.wasm_bytes / 1024).toFixed(1)} KB</td>
         <td class="num">${l.og_us.toFixed(2)} &micro;s</td>
         <td class="num">${l.wasm_fast_us.toFixed(2)} &micro;s</td>
+        <td class="num ${wasmSpeedup >= 1 ? "delta-fast" : ""}">${wasmSpeedup.toFixed(2)}&times;</td>
         <td class="num">${l.llvm_us.toFixed(3)} &micro;s</td>
         <td class="num ${speedup >= 1 ? "delta-fast" : ""}">${speedup.toFixed(2)}&times;</td>
         <td class="num"><button class="btn btn-sm corpus-compare-btn" type="button" data-slug="${esc(l.slug)}">Compare &#8644;</button></td>
@@ -159,7 +162,9 @@
     if (openSlug !== slug) return;
 
     const slocPct = bundle.og_sloc > 0 ? Math.round(((bundle.st_sloc - bundle.og_sloc) / bundle.og_sloc) * 100) : 0;
+    const wasmSpeedup = bundle.wasm_fast_us > 0 ? bundle.og_us / bundle.wasm_fast_us : 0;
     const speedup = bundle.llvm_us > 0 ? bundle.og_us / bundle.llvm_us : 0;
+    const verinSrc = bundle.verin || bundle.st;
 
     cmTitle.textContent = bundle.slug;
     cmCat.textContent = bundle.category;
@@ -176,7 +181,8 @@
       `<span class="diff-chip">SLOC: <strong>${bundle.og_sloc} &rarr; ${bundle.st_sloc}</strong> (${slocPct > 0 ? "+" : ""}${slocPct}%)</span>` +
       `<span class="diff-chip">Complexity: <strong>${bundle.og_cc} &rarr; ${bundle.st_cc}</strong></span>` +
       `<span class="diff-chip">.wasm: <strong>${(bundle.wasm_bytes / 1024).toFixed(1)} KB</strong></span>` +
-      `<span class="diff-chip">LLVM vs V8: <strong style="color:${speedup >= 1 ? "#34d399" : "#e8edf5"}">${speedup.toFixed(2)}&times;</strong> (${bundle.og_us.toFixed(2)} &micro;s &rarr; ${bundle.llvm_us.toFixed(3)} &micro;s)</span>`;
+      `<span class="diff-chip">WASM vs OG: <strong style="color:${wasmSpeedup >= 1 ? "#34d399" : "#e8edf5"}">${wasmSpeedup.toFixed(2)}&times;</strong> (${bundle.og_us.toFixed(2)} &micro;s &rarr; ${bundle.wasm_fast_us.toFixed(2)} &micro;s${bundle.wasm_safe_us ? `, safe ${bundle.wasm_safe_us.toFixed(2)} &micro;s` : ""})</span>` +
+      `<span class="diff-chip">LLVM vs OG: <strong style="color:${speedup >= 1 ? "#34d399" : "#e8edf5"}">${speedup.toFixed(2)}&times;</strong> (${bundle.og_us.toFixed(2)} &micro;s &rarr; ${bundle.llvm_us.toFixed(3)} &micro;s)</span>`;
 
     const noteParts = [];
     if (bundle.bugs_fixed) noteParts.push(`<strong>Hardening / Fixes:</strong> ${esc(bundle.bugs_fixed)}`);
@@ -189,10 +195,10 @@
     }
 
     // Right pane: Verin (.verin) port
-    curStText = bundle.verin?.code || "";
-    cmStLabel.textContent = `Verin Port · ${bundle.verin?.path || bundle.slug + ".verin"} (${bundle.st_sloc} SLOC)`;
-    cmStGh.href = bundle.verin?.githubUrl || "https://github.com/visionik/verin";
-    cmStCode.innerHTML = renderNumberedCode(bundle.verin?.html || esc(curStText));
+    curStText = verinSrc?.code || "";
+    cmStLabel.textContent = `Verin Port · ${verinSrc?.path || bundle.slug + ".verin"} (${bundle.st_sloc} SLOC)`;
+    cmStGh.href = verinSrc?.githubUrl || "https://github.com/visionik/verin";
+    cmStCode.innerHTML = renderNumberedCode(verinSrc?.html || esc(curStText));
     cmPlayground.href = "/playground#code=" + encodeURIComponent(btoa(unescape(encodeURIComponent(curStText))));
 
     // Left pane: Original / Reference source (with multi-file tabs if >1 file)

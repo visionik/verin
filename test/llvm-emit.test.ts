@@ -72,12 +72,12 @@ test("2. LLVM IR emitter produces well-formed opaque-pointer .ll & C header for 
 
     // Core structural invariants of emitted LLVM IR
     for (const ll of [llSafe, llFast]) {
-      assert.ok(ll.includes("%SsRtHeader = type"), `${name}: missing %SsRtHeader`);
+      assert.ok(ll.includes("%VerinRtHeader = type"), `${name}: missing %VerinRtHeader`);
       assert.ok(ll.includes("%MachineState = type"), `${name}: missing %MachineState`);
-      assert.ok(ll.includes("define ptr @ss_machine_new("), `${name}: missing ss_machine_new`);
-      assert.ok(ll.includes("define i32 @ss_machine_step_fast("), `${name}: missing ss_machine_step_fast`);
-      assert.ok(ll.includes("define i64 @ss_machine_eval_view("), `${name}: missing ss_machine_eval_view`);
-      assert.ok(ll.includes("call void @ss_trap_invariant"), `${name}: missing cold invariant trap`);
+      assert.ok(ll.includes("define ptr @verin_machine_new("), `${name}: missing verin_machine_new`);
+      assert.ok(ll.includes("define i32 @verin_machine_step_fast("), `${name}: missing verin_machine_step_fast`);
+      assert.ok(ll.includes("define i64 @verin_machine_eval_view("), `${name}: missing verin_machine_eval_view`);
+      assert.ok(ll.includes("call void @verin_trap_invariant"), `${name}: missing cold invariant trap`);
       // Verify balanced function braces
       const opens = (ll.match(/^define /gm) ?? []).length;
       const closes = (ll.match(/^}$/gm) ?? []).length;
@@ -85,13 +85,13 @@ test("2. LLVM IR emitter produces well-formed opaque-pointer .ll & C header for 
     }
 
     // Fast mode (loops-only fuel) emits fewer fuel checks than safe mode (full fuel)
-    const safeFuelCalls = (llSafe.match(/@ss_trap_fuel/g) ?? []).length;
-    const fastFuelCalls = (llFast.match(/@ss_trap_fuel/g) ?? []).length;
+    const safeFuelCalls = (llSafe.match(/@verin_trap_fuel/g) ?? []).length;
+    const fastFuelCalls = (llFast.match(/@verin_trap_fuel/g) ?? []).length;
     assert.ok(fastFuelCalls <= safeFuelCalls, `${name}: fast mode should emit <= fuel checks than safe mode`);
 
     // Header exports matching IDs
-    assert.ok(hdr.includes("ss_machine_step_fast"), `${name}: header missing ss_machine_step_fast`);
-    assert.ok(hdr.includes("#define SS_STATE_"), `${name}: header missing state ID defines`);
+    assert.ok(hdr.includes("verin_machine_step_fast"), `${name}: header missing verin_machine_step_fast`);
+    assert.ok(hdr.includes("#define VERIN_STATE_"), `${name}: header missing state ID defines`);
   }
 });
 
@@ -120,9 +120,9 @@ test("3. CLI `statescript compile --target llvm --emit-header` emits .ll and .h 
     const ll = readFileSync(llOut, "utf8");
     const h = readFileSync(hOut, "utf8");
     assert.ok(ll.includes("mode=fast, fuel=loops"));
-    assert.ok(ll.includes("define i32 @ss_machine_step_fast"));
-    assert.ok(h.includes("#define SS_EVENT_ALLOW"));
-    assert.ok(h.includes("#define SS_EVENT_REPORT"));
+    assert.ok(ll.includes("define i32 @verin_machine_step_fast"));
+    assert.ok(h.includes("#define VERIN_EVENT_ALLOW"));
+    assert.ok(h.includes("#define VERIN_EVENT_REPORT"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -147,25 +147,25 @@ test("4. Native Full-LTO LLVM compilation & live execution (runs automatically o
 #include "machine.h"
 
 int main(void) {
-  SsMachine* m = ss_machine_new(1000000, 1);
-  ss_machine_set_input_max_requests(m, ss_box_f64(2.0));
-  ss_machine_set_input_failure_threshold(m, ss_box_f64(3.0));
-  ss_machine_start(m);
+  VerinMachine* m = verin_machine_new(1000000, 1);
+  verin_machine_set_input_max_requests(m, verin_box_f64(2.0));
+  verin_machine_set_input_failure_threshold(m, verin_box_f64(3.0));
+  verin_machine_start(m);
 
-  SsVal counts = ss_machine_eval_view(m, SS_VIEW_COUNTS, NULL, 0);
-  SsVal gen = ss_get_prop_lit((SsRtHeader*)m, counts, "generation", 10);
-  assert(ss_unbox_i32(gen) == 2);
+  VerinVal counts = verin_machine_eval_view(m, VERIN_VIEW_COUNTS, NULL, 0);
+  VerinVal gen = verin_get_prop_lit((VerinRtHeader*)m, counts, "generation", 10);
+  assert(verin_unbox_i32(gen) == 2);
 
   /* failure_threshold = 3 -> > 3 (4th consecutive failure) trips closed -> open! */
   for (int i = 0; i < 4; i++) {
-    assert(ss_machine_step_fast(m, SS_EVENT_ALLOW, NULL, 0) == 1);
-    SsVal rargs[2] = { gen, SS_FALSE };
-    assert(ss_machine_step_fast(m, SS_EVENT_REPORT, rargs, 2) == 1);
+    assert(verin_machine_step_fast(m, VERIN_EVENT_ALLOW, NULL, 0) == 1);
+    VerinVal rargs[2] = { gen, VERIN_FALSE };
+    assert(verin_machine_step_fast(m, VERIN_EVENT_REPORT, rargs, 2) == 1);
   }
-  SsRtHeader* h = (SsRtHeader*)m;
-  assert(h->state_id == SS_STATE_OPEN);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  assert(h->state_id == VERIN_STATE_OPEN);
   printf("OK_NATIVE_GOBREAKER state=%d\\n", h->state_id);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }
 `;
@@ -189,26 +189,26 @@ int main(void) {
 #include "machine.h"
 
 int main(void) {
-  SsMachine* m = ss_machine_new(5000000, 1);
-  ss_machine_set_input_max_size(m, ss_box_f64(4.0));
-  ss_machine_set_input_default_max_age(m, ss_box_f64(0.0));
-  ss_machine_start(m);
-  SsVal keys[8];
+  VerinMachine* m = verin_machine_new(5000000, 1);
+  verin_machine_set_input_max_size(m, verin_box_f64(4.0));
+  verin_machine_set_input_default_max_age(m, verin_box_f64(0.0));
+  verin_machine_start(m);
+  VerinVal keys[8];
   for (int k = 0; k < 8; k++) {
     char b[8];
     int n = snprintf(b, sizeof(b), "k%d", k);
-    keys[k] = ss_promote((SsRtHeader*)m, ss_str_lit((SsRtHeader*)m, b, (uint32_t)n));
+    keys[k] = verin_promote((VerinRtHeader*)m, verin_str_lit((VerinRtHeader*)m, b, (uint32_t)n));
   }
   for (int i = 0; i < 500; i++) {
-    SsVal sargs[4] = { keys[i & 7], ss_box_f64((double)i), ss_box_f64(0.0), ss_box_f64(0.0) };
-    SsVal gargs[2] = { keys[i & 7], ss_box_f64(0.0) };
-    assert(ss_machine_step_fast(m, SS_EVENT_SET, sargs, 4) == 1);
-    assert(ss_machine_step_fast(m, SS_EVENT_GET, gargs, 2) == 1);
+    VerinVal sargs[4] = { keys[i & 7], verin_box_f64((double)i), verin_box_f64(0.0), verin_box_f64(0.0) };
+    VerinVal gargs[2] = { keys[i & 7], verin_box_f64(0.0) };
+    assert(verin_machine_step_fast(m, VERIN_EVENT_SET, sargs, 4) == 1);
+    assert(verin_machine_step_fast(m, VERIN_EVENT_GET, gargs, 2) == 1);
   }
-  SsVal sz = ss_machine_eval_view(m, SS_VIEW_SIZE, NULL, 0);
-  assert(ss_unbox_i32(sz) == 4);
-  printf("OK_NATIVE_LRU size=%d\\n", ss_unbox_i32(sz));
-  ss_machine_free(m);
+  VerinVal sz = verin_machine_eval_view(m, VERIN_VIEW_SIZE, NULL, 0);
+  assert(verin_unbox_i32(sz) == 4);
+  printf("OK_NATIVE_LRU size=%d\\n", verin_unbox_i32(sz));
+  verin_machine_free(m);
   return 0;
 }
 `;
@@ -506,10 +506,10 @@ view calc(n: int): int { return tri(n) }
   // 2. LLVM IR raw mode: zero fuel traps, zero journal calls, elided invariant check
   const ll = emitLlvm(checked, { mode: "raw" });
   assert.ok(ll.includes("mode=raw, fuel=off"), "Expected mode=raw, fuel=off header");
-  assert.ok(!ll.includes("call void @ss_trap_fuel"), "Raw LLVM IR must emit zero ss_trap_fuel calls");
-  assert.ok(!ll.includes("call void @ss_journal_append"), "Raw LLVM IR must emit zero ss_journal_append calls");
-  assert.ok(!ll.includes("call void @ss_trap_invariant"), "Raw LLVM IR must emit zero ss_trap_invariant calls");
-  assert.ok(ll.includes("define i32 @ss_machine_step_raw("), "Expected ss_machine_step_raw export");
+  assert.ok(!ll.includes("call void @verin_trap_fuel"), "Raw LLVM IR must emit zero verin_trap_fuel calls");
+  assert.ok(!ll.includes("call void @verin_journal_append"), "Raw LLVM IR must emit zero verin_journal_append calls");
+  assert.ok(!ll.includes("call void @verin_trap_invariant"), "Raw LLVM IR must emit zero verin_trap_invariant calls");
+  assert.ok(ll.includes("define i32 @verin_machine_step_raw("), "Expected verin_machine_step_raw export");
 
   const tc = detectLlvmToolchain();
   if (!tc.available) {
@@ -526,15 +526,15 @@ view calc(n: int): int { return tri(n) }
 #include "machine.h"
 
 int main(void) {
-  SsMachine* m = ss_machine_new(1, 1); /* fuel_limit=1: would trap if fuel were active */
-  ss_machine_start(m);
-  SsVal a[1] = { ss_box_f64(50.0) };
-  assert(ss_machine_step_raw(m, SS_EVENT_ADD, a, 1) == 1);
-  assert(ss_view_total(m) == 1225.0);
-  assert(ss_view_calc(m, 100.0) == 4950.0);
-  assert(ss_journal_len((SsRtHeader*)m) == 0);
-  printf("OK_RAW %.0f %.0f\\n", ss_view_total(m), ss_view_calc(m, 100.0));
-  ss_machine_free(m);
+  VerinMachine* m = verin_machine_new(1, 1); /* fuel_limit=1: would trap if fuel were active */
+  verin_machine_start(m);
+  VerinVal a[1] = { verin_box_f64(50.0) };
+  assert(verin_machine_step_raw(m, VERIN_EVENT_ADD, a, 1) == 1);
+  assert(verin_view_total(m) == 1225.0);
+  assert(verin_view_calc(m, 100.0) == 4950.0);
+  assert(verin_journal_len((VerinRtHeader*)m) == 0);
+  printf("OK_RAW %.0f %.0f\\n", verin_view_total(m), verin_view_calc(m, 100.0));
+  verin_machine_free(m);
   return 0;
 }
 `;

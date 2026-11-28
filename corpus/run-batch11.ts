@@ -179,24 +179,24 @@ try {
     const wasmFastUs = bench((i) => { f.live.stepFast("push", [i & 31, "x"]); f.live.stepFast("pop", []); }, 6_000);
     const nat = compileAndBenchNative("priority-heap", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal x = ss_promote(h, ss_str_lit(h, "x", 1));
-  for (int i = 0; i < 16; i++) { SsVal a[2] = { ss_box_f64((double)((i * 7) % 19)), x }; ss_machine_step_fast(m, SS_EVENT_PUSH, a, 2); }
-  for (int i = 0; i < 2000; i++) { SsVal a[2] = { ss_box_f64((double)(i & 31)), x }; ss_machine_step_fast(m, SS_EVENT_PUSH, a, 2); ss_machine_step_fast(m, SS_EVENT_POP, NULL, 0); }
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal x = verin_promote(h, verin_str_lit(h, "x", 1));
+  for (int i = 0; i < 16; i++) { VerinVal a[2] = { verin_box_f64((double)((i * 7) % 19)), x }; verin_machine_step_fast(m, VERIN_EVENT_PUSH, a, 2); }
+  for (int i = 0; i < 2000; i++) { VerinVal a[2] = { verin_box_f64((double)(i & 31)), x }; verin_machine_step_fast(m, VERIN_EVENT_PUSH, a, 2); verin_machine_step_fast(m, VERIN_EVENT_POP, NULL, 0); }
   const int N = 200000;
   double t0 = now_ns();
   int ok = 0;
   for (int i = 0; i < N; i++) {
-    SsVal a[2] = { ss_box_f64((double)(i & 31)), x };
-    ok += ss_machine_step_fast(m, SS_EVENT_PUSH, a, 2);
-    ok += ss_machine_step_fast(m, SS_EVENT_POP, NULL, 0);
+    VerinVal a[2] = { verin_box_f64((double)(i & 31)), x };
+    ok += verin_machine_step_fast(m, VERIN_EVENT_PUSH, a, 2);
+    ok += verin_machine_step_fast(m, VERIN_EVENT_POP, NULL, 0);
   }
   double dt = now_ns() - t0;
   assert(ok == 2 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -247,23 +247,23 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("get", key), 8_000);
     const nat = compileAndBenchNative("consistent-hash", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* nodes[4] = { "cache-1", "cache-2", "cache-3", "cache-4" };
-  for (int i = 0; i < 4; i++) { SsVal nd = ss_promote(h, ss_str_lit(h, nodes[i], 7)); ss_machine_step_fast(m, SS_EVENT_ADD_NODE, &nd, 1); }
-  SsVal k = ss_promote(h, ss_str_lit(h, "session:user-42918", 18));
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_GET, &k, 1);
-  assert(ss_val_len(r0) == 7);
-  for (int i = 0; i < 2000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_GET, &k, 1); }
+  for (int i = 0; i < 4; i++) { VerinVal nd = verin_promote(h, verin_str_lit(h, nodes[i], 7)); verin_machine_step_fast(m, VERIN_EVENT_ADD_NODE, &nd, 1); }
+  VerinVal k = verin_promote(h, verin_str_lit(h, "session:user-42918", 18));
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_GET, &k, 1);
+  assert(verin_val_len(r0) == 7);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_GET, &k, 1); }
   const int N = 400000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_GET, &k, 1)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_GET, &k, 1)); }
   double dt = now_ns() - t0;
   assert(sink == 7 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -311,25 +311,25 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.view("find", "app", 16), 4_000);
     const nat = compileAndBenchNative("trie-router", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* words[7] = { "apple", "application", "apply", "apt", "banana", "band", "bandana" };
-  for (int i = 0; i < 7; i++) { SsVal w = ss_promote(h, ss_str_lit(h, words[i], (uint32_t)strlen(words[i]))); ss_machine_step_fast(m, SS_EVENT_ADD, &w, 1); }
-  SsVal pref = ss_promote(h, ss_str_lit(h, "app", 3));
-  SsVal lim = ss_box_f64(16.0);
-  SsVal args[2] = { pref, lim };
-  SsVal r0 = ss_machine_eval_view(m, SS_VIEW_FIND, args, 2);
-  assert(ss_val_len(r0) == 3);
-  for (int i = 0; i < 1000; i++) { ss_rt_reset_step(h); ss_machine_eval_view(m, SS_VIEW_FIND, args, 2); }
+  for (int i = 0; i < 7; i++) { VerinVal w = verin_promote(h, verin_str_lit(h, words[i], (uint32_t)strlen(words[i]))); verin_machine_step_fast(m, VERIN_EVENT_ADD, &w, 1); }
+  VerinVal pref = verin_promote(h, verin_str_lit(h, "app", 3));
+  VerinVal lim = verin_box_f64(16.0);
+  VerinVal args[2] = { pref, lim };
+  VerinVal r0 = verin_machine_eval_view(m, VERIN_VIEW_FIND, args, 2);
+  assert(verin_val_len(r0) == 3);
+  for (int i = 0; i < 1000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_FIND, args, 2); }
   const int N = 80000;
   double t0 = now_ns();
   int sink = 0;
-  for (int i = 0; i < N; i++) { ss_rt_reset_step(h); sink += ss_val_len(ss_machine_eval_view(m, SS_VIEW_FIND, args, 2)); }
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_FIND, args, 2)); }
   double dt = now_ns() - t0;
   assert(sink == 3 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -378,25 +378,25 @@ int main(void) {
     const wasmFastUs = bench(() => { f.live.stepFast("feed", [setCmd]); f.live.stepFast("feed", [getCmd]); }, 5_000);
     const nat = compileAndBenchNative("redis-server", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   const char* sc = "*3\\r\\n$3\\r\\nSET\\r\\n$4\\r\\nuser\\r\\n$5\\r\\nalice\\r\\n";
   const char* gc = "*2\\r\\n$3\\r\\nGET\\r\\n$4\\r\\nuser\\r\\n";
-  SsVal sv = ss_promote(h, ss_str_lit(h, sc, (uint32_t)strlen(sc)));
-  SsVal gv = ss_promote(h, ss_str_lit(h, gc, (uint32_t)strlen(gc)));
-  for (int i = 0; i < 1000; i++) { ss_machine_step_fast(m, SS_EVENT_FEED, &sv, 1); ss_machine_step_fast(m, SS_EVENT_FEED, &gv, 1); }
+  VerinVal sv = verin_promote(h, verin_str_lit(h, sc, (uint32_t)strlen(sc)));
+  VerinVal gv = verin_promote(h, verin_str_lit(h, gc, (uint32_t)strlen(gc)));
+  for (int i = 0; i < 1000; i++) { verin_machine_step_fast(m, VERIN_EVENT_FEED, &sv, 1); verin_machine_step_fast(m, VERIN_EVENT_FEED, &gv, 1); }
   const int N = 120000;
   double t0 = now_ns();
   int ok = 0;
   for (int i = 0; i < N; i++) {
-    ok += ss_machine_step_fast(m, SS_EVENT_FEED, &sv, 1);
-    ok += ss_machine_step_fast(m, SS_EVENT_FEED, &gv, 1);
+    ok += verin_machine_step_fast(m, VERIN_EVENT_FEED, &sv, 1);
+    ok += verin_machine_step_fast(m, VERIN_EVENT_FEED, &gv, 1);
   }
   double dt = now_ns() - t0;
   assert(ok == 2 * N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 
@@ -448,28 +448,28 @@ int main(void) {
     const wasmFastUs = bench(() => f.live.stepFast("publish", ["news", "alert", "hello world"]), 8_000);
     const nat = compileAndBenchNative("sse-broker", `${BENCH_HEADER}
 int main(void) {
-  SsMachine* m = ss_machine_new(50000000, 1);
-  ss_machine_start(m);
-  SsRtHeader* h = (SsRtHeader*)m;
-  SsVal topic = ss_promote(h, ss_str_lit(h, "news", 4));
-  SsVal ev = ss_promote(h, ss_str_lit(h, "alert", 5));
-  SsVal body = ss_promote(h, ss_str_lit(h, "hello world", 11));
-  SsVal c1 = ss_promote(h, ss_str_lit(h, "c1", 2));
-  SsVal c2 = ss_promote(h, ss_str_lit(h, "c2", 2));
-  SsVal s1[3] = { c1, topic, ss_box_f64(0.0) };
-  SsVal s2[3] = { c2, topic, ss_box_f64(0.0) };
-  ss_machine_step_fast(m, SS_EVENT_SUBSCRIBE, s1, 3);
-  ss_machine_step_fast(m, SS_EVENT_SUBSCRIBE, s2, 3);
-  SsVal pub[3] = { topic, ev, body };
-  for (int i = 0; i < 1000; i++) ss_machine_step_fast(m, SS_EVENT_PUBLISH, pub, 3);
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal topic = verin_promote(h, verin_str_lit(h, "news", 4));
+  VerinVal ev = verin_promote(h, verin_str_lit(h, "alert", 5));
+  VerinVal body = verin_promote(h, verin_str_lit(h, "hello world", 11));
+  VerinVal c1 = verin_promote(h, verin_str_lit(h, "c1", 2));
+  VerinVal c2 = verin_promote(h, verin_str_lit(h, "c2", 2));
+  VerinVal s1[3] = { c1, topic, verin_box_f64(0.0) };
+  VerinVal s2[3] = { c2, topic, verin_box_f64(0.0) };
+  verin_machine_step_fast(m, VERIN_EVENT_SUBSCRIBE, s1, 3);
+  verin_machine_step_fast(m, VERIN_EVENT_SUBSCRIBE, s2, 3);
+  VerinVal pub[3] = { topic, ev, body };
+  for (int i = 0; i < 1000; i++) verin_machine_step_fast(m, VERIN_EVENT_PUBLISH, pub, 3);
   const int N = 150000;
   double t0 = now_ns();
   int ok = 0;
-  for (int i = 0; i < N; i++) ok += ss_machine_step_fast(m, SS_EVENT_PUBLISH, pub, 3);
+  for (int i = 0; i < N; i++) ok += verin_machine_step_fast(m, VERIN_EVENT_PUBLISH, pub, 3);
   double dt = now_ns() - t0;
   assert(ok == N);
   printf("%.6f\\n", (dt / 1000.0) / N);
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }`);
 

@@ -56,7 +56,7 @@ export interface NativeBuildOptions extends EmitLlvmOptions {
   lto?: boolean | LtoMode;
   /**
    * Compile C11 runtime with `-fvisibility=hidden` for shared libraries (`true` default).
-   * Keeps public `SS_API` FFI symbols and machine entrypoints exported while letting ThinLTO/FullLTO
+   * Keeps public `VERIN_API` FFI symbols and machine entrypoints exported while letting ThinLTO/FullLTO
    * dead-strip unused runtime functions for ~10x faster cold `.so` links and smaller shared libraries.
    */
   hideRuntimeSymbols?: boolean;
@@ -159,7 +159,7 @@ export function emitNativeCliDriverC(checked: CheckedProgram): string {
     .filter((f) => f.scope === "input")
     .map(
       (f) =>
-        `  if (strcmp(k, ${JSON.stringify(f.name)}) == 0) { ss_machine_set_input_${sanitizeCName(f.name)}(m, v); return 1; }`,
+        `  if (strcmp(k, ${JSON.stringify(f.name)}) == 0) { verin_machine_set_input_${sanitizeCName(f.name)}(m, v); return 1; }`,
     )
     .join("\n");
 
@@ -181,21 +181,21 @@ static int32_t find_id(const NamedId* tbl, const char* name) {
   for (int i = 0; tbl[i].name; i++) if (strcmp(tbl[i].name, name) == 0) return tbl[i].id;
   return -1;
 }
-static SsVal parse_scalar(SsRtHeader* h, const char* raw) {
-  if (strcmp(raw, "true") == 0) return SS_TRUE;
-  if (strcmp(raw, "false") == 0) return SS_FALSE;
-  if (strcmp(raw, "null") == 0) return SS_NULL;
+static VerinVal parse_scalar(VerinRtHeader* h, const char* raw) {
+  if (strcmp(raw, "true") == 0) return VERIN_TRUE;
+  if (strcmp(raw, "false") == 0) return VERIN_FALSE;
+  if (strcmp(raw, "null") == 0) return VERIN_NULL;
   char* end = NULL;
   double d = strtod(raw, &end);
-  if (end != raw && *end == '\\0') return ss_box_f64(d);
-  return ss_promote(h, ss_str_lit(h, raw, (uint32_t)strlen(raw)));
+  if (end != raw && *end == '\\0') return verin_box_f64(d);
+  return verin_promote(h, verin_str_lit(h, raw, (uint32_t)strlen(raw)));
 }
-static int set_named_input(SsMachine* m, const char* k, SsVal v) {
+static int set_named_input(VerinMachine* m, const char* k, VerinVal v) {
   (void)m; (void)k; (void)v;
 ${inputSetters}
   return 0;
 }
-static int32_t parse_args(SsRtHeader* h, const char* arg_str, SsVal* out, int32_t max_args) {
+static int32_t parse_args(VerinRtHeader* h, const char* arg_str, VerinVal* out, int32_t max_args) {
   if (!arg_str || !*arg_str) return 0;
   int32_t n = 0;
   const char* p = arg_str;
@@ -212,9 +212,9 @@ static int32_t parse_args(SsRtHeader* h, const char* arg_str, SsVal* out, int32_
   }
   return n;
 }
-static void print_json_val(SsRtHeader* h, SsVal v) {
-  SsVal j = ss_json_encode(h, v);
-  SsStr* s = (SsStr*)(uintptr_t)(j & SS_PTR_MASK);
+static void print_json_val(VerinRtHeader* h, VerinVal v) {
+  VerinVal j = verin_json_encode(h, v);
+  VerinStr* s = (VerinStr*)(uintptr_t)(j & VERIN_PTR_MASK);
   fwrite(s->ptr, 1, s->len, stdout);
 }
 
@@ -228,8 +228,8 @@ int main(int argc, char** argv) {
     }
     else if (strcmp(argv[i], "--fuel-limit") == 0 && i + 1 < argc) fuel = atoi(argv[++i]);
   }
-  SsMachine* m = ss_machine_new(fuel, fast);
-  SsRtHeader* h = (SsRtHeader*)m;
+  VerinMachine* m = verin_machine_new(fuel, fast);
+  VerinRtHeader* h = (VerinRtHeader*)m;
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) {
       const char* kv = argv[++i];
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
       }
     }
   }
-  ss_machine_start(m);
+  verin_machine_start(m);
 
   int printed_view = 0;
   for (int i = 1; i < argc; i++) {
@@ -259,14 +259,14 @@ int main(int argc, char** argv) {
       int32_t ev_id = find_id(EVENTS, ename);
       if (ev_id < 0) {
         fprintf(stderr, "Unknown event '%s'\\n", ename);
-        ss_machine_free(m);
+        verin_machine_free(m);
         return 2;
       }
-      SsVal args[8];
+      VerinVal args[8];
       int32_t n = colon ? parse_args(h, colon + 1, args, 8) : 0;
-      if (!ss_machine_step_fast(m, ev_id, n > 0 ? args : NULL, n)) {
+      if (!verin_machine_step_fast(m, ev_id, n > 0 ? args : NULL, n)) {
         fprintf(stderr, "Event '%s' refused in state '%s'\\n", ename, find_state_name(h->state_id));
-        ss_machine_free(m);
+        verin_machine_free(m);
         return 2;
       }
     } else if (strcmp(argv[i], "--view") == 0 && i + 1 < argc) {
@@ -280,13 +280,13 @@ int main(int argc, char** argv) {
       int32_t vid = find_id(VIEWS, vname);
       if (vid < 0) {
         fprintf(stderr, "Unknown view '%s'\\n", vname);
-        ss_machine_free(m);
+        verin_machine_free(m);
         return 2;
       }
-      ss_rt_reset_step(h);
-      SsVal args[8];
+      verin_rt_reset_step(h);
+      VerinVal args[8];
       int32_t n = colon ? parse_args(h, colon + 1, args, 8) : 0;
-      SsVal res = ss_machine_eval_view(m, vid, n > 0 ? args : NULL, n);
+      VerinVal res = verin_machine_eval_view(m, vid, n > 0 ? args : NULL, n);
       print_json_val(h, res);
       putchar('\\n');
       printed_view = 1;
@@ -305,7 +305,7 @@ int main(int argc, char** argv) {
     }
     printf("]}\\n");
   }
-  ss_machine_free(m);
+  verin_machine_free(m);
   return 0;
 }
 `;
