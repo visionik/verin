@@ -28,6 +28,7 @@ import {
   type TelemetrySink,
 } from "./otel.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type ExecutionMode, type FuelMeteringMode } from "./wasm-emit.ts";
+import { createWasmRtMachine, readWasmRtMeta } from "./wasm-rt.ts";
 import {
   arrBsearch,
   arrHeapPop,
@@ -370,6 +371,32 @@ export function initMachine(
   inputs: Record<string, unknown> = {},
   options: HostOptions = {},
 ): StepResult {
+  const rtMeta = readWasmRtMeta(wasmBytes);
+  if (rtMeta) {
+    const m = createWasmRtMachine(wasmBytes, rtMeta, inputs, {
+      mode: options.mode,
+      fuelLimit: options.fuelLimit,
+      allow: options.allow,
+      checkInvariants: options.checkInvariants,
+      recordJournal: options.recordJournal,
+      lazySnapshots: options.lazySnapshots,
+      invariantErrorCtor: InvariantViolationError,
+    });
+    const snap = m.getSnapshot() as unknown as Snapshot;
+    const res: StepResult = {
+      ok: true,
+      snapshot: snap,
+      done: snap.done,
+      eventuallySatisfied: snap.done,
+      output: snap.output,
+      emits: [],
+      ptyOutput: "",
+      fuelUsed: 0,
+      views: m.views(),
+    };
+    m.close();
+    return res;
+  }
   const cached = getCompiledModule(wasmBytes);
   const manifest = cached.manifest;
   enforceCapabilities(manifest, options.allow);
@@ -428,6 +455,35 @@ export function stepMachine(
   event: StepEvent,
   options: HostOptions = {},
 ): StepResult {
+  const rtMeta = readWasmRtMeta(wasmBytes);
+  if (rtMeta) {
+    const m = createWasmRtMachine(wasmBytes, rtMeta, savedSnapshot.inputs ?? {}, {
+      mode: options.mode,
+      fuelLimit: options.fuelLimit,
+      allow: options.allow,
+      checkInvariants: options.checkInvariants,
+      recordJournal: options.recordJournal,
+      lazySnapshots: options.lazySnapshots,
+      invariantErrorCtor: InvariantViolationError,
+      restoredSnapshot: savedSnapshot,
+    });
+    const stepRes = m.step(event);
+    const snap = m.getSnapshot() as unknown as Snapshot;
+    const res: StepResult = {
+      ok: Boolean(stepRes.ok),
+      refused: stepRes.refused,
+      snapshot: snap,
+      done: snap.done,
+      eventuallySatisfied: snap.done,
+      output: snap.output,
+      emits: stepRes.emits ?? [],
+      ptyOutput: "",
+      fuelUsed: stepRes.fuelUsed ?? 0,
+      views: m.views(),
+    };
+    m.close();
+    return res;
+  }
   const manifest = readManifest(wasmBytes);
   enforceCapabilities(manifest, options.allow);
 
@@ -575,6 +631,20 @@ export function createLiveMachine(
   options: HostOptions = {},
   restoredSnapshot?: Snapshot,
 ): LiveMachine {
+  if (!restoredSnapshot) {
+    const rtMeta = readWasmRtMeta(wasmBytes);
+    if (rtMeta) {
+      return createWasmRtMachine(wasmBytes, rtMeta, inputs, {
+        mode: options.mode,
+        fuelLimit: options.fuelLimit,
+        allow: options.allow,
+        checkInvariants: options.checkInvariants,
+        recordJournal: options.recordJournal,
+        lazySnapshots: options.lazySnapshots,
+        invariantErrorCtor: InvariantViolationError,
+      }) as unknown as LiveMachine;
+    }
+  }
   const cached = getCompiledModule(wasmBytes);
   const manifest = cached.manifest;
   enforceCapabilities(manifest, options.allow);

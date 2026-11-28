@@ -12,11 +12,13 @@ import { buildIr, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, typ
 import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, type CompileTarget } from "./target.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
+import { emitWatToWasm, parseAndValidateWat, type WatValType } from "./wat.ts";
 
 // WASM value types
 const I32 = 0x7f;
 const I64 = 0x7e;
 const F64 = 0x7c;
+const V128 = 0x7b;
 const VOID = 0x40;
 
 // WASM opcodes
@@ -110,6 +112,10 @@ const SS_NULL = 0xfff8000000000000n;
 const SS_FALSE = 0xfff9000000000000n;
 const SS_TRUE = 0xfff9000000000001n;
 const SS_TAG_STR = 0xfffa000000000000n;
+const SS_TAG_LIST = 0xfffb000000000000n;
+const SS_TAG_STRUCT = 0xfffd000000000000n;
+const SS_TAG_TBUF = 0xfffe000000000000n;
+const SS_TAG_CURSOR = 0xffff000000000000n;
 const SS_TAG_MASK = 0xffff000000000000n;
 const SS_PTR_MASK = 0x0000ffffffffffffn;
 const SS_UNSET_F64_BITS = 0x7ff8000000000000n;
@@ -590,6 +596,131 @@ class WasmFnEmitter {
     this.op(0xfc, 0x06, OP_I32_WRAP_I64); // i64.trunc_sat_f64_s ; i32.wrap_i64
   }
 
+  /** Fast inline `.len` load (SsStr, SsList, SsRec/SsMap, SsTypedBuf ALL store `uint32_t len` at offset +4!). */
+  emitValLenI32OnStack(): void {
+    const v = this.allocLocal(I64);
+    const tag = this.allocLocal(I64);
+    this.ltee(v);
+    this.i64(SS_TAG_MASK);
+    this.op(OP_I64_AND);
+    this.ltee(tag);
+    this.i64(SS_TAG_STR);
+    this.op(OP_I64_LT_U);
+    this.enterIf(I32);
+    this.i32(0);
+    this.emitElse();
+    this.lget(tag);
+    this.i64(SS_TAG_STRUCT);
+    this.op(OP_I64_NE);
+    this.lget(tag);
+    this.i64(SS_TAG_CURSOR);
+    this.op(OP_I64_NE);
+    this.op(OP_I32_AND);
+    this.enterIf(I32);
+    this.lget(v);
+    this.op(OP_I32_WRAP_I64);
+    this.i32Load(4);
+    this.emitElse();
+    this.lget(v);
+    this.callImp("ss_val_len", [I64], [I32]);
+    this.endBlock();
+    this.endBlock();
+  }
+
+  emitInlineWasmRaw(expr: Extract<Expr, { kind: "inline_wasm" }>, wantF64: boolean): void {
+    const { parsed, errors } = parseAndValidateWat(expr.rawWat, expr.unsafe);
+    if (!parsed || errors.length > 0) {
+      throw new Error(`Invalid inline wasm block: ${errors.map((e) => e.message).join("; ")}`);
+    }
+    const lastOp = parsed.instrs.length > 0 ? parsed.instrs[parsed.instrs.length - 1].op : "";
+    const watRet: WatValType = lastOp.startsWith("f64.") || lastOp === "f64x2.extract_lane" ? "f64" : "i32";
+    const resolvedCache = new Map<string, { slot: number; type: WatValType }>();
+    const resolveBindingLocal = (ref: string): { slot: number; type: WatValType } | null => {
+      if (resolvedCache.has(ref)) return resolvedCache.get(ref)!;
+      const bare = ref.startsWith("$") ? ref.slice(1) : ref;
+      if (bare.endsWith(".ptr") || bare.endsWith(".len")) {
+        const isPtr = bare.endsWith(".ptr");
+        const baseName = bare.slice(0, -4);
+        const loc = this.locals.get(baseName);
+        if (!loc || loc.kind !== "val") return null;
+        const outSlot = this.allocLocal(I32);
+        const pTmp = this.allocLocal(I32);
+        this.lget(loc.slot);
+        this.op(OP_I32_WRAP_I64);
+        this.lset(pTmp);
+        if (isPtr) {
+          // SsTypedBuf (0xfffe): data* at +20; SsStr (0xfffa): ptr* at +16
+          this.lget(loc.slot);
+          this.i64(SS_TAG_MASK);
+          this.op(OP_I64_AND);
+          this.i64(SS_TAG_TBUF);
+          this.op(OP_I64_EQ);
+          this.enterIf(I32);
+          this.lget(pTmp);
+          this.i32Load(20);
+          this.emitElse();
+          this.lget(pTmp);
+          this.i32Load(16);
+          this.endBlock();
+        } else {
+          this.lget(pTmp);
+          this.i32Load(4);
+        }
+        this.lset(outSlot);
+        const entry = { slot: outSlot, type: "i32" as WatValType };
+        resolvedCache.set(ref, entry);
+        return entry;
+      }
+      const loc = this.locals.get(bare);
+      if (loc) {
+        if (loc.kind === "f64") {
+          const iSlot = this.allocLocal(I32);
+          this.lget(loc.slot);
+          this.f64ToI32();
+          this.lset(iSlot);
+          const entry = { slot: iSlot, type: "i32" as WatValType };
+          resolvedCache.set(ref, entry);
+          return entry;
+        }
+        if (loc.kind === "val") {
+          const iSlot = this.allocLocal(I32);
+          this.lget(loc.slot);
+          this.unboxI32OnStack();
+          this.lset(iSlot);
+          const entry = { slot: iSlot, type: "i32" as WatValType };
+          resolvedCache.set(ref, entry);
+          return entry;
+        }
+      }
+      return null;
+    };
+    emitWatToWasm(
+      parsed,
+      {
+        allocLocalOfType: (vtByte) => this.allocLocal(vtByte),
+        emit: (...bytes) => this.op(...bytes),
+        emitLoopFuelCheck: () => this.emitFuel(1, true),
+        resolveBindingLocal,
+        resultMode: wantF64 ? "f64" : "val",
+        convertReturnValue: (rt) => {
+          if (wantF64) {
+            if (rt === "i32") this.op(OP_F64_CONVERT_I32_S);
+          } else {
+            if (rt === "i32") this.op(OP_F64_CONVERT_I32_S);
+            this.boxF64OnStack();
+          }
+        },
+      },
+      watRet,
+    );
+    if (wantF64) {
+      if (watRet === "i32") this.op(OP_F64_CONVERT_I32_S);
+    } else {
+      if (watRet === "i32") this.op(OP_F64_CONVERT_I32_S);
+      this.boxF64OnStack();
+    }
+  }
+
   boxBoolOnStack(): void {
     this.i64(SS_TRUE);
     this.i64(SS_FALSE);
@@ -852,7 +983,7 @@ class WasmFnEmitter {
         }
         if (expr.prop === "len" || expr.prop === "byteLen") {
           this.emitValExpr(expr.object);
-          this.callImp("ss_val_len", [I64], [I32]);
+          this.emitValLenI32OnStack();
           this.op(OP_F64_CONVERT_I32_S);
           return;
         }
@@ -912,6 +1043,9 @@ class WasmFnEmitter {
         if (this.tryEmitF64Call(expr)) return;
         break;
       }
+      case "inline_wasm":
+        this.emitInlineWasmRaw(expr, true);
+        return;
       case "pipe": {
         if (expr.stage.kind === "verb" && BIT_METHODS.has(expr.stage.name)) {
           this.emitBitOpI32(expr.left, expr.stage.name, expr.stage.args, true);
@@ -929,7 +1063,7 @@ class WasmFnEmitter {
     if (expr.kind === "int") { this.i32(expr.value | 0); return; }
     if (expr.kind === "prop" && (expr.prop === "len" || expr.prop === "byteLen")) {
       this.emitValExpr(expr.object);
-      this.callImp("ss_val_len", [I64], [I32]);
+      this.emitValLenI32OnStack();
       return;
     }
     if (expr.kind === "prop" && expr.object.kind === "ident") {
@@ -1340,7 +1474,7 @@ class WasmFnEmitter {
       const name = expr.callee.name;
       if (name === "len" && expr.args.length === 1) {
         this.emitValExpr(expr.args[0]);
-        this.callImp("ss_val_len", [I64], [I32]);
+        this.emitValLenI32OnStack();
         this.op(OP_F64_CONVERT_I32_S);
         return true;
       }
@@ -1717,7 +1851,7 @@ class WasmFnEmitter {
         }
         if (expr.prop === "len" || expr.prop === "byteLen") {
           this.emitValExpr(expr.object);
-          this.callImp("ss_val_len", [I64], [I32]);
+          this.emitValLenI32OnStack();
           this.op(OP_F64_CONVERT_I32_S);
           this.op(OP_I64_REINTERPRET_F64);
           return;
@@ -1741,19 +1875,40 @@ class WasmFnEmitter {
           expr.object.kind === "ident" &&
           (this.localNumArrays.has(expr.object.name) || this.ir.durableNumArrays.has(expr.object.name))
         ) {
-          this.emitValExpr(expr.object);
-          this.emitI32Expr(expr.index);
-          this.callImp("ss_tbuf_get_f64", [I64, I32], [F64]);
+          this.emitF64Expr(expr);
           this.boxF64OnStack();
           return;
         }
         if (this.isNumeric(expr.index)) {
-          this.pushM(); this.emitValExpr(expr.object); this.emitI32Expr(expr.index);
+          // Fast zero-call inline SsList[i] load!
+          const ov = this.allocLocal(I64);
+          const idx = this.allocLocal(I32);
+          const ptr = this.allocLocal(I32);
+          this.emitValExpr(expr.object); this.lset(ov);
+          this.emitI32Expr(expr.index); this.lset(idx);
+          this.lget(ov); this.i64(SS_TAG_MASK); this.op(OP_I64_AND); this.i64(SS_TAG_LIST); this.op(OP_I64_EQ);
+          this.enterIf(I64);
+          this.lget(ov); this.op(OP_I32_WRAP_I64); this.lset(ptr);
+          this.lget(idx); this.lget(ptr); this.i32Load(4); this.op(OP_I32_LT_U);
+          this.enterIf(I64);
+          this.lget(ptr); this.i32Load(16); this.lget(idx); this.i32(3); this.op(OP_I32_SHL); this.op(OP_I32_ADD);
+          this.i64Load(0);
+          this.emitElse();
+          this.pushM(); this.lget(ov); this.lget(idx);
           this.callImp("ss_get_index_i32", [I32, I64, I32], [I64]);
+          this.endBlock();
+          this.emitElse();
+          this.pushM(); this.lget(ov); this.lget(idx);
+          this.callImp("ss_get_index_i32", [I32, I64, I32], [I64]);
+          this.endBlock();
           return;
         }
         this.pushM(); this.emitValExpr(expr.object); this.emitValExpr(expr.index);
         this.callImp("ss_get_index", [I32, I64, I64], [I64]);
+        return;
+      }
+      case "inline_wasm": {
+        this.emitInlineWasmRaw(expr, false);
         return;
       }
       case "unary": {
@@ -2926,12 +3081,23 @@ class WasmFnEmitter {
           this.endBlock(); // break target
           return;
         }
-        // General iterable `for x in xs`
+        // General iterable `for x in xs` (with hoisted zero-call SsList fast path!)
         const coll = this.allocLocal(I64);
         const len = this.allocLocal(I32);
         const idx = this.allocLocal(I32);
+        const isList = this.allocLocal(I32);
+        const itemsPtr = this.allocLocal(I32);
         this.emitValExpr(stmt.iterable); this.ltee(coll);
-        this.callImp("ss_iter_len", [I64], [I32]); this.lset(len);
+        this.i64(SS_TAG_MASK); this.op(OP_I64_AND); this.i64(SS_TAG_LIST); this.op(OP_I64_EQ);
+        this.ltee(isList);
+        this.enterIf(VOID);
+        const lp = this.allocLocal(I32);
+        this.lget(coll); this.op(OP_I32_WRAP_I64); this.ltee(lp);
+        this.i32Load(4); this.lset(len);
+        this.lget(lp); this.i32Load(16); this.lset(itemsPtr);
+        this.emitElse();
+        this.lget(coll); this.callImp("ss_iter_len", [I64], [I32]); this.lset(len);
+        this.endBlock();
         this.i32(0); this.lset(idx);
 
         this.enterBlock(VOID);
@@ -2941,7 +3107,13 @@ class WasmFnEmitter {
         this.lget(idx); this.lget(len); this.op(OP_I32_GE_S); this.brIf(1);
         this.emitFuel(1, true);
         this.storeLocalOrDurableVal(stmt.iterVar, () => {
+          this.lget(isList);
+          this.enterIf(I64);
+          this.lget(itemsPtr); this.lget(idx); this.i32(3); this.op(OP_I32_SHL); this.op(OP_I32_ADD);
+          this.i64Load(0);
+          this.emitElse();
           this.lget(coll); this.lget(idx); this.callImp("ss_iter_get", [I64, I32], [I64]);
+          this.endBlock();
         });
         this.enterBlock(VOID);
         const contDepth = this.depth;
@@ -3290,6 +3462,14 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       b.bindLocals([], allStmts);
       b.emitStmts(allStmts);
       if (st.isFinal) {
+        if (st.params.length === 1) {
+          const sf = ir.stateArgFieldByName.get(st.params[0].name);
+          if (sf) {
+            b.pushM(); b.pushM(); b.i32(HDR_OUTPUT); b.op(OP_I32_ADD);
+            b.pushM(); b.i64Load(b.fieldOff(sf));
+            b.callImp("ss_store_durable", [I32, I32, I64], []);
+          }
+        }
         b.pushM(); b.i32(1); b.u8Store(HDR_DONE);
       }
       b.op(OP_RETURN);
@@ -3601,6 +3781,26 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     defEmitters[info.defIdx] = b;
   }
 
+  // Raw-mode direct numeric user-fn wrappers (`__fn_<p>_<r>__<name>`) matching legacy rawExports ABI
+  const rawFnExports: Array<{ name: string; defIdx: number }> = [];
+  if (mode === "raw") {
+    for (const fn of checked.program.fns) {
+      const info = userFns.get(fn.name)!;
+      if (info.retAbi === "f64" && info.paramAbis.every((a) => a === "f64")) {
+        const wDefIdx = defEmitters.length;
+        const pTypes = info.paramAbis.map(() => F64);
+        defTypeIds[wDefIdx] = tbl.getType(pTypes, [F64]);
+        const wb = makeEmitter(pTypes.length, true, "f64");
+        wb.i32(0); // dummy mPtr (pure numeric fn in raw mode has zero fuel & zero durable accesses)
+        for (let pi = 0; pi < pTypes.length; pi++) wb.lget(pi);
+        wb.callDef(info.defIdx);
+        defEmitters[wDefIdx] = wb;
+        const sig = `${info.paramAbis.map(() => "f").join("")}_${"f"}`;
+        rawFnExports.push({ name: `__fn_${sig}__${sanitizeSym(fn.name)}`, defIdx: wDefIdx });
+      }
+    }
+  }
+
   // Finalize WASM binary sections
   const importCount = tbl.imports.length;
   const dataBytes = pool.bytes();
@@ -3652,6 +3852,11 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       kind: 0x00,
       idx: importCount + viewDefIdxs.get(vw.name)!.defIdx,
     })),
+    ...rawFnExports.map((rf) => ({
+      name: rf.name,
+      kind: 0x00,
+      idx: importCount + rf.defIdx,
+    })),
   ];
   const expPayload: number[] = [...uleb(exports.length)];
   for (const e of exports) expPayload.push(...encodeName(e.name), e.kind, ...uleb(e.idx));
@@ -3676,6 +3881,35 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     );
   }
 
+  // Check if any `unsafe wasm { ... }` survives target lowering
+  const hasUnsafeWasmExpr = (e: Expr | undefined): boolean => {
+    if (!e) return false;
+    if (e.kind === "inline_wasm") return Boolean(e.unsafe);
+    if (e.kind === "binary") return hasUnsafeWasmExpr(e.left) || hasUnsafeWasmExpr(e.right);
+    if (e.kind === "unary") return hasUnsafeWasmExpr(e.expr);
+    if (e.kind === "ternary") return hasUnsafeWasmExpr(e.cond) || hasUnsafeWasmExpr(e.thenExpr) || hasUnsafeWasmExpr(e.elseExpr);
+    if (e.kind === "call") return hasUnsafeWasmExpr(e.callee) || e.args.some(hasUnsafeWasmExpr);
+    if (e.kind === "match") return hasUnsafeWasmExpr(e.subject) || e.arms.some((a) => a.body.some(hasUnsafeWasmStmt));
+    return false;
+  };
+  const hasUnsafeWasmStmt = (s: Stmt): boolean => {
+    if (s.kind === "expr") return hasUnsafeWasmExpr(s.expr);
+    if (s.kind === "return") return s.value ? hasUnsafeWasmExpr(s.value) : false;
+    if (s.kind === "assign") return hasUnsafeWasmExpr(s.value);
+    if (s.kind === "if") return hasUnsafeWasmExpr(s.cond) || s.thenBranch.some(hasUnsafeWasmStmt) || s.elseBranch.some(hasUnsafeWasmStmt);
+    if (s.kind === "for") return s.body.some(hasUnsafeWasmStmt);
+    return false;
+  };
+  const usesUnsafeInTarget =
+    checked.program.fns.some((f) => f.body.some(hasUnsafeWasmStmt)) ||
+    (checked.program.views ?? []).some((v) => v.body.some(hasUnsafeWasmStmt)) ||
+    checked.states.some(
+      (st) => st.entry.some(hasUnsafeWasmStmt) || st.body.some(hasUnsafeWasmStmt) || st.onHandlers.some((h) => h.action.some(hasUnsafeWasmStmt)),
+    );
+  const effectiveCaps = usesUnsafeInTarget
+    ? checked.manifest.capabilities
+    : checked.manifest.capabilities.filter((c) => c !== "unsafe.wasm");
+
   const meta: WasmRtModuleMeta = {
     states: ir.states.map((s) => ({ id: s.id, name: s.name })),
     events: ir.events.map((e) => ({ id: e.id, name: e.name })),
@@ -3690,8 +3924,29 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       };
     }),
     inputs: inputSetterDefs.map((s) => ({ name: s.field.name, setterName: s.name })),
+    rootFields: ir.fields
+      .filter((f) => f.scope === "root")
+      .map((f) => ({ name: f.name, offset: HDR_SIZE + (f.structFieldIdx - 1) * 8, irType: f.irType })),
+    capabilities: effectiveCaps,
     mode,
+    fuelMetering: ir.fuelMetering,
+    version: checked.program.version ?? "v1",
   };
+
+  // Section 0: Embedded `statescript.manifest` + `statescript.wasmrt` custom sections!
+  const embeddedManifest = {
+    ...checked.manifest,
+    capabilities: effectiveCaps,
+    eventIds: Object.fromEntries(checked.eventIds.entries()),
+    machineWasms: {},
+    mode,
+    fuelMetering: ir.fuelMetering,
+    heapBase,
+  };
+  const manifestBytes = Array.from(Buffer.from(JSON.stringify(embeddedManifest), "utf8"));
+  sections.push(...encodeSection(0, [...encodeName("statescript.manifest"), ...manifestBytes]));
+  const rtMetaBytes = Array.from(Buffer.from(JSON.stringify(meta), "utf8"));
+  sections.push(...encodeSection(0, [...encodeName("statescript.wasmrt"), ...rtMetaBytes]));
 
   return { wasm: new Uint8Array(sections), meta, llBytes: 0 };
 }

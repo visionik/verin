@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { randomFillSync } from "node:crypto";
+import { createHash, randomFillSync } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -48,7 +48,22 @@ export interface WasmRtModuleMeta {
     retKind: "f64" | "bool" | "val";
   }>;
   inputs: Array<{ name: string; setterName: string }>;
+  rootFields?: Array<{ name: string; offset: number; irType: "f64" | "val" }>;
+  capabilities?: string[];
   mode: ExecutionMode;
+  fuelMetering?: string;
+  version?: string;
+}
+
+export function readWasmRtMeta(wasmBytes: Uint8Array): WasmRtModuleMeta | null {
+  try {
+    const mod = new WebAssembly.Module(wasmBytes as unknown as BufferSource);
+    const secs = WebAssembly.Module.customSections(mod, "statescript.wasmrt");
+    if (secs.length === 0) return null;
+    return JSON.parse(utf8Dec.decode(new Uint8Array(secs[0]))) as WasmRtModuleMeta;
+  } catch {
+    return null;
+  }
 }
 
 export interface WasmRtBuildResult {
@@ -183,36 +198,66 @@ export interface WasmRtMachine {
   readonly memory: WebAssembly.Memory;
   readonly machinePtr: number;
   readonly exports: Record<string, any>;
+  readonly rawExports: Record<string, any>;
   readonly rtExports: Record<string, any>;
   readonly eventIds: Record<string, number>;
-  readonly snapshot: { state: string; done: boolean };
+  readonly manifest?: Record<string, any>;
+  readonly snapshot: Record<string, any>;
+  readonly initialResult?: Record<string, any>;
   step(event: string | { name: string; args?: unknown[] }, args?: unknown[]): any;
-  stepFast(eventName: string, args?: unknown[]): { ok: boolean; state: string; done: boolean; emits: Array<{ port: string; args: unknown[] }> };
-  stepRaw(eventId: number, args?: unknown[]): boolean;
+  stepFast(eventName: string, args?: unknown[]): { ok: boolean; state: string; done: boolean; emits: Array<{ port: string; args: unknown[] }>; refused?: { reason: string } };
+  stepRaw(eventId: number, a0?: unknown, a1?: unknown, a2?: unknown): boolean;
   view(name: string, ...args: unknown[]): unknown;
   rawView(name: string): (...args: unknown[]) => unknown;
   views(): Record<string, unknown>;
+  getSnapshot(): Record<string, any>;
   stateId(): number;
   stateName(): string;
   isDone(): boolean;
   close(): void;
 }
 
+export interface WasmRtHostOptions {
+  mode?: ExecutionMode;
+  fuelLimit?: number;
+  allow?: string[];
+  checkInvariants?: boolean;
+  recordJournal?: boolean;
+  lazySnapshots?: boolean;
+  invariantErrorCtor?: new (idx: number, state: string) => Error;
+  restoredSnapshot?: Record<string, any>;
+}
+
 export function createWasmRtMachine(
   built: WasmRtBuildResult | Uint8Array,
   metaOrInputs?: WasmRtModuleMeta | Record<string, unknown>,
   maybeInputs?: Record<string, unknown>,
-  options: { mode?: ExecutionMode; fuelLimit?: number } = {},
+  options: WasmRtHostOptions = {},
 ): WasmRtMachine {
   const wasmBytes = built instanceof Uint8Array ? built : built.wasm;
-  const meta: WasmRtModuleMeta =
-    built instanceof Uint8Array
-      ? (metaOrInputs as WasmRtModuleMeta)
-      : built.meta;
-  const inputs: Record<string, unknown> =
-    built instanceof Uint8Array
-      ? (maybeInputs ?? {})
-      : ((metaOrInputs as Record<string, unknown>) ?? {});
+  let meta: WasmRtModuleMeta;
+  let inputs: Record<string, unknown>;
+  if (built instanceof Uint8Array) {
+    if (metaOrInputs && "states" in metaOrInputs && Array.isArray((metaOrInputs as any).states)) {
+      meta = metaOrInputs as WasmRtModuleMeta;
+      inputs = maybeInputs ?? {};
+    } else {
+      const embedded = readWasmRtMeta(wasmBytes);
+      if (!embedded) throw new Error("WASM module is missing custom section 'statescript.wasmrt'");
+      meta = embedded;
+      inputs = (metaOrInputs as Record<string, unknown>) ?? {};
+    }
+  } else {
+    meta = built.meta;
+    inputs = (metaOrInputs as Record<string, unknown>) ?? {};
+  }
+
+  // Enforce default-deny policy for `unsafe.wasm`
+  if (meta.capabilities?.includes("unsafe.wasm") && !options.allow?.includes("unsafe.wasm")) {
+    throw new Error(
+      "Capability policy denied: module requires 'unsafe.wasm' (pass allow: ['unsafe.wasm'] to grant explicitly)",
+    );
+  }
 
   const rtMod = getPrecompiledRuntimeWasmModule();
   const reCache = new Map<string, RegExp>();
@@ -285,7 +330,10 @@ export function createWasmRtMachine(
 
   const mode = options.mode ?? meta.mode ?? "fast";
   const fuelLimit = options.fuelLimit ?? 50_000_000;
-  const mPtr: number = modExp.ss_machine_new(fuelLimit, mode === "safe" ? 0 : 1);
+  const checkInvariants = options.checkInvariants ?? (mode === "safe");
+  const recordJournal = options.recordJournal ?? (mode === "safe");
+  // Pass fast_mode=1 so WASM doesn't unreachable-trap on invariants; JS invokes ss_machine_check_invariants and throws InvariantViolationError cleanly!
+  const mPtr: number = modExp.ss_machine_new(fuelLimit, 1);
 
   // Scratch arg array (8 x u64 = 64 bytes) & bump string scratch buffer in WASM memory
   const argBufPtr: number = rtExp.ss_wasm_alloc_bytes(64);
@@ -508,7 +556,34 @@ export function createWasmRtMachine(
   const eventIds: Record<string, number> = {};
   for (const e of meta.events) eventIds[e.name] = e.id;
   const stateNames = new Map<number, string>(meta.states.map((s) => [s.id, s.name]));
+  const stateIdByName = new Map<string, number>(meta.states.map((s) => [s.name, s.id]));
   const viewByName = new Map(meta.views.map((v) => [v.name, v]));
+
+  // Hydrate restored JSON snapshot if provided (enables initMachine/stepMachine/CLI --snapshot on i64 WASM!)
+  const rs = options.restoredSnapshot;
+  if (rs) {
+    const dv = getDV();
+    const sid = stateIdByName.get(String(rs.state));
+    if (sid !== undefined) dv.setInt32(mPtr + 0, sid, true);
+    getU8()[mPtr + 16] = rs.done ? 1 : 0;
+    if (rs.output !== undefined) {
+      strCursor = 0;
+      dv.setBigUint64(mPtr + 24, boxStepVal(rs.output), true);
+    }
+    if (rs.rootVars && meta.rootFields) {
+      for (const f of meta.rootFields) {
+        if (!(f.name in rs.rootVars)) continue;
+        const val = rs.rootVars[f.name];
+        if (f.irType === "f64") {
+          dv.setFloat64(mPtr + f.offset, Number(val), true);
+        } else {
+          strCursor = 0;
+          const bv = boxStepVal(val);
+          rtExp.ss_store_durable(mPtr, mPtr + f.offset, bv);
+        }
+      }
+    }
+  }
 
   const writeArgs = (args: unknown[], forStep: boolean): number => {
     const n = Math.min(args.length, 8);
@@ -622,19 +697,110 @@ export function createWasmRtMachine(
     return out;
   };
 
+  const manifestSecs = WebAssembly.Module.customSections(userMod, "statescript.manifest");
+  const embeddedManifest =
+    manifestSecs.length > 0 ? (JSON.parse(utf8Dec.decode(new Uint8Array(manifestSecs[0]))) as Record<string, any>) : undefined;
+
+  const journal: Array<Record<string, any>> = Array.isArray(rs?.journal)
+    ? JSON.parse(JSON.stringify(rs.journal))
+    : [];
+  const appendJournalEntry = (kind: string, detail: Record<string, unknown>) => {
+    const prevHash = journal.length > 0 ? journal[journal.length - 1].hash : "genesis";
+    const body = { seq: journal.length, kind, ...detail, prevHash };
+    const hash = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+    journal.push({ ...body, hash });
+  };
+  if (!rs && recordJournal) {
+    appendJournalEntry("init", { toState: getStateName() });
+  }
+
+  const getOutput = (): unknown => {
+    const raw = getDV().getBigUint64(mPtr + 24, true);
+    if (raw === SS_NULL) return undefined;
+    return unboxVal(raw);
+  };
+
+  const readRootVars = (): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    if (!meta.rootFields) return out;
+    const dv = getDV();
+    for (const f of meta.rootFields) {
+      out[f.name] =
+        f.irType === "f64"
+          ? dv.getFloat64(mPtr + f.offset, true)
+          : unboxVal(dv.getBigUint64(mPtr + f.offset, true));
+    }
+    return out;
+  };
+
+  const getSnapshot = () => ({
+    version: meta.version ?? "v1",
+    state: getStateName(),
+    done: getIsDone(),
+    output: getOutput(),
+    inputs: { ...inputs },
+    rootVars: readRootVars(),
+    stateVars: {},
+    stateArgs: {},
+    journal,
+  });
+
   const snapProxy = {
+    get version() { return meta.version ?? "v1"; },
     get state() { return getStateName(); },
     get done() { return getIsDone(); },
+    get output() { return getOutput(); },
+    get journal() { return journal; },
+    get rootVars() { return readRootVars(); },
+  };
+
+  const runCheckedStep = (evName: string, id: number, evArgs: unknown[]): { ok: boolean; fuelUsed: number } => {
+    const prevState = getStateName();
+    const n = writeArgs(evArgs, true);
+    getDV().setInt32(mPtr + 4, fuelLimit, true);
+    let ok: boolean;
+    try {
+      ok = modExp.ss_machine_step_fast(mPtr, id, n > 0 ? argBufPtr : 0, n) !== 0;
+    } catch (err) {
+      if (getDV().getInt32(mPtr + 4, true) < 0) {
+        throw new Error(`Fuel budget exceeded (limit=${fuelLimit})`);
+      }
+      throw err;
+    }
+    const rem = getDV().getInt32(mPtr + 4, true);
+    const fuelUsed = Math.max(0, fuelLimit - rem);
+    if (ok && checkInvariants && typeof modExp.ss_machine_check_invariants === "function") {
+      const invRes: number = modExp.ss_machine_check_invariants(mPtr);
+      if (invRes < 0) {
+        const idx = -invRes - 1;
+        const stName = getStateName();
+        if (options.invariantErrorCtor) throw new options.invariantErrorCtor(idx, stName);
+        throw new Error(`Invariant #${idx + 1} violated in state '${stName}'`);
+      }
+    }
+    if (ok && recordJournal) {
+      const nextState = getStateName();
+      appendJournalEntry(nextState !== prevState ? "transition" : "event", {
+        from: prevState,
+        to: nextState,
+        event: evName,
+      });
+    }
+    return { ok, fuelUsed };
   };
 
   return {
     meta,
+    manifest: embeddedManifest,
     memory: memRef,
     machinePtr: mPtr,
     exports: modExp,
+    rawExports: modExp,
     rtExports: rtExp,
     eventIds,
     snapshot: snapProxy,
+    initialResult: { ok: true, state: getStateName(), done: getIsDone(), emits: readEmits(), snapshot: snapProxy, fuelUsed: 0 },
+    getSnapshot,
     step(event: string | { name: string; args?: unknown[] }, args: unknown[] = []): any {
       const evName = typeof event === "string" ? event : event.name;
       const evArgs = typeof event === "string" ? args : (event.args ?? []);
@@ -642,24 +808,56 @@ export function createWasmRtMachine(
       if (id === undefined) {
         return typeof event === "string"
           ? false
-          : { ok: false, state: getStateName(), done: getIsDone(), emits: [], snapshot: snapProxy };
+          : {
+              ok: false,
+              state: getStateName(),
+              done: getIsDone(),
+              emits: [],
+              snapshot: snapProxy,
+              fuelUsed: 0,
+              refused: { reason: `Unhandled event '${evName}' in state '${getStateName()}'` },
+            };
       }
-      const n = writeArgs(evArgs, true);
-      const ok = modExp.ss_machine_step_fast(mPtr, id, n > 0 ? argBufPtr : 0, n) !== 0;
+      const { ok, fuelUsed } = runCheckedStep(evName, id, evArgs);
       if (typeof event === "string") return ok;
-      return { ok, state: getStateName(), done: getIsDone(), emits: readEmits(), snapshot: snapProxy };
+      return {
+        ok,
+        state: getStateName(),
+        done: getIsDone(),
+        emits: readEmits(),
+        snapshot: snapProxy,
+        fuelUsed,
+        ...(ok ? {} : { refused: { reason: `Unhandled event '${evName}' in state '${getStateName()}'` } }),
+      };
     },
     stepFast(eventName: string, args: unknown[] = []) {
       const id = eventIds[eventName] ?? eventIds["*"];
       if (id === undefined) {
-        return { ok: false, state: getStateName(), done: getIsDone(), emits: [] };
+        return {
+          ok: false,
+          state: getStateName(),
+          done: getIsDone(),
+          emits: [],
+          refused: { reason: `Unhandled event '${eventName}' in state '${getStateName()}'` },
+        };
       }
-      const n = writeArgs(args, true);
-      const ok = modExp.ss_machine_step_fast(mPtr, id, n > 0 ? argBufPtr : 0, n) !== 0;
-      return { ok, state: getStateName(), done: getIsDone(), emits: readEmits() };
+      const { ok } = runCheckedStep(eventName, id, args);
+      return {
+        ok,
+        state: getStateName(),
+        done: getIsDone(),
+        emits: readEmits(),
+        ...(ok ? {} : { refused: { reason: `Unhandled event '${eventName}' in state '${getStateName()}'` } }),
+      };
     },
-    stepRaw(eventId: number, args: unknown[] = []): boolean {
-      const n = writeArgs(args, true);
+    stepRaw(eventId: number, a0?: unknown, a1?: unknown, a2?: unknown): boolean {
+      let evArgs: unknown[];
+      if (arguments.length === 1) evArgs = [];
+      else if (arguments.length === 2 && Array.isArray(a0)) evArgs = a0;
+      else if (arguments.length === 2) evArgs = [a0];
+      else if (arguments.length === 3) evArgs = [a0, a1];
+      else evArgs = [a0, a1, a2];
+      const n = writeArgs(evArgs, true);
       return stepFn(mPtr, eventId, n > 0 ? argBufPtr : 0, n) !== 0;
     },
     view(name: string, ...args: unknown[]): unknown {

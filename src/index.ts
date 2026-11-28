@@ -227,7 +227,32 @@ export type {
   PlaygroundServerOptions,
 };
 
-export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {}
+export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
+  /** WASM runtime target: `"auto"` (default — uses `i64` `statescript_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */
+  runtime?: "auto" | "wasm-rt" | "legacy";
+}
+
+const LEGACY_ONLY_CAPS = new Set([
+  "fs", "web", "sh", "pty", "git", "sql", "kv", "stream", "frame", "grammar",
+  "telemetry", "flags", "proc", "host", "data",
+]);
+
+/** Returns true when a checked program can run natively on the zero-clang `i64` `statescript_rt.wasm` runtime. */
+export function isWasmRtEligible(checked: CheckedProgram): boolean {
+  const prog = checked.program;
+  if (prog.flows.length > 0) return false;
+  if (prog.migrations.length > 0) return false;
+  if (prog.secrets.length > 0) return false;
+  if (prog.machines.length > 0) return false;
+  for (const cap of checked.manifest.capabilities) {
+    if (LEGACY_ONLY_CAPS.has(cap)) return false;
+  }
+  for (const st of checked.states) {
+    if (st.timers && st.timers.length > 0) return false;
+    if (st.childRun || st.concurrentRegion) return false;
+  }
+  return true;
+}
 
 export interface CompileResult {
   wasm: Uint8Array;
@@ -262,7 +287,14 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   if (errors.length > 0) {
     throw new CompileError(checked.diagnostics, source);
   }
-  const wasm = emitWasm(checked, { mode: options.mode, fuelMetering: options.fuelMetering });
+  const useWasmRt =
+    options.runtime === "wasm-rt" ||
+    (options.runtime !== "legacy" &&
+      (options.mode === "fast" || options.mode === "raw") &&
+      isWasmRtEligible(checked));
+  const wasm = useWasmRt
+    ? emitWasmRt(checked, { mode: options.mode, fuelMetering: options.fuelMetering, target: options.target }).wasm
+    : emitWasm(checked, { mode: options.mode, fuelMetering: options.fuelMetering, target: options.target });
   const mermaid = ast.flows.length > 0 ? flowToMermaid(ast.flows[0]) : toMermaid(checked);
   return { wasm, checked, mermaid };
 }
