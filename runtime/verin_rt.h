@@ -200,6 +200,8 @@ typedef struct VerinRtExtra {
   uint32_t postponed_cap;
   uint64_t rng_state;
   int32_t current_event_id;
+  uint64_t transition_seq;
+  char trace_id[33];
 } VerinRtExtra;
 
 /*

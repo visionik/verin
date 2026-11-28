@@ -97,8 +97,8 @@ export function getPrecompiledRuntimeWasmModule(): WebAssembly.Module {
 }
 
 /**
- * Compiles a checked StateScript program into a tiny user `.wasm` module (~4-12 KB)
- * that imports `memory` and all `ss_*` runtime functions directly from the precompiled
+ * Compiles a checked Verin program into a tiny user `.wasm` module (~4-12 KB)
+ * that imports `memory` and all `verin_*` runtime functions directly from the precompiled
  * `runtime/verin_rt.wasm` (WASM-to-WASM direct calls, zero JS crossings inside loops!).
  */
 export function buildWasmRtModule(
@@ -408,19 +408,15 @@ export function createWasmRtMachine(
         if (nodeBufRef) {
           byteLen = nodeBufRef.write(val, dataPtr, maxBytes, "utf8");
         } else {
-          const enc = utf8Enc.encode(val);
-          byteLen = enc.length;
-          u8.set(enc, dataPtr);
+          byteLen = utf8Enc.encodeInto(val, u8.subarray(dataPtr, dataPtr + maxBytes)).written ?? 0;
         }
       }
     } else if (nodeBufRef) {
       byteLen = nodeBufRef.write(val, dataPtr, maxBytes, "utf8");
       ascii = byteLen === n;
     } else {
-      const enc = utf8Enc.encode(val);
-      byteLen = enc.length;
+      byteLen = utf8Enc.encodeInto(val, u8.subarray(dataPtr, dataPtr + maxBytes)).written ?? 0;
       ascii = byteLen === n;
-      u8.set(enc, dataPtr);
     }
     u8[dataPtr + byteLen] = 0;
     const u32 = u32Ref!;
@@ -466,7 +462,29 @@ export function createWasmRtMachine(
       getDV().setBigUint64(off, bv, true);
       return;
     }
-    if (Array.isArray(val)) {
+    if (val instanceof Uint8Array) {
+      const len = val.length;
+      const savedCursor = strCursor;
+      const hdr = allocScratch(24);
+      const dataPtr = hdr >= 0 ? (len > 0 ? allocScratch(len) : 0) : -1;
+      if (hdr >= 0 && (len === 0 || dataPtr >= 0)) {
+        syncMemViews();
+        const u32b = u32Ref!;
+        const u8b = u8Ref!;
+        if (len > 0) u8b.set(val, dataPtr);
+        const hi = hdr >>> 2;
+        u32b[hi + 0] = 2;       // rc = 2 (immutable scratch view; CoW on mutation)
+        u32b[hi + 1] = len;     // len
+        u32b[hi + 2] = len;     // cap
+        u32b[hi + 3] = 2;       // flags = VERIN_STR_ARENA
+        u32b[hi + 4] = 0x0100;  // elem_kind = 0 (u8), elem_size = 1, _pad = 0 (little-endian)
+        u32b[hi + 5] = dataPtr; // data
+        u32b[oi] = hdr;
+        u32b[oi + 1] = 0xfffe0000;
+        return;
+      }
+      strCursor = savedCursor;
+    } else if (Array.isArray(val)) {
       const len = val.length;
       const savedCursor = strCursor;
       const hdr = allocScratch(24);
@@ -591,7 +609,7 @@ export function createWasmRtMachine(
       if (sPtr >= 0) return VERIN_TAG_STR | BigInt(sPtr);
       return boxViewValFallback(val);
     }
-    if (Array.isArray(val) || (typeof val === "object" && !(val instanceof Uint8Array))) {
+    if (val instanceof Uint8Array || Array.isArray(val) || typeof val === "object") {
       writeValAt(val, argBufPtr);
       return getDV().getBigUint64(argBufPtr, true);
     }
@@ -616,7 +634,7 @@ export function createWasmRtMachine(
     return v;
   };
 
-  const readSsStrAt = (sPtr: number): string => {
+  const readVerinStrAt = (sPtr: number): string => {
     syncMemViews();
     const u32 = u32Ref!;
     const si = sPtr >>> 2;
@@ -630,7 +648,7 @@ export function createWasmRtMachine(
       const dataPtr = u32[si + 4];
       const u8 = u8Ref!;
       let s: string;
-      if ((flags & 1) !== 0 && len <= 128) {
+      if ((flags & 1) !== 0 && len <= 24) {
         s = "";
         for (let i = 0; i < len; i++) s += String.fromCharCode(u8[dataPtr + i]);
       } else {
@@ -645,7 +663,7 @@ export function createWasmRtMachine(
     if (len === 0) return "";
     const dataPtr = u32[si + 4];
     const u8 = u8Ref!;
-    if ((flags & 1) !== 0 && len <= 128) {
+    if ((flags & 1) !== 0 && len <= 24) {
       let out = "";
       for (let i = 0; i < len; i++) out += String.fromCharCode(u8[dataPtr + i]);
       return out;
@@ -683,7 +701,7 @@ export function createWasmRtMachine(
     const u8 = u8Ref!;
     const pi = ptr >>> 2;
     if (hiTag === 0xfffa) {
-      return readSsStrAt(ptr);
+      return readVerinStrAt(ptr);
     }
     if (hiTag === 0xfffe) {
       const len = u32[pi + 1];
@@ -692,7 +710,7 @@ export function createWasmRtMachine(
       const dataPtr = u32[pi + 5];
       if ((flags & 128) !== 0) {
         const jv = rtExp.verin_json_encode(mPtr, VERIN_TAG_TBUF | BigInt(ptr)) as bigint;
-        return JSON.parse(readSsStrAt(Number(jv & 0xffffffffn)));
+        return JSON.parse(readVerinStrAt(Number(jv & 0xffffffffn)));
       }
       if (elemKind === 0) return u8.slice(dataPtr, dataPtr + len);
       const out = new Array<unknown>(len);
@@ -750,7 +768,7 @@ export function createWasmRtMachine(
         while (ni >= 0) {
           const np = nodesPtr + ni * 32;
           const kPtr = u32[np >>> 2];
-          out[readSsStrAt(kPtr)] = unboxAt(np + 8);
+          out[readVerinStrAt(kPtr)] = unboxAt(np + 8);
           ni = i32[(np + 24) >>> 2];
         }
         return out;
@@ -759,13 +777,13 @@ export function createWasmRtMachine(
       if ((flags & 8) !== 0) {
         for (let i = 0; i < len; i++) {
           const ep = entriesPtr + i * 24;
-          out[readSsStrAt(u32[ep >>> 2])] = unboxAt(ep + 8);
+          out[readVerinStrAt(u32[ep >>> 2])] = unboxAt(ep + 8);
         }
       } else {
         for (let i = 0; i < cap; i++) {
           const ep = entriesPtr + i * 24;
           if (u8[ep + 20] === 1) {
-            out[readSsStrAt(u32[ep >>> 2])] = unboxAt(ep + 8);
+            out[readVerinStrAt(u32[ep >>> 2])] = unboxAt(ep + 8);
           }
         }
       }
@@ -779,7 +797,7 @@ export function createWasmRtMachine(
       const ni = namesPtr >>> 2;
       const out: Record<string, unknown> = {};
       for (let i = 0; i < nfields; i++) {
-        out[readSsStrAt(u32[ni + i])] = unboxAt(ptr + 16 + i * 8);
+        out[readVerinStrAt(u32[ni + i])] = unboxAt(ptr + 16 + i * 8);
       }
       return out;
     }

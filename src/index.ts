@@ -36,6 +36,7 @@ import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } fr
 import { StreamHandle, StreamTap, type StreamStats } from "./stream.ts";
 import { verifyWasm, emitSmtLib, type VerifyOptions, type VerifyResult, type CounterexampleStep } from "./verify.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
+import { handleMcpJsonRpc, startMcpHttpServer, startMcpStdioServer, type McpServerOptions } from "./mcp-server.ts";
 import {
   encodeFrame,
   decodeFrame,
@@ -165,6 +166,9 @@ export {
   formatStateScript,
   startPlaygroundServer,
   PLAYGROUND_EXAMPLES,
+  handleMcpJsonRpc,
+  startMcpHttpServer,
+  startMcpStdioServer,
 };
 
 export type {

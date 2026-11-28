@@ -29,6 +29,8 @@ import {
   getAgentPrimer,
   formatVerin,
   startPlaygroundServer,
+  startMcpHttpServer,
+  startMcpStdioServer,
   type EmitWasmOptions,
   type ExecutionMode,
   type FuelMeteringMode,
@@ -60,6 +62,7 @@ function usage(): never {
       "  verin sim <file.verin> [--seed 42] [--steps 500]",
       "  verin flow <file.verin> [--send node:event[:arg1,arg2]]",
       "  verin playground [--port 4173] [--host 127.0.0.1]",
+      "  verin mcp [--http|--stdio] [--port 3100] [--host 127.0.0.1] [--root dir] [--caps fs:ro,pty] [--fuel 100000]",
       "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
@@ -86,6 +89,34 @@ const cmd = args[0];
 
 if (cmd === "lsp") {
   startStdioLsp();
+} else if (cmd === "mcp") {
+  let useStdio = false;
+  let port = 3100;
+  let host = "127.0.0.1";
+  let root = process.cwd();
+  let caps = ["fs:ro", "pty"];
+  let fuelLimit = 100_000;
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--stdio") useStdio = true;
+    else if (args[i] === "--http") useStdio = false;
+    else if (args[i] === "--port" && args[i + 1]) port = Number(args[++i]);
+    else if (args[i] === "--host" && args[i + 1]) host = args[++i];
+    else if (args[i] === "--root" && args[i + 1]) root = resolve(args[++i]);
+    else if (args[i] === "--caps" && args[i + 1]) caps = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
+    else if (args[i] === "--fuel" && args[i + 1]) fuelLimit = Number(args[++i]);
+  }
+  if (useStdio) {
+    startMcpStdioServer({ root, caps, fuelLimit });
+  } else {
+    startMcpHttpServer({ host, port, root, caps, fuelLimit }).then((handle) => {
+      console.log(`Verin MCP Code-Mode Sandbox listening at ${handle.url} (root=${root}, caps=${caps.join(",")}, fuel=${fuelLimit})`);
+      const shutdown = () => {
+        handle.close().then(() => process.exit(0));
+      };
+      process.on("SIGINT", shutdown);
+      process.on("SIGTERM", shutdown);
+    });
+  }
 } else if (cmd === "skill") {
   process.stdout.write(getAgentPrimer());
 } else if (cmd === "playground") {

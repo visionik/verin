@@ -2,15 +2,49 @@
   "name": "verin",
   "version": "0.4.0",
   "description": "Verin — durable statechart, capability-sandboxed, formally verified language compiling to WebAssembly & LLVM native binaries",
+  "license": "MIT",
+  "author": "Viz <visionik@pobox.com>",
+  "homepage": "https://verin-lang.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/visionik/verin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/visionik/verin/issues"
+  },
+  "keywords": [
+    "verin",
+    "statechart",
+    "webassembly",
+    "wasm",
+    "llvm",
+    "durable-execution",
+    "capability-security",
+    "ai-agents",
+    "formal-verification",
+    "mcp"
+  ],
   "type": "module",
   "bin": {
-    "verin": "./src/cli.ts",
-    "statescript": "./src/cli.ts"
+    "verin": "./dist/cli.js",
+    "statescript": "./dist/cli.js"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./dist/index.js"
   },
+  "files": [
+    "dist",
+    "runtime/verin_rt.wasm",
+    "runtime/verin_rt.c",
+    "runtime/verin_rt.h",
+    "runtime/verin_s2_rt.inc",
+    "packages",
+    "LICENSE",
+    "README.md"
+  ],
   "scripts": {
+    "build": "node scripts/build-npm.ts",
+    "prepack": "node scripts/build-npm.ts",
     "test": "node --test test/*.test.ts",
     "cli": "node src/cli.ts",
     "bench": "node scripts/bench.ts",

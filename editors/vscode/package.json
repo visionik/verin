@@ -1,0 +1,59 @@
+{
+  "name": "verin-lang",
+  "displayName": "Verin",
+  "description": "Syntax highlighting and Language Server (LSP) support for Verin (.verin / .st)",
+  "version": "0.1.0",
+  "publisher": "visionik",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/visionik/verin.git"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:verin"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "verin",
+        "aliases": ["Verin", "verin"],
+        "extensions": [".verin", ".st"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "verin",
+        "scopeName": "source.verin",
+        "path": "./syntaxes/verin.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Verin",
+      "properties": {
+        "verin.enableLsp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the Verin Language Server (`verin lsp`)"
+        },
+        "verin.nodePath": {
+          "type": "string",
+          "default": "node",
+          "description": "Path to Node.js 22+ executable"
+        },
+        "verin.cliPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to verin/src/cli.ts or dist/cli.js (auto-detected in workspace or via `verin` on PATH)"
+        }
+      }
+    }
+  }
+}

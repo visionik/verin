@@ -215,6 +215,8 @@ export interface FastStepResult {
 export interface HostOptions {
   cwd?: string;
   allow?: string[];
+  /** Enforce monotonic read-only filesystem mode (`caps(fs: "ro")`) at the outermost host boundary. */
+  fsReadOnly?: boolean;
   /** Read-only virtual files overlaid before disk lookup in `fs.read` (respects `caps(fs: "none")`). */
   virtualFiles?: Record<string, string | (() => string)>;
   /** Optional read-only live runtime telemetry callback exposed to StateScript via `host.stats()`. */
@@ -1339,7 +1341,7 @@ function createRuntime(
   let callLimit = Infinity;
   let callsUsed = 0;
   let deadlineMs = Infinity;
-  let fsMode: "rw" | "ro" | "none" = "rw";
+  let fsMode: "rw" | "ro" | "none" = options.fsReadOnly ? "ro" : "rw";
   let webAllowedHosts: Set<string> | null = null;
   let scopedFlags: Record<string, unknown> = {};
   let scopedRng: SeededRng | null = null;
@@ -2177,6 +2179,18 @@ function createRuntime(
     }
     if (ns === "host" && fn === "stats") {
       return options.statsProvider ? options.statsProvider() : { ok: true, live: false };
+    }
+    if (ns === "host" && fn === "traceId") {
+      return snapshot.traceId;
+    }
+    if (ns === "host" && fn === "seq") {
+      return snapshot.transitionSeq;
+    }
+    if (ns === "host" && fn === "idempotencyKey") {
+      const label = args[0] !== undefined && args[0] !== null ? String(args[0]) : "";
+      return label
+        ? `${snapshot.traceId}:${snapshot.transitionSeq}:${label}`
+        : `${snapshot.traceId}:${snapshot.transitionSeq}`;
     }
 
     if (ns === "flags") {

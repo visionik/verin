@@ -1,0 +1,117 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Verin",
+  "scopeName": "source.verin",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#raw-blocks" },
+    { "include": "#shell" },
+    { "include": "#strings" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#literals" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.documentation.verin", "match": "///.*$" },
+        { "name": "comment.line.double-slash.verin", "match": "//.*$" }
+      ]
+    },
+    "raw-blocks": {
+      "name": "string.unquoted.raw.verin",
+      "begin": "<<<\\$?([A-Za-z0-9_-]*)",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.string.begin.verin" },
+        "1": { "name": "entity.name.tag.verin" }
+      },
+      "end": "[A-Za-z0-9_-]*>>>",
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.string.end.verin" }
+      }
+    },
+    "shell": {
+      "name": "string.interpolated.shell.verin",
+      "begin": "\\$`",
+      "end": "`",
+      "patterns": [
+        { "name": "variable.other.verin", "match": "\\$[A-Za-z_][A-Za-z0-9_]*" },
+        { "begin": "\\$\\{", "end": "\\}", "name": "meta.embedded.expression.verin" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.verin",
+          "begin": "b?\"",
+          "end": "\"",
+          "patterns": [
+            { "name": "constant.character.escape.verin", "match": "\\\\." },
+            { "begin": "\\$\\{", "end": "\\}", "name": "meta.embedded.expression.verin" }
+          ]
+        },
+        {
+          "name": "constant.numeric.char.verin",
+          "match": "b'(?:\\\\.|[^'\\\\])'"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(final\\s+|parallel\\s+)?(state)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.verin" },
+            "2": { "name": "keyword.declaration.verin" },
+            "3": { "name": "entity.name.class.verin" }
+          }
+        },
+        {
+          "match": "\\b(machine|protocol|flow|frame|grammar|trait|contract|policy|struct|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.verin" },
+            "2": { "name": "entity.name.type.verin" }
+          }
+        },
+        {
+          "match": "\\b(fn|view)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.verin" },
+            "2": { "name": "entity.name.function.verin" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.verin",
+          "match": "\\b(use|as|version|policy|under|trait|has|contract|view|run|input|var|const|struct|enum|soa|with|sealed|secret|initial|state|final|entry|exit|on|when|after|every|parallel|race|repeat|until|retry|break|continue|postpone|emit|emits|accepts|migrate|from|invariant|eventually|ensure|if|else|for|in|match|target|wasm|unsafe|return|try|transact|sandbox|commit|rollback|defer|unwind|errdefer|assert|start|test)\\b"
+        },
+        {
+          "name": "keyword.operator.flow.verin",
+          "match": "\\b(feeds|informs|gates|cancels|triggers|supervises|compensates|exchanges)\\b"
+        }
+      ]
+    },
+    "types": {
+      "name": "support.type.verin",
+      "match": "\\b(int|float|bool|str|bytes|list|record|i8|i16|i32|i64|u4|u8|u16|u16be|u16le|u24be|u24le|u32|u32be|u32le|u64|u64be|u64le|f32|f64|Cursor|Map|LruMap|BitSet|abnf|ebnf|Source|Transform|Sink|Codec)\\b"
+    },
+    "literals": {
+      "patterns": [
+        { "name": "constant.language.verin", "match": "\\b(true|false|null|none)\\b" },
+        { "name": "constant.numeric.duration.verin", "match": "\\b[0-9]+(?:ms|s|m|h|d|kb|mb)\\b" },
+        { "name": "constant.numeric.hex.verin", "match": "\\b0x[0-9A-Fa-f_]+\\b" },
+        { "name": "constant.numeric.binary.verin", "match": "\\b0b[01_]+\\b" },
+        { "name": "constant.numeric.verin", "match": "\\b[0-9][0-9_]*(?:\\.[0-9_]+)?\\b" }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.verin",
+      "match": "(->|<->|>>|~>|=>|\\|\\||&&|==|!=|<=|>=|\\|)"
+    }
+  }
+}

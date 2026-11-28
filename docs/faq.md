@@ -107,7 +107,7 @@ This is the classic hard problem of all durable execution systems: suppose `char
 
 No language can make an external HTTP API and a local disk write share a single hardware atomic commit. Here is what Verin does and does not guarantee:
 - **In-flight errors and durable variables:** Inside a `transact { ... }` block, if a step returns an error (`?`), Verin atomically restores all durable `var` mutations (via copy-on-write) and executes registered `unwind` handlers in reverse (LIFO) order.
-- **Crash-before-checkpoint window:** Like Temporal, Restate, and every other durable execution engine, a hard crash between an external API call returning and the host persisting the next snapshot yields **at-least-once execution** on recovery. Every Verin run carries a deterministic `traceId` and monotonically increasing `transitionSeq`, which callers should pass as an **idempotency key** (for example `idempotencyKey: "${traceId}:${seq}"`) to external payment, provisioning, or write APIs so a post-crash retry safely deduplicates.
+- **Crash-before-checkpoint window:** Like Temporal, Restate, and every other durable execution engine, a hard crash between an external API call returning and the host persisting the next snapshot yields **at-least-once execution** on recovery. Verin exposes a built-in **`host.idempotencyKey("charge")`** helper (combining the run's durable `traceId`, monotonic `transitionSeq`, and optional step label) so callers can pass a deterministic idempotency key to external payment, provisioning, or write APIs in one line.
 
 ---
 

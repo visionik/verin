@@ -3,12 +3,13 @@
   <meta>
     <name>Verin</name>
     <type>script</type>
-    <preferred-file-extension>st</preferred-file-extension>
+    <preferred-file-extension>verin</preferred-file-extension>
   </meta>
 
   <detectors>
-    <extension priority="1.0">st</extension>
-    <match-content lines="5" priority="0.8">\b(?:use\s+(?:fs|git|web|sh|pty|crypto|stream|flags|telemetry)|state\s+[A-Za-z_]|protocol\s+[A-Za-z_]|flow\s+[A-Za-z_])</match-content>
+    <extension priority="1.0">verin</extension>
+    <extension priority="0.8">st</extension>
+    <match-content lines="5" priority="0.8">\b(?:use\s+(?:fs|git|web|sh|pty|crypto|stream|flags|telemetry|unsafe\.wasm)|state\s+[A-Za-z_]|protocol\s+[A-Za-z_]|flow\s+[A-Za-z_])</match-content>
   </detectors>
 
   <indentation>
@@ -163,7 +164,7 @@
 
       <scope name="verin.definition.machine">
         <symbol type="struct" />
-        <expression>\b(machine|protocol|flow|frame|grammar|trait|contract|policy)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
+        <expression>\b(machine|protocol|flow|frame|grammar|trait|contract|policy|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)</expression>
         <capture number="1" name="verin.keyword.construct" />
         <capture number="2" name="verin.identifier.type.declare" />
       </scope>
@@ -198,6 +199,11 @@
           <string>run</string>
           <string>input</string>
           <string>var</string>
+          <string>const</string>
+          <string>struct</string>
+          <string>enum</string>
+          <string>soa</string>
+          <string>with</string>
           <string>sealed</string>
           <string>secret</string>
           <string>initial</string>
@@ -214,6 +220,8 @@
           <string>repeat</string>
           <string>until</string>
           <string>retry</string>
+          <string>break</string>
+          <string>continue</string>
           <string>postpone</string>
           <string>emit</string>
           <string>emits</string>
@@ -228,6 +236,9 @@
           <string>for</string>
           <string>in</string>
           <string>match</string>
+          <string>target</string>
+          <string>wasm</string>
+          <string>unsafe</string>
           <string>return</string>
           <string>try</string>
           <string>transact</string>
@@ -235,6 +246,7 @@
           <string>commit</string>
           <string>rollback</string>
           <string>defer</string>
+          <string>unwind</string>
           <string>errdefer</string>
           <string>assert</string>
           <string>start</string>
@@ -261,12 +273,31 @@
           <string>bool</string>
           <string>str</string>
           <string>bytes</string>
+          <string>list</string>
+          <string>record</string>
+          <string>i8</string>
+          <string>i16</string>
+          <string>i32</string>
+          <string>i64</string>
           <string>u4</string>
           <string>u8</string>
+          <string>u16</string>
           <string>u16be</string>
           <string>u16le</string>
+          <string>u24be</string>
+          <string>u24le</string>
+          <string>u32</string>
           <string>u32be</string>
           <string>u32le</string>
+          <string>u64</string>
+          <string>u64be</string>
+          <string>u64le</string>
+          <string>f32</string>
+          <string>f64</string>
+          <string>Cursor</string>
+          <string>Map</string>
+          <string>LruMap</string>
+          <string>BitSet</string>
           <string>abnf</string>
           <string>ebnf</string>
           <string>Source</string>

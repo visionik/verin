@@ -201,6 +201,7 @@ void verin_rt_reset_step(VerinRtHeader* h) {
   h->pending_args = VERIN_NULL;
   h->subject = VERIN_NULL;
   h->emits.len = 0;
+  if (h->extra) h->extra->transition_seq++;
 }
 
 void verin_rt_destroy(VerinRtHeader* h) {
@@ -235,12 +236,12 @@ void verin_rt_destroy(VerinRtHeader* h) {
 
 void verin_trap_fuel(VerinRtHeader* h) {
   (void)h;
-  fprintf(stderr, "StateScript runtime error: Fuel budget exceeded\n");
+  fprintf(stderr, "Verin runtime error: Fuel budget exceeded\n");
   abort();
 }
 
 void verin_trap_invariant(VerinRtHeader* h, int32_t idx) {
-  fprintf(stderr, "StateScript runtime error: Invariant #%d violated in state %d\n", idx + 1, h->state_id);
+  fprintf(stderr, "Verin runtime error: Invariant #%d violated in state %d\n", idx + 1, h->state_id);
   abort();
 }
 
@@ -3411,6 +3412,13 @@ static VerinRtExtra* verin_extra(VerinRtHeader* h) {
     h->extra = (VerinRtExtra*)calloc(1, sizeof(VerinRtExtra));
     if (!h->extra) abort();
     h->extra->rng_state = 0x9e3779b97f4a7c15ULL;
+    /* Deterministic 32-hex-char run traceId seeded from machine address + rng_state */
+    uint64_t a = 0x9e3779b97f4a7c15ULL ^ (uint64_t)(uintptr_t)h;
+    uint64_t b = a * 0xbf58476d1ce4e5b9ULL;
+    a ^= a >> 30; a *= 0xbf58476d1ce4e5b9ULL; a ^= a >> 27;
+    b ^= b >> 30; b *= 0x94d049bb133111ebULL; b ^= b >> 31;
+    snprintf(h->extra->trace_id, sizeof(h->extra->trace_id), "%016llx%016llx",
+             (unsigned long long)a, (unsigned long long)b);
   }
   return h->extra;
 }
@@ -3874,6 +3882,30 @@ VerinVal verin_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const
   VerinVal a0 = n > 0 ? args->items[0] : VERIN_NULL;
   VerinVal a1 = n > 1 ? args->items[1] : VERIN_NULL;
 
+  if (ns_len == 4 && memcmp(ns, "host", 4) == 0) {
+    VerinRtExtra* ex = verin_extra(h);
+    if (fn_len == 7 && memcmp(fn, "traceId", 7) == 0) {
+      return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, ex->trace_id, 32));
+    }
+    if (fn_len == 3 && memcmp(fn, "seq", 3) == 0) {
+      return verin_box_f64((double)ex->transition_seq);
+    }
+    if (fn_len == 14 && memcmp(fn, "idempotencyKey", 14) == 0) {
+      char buf[256];
+      int k;
+      if (n > 0 && !verin_is_null(a0)) {
+        VerinStr* lbl = verin_val_to_sstr(h, a0);
+        uint32_t llen = lbl->len > 180 ? 180 : lbl->len;
+        k = snprintf(buf, sizeof(buf), "%s:%llu:%.*s",
+                     ex->trace_id, (unsigned long long)ex->transition_seq, (int)llen, lbl->ptr);
+      } else {
+        k = snprintf(buf, sizeof(buf), "%s:%llu",
+                     ex->trace_id, (unsigned long long)ex->transition_seq);
+      }
+      if (k < 0) k = 0;
+      return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, buf, (uint32_t)k));
+    }
+  }
   if (ns_len == 3 && memcmp(ns, "pty", 3) == 0) {
     VerinStr* s = verin_val_to_sstr(h, a0);
     if (s->len > 0) fwrite(s->ptr, 1, s->len, stdout);

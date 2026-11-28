@@ -151,14 +151,38 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
     { label: "min", detail: "math.min(a, b)" },
     { label: "max", detail: "math.max(a, b)" },
   ],
+  host: [
+    { label: "idempotencyKey", detail: "host.idempotencyKey(label?) -> durable `${traceId}:${seq}[:label]` key" },
+    { label: "traceId", detail: "host.traceId() -> 32-hex-char durable run trace ID" },
+    { label: "seq", detail: "host.seq() -> monotonic transition sequence number" },
+    { label: "stats", detail: "host.stats() -> live read-only host runtime telemetry" },
+    { label: "secret", detail: "host.secret(name) -> opaque scrubbed SecretHandle" },
+  ],
+  bytes: [
+    { label: "builder", detail: "bytes.builder(cap?) -> mutable byte buffer builder" },
+    { label: "fromHex", detail: "bytes.fromHex(str) -> u8[]" },
+    { label: "fromBase64", detail: "bytes.fromBase64(str) -> u8[]" },
+  ],
+  path: [
+    { label: "join", detail: "path.join(a, b) -> normalized POSIX path" },
+    { label: "ext", detail: "path.ext(p) -> file extension (e.g. '.html')" },
+    { label: "base", detail: "path.base(p) -> basename" },
+    { label: "dir", detail: "path.dir(p) -> dirname" },
+  ],
+  ip: [
+    { label: "isLoopback", detail: "ip.isLoopback(addr) -> bool" },
+    { label: "inCidr", detail: "ip.inCidr(addr, cidr) -> bool" },
+  ],
 };
 
 const CORE_KEYWORDS = [
-  "use", "policy", "under", "state", "final", "on", "after", "every", "entry", "exit",
-  "var", "input", "secret", "view", "fn", "trait", "has", "contract", "run", "parallel", "race",
+  "use", "as", "policy", "under", "state", "final", "on", "when", "after", "every", "entry", "exit",
+  "var", "const", "input", "sealed", "secret", "view", "fn", "struct", "enum", "soa", "with",
+  "trait", "has", "contract", "run", "parallel", "race",
   "machine", "protocol", "flow", "frame", "grammar", "accepts", "emits", "emit", "postpone",
-  "repeat", "until", "retry", "transact", "sandbox", "defer", "unwind", "errdefer", "commit", "rollback",
-  "invariant", "ensure", "eventually", "migrate", "version", "match", "if", "else", "for", "try", "return", "test", "assert", "start",
+  "repeat", "until", "retry", "break", "continue", "transact", "sandbox", "defer", "unwind", "errdefer", "commit", "rollback",
+  "invariant", "ensure", "eventually", "migrate", "from", "version", "match", "target", "wasm", "unsafe",
+  "if", "else", "for", "in", "try", "return", "test", "assert", "start",
 ];
 
 const EDGE_VERBS = [
@@ -172,7 +196,7 @@ const EDGE_VERBS = [
   { label: "exchanges", detail: "Correlated bidirectional request/reply (alias: <->)" },
 ];
 
-const CAPABILITIES = ["fs", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto"];
+const CAPABILITIES = ["fs", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "unsafe.wasm"];
 const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval"];
 
 export class LspServer {
@@ -202,7 +226,7 @@ export class LspServer {
             renameProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
-          serverInfo: { name: "verin-lsp", version: "0.1.0" },
+          serverInfo: { name: "verin-lsp", version: "0.4.0" },
         },
       };
     }
