@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http2 from "node:http2";
 import { createConnection } from "node:net";
@@ -40,6 +41,10 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     "og-card.svg",
     "robots.txt",
     "sitemap.xml",
+    "openapi.json",
+    ".well-known/api-catalog",
+    ".well-known/agent-skills/index.json",
+    ".well-known/agent-skills/verin/SKILL.md",
     "corpus-data.json",
     "docs-data.json",
     "assets/styles.css",
@@ -261,9 +266,12 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
       assert.match(String(hHome.headers["content-type"]), /text\/html/);
       assert.equal(hHome.headers["x-powered-by"], "Verin-H2");
       assert.equal(hHome.headers["vary"], "Accept");
+      assert.match(String(hHome.headers["link"]), /rel="api-catalog"/);
+      assert.match(String(hHome.headers["link"]), /\/llms\.txt/);
       assert.match(String(hHome.headers["cache-control"]), /must-revalidate/);
       assert.match(hHome.body, /Software AI agents can write/);
       assert.match(hHome.body, /rel="alternate" type="text\/markdown" href="\/index\.md"/);
+      assert.match(hHome.body, /application\/ld\+json/);
 
       // HTTP/2 Accept: text/markdown content negotiation + /llms.txt
       assert.equal(hHomeMd.status, 200);
@@ -357,6 +365,27 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
     assert.equal(rLlmsFull.status, 200);
     assert.match(rLlmsFull.headers.get("content-type") ?? "", /text\/plain/);
     assert.ok((await rLlmsFull.text()).length > 20_000);
+
+    // Agent Readiness Level-4 discovery endpoints: robots.txt Content-Signal, RFC 9727 api-catalog, Agent Skills + SHA-256
+    const rRobots = await fetch(`${base}/robots.txt`, { headers: { Connection: "close" } });
+    assert.equal(rRobots.status, 200);
+    assert.match(await rRobots.text(), /Content-Signal: search=yes, ai-input=yes, ai-train=yes/);
+
+    const rApiCat = await fetch(`${base}/.well-known/api-catalog`, { headers: { Connection: "close" } });
+    assert.equal(rApiCat.status, 200);
+    assert.match(rApiCat.headers.get("content-type") ?? "", /application\/linkset\+json; profile="https:\/\/www\.rfc-editor\.org\/info\/rfc9727"/);
+    const apiCatJson = await rApiCat.json();
+    assert.equal(apiCatJson.linkset[0].anchor, "https://verin-lang.org");
+
+    const rSkillIdx = await fetch(`${base}/.well-known/agent-skills/index.json`, { headers: { Connection: "close" } });
+    assert.equal(rSkillIdx.status, 200);
+    const skillIdx = await rSkillIdx.json();
+    assert.equal(skillIdx.skills[0].name, "verin");
+    const rSkillMd = await fetch(`${base}${skillIdx.skills[0].url}`, { headers: { Connection: "close" } });
+    assert.equal(rSkillMd.status, 200);
+    const skillMdBuf = Buffer.from(await rSkillMd.arrayBuffer());
+    const actualDigest = `sha256:${createHash("sha256").update(skillMdBuf).digest("hex")}`;
+    assert.equal(skillIdx.skills[0].digest, actualDigest);
 
     const rHealth1 = await fetch(`${base}/health`, { headers: { Connection: "close" } });
     assert.equal(rHealth1.status, 200);

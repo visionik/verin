@@ -635,6 +635,7 @@ function pageShell(opts: {
   description: string;
   active: "home" | "playground" | "docs" | "faq" | "corpus" | "evals" | "stats";
   canonicalPath?: string;
+  extraHead?: string;
   body: string;
   scripts?: string[];
   noFooter?: boolean;
@@ -665,7 +666,7 @@ function pageShell(opts: {
   <meta name="twitter:image" content="${ogImg}" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="${assetUrl("/assets/styles.css")}" />
-</head>
+${opts.extraHead ? `  ${opts.extraHead}\n` : ""}</head>
 <body>
 ${renderNav(opts.active)}
 ${opts.body}
@@ -691,10 +692,39 @@ const langBreakdownStr = langShortOrder
   .map(([n, short]) => `${n} ${short}`)
   .join(", ");
 
+const pkgVersion = (() => {
+  try {
+    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version ?? "0.5.1";
+  } catch {
+    return "0.5.1";
+  }
+})();
+
+const homeJsonLd = JSON.stringify({
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "Verin",
+  applicationCategory: "DeveloperApplication",
+  operatingSystem: "Linux, macOS, Windows, WebAssembly",
+  softwareVersion: pkgVersion,
+  license: "https://opensource.org/licenses/MIT",
+  url: "https://verin-lang.org",
+  codeRepository: "https://github.com/visionik/verin",
+  downloadUrl: "https://www.npmjs.com/package/verin-lang",
+  description:
+    "Capability-sandboxed, durable statechart programming language with built-in formal model checking compiling to WebAssembly and Full-LTO LLVM Native binaries.",
+  offers: {
+    "@type": "Offer",
+    price: "0",
+    priceCurrency: "USD",
+  },
+});
+
 const indexHtml = pageShell({
   title: "Verin | Software AI Agents Can Write, and Humans Can Actually Trust",
   description: "Durable workflows, strict capability sandboxing, built-in formal verification, and half the code, compiling to tiny WebAssembly and fast native binaries.",
   active: "home",
+  extraHead: `<script type="application/ld+json">${homeJsonLd}</script>`,
   body: `
 <section class="hero">
   <div class="container hero-grid">
@@ -2444,7 +2474,149 @@ writeFileSync(
 </svg>`,
   "utf8",
 );
-writeFileSync(join(DIST, "robots.txt"), "User-agent: *\nAllow: /\nSitemap: https://verin-lang.org/sitemap.xml\n", "utf8");
+writeFileSync(
+  join(DIST, "robots.txt"),
+  "User-agent: *\nAllow: /\nContent-Signal: search=yes, ai-input=yes, ai-train=yes\n\nSitemap: https://verin-lang.org/sitemap.xml\n",
+  "utf8",
+);
+
+// 10b. Agent Readiness Level-4 discovery manifests (/.well-known/agent-skills, /.well-known/api-catalog, /openapi.json)
+mkdirSync(join(DIST, ".well-known", "agent-skills", "verin"), { recursive: true });
+const skillSrcPath = existsSync(join(ROOT, "skills", "verin", "SKILL.md"))
+  ? join(ROOT, "skills", "verin", "SKILL.md")
+  : join(DOCS, "AGENT_PRIMER.md");
+const skillBytes = readFileSync(skillSrcPath);
+const skillDigest = `sha256:${createHash("sha256").update(skillBytes).digest("hex")}`;
+writeFileSync(join(DIST, ".well-known", "agent-skills", "verin", "SKILL.md"), skillBytes);
+writeFileSync(
+  join(DIST, ".well-known", "agent-skills", "index.json"),
+  JSON.stringify(
+    {
+      $schema: "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+      skills: [
+        {
+          name: "verin",
+          type: "skill-md",
+          description:
+            "Write, run, formally verify, trace, and diff capability-sandboxed Verin (.verin) scripts and durable workflows via verin_run, verin_verify, verin_trace, and verin_diff.",
+          url: "/.well-known/agent-skills/verin/SKILL.md",
+          digest: skillDigest,
+        },
+      ],
+    },
+    null,
+    2,
+  ) + "\n",
+  "utf8",
+);
+
+writeFileSync(
+  join(DIST, "openapi.json"),
+  JSON.stringify(
+    {
+      openapi: "3.1.0",
+      info: {
+        title: "verin-lang.org Public Read-Only Data & Telemetry API",
+        version: pkgVersion,
+        license: { name: "MIT", url: "https://opensource.org/licenses/MIT" },
+        description:
+          "Read-only JSON endpoints served by the verified Verin HTTP/2 + HTTP/1.1 WebAssembly server (website/server.verin) under caps(fs: \"ro\").",
+      },
+      servers: [{ url: "https://verin-lang.org" }],
+      paths: {
+        "/health": {
+          get: {
+            operationId: "getHealth",
+            summary: "Server health check and negotiated HTTP protocol",
+            responses: {
+              "200": {
+                description: "Healthy Verin WASM server status",
+                content: { "application/json": { schema: { type: "object" } } },
+              },
+            },
+          },
+        },
+        "/api/stats": {
+          get: {
+            operationId: "getLiveStats",
+            summary: "Live traffic, HTTP/2 vs HTTP/1.1 counters, and compiled .wasm SHA-256 telemetry",
+            responses: {
+              "200": {
+                description: "Live server telemetry JSON",
+                content: { "application/json": { schema: { type: "object" } } },
+              },
+            },
+          },
+        },
+        "/corpus-data.json": {
+          get: {
+            operationId: "getCorpusBenchmarks",
+            summary: `Full ${corpusSummary.count}-library polyglot benchmark corpus (SLOC, complexity, WASM vs OG, LLVM Native vs OG)`,
+            responses: {
+              "200": {
+                description: "Corpus summary and per-library benchmark records",
+                content: { "application/json": { schema: { type: "object" } } },
+              },
+            },
+          },
+        },
+        "/docs-data.json": {
+          get: {
+            operationId: "getDocsCatalog",
+            summary: "Searchable catalog of all Verin documentation guides",
+            responses: {
+              "200": {
+                description: "Documentation index and rendered HTML/plain-text entries",
+                content: { "application/json": { schema: { type: "object" } } },
+              },
+            },
+          },
+        },
+      },
+    },
+    null,
+    2,
+  ) + "\n",
+  "utf8",
+);
+
+writeFileSync(
+  join(DIST, ".well-known", "api-catalog"),
+  JSON.stringify(
+    {
+      linkset: [
+        {
+          anchor: "https://verin-lang.org",
+          "service-desc": [
+            {
+              href: "https://verin-lang.org/openapi.json",
+              type: "application/openapi+json;version=3.1",
+            },
+          ],
+          "service-doc": [
+            {
+              href: "https://verin-lang.org/docs",
+              type: "text/html",
+            },
+            {
+              href: "https://verin-lang.org/llms.txt",
+              type: "text/plain",
+            },
+          ],
+          status: [
+            {
+              href: "https://verin-lang.org/health",
+              type: "application/json",
+            },
+          ],
+        },
+      ],
+    },
+    null,
+    2,
+  ) + "\n",
+  "utf8",
+);
 const sitemapPaths = [
   "/",
   "/playground",

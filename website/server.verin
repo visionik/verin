@@ -12,6 +12,7 @@ use fs
 policy serveSite = budget(fuel: 20000000, calls: 200), caps(fs: "ro")
 
 const BAD_PATH_TOKENS = ["..", "\\", "\0", "%2e", "%2E"]
+const AGENT_LINK_HDR = "</.well-known/api-catalog>; rel=\"api-catalog\"; type=\"application/linkset+json\", </llms.txt>; rel=\"describedby\"; type=\"text/plain\", </.well-known/agent-skills/index.json>; rel=\"https://agentskills.io/rel/index\"; type=\"application/json\""
 const NOT_FOUND_HTML = <<<404
   <!doctype html>
   <html>
@@ -28,6 +29,7 @@ struct HttpResponse {
   type: str,
   cache: str = "no-store",
   vary: str = "",
+  link: str = "",
   mdTokens: int = 0,
   body: str = "",
   isHead: bool = false
@@ -64,6 +66,9 @@ fn routeToRelFile(rawTarget: str): str {
 }
 
 fn mimeFor(file: str): str {
+  if file == ".well-known/api-catalog" {
+    return "application/linkset+json; profile=\"https://www.rfc-editor.org/info/rfc9727\""
+  }
   return match path.ext(file) {
     ".html" => "text/html; charset=utf-8"
     ".md"   => "text/markdown; charset=utf-8"
@@ -80,6 +85,9 @@ fn mimeFor(file: str): str {
 }
 
 fn cacheControlFor(file: str): str {
+  if file.starts(".well-known/") {
+    return "public, max-age=300, must-revalidate"
+  }
   return match path.ext(file) {
     ".html" | ".md" => "public, max-age=0, must-revalidate"
     ".txt"          => "public, max-age=300, must-revalidate"
@@ -109,6 +117,7 @@ fn formatH1Response(resp: HttpResponse, keepAlive: bool): str {
     "Cache-Control: " + resp.cache,
   ]
   if resp.vary != "" { hdrLines = [...hdrLines, "Vary: " + resp.vary] }
+  if resp.link != "" { hdrLines = [...hdrLines, "Link: " + resp.link] }
   if resp.mdTokens > 0 { hdrLines = [...hdrLines, "X-Markdown-Tokens: " + str(resp.mdTokens)] }
   hdrLines = [
     ...hdrLines,
@@ -140,6 +149,7 @@ fn serveFile(rel: str, isHead: bool, accept: str): HttpResponse {
           type: "text/markdown; charset=utf-8",
           cache: cacheControlFor(mdRel),
           vary: "Accept",
+          link: AGENT_LINK_HDR,
           mdTokens: tokens,
           body: mf.text,
           isHead: isHead
@@ -155,6 +165,7 @@ fn serveFile(rel: str, isHead: bool, accept: str): HttpResponse {
         type: mimeFor(rel),
         cache: cacheControlFor(rel),
         vary: isHtmlRoute ? "Accept" : "",
+        link: (isHtmlRoute || isMd) ? AGENT_LINK_HDR : "",
         mdTokens: tokens,
         body: f.text,
         isHead: isHead
@@ -247,7 +258,7 @@ fn processH2Tick(bufIn: u8[], dynIn: list, connWinIn: int, pendingIn: list, incl
         served += 1
         resp = resolveStatic(hdrs.method, hdrs.path, "h2", hdrs.accept)
         bodyBytes = bytes(resp.body)
-        out.extend(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead, resp.vary, resp.mdTokens))
+        out.extend(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead, resp.vary, resp.mdTokens, resp.link))
         if !resp.isHead && bodyBytes.len > 0 {
           pending = [...pending, { sid: sid, bodyBytes: bodyBytes, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN }]
         }
