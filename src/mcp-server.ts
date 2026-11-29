@@ -16,7 +16,7 @@ import { initMachine, readManifest, stepMachine, type HostOptions, type Snapshot
 import { resolveProgramImports } from "./modules.ts";
 import { parse } from "./parser.ts";
 import { getAgentPrimer } from "./skill.ts";
-import { emitSmtLib, verifyWasm } from "./verify.ts";
+import { emitSmtLib, formatVerifyExplanation, verifyWasm } from "./verify.ts";
 import { emitWasm } from "./wasm-emit.ts";
 
 export interface McpServerOptions {
@@ -226,13 +226,25 @@ const TOOL_DEFINITIONS = [
   {
     name: "verin_skill",
     description:
-      "Return the compact (<1,500-token) Verin language primer (grammar, 5 laws, capability model, stdlib, and canonical examples) for authoring `.verin` code.",
+      "Return the compact (<1,000-token) Verin language primer (grammar, 5 laws, capability model, stdlib, and canonical examples) for authoring `.verin` code.",
     inputSchema: {
       type: "object",
       properties: {},
     },
   },
 ];
+
+function extractSourceArg(args: Record<string, any>): { ok: true; source: string } | { ok: false; error: string } {
+  const raw = args.source ?? args.script ?? args.code;
+  if (typeof raw !== "string" || !raw.trim()) {
+    const keys = Object.keys(args);
+    return {
+      ok: false,
+      error: `Missing non-empty 'source' parameter (pass .verin code in 'source'${keys.length ? `; received keys: [${keys.join(", ")}]` : ""})`,
+    };
+  }
+  return { ok: true, source: raw };
+}
 
 function toolResult(payload: unknown, isError = false, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
   let text = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
@@ -345,7 +357,9 @@ export function handleMcpJsonRpc(
       }
 
       if (name === "verin_check") {
-        const source = String(args.source ?? "");
+        const srcArg = extractSourceArg(args);
+        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcArg.error }, true, maxOutputBytes) };
+        const source = srcArg.source;
         const tooBig = checkSourceSize(source);
         if (tooBig) return tooBig;
         const ast = resolveProgramImports(parse(source), { baseDir: rootDir });
@@ -362,7 +376,9 @@ export function handleMcpJsonRpc(
       }
 
       if (name === "verin_verify") {
-        const source = String(args.source ?? "");
+        const srcArg = extractSourceArg(args);
+        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcArg.error }, true, maxOutputBytes) };
+        const source = srcArg.source;
         const tooBig = checkSourceSize(source);
         if (tooBig) return tooBig;
         const comp = compileSourceForMcp(source, rootDir);
@@ -378,6 +394,7 @@ export function handleMcpJsonRpc(
           wasmBytes: comp.wasm.byteLength,
           capabilities: comp.manifest.capabilities,
         };
+        if (!proof.ok) out.explanation = formatVerifyExplanation(proof);
         if (args.exportFormat === "lean") out.formal = emitLean4(comp.checked);
         else if (args.exportFormat === "tla") out.formal = emitTlaPlus(comp.checked);
         else if (args.exportFormat === "smt") out.formal = emitSmtLib(comp.checked);
@@ -385,7 +402,9 @@ export function handleMcpJsonRpc(
       }
 
       if (name === "verin_run") {
-        const source = String(args.source ?? "");
+        const srcArg = extractSourceArg(args);
+        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcArg.error }, true, maxOutputBytes) };
+        const source = srcArg.source;
         const tooBig = checkSourceSize(source);
         if (tooBig) return tooBig;
         const events = Array.isArray(args.events) ? args.events : [];
@@ -524,7 +543,7 @@ export function handleMcpJsonRpc(
       const msg = err?.message ?? String(err);
       let hint: string | undefined;
       if (/ParseError/i.test(msg)) {
-        hint = "Verin syntax: no let/const/function/while/===; use x = 1, fn f(a) { ... }, for i in 0..n { if c { break } }, ==/!=, r = r.set(k, v).";
+        hint = "Verin syntax: no let/const/function/while/===; use x = 1, fn f(a) { ... }, for i in 0..n { if c { break } }, ==/!=, r[k] = v, r.a = v.";
       } else if (/Unknown host call/i.test(msg) && !/hint:/i.test(msg)) {
         hint = "Built-ins: int/float/num/str/keys/values/entries/uniq, json.decode/encode, data.csv/ndjson, .starts/.ends/.has/.slice/.split/.trim.";
       } else if (/string|number|NaN|type/i.test(msg)) {

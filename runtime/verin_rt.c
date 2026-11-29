@@ -3411,7 +3411,13 @@ VerinVal verin_math_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Veri
   if (fn_len == 3 && memcmp(fn, "abs", 3) == 0) return verin_box_f64(fabs(a0));
   if (fn_len == 5 && memcmp(fn, "floor", 5) == 0) return verin_box_f64(floor(a0));
   if (fn_len == 4 && memcmp(fn, "ceil", 4) == 0) return verin_box_f64(ceil(a0));
-  if (fn_len == 5 && memcmp(fn, "round", 5) == 0) return verin_box_f64(floor(a0 + 0.5));
+  if (fn_len == 5 && memcmp(fn, "round", 5) == 0) {
+    if (n >= 2 && a1 > 0.0 && a1 <= 15.0) {
+      double p = pow(10.0, trunc(a1));
+      return verin_box_f64(floor(a0 * p + 0.5) / p);
+    }
+    return verin_box_f64(floor(a0 + 0.5));
+  }
   if (fn_len == 3 && memcmp(fn, "pow", 3) == 0) return verin_box_f64(pow(a0, a1));
   if (fn_len == 3 && memcmp(fn, "min", 3) == 0) {
     double m = a0;

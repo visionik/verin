@@ -327,3 +327,21 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **Context tokens:** `499,233 -> 249,739` (**`-50.0%`**).
   - **Insight for Cycle 20:** While Haiku hit 100% accuracy and 29.4x lower USD, it took `4.875` mean turns (vs Sonnet's `2.375-2.625`), specifically 8 turns on `cm-p95-latency`, 7 on `cm-secret-scan`, and 6 on `cm-error-tally`. Tracing those exact Haiku retry errors is the #1 target for Cycle 20.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 20 - MCP `source`/`script`/`code` Alias & Empty-Source Rejection + `verin_verify` Explanations + 3-Engine `math.round(x, decimals?)`
+- **Category:** Better AX (MCP Ergonomics & Small-Model Turn Reduction)
+- **Hypothesis:** Tracing Claude Haiku's 6-8 turn runs from Cycle 19 uncovered two real MCP/stdlib friction bugs: (1) when an agent calls `verin_run` or `verin_check` before schema lookup with `{"script": "..."}` or `{"code": "..."}`, `src/mcp-server.ts` did `String(args.source ?? "")`, silently compiling an empty string into a 2,476-byte no-op WASM module and returning `{"ok": true, "done": true, "output": null, "fuelUsed": 0}` (causing Haiku to burn 4-5 turns debugging a phantom empty output!), and (2) `math.round(val, 1)` silently ignored the optional `decimals` argument across all 3 engines. Accepting `source ?? script ?? code`, returning an explicit `isError: true` diagnostic on empty/missing source, attaching `formatVerifyExplanation(proof)` to failed `verin_verify` calls, and supporting `math.round(x, decimals?)` across Safe WASM, Fast i64 WASM, and LLVM Native will slash Haiku turns and context tokens.
+- **Changes:**
+  - `src/mcp-server.ts`: add `extractSourceArg` (`source ?? script ?? code`, rejecting empty/missing source with `isError: true` and received key names); attach `explanation: formatVerifyExplanation(proof)` to failed `verin_verify` responses; update `ParseError` hint to `r[k] = v, r.a = v`.
+  - `src/host.ts`, `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm`, `src/lsp.ts`: support optional `decimals` argument in `math.round(x, decimals?)` across all 3 engines.
+  - `test/mcp-and-idempotency.test.ts`: add test #5 verifying `script`/`code` aliases, empty-source rejection, `verin_verify` explanation, and Safe + Fast i64 WASM `math.round(201.64, 1) == 201.6`.
+  - `evals/results-codemode-claude-haiku.json`: re-ran full 8-task paired Haiku Code-Mode vs Raw MCP benchmark.
+- **Measurement (`evals/results-codemode-claude-haiku.json`, n=8 paired tasks on Claude Haiku):**
+  - **Accuracy:** `verin-codemode` **8 / 8 (100.0%)** vs `raw-mcp` **6 / 8 (75.0%)** (**`+25.0 pp` higher accuracy** — Raw MCP failed both `cm-largest-ts` and `cm-p95-latency`!).
+  - **Verin Code-Mode Turns (Cycle 19 -> Cycle 20):** `4.875 -> 3.625` (`39 -> 29` total turns, **`-25.6%`** vs Cycle 19; **`-66.7%` vs Raw MCP `10.875`, `paired p = 0.0151`**!).
+  - **Verin Code-Mode Context Tokens (Cycle 19 -> Cycle 20):** `249,739 -> 178,629` (**`-28.5%`** vs Cycle 19; **`-64.2%` vs Raw MCP `499,224`**!).
+  - **Real Billed USD:** `$0.0172 -> $0.0157` (**`-8.3%`** vs Cycle 19; **`-96.5%`, `28.7x` cheaper** than Raw MCP `$0.4513`; `cm-error-tally` **`168x` cheaper** at `$0.0013` vs `$0.2180`, `cm-p95-latency` **`86x` cheaper** at `$0.0022` vs `$0.1900`!).
+  - **Per-task turn drops:** `cm-error-tally` `6 -> 3`, `cm-p95-latency` `8 -> 5`, `cm-secret-scan` `7 -> 5`, `cm-manifest-deps` `3 -> 2`, `cm-cross-ledger` `5 -> 4`.
+  - **Guardrails:** `test/mcp-and-idempotency.test.ts` 5/5 passing, `test/index-assign-parity.test.ts` 3/3 passing.
+- **Verdict:** **PROMOTED.**

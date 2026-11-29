@@ -2463,7 +2463,17 @@ function createRuntime(
       if (fn === "abs") return Math.abs(Number(args[0]));
       if (fn === "floor") return Math.floor(Number(args[0]));
       if (fn === "ceil") return Math.ceil(Number(args[0]));
-      if (fn === "round") return Math.round(Number(args[0]));
+      if (fn === "round") {
+        const x = Number(args[0]);
+        if (args.length >= 2 && args[1] != null) {
+          const d = Math.trunc(Number(args[1]));
+          if (d > 0 && d <= 15) {
+            const p = Math.pow(10, d);
+            return Math.round(x * p) / p;
+          }
+        }
+        return Math.round(x);
+      }
       if (fn === "min") return Math.min(...args.map(Number));
       if (fn === "max") return Math.max(...args.map(Number));
       if (fn === "pow") return Math.pow(Number(args[0]), Number(args[1]));

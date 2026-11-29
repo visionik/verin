@@ -149,7 +149,7 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
     { label: "abs", detail: "math.abs(n)" },
     { label: "floor", detail: "math.floor(n)" },
     { label: "ceil", detail: "math.ceil(n)" },
-    { label: "round", detail: "math.round(n)" },
+    { label: "round", detail: "math.round(n, decimals?)" },
     { label: "min", detail: "math.min(a, b)" },
     { label: "max", detail: "math.max(a, b)" },
   ],

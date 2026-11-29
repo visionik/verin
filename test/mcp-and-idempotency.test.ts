@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   compile,
+  handleMcpJsonRpc,
   initMachine,
   startMcpHttpServer,
   stepMachine,
@@ -341,4 +342,70 @@ state loop {
   } finally {
     await srv2.close();
   }
+});
+
+test("5. MCP source/script/code aliases, empty-source rejection, verify explanation, and math.round(x, decimals)", () => {
+  // 1. `script` and `code` aliases execute cleanly instead of silently running empty source
+  const rScript = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "verin_run", arguments: { script: "return math.round(201.64, 1)" } },
+  });
+  assert.equal((rScript?.result as any).isError, false);
+  const pScript = JSON.parse((rScript?.result as any).content[0].text);
+  assert.equal(pScript.ok, true);
+  assert.equal(pScript.output, 201.6);
+
+  const rCode = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "verin_check", arguments: { code: "return 1 + 2" } },
+  });
+  assert.equal((rCode?.result as any).isError, false);
+
+  // 2. Missing/empty source returns isError: true instead of silent { ok: true, output: null }
+  const rEmpty = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: { name: "verin_run", arguments: { wrongKey: "return 42" } },
+  });
+  assert.equal((rEmpty?.result as any).isError, true);
+  assert.match((rEmpty?.result as any).content[0].text, /Missing non-empty 'source'/);
+  assert.match((rEmpty?.result as any).content[0].text, /wrongKey/);
+
+  // 3. verin_verify includes plain-English explanation on failure
+  const rVer = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: {
+      name: "verin_verify",
+      arguments: {
+        source: `
+var ok = false
+invariant !(inState(done) && !ok)
+state start { on go -> done }
+final state done
+`,
+      },
+    },
+  });
+  assert.equal((rVer?.result as any).isError, true);
+  const pVer = JSON.parse((rVer?.result as any).content[0].text);
+  assert.equal(pVer.ok, false);
+  assert.match(String(pVer.explanation ?? ""), /go/);
+
+  // 4. Fast i64 WASM parity on math.round(x, decimals)
+  const fastSrc = `
+view r1: float = math.round(201.64, 1)
+view r0: float = math.round(201.64)
+final state idle
+`;
+  const { wasm: fastWasm } = compile(fastSrc, { mode: "fast" });
+  const rFast = initMachine(fastWasm);
+  assert.equal(rFast.views.r1, 201.6);
+  assert.equal(rFast.views.r0, 202);
 });
