@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compile, CompileError, initMachine } from "../src/index.ts";
+import { compile, CompileError, initMachine, stepMachine } from "../src/index.ts";
 
 test("1. optional chaining (?.), record/list spread (...), string keys, and negative indexing", () => {
   const src = `
@@ -148,4 +148,138 @@ return {
   const { wasm } = compile(src);
   const res = initMachine(wasm);
   assert.deepEqual(res.output, { a: "neg", b: "zero", c: "pos", val: "small" });
+});
+
+test("5. parallel/race accept optional '=' before inline region blocks and treat 'err' as a failure final state", () => {
+  const src = `
+state hunting {
+  race {
+    primary = {
+      state waiting {
+        on p_ok(price: int) -> done(price)
+        on p_err(msg: str) -> err(msg)
+      }
+      final state done(price: int)
+      final state err(msg: str)
+    }
+    backup = {
+      state waiting {
+        on b_ok(price: int) -> done(price)
+        on b_err(msg: str) -> err(msg)
+      }
+      final state done(price: int)
+      final state err(msg: str)
+    }
+  } {
+    on won(winner, value) -> won({ winner: winner, price: value })
+    on all_failed(errors) -> failed(errors)
+  }
+}
+final state won(out)
+final state failed(errors)
+`;
+  const { wasm } = compile(src);
+  // Case A: primary fails with 'err', backup succeeds -> backup wins
+  let s = initMachine(wasm, {});
+  s = stepMachine(wasm, s.snapshot, { name: "p_err", args: ["timeout"] });
+  assert.equal(s.done, false);
+  s = stepMachine(wasm, s.snapshot, { name: "b_ok", args: [42] });
+  assert.equal(s.done, true);
+  assert.equal(s.snapshot.state, "won");
+  assert.deepEqual(s.output, { winner: "backup", price: 42 });
+
+  // Case B: both reach 'err' -> transitions to failed
+  let s2 = initMachine(wasm, {});
+  s2 = stepMachine(wasm, s2.snapshot, { name: "p_err", args: ["p_down"] });
+  s2 = stepMachine(wasm, s2.snapshot, { name: "b_err", args: ["b_down"] });
+  assert.equal(s2.done, true);
+  assert.equal(s2.snapshot.state, "failed");
+  assert.deepEqual(s2.output, { primary: "p_down", backup: "b_down" });
+});
+
+test("6. Region-level exit hooks in parallel/race inline regions and bytes.from/.append/.build aliases", () => {
+  const raceSrc = `
+var cancelled = []
+state quote {
+  race {
+    primary {
+      state waiting {
+        on p_ok(price: int) -> ok(price)
+        on p_err(msg: str) -> failed(msg)
+      }
+      exit { cancelled = [...cancelled, "primary_exit"] }
+      final state ok(price: int)
+      final state failed(msg: str)
+    }
+    backup {
+      state waiting {
+        on b_ok(price: int) -> ok(price)
+        on b_err(msg: str) -> failed(msg)
+      }
+      exit { cancelled = [...cancelled, "backup_exit"] }
+      final state ok(price: int)
+      final state failed(msg: str)
+    }
+  } {
+    on won(winner, price) -> priced({ winner: winner, price: price })
+    on all_failed(errs) -> failed(errs)
+  }
+}
+final state priced(out)
+final state failed(errs)
+`;
+  const { wasm: wRace } = compile(raceSrc);
+  let r = initMachine(wRace, {});
+  r = stepMachine(wRace, r.snapshot, { name: "p_ok", args: [19] });
+  assert.equal(r.done, true);
+  assert.equal(r.snapshot.state, "priced");
+  assert.deepEqual(r.output, { winner: "primary", price: 19 });
+  assert.ok((r.snapshot.rootVars.cancelled as string[]).includes("backup_exit"));
+
+  const bytesSrc = `
+fn build_hello(): str {
+  bb = bytes.builder(cap: 16)
+  bb.append(bytes.from("HE"))
+  bb.append(bytes("LLO"))
+  return bb.finish().toString()
+}
+return build_hello()
+`;
+  const { wasm: wBytes } = compile(bytesSrc);
+  const bRes = initMachine(wBytes, {});
+  assert.equal(bRes.output, "HELLO");
+
+  // Shorthand inline parallel regions (no explicit inner state or final state declarations)
+  const shorthandSrc = `
+var exits = []
+state preflight {
+  parallel {
+    sec {
+      on sec_pass(score: int) -> ok(score)
+      on sec_fail(why: str) -> failed(why)
+      exit { exits = [...exits, "sec_exit"] }
+    }
+    qa {
+      on qa_pass(n: int) -> ok(n)
+      on qa_fail(why: str) -> failed(why)
+      exit { exits = [...exits, "qa_exit"] }
+    }
+  } {
+    on all_done(s, q) -> review({ sec: s, qa: q })
+    on any_failed(who, err) -> aborted(who + ":" + err)
+  }
+}
+final state review(out)
+final state aborted(reason)
+`;
+  const { wasm: wShort } = compile(shorthandSrc);
+  let p = initMachine(wShort, {});
+  p = stepMachine(wShort, p.snapshot, { name: "sec_pass", args: [99] });
+  assert.equal(p.done, false);
+  p = stepMachine(wShort, p.snapshot, { name: "qa_pass", args: [7] });
+  assert.equal(p.done, true);
+  assert.equal(p.snapshot.state, "review");
+  assert.deepEqual(p.output, { sec: 99, qa: 7 });
+  assert.ok((p.snapshot.rootVars.exits as string[]).includes("sec_exit"));
+  assert.ok((p.snapshot.rootVars.exits as string[]).includes("qa_exit"));
 });

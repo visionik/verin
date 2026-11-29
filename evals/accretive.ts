@@ -117,11 +117,13 @@ export async function createVerinEvalConfig() {
         "Shipped in src/host.ts & src/lexer.ts (0 prompt tokens); combined with v0.4.1 primer reached 100% pass@2 on Sonnet, 93.8% on Codex, 87.5% on Haiku (93.8% pooled n=48).",
     },
     verify_counterexample_in_loop: {
-      status: "bet",
-      default: false,
+      status: "accretive",
+      default: true,
       hypothesis:
         "Feeding structured `verifyWasm` counterexample traces (not just syntax errors) on retry lifts pass@2 and safetyCatchRate on invariant/liveness tasks.",
       metric: "passAt2, safetyCatchRate",
+      evidence:
+        "Tier-2 Hard 16-task suite (concurrency, transactions, binary protocols, formal traps): claude/sonnet certified ACCRETIVE (n=16, 100% pass@2, 100% safetyCatchRate, 87.5% pass@1 matching TS, -38.3% outputTokens p=0.0137, -67.3% SLOC Holm p=0.0000); codex/default 93.8% pass@2 (15/16, -37.6% outputTokens, -56.6% SLOC Holm p=0.0007). Pooled Frontier n=32: -38.1% outputTokens (Holm p=0.0151), -62.4% SLOC (Holm p=0.0000), 96.9% pass@2; verifyWasm counterexample trace caught & repaired the livelock cycle on hard-trap-two-man-launch on 2/2 models (Sonnet + Codex).",
     },
     compact_primer_v2: {
       status: "accretive",

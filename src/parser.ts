@@ -299,6 +299,14 @@ class Parser {
       } else if ((this.isKeyword("after") || this.isKeyword("every")) && this.peek(1).kind === "duration") {
         pendingDoc = undefined;
         prog.globalTimers.push(this.parseTimerHandler());
+      } else if (stopAtBrace && this.isKeyword("entry") && this.peek(1).kind === "{") {
+        pendingDoc = undefined;
+        this.advance();
+        (prog.regionEntry ??= []).push(...this.parseBlock());
+      } else if (stopAtBrace && this.isKeyword("exit") && this.peek(1).kind === "{") {
+        pendingDoc = undefined;
+        this.advance();
+        (prog.regionExit ??= []).push(...this.parseBlock());
       } else if (this.isKeyword("fn")) {
         const d = this.parseFnDecl();
         d.doc = pendingDoc;
@@ -1092,6 +1100,17 @@ class Parser {
     if (first.kind !== "ident") return false;
     const second = this.peek(off + 1);
     if (second.kind === "{") return true; // inline region `kyc { state ... }`
+    if (second.kind === "=" && this.peek(off + 2).kind === "{") {
+      let inner = off + 3;
+      while (this.peek(inner).kind === "newline" || this.peek(inner).kind === ";") inner++;
+      const t = this.peek(inner);
+      if (
+        t.kind === "ident" &&
+        (t.value === "state" || t.value === "final" || t.value === "var" || t.value === "on" || t.value === "entry" || t.value === "exit")
+      ) {
+        return true; // inline region `kyc = { state ... }`
+      }
+    }
     if (second.kind === "=" && this.peek(off + 2).kind === "ident" && this.peek(off + 2).value === "run") {
       return true; // `sec = run SecurityScan(...)`
     }
@@ -1108,7 +1127,8 @@ class Parser {
     while (!this.check("}") && !this.check("eof")) {
       const bTok = this.expect("ident");
       const bSpan = bTok.span;
-      if (this.check("{")) {
+      if (this.check("{") || (this.check("=") && this.peek(1).kind === "{")) {
+        if (this.check("=")) this.advance();
         this.advance();
         const inlineProgram = this.parseProgram(true);
         this.expect("}");

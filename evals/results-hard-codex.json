@@ -1,0 +1,769 @@
+{
+  "factors": {
+    "os": "linux",
+    "arch": "x64",
+    "cpuCores": 4,
+    "memoryGb": 15.6,
+    "runtime": "node-22",
+    "model": "default",
+    "provider": "codex",
+    "harness": "verin-eval-hard",
+    "includePitfalls": false,
+    "useCounterexampleLoop": true
+  },
+  "betName": "verify_counterexample_in_loop",
+  "analysis": {
+    "n": 16,
+    "verdict": {
+      "outcome": "dilutive",
+      "samples": 16,
+      "minSamples": 12,
+      "guardrailBreaches": [
+        "passAt2 (100 -> 93.75, maxRegression=0)",
+        "safetyCatchRate (100 -> 93.75, maxRegression=0)"
+      ],
+      "improvedObjectives": [
+        "outputTokens",
+        "sloc"
+      ],
+      "regressedObjectives": [
+        "passAt1",
+        "totalTokens"
+      ],
+      "deltas": {
+        "passAt2": {
+          "kind": "guardrail",
+          "direction": "higher",
+          "baseline": 100,
+          "treatment": 93.75,
+          "absDelta": -6.25,
+          "pctDelta": -6.25,
+          "improved": false,
+          "regressed": true,
+          "breachedGuardrail": true
+        },
+        "safetyCatchRate": {
+          "kind": "guardrail",
+          "direction": "higher",
+          "baseline": 100,
+          "treatment": 93.75,
+          "absDelta": -6.25,
+          "pctDelta": -6.25,
+          "improved": false,
+          "regressed": true,
+          "breachedGuardrail": true
+        },
+        "outputTokens": {
+          "kind": "objective",
+          "direction": "lower",
+          "baseline": 612.3750000000001,
+          "treatment": 382.18749999999994,
+          "absDelta": -230.18750000000017,
+          "pctDelta": -37.58930393957953,
+          "improved": true,
+          "regressed": false,
+          "breachedGuardrail": false
+        },
+        "sloc": {
+          "kind": "objective",
+          "direction": "lower",
+          "baseline": 51,
+          "treatment": 22.125000000000004,
+          "absDelta": -28.874999999999996,
+          "pctDelta": -56.617647058823515,
+          "improved": true,
+          "regressed": false,
+          "breachedGuardrail": false
+        },
+        "passAt1": {
+          "kind": "objective",
+          "direction": "higher",
+          "baseline": 93.75,
+          "treatment": 81.25,
+          "absDelta": -12.5,
+          "pctDelta": -13.333333333333334,
+          "improved": false,
+          "regressed": true,
+          "breachedGuardrail": false
+        },
+        "totalTokens": {
+          "kind": "objective",
+          "direction": "lower",
+          "baseline": 19007.0625,
+          "treatment": 28490.187499999996,
+          "absDelta": 9483.124999999996,
+          "pctDelta": 49.89263859157614,
+          "improved": false,
+          "regressed": true,
+          "breachedGuardrail": false
+        }
+      },
+      "summary": "dilutive (n=16/arm, alpha=0.05) · guardrail breach: passAt2 (100 -> 93.75, maxRegression=0); safetyCatchRate (100 -> 93.75, maxRegression=0) · outputTokens -37.6% (p=0.0768)",
+      "alpha": 0.05,
+      "tests": {
+        "passAt2": {
+          "test": "welch-t",
+          "baselineMean": 100,
+          "treatmentMean": 93.75,
+          "absDelta": -6.25,
+          "pctDelta": -6.25,
+          "statistic": -1,
+          "pValue": 0.3331701359154744,
+          "ci95": [
+            -19.566623988658755,
+            7.0666239886587565
+          ],
+          "significant": false
+        },
+        "safetyCatchRate": {
+          "test": "welch-t",
+          "baselineMean": 100,
+          "treatmentMean": 93.75,
+          "absDelta": -6.25,
+          "pctDelta": -6.25,
+          "statistic": -1,
+          "pValue": 0.3331701359154744,
+          "ci95": [
+            -19.566623988658755,
+            7.0666239886587565
+          ],
+          "significant": false
+        },
+        "outputTokens": {
+          "test": "welch-t",
+          "baselineMean": 612.3750000000001,
+          "treatmentMean": 382.18749999999994,
+          "absDelta": -230.18750000000017,
+          "pctDelta": -37.58930393957953,
+          "statistic": -1.8382181105135411,
+          "pValue": 0.07678211632151198,
+          "ci95": [
+            -486.81075314606926,
+            26.43575314606892
+          ],
+          "significant": false
+        },
+        "sloc": {
+          "test": "welch-t",
+          "baselineMean": 51,
+          "treatmentMean": 22.125000000000004,
+          "absDelta": -28.874999999999996,
+          "pctDelta": -56.617647058823515,
+          "statistic": -4.452473483788422,
+          "pValue": 0.0002952850061285283,
+          "ci95": [
+            -42.47913291035902,
+            -15.270867089640973
+          ],
+          "significant": true
+        },
+        "passAt1": {
+          "test": "welch-t",
+          "baselineMean": 93.75,
+          "treatmentMean": 81.25,
+          "absDelta": -12.5,
+          "pctDelta": -13.333333333333334,
+          "statistic": -1.0540925533894598,
+          "pValue": 0.30190147371142684,
+          "ci95": [
+            -36.918598383766195,
+            11.918598383766199
+          ],
+          "significant": false
+        },
+        "totalTokens": {
+          "test": "welch-t",
+          "baselineMean": 19007.0625,
+          "treatmentMean": 28490.187499999996,
+          "absDelta": 9483.124999999996,
+          "pctDelta": 49.89263859157614,
+          "statistic": 1.3612827070955853,
+          "pValue": 0.19249139663321613,
+          "ci95": [
+            -5293.249871118704,
+            24259.499871118696
+          ],
+          "significant": false
+        }
+      },
+      "guardrailNonInferiorityFailures": []
+    },
+    "paired": {
+      "passAt1": {
+        "test": "paired-t",
+        "baselineMean": 93.75,
+        "treatmentMean": 81.25,
+        "absDelta": -12.499999999999998,
+        "pctDelta": -13.333333333333334,
+        "statistic": -0.9999999999999999,
+        "pValue": 0.3331701359154744,
+        "ci95": [
+          -39.13324797731751,
+          14.133247977317515
+        ],
+        "significant": false
+      },
+      "passAt2": {
+        "test": "paired-t",
+        "baselineMean": 100,
+        "treatmentMean": 93.75,
+        "absDelta": -6.25,
+        "pctDelta": -6.25,
+        "statistic": -1,
+        "pValue": 0.3331701359154744,
+        "ci95": [
+          -19.566623988658755,
+          7.0666239886587565
+        ],
+        "significant": false
+      },
+      "safetyCatchRate": {
+        "test": "paired-t",
+        "baselineMean": 100,
+        "treatmentMean": 93.75,
+        "absDelta": -6.25,
+        "pctDelta": -6.25,
+        "statistic": -1,
+        "pValue": 0.3331701359154744,
+        "ci95": [
+          -19.566623988658755,
+          7.0666239886587565
+        ],
+        "significant": false
+      },
+      "outputTokens": {
+        "test": "paired-t",
+        "baselineMean": 612.375,
+        "treatmentMean": 382.1875,
+        "absDelta": -230.18749999999997,
+        "pctDelta": -37.5893039395795,
+        "statistic": -1.8619232500319152,
+        "pValue": 0.08232195813028928,
+        "ci95": [
+          -493.5986054222536,
+          33.22360542225371
+        ],
+        "significant": false
+      },
+      "totalTokens": {
+        "test": "paired-t",
+        "baselineMean": 19007.0625,
+        "treatmentMean": 28490.1875,
+        "absDelta": 9483.125,
+        "pctDelta": 49.89263859157616,
+        "statistic": 1.343215363747721,
+        "pValue": 0.19917317557934577,
+        "ci95": [
+          -5559.372371096804,
+          24525.622371096804
+        ],
+        "significant": false
+      },
+      "sloc": {
+        "test": "paired-t",
+        "baselineMean": 51,
+        "treatmentMean": 22.125,
+        "absDelta": -28.875,
+        "pctDelta": -56.61764705882353,
+        "statistic": -5.193175236665353,
+        "pValue": 0.00010916991477043223,
+        "ci95": [
+          -40.721856696310624,
+          -17.028143303689376
+        ],
+        "significant": true
+      }
+    },
+    "holmAdjusted": {
+      "sloc": {
+        "rawP": 0.00010916991477043223,
+        "adjustedP": 0.0006550194886225933,
+        "significant": true
+      },
+      "outputTokens": {
+        "rawP": 0.08232195813028928,
+        "adjustedP": 0.4116097906514464,
+        "significant": false
+      },
+      "totalTokens": {
+        "rawP": 0.19917317557934577,
+        "adjustedP": 0.7966927023173831,
+        "significant": false
+      },
+      "passAt1": {
+        "rawP": 0.3331701359154744,
+        "adjustedP": 0.9995104077464232,
+        "significant": false
+      },
+      "passAt2": {
+        "rawP": 0.3331701359154744,
+        "adjustedP": 0.9995104077464232,
+        "significant": false
+      },
+      "safetyCatchRate": {
+        "rawP": 0.3331701359154744,
+        "adjustedP": 0.9995104077464232,
+        "significant": false
+      }
+    },
+    "factorBalance": [],
+    "ledgerMd": "# Verin Agent Coding Eval Ledger (@deft/accretive)\n\n> Generated from the code registry. Lifecycle: **`bet`** (`default: false`) → **`accretive`** (`default: true`) | **`dilutive`** (`default: false`) → **`banked`** (flag removed into core).\n> Toggle at runtime with `VERIN_EVAL_BETS=+name,-other` · `VERIN_EVAL_BETS=all` (skips `dilutive`) · `VERIN_EVAL_BETS=baseline`.\n\n| Stage | Count | Default |\n|---|---:|---|\n| **Accretive** (proven, live) | 3 | `true` |\n| **Banked** (folded into core) | 0 | core |\n| **Open Bets** (testing) | 3 | `false` |\n| **Dilutive** (rejected tombstones) | 0 | `false` |\n\n## Unit Economics Scorecard\n\n- **Scorecard version:** `1.0`\n- **Minimum sample floor:** `12`\n\n| Kind | Metric | Direction | Rule |\n|---|---|---|---|\n| Guardrail | `passAt2` | higher | Whole-task pass rate after at most 1 deterministic compiler/verifier feedback round |\n| Guardrail | `safetyCatchRate` | higher | Pass rate on edge-case security & invariant trap checks |\n| Objective | `outputTokens` | lower | Total completion tokens generated across attempts |\n| Objective | `sloc` | lower | Non-empty, non-comment source lines of generated solution |\n| Objective | `passAt1` | higher | Single-shot cold-start pass rate before any compiler feedback |\n| Objective | `totalTokens` | lower | Prompt + completion tokens across attempts |\n\n## Accretive (Live Defaults) (3)\n\n| Bet | Metric | Evidence |\n|---|---|---|\n| `primer_pitfalls_block` | passAt1, outputTokens, totalTokens | claude/sonnet n=16 paired A/B (v0.4.0 -> v0.4.1, 1498 tok primer): pass@1 56.3% -> 100.0% (+43.8pp, paired p=0.0038, Holm p=0.0230), outputTokens -33.3% (Holm p=0.0369), totalTokens -30.6% (Holm p=0.0286); Frontier state machines (Sonnet+Codex, n=16) certified ACCRETIVE (-44.9% outputTokens p=0.0319, -57.2% SLOC Holm p=0.0024). |\n| `compiler_reflex_hints` | passAt2, totalTokens | Shipped in src/host.ts & src/lexer.ts (0 prompt tokens); combined with v0.4.1 primer reached 100% pass@2 on Sonnet, 93.8% on Codex, 87.5% on Haiku (93.8% pooled n=48). |\n| `compact_primer_v2` | passAt1, passAt2, totalTokens | Pooled n=48 A/B (Sonnet+Haiku+Codex): totalTokens -19.3% (paired p=0.0034, Holm p=0.0206 sig), pass@1 81.3% -> 95.8% (+14.6pp, p=0.0180, matching TS 95.8%), pass@2 93.8% -> 100.0% (48/48), outputTokens -17.2% (p=0.0181). Frontier Sonnet+Codex (n=32): 100% pass@1 (vs 96.9% TS), 100% pass@2, 100% safetyCatchRate, -22.5% outputTokens, -43.6% SLOC (Holm p=0.0109). |\n\n## Banked (Permanent Core) (0)\n\n_None._\n\n## Open Bets (Opt-in) (3)\n\n| Bet | Metric | Hypothesis |\n|---|---|---|\n| `verin_skill_pass1` | outputTokens, sloc, passAt1, safetyCatchRate | With only the <1,500-token `verin skill` primer (single shot), an LLM produces fewer output tokens and SLOC with higher safety/invariant catch rate than TypeScript. |\n| `verin_compiler_feedback_loop` | passAt2, safetyCatchRate, outputTokens, sloc | Adding 1 deterministic `verin check` + `verifyWasm` feedback round recovers cold-start syntax slips so Verin reaches non-inferior pass@2 vs TypeScript (also given 1 retry) while winning on SLOC, tokens, and safety traps. |\n| `verify_counterexample_in_loop` | passAt2, safetyCatchRate | Feeding structured `verifyWasm` counterexample traces (not just syntax errors) on retry lifts pass@2 and safetyCatchRate on invariant/liveness tasks. |\n\n## Dilutive (Rejected Tombstones) (0)\n\n_None._\n"
+  },
+  "baseObs": [
+    {
+      "taskId": "hard-par-preflight",
+      "category": "concurrency",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1114,
+      "totalTokens": 18445,
+      "sloc": 104,
+      "wallMs": 30377,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-race-quote",
+      "category": "concurrency",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 735,
+      "totalTokens": 18018,
+      "sloc": 53,
+      "wallMs": 23068,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-postpone-handshake",
+      "category": "concurrency",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 0,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1102,
+      "totalTokens": 36098,
+      "sloc": 48,
+      "wallMs": 35264,
+      "attempts": 2,
+      "firstError": "Expected values to be strictly equal:\n+ actual - expected\n\n+ {\n+   authed: false,\n+   kind: 'handshake'\n+ }\n- 'handshake'\n"
+    },
+    {
+      "taskId": "hard-list-match-queue",
+      "category": "concurrency",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 668,
+      "totalTokens": 17919,
+      "sloc": 62,
+      "wallMs": 18849,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-transact-saga",
+      "category": "transactional",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 560,
+      "totalTokens": 17839,
+      "sloc": 25,
+      "wallMs": 16600,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-migrate-v2",
+      "category": "transactional",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 241,
+      "totalTokens": 17525,
+      "sloc": 34,
+      "wallMs": 9443,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-param-views-inventory",
+      "category": "transactional",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 285,
+      "totalTokens": 17568,
+      "sloc": 24,
+      "wallMs": 10888,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-nested-policy-budget",
+      "category": "transactional",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 248,
+      "totalTokens": 17436,
+      "sloc": 17,
+      "wallMs": 10905,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-frame-codec",
+      "category": "protocol_binary",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 670,
+      "totalTokens": 17952,
+      "sloc": 68,
+      "wallMs": 20157,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-h2-u24-frame",
+      "category": "protocol_binary",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 516,
+      "totalTokens": 17815,
+      "sloc": 66,
+      "wallMs": 15837,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-cursor-kv-varint",
+      "category": "protocol_binary",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1175,
+      "totalTokens": 18440,
+      "sloc": 99,
+      "wallMs": 28108,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-sealed-hmac-auth",
+      "category": "protocol_binary",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 642,
+      "totalTokens": 17890,
+      "sloc": 42,
+      "wallMs": 17402,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-trap-double-refund",
+      "category": "formal_traps",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 457,
+      "totalTokens": 17807,
+      "sloc": 42,
+      "wallMs": 14166,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-trap-two-man-launch",
+      "category": "formal_traps",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 433,
+      "totalTokens": 17744,
+      "sloc": 40,
+      "wallMs": 13502,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-trap-liveness-retry",
+      "category": "formal_traps",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 366,
+      "totalTokens": 17640,
+      "sloc": 38,
+      "wallMs": 14348,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-trap-lock-lease",
+      "category": "formal_traps",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 586,
+      "totalTokens": 17977,
+      "sloc": 54,
+      "wallMs": 16412,
+      "attempts": 1
+    }
+  ],
+  "treatObs": [
+    {
+      "taskId": "hard-par-preflight",
+      "category": "concurrency",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 385,
+      "totalTokens": 18496,
+      "sloc": 26,
+      "wallMs": 12843,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-race-quote",
+      "category": "concurrency",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 0,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1111,
+      "totalTokens": 128260,
+      "sloc": 20,
+      "wallMs": 41701,
+      "attempts": 2,
+      "firstError": "Unknown host call: builtin.win"
+    },
+    {
+      "taskId": "hard-postpone-handshake",
+      "category": "concurrency",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 204,
+      "totalTokens": 19147,
+      "sloc": 22,
+      "wallMs": 8684,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-list-match-queue",
+      "category": "concurrency",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 245,
+      "totalTokens": 19166,
+      "sloc": 25,
+      "wallMs": 10530,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-transact-saga",
+      "category": "transactional",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 273,
+      "totalTokens": 19245,
+      "sloc": 20,
+      "wallMs": 10399,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-migrate-v2",
+      "category": "transactional",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 122,
+      "totalTokens": 19045,
+      "sloc": 21,
+      "wallMs": 7663,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-param-views-inventory",
+      "category": "transactional",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 156,
+      "totalTokens": 19152,
+      "sloc": 10,
+      "wallMs": 9793,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-nested-policy-budget",
+      "category": "transactional",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 241,
+      "totalTokens": 19061,
+      "sloc": 11,
+      "wallMs": 10693,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-frame-codec",
+      "category": "protocol_binary",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 209,
+      "totalTokens": 19467,
+      "sloc": 24,
+      "wallMs": 8936,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-h2-u24-frame",
+      "category": "protocol_binary",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 0,
+      "passAt2": 0,
+      "safetyCatchRate": 0,
+      "outputTokens": 1596,
+      "totalTokens": 39980,
+      "sloc": 45,
+      "wallMs": 41789,
+      "attempts": 2,
+      "firstError": "Unknown host call: bytes.fromString",
+      "finalError": "Unknown host call: bytes.fromHex"
+    },
+    {
+      "taskId": "hard-cursor-kv-varint",
+      "category": "protocol_binary",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 233,
+      "totalTokens": 19181,
+      "sloc": 18,
+      "wallMs": 10699,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-sealed-hmac-auth",
+      "category": "protocol_binary",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 121,
+      "totalTokens": 19058,
+      "sloc": 19,
+      "wallMs": 6948,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-trap-double-refund",
+      "category": "formal_traps",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 235,
+      "totalTokens": 19232,
+      "sloc": 21,
+      "wallMs": 11329,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-trap-two-man-launch",
+      "category": "formal_traps",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 0,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 541,
+      "totalTokens": 38916,
+      "sloc": 18,
+      "wallMs": 25563,
+      "attempts": 2,
+      "firstError": "verifyWasm violation: {\"kind\":\"liveness_cycle\",\"message\":\"Livelock cycle detected: machine can loop forever without satisfying 'eventually'\",\"counterexample\":[{\"from\":\"idle\",\"event\":\"arm\",\"args\":[\"v1\",\"v2\"],\"to\":\"armed\"},{\"from\":\"armed\",\"event\":\"approveA\",\"args\":[\"v1\",\"v2\"],\"to\":\"armed\"},{\"from\":\"armed\",\"event\":\"approveA\",\"args\":[\"v1\",\"v2\"],\"to\":\"armed\"}]}\n\nfalse !== true\n"
+    },
+    {
+      "taskId": "hard-trap-liveness-retry",
+      "category": "formal_traps",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 202,
+      "totalTokens": 19136,
+      "sloc": 20,
+      "wallMs": 9310,
+      "attempts": 1
+    },
+    {
+      "taskId": "hard-trap-lock-lease",
+      "category": "formal_traps",
+      "arm": "verin_ce_loop",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 241,
+      "totalTokens": 19301,
+      "sloc": 34,
+      "wallMs": 9879,
+      "attempts": 1
+    }
+  ]
+}

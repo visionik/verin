@@ -187,6 +187,8 @@ export interface Program {
   topStmts: Stmt[];
   initialState?: string;
   underContexts?: PolicyRef[];
+  regionEntry?: Stmt[];
+  regionExit?: Stmt[];
 }
 
 export interface TestDecl {

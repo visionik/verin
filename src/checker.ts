@@ -881,7 +881,7 @@ export function check(rawProgram: Program): CheckedProgram {
 
   // Validate `view` declarations (read-only derived properties: no transitions or root var mutations)
   const rootVarNames = new Set(effectiveProgram.vars.map((v) => v.name));
-  const MUTATING_VIEW_METHODS = new Set(["set", "del", "evict", "clear", "push", "pop", "swap", "fill", "extend", "copy"]);
+  const MUTATING_VIEW_METHODS = new Set(["set", "del", "evict", "clear", "push", "pop", "swap", "fill", "extend", "append", "copy"]);
   const checkExprViewPurity = (viewName: string, e: Expr) => {
     if (e.kind === "call" && e.callee.kind === "prop") {
       const m = e.callee.prop;

@@ -25,7 +25,15 @@ import {
   type HostOptions,
 } from "../src/index.ts";
 
-export type TaskCategory = "pipeline" | "durable" | "protocol" | "safety";
+export type TaskCategory =
+  | "pipeline"
+  | "durable"
+  | "protocol"
+  | "safety"
+  | "concurrency"
+  | "transactional"
+  | "protocol_binary"
+  | "formal_traps";
 
 export interface GradeOutcome {
   passed: boolean;

@@ -3033,6 +3033,8 @@ function createRuntime(
           return toText(target).replace(/\r\n/g, "\n").split("\n").filter((l, i, arr) => !(i === arr.length - 1 && l === ""));
         case "trim":
           return toText(target).trim();
+        case "toString":
+          return toText(target);
         case "lines": {
           const s = toText(target);
           if (s.length === 0) return [];
@@ -3393,6 +3395,12 @@ function createRuntime(
       "json.parse": "use json.decode(str)",
       "json.stringify": "use json.encode(val)",
       "data.parse": "use data.csv(str), data.ndjson(str), or json.decode(str)",
+      "bytes.from": "use bytes(strOrList)",
+      "bytes.fromHex": "use bytes.hex.decode(hexStr)",
+      "bytes.fromBase64": "use bytes.base64.decode(b64Str)",
+      "method.append": "use .extend(bytes) on bytes.builder() or [...list, item] on lists",
+      "method.concat": "use .extend(bytes) on bytes.builder() or [...a, ...b] on lists",
+      "method.toString": "use .str() on bytes or str(val)",
     };
     const hint = reflexHints[`${ns}.${fn}`];
     throw new Error(`Unknown host call: ${ns}.${fn}${hint ? ` (hint: ${hint})` : ""}`);

@@ -814,7 +814,7 @@ export function applyDurableUnderPolicies(prog: Program): Program {
   };
 }
 
-const FAILURE_FINAL_RE = /^(fail|failed|error|errored|reject|rejected|abort|aborted|expired|timed_out|timedOut|cancelled|canceled)$/i;
+const FAILURE_FINAL_RE = /^(err|fail|failed|error|errored|reject|rejected|abort|aborted|expired|timed_out|timedOut|cancelled|canceled)$/i;
 
 /**
  * Harel orthogonal region static lowering for statechart `parallel { ... } { ... }` and `race { ... } { ... }`.
@@ -903,9 +903,84 @@ export function lowerConcurrentRegions(
       }
       if (!brProg) continue;
 
+      // Ergonomics: if an inline region defines handlers directly at region level
+      // (without wrapping them in `state active { ... }`), synthesize an initial non-final state
+      // BEFORE `expandTraits` (which otherwise clears `globalOnHandlers` when there are no non-final states).
+      if (
+        brProg.states.filter((s) => !s.isFinal).length === 0 &&
+        (brProg.globalOnHandlers.length > 0 || brProg.globalTimers.length > 0)
+      ) {
+        const synthState: StateDecl = {
+          name: "active",
+          isFinal: false,
+          params: [],
+          vars: [],
+          entry: [],
+          exit: [],
+          body: [],
+          onHandlers: [...brProg.globalOnHandlers],
+          timers: [...brProg.globalTimers],
+          span: br.span,
+        };
+        // Also synthesize any missing final states targeted by shorthand transitions (e.g. `-> ok(score)` / `-> failed(why)`).
+        const existingNames = new Set<string>(["active", ...brProg.states.map((s) => s.name)]);
+        const extraFinals: StateDecl[] = [];
+        const collectTargets = (stmts: Stmt[], directTarget?: TransitionTarget) => {
+          const visitTarget = (t?: TransitionTarget) => {
+            if (!t || existingNames.has(t.state)) return;
+            existingNames.add(t.state);
+            extraFinals.push({
+              name: t.state,
+              isFinal: true,
+              params: t.args.map((_, idx) => ({ name: `v${idx}` })),
+              vars: [],
+              entry: [],
+              exit: [],
+              body: [],
+              onHandlers: [],
+              timers: [],
+              span: br.span,
+            });
+          };
+          visitTarget(directTarget);
+          for (const st of stmts) {
+            if (st.kind === "transition") visitTarget(st.target);
+            else if (st.kind === "if") {
+              collectTargets(st.thenBranch);
+              collectTargets(st.elseBranch);
+            }
+          }
+        };
+        for (const h of synthState.onHandlers) collectTargets(h.action, h.target);
+        for (const tm of synthState.timers) collectTargets(tm.action, tm.target);
+        brProg = {
+          ...brProg,
+          globalOnHandlers: [],
+          globalTimers: [],
+          states: [synthState, ...brProg.states, ...extraFinals],
+        };
+      }
+
       brProg = lowerChildRuns(brProg, [...extraMachines, ...prog.machines], [...extraTraits, ...(prog.traits ?? [])], diagnostics);
       brProg = expandTraits(brProg, [...extraTraits, ...(prog.traits ?? [])], diagnostics);
       brProg = applyDurableUnderPolicies(brProg);
+
+      // Ergonomics: attach region-level `entry { ... }` / `exit { ... }` hooks onto the region's non-final states.
+      if ((brProg.regionEntry && brProg.regionEntry.length > 0) || (brProg.regionExit && brProg.regionExit.length > 0)) {
+        const rEntry = brProg.regionEntry ?? [];
+        const rExit = brProg.regionExit ?? [];
+        let firstNonFinal = true;
+        brProg = {
+          ...brProg,
+          states: brProg.states.map((s) => {
+            if (s.isFinal) return s;
+            const entry = firstNonFinal && rEntry.length > 0 ? [...rEntry, ...s.entry] : s.entry;
+            firstNonFinal = false;
+            const exit = rExit.length > 0 ? [...s.exit, ...rExit] : s.exit;
+            return { ...s, entry, exit };
+          }),
+        };
+      }
 
       const nonFinal = brProg.states.filter((s) => !s.isFinal);
       const finalSet = new Set(brProg.states.filter((s) => s.isFinal).map((s) => s.name));

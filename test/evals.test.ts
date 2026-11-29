@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { verifyAllGraders } from "../evals/run.ts";
 import { recordPairedRunToStore } from "../evals/accretive.ts";
 import { EVAL_TASKS } from "../evals/tasks.ts";
+import { EVAL_TASKS_HARD } from "../evals/tasks-hard.ts";
 import { compile, initMachine } from "../src/index.ts";
 
 const ACCRETIVE_PRESENT =
@@ -98,4 +99,29 @@ test("3. Compiler & host emit zero-token-cost JS/Python reflex hints", () => {
     () => initMachine(w2, { s: "{}" }),
     /hint: use json\.decode\(str\)/,
   );
+  // Python list .append() reflex hint
+  const { wasm: w3 } = compile(`xs = [1, 2]\nreturn xs.append(3)`);
+  assert.throws(
+    () => initMachine(w3, {}),
+    /hint: use \.extend\(bytes\) on bytes\.builder\(\) or \[\.\.\.list, item\] on lists/,
+  );
+});
+
+test("4. All 16 Tier-2 Hard paired eval tasks (32 golden TS/Verin solutions + 32 negative checks) pass deterministic graders", async () => {
+  if (!ACCRETIVE_PRESENT) {
+    for (const t of EVAL_TASKS_HARD) {
+      const gTs = await t.gradeTs(t.goldenTs);
+      assert.equal(gTs.passed, true, `Golden TS failed on ${t.id}: ${gTs.error}`);
+      assert.equal(gTs.safetyPassed, true, `Golden TS safety failed on ${t.id}`);
+      const gV = await t.gradeVerin(t.goldenVerin);
+      assert.equal(gV.passed, true, `Golden Verin failed on ${t.id}: ${gV.error}`);
+      assert.equal(gV.safetyPassed, true, `Golden Verin safety failed on ${t.id}`);
+    }
+    return;
+  }
+
+  const res = await verifyAllGraders("hard");
+  assert.equal(res.tasksVerified, 16);
+  assert.ok(res.goldenVerinAvgSloc < res.goldenTsAvgSloc, "expected golden Verin SLOC < TS SLOC on Tier-2 Hard suite");
+  assert.match(res.accretiveVerdict, /ACCRETIVE/);
 });

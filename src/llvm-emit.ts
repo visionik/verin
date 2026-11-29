@@ -4032,7 +4032,13 @@ class LlvmFnBuilder {
       this.emit(`${r} = call i64 @verin_tbuf_new(ptr %m, i32 0, i32 0, i32 ${cap}, i32 0, i64 ${VERIN_NULL})`);
       return r;
     }
-    if (expr.callee.kind === "ident" && expr.callee.name === "bytes") {
+    if (
+      (expr.callee.kind === "ident" && expr.callee.name === "bytes") ||
+      (expr.callee.kind === "prop" &&
+        expr.callee.object.kind === "ident" &&
+        expr.callee.object.name === "bytes" &&
+        expr.callee.prop === "from")
+    ) {
       const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value;
       if (capArg) {
         const cap = this.emitI32Expr(capArg);
@@ -4424,7 +4430,7 @@ class LlvmFnBuilder {
       const m = expr.callee.prop;
       // Durable CoW guard before mutating a durable Map / BitSet / TypedBuf directly (`cache.set`, `cache.del`, `cache.evict`, `bits.set`, `bits.clear`, `buf.copy`)
       if (
-        ["set", "del", "evict", "clear", "copy", "consume", "extend", "push", "pop", "swap", "fill"].includes(m) &&
+        ["set", "del", "evict", "clear", "copy", "consume", "extend", "append", "push", "pop", "swap", "fill"].includes(m) &&
         expr.callee.object.kind === "ident" &&
         !this.localSlots.has(expr.callee.object.name)
       ) {
@@ -4504,7 +4510,7 @@ class LlvmFnBuilder {
         this.emit(`call void @verin_tbuf_fill(ptr %m, i64 ${obj}, i64 ${v})`);
         return obj;
       }
-      if (m === "extend" && expr.args.length === 1) {
+      if ((m === "extend" || m === "append") && expr.args.length === 1) {
         const src = this.emitExpr(expr.args[0]);
         const r = this.fresh("ext");
         this.emit(`${r} = call i64 @verin_tbuf_extend(ptr %m, i64 ${obj}, i64 ${src})`);
@@ -4533,10 +4539,10 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_get_index(ptr %m, i64 ${obj}, i64 ${idx})`);
         return r;
       }
-      if (m === "bytes" && expr.args.length === 0) {
+      if ((m === "bytes" || m === "build" || m === "finish") && expr.args.length === 0) {
         return obj;
       }
-      if (m === "str" && expr.args.length === 0) {
+      if ((m === "str" || m === "toString") && expr.args.length === 0) {
         const r = this.fresh("sbs");
         this.emit(`${r} = call i64 @verin_tbuf_to_str(ptr %m, i64 ${obj})`);
         return r;

@@ -14,13 +14,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAgentPrimer } from "../src/index.ts";
+import { compile, getAgentPrimer, verifyWasm } from "../src/index.ts";
 import {
   analyzePairedEval,
   createVerinEvalConfig,
   recordPairedRunToStore,
   type TaskRunObservation,
 } from "./accretive.ts";
+import { EVAL_TASKS_HARD } from "./tasks-hard.ts";
 import { countSloc, EVAL_TASKS, type EvalTask, type GradeOutcome } from "./tasks.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -294,6 +295,34 @@ function buildRetryPrompt(
   ].join("\n");
 }
 
+function buildVerinCounterexampleHint(code: string): string | null {
+  try {
+    const { wasm } = compile(code, { mode: "safe" });
+    const proof = verifyWasm(wasm, { maxDepth: 10, maxStates: 400 });
+    if (proof.ok || !proof.violation) return null;
+    const v = proof.violation;
+    const steps =
+      v.counterexample.length > 0
+        ? v.counterexample
+            .map(
+              (st, idx) =>
+                `  ${idx + 1}. state '${st.from}' --[${st.event}(${(st.args ?? []).map((a) => JSON.stringify(a)).join(", ")})]--> state '${st.to}'`,
+            )
+            .join("\n")
+        : "  (initial state immediately violates property)";
+    return [
+      `## Structured verifyWasm Counterexample Trace`,
+      `Violation kind: ${v.kind}`,
+      `Message: ${v.message}`,
+      `Shortest counterexample path:`,
+      steps,
+      `Fix the guards, state transitions, or liveness bounds so verifyWasm passes exhaustively.`,
+    ].join("\n");
+  } catch {
+    return null;
+  }
+}
+
 async function runSingleTaskArm(
   task: EvalTask,
   lang: "ts" | "verin",
@@ -301,6 +330,7 @@ async function runSingleTaskArm(
   provider: Provider,
   model: string,
   includePitfalls: boolean,
+  useCounterexampleLoop = false,
 ): Promise<{ obs: TaskRunObservation; code: string }> {
   const grade = lang === "ts" ? task.gradeTs : task.gradeVerin;
   const p1 = buildInitialPrompt(task, lang, includePitfalls);
@@ -316,7 +346,12 @@ async function runSingleTaskArm(
 
   if (!g1.passed) {
     attempts = 2;
-    const p2 = buildRetryPrompt(p1, code, lang, g1.error ?? "Test failed");
+    let feedback = g1.error ?? "Test failed";
+    if (lang === "verin" && useCounterexampleLoop) {
+      const ce = buildVerinCounterexampleHint(code);
+      if (ce) feedback = `${feedback}\n\n${ce}`;
+    }
+    const p2 = buildRetryPrompt(p1, code, lang, feedback);
     const res2 = await callLlm(provider, model, p2);
     code = extractCode(res2.text, lang);
     totalIn += res2.inputTokens;
@@ -346,16 +381,17 @@ async function runSingleTaskArm(
   };
 }
 
-export async function verifyAllGraders(): Promise<{
+export async function verifyAllGraders(suite: "v1" | "hard" | "all" = "v1"): Promise<{
   tasksVerified: number;
   goldenVerinAvgSloc: number;
   goldenTsAvgSloc: number;
   accretiveVerdict: string;
 }> {
+  const taskList = suite === "hard" ? EVAL_TASKS_HARD : suite === "all" ? [...EVAL_TASKS, ...EVAL_TASKS_HARD] : EVAL_TASKS;
   const tsObs: TaskRunObservation[] = [];
   const verinObs: TaskRunObservation[] = [];
 
-  for (const task of EVAL_TASKS) {
+  for (const task of taskList) {
     const gTs = await task.gradeTs(task.goldenTs);
     if (!gTs.passed || !gTs.safetyPassed) {
       throw new Error(`Golden TS failed on ${task.id}: ${gTs.error}`);
@@ -403,11 +439,11 @@ export async function verifyAllGraders(): Promise<{
   const analysis = await analyzePairedEval(tsObs, verinObs, {
     model: "golden-reference",
     provider: "deterministic",
-    harness: "verin-eval-v1",
+    harness: `verin-eval-${suite}`,
   });
 
   return {
-    tasksVerified: EVAL_TASKS.length,
+    tasksVerified: taskList.length,
     goldenVerinAvgSloc: analysis.paired.sloc.treatmentMean,
     goldenTsAvgSloc: analysis.paired.sloc.baselineMean,
     accretiveVerdict: `${analysis.verdict.outcome.toUpperCase()} — ${analysis.verdict.summary}`,
@@ -472,25 +508,33 @@ function formatReport(
 
 async function main() {
   const args = process.argv.slice(2);
+  const getArg = (flag: string, fallback: string) => {
+    const idx = args.indexOf(flag);
+    return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
+  };
+  const suite = getArg("--suite", "v1") as "v1" | "hard" | "all";
+  const allSuiteTasks =
+    suite === "hard" ? EVAL_TASKS_HARD : suite === "all" ? [...EVAL_TASKS, ...EVAL_TASKS_HARD] : EVAL_TASKS;
+
   if (args.includes("--verify-graders")) {
-    const res = await verifyAllGraders();
+    const res = await verifyAllGraders(suite);
     console.log(
-      `Verified ${res.tasksVerified}/${EVAL_TASKS.length} paired tasks (32 golden solutions + 32 negative checks)\n` +
+      `Verified ${res.tasksVerified}/${allSuiteTasks.length} paired tasks (${suite}: ${res.tasksVerified * 2} golden solutions + ${res.tasksVerified * 2} negative checks)\n` +
         `  Golden SLOC avg : TS=${res.goldenTsAvgSloc.toFixed(1)} -> Verin=${res.goldenVerinAvgSloc.toFixed(1)} (${(((res.goldenVerinAvgSloc - res.goldenTsAvgSloc) / res.goldenTsAvgSloc) * 100).toFixed(1)}%)\n` +
         `  Accretive check : ${res.accretiveVerdict}`,
     );
     return;
   }
 
-  const getArg = (flag: string, fallback: string) => {
-    const idx = args.indexOf(flag);
-    return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
-  };
   const provider = getArg("--provider", "claude") as Provider;
   const model = getArg("--model", "sonnet");
   const betName = getArg("--bet", "verin_compiler_feedback_loop");
   const concurrency = Math.max(1, Number(getArg("--concurrency", "4")));
   const includePitfalls = args.includes("--enable-pitfalls");
+  const useCounterexampleLoop =
+    !args.includes("--no-counterexample-loop") &&
+    !(process.env.VERIN_EVAL_BETS ?? "").includes("-verify_counterexample_in_loop") &&
+    !(process.env.ACCRETIVE_BETS ?? "").includes("-verify_counterexample_in_loop");
   const dbPath = resolve(getArg("--db", DEFAULT_DB));
   const outJson = getArg("--out", "");
   const taskFilter = getArg("--tasks", "")
@@ -498,22 +542,33 @@ async function main() {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const tasks = taskFilter.length > 0 ? EVAL_TASKS.filter((t) => taskFilter.includes(t.id)) : EVAL_TASKS;
+  const tasks = taskFilter.length > 0 ? allSuiteTasks.filter((t) => taskFilter.includes(t.id)) : allSuiteTasks;
   if (tasks.length === 0) throw new Error("No matching tasks selected");
 
   const { acc } = await createVerinEvalConfig();
   const factors = acc.detectRuntimeFactors({
     model,
     provider,
-    harness: "verin-eval-v1",
+    harness: `verin-eval-${suite}`,
     includePitfalls,
+    useCounterexampleLoop,
   });
 
-  console.log(`Running ${tasks.length} paired tasks (TS vs Verin) via ${provider}/${model} (concurrency=${concurrency}, pitfalls=${includePitfalls})...`);
+  console.log(
+    `Running ${tasks.length} paired tasks (suite=${suite}, TS vs Verin) via ${provider}/${model} (concurrency=${concurrency}, counterexampleLoop=${useCounterexampleLoop})...`,
+  );
 
   const pairs = await runWithConcurrency(tasks, concurrency, async (task) => {
-    const tsRes = await runSingleTaskArm(task, "ts", "ts_baseline", provider, model, false);
-    const vRes = await runSingleTaskArm(task, "verin", includePitfalls ? "verin_pitfalls" : "verin_skill", provider, model, includePitfalls);
+    const tsRes = await runSingleTaskArm(task, "ts", "ts_baseline", provider, model, false, false);
+    const vRes = await runSingleTaskArm(
+      task,
+      "verin",
+      useCounterexampleLoop ? "verin_ce_loop" : includePitfalls ? "verin_pitfalls" : "verin_skill",
+      provider,
+      model,
+      includePitfalls,
+      useCounterexampleLoop,
+    );
     console.log(
       `  [${task.id}] TS: ${tsRes.obs.passAt1 ? "pass@1" : tsRes.obs.passAt2 ? "pass@2" : "FAIL"} (${tsRes.obs.sloc} SLOC) | Verin: ${vRes.obs.passAt1 ? "pass@1" : vRes.obs.passAt2 ? "pass@2" : "FAIL"} (${vRes.obs.sloc} SLOC)`,
     );

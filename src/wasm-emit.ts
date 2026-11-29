@@ -3518,7 +3518,13 @@ class FnBuilder {
           this.call(this.lm.tbuf_new);
           return;
         }
-        if (expr.callee.kind === "ident" && expr.callee.name === "bytes") {
+        if (
+          (expr.callee.kind === "ident" && expr.callee.name === "bytes") ||
+          (expr.callee.kind === "prop" &&
+            expr.callee.object.kind === "ident" &&
+            expr.callee.object.name === "bytes" &&
+            expr.callee.prop === "from")
+        ) {
           const capArg = expr.namedArgs.find((na) => na.name === "cap")?.value;
           if (capArg) {
             this.i32Const(0); this.i32Const(0); this.emitExprAsI32(capArg);
@@ -3694,6 +3700,38 @@ class FnBuilder {
             this.call(this.lm.tbuf_extend);
             return;
           }
+          if (this.lm && m === "append" && expr.args.length === 1) {
+            const oL = this.allocI32();
+            const aL = this.allocI32();
+            this.emitExpr(obj, false);
+            this.localTee(oL);
+            this.emitExpr(expr.args[0], false);
+            this.localSet(aL);
+            this.i32Const(LM_TAG);
+            this.emit(OP_I32_AND);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(oL);
+            this.localGet(aL);
+            this.call(this.lm.tbuf_extend);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new);
+            this.localTee(lL);
+            this.localGet(oL);
+            this.call(FN.list_push);
+            this.emit(OP_DROP);
+            this.localGet(lL);
+            this.localGet(aL);
+            this.call(FN.list_push);
+            this.emit(OP_DROP);
+            this.pushStrPtrLen("method");
+            this.pushStrPtrLen("append");
+            this.localGet(lL);
+            this.i32Const(tryMode ? 1 : 0);
+            this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
           if (this.lm && m === "consume" && expr.args.length === 1) {
             this.emitExpr(obj, false);
             this.emitExprAsI32(expr.args[0]);
@@ -3718,11 +3756,11 @@ class FnBuilder {
             this.call(FN.get_index);
             return;
           }
-          if (this.lm && m === "bytes" && expr.args.length === 0) {
+          if (this.lm && (m === "bytes" || m === "build" || m === "finish") && expr.args.length === 0) {
             this.emitExpr(obj, false);
             return;
           }
-          if (this.lm && m === "str" && expr.args.length === 0) {
+          if (this.lm && (m === "str" || m === "toString") && expr.args.length === 0) {
             this.emitExpr(obj, false);
             this.call(this.lm.str_builder_str);
             return;
@@ -5597,7 +5635,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
           return e.index.kind === "range" || checkE(e.object) || checkE(e.index);
         case "call":
           if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes")) return true;
-          if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && e.callee.prop === "builder") return true;
+          if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && (e.callee.prop === "builder" || e.callee.prop === "from")) return true;
           if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode")) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
         case "binary": return checkE(e.left) || checkE(e.right);

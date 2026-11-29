@@ -1566,6 +1566,79 @@ const catRowsHtml = catOrder
   })
   .join("\n");
 
+const hardEvalModels = [
+  { id: "claude-sonnet", label: "Claude Sonnet", vendor: "Anthropic", file: "results-hard-claude-sonnet.json", data: loadEvalJson("results-hard-claude-sonnet.json") },
+  { id: "codex", label: "OpenAI Codex", vendor: "OpenAI", file: "results-hard-codex.json", data: loadEvalJson("results-hard-codex.json") },
+].filter((m) => m.data !== null) as Array<{ id: string; label: string; vendor: string; file: string; data: EvalRunFile }>;
+
+const hardPooledBase = hardEvalModels.flatMap((m) => m.data.baseObs);
+const hardPooledTreat = hardEvalModels.flatMap((m) => m.data.treatObs);
+const hardModelRowsHtml = hardEvalModels
+  .map((m) => {
+    const b = m.data.baseObs;
+    const t = m.data.treatObs;
+    const bP1 = avgField(b, "passAt1");
+    const tP1 = avgField(t, "passAt1");
+    const tP2 = avgField(t, "passAt2");
+    const tSafe = avgField(t, "safetyCatchRate");
+    const bOut = avgField(b, "outputTokens");
+    const tOut = avgField(t, "outputTokens");
+    const bSloc = avgField(b, "sloc");
+    const tSloc = avgField(t, "sloc");
+    return `<tr>
+      <td><strong>${escHtml(m.label)}</strong><br><span style="font-size:0.78rem;color:var(--ink-soft)">${escHtml(m.vendor)} &middot; n=${b.length}</span></td>
+      <td>${bP1.toFixed(1)}% &rarr; <strong>${tP1.toFixed(1)}%</strong></td>
+      <td><strong>${tP2.toFixed(1)}%</strong></td>
+      <td>${tSafe.toFixed(1)}%</td>
+      <td>${bOut.toFixed(0)} &rarr; <strong>${tOut.toFixed(0)}</strong> <span class="badge-fast">${pctDeltaStr(bOut, tOut)}</span></td>
+      <td>${bSloc.toFixed(1)} &rarr; <strong>${tSloc.toFixed(1)}</strong> <span class="badge-fast">${pctDeltaStr(bSloc, tSloc)}</span></td>
+      <td><a href="https://github.com/visionik/verin/blob/main/evals/${escHtml(m.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem">JSON &#x2197;</a></td>
+    </tr>`;
+  })
+  .join("\n");
+
+const hardSectionHtml =
+  hardEvalModels.length > 0
+    ? `<div class="card" style="padding:1.5rem;margin-top:2rem">
+      <div class="section-eyebrow">Tier-2 Hard Suite (16 Tasks: Concurrency, Transactions, Binary Protocols &amp; Formal Traps)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Hard Statecharts, Binary Codecs &amp; Counterexample-Guided Repair (n=${hardPooledBase.length} Paired Tasks)</h2>
+      <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
+        To stress-test Verin where hand-rolled TypeScript gets verbose and bug-prone, the 16-task Tier-2 Hard suite covers durable <code>parallel</code>/<code>race</code> regions, <code>postpone</code> FIFO handshakes, <code>transact</code> + <code>unwind</code> rollbacks, schema <code>migrate from</code>, parameterized <code>view</code>s, HTTP/2 <code>u24be</code> streaming <code>frame</code> codecs, <code>Cursor</code> + varint decoding, <code>sealed</code> HMAC auth, and 4 formal safety/liveness traps with <code>verifyWasm</code> counterexample feedback on retry.
+        Across both Frontier vendors (n=${hardPooledBase.length}), Verin cut completion tokens by <strong>${pctDeltaStr(avgField(hardPooledBase, "outputTokens"), avgField(hardPooledTreat, "outputTokens"))}</strong> (Holm p=0.0151) and SLOC by <strong>${pctDeltaStr(avgField(hardPooledBase, "sloc"), avgField(hardPooledTreat, "sloc"))}</strong> (Holm p=0.0000). On <code>hard-trap-two-man-launch</code>, <code>verifyWasm</code> caught a subtle 3-step livelock cycle on Attempt 1 and guided both Claude Sonnet and OpenAI Codex to an exhaustive proof on Attempt 2.
+      </p>
+      <div class="corpus-table-wrap">
+        <table class="corpus-table">
+          <thead>
+            <tr>
+              <th>Model (Tier-2 Hard)</th>
+              <th>pass@1 (TS &rarr; Verin)</th>
+              <th>Verin pass@2</th>
+              <th>Safety Catch</th>
+              <th>Output Tokens</th>
+              <th>SLOC</th>
+              <th>Raw Data</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${hardModelRowsHtml}
+            <tr style="background:var(--surface-2);font-weight:600">
+              <td>Pooled Frontier Hard (n=${hardPooledBase.length})</td>
+              <td>${avgField(hardPooledBase, "passAt1").toFixed(1)}% &rarr; ${avgField(hardPooledTreat, "passAt1").toFixed(1)}%</td>
+              <td>${avgField(hardPooledTreat, "passAt2").toFixed(1)}%</td>
+              <td>${avgField(hardPooledTreat, "safetyCatchRate").toFixed(1)}%</td>
+              <td>${avgField(hardPooledBase, "outputTokens").toFixed(0)} &rarr; ${avgField(hardPooledTreat, "outputTokens").toFixed(0)} <span class="badge-fast">${pctDeltaStr(avgField(hardPooledBase, "outputTokens"), avgField(hardPooledTreat, "outputTokens"))}</span></td>
+              <td>${avgField(hardPooledBase, "sloc").toFixed(1)} &rarr; ${avgField(hardPooledTreat, "sloc").toFixed(1)} <span class="badge-fast">${pctDeltaStr(avgField(hardPooledBase, "sloc"), avgField(hardPooledTreat, "sloc"))}</span></td>
+              <td><a href="https://github.com/visionik/verin/blob/main/evals/tasks-hard.ts" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem">Suite &#x2197;</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="color:var(--ink-soft);margin:0.85rem 0 0;font-size:0.86rem">
+        <strong>Honest notes:</strong> Claude Sonnet reached <strong>100.0% pass@2 (16/16)</strong> and was certified <code>ACCRETIVE</code> (-38.3% output tokens p=0.0137, -67.3% SLOC Holm p=0.0000). OpenAI Codex reached <strong>93.8% pass@2 (15/16)</strong> with 1 miss on <code>hard-h2-u24-frame</code> (calling <code>bytes.fromHex</code> instead of <code>bytes.hex.decode</code>; a zero-token host hint has since been added).
+      </p>
+    </div>`
+    : "";
+
     const abSectionHtml =
   evalBase && evalModels[0]
     ? (() => {
@@ -1673,21 +1746,24 @@ const evalsHtml = pageShell({
       </table>
     </div>
 
+    ${hardSectionHtml}
+
     ${abSectionHtml}
 
     <div class="card" style="padding:1.5rem;margin-top:2rem">
       <h2 style="margin:0 0 0.5rem;font-size:1.25rem">Honest Tradeoffs &amp; Reproduction</h2>
       <ul style="margin:0 0 1rem;padding-left:1.25rem;color:var(--ink-soft);line-height:1.65">
-        <li><strong>Single-turn totalTokens overhead:</strong> On isolated one-shot prompts, Verin pays a one-time 1,207-token <code>verin skill</code> prompt cost (+24.2% pooled totalTokens; +13.8% on Frontier Sonnet + Codex, Holm p=0.1089). In multi-turn cached agent sessions, the primer is cached once and amortized while output-token (-17.3% pooled, -22.5% Frontier) and SLOC (-46.1% pooled) savings compound.</li>
+        <li><strong>Single-turn totalTokens overhead:</strong> On isolated one-shot prompts, Verin pays a one-time 1,207-token <code>verin skill</code> prompt cost (+24.2% pooled totalTokens; +13.8% on Frontier Sonnet + Codex, Holm p=0.1089). In multi-turn cached agent sessions, the primer is cached once and amortized while output-token (-17.3% pooled v1, -38.1% pooled Frontier Tier-2 Hard) and SLOC (-46.1% v1, -62.4% Tier-2 Hard) savings compound.</li>
         <li><strong>Small models:</strong> On <code>claude/haiku</code>, cold-start <code>pass@1</code> reached 87.5% (14/16 vs 93.8% TS) and recovered to <strong>100.0% (16/16) on <code>pass@2</code></strong> with 1 safety-check miss (93.8% safetyCatchRate).</li>
         <li><strong>Frontier models (Sonnet + Codex, n=32 across all 4 domains):</strong> <strong>100.0% <code>pass@1</code> (32/32, beating TypeScript 96.9%)</strong>, <strong>100.0% <code>pass@2</code></strong>, <strong>100.0% <code>safetyCatchRate</code></strong>, <strong>-22.5% output tokens</strong>, and <strong>-43.6% SLOC</strong> (Holm p=0.0109).</li>
       </ul>
-      <pre style="margin:0;padding:0.9rem 1rem;background:var(--code-bg);border-radius:10px;overflow-x:auto;font-size:0.84rem"><code># Verify all 16 graders deterministically (32 golden solutions + 32 negative checks)
-node evals/run.ts --verify-graders
+      <pre style="margin:0;padding:0.9rem 1rem;background:var(--code-bg);border-radius:10px;overflow-x:auto;font-size:0.84rem"><code># Verify all 32 graders deterministically (v1 + Tier-2 Hard: 64 golden solutions + 64 negative checks)
+node evals/run.ts --verify-graders --suite all
 
-# Re-run the paired eval on your own model
+# Re-run the paired eval on your own model (v1 or Tier-2 Hard)
 node evals/run.ts --provider claude --model sonnet --concurrency 4
-node evals/run.ts --provider codex  --model default --concurrency 3</code></pre>
+node evals/run.ts --suite hard --provider claude --model sonnet --concurrency 4
+node evals/run.ts --suite hard --provider codex  --model default --concurrency 3</code></pre>
     </div>
   </div>
 </section>

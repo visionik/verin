@@ -2797,6 +2797,11 @@ class WasmFnEmitter {
           this.callImp("verin_tbuf_new", [I32, I32, I32, I32, I32, I64], [I64]);
           return;
         }
+        if (ns === "bytes" && fnName === "from" && expr.args.length >= 1) {
+          this.pushM(); this.emitValExpr(expr.args[0]);
+          this.callImp("verin_tbuf_from_str", [I32, I64], [I64]);
+          return;
+        }
         const nRaw = this.pool.internRaw(ns);
         const fRaw = this.pool.internRaw(fnName);
         this.pushM(); this.i32(nRaw.ptr); this.i32(nRaw.len); this.i32(fRaw.ptr); this.i32(fRaw.len);
@@ -2832,7 +2837,7 @@ class WasmFnEmitter {
         recv.kind === "ident" &&
         !this.locals.has(recv.name) &&
         (mName === "set" || mName === "del" || mName === "delete" || mName === "clear" || mName === "push" || mName === "pop" ||
-          mName === "swap" || mName === "fill" || mName === "extend" || mName === "consume" || mName === "heap.push" || mName === "heap.pop" ||
+          mName === "swap" || mName === "fill" || mName === "extend" || mName === "append" || mName === "consume" || mName === "heap.push" || mName === "heap.pop" ||
           mName.startsWith("push.") || mName === "bit.set" || mName === "bit.clear")
       ) {
         const df = this.lookupDurableField(recv.name);
@@ -2988,7 +2993,7 @@ class WasmFnEmitter {
       if (mName === "parse.hex" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_parse_hex", [I32, I64], [I64]); return;
       }
-      if (mName === "str" && expr.args.length === 0) {
+      if ((mName === "str" || mName === "toString") && expr.args.length === 0) {
         const rv = this.allocLocal(I64);
         this.emitValExpr(recv); this.lset(rv);
         this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffe000000000000n); this.op(OP_I64_EQ);
@@ -2999,7 +3004,7 @@ class WasmFnEmitter {
         this.endBlock();
         return;
       }
-      if (mName === "bytes" && expr.args.length === 0) {
+      if ((mName === "bytes" || mName === "build" || mName === "finish") && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_tbuf_from_str", [I32, I64], [I64]); return;
       }
       if (mName === "push" && expr.args.length === 1) {
@@ -3060,7 +3065,7 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_tbuf_fill", [I32, I64, I64], []); this.i64(VERIN_NULL); return;
       }
-      if (mName === "extend" && expr.args.length === 1) {
+      if ((mName === "extend" || mName === "append") && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_tbuf_extend", [I32, I64, I64], [I64]); return;
       }
