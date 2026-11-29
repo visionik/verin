@@ -1,0 +1,10 @@
+{
+  "verin": {
+    "command": "node",
+    "args": ["${CLAUDE_PLUGIN_ROOT}/bin/verin-lsp.mjs"],
+    "extensionToLanguage": {
+      ".verin": "verin",
+      ".st": "verin"
+    }
+  }
+}

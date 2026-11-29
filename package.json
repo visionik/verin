@@ -22,7 +22,8 @@
     "capability-security",
     "ai-agents",
     "formal-verification",
-    "mcp"
+    "mcp",
+    "pi-package"
   ],
   "type": "module",
   "bin": {
@@ -31,10 +32,16 @@
     "statescript": "dist/cli.js"
   },
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./pi": "./dist/pi-extension.js"
+  },
+  "pi": {
+    "extensions": ["./dist/pi-extension.js"],
+    "skills": ["./skills"]
   },
   "files": [
     "dist",
+    "skills",
     "runtime/verin_rt.wasm",
     "runtime/verin_rt.c",
     "runtime/verin_rt.h",

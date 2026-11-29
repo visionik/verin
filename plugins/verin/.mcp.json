@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "verin": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bin/verin-mcp.mjs", "--caps", "fs:ro"]
+    }
+  }
+}

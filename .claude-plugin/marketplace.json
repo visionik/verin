@@ -1,0 +1,16 @@
+{
+  "name": "verin-lang",
+  "owner": {
+    "name": "Viz"
+  },
+  "metadata": {
+    "description": "Verin Code-Mode sandboxed WASM execution, formal verification, and LSP plugin for Claude Code and Grok Build."
+  },
+  "plugins": [
+    {
+      "name": "verin",
+      "source": "./plugins/verin",
+      "description": "Capability-sandboxed Verin Code-Mode MCP (`verin_run`, `verin_verify`, `verin_trace`, `verin_diff`), `.verin` LSP diagnostics, lazy Verin skill, and automatic post-edit `verin check` hook."
+    }
+  ]
+}

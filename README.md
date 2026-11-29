@@ -175,14 +175,18 @@ cat logs.ndjson | verin -e 'rows = data.ndjson(stdin); { errors: rows | count(.l
 # Print the <1,000-token AI Agent Primer
 verin skill
 
-# Start the Verin MCP Code-Mode Sandbox (Streamable HTTP with built-in DDoS/amplification guard, or stdio; includes verin_run, verin_verify, verin_diff, verin_check, verin_primer)
+# Start the Verin MCP Code-Mode Sandbox (Streamable HTTP with built-in DDoS/amplification guard, or stdio; includes verin_run, verin_verify, verin_trace, verin_diff, verin_check, verin_skill)
 verin mcp --http --port 3100 --root . --caps fs:ro,pty --fuel 100000 --rate-limit 60 --burst 20 --max-concurrent 16
 verin mcp --stdio --root . --caps fs:ro,pty
 ```
 
+### Agent Plugins (Pi, Claude Code & Grok Build)
+- **Pi (`pi.dev`, native in-process WASM, zero MCP):** `pi install npm:verin-lang` (or `pi install git:github.com/visionik/verin`). Registers in-process `verin_run`, `verin_verify`, `verin_trace`, `verin_diff`, a lazy `verin` skill, and `/verin-sandbox` to switch Pi into strict Verin Code-Mode.
+- **Claude Code & xAI Grok Build (`.claude-plugin/marketplace.json`):** Install the `verin` plugin from `github.com/visionik/verin` to bundle read-only `verin mcp`, `verin lsp` diagnostics, the lazy `verin` skill, and an automatic post-edit `verin check` hook for `.verin` files.
+
 You can also gate Pull Requests with the reusable GitHub Action at [`.github/actions/verin-verify/action.yml`](./.github/actions/verin-verify/action.yml), which runs `verin check`, `verin verify`, `verin test`, and posts Mermaid statechart summaries directly to `$GITHUB_STEP_SUMMARY`.
 
-Or clone the repository to run the full 187-test suite and 224-library corpus:
+Or clone the repository to run the full 193-test suite and 224-library corpus:
 
 ```bash
 git clone https://github.com/visionik/verin
