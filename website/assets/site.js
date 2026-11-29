@@ -41,14 +41,17 @@
       });
     });
 
-    // Landing scenario tabs
-    const tabBtns = document.querySelectorAll(".tab-btn[data-tab]");
-    tabBtns.forEach((tb) => {
-      tb.addEventListener("click", () => {
-        const target = tb.getAttribute("data-tab");
-        tabBtns.forEach((b) => b.classList.toggle("active", b === tb));
-        document.querySelectorAll(".compare-pane").forEach((p) => {
-          p.classList.toggle("active", p.getAttribute("data-pane") === target);
+    // Scoped tab groups (landing scenarios + Quick Start install tabs)
+    document.querySelectorAll(".tabs").forEach((tabBar) => {
+      const scope = tabBar.closest("section") || document;
+      const tabBtns = tabBar.querySelectorAll(".tab-btn[data-tab]");
+      tabBtns.forEach((tb) => {
+        tb.addEventListener("click", () => {
+          const target = tb.getAttribute("data-tab");
+          tabBtns.forEach((b) => b.classList.toggle("active", b === tb));
+          scope.querySelectorAll(".compare-pane[data-pane]").forEach((p) => {
+            p.classList.toggle("active", p.getAttribute("data-pane") === target);
+          });
         });
       });
     });

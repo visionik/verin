@@ -969,20 +969,73 @@ transact {
   </div>
 </section>
 
-<section class="section section-subtle">
+<section class="section section-subtle" id="quickstart">
   <div class="container">
     <div class="section-eyebrow">Quick Start</div>
-    <h2 class="section-title">Zero runtime dependencies. One CLI. WASM or Native.</h2>
+    <h2 class="section-title">Zero runtime dependencies. One CLI or native coding-agent plugin.</h2>
     <p class="section-lead">Requires Node 22+ (zero npm runtime packages). Add Clang/LLVM only if you want standalone native binaries.</p>
-    <div class="install-box">
-      <code>npm i -g verin-lang &amp;&amp; verin skill</code>
-      <button class="btn btn-sm" type="button" data-copy="npm i -g verin-lang && verin skill">Copy</button>
+
+    <div class="tabs" role="tablist" style="margin-bottom:0.9rem">
+      <button class="tab-btn active" data-tab="qs-cli">CLI / Standalone</button>
+      <button class="tab-btn" data-tab="qs-claude">Claude Code</button>
+      <button class="tab-btn" data-tab="qs-grok">xAI Grok Build</button>
+      <button class="tab-btn" data-tab="qs-pi">Pi (pi.dev)</button>
+      <button class="tab-btn" data-tab="qs-mcp">MCP / Codex</button>
     </div>
-    <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
-      Or run without installing: <code>npx verin-lang mcp --http --port 3100 --caps fs:ro,pty</code> &middot; <a href="https://www.npmjs.com/package/verin-lang" target="_blank" rel="noopener">npm: verin-lang ↗</a>
-    </p>
+
+    <div class="compare-pane active" data-pane="qs-cli">
+      <div class="install-box">
+        <code>npm i -g verin-lang &amp;&amp; verin skill</code>
+        <button class="btn btn-sm" type="button" data-copy="npm i -g verin-lang && verin skill">Copy</button>
+      </div>
+      <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
+        Includes compiler (WASM + LLVM Native), <code>verin verify</code>, <code>verin trace</code>, <code>verin doctor</code>, LSP, and MCP server &middot; <a href="https://www.npmjs.com/package/verin-lang" target="_blank" rel="noopener">npm: verin-lang &#x2197;</a>
+      </p>
+    </div>
+
+    <div class="compare-pane" data-pane="qs-claude">
+      <div class="install-box">
+        <code>/plugin install verin --marketplace visionik/verin</code>
+        <button class="btn btn-sm" type="button" data-copy="/plugin install verin --marketplace visionik/verin">Copy</button>
+      </div>
+      <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
+        Or two-step: <code>/plugin marketplace add visionik/verin</code> then <code>/plugin install verin@verin</code>. Bundles read-only <code>verin mcp</code>, <code>.verin</code> LSP diagnostics, lazy skill (~43 tokens always-on), and post-edit <code>verin check</code> hook.
+      </p>
+    </div>
+
+    <div class="compare-pane" data-pane="qs-grok">
+      <div class="install-box">
+        <code>grok plugin marketplace add visionik/verin &amp;&amp; grok plugin install verin@verin --trust</code>
+        <button class="btn btn-sm" type="button" data-copy="grok plugin marketplace add visionik/verin && grok plugin install verin@verin --trust">Copy</button>
+      </div>
+      <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
+        Installs the verified Verin plugin bundle (read-only WASM MCP Code-Mode sandbox, <code>.verin</code> LSP, lazy skill, and post-edit check hook) straight from GitHub.
+      </p>
+    </div>
+
+    <div class="compare-pane" data-pane="qs-pi">
+      <div class="install-box">
+        <code>pi install npm:verin-lang</code>
+        <button class="btn btn-sm" type="button" data-copy="pi install npm:verin-lang">Copy</button>
+      </div>
+      <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
+        Native in-process WASM tools (<code>verin_run</code>, <code>verin_verify</code>, <code>verin_trace</code>, <code>verin_diff</code>) with zero MCP overhead, lazy skill, <code>/verin-doctor</code>, and <code>/verin-sandbox</code> (or <code>pi --no-builtin-tools</code>).
+      </p>
+    </div>
+
+    <div class="compare-pane" data-pane="qs-mcp">
+      <div class="install-box">
+        <code>npx -y verin-lang mcp --stdio --caps fs:ro</code>
+        <button class="btn btn-sm" type="button" data-copy="npx -y verin-lang mcp --stdio --caps fs:ro">Copy</button>
+      </div>
+      <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
+        Works with OpenAI Codex or any MCP client without installing globally. Use <code>--http --port 3100</code> for Streamable HTTP with built-in rate limits.
+      </p>
+    </div>
+
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:1.25rem">
       <a class="btn btn-primary" href="/playground">Try in Browser Playground &rarr;</a>
+      <a class="btn" href="/evals">Agent Evals</a>
       <a class="btn" href="/docs/intro">Read Introduction</a>
       <a class="btn" href="/faq">Read FAQ</a>
       <a class="btn" href="/docs/agent-primer">AI Agent Primer (SKILL.md)</a>
