@@ -135,3 +135,37 @@ test("LSP pipe completions advertise ergonomic verbs", () => {
     assert.ok(labels.has(verb), `expected LSP pipe completion to include '${verb}'`);
   }
 });
+
+test("bare function references in pipes (| map(fn), | where(pred), | map(int), | map(json.decode)) have 3-engine parity and AX hints catch fn(...) and # comments", () => {
+  const src = `
+fn double(x: int): int = x * 2
+fn is_big(x: int): bool = x >= 6
+
+view run(): record {
+  nums = ["1", "3", "5"] | map(int) | map(double) | where(is_big)
+  objs = ["{\\"v\\":10}", "{\\"v\\":20}"] | map(json.decode) | pluck(.v)
+  return { nums: nums, objs: objs }
+}
+
+final state ready {}
+`;
+  const rep = benchmarkVerin(src, { view: "run", args: [], iters: 5, warmup: 1 });
+  assert.equal(rep.allParityOk, true);
+  assert.deepEqual(rep.expectedResult, { nums: [6, 10], objs: [10, 20] });
+
+  assert.throws(
+    () => runSource(`return [1, 2] | map(fn(x) { x + 1 })`),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return msg.includes("Inline 'fn(...) { ... }' lambdas are not supported") && msg.includes("map(myFn)");
+    },
+  );
+
+  assert.throws(
+    () => runSource(`# python comment\nreturn 1`),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return msg.includes("Verin uses '//' for line comments");
+    },
+  );
+});

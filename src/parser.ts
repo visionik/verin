@@ -2086,6 +2086,12 @@ class Parser {
     }
 
     if (t.kind === "ident") {
+      if (t.value === "fn" && this.peek(1).kind === "(") {
+        throw new ParseError(
+          `Inline 'fn(...) { ... }' lambdas are not supported (hint: use '.' for the current pipe item like '| map(fs.read(.))', arrow 'x => expr', or declare a top-level 'fn' and pass '| map(myFn)')`,
+          t.span,
+        );
+      }
       if (t.value === "if") {
         const ifSpan = this.advance().span;
         const cond = this.parseExpr();

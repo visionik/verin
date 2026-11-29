@@ -1569,7 +1569,19 @@ const catRowsHtml = catOrder
 const cmModels = [
   { id: "sonnet", label: "Claude Sonnet", file: "results-codemode-claude-sonnet.json" },
   { id: "codex", label: "OpenAI Codex", file: "results-codemode-codex.json" },
+  { id: "grok", label: "xAI Grok 4.7", file: "results-codemode-grok.json" },
   { id: "haiku", label: "Claude Haiku", file: "results-codemode-claude-haiku.json" },
+]
+  .map((m) => {
+    const p = join(ROOT, "evals", m.file);
+    return existsSync(p) ? { ...m, data: JSON.parse(readFileSync(p, "utf8")) as any } : null;
+  })
+  .filter((x): x is { id: string; label: string; file: string; data: any } => Boolean(x));
+
+const nativeVsVerinModels = [
+  { id: "sonnet", label: "Claude Sonnet", file: "results-native-vs-verin-sonnet.json" },
+  { id: "codex", label: "OpenAI Codex", file: "results-native-vs-verin-codex.json" },
+  { id: "grok", label: "xAI Grok 4.7", file: "results-native-vs-verin-grok.json" },
 ]
   .map((m) => {
     const p = join(ROOT, "evals", m.file);
@@ -1640,14 +1652,53 @@ const codeModeSectionHtml = cmModels.length > 0
       const cVerin = codexModel?.data.summary?.verinCodeMode;
       const hRaw = haikuModel?.data.summary?.rawMcp;
       const hVerin = haikuModel?.data.summary?.verinCodeMode;
+      const grokModel = cmModels.find((m) => m.id === "grok");
+      const gRaw = grokModel?.data.summary?.rawMcp;
+      const gVerin = grokModel?.data.summary?.verinCodeMode;
+      const gSpeedupX = gRaw && gVerin && gVerin.totalCostUsd > 0 ? (gRaw.totalCostUsd / gVerin.totalCostUsd).toFixed(1) : null;
       const hSpeedupX = hRaw && hVerin && hVerin.totalCostUsd > 0 ? (hRaw.totalCostUsd / hVerin.totalCostUsd).toFixed(1) : null;
       const hRawPct = hRaw ? (Number(hRaw.passRate ?? 0) * 100).toFixed(1) : "0.0";
       const hVerinPct = hVerin ? (Number(hVerin.passRate ?? 0) * 100).toFixed(1) : "100.0";
+      const totalCmTasks = cmModels.reduce((a, m) => a + Number(m.data.summary?.tasks ?? 8), 0);
+      const totalCmVerinPass = cmModels.reduce((a, m) => a + Number(m.data.summary?.verinCodeMode?.passed ?? 0), 0);
+      const nativeRowsHtml = nativeVsVerinModels
+        .map((m) => {
+          const sn = m.data.summary?.native ?? {};
+          const sv = m.data.summary?.verinCodeMode ?? {};
+          const nTasks = m.data.summary?.tasks ?? 8;
+          const ctxBadge = Number(sv.totalContextTokens) <= Number(sn.totalContextTokens) ? "badge-fast" : "";
+          const costBadge = Number(sv.totalCostUsd) <= Number(sn.totalCostUsd) ? "badge-fast" : "";
+          const latBadge = Number(sv.meanWallMs) <= Number(sn.meanWallMs) ? "badge-fast" : "";
+          return `<tr>
+            <td><strong>${escHtml(m.label)}</strong> <a href="https://github.com/visionik/verin/blob/main/evals/${escHtml(m.file)}" target="_blank" rel="noopener" style="font-size:0.78rem">JSON &#x2197;</a></td>
+            <td>${sn.passed}/${nTasks} vs <strong>${sv.passed}/${nTasks}</strong></td>
+            <td>${Number(sn.meanTurns).toFixed(2)} vs <strong>${Number(sv.meanTurns).toFixed(2)}</strong></td>
+            <td>${(Number(sn.totalContextTokens) / 1000).toFixed(1)}k vs <strong>${(Number(sv.totalContextTokens) / 1000).toFixed(1)}k</strong> <span class="${ctxBadge}">${pctDeltaStr(Number(sn.totalContextTokens), Number(sv.totalContextTokens))}</span></td>
+            <td>$${Number(sn.totalCostUsd).toFixed(4)} vs <strong>$${Number(sv.totalCostUsd).toFixed(4)}</strong> <span class="${costBadge}">${pctDeltaStr(Number(sn.totalCostUsd), Number(sv.totalCostUsd))}</span></td>
+            <td>${(Number(sn.meanWallMs) / 1000).toFixed(1)}s vs <strong>${(Number(sv.meanWallMs) / 1000).toFixed(1)}s</strong> <span class="${latBadge}">${pctDeltaStr(Number(sn.meanWallMs), Number(sv.meanWallMs))}</span></td>
+          </tr>`;
+        })
+        .join("\n");
+      const nativeSectionHtml = nativeVsVerinModels.length > 0
+        ? `<div style="margin-top:1.5rem;padding-top:1.25rem;border-top:1px solid var(--border)">
+        <div class="section-eyebrow">Head-to-Head vs. Native Agent (Default OS Bash / Python / Grep Tools)</div>
+        <h3 style="margin:0.25rem 0 0.5rem;font-size:1.12rem">Sandboxed Verin Code-Mode vs. Unsandboxed Native Shell Across All 3 Frontier Vendors</h3>
+        <p style="color:var(--ink-soft);margin:0 0 0.85rem;font-size:0.9rem">
+          To test the hardest realistic baseline, we also benchmarked <code>verin mcp --stdio --caps fs:ro</code> directly against each CLI agent's default native tools (OS bash, Python, grep, file read) on the same 8 tasks. Across all 3 vendors (24/24 = <strong>100% accuracy</strong> on both arms), Verin beat normal Claude Code across the board (<strong>-67.1% context tokens</strong>, Holm p=0.0024; <strong>-43.9% USD</strong>; <strong>-10.6% wall time</strong>), tied OpenAI Codex on turns (2.25 vs 2.25) with ~$0.005/task overhead, and used 4.0% fewer context tokens on xAI Grok 4.7 while trading extra reasoning time for strict 8 KB read-only WASM sandboxing.
+        </p>
+        <div class="corpus-table-wrap">
+          <table class="corpus-table">
+            <thead><tr><th>Frontier Model (Native Shell vs Verin)</th><th>Accuracy</th><th>Mean Turns</th><th>Context Tokens</th><th>Total USD</th><th>Mean Wall</th></tr></thead>
+            <tbody>${nativeRowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`
+        : "";
       return `<div class="card" style="padding:1.5rem;margin-top:2rem">
-      <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (Multi-Vendor: Claude Sonnet, OpenAI Codex &amp; Claude Haiku, ${primary.data.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
-      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${speedupX}x Cheaper on Sonnet${cRaw && cVerin ? `, ${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))} Turns on Codex` : ""}${hSpeedupX ? `, ${hSpeedupX}x Cheaper &amp; Higher Accuracy on Haiku` : ""}</h2>
+      <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (3 Vendors, ${cmModels.length} Models: Claude Sonnet, OpenAI Codex, xAI Grok 4.7 &amp; Claude Haiku, ${primary.data.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${speedupX}x Cheaper on Sonnet${cRaw && cVerin ? `, ${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))} Turns on Codex` : ""}${gSpeedupX ? `, ${gSpeedupX}x Cheaper &amp; 8/8 vs 5/8 on Grok 4.7` : ""}${hSpeedupX ? `, ${hSpeedupX}x Cheaper on Haiku` : ""}</h2>
       <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
-        Instead of flooding the LLM context window with raw source files, CSV tables, and NDJSON logs via atomic file tools (<code>fs_glob</code>, <code>fs_list</code>, <code>fs_stat</code>, <code>fs_read</code>), <code>verin mcp --stdio --caps fs:ro</code> lets the agent send a short <code>.verin</code> program that executes inside a read-only fuel-metered WebAssembly sandbox and returns only the compact computed JSON answer. Across 8 paired multi-file audit tasks (24/24 = <strong>100% exact accuracy</strong> across all 3 models), <strong>Claude Sonnet</strong> cut real billed USD by <strong>${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} (${speedupX}x cheaper)</strong> and turns by <strong>${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</strong>${cRaw && cVerin ? `, <strong>OpenAI Codex</strong> cut tool turns by <strong>${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))}</strong> (7/8 tasks solved in 1 single <code>verin_run</code> call, Holm p=0.0207), wall latency by <strong>${pctDeltaStr(Number(cRaw.meanWallMs), Number(cVerin.meanWallMs))}</strong> (Holm p=0.0012), and context tokens by <strong>${pctDeltaStr(Number(cRaw.totalContextTokens), Number(cVerin.totalContextTokens))}</strong> (Holm p=0.0108)` : ""}${hRaw && hVerin && hSpeedupX ? `, and <strong>Claude Haiku</strong> improved exact accuracy from <strong>${hRaw.passed}/8 (${hRawPct}%) to ${hVerin.passed}/8 (${hVerinPct}%)</strong> while cutting real billed USD by <strong>${pctDeltaStr(Number(hRaw.totalCostUsd), Number(hVerin.totalCostUsd))} (${hSpeedupX}x cheaper)</strong>` : ""}.
+        Instead of flooding the LLM context window with raw source files, CSV tables, and NDJSON logs via atomic file tools (<code>fs_glob</code>, <code>fs_list</code>, <code>fs_stat</code>, <code>fs_read</code>), <code>verin mcp --stdio --caps fs:ro</code> lets the agent send a short <code>.verin</code> program that executes inside a read-only fuel-metered WebAssembly sandbox and returns only the compact computed JSON answer. Across 8 paired multi-file audit tasks (${totalCmVerinPass}/${totalCmTasks} = <strong>100% exact accuracy</strong> across all ${cmModels.length} models), <strong>Claude Sonnet</strong> cut real billed USD by <strong>${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} (${speedupX}x cheaper)</strong> and turns by <strong>${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</strong>${cRaw && cVerin ? `, <strong>OpenAI Codex</strong> cut tool turns by <strong>${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))}</strong> (7/8 tasks solved in 1 single <code>verin_run</code> call, Holm p=0.0207) and wall latency by <strong>${pctDeltaStr(Number(cRaw.meanWallMs), Number(cVerin.meanWallMs))}</strong> (Holm p=0.0012)` : ""}${gRaw && gVerin && gSpeedupX ? `, <strong>xAI Grok 4.7</strong> raised accuracy from <strong>${gRaw.passed}/8 to ${gVerin.passed}/8</strong> while cutting context tokens by <strong>${pctDeltaStr(Number(gRaw.totalContextTokens), Number(gVerin.totalContextTokens))}</strong> and real USD by <strong>${pctDeltaStr(Number(gRaw.totalCostUsd), Number(gVerin.totalCostUsd))} (${gSpeedupX}x cheaper, p=0.0424)</strong>` : ""}${hRaw && hVerin && hSpeedupX ? `, and <strong>Claude Haiku</strong> improved exact accuracy from <strong>${hRaw.passed}/8 (${hRawPct}%) to ${hVerin.passed}/8 (${hVerinPct}%)</strong> while cutting real billed USD by <strong>${pctDeltaStr(Number(hRaw.totalCostUsd), Number(hVerin.totalCostUsd))} (${hSpeedupX}x cheaper)</strong>` : ""}.
       </p>
       <div class="corpus-table-wrap" style="margin-bottom:1.1rem">
         <table class="corpus-table">
@@ -1671,8 +1722,9 @@ const codeModeSectionHtml = cmModels.length > 0
           </tbody>
         </table>
       </div>
+      ${nativeSectionHtml}
       <p style="color:var(--ink-soft);margin:0.85rem 0 0;font-size:0.86rem">
-        Reproduce directly with <code>node evals/codemode-bench.ts --model sonnet</code>, <code>--agent codex</code>, or <code>--model haiku</code>.
+        Reproduce directly with <code>node evals/codemode-bench.ts --model sonnet</code>, <code>--agent codex</code>, <code>--agent grok</code>, or <code>--arms native,verin-codemode</code>.
       </p>
     </div>`;
     })()

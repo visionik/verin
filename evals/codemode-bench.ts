@@ -14,8 +14,8 @@
  * real billed `total_cost_usd`, and wall latency (`wallMs`), analyzed with `@deft/accretive`.
  */
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { getAgentPrimer } from "../src/index.ts";
 import { loadAccretive } from "./accretive.ts";
@@ -434,9 +434,11 @@ function extractJson(raw: string): unknown {
   return null;
 }
 
+type ArmName = "raw-mcp" | "native" | "verin-codemode";
+
 interface ArmObs {
   taskId: string;
-  arm: "raw-mcp" | "verin-codemode";
+  arm: ArmName;
   pass: number;
   numTurns: number;
   inputTokens: number;
@@ -447,16 +449,10 @@ interface ArmObs {
   costUsd: number;
   wallMs: number;
   detail: string;
+  verinScripts?: string[];
 }
 
-function runClaudeWithMcp(opts: {
-  model: string;
-  systemPrompt: string;
-  userPrompt: string;
-  mcpConfigPath: string;
-  allowedTools: string;
-  cwd: string;
-}): Promise<{
+interface ArmRunResult {
   text: string;
   numTurns: number;
   inputTokens: number;
@@ -465,28 +461,55 @@ function runClaudeWithMcp(opts: {
   outputTokens: number;
   costUsd: number;
   wallMs: number;
-}> {
+  timedOut?: boolean;
+  verinScripts?: string[];
+}
+
+function runClaudeWithMcp(opts: {
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  mcpConfigPath?: string;
+  allowedTools?: string;
+  nativeTools?: boolean;
+  cwd: string;
+}): Promise<ArmRunResult> {
   const t0 = Date.now();
   return new Promise((res, rej) => {
-    const args = [
-      "-p",
-      "--output-format",
-      "json",
-      "--tools",
-      "",
-      "--disable-slash-commands",
-      "--strict-mcp-config",
-      "--mcp-config",
-      opts.mcpConfigPath,
-      "--allowedTools",
-      opts.allowedTools,
-      "--setting-sources",
-      "",
-      "--system-prompt",
-      opts.systemPrompt,
-      "--max-turns",
-      "25",
-    ];
+    const args = opts.nativeTools
+      ? [
+          "-p",
+          "--output-format",
+          "json",
+          "--permission-mode",
+          "bypassPermissions",
+          "--disable-slash-commands",
+          "--setting-sources",
+          "",
+          "--system-prompt",
+          opts.systemPrompt,
+          "--max-turns",
+          "25",
+        ]
+      : [
+          "-p",
+          "--output-format",
+          "json",
+          "--tools",
+          "",
+          "--disable-slash-commands",
+          "--strict-mcp-config",
+          "--mcp-config",
+          opts.mcpConfigPath!,
+          "--allowedTools",
+          opts.allowedTools!,
+          "--setting-sources",
+          "",
+          "--system-prompt",
+          opts.systemPrompt,
+          "--max-turns",
+          "25",
+        ];
     if (opts.model && opts.model !== "default") args.push("--model", opts.model);
 
     const child = spawn("claude", args, { cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
@@ -533,39 +556,43 @@ function runCodexWithMcp(opts: {
   model: string;
   systemPrompt: string;
   userPrompt: string;
-  serverName: string;
-  serverCommand: string;
-  serverArgs: string[];
+  serverName?: string;
+  serverCommand?: string;
+  serverArgs?: string[];
+  nativeTools?: boolean;
   cwd: string;
-}): Promise<ClaudeRunResult> {
+}): Promise<ArmRunResult> {
   return new Promise((res, rej) => {
     const t0 = Date.now();
-    const tomlArgs = `[${opts.serverArgs.map((a) => JSON.stringify(a)).join(",")}]`;
-    const mcpOverride = `mcp_servers.${opts.serverName}={command=${JSON.stringify(opts.serverCommand)},args=${tomlArgs}}`;
     const args = [
       "exec",
       "--ephemeral",
       "--json",
       "--skip-git-repo-check",
       "--sandbox",
-      "read-only",
+      opts.nativeTools ? "danger-full-access" : "read-only",
       "-c",
       "mcp_servers={}",
-      "-c",
-      mcpOverride,
     ];
+    if (!opts.nativeTools && opts.serverName && opts.serverCommand && opts.serverArgs) {
+      const tomlArgs = `[${opts.serverArgs.map((a) => JSON.stringify(a)).join(",")}]`;
+      const mcpOverride = `mcp_servers.${opts.serverName}={command=${JSON.stringify(opts.serverCommand)},args=${tomlArgs}}`;
+      args.push("-c", mcpOverride);
+    }
     if (opts.model && opts.model !== "default" && opts.model !== "codex") {
       args.push("--model", opts.model);
     }
 
-    const fullPrompt = [
-      opts.systemPrompt,
-      "",
-      "CRITICAL: Do NOT use shell commands. Use ONLY the configured MCP server tools to access the workspace.",
-      "",
-      "Task:",
-      opts.userPrompt,
-    ].join("\n");
+    const fullPrompt = opts.nativeTools
+      ? [opts.systemPrompt, "", "Task:", opts.userPrompt].join("\n")
+      : [
+          opts.systemPrompt,
+          "",
+          "CRITICAL: Do NOT use shell commands. Use ONLY the configured MCP server tools to access the workspace.",
+          "",
+          "Task:",
+          opts.userPrompt,
+        ].join("\n");
 
     const child = spawn("codex", args, { cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
@@ -598,7 +625,10 @@ function runCodexWithMcp(opts: {
           const ev = JSON.parse(trimmed);
           if (ev.type === "item.completed" && ev.item?.type === "agent_message" && typeof ev.item.text === "string") {
             lastText = ev.item.text;
-          } else if (ev.type === "item.completed" && ev.item?.type === "mcp_tool_call") {
+          } else if (
+            ev.type === "item.completed" &&
+            (ev.item?.type === "mcp_tool_call" || ev.item?.type === "command_execution")
+          ) {
             mcpCalls++;
           } else if (ev.type === "turn.completed" && ev.usage) {
             totalIn += Number(ev.usage.input_tokens ?? 0);
@@ -630,22 +660,227 @@ function runCodexWithMcp(opts: {
   });
 }
 
+function runGrokWithMcp(opts: {
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  serverName?: string;
+  serverCommand?: string;
+  serverArgs?: string[];
+  nativeTools?: boolean;
+  cwd: string;
+}): Promise<ArmRunResult> {
+  return new Promise((res, rej) => {
+    const t0 = Date.now();
+    const timeoutMs = 240_000;
+    const grokHome = mkdtempSync(join(tmpdir(), "verin-grok-home-"));
+    const cleanup = () => {
+      try {
+        rmSync(grokHome, { recursive: true, force: true });
+      } catch {}
+    };
+    try {
+      const userGrok = join(homedir(), ".grok");
+      for (const f of ["auth.json", "models_cache.json", "settings_cache.json"]) {
+        const src = join(userGrok, f);
+        if (existsSync(src)) symlinkSync(src, join(grokHome, f));
+      }
+      if (!opts.nativeTools && opts.serverName && opts.serverCommand && opts.serverArgs) {
+        const tomlArgs = opts.serverArgs.map((a) => `  ${JSON.stringify(a)},`).join("\n");
+        const toml = [
+          `[mcp_servers.${opts.serverName}]`,
+          `command = ${JSON.stringify(opts.serverCommand)}`,
+          `args = [`,
+          tomlArgs,
+          `]`,
+          `enabled = true`,
+          `startup_timeout_sec = 30`,
+          `tool_timeout_sec = 60`,
+          ``,
+        ].join("\n");
+        writeFileSync(join(grokHome, "config.toml"), toml, "utf8");
+      } else {
+        writeFileSync(join(grokHome, "config.toml"), "", "utf8");
+      }
+    } catch (err) {
+      cleanup();
+      return rej(err);
+    }
+
+    const args = [
+      "-p",
+      opts.userPrompt,
+      "--cwd",
+      opts.cwd,
+      ...(opts.nativeTools ? [] : ["--tools", "search_tool,use_tool"]),
+      "--disable-web-search",
+      "--no-memory",
+      "--no-plan",
+      "--no-subagents",
+      "--always-approve",
+      "--output-format",
+      "streaming-json",
+      "--max-turns",
+      "25",
+      "--rules",
+      opts.systemPrompt,
+    ];
+    if (opts.model && opts.model !== "default" && opts.model !== "grok") {
+      args.push("--model", opts.model);
+    }
+
+    const child = spawn("grok", args, {
+      cwd: opts.cwd,
+      env: { ...process.env, GROK_HOME: grokHome },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let lineBuf = "";
+    let stderr = "";
+    let settled = false;
+    let textParts: string[] = [];
+    let liveTurns = 0;
+    let liveInput = 0;
+    let liveCacheCreate = 0;
+    let liveCacheRead = 0;
+    let liveOutput = 0;
+    let endEvent: any = null;
+    const verinScripts: string[] = [];
+
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("{")) return;
+      try {
+        const ev = JSON.parse(trimmed);
+        if (ev.type === "text" && typeof ev.data === "string") {
+          textParts.push(ev.data);
+        } else if (ev.type === "tool_call") {
+          // Reset accumulated assistant text on new tool call so we keep the final answer text
+          textParts = [];
+          const src = ev.rawInput?.tool_input?.source ?? ev.rawInput?.source;
+          if (typeof src === "string" && src.trim().length > 0) {
+            verinScripts.push(src);
+          }
+        } else if (ev.type === "usage" && ev.usage) {
+          liveTurns++;
+          liveInput += Number(ev.usage.input_tokens ?? 0);
+          liveCacheCreate += Number(ev.usage.cache_creation_input_tokens ?? 0);
+          liveCacheRead += Number(ev.usage.cache_read_input_tokens ?? 0);
+          liveOutput += Number(ev.usage.output_tokens ?? 0);
+        } else if (ev.type === "end") {
+          endEvent = ev;
+        }
+      } catch {
+        // ignore partial/non-JSON lines
+      }
+    };
+
+    const finish = (result: ArmRunResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      res(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+      // Estimate cost from live accumulated tokens if timed out before `end` event
+      // (~$0.50/M uncached in, $0.10/M cached in, $2.50/M out conservative lower bound)
+      const estCost = (liveInput * 0.5 + liveCacheRead * 0.1 + liveOutput * 2.5) / 1_000_000;
+      finish({
+        text: textParts.join(""),
+        numTurns: Math.max(1, liveTurns),
+        inputTokens: liveInput,
+        cacheCreateTokens: liveCacheCreate,
+        cacheReadTokens: liveCacheRead,
+        outputTokens: liveOutput,
+        costUsd: estCost,
+        wallMs: Date.now() - t0,
+        timedOut: true,
+        ...(verinScripts.length > 0 ? { verinScripts } : {}),
+      });
+    }, timeoutMs);
+
+    child.stdout.on("data", (d) => {
+      lineBuf += d.toString("utf8");
+      const lines = lineBuf.split("\n");
+      lineBuf = lines.pop() ?? "";
+      for (const l of lines) processLine(l);
+    });
+    child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      rej(err);
+    });
+    child.on("close", (code) => {
+      if (lineBuf.trim()) processLine(lineBuf);
+      if (settled) return;
+      if (endEvent) {
+        const u = endEvent.usage ?? {};
+        return finish({
+          text: String(endEvent.text ?? textParts.join("")),
+          numTurns: Number(endEvent.num_turns ?? Math.max(1, liveTurns)),
+          inputTokens: Number(u.input_tokens ?? liveInput),
+          cacheCreateTokens: Number(u.cache_creation_input_tokens ?? liveCacheCreate),
+          cacheReadTokens: Number(u.cache_read_input_tokens ?? liveCacheRead),
+          outputTokens: Number(u.output_tokens ?? liveOutput),
+          costUsd: Number(endEvent.total_cost_usd ?? 0),
+          wallMs: Date.now() - t0,
+          ...(verinScripts.length > 0 ? { verinScripts } : {}),
+        });
+      }
+      if (code !== 0) {
+        settled = true;
+        clearTimeout(timer);
+        cleanup();
+        return rej(new Error(`grok exited ${code}: ${stderr.slice(0, 500)}`));
+      }
+      finish({
+        text: textParts.join(""),
+        numTurns: Math.max(1, liveTurns),
+        inputTokens: liveInput,
+        cacheCreateTokens: liveCacheCreate,
+        cacheReadTokens: liveCacheRead,
+        outputTokens: liveOutput,
+        costUsd: 0,
+        wallMs: Date.now() - t0,
+        ...(verinScripts.length > 0 ? { verinScripts } : {}),
+      });
+    });
+  });
+}
+
 async function main() {
   const cliArgs = process.argv.slice(2);
-  let agent: "claude" | "codex" = "claude";
+  let agent: "claude" | "codex" | "grok" = "claude";
   let model = "sonnet";
   let onlyIds: Set<string> | null = null;
+  let arms: ArmName[] = ["raw-mcp", "verin-codemode"];
   let outPath = resolve("evals/results-codemode-claude-sonnet.json");
+  let outExplicit = false;
   for (let i = 0; i < cliArgs.length; i++) {
-    if (cliArgs[i] === "--agent" && cliArgs[i + 1]) agent = cliArgs[++i] as "claude" | "codex";
+    if (cliArgs[i] === "--agent" && cliArgs[i + 1]) agent = cliArgs[++i] as "claude" | "codex" | "grok";
     else if (cliArgs[i] === "--model" && cliArgs[i + 1]) model = cliArgs[++i];
-    else if (cliArgs[i] === "--tasks" && cliArgs[i + 1]) {
+    else if (cliArgs[i] === "--arms" && cliArgs[i + 1]) {
+      arms = cliArgs[++i]
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s): s is ArmName => s === "raw-mcp" || s === "native" || s === "verin-codemode");
+    } else if (cliArgs[i] === "--tasks" && cliArgs[i + 1]) {
       onlyIds = new Set(cliArgs[++i].split(",").map((s) => s.trim()).filter(Boolean));
     } else if (cliArgs[i] === "--out" && cliArgs[i + 1]) {
       outPath = resolve(cliArgs[++i]);
+      outExplicit = true;
     }
   }
   if (agent === "codex" && model === "sonnet") model = "codex";
+  if (agent === "grok" && model === "sonnet") model = "grok-4.7";
+  if (!outExplicit && agent === "grok") outPath = resolve("evals/results-codemode-grok.json");
 
   const ws = createWorkspaceFixture();
   const cfgDir = mkdtempSync(join(tmpdir(), "verin-codemode-cfg-"));
@@ -684,6 +919,11 @@ async function main() {
     "Use the tools to inspect the workspace accurately, compute the exact requested answer, and return ONLY the final JSON value with no surrounding prose.",
   ].join("\n");
 
+  const nativeSystem = [
+    "You are an automated workspace analyst working directly inside the project directory.",
+    "Use your normal built-in tools to inspect the workspace accurately, compute the exact requested answer, and return ONLY the final JSON value with no surrounding prose.",
+  ].join("\n");
+
   const verinSystem = [
     "You are an automated workspace analyst with the Verin Code-Mode MCP server (`verin_run`, `verin_check`).",
     "Solve the task by writing a short `.verin` script starting with `use fs` and running it via `verin_run` so all file scanning, parsing, joining, and aggregation executes inside the capability-sandboxed WASM VM and returns only the compact JSON answer.",
@@ -694,7 +934,7 @@ async function main() {
 
   const selectedTasks = onlyIds ? TASKS.filter((t) => onlyIds!.has(t.id)) : TASKS;
   console.log(
-    `Code-Mode vs. Raw MCP Benchmark | model=${model} | workspace=${ws.fileCount} files (${(ws.totalBytes / 1024).toFixed(1)} KB) | tasks=${selectedTasks.length}`,
+    `Code-Mode Benchmark | agent=${agent} model=${model} | arms=${arms.join(",")} | workspace=${ws.fileCount} files (${(ws.totalBytes / 1024).toFixed(1)} KB) | tasks=${selectedTasks.length}`,
   );
 
   const observations: ArmObs[] = [];
@@ -702,33 +942,52 @@ async function main() {
   try {
     for (const task of selectedTasks) {
       console.log(`\n=== Task: ${task.id} (${task.title}) ===`);
-      for (const arm of ["raw-mcp", "verin-codemode"] as const) {
+      for (const arm of arms) {
         const isVerin = arm === "verin-codemode";
+        const isNative = arm === "native";
+        const sysPrompt = isVerin ? verinSystem : isNative ? nativeSystem : rawSystem;
         const r =
           agent === "codex"
             ? await runCodexWithMcp({
                 model,
-                systemPrompt: isVerin ? verinSystem : rawSystem,
+                systemPrompt: sysPrompt,
                 userPrompt: task.prompt,
+                nativeTools: isNative,
                 serverName: isVerin ? "verin" : "rawfs",
                 serverCommand: process.execPath,
                 serverArgs: isVerin
                   ? [verinCliScript, "mcp", "--stdio", "--root", ws.dir, "--caps", "fs:ro", "--fuel", "2000000"]
                   : [rawMcpScript, "--root", ws.dir],
-                cwd: emptyCwd,
+                cwd: isNative ? ws.dir : emptyCwd,
               })
-            : await runClaudeWithMcp({
-                model,
-                systemPrompt: isVerin ? verinSystem : rawSystem,
-                userPrompt: task.prompt,
-                mcpConfigPath: isVerin ? verinCfgPath : rawCfgPath,
-                allowedTools: isVerin
-                  ? "mcp__verin__verin_run,mcp__verin__verin_check,mcp__verin__verin_skill"
-                  : "mcp__rawfs__fs_glob,mcp__rawfs__fs_list,mcp__rawfs__fs_stat,mcp__rawfs__fs_read",
-                cwd: cfgDir,
-              });
-        const parsed = extractJson(r.text);
-        const graded = task.grade(parsed, ws.truth);
+            : agent === "grok"
+              ? await runGrokWithMcp({
+                  model,
+                  systemPrompt: sysPrompt,
+                  userPrompt: task.prompt,
+                  nativeTools: isNative,
+                  serverName: isVerin ? "verin" : "rawfs",
+                  serverCommand: process.execPath,
+                  serverArgs: isVerin
+                    ? [verinCliScript, "mcp", "--stdio", "--root", ws.dir, "--caps", "fs:ro", "--fuel", "2000000"]
+                    : [rawMcpScript, "--root", ws.dir],
+                  cwd: isNative ? ws.dir : emptyCwd,
+                })
+              : await runClaudeWithMcp({
+                  model,
+                  systemPrompt: sysPrompt,
+                  userPrompt: task.prompt,
+                  nativeTools: isNative,
+                  mcpConfigPath: isVerin ? verinCfgPath : rawCfgPath,
+                  allowedTools: isVerin
+                    ? "mcp__verin__verin_run,mcp__verin__verin_check,mcp__verin__verin_skill"
+                    : "mcp__rawfs__fs_glob,mcp__rawfs__fs_list,mcp__rawfs__fs_stat,mcp__rawfs__fs_read",
+                  cwd: isNative ? ws.dir : cfgDir,
+                });
+        const parsed = r.timedOut ? null : extractJson(r.text);
+        const graded = r.timedOut
+          ? { pass: false, detail: `timed out after ${(r.wallMs / 1000).toFixed(0)}s` }
+          : task.grade(parsed, ws.truth);
         const totalContextTokens = r.inputTokens + r.cacheCreateTokens + r.cacheReadTokens;
         const obs: ArmObs = {
           taskId: task.id,
@@ -743,6 +1002,7 @@ async function main() {
           costUsd: r.costUsd,
           wallMs: r.wallMs,
           detail: graded.pass ? "exact match" : `${graded.detail} | raw=${r.text.slice(0, 240)}`,
+          ...(r.verinScripts?.length ? { verinScripts: r.verinScripts } : {}),
         };
         observations.push(obs);
         console.log(
@@ -751,45 +1011,38 @@ async function main() {
       }
     }
 
-    const rawObs = observations.filter((o) => o.arm === "raw-mcp");
-    const verinObs = observations.filter((o) => o.arm === "verin-codemode");
-
     const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
     const mean = (xs: number[]) => (xs.length ? sum(xs) / xs.length : 0);
+    const summarizeArm = (xs: ArmObs[]) => ({
+      passRate: mean(xs.map((o) => o.pass)),
+      passed: sum(xs.map((o) => o.pass)),
+      meanTurns: mean(xs.map((o) => o.numTurns)),
+      totalTurns: sum(xs.map((o) => o.numTurns)),
+      totalContextTokens: sum(xs.map((o) => o.totalContextTokens)),
+      meanContextTokens: mean(xs.map((o) => o.totalContextTokens)),
+      totalOutputTokens: sum(xs.map((o) => o.outputTokens)),
+      totalCostUsd: sum(xs.map((o) => o.costUsd)),
+      meanCostUsd: mean(xs.map((o) => o.costUsd)),
+      meanWallMs: mean(xs.map((o) => o.wallMs)),
+    });
 
-    const summary = {
+    const rawObs = observations.filter((o) => o.arm === "raw-mcp");
+    const nativeObs = observations.filter((o) => o.arm === "native");
+    const verinObs = observations.filter((o) => o.arm === "verin-codemode");
+
+    const summary: Record<string, unknown> = {
+      agent,
       model,
+      arms,
       workspace: { fileCount: ws.fileCount, totalBytes: ws.totalBytes },
       tasks: selectedTasks.length,
-      rawMcp: {
-        passRate: mean(rawObs.map((o) => o.pass)),
-        passed: sum(rawObs.map((o) => o.pass)),
-        meanTurns: mean(rawObs.map((o) => o.numTurns)),
-        totalTurns: sum(rawObs.map((o) => o.numTurns)),
-        totalContextTokens: sum(rawObs.map((o) => o.totalContextTokens)),
-        meanContextTokens: mean(rawObs.map((o) => o.totalContextTokens)),
-        totalOutputTokens: sum(rawObs.map((o) => o.outputTokens)),
-        totalCostUsd: sum(rawObs.map((o) => o.costUsd)),
-        meanCostUsd: mean(rawObs.map((o) => o.costUsd)),
-        meanWallMs: mean(rawObs.map((o) => o.wallMs)),
-      },
-      verinCodeMode: {
-        passRate: mean(verinObs.map((o) => o.pass)),
-        passed: sum(verinObs.map((o) => o.pass)),
-        meanTurns: mean(verinObs.map((o) => o.numTurns)),
-        totalTurns: sum(verinObs.map((o) => o.numTurns)),
-        totalContextTokens: sum(verinObs.map((o) => o.totalContextTokens)),
-        meanContextTokens: mean(verinObs.map((o) => o.totalContextTokens)),
-        totalOutputTokens: sum(verinObs.map((o) => o.outputTokens)),
-        totalCostUsd: sum(verinObs.map((o) => o.costUsd)),
-        meanCostUsd: mean(verinObs.map((o) => o.costUsd)),
-        meanWallMs: mean(verinObs.map((o) => o.wallMs)),
-      },
     };
+    if (rawObs.length) summary.rawMcp = summarizeArm(rawObs);
+    if (nativeObs.length) summary.native = summarizeArm(nativeObs);
+    if (verinObs.length) summary.verinCodeMode = summarizeArm(verinObs);
 
     // Run @deft/accretive paired statistical analysis
-    let accretiveReport: unknown = null;
-    if (selectedTasks.length >= 2) {
+    const runPaired = async (baseObs: ArmObs[], treatObs: ArmObs[]) => {
       const acc = await loadAccretive();
       const metrics = [
         { name: "pass", direction: "higher" as const, kind: "primary" as const },
@@ -798,14 +1051,14 @@ async function main() {
         { name: "costUsd", direction: "lower" as const, kind: "primary" as const },
         { name: "wallMs", direction: "lower" as const, kind: "secondary" as const },
       ];
-      const byTaskRaw = new Map(rawObs.map((o) => [o.taskId, o]));
-      const byTaskVerin = new Map(verinObs.map((o) => [o.taskId, o]));
+      const byTaskBase = new Map(baseObs.map((o) => [o.taskId, o]));
+      const byTaskTreat = new Map(treatObs.map((o) => [o.taskId, o]));
       const pairedByMetric: Record<string, { before: number[]; after: number[] }> = {};
       for (const m of metrics) {
         pairedByMetric[m.name] = { before: [], after: [] };
         for (const t of selectedTasks) {
-          pairedByMetric[m.name].before.push((byTaskRaw.get(t.id) as any)[m.name]);
-          pairedByMetric[m.name].after.push((byTaskVerin.get(t.id) as any)[m.name]);
+          pairedByMetric[m.name].before.push((byTaskBase.get(t.id) as any)[m.name]);
+          pairedByMetric[m.name].after.push((byTaskTreat.get(t.id) as any)[m.name]);
         }
       }
       const rawTests = metrics.map((m) => {
@@ -828,16 +1081,27 @@ async function main() {
       });
       const pMap = Object.fromEntries(rawTests.map((r) => [r.metric, r.pValue]));
       const holmMap = acc.adjustPValues(pMap, "holm", 0.05);
-      accretiveReport = rawTests.map((r) => ({ ...r, holmP: holmMap[r.metric]?.adjustedP ?? r.pValue }));
+      return rawTests.map((r) => ({ ...r, holmP: holmMap[r.metric]?.adjustedP ?? r.pValue }));
+    };
+
+    let accretiveReport: unknown = null;
+    let accretiveVsNative: unknown = null;
+    if (selectedTasks.length >= 2 && verinObs.length) {
+      if (rawObs.length) accretiveReport = await runPaired(rawObs, verinObs);
+      if (nativeObs.length) accretiveVsNative = await runPaired(nativeObs, verinObs);
     }
 
     console.log("\n=== SUMMARY ===");
-    console.log(JSON.stringify({ summary, accretiveReport }, null, 2));
+    console.log(JSON.stringify({ summary, accretiveReport, accretiveVsNative }, null, 2));
 
     if (!onlyIds) {
       writeFileSync(
         outPath,
-        JSON.stringify({ generatedAt: new Date().toISOString(), summary, accretiveReport, observations }, null, 2),
+        JSON.stringify(
+          { generatedAt: new Date().toISOString(), summary, accretiveReport, accretiveVsNative, observations },
+          null,
+          2,
+        ),
         "utf8",
       );
       console.log(`\nWrote results -> ${outPath}`);

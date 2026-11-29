@@ -416,6 +416,12 @@ export function lex(source: string): Token[] {
         { line: sLine, col: sCol },
       );
     }
+    if (ch === "#") {
+      throw new LexError(
+        `Unexpected character '#' (hint: Verin uses '//' for line comments, not '#')`,
+        { line: sLine, col: sCol },
+      );
+    }
     throw new LexError(`Unexpected character '${ch}'`, { line: sLine, col: sCol });
   }
 

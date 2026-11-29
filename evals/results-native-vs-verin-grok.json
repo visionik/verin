@@ -1,0 +1,361 @@
+{
+  "generatedAt": "2026-11-29T17:12:04.013Z",
+  "summary": {
+    "agent": "grok",
+    "model": "grok-4.7",
+    "arms": [
+      "native",
+      "verin-codemode"
+    ],
+    "workspace": {
+      "fileCount": 30,
+      "totalBytes": 291257
+    },
+    "tasks": 8,
+    "native": {
+      "passRate": 1,
+      "passed": 8,
+      "meanTurns": 3.375,
+      "totalTurns": 27,
+      "totalContextTokens": 450831,
+      "meanContextTokens": 56353.875,
+      "totalOutputTokens": 9015,
+      "totalCostUsd": 0.1688712,
+      "meanCostUsd": 0.0211089,
+      "meanWallMs": 18552.75
+    },
+    "verinCodeMode": {
+      "passRate": 1,
+      "passed": 8,
+      "meanTurns": 4.625,
+      "totalTurns": 37,
+      "totalContextTokens": 432833,
+      "meanContextTokens": 54104.125,
+      "totalOutputTokens": 31286,
+      "totalCostUsd": 0.23163724000000002,
+      "meanCostUsd": 0.028954655000000003,
+      "meanWallMs": 54126.125
+    }
+  },
+  "accretiveReport": null,
+  "accretiveVsNative": [
+    {
+      "metric": "pass",
+      "direction": "higher",
+      "beforeMean": 1,
+      "afterMean": 1,
+      "pctDelta": 0,
+      "tStat": 0,
+      "pValue": 1,
+      "df": 7,
+      "holmP": 1
+    },
+    {
+      "metric": "numTurns",
+      "direction": "lower",
+      "beforeMean": 3.375,
+      "afterMean": 4.625,
+      "pctDelta": 37.03703703703704,
+      "tStat": 0,
+      "pValue": 0.1802623726903385,
+      "df": 7,
+      "holmP": 0.721049490761354
+    },
+    {
+      "metric": "totalContextTokens",
+      "direction": "lower",
+      "beforeMean": 56353.875,
+      "afterMean": 54104.125,
+      "pctDelta": -3.992183323684485,
+      "tStat": 0,
+      "pValue": 0.8744503497064824,
+      "df": 7,
+      "holmP": 1
+    },
+    {
+      "metric": "costUsd",
+      "direction": "lower",
+      "beforeMean": 0.0211089,
+      "afterMean": 0.028954655000000003,
+      "pctDelta": 37.167995490053976,
+      "tStat": 0,
+      "pValue": 0.1939851225914514,
+      "df": 7,
+      "holmP": 0.721049490761354
+    },
+    {
+      "metric": "wallMs",
+      "direction": "lower",
+      "beforeMean": 18552.75,
+      "afterMean": 54126.125,
+      "pctDelta": 191.74179030062928,
+      "tStat": 0,
+      "pValue": 0.002906242907980164,
+      "df": 7,
+      "holmP": 0.014531214539900819
+    }
+  ],
+  "observations": [
+    {
+      "taskId": "cm-largest-ts",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 3,
+      "inputTokens": 16398,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 34176,
+      "outputTokens": 1049,
+      "totalContextTokens": 50574,
+      "costUsd": 0.01910052,
+      "wallMs": 17147,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-largest-ts",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 9,
+      "inputTokens": 49285,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 78208,
+      "outputTokens": 6652,
+      "totalContextTokens": 127493,
+      "costUsd": 0.06037924,
+      "wallMs": 87981,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\n\npolicy audit = budget(fuel: 500000, calls: 2000, time: 30s), caps(fs: \"ro\")\n\nfn countTodos(text: string): int {\n  n = 0\n  parts = text.split(\"\\n\")\n  total = parts.len\n  for i in 0..total {\n    line = parts[i]\n    if line.has(\"TODO\") {\n      n = n + 1\n    } else {\n      if line.has(\"FIXME\") {\n        n = n + 1\n      }\n    }\n  }\n  return n\n}\n\nreturn under audit {\n  fs.glob(\"src/**/*.ts\")\n    | map(fn(p) {\n        rec = fs.read(p)\n        text = rec.text\n        { path: p, lines: text.split(\"\\n\").len, todoCount: countTodos(text) }\n      })\n    | where(.todoCount > 0)\n    | sort([-.lines, .path])\n    | take(3)\n}\n",
+        "use fs\n\npolicy audit = budget(fuel: 500000, calls: 2000, time: 30s), caps(fs: \"ro\")\n\nfn countTodos(text: string): int {\n  n = 0\n  parts = text.split(\"\\n\")\n  total = parts.len\n  for i in 0..total {\n    line = parts[i]\n    if line.has(\"TODO\") {\n      n = n + 1\n    } else {\n      if line.has(\"FIXME\") {\n        n = n + 1\n      }\n    }\n  }\n  return n\n}\n\nfn summarize(p: string) {\n  rec = fs.read(p)\n  text = rec.text\n  return { path: p, lines: text.split(\"\\n\").len, todoCount: countTodos(text) }\n}\n\nreturn under audit {\n  fs.glob(\"src/**/*.ts\")\n    | map(summarize)\n    | where(.todoCount > 0)\n    | sort([-.lines, .path])\n    | take(3)\n}\n",
+        "use fs\n\npolicy audit = budget(fuel: 500000, calls: 2000, time: 30s), caps(fs: \"ro\")\n\nfn countTodos(text: string): int {\n  n = 0\n  parts = text.split(\"\\n\")\n  total = parts.len\n  for i in 0..total {\n    line = parts[i]\n    if line.has(\"TODO\") {\n      n = n + 1\n    } else {\n      if line.has(\"FIXME\") {\n        n = n + 1\n      }\n    }\n  }\n  return n\n}\n\nfn summarize(p: string) {\n  rec = fs.read(p)\n  text = rec.text\n  return { path: p, lines: text.split(\"\\n\").len, todoCount: countTodos(text) }\n}\n\nreturn under audit {\n  fs.glob(\"src/**/*.ts\")\n    | map(summarize)\n    | where(.todoCount > 0)\n    | sort([-.lines, .path])\n    | take(3)\n}\n",
+        "use fs\n\npolicy audit = budget(fuel: 100000, calls: 200, time: 15s), caps(fs: \"ro\")\n\nreturn under audit {\n  {\n    root: fs.list(\".\"),\n    glob: fs.glob(\"src/**/*.ts\"),\n    glob2: fs.glob(\"**/*.ts\"),\n    existsSrc: fs.exists(\"src\")\n  }\n}\n",
+        "use fs\n\npolicy audit = budget(fuel: 500000, calls: 2000, time: 30s), caps(fs: \"ro\")\n\nfn countTodos(text: string): int {\n  n = 0\n  parts = text.split(\"\\n\")\n  total = parts.len\n  for i in 0..total {\n    line = parts[i]\n    if line.has(\"TODO\") {\n      n = n + 1\n    } else {\n      if line.has(\"FIXME\") {\n        n = n + 1\n      }\n    }\n  }\n  return n\n}\n\nfn summarize(p: string) {\n  rec = fs.read(p)\n  text = rec.text\n  return { path: p, lines: text.split(\"\\n\").len, todoCount: countTodos(text) }\n}\n\nreturn under audit {\n  fs.glob(\"src/**/*.ts\") | map(summarize(.)) | where(.todoCount > 0) | sort([-.lines, .path]) | take(3)\n}\n",
+        "use fs\n\npolicy audit = budget(fuel: 500000, calls: 2000, time: 30s), caps(fs: \"ro\")\n\nfn countTodos(text: string): int {\n  n = 0\n  parts = text.split(\"\\n\")\n  total = parts.len\n  for i in 0..total {\n    line = parts[i]\n    if line.has(\"TODO\") {\n      n = n + 1\n    } else {\n      if line.has(\"FIXME\") {\n        n = n + 1\n      }\n    }\n  }\n  return n\n}\n\nfn summarize(p: string) {\n  rec = fs.read(p)\n  text = rec.text\n  return { path: p, lines: text.split(\"\\n\").len, todoCount: countTodos(text) }\n}\n\nreturn under audit {\n  fs.glob(\"src/**/*.ts\") | map(summarize(.)) | where(.todoCount > 0) | sort([-.lines, .path]) | take(3)\n}\n",
+        "use fs\n\npolicy audit = budget(fuel: 500000, calls: 2000, time: 30s), caps(fs: \"ro\")\n\nfn countTodos(text: string): int {\n  n = 0\n  parts = text.split(\"\\n\")\n  total = parts.len\n  for i in 0..total {\n    line = parts[i]\n    if line.has(\"TODO\") {\n      n = n + 1\n    } else {\n      if line.has(\"FIXME\") {\n        n = n + 1\n      }\n    }\n  }\n  return n\n}\n\nfn summarize(p: string) {\n  rec = fs.read(p)\n  text = rec.text\n  return { path: p, lines: text.split(\"\\n\").len, todoCount: countTodos(text), readLines: rec.lines }\n}\n\nreturn under audit {\n  fs.glob(\"src/**/*.ts\") | map(summarize(.)) | sort([-.lines, .path])\n}\n"
+      ]
+    },
+    {
+      "taskId": "cm-error-tally",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 4,
+      "inputTokens": 16780,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 51712,
+      "outputTokens": 1519,
+      "totalContextTokens": 68492,
+      "costUsd": 0.0233002,
+      "wallMs": 21273,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-error-tally",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 5,
+      "inputTokens": 17477,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 40320,
+      "outputTokens": 4230,
+      "totalContextTokens": 57797,
+      "costUsd": 0.02736796,
+      "wallMs": 57253,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\npolicy audit = budget(fuel: 5000000, calls: 5000, time: 60s), caps(fs: \"ro\")\nreturn under audit {\n  fs.glob(\"logs/*.ndjson\")\n    | map(fn(p) { fs.read(p).text.split(\"\\n\") })\n    | flat\n    | where(fn(line) { line.trim().len > 0 })\n    | map(fn(line) { json.decode(line) })\n    | where(fn(row) { row.level == \"ERROR\" && row.latencyMs >= 500 })\n    | map(fn(row) { row.service })\n    | tally\n}\n",
+        "use fs\npolicy audit = budget(fuel: 5000000, calls: 5000, time: 60s), caps(fs: \"ro\")\nreturn under audit {\n  fs.glob(\"logs/*.ndjson\")\n    | map(fs.read(.))\n    | map(.text)\n    | map(.split(\"\\n\"))\n    | flat\n    | map(.trim())\n    | where(.len > 0)\n    | map(json.decode(.))\n    | where(.level == \"ERROR\" && .latencyMs >= 500)\n    | map(.service)\n    | tally\n}\n",
+        "use fs\npolicy audit = budget(fuel: 5000000, calls: 5000, time: 60s), caps(fs: \"ro\")\nrows = under audit {\n  fs.glob(\"logs/*.ndjson\")\n    | map(fs.read(.))\n    | map(.text)\n    | map(.split(\"\\n\"))\n    | flat\n    | map(.trim())\n    | where(.len > 0)\n    | map(json.decode(.))\n    | where(.level == \"ERROR\" && .latencyMs >= 500)\n}\ncounts = {}\nn = rows.len\nfor i in 0..n {\n  svc = rows[i].service\n  prev = counts[svc]\n  if prev == null {\n    counts[svc] = 1\n  } else {\n    counts[svc] = prev + 1\n  }\n}\nreturn counts\n"
+      ]
+    },
+    {
+      "taskId": "cm-revenue-join",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 3,
+      "inputTokens": 15480,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 31360,
+      "outputTokens": 850,
+      "totalContextTokens": 46840,
+      "costUsd": 0.0175916,
+      "wallMs": 12565,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-revenue-join",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 3,
+      "inputTokens": 23967,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 6144,
+      "outputTokens": 2896,
+      "totalContextTokens": 30111,
+      "costUsd": 0.02324988,
+      "wallMs": 39850,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\n\nfn parseCsv(text) {\n  raw = text.trim().split(\"\\n\")\n  header = raw[0].trim().split(\",\")\n  rows = []\n  n = raw.len\n  for i in 1..n {\n    line = raw[i].trim()\n    if line != \"\" {\n      cols = line.split(\",\")\n      row = {}\n      hlen = header.len\n      for j in 0..hlen {\n        key = header[j].trim()\n        val = \"\"\n        if j < cols.len {\n          val = cols[j].trim()\n        }\n        row[key] = val\n      }\n      rows = [...rows, row]\n    }\n  }\n  return rows\n}\n\norders = parseCsv(fs.read(\"data/orders.csv\").text)\ncustomers = parseCsv(fs.read(\"data/customers.csv\").text)\n\ncustById = {}\nfor i in 0..customers.len {\n  c = customers[i]\n  custById[c.customerId] = c\n}\n\nagg = {}\nfor i in 0..orders.len {\n  o = orders[i]\n  if o.status == \"paid\" {\n    c = custById[o.customerId]\n    if c.tier == \"enterprise\" {\n      region = c.region\n      cur = agg[region]\n      if cur.region == null {\n        cur = { region: region, revenue: 0, orders: 0 }\n      }\n      cur.revenue = cur.revenue + num(o.amount)\n      cur.orders = cur.orders + 1\n      agg[region] = cur\n    }\n  }\n}\n\nregions = []\nks = keys(agg)\nfor i in 0..ks.len {\n  regions = [...regions, agg[ks[i]]]\n}\n\nregions = regions | sort([-.revenue]) | take(3)\nreturn regions\n"
+      ]
+    },
+    {
+      "taskId": "cm-manifest-deps",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 2,
+      "inputTokens": 14798,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 16640,
+      "outputTokens": 634,
+      "totalContextTokens": 31438,
+      "costUsd": 0.0141848,
+      "wallMs": 9290,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-manifest-deps",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 5,
+      "inputTokens": 21115,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 35200,
+      "outputTokens": 3184,
+      "totalContextTokens": 56315,
+      "costUsd": 0.02683756,
+      "wallMs": 42626,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\npolicy audit = budget(fuel: 200000, calls: 200, time: 15s), caps(fs: \"ro\")\nreturn under audit {\n  files = fs.glob(\"services/*/manifest.json\")\n  sample = []\n  n = files.len\n  limit = 3\n  if n < limit { limit = n }\n  for i in 0..limit {\n    p = files[i]\n    doc = json.decode(fs.read(p).text)\n    sample = [...sample, {path: p, keys: keys(doc), name: doc.name, replicas: doc.replicas, auth: doc.dependencies}]\n  }\n  {count: n, sample: sample}\n}\n",
+        "use fs\npolicy audit = budget(fuel: 200000, calls: 400, time: 15s), caps(fs: \"ro\")\nreturn under audit {\n  files = fs.glob(\"services/*/manifest.json\")\n  names = []\n  for i in 0..files.len {\n    p = files[i]\n    doc = json.decode(fs.read(p).text)\n    deps = doc.dependencies\n    auth = \"\"\n    if deps != null {\n      v = deps[\"auth-core\"]\n      if v != null {\n        auth = str(v)\n      }\n    }\n    reps = doc.replicas\n    if auth.starts(\"1.\") {\n      if reps < 3 {\n        names = [...names, doc.name]\n      }\n    }\n  }\n  names | sort\n}\n",
+        "use fs\npolicy audit = budget(fuel: 200000, calls: 400, time: 15s), caps(fs: \"ro\")\nreturn under audit {\n  files = fs.glob(\"services/*/manifest.json\")\n  rows = []\n  for i in 0..files.len {\n    p = files[i]\n    doc = json.decode(fs.read(p).text)\n    deps = doc.dependencies\n    auth = \"\"\n    if deps != null {\n      v = deps[\"auth-core\"]\n      if v != null { auth = str(v) }\n    }\n    rows = [...rows, {name: doc.name, auth: auth, replicas: doc.replicas, match: auth.starts(\"1.\") && doc.replicas < 3}]\n  }\n  rows | sort([.name])\n}\n"
+      ]
+    },
+    {
+      "taskId": "cm-export-audit",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 4,
+      "inputTokens": 17824,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 53760,
+      "outputTokens": 566,
+      "totalContextTokens": 71584,
+      "costUsd": 0.02241416,
+      "wallMs": 28824,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-export-audit",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 3,
+      "inputTokens": 11463,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 18816,
+      "outputTokens": 3148,
+      "totalContextTokens": 30279,
+      "costUsd": 0.01741548,
+      "wallMs": 44889,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\npolicy audit = budget(fuel: 500000, calls: 5000, time: 30s), caps(fs: \"ro\")\n\nfn countExports(text) = text.split(\"\\n\") | where(.starts(\"export function \")) | len\n\nreturn under audit {\n  files = fs.glob(\"src/**/*.ts\")\n  total = 0\n  topFile = \"\"\n  topCount = -1\n  n = files.len\n  for i in 0..n {\n    p = files[i]\n    rec = fs.read(p)\n    c = countExports(rec.text)\n    total = total + c\n    if c > topCount {\n      topCount = c\n      topFile = p\n    }\n  }\n  { totalExports: total, topFile: topFile, topCount: topCount }\n}\n"
+      ]
+    },
+    {
+      "taskId": "cm-p95-latency",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 3,
+      "inputTokens": 16394,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 34048,
+      "outputTokens": 1539,
+      "totalContextTokens": 50442,
+      "costUsd": 0.02007564,
+      "wallMs": 17627,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-p95-latency",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 5,
+      "inputTokens": 13660,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 46080,
+      "outputTokens": 6040,
+      "totalContextTokens": 59740,
+      "costUsd": 0.029444,
+      "wallMs": 86097,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\n\nfiles = fs.glob(\"logs/*.ndjson\")\ncount = 0\nsumMs = 0.0\nminMs = 0\nmaxMs = 0\nseen = 0\n\nfor f in files {\n  rec = fs.read(f)\n  parts = rec.text.split(\"\\n\")\n  for line in parts {\n    t = line.trim()\n    if t.len > 0 {\n      obj = json.decode(t)\n      if obj.service == \"payments\" {\n        st = obj.status\n        if st >= 200 {\n          if st < 300 {\n            ms = obj.latencyMs\n            if seen == 0 {\n              minMs = ms\n              maxMs = ms\n              seen = 1\n            }\n            if ms < minMs { minMs = ms }\n            if ms > maxMs { maxMs = ms }\n            sumMs = sumMs + ms\n            count = count + 1\n          }\n        }\n      }\n    }\n  }\n}\n\navgMs = 0.0\nif count > 0 {\n  mean = sumMs / num(count)\n  tenths = math.floor(mean * 10 + 0.5)\n  avgMs = tenths / 10\n}\n\nreturn {count: count, minMs: minMs, maxMs: maxMs, avgMs: avgMs}\n",
+        "use fs\n\nfiles = fs.glob(\"logs/*.ndjson\")\ncount = 0\nsumMs = 0\nminMs = 0\nmaxMs = 0\nseen = 0\nnonInt = 0\n\nfor f in files {\n  rec = fs.read(f)\n  parts = rec.text.split(\"\\n\")\n  for line in parts {\n    t = line.trim()\n    if t.len > 0 {\n      obj = json.decode(t)\n      if obj.service == \"payments\" {\n        st = obj.status\n        if st >= 200 {\n          if st < 300 {\n            ms = obj.latencyMs\n            ims = int(ms)\n            if num(ims) != ms { nonInt = nonInt + 1 }\n            if seen == 0 {\n              minMs = ims\n              maxMs = ims\n              seen = 1\n            }\n            if ims < minMs { minMs = ims }\n            if ims > maxMs { maxMs = ims }\n            sumMs = sumMs + ims\n            count = count + 1\n          }\n        }\n      }\n    }\n  }\n}\n\n# exact tenths: round(sum/count*10) = floor((sum*10 + count/2) / count) for half-up when count even? \n# half-up: floor((2*sum*10 + count) / (2*count))\ntenths = 0\nif count > 0 {\n  tenths = int((sumMs * 10 * 2 + count) / (2 * count))\n}\n\nreturn {count: count, sumMs: sumMs, minMs: minMs, maxMs: maxMs, tenths: tenths, nonInt: nonInt, files: files.len}\n",
+        "use fs\n\nfiles = fs.glob(\"logs/*.ndjson\")\ncount = 0\nsumMs = 0\nminMs = 0\nmaxMs = 0\nseen = 0\nnonInt = 0\n\nfor f in files {\n  rec = fs.read(f)\n  parts = rec.text.split(\"\\n\")\n  for line in parts {\n    t = line.trim()\n    if t.len > 0 {\n      obj = json.decode(t)\n      if obj.service == \"payments\" {\n        st = obj.status\n        if st >= 200 {\n          if st < 300 {\n            ms = obj.latencyMs\n            ims = int(ms)\n            if num(ims) != num(ms) { nonInt = nonInt + 1 }\n            if seen == 0 {\n              minMs = ims\n              maxMs = ims\n              seen = 1\n            }\n            if ims < minMs { minMs = ims }\n            if ims > maxMs { maxMs = ims }\n            sumMs = sumMs + ims\n            count = count + 1\n          }\n        }\n      }\n    }\n  }\n}\n\ntenths = 0\nif count > 0 {\n  tenths = (sumMs * 20 + count) / (2 * count)\n}\n\nreturn {count: count, sumMs: sumMs, minMs: minMs, maxMs: maxMs, tenths: tenths, nonInt: nonInt, nfiles: files.len}\n"
+      ]
+    },
+    {
+      "taskId": "cm-secret-scan",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 4,
+      "inputTokens": 30684,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 33536,
+      "outputTokens": 1202,
+      "totalContextTokens": 64220,
+      "costUsd": 0.02901832,
+      "wallMs": 18893,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-secret-scan",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 3,
+      "inputTokens": 18464,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 10624,
+      "outputTokens": 2042,
+      "totalContextTokens": 29088,
+      "costUsd": 0.01852728,
+      "wallMs": 31535,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\npolicy audit = budget(fuel: 2000000, calls: 20000, time: 30s), caps(fs: \"ro\")\n\nfn scan(p) {\n  rec = fs.read(p)\n  lines = rec.text.split(\"\\n\")\n  n = lines.len\n  out = []\n  for i in 0..n {\n    if lines[i].has(\"sk_live_\") {\n      out = [...out, {path: p, lineNumber: i + 1}]\n    }\n  }\n  return out\n}\n\nreturn under audit {\n  paths = [...fs.glob(\"src/**/*.ts\"), ...fs.glob(\"services/*/manifest.json\")] | sort\n  paths | map(scan(.)) | flat | sort([.path, .lineNumber])\n}\n"
+      ]
+    },
+    {
+      "taskId": "cm-cross-ledger",
+      "arm": "native",
+      "pass": 1,
+      "numTurns": 4,
+      "inputTokens": 16425,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 50816,
+      "outputTokens": 1656,
+      "totalContextTokens": 67241,
+      "costUsd": 0.02318596,
+      "wallMs": 22803,
+      "detail": "exact match"
+    },
+    {
+      "taskId": "cm-cross-ledger",
+      "arm": "verin-codemode",
+      "pass": 1,
+      "numTurns": 4,
+      "inputTokens": 29338,
+      "cacheCreateTokens": 0,
+      "cacheReadTokens": 12672,
+      "outputTokens": 3094,
+      "totalContextTokens": 42010,
+      "costUsd": 0.02841584,
+      "wallMs": 42778,
+      "detail": "exact match",
+      "verinScripts": [
+        "use fs\npolicy audit = budget(fuel: 200000, calls: 100, time: 10s), caps(fs: \"ro\")\nreturn under audit {\n  ot = fs.read(\"data/orders.csv\").text\n  bt = fs.read(\"logs/billing.ndjson\").text\n  olines = ot.split(\"\\n\")\n  blines = bt.split(\"\\n\")\n  b0 = \"\"\n  for line in blines {\n    t = line.trim()\n    if t.len > 0 {\n      b0 = t\n      break\n    }\n  }\n  {\n    oHead: olines | take(2),\n    oCount: olines.len,\n    b0: b0,\n    bCount: blines.len\n  }\n}\n",
+        "use fs\npolicy audit = budget(fuel: 500000, calls: 400, time: 15s), caps(fs: \"ro\")\nreturn under audit {\n  lines = fs.read(\"data/orders.csv\").text.split(\"\\n\")\n  paid = {}\n  i = 0\n  for line in lines {\n    t = line.trim()\n    if i > 0 && t.len > 0 {\n      cols = t.split(\",\")\n      if cols.len >= 4 && cols[2] == \"paid\" && num(cols[3]) >= 1000 {\n        paid[cols[0]] = true\n      }\n    }\n    i = i + 1\n  }\n  hit = {}\n  for line in fs.read(\"logs/billing.ndjson\").text.split(\"\\n\") {\n    t = line.trim()\n    if t.len > 0 {\n      rec = json.decode(t)\n      if rec.level == \"ERROR\" && paid[rec.orderId] == true {\n        hit[rec.orderId] = true\n      }\n    }\n  }\n  keys(hit) | sort\n}\n"
+      ]
+    }
+  ]
+}

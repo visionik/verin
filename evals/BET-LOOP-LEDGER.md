@@ -769,3 +769,22 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **Overall:** **`187 / 224 (83.5%)` outright wins, geomean `2.39x`, median `2.37x`, max `69.62x`** (up **+30 libraries** from Cycle 5's `157/224 = 70.1%, 1.82x` geomean!).
     - **By language:** Python **`19.11x` (4/4)**, TypeScript **`2.89x` (10/11)**, JavaScript **`2.41x` (167/196 = 85.2%)**, Go **`1.20x` (3/5)**, Rust **`0.98x` (2/4)**, C **`0.79x` (1/4)**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 44 - 3-Vendor x 3-Way Agent Proof (xAI Grok 4.7 + Native Shell Baseline Across Sonnet/Codex/Grok) + Grok-Driven Bare-Fn Pipe Desugaring & AX Hints
+- **Category:** Better AX + Honest Multi-Vendor Empirical Verification
+- **Hypothesis:** (1) Extending `evals/codemode-bench.ts` to xAI Grok Build (`--agent grok`, isolated `GROK_HOME`, streaming JSON with live usage & verbatim `.verin` script capture) tests whether Verin Code-Mode generalizes to a 3rd independent frontier vendor. (2) Adding a `--arms native,verin-codemode` baseline (each agent's default OS bash/Python/grep tools with zero MCP) directly tests the toughest skeptic question: how does sandboxed Verin compare to how coding agents work normally? (3) Inspecting Grok 4.7's retry scripts uncovered 3 real AX papercuts: `| map(summarize)` silently returned `[]` instead of calling `summarize(.)`, `fn(x) { ... }` inline lambdas gave a cryptic parse error, and `#` Python comments lacked a `//` hint.
+- **Changes:**
+  - `evals/codemode-bench.ts`: added `--agent grok` (isolated `GROK_HOME`, `streaming-json` incremental token/turn/script capture, graceful per-arm timeout recording) and `--arms raw-mcp,native,verin-codemode` across Claude, Codex, and Grok.
+  - `src/checker.ts`: auto-desugared bare function references in higher-order pipe verbs (`| map(summarize)`, `| where(isValid)`, `| map(int)`, `| map(json.decode)`, `| map(fs.read)`) into explicit calls on `.` (`| map(summarize(.))`) across all 3 engines whenever not shadowed by a local/var/input.
+  - `src/parser.ts`, `src/lexer.ts`: added actionable hints for inline `fn(...) { ... }` lambdas and `#` line comments.
+  - `test/pipe-verbs-parity.test.ts`: verified 3-engine bit-for-bit parity for bare-fn pipe desugaring + both new AX hints.
+  - `evals/results-codemode-grok.json`, `evals/results-native-vs-verin-{sonnet,codex,grok}.json`, `README.md`, `website/build.ts`: recorded all 4 new benchmark artifacts and added the honest 3-vendor x 3-way tables to README and `/evals`.
+- **Measurement:**
+  - **xAI Grok 4.7 Code-Mode vs Raw MCP (`evals/results-codemode-grok.json`, n=8):** accuracy **`5/8 (62.5%) -> 8/8 (100.0%)`**, turns **`9.00 -> 3.88` (`-56.9%`)**, context tokens **`3.02M -> 358.0k` (`-88.1%`, `8.4x` fewer)**, wall time **`125.9s -> 59.6s` (`-52.7%`)**, real USD **`$0.6795 -> $0.2083` (`-69.3%`, `3.3x` cheaper, `paired p = 0.0424`)**. Combined across **3 vendors & 4 models**: **`32 / 32 (100.0%)`** on Verin vs `27 / 32 (84.4%)` on Raw MCP.
+  - **Verin Code-Mode vs Native Agent (OS Bash / Python / Grep, n=24 across 3 frontier vendors):**
+    - **Claude Sonnet (`evals/results-native-vs-verin-sonnet.json`):** Verin beat normal Claude Code on EVERY metric: **8/8 tie**, turns **`2.63 -> 2.50`**, context tokens **`454.3k -> 149.3k` (`-67.1%`, `Holm p = 0.0024`)**, output tokens **`-26.6%`**, real USD **`$0.3523 -> $0.1976` (`-43.9%`)**, wall time **`7.3s -> 6.5s` (`-10.6%`)**.
+    - **OpenAI Codex (`evals/results-native-vs-verin-codex.json`):** **8/8 tie**, exact **2.25 vs 2.25 turns** (7/8 in 1 script), `$0.165` vs `$0.120`, `14.3s` vs `12.1s` (and Verin's WASM sandbox worked where Codex's Linux `bwrap` OS sandbox failed to start).
+    - **xAI Grok 4.7 (`evals/results-native-vs-verin-grok.json`):** **8/8 tie**, **-4.0% context tokens** (`450.8k -> 432.8k`), while native Python/bash was faster (`18.6s` vs `54.1s`) and cheaper (`$0.169` vs `$0.232`).
+  - Grok's exact failing Attempt 2 (`| map(summarize)`) now compiles and returns the exact expected result on the first run; `test/pipe-verbs-parity.test.ts`, `test/website.test.ts`, `test/evals.test.ts` all green.
+- **Verdict:** **PROMOTED.**

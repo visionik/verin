@@ -508,6 +508,21 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
 
+  const declaredFnNames = new Set<string>(effectiveProgram.fns.map((f) => f.name));
+  const PIPE_CALLABLE_VERBS = new Set(["map", "where", "find", "count", "takeWhile", "unique", "uniq", "par"]);
+  const PIPE_BUILTIN_FNS = new Set(["int", "float", "num", "str", "bool", "len", "keys", "values", "type_of"]);
+  const PIPE_NS_CALLABLES = new Set([
+    ...KNOWN_CAPABILITIES,
+    "json",
+    "data",
+    "math",
+    "path",
+    "ip",
+    "crypto",
+    "bytes",
+    "re",
+  ]);
+
   const baseShadowedVars = new Set<string>([
     ...effectiveProgram.inputs.map((i) => i.name),
     ...effectiveProgram.vars.map((v) => v.name),
@@ -680,6 +695,37 @@ export function check(rawProgram: Program): CheckedProgram {
           requireCap("sh", expr.span, "sh.exec");
           for (const p of expr.stage.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
         } else if (expr.stage.kind === "verb") {
+          // Desugar bare function references in higher-order pipe verbs (`| map(summarize)`, `| map(fs.read)`, `| map(int)`)
+          // into explicit calls on the current pipe item (`| map(summarize(.))`) so all 3 backends work identically!
+          if (PIPE_CALLABLE_VERBS.has(expr.stage.name) && expr.stage.args.length === 1 && expr.stage.namedArgs.length === 0) {
+            const a0 = expr.stage.args[0];
+            if (
+              a0.kind === "ident" &&
+              !activeLocals.has(a0.name) &&
+              (declaredFnNames.has(a0.name) || PIPE_BUILTIN_FNS.has(a0.name))
+            ) {
+              expr.stage.args[0] = {
+                kind: "call",
+                callee: a0,
+                args: [{ kind: "subject", span: a0.span }],
+                namedArgs: [],
+                span: a0.span,
+              };
+            } else if (
+              a0.kind === "prop" &&
+              a0.object.kind === "ident" &&
+              !activeLocals.has(a0.object.name) &&
+              PIPE_NS_CALLABLES.has(a0.object.name)
+            ) {
+              expr.stage.args[0] = {
+                kind: "call",
+                callee: a0,
+                args: [{ kind: "subject", span: a0.span }],
+                namedArgs: [],
+                span: a0.span,
+              };
+            }
+          }
           const dotIdx = expr.stage.name.indexOf(".");
           if (dotIdx > 0) {
             const ns = expr.stage.name.slice(0, dotIdx);
