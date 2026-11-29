@@ -33,7 +33,10 @@ import {
   startMcpStdioServer,
   DurableRuntime,
   startWorkerHttpServer,
+  initProject,
+  INIT_TEMPLATES,
   type EmitWasmOptions,
+  type InitTemplateName,
   type ExecutionMode,
   type FuelMeteringMode,
   type HostOptions,
@@ -70,6 +73,7 @@ function usage(): never {
       "  verin send <instance-id> <event[:arg1,arg2]> [--db ./verin.db] [--key <idempotency-key>]",
       "  verin ps [--db ./verin.db] [--workflow <name>] [--state <state>] [--active|--done] [--json]",
       "  verin replay <instance-id> [--db ./verin.db] [--json]",
+      "  verin init [mcp-sandbox|durable-workflow|binary-protocol] [--dir dir] [--force]",
       "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
@@ -152,6 +156,28 @@ if (cmd === "lsp") {
   }
 } else if (cmd === "skill") {
   process.stdout.write(getAgentPrimer());
+} else if (cmd === "init") {
+  let template: InitTemplateName = "mcp-sandbox";
+  let dir = ".";
+  let force = false;
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--dir" && args[i + 1]) dir = args[++i];
+    else if (args[i] === "--force" || args[i] === "-f") force = true;
+    else if (args[i] === "--list") {
+      for (const t of Object.values(INIT_TEMPLATES)) {
+        console.log(`${t.name.padEnd(18)} ${t.description}`);
+      }
+      process.exit(0);
+    } else if (!args[i].startsWith("--")) {
+      template = args[i] as InitTemplateName;
+    }
+  }
+  const res = initProject({ template, dir, force });
+  console.log(`Initialized Verin '${res.template}' project in ${res.dir}`);
+  if (res.created.length > 0) console.log(`  Created: ${res.created.join(", ")}`);
+  if (res.skipped.length > 0) console.log(`  Skipped (existing): ${res.skipped.join(", ")}`);
+  console.log("Next steps:");
+  for (const step of res.nextSteps) console.log(`  ${step}`);
 } else if (cmd === "playground") {
   let port = 4173;
   let host = "127.0.0.1";

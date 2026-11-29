@@ -80,6 +80,8 @@ const OP_F64_MIN = 0xa4;
 const OP_F64_MAX = 0xa5;
 const OP_I32_WRAP_I64 = 0xa7;
 const OP_I64_TRUNC_F64_S = 0xb0;
+const OP_PREFIX_MISC = 0xfc;
+const OP_I64_TRUNC_SAT_F64_S_SUB = 0x06;
 const OP_F64_CONVERT_I32_S = 0xb7;
 const OP_F64_CONVERT_I32_U = 0xb8;
 
@@ -656,7 +658,7 @@ class FnBuilder {
         }
         const iSlot = this.allocI32();
         this.localGet(fSlot);
-        this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
+        this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_I32_WRAP_I64);
         this.localSet(iSlot);
         const entry = { slot: iSlot, type: "i32" as WatValType };
         resolvedCache.set(ref, entry);
@@ -1354,7 +1356,7 @@ class FnBuilder {
 
   private emitExprAsU32(e: Expr): void {
     this.emitNumExpr(e);
-    this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
+    this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_I32_WRAP_I64);
   }
 
   private tryEmitMathBitwiseAsF64(expr: Extract<Expr, { kind: "call" }>): boolean {
@@ -1430,10 +1432,10 @@ class FnBuilder {
     this.localSet(subjF64);
     this.f64PipeSubjects.push(subjF64);
     const ok = isUn
-      ? this.emitBitwiseOpI32(op, () => { this.localGet(subjF64); this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64); })
+      ? this.emitBitwiseOpI32(op, () => { this.localGet(subjF64); this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_I32_WRAP_I64); })
       : this.emitBitwiseOpI32(
           op,
-          () => { this.localGet(subjF64); this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64); },
+          () => { this.localGet(subjF64); this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_I32_WRAP_I64); },
           () => this.emitExprAsU32(stage.args[0]),
         );
     this.f64PipeSubjects.pop();
@@ -1941,7 +1943,7 @@ class FnBuilder {
     }
     if (this.isKnownNumeric(expr)) {
       this.emitNumExpr(expr);
-      this.emit(OP_I64_TRUNC_F64_S, OP_I32_WRAP_I64);
+      this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_I32_WRAP_I64);
       return;
     }
     this.emitExpr(expr, false);

@@ -100,6 +100,15 @@ import {
   type PlaygroundServerOptions,
 } from "./playground.ts";
 import {
+  initProject,
+  INIT_TEMPLATES,
+  type InitProjectOptions,
+  type InitProjectResult,
+  type InitTemplate,
+  type InitTemplateFile,
+  type InitTemplateName,
+} from "./init.ts";
+import {
   DurableRuntime,
   startWorkerHttpServer,
   type DurableRuntimeOptions,
@@ -267,9 +276,14 @@ export type {
   WorkerHttpServerHandle,
   WorkerHttpServerOptions,
   WorkflowRecord,
+  InitProjectOptions,
+  InitProjectResult,
+  InitTemplate,
+  InitTemplateFile,
+  InitTemplateName,
 };
 
-export { DurableRuntime, startWorkerHttpServer };
+export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */

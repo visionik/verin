@@ -7,7 +7,7 @@
   "homepage": "https://verin-lang.org",
   "repository": {
     "type": "git",
-    "url": "https://github.com/visionik/verin.git"
+    "url": "git+https://github.com/visionik/verin.git"
   },
   "bugs": {
     "url": "https://github.com/visionik/verin/issues"
@@ -26,9 +26,9 @@
   ],
   "type": "module",
   "bin": {
-    "verin-lang": "./dist/cli.js",
-    "verin": "./dist/cli.js",
-    "statescript": "./dist/cli.js"
+    "verin-lang": "dist/cli.js",
+    "verin": "dist/cli.js",
+    "statescript": "dist/cli.js"
   },
   "exports": {
     ".": "./dist/index.js"

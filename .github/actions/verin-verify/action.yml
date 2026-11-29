@@ -1,0 +1,168 @@
+name: "Verin Verify"
+description: "Check, formally model-check (`verin verify`), test, and diagram `.verin` workflows in Pull Requests"
+author: "Verin"
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  files:
+    description: "Glob pattern or space-separated list of `.verin` files to verify"
+    required: false
+    default: "**/*.verin"
+  depth:
+    description: "Bounded model-checking BFS depth (`--depth`)"
+    required: false
+    default: "12"
+  max-states:
+    description: "Bounded model-checking max states (`--max-states`)"
+    required: false
+    default: "1500"
+  run-tests:
+    description: "Also execute inline `test` blocks via `verin test`"
+    required: false
+    default: "true"
+  diagram:
+    description: "Append Mermaid statechart diagrams to the GitHub Step Summary"
+    required: false
+    default: "true"
+  verin-version:
+    description: "npm version of `verin-lang` to invoke via npx (or 'local' to use ./dist/cli.js)"
+    required: false
+    default: "latest"
+
+outputs:
+  verified-count:
+    description: "Number of `.verin` files verified"
+    value: ${{ steps.run-verify.outputs.verified_count }}
+  failed-count:
+    description: "Number of `.verin` files that failed checks, tests, or formal verification"
+    value: ${{ steps.run-verify.outputs.failed_count }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Verin Check, Verify, and Tests
+      id: run-verify
+      shell: bash
+      env:
+        VERIN_FILES: ${{ inputs.files }}
+        VERIN_DEPTH: ${{ inputs.depth }}
+        VERIN_MAX_STATES: ${{ inputs.max-states }}
+        VERIN_RUN_TESTS: ${{ inputs.run-tests }}
+        VERIN_DIAGRAM: ${{ inputs.diagram }}
+        VERIN_VERSION: ${{ inputs.verin-version }}
+      run: |
+        set -euo pipefail
+        node --input-type=module - <<'EOF'
+        import { execFileSync } from "node:child_process";
+        import { appendFileSync, existsSync, globSync } from "node:fs";
+        import { resolve } from "node:path";
+
+        const patternSpec = process.env.VERIN_FILES || "**/*.verin";
+        const depth = process.env.VERIN_DEPTH || "12";
+        const maxStates = process.env.VERIN_MAX_STATES || "1500";
+        const runTests = process.env.VERIN_RUN_TESTS !== "false";
+        const includeDiagram = process.env.VERIN_DIAGRAM !== "false";
+        const verinVersion = process.env.VERIN_VERSION || "latest";
+        const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+        const outputPath = process.env.GITHUB_OUTPUT;
+
+        const isLocal = verinVersion === "local" && existsSync(resolve("dist/cli.js"));
+        const cmdBin = isLocal ? process.execPath : "npx";
+        const cmdPrefix = isLocal ? [resolve("dist/cli.js")] : ["-y", `verin-lang@${verinVersion}`];
+
+        const runVerin = (args) =>
+          execFileSync(cmdBin, [...cmdPrefix, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+        const rawPatterns = patternSpec.split(/\s+/).filter(Boolean);
+        const fileSet = new Set();
+        for (const pat of rawPatterns) {
+          if (existsSync(pat)) {
+            fileSet.add(pat);
+          } else {
+            for (const hit of globSync(pat, { exclude: ["node_modules/**", ".git/**", "dist/**"] })) {
+              if (hit.endsWith(".verin")) fileSet.add(hit);
+            }
+          }
+        }
+        const files = [...fileSet].sort();
+
+        let verifiedCount = 0;
+        let failedCount = 0;
+        const rows = [];
+        const diagrams = [];
+
+        for (const file of files) {
+          let checkOk = true;
+          let verifyOk = true;
+          let testOk = true;
+          let statesExplored = 0;
+          let note = "OK";
+
+          try {
+            runVerin(["check", file, "--json"]);
+          } catch (e) {
+            checkOk = false;
+            note = `check failed: ${(e.stderr || e.stdout || e.message).toString().trim().split("\n")[0]}`;
+          }
+
+          if (checkOk) {
+            try {
+              const vOut = JSON.parse(runVerin(["verify", file, "--depth", depth, "--max-states", maxStates]));
+              statesExplored = vOut.statesExplored ?? 0;
+              if (!vOut.ok) {
+                verifyOk = false;
+                note = vOut.violation?.message || "verification failed";
+              }
+            } catch (e) {
+              verifyOk = false;
+              note = `verify failed: ${(e.stderr || e.stdout || e.message).toString().trim().split("\n")[0]}`;
+            }
+          }
+
+          if (checkOk && runTests) {
+            try {
+              runVerin(["test", file]);
+            } catch (e) {
+              testOk = false;
+              note = `test failed: ${(e.stderr || e.stdout || e.message).toString().trim().split("\n")[0]}`;
+            }
+          }
+
+          if (checkOk && includeDiagram) {
+            try {
+              const mmd = runVerin(["diagram", file]).trim();
+              if (mmd) diagrams.push({ file, mmd });
+            } catch {
+              // Skip diagram for script-only files without states
+            }
+          }
+
+          const passed = checkOk && verifyOk && testOk;
+          if (passed) verifiedCount++;
+          else failedCount++;
+          rows.push(
+            `| \`${file}\` | ${checkOk ? "PASS" : "FAIL"} | ${verifyOk ? `PASS (${statesExplored} states)` : "FAIL"} | ${runTests ? (testOk ? "PASS" : "FAIL") : "skipped"} | ${note} |`,
+          );
+        }
+
+        const report = [
+          "## Verin Formal Verification Summary",
+          "",
+          `Verified **${verifiedCount}/${files.length}** \`.verin\` files (\`depth=${depth}\`, \`max-states=${maxStates}\`).`,
+          "",
+          "| File | Check | Verify | Tests | Notes |",
+          "| --- | --- | --- | --- | --- |",
+          ...(rows.length ? rows : ["| *(no `.verin` files matched)* | - | - | - | - |"]),
+          "",
+          ...diagrams.flatMap((d) => [`### \`${d.file}\``, "", "```mermaid", d.mmd, "```", ""]),
+        ].join("\n");
+
+        console.log(report);
+        if (summaryPath) appendFileSync(summaryPath, report + "\n");
+        if (outputPath) {
+          appendFileSync(outputPath, `verified_count=${verifiedCount}\nfailed_count=${failedCount}\n`);
+        }
+        if (failedCount > 0) process.exit(1);
+        EOF
