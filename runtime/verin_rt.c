@@ -179,13 +179,13 @@ void verin_rt_init(VerinRtHeader* h, int32_t initial_state_id, int32_t fuel_limi
 
 static void verin_release(VerinVal v);
 
-void verin_rt_reset_step(VerinRtHeader* h) {
+static __attribute__((noinline, cold)) void verin_rt_reset_step_slow(VerinRtHeader* h) {
   if (h->defer_len > 0) {
     for (uint32_t i = 0; i < h->defer_len; i++) verin_release(h->defer_free[i]);
     h->defer_len = 0;
   }
   VerinArenaSlab* head = h->arena.head;
-  if (__builtin_expect(head->next != NULL, 0)) {
+  if (head->next != NULL) {
     VerinArenaSlab* s = head->next;
     while (s) {
       VerinArenaSlab* nxt = s->next;
@@ -195,13 +195,20 @@ void verin_rt_reset_step(VerinRtHeader* h) {
     head->next = NULL;
     h->arena.cur = head;
   }
+}
+
+void verin_rt_reset_step(VerinRtHeader* h) {
+  VerinArenaSlab* head = h->arena.head;
+  if (__builtin_expect((h->defer_len != 0) | (head->next != NULL), 0)) {
+    verin_rt_reset_step_slow(h);
+  }
   head->used = 0;
   h->fuel_remaining = h->fuel_limit;
   h->pending_target_id = -1;
   h->pending_args = VERIN_NULL;
   h->subject = VERIN_NULL;
   h->emits.len = 0;
-  if (h->extra) h->extra->transition_seq++;
+  if (__builtin_expect(h->extra != NULL, 0)) h->extra->transition_seq++;
 }
 
 void verin_rt_destroy(VerinRtHeader* h) {

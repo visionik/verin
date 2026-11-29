@@ -1,6 +1,6 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1516 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1524 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
@@ -457,18 +457,18 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 6.83 | 7.84 | 3.76 | 0.6× | **0.134** | **7,442,193** | **50.85× FASTER** | **28.0×** |
 | 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 4.76 | 23.15 | 6.97 | 1.5× | **0.376** | **2,660,041** | **12.66× FASTER** | **18.5×** |
 | 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 16.47 | 55.14 | 4.84 | 0.3× | **0.539** | **1,855,360** | **30.55× FASTER** | **9.0×** |
-| 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.42 | 1.86 | 131.2× | **0.019** | **51,371,622** | 1.37× | **95.7×** |
-| 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.58 | 13.93 | 4.11 | 7.1× | **0.239** | **4,188,903** | **2.43× FASTER** | **17.2×** |
-| 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 2.79 | 1.15 | 38.1× | **0.047** | **21,155,514** | 1.57× | **24.3×** |
-| 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.04 | 1.80 | 1.47 | 41.7× | **0.055** | **18,140,590** | 1.57× | **26.6×** |
+| 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.41 | 1.40 | 131.3× | **0.018** | **54,424,731** | 1.72× | **76.3×** |
+| 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.67 | 12.35 | 3.40 | 5.1× | **0.246** | **4,066,710** | **2.72× FASTER** | **13.8×** |
+| 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.02 | 2.70 | 1.22 | 49.0× | **0.046** | **21,861,746** | 1.84× | **26.6×** |
+| 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.03 | 1.25 | 1.10 | 32.8× | **0.037** | **26,962,172** | 1.10× | **29.7×** |
 | 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.18 | 55.24 | 4.76 | 27.2× | **0.144** | **6,958,313** | **1.22× FASTER** | **33.1×** |
 | 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 10.05 | 2.54 | 79.4× | **0.018** | **56,066,383** | **1.80× FASTER** | **142.5×** |
 | 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.17 | 7.82 | 2.81 | 16.6× | **0.169** | **5,936,127** | **1.01× FASTER** | **16.7×** |
 | 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.11 | 130.44 | 1.68 | 15.8× | **0.151** | **6,623,833** | 1.42× | **11.1×** |
-| 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.52 | 2.84 | 21.5× | **0.187** | **5,334,784** | 1.42× | **15.2×** |
-| 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 5.93 | 3.12 | 70.7× | **0.087** | **11,463,946** | 1.98× | **35.7×** |
-| 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 5.83 | 1.74 | 27.8× | **0.116** | **8,610,298** | 1.85× | **15.0×** |
-| 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 4.15 | 1.08 | 93.6× | **0.014** | **71,664,039** | 1.21× | **77.3×** |
+| 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.17 | 2.52 | 19.6× | **0.180** | **5,552,903** | 1.40× | **14.0×** |
+| 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 4.86 | 2.46 | 54.9× | **0.086** | **11,639,953** | 1.92× | **28.6×** |
+| 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 4.79 | 1.55 | 26.2× | **0.086** | **11,623,987** | 1.46× | **18.0×** |
+| 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 3.14 | 1.03 | 95.7× | **0.015** | **68,511,921** | 1.35× | **70.6×** |
 
 ## 3. Compiler & Runtime Optimizations Discovered From This Corpus
 

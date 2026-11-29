@@ -130,6 +130,32 @@ test("2. Playground supports interactive stepping, virtual timers, edited tests,
     assert.equal(vFail.data.ok, false);
     assert.equal(vFail.data.violation.kind, "safety");
     assert.ok(vFail.data.violation.counterexample.length > 0);
+    assert.match(vFail.data.explanation, /FAILED: SAFETY INVARIANT VIOLATION/);
+
+    // 4b. LSP Code Actions (quick-fixes) and 3-Engine Bench endpoint
+    const qa = await postJson(`${srv.url}/api/lsp/codeAction`, {
+      source: 'state a {\n  on go() { x = fs.read("a.json").text; y = json.parse(x) } -> missing\n}\n',
+      startLine: 0,
+      endLine: 3,
+    });
+    assert.equal(qa.status, 200);
+    const qaTitles = (qa.data.actions || []).map((a: any) => a.title);
+    assert.ok(qaTitles.includes("Add 'use fs'"));
+    assert.ok(qaTitles.includes("Add 'final state missing'"));
+    assert.ok(qaTitles.includes("Replace 'json.parse(' with 'json.decode('"));
+
+    const benchRes = await postJson(`${srv.url}/api/bench`, {
+      source: 'fn dbl(n: int): int { return n * 2 }\nview calc(n: int): int = dbl(n)\nstate r { on go(n: int) -> d(dbl(n)) }\nfinal state d(v)\n',
+      view: "calc",
+      args: [21],
+      iters: 100,
+      skipNative: true,
+    });
+    assert.equal(benchRes.status, 200);
+    assert.equal(benchRes.data.ok, true);
+    assert.equal(benchRes.data.report.expectedResult, 42);
+    assert.match(benchRes.data.table, /safe-wasm/);
+    assert.match(benchRes.data.table, /fast-wasm/);
 
     // 5. Formatter & Formal Exports (Lean 4, TLA+, SMT, bindgen, manifest)
     const fmt = await postJson(`${srv.url}/api/fmt`, {

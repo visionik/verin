@@ -11,7 +11,8 @@ import { FlowRunner, flowToMermaid } from "./flow.ts";
 import { LspServer } from "./lsp.ts";
 import { formatVerin } from "./fmt.ts";
 import { runInlineTests } from "./test-runner.ts";
-import { verifyWasm, emitSmtLib } from "./verify.ts";
+import { verifyWasm, formatVerifyExplanation, emitSmtLib } from "./verify.ts";
+import { benchmarkVerin, formatBenchReport } from "./bench.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
 import { generateTypeScriptBindings } from "./bindgen.ts";
 import {
@@ -677,6 +678,32 @@ export async function startPlaygroundServer(
         return;
       }
 
+      if (req.method === "POST" && path === "/api/lsp/codeAction") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const startLine = Number(body.startLine ?? 0);
+        const endLine = Number(body.endLine ?? source.split("\n").length);
+        const lsp = new LspServer();
+        const uri = "file:///playground/main.verin";
+        lsp.handleMessage({
+          jsonrpc: "2.0",
+          method: "textDocument/didOpen",
+          params: { textDocument: { uri, languageId: "verin", version: 1, text: source } },
+        });
+        lsp.drainNotifications();
+        const resp = lsp.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "textDocument/codeAction",
+          params: {
+            textDocument: { uri },
+            range: { start: { line: startLine, character: 0 }, end: { line: endLine, character: 0 } },
+          },
+        });
+        sendJson(res, 200, { actions: Array.isArray(resp?.result) ? resp.result : [] });
+        return;
+      }
+
       if (req.method === "POST" && path === "/api/fmt") {
         const body = await readJsonBody(req);
         const source = typeof body.source === "string" ? body.source : "";
@@ -806,7 +833,19 @@ export async function startPlaygroundServer(
           inputs,
           hostOptions: hostOpts,
         });
-        sendJson(res, 200, report);
+        sendJson(res, 200, { ...report, explanation: formatVerifyExplanation(report) });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/bench") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const view = typeof body.view === "string" && body.view.trim() ? body.view.trim() : undefined;
+        const args = Array.isArray(body.args) ? body.args : [];
+        const iters = Math.min(2000, Math.max(50, Number(body.iters ?? 500)));
+        const skipNative = Boolean(body.skipNative ?? false);
+        const report = benchmarkVerin(source, { baseDir, view, args, iters, skipNative });
+        sendJson(res, 200, { ok: report.allParityOk, report, table: formatBenchReport(report) });
         return;
       }
 
@@ -1649,6 +1688,43 @@ const PLAYGROUND_HTML = `<!doctype html>
               return { contents: [{ value: data.contents }] };
             } catch {
               return null;
+            }
+          },
+        });
+
+        monaco.languages.registerCodeActionProvider("verin", {
+          provideCodeActions: async (model, range) => {
+            try {
+              const data = await api("/api/lsp/codeAction", {
+                source: model.getValue(),
+                startLine: Math.max(0, range.startLineNumber - 1),
+                endLine: Math.max(0, range.endLineNumber - 1),
+              });
+              const uri = model.uri;
+              const actions = (data.actions || []).map(a => {
+                const edits = [];
+                const ch = (a.edit && a.edit.changes) || {};
+                for (const key of Object.keys(ch)) {
+                  for (const ed of ch[key]) {
+                    edits.push({
+                      resource: uri,
+                      textEdit: {
+                        range: {
+                          startLineNumber: ed.range.start.line + 1,
+                          startColumn: ed.range.start.character + 1,
+                          endLineNumber: ed.range.end.line + 1,
+                          endColumn: ed.range.end.character + 1,
+                        },
+                        text: ed.newText,
+                      },
+                    });
+                  }
+                }
+                return { title: a.title, kind: a.kind || "quickfix", isPreferred: !!a.isPreferred, edit: { edits } };
+              });
+              return { actions, dispose() {} };
+            } catch {
+              return { actions: [], dispose() {} };
             }
           },
         });

@@ -293,3 +293,19 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - `go-filepath-clean`: `0.9728 us -> 0.9645 us` (`-0.9%`)
   - Guardrails: 100% parity across all 16 libraries, full `npm test` passing.
 - **Verdict:** **PROMOTED.**
+
+## Cycle 18 - Cold-Path `verin_rt_reset_step` Inlining + Playground Quick-Fixes, Verify Explanations & 3-Engine Bench API
+- **Category:** Faster + Better DX/UX (Runtime Step Reset & Interactive Playground)
+- **Hypothesis:** (1) Splitting the cold `defer_len` / multi-slab `free()` loop out of `verin_rt_reset_step` (`verin_rt_reset_step_slow`) lets Full-LTO inline step resets directly into hot native loops. (2) Connecting our Cycles 9, 11, and 13 capabilities (`formatVerifyExplanation`, `LspServer` `codeAction` quick-fixes, and 3-engine `benchmarkVerin`) directly into `verin playground` (`POST /api/verify`, `POST /api/lsp/codeAction`, `POST /api/bench`, plus Monaco `registerCodeActionProvider`) makes every local Playground session a live formal verifier, quick-fix IDE, and 3-engine benchmarker.
+- **Changes:**
+  - `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm` (`225K`): split `verin_rt_reset_step_slow` (`noinline, cold`).
+  - `src/playground.ts`: add `POST /api/lsp/codeAction`, `POST /api/bench`, `explanation` on `POST /api/verify`, and Monaco `registerCodeActionProvider`.
+  - `test/playground.test.ts`: verify `explanation`, `/api/lsp/codeAction` (3 quick-fixes), and `/api/bench` parity + table output.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: re-ran Go (Batch 42) and C (Batch 44) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Polyglot corpus (`corpus/benchmarks.sqlite`, n=224):
+    - **Go (`go build`, n=5):** `0.931x -> 0.946x` (`go-filepath-clean` **`2.72x` faster than Go**, `go-net-ip4` `0.91x`).
+    - **C (`clang -O3`, n=4):** `0.630x -> 0.659x` (`c-siphash24` `0.1161 us -> 0.0860 us`, `c-jsmn-tokens` `0.71x`, `c-pico-status` `0.74x`).
+    - **Overall 224-lib corpus:** `1.855x -> 1.858x` (`160/224` wins; Rust **`1.116x`** 3/4 wins, Python **`19.222x`** 4/4 wins).
+  - Guardrails: `test/playground.test.ts` 2/2 passing, `npm run build` 44 JS modules clean, `website/build.ts` clean.
+- **Verdict:** **PROMOTED.**
