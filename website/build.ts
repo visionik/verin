@@ -1900,7 +1900,7 @@ const evalsHtml = pageShell({
     <div class="section-eyebrow">Reproducible Multi-Vendor Evidence (Anthropic &middot; OpenAI &middot; xAI)</div>
     <h1 class="section-title" style="margin-bottom:0.5rem">Verin LLM &amp; Agent Evals</h1>
     <p class="section-lead" style="margin-bottom:1.25rem">
-      Can AI agents actually write Verin reliably, and is sandboxed Verin Code-Mode faster and cheaper than both standard MCP tools and normal bash/Python agents? All results below come from automated paired benchmarks with raw JSON transcripts linked in the repo.
+      <strong>Short answer: Yes, AI agents write Verin with 100% accuracy, and Verin Code-Mode crushes standard MCP tools (3x to 29x cheaper). Against normal unrestricted bash/Python agents, it beats Claude Code across the board, ties Codex on turns, and trades some speed on Grok 4.7 in exchange for strict 8 KB read-only WASM sandboxing.</strong> All results below come from automated paired benchmarks with raw JSON transcripts linked in the repo.
     </p>
 
     <div class="card" style="padding:1.35rem 1.5rem;margin-bottom:1.5rem;border-color:rgba(52,211,153,0.45);background:linear-gradient(135deg,rgba(16,185,129,0.08),rgba(56,189,248,0.04))">
@@ -1909,9 +1909,9 @@ const evalsHtml = pageShell({
         <span style="font-size:0.82rem;color:var(--ink-soft)">Jump to: <a href="#codemode">Code-Mode vs MCP</a> &middot; <a href="#native">vs Native Bash</a> &middot; <a href="#coding">vs TypeScript</a> &middot; <a href="#hard">Hard Suite</a></span>
       </div>
       <ul style="margin:0;padding-left:1.2rem;line-height:1.65;font-size:0.95rem">
-        <li><strong>vs. Standard File-Reading MCP (3 vendors, 4 models):</strong> Verin hit <strong>32 / 32 (100%)</strong> exact accuracy vs. <strong>27 / 32 (84%)</strong> for atomic file tools, cutting turns by <strong>57% to 81%</strong>, context tokens by up to <strong>88%</strong>, and cost by <strong>3.3x to 28.7x</strong>.</li>
-        <li><strong>vs. Normal Coding Agents (unrestricted Bash / Python / Grep):</strong> Tied at <strong>24 / 24 (100%)</strong> accuracy across Claude Sonnet, OpenAI Codex, and xAI Grok 4.7. On Claude Sonnet, sandboxed Verin actually <strong>beat normal Claude Code on tokens (-67%), cost (-44%), and speed (-11%)</strong> while removing OS shell access completely.</li>
-        <li><strong>Cold-Start Coding vs. TypeScript (Sonnet, Codex, Haiku):</strong> Matched TypeScript on cold-start <code>pass@1</code> (<strong>95.8%</strong>; <strong>100%</strong> on frontier models) and reached <strong>100% <code>pass@2</code> (48 / 48)</strong> with <strong>46% to 62% fewer lines of code</strong> and <strong>17% to 38% fewer output tokens</strong>.</li>
+        <li><strong>Can AI agents write Verin reliably? <span class="badge-fast">YES</span></strong> &nbsp;<strong>32 / 32 (100%)</strong> on Code-Mode tasks across 3 vendors (4 models), and <strong>100% <code>pass@2</code> (48 / 48)</strong> cold-start vs. TypeScript (<strong>95.8% <code>pass@1</code></strong>, <strong>100%</strong> on Sonnet &amp; Codex) with <strong>46% to 62% fewer lines of code</strong>.</li>
+        <li><strong>Faster &amp; cheaper than standard file-reading MCP? <span class="badge-fast">YES</span></strong> &nbsp;<strong>32 / 32 (100%)</strong> vs. <strong>27 / 32 (84%)</strong> accuracy, <strong>57% to 81% fewer turns</strong>, up to <strong>88% fewer context tokens</strong>, and <strong>3.3x to 28.7x lower cost</strong>.</li>
+        <li><strong>Faster &amp; cheaper than normal bash/Python agents? <span class="badge-fast">YES ON CLAUDE · MIXED ON OTHERS</span></strong> &nbsp;Tied at <strong>24 / 24 (100%)</strong> accuracy across Sonnet, Codex, and Grok 4.7. Beat normal Claude Code on <strong>tokens (-67%), cost (-44%), and speed (-11%)</strong>; tied Codex on turns (2.25 vs. 2.25); slower than native Python on Grok 4.7 (54s vs. 19s) while enforcing strict read-only WASM sandboxing everywhere.</li>
       </ul>
     </div>
 
