@@ -221,3 +221,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Quick-fix generation across 7 fixes (missing `use fs`, missing `final state`, and JS reflexes): **`4.3ms`**, **100% (7/7) actionable WorkspaceEdits**.
   - Guardrails: `test/lsp-quickfix-verify.test.ts` + `test/protocols-flow-lsp.test.ts` **8 / 8 passing**, `npm run build` 44 JS modules clean.
 - **Verdict:** **PROMOTED.**
+
+## Cycle 14 - Record/List/Property Index Assignment Across All 3 Engines + Pure-Builtin MCP Capability Exemption
+- **Category:** Better AX/DX + Bug Fix (Language Ergonomics & Code-Mode Sandbox)
+- **Hypothesis:** Investigating why `cm-revenue-join`, `cm-manifest-deps`, and `cm-cross-ledger` took 3-4 turns in Code-Mode uncovered two real friction bugs: (1) `m[k] = v` / `m[k] += n` / `xs[i] = v` silently returned `null` in Safe WASM (`index_assign` only handled linear-memory typed arrays) and `r.a = v` / `m[k].rev += amt` threw `ParseError`, and (2) `use fs, data` or `use fs, json` was rejected by `verin mcp --caps fs:ro` (`Capability denied: [data]`) even though `data`, `json`, `math`, `bytes`, `path`, `ip`, `glob`, `map`, `crypto` are 100% pure side-effect-free built-ins. Fixing both across Safe WASM, Fast i64 WASM, and LLVM Native (plus fixing a pre-existing `st.object` -> `st.target` crash in `src/llvm-emit.ts`) eliminates silent data loss and false capability denials.
+- **Changes:**
+  - `src/parser.ts`: allow `prop` (`r.a = v`, `m[k].rev += amt`) alongside `index` in `index_assign`.
+  - `src/host.ts`, `src/wasm-emit.ts`: extend `rec_set_dyn` for lists and handle host records/maps/lists (including `+=`/`-=` auto-init and recursive nested write-back) in `case "index_assign"` while preserving the `LM_TAG` typed-array fast path; exempt pure built-in namespaces from `enforceCapabilities`.
+  - `runtime/verin_rt.c`, `runtime/verin_rt.h`, `runtime/verin_rt.wasm`, `src/llvm-emit.ts`, `src/wasm-rt-emit.ts`: add `verin_index_set_dyn` for 100% 3-engine bit-for-bit parity; fix `st.object` -> `st.target` bug in `llvm-emit.ts`.
+  - `src/mcp-server.ts`, `src/skill.ts`: exempt pure built-ins in MCP policy check; update primer with `r[k]=v`, `r[k]+=n`, `r.a=v` (-2 chars).
+  - `test/index-assign-parity.test.ts`: 3-engine parity, CSV join/aggregation, nested mutation, and pure-builtin vs I/O denial tests.
+- **Measurement:**
+  - `test/index-assign-parity.test.ts` + `test/mcp-and-idempotency.test.ts` + `test/evals.test.ts`: **100% passing**, **100% bit-for-bit parity** across Safe WASM (`50`), Fast i64 WASM (`50`), and LLVM Native (`50`).
+  - Full 8-task paired Claude Sonnet Code-Mode vs Raw MCP run (`evals/results-codemode-claude-sonnet.json`):
+    - Accuracy: **8 / 8 (100%)** both arms.
+    - `cm-cross-ledger` dropped `4 -> 3` turns (`$0.0297 -> $0.0199`, `-33.0%` USD; `11.8s -> 7.4s`, `-37.3%` latency).
+    - Overall `verin-codemode` vs `raw-mcp`: **11.25 -> 2.625 turns (`-76.7%`, `Holm p = 0.0369`)**, **`$2.0178 -> $0.1077` (`-94.7%`, `18.7x` cheaper, `paired p = 0.0258`)**, **`13.93s -> 5.94s` (`-57.3%`, `paired p = 0.0167`)**.
+- **Verdict:** **PROMOTED.**

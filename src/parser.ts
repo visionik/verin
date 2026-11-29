@@ -1660,12 +1660,16 @@ class Parser {
 
     const expr = this.parseExpr();
     if (
-      expr.kind === "index" &&
+      (expr.kind === "index" || expr.kind === "prop") &&
       (this.check("=") || this.check("+=") || this.check("-="))
     ) {
       const op = this.advance().kind as "=" | "+=" | "-=";
       const value = this.parseExpr();
-      return { kind: "index_assign", target: expr.object, index: expr.index, op, value, span: expr.span };
+      const index: Expr =
+        expr.kind === "index"
+          ? expr.index
+          : { kind: "string", parts: [{ kind: "text", value: expr.prop }], span: expr.span };
+      return { kind: "index_assign", target: expr.object, index, op, value, span: expr.span };
     }
     return { kind: "expr", expr, span: expr.span };
   }

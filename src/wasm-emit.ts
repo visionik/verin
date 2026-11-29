@@ -2265,9 +2265,14 @@ class FnBuilder {
       }
       case "index_assign": {
         const objL = this.allocI32();
-        const idxL = this.allocI32();
         this.emitExpr(stmt.target, false);
         this.localSet(objL);
+        this.localGet(objL);
+        this.i32Const(LM_TAG);
+        this.emit(OP_I32_AND);
+        this.emit(OP_IF, BLOCK_VOID);
+        // Linear-memory typed array (`u8[]`, `i32[]`, `f64[]`, `Struct[]`) fast path
+        const idxL = this.allocI32();
         this.emitExprAsI32(stmt.index);
         this.localSet(idxL);
         if (stmt.op === "=") {
@@ -2292,6 +2297,71 @@ class FnBuilder {
           this.emit(stmt.op === "+=" ? OP_F64_ADD : OP_F64_SUB);
           this.call(this.lm.tbuf_set_f64);
         }
+        this.emit(OP_ELSE);
+        // Host record (`{}`), `Map`, or list (`[]`) index/member assignment (supports `=`, `+=`, `-=`, and nested paths!)
+        const keyL = this.allocI32();
+        const resL = this.allocI32();
+        this.emitExpr(stmt.index, false);
+        this.localSet(keyL);
+        this.localGet(objL);
+        this.localGet(keyL);
+        if (stmt.op === "=") {
+          this.emitExpr(stmt.value, false);
+        } else {
+          this.localGet(objL);
+          this.localGet(keyL);
+          this.call(FN.get_index);
+          this.call(FN.unbox_f64);
+          this.emitNumExpr(stmt.value);
+          this.emit(stmt.op === "+=" ? OP_F64_ADD : OP_F64_SUB);
+          this.call(FN.box_f64);
+        }
+        this.call(FN.rec_set_dyn);
+        this.localSet(resL);
+
+        const storeBack = (target: Expr, valLocal: number) => {
+          if (target.kind === "ident") {
+            const vpSlot = this.varParamSlots.get(target.name);
+            if (vpSlot !== undefined) {
+              this.localGet(vpSlot);
+              this.localGet(valLocal);
+              this.emit(OP_I32_STORE, 0x02, 0x00);
+              return;
+            }
+            const wSlot = this.wasmLocals.get(target.name);
+            if (wSlot !== undefined) {
+              this.localGet(valLocal);
+              this.localSet(wSlot);
+              return;
+            }
+            this.pushStrPtrLen(target.name);
+            this.localGet(valLocal);
+            this.call(FN.set_var);
+            return;
+          }
+          if (target.kind === "index" || target.kind === "prop") {
+            const parentL = this.allocI32();
+            const parentKeyL = this.allocI32();
+            const nextResL = this.allocI32();
+            this.emitExpr(target.object, false);
+            this.localSet(parentL);
+            if (target.kind === "index") {
+              this.emitExpr(target.index, false);
+            } else {
+              this.pushStrPtrLen(target.prop);
+              this.call(FN.str_const);
+            }
+            this.localSet(parentKeyL);
+            this.localGet(parentL);
+            this.localGet(parentKeyL);
+            this.localGet(valLocal);
+            this.call(FN.rec_set_dyn);
+            this.localSet(nextResL);
+            storeBack(target.object, nextResL);
+          }
+        };
+        storeBack(stmt.target, resL);
+        this.emit(OP_END);
         return;
       }
       case "emit": {

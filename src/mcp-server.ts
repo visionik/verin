@@ -408,7 +408,8 @@ export function handleMcpJsonRpc(
         if (!comp.ok) {
           return { jsonrpc: "2.0", id, result: toolResult({ ok: false, diagnostics: comp.diagnostics }, true, maxOutputBytes) };
         }
-        const denied = comp.manifest.capabilities.filter((c) => !allowCaps.includes(c));
+        const pureBuiltins = new Set(["data", "json", "math", "bytes", "path", "ip", "glob", "map", "crypto"]);
+        const denied = comp.manifest.capabilities.filter((c) => !pureBuiltins.has(c) && !allowCaps.includes(c));
         if (denied.length > 0) {
           return {
             jsonrpc: "2.0",

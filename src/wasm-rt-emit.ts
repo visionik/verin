@@ -4159,34 +4159,60 @@ class WasmFnEmitter {
           this.callImp("verin_tbuf_set_f64", [I64, I32, F64], []);
           return;
         }
-        if (this.isNumeric(stmt.index)) {
-          if (stmt.op === "=") {
-            this.pushM(); this.emitValExpr(stmt.target); this.emitI32Expr(stmt.index); this.emitValExpr(stmt.value);
-            this.callImp("verin_tbuf_set_i32", [I32, I64, I32, I64], []);
-          } else {
-            this.pushM(); this.emitValExpr(stmt.target); this.emitI32Expr(stmt.index);
-            this.i32(stmt.op === "+=" ? 1 : 2); this.emitValExpr(stmt.value);
-            this.callImp("verin_tbuf_add_i32", [I32, I64, I32, I32, I64], []);
-          }
-          return;
-        }
-        // Dynamic record/map key assignment `m[k] = v`
-        if (stmt.target.kind === "ident") {
-          const df = !this.locals.has(stmt.target.name) ? this.lookupDurableField(stmt.target.name) : undefined;
-          if (df && df.irType === "val") {
-            this.pushM(); this.pushM(); this.i32(this.fieldOff(df)); this.op(OP_I32_ADD);
-            this.emitValExpr(stmt.index); this.emitValExpr(stmt.value);
-            this.callImp("verin_rec_set_durable", [I32, I32, I64, I64], []);
+        const objSlot = this.allocLocal(I64);
+        const resSlot = this.allocLocal(I64);
+        const opCode = stmt.op === "=" ? 0 : stmt.op === "+=" ? 1 : 2;
+        this.emitValExpr(stmt.target);
+        this.lset(objSlot);
+        this.pushM();
+        this.lget(objSlot);
+        this.emitValExpr(stmt.index);
+        this.i32(opCode);
+        this.emitValExpr(stmt.value);
+        this.callImp("verin_index_set_dyn", [I32, I64, I64, I32, I64], [I64]);
+        this.lset(resSlot);
+
+        this.lget(resSlot);
+        this.lget(objSlot);
+        this.op(OP_I64_NE);
+        this.enterIf(VOID);
+        const storeBack = (target: Expr, valSlot: number) => {
+          if (target.kind === "ident") {
+            const loc = this.locals.get(target.name);
+            if (loc && loc.kind === "val") {
+              this.lget(valSlot);
+              this.lset(loc.slot);
+              return;
+            }
+            const df = this.lookupDurableField(target.name);
+            if (df && df.irType === "val") {
+              this.pushM();
+              this.pushM();
+              this.i32(this.fieldOff(df));
+              this.op(OP_I32_ADD);
+              this.lget(valSlot);
+              this.callImp("verin_store_durable", [I32, I32, I64], []);
+            }
             return;
           }
-          const loc = this.locals.get(stmt.target.name);
-          if (loc && loc.kind === "val") {
-            this.pushM(); this.lget(loc.slot); this.emitValExpr(stmt.index); this.emitValExpr(stmt.value);
-            this.callImp("verin_rec_set_dyn", [I32, I64, I64, I64], [I64]);
-            this.lset(loc.slot);
-            return;
+          if (target.kind === "index" || target.kind === "prop") {
+            const nextSlot = this.allocLocal(I64);
+            this.pushM();
+            this.emitValExpr(target.object);
+            if (target.kind === "index") {
+              this.emitValExpr(target.index);
+            } else {
+              this.emitValExpr({ kind: "string", parts: [{ kind: "text", value: target.prop }], span: target.span });
+            }
+            this.i32(0);
+            this.lget(valSlot);
+            this.callImp("verin_index_set_dyn", [I32, I64, I64, I32, I64], [I64]);
+            this.lset(nextSlot);
+            storeBack(target.object, nextSlot);
           }
-        }
+        };
+        storeBack(stmt.target, resSlot);
+        this.endBlock();
         return;
       }
       case "if": {

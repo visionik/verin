@@ -1872,6 +1872,51 @@ VerinVal verin_rec_set_dyn(VerinRtHeader* h, VerinVal rv, VerinVal kv, VerinVal 
   return verin_tag_ptr(VERIN_TAG_REC, dst);
 }
 
+VerinVal verin_index_set_dyn(VerinRtHeader* h, VerinVal obj, VerinVal kv, int32_t op, VerinVal val) {
+  if (verin_is_tbuf_v(obj)) {
+    int32_t idx = verin_unbox_i32(kv);
+    if (op == 0) verin_tbuf_set_i32(h, obj, idx, val);
+    else verin_tbuf_add_i32(h, obj, idx, op, val);
+    return obj;
+  }
+  if (verin_is_list_v(obj)) {
+    VerinList* src = verin_as_list(obj);
+    int32_t idx = verin_unbox_i32(kv);
+    if (idx < 0) idx += (int32_t)src->len;
+    if (idx < 0 || (uint32_t)idx >= src->len) return obj;
+    VerinList* dst = src;
+    if (!(src->rc == 1 && (src->flags & VERIN_STR_ARENA))) {
+      VerinVal nl = verin_list_new(h);
+      dst = verin_as_list(nl);
+      if (src->len > dst->cap) {
+        uint32_t ncap = 8u;
+        while (ncap < src->len) ncap *= 2u;
+        dst->items = (VerinVal*)verin_arena_alloc(&h->arena, sizeof(VerinVal) * ncap);
+        dst->cap = ncap;
+      }
+      if (src->len > 0) memcpy(dst->items, src->items, sizeof(VerinVal) * src->len);
+      dst->len = src->len;
+    }
+    VerinVal nextVal = val;
+    if (op != 0) {
+      VerinVal cur = dst->items[idx];
+      double c = verin_is_num(cur) ? verin_unbox_f64(cur) : 0.0;
+      double r = verin_unbox_f64(val);
+      nextVal = verin_box_f64(op == 1 ? (c + r) : (c - r));
+    }
+    dst->items[idx] = nextVal;
+    return verin_tag_ptr(VERIN_TAG_LIST, dst);
+  }
+  VerinVal nextVal = val;
+  if (op != 0) {
+    VerinVal cur = verin_get_index(h, obj, kv);
+    double c = verin_is_num(cur) ? verin_unbox_f64(cur) : 0.0;
+    double r = verin_unbox_f64(val);
+    nextVal = verin_box_f64(op == 1 ? (c + r) : (c - r));
+  }
+  return verin_rec_set_dyn(h, obj, kv, nextVal);
+}
+
 VerinVal verin_rec_del_dyn(VerinRtHeader* h, VerinVal rv, VerinVal kv) {
   if (verin_is_rec_v(rv) && (verin_as_rec(rv)->flags & VERIN_REC_MAP)) {
     return verin_map_del_fwd(h, rv, kv) ? VERIN_TRUE : VERIN_FALSE;

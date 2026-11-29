@@ -1067,6 +1067,8 @@ export function cancelMachine(
   return rt.toStepResult(true);
 }
 
+const PURE_BUILTIN_CAPS = new Set(["data", "json", "math", "bytes", "path", "ip", "glob", "map", "crypto"]);
+
 function enforceCapabilities(manifest: EmbeddedManifest, allow?: string[]): void {
   if (manifest.capabilities.includes("unsafe.wasm") && (!allow || !allow.includes("unsafe.wasm"))) {
     throw new Error(
@@ -1076,7 +1078,7 @@ function enforceCapabilities(manifest: EmbeddedManifest, allow?: string[]): void
   if (!allow) return;
   const allowSet = new Set(allow);
   for (const cap of manifest.capabilities) {
-    if (!allowSet.has(cap)) {
+    if (!PURE_BUILTIN_CAPS.has(cap) && !allowSet.has(cap)) {
       throw new Error(`Capability policy denied: module requires '${cap}', allowed: [${allow.join(", ")}]`);
     }
   }
@@ -1547,6 +1549,13 @@ function createRuntime(
       if (target instanceof VerinMapObj) {
         target.set(key, val);
         return alloc(target);
+      }
+      if (Array.isArray(target)) {
+        const copy = target.slice();
+        const rawIdx = typeof rawKey === "number" ? rawKey : Number(rawKey);
+        const idx = rawIdx < 0 ? copy.length + rawIdx : rawIdx;
+        if (Number.isInteger(idx) && idx >= 0) copy[idx] = val;
+        return alloc(copy);
       }
       if (key === "__proto__" || key === "constructor" || key === "prototype") {
         return alloc(target && typeof target === "object" && !Array.isArray(target) ? { ...(target as Record<string, unknown>) } : {});

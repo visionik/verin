@@ -349,6 +349,7 @@ VerinVal verin_rec_make4(VerinRtHeader* h, VerinStr* k0, VerinVal v0, VerinStr* 
 VerinVal verin_rec_set_lit(VerinRtHeader* h, VerinVal rec, const char* k, uint32_t klen, VerinVal val);
 VerinVal verin_rec_set_sstr(VerinRtHeader* h, VerinVal rec, VerinStr* key, VerinVal val);
 VerinVal verin_rec_set_dyn(VerinRtHeader* h, VerinVal rec, VerinVal key, VerinVal val);
+VerinVal verin_index_set_dyn(VerinRtHeader* h, VerinVal obj, VerinVal key, int32_t op, VerinVal val);
 VerinVal verin_rec_del_dyn(VerinRtHeader* h, VerinVal rec, VerinVal key);
 VerinVal verin_rec_merge(VerinRtHeader* h, VerinVal rec, VerinVal src);
 int32_t verin_is_record(VerinVal v);

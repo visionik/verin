@@ -975,8 +975,8 @@ class LlvmFnBuilder {
               if (candidates.has(st.name)) disqualified.add(st.name);
               checkExprUse(st.value);
             } else if (st.kind === "index_assign") {
-              if (st.object.kind === "ident" && candidates.has(st.object.name)) disqualified.add(st.object.name);
-              checkExprUse(st.object); checkExprUse(st.index); checkExprUse(st.value);
+              if (st.target.kind === "ident" && candidates.has(st.target.name)) disqualified.add(st.target.name);
+              checkExprUse(st.target); checkExprUse(st.index); checkExprUse(st.value);
             } else if (st.kind === "expr") {
               checkExprUse(st.expr);
             } else if (st.kind === "return") {
@@ -6814,29 +6814,60 @@ class LlvmFnBuilder {
           }
         }
         const obj = this.emitExpr(stmt.target);
-        const idx = this.emitI32Expr(stmt.index);
         const knownElem = stmt.target.kind === "ident" ? (this.localNumArrayElem.get(stmt.target.name) ?? durableElemType) : undefined;
-        if (stmt.op === "=") {
-          if (knownElem && this.isNumeric(stmt.value)) {
+        if (knownElem && this.isNumeric(stmt.value)) {
+          const idx = this.emitI32Expr(stmt.index);
+          if (stmt.op === "=") {
             const d = this.emitNumExpr(stmt.value);
             this.emitInlineTbufSetF64(obj, idx, d, knownElem);
-          } else if (this.isNumeric(stmt.value)) {
-            const d = this.emitNumExpr(stmt.value);
-            this.emit(`call void @verin_tbuf_set_f64(i64 ${obj}, i32 ${idx}, double ${d})`);
           } else {
-            const v = this.emitExpr(stmt.value);
-            this.emit(`call void @verin_tbuf_set_i32(ptr %m, i64 ${obj}, i32 ${idx}, i64 ${v})`);
+            const cur = this.emitInlineTbufGetF64(obj, idx, knownElem);
+            const rhs = this.emitNumExpr(stmt.value);
+            const nxt = this.fresh("tba");
+            this.emit(`${nxt} = ${stmt.op === "+=" ? "fadd" : "fsub"} double ${cur}, ${rhs}`);
+            this.emitInlineTbufSetF64(obj, idx, nxt, knownElem);
           }
-        } else if (knownElem && this.isNumeric(stmt.value)) {
-          const cur = this.emitInlineTbufGetF64(obj, idx, knownElem);
-          const rhs = this.emitNumExpr(stmt.value);
-          const nxt = this.fresh("tba");
-          this.emit(`${nxt} = ${stmt.op === "+=" ? "fadd" : "fsub"} double ${cur}, ${rhs}`);
-          this.emitInlineTbufSetF64(obj, idx, nxt, knownElem);
-        } else {
-          const v = this.emitExpr(stmt.value);
-          this.emit(`call void @verin_tbuf_add_i32(ptr %m, i64 ${obj}, i32 ${idx}, i32 ${stmt.op === "+=" ? 1 : 2}, i64 ${v})`);
+          return;
         }
+        const keyVal = this.emitExpr(stmt.index);
+        const rhsVal = this.emitExpr(stmt.value);
+        const opCode = stmt.op === "=" ? 0 : stmt.op === "+=" ? 1 : 2;
+        const updated = this.fresh("idxset");
+        this.emit(`${updated} = call i64 @verin_index_set_dyn(ptr %m, i64 ${obj}, i64 ${keyVal}, i32 ${opCode}, i64 ${rhsVal})`);
+        const changed = this.fresh("idxset_chg");
+        const wbLbl = this.freshLabel("idxset_wb");
+        const doneLbl = this.freshLabel("idxset_done");
+        this.emit(`${changed} = icmp ne i64 ${updated}, ${obj}`);
+        this.emitTerm(`br i1 ${changed}, label %${wbLbl}, label %${doneLbl}`);
+        this.label(wbLbl);
+        const storeBack = (target: Expr, valReg: string) => {
+          if (target.kind === "ident") {
+            const loc = this.localSlots.get(target.name);
+            if (loc && loc.ty === "val") {
+              this.emit(`store i64 ${valReg}, ptr ${loc.ptr}, align 8`);
+              return;
+            }
+            const fld = this.lookupDurable(target.name);
+            if (fld && !fld.unboxedF64) {
+              const p = this.emitFieldPtr(fld.structFieldIdx);
+              this.emit(`call void @verin_store_durable(ptr %m, ptr ${p}, i64 ${valReg})`);
+            }
+            return;
+          }
+          if (target.kind === "index" || target.kind === "prop") {
+            const parentObj = this.emitExpr(target.object);
+            const parentKey =
+              target.kind === "index"
+                ? this.emitExpr(target.index)
+                : this.emitExpr({ kind: "string", parts: [{ kind: "text", value: target.prop }], span: target.span });
+            const nextParent = this.fresh("idxset_p");
+            this.emit(`${nextParent} = call i64 @verin_index_set_dyn(ptr %m, i64 ${parentObj}, i64 ${parentKey}, i32 0, i64 ${valReg})`);
+            storeBack(target.object, nextParent);
+          }
+        };
+        storeBack(stmt.target, updated);
+        this.emitTerm(`br label %${doneLbl}`);
+        this.label(doneLbl);
         return;
       }
       case "emit": {
@@ -8410,6 +8441,7 @@ entry:
     `declare i64 @verin_rec_set_lit(ptr, i64, ptr, i32, i64)`,
     `declare i64 @verin_rec_set_sstr(ptr, i64, ptr, i64)`,
     `declare i64 @verin_rec_set_dyn(ptr, i64, i64, i64)`,
+    `declare i64 @verin_index_set_dyn(ptr, i64, i64, i32, i64)`,
     `declare i64 @verin_rec_del_dyn(ptr, i64, i64)`,
     `declare i64 @verin_rec_merge(ptr, i64, i64)`,
     `declare i32 @verin_is_record(i64)`,
