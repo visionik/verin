@@ -38,6 +38,8 @@ import {
   INIT_TEMPLATES,
   diffManifests,
   formatSemanticDiff,
+  benchmarkVerin,
+  formatBenchReport,
   type EmitWasmOptions,
   type InitTemplateName,
   type ExecutionMode,
@@ -78,6 +80,7 @@ function usage(): never {
       "  verin replay <instance-id> [--db ./verin.db] [--json]",
       "  verin init [mcp-sandbox|durable-workflow|binary-protocol] [--dir dir] [--force]",
       "  verin diff <old.verin> <new.verin> [--json]",
+      "  verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]",
       "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
@@ -841,6 +844,28 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     if (explain) process.stdout.write(formatVerifyExplanation(res));
     else console.log(JSON.stringify(res, null, 2));
     if (!res.ok) process.exit(1);
+  } else if (cmd === "bench") {
+    const src = readFileSync(file, "utf8");
+    let view: string | undefined;
+    let args: unknown[] = [];
+    let iters: number | undefined;
+    let skipNative = false;
+    let lto: LtoMode = "full";
+    let asJson = false;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--view" && rest[i + 1]) view = rest[++i];
+      else if (rest[i] === "--args" && rest[i + 1]) {
+        const parsed = JSON.parse(rest[++i]);
+        args = Array.isArray(parsed) ? parsed : [parsed];
+      } else if (rest[i] === "--iters" && rest[i + 1]) iters = Number(rest[++i]);
+      else if (rest[i] === "--skip-native") skipNative = true;
+      else if (rest[i] === "--lto" && rest[i + 1]) lto = rest[++i] as LtoMode;
+      else if (rest[i] === "--json") asJson = true;
+    }
+    const report = benchmarkVerin(src, { baseDir, view, args, iters, skipNative, lto });
+    if (asJson) console.log(JSON.stringify(report, null, 2));
+    else process.stdout.write(formatBenchReport(report));
+    if (!report.allParityOk) process.exit(1);
   } else if (cmd === "export") {
     const src = readFileSync(file, "utf8");
     const { checked } = compile(src, { baseDir });

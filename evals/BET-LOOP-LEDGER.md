@@ -180,3 +180,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - `go-filepath-clean`: `0.2640us -> 0.2369us` (**`-10.3%` total vs Cycle 6**)
   - Guardrails: 100% parity across all 16 libraries, `test/llvm-emit.test.ts` + `test/corpus.test.ts` 14/14 passing.
 - **Verdict:** **PROMOTED** (`native_lto_target_attrs` + runtime cold-path splitting); **REJECTED & REVERTED** (`local_str_reset_reuse`).
+
+## Cycle 11 - 1-Command 3-Engine `verin bench` CLI + Automatic Bit-for-Bit Parity Prover
+- **Category:** Better DX + Sexier (Developer Experience & Performance Visibility)
+- **Hypothesis:** Developers had to write custom C harnesses and Node scripts to see Verin's 3-engine progression (`Safe WASM -> Fast i64 WASM -> LLVM Native`) on their own `.verin` files. Adding `verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]` with auto-generated C drivers, automatic iteration calibration, and bit-for-bit JSON parity verification makes Verin's speed story immediately reproducible in a single command.
+- **Changes:**
+  - `src/bench.ts`: `benchmarkVerin` + `formatBenchReport` (zero-dep Safe WASM, Fast i64 WASM, and Full-LTO LLVM Native benchmark + parity runner).
+  - `src/index.ts`, `src/cli.ts`: export API and wire `verin bench` subcommand.
+  - `test/bench-cli.test.ts`: end-to-end 3-engine parity + monotonic speedup + CLI table/`--json`/`--skip-native` tests.
+- **Measurement:**
+  - Live `verin bench corpus/ports/rs-percent-encode.verin --view encode --args '["hello world / foo?a=1&b=2"]'`:
+    - `safe-wasm`: `39.759 us` (`25.2K/s`, `10.8 KB`, parity OK)
+    - `fast-wasm`: `1.532 us` (`652.9K/s`, **`25.96x`**, `4.1 KB`, parity OK)
+    - `llvm-native`: `126.0 ns` (`7.94M/s`, **`315.49x`**, `23.3 KB`, parity OK)
+  - Live `verin bench corpus/ports/c-pico-status.verin`:
+    - `safe-wasm`: `3.369 us` -> `fast-wasm`: `807.5 ns` (`4.17x`) -> `llvm-native`: `13.9 ns` (**`241.51x`**, `71.69M/s`, `22.2 KB`, parity OK)
+  - Guardrails: `test/bench-cli.test.ts` 2/2 passing, `npm run build` 44 JS modules clean.
+- **Verdict:** **PROMOTED.**

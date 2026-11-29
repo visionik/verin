@@ -107,6 +107,13 @@ import {
   type StateEventDiff,
 } from "./diff.ts";
 import {
+  benchmarkVerin,
+  formatBenchReport,
+  type BenchOptions,
+  type BenchReport,
+  type EngineBenchMetric,
+} from "./bench.ts";
+import {
   initProject,
   INIT_TEMPLATES,
   type InitProjectOptions,
@@ -205,6 +212,8 @@ export {
   handleMcpJsonRpc,
   startMcpHttpServer,
   startMcpStdioServer,
+  benchmarkVerin,
+  formatBenchReport,
 };
 
 export type {
@@ -291,6 +300,9 @@ export type {
   SemanticDiffIssue,
   SemanticDiffResult,
   StateEventDiff,
+  BenchOptions,
+  BenchReport,
+  EngineBenchMetric,
 };
 
 export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff, formatVerifyExplanation };
