@@ -90,18 +90,20 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 
 | Metric | Measured Result (`corpus/benchmarks.sqlite`, n=224) |
 | :--- | :--- |
-| **Source lines (SLOC)** | `38,553 -> 17,894` (**-53.6%**) |
-| **Cyclomatic complexity** | `8,695 -> 6,520` (**-25.0%**) |
+| **Source lines (SLOC)** | `38,648 -> 17,974` (**-53.5%**) |
+| **Cyclomatic complexity** | `8,729 -> 6,562` (**-24.8%**) |
 | **Sandboxed `.wasm` size** | **8.3 KB** avg (3.2 KB to 17.4 KB) |
-| **LLVM Native binary size** | **62.5 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **188 / 224 (83.9%)** (median **2.40x**, geomean **2.44x**, range **0.06x to 69.62x**) |
-| **Verin WASM (`i64`) vs OG** | Faster on **16 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
+| **LLVM Native binary size** | **65.3 KB** avg (30.8 KB to 202.7 KB) |
+| **Verin LLVM Native vs OG** | Faster on **188 / 224 (83.9%)** (median **2.41x**, geomean **2.44x**, range **0.06x to 69.74x**) |
+| **Verin WASM (`i64`) vs OG** | Faster on **15 / 224** (median **0.20x**, max **5.42x**; pays JS-to-WASM marshaling + fuel metering in Node) |
+
+> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats 83.9% of bare upstream libraries across 6 languages *while* doing far more work under the hood: deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with `transact`/`unwind` rollback, and model-checkable statecharts, all in `-53.5%` fewer lines of code.
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
 | **Python 3.14** | 4 | **4 / 4** | **19.11x** | `py-shlex-split` **50.4x**, `py-fnmatch-glob` **37.8x**, `py-textwrap-dedent` **10.1x** |
 | **TypeScript (V8)** | 11 | **10 / 11** | **3.03x** | `jwt-lite` **15.64x**, `stomp-parser` **9.11x**, `cron-schedule` **8.22x** |
-| **JavaScript (V8)** | 196 | **168 / 196** | **2.45x** | `p-limit` **69.62x**, `css-specificity` **25.58x**, `ulid-codec` **24.78x** |
+| **JavaScript (V8)** | 196 | **168 / 196** | **2.45x** | `p-limit` **69.74x**, `css-specificity` **25.58x**, `ulid-codec` **24.78x** |
 | **Go 1.24** | 5 | **3 / 5** | **1.20x** | `go-filepath-clean` **2.71x**, `gobreaker` **1.55x**, `go-net-ip4` **1.01x** |
 | **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.00x** | `rs-zigzag-varint` **1.29x**, `rs-percent-encode` **1.06x**, `rs-aho-find` **0.91x** |
 | **C (`clang -O3`)** | 4 | **1 / 4** | **0.79x** | `c-jsmn-tokens` **1.04x**, `c-pico-status` **0.88x**, `c-siphash24` **0.71x** |

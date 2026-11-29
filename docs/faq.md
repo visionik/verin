@@ -53,21 +53,24 @@ This is the single most important practical challenge for any new language aimed
 Verin approaches the cold-start problem with three concrete mechanisms:
 1. **A compact, single-prompt primer (`verin skill` / `docs/AGENT_PRIMER.md`):** The core language is intentionally small and regular so the entire syntax, capability model, and canonical patterns fit in under 1,500 tokens of context.
 2. **A tight compiler and verifier feedback loop:** `verin` compiles in milliseconds, prints source-caret `CompileError` diagnostics with fix hints, enforces static type and capability checks, and returns shortest counterexample traces from `verifyWasm` when an invariant fails. Agents can self-correct deterministically before a human ever reviews the diff.
-3. **Honest status on LLM evals:** We have not yet published a formal `pass@1` benchmark comparing off-the-shelf frontier models writing Verin (with `SKILL.md`) vs TypeScript on identical tasks. Building and publishing an open, reproducible agent-coding eval is a top priority so teams can measure cold-start accuracy directly rather than taking it on faith.
+3. **Empirical agent evals across 3 vendors and 4 frontier models:** We publish open, reproducible paired benchmarks with raw JSON transcripts on the [Agent Evals](/evals) page:
+   - **Code-Mode vs. Raw MCP (`32 / 32 = 100%` accuracy):** Across Claude Sonnet 4.6, OpenAI Codex, xAI Grok 4.7, and Claude Haiku 4.5, sandboxed Verin Code-Mode passed every task vs. `27 / 32` for Raw MCP, cutting cost by `3.3x to 29.0x` and context tokens by up to `-96%`.
+   - **Code-Mode vs. Native Agent Bash/Python (`24 / 24 = 100%` both arms):** On Claude Code (Sonnet 4.6), sandboxed Verin beat normal native Bash/Python on every metric (`-67.1%` context tokens, `-43.9%` USD, `-10.6%` faster). On OpenAI Codex it tied on turns (`2.25 vs 2.25`), and on xAI Grok 4.7 it used `-4.5%` fewer context tokens while trading extra reasoning time for strict `8 KB` read-only WASM sandboxing.
+   - **Cold-start Verin vs. TypeScript (`48 / 48` passing):** `95.8% pass@1` (`100%` on Sonnet and Codex), `100% pass@2`, with `-46.1%` shorter code and `-17.3%` fewer output tokens than TypeScript.
 
 ---
 
-### Are the 208-port SLOC and speed numbers really apples-to-apples?
+### Are the 224-port SLOC and speed numbers really apples-to-apples?
 
-Skeptics rightly ask whether porting 208 libraries dropped edge cases, error messages, or ecosystem shims. Here is the transparent breakdown of how the corpus (`corpus/benchmarks.sqlite`) was built:
+Skeptics rightly ask whether porting 224 libraries dropped edge cases, error messages, or ecosystem shims. Here is the transparent breakdown of how the corpus (`corpus/benchmarks.sqlite`) was built:
 
-- **Scope:** Each port targets the core algorithm, parser, state machine, or protocol logic of a permissively licensed library (196 JavaScript, 11 TypeScript, 1 Go). It does not port npm packaging boilerplate, CommonJS/ESM dual-build wrappers, CLI wrappers, or legacy Node/browser polyfills, which accounts for part of the `-54.8%` SLOC reduction alongside Verin's more compact syntax (`|`, `match`, `state`, `frame`).
-- **Parity & provenance:** Every port is parity-tested against upstream behavior and edge cases. On the [208-Port Corpus](/corpus) page, 157 libraries include the vendored upstream source files side by side with the `.verin` port, and 51 show the extracted reference benchmark harness alongside a direct link to the upstream repository so anyone can inspect line by line what is and is not included.
+- **Scope:** Each port targets the core algorithm, parser, state machine, or protocol logic of a permissively licensed library across 6 languages (196 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C). It does not port npm packaging boilerplate, CommonJS/ESM dual-build wrappers, CLI wrappers, or legacy Node/browser polyfills, which accounts for part of the `-53.5%` SLOC reduction alongside Verin's more compact syntax (`|`, `match`, `state`, `frame`).
+- **Parity & provenance:** Every port is parity-tested against upstream behavior and edge cases. On the [224-Port Corpus](/corpus) page, 173 libraries include the vendored upstream source files side by side with the `.verin` port, and 51 show the extracted reference benchmark harness alongside a direct link to the upstream repository so anyone can inspect line by line what is and is not included.
 - **Both targets reported fairly:** We show both **WASM (`i64`) vs OG** and **LLVM Native vs OG** on every row so neither target's tradeoffs are hidden.
 
 ---
 
-### How can I reproduce the 208-library benchmarks and test suite myself?
+### How can I reproduce the 224-library benchmarks and test suite myself?
 
 Every port, benchmark runner, and database row lives directly in the repository:
 
@@ -75,7 +78,7 @@ Every port, benchmark runner, and database row lives directly in the repository:
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 136-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, verify, website)
+# Run the full 193-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, verify, plugins, website)
 npm test
 
 # Inspect any individual port & verify its compiled .wasm binary
@@ -92,12 +95,14 @@ Note that standalone LLVM Native benchmarks require `clang` / LLVM on your machi
 
 ### Why is Verin WASM slower than V8 on many benchmarks while LLVM Native is faster?
 
-Across all 208 libraries in `corpus/benchmarks.sqlite`:
+Across all 224 libraries in `corpus/benchmarks.sqlite`:
 
-- **Verin WASM (`i64` Fast):** Faster than upstream on **12 / 208** libraries (up to **2.96x** on `css-specificity`), with a median of **0.19x** vs upstream. Repeatedly invoking a sandboxed `.wasm` module from Node.js pays JS-to-WASM value marshaling overhead on every call plus deterministic fuel metering inside the sandbox.
-- **Verin LLVM Native (Full-LTO):** Faster than upstream on **147 / 208** libraries, with a median of **1.53x** (geometric mean **1.58x**, range **0.05x to 49.71x**). Native binaries run straight on the CPU with no JS bridge and no garbage-collector pauses.
+- **Verin WASM (`i64` Fast):** Faster than upstream on **15 / 224** libraries (up to **5.42x** on `py-shlex-split`), with a median of **0.20x** vs upstream. Repeatedly invoking a sandboxed `.wasm` module from Node.js pays JS-to-WASM value marshaling overhead on every call plus deterministic fuel metering inside the sandbox.
+- **Verin LLVM Native (Full-LTO):** Faster than upstream on **188 / 224 (83.9%)** libraries, with a median of **2.41x** (geometric mean **2.44x**, range **0.06x to 69.74x**), including wins across all 6 upstream languages (Python, TypeScript, JavaScript, Go, Rust, and C). Native binaries run straight on the CPU with no JS bridge and no garbage-collector pauses.
 
-The two targets serve different jobs: use **`.wasm`** (avg **7.7 KB**, zero C toolchain) when you want portable sandboxing in browsers, edge hosts, or AI-agent runners; use **LLVM Native** (avg **47.4 KB**) when you want standalone executables, C/Python/Go/Rust FFI libraries, or high-throughput server workloads.
+**Why these speed numbers matter (not bare-metal benchmarking):** Verin is not racing bare upstream libraries with all safety checks turned off. Every Verin build enforces deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable snapshot and `transact`/`unwind` rollback semantics, and model-checkable statecharts, all while averaging `-53.5%` fewer lines of code.
+
+The two targets serve different jobs: use **`.wasm`** (avg **8.3 KB**, zero C toolchain) when you want portable sandboxing in browsers, edge hosts, or AI-agent runners; use **LLVM Native** (avg **65.3 KB**) when you want standalone executables, C/Python/Go/Rust FFI libraries, or high-throughput server workloads.
 
 ---
 
@@ -206,7 +211,7 @@ Yes. Verin is built to embed into existing systems rather than replace them. `ve
 
 Traditional new languages carry heavy training overhead because every developer has to author large volumes of idiomatic code from scratch. Verin is designed around a different split: **AI agents author most `.verin` code using the `<1,500`-token `verin skill` primer, while human engineers review, govern, and verify it.**
 
-To keep human review fast even for engineers who have never written Verin before, every module stays compact (over 50% fewer lines across our 208-library corpus), auto-generates Mermaid statechart diagrams and RFC-style wire diagrams (`verin doc`), and embeds a plain-English capability manifest right inside the compiled `.wasm` binary.
+To keep human review fast even for engineers who have never written Verin before, every module stays compact (over 53% fewer lines across our 224-library corpus), auto-generates Mermaid statechart diagrams and RFC-style wire diagrams (`verin doc`), and embeds a plain-English capability manifest right inside the compiled `.wasm` binary.
 
 ---
 
@@ -229,8 +234,8 @@ To keep human review fast even for engineers who have never written Verin before
 ### What is Verin's maturity today? Is it ready for production?
 
 Verin is **pre-1.0** and actively evolving, so you should evaluate it accordingly (ideal for internal tooling, sandboxed agent pipelines, protocol prototypes, and isolated workflows before committing mission-critical core systems). Today it ships with:
-- **141/141 passing tests** (verified in GitHub Actions CI with Clang/LLVM and Z3 SMT-LIB2 solver checks) covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, FFI bindgen, MCP Code-Mode Sandbox, verification, and inline WASM SIMD.
-- **Instant install via npm:** `npm i -g verin-lang` (or `npx verin-lang`) on Node 22+ with zero third-party runtime dependencies.
-- **208 parity-tested open-source library ports** with side-by-side source and 3-way benchmarks on the [208-Port Corpus](/corpus) page.
+- **193/193 passing tests** (verified in GitHub Actions CI with Clang/LLVM and Z3 SMT-LIB2 solver checks) covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, FFI bindgen, MCP Code-Mode Sandbox, Pi / Claude Code / Grok Build plugins, verification, and inline WASM SIMD.
+- **Instant install via npm:** `npm i -g verin-lang` (or `npx verin-lang`) on Node 22+ with zero third-party runtime dependencies, plus native extensions for Pi (`pi install npm:verin-lang`) and Claude Code / Grok Build.
+- **224 parity-tested open-source library ports** across 6 languages with side-by-side source and 3-way benchmarks on the [224-Port Corpus](/corpus) page.
 - **Live dogfooding:** This website (`verin-lang.org`) is served in production by a verified Verin HTTP/2 + HTTP/1.1 WebAssembly server ([website/server.verin](https://github.com/visionik/verin/blob/main/website/server.verin) + [website/lib/http2.verin](https://github.com/visionik/verin/blob/main/website/lib/http2.verin)) running under `caps(fs: "ro")`, with live telemetry at [/stats](/stats).
 - **Zero-install evaluation:** Try compiling, stepping, crashing/restoring, and verifying directly in your browser in the [Interactive Playground](/playground).

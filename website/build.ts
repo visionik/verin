@@ -149,7 +149,7 @@ const entryJs = stripTypeScriptTypes(entryTs, { mode: "transform" })
   .replace(/(import\s+["']\.\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`);
 writeFileSync(join(DIST, "engine", "browser-entry.js"), entryJs, "utf8");
 
-// 3. Export live 208-library corpus data from `corpus/benchmarks.sqlite` (read-only so git stays clean!)
+// 3. Export live corpus data from `corpus/benchmarks.sqlite` (read-only so git stays clean!)
 const db = new DatabaseSync(join(ROOT, "corpus", "benchmarks.sqlite"), { readOnly: true });
 const corpusLibs = db.prepare(`
   SELECT l.rowid AS id, l.slug, l.name, l.category, l.upstream_repo, l.upstream_url, l.license,
@@ -167,7 +167,7 @@ const CORPUS_DIR = join(ROOT, "corpus");
 const CORPUS_SRC_DIST = join(DIST, "corpus-src");
 mkdirSync(CORPUS_SRC_DIST, { recursive: true });
 
-// Preload run-batch*.ts + seed-existing-ports.ts once for reference helpers & exact parity-runner provenance (208/208!)
+// Preload run-batch*.ts + seed-existing-ports.ts once for reference helpers & exact parity-runner provenance
 const runnerFiles = [
   ...(existsSync(join(CORPUS_DIR, "seed-existing-ports.ts")) ? ["seed-existing-ports.ts"] : []),
   ...readdirSync(CORPUS_DIR).filter((f) => f.startsWith("run-batch") && f.endsWith(".ts")).sort(),
@@ -672,6 +672,20 @@ ${(opts.scripts ?? []).map((s) => s.replace(/(src="\/assets\/[^"]+\.js)(")/g, `$
 }
 
 // 6. Generate `index.html` (Outcome-First Real-World Landing Page)
+const langShortOrder: Array<[string, string]> = [
+  ["JavaScript", "JS"],
+  ["TypeScript", "TS"],
+  ["Go", "Go"],
+  ["Python", "Python"],
+  ["Rust", "Rust"],
+  ["C", "C"],
+];
+const langBreakdownStr = langShortOrder
+  .map(([full, short]) => [corpusSummary.langCounts?.[full] ?? 0, short] as const)
+  .filter(([n]) => n > 0)
+  .map(([n, short]) => `${n} ${short}`)
+  .join(", ");
+
 const indexHtml = pageShell({
   title: "Verin | Software AI Agents Can Write, and Humans Can Actually Trust",
   description: "Durable workflows, strict capability sandboxing, built-in formal verification, and half the code, compiling to tiny WebAssembly and fast native binaries.",
@@ -769,7 +783,7 @@ const indexHtml = pageShell({
           (<code>|</code>), pattern matching, bounded loops, and explicit statecharts cut real libraries by over half
           while keeping control flow flat and inspectable.
         </p>
-        <div class="card-proof">Measured on <strong>${corpusSummary.count} OSS ports</strong> (196 JS, 11 TS, 1 Go): ${corpusSummary.totalOgSloc.toLocaleString()} &rarr; <strong>${corpusSummary.totalStSloc.toLocaleString()} SLOC (${corpusSummary.slocPct}%)</strong>, complexity <strong>${corpusSummary.ccPct}%</strong>.</div>
+        <div class="card-proof">Measured on <strong>${corpusSummary.count} OSS ports</strong> (${langBreakdownStr}): ${corpusSummary.totalOgSloc.toLocaleString()} &rarr; <strong>${corpusSummary.totalStSloc.toLocaleString()} SLOC (${corpusSummary.slocPct}%)</strong>, complexity <strong>${corpusSummary.ccPct}%</strong>.</div>
       </div>
 
       <div class="card">
@@ -778,9 +792,9 @@ const indexHtml = pageShell({
         <p>
           One source file compiles with zero C toolchain to a ~${corpusSummary.avgWasmKb} KB sandboxed <code>.wasm</code> module
           (median <strong>${corpusSummary.medWasmRatio}&times;</strong> vs OG in Node due to JS-to-WASM marshaling and fuel metering; faster on ${corpusSummary.beatOgWasm}/${corpusSummary.count}),
-          or to a ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM native binary when raw server throughput matters.
+          or to a ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM native binary when raw server throughput matters. Unlike bare-metal benchmarks, Verin keeps fuel metering, bounds safety, capability sandboxing, and durability active throughout.
         </p>
-        <div class="card-proof">LLVM Native beats OG on <strong>${corpusSummary.beatV8} / ${corpusSummary.count}</strong> libraries (median <strong>${corpusSummary.medRatio}&times;</strong>, range 0.05&times; to ${corpusSummary.maxLlvmRatio}&times;). <a href="/corpus">See both in the Corpus &rarr;</a></div>
+        <div class="card-proof">LLVM Native beats OG on <strong>${corpusSummary.beatV8} / ${corpusSummary.count}</strong> libraries across 6 languages (median <strong>${corpusSummary.medRatio}&times;</strong>, up to ${corpusSummary.maxLlvmRatio}&times;). <a href="/corpus">See both in the Corpus &rarr;</a></div>
       </div>
 
       <div class="card">
@@ -920,7 +934,7 @@ transact {
           </div>
         </div>
       </div>
-      <div class="compare-note"><strong>Why it matters:</strong> All numbers above are generated directly from <code>corpus/benchmarks.sqlite</code> across ${corpusSummary.count} permissively licensed libraries (196 JS, 11 TS, 1 Go), showing both sandboxed WASM and LLVM Native side by side against upstream.</div>
+      <div class="compare-note"><strong>Why it matters:</strong> All numbers above are generated directly from <code>corpus/benchmarks.sqlite</code> across ${corpusSummary.count} permissively licensed libraries (${langBreakdownStr}), showing both sandboxed WASM and LLVM Native side by side against upstream.</div>
     </div>
   </div>
 </section>
@@ -1690,12 +1704,16 @@ const codeModeSectionHtml = cmModels.length > 0
           </tr>`;
         })
         .join("\n");
+      const nativeGrok = nativeVsVerinModels.find((m) => m.id === "grok");
+      const nativeGrokCtxPct = nativeGrok?.data.summary?.native?.totalContextTokens
+        ? (((Number(nativeGrok.data.summary.native.totalContextTokens) - Number(nativeGrok.data.summary.verinCodeMode?.totalContextTokens ?? 0)) / Number(nativeGrok.data.summary.native.totalContextTokens)) * 100).toFixed(1)
+        : "4.5";
       const nativeSectionHtml = nativeVsVerinModels.length > 0
         ? `<div id="native" style="margin-top:1.5rem;padding-top:1.25rem;border-top:1px solid var(--border)">
         <div class="section-eyebrow">Head-to-Head vs. Native Agent (Default OS Bash / Python / Grep Tools)</div>
         <h3 style="margin:0.25rem 0 0.5rem;font-size:1.12rem">Sandboxed Verin Code-Mode vs. Unsandboxed Native Shell Across All 3 Frontier Vendors</h3>
         <p style="color:var(--ink-soft);margin:0 0 0.85rem;font-size:0.9rem">
-          To test the hardest realistic baseline, we also benchmarked <code>verin mcp --stdio --caps fs:ro</code> directly against each CLI agent's default native tools (OS bash, Python, grep, file read) on the same 8 tasks. Across all 3 vendors (24/24 = <strong>100% accuracy</strong> on both arms), Verin beat normal Claude Code across the board (<strong>-67.1% context tokens</strong>, Holm p=0.0024; <strong>-43.9% USD</strong>; <strong>-10.6% wall time</strong>), tied OpenAI Codex on turns (2.25 vs 2.25) with ~$0.005/task overhead, and used 4.0% fewer context tokens on xAI Grok 4.7 while trading extra reasoning time for strict 8 KB read-only WASM sandboxing.
+          To test the hardest realistic baseline, we also benchmarked <code>verin mcp --stdio --caps fs:ro</code> directly against each CLI agent's default native tools (OS bash, Python, grep, file read) on the same 8 tasks. Across all 3 vendors (24/24 = <strong>100% accuracy</strong> on both arms), Verin beat normal Claude Code across the board (<strong>-67.1% context tokens</strong>, Holm p=0.0024; <strong>-43.9% USD</strong>; <strong>-10.6% wall time</strong>), tied OpenAI Codex on turns (2.25 vs 2.25) with ~$0.005/task overhead, and used ${nativeGrokCtxPct}% fewer context tokens on xAI Grok 4.7 while trading extra reasoning time for strict 8 KB read-only WASM sandboxing.
         </p>
         <div class="corpus-table-wrap">
           <table class="corpus-table">

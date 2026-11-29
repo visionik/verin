@@ -83,9 +83,9 @@ flowchart LR
   dvar -- "Read-Only Access in Pure Views" --> vw["view queries (Compile-Time Purity Enforced)"]
 ```
 
-To measure this on real code, we ported **208 open-source libraries** (196 JavaScript, 11 TypeScript, 1 Go) into Verin and recorded 3-way timings in `corpus/benchmarks.sqlite`. Each target has an explicit tradeoff:
-- **LLVM Native (Full-LTO):** Faster than the upstream implementation on **147 of 208 libraries** (median **1.53×**, geometric mean **1.58×**, up to **49.71×** on `p-limit`), reaching **43.9M ops/sec** on `hamming-ecc` (4.72× vs V8) and **29.4M ops/sec** on `counting-bloom` (3.17× vs V8).
-- **Sandboxed WASM (`i64` Fast):** Faster than upstream on **12 of 208 libraries** (up to **2.96×** on `css-specificity`), with a median of **0.19×** vs upstream due to JS-to-WASM marshaling and deterministic fuel metering; WASM optimizes for tiny portable sandboxes (avg **7.7 KB**), while LLVM Native targets hot server loops.
+To measure this on real code, we ported **224 open-source libraries** across 6 languages (196 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C) into Verin and recorded 3-way timings in `corpus/benchmarks.sqlite`. Each target has an explicit tradeoff:
+- **LLVM Native (Full-LTO):** Faster than the upstream implementation on **188 of 224 libraries (83.9%)** (median **2.41×**, geometric mean **2.44×**, up to **69.74×** on `p-limit`), including wins against Python, TypeScript, JavaScript, Go, Rust, and C while enforcing fuel metering, bounds safety, capability sandboxing, and durable rollback.
+- **Sandboxed WASM (`i64` Fast):** Faster than upstream on **15 of 224 libraries** (up to **5.42×** on `py-shlex-split`), with a median of **0.20×** vs upstream due to JS-to-WASM marshaling and deterministic fuel metering; WASM optimizes for tiny portable sandboxes (avg **8.3 KB**), while LLVM Native targets hot server loops.
 
 ---
 
@@ -134,7 +134,7 @@ flowchart LR
 
 ## 6. Designed for Agents Writing Code and Humans Auditing It
 
-Because Verin assumes AI agents will write the majority of the code while humans inspect and operate it, its syntax is intentionally compact, regular, and low-ceremony. Operations follow a predictable dot hierarchy (`s.trim.start()`, `s.parse.i64()`, `a.wrap.mul(b)`), data transformations flow left-to-right through `|` pipelines (with `.` referring to the current item in the pipe), and raw text blocks avoid nested escaping headaches. Across the 208-library benchmark corpus (196 JavaScript, 11 TypeScript, and 1 Go), Verin ports total **17,206 SLOC vs 38,032 upstream SLOC (-54.8%)** and **6,240 vs 8,473 cyclomatic complexity (-26.4%)**, while adding explicit bounds and invariants.
+Because Verin assumes AI agents will write the majority of the code while humans inspect and operate it, its syntax is intentionally compact, regular, and low-ceremony. Operations follow a predictable dot hierarchy (`s.trim.start()`, `s.parse.i64()`, `a.wrap.mul(b)`), data transformations flow left-to-right through `|` pipelines (with `.` referring to the current item in the pipe), and raw text blocks avoid nested escaping headaches. Across the 224-library benchmark corpus (196 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, and 4 C), Verin ports total **17,974 SLOC vs 38,648 upstream SLOC (-53.5%)** and **6,562 vs 8,729 cyclomatic complexity (-24.8%)**, while adding explicit bounds and invariants.
 
 Everything ships in one lightweight, zero-dependency toolchain: compiler, deterministic code formatter (`verin fmt`), documentation generator with automatic statechart and packet diagrams (`verin doc`), inline virtual-clock testing, a randomized simulation fuzzer (`verin sim`), and a compact `<1,500`-token language primer (`verin skill`) built specifically so AI agents can learn the language accurately in a single prompt.
 
