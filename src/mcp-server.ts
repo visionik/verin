@@ -30,6 +30,97 @@ export interface McpServerOptions {
   host?: string;
   /** TCP port for HTTP mode (default: 3100, 0 = ephemeral). */
   port?: number;
+  /** Sustained per-IP requests/sec token-bucket refill rate (default: 30; 0/Infinity disables). */
+  rateLimitRps?: number;
+  /** Per-IP token-bucket burst capacity (default: 60). */
+  rateLimitBurst?: number;
+  /** Maximum distinct client IPs tracked in the rate-limiter table (default: 4096). */
+  maxTrackedIps?: number;
+  /** Trust leftmost X-Forwarded-For IP behind a reverse proxy (default: false). */
+  trustProxy?: boolean;
+  /** Maximum concurrent in-flight POST /mcp requests (default: 16). */
+  maxConcurrent?: number;
+  /** Maximum HTTP request body size in bytes (default: 262_144 = 256 KB). */
+  maxBodyBytes?: number;
+  /** Maximum `.verin` source length in bytes (default: 65_536 = 64 KB). */
+  maxSourceBytes?: number;
+  /** Maximum tool output text size in bytes (default: 262_144 = 256 KB). */
+  maxOutputBytes?: number;
+  /** Maximum JSON-RPC batch array length (default: 16). */
+  maxBatchSize?: number;
+  /** Maximum events allowed in a single `verin_run` call (default: 64). */
+  maxEvents?: number;
+  /** Slowloris protection: max time to read HTTP request body in ms (default: 5_000). */
+  bodyTimeoutMs?: number;
+  /** Wall-clock budget in ms for multi-event / batch execution (default: 5_000). */
+  maxWallTimeMs?: number;
+}
+
+export interface McpGuardStats {
+  activeRequests: number;
+  totalRequests: number;
+  rejectedRateLimit: number;
+  rejectedConcurrency: number;
+  rejectedPayload: number;
+  rejectedBatch: number;
+  rejectedTimeout: number;
+}
+
+const DEFAULT_MAX_BODY_BYTES = 262_144;
+const DEFAULT_MAX_SOURCE_BYTES = 65_536;
+const DEFAULT_MAX_OUTPUT_BYTES = 262_144;
+const DEFAULT_MAX_BATCH_SIZE = 16;
+const DEFAULT_MAX_EVENTS = 64;
+const DEFAULT_RATE_LIMIT_RPS = 30;
+const DEFAULT_RATE_LIMIT_BURST = 60;
+const DEFAULT_MAX_TRACKED_IPS = 4096;
+const DEFAULT_MAX_CONCURRENT = 16;
+const DEFAULT_BODY_TIMEOUT_MS = 5_000;
+const DEFAULT_MAX_WALL_TIME_MS = 5_000;
+
+/**
+ * Bounded-memory O(1) per-IP token-bucket rate limiter (zero external dependencies).
+ * Evicts the oldest entry when distinct IPs exceed `maxTrackedIps` so IP spoofing cannot OOM the server.
+ */
+class IpTokenBucket {
+  private buckets = new Map<string, { tokens: number; lastMs: number }>();
+  private readonly rps: number;
+  private readonly burst: number;
+  private readonly maxIps: number;
+
+  constructor(rps: number, burst: number, maxIps: number) {
+    this.rps = rps;
+    this.burst = Math.max(1, burst);
+    this.maxIps = Math.max(16, maxIps);
+  }
+
+  consume(ip: string, cost = 1, nowMs = Date.now()): { allowed: boolean; retryAfterSec: number } {
+    if (!Number.isFinite(this.rps) || this.rps <= 0) {
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    let entry = this.buckets.get(ip);
+    if (!entry) {
+      if (this.buckets.size >= this.maxIps) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey !== undefined) this.buckets.delete(oldestKey);
+      }
+      entry = { tokens: this.burst, lastMs: nowMs };
+      this.buckets.set(ip, entry);
+    } else {
+      const elapsedSec = Math.max(0, (nowMs - entry.lastMs) / 1000);
+      entry.tokens = Math.min(this.burst, entry.tokens + elapsedSec * this.rps);
+      entry.lastMs = nowMs;
+      // Refresh insertion order for approximate LRU eviction
+      this.buckets.delete(ip);
+      this.buckets.set(ip, entry);
+    }
+    if (entry.tokens >= cost) {
+      entry.tokens -= cost;
+      return { allowed: true, retryAfterSec: 0 };
+    }
+    const deficit = cost - entry.tokens;
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil(deficit / this.rps)) };
+  }
 }
 
 export interface JsonRpcRequest {
@@ -142,12 +233,29 @@ const TOOL_DEFINITIONS = [
   },
 ];
 
-function toolResult(payload: unknown, isError = false) {
+function toolResult(payload: unknown, isError = false, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
+  let text = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
+  if (Number.isFinite(maxOutputBytes) && maxOutputBytes > 0 && Buffer.byteLength(text, "utf8") > maxOutputBytes) {
+    const previewBudget = Math.max(0, Math.min(512, maxOutputBytes - 200));
+    const preview = text.slice(0, previewBudget);
+    text = JSON.stringify(
+      {
+        ok: false,
+        error: `Output size (${Buffer.byteLength(text, "utf8")} bytes) exceeded maxOutputBytes (${maxOutputBytes})`,
+        outputTruncated: true,
+        maxOutputBytes,
+        preview,
+      },
+      null,
+      2,
+    );
+    isError = true;
+  }
   return {
     content: [
       {
         type: "text",
-        text: typeof payload === "string" ? payload : JSON.stringify(payload, null, 2),
+        text,
       },
     ],
     isError,
@@ -173,7 +281,31 @@ export function handleMcpJsonRpc(
   const id = req.id ?? null;
   const rootDir = resolve(opts.root ?? process.cwd());
   const maxFuel = opts.fuelLimit ?? 100_000;
+  const maxSourceBytes = opts.maxSourceBytes ?? DEFAULT_MAX_SOURCE_BYTES;
+  const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const maxEvents = opts.maxEvents ?? DEFAULT_MAX_EVENTS;
+  const maxWallTimeMs = opts.maxWallTimeMs ?? DEFAULT_MAX_WALL_TIME_MS;
   const { allowCaps, fsReadOnly } = parseCapsPolicy(opts.caps ?? ["fs:ro", "pty"]);
+  const startedAt = Date.now();
+
+  const checkSourceSize = (source: string): JsonRpcResponse | null => {
+    const byteLen = Buffer.byteLength(source, "utf8");
+    if (Number.isFinite(maxSourceBytes) && maxSourceBytes > 0 && byteLen > maxSourceBytes) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: toolResult(
+          {
+            ok: false,
+            error: `Source size (${byteLen} bytes) exceeded maxSourceBytes (${maxSourceBytes})`,
+          },
+          true,
+          maxOutputBytes,
+        ),
+      };
+    }
+    return null;
+  };
 
   // JSON-RPC notifications (no id) get no response body
   if (req.method === "notifications/initialized" || req.method === "notifications/cancelled") {
@@ -208,11 +340,13 @@ export function handleMcpJsonRpc(
 
     try {
       if (name === "verin_skill") {
-        return { jsonrpc: "2.0", id, result: toolResult(getAgentPrimer()) };
+        return { jsonrpc: "2.0", id, result: toolResult(getAgentPrimer(), false, maxOutputBytes) };
       }
 
       if (name === "verin_check") {
         const source = String(args.source ?? "");
+        const tooBig = checkSourceSize(source);
+        if (tooBig) return tooBig;
         const ast = resolveProgramImports(parse(source), { baseDir: rootDir });
         const checked = check(ast);
         const errors = checked.diagnostics.filter((d) => d.severity === "error");
@@ -223,14 +357,16 @@ export function handleMcpJsonRpc(
         if (args.format && errors.length === 0) {
           out.formatted = formatVerin(source);
         }
-        return { jsonrpc: "2.0", id, result: toolResult(out, errors.length > 0) };
+        return { jsonrpc: "2.0", id, result: toolResult(out, errors.length > 0, maxOutputBytes) };
       }
 
       if (name === "verin_verify") {
         const source = String(args.source ?? "");
+        const tooBig = checkSourceSize(source);
+        if (tooBig) return tooBig;
         const comp = compileSourceForMcp(source, rootDir);
         if (!comp.ok) {
-          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, diagnostics: comp.diagnostics }, true) };
+          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, diagnostics: comp.diagnostics }, true, maxOutputBytes) };
         }
         const proof = verifyWasm(comp.wasm, {
           maxStates: typeof args.maxStates === "number" ? Math.min(args.maxStates, 10_000) : 2000,
@@ -244,15 +380,32 @@ export function handleMcpJsonRpc(
         if (args.exportFormat === "lean") out.formal = emitLean4(comp.checked);
         else if (args.exportFormat === "tla") out.formal = emitTlaPlus(comp.checked);
         else if (args.exportFormat === "smt") out.formal = emitSmtLib(comp.checked);
-        return { jsonrpc: "2.0", id, result: toolResult(out, !proof.ok) };
+        return { jsonrpc: "2.0", id, result: toolResult(out, !proof.ok, maxOutputBytes) };
       }
 
       if (name === "verin_run") {
         const source = String(args.source ?? "");
+        const tooBig = checkSourceSize(source);
+        if (tooBig) return tooBig;
+        const events = Array.isArray(args.events) ? args.events : [];
+        if (Number.isFinite(maxEvents) && maxEvents >= 0 && events.length > maxEvents) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: toolResult(
+              {
+                ok: false,
+                error: `Too many events (${events.length}) in verin_run call (maxEvents: ${maxEvents})`,
+              },
+              true,
+              maxOutputBytes,
+            ),
+          };
+        }
         // Enforce server-level capability policy strictly before execution
         const comp = compileSourceForMcp(source, rootDir);
         if (!comp.ok) {
-          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, diagnostics: comp.diagnostics }, true) };
+          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, diagnostics: comp.diagnostics }, true, maxOutputBytes) };
         }
         const denied = comp.manifest.capabilities.filter((c) => !allowCaps.includes(c));
         if (denied.length > 0) {
@@ -267,11 +420,12 @@ export function handleMcpJsonRpc(
                 allowedCapabilities: allowCaps,
               },
               true,
+              maxOutputBytes,
             ),
           };
         }
 
-        // Enforce monotonic fuel ceiling (caller may tighten, never widen!)
+        // Enforce monotonic fuel ceiling across init + ALL events (caller may tighten, never widen!)
         const reqFuel = typeof args.fuelLimit === "number" && args.fuelLimit > 0 ? args.fuelLimit : maxFuel;
         const fuelLimit = Math.min(reqFuel, maxFuel);
 
@@ -287,17 +441,48 @@ export function handleMcpJsonRpc(
           ? stepMachine(comp.wasm, args.snapshot as Snapshot, { name: "__noop__" }, hostOpts)
           : initMachine(comp.wasm, (args.inputs ?? {}) as Record<string, unknown>, hostOpts);
 
-        const events = Array.isArray(args.events) ? args.events : [];
         let totalFuel = res.fuelUsed;
         const logs: string[] = res.ptyOutput ? [res.ptyOutput] : [];
 
         for (const ev of events) {
           if (res.done) break;
+          if (Number.isFinite(maxWallTimeMs) && maxWallTimeMs > 0 && Date.now() - startedAt > maxWallTimeMs) {
+            return {
+              jsonrpc: "2.0",
+              id,
+              result: toolResult(
+                {
+                  ok: false,
+                  error: `Execution exceeded maxWallTimeMs (${maxWallTimeMs}ms)`,
+                  fuelUsed: totalFuel,
+                },
+                true,
+                maxOutputBytes,
+              ),
+            };
+          }
+          const remainingFuel = Math.max(0, fuelLimit - totalFuel);
+          if (remainingFuel <= 0) {
+            return {
+              jsonrpc: "2.0",
+              id,
+              result: toolResult(
+                {
+                  ok: false,
+                  error: `Total fuel budget exhausted across events (${totalFuel}/${fuelLimit})`,
+                  fuelUsed: totalFuel,
+                  fuelLimit,
+                },
+                true,
+                maxOutputBytes,
+              ),
+            };
+          }
           res = stepMachine(
             comp.wasm,
             res.snapshot,
             { name: String(ev.name), args: Array.isArray(ev.args) ? ev.args : [] },
-            hostOpts,
+            { ...hostOpts, fuelLimit: remainingFuel },
           );
           totalFuel += res.fuelUsed;
           if (res.ptyOutput) logs.push(res.ptyOutput);
@@ -306,18 +491,22 @@ export function handleMcpJsonRpc(
         return {
           jsonrpc: "2.0",
           id,
-          result: toolResult({
-            ok: res.ok,
-            done: res.done,
-            state: res.snapshot.state,
-            output: res.output,
-            ptyOutput: logs.join(""),
-            fuelUsed: totalFuel,
-            wasmBytes: comp.wasm.byteLength,
-            capabilities: comp.manifest.capabilities,
-            snapshot: res.snapshot,
-            refused: res.refused ?? null,
-          }),
+          result: toolResult(
+            {
+              ok: res.ok,
+              done: res.done,
+              state: res.snapshot.state,
+              output: res.output,
+              ptyOutput: logs.join(""),
+              fuelUsed: totalFuel,
+              wasmBytes: comp.wasm.byteLength,
+              capabilities: comp.manifest.capabilities,
+              snapshot: res.snapshot,
+              refused: res.refused ?? null,
+            },
+            false,
+            maxOutputBytes,
+          ),
         };
       }
 
@@ -330,7 +519,7 @@ export function handleMcpJsonRpc(
       return {
         jsonrpc: "2.0",
         id,
-        result: toolResult({ ok: false, error: err?.message ?? String(err) }, true),
+        result: toolResult({ ok: false, error: err?.message ?? String(err) }, true, maxOutputBytes),
       };
     }
   }
@@ -343,16 +532,66 @@ export function handleMcpJsonRpc(
 }
 
 /**
- * Start a Streamable HTTP MCP server (`POST /mcp` JSON-RPC 2.0 + `GET /health`).
+ * Start a Streamable HTTP MCP server (`POST /mcp` JSON-RPC 2.0 + `GET /health`)
+ * with built-in DDoS / abuse protection (per-IP token bucket, concurrency cap,
+ * request/output byte caps, batch amplification guard, and Slowloris timeouts).
  */
 export async function startMcpHttpServer(opts: McpServerOptions = {}): Promise<{
   host: string;
   port: number;
   url: string;
+  stats: () => McpGuardStats;
   close: () => Promise<void>;
 }> {
   const host = opts.host ?? "127.0.0.1";
   const requestedPort = opts.port ?? 3100;
+  const rateLimitRps = opts.rateLimitRps ?? DEFAULT_RATE_LIMIT_RPS;
+  const rateLimitBurst = opts.rateLimitBurst ?? DEFAULT_RATE_LIMIT_BURST;
+  const maxTrackedIps = opts.maxTrackedIps ?? DEFAULT_MAX_TRACKED_IPS;
+  const trustProxy = opts.trustProxy ?? false;
+  const maxConcurrent = opts.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
+  const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const maxBatchSize = opts.maxBatchSize ?? DEFAULT_MAX_BATCH_SIZE;
+  const maxEvents = opts.maxEvents ?? DEFAULT_MAX_EVENTS;
+  const bodyTimeoutMs = opts.bodyTimeoutMs ?? DEFAULT_BODY_TIMEOUT_MS;
+  const maxWallTimeMs = opts.maxWallTimeMs ?? DEFAULT_MAX_WALL_TIME_MS;
+
+  const limiter = new IpTokenBucket(rateLimitRps, rateLimitBurst, maxTrackedIps);
+  const guardStats: McpGuardStats = {
+    activeRequests: 0,
+    totalRequests: 0,
+    rejectedRateLimit: 0,
+    rejectedConcurrency: 0,
+    rejectedPayload: 0,
+    rejectedBatch: 0,
+    rejectedTimeout: 0,
+  };
+
+  const clientIpOf = (req: IncomingMessage): string => {
+    if (trustProxy) {
+      const xff = req.headers["x-forwarded-for"];
+      const raw = Array.isArray(xff) ? xff[0] : xff;
+      if (raw) {
+        const first = raw.split(",")[0]?.trim();
+        if (first) return first;
+      }
+    }
+    return req.socket?.remoteAddress ?? "unknown";
+  };
+
+  const sendJsonError = (
+    res: ServerResponse,
+    status: number,
+    code: number,
+    message: string,
+    extraHeaders?: Record<string, string>,
+  ) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", ...extraHeaders });
+    res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } }));
+  };
+
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const urlPath = (req.url ?? "/").split("?")[0];
 
@@ -375,32 +614,139 @@ export async function startMcpHttpServer(opts: McpServerOptions = {}): Promise<{
           transport: "streamable-http",
           caps: opts.caps ?? ["fs:ro", "pty"],
           fuelLimit: opts.fuelLimit ?? 100_000,
+          limits: {
+            rateLimitRps,
+            rateLimitBurst,
+            maxConcurrent,
+            maxBodyBytes,
+            maxOutputBytes,
+            maxBatchSize,
+            maxEvents,
+            bodyTimeoutMs,
+            maxWallTimeMs,
+          },
+          stats: { ...guardStats },
         }),
       );
       return;
     }
 
     if (req.method === "POST" && (urlPath === "/mcp" || urlPath === "/")) {
+      guardStats.totalRequests++;
+      const ip = clientIpOf(req);
+
+      // Guard 1: Per-IP token-bucket rate limiter
+      const rl = limiter.consume(ip, 1);
+      if (!rl.allowed) {
+        guardStats.rejectedRateLimit++;
+        sendJsonError(res, 429, -32029, "Rate limit exceeded", { "Retry-After": String(rl.retryAfterSec) });
+        return;
+      }
+
+      // Guard 2: In-flight concurrency cap
+      if (Number.isFinite(maxConcurrent) && maxConcurrent > 0 && guardStats.activeRequests >= maxConcurrent) {
+        guardStats.rejectedConcurrency++;
+        sendJsonError(res, 503, -32053, "Server busy: max concurrent requests reached", { "Retry-After": "1" });
+        return;
+      }
+
+      // Guard 3: Content-Length pre-check before buffering any chunks
+      const clHeader = req.headers["content-length"];
+      const declaredLen = clHeader !== undefined ? Number(Array.isArray(clHeader) ? clHeader[0] : clHeader) : NaN;
+      if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
+        guardStats.rejectedPayload++;
+        sendJsonError(res, 413, -32600, `Payload too large (maxBodyBytes: ${maxBodyBytes})`);
+        req.resume();
+        return;
+      }
+
+      guardStats.activeRequests++;
+      let released = false;
+      let aborted = false;
+      let bodyTimer: ReturnType<typeof setTimeout> | null = null;
+      const release = () => {
+        if (bodyTimer) {
+          clearTimeout(bodyTimer);
+          bodyTimer = null;
+        }
+        if (!released) {
+          released = true;
+          guardStats.activeRequests = Math.max(0, guardStats.activeRequests - 1);
+        }
+      };
+      res.once("close", release);
+      req.once("error", release);
+
+      // Guard 4: Slowloris request body read timeout
+      if (Number.isFinite(bodyTimeoutMs) && bodyTimeoutMs > 0) {
+        bodyTimer = setTimeout(() => {
+          if (aborted || res.writableEnded) return;
+          aborted = true;
+          guardStats.rejectedTimeout++;
+          sendJsonError(res, 408, -32008, `Request body timeout (${bodyTimeoutMs}ms)`);
+          release();
+          req.destroy();
+        }, bodyTimeoutMs);
+        bodyTimer.unref?.();
+      }
+
       const chunks: Buffer[] = [];
       let totalBytes = 0;
       req.on("data", (chunk: Buffer) => {
+        if (aborted) return;
         totalBytes += chunk.length;
-        if (totalBytes > 2_000_000) {
-          res.writeHead(413, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Payload too large" } }));
+        if (totalBytes > maxBodyBytes) {
+          aborted = true;
+          guardStats.rejectedPayload++;
+          sendJsonError(res, 413, -32600, `Payload too large (maxBodyBytes: ${maxBodyBytes})`);
+          release();
           req.destroy();
           return;
         }
         chunks.push(chunk);
       });
       req.on("end", () => {
+        if (aborted) return;
+        if (bodyTimer) {
+          clearTimeout(bodyTimer);
+          bodyTimer = null;
+        }
         try {
           const raw = Buffer.concat(chunks).toString("utf8").trim();
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
-            const responses = parsed
-              .map((item) => handleMcpJsonRpc(item, opts))
-              .filter((r): r is JsonRpcResponse => r !== null);
+            // Guard 5: JSON-RPC batch size cap & per-item token accounting (blocks batch amplification)
+            if (parsed.length === 0) {
+              guardStats.rejectedBatch++;
+              sendJsonError(res, 400, -32600, "Invalid Request: empty JSON-RPC batch");
+              return;
+            }
+            if (Number.isFinite(maxBatchSize) && maxBatchSize > 0 && parsed.length > maxBatchSize) {
+              guardStats.rejectedBatch++;
+              sendJsonError(res, 400, -32600, `Batch too large (${parsed.length}, maxBatchSize: ${maxBatchSize})`);
+              return;
+            }
+            if (parsed.length > 1) {
+              const extra = limiter.consume(ip, parsed.length - 1);
+              if (!extra.allowed) {
+                guardStats.rejectedRateLimit++;
+                sendJsonError(res, 429, -32029, "Rate limit exceeded for JSON-RPC batch", {
+                  "Retry-After": String(extra.retryAfterSec),
+                });
+                return;
+              }
+            }
+            const batchStart = Date.now();
+            const responses: JsonRpcResponse[] = [];
+            for (const item of parsed) {
+              if (Number.isFinite(maxWallTimeMs) && maxWallTimeMs > 0 && Date.now() - batchStart > maxWallTimeMs) {
+                guardStats.rejectedTimeout++;
+                sendJsonError(res, 504, -32008, `Batch execution exceeded maxWallTimeMs (${maxWallTimeMs}ms)`);
+                return;
+              }
+              const r = handleMcpJsonRpc(item, opts);
+              if (r !== null) responses.push(r);
+            }
             res.writeHead(responses.length > 0 ? 200 : 202, { "Content-Type": "application/json; charset=utf-8" });
             res.end(responses.length > 0 ? JSON.stringify(responses) : "");
           } else {
@@ -414,14 +760,9 @@ export async function startMcpHttpServer(opts: McpServerOptions = {}): Promise<{
             }
           }
         } catch (err: any) {
-          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
-          res.end(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: null,
-              error: { code: -32700, message: `Parse error: ${err?.message ?? String(err)}` },
-            }),
-          );
+          sendJsonError(res, 400, -32700, `Parse error: ${err?.message ?? String(err)}`);
+        } finally {
+          release();
         }
       });
       return;
@@ -430,6 +771,10 @@ export async function startMcpHttpServer(opts: McpServerOptions = {}): Promise<{
     res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ error: "Not found. POST JSON-RPC 2.0 requests to /mcp." }));
   });
+
+  server.headersTimeout = Math.max(bodyTimeoutMs, 5_000);
+  server.requestTimeout = Math.max(bodyTimeoutMs + maxWallTimeMs + 5_000, 15_000);
+  server.keepAliveTimeout = 5_000;
 
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
@@ -441,7 +786,12 @@ export async function startMcpHttpServer(opts: McpServerOptions = {}): Promise<{
     host,
     port: actualPort,
     url: `http://${host}:${actualPort}/mcp`,
-    close: () => new Promise<void>((resClose, rejClose) => server.close((err) => (err ? rejClose(err) : resClose()))),
+    stats: () => ({ ...guardStats }),
+    close: () =>
+      new Promise<void>((resClose, rejClose) => {
+        (server as any).closeIdleConnections?.();
+        server.close((err) => (err ? rejClose(err) : resClose()));
+      }),
   };
 }
 

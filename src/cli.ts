@@ -62,7 +62,7 @@ function usage(): never {
       "  verin sim <file.verin> [--seed 42] [--steps 500]",
       "  verin flow <file.verin> [--send node:event[:arg1,arg2]]",
       "  verin playground [--port 4173] [--host 127.0.0.1]",
-      "  verin mcp [--http|--stdio] [--port 3100] [--host 127.0.0.1] [--root dir] [--caps fs:ro,pty] [--fuel 100000]",
+      "  verin mcp [--http|--stdio] [--port 3100] [--host 127.0.0.1] [--root dir] [--caps fs:ro,pty] [--fuel 100000] [--rate-limit 30] [--burst 60] [--max-concurrent 16] [--max-body-bytes 262144] [--max-output-bytes 262144] [--max-batch 16] [--timeout-ms 5000]",
       "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
@@ -96,6 +96,13 @@ if (cmd === "lsp") {
   let root = process.cwd();
   let caps = ["fs:ro", "pty"];
   let fuelLimit = 100_000;
+  let rateLimitRps: number | undefined;
+  let rateLimitBurst: number | undefined;
+  let maxConcurrent: number | undefined;
+  let maxBodyBytes: number | undefined;
+  let maxOutputBytes: number | undefined;
+  let maxBatchSize: number | undefined;
+  let maxWallTimeMs: number | undefined;
   for (let i = 1; i < args.length; i++) {
     if (args[i] === "--stdio") useStdio = true;
     else if (args[i] === "--http") useStdio = false;
@@ -104,11 +111,30 @@ if (cmd === "lsp") {
     else if (args[i] === "--root" && args[i + 1]) root = resolve(args[++i]);
     else if (args[i] === "--caps" && args[i + 1]) caps = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
     else if (args[i] === "--fuel" && args[i + 1]) fuelLimit = Number(args[++i]);
+    else if (args[i] === "--rate-limit" && args[i + 1]) rateLimitRps = Number(args[++i]);
+    else if (args[i] === "--burst" && args[i + 1]) rateLimitBurst = Number(args[++i]);
+    else if (args[i] === "--max-concurrent" && args[i + 1]) maxConcurrent = Number(args[++i]);
+    else if (args[i] === "--max-body-bytes" && args[i + 1]) maxBodyBytes = Number(args[++i]);
+    else if (args[i] === "--max-output-bytes" && args[i + 1]) maxOutputBytes = Number(args[++i]);
+    else if (args[i] === "--max-batch" && args[i + 1]) maxBatchSize = Number(args[++i]);
+    else if (args[i] === "--timeout-ms" && args[i + 1]) maxWallTimeMs = Number(args[++i]);
   }
+  const mcpOpts = {
+    root,
+    caps,
+    fuelLimit,
+    ...(rateLimitRps !== undefined ? { rateLimitRps } : {}),
+    ...(rateLimitBurst !== undefined ? { rateLimitBurst } : {}),
+    ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
+    ...(maxBodyBytes !== undefined ? { maxBodyBytes } : {}),
+    ...(maxOutputBytes !== undefined ? { maxOutputBytes } : {}),
+    ...(maxBatchSize !== undefined ? { maxBatchSize } : {}),
+    ...(maxWallTimeMs !== undefined ? { maxWallTimeMs, bodyTimeoutMs: maxWallTimeMs } : {}),
+  };
   if (useStdio) {
-    startMcpStdioServer({ root, caps, fuelLimit });
+    startMcpStdioServer(mcpOpts);
   } else {
-    startMcpHttpServer({ host, port, root, caps, fuelLimit }).then((handle) => {
+    startMcpHttpServer({ host, port, ...mcpOpts }).then((handle) => {
       console.log(`Verin MCP Code-Mode Sandbox listening at ${handle.url} (root=${root}, caps=${caps.join(",")}, fuel=${fuelLimit})`);
       const shutdown = () => {
         handle.close().then(() => process.exit(0));

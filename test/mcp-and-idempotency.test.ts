@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -163,5 +164,181 @@ test("3. `verin mcp --stdio` responds to JSON-RPC 2.0 over stdio", async () => {
     assert.ok(parsed.result.tools.some((t: any) => t.name === "verin_run"));
   } finally {
     child.kill();
+  }
+});
+
+test("4. MCP HTTP DDoS guard blocks rate floods, batch amplification, concurrency floods, oversized payloads, Slowloris, output bombs, and fuel amplification", async () => {
+  const srv = await startMcpHttpServer({
+    host: "127.0.0.1",
+    port: 0,
+    rateLimitRps: 0.1, // practically no refill during test
+    rateLimitBurst: 5,
+    maxConcurrent: 1,
+    maxBodyBytes: 1024,
+    maxSourceBytes: 512,
+    maxOutputBytes: 1024,
+    maxBatchSize: 3,
+    maxEvents: 3,
+    bodyTimeoutMs: 120,
+    fuelLimit: 500,
+  });
+
+  const postRaw = (body: string, headers: Record<string, string> = {}) =>
+    fetch(srv.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body,
+    });
+
+  try {
+    // 1. Oversized Content-Length -> 413 immediately (consumes 1 token: 4 left)
+    const r413 = await postRaw(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", pad: "x".repeat(1200) }));
+    assert.equal(r413.status, 413);
+
+    // 2. Oversized batch (> maxBatchSize=3) -> 400 (consumes 1 token: 3 left)
+    const bigBatch = Array.from({ length: 4 }, (_, i) => ({ jsonrpc: "2.0", id: i + 1, method: "ping" }));
+    const rBatch400 = await postRaw(JSON.stringify(bigBatch));
+    assert.equal(rBatch400.status, 400);
+
+    // 3. Output bomb (`s = s + s` doubling to 64 KB with tiny fuel!) -> bounded <= maxOutputBytes (consumes 1 token: 2 left)
+    const rBomb = await postRaw(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "verin_run",
+          arguments: {
+            source: `s = "aaaaaaaaaaaaaaaa"\nfor i in 0..12 { s = s + s }\nreturn s`,
+          },
+        },
+      }),
+    );
+    assert.equal(rBomb.status, 200);
+    const bombJson = (await rBomb.json()) as any;
+    assert.equal(bombJson.result.isError, true);
+    const bombText: string = bombJson.result.content[0].text;
+    assert.ok(Buffer.byteLength(bombText, "utf8") <= 1024, `expected bounded output <=1024B, got ${bombText.length}`);
+    assert.match(bombText, /outputTruncated/);
+
+    // 4. Multi-event maxEvents cap -> rejected cleanly (consumes 1 token: 1 left)
+    const rEvCap = await postRaw(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "verin_run",
+          arguments: {
+            source: `state s { on tick -> s }`,
+            events: [{ name: "tick" }, { name: "tick" }, { name: "tick" }, { name: "tick" }],
+          },
+        },
+      }),
+    );
+    assert.equal(rEvCap.status, 200);
+    const evCapJson = (await rEvCap.json()) as any;
+    assert.equal(evCapJson.result.isError, true);
+    assert.match(evCapJson.result.content[0].text, /maxEvents/);
+
+    // 5. Batch amplification (size 3 needs 3 tokens, only 1 left!) -> 429 Too Many Requests + Retry-After
+    const rBatch429 = await postRaw(
+      JSON.stringify([
+        { jsonrpc: "2.0", id: 10, method: "ping" },
+        { jsonrpc: "2.0", id: 11, method: "ping" },
+        { jsonrpc: "2.0", id: 12, method: "ping" },
+      ]),
+    );
+    assert.equal(rBatch429.status, 429);
+    assert.ok(Number(rBatch429.headers.get("retry-after")) >= 1);
+
+    // 6. Spoofed X-Forwarded-For does NOT bypass IP rate limit when trustProxy=false -> still 429
+    const rSpoof = await postRaw(JSON.stringify({ jsonrpc: "2.0", id: 13, method: "ping" }), {
+      "X-Forwarded-For": "203.0.113.99",
+    });
+    assert.equal(rSpoof.status, 429);
+
+    // 7. Health endpoint reflects live stats & limits
+    const health = (await fetch(`http://${srv.host}:${srv.port}/health`).then((r) => r.json())) as any;
+    assert.equal(health.ok, true);
+    assert.equal(health.limits.maxBodyBytes, 1024);
+    assert.equal(health.stats.rejectedPayload, 1);
+    assert.equal(health.stats.rejectedBatch, 1);
+    assert.ok(health.stats.rejectedRateLimit >= 2);
+  } finally {
+    await srv.close();
+  }
+
+  // Separate server with higher burst to test Concurrency 503 + Slowloris 408 + Monotonic Multi-Event Fuel
+  const srv2 = await startMcpHttpServer({
+    host: "127.0.0.1",
+    port: 0,
+    rateLimitRps: 1000,
+    rateLimitBurst: 1000,
+    maxConcurrent: 1,
+    bodyTimeoutMs: 120,
+    fuelLimit: 80,
+  });
+  try {
+    // 8. Slowloris trickle socket holds concurrency slot 1 -> concurrent request gets 503, then Slowloris gets 408!
+    const slowlorisPromise = new Promise<string>((resolveSock) => {
+      const sock = createConnection({ host: srv2.host, port: srv2.port }, () => {
+        sock.write(
+          `POST /mcp HTTP/1.1\r\nHost: ${srv2.host}\r\nContent-Type: application/json\r\nContent-Length: 50\r\n\r\n{`,
+        );
+      });
+      let data = "";
+      sock.on("data", (d) => { data += d.toString("utf8"); });
+      sock.on("close", () => resolveSock(data));
+      sock.on("error", () => resolveSock(data));
+    });
+
+    // Give slowloris 25ms to enter active slot, then fire second request -> must hit 503!
+    await new Promise((r) => setTimeout(r, 25));
+    const r503 = await fetch(srv2.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 20, method: "ping" }),
+    });
+    assert.equal(r503.status, 503);
+
+    const slowResp = await slowlorisPromise;
+    assert.match(slowResp, /408 Request Timeout/);
+
+    // 9. Monotonic fuel cap across multiple events (each event burns ~40 fuel; 3 events must hit 80 cap!)
+    const rFuel = await fetch(srv2.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 21,
+        method: "tools/call",
+        params: {
+          name: "verin_run",
+          arguments: {
+            source: `
+var s = 0
+state loop {
+  on work {
+    for i in 0..30 { s = s + 1 }
+  } -> loop
+}
+`,
+            events: [{ name: "work" }, { name: "work" }, { name: "work" }],
+          },
+        },
+      }),
+    });
+    assert.equal(rFuel.status, 200);
+    const fuelJson = (await rFuel.json()) as any;
+    assert.equal(fuelJson.result.isError, true);
+    assert.match(fuelJson.result.content[0].text, /fuel/i);
+
+    const st2 = srv2.stats();
+    assert.equal(st2.rejectedConcurrency, 1);
+    assert.equal(st2.rejectedTimeout, 1);
+    assert.equal(st2.activeRequests, 0);
+  } finally {
+    await srv2.close();
   }
 });
