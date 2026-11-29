@@ -26,6 +26,7 @@ const VERIN_TAG_TBUF = 0xfffe000000000000n;
 
 let cachedRtModule: WebAssembly.Module | null = null;
 const f64Scratch = new Float64Array(1);
+const u32Scratch = new Uint32Array(f64Scratch.buffer);
 const u64Scratch = new BigUint64Array(f64Scratch.buffer);
 const utf8Enc = new TextEncoder();
 const utf8Dec = new TextDecoder();
@@ -389,13 +390,14 @@ export function createWasmRtMachine(
         rtExp.verin_wasm_free_bytes(strBufPtr);
         strBufCap = Math.max(need, strBufCap * 2);
         strBufPtr = rtExp.verin_wasm_alloc_bytes(strBufCap);
+        syncMemViews();
       } else {
         return -1;
       }
     }
     const base = strBufPtr + strCursor;
     const dataPtr = base + 24;
-    const u8 = getU8();
+    const u8 = u8Ref!;
     let byteLen = n;
     let ascii = true;
     if (n <= 256) {
@@ -606,7 +608,11 @@ export function createWasmRtMachine(
     if (typeof val === "number") return boxF64(val);
     if (typeof val === "string") {
       const sPtr = writeStrToScratch(val, false);
-      if (sPtr >= 0) return VERIN_TAG_STR | BigInt(sPtr);
+      if (sPtr >= 0) {
+        u32Scratch[0] = sPtr;
+        u32Scratch[1] = 0xfffa0000;
+        return u64Scratch[0];
+      }
       return boxViewValFallback(val);
     }
     if (val instanceof Uint8Array || Array.isArray(val) || typeof val === "object") {
@@ -635,7 +641,6 @@ export function createWasmRtMachine(
   };
 
   const readVerinStrAt = (sPtr: number): string => {
-    syncMemViews();
     const u32 = u32Ref!;
     const si = sPtr >>> 2;
     const flags = u32[si + 2];
@@ -646,15 +651,12 @@ export function createWasmRtMachine(
       const len = u32[si + 1];
       if (len === 0) { staticStrCache.set(sPtr, ""); return ""; }
       const dataPtr = u32[si + 4];
-      const u8 = u8Ref!;
       let s: string;
-      if ((flags & 1) !== 0 && len <= 24) {
-        s = "";
-        for (let i = 0; i < len; i++) s += String.fromCharCode(u8[dataPtr + i]);
+      if (nodeBufRef) {
+        s = nodeBufRef.toString((flags & 1) !== 0 ? "latin1" : "utf8", dataPtr, dataPtr + len);
       } else {
-        s = nodeBufRef
-          ? nodeBufRef.toString((flags & 1) !== 0 ? "latin1" : "utf8", dataPtr, dataPtr + len)
-          : utf8Dec.decode(u8.subarray(dataPtr, dataPtr + len));
+        const u8 = u8Ref!;
+        s = utf8Dec.decode(u8.subarray(dataPtr, dataPtr + len));
       }
       staticStrCache.set(sPtr, s);
       return s;
@@ -662,17 +664,12 @@ export function createWasmRtMachine(
     const len = u32[si + 1];
     if (len === 0) return "";
     const dataPtr = u32[si + 4];
-    const u8 = u8Ref!;
-    if ((flags & 1) !== 0 && len <= 24) {
-      let out = "";
-      for (let i = 0; i < len; i++) out += String.fromCharCode(u8[dataPtr + i]);
-      return out;
-    }
     if (nodeBufRef) {
       return (flags & 1) !== 0
         ? nodeBufRef.toString("latin1", dataPtr, dataPtr + len)
         : nodeBufRef.toString("utf8", dataPtr, dataPtr + len);
     }
+    const u8 = u8Ref!;
     return utf8Dec.decode(u8.subarray(dataPtr, dataPtr + len));
   };
 
@@ -818,14 +815,15 @@ export function createWasmRtMachine(
     return unboxPtr(hiTag, u32[oi]);
   };
 
+  // Zero-BigInt-allocation unboxer via shared ArrayBuffer scratch!
   const unboxVal = (raw: bigint): unknown => {
-    const v = BigInt.asUintN(64, raw);
-    const tag = v & VERIN_TAG_MASK;
-    if (tag < VERIN_NULL) return unboxF64(v);
-    if (v === VERIN_NULL) return null;
-    if (v === VERIN_FALSE) return false;
-    if (v === VERIN_TRUE) return true;
-    return unboxPtr(Number(tag >> 48n), Number(v & 0xffffffffn));
+    u64Scratch[0] = raw;
+    const hiTag = u32Scratch[1] >>> 16;
+    if (hiTag < 0xfff8) return f64Scratch[0];
+    if (hiTag === 0xfff8) return null;
+    if (hiTag === 0xfff9) return u32Scratch[0] !== 0;
+    syncMemViews();
+    return unboxPtr(hiTag, u32Scratch[0]);
   };
 
   // Set inputs
@@ -870,29 +868,23 @@ export function createWasmRtMachine(
   }
 
   // Zero-WASM-call arena reset for pure view() calls when defer_len === 0 && head->next === NULL.
+  syncMemViews();
   const mIdx = mPtr >>> 2;
-  const resetStepFast = (): void => {
-    syncMemViews();
+  const resetViewFast = (): void => {
+    if (u8Ref!.buffer !== memRef!.buffer) syncMemViews();
     const u32 = u32Ref!;
-    if (u32[mIdx + 22] !== 0) {
-      rtExp.verin_rt_reset_step(mPtr);
-      return;
+    if (u32[mIdx + 22] === 0) {
+      const hi = u32[mIdx + 16] >>> 2;
+      if (u32[hi] === 0) {
+        u32[hi + 2] = 0;               // head->used = 0
+        i32Ref![mIdx + 1] = fuelLimit; // fuel_remaining = fuel_limit
+        return;
+      }
     }
-    const headPtr = u32[mIdx + 16];
-    const hi = headPtr >>> 2;
-    if (u32[hi] !== 0) {
-      rtExp.verin_rt_reset_step(mPtr);
-      return;
-    }
-    u32[hi + 2] = 0;              // head->used = 0
-    i32Ref![mIdx + 1] = fuelLimit;// fuel_remaining = fuel_limit
-    i32Ref![mIdx + 3] = -1;       // pending_target_id = -1
-    u32[mIdx + 8] = 0;            // subject = VERIN_NULL
-    u32[mIdx + 9] = 0xfff80000;
-    u32[mIdx + 14] = 0;           // pending_args = VERIN_NULL
-    u32[mIdx + 15] = 0xfff80000;
-    u32[mIdx + 19] = 0;           // emits.len = 0
+    rtExp.verin_rt_reset_step(mPtr);
+    if (u8Ref!.buffer !== memRef!.buffer) syncMemViews();
   };
+  const resetStepFast = resetViewFast;
 
   // Zero-BigInt direct arg writer into argBufPtr.
   const writeArgs = (args: unknown[], forStep: boolean): number => {
@@ -929,48 +921,102 @@ export function createWasmRtMachine(
       return unboxVal(res);
     };
 
-    // Fast path: direct typed `verin_view_<name>` when caller passes exact arity and no scalar-struct out-param
+    // Fast path: direct typed `verin_view_<name>` with specialized monomorphic arg/return converters (0..6 args)
     if (typeof directFn === "function" && directFn.length === pKinds.length + 1) {
-      const convOut = (r: any): unknown =>
-        rKind === "f64" ? Number(r) : rKind === "bool" ? r !== 0 : unboxVal(r as bigint);
+      const convArg = (k: "f64" | "bool" | "val") =>
+        k === "f64"
+          ? (x: unknown) => Number(x)
+          : k === "bool"
+            ? (x: unknown) => (x ? 1 : 0)
+            : boxViewVal;
+      const convOut: (r: any) => unknown =
+        rKind === "f64"
+          ? (r: any) => r
+          : rKind === "bool"
+            ? (r: any) => r !== 0
+            : unboxVal;
 
       if (pKinds.length === 0) {
         return function () {
-          resetStepFast();
+          resetViewFast();
           return convOut(directFn(mPtr));
         };
       }
       if (pKinds.length === 1) {
-        const k0 = pKinds[0];
+        const c0 = convArg(pKinds[0]);
+        if (rKind === "f64") {
+          return function (a0?: unknown) {
+            if (arguments.length !== 1) return evalGeneric(...Array.from(arguments));
+            resetViewFast();
+            strCursor = 0;
+            return directFn(mPtr, c0(a0));
+          };
+        }
         return function (a0?: unknown) {
           if (arguments.length !== 1) return evalGeneric(...Array.from(arguments));
-          resetStepFast();
+          resetViewFast();
           strCursor = 0;
-          const v0 = k0 === "f64" ? Number(a0) : k0 === "bool" ? (a0 ? 1 : 0) : boxViewVal(a0);
-          return convOut(directFn(mPtr, v0));
+          return convOut(directFn(mPtr, c0(a0)));
         };
       }
       if (pKinds.length === 2) {
-        const [k0, k1] = pKinds;
+        const c0 = convArg(pKinds[0]);
+        const c1 = convArg(pKinds[1]);
         return function (a0?: unknown, a1?: unknown) {
           if (arguments.length !== 2) return evalGeneric(...Array.from(arguments));
-          resetStepFast();
+          resetViewFast();
           strCursor = 0;
-          const v0 = k0 === "f64" ? Number(a0) : k0 === "bool" ? (a0 ? 1 : 0) : boxViewVal(a0);
-          const v1 = k1 === "f64" ? Number(a1) : k1 === "bool" ? (a1 ? 1 : 0) : boxViewVal(a1);
-          return convOut(directFn(mPtr, v0, v1));
+          return convOut(directFn(mPtr, c0(a0), c1(a1)));
         };
       }
       if (pKinds.length === 3) {
-        const [k0, k1, k2] = pKinds;
+        const c0 = convArg(pKinds[0]);
+        const c1 = convArg(pKinds[1]);
+        const c2 = convArg(pKinds[2]);
         return function (a0?: unknown, a1?: unknown, a2?: unknown) {
           if (arguments.length !== 3) return evalGeneric(...Array.from(arguments));
-          resetStepFast();
+          resetViewFast();
           strCursor = 0;
-          const v0 = k0 === "f64" ? Number(a0) : k0 === "bool" ? (a0 ? 1 : 0) : boxViewVal(a0);
-          const v1 = k1 === "f64" ? Number(a1) : k1 === "bool" ? (a1 ? 1 : 0) : boxViewVal(a1);
-          const v2 = k2 === "f64" ? Number(a2) : k2 === "bool" ? (a2 ? 1 : 0) : boxViewVal(a2);
-          return convOut(directFn(mPtr, v0, v1, v2));
+          return convOut(directFn(mPtr, c0(a0), c1(a1), c2(a2)));
+        };
+      }
+      if (pKinds.length === 4) {
+        const c0 = convArg(pKinds[0]);
+        const c1 = convArg(pKinds[1]);
+        const c2 = convArg(pKinds[2]);
+        const c3 = convArg(pKinds[3]);
+        return function (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown) {
+          if (arguments.length !== 4) return evalGeneric(...Array.from(arguments));
+          resetViewFast();
+          strCursor = 0;
+          return convOut(directFn(mPtr, c0(a0), c1(a1), c2(a2), c3(a3)));
+        };
+      }
+      if (pKinds.length === 5) {
+        const c0 = convArg(pKinds[0]);
+        const c1 = convArg(pKinds[1]);
+        const c2 = convArg(pKinds[2]);
+        const c3 = convArg(pKinds[3]);
+        const c4 = convArg(pKinds[4]);
+        return function (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown) {
+          if (arguments.length !== 5) return evalGeneric(...Array.from(arguments));
+          resetViewFast();
+          strCursor = 0;
+          return convOut(directFn(mPtr, c0(a0), c1(a1), c2(a2), c3(a3), c4(a4)));
+        };
+      }
+      if (pKinds.length === 6) {
+        const c0 = convArg(pKinds[0]);
+        const c1 = convArg(pKinds[1]);
+        const c2 = convArg(pKinds[2]);
+        const c3 = convArg(pKinds[3]);
+        const c4 = convArg(pKinds[4]);
+        const c5 = convArg(pKinds[5]);
+        return function (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown, a5?: unknown) {
+          if (arguments.length !== 6) return evalGeneric(...Array.from(arguments));
+          resetViewFast();
+          strCursor = 0;
+          return convOut(directFn(mPtr, c0(a0), c1(a1), c2(a2), c3(a3), c4(a4), c5(a5)));
         };
       }
     }
@@ -979,6 +1025,8 @@ export function createWasmRtMachine(
   };
 
   const viewInvokers = new Map<string, (...args: unknown[]) => unknown>();
+  let lastViewName = "";
+  let lastViewInv: ((...args: unknown[]) => unknown) | null = null;
   let closed = false;
 
   const getStateId = () => getDV().getInt32(mPtr, true);
@@ -1176,13 +1224,28 @@ export function createWasmRtMachine(
       const n = writeArgs(evArgs, true);
       return stepFn(mPtr, eventId, n > 0 ? argBufPtr : 0, n) !== 0;
     },
-    view(name: string, ...args: unknown[]): unknown {
-      let inv = viewInvokers.get(name);
-      if (!inv) {
-        inv = makeViewInvoker(name);
-        viewInvokers.set(name, inv);
+    view(name: string, a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown): unknown {
+      let inv: ((...args: unknown[]) => unknown) | undefined;
+      if (name === lastViewName && lastViewInv !== null) {
+        inv = lastViewInv;
+      } else {
+        inv = viewInvokers.get(name);
+        if (!inv) {
+          inv = makeViewInvoker(name);
+          viewInvokers.set(name, inv);
+        }
+        lastViewName = name;
+        lastViewInv = inv;
       }
-      return inv(...args);
+      const argc = arguments.length;
+      if (argc === 1) return inv();
+      if (argc === 2) return inv(a0);
+      if (argc === 3) return inv(a0, a1);
+      if (argc === 4) return inv(a0, a1, a2);
+      if (argc === 5) return inv(a0, a1, a2, a3);
+      const rest = new Array<unknown>(argc - 1);
+      for (let i = 1; i < argc; i++) rest[i - 1] = arguments[i];
+      return inv(...rest);
     },
     rawView(name: string): (...args: unknown[]) => unknown {
       let inv = viewInvokers.get(name);

@@ -714,6 +714,19 @@ class WasmFnEmitter {
       this.i32(Buffer.byteLength(objExpr.parts[0].value, "utf8"));
       return;
     }
+    if (
+      objExpr.kind === "call" &&
+      objExpr.callee.kind === "prop" &&
+      objExpr.callee.prop === "split" &&
+      objExpr.args.length === 1
+    ) {
+      const bLit = WasmFnEmitter.getSingleAsciiByteLit(objExpr.args[0]);
+      if (bLit !== null) {
+        this.pushM(); this.emitValExpr(objExpr.callee.object); this.i32(bLit);
+        this.callImp("verin_str_split_byte_len", [I32, I64, I32], [I32]);
+        return;
+      }
+    }
     if (objExpr.kind === "ident") {
       const h = this.hoistedStrParams.get(objExpr.name);
       if (h) {
@@ -2879,6 +2892,11 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_upper", [I32, I64], [I64]); return;
       }
       if (mName === "split" && expr.args.length === 1) {
+        const bLit = WasmFnEmitter.getSingleAsciiByteLit(expr.args[0]);
+        if (bLit !== null) {
+          this.pushM(); this.emitValExpr(recv); this.i32(bLit);
+          this.callImp("verin_str_split_byte", [I32, I64, I32], [I64]); return;
+        }
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_str_split", [I32, I64, I64], [I64]); return;
       }
@@ -3541,6 +3559,12 @@ class WasmFnEmitter {
                 if (root.kind === "ident" && root.name === stmt.name && chain.length >= 1) {
                   chain.reverse();
                   for (const part of chain) {
+                    if (
+                      part.kind === "string" &&
+                      (part.parts.length === 0 || (part.parts.length === 1 && part.parts[0].kind === "text" && part.parts[0].value === ""))
+                    ) {
+                      continue;
+                    }
                     const bLit = WasmFnEmitter.getSingleAsciiByteLit(part);
                     if (bLit !== null) {
                       this.pushM(); this.lget(loc.slot); this.i32(bLit);
@@ -3553,6 +3577,20 @@ class WasmFnEmitter {
                       this.pushM(); this.lget(loc.slot);
                       this.emitStrByteI32(sl1.obj, sl1.start);
                       this.callImp("verin_str_append_byte", [I32, I64, I32], [I64]);
+                      this.lset(loc.slot);
+                      continue;
+                    }
+                    if (
+                      part.kind === "call" &&
+                      part.callee.kind === "prop" &&
+                      part.callee.prop === "slice" &&
+                      (part.args.length === 1 || part.args.length === 2)
+                    ) {
+                      this.pushM(); this.lget(loc.slot); this.emitValExpr(part.callee.object);
+                      this.emitI32Expr(part.args[0]);
+                      if (part.args.length === 2) this.emitI32Expr(part.args[1]);
+                      else this.i32(2147483647);
+                      this.callImp("verin_str_append_slice", [I32, I64, I64, I32, I32], [I64]);
                       this.lset(loc.slot);
                       continue;
                     }
@@ -3569,6 +3607,29 @@ class WasmFnEmitter {
                 this.lset(loc.slot);
                 return;
               }
+            }
+            if (
+              stmt.value.kind === "call" &&
+              stmt.value.callee.kind === "prop" &&
+              stmt.value.callee.prop === "slice" &&
+              stmt.value.callee.object.kind === "ident" &&
+              stmt.value.callee.object.name === stmt.name &&
+              stmt.value.args.length === 2 &&
+              stmt.value.args[0].kind === "int" &&
+              stmt.value.args[0].value === 0 &&
+              stmt.value.args[1].kind === "binary" &&
+              stmt.value.args[1].op === "-" &&
+              stmt.value.args[1].left.kind === "prop" &&
+              stmt.value.args[1].left.prop === "len" &&
+              stmt.value.args[1].left.object.kind === "ident" &&
+              stmt.value.args[1].left.object.name === stmt.name &&
+              stmt.value.args[1].right.kind === "int" &&
+              stmt.value.args[1].right.value === 1
+            ) {
+              this.pushM(); this.lget(loc.slot);
+              this.callImp("verin_list_pop_local", [I32, I64], [I64]);
+              this.lset(loc.slot);
+              return;
             }
             if (stmt.value.kind === "list" && stmt.value.items.length === 2 && stmt.value.items[0].kind === "spread" && stmt.value.items[0].expr.kind === "ident" && stmt.value.items[0].expr.name === stmt.name) {
               this.pushM(); this.lget(loc.slot); this.emitValExpr(stmt.value.items[1]);
