@@ -404,6 +404,18 @@ export function lex(source: string): Token[] {
       continue;
     }
 
+    if (ch === "&") {
+      throw new LexError(
+        `Unexpected character '&' (hint: use math.band(a, b) for bitwise AND, or && for logical AND)`,
+        { line: sLine, col: sCol },
+      );
+    }
+    if (ch === "^") {
+      throw new LexError(
+        `Unexpected character '^' (hint: use math.bxor(a, b) for bitwise XOR)`,
+        { line: sLine, col: sCol },
+      );
+    }
     throw new LexError(`Unexpected character '${ch}'`, { line: sLine, col: sCol });
   }
 

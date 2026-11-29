@@ -3,3 +3,4 @@ dist/
 *.wasm
 !runtime/verin_rt.wasm
 *.snap.json
+evals/results.sqlite*

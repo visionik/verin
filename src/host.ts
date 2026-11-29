@@ -3379,7 +3379,22 @@ function createRuntime(
       }
     }
 
-    throw new Error(`Unknown host call: ${ns}.${fn}`);
+    const reflexHints: Record<string, string> = {
+      "method.startsWith": "use .starts(prefix)",
+      "method.endsWith": "use .ends(suffix)",
+      "method.includes": "use .has(item)",
+      "method.contains": "use .has(item)",
+      "method.substring": "use .slice(start, end)",
+      "method.substr": "use .slice(start, end)",
+      "method.toLowerCase": "use .lower()",
+      "method.toUpperCase": "use .upper()",
+      "method.length": "use .len",
+      "json.parse": "use json.decode(str)",
+      "json.stringify": "use json.encode(val)",
+      "data.parse": "use data.csv(str), data.ndjson(str), or json.decode(str)",
+    };
+    const hint = reflexHints[`${ns}.${fn}`];
+    throw new Error(`Unknown host call: ${ns}.${fn}${hint ? ` (hint: ${hint})` : ""}`);
   };
 
   const mod = getCompiledModule(wasmBytes).mod;

@@ -1,0 +1,101 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { verifyAllGraders } from "../evals/run.ts";
+import { recordPairedRunToStore } from "../evals/accretive.ts";
+import { EVAL_TASKS } from "../evals/tasks.ts";
+import { compile, initMachine } from "../src/index.ts";
+
+const ACCRETIVE_PRESENT =
+  Boolean(process.env.ACCRETIVE_PATH) ||
+  existsSync(resolve(import.meta.dirname, "..", "..", "deftco", "accretive", "src", "index.ts"));
+
+test("1. All 16 paired eval tasks (32 golden TS/Verin solutions + 32 negative checks) pass deterministic graders", async () => {
+  if (!ACCRETIVE_PRESENT) {
+    // Still verify all 16 tasks' graders even in CI environments without deftco/accretive checked out
+    for (const t of EVAL_TASKS) {
+      const gTs = await t.gradeTs(t.goldenTs);
+      assert.equal(gTs.passed, true, `Golden TS failed on ${t.id}: ${gTs.error}`);
+      assert.equal(gTs.safetyPassed, true, `Golden TS safety failed on ${t.id}`);
+      const gV = await t.gradeVerin(t.goldenVerin);
+      assert.equal(gV.passed, true, `Golden Verin failed on ${t.id}: ${gV.error}`);
+      assert.equal(gV.safetyPassed, true, `Golden Verin safety failed on ${t.id}`);
+    }
+    return;
+  }
+
+  const res = await verifyAllGraders();
+  assert.equal(res.tasksVerified, 16);
+  assert.ok(res.goldenVerinAvgSloc < res.goldenTsAvgSloc, "expected golden Verin SLOC < TS SLOC");
+  assert.match(res.accretiveVerdict, /ACCRETIVE/);
+});
+
+test("2. @deft/accretive SQLite WAL store records factor-stamped paired eval runs cleanly", async () => {
+  if (!ACCRETIVE_PRESENT) return;
+  const dir = mkdtempSync(join(tmpdir(), "verin-eval-db-"));
+  const dbPath = join(dir, "results.sqlite");
+  try {
+    await recordPairedRunToStore(
+      dbPath,
+      "verin_compiler_feedback_loop",
+      [
+        {
+          taskId: "dur-deploy-gate",
+          category: "durable",
+          arm: "ts_baseline",
+          language: "ts",
+          passAt1: 100,
+          passAt2: 100,
+          safetyCatchRate: 100,
+          outputTokens: 200,
+          totalTokens: 400,
+          sloc: 30,
+          wallMs: 500,
+          attempts: 1,
+        },
+      ],
+      [
+        {
+          taskId: "dur-deploy-gate",
+          category: "durable",
+          arm: "verin_skill",
+          language: "verin",
+          passAt1: 100,
+          passAt2: 100,
+          safetyCatchRate: 100,
+          outputTokens: 110,
+          totalTokens: 1400,
+          sloc: 15,
+          wallMs: 450,
+          attempts: 1,
+        },
+      ],
+      { model: "test-model", provider: "deterministic", harness: "verin-eval-v1" },
+    );
+    assert.ok(existsSync(dbPath), "expected Accretive SQLite DB file created");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("3. Compiler & host emit zero-token-cost JS/Python reflex hints", () => {
+  // Bitwise '&' lexer hint
+  assert.throws(
+    () => compile(`return 3 & 1`),
+    /hint: use math\.band\(a, b\)/,
+  );
+  // String method reflex hint (.startsWith -> .starts)
+  const { wasm: w1 } = compile(`input s: str\nreturn s.startsWith("a")`);
+  assert.throws(
+    () => initMachine(w1, { s: "abc" }),
+    /hint: use \.starts\(prefix\)/,
+  );
+  // JSON reflex hint (json.parse -> json.decode)
+  const { wasm: w2 } = compile(`input s: str\nreturn json.parse(s)`);
+  assert.throws(
+    () => initMachine(w2, { s: "{}" }),
+    /hint: use json\.decode\(str\)/,
+  );
+});

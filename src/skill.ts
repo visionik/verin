@@ -43,7 +43,7 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 
 ## Policies, Capabilities & Pipes
 - **Policies:** \`budget(fuel:, calls:, time:)\`, \`retry(after:, backoff:, cap:, jitter:, max:)\`, \`caps(fs: "ro"|"none", web: [...])\`, \`channel(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")\`, \`concurrency(limit:)\`, \`flags(k: v)\`, \`seed(n)\`, \`cwd(dir)\`, \`grammar(max_bytes:)\`, \`frame(max_bytes:)\`.
-- **Caps (\`use\` line 1):** \`fs\` (read/stream, write, edit, glob, list, exists, stat, mkdir, remove, append), \`web\` (get/stream, post, put, patch, delete; SSRF-safe), \`sh\` (\`$\`cmd\`\`), \`sql\` (exec, query, one), \`kv\` (get, set, del, has, keys, incr), \`git\` (status, diff, log, branch, sha), \`clock\` (now, iso), \`rand\` (int, float, uuid), \`flags\` (bool, str, int, live), \`pty\` (write, writeln).
+- **Caps (\`use\` line 1):** \`fs\` (read, read.stream, write, edit, glob, list, exists, stat, mkdir, remove, append), \`web\` (get, get.stream, post, put, patch, delete; SSRF-safe), \`sh\` (\`$\`cmd\`\`), \`sql\` (exec, query, one), \`kv\` (get, set, del, has, keys, incr), \`git\` (status, diff, log, branch, sha), \`clock\` (now, iso), \`rand\` (int, float, uuid), \`flags\` (bool, str, int, live), \`pty\` (write, writeln).
 - **Built-in:** \`json\`, \`data\`, \`math\`, \`bytes\`, \`map\` (new/lru), \`bitset\`, \`glob\`, \`path\`, \`ip\`, \`crypto\` (blake3/sha256/hmac/aead/ed25519/x25519/hkdf/scrypt), \`inState(s)\`.
 - **Pipes (\`|\`):** \`where\`, \`map\`, \`par\`, \`select\`, \`sort\`, \`group\`, \`tally\`, \`take\`, \`takeWhile\`, \`dropWhile\`, \`find\`, \`any\`, \`all\`, \`sum\`, \`min\`, \`max\`, \`flat\`, \`chunk\`, \`reverse\`, \`lines\`, \`parse\`, \`parse.prefix\`, \`crlf\`, \`len\`.
 - **Concurrency & Match:** \`parallel { a = e1; b = e2 }\`, \`race { ... }\`, \`match xs { [] => ...; [h, ...t] -> s }\` (race-free).
@@ -53,7 +53,7 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 // 1. Level-1 Agent Script
 use fs
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
-return under audit { fs.glob("src/**/*.ts") | map(fs.read) | where(.lines > 100) | select("path", "lines") | take(5) }
+return under audit { fs.glob("src/**/*.ts") | map(fs.read(.)) | where(.lines > 100) | select("path", "lines") | take(5) }
 \`\`\`
 \`\`\`verin
 // 2. Verified Durable Statechart
