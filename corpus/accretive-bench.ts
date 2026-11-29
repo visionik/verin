@@ -112,6 +112,48 @@ export async function createCompilerBetConfig() {
         "Folding unconditional constant-trip inner range loops (`0..8`, `0..4`, `0..2`) into the enclosing loop's single upfront fuel deduction removes hot `m->fuel` memory writes and enables full LLVM unrolling.",
       metric: "llvmUs, irLines",
     },
+    wasm_math_bitwise_i32: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Routing math.bxor/band/bor/bshl/bshr/imul/uadd/rotl/rotr/bnot through tryEmitI32Call in wasm-rt-emit.ts removes redundant f64<->i32 conversions inside bitwise expressions.",
+      metric: "wasmFastUs",
+    },
+    wasm_auto_u32_i64_locals: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Auto-inferring pure bitwise locals as native WASM i32 (`u32`) and pure integer counters/indices as native WASM i64 (`i64`) eliminates f64 conversions and uses native integer ops & comparisons in loops.",
+      metric: "wasmFastUs",
+    },
+    wasm_chained_str_append: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Flattening chained `out = out + a + b + ...` and lowering 1-byte `s.slice(i, i + 1)` and 1-byte ASCII literals to `verin_str_append_byte` eliminates per-byte VerinStr heap allocations in WASM.",
+      metric: "wasmFastUs",
+    },
+    wasm_hoist_str_params: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Hoisting `(dp, len, isStr)` once on function entry for non-reassigned `: str` params and single-assignment string-literal locals eliminates per-iteration i64 tag checks and struct loads in WASM byte loops.",
+      metric: "wasmFastUs",
+    },
+    wasm_hoist_const_inner_fuel: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Folding unconditional constant-trip inner range loops (`0..8`, `0..4`, `0..2`) into the enclosing loop's single fuel deduction removes inner-loop linear-memory fuel updates in WASM.",
+      metric: "wasmFastUs",
+    },
+    wasm_i64_fn_abi: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Passing and returning `: int` params/returns as native WASM `i64` in internal user functions eliminates call-boundary `f64<->i64` conversions.",
+      metric: "wasmFastUs",
+    },
   });
 
   return { acc, economics, bets };
@@ -401,7 +443,7 @@ interface Obs {
   irLines: number;
 }
 
-function measureAll(): Obs[] {
+function measureAll(wasmOnly = false): Obs[] {
   const tmp = mkdtempSync(join(tmpdir(), "verin-opt-bench-"));
   try {
     const out: Obs[] = [];
@@ -411,12 +453,27 @@ function measureAll(): Obs[] {
       const live = createLiveMachine(wasm, {}, { mode: "fast", recordJournal: false, fuelLimit: 50_000_000 });
       const got = live.view(sp.view, ...sp.args);
       assert.equal(got, sp.expect, `WASM parity failed on ${sp.slug}`);
-      for (let i = 0; i < 300; i++) live.view(sp.view, ...sp.args);
-      const t0 = performance.now();
-      for (let i = 0; i < sp.wasmIters; i++) live.view(sp.view, ...sp.args);
-      const wasmFastUs = ((performance.now() - t0) * 1000) / sp.wasmIters;
+      // Warm up until V8 TurboFan tier-up completes (at least 40ms and 3000 calls)
+      const warmStart = performance.now();
+      let warmCalls = 0;
+      while (warmCalls < 3000 || performance.now() - warmStart < 40) {
+        live.view(sp.view, ...sp.args);
+        warmCalls++;
+      }
+      // Calibrate iteration count so each timed sample runs ~25ms for <2% noise
+      const approxUs = ((performance.now() - warmStart) * 1000) / warmCalls;
+      const sampleIters = Math.max(sp.wasmIters, Math.min(200_000, Math.ceil(25_000 / Math.max(approxUs, 0.2))));
+      const wRuns = [0, 1, 2].map(() => {
+        const t0 = performance.now();
+        for (let i = 0; i < sampleIters; i++) live.view(sp.view, ...sp.args);
+        return ((performance.now() - t0) * 1000) / sampleIters;
+      }).sort((a, b) => a - b);
+      const wasmFastUs = wRuns[1];
 
-      const driverC = `${BENCH_HEADER}
+      let llvmUs = 0;
+      let irLines = wasm.length;
+      if (!wasmOnly) {
+        const driverC = `${BENCH_HEADER}
 int main(void) {
   VerinMachine* m = verin_machine_new(50000000, 1);
   verin_machine_start(m);
@@ -425,14 +482,19 @@ int main(void) {
   verin_machine_free(m);
   return 0;
 }`;
-      const exe = join(tmp, `${sp.slug}_bench`);
-      buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
-      // Take median of 3 runs to eliminate thermal/scheduler jitter
-      const runs = [0, 1, 2].map(() => Number(execFileSync(exe, { encoding: "utf8" }).trim())).sort((a, b) => a - b);
-      const llvmUs = runs[1];
-      const irLines = emitLlvm(checked, { mode: "fast" }).split("\n").length;
+        const exe = join(tmp, `${sp.slug}_bench`);
+        buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
+        // Take median of 3 runs to eliminate thermal/scheduler jitter
+        const runs = [0, 1, 2].map(() => Number(execFileSync(exe, { encoding: "utf8" }).trim())).sort((a, b) => a - b);
+        llvmUs = runs[1];
+        irLines = emitLlvm(checked, { mode: "fast" }).split("\n").length;
+      }
       out.push({ slug: sp.slug, lang: sp.lang, parityPct: 100, llvmUs, wasmFastUs, irLines });
-      console.log(`  ${sp.slug.padEnd(22)} LLVM=${llvmUs.toFixed(4)}µs  WASM=${wasmFastUs.toFixed(2)}µs  IR=${irLines} lines`);
+      if (wasmOnly) {
+        console.log(`  ${sp.slug.padEnd(22)} WASM=${wasmFastUs.toFixed(3)}µs  size=${wasm.length}B`);
+      } else {
+        console.log(`  ${sp.slug.padEnd(22)} LLVM=${llvmUs.toFixed(4)}µs  WASM=${wasmFastUs.toFixed(2)}µs  IR=${irLines} lines`);
+      }
     }
     return out;
   } finally {
@@ -446,19 +508,21 @@ async function main() {
   let comparePath = "";
   let treatPath = "";
   let betName = "baseline";
+  let wasmOnly = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--save") savePath = argv[++i];
     else if (argv[i] === "--compare") comparePath = argv[++i];
     else if (argv[i] === "--treat") treatPath = argv[++i];
     else if (argv[i] === "--bet") betName = argv[++i];
+    else if (argv[i] === "--wasm-only") wasmOnly = true;
   }
 
   let obs: Obs[];
   if (treatPath) {
     obs = (JSON.parse(readFileSync(treatPath, "utf8")) as { obs: Obs[] }).obs;
   } else {
-    console.log(`Measuring 16 polyglot libraries (bet=${betName}, VERIN_OPT_BETS=${process.env.VERIN_OPT_BETS || "default"}, cores=${cpus().length})...`);
-    obs = measureAll();
+    console.log(`Measuring 16 polyglot libraries (bet=${betName}, mode=${wasmOnly ? "wasm-only" : "full"}, VERIN_OPT_BETS=${process.env.VERIN_OPT_BETS || "default"}, VERIN_WASM_BETS=${process.env.VERIN_WASM_BETS || "default"}, cores=${cpus().length})...`);
+    obs = measureAll(wasmOnly);
     if (savePath) {
       writeFileSync(savePath, JSON.stringify({ betName, obs }, null, 2), "utf8");
       console.log(`Saved ${obs.length} observations -> ${savePath}`);
@@ -468,7 +532,9 @@ async function main() {
   if (comparePath) {
     const base = (JSON.parse(readFileSync(comparePath, "utf8")) as { obs: Obs[] }).obs;
     const { acc, economics } = await createCompilerBetConfig();
-    const metrics = ["parityPct", "llvmUs", "wasmFastUs", "irLines"] as const;
+    const metrics = wasmOnly
+      ? (["parityPct", "wasmFastUs", "irLines"] as const)
+      : (["parityPct", "llvmUs", "wasmFastUs", "irLines"] as const);
     const baseCol = acc.createCollector();
     const treatCol = acc.createCollector();
     const paired: Record<string, any> = {};
@@ -494,10 +560,11 @@ async function main() {
         `  ${m.padEnd(12)} ${t.baselineMean.toFixed(4)} -> ${t.treatmentMean.toFixed(4)} (${t.pctDelta >= 0 ? "+" : ""}${t.pctDelta.toFixed(1)}%)  paired_p=${t.pValue.toFixed(4)}  holm_p=${h.adjustedP.toFixed(4)}`,
       );
     }
-    console.log("\nPer-Library LLVM Native Deltas:");
+    const focusKey = wasmOnly ? "wasmFastUs" : "llvmUs";
+    console.log(`\nPer-Library ${wasmOnly ? "WASM Fast" : "LLVM Native"} Deltas:`);
     for (let i = 0; i < obs.length; i++) {
-      const b = base[i].llvmUs;
-      const t = obs[i].llvmUs;
+      const b = base[i][focusKey];
+      const t = obs[i][focusKey];
       const spd = b / t;
       const pct = ((t - b) / b) * 100;
       console.log(

@@ -62,7 +62,12 @@ const OP_I32_GE_S = 0x4e;
 const OP_I32_GE_U = 0x4f;
 const OP_I64_EQ = 0x51;
 const OP_I64_NE = 0x52;
+const OP_I64_LT_S = 0x53;
 const OP_I64_LT_U = 0x54;
+const OP_I64_GT_S = 0x55;
+const OP_I64_GT_U = 0x56;
+const OP_I64_LE_S = 0x57;
+const OP_I64_GE_S = 0x59;
 const OP_F64_EQ = 0x61;
 const OP_F64_NE = 0x62;
 const OP_F64_LT = 0x63;
@@ -83,6 +88,9 @@ const OP_I32_SHR_S = 0x75;
 const OP_I32_SHR_U = 0x76;
 const OP_I32_ROTL = 0x77;
 const OP_I32_ROTR = 0x78;
+const OP_I64_ADD = 0x7c;
+const OP_I64_SUB = 0x7d;
+const OP_I64_MUL = 0x7e;
 const OP_I64_AND = 0x83;
 const OP_I64_OR = 0x84;
 const OP_F64_ABS = 0x99;
@@ -100,12 +108,30 @@ const OP_F64_MAX = 0xa5;
 const OP_I32_WRAP_I64 = 0xa7;
 const OP_I32_TRUNC_F64_S = 0xaa;
 const OP_I32_TRUNC_F64_U = 0xab;
-const OP_I64_TRUNC_F64_S = 0xb0;
+const OP_I64_EXTEND_I32_S = 0xac;
 const OP_I64_EXTEND_I32_U = 0xad;
+const OP_I64_TRUNC_F64_S = 0xb0;
 const OP_F64_CONVERT_I32_S = 0xb7;
 const OP_F64_CONVERT_I32_U = 0xb8;
+const OP_F64_CONVERT_I64_S = 0xb9;
 const OP_I64_REINTERPRET_F64 = 0xbd;
 const OP_F64_REINTERPRET_I64 = 0xbf;
+
+/** `@deft/accretive` runtime toggle for WASM Fast compiler bets via `VERIN_WASM_BETS`. */
+function isWasmBetEnabled(name: string, defaultOn = false): boolean {
+  const raw = typeof process !== "undefined" ? process.env?.VERIN_WASM_BETS : undefined;
+  if (!raw) return defaultOn;
+  if (raw === "baseline") return false;
+  if (raw === "all") return true;
+  let on = defaultOn;
+  for (const part of raw.split(",")) {
+    const p = part.trim();
+    if (!p) continue;
+    if (p === `+${name}` || p === name) on = true;
+    else if (p === `-${name}`) on = false;
+  }
+  return on;
+}
 
 // NaN-boxed VerinVal constants (exact match with runtime/verin_rt.h)
 const VERIN_NULL = 0xfff8000000000000n;
@@ -360,14 +386,23 @@ class TypeAndImportTable {
   }
 }
 
-type ValAbi = "f64" | "bool" | "val" | "mutptr";
+type ValAbi = "f64" | "i64" | "bool" | "val" | "mutptr";
 
 interface UserFnSig {
   defIdx: number;
   name: string;
   params: FnDecl["params"];
   paramAbis: ValAbi[];
-  retAbi: "f64" | "bool" | "val";
+  retAbi: "f64" | "i64" | "bool" | "val";
+}
+
+interface HoistedStrInfo {
+  valSlot: number;
+  dpSlot: number;
+  lenSlot: number;
+  isStrSlot: number;
+  constDp?: number;
+  constLen?: number;
 }
 
 interface StructInfo {
@@ -391,7 +426,9 @@ class WasmFnEmitter {
   private paramCount: number;
   private depth = 0; // block/loop/if nesting depth
   private loops: LoopTarget[] = [];
-  private locals = new Map<string, { slot: number; kind: "f64" | "val" | "mutptr" }>();
+  private locals = new Map<string, { slot: number; kind: "f64" | "u32" | "i64" | "val" | "mutptr" }>();
+  private hoistedStrParams = new Map<string, HoistedStrInfo>();
+  private hoistedFuelLoops = new Set<Stmt>();
   private localNumArrays = new Map<string, string>();
   private localCursors = new Set<string>();
   private numericLocalNames = new Set<string>();
@@ -407,7 +444,7 @@ class WasmFnEmitter {
   readonly enumValues: Map<string, Map<string, number>>;
   readonly viewDefIdxs: Map<string, { defIdx: number; paramAbis: ValAbi[]; retAbi: "f64" | "bool" | "val"; view: ViewDecl }>;
   readonly inUserFn: boolean;
-  readonly retAbi: "f64" | "bool" | "val" | "void";
+  readonly retAbi: "f64" | "i64" | "bool" | "val" | "void";
   readonly spGlobalIdx: number;
 
   constructor(ctx: {
@@ -420,7 +457,7 @@ class WasmFnEmitter {
     enumValues: Map<string, Map<string, number>>;
     viewDefIdxs: Map<string, { defIdx: number; paramAbis: ValAbi[]; retAbi: "f64" | "bool" | "val"; view: ViewDecl }>;
     inUserFn: boolean;
-    retAbi: "f64" | "bool" | "val" | "void";
+    retAbi: "f64" | "i64" | "bool" | "val" | "void";
     machineBytes: number;
     spGlobalIdx: number;
   }) {
@@ -646,6 +683,256 @@ class WasmFnEmitter {
     this.endBlock();
   }
 
+  /** Round 2 WASM Bet (`wasm_hoist_str_params`): Hoist `(dp, len, isStr)` once from a NaN-boxed i64 value slot. */
+  private emitHoistStrFromSlot(valSlot: number): HoistedStrInfo {
+    const dpSlot = this.allocLocal(I32);
+    const lenSlot = this.allocLocal(I32);
+    const isStrSlot = this.allocLocal(I32);
+    const sp = this.allocLocal(I32);
+    this.lget(valSlot);
+    this.i64(VERIN_TAG_MASK);
+    this.op(OP_I64_AND);
+    this.i64(VERIN_TAG_STR);
+    this.op(OP_I64_EQ);
+    this.ltee(isStrSlot);
+    this.enterIf(VOID);
+    this.lget(valSlot);
+    this.op(OP_I32_WRAP_I64);
+    this.ltee(sp);
+    this.i32Load(4);
+    this.lset(lenSlot);
+    this.lget(sp);
+    this.i32Load(16);
+    this.lset(dpSlot);
+    this.endBlock();
+    return { valSlot, dpSlot, lenSlot, isStrSlot };
+  }
+
+  /** Fast `.len` pushing `i32` onto stack, using hoisted `: str` len when available. */
+  emitStrValLenI32(objExpr: Expr): void {
+    if (objExpr.kind === "string" && objExpr.parts.length === 1 && objExpr.parts[0].kind === "text") {
+      this.i32(Buffer.byteLength(objExpr.parts[0].value, "utf8"));
+      return;
+    }
+    if (objExpr.kind === "ident") {
+      const h = this.hoistedStrParams.get(objExpr.name);
+      if (h) {
+        if (h.constLen !== undefined) { this.i32(h.constLen); return; }
+        this.lget(h.isStrSlot);
+        this.enterIf(I32);
+        this.lget(h.lenSlot);
+        this.emitElse();
+        this.lget(h.valSlot);
+        this.callImp("verin_val_len", [I64], [I32]);
+        this.endBlock();
+        return;
+      }
+    }
+    this.emitValExpr(objExpr);
+    this.emitValLenI32OnStack();
+  }
+
+  /** Fast `.charCode(pos)` pushing `i32` onto stack, using hoisted `(dp, len)` when available. */
+  emitStrByteI32(objExpr: Expr, posExpr?: Expr): void {
+    let h: HoistedStrInfo | undefined;
+    if (objExpr.kind === "ident") {
+      h = this.hoistedStrParams.get(objExpr.name);
+    } else if (
+      isWasmBetEnabled("wasm_hoist_str_params", true) &&
+      objExpr.kind === "string" &&
+      objExpr.parts.length === 1 &&
+      objExpr.parts[0].kind === "text"
+    ) {
+      const ss = this.pool.internSsStr(objExpr.parts[0].value);
+      h = { valSlot: -1, dpSlot: -1, lenSlot: -1, isStrSlot: -1, constDp: ss.ptr, constLen: ss.len };
+    }
+    if (h) {
+      const idx = this.allocLocal(I32);
+      if (posExpr) this.emitI32Expr(posExpr); else this.i32(0);
+      this.ltee(idx);
+      if (h.constDp !== undefined && h.constLen !== undefined) {
+        this.i32(h.constLen);
+        this.op(OP_I32_LT_U);
+        this.enterIf(I32);
+        this.i32(h.constDp);
+        this.lget(idx);
+        this.op(OP_I32_ADD);
+        this.u8Load(0);
+        this.emitElse();
+        this.i32(-1);
+        this.endBlock();
+        return;
+      }
+      // Since lenSlot == 0 whenever isStrSlot == 0, `idx <u lenSlot` implies `isStrSlot == 1`!
+      this.lget(h.lenSlot);
+      this.op(OP_I32_LT_U);
+      this.enterIf(I32);
+      this.lget(h.dpSlot);
+      this.lget(idx);
+      this.op(OP_I32_ADD);
+      this.u8Load(0);
+      this.emitElse();
+      this.lget(h.isStrSlot);
+      this.enterIf(I32);
+      this.i32(-1);
+      this.emitElse();
+      this.pushM(); this.lget(h.valSlot); this.lget(idx);
+      this.callImp("verin_str_char_code", [I32, I64, I32], [I32]);
+      this.endBlock();
+      this.endBlock();
+      return;
+    }
+    const sv = this.allocLocal(I64);
+    const sp = this.allocLocal(I32);
+    const idx = this.allocLocal(I32);
+    this.emitValExpr(objExpr); this.lset(sv);
+    if (posExpr) this.emitI32Expr(posExpr); else this.i32(0);
+    this.lset(idx);
+    this.lget(sv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_STR); this.op(OP_I64_EQ);
+    this.enterIf(I32);
+    this.lget(sv); this.op(OP_I32_WRAP_I64); this.lset(sp);
+    this.lget(idx); this.lget(sp); this.i32Load(4); this.op(OP_I32_LT_U);
+    this.enterIf(I32);
+    this.lget(sp); this.i32Load(16); this.lget(idx); this.op(OP_I32_ADD); this.u8Load(0);
+    this.emitElse();
+    this.i32(-1);
+    this.endBlock();
+    this.emitElse();
+    this.pushM(); this.lget(sv); this.lget(idx);
+    this.callImp("verin_str_char_code", [I32, I64, I32], [I32]);
+    this.endBlock();
+  }
+
+  private static exprStructEq(a: Expr, b: Expr): boolean {
+    if (a.kind !== b.kind) return false;
+    switch (a.kind) {
+      case "ident": return a.name === (b as typeof a).name;
+      case "int":
+      case "float": return a.value === (b as typeof a).value;
+      case "bool": return a.value === (b as typeof a).value;
+      case "null": return true;
+      case "prop": return a.prop === (b as typeof a).prop && WasmFnEmitter.exprStructEq(a.object, (b as typeof a).object);
+      case "binary": return a.op === (b as typeof a).op && WasmFnEmitter.exprStructEq(a.left, (b as typeof a).left) && WasmFnEmitter.exprStructEq(a.right, (b as typeof a).right);
+      case "unary": return a.op === (b as typeof a).op && WasmFnEmitter.exprStructEq(a.expr, (b as typeof a).expr);
+      default: return false;
+    }
+  }
+
+  private static matchSingleByteSlice(e: Expr): { obj: Expr; start: Expr } | null {
+    if (
+      e.kind === "call" &&
+      e.callee.kind === "prop" &&
+      e.callee.prop === "slice" &&
+      e.args.length === 2 &&
+      e.args[1].kind === "binary" &&
+      e.args[1].op === "+" &&
+      e.args[1].right.kind === "int" &&
+      e.args[1].right.value === 1 &&
+      WasmFnEmitter.exprStructEq(e.args[1].left, e.args[0])
+    ) {
+      return { obj: e.callee.object, start: e.args[0] };
+    }
+    return null;
+  }
+
+  private static getSingleAsciiByteLit(e: Expr): number | null {
+    if (e.kind === "string" && e.parts.length === 1 && e.parts[0].kind === "text") {
+      const s = e.parts[0].value;
+      if (s.length === 1 && s.charCodeAt(0) < 128) return s.charCodeAt(0);
+    }
+    return null;
+  }
+
+  private isKnownI64Expr(e: Expr): boolean {
+    if (e.kind === "int") return Number.isInteger(e.value) && Math.abs(e.value) <= 9007199254740991;
+    if (e.kind === "ident") {
+      const loc = this.locals.get(e.name);
+      return loc?.kind === "i64" || loc?.kind === "u32";
+    }
+    if (e.kind === "unary" && e.op === "-") return this.isKnownI64Expr(e.expr);
+    if (e.kind === "prop" && (e.prop === "len" || e.prop === "byteLen")) return true;
+    if (e.kind === "call" && e.callee.kind === "ident") {
+      const fn = this.userFns.get(e.callee.name);
+      if (fn && fn.retAbi === "i64") return true;
+    }
+    if (e.kind === "call" && e.callee.kind === "prop") {
+      const p = e.callee.prop;
+      if ((p === "charCode" || p === "byte") && e.args.length <= 1 && !(e.callee.object.kind === "prop" && ["push", "peek", "next"].includes(e.callee.object.prop))) return true;
+      if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
+        ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(p)) return true;
+    }
+    if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
+      return this.isKnownI64Expr(e.left) && this.isKnownI64Expr(e.right);
+    }
+    if (e.kind === "ternary") {
+      return this.isKnownI64Expr(e.thenExpr) && this.isKnownI64Expr(e.elseExpr);
+    }
+    return false;
+  }
+
+  emitI64Expr(e: Expr): void {
+    if (e.kind === "int" && Number.isInteger(e.value) && Math.abs(e.value) <= 9007199254740991) {
+      this.i64(BigInt(Math.trunc(e.value)));
+      return;
+    }
+    if (e.kind === "ident") {
+      const loc = this.locals.get(e.name);
+      if (loc?.kind === "i64") { this.lget(loc.slot); return; }
+      if (loc?.kind === "u32") { this.lget(loc.slot); this.op(OP_I64_EXTEND_I32_U); return; }
+    }
+    if (e.kind === "unary" && e.op === "-" && this.isKnownI64Expr(e.expr)) {
+      this.i64(0n);
+      this.emitI64Expr(e.expr);
+      this.op(OP_I64_SUB);
+      return;
+    }
+    if (e.kind === "prop" && (e.prop === "len" || e.prop === "byteLen")) {
+      this.emitStrValLenI32(e.object);
+      this.op(OP_I64_EXTEND_I32_S);
+      return;
+    }
+    if (e.kind === "call") {
+      const norm = this.normalizeCallExpr(e);
+      if (norm.callee.kind === "ident") {
+        const fn = this.userFns.get(norm.callee.name);
+        if (fn && fn.retAbi === "i64") {
+          this.emitUserFnCall(fn, norm.args);
+          return;
+        }
+      }
+      if (norm.callee.kind === "prop") {
+        const p = norm.callee.prop;
+        if ((p === "charCode" || p === "byte") && norm.args.length <= 1 && !(norm.callee.object.kind === "prop" && ["push", "peek", "next"].includes(norm.callee.object.prop))) {
+          this.emitStrByteI32(norm.callee.object, norm.args[0]);
+          this.op(OP_I64_EXTEND_I32_S);
+          return;
+        }
+        const i32k = this.tryEmitI32Call(norm);
+        if (i32k !== 0) {
+          this.op(i32k === 2 ? OP_I64_EXTEND_I32_U : OP_I64_EXTEND_I32_S);
+          return;
+        }
+      }
+    }
+    if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*") && this.isKnownI64Expr(e.left) && this.isKnownI64Expr(e.right)) {
+      this.emitI64Expr(e.left);
+      this.emitI64Expr(e.right);
+      this.op(e.op === "+" ? OP_I64_ADD : e.op === "-" ? OP_I64_SUB : OP_I64_MUL);
+      return;
+    }
+    if (e.kind === "ternary" && this.isKnownI64Expr(e.thenExpr) && this.isKnownI64Expr(e.elseExpr)) {
+      this.emitBoolExpr(e.cond);
+      this.enterIf(I64);
+      this.emitI64Expr(e.thenExpr);
+      this.emitElse();
+      this.emitI64Expr(e.elseExpr);
+      this.endBlock();
+      return;
+    }
+    this.emitF64Expr(e);
+    this.op(0xfc, 0x06); // i64.trunc_sat_f64_s
+  }
+
   emitInlineWasmRaw(expr: Extract<Expr, { kind: "inline_wasm" }>, wantF64: boolean): void {
     const { parsed, errors } = parseAndValidateWat(expr.rawWat, expr.unsafe);
     if (!parsed || errors.length > 0) {
@@ -692,6 +979,20 @@ class WasmFnEmitter {
       }
       const loc = this.locals.get(bare);
       if (loc) {
+        if (loc.kind === "u32") {
+          const entry = { slot: loc.slot, type: "i32" as WatValType };
+          resolvedCache.set(ref, entry);
+          return entry;
+        }
+        if (loc.kind === "i64") {
+          const iSlot = this.allocLocal(I32);
+          this.lget(loc.slot);
+          this.op(OP_I32_WRAP_I64);
+          this.lset(iSlot);
+          const entry = { slot: iSlot, type: "i32" as WatValType };
+          resolvedCache.set(ref, entry);
+          return entry;
+        }
         if (loc.kind === "f64") {
           const iSlot = this.allocLocal(I32);
           this.lget(loc.slot);
@@ -770,18 +1071,82 @@ class WasmFnEmitter {
     stmts: Stmt[],
   ): void {
     this.locals.clear();
+    this.hoistedStrParams.clear();
+    this.hoistedFuelLoops.clear();
     this.localNumArrays.clear();
     this.localCursors.clear();
     this.numericLocalNames.clear();
 
+    const assignedNames = new Set<string>();
+    const assignCounts = new Map<string, number>();
+    const mutRefPassed = new Set<string>();
+    const soaNames = new Set<string>();
+    const scanMetaE = (e: Expr) => {
+      if (e.kind === "call") {
+        if (e.callee.kind === "ident") {
+          const fn = this.userFns.get(e.callee.name);
+          if (fn) {
+            for (let ai = 0; ai < e.args.length; ai++) {
+              if (fn.paramAbis[ai] === "mutptr" && e.args[ai].kind === "ident") {
+                mutRefPassed.add((e.args[ai] as Extract<Expr, { kind: "ident" }>).name);
+              }
+            }
+          }
+        }
+        scanMetaE(e.callee);
+        for (const a of e.args) scanMetaE(a);
+        for (const na of e.namedArgs) scanMetaE(na.value);
+      } else if (e.kind === "binary") { scanMetaE(e.left); scanMetaE(e.right); }
+      else if (e.kind === "unary" || e.kind === "spread" || e.kind === "try" || e.kind === "try_propagate") { scanMetaE(e.expr); }
+      else if (e.kind === "ternary") { scanMetaE(e.cond); scanMetaE(e.thenExpr); scanMetaE(e.elseExpr); }
+      else if (e.kind === "prop") { scanMetaE(e.object); }
+      else if (e.kind === "index") { scanMetaE(e.object); if (e.index.kind !== "range") scanMetaE(e.index); }
+      else if (e.kind === "list") { for (const it of e.items) scanMetaE(it); }
+      else if (e.kind === "record") { for (const en of e.entries) scanMetaE(en.value); }
+    };
+    const scanMetaS = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign") {
+          assignedNames.add(s.name);
+          assignCounts.set(s.name, (assignCounts.get(s.name) ?? 0) + 1);
+          if (s.value.kind === "typed_array" && s.value.soa) soaNames.add(s.name);
+          scanMetaE(s.value);
+        } else if (s.kind === "expr") {
+          scanMetaE(s.expr);
+        } else if (s.kind === "return" && s.value) {
+          scanMetaE(s.value);
+        } else if (s.kind === "if") {
+          scanMetaE(s.cond); scanMetaS(s.thenBranch); scanMetaS(s.elseBranch);
+        } else if (s.kind === "for") {
+          assignedNames.add(s.iterVar);
+          assignCounts.set(s.iterVar, (assignCounts.get(s.iterVar) ?? 0) + 1);
+          scanMetaE(s.iterable); scanMetaS(s.body);
+        } else if (s.kind === "repeat") {
+          if (s.body) scanMetaS(s.body);
+          if (s.fallbackBlock) scanMetaS(s.fallbackBlock);
+        } else if (s.kind === "defer") {
+          scanMetaS(s.body);
+        }
+      }
+    };
+    scanMetaS(stmts);
+
     const extraNums = new Set<string>();
     const paramNames: string[] = [];
+    const paramNameSet = new Set<string>();
+    const i64ParamNames = new Set<string>();
     for (const p of params) {
       paramNames.push(p.name);
+      paramNameSet.add(p.name);
       if (p.abi === "f64") {
         this.locals.set(p.name, { slot: p.slot, kind: "f64" });
         this.numericLocalNames.add(p.name);
         extraNums.add(p.name);
+      } else if (p.abi === "i64") {
+        this.locals.set(p.name, { slot: p.slot, kind: "i64" });
+        this.numericLocalNames.add(p.name);
+        extraNums.add(p.name);
+        i64ParamNames.add(p.name);
       } else if (p.abi === "mutptr") {
         this.locals.set(p.name, { slot: p.slot, kind: "mutptr" });
       } else if (p.abi === "bool") {
@@ -792,14 +1157,48 @@ class WasmFnEmitter {
         this.locals.set(p.name, { slot: loc, kind: "val" });
       } else {
         this.locals.set(p.name, { slot: p.slot, kind: "val" });
+        if (
+          isWasmBetEnabled("wasm_hoist_str_params", true) &&
+          (p.typeName ?? "").trim() === "str" &&
+          !assignedNames.has(p.name) &&
+          !mutRefPassed.has(p.name)
+        ) {
+          this.hoistedStrParams.set(p.name, this.emitHoistStrFromSlot(p.slot));
+        }
       }
       const tn = (p.typeName ?? "").trim();
+      if (tn.startsWith("soa ")) soaNames.add(p.name);
       if (tn === "bytes") this.localNumArrays.set(p.name, "u8");
       else if (tn.endsWith("[]") && !tn.startsWith("soa ")) {
         const el = tn.slice(0, -2).trim();
         if (SCALAR_NUM_TYPES.has(el)) this.localNumArrays.set(p.name, el);
       }
       if (tn === "Cursor") this.localCursors.add(p.name);
+    }
+
+    if (isWasmBetEnabled("wasm_hoist_str_params", true)) {
+      for (const s of stmts) {
+        if (
+          s.kind === "assign" &&
+          s.op === "=" &&
+          !paramNameSet.has(s.name) &&
+          !mutRefPassed.has(s.name) &&
+          assignCounts.get(s.name) === 1 &&
+          s.value.kind === "string" &&
+          s.value.parts.length === 1 &&
+          s.value.parts[0].kind === "text"
+        ) {
+          const ss = this.pool.internSsStr(s.value.parts[0].value);
+          this.hoistedStrParams.set(s.name, {
+            valSlot: -1,
+            dpSlot: -1,
+            lenSlot: -1,
+            isStrSlot: -1,
+            constDp: ss.ptr,
+            constLen: ss.len,
+          });
+        }
+      }
     }
 
     // Detect typed arrays & cursors assigned in stmts
@@ -861,10 +1260,110 @@ class WasmFnEmitter {
     };
     scanExtra(stmts);
 
+    const u32Names = new Set<string>();
+    const i64Names = new Set<string>();
+    if (isWasmBetEnabled("wasm_auto_u32_i64_locals", true)) {
+      const forLoopVarNames = new Set<string>();
+      const u32Assigns = new Map<string, { hasBitwise: boolean; allSafe: boolean }>();
+      const isBitwiseE = (e: Expr): boolean => {
+        if (e.kind === "call" && e.callee.kind === "prop") {
+          const p = e.callee.prop;
+          if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
+            ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(p)) return true;
+          if (BIT_METHODS.has(p)) return true;
+        }
+        return false;
+      };
+      const isSafeU32Init = (e: Expr): boolean => {
+        if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 0xffffffff;
+        if (isBitwiseE(e)) return true;
+        if (e.kind === "ident" && paramNameSet.has(e.name)) return true;
+        if (e.kind === "call" && e.callee.kind === "prop" && e.callee.prop === "charCode") return true;
+        return false;
+      };
+      const scanU32 = (ss: Stmt[]) => {
+        for (const s of ss) {
+          if (s.kind === "assign") {
+            if (s.typeName?.trim() === "u32" && !paramNameSet.has(s.name) && !mutRefPassed.has(s.name)) u32Names.add(s.name);
+            if (!paramNameSet.has(s.name) && !mutRefPassed.has(s.name)) {
+              const cur = u32Assigns.get(s.name) ?? { hasBitwise: false, allSafe: true };
+              if (s.op !== "=") cur.allSafe = false;
+              else {
+                if (isBitwiseE(s.value)) cur.hasBitwise = true;
+                if (!isSafeU32Init(s.value)) cur.allSafe = false;
+              }
+              u32Assigns.set(s.name, cur);
+            }
+          } else if (s.kind === "if") { scanU32(s.thenBranch); scanU32(s.elseBranch); }
+          else if (s.kind === "for") { forLoopVarNames.add(s.iterVar); scanU32(s.body); }
+        }
+      };
+      scanU32(stmts);
+      for (const [name, info] of u32Assigns) {
+        if (info.hasBitwise && info.allSafe && !forLoopVarNames.has(name) && inferred.get(name) === "f64") {
+          u32Names.add(name);
+        }
+      }
+
+      const i64Cands = new Set<string>();
+      for (const name of allNames) {
+        if (!this.locals.has(name) && inferred.get(name) === "f64" && !u32Names.has(name) && !mutRefPassed.has(name)) {
+          i64Cands.add(name);
+        }
+      }
+      const isIntWith = (e: Expr, known: Set<string>): boolean => {
+        if (e.kind === "int") return Number.isInteger(e.value) && Math.abs(e.value) <= 9007199254740991;
+        if (e.kind === "ident") return known.has(e.name) || i64ParamNames.has(e.name) || u32Names.has(e.name);
+        if (e.kind === "unary" && e.op === "-") return isIntWith(e.expr, known);
+        if (e.kind === "prop" && (e.prop === "len" || e.prop === "byteLen") && !(e.object.kind === "ident" && soaNames.has(e.object.name))) return true;
+        if (e.kind === "call" && e.callee.kind === "ident" && this.userFns.get(e.callee.name)?.retAbi === "i64") return true;
+        if (e.kind === "call" && e.callee.kind === "prop") {
+          const p = e.callee.prop;
+          if (p === "charCode" && e.args.length <= 1) return true;
+          if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
+            ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(p)) return true;
+        }
+        if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
+          return isIntWith(e.left, known) && isIntWith(e.right, known);
+        }
+        if (e.kind === "ternary") return isIntWith(e.thenExpr, known) && isIntWith(e.elseExpr, known);
+        return false;
+      };
+      const curInts = new Set<string>(i64Cands);
+      let changed = true;
+      for (let it = 0; it < 6 && changed; it++) {
+        changed = false;
+        const checkS = (ss: Stmt[]) => {
+          for (const s of ss) {
+            if (s.kind === "assign" && curInts.has(s.name)) {
+              if ((s.op !== "=" && s.op !== "+=" && s.op !== "-=") || !isIntWith(s.value, curInts)) {
+                curInts.delete(s.name);
+                changed = true;
+              }
+            } else if (s.kind === "if") { checkS(s.thenBranch); checkS(s.elseBranch); }
+            else if (s.kind === "for") {
+              if (s.iterable.kind !== "range" && curInts.has(s.iterVar)) { curInts.delete(s.iterVar); changed = true; }
+              checkS(s.body);
+            }
+          }
+        };
+        checkS(stmts);
+      }
+      for (const n of curInts) i64Names.add(n);
+    }
+
     for (const name of allNames) {
       if (this.locals.has(name)) continue;
       const ty = inferred.get(name);
-      if (ty === "f64") {
+      if (ty === "f64" && u32Names.has(name)) {
+        const slot = this.allocLocal(I32);
+        this.locals.set(name, { slot, kind: "u32" });
+        this.numericLocalNames.add(name);
+      } else if (ty === "f64" && i64Names.has(name)) {
+        const slot = this.allocLocal(I64);
+        this.locals.set(name, { slot, kind: "i64" });
+        this.numericLocalNames.add(name);
+      } else if (ty === "f64") {
         const slot = this.allocLocal(F64);
         this.locals.set(name, { slot, kind: "f64" });
         this.numericLocalNames.add(name);
@@ -947,6 +1446,8 @@ class WasmFnEmitter {
         const loc = this.locals.get(expr.name);
         if (loc) {
           if (loc.kind === "f64") { this.lget(loc.slot); return; }
+          if (loc.kind === "u32") { this.lget(loc.slot); this.op(OP_F64_CONVERT_I32_U); return; }
+          if (loc.kind === "i64") { this.lget(loc.slot); this.op(OP_F64_CONVERT_I64_S); return; }
           if (loc.kind === "mutptr") { this.lget(loc.slot); this.i64Load(0); this.unboxF64OnStack(); return; }
           this.lget(loc.slot); this.unboxF64OnStack(); return;
         }
@@ -1001,8 +1502,7 @@ class WasmFnEmitter {
           }
         }
         if (expr.prop === "len" || expr.prop === "byteLen") {
-          this.emitValExpr(expr.object);
-          this.emitValLenI32OnStack();
+          this.emitStrValLenI32(expr.object);
           this.op(OP_F64_CONVERT_I32_S);
           return;
         }
@@ -1080,14 +1580,24 @@ class WasmFnEmitter {
 
   emitI32Expr(expr: Expr): void {
     if (expr.kind === "int") { this.i32(expr.value | 0); return; }
+    if (expr.kind === "ident") {
+      const loc = this.locals.get(expr.name);
+      if (loc?.kind === "u32") { this.lget(loc.slot); return; }
+      if (loc?.kind === "i64") { this.lget(loc.slot); this.op(OP_I32_WRAP_I64); return; }
+    }
     if (expr.kind === "prop" && (expr.prop === "len" || expr.prop === "byteLen")) {
-      this.emitValExpr(expr.object);
-      this.emitValLenI32OnStack();
+      this.emitStrValLenI32(expr.object);
       return;
     }
     if (expr.kind === "prop" && expr.object.kind === "ident") {
       const ev = this.enumValues.get(expr.object.name);
       if (ev && ev.has(expr.prop)) { this.i32(ev.get(expr.prop)! | 0); return; }
+    }
+    if (expr.kind === "binary" && (expr.op === "+" || expr.op === "-" || expr.op === "*") && this.isKnownI64Expr(expr.left) && this.isKnownI64Expr(expr.right)) {
+      this.emitI32Expr(expr.left);
+      this.emitI32Expr(expr.right);
+      this.op(expr.op === "+" ? OP_I32_ADD : expr.op === "-" ? OP_I32_SUB : OP_I32_MUL);
+      return;
     }
     if (expr.kind === "call" && this.tryEmitI32Call(expr) !== 0) return;
     if (expr.kind === "pipe" && expr.stage.kind === "verb" && BIT_METHODS.has(expr.stage.name)) {
@@ -1145,6 +1655,12 @@ class WasmFnEmitter {
             this.op(expr.op === "==" ? OP_I64_EQ : OP_I64_NE);
             return;
           }
+          if ((isWasmBetEnabled("wasm_auto_u32_i64_locals", true) || isWasmBetEnabled("wasm_i64_fn_abi", true)) && this.isKnownI64Expr(expr.left) && this.isKnownI64Expr(expr.right)) {
+            this.emitI64Expr(expr.left);
+            this.emitI64Expr(expr.right);
+            this.op(expr.op === "==" ? OP_I64_EQ : OP_I64_NE);
+            return;
+          }
           if (this.isNumeric(expr.left) && this.isNumeric(expr.right)) {
             this.emitF64Expr(expr.left);
             this.emitF64Expr(expr.right);
@@ -1158,6 +1674,14 @@ class WasmFnEmitter {
           return;
         }
         if (expr.op === "<" || expr.op === "<=" || expr.op === ">" || expr.op === ">=") {
+          if ((isWasmBetEnabled("wasm_auto_u32_i64_locals", true) || isWasmBetEnabled("wasm_i64_fn_abi", true)) && this.isKnownI64Expr(expr.left) && this.isKnownI64Expr(expr.right)) {
+            this.emitI64Expr(expr.left);
+            this.emitI64Expr(expr.right);
+            this.op(
+              expr.op === "<" ? OP_I64_LT_S : expr.op === "<=" ? OP_I64_LE_S : expr.op === ">" ? OP_I64_GT_S : OP_I64_GE_S,
+            );
+            return;
+          }
           if (this.isNumeric(expr.left) && this.isNumeric(expr.right)) {
             this.emitF64Expr(expr.left);
             this.emitF64Expr(expr.right);
@@ -1407,6 +1931,27 @@ class WasmFnEmitter {
       const p = expr.callee.prop;
       const obj = expr.callee.object;
       const isMathNs = obj.kind === "ident" && obj.name === "math" && !this.locals.has("math") && !this.isDurableField("math");
+      if (isMathNs && isWasmBetEnabled("wasm_math_bitwise_i32", true)) {
+        if ((p === "bxor" || p === "band" || p === "bor" || p === "bshl" || p === "bshr" || p === "imul" || p === "uadd" || p === "rotl" || p === "rotr") && expr.args.length === 2) {
+          this.emitI32Expr(expr.args[0]);
+          this.emitI32Expr(expr.args[1]);
+          if (p === "bxor") this.op(OP_I32_XOR);
+          else if (p === "band") this.op(OP_I32_AND);
+          else if (p === "bor") this.op(OP_I32_OR);
+          else if (p === "imul") this.op(OP_I32_MUL);
+          else if (p === "uadd") this.op(OP_I32_ADD);
+          else if (p === "rotl") this.op(OP_I32_ROTL);
+          else if (p === "rotr") this.op(OP_I32_ROTR);
+          else if (p === "bshl") { this.i32(31); this.op(OP_I32_AND); this.op(OP_I32_SHL); }
+          else { this.i32(31); this.op(OP_I32_AND); this.op(OP_I32_SHR_U); }
+          return 2;
+        }
+        if (p === "bnot" && expr.args.length === 1) {
+          this.emitI32Expr(expr.args[0]);
+          this.i32(-1); this.op(OP_I32_XOR);
+          return 2;
+        }
+      }
       if (!isMathNs && BIT_METHODS.has(p)) {
         this.emitBitOpI32(obj, p, expr.args);
         return 2;
@@ -1415,26 +1960,8 @@ class WasmFnEmitter {
         this.emitBitOpI32(obj.object, `${obj.prop}.${p}`, expr.args);
         return 2;
       }
-      if ((p === "charCode" || p === "byte") && expr.args.length === 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "peek" || obj.prop === "next"))) {
-        // Inline zero-call VerinStr byte load!
-        const sv = this.allocLocal(I64);
-        const sp = this.allocLocal(I32);
-        const idx = this.allocLocal(I32);
-        this.emitValExpr(obj); this.lset(sv);
-        this.emitI32Expr(expr.args[0]); this.lset(idx);
-        this.lget(sv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_STR); this.op(OP_I64_EQ);
-        this.enterIf(I32);
-        this.lget(sv); this.op(OP_I32_WRAP_I64); this.lset(sp);
-        this.lget(idx); this.lget(sp); this.i32Load(4); this.op(OP_I32_LT_U);
-        this.enterIf(I32);
-        this.lget(sp); this.i32Load(16); this.lget(idx); this.op(OP_I32_ADD); this.u8Load(0);
-        this.emitElse();
-        this.i32(-1);
-        this.endBlock();
-        this.emitElse();
-        this.pushM(); this.lget(sv); this.lget(idx);
-        this.callImp("verin_str_char_code", [I32, I64, I32], [I32]);
-        this.endBlock();
+      if ((p === "charCode" || p === "byte") && expr.args.length <= 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "peek" || obj.prop === "next"))) {
+        this.emitStrByteI32(obj, expr.args[0]);
         return 1;
       }
       if (obj.kind === "prop" && obj.prop === "find" && p === "last" && expr.args.length === 1) {
@@ -1501,8 +2028,7 @@ class WasmFnEmitter {
     if (expr.callee.kind === "ident") {
       const name = expr.callee.name;
       if (name === "len" && expr.args.length === 1) {
-        this.emitValExpr(expr.args[0]);
-        this.emitValLenI32OnStack();
+        this.emitStrValLenI32(expr.args[0]);
         this.op(OP_F64_CONVERT_I32_S);
         return true;
       }
@@ -1534,6 +2060,11 @@ class WasmFnEmitter {
       const fn = this.userFns.get(name);
       if (fn && fn.retAbi === "f64") {
         this.emitUserFnCall(fn, expr.args);
+        return true;
+      }
+      if (fn && fn.retAbi === "i64") {
+        this.emitUserFnCall(fn, expr.args);
+        this.op(OP_F64_CONVERT_I64_S);
         return true;
       }
       const vw = this.viewDefIdxs.get(name);
@@ -1636,6 +2167,8 @@ class WasmFnEmitter {
         if (arg && arg.kind === "ident") mutFixups.push({ argName: arg.name, slotAddr });
       } else if (abi === "f64") {
         if (arg) this.emitF64Expr(arg); else this.f64(0);
+      } else if (abi === "i64") {
+        if (arg) this.emitI64Expr(arg); else this.i64(0n);
       } else if (abi === "bool") {
         if (arg) this.emitBoolExpr(arg); else this.i32(0);
       } else {
@@ -1765,6 +2298,8 @@ class WasmFnEmitter {
         const loc = this.locals.get(expr.name);
         if (loc) {
           if (loc.kind === "f64") { this.lget(loc.slot); this.boxF64OnStack(); return; }
+          if (loc.kind === "u32") { this.lget(loc.slot); this.op(OP_F64_CONVERT_I32_U); this.op(OP_I64_REINTERPRET_F64); return; }
+          if (loc.kind === "i64") { this.lget(loc.slot); this.op(OP_F64_CONVERT_I64_S); this.op(OP_I64_REINTERPRET_F64); return; }
           if (loc.kind === "mutptr") { this.lget(loc.slot); this.i64Load(0); return; }
           this.lget(loc.slot); return;
         }
@@ -2153,6 +2688,7 @@ class WasmFnEmitter {
       if (fn) {
         this.emitUserFnCall(fn, expr.args);
         if (fn.retAbi === "f64") this.boxF64OnStack();
+        else if (fn.retAbi === "i64") { this.op(OP_F64_CONVERT_I64_S); this.op(OP_I64_REINTERPRET_F64); }
         else if (fn.retAbi === "bool") { const c = this.allocLocal(I32); this.lset(c); this.emitBoxBool(c); }
         return;
       }
@@ -2871,6 +3407,7 @@ class WasmFnEmitter {
         this.emitUserFnCall(fn, fakeArgs);
         if (prev) this.locals.set("__pipe_tmp__", prev); else this.locals.delete("__pipe_tmp__");
         if (fn.retAbi === "f64") this.boxF64OnStack();
+        else if (fn.retAbi === "i64") { this.op(OP_F64_CONVERT_I64_S); this.op(OP_I64_REINTERPRET_F64); }
         else if (fn.retAbi === "bool") { const c = this.allocLocal(I32); this.lset(c); this.emitBoxBool(c); }
         return;
       }
@@ -2946,6 +3483,23 @@ class WasmFnEmitter {
       case "assign": {
         const loc = this.locals.get(stmt.name);
         if (loc) {
+          if (loc.kind === "u32") {
+            this.emitI32Expr(stmt.value);
+            this.lset(loc.slot);
+            return;
+          }
+          if (loc.kind === "i64") {
+            if (stmt.op === "=") {
+              this.emitI64Expr(stmt.value);
+              this.lset(loc.slot);
+            } else {
+              this.lget(loc.slot);
+              this.emitI64Expr(stmt.value);
+              this.op(stmt.op === "+=" ? OP_I64_ADD : OP_I64_SUB);
+              this.lset(loc.slot);
+            }
+            return;
+          }
           if (loc.kind === "f64") {
             if (stmt.op === "=") { this.emitF64Expr(stmt.value); this.lset(loc.slot); }
             else {
@@ -2970,12 +3524,46 @@ class WasmFnEmitter {
           }
           // Dynamic VerinVal local
           if (stmt.op === "=") {
-            // Hot local string/list append optimization: `s = s + x` -> `verin_str_append_local`
-            if (stmt.value.kind === "binary" && stmt.value.op === "+" && stmt.value.left.kind === "ident" && stmt.value.left.name === stmt.name) {
-              this.pushM(); this.lget(loc.slot); this.emitValExpr(stmt.value.right);
-              this.callImp("verin_str_append_local", [I32, I64, I64], [I64]);
-              this.lset(loc.slot);
-              return;
+            // Hot local string/list append optimization: `s = s + a + b + ...`
+            if (stmt.value.kind === "binary" && stmt.value.op === "+") {
+              if (isWasmBetEnabled("wasm_chained_str_append", true)) {
+                const chain: Expr[] = [];
+                let root: Expr = stmt.value;
+                while (root.kind === "binary" && root.op === "+") {
+                  chain.push(root.right);
+                  root = root.left;
+                }
+                if (root.kind === "ident" && root.name === stmt.name && chain.length >= 1) {
+                  chain.reverse();
+                  for (const part of chain) {
+                    const bLit = WasmFnEmitter.getSingleAsciiByteLit(part);
+                    if (bLit !== null) {
+                      this.pushM(); this.lget(loc.slot); this.i32(bLit);
+                      this.callImp("verin_str_append_byte", [I32, I64, I32], [I64]);
+                      this.lset(loc.slot);
+                      continue;
+                    }
+                    const sl1 = WasmFnEmitter.matchSingleByteSlice(part);
+                    if (sl1) {
+                      this.pushM(); this.lget(loc.slot);
+                      this.emitStrByteI32(sl1.obj, sl1.start);
+                      this.callImp("verin_str_append_byte", [I32, I64, I32], [I64]);
+                      this.lset(loc.slot);
+                      continue;
+                    }
+                    this.pushM(); this.lget(loc.slot); this.emitValExpr(part);
+                    this.callImp("verin_str_append_local", [I32, I64, I64], [I64]);
+                    this.lset(loc.slot);
+                  }
+                  return;
+                }
+              }
+              if (stmt.value.left.kind === "ident" && stmt.value.left.name === stmt.name) {
+                this.pushM(); this.lget(loc.slot); this.emitValExpr(stmt.value.right);
+                this.callImp("verin_str_append_local", [I32, I64, I64], [I64]);
+                this.lset(loc.slot);
+                return;
+              }
             }
             if (stmt.value.kind === "list" && stmt.value.items.length === 2 && stmt.value.items[0].kind === "spread" && stmt.value.items[0].expr.kind === "ident" && stmt.value.items[0].expr.name === stmt.name) {
               this.pushM(); this.lget(loc.slot); this.emitValExpr(stmt.value.items[1]);
@@ -3128,12 +3716,74 @@ class WasmFnEmitter {
           const end = this.allocLocal(I32);
           this.emitI32Expr(stmt.iterable.start); this.lset(idx);
           this.emitI32Expr(stmt.iterable.end); this.lset(end);
-          if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off") {
-            const span = this.allocLocal(I32);
-            this.lget(end); this.lget(idx); this.op(OP_I32_SUB);
-            if (stmt.iterable.inclusive) { this.i32(1); this.op(OP_I32_ADD); }
-            this.lset(span);
-            this.emitFuelDyn(span);
+          if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off" && !this.hoistedFuelLoops.has(stmt)) {
+            let innerExtra = 0;
+            if (isWasmBetEnabled("wasm_hoist_const_inner_fuel", true)) {
+              const getConstTrips = (it: Expr): number | null => {
+                if (it.kind !== "range") return null;
+                if (it.start.kind !== "int" || it.end.kind !== "int") return null;
+                const st = Math.trunc(it.start.value);
+                const en = Math.trunc(it.end.value);
+                const tr = it.inclusive ? en - st + 1 : en - st;
+                return tr > 0 && tr <= 1024 ? tr : null;
+              };
+              const collectInner = (ss: Stmt[]): { extra: number; loops: Stmt[] } => {
+                let extra = 0;
+                const loops: Stmt[] = [];
+                for (const st of ss) {
+                  if (st.kind === "for") {
+                    const tr = getConstTrips(st.iterable);
+                    if (tr !== null) {
+                      const nested = collectInner(st.body);
+                      const cost = tr * (1 + nested.extra);
+                      if (extra + cost <= 256) {
+                        extra += cost;
+                        loops.push(st, ...nested.loops);
+                      }
+                    }
+                  }
+                }
+                return { extra, loops };
+              };
+              const hoisted = collectInner(stmt.body);
+              if (hoisted.extra > 0) {
+                innerExtra = hoisted.extra;
+                for (const l of hoisted.loops) this.hoistedFuelLoops.add(l);
+              }
+            }
+            const mult = 1 + innerExtra;
+            const constOuter =
+              isWasmBetEnabled("wasm_hoist_const_inner_fuel", true) &&
+              stmt.iterable.start.kind === "int" &&
+              stmt.iterable.end.kind === "int"
+                ? (stmt.iterable.inclusive
+                    ? Math.trunc(stmt.iterable.end.value) - Math.trunc(stmt.iterable.start.value) + 1
+                    : Math.trunc(stmt.iterable.end.value) - Math.trunc(stmt.iterable.start.value))
+                : null;
+            if (constOuter !== null && constOuter >= 0 && constOuter * mult <= 1000000) {
+              if (constOuter * mult > 0) this.emitFuel(constOuter * mult, true);
+            } else {
+              const span = this.allocLocal(I32);
+              this.lget(end); this.lget(idx); this.op(OP_I32_SUB);
+              if (stmt.iterable.inclusive) { this.i32(1); this.op(OP_I32_ADD); }
+              this.lset(span);
+              if (mult > 1) {
+                this.lget(span); this.i32(0); this.op(OP_I32_GT_S);
+                this.enterIf(VOID);
+                const s64 = this.allocLocal(I64);
+                this.lget(span); this.op(OP_I64_EXTEND_I32_U); this.i64(BigInt(mult)); this.op(OP_I64_MUL);
+                this.ltee(s64);
+                this.i64(2147483647n); this.op(OP_I64_GT_U);
+                this.enterIf(I32);
+                this.i32(2147483647);
+                this.emitElse();
+                this.lget(s64); this.op(OP_I32_WRAP_I64);
+                this.endBlock();
+                this.lset(span);
+                this.endBlock();
+              }
+              this.emitFuelDyn(span);
+            }
           }
           this.enterBlock(VOID); // break target
           const breakDepth = this.depth;
@@ -3146,7 +3796,9 @@ class WasmFnEmitter {
           // Bind iterVar
           const loc = this.locals.get(stmt.iterVar);
           if (loc) {
-            if (loc.kind === "f64") { this.lget(idx); this.op(OP_F64_CONVERT_I32_S); this.lset(loc.slot); }
+            if (loc.kind === "i64") { this.lget(idx); this.op(OP_I64_EXTEND_I32_S); this.lset(loc.slot); }
+            else if (loc.kind === "u32") { this.lget(idx); this.lset(loc.slot); }
+            else if (loc.kind === "f64") { this.lget(idx); this.op(OP_F64_CONVERT_I32_S); this.lset(loc.slot); }
             else { this.lget(idx); this.op(OP_F64_CONVERT_I32_S); this.op(OP_I64_REINTERPRET_F64); this.lset(loc.slot); }
           }
           this.enterBlock(VOID); // continue target
@@ -3255,6 +3907,8 @@ class WasmFnEmitter {
         if (this.inUserFn) {
           if (this.retAbi === "f64") {
             if (stmt.value) this.emitF64Expr(stmt.value); else this.f64(0);
+          } else if (this.retAbi === "i64") {
+            if (stmt.value) this.emitI64Expr(stmt.value); else this.i64(0n);
           } else if (this.retAbi === "bool") {
             if (stmt.value) this.emitBoolExpr(stmt.value); else this.i32(0);
           } else if (this.retAbi === "val") {
@@ -3437,9 +4091,83 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   const inputSetterDefs = inputFields.map((f) => ({ field: f, defIdx: nextDef++, name: `verin_machine_set_input_${sanitizeSym(f.name)}` }));
 
   const userFns = new Map<string, UserFnSig>();
+  const INT_ABI_TYPES = new Set(["int", "i32", "i64"]);
+  const hasFloatExpr = (e: Expr): boolean => {
+    if (e.kind === "float") return true;
+    if (e.kind === "binary") {
+      if (e.op === "/") return true;
+      return hasFloatExpr(e.left) || hasFloatExpr(e.right);
+    }
+    if (e.kind === "unary") return hasFloatExpr(e.expr);
+    if (e.kind === "ternary") return hasFloatExpr(e.thenExpr) || hasFloatExpr(e.elseExpr);
+    if (e.kind === "call" && e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "math") {
+      if (["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(e.callee.prop)) return false;
+      return true;
+    }
+    return false;
+  };
+  const fnMutParamIndices = new Map<string, Set<number>>();
   for (const fn of checked.program.fns) {
-    const paramAbis = fn.params.map(paramAbiOf);
-    const retAbi = retAbiOf(fn.returnType, fn.body);
+    const s = new Set<number>();
+    fn.params.forEach((p, idx) => { if (p.mutable) s.add(idx); });
+    if (s.size > 0) fnMutParamIndices.set(fn.name, s);
+  }
+  const fnBodyReassigned = (body: Stmt[]): Set<string> => {
+    const out = new Set<string>();
+    const scanE = (e: Expr) => {
+      if (e.kind === "call") {
+        if (e.callee.kind === "ident") {
+          const mp = fnMutParamIndices.get(e.callee.name);
+          if (mp) for (const idx of mp) { const a = e.args[idx]; if (a && a.kind === "ident") out.add(a.name); }
+        }
+        scanE(e.callee); for (const a of e.args) scanE(a); for (const na of e.namedArgs) scanE(na.value);
+      } else if (e.kind === "binary") { scanE(e.left); scanE(e.right); }
+      else if (e.kind === "unary" || e.kind === "spread" || e.kind === "try" || e.kind === "try_propagate") { scanE(e.expr); }
+      else if (e.kind === "ternary") { scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); }
+      else if (e.kind === "prop") { scanE(e.object); }
+      else if (e.kind === "index") { scanE(e.object); if (e.index.kind !== "range") scanE(e.index); }
+      else if (e.kind === "list") { for (const it of e.items) scanE(it); }
+      else if (e.kind === "record") { for (const en of e.entries) scanE(en.value); }
+    };
+    const scanS = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign") { out.add(s.name); scanE(s.value); }
+        else if (s.kind === "expr") scanE(s.expr);
+        else if (s.kind === "return" && s.value) scanE(s.value);
+        else if (s.kind === "if") { scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch); }
+        else if (s.kind === "for") { out.add(s.iterVar); scanE(s.iterable); scanS(s.body); }
+      }
+    };
+    scanS(body);
+    return out;
+  };
+  const fnReturnsCleanInt = (body: Stmt[]): boolean => {
+    let ok = true;
+    const scanS = (ss: Stmt[]) => {
+      for (let i = 0; i < ss.length && ok; i++) {
+        const s = ss[i];
+        if (s.kind === "return") { if (s.value && hasFloatExpr(s.value)) ok = false; }
+        else if (s.kind === "if") { scanS(s.thenBranch); scanS(s.elseBranch); }
+        else if (s.kind === "for") { scanS(s.body); }
+        else if (i === ss.length - 1 && s.kind === "expr" && hasFloatExpr(s.expr)) ok = false;
+      }
+    };
+    scanS(body);
+    return ok;
+  };
+  const useWasmI64FnAbi = mode !== "raw" && isWasmBetEnabled("wasm_i64_fn_abi", true);
+  for (const fn of checked.program.fns) {
+    const reassigned = fnBodyReassigned(fn.body);
+    const paramAbis: ValAbi[] = fn.params.map((p) => {
+      if (p.mutable) return "mutptr";
+      const t = p.typeName?.trim();
+      if (useWasmI64FnAbi && t && INT_ABI_TYPES.has(t) && !reassigned.has(p.name)) return "i64";
+      return paramAbiOf(p);
+    });
+    let retAbi: "f64" | "i64" | "bool" | "val" = retAbiOf(fn.returnType, fn.body);
+    if (useWasmI64FnAbi && retAbi === "f64" && fn.returnType && INT_ABI_TYPES.has(fn.returnType.trim()) && fnReturnsCleanInt(fn.body)) {
+      retAbi = "i64";
+    }
     userFns.set(fn.name, { defIdx: nextDef++, name: fn.name, params: fn.params, paramAbis, retAbi });
   }
 
@@ -3453,7 +4181,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   const defTypeIds: number[] = new Array(nextDef);
   const defEmitters: WasmFnEmitter[] = new Array(nextDef);
 
-  const makeEmitter = (paramCount: number, inUserFn: boolean, retAbi: "f64" | "bool" | "val" | "void") =>
+  const makeEmitter = (paramCount: number, inUserFn: boolean, retAbi: "f64" | "i64" | "bool" | "val" | "void") =>
     new WasmFnEmitter({
       paramCount,
       ir,
@@ -3812,6 +4540,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     );
     const retSlot = b.allocLocal(rType);
     if (info.retAbi === "f64") { b.f64(0); b.lset(retSlot); }
+    else if (info.retAbi === "i64") { b.i64(0n); b.lset(retSlot); }
     else if (info.retAbi === "bool") { b.i32(0); b.lset(retSlot); }
     else { b.i64(VERIN_NULL); b.lset(retSlot); }
 
@@ -3819,6 +4548,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       const st = fn.body[i];
       if (i === fn.body.length - 1 && st.kind === "expr") {
         if (info.retAbi === "f64") b.emitF64Expr(st.expr);
+        else if (info.retAbi === "i64") b.emitI64Expr(st.expr);
         else if (info.retAbi === "bool") b.emitBoolExpr(st.expr);
         else b.emitValExpr(st.expr);
         b.lset(retSlot);

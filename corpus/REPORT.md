@@ -1,13 +1,13 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1226 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1242 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
 - **Libraries Ported:** **224** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
 - **Total Code Compression (SLOC):** 38,648 → **17,966** (**-53.5%**)
 - **Total Complexity Reduction (McCabe CC):** 8,729 → **6,559** (**-24.9%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **152 / 224** libraries (median **1.50× FASTER than V8**)
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **151 / 224** libraries (median **1.48× FASTER than V8**)
 - **LLVM Native vs Verin WASM Fast:** Median **9.2× faster**
 - **Binary Footprint:** Total `.wasm` = **1787.8 KB** (avg 8.0 KB); avg standalone LLVM native binary = **46.4 KB**
 
@@ -453,22 +453,22 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 206 | `jaro-winkler` | Jaro-Winkler similarity('DIXON', 'DICKSONX') | 0.93 | 2.94 | 2.22 | 2.4× | **0.159** | **6,293,266** | **5.85× FASTER** | **14.0×** |
 | 207 | `kmp-search` | KMP find_all('ABABCABAB') in 28B periodic string | 0.35 | 3.94 | 3.12 | 8.9× | **0.250** | **3,998,401** | **1.40× FASTER** | **12.5×** |
 | 208 | `crc8-smbus` | CRC-8 SMBus (poly 0x07) over 40B telemetry frame | 0.54 | 83.30 | 9.66 | 18.0× | **0.678** | **1,474,709** | 1.27× | **14.2×** |
-| 209 | `py-humanize-ordinal` | intcomma(1234567) vs Python 3.14 | 0.85 | 9.13 | 3.23 | 3.8× | **0.140** | **7,151,541** | **6.10× FASTER** | **23.1×** |
-| 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 5.73 | 4.99 | 3.90 | 0.7× | **0.201** | **4,985,443** | **28.56× FASTER** | **19.4×** |
-| 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 3.40 | 15.44 | 6.05 | 1.8× | **0.542** | **1,846,136** | **6.27× FASTER** | **11.2×** |
-| 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 12.81 | 40.13 | 6.96 | 0.5× | **0.671** | **1,489,095** | **19.08× FASTER** | **10.4×** |
-| 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.91 | 1.54 | 160.6× | **0.021** | **48,484,848** | 2.15× | **74.8×** |
-| 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.51 | 12.83 | 4.83 | 9.6× | **0.551** | **1,815,782** | 1.09× | **8.8×** |
-| 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 3.05 | 2.21 | 82.1× | **0.050** | **19,828,287** | 1.87× | **43.8×** |
-| 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.07 | 2.60 | 1.89 | 25.8× | **0.045** | **22,389,396** | **1.64× FASTER** | **42.4×** |
-| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.14 | 50.54 | 7.47 | 53.8× | **0.273** | **3,660,778** | 1.97× | **27.3×** |
-| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 7.23 | 2.65 | 90.5× | **0.038** | **26,618,399** | 1.28× | **70.5×** |
-| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.17 | 6.68 | 4.51 | 25.8× | **0.194** | **5,158,282** | 1.11× | **23.3×** |
-| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.10 | 121.33 | 6.03 | 61.8× | **0.101** | **9,877,519** | 1.04× | **59.5×** |
-| 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.48 | 3.82 | 30.4× | **0.224** | **4,461,657** | 1.78× | **17.1×** |
-| 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 4.76 | 3.41 | 81.5× | **0.103** | **9,666,973** | 2.47× | **33.0×** |
-| 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 3.91 | 4.99 | 83.9× | **0.093** | **10,713,635** | 1.57× | **53.5×** |
-| 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 3.22 | 0.82 | 74.7× | **0.026** | **37,949,224** | 2.40× | **31.1×** |
+| 209 | `py-humanize-ordinal` | intcomma(1234567) vs Python 3.14 | 0.87 | 9.56 | 3.17 | 3.7× | **0.142** | **7,055,321** | **6.10× FASTER** | **22.4×** |
+| 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 5.70 | 5.20 | 3.50 | 0.6× | **0.203** | **4,936,200** | **28.14× FASTER** | **17.3×** |
+| 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 3.32 | 14.71 | 8.91 | 2.7× | **0.546** | **1,831,059** | **6.07× FASTER** | **16.3×** |
+| 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 13.06 | 40.50 | 4.68 | 0.4× | **0.690** | **1,448,450** | **18.91× FASTER** | **6.8×** |
+| 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.40 | 1.68 | 176.3× | **0.021** | **47,180,939** | 2.22× | **79.3×** |
+| 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.51 | 12.45 | 5.37 | 10.6× | **0.543** | **1,841,478** | 1.07× | **9.9×** |
+| 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 3.04 | 1.98 | 68.4× | **0.050** | **19,961,674** | 1.73× | **39.6×** |
+| 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.03 | 1.02 | 0.73 | 23.0× | **0.044** | **22,706,115** | 1.39× | **16.6×** |
+| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.13 | 47.68 | 4.72 | 35.1× | **0.250** | **4,001,777** | 1.86× | **18.9×** |
+| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 8.42 | 2.41 | 84.2× | **0.038** | **26,338,663** | 1.33× | **63.4×** |
+| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.16 | 6.43 | 3.60 | 22.2× | **0.200** | **5,008,289** | 1.23× | **18.0×** |
+| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.10 | 123.11 | 1.77 | 18.1× | **0.104** | **9,569,927** | 1.07× | **17.0×** |
+| 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.19 | 3.24 | 25.6× | **0.223** | **4,490,023** | 1.76× | **14.5×** |
+| 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 4.36 | 2.88 | 64.3× | **0.103** | **9,704,969** | 2.30× | **28.0×** |
+| 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 4.45 | 1.32 | 21.4× | **0.096** | **10,391,338** | 1.56× | **13.7×** |
+| 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 3.45 | 0.79 | 71.9× | **0.028** | **36,010,083** | 2.53× | **28.4×** |
 
 ## 3. Compiler & Runtime Optimizations Discovered From This Corpus
 
