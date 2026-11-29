@@ -3107,14 +3107,48 @@ function createRuntime(
           if (Array.isArray(target)) return target.slice(-n);
           return toText(target).split("\n").slice(-n).join("\n");
         }
-        case "drop": {
+        case "first": {
+          if (args[1] !== undefined) {
+            const n = Number(args[1]);
+            if (target instanceof StreamHandle) return target.take(n);
+            if (Array.isArray(target)) return target.slice(0, n);
+            return toText(target).split("\n").slice(0, n).join("\n");
+          }
+          if (target instanceof StreamHandle) {
+            const got = target.take(1);
+            return got.length > 0 ? got[0] : null;
+          }
+          if (Array.isArray(target)) return target.length > 0 ? target[0] : null;
+          if (typeof target === "string") return target.length > 0 ? target[0] : null;
+          return null;
+        }
+        case "last": {
+          if (args[1] !== undefined) {
+            const n = Number(args[1]);
+            if (target instanceof StreamHandle) return target.last(n);
+            if (Array.isArray(target)) return target.slice(-n);
+            return toText(target).split("\n").slice(-n).join("\n");
+          }
+          if (target instanceof StreamHandle) {
+            const got = target.last(1);
+            return got.length > 0 ? got[got.length - 1] : null;
+          }
+          if (Array.isArray(target)) return target.length > 0 ? target[target.length - 1] : null;
+          if (typeof target === "string") return target.length > 0 ? target[target.length - 1] : null;
+          return null;
+        }
+        case "drop":
+        case "skip": {
           const n = Number(args[1] ?? 0);
           if (target instanceof StreamHandle) return target.drop(n);
           return Array.isArray(target) ? target.slice(n) : toText(target).slice(n);
         }
         case "len":
+        case "count":
           if (target instanceof StreamHandle) return target.count();
-          return Array.isArray(target) || typeof target === "string" ? target.length : 0;
+          if (Array.isArray(target) || typeof target === "string") return target.length;
+          if (target && typeof target === "object" && !(target instanceof Uint8Array)) return Object.keys(target).length;
+          return 0;
         case "json":
           return JSON.parse(toText(target));
         case "has":
@@ -3383,7 +3417,29 @@ function createRuntime(
           const vals = field ? arr.map((it: any) => (it && typeof it === "object" ? it[field] : it)) : arr;
           return vals.reduce((a: any, b: any) => (b > a ? b : a));
         }
-        case "flat": {
+        case "avg":
+        case "mean": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          if (arr.length === 0) return null;
+          const field = args[1] !== undefined ? String(args[1]) : undefined;
+          let total = 0;
+          for (const it of arr) {
+            const v = Number(field && it && typeof it === "object" ? (it as any)[field] : it);
+            if (Number.isFinite(v)) total += v;
+          }
+          return total / arr.length;
+        }
+        case "pluck": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          const field = args[1] !== undefined ? String(args[1]) : "";
+          return arr.map((it: any) => (it && typeof it === "object" ? (it[field] ?? null) : null));
+        }
+        case "compact": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          return arr.filter((it: any) => it !== null && it !== undefined);
+        }
+        case "flat":
+        case "flatten": {
           const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [target];
           return arr.flat(Number(args[1] ?? 1));
         }
@@ -3411,7 +3467,24 @@ function createRuntime(
         case "ok":
           return { ok: true, value: target };
         case "uniq":
-          return Array.isArray(target) ? Array.from(new Set(target)) : target;
+        case "unique": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : null;
+          return arr ? Array.from(new Set(arr)) : target;
+        }
+        case "uniq_by_keys": {
+          const list = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
+          const keys = Array.isArray(args[1]) ? (args[1] as unknown[]) : [];
+          const seen = new Set<unknown>();
+          const out: unknown[] = [];
+          for (let i = 0; i < list.length; i++) {
+            const k = keys[i];
+            if (!seen.has(k)) {
+              seen.add(k);
+              out.push(list[i]);
+            }
+          }
+          return out;
+        }
         case "sort": {
           const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? [...target] : [target];
           const desc = Boolean(args[1]);
@@ -3473,6 +3546,24 @@ function createRuntime(
       "Object.keys": "use keys(rec)",
       "Object.values": "use values(rec)",
       "Object.entries": "use entries(rec) -> [{key, value}]",
+      "pipe.filter": "use pipe: xs | where(.cond)",
+      "pipe.groupBy": "use pipe: xs | group(.field)",
+      "pipe.sortBy": "use pipe: xs | sort(.field) or | sort(-.field)",
+      "pipe.orderBy": "use pipe: xs | sort(.field) or | sort(-.field)",
+      "pipe.countBy": "use pipe: xs | tally(.field)",
+      "pipe.distinct": "use pipe: xs | unique or | unique(.field)",
+      "pipe.limit": "use pipe: xs | take(n)",
+      "pipe.offset": "use pipe: xs | drop(n) or | skip(n)",
+      "pipe.length": "use pipe: xs | len or | count",
+      "pipe.size": "use pipe: xs | len or | count",
+      "pipe.every": "use pipe: xs | all(.cond)",
+      "pipe.some": "use pipe: xs | any(.cond)",
+      "pipe.reduce": "use for x in xs { ... } or | sum / min / max / avg",
+      "pipe.fold": "use for x in xs { ... } or | sum / min / max / avg",
+      "pipe.forEach": "use for x in xs { ... } or | map(...)",
+      "pipe.each": "use for x in xs { ... } or | map(...)",
+      "pipe.flatMap": "use pipe: xs | map(...) | flat",
+      "pipe.slice": "use pipe: xs | drop(start) | take(count) or xs.slice(start, end)",
     };
     const hint = reflexHints[`${ns}.${fn}`];
     throw new Error(`Unknown host call: ${ns}.${fn}${hint ? ` (hint: ${hint})` : ""}`);

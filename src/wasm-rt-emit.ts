@@ -3916,6 +3916,95 @@ class WasmFnEmitter {
       const savedSubj = this.allocLocal(I64);
       this.pushM(); this.i64Load(HDR_SUBJECT); this.lset(savedSubj);
 
+      const emitMapToList = (mapper: Expr): number => {
+        const n = this.allocLocal(I32);
+        const i = this.allocLocal(I32);
+        const out = this.allocLocal(I64);
+        this.lget(lv); this.callImp("verin_iter_len", [I64], [I32]); this.lset(n);
+        this.pushM(); this.callImp("verin_list_new", [I32], [I64]); this.lset(out);
+        this.i32(0); this.lset(i);
+        this.enterBlock(VOID);
+        this.enterLoop(VOID);
+        this.lget(i); this.lget(n); this.op(OP_I32_GE_S); this.brIf(1);
+        const elem = this.allocLocal(I64);
+        this.lget(lv); this.lget(i); this.callImp("verin_iter_get", [I64, I32], [I64]); this.lset(elem);
+        this.pushM(); this.lget(elem); this.i64Store(HDR_SUBJECT);
+        this.pushM(); this.lget(out); this.emitValExpr(mapper);
+        this.callImp("verin_list_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+        this.lget(i); this.i32(1); this.op(OP_I32_ADD); this.lset(i);
+        this.br(0);
+        this.endBlock();
+        this.endBlock();
+        this.pushM(); this.lget(savedSubj); this.i64Store(HDR_SUBJECT);
+        return out;
+      };
+      const normalizeFieldSel = (arg: Expr): Expr => {
+        if (arg.kind === "string" && arg.parts.length === 1 && arg.parts[0].kind === "text" && arg.parts[0].value.length > 0) {
+          return { kind: "subject_prop", prop: arg.parts[0].value, span: arg.span };
+        }
+        return arg;
+      };
+
+      if (name === "count" && stage.args.length === 1) {
+        const n = this.allocLocal(I32);
+        const i = this.allocLocal(I32);
+        const cnt = this.allocLocal(I32);
+        this.lget(lv); this.callImp("verin_iter_len", [I64], [I32]); this.lset(n);
+        this.i32(0); this.lset(cnt);
+        this.i32(0); this.lset(i);
+        this.enterBlock(VOID);
+        this.enterLoop(VOID);
+        this.lget(i); this.lget(n); this.op(OP_I32_GE_S); this.brIf(1);
+        const elem = this.allocLocal(I64);
+        this.lget(lv); this.lget(i); this.callImp("verin_iter_get", [I64, I32], [I64]); this.lset(elem);
+        this.pushM(); this.lget(elem); this.i64Store(HDR_SUBJECT);
+        this.emitBoolExpr(stage.args[0]);
+        this.enterIf(VOID);
+        this.lget(cnt); this.i32(1); this.op(OP_I32_ADD); this.lset(cnt);
+        this.endBlock();
+        this.lget(i); this.i32(1); this.op(OP_I32_ADD); this.lset(i);
+        this.br(0);
+        this.endBlock();
+        this.endBlock();
+        this.pushM(); this.lget(savedSubj); this.i64Store(HDR_SUBJECT);
+        this.lget(cnt); this.op(OP_F64_CONVERT_I32_S); this.op(OP_I64_REINTERPRET_F64);
+        return;
+      }
+
+      if (name === "pluck" && stage.args.length === 1) {
+        const a0 = stage.args[0];
+        const isPlainStr = a0.kind === "string" && a0.parts.length === 1 && a0.parts[0].kind === "text";
+        if (isPlainStr || a0.kind === "subject_prop" || a0.kind === "subject") {
+          const out = emitMapToList(normalizeFieldSel(a0));
+          this.lget(out);
+          return;
+        }
+      }
+
+      if ((name === "unique" || name === "uniq") && stage.args.length === 1) {
+        const keys = emitMapToList(normalizeFieldSel(stage.args[0]));
+        const argsL = this.allocLocal(I64);
+        this.pushM(); this.callImp("verin_list_new", [I32], [I64]); this.lset(argsL);
+        this.pushM(); this.lget(argsL); this.lget(keys);
+        this.callImp("verin_list_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+        const mRaw = this.pool.internRaw("uniq_by_keys");
+        this.pushM(); this.i32(mRaw.ptr); this.i32(mRaw.len); this.lget(lv); this.lget(argsL);
+        this.callImp("verin_method_call", [I32, I32, I32, I64, I64], [I64]);
+        return;
+      }
+
+      if ((name === "sum" || name === "min" || name === "max" || name === "avg" || name === "mean") && stage.args.length === 1) {
+        const a0 = stage.args[0];
+        const isPlainStr = a0.kind === "string" && a0.parts.length === 1 && a0.parts[0].kind === "text";
+        if (!isPlainStr) {
+          const mapped = emitMapToList(a0);
+          const mRaw = this.pool.internRaw(name);
+          this.pushM(); this.i32(mRaw.ptr); this.i32(mRaw.len); this.lget(mapped); this.emitArgsList([]);
+          this.callImp("verin_method_call", [I32, I32, I32, I64, I64], [I64]);
+          return;
+        }
+      }
+
       if (name === "map" || name === "where" || name === "filter" || name === "takeWhile" || name === "dropWhile" || name === "find" || name === "any" || name === "all") {
         const n = this.allocLocal(I32);
         const i = this.allocLocal(I32);

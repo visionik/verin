@@ -6284,9 +6284,7 @@ class LlvmFnBuilder {
         return out;
       }
 
-      // Native LLVM loop for `| map(expr)`
-      if (expr.stage.name === "map" && expr.stage.args.length === 1) {
-        const mapper = expr.stage.args[0];
+      const emitMappedList = (mapper: Expr): string => {
         const out = this.fresh("mout");
         const len = this.fresh("mlen");
         const idxSlot = this.allocaSlot("i32", "mi_");
@@ -6321,6 +6319,115 @@ class LlvmFnBuilder {
         this.label(exitLbl);
         this.emit(`store i64 ${prevSubj}, ptr ${subjPtr}, align 8`);
         return out;
+      };
+      const normalizeFieldSel = (arg: Expr): Expr => {
+        if (arg.kind === "string" && arg.parts.length === 1 && arg.parts[0].kind === "text" && arg.parts[0].value.length > 0) {
+          return { kind: "subject_prop", prop: arg.parts[0].value, span: arg.span };
+        }
+        return arg;
+      };
+
+      // Native LLVM loop for `| map(expr)`
+      if (expr.stage.name === "map" && expr.stage.args.length === 1) {
+        return emitMappedList(expr.stage.args[0]);
+      }
+
+      // Native LLVM loop for `| count(pred)`
+      if (expr.stage.name === "count" && expr.stage.args.length === 1) {
+        const pred = expr.stage.args[0];
+        const cntSlot = this.allocaSlot("i32", "cpcnt_");
+        this.emit(`store i32 0, ptr ${cntSlot}, align 4`);
+        const len = this.fresh("cplen");
+        const idxSlot = this.allocaSlot("i32", "cpi_");
+        const subjPtr = this.fresh("cpsp");
+        const prevSubj = this.fresh("cpprev");
+        this.emit(`${subjPtr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
+        this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
+        this.emit(`${len} = call i32 @verin_iter_len(i64 ${left})`);
+        this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
+        const headLbl = this.freshLabel("cp_head");
+        const bodyLbl = this.freshLabel("cp_body");
+        const hitLbl = this.freshLabel("cp_hit");
+        const stepLbl = this.freshLabel("cp_step");
+        const exitLbl = this.freshLabel("cp_exit");
+        this.emitTerm(`br label %${headLbl}`);
+        this.label(headLbl);
+        const cur = this.fresh("cpi");
+        const cmp = this.fresh("cpcmp");
+        this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
+        this.emit(`${cmp} = icmp slt i32 ${cur}, ${len}`);
+        this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+        this.label(bodyLbl);
+        this.emitFuel(1, true);
+        const item = this.fresh("cpitem");
+        this.emit(`${item} = call i64 @verin_iter_get(i64 ${left}, i32 ${cur})`);
+        this.emit(`store i64 ${item}, ptr ${subjPtr}, align 8`);
+        const ok = this.emitBoolExpr(pred);
+        this.emitTerm(`br i1 ${ok}, label %${hitLbl}, label %${stepLbl}`);
+        this.label(hitLbl);
+        const c0 = this.fresh("cpc");
+        const c1 = this.fresh("cpcn");
+        this.emit(`${c0} = load i32, ptr ${cntSlot}, align 4`);
+        this.emit(`${c1} = add nsw i32 ${c0}, 1`);
+        this.emit(`store i32 ${c1}, ptr ${cntSlot}, align 4`);
+        this.emitTerm(`br label %${stepLbl}`);
+        this.label(stepLbl);
+        const nxt = this.fresh("cpnxt");
+        this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
+        this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+        this.emitTerm(`br label %${headLbl}`);
+        this.label(exitLbl);
+        this.emit(`store i64 ${prevSubj}, ptr ${subjPtr}, align 8`);
+        const cf = this.fresh("cpfin");
+        const cd = this.fresh("cpd");
+        const cb = this.fresh("cpb");
+        this.emit(`${cf} = load i32, ptr ${cntSlot}, align 4`);
+        this.emit(`${cd} = sitofp i32 ${cf} to double`);
+        this.emit(`${cb} = call i64 @verin_box_f64(double ${cd})`);
+        return cb;
+      }
+
+      // Native LLVM loop for `| pluck("field")` or `| pluck(.field)`
+      if (expr.stage.name === "pluck" && expr.stage.args.length === 1) {
+        const a0 = expr.stage.args[0];
+        const isPlainStr = a0.kind === "string" && a0.parts.length === 1 && a0.parts[0].kind === "text";
+        if (isPlainStr || a0.kind === "subject_prop" || a0.kind === "subject") {
+          return emitMappedList(normalizeFieldSel(a0));
+        }
+      }
+
+      // Native LLVM loop for `| unique(.key)` / `| unique("key")` / `| uniq(.key)`
+      if ((expr.stage.name === "unique" || expr.stage.name === "uniq") && expr.stage.args.length === 1) {
+        const keys = emitMappedList(normalizeFieldSel(expr.stage.args[0]));
+        const argsL = this.fresh("uargs");
+        this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${keys})`);
+        const { sym, byteLen } = this.strings.intern("uniq_by_keys");
+        const r = this.fresh("ur");
+        this.emit(`${r} = call i64 @verin_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${left}, i64 ${argsL})`);
+        return r;
+      }
+
+      // Native LLVM loop for `| sum(.expr)` / `| min(.expr)` / `| max(.expr)` / `| avg(.expr)` / `| mean(.expr)`
+      if (
+        (expr.stage.name === "sum" ||
+          expr.stage.name === "min" ||
+          expr.stage.name === "max" ||
+          expr.stage.name === "avg" ||
+          expr.stage.name === "mean") &&
+        expr.stage.args.length === 1
+      ) {
+        const a0 = expr.stage.args[0];
+        const isPlainStr = a0.kind === "string" && a0.parts.length === 1 && a0.parts[0].kind === "text";
+        if (!isPlainStr) {
+          const mapped = emitMappedList(a0);
+          const argsL = this.fresh("aargs");
+          this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
+          const { sym, byteLen } = this.strings.intern(expr.stage.name);
+          const r = this.fresh("ar");
+          this.emit(`${r} = call i64 @verin_method_call(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${mapped}, i64 ${argsL})`);
+          return r;
+        }
       }
 
       // Native LLVM loop for `| any(pred)`, `| all(pred)`, `| find(pred)`

@@ -563,3 +563,19 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/mcp-and-idempotency.test.ts` + `test/eval-cli.test.ts`: **11 / 11 passing** (`verin verify --watch` full violation->edit->VERIFIED round-trip in `718ms`; `verin_diff` in `26ms`).
   - `npm run build`: **45 JS modules clean**, 0 new dependencies.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 33 - Ergonomic 3-Engine Pipe Verbs (`avg`/`mean`, `count`, `first`, `last`, `pluck`, `skip`, `unique`, `flatten`, `compact`) + Pipe Reflex Hints + `verin bench` Canonical Parity Fix
+- **Category:** Better AX + Better DX + 3-Engine Parity
+- **Hypothesis:** (1) Agents and CLI one-liner users routinely reach for `| avg(.ms)`, `| count`, `| count(.ok)`, `| first`, `| last`, `| pluck(.id)`, `| skip(n)`, `| unique(.id)`, `| flatten`, and `| compact`. Previously, `count` only worked on fused range pipelines (crashing on regular lists/streams), `min("field")` / `max("field")` ignored the field arg in `runtime/verin_rt.c`, and `.field` selectors in `sum`/`min`/`max` diverged on `fast-wasm` and `llvm-native`. (2) `src/host.ts` had zero `pipe.*` reflex hints when LLMs accidentally wrote JS/SQL pipe names (`| filter`, `| groupBy`, `| sortBy`, `| distinct`, `| reduce`). (3) `src/bench.ts` compared raw `JSON.stringify` without key canonicalization, causing false parity failures on records with >8 keys under `fast-wasm`.
+- **Changes:**
+  - `src/wasm-emit.ts`, `src/wasm-rt-emit.ts`, `src/llvm-emit.ts`, `src/host.ts`, `runtime/verin_rt.c`, `runtime/verin_rt.wasm`: implemented full 3-engine parity for `avg`/`mean`, `count` (0-arg + 1-arg predicate), `first`/`last` (0-arg scalar + 1-arg slice), `pluck` (`.field`, `"field"`, and dynamic key), `skip`, `unique`/`uniq` (0-arg + 1-arg key selector), `flatten`, `compact`, `head`/`tail`, and `"field"`/`.field` symmetry on `min`/`max`/`sum`/`avg`/`mean`.
+  - `src/host.ts`: added 18 `pipe.*` reflex hints (`filter`->`where`, `groupBy`->`group`, `sortBy`->`sort`, `countBy`->`tally`, `distinct`->`unique`, `reduce`->`sum/min/max/avg`, etc.).
+  - `src/bench.ts`: added recursive `canonicalJson` comparison so object hash-bucket key ordering in `fast-wasm` never causes false parity mismatches.
+  - `src/lsp.ts`: updated `PIPE_VERBS` completions & hover docs with all new verbs and dual `"field"`/`.field` syntax.
+  - `test/pipe-verbs-parity.test.ts`: added 3-engine bit-for-bit parity test across 30 pipe expressions + reflex hints + LSP completion tests.
+- **Measurement:**
+  - `test/pipe-verbs-parity.test.ts`: **3 / 3 passing**; all 30 pipe expressions verified bit-for-bit identical across `safe-wasm` (`193us`), `fast-wasm` (`46.9us`), and `llvm-native` (`2.45us`, **79x faster than safe-wasm**).
+  - Live dogfood `verin -e 'rows = json.decode(stdin); { avg_ms: rows | avg(.ms), slow: rows | count(.ms >= 30), svcs: rows | unique(.svc) | pluck(.svc), slowest: rows | sort(-.ms) | first }'`: clean 1-line JSON summary.
+  - Full suite `npm run build` (45 JS modules) + `npm test`: **184 / 184 passing (0 failures)**; `runtime/verin_rt.wasm` rebuilt cleanly (`227K`).
+- **Verdict:** **PROMOTED.**

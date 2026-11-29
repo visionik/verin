@@ -4522,7 +4522,26 @@ class FnBuilder {
       this.emitGroupLoop(leftLocal, normalizeFieldSelector(stage.args[0], false));
       return;
     }
-    if ((stage.name === "sum" || stage.name === "min" || stage.name === "max") && stage.args.length === 1) {
+    if (stage.name === "count" && stage.args.length === 1) {
+      this.emitCountPredLoop(leftLocal, stage.args[0]);
+      return;
+    }
+    if ((stage.name === "unique" || stage.name === "uniq") && stage.args.length === 1) {
+      this.emitUniqByLoop(leftLocal, normalizeFieldSelector(stage.args[0], false));
+      return;
+    }
+    if (stage.name === "pluck" && stage.args.length === 1) {
+      const a0 = stage.args[0];
+      const isPlainStr = a0.kind === "string" && a0.parts.length === 1 && a0.parts[0].kind === "text";
+      if (isPlainStr || a0.kind === "subject_prop" || a0.kind === "subject" || a0.kind === "lambda") {
+        this.emitMapLoop(leftLocal, normalizeFieldSelector(a0, false));
+        return;
+      }
+    }
+    if (
+      (stage.name === "sum" || stage.name === "min" || stage.name === "max" || stage.name === "avg" || stage.name === "mean") &&
+      stage.args.length === 1
+    ) {
       const a0 = stage.args[0];
       const isPlainStr = a0.kind === "string" && a0.parts.length === 1 && a0.parts[0].kind === "text";
       if (!isPlainStr) {
@@ -5017,6 +5036,76 @@ class FnBuilder {
     this.emit(OP_DROP);
     this.pushStrPtrLen("pipe");
     this.pushStrPtrLen("group_by_keys");
+    this.localGet(argsList);
+    this.i32Const(0);
+    this.call(FN.call_host);
+  }
+
+  private emitCountPredLoop(srcLocal: number, pred: Expr): void {
+    const iterLocal = this.allocI32();
+    const cntLocal = this.allocI32();
+    const itemLocal = this.allocI32();
+    const prevSubj = this.allocI32();
+
+    this.call(FN.get_subject);
+    this.localSet(prevSubj);
+    this.i32Const(0);
+    this.localSet(cntLocal);
+    this.localGet(srcLocal);
+    this.call(FN.iter_open);
+    this.localSet(iterLocal);
+
+    this.emit(OP_BLOCK, BLOCK_VOID);
+    this.emit(OP_LOOP, BLOCK_VOID);
+    this.localGet(iterLocal);
+    this.call(FN.iter_next);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_BR_IF, ...uleb(1));
+
+    this.emitFuel(1, true);
+    this.localGet(iterLocal);
+    this.call(FN.iter_value);
+    this.localTee(itemLocal);
+    this.call(FN.set_subject);
+
+    this.emitItemEval(itemLocal, pred);
+    this.call(FN.is_truthy);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.localGet(cntLocal);
+    this.i32Const(1);
+    this.emit(OP_I32_ADD);
+    this.localSet(cntLocal);
+    this.emit(OP_END);
+
+    this.emit(OP_BR, ...uleb(0));
+    this.emit(OP_END);
+    this.emit(OP_END);
+
+    this.localGet(iterLocal);
+    this.call(FN.iter_close);
+    this.localGet(prevSubj);
+    this.call(FN.set_subject);
+    this.localGet(cntLocal);
+    this.call(FN.box_i32);
+  }
+
+  private emitUniqByLoop(listLocal: number, keyExpr: Expr): void {
+    const keysLocal = this.allocI32();
+    this.emitMapLoop(listLocal, keyExpr);
+    this.localSet(keysLocal);
+    const argsList = this.allocI32();
+    this.call(FN.list_new);
+    this.localSet(argsList);
+    this.localGet(argsList);
+    this.localGet(listLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.localGet(argsList);
+    this.localGet(keysLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.pushStrPtrLen("pipe");
+    this.pushStrPtrLen("uniq_by_keys");
     this.localGet(argsList);
     this.i32Const(0);
     this.call(FN.call_host);

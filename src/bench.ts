@@ -133,7 +133,7 @@ export function benchmarkVerin(source: string, options: BenchOptions = {}): Benc
 
   const safeLive = createLiveMachine(safeWasm, {}, { mode: "safe", recordJournal: false, fuelLimit: 50_000_000 });
   const safeRun = timeWasmView(safeLive, viewName, args, options.iters);
-  const expectedJson = JSON.stringify(safeRun.result);
+  const expectedJson = canonicalJson(safeRun.result);
 
   const engines: EngineBenchMetric[] = [
     {
@@ -165,7 +165,7 @@ export function benchmarkVerin(source: string, options: BenchOptions = {}): Benc
     opsPerSec: 1_000_000 / Math.max(fastRun.usPerOp, 1e-9),
     iters: fastRun.iters,
     artifactBytes: fastWasm.length,
-    parityOk: JSON.stringify(fastRun.result) === expectedJson,
+    parityOk: canonicalJson(fastRun.result) === expectedJson,
     compileMs: fastCompileMs,
     result: fastRun.result,
   });
@@ -273,7 +273,7 @@ ${argInits}
         opsPerSec: 1_000_000 / Math.max(medUs, 1e-9),
         iters: actualIters,
         artifactBytes: binBytes,
-        parityOk: JSON.stringify(parsedNative) === expectedJson,
+        parityOk: canonicalJson(parsedNative) === expectedJson,
         compileMs: llvmCompileMs,
         result: parsedNative,
       });
@@ -290,6 +290,13 @@ ${argInits}
     engines,
     llvmAvailable,
   };
+}
+
+function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(canonicalJson).join(",") + "]";
+  const keys = Object.keys(v as Record<string, unknown>).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson((v as Record<string, unknown>)[k])).join(",") + "}";
 }
 
 function fmtOps(ops: number): string {
