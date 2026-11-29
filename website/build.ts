@@ -1566,6 +1566,66 @@ const catRowsHtml = catOrder
   })
   .join("\n");
 
+const mtPath = join(ROOT, "evals", "results-multiturn-claude-sonnet.json");
+const mtData = existsSync(mtPath) ? (JSON.parse(readFileSync(mtPath, "utf8")) as any) : null;
+const multiTurnSectionHtml = mtData
+  ? (() => {
+      const tsObs: Array<Record<string, any>> = mtData.tsObs ?? [];
+      const vObs: Array<Record<string, any>> = mtData.verinObs ?? [];
+      const sessions: Array<{ id: string; title: string; taskIds: string[] }> = mtData.sessions ?? [];
+      const sessRows = sessions
+        .map((s) => {
+          const tsS = tsObs.filter((o) => o.sessionId === s.id);
+          const vS = vObs.filter((o) => o.sessionId === s.id);
+          const tsCost = tsS.reduce((a, b) => a + Number(b.costUsd), 0);
+          const vCost = vS.reduce((a, b) => a + Number(b.costUsd), 0);
+          const tsOut = tsS.reduce((a, b) => a + Number(b.outputTokens), 0);
+          const vOut = vS.reduce((a, b) => a + Number(b.outputTokens), 0);
+          const vPass = vS.filter((o) => o.passAt2 === 100).length;
+          return `<tr>
+            <td><strong>${escHtml(s.title)}</strong></td>
+            <td><strong>${vPass}/${s.taskIds.length}</strong></td>
+            <td>${tsOut} &rarr; <strong>${vOut}</strong> <span class="badge-fast">${pctDeltaStr(tsOut, vOut)}</span></td>
+            <td>$${tsCost.toFixed(4)} &rarr; <strong>$${vCost.toFixed(4)}</strong> <span class="${vCost <= tsCost ? "badge-fast" : ""}">${pctDeltaStr(tsCost, vCost)}</span></td>
+          </tr>`;
+        })
+        .join("\n");
+      const tsCostTot = Number(mtData.summary?.tsTotalCostUsd ?? 0);
+      const vCostTot = Number(mtData.summary?.verinTotalCostUsd ?? 0);
+      const tsOutTot = Number(mtData.summary?.tsTotalOutputTokens ?? 0);
+      const vOutTot = Number(mtData.summary?.verinTotalOutputTokens ?? 0);
+      const tsP1 = avgField(tsObs, "passAt1");
+      const vP1 = avgField(vObs, "passAt1");
+      const vP2 = avgField(vObs, "passAt2");
+      const tsSloc = avgField(tsObs, "sloc");
+      const vSloc = avgField(vObs, "sloc");
+      return `<div class="card" style="padding:1.5rem;margin-top:2rem">
+      <div class="section-eyebrow">Multi-Turn Cached Session Economics (Real Prompt Caching, ${mtData.primerApproxTokens}-Token Primer)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">4-Turn Cached Sessions: Verin Cuts Real Billed USD by ${pctDeltaStr(tsCostTot, vCostTot)}</h2>
+      <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
+        In isolated single-turn prompts, Verin pays the one-time <code>verin skill</code> primer cost fresh every call. In real multi-turn agent sessions (4 independent 4-turn sprints on Claude Sonnet = 16 paired turns per arm via <code>claude --resume</code>), the ${mtData.primerApproxTokens}-token primer is prompt-cached once on Turn 1 and reused at 0.1x cache-read cost on Turns 2 to 4, while shorter generated code (${tsSloc.toFixed(1)} &rarr; <strong>${vSloc.toFixed(1)} SLOC</strong>, ${pctDeltaStr(tsSloc, vSloc)}) shrinks both conversation history and output tokens (<strong>${pctDeltaStr(tsOutTot, vOutTot)}</strong>, Holm p=0.0334). Result: <strong>${vP1.toFixed(1)}% pass@1</strong> (beating TS ${tsP1.toFixed(1)}%), <strong>${vP2.toFixed(0)}% pass@2 (16/16)</strong>, and <strong>$${tsCostTot.toFixed(4)} &rarr; $${vCostTot.toFixed(4)}</strong> real billed USD (<strong>${pctDeltaStr(tsCostTot, vCostTot)}</strong>, paired p=0.0124).
+      </p>
+      <div class="corpus-table-wrap">
+        <table class="corpus-table">
+          <thead><tr><th>4-Turn Cached Sprint (Claude Sonnet)</th><th>Verin pass@2</th><th>Total Output Tokens</th><th>Real Billed USD (TS &rarr; Verin)</th></tr></thead>
+          <tbody>
+            ${sessRows}
+            <tr style="background:var(--surface-2);font-weight:600">
+              <td>Total Across All 4 Sessions (16 Paired Turns)</td>
+              <td>16/16 (100%)</td>
+              <td>${tsOutTot} &rarr; ${vOutTot} <span class="badge-fast">${pctDeltaStr(tsOutTot, vOutTot)}</span></td>
+              <td>$${tsCostTot.toFixed(4)} &rarr; $${vCostTot.toFixed(4)} <span class="badge-fast">${pctDeltaStr(tsCostTot, vCostTot)}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="color:var(--ink-soft);margin:0.85rem 0 0;font-size:0.86rem">
+        Reproduce directly with <code>node evals/multiturn.ts --model sonnet</code> (<a href="https://github.com/visionik/verin/blob/main/evals/results-multiturn-claude-sonnet.json" target="_blank" rel="noopener">raw JSON &#x2197;</a>).
+      </p>
+    </div>`;
+    })()
+  : "";
+
 const hardEvalModels = [
   { id: "claude-sonnet", label: "Claude Sonnet", vendor: "Anthropic", file: "results-hard-claude-sonnet.json", data: loadEvalJson("results-hard-claude-sonnet.json") },
   { id: "codex", label: "OpenAI Codex", vendor: "OpenAI", file: "results-hard-codex.json", data: loadEvalJson("results-hard-codex.json") },
@@ -1745,6 +1805,8 @@ const evalsHtml = pageShell({
         </tbody>
       </table>
     </div>
+
+    ${multiTurnSectionHtml}
 
     ${hardSectionHtml}
 

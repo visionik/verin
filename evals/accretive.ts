@@ -134,6 +134,15 @@ export async function createVerinEvalConfig() {
       evidence:
         "Pooled n=48 A/B (Sonnet+Haiku+Codex): totalTokens -19.3% (paired p=0.0034, Holm p=0.0206 sig), pass@1 81.3% -> 95.8% (+14.6pp, p=0.0180, matching TS 95.8%), pass@2 93.8% -> 100.0% (48/48), outputTokens -17.2% (p=0.0181). Frontier Sonnet+Codex (n=32): 100% pass@1 (vs 96.9% TS), 100% pass@2, 100% safetyCatchRate, -22.5% outputTokens, -43.6% SLOC (Holm p=0.0109).",
     },
+    compact_primer_v3_multiturn: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Compacting `verin skill` under 1,000 tokens (994 approx tok) and caching it in the system prompt across 4-turn sessions flips net billed cost strongly negative vs TypeScript while keeping 100% pass@2.",
+      metric: "costUsd, billedEqTokens, outputTokens, passAt1, passAt2",
+      evidence:
+        "claude/sonnet 4 sessions x 4 turns (n=16 paired turns, real `claude --resume` prompt caching): pass@1 87.5% TS -> 93.8% Verin (15/16), pass@2 100% (16/16), safetyCatchRate 100% (16/16), outputTokens -51.1% (paired p=0.0056, Holm p=0.0334), billedEqTokens -40.8% (p=0.0123), real billed USD -38.8% ($0.8273 TS -> $0.5064 Verin, p=0.0124), SLOC -67.4% (Holm p=0.0000).",
+    },
   });
 
   return { acc, economics, bets };

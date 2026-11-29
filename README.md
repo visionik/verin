@@ -99,15 +99,16 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
-| **Python 3.14** | 4 | **4 / 4** | **12.09x** | `py-fnmatch-glob` **27.63x**, `py-shlex-split` **18.09x** |
+| **Python 3.14** | 4 | **4 / 4** | **13.85x** | `py-fnmatch-glob` **37.6x**, `py-shlex-split` **19.3x** (WASM Fast **1.11x** vs Py) |
 | **TypeScript (V8)** | 9 | **8 / 9** | **2.49x** | `jwt-lite` **14.73x** |
 | **JavaScript (V8)** | 198 | **144 / 198** | **1.83x** | `p-limit` **64.28x**, `css-specificity` **21.78x**, `ulid-codec` **21.22x** |
-| **Go 1.24** | 5 | **1 / 5** | **0.83x** | `go-filepath-clean` **2.81x**, `gobreaker` **0.97x** |
-| **Rust (`rustc -O`)** | 4 | **0 / 4** | **0.76x** | `rs-crc32c-castagnoli` **0.99x**, `rs-aho-find` **0.83x** |
-| **C (`clang -O3`)** | 4 | **0 / 4** | **0.55x** | `c-siphash24` **0.64x**, `c-pico-status` **0.59x** |
+| **Go 1.24** | 5 | **1 / 5** | **0.85x** | `go-filepath-clean` **1.40x**, `gobreaker` **0.97x**, `go-net-ip4` **0.85x** |
+| **Rust (`rustc -O`)** | 4 | **0 / 4** | **0.75x** | `rs-crc32c-castagnoli` **0.91x**, `rs-aho-find` **0.77x** |
+| **C (`clang -O3`)** | 4 | **0 / 4** | **0.62x** | `c-pico-status` **0.75x**, `c-siphash24` **0.71x**, `c-jsmn-tokens` **0.61x** |
 
-### Paired LLM Coding Evals (Verin + 1,207-Token `verin skill` vs. TypeScript)
+### Paired LLM Coding Evals (Verin + 994-Token `verin skill` vs. TypeScript)
 Full multi-model paired benchmarks (governed by `@deft/accretive`) are published at **[verin-lang.org/evals](https://verin-lang.org/evals)** and [`evals/LEDGER.md`](./evals/LEDGER.md):
+- **Multi-Turn Cached Sessions (Claude Sonnet, 4x4 turns = 16 paired turns, real `claude --resume` prompt caching):** **93.8% `pass@1`** (beating TS 87.5%), **100.0% `pass@2` (16/16)**, **-51.1% output tokens** (Holm p=0.0334), **-67.4% SLOC** (Holm p=0.0000), and **-38.8% real billed USD** (`$0.8273 -> $0.5064`, paired p=0.0124).
 - **Core 16-Task Suite (Sonnet + Codex + Haiku, n=48 paired tasks):** **95.8% cold-start `pass@1`** (matching TypeScript; **100% on Sonnet & Codex**), **100.0% `pass@2` (48/48)**, **-17.3% output tokens** (-22.5% Frontier), and **-46.1% SLOC** (Holm p=0.0001).
 - **Tier-2 Hard 16-Task Suite (Concurrency, Transactions, Binary Codecs & Formal Traps, Frontier Sonnet + Codex, n=32):** **96.9% `pass@2`** (**100% / 16/16 certified `ACCRETIVE` on Claude Sonnet**, 15/16 on Codex), **-38.1% output tokens** (Holm p=0.0151), and **-62.4% SLOC** (Holm p=0.0000), with `verifyWasm` counterexample traces catching and repairing a subtle livelock cycle on both models on Attempt 2.
 
@@ -133,7 +134,7 @@ Think of Verin as a **verifiable, durable, sandboxed layer** that embeds cleanly
 # Install globally from npm (provides the `verin` CLI) — or run via `npx verin-lang ...`
 npm i -g verin-lang
 
-# Print the ~1,207-token AI Agent Primer
+# Print the ~994-token AI Agent Primer
 verin skill
 
 # Start the Verin MCP Code-Mode Sandbox (Streamable HTTP with built-in DDoS/amplification guard, or stdio)
