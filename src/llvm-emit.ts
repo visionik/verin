@@ -494,6 +494,30 @@ class LlvmFnBuilder {
     this.emitTerm(`br label %${doneLbl}`);
 
     this.label(slowLbl);
+    if (isOptBetEnabled("coerce_hoisted_str_entry", true)) {
+      const sv = this.fresh(`${pfx}_sv`);
+      const sraw = this.fresh(`${pfx}_sraw`);
+      const ssp = this.fresh(`${pfx}_ssp`);
+      const slp = this.fresh(`${pfx}_slp`);
+      const slv = this.fresh(`${pfx}_slv`);
+      const spp = this.fresh(`${pfx}_spp`);
+      const sdpv = this.fresh(`${pfx}_sdpv`);
+      this.emit(`${sv} = call i64 @verin_to_str(ptr %m, i64 ${valReg}) cold`);
+      this.emit(`${sraw} = and i64 ${sv}, 281474976710655`);
+      this.emit(`${ssp} = inttoptr i64 ${sraw} to ptr`);
+      this.emit(`${slp} = getelementptr inbounds %VerinStr, ptr ${ssp}, i32 0, i32 1`);
+      this.emit(`${slv} = load i32, ptr ${slp}, align 4`);
+      this.emit(`${spp} = getelementptr inbounds %VerinStr, ptr ${ssp}, i32 0, i32 4`);
+      this.emit(`${sdpv} = load ptr, ptr ${spp}, align 8`);
+      this.emitTerm(`br label %${doneLbl}`);
+
+      this.label(doneLbl);
+      const lenReg = this.fresh(`${pfx}_len`);
+      const dpReg = this.fresh(`${pfx}_dp`);
+      this.emit(`${lenReg} = phi i32 [ ${lv}, %${fastLbl} ], [ ${slv}, %${slowLbl} ]`);
+      this.emit(`${dpReg} = phi ptr [ ${dpv}, %${fastLbl} ], [ ${sdpv}, %${slowLbl} ]`);
+      return { dpReg, lenReg, isStrReg: "true" };
+    }
     this.emitTerm(`br label %${doneLbl}`);
 
     this.label(doneLbl);
@@ -518,6 +542,7 @@ class LlvmFnBuilder {
     stmts: Stmt[],
   ): void {
     this.localSlots.clear();
+    this.constRodataLists.clear();
     this.hoistedStrParams.clear();
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
@@ -671,7 +696,7 @@ class LlvmFnBuilder {
           valReg: p.reg,
           dpReg: p.strDpReg,
           lenReg: p.strLenReg,
-          isStrReg: p.strOkReg,
+          isStrReg: isOptBetEnabled("coerce_hoisted_str_entry", true) ? "true" : p.strOkReg,
         });
       } else {
         const slot = this.allocaSlot("i64", `p_${sanitizeSym(p.name)}_`);
@@ -1044,6 +1069,65 @@ class LlvmFnBuilder {
       for (const n of curInts) i64TypedNames.add(n);
     }
 
+    // Round 5 Bet (`auto_infer_i1_locals`): Automatically infer pure boolean (`i1`) locals (`closed`, `inTok`, `hasMargin`, `rooted`)!
+    const i1TypedNames = new Set<string>();
+    if (isOptBetEnabled("auto_infer_i1_locals", true)) {
+      const i1ParamNames = new Set<string>();
+      for (const p of paramRegs) if (p.abi === "i1") i1ParamNames.add(p.name);
+      const i1Candidates = new Set<string>();
+      for (const [name, ty] of localTypes) {
+        if (
+          ty === "val" &&
+          !paramNameSet.has(name) &&
+          !this.localSlots.has(name) &&
+          !mutRefPassedAll.has(name) &&
+          !this.hoistedStrParams.has(name) &&
+          !this.constRodataLists.has(name)
+        ) {
+          i1Candidates.add(name);
+        }
+      }
+      const isBoolExprWith = (e: Expr, knownBools: Set<string>): boolean => {
+        if (e.kind === "bool") return true;
+        if (e.kind === "ident") return knownBools.has(e.name) || i1ParamNames.has(e.name);
+        if (e.kind === "unary" && e.op === "!") return true;
+        if (e.kind === "binary" && ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].includes(e.op)) return true;
+        if (e.kind === "call") {
+          if (e.callee.kind === "ident" && this.userFnAbis.get(e.callee.name)?.retAbi === "i1") return true;
+          if (e.callee.kind === "prop" && ["starts", "ends", "has", "eof", "eat", "isInt"].includes(e.callee.prop)) return true;
+        }
+        if (e.kind === "ternary") return isBoolExprWith(e.thenExpr, knownBools) && isBoolExprWith(e.elseExpr, knownBools);
+        return false;
+      };
+      const curBools = new Set<string>(i1Candidates);
+      const hasAnyAssign = new Set<string>();
+      let changedB = true;
+      for (let iter = 0; iter < 5 && changedB; iter++) {
+        changedB = false;
+        const checkB = (ss: Stmt[]) => {
+          for (const s of ss) {
+            if (s.kind === "assign" && curBools.has(s.name)) {
+              hasAnyAssign.add(s.name);
+              if (s.op !== "=" || !isBoolExprWith(s.value, curBools)) {
+                curBools.delete(s.name);
+                changedB = true;
+              }
+            } else if (s.kind === "if") {
+              checkB(s.thenBranch);
+              checkB(s.elseBranch);
+            } else if (s.kind === "for") {
+              if (curBools.has(s.iterVar)) { curBools.delete(s.iterVar); changedB = true; }
+              checkB(s.body);
+            }
+          }
+        };
+        checkB(stmts);
+      }
+      for (const n of curBools) {
+        if (hasAnyAssign.has(n)) i1TypedNames.add(n);
+      }
+    }
+
     // Rank 12: Detect non-escaping small fixed-size local typed arrays (stack `alloca [N x T]`!)
     const stackArrCandidates = new Map<string, { len: number; elemType: string }>();
     const stackArrCount = new Map<string, number>();
@@ -1161,6 +1245,10 @@ class LlvmFnBuilder {
         this.emit(`store double 0.0, ptr ${slot}, align 8`);
         this.localSlots.set(name, { ptr: slot, ty: "f64" });
         this.numericLocalNames.add(name);
+      } else if (i1TypedNames.has(name)) {
+        const slot = this.allocaSlot("i1", `b_${sanitizeSym(name)}_`);
+        this.emit(`store i1 false, ptr ${slot}, align 1`);
+        this.localSlots.set(name, { ptr: slot, ty: "i1" });
       } else {
         const stName = this.localStructType.get(name);
         const sLayout = stName ? this.scalarStructs.get(stName) : undefined;
@@ -1179,6 +1267,7 @@ class LlvmFnBuilder {
 
   clearLocals(): void {
     this.localSlots.clear();
+    this.constRodataLists.clear();
     this.hoistedStrParams.clear();
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
@@ -6321,7 +6410,21 @@ class LlvmFnBuilder {
                     parts.reverse();
                     let cur = this.fresh("sc");
                     this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
-                    for (const part of parts) {
+                    const emitPartByteI32 = (p: Expr): string | null => {
+                      const litByte = LlvmFnBuilder.getAsciiSingleByte(p);
+                      if (litByte !== null) return String(litByte);
+                      const sl1 = LlvmFnBuilder.matchSingleByteSlice(p);
+                      if (sl1) {
+                        const pos = this.emitI32Expr(sl1.start);
+                        return this.emitStrByteI32(sl1.obj, pos);
+                      }
+                      return null;
+                    };
+                    const isSingleBytePart = (p: Expr): boolean =>
+                      LlvmFnBuilder.getAsciiSingleByte(p) !== null || LlvmFnBuilder.matchSingleByteSlice(p) !== null;
+                    const coalesceBytes = isOptBetEnabled("coalesce_str_append_bytes", true);
+                    for (let pi = 0; pi < parts.length; pi++) {
+                      const part = parts[pi];
                       if (
                         isOptBetEnabled("str_append_slice_and_noop", true) &&
                         part.kind === "string" &&
@@ -6329,19 +6432,29 @@ class LlvmFnBuilder {
                       ) {
                         continue;
                       }
-                      const litByte = LlvmFnBuilder.getAsciiSingleByte(part);
-                      if (litByte !== null) {
-                        const nxt = this.fresh("sb");
-                        this.emit(`${nxt} = call i64 @verin_str_append_byte(ptr %m, i64 ${cur}, i32 ${litByte})`);
+                      if (coalesceBytes && pi + 2 < parts.length && isSingleBytePart(parts[pi]) && isSingleBytePart(parts[pi + 1]) && isSingleBytePart(parts[pi + 2])) {
+                        const b0 = emitPartByteI32(parts[pi])!;
+                        const b1 = emitPartByteI32(parts[pi + 1])!;
+                        const b2 = emitPartByteI32(parts[pi + 2])!;
+                        const nxt = this.fresh("sb3");
+                        this.emit(`${nxt} = call i64 @verin_str_append_bytes3(ptr %m, i64 ${cur}, i32 ${b0}, i32 ${b1}, i32 ${b2})`);
                         cur = nxt;
+                        pi += 2;
                         continue;
                       }
-                      const sl1 = LlvmFnBuilder.matchSingleByteSlice(part);
-                      if (sl1) {
-                        const pos = this.emitI32Expr(sl1.start);
-                        const ch = this.emitStrByteI32(sl1.obj, pos);
+                      if (coalesceBytes && pi + 1 < parts.length && isSingleBytePart(parts[pi]) && isSingleBytePart(parts[pi + 1])) {
+                        const b0 = emitPartByteI32(parts[pi])!;
+                        const b1 = emitPartByteI32(parts[pi + 1])!;
+                        const nxt = this.fresh("sb2");
+                        this.emit(`${nxt} = call i64 @verin_str_append_bytes2(ptr %m, i64 ${cur}, i32 ${b0}, i32 ${b1})`);
+                        cur = nxt;
+                        pi += 1;
+                        continue;
+                      }
+                      const b0 = emitPartByteI32(part);
+                      if (b0 !== null) {
                         const nxt = this.fresh("sb");
-                        this.emit(`${nxt} = call i64 @verin_str_append_byte(ptr %m, i64 ${cur}, i32 ${ch})`);
+                        this.emit(`${nxt} = call i64 @verin_str_append_byte(ptr %m, i64 ${cur}, i32 ${b0})`);
                         cur = nxt;
                         continue;
                       }
@@ -8069,6 +8182,8 @@ entry:
     `declare i64 @verin_str_concat(ptr, i64, i64)`,
     `declare i64 @verin_str_append_local(ptr, i64, i64)`,
     `declare i64 @verin_str_append_byte(ptr, i64, i32)`,
+    `declare i64 @verin_str_append_bytes2(ptr, i64, i32, i32)`,
+    `declare i64 @verin_str_append_bytes3(ptr, i64, i32, i32, i32)`,
     `declare i64 @verin_str_append_slice(ptr, i64, i64, i32, i32)`,
     `declare i32 @verin_str_index_of(ptr, i64, i64, i32)`,
     `declare i32 @verin_str_index_of_byte(ptr, i64, i32, i32)`,

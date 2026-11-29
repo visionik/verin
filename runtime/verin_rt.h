@@ -262,6 +262,8 @@ VERIN_API VerinVal verin_str_lit(VerinRtHeader* h, const char* ptr, uint32_t len
 VerinVal verin_str_concat(VerinRtHeader* h, VerinVal a, VerinVal b);
 VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b);
 VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch);
+VerinVal verin_str_append_bytes2(VerinRtHeader* h, VerinVal a, int32_t c0, int32_t c1);
+VerinVal verin_str_append_bytes3(VerinRtHeader* h, VerinVal a, int32_t c0, int32_t c1, int32_t c2);
 VerinVal verin_str_append_slice(VerinRtHeader* h, VerinVal a, VerinVal src, int32_t start, int32_t end);
 int32_t verin_str_index_of(VerinRtHeader* h, VerinVal s, VerinVal sub, int32_t from);
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal s, int32_t ch, int32_t from);

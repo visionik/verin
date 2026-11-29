@@ -147,6 +147,27 @@ export async function createCompilerBetConfig() {
         "Hoisting immutable constant literal int/str lists (`[1000, 900, ...]`, `[\"M\", \"CM\", ...]`) inside functions to module-level `.rodata` arrays eliminates per-call list heap allocation and push loops (`roman-numerals` 6.25x faster).",
       metric: "llvmUs",
     },
+    coerce_hoisted_str_entry: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Coercing non-string values once on entry in `emitHoistStrValue` guarantees `isStrReg = true` across the entire function, eliminating all cold `verin_val_len`/`verin_str_char_code` calls and unlocking LLVM loop bounds-check elimination (`c-pico-status` -27.7%, `py-fnmatch-glob` -23.7%, `go-strconv-atoi` -22.2%, `go-net-ip4` -18.6%).",
+      metric: "llvmUs, irLines",
+    },
+    auto_infer_i1_locals: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Automatically inferring pure boolean locals (`closed`, `inTok`, `hasMargin`, `rooted`) as native `i1` allocas eliminates `verin_is_truthy` calls and NaN-box boolean tagging inside hot loops.",
+      metric: "llvmUs, irLines",
+    },
+    coalesce_str_append_bytes: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Coalescing 2-3 consecutive single-byte appends in `chained_str_append` into `verin_str_append_bytes2`/`bytes3` cuts builder header checks and length/NUL writes (`rs-percent-encode` -14.1%).",
+      metric: "llvmUs, irLines",
+    },
     wasm_math_bitwise_i32: {
       status: "accretive",
       default: true,

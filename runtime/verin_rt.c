@@ -524,6 +524,50 @@ VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch) {
   return verin_str_append_byte_slow(h, a, ch);
 }
 
+VerinVal verin_str_append_bytes2(VerinRtHeader* h, VerinVal a, int32_t c0, int32_t c1) {
+  if (__builtin_expect(((uint32_t)c0 | (uint32_t)c1) < 128u && verin_is_str(a), 1)) {
+    VerinStr* sa = verin_as_str(a);
+    if (__builtin_expect((sa->flags & VERIN_STR_BUILDER) != 0 && sa->rc == 1, 1)) {
+      VerinStrBuilder* bld = (VerinStrBuilder*)sa;
+      uint32_t len = sa->len;
+      if (__builtin_expect(len + 2u < bld->cap, 1)) {
+        char* p = (char*)sa->ptr;
+        p[len] = (char)c0;
+        p[len + 1u] = (char)c1;
+        p[len + 2u] = '\0';
+        sa->len = len + 2u;
+        sa->hash = 0;
+        return a;
+      }
+    }
+  }
+  a = verin_str_append_byte(h, a, c0);
+  return verin_str_append_byte(h, a, c1);
+}
+
+VerinVal verin_str_append_bytes3(VerinRtHeader* h, VerinVal a, int32_t c0, int32_t c1, int32_t c2) {
+  if (__builtin_expect(((uint32_t)c0 | (uint32_t)c1 | (uint32_t)c2) < 128u && verin_is_str(a), 1)) {
+    VerinStr* sa = verin_as_str(a);
+    if (__builtin_expect((sa->flags & VERIN_STR_BUILDER) != 0 && sa->rc == 1, 1)) {
+      VerinStrBuilder* bld = (VerinStrBuilder*)sa;
+      uint32_t len = sa->len;
+      if (__builtin_expect(len + 3u < bld->cap, 1)) {
+        char* p = (char*)sa->ptr;
+        p[len] = (char)c0;
+        p[len + 1u] = (char)c1;
+        p[len + 2u] = (char)c2;
+        p[len + 3u] = '\0';
+        sa->len = len + 3u;
+        sa->hash = 0;
+        return a;
+      }
+    }
+  }
+  a = verin_str_append_byte(h, a, c0);
+  a = verin_str_append_byte(h, a, c1);
+  return verin_str_append_byte(h, a, c2);
+}
+
 static void clamp_slice(int32_t len, int32_t* start, int32_t* end);
 
 VerinVal verin_str_append_slice(VerinRtHeader* h, VerinVal a, VerinVal src_v, int32_t start, int32_t end) {
