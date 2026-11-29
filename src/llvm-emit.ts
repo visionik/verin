@@ -2232,6 +2232,31 @@ class LlvmFnBuilder {
   }
 
   /** Round 2 Bet: Pure signed `i64` SSA expression detection & lowering (zero FP conversions!). */
+  private matchI64FloorDivConst(e: Expr): { lhs: Expr; k: number; shift: number } | null {
+    let inner = e;
+    if (inner.kind === "call" && inner.callee.kind === "ident" && inner.callee.name === "int" && inner.args.length === 1) {
+      inner = inner.args[0];
+    }
+    if (
+      inner.kind === "call" &&
+      inner.callee.kind === "prop" &&
+      inner.callee.object.kind === "ident" &&
+      inner.callee.object.name === "math" &&
+      inner.callee.prop === "floor" &&
+      inner.args.length === 1 &&
+      inner.args[0].kind === "binary" &&
+      inner.args[0].op === "/" &&
+      inner.args[0].right.kind === "int"
+    ) {
+      const k = inner.args[0].right.value;
+      if (Number.isInteger(k) && k >= 2 && k <= 1073741824 && this.isKnownI64Expr(inner.args[0].left)) {
+        const shift = (k & (k - 1)) === 0 ? Math.round(Math.log2(k)) : -1;
+        return { lhs: inner.args[0].left, k, shift };
+      }
+    }
+    return null;
+  }
+
   private isKnownI64Expr(e: Expr): boolean {
     if (e.kind === "int") return Number.isInteger(e.value) && Math.abs(e.value) <= 9007199254740991;
     if (e.kind === "ident") {
@@ -2240,6 +2265,10 @@ class LlvmFnBuilder {
     }
     if (e.kind === "unary" && e.op === "-") return this.isKnownI64Expr(e.expr);
     if (e.kind === "prop" && e.prop === "len" && !(e.object.kind === "ident" && this.localSoaType.has(e.object.name))) return true;
+    if (isOptBetEnabled("i64_floor_div_const", true)) {
+      if (this.matchI64FloorDivConst(e)) return true;
+      if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "int" && e.args.length === 1 && this.isKnownI64Expr(e.args[0])) return true;
+    }
     if (e.kind === "call" && e.callee.kind === "ident" && this.userFnNames.has(e.callee.name)) {
       if (this.userFnAbis.get(e.callee.name)?.retAbi === "i64") return true;
     }
@@ -2295,6 +2324,31 @@ class LlvmFnBuilder {
       const r = this.fresh("ilen");
       this.emit(`${r} = ${isOptBetEnabled("zext_len_and_i64_str_bounds", true) ? "zext" : "sext"} i32 ${l32} to i64`);
       return r;
+    }
+    if (isOptBetEnabled("i64_floor_div_const", true)) {
+      const fd = this.matchI64FloorDivConst(e);
+      if (fd) {
+        const a = this.emitI64Expr(fd.lhs);
+        if (fd.shift > 0) {
+          const r = this.fresh("ifd");
+          this.emit(`${r} = ashr i64 ${a}, ${fd.shift}`);
+          return r;
+        }
+        const q = this.fresh("ifdq");
+        const rem = this.fresh("ifdr");
+        const neg = this.fresh("ifdn");
+        const qm1 = this.fresh("ifdm");
+        const r = this.fresh("ifd");
+        this.emit(`${q} = sdiv i64 ${a}, ${fd.k}`);
+        this.emit(`${rem} = srem i64 ${a}, ${fd.k}`);
+        this.emit(`${neg} = icmp slt i64 ${rem}, 0`);
+        this.emit(`${qm1} = sub i64 ${q}, 1`);
+        this.emit(`${r} = select i1 ${neg}, i64 ${qm1}, i64 ${q}`);
+        return r;
+      }
+      if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "int" && e.args.length === 1 && this.isKnownI64Expr(e.args[0])) {
+        return this.emitI64Expr(e.args[0]);
+      }
     }
     if (e.kind === "call" && e.callee.kind === "ident" && this.userFnNames.has(e.callee.name)) {
       const abi = this.userFnAbis.get(e.callee.name);

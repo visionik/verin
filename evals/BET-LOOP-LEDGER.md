@@ -442,3 +442,29 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **Repository total:** **247 / 247 `.verin` files 100% healthy, 45 / 45 stateful invariant specs formally verified!**
   - Guardrails: `test/doctor-cli.test.ts` **3 / 3 passing**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 26 - Pure-Integer `i64` Floor Division (`i64_floor_div_const`) + Full All-224 Corpus Refresh (`176/224` Wins, `2.18x` Geomean, `2.17x` Median, C `0.70x`, JS `80.3%` Wins!)
+- **Category:** Faster (LLVM Native Compiler Round 10 + Complete 224-Library End-to-End Re-Benchmark)
+- **Hypothesis:** Disassembly of `verin_fn_is_valid_utf8_hex` (`c-utf8-dfa`) revealed `math.floor(hex.len / 2)` compiling to 7 FP/clamp instructions (`vcvtsi2sd` + `vmulsd 0.5` + `vroundsd` + `vcvttsd2si` + `sar`/`andn`), and grep found 70 `math.floor(a / K)` integer-division sites across the 224-library corpus (`varint-leb128`, `hpack-int`, `timeago-human`, `c-utf8-dfa`, `murmurhash3`, `bytes`, `url-template`, etc.). Lowering `[int(]math.floor(a / K)[)]` for positive integer constants `K >= 2` on known-`i64` `a` directly to `ashr i64 a, log2(K)` (1 instruction, exact signed floor for all positive & negative `i64`) or `sdiv`/`srem` floor adjustment eliminates FP conversions completely. Re-running the remaining 21 JS/TS corpus batches + C Batch 44 brings 100% of all 224 libraries onto our Cycles 6-26 compiler.
+- **Changes:**
+  - `src/llvm-emit.ts`: add `matchI64FloorDivConst` + `i64_floor_div_const` lowering in `isKnownI64Expr` & `emitI64Expr` (promoted default ON), plus zero-overhead `int(i64_expr)` pass-through.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`, `README.md`: re-ran C Batch 44 + all remaining 21 JS/TS batches (`2, 4, 5, 6, 7, 9, 12, 13, 14, 15, 16, 20, 24, 25, 28, 29, 32, 36, 37, 39, 40`) — 100% of all 44 batches / 224 libraries now freshly measured and checkpointed to `DELETE` mode.
+- **Measurement:**
+  - Targeted `i64_floor_div_const` Full-LTO A/B (`verin bench`, 5/5 wins, 100% bit-for-bit parity):
+    - `timeago-human.verin`: `42.3ns -> 37.9ns` (**`-10.4%`, `1.12x` faster**)
+    - `c-utf8-dfa.verin`: `71.5ns -> 64.3ns` (**`-10.0%`, `1.11x` faster**; 7 FP instructions collapsed to `shr $1, %ecx`!)
+    - `varint-leb128.verin`: `26.6ns -> 24.7ns` (**`-7.0%`, `1.08x` faster**)
+    - `hpack-int.verin`: `21.8ns -> 20.4ns` (**`-6.3%`, `1.07x` faster**)
+    - `url-template.verin`: `922.0ns -> 916.2ns` (`-0.6%`)
+  - **Complete 100%-Fresh 224-Library Polyglot Corpus (`corpus/benchmarks.sqlite`):**
+    - **Overall 224 libraries:** **`176 / 224 (78.6%)` wins** (up from Cycle 5 `157/224 = 70.1%`, **+19 new wins!**), **geomean `2.183x`** (up from `1.82x`, **`+19.9%`**!), **median `2.17x`** (up from `1.80x`!).
+    - **Python 3.14 (n=4):** **`19.222x`** (**4 / 4 wins**).
+    - **TypeScript V8 (n=9):** **`2.869x`** (**8 / 9 wins** — `jwt-lite 15.64x`, `cron-schedule 10.11x`, `stomp-parser 9.42x`).
+    - **JavaScript V8 (n=198):** **`2.178x`** (**159 / 198 = 80.3% wins!** — `p-limit 68.25x`, `css-specificity 25.58x`, `ulid-codec 25.15x`, `parse-gh-url 18.51x`, `decode-uri 16.05x`, `pluralize-en 14.52x`).
+    - **Rust `rustc -O` (n=4):** **`1.116x`** (**3 / 4 wins**).
+    - **Go 1.24 `go build` (n=5):** **`1.088x`** (**2 / 5 wins**).
+    - **C `clang -O3` (n=4):** **`0.700x`** (up from `0.62x` -> `0.66x` -> **`0.70x`**, `c-pico-status 0.77x`, `c-jsmn-tokens 0.76x`, `c-siphash24 0.72x`).
+    - **WASM Fast (`i64`) vs OG:** **`16 / 224` wins** (up from `12/224`!).
+  - Guardrails: full `npm test` (175/175 passing), `npm run build`, `node website/build.ts`, `npm pack --dry-run` (0 warnings).
+- **Verdict:** **PROMOTED.**
