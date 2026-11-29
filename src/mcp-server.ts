@@ -138,7 +138,7 @@ export interface JsonRpcResponse {
 }
 
 const MCP_PROTOCOL_VERSION = "2025-03-26";
-const SERVER_INFO = { name: "verin-mcp", version: "0.4.0" };
+const SERVER_INFO = { name: "verin-mcp", version: "0.4.1" };
 
 function parseCapsPolicy(capsList: string[] = ["fs:ro", "pty"]): {
   allowCaps: string[];

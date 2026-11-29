@@ -1,9 +1,23 @@
 # Changelog
 
-All notable changes to **StateScript** will be documented in this file.
+All notable changes to **Verin** (formerly StateScript) will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.4.1] - 2026-11-29
+
+### Added
+- **LLVM Native Optimizer Rounds 1 to 5 (`src/llvm-emit.ts`, `runtime/verin_rt.c`):** Bitwise `u32` fusion, `auto_infer_u32_locals`, `auto_infer_i64_locals`, `auto_infer_i1_locals`, `chained_str_append`, `coalesce_str_append_bytes` (`verin_str_append_bytes2`/`3`), `hoist_str_param_ptr_len`, `coerce_hoisted_str_entry`, `i64_fn_abi`, `str_fn_abi`, `hoist_const_inner_fuel`, `inline_str_starts_ends_const`, `inline_const_str_eq`, `list_pop_and_split_len` (`verin_list_pop_local`, `verin_str_split_byte`, `verin_str_split_byte_len`), `str_append_slice_and_noop` (`verin_str_append_slice`), and `const_list_rodata` (hoisting immutable literal int/str lists to `.rodata`). Cumulative `-58.0%` LLVM mean latency across the 16 polyglot libraries (`0.4310 -> 0.1811 us`); full 224-library corpus now **`1.82x` geomean vs upstream (`157/224` faster)**, **`13.85x` vs Python 3.14**, **`2.49x` vs TypeScript**, **`1.83x` vs JavaScript**, **`0.85x` vs Go 1.24**, **`0.75x` vs Rust**, and **`0.62x` vs C (`-O3 -march=native`)**.
+- **Sandboxed WASM Fast (`i64`) + JS Bridge Speedups (`src/wasm-rt-emit.ts`, `src/wasm-rt.ts`, `runtime/verin_rt.wasm`):** Ported bitwise `i32` fusion, auto `u32`/`i64` locals, chained string append, hoisted string params, `i64` fn ABI, `verin_list_pop_local`, `verin_str_split_byte_len`, `verin_str_append_slice`, plus zero-rest-array monomorphic `view()` dispatch (0 to 6 args), zero-BigInt `unboxVal()`, and lean `resetViewFast()`. Cumulative **`-54.8%` (`2.21x` faster)** WASM Fast mean (`2.203 -> 0.995 us`, `holm p=0.0000`), beating Python 3.14 overall inside sandboxed WASM (`1.11x` geomean).
+- **Hardened `verin mcp --http` DDoS & Amplification Guard (`src/mcp-server.ts`, `src/cli.ts`):** Bounded-memory LRU per-IP token bucket (`429` + `Retry-After`, ignores `X-Forwarded-For` unless `--trust-proxy`), concurrency cap (`503`), batch size limit (`400`) + batch token charging, `Content-Length` + streaming body limit (`413`), source size limit, Slowloris body timeout (`408`), output size truncation guard, `maxEvents` + monotonic fuel cap across event batches, wall-time cap (`504`), and live `/health` `limits` + `stats`.
+- **Parser, Concurrency & Bytes Ergonomics (`src/parser.ts`, `src/compose.ts`, `src/wasm-emit.ts`, `src/wasm-rt-emit.ts`, `src/llvm-emit.ts`, `src/host.ts`):** Newline-before-`else` in `if` statements & expressions; optional `=` before inline `parallel`/`race` regions, region-level `entry { ... }` / `exit { ... }` hooks, shorthand inline regions without explicit inner `state`/`final state`, and recognizing `err` as a failure final state; `bytes.from(x)`, `bb.append(x)`, `bb.build()`, `bb.finish()`, and `.toString()` aliases across all 3 backends; zero-token JS/Python reflex hints.
+- **224-Library Polyglot Corpus & Multi-Model LLM Evals (`corpus/`, `evals/`, `/evals`):** Expanded corpus from 208 to **224 libraries** across 6 languages; compacted `verin skill` v3 to **994 approx tokens**; added Tier-2 Hard 16-task eval suite (`evals/tasks-hard.ts`) with default-on `verify_counterexample_in_loop` (`claude/sonnet` `100% pass@2` certified `ACCRETIVE`, `-38.3%` output tokens, `-67.3%` SLOC) and 4x4 multi-turn cached session eval (`evals/multiturn.ts`: `93.8% pass@1` vs TS `87.5%`, `100% pass@2`, `-51.1%` output tokens, `-38.8%` real billed USD).
+
+## [0.4.0] - 2026-11-28
+
+### Added
+- **Verin Rebrand & npm Release (`verin-lang`):** Renamed CLI (`verin`), extension (`.verin`), website (`verin-lang.org`), MCP Code-Mode sandbox (`verin mcp`), `host.idempotencyKey`/`traceId`/`seq`, `v0.5`/`v0.6` typed arrays, `Cursor`, `Map`/`LruMap`, `BitSet`, `match target`, inline `wasm { ... }` SIMD, `verin bindgen` (TS/C/Python/Go/Rust), and 208-library corpus.
 
 ## [0.3.0] - 2026-11-26
 

@@ -202,4 +202,4 @@ Exposes `verin_run` (sandboxed `.verin -> .wasm` execution under strict capabili
 
 ## License
 
-MIT — see [`package.json`](./package.json). Pre-1.0 (`v0.4.0`), actively developed.
+MIT (see [`package.json`](./package.json)). Pre-1.0 (`v0.4.1`), actively developed.

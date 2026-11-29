@@ -226,7 +226,7 @@ export class LspServer {
             renameProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
-          serverInfo: { name: "verin-lsp", version: "0.4.0" },
+          serverInfo: { name: "verin-lsp", version: "0.4.1" },
         },
       };
     }
