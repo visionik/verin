@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -64,15 +64,15 @@ function usage(exitCode = 1): never {
       "  verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
       "  verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
       "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
-      "  verin check <file.verin> [--json]",
+      "  verin check <file.verin> [--json] [--watch]",
       "  verin fmt <file.verin> [--write|-w] [--check]",
       "  verin skill",
       "  verin compile <file.verin> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
-      "  verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain]",
+      "  verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain] [--watch]",
       "  verin export <file.verin> --format lean|tla|smt",
       "  verin diagram <file.verin>",
       "  verin doc <file.verin>",
-      "  verin test <file.verin> [--doc]",
+      "  verin test <file.verin> [--doc] [--watch]",
       "  verin inspect <file.wasm>",
       "  verin sim <file.verin> [--seed 42] [--steps 500]",
       "  verin flow <file.verin> [--send node:event[:arg1,arg2]]",
@@ -802,37 +802,57 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       process.stdout.write(ts);
     }
   } else if (cmd === "check") {
-    const src = readFileSync(file, "utf8");
     const jsonMode = rest.includes("--json");
-    try {
-      const prog = resolveProgramImports(parse(src), { baseDir });
-      const checked = check(prog);
-      const errors = checked.diagnostics.filter((d) => d.severity === "error");
-      const warnings = checked.diagnostics.filter((d) => d.severity === "warning");
-      if (errors.length > 0) {
-        if (jsonMode) {
-          console.log(JSON.stringify({ ok: false, errors, warnings }, null, 2));
-        } else {
-          for (const e of errors) {
-            console.error(`Error${e.span ? ` (${e.span.line}:${e.span.col})` : ""}: ${e.message}`);
+    const watchMode = rest.includes("--watch");
+    const runOnce = () => {
+      try {
+        const src = readFileSync(file, "utf8");
+        const prog = resolveProgramImports(parse(src), { baseDir });
+        const checked = check(prog);
+        const errors = checked.diagnostics.filter((d) => d.severity === "error");
+        const warnings = checked.diagnostics.filter((d) => d.severity === "warning");
+        if (errors.length > 0) {
+          if (jsonMode) {
+            console.log(JSON.stringify({ ok: false, errors, warnings }, null, 2));
+          } else {
+            for (const e of errors) {
+              console.error(`Error${e.span ? ` (${e.span.line}:${e.span.col})` : ""}: ${e.message}`);
+            }
           }
+          return false;
         }
-        process.exit(1);
+        console.log(JSON.stringify({ ok: true, manifest: checked.manifest, warnings }, null, 2));
+        return true;
+      } catch (err: any) {
+        const span = err?.span;
+        if (jsonMode) {
+          console.log(
+            JSON.stringify(
+              { ok: false, errors: [{ severity: "error", message: err?.message ?? String(err), span }], warnings: [] },
+              null,
+              2,
+            ),
+          );
+        } else {
+          console.error(err?.message ?? String(err));
+        }
+        return false;
       }
-      console.log(JSON.stringify({ ok: true, manifest: checked.manifest, warnings }, null, 2));
-    } catch (err: any) {
-      const span = err?.span;
-      if (jsonMode) {
-        console.log(
-          JSON.stringify(
-            { ok: false, errors: [{ severity: "error", message: err?.message ?? String(err), span }], warnings: [] },
-            null,
-            2,
-          ),
-        );
-      } else {
-        console.error(err?.message ?? String(err));
-      }
+    };
+    const ok = runOnce();
+    if (watchMode) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const watcher = watch(file, () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          console.log(`\n--- re-checking ${basename(file)} ---`);
+          runOnce();
+        }, 60);
+      });
+      const stop = () => { watcher.close(); process.exit(0); };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+    } else if (!ok) {
       process.exit(1);
     }
   } else if (cmd === "fmt") {
@@ -858,14 +878,38 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const { checked } = compile(src, { baseDir });
     process.stdout.write(generateMarkdownDocs(checked, file));
   } else if (cmd === "test") {
-    const src = readFileSync(file, "utf8");
     const includeDoctests = rest.includes("--doc");
-    const res = runInlineTests(src, { includeDoctests });
-    for (const r of res.results) {
-      console.log(`${r.passed ? "PASS" : "FAIL"} ${r.name} (${r.durationMs}ms)${r.error ? `: ${r.error}` : ""}`);
+    const watchMode = rest.includes("--watch");
+    const runOnce = () => {
+      try {
+        const src = readFileSync(file, "utf8");
+        const res = runInlineTests(src, { includeDoctests });
+        for (const r of res.results) {
+          console.log(`${r.passed ? "PASS" : "FAIL"} ${r.name} (${r.durationMs}ms)${r.error ? `: ${r.error}` : ""}`);
+        }
+        console.log(`\n${res.passed} passed, ${res.failed} failed`);
+        return res.failed === 0;
+      } catch (err: any) {
+        console.error(err?.message ?? String(err));
+        return false;
+      }
+    };
+    const ok = runOnce();
+    if (watchMode) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const watcher = watch(file, () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          console.log(`\n--- re-running tests on ${basename(file)} ---`);
+          runOnce();
+        }, 60);
+      });
+      const stop = () => { watcher.close(); process.exit(0); };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+    } else if (!ok) {
+      process.exit(1);
     }
-    console.log(`\n${res.passed} passed, ${res.failed} failed`);
-    if (res.failed > 0) process.exit(1);
   } else if (cmd === "compile") {
     const targetIdx = rest.indexOf("--target");
     const target = targetIdx >= 0 ? rest[targetIdx + 1] : "wasm";
@@ -962,20 +1006,45 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       console.log(`Emitted SMT-LIB2 -> ${rest[smtIdx + 1]}`);
     }
   } else if (cmd === "verify") {
-    const src = readFileSync(file, "utf8");
-    const { wasm } = compile(src, { baseDir });
     let maxDepth = 12;
     let maxStates = 1500;
     let explain = false;
+    let watchMode = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--depth" && rest[i + 1]) maxDepth = Number(rest[++i]);
       if (rest[i] === "--max-states" && rest[i + 1]) maxStates = Number(rest[++i]);
       if (rest[i] === "--explain") explain = true;
+      if (rest[i] === "--watch") watchMode = true;
     }
-    const res = verifyWasm(wasm, { maxDepth, maxStates });
-    if (explain) process.stdout.write(formatVerifyExplanation(res));
-    else console.log(JSON.stringify(res, null, 2));
-    if (!res.ok) process.exit(1);
+    const runOnce = () => {
+      try {
+        const src = readFileSync(file, "utf8");
+        const { wasm } = compile(src, { baseDir });
+        const res = verifyWasm(wasm, { maxDepth, maxStates });
+        if (explain || watchMode) process.stdout.write(formatVerifyExplanation(res));
+        else console.log(JSON.stringify(res, null, 2));
+        return res.ok;
+      } catch (err: any) {
+        console.error(err?.message ?? String(err));
+        return false;
+      }
+    };
+    const ok = runOnce();
+    if (watchMode) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const watcher = watch(file, () => {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          console.log(`\n--- re-verifying ${basename(file)} ---`);
+          runOnce();
+        }, 60);
+      });
+      const stop = () => { watcher.close(); process.exit(0); };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+    } else if (!ok) {
+      process.exit(1);
+    }
   } else if (cmd === "bench") {
     const src = readFileSync(file, "utf8");
     let view: string | undefined;

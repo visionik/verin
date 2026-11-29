@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -130,4 +130,54 @@ test("4. Pipe verbs sort, tally, group, sum, min, max support BOTH string field 
   assert.equal(out.minDot, 40);
   assert.equal(out.maxStr, 310);
   assert.equal(out.maxDot, 310);
+});
+
+test("5. verin verify --watch live re-verifies file on save from violation to VERIFIED", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "verin-watch-test-"));
+  const wf = join(ws, "gate.verin");
+  writeFileSync(
+    wf,
+    `
+var ok = false
+invariant !(inState(done) && !ok)
+state start { on go -> done }
+final state done
+`,
+    "utf8",
+  );
+  const child = spawn(process.execPath, [CLI, "verify", wf, "--watch"], { stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  let fixed = false;
+  try {
+    await new Promise<void>((resolveDone, rejectDone) => {
+      const deadline = setTimeout(() => rejectDone(new Error(`watch timed out; output:\n${out}`)), 8000);
+      child.stdout.on("data", (chunk) => {
+        out += chunk.toString("utf8");
+        if (!fixed && out.includes("FAILED: SAFETY INVARIANT VIOLATION")) {
+          fixed = true;
+          writeFileSync(
+            wf,
+            `
+var ok = false
+invariant !(inState(done) && !ok)
+state start { on go { ok = true } -> done }
+final state done
+`,
+            "utf8",
+          );
+        }
+        if (fixed && /VERIFIED\b/.test(out)) {
+          clearTimeout(deadline);
+          resolveDone();
+        }
+      });
+    });
+    assert.match(out, /FAILED: SAFETY INVARIANT VIOLATION/);
+    assert.match(out, /re-verifying gate\.verin/);
+    assert.match(out, /VERIFIED\b/);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((r) => child.once("close", r));
+    rmSync(ws, { recursive: true, force: true });
+  }
 });

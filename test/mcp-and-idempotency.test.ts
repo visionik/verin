@@ -82,7 +82,7 @@ test("2. Verin MCP Streamable HTTP server runs sandboxed code, verifies proofs, 
 
     const list = await rpc("tools/list");
     const toolNames = list.result.tools.map((t: any) => t.name);
-    assert.deepEqual(toolNames, ["verin_run", "verin_verify", "verin_check", "verin_skill"]);
+    assert.deepEqual(toolNames, ["verin_run", "verin_verify", "verin_check", "verin_diff", "verin_skill"]);
 
     // verin_skill returns compact primer
     const sk = await rpc("tools/call", { name: "verin_skill", arguments: {} });
@@ -408,4 +408,59 @@ final state idle
   const rFast = initMachine(fastWasm);
   assert.equal(rFast.views.r1, 201.6);
   assert.equal(rFast.views.r0, 202);
+});
+
+test("6. MCP verin_diff flags breaking state removal & capability escalation and confirms safe upgrades", () => {
+  const v1 = `
+use fs
+var approved = false
+invariant !(inState(done) && !approved)
+state review {
+  on approve { approved = true } -> done
+}
+final state done
+`;
+  const v2Breaking = `
+use fs, sh
+var approved = false
+state ship {
+  on go { approved = true } -> done
+}
+final state done
+`;
+  const rBad = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 50,
+    method: "tools/call",
+    params: { name: "verin_diff", arguments: { oldSource: v1, newSource: v2Breaking } },
+  });
+  assert.equal((rBad?.result as any).isError, false);
+  const pBad = JSON.parse((rBad?.result as any).content[0].text);
+  assert.equal(pBad.ok, true);
+  assert.equal(pBad.compatible, false);
+  assert.ok(pBad.diff.capabilities.added.includes("sh"));
+  assert.ok(pBad.diff.states.removed.includes("review"));
+  assert.match(String(pBad.summary), /CAPABILITY_ESCALATION|STATE_REMOVED/);
+
+  const v2Safe = `
+use fs
+var approved = false
+invariant !(inState(done) && !approved)
+state review {
+  on approve { approved = true } -> done
+  on cancel -> cancelled
+}
+final state done
+final state cancelled
+`;
+  const rOk = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 51,
+    method: "tools/call",
+    params: { name: "verin_diff", arguments: { before: v1, after: v2Safe } },
+  });
+  assert.equal((rOk?.result as any).isError, false);
+  const pOk = JSON.parse((rOk?.result as any).content[0].text);
+  assert.equal(pOk.ok, true);
+  assert.equal(pOk.compatible, true);
 });

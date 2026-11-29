@@ -10,6 +10,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { check } from "./checker.ts";
+import { diffManifests, formatSemanticDiff } from "./diff.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
 import { formatVerin } from "./fmt.ts";
 import { initMachine, readManifest, stepMachine, type HostOptions, type Snapshot } from "./host.ts";
@@ -224,6 +225,19 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "verin_diff",
+    description:
+      "Compute a semantic diff between two versions of a `.verin` workflow (`oldSource` vs `newSource`), flagging breaking state removals, capability escalations, removed events/views/invariants, and migration compatibility.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        oldSource: { type: "string", description: "Baseline `.verin` source code (before)." },
+        newSource: { type: "string", description: "Updated `.verin` source code (after)." },
+      },
+      required: ["oldSource", "newSource"],
+    },
+  },
+  {
     name: "verin_skill",
     description:
       "Return the compact (<1,000-token) Verin language primer (grammar, 5 laws, capability model, stdlib, and canonical examples) for authoring `.verin` code.",
@@ -354,6 +368,40 @@ export function handleMcpJsonRpc(
     try {
       if (name === "verin_skill") {
         return { jsonrpc: "2.0", id, result: toolResult(getAgentPrimer(), false, maxOutputBytes) };
+      }
+
+      if (name === "verin_diff") {
+        const oldRaw = args.oldSource ?? args.before ?? args.old;
+        const newRaw = args.newSource ?? args.after ?? args.new;
+        if (typeof oldRaw !== "string" || !oldRaw.trim() || typeof newRaw !== "string" || !newRaw.trim()) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: toolResult(
+              { ok: false, error: "Missing required non-empty 'oldSource' and 'newSource' parameters" },
+              true,
+              maxOutputBytes,
+            ),
+          };
+        }
+        const bigOld = checkSourceSize(oldRaw);
+        if (bigOld) return bigOld;
+        const bigNew = checkSourceSize(newRaw);
+        if (bigNew) return bigNew;
+        const oldComp = compileSourceForMcp(oldRaw, rootDir);
+        if (!oldComp.ok) {
+          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, which: "oldSource", diagnostics: oldComp.diagnostics }, true, maxOutputBytes) };
+        }
+        const newComp = compileSourceForMcp(newRaw, rootDir);
+        if (!newComp.ok) {
+          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, which: "newSource", diagnostics: newComp.diagnostics }, true, maxOutputBytes) };
+        }
+        const diff = diffManifests(oldComp.manifest, newComp.manifest);
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({ ok: true, compatible: diff.compatible, diff, summary: formatSemanticDiff(diff) }, false, maxOutputBytes),
+        };
       }
 
       if (name === "verin_check") {

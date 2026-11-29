@@ -549,3 +549,17 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - `rs-zigzag-varint`: `22.7ns` (**`1.32x` vs `rustc -O`**).
     - Rust geomean: **`1.04x` (2/4 wins, still beats `rustc -O`)**; overall 224-lib corpus **`174 / 224 (77.7%)`, geomean `2.17x`**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 32 - MCP `verin_diff` Semantic Upgrade Auditor + Live `--watch` Mode for `verin verify`, `verin test`, and `verin check`
+- **Category:** Better AX + Better DX (MCP Workflow Auditing & Live Edit-Save-Verify Loop)
+- **Hypothesis:** (1) AI agents refactoring durable `.verin` workflows over MCP had no way to audit whether an edit introduced breaking state removals, capability escalations, or removed invariants before committing. Adding `verin_diff` (with `oldSource`/`before` and `newSource`/`after` aliases + `maxSourceBytes` DDoS guards) directly to `verin mcp` gives agents instant semantic compatibility verification. (2) Developers iterating on statecharts or inline tests had to manually re-run `verin verify` / `verin test` / `verin check` after every save. Adding zero-dep debounced `--watch` mode (auto-enabling `--explain` on `verin verify --watch`) delivers sub-second edit-to-proof feedback in any editor.
+- **Changes:**
+  - `src/mcp-server.ts`: register `verin_diff` in `TOOL_DEFINITIONS` and implement handler calling `diffManifests` + `formatSemanticDiff`.
+  - `src/cli.ts`: add `--watch` live file-watcher loop (60ms debounce + clean `SIGINT`/`SIGTERM` shutdown) to `verin verify`, `verin test`, and `verin check`.
+  - `test/mcp-and-idempotency.test.ts`: update MCP tool roster and add test #6 verifying `verin_diff` flags `CAPABILITY_ESCALATION` / `STATE_REMOVED` and confirms safe upgrades.
+  - `test/eval-cli.test.ts`: add test #5 verifying `verin verify --watch` automatically detects a safety violation, picks up a live file save, and re-verifies to `VERIFIED` in `718ms`.
+- **Measurement:**
+  - `test/mcp-and-idempotency.test.ts` + `test/eval-cli.test.ts`: **11 / 11 passing** (`verin verify --watch` full violation->edit->VERIFIED round-trip in `718ms`; `verin_diff` in `26ms`).
+  - `npm run build`: **45 JS modules clean**, 0 new dependencies.
+- **Verdict:** **PROMOTED.**
