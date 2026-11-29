@@ -197,3 +197,15 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - `safe-wasm`: `3.369 us` -> `fast-wasm`: `807.5 ns` (`4.17x`) -> `llvm-native`: `13.9 ns` (**`241.51x`**, `71.69M/s`, `22.2 KB`, parity OK)
   - Guardrails: `test/bench-cli.test.ts` 2/2 passing, `npm run build` 44 JS modules clean.
 - **Verdict:** **PROMOTED.**
+
+## Cycle 12 - Live Interactive SVG Statechart Graph + Time-Travel Replay Scrubber in Worker Studio
+- **Category:** Sexier + Better UX (Durable Worker Studio Observability)
+- **Hypothesis:** Operators inspecting running durable workflows previously saw only a flat table and text journal list. Exposing `GET /workflows/:name/graph` (`DurableRuntime.workflowGraph`) and embedding a pure zero-dependency SVG statechart renderer (with BFS layered layout, glowing active state, double-ring final states, emerald traversed journal path, and clickable event edges) plus a Time-Travel Replay Scrubber (`Prev` / `Next` / `Live` + range slider + clickable journal rows) turns `verin worker` into a self-contained visual statechart debugger with zero external assets.
+- **Changes:**
+  - `src/durable-runtime.ts`: `WorkflowGraph` extraction (`workflowGraph`), `GET /workflows/:name/graph` endpoint, and upgraded `renderWorkerStudioHtml()` with inline `#stateGraph` SVG + `#scrubSlider` Time-Travel Replay Scrubber.
+  - `src/index.ts`: export `WorkflowGraph`, `WorkflowGraphEdge`, `WorkflowGraphState`.
+  - `test/diff-and-worker-ui.test.ts`: verify `GET /workflows/:name/graph` topology & edges, `#stateGraph` + `#scrubSlider` presence, and strict zero-CDN HTML guardrail (`no http(s):// links`).
+- **Measurement:**
+  - `test/diff-and-worker-ui.test.ts` + `test/durable-runtime.test.ts`: **8 / 8 passing** (including real `SIGKILL` crash recovery and zero-CDN assertion).
+  - External runtime/UI dependencies added: **0**.
+- **Verdict:** **PROMOTED.**

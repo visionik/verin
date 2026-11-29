@@ -136,6 +136,29 @@ export interface ListInstancesFilter {
   limit?: number;
 }
 
+export interface WorkflowGraphState {
+  name: string;
+  isFinal: boolean;
+  events: string[];
+  timers: string[];
+}
+
+export interface WorkflowGraphEdge {
+  from: string;
+  to: string;
+  label: string;
+  kind: "event" | "timer";
+}
+
+export interface WorkflowGraph {
+  workflow: string;
+  version: string;
+  initialState: string;
+  finalStates: string[];
+  states: WorkflowGraphState[];
+  edges: WorkflowGraphEdge[];
+}
+
 export interface ReplayAuditResult {
   ok: boolean;
   instanceId: string;
@@ -1043,6 +1066,87 @@ export class DurableRuntime {
   }
 
   /**
+   * Return the statechart topology (states + directed event/timer edges) for a registered workflow.
+   */
+  workflowGraph(name: string, version?: string): WorkflowGraph {
+    this.ensureOpen();
+    const row = this.loadWorkflowRow(name, version);
+    const wasmBytes = this.wasmCache.get(row.wasm_hash)!;
+    const manifest = readManifest(wasmBytes) as {
+      initialState?: string;
+      finalStates?: string[];
+      states?: Array<{
+        name: string;
+        isFinal?: boolean;
+        events?: string[];
+        timers?: Array<{ kind?: string; durationRaw?: string; durationMs?: number }>;
+      }>;
+    };
+    const states: WorkflowGraphState[] = (manifest.states ?? []).map((s) => ({
+      name: s.name,
+      isFinal: Boolean(s.isFinal),
+      events: s.events ?? [],
+      timers: (s.timers ?? []).map((t) => `${t.kind ?? "after"} ${t.durationRaw ?? `${t.durationMs ?? 0}ms`}`),
+    }));
+    const edges: WorkflowGraphEdge[] = [];
+    const seenEdge = new Set<string>();
+    const addEdge = (from: string, to: string, label: string, kind: "event" | "timer") => {
+      if (!from || !to) return;
+      const key = `${from}->${to}:${kind}:${label}`;
+      if (seenEdge.has(key)) return;
+      seenEdge.add(key);
+      edges.push({ from, to, label, kind });
+    };
+    const collectStmtTargets = (stmts: any[] | undefined, out: Set<string>) => {
+      if (!stmts) return;
+      for (const s of stmts) {
+        if (!s || typeof s !== "object") continue;
+        if (s.kind === "transition" && typeof s.target === "string") out.add(s.target);
+        if (s.kind === "if") {
+          collectStmtTargets(s.thenBranch, out);
+          collectStmtTargets(s.elseBranch, out);
+        } else if (s.kind === "for") {
+          collectStmtTargets(s.body, out);
+        } else if (s.kind === "match_stmt" && Array.isArray(s.arms)) {
+          for (const arm of s.arms) collectStmtTargets(arm.body, out);
+        }
+      }
+    };
+    if (row.source) {
+      try {
+        const checked = check(resolveProgramImports(parse(row.source), {}));
+        for (const st of checked.states) {
+          for (const h of st.onHandlers) {
+            const targets = new Set<string>();
+            if (h.target?.state) targets.add(h.target.state);
+            collectStmtTargets(h.action, targets);
+            if (targets.size === 0) targets.add(st.name);
+            for (const to of targets) addEdge(st.name, to, h.event, "event");
+          }
+          for (const t of st.timers) {
+            const targets = new Set<string>();
+            if (t.target?.state) targets.add(t.target.state);
+            collectStmtTargets(t.action, targets);
+            if (targets.size === 0) targets.add(st.name);
+            const label = `${t.kind} ${t.durationRaw ?? `${t.durationMs}ms`}`;
+            for (const to of targets) addEdge(st.name, to, label, "timer");
+          }
+        }
+      } catch {
+        // Fallback to manifest-only nodes if source cannot be re-parsed (e.g. external imports)
+      }
+    }
+    return {
+      workflow: row.name,
+      version: row.version,
+      initialState: manifest.initialState ?? states[0]?.name ?? "",
+      finalStates: manifest.finalStates ?? states.filter((s) => s.isFinal).map((s) => s.name),
+      states,
+      edges,
+    };
+  }
+
+  /**
    * Start background polling for due timers. Safe to call repeatedly.
    */
   startTimerLoop(pollMs = 250): void {
@@ -1129,7 +1233,12 @@ function renderWorkerStudioHtml(): string {
   .row-flex { display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; margin-bottom:0.75rem; }
   pre { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:0.65rem; overflow:auto; font-family:var(--mono); font-size:0.78rem; max-height:220px; margin:0.4rem 0 0.8rem; }
   .timeline { list-style:none; padding:0; margin:0.4rem 0 0; font-family:var(--mono); font-size:0.78rem; }
-  .timeline li { padding:0.4rem 0.55rem; border-left:2px solid var(--accent); margin:0 0 0.35rem 0.25rem; background:var(--card2); border-radius:0 6px 6px 0; }
+  .timeline li { padding:0.4rem 0.55rem; border-left:2px solid var(--accent); margin:0 0 0.35rem 0.25rem; background:var(--card2); border-radius:0 6px 6px 0; cursor:pointer; }
+  .timeline li.scrub-cur { border-left-color:var(--ok); background:rgba(34,197,94,0.14); }
+  .graph-wrap { background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:0.45rem; margin:0.5rem 0 0.75rem; overflow:auto; }
+  .graph-wrap svg { width:100%; min-height:170px; display:block; }
+  .scrubber { background:var(--card2); border:1px solid var(--line); border-radius:8px; padding:0.55rem 0.7rem; margin:0.45rem 0 0.65rem; }
+  .scrubber input[type=range] { width:100%; accent-color:var(--accent); padding:0; border:none; background:transparent; }
   .muted { color:var(--muted); font-size:0.82rem; }
 </style>
 </head>
@@ -1177,6 +1286,8 @@ function renderWorkerStudioHtml(): string {
         <span id="inspAudit" class="pill ok"></span>
         <button class="danger" style="margin-left:auto" onclick="doCancel()">Cancel</button>
       </div>
+      <div class="muted">Live Statechart Graph (click an event edge to pre-fill sender)</div>
+      <div class="graph-wrap"><svg id="stateGraph" viewBox="0 0 600 190"></svg></div>
       <div class="muted" style="margin-bottom:0.35rem">Send Event (click allowed event or type custom):</div>
       <div id="evChips" class="row-flex"></div>
       <div class="row-flex">
@@ -1190,18 +1301,142 @@ function renderWorkerStudioHtml(): string {
       <pre id="inspViews">{}</pre>
       <div class="muted">Snapshot Output &amp; Durable Vars</div>
       <pre id="inspVars">{}</pre>
-      <div class="muted">SHA-256 Hash-Chained Journal</div>
+      <div class="muted">Time-Travel Replay &amp; SHA-256 Hash-Chained Journal</div>
+      <div class="scrubber" id="scrubBar">
+        <div class="row-flex" style="margin-bottom:0.35rem">
+          <button class="sec" onclick="scrubDelta(-1)">&larr; Prev</button>
+          <button class="sec" onclick="scrubDelta(1)">Next &rarr;</button>
+          <button class="sec" onclick="scrubLive()">Live</button>
+          <span id="scrubLabel" class="pill active" style="margin-left:auto">LIVE</span>
+        </div>
+        <input id="scrubSlider" type="range" min="0" max="0" value="0" oninput="onScrub(Number(this.value))" />
+        <div id="scrubInfo" class="muted" style="font-family:var(--mono);font-size:0.76rem;margin-top:0.25rem"></div>
+      </div>
       <ul id="inspJournal" class="timeline"></ul>
     </div>
   </section>
 </main>
 <script>
 let selectedId = null;
+let lastGraph = null;
+let lastJournal = [];
+let lastRec = null;
+let scrubIdx = null;
 async function api(path, opts) {
   const r = await fetch(path, opts);
   const body = await r.json();
   return { status: r.status, body };
 }
+function renderStateGraph(graph, activeState, journal) {
+  const svg = document.getElementById('stateGraph');
+  if (!graph || !graph.states || !graph.states.length) { svg.innerHTML = ''; return; }
+  const states = graph.states;
+  const edges = graph.edges || [];
+  const depth = {};
+  const q = [];
+  if (graph.initialState) { depth[graph.initialState] = 0; q.push(graph.initialState); }
+  while (q.length) {
+    const u = q.shift();
+    for (const e of edges) {
+      if (e.from === u && depth[e.to] === undefined) {
+        depth[e.to] = depth[u] + 1;
+        q.push(e.to);
+      }
+    }
+  }
+  const cols = {};
+  for (const s of states) {
+    const d = depth[s.name] !== undefined ? depth[s.name] : Object.keys(cols).length;
+    if (!cols[d]) cols[d] = [];
+    cols[d].push(s);
+  }
+  const colKeys = Object.keys(cols).map(Number).sort((a, b) => a - b);
+  const maxRows = Math.max(1, ...colKeys.map(k => cols[k].length));
+  const colW = 165, rowH = 74, padX = 75, padY = 48;
+  const W = Math.max(520, colKeys.length * colW + padX);
+  const H = Math.max(170, maxRows * rowH + padY);
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  const pos = {};
+  colKeys.forEach((ck, ci) => {
+    const list = cols[ck];
+    const startY = (H - (list.length - 1) * rowH) / 2;
+    list.forEach((s, ri) => { pos[s.name] = { x: padX + ci * colW, y: startY + ri * rowH, isFinal: s.isFinal }; });
+  });
+  const traversed = new Set();
+  for (const j of (journal || [])) {
+    if (j.fromState && j.toState) traversed.add(j.fromState + '->' + j.toState);
+  }
+  let out = '<defs>' +
+    '<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#64748b"/></marker>' +
+    '<marker id="arrOk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#22c55e"/></marker>' +
+    '</defs>';
+  edges.forEach((e, idx) => {
+    const p1 = pos[e.from], p2 = pos[e.to];
+    if (!p1 || !p2) return;
+    const isHit = traversed.has(e.from + '->' + e.to);
+    const stroke = isHit ? '#22c55e' : (e.kind === 'timer' ? '#f59e0b' : '#475569');
+    const marker = isHit ? 'url(#arrOk)' : 'url(#arr)';
+    const clickAttr = e.kind === 'event' ? ' style="cursor:pointer" onclick="document.getElementById(\\'evName\\').value=' + JSON.stringify(e.label).replace(/"/g, '&quot;') + '"' : '';
+    if (e.from === e.to) {
+      out += '<path d="M' + (p1.x - 18) + ',' + (p1.y - 20) + ' C' + (p1.x - 35) + ',' + (p1.y - 54) + ' ' + (p1.x + 35) + ',' + (p1.y - 54) + ' ' + (p1.x + 18) + ',' + (p1.y - 20) + '" fill="none" stroke="' + stroke + '" stroke-width="1.6" marker-end="' + marker + '"/>';
+      out += '<text x="' + p1.x + '" y="' + (p1.y - 44) + '" text-anchor="middle" fill="' + (isHit ? '#86efac' : '#93a4bd') + '" font-size="10" font-family="ui-monospace,monospace"' + clickAttr + '>' + e.label + '</text>';
+    } else {
+      const dx = p2.x - p1.x, dy = p2.y - p1.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const x1 = p1.x + (dx / dist) * 44, y1 = p1.y + (dy / dist) * 20;
+      const x2 = p2.x - (dx / dist) * 48, y2 = p2.y - (dy / dist) * 22;
+      const bend = (idx % 2 === 0 ? -14 : 14);
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 + bend;
+      out += '<path d="M' + x1.toFixed(1) + ',' + y1.toFixed(1) + ' Q' + mx.toFixed(1) + ',' + my.toFixed(1) + ' ' + x2.toFixed(1) + ',' + y2.toFixed(1) + '" fill="none" stroke="' + stroke + '" stroke-width="' + (isHit ? '2.2' : '1.5') + '" marker-end="' + marker + '"/>';
+      out += '<text x="' + mx.toFixed(1) + '" y="' + (my - 4).toFixed(1) + '" text-anchor="middle" fill="' + (isHit ? '#86efac' : '#cbd5e1') + '" font-size="10" font-family="ui-monospace,monospace"' + clickAttr + '>' + e.label + '</text>';
+    }
+  });
+  for (const s of states) {
+    const p = pos[s.name];
+    const isAct = s.name === activeState;
+    const fill = isAct ? 'rgba(34,197,94,0.22)' : '#192334';
+    const stroke = isAct ? '#22c55e' : (s.isFinal ? '#7c6cff' : '#334155');
+    out += '<g>';
+    if (s.isFinal) {
+      out += '<rect x="' + (p.x - 48) + '" y="' + (p.y - 23) + '" width="96" height="46" rx="12" fill="none" stroke="' + stroke + '" stroke-width="1.2" stroke-dasharray="3,2"/>';
+    }
+    out += '<rect x="' + (p.x - 44) + '" y="' + (p.y - 19) + '" width="88" height="38" rx="9" fill="' + fill + '" stroke="' + stroke + '" stroke-width="' + (isAct ? '2.4' : '1.5') + '"/>';
+    out += '<text x="' + p.x + '" y="' + (p.y + 4) + '" text-anchor="middle" fill="' + (isAct ? '#86efac' : '#e6edf7') + '" font-size="11.5" font-weight="' + (isAct ? '700' : '500') + '" font-family="ui-monospace,monospace">' + s.name + '</text>';
+    out += '</g>';
+  }
+  svg.innerHTML = out;
+}
+function applyScrubView() {
+  if (!lastRec) return;
+  const maxIdx = Math.max(0, lastJournal.length - 1);
+  const slider = document.getElementById('scrubSlider');
+  slider.max = String(maxIdx);
+  const effectiveIdx = scrubIdx === null ? maxIdx : Math.min(scrubIdx, maxIdx);
+  slider.value = String(effectiveIdx);
+  const isLive = scrubIdx === null || effectiveIdx === maxIdx;
+  const lbl = document.getElementById('scrubLabel');
+  lbl.textContent = isLive ? 'LIVE (#' + (lastJournal[effectiveIdx]?.seq ?? 0) + ')' : 'TIME-TRAVEL STEP ' + (effectiveIdx + 1) + '/' + lastJournal.length;
+  lbl.className = isLive ? 'pill ok' : 'pill active';
+  const entry = lastJournal[effectiveIdx];
+  const shownState = entry ? (entry.toState || entry.fromState || lastRec.state) : lastRec.state;
+  const shownJournal = lastJournal.slice(0, effectiveIdx + 1);
+  document.getElementById('scrubInfo').textContent = entry
+    ? ('#' + entry.seq + ' [' + entry.kind + '] ' + (entry.fromState || '') + (entry.toState ? ' -> ' + entry.toState : '') + (entry.event ? ' on ' + entry.event : '') + ' | sha256:' + String(entry.hash || '').slice(0, 16))
+    : 'No journal entries yet.';
+  renderStateGraph(lastGraph, shownState, shownJournal);
+  document.getElementById('inspJournal').innerHTML = lastJournal.map((j, idx) =>
+    '<li class="' + (idx === effectiveIdx ? 'scrub-cur' : '') + '" onclick="onScrub(' + idx + ')">#' + j.seq + ' <strong>' + j.kind + '</strong> ' + (j.fromState || '') + (j.toState ? ' &rarr; ' + j.toState : '') +
+    (j.event ? ' [' + j.event + ']' : '') + ' <span class="muted">(' + String(j.hash || '').slice(0, 12) + ')</span></li>'
+  ).join('');
+}
+function onScrub(idx) { scrubIdx = idx; applyScrubView(); }
+function scrubDelta(d) {
+  if (!lastJournal.length) return;
+  const cur = scrubIdx === null ? lastJournal.length - 1 : scrubIdx;
+  scrubIdx = Math.max(0, Math.min(lastJournal.length - 1, cur + d));
+  applyScrubView();
+}
+function scrubLive() { scrubIdx = null; applyScrubView(); }
 async function refreshAll() {
   const [h, w, inst] = await Promise.all([api('/health'), api('/workflows'), api('/instances')]);
   document.getElementById('dbBadge').textContent = h.body.dbPath || 'sqlite';
@@ -1226,7 +1461,7 @@ async function refreshAll() {
   }).join('') : '<tr><td colspan="4" class="muted">No instances yet. Spawn one above.</td></tr>';
   if (selectedId) await loadInspector(selectedId);
 }
-async function selectInst(id) { selectedId = id; await refreshAll(); }
+async function selectInst(id) { selectedId = id; scrubIdx = null; await refreshAll(); }
 async function loadInspector(id) {
   const [rec, rep, vws] = await Promise.all([
     api('/instances/' + encodeURIComponent(id)),
@@ -1234,6 +1469,10 @@ async function loadInspector(id) {
     api('/instances/' + encodeURIComponent(id) + '/views'),
   ]);
   if (rec.status !== 200) return;
+  const g = await api('/workflows/' + encodeURIComponent(rec.body.workflow) + '/graph?version=' + encodeURIComponent(rec.body.version));
+  lastRec = rec.body;
+  lastJournal = rep.body.journal || [];
+  lastGraph = g.status === 200 ? g.body : null;
   document.getElementById('inspEmpty').style.display = 'none';
   document.getElementById('inspBody').style.display = 'block';
   document.getElementById('inspId').textContent = rec.body.id + ' (' + rec.body.workflow + '@' + rec.body.version + ')';
@@ -1253,10 +1492,7 @@ async function loadInspector(id) {
     rootVars: rec.body.snapshot.rootVars,
     timers: rec.body.timers,
   }, null, 2);
-  document.getElementById('inspJournal').innerHTML = (rep.body.journal || []).map(j =>
-    '<li>#' + j.seq + ' <strong>' + j.kind + '</strong> ' + (j.fromState || '') + (j.toState ? ' &rarr; ' + j.toState : '') +
-    (j.event ? ' [' + j.event + ']' : '') + ' <span class="muted">(' + String(j.hash || '').slice(0, 12) + ')</span></li>'
-  ).join('');
+  applyScrubView();
 }
 async function doSpawn() {
   const workflow = document.getElementById('wfSel').value;
@@ -1365,6 +1601,14 @@ export function startWorkerHttpServer(
 
       if (method === "GET" && pathname === "/workflows") {
         sendJson(res, 200, { workflows: runtime.listWorkflows() });
+        return;
+      }
+
+      const wfGraphMatch = pathname.match(/^\/workflows\/([^/]+)\/graph$/);
+      if (method === "GET" && wfGraphMatch) {
+        const wfName = decodeURIComponent(wfGraphMatch[1]);
+        const ver = urlObj.searchParams.get("version") ?? undefined;
+        sendJson(res, 200, runtime.workflowGraph(wfName, ver));
         return;
       }
 

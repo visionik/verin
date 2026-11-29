@@ -139,6 +139,9 @@ import {
   type TimerDeadline,
   type WorkerHttpServerHandle,
   type WorkerHttpServerOptions,
+  type WorkflowGraph,
+  type WorkflowGraphEdge,
+  type WorkflowGraphState,
   type WorkflowRecord,
 } from "./durable-runtime.ts";
 
@@ -291,6 +294,9 @@ export type {
   TimerDeadline,
   WorkerHttpServerHandle,
   WorkerHttpServerOptions,
+  WorkflowGraph,
+  WorkflowGraphEdge,
+  WorkflowGraphState,
   WorkflowRecord,
   InitProjectOptions,
   InitProjectResult,

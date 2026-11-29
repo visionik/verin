@@ -115,6 +115,24 @@ test("Durable Worker HTTP server serves live Worker Studio HTML at GET / and GET
     const html = await htmlRes.text();
     assert.match(html, /Verin Durable Worker Studio/);
     assert.match(html, /SHA-256 Hash-Chained Journal/);
+    assert.match(html, /id="stateGraph"/);
+    assert.match(html, /id="scrubSlider"/);
+    assert.match(html, /renderStateGraph/);
+    assert.doesNotMatch(html, /https?:\/\//i, "Worker Studio must stay 100% zero-dep with no external CDN links");
+
+    const graphRes = await fetch(`${srv.url}/workflows/deploy/graph`);
+    assert.equal(graphRes.status, 200);
+    const graph = (await graphRes.json()) as {
+      initialState: string;
+      finalStates: string[];
+      states: Array<{ name: string; isFinal: boolean }>;
+      edges: Array<{ from: string; to: string; label: string; kind: string }>;
+    };
+    assert.equal(graph.initialState, "review");
+    assert.deepEqual(graph.finalStates.sort(), ["cancelled", "done"]);
+    assert.equal(graph.states.length, 3);
+    assert.ok(graph.edges.some((e) => e.from === "review" && e.to === "done" && e.label === "approve" && e.kind === "event"));
+    assert.ok(graph.edges.some((e) => e.from === "review" && e.to === "cancelled" && e.label === "reject" && e.kind === "event"));
 
     const viewsRes = await fetch(`${srv.url}/instances/d-1/views`);
     assert.equal(viewsRes.status, 200);
