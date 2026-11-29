@@ -94,16 +94,16 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Cyclomatic complexity** | `8,695 -> 6,517` (**-25.0%**) |
 | **Sandboxed `.wasm` size** | **8.1 KB** avg (3.2 KB to 17.4 KB) |
 | **LLVM Native binary size** | **59.3 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **160 / 224 (71.4%)** (median **1.80x**, geomean **1.86x**, range **0.05x to 64.28x**) |
+| **Verin LLVM Native vs OG** | Faster on **175 / 224 (78.1%)** (median **1.93x**, geomean **2.02x**, range **0.05x to 166.0x**) |
 | **Verin WASM (`i64`) vs OG** | Faster on **12 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
 | **Python 3.14** | 4 | **4 / 4** | **19.22x** | `py-fnmatch-glob` **50.8x**, `py-shlex-split` **30.6x**, `py-textwrap-dedent` **12.7x** |
-| **TypeScript (V8)** | 9 | **8 / 9** | **2.49x** | `jwt-lite` **14.73x**, `stomp-parser` **8.56x**, `cron-schedule` **6.32x** |
-| **JavaScript (V8)** | 198 | **144 / 198** | **1.83x** | `p-limit` **64.28x**, `css-specificity` **21.78x**, `ulid-codec` **21.22x** |
+| **TypeScript (V8)** | 9 | **8 / 9** | **2.62x** | `jwt-lite` **14.73x**, `cron-schedule` **10.11x**, `stomp-parser` **8.56x** |
+| **JavaScript (V8)** | 198 | **158 / 198** | **2.01x** | `p-limit` **166.0x**, `css-specificity` **25.58x**, `ulid-codec` **25.15x** |
 | **Rust (`rustc -O`)** | 4 | **3 / 4** | **1.12x** | `rs-zigzag-varint` **1.80x**, `rs-percent-encode` **1.22x**, `rs-aho-find` **1.01x** |
-| **Go 1.24** | 5 | **1 / 5** | **0.95x** | `go-filepath-clean` **2.72x**, `gobreaker` **0.97x**, `go-net-ip4` **0.91x** |
+| **Go 1.24** | 5 | **2 / 5** | **1.09x** | `go-filepath-clean` **3.11x**, `go-net-ip4` **1.25x**, `gobreaker` **0.97x** |
 | **C (`clang -O3`)** | 4 | **0 / 4** | **0.66x** | `c-pico-status` **0.74x**, `c-jsmn-tokens` **0.71x**, `c-siphash24` **0.69x** |
 
 ### Paired LLM Coding Evals & Code-Mode MCP Benchmarks

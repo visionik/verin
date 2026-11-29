@@ -345,3 +345,24 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **Per-task turn drops:** `cm-error-tally` `6 -> 3`, `cm-p95-latency` `8 -> 5`, `cm-secret-scan` `7 -> 5`, `cm-manifest-deps` `3 -> 2`, `cm-cross-ledger` `5 -> 4`.
   - **Guardrails:** `test/mcp-and-idempotency.test.ts` 5/5 passing, `test/index-assign-parity.test.ts` 3/3 passing.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 21 - 3-Register Unboxed Local List Builder + Stack Inline Buffer (`unboxed_list_builder`) + `wasm-rt.ts` String-Input Bugfix -> Beats Go 1.24 (`1.09x`) & Crosses `2.02x` / `175/224` Overall Corpus!
+- **Category:** Faster + Bug Fix (LLVM Native Compiler Round 9 + Fast WASM Runtime + 224-Lib Corpus Re-Benchmark)
+- **Hypothesis:** Disassembly of `verin_fn_clean_path` (`go-filepath-clean`) revealed `call verin_list_append_local` inside the hot loop clobbering 4 caller-saved registers every iteration. Mirroring Cycle 16's `unboxed_str_builder`, promoting local list accumulators/stacks (`xs = []`, `xs = [...xs, v]`, `xs = xs.slice(0, xs.len - 1)`, `xs.len`, `xs[i]`, `xs[i] = v`) into 3 SSA registers `(ptr, len, cap)` with an inline 16-slot stack buffer `[16 x i64]` when non-escaping (zero arena allocations for small stacks, falling back to cold `verin_lbuf_grow` on overflow and zero-copy `verin_lbuf_finish` on `return xs`), plus marking `verin_val_to_sstr_slow` `cold`, will accelerate list/stack loops across 96/224 corpus libraries and push Go `go build` past `1.00x`.
+- **Changes:**
+  - `runtime/verin_rt.h`, `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm`: add cold `verin_lbuf_grow` + zero-copy `verin_lbuf_finish`; mark `verin_val_to_sstr_slow` `cold`.
+  - `src/llvm-emit.ts`: add airtight static qualification analysis + 3-register unboxed list builder codegen (`unboxed_list_builder` bet, promoted default ON).
+  - `src/wasm-rt.ts`: call `syncMemViews()` at the top of `writeStrToScratch` (fixed real null-view crash caught by `lww-crdt` when a Fast i64 WASM machine receives a string `input` before first view call!).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`, `README.md`: re-ran Go (Batch 42) + 18 JS/TS corpus batches (`1, 3, 8, 10, 11, 17, 18, 19, 21, 23, 26, 27, 30, 31, 33, 34, 35, 38`, 90 JS/TS libs), checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Interleaved `--paired-llvm "-unboxed_list_builder::+unboxed_list_builder"` (n=16 polyglot, 100% parity):
+    - Targeted library `go-filepath-clean`: **`0.2220 us -> 0.1904 us` (`-14.2%`, `1.17x` faster, IR `1081 -> 1021` lines)**.
+    - 16-lib polyglot mean `llvmUs`: **`0.1322 us`** (down from Cycle 16 `0.1411 us`, Cycle 10 `0.1432 us`, Cycle 6 `0.1586 us`, Cycle 5 `0.1794 us` -> **`-26.3%` cumulative**!).
+  - **224-Library Real Polyglot Corpus (`corpus/benchmarks.sqlite`):**
+    - **Overall 224 libraries:** `160/224 (71.4%, 1.858x)` -> **`175 / 224 (78.1%)` wins, geomean `2.024x` (crossed `2.0x`!), median `1.93x`**!
+    - **Go 1.24 (`go build`, n=5):** `0.946x (1/5)` -> **`1.088x (2/5 wins)`** (`go-filepath-clean` **`3.11x`**, `go-net-ip4` **`1.25x`**, `gobreaker` `0.97x`) — Verin LLVM Native now beats **5 out of 6 languages** in geomean (Python `19.22x`, TypeScript `2.62x`, JavaScript `2.01x`, Rust `1.12x`, Go `1.09x`)!
+    - **JavaScript (V8, n=198):** `144/198 (1.835x)` -> **`158 / 198 (79.8%)` wins, geomean `2.010x`** (+14 flipped wins including `interval-merge 0.98x -> 1.92x`, `nanoid-gen 0.89x -> 1.43x`, `roman-numerals 0.84x -> 1.40x`, `trie-autocomplete 1.00x -> 1.37x`, `bloom-filter 0.82x -> 1.30x`, `semver-inc 0.85x -> 1.30x`, `cidr-merge 0.97x -> 1.29x`, `mustache-lite 0.98x -> 1.16x`, `shunting-yard 0.92x -> 1.12x`, `fast-deep-equal 0.96x -> 1.08x`, `http-fresh 1.00x -> 1.04x`, `p-limit 64.3x -> 166.0x`).
+    - **TypeScript (V8, n=9):** `2.490x` -> **`2.624x` (8/9 wins)** (`cron-schedule 6.32x -> 10.11x`).
+  - Guardrails: full `npm test` + `npm run build` + `website/build.ts` + `npm pack --dry-run` (0 warnings).
+- **Verdict:** **PROMOTED.**

@@ -270,6 +270,8 @@ VerinVal verin_sbuf_finish(VerinRtHeader* h, char* ptr, uint32_t len, int32_t is
 char* verin_sbuf_append_raw(VerinRtHeader* h, char* ptr, uint32_t* len_io, uint32_t* cap_io, const char* src, uint32_t slen);
 char* verin_sbuf_append_val(VerinRtHeader* h, char* ptr, uint32_t* len_io, uint32_t* cap_io, uint8_t* ascii_io, VerinVal v);
 char* verin_sbuf_append_slice(VerinRtHeader* h, char* ptr, uint32_t* len_io, uint32_t* cap_io, uint8_t* ascii_io, VerinVal src_v, int32_t start, int32_t end);
+VerinVal* verin_lbuf_grow(VerinRtHeader* h, VerinVal* old_ptr, uint32_t len, uint32_t need, uint32_t* cap_out);
+VerinVal verin_lbuf_finish(VerinRtHeader* h, VerinVal* ptr, uint32_t len, uint32_t cap);
 VerinVal verin_str_append_slice(VerinRtHeader* h, VerinVal a, VerinVal src, int32_t start, int32_t end);
 int32_t verin_str_index_of(VerinRtHeader* h, VerinVal s, VerinVal sub, int32_t from);
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal s, int32_t ch, int32_t from);

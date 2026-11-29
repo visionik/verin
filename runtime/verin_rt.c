@@ -353,7 +353,7 @@ static void verin_init_small_ints(void) {
   verin_small_int_inited = true;
 }
 
-static __attribute__((noinline)) VerinStr* verin_val_to_sstr_slow(VerinRtHeader* h, VerinVal v) {
+static __attribute__((noinline, cold)) VerinStr* verin_val_to_sstr_slow(VerinRtHeader* h, VerinVal v) {
   if (verin_is_null(v)) return (VerinStr*)&VERIN_EMPTY_STR;
   if (v == VERIN_TRUE) return (VerinStr*)&VERIN_TRUE_STR;
   if (v == VERIN_FALSE) return (VerinStr*)&VERIN_FALSE_STR;
@@ -741,6 +741,27 @@ char* verin_sbuf_append_slice(
   *len_io = len + slen;
   if (__builtin_expect(!(sb->flags & VERIN_STR_ASCII), 0)) *ascii_io = 0;
   return ptr;
+}
+
+__attribute__((noinline, cold)) VerinVal* verin_lbuf_grow(
+    VerinRtHeader* h, VerinVal* old_ptr, uint32_t len, uint32_t need, uint32_t* cap_out) {
+  uint32_t cap = *cap_out;
+  uint32_t new_cap = cap ? cap : 8u;
+  while (new_cap < need) new_cap = new_cap < 1024u ? (new_cap * 2u) : (new_cap + (new_cap >> 1));
+  VerinVal* nb = (VerinVal*)verin_arena_alloc(&h->arena, (size_t)new_cap * sizeof(VerinVal));
+  if (len > 0 && old_ptr) memcpy(nb, old_ptr, (size_t)len * sizeof(VerinVal));
+  *cap_out = new_cap;
+  return nb;
+}
+
+VerinVal verin_lbuf_finish(VerinRtHeader* h, VerinVal* ptr, uint32_t len, uint32_t cap) {
+  VerinList* l = (VerinList*)verin_arena_alloc(&h->arena, sizeof(VerinList));
+  l->rc = 1;
+  l->len = len;
+  l->cap = cap;
+  l->flags = 0;
+  l->items = ptr;
+  return verin_tag_ptr(VERIN_TAG_LIST, l);
 }
 
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal sv, int32_t ch, int32_t from) {

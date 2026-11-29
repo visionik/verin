@@ -369,6 +369,7 @@ class LlvmFnBuilder {
   private localStructType = new Map<string, string>();
   private localSoaType = new Map<string, string>();
   private localStrBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; ascSlot: string }>();
+  private localListBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; escapes: boolean }>();
   private fnReturnStruct = new Map<string, string>();
 
   constructor(
@@ -556,6 +557,7 @@ class LlvmFnBuilder {
     this.localStructType.clear();
     this.localSoaType.clear();
     this.localStrBuilders.clear();
+    this.localListBuilders.clear();
     const markExprAliased = (e: Expr, targetName: string) => {
       switch (e.kind) {
         case "ident": if (e.name !== targetName) this.aliasedLocals.add(e.name); break;
@@ -1463,6 +1465,222 @@ class LlvmFnBuilder {
         }
       }
     }
+
+    // Cycle 21 Bet (`unboxed_list_builder`): keep loop list accumulators/stacks in 3 registers (ptr, len, cap)
+    // with an inline 16-slot stack buffer when non-escaping (zero arena allocs for small stacks!).
+    if (isOptBetEnabled("unboxed_list_builder", true)) {
+      const paramSet = new Set(paramNames);
+      const cand = new Set<string>();
+      for (const [name, loc] of this.localSlots) {
+        if (
+          loc.ty === "val" &&
+          !paramSet.has(name) &&
+          !this.aliasedLocals.has(name) &&
+          !this.localStructType.has(name) &&
+          !this.localSoaType.has(name) &&
+          !this.localNumArrayElem.has(name) &&
+          !this.localStackArrays.has(name) &&
+          !this.constRodataLists.has(name) &&
+          !this.localCursors.has(name) &&
+          !this.localStrBuilders.has(name)
+        ) {
+          cand.add(name);
+        }
+      }
+      if (cand.size > 0) {
+        const hasEmptyInit = new Set<string>();
+        const hasLoopAppend = new Set<string>();
+        const escapes = new Set<string>();
+        const disq = new Set<string>();
+        const isPopSelf = (name: string, e: Expr): boolean =>
+          e.kind === "call" &&
+          this.isNonCapMethodCall(e) &&
+          e.callee.prop === "slice" &&
+          e.callee.object.kind === "ident" &&
+          e.callee.object.name === name &&
+          e.args.length === 2 &&
+          e.args[0].kind === "int" &&
+          e.args[0].value === 0 &&
+          e.args[1].kind === "binary" &&
+          e.args[1].op === "-" &&
+          e.args[1].left.kind === "prop" &&
+          e.args[1].left.prop === "len" &&
+          e.args[1].left.object.kind === "ident" &&
+          e.args[1].left.object.name === name &&
+          e.args[1].right.kind === "int" &&
+          e.args[1].right.value === 1;
+        const isAppendSelf = (name: string, e: Expr): boolean =>
+          e.kind === "list" &&
+          e.items.length >= 2 &&
+          e.items[0].kind === "spread" &&
+          e.items[0].expr.kind === "ident" &&
+          e.items[0].expr.name === name &&
+          e.items.slice(1).every((it) => it.kind !== "spread");
+        const scanListExpr = (e: Expr | undefined) => {
+          if (!e) return;
+          switch (e.kind) {
+            case "ident":
+              if (cand.has(e.name)) disq.add(e.name);
+              break;
+            case "prop":
+              if (e.prop === "len" && e.object.kind === "ident" && cand.has(e.object.name)) return;
+              scanListExpr(e.object);
+              break;
+            case "index":
+              if (e.index.kind !== "range" && e.object.kind === "ident" && cand.has(e.object.name)) {
+                scanListExpr(e.index);
+                return;
+              }
+              scanListExpr(e.object);
+              if (e.index.kind === "range") {
+                scanListExpr(e.index.start);
+                scanListExpr(e.index.end);
+              } else {
+                scanListExpr(e.index);
+              }
+              break;
+            case "binary":
+              scanListExpr(e.left);
+              scanListExpr(e.right);
+              break;
+            case "unary":
+              scanListExpr(e.expr);
+              break;
+            case "ternary":
+              scanListExpr(e.cond);
+              scanListExpr(e.thenExpr);
+              scanListExpr(e.elseExpr);
+              break;
+            case "call":
+              scanListExpr(e.callee);
+              for (const a of e.args) scanListExpr(a);
+              for (const na of e.namedArgs) scanListExpr(na.value);
+              break;
+            case "list":
+              for (const el of e.items) scanListExpr(el.kind === "spread" ? el.expr : el);
+              break;
+            case "record":
+              for (const en of e.entries) scanListExpr(en.value);
+              break;
+            case "pipe":
+              scanListExpr(e.left);
+              if (e.stage.kind === "verb") {
+                for (const a of e.stage.args) scanListExpr(a);
+                for (const na of e.stage.namedArgs) scanListExpr(na.value);
+              } else if (e.stage.kind === "lambda") {
+                scanListExpr(e.stage.body);
+              }
+              break;
+            case "lambda":
+              scanListExpr(e.body);
+              break;
+            case "match":
+              scanListExpr(e.subject);
+              for (const arm of e.arms) {
+                if (arm.guard) scanListExpr(arm.guard);
+                scanListExpr(arm.body);
+              }
+              break;
+            case "if_expr":
+              scanListExpr(e.cond);
+              scanListExpr(e.thenExpr);
+              scanListExpr(e.elseExpr);
+              break;
+            case "try":
+            case "try_propagate":
+              scanListExpr(e.expr);
+              break;
+            case "struct_with":
+              scanListExpr(e.base);
+              for (const en of e.entries) scanListExpr(en.value);
+              break;
+            case "string":
+              for (const p of e.parts) if (p.kind === "expr") scanListExpr(p.expr);
+              break;
+            default:
+              break;
+          }
+        };
+        const scanListStmts = (ss: Stmt[], inLoop: boolean) => {
+          for (const st of ss) {
+            if (st.kind === "assign") {
+              if (cand.has(st.name)) {
+                if (st.op !== "=") {
+                  disq.add(st.name);
+                  scanListExpr(st.value);
+                } else if (st.value.kind === "list" && st.value.items.length === 0) {
+                  hasEmptyInit.add(st.name);
+                } else if (isAppendSelf(st.name, st.value)) {
+                  if (inLoop) hasLoopAppend.add(st.name);
+                  for (const it of (st.value as Extract<Expr, { kind: "list" }>).items.slice(1)) {
+                    scanListExpr(it.kind === "spread" ? it.expr : it);
+                  }
+                } else if (isPopSelf(st.name, st.value)) {
+                  if (inLoop) hasLoopAppend.add(st.name);
+                } else {
+                  disq.add(st.name);
+                  scanListExpr(st.value);
+                }
+              } else {
+                scanListExpr(st.value);
+              }
+            } else if (st.kind === "index_assign") {
+              if (st.op === "=" && st.target.kind === "ident" && cand.has(st.target.name)) {
+                scanListExpr(st.index);
+                scanListExpr(st.value);
+              } else {
+                scanListExpr(st.target);
+                scanListExpr(st.index);
+                scanListExpr(st.value);
+              }
+            } else if (st.kind === "return") {
+              if (st.value && st.value.kind === "ident" && cand.has(st.value.name)) {
+                escapes.add(st.value.name);
+              } else {
+                scanListExpr(st.value);
+              }
+            } else if (st.kind === "if") {
+              scanListExpr(st.cond);
+              scanListStmts(st.thenBranch, inLoop);
+              scanListStmts(st.elseBranch, inLoop);
+            } else if (st.kind === "for") {
+              scanListExpr(st.iterable);
+              scanListStmts(st.body, true);
+            } else if (st.kind === "match_stmt") {
+              scanListExpr(st.subject);
+              for (const arm of st.arms) scanListStmts(arm.body, inLoop);
+            } else if (st.kind === "expr") {
+              scanListExpr(st.expr);
+            } else if (st.kind === "var") {
+              scanListExpr(st.decl.init);
+            } else if (st.kind === "transition") {
+              for (const a of st.target.args) scanListExpr(a);
+            }
+          }
+        };
+        scanListStmts(stmts, false);
+        for (const name of hasLoopAppend) {
+          if (disq.has(name) || !hasEmptyInit.has(name)) continue;
+          const sym = sanitizeSym(name);
+          const esc = escapes.has(name);
+          const ptrSlot = this.allocaSlot("ptr", `lbp_${sym}_`);
+          const lenSlot = this.allocaSlot("i32", `lbl_${sym}_`);
+          const capSlot = this.allocaSlot("i32", `lbc_${sym}_`);
+          if (!esc) {
+            const inlineBuf = this.fresh(`lbi_${sym}_`);
+            this.allocas.push(`  ${inlineBuf} = alloca [16 x i64], align 8`);
+            this.emit(`store ptr ${inlineBuf}, ptr ${ptrSlot}, align 8`);
+            this.emit(`store i32 0, ptr ${lenSlot}, align 4`);
+            this.emit(`store i32 16, ptr ${capSlot}, align 4`);
+          } else {
+            this.emit(`store ptr null, ptr ${ptrSlot}, align 8`);
+            this.emit(`store i32 0, ptr ${lenSlot}, align 4`);
+            this.emit(`store i32 0, ptr ${capSlot}, align 4`);
+          }
+          this.localListBuilders.set(name, { ptrSlot, lenSlot, capSlot, escapes: esc });
+        }
+      }
+    }
   }
 
   clearLocals(): void {
@@ -1475,6 +1693,7 @@ class LlvmFnBuilder {
     this.localStructType.clear();
     this.localSoaType.clear();
     this.localStrBuilders.clear();
+    this.localListBuilders.clear();
   }
 
   private u32PipeSubjects: string[] = [];
@@ -1778,6 +1997,12 @@ class LlvmFnBuilder {
       if (sb) {
         const l = this.fresh("sblen");
         this.emit(`${l} = load i32, ptr ${sb.lenSlot}, align 4`);
+        return l;
+      }
+      const lb = this.localListBuilders.get(objExpr.name);
+      if (lb) {
+        const l = this.fresh("lblen");
+        this.emit(`${l} = load i32, ptr ${lb.lenSlot}, align 4`);
         return l;
       }
       const h = this.hoistedStrParams.get(objExpr.name);
@@ -4156,6 +4381,18 @@ class LlvmFnBuilder {
           this.emit(`${v} = call i64 @verin_sbuf_finish(ptr %m, ptr ${p}, i32 ${l}, i32 ${a32})`);
           return v;
         }
+        const lb = this.localListBuilders.get(expr.name);
+        if (lb) {
+          const p = this.fresh("lbf_p");
+          const l = this.fresh("lbf_l");
+          const c = this.fresh("lbf_c");
+          const v = this.fresh("lbf_v");
+          this.emit(`${p} = load ptr, ptr ${lb.ptrSlot}, align 8`);
+          this.emit(`${l} = load i32, ptr ${lb.lenSlot}, align 4`);
+          this.emit(`${c} = load i32, ptr ${lb.capSlot}, align 4`);
+          this.emit(`${v} = call i64 @verin_lbuf_finish(ptr %m, ptr ${p}, i32 ${l}, i32 ${c})`);
+          return v;
+        }
         const loc = this.localSlots.get(expr.name);
         if (loc) {
           if (loc.ty === "f64") {
@@ -4525,6 +4762,32 @@ class LlvmFnBuilder {
           const b = this.fresh("sab");
           this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
           return b;
+        }
+        if (expr.object.kind === "ident" && this.localListBuilders.has(expr.object.name) && expr.index.kind !== "range") {
+          const lb = this.localListBuilders.get(expr.object.name)!;
+          const idx = this.emitI32Expr(expr.index);
+          const l = this.fresh("lbg_l");
+          const inb = this.fresh("lbg_ok");
+          const inbLbl = this.freshLabel("lbg_inb");
+          const doneLbl = this.freshLabel("lbg_done");
+          const slot = this.allocaSlot("i64", "lbg_r_");
+          this.emit(`store i64 ${VERIN_NULL}, ptr ${slot}, align 8`);
+          this.emit(`${l} = load i32, ptr ${lb.lenSlot}, align 4`);
+          this.emit(`${inb} = icmp ult i32 ${idx}, ${l}`);
+          this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+          this.label(inbLbl);
+          const p = this.fresh("lbg_p");
+          const ep = this.fresh("lbg_ep");
+          const v = this.fresh("lbg_v");
+          this.emit(`${p} = load ptr, ptr ${lb.ptrSlot}, align 8`);
+          this.emit(`${ep} = getelementptr inbounds i64, ptr ${p}, i32 ${idx}`);
+          this.emit(`${v} = load i64, ptr ${ep}, align 8`);
+          this.emit(`store i64 ${v}, ptr ${slot}, align 8`);
+          this.emitTerm(`br label %${doneLbl}`);
+          this.label(doneLbl);
+          const out = this.fresh("lbg_out");
+          this.emit(`${out} = load i64, ptr ${slot}, align 8`);
+          return out;
         }
         // SoA row access: `nodes[i]` -> reconstructs packed Struct from parallel columns!
         if (expr.object.kind === "ident" && this.localSoaType.has(expr.object.name) && expr.index.kind !== "range") {
@@ -6710,6 +6973,85 @@ class LlvmFnBuilder {
             this.emit(`store ${sLayout.llTypeName} ${sv}, ptr ${loc.ptr}, align 8`);
           } else {
             if (stmt.op === "=") {
+              // Cycle 21: 3-register unboxed list builder (`ptr, len, cap`) + stack inline buffer for non-escaping stacks!
+              const lb = this.localListBuilders.get(stmt.name);
+              if (lb) {
+                if (stmt.value.kind === "list" && stmt.value.items.length === 0) {
+                  this.emit(`store i32 0, ptr ${lb.lenSlot}, align 4`);
+                  return;
+                }
+                if (
+                  stmt.value.kind === "call" &&
+                  this.isNonCapMethodCall(stmt.value) &&
+                  stmt.value.callee.prop === "slice" &&
+                  stmt.value.callee.object.kind === "ident" &&
+                  stmt.value.callee.object.name === stmt.name &&
+                  stmt.value.args.length === 2 &&
+                  stmt.value.args[0].kind === "int" &&
+                  stmt.value.args[0].value === 0 &&
+                  stmt.value.args[1].kind === "binary" &&
+                  stmt.value.args[1].op === "-" &&
+                  stmt.value.args[1].left.kind === "prop" &&
+                  stmt.value.args[1].left.prop === "len" &&
+                  stmt.value.args[1].left.object.kind === "ident" &&
+                  stmt.value.args[1].left.object.name === stmt.name &&
+                  stmt.value.args[1].right.kind === "int" &&
+                  stmt.value.args[1].right.value === 1
+                ) {
+                  const l = this.fresh("lbp_l");
+                  const nz = this.fresh("lbp_nz");
+                  const dm = this.fresh("lbp_d");
+                  const nl = this.fresh("lbp_nl");
+                  this.emit(`${l} = load i32, ptr ${lb.lenSlot}, align 4`);
+                  this.emit(`${nz} = icmp sgt i32 ${l}, 0`);
+                  this.emit(`${dm} = sub i32 ${l}, 1`);
+                  this.emit(`${nl} = select i1 ${nz}, i32 ${dm}, i32 0`);
+                  this.emit(`store i32 ${nl}, ptr ${lb.lenSlot}, align 4`);
+                  return;
+                }
+                if (
+                  stmt.value.kind === "list" &&
+                  stmt.value.items.length >= 2 &&
+                  stmt.value.items[0].kind === "spread" &&
+                  stmt.value.items[0].expr.kind === "ident" &&
+                  stmt.value.items[0].expr.name === stmt.name &&
+                  stmt.value.items.slice(1).every((it) => it.kind !== "spread")
+                ) {
+                  const addItems = stmt.value.items.slice(1).map((it) => this.emitExpr(it as Expr));
+                  const k = addItems.length;
+                  const l = this.fresh("lba_l");
+                  const c = this.fresh("lba_c");
+                  const need = this.fresh("lba_need");
+                  const ov = this.fresh("lba_ov");
+                  const expOv = this.fresh("lba_eov");
+                  const growLbl = this.freshLabel("lba_grow");
+                  const contLbl = this.freshLabel("lba_cont");
+                  this.emit(`${l} = load i32, ptr ${lb.lenSlot}, align 4`);
+                  this.emit(`${c} = load i32, ptr ${lb.capSlot}, align 4`);
+                  this.emit(`${need} = add i32 ${l}, ${k}`);
+                  this.emit(`${ov} = icmp ugt i32 ${need}, ${c}`);
+                  this.emit(`${expOv} = call i1 @llvm.expect.i1(i1 ${ov}, i1 false)`);
+                  this.emitTerm(`br i1 ${expOv}, label %${growLbl}, label %${contLbl}`);
+                  this.label(growLbl);
+                  const oldP = this.fresh("lba_op");
+                  const newP = this.fresh("lba_np");
+                  this.emit(`${oldP} = load ptr, ptr ${lb.ptrSlot}, align 8`);
+                  this.emit(`${newP} = call ptr @verin_lbuf_grow(ptr %m, ptr ${oldP}, i32 ${l}, i32 ${need}, ptr ${lb.capSlot})`);
+                  this.emit(`store ptr ${newP}, ptr ${lb.ptrSlot}, align 8`);
+                  this.emitTerm(`br label %${contLbl}`);
+                  this.label(contLbl);
+                  const p = this.fresh("lba_p");
+                  this.emit(`${p} = load ptr, ptr ${lb.ptrSlot}, align 8`);
+                  for (let j = 0; j < k; j++) {
+                    const idxReg = j === 0 ? l : (() => { const r = this.fresh("lba_i"); this.emit(`${r} = add i32 ${l}, ${j}`); return r; })();
+                    const ep = this.fresh("lba_ep");
+                    this.emit(`${ep} = getelementptr inbounds i64, ptr ${p}, i32 ${idxReg}`);
+                    this.emit(`store i64 ${addItems[j]}, ptr ${ep}, align 8`);
+                  }
+                  this.emit(`store i32 ${need}, ptr ${lb.lenSlot}, align 4`);
+                  return;
+                }
+              }
               // O(1) CoW in-place local list pop for `xs = xs.slice(0, xs.len - 1)`!
               if (
                 isOptBetEnabled("list_pop_and_split_len", true) &&
@@ -7201,6 +7543,27 @@ class LlvmFnBuilder {
               this.emit(`${tr} = trunc i64 ${iv64} to ${sa.irTy}`);
               this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
             }
+            this.emitTerm(`br label %${doneLbl}`);
+            this.label(doneLbl);
+            return;
+          }
+          const lb = this.localListBuilders.get(stmt.target.name);
+          if (lb) {
+            const idx = this.emitI32Expr(stmt.index);
+            const val = this.emitExpr(stmt.value);
+            const l = this.fresh("lbs_l");
+            const inb = this.fresh("lbs_ok");
+            const inbLbl = this.freshLabel("lbs_inb");
+            const doneLbl = this.freshLabel("lbs_done");
+            this.emit(`${l} = load i32, ptr ${lb.lenSlot}, align 4`);
+            this.emit(`${inb} = icmp ult i32 ${idx}, ${l}`);
+            this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+            this.label(inbLbl);
+            const p = this.fresh("lbs_p");
+            const ep = this.fresh("lbs_ep");
+            this.emit(`${p} = load ptr, ptr ${lb.ptrSlot}, align 8`);
+            this.emit(`${ep} = getelementptr inbounds i64, ptr ${p}, i32 ${idx}`);
+            this.emit(`store i64 ${val}, ptr ${ep}, align 8`);
             this.emitTerm(`br label %${doneLbl}`);
             this.label(doneLbl);
             return;
@@ -8770,6 +9133,8 @@ entry:
     `declare ptr @verin_sbuf_append_raw(ptr, ptr, ptr, ptr, ptr, i32)`,
     `declare ptr @verin_sbuf_append_val(ptr, ptr, ptr, ptr, ptr, i64)`,
     `declare ptr @verin_sbuf_append_slice(ptr, ptr, ptr, ptr, ptr, i64, i32, i32)`,
+    `declare ptr @verin_lbuf_grow(ptr, ptr, i32, i32, ptr)`,
+    `declare i64 @verin_lbuf_finish(ptr, ptr, i32, i32)`,
     `declare i64 @verin_str_append_slice(ptr, i64, i64, i32, i32)`,
     `declare i32 @verin_str_index_of(ptr, i64, i64, i32)`,
     `declare i32 @verin_str_index_of_byte(ptr, i64, i32, i32)`,

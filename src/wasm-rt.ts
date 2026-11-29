@@ -382,6 +382,7 @@ export function createWasmRtMachine(
 
   // Zero-WASM-call string writer into bump scratch buffer (returns aligned VerinStr* ptr or -1 if full).
   const writeStrToScratch = (val: string, computeHash: boolean): number => {
+    syncMemViews();
     const n = val.length;
     const maxBytes = n * 3 + 1;
     const need = (24 + maxBytes + 7) & ~7;
