@@ -19,6 +19,10 @@ test("1. Playground serves SPA HTML and all curated examples compile, run, and p
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes("Verin Playground"));
+    assert.ok(html.includes("v0.4 Playground"));
+    assert.ok(html.includes("panel-bench"));
+    assert.ok(html.includes("quickfix-bar"));
+    assert.ok(html.includes("registerCodeActionProvider"));
     assert.ok(html.includes("registerCompletionItemProvider"));
     assert.ok(html.includes("registerHoverProvider"));
 

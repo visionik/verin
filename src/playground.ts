@@ -1088,12 +1088,13 @@ const PLAYGROUND_HTML = `<!doctype html>
   <header>
     <div class="brand">
       <span>Verin</span>
-      <span class="brand-tag">v0.2.0 Playground</span>
+      <span class="brand-tag">v0.4 Playground</span>
     </div>
     <select id="example-select" title="Load example"></select>
     <button id="btn-run" class="primary" title="Compile & Run (Ctrl/Cmd+Enter)">▶ Run / Reset</button>
     <button id="btn-test" class="accent" title="Run Inline Tests (Ctrl/Cmd+Shift+Enter)">✓ Run Tests</button>
     <button id="btn-verify" title="Exhaustive Model Check">◈ Verify</button>
+    <button id="btn-bench" title="Benchmark Safe WASM vs Fast WASM vs LLVM Native">⚡ Bench</button>
     <button id="btn-fmt" class="ghost" title="Format code (Shift+Alt+F)">Format</button>
     <div class="spacer"></div>
     <span id="wasm-pill" class="pill">0 B .wasm</span>
@@ -1112,6 +1113,7 @@ const PLAYGROUND_HTML = `<!doctype html>
         <textarea id="fallback-editor" spellcheck="false"></textarea>
       </div>
       <div id="diag-bar" class="diag-bar"></div>
+      <div id="quickfix-bar" style="display:none;padding:6px 12px;background:#0f172a;border-top:1px solid var(--border);gap:6px;flex-wrap:wrap;align-items:center;"></div>
     </section>
 
     <section class="pane">
@@ -1119,6 +1121,7 @@ const PLAYGROUND_HTML = `<!doctype html>
         <button class="tab active" data-tab="runner">Runner &amp; Diagram</button>
         <button class="tab" data-tab="tests" id="tab-tests">Tests</button>
         <button class="tab" data-tab="verify" id="tab-verify">Verify</button>
+        <button class="tab" data-tab="bench" id="tab-bench">Bench</button>
         <button class="tab" data-tab="export">Export</button>
       </div>
 
@@ -1180,6 +1183,24 @@ const PLAYGROUND_HTML = `<!doctype html>
           </div>
           <div id="verify-output" style="font-size:13px;color:var(--muted);">
             Click <strong>Verify</strong> to exhaustively check <code>invariant</code>, <code>ensure</code>, and <code>eventually</code> properties over the compiled <code>.wasm</code>.
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-bench" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span>3-Engine Benchmark &amp; Parity Prover</span>
+            <button id="btn-bench-run" class="sm accent">⚡ Run Benchmark</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;font-size:12px;">
+            <label style="color:var(--muted);">View <input id="bench-view" type="text" placeholder="(auto)" style="width:120px;padding:3px 7px;font-family:var(--mono);font-size:12px;" /></label>
+            <label style="color:var(--muted);">Args <input id="bench-args" type="text" placeholder='[]' style="width:160px;padding:3px 7px;font-family:var(--mono);font-size:12px;" /></label>
+            <label style="color:var(--muted);">Iters <input id="bench-iters" type="number" value="2000" min="50" max="500000" style="width:76px;padding:3px 7px;" /></label>
+            <label style="color:var(--muted);display:flex;align-items:center;gap:4px;"><input id="bench-skip-native" type="checkbox" /> WASM only</label>
+          </div>
+          <div id="bench-output" style="font-size:13px;color:var(--muted);">
+            Click <strong>Run Benchmark</strong> to compare <code>Safe WASM</code> vs <code>Fast i64 WASM</code> vs <code>LLVM Native</code> with automatic bit-for-bit parity verification.
           </div>
         </div>
       </div>
@@ -1339,10 +1360,63 @@ const PLAYGROUND_HTML = `<!doctype html>
         }
       }
 
+      function applyQuickFixEdits(action) {
+        const lines = getSource().split("\\n");
+        const edits = [];
+        const ch = (action.edit && action.edit.changes) || {};
+        for (const key of Object.keys(ch)) {
+          for (const ed of ch[key]) edits.push(ed);
+        }
+        edits.sort((a, b) => (b.range.start.line - a.range.start.line) || (b.range.start.character - a.range.start.character));
+        for (const ed of edits) {
+          const sl = ed.range.start.line, sc = ed.range.start.character;
+          const el = ed.range.end.line, ec = ed.range.end.character;
+          const before = (lines[sl] || "").slice(0, sc);
+          const after = (lines[el] || "").slice(ec);
+          const inserted = (before + ed.newText + after).split("\\n");
+          lines.splice(sl, el - sl + 1, ...inserted);
+        }
+        setSource(lines.join("\\n"));
+        scheduleAnalyze();
+      }
+
+      async function refreshQuickFixes(source, diagnostics) {
+        const qfBar = document.getElementById("quickfix-bar");
+        if (!qfBar) return;
+        if (!diagnostics || diagnostics.length === 0) {
+          qfBar.style.display = "none";
+          qfBar.innerHTML = "";
+          return;
+        }
+        try {
+          const data = await api("/api/lsp/codeAction", { source, startLine: 0, endLine: Math.max(0, source.split("\\n").length - 1) });
+          const actions = (data.actions || []).slice(0, 6);
+          if (actions.length === 0) {
+            qfBar.style.display = "none";
+            qfBar.innerHTML = "";
+            return;
+          }
+          qfBar.style.display = "flex";
+          qfBar.innerHTML = '<span style="font-size:11px;color:var(--muted);margin-right:4px;">Quick-fixes:</span>';
+          for (const a of actions) {
+            const btn = document.createElement("button");
+            btn.className = "sm";
+            btn.style.fontSize = "11px";
+            btn.textContent = "💡 " + a.title;
+            btn.addEventListener("click", () => applyQuickFixEdits(a));
+            qfBar.appendChild(btn);
+          }
+        } catch {
+          qfBar.style.display = "none";
+        }
+      }
+
       async function analyzeLive() {
         try {
-          const data = await api("/api/lsp/analyze", { source: getSource() });
+          const src = getSource();
+          const data = await api("/api/lsp/analyze", { source: src });
           renderDiagnostics(data.diagnostics || []);
+          refreshQuickFixes(src, data.diagnostics || []);
           document.getElementById("wasm-pill").textContent = data.isFlow
             ? "Multi-Actor Flow"
             : (data.wasmBytes ? data.wasmBytes + " B .wasm" : "— .wasm");
@@ -1557,12 +1631,56 @@ const PLAYGROUND_HTML = `<!doctype html>
             const steps = (v.counterexample || []).map((s, idx) =>
               (idx + 1) + ". " + s.from + " --(" + s.event + (s.args?.length ? "(" + JSON.stringify(s.args) + ")" : "") + ")--> " + (s.to || "VIOLATION")
             ).join("\\n");
+            const explainHtml = data.explanation
+              ? '<div class="card-title" style="margin-top:10px;"><span>Plain-English Explanation</span></div><pre class="code">' + escapeHtml(data.explanation) + '</pre>'
+              : '';
             out.innerHTML =
               '<div class="pill err" style="display:inline-block;margin-bottom:10px;">✗ VIOLATION FOUND (' + escapeHtml(v.kind || "error") + ')</div>' +
               '<div class="test-err" style="margin-bottom:10px;">' + escapeHtml(v.message || "Property violated") + '</div>' +
               '<div class="card-title"><span>Shortest Counterexample Trace</span></div>' +
-              '<pre class="code">' + escapeHtml(steps || "(at initial state)") + '</pre>';
+              '<pre class="code">' + escapeHtml(steps || "(at initial state)") + '</pre>' +
+              explainHtml;
           }
+        } catch (err) {
+          out.innerHTML = '<div class="test-err">' + escapeHtml(err.message) + '</div>';
+        }
+      }
+
+      async function runBench() {
+        switchTab("bench");
+        const out = document.getElementById("bench-output");
+        out.innerHTML = "Benchmarking Safe WASM, Fast i64 WASM, and LLVM Native (compiling + calibrating)...";
+        try {
+          const view = document.getElementById("bench-view").value.trim() || undefined;
+          const rawArgs = document.getElementById("bench-args").value.trim();
+          const args = rawArgs ? JSON.parse(rawArgs) : [];
+          const iters = Number(document.getElementById("bench-iters").value || 2000);
+          const skipNative = !!document.getElementById("bench-skip-native").checked;
+          const data = await api("/api/bench", { source: getSource(), view, args, iters, skipNative });
+          const rep = data.report || {};
+          const engines = rep.engines || [];
+          const safeUs = (engines.find(e => e.engine === "safe-wasm")?.usPerOp) || (engines[0]?.usPerOp) || 1;
+          const maxUs = Math.max(...engines.map(e => e.usPerOp || 0), 0.001);
+          const barsHtml = engines.map(e => {
+            const pct = Math.max(4, Math.round(((e.usPerOp || 0) / maxUs) * 100));
+            const lat = e.usPerOp < 1 ? (e.usPerOp * 1000).toFixed(1) + " ns" : e.usPerOp.toFixed(3) + " us";
+            const speedup = e.usPerOp > 0 ? (safeUs / e.usPerOp) : 1;
+            const color = e.engine === "llvm-native" ? "#10b981" : (e.engine === "fast-wasm" ? "#38bdf8" : "#818cf8");
+            const parityTag = e.parityOk ? '<span class="pill ok">parity OK</span>' : '<span class="pill err">MISMATCH</span>';
+            return '<div style="margin-bottom:10px;">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;margin-bottom:4px;">' +
+                '<strong>' + escapeHtml(e.engine) + '</strong>' +
+                '<span style="font-family:var(--mono);">' + lat + ' &middot; <strong>' + speedup.toFixed(2) + 'x</strong> &middot; ' + (Number(e.artifactBytes || 0) / 1024).toFixed(1) + ' KB ' + parityTag + '</span>' +
+              '</div>' +
+              '<div style="background:#0f172a;border-radius:6px;height:10px;overflow:hidden;"><div style="width:' + pct + '%;height:100%;background:' + color + ';"></div></div>' +
+            '</div>';
+          }).join("");
+          out.innerHTML =
+            '<div class="pill ' + (rep.allParityOk ? 'ok' : 'err') + '" style="display:inline-block;margin-bottom:10px;">' +
+              (rep.allParityOk ? '✓ BIT-FOR-BIT PARITY PROVEN' : '✗ ENGINE PARITY MISMATCH') +
+            '</div>' +
+            barsHtml +
+            (data.table ? '<pre class="code" style="margin-top:8px;">' + escapeHtml(data.table) + '</pre>' : '');
         } catch (err) {
           out.innerHTML = '<div class="test-err">' + escapeHtml(err.message) + '</div>';
         }
@@ -1786,6 +1904,8 @@ const PLAYGROUND_HTML = `<!doctype html>
       document.getElementById("btn-test").addEventListener("click", runTests);
       document.getElementById("btn-verify").addEventListener("click", runVerify);
       document.getElementById("btn-verify-run").addEventListener("click", runVerify);
+      document.getElementById("btn-bench").addEventListener("click", runBench);
+      document.getElementById("btn-bench-run").addEventListener("click", runBench);
       document.getElementById("btn-fmt").addEventListener("click", formatEditor);
       document.getElementById("btn-copy-export").addEventListener("click", () => {
         navigator.clipboard?.writeText(document.getElementById("export-box").textContent || "");
