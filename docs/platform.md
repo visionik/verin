@@ -137,3 +137,29 @@ Doc comments (`///`) attach directly to `input`, `state`, `on`, `machine`, `prot
 2. **Contract & Security tables** (`input`s, `accept`/`emits` events, `require` sign-off policies, and the compiled **Capability Manifest**).
 3. **RFC-style wire specs**: ASCII bit-layout diagrams from `frame` declarations + formatted `abnf`/`ebnf` grammar blocks.
 4. **Doctests (`verin test --doc`)**: compiles and executes code examples in `///` comments and `README.md` so documentation cannot rot.
+
+---
+
+## 7. CLI Toolkit, Worker Studio, MCP & Agent Plugins (v0.5)
+
+Verin ships as a zero-dependency Node 22+ CLI (`npm i -g verin-lang`) covering scaffolding, verification, debugging, benchmarking, durable execution, and AI agent integration:
+
+### Core CLI Commands
+- `verin init [dir] [--template script|workflow|server]` : scaffold a verified starter project (including inline tests and `.github/actions/verin-verify/action.yml`).
+- `verin eval -e '<expr>'` (or `verin -e '<expr>'`) : run sandboxed one-liners with automatic `stdin` piping (defaults to read-only `fs:ro`).
+- `verin trace <file.verin> [--event name[:args]] [--tick] [--view v] [--strict] [--json]` : step through multi-event statecharts showing exact per-step variable diffs, emitted events, fuel usage, and automatic `@timer` advancement.
+- `verin diff <old.verin> <new.verin> [--json]` : semantic upgrade compatibility auditor flagging breaking state removals, required input changes, capability escalations, and invariant regressions (exit 1 on breaking changes).
+- `verin verify <file.verin> [--explain] [--watch]` : exhaustive/bounded BFS model checking with typed symbolic event domains and plain-English counterexample explanations; `--watch` live re-verifies on every save (also supported on `verin test` and `verin check`).
+- `verin bench <file.verin> [--view name] [--json]` : side-by-side 3-engine benchmark (`safe-wasm`, `fast-wasm`, `llvm-native`) with canonical JSON parity checks.
+- `verin doctor [--dir .] [--verify]` : verify Node 22+, `node:sqlite`, Fast WASM runtime, LLVM toolchain, and workspace `.verin` health.
+- `verin playground [--port 4173]` : local interactive Playground with Run, Trace (`POST /api/trace`), Bench, Proof/Formal export, LSP completions, and 1-click quick-fixes.
+
+### Durable Worker & Studio (`verin worker`)
+- SQLite WAL-backed durable workflow runtime (`node:sqlite`, zero dependencies) with SHA-256 hash-chained replay journals.
+- Built-in offline **Worker Studio** HTML dashboard (`GET /`) with live SVG statechart graph, time-travel replay scrubber, live instance search & status filter (`All` / `Active` / `Done`), 1-click JSON audit export, and `POST /workflows/:name/diff` pre-deploy compatibility checking.
+
+### MCP Server & Native Agent Plugins
+- **MCP Server (`verin mcp --stdio|--http --caps fs:ro`):** exposes 6 tools (`verin_run`, `verin_verify`, `verin_trace`, `verin_diff`, `verin_check`, `verin_skill`) with capability-aware MCP tool annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and built-in HTTP rate/concurrency/fuel DDoS guards.
+- **Pi (`pi.dev`) Native Extension (`pi install npm:verin-lang`):** runs in-process in Node.js (zero MCP subprocess), registering `verin_run`, `verin_verify`, `verin_trace`, `verin_diff`, a lazy `verin` skill, `/verin-sandbox` (toggles strict Verin-only active tools), and `/verin-doctor`.
+- **Claude Code & xAI Grok Build Plugin (`.claude-plugin/marketplace.json`):** bundles read-only `verin mcp`, `verin lsp` diagnostics, the lazy `verin` skill, and an automatic post-edit `verin check` hook on `.verin` files.
+

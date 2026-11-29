@@ -258,7 +258,7 @@ export class LspServer {
             codeActionProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
-          serverInfo: { name: "verin-lsp", version: "0.5.0" },
+          serverInfo: { name: "verin-lsp", version: "0.5.1" },
         },
       };
     }
@@ -588,8 +588,35 @@ export class LspServer {
     const seen = new Set<string>();
     const lines = doc.text.split("\n");
 
-    // 1. Diagnostic-driven quick-fixes (missing `use <cap>`, missing target state)
+    // 1. Diagnostic-driven quick-fixes (missing `use <cap>`, typo "Did you mean?", missing target state)
     for (const d of doc.allDiags) {
+      const dymMatch = d.message.match(/'([^']+)'[\s\S]*?Did you mean '([^']+)'\?/);
+      if (dymMatch) {
+        const wrong = dymMatch[1];
+        const right = dymMatch[2];
+        const li = Math.max(0, (d.span?.line ?? 1) - 1);
+        const ln = lines[li] ?? "";
+        const col = ln.indexOf(wrong);
+        const title = `Replace '${wrong}' with '${right}'`;
+        if (col >= 0 && !seen.has(title)) {
+          seen.add(title);
+          actions.push({
+            title,
+            kind: "quickfix",
+            isPreferred: true,
+            edit: {
+              changes: {
+                [uri]: [
+                  {
+                    range: { start: { line: li, character: col }, end: { line: li, character: col + wrong.length } },
+                    newText: right,
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
       const capMatch = d.message.match(/Capability '([^']+)' is used without 'use ([^']+)'/);
       if (capMatch) {
         const cap = capMatch[2];

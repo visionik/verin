@@ -6,6 +6,7 @@ import {
   verifyInBrowser,
   runTestsInBrowser,
   formalExportsInBrowser,
+  traceInBrowser,
   formatVerin,
   getBrowserQuickFixes,
 } from "/engine/browser-entry.js";
@@ -465,6 +466,10 @@ const verifyBtn = document.getElementById("pg-verify");
 const shareBtn = document.getElementById("pg-share");
 const dlBtn = document.getElementById("pg-dl");
 const crashBtn = document.getElementById("pg-crash-restore");
+const traceResetBtn = document.getElementById("pg-trace-reset");
+const outTraceActions = document.getElementById("out-trace-actions");
+const outTrace = document.getElementById("out-trace");
+let traceEvents = [];
 
 const hudCompile = document.getElementById("hud-compile");
 const hudWasm = document.getElementById("hud-wasm");
@@ -788,6 +793,51 @@ function parseDurationMs(raw) {
   return Math.round(n * mult);
 }
 
+function updateTraceUI() {
+  if (!outTrace || !outTraceActions || !curCompiled) return;
+  try {
+    const res = traceInBrowser(editorEl.value, traceEvents, {});
+    outTrace.textContent = res.timeline;
+    outTraceActions.innerHTML = "";
+    const last = res.trace.steps[res.trace.steps.length - 1];
+    const done = Boolean(res.trace.done);
+    const stNode = curCompiled.graph.states.find((s) => s.name === res.trace.finalState);
+    if (!done && stNode) {
+      for (const ev of stNode.events) {
+        const b = document.createElement("button");
+        b.className = "pg-btn";
+        const defaultArgs = ev.params.map((p) => (p === "name" ? "Espresso" : p === "price" ? 5 : p === "amount" ? 25 : "ok"));
+        b.textContent = ev.params.length ? `+ ${ev.name}(${defaultArgs.join(", ")})` : `+ on ${ev.name}`;
+        b.addEventListener("click", () => {
+          traceEvents.push({ name: ev.name, args: defaultArgs });
+          updateTraceUI();
+        });
+        outTraceActions.appendChild(b);
+      }
+      for (const tm of stNode.timers) {
+        const b = document.createElement("button");
+        b.className = "pg-btn";
+        b.style.borderColor = "#d97706";
+        b.style.color = "#fbbf24";
+        b.textContent = `⏱ Tick ${tm.duration}`;
+        b.addEventListener("click", () => {
+          traceEvents.push({ name: "@timer", args: [] });
+          updateTraceUI();
+        });
+        outTraceActions.appendChild(b);
+      }
+    } else if (done && last) {
+      const span = document.createElement("span");
+      span.style.cssText = "font-family:var(--font-mono);font-size:0.78rem;color:#34d399";
+      span.textContent = `Completed in final state '${res.trace.finalState}'. Click Reset Trace to replay.`;
+      outTraceActions.appendChild(span);
+    }
+  } catch (err) {
+    outTrace.textContent = `Trace error: ${err && err.message ? err.message : String(err)}`;
+    outTraceActions.innerHTML = "";
+  }
+}
+
 function dispatchEvent(name, args) {
   if (!curSession) return;
   try {
@@ -797,7 +847,9 @@ function dispatchEvent(name, args) {
     if (!res.ok && res.refused) {
       curSession.logs.push(`[refused] ${res.refused.reason}\n`);
     }
+    traceEvents.push({ name, args: args || [] });
     updateLiveUI();
+    updateTraceUI();
   } catch (err) {
     setError(err && err.message ? err.message : String(err));
   }
@@ -810,7 +862,9 @@ function advanceVirtualClock(durationRaw) {
     const ms = parseDurationMs(durationRaw);
     const res = curSession.live.step({ name: "__tick__", args: [ms] });
     totalFuel += res.fuelUsed || 0;
+    traceEvents.push({ name: "@timer", args: [] });
     updateLiveUI();
+    updateTraceUI();
   } catch (err) {
     setError(err && err.message ? err.message : String(err));
   }
@@ -822,6 +876,7 @@ function compileAndRun(restoredSnapshot) {
   try {
     curCompiled = compileInBrowser(src);
     totalFuel = 0;
+    traceEvents = [];
     curSession = createBrowserSession(curCompiled, {}, restoredSnapshot);
     totalFuel += curSession.live.initialResult?.fuelUsed || 0;
 
@@ -848,6 +903,7 @@ function compileAndRun(restoredSnapshot) {
     outSmt.textContent = formal.smtLib;
 
     updateLiveUI();
+    updateTraceUI();
   } catch (err) {
     hudCompile.textContent = "ERROR";
     hudCompile.className = "hud-value";
@@ -947,6 +1003,13 @@ dlBtn.addEventListener("click", () => {
   a.download = `${curExample ? curExample.id : "verin"}.wasm`;
   a.click();
 });
+if (traceResetBtn) {
+  traceResetBtn.addEventListener("click", () => {
+    traceEvents = [];
+    updateTraceUI();
+  });
+}
+
 crashBtn.addEventListener("click", () => {
   if (!curSession || !curCompiled) return;
   const savedSnap = JSON.parse(JSON.stringify(curSession.live.snapshot));

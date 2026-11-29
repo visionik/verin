@@ -94,16 +94,16 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Cyclomatic complexity** | `8,695 -> 6,520` (**-25.0%**) |
 | **Sandboxed `.wasm` size** | **8.3 KB** avg (3.2 KB to 17.4 KB) |
 | **LLVM Native binary size** | **62.5 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **187 / 224 (83.5%)** (median **2.37x**, geomean **2.39x**, range **0.05x to 69.62x**) |
+| **Verin LLVM Native vs OG** | Faster on **188 / 224 (83.9%)** (median **2.40x**, geomean **2.44x**, range **0.06x to 69.62x**) |
 | **Verin WASM (`i64`) vs OG** | Faster on **16 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
 | **Python 3.14** | 4 | **4 / 4** | **19.11x** | `py-shlex-split` **50.4x**, `py-fnmatch-glob` **37.8x**, `py-textwrap-dedent` **10.1x** |
-| **TypeScript (V8)** | 11 | **10 / 11** | **2.89x** | `jwt-lite` **15.64x**, `stomp-parser` **9.11x**, `cron-schedule` **8.22x** |
-| **JavaScript (V8)** | 196 | **167 / 196** | **2.41x** | `p-limit` **69.62x**, `css-specificity` **25.58x**, `ulid-codec` **25.15x** |
+| **TypeScript (V8)** | 11 | **10 / 11** | **3.03x** | `jwt-lite` **15.64x**, `stomp-parser` **9.11x**, `cron-schedule` **8.22x** |
+| **JavaScript (V8)** | 196 | **168 / 196** | **2.45x** | `p-limit` **69.62x**, `css-specificity` **25.58x**, `ulid-codec` **24.78x** |
 | **Go 1.24** | 5 | **3 / 5** | **1.20x** | `go-filepath-clean` **2.71x**, `gobreaker` **1.55x**, `go-net-ip4` **1.01x** |
-| **Rust (`rustc -O`)** | 4 | **2 / 4** | **0.98x** | `rs-zigzag-varint` **1.12x**, `rs-percent-encode` **1.08x**, `rs-aho-find` **0.93x** |
+| **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.00x** | `rs-zigzag-varint` **1.29x**, `rs-percent-encode` **1.06x**, `rs-aho-find` **0.91x** |
 | **C (`clang -O3`)** | 4 | **1 / 4** | **0.79x** | `c-jsmn-tokens` **1.04x**, `c-pico-status` **0.88x**, `c-siphash24` **0.71x** |
 
 ### Paired LLM Coding Evals & Code-Mode MCP Benchmarks
@@ -116,7 +116,7 @@ Full multi-model paired benchmarks (governed by `@deft/accretive`) are published
 - **Code-Mode vs. Native Agent (Default OS Bash / Python / Grep Tools, 3 Frontier Vendors, 24/24 = 100% accuracy both arms):**
   - **Claude Sonnet:** Verin Code-Mode beat normal Claude Code across every metric: **-67.1% context tokens** (`454.3k -> 149.3k`, **Holm p=0.0024**), **-26.6% output tokens**, **-43.9% real USD** (`$0.3523 -> $0.1976`), **-10.6% wall time** (`7.3s -> 6.5s`), and **2.50 vs 2.63 turns** with strict 8 KB read-only WASM sandboxing instead of an OS shell.
   - **OpenAI Codex:** Exact tie on accuracy (**8/8**) and turns (**2.25 vs 2.25**, 7/8 solved in 1 script), with modest MCP schema overhead (`$0.165` vs `$0.120`, `14.3s` vs `12.1s`) while running cleanly in environments where OS-level `bwrap` sandboxes fail to start.
-  - **xAI Grok 4.7:** Exact tie on accuracy (**8/8**) and **-4.0% context tokens** (`450.8k -> 432.8k`), while native Python/bash was faster (`18.6s` vs `54.1s`) and slightly cheaper (`$0.169` vs `$0.232`).
+  - **xAI Grok 4.7:** Exact tie on accuracy (**8/8**) and **-4.5% context tokens** (`466.5k -> 445.7k`), while native Python/bash was faster (`17.1s` vs `60.7s`) and slightly cheaper (`$0.175` vs `$0.234`).
 - **Multi-Turn Cached Sessions (Claude Sonnet, 4x4 turns = 16 paired turns, real `claude --resume` prompt caching):** **93.8% `pass@1`** (beating TS 87.5%), **100.0% `pass@2` (16/16)**, **-51.1% output tokens** (Holm p=0.0334), **-67.4% SLOC** (Holm p=0.0000), and **-38.8% real billed USD** (`$0.8273 -> $0.5064`, paired p=0.0124).
 - **Core 16-Task Suite (Sonnet + Codex + Haiku, n=48 paired tasks):** **95.8% cold-start `pass@1`** (matching TypeScript; **100% on Sonnet & Codex**), **100.0% `pass@2` (48/48)**, **-17.3% output tokens** (-22.5% Frontier), and **-46.1% SLOC** (Holm p=0.0001).
 - **Tier-2 Hard 16-Task Suite (Concurrency, Transactions, Binary Codecs & Formal Traps, Frontier Sonnet + Codex, n=32):** **96.9% `pass@2`** (**100% / 16/16 certified `ACCRETIVE` on Claude Sonnet**, 15/16 on Codex), **-38.1% output tokens** (Holm p=0.0151), and **-62.4% SLOC** (Holm p=0.0000), with `verifyWasm` counterexample traces catching and repairing a subtle livelock cycle on both models on Attempt 2.
@@ -246,4 +246,4 @@ Exposes `verin_run` (sandboxed `.verin -> .wasm` execution under strict capabili
 
 ## License
 
-MIT (see [`package.json`](./package.json)). Pre-1.0 (`v0.5.0`), actively developed.
+MIT (see [`package.json`](./package.json)). Pre-1.0 (`v0.5.1`), actively developed.

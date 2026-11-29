@@ -10,6 +10,7 @@ import { toMermaid } from "./diagram.js";
 import { formatVerin } from "./fmt.js";
 import { emitLean4, emitTlaPlus } from "./formal-emit.js";
 import { runInlineTests } from "./test-runner.js";
+import { traceExecution, formatTraceTimeline } from "./trace.js";
 import { resetVirtualFs, listVirtualFiles } from "./shims/node-fs.js";
 
 export function compileInBrowser(source: string) {
@@ -171,6 +172,20 @@ export function formalExportsInBrowser(compiled: ReturnType<typeof compileInBrow
     tlaPlus: emitTlaPlus(compiled.checked),
     smtLib: emitSmtLib(compiled.checked),
   };
+}
+
+export function traceInBrowser(
+  source: string,
+  events: Array<{ name: string; args?: unknown[] }> = [],
+  inputs: Record<string, unknown> = {},
+) {
+  resetVirtualFs();
+  const trace = traceExecution(source, {
+    inputs,
+    events: events.map((e) => ({ name: e.name, args: e.args ?? [] })),
+    hostOptions: { cwd: "/workspace", mode: "safe", fuelLimit: 500_000 },
+  });
+  return { trace, timeline: formatTraceTimeline(trace) };
 }
 
 export { formatVerin, formatVerin as formatStateScript, listVirtualFiles, resetVirtualFs };

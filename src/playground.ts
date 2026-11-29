@@ -532,7 +532,7 @@ function createSandboxDir(): string {
   );
   writeFileSync(
     join(dir, "notes.txt"),
-    "Verin v0.5.0 sandbox workspace\nTry editing code & inline tests!\n",
+    "Verin v0.5.1 sandbox workspace\nTry editing code & inline tests!\n",
     "utf8",
   );
   return dir;

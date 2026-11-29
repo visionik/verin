@@ -1,6 +1,6 @@
 {
   "name": "verin",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Sandboxed Verin Code-Mode MCP (read-only WASM VM with fuel caps), Verin LSP diagnostics, lazy agent skill, and automatic post-edit .verin check hook for Claude Code and Grok Build.",
   "author": {
     "name": "Viz"

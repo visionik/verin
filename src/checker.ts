@@ -161,6 +161,35 @@ const WRITE_OPS = new Set([
   "pty.writeln",
 ]);
 
+function closestName(name: string, candidates: Iterable<string>): string | null {
+  let best: string | null = null;
+  let bestDist = Infinity;
+  const maxDist = Math.max(1, Math.min(3, Math.floor(name.length / 2)));
+  const a = name.toLowerCase();
+  for (const cand of candidates) {
+    if (cand === name) continue;
+    const b = cand.toLowerCase();
+    if (Math.abs(a.length - b.length) > maxDist) continue;
+    const dp = new Array<number>(b.length + 1);
+    for (let j = 0; j <= b.length; j++) dp[j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      let prev = dp[0];
+      dp[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const tmp = dp[j];
+        dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+        prev = tmp;
+      }
+    }
+    const d = dp[b.length];
+    if (d <= maxDist && d < bestDist) {
+      bestDist = d;
+      best = cand;
+    }
+  }
+  return best;
+}
+
 function extractDottedPath(expr: Expr): string[] | null {
   if (expr.kind === "ident") return [expr.name];
   if (expr.kind === "prop") {
@@ -421,9 +450,10 @@ export function check(rawProgram: Program): CheckedProgram {
     symbols.refs.push({ name: target.state, targetKind: "state", span: target.span });
     const dest = stateByName.get(target.state);
     if (!dest) {
+      const hint = closestName(target.state, stateByName.keys());
       diagnostics.push({
         severity: "error",
-        message: `Unknown transition target state '${target.state}' from state '${fromState}'`,
+        message: `Unknown transition target state '${target.state}' from state '${fromState}'${hint ? `. Did you mean '${hint}'?` : ""}`,
         span: target.span,
       });
       return;

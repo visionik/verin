@@ -121,4 +121,31 @@ test("LspServer codeAction offers 1-click quick-fixes for missing caps, unknown 
   })?.result as Array<{ title: string }>;
   assert.ok(actions2.some((a) => a.title === "Replace '===' with '=='"));
   assert.ok(actions2.some((a) => a.title === "Replace '!==' with '!='"));
+
+  // "Did you mean?" typo diagnostics + preferred 1-click LSP quick-fixes for states, policies, and options
+  const uri3 = "file:///typos.verin";
+  const typoSrc = `policy audit = budget(feul: 1000)
+state review {
+  on approve -> don
+}
+final state done
+`;
+  lsp.handleMessage({
+    jsonrpc: "2.0",
+    method: "textDocument/didOpen",
+    params: { textDocument: { uri: uri3, text: typoSrc } },
+  });
+  const notifs3 = lsp.drainNotifications();
+  const diagMsgs = notifs3.flatMap((n: any) => (n.params?.diagnostics ?? []).map((x: any) => String(x.message)));
+  assert.ok(diagMsgs.some((m: string) => m.includes("Unknown transition target state 'don'") && m.includes("Did you mean 'done'?")));
+  assert.ok(diagMsgs.some((m: string) => m.includes("Unknown option 'feul'") && m.includes("Did you mean 'fuel'?")));
+
+  const actions3 = lsp.handleMessage({
+    jsonrpc: "2.0",
+    id: 12,
+    method: "textDocument/codeAction",
+    params: { textDocument: { uri: uri3 } },
+  })?.result as Array<{ title: string; isPreferred?: boolean }>;
+  assert.ok(actions3.some((a) => a.title === "Replace 'don' with 'done'" && a.isPreferred === true));
+  assert.ok(actions3.some((a) => a.title === "Replace 'feul' with 'fuel'" && a.isPreferred === true));
 });

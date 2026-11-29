@@ -120,6 +120,7 @@ const ENGINE_FILES = [
   "fmt.ts",
   "formal-emit.ts",
   "test-runner.ts",
+  "trace.ts",
 ];
 
 function rewriteImportsForBrowser(js: string, prependInit: boolean): string {
@@ -1026,6 +1027,7 @@ const playgroundHtml = pageShell({
     <div class="pg-out-pane">
       <div class="pg-tabs" role="tablist">
         <button class="pg-tab active" data-tab="run">Run &amp; Events</button>
+        <button class="pg-tab" data-tab="trace">Trace</button>
         <button class="pg-tab" data-tab="diagram">Statechart</button>
         <button class="pg-tab" data-tab="snapshot">Durability Snapshot</button>
         <button class="pg-tab" data-tab="proof">Proof &amp; Formal</button>
@@ -1040,6 +1042,15 @@ const playgroundHtml = pageShell({
         <div id="out-events" class="pg-events-grid"></div>
         <div class="pg-section-hdr">Live Compiled Views</div>
         <div id="out-views" class="pg-views-grid"></div>
+      </div>
+
+      <div class="pg-tab-panel" data-panel="trace">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.65rem">
+          <div class="pg-section-hdr" style="margin:0">Interactive Execution Trace &amp; Variable Diffs (100% Client-Side WASM)</div>
+          <button id="pg-trace-reset" class="pg-btn" type="button">&#8634; Reset Trace</button>
+        </div>
+        <div id="out-trace-actions" class="pg-events-grid" style="margin-bottom:0.75rem"></div>
+        <pre id="out-trace" class="pg-console" style="max-height:420px"></pre>
       </div>
 
       <div class="pg-tab-panel" data-panel="diagram">
