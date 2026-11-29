@@ -50,7 +50,7 @@ final state ready {}
   assert.equal(rPos.expectedResult, 1011);
 });
 
-test("inline_const_str_cmp_1char and static ASCII single-char cache maintain 100% 3-engine parity across empty, 1-char, and multi-char strings", () => {
+test("inline_const_str_cmp_1char, inline_single_byte_slice, and compile-time RO ASCII table maintain 100% 3-engine parity across ASCII, UTF-8, OOB, negative, and list slices", () => {
   const src = `
 fn cmp_one(s: str): record {
   return {
@@ -63,20 +63,57 @@ fn cmp_one(s: str): record {
     fgt: "b" > s,
     fge: "b" >= s,
     ch0: s.slice(0, 1),
+    ch1: s.slice(1, 2),
+    oob: s.slice(9, 10),
+    neg: s.slice(-1, 0),
     lo: s.slice(0, 1).lower(),
     hi: s.slice(0, 1).upper()
   }
 }
 
-view run_all(): list {
-  return ["", "a", "b", "c", "ab", "ba", "bb", "B", "Z"] | map(cmp_one(.))
+fn slice_loop(s: str): list {
+  out = []
+  for i in 0..s.len {
+    out = [...out, s.slice(i, i + 1)]
+  }
+  return out
+}
+
+fn list_slice(xs: list): list {
+  return xs.slice(0, 1)
+}
+
+view run_all(): record {
+  return {
+    cmps: ["", "a", "b", "c", "ab", "ba", "bb", "B", "Z"] | map(cmp_one(.)),
+    utf8_gt: "é" > "b",
+    utf8_lt: "é" < "b",
+    utf8_ch0: "aéb".slice(0, 1),
+    loop_ascii: slice_loop("aZ0!"),
+    lslice: list_slice([10, 20, 30])
+  }
 }
 final state ready {}
 `;
   const ir = emitLlvm(check(parse(src)), { mode: "fast" });
   assert.match(ir, /icsc_b8/);
+  assert.match(ir, /@VERIN_ASCII_CHARS_RO/);
+  assert.match(ir, /isbs_cp/);
 
   const rep = benchmarkVerin(src, { view: "run_all", args: [], iters: 5, warmup: 1 });
   assert.equal(rep.allParityOk, true);
-  assert.equal((rep.expectedResult as unknown[]).length, 9);
+  const res = rep.expectedResult as {
+    cmps: unknown[];
+    utf8_gt: boolean;
+    utf8_lt: boolean;
+    utf8_ch0: string;
+    loop_ascii: string[];
+    lslice: number[];
+  };
+  assert.equal(res.cmps.length, 9);
+  assert.equal(res.utf8_gt, true);
+  assert.equal(res.utf8_lt, false);
+  assert.equal(res.utf8_ch0, "a");
+  assert.deepEqual(res.loop_ascii, ["a", "Z", "0", "!"]);
+  assert.deepEqual(res.lslice, [10]);
 });

@@ -312,26 +312,29 @@ static inline bool verin_str_eq(VerinStr* a, VerinStr* b) {
 }
 
 static const VerinStr VERIN_EMPTY_STR = { 1, 0, VERIN_STR_ASCII | VERIN_STR_STATIC, 2166136261u, "" };
-static VerinStr VERIN_ASCII_CHARS[128];
-static char VERIN_ASCII_BYTES[256];
-static bool VERIN_ASCII_READY = false;
-
-static __attribute__((cold, noinline)) void verin_ascii_chars_init(void) {
-  for (uint32_t i = 0; i < 128u; i++) {
-    VERIN_ASCII_BYTES[i * 2u] = (char)i;
-    VERIN_ASCII_BYTES[i * 2u + 1u] = '\0';
-    VERIN_ASCII_CHARS[i].rc = 1u;
-    VERIN_ASCII_CHARS[i].len = 1u;
-    VERIN_ASCII_CHARS[i].flags = VERIN_STR_ASCII | VERIN_STR_STATIC;
-    VERIN_ASCII_CHARS[i].hash = (2166136261u ^ i) * 16777619u;
-    VERIN_ASCII_CHARS[i].ptr = &VERIN_ASCII_BYTES[i * 2u];
-  }
-  VERIN_ASCII_READY = true;
-}
+static const char VERIN_ASCII_BYTES_RO[256] = {
+  0,0,1,0,2,0,3,0,4,0,5,0,6,0,7,0,8,0,9,0,10,0,11,0,12,0,13,0,14,0,15,0,
+  16,0,17,0,18,0,19,0,20,0,21,0,22,0,23,0,24,0,25,0,26,0,27,0,28,0,29,0,30,0,31,0,
+  32,0,33,0,34,0,35,0,36,0,37,0,38,0,39,0,40,0,41,0,42,0,43,0,44,0,45,0,46,0,47,0,
+  48,0,49,0,50,0,51,0,52,0,53,0,54,0,55,0,56,0,57,0,58,0,59,0,60,0,61,0,62,0,63,0,
+  64,0,65,0,66,0,67,0,68,0,69,0,70,0,71,0,72,0,73,0,74,0,75,0,76,0,77,0,78,0,79,0,
+  80,0,81,0,82,0,83,0,84,0,85,0,86,0,87,0,88,0,89,0,90,0,91,0,92,0,93,0,94,0,95,0,
+  96,0,97,0,98,0,99,0,100,0,101,0,102,0,103,0,104,0,105,0,106,0,107,0,108,0,109,0,110,0,111,0,
+  112,0,113,0,114,0,115,0,116,0,117,0,118,0,119,0,120,0,121,0,122,0,123,0,124,0,125,0,126,0,127,0
+};
+#define V_ACH(c) { 1u, 1u, VERIN_STR_ASCII | VERIN_STR_STATIC, (uint32_t)((2166136261u ^ (uint32_t)(c)) * 16777619u), &VERIN_ASCII_BYTES_RO[(c) * 2] }
+#define V_ACH8(b) V_ACH(b), V_ACH((b)+1), V_ACH((b)+2), V_ACH((b)+3), V_ACH((b)+4), V_ACH((b)+5), V_ACH((b)+6), V_ACH((b)+7)
+const VerinStr VERIN_ASCII_CHARS_RO[128] = {
+  V_ACH8(0),   V_ACH8(8),   V_ACH8(16),  V_ACH8(24),
+  V_ACH8(32),  V_ACH8(40),  V_ACH8(48),  V_ACH8(56),
+  V_ACH8(64),  V_ACH8(72),  V_ACH8(80),  V_ACH8(88),
+  V_ACH8(96),  V_ACH8(104), V_ACH8(112), V_ACH8(120)
+};
+#undef V_ACH8
+#undef V_ACH
 
 static inline VerinVal verin_ascii_char_val(uint8_t c) {
-  if (__builtin_expect(!VERIN_ASCII_READY, 0)) verin_ascii_chars_init();
-  return verin_tag_ptr(VERIN_TAG_STR, &VERIN_ASCII_CHARS[c]);
+  return verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_ASCII_CHARS_RO[c]);
 }
 static const VerinStr VERIN_TRUE_STR  = { 1, 4, VERIN_STR_ASCII | VERIN_STR_STATIC, 1303515621u, "true" };
 static const VerinStr VERIN_FALSE_STR = { 1, 5, VERIN_STR_ASCII | VERIN_STR_STATIC, 184981856u,  "false" };

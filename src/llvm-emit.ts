@@ -3343,6 +3343,100 @@ class LlvmFnBuilder {
     return out;
   }
 
+  /** Cycle 42 Bet (`inline_single_byte_slice`): Zero-call inline `s.slice(i, i + 1)` via `.rodata` `@VERIN_ASCII_CHARS_RO[128]`. */
+  private emitInlineSingleByteSlice(objExpr: Expr, objVal: string, startExpr: Expr): string {
+    const pos32 = this.emitI32Expr(startExpr);
+    const slot = this.allocaSlot("i64", "isbs_");
+    const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+    const idxTy = this.ir.isWasm32 ? "i32" : "i64";
+    const chkLbl = this.freshLabel("isbs_chk");
+    const loadLbl = this.freshLabel("isbs_ld");
+    const fastLbl = this.freshLabel("isbs_ok");
+    const slowLbl = this.freshLabel("isbs_slow");
+    const doneLbl = this.freshLabel("isbs_done");
+
+    let dpReg: string;
+    let lenReg: string;
+    if (objExpr.kind === "ident" && this.hoistedStrParams.has(objExpr.name)) {
+      const h = this.hoistedStrParams.get(objExpr.name)!;
+      dpReg = h.dpReg;
+      lenReg = h.lenReg;
+      if (h.isStrReg === "true") {
+        this.emitTerm(`br label %${chkLbl}`);
+      } else {
+        const expS = this.fresh("isbs_es");
+        this.emit(`${expS} = call i1 @llvm.expect.i1(i1 ${h.isStrReg}, i1 true)`);
+        this.emitTerm(`br i1 ${expS}, label %${chkLbl}, label %${slowLbl}`);
+      }
+    } else {
+      const tag = this.fresh("isbs_tag");
+      const isStr = this.fresh("isbs_is");
+      const expS = this.fresh("isbs_es");
+      const strLbl = this.freshLabel("isbs_str");
+      this.emit(`${tag} = and i64 ${objVal}, -281474976710656`);
+      this.emit(`${isStr} = icmp eq i64 ${tag}, -1688849860263936`);
+      this.emit(`${expS} = call i1 @llvm.expect.i1(i1 ${isStr}, i1 true)`);
+      this.emitTerm(`br i1 ${expS}, label %${strLbl}, label %${slowLbl}`);
+      this.label(strLbl);
+      const raw = this.fresh("isbs_raw");
+      const sp = this.fresh("isbs_sp");
+      const lp = this.fresh("isbs_lp");
+      const pp = this.fresh("isbs_pp");
+      lenReg = this.fresh("isbs_lv");
+      dpReg = this.fresh("isbs_dp");
+      this.emit(`${raw} = and i64 ${objVal}, 281474976710655`);
+      this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 1`);
+      this.emit(`${lenReg} = load i32, ptr ${lp}, align 4${lenMd}`);
+      this.emit(`${pp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 4`);
+      this.emit(`${dpReg} = load ptr, ptr ${pp}, align 8`);
+      this.emitTerm(`br label %${chkLbl}`);
+    }
+
+    this.label(chkLbl);
+    const inb = this.fresh("isbs_inb");
+    const expInb = this.fresh("isbs_einb");
+    this.emit(`${inb} = icmp ult i32 ${pos32}, ${lenReg}`);
+    this.emit(`${expInb} = call i1 @llvm.expect.i1(i1 ${inb}, i1 true)`);
+    this.emitTerm(`br i1 ${expInb}, label %${loadLbl}, label %${slowLbl}`);
+
+    this.label(loadLbl);
+    const bp = this.fresh("isbs_bp");
+    const b8 = this.fresh("isbs_b8");
+    const isAsc = this.fresh("isbs_asc");
+    const expAsc = this.fresh("isbs_easc");
+    this.emit(`${bp} = getelementptr inbounds i8, ptr ${dpReg}, i32 ${pos32}`);
+    this.emit(`${b8} = load i8, ptr ${bp}, align 1`);
+    this.emit(`${isAsc} = icmp sge i8 ${b8}, 0`);
+    this.emit(`${expAsc} = call i1 @llvm.expect.i1(i1 ${isAsc}, i1 true)`);
+    this.emitTerm(`br i1 ${expAsc}, label %${fastLbl}, label %${slowLbl}`);
+
+    this.label(fastLbl);
+    const idx = this.fresh("isbs_idx");
+    const cp = this.fresh("isbs_cp");
+    const pi = this.fresh("isbs_pi");
+    const tv = this.fresh("isbs_tv");
+    this.emit(`${idx} = zext i8 ${b8} to ${idxTy}`);
+    this.emit(`${cp} = getelementptr inbounds [128 x %VerinStr], ptr @VERIN_ASCII_CHARS_RO, i32 0, ${idxTy} ${idx}`);
+    this.emit(`${pi} = ptrtoint ptr ${cp} to i64`);
+    this.emit(`${tv} = or i64 ${pi}, -1688849860263936`);
+    this.emit(`store i64 ${tv}, ptr ${slot}, align 8`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(slowLbl);
+    const end32 = this.fresh("isbs_en");
+    const sv = this.fresh("isbs_sv");
+    this.emit(`${end32} = add i32 ${pos32}, 1`);
+    this.emit(`${sv} = call i64 @verin_str_slice3(ptr %m, i64 ${objVal}, i32 ${pos32}, i32 ${end32}) cold`);
+    this.emit(`store i64 ${sv}, ptr ${slot}, align 8`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const out = this.fresh("isbs_out");
+    this.emit(`${out} = load i64, ptr ${slot}, align 8`);
+    return out;
+  }
+
   /** Cycle 41 Bet (`inline_const_str_cmp_1char`): Inline `s < "X"` / `<=` / `>` / `>=` against a 1-byte ASCII literal `chCode`. */
   private emitInlineConstStrCmp1CharI1(
     valExpr: Expr,
@@ -6125,6 +6219,12 @@ class LlvmFnBuilder {
         return r;
       }
       if (m === "slice" && expr.args.length === 2) {
+        if (isOptBetEnabled("inline_single_byte_slice", true)) {
+          const sl = LlvmFnBuilder.matchSingleByteSlice(expr);
+          if (sl) {
+            return this.emitInlineSingleByteSlice(sl.obj, obj, sl.start);
+          }
+        }
         const st = this.emitI32Expr(expr.args[0]);
         const en = this.emitI32Expr(expr.args[1]);
         const r = this.fresh("sl");
@@ -9821,6 +9921,7 @@ entry:
     `declare i32 @verin_str_index_of_byte(ptr, i64, i32, i32)`,
     `declare i64 @verin_str_slice2(ptr, i64, i32)`,
     `declare i64 @verin_str_slice3(ptr, i64, i32, i32)`,
+    `@VERIN_ASCII_CHARS_RO = external constant [128 x %VerinStr]`,
     `declare i32 @verin_str_starts(ptr, i64, i64)`,
     `declare i32 @verin_str_starts_byte(ptr, i64, i32)`,
     `declare i32 @verin_str_ends(ptr, i64, i64)`,

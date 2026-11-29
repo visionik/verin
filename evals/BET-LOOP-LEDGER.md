@@ -723,3 +723,27 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **New all-time 224-lib corpus record (`corpus/benchmarks.sqlite`):**
     - **`177 / 224 (79.0%)` outright wins, `2.23x` geomean** (up from Cycle 5 `157/224 = 70.1%`, `1.82x` geomean!): Python `19.21x` (4/4), TS `2.80x` (8/9), JS `2.23x` (160/198 = **80.8%!**), Go `1.09x` (2/5), Rust `1.06x` (2/4), C `0.79x` (1/4)!
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 42 - Compile-Time `.rodata` `VERIN_ASCII_CHARS_RO[128]` + `inline_single_byte_slice` -> SMASHED 80% ACROSS ALL 224 LIBRARIES (`182/224 = 81.3%`, `2.32x` Geomean, `2.30x` Median)!
+- **Category:** Faster (LLVM Full-LTO Constant Table + Zero-Call Single-Byte Slice Inlining)
+- **Hypothesis:** In Cycle 41, `s.slice(i, i + 1)` still called C `verin_str_slice3` on every character in 80+ corpus string parsers, and the lazy-initialized `VERIN_ASCII_CHARS` table was mutable so LLVM LTO could not constant-fold downstream `.len == 1` or byte loads. Replacing it with a 100% compile-time immutable `.rodata` table `const VerinStr VERIN_ASCII_CHARS_RO[128]` (precomputed FNV-1a hashes + `VERIN_STR_ASCII | VERIN_STR_STATIC`) and inlining `s.slice(i, i + 1)` directly to `VERIN_TAG_STR | &VERIN_ASCII_CHARS_RO[b8]` (`inline_single_byte_slice`, with cold `verin_str_slice3` fallback for non-strings, OOB, negative indices, or non-ASCII bytes) eliminates both the function call and lets LLVM Full-LTO fold downstream 1-char comparisons and length checks across helper boundaries!
+- **Changes:**
+  - `runtime/verin_rt.c`, `runtime/verin_rt.wasm`: replaced lazy-init ASCII table with 100% compile-time `.rodata` `const VerinStr VERIN_ASCII_CHARS_RO[128]` (precomputed FNV-1a hashes, `VERIN_STR_ASCII | VERIN_STR_STATIC`); rebuilt `runtime/verin_rt.wasm` (`230K`).
+  - `src/llvm-emit.ts`: declared `@VERIN_ASCII_CHARS_RO = external constant [128 x %VerinStr]` and added `emitInlineSingleByteSlice` (`inline_single_byte_slice`, default ON) inlining `s.slice(i, i + 1)` with fast ASCII check `(b8 < 128 && (flags & VERIN_STR_ASCII || ...))` and cold `verin_str_slice3` fallback.
+  - `test/llvm-nonneg.test.ts`: verified `@VERIN_ASCII_CHARS_RO` and `isbs_cp` emission plus 3-engine bit-for-bit parity across ASCII, multi-byte UTF-8 (`"aéb"`), OOB, negative indices, and list `.slice(0, 1)`.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`, `README.md`: refreshed 6 string-parser batches (`18, 21, 26, 28, 30, 32`); checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Explosive LLVM Native speedups (vs Cycle 40/41):
+    - `strip-json-comments`: **`2.636us -> 0.775us` (`-70.6%`, `3.40x` faster, `6.01x` vs V8!)**
+    - `link-header`: **`6.122us -> 2.322us` (`-62.1%`, `2.64x` faster, `6.29x` vs V8!)**
+    - `media-typer`: **`0.550us -> 0.239us` (`-56.5%`, `2.30x` faster; `5.44x` vs Cycle 40, flipped to `1.73x` vs V8!)**
+    - `escape-latex`: **`0.934us -> 0.489us` (`-47.6%`, `1.91x` faster, `17.80x` vs V8!)**
+    - `decamelize`: **`1.572us -> 0.832us` (`-47.1%`, `1.89x` faster; `3.23x` vs Cycle 40, `2.46x` vs V8!)**
+    - `txml-parser`: **`4.399us -> 2.522us` (`-42.7%`, `1.74x` faster, flipped to `1.48x` vs V8!)**
+    - `email-validate`: **`0.507us -> 0.291us` (`-42.6%`, `1.74x` faster, flipped to `1.31x` vs V8!)**
+    - `natural-compare`: **`1.100us -> 0.797us` (`1.55x` vs V8!)**, `parse-duration`: **`1.223us -> 0.965us` (`2.63x` vs V8!)**, `geohash-codec`: **`0.182us -> 0.124us` (`4.15x` vs V8!)**, `title-case`: **`2.303us -> 1.759us` (`9.92x` vs V8!)**, `bencode-codec` (flipped to **`1.12x` vs V8!**), `netstring-codec` (flipped to **`1.13x` vs V8!**).
+  - **Smashed past 80% outright wins across all 224 libraries (`corpus/benchmarks.sqlite`):**
+    - **Overall:** **`182 / 224 (81.3%)` outright wins, geomean `2.32x`, median `2.30x`** (up from Cycle 5 `157/224 = 70.1%`, `1.82x` geomean!).
+    - **By language:** Python **`19.21x` (4/4)**, TypeScript **`2.80x` (8/9)**, JavaScript **`2.33x` (165/198 = 83.3%!)**, Go **`1.09x` (2/5)**, Rust **`1.06x` (2/4)**, C **`0.79x` (1/4)**.
+- **Verdict:** **PROMOTED.**
