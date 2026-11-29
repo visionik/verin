@@ -238,3 +238,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - `cm-cross-ledger` dropped `4 -> 3` turns (`$0.0297 -> $0.0199`, `-33.0%` USD; `11.8s -> 7.4s`, `-37.3%` latency).
     - Overall `verin-codemode` vs `raw-mcp`: **11.25 -> 2.625 turns (`-76.7%`, `Holm p = 0.0369`)**, **`$2.0178 -> $0.1077` (`-94.7%`, `18.7x` cheaper, `paired p = 0.0258`)**, **`13.93s -> 5.94s` (`-57.3%`, `paired p = 0.0167`)**.
 - **Verdict:** **PROMOTED.**
+
+## Cycle 15 - WASM Fast Round 4 Bets (Rejected) + Real Polyglot Corpus Re-Benchmark (`0.965x` Rust, `16.4x` Python)
+- **Category:** Faster (WASM Fast Exploration + End-to-End Polyglot Corpus Verification)
+- **Sub-bet 15a (`wasm_select_if_assign` & `wasm_unroll_const_inner_range` in `src/wasm-rt-emit.ts` - REJECTED & REVERTED):**
+  - Hypothesis: Converting pure scalar `if/else` assignments to branchless WASM `select` (`0x1b`) and unrolling tiny `0..8` constant-trip loops would eliminate branch mispredictions in `rs-crc32c-castagnoli` and `c-siphash24`.
+  - Measurement (`--paired-wasm`, n=16): `wasm_select_if_assign` alone was `0.8901 -> 0.8895 us` (`-0.1%`, `paired_p = 0.9533`), hitting only 1/16 libraries (`rs-crc32c-castagnoli -2.6%`); adding `wasm_unroll_const_inner_range` yielded `-7.2%` on `crc32c` at `+234B` size bloat (`paired_p = 0.2851`). Both reverted cleanly.
+  - Note: Cycle 6 + Cycle 10 `runtime/verin_rt.wasm` improvements already lowered the WASM Fast baseline from Cycle 2's `0.9212 us` down to **`0.8901 us` (`-3.4%`)**.
+- **Sub-bet 15b (End-to-End Polyglot Corpus Re-Benchmark on `run-batch41..44.ts` - PROMOTED):**
+  - Re-ran all 4 polyglot corpus batches (Python CPython, Go `go build`, Rust `rustc -O`, C `clang -O3`) with our Cycle 6 + Cycle 10 LLVM Native compiler, checkpointed `corpus/benchmarks.sqlite` back to `DELETE` mode, and rebuilt `website/dist`:
+    - **Rust (`rustc -O`, n=4):** `0.749x -> 0.965x` (**`+28.8%`**, `rs-zigzag-varint` **beats `rustc -O` at `1.04x`**, `rs-aho-find` **`0.99x`**, `rs-crc32c-castagnoli` **`0.94x`**, `rs-percent-encode` **`0.90x`**).
+    - **Python (`CPython`, n=4):** `13.847x -> 16.426x` (**`+18.6%`**, `py-fnmatch-glob` **`39.5x`**, `py-shlex-split` **`24.5x`**).
+    - **Go (`go build`, n=5):** `0.854x -> 0.917x` (**`+7.4%`**, `go-filepath-clean` **beats Go at `1.76x`**, `go-net-ip4` **`0.96x`**).
+    - **C (`clang -O3`, n=4):** `0.617x -> 0.630x` (`c-pico-status` **`0.83x`** at `14.0ns`, `c-jsmn-tokens` **`0.70x`**).
+    - **Overall 224-lib corpus:** `1.827x` (`157/224` wins) -> **`1.845x` (`158/224` wins)**; `test/corpus.test.ts` + `test/website.test.ts` 8/8 passing.
+- **Verdict:** **REJECTED & REVERTED** (`15a`); **PROMOTED** (`15b` corpus & website update).
