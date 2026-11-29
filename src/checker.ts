@@ -578,6 +578,26 @@ export function check(rawProgram: Program): CheckedProgram {
           const ns = dotted[0];
           const op = dotted.join(".");
           if (KNOWN_CAPABILITIES.has(ns) && !activeLocals.has(ns)) requireCap(ns, expr.span, op);
+          if (op === "path.join" && !activeLocals.has("path") && expr.args.length >= 3 && expr.namedArgs.length === 0) {
+            // Fold variadic `path.join(a, b, c, ...)` left into nested 2-arg joins for full 3-engine parity!
+            let acc: Expr = {
+              kind: "call",
+              callee: expr.callee,
+              args: [expr.args[0], expr.args[1]],
+              namedArgs: [],
+              span: expr.span,
+            };
+            for (let idx = 2; idx < expr.args.length - 1; idx++) {
+              acc = {
+                kind: "call",
+                callee: expr.callee,
+                args: [acc, expr.args[idx]],
+                namedArgs: [],
+                span: expr.span,
+              };
+            }
+            expr.args = [acc, expr.args[expr.args.length - 1]];
+          }
           if (ns === "flags" && !activeLocals.has(ns) && expr.args[0]?.kind === "string" && expr.args[0].parts[0]?.kind === "text") {
             usedFlags.push({ key: expr.args[0].parts[0].value, span: expr.span });
           }
@@ -695,6 +715,18 @@ export function check(rawProgram: Program): CheckedProgram {
           requireCap("sh", expr.span, "sh.exec");
           for (const p of expr.stage.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
         } else if (expr.stage.kind === "verb") {
+          // Desugar variadic `| sort(k1, k2, ...)` into tuple-key `| sort([k1, k2, ...])`
+          if (expr.stage.name === "sort" && expr.stage.args.length >= 2) {
+            expr.stage.args = [{ kind: "list", items: expr.stage.args, span: expr.stage.args[0].span }];
+          }
+          // Allow `.field` symmetry on variadic `select` and `omit` (`| omit(.secret, "raw")`)
+          if (expr.stage.name === "select" || expr.stage.name === "omit") {
+            expr.stage.args = expr.stage.args.map((a) =>
+              a.kind === "subject_prop"
+                ? { kind: "string", parts: [{ kind: "text", value: a.prop }], span: a.span }
+                : a,
+            );
+          }
           // Desugar bare function references in higher-order pipe verbs (`| map(summarize)`, `| map(fs.read)`, `| map(int)`)
           // into explicit calls on the current pipe item (`| map(summarize(.))`) so all 3 backends work identically!
           if (PIPE_CALLABLE_VERBS.has(expr.stage.name) && expr.stage.args.length === 1 && expr.stage.namedArgs.length === 0) {

@@ -3939,6 +3939,58 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
       }
       return out;
     }
+    if (verin_is_rec_v(target) || verin_is_struct_v(target)) {
+      VerinVal proj = verin_rec_new(h);
+      for (uint32_t j = 0; j < n; j++) {
+        VerinStr* fk = verin_val_to_sstr(h, args->items[j]);
+        if (verin_has_prop_lit(target, fk->ptr, fk->len)) {
+          verin_rec_set_lit(h, proj, fk->ptr, fk->len, verin_get_prop_lit(h, target, fk->ptr, fk->len));
+        }
+      }
+      return proj;
+    }
+    return target;
+  }
+  if (fn_len == 4 && memcmp(fn, "omit", 4) == 0) {
+    uint32_t drop_n = n;
+    VerinVal omit_one_out = target;
+    int is_list = verin_is_list_v(target);
+    VerinList* l = is_list ? verin_as_list(target) : NULL;
+    uint32_t count = is_list ? l->len : 1u;
+    VerinVal list_out = is_list ? verin_list_new(h) : VERIN_NULL;
+    for (uint32_t i = 0; i < count; i++) {
+      VerinVal item = is_list ? l->items[i] : target;
+      VerinVal proj = item;
+      if (verin_is_struct_v(item)) {
+        VerinStruct* st = verin_as_struct(item);
+        proj = verin_rec_new(h);
+        for (uint32_t k = 0; k < st->desc->nfields; k++) {
+          const VerinStr* kn = st->desc->field_names[k];
+          int dropped = 0;
+          for (uint32_t j = 0; j < drop_n; j++) {
+            VerinStr* dk = verin_val_to_sstr(h, args->items[j]);
+            if (dk->len == kn->len && memcmp(dk->ptr, kn->ptr, kn->len) == 0) { dropped = 1; break; }
+          }
+          if (!dropped) verin_rec_set_lit(h, proj, kn->ptr, kn->len, st->fields[k]);
+        }
+      } else if (verin_is_rec_v(item)) {
+        VerinRec* r = verin_as_rec(item);
+        proj = verin_rec_new(h);
+        for (uint32_t k = 0; k < r->cap; k++) {
+          if (r->entries[k].state != 1) continue;
+          VerinStr* kn = r->entries[k].key;
+          int dropped = 0;
+          for (uint32_t j = 0; j < drop_n; j++) {
+            VerinStr* dk = verin_val_to_sstr(h, args->items[j]);
+            if (dk->len == kn->len && memcmp(dk->ptr, kn->ptr, kn->len) == 0) { dropped = 1; break; }
+          }
+          if (!dropped) verin_rec_set_lit(h, proj, kn->ptr, kn->len, r->entries[k].val);
+        }
+      }
+      if (is_list) verin_list_push(h, list_out, proj);
+      else omit_one_out = proj;
+    }
+    return is_list ? list_out : omit_one_out;
   }
   if (fn_len == 4 && memcmp(fn, "trim", 4) == 0) return verin_str_trim(h, target);
   if (fn_len == 5 && memcmp(fn, "split", 5) == 0) return verin_str_split(h, target, a0);

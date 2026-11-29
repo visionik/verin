@@ -4464,6 +4464,9 @@ class FnBuilder {
       return;
     }
     const normalizeFieldSelector = (arg: Expr, allowLeadingMinus = false): Expr => {
+      if (arg.kind === "list") {
+        return { ...arg, items: arg.items.map((it) => normalizeFieldSelector(it, allowLeadingMinus)) };
+      }
       if (arg.kind === "string" && arg.parts.length === 1 && arg.parts[0].kind === "text") {
         const s = arg.parts[0].value;
         if (allowLeadingMinus && s.startsWith("-") && s.length > 1) {

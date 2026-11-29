@@ -131,8 +131,90 @@ test("LSP pipe completions advertise ergonomic verbs", () => {
   });
   const items = Array.isArray(resp?.result) ? resp.result : resp?.result?.items ?? [];
   const labels = new Set<string>(items.map((item: any) => item.label));
-  for (const verb of ["avg", "mean", "count", "first", "last", "pluck", "skip", "unique", "flatten", "compact"]) {
+  for (const verb of ["avg", "mean", "count", "first", "last", "pluck", "skip", "unique", "flatten", "compact", "omit"]) {
     assert.ok(labels.has(verb), `expected LSP pipe completion to include '${verb}'`);
+  }
+});
+
+test("variadic path.join, sort(k1, k2), omit/select (.field and string), and fs.glob / fs.glob.batch", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { compile, createLiveMachine } = await import("../src/index.ts");
+
+  const pureSrc = `
+view run(): record {
+  rows = [
+    { name: "b", score: 10, secret: "x", raw: 1 },
+    { name: "a", score: 10, secret: "y", raw: 2 },
+    { name: "c", score: 20, secret: "z", raw: 3 }
+  ]
+  return {
+    joined3: path.join("src", "core", "ledger.ts"),
+    joined4: path.join("/var", "log", "app", "out.ndjson"),
+    omitted_list: rows | omit("secret", "raw"),
+    omitted_dot: rows | omit(.secret, .raw),
+    omitted_rec: { a: 1, b: 2, c: 3 } | omit(.b),
+    selected_dot: rows | select(.name, .score),
+    selected_rec: { a: 1, b: 2, c: 3 } | select(.a, "c")
+  }
+}
+
+final state ready {}
+`;
+  const rep = benchmarkVerin(pureSrc, { view: "run", args: [], iters: 5, warmup: 1 });
+  assert.equal(rep.allParityOk, true);
+  const r = rep.expectedResult as any;
+  assert.equal(r.joined3, "src/core/ledger.ts");
+  assert.equal(r.joined4, "/var/log/app/out.ndjson");
+  assert.deepEqual(r.omitted_list, [{ name: "b", score: 10 }, { name: "a", score: 10 }, { name: "c", score: 20 }]);
+  assert.deepEqual(r.omitted_dot, r.omitted_list);
+  assert.deepEqual(r.omitted_rec, { a: 1, c: 3 });
+  assert.deepEqual(r.selected_dot, r.omitted_list);
+  assert.deepEqual(r.selected_rec, { a: 1, c: 3 });
+
+  // Variadic multi-key sort (both .field and "field" forms)
+  const sortRes = runSource(`
+    rows = [
+      { name: "b", score: 10 },
+      { name: "a", score: 10 },
+      { name: "c", score: 20 }
+    ]
+    return {
+      by_dot: rows | sort(-.score, .name) | pluck(.name),
+      by_str: rows | sort("-score", "name") | pluck(.name)
+    }
+  `);
+  const sortOut = sortRes.snapshot.output as any;
+  assert.deepEqual(sortOut.by_dot, ["c", "a", "b"]);
+  assert.deepEqual(sortOut.by_str, ["c", "a", "b"]);
+
+  // Variadic fs.glob, list fs.glob([...]), and fs.glob.batch
+  const tmp = mkdtempSync(join(tmpdir(), "verin-glob-var-"));
+  try {
+    mkdirSync(join(tmp, "a"));
+    mkdirSync(join(tmp, "b"));
+    writeFileSync(join(tmp, "a", "one.txt"), "1");
+    writeFileSync(join(tmp, "b", "two.json"), "{}");
+    const globSrc = `
+use fs
+return {
+  var_glob: fs.glob("a/*.txt", "b/*.json", "a/*.txt"),
+  list_glob: fs.glob(["b/*.json", "a/*.txt"]),
+  batch_glob: fs.glob.batch(["a/*.txt", "b/*.json"])
+}
+`;
+    const m = createLiveMachine(compile(globSrc).wasm, {}, { cwd: tmp, allowCaps: ["fs:ro"] });
+    const g = m.snapshot.output as any;
+    assert.deepEqual(g.var_glob, ["a/one.txt", "b/two.json"]);
+    assert.deepEqual(g.list_glob, ["a/one.txt", "b/two.json"]);
+    assert.equal(g.batch_glob.failed.length, 0);
+    assert.deepEqual(g.batch_glob.ok, [
+      { input: "a/*.txt", value: ["a/one.txt"] },
+      { input: "b/*.json", value: ["b/two.json"] },
+    ]);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });
 

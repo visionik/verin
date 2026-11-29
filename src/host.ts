@@ -2708,8 +2708,47 @@ function createRuntime(
       }
       if (fn === "glob") {
         const base = cwdStack[cwdStack.length - 1];
-        const pat = String(args[0] ?? "**/*").replace(/^(?:\.\/)+/, "");
-        return fsGlob(base, pat || "**/*");
+        const rawPats: string[] = [];
+        for (const a of args) {
+          if (Array.isArray(a)) {
+            for (const x of a) if (x != null) rawPats.push(String(x));
+          } else if (a != null) {
+            rawPats.push(String(a));
+          }
+        }
+        const pats = rawPats.length > 0 ? rawPats : ["**/*"];
+        if (pats.length === 1) {
+          const pat = pats[0].replace(/^(?:\.\/)+/, "");
+          return fsGlob(base, pat || "**/*");
+        }
+        const seen = new Set<string>();
+        for (const raw of pats) {
+          const pat = raw.replace(/^(?:\.\/)+/, "");
+          for (const hit of fsGlob(base, pat || "**/*")) seen.add(hit);
+        }
+        return Array.from(seen).sort();
+      }
+      if (fn === "glob.batch") {
+        const base = cwdStack[cwdStack.length - 1];
+        const pats: string[] = [];
+        for (const a of args) {
+          if (Array.isArray(a)) {
+            for (const x of a) if (x != null) pats.push(String(x));
+          } else if (a != null) {
+            pats.push(String(a));
+          }
+        }
+        const ok: Array<{ input: string; value: string[] }> = [];
+        const failed: Array<{ input: string; error: string }> = [];
+        for (const p of pats) {
+          try {
+            const pat = p.replace(/^(?:\.\/)+/, "");
+            ok.push({ input: p, value: fsGlob(base, pat || "**/*") });
+          } catch (e: any) {
+            failed.push({ input: p, error: e?.message ?? String(e) });
+          }
+        }
+        return { ok, failed };
       }
       if (fn === "exists") {
         return fsStatInfo(resolveConfinedPath(String(args[0]))).exists;
@@ -3378,6 +3417,17 @@ function createRuntime(
             if (!item || typeof item !== "object") return item;
             const out: Record<string, unknown> = {};
             for (const f of fields) if (f in item) out[f] = item[f];
+            return out;
+          };
+          if (target instanceof StreamHandle) return target.collect().map(proj);
+          return Array.isArray(target) ? target.map(proj) : proj(target);
+        }
+        case "omit": {
+          const drop = new Set(args.slice(1).map(String));
+          const proj = (item: any) => {
+            if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(item)) if (!drop.has(k)) out[k] = v;
             return out;
           };
           if (target instanceof StreamHandle) return target.collect().map(proj);

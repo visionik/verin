@@ -788,3 +788,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **xAI Grok 4.7 (`evals/results-native-vs-verin-grok.json`):** **8/8 tie**, **-4.0% context tokens** (`450.8k -> 432.8k`), while native Python/bash was faster (`18.6s` vs `54.1s`) and cheaper (`$0.169` vs `$0.232`).
   - Grok's exact failing Attempt 2 (`| map(summarize)`) now compiles and returns the exact expected result on the first run; `test/pipe-verbs-parity.test.ts`, `test/website.test.ts`, `test/evals.test.ts` all green.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 45 - Variadic Ergonomics Sweep (`path.join(a,b,c,...)`, `sort(k1,k2,...)`, `omit(.a,"b")`/`select(.a,.b)`, `fs.glob(p1,p2,...)` + `fs.glob.batch`)
+- **Category:** Better DX + Better AX (3-Engine Variadic Stdlib & Pipe Parity)
+- **Hypothesis:** Auditing stdlib and pipe verb arities exposed 4 high-frequency places where humans and LLMs naturally pass multiple arguments: `path.join("src", "core", "ledger.ts")` silently dropped `args[2+]`, `| sort(-.score, .name)` required bracket wrapping `sort([-.score, .name])`, `fs.glob` only accepted 1 pattern (forcing manual `[...a, ...b]` merges), and `| select(...)` lacked a symmetric `| omit(...)` partner and `.field` shorthand. Expanding all 4 across Safe WASM, Fast WASM, and LLVM Native eliminates silent argument drops and boilerplate.
+- **Changes:**
+  - `src/checker.ts`: left-folded variadic `path.join(a, b, c, ...)` into nested 2-arg joins (automatic 3-engine parity), desugared variadic `| sort(k1, k2, ...)` into tuple-key `| sort([k1, k2, ...])`, and normalized `.field` selectors on both `select` and `omit`.
+  - `src/wasm-emit.ts`: recursively normalized string selectors inside tuple-key `sort(["-score", "name"])`.
+  - `src/host.ts`: made `fs.glob` variadic and list-accepting (deduplicated sorted output), added `fs.glob.batch` returning structured `{ ok, failed }` parity with `fs.read.batch`, and added `omit` pipe verb.
+  - `runtime/verin_rt.c`, `runtime/verin_rt.wasm`: extended `select` to single records/structs and added `omit` for both lists and single records/structs; rebuilt `runtime/verin_rt.wasm` (`232K`, 0 warnings).
+  - `src/lsp.ts`, `test/pipe-verbs-parity.test.ts`: added `omit` completion and 3-engine parity tests for all 4 variadic upgrades.
+- **Measurement:**
+  - `test/pipe-verbs-parity.test.ts`: **5 / 5 passing** (100% 3-engine parity on `path.join` 3–4 args, `omit`/`select` on lists & single records with `.field` & string keys, variadic `sort`, `fs.glob`, and `fs.glob.batch`).
+  - `npm run build` + `node website/build.ts`: **clean**, 0 warnings, 0 new dependencies.
+- **Verdict:** **PROMOTED.**
