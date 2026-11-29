@@ -658,6 +658,77 @@ VerinVal verin_str_append_slice(VerinRtHeader* h, VerinVal a, VerinVal src_v, in
   return verin_tag_ptr(VERIN_TAG_STR, &bld->base);
 }
 
+__attribute__((noinline, cold)) char* verin_sbuf_grow(
+    VerinRtHeader* h, char* old_ptr, uint32_t len, uint32_t need, uint32_t* cap_out) {
+  uint32_t ncap = *cap_out ? (*cap_out * 2u) : 64u;
+  while (ncap < need) ncap *= 2u;
+  char* nbuf = (char*)verin_arena_alloc(&h->arena, ncap);
+  if (len > 0 && old_ptr) memcpy(nbuf, old_ptr, len);
+  *cap_out = ncap;
+  return nbuf;
+}
+
+VerinVal verin_sbuf_finish(VerinRtHeader* h, char* ptr, uint32_t len, int32_t is_ascii) {
+  if (__builtin_expect(len == 0 || !ptr, 0)) {
+    return verin_str_lit(h, "", 0);
+  }
+  ptr[len] = '\0';
+  VerinStr* s = (VerinStr*)verin_arena_alloc(&h->arena, sizeof(VerinStr));
+  s->rc = 1;
+  s->len = len;
+  s->flags = (is_ascii ? VERIN_STR_ASCII : 0u) | VERIN_STR_ARENA;
+  s->hash = 0;
+  s->ptr = ptr;
+  return verin_tag_ptr(VERIN_TAG_STR, s);
+}
+
+char* verin_sbuf_append_raw(
+    VerinRtHeader* h, char* ptr, uint32_t* len_io, uint32_t* cap_io, const char* src, uint32_t slen) {
+  if (__builtin_expect(slen == 0, 0)) return ptr;
+  uint32_t len = *len_io;
+  uint32_t need = len + slen + 1u;
+  if (__builtin_expect(need > *cap_io, 0)) {
+    ptr = verin_sbuf_grow(h, ptr, len, need, cap_io);
+  }
+  memcpy(ptr + len, src, slen);
+  *len_io = len + slen;
+  return ptr;
+}
+
+char* verin_sbuf_append_val(
+    VerinRtHeader* h, char* ptr, uint32_t* len_io, uint32_t* cap_io, uint8_t* ascii_io, VerinVal v) {
+  VerinStr* sb = verin_is_str(v) ? verin_as_str(v) : verin_val_to_sstr(h, v);
+  uint32_t slen = sb->len;
+  if (__builtin_expect(slen == 0, 0)) return ptr;
+  uint32_t len = *len_io;
+  uint32_t need = len + slen + 1u;
+  if (__builtin_expect(need > *cap_io, 0)) {
+    ptr = verin_sbuf_grow(h, ptr, len, need, cap_io);
+  }
+  memcpy(ptr + len, sb->ptr, slen);
+  *len_io = len + slen;
+  if (__builtin_expect(!(sb->flags & VERIN_STR_ASCII), 0)) *ascii_io = 0;
+  return ptr;
+}
+
+char* verin_sbuf_append_slice(
+    VerinRtHeader* h, char* ptr, uint32_t* len_io, uint32_t* cap_io, uint8_t* ascii_io,
+    VerinVal src_v, int32_t start, int32_t end) {
+  VerinStr* sb = verin_is_str(src_v) ? verin_as_str(src_v) : verin_val_to_sstr(h, src_v);
+  clamp_slice((int32_t)sb->len, &start, &end);
+  uint32_t slen = (uint32_t)(end - start);
+  if (__builtin_expect(slen == 0, 0)) return ptr;
+  uint32_t len = *len_io;
+  uint32_t need = len + slen + 1u;
+  if (__builtin_expect(need > *cap_io, 0)) {
+    ptr = verin_sbuf_grow(h, ptr, len, need, cap_io);
+  }
+  memcpy(ptr + len, sb->ptr + start, slen);
+  *len_io = len + slen;
+  if (__builtin_expect(!(sb->flags & VERIN_STR_ASCII), 0)) *ascii_io = 0;
+  return ptr;
+}
+
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal sv, int32_t ch, int32_t from) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   if (from < 0) from = 0;

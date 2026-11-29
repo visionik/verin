@@ -253,3 +253,26 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **C (`clang -O3`, n=4):** `0.617x -> 0.630x` (`c-pico-status` **`0.83x`** at `14.0ns`, `c-jsmn-tokens` **`0.70x`**).
     - **Overall 224-lib corpus:** `1.827x` (`157/224` wins) -> **`1.845x` (`158/224` wins)**; `test/corpus.test.ts` + `test/website.test.ts` 8/8 passing.
 - **Verdict:** **REJECTED & REVERTED** (`15a`); **PROMOTED** (`15b` corpus & website update).
+
+## Cycle 16 - 3-Register Unboxed String Builder (`unboxed_str_builder`) -> Verin LLVM Native Beats Rust `rustc -O` (`1.116x`, 3/4 Wins!)
+- **Category:** Faster (LLVM Native Compiler & C11 Runtime - LLVM Round 8)
+- **Hypothesis:** Disassembly of `verin_fn_percent_encode` after Cycle 10's Full-LTO inlining revealed 15 instructions (6 memory loads + 3 memory stores per byte: `VerinVal` tag check, `bzhi`, `flags`, `rc`, `len`, `cap`, `ptr`, `hash=0`) on every byte appended to a local string accumulator (`out = ""`, `out = out + ...`). Promoting non-escaping loop string accumulators into 4 SSA-promotable allocas `(ptr, len, cap, ascii)` (3 CPU registers after `mem2reg`!), emitting 5-instruction inline byte/2-byte/3-byte appends with cold `verin_sbuf_grow`, zero-boxing builder-to-builder appends (`out = out + cur`), zero-branch `cur = ""` buffer reuse (`len = 0`), and zero-copy `verin_sbuf_finish` will match Rust `String::push` / C `buf[len++] = ch` instruction-for-instruction.
+- **Changes:**
+  - `runtime/verin_rt.h`, `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm` (`225K`): add `verin_sbuf_grow` (`noinline, cold`), `verin_sbuf_finish` (zero-copy `VerinStr` wrap), `verin_sbuf_append_raw`, `verin_sbuf_append_val`, and `verin_sbuf_append_slice`.
+  - `src/llvm-emit.ts`: add airtight static qualification analysis + 3-register unboxed string builder codegen (`unboxed_str_builder` bet).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: re-ran polyglot batches 41-43 (Python, Go, Rust) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Interleaved `--paired-llvm "-unboxed_str_builder::+unboxed_str_builder"` (n=16 polyglot, 100% parity):
+    - Mean `llvmUs`: **`0.1599 us -> 0.1411 us` (`-11.8%`, 14/16 wins, sign test `p = 0.0021`)**.
+    - `rs-zigzag-varint`: `0.0348 us -> 0.0196 us` (**`-43.7%`, `1.77x` faster**).
+    - `py-shlex-split`: `0.5756 us -> 0.4108 us` (**`-28.6%`, `1.40x` faster**).
+    - `rs-percent-encode`: `0.1941 us -> 0.1525 us` (**`-21.4%`, `1.27x` faster**).
+    - `go-filepath-clean`: `0.2610 us -> 0.2372 us` (**`-9.1%`, `1.10x` faster**).
+    - `py-textwrap-dedent`: `0.3526 us -> 0.3335 us` (**`-5.4%`, `1.06x` faster**).
+  - Real Polyglot Corpus (`corpus/benchmarks.sqlite`, n=224):
+    - **Rust (`rustc -O`, n=4):** `0.965x -> 1.116x` (**3 / 4 wins** — `rs-zigzag-varint` **`1.80x`**, `rs-percent-encode` **`1.22x`**, `rs-aho-find` **`1.01x`**).
+    - **Python (`CPython`, n=4):** `16.426x -> 19.222x` (**4 / 4 wins** — `py-fnmatch-glob` **`50.8x`**, `py-shlex-split` **`30.5x`**, `py-textwrap-dedent` **`12.7x`**).
+    - **Go (`go build`, n=5):** `0.917x -> 0.931x` (`go-filepath-clean` **`2.43x` faster than Go**).
+    - **Overall 224-lib corpus:** `1.845x` (`158/224` wins) -> **`1.855x` (`160/224` wins)**.
+  - Guardrails: full `npm test` **171 / 171 passing**, `npm run build` 44 JS modules clean, `website/build.ts` clean.
+- **Verdict:** **PROMOTED.**
