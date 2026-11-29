@@ -1566,55 +1566,98 @@ const catRowsHtml = catOrder
   })
   .join("\n");
 
-const cmPath = join(ROOT, "evals", "results-codemode-claude-sonnet.json");
-const cmData = existsSync(cmPath) ? (JSON.parse(readFileSync(cmPath, "utf8")) as any) : null;
-const codeModeSectionHtml = cmData
+const cmModels = [
+  { id: "sonnet", label: "Claude Sonnet", file: "results-codemode-claude-sonnet.json" },
+  { id: "haiku", label: "Claude Haiku", file: "results-codemode-claude-haiku.json" },
+]
+  .map((m) => {
+    const p = join(ROOT, "evals", m.file);
+    return existsSync(p) ? { ...m, data: JSON.parse(readFileSync(p, "utf8")) as any } : null;
+  })
+  .filter((x): x is { id: string; label: string; file: string; data: any } => Boolean(x));
+
+const cmData = cmModels[0]?.data ?? null;
+const codeModeSectionHtml = cmModels.length > 0
   ? (() => {
-      const obs: Array<Record<string, any>> = cmData.observations ?? [];
+      const modelSummaryRows = cmModels
+        .map((m) => {
+          const sRaw = m.data.summary?.rawMcp ?? {};
+          const sVerin = m.data.summary?.verinCodeMode ?? {};
+          const nTasks = m.data.summary?.tasks ?? 8;
+          const turnsStat = (m.data.accretiveReport ?? []).find((x: any) => x.metric === "numTurns");
+          const costX = sVerin.totalCostUsd > 0 ? (sRaw.totalCostUsd / sVerin.totalCostUsd).toFixed(1) : "1.0";
+          const latDelta = pctDeltaStr(Number(sRaw.meanWallMs), Number(sVerin.meanWallMs));
+          return `<tr>
+            <td><strong>${escHtml(m.label)}</strong> <a href="https://github.com/visionik/verin/blob/main/evals/${escHtml(m.file)}" target="_blank" rel="noopener" style="font-size:0.78rem">JSON &#x2197;</a></td>
+            <td>${sRaw.passed}/${nTasks} &rarr; <strong>${sVerin.passed}/${nTasks}</strong>${sVerin.passed > sRaw.passed ? ` <span class="badge-fast">+${sVerin.passed - sRaw.passed}</span>` : ""}</td>
+            <td>${Number(sRaw.meanTurns).toFixed(2)} &rarr; <strong>${Number(sVerin.meanTurns).toFixed(2)}</strong> <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</span> <span style="font-size:0.78rem;color:var(--ink-soft)">(p=${Number(turnsStat?.pValue ?? 0).toFixed(4)})</span></td>
+            <td>${(Number(sRaw.meanWallMs) / 1000).toFixed(1)}s &rarr; <strong>${(Number(sVerin.meanWallMs) / 1000).toFixed(1)}s</strong> <span class="badge-fast">${latDelta}</span></td>
+            <td>$${Number(sRaw.totalCostUsd).toFixed(4)} &rarr; <strong>$${Number(sVerin.totalCostUsd).toFixed(4)}</strong> <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} (${costX}x)</span></td>
+          </tr>`;
+        })
+        .join("\n");
+
+      const primary = cmModels[0]!;
+      const obs: Array<Record<string, any>> = primary.data.observations ?? [];
       const rawObs = obs.filter((o) => o.arm === "raw-mcp");
       const verinObs = obs.filter((o) => o.arm === "verin-codemode");
+      const haikuModel = cmModels.find((m) => m.id === "haiku");
+      const haikuRawObs: Array<Record<string, any>> = haikuModel ? (haikuModel.data.observations ?? []).filter((o: any) => o.arm === "raw-mcp") : [];
+      const haikuVerinObs: Array<Record<string, any>> = haikuModel ? (haikuModel.data.observations ?? []).filter((o: any) => o.arm === "verin-codemode") : [];
       const taskRows = rawObs
         .map((r) => {
           const v = verinObs.find((x) => x.taskId === r.taskId) ?? {};
           const rCost = Number(r.costUsd ?? 0);
           const vCost = Number(v.costUsd ?? 0);
+          const hr = haikuRawObs.find((x) => x.taskId === r.taskId);
+          const hv = haikuVerinObs.find((x) => x.taskId === r.taskId);
+          const haikuCell = hr && hv
+            ? `<td>${hr.pass ? "PASS" : "<strong>FAIL</strong>"} / <strong>${hv.pass ? "PASS" : "FAIL"}</strong> &middot; $${Number(hr.costUsd).toFixed(4)} &rarr; <strong>$${Number(hv.costUsd).toFixed(4)}</strong> <span class="badge-fast">${pctDeltaStr(Number(hr.costUsd), Number(hv.costUsd))}</span></td>`
+            : "";
           return `<tr>
             <td><code>${escHtml(String(r.taskId))}</code></td>
             <td>${r.pass ? "PASS" : "FAIL"} / <strong>${v.pass ? "PASS" : "FAIL"}</strong></td>
             <td>${r.numTurns} &rarr; <strong>${v.numTurns}</strong> <span class="badge-fast">${pctDeltaStr(Number(r.numTurns), Number(v.numTurns))}</span></td>
-            <td>${Number(r.totalContextTokens).toLocaleString()} &rarr; <strong>${Number(v.totalContextTokens).toLocaleString()}</strong></td>
             <td>$${rCost.toFixed(4)} &rarr; <strong>$${vCost.toFixed(4)}</strong> <span class="${vCost <= rCost ? "badge-fast" : ""}">${pctDeltaStr(rCost, vCost)}</span></td>
+            ${haikuCell}
           </tr>`;
         })
         .join("\n");
-      const sRaw = cmData.summary?.rawMcp ?? {};
-      const sVerin = cmData.summary?.verinCodeMode ?? {};
-      const turnsStat = (cmData.accretiveReport ?? []).find((x: any) => x.metric === "numTurns");
-      const costStat = (cmData.accretiveReport ?? []).find((x: any) => x.metric === "costUsd");
+      const sRaw = primary.data.summary?.rawMcp ?? {};
+      const sVerin = primary.data.summary?.verinCodeMode ?? {};
       const speedupX = sVerin.totalCostUsd > 0 ? (sRaw.totalCostUsd / sVerin.totalCostUsd).toFixed(1) : "1.0";
+      const hRaw = haikuModel?.data.summary?.rawMcp;
+      const hVerin = haikuModel?.data.summary?.verinCodeMode;
+      const hSpeedupX = hRaw && hVerin && hVerin.totalCostUsd > 0 ? (hRaw.totalCostUsd / hVerin.totalCostUsd).toFixed(1) : null;
       return `<div class="card" style="padding:1.5rem;margin-top:2rem">
-      <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (Real Claude Sonnet, ${cmData.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
-      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} Real Billed USD (${speedupX}x Cheaper) &amp; ${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))} Turns</h2>
+      <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (Multi-Model: Claude Sonnet &amp; Claude Haiku, ${primary.data.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${speedupX}x Cheaper on Sonnet${hSpeedupX ? `, ${hSpeedupX}x Cheaper &amp; Higher Accuracy on Haiku` : ""}</h2>
       <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
-        Instead of flooding the LLM context window with raw source files, CSV tables, and NDJSON logs via atomic file tools (<code>fs_glob</code>, <code>fs_list</code>, <code>fs_stat</code>, <code>fs_read</code>), <code>verin mcp --stdio --caps fs:ro</code> lets the agent send a short <code>.verin</code> program that executes inside a read-only fuel-metered WebAssembly sandbox and returns only the compact computed JSON answer. Across 8 paired multi-file audit tasks on Claude Sonnet (284 KB workspace), both arms achieved <strong>${sVerin.passed}/${cmData.summary?.tasks ?? 8} (100%) exact accuracy</strong>, while Verin Code-Mode cut turns from <strong>${Number(sRaw.meanTurns).toFixed(2)} to ${Number(sVerin.meanTurns).toFixed(2)}</strong> (${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}, paired p=${Number(turnsStat?.pValue ?? 0).toFixed(4)}, Holm p=${Number(turnsStat?.holmP ?? 0).toFixed(4)}), cut context tokens from <strong>${Number(sRaw.totalContextTokens).toLocaleString()} to ${Number(sVerin.totalContextTokens).toLocaleString()}</strong> (${pctDeltaStr(Number(sRaw.totalContextTokens), Number(sVerin.totalContextTokens))}), cut wall latency by <strong>${pctDeltaStr(Number(sRaw.meanWallMs), Number(sVerin.meanWallMs))}</strong>, and cut real billed USD from <strong>$${Number(sRaw.totalCostUsd).toFixed(4)} to $${Number(sVerin.totalCostUsd).toFixed(4)}</strong> (paired p=${Number(costStat?.pValue ?? 0).toFixed(4)}).
+        Instead of flooding the LLM context window with raw source files, CSV tables, and NDJSON logs via atomic file tools (<code>fs_glob</code>, <code>fs_list</code>, <code>fs_stat</code>, <code>fs_read</code>), <code>verin mcp --stdio --caps fs:ro</code> lets the agent send a short <code>.verin</code> program that executes inside a read-only fuel-metered WebAssembly sandbox and returns only the compact computed JSON answer. Across 8 paired multi-file audit tasks, <strong>Claude Sonnet</strong> cut real billed USD by <strong>${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} (${speedupX}x cheaper)</strong> and turns by <strong>${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</strong> at 8/8 accuracy${hRaw && hVerin && hSpeedupX ? `, while <strong>Claude Haiku</strong> improved exact accuracy from <strong>${hRaw.passed}/8 (87.5%) to ${hVerin.passed}/8 (100%)</strong> (Raw MCP miscounted 1,280 NDJSON rows on <code>cm-p95-latency</code>), cut wall latency by <strong>${pctDeltaStr(Number(hRaw.meanWallMs), Number(hVerin.meanWallMs))}</strong>, and cut real billed USD by <strong>${pctDeltaStr(Number(hRaw.totalCostUsd), Number(hVerin.totalCostUsd))} (${hSpeedupX}x cheaper)</strong>` : ""}.
       </p>
+      <div class="corpus-table-wrap" style="margin-bottom:1.1rem">
+        <table class="corpus-table">
+          <thead><tr><th>Model (8 Paired Workspace Tasks)</th><th>Exact Accuracy</th><th>Mean Turns</th><th>Mean Wall Latency</th><th>Total Real Billed USD</th></tr></thead>
+          <tbody>${modelSummaryRows}</tbody>
+        </table>
+      </div>
       <div class="corpus-table-wrap">
         <table class="corpus-table">
-          <thead><tr><th>Workspace Task</th><th>Raw / Verin</th><th>Tool Turns</th><th>Context Tokens</th><th>Real Billed USD</th></tr></thead>
+          <thead><tr><th>Workspace Task</th><th>Sonnet Pass</th><th>Sonnet Turns</th><th>Sonnet USD</th>${haikuModel ? "<th>Haiku Pass &amp; USD</th>" : ""}</tr></thead>
           <tbody>
             ${taskRows}
             <tr style="background:var(--surface-2);font-weight:600">
-              <td>Total Across All ${cmData.summary?.tasks ?? 8} Tasks</td>
-              <td>${sRaw.passed}/${cmData.summary?.tasks ?? 8} / ${sVerin.passed}/${cmData.summary?.tasks ?? 8}</td>
+              <td>Total Across All ${primary.data.summary?.tasks ?? 8} Tasks</td>
+              <td>${sRaw.passed}/${primary.data.summary?.tasks ?? 8} / ${sVerin.passed}/${primary.data.summary?.tasks ?? 8}</td>
               <td>${sRaw.totalTurns} &rarr; ${sVerin.totalTurns} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</span></td>
-              <td>${Number(sRaw.totalContextTokens).toLocaleString()} &rarr; ${Number(sVerin.totalContextTokens).toLocaleString()} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalContextTokens), Number(sVerin.totalContextTokens))}</span></td>
               <td>$${Number(sRaw.totalCostUsd).toFixed(4)} &rarr; $${Number(sVerin.totalCostUsd).toFixed(4)} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))}</span></td>
+              ${hRaw && hVerin ? `<td>${hRaw.passed}/8 / <strong>${hVerin.passed}/8</strong> &middot; $${Number(hRaw.totalCostUsd).toFixed(4)} &rarr; <strong>$${Number(hVerin.totalCostUsd).toFixed(4)}</strong> <span class="badge-fast">${pctDeltaStr(Number(hRaw.totalCostUsd), Number(hVerin.totalCostUsd))}</span></td>` : ""}
             </tr>
           </tbody>
         </table>
       </div>
       <p style="color:var(--ink-soft);margin:0.85rem 0 0;font-size:0.86rem">
-        Reproduce directly with <code>node evals/codemode-bench.ts --model sonnet</code> (<a href="https://github.com/visionik/verin/blob/main/evals/results-codemode-claude-sonnet.json" target="_blank" rel="noopener">raw JSON &#x2197;</a>).
+        Reproduce directly with <code>node evals/codemode-bench.ts --model sonnet</code> or <code>--model haiku</code>.
       </p>
     </div>`;
     })()

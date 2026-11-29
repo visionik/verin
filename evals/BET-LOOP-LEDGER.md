@@ -309,3 +309,21 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **Overall 224-lib corpus:** `1.855x -> 1.858x` (`160/224` wins; Rust **`1.116x`** 3/4 wins, Python **`19.222x`** 4/4 wins).
   - Guardrails: `test/playground.test.ts` 2/2 passing, `npm run build` 44 JS modules clean, `website/build.ts` clean.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 19 - Cross-Model Code-Mode Proof on Claude Haiku (29.4x Cheaper + 100% vs 87.5% Accuracy) + Docs & `/evals` Refresh
+- **Category:** Better AX + Sexier (Multi-Model Empirical Proof & Public Visibility)
+- **Hypothesis:** Code-Mode savings on frontier Claude Sonnet (`18.7x-19.4x` cheaper) could be suspected of depending on frontier reasoning. Running the exact same 8-task paired `evals/codemode-bench.ts` benchmark on the smaller, cheaper **Claude Haiku** model tests whether Verin's compact `<1,000`-token primer + WASM sandbox boosts accuracy AND collapses cost on small models too.
+- **Changes:**
+  - `evals/results-codemode-claude-haiku.json`: full 8-task paired Haiku Code-Mode vs Raw MCP benchmark (`claude --model haiku`).
+  - `website/build.ts` & rebuilt `website/dist/`: render multi-model Code-Mode comparison (Claude Sonnet + Claude Haiku) on `/evals`.
+  - `README.md`: refresh 224-library corpus table (`160/224` wins, Rust `1.12x` 3/4 wins, Python `19.22x`, Go `0.95x`, C `0.66x`), add Haiku Code-Mode proof, and document `verin bench`, `verin diff`, `verin verify --explain`, Worker Studio live SVG statechart/scrubber, and LSP quick-fixes.
+- **Measurement (`evals/results-codemode-claude-haiku.json`, n=8 paired tasks, 30-file / 291 KB workspace):**
+  - **Accuracy:** `raw-mcp` **7 / 8 (87.5%)** (failed `cm-p95-latency`: miscounted 92 vs 90 rows across 1,280 NDJSON lines) vs `verin-codemode` **8 / 8 (100.0%)** (**`+12.5 pp` higher accuracy**!).
+  - **Real billed USD:** `$0.5046 -> $0.0172` (**`-96.6%`, `29.4x` cheaper**; `cm-error-tally` `$0.2537 -> $0.0021` = **`121x` cheaper**, `cm-p95-latency` `$0.2070 -> $0.0034` = **`61x` cheaper**).
+  - **Output tokens:** `85,941 -> 15,506` (**`-82.0%`**).
+  - **Wall latency:** `38.91s -> 14.34s` (**`-63.2%`, `2.7x` faster**; `cm-error-tally` `136.3s -> 15.3s`).
+  - **Tool turns:** `10.875 -> 4.875` (**`-55.2%`, `paired p = 0.0327`**).
+  - **Context tokens:** `499,233 -> 249,739` (**`-50.0%`**).
+  - **Insight for Cycle 20:** While Haiku hit 100% accuracy and 29.4x lower USD, it took `4.875` mean turns (vs Sonnet's `2.375-2.625`), specifically 8 turns on `cm-p95-latency`, 7 on `cm-secret-scan`, and 6 on `cm-error-tally`. Tracing those exact Haiku retry errors is the #1 target for Cycle 20.
+- **Verdict:** **PROMOTED.**

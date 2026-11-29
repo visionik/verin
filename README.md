@@ -94,21 +94,23 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Cyclomatic complexity** | `8,695 -> 6,517` (**-25.0%**) |
 | **Sandboxed `.wasm` size** | **8.1 KB** avg (3.2 KB to 17.4 KB) |
 | **LLVM Native binary size** | **59.3 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **157 / 224 (70.1%)** (median **1.80x**, geomean **1.82x**, range **0.05x to 64.28x**) |
+| **Verin LLVM Native vs OG** | Faster on **160 / 224 (71.4%)** (median **1.80x**, geomean **1.86x**, range **0.05x to 64.28x**) |
 | **Verin WASM (`i64`) vs OG** | Faster on **12 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
-| **Python 3.14** | 4 | **4 / 4** | **13.85x** | `py-fnmatch-glob` **37.6x**, `py-shlex-split` **19.3x** (WASM Fast **1.11x** vs Py) |
-| **TypeScript (V8)** | 9 | **8 / 9** | **2.49x** | `jwt-lite` **14.73x** |
+| **Python 3.14** | 4 | **4 / 4** | **19.22x** | `py-fnmatch-glob` **50.8x**, `py-shlex-split` **30.6x**, `py-textwrap-dedent` **12.7x** |
+| **TypeScript (V8)** | 9 | **8 / 9** | **2.49x** | `jwt-lite` **14.73x**, `stomp-parser` **8.56x**, `cron-schedule` **6.32x** |
 | **JavaScript (V8)** | 198 | **144 / 198** | **1.83x** | `p-limit` **64.28x**, `css-specificity` **21.78x**, `ulid-codec` **21.22x** |
-| **Go 1.24** | 5 | **1 / 5** | **0.85x** | `go-filepath-clean` **1.40x**, `gobreaker` **0.97x**, `go-net-ip4` **0.85x** |
-| **Rust (`rustc -O`)** | 4 | **0 / 4** | **0.75x** | `rs-crc32c-castagnoli` **0.91x**, `rs-aho-find` **0.77x** |
-| **C (`clang -O3`)** | 4 | **0 / 4** | **0.62x** | `c-pico-status` **0.75x**, `c-siphash24` **0.71x**, `c-jsmn-tokens` **0.61x** |
+| **Rust (`rustc -O`)** | 4 | **3 / 4** | **1.12x** | `rs-zigzag-varint` **1.80x**, `rs-percent-encode` **1.22x**, `rs-aho-find` **1.01x** |
+| **Go 1.24** | 5 | **1 / 5** | **0.95x** | `go-filepath-clean` **2.72x**, `gobreaker` **0.97x**, `go-net-ip4` **0.91x** |
+| **C (`clang -O3`)** | 4 | **0 / 4** | **0.66x** | `c-pico-status` **0.74x**, `c-jsmn-tokens` **0.71x**, `c-siphash24` **0.69x** |
 
 ### Paired LLM Coding Evals & Code-Mode MCP Benchmarks
 Full multi-model paired benchmarks (governed by `@deft/accretive`) are published at **[verin-lang.org/evals](https://verin-lang.org/evals)**, [`evals/LEDGER.md`](./evals/LEDGER.md), and [`evals/BET-LOOP-LEDGER.md`](./evals/BET-LOOP-LEDGER.md):
-- **Code-Mode vs. Raw MCP Tool-Calling (Claude Sonnet, 8 paired multi-file tasks across a 30-file / 284 KB workspace):** Both arms achieved **100% exact accuracy (8/8)**, while `verin mcp --stdio --caps fs:ro` cut tool turns by **-78.9%** (`11.25 -> 2.375`, paired p=0.0060, **Holm p=0.0302**; 6/8 tasks solved in 2 turns flat), cut wall latency by **-56.1%** (`13.5s -> 5.9s`, paired p=0.0092, **Holm p=0.0369**), cut context tokens by **-81.3%** (`502.5k -> 93.8k`, paired p=0.0436), and cut real billed USD by **-94.8% (19.4x cheaper)** (`$2.0079 -> $0.1036`, paired p=0.0246; 8/8 wins, up to 66x cheaper on NDJSON log audits).
+- **Code-Mode vs. Raw MCP Tool-Calling (Claude Sonnet & Claude Haiku, 8 paired multi-file tasks across a 30-file workspace):**
+  - **Claude Sonnet:** Both arms achieved **100% exact accuracy (8/8)**, while `verin mcp --stdio --caps fs:ro` cut tool turns by **-76.7% to -78.9%** (`11.25 -> 2.38-2.63`, **Holm p=0.0302-0.0369**), cut wall latency by **-56.1% to -57.3%** (`13.9s -> 5.9s`, paired p=0.0167), cut context tokens by **-80.6% to -81.3%**, and cut real billed USD by **-94.7% to -94.8% (18.7x to 19.4x cheaper)** (`$2.0178 -> $0.1077`, paired p=0.0258; 8/8 wins).
+  - **Claude Haiku:** Verin Code-Mode **improved accuracy from 87.5% (7/8) to 100.0% (8/8)** (Raw MCP miscounted 92 vs 90 rows across 1,280 NDJSON log lines on `cm-p95-latency`), cut tool turns by **-55.2%** (`10.88 -> 4.88`, paired p=0.0327), cut output tokens by **-82.0%** (`85.9k -> 15.5k`), cut wall latency by **-63.2%** (`38.9s -> 14.3s`, 2.7x faster), and cut real billed USD by **-96.6% (29.4x cheaper)** (`$0.5046 -> $0.0172`; up to **121x cheaper** on `cm-error-tally`).
 - **Multi-Turn Cached Sessions (Claude Sonnet, 4x4 turns = 16 paired turns, real `claude --resume` prompt caching):** **93.8% `pass@1`** (beating TS 87.5%), **100.0% `pass@2` (16/16)**, **-51.1% output tokens** (Holm p=0.0334), **-67.4% SLOC** (Holm p=0.0000), and **-38.8% real billed USD** (`$0.8273 -> $0.5064`, paired p=0.0124).
 - **Core 16-Task Suite (Sonnet + Codex + Haiku, n=48 paired tasks):** **95.8% cold-start `pass@1`** (matching TypeScript; **100% on Sonnet & Codex**), **100.0% `pass@2` (48/48)**, **-17.3% output tokens** (-22.5% Frontier), and **-46.1% SLOC** (Holm p=0.0001).
 - **Tier-2 Hard 16-Task Suite (Concurrency, Transactions, Binary Codecs & Formal Traps, Frontier Sonnet + Codex, n=32):** **96.9% `pass@2`** (**100% / 16/16 certified `ACCRETIVE` on Claude Sonnet**, 15/16 on Codex), **-38.1% output tokens** (Holm p=0.0151), and **-62.4% SLOC** (Holm p=0.0000), with `verifyWasm` counterexample traces catching and repairing a subtle livelock cycle on both models on Attempt 2.
@@ -138,12 +140,18 @@ npm i -g verin-lang
 # Scaffold a verified starter project (mcp-sandbox | durable-workflow | binary-protocol)
 verin init durable-workflow --dir ./my-workflow
 
-# Run a zero-dep durable SQLite worker with HTTP API, durable timers & SIGKILL crash recovery
+# Run a zero-dep durable SQLite worker with Worker Studio UI (live SVG statechart + time-travel scrubber), HTTP API & SIGKILL recovery
 verin worker ./my-workflow/workflow.verin --db ./verin.db --port 8090 --verify
 verin spawn workflow --db ./verin.db --id deploy-1
 verin send deploy-1 approve:alice --db ./verin.db --key k1
 verin ps --db ./verin.db
 verin replay deploy-1 --db ./verin.db
+
+# Benchmark Safe WASM vs Fast i64 WASM vs Full-LTO LLVM Native with bit-for-bit parity check
+verin bench corpus/ports/rs-percent-encode.verin --view encode --args '["hello world / foo?a=1&b=2"]'
+
+# Semantic diff across workflow versions (capabilities, states, transitions, invariants)
+verin diff v1.verin v2.verin
 
 # Print the <1,000-token AI Agent Primer
 verin skill
@@ -155,17 +163,17 @@ verin mcp --stdio --root . --caps fs:ro,pty
 
 You can also gate Pull Requests with the reusable GitHub Action at [`.github/actions/verin-verify/action.yml`](./.github/actions/verin-verify/action.yml), which runs `verin check`, `verin verify`, `verin test`, and posts Mermaid statechart summaries directly to `$GITHUB_STEP_SUMMARY`.
 
-Or clone the repository to run the full 150-test suite and 224-library corpus:
+Or clone the repository to run the full 171-test suite and 224-library corpus:
 
 ```bash
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 150-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, evals, website)
+# Run the full 171-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, LSP, playground, website)
 npm test
 
-# Exhaustive BFS model checking & Lean 4 / TLA+ / Z3 export
-node src/cli.ts verify examples/11-verified-deploy.verin
+# Exhaustive BFS model checking (with plain-English counterexample trace) & Lean 4 / TLA+ / Z3 export
+node src/cli.ts verify examples/11-verified-deploy.verin --explain
 node src/cli.ts export examples/11-verified-deploy.verin --format lean
 
 # Compile to .wasm, LLVM IR (.ll), standalone native executable, or shared library (.so)
