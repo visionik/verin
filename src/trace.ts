@@ -227,13 +227,13 @@ function fmtShort(v: unknown): string {
   return s.length > 72 ? s.slice(0, 69) + "..." : s;
 }
 
-export function formatTraceTimeline(report: TraceReport): string {
+export function formatTraceTimeline(report: TraceReport, opts: { compact?: boolean } = {}): string {
+  const compact = Boolean(opts.compact);
   const lines: string[] = [];
-  const bar = "-".repeat(78);
   lines.push(
     `Verin Trace: ${report.label} (${report.totalSteps} step${report.totalSteps === 1 ? "" : "s"}, ${report.totalFuel} fuel, ${report.totalWallMs.toFixed(2)}ms, ${report.wasmBytes}B wasm)`,
   );
-  lines.push(bar);
+  if (!compact) lines.push("-".repeat(78));
 
   for (const s of report.steps) {
     const label =
@@ -254,38 +254,41 @@ export function formatTraceTimeline(report: TraceReport): string {
           : `${s.fromState} [REFUSED]`;
     const tag = s.accepted && s.done ? " [FINAL]" : "";
     lines.push(
-      `[${s.step}] ${label.padEnd(28)} ${transition.padEnd(26)} (${s.fuelUsed} fuel, ${s.wallMs.toFixed(2)}ms)${tag}`,
+      compact
+        ? `[${s.step}] ${label} | ${transition} (${s.fuelUsed}f)${tag}`
+        : `[${s.step}] ${label.padEnd(28)} ${transition.padEnd(26)} (${s.fuelUsed} fuel, ${s.wallMs.toFixed(2)}ms)${tag}`,
     );
 
+    const indent = compact ? "  " : "    ";
     if (s.refused) {
-      lines.push(`    refused: ${s.refused.reason}`);
+      lines.push(`${indent}refused: ${s.refused.reason}`);
       if (s.refused.allowedEvents.length > 0) {
-        lines.push(`    allowed: ${s.refused.allowedEvents.join(", ")}`);
+        lines.push(`${indent}allowed: ${s.refused.allowedEvents.join(", ")}`);
       }
     }
     if (s.varDiffs.length > 0) {
       const parts = s.varDiffs.map((d) =>
         d.before === undefined ? `${d.name}=${fmtShort(d.after)}` : `${d.name}: ${fmtShort(d.before)} -> ${fmtShort(d.after)}`,
       );
-      lines.push(`    vars:    ${parts.join(", ")}`);
+      lines.push(`${indent}${compact ? "vars: " : "vars:    "}${parts.join(", ")}`);
     }
     if (s.emits.length > 0) {
       const em = s.emits.map((e) => `${e.port}(${(e.args ?? []).map(fmtShort).join(", ")})`);
-      lines.push(`    emit:    ${em.join(", ")}`);
+      lines.push(`${indent}${compact ? "emit: " : "emit:    "}${em.join(", ")}`);
     }
     if (s.output !== undefined) {
-      lines.push(`    output:  ${fmtShort(s.output)}`);
+      lines.push(`${indent}${compact ? "out: " : "output:  "}${fmtShort(s.output)}`);
     }
     if (!s.done && (s.waitingEvents.length > 0 || s.waitingTimers.length > 0)) {
       const w = [
         ...s.waitingEvents.map((e) => `on ${e}`),
         ...s.waitingTimers,
       ];
-      lines.push(`    next:    ${w.join(" | ")}`);
+      lines.push(`${indent}${compact ? "next: " : "next:    "}${w.join(" | ")}`);
     }
   }
 
-  lines.push(bar);
+  if (!compact) lines.push("-".repeat(78));
   const viewKeys = Object.keys(report.views);
   if (viewKeys.length > 0) {
     lines.push(`Views: ${viewKeys.map((k) => `${k}=${fmtShort(report.views[k])}`).join(", ")}`);

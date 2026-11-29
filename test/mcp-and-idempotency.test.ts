@@ -373,7 +373,7 @@ test("5. MCP source/script/code aliases, empty-source rejection, verify explanat
     params: { name: "verin_run", arguments: { wrongKey: "return 42" } },
   });
   assert.equal((rEmpty?.result as any).isError, true);
-  assert.match((rEmpty?.result as any).content[0].text, /Missing non-empty 'source'/);
+  assert.match((rEmpty?.result as any).content[0].text, /Missing non-empty 'code'/);
   assert.match((rEmpty?.result as any).content[0].text, /wrongKey/);
 
   // 3. verin_verify includes plain-English explanation on failure
@@ -435,12 +435,23 @@ final state done
     params: { name: "verin_diff", arguments: { oldSource: v1, newSource: v2Breaking } },
   });
   assert.equal((rBad?.result as any).isError, false);
-  const pBad = JSON.parse((rBad?.result as any).content[0].text);
+  const pBadRaw = (rBad?.result as any).content[0].text as string;
+  assert.ok(!pBadRaw.includes("\n  "), "compact JSON by default");
+  const pBad = JSON.parse(pBadRaw);
   assert.equal(pBad.ok, true);
   assert.equal(pBad.compatible, false);
-  assert.ok(pBad.diff.capabilities.added.includes("sh"));
-  assert.ok(pBad.diff.states.removed.includes("review"));
+  assert.equal(pBad.diff, undefined, "compact mode omits duplicate structured diff");
   assert.match(String(pBad.summary), /CAPABILITY_ESCALATION|STATE_REMOVED/);
+
+  const rBadJson = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 500,
+    method: "tools/call",
+    params: { name: "verin_diff", arguments: { old: v1, new: v2Breaking, format: "json" } },
+  });
+  const pBadJson = JSON.parse((rBadJson?.result as any).content[0].text);
+  assert.ok(pBadJson.diff.capabilities.added.includes("sh"));
+  assert.ok(pBadJson.diff.states.removed.includes("review"));
 
   const v2Safe = `
 use fs
@@ -491,15 +502,8 @@ test("7. MCP tools/list advertises capability-aware annotations (readOnlyHint, d
     openWorldHint: true,
   });
 
-  // Also test verin_trace MCP tool with @timer advancement and var diffs
-  const traceResp = handleMcpJsonRpc({
-    jsonrpc: "2.0",
-    id: 62,
-    method: "tools/call",
-    params: {
-      name: "verin_trace",
-      arguments: {
-        source: `
+  // Also test verin_trace MCP tool (compact default + format: "json") and verin_run with trace: true
+  const traceCode = `
 var n = 0
 state a {
   on bump(k) { n += k } -> wait
@@ -508,7 +512,15 @@ state wait {
   after 5s -> done(n)
 }
 final state done(v)
-`,
+`;
+  const traceResp = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 62,
+    method: "tools/call",
+    params: {
+      name: "verin_trace",
+      arguments: {
+        source: traceCode,
         events: [{ name: "bump", args: [7] }, { name: "@timer" }],
       },
     },
@@ -516,7 +528,33 @@ final state done(v)
   assert.equal((traceResp?.result as any).isError, false);
   const trPayload = JSON.parse((traceResp?.result as any).content[0].text);
   assert.equal(trPayload.ok, true);
-  assert.equal(trPayload.report.finalState, "done");
-  assert.equal(trPayload.report.finalVars.n, 7);
+  assert.equal(trPayload.finalState, "done");
+  assert.equal(trPayload.report, undefined, "compact mode omits duplicate report JSON");
   assert.match(String(trPayload.timeline), /@timer\(after 5s\)/);
+
+  const traceJsonResp = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 63,
+    method: "tools/call",
+    params: {
+      name: "verin_run",
+      arguments: {
+        code: traceCode,
+        events: [{ name: "bump", args: [7] }, { name: "@timer" }],
+        trace: true,
+        format: "json",
+      },
+    },
+  });
+  assert.equal((traceJsonResp?.result as any).isError, false);
+  const trJson = JSON.parse((traceJsonResp?.result as any).content[0].text);
+  assert.equal(trJson.ok, true);
+  assert.equal(trJson.report.finalState, "done");
+  assert.equal(trJson.report.finalVars.n, 7);
+
+  // Verify compactTools hides duplicate verin_trace from tools/list while still dispatching it
+  const compactList = handleMcpJsonRpc({ jsonrpc: "2.0", id: 64, method: "tools/list" }, { compactTools: true });
+  const compactNames = ((compactList?.result as any).tools as Array<{ name: string }>).map((t) => t.name);
+  assert.equal(compactNames.includes("verin_trace"), false);
+  assert.equal(compactNames.includes("verin_run"), true);
 });

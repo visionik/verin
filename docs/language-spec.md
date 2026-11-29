@@ -1,6 +1,6 @@
 # Verin Language Specification (v0.5)
 
-> **v0.5 High-Performance Systems Primitives (Shipped):** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for full details and measured benchmarks across the 208-library corpus.
+> **v0.5 High-Performance Systems Primitives (Shipped):** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for full details and measured benchmarks across the 224-library corpus.
 
 ## 1. Design Principles
 1. **Great for agents**: minimal syntax, strong Python/JS/Shell priors, explicit `return` vs. silent host-held bindings.

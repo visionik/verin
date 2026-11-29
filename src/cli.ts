@@ -238,9 +238,13 @@ if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
   let maxOutputBytes: number | undefined;
   let maxBatchSize: number | undefined;
   let maxWallTimeMs: number | undefined;
+  let pretty = false;
+  let compactTools = false;
   for (let i = 1; i < args.length; i++) {
     if (args[i] === "--stdio") useStdio = true;
     else if (args[i] === "--http") useStdio = false;
+    else if (args[i] === "--pretty") pretty = true;
+    else if (args[i] === "--compact-tools") compactTools = true;
     else if (args[i] === "--port" && args[i + 1]) port = Number(args[++i]);
     else if (args[i] === "--host" && args[i + 1]) host = args[++i];
     else if (args[i] === "--root" && args[i + 1]) root = resolve(args[++i]);
@@ -258,6 +262,8 @@ if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
     root,
     caps,
     fuelLimit,
+    ...(pretty ? { pretty } : {}),
+    ...(compactTools ? { compactTools } : {}),
     ...(rateLimitRps !== undefined ? { rateLimitRps } : {}),
     ...(rateLimitBurst !== undefined ? { rateLimitBurst } : {}),
     ...(maxConcurrent !== undefined ? { maxConcurrent } : {}),
@@ -806,7 +812,10 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     }
   } else if (cmd === "check") {
     const jsonMode = rest.includes("--json");
+    const manifestMode = rest.includes("--manifest");
+    const prettyMode = rest.includes("--pretty");
     const watchMode = rest.includes("--watch");
+    const fmtJson = (v: unknown) => (prettyMode ? JSON.stringify(v, null, 2) : JSON.stringify(v));
     const runOnce = () => {
       try {
         const src = readFileSync(file, "utf8");
@@ -815,8 +824,8 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         const errors = checked.diagnostics.filter((d) => d.severity === "error");
         const warnings = checked.diagnostics.filter((d) => d.severity === "warning");
         if (errors.length > 0) {
-          if (jsonMode) {
-            console.log(JSON.stringify({ ok: false, errors, warnings }, null, 2));
+          if (jsonMode || manifestMode) {
+            console.log(fmtJson({ ok: false, errors, warnings }));
           } else {
             for (const e of errors) {
               console.error(`Error${e.span ? ` (${e.span.line}:${e.span.col})` : ""}: ${e.message}`);
@@ -824,17 +833,28 @@ function runCli(cmd: string, file: string, rest: string[]): void {
           }
           return false;
         }
-        console.log(JSON.stringify({ ok: true, manifest: checked.manifest, warnings }, null, 2));
+        if (manifestMode) {
+          console.log(fmtJson({ ok: true, manifest: checked.manifest, warnings }));
+        } else if (jsonMode) {
+          const out: Record<string, unknown> = {
+            ok: true,
+            states: checked.manifest.states.length,
+            capabilities: checked.manifest.capabilities,
+          };
+          if (warnings.length > 0) out.warnings = warnings;
+          console.log(fmtJson(out));
+        } else {
+          const capsStr = checked.manifest.capabilities.length > 0 ? checked.manifest.capabilities.join(",") : "none";
+          console.log(
+            `OK ${file} (${checked.manifest.states.length} states, caps: ${capsStr}, ${warnings.length} warnings)`,
+          );
+        }
         return true;
       } catch (err: any) {
         const span = err?.span;
-        if (jsonMode) {
+        if (jsonMode || manifestMode) {
           console.log(
-            JSON.stringify(
-              { ok: false, errors: [{ severity: "error", message: err?.message ?? String(err), span }], warnings: [] },
-              null,
-              2,
-            ),
+            fmtJson({ ok: false, errors: [{ severity: "error", message: err?.message ?? String(err), span }], warnings: [] }),
           );
         } else {
           console.error(err?.message ?? String(err));

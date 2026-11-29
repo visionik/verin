@@ -56,6 +56,10 @@ export interface McpServerOptions {
   bodyTimeoutMs?: number;
   /** Wall-clock budget in ms for multi-event / batch execution (default: 5_000). */
   maxWallTimeMs?: number;
+  /** Pretty-print JSON tool responses (default: false for compact token-efficient JSON). */
+  pretty?: boolean;
+  /** Hide separate `verin_trace` from tools/list (use `verin_run` with `trace: true`; server still dispatches `verin_trace`). */
+  compactTools?: boolean;
 }
 
 export interface McpGuardStats {
@@ -164,19 +168,19 @@ function parseCapsPolicy(capsList: string[] = ["fs:ro", "pty"]): {
   return { allowCaps: Array.from(allowCaps), fsReadOnly };
 }
 
-const TOOL_DEFINITIONS = [
+export const TOOL_DEFINITIONS = [
   {
     name: "verin_run",
     description:
-      "Compile and execute a `.verin` program inside a capability-sandboxed WebAssembly VM under strict fuel and permission limits. Use this for read-only codebase audits, data pipelines, protocol parsing, or stepping durable statecharts without dumping raw files into LLM context.",
+      "Compile & run `.verin` in a sandboxed WASM VM (cap/fuel bounded). Use for read-only audits, pipelines, or stepping/tracing statecharts.",
     inputSchema: {
       type: "object",
       properties: {
-        source: { type: "string", description: "Complete `.verin` source code to compile and run." },
-        inputs: { type: "object", description: "Optional immutable `input` parameters passed to the machine." },
+        code: { type: "string", description: "Verin source (aliases: source, script)." },
+        inputs: { type: "object", description: "Machine `input` params." },
         events: {
           type: "array",
-          description: "Optional sequence of events `{ name, args? }` to send after initialization.",
+          description: "Events `{name,args?}` (`@timer` advances timers).",
           items: {
             type: "object",
             properties: {
@@ -186,70 +190,65 @@ const TOOL_DEFINITIONS = [
             required: ["name"],
           },
         },
-        snapshot: { type: "object", description: "Optional saved JSON durability snapshot to resume from." },
-        includeSnapshot: { type: "boolean", description: "Include full snapshot JSON even when execution finishes (`done: true`). Defaults to false to keep responses compact." },
-        fuelLimit: { type: "number", description: "Optional tighter fuel budget (cannot exceed server cap)." },
+        snapshot: { type: "object", description: "Resume snapshot JSON." },
+        fuel: { type: "number", description: "Tighter fuel cap (<= server cap)." },
+        full: { type: "boolean", description: "Include full snapshot when done (default false)." },
+        trace: { type: "boolean", description: "Run step-by-step statechart tracer." },
       },
-      required: ["source"],
+      required: ["code"],
     },
   },
   {
     name: "verin_verify",
     description:
-      "Compile a `.verin` program to `.wasm` and run built-in BFS model checking (`verifyWasm`) on its `invariant`, `ensure`, and `eventually` rules. Optionally export 1:1 Lean 4, TLA+, or Z3 SMT-LIB2 formal models.",
+      "BFS model-check `.verin` invariants/liveness on compiled `.wasm`; optionally export Lean 4, TLA+, or Z3 SMT.",
     inputSchema: {
       type: "object",
       properties: {
-        source: { type: "string", description: "Complete `.verin` source code to verify." },
-        maxStates: { type: "number", description: "Optional BFS state bound (default 2000)." },
-        maxDepth: { type: "number", description: "Optional BFS depth bound (default 20)." },
-        exportFormat: {
-          type: "string",
-          enum: ["lean", "tla", "smt"],
-          description: "Optional formal model export format.",
-        },
+        code: { type: "string", description: "Verin source." },
+        states: { type: "number", description: "Max BFS states (default 2000)." },
+        depth: { type: "number", description: "Max BFS depth (default 20)." },
+        format: { type: "string", enum: ["lean", "tla", "smt"], description: "Formal export." },
       },
-      required: ["source"],
+      required: ["code"],
     },
   },
   {
     name: "verin_check",
-    description:
-      "Parse and statically check a `.verin` program (types, capabilities, loop bounds, invariants) without executing it. Returns structured diagnostics and optionally canonical formatted source.",
+    description: "Statically check `.verin` (types, caps, bounds, invariants) without running.",
     inputSchema: {
       type: "object",
       properties: {
-        source: { type: "string", description: "`.verin` source code to validate." },
-        format: { type: "boolean", description: "If true, also return canonically formatted source." },
+        code: { type: "string", description: "Verin source." },
+        format: { type: "boolean", description: "Return formatted source." },
       },
-      required: ["source"],
+      required: ["code"],
     },
   },
   {
     name: "verin_diff",
-    description:
-      "Compute a semantic diff between two versions of a `.verin` workflow (`oldSource` vs `newSource`), flagging breaking state removals, capability escalations, removed events/views/invariants, and migration compatibility.",
+    description: "Semantic diff between two `.verin` versions (breaking state/cap/invariant changes).",
     inputSchema: {
       type: "object",
       properties: {
-        oldSource: { type: "string", description: "Baseline `.verin` source code (before)." },
-        newSource: { type: "string", description: "Updated `.verin` source code (after)." },
+        old: { type: "string", description: "Before source (aliases: oldSource, before)." },
+        new: { type: "string", description: "After source (aliases: newSource, after)." },
+        format: { type: "string", enum: ["compact", "json"], description: "Output format (default compact)." },
       },
-      required: ["oldSource", "newSource"],
+      required: ["old", "new"],
     },
   },
   {
     name: "verin_trace",
-    description:
-      "Step through a `.verin` statechart with a sequence of events (use `@timer` to advance active timers) and return per-step transitions, `var` diffs, emitted events, fuel usage, and a formatted execution timeline.",
+    description: "Trace `.verin` statechart transitions, var diffs, emits, and `@timer` ticks.",
     inputSchema: {
       type: "object",
       properties: {
-        source: { type: "string", description: "Complete `.verin` source code to trace." },
-        inputs: { type: "object", description: "Optional immutable `input` parameters." },
+        code: { type: "string", description: "Verin source." },
+        inputs: { type: "object", description: "Machine `input` params." },
         events: {
           type: "array",
-          description: "Optional sequence of `{ name, args? }` events (`@timer` advances the active timer).",
+          description: "Events `{name,args?}` (`@timer` advances timers).",
           items: {
             type: "object",
             properties: {
@@ -259,15 +258,15 @@ const TOOL_DEFINITIONS = [
             required: ["name"],
           },
         },
-        fuelLimit: { type: "number", description: "Optional tighter fuel budget (cannot exceed server cap)." },
+        fuel: { type: "number", description: "Tighter fuel cap." },
+        format: { type: "string", enum: ["compact", "json"], description: "Output format (default compact)." },
       },
-      required: ["source"],
+      required: ["code"],
     },
   },
   {
     name: "verin_skill",
-    description:
-      "Return the compact (<1,000-token) Verin language primer (grammar, 5 laws, capability model, stdlib, and canonical examples) for authoring `.verin` code.",
+    description: "Return compact Verin syntax, caps, stdlib, and examples primer.",
     inputSchema: {
       type: "object",
       properties: {},
@@ -276,33 +275,39 @@ const TOOL_DEFINITIONS = [
 ];
 
 function extractSourceArg(args: Record<string, any>): { ok: true; source: string } | { ok: false; error: string } {
-  const raw = args.source ?? args.script ?? args.code;
+  const raw = args.code ?? args.source ?? args.script;
   if (typeof raw !== "string" || !raw.trim()) {
     const keys = Object.keys(args);
     return {
       ok: false,
-      error: `Missing non-empty 'source' parameter (pass .verin code in 'source'${keys.length ? `; received keys: [${keys.join(", ")}]` : ""})`,
+      error: `Missing non-empty 'code' parameter (pass .verin code in 'code' or 'source'${keys.length ? `; received keys: [${keys.join(", ")}]` : ""})`,
     };
   }
   return { ok: true, source: raw };
 }
 
-function toolResult(payload: unknown, isError = false, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
-  let text = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
+function compactDiagnostics(diags: Array<{ severity: string; message: string; span?: { line: number; col: number }; hint?: string }>) {
+  return diags.map((d) => {
+    const out: Record<string, unknown> = { severity: d.severity, message: d.message };
+    if (d.span) out.loc = `${d.span.line}:${d.span.col}`;
+    if (d.hint) out.hint = d.hint;
+    return out;
+  });
+}
+
+function toolResult(payload: unknown, isError = false, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, pretty = false) {
+  let text = typeof payload === "string" ? payload : pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload);
   if (Number.isFinite(maxOutputBytes) && maxOutputBytes > 0 && Buffer.byteLength(text, "utf8") > maxOutputBytes) {
     const previewBudget = Math.max(0, Math.min(512, maxOutputBytes - 200));
     const preview = text.slice(0, previewBudget);
-    text = JSON.stringify(
-      {
-        ok: false,
-        error: `Output size (${Buffer.byteLength(text, "utf8")} bytes) exceeded maxOutputBytes (${maxOutputBytes})`,
-        outputTruncated: true,
-        maxOutputBytes,
-        preview,
-      },
-      null,
-      2,
-    );
+    const trunc = {
+      ok: false,
+      error: `Output size (${Buffer.byteLength(text, "utf8")} bytes) exceeded maxOutputBytes (${maxOutputBytes})`,
+      outputTruncated: true,
+      maxOutputBytes,
+      preview,
+    };
+    text = pretty ? JSON.stringify(trunc, null, 2) : JSON.stringify(trunc);
     isError = true;
   }
   return {
@@ -339,8 +344,11 @@ export function handleMcpJsonRpc(
   const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const maxEvents = opts.maxEvents ?? DEFAULT_MAX_EVENTS;
   const maxWallTimeMs = opts.maxWallTimeMs ?? DEFAULT_MAX_WALL_TIME_MS;
+  const pretty = Boolean(opts.pretty);
+  const compactTools = Boolean(opts.compactTools);
   const { allowCaps, fsReadOnly } = parseCapsPolicy(opts.caps ?? ["fs:ro", "pty"]);
   const startedAt = Date.now();
+  const respond = (payload: unknown, isError = false) => toolResult(payload, isError, maxOutputBytes, pretty);
 
   const checkSourceSize = (source: string): JsonRpcResponse | null => {
     const byteLen = Buffer.byteLength(source, "utf8");
@@ -348,13 +356,12 @@ export function handleMcpJsonRpc(
       return {
         jsonrpc: "2.0",
         id,
-        result: toolResult(
+        result: respond(
           {
             ok: false,
             error: `Source size (${byteLen} bytes) exceeded maxSourceBytes (${maxSourceBytes})`,
           },
           true,
-          maxOutputBytes,
         ),
       };
     }
@@ -394,7 +401,8 @@ export function handleMcpJsonRpc(
       !capSet.has("sql") &&
       !capSet.has("kv");
     const runOpenWorld = capSet.has("web") || capSet.has("sh");
-    const tools = TOOL_DEFINITIONS.map((t) =>
+    const advertised = compactTools ? TOOL_DEFINITIONS.filter((t) => t.name !== "verin_trace") : TOOL_DEFINITIONS;
+    const tools = advertised.map((t) =>
       t.name === "verin_run" || t.name === "verin_trace"
         ? {
             ...t,
@@ -424,27 +432,32 @@ export function handleMcpJsonRpc(
 
     try {
       if (name === "verin_skill") {
-        return { jsonrpc: "2.0", id, result: toolResult(getAgentPrimer(), false, maxOutputBytes) };
+        return { jsonrpc: "2.0", id, result: respond(getAgentPrimer(), false) };
       }
 
-      if (name === "verin_trace") {
+      if (name === "verin_trace" || (name === "verin_run" && Boolean(args.trace))) {
         const srcExt = extractSourceArg(args);
         if (!srcExt.ok) {
-          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcExt.error }, true, maxOutputBytes) };
+          return { jsonrpc: "2.0", id, result: respond({ ok: false, error: srcExt.error }, true) };
         }
         const szErr = checkSourceSize(srcExt.source);
         if (szErr) return szErr;
         const events = Array.isArray(args.events)
-          ? args.events.map((e: any) => ({ name: String(e?.name ?? ""), args: Array.isArray(e?.args) ? e.args : [] }))
+          ? args.events.map((e: any) =>
+              typeof e === "string"
+                ? { name: e, args: [] }
+                : { name: String(e?.name ?? ""), args: Array.isArray(e?.args) ? e.args : [] },
+            )
           : [];
         if (events.length > maxEvents) {
           return {
             jsonrpc: "2.0",
             id,
-            result: toolResult({ ok: false, error: `Too many events (${events.length} > maxEvents ${maxEvents})` }, true, maxOutputBytes),
+            result: respond({ ok: false, error: `Too many events (${events.length} > maxEvents ${maxEvents})` }, true),
           };
         }
-        const reqFuel = typeof args.fuelLimit === "number" && args.fuelLimit > 0 ? Math.min(args.fuelLimit, maxFuel) : maxFuel;
+        const rawFuel = args.fuel ?? args.fuelLimit;
+        const reqFuel = typeof rawFuel === "number" && rawFuel > 0 ? Math.min(rawFuel, maxFuel) : maxFuel;
         const inputs = args.inputs && typeof args.inputs === "object" ? args.inputs : {};
         const report = traceExecution(srcExt.source, {
           label: "mcp-trace.verin",
@@ -458,25 +471,22 @@ export function handleMcpJsonRpc(
             fuelLimit: reqFuel,
           },
         });
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: toolResult({ ok: report.allAccepted, report, timeline: formatTraceTimeline(report) }, false, maxOutputBytes),
-        };
+        const fmt = args.format === "json" ? "json" : "compact";
+        const payload =
+          fmt === "json"
+            ? { ok: report.allAccepted, report }
+            : { ok: report.allAccepted, finalState: report.finalState, timeline: formatTraceTimeline(report, { compact: true }) };
+        return { jsonrpc: "2.0", id, result: respond(payload, false) };
       }
 
       if (name === "verin_diff") {
-        const oldRaw = args.oldSource ?? args.before ?? args.old;
-        const newRaw = args.newSource ?? args.after ?? args.new;
+        const oldRaw = args.old ?? args.oldSource ?? args.before;
+        const newRaw = args.new ?? args.newSource ?? args.after;
         if (typeof oldRaw !== "string" || !oldRaw.trim() || typeof newRaw !== "string" || !newRaw.trim()) {
           return {
             jsonrpc: "2.0",
             id,
-            result: toolResult(
-              { ok: false, error: "Missing required non-empty 'oldSource' and 'newSource' parameters" },
-              true,
-              maxOutputBytes,
-            ),
+            result: respond({ ok: false, error: "Missing required non-empty 'old' and 'new' parameters" }, true),
           };
         }
         const bigOld = checkSourceSize(oldRaw);
@@ -485,23 +495,24 @@ export function handleMcpJsonRpc(
         if (bigNew) return bigNew;
         const oldComp = compileSourceForMcp(oldRaw, rootDir);
         if (!oldComp.ok) {
-          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, which: "oldSource", diagnostics: oldComp.diagnostics }, true, maxOutputBytes) };
+          return { jsonrpc: "2.0", id, result: respond({ ok: false, which: "old", diagnostics: compactDiagnostics(oldComp.diagnostics) }, true) };
         }
         const newComp = compileSourceForMcp(newRaw, rootDir);
         if (!newComp.ok) {
-          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, which: "newSource", diagnostics: newComp.diagnostics }, true, maxOutputBytes) };
+          return { jsonrpc: "2.0", id, result: respond({ ok: false, which: "new", diagnostics: compactDiagnostics(newComp.diagnostics) }, true) };
         }
         const diff = diffManifests(oldComp.manifest, newComp.manifest);
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: toolResult({ ok: true, compatible: diff.compatible, diff, summary: formatSemanticDiff(diff) }, false, maxOutputBytes),
-        };
+        const fmt = args.format === "json" ? "json" : "compact";
+        const payload =
+          fmt === "json"
+            ? { ok: true, compatible: diff.compatible, diff }
+            : { ok: true, compatible: diff.compatible, summary: formatSemanticDiff(diff) };
+        return { jsonrpc: "2.0", id, result: respond(payload, false) };
       }
 
       if (name === "verin_check") {
         const srcArg = extractSourceArg(args);
-        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcArg.error }, true, maxOutputBytes) };
+        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: respond({ ok: false, error: srcArg.error }, true) };
         const source = srcArg.source;
         const tooBig = checkSourceSize(source);
         if (tooBig) return tooBig;
@@ -510,43 +521,46 @@ export function handleMcpJsonRpc(
         const errors = checked.diagnostics.filter((d) => d.severity === "error");
         const out: Record<string, unknown> = {
           ok: errors.length === 0,
-          diagnostics: checked.diagnostics,
         };
+        if (checked.diagnostics.length > 0) out.diagnostics = compactDiagnostics(checked.diagnostics);
         if (args.format && errors.length === 0) {
           out.formatted = formatVerin(source);
         }
-        return { jsonrpc: "2.0", id, result: toolResult(out, errors.length > 0, maxOutputBytes) };
+        return { jsonrpc: "2.0", id, result: respond(out, errors.length > 0) };
       }
 
       if (name === "verin_verify") {
         const srcArg = extractSourceArg(args);
-        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcArg.error }, true, maxOutputBytes) };
+        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: respond({ ok: false, error: srcArg.error }, true) };
         const source = srcArg.source;
         const tooBig = checkSourceSize(source);
         if (tooBig) return tooBig;
         const comp = compileSourceForMcp(source, rootDir);
         if (!comp.ok) {
-          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, diagnostics: comp.diagnostics }, true, maxOutputBytes) };
+          return { jsonrpc: "2.0", id, result: respond({ ok: false, diagnostics: compactDiagnostics(comp.diagnostics) }, true) };
         }
+        const rawStates = args.states ?? args.maxStates;
+        const rawDepth = args.depth ?? args.maxDepth;
+        const exportFmt = args.format ?? args.exportFormat;
         const proof = verifyWasm(comp.wasm, {
-          maxStates: typeof args.maxStates === "number" ? Math.min(args.maxStates, 10_000) : 2000,
-          maxDepth: typeof args.maxDepth === "number" ? Math.min(args.maxDepth, 50) : 20,
+          maxStates: typeof rawStates === "number" ? Math.min(rawStates, 10_000) : 2000,
+          maxDepth: typeof rawDepth === "number" ? Math.min(rawDepth, 50) : 20,
         });
         const out: Record<string, unknown> = {
           ...proof,
           wasmBytes: comp.wasm.byteLength,
-          capabilities: comp.manifest.capabilities,
         };
+        if (comp.manifest.capabilities.length > 0) out.capabilities = comp.manifest.capabilities;
         if (!proof.ok) out.explanation = formatVerifyExplanation(proof);
-        if (args.exportFormat === "lean") out.formal = emitLean4(comp.checked);
-        else if (args.exportFormat === "tla") out.formal = emitTlaPlus(comp.checked);
-        else if (args.exportFormat === "smt") out.formal = emitSmtLib(comp.checked);
-        return { jsonrpc: "2.0", id, result: toolResult(out, !proof.ok, maxOutputBytes) };
+        if (exportFmt === "lean") out.formal = emitLean4(comp.checked);
+        else if (exportFmt === "tla") out.formal = emitTlaPlus(comp.checked);
+        else if (exportFmt === "smt") out.formal = emitSmtLib(comp.checked);
+        return { jsonrpc: "2.0", id, result: respond(out, !proof.ok) };
       }
 
       if (name === "verin_run") {
         const srcArg = extractSourceArg(args);
-        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcArg.error }, true, maxOutputBytes) };
+        if (!srcArg.ok) return { jsonrpc: "2.0", id, result: respond({ ok: false, error: srcArg.error }, true) };
         const source = srcArg.source;
         const tooBig = checkSourceSize(source);
         if (tooBig) return tooBig;
@@ -555,20 +569,19 @@ export function handleMcpJsonRpc(
           return {
             jsonrpc: "2.0",
             id,
-            result: toolResult(
+            result: respond(
               {
                 ok: false,
                 error: `Too many events (${events.length}) in verin_run call (maxEvents: ${maxEvents})`,
               },
               true,
-              maxOutputBytes,
             ),
           };
         }
         // Enforce server-level capability policy strictly before execution
         const comp = compileSourceForMcp(source, rootDir);
         if (!comp.ok) {
-          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, diagnostics: comp.diagnostics }, true, maxOutputBytes) };
+          return { jsonrpc: "2.0", id, result: respond({ ok: false, diagnostics: compactDiagnostics(comp.diagnostics) }, true) };
         }
         const pureBuiltins = new Set(["data", "json", "math", "bytes", "path", "ip", "glob", "map", "crypto"]);
         const denied = comp.manifest.capabilities.filter((c) => !pureBuiltins.has(c) && !allowCaps.includes(c));
@@ -576,7 +589,7 @@ export function handleMcpJsonRpc(
           return {
             jsonrpc: "2.0",
             id,
-            result: toolResult(
+            result: respond(
               {
                 ok: false,
                 error: `Capability denied by MCP sandbox policy: [${denied.join(", ")}] (allowed: [${allowCaps.join(", ")}])`,
@@ -584,13 +597,13 @@ export function handleMcpJsonRpc(
                 allowedCapabilities: allowCaps,
               },
               true,
-              maxOutputBytes,
             ),
           };
         }
 
         // Enforce monotonic fuel ceiling across init + ALL events (caller may tighten, never widen!)
-        const reqFuel = typeof args.fuelLimit === "number" && args.fuelLimit > 0 ? args.fuelLimit : maxFuel;
+        const rawFuel = args.fuel ?? args.fuelLimit;
+        const reqFuel = typeof rawFuel === "number" && rawFuel > 0 ? rawFuel : maxFuel;
         const fuelLimit = Math.min(reqFuel, maxFuel);
 
         // If fs is read-only at the MCP policy level, reject fs.write/mkdir/rm calls in the host!
@@ -614,14 +627,13 @@ export function handleMcpJsonRpc(
             return {
               jsonrpc: "2.0",
               id,
-              result: toolResult(
+              result: respond(
                 {
                   ok: false,
                   error: `Execution exceeded maxWallTimeMs (${maxWallTimeMs}ms)`,
                   fuelUsed: totalFuel,
                 },
                 true,
-                maxOutputBytes,
               ),
             };
           }
@@ -630,7 +642,7 @@ export function handleMcpJsonRpc(
             return {
               jsonrpc: "2.0",
               id,
-              result: toolResult(
+              result: respond(
                 {
                   ok: false,
                   error: `Total fuel budget exhausted across events (${totalFuel}/${fuelLimit})`,
@@ -638,7 +650,6 @@ export function handleMcpJsonRpc(
                   fuelLimit,
                 },
                 true,
-                maxOutputBytes,
               ),
             };
           }
@@ -653,27 +664,27 @@ export function handleMcpJsonRpc(
         }
 
         const ptyOut = logs.join("");
-        const includeSnap = !res.done || Boolean(args.includeSnapshot);
+        const includeSnap = !res.done || Boolean(args.full ?? args.includeSnapshot);
         const lastJournal = res.snapshot.journal[res.snapshot.journal.length - 1];
         const payload: Record<string, unknown> = {
           ok: res.ok,
           done: res.done,
           output: res.output,
           fuelUsed: totalFuel,
-          wasmBytes: comp.wasm.byteLength,
-          capabilities: comp.manifest.capabilities,
         };
         if (ptyOut) payload.ptyOutput = ptyOut;
         if (res.refused) payload.refused = res.refused;
-        if (lastJournal?.hash) payload.journalHash = lastJournal.hash;
         if (includeSnap) {
+          payload.wasmBytes = comp.wasm.byteLength;
+          if (comp.manifest.capabilities.length > 0) payload.capabilities = comp.manifest.capabilities;
+          if (lastJournal?.hash) payload.journalHash = lastJournal.hash;
           payload.state = res.snapshot.state;
           payload.snapshot = res.snapshot;
         }
         return {
           jsonrpc: "2.0",
           id,
-          result: toolResult(payload, false, maxOutputBytes),
+          result: respond(payload, false),
         };
       }
 
@@ -695,7 +706,7 @@ export function handleMcpJsonRpc(
       return {
         jsonrpc: "2.0",
         id,
-        result: toolResult({ ok: false, error: msg, ...(hint ? { hint } : {}) }, true, maxOutputBytes),
+        result: respond({ ok: false, error: msg, ...(hint ? { hint } : {}) }, true),
       };
     }
   }

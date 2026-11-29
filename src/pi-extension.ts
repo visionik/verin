@@ -100,7 +100,7 @@ function getSource(params: Record<string, unknown>): string {
 }
 
 function formatJsonResult(payload: Record<string, unknown>): PiToolResult {
-  let text = JSON.stringify(payload, null, 2);
+  let text = JSON.stringify(payload);
   if (Buffer.byteLength(text, "utf8") > MAX_OUTPUT_BYTES) {
     text = text.slice(0, MAX_OUTPUT_BYTES) + "\n... (truncated at 64KB output cap)";
   }
