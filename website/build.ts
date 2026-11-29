@@ -596,7 +596,7 @@ function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "
       <a href="/docs" id="nav-docs" class="${active === "docs" ? "active" : ""}">Docs</a>
       <a href="/faq" id="nav-faq" class="${active === "faq" ? "active" : ""}">FAQ</a>
       <a href="/corpus" class="${active === "corpus" ? "active" : ""}">Corpus</a>
-      <a href="/evals" class="${active === "evals" ? "active" : ""}">LLM Evals</a>
+      <a href="/evals" class="${active === "evals" ? "active" : ""}">Agent Evals</a>
       <a href="/stats" class="${active === "stats" ? "active" : ""}">Live Stats</a>
     </nav>
     <div class="nav-actions">
@@ -619,7 +619,7 @@ function renderFooter(): string {
       <a href="/docs">Documentation</a>
       <a href="/faq">FAQ</a>
       <a href="/corpus">Corpus Benchmarks</a>
-      <a href="/evals">LLM Evals</a>
+      <a href="/evals">Agent Evals</a>
       <a href="/stats">Live Server Stats</a>
       <a href="${SERVER_ST_URL}" target="_blank" rel="noopener">Server Source</a>
       <a href="https://github.com/visionik/verin" target="_blank" rel="noopener">GitHub</a>
@@ -1890,15 +1890,15 @@ const hardSectionHtml =
     : "";
 
 const evalsHtml = pageShell({
-  title: `LLM & Agent Evals | Verin`,
+  title: `Can AI Agents Write Verin? (Agent Evals) | Verin`,
   description: `Reproducible multi-vendor AI agent benchmarks across Anthropic Claude, OpenAI Codex, and xAI Grok 4.7: Code-Mode vs Raw MCP, Code-Mode vs Native Bash/Python, and Cold-Start Coding vs TypeScript.`,
   active: "evals",
   canonicalPath: "/evals",
   body: `
 <section class="section" style="padding:2.5rem 0 4rem;border-bottom:none">
   <div class="container">
-    <div class="section-eyebrow">Reproducible Multi-Vendor Evidence (Anthropic &middot; OpenAI &middot; xAI)</div>
-    <h1 class="section-title" style="margin-bottom:0.5rem">Verin LLM &amp; Agent Evals</h1>
+    <div class="section-eyebrow">Agent Evals &middot; Reproducible Multi-Vendor Evidence (Anthropic &middot; OpenAI &middot; xAI)</div>
+    <h1 class="section-title" style="margin-bottom:0.5rem">Can AI Agents Write Verin?</h1>
     <p class="section-lead" style="margin-bottom:1.25rem">
       <strong>Short answer: Yes, AI agents write Verin with 100% accuracy, and Verin Code-Mode crushes standard MCP tools (3x to 29x cheaper). Against normal unrestricted bash/Python agents, it beats Claude Code across the board, ties Codex on turns, and trades some speed on Grok 4.7 in exchange for strict 8 KB read-only WASM sandboxing.</strong> All results below come from automated paired benchmarks with raw JSON transcripts linked in the repo.
     </p>

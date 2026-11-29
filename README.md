@@ -2,7 +2,7 @@
 
 **Software AI agents can write, and humans can actually trust.**
 
-[Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [224-Port Corpus](https://verin-lang.org/corpus) · [LLM Evals](https://verin-lang.org/evals) · [Live Server Stats](https://verin-lang.org/stats)
+[Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [224-Port Corpus](https://verin-lang.org/corpus) · [Agent Evals](https://verin-lang.org/evals) · [Live Server Stats](https://verin-lang.org/stats)
 
 **Verin** (`.verin`) is a small, zero-dependency programming language combining **capability sandboxing**, **JSON-snapshot durability**, **statechart model checking**, and **dual compilation** from one source file to:
 1. **Sandboxed WebAssembly (`.wasm`):** ~8.1 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
