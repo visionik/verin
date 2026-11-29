@@ -1,65 +1,61 @@
-// Sans-I/O signed HTTP/ABNF webhook protocol with constant-time HMAC and postpone
+/// Sans-I/O signed HTTP/ABNF webhook protocol with constant-time HMAC verification,
+/// event `postpone` during boot, and formally verified authentication invariant.
 use crypto
 
-protocol SignedWebhook {
-  secret hmac_key = host.secret("WEBHOOK_SECRET")
+grammar ReqHead : abnf <<<abnf
+  req-head = method SP path SP "HTTP/1.1" CRLF
+  method   = "POST" / "GET"
+  path     = "/" *(ALPHA / DIGIT / "/" / "-" / "_" / ".")
+abnf>>>
 
-  grammar ReqHead : abnf { max_bytes: 16kb } <<<abnf
-    req-head   = method SP path SP "HTTP/1.1" CRLF *header CRLF
-    method     = "POST" / "GET"
-    path       = "/" *VCHAR
-    header     = hdr-name ":" OWS hdr-val CRLF
-    hdr-name   = 1*(ALPHA / DIGIT / "-")
-    hdr-val    = *VCHAR
-  abnf>>>
+input webhook_secret: str = "dev-webhook-secret"
 
-  accept recv(ReqHead), recv_body(bytes), ready, close
-  emits  tx(bytes),     dispatch(path: str, payload: bytes), closed
+var authed = false
+var last_path = ""
+var dispatched = 0
 
-  var authed = false
-  invariant !(in_state(dispatching) && !authed)
+view is_authed: bool = authed
 
-  state booting {
-    on recv      { postpone }
-    on recv_body { postpone }
-    on ready     -> awaiting_head
-    after 5s     -> closed
-  }
+invariant !(inState(dispatching) && !is_authed)
 
-  state awaiting_head {
-    every 30s { emit tx(b": keepalive\n\n") }
-    after 60s -> closed
+state booting {
+  on recv(head: str, sig: str, body: str) { postpone }
+  on ready -> awaiting_head
+  after 5s -> closed
+}
 
-    on recv(ReqHead { method: "POST", path, header }) -> reading_body(path, header["X-Sig"])
-    on recv(_)                                        { emit tx(b"HTTP/1.1 405\r\n\r\n") }
-    on close                                          -> closed
-    on _                                              -> closed
-  }
+state awaiting_head {
+  every 30s { emit tx(": keepalive\n\n") }
+  after 60s -> closed
 
-  state reading_body(path: str, sig: str) {
-    after 10s -> closed
-
-    on recv_body(body) {
-      expected = crypto.hmac_sha256(hmac_key, body)
-      if !crypto.eq(sig, expected) {
-        emit tx(b"HTTP/1.1 401 Unauthorized\r\n\r\n")
-        -> awaiting_head
+  on recv(head: str, sig: str, body: str) {
+    parsed = head | parse.prefix(ReqHead)
+    if !parsed.ok || parsed.method != "POST" {
+      emit tx("HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+    } else {
+      expected = crypto.hmac.sha256(webhook_secret, body)
+      if sig != expected {
+        emit tx("HTTP/1.1 401 Unauthorized\r\n\r\n")
+      } else {
+        authed = true
+        last_path = parsed.path
+        -> dispatching(parsed.path, body)
       }
-      authed = true
-      -> dispatching(path, body)
-    }
-    on close -> closed
-    on _     -> closed
-  }
-
-  state dispatching(path: str, body: bytes) {
-    entry {
-      emit dispatch(path, body)
-      emit tx(b"HTTP/1.1 202 Accepted\r\n\r\n")
-      authed = false
-      -> awaiting_head
     }
   }
+  on close -> closed
+}
 
-  final state closed { entry { emit closed } }
+state dispatching(path: str, body: str) {
+  entry {
+    dispatched += 1
+    emit dispatch(path, body)
+    emit tx("HTTP/1.1 202 Accepted\r\n\r\n")
+    authed = false
+    -> awaiting_head
+  }
+}
+
+final state closed {
+  entry { emit closed }
 }

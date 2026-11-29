@@ -1,61 +1,80 @@
-// Regulated release pipeline with OCap attenuation, OTP restart, Duran sign-offs, and Saga rollback
+/// Regulated release pipeline with capability attenuation, `migrate from v1`,
+/// durable approval quorum, and atomic `transact` + `unwind` rollback.
 use fs, git, web, sh
 
-input repo: str
-input sha: str
-input author: str
+policy auditScope = budget(fuel: 50000, calls: 20, time: 2m), caps(fs: "ro")
+policy ciRetry    = retry(after: 5s, backoff: 2x, cap: 30s, jitter: 20%, max: 3)
 
-secret deploy_key = host.secret("DEPLOY_API_KEY")
-sealed var audit_token = ""
+input repo: str = "acme/api"
+input sha: str = "abc1234"
+input author: str = "alice"
+
+var approvals = 0
+var approved_by = ""
+var audit_token = ""
+var last_release_id = ""
 
 migrate from v1 {
   audit_token = "migrated-legacy"
 }
 
-state verify {
-  invoke checker = ComplianceAudit(repo, sha)
-    with    { fs: fs.readonly("src/**"), web: none, sh: none }
-    restart { strategy: "one_for_one", max: 3, within: 2m }
+view can_deploy: bool = approvals >= 2
 
-  on checker.passed(report) -> review(report)
-  on checker.failed(err)    -> failed(err)
-  after 10m                 -> failed("audit timed out")
+invariant !(inState(deploying) && !can_deploy)
+eventually inState(done) || inState(failed) || inState(aborted) || inState(timed_out)
+
+state verify {
+  under auditScope {
+    repeat {
+      res = try $`./scripts/compliance-audit.sh $sha`
+      until res.ok
+      retry under ciRetry
+    } else -> failed("compliance audit failed")
+  }
+  audit_token = "audit-" + sha
+  -> review
 }
 
-state review(report) {
+state review {
   entry {
-    audit_token = report.id
-    web.post("https://hooks.acme.dev/review", { repo, sha, summary: report.summary })?
+    web.post("https://hooks.acme.dev/review", { repo: repo, sha: sha, token: audit_token })
   }
 
-  on approve require {
-    quorum: 2,
-    distinct_from: author,
-    proof: ssh_or_touchid,
-    bind: sha,
-    max_age: 24h
-  } -> deploying
+  on approve(reviewer: str) when reviewer != author && reviewer != approved_by {
+    approvals += 1
+    approved_by = reviewer
+    if approvals >= 2 {
+      -> deploying
+    }
+  }
 
-  on reject(why) -> aborted(why)
-  after 48h      -> timed_out
+  on reject(why: str) -> aborted(why)
+  after 48h           -> timed_out
 }
 
 state deploying {
-  transact {
-    rel = web.post("https://deploy.acme.dev/releases", { sha }, { auth: deploy_key })?
-    unwind web.delete("https://deploy.acme.dev/releases/" + rel.id, { auth: deploy_key })
+  out = transact {
+    rel = web.post("https://deploy.acme.dev/releases", { sha: sha })?
+    unwind web.delete("https://deploy.acme.dev/releases/" + str(rel.json.id))
+    last_release_id = str(rel.json.id)
 
-    fs.edit("RELEASE.md",
+    fs.edit(
+      "RELEASE.md",
       <<<old
         current: pending
       old>>>,
       <<<$new
-        current: ${sha} (release ${rel.id})
+        current: ${sha} (release ${last_release_id})
       new>>>
     )
     $`./scripts/smoke-test.sh $sha`?
+    { sha: sha, audit: audit_token, release: last_release_id }
   }
-  -> done({ sha, audit: "verified" })
+  if out.ok {
+    -> done(out.value)
+  } else {
+    -> failed("deploy rolled back")
+  }
 }
 
 final state done(out)

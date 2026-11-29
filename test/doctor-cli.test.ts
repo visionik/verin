@@ -73,3 +73,14 @@ final state done
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test("3. All repository examples/ and website/ .verin files pass verin doctor --verify cleanly", () => {
+  const exRep = runDoctor({ dir: resolve(ROOT, "examples"), verifyFiles: true });
+  assert.equal(exRep.ok, true, formatDoctorReport(exRep));
+  assert.ok(exRep.summary.filesScanned >= 15);
+  assert.ok(exRep.summary.filesVerified >= 4);
+
+  const webRep = runDoctor({ dir: resolve(ROOT, "website"), verifyFiles: true });
+  assert.equal(webRep.ok, true, formatDoctorReport(webRep));
+  assert.ok(webRep.summary.filesScanned >= 2);
+});

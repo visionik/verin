@@ -1,49 +1,59 @@
-// Untrusted PR triage, taint declassification, fencing lease, and speculative fix race
-use fs, git, web, sh, llm
+/// Untrusted PR triage with RFC 5234 ABNF path declassification, monotonic `policy`/`under`
+/// fuel/time caps, and atomic `transact` commit rollback.
+use fs, git, web, sh
 
-input pr_num: int
+policy fixBudget = budget(fuel: 500000, calls: 50, time: 4m)
 
-// Strict RFC-style grammar to declassify an untrusted file path from a PR comment
 grammar SafePath : abnf <<<abnf
   safe-path = 1*(ALPHA / DIGIT / "_" / "-") *("/" 1*(ALPHA / DIGIT / "." / "_" / "-"))
 abnf>>>
 
+input pr_num: int = 42
+
+var locked_by = ""
+var target_file = ""
+
+view has_lock: bool = locked_by != ""
+
+invariant !(inState(patching) && !has_lock)
+eventually inState(done) || inState(skipped) || inState(escalate)
+
 state claim_and_triage {
-  // Fencing-token reservation so two agent sessions never edit the same PR concurrently
-  invoke lock = Reserve("pr:" + str(pr_num), { idle: 20m, max_age: 2h })
-  on lock.acquired(ticket) -> fix_race(ticket)
-  on lock.busy(holder)     -> skipped("held by " + holder)
+  on lock_acquired(holder: str) when holder != "" {
+    locked_by = holder
+    -> triage
+  }
+  on lock_busy(holder: str) -> skipped("held by " + holder)
+  after 10m                 -> escalate("lease acquisition timed out")
 }
 
-state fix_race(ticket: int) {
-  pr = web.get("https://api.github.com/repos/acme/api/pulls/" + str(pr_num))?.json
-  target = validate(pr.mentioned_file, SafePath)?
-
-  // Hard WASM-enforced time, instruction fuel, and LLM cost cap
-  within { time: 4m, fuel: 50M, cost: $0.35 } {
-    candidates = [ "minimal", "refactor" ]
-      | par(style => sandbox {
-          patch = llm.ask(<<<$prompt
-            Fix the bug in ${target} using a ${style} approach.
-          prompt>>>, as: PatchSchema)?
-
-          fs.edit(target, patch.old, patch.new)
-          test = try $`npm test`
-          return { style, ok: test.ok, patch, tail: test.tail(15) }
-        })
-
-    winner = candidates | ok | where(.ok) | take(1)
-    if winner.len == 0 { -> escalate(candidates | ok | select(.style, .tail)) }
-
-    transact {
-      fs.edit(target, winner[0].patch.old, winner[0].patch.new)
-      $`npm test`?
-      git.commit([target], "fix: resolve PR #" + str(pr_num), { fence: ticket })?
+state triage {
+  on pr_loaded(mentioned_file: str) {
+    parsed = mentioned_file | parse.prefix(SafePath)
+    if !parsed.ok {
+      -> escalate("unsafe path rejected by ABNF: " + mentioned_file)
     }
-    -> done({ pr: pr_num, style: winner[0].style })
+    target_file = mentioned_file
+    -> patching
   }
+  after 5m -> escalate("pr fetch timed out")
+}
 
-  on budget_exceeded(kind) -> escalate("budget exceeded: " + kind)
+state patching under fixBudget {
+  on apply_patch(old_snippet: str, new_snippet: str) {
+    res = transact {
+      fs.edit(target_file, old_snippet, new_snippet)
+      $`npm test`?
+      git.commit([target_file], "fix: resolve PR #" + str(pr_num))?
+      { pr: pr_num, file: target_file, holder: locked_by }
+    }
+    if res.ok {
+      -> done(res.value)
+    } else {
+      -> escalate("patch failed tests and rolled back")
+    }
+  }
+  after 4m -> escalate("budget exceeded: time")
 }
 
 final state done(out)
