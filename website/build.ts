@@ -1915,22 +1915,38 @@ const evalsHtml = pageShell({
       </ul>
     </div>
 
-    <div class="hero-metrics" style="margin-bottom:2rem">
-      <div class="metric-card">
-        <div class="metric-value">32 / 32</div>
-        <div class="metric-label">Code-Mode Accuracy (100%)<br><span style="font-size:0.78rem;color:var(--ink-soft)">Sonnet, Codex, Grok 4.7 &amp; Haiku &middot; vs 27/32 Raw MCP &middot; 3x to 29x cheaper</span></div>
+    <div class="grid-4" style="margin-bottom:2rem">
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Code-Mode Accuracy</span>
+          <span class="badge-fast">100%</span>
+        </div>
+        <div class="kpi-val" style="color:var(--ok)">32 / 32</div>
+        <div class="kpi-sub">Sonnet, Codex, Grok 4.7 &amp; Haiku &middot; vs 27/32 Raw MCP &middot; 3x to 29x cheaper</div>
       </div>
-      <div class="metric-card">
-        <div class="metric-value">-44% USD</div>
-        <div class="metric-label">vs. Native Claude Code (Bash)<br><span style="font-size:0.78rem;color:var(--ink-soft)">-67% tokens (Holm p=0.0024) &middot; -11% faster &middot; 8 KB read-only WASM</span></div>
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">vs. Native Claude Code</span>
+          <span class="badge-fast">WASM</span>
+        </div>
+        <div class="kpi-val" style="color:var(--ok)">-44% USD</div>
+        <div class="kpi-sub">-67% tokens (Holm p=0.0024) &middot; -11% faster &middot; 8 KB read-only sandbox</div>
       </div>
-      <div class="metric-card">
-        <div class="metric-value">${avgField(pooledTreat, "passAt2").toFixed(0)}%</div>
-        <div class="metric-label">Cold-Start pass@2 vs. TS<br><span style="font-size:0.78rem;color:var(--ink-soft)">48/48 passing &middot; ${avgField(pooledTreat, "passAt1").toFixed(1)}% pass@1 (100% Sonnet &amp; Codex)</span></div>
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Cold-Start pass@2</span>
+          <span class="badge-fast">vs TS</span>
+        </div>
+        <div class="kpi-val" style="color:var(--ok)">${avgField(pooledTreat, "passAt2").toFixed(0)}%</div>
+        <div class="kpi-sub">48/48 passing &middot; ${avgField(pooledTreat, "passAt1").toFixed(1)}% pass@1 (100% Sonnet &amp; Codex)</div>
       </div>
-      <div class="metric-card">
-        <div class="metric-value">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</div>
-        <div class="metric-label">Shorter Code vs. TypeScript<br><span style="font-size:0.78rem;color:var(--ink-soft)">${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))} output tokens (-38% / -62% SLOC on Hard Suite)</span></div>
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Code Compression</span>
+          <span class="badge-fast">SLOC</span>
+        </div>
+        <div class="kpi-val" style="color:var(--ok)">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</div>
+        <div class="kpi-sub">${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))} output tokens (-38% / -62% SLOC on Hard Suite)</div>
       </div>
     </div>
 
