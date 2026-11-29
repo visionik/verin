@@ -158,3 +158,25 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - Automatic typed symbolic domains: **6 / 6 caught (100.0%)** (`Fisher's exact p = 0.0022`)
   - Guardrails: **0 / 2 false positives** on properly guarded `SafeEscrow` and `SafeApproval` (both exhaustively verified), full test suite **164 / 164 passing**.
 - **Verdict:** **PROMOTED.**
+
+## Cycle 10 - Cross-Module Native LTO Target-Attrs Fix + Runtime Cold-Path Splitting (LLVM Round 7)
+- **Category:** Faster (LLVM Native Compiler & C11 Runtime)
+- **Hypothesis:** Disassembly of release Full-LTO binaries revealed ZERO cross-module LTO inlining of `runtime/verin_rt.c` helpers (`verin_str_append_byte`, `verin_str_append_bytes3`, `verin_str_append_local`, `verin_list_append_local`, `verin_list_pop_local`) into Verin `.ll` functions because `verin_rt.bc` had `"target-cpu"` + `"target-features"` from `-march=native` while `.ll` functions had neither, causing `TTI.areInlineCompatible` to return `false` on 100% of calls. Stamping the cached host `target datalayout`, `target triple`, `target-cpu`, and `target-features` onto `.ll` functions in `buildNativeBinary` (`native_lto_target_attrs`) and splitting slow/grow paths out of `verin_str_append_local`, `verin_list_append_local`, and `verin_list_pop_local` (while marking `verin_str_split_byte` `noinline` to prevent icache bloat) will unlock true Full-LTO inlining and native ISA codegen (AVX2/BMI2/POPCNT/LZCNT).
+- **Sub-bet 10a (`local_str_reset_reuse` - REJECTED & REVERTED):**
+  - Attempted in-place builder reuse for loop-body `cur = ""` via `verin_str_reset_local`.
+  - Isolated 7-run interleaved A/B on `py-shlex-split`: `0.0474us -> 0.0570us` (**`+20.25%` regression**) due to extended live range & register pressure vs 2-cycle arena bump allocation. Reverted cleanly.
+- **Changes (Promoted):**
+  - `src/native-build.ts`: cached `probeNativeTargetAttrs` + `stampNativeTargetAttrs` (`native_lto_target_attrs` bet).
+  - `src/llvm-emit.ts`: export `isOptBetEnabled`, extend `scanAliases` to walk `match_stmt` arms.
+  - `runtime/verin_rt.c` + rebuilt `runtime/verin_rt.wasm` (`223K`): cold-path split `verin_str_append_local_slow`, `verin_list_append_local_slow`, `verin_list_pop_local_slow`; mark `verin_str_split_byte` `noinline`; delegate `sep->len == 1` in `verin_str_split` to `verin_str_split_byte`.
+- **Measurement (`corpus/accretive-bench.ts --paired-llvm`, n=16 polyglot, 100% parity):**
+  - Compiler-only interleaved A/B (`-native_lto_target_attrs` vs `+native_lto_target_attrs` on new runtime): mean `llvmUs` **`0.1513us -> 0.1432us` (`-5.4%`, 13/16 wins, sign-test `p = 0.0106`)**.
+  - Combined Cycle 10 vs Cycle 6 (`0.1586us -> 0.1432us`): **`-9.7%`** (cumulative **`-20.2%`** vs Cycle 5 `0.1794us`, **`1.25x` faster**!).
+  - Top wins:
+    - `rs-percent-encode`: `0.2179us -> 0.1506us` (**`-30.9%`, `1.45x` faster**; `verin_str_append_byte` & `verin_str_append_bytes3` 100% inlined)
+    - `py-shlex-split`: `0.6756us -> 0.5384us` (**`-20.3%` total vs Cycle 6**, **`-7.1%`** from target-attrs alone)
+    - `go-backoff-exp`: `0.0227us -> 0.0182us` (**`-20.0%`, `1.25x` faster**)
+    - `rs-zigzag-varint`: `0.0367us -> 0.0318us` (**`-13.2%`, `1.15x` faster**)
+    - `go-filepath-clean`: `0.2640us -> 0.2369us` (**`-10.3%` total vs Cycle 6**)
+  - Guardrails: 100% parity across all 16 libraries, `test/llvm-emit.test.ts` + `test/corpus.test.ts` 14/14 passing.
+- **Verdict:** **PROMOTED** (`native_lto_target_attrs` + runtime cold-path splitting); **REJECTED & REVERTED** (`local_str_reset_reuse`).

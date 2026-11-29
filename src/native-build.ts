@@ -15,7 +15,57 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CheckedProgram } from "./checker.ts";
 import { buildIr } from "./ir.ts";
-import { emitCHeader, emitLlvm, type EmitLlvmOptions } from "./llvm-emit.ts";
+import { emitCHeader, emitLlvm, isOptBetEnabled, type EmitLlvmOptions } from "./llvm-emit.ts";
+
+interface NativeTargetAttrs {
+  dataLayout: string;
+  triple: string;
+  targetCpu: string;
+  targetFeatures: string;
+}
+
+const nativeTargetAttrCache = new Map<string, NativeTargetAttrs | null>();
+
+function probeNativeTargetAttrs(clangPath: string, marchNative: boolean): NativeTargetAttrs | null {
+  const key = `${clangPath}|${marchNative ? "native" : "generic"}`;
+  if (nativeTargetAttrCache.has(key)) return nativeTargetAttrCache.get(key) ?? null;
+  try {
+    const args = ["-O3", ...(marchNative ? ["-march=native"] : []), "-S", "-emit-llvm", "-x", "c", "-", "-o", "-"];
+    const ir = execFileSync(clangPath, args, { input: "int verin_probe_fn(int x){return x+1;}\n", encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+    const dataLayout = ir.match(/^target datalayout = "[^"]+"$/m)?.[0] ?? "";
+    const triple = ir.match(/^target triple = "[^"]+"$/m)?.[0] ?? "";
+    const targetCpu = ir.match(/"target-cpu"="[^"]*"/)?.[0] ?? "";
+    const targetFeatures = ir.match(/"target-features"="[^"]*"/)?.[0] ?? "";
+    if (!targetCpu && !targetFeatures) {
+      nativeTargetAttrCache.set(key, null);
+      return null;
+    }
+    const attrs: NativeTargetAttrs = { dataLayout, triple, targetCpu, targetFeatures };
+    nativeTargetAttrCache.set(key, attrs);
+    return attrs;
+  } catch {
+    nativeTargetAttrCache.set(key, null);
+    return null;
+  }
+}
+
+function stampNativeTargetAttrs(ll: string, attrs: NativeTargetAttrs): string {
+  let out = ll;
+  const headerLines = [attrs.dataLayout, attrs.triple].filter(Boolean).join("\n");
+  if (headerLines) {
+    if (out.includes("; target triple = native host")) {
+      out = out.replace("; target triple = native host", headerLines);
+    } else if (!/^target triple = /m.test(out)) {
+      out = `${headerLines}\n${out}`;
+    }
+  }
+  const attrParts = [attrs.targetCpu, attrs.targetFeatures].filter(Boolean).join(" ");
+  if (attrParts) {
+    out = out.replace(/^(define [^\n{]+)\{/gm, (m, prefix) => (/#\d+\s*$/.test(prefix) ? m : `${prefix}#99 {`));
+    out += `\nattributes #99 = { ${attrParts} }\n`;
+  }
+  return out;
+}
 
 export type LtoMode = "off" | "thin" | "full";
 export type NativeOptLevel = "O0" | "O1" | "O2" | "O3";
@@ -459,7 +509,12 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
   try {
     const llPath = join(workDir, "module.ll");
     const hdrPath = join(workDir, "machine.h");
-    writeFileSync(llPath, ll, "utf8");
+    let finalLl = ll;
+    if (!options.targetTriple && isOptBetEnabled("native_lto_target_attrs", true)) {
+      const targetAttrs = probeNativeTargetAttrs(tc.clangPath, marchNative);
+      if (targetAttrs) finalLl = stampNativeTargetAttrs(ll, targetAttrs);
+    }
+    writeFileSync(llPath, finalLl, "utf8");
     writeFileSync(hdrPath, hdr, "utf8");
 
     let rtArtifactPath: string | undefined;

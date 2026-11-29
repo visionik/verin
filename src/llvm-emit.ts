@@ -16,7 +16,7 @@ export interface EmitLlvmOptions extends EmitWasmOptions {
  * `@deft/accretive` runtime toggle for compiler optimization bets via `VERIN_OPT_BETS`.
  * Syntax: `VERIN_OPT_BETS=+bet1,-bet2` | `VERIN_OPT_BETS=all` | `VERIN_OPT_BETS=baseline`.
  */
-function isOptBetEnabled(name: string, defaultOn = false): boolean {
+export function isOptBetEnabled(name: string, defaultOn = false): boolean {
   const raw = typeof process !== "undefined" ? process.env?.VERIN_OPT_BETS : undefined;
   if (!raw) return defaultOn;
   if (raw === "baseline") return false;
@@ -572,6 +572,7 @@ class LlvmFnBuilder {
           markExprAliased(s.value, s.name);
         } else if (s.kind === "if") { scanAliases(s.thenBranch); scanAliases(s.elseBranch); }
         else if (s.kind === "for") { scanAliases(s.body); }
+        else if (s.kind === "match_stmt") { for (const arm of s.arms) scanAliases(arm.body); }
       }
     };
     scanAliases(stmts);
