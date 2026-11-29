@@ -94,17 +94,17 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Cyclomatic complexity** | `8,695 -> 6,517` (**-25.0%**) |
 | **Sandboxed `.wasm` size** | **8.1 KB** avg (3.2 KB to 17.4 KB) |
 | **LLVM Native binary size** | **59.3 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **174 / 224 (77.7%)** (median **2.14x**, geomean **2.17x**, range **0.05x to 68.25x**) |
+| **Verin LLVM Native vs OG** | Faster on **174 / 224 (77.7%)** (median **2.17x**, geomean **2.18x**, range **0.05x to 68.25x**) |
 | **Verin WASM (`i64`) vs OG** | Faster on **16 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
-| **Python 3.14** | 4 | **4 / 4** | **19.22x** | `py-fnmatch-glob` **50.8x**, `py-shlex-split` **30.6x**, `py-textwrap-dedent` **12.7x** |
+| **Python 3.14** | 4 | **4 / 4** | **19.17x** | `py-shlex-split` **43.9x**, `py-fnmatch-glob` **39.9x**, `py-textwrap-dedent` **10.4x** |
 | **TypeScript (V8)** | 9 | **8 / 9** | **2.87x** | `jwt-lite` **15.64x**, `cron-schedule` **10.11x**, `stomp-parser` **9.42x** |
 | **JavaScript (V8)** | 198 | **159 / 198** | **2.18x** | `p-limit` **68.25x**, `css-specificity` **25.58x**, `ulid-codec` **25.15x** |
 | **Go 1.24** | 5 | **1 / 5** | **1.06x** | `go-filepath-clean` **2.77x**, `gobreaker` **0.97x**, `go-net-ip4` **0.96x** |
-| **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.04x** | `rs-zigzag-varint` **1.32x**, `rs-percent-encode` **1.10x**, `rs-crc32c-castagnoli` **0.93x** |
-| **C (`clang -O3`)** | 4 | **0 / 4** | **0.70x** | `c-pico-status` **0.77x**, `c-jsmn-tokens` **0.76x**, `c-siphash24` **0.72x** |
+| **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.06x** | `rs-zigzag-varint` **1.24x**, `rs-percent-encode` **1.15x**, `rs-aho-find` **0.95x**, `rs-crc32c-castagnoli` **0.93x** |
+| **C (`clang -O3`)** | 4 | **0 / 4** | **0.75x** | `c-jsmn-tokens` **0.91x**, `c-pico-status` **0.81x**, `c-siphash24` **0.73x** |
 
 ### Paired LLM Coding Evals & Code-Mode MCP Benchmarks
 Full multi-model paired benchmarks (governed by `@deft/accretive`) are published at **[verin-lang.org/evals](https://verin-lang.org/evals)**, [`evals/LEDGER.md`](./evals/LEDGER.md), and [`evals/BET-LOOP-LEDGER.md`](./evals/BET-LOOP-LEDGER.md):
@@ -140,12 +140,18 @@ npm i -g verin-lang
 # Scaffold a verified starter project (mcp-sandbox | durable-workflow | binary-protocol)
 verin init durable-workflow --dir ./my-workflow
 
-# Run a zero-dep durable SQLite worker with Worker Studio UI (live SVG statechart + time-travel scrubber), HTTP API & SIGKILL recovery
+# Run a zero-dep durable SQLite worker with Worker Studio UI (live SVG statechart, search/filter, time-travel scrubber, JSON audit export & upgrade diff API), HTTP API & SIGKILL recovery
 verin worker ./my-workflow/workflow.verin --db ./verin.db --port 8090 --verify
 verin spawn workflow --db ./verin.db --id deploy-1
 verin send deploy-1 approve:alice --db ./verin.db --key k1
 verin ps --db ./verin.db
 verin replay deploy-1 --db ./verin.db
+
+# Step-by-step statechart execution tracer with var-diff timeline & automatic timer advancement
+verin trace examples/11-verified-deploy.verin --event failed --tick --event passed --event approve --event shipped --strict
+
+# Live watch mode for verify (with --explain), test, and check
+verin verify workflow.verin --watch
 
 # Benchmark Safe WASM vs Fast i64 WASM vs Full-LTO LLVM Native with bit-for-bit parity check
 verin bench corpus/ports/rs-percent-encode.verin --view encode --args '["hello world / foo?a=1&b=2"]'
@@ -158,19 +164,19 @@ verin doctor --verify
 
 # Run a capability-sandboxed one-liner or Unix stdin pipe (like jq, inside WASM)
 verin -e 'use fs; return fs.glob("src/**/*.ts") | map(fs.read(.)) | sort(-.lines) | take(5) | select("path", "lines")' --caps fs:ro
-cat logs.ndjson | verin -e 'return stdin | data.ndjson | where(.level == "ERROR") | tally(.service)'
+cat logs.ndjson | verin -e 'rows = data.ndjson(stdin); { errors: rows | count(.level == "ERROR"), avg_ms: rows | avg(.ms), top: rows | sort(-.ms) | first }'
 
 # Print the <1,000-token AI Agent Primer
 verin skill
 
-# Start the Verin MCP Code-Mode Sandbox (Streamable HTTP with built-in DDoS/amplification guard, or stdio)
+# Start the Verin MCP Code-Mode Sandbox (Streamable HTTP with built-in DDoS/amplification guard, or stdio; includes verin_run, verin_verify, verin_diff, verin_check, verin_primer)
 verin mcp --http --port 3100 --root . --caps fs:ro,pty --fuel 100000 --rate-limit 60 --burst 20 --max-concurrent 16
 verin mcp --stdio --root . --caps fs:ro,pty
 ```
 
 You can also gate Pull Requests with the reusable GitHub Action at [`.github/actions/verin-verify/action.yml`](./.github/actions/verin-verify/action.yml), which runs `verin check`, `verin verify`, `verin test`, and posts Mermaid statechart summaries directly to `$GITHUB_STEP_SUMMARY`.
 
-Or clone the repository to run the full 171-test suite and 224-library corpus:
+Or clone the repository to run the full 187-test suite and 224-library corpus:
 
 ```bash
 git clone https://github.com/visionik/verin

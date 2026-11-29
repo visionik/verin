@@ -630,3 +630,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/diff-and-worker-ui.test.ts`: **3 / 3 passing** (`106.9ms` for full HTTP server + UI + graph + views + breaking/safe diff suite).
   - `npm run build`: **46 JS modules clean**, 0 new dependencies.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 37 - README & `verin-lang.org` Static Site Refresh + Full 187-Test Hygiene Gate
+- **Category:** Docs + Release Hygiene (End-to-End Verification Gate)
+- **Hypothesis:** After shipping Cycles 33-36 (ergonomic 3-engine pipe verbs + reflex hints, `nonneg_i64_unsigned_cmp` pushing C to `0.75x` and Rust to `1.06x`, `verin trace` multi-step debugger with `--tick`, and Worker Studio search/filter/export/`POST /workflows/:name/diff`), syncing `README.md` and rebuilding `verin-lang.org` keeps public documentation 100% aligned with verified SQLite benchmarks and passing tests.
+- **Changes:**
+  - `README.md`: updated verified 224-lib corpus standings (`174/224`, `2.18x` geomean, `2.17x` median; Rust `1.06x`, C `0.75x`, Python `19.17x`), added `verin trace`, `--watch`, updated `verin -e` one-liner with `count`/`avg`/`first`, updated MCP tool roster (`verin_diff`), Worker Studio capabilities, and `187`-test count.
+  - Rebuilt `dist/` (`46 JS modules`) and `website/dist/` (`26 browser ESM modules + 224 corpus bundles + updated /evals`).
+- **Measurement:**
+  - `npm run build`: **46 JS modules clean**.
+  - `node website/build.ts`: **5 HTML pages + 26 browser ESM modules + 12 docs + 224 corpus bundles clean**.
+  - `node src/cli.ts doctor --dir examples --verify`: **Overall HEALTHY** (5/5 runtime checks, 15/15 examples OK, 4/4 formally verified in `350.7ms`).
+  - `npm pack --dry-run`: **57 files, 551.9 kB compressed, 0 warnings**.
+  - Full `npm test`: **187 / 187 passing (0 failures)** in `61.2s`.
+- **Verdict:** **PROMOTED.**
