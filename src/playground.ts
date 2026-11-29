@@ -13,6 +13,7 @@ import { formatVerin } from "./fmt.ts";
 import { runInlineTests } from "./test-runner.ts";
 import { verifyWasm, formatVerifyExplanation, emitSmtLib } from "./verify.ts";
 import { benchmarkVerin, formatBenchReport } from "./bench.ts";
+import { traceExecution, formatTraceTimeline } from "./trace.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
 import { generateTypeScriptBindings } from "./bindgen.ts";
 import {
@@ -849,6 +850,24 @@ export async function startPlaygroundServer(
         return;
       }
 
+      if (req.method === "POST" && path === "/api/trace") {
+        const body = await readJsonBody(req);
+        const source = typeof body.source === "string" ? body.source : "";
+        const inputs = body.inputs && typeof body.inputs === "object" ? (body.inputs as Record<string, unknown>) : {};
+        const events = Array.isArray(body.events)
+          ? body.events.map((e: any) => ({ name: String(e?.name ?? ""), args: Array.isArray(e?.args) ? e.args : [] }))
+          : [];
+        const report = traceExecution(source, {
+          label: "playground.verin",
+          baseDir,
+          inputs,
+          events,
+          hostOptions: makeSafeHostOptions(sandboxDir),
+        });
+        sendJson(res, 200, { ok: report.allAccepted, report, timeline: formatTraceTimeline(report) });
+        return;
+      }
+
       if (req.method === "POST" && path === "/api/export") {
         const body = await readJsonBody(req);
         const source = typeof body.source === "string" ? body.source : "";
@@ -1121,6 +1140,7 @@ const PLAYGROUND_HTML = `<!doctype html>
         <button class="tab active" data-tab="runner">Runner &amp; Diagram</button>
         <button class="tab" data-tab="tests" id="tab-tests">Tests</button>
         <button class="tab" data-tab="verify" id="tab-verify">Verify</button>
+        <button class="tab" data-tab="trace" id="tab-trace">Trace</button>
         <button class="tab" data-tab="bench" id="tab-bench">Bench</button>
         <button class="tab" data-tab="export">Export</button>
       </div>
@@ -1183,6 +1203,22 @@ const PLAYGROUND_HTML = `<!doctype html>
           </div>
           <div id="verify-output" style="font-size:13px;color:var(--muted);">
             Click <strong>Verify</strong> to exhaustively check <code>invariant</code>, <code>ensure</code>, and <code>eventually</code> properties over the compiled <code>.wasm</code>.
+          </div>
+        </div>
+      </div>
+
+      <div id="panel-trace" class="tab-panel">
+        <div class="card">
+          <div class="card-title">
+            <span>Interactive Execution Trace &amp; Var-Diff Stepper</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button id="btn-trace-reset" class="sm">↺ Reset</button>
+              <button id="btn-trace-run" class="sm accent">▶ Trace</button>
+            </div>
+          </div>
+          <div id="trace-chips" class="event-row" style="margin-bottom:8px;"></div>
+          <div id="trace-output" style="font-size:13px;color:var(--muted);">
+            Click <strong>Trace</strong> to initialize and step through events/timers with live per-step <code>var</code> diffs and fuel accounting.
           </div>
         </div>
       </div>
@@ -1646,6 +1682,46 @@ const PLAYGROUND_HTML = `<!doctype html>
         }
       }
 
+      let traceEvents = [];
+
+      async function runTrace(reset) {
+        switchTab("trace");
+        if (reset) traceEvents = [];
+        const out = document.getElementById("trace-output");
+        const chips = document.getElementById("trace-chips");
+        out.innerHTML = "Tracing execution...";
+        try {
+          const data = await api("/api/trace", { source: getSource(), events: traceEvents });
+          const rep = data.report || {};
+          const steps = rep.steps || [];
+          const last = steps[steps.length - 1];
+          chips.innerHTML = "";
+          if (last && !last.done) {
+            for (const ev of (last.waitingEvents || [])) {
+              const btn = document.createElement("button");
+              btn.className = "sm";
+              btn.textContent = "+ on " + ev;
+              btn.onclick = () => { traceEvents.push({ name: ev, args: [] }); runTrace(false); };
+              chips.appendChild(btn);
+            }
+            for (const tmr of (last.waitingTimers || [])) {
+              const btn = document.createElement("button");
+              btn.className = "sm accent";
+              btn.textContent = "⏱ Tick " + tmr;
+              btn.onclick = () => { traceEvents.push({ name: "@timer", args: [] }); runTrace(false); };
+              chips.appendChild(btn);
+            }
+          }
+          const badge = '<div class="pill ' + (rep.allAccepted ? 'ok' : 'err') + '" style="display:inline-block;margin-bottom:8px;">' +
+            'state=' + escapeHtml(String(rep.finalState || "")) + ' &middot; ' + steps.length + ' steps &middot; ' + (rep.totalFuel || 0) + ' fuel' +
+            (rep.done ? ' &middot; FINAL' : '') + '</div>';
+          out.innerHTML = badge + '<pre class="code">' + escapeHtml(data.timeline || "") + '</pre>';
+        } catch (err) {
+          chips.innerHTML = "";
+          out.innerHTML = '<div class="test-err">' + escapeHtml(err.message) + '</div>';
+        }
+      }
+
       async function runBench() {
         switchTab("bench");
         const out = document.getElementById("bench-output");
@@ -1906,6 +1982,9 @@ const PLAYGROUND_HTML = `<!doctype html>
       document.getElementById("btn-verify-run").addEventListener("click", runVerify);
       document.getElementById("btn-bench").addEventListener("click", runBench);
       document.getElementById("btn-bench-run").addEventListener("click", runBench);
+      document.getElementById("btn-trace-run").addEventListener("click", () => runTrace(false));
+      document.getElementById("btn-trace-reset").addEventListener("click", () => runTrace(true));
+      document.getElementById("tab-trace").addEventListener("click", () => { if (!traceEvents.length) runTrace(true); });
       document.getElementById("btn-fmt").addEventListener("click", formatEditor);
       document.getElementById("btn-copy-export").addEventListener("click", () => {
         navigator.clipboard?.writeText(document.getElementById("export-box").textContent || "");

@@ -82,7 +82,7 @@ test("2. Verin MCP Streamable HTTP server runs sandboxed code, verifies proofs, 
 
     const list = await rpc("tools/list");
     const toolNames = list.result.tools.map((t: any) => t.name);
-    assert.deepEqual(toolNames, ["verin_run", "verin_verify", "verin_check", "verin_diff", "verin_skill"]);
+    assert.deepEqual(toolNames, ["verin_run", "verin_verify", "verin_check", "verin_diff", "verin_trace", "verin_skill"]);
 
     // verin_skill returns compact primer
     const sk = await rpc("tools/call", { name: "verin_skill", arguments: {} });
@@ -490,4 +490,33 @@ test("7. MCP tools/list advertises capability-aware annotations (readOnlyHint, d
     idempotentHint: false,
     openWorldHint: true,
   });
+
+  // Also test verin_trace MCP tool with @timer advancement and var diffs
+  const traceResp = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 62,
+    method: "tools/call",
+    params: {
+      name: "verin_trace",
+      arguments: {
+        source: `
+var n = 0
+state a {
+  on bump(k) { n += k } -> wait
+}
+state wait {
+  after 5s -> done(n)
+}
+final state done(v)
+`,
+        events: [{ name: "bump", args: [7] }, { name: "@timer" }],
+      },
+    },
+  });
+  assert.equal((traceResp?.result as any).isError, false);
+  const trPayload = JSON.parse((traceResp?.result as any).content[0].text);
+  assert.equal(trPayload.ok, true);
+  assert.equal(trPayload.report.finalState, "done");
+  assert.equal(trPayload.report.finalVars.n, 7);
+  assert.match(String(trPayload.timeline), /@timer\(after 5s\)/);
 });

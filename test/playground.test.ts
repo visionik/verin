@@ -161,6 +161,27 @@ test("2. Playground supports interactive stepping, virtual timers, edited tests,
     assert.match(benchRes.data.table, /safe-wasm/);
     assert.match(benchRes.data.table, /fast-wasm/);
 
+    // 4c. Interactive Trace endpoint (/api/trace) with @timer stepping
+    const traceRes = await postJson(`${srv.url}/api/trace`, {
+      source: `
+var count = 0
+state idle {
+  on inc() { count += 1 } -> cool
+}
+state cool {
+  after 1s -> done(count)
+}
+final state done(v)
+`,
+      events: [{ name: "inc", args: [] }, { name: "@timer", args: [] }],
+    });
+    assert.equal(traceRes.status, 200);
+    assert.equal(traceRes.data.ok, true);
+    assert.equal(traceRes.data.report.finalState, "done");
+    assert.equal(traceRes.data.report.finalVars.count, 1);
+    assert.match(traceRes.data.timeline, /count: 0 -> 1/);
+    assert.match(traceRes.data.timeline, /@timer\(after 1s\)/);
+
     // 5. Formatter & Formal Exports (Lean 4, TLA+, SMT, bindgen, manifest)
     const fmt = await postJson(`${srv.url}/api/fmt`, {
       source: "state a {\n  -> b\n}\nfinal state b\n",

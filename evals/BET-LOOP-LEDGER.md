@@ -687,3 +687,16 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **ALL FOUR efficiency metrics statistically significant after Holm-Bonferroni correction (`Holm p <= 0.0315`)!**
   - `test/mcp-and-idempotency.test.ts` (7/7) + `test/website.test.ts` (3/3) + `npm run build` + `node website/build.ts`: **100% green**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 40 - Interactive Trace Stepper Tab (`POST /api/trace`) in `verin playground` + MCP `verin_trace` Tool
+- **Category:** Sexier UX + Better AX/DX (Playground Interactive Debugger & MCP Statechart Tracer)
+- **Hypothesis:** Developers editing multi-step statecharts in `verin playground` and AI agents debugging transitions over `verin mcp` had to rely on manual single-step snapshots without seeing per-step `var` diffs or 1-click timer stepping. Wiring `traceExecution` + `formatTraceTimeline` into BOTH `verin playground` (`POST /api/trace` + interactive `Trace` tab with clickable `on <event>` / `Tick <timer>` chips) and `verin mcp` (`verin_trace` as the 6th MCP tool, guarded by `maxSourceBytes`/`maxEvents`/`maxFuel` and capability-aware read-only annotations) gives humans and agents unified step-by-step statechart observability.
+- **Changes:**
+  - `src/playground.ts`: added `POST /api/trace` endpoint and interactive `#tab-trace` / `#panel-trace` UI with clickable next-event and `Tick <timer>` (`@timer`) chips, live var-diff timeline, fuel badge, and `Reset` button.
+  - `src/mcp-server.ts`: added `verin_trace` as the 6th MCP tool with capability-aware annotations and DDoS/fuel/event bounds.
+  - `test/playground.test.ts`, `test/mcp-and-idempotency.test.ts`: verified `POST /api/trace` and MCP `verin_trace` with `var` diffs (`count: 0 -> 1`, `n: 0 -> 7`) and `@timer` advancement.
+- **Measurement:**
+  - `test/mcp-and-idempotency.test.ts` + `test/playground.test.ts`: **9 / 9 passing** (`2.1s`).
+  - `npm run build`: **46 JS modules clean**, 0 new dependencies.
+- **Verdict:** **PROMOTED.**

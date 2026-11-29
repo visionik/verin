@@ -17,6 +17,7 @@ import { initMachine, readManifest, stepMachine, type HostOptions, type Snapshot
 import { resolveProgramImports } from "./modules.ts";
 import { parse } from "./parser.ts";
 import { getAgentPrimer } from "./skill.ts";
+import { formatTraceTimeline, traceExecution } from "./trace.ts";
 import { emitSmtLib, formatVerifyExplanation, verifyWasm } from "./verify.ts";
 import { emitWasm } from "./wasm-emit.ts";
 
@@ -238,6 +239,32 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "verin_trace",
+    description:
+      "Step through a `.verin` statechart with a sequence of events (use `@timer` to advance active timers) and return per-step transitions, `var` diffs, emitted events, fuel usage, and a formatted execution timeline.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "string", description: "Complete `.verin` source code to trace." },
+        inputs: { type: "object", description: "Optional immutable `input` parameters." },
+        events: {
+          type: "array",
+          description: "Optional sequence of `{ name, args? }` events (`@timer` advances the active timer).",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              args: { type: "array", items: {} },
+            },
+            required: ["name"],
+          },
+        },
+        fuelLimit: { type: "number", description: "Optional tighter fuel budget (cannot exceed server cap)." },
+      },
+      required: ["source"],
+    },
+  },
+  {
     name: "verin_skill",
     description:
       "Return the compact (<1,000-token) Verin language primer (grammar, 5 laws, capability model, stdlib, and canonical examples) for authoring `.verin` code.",
@@ -368,7 +395,7 @@ export function handleMcpJsonRpc(
       !capSet.has("kv");
     const runOpenWorld = capSet.has("web") || capSet.has("sh");
     const tools = TOOL_DEFINITIONS.map((t) =>
-      t.name === "verin_run"
+      t.name === "verin_run" || t.name === "verin_trace"
         ? {
             ...t,
             annotations: {
@@ -398,6 +425,44 @@ export function handleMcpJsonRpc(
     try {
       if (name === "verin_skill") {
         return { jsonrpc: "2.0", id, result: toolResult(getAgentPrimer(), false, maxOutputBytes) };
+      }
+
+      if (name === "verin_trace") {
+        const srcExt = extractSourceArg(args);
+        if (!srcExt.ok) {
+          return { jsonrpc: "2.0", id, result: toolResult({ ok: false, error: srcExt.error }, true, maxOutputBytes) };
+        }
+        const szErr = checkSourceSize(srcExt.source);
+        if (szErr) return szErr;
+        const events = Array.isArray(args.events)
+          ? args.events.map((e: any) => ({ name: String(e?.name ?? ""), args: Array.isArray(e?.args) ? e.args : [] }))
+          : [];
+        if (events.length > maxEvents) {
+          return {
+            jsonrpc: "2.0",
+            id,
+            result: toolResult({ ok: false, error: `Too many events (${events.length} > maxEvents ${maxEvents})` }, true, maxOutputBytes),
+          };
+        }
+        const reqFuel = typeof args.fuelLimit === "number" && args.fuelLimit > 0 ? Math.min(args.fuelLimit, maxFuel) : maxFuel;
+        const inputs = args.inputs && typeof args.inputs === "object" ? args.inputs : {};
+        const report = traceExecution(srcExt.source, {
+          label: "mcp-trace.verin",
+          baseDir: rootDir,
+          inputs,
+          events,
+          hostOptions: {
+            cwd: rootDir,
+            allow: allowCaps,
+            fsReadOnly,
+            fuelLimit: reqFuel,
+          },
+        });
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: toolResult({ ok: report.allAccepted, report, timeline: formatTraceTimeline(report) }, false, maxOutputBytes),
+        };
       }
 
       if (name === "verin_diff") {
