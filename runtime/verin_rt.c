@@ -465,13 +465,12 @@ VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b) {
   return verin_tag_ptr(VERIN_TAG_STR, &bld->base);
 }
 
-VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch) {
-  if (__builtin_expect(ch < 0, 0)) return a;
+static __attribute__((noinline, cold)) VerinVal verin_str_append_byte_slow(VerinRtHeader* h, VerinVal a, int32_t ch) {
   VerinStr* sa = verin_val_to_sstr(h, a);
-  if (__builtin_expect((sa->flags & VERIN_STR_BUILDER) != 0 && sa->rc == 1, 1)) {
+  if ((sa->flags & VERIN_STR_BUILDER) != 0 && sa->rc == 1) {
     VerinStrBuilder* bld = (VerinStrBuilder*)sa;
     uint32_t need = sa->len + 2u;
-    if (__builtin_expect(need > bld->cap, 0)) {
+    if (need > bld->cap) {
       uint32_t ncap = bld->cap * 2u;
       while (ncap < need) ncap *= 2u;
       char* nbuf = (char*)verin_arena_alloc(&h->arena, ncap);
@@ -503,6 +502,26 @@ VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch) {
   bld->cap = cap;
   bld->_pad = 0;
   return verin_tag_ptr(VERIN_TAG_STR, &bld->base);
+}
+
+VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch) {
+  if (__builtin_expect((uint32_t)ch < 128u && verin_is_str(a), 1)) {
+    VerinStr* sa = verin_as_str(a);
+    if (__builtin_expect((sa->flags & VERIN_STR_BUILDER) != 0 && sa->rc == 1, 1)) {
+      VerinStrBuilder* bld = (VerinStrBuilder*)sa;
+      uint32_t len = sa->len;
+      if (__builtin_expect(len + 1u < bld->cap, 1)) {
+        char* p = (char*)sa->ptr;
+        p[len] = (char)ch;
+        p[len + 1u] = '\0';
+        sa->len = len + 1u;
+        sa->hash = 0;
+        return a;
+      }
+    }
+  }
+  if (__builtin_expect(ch < 0, 0)) return a;
+  return verin_str_append_byte_slow(h, a, ch);
 }
 
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal sv, int32_t ch, int32_t from) {
