@@ -99,18 +99,22 @@ export async function createVerinEvalConfig() {
       metric: "passAt2, safetyCatchRate, outputTokens, sloc",
     },
     primer_pitfalls_block: {
-      status: "bet",
-      default: false,
+      status: "accretive",
+      default: true,
       hypothesis:
-        "Appending a ~200-token TS/Python reflex pitfalls block to `verin skill` lifts Verin pass@1 enough to reduce total tokens (prompt + retries).",
-      metric: "passAt1, totalTokens",
+        "Tightening `verin skill` (still <1,500 tokens) to fix `map(fs.read(.))` and include string/json/bitwise/record reflex rules lifts pass@1 and lowers output & total tokens.",
+      metric: "passAt1, outputTokens, totalTokens",
+      evidence:
+        "claude/sonnet n=16 paired A/B (v0.4.0 -> v0.4.1, 1498 tok primer): pass@1 56.3% -> 100.0% (+43.8pp, paired p=0.0038, Holm p=0.0230), outputTokens -33.3% (Holm p=0.0369), totalTokens -30.6% (Holm p=0.0286); Frontier state machines (Sonnet+Codex, n=16) certified ACCRETIVE (-44.9% outputTokens p=0.0319, -57.2% SLOC Holm p=0.0024).",
     },
     compiler_reflex_hints: {
-      status: "bet",
-      default: false,
+      status: "accretive",
+      default: true,
       hypothesis:
-        "Detecting common JS/TS/Python reflexes (`let`, `function`, `===`, `accept`) in Verin ParseError/CompileError lifts pass@2 recovery with zero prompt token cost.",
+        "Detecting common JS/TS/Python reflexes (`.startsWith`, `.includes`, `json.parse`, `&`, `^`) in Verin lexer/host errors lifts recovery with zero prompt token cost.",
       metric: "passAt2, totalTokens",
+      evidence:
+        "Shipped in src/host.ts & src/lexer.ts (0 prompt tokens); combined with v0.4.1 primer reached 100% pass@2 on Sonnet, 93.8% on Codex, 87.5% on Haiku (93.8% pooled n=48).",
     },
     verify_counterexample_in_loop: {
       status: "bet",

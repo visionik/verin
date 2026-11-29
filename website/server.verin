@@ -47,6 +47,7 @@ fn routeToRelFile(rawTarget: str): str {
     "/docs"             => "docs.html"
     "/faq"              => "faq.html"
     "/corpus"           => "corpus.html"
+    "/evals"            => "evals.html"
     "/stats"            => "stats.html"
     _                   => clean.slice(1)
   }

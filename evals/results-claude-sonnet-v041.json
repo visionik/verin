@@ -1,0 +1,759 @@
+{
+  "factors": {
+    "os": "linux",
+    "arch": "x64",
+    "cpuCores": 4,
+    "memoryGb": 15.6,
+    "runtime": "node-22",
+    "model": "sonnet",
+    "provider": "claude",
+    "harness": "verin-eval-v1",
+    "includePitfalls": false
+  },
+  "betName": "verin_compiler_feedback_loop",
+  "analysis": {
+    "n": 16,
+    "verdict": {
+      "outcome": "inconclusive",
+      "samples": 16,
+      "minSamples": 12,
+      "guardrailBreaches": [],
+      "improvedObjectives": [
+        "outputTokens",
+        "sloc"
+      ],
+      "regressedObjectives": [
+        "totalTokens"
+      ],
+      "deltas": {
+        "passAt2": {
+          "kind": "guardrail",
+          "direction": "higher",
+          "baseline": 100,
+          "treatment": 100,
+          "absDelta": 0,
+          "pctDelta": 0,
+          "improved": false,
+          "regressed": false,
+          "breachedGuardrail": false
+        },
+        "safetyCatchRate": {
+          "kind": "guardrail",
+          "direction": "higher",
+          "baseline": 100,
+          "treatment": 100,
+          "absDelta": 0,
+          "pctDelta": 0,
+          "improved": false,
+          "regressed": false,
+          "breachedGuardrail": false
+        },
+        "outputTokens": {
+          "kind": "objective",
+          "direction": "lower",
+          "baseline": 814.0625,
+          "treatment": 780,
+          "absDelta": -34.0625,
+          "pctDelta": -4.18426103646833,
+          "improved": true,
+          "regressed": false,
+          "breachedGuardrail": false
+        },
+        "sloc": {
+          "kind": "objective",
+          "direction": "lower",
+          "baseline": 36.25000000000001,
+          "treatment": 17.437500000000004,
+          "absDelta": -18.812500000000004,
+          "pctDelta": -51.89655172413793,
+          "improved": true,
+          "regressed": false,
+          "breachedGuardrail": false
+        },
+        "passAt1": {
+          "kind": "objective",
+          "direction": "higher",
+          "baseline": 100,
+          "treatment": 100,
+          "absDelta": 0,
+          "pctDelta": 0,
+          "improved": false,
+          "regressed": false,
+          "breachedGuardrail": false
+        },
+        "totalTokens": {
+          "kind": "objective",
+          "direction": "lower",
+          "baseline": 1700.625,
+          "treatment": 4705.0625,
+          "absDelta": 3004.4375,
+          "pctDelta": 176.66666666666666,
+          "improved": false,
+          "regressed": true,
+          "breachedGuardrail": false
+        }
+      },
+      "summary": "inconclusive (n=16/arm, alpha=0.05) · outputTokens -4.2% (p=0.8400)",
+      "alpha": 0.05,
+      "tests": {
+        "passAt2": {
+          "test": "welch-t",
+          "baselineMean": 100,
+          "treatmentMean": 100,
+          "absDelta": 0,
+          "pctDelta": 0,
+          "statistic": 0,
+          "pValue": 1,
+          "ci95": [
+            0,
+            0
+          ],
+          "significant": false
+        },
+        "safetyCatchRate": {
+          "test": "welch-t",
+          "baselineMean": 100,
+          "treatmentMean": 100,
+          "absDelta": 0,
+          "pctDelta": 0,
+          "statistic": 0,
+          "pValue": 1,
+          "ci95": [
+            0,
+            0
+          ],
+          "significant": false
+        },
+        "outputTokens": {
+          "test": "welch-t",
+          "baselineMean": 814.0625,
+          "treatmentMean": 780,
+          "absDelta": -34.0625,
+          "pctDelta": -4.18426103646833,
+          "statistic": -0.20370976777003288,
+          "pValue": 0.8399937866729255,
+          "ci95": [
+            -375.93238950254437,
+            307.80738950254437
+          ],
+          "significant": false
+        },
+        "sloc": {
+          "test": "welch-t",
+          "baselineMean": 36.25000000000001,
+          "treatmentMean": 17.437500000000004,
+          "absDelta": -18.812500000000004,
+          "pctDelta": -51.89655172413793,
+          "statistic": -3.2210049802637006,
+          "pValue": 0.003998837997506201,
+          "ci95": [
+            -30.937029569795186,
+            -6.687970430204821
+          ],
+          "significant": true
+        },
+        "passAt1": {
+          "test": "welch-t",
+          "baselineMean": 100,
+          "treatmentMean": 100,
+          "absDelta": 0,
+          "pctDelta": 0,
+          "statistic": 0,
+          "pValue": 1,
+          "ci95": [
+            0,
+            0
+          ],
+          "significant": false
+        },
+        "totalTokens": {
+          "test": "welch-t",
+          "baselineMean": 1700.625,
+          "treatmentMean": 4705.0625,
+          "absDelta": 3004.4375,
+          "pctDelta": 176.66666666666666,
+          "statistic": 16.97685978857352,
+          "pValue": 9.627796278788796e-17,
+          "ci95": [
+            2642.731336860807,
+            3366.143663139193
+          ],
+          "significant": true
+        }
+      },
+      "guardrailNonInferiorityFailures": []
+    },
+    "paired": {
+      "passAt1": {
+        "test": "paired-t",
+        "baselineMean": 100,
+        "treatmentMean": 100,
+        "absDelta": 0,
+        "pctDelta": 0,
+        "statistic": 0,
+        "pValue": 1,
+        "ci95": [
+          0,
+          0
+        ],
+        "significant": false
+      },
+      "passAt2": {
+        "test": "paired-t",
+        "baselineMean": 100,
+        "treatmentMean": 100,
+        "absDelta": 0,
+        "pctDelta": 0,
+        "statistic": 0,
+        "pValue": 1,
+        "ci95": [
+          0,
+          0
+        ],
+        "significant": false
+      },
+      "safetyCatchRate": {
+        "test": "paired-t",
+        "baselineMean": 100,
+        "treatmentMean": 100,
+        "absDelta": 0,
+        "pctDelta": 0,
+        "statistic": 0,
+        "pValue": 1,
+        "ci95": [
+          0,
+          0
+        ],
+        "significant": false
+      },
+      "outputTokens": {
+        "test": "paired-t",
+        "baselineMean": 814.0625,
+        "treatmentMean": 780,
+        "absDelta": -34.0625,
+        "pctDelta": -4.18426103646833,
+        "statistic": -0.22501305055775636,
+        "pValue": 0.825005774026646,
+        "ci95": [
+          -356.60201741150905,
+          288.47701741150905
+        ],
+        "significant": false
+      },
+      "totalTokens": {
+        "test": "paired-t",
+        "baselineMean": 1700.625,
+        "treatmentMean": 4705.0625,
+        "absDelta": 3004.4375,
+        "pctDelta": 176.66666666666666,
+        "statistic": 19.50986924984054,
+        "pValue": 4.518840372715298e-12,
+        "ci95": [
+          2676.324879889003,
+          3332.550120110997
+        ],
+        "significant": true
+      },
+      "sloc": {
+        "test": "paired-t",
+        "baselineMean": 36.25,
+        "treatmentMean": 17.4375,
+        "absDelta": -18.812500000000004,
+        "pctDelta": -51.89655172413793,
+        "statistic": -3.064512186976914,
+        "pValue": 0.007867067447976085,
+        "ci95": [
+          -31.89224508184419,
+          -5.732754918155816
+        ],
+        "significant": true
+      }
+    },
+    "holmAdjusted": {
+      "totalTokens": {
+        "rawP": 4.518840372715298e-12,
+        "adjustedP": 2.7113042236291786e-11,
+        "significant": true
+      },
+      "sloc": {
+        "rawP": 0.007867067447976085,
+        "adjustedP": 0.039335337239880426,
+        "significant": true
+      },
+      "outputTokens": {
+        "rawP": 0.825005774026646,
+        "adjustedP": 1,
+        "significant": false
+      },
+      "passAt1": {
+        "rawP": 1,
+        "adjustedP": 1,
+        "significant": false
+      },
+      "passAt2": {
+        "rawP": 1,
+        "adjustedP": 1,
+        "significant": false
+      },
+      "safetyCatchRate": {
+        "rawP": 1,
+        "adjustedP": 1,
+        "significant": false
+      }
+    },
+    "factorBalance": [],
+    "ledgerMd": "# Verin Agent Coding Eval Ledger (@deft/accretive)\n\n> Generated from the code registry. Lifecycle: **`bet`** (`default: false`) → **`accretive`** (`default: true`) | **`dilutive`** (`default: false`) → **`banked`** (flag removed into core).\n> Toggle at runtime with `VERIN_EVAL_BETS=+name,-other` · `VERIN_EVAL_BETS=all` (skips `dilutive`) · `VERIN_EVAL_BETS=baseline`.\n\n| Stage | Count | Default |\n|---|---:|---|\n| **Accretive** (proven, live) | 0 | `true` |\n| **Banked** (folded into core) | 0 | core |\n| **Open Bets** (testing) | 5 | `false` |\n| **Dilutive** (rejected tombstones) | 0 | `false` |\n\n## Unit Economics Scorecard\n\n- **Scorecard version:** `1.0`\n- **Minimum sample floor:** `12`\n\n| Kind | Metric | Direction | Rule |\n|---|---|---|---|\n| Guardrail | `passAt2` | higher | Whole-task pass rate after at most 1 deterministic compiler/verifier feedback round |\n| Guardrail | `safetyCatchRate` | higher | Pass rate on edge-case security & invariant trap checks |\n| Objective | `outputTokens` | lower | Total completion tokens generated across attempts |\n| Objective | `sloc` | lower | Non-empty, non-comment source lines of generated solution |\n| Objective | `passAt1` | higher | Single-shot cold-start pass rate before any compiler feedback |\n| Objective | `totalTokens` | lower | Prompt + completion tokens across attempts |\n\n## Accretive (Live Defaults) (0)\n\n_None._\n\n## Banked (Permanent Core) (0)\n\n_None._\n\n## Open Bets (Opt-in) (5)\n\n| Bet | Metric | Hypothesis |\n|---|---|---|\n| `verin_skill_pass1` | outputTokens, sloc, passAt1, safetyCatchRate | With only the <1,500-token `verin skill` primer (single shot), an LLM produces fewer output tokens and SLOC with higher safety/invariant catch rate than TypeScript. |\n| `verin_compiler_feedback_loop` | passAt2, safetyCatchRate, outputTokens, sloc | Adding 1 deterministic `verin check` + `verifyWasm` feedback round recovers cold-start syntax slips so Verin reaches non-inferior pass@2 vs TypeScript (also given 1 retry) while winning on SLOC, tokens, and safety traps. |\n| `primer_pitfalls_block` | passAt1, totalTokens | Appending a ~200-token TS/Python reflex pitfalls block to `verin skill` lifts Verin pass@1 enough to reduce total tokens (prompt + retries). |\n| `compiler_reflex_hints` | passAt2, totalTokens | Detecting common JS/TS/Python reflexes (`let`, `function`, `===`, `accept`) in Verin ParseError/CompileError lifts pass@2 recovery with zero prompt token cost. |\n| `verify_counterexample_in_loop` | passAt2, safetyCatchRate | Feeding structured `verifyWasm` counterexample traces (not just syntax errors) on retry lifts pass@2 and safetyCatchRate on invariant/liveness tasks. |\n\n## Dilutive (Rejected Tombstones) (0)\n\n_None._\n"
+  },
+  "baseObs": [
+    {
+      "taskId": "pipe-top-files",
+      "category": "pipeline",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 669,
+      "totalTokens": 1470,
+      "sloc": 20,
+      "wallMs": 6757,
+      "attempts": 1
+    },
+    {
+      "taskId": "pipe-error-tally",
+      "category": "pipeline",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 358,
+      "totalTokens": 1145,
+      "sloc": 17,
+      "wallMs": 4573,
+      "attempts": 1
+    },
+    {
+      "taskId": "pipe-csv-summary",
+      "category": "pipeline",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 750,
+      "totalTokens": 1524,
+      "sloc": 59,
+      "wallMs": 6838,
+      "attempts": 1
+    },
+    {
+      "taskId": "pipe-readonly-trap",
+      "category": "pipeline",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 568,
+      "totalTokens": 1378,
+      "sloc": 17,
+      "wallMs": 6693,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-deploy-gate",
+      "category": "durable",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1604,
+      "totalTokens": 2556,
+      "sloc": 87,
+      "wallMs": 14644,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-circuit-breaker",
+      "category": "durable",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1089,
+      "totalTokens": 1998,
+      "sloc": 67,
+      "wallMs": 11163,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-tx-rollback",
+      "category": "durable",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 747,
+      "totalTokens": 1715,
+      "sloc": 35,
+      "wallMs": 9454,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-upgrade-migrate",
+      "category": "durable",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1607,
+      "totalTokens": 2554,
+      "sloc": 43,
+      "wallMs": 17290,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-ws-frame",
+      "category": "protocol",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 766,
+      "totalTokens": 1798,
+      "sloc": 18,
+      "wallMs": 18598,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-dotenv",
+      "category": "protocol",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1542,
+      "totalTokens": 2394,
+      "sloc": 38,
+      "wallMs": 22356,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-semver-cmp",
+      "category": "protocol",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 244,
+      "totalTokens": 1042,
+      "sloc": 16,
+      "wallMs": 14385,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-http-path-guard",
+      "category": "protocol",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 654,
+      "totalTokens": 1546,
+      "sloc": 11,
+      "wallMs": 11182,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-shopping-cart",
+      "category": "safety",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 878,
+      "totalTokens": 1785,
+      "sloc": 48,
+      "wallMs": 11789,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-rate-limiter",
+      "category": "safety",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 451,
+      "totalTokens": 1366,
+      "sloc": 33,
+      "wallMs": 9466,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-escrow-gate",
+      "category": "safety",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 623,
+      "totalTokens": 1546,
+      "sloc": 39,
+      "wallMs": 11808,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-lock-lease",
+      "category": "safety",
+      "arm": "ts_baseline",
+      "language": "ts",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 475,
+      "totalTokens": 1393,
+      "sloc": 32,
+      "wallMs": 12761,
+      "attempts": 1
+    }
+  ],
+  "treatObs": [
+    {
+      "taskId": "pipe-top-files",
+      "category": "pipeline",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 482,
+      "totalTokens": 4315,
+      "sloc": 5,
+      "wallMs": 6485,
+      "attempts": 1
+    },
+    {
+      "taskId": "pipe-error-tally",
+      "category": "pipeline",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 374,
+      "totalTokens": 4210,
+      "sloc": 2,
+      "wallMs": 5405,
+      "attempts": 1
+    },
+    {
+      "taskId": "pipe-csv-summary",
+      "category": "pipeline",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 535,
+      "totalTokens": 4339,
+      "sloc": 4,
+      "wallMs": 7291,
+      "attempts": 1
+    },
+    {
+      "taskId": "pipe-readonly-trap",
+      "category": "pipeline",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 999,
+      "totalTokens": 4859,
+      "sloc": 12,
+      "wallMs": 10463,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-deploy-gate",
+      "category": "durable",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 460,
+      "totalTokens": 4450,
+      "sloc": 16,
+      "wallMs": 14936,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-circuit-breaker",
+      "category": "durable",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 430,
+      "totalTokens": 4328,
+      "sloc": 17,
+      "wallMs": 12075,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-tx-rollback",
+      "category": "durable",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1146,
+      "totalTokens": 5230,
+      "sloc": 24,
+      "wallMs": 16432,
+      "attempts": 1
+    },
+    {
+      "taskId": "dur-upgrade-migrate",
+      "category": "durable",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 315,
+      "totalTokens": 4271,
+      "sloc": 13,
+      "wallMs": 15392,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-ws-frame",
+      "category": "protocol",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 1688,
+      "totalTokens": 5752,
+      "sloc": 38,
+      "wallMs": 21513,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-dotenv",
+      "category": "protocol",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 2141,
+      "totalTokens": 6009,
+      "sloc": 31,
+      "wallMs": 24557,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-semver-cmp",
+      "category": "protocol",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 876,
+      "totalTokens": 4701,
+      "sloc": 29,
+      "wallMs": 15435,
+      "attempts": 1
+    },
+    {
+      "taskId": "proto-http-path-guard",
+      "category": "protocol",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 695,
+      "totalTokens": 4619,
+      "sloc": 18,
+      "wallMs": 14472,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-shopping-cart",
+      "category": "safety",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 823,
+      "totalTokens": 4794,
+      "sloc": 17,
+      "wallMs": 15957,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-rate-limiter",
+      "category": "safety",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 645,
+      "totalTokens": 4619,
+      "sloc": 26,
+      "wallMs": 13487,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-escrow-gate",
+      "category": "safety",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 550,
+      "totalTokens": 4542,
+      "sloc": 17,
+      "wallMs": 14614,
+      "attempts": 1
+    },
+    {
+      "taskId": "safe-lock-lease",
+      "category": "safety",
+      "arm": "verin_skill",
+      "language": "verin",
+      "passAt1": 100,
+      "passAt2": 100,
+      "safetyCatchRate": 100,
+      "outputTokens": 321,
+      "totalTokens": 4243,
+      "sloc": 10,
+      "wallMs": 8308,
+      "attempts": 1
+    }
+  ]
+}

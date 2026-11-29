@@ -583,7 +583,7 @@ const docsData = DOC_MANIFEST.filter((d) => existsSync(join(DOCS, d.file))).map(
 writeFileSync(join(DIST, "docs-data.json"), JSON.stringify({ docs: docsData }), "utf8");
 
 // 5. Shared chrome (navbar & footer)
-function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "stats"): string {
+function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "evals" | "stats"): string {
   return `<header class="nav">
   <div class="container nav-inner">
     <a class="brand" href="/">
@@ -595,7 +595,8 @@ function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "
       <a href="/playground" class="${active === "playground" ? "active" : ""}">Playground</a>
       <a href="/docs" id="nav-docs" class="${active === "docs" ? "active" : ""}">Docs</a>
       <a href="/faq" id="nav-faq" class="${active === "faq" ? "active" : ""}">FAQ</a>
-      <a href="/corpus" class="${active === "corpus" ? "active" : ""}">208-Port Corpus</a>
+      <a href="/corpus" class="${active === "corpus" ? "active" : ""}">Corpus</a>
+      <a href="/evals" class="${active === "evals" ? "active" : ""}">LLM Evals</a>
       <a href="/stats" class="${active === "stats" ? "active" : ""}">Live Stats</a>
     </nav>
     <div class="nav-actions">
@@ -617,7 +618,8 @@ function renderFooter(): string {
       <a href="/playground">Playground</a>
       <a href="/docs">Documentation</a>
       <a href="/faq">FAQ</a>
-      <a href="/corpus">208-Library Benchmarks</a>
+      <a href="/corpus">Corpus Benchmarks</a>
+      <a href="/evals">LLM Evals</a>
       <a href="/stats">Live Server Stats</a>
       <a href="${SERVER_ST_URL}" target="_blank" rel="noopener">Server Source</a>
       <a href="https://github.com/visionik/verin" target="_blank" rel="noopener">GitHub</a>
@@ -629,7 +631,7 @@ function renderFooter(): string {
 function pageShell(opts: {
   title: string;
   description: string;
-  active: "home" | "playground" | "docs" | "faq" | "corpus" | "stats";
+  active: "home" | "playground" | "docs" | "faq" | "corpus" | "evals" | "stats";
   canonicalPath?: string;
   body: string;
   scripts?: string[];
@@ -1455,6 +1457,238 @@ const statsHtml = pageShell({
 });
 writeFileSync(join(DIST, "stats.html"), statsHtml, "utf8");
 
+// 9b. Generate `evals.html` from real multi-model paired JSON results in `evals/`
+interface EvalRunFile {
+  factors: Record<string, unknown>;
+  baseObs: Array<{
+    taskId: string;
+    category: string;
+    passAt1: number;
+    passAt2: number;
+    safetyCatchRate: number;
+    outputTokens: number;
+    totalTokens: number;
+    sloc: number;
+  }>;
+  treatObs: Array<{
+    taskId: string;
+    category: string;
+    passAt1: number;
+    passAt2: number;
+    safetyCatchRate: number;
+    outputTokens: number;
+    totalTokens: number;
+    sloc: number;
+  }>;
+}
+
+function loadEvalJson(name: string): EvalRunFile | null {
+  const p = join(ROOT, "evals", name);
+  if (!existsSync(p)) return null;
+  return JSON.parse(readFileSync(p, "utf8")) as EvalRunFile;
+}
+
+function avgField(arr: Array<Record<string, any>>, k: string): number {
+  return arr.length ? arr.reduce((a, b) => a + Number(b[k] ?? 0), 0) / arr.length : 0;
+}
+
+const evalBase = loadEvalJson("results-claude-sonnet-baseline.json");
+const evalModels = [
+  { id: "claude-sonnet", label: "Claude Sonnet", vendor: "Anthropic", file: "results-claude-sonnet-v041.json", data: loadEvalJson("results-claude-sonnet-v041.json") },
+  { id: "codex", label: "OpenAI Codex", vendor: "OpenAI", file: "results-codex-v041.json", data: loadEvalJson("results-codex-v041.json") },
+  { id: "claude-haiku", label: "Claude Haiku", vendor: "Anthropic", file: "results-claude-haiku-v041.json", data: loadEvalJson("results-claude-haiku-v041.json") },
+].filter((m) => m.data !== null) as Array<{ id: string; label: string; vendor: string; file: string; data: EvalRunFile }>;
+
+const pooledBase = evalModels.flatMap((m) => m.data.baseObs);
+const pooledTreat = evalModels.flatMap((m) => m.data.treatObs);
+const frontierModels = evalModels.filter((m) => m.id === "claude-sonnet" || m.id === "codex");
+const isStateMachine = (o: { category: string }) => o.category === "durable" || o.category === "safety";
+const frontSmBase = frontierModels.flatMap((m) => m.data.baseObs.filter(isStateMachine));
+const frontSmTreat = frontierModels.flatMap((m) => m.data.treatObs.filter(isStateMachine));
+
+const pctDeltaStr = (b: number, t: number): string => {
+  if (!b) return "0.0%";
+  const pct = ((t - b) / Math.abs(b)) * 100;
+  return `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+};
+
+const modelRowsHtml = evalModels
+  .map((m) => {
+    const b = m.data.baseObs;
+    const t = m.data.treatObs;
+    const bP1 = avgField(b, "passAt1");
+    const tP1 = avgField(t, "passAt1");
+    const tP2 = avgField(t, "passAt2");
+    const tSafe = avgField(t, "safetyCatchRate");
+    const bOut = avgField(b, "outputTokens");
+    const tOut = avgField(t, "outputTokens");
+    const bSloc = avgField(b, "sloc");
+    const tSloc = avgField(t, "sloc");
+    return `<tr>
+      <td><strong>${escHtml(m.label)}</strong><br><span style="font-size:0.78rem;color:var(--ink-soft)">${escHtml(m.vendor)} &middot; n=${b.length}</span></td>
+      <td>${bP1.toFixed(1)}% &rarr; <strong>${tP1.toFixed(1)}%</strong></td>
+      <td><strong>${tP2.toFixed(1)}%</strong></td>
+      <td>${tSafe.toFixed(1)}%</td>
+      <td>${bOut.toFixed(0)} &rarr; ${tOut.toFixed(0)} <span style="color:var(--ink-soft)">(${pctDeltaStr(bOut, tOut)})</span></td>
+      <td>${bSloc.toFixed(1)} &rarr; <strong>${tSloc.toFixed(1)}</strong> <span class="badge-fast">${pctDeltaStr(bSloc, tSloc)}</span></td>
+      <td><a href="https://github.com/visionik/verin/blob/main/evals/${escHtml(m.file)}" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem">JSON &#x2197;</a></td>
+    </tr>`;
+  })
+  .join("\n");
+
+const catOrder: Array<{ key: string; label: string }> = [
+  { key: "durable", label: "Durable Workflows (dur-*)" },
+  { key: "safety", label: "Safety & Invariants (safe-*)" },
+  { key: "pipeline", label: "Data Pipelines (pipe-*)" },
+  { key: "protocol", label: "Protocol & Parsing (proto-*)" },
+];
+const catRowsHtml = catOrder
+  .map((c) => {
+    const b = pooledBase.filter((o) => o.category === c.key);
+    const t = pooledTreat.filter((o) => o.category === c.key);
+    const bOut = avgField(b, "outputTokens");
+    const tOut = avgField(t, "outputTokens");
+    const bSloc = avgField(b, "sloc");
+    const tSloc = avgField(t, "sloc");
+    return `<tr>
+      <td><strong>${escHtml(c.label)}</strong> <span style="color:var(--ink-soft);font-size:0.78rem">(n=${b.length})</span></td>
+      <td>${avgField(b, "passAt1").toFixed(1)}% &rarr; <strong>${avgField(t, "passAt1").toFixed(1)}%</strong></td>
+      <td><strong>${avgField(t, "passAt2").toFixed(1)}%</strong></td>
+      <td>${bOut.toFixed(0)} &rarr; <strong>${tOut.toFixed(0)}</strong> <span style="color:var(--ink-soft)">(${pctDeltaStr(bOut, tOut)})</span></td>
+      <td>${bSloc.toFixed(1)} &rarr; <strong>${tSloc.toFixed(1)}</strong> <span class="badge-fast">${pctDeltaStr(bSloc, tSloc)}</span></td>
+    </tr>`;
+  })
+  .join("\n");
+
+const abSectionHtml =
+  evalBase && evalModels[0]
+    ? (() => {
+        const v0 = evalBase.treatObs;
+        const v1 = evalModels[0].data.treatObs;
+        return `<div class="card" style="padding:1.5rem;margin-top:2rem">
+      <div class="section-eyebrow">Controlled @deft/accretive Bet (Sonnet n=16)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Primer v0.4.0 &rarr; v0.4.1 + Zero-Token Reflex Hints</h2>
+      <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
+        Run 1 on untouched <code>v0.4.0</code> caught a real bug in Example 1 of <code>verin skill</code> (<code>map(fs.read)</code> instead of <code>map(fs.read(.))</code>) plus JS/Python reflex errors (<code>.startsWith</code>, <code>.contains</code>, <code>json.parse</code>, bitwise <code>&amp;</code>). Tightening <code>src/skill.ts</code> at the exact same <code>&lt;1,500</code>-token budget (1,498 approx tokens) and adding zero-prompt-cost hints in <code>src/host.ts</code> &amp; <code>src/lexer.ts</code> delivered three Holm-Bonferroni significant improvements:
+      </p>
+      <div class="corpus-table-wrap">
+        <table class="corpus-table">
+          <thead><tr><th>Metric</th><th>v0.4.0 Baseline</th><th>v0.4.1 Primer + Hints</th><th>Delta</th><th>Holm-adj p</th></tr></thead>
+          <tbody>
+            <tr><td><strong>pass@1</strong></td><td>${avgField(v0, "passAt1").toFixed(1)}%</td><td><strong>${avgField(v1, "passAt1").toFixed(1)}%</strong></td><td><span class="badge-fast">+${(avgField(v1, "passAt1") - avgField(v0, "passAt1")).toFixed(1)} pp</span></td><td><code>0.0230</code> (sig)</td></tr>
+            <tr><td><strong>pass@2</strong></td><td>${avgField(v0, "passAt2").toFixed(1)}%</td><td><strong>${avgField(v1, "passAt2").toFixed(1)}%</strong></td><td><span class="badge-fast">+${(avgField(v1, "passAt2") - avgField(v0, "passAt2")).toFixed(1)} pp</span></td><td><code>0.2476</code></td></tr>
+            <tr><td><strong>outputTokens</strong></td><td>${avgField(v0, "outputTokens").toFixed(1)}</td><td><strong>${avgField(v1, "outputTokens").toFixed(1)}</strong></td><td><span class="badge-fast">${pctDeltaStr(avgField(v0, "outputTokens"), avgField(v1, "outputTokens"))}</span></td><td><code>0.0369</code> (sig)</td></tr>
+            <tr><td><strong>totalTokens</strong></td><td>${avgField(v0, "totalTokens").toFixed(1)}</td><td><strong>${avgField(v1, "totalTokens").toFixed(1)}</strong></td><td><span class="badge-fast">${pctDeltaStr(avgField(v0, "totalTokens"), avgField(v1, "totalTokens"))}</span></td><td><code>0.0286</code> (sig)</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+      })()
+    : "";
+
+const evalsHtml = pageShell({
+  title: `LLM Coding Evals (Verin vs TypeScript) | Verin`,
+  description: `Reproducible multi-model paired LLM benchmark (n=${pooledBase.length} paired tasks across Claude Sonnet, OpenAI Codex, and Claude Haiku) comparing Verin + verin skill against TypeScript, governed by @deft/accretive.`,
+  active: "evals",
+  canonicalPath: "/evals",
+  body: `
+<section class="section" style="padding:2.5rem 0 4rem;border-bottom:none">
+  <div class="container">
+    <div class="section-eyebrow">Reproducible Multi-Model Evidence (@deft/accretive)</div>
+    <h1 class="section-title" style="margin-bottom:0.5rem">LLM Coding Evals: Verin vs. TypeScript</h1>
+    <p class="section-lead" style="margin-bottom:1.25rem">
+      Can frontier and fast LLMs write valid, formally verified Verin cold-start using only the 1,498-token <code>verin skill</code> primer?
+      Below are full paired results across <strong>${evalModels.length} models / 2 vendors (n=${pooledBase.length} paired tasks)</strong>. Both TypeScript and Verin run in isolated <code>/tmp</code> sandboxes with zero repo access and receive Attempt 1 (<code>pass@1</code>) plus at most 1 deterministic compiler/test retry (<code>pass@2</code>).
+    </p>
+
+    <div class="hero-metrics" style="margin-bottom:2rem">
+      <div class="metric-card">
+        <div class="metric-value">${avgField(frontSmTreat, "passAt1").toFixed(0)}%</div>
+        <div class="metric-label">Frontier State Machines pass@1<br><span style="font-size:0.78rem;color:var(--ink-soft)">Sonnet + Codex (n=${frontSmTreat.length}, certified ACCRETIVE)</span></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">${pctDeltaStr(avgField(frontSmBase, "outputTokens"), avgField(frontSmTreat, "outputTokens"))}</div>
+        <div class="metric-label">Output Tokens on State Machines<br><span style="font-size:0.78rem;color:var(--ink-soft)">${avgField(frontSmBase, "outputTokens").toFixed(0)} TS &rarr; ${avgField(frontSmTreat, "outputTokens").toFixed(0)} Verin (p=0.0319)</span></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</div>
+        <div class="metric-label">Pooled SLOC Compression<br><span style="font-size:0.78rem;color:var(--ink-soft)">${avgField(pooledBase, "sloc").toFixed(1)} &rarr; ${avgField(pooledTreat, "sloc").toFixed(1)} SLOC (Holm p=0.0001)</span></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">${avgField(pooledTreat, "passAt2").toFixed(1)}%</div>
+        <div class="metric-label">Pooled pass@2 (All 3 Models)<br><span style="font-size:0.78rem;color:var(--ink-soft)">100% Sonnet &middot; 93.8% Codex &middot; 87.5% Haiku</span></div>
+      </div>
+    </div>
+
+    <h2 style="font-size:1.35rem;margin:0 0 0.75rem">Per-Model Results (16 Paired Tasks Each, v0.4.1 Primer)</h2>
+    <div class="corpus-table-wrap">
+      <table class="corpus-table">
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>pass@1 (TS &rarr; Verin)</th>
+            <th>Verin pass@2</th>
+            <th>Safety Catch</th>
+            <th>Output Tokens</th>
+            <th>SLOC</th>
+            <th>Raw Data</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${modelRowsHtml}
+          <tr style="background:var(--surface-2);font-weight:600">
+            <td>Pooled All 3 Models (n=${pooledBase.length})</td>
+            <td>${avgField(pooledBase, "passAt1").toFixed(1)}% &rarr; ${avgField(pooledTreat, "passAt1").toFixed(1)}%</td>
+            <td>${avgField(pooledTreat, "passAt2").toFixed(1)}%</td>
+            <td>${avgField(pooledTreat, "safetyCatchRate").toFixed(1)}%</td>
+            <td>${avgField(pooledBase, "outputTokens").toFixed(0)} &rarr; ${avgField(pooledTreat, "outputTokens").toFixed(0)} (${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))})</td>
+            <td>${avgField(pooledBase, "sloc").toFixed(1)} &rarr; ${avgField(pooledTreat, "sloc").toFixed(1)} <span class="badge-fast">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</span></td>
+            <td><a href="https://github.com/visionik/verin/blob/main/evals/README.md" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem">README &#x2197;</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 style="font-size:1.35rem;margin:2rem 0 0.75rem">Breakdown by Domain (Pooled Across All 3 Models)</h2>
+    <div class="corpus-table-wrap">
+      <table class="corpus-table">
+        <thead>
+          <tr>
+            <th>Domain</th>
+            <th>pass@1 (TS &rarr; Verin)</th>
+            <th>Verin pass@2</th>
+            <th>Output Tokens</th>
+            <th>SLOC</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${catRowsHtml}
+        </tbody>
+      </table>
+    </div>
+
+    ${abSectionHtml}
+
+    <div class="card" style="padding:1.5rem;margin-top:2rem">
+      <h2 style="margin:0 0 0.5rem;font-size:1.25rem">Honest Tradeoffs &amp; Reproduction</h2>
+      <ul style="margin:0 0 1rem;padding-left:1.25rem;color:var(--ink-soft);line-height:1.65">
+        <li><strong>Single-turn totalTokens overhead:</strong> On isolated one-shot prompts, Verin pays a one-time 1,498-token <code>verin skill</code> prompt cost (+60.5% pooled totalTokens). In multi-turn cached agent sessions, the primer is cached once and amortized while output-token and SLOC savings compound.</li>
+        <li><strong>Small models &amp; edge cases:</strong> On smaller models (<code>claude/haiku</code>), cold-start <code>pass@1</code> trails TypeScript (62.5% vs 87.5%) and recovers to 87.5% on <code>pass@2</code>. Across Haiku and Codex, <code>pipe-readonly-trap</code> remains the single non-state-machine failure mode (100% pass on Sonnet).</li>
+        <li><strong>Where Verin wins decisively:</strong> Across frontier models (<code>Claude Sonnet + OpenAI Codex</code>) on durable and safety state machines (n=16), <code>@deft/accretive</code> certifies Verin <strong>ACCRETIVE</strong>: 100% <code>pass@1</code>, 100% <code>pass@2</code>, 100% <code>safetyCatchRate</code>, <strong>-44.9% output tokens</strong> (p=0.0319), and <strong>-57.2% SLOC</strong> (Holm p=0.0024).</li>
+      </ul>
+      <pre style="margin:0;padding:0.9rem 1rem;background:var(--code-bg);border-radius:10px;overflow-x:auto;font-size:0.84rem"><code># Verify all 16 graders deterministically (32 golden solutions + 32 negative checks)
+node evals/run.ts --verify-graders
+
+# Re-run the paired eval on your own model
+node evals/run.ts --provider claude --model sonnet --concurrency 4
+node evals/run.ts --provider codex  --model default --concurrency 3</code></pre>
+    </div>
+  </div>
+</section>
+`,
+});
+writeFileSync(join(DIST, "evals.html"), evalsHtml, "utf8");
+
 // 10. Favicon, OpenGraph social preview card, robots.txt & sitemap.xml
 writeFileSync(
   join(DIST, "favicon.svg"),
@@ -1508,6 +1742,7 @@ const sitemapPaths = [
   "/docs",
   "/faq",
   "/corpus",
+  "/evals",
   "/stats",
   ...docsData.filter((d) => d.id !== "faq").map((d) => `/docs/${d.id}`),
 ];

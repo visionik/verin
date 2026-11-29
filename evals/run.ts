@@ -127,17 +127,36 @@ async function callLlm(provider: Provider, model: string, prompt: string): Promi
   }
 
   if (provider === "codex") {
-    const args = ["exec", "--skip-git-repo-check"];
+    const args = ["exec", "--skip-git-repo-check", "--ephemeral", "--json"];
     if (model && model !== "default") args.push("-m", model);
     args.push("-");
-    const { code, stdout, stderr } = await runSubprocess("codex", args, prompt, 120_000, tmpdir());
+    const { code, stdout, stderr } = await runSubprocess("codex", args, prompt, 180_000, tmpdir());
     if (code !== 0) {
       throw new Error(`codex CLI exited ${code}: ${(stderr || stdout).slice(0, 400)}`);
     }
+    let text = "";
+    let inputTokens = 0;
+    let outputTokens = 0;
+    for (const line of stdout.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("{")) continue;
+      try {
+        const ev = JSON.parse(trimmed);
+        if (ev.type === "item.completed" && ev.item?.type === "agent_message" && typeof ev.item.text === "string") {
+          text = ev.item.text;
+        } else if (ev.type === "turn.completed" && ev.usage) {
+          inputTokens += Number(ev.usage.input_tokens ?? 0);
+          outputTokens += Number(ev.usage.output_tokens ?? 0);
+        }
+      } catch {
+        // ignore non-JSON log lines
+      }
+    }
+    if (!text) text = stdout.trim();
     return {
-      text: stdout.trim(),
-      inputTokens: approxTokens(prompt),
-      outputTokens: approxTokens(stdout),
+      text,
+      inputTokens: inputTokens || approxTokens(prompt),
+      outputTokens: outputTokens || approxTokens(text),
       wallMs: Date.now() - t0,
     };
   }
