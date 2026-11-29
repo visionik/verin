@@ -8351,7 +8351,7 @@ class LlvmFnBuilder {
           this.label(exitLbl);
           return;
         }
-        // Lazy zero-alloc `for ch in s.chars()` (zero intermediate VerinList, zero-copy 1-byte slices!)
+        // Lazy zero-alloc `for ch in s.chars()` (zero intermediate VerinList, zero-call `.rodata` ASCII lookup!)
         if (
           stmt.iterable.kind === "call" &&
           stmt.iterable.callee.kind === "prop" &&
@@ -8362,6 +8362,39 @@ class LlvmFnBuilder {
           const slen = this.emitInlineValLenI32(sv);
           const idxSlot = this.allocaSlot("i32", "cl_i_");
           this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
+          const inlineChars = isOptBetEnabled("inline_single_byte_slice", true);
+          let dpSlot = "";
+          let isStrSlot = "";
+          let chSlot = "";
+          if (inlineChars) {
+            dpSlot = this.allocaSlot("ptr", "cl_dp_");
+            isStrSlot = this.allocaSlot("i1", "cl_is_");
+            chSlot = this.allocaSlot("i64", "cl_cv_");
+            this.emit(`store ptr null, ptr ${dpSlot}, align 8`);
+            this.emit(`store i1 false, ptr ${isStrSlot}, align 1`);
+            const clTag = this.fresh("cl_tag");
+            const clIs = this.fresh("cl_is");
+            const clExp = this.fresh("cl_es");
+            const clStrLbl = this.freshLabel("cl_str");
+            const clPreDone = this.freshLabel("cl_pre");
+            this.emit(`${clTag} = and i64 ${sv}, -281474976710656`);
+            this.emit(`${clIs} = icmp eq i64 ${clTag}, -1688849860263936`);
+            this.emit(`${clExp} = call i1 @llvm.expect.i1(i1 ${clIs}, i1 true)`);
+            this.emitTerm(`br i1 ${clExp}, label %${clStrLbl}, label %${clPreDone}`);
+            this.label(clStrLbl);
+            const clRaw = this.fresh("cl_raw");
+            const clSp = this.fresh("cl_sp");
+            const clPp = this.fresh("cl_pp");
+            const clDp = this.fresh("cl_dp");
+            this.emit(`${clRaw} = and i64 ${sv}, 281474976710655`);
+            this.emit(`${clSp} = inttoptr i64 ${clRaw} to ptr`);
+            this.emit(`${clPp} = getelementptr inbounds %VerinStr, ptr ${clSp}, i32 0, i32 4`);
+            this.emit(`${clDp} = load ptr, ptr ${clPp}, align 8`);
+            this.emit(`store ptr ${clDp}, ptr ${dpSlot}, align 8`);
+            this.emit(`store i1 true, ptr ${isStrSlot}, align 1`);
+            this.emitTerm(`br label %${clPreDone}`);
+            this.label(clPreDone);
+          }
           const headLbl = this.freshLabel("cl_head");
           const bodyLbl = this.freshLabel("cl_body");
           const stepLbl = this.freshLabel("cl_step");
@@ -8376,9 +8409,54 @@ class LlvmFnBuilder {
           this.label(bodyLbl);
           this.emitFuel(1, true);
           const ci1 = this.fresh("cli1");
-          const chVal = this.fresh("clv");
           this.emit(`${ci1} = add nsw i32 ${ci}, 1`);
-          this.emit(`${chVal} = call i64 @verin_str_slice3(ptr %m, i64 ${sv}, i32 ${ci}, i32 ${ci1})`);
+          let chVal: string;
+          if (inlineChars) {
+            const idxTy = this.ir.isWasm32 ? "i32" : "i64";
+            const ldLbl = this.freshLabel("cl_ld");
+            const fastLbl = this.freshLabel("cl_fast");
+            const slowLbl = this.freshLabel("cl_slow");
+            const gotLbl = this.freshLabel("cl_got");
+            const isS = this.fresh("cl_isv");
+            const expS = this.fresh("cl_esv");
+            this.emit(`${isS} = load i1, ptr ${isStrSlot}, align 1`);
+            this.emit(`${expS} = call i1 @llvm.expect.i1(i1 ${isS}, i1 true)`);
+            this.emitTerm(`br i1 ${expS}, label %${ldLbl}, label %${slowLbl}`);
+            this.label(ldLbl);
+            const dp = this.fresh("cl_dpv");
+            const bp = this.fresh("cl_bp");
+            const b8 = this.fresh("cl_b8");
+            const isAsc = this.fresh("cl_asc");
+            const expAsc = this.fresh("cl_easc");
+            this.emit(`${dp} = load ptr, ptr ${dpSlot}, align 8`);
+            this.emit(`${bp} = getelementptr inbounds i8, ptr ${dp}, i32 ${ci}`);
+            this.emit(`${b8} = load i8, ptr ${bp}, align 1`);
+            this.emit(`${isAsc} = icmp sge i8 ${b8}, 0`);
+            this.emit(`${expAsc} = call i1 @llvm.expect.i1(i1 ${isAsc}, i1 true)`);
+            this.emitTerm(`br i1 ${expAsc}, label %${fastLbl}, label %${slowLbl}`);
+            this.label(fastLbl);
+            const bIdx = this.fresh("cl_bi");
+            const cp = this.fresh("cl_cp");
+            const pi = this.fresh("cl_pi");
+            const tv = this.fresh("cl_tv");
+            this.emit(`${bIdx} = zext i8 ${b8} to ${idxTy}`);
+            this.emit(`${cp} = getelementptr inbounds [128 x %VerinStr], ptr @VERIN_ASCII_CHARS_RO, i32 0, ${idxTy} ${bIdx}`);
+            this.emit(`${pi} = ptrtoint ptr ${cp} to i64`);
+            this.emit(`${tv} = or i64 ${pi}, -1688849860263936`);
+            this.emit(`store i64 ${tv}, ptr ${chSlot}, align 8`);
+            this.emitTerm(`br label %${gotLbl}`);
+            this.label(slowLbl);
+            const svSlow = this.fresh("cl_sv");
+            this.emit(`${svSlow} = call i64 @verin_str_slice3(ptr %m, i64 ${sv}, i32 ${ci}, i32 ${ci1}) cold`);
+            this.emit(`store i64 ${svSlow}, ptr ${chSlot}, align 8`);
+            this.emitTerm(`br label %${gotLbl}`);
+            this.label(gotLbl);
+            chVal = this.fresh("clv");
+            this.emit(`${chVal} = load i64, ptr ${chSlot}, align 8`);
+          } else {
+            chVal = this.fresh("clv");
+            this.emit(`${chVal} = call i64 @verin_str_slice3(ptr %m, i64 ${sv}, i32 ${ci}, i32 ${ci1})`);
+          }
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc && iterLoc.ty === "val") this.emit(`store i64 ${chVal}, ptr ${iterLoc.ptr}, align 8`);
           this.loopExitLabels.push(exitLbl);

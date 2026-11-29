@@ -79,6 +79,14 @@ fn slice_loop(s: str): list {
   return out
 }
 
+fn chars_loop(s: str): list {
+  out = []
+  for ch in s.chars() {
+    out = [...out, ch.upper()]
+  }
+  return out
+}
+
 fn list_slice(xs: list): list {
   return xs.slice(0, 1)
 }
@@ -90,6 +98,13 @@ view run_all(): record {
     utf8_lt: "é" < "b",
     utf8_ch0: "aéb".slice(0, 1),
     loop_ascii: slice_loop("aZ0!"),
+    chars_up: chars_loop("aZ0!"),
+    idx0: "hello"[0],
+    idx_neg: "hello"[-1],
+    split0: "abc".split(""),
+    chars_arr: "xyz".chars(),
+    first_s: "hello" | first,
+    last_s: "hello" | last,
     lslice: list_slice([10, 20, 30])
   }
 }
@@ -99,6 +114,7 @@ final state ready {}
   assert.match(ir, /icsc_b8/);
   assert.match(ir, /@VERIN_ASCII_CHARS_RO/);
   assert.match(ir, /isbs_cp/);
+  assert.match(ir, /cl_cp/);
 
   const rep = benchmarkVerin(src, { view: "run_all", args: [], iters: 5, warmup: 1 });
   assert.equal(rep.allParityOk, true);
@@ -108,6 +124,13 @@ final state ready {}
     utf8_lt: boolean;
     utf8_ch0: string;
     loop_ascii: string[];
+    chars_up: string[];
+    idx0: string;
+    idx_neg: string;
+    split0: string[];
+    chars_arr: string[];
+    first_s: string;
+    last_s: string;
     lslice: number[];
   };
   assert.equal(res.cmps.length, 9);
@@ -115,5 +138,12 @@ final state ready {}
   assert.equal(res.utf8_lt, false);
   assert.equal(res.utf8_ch0, "a");
   assert.deepEqual(res.loop_ascii, ["a", "Z", "0", "!"]);
+  assert.deepEqual(res.chars_up, ["A", "Z", "0", "!"]);
+  assert.equal(res.idx0, "h");
+  assert.equal(res.idx_neg, "o");
+  assert.deepEqual(res.split0, ["a", "b", "c"]);
+  assert.deepEqual(res.chars_arr, ["x", "y", "z"]);
+  assert.equal(res.first_s, "h");
+  assert.equal(res.last_s, "o");
   assert.deepEqual(res.lslice, [10]);
 });

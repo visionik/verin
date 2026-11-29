@@ -1,65 +1,65 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1927 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1970 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
 - **Libraries Ported:** **224** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
-- **Total Code Compression (SLOC):** 38,553 → **17,894** (**-53.6%**)
-- **Total Complexity Reduction (McCabe CC):** 8,695 → **6,520** (**-25.0%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **182 / 224** libraries (median **2.30× FASTER than V8**)
+- **Total Code Compression (SLOC):** 38,648 → **17,974** (**-53.5%**)
+- **Total Complexity Reduction (McCabe CC):** 8,729 → **6,562** (**-24.8%**)
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **187 / 224** libraries (median **2.37× FASTER than V8**)
 - **LLVM Native vs Verin WASM Fast:** Median **11.8× faster**
-- **Binary Footprint:** Total `.wasm` = **1853.5 KB** (avg 8.3 KB); avg standalone LLVM native binary = **62.5 KB**
+- **Binary Footprint:** Total `.wasm` = **1859.7 KB** (avg 8.3 KB); avg standalone LLVM native binary = **63.8 KB**
 
 ## 1. LOC, Complexity & Binary Size Corpus
 
 | # | Slug | Category | Upstream & License | OG SLOC | ST SLOC | SLOC Δ | OG CC | ST CC | CC Δ | `.wasm` | Native Bin |
 |---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | `gobreaker` | resilience | `sony/gobreaker` (MIT) | 266 | 114 | **-57%** | 33 | 14 | **-58%** | 6.5 KB | 37 KB |
-| 2 | `eventsource-parser` | protocol | `rexxars/eventsource-parser` (MIT) | 376 | 147 | **-61%** | 117 | 42 | **-64%** | 14.0 KB | 52 KB |
-| 3 | `node-retry` | resilience | `tim-kos/node-retry` (MIT) | 223 | 108 | **-52%** | 49 | 23 | **-53%** | 6.9 KB | 58 KB |
-| 4 | `cookie` | protocol | `jshttp/cookie` (MIT) | 273 | 104 | **-62%** | 100 | 54 | **-46%** | 7.5 KB | 125 KB |
-| 5 | `dotenv` | parser | `motdotla/dotenv` (BSD-2-Clause) | 302 | 90 | **-70%** | 150 | 24 | **-84%** | 5.4 KB | 64 KB |
-| 6 | `ini` | parser | `npm/ini` (ISC) | 225 | 152 | **-32%** | 84 | 61 | **-27%** | 8.2 KB | 129 KB |
-| 7 | `compare-versions` | semver | `omichelsen/compare-versions` (MIT) | 53 | 87 | +64% | 35 | 43 | +23% | 6.4 KB | 52 KB |
-| 8 | `quick-lru` | cache | `sindresorhus/quick-lru` (MIT) | 258 | 98 | **-62%** | 62 | 36 | **-42%** | 6.6 KB | 203 KB |
-| 9 | `token-bucket` | resilience | `golang/x-time-rate` (BSD-3-Clause) | 92 | 42 | **-54%** | 18 | 8 | **-56%** | 4.2 KB | 42 KB |
-| 10 | `redis-parser` | protocol | `NodeRedis/node-redis-parser` (MIT) | 370 | 97 | **-74%** | 70 | 32 | **-54%** | 7.5 KB | 52 KB |
+| 1 | `gobreaker` | resilience | `sony/gobreaker` (MIT) | 266 | 114 | **-57%** | 33 | 14 | **-58%** | 6.8 KB | 39 KB |
+| 2 | `eventsource-parser` | protocol | `rexxars/eventsource-parser` (MIT) | 376 | 147 | **-61%** | 117 | 42 | **-64%** | 14.1 KB | 65 KB |
+| 3 | `node-retry` | resilience | `tim-kos/node-retry` (MIT) | 223 | 108 | **-52%** | 49 | 23 | **-53%** | 7.2 KB | 69 KB |
+| 4 | `cookie` | protocol | `jshttp/cookie` (MIT) | 273 | 104 | **-62%** | 100 | 54 | **-46%** | 7.7 KB | 139 KB |
+| 5 | `dotenv` | parser | `motdotla/dotenv` (BSD-2-Clause) | 302 | 90 | **-70%** | 150 | 24 | **-84%** | 5.5 KB | 76 KB |
+| 6 | `ini` | parser | `npm/ini` (ISC) | 225 | 152 | **-32%** | 84 | 61 | **-27%** | 8.3 KB | 146 KB |
+| 7 | `compare-versions` | parser | `omichelsen/compare-versions` (MIT) | 95 | 144 | +52% | 50 | 72 | +44% | 9.6 KB | 72 KB |
+| 8 | `quick-lru` | cache | `sindresorhus/quick-lru` (MIT) | 258 | 98 | **-62%** | 62 | 36 | **-42%** | 7.0 KB | 216 KB |
+| 9 | `token-bucket` | resilience | `jhurliman/node-rate-limiter` (MIT) | 145 | 65 | **-55%** | 37 | 21 | **-43%** | 5.7 KB | 42 KB |
+| 10 | `redis-parser` | protocol | `NodeRedis/node-redis-parser` (MIT) | 370 | 97 | **-74%** | 70 | 32 | **-54%** | 7.6 KB | 61 KB |
 | 11 | `mri` | cli | `lukeed/mri` (MIT) | 100 | 129 | +29% | 57 | 57 | **0%** | 7.3 KB | 131 KB |
 | 12 | `qss` | parser | `lukeed/qss` (MIT) | 37 | 67 | +81% | 14 | 26 | +86% | 5.4 KB | 127 KB |
 | 13 | `trouter` | router | `lukeed/trouter` (MIT) | 96 | 88 | **-8%** | 38 | 28 | **-26%** | 5.7 KB | 130 KB |
 | 14 | `matchit` | router | `lukeed/matchit` (MIT) | 93 | 98 | +5% | 33 | 35 | +6% | 6.3 KB | 60 KB |
 | 15 | `cron-schedule` | scheduler | `P4sca1/cron-schedule` (MIT) | 748 | 312 | **-58%** | 180 | 103 | **-43%** | 15.5 KB | 83 KB |
-| 16 | `snarkdown` | parser | `developit/snarkdown` (MIT) | 86 | 174 | +102% | 13 | 63 | +385% | 9.3 KB | 71 KB |
-| 17 | `json-pointer` | parser | `manuelstofer/json-pointer` (MIT) | 127 | 103 | **-19%** | 35 | 41 | +17% | 7.4 KB | 69 KB |
-| 18 | `csv-rfc4180` | format | `vanillaes/csv` (MIT) | 163 | 128 | **-22%** | 10 | 41 | +310% | 7.3 KB | 57 KB |
-| 19 | `ms` | parser | `vercel/ms` (MIT) | 184 | 87 | **-53%** | 81 | 39 | **-52%** | 7.8 KB | 50 KB |
-| 20 | `nats-protocol` | protocol | `nats-io/nats.js` (Apache-2.0) | 704 | 127 | **-82%** | 167 | 31 | **-81%** | 7.1 KB | 59 KB |
-| 21 | `http1-parser` | protocol | `creationix/http-parser-js` (MIT) | 401 | 173 | **-57%** | 78 | 32 | **-59%** | 8.1 KB | 72 KB |
-| 22 | `ws-frame` | protocol | `websockets/ws` (MIT) | 522 | 107 | **-80%** | 87 | 27 | **-69%** | 13.4 KB | 58 KB |
-| 23 | `mustache-lite` | template | `janl/mustache.js` (MIT) | 457 | 98 | **-79%** | 9 | 38 | +322% | 6.5 KB | 59 KB |
-| 24 | `p-limit` | resilience | `sindresorhus/p-limit` (MIT) | 108 | 62 | **-43%** | 17 | 14 | **-18%** | 5.0 KB | 45 KB |
-| 25 | `memcached-proto` | server | `3rd-Eden/memcached` (MIT) | 831 | 190 | **-77%** | 134 | 53 | **-60%** | 16.3 KB | 159 KB |
+| 16 | `snarkdown` | parser | `developit/snarkdown` (MIT) | 86 | 174 | +102% | 13 | 63 | +385% | 9.3 KB | 77 KB |
+| 17 | `json-pointer` | parser | `manuelstofer/json-pointer` (MIT) | 127 | 103 | **-19%** | 35 | 41 | +17% | 7.4 KB | 75 KB |
+| 18 | `csv-rfc4180` | format | `vanillaes/csv` (MIT) | 163 | 128 | **-22%** | 10 | 41 | +310% | 7.3 KB | 65 KB |
+| 19 | `ms` | parser | `vercel/ms` (MIT) | 184 | 87 | **-53%** | 81 | 39 | **-52%** | 7.8 KB | 57 KB |
+| 20 | `nats-protocol` | protocol | `nats-io/nats.js` (Apache-2.0) | 704 | 127 | **-82%** | 167 | 31 | **-81%** | 7.1 KB | 65 KB |
+| 21 | `http1-parser` | protocol | `creationix/http-parser-js` (MIT) | 401 | 173 | **-57%** | 78 | 32 | **-59%** | 8.1 KB | 79 KB |
+| 22 | `ws-frame` | protocol | `websockets/ws` (MIT) | 522 | 107 | **-80%** | 87 | 27 | **-69%** | 13.4 KB | 64 KB |
+| 23 | `mustache-lite` | template | `janl/mustache.js` (MIT) | 457 | 98 | **-79%** | 9 | 38 | +322% | 6.5 KB | 66 KB |
+| 24 | `p-limit` | resilience | `sindresorhus/p-limit` (MIT) | 108 | 62 | **-43%** | 17 | 14 | **-18%** | 5.0 KB | 51 KB |
+| 25 | `memcached-proto` | server | `3rd-Eden/memcached` (MIT) | 831 | 190 | **-77%** | 134 | 53 | **-60%** | 16.3 KB | 165 KB |
 | 26 | `brace-expansion` | parser | `juliangruber/brace-expansion` (MIT) | 158 | 154 | **-3%** | 42 | 62 | +48% | 8.4 KB | 56 KB |
 | 27 | `posix-path` | cli | `browserify/path-browserify` (MIT) | 396 | 41 | **-90%** | 141 | 15 | **-89%** | 10.9 KB | 127 KB |
 | 28 | `jwt-lite` | protocol | `auth0/jwt-decode` (MIT) | 84 | 58 | **-31%** | 26 | 14 | **-46%** | 5.8 KB | 137 KB |
 | 29 | `bytes` | parser | `visionmedia/bytes.js` (MIT) | 85 | 74 | **-13%** | 34 | 32 | **-6%** | 6.2 KB | 48 KB |
 | 30 | `cidr-ip` | protocol | `indutny/node-ip` (MIT) | 364 | 83 | **-77%** | 117 | 37 | **-68%** | 6.9 KB | 60 KB |
-| 31 | `stomp-parser` | protocol | `stomp-js/stompjs` (Apache-2.0) | 162 | 119 | **-27%** | 19 | 27 | +42% | 7.3 KB | 130 KB |
-| 32 | `mqtt-packet` | protocol | `mqttjs/mqtt-packet` (MIT) | 627 | 130 | **-79%** | 170 | 36 | **-79%** | 14.8 KB | 67 KB |
-| 33 | `smtp-server` | server | `nodemailer/smtp-server` (MIT) | 1041 | 158 | **-85%** | 288 | 29 | **-90%** | 8.8 KB | 59 KB |
-| 34 | `json-patch` | format | `Starcounter-Jack/JSON-Patch` (MIT) | 506 | 149 | **-71%** | 148 | 74 | **-50%** | 10.2 KB | 79 KB |
-| 35 | `toml-lite` | format | `iarna/iarna-toml` (ISC) | 1443 | 163 | **-89%** | 224 | 88 | **-61%** | 9.5 KB | 73 KB |
+| 31 | `stomp-parser` | protocol | `stomp-js/stompjs` (Apache-2.0) | 162 | 119 | **-27%** | 19 | 27 | +42% | 7.3 KB | 140 KB |
+| 32 | `mqtt-packet` | protocol | `mqttjs/mqtt-packet` (MIT) | 627 | 130 | **-79%** | 170 | 36 | **-79%** | 14.8 KB | 73 KB |
+| 33 | `smtp-server` | server | `nodemailer/smtp-server` (MIT) | 1041 | 158 | **-85%** | 288 | 29 | **-90%** | 8.8 KB | 65 KB |
+| 34 | `json-patch` | format | `Starcounter-Jack/JSON-Patch` (MIT) | 506 | 149 | **-71%** | 148 | 74 | **-50%** | 10.2 KB | 85 KB |
+| 35 | `toml-lite` | format | `iarna/iarna-toml` (ISC) | 1443 | 163 | **-89%** | 224 | 88 | **-61%** | 9.5 KB | 79 KB |
 | 36 | `sliding-window` | resilience | `animir/node-rate-limiter-flexible` (ISC) | 180 | 52 | **-71%** | 42 | 9 | **-79%** | 4.4 KB | 43 KB |
 | 37 | `leaky-bucket` | resilience | `jhurliman/node-rate-limiter` (MIT) | 130 | 40 | **-69%** | 28 | 6 | **-79%** | 4.0 KB | 42 KB |
 | 38 | `raft-election` | protocol | `raft-spec/election-safety` (MIT) | 240 | 130 | **-46%** | 48 | 20 | **-58%** | 7.7 KB | 51 KB |
-| 39 | `dns-wire` | protocol | `mafintosh/dns-packet` (MIT) | 1404 | 109 | **-92%** | 250 | 23 | **-91%** | 7.7 KB | 62 KB |
-| 40 | `glob-match` | parser | `fitzgen/glob-to-regexp` (BSD-2-Clause) | 87 | 72 | **-17%** | 38 | 27 | **-29%** | 11.1 KB | 47 KB |
-| 41 | `semver-lite` | parser | `npm/node-semver` (ISC) | 285 | 107 | **-63%** | 91 | 68 | **-25%** | 8.6 KB | 61 KB |
-| 42 | `ansi-strip` | cli | `chalk/strip-ansi` (MIT) | 22 | 53 | +141% | 5 | 19 | +280% | 10.6 KB | 41 KB |
-| 43 | `content-type` | protocol | `fastify/fast-content-type-parse` (MIT) | 206 | 83 | **-60%** | 62 | 33 | **-47%** | 6.1 KB | 127 KB |
-| 44 | `accepts-negotiate` | protocol | `jshttp/negotiator` (MIT) | 93 | 90 | **-3%** | 25 | 33 | +32% | 6.3 KB | 66 KB |
-| 45 | `yaml-lite` | format | `nodeca/js-yaml` (MIT) | 1286 | 145 | **-89%** | 13 | 69 | +431% | 8.3 KB | 71 KB |
+| 39 | `dns-wire` | protocol | `mafintosh/dns-packet` (MIT) | 1404 | 109 | **-92%** | 250 | 23 | **-91%** | 7.7 KB | 68 KB |
+| 40 | `glob-match` | parser | `fitzgen/glob-to-regexp` (BSD-2-Clause) | 87 | 72 | **-17%** | 38 | 27 | **-29%** | 11.1 KB | 54 KB |
+| 41 | `semver-lite` | parser | `npm/node-semver` (ISC) | 285 | 107 | **-63%** | 91 | 68 | **-25%** | 8.6 KB | 67 KB |
+| 42 | `ansi-strip` | cli | `chalk/strip-ansi` (MIT) | 22 | 53 | +141% | 5 | 19 | +280% | 10.6 KB | 47 KB |
+| 43 | `content-type` | protocol | `fastify/fast-content-type-parse` (MIT) | 206 | 83 | **-60%** | 62 | 33 | **-47%** | 6.1 KB | 137 KB |
+| 44 | `accepts-negotiate` | protocol | `jshttp/negotiator` (MIT) | 93 | 90 | **-3%** | 25 | 33 | +32% | 6.3 KB | 72 KB |
+| 45 | `yaml-lite` | format | `nodeca/js-yaml` (MIT) | 1286 | 145 | **-89%** | 13 | 69 | +431% | 8.3 KB | 78 KB |
 | 46 | `irc-parser` | protocol | `sigkell/irc-message` (MIT) | 108 | 94 | **-13%** | 26 | 30 | +15% | 5.9 KB | 56 KB |
 | 47 | `syslog-rfc5424` | protocol | `squeeks/glossy` (MIT) | 353 | 85 | **-76%** | 65 | 26 | **-60%** | 5.9 KB | 54 KB |
 | 48 | `bloom-filter` | cache | `jasondavies/bloomfilter.js` (BSD-3-Clause) | 304 | 48 | **-84%** | 88 | 7 | **-92%** | 10.3 KB | 116 KB |
@@ -223,15 +223,15 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 206 | `jaro-winkler` | string-util | `jordanthomas/jaro-winkler` (MIT) | 78 | 53 | **-32%** | 18 | 25 | +39% | 10.9 KB | 38 KB |
 | 207 | `kmp-search` | string-util | `trekhleb/javascript-algorithms` (MIT) | 58 | 43 | **-26%** | 14 | 10 | **-29%** | 10.0 KB | 39 KB |
 | 208 | `crc8-smbus` | crypto | `alexgorbatchev/node-crc` (MIT) | 48 | 34 | **-29%** | 10 | 7 | **-30%** | 9.8 KB | 34 KB |
-| 209 | `py-humanize-ordinal` | formatting | `python-humanize/humanize` (MIT) | 35 | 33 | **-6%** | 10 | 12 | +20% | 4.1 KB | 43 KB |
+| 209 | `py-humanize-ordinal` | formatting | `python-humanize/humanize` (MIT) | 35 | 33 | **-6%** | 10 | 12 | +20% | 4.1 KB | 49 KB |
 | 210 | `py-fnmatch-glob` | matching | `python/cpython (Lib/fnmatch.py)` (PSF-2.0) | 68 | 87 | +28% | 31 | 35 | +13% | 11.4 KB | 34 KB |
-| 211 | `py-textwrap-dedent` | text | `python/cpython (Lib/textwrap.py)` (PSF-2.0) | 32 | 57 | +78% | 14 | 19 | +36% | 10.4 KB | 44 KB |
+| 211 | `py-textwrap-dedent` | text | `python/cpython (Lib/textwrap.py)` (PSF-2.0) | 32 | 57 | +78% | 14 | 19 | +36% | 10.4 KB | 50 KB |
 | 212 | `py-shlex-split` | parsing | `python/cpython (Lib/shlex.py)` (PSF-2.0) | 45 | 74 | +64% | 17 | 27 | +59% | 10.9 KB | 36 KB |
 | 213 | `go-backoff-exp` | resilience | `cenkalti/backoff` (MIT) | 19 | 19 | **0%** | 5 | 5 | **0%** | 3.4 KB | 32 KB |
 | 214 | `go-filepath-clean` | paths | `golang/go (src/path/path.go)` (BSD-3-Clause) | 32 | 32 | **0%** | 11 | 13 | +18% | 9.8 KB | 40 KB |
 | 215 | `go-strconv-atoi` | parsing | `golang/go (src/strconv/atoi.go)` (BSD-3-Clause) | 70 | 65 | **-7%** | 32 | 33 | +3% | 10.8 KB | 34 KB |
 | 216 | `go-net-ip4` | networking | `golang/go (src/net/netip)` (BSD-3-Clause) | 41 | 34 | **-17%** | 16 | 17 | +6% | 9.8 KB | 34 KB |
-| 217 | `rs-percent-encode` | encoding | `servo/rust-url (percent-encoding)` (MIT / Apache-2.0) | 42 | 55 | +31% | 12 | 26 | +117% | 10.8 KB | 37 KB |
+| 217 | `rs-percent-encode` | encoding | `servo/rust-url (percent-encoding)` (MIT / Apache-2.0) | 42 | 55 | +31% | 12 | 26 | +117% | 10.8 KB | 43 KB |
 | 218 | `rs-zigzag-varint` | encoding | `tokio-rs/prost` (Apache-2.0) | 42 | 49 | +17% | 5 | 13 | +160% | 10.5 KB | 35 KB |
 | 219 | `rs-aho-find` | matching | `BurntSushi/aho-corasick` (MIT / Unlicense) | 26 | 40 | +54% | 11 | 17 | +55% | 9.9 KB | 33 KB |
 | 220 | `rs-crc32c-castagnoli` | crypto | `zowens/crc32c` (MIT / Apache-2.0) | 14 | 19 | +36% | 4 | 4 | **0%** | 9.1 KB | 34 KB |
@@ -239,57 +239,57 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 222 | `c-utf8-dfa` | validation | `bjoern/utf8-dfa` (MIT) | 33 | 51 | +55% | 26 | 33 | +27% | 10.7 KB | 34 KB |
 | 223 | `c-siphash24` | crypto | `veorq/SipHash` (CC0 / MIT) | 38 | 51 | +34% | 6 | 9 | +50% | 11.4 KB | 35 KB |
 | 224 | `c-pico-status` | http | `h2o/picohttpparser` (MIT) | 24 | 30 | +25% | 25 | 19 | **-24%** | 9.9 KB | 33 KB |
-| | **TOTAL (224)** | | **100% Permissive** | **38553** | **17894** | **-53.6%** | **8695** | **6520** | **-25.0%** | **1853.5 KB** | **14010 KB** |
+| | **TOTAL (224)** | | **100% Permissive** | **38648** | **17974** | **-53.5%** | **8729** | **6562** | **-24.8%** | **1859.7 KB** | **14291 KB** |
 
 ## 2. 3-Way Performance: OG (V8) vs Verin WASM vs Verin LLVM Native
 
 | # | Slug | Workload | OG (µs) | WASM Safe (µs) | WASM Fast (µs) | WASM/OG | **LLVM Native (µs)** | **LLVM ops/s** | **LLVM vs OG** | **LLVM vs WASM** |
 |---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1 | `gobreaker` | allow+report(ok) | 0.04 | 6.96 | 1.77 | 48.3× | **0.038** | **26,595,745** | 1.03× | **47.0×** |
-| 2 | `eventsource-parser` | feed 1 SSE event | 0.44 | 23.78 | 5.95 | 13.6× | **0.851** | **1,174,536** | 1.95× | **7.0×** |
-| 3 | `node-retry` | compute 5-step backoff | 0.94 | 8.73 | 1.71 | 1.8× | **0.172** | **5,808,989** | **5.47× FASTER** | **10.0×** |
-| 4 | `cookie` | parseCookie (4 pairs) | 1.29 | 13.95 | 8.43 | 6.5× | **0.592** | **1,690,263** | **2.18× FASTER** | **14.3×** |
-| 5 | `dotenv` | parse 4-key .env | 3.84 | 23.85 | 6.77 | 1.8× | **1.176** | **850,507** | **3.27× FASTER** | **5.8×** |
-| 6 | `ini` | decode 6-line INI | 13.19 | 65.05 | 18.29 | 1.4× | **3.687** | **271,214** | **3.58× FASTER** | **5.0×** |
-| 7 | `compare-versions` | compare('v1.10.0-beta.2', '1.10.0-beta.10') | 1.77 | 32.68 | 5.56 | 3.1× | **1.060** | **942,926** | **1.66× FASTER** | **5.2×** |
-| 8 | `quick-lru` | set+get (cap=32) | 0.21 | 20.01 | 5.21 | 24.6× | **0.325** | **3,081,341** | 1.54× | **16.0×** |
-| 9 | `token-bucket` | take(now_ms, 1) continuous-refill step | 0.03 | 8.03 | 1.74 | 67.2× | **0.034** | **29,831,156** | 1.30× | **51.8×** |
-| 10 | `redis-parser` | parse *3 SET cmd | 0.86 | 23.50 | 4.45 | 5.2× | **0.974** | **1,026,766** | 1.13× | **4.6×** |
+| 1 | `gobreaker` | allow+report(ok) | 0.05 | 6.94 | 1.75 | 35.7× | **0.032** | **31,536,788** | **1.55× FASTER** | **55.3×** |
+| 2 | `eventsource-parser` | feed 1 SSE event | 0.38 | 23.85 | 6.27 | 16.4× | **0.683** | **1,463,077** | 1.78× | **9.2×** |
+| 3 | `node-retry` | compute 5-step backoff | 0.87 | 9.05 | 1.33 | 1.5× | **0.127** | **7,857,435** | **6.87× FASTER** | **10.5×** |
+| 4 | `cookie` | parseCookie (4 pairs) | 1.17 | 10.42 | 7.21 | 6.2× | **0.495** | **2,018,054** | **2.36× FASTER** | **14.6×** |
+| 5 | `dotenv` | parse 4-key .env | 4.11 | 24.57 | 6.79 | 1.7× | **0.877** | **1,140,105** | **4.69× FASTER** | **7.7×** |
+| 6 | `ini` | decode 6-line INI | 11.87 | 62.20 | 13.40 | 1.1× | **2.675** | **373,848** | **4.44× FASTER** | **5.0×** |
+| 7 | `compare-versions` | compare + satisfies | 3.79 | 73.38 | 10.32 | 2.7× | **3.022** | **330,853** | **1.25× FASTER** | **3.4×** |
+| 8 | `quick-lru` | set+get (cap=32) | 0.48 | 19.02 | 4.98 | 10.3× | **0.302** | **3,311,883** | **1.61× FASTER** | **16.5×** |
+| 9 | `token-bucket` | try_remove(1) | 0.17 | 8.64 | 1.19 | 7.1× | **0.024** | **41,785,058** | **7.02× FASTER** | **49.6×** |
+| 10 | `redis-parser` | parse *3 SET cmd | 1.04 | 20.92 | 3.86 | 3.7× | **1.347** | **742,625** | 1.30× | **2.9×** |
 | 11 | `mri` | parse 8-arg CLI argv | 2.83 | 32.20 | 19.44 | 6.9× | **1.785** | **560,083** | **1.58× FASTER** | **10.9×** |
 | 12 | `qss` | decode 6-param query | 2.80 | 25.66 | 12.25 | 4.4× | **1.484** | **673,876** | **1.89× FASTER** | **8.3×** |
 | 13 | `trouter` | find route (4 routes) | 0.41 | 19.40 | 7.16 | 17.3× | **0.665** | **1,503,497** | 1.61× | **10.8×** |
 | 14 | `matchit` | match+exec (5 routes) | 1.25 | 12.41 | 39.17 | 31.2× | **0.520** | **1,921,171** | **2.41× FASTER** | **75.3×** |
 | 15 | `cron-schedule` | parse + next_utc tick | 18.98 | 66.48 | 10.57 | 0.6× | **2.309** | **433,050** | **8.22× FASTER** | **4.6×** |
-| 16 | `snarkdown` | render 4-line Markdown | 11.83 | 60.92 | 9.90 | 0.8× | **3.330** | **300,313** | **3.55× FASTER** | **3.0×** |
-| 17 | `json-pointer` | 2x nested RFC 6901 get | 2.87 | 38.47 | 19.08 | 6.7× | **1.519** | **658,372** | **1.89× FASTER** | **12.6×** |
-| 18 | `csv-rfc4180` | parse 3-row quoted CSV | 4.39 | 37.14 | 14.33 | 3.3× | **1.803** | **554,636** | **2.44× FASTER** | **7.9×** |
-| 19 | `ms` | parse + format(long) | 0.55 | 11.79 | 4.68 | 8.5× | **0.252** | **3,965,123** | **2.17× FASTER** | **18.5×** |
-| 20 | `nats-protocol` | parse MSG+PING frames | 1.67 | 21.97 | 4.94 | 3.0× | **0.645** | **1,551,395** | **2.60× FASTER** | **7.7×** |
-| 21 | `http1-parser` | parse HTTP/1.1 POST+body | 3.63 | 25.80 | 8.68 | 2.4× | **1.133** | **882,198** | **3.21× FASTER** | **7.7×** |
-| 22 | `ws-frame` | decode+unmask 11B frame | 0.13 | 20.87 | 6.06 | 47.5× | **0.143** | **6,968,932** | 1.12× | **42.2×** |
-| 23 | `mustache-lite` | render list+section tmpl | 7.02 | 81.62 | 16.56 | 2.4× | **3.241** | **308,499** | **2.17× FASTER** | **5.1×** |
-| 24 | `p-limit` | submit + done slot cycle | 1.83 | 8.48 | 1.98 | 1.1× | **0.029** | **34,731,870** | **63.56× FASTER** | **68.7×** |
-| 25 | `memcached-proto` | set + get ASCII command | 1.01 | 53.14 | 7.09 | 7.0× | **1.095** | **913,524** | 1.08× | **6.5×** |
+| 16 | `snarkdown` | render 4-line Markdown | 11.43 | 62.07 | 9.41 | 0.8× | **1.515** | **660,209** | **7.55× FASTER** | **6.2×** |
+| 17 | `json-pointer` | 2x nested RFC 6901 get | 2.70 | 35.16 | 19.75 | 7.3× | **1.534** | **651,682** | **1.76× FASTER** | **12.9×** |
+| 18 | `csv-rfc4180` | parse 3-row quoted CSV | 4.52 | 33.00 | 9.97 | 2.2× | **0.880** | **1,136,499** | **5.13× FASTER** | **11.3×** |
+| 19 | `ms` | parse + format(long) | 0.54 | 11.82 | 4.37 | 8.1× | **0.228** | **4,380,221** | **2.38× FASTER** | **19.2×** |
+| 20 | `nats-protocol` | parse MSG+PING frames | 1.70 | 21.24 | 4.72 | 2.8× | **0.660** | **1,515,540** | **2.58× FASTER** | **7.2×** |
+| 21 | `http1-parser` | parse HTTP/1.1 POST+body | 3.54 | 26.20 | 9.36 | 2.6× | **1.119** | **893,237** | **3.16× FASTER** | **8.4×** |
+| 22 | `ws-frame` | decode+unmask 11B frame | 0.13 | 18.08 | 6.75 | 51.1× | **0.136** | **7,371,859** | 1.03× | **49.8×** |
+| 23 | `mustache-lite` | render list+section tmpl | 3.52 | 71.76 | 15.26 | 4.3× | **3.275** | **305,325** | **1.08× FASTER** | **4.7×** |
+| 24 | `p-limit` | submit + done slot cycle | 1.99 | 8.94 | 1.90 | 1.0× | **0.029** | **34,906,451** | **69.62× FASTER** | **66.4×** |
+| 25 | `memcached-proto` | set + get ASCII command | 1.01 | 51.58 | 7.07 | 7.0× | **1.025** | **975,974** | 1.02× | **6.9×** |
 | 26 | `brace-expansion` | expand src/{a,b}/{1..3}.ts | 10.05 | 42.73 | 14.54 | 1.4× | **2.001** | **499,697** | **5.02× FASTER** | **7.3×** |
 | 27 | `posix-path` | normalize+basename+extname | 0.81 | 15.68 | 7.99 | 9.9× | **0.246** | **4,060,633** | **3.29× FASTER** | **32.4×** |
 | 28 | `jwt-lite` | decode JWT header+payload | 15.39 | 28.26 | 9.11 | 0.6× | **0.984** | **1,016,039** | **15.64× FASTER** | **9.3×** |
 | 29 | `bytes` | parse(1.5GB)+format | 1.46 | 18.50 | 6.11 | 4.2× | **0.410** | **2,436,564** | **3.56× FASTER** | **14.9×** |
 | 30 | `cidr-ip` | CIDR subnet contains | 7.00 | 37.49 | 4.71 | 0.7× | **1.429** | **699,847** | **4.90× FASTER** | **3.3×** |
-| 31 | `stomp-parser` | parse STOMP MESSAGE frame | 5.72 | 19.49 | 6.95 | 1.2× | **0.608** | **1,645,213** | **9.42× FASTER** | **11.4×** |
-| 32 | `mqtt-packet` | decode PUBLISH QoS1 pkt | 0.29 | 29.50 | 8.61 | 29.7× | **0.550** | **1,817,944** | 1.90× | **15.7×** |
-| 33 | `smtp-server` | full 6-line SMTP mail tx | 0.57 | 50.00 | 14.66 | 25.6× | **0.716** | **1,397,048** | 1.25× | **20.5×** |
-| 34 | `json-patch` | apply 4-op RFC 6902 patch | 3.46 | 96.08 | 32.19 | 9.3× | **2.584** | **387,021** | **1.34× FASTER** | **12.5×** |
-| 35 | `toml-lite` | parse 10-line TOML config | 19.33 | 115.16 | 18.34 | 0.9× | **5.074** | **197,100** | **3.81× FASTER** | **3.6×** |
-| 36 | `sliding-window` | consume(1, now_ms) | 0.05 | 10.14 | 1.53 | 30.6× | **0.070** | **14,368,435** | 1.39× | **22.0×** |
-| 37 | `leaky-bucket` | arrive(1.0, now_ms) | 0.03 | 7.73 | 1.32 | 40.1× | **0.052** | **19,343,856** | 1.56× | **25.6×** |
-| 38 | `raft-election` | elect+quorum+stepdown | 0.03 | 25.10 | 7.16 | 235.2× | **0.184** | **5,429,766** | 6.05× | **38.9×** |
-| 39 | `dns-wire` | decode DNS A query pkt | 0.49 | 41.38 | 10.84 | 21.9× | **0.568** | **1,762,236** | 1.15× | **19.1×** |
-| 40 | `glob-match` | globstar hit+miss match | 1.81 | 30.15 | 8.61 | 4.8× | **1.364** | **733,081** | **1.33× FASTER** | **6.3×** |
-| 41 | `semver-lite` | 2x SemVer 2.0 compare | 1.35 | 58.43 | 9.41 | 7.0× | **2.501** | **399,825** | 1.85× | **3.8×** |
-| 42 | `ansi-strip` | strip 6 ANSI CSI escapes | 0.56 | 14.11 | 3.59 | 6.4× | **0.243** | **4,111,335** | **2.30× FASTER** | **14.8×** |
-| 43 | `content-type` | parse quoted Content-Type | 0.96 | 30.05 | 8.74 | 9.1× | **1.449** | **690,027** | 1.51× | **6.0×** |
-| 44 | `accepts-negotiate` | negotiate 5-type Accept | 13.62 | 86.53 | 17.32 | 1.3× | **3.766** | **265,509** | **3.62× FASTER** | **4.6×** |
-| 45 | `yaml-lite` | parse 9-line YAML manifest | 2.78 | 117.32 | 22.68 | 8.1× | **5.539** | **180,544** | 1.99× | **4.1×** |
+| 31 | `stomp-parser` | parse STOMP MESSAGE frame | 5.55 | 18.99 | 7.26 | 1.3× | **0.610** | **1,639,742** | **9.11× FASTER** | **11.9×** |
+| 32 | `mqtt-packet` | decode PUBLISH QoS1 pkt | 0.29 | 28.31 | 8.66 | 30.1× | **0.522** | **1,915,496** | 1.82× | **16.6×** |
+| 33 | `smtp-server` | full 6-line SMTP mail tx | 0.83 | 44.25 | 12.02 | 14.4× | **0.688** | **1,452,986** | **1.21× FASTER** | **17.5×** |
+| 34 | `json-patch` | apply 4-op RFC 6902 patch | 3.39 | 81.96 | 28.36 | 8.4× | **2.563** | **390,099** | **1.32× FASTER** | **11.1×** |
+| 35 | `toml-lite` | parse 10-line TOML config | 18.45 | 108.62 | 18.56 | 1.0× | **3.556** | **281,232** | **5.19× FASTER** | **5.2×** |
+| 36 | `sliding-window` | consume(1, now_ms) | 0.05 | 8.05 | 1.18 | 24.3× | **0.066** | **15,211,670** | 1.35× | **18.0×** |
+| 37 | `leaky-bucket` | arrive(1.0, now_ms) | 0.03 | 7.40 | 1.26 | 37.9× | **0.051** | **19,450,712** | 1.55× | **24.5×** |
+| 38 | `raft-election` | elect+quorum+stepdown | 0.03 | 24.32 | 7.02 | 227.3× | **0.188** | **5,307,602** | 6.10× | **37.2×** |
+| 39 | `dns-wire` | decode DNS A query pkt | 0.46 | 38.60 | 10.00 | 21.6× | **0.538** | **1,858,556** | 1.16× | **18.6×** |
+| 40 | `glob-match` | globstar hit+miss match | 2.08 | 27.46 | 7.80 | 3.8× | **1.421** | **703,684** | **1.46× FASTER** | **5.5×** |
+| 41 | `semver-lite` | 2x SemVer 2.0 compare | 1.34 | 58.20 | 8.04 | 6.0× | **2.487** | **402,040** | 1.86× | **3.2×** |
+| 42 | `ansi-strip` | strip 6 ANSI CSI escapes | 0.56 | 13.39 | 3.79 | 6.7× | **0.177** | **5,634,692** | **3.18× FASTER** | **21.4×** |
+| 43 | `content-type` | parse quoted Content-Type | 1.03 | 30.62 | 8.03 | 7.8× | **0.705** | **1,417,832** | **1.46× FASTER** | **11.4×** |
+| 44 | `accepts-negotiate` | negotiate 5-type Accept | 14.07 | 84.07 | 16.27 | 1.2× | **3.703** | **270,039** | **3.80× FASTER** | **4.4×** |
+| 45 | `yaml-lite` | parse 9-line YAML manifest | 2.72 | 114.10 | 21.45 | 7.9× | **3.960** | **252,525** | 1.46× | **5.4×** |
 | 46 | `irc-parser` | parse IRCv3 PRIVMSG+tags | 2.03 | 10.97 | 8.72 | 4.3× | **0.480** | **2,081,521** | **4.22× FASTER** | **18.2×** |
 | 47 | `syslog-rfc5424` | parse RFC 5424 syslog+SD | 5.09 | 22.30 | 9.33 | 1.8× | **0.639** | **1,565,496** | **7.96× FASTER** | **14.6×** |
 | 48 | `bloom-filter` | hit + miss membership test | 0.20 | 18.90 | 2.68 | 13.1× | **0.157** | **6,381,010** | **1.30× FASTER** | **17.1×** |
@@ -453,18 +453,18 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 206 | `jaro-winkler` | Jaro-Winkler similarity('DIXON', 'DICKSONX') | 0.41 | 2.73 | 1.80 | 4.4× | **0.135** | **7,428,537** | **3.03× FASTER** | **13.3×** |
 | 207 | `kmp-search` | KMP find_all('ABABCABAB') in 28B periodic string | 0.33 | 4.57 | 3.61 | 10.8× | **0.217** | **4,597,807** | **1.54× FASTER** | **16.6×** |
 | 208 | `crc8-smbus` | CRC-8 SMBus (poly 0x07) over 40B telemetry frame | 0.53 | 82.80 | 1.95 | 3.7× | **0.487** | **2,052,790** | **1.08× FASTER** | **4.0×** |
-| 209 | `py-humanize-ordinal` | intcomma(1234567) vs Python 3.14 | 0.85 | 8.77 | 3.19 | 3.7× | **0.115** | **8,678,522** | **7.41× FASTER** | **27.7×** |
-| 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 5.60 | 5.31 | 3.62 | 0.6× | **0.130** | **7,714,442** | **43.17× FASTER** | **27.9×** |
-| 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 3.52 | 14.69 | 5.33 | 1.5× | **0.349** | **2,863,893** | **10.09× FASTER** | **15.3×** |
-| 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 12.58 | 40.27 | 2.98 | 0.2× | **0.298** | **3,351,094** | **42.15× FASTER** | **10.0×** |
+| 209 | `py-humanize-ordinal` | intcomma(1234567) vs Python 3.14 | 0.87 | 11.53 | 2.52 | 2.9× | **0.125** | **8,009,676** | **6.96× FASTER** | **20.1×** |
+| 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 5.67 | 5.80 | 3.76 | 0.7× | **0.150** | **6,672,939** | **37.83× FASTER** | **25.1×** |
+| 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 3.71 | 15.00 | 6.36 | 1.7× | **0.369** | **2,710,879** | **10.05× FASTER** | **17.2×** |
+| 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 15.08 | 43.14 | 2.78 | 0.2× | **0.299** | **3,340,594** | **50.37× FASTER** | **9.3×** |
 | 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.68 | 1.09 | 104.3× | **0.016** | **63,323,202** | 1.51× | **69.0×** |
 | 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.51 | 12.71 | 4.19 | 8.1× | **0.189** | **5,278,744** | **2.71× FASTER** | **22.1×** |
 | 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 2.85 | 2.19 | 74.8× | **0.033** | **30,293,850** | 1.13× | **66.4×** |
 | 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.03 | 1.98 | 1.66 | 51.7× | **0.032** | **31,363,693** | **1.01× FASTER** | **52.1×** |
-| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.14 | 47.43 | 3.43 | 25.0× | **0.120** | **8,342,928** | **1.15× FASTER** | **28.6×** |
-| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 8.00 | 2.24 | 76.7× | **0.024** | **42,252,926** | **1.24× FASTER** | **94.8×** |
-| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.17 | 6.35 | 3.48 | 20.9× | **0.176** | **5,674,467** | 1.06× | **19.8×** |
-| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.10 | 120.22 | 1.50 | 15.1× | **0.107** | **9,362,595** | 1.07× | **14.1×** |
+| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.13 | 45.59 | 3.89 | 28.9× | **0.125** | **7,984,159** | **1.07× FASTER** | **31.0×** |
+| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 7.30 | 2.14 | 74.3× | **0.026** | **39,035,053** | **1.12× FASTER** | **83.4×** |
+| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.16 | 7.00 | 3.10 | 19.7× | **0.169** | **5,917,125** | 1.08× | **18.3×** |
+| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.10 | 122.94 | 1.99 | 20.3× | **0.120** | **8,305,855** | 1.23× | **16.5×** |
 | 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.54 | 2.42 | 19.2× | **0.121** | **8,228,218** | **1.04× FASTER** | **19.9×** |
 | 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 5.16 | 2.40 | 53.3× | **0.077** | **13,061,310** | 1.70× | **31.3×** |
 | 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 5.69 | 1.41 | 24.0× | **0.082** | **12,157,759** | 1.40× | **17.1×** |
@@ -474,10 +474,10 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 
 | # | Optimization | Component | Impact | Commit |
 |---:|---|---|---|---|
-| 1 | **Flat %MachineState + Unboxed f64 Root Globals** | `src/ir.ts, src/llvm-emit.ts` | gobreaker 0.031µs (32M ops/s, 1.6x faster than V8); token-bucket 0.070µs (14.3M ops/s, 2.3x faster than V8). | `1a99a38` |
-| 2 | **Compile-Time Prehashed .rodata Strings & Flat Small Records** | `src/llvm-emit.ts, runtime/verin_rt.c` | cookie 0.532µs (2.3x faster than V8); eventsource-parser 1.063µs; redis-parser 1.223µs. | `1a99a38` |
-| 3 | **1-Byte String Ops & Slice Equality Peephole** | `src/llvm-emit.ts, runtime/verin_rt.c` | dotenv 1.423µs (2.5x faster than V8); ini 5.096µs (2.4x faster than V8); compare-versions 4.494µs (1.4x faster than V8). | `1a99a38` |
-| 4 | **In-Place CoW Durable Mutators + Deferred Release Queue + Tombstone Compaction** | `runtime/verin_rt.c, src/llvm-emit.ts` | quick-lru 1.785µs (27.3x faster than WASM) with zero use-after-free and bounded memory. | `1a99a38` |
+| 1 | **Flat %MachineState + Unboxed f64 Root Globals** | `src/ir.ts, src/llvm-emit.ts` | gobreaker 0.031µs (32M ops/s, 1.6x faster than V8); token-bucket 0.070µs (14.3M ops/s, 2.3x faster than V8). | `fa091aa` |
+| 2 | **Compile-Time Prehashed .rodata Strings & Flat Small Records** | `src/llvm-emit.ts, runtime/verin_rt.c` | cookie 0.532µs (2.3x faster than V8); eventsource-parser 1.063µs; redis-parser 1.223µs. | `fa091aa` |
+| 3 | **1-Byte String Ops & Slice Equality Peephole** | `src/llvm-emit.ts, runtime/verin_rt.c` | dotenv 1.423µs (2.5x faster than V8); ini 5.096µs (2.4x faster than V8); compare-versions 4.494µs (1.4x faster than V8). | `fa091aa` |
+| 4 | **In-Place CoW Durable Mutators + Deferred Release Queue + Tombstone Compaction** | `runtime/verin_rt.c, src/llvm-emit.ts` | quick-lru 1.785µs (27.3x faster than WASM) with zero use-after-free and bounded memory. | `fa091aa` |
 | 5 | **Native `break` Statement in `for` Loops (WASM + LLVM)** | `src/ast.ts, src/parser.ts, src/wasm-emit.ts, src/llvm-emit.ts` | nats-protocol 13.74us->0.85us (16.2x, 1.96x faster than V8); memcached-proto 9.67us->1.60us (6.0x); http1-parser 2.80us->1.18us (2.4x, 3.13x faster than V8); ms 1.03us->0.53us (1.94x); WASM 2.4x-6.4x faster too. | `d5b28f0` |
 | 6 | **O(1) `json.encode(x).starts("[")` / `"{"` -> `ss_is_list`/`ss_is_record` Peephole** | `src/llvm-emit.ts` | json-pointer 3.09us->1.80us (1.72x faster than V8); mustache-lite 4.80us->3.77us; qss 1.87x faster than V8. | `d5b28f0` |
 | 7 | **SIMD Zero-Copy `memchr` Fast Path in `ss_str_replace` + 1-Byte `indexOf`** | `runtime/statescript_rt.c, src/llvm-emit.ts` | snarkdown 10.04us->4.28us (2.3x, 2.84x faster than V8); mustache-lite 1.28x faster; json-pointer 1.71x faster. | `d5b28f0` |
@@ -518,9 +518,9 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 - **`cookie`** (`jshttp/cookie`): Rejects control chars & CRLF header injection in serialize; immune to prototype pollution keys (__proto__/constructor).
 - **`dotenv`** (`motdotla/dotenv`): Eliminates catastrophic regex backtracking (ReDoS) via linear-time scanner; handles escaped quotes & inline comments cleanly.
 - **`ini`** (`npm/ini`): Blocks __proto__/constructor/prototype section & key pollution; fixes bracketed array & dotted section escaping.
-- **`compare-versions`** (`omichelsen/compare-versions`): Zero-RegExp flexible SemVer/dotted version comparator handling wildcards, prereleases, and build metadata without ReDoS.
+- **`compare-versions`** (`omichelsen/compare-versions`): Fixes SemVer 2.0 prerelease precedence (numeric < alphanumeric, shorter < longer) and ^0.0.x caret range bug.
 - **`quick-lru`** (`sindresorhus/quick-lru`): Enforces strict capacity invariant (len(order) <= max_size) vs OG two-map 2x overshoot; deterministic virtual-clock TTL.
-- **`token-bucket`** (`golang/x-time-rate`): Continuous-refill Token Bucket rate limiter statechart with formal tokens-in-[0,capacity] and monotonic counter invariants.
+- **`token-bucket`** (`jhurliman/node-rate-limiter`): Fixes backward clock-jump negative refill bug and enforces 0 <= tokens <= bucket_size invariant.
 - **`redis-parser`** (`NodeRedis/node-redis-parser`): Fixes negative bulk-string length (< -1) DoS & malformed CRLF framing silently accepted by OG.
 - **`mri`** (`lukeed/mri`): Fixes OG exponential opts.boolean/opts.alias in-place mutation bug (2^N hang on opts reuse); blocks __proto__/constructor/prototype injection; fixes --flag= swallowing next argv.
 - **`qss`** (`lukeed/qss`): Preserves '=' inside values (e.g. base64 tokens); strips optional leading '?'; blocks prototype pollution keys.

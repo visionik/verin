@@ -747,3 +747,25 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **Overall:** **`182 / 224 (81.3%)` outright wins, geomean `2.32x`, median `2.30x`** (up from Cycle 5 `157/224 = 70.1%`, `1.82x` geomean!).
     - **By language:** Python **`19.21x` (4/4)**, TypeScript **`2.80x` (8/9)**, JavaScript **`2.33x` (165/198 = 83.3%!)**, Go **`1.09x` (2/5)**, Rust **`1.06x` (2/4)**, C **`0.79x` (1/4)**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 43 - Complete Zero-Alloc ASCII Single-Char Sweep (`verin_str_byte1` + Inline `for ch in s.chars()`) + Stale Corpus Refresh -> `187/224 (83.5%)`, `2.39x` Geomean, Go `3/5 (1.20x)`, `py-shlex-split 50.4x`, `p-limit 69.6x`!
+- **Category:** Faster (C11 Runtime + LLVM `for ch in s.chars()` + Corpus Measurement Refresh)
+- **Hypothesis:** After Cycle 42 eliminated allocations in `s.slice(i, i + 1)`, six remaining single-byte string sites in `runtime/verin_rt.c` (`verin_get_index_i32`, `verin_get_index`, `verin_str_chars`, `s.split("")`, `first`, `last`) still allocated 1-byte arena `VerinStr` structs, and `for ch in s.chars()` in `src/llvm-emit.ts` still called `verin_str_slice3` on every iteration. Routing all 6 C sites through a shared inline `verin_str_byte1` helper onto `.rodata` `VERIN_ASCII_CHARS_RO[128]` and inlining `for ch in s.chars()` with a loop-hoisted string pointer (`dp`) eliminates all per-character allocations and calls across the entire language. Refreshing stale corpus batches (`seed-existing-ports`, `run-batch41`, `run-batch43`, `run-batch2..7`) captures the full cumulative gains of Cycles 6-43.
+- **Changes:**
+  - `runtime/verin_rt.c`, `runtime/verin_rt.wasm`: added `verin_str_byte1` helper and converted all 6 remaining 1-byte arena string allocations (`verin_get_index_i32`, `verin_get_index`, `verin_str_chars`, `s.split("")`, `first`, `last`) to zero-alloc `.rodata` `VERIN_ASCII_CHARS_RO` lookups; rebuilt `runtime/verin_rt.wasm` (`230K`).
+  - `src/llvm-emit.ts`: upgraded `for ch in s.chars()` to hoist the string data pointer outside the loop and emit zero-call, zero-bounds-check `.rodata` `@VERIN_ASCII_CHARS_RO` lookup per ASCII byte (cold fallback to `verin_str_slice3` for non-ASCII/non-string).
+  - `test/llvm-nonneg.test.ts`: added `cl_cp` IR assertion and 3-engine bit-for-bit parity checks for `for ch in s.chars()`, `s[0]`, `s[-1]`, `s.split("")`, `s.chars()`, `s | first`, and `s | last`.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`, `README.md`: refreshed 8 stale batches (43 libraries) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Major newly-flipped wins & speedups:
+    - `gobreaker` (Go): `0.97x -> 1.55x` (`0.032us`, **flipped Go to 3 / 5 wins, `1.20x` geomean!**)
+    - `token-bucket`: `0.77x -> 7.02x` (`0.024us`)
+    - `quick-lru`: `0.65x -> 1.61x` (`0.302us`)
+    - `content-type`: `0.66x -> 1.46x` (`1.449us -> 0.705us`, **`2.06x` faster!**)
+    - `smtp-server`: `0.80x -> 1.21x` (`0.688us`)
+    - `snarkdown`: `3.55x -> 7.55x` (`1.515us`), `csv-rfc4180`: `2.44x -> 5.13x` (`0.880us`), `toml-lite`: `3.81x -> 5.19x`, `yaml-lite`: `0.50x -> 0.69x` (`5.539us -> 3.960us`), `py-shlex-split`: **`50.4x vs Python` (`0.299us`)**, `p-limit`: **`69.62x vs V8` (`0.029us`, new corpus max!)**.
+  - **Final overnight 224-library corpus record (`corpus/benchmarks.sqlite`):**
+    - **Overall:** **`187 / 224 (83.5%)` outright wins, geomean `2.39x`, median `2.37x`, max `69.62x`** (up **+30 libraries** from Cycle 5's `157/224 = 70.1%, 1.82x` geomean!).
+    - **By language:** Python **`19.11x` (4/4)**, TypeScript **`2.89x` (10/11)**, JavaScript **`2.41x` (167/196 = 85.2%)**, Go **`1.20x` (3/5)**, Rust **`0.98x` (2/4)**, C **`0.79x` (1/4)**.
+- **Verdict:** **PROMOTED.**
