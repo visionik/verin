@@ -2669,7 +2669,8 @@ function createRuntime(
       }
       if (fn === "glob") {
         const base = cwdStack[cwdStack.length - 1];
-        return fsGlob(base, String(args[0] ?? "**/*"));
+        const pat = String(args[0] ?? "**/*").replace(/^(?:\.\/)+/, "");
+        return fsGlob(base, pat || "**/*");
       }
       if (fn === "exists") {
         return fsStatInfo(resolveConfinedPath(String(args[0]))).exists;

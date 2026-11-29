@@ -1,0 +1,485 @@
+#!/usr/bin/env node
+/**
+ * `@deft/accretive` Compiler Optimization Benchmark Harness on the 16 Polyglot Libraries
+ * (4 Python, 4 Go, 4 Rust, 4 C).
+ *
+ * Usage:
+ *   node corpus/accretive-bench.ts --save /tmp/opt-baseline.json
+ *   VERIN_OPT_BETS=+math_bitwise_i32_fusion node corpus/accretive-bench.ts --compare /tmp/opt-baseline.json --bet math_bitwise_i32_fusion
+ */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpus, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { performance } from "node:perf_hooks";
+import { buildNativeBinary, compile, createLiveMachine, emitLlvm } from "../src/index.ts";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ST_DIR = join(HERE, "ports");
+
+async function loadAccretive(): Promise<any> {
+  const candidate =
+    process.env.ACCRETIVE_PATH ||
+    resolve(HERE, "..", "..", "deftco", "accretive", "src", "index.ts");
+  if (!existsSync(candidate)) throw new Error(`@deft/accretive not found at ${candidate}`);
+  return import(pathToFileURL(candidate).href);
+}
+
+export async function createCompilerBetConfig() {
+  const acc = await loadAccretive();
+  const economics = acc.defineEconomics({
+    version: "1.0",
+    guardrailMode: "non-inferiority",
+    guardrails: {
+      parityPct: {
+        direction: "higher",
+        maxRegression: 0,
+        unit: "%",
+        description: "Exact functional parity across all 16 polyglot test suites",
+      },
+    },
+    objectives: {
+      llvmUs: {
+        direction: "lower",
+        primary: true,
+        unit: "µs",
+        description: "LLVM Full-LTO native runtime per call across 16 polyglot libraries",
+      },
+      wasmFastUs: {
+        direction: "lower",
+        unit: "µs",
+        description: "Sandboxed i64 WASM runtime per call",
+      },
+      irLines: {
+        direction: "lower",
+        unit: "lines",
+        description: "Generated LLVM IR instruction/line footprint",
+      },
+    },
+    minSamples: 12,
+    alpha: 0.05,
+  });
+
+  const bets = acc.defineBets({
+    math_bitwise_i32_fusion: {
+      status: "bet",
+      default: false,
+      hypothesis:
+        "Routing math.bxor/band/bor/bshl/bshr/imul/uadd/rotl through tryEmitBitwiseCallI32 eliminates redundant uitofp/fptosi double round-trips inside bitwise expressions.",
+      metric: "llvmUs, irLines",
+    },
+    auto_infer_u32_locals: {
+      status: "bet",
+      default: false,
+      hypothesis:
+        "Automatically promoting pure bitwise locals (crc, v0..v3, m, b) to native i32 SSA allocas eliminates double<->i32 conversions across loop iterations.",
+      metric: "llvmUs, irLines",
+    },
+    chained_str_append: {
+      status: "bet",
+      default: false,
+      hypothesis:
+        "Flattening chained `out = out + a + b + ...` into sequential verin_str_append_local calls and lowering 1-byte `s.slice(i, i+1)` appends into verin_str_append_byte removes O(N) intermediate VerinStr allocations.",
+      metric: "llvmUs, irLines",
+    },
+  });
+
+  return { acc, economics, bets };
+}
+
+const BENCH_HEADER = `#include "machine.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+static inline double now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+`;
+
+interface PolySpec {
+  slug: string;
+  lang: "Python" | "Go" | "Rust" | "C";
+  view: string;
+  args: any[];
+  expect: any;
+  wasmIters: number;
+  driverBody: string;
+}
+
+const SPECS: PolySpec[] = [
+  {
+    slug: "py-humanize-ordinal",
+    lang: "Python",
+    view: "format_comma",
+    args: [1234567],
+    expect: "1,234,567",
+    wasmIters: 4000,
+    driverBody: `
+  VerinVal arg = verin_box_f64(1234567.0);
+  assert(verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_FORMAT_COMMA, &arg, 1)) == 9);
+  for (int i = 0; i < 3000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_FORMAT_COMMA, &arg, 1); }
+  const int N = 300000; double t0 = now_ns(); size_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_FORMAT_COMMA, &arg, 1)); }
+  double dt = now_ns() - t0; assert(sink == (size_t)N * 9); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "py-fnmatch-glob",
+    lang: "Python",
+    view: "matches",
+    args: ["report_2026_05.csv", "report_[0-9][0-9][0-9][0-9]_*.csv"],
+    expect: true,
+    wasmIters: 4000,
+    driverBody: `
+  VerinVal args[2] = { verin_promote(h, verin_str_lit(h, "report_2026_05.csv", 18)), verin_promote(h, verin_str_lit(h, "report_[0-9][0-9][0-9][0-9]_*.csv", 33)) };
+  assert(verin_is_truthy(verin_machine_eval_view(m, VERIN_VIEW_MATCHES, args, 2)));
+  for (int i = 0; i < 3000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_MATCHES, args, 2); }
+  const int N = 300000; double t0 = now_ns(); int sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_is_truthy(verin_machine_eval_view(m, VERIN_VIEW_MATCHES, args, 2)); }
+  double dt = now_ns() - t0; assert(sink == N); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "py-textwrap-dedent",
+    lang: "Python",
+    view: "run_dedent",
+    args: ["    def greet(name):\n        if name:\n            return f'hi {name}'\n    \n        return 'hi'\n"],
+    expect: "def greet(name):\n    if name:\n        return f'hi {name}'\n\n    return 'hi'\n",
+    wasmIters: 3000,
+    driverBody: `
+  const char *s = "    def greet(name):\\n        if name:\\n            return f'hi {name}'\\n    \\n        return 'hi'\\n";
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, (uint32_t)strlen(s)));
+  assert(verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_RUN_DEDENT, &inp, 1)) == 75);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_RUN_DEDENT, &inp, 1); }
+  const int N = 150000; double t0 = now_ns(); size_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_RUN_DEDENT, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == (size_t)N * 75); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "py-shlex-split",
+    lang: "Python",
+    view: "split_joined",
+    args: [`git commit -m "fix: handle \\"quoted\\" args" --author='Viz <v@pobox.com>' foo\\ bar`],
+    expect: `git\x1fcommit\x1f-m\x1ffix: handle "quoted" args\x1f--author=Viz <v@pobox.com>\x1ffoo bar`,
+    wasmIters: 3000,
+    driverBody: `
+  const char *s = ${JSON.stringify(`git commit -m "fix: handle \\"quoted\\" args" --author='Viz <v@pobox.com>' foo\\ bar`)};
+  const size_t expLen = ${`git\x1fcommit\x1f-m\x1ffix: handle "quoted" args\x1f--author=Viz <v@pobox.com>\x1ffoo bar`.length};
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, (uint32_t)strlen(s)));
+  assert(verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_SPLIT_JOINED, &inp, 1)) == expLen);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_SPLIT_JOINED, &inp, 1); }
+  const int N = 150000; double t0 = now_ns(); size_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_SPLIT_JOINED, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == (size_t)N * expLen); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "go-backoff-exp",
+    lang: "Go",
+    view: "next_ms",
+    args: [500.0, 60000.0, 1.5, 8],
+    expect: 12814,
+    wasmIters: 5000,
+    driverBody: `
+  VerinVal args[4] = { verin_box_f64(500.0), verin_box_f64(60000.0), verin_box_f64(1.5), verin_box_f64(8.0) };
+  assert((int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_NEXT_MS, args, 4)) == 12814);
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_NEXT_MS, args, 4); }
+  const int N = 1000000; double t0 = now_ns(); int64_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += (int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_NEXT_MS, args, 4)); }
+  double dt = now_ns() - t0; assert(sink == (int64_t)N * 12814); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "go-filepath-clean",
+    lang: "Go",
+    view: "clean",
+    args: ["/a/b/../c/./d//e/.."],
+    expect: "/a/c/d",
+    wasmIters: 4000,
+    driverBody: `
+  VerinVal inp = verin_promote(h, verin_str_lit(h, "/a/b/../c/./d//e/..", 19));
+  assert(verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_CLEAN, &inp, 1)) == 6);
+  for (int i = 0; i < 2000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_CLEAN, &inp, 1); }
+  const int N = 200000; double t0 = now_ns(); size_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_CLEAN, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == (size_t)N * 6); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "go-strconv-atoi",
+    lang: "Go",
+    view: "parse_int",
+    args: ["0xdead_beef", 0],
+    expect: 0xdeadbeef,
+    wasmIters: 5000,
+    driverBody: `
+  VerinVal args[2] = { verin_promote(h, verin_str_lit(h, "0xdead_beef", 11)), verin_box_f64(0.0) };
+  assert((int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_PARSE_INT, args, 2)) == 3735928559LL);
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_PARSE_INT, args, 2); }
+  const int N = 1000000; double t0 = now_ns(); int64_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink ^= (int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_PARSE_INT, args, 2)); }
+  double dt = now_ns() - t0; assert(sink == 0); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "go-net-ip4",
+    lang: "Go",
+    view: "parse4",
+    args: ["192.168.1.42"],
+    expect: 3232235818,
+    wasmIters: 5000,
+    driverBody: `
+  VerinVal inp = verin_promote(h, verin_str_lit(h, "192.168.1.42", 12));
+  assert((int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_PARSE4, &inp, 1)) == 3232235818LL);
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_PARSE4, &inp, 1); }
+  const int N = 1000000; double t0 = now_ns(); int64_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink ^= (int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_PARSE4, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == 0); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "rs-percent-encode",
+    lang: "Rust",
+    view: "encode",
+    args: ["hello world/foo?a=1&b=2+3%20~test_1.0"],
+    expect: "hello%20world%2Ffoo%3Fa%3D1%26b%3D2%2B3%2520~test_1.0",
+    wasmIters: 4000,
+    driverBody: `
+  const char *s = "hello world/foo?a=1&b=2+3%20~test_1.0";
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, 37));
+  assert(verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_ENCODE, &inp, 1)) == 53);
+  for (int i = 0; i < 3000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_ENCODE, &inp, 1); }
+  const int N = 300000; double t0 = now_ns(); size_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_ENCODE, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == (size_t)N * 53); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "rs-zigzag-varint",
+    lang: "Rust",
+    view: "enc_hex",
+    args: [-100000],
+    expect: "bf9a0c",
+    wasmIters: 5000,
+    driverBody: `
+  VerinVal arg = verin_box_f64(-100000.0);
+  assert(verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_ENC_HEX, &arg, 1)) == 6);
+  for (int i = 0; i < 3000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_ENC_HEX, &arg, 1); }
+  const int N = 400000; double t0 = now_ns(); size_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_val_len(verin_machine_eval_view(m, VERIN_VIEW_ENC_HEX, &arg, 1)); }
+  double dt = now_ns() - t0; assert(sink == (size_t)N * 6); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "rs-aho-find",
+    lang: "Rust",
+    view: "count",
+    args: ["INFO boot ok; WARN retry; ERROR db conn TIMEOUT; INFO ok; FATAL kernel PANIC; auth DENIED; INFO done"],
+    expect: 5,
+    wasmIters: 4000,
+    driverBody: `
+  const char *s = "INFO boot ok; WARN retry; ERROR db conn TIMEOUT; INFO ok; FATAL kernel PANIC; auth DENIED; INFO done";
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, (uint32_t)strlen(s)));
+  assert((int)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_COUNT, &inp, 1)) == 5);
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_COUNT, &inp, 1); }
+  const int N = 500000; double t0 = now_ns(); int64_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += (int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_COUNT, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == (int64_t)N * 5); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "rs-crc32c-castagnoli",
+    lang: "Rust",
+    view: "checksum",
+    args: ["The quick brown fox jumps over the lazy dog"],
+    expect: 0x22620404,
+    wasmIters: 4000,
+    driverBody: `
+  const char *s = "The quick brown fox jumps over the lazy dog";
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, 43));
+  assert((uint32_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_CHECKSUM, &inp, 1)) == 0x22620404u);
+  for (int i = 0; i < 3000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_CHECKSUM, &inp, 1); }
+  const int N = 400000; double t0 = now_ns(); uint32_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink ^= (uint32_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_CHECKSUM, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == 0u); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "c-jsmn-tokens",
+    lang: "C",
+    view: "count_tokens",
+    args: [`{"id":42,"ok":true,"tags":["wasm","llvm","z3"],"meta":{"ver":"0.4.1","esc":"a\\"b"}}`],
+    expect: 16,
+    wasmIters: 4000,
+    driverBody: `
+  const char *s = "{\\"id\\":42,\\"ok\\":true,\\"tags\\":[\\"wasm\\",\\"llvm\\",\\"z3\\"],\\"meta\\":{\\"ver\\":\\"0.4.1\\",\\"esc\\":\\"a\\\\\\"b\\"}}";
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, (uint32_t)strlen(s)));
+  assert((int)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_COUNT_TOKENS, &inp, 1)) == 16);
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_COUNT_TOKENS, &inp, 1); }
+  const int N = 500000; double t0 = now_ns(); int64_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += (int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_COUNT_TOKENS, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == (int64_t)N * 16); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "c-utf8-dfa",
+    lang: "C",
+    view: "validate_hex",
+    args: ["48656c6c6f20c3a920e282ac20f09f9a8020566572696e"],
+    expect: true,
+    wasmIters: 4000,
+    driverBody: `
+  const char *s = "48656c6c6f20c3a920e282ac20f09f9a8020566572696e";
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, 46));
+  assert(verin_is_truthy(verin_machine_eval_view(m, VERIN_VIEW_VALIDATE_HEX, &inp, 1)));
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_VALIDATE_HEX, &inp, 1); }
+  const int N = 500000; double t0 = now_ns(); int sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += verin_is_truthy(verin_machine_eval_view(m, VERIN_VIEW_VALIDATE_HEX, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == N); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "c-siphash24",
+    lang: "C",
+    view: "hash32",
+    args: ["The quick brown fox jumps over the lazy dog", 0x03020100, 0x07060504],
+    expect: 952079018,
+    wasmIters: 4000,
+    driverBody: `
+  const char *s = "The quick brown fox jumps over the lazy dog";
+  VerinVal args[3] = { verin_promote(h, verin_str_lit(h, s, 43)), verin_box_f64((double)0x03020100u), verin_box_f64((double)0x07060504u) };
+  assert((uint32_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_HASH32, args, 3)) == 952079018u);
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_HASH32, args, 3); }
+  const int N = 500000; double t0 = now_ns(); uint32_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink ^= (uint32_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_HASH32, args, 3)); }
+  double dt = now_ns() - t0; assert(sink == 0u); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+  {
+    slug: "c-pico-status",
+    lang: "C",
+    view: "status_code",
+    args: ["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"],
+    expect: 200,
+    wasmIters: 5000,
+    driverBody: `
+  const char *s = "HTTP/1.1 200 OK\\r\\nContent-Type: text/html\\r\\n\\r\\n";
+  VerinVal inp = verin_promote(h, verin_str_lit(h, s, (uint32_t)strlen(s)));
+  assert((int)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_STATUS_CODE, &inp, 1)) == 200);
+  for (int i = 0; i < 5000; i++) { verin_rt_reset_step(h); verin_machine_eval_view(m, VERIN_VIEW_STATUS_CODE, &inp, 1); }
+  const int N = 1000000; double t0 = now_ns(); int64_t sink = 0;
+  for (int i = 0; i < N; i++) { verin_rt_reset_step(h); sink += (int64_t)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_STATUS_CODE, &inp, 1)); }
+  double dt = now_ns() - t0; assert(sink == (int64_t)N * 200); printf("%.6f\\n", (dt / 1000.0) / N);`,
+  },
+];
+
+interface Obs {
+  slug: string;
+  lang: string;
+  parityPct: number;
+  llvmUs: number;
+  wasmFastUs: number;
+  irLines: number;
+}
+
+function measureAll(): Obs[] {
+  const tmp = mkdtempSync(join(tmpdir(), "verin-opt-bench-"));
+  try {
+    const out: Obs[] = [];
+    for (const sp of SPECS) {
+      const src = readFileSync(join(ST_DIR, `${sp.slug}.verin`), "utf8");
+      const { checked, wasm } = compile(src, { baseDir: ST_DIR, mode: "fast" });
+      const live = createLiveMachine(wasm, {}, { mode: "fast", recordJournal: false, fuelLimit: 50_000_000 });
+      const got = live.view(sp.view, ...sp.args);
+      assert.equal(got, sp.expect, `WASM parity failed on ${sp.slug}`);
+      for (let i = 0; i < 300; i++) live.view(sp.view, ...sp.args);
+      const t0 = performance.now();
+      for (let i = 0; i < sp.wasmIters; i++) live.view(sp.view, ...sp.args);
+      const wasmFastUs = ((performance.now() - t0) * 1000) / sp.wasmIters;
+
+      const driverC = `${BENCH_HEADER}
+int main(void) {
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  ${sp.driverBody}
+  verin_machine_free(m);
+  return 0;
+}`;
+      const exe = join(tmp, `${sp.slug}_bench`);
+      buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driverC });
+      // Take median of 3 runs to eliminate thermal/scheduler jitter
+      const runs = [0, 1, 2].map(() => Number(execFileSync(exe, { encoding: "utf8" }).trim())).sort((a, b) => a - b);
+      const llvmUs = runs[1];
+      const irLines = emitLlvm(checked, { mode: "fast" }).split("\n").length;
+      out.push({ slug: sp.slug, lang: sp.lang, parityPct: 100, llvmUs, wasmFastUs, irLines });
+      console.log(`  ${sp.slug.padEnd(22)} LLVM=${llvmUs.toFixed(4)}µs  WASM=${wasmFastUs.toFixed(2)}µs  IR=${irLines} lines`);
+    }
+    return out;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  let savePath = "";
+  let comparePath = "";
+  let treatPath = "";
+  let betName = "baseline";
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--save") savePath = argv[++i];
+    else if (argv[i] === "--compare") comparePath = argv[++i];
+    else if (argv[i] === "--treat") treatPath = argv[++i];
+    else if (argv[i] === "--bet") betName = argv[++i];
+  }
+
+  let obs: Obs[];
+  if (treatPath) {
+    obs = (JSON.parse(readFileSync(treatPath, "utf8")) as { obs: Obs[] }).obs;
+  } else {
+    console.log(`Measuring 16 polyglot libraries (bet=${betName}, VERIN_OPT_BETS=${process.env.VERIN_OPT_BETS || "default"}, cores=${cpus().length})...`);
+    obs = measureAll();
+    if (savePath) {
+      writeFileSync(savePath, JSON.stringify({ betName, obs }, null, 2), "utf8");
+      console.log(`Saved ${obs.length} observations -> ${savePath}`);
+    }
+  }
+
+  if (comparePath) {
+    const base = (JSON.parse(readFileSync(comparePath, "utf8")) as { obs: Obs[] }).obs;
+    const { acc, economics } = await createCompilerBetConfig();
+    const metrics = ["parityPct", "llvmUs", "wasmFastUs", "irLines"] as const;
+    const baseCol = acc.createCollector();
+    const treatCol = acc.createCollector();
+    const paired: Record<string, any> = {};
+    const rawP: Record<string, number> = {};
+    for (const m of metrics) {
+      const pairs = base.map((b, idx) => ({ baseline: b[m], treatment: obs[idx][m] }));
+      for (const p of pairs) {
+        baseCol.meter(m, p.baseline);
+        treatCol.meter(m, p.treatment);
+      }
+      paired[m] = acc.pairedTTest(pairs);
+      rawP[m] = paired[m].pValue;
+    }
+    const holm = acc.adjustPValues(rawP, "holm", 0.05);
+    const verdict = acc.evaluateStatistics(economics, baseCol.toStatSnapshot(), treatCol.toStatSnapshot());
+
+    console.log(`\n=== @deft/accretive Compiler Bet Verdict: ${betName} (n=${obs.length}) ===`);
+    console.log(`Verdict: ${verdict.outcome.toUpperCase()} — ${verdict.summary}`);
+    for (const m of metrics) {
+      const t = paired[m];
+      const h = holm[m];
+      console.log(
+        `  ${m.padEnd(12)} ${t.baselineMean.toFixed(4)} -> ${t.treatmentMean.toFixed(4)} (${t.pctDelta >= 0 ? "+" : ""}${t.pctDelta.toFixed(1)}%)  paired_p=${t.pValue.toFixed(4)}  holm_p=${h.adjustedP.toFixed(4)}`,
+      );
+    }
+    console.log("\nPer-Library LLVM Native Deltas:");
+    for (let i = 0; i < obs.length; i++) {
+      const b = base[i].llvmUs;
+      const t = obs[i].llvmUs;
+      const spd = b / t;
+      const pct = ((t - b) / b) * 100;
+      console.log(
+        `  ${obs[i].slug.padEnd(22)} ${b.toFixed(4)}µs -> ${t.toFixed(4)}µs  (${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%, ${spd.toFixed(2)}x)`,
+      );
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

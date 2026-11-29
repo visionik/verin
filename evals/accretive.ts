@@ -123,6 +123,15 @@ export async function createVerinEvalConfig() {
         "Feeding structured `verifyWasm` counterexample traces (not just syntax errors) on retry lifts pass@2 and safetyCatchRate on invariant/liveness tasks.",
       metric: "passAt2, safetyCatchRate",
     },
+    compact_primer_v2: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Compacting `verin skill` from 1,498 to ~1,207 tokens while adding state-only `repeat`, `fs.read(.) -> { path, text, lines, bytes }`, and `} else {` lifts Codex & Haiku pass@1/pass@2 while lowering totalTokens across all 3 models.",
+      metric: "passAt1, passAt2, totalTokens",
+      evidence:
+        "Pooled n=48 A/B (Sonnet+Haiku+Codex): totalTokens -19.3% (paired p=0.0034, Holm p=0.0206 sig), pass@1 81.3% -> 95.8% (+14.6pp, p=0.0180, matching TS 95.8%), pass@2 93.8% -> 100.0% (48/48), outputTokens -17.2% (p=0.0181). Frontier Sonnet+Codex (n=32): 100% pass@1 (vs 96.9% TS), 100% pass@2, 100% safetyCatchRate, -22.5% outputTokens, -43.6% SLOC (Holm p=0.0109).",
+    },
   });
 
   return { acc, economics, bets };

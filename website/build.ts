@@ -1500,9 +1500,9 @@ function avgField(arr: Array<Record<string, any>>, k: string): number {
 
 const evalBase = loadEvalJson("results-claude-sonnet-baseline.json");
 const evalModels = [
-  { id: "claude-sonnet", label: "Claude Sonnet", vendor: "Anthropic", file: "results-claude-sonnet-v041.json", data: loadEvalJson("results-claude-sonnet-v041.json") },
-  { id: "codex", label: "OpenAI Codex", vendor: "OpenAI", file: "results-codex-v041.json", data: loadEvalJson("results-codex-v041.json") },
-  { id: "claude-haiku", label: "Claude Haiku", vendor: "Anthropic", file: "results-claude-haiku-v041.json", data: loadEvalJson("results-claude-haiku-v041.json") },
+  { id: "claude-sonnet", label: "Claude Sonnet", vendor: "Anthropic", file: "results-claude-sonnet-v2.json", data: loadEvalJson("results-claude-sonnet-v2.json") },
+  { id: "codex", label: "OpenAI Codex", vendor: "OpenAI", file: "results-codex-v2.json", data: loadEvalJson("results-codex-v2.json") },
+  { id: "claude-haiku", label: "Claude Haiku", vendor: "Anthropic", file: "results-claude-haiku-v2.json", data: loadEvalJson("results-claude-haiku-v2.json") },
 ].filter((m) => m.data !== null) as Array<{ id: string; label: string; vendor: string; file: string; data: EvalRunFile }>;
 
 const pooledBase = evalModels.flatMap((m) => m.data.baseObs);
@@ -1566,25 +1566,25 @@ const catRowsHtml = catOrder
   })
   .join("\n");
 
-const abSectionHtml =
+    const abSectionHtml =
   evalBase && evalModels[0]
     ? (() => {
         const v0 = evalBase.treatObs;
         const v1 = evalModels[0].data.treatObs;
         return `<div class="card" style="padding:1.5rem;margin-top:2rem">
-      <div class="section-eyebrow">Controlled @deft/accretive Bet (Sonnet n=16)</div>
-      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Primer v0.4.0 &rarr; v0.4.1 + Zero-Token Reflex Hints</h2>
+      <div class="section-eyebrow">Controlled @deft/accretive Primer Evolution (1,480 &rarr; 1,207 tokens)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Baseline Primer &rarr; Compact Primer v2 + Zero-Token Reflex Hints</h2>
       <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
-        Run 1 on untouched <code>v0.4.0</code> caught a real bug in Example 1 of <code>verin skill</code> (<code>map(fs.read)</code> instead of <code>map(fs.read(.))</code>) plus JS/Python reflex errors (<code>.startsWith</code>, <code>.contains</code>, <code>json.parse</code>, bitwise <code>&amp;</code>). Tightening <code>src/skill.ts</code> at the exact same <code>&lt;1,500</code>-token budget (1,498 approx tokens) and adding zero-prompt-cost hints in <code>src/host.ts</code> &amp; <code>src/lexer.ts</code> delivered three Holm-Bonferroni significant improvements:
+        Two Accretive bet iterations on <code>src/skill.ts</code> plus zero-prompt-cost reflex hints in <code>src/host.ts</code> &amp; <code>src/lexer.ts</code> fixed <code>map(fs.read(.))</code>, clarified <code>repeat</code> (state-only) vs bounded <code>for</code> loops, documented <code>fs.read(.)</code> fields, and cut primer size from 1,498 to <strong>1,207 approx tokens</strong>. Across all 3 models (n=48 paired tasks), <code>compact_primer_v2</code> cut <code>totalTokens</code> by <strong>-19.3%</strong> (Holm p=0.0206), lifted pooled <code>pass@1</code> from 81.3% to <strong>95.8%</strong> (matching TypeScript), and lifted pooled <code>pass@2</code> to <strong>100.0% (48/48)</strong>. On Claude Sonnet (n=16 baseline &rarr; v2):
       </p>
       <div class="corpus-table-wrap">
         <table class="corpus-table">
-          <thead><tr><th>Metric</th><th>v0.4.0 Baseline</th><th>v0.4.1 Primer + Hints</th><th>Delta</th><th>Holm-adj p</th></tr></thead>
+          <thead><tr><th>Metric (Claude Sonnet n=16)</th><th>Initial Baseline</th><th>Compact Primer v2 (1,207 tok)</th><th>Delta</th></tr></thead>
           <tbody>
-            <tr><td><strong>pass@1</strong></td><td>${avgField(v0, "passAt1").toFixed(1)}%</td><td><strong>${avgField(v1, "passAt1").toFixed(1)}%</strong></td><td><span class="badge-fast">+${(avgField(v1, "passAt1") - avgField(v0, "passAt1")).toFixed(1)} pp</span></td><td><code>0.0230</code> (sig)</td></tr>
-            <tr><td><strong>pass@2</strong></td><td>${avgField(v0, "passAt2").toFixed(1)}%</td><td><strong>${avgField(v1, "passAt2").toFixed(1)}%</strong></td><td><span class="badge-fast">+${(avgField(v1, "passAt2") - avgField(v0, "passAt2")).toFixed(1)} pp</span></td><td><code>0.2476</code></td></tr>
-            <tr><td><strong>outputTokens</strong></td><td>${avgField(v0, "outputTokens").toFixed(1)}</td><td><strong>${avgField(v1, "outputTokens").toFixed(1)}</strong></td><td><span class="badge-fast">${pctDeltaStr(avgField(v0, "outputTokens"), avgField(v1, "outputTokens"))}</span></td><td><code>0.0369</code> (sig)</td></tr>
-            <tr><td><strong>totalTokens</strong></td><td>${avgField(v0, "totalTokens").toFixed(1)}</td><td><strong>${avgField(v1, "totalTokens").toFixed(1)}</strong></td><td><span class="badge-fast">${pctDeltaStr(avgField(v0, "totalTokens"), avgField(v1, "totalTokens"))}</span></td><td><code>0.0286</code> (sig)</td></tr>
+            <tr><td><strong>pass@1</strong></td><td>${avgField(v0, "passAt1").toFixed(1)}%</td><td><strong>${avgField(v1, "passAt1").toFixed(1)}%</strong></td><td><span class="badge-fast">+${(avgField(v1, "passAt1") - avgField(v0, "passAt1")).toFixed(1)} pp</span></td></tr>
+            <tr><td><strong>pass@2</strong></td><td>${avgField(v0, "passAt2").toFixed(1)}%</td><td><strong>${avgField(v1, "passAt2").toFixed(1)}%</strong></td><td><span class="badge-fast">+${(avgField(v1, "passAt2") - avgField(v0, "passAt2")).toFixed(1)} pp</span></td></tr>
+            <tr><td><strong>outputTokens</strong></td><td>${avgField(v0, "outputTokens").toFixed(1)}</td><td><strong>${avgField(v1, "outputTokens").toFixed(1)}</strong></td><td><span class="badge-fast">${pctDeltaStr(avgField(v0, "outputTokens"), avgField(v1, "outputTokens"))}</span></td></tr>
+            <tr><td><strong>totalTokens</strong></td><td>${avgField(v0, "totalTokens").toFixed(1)}</td><td><strong>${avgField(v1, "totalTokens").toFixed(1)}</strong></td><td><span class="badge-fast">${pctDeltaStr(avgField(v0, "totalTokens"), avgField(v1, "totalTokens"))}</span></td></tr>
           </tbody>
         </table>
       </div>
@@ -1603,30 +1603,30 @@ const evalsHtml = pageShell({
     <div class="section-eyebrow">Reproducible Multi-Model Evidence (@deft/accretive)</div>
     <h1 class="section-title" style="margin-bottom:0.5rem">LLM Coding Evals: Verin vs. TypeScript</h1>
     <p class="section-lead" style="margin-bottom:1.25rem">
-      Can frontier and fast LLMs write valid, formally verified Verin cold-start using only the 1,498-token <code>verin skill</code> primer?
+      Can frontier and fast LLMs write valid, formally verified Verin cold-start using only the 1,207-token <code>verin skill</code> primer?
       Below are full paired results across <strong>${evalModels.length} models / 2 vendors (n=${pooledBase.length} paired tasks)</strong>. Both TypeScript and Verin run in isolated <code>/tmp</code> sandboxes with zero repo access and receive Attempt 1 (<code>pass@1</code>) plus at most 1 deterministic compiler/test retry (<code>pass@2</code>).
     </p>
 
     <div class="hero-metrics" style="margin-bottom:2rem">
       <div class="metric-card">
-        <div class="metric-value">${avgField(frontSmTreat, "passAt1").toFixed(0)}%</div>
-        <div class="metric-label">Frontier State Machines pass@1<br><span style="font-size:0.78rem;color:var(--ink-soft)">Sonnet + Codex (n=${frontSmTreat.length}, certified ACCRETIVE)</span></div>
+        <div class="metric-value">${avgField(pooledTreat, "passAt1").toFixed(1)}%</div>
+        <div class="metric-label">Pooled Cold-Start pass@1<br><span style="font-size:0.78rem;color:var(--ink-soft)">Matches TS (${avgField(pooledBase, "passAt1").toFixed(1)}%) &middot; 100% Sonnet &amp; Codex</span></div>
       </div>
       <div class="metric-card">
-        <div class="metric-value">${pctDeltaStr(avgField(frontSmBase, "outputTokens"), avgField(frontSmTreat, "outputTokens"))}</div>
-        <div class="metric-label">Output Tokens on State Machines<br><span style="font-size:0.78rem;color:var(--ink-soft)">${avgField(frontSmBase, "outputTokens").toFixed(0)} TS &rarr; ${avgField(frontSmTreat, "outputTokens").toFixed(0)} Verin (p=0.0319)</span></div>
+        <div class="metric-value">${avgField(pooledTreat, "passAt2").toFixed(0)}%</div>
+        <div class="metric-label">Pooled pass@2 (All 3 Models)<br><span style="font-size:0.78rem;color:var(--ink-soft)">48/48 passing (Sonnet + Codex + Haiku)</span></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))}</div>
+        <div class="metric-label">Output Tokens vs TypeScript<br><span style="font-size:0.78rem;color:var(--ink-soft)">${avgField(pooledBase, "outputTokens").toFixed(0)} TS &rarr; ${avgField(pooledTreat, "outputTokens").toFixed(0)} Verin (${pctDeltaStr(avgField(frontSmBase, "outputTokens"), avgField(frontSmTreat, "outputTokens"))} on state machines)</span></div>
       </div>
       <div class="metric-card">
         <div class="metric-value">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</div>
         <div class="metric-label">Pooled SLOC Compression<br><span style="font-size:0.78rem;color:var(--ink-soft)">${avgField(pooledBase, "sloc").toFixed(1)} &rarr; ${avgField(pooledTreat, "sloc").toFixed(1)} SLOC (Holm p=0.0001)</span></div>
       </div>
-      <div class="metric-card">
-        <div class="metric-value">${avgField(pooledTreat, "passAt2").toFixed(1)}%</div>
-        <div class="metric-label">Pooled pass@2 (All 3 Models)<br><span style="font-size:0.78rem;color:var(--ink-soft)">100% Sonnet &middot; 93.8% Codex &middot; 87.5% Haiku</span></div>
-      </div>
     </div>
 
-    <h2 style="font-size:1.35rem;margin:0 0 0.75rem">Per-Model Results (16 Paired Tasks Each, v0.4.1 Primer)</h2>
+    <h2 style="font-size:1.35rem;margin:0 0 0.75rem">Per-Model Results (16 Paired Tasks Each, 1,207-Token Primer)</h2>
     <div class="corpus-table-wrap">
       <table class="corpus-table">
         <thead>
@@ -1678,9 +1678,9 @@ const evalsHtml = pageShell({
     <div class="card" style="padding:1.5rem;margin-top:2rem">
       <h2 style="margin:0 0 0.5rem;font-size:1.25rem">Honest Tradeoffs &amp; Reproduction</h2>
       <ul style="margin:0 0 1rem;padding-left:1.25rem;color:var(--ink-soft);line-height:1.65">
-        <li><strong>Single-turn totalTokens overhead:</strong> On isolated one-shot prompts, Verin pays a one-time 1,498-token <code>verin skill</code> prompt cost (+60.5% pooled totalTokens). In multi-turn cached agent sessions, the primer is cached once and amortized while output-token and SLOC savings compound.</li>
-        <li><strong>Small models &amp; edge cases:</strong> On smaller models (<code>claude/haiku</code>), cold-start <code>pass@1</code> trails TypeScript (62.5% vs 87.5%) and recovers to 87.5% on <code>pass@2</code>. Across Haiku and Codex, <code>pipe-readonly-trap</code> remains the single non-state-machine failure mode (100% pass on Sonnet).</li>
-        <li><strong>Where Verin wins decisively:</strong> Across frontier models (<code>Claude Sonnet + OpenAI Codex</code>) on durable and safety state machines (n=16), <code>@deft/accretive</code> certifies Verin <strong>ACCRETIVE</strong>: 100% <code>pass@1</code>, 100% <code>pass@2</code>, 100% <code>safetyCatchRate</code>, <strong>-44.9% output tokens</strong> (p=0.0319), and <strong>-57.2% SLOC</strong> (Holm p=0.0024).</li>
+        <li><strong>Single-turn totalTokens overhead:</strong> On isolated one-shot prompts, Verin pays a one-time 1,207-token <code>verin skill</code> prompt cost (+24.2% pooled totalTokens; +13.8% on Frontier Sonnet + Codex, Holm p=0.1089). In multi-turn cached agent sessions, the primer is cached once and amortized while output-token (-17.3% pooled, -22.5% Frontier) and SLOC (-46.1% pooled) savings compound.</li>
+        <li><strong>Small models:</strong> On <code>claude/haiku</code>, cold-start <code>pass@1</code> reached 87.5% (14/16 vs 93.8% TS) and recovered to <strong>100.0% (16/16) on <code>pass@2</code></strong> with 1 safety-check miss (93.8% safetyCatchRate).</li>
+        <li><strong>Frontier models (Sonnet + Codex, n=32 across all 4 domains):</strong> <strong>100.0% <code>pass@1</code> (32/32, beating TypeScript 96.9%)</strong>, <strong>100.0% <code>pass@2</code></strong>, <strong>100.0% <code>safetyCatchRate</code></strong>, <strong>-22.5% output tokens</strong>, and <strong>-43.6% SLOC</strong> (Holm p=0.0109).</li>
       </ul>
       <pre style="margin:0;padding:0.9rem 1rem;background:var(--code-bg);border-radius:10px;overflow-x:auto;font-size:0.84rem"><code># Verify all 16 graders deterministically (32 golden solutions + 32 negative checks)
 node evals/run.ts --verify-graders

@@ -261,6 +261,7 @@ void verin_list_move_back_durable(VerinRtHeader* h, VerinVal* slot, VerinVal tar
 VERIN_API VerinVal verin_str_lit(VerinRtHeader* h, const char* ptr, uint32_t len);
 VerinVal verin_str_concat(VerinRtHeader* h, VerinVal a, VerinVal b);
 VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b);
+VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch);
 int32_t verin_str_index_of(VerinRtHeader* h, VerinVal s, VerinVal sub, int32_t from);
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal s, int32_t ch, int32_t from);
 VerinVal verin_str_slice2(VerinRtHeader* h, VerinVal v, int32_t start);

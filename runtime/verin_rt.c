@@ -465,6 +465,46 @@ VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b) {
   return verin_tag_ptr(VERIN_TAG_STR, &bld->base);
 }
 
+VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch) {
+  if (__builtin_expect(ch < 0, 0)) return a;
+  VerinStr* sa = verin_val_to_sstr(h, a);
+  if (__builtin_expect((sa->flags & VERIN_STR_BUILDER) != 0 && sa->rc == 1, 1)) {
+    VerinStrBuilder* bld = (VerinStrBuilder*)sa;
+    uint32_t need = sa->len + 2u;
+    if (__builtin_expect(need > bld->cap, 0)) {
+      uint32_t ncap = bld->cap * 2u;
+      while (ncap < need) ncap *= 2u;
+      char* nbuf = (char*)verin_arena_alloc(&h->arena, ncap);
+      if (sa->len > 0) memcpy(nbuf, sa->ptr, sa->len);
+      sa->ptr = nbuf;
+      bld->cap = ncap;
+    }
+    char* p = (char*)sa->ptr;
+    p[sa->len] = (char)(ch & 0xff);
+    sa->len += 1u;
+    p[sa->len] = '\0';
+    sa->hash = 0;
+    if (ch >= 0x80) sa->flags &= ~VERIN_STR_ASCII;
+    return verin_tag_ptr(VERIN_TAG_STR, sa);
+  }
+  uint32_t len = sa->len + 1u;
+  uint32_t cap = 64u;
+  while (cap < len + 16u) cap *= 2u;
+  VerinStrBuilder* bld = (VerinStrBuilder*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder));
+  char* buf = (char*)verin_arena_alloc(&h->arena, cap);
+  if (sa->len > 0) memcpy(buf, sa->ptr, sa->len);
+  buf[sa->len] = (char)(ch & 0xff);
+  buf[len] = '\0';
+  bld->base.rc = 1;
+  bld->base.len = len;
+  bld->base.flags = ((ch < 0x80 ? (sa->flags & VERIN_STR_ASCII) : 0u)) | VERIN_STR_ARENA | VERIN_STR_BUILDER;
+  bld->base.hash = 0;
+  bld->base.ptr = buf;
+  bld->cap = cap;
+  bld->_pad = 0;
+  return verin_tag_ptr(VERIN_TAG_STR, &bld->base);
+}
+
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal sv, int32_t ch, int32_t from) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   if (from < 0) from = 0;

@@ -12,6 +12,24 @@ export interface EmitLlvmOptions extends EmitWasmOptions {
   symbolPrefix?: string;
 }
 
+/**
+ * `@deft/accretive` runtime toggle for compiler optimization bets via `VERIN_OPT_BETS`.
+ * Syntax: `VERIN_OPT_BETS=+bet1,-bet2` | `VERIN_OPT_BETS=all` | `VERIN_OPT_BETS=baseline`.
+ */
+function isOptBetEnabled(name: string, defaultOn = false): boolean {
+  const raw = typeof process !== "undefined" ? process.env?.VERIN_OPT_BETS : undefined;
+  if (!raw) return defaultOn;
+  if (raw === "baseline") return false;
+  if (raw === "all") return true;
+  let on = defaultOn;
+  for (const part of raw.split(",")) {
+    const p = part.trim();
+    if (p === `+${name}` || p === name) on = true;
+    else if (p === `-${name}`) on = false;
+  }
+  return on;
+}
+
 const CAP_NAMESPACES = new Set([
   "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
@@ -560,14 +578,55 @@ class LlvmFnBuilder {
     }
     // Rank 10: Track locals explicitly typed `u32` (pure i32 SSA register, zero double round-trips!)
     const u32TypedNames = new Set<string>();
+    const paramNameSet = new Set<string>(paramNames);
+    const forLoopVarNames = new Set<string>();
+    const u32Assigns = new Map<string, { hasBitwise: boolean; allSafe: boolean }>();
+    const isBitwiseExpr = (e: Expr): boolean => {
+      if (e.kind === "call" && e.callee.kind === "prop") {
+        const p = e.callee.prop;
+        if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
+          ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
+        if (["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
+      }
+      return false;
+    };
+    const isSafeU32Init = (e: Expr): boolean => {
+      if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 0xffffffff;
+      if (isBitwiseExpr(e)) return true;
+      if (e.kind === "ident" && paramNameSet.has(e.name)) return true;
+      if (e.kind === "call" && e.callee.kind === "prop" && e.callee.prop === "charCode") return true;
+      return false;
+    };
     const scanU32 = (ss: Stmt[]) => {
       for (const s of ss) {
-        if (s.kind === "assign" && s.typeName?.trim() === "u32") u32TypedNames.add(s.name);
-        else if (s.kind === "if") { scanU32(s.thenBranch); scanU32(s.elseBranch); }
-        else if (s.kind === "for") scanU32(s.body);
+        if (s.kind === "assign") {
+          if (s.typeName?.trim() === "u32") u32TypedNames.add(s.name);
+          if (isOptBetEnabled("auto_infer_u32_locals", true) && !paramNameSet.has(s.name)) {
+            const cur = u32Assigns.get(s.name) ?? { hasBitwise: false, allSafe: true };
+            if (s.op !== "=") cur.allSafe = false;
+            else {
+              if (isBitwiseExpr(s.value)) cur.hasBitwise = true;
+              if (!isSafeU32Init(s.value)) cur.allSafe = false;
+            }
+            u32Assigns.set(s.name, cur);
+          }
+        } else if (s.kind === "if") {
+          scanU32(s.thenBranch);
+          scanU32(s.elseBranch);
+        } else if (s.kind === "for") {
+          forLoopVarNames.add(s.iterVar);
+          scanU32(s.body);
+        }
       }
     };
     scanU32(stmts);
+    if (isOptBetEnabled("auto_infer_u32_locals", true)) {
+      for (const [name, info] of u32Assigns) {
+        if (info.hasBitwise && info.allSafe && !forLoopVarNames.has(name)) {
+          u32TypedNames.add(name);
+        }
+      }
+    }
 
     // Rank 12: Detect non-escaping small fixed-size local typed arrays (stack `alloca [N x T]`!)
     const stackArrCandidates = new Map<string, { len: number; elemType: string }>();
@@ -844,6 +903,18 @@ class LlvmFnBuilder {
     ) {
       const recv = expr.callee.object.object;
       return this.emitBitwiseOpI32(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+    }
+    if (
+      isOptBetEnabled("math_bitwise_i32_fusion", true) &&
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "ident" &&
+      expr.callee.object.name === "math" &&
+      expr.args.length === 2
+    ) {
+      const fn = expr.callee.prop;
+      if (["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(fn)) {
+        return this.emitBitwiseOpI32(fn, () => this.emitExprAsU32(expr.args[0]), () => this.emitExprAsU32(expr.args[1]));
+      }
     }
     if (expr.callee.kind === "prop" && this.isNonCapMethodCall(expr)) {
       const op = expr.callee.prop;
@@ -1671,6 +1742,22 @@ class LlvmFnBuilder {
     return null;
   }
 
+  private static exprStructEq(a: Expr, b: Expr): boolean {
+    if (a.kind !== b.kind) return false;
+    switch (a.kind) {
+      case "ident": return a.name === (b as any).name;
+      case "int":
+      case "float": return a.value === (b as any).value;
+      case "bool": return a.value === (b as any).value;
+      case "prop": return a.prop === (b as any).prop && LlvmFnBuilder.exprStructEq(a.object, (b as any).object);
+      case "binary":
+        return a.op === (b as any).op &&
+          LlvmFnBuilder.exprStructEq(a.left, (b as any).left) &&
+          LlvmFnBuilder.exprStructEq(a.right, (b as any).right);
+      default: return false;
+    }
+  }
+
   private static matchSingleByteSlice(expr: Expr): { obj: Expr; start: Expr } | null {
     if (
       expr.kind === "call" &&
@@ -1686,7 +1773,7 @@ class LlvmFnBuilder {
         e.op === "+" &&
         e.right.kind === "int" &&
         e.right.value === 1 &&
-        JSON.stringify(e.left) === JSON.stringify(s)
+        LlvmFnBuilder.exprStructEq(e.left, s)
       ) {
         return { obj: expr.callee.object, start: s };
       }
@@ -1698,7 +1785,7 @@ class LlvmFnBuilder {
         e.op === "+" &&
         e.right.kind === "int" &&
         e.right.value === s.right.value + 1 &&
-        JSON.stringify(s.left) === JSON.stringify(e.left)
+        LlvmFnBuilder.exprStructEq(s.left, e.left)
       ) {
         return { obj: expr.callee.object, start: s };
       }
@@ -2045,6 +2132,14 @@ class LlvmFnBuilder {
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
           const fn = expr.callee.prop;
           if ((fn === "bxor" || fn === "band" || fn === "bor" || fn === "bshl" || fn === "bshr" || fn === "imul" || fn === "uadd" || fn === "rotl") && expr.args.length === 2) {
+            if (isOptBetEnabled("math_bitwise_i32_fusion", true)) {
+              const r = this.emitBitwiseOpI32(fn, () => this.emitExprAsU32(expr.args[0]), () => this.emitExprAsU32(expr.args[1]));
+              if (r !== null) {
+                const d = this.fresh("bwd");
+                this.emit(`${d} = uitofp i32 ${r} to double`);
+                return d;
+              }
+            }
             const da = this.emitNumExpr(expr.args[0]);
             const db = this.emitNumExpr(expr.args[1]);
             const a64 = this.fresh("a64");
@@ -2384,6 +2479,29 @@ class LlvmFnBuilder {
           (this.isNumeric(expr.left) || this.isNumeric(expr.right)) &&
           (expr.op !== "==" && expr.op !== "!=" ? true : this.isNumeric(expr.left) && this.isNumeric(expr.right))
         ) {
+          if (
+            isOptBetEnabled("math_bitwise_i32_fusion", true) &&
+            this.isKnownU32Expr(expr.left) &&
+            this.isKnownU32Expr(expr.right)
+          ) {
+            const lu = this.emitExprAsU32(expr.left);
+            const ru = this.emitExprAsU32(expr.right);
+            const cmp = this.fresh("ucmp");
+            const upred =
+              expr.op === "<"
+                ? "ult"
+                : expr.op === "<="
+                  ? "ule"
+                  : expr.op === ">"
+                    ? "ugt"
+                    : expr.op === ">="
+                      ? "uge"
+                      : expr.op === "=="
+                        ? "eq"
+                        : "ne";
+            this.emit(`${cmp} = icmp ${upred} i32 ${lu}, ${ru}`);
+            return cmp;
+          }
           const l = this.emitNumExpr(expr.left);
           const r = this.emitNumExpr(expr.right);
           const cmp = this.fresh("cmp");
@@ -5077,21 +5195,54 @@ class LlvmFnBuilder {
                 this.emit(`store i64 ${cur}, ptr ${loc.ptr}, align 8`);
                 return;
               }
-              // O(1) amortized in-place arena string builder for unaliased `s = s + rhs`!
-              if (
-                !this.aliasedLocals.has(stmt.name) &&
-                stmt.value.kind === "binary" &&
-                stmt.value.op === "+" &&
-                stmt.value.left.kind === "ident" &&
-                stmt.value.left.name === stmt.name
-              ) {
-                const cur = this.fresh("sc");
-                this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
-                const rhs = this.emitExpr(stmt.value.right);
-                const nxt = this.fresh("sp");
-                this.emit(`${nxt} = call i64 @verin_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
-                this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
-                return;
+              // O(1) amortized in-place arena string builder for unaliased `s = s + e1 + e2 + ...`!
+              if (!this.aliasedLocals.has(stmt.name) && stmt.value.kind === "binary" && stmt.value.op === "+") {
+                if (isOptBetEnabled("chained_str_append", true)) {
+                  const parts: Expr[] = [];
+                  let node: Expr = stmt.value;
+                  while (node.kind === "binary" && node.op === "+") {
+                    parts.push(node.right);
+                    node = node.left;
+                  }
+                  if (node.kind === "ident" && node.name === stmt.name && parts.length > 0) {
+                    parts.reverse();
+                    let cur = this.fresh("sc");
+                    this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
+                    for (const part of parts) {
+                      const litByte = LlvmFnBuilder.getAsciiSingleByte(part);
+                      if (litByte !== null) {
+                        const nxt = this.fresh("sb");
+                        this.emit(`${nxt} = call i64 @verin_str_append_byte(ptr %m, i64 ${cur}, i32 ${litByte})`);
+                        cur = nxt;
+                        continue;
+                      }
+                      const sl1 = LlvmFnBuilder.matchSingleByteSlice(part);
+                      if (sl1) {
+                        const obj = this.emitExpr(sl1.obj);
+                        const pos = this.emitI32Expr(sl1.start);
+                        const ch = this.emitInlineStrByteI32(obj, pos);
+                        const nxt = this.fresh("sb");
+                        this.emit(`${nxt} = call i64 @verin_str_append_byte(ptr %m, i64 ${cur}, i32 ${ch})`);
+                        cur = nxt;
+                        continue;
+                      }
+                      const rhs = this.emitExpr(part);
+                      const nxt = this.fresh("sp");
+                      this.emit(`${nxt} = call i64 @verin_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
+                      cur = nxt;
+                    }
+                    this.emit(`store i64 ${cur}, ptr ${loc.ptr}, align 8`);
+                    return;
+                  }
+                } else if (stmt.value.left.kind === "ident" && stmt.value.left.name === stmt.name) {
+                  const cur = this.fresh("sc");
+                  this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
+                  const rhs = this.emitExpr(stmt.value.right);
+                  const nxt = this.fresh("sp");
+                  this.emit(`${nxt} = call i64 @verin_str_append_local(ptr %m, i64 ${cur}, i64 ${rhs})`);
+                  this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
+                  return;
+                }
               }
               const v = this.emitExpr(stmt.value);
               this.emit(`store i64 ${v}, ptr ${loc.ptr}, align 8`);
@@ -6584,6 +6735,7 @@ entry:
     `declare i64 @verin_str_lit(ptr, ptr, i32)`,
     `declare i64 @verin_str_concat(ptr, i64, i64)`,
     `declare i64 @verin_str_append_local(ptr, i64, i64)`,
+    `declare i64 @verin_str_append_byte(ptr, i64, i32)`,
     `declare i32 @verin_str_index_of(ptr, i64, i64, i32)`,
     `declare i32 @verin_str_index_of_byte(ptr, i64, i32, i32)`,
     `declare i64 @verin_str_slice2(ptr, i64, i32)`,
