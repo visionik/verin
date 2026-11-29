@@ -58,6 +58,7 @@ const OP_I32_NE = 0x47;
 const OP_I32_LT_S = 0x48;
 const OP_I32_LT_U = 0x49;
 const OP_I32_GT_S = 0x4a;
+const OP_I32_GT_U = 0x4b;
 const OP_I32_LE_S = 0x4c;
 const OP_I32_GE_S = 0x4e;
 const OP_I32_GE_U = 0x4f;
@@ -93,6 +94,7 @@ const OP_I64_ADD = 0x7c;
 const OP_I64_SUB = 0x7d;
 const OP_I64_MUL = 0x7e;
 const OP_I64_AND = 0x83;
+const OP_I64_SHR_U = 0x88;
 const OP_I64_OR = 0x84;
 const OP_F64_ABS = 0x99;
 const OP_F64_NEG = 0x9a;
@@ -430,6 +432,7 @@ class WasmFnEmitter {
   private locals = new Map<string, { slot: number; kind: "f64" | "u32" | "i64" | "i1" | "val" | "mutptr" }>();
   private hoistedStrParams = new Map<string, HoistedStrInfo>();
   private hoistedFuelLoops = new Set<Stmt>();
+  private localStrBuilders = new Map<string, { ptrSlot: number; lenSlot: number; capSlot: number; ascSlot: number }>();
   private localNumArrays = new Map<string, string>();
   private localCursors = new Set<string>();
   private numericLocalNames = new Set<string>();
@@ -730,6 +733,8 @@ class WasmFnEmitter {
       }
     }
     if (objExpr.kind === "ident") {
+      const sb = this.localStrBuilders.get(objExpr.name);
+      if (sb) { this.lget(sb.lenSlot); return; }
       const h = this.hoistedStrParams.get(objExpr.name);
       if (h) {
         if (h.constLen !== undefined) { this.i32(h.constLen); return; }
@@ -1088,6 +1093,7 @@ class WasmFnEmitter {
     this.locals.clear();
     this.hoistedStrParams.clear();
     this.hoistedFuelLoops.clear();
+    this.localStrBuilders.clear();
     this.localNumArrays.clear();
     this.localCursors.clear();
     this.numericLocalNames.clear();
@@ -1497,6 +1503,190 @@ class WasmFnEmitter {
         this.i64(VERIN_NULL);
         this.lset(slot);
         this.locals.set(name, { slot, kind: "val" });
+      }
+    }
+
+    // Cycle 17 Bet (`wasm_unboxed_str_builder`): keep non-escaping loop string accumulators in 4 i32 locals (ptr, len, cap, asc)!
+    if (isWasmBetEnabled("wasm_unboxed_str_builder", true)) {
+      const paramSet = new Set(params.map((p) => p.name));
+      const cand = new Set<string>();
+      for (const [name, loc] of this.locals) {
+        if (
+          loc.kind === "val" &&
+          !paramSet.has(name) &&
+          !mutRefPassed.has(name) &&
+          !soaNames.has(name) &&
+          !this.localNumArrays.has(name) &&
+          !this.localCursors.has(name) &&
+          !this.hoistedStrParams.has(name)
+        ) {
+          cand.add(name);
+        }
+      }
+      if (cand.size > 0) {
+        const hasEmptyInit = new Set<string>();
+        const hasLoopAppend = new Set<string>();
+        const disq = new Set<string>();
+        const isEmptyStr = (e: Expr): boolean =>
+          e.kind === "string" &&
+          (e.parts.length === 0 || (e.parts.length === 1 && e.parts[0].kind === "text" && e.parts[0].value === ""));
+        const scanExprDisq = (e: Expr | undefined) => {
+          if (!e) return;
+          switch (e.kind) {
+            case "ident":
+              if (cand.has(e.name)) disq.add(e.name);
+              break;
+            case "prop":
+              if (e.prop === "len" && e.object.kind === "ident" && cand.has(e.object.name)) return;
+              scanExprDisq(e.object);
+              break;
+            case "binary":
+              if (e.op === "+") {
+                if (!(e.left.kind === "ident" && cand.has(e.left.name))) scanExprDisq(e.left);
+                if (!(e.right.kind === "ident" && cand.has(e.right.name))) scanExprDisq(e.right);
+                return;
+              }
+              scanExprDisq(e.left);
+              scanExprDisq(e.right);
+              break;
+            case "unary":
+              scanExprDisq(e.expr);
+              break;
+            case "ternary":
+              scanExprDisq(e.cond);
+              scanExprDisq(e.thenExpr);
+              scanExprDisq(e.elseExpr);
+              break;
+            case "call":
+              scanExprDisq(e.callee);
+              for (const a of e.args) scanExprDisq(a);
+              for (const na of e.namedArgs) scanExprDisq(na.value);
+              break;
+            case "index":
+              scanExprDisq(e.object);
+              if (e.index.kind === "range") {
+                scanExprDisq(e.index.start);
+                scanExprDisq(e.index.end);
+              } else {
+                scanExprDisq(e.index);
+              }
+              break;
+            case "list":
+              for (const el of e.items) scanExprDisq(el.kind === "spread" ? el.expr : el);
+              break;
+            case "record":
+              for (const en of e.entries) scanExprDisq(en.value);
+              break;
+            case "pipe":
+              scanExprDisq(e.left);
+              if (e.stage.kind === "verb") {
+                for (const a of e.stage.args) scanExprDisq(a);
+                for (const na of e.stage.namedArgs) scanExprDisq(na.value);
+              } else if (e.stage.kind === "lambda") {
+                scanExprDisq(e.stage.body);
+              }
+              break;
+            case "lambda":
+              scanExprDisq(e.body);
+              break;
+            case "match":
+              scanExprDisq(e.subject);
+              for (const arm of e.arms) {
+                if (arm.guard) scanExprDisq(arm.guard);
+                scanExprDisq(arm.body);
+              }
+              break;
+            case "if_expr":
+              scanExprDisq(e.cond);
+              scanExprDisq(e.thenExpr);
+              scanExprDisq(e.elseExpr);
+              break;
+            case "try":
+            case "try_propagate":
+              scanExprDisq(e.expr);
+              break;
+            case "struct_with":
+              scanExprDisq(e.base);
+              for (const en of e.entries) scanExprDisq(en.value);
+              break;
+            case "string":
+              for (const p of e.parts) if (p.kind === "expr") scanExprDisq(p.expr);
+              break;
+            default:
+              break;
+          }
+        };
+        const scanStmts = (ss: Stmt[], inLoop: boolean) => {
+          for (const st of ss) {
+            if (st.kind === "assign") {
+              if (cand.has(st.name)) {
+                if (st.op !== "=") {
+                  disq.add(st.name);
+                  scanExprDisq(st.value);
+                } else if (isEmptyStr(st.value)) {
+                  hasEmptyInit.add(st.name);
+                } else if (st.value.kind === "binary" && st.value.op === "+") {
+                  let node: Expr = st.value;
+                  const rhsParts: Expr[] = [];
+                  while (node.kind === "binary" && node.op === "+") {
+                    rhsParts.push(node.right);
+                    node = node.left;
+                  }
+                  if (node.kind === "ident" && node.name === st.name && rhsParts.length > 0) {
+                    if (inLoop) hasLoopAppend.add(st.name);
+                    for (const p of rhsParts) {
+                      if (p.kind === "ident" && cand.has(p.name) && p.name !== st.name) continue;
+                      scanExprDisq(p);
+                    }
+                  } else {
+                    disq.add(st.name);
+                    scanExprDisq(st.value);
+                  }
+                } else {
+                  disq.add(st.name);
+                  scanExprDisq(st.value);
+                }
+              } else {
+                scanExprDisq(st.value);
+              }
+            } else if (st.kind === "return") {
+              if (st.value && !(st.value.kind === "ident" && cand.has(st.value.name))) {
+                scanExprDisq(st.value);
+              }
+            } else if (st.kind === "if") {
+              scanExprDisq(st.cond);
+              scanStmts(st.thenBranch, inLoop);
+              scanStmts(st.elseBranch, inLoop);
+            } else if (st.kind === "for") {
+              scanExprDisq(st.iterable);
+              scanStmts(st.body, true);
+            } else if (st.kind === "match_stmt") {
+              scanExprDisq(st.subject);
+              for (const arm of st.arms) scanStmts(arm.body, inLoop);
+            } else if (st.kind === "index_assign") {
+              scanExprDisq(st.target);
+              scanExprDisq(st.index);
+              scanExprDisq(st.value);
+            } else if (st.kind === "expr") {
+              scanExprDisq(st.expr);
+            } else if (st.kind === "var") {
+              scanExprDisq(st.decl.init);
+            } else if (st.kind === "transition") {
+              for (const a of st.target.args) scanExprDisq(a);
+            }
+          }
+        };
+        scanStmts(stmts, false);
+        for (const name of hasLoopAppend) {
+          if (disq.has(name) || !hasEmptyInit.has(name)) continue;
+          const ptrSlot = this.allocLocal(I32);
+          const lenSlot = this.allocLocal(I32);
+          const capSlot = this.allocLocal(I32);
+          const ascSlot = this.allocLocal(I32);
+          this.i32(1);
+          this.lset(ascSlot);
+          this.localStrBuilders.set(name, { ptrSlot, lenSlot, capSlot, ascSlot });
+        }
       }
     }
   }
@@ -2683,6 +2873,15 @@ class WasmFnEmitter {
         return;
       }
       case "ident": {
+        const sb = this.localStrBuilders.get(expr.name);
+        if (sb) {
+          this.pushM();
+          this.lget(sb.ptrSlot);
+          this.lget(sb.lenSlot);
+          this.lget(sb.ascSlot);
+          this.callImp("verin_sbuf_finish", [I32, I32, I32, I32], [I64]);
+          return;
+        }
         const loc = this.locals.get(expr.name);
         if (loc) {
           if (loc.kind === "f64") { this.lget(loc.slot); this.boxF64OnStack(); return; }
@@ -3929,6 +4128,196 @@ class WasmFnEmitter {
           }
           // Dynamic VerinVal local
           if (stmt.op === "=") {
+            const sb = this.localStrBuilders.get(stmt.name);
+            if (sb) {
+              if (
+                stmt.value.kind === "string" &&
+                (stmt.value.parts.length === 0 ||
+                  (stmt.value.parts.length === 1 && stmt.value.parts[0].kind === "text" && stmt.value.parts[0].value === ""))
+              ) {
+                this.i32(0); this.lset(sb.lenSlot);
+                this.i32(1); this.lset(sb.ascSlot);
+                return;
+              }
+              if (stmt.value.kind === "binary" && stmt.value.op === "+") {
+                const chain: Expr[] = [];
+                let root: Expr = stmt.value;
+                while (root.kind === "binary" && root.op === "+") {
+                  chain.push(root.right);
+                  root = root.left;
+                }
+                if (root.kind === "ident" && root.name === stmt.name && chain.length >= 1) {
+                  chain.reverse();
+                  const emitEnsureCapConst = (addBytes: number) => {
+                    const need = this.allocLocal(I32);
+                    const pk = this.allocLocal(I64);
+                    this.lget(sb.lenSlot); this.i32(addBytes + 1); this.op(OP_I32_ADD); this.ltee(need);
+                    this.lget(sb.capSlot); this.op(OP_I32_GT_U);
+                    this.enterIf(VOID);
+                    this.pushM(); this.lget(sb.ptrSlot); this.lget(sb.lenSlot); this.lget(need); this.lget(sb.capSlot);
+                    this.callImp("verin_sbuf_grow_pack", [I32, I32, I32, I32, I32], [I64]);
+                    this.ltee(pk);
+                    this.op(OP_I32_WRAP_I64); this.lset(sb.ptrSlot);
+                    this.lget(pk); this.i64(32n); this.op(OP_I64_SHR_U); this.op(OP_I32_WRAP_I64); this.lset(sb.capSlot);
+                    this.endBlock();
+                  };
+                  const emitEnsureCapSlot = (addSlot: number) => {
+                    const need = this.allocLocal(I32);
+                    const pk = this.allocLocal(I64);
+                    this.lget(sb.lenSlot); this.lget(addSlot); this.op(OP_I32_ADD); this.i32(1); this.op(OP_I32_ADD); this.ltee(need);
+                    this.lget(sb.capSlot); this.op(OP_I32_GT_U);
+                    this.enterIf(VOID);
+                    this.pushM(); this.lget(sb.ptrSlot); this.lget(sb.lenSlot); this.lget(need); this.lget(sb.capSlot);
+                    this.callImp("verin_sbuf_grow_pack", [I32, I32, I32, I32, I32], [I64]);
+                    this.ltee(pk);
+                    this.op(OP_I32_WRAP_I64); this.lset(sb.ptrSlot);
+                    this.lget(pk); this.i64(32n); this.op(OP_I64_SHR_U); this.op(OP_I32_WRAP_I64); this.lset(sb.capSlot);
+                    this.endBlock();
+                  };
+                  const isSingleBytePart = (p: Expr): boolean =>
+                    WasmFnEmitter.getSingleAsciiByteLit(p) !== null || WasmFnEmitter.matchSingleByteSlice(p) !== null;
+                  const emitByteSlot = (p: Expr): { lit?: number; slot?: number } => {
+                    const bLit = WasmFnEmitter.getSingleAsciiByteLit(p);
+                    if (bLit !== null) return { lit: bLit };
+                    const sl1 = WasmFnEmitter.matchSingleByteSlice(p)!;
+                    const slot = this.allocLocal(I32);
+                    this.emitStrByteI32(sl1.obj, sl1.start);
+                    this.lset(slot);
+                    return { slot };
+                  };
+                  const emitByteBatch = (items: Array<{ lit?: number; slot?: number }>) => {
+                    const singleDyn = items.length === 1 && items[0].slot !== undefined;
+                    if (singleDyn) {
+                      this.lget(items[0].slot!); this.i32(0); this.op(OP_I32_GE_S);
+                      this.enterIf(VOID);
+                    }
+                    emitEnsureCapConst(items.length);
+                    const dst = this.allocLocal(I32);
+                    this.lget(sb.ptrSlot); this.lget(sb.lenSlot); this.op(OP_I32_ADD); this.lset(dst);
+                    for (let bi = 0; bi < items.length; bi++) {
+                      const it = items[bi];
+                      this.lget(dst);
+                      if (it.lit !== undefined) {
+                        this.i32(it.lit);
+                      } else {
+                        this.lget(it.slot!);
+                      }
+                      this.u8Store(bi);
+                      if (it.slot !== undefined) {
+                        this.lget(sb.ascSlot); this.lget(it.slot); this.i32(128); this.op(OP_I32_LT_U); this.op(OP_I32_AND); this.lset(sb.ascSlot);
+                      }
+                    }
+                    this.lget(sb.lenSlot); this.i32(items.length); this.op(OP_I32_ADD); this.lset(sb.lenSlot);
+                    if (singleDyn) this.endBlock();
+                  };
+                  const filtered = chain.filter(
+                    (part) =>
+                      !(
+                        part.kind === "string" &&
+                        (part.parts.length === 0 || (part.parts.length === 1 && part.parts[0].kind === "text" && part.parts[0].value === ""))
+                      ),
+                  );
+                  for (let ci = 0; ci < filtered.length; ci++) {
+                    const part = filtered[ci];
+                    if (isSingleBytePart(part)) {
+                      let runLen = 1;
+                      while (runLen < 3 && ci + runLen < filtered.length && isSingleBytePart(filtered[ci + runLen])) {
+                        runLen++;
+                      }
+                      const items: Array<{ lit?: number; slot?: number }> = [];
+                      for (let r = 0; r < runLen; r++) items.push(emitByteSlot(filtered[ci + r]));
+                      emitByteBatch(items);
+                      ci += runLen - 1;
+                      continue;
+                    }
+                    // Builder-to-builder (`out = out + cur`) via inline WASM memory.copy!
+                    if (part.kind === "ident" && this.localStrBuilders.has(part.name) && part.name !== stmt.name) {
+                      const srcSb = this.localStrBuilders.get(part.name)!;
+                      this.lget(srcSb.lenSlot); this.i32(0); this.op(OP_I32_GT_U);
+                      this.enterIf(VOID);
+                      emitEnsureCapSlot(srcSb.lenSlot);
+                      this.lget(sb.ptrSlot); this.lget(sb.lenSlot); this.op(OP_I32_ADD);
+                      this.lget(srcSb.ptrSlot);
+                      this.lget(srcSb.lenSlot);
+                      this.op(0xfc, 0x0a, 0x00, 0x00); // memory.copy 0 0
+                      this.lget(sb.lenSlot); this.lget(srcSb.lenSlot); this.op(OP_I32_ADD); this.lset(sb.lenSlot);
+                      this.lget(sb.ascSlot); this.lget(srcSb.ascSlot); this.op(OP_I32_AND); this.lset(sb.ascSlot);
+                      this.endBlock();
+                      continue;
+                    }
+                    // Slice append (`out = out + s.slice(a, b)`) via inline memory.copy!
+                    if (
+                      part.kind === "call" &&
+                      part.callee.kind === "prop" &&
+                      part.callee.prop === "slice" &&
+                      (part.args.length === 1 || part.args.length === 2)
+                    ) {
+                      const sv = this.allocLocal(I64);
+                      const sp = this.allocLocal(I32);
+                      const slen = this.allocLocal(I32);
+                      const st = this.allocLocal(I32);
+                      const en = this.allocLocal(I32);
+                      const clen = this.allocLocal(I32);
+                      this.emitValExpr(part.callee.object); this.ltee(sv);
+                      this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_STR); this.op(OP_I64_NE);
+                      this.enterIf(VOID);
+                      this.pushM(); this.lget(sv); this.callImp("verin_to_str", [I32, I64], [I64]); this.lset(sv);
+                      this.endBlock();
+                      this.lget(sv); this.op(OP_I32_WRAP_I64); this.ltee(sp);
+                      this.i32Load(4); this.lset(slen);
+                      this.emitI32Expr(part.args[0]); this.lset(st);
+                      if (part.args.length === 2) { this.emitI32Expr(part.args[1]); this.lset(en); }
+                      else { this.lget(slen); this.lset(en); }
+                      // Clamp negative / OOB start & end
+                      this.lget(st); this.i32(0); this.op(OP_I32_LT_S);
+                      this.enterIf(VOID); this.lget(st); this.lget(slen); this.op(OP_I32_ADD); this.lset(st); this.endBlock();
+                      this.lget(st); this.i32(0); this.op(OP_I32_LT_S);
+                      this.enterIf(VOID); this.i32(0); this.lset(st); this.endBlock();
+                      this.lget(st); this.lget(slen); this.op(OP_I32_GT_S);
+                      this.enterIf(VOID); this.lget(slen); this.lset(st); this.endBlock();
+                      this.lget(en); this.i32(0); this.op(OP_I32_LT_S);
+                      this.enterIf(VOID); this.lget(en); this.lget(slen); this.op(OP_I32_ADD); this.lset(en); this.endBlock();
+                      this.lget(en); this.lget(slen); this.op(OP_I32_GT_S);
+                      this.enterIf(VOID); this.lget(slen); this.lset(en); this.endBlock();
+                      this.lget(en); this.lget(st); this.op(OP_I32_GT_S);
+                      this.enterIf(VOID);
+                      this.lget(en); this.lget(st); this.op(OP_I32_SUB); this.lset(clen);
+                      emitEnsureCapSlot(clen);
+                      this.lget(sb.ptrSlot); this.lget(sb.lenSlot); this.op(OP_I32_ADD);
+                      this.lget(sp); this.i32Load(16); this.lget(st); this.op(OP_I32_ADD);
+                      this.lget(clen);
+                      this.op(0xfc, 0x0a, 0x00, 0x00); // memory.copy 0 0
+                      this.lget(sb.lenSlot); this.lget(clen); this.op(OP_I32_ADD); this.lset(sb.lenSlot);
+                      this.lget(sb.ascSlot); this.lget(sp); this.i32Load(8); this.i32(1); this.op(OP_I32_AND); this.op(OP_I32_AND); this.lset(sb.ascSlot);
+                      this.endBlock();
+                      continue;
+                    }
+                    // General value append (`out = out + line` / `stack[i]`) via inline memory.copy!
+                    const sv = this.allocLocal(I64);
+                    const sp = this.allocLocal(I32);
+                    const slen = this.allocLocal(I32);
+                    this.emitValExpr(part); this.ltee(sv);
+                    this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_STR); this.op(OP_I64_NE);
+                    this.enterIf(VOID);
+                    this.pushM(); this.lget(sv); this.callImp("verin_to_str", [I32, I64], [I64]); this.lset(sv);
+                    this.endBlock();
+                    this.lget(sv); this.op(OP_I32_WRAP_I64); this.ltee(sp);
+                    this.i32Load(4); this.ltee(slen);
+                    this.i32(0); this.op(OP_I32_GT_U);
+                    this.enterIf(VOID);
+                    emitEnsureCapSlot(slen);
+                    this.lget(sb.ptrSlot); this.lget(sb.lenSlot); this.op(OP_I32_ADD);
+                    this.lget(sp); this.i32Load(16);
+                    this.lget(slen);
+                    this.op(0xfc, 0x0a, 0x00, 0x00); // memory.copy 0 0
+                    this.lget(sb.lenSlot); this.lget(slen); this.op(OP_I32_ADD); this.lset(sb.lenSlot);
+                    this.lget(sb.ascSlot); this.lget(sp); this.i32Load(8); this.i32(1); this.op(OP_I32_AND); this.op(OP_I32_AND); this.lset(sb.ascSlot);
+                    this.endBlock();
+                  }
+                  return;
+                }
+              }
+            }
             // Hot local string/list append optimization: `s = s + a + b + ...`
             if (stmt.value.kind === "binary" && stmt.value.op === "+") {
               if (isWasmBetEnabled("wasm_chained_str_append", true)) {

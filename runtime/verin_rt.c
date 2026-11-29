@@ -668,6 +668,13 @@ __attribute__((noinline, cold)) char* verin_sbuf_grow(
   return nbuf;
 }
 
+uint64_t verin_sbuf_grow_pack(
+    VerinRtHeader* h, char* old_ptr, uint32_t len, uint32_t need, uint32_t cur_cap) {
+  uint32_t cap = cur_cap;
+  char* np = verin_sbuf_grow(h, old_ptr, len, need, &cap);
+  return ((uint64_t)cap << 32) | (uint64_t)(uintptr_t)np;
+}
+
 VerinVal verin_sbuf_finish(VerinRtHeader* h, char* ptr, uint32_t len, int32_t is_ascii) {
   if (__builtin_expect(len == 0 || !ptr, 0)) {
     return verin_str_lit(h, "", 0);

@@ -276,3 +276,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **Overall 224-lib corpus:** `1.845x` (`158/224` wins) -> **`1.855x` (`160/224` wins)**.
   - Guardrails: full `npm test` **171 / 171 passing**, `npm run build` 44 JS modules clean, `website/build.ts` clean.
 - **Verdict:** **PROMOTED.**
+
+## Cycle 17 - 4-Local Unboxed WASM String Builder + Inline `memory.copy` (`wasm_unboxed_str_builder`)
+- **Category:** Faster (WASM Fast i64 Compiler - WASM Round 5)
+- **Hypothesis:** Porting Cycle 16's 3-register unboxed string builder into `src/wasm-rt-emit.ts` using 4 pure `i32` WASM locals `(ptr, len, cap, asc)`, a single packed grow helper `verin_sbuf_grow_pack` (`(cap << 32) | ptr`, zero linear-memory stack frame), branchless ASCII tracking (`asc &= (b < 128)`), and inline WASM bulk `memory.copy` (`0xfc 0x0a 0 0`) for builder-to-builder (`out = out + cur`), slice, and string appends will eliminate cross-module `verin_rt.wasm` calls inside string-building loops.
+- **Changes:**
+  - `runtime/verin_rt.h`, `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm` (`225K`): add `verin_sbuf_grow_pack`.
+  - `src/wasm-rt-emit.ts`: add `wasm_unboxed_str_builder` static analysis + 4-local inline byte/2-byte/3-byte/`memory.copy` builder codegen (promoted default ON).
+- **Measurement (`corpus/accretive-bench.ts --paired-wasm`, n=16 polyglot, 100% parity):**
+  - Mean `wasmFastUs`: **`0.8906 us -> 0.8497 us` (`-4.6%`, `paired_p = 0.0468`, 13/16 wins, 5/5 targeted wins)** — cumulative **`-12.6%`** faster than Cycle 1 baseline (`0.9717 us -> 0.8497 us`)!
+  - Top wins:
+    - `rs-percent-encode`: `1.3279 us -> 1.1192 us` (**`-15.7%`, `1.19x` faster**)
+    - `py-shlex-split`: `2.2966 us -> 2.0607 us` (**`-10.3%`, `1.11x` faster**)
+    - `py-textwrap-dedent`: `1.8281 us -> 1.7719 us` (`-3.1%`)
+    - `rs-zigzag-varint`: `0.4395 us -> 0.4312 us` (`-1.9%`)
+    - `go-filepath-clean`: `0.9728 us -> 0.9645 us` (`-0.9%`)
+  - Guardrails: 100% parity across all 16 libraries, full `npm test` passing.
+- **Verdict:** **PROMOTED.**
