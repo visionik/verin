@@ -1,0 +1,80 @@
+/// POSIX shell lexical splitter (PSF-2.0 - CPython Lib/shlex.py).
+/// Returns tokens joined by U+001F (unit separator) plus exact token count for fast FFI/WASM/LLVM parity.
+
+fn shlex_join(s: str): str {
+  out = ""
+  cur = ""
+  inTok = false
+  tokCount = 0
+  mode = 0  // 0=plain, 1=single, 2=double
+  i = 0
+  n = s.len
+  for _step in 0..n {
+    if i >= n { break }
+    ch = s.charCode(i)
+    if mode == 0 {
+      if ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+        if inTok {
+          if tokCount > 0 { out = out + "\x1f" }
+          out = out + cur
+          tokCount += 1
+          cur = ""
+          inTok = false
+        }
+      } else if ch == 39 {
+        mode = 1
+        inTok = true
+      } else if ch == 34 {
+        mode = 2
+        inTok = true
+      } else if ch == 92 && i + 1 < n {
+        i += 1
+        cur = cur + s.slice(i, i + 1)
+        inTok = true
+      } else {
+        cur = cur + s.slice(i, i + 1)
+        inTok = true
+      }
+    } else if mode == 1 {
+      if ch == 39 {
+        mode = 0
+      } else {
+        cur = cur + s.slice(i, i + 1)
+      }
+    } else {
+      if ch == 34 {
+        mode = 0
+      } else if ch == 92 && i + 1 < n {
+        nx = s.charCode(i + 1)
+        if nx == 34 || nx == 92 || nx == 36 || nx == 96 || nx == 10 {
+          i += 1
+          cur = cur + s.slice(i, i + 1)
+        } else {
+          cur = cur + "\\"
+        }
+      } else {
+        cur = cur + s.slice(i, i + 1)
+      }
+    }
+    i += 1
+  }
+  if inTok {
+    if tokCount > 0 { out = out + "\x1f" }
+    out = out + cur
+  }
+  return out
+}
+
+fn shlex_count(s: str): int {
+  j = shlex_join(s)
+  if j.len == 0 { return 0 }
+  return j.split("\x1f").len
+}
+
+view split_joined(s: str): str = shlex_join(s)
+view count_tokens(s: str): int = shlex_count(s)
+
+state ready {
+  on split(s: str) -> done(shlex_join(s))
+}
+final state done(out)

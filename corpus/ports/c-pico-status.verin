@@ -1,0 +1,35 @@
+/// Strict HTTP/1.x Response Status-Line Parser (MIT - h2o/picohttpparser).
+/// Rejects bare CR, bare LF, NUL injection, and non-3-digit status codes.
+
+fn parse_status(buf: str): int {
+  n = buf.len
+  if n < 14 { return -1 }
+  if !buf.starts("HTTP/1.") { return -1 }
+  minor = buf.charCode(7)
+  if minor != 48 && minor != 49 { return -1 }
+  if buf.charCode(8) != 32 { return -1 }
+  d0 = buf.charCode(9)
+  d1 = buf.charCode(10)
+  d2 = buf.charCode(11)
+  if d0 < 49 || d0 > 53 { return -1 }
+  if d1 < 48 || d1 > 57 { return -1 }
+  if d2 < 48 || d2 > 57 { return -1 }
+  if buf.charCode(12) != 32 { return -1 }
+  status = (d0 - 48) * 100 + (d1 - 48) * 10 + (d2 - 48)
+  for i in 13..n {
+    c = buf.charCode(i)
+    if c == 13 {
+      if i + 1 < n && buf.charCode(i + 1) == 10 { return status }
+      return -1
+    }
+    if c == 10 || c == 0 { return -1 }
+  }
+  return -1
+}
+
+view status_code(buf: str): int = parse_status(buf)
+
+state ready {
+  on parse(buf: str) -> done(parse_status(buf))
+}
+final state done(code)

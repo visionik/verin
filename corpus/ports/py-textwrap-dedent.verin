@@ -1,0 +1,62 @@
+/// Common-whitespace dedenter (PSF-2.0 - CPython Lib/textwrap.py).
+
+fn leading_ws_len(line: str): int {
+  i = 0
+  for _s in 0..line.len {
+    if i >= line.len { break }
+    c = line.charCode(i)
+    if c != 32 && c != 9 { break }
+    i += 1
+  }
+  return i
+}
+
+fn dedent(text: str): str {
+  lines = text.split("\n")
+  hasMargin = false
+  margin = ""
+  for idx in 0..lines.len {
+    line = lines[idx]
+    ws = leading_ws_len(line)
+    if ws == line.len { continue }
+    ind = line.slice(0, ws)
+    if !hasMargin {
+      margin = ind
+      hasMargin = true
+    } else if !ind.starts(margin) {
+      if margin.starts(ind) {
+        margin = ind
+      } else {
+        k = 0
+        lim = margin.len < ind.len ? margin.len : ind.len
+        for _m in 0..lim {
+          if k >= lim || margin.charCode(k) != ind.charCode(k) { break }
+          k += 1
+        }
+        margin = margin.slice(0, k)
+      }
+    }
+  }
+  mlen = margin.len
+  out = ""
+  for idx in 0..lines.len {
+    if idx > 0 { out = out + "\n" }
+    line = lines[idx]
+    ws = leading_ws_len(line)
+    if ws == line.len {
+      out = out + ""
+    } else if mlen > 0 && line.starts(margin) {
+      out = out + line.slice(mlen, line.len)
+    } else {
+      out = out + line
+    }
+  }
+  return out
+}
+
+view run_dedent(text: str): str = dedent(text)
+
+state ready {
+  on run(text: str) -> done(dedent(text))
+}
+final state done(out)

@@ -1105,7 +1105,7 @@ function renderDocsPage(doc: typeof docsData[number], canonicalPath: string, nav
       </div>
       ${doc.html}`;
   const desc = doc.id === "faq"
-    ? "Frequently asked questions about Verin: Alan Kay OOP, LLM cold-start, 208-port benchmarks, durability across code upgrades, crash idempotency, formal verification bounds, and business adoption."
+    ? `Frequently asked questions about Verin: Alan Kay OOP, LLM cold-start, ${corpusSummary.count}-port benchmarks, durability across code upgrades, crash idempotency, formal verification bounds, and business adoption.`
     : `${doc.title} — Verin language documentation, examples, and technical reference.`;
   return pageShell({
     title: `${doc.title} | Verin`,
@@ -1143,10 +1143,15 @@ for (const d of docsData) {
   }
 }
 
-// 9. Generate `corpus.html` — Interactive 208-Library Corpus Explorer
+const langSummaryStr = Object.entries(corpusSummary.langCounts)
+  .sort((a, b) => b[1] - a[1])
+  .map(([lang, n]) => `${n} ${lang}`)
+  .join(", ");
+
+// 9. Generate `corpus.html` — Interactive Multi-Language Corpus Explorer
 const corpusHtml = pageShell({
-  title: `208-Library Corpus & Benchmarks | Verin`,
-  description: `All ${corpusSummary.count} permissively-licensed open-source libraries ported to Verin, with SLOC compression, WASM footprint, and fair OG vs Verin WASM and LLVM Native benchmarks.`,
+  title: `${corpusSummary.count}-Library Corpus & Benchmarks | Verin`,
+  description: `All ${corpusSummary.count} permissively-licensed open-source libraries (${langSummaryStr}) ported to Verin, with SLOC compression, WASM footprint, and fair OG vs Verin WASM and LLVM Native benchmarks.`,
   active: "corpus",
   canonicalPath: "/corpus",
   scripts: ['<script src="/assets/corpus.js"></script>'],
@@ -1156,7 +1161,7 @@ const corpusHtml = pageShell({
     <div class="section-eyebrow">Empirical Corpus Evidence</div>
     <h1 class="section-title" style="margin-bottom:0.5rem">${corpusSummary.count} Open-Source Libraries Ported &amp; Benchmarked</h1>
     <p class="section-lead" style="margin-bottom:1.15rem">
-      Every library below is permissively licensed (MIT / ISC / BSD / Apache-2.0; ${corpusSummary.langCounts.JavaScript || 0} JS, ${corpusSummary.langCounts.TypeScript || 0} TS, ${corpusSummary.langCounts.Go || 0} Go), parity-tested against upstream,
+      Every library below is permissively licensed (MIT / ISC / BSD / Apache-2.0 / PSF-2.0; ${escHtml(langSummaryStr)}), parity-tested against its native upstream runtime (Node.js V8, Python 3.14, Go 1.24, rustc -O, clang -O3),
       and measured across OG, sandboxed <code>i64</code> WASM, and Full-LTO LLVM Native.
       Total SLOC: <strong>${corpusSummary.totalOgSloc.toLocaleString()} &rarr; ${corpusSummary.totalStSloc.toLocaleString()} (${corpusSummary.slocPct}%)</strong> &middot;
       Avg <code>.wasm</code>: <strong>${corpusSummary.avgWasmKb} KB</strong>.
@@ -1168,9 +1173,10 @@ const corpusHtml = pageShell({
     </p>
 
     <div class="filter-row">
-      <input id="corpus-search" class="filter-input" type="search" placeholder="Filter by slug, upstream repo, category, or bug fix..." aria-label="Filter corpus libraries" />
+      <input id="corpus-search" class="filter-input" type="search" placeholder="Filter by slug, language (Python, Go, Rust, C), upstream repo, category, or fix..." aria-label="Filter corpus libraries" />
       <span id="corpus-count" class="pill">Loading&hellip;</span>
     </div>
+    <div id="corpus-langs" class="cat-pills" style="margin-bottom:0.5rem"></div>
     <div id="corpus-cats" class="cat-pills"></div>
 
     <div class="table-wrap">
@@ -1181,7 +1187,7 @@ const corpusHtml = pageShell({
             <th>Category</th>
             <th class="num sortable" data-sort="sloc_delta">SLOC &#8597;</th>
             <th class="num sortable" data-sort="wasm_bytes">.wasm &#8597;</th>
-            <th class="num">OG (V8/Go)</th>
+            <th class="num">OG (Runtime)</th>
             <th class="num sortable" data-sort="wasm_fast_us">WASM i64 &#8597;</th>
             <th class="num sortable" data-sort="wasm_speedup">WASM vs OG &#8597;</th>
             <th class="num sortable" data-sort="llvm_us">LLVM Native &#8597;</th>

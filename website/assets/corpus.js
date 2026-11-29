@@ -3,6 +3,7 @@
 (async function () {
   const tbody = document.getElementById("corpus-tbody");
   const searchEl = document.getElementById("corpus-search");
+  const langsEl = document.getElementById("corpus-langs");
   const catsEl = document.getElementById("corpus-cats");
   const countEl = document.getElementById("corpus-count");
   if (!tbody) return;
@@ -31,6 +32,7 @@
   const libs = data.libraries;
   const srcCache = new Map();
 
+  let activeLang = "all";
   let activeCat = "all";
   let sortCol = "speedup";
   let sortDir = -1;
@@ -38,6 +40,22 @@
   let openSlug = null;
   let curOgText = "";
   let curStText = "";
+
+  // Build language pills
+  const langCounts = new Map();
+  for (const l of libs) langCounts.set(l.og_lang, (langCounts.get(l.og_lang) || 0) + 1);
+  const sortedLangs = Array.from(langCounts.entries()).sort((a, b) => b[1] - a[1]);
+  if (langsEl) {
+    langsEl.innerHTML = `<button class="cat-pill active" data-lang="all">All Languages (${libs.length})</button>` +
+      sortedLangs.map(([lg, n]) => `<button class="cat-pill" data-lang="${esc(lg)}">${esc(lg)} (${n})</button>`).join("");
+    langsEl.querySelectorAll(".cat-pill").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeLang = btn.getAttribute("data-lang") || "all";
+        langsEl.querySelectorAll(".cat-pill").forEach((b) => b.classList.toggle("active", b === btn));
+        render();
+      });
+    });
+  }
 
   // Build category pills
   const catCounts = new Map();
@@ -93,10 +111,12 @@
   function render() {
     const q = (searchEl ? searchEl.value : "").trim().toLowerCase();
     const filtered = libs.filter((l) => {
+      if (activeLang !== "all" && l.og_lang !== activeLang) return false;
       if (activeCat !== "all" && l.category !== activeCat) return false;
       if (!q) return true;
       return (
         l.slug.toLowerCase().includes(q) ||
+        (l.og_lang || "").toLowerCase().includes(q) ||
         l.category.toLowerCase().includes(q) ||
         l.upstream_repo.toLowerCase().includes(q) ||
         (l.bugs_fixed || "").toLowerCase().includes(q) ||

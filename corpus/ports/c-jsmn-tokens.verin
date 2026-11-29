@@ -1,0 +1,69 @@
+/// Zero-Allocation Single-Pass JSON Tokenizer (MIT - zserge/jsmn).
+/// Returns total JSON token count or -1 on syntax/nesting/unterminated-string error.
+
+fn jsmn_count(js: str): int {
+  n = js.len
+  count = 0
+  depth = 0
+  i = 0
+  for _step in 0..n {
+    if i >= n { break }
+    c = js.charCode(i)
+    if c == 32 || c == 9 || c == 13 || c == 10 || c == 58 || c == 44 {
+      i += 1
+      continue
+    }
+    if c == 123 || c == 91 {
+      count += 1
+      depth += 1
+      i += 1
+      continue
+    }
+    if c == 125 || c == 93 {
+      depth -= 1
+      if depth < 0 { return -1 }
+      i += 1
+      continue
+    }
+    if c == 34 {
+      count += 1
+      i += 1
+      closed = false
+      for _s in 0..n {
+        if i >= n { break }
+        sc = js.charCode(i)
+        if sc == 92 {
+          i += 2
+          continue
+        }
+        if sc == 34 {
+          closed = true
+          i += 1
+          break
+        }
+        i += 1
+      }
+      if !closed { return -1 }
+      continue
+    }
+    if (c >= 48 && c <= 57) || c == 45 || c == 116 || c == 102 || c == 110 {
+      count += 1
+      for _p in 0..n {
+        if i >= n { break }
+        p = js.charCode(i)
+        if p == 32 || p == 9 || p == 13 || p == 10 || p == 44 || p == 125 || p == 93 || p == 58 { break }
+        i += 1
+      }
+      continue
+    }
+    return -1
+  }
+  return depth == 0 ? count : -1
+}
+
+view count_tokens(js: str): int = jsmn_count(js)
+
+state ready {
+  on parse(js: str) -> done(jsmn_count(js))
+}
+final state done(tokens)

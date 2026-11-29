@@ -260,8 +260,15 @@ test("3. Corpus SQLite database (benchmarks.sqlite) contains >=200 permissive li
     const libCount = (db.prepare("SELECT COUNT(*) AS n FROM libraries").get() as { n: number }).n;
     assert.ok(libCount >= 200, `Expected >=200 libraries in corpus DB, got ${libCount}`);
     const licenses = db.prepare("SELECT DISTINCT license FROM libraries").all() as Array<{ license: string }>;
+    const permRe = /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0|PSF-2\.0|CC0|Unlicense)(?: (?:\/|OR) (MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0|PSF-2\.0|CC0|Unlicense))*$/;
     for (const { license } of licenses) {
-      assert.match(license, /^(MIT|ISC|BSD-2-Clause|BSD-3-Clause|Apache-2\.0)$/, `Non-permissive license: ${license}`);
+      assert.match(license, permRe, `Non-permissive license: ${license}`);
+    }
+    const langs = new Set(
+      (db.prepare("SELECT DISTINCT og_lang FROM libraries").all() as Array<{ og_lang: string }>).map((r) => r.og_lang),
+    );
+    for (const expectedLang of ["JavaScript", "TypeScript", "Python", "Go", "Rust", "C"]) {
+      assert.ok(langs.has(expectedLang), `Expected corpus language ${expectedLang}`);
     }
     const benchSlugs = (db.prepare("SELECT COUNT(DISTINCT slug) AS n FROM benchmarks").get() as { n: number }).n;
     assert.equal(benchSlugs, libCount, "Every library must have recorded 3-way benchmarks");

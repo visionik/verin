@@ -1,0 +1,39 @@
+/// Strict IPv4 Dotted-Quad Parser rejecting octal leading zeros (BSD-3-Clause - golang/go net/netip).
+/// Prevents CVE-2021-29923 octal SSRF ambiguity. Returns packed u32 or -1 on invalid input.
+
+fn parse_ipv4(s: str): int {
+  n = s.len
+  out = 0
+  i = 0
+  for oct in 0..4 {
+    if i >= n { return -1 }
+    start = i
+    val = 0
+    for _d in 0..4 {
+      if i >= n { break }
+      c = s.charCode(i)
+      if c == 46 { break }
+      if c < 48 || c > 57 { return -1 }
+      val = val * 10 + (c - 48)
+      if val > 255 { return -1 }
+      i += 1
+    }
+    dlen = i - start
+    if dlen == 0 || dlen > 3 { return -1 }
+    if dlen > 1 && s.charCode(start) == 48 { return -1 }
+    out = out * 256 + val
+    if oct < 3 {
+      if i >= n || s.charCode(i) != 46 { return -1 }
+      i += 1
+    }
+  }
+  if i != n { return -1 }
+  return out
+}
+
+view parse4(s: str): int = parse_ipv4(s)
+
+state ready {
+  on parse(s: str) -> done(parse_ipv4(s))
+}
+final state done(ip)

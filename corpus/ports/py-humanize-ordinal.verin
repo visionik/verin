@@ -1,0 +1,38 @@
+/// Humanize ordinal & thousands formatter (MIT - python-humanize/humanize).
+
+fn ordinal(n: int): str {
+  sign = n < 0 ? "-" : ""
+  a = math.abs(n)
+  m100 = a % 100
+  suf = "th"
+  if m100 < 11 || m100 > 13 {
+    m10 = a % 10
+    if m10 == 1 { suf = "st" }
+    else if m10 == 2 { suf = "nd" }
+    else if m10 == 3 { suf = "rd" }
+  }
+  return sign + str(a) + suf
+}
+
+fn intcomma(n: int): str {
+  sign = n < 0 ? "-" : ""
+  s = str(math.abs(n))
+  rem = s.len % 3
+  out = rem > 0 ? s.slice(0, rem) : ""
+  i = rem
+  for _step in 0..s.len {
+    if i >= s.len { break }
+    if out.len > 0 { out = out + "," }
+    out = out + s.slice(i, i + 3)
+    i += 3
+  }
+  return sign + out
+}
+
+view format_ordinal(n: int): str = ordinal(n)
+view format_comma(n: int): str = intcomma(n)
+
+state ready {
+  on run(n: int) -> done(ordinal(n))
+}
+final state done(out)

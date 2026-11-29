@@ -1,0 +1,46 @@
+/// Single-Pass Multi-Pattern Keyword Scanner (MIT - BurntSushi/aho-corasick style).
+/// Scans a log buffer for ERROR, FATAL, PANIC, TIMEOUT, DENIED in one linear pass.
+
+fn match_at(s: str, i: int, pat: str): bool {
+  if i + pat.len > s.len { return false }
+  for k in 0..pat.len {
+    if s.charCode(i + k) != pat.charCode(k) { return false }
+  }
+  return true
+}
+
+fn count_keywords(s: str): int {
+  n = s.len
+  i = 0
+  hits = 0
+  for _step in 0..n {
+    if i >= n { break }
+    c = s.charCode(i)
+    adv = 0
+    if c == 69 && match_at(s, i, "ERROR") {
+      adv = 5
+    } else if c == 70 && match_at(s, i, "FATAL") {
+      adv = 5
+    } else if c == 80 && match_at(s, i, "PANIC") {
+      adv = 5
+    } else if c == 84 && match_at(s, i, "TIMEOUT") {
+      adv = 7
+    } else if c == 68 && match_at(s, i, "DENIED") {
+      adv = 6
+    }
+    if adv > 0 {
+      hits += 1
+      i += adv
+    } else {
+      i += 1
+    }
+  }
+  return hits
+}
+
+view count(s: str): int = count_keywords(s)
+
+state ready {
+  on scan(s: str) -> done(count_keywords(s))
+}
+final state done(hits)

@@ -1,0 +1,92 @@
+/// Shell-style wildcard matcher (PSF-2.0 - CPython Lib/fnmatch.py).
+/// Zero-regex O(N*M) worst-case linear-backtrack matcher supporting *, ?, [a-z], [!0-9].
+
+fn fnmatchcase(name: str, pat: str): bool {
+  ni = 0
+  pi = 0
+  nlen = name.len
+  plen = pat.len
+  starPi = -1
+  starNi = 0
+  lim = (nlen + plen + 1) * 4
+  for _step in 0..lim {
+    if ni >= nlen { break }
+    pc = pi < plen ? pat.charCode(pi) : -1
+    if pc == 42 {
+      starPi = pi
+      starNi = ni
+      pi += 1
+    } else if pc == 63 {
+      ni += 1
+      pi += 1
+    } else if pc == 91 {
+      j = pi + 1
+      if j < plen && (pat.charCode(j) == 33 || pat.charCode(j) == 94) { j += 1 }
+      if j < plen && pat.charCode(j) == 93 { j += 1 }
+      for _scan in 0..plen {
+        if j >= plen || pat.charCode(j) == 93 { break }
+        j += 1
+      }
+      if j >= plen {
+        if name.charCode(ni) == 91 {
+          ni += 1
+          pi += 1
+        } else if starPi != -1 {
+          pi = starPi + 1
+          starNi += 1
+          ni = starNi
+        } else {
+          return false
+        }
+      } else {
+        ch = name.charCode(ni)
+        c1 = pat.charCode(pi + 1)
+        neg = c1 == 33 || c1 == 94
+        k = neg ? pi + 2 : pi + 1
+        matched = false
+        for _cls in 0..plen {
+          if k >= j { break }
+          if k + 2 < j && pat.charCode(k + 1) == 45 {
+            if ch >= pat.charCode(k) && ch <= pat.charCode(k + 2) { matched = true }
+            k += 3
+          } else {
+            if pat.charCode(k) == ch { matched = true }
+            k += 1
+          }
+        }
+        if neg { matched = !matched }
+        if matched {
+          ni += 1
+          pi = j + 1
+        } else if starPi != -1 {
+          pi = starPi + 1
+          starNi += 1
+          ni = starNi
+        } else {
+          return false
+        }
+      }
+    } else if pc == name.charCode(ni) {
+      ni += 1
+      pi += 1
+    } else if starPi != -1 {
+      pi = starPi + 1
+      starNi += 1
+      ni = starNi
+    } else {
+      return false
+    }
+  }
+  for _tail in 0..plen {
+    if pi >= plen || pat.charCode(pi) != 42 { break }
+    pi += 1
+  }
+  return pi == plen
+}
+
+view matches(name: str, pat: str): bool = fnmatchcase(name, pat)
+
+state ready {
+  on check(name: str, pat: str) -> done(fnmatchcase(name, pat))
+}
+final state done(ok)

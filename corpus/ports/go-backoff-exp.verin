@@ -1,0 +1,23 @@
+/// Exponential Backoff (MIT - cenkalti/backoff).
+
+fn next_backoff(initialMs: float, maxMs: float, mult: float, attempt: int): int {
+  if attempt < 0 { return math.floor(initialMs) }
+  cur = initialMs
+  lim = maxMs / mult
+  for _i in 0..attempt {
+    if cur >= lim {
+      cur = maxMs
+      break
+    }
+    cur = cur * mult
+  }
+  if cur > maxMs { cur = maxMs }
+  return math.floor(cur)
+}
+
+view next_ms(initialMs: float, maxMs: float, mult: float, attempt: int): int = next_backoff(initialMs, maxMs, mult, attempt)
+
+state ready {
+  on calc(a: int) -> done(next_backoff(500.0, 60000.0, 1.5, a))
+}
+final state done(ms)

@@ -1,0 +1,36 @@
+/// Lexical POSIX Path Cleaner (BSD-3-Clause - golang/go path.Clean).
+
+fn clean_path(p: str): str {
+  if p.len == 0 { return "." }
+  rooted = p.charCode(0) == 47
+  parts = p.split("/")
+  stack: list = []
+  for i in 0..parts.len {
+    seg = parts[i]
+    if seg.len == 0 || seg == "." { continue }
+    if seg == ".." {
+      if stack.len > 0 && stack[stack.len - 1] != ".." {
+        stack = stack.slice(0, stack.len - 1)
+      } else if !rooted {
+        stack = [...stack, ".."]
+      }
+    } else {
+      stack = [...stack, seg]
+    }
+  }
+  out = ""
+  for i in 0..stack.len {
+    if i > 0 { out = out + "/" }
+    out = out + stack[i]
+  }
+  if rooted { return "/" + out }
+  if out.len == 0 { return "." }
+  return out
+}
+
+view clean(p: str): str = clean_path(p)
+
+state ready {
+  on run(p: str) -> done(clean_path(p))
+}
+final state done(out)

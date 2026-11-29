@@ -1,0 +1,63 @@
+/// RFC 3986 Percent-Encoding Codec (MIT/Apache-2.0 - servo/rust-url).
+
+fn is_unreserved(c: int): bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126
+}
+
+fn hex_val(c: int): int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+fn percent_encode(s: str): str {
+  hex = "0123456789ABCDEF"
+  out = ""
+  for i in 0..s.len {
+    b = s.charCode(i)
+    if is_unreserved(b) {
+      out = out + s.slice(i, i + 1)
+    } else {
+      hi = math.band(math.bshr(b, 4), 15)
+      lo = math.band(b, 15)
+      out = out + "%" + hex.slice(hi, hi + 1) + hex.slice(lo, lo + 1)
+    }
+  }
+  return out
+}
+
+fn byte_to_ascii(b: int): str {
+  tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+  if b >= 32 && b <= 126 { return tbl.slice(b - 32, b - 31) }
+  return "?"
+}
+
+fn percent_decode(s: str): str {
+  n = s.len
+  out = ""
+  i = 0
+  for _k in 0..n {
+    if i >= n { break }
+    if s.charCode(i) == 37 && i + 2 < n {
+      hi = hex_val(s.charCode(i + 1))
+      lo = hex_val(s.charCode(i + 2))
+      if hi >= 0 && lo >= 0 {
+        out = out + byte_to_ascii(hi * 16 + lo)
+        i += 3
+        continue
+      }
+    }
+    out = out + s.slice(i, i + 1)
+    i += 1
+  }
+  return out
+}
+
+view encode(s: str): str = percent_encode(s)
+view decode(s: str): str = percent_decode(s)
+
+state ready {
+  on enc(s: str) -> done(percent_encode(s))
+}
+final state done(out)
