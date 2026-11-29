@@ -86,3 +86,48 @@ test("3. verin eval enforces strict capability & fs:ro sandboxing", () => {
     rmSync(ws, { recursive: true, force: true });
   }
 });
+
+test("4. Pipe verbs sort, tally, group, sum, min, max support BOTH string field names and .field expressions", () => {
+  const ndjson = [
+    '{"svc":"api","ms":120}',
+    '{"svc":"auth","ms":40}',
+    '{"svc":"api","ms":310}',
+    '{"svc":"db","ms":80}',
+  ].join("\n");
+  const script = `
+    rows = stdin | data.ndjson
+    return {
+      tallyStr: rows | tally("svc"),
+      tallyDot: rows | tally(.svc),
+      sortStrDesc: rows | sort("-ms") | map(.svc),
+      sortDotDesc: rows | sort(-.ms) | map(.svc),
+      groupStr: keys(rows | group("svc")) | sort,
+      groupDot: keys(rows | group(.svc)) | sort,
+      sumStr: rows | sum("ms"),
+      sumDot: rows | sum(.ms),
+      minStr: rows | min("ms"),
+      minDot: rows | min(.ms),
+      maxStr: rows | max("ms"),
+      maxDot: rows | max(.ms)
+    }
+  `;
+  const r = spawnSync(process.execPath, [CLI, "-e", script], { input: ndjson, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual(out.tallyStr, out.tallyDot);
+  assert.deepEqual(out.tallyStr, [
+    { key: "api", n: 2 },
+    { key: "auth", n: 1 },
+    { key: "db", n: 1 },
+  ]);
+  assert.deepEqual(out.sortStrDesc, out.sortDotDesc);
+  assert.deepEqual(out.sortStrDesc, ["api", "api", "db", "auth"]);
+  assert.deepEqual(out.groupStr, out.groupDot);
+  assert.deepEqual(out.groupStr, ["api", "auth", "db"]);
+  assert.equal(out.sumStr, 550);
+  assert.equal(out.sumDot, 550);
+  assert.equal(out.minStr, 40);
+  assert.equal(out.minDot, 40);
+  assert.equal(out.maxStr, 310);
+  assert.equal(out.maxDot, 310);
+});

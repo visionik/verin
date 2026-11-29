@@ -4463,15 +4463,38 @@ class FnBuilder {
       this.emitParLoop(leftLocal, stage.args[0]);
       return;
     }
+    const normalizeFieldSelector = (arg: Expr, allowLeadingMinus = false): Expr => {
+      if (arg.kind === "string" && arg.parts.length === 1 && arg.parts[0].kind === "text") {
+        const s = arg.parts[0].value;
+        if (allowLeadingMinus && s.startsWith("-") && s.length > 1) {
+          return {
+            kind: "unary",
+            op: "-",
+            expr: { kind: "subject_prop", prop: s.slice(1), span: arg.span },
+            span: arg.span,
+          };
+        }
+        if (s.length > 0) {
+          return { kind: "subject_prop", prop: s, span: arg.span };
+        }
+      }
+      return arg;
+    };
     if (stage.name === "sort" && stage.args.length <= 1) {
       const descArg = stage.namedArgs.find((na) => na.name === "desc");
       const forceDesc = descArg?.value.kind === "bool" && descArg.value.value === true;
-      const keyExpr: Expr = stage.args.length === 1 ? stage.args[0] : { kind: "subject", span: stage.span };
+      const keyExpr: Expr =
+        stage.args.length === 1
+          ? normalizeFieldSelector(stage.args[0], true)
+          : { kind: "subject", span: stage.span };
       this.emitSortLoop(leftLocal, keyExpr, forceDesc);
       return;
     }
     if (stage.name === "tally" && stage.args.length <= 1) {
-      const keyExpr: Expr = stage.args.length === 1 ? stage.args[0] : { kind: "subject", span: stage.span };
+      const keyExpr: Expr =
+        stage.args.length === 1
+          ? normalizeFieldSelector(stage.args[0], false)
+          : { kind: "subject", span: stage.span };
       this.emitTallyLoop(leftLocal, keyExpr);
       return;
     }
@@ -4496,8 +4519,30 @@ class FnBuilder {
       return;
     }
     if (stage.name === "group" && stage.args.length === 1) {
-      this.emitGroupLoop(leftLocal, stage.args[0]);
+      this.emitGroupLoop(leftLocal, normalizeFieldSelector(stage.args[0], false));
       return;
+    }
+    if ((stage.name === "sum" || stage.name === "min" || stage.name === "max") && stage.args.length === 1) {
+      const a0 = stage.args[0];
+      const isPlainStr = a0.kind === "string" && a0.parts.length === 1 && a0.parts[0].kind === "text";
+      if (!isPlainStr) {
+        const mappedLocal = this.allocI32();
+        this.emitMapLoop(leftLocal, a0);
+        this.localSet(mappedLocal);
+        const argsList = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(argsList);
+        this.localGet(argsList);
+        this.localGet(mappedLocal);
+        this.call(FN.list_push);
+        this.emit(OP_DROP);
+        this.pushStrPtrLen("pipe");
+        this.pushStrPtrLen(stage.name);
+        this.localGet(argsList);
+        this.i32Const(tryMode ? 1 : 0);
+        this.call(FN.call_host);
+        return;
+      }
     }
 
     const argsList = this.allocI32();

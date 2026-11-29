@@ -3372,12 +3372,16 @@ function createRuntime(
         case "min": {
           const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
           if (arr.length === 0) return null;
-          return arr.reduce((a: any, b: any) => (b < a ? b : a));
+          const field = args[1] !== undefined ? String(args[1]) : undefined;
+          const vals = field ? arr.map((it: any) => (it && typeof it === "object" ? it[field] : it)) : arr;
+          return vals.reduce((a: any, b: any) => (b < a ? b : a));
         }
         case "max": {
           const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [];
           if (arr.length === 0) return null;
-          return arr.reduce((a: any, b: any) => (b > a ? b : a));
+          const field = args[1] !== undefined ? String(args[1]) : undefined;
+          const vals = field ? arr.map((it: any) => (it && typeof it === "object" ? it[field] : it)) : arr;
+          return vals.reduce((a: any, b: any) => (b > a ? b : a));
         }
         case "flat": {
           const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? target : [target];

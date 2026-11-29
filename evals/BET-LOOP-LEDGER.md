@@ -513,3 +513,16 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/eval-cli.test.ts`: **3 / 3 passing** (`verin --version` / `--help` exit 0, piped NDJSON exact match, `fs:ro` write blocked with 0 files created, `web` denied pre-execution).
   - `npm run build`: **45 JS modules clean**, 0 new dependencies.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 30 - Full Pipe Verb Symmetry (`"field"` AND `.field`) Across `sort`, `tally`, `group`, `sum`, `min`, `max`
+- **Category:** Better AX/DX + Bug Fix (Pipe Ergonomics & Silent Wrong-Key Elimination)
+- **Hypothesis:** Dogfooding Cycle 29's `verin -e` uncovered a major silent AX pitfall across Verin's pipe verbs: `select("service")` and `sum("ms")` expected string field names, whereas `sort`/`tally`/`group` evaluated string literals `"service"` as constant keys for every item (causing even `src/playground.ts`'s `agent-pipeline` example `rows | tally("service")` to silently return `[{"key":"service","n":4}]`!), and `min`/`max` ignored field arguments completely while `sum(.ms)` / `min(.ms)` / `max(.ms)` failed on `.field` selectors. Making all 6 verbs (`sort`, `tally`, `group`, `sum`, `min`, `max`) accept BOTH string field names (`"ms"`, `"-ms"`) AND `.field`/expression selectors (`.ms`, `-.ms`, `.price * .qty`) eliminates an entire class of silent LLM & developer bugs.
+- **Changes:**
+  - `src/wasm-emit.ts`: normalize plain string literal selectors (`"field"` -> `.field`, `"-field"` -> `-.field` in `sort`) for `sort`, `tally`, and `group`; map non-string expression selectors (`.ms`, lambdas) before calling `pipe.sum`, `pipe.min`, `pipe.max`.
+  - `src/host.ts`: support optional field-name extraction in `pipe.min(field)` and `pipe.max(field)`, matching `pipe.sum(field)`.
+  - `test/eval-cli.test.ts`: add test #4 proving exact output equality between string field names and `.field` selectors across all 6 verbs (`sort`, `tally`, `group`, `sum`, `min`, `max`).
+- **Measurement:**
+  - `test/eval-cli.test.ts` + `test/playground.test.ts` + `test/evals.test.ts`: **10 / 10 passing** (100% parity between `"field"` and `.field` across all 6 verbs).
+  - Full hygiene gate: `npm test` (**179 / 179 passing**), `npm run build` (45 JS modules), `node website/build.ts`, `npm pack --dry-run` (0 warnings).
+- **Verdict:** **PROMOTED.**
