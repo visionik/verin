@@ -13,11 +13,21 @@ grammar HttpHead : abnf(max_bytes: 8kb) <<<abnf
   header-line = 1*VCHAR *(SP / HTAB / VCHAR)
 abnf>>>
 
+// Extracts a header value by lowercase name (or "" if omitted).
+fn parseHeader(headers: str, lowerName: str): str {
+  prefix = lowerName + ":"
+  hit = headers | lines | find(.lower().starts(prefix))
+  if hit {
+    return hit.after(":").trim()
+  }
+  return ""
+}
+
 // Extracts integer Content-Length from parsed header lines (or 0 if omitted).
 fn parseContentLength(headers: str): int {
-  hit = headers | lines | find(.lower().starts("content-length:"))
-  if hit {
-    return int(hit.after(":").trim())
+  raw = parseHeader(headers, "content-length")
+  if raw != "" {
+    return int(raw)
   }
   return 0
 }
@@ -40,12 +50,14 @@ fn tryReadRequest(buf: str) {
   body = parsed.rest.slice(0, cl)
   remaining = parsed.rest.slice(cl)
   keepAlive = !parsed.headers.lower().has("connection: close")
+  accept = parseHeader(parsed.headers, "accept")
   return {
     status: "ok",
     req: {
       method: parsed.method,
       target: parsed.target,
       version: parsed.version,
+      accept: accept,
       body: body,
       keepAlive: keepAlive,
     },

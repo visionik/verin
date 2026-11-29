@@ -622,6 +622,7 @@ function renderFooter(): string {
       <a href="/corpus">Corpus Benchmarks</a>
       <a href="/evals">Agent Evals</a>
       <a href="/stats">Live Server Stats</a>
+      <a href="/llms.txt">llms.txt</a>
       <a href="${SERVER_ST_URL}" target="_blank" rel="noopener">Server Source</a>
       <a href="https://github.com/visionik/verin" target="_blank" rel="noopener">GitHub</a>
     </div>
@@ -638,7 +639,9 @@ function pageShell(opts: {
   scripts?: string[];
   noFooter?: boolean;
 }): string {
-  const canonical = `https://verin-lang.org${opts.canonicalPath ?? "/"}`;
+  const canonPath = opts.canonicalPath ?? "/";
+  const canonical = `https://verin-lang.org${canonPath}`;
+  const mdPath = canonPath === "/" ? "/index.md" : `${canonPath.replace(/\/$/, "")}.md`;
   const ogImg = `https://verin-lang.org/og-card.svg`;
   return `<!doctype html>
 <html lang="en" data-theme="light">
@@ -648,6 +651,8 @@ function pageShell(opts: {
   <title>${escHtml(opts.title)}</title>
   <meta name="description" content="${escHtml(opts.description)}" />
   <link rel="canonical" href="${escHtml(canonical)}" />
+  <link rel="alternate" type="text/markdown" href="${escHtml(mdPath)}" title="Markdown representation" />
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="LLM site index (llms.txt)" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Verin" />
   <meta property="og:title" content="${escHtml(opts.title)}" />
@@ -2113,6 +2118,285 @@ node evals/run.ts --suite hard --provider codex  --model default --concurrency 3
 `,
 });
 writeFileSync(join(DIST, "evals.html"), evalsHtml, "utf8");
+
+// 9b. Generate Markdown mirrors (.md), /llms.txt, and /llms-full.txt for AI agents & Accept: text/markdown
+mkdirSync(join(DIST, "docs"), { recursive: true });
+const rawDocsById = new Map<string, string>();
+for (const d of docsData) {
+  const rawMd = readFileSync(join(DOCS, d.file), "utf8");
+  rawDocsById.set(d.id, rawMd);
+  writeFileSync(join(DIST, "docs", `${d.id}.md`), rawMd, "utf8");
+}
+if (rawDocsById.has("faq")) {
+  writeFileSync(join(DIST, "faq.md"), rawDocsById.get("faq")!, "utf8");
+}
+
+// Compute per-language corpus stats for corpus.md & index.md
+const geoMean = (vals: number[]) =>
+  vals.length > 0 ? Math.exp(vals.reduce((a, v) => a + Math.log(v), 0) / vals.length) : 0;
+const llvmGeomeanAll = geoMean(ratios).toFixed(2);
+const langOrderMd = ["Python", "TypeScript", "JavaScript", "Go", "Rust", "C"];
+const langTableRowsMd = langOrderMd
+  .map((lang) => {
+    const sub = corpusLibs.filter((r) => r.og_lang === lang && r.llvm_us > 0);
+    if (sub.length === 0) return null;
+    const subRatios = sub.map((r) => r.og_us / r.llvm_us);
+    const wins = subRatios.filter((v) => v >= 1.0).length;
+    const gm = geoMean(subRatios).toFixed(2);
+    const top = [...sub]
+      .sort((a, b) => b.og_us / b.llvm_us - a.og_us / a.llvm_us)
+      .slice(0, 3)
+      .map((r) => `\`${r.slug}\` ${(r.og_us / r.llvm_us).toFixed(2)}x`)
+      .join(", ");
+    return `| ${lang} | ${sub.length} | ${wins} / ${sub.length} | ${gm}x | ${top} |`;
+  })
+  .filter(Boolean)
+  .join("\n");
+
+const indexMd = `# Verin
+
+> Software AI agents can write, and humans can actually trust. Capability-sandboxed WebAssembly, JSON-snapshot durability, built-in formal model checking, and Full-LTO LLVM Native speed with zero npm runtime dependencies.
+
+- Website: https://verin-lang.org
+- Repository: https://github.com/visionik/verin
+- npm: https://www.npmjs.com/package/verin-lang (MIT License, Node 22+, zero runtime dependencies)
+- LLM Index: https://verin-lang.org/llms.txt (full docs bundle: https://verin-lang.org/llms-full.txt)
+
+## Key Measured Results
+
+- **${corpusSummary.count}-Library Polyglot Corpus (${langBreakdownStr}):** ${corpusSummary.totalOgSloc.toLocaleString()} -> ${corpusSummary.totalStSloc.toLocaleString()} SLOC (${corpusSummary.slocPct}%), cyclomatic complexity ${corpusSummary.ccPct}%.
+- **LLVM Native Performance (not bare-metal):** Faster than upstream on **${corpusSummary.beatV8} / ${corpusSummary.count} (${((corpusSummary.beatV8 / corpusSummary.count) * 100).toFixed(1)}%)** libraries (median **${corpusSummary.medRatio}x**, geomean **${llvmGeomeanAll}x**, up to **${corpusSummary.maxLlvmRatio}x**), while enforcing fuel metering, bounds safety without a GC or borrow checker, capability sandboxing, durable rollback, and formal verification.
+- **Sandboxed WebAssembly:** Avg **${corpusSummary.avgWasmKb} KB** \`.wasm\` (zero C toolchain, faster than upstream on ${corpusSummary.beatOgWasm}/${corpusSummary.count}, median ${corpusSummary.medWasmRatio}x vs OG in Node due to JS-to-WASM marshaling and fuel metering).
+- **Agent Evals (3 Vendors, 4 Frontier Models):** **32 / 32 (100%)** Code-Mode accuracy vs 27/32 Raw MCP (3.3x to 28.7x cheaper); beats native Claude Code Bash/Python across every metric (-67.1% context tokens, -43.9% USD, -10.6% wall time); **100% pass@2** (95.8% pass@1, 100% on Sonnet & Codex) vs TypeScript with -46.1% shorter code.
+
+## Quick Start
+
+### CLI / Standalone
+\`\`\`bash
+npm i -g verin-lang && verin skill
+\`\`\`
+
+### Claude Code Plugin
+\`\`\`
+/plugin install verin --marketplace visionik/verin
+\`\`\`
+(Or two-step: \`/plugin marketplace add visionik/verin\` then \`/plugin install verin@verin\`.)
+
+### xAI Grok Build Plugin
+\`\`\`bash
+grok plugin marketplace add visionik/verin && grok plugin install verin@verin --trust
+\`\`\`
+
+### Pi (pi.dev) Native Extension (In-Process WASM, Zero MCP)
+\`\`\`bash
+pi install npm:verin-lang
+\`\`\`
+
+### MCP / OpenAI Codex (No Global Install)
+\`\`\`bash
+npx -y verin-lang mcp --stdio --caps fs:ro
+\`\`\`
+
+## Six Core Properties
+
+1. **Strict Sandboxing:** Explicit file-level \`use fs\` capabilities and monotonic \`policy\` budgets enforced at the WebAssembly boundary before the first instruction runs.
+2. **Real Durability:** Explicit statechart variables persisted as inspectable JSON snapshots plus atomic \`transact\` and LIFO \`unwind\` rollback on failure.
+3. **Shorter Code to Review:** Pipelines (\`|\`), pattern matching, bounded loops, and statecharts cut real libraries by ${corpusSummary.slocPct}% SLOC.
+4. **Two Compilation Targets:** ~${corpusSummary.avgWasmKb} KB sandboxed \`.wasm\` (zero C toolchain) and ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM Native binaries.
+5. **Model Checking & Formal Exports:** Built-in BFS \`verifyWasm\` on the compiled \`.wasm\` binary with shortest counterexamples, plus 1:1 export to Lean 4, TLA+, and Z3.
+6. **Auditable by Humans:** Auto-generated Mermaid state diagrams, RFC-style ASCII packet layouts from declarative \`frame\`/\`grammar\` codecs, and embedded binary capability manifests.
+
+## Pages (Markdown Available via \`Accept: text/markdown\` or \`.md\` Suffix)
+
+- [Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md)
+- [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md)
+- [224-Port Benchmark Corpus](https://verin-lang.org/corpus.md)
+- [Frequently Asked Questions](https://verin-lang.org/faq.md)
+- [Documentation Index](https://verin-lang.org/docs.md)
+- [Browser Playground](https://verin-lang.org/playground.md)
+- [Live Server Stats](https://verin-lang.org/stats.md)
+`;
+writeFileSync(join(DIST, "index.md"), indexMd, "utf8");
+
+const cmRowsMd = cmModels
+  .map((m) => {
+    const r = m.data.summary?.rawMcp ?? {};
+    const v = m.data.summary?.verinCodeMode ?? {};
+    const n = m.data.summary?.tasks ?? 8;
+    const costX = v.totalCostUsd > 0 ? `${(r.totalCostUsd / v.totalCostUsd).toFixed(1)}x cheaper` : "";
+    return `| ${m.label} | ${r.passed}/${n} -> **${v.passed}/${n}** | ${Number(r.meanTurns).toFixed(2)} -> **${Number(v.meanTurns).toFixed(2)}** | ${(Number(r.totalContextTokens) / 1000).toFixed(1)}k -> **${(Number(v.totalContextTokens) / 1000).toFixed(1)}k** | $${Number(r.totalCostUsd).toFixed(4)} -> **$${Number(v.totalCostUsd).toFixed(4)}** (${costX}) | ${(Number(r.meanWallMs) / 1000).toFixed(1)}s -> **${(Number(v.meanWallMs) / 1000).toFixed(1)}s** |`;
+  })
+  .join("\n");
+
+const nativeRowsMd = nativeVsVerinModels
+  .map((m) => {
+    const sn = m.data.summary?.native ?? {};
+    const sv = m.data.summary?.verinCodeMode ?? {};
+    const n = m.data.summary?.tasks ?? 8;
+    const ctxPct = sn.totalContextTokens > 0 ? `${(((sv.totalContextTokens - sn.totalContextTokens) / sn.totalContextTokens) * 100).toFixed(1)}%` : "0%";
+    const costPct = sn.totalCostUsd > 0 ? `${(((sv.totalCostUsd - sn.totalCostUsd) / sn.totalCostUsd) * 100).toFixed(1)}%` : "0%";
+    const wallPct = sn.meanWallMs > 0 ? `${(((sv.meanWallMs - sn.meanWallMs) / sn.meanWallMs) * 100).toFixed(1)}%` : "0%";
+    return `| ${m.label} | ${sn.passed}/${n} vs **${sv.passed}/${n}** | ${Number(sn.meanTurns).toFixed(2)} vs **${Number(sv.meanTurns).toFixed(2)}** | ${(Number(sn.totalContextTokens) / 1000).toFixed(1)}k vs **${(Number(sv.totalContextTokens) / 1000).toFixed(1)}k** (${ctxPct}) | $${Number(sn.totalCostUsd).toFixed(4)} vs **$${Number(sv.totalCostUsd).toFixed(4)}** (${costPct}) | ${(Number(sn.meanWallMs) / 1000).toFixed(1)}s vs **${(Number(sv.meanWallMs) / 1000).toFixed(1)}s** (${wallPct}) |`;
+  })
+  .join("\n");
+
+const evalsMd = `# Can AI Agents Write Verin? (Agent Evals)
+
+> Short answer: **Yes.** Across 80+ automated paired tasks on Claude, OpenAI Codex, and xAI Grok, frontier models write Verin reliably cold-start (**100% pass@2**, **95.8% pass@1**, **-46.1% shorter code** than TypeScript), achieve **32/32 (100%)** in sandboxed Verin Code-Mode vs **27/32** for Raw MCP (3.3x to 28.7x cheaper), and beat normal unsandboxed Claude Code Bash/Python on tokens (-67.1%), cost (-43.9%), and speed (-10.6%).
+
+- HTML page: https://verin-lang.org/evals
+- Raw JSON transcripts & ledger: https://github.com/visionik/verin/tree/main/evals
+
+## TL;DR Executive Summary
+
+1. **Can AI agents write Verin reliably?** **YES:** 100% pass@2 (48/48 passing), 95.8% pass@1 (100% on Claude Sonnet & OpenAI Codex) with -46.1% fewer lines of code and -17.3% fewer output tokens than TypeScript (-38.1% output tokens / -62.4% SLOC on the Tier-2 Hard Suite).
+2. **Is Verin Code-Mode faster and cheaper than Raw MCP?** **YES:** 32/32 (100%) accuracy vs 27/32 for Raw MCP across 3 vendors and 4 models, cutting tool turns by 57% to 81%, context tokens by up to 96%, and real USD cost by 3.3x to 28.7x.
+3. **Is Verin Code-Mode faster and cheaper than native OS Bash/Python agents?** **YES ON CLAUDE, MIXED ON OTHERS:** Beats native Claude Code across every metric (-67.1% context tokens Holm p=0.0024, -43.9% USD, -10.6% faster); ties OpenAI Codex on turns (2.25 vs 2.25); uses fewer context tokens on xAI Grok 4.7 while native Python is faster on wall time, with Verin enforcing an 8 KB read-only WASM sandbox.
+
+## 1. Sandboxed Verin Code-Mode vs. Raw MCP (3 Vendors, 4 Models, 32 Paired Runs)
+
+| Model | Accuracy (Raw -> Verin) | Mean Turns | Context Tokens | Total Cost (USD) | Mean Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+${cmRowsMd}
+
+## 2. Sandboxed Verin Code-Mode vs. Unsandboxed Native Agent (Bash / Python / Grep, 24 Paired Runs)
+
+| Vendor / Model | Accuracy (Native vs Verin) | Mean Turns | Context Tokens | Total Cost (USD) | Mean Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+${nativeRowsMd}
+
+## 3. Cold-Start Verin vs. TypeScript (n=48 Paired Tasks)
+
+- **Overall pass@1:** 95.8% (100% on Claude Sonnet 4.6 and OpenAI Codex; 87.5% on Claude Haiku 4.5).
+- **Overall pass@2:** **100.0% (48/48)** after compiler diagnostic feedback.
+- **Conciseness:** **-46.1% SLOC** and **-17.3% output tokens** on v1; **-62.4% SLOC** and **-38.1% output tokens** on the Tier-2 Hard Suite (protocols, binary framing, durable rollback, formal invariants).
+- **Multi-turn cached sessions (Claude Sonnet, 16 paired turns):** 93.8% pass@1 (vs 87.5% TS), 100% pass@2, -51.1% output tokens (Holm p=0.0334), -67.4% SLOC, -38.8% billed USD.
+`;
+writeFileSync(join(DIST, "evals.md"), evalsMd, "utf8");
+
+const corpusMd = `# Verin ${corpusSummary.count}-Library Polyglot Benchmark Corpus
+
+> Empirical comparison of ${corpusSummary.count} parity-tested open-source libraries across 6 languages (${langBreakdownStr}) ported to Verin and measured in \`corpus/benchmarks.sqlite\`.
+
+- Interactive table & side-by-side source viewer: https://verin-lang.org/corpus
+- Full machine-readable dataset (JSON): https://verin-lang.org/corpus-data.json
+
+## Summary Metrics (n=${corpusSummary.count})
+
+| Metric | Measured Result |
+| :--- | :--- |
+| Source lines (SLOC) | ${corpusSummary.totalOgSloc.toLocaleString()} -> ${corpusSummary.totalStSloc.toLocaleString()} (**${corpusSummary.slocPct}%**) |
+| Cyclomatic complexity | ${totalOgCc.toLocaleString()} -> ${totalStCc.toLocaleString()} (**${corpusSummary.ccPct}%**) |
+| Sandboxed \`.wasm\` size | **${corpusSummary.avgWasmKb} KB** avg |
+| LLVM Native binary size | **${corpusSummary.avgNativeKb} KB** avg |
+| Verin LLVM Native vs OG | Faster on **${corpusSummary.beatV8} / ${corpusSummary.count} (${((corpusSummary.beatV8 / corpusSummary.count) * 100).toFixed(1)}%)** (median **${corpusSummary.medRatio}x**, geomean **${llvmGeomeanAll}x**, up to **${corpusSummary.maxLlvmRatio}x**) |
+| Verin WASM (\`i64\`) vs OG | Faster on **${corpusSummary.beatOgWasm} / ${corpusSummary.count}** (median **${corpusSummary.medWasmRatio}x**, max **${corpusSummary.maxWasmRatio}x**; pays JS-to-WASM marshaling + fuel metering in Node) |
+
+> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats ${((corpusSummary.beatV8 / corpusSummary.count) * 100).toFixed(1)}% of bare upstream libraries *while* enforcing deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with \`transact\`/\`unwind\` rollback, and model-checkable statecharts, all in ${corpusSummary.slocPct}% fewer lines of code.
+
+## Breakdown by Upstream Language
+
+| Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Top Standouts |
+| :--- | :---: | :---: | :---: | :--- |
+${langTableRowsMd}
+`;
+writeFileSync(join(DIST, "corpus.md"), corpusMd, "utf8");
+
+const docsIndexMd = `# Verin Documentation
+
+> Complete language, runtime, security, protocol, and interop documentation for Verin. Every guide is available as HTML or Markdown (append \`.md\` or send \`Accept: text/markdown\`).
+
+${docsData.map((d) => `- [${d.title}](https://verin-lang.org/docs/${d.id}.md) (${d.group})`).join("\n")}
+`;
+writeFileSync(join(DIST, "docs.md"), docsIndexMd, "utf8");
+
+const playgroundMd = `# Verin Interactive Browser Playground
+
+> Compile \`.verin\` to WebAssembly, step statecharts and virtual timers, inspect live execution traces and variable diffs, simulate crash-and-restore JSON snapshots, and run built-in BFS formal model checking (\`verifyWasm\`) 100% client-side in your browser.
+
+- Live Playground: https://verin-lang.org/playground
+- Agent Primer (syntax reference): https://verin-lang.org/docs/agent-primer.md
+
+## Local CLI Equivalents
+
+\`\`\`bash
+npm i -g verin-lang
+verin run file.verin            # Run in capability-sandboxed WASM VM
+verin verify file.verin --explain # BFS safety & liveness proof with counterexample trace
+verin trace file.verin          # Per-step state transitions and variable diffs
+verin compile file.verin --target native -o ./app # Full-LTO LLVM Native binary
+\`\`\`
+`;
+writeFileSync(join(DIST, "playground.md"), playgroundMd, "utf8");
+
+const statsMd = `# Verin Live Server Telemetry
+
+> \`verin-lang.org\` is served in production by a verified Verin HTTP/2 (RFC 9113) + HTTP/1.1 WebAssembly server (\`website/server.verin\` + \`website/lib/http2.verin\`) running under strict read-only filesystem capability (\`caps(fs: "ro")\`).
+
+- Live Dashboard (HTML): https://verin-lang.org/stats
+- Live Telemetry JSON: https://verin-lang.org/api/stats
+- Health Check JSON: https://verin-lang.org/health
+- Server Source: https://github.com/visionik/verin/blob/main/website/server.verin
+- HTTP/2 Codec Source: https://github.com/visionik/verin/blob/main/website/lib/http2.verin
+`;
+writeFileSync(join(DIST, "stats.md"), statsMd, "utf8");
+
+// Generate /llms.txt (llmstxt.org standard)
+const optionalIds = new Set(["whitepaper", "v05-perf", "v06-targets"]);
+const primaryDocsLinks = docsData
+  .filter((d) => !optionalIds.has(d.id) && d.id !== "faq")
+  .map((d) => `- [${d.title}](https://verin-lang.org/docs/${d.id}.md): ${d.group} guide.`)
+  .join("\n");
+const optionalDocsLinks = docsData
+  .filter((d) => optionalIds.has(d.id))
+  .map((d) => `- [${d.title}](https://verin-lang.org/docs/${d.id}.md): ${d.group} reference.`)
+  .join("\n");
+
+const llmsTxt = `# Verin
+
+> Verin is an MIT-licensed, zero-dependency programming language built for AI agents to write and humans to audit. It combines capability-sandboxed WebAssembly execution, JSON-snapshot durability with \`transact\`/\`unwind\` rollback, built-in BFS formal model checking (plus Lean 4 / TLA+ / Z3 export), and Full-LTO LLVM Native compilation.
+
+Any page on \`verin-lang.org\` returns clean Markdown when requested with \`Accept: text/markdown\` or by appending \`.md\` to the URL.
+
+- Install CLI: \`npm i -g verin-lang && verin skill\`
+- Claude Code Plugin: \`/plugin install verin --marketplace visionik/verin\`
+- xAI Grok Build Plugin: \`grok plugin marketplace add visionik/verin && grok plugin install verin@verin --trust\`
+- Pi (\`pi.dev\`) Extension: \`pi install npm:verin-lang\`
+- MCP / OpenAI Codex: \`npx -y verin-lang mcp --stdio --caps fs:ro\`
+
+## Core
+
+- [Home Overview](https://verin-lang.org/index.md): Value proposition, verified results, and Quick Start for CLI and coding agents.
+- [AI Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md): Compact (<1,000-token) complete syntax, capability, and stdlib primer for writing Verin reliably on the first try.
+- [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md): Paired benchmarks across Claude Sonnet/Haiku, OpenAI Codex, and xAI Grok 4.7 (Code-Mode vs Raw MCP, vs Native Bash/Python, and Cold-Start vs TypeScript).
+- [Frequently Asked Questions](https://verin-lang.org/faq.md): Honest answers on sandboxing, durability, WASM vs LLVM tradeoffs, and production readiness.
+- [224-Port Benchmark Corpus](https://verin-lang.org/corpus.md): Summary and per-language benchmarks across 6 languages (full JSON at https://verin-lang.org/corpus-data.json).
+
+## Documentation
+
+${primaryDocsLinks}
+
+## Optional
+
+${optionalDocsLinks}
+- [Full Documentation Bundle (llms-full.txt)](https://verin-lang.org/llms-full.txt): Single-fetch concatenation of the overview, Agent Primer, Agent Evals, Corpus summary, FAQ, and core technical guides (excludes the 63 KB academic whitepaper).
+- [Interactive Browser Playground](https://verin-lang.org/playground.md): Client-side WASM compiler, trace stepper, and formal verifier.
+- [Live Server Stats](https://verin-lang.org/stats.md): Telemetry and source links for \`website/server.verin\`.
+`;
+writeFileSync(join(DIST, "llms.txt"), llmsTxt, "utf8");
+
+// Generate /llms-full.txt (focused single-fetch bundle of high-signal docs, excluding 63 KB whitepaper)
+const fullBundleIds = ["agent-primer", "intro", "faq", "language-spec", "stdlib-interop", "protocols", "security", "architecture", "platform"];
+const llmsFullTxt = [
+  indexMd.trim(),
+  evalsMd.trim(),
+  corpusMd.trim(),
+  ...fullBundleIds
+    .map((id) => rawDocsById.get(id)?.trim())
+    .filter((s): s is string => Boolean(s)),
+  `# Additional Deep-Dive References\n\n- [Technical Whitepaper](https://verin-lang.org/docs/whitepaper.md)\n- [v0.5 High-Performance Primitives](https://verin-lang.org/docs/v05-perf.md)\n- [v0.6 Targets & Inline WASM SIMD](https://verin-lang.org/docs/v06-targets.md)\n- [Full 224-Library Corpus JSON](https://verin-lang.org/corpus-data.json)\n`,
+].join("\n\n---\n\n") + "\n";
+writeFileSync(join(DIST, "llms-full.txt"), llmsFullTxt, "utf8");
 
 // 10. Favicon, OpenGraph social preview card, robots.txt & sitemap.xml
 writeFileSync(

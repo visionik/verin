@@ -205,11 +205,12 @@ fn lookupHpack(idx: int, dyn: list): H2Header {
   return H2Header { name: "", value: "" }
 }
 
-// Decodes an HPACK header block fragment, updating dynamic table & extracting `:method` and `:path`.
+// Decodes an HPACK header block fragment, updating dynamic table & extracting `:method`, `:path`, and `accept`.
 fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
   pos = start
   method = "GET"
   reqPath = "/"
+  accept = ""
   dyn = dynIn
   for _step in 0..256 {
     if pos >= end { break }
@@ -222,6 +223,7 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
       ent = lookupHpack(int(ir.val), dyn)
       if ent.name == ":method" { method = ent.value }
       else if ent.name == ":path" { reqPath = ent.value }
+      else if ent.name == "accept" { accept = ent.value }
     } else if b.has.bit(64) {
       // Literal Header Field with Incremental Indexing (01xxxxxx)
       ir = readHpackInt(buf, pos, end, 6)
@@ -243,6 +245,7 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
       pos = int(vr.next)
       if hname == ":method" { method = hval }
       else if hname == ":path" { reqPath = hval }
+      else if hname == "accept" { accept = hval }
       dyn = [H2Header { name: hname, value: hval }, ...dyn]
       if dyn.len > 64 { dyn = dyn.slice(0, 64) }
     } else if b.has.bit(32) {
@@ -272,9 +275,10 @@ fn decodeHeaderBlock(buf: u8[], start: int, end: int, dynIn: list): record {
       pos = int(vr.next)
       if hname == ":method" { method = hval }
       else if hname == ":path" { reqPath = hval }
+      else if hname == "accept" { accept = hval }
     }
   }
-  return { method: method, path: reqPath, dyn: dyn }
+  return { method: method, path: reqPath, accept: accept, dyn: dyn }
 }
 
 // Strip RFC 9113 HEADERS PADDED + PRIORITY framing and decode the HPACK header block
@@ -348,8 +352,8 @@ fn encodeWindowUpdate(streamId: int, inc: int): u8[] {
 }
 
 // Encode HTTP/2 response HEADERS frame only (body streamed via drainStreams with RFC 9113 flow control)
-fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheControl: str, bodyByteLen: int, isHead: bool): u8[] {
-  hdr = bytes.builder(cap: 256)
+fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheControl: str, bodyByteLen: int, isHead: bool, vary: str = "", mdTokens: int = 0): u8[] {
+  hdr = bytes.builder(cap: 288)
   match statusCode {
     "200" => hdr.push.byte(136) // 0x80 | 8
     "404" => hdr.push.byte(141) // 0x80 | 13
@@ -358,6 +362,8 @@ fn encodeHeadersFrame(streamId: int, statusCode: str, contentType: str, cacheCon
   pushIndexedNameHeader(hdr, 31, contentType)         // content-type (31)
   pushIndexedNameHeader(hdr, 28, str(bodyByteLen))    // content-length (28)
   pushIndexedNameHeader(hdr, 24, cacheControl)        // cache-control (24)
+  if vary != "" { pushIndexedNameHeader(hdr, 59, vary) } // vary (59)
+  if mdTokens > 0 { pushLiteralHeader(hdr, "x-markdown-tokens", str(mdTokens)) }
   pushLiteralHeader(hdr, "x-content-type-options", "nosniff")
   pushLiteralHeader(hdr, "x-frame-options", "DENY")
   pushLiteralHeader(hdr, "referrer-policy", "strict-origin-when-cross-origin")

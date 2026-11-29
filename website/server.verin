@@ -27,12 +27,22 @@ struct HttpResponse {
   code: str,
   type: str,
   cache: str = "no-store",
+  vary: str = "",
+  mdTokens: int = 0,
   body: str = "",
   isHead: bool = false
 }
 
 fn isSafePath(p: str): bool {
   return p.starts("/") && !p.has.any(BAD_PATH_TOKENS)
+}
+
+fn wantsMarkdown(accept: str): bool {
+  low = accept.lower()
+  if !low.has("text/markdown") { return false }
+  if low.has("text/markdown;q=0") && !low.has("text/markdown;q=0.") { return false }
+  if low.has("text/markdown; q=0") && !low.has("text/markdown; q=0.") { return false }
+  return true
 }
 
 fn routeToRelFile(rawTarget: str): str {
@@ -56,6 +66,7 @@ fn routeToRelFile(rawTarget: str): str {
 fn mimeFor(file: str): str {
   return match path.ext(file) {
     ".html" => "text/html; charset=utf-8"
+    ".md"   => "text/markdown; charset=utf-8"
     ".css"  => "text/css; charset=utf-8"
     ".js"   => "application/javascript; charset=utf-8"
     ".json" => "application/json; charset=utf-8"
@@ -70,9 +81,10 @@ fn mimeFor(file: str): str {
 
 fn cacheControlFor(file: str): str {
   return match path.ext(file) {
-    ".html" => "public, max-age=0, must-revalidate, s-maxage=3600, stale-while-revalidate=86400"
-    ".json" => "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
-    _       => "public, max-age=86400, s-maxage=604800"
+    ".html" | ".md" => "public, max-age=0, must-revalidate"
+    ".txt"          => "public, max-age=300, must-revalidate"
+    ".json"         => "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
+    _               => "public, max-age=86400, s-maxage=604800"
   }
 }
 
@@ -90,33 +102,60 @@ fn statusLine(code: str): str {
 fn formatH1Response(resp: HttpResponse, keepAlive: bool): str {
   conn = keepAlive ? "keep-alive" : "close"
   outBody = resp.isHead ? "" : resp.body
-  <<<$http
-    HTTP/1.1 ${statusLine(resp.code)}
-    Content-Type: ${resp.type}
-    Content-Length: ${resp.body.byteLen}
-    Cache-Control: ${resp.cache}
-    X-Content-Type-Options: nosniff
-    X-Frame-Options: DENY
-    Referrer-Policy: strict-origin-when-cross-origin
-    X-Powered-By: Verin-H2
-    Connection: ${conn}
-  http>>> | crlf(outBody)
+  hdrLines = [
+    "HTTP/1.1 " + statusLine(resp.code),
+    "Content-Type: " + resp.type,
+    "Content-Length: " + str(resp.body.byteLen),
+    "Cache-Control: " + resp.cache,
+  ]
+  if resp.vary != "" { hdrLines = [...hdrLines, "Vary: " + resp.vary] }
+  if resp.mdTokens > 0 { hdrLines = [...hdrLines, "X-Markdown-Tokens: " + str(resp.mdTokens)] }
+  hdrLines = [
+    ...hdrLines,
+    "X-Content-Type-Options: nosniff",
+    "X-Frame-Options: DENY",
+    "Referrer-Policy: strict-origin-when-cross-origin",
+    "X-Powered-By: Verin-H2",
+    "Connection: " + conn,
+  ]
+  return (hdrLines | join("\n")) | crlf(outBody)
 }
 
-fn serveFile(rel: str, isHead: bool): HttpResponse {
+fn serveFile(rel: str, isHead: bool, accept: str): HttpResponse {
   out = HttpResponse {
     code: "404",
     type: "text/html; charset=utf-8",
     body: NOT_FOUND_HTML,
     isHead: isHead
   }
+  isHtmlRoute = rel.ends(".html")
   under serveSite {
+    if isHtmlRoute && wantsMarkdown(accept) {
+      mdRel = rel.slice(0, rel.len - 5) + ".md"
+      mf = try fs.read(mdRel)
+      if mf != null && mf.text != null {
+        tokens = int((mf.text.byteLen + 3) / 4)
+        return HttpResponse {
+          code: "200",
+          type: "text/markdown; charset=utf-8",
+          cache: cacheControlFor(mdRel),
+          vary: "Accept",
+          mdTokens: tokens,
+          body: mf.text,
+          isHead: isHead
+        }
+      }
+    }
     f = try fs.read(rel)
     if f != null && f.text != null {
+      isMd = rel.ends(".md")
+      tokens = isMd ? int((f.text.byteLen + 3) / 4) : 0
       out = HttpResponse {
         code: "200",
         type: mimeFor(rel),
         cache: cacheControlFor(rel),
+        vary: isHtmlRoute ? "Accept" : "",
+        mdTokens: tokens,
         body: f.text,
         isHead: isHead
       }
@@ -125,7 +164,7 @@ fn serveFile(rel: str, isHead: bool): HttpResponse {
   return out
 }
 
-fn resolveStatic(method: str, target: str, proto: str): HttpResponse {
+fn resolveStatic(method: str, target: str, proto: str, accept: str = ""): HttpResponse {
   return match { method: method, target: target } {
     { method: "GET" | "HEAD", target: "/health" } => HttpResponse {
       code: "200",
@@ -145,7 +184,7 @@ fn resolveStatic(method: str, target: str, proto: str): HttpResponse {
       if rel == "" {
         HttpResponse { code: "403", type: "text/plain; charset=utf-8", body: "403 Forbidden\n", isHead: method == "HEAD" }
       } else {
-        serveFile(rel, method == "HEAD")
+        serveFile(rel, method == "HEAD", accept)
       }
     }
     _ => HttpResponse {
@@ -206,9 +245,9 @@ fn processH2Tick(bufIn: u8[], dynIn: list, connWinIn: int, pendingIn: list, incl
         hdrs = http2.decodeHeadersPayload(pay, fl, dyn)
         dyn = hdrs.dyn
         served += 1
-        resp = resolveStatic(hdrs.method, hdrs.path, "h2")
+        resp = resolveStatic(hdrs.method, hdrs.path, "h2", hdrs.accept)
         bodyBytes = bytes(resp.body)
-        out.extend(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead))
+        out.extend(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead, resp.vary, resp.mdTokens))
         if !resp.isHead && bodyBytes.len > 0 {
           pending = [...pending, { sid: sid, bodyBytes: bodyBytes, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN }]
         }
@@ -244,7 +283,7 @@ fn processH1Tick(h1In: str): record {
       close: true,
     }
     { status: "ok", req, rest } => {
-      out: resolveStatic(req.method, req.target, "http/1.1") | formatH1Response(req.keepAlive),
+      out: resolveStatic(req.method, req.target, "http/1.1", req.accept) | formatH1Response(req.keepAlive),
       rest: rest,
       served: 1,
       close: !req.keepAlive,

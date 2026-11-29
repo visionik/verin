@@ -23,7 +23,19 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     "docs/faq.html",
     "docs/intro.html",
     "corpus.html",
+    "evals.html",
     "stats.html",
+    "llms.txt",
+    "llms-full.txt",
+    "index.md",
+    "evals.md",
+    "corpus.md",
+    "faq.md",
+    "docs.md",
+    "docs/agent-primer.md",
+    "docs/intro.md",
+    "playground.md",
+    "stats.md",
     "favicon.svg",
     "og-card.svg",
     "robots.txt",
@@ -193,9 +205,9 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
     const base = `http://127.0.0.1:${srv.port}`;
 
     // === A. Real RFC 9113 HTTP/2 (h2c) via Node's native nghttp2 client! ===
-    const h2Req = (client: http2.ClientHttp2Session, path: string, method = "GET") =>
+    const h2Req = (client: http2.ClientHttp2Session, path: string, method = "GET", extraHeaders: Record<string, string> = {}) =>
       new Promise<{ status: number; headers: http2.IncomingHttpHeaders; body: string }>((res, rej) => {
-        const req = client.request({ ":method": method, ":path": path });
+        const req = client.request({ ":method": method, ":path": path, ...extraHeaders });
         let status = 0;
         let headers: http2.IncomingHttpHeaders = {};
         const chunks: Buffer[] = [];
@@ -221,10 +233,13 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
       });
       assert.ok(pingMs >= 0, "HTTP/2 PING ACK succeeded");
 
-      // 2. Multiplexed concurrent HTTP/2 streams on ONE TCP connection (including >16KB chunked DATA!)
-      const [hHome, hPg, hDocs, hFaq, hDocFaq, hOg, hCorpus, hStats, hApiStats, hCss, hHealth, hCorpusJson, hDocsJson, hHead, hTrav, h404] =
+      // 2. Multiplexed concurrent HTTP/2 streams on ONE TCP connection (including >16KB chunked DATA & Accept: text/markdown!)
+      const [hHome, hHomeMd, hEvalsMd, hLlms, hPg, hDocs, hFaq, hDocFaq, hOg, hCorpus, hStats, hApiStats, hCss, hHealth, hCorpusJson, hDocsJson, hHead, hTrav, h404] =
         await Promise.all([
           h2Req(client, "/"),
+          h2Req(client, "/", "GET", { accept: "text/markdown, text/html;q=0.8" }),
+          h2Req(client, "/evals", "GET", { accept: "text/markdown" }),
+          h2Req(client, "/llms.txt"),
           h2Req(client, "/playground"),
           h2Req(client, "/docs"),
           h2Req(client, "/faq"),
@@ -245,8 +260,26 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
       assert.equal(hHome.status, 200);
       assert.match(String(hHome.headers["content-type"]), /text\/html/);
       assert.equal(hHome.headers["x-powered-by"], "Verin-H2");
-      assert.match(String(hHome.headers["cache-control"]), /s-maxage=3600/);
+      assert.equal(hHome.headers["vary"], "Accept");
+      assert.match(String(hHome.headers["cache-control"]), /must-revalidate/);
       assert.match(hHome.body, /Software AI agents can write/);
+      assert.match(hHome.body, /rel="alternate" type="text\/markdown" href="\/index\.md"/);
+
+      // HTTP/2 Accept: text/markdown content negotiation + /llms.txt
+      assert.equal(hHomeMd.status, 200);
+      assert.match(String(hHomeMd.headers["content-type"]), /text\/markdown/);
+      assert.equal(hHomeMd.headers["vary"], "Accept");
+      assert.ok(Number(hHomeMd.headers["x-markdown-tokens"]) > 100);
+      assert.match(hHomeMd.body, /^# Verin\n/);
+
+      assert.equal(hEvalsMd.status, 200);
+      assert.match(String(hEvalsMd.headers["content-type"]), /text\/markdown/);
+      assert.equal(hEvalsMd.headers["vary"], "Accept");
+      assert.match(hEvalsMd.body, /^# Can AI Agents Write Verin\?/);
+
+      assert.equal(hLlms.status, 200);
+      assert.match(String(hLlms.headers["content-type"]), /text\/plain/);
+      assert.match(hLlms.body, /https:\/\/verin-lang\.org\/docs\/agent-primer\.md/);
 
       assert.equal(hPg.status, 200);
       assert.match(hPg.body, /Live Telemetry HUD/);
@@ -304,7 +337,26 @@ test("2. website/server.verin compiles, passes verifyWasm, and serves verin-lang
     const rHome = await fetch(`${base}/`, { headers: { Connection: "close" } });
     assert.equal(rHome.status, 200);
     assert.equal(rHome.headers.get("x-powered-by"), "Verin-H2");
+    assert.equal(rHome.headers.get("vary"), "Accept");
     assert.match(await rHome.text(), /Software AI agents can write/);
+
+    // HTTP/1.1 Accept: text/markdown negotiation & direct .md / llms-full.txt routes
+    const rHomeMd = await fetch(`${base}/`, { headers: { Accept: "text/markdown", Connection: "close" } });
+    assert.equal(rHomeMd.status, 200);
+    assert.match(rHomeMd.headers.get("content-type") ?? "", /text\/markdown/);
+    assert.equal(rHomeMd.headers.get("vary"), "Accept");
+    assert.ok(Number(rHomeMd.headers.get("x-markdown-tokens")) > 100);
+    assert.match(await rHomeMd.text(), /^# Verin\n/);
+
+    const rDocMd = await fetch(`${base}/docs/agent-primer`, { headers: { Accept: "text/markdown", Connection: "close" } });
+    assert.equal(rDocMd.status, 200);
+    assert.match(rDocMd.headers.get("content-type") ?? "", /text\/markdown/);
+    assert.match(await rDocMd.text(), /Verin/);
+
+    const rLlmsFull = await fetch(`${base}/llms-full.txt`, { headers: { Connection: "close" } });
+    assert.equal(rLlmsFull.status, 200);
+    assert.match(rLlmsFull.headers.get("content-type") ?? "", /text\/plain/);
+    assert.ok((await rLlmsFull.text()).length > 20_000);
 
     const rHealth1 = await fetch(`${base}/health`, { headers: { Connection: "close" } });
     assert.equal(rHealth1.status, 200);
