@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { check } from "./checker.ts";
+import { diffManifests, formatSemanticDiff, type SemanticDiffResult } from "./diff.ts";
 import {
   cancelMachine,
   evalView,
@@ -1147,6 +1148,47 @@ export class DurableRuntime {
   }
 
   /**
+   * Audit upgrade compatibility between a registered workflow version and a candidate `.verin` source
+   * before deploying a new version (catches removed states, capability escalations, removed invariants).
+   */
+  diffWorkflow(
+    name: string,
+    candidateSource: string,
+    baseVersion?: string,
+  ): {
+    workflow: string;
+    baseVersion: string;
+    compatible: boolean;
+    diff: SemanticDiffResult;
+    summary: string;
+  } {
+    this.ensureOpen();
+    if (!candidateSource || candidateSource.trim().length === 0) {
+      throw new Error("Candidate workflow 'source' must be a non-empty string");
+    }
+    const row = this.loadWorkflowRow(name, baseVersion);
+    const oldWasm = this.wasmCache.get(row.wasm_hash)!;
+    const oldManifest = readManifest(oldWasm);
+    const resolved = resolveProgramImports(parse(candidateSource), process.cwd());
+    const checked = check(resolved);
+    const errs = checked.diagnostics.filter((d) => d.severity === "error");
+    if (errs.length > 0) {
+      throw new Error(`Candidate workflow compile failed: ${errs.map((e) => e.message).join("; ")}`);
+    }
+    const newWasm = emitWasm(checked, this.emitOptions);
+    const newManifest = readManifest(newWasm);
+    const diff = diffManifests(oldManifest, newManifest);
+    const summary = formatSemanticDiff(diff, `${row.name}@${row.version}`, `${row.name}@candidate`);
+    return {
+      workflow: row.name,
+      baseVersion: row.version,
+      compatible: diff.compatible,
+      diff,
+      summary,
+    };
+  }
+
+  /**
    * Start background polling for due timers. Safe to call repeatedly.
    */
   startTimerLoop(pollMs = 250): void {
@@ -1270,6 +1312,14 @@ function renderWorkerStudioHtml(): string {
     </div>
     <div class="card">
       <h2>Durable Instances</h2>
+      <div class="row-flex" style="margin-bottom:0.5rem">
+        <input id="instSearch" placeholder="Filter by ID, workflow, or state..." style="flex:1" oninput="renderInstances()" />
+        <select id="instStatus" onchange="renderInstances()">
+          <option value="all">All</option>
+          <option value="active">Active</option>
+          <option value="done">Done</option>
+        </select>
+      </div>
       <table>
         <thead><tr><th>ID</th><th>Workflow</th><th>State</th><th>Timer</th></tr></thead>
         <tbody id="instBody"><tr><td colspan="4" class="muted">Loading...</td></tr></tbody>
@@ -1284,7 +1334,8 @@ function renderWorkerStudioHtml(): string {
         <strong id="inspId" style="font-family:var(--mono)"></strong>
         <span id="inspState" class="pill active"></span>
         <span id="inspAudit" class="pill ok"></span>
-        <button class="danger" style="margin-left:auto" onclick="doCancel()">Cancel</button>
+        <button class="sec" style="margin-left:auto" onclick="exportAudit()">Export JSON</button>
+        <button class="danger" onclick="doCancel()">Cancel</button>
       </div>
       <div class="muted">Live Statechart Graph (click an event edge to pre-fill sender)</div>
       <div class="graph-wrap"><svg id="stateGraph" viewBox="0 0 600 190"></svg></div>
@@ -1321,6 +1372,9 @@ let selectedId = null;
 let lastGraph = null;
 let lastJournal = [];
 let lastRec = null;
+let lastViews = {};
+let lastAudit = null;
+let allInstances = [];
 let scrubIdx = null;
 async function api(path, opts) {
   const r = await fetch(path, opts);
@@ -1447,7 +1501,19 @@ async function refreshAll() {
   const prev = sel.value;
   sel.innerHTML = (w.body.workflows || []).map(x => '<option value="' + x.name + '">' + x.name + '@' + x.version + '</option>').join('');
   if (prev) sel.value = prev;
-  const rows = inst.body.instances || [];
+  allInstances = inst.body.instances || [];
+  renderInstances();
+  if (selectedId) await loadInspector(selectedId);
+}
+function renderInstances() {
+  const q = (document.getElementById('instSearch')?.value || '').trim().toLowerCase();
+  const st = document.getElementById('instStatus')?.value || 'all';
+  const rows = allInstances.filter(i => {
+    if (st === 'active' && i.done) return false;
+    if (st === 'done' && !i.done) return false;
+    if (!q) return true;
+    return (i.id + ' ' + i.workflow + '@' + i.version + ' ' + i.state).toLowerCase().includes(q);
+  });
   const tbody = document.getElementById('instBody');
   tbody.innerHTML = rows.length ? rows.map(i => {
     const t = i.nextTimerMs ? new Date(i.nextTimerMs).toLocaleTimeString() : '-';
@@ -1458,8 +1524,26 @@ async function refreshAll() {
       '<td>' + i.workflow + '@' + i.version + '</td>' +
       '<td><span class="' + badge + '">' + i.state + '</span></td>' +
       '<td style="font-family:var(--mono);font-size:0.78rem">' + t + '</td></tr>';
-  }).join('') : '<tr><td colspan="4" class="muted">No instances yet. Spawn one above.</td></tr>';
-  if (selectedId) await loadInspector(selectedId);
+  }).join('') : '<tr><td colspan="4" class="muted">' + (allInstances.length ? 'No matching instances.' : 'No instances yet. Spawn one above.') + '</td></tr>';
+}
+function exportAudit() {
+  if (!lastRec) return;
+  const bundle = {
+    exportedAt: new Date().toISOString(),
+    instance: lastRec,
+    audit: lastAudit,
+    views: lastViews,
+    graph: lastGraph,
+  };
+  const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = String(lastRec.id || 'instance') + '-audit.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }
 async function selectInst(id) { selectedId = id; scrubIdx = null; await refreshAll(); }
 async function loadInspector(id) {
@@ -1471,6 +1555,8 @@ async function loadInspector(id) {
   if (rec.status !== 200) return;
   const g = await api('/workflows/' + encodeURIComponent(rec.body.workflow) + '/graph?version=' + encodeURIComponent(rec.body.version));
   lastRec = rec.body;
+  lastAudit = rep.body;
+  lastViews = vws.body.views || {};
   lastJournal = rep.body.journal || [];
   lastGraph = g.status === 200 ? g.body : null;
   document.getElementById('inspEmpty').style.display = 'none';
@@ -1609,6 +1695,17 @@ export function startWorkerHttpServer(
         const wfName = decodeURIComponent(wfGraphMatch[1]);
         const ver = urlObj.searchParams.get("version") ?? undefined;
         sendJson(res, 200, runtime.workflowGraph(wfName, ver));
+        return;
+      }
+
+      const wfDiffMatch = pathname.match(/^\/workflows\/([^/]+)\/diff$/);
+      if (method === "POST" && wfDiffMatch) {
+        const wfName = decodeURIComponent(wfDiffMatch[1]);
+        const body = await readJsonBody(req, maxBodyBytes);
+        const candidateSource = String(body.source ?? "");
+        const baseVer = typeof body.version === "string" ? body.version : (urlObj.searchParams.get("version") ?? undefined);
+        const result = runtime.diffWorkflow(wfName, candidateSource, baseVer);
+        sendJson(res, 200, { ok: true, ...result });
         return;
       }
 

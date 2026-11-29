@@ -117,8 +117,33 @@ test("Durable Worker HTTP server serves live Worker Studio HTML at GET / and GET
     assert.match(html, /SHA-256 Hash-Chained Journal/);
     assert.match(html, /id="stateGraph"/);
     assert.match(html, /id="scrubSlider"/);
+    assert.match(html, /id="instSearch"/);
+    assert.match(html, /id="instStatus"/);
+    assert.match(html, /exportAudit\(\)/);
     assert.match(html, /renderStateGraph/);
     assert.doesNotMatch(html, /https?:\/\//i, "Worker Studio must stay 100% zero-dep with no external CDN links");
+
+    const diffBadRes = await fetch(`${srv.url}/workflows/deploy/diff`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ source: V2_BREAKING }),
+    });
+    assert.equal(diffBadRes.status, 200);
+    const diffBad = (await diffBadRes.json()) as { ok: boolean; compatible: boolean; summary: string; diff: { issues: Array<{ code: string }> } };
+    assert.equal(diffBad.ok, true);
+    assert.equal(diffBad.compatible, false);
+    assert.ok(diffBad.diff.issues.some((i) => i.code === "CAPABILITY_ESCALATION"));
+    assert.match(diffBad.summary, /BREAKING/);
+
+    const diffOkRes = await fetch(`${srv.url}/workflows/deploy/diff`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ source: V2_SAFE_MIGRATED }),
+    });
+    assert.equal(diffOkRes.status, 200);
+    const diffOk = (await diffOkRes.json()) as { ok: boolean; compatible: boolean; summary: string };
+    assert.equal(diffOk.ok, true);
+    assert.equal(diffOk.compatible, true);
 
     const graphRes = await fetch(`${srv.url}/workflows/deploy/graph`);
     assert.equal(graphRes.status, 200);

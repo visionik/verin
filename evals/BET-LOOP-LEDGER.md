@@ -615,3 +615,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Also ran an 8-task Claude Haiku Code-Mode replication check after Cycles 30 & 33: **8 / 8 (100%) vs Raw MCP 7 / 8 (87.5%)**, **`$0.4804 -> $0.0177` (`-96.3%`, `27.1x` cheaper)**, wall latency **`34.7s -> 12.5s` (`-63.9%`)**, 3/8 tasks solved in the theoretical minimum of 2.0 turns (`4.25` mean turns vs Cycle 20's `3.625` within normal LLM variance; kept Cycle 20's `3.625`-turn artifact intact).
   - `npm run build`: **46 JS modules clean**, 0 new dependencies.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 36 - Worker Studio Live Search/Filter, 1-Click JSON Audit Export & `POST /workflows/:name/diff` Upgrade Auditor
+- **Category:** Sexier UX + Better Ops (Durable Worker Studio & Pre-Deploy Compatibility API)
+- **Hypothesis:** Operators managing durable workflows in `verin worker` had no way to filter/search across many instances in Worker Studio, export an instance's SHA-256 verified replay & snapshot bundle for incident postmortems, or programmatically check whether a candidate workflow upgrade breaks active instances before registering a new version over HTTP. Adding `runtime.diffWorkflow()` + `POST /workflows/:name/diff`, live `#instSearch`/`#instStatus` filtering, and 1-click offline `Export JSON` audit download makes Worker Studio production-grade with zero external CDN dependencies.
+- **Changes:**
+  - `src/durable-runtime.ts`:
+    - Added `DurableRuntime.prototype.diffWorkflow(name, candidateSource, baseVersion?)` comparing a registered workflow's manifest against a compiled candidate via `diffManifests` + `formatSemanticDiff`.
+    - Added `POST /workflows/:name/diff` HTTP API endpoint returning `{ ok, workflow, baseVersion, compatible, diff, summary }`.
+    - Upgraded `renderWorkerStudioHtml()` with `#instSearch` live text filter, `#instStatus` (`All`/`Active`/`Done`) selector, and 1-click `Export JSON` (`exportAudit()`) offline audit bundle download (`<id>-audit.json`).
+  - `test/diff-and-worker-ui.test.ts`: verified `#instSearch`, `#instStatus`, `exportAudit()`, zero external CDN links, and `POST /workflows/deploy/diff` flagging `CAPABILITY_ESCALATION` on `V2_BREAKING` while approving `V2_SAFE_MIGRATED`.
+- **Measurement:**
+  - `test/diff-and-worker-ui.test.ts`: **3 / 3 passing** (`106.9ms` for full HTTP server + UI + graph + views + breaking/safe diff suite).
+  - `npm run build`: **46 JS modules clean**, 0 new dependencies.
+- **Verdict:** **PROMOTED.**
