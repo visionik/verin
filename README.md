@@ -183,8 +183,9 @@ verin mcp --stdio --root . --caps fs:ro,pty
 ```
 
 ### Agent Plugins (Pi, Claude Code & Grok Build)
-- **Pi (`pi.dev`, native in-process WASM, zero MCP):** `pi install npm:verin-lang` (or `pi install git:github.com/visionik/verin`). Registers in-process `verin_run`, `verin_verify`, `verin_trace`, `verin_diff`, a lazy `verin` skill, and `/verin-sandbox` to switch Pi into strict Verin Code-Mode.
-- **Claude Code & xAI Grok Build (`.claude-plugin/marketplace.json`):** Install the `verin` plugin from `github.com/visionik/verin` to bundle read-only `verin mcp`, `verin lsp` diagnostics, the lazy `verin` skill, and an automatic post-edit `verin check` hook for `.verin` files.
+- **Pi (`pi.dev`, native in-process WASM, zero MCP):** `pi install npm:verin-lang` (v0.5.1+). Registers in-process `verin_run`, `verin_verify`, `verin_trace`, `verin_diff`, a lazy `verin` skill, `/verin-doctor`, and `/verin-sandbox` (or `pi --no-builtin-tools`) to switch Pi into strict Verin Code-Mode.
+- **Claude Code (`.claude-plugin/marketplace.json`):** `/plugin install verin --marketplace visionik/verin` (or `/plugin marketplace add visionik/verin` then `/plugin install verin@verin`). Bundles read-only `verin mcp`, `verin lsp` diagnostics, the lazy `verin` skill (~43 tokens always-on), and an automatic post-edit `verin check` hook for `.verin` files.
+- **xAI Grok Build:** `grok plugin marketplace add visionik/verin && grok plugin install verin@verin --trust`.
 
 You can also gate Pull Requests with the reusable GitHub Action at [`.github/actions/verin-verify/action.yml`](./.github/actions/verin-verify/action.yml), which runs `verin check`, `verin verify`, `verin test`, and posts Mermaid statechart summaries directly to `$GITHUB_STEP_SUMMARY`.
 
@@ -194,7 +195,7 @@ Or clone the repository to run the full 193-test suite and 224-library corpus:
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 171-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, LSP, playground, website)
+# Run the full 193-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, plugins, LSP, website)
 npm test
 
 # Exhaustive BFS model checking (with plain-English counterexample trace) & Lean 4 / TLA+ / Z3 export

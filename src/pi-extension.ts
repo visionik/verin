@@ -314,10 +314,11 @@ export default function verinPiExtension(pi: PiExtensionApi): void {
     });
 
     pi.registerCommand("verin-doctor", {
-      description: "Run Verin runtime, toolchain, and workspace health diagnostics",
-      async handler(_args, ctx) {
-        const report = runDoctor({ dir: ctx?.cwd || process.cwd(), verify: true });
-        ctx?.ui?.notify?.(formatDoctorReport(report), report.healthy ? "info" : "warning");
+      description: "Run Verin runtime, toolchain, and workspace health diagnostics (pass 'verify' to also BFS-verify all .verin files)",
+      async handler(args, ctx) {
+        const verifyFiles = (args || "").trim().toLowerCase() === "verify";
+        const report = runDoctor({ dir: ctx?.cwd || process.cwd(), scanFiles: true, verifyFiles });
+        ctx?.ui?.notify?.(formatDoctorReport(report), report.ok ? "info" : "warning");
       },
     });
   }

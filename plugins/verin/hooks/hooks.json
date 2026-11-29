@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ${CLAUDE_PLUGIN_ROOT}/bin/check-verin-hook.mjs"
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/check-verin-hook.mjs\""
           }
         ]
       }
