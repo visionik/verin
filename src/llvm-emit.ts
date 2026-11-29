@@ -3343,6 +3343,128 @@ class LlvmFnBuilder {
     return out;
   }
 
+  /** Cycle 41 Bet (`inline_const_str_cmp_1char`): Inline `s < "X"` / `<=` / `>` / `>=` against a 1-byte ASCII literal `chCode`. */
+  private emitInlineConstStrCmp1CharI1(
+    valExpr: Expr,
+    op: "<" | "<=" | ">" | ">=",
+    chCode: number,
+    litStr: string,
+  ): string {
+    const slot = this.allocaSlot("i1", "icsc_");
+    const emptyTrue = op === "<" || op === "<=";
+    const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+    const chkLbl = this.freshLabel("icsc_chk");
+    const slowLbl = this.freshLabel("icsc_slow");
+    const doneLbl = this.freshLabel("icsc_done");
+
+    let dpReg: string;
+    let lenReg: string;
+    let valReg: string;
+    let needSlow = true;
+
+    if (valExpr.kind === "ident" && this.hoistedStrParams.has(valExpr.name)) {
+      const h = this.hoistedStrParams.get(valExpr.name)!;
+      dpReg = h.dpReg;
+      lenReg = h.lenReg;
+      valReg = h.valReg;
+      if (h.isStrReg === "true") {
+        needSlow = false;
+        this.emitTerm(`br label %${chkLbl}`);
+      } else {
+        const expS = this.fresh("icsc_es");
+        this.emit(`${expS} = call i1 @llvm.expect.i1(i1 ${h.isStrReg}, i1 true)`);
+        this.emitTerm(`br i1 ${expS}, label %${chkLbl}, label %${slowLbl}`);
+      }
+    } else {
+      valReg = this.emitExpr(valExpr);
+      const tag = this.fresh("icsc_tag");
+      const isStr = this.fresh("icsc_is");
+      const expS = this.fresh("icsc_es");
+      const strLbl = this.freshLabel("icsc_str");
+      this.emit(`${tag} = and i64 ${valReg}, -281474976710656`);
+      this.emit(`${isStr} = icmp eq i64 ${tag}, -1688849860263936`);
+      this.emit(`${expS} = call i1 @llvm.expect.i1(i1 ${isStr}, i1 true)`);
+      this.emitTerm(`br i1 ${expS}, label %${strLbl}, label %${slowLbl}`);
+      this.label(strLbl);
+      const raw = this.fresh("icsc_raw");
+      const sp = this.fresh("icsc_sp");
+      const lp = this.fresh("icsc_lp");
+      const pp = this.fresh("icsc_pp");
+      lenReg = this.fresh("icsc_lv");
+      dpReg = this.fresh("icsc_dp");
+      this.emit(`${raw} = and i64 ${valReg}, 281474976710655`);
+      this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 1`);
+      this.emit(`${lenReg} = load i32, ptr ${lp}, align 4${lenMd}`);
+      this.emit(`${pp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 4`);
+      this.emit(`${dpReg} = load ptr, ptr ${pp}, align 8`);
+      this.emitTerm(`br label %${chkLbl}`);
+    }
+
+    this.label(chkLbl);
+    const isEmpty = this.fresh("icsc_emp");
+    const nonEmptyLbl = this.freshLabel("icsc_ne");
+    const emptyLbl = this.freshLabel("icsc_em");
+    this.emit(`${isEmpty} = icmp eq i32 ${lenReg}, 0`);
+    this.emitTerm(`br i1 ${isEmpty}, label %${emptyLbl}, label %${nonEmptyLbl}`);
+
+    this.label(emptyLbl);
+    this.emit(`store i1 ${emptyTrue ? "true" : "false"}, ptr ${slot}, align 1`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(nonEmptyLbl);
+    const b8 = this.fresh("icsc_b8");
+    this.emit(`${b8} = load i8, ptr ${dpReg}, align 1`);
+    let resBit: string;
+    if (op === "<") {
+      resBit = this.fresh("icsc_lt");
+      this.emit(`${resBit} = icmp ult i8 ${b8}, ${chCode}`);
+    } else if (op === ">=") {
+      resBit = this.fresh("icsc_ge");
+      this.emit(`${resBit} = icmp uge i8 ${b8}, ${chCode}`);
+    } else if (op === "<=") {
+      const lt = this.fresh("icsc_lt");
+      const eq = this.fresh("icsc_eq");
+      const l1 = this.fresh("icsc_l1");
+      const eq1 = this.fresh("icsc_eq1");
+      resBit = this.fresh("icsc_le");
+      this.emit(`${lt} = icmp ult i8 ${b8}, ${chCode}`);
+      this.emit(`${eq} = icmp eq i8 ${b8}, ${chCode}`);
+      this.emit(`${l1} = icmp eq i32 ${lenReg}, 1`);
+      this.emit(`${eq1} = and i1 ${eq}, ${l1}`);
+      this.emit(`${resBit} = or i1 ${lt}, ${eq1}`);
+    } else {
+      const gt = this.fresh("icsc_gt");
+      const eq = this.fresh("icsc_eq");
+      const lgt1 = this.fresh("icsc_lgt1");
+      const eqgt = this.fresh("icsc_eqgt");
+      resBit = this.fresh("icsc_g");
+      this.emit(`${gt} = icmp ugt i8 ${b8}, ${chCode}`);
+      this.emit(`${eq} = icmp eq i8 ${b8}, ${chCode}`);
+      this.emit(`${lgt1} = icmp ugt i32 ${lenReg}, 1`);
+      this.emit(`${eqgt} = and i1 ${eq}, ${lgt1}`);
+      this.emit(`${resBit} = or i1 ${gt}, ${eqgt}`);
+    }
+    this.emit(`store i1 ${resBit}, ptr ${slot}, align 1`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    if (needSlow) {
+      this.label(slowLbl);
+      const litVal = this.emitStrLit(litStr);
+      const sr = this.fresh("icsc_sr");
+      const sb = this.fresh("icsc_sb");
+      this.emit(`${sr} = call i64 @verin_bin_op(ptr %m, i32 ${BIN_OP_CODES[op]}, i64 ${valReg}, i64 ${litVal}) cold`);
+      this.emit(`${sb} = icmp eq i64 ${sr}, ${VERIN_TRUE}`);
+      this.emit(`store i1 ${sb}, ptr ${slot}, align 1`);
+      this.emitTerm(`br label %${doneLbl}`);
+    }
+
+    this.label(doneLbl);
+    const out = this.fresh("icsc_out");
+    this.emit(`${out} = load i1, ptr ${slot}, align 1`);
+    return out;
+  }
+
   /** Round 4 Bet (`inline_const_str_eq`): Inline `val == "const"` / `val != "const"` for short constant ASCII strings (len 0..8). */
   private emitInlineConstStrEqI1(valExpr: Expr, litStr: string, negate: boolean): string {
     const k = litStr.length;
@@ -4356,6 +4478,16 @@ class LlvmFnBuilder {
             this.emit(`${cmp} = icmp ${pred} i32 ${cc}, ${chR}`);
             return cmp;
           }
+          if (isOptBetEnabled("inline_const_str_cmp_1char", true)) {
+            if (chR !== null && chR > 0) {
+              return this.emitInlineConstStrCmp1CharI1(expr.left, expr.op, chR, String.fromCharCode(chR));
+            }
+            const chL = LlvmFnBuilder.getAsciiSingleByte(expr.left);
+            if (chL !== null && chL > 0) {
+              const flipped = expr.op === "<" ? ">" : expr.op === "<=" ? ">=" : expr.op === ">" ? "<" : "<=";
+              return this.emitInlineConstStrCmp1CharI1(expr.right, flipped, chL, String.fromCharCode(chL));
+            }
+          }
         }
         break;
       case "prop": {
@@ -5134,7 +5266,11 @@ class LlvmFnBuilder {
         }
         if (
           (expr.op === "<" || expr.op === "<=" || expr.op === ">" || expr.op === ">=") &&
-          (this.isNumeric(expr.left) || this.isNumeric(expr.right))
+          (this.isNumeric(expr.left) ||
+            this.isNumeric(expr.right) ||
+            (isOptBetEnabled("inline_const_str_cmp_1char", true) &&
+              ((LlvmFnBuilder.getAsciiSingleByte(expr.right) ?? 0) > 0 ||
+                (LlvmFnBuilder.getAsciiSingleByte(expr.left) ?? 0) > 0)))
         ) {
           return this.emitBoxBool(this.emitBoolExpr(expr));
         }

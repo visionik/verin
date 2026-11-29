@@ -700,3 +700,26 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/mcp-and-idempotency.test.ts` + `test/playground.test.ts`: **9 / 9 passing** (`2.1s`).
   - `npm run build`: **46 JS modules clean**, 0 new dependencies.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 41 - Inline 1-Char ASCII String Comparisons (`inline_const_str_cmp_1char`) + Zero-Alloc Static ASCII Char Cache -> `media-typer -57.7%`, `parse-duration -53.1%`, `decamelize -41.5%`, Corpus `177/224 (79.0%, 2.23x Geomean)` & Go `2/5 (1.09x)`!
+- **Category:** Faster (LLVM Compiler + C11 Runtime String Scanner Breakthrough)
+- **Hypothesis:** Inspecting near-1.0x corpus parsers (`decamelize`, `media-typer`, `netstring-codec`, `parse-duration`, `natural-compare`, `bencode-codec`) exposed two massive inner-loop bottlenecks affecting 20+ corpus libraries: (1) relational string comparisons against 1-byte ASCII literals (`c >= "a"`, `c <= "z"`, `c < "0"`, `c > "9"`) had zero inline lowering in `src/llvm-emit.ts` and fell through to full C `verin_bin_op` calls; (2) 1-byte string slices `s.slice(i, i + 1)` and 1-char `.lower()`/`.upper()` calls allocated fresh `VerinStr` arena structs on every byte. Inlining 1-char ASCII relational comparisons (`inline_const_str_cmp_1char`) and caching all 128 static `.rodata`-flag ASCII single-char `VerinStr`s (with precomputed FNV-1a hashes) eliminates both bottlenecks completely.
+- **Changes:**
+  - `src/llvm-emit.ts`: added `emitInlineConstStrCmp1CharI1` (`inline_const_str_cmp_1char`, default ON) inlining `<`, `<=`, `>`, `>=` (both orientations) against 1-byte ASCII literals using hoisted `(dp, len)` or fast-path tag unpack, with cold `verin_bin_op` fallback for non-strings.
+  - `runtime/verin_rt.c`, `runtime/verin_rt.wasm`: added lazy-init 128-entry `VERIN_ASCII_CHARS[128]` (`VERIN_STR_ASCII | VERIN_STR_STATIC`, precomputed FNV-1a hash) + `VERIN_EMPTY_STR` fast path in `verin_str_slice3`, `verin_str_lower`, and `verin_str_upper`; rebuilt `runtime/verin_rt.wasm` (`228K`).
+  - `test/llvm-nonneg.test.ts`: added 3-engine bit-for-bit parity test across 9 edge strings (`""`, `"a"`, `"b"`, `"c"`, `"ab"`, `"ba"`, `"bb"`, `"B"`, `"Z"`) for all 8 comparison orientations plus 1-char slice/lower/upper.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`, `README.md`: refreshed Go Batch 42 + 13 string-parser JS/TS batches (`1, 18, 20, 21, 22, 24, 26, 27, 28, 29, 30, 32, 33`); checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Explosive LLVM Native speedups on string parsers:
+    - `media-typer`: **`1.300us -> 0.550us` (`-57.7%`, `2.36x` faster!)**
+    - `parse-duration`: **`2.608us -> 1.223us` (`-53.1%`, `2.13x` faster! Flipped `0.86x -> 1.79x` vs V8!)**
+    - `title-case`: **`4.043us -> 2.303us` (`-43.0%`, `1.76x` faster! `4.28x -> 7.46x` vs V8!)**
+    - `decamelize`: **`2.689us -> 1.572us` (`-41.5%`, `1.71x` faster! Flipped `0.77x -> 1.32x` vs V8!)**
+    - `natural-compare`: **`1.627us -> 1.100us` (`-32.4%`, `1.48x` faster! Flipped `0.73x -> 1.10x` vs V8!)**
+    - `bencode-codec`: **`3.230us -> 2.381us` (`-26.3%`, `0.75x -> 0.95x` vs V8!)**
+    - `netstring-codec`: **`0.623us -> 0.508us` (`-18.5%`)**, `txml-parser` **`-13.9%`**, `cidr-trie` **`-11.3%`**.
+  - Go Batch 42 refreshed: **`go-net-ip4` beat Go 1.24 (`0.0319us` vs `0.0321us` = `1.01x`!)**, pushing Go to **`2 / 5 wins, `1.09x` geomean**!
+  - **New all-time 224-lib corpus record (`corpus/benchmarks.sqlite`):**
+    - **`177 / 224 (79.0%)` outright wins, `2.23x` geomean** (up from Cycle 5 `157/224 = 70.1%`, `1.82x` geomean!): Python `19.21x` (4/4), TS `2.80x` (8/9), JS `2.23x` (160/198 = **80.8%!**), Go `1.09x` (2/5), Rust `1.06x` (2/4), C `0.79x` (1/4)!
+- **Verdict:** **PROMOTED.**

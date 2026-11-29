@@ -312,6 +312,27 @@ static inline bool verin_str_eq(VerinStr* a, VerinStr* b) {
 }
 
 static const VerinStr VERIN_EMPTY_STR = { 1, 0, VERIN_STR_ASCII | VERIN_STR_STATIC, 2166136261u, "" };
+static VerinStr VERIN_ASCII_CHARS[128];
+static char VERIN_ASCII_BYTES[256];
+static bool VERIN_ASCII_READY = false;
+
+static __attribute__((cold, noinline)) void verin_ascii_chars_init(void) {
+  for (uint32_t i = 0; i < 128u; i++) {
+    VERIN_ASCII_BYTES[i * 2u] = (char)i;
+    VERIN_ASCII_BYTES[i * 2u + 1u] = '\0';
+    VERIN_ASCII_CHARS[i].rc = 1u;
+    VERIN_ASCII_CHARS[i].len = 1u;
+    VERIN_ASCII_CHARS[i].flags = VERIN_STR_ASCII | VERIN_STR_STATIC;
+    VERIN_ASCII_CHARS[i].hash = (2166136261u ^ i) * 16777619u;
+    VERIN_ASCII_CHARS[i].ptr = &VERIN_ASCII_BYTES[i * 2u];
+  }
+  VERIN_ASCII_READY = true;
+}
+
+static inline VerinVal verin_ascii_char_val(uint8_t c) {
+  if (__builtin_expect(!VERIN_ASCII_READY, 0)) verin_ascii_chars_init();
+  return verin_tag_ptr(VERIN_TAG_STR, &VERIN_ASCII_CHARS[c]);
+}
 static const VerinStr VERIN_TRUE_STR  = { 1, 4, VERIN_STR_ASCII | VERIN_STR_STATIC, 1303515621u, "true" };
 static const VerinStr VERIN_FALSE_STR = { 1, 5, VERIN_STR_ASCII | VERIN_STR_STATIC, 184981856u,  "false" };
 static const VerinStr VERIN_OBJ_STR   = { 1, 8, VERIN_STR_ASCII | VERIN_STR_STATIC, 2609197493u, "[object]" };
@@ -834,9 +855,15 @@ VerinVal verin_str_slice3(VerinRtHeader* h, VerinVal v, int32_t start, int32_t e
   if (verin_is_tbuf_v(v)) return verin_tbuf_slice(h, v, start, end);
   VerinStr* s = verin_val_to_sstr(h, v);
   clamp_slice((int32_t)s->len, &start, &end);
+  uint32_t slen = (uint32_t)(end - start);
+  if (slen == 0u) return verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR);
+  if (slen == 1u) {
+    uint8_t b = (uint8_t)s->ptr[start];
+    if (__builtin_expect(b < 128u, 1)) return verin_ascii_char_val(b);
+  }
   if (__builtin_expect((s->flags & VERIN_STR_BUILDER) != 0, 0)) s->rc++;
   /* Zero-copy slice: 0 malloc, 0 memcpy! */
-  return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, s->ptr + start, (uint32_t)(end - start), s->flags & VERIN_STR_ASCII));
+  return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, s->ptr + start, slen, s->flags & VERIN_STR_ASCII));
 }
 
 int32_t verin_str_starts_byte(VerinRtHeader* h, VerinVal sv, int32_t ch) {
@@ -1030,6 +1057,11 @@ VerinVal verin_str_lower(VerinRtHeader* h, VerinVal sv) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   uint32_t n = s->len;
   const char* p = s->ptr;
+  if (n == 1u) {
+    uint8_t b = (uint8_t)p[0];
+    if ((unsigned)(b - 'A') < 26u) return verin_ascii_char_val((uint8_t)(b + 32u));
+    return sv;
+  }
   uint32_t first = n;
   uint32_t i = 0;
 #if defined(__wasm_simd128__)
@@ -1070,6 +1102,11 @@ VerinVal verin_str_upper(VerinRtHeader* h, VerinVal sv) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   uint32_t n = s->len;
   const char* p = s->ptr;
+  if (n == 1u) {
+    uint8_t b = (uint8_t)p[0];
+    if ((unsigned)(b - 'a') < 26u) return verin_ascii_char_val((uint8_t)(b - 32u));
+    return sv;
+  }
   uint32_t first = n;
   uint32_t i = 0;
 #if defined(__wasm_simd128__)

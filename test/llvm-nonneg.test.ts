@@ -49,3 +49,34 @@ final state ready {}
   assert.equal(rPos.allParityOk, true);
   assert.equal(rPos.expectedResult, 1011);
 });
+
+test("inline_const_str_cmp_1char and static ASCII single-char cache maintain 100% 3-engine parity across empty, 1-char, and multi-char strings", () => {
+  const src = `
+fn cmp_one(s: str): record {
+  return {
+    lt: s < "b",
+    le: s <= "b",
+    gt: s > "b",
+    ge: s >= "b",
+    flt: "b" < s,
+    fle: "b" <= s,
+    fgt: "b" > s,
+    fge: "b" >= s,
+    ch0: s.slice(0, 1),
+    lo: s.slice(0, 1).lower(),
+    hi: s.slice(0, 1).upper()
+  }
+}
+
+view run_all(): list {
+  return ["", "a", "b", "c", "ab", "ba", "bb", "B", "Z"] | map(cmp_one(.))
+}
+final state ready {}
+`;
+  const ir = emitLlvm(check(parse(src)), { mode: "fast" });
+  assert.match(ir, /icsc_b8/);
+
+  const rep = benchmarkVerin(src, { view: "run_all", args: [], iters: 5, warmup: 1 });
+  assert.equal(rep.allParityOk, true);
+  assert.equal((rep.expectedResult as unknown[]).length, 9);
+});
