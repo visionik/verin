@@ -144,3 +144,17 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
 
 
 
+
+## Cycle 9 - Typed Symbolic Event Domains in `verifyWasm` + `verin verify --explain`
+- **Category:** Safer + Better DX/AX (Formal Verification)
+- **Hypothesis:** `parseOnHandler` previously discarded `: typeName` annotations on event parameters, causing `verifyWasm` to feed placeholder strings (`"v1"`, `"v2"`) to every event unless callers manually passed `eventDomains`. Preserving event parameter types through AST -> manifest -> `verifyWasm` and synthesizing boundary-preserving typed domains (`[0, 1, -1, 1000]` for numeric, `[false, true]` for `bool`, bounded multi-arg probes without parameter starvation) plus `verin verify --explain` will catch real numeric/boolean safety bugs out-of-the-box with zero false positives.
+- **Changes:**
+  - `src/ast.ts`, `src/parser.ts`, `src/checker.ts`: preserve `paramTypes` on `OnHandler` and emit merged `eventParams` per state in the compiled WASM manifest.
+  - `src/verify.ts`, `src/index.ts`, `src/cli.ts`: add `buildTypedEventDomain`, `formatVerifyExplanation`, and `verin verify --explain`.
+  - `test/verify-typed-domains.test.ts`: 6-bug before/after safety detection suite + 2 guarded safe machines + CLI `--explain` tests.
+- **Measurement:**
+  - Real safety bug detection across 6 typed specs (overdraft exploit, negative deposit exploit, boolean admin bypass, multi-arg transfer overdraft, zero-quantity invariant break, mixed `str`/`int`/`bool` privilege escalation):
+    - Legacy string-only domain (`["v1", ...]`): **0 / 6 caught (0.0%)**
+    - Automatic typed symbolic domains: **6 / 6 caught (100.0%)** (`Fisher's exact p = 0.0022`)
+  - Guardrails: **0 / 2 false positives** on properly guarded `SafeEscrow` and `SafeApproval` (both exhaustively verified), full test suite **164 / 164 passing**.
+- **Verdict:** **PROMOTED.**

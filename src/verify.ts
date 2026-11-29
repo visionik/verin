@@ -59,6 +59,110 @@ function canonicalKey(snap: Snapshot): string {
   });
 }
 
+const NUMERIC_PARAM_TYPES = new Set([
+  "int", "num", "float", "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64",
+]);
+
+function buildTypedEventDomain(params?: Array<{ name: string; typeName?: string }>): unknown[][] {
+  if (!params || params.length === 0) return [[]];
+  const hasAnyTyped = params.some((p) => Boolean(p.typeName));
+  if (!hasAnyTyped) {
+    return [params.map((_, i) => `v${i + 1}`)];
+  }
+  const perParam: unknown[][] = params.map((p, idx) => {
+    const tn = (p.typeName ?? "").trim().toLowerCase();
+    if (NUMERIC_PARAM_TYPES.has(tn)) {
+      return [0, 1, -1, 1000];
+    }
+    if (tn === "bool" || tn === "boolean") {
+      return [false, true];
+    }
+    return [`v${idx + 1}`];
+  });
+  const totalProduct = perParam.reduce((acc, v) => acc * v.length, 1);
+  if (totalProduct <= 9) {
+    let combos: unknown[][] = [[]];
+    for (const vals of perParam) {
+      const next: unknown[][] = [];
+      for (const prefix of combos) {
+        for (const v of vals) next.push([...prefix, v]);
+      }
+      combos = next;
+    }
+    return combos;
+  }
+  // Boundary-preserving probe set (<= 12 combos) so no parameter's negative/large values are starved.
+  const seen = new Set<string>();
+  const out: unknown[][] = [];
+  const pushUnique = (tuple: unknown[]) => {
+    if (out.length >= 12) return;
+    const key = JSON.stringify(tuple);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(tuple);
+    }
+  };
+  const baseZero = perParam.map((vals) => vals[0]);
+  const basePos = perParam.map((vals) => vals[Math.min(1, vals.length - 1)]);
+  pushUnique(baseZero);
+  pushUnique(basePos);
+  for (let i = 0; i < perParam.length; i++) {
+    for (const v of perParam[i]) {
+      const probePos = basePos.slice();
+      probePos[i] = v;
+      pushUnique(probePos);
+      const probeZero = baseZero.slice();
+      probeZero[i] = v;
+      pushUnique(probeZero);
+    }
+  }
+  return out;
+}
+
+/**
+ * Format a `VerifyResult` into a crisp, human- and agent-readable explanation with a step-by-step
+ * counterexample walkthrough and repair guidance.
+ */
+export function formatVerifyExplanation(res: VerifyResult): string {
+  if (res.ok) {
+    const scope = res.exhaustive ? "exhaustive" : "bounded";
+    const terms = res.terminalStates.length > 0 ? res.terminalStates.join(", ") : "(none)";
+    return [
+      `VERIFIED (${scope}): 0 violations across ${res.statesExplored} states and ${res.transitionsExplored} transitions.`,
+      `Terminal states reached: ${terms}`,
+    ].join("\n") + "\n";
+  }
+  const v = res.violation;
+  const kindLabel: Record<string, string> = {
+    safety: "SAFETY INVARIANT VIOLATION",
+    liveness_terminal: "LIVENESS VIOLATION (TERMINAL STATE)",
+    liveness_cycle: "LIVENESS VIOLATION (LIVELOCK CYCLE)",
+    runtime_error: "RUNTIME ERROR",
+  };
+  const lines = [
+    `FAILED: ${kindLabel[v?.kind ?? ""] ?? "VERIFICATION FAILURE"}`,
+    `Reason: ${v?.message ?? "unknown failure"}`,
+    `Explored: ${res.statesExplored} states, ${res.transitionsExplored} transitions`,
+  ];
+  const trace = v?.counterexample ?? [];
+  if (trace.length > 0) {
+    lines.push("Counterexample trace:");
+    trace.forEach((step, idx) => {
+      const argStr = step.args && step.args.length > 0 ? `(${step.args.map((a) => JSON.stringify(a)).join(", ")})` : "()";
+      const arrow = step.to ? ` --> ${step.to}` : " --> [VIOLATION]";
+      lines.push(`  ${idx + 1}. ${step.from} --[${step.event}${argStr}]${arrow}`);
+    });
+  }
+  if (v?.kind === "safety") {
+    lines.push("Repair hint: Tighten the event guard (`when ...`) or state action so the invariant holds after every transition.");
+  } else if (v?.kind === "liveness_cycle") {
+    lines.push("Repair hint: Add a timeout (`after ... -> ...`), retry bound, or progress condition to break the cycle.");
+  } else if (v?.kind === "liveness_terminal") {
+    lines.push("Repair hint: Ensure all reachable final states satisfy `eventually` or update the `eventually` property.");
+  }
+  return lines.join("\n") + "\n";
+}
+
 export function verifyWasm(wasmBytes: Uint8Array, options: VerifyOptions = {}): VerifyResult {
   const maxDepth = options.maxDepth ?? 12;
   const maxStates = options.maxStates ?? 1500;
@@ -130,13 +234,15 @@ export function verifyWasm(wasmBytes: Uint8Array, options: VerifyOptions = {}): 
     for (const tm of waiting?.timers ?? []) {
       candidates.push({ name: tm.id, args: [] });
     }
+    const stateMeta = manifest.states.find((s) => s.name === cur.snapshot.state);
     for (const evName of waiting?.events ?? []) {
       if (evName === "*") continue;
       const domain = options.eventDomains?.[evName];
       if (domain && domain.length > 0) {
         for (const args of domain) candidates.push({ name: evName, args });
       } else {
-        candidates.push({ name: evName, args: ["v1", "v2"] });
+        const typedDomain = buildTypedEventDomain(stateMeta?.eventParams?.[evName]);
+        for (const args of typedDomain) candidates.push({ name: evName, args });
       }
     }
 

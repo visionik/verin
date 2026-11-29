@@ -1266,15 +1266,18 @@ class Parser {
     const evTok = this.expect("ident");
     const event = evTok.value === "_" ? "*" : evTok.value;
     const params: string[] = [];
+    const paramTypes: Array<string | undefined> = [];
     if (this.check("(")) {
       this.advance();
       this.skipNewlines();
       while (!this.check(")") && !this.check("eof")) {
         params.push(this.expect("ident").value);
+        let tName: string | undefined;
         if (this.check(":")) {
           this.advance();
-          this.expect("ident");
+          tName = this.expect("ident").value;
         }
+        paramTypes.push(tName);
         this.skipNewlines();
         if (this.check(",")) {
           this.advance();
@@ -1310,7 +1313,7 @@ class Parser {
       throw new ParseError("Expected '{' or '->' in 'on' handler", this.peek().span);
     }
 
-    return { event, params, guard, underContexts, action, target, span };
+    return { event, params, ...(paramTypes.some(Boolean) ? { paramTypes } : {}), guard, underContexts, action, target, span };
   }
 
   private parseTimerHandler(): TimerHandler {

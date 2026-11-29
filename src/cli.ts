@@ -19,6 +19,7 @@ import {
   generateMarkdownDocs,
   runInlineTests,
   verifyWasm,
+  formatVerifyExplanation,
   emitSmtLib,
   emitLean4,
   emitTlaPlus,
@@ -60,7 +61,7 @@ function usage(): never {
       "  verin fmt <file.verin> [--write|-w] [--check]",
       "  verin skill",
       "  verin compile <file.verin> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
-      "  verin verify <file.verin> [--depth 12] [--max-states 1500]",
+      "  verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain]",
       "  verin export <file.verin> --format lean|tla|smt",
       "  verin diagram <file.verin>",
       "  verin doc <file.verin>",
@@ -830,12 +831,15 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const { wasm } = compile(src, { baseDir });
     let maxDepth = 12;
     let maxStates = 1500;
+    let explain = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--depth" && rest[i + 1]) maxDepth = Number(rest[++i]);
       if (rest[i] === "--max-states" && rest[i + 1]) maxStates = Number(rest[++i]);
+      if (rest[i] === "--explain") explain = true;
     }
     const res = verifyWasm(wasm, { maxDepth, maxStates });
-    console.log(JSON.stringify(res, null, 2));
+    if (explain) process.stdout.write(formatVerifyExplanation(res));
+    else console.log(JSON.stringify(res, null, 2));
     if (!res.ok) process.exit(1);
   } else if (cmd === "export") {
     const src = readFileSync(file, "utf8");

@@ -34,7 +34,7 @@ import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCa
 import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
 import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } from "./test-runner.ts";
 import { StreamHandle, StreamTap, type StreamStats } from "./stream.ts";
-import { verifyWasm, emitSmtLib, type VerifyOptions, type VerifyResult, type CounterexampleStep } from "./verify.ts";
+import { verifyWasm, emitSmtLib, formatVerifyExplanation, type VerifyOptions, type VerifyResult, type CounterexampleStep } from "./verify.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
 import { handleMcpJsonRpc, startMcpHttpServer, startMcpStdioServer, type McpGuardStats, type McpServerOptions } from "./mcp-server.ts";
 export type { McpGuardStats, McpServerOptions };
@@ -293,7 +293,7 @@ export type {
   StateEventDiff,
 };
 
-export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff };
+export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff, formatVerifyExplanation };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */

@@ -332,6 +332,7 @@ export interface StateDecl {
 export interface OnHandler {
   event: string; // "*" for wildcard
   params: string[];
+  paramTypes?: Array<string | undefined>;
   guard?: Expr;
   underContexts?: PolicyRef[];
   action: Stmt[];

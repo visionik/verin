@@ -55,6 +55,7 @@ export interface StateManifestEntry {
   params: string[];
   vars: string[];
   events: string[];
+  eventParams?: Record<string, Array<{ name: string; typeName?: string }>>;
   timers: TimerManifestEntry[];
 }
 
@@ -1020,6 +1021,17 @@ export function check(rawProgram: Program): CheckedProgram {
       params: s.params.map((p) => p.name),
       vars: s.vars.map((v) => v.name),
       events: s.onHandlers.map((h) => h.event),
+      eventParams: (() => {
+        const map: Record<string, Array<{ name: string; typeName?: string }>> = {};
+        for (const h of s.onHandlers) {
+          const prev = map[h.event];
+          map[h.event] = h.params.map((name, idx) => {
+            const typeName = h.paramTypes?.[idx] ?? prev?.[idx]?.typeName;
+            return typeName ? { name, typeName } : { name };
+          });
+        }
+        return map;
+      })(),
       timers: s.timers.map((t) => ({
         kind: t.kind,
         durationMs: t.durationMs,
