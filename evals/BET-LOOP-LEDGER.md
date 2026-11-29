@@ -579,3 +579,25 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Live dogfood `verin -e 'rows = json.decode(stdin); { avg_ms: rows | avg(.ms), slow: rows | count(.ms >= 30), svcs: rows | unique(.svc) | pluck(.svc), slowest: rows | sort(-.ms) | first }'`: clean 1-line JSON summary.
   - Full suite `npm run build` (45 JS modules) + `npm test`: **184 / 184 passing (0 failures)**; `runtime/verin_rt.wasm` rebuilt cleanly (`227K`).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 34 - LLVM `nonneg_i64_unsigned_cmp` Bounds-Check Elimination (`py-shlex-split -21.5%`, `c-jsmn-tokens -12.0%` -> `0.91x` vs C, `rs-aho-find` 19->0 `jae` -> `0.95x` vs Rust)
+- **Category:** Faster (LLVM Compiler Optimization + Interprocedural Non-Negative Integer Proof)
+- **Hypothesis:** Disassembling post-LTO x86-64 machine code for `c-jsmn-tokens`, `rs-aho-find`, and `c-siphash24` revealed why LLVM left redundant unsigned bounds checks (`cmp len, i; jae`) inside hot byte-scanning loops even directly after `if i >= n { break }` or `if i + pat.len > s.len { return false }`: local cursor variables `i` were signed `i64` with `add nsw` (no `nuw`) and signed `icmp sge`/`sgt` comparisons, so LLVM could not prove `i >= 0` across multi-branch loop PHIs or inlined private helper params (`match_at`). Proving monotonically non-negative `i64` locals & internal-helper params via sound fixed-point dataflow (`nonneg_i64_unsigned_cmp`) and emitting `add nuw nsw` / `mul nuw nsw` + `icmp ult/ule/ugt/uge` lets LLVM eliminate dominated bounds checks automatically with zero IR bloat.
+- **Changes:**
+  - `src/llvm-emit.ts`: added `nonneg_i64_unsigned_cmp` (default ON, toggleable via `VERIN_OPT_BETS=-nonneg_i64_unsigned_cmp`):
+    - Module-level interprocedural fixed-point analysis proving non-negative `i64` params on `internal fastcc` user `fn`s (never trusting external `view`/`on` params or reassigned/mut-ref vars).
+    - Per-function fixed-point analysis `localNonNegI64` proving monotonically non-negative local `i64` vars (strict whitelist: non-neg literals, `.len`, `u32` math ops, `nonNeg + nonNeg`, `nonNeg * nonNeg`, non-neg range `for` vars; excludes `-`, `-=`, `charCode`, unknown calls).
+    - Emits `add nuw nsw` / `mul nuw nsw` and unsigned `icmp ult/ule/ugt/uge i64` when both operands are proven non-negative.
+  - `test/llvm-nonneg.test.ts`: verifies unsigned compare generation on `rs-aho-find` and 3-engine bit-for-bit soundness on negative edge cases (`depth -= 2`, negative literal, negative view arg, `charCode` OOB `-1`).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Python Batch 41, Rust Batch 43, and C Batch 44; checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Post-LTO x86-64 disassembly: `rs-aho-find` shrank from `263 -> 133` asm lines (**`-49.4%`**, `19 -> 0` `jae` bounds checks, `6 -> 2` callee-saved pushes); `c-jsmn-tokens` shrank from `143 -> 129` asm lines with 0 bounds checks in all 3 scanning loops.
+  - Paired interleaved LLVM A/B ablation (`corpus/accretive-bench.ts --paired-llvm -nonneg_i64_unsigned_cmp`, n=16):
+    - 16-lib polyglot mean: **`0.1299us -> 0.1226us` (`-5.6%` faster, `0.1209us` on quiet CPU — new all-time low, `-32.6%` vs Cycle 5 `0.1794us`!)**, 100% parity, `0` IR line bloat (`1048 -> 1048`).
+    - Top wins: `py-shlex-split` **`0.4002us -> 0.3141us` (`-21.5%`, `1.27x`)**, `c-jsmn-tokens` **`0.1703us -> 0.1498us` (`-12.0%`, `1.14x`)**, `rs-zigzag-varint` **`-8.7%`**, `rs-aho-find` **`0.1871us -> 0.1751us` (`-6.4%`)**, `c-siphash24` **`-3.1%`**, `go-net-ip4` **`-3.0%`**.
+  - Updated 224-lib corpus standings (`corpus/benchmarks.sqlite`):
+    - **C (`clang -O3`)**: jumped **`0.70x -> 0.75x`** geomean (`c-jsmn-tokens 0.91x`, `c-pico-status 0.81x`, `c-siphash24 0.73x`).
+    - **Rust (`rustc -O`)**: jumped **`1.04x -> 1.06x`** geomean (`rs-zigzag-varint 1.24x`, `rs-percent-encode 1.15x`, `rs-aho-find 0.95x`, `rs-crc32c 0.93x`).
+    - **Overall 224 libs**: **`174 / 224 (77.7%)`, geomean `2.18x`, median `2.17x`** (beats Python `19.17x`, TS `2.87x`, JS `2.18x`, Go `1.06x`, Rust `1.06x`).
+- **Verdict:** **PROMOTED.**

@@ -156,6 +156,7 @@ interface LlvmUserFnAbi {
   paramAbis: LlvmParamAbi[];
   retAbi: LlvmRetAbi;
   retStruct?: string; // Rank 13: register-returned small struct name (<= 8 fields)
+  nonNegParams?: Set<string>; // Cycle 34: internal fastcc i64 params proven >= 0 at all call sites
 }
 
 class AutoStructPool {
@@ -370,6 +371,7 @@ class LlvmFnBuilder {
   private localSoaType = new Map<string, string>();
   private localStrBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; ascSlot: string }>();
   private localListBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; escapes: boolean }>();
+  private localNonNegI64 = new Set<string>();
   private fnReturnStruct = new Map<string, string>();
 
   constructor(
@@ -542,6 +544,7 @@ class LlvmFnBuilder {
       strDpReg?: string;
       strLenReg?: string;
       strOkReg?: string;
+      nonNeg?: boolean;
     }>,
     stmts: Stmt[],
   ): void {
@@ -1074,6 +1077,81 @@ class LlvmFnBuilder {
         checkS(stmts);
       }
       for (const n of curInts) i64TypedNames.add(n);
+    }
+
+    // Cycle 34 Bet (`nonneg_i64_unsigned_cmp`): Fixed-point proof of monotonically non-negative `i64` locals & params!
+    if (isOptBetEnabled("nonneg_i64_unsigned_cmp", true)) {
+      const nonNegParams = new Set<string>();
+      for (const p of paramRegs) {
+        if (p.abi === "i64" && p.nonNeg) nonNegParams.add(p.name);
+      }
+      const isNonNegWith = (e: Expr, known: Set<string>): boolean => {
+        if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 9007199254740991;
+        if (e.kind === "ident") return known.has(e.name) || nonNegParams.has(e.name) || u32TypedNames.has(e.name);
+        if (e.kind === "prop" && e.prop === "len" && !(e.object.kind === "ident" && this.localSoaType.has(e.object.name))) return true;
+        if (e.kind === "call" && e.callee.kind === "prop") {
+          const p = e.callee.prop;
+          if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
+            ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
+        }
+        if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "int" && e.args.length === 1) {
+          return isNonNegWith(e.args[0], known);
+        }
+        if (e.kind === "binary" && (e.op === "+" || e.op === "*")) {
+          return isNonNegWith(e.left, known) && isNonNegWith(e.right, known);
+        }
+        if (e.kind === "ternary") {
+          return isNonNegWith(e.thenExpr, known) && isNonNegWith(e.elseExpr, known);
+        }
+        return false;
+      };
+      const curNN = new Set<string>(i64TypedNames);
+      for (const n of mutRefPassedAll) curNN.delete(n);
+      let changedNN = true;
+      for (let iter = 0; iter < 6 && changedNN; iter++) {
+        changedNN = false;
+        const scanE = (e: Expr) => {
+          if (e.kind === "match") {
+            scanE(e.subject);
+            for (const a of e.arms) { if (a.guard) scanE(a.guard); checkNN(a.body); }
+          } else if (e.kind === "binary") { scanE(e.left); scanE(e.right); }
+          else if (e.kind === "unary" || e.kind === "spread") scanE(e.expr);
+          else if (e.kind === "ternary") { scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); }
+          else if (e.kind === "call") { scanE(e.callee); for (const a of e.args) scanE(a); }
+        };
+        const checkNN = (ss: Stmt[]) => {
+          for (const s of ss) {
+            if (s.kind === "assign") {
+              scanE(s.value);
+              if (curNN.has(s.name)) {
+                if ((s.op !== "=" && s.op !== "+=") || !isNonNegWith(s.value, curNN)) {
+                  curNN.delete(s.name);
+                  changedNN = true;
+                }
+              }
+            } else if (s.kind === "if") {
+              scanE(s.cond);
+              checkNN(s.thenBranch);
+              checkNN(s.elseBranch);
+            } else if (s.kind === "for") {
+              if (curNN.has(s.iterVar)) {
+                if (s.iterable.kind !== "range" || !isNonNegWith(s.iterable.start, curNN)) {
+                  curNN.delete(s.iterVar);
+                  changedNN = true;
+                }
+              }
+              checkNN(s.body);
+            } else if (s.kind === "expr") {
+              scanE(s.expr);
+            } else if (s.kind === "return" && s.value) {
+              scanE(s.value);
+            }
+          }
+        };
+        checkNN(stmts);
+      }
+      for (const n of curNN) this.localNonNegI64.add(n);
+      for (const n of nonNegParams) this.localNonNegI64.add(n);
     }
 
     // Round 5 Bet (`auto_infer_i1_locals`): Automatically infer pure boolean (`i1`) locals (`closed`, `inTok`, `hasMargin`, `rooted`)!
@@ -2257,6 +2335,32 @@ class LlvmFnBuilder {
     return null;
   }
 
+  private isNonNegI64Expr(e: Expr): boolean {
+    if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 9007199254740991;
+    if (e.kind === "ident") {
+      if (this.localNonNegI64.has(e.name)) return true;
+      return this.localSlots.get(e.name)?.ty === "u32";
+    }
+    if (e.kind === "prop" && e.prop === "len" && !(e.object.kind === "ident" && this.localSoaType.has(e.object.name))) return true;
+    if (isOptBetEnabled("i64_floor_div_const", true)) {
+      const fd = this.matchI64FloorDivConst(e);
+      if (fd && this.isNonNegI64Expr(fd.lhs)) return true;
+      if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "int" && e.args.length === 1 && this.isNonNegI64Expr(e.args[0])) return true;
+    }
+    if (e.kind === "call" && e.callee.kind === "prop") {
+      const p = e.callee.prop;
+      if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
+        ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
+    }
+    if (e.kind === "binary" && (e.op === "+" || e.op === "*")) {
+      return this.isNonNegI64Expr(e.left) && this.isNonNegI64Expr(e.right);
+    }
+    if (e.kind === "ternary") {
+      return this.isNonNegI64Expr(e.thenExpr) && this.isNonNegI64Expr(e.elseExpr);
+    }
+    return false;
+  }
+
   private isKnownI64Expr(e: Expr): boolean {
     if (e.kind === "int") return Number.isInteger(e.value) && Math.abs(e.value) <= 9007199254740991;
     if (e.kind === "ident") {
@@ -2379,7 +2483,12 @@ class LlvmFnBuilder {
       const l = this.emitI64Expr(e.left);
       const r = this.emitI64Expr(e.right);
       const out = this.fresh("iar");
-      const op = e.op === "+" ? "add nsw" : e.op === "-" ? "sub nsw" : "mul nsw";
+      const nuw =
+        isOptBetEnabled("nonneg_i64_unsigned_cmp", true) &&
+        (e.op === "+" || e.op === "*") &&
+        this.isNonNegI64Expr(e.left) &&
+        this.isNonNegI64Expr(e.right);
+      const op = e.op === "+" ? (nuw ? "add nuw nsw" : "add nsw") : e.op === "-" ? "sub nsw" : (nuw ? "mul nuw nsw" : "mul nsw");
       this.emit(`${out} = ${op} i64 ${l}, ${r}`);
       return out;
     }
@@ -4117,15 +4226,19 @@ class LlvmFnBuilder {
             const li = this.emitI64Expr(expr.left);
             const ri = this.emitI64Expr(expr.right);
             const cmp = this.fresh("icmp");
+            const unsig =
+              isOptBetEnabled("nonneg_i64_unsigned_cmp", true) &&
+              this.isNonNegI64Expr(expr.left) &&
+              this.isNonNegI64Expr(expr.right);
             const ipred =
               expr.op === "<"
-                ? "slt"
+                ? (unsig ? "ult" : "slt")
                 : expr.op === "<="
-                  ? "sle"
+                  ? (unsig ? "ule" : "sle")
                   : expr.op === ">"
-                    ? "sgt"
+                    ? (unsig ? "ugt" : "sgt")
                     : expr.op === ">="
-                      ? "sge"
+                      ? (unsig ? "uge" : "sge")
                       : expr.op === "=="
                         ? "eq"
                         : "ne";
@@ -7110,7 +7223,12 @@ class LlvmFnBuilder {
               const rhs = this.emitI64Expr(stmt.value);
               const nxt = this.fresh("in");
               this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
-              this.emit(`${nxt} = ${stmt.op === "+=" ? "add nsw" : "sub nsw"} i64 ${cur}, ${rhs}`);
+              const nuw =
+                stmt.op === "+=" &&
+                isOptBetEnabled("nonneg_i64_unsigned_cmp", true) &&
+                this.localNonNegI64.has(stmt.name) &&
+                this.isNonNegI64Expr(stmt.value);
+              this.emit(`${nxt} = ${stmt.op === "+=" ? (nuw ? "add nuw nsw" : "add nsw") : "sub nsw"} i64 ${cur}, ${rhs}`);
               this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
             }
           } else if (loc.ty === "f64") {
@@ -8476,6 +8594,176 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     userFnAbis.set(fn.name, { paramAbis, retAbi });
   }
 
+  // Cycle 34 Bet (`nonneg_i64_unsigned_cmp`): Interprocedural proof of non-negative `i64` params for internal `fn`s.
+  if (isOptBetEnabled("nonneg_i64_unsigned_cmp", true) && checked.program.fns.length > 0) {
+    const isExprNN = (e: Expr, known: Set<string>): boolean => {
+      if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 9007199254740991;
+      if (e.kind === "ident") return known.has(e.name);
+      if (e.kind === "prop" && e.prop === "len") return true;
+      if (e.kind === "call" && e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
+        ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(e.callee.prop) && e.args.length === 2) return true;
+      if (e.kind === "binary" && (e.op === "+" || e.op === "*")) return isExprNN(e.left, known) && isExprNN(e.right, known);
+      if (e.kind === "ternary") return isExprNN(e.thenExpr, known) && isExprNN(e.elseExpr, known);
+      return false;
+    };
+    const inferBodyNonNeg = (stmts: Stmt[], paramNames: Set<string>, knownParams: Set<string>): Set<string> => {
+      const assigned = new Set<string>();
+      const collectNames = (ss: Stmt[]) => {
+        for (const s of ss) {
+          if (s.kind === "assign" && !paramNames.has(s.name)) assigned.add(s.name);
+          else if (s.kind === "if") { collectNames(s.thenBranch); collectNames(s.elseBranch); }
+          else if (s.kind === "for") { if (!paramNames.has(s.iterVar)) assigned.add(s.iterVar); collectNames(s.body); }
+        }
+      };
+      collectNames(stmts);
+      const cur = new Set<string>(assigned);
+      for (const kp of knownParams) cur.add(kp);
+      let ch = true;
+      for (let it = 0; it < 5 && ch; it++) {
+        ch = false;
+        const scanE = (e: Expr) => {
+          if (e.kind === "match") { scanE(e.subject); for (const a of e.arms) { if (a.guard) scanE(a.guard); checkS(a.body); } }
+          else if (e.kind === "binary") { scanE(e.left); scanE(e.right); }
+          else if (e.kind === "unary" || e.kind === "spread") scanE(e.expr);
+          else if (e.kind === "ternary") { scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); }
+          else if (e.kind === "call") {
+            scanE(e.callee);
+            for (const a of e.args) {
+              // Conservatively drop locals passed to mutable params of any call
+              if (a.kind === "ident" && e.callee.kind === "ident") {
+                const cfn = checked.program.fns.find((f) => f.name === e.callee.name);
+                if (cfn && cfn.params.some((p) => p.mutable)) { cur.delete(a.name); }
+              }
+              scanE(a);
+            }
+          }
+        };
+        const checkS = (ss: Stmt[]) => {
+          for (const s of ss) {
+            if (s.kind === "assign") {
+              scanE(s.value);
+              if (assigned.has(s.name) && cur.has(s.name)) {
+                if ((s.op !== "=" && s.op !== "+=") || !isExprNN(s.value, cur)) { cur.delete(s.name); ch = true; }
+              }
+            } else if (s.kind === "if") { scanE(s.cond); checkS(s.thenBranch); checkS(s.elseBranch); }
+            else if (s.kind === "for") {
+              if (assigned.has(s.iterVar) && cur.has(s.iterVar)) {
+                if (s.iterable.kind !== "range" || !isExprNN(s.iterable.start, cur)) { cur.delete(s.iterVar); ch = true; }
+              }
+              checkS(s.body);
+            } else if (s.kind === "expr") scanE(s.expr);
+            else if (s.kind === "return" && s.value) scanE(s.value);
+          }
+        };
+        checkS(stmts);
+      }
+      return cur;
+    };
+
+    const fnByName = new Map(checked.program.fns.map((f) => [f.name, f]));
+    const candidateParams = new Map<string, Set<string>>();
+    for (const fn of checked.program.fns) {
+      const abi = userFnAbis.get(fn.name)!;
+      const s = new Set<string>();
+      fn.params.forEach((p, i) => { if (abi.paramAbis[i] === "i64") s.add(p.name); });
+      candidateParams.set(fn.name, s);
+    }
+
+    const calledAtLeastOnce = new Set<string>();
+    for (let round = 0; round < 3; round++) {
+      calledAtLeastOnce.clear();
+      const visitCall = (fnName: string, args: Expr[], hasNamed: boolean, callerNN: Set<string>) => {
+        const fn = fnByName.get(fnName);
+        if (!fn) return;
+        calledAtLeastOnce.add(fnName);
+        const cands = candidateParams.get(fnName)!;
+        if (hasNamed || args.length !== fn.params.length) {
+          cands.clear();
+          return;
+        }
+        fn.params.forEach((p, i) => {
+          if (cands.has(p.name) && !isExprNN(args[i], callerNN)) cands.delete(p.name);
+        });
+      };
+      const scanExpr = (e: Expr, callerNN: Set<string>) => {
+        if (e.kind === "call") {
+          if (e.callee.kind === "ident" && fnByName.has(e.callee.name)) {
+            visitCall(e.callee.name, e.args, e.namedArgs.length > 0, callerNN);
+          }
+          scanExpr(e.callee, callerNN);
+          for (const a of e.args) scanExpr(a, callerNN);
+          for (const na of e.namedArgs) scanExpr(na.value, callerNN);
+        } else if (e.kind === "pipe") {
+          scanExpr(e.left, callerNN);
+          if (e.stage.kind === "verb") {
+            const qual = e.stage.name.replace(/\./g, "__");
+            const target = fnByName.has(e.stage.name) ? e.stage.name : fnByName.has(qual) ? qual : null;
+            if (target) visitCall(target, [e.left, ...e.stage.args], e.stage.namedArgs.length > 0, callerNN);
+            for (const a of e.stage.args) scanExpr(a, callerNN);
+            for (const na of e.stage.namedArgs) scanExpr(na.value, callerNN);
+          } else if (e.stage.kind === "lambda") {
+            scanExpr(e.stage.body, callerNN);
+          }
+        } else if (e.kind === "binary") { scanExpr(e.left, callerNN); scanExpr(e.right, callerNN); }
+        else if (e.kind === "unary" || e.kind === "spread") scanExpr(e.expr, callerNN);
+        else if (e.kind === "ternary") { scanExpr(e.cond, callerNN); scanExpr(e.thenExpr, callerNN); scanExpr(e.elseExpr, callerNN); }
+        else if (e.kind === "prop") scanExpr(e.object, callerNN);
+        else if (e.kind === "index") { scanExpr(e.object, callerNN); scanExpr(e.index, callerNN); }
+        else if (e.kind === "list") { for (const it of e.items) scanExpr(it, callerNN); }
+        else if (e.kind === "record") { for (const en of e.entries) scanExpr(en.value, callerNN); }
+        else if (e.kind === "match") {
+          scanExpr(e.subject, callerNN);
+          for (const a of e.arms) { if (a.guard) scanExpr(a.guard, callerNN); scanStmts(a.body, callerNN); }
+        }
+      };
+      const scanStmts = (ss: Stmt[], callerNN: Set<string>) => {
+        for (const s of ss) {
+          if (s.kind === "assign") scanExpr(s.value, callerNN);
+          else if (s.kind === "index_assign") { scanExpr(s.target, callerNN); scanExpr(s.index, callerNN); scanExpr(s.value, callerNN); }
+          else if (s.kind === "expr") scanExpr(s.expr, callerNN);
+          else if (s.kind === "return" && s.value) scanExpr(s.value, callerNN);
+          else if (s.kind === "if") { scanExpr(s.cond, callerNN); scanStmts(s.thenBranch, callerNN); scanStmts(s.elseBranch, callerNN); }
+          else if (s.kind === "for") { scanExpr(s.iterable, callerNN); scanStmts(s.body, callerNN); }
+          else if (s.kind === "transition") { for (const a of s.target.args) scanExpr(a, callerNN); }
+          else if (s.kind === "var" && s.decl.init) scanExpr(s.decl.init, callerNN);
+        }
+      };
+      const emptyNN = new Set<string>();
+      for (const fn of checked.program.fns) {
+        const pset = new Set(fn.params.map((p) => p.name));
+        const bodyNN = inferBodyNonNeg(fn.body, pset, candidateParams.get(fn.name)!);
+        scanStmts(fn.body, bodyNN);
+      }
+      for (const v of checked.program.views) {
+        if (v.expr) scanExpr(v.expr, emptyNN);
+        if (v.body) scanStmts(v.body, emptyNN);
+      }
+      for (const st of checked.program.states) {
+        for (const s of st.body) {
+          if (s.kind === "on") {
+            if (s.guard) scanExpr(s.guard, emptyNN);
+            if (s.target) { for (const a of s.target.args) scanExpr(a, emptyNN); }
+            if (s.body) scanStmts(s.body, emptyNN);
+          } else if (s.kind === "enter" || s.kind === "exit") {
+            scanStmts(s.body, emptyNN);
+          } else if (s.kind === "after") {
+            if (s.target) { for (const a of s.target.args) scanExpr(a, emptyNN); }
+            if (s.body) scanStmts(s.body, emptyNN);
+          } else {
+            scanStmts([s], emptyNN);
+          }
+        }
+      }
+      if (checked.program.body) scanStmts(checked.program.body, emptyNN);
+    }
+    for (const fn of checked.program.fns) {
+      const cands = candidateParams.get(fn.name)!;
+      if (calledAtLeastOnce.has(fn.name) && cands.size > 0) {
+        userFnAbis.get(fn.name)!.nonNegParams = cands;
+      }
+    }
+  }
+
   const allUserFnNames = new Set(checked.program.fns.map((f) => f.name));
   const analyzeInlineable = (body: Stmt[], allowedCallees: Set<string>, maxStmts: number): boolean => {
     let stmtCount = 0;
@@ -8556,6 +8844,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       isMutPtr: !!p.mutable,
       typeName: p.typeName,
       abi: abi.paramAbis[idx],
+      nonNeg: abi.nonNegParams?.has(p.name) ?? false,
       ...(abi.paramAbis[idx] === "str"
         ? { strDpReg: `%arg${idx}_dp`, strLenReg: `%arg${idx}_len`, strOkReg: `%arg${idx}_ok` }
         : {}),

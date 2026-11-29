@@ -1,6 +1,6 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1758 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1770 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
@@ -223,23 +223,23 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 206 | `jaro-winkler` | string-util | `jordanthomas/jaro-winkler` (MIT) | 78 | 53 | **-32%** | 18 | 25 | +39% | 10.9 KB | 38 KB |
 | 207 | `kmp-search` | string-util | `trekhleb/javascript-algorithms` (MIT) | 58 | 43 | **-26%** | 14 | 10 | **-29%** | 10.0 KB | 39 KB |
 | 208 | `crc8-smbus` | crypto | `alexgorbatchev/node-crc` (MIT) | 48 | 34 | **-29%** | 10 | 7 | **-30%** | 9.8 KB | 34 KB |
-| 209 | `py-humanize-ordinal` | formatting | `python-humanize/humanize` (MIT) | 35 | 33 | **-6%** | 10 | 12 | +20% | 4.1 KB | 44 KB |
+| 209 | `py-humanize-ordinal` | formatting | `python-humanize/humanize` (MIT) | 35 | 33 | **-6%** | 10 | 12 | +20% | 4.1 KB | 43 KB |
 | 210 | `py-fnmatch-glob` | matching | `python/cpython (Lib/fnmatch.py)` (PSF-2.0) | 68 | 87 | +28% | 31 | 35 | +13% | 11.4 KB | 34 KB |
 | 211 | `py-textwrap-dedent` | text | `python/cpython (Lib/textwrap.py)` (PSF-2.0) | 32 | 57 | +78% | 14 | 19 | +36% | 10.4 KB | 44 KB |
-| 212 | `py-shlex-split` | parsing | `python/cpython (Lib/shlex.py)` (PSF-2.0) | 45 | 74 | +64% | 17 | 27 | +59% | 10.9 KB | 37 KB |
+| 212 | `py-shlex-split` | parsing | `python/cpython (Lib/shlex.py)` (PSF-2.0) | 45 | 74 | +64% | 17 | 27 | +59% | 10.9 KB | 36 KB |
 | 213 | `go-backoff-exp` | resilience | `cenkalti/backoff` (MIT) | 19 | 19 | **0%** | 5 | 5 | **0%** | 3.4 KB | 32 KB |
 | 214 | `go-filepath-clean` | paths | `golang/go (src/path/path.go)` (BSD-3-Clause) | 32 | 32 | **0%** | 11 | 13 | +18% | 9.8 KB | 40 KB |
 | 215 | `go-strconv-atoi` | parsing | `golang/go (src/strconv/atoi.go)` (BSD-3-Clause) | 70 | 65 | **-7%** | 32 | 33 | +3% | 10.8 KB | 34 KB |
 | 216 | `go-net-ip4` | networking | `golang/go (src/net/netip)` (BSD-3-Clause) | 41 | 34 | **-17%** | 16 | 17 | +6% | 9.8 KB | 34 KB |
 | 217 | `rs-percent-encode` | encoding | `servo/rust-url (percent-encoding)` (MIT / Apache-2.0) | 42 | 55 | +31% | 12 | 26 | +117% | 10.8 KB | 37 KB |
 | 218 | `rs-zigzag-varint` | encoding | `tokio-rs/prost` (Apache-2.0) | 42 | 49 | +17% | 5 | 13 | +160% | 10.5 KB | 35 KB |
-| 219 | `rs-aho-find` | matching | `BurntSushi/aho-corasick` (MIT / Unlicense) | 26 | 40 | +54% | 11 | 17 | +55% | 9.9 KB | 34 KB |
+| 219 | `rs-aho-find` | matching | `BurntSushi/aho-corasick` (MIT / Unlicense) | 26 | 40 | +54% | 11 | 17 | +55% | 9.9 KB | 33 KB |
 | 220 | `rs-crc32c-castagnoli` | crypto | `zowens/crc32c` (MIT / Apache-2.0) | 14 | 19 | +36% | 4 | 4 | **0%** | 9.1 KB | 34 KB |
 | 221 | `c-jsmn-tokens` | parsing | `zserge/jsmn` (MIT) | 55 | 64 | +16% | 31 | 37 | +19% | 10.7 KB | 34 KB |
 | 222 | `c-utf8-dfa` | validation | `bjoern/utf8-dfa` (MIT) | 33 | 51 | +55% | 26 | 33 | +27% | 10.7 KB | 34 KB |
 | 223 | `c-siphash24` | crypto | `veorq/SipHash` (CC0 / MIT) | 38 | 51 | +34% | 6 | 9 | +50% | 11.4 KB | 35 KB |
 | 224 | `c-pico-status` | http | `h2o/picohttpparser` (MIT) | 24 | 30 | +25% | 25 | 19 | **-24%** | 9.9 KB | 33 KB |
-| | **TOTAL (224)** | | **100% Permissive** | **38553** | **17894** | **-53.6%** | **8695** | **6520** | **-25.0%** | **1853.5 KB** | **13859 KB** |
+| | **TOTAL (224)** | | **100% Permissive** | **38553** | **17894** | **-53.6%** | **8695** | **6520** | **-25.0%** | **1853.5 KB** | **13856 KB** |
 
 ## 2. 3-Way Performance: OG (V8) vs Verin WASM vs Verin LLVM Native
 
@@ -453,22 +453,22 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 206 | `jaro-winkler` | Jaro-Winkler similarity('DIXON', 'DICKSONX') | 0.41 | 2.73 | 1.80 | 4.4× | **0.135** | **7,428,537** | **3.03× FASTER** | **13.3×** |
 | 207 | `kmp-search` | KMP find_all('ABABCABAB') in 28B periodic string | 0.33 | 4.57 | 3.61 | 10.8× | **0.217** | **4,597,807** | **1.54× FASTER** | **16.6×** |
 | 208 | `crc8-smbus` | CRC-8 SMBus (poly 0x07) over 40B telemetry frame | 0.53 | 82.80 | 1.95 | 3.7× | **0.487** | **2,052,790** | **1.08× FASTER** | **4.0×** |
-| 209 | `py-humanize-ordinal` | intcomma(1234567) vs Python 3.14 | 1.10 | 15.09 | 3.26 | 3.0× | **0.158** | **6,321,632** | **6.94× FASTER** | **20.6×** |
-| 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 6.83 | 7.84 | 3.76 | 0.6× | **0.134** | **7,442,193** | **50.85× FASTER** | **28.0×** |
-| 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 4.76 | 23.15 | 6.97 | 1.5× | **0.376** | **2,660,041** | **12.66× FASTER** | **18.5×** |
-| 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 16.47 | 55.14 | 4.84 | 0.3× | **0.539** | **1,855,360** | **30.55× FASTER** | **9.0×** |
+| 209 | `py-humanize-ordinal` | intcomma(1234567) vs Python 3.14 | 0.86 | 8.13 | 2.83 | 3.3× | **0.117** | **8,580,598** | **7.38× FASTER** | **24.3×** |
+| 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 5.57 | 5.38 | 3.81 | 0.7× | **0.140** | **7,170,052** | **39.93× FASTER** | **27.3×** |
+| 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 3.48 | 14.96 | 5.04 | 1.4× | **0.333** | **2,999,040** | **10.43× FASTER** | **15.1×** |
+| 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 13.28 | 41.10 | 2.80 | 0.2× | **0.303** | **3,303,917** | **43.87× FASTER** | **9.3×** |
 | 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.85 | 1.08 | 109.5× | **0.014** | **70,591,557** | 1.43× | **76.5×** |
 | 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.51 | 13.41 | 4.27 | 8.3× | **0.185** | **5,404,032** | **2.77× FASTER** | **23.1×** |
 | 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 2.68 | 2.36 | 88.3× | **0.036** | **27,457,441** | 1.36× | **64.9×** |
 | 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.03 | 1.30 | 1.11 | 33.6× | **0.034** | **29,107,845** | 1.04× | **32.3×** |
-| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.13 | 47.47 | 3.99 | 29.9× | **0.121** | **8,244,023** | **1.10× FASTER** | **32.9×** |
-| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 7.18 | 2.33 | 78.0× | **0.023** | **44,068,394** | **1.32× FASTER** | **102.6×** |
-| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.16 | 6.40 | 2.79 | 17.7× | **0.185** | **5,399,160** | 1.17× | **15.1×** |
-| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.10 | 116.80 | 2.92 | 29.6× | **0.106** | **9,430,137** | 1.07× | **27.6×** |
-| 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.17 | 2.78 | 21.3× | **0.172** | **5,806,729** | 1.32× | **16.1×** |
-| 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 4.26 | 2.21 | 50.2× | **0.078** | **12,780,859** | 1.77× | **28.3×** |
-| 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 5.13 | 1.54 | 25.0× | **0.085** | **11,732,132** | 1.38× | **18.1×** |
-| 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 4.08 | 1.01 | 91.8× | **0.014** | **70,506,945** | 1.29× | **71.4×** |
+| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.14 | 47.43 | 3.43 | 25.0× | **0.120** | **8,342,928** | **1.15× FASTER** | **28.6×** |
+| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 8.00 | 2.24 | 76.7× | **0.024** | **42,252,926** | **1.24× FASTER** | **94.8×** |
+| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.17 | 6.35 | 3.48 | 20.9× | **0.176** | **5,674,467** | 1.06× | **19.8×** |
+| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.10 | 120.22 | 1.50 | 15.1× | **0.107** | **9,362,595** | 1.07× | **14.1×** |
+| 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.45 | 2.71 | 20.2× | **0.147** | **6,796,664** | 1.10× | **18.4×** |
+| 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.05 | 4.69 | 1.98 | 41.7× | **0.079** | **12,712,295** | 1.65× | **25.2×** |
+| 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 5.34 | 1.44 | 22.5× | **0.088** | **11,412,268** | 1.37× | **16.4×** |
+| 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 3.98 | 1.02 | 90.3× | **0.014** | **71,674,312** | 1.24× | **72.8×** |
 
 ## 3. Compiler & Runtime Optimizations Discovered From This Corpus
 
