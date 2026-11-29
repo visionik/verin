@@ -399,3 +399,25 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - Live dogfood `verin doctor --dir corpus/ports --max-files 300 --verify`: checked all **216** `.verin` files and formally verified **32** stateful invariants in `24.3s`, immediately surfacing **3 real latent bugs** (`fixed-window-limiter.verin`, `p-limit.verin`, `ndjson-framer.verin`) for Cycle 24!
     - `npm run build`: **45 JS modules clean** (`dist/doctor.js`).
 - **Verdict:** **REJECTED & REVERTED** (`23a`); **PROMOTED** (`23b`).
+
+
+## Cycle 24 - 3-Engine `json.decode` Parity Fix + Formal Safety Fixes for 3 Corpus Bugs Surfaced by `verin doctor --verify` (216/216 Healthy, 35/35 Formally Verified!)
+- **Category:** Better Safety + Bug Fix (Formal Verification Dogfooding & 3-Engine Parity)
+- **Hypothesis:** Dogfooding Cycle 23's `verin doctor --dir corpus/ports --verify` with Cycle 9's typed symbolic domains caught 3 real latent issues across our 216-file corpus:
+  1. `corpus/ports/fixed-window-limiter.verin`: unguarded `acquire(1, -1)` drove `count` negative, violating `invariant count >= 0 && count <= max_requests`.
+  2. `corpus/ports/p-limit.verin`: `set_concurrency(1)` while `active == 2` violated `invariant active <= limit`.
+  3. `src/host.ts`: `json.decode(invalid)` threw an uncaught `SyntaxError` in Safe WASM whereas `runtime/verin_rt.c`'s `verin_json_decode` returns `null` (3-engine divergence caught by `ndjson-framer.verin`!).
+  Fixing all three achieves **100% 3-engine `json.decode` parity** and **216/216 healthy + 35/35 formally verified corpus statecharts**.
+- **Changes:**
+  - `src/host.ts`: catch `JSON.parse` errors in `json.decode` and return `null`, matching Fast i64 WASM and LLVM Native (`verin_json_decode`).
+  - `corpus/ports/fixed-window-limiter.verin`: reject `cost <= 0` in both `open` and `throttled` states.
+  - `corpus/ports/p-limit.verin`: guard `set_concurrency(new_limit)` with `new_limit >= 1 && new_limit >= active`.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: re-ran batches 3, 22, 38 (3-engine Safe + Fast + LLVM Native parity) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - `verin doctor --dir corpus/ports --max-files 300 --verify`: **`216 / 216 OK`, `35 / 35` stateful invariants formally verified, `Overall: HEALTHY (5 passed, 0 warnings)`** (up from `213/216` with 3 failures!).
+  - `verin verify --explain` on the 3 fixed ports:
+    - `fixed-window-limiter.verin`: **0 violations across 1,500 states / 24,000 transitions**.
+    - `p-limit.verin`: **0 violations across 492 states / 2,674 transitions**.
+    - `ndjson-framer.verin`: **0 violations across 15 states / 24 transitions** (`ndjson-framer` LLVM Native **`2.18x`** vs V8!).
+  - Guardrails: `test/stdlib.test.ts`, `test/corpus.test.ts`, `test/doctor-cli.test.ts` all passing.
+- **Verdict:** **PROMOTED.**

@@ -24,21 +24,26 @@ view stats(): record = {
 
 state open {
   on acquire(now_ms: int, cost: int) {
-    if now_ms >= window_start + window_ms {
-      window_start = now_ms - (now_ms % window_ms)
-      count = 0
-    }
-    if count + cost <= max_requests {
-      count += cost
-      allowed_total += 1
-      emit allowed(max_requests - count)
-      if count == max_requests {
+    if cost <= 0 {
+      denied_total += 1
+      emit rejected(0)
+    } else {
+      if now_ms >= window_start + window_ms {
+        window_start = now_ms - (now_ms % window_ms)
+        count = 0
+      }
+      if count + cost <= max_requests {
+        count += cost
+        allowed_total += 1
+        emit allowed(max_requests - count)
+        if count == max_requests {
+          -> throttled
+        }
+      } else {
+        denied_total += 1
+        emit rejected(window_start + window_ms - now_ms)
         -> throttled
       }
-    } else {
-      denied_total += 1
-      emit rejected(window_start + window_ms - now_ms)
-      -> throttled
     }
   }
   on reset(now_ms: int) {
@@ -49,7 +54,10 @@ state open {
 
 state throttled {
   on acquire(now_ms: int, cost: int) {
-    if now_ms >= window_start + window_ms {
+    if cost <= 0 {
+      denied_total += 1
+      emit rejected(0)
+    } else if now_ms >= window_start + window_ms {
       window_start = now_ms - (now_ms % window_ms)
       count = 0
       if cost <= max_requests {

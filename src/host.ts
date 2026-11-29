@@ -2444,7 +2444,13 @@ function createRuntime(
         assertNotSecret(args[0]);
         return args[1] ? JSON.stringify(args[0], null, 2) : JSON.stringify(args[0]);
       }
-      if (fn === "decode") return JSON.parse(toText(args[0]));
+      if (fn === "decode") {
+        try {
+          return JSON.parse(toText(args[0]));
+        } catch {
+          return null;
+        }
+      }
     }
 
     if (ns === "data") {

@@ -49,7 +49,7 @@ state ready {
   }
 
   on set_concurrency(new_limit: int) {
-    if new_limit >= 1 {
+    if new_limit >= 1 && new_limit >= active {
       limit = new_limit
       for _k in 0..256 {
         if active < limit && queue.len > 0 {
