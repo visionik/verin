@@ -500,3 +500,16 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - Real Go Batch 42 (`corpus/benchmarks.sqlite`): `go-backoff-exp` `18.7ns -> 14.2ns` (`0.56x -> 0.70x` vs Go 1.24), `go-strconv-atoi` `45.8ns -> 36.4ns` (`0.74x`), `go-filepath-clean` `185.0ns` (`2.77x`), Go geomean **`1.06x`**.
   - Guardrails: `test/llvm-emit.test.ts` + `test/corpus.test.ts` 14/14 passing.
 - **Verdict:** **REJECTED & REVERTED** (`28a`); **PROMOTED** (`28b`).
+
+
+## Cycle 29 - Sandboxed CLI One-Liners (`verin eval` / `-e`) with Auto-Piped `stdin` + Standard `--version` & `--help`
+- **Category:** Better DX + Sexier (CLI Ergonomics & Unix Pipe Composability)
+- **Hypothesis:** Developers and shell scripts previously had to write temporary `.verin` files to run quick capability-sandboxed pipelines or NDJSON/CSV transforms, and `verin --version` / `verin --help` exited with code 1. Adding `verin eval` (`-e`) with strict default-deny `--caps` (including `fs:ro`), automatic `stdin` input binding when piped (enabling `cat logs.ndjson | verin -e 'return stdin | data.ndjson | tally(.svc)'`), `--raw`/`-r` unquoted output (like `jq -r`), `--json` metadata output, and standard exit-0 `--version` / `--help` makes `verin` an instant drop-in capability-sandboxed Unix filter.
+- **Changes:**
+  - `src/cli.ts`: add `--version`/`-v`/`-V`, `--help`/`-h`, and `eval`/`-e` subcommand with strict `--caps`/`--root`/`--fuel`/`--input`/`--raw`/`--json` and automatic piped `stdin` binding.
+  - `test/eval-cli.test.ts`: test `--version`/`--help` exit 0, arithmetic one-liners, piped NDJSON `stdin | data.ndjson | tally(.svc)`, `--raw`, `--json`, `--caps fs:ro` read-only enforcement (blocking `fs.write`), and undeclared capability (`web`) denial.
+  - `README.md`: document `verin -e` sandboxed one-liner & piped NDJSON filter in CLI Quickstart.
+- **Measurement:**
+  - `test/eval-cli.test.ts`: **3 / 3 passing** (`verin --version` / `--help` exit 0, piped NDJSON exact match, `fs:ro` write blocked with 0 files created, `web` denied pre-execution).
+  - `npm run build`: **45 JS modules clean**, 0 new dependencies.
+- **Verdict:** **PROMOTED.**

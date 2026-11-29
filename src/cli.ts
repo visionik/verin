@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   compile,
   emitLlvm,
@@ -54,11 +55,13 @@ import {
   type Snapshot,
 } from "./index.ts";
 
-function usage(): never {
-  console.error(
+function usage(exitCode = 1): never {
+  const out = exitCode === 0 ? console.log : console.error;
+  out(
     [
       "Usage:",
       "  verin run <file.verin> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [mode flags]",
+      "  verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
       "  verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
       "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
       "  verin check <file.verin> [--json]",
@@ -85,6 +88,7 @@ function usage(): never {
       "  verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]",
       "  verin doctor [--dir path] [--verify] [--no-scan] [--json]",
       "  verin lsp",
+      "  verin --version | --help",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
       "  --mode safe|fast|raw       Preset: safe (default), fast (fuel=loops, lazy snapshots), or raw (zero fuel/invariants/journal + raw exports)",
@@ -102,13 +106,120 @@ function usage(): never {
       "  --no-cache                 Disable content-hashed runtime & ThinLTO build cache",
     ].join("\n"),
   );
-  process.exit(1);
+  process.exit(exitCode);
 }
 
 const args = process.argv.slice(2);
 const cmd = args[0];
 
-if (cmd === "lsp") {
+if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
+  const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
+  const pkg = existsSync(pkgPath) ? JSON.parse(readFileSync(pkgPath, "utf8")) : { name: "verin-lang", version: "0.0.0" };
+  console.log(`${pkg.name} ${pkg.version}`);
+  process.exit(0);
+} else if (cmd === "--help" || cmd === "-h" || cmd === "help") {
+  usage(0);
+} else if (cmd === "eval" || cmd === "-e") {
+  let codeArg: string | undefined;
+  let root = process.cwd();
+  let capsSpec: string[] = [];
+  let fuelLimit = 500_000;
+  let rawOut = false;
+  let asJson = false;
+  const inputs: Record<string, unknown> = {};
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--root" && args[i + 1]) root = resolve(args[++i]);
+    else if (args[i] === "--caps" && args[i + 1]) capsSpec = args[++i].split(",").map((s) => s.trim()).filter(Boolean);
+    else if (args[i] === "--fuel" && args[i + 1]) fuelLimit = Number(args[++i]) || 500_000;
+    else if (args[i] === "--raw" || args[i] === "-r") rawOut = true;
+    else if (args[i] === "--json") asJson = true;
+    else if (args[i] === "--input" && args[i + 1]) {
+      const kv = args[++i];
+      const eq = kv.indexOf("=");
+      if (eq > 0) {
+        const k = kv.slice(0, eq);
+        const raw = kv.slice(eq + 1);
+        try { inputs[k] = JSON.parse(raw); } catch { inputs[k] = raw; }
+      }
+    } else if (!args[i].startsWith("-") || args[i] === "-") {
+      if (codeArg === undefined) codeArg = args[i];
+    }
+  }
+  if (!codeArg) {
+    console.error("Missing code argument. Usage: verin eval '<code>' [--caps fs:ro] [--raw] [--json]");
+    process.exit(1);
+  }
+  let source = codeArg === "-" ? readFileSync(0, "utf8") : codeArg;
+  if (codeArg !== "-" && !process.stdin.isTTY && /\bstdin\b/.test(source) && !("stdin" in inputs)) {
+    const piped = readFileSync(0, "utf8");
+    inputs.stdin = piped;
+    if (!/\binput\s+stdin\b/.test(source)) {
+      // Inject `input stdin: str` right after leading `use ...` directive (newline or semicolon separated)
+      if (/^\s*use\s+[^;\n]+;/.test(source)) {
+        source = source.replace(/^(\s*use\s+[^;\n]+;)/, "$1 input stdin: str;");
+      } else if (/^\s*use\s+[^\n]+\n/.test(source)) {
+        source = source.replace(/^(\s*use\s+[^\n]+\n)/, "$1input stdin: str\n");
+      } else {
+        source = `input stdin: str; ${source}`;
+      }
+    }
+  }
+  // Parse `--caps` policy (strict read-only fs:ro support; pure built-ins always permitted)
+  const allowCaps = new Set<string>();
+  let fsReadOnly = false;
+  for (const tok of capsSpec) {
+    if (tok === "none") continue;
+    if (tok === "fs:ro" || tok === "fs=ro") {
+      allowCaps.add("fs");
+      fsReadOnly = true;
+    } else if (tok === "fs:rw" || tok === "fs=rw" || tok === "fs") {
+      allowCaps.add("fs");
+      fsReadOnly = false;
+    } else {
+      allowCaps.add(tok.split(":")[0]);
+    }
+  }
+  const pureBuiltins = new Set(["data", "json", "math", "bytes", "path", "ip", "glob", "map", "crypto"]);
+  const { wasm } = compile(source, { baseDir: root, mode: "safe" });
+  const manifest = readManifest(wasm);
+  const denied = manifest.capabilities.filter((c) => !pureBuiltins.has(c) && !allowCaps.has(c));
+  if (denied.length > 0) {
+    console.error(
+      `Capability denied by verin eval sandbox: [${denied.join(", ")}] (pass --caps ${denied.map((c) => (c === "fs" ? "fs:ro" : c)).join(",")})`,
+    );
+    process.exit(1);
+  }
+  const res = initMachine(wasm, inputs, {
+    cwd: root,
+    allow: [...allowCaps],
+    fsReadOnly,
+    fuelLimit,
+  });
+  if (!res.ok) {
+    console.error(res.refused?.reason ?? "Execution failed");
+    process.exit(1);
+  }
+  if (asJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: res.ok,
+          output: res.output,
+          fuelUsed: res.fuelUsed,
+          wasmBytes: wasm.byteLength,
+          capabilities: manifest.capabilities,
+        },
+        null,
+        2,
+      ),
+    );
+  } else if (rawOut && typeof res.output === "string") {
+    process.stdout.write(res.output + (res.output.endsWith("\n") ? "" : "\n"));
+  } else {
+    console.log(JSON.stringify(res.output, null, 2));
+  }
+  process.exit(0);
+} else if (cmd === "lsp") {
   startStdioLsp();
 } else if (cmd === "mcp") {
   let useStdio = false;

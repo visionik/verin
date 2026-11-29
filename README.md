@@ -156,6 +156,10 @@ verin diff v1.verin v2.verin
 # Check runtime, WASM/LLVM toolchains, and formally verify workspace .verin files
 verin doctor --verify
 
+# Run a capability-sandboxed one-liner or Unix stdin pipe (like jq, inside WASM)
+verin -e 'use fs; return fs.glob("src/**/*.ts") | map(fs.read(.)) | sort(-.lines) | take(5) | select("path", "lines")' --caps fs:ro
+cat logs.ndjson | verin -e 'return stdin | data.ndjson | where(.level == "ERROR") | tally(.service)'
+
 # Print the <1,000-token AI Agent Primer
 verin skill
 
