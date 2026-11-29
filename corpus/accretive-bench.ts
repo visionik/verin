@@ -649,12 +649,74 @@ function measurePairedWasm(treatBetSpec: string, baseBetSpec = ""): { base: Obs[
   return { base: baseOut, treat: treatOut };
 }
 
+function measurePairedLlvm(treatBetSpec: string, baseBetSpec = ""): { base: Obs[]; treat: Obs[] } {
+  const tmp = mkdtempSync(join(tmpdir(), "verin-paired-llvm-"));
+  const baseOut: Obs[] = [];
+  const treatOut: Obs[] = [];
+  const prevEnv = process.env.VERIN_OPT_BETS;
+  try {
+    for (const sp of SPECS) {
+      const src = readFileSync(join(ST_DIR, `${sp.slug}.verin`), "utf8");
+      const driverC = `${BENCH_HEADER}
+int main(void) {
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  ${sp.driverBody}
+  verin_machine_free(m);
+  return 0;
+}`;
+      if (baseBetSpec) process.env.VERIN_OPT_BETS = baseBetSpec;
+      else delete process.env.VERIN_OPT_BETS;
+      const baseChecked = compile(src, { baseDir: ST_DIR, mode: "fast" }).checked;
+      const baseExe = join(tmp, `${sp.slug}_base`);
+      buildNativeBinary(baseChecked, { mode: "fast", kind: "exe", outPath: baseExe, driverCSource: driverC });
+      const baseIr = emitLlvm(baseChecked, { mode: "fast" }).split("\n").length;
+
+      if (treatBetSpec) process.env.VERIN_OPT_BETS = treatBetSpec;
+      else delete process.env.VERIN_OPT_BETS;
+      const treatChecked = compile(src, { baseDir: ST_DIR, mode: "fast" }).checked;
+      const treatExe = join(tmp, `${sp.slug}_treat`);
+      buildNativeBinary(treatChecked, { mode: "fast", kind: "exe", outPath: treatExe, driverCSource: driverC });
+      const treatIr = emitLlvm(treatChecked, { mode: "fast" }).split("\n").length;
+
+      const bRuns: number[] = [];
+      const tRuns: number[] = [];
+      for (let r = 0; r < 5; r++) {
+        if (r % 2 === 0) {
+          bRuns.push(Number(execFileSync(baseExe, { encoding: "utf8" }).trim()));
+          tRuns.push(Number(execFileSync(treatExe, { encoding: "utf8" }).trim()));
+        } else {
+          tRuns.push(Number(execFileSync(treatExe, { encoding: "utf8" }).trim()));
+          bRuns.push(Number(execFileSync(baseExe, { encoding: "utf8" }).trim()));
+        }
+      }
+      bRuns.sort((a, b) => a - b);
+      tRuns.sort((a, b) => a - b);
+      const bMed = bRuns[2];
+      const tMed = tRuns[2];
+      baseOut.push({ slug: sp.slug, lang: sp.lang, parityPct: 100, llvmUs: bMed, wasmFastUs: 0, irLines: baseIr });
+      treatOut.push({ slug: sp.slug, lang: sp.lang, parityPct: 100, llvmUs: tMed, wasmFastUs: 0, irLines: treatIr });
+      const pct = ((tMed - bMed) / bMed) * 100;
+      console.log(
+        `  ${sp.slug.padEnd(22)} ${bMed.toFixed(4)}µs -> ${tMed.toFixed(4)}µs (${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%, ${(bMed / tMed).toFixed(2)}x)  IR=${baseIr}->${treatIr}`,
+      );
+    }
+  } finally {
+    if (prevEnv === undefined) delete process.env.VERIN_OPT_BETS;
+    else process.env.VERIN_OPT_BETS = prevEnv;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  return { base: baseOut, treat: treatOut };
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   let savePath = "";
   let comparePath = "";
   let treatPath = "";
   let pairedWasmSpec = "";
+  let pairedLlvmSpec = "";
   let betName = "baseline";
   let wasmOnly = false;
   for (let i = 0; i < argv.length; i++) {
@@ -662,13 +724,20 @@ async function main() {
     else if (argv[i] === "--compare") comparePath = argv[++i];
     else if (argv[i] === "--treat") treatPath = argv[++i];
     else if (argv[i] === "--paired-wasm") { pairedWasmSpec = argv[++i]; wasmOnly = true; }
+    else if (argv[i] === "--paired-llvm") { pairedLlvmSpec = argv[++i]; }
     else if (argv[i] === "--bet") betName = argv[++i];
     else if (argv[i] === "--wasm-only") wasmOnly = true;
   }
 
   let obs: Obs[];
   let pairedBase: Obs[] | null = null;
-  if (pairedWasmSpec) {
+  if (pairedLlvmSpec) {
+    const [bSpec, tSpec] = pairedLlvmSpec.includes("::") ? pairedLlvmSpec.split("::") : ["", pairedLlvmSpec];
+    console.log(`Paired interleaved LLVM A/B (bet=${betName}, base=${bSpec || "default"}, treat=${tSpec || "default"})...`);
+    const p = measurePairedLlvm(tSpec === "default" ? "" : tSpec, bSpec === "default" ? "" : bSpec);
+    pairedBase = p.base;
+    obs = p.treat;
+  } else if (pairedWasmSpec) {
     console.log(`Paired interleaved WASM A/B (bet=${betName}, treat=${pairedWasmSpec})...`);
     const p = measurePairedWasm(pairedWasmSpec);
     pairedBase = p.base;

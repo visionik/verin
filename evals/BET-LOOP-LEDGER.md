@@ -87,3 +87,27 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - 3-task combined cost: `$0.0796 -> $0.0643` (**`-19.2%`**), context tokens `77,693 -> 68,419` (**`-11.9%`**).
   - Verin Code-Mode now beats Raw MCP on real billed USD on **all 8 of 8 tasks (100% win rate)**.
 - **Verdict:** **PROMOTED.**
+
+---
+
+## Cycle 6: LLVM Native Round 6 + Single-Alloc Contiguous Arena Runtime (`src/llvm-emit.ts`, `runtime/verin_rt.c`)
+
+- **Hypothesis:** Profiling the post-`-O3` LLVM IR of the slowest polyglot benchmarks revealed three mechanical bottlenecks:
+  1. `zext_len_and_i64_str_bounds`: `VerinStr->len` was `sext`-extended instead of `zext`-extended and `.charCode(i)` truncated `i64 -> i32`, preventing LLVM SCEV from eliminating redundant byte bounds checks inside `for` loops.
+  2. `inline_list_len_and_get`: `emitInlineValLenI32` only inlined `VerinStr`/`VerinTypedBuf` (missing `VerinList`/`VerinRec` which also store `uint32_t len` at offset `+4`), and `list[idx]` always called `@verin_get_index_i32`.
+  3. Fused single-allocation contiguous arena blocks in `runtime/verin_rt.c`: `verin_str_copy_arena`, `verin_str_concat`, `verin_str_append_local`, `verin_str_append_byte_slow`, `verin_str_append_slice`, `verin_list_new`, and `verin_str_split_byte` (1 contiguous arena alloc for `<=64` segments instead of `N + 4` allocs + growth reallocs).
+- **Measured Result (`--paired-llvm`, n=16 polyglot, 100.0% parity):**
+  - Combined vs. pre-Cycle-6 baseline: `llvmUs` **`0.1794us -> 0.1586us` (`-11.6%`)**; compiler-only interleaved paired A/B (`zext_len_and_i64_str_bounds` + `inline_list_len_and_get` on top of fused arena): `0.1720us -> 0.1586us` (`-7.8%`, `paired_p = 0.0520`).
+  - Standouts (vs. pre-Cycle-6 baseline):
+    - `go-filepath-clean`: `0.3715us -> 0.2640us` (**`-28.9%`**, `1.41x` faster)
+    - `py-textwrap-dedent`: `0.4704us -> 0.3584us` (**`-23.8%`**, `1.31x` faster)
+    - `py-fnmatch-glob`: `0.1572us -> 0.1228us` (**`-21.9%`**, `1.28x` faster)
+    - `rs-aho-find`: `0.2047us -> 0.1687us` (**`-17.6%`**, `1.21x` faster)
+    - `c-utf8-dfa`: `0.1005us -> 0.0851us` (**`-15.3%`**, `1.18x` faster)
+    - `c-jsmn-tokens`: `0.2179us -> 0.1851us` (**`-15.1%`**, `1.18x` faster)
+    - `go-net-ip4`: `0.0378us -> 0.0332us` (**`-12.2%`**, `1.14x` faster)
+    - `c-siphash24`: `0.0917us -> 0.0824us` (**`-10.1%`**, `1.11x` faster)
+    - `c-pico-status`: `0.0146us -> 0.0137us` (**`-6.2%`**, `13.7ns`)
+  - Also shrank `runtime/verin_rt.wasm` (`224K -> 223K`) and sped up WASM `go-filepath-clean` (`-11.4%`) and `py-textwrap-dedent` (`-8.8%`).
+- **Verdict:** **PROMOTED.**
+

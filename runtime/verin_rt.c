@@ -273,10 +273,17 @@ static VerinStr* verin_str_alloc_arena(VerinRtHeader* h, const char* ptr, uint32
 }
 
 static VerinStr* verin_str_copy_arena(VerinRtHeader* h, const char* ptr, uint32_t len) {
-  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)len + 1u);
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, sizeof(VerinStr) + (size_t)len + 1u);
+  VerinStr* s = (VerinStr*)mem;
+  char* buf = (char*)(mem + sizeof(VerinStr));
   if (len > 0) memcpy(buf, ptr, len);
   buf[len] = '\0';
-  return verin_str_alloc_arena(h, buf, len, is_all_ascii(buf, len) ? VERIN_STR_ASCII : 0u);
+  s->rc = 1;
+  s->len = len;
+  s->flags = (is_all_ascii(buf, len) ? VERIN_STR_ASCII : 0u) | VERIN_STR_ARENA;
+  s->hash = 0;
+  s->ptr = buf;
+  return s;
 }
 
 VerinVal verin_str_lit(VerinRtHeader* h, const char* ptr, uint32_t len) {
@@ -402,12 +409,18 @@ VerinVal verin_str_concat(VerinRtHeader* h, VerinVal a, VerinVal b) {
   if (sa->len == 0) return verin_tag_ptr(VERIN_TAG_STR, sb);
   if (sb->len == 0) return verin_tag_ptr(VERIN_TAG_STR, sa);
   uint32_t len = sa->len + sb->len;
-  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)len + 1u);
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, sizeof(VerinStr) + (size_t)len + 1u);
+  VerinStr* s = (VerinStr*)mem;
+  char* buf = (char*)(mem + sizeof(VerinStr));
   memcpy(buf, sa->ptr, sa->len);
   memcpy(buf + sa->len, sb->ptr, sb->len);
   buf[len] = '\0';
-  uint32_t flags = (sa->flags & sb->flags & VERIN_STR_ASCII);
-  return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, buf, len, flags));
+  s->rc = 1;
+  s->len = len;
+  s->flags = (sa->flags & sb->flags & VERIN_STR_ASCII) | VERIN_STR_ARENA;
+  s->hash = 0;
+  s->ptr = buf;
+  return verin_tag_ptr(VERIN_TAG_STR, s);
 }
 
 VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b) {
@@ -450,8 +463,9 @@ VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b) {
   uint32_t len = sa->len + sb->len;
   uint32_t cap = 64u;
   while (cap < len + 16u) cap *= 2u;
-  VerinStrBuilder* bld = (VerinStrBuilder*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder));
-  char* buf = (char*)verin_arena_alloc(&h->arena, cap);
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder) + (size_t)cap);
+  VerinStrBuilder* bld = (VerinStrBuilder*)mem;
+  char* buf = (char*)(mem + sizeof(VerinStrBuilder));
   if (sa->len > 0) memcpy(buf, sa->ptr, sa->len);
   memcpy(buf + sa->len, sb->ptr, sb->len);
   buf[len] = '\0';
@@ -489,8 +503,9 @@ static __attribute__((noinline, cold)) VerinVal verin_str_append_byte_slow(Verin
   uint32_t len = sa->len + 1u;
   uint32_t cap = 64u;
   while (cap < len + 16u) cap *= 2u;
-  VerinStrBuilder* bld = (VerinStrBuilder*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder));
-  char* buf = (char*)verin_arena_alloc(&h->arena, cap);
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder) + (size_t)cap);
+  VerinStrBuilder* bld = (VerinStrBuilder*)mem;
+  char* buf = (char*)(mem + sizeof(VerinStrBuilder));
   if (sa->len > 0) memcpy(buf, sa->ptr, sa->len);
   buf[sa->len] = (char)(ch & 0xff);
   buf[len] = '\0';
@@ -603,8 +618,9 @@ VerinVal verin_str_append_slice(VerinRtHeader* h, VerinVal a, VerinVal src_v, in
   uint32_t len = sa->len + slen;
   uint32_t cap = 64u;
   while (cap < len + 16u) cap *= 2u;
-  VerinStrBuilder* bld = (VerinStrBuilder*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder));
-  char* buf = (char*)verin_arena_alloc(&h->arena, cap);
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder) + (size_t)cap);
+  VerinStrBuilder* bld = (VerinStrBuilder*)mem;
+  char* buf = (char*)(mem + sizeof(VerinStrBuilder));
   if (sa->len > 0) memcpy(buf, sa->ptr, sa->len);
   memcpy(buf + sa->len, sb->ptr + start, slen);
   buf[len] = '\0';
@@ -818,24 +834,65 @@ VerinVal verin_str_split(VerinRtHeader* h, VerinVal sv, VerinVal sep_v) {
 
 VerinVal verin_str_split_byte(VerinRtHeader* h, VerinVal sv, int32_t ch_i) {
   VerinStr* s = verin_val_to_sstr(h, sv);
-  VerinVal out = verin_list_new(h);
-  uint32_t ascii_flag = s->flags & VERIN_STR_ASCII;
+  uint32_t ascii_flag = (s->flags & VERIN_STR_ASCII) | VERIN_STR_ARENA;
   if (__builtin_expect((s->flags & VERIN_STR_BUILDER) != 0, 0)) s->rc++;
   unsigned char ch = (unsigned char)(ch_i & 0xff);
   const char* base = s->ptr;
   const char* end = base + s->len;
   const char* hit = (const char*)memchr(base, ch, s->len);
   if (!hit) {
+    VerinVal out = verin_list_new(h);
     verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, s));
     return out;
   }
+  const char* seg_p[64];
+  uint32_t seg_l[64];
+  uint32_t n = 0;
   const char* p = base;
-  while (hit) {
-    verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, p, (uint32_t)(hit - p), ascii_flag)));
+  while (hit && n < 63u) {
+    seg_p[n] = p;
+    seg_l[n] = (uint32_t)(hit - p);
+    n++;
     p = hit + 1;
     hit = (p < end) ? (const char*)memchr(p, ch, (size_t)(end - p)) : NULL;
   }
-  verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, p, (uint32_t)(end - p), ascii_flag)));
+  if (__builtin_expect(!hit, 1)) {
+    seg_p[n] = p;
+    seg_l[n] = (uint32_t)(end - p);
+    n++;
+    size_t list_sz = (sizeof(VerinList) + 7u) & ~7u;
+    size_t items_sz = sizeof(VerinVal) * (size_t)n;
+    size_t strs_sz = sizeof(VerinStr) * (size_t)n;
+    uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, list_sz + items_sz + strs_sz);
+    VerinList* l = (VerinList*)mem;
+    VerinVal* items = (VerinVal*)(mem + list_sz);
+    VerinStr* strs = (VerinStr*)(mem + list_sz + items_sz);
+    l->rc = 1;
+    l->len = n;
+    l->cap = n;
+    l->flags = VERIN_STR_ARENA;
+    l->items = items;
+    for (uint32_t i = 0; i < n; i++) {
+      strs[i].rc = 1;
+      strs[i].len = seg_l[i];
+      strs[i].flags = ascii_flag;
+      strs[i].hash = 0;
+      strs[i].ptr = seg_p[i];
+      items[i] = verin_tag_ptr(VERIN_TAG_STR, &strs[i]);
+    }
+    return verin_tag_ptr(VERIN_TAG_LIST, l);
+  }
+  // >63 splits fallback: seed list with collected prefix and continue
+  VerinVal out = verin_list_new(h);
+  for (uint32_t i = 0; i < n; i++) {
+    verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, seg_p[i], seg_l[i], s->flags & VERIN_STR_ASCII)));
+  }
+  while (hit) {
+    verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, p, (uint32_t)(hit - p), s->flags & VERIN_STR_ASCII)));
+    p = hit + 1;
+    hit = (p < end) ? (const char*)memchr(p, ch, (size_t)(end - p)) : NULL;
+  }
+  verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, p, (uint32_t)(end - p), s->flags & VERIN_STR_ASCII)));
   return out;
 }
 
@@ -1366,12 +1423,14 @@ VerinVal verin_json_encode(VerinRtHeader* h, VerinVal v) {
 /* ===================== Lists ===================== */
 
 VerinVal verin_list_new(VerinRtHeader* h) {
-  VerinList* l = (VerinList*)verin_arena_alloc(&h->arena, sizeof(VerinList));
+  size_t list_sz = (sizeof(VerinList) + 7u) & ~7u;
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, list_sz + sizeof(VerinVal) * 8u);
+  VerinList* l = (VerinList*)mem;
   l->rc = 1;
   l->len = 0;
   l->cap = 8;
   l->flags = VERIN_STR_ARENA;
-  l->items = (VerinVal*)verin_arena_alloc(&h->arena, sizeof(VerinVal) * l->cap);
+  l->items = (VerinVal*)(mem + list_sz);
   return verin_tag_ptr(VERIN_TAG_LIST, l);
 }
 

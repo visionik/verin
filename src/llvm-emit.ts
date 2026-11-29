@@ -42,6 +42,8 @@ const VERIN_TRUE = "18444773748872577025";   // 0xfff9000000000001ULL
 const VERIN_TAG_STR = "18445055223849287680"; // 0xfffa000000000000ULL
 const VERIN_TAG_MASK_S = "-281474976710656";      // 0xffff000000000000LL
 const VERIN_TAG_STR_S = "-1688849860263936";      // 0xfffa000000000000LL
+const VERIN_TAG_LIST_S = "-1407374883553280";     // 0xfffb000000000000LL
+const VERIN_TAG_STRUCT_S = "-844424930131968";    // 0xfffd000000000000LL
 const VERIN_TAG_TBUF_S = "-562949953421312";      // 0xfffe000000000000LL
 const VERIN_TAG_CURSOR_S = "-281474976710656";    // 0xffff000000000000LL
 
@@ -1331,6 +1333,9 @@ class LlvmFnBuilder {
         (e.callee.prop === "charCode" || (e.callee.prop === "byte" && !(e.callee.object.kind === "prop" && ["push", "peek", "next"].includes(e.callee.object.prop)))) &&
         e.args.length <= 1
       ) {
+        if (isOptBetEnabled("zext_len_and_i64_str_bounds", true) && e.args.length === 1 && this.isKnownI64Expr(e.args[0])) {
+          return this.emitStrByteFromI64(e.callee.object, this.emitI64Expr(e.args[0]));
+        }
         const pos = e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0";
         return this.emitStrByteI32(e.callee.object, pos);
       }
@@ -1595,6 +1600,76 @@ class LlvmFnBuilder {
     return this.emitInlineValLenI32(obj);
   }
 
+  /** Round 6 Bet (`zext_len_and_i64_str_bounds`): 64-bit unsigned bounds check on hoisted strings so LLVM SCEV eliminates redundant bounds checks inside `for` loops! */
+  private emitStrByteFromI64(objExpr: Expr, pos64: string): string {
+    let h: { valReg: string; dpReg: string; lenReg: string; isStrReg: string } | undefined;
+    if (objExpr.kind === "ident") {
+      h = this.hoistedStrParams.get(objExpr.name);
+    } else if (
+      isOptBetEnabled("hoist_str_param_ptr_len", true) &&
+      objExpr.kind === "string" &&
+      objExpr.parts.length === 1 &&
+      objExpr.parts[0].kind === "text"
+    ) {
+      const { sym, byteLen } = this.strings.intern(objExpr.parts[0].value);
+      h = { valReg: VERIN_NULL, dpReg: sym, lenReg: String(byteLen), isStrReg: "true" };
+    }
+    if (h) {
+      const len64 = this.fresh("hb_l64");
+      const inb = this.fresh("hb_ok");
+      const expInb = this.fresh("hb_eok");
+      const inbLbl = this.freshLabel("hb_inb");
+      const oobLbl = this.freshLabel("hb_oob");
+      const doneLbl = this.freshLabel("hb_done");
+      const slot = this.allocaSlot("i32", "hb_r_");
+      this.emit(`${len64} = zext i32 ${h.lenReg} to i64`);
+      this.emit(`${inb} = icmp ult i64 ${pos64}, ${len64}`);
+      this.emit(`${expInb} = call i1 @llvm.expect.i1(i1 ${inb}, i1 true)`);
+      this.emitTerm(`br i1 ${expInb}, label %${inbLbl}, label %${oobLbl}`);
+
+      this.label(inbLbl);
+      const bp = this.fresh("hb_bp");
+      const b8 = this.fresh("hb_b8");
+      const b32 = this.fresh("hb_b32");
+      this.emit(`${bp} = getelementptr inbounds nuw i8, ptr ${h.dpReg}, i64 ${pos64}`);
+      this.emit(`${b8} = load i8, ptr ${bp}, align 1`);
+      this.emit(`${b32} = zext i8 ${b8} to i32`);
+      this.emit(`store i32 ${b32}, ptr ${slot}, align 4`);
+      this.emitTerm(`br label %${doneLbl}`);
+
+      this.label(oobLbl);
+      if (h.isStrReg === "true") {
+        this.emit(`store i32 -1, ptr ${slot}, align 4`);
+        this.emitTerm(`br label %${doneLbl}`);
+      } else {
+        const negLbl = this.freshLabel("hb_neg");
+        const slowLbl = this.freshLabel("hb_slow");
+        const expStr = this.fresh("hb_es");
+        this.emit(`${expStr} = call i1 @llvm.expect.i1(i1 ${h.isStrReg}, i1 true)`);
+        this.emitTerm(`br i1 ${expStr}, label %${negLbl}, label %${slowLbl}`);
+        this.label(negLbl);
+        this.emit(`store i32 -1, ptr ${slot}, align 4`);
+        this.emitTerm(`br label %${doneLbl}`);
+        this.label(slowLbl);
+        const pos32 = this.fresh("hb_p32");
+        this.emit(`${pos32} = trunc i64 ${pos64} to i32`);
+        const sv = this.fresh("hb_sv");
+        this.emit(`${sv} = call i32 @verin_str_char_code(ptr %m, i64 ${h.valReg}, i32 ${pos32}) cold`);
+        this.emit(`store i32 ${sv}, ptr ${slot}, align 4`);
+        this.emitTerm(`br label %${doneLbl}`);
+      }
+
+      this.label(doneLbl);
+      const out = this.fresh("hb_out");
+      this.emit(`${out} = load i32, ptr ${slot}, align 4`);
+      return out;
+    }
+    const pos32 = this.fresh("hb_p32");
+    this.emit(`${pos32} = trunc i64 ${pos64} to i32`);
+    const obj = this.emitExpr(objExpr);
+    return this.emitInlineStrByteI32(obj, pos32);
+  }
+
   /** Round 3 Bet (`hoist_str_param_ptr_len` / `str_fn_abi`): Fast-path `.charCode(pos)` using entry-hoisted `(dp, len)`. */
   private emitStrByteI32(objExpr: Expr, pos: string): string {
     let h: { valReg: string; dpReg: string; lenReg: string; isStrReg: string } | undefined;
@@ -1671,9 +1746,22 @@ class LlvmFnBuilder {
     const doneLbl = this.freshLabel("vl_done");
     const slot = this.allocaSlot("i32", "vl_r_");
     this.emit(`${tag} = and i64 ${obj}, ${VERIN_TAG_MASK_S}`);
-    this.emit(`${isStr} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
-    this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
-    this.emit(`${isFast} = or i1 ${isStr}, ${isTb}`);
+    if (isOptBetEnabled("inline_list_len_and_get", true)) {
+      // VerinStr (0xfffa), VerinList (0xfffb), VerinRec (0xfffc), VerinTypedBuf (0xfffe) all store uint32_t len at field 1 (+4)!
+      const isGe = this.fresh("vl_ge");
+      const isLe = this.fresh("vl_le");
+      const isNotSt = this.fresh("vl_ns");
+      const isRange = this.fresh("vl_rg");
+      this.emit(`${isGe} = icmp uge i64 ${tag}, ${VERIN_TAG_STR_S}`);
+      this.emit(`${isLe} = icmp ule i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
+      this.emit(`${isNotSt} = icmp ne i64 ${tag}, ${VERIN_TAG_STRUCT_S}`);
+      this.emit(`${isRange} = and i1 ${isGe}, ${isLe}`);
+      this.emit(`${isFast} = and i1 ${isRange}, ${isNotSt}`);
+    } else {
+      this.emit(`${isStr} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
+      this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
+      this.emit(`${isFast} = or i1 ${isStr}, ${isTb}`);
+    }
     if (isOptBetEnabled("cold_str_slowpaths", true)) {
       const exp = this.fresh("vl_exp");
       this.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${isFast}, i1 true)`);
@@ -1775,7 +1863,7 @@ class LlvmFnBuilder {
       }
       const l32 = this.emitStrValLenI32(e.object);
       const r = this.fresh("ilen");
-      this.emit(`${r} = sext i32 ${l32} to i64`);
+      this.emit(`${r} = ${isOptBetEnabled("zext_len_and_i64_str_bounds", true) ? "zext" : "sext"} i32 ${l32} to i64`);
       return r;
     }
     if (e.kind === "call" && e.callee.kind === "ident" && this.userFnNames.has(e.callee.name)) {
@@ -1787,8 +1875,10 @@ class LlvmFnBuilder {
     if (e.kind === "call" && e.callee.kind === "prop") {
       const p = e.callee.prop;
       if (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) {
-        const pos = e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0";
-        const b32 = this.emitStrByteI32(e.callee.object, pos);
+        const b32 =
+          isOptBetEnabled("zext_len_and_i64_str_bounds", true) && e.args.length === 1 && this.isKnownI64Expr(e.args[0])
+            ? this.emitStrByteFromI64(e.callee.object, this.emitI64Expr(e.args[0]))
+            : this.emitStrByteI32(e.callee.object, e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0");
         const r = this.fresh("icc");
         this.emit(`${r} = sext i32 ${b32} to i64`);
         return r;
@@ -3319,8 +3409,10 @@ class LlvmFnBuilder {
             (m === "charCode" || (m === "byte" && !(expr.callee.object.kind === "prop" && ["push", "peek", "next"].includes(expr.callee.object.prop)))) &&
             expr.args.length <= 1
           ) {
-            const pos = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
-            const cc = this.emitStrByteI32(expr.callee.object, pos);
+            const cc =
+              isOptBetEnabled("zext_len_and_i64_str_bounds", true) && expr.args.length === 1 && this.isKnownI64Expr(expr.args[0])
+                ? this.emitStrByteFromI64(expr.callee.object, this.emitI64Expr(expr.args[0]))
+                : this.emitStrByteI32(expr.callee.object, expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0");
             const d = this.fresh("d");
             this.emit(`${d} = sitofp i32 ${cc} to double`);
             return d;
@@ -4263,6 +4355,57 @@ class LlvmFnBuilder {
         const r = this.fresh("ix");
         if (this.isNumeric(expr.index)) {
           const idx = this.emitI32Expr(expr.index);
+          if (isOptBetEnabled("inline_list_len_and_get", true)) {
+            const tag = this.fresh("li_tag");
+            const isList = this.fresh("li_il");
+            const expL = this.fresh("li_el");
+            const listLbl = this.freshLabel("li_list");
+            const inbLbl = this.freshLabel("li_inb");
+            const slowLbl = this.freshLabel("li_slow");
+            const doneLbl = this.freshLabel("li_done");
+            const slot = this.allocaSlot("i64", "li_r_");
+            this.emit(`${tag} = and i64 ${obj}, ${VERIN_TAG_MASK_S}`);
+            this.emit(`${isList} = icmp eq i64 ${tag}, ${VERIN_TAG_LIST_S}`);
+            this.emit(`${expL} = call i1 @llvm.expect.i1(i1 ${isList}, i1 true)`);
+            this.emitTerm(`br i1 ${expL}, label %${listLbl}, label %${slowLbl}`);
+
+            this.label(listLbl);
+            const raw = this.fresh("li_raw");
+            const ptr = this.fresh("li_p");
+            const lp = this.fresh("li_lp");
+            const len = this.fresh("li_len");
+            const inb = this.fresh("li_inb");
+            const expInb = this.fresh("li_ei");
+            this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+            this.emit(`${ptr} = inttoptr i64 ${raw} to ptr`);
+            this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${ptr}, i32 0, i32 1`);
+            this.emit(`${len} = load i32, ptr ${lp}, align 4`);
+            this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+            this.emit(`${expInb} = call i1 @llvm.expect.i1(i1 ${inb}, i1 true)`);
+            this.emitTerm(`br i1 ${expInb}, label %${inbLbl}, label %${slowLbl}`);
+
+            this.label(inbLbl);
+            const ip = this.fresh("li_ip");
+            const items = this.fresh("li_it");
+            const ep = this.fresh("li_ep");
+            const ev = this.fresh("li_ev");
+            this.emit(`${ip} = getelementptr inbounds %VerinStr, ptr ${ptr}, i32 0, i32 4`);
+            this.emit(`${items} = load ptr, ptr ${ip}, align 8`);
+            this.emit(`${ep} = getelementptr inbounds i64, ptr ${items}, i32 ${idx}`);
+            this.emit(`${ev} = load i64, ptr ${ep}, align 8`);
+            this.emit(`store i64 ${ev}, ptr ${slot}, align 8`);
+            this.emitTerm(`br label %${doneLbl}`);
+
+            this.label(slowLbl);
+            const sv = this.fresh("li_sv");
+            this.emit(`${sv} = call i64 @verin_get_index_i32(ptr %m, i64 ${obj}, i32 ${idx}) cold`);
+            this.emit(`store i64 ${sv}, ptr ${slot}, align 8`);
+            this.emitTerm(`br label %${doneLbl}`);
+
+            this.label(doneLbl);
+            this.emit(`${r} = load i64, ptr ${slot}, align 8`);
+            return r;
+          }
           this.emit(`${r} = call i64 @verin_get_index_i32(ptr %m, i64 ${obj}, i32 ${idx})`);
         } else {
           const idx = this.emitExpr(expr.index);
@@ -6415,6 +6558,9 @@ class LlvmFnBuilder {
                       if (litByte !== null) return String(litByte);
                       const sl1 = LlvmFnBuilder.matchSingleByteSlice(p);
                       if (sl1) {
+                        if (isOptBetEnabled("zext_len_and_i64_str_bounds", true) && this.isKnownI64Expr(sl1.start)) {
+                          return this.emitStrByteFromI64(sl1.obj, this.emitI64Expr(sl1.start));
+                        }
                         const pos = this.emitI32Expr(sl1.start);
                         return this.emitStrByteI32(sl1.obj, pos);
                       }
