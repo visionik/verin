@@ -1676,6 +1676,7 @@ class Parser {
     while (this.peekPastNewlines("|")) {
       this.skipNewlines();
       const span = this.expect("|").span;
+      if (this.check(">")) this.advance();
       this.skipNewlines();
       const stage = this.parsePipeStage();
       left = { kind: "pipe", left, stage, span };

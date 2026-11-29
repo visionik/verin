@@ -122,4 +122,25 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
 - **Measured Result:** 8/8 passing across `test/diff-and-worker-ui.test.ts` and `test/durable-runtime.test.ts`, zero external dependencies.
 - **Verdict:** **PROMOTED.**
 
+---
+
+## Cycle 8: Zero-Retry Code-Mode AX Round 2 (`|>` Pipe Alias + `[...a, x]` & Tuple-Sort Primer)
+
+- **Hypothesis:** Tracing exact `verin_run` calls on `cm-secret-scan` revealed two remaining Turn-1 friction points: Claude naturally wrote `|>` (Elixir/Gleam pipe) and `.concat([...])` because `src/skill.ts` did not show `[...a, x]` list append or tuple `sort([-.a, .b])`. Accepting `|>` in `src/parser.ts` and adding `[...a, x]` + `sort([-.a, .b])` to `src/skill.ts` (keeping primer <1,000 tokens) should drive 6+ of 8 tasks to 2.0 turns flat (zero retries).
+- **Measured Result (Full 8-task `evals/codemode-bench.ts` on Claude Sonnet, `evals/results-codemode-claude-sonnet.json`, 8/8 = 100% accuracy both arms):**
+  - **Cycle 1 -> Cycle 3 -> Cycle 8 (`verin-codemode` progression):**
+    - Real billed USD: `$0.2130 -> $0.1487 -> $0.1036` (**`-51.4%` vs Cycle 1, `-30.3%` vs Cycle 3**).
+    - Total turns: `26 -> 25 -> 19` (`2.375` mean; **6 of 8 tasks solved in 2.0 turns flat**).
+    - Context tokens: `157,575 -> 130,425 -> 93,752` (**`-40.5%` vs Cycle 1**).
+    - Output tokens: `7,204 -> 5,579 -> 3,545` (**`-50.8%` vs Cycle 1**).
+    - Mean wall time: `9.14s -> 8.17s -> 5.94s` (**`-35.0%` vs Cycle 1**).
+  - **Final Head-to-Head (`verin-codemode` vs. `raw-mcp`, n=8 paired tasks):**
+    - Exact accuracy: `8/8 (100%)` both arms.
+    - Tool turns: `11.25 -> 2.375` (**`-78.9%`**, `paired p = 0.0060`, **`Holm p = 0.0302`**).
+    - Wall latency: `13.51s -> 5.94s` (**`-56.1%`**, `paired p = 0.0092`, **`Holm p = 0.0369`**).
+    - Real billed USD: `$2.0079 -> $0.1036` (**`-94.8%`**, **`19.4x` cheaper**, `paired p = 0.0246`, 8/8 wins; `cm-secret-scan` `23 -> 2` turns and `$0.2163 -> $0.0091` = `23.8x` cheaper).
+    - Context tokens: `502,549 -> 93,752` (**`-81.3%`**, `paired p = 0.0436`).
+- **Verdict:** **PROMOTED.**
+
+
 
