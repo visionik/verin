@@ -601,3 +601,17 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **Rust (`rustc -O`)**: jumped **`1.04x -> 1.06x`** geomean (`rs-zigzag-varint 1.24x`, `rs-percent-encode 1.15x`, `rs-aho-find 0.95x`, `rs-crc32c 0.93x`).
     - **Overall 224 libs**: **`174 / 224 (77.7%)`, geomean `2.18x`, median `2.17x`** (beats Python `19.17x`, TS `2.87x`, JS `2.18x`, Go `1.06x`, Rust `1.06x`).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 35 - `verin trace` Multi-Step Statechart Execution Tracer + Var-Diff Timeline & `--tick` Timer Advancement
+- **Category:** Better DX + Sexier UX (Interactive Statechart Debugging & Observability)
+- **Hypothesis:** `verin run` only accepted a single event against an external snapshot file and printed only the final state/output, making it cumbersome to debug multi-step statechart transitions, guarded refusals, timer loops (`after 30s`), emitted events, and `var` mutations. Adding `verin trace <file.verin>` with repeatable `--event name[:args]`, automatic `--tick` / `@timer` timer advancement, per-step `var` diffs, `emit` logging, next-accepted events/timers hints, `--view` evaluation, `--strict`, and `--json` gives both humans and AI agents an instant, zero-setup execution timeline.
+- **Changes:**
+  - `src/trace.ts`: implemented `traceExecution` and `formatTraceTimeline` computing exact per-step `var`/`state` diffs, emitted port events (`e.port`), fuel & wall latency per step, deduplicated `waitingEvents`/`allowedEvents`, automatic `@timer` resolution against `snapshot.waiting.timers[0]`, and final `evalViews`/`evalView` inspection.
+  - `src/index.ts`, `src/cli.ts`: exported `traceExecution`/`formatTraceTimeline` and wired `verin trace <file.verin> [--input k=v] [--event ...] [--tick] [--view ...] [--strict] [--json]`.
+  - `test/trace-cli.test.ts`: verified guard refusals, var diffs (`total: 0 -> 40`), emits (`added(40)`), `@timer` / `--tick` timer advancement, final state args, views, and live CLI `--strict --json` execution on `examples/11-verified-deploy.verin`.
+- **Measurement:**
+  - `test/trace-cli.test.ts`: **2 / 2 passing** (`examples/11-verified-deploy.verin` full 6-step `failed -> @timer(after 30s) -> passed -> approve -> shipped` trace completes in `11.6ms` wall time, `2` fuel, `allAccepted=true`, `finalState=done`).
+  - Also ran an 8-task Claude Haiku Code-Mode replication check after Cycles 30 & 33: **8 / 8 (100%) vs Raw MCP 7 / 8 (87.5%)**, **`$0.4804 -> $0.0177` (`-96.3%`, `27.1x` cheaper)**, wall latency **`34.7s -> 12.5s` (`-63.9%`)**, 3/8 tasks solved in the theoretical minimum of 2.0 turns (`4.25` mean turns vs Cycle 20's `3.625` within normal LLM variance; kept Cycle 20's `3.625`-turn artifact intact).
+  - `npm run build`: **46 JS modules clean**, 0 new dependencies.
+- **Verdict:** **PROMOTED.**

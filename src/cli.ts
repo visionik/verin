@@ -43,6 +43,8 @@ import {
   formatBenchReport,
   runDoctor,
   formatDoctorReport,
+  traceExecution,
+  formatTraceTimeline,
   type EmitWasmOptions,
   type InitTemplateName,
   type ExecutionMode,
@@ -61,6 +63,7 @@ function usage(exitCode = 1): never {
     [
       "Usage:",
       "  verin run <file.verin> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [mode flags]",
+      "  verin trace <file.verin> [--input k=v] [--event name[:arg1,arg2]]... [--tick] [--view name[:args]] [--strict] [--json] [mode flags]",
       "  verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
       "  verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
       "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
@@ -1110,6 +1113,53 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       }
     }
     console.log(JSON.stringify(runner.summary(), null, 2));
+  } else if (cmd === "trace") {
+    const src = readFileSync(file, "utf8");
+    const inputs: Record<string, unknown> = {};
+    const events: Array<{ name: string; args: unknown[] }> = [];
+    const views: Array<{ name: string; args: unknown[] }> = [];
+    let asJson = false;
+    let strict = false;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--input" && rest[i + 1]) {
+        const kv = rest[++i];
+        const eq = kv.indexOf("=");
+        if (eq > 0) inputs[kv.slice(0, eq)] = parseScalar(kv.slice(eq + 1));
+      } else if (rest[i] === "--event" && rest[i + 1]) {
+        const spec = rest[++i];
+        const colon = spec.indexOf(":");
+        const name = colon >= 0 ? spec.slice(0, colon) : spec;
+        const evArgs = colon >= 0 ? spec.slice(colon + 1).split(",").map(parseScalar) : [];
+        events.push({ name, args: evArgs });
+      } else if (rest[i] === "--tick") {
+        events.push({ name: "@timer", args: [] });
+      } else if (rest[i] === "--view" && rest[i + 1]) {
+        const spec = rest[++i];
+        const colon = spec.indexOf(":");
+        const name = colon >= 0 ? spec.slice(0, colon) : spec;
+        const vArgs = colon >= 0 ? spec.slice(colon + 1).split(",").map(parseScalar) : [];
+        views.push({ name, args: vArgs });
+      } else if (rest[i] === "--json") {
+        asJson = true;
+      } else if (rest[i] === "--strict") {
+        strict = true;
+      }
+    }
+    const report = traceExecution(src, {
+      label: file,
+      baseDir,
+      inputs,
+      events,
+      views: views.length > 0 ? views : undefined,
+      hostOptions,
+      emitOptions,
+    });
+    if (asJson) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(formatTraceTimeline(report));
+    }
+    if (strict && !report.allAccepted) process.exit(2);
   } else if (cmd === "run") {
     const src = readFileSync(file, "utf8");
     const { wasm } = compile(src, { baseDir, ...emitOptions });

@@ -153,6 +153,14 @@ import {
   type WorkflowGraphState,
   type WorkflowRecord,
 } from "./durable-runtime.ts";
+import {
+  formatTraceTimeline,
+  traceExecution,
+  type TraceOptions,
+  type TraceReport,
+  type TraceStep,
+  type TraceVarDiff,
+} from "./trace.ts";
 
 export {
   parse,
@@ -323,9 +331,13 @@ export type {
   DoctorOptions,
   DoctorReport,
   DoctorStatus,
+  TraceOptions,
+  TraceReport,
+  TraceStep,
+  TraceVarDiff,
 };
 
-export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff, formatVerifyExplanation, runDoctor, formatDoctorReport };
+export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff, formatVerifyExplanation, runDoctor, formatDoctorReport, traceExecution, formatTraceTimeline };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */
