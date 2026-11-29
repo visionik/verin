@@ -185,6 +185,7 @@ const TOOL_DEFINITIONS = [
           },
         },
         snapshot: { type: "object", description: "Optional saved JSON durability snapshot to resume from." },
+        includeSnapshot: { type: "boolean", description: "Include full snapshot JSON even when execution finishes (`done: true`). Defaults to false to keep responses compact." },
         fuelLimit: { type: "number", description: "Optional tighter fuel budget (cannot exceed server cap)." },
       },
       required: ["source"],
@@ -488,25 +489,28 @@ export function handleMcpJsonRpc(
           if (res.ptyOutput) logs.push(res.ptyOutput);
         }
 
+        const ptyOut = logs.join("");
+        const includeSnap = !res.done || Boolean(args.includeSnapshot);
+        const lastJournal = res.snapshot.journal[res.snapshot.journal.length - 1];
+        const payload: Record<string, unknown> = {
+          ok: res.ok,
+          done: res.done,
+          output: res.output,
+          fuelUsed: totalFuel,
+          wasmBytes: comp.wasm.byteLength,
+          capabilities: comp.manifest.capabilities,
+        };
+        if (ptyOut) payload.ptyOutput = ptyOut;
+        if (res.refused) payload.refused = res.refused;
+        if (lastJournal?.hash) payload.journalHash = lastJournal.hash;
+        if (includeSnap) {
+          payload.state = res.snapshot.state;
+          payload.snapshot = res.snapshot;
+        }
         return {
           jsonrpc: "2.0",
           id,
-          result: toolResult(
-            {
-              ok: res.ok,
-              done: res.done,
-              state: res.snapshot.state,
-              output: res.output,
-              ptyOutput: logs.join(""),
-              fuelUsed: totalFuel,
-              wasmBytes: comp.wasm.byteLength,
-              capabilities: comp.manifest.capabilities,
-              snapshot: res.snapshot,
-              refused: res.refused ?? null,
-            },
-            false,
-            maxOutputBytes,
-          ),
+          result: toolResult(payload, false, maxOutputBytes),
         };
       }
 
@@ -516,10 +520,19 @@ export function handleMcpJsonRpc(
         error: { code: -32601, message: `Unknown tool: ${name}` },
       };
     } catch (err: any) {
+      const msg = err?.message ?? String(err);
+      let hint: string | undefined;
+      if (/ParseError/i.test(msg)) {
+        hint = "Verin syntax: no let/const/function/while/===; use x = 1, fn f(a) { ... }, for i in 0..n { if c { break } }, ==/!=, r = r.set(k, v).";
+      } else if (/Unknown host call/i.test(msg) && !/hint:/i.test(msg)) {
+        hint = "Built-ins: int/float/num/str/keys/values/entries/uniq, json.decode/encode, data.csv/ndjson, .starts/.ends/.has/.slice/.split/.trim.";
+      } else if (/string|number|NaN|type/i.test(msg)) {
+        hint = "data.csv() cells are strings (convert via num(r.col) or int(r.col)); concatenate numbers via str(n) or \"${n}\".";
+      }
       return {
         jsonrpc: "2.0",
         id,
-        result: toolResult({ ok: false, error: err?.message ?? String(err) }, true, maxOutputBytes),
+        result: toolResult({ ok: false, error: msg, ...(hint ? { hint } : {}) }, true, maxOutputBytes),
       };
     }
   }

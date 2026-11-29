@@ -3,7 +3,7 @@
  * Combines The 5 Laws, compact EBNF grammar, capability/pipe cheat sheet,
  * 3 canonical examples, and top gotchas so any LLM writes valid Verin on turn 1.
  */
-export const AGENT_PRIMER = `# Verin Primer (~985 tokens)
+export const AGENT_PRIMER = `# Verin Primer (~995 tokens)
 \`.verin\` -> \`.wasm\` or LLVM native. Check: \`verin check <f.verin> --json\`.
 
 ## 5 Laws
@@ -25,10 +25,10 @@ compose = "trait" ident "{" ... "}" | "contract" ident "{" { accepts | emits | v
 \`\`\`
 
 ## Stdlib, Caps & Pipes
-- **Policies:** \`budget(fuel:,calls:,time:)\`, \`retry(after:,backoff:,cap:,jitter:,max:)\`, \`caps(fs:"ro"|"none",web:[...])\`, \`cwd(d)\`, \`seed(n)\`.
+- **Policies:** \`budget(fuel:,calls:,time:)\`, \`retry(after:,backoff:,cap:,jitter:,max:)\`, \`caps(fs:"ro"|"none",web:[...])\`, \`cwd/seed\`.
 - **Caps (\`use\` line 1):** \`fs\` (\`read(.)->{path,text,lines,bytes}\`, \`read.stream\`, \`write\`, \`edit\`, \`glob("*.ext")->[path]\`, \`list(".")->[{name,kind,size}]\`, \`exists/stat/mkdir/remove\`), \`web\` (get/post/put/delete), \`sh\` (\`$\`cmd\`\`), \`sql\`, \`kv\`, \`git\`, \`clock\`, \`rand\`, \`flags\`, \`pty\`.
-- **Built-ins:** \`json\` (encode/decode), \`data\` (csv/ndjson), \`math\` (abs/min/max/floor/ceil/band/bor/bxor/bshl/bshr/imul/uadd/rotl), \`bytes\` (\`bytes(s)\`, \`builder()\`, \`.extend/.bytes()/.str()\`, \`hex.decode\`), \`map\`, \`glob\`, \`path\`, \`ip\`, \`crypto\`, \`inState(s)\`.
-- **Methods:** \`.len/.starts(p)/.ends(s)/.has(x)/.indexOf(s)/.slice(a,b)/.split(s)/.trim()/.lower()/.upper()/.charCode(i)\`; records: \`r = r.set(k, v)\`.
+- **Built-ins:** \`json\` (encode/decode), \`data\` (csv->strs/ndjson), \`int/num/str/keys/entries/uniq\`, \`math\` (abs/min/max/floor/ceil/band/bor/bxor/bshl/bshr/imul/uadd/rotl), \`bytes\` (\`bytes(s)\`, \`builder()\`, \`.extend/.bytes()/.str()\`, \`hex.decode\`), \`map/glob/path/ip/crypto/inState\`.
+- **Methods:** \`.len/.starts(p)/.ends(s)/.has(x)/.indexOf(s)/.slice(a,b)/.split(s)/.trim()/.lower()/.upper()/.charCode(i)\`; records: \`r["k"]\`, \`r = r.set(k, v)\`.
 - **Pipes:** \`where/map(fn(.))/par/select/sort/group/tally/take/takeWhile/dropWhile/find/any/all/sum/min/max/flat/chunk/reverse/lines/len\`.
 - **Concurrency/Match:** \`parallel { a { ... } b { ... } } { on all_done(...) ... }\`, \`race { ... }\`, \`match xs { [] => ...; [h, ...t] -> s }\`.
 

@@ -3270,6 +3270,7 @@ function createRuntime(
           return n < 0 ? 0 : n;
         }
         case "float":
+        case "num":
         case "f32":
         case "f64": {
           const n = Number(target);
@@ -3401,6 +3402,16 @@ function createRuntime(
       "method.append": "use .extend(bytes) on bytes.builder() or [...list, item] on lists",
       "method.concat": "use .extend(bytes) on bytes.builder() or [...a, ...b] on lists",
       "method.toString": "use .str() on bytes or str(val)",
+      "method.push": "use xs = [...xs, item]",
+      "method.filter": "use pipe: xs | where(.cond)",
+      "method.map": "use pipe: xs | map(fn(.))",
+      "method.sort": "use pipe: xs | sort(.key) or sort(xs)",
+      "builtin.parseInt": "use int(str)",
+      "builtin.parseFloat": "use float(str) or num(str)",
+      "builtin.Number": "use num(val) or float(val)",
+      "Object.keys": "use keys(rec)",
+      "Object.values": "use values(rec)",
+      "Object.entries": "use entries(rec) -> [{key, value}]",
     };
     const hint = reflexHints[`${ns}.${fn}`];
     throw new Error(`Unknown host call: ${ns}.${fn}${hint ? ` (hint: ${hint})` : ""}`);
