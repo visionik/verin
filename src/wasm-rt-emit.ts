@@ -44,6 +44,7 @@ const OP_I32_LOAD = 0x28;
 const OP_I64_LOAD = 0x29;
 const OP_F64_LOAD = 0x2b;
 const OP_I32_LOAD8_U = 0x2d;
+const OP_I32_LOAD16_U = 0x2f;
 const OP_I32_STORE = 0x36;
 const OP_I64_STORE = 0x37;
 const OP_F64_STORE = 0x39;
@@ -426,7 +427,7 @@ class WasmFnEmitter {
   private paramCount: number;
   private depth = 0; // block/loop/if nesting depth
   private loops: LoopTarget[] = [];
-  private locals = new Map<string, { slot: number; kind: "f64" | "u32" | "i64" | "val" | "mutptr" }>();
+  private locals = new Map<string, { slot: number; kind: "f64" | "u32" | "i64" | "i1" | "val" | "mutptr" }>();
   private hoistedStrParams = new Map<string, HoistedStrInfo>();
   private hoistedFuelLoops = new Set<Stmt>();
   private localNumArrays = new Map<string, string>();
@@ -492,6 +493,7 @@ class WasmFnEmitter {
   i64Load(off = 0, align = 3): void { this.op(OP_I64_LOAD, align, ...uleb(off)); }
   f64Load(off = 0, align = 3): void { this.op(OP_F64_LOAD, align, ...uleb(off)); }
   u8Load(off = 0): void { this.op(OP_I32_LOAD8_U, 0, ...uleb(off)); }
+  u16Load(off = 0, align = 0): void { this.op(OP_I32_LOAD16_U, align, ...uleb(off)); }
   i32Store(off = 0, align = 2): void { this.op(OP_I32_STORE, align, ...uleb(off)); }
   i64Store(off = 0, align = 3): void { this.op(OP_I64_STORE, align, ...uleb(off)); }
   f64Store(off = 0, align = 3): void { this.op(OP_F64_STORE, align, ...uleb(off)); }
@@ -992,7 +994,7 @@ class WasmFnEmitter {
       }
       const loc = this.locals.get(bare);
       if (loc) {
-        if (loc.kind === "u32") {
+        if (loc.kind === "u32" || loc.kind === "i1") {
           const entry = { slot: loc.slot, type: "i32" as WatValType };
           resolvedCache.set(ref, entry);
           return entry;
@@ -1163,11 +1165,15 @@ class WasmFnEmitter {
       } else if (p.abi === "mutptr") {
         this.locals.set(p.name, { slot: p.slot, kind: "mutptr" });
       } else if (p.abi === "bool") {
-        // Convert i32 bool param into i64 VerinVal local for uniform reads
-        const loc = this.allocLocal(I64);
-        this.emitBoxBool(p.slot);
-        this.lset(loc);
-        this.locals.set(p.name, { slot: loc, kind: "val" });
+        if (isWasmBetEnabled("wasm_auto_i1_locals", true) && !mutRefPassed.has(p.name)) {
+          this.locals.set(p.name, { slot: p.slot, kind: "i1" });
+        } else {
+          // Convert i32 bool param into i64 VerinVal local for uniform reads
+          const loc = this.allocLocal(I64);
+          this.emitBoxBool(p.slot);
+          this.lset(loc);
+          this.locals.set(p.name, { slot: loc, kind: "val" });
+        }
       } else {
         this.locals.set(p.name, { slot: p.slot, kind: "val" });
         if (
@@ -1365,6 +1371,109 @@ class WasmFnEmitter {
       for (const n of curInts) i64Names.add(n);
     }
 
+    const i1Names = new Set<string>();
+    if (isWasmBetEnabled("wasm_auto_i1_locals", true)) {
+      const i1ParamNames = new Set<string>();
+      for (const p of params) {
+        if (p.abi === "bool" && this.locals.get(p.name)?.kind === "i1") i1ParamNames.add(p.name);
+      }
+      const patBound = new Set<string>();
+      const forVars = new Set<string>();
+      const scanPatFor = (ss: Stmt[]) => {
+        for (const s of ss) {
+          if (s.kind === "for") {
+            forVars.add(s.iterVar);
+            scanPatFor(s.body);
+          } else if (s.kind === "if") {
+            scanPatFor(s.thenBranch);
+            scanPatFor(s.elseBranch);
+          } else if (s.kind === "repeat") {
+            if (s.body) scanPatFor(s.body);
+            if (s.fallbackBlock) scanPatFor(s.fallbackBlock);
+          } else if (s.kind === "defer") {
+            scanPatFor(s.body);
+          }
+          if (s.kind === "expr" || s.kind === "assign" || s.kind === "return") {
+            const e = s.kind === "expr" ? s.expr : s.value;
+            if (e) this.collectExprLocals(e, patBound);
+          }
+        }
+      };
+      scanPatFor(stmts);
+
+      const i1Cands = new Set<string>();
+      for (const name of allNames) {
+        if (
+          !this.locals.has(name) &&
+          inferred.get(name) !== "f64" &&
+          assignedNames.has(name) &&
+          !mutRefPassed.has(name) &&
+          !forVars.has(name) &&
+          !patBound.has(name)
+        ) {
+          i1Cands.add(name);
+        }
+      }
+
+      const isBoolWith = (e: Expr, known: Set<string>): boolean => {
+        if (e.kind === "bool") return true;
+        if (e.kind === "ident") return known.has(e.name) || i1ParamNames.has(e.name);
+        if (e.kind === "unary" && e.op === "!") return true;
+        if (
+          e.kind === "binary" &&
+          (e.op === "==" || e.op === "!=" || e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=")
+        ) {
+          return true;
+        }
+        if (e.kind === "binary" && (e.op === "&&" || e.op === "||")) {
+          return isBoolWith(e.left, known) && isBoolWith(e.right, known);
+        }
+        if (e.kind === "ternary") return isBoolWith(e.thenExpr, known) && isBoolWith(e.elseExpr, known);
+        if (e.kind === "call") {
+          if (e.callee.kind === "ident") {
+            if (this.userFns.get(e.callee.name)?.retAbi === "bool") return true;
+            if (this.viewDefIdxs.get(e.callee.name)?.retAbi === "bool") return true;
+            if (e.callee.name === "has" || e.callee.name === "glob") return true;
+          } else if (e.callee.kind === "prop") {
+            const p = e.callee.prop;
+            if (p === "starts" || p === "startsWith" || p === "ends" || p === "endsWith" || p === "matches") return true;
+          }
+        }
+        return false;
+      };
+
+      const curBools = new Set<string>(i1Cands);
+      let bChanged = true;
+      for (let it = 0; it < 6 && bChanged; it++) {
+        bChanged = false;
+        const checkB = (ss: Stmt[]) => {
+          for (const s of ss) {
+            if (s.kind === "assign" && curBools.has(s.name)) {
+              if (s.op !== "=" || !isBoolWith(s.value, curBools)) {
+                curBools.delete(s.name);
+                bChanged = true;
+              }
+            } else if (s.kind === "var" && curBools.has(s.decl.name)) {
+              curBools.delete(s.decl.name);
+              bChanged = true;
+            } else if (s.kind === "if") {
+              checkB(s.thenBranch);
+              checkB(s.elseBranch);
+            } else if (s.kind === "for") {
+              checkB(s.body);
+            } else if (s.kind === "repeat") {
+              if (s.body) checkB(s.body);
+              if (s.fallbackBlock) checkB(s.fallbackBlock);
+            } else if (s.kind === "defer") {
+              checkB(s.body);
+            }
+          }
+        };
+        checkB(stmts);
+      }
+      for (const n of curBools) i1Names.add(n);
+    }
+
     for (const name of allNames) {
       if (this.locals.has(name)) continue;
       const ty = inferred.get(name);
@@ -1380,6 +1489,9 @@ class WasmFnEmitter {
         const slot = this.allocLocal(F64);
         this.locals.set(name, { slot, kind: "f64" });
         this.numericLocalNames.add(name);
+      } else if (i1Names.has(name)) {
+        const slot = this.allocLocal(I32);
+        this.locals.set(name, { slot, kind: "i1" });
       } else {
         const slot = this.allocLocal(I64);
         this.i64(VERIN_NULL);
@@ -1621,6 +1733,121 @@ class WasmFnEmitter {
     this.f64ToI32();
   }
 
+  private static getShortAsciiLit(e: Expr, minLen: number, maxLen: number): number[] | null {
+    if (e.kind !== "string") return null;
+    let s = "";
+    if (e.parts.length === 0) s = "";
+    else if (e.parts.length === 1 && e.parts[0].kind === "text") s = e.parts[0].value;
+    else return null;
+    if (s.length < minLen || s.length > maxLen) return null;
+    const bytes: number[] = [];
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 128) return null;
+      bytes.push(c);
+    }
+    return bytes;
+  }
+
+  private emitInlineAsciiBytesEq(dpSlot: number, byteOff: number, bytes: number[]): void {
+    const k = bytes.length;
+    if (k === 0) {
+      this.i32(1);
+      return;
+    }
+    let pos = 0;
+    let checks = 0;
+    while (pos < k) {
+      const rem = k - pos;
+      if (rem >= 8) {
+        let v = 0n;
+        for (let j = 0; j < 8; j++) v |= BigInt(bytes[pos + j]) << BigInt(j * 8);
+        this.lget(dpSlot);
+        this.i64Load(byteOff + pos, 0);
+        this.i64(BigInt.asIntN(64, v));
+        this.op(OP_I64_EQ);
+        pos += 8;
+      } else if (rem >= 4) {
+        const v = (bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16) | (bytes[pos + 3] << 24)) | 0;
+        this.lget(dpSlot);
+        this.i32Load(byteOff + pos, 0);
+        this.i32(v);
+        this.op(OP_I32_EQ);
+        pos += 4;
+      } else if (rem >= 2) {
+        const v = bytes[pos] | (bytes[pos + 1] << 8);
+        this.lget(dpSlot);
+        this.u16Load(byteOff + pos, 0);
+        this.i32(v);
+        this.op(OP_I32_EQ);
+        pos += 2;
+      } else {
+        this.lget(dpSlot);
+        this.u8Load(byteOff + pos);
+        this.i32(bytes[pos]);
+        this.op(OP_I32_EQ);
+        pos += 1;
+      }
+      if (checks > 0) this.op(OP_I32_AND);
+      checks++;
+    }
+  }
+
+  private emitInlineConstStrEq(target: Expr, bytes: number[]): void {
+    const k = bytes.length;
+    if (target.kind === "ident") {
+      const h = this.hoistedStrParams.get(target.name);
+      if (h && h.constDp === undefined) {
+        this.lget(h.isStrSlot);
+        this.enterIf(I32);
+        this.lget(h.lenSlot);
+        this.i32(k);
+        this.op(OP_I32_EQ);
+        if (k > 0) {
+          this.enterIf(I32);
+          this.emitInlineAsciiBytesEq(h.dpSlot, 0, bytes);
+          this.emitElse();
+          this.i32(0);
+          this.endBlock();
+        }
+        this.emitElse();
+        this.i32(0);
+        this.endBlock();
+        return;
+      }
+    }
+    const sv = this.allocLocal(I64);
+    const sp = this.allocLocal(I32);
+    this.emitValExpr(target);
+    this.lset(sv);
+    this.lget(sv);
+    this.i64(VERIN_TAG_MASK);
+    this.op(OP_I64_AND);
+    this.i64(VERIN_TAG_STR);
+    this.op(OP_I64_EQ);
+    this.enterIf(I32);
+    this.lget(sv);
+    this.op(OP_I32_WRAP_I64);
+    this.ltee(sp);
+    this.i32Load(4);
+    this.i32(k);
+    this.op(OP_I32_EQ);
+    if (k > 0) {
+      this.enterIf(I32);
+      const dp = this.allocLocal(I32);
+      this.lget(sp);
+      this.i32Load(16);
+      this.lset(dp);
+      this.emitInlineAsciiBytesEq(dp, 0, bytes);
+      this.emitElse();
+      this.i32(0);
+      this.endBlock();
+    }
+    this.emitElse();
+    this.i32(0);
+    this.endBlock();
+  }
+
   emitBoolExpr(expr: Expr): void {
     switch (expr.kind) {
       case "bool":
@@ -1629,6 +1856,14 @@ class WasmFnEmitter {
       case "null":
         this.i32(0);
         return;
+      case "ident": {
+        const loc = this.locals.get(expr.name);
+        if (loc?.kind === "i1") {
+          this.lget(loc.slot);
+          return;
+        }
+        break;
+      }
       case "unary":
         if (expr.op === "!") {
           this.emitBoolExpr(expr.expr);
@@ -1679,6 +1914,20 @@ class WasmFnEmitter {
             this.emitF64Expr(expr.right);
             this.op(expr.op === "==" ? OP_F64_EQ : OP_F64_NE);
             return;
+          }
+          if (isWasmBetEnabled("wasm_inline_const_str_eq", true)) {
+            const rBytes = WasmFnEmitter.getShortAsciiLit(expr.right, 0, 8);
+            if (rBytes !== null) {
+              this.emitInlineConstStrEq(expr.left, rBytes);
+              if (expr.op === "!=") this.op(OP_I32_EQZ);
+              return;
+            }
+            const lBytes = WasmFnEmitter.getShortAsciiLit(expr.left, 0, 8);
+            if (lBytes !== null) {
+              this.emitInlineConstStrEq(expr.right, lBytes);
+              if (expr.op === "!=") this.op(OP_I32_EQZ);
+              return;
+            }
           }
           this.emitValExpr(expr.left);
           this.emitValExpr(expr.right);
@@ -1883,6 +2132,63 @@ class WasmFnEmitter {
         }
       }
       if ((p === "startsWith" || p === "starts") && expr.args.length === 1) {
+        if (isWasmBetEnabled("wasm_inline_str_starts_ends_const", true)) {
+          const prefBytes = WasmFnEmitter.getShortAsciiLit(expr.args[0], 1, 16);
+          if (prefBytes !== null) {
+            const k = prefBytes.length;
+            if (obj.kind === "ident") {
+              const h = this.hoistedStrParams.get(obj.name);
+              if (h && h.constDp === undefined) {
+                // Since lenSlot == 0 whenever isStrSlot == 0, `lenSlot >= k` (with k >= 1) implies isStrSlot == 1!
+                this.lget(h.lenSlot);
+                this.i32(k);
+                this.op(OP_I32_GE_U);
+                this.enterIf(I32);
+                this.emitInlineAsciiBytesEq(h.dpSlot, 0, prefBytes);
+                this.emitElse();
+                this.lget(h.isStrSlot);
+                this.enterIf(I32);
+                this.i32(0);
+                this.emitElse();
+                this.pushM(); this.lget(h.valSlot); this.emitValExpr(expr.args[0]);
+                this.callImp("verin_str_starts", [I32, I64, I64], [I32]);
+                this.endBlock();
+                this.endBlock();
+                return true;
+              }
+            }
+            const sv = this.allocLocal(I64);
+            const sp = this.allocLocal(I32);
+            this.emitValExpr(obj);
+            this.lset(sv);
+            this.lget(sv);
+            this.i64(VERIN_TAG_MASK);
+            this.op(OP_I64_AND);
+            this.i64(VERIN_TAG_STR);
+            this.op(OP_I64_EQ);
+            this.enterIf(I32);
+            this.lget(sv);
+            this.op(OP_I32_WRAP_I64);
+            this.ltee(sp);
+            this.i32Load(4);
+            this.i32(k);
+            this.op(OP_I32_GE_U);
+            this.enterIf(I32);
+            const dp = this.allocLocal(I32);
+            this.lget(sp);
+            this.i32Load(16);
+            this.lset(dp);
+            this.emitInlineAsciiBytesEq(dp, 0, prefBytes);
+            this.emitElse();
+            this.i32(0);
+            this.endBlock();
+            this.emitElse();
+            this.pushM(); this.lget(sv); this.emitValExpr(expr.args[0]);
+            this.callImp("verin_str_starts", [I32, I64, I64], [I32]);
+            this.endBlock();
+            return true;
+          }
+        }
         if (expr.args[0].kind === "string" && expr.args[0].parts.length === 1 && expr.args[0].parts[0].kind === "text" && expr.args[0].parts[0].value.length === 1 && expr.args[0].parts[0].value.charCodeAt(0) < 128) {
           this.pushM(); this.emitValExpr(obj); this.i32(expr.args[0].parts[0].value.charCodeAt(0));
           this.callImp("verin_str_starts_byte", [I32, I64, I32], [I32]);
@@ -1893,6 +2199,75 @@ class WasmFnEmitter {
         return true;
       }
       if ((p === "endsWith" || p === "ends") && expr.args.length === 1) {
+        if (isWasmBetEnabled("wasm_inline_str_starts_ends_const", true)) {
+          const sufBytes = WasmFnEmitter.getShortAsciiLit(expr.args[0], 1, 16);
+          if (sufBytes !== null) {
+            const k = sufBytes.length;
+            if (obj.kind === "ident") {
+              const h = this.hoistedStrParams.get(obj.name);
+              if (h && h.constDp === undefined) {
+                this.lget(h.lenSlot);
+                this.i32(k);
+                this.op(OP_I32_GE_U);
+                this.enterIf(I32);
+                const endPtr = this.allocLocal(I32);
+                this.lget(h.dpSlot);
+                this.lget(h.lenSlot);
+                this.op(OP_I32_ADD);
+                this.i32(k);
+                this.op(OP_I32_SUB);
+                this.lset(endPtr);
+                this.emitInlineAsciiBytesEq(endPtr, 0, sufBytes);
+                this.emitElse();
+                this.lget(h.isStrSlot);
+                this.enterIf(I32);
+                this.i32(0);
+                this.emitElse();
+                this.pushM(); this.lget(h.valSlot); this.emitValExpr(expr.args[0]);
+                this.callImp("verin_str_ends", [I32, I64, I64], [I32]);
+                this.endBlock();
+                this.endBlock();
+                return true;
+              }
+            }
+            const sv = this.allocLocal(I64);
+            const sp = this.allocLocal(I32);
+            const slen = this.allocLocal(I32);
+            this.emitValExpr(obj);
+            this.lset(sv);
+            this.lget(sv);
+            this.i64(VERIN_TAG_MASK);
+            this.op(OP_I64_AND);
+            this.i64(VERIN_TAG_STR);
+            this.op(OP_I64_EQ);
+            this.enterIf(I32);
+            this.lget(sv);
+            this.op(OP_I32_WRAP_I64);
+            this.ltee(sp);
+            this.i32Load(4);
+            this.ltee(slen);
+            this.i32(k);
+            this.op(OP_I32_GE_U);
+            this.enterIf(I32);
+            const endPtr = this.allocLocal(I32);
+            this.lget(sp);
+            this.i32Load(16);
+            this.lget(slen);
+            this.op(OP_I32_ADD);
+            this.i32(k);
+            this.op(OP_I32_SUB);
+            this.lset(endPtr);
+            this.emitInlineAsciiBytesEq(endPtr, 0, sufBytes);
+            this.emitElse();
+            this.i32(0);
+            this.endBlock();
+            this.emitElse();
+            this.pushM(); this.lget(sv); this.emitValExpr(expr.args[0]);
+            this.callImp("verin_str_ends", [I32, I64, I64], [I32]);
+            this.endBlock();
+            return true;
+          }
+        }
         if (expr.args[0].kind === "string" && expr.args[0].parts.length === 1 && expr.args[0].parts[0].kind === "text" && expr.args[0].parts[0].value.length === 1 && expr.args[0].parts[0].value.charCodeAt(0) < 128) {
           this.pushM(); this.emitValExpr(obj); this.i32(expr.args[0].parts[0].value.charCodeAt(0));
           this.callImp("verin_str_ends_byte", [I32, I64, I32], [I32]);
@@ -2313,6 +2688,7 @@ class WasmFnEmitter {
           if (loc.kind === "f64") { this.lget(loc.slot); this.boxF64OnStack(); return; }
           if (loc.kind === "u32") { this.lget(loc.slot); this.op(OP_F64_CONVERT_I32_U); this.op(OP_I64_REINTERPRET_F64); return; }
           if (loc.kind === "i64") { this.lget(loc.slot); this.op(OP_F64_CONVERT_I64_S); this.op(OP_I64_REINTERPRET_F64); return; }
+          if (loc.kind === "i1") { this.emitBoxBool(loc.slot); return; }
           if (loc.kind === "mutptr") { this.lget(loc.slot); this.i64Load(0); return; }
           this.lget(loc.slot); return;
         }
@@ -3466,6 +3842,7 @@ class WasmFnEmitter {
     const loc = this.locals.get(name);
     if (loc) {
       if (loc.kind === "f64") { pushVal(); this.unboxF64OnStack(); this.lset(loc.slot); return; }
+      if (loc.kind === "i1") { pushVal(); this.callImp("verin_is_truthy", [I64], [I32]); this.lset(loc.slot); return; }
       if (loc.kind === "mutptr") { this.lget(loc.slot); pushVal(); this.i64Store(0); return; }
       pushVal(); this.lset(loc.slot); return;
     }
@@ -3506,6 +3883,11 @@ class WasmFnEmitter {
       case "assign": {
         const loc = this.locals.get(stmt.name);
         if (loc) {
+          if (loc.kind === "i1") {
+            this.emitBoolExpr(stmt.value);
+            this.lset(loc.slot);
+            return;
+          }
           if (loc.kind === "u32") {
             this.emitI32Expr(stmt.value);
             this.lset(loc.slot);
@@ -3558,12 +3940,55 @@ class WasmFnEmitter {
                 }
                 if (root.kind === "ident" && root.name === stmt.name && chain.length >= 1) {
                   chain.reverse();
-                  for (const part of chain) {
-                    if (
-                      part.kind === "string" &&
-                      (part.parts.length === 0 || (part.parts.length === 1 && part.parts[0].kind === "text" && part.parts[0].value === ""))
-                    ) {
-                      continue;
+                  const coalesce = isWasmBetEnabled("wasm_coalesce_str_append_bytes", true);
+                  const emitSingleBytePart = (part: Expr): boolean => {
+                    const bLit = WasmFnEmitter.getSingleAsciiByteLit(part);
+                    if (bLit !== null) {
+                      this.i32(bLit);
+                      return true;
+                    }
+                    const sl1 = WasmFnEmitter.matchSingleByteSlice(part);
+                    if (sl1) {
+                      this.emitStrByteI32(sl1.obj, sl1.start);
+                      return true;
+                    }
+                    return false;
+                  };
+                  const isSingleBytePart = (part: Expr): boolean =>
+                    WasmFnEmitter.getSingleAsciiByteLit(part) !== null || WasmFnEmitter.matchSingleByteSlice(part) !== null;
+                  const filtered = chain.filter(
+                    (part) =>
+                      !(
+                        part.kind === "string" &&
+                        (part.parts.length === 0 || (part.parts.length === 1 && part.parts[0].kind === "text" && part.parts[0].value === ""))
+                      ),
+                  );
+                  for (let ci = 0; ci < filtered.length; ci++) {
+                    const part = filtered[ci];
+                    if (coalesce && isSingleBytePart(part)) {
+                      let runLen = 1;
+                      while (runLen < 3 && ci + runLen < filtered.length && isSingleBytePart(filtered[ci + runLen])) {
+                        runLen++;
+                      }
+                      if (runLen === 3) {
+                        this.pushM(); this.lget(loc.slot);
+                        emitSingleBytePart(filtered[ci]);
+                        emitSingleBytePart(filtered[ci + 1]);
+                        emitSingleBytePart(filtered[ci + 2]);
+                        this.callImp("verin_str_append_bytes3", [I32, I64, I32, I32, I32], [I64]);
+                        this.lset(loc.slot);
+                        ci += 2;
+                        continue;
+                      }
+                      if (runLen === 2) {
+                        this.pushM(); this.lget(loc.slot);
+                        emitSingleBytePart(filtered[ci]);
+                        emitSingleBytePart(filtered[ci + 1]);
+                        this.callImp("verin_str_append_bytes2", [I32, I64, I32, I32], [I64]);
+                        this.lset(loc.slot);
+                        ci += 1;
+                        continue;
+                      }
                     }
                     const bLit = WasmFnEmitter.getSingleAsciiByteLit(part);
                     if (bLit !== null) {

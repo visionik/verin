@@ -27,7 +27,7 @@ async function loadAccretive(): Promise<any> {
   return import(pathToFileURL(candidate).href);
 }
 
-export async function createCompilerBetConfig() {
+export async function createCompilerBetConfig(wasmOnly = false) {
   const acc = await loadAccretive();
   const economics = acc.defineEconomics({
     version: "1.0",
@@ -40,24 +40,38 @@ export async function createCompilerBetConfig() {
         description: "Exact functional parity across all 16 polyglot test suites",
       },
     },
-    objectives: {
-      llvmUs: {
-        direction: "lower",
-        primary: true,
-        unit: "µs",
-        description: "LLVM Full-LTO native runtime per call across 16 polyglot libraries",
-      },
-      wasmFastUs: {
-        direction: "lower",
-        unit: "µs",
-        description: "Sandboxed i64 WASM runtime per call",
-      },
-      irLines: {
-        direction: "lower",
-        unit: "lines",
-        description: "Generated LLVM IR instruction/line footprint",
-      },
-    },
+    objectives: wasmOnly
+      ? {
+          wasmFastUs: {
+            direction: "lower",
+            primary: true,
+            unit: "µs",
+            description: "Sandboxed i64 WASM runtime per call",
+          },
+          irLines: {
+            direction: "lower",
+            unit: "bytes",
+            description: "Generated WASM binary footprint",
+          },
+        }
+      : {
+          llvmUs: {
+            direction: "lower",
+            primary: true,
+            unit: "µs",
+            description: "LLVM Full-LTO native runtime per call across 16 polyglot libraries",
+          },
+          wasmFastUs: {
+            direction: "lower",
+            unit: "µs",
+            description: "Sandboxed i64 WASM runtime per call",
+          },
+          irLines: {
+            direction: "lower",
+            unit: "lines",
+            description: "Generated LLVM IR instruction/line footprint",
+          },
+        },
     minSamples: 12,
     alpha: 0.05,
   });
@@ -558,23 +572,108 @@ int main(void) {
   }
 }
 
+function measurePairedWasm(treatBetSpec: string, baseBetSpec = ""): { base: Obs[]; treat: Obs[] } {
+  const baseOut: Obs[] = [];
+  const treatOut: Obs[] = [];
+  const prevEnv = process.env.VERIN_WASM_BETS;
+  try {
+    for (const sp of SPECS) {
+      const src = readFileSync(join(ST_DIR, `${sp.slug}.verin`), "utf8");
+      if (baseBetSpec) process.env.VERIN_WASM_BETS = baseBetSpec;
+      else delete process.env.VERIN_WASM_BETS;
+      const baseComp = compile(src, { baseDir: ST_DIR, mode: "fast" });
+      process.env.VERIN_WASM_BETS = treatBetSpec;
+      const treatComp = compile(src, { baseDir: ST_DIR, mode: "fast" });
+
+      const baseLive = createLiveMachine(baseComp.wasm, {}, { mode: "fast", recordJournal: false, fuelLimit: 50_000_000 });
+      const treatLive = createLiveMachine(treatComp.wasm, {}, { mode: "fast", recordJournal: false, fuelLimit: 50_000_000 });
+      const baseFn = baseLive.rawView(sp.view);
+      const treatFn = treatLive.rawView(sp.view);
+      assert.equal(baseFn(...sp.args), sp.expect, `WASM baseline parity failed on ${sp.slug}`);
+      assert.equal(treatFn(...sp.args), sp.expect, `WASM treatment parity failed on ${sp.slug}`);
+
+      const a0 = sp.args[0];
+      const a1 = sp.args[1];
+      const a2 = sp.args[2];
+      const argc = sp.args.length;
+      const runBatch = (fn: (...xs: unknown[]) => unknown, n: number): number => {
+        const t0 = performance.now();
+        if (argc === 0) for (let i = 0; i < n; i++) fn();
+        else if (argc === 1) for (let i = 0; i < n; i++) fn(a0);
+        else if (argc === 2) for (let i = 0; i < n; i++) fn(a0, a1);
+        else if (argc === 3) for (let i = 0; i < n; i++) fn(a0, a1, a2);
+        else for (let i = 0; i < n; i++) fn(...sp.args);
+        return ((performance.now() - t0) * 1000) / n;
+      };
+
+      // Warm up both instances thoroughly so TurboFan tiers up both equally
+      const warmStart = performance.now();
+      let warmCalls = 0;
+      while (warmCalls < 6000 || performance.now() - warmStart < 60) {
+        runBatch(baseFn, 200);
+        runBatch(treatFn, 200);
+        warmCalls += 200;
+      }
+      const approxUs = ((performance.now() - warmStart) * 1000) / (warmCalls * 2);
+      const sampleIters = Math.max(sp.wasmIters, Math.min(200_000, Math.ceil(30_000 / Math.max(approxUs, 0.2))));
+
+      const bRuns: number[] = [];
+      const tRuns: number[] = [];
+      for (let r = 0; r < 7; r++) {
+        if (r % 2 === 0) {
+          bRuns.push(runBatch(baseFn, sampleIters));
+          tRuns.push(runBatch(treatFn, sampleIters));
+        } else {
+          tRuns.push(runBatch(treatFn, sampleIters));
+          bRuns.push(runBatch(baseFn, sampleIters));
+        }
+      }
+      bRuns.sort((a, b) => a - b);
+      tRuns.sort((a, b) => a - b);
+      const bMed = bRuns[3];
+      const tMed = tRuns[3];
+      (baseLive as any).close?.();
+      (treatLive as any).close?.();
+
+      baseOut.push({ slug: sp.slug, lang: sp.lang, parityPct: 100, llvmUs: 0, wasmFastUs: bMed, irLines: baseComp.wasm.length });
+      treatOut.push({ slug: sp.slug, lang: sp.lang, parityPct: 100, llvmUs: 0, wasmFastUs: tMed, irLines: treatComp.wasm.length });
+      const pct = ((tMed - bMed) / bMed) * 100;
+      console.log(
+        `  ${sp.slug.padEnd(22)} ${bMed.toFixed(3)}µs -> ${tMed.toFixed(3)}µs (${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%)  size=${baseComp.wasm.length}B->${treatComp.wasm.length}B`,
+      );
+    }
+  } finally {
+    if (prevEnv === undefined) delete process.env.VERIN_WASM_BETS;
+    else process.env.VERIN_WASM_BETS = prevEnv;
+  }
+  return { base: baseOut, treat: treatOut };
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   let savePath = "";
   let comparePath = "";
   let treatPath = "";
+  let pairedWasmSpec = "";
   let betName = "baseline";
   let wasmOnly = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--save") savePath = argv[++i];
     else if (argv[i] === "--compare") comparePath = argv[++i];
     else if (argv[i] === "--treat") treatPath = argv[++i];
+    else if (argv[i] === "--paired-wasm") { pairedWasmSpec = argv[++i]; wasmOnly = true; }
     else if (argv[i] === "--bet") betName = argv[++i];
     else if (argv[i] === "--wasm-only") wasmOnly = true;
   }
 
   let obs: Obs[];
-  if (treatPath) {
+  let pairedBase: Obs[] | null = null;
+  if (pairedWasmSpec) {
+    console.log(`Paired interleaved WASM A/B (bet=${betName}, treat=${pairedWasmSpec})...`);
+    const p = measurePairedWasm(pairedWasmSpec);
+    pairedBase = p.base;
+    obs = p.treat;
+  } else if (treatPath) {
     obs = (JSON.parse(readFileSync(treatPath, "utf8")) as { obs: Obs[] }).obs;
   } else {
     console.log(`Measuring 16 polyglot libraries (bet=${betName}, mode=${wasmOnly ? "wasm-only" : "full"}, VERIN_OPT_BETS=${process.env.VERIN_OPT_BETS || "default"}, VERIN_WASM_BETS=${process.env.VERIN_WASM_BETS || "default"}, cores=${cpus().length})...`);
@@ -585,9 +684,9 @@ async function main() {
     }
   }
 
-  if (comparePath) {
-    const base = (JSON.parse(readFileSync(comparePath, "utf8")) as { obs: Obs[] }).obs;
-    const { acc, economics } = await createCompilerBetConfig();
+  if (comparePath || pairedBase) {
+    const base = pairedBase ?? (JSON.parse(readFileSync(comparePath, "utf8")) as { obs: Obs[] }).obs;
+    const { acc, economics } = await createCompilerBetConfig(wasmOnly);
     const metrics = wasmOnly
       ? (["parityPct", "wasmFastUs", "irLines"] as const)
       : (["parityPct", "llvmUs", "wasmFastUs", "irLines"] as const);
