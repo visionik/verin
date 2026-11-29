@@ -378,3 +378,24 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/playground.test.ts`: **2 / 2 passing** (all 6 curated examples compile, run, pass inline tests, plus interactive stepping, virtual timers, LSP completions/hover/codeActions, verify counterexample explanation, 3-engine bench parity, and exports).
   - `npm run build`: **44 JS modules clean**, 0 new dependencies.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 23 - WASM `wasm_unboxed_list_builder` (Rejected & Reverted) + `verin doctor` Environment & Workspace Verifier CLI
+- **Category:** Faster (WASM Exploration - Rejected) + Better DX (1-Command Health Check & Formal Workspace Audit)
+- **Sub-bet 23a (`wasm_unboxed_list_builder` in `src/wasm-rt-emit.ts` - REJECTED & REVERTED):**
+  - Hypothesis: Porting Cycle 21's 3-register unboxed list builder to `src/wasm-rt-emit.ts` via `verin_lbuf_grow_pack` would speed up list-building loops in WASM Fast.
+  - Measurement (interleaved paired WASM A/B across 6 fired list-builder corpus ports, 100% parity):
+    - `wasmFastUs`: `6.992 us -> 6.923 us` (**`-1.0%`, `paired_p = 0.5031`** — statistically inconclusive; `go-filepath-clean -1.5%`, `shunting-yard -4.4%`, `interval-merge -4.4%`, `cidr-merge -2.0%`, but `matchit +2.5%` and `brace-expansion +1.0%`).
+    - `wasmBytes`: `44,563 B -> 44,637 B` (`+74 B` net bloat; `+299 B` on `matchit`).
+    - Root cause: unlike LLVM Native (which uses a 16-slot stack `alloca [16 x i64]` for zero arena allocs), WASM linear memory still paid a `verin_lbuf_grow_pack` boundary call on first push + `verin_lbuf_finish` on return while JS-to-WASM marshaling dominated. Reverted cleanly.
+- **Sub-bet 23b (`verin doctor` CLI in `src/doctor.ts` - PROMOTED):**
+  - Hypothesis: Developers, CI pipelines, and AI agents need a single fast command (`verin doctor [--dir path] [--verify] [--no-scan] [--json]`) to verify Node 22+, built-in `node:sqlite`, `runtime/verin_rt.wasm`, optional LLVM `clang`/`lld` toolchain, run a live multi-engine Safe+Fast+BFS-Verify smoke check, and scan/verify all `.verin` files in a workspace.
+  - Changes:
+    - `src/doctor.ts`: `runDoctor` + `formatDoctorReport` (zero external deps).
+    - `src/index.ts`, `src/cli.ts`: export API and wire `verin doctor`.
+    - `test/doctor-cli.test.ts`: test toolchain/smoke checks, clean workspace `--verify --json`, and real safety violation detection.
+  - Measurement:
+    - `test/doctor-cli.test.ts`: **2 / 2 passing** (`126ms` smoke + `771ms` CLI verify).
+    - Live dogfood `verin doctor --dir corpus/ports --max-files 300 --verify`: checked all **216** `.verin` files and formally verified **32** stateful invariants in `24.3s`, immediately surfacing **3 real latent bugs** (`fixed-window-limiter.verin`, `p-limit.verin`, `ndjson-framer.verin`) for Cycle 24!
+    - `npm run build`: **45 JS modules clean** (`dist/doctor.js`).
+- **Verdict:** **REJECTED & REVERTED** (`23a`); **PROMOTED** (`23b`).

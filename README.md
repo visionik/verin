@@ -153,6 +153,9 @@ verin bench corpus/ports/rs-percent-encode.verin --view encode --args '["hello w
 # Semantic diff across workflow versions (capabilities, states, transitions, invariants)
 verin diff v1.verin v2.verin
 
+# Check runtime, WASM/LLVM toolchains, and formally verify workspace .verin files
+verin doctor --verify
+
 # Print the <1,000-token AI Agent Primer
 verin skill
 

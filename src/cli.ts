@@ -40,6 +40,8 @@ import {
   formatSemanticDiff,
   benchmarkVerin,
   formatBenchReport,
+  runDoctor,
+  formatDoctorReport,
   type EmitWasmOptions,
   type InitTemplateName,
   type ExecutionMode,
@@ -81,6 +83,7 @@ function usage(): never {
       "  verin init [mcp-sandbox|durable-workflow|binary-protocol] [--dir dir] [--force]",
       "  verin diff <old.verin> <new.verin> [--json]",
       "  verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]",
+      "  verin doctor [--dir path] [--verify] [--no-scan] [--json]",
       "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
@@ -163,6 +166,24 @@ if (cmd === "lsp") {
   }
 } else if (cmd === "skill") {
   process.stdout.write(getAgentPrimer());
+} else if (cmd === "doctor") {
+  let dir: string | undefined;
+  let verifyFiles = false;
+  let asJson = false;
+  let scanFiles = true;
+  let maxFiles = 200;
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--dir" && args[i + 1]) dir = args[++i];
+    else if (args[i] === "--verify") verifyFiles = true;
+    else if (args[i] === "--json") asJson = true;
+    else if (args[i] === "--no-scan") scanFiles = false;
+    else if (args[i] === "--max-files" && args[i + 1]) maxFiles = Math.max(1, Number(args[++i]) || 200);
+    else if (!args[i].startsWith("-") && !dir) dir = args[i];
+  }
+  const report = runDoctor({ dir: dir ?? (scanFiles ? "." : undefined), scanFiles, verifyFiles, maxFiles });
+  if (asJson) console.log(JSON.stringify(report, null, 2));
+  else process.stdout.write(formatDoctorReport(report));
+  if (!report.ok) process.exit(1);
 } else if (cmd === "init") {
   let template: InitTemplateName = "mcp-sandbox";
   let dir = ".";

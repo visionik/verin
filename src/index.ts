@@ -114,6 +114,15 @@ import {
   type EngineBenchMetric,
 } from "./bench.ts";
 import {
+  runDoctor,
+  formatDoctorReport,
+  type DoctorCheckItem,
+  type DoctorFileResult,
+  type DoctorOptions,
+  type DoctorReport,
+  type DoctorStatus,
+} from "./doctor.ts";
+import {
   initProject,
   INIT_TEMPLATES,
   type InitProjectOptions,
@@ -309,9 +318,14 @@ export type {
   BenchOptions,
   BenchReport,
   EngineBenchMetric,
+  DoctorCheckItem,
+  DoctorFileResult,
+  DoctorOptions,
+  DoctorReport,
+  DoctorStatus,
 };
 
-export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff, formatVerifyExplanation };
+export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff, formatVerifyExplanation, runDoctor, formatDoctorReport };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */
