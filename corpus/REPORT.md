@@ -1,13 +1,13 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1750 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1754 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
 - **Libraries Ported:** **224** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
 - **Total Code Compression (SLOC):** 38,553 → **17,894** (**-53.6%**)
 - **Total Complexity Reduction (McCabe CC):** 8,695 → **6,520** (**-25.0%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **176 / 224** libraries (median **2.17× FASTER than V8**)
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **175 / 224** libraries (median **2.17× FASTER than V8**)
 - **LLVM Native vs Verin WASM Fast:** Median **11.4× faster**
 - **Binary Footprint:** Total `.wasm` = **1853.5 KB** (avg 8.3 KB); avg standalone LLVM native binary = **61.9 KB**
 
@@ -457,10 +457,10 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 210 | `py-fnmatch-glob` | fnmatchcase char-class glob vs Python 3.14 | 6.83 | 7.84 | 3.76 | 0.6× | **0.134** | **7,442,193** | **50.85× FASTER** | **28.0×** |
 | 211 | `py-textwrap-dedent` | dedent(5-line Python block) vs Python 3.14 | 4.76 | 23.15 | 6.97 | 1.5× | **0.376** | **2,660,041** | **12.66× FASTER** | **18.5×** |
 | 212 | `py-shlex-split` | shlex.split(git commit cmdline) vs Python 3.14 | 16.47 | 55.14 | 4.84 | 0.3× | **0.539** | **1,855,360** | **30.55× FASTER** | **9.0×** |
-| 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.44 | 1.16 | 109.5× | **0.019** | **53,501,685** | 1.77× | **61.8×** |
-| 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.60 | 14.74 | 4.64 | 7.7× | **0.194** | **5,152,249** | **3.12× FASTER** | **23.9×** |
-| 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 3.79 | 1.39 | 42.8× | **0.046** | **21,822,149** | 1.42× | **30.2×** |
-| 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.04 | 1.53 | 0.97 | 23.1× | **0.033** | **29,938,327** | **1.25× FASTER** | **29.0×** |
+| 213 | `go-backoff-exp` | NextBackOff(attempt=8) vs Go 1.24 | 0.01 | 1.85 | 1.08 | 109.5× | **0.014** | **70,591,557** | 1.43× | **76.5×** |
+| 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.51 | 13.41 | 4.27 | 8.3× | **0.185** | **5,404,032** | **2.77× FASTER** | **23.1×** |
+| 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 2.68 | 2.36 | 88.3× | **0.036** | **27,457,441** | 1.36× | **64.9×** |
+| 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.03 | 1.30 | 1.11 | 33.6× | **0.034** | **29,107,845** | 1.04× | **32.3×** |
 | 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.18 | 55.24 | 4.76 | 27.2× | **0.144** | **6,958,313** | **1.22× FASTER** | **33.1×** |
 | 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 10.05 | 2.54 | 79.4× | **0.018** | **56,066,383** | **1.80× FASTER** | **142.5×** |
 | 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.17 | 7.82 | 2.81 | 16.6× | **0.169** | **5,936,127** | **1.01× FASTER** | **16.7×** |

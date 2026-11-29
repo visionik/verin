@@ -8801,31 +8801,83 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       b.emitTerm(`switch i32 %view_id, label %${defLbl} [\n${cases}\n  ]`);
       viewDecls.forEach((vw, idx) => {
         b.label(vLabels[idx]);
-        const paramRegs: Array<{ name: string; reg: string }> = [];
-        for (let pi = 0; pi < vw.params.length; pi++) {
-          const p = vw.params[pi];
-          const pSlot = b.allocaSlot("i64", `vp_${sanitizeSym(p.name)}_`);
-          const hasArg = b.fresh("ha");
-          const loadLbl = b.freshLabel("vp_load");
-          const dfltLbl = b.freshLabel("vp_def");
+        const paramRegs: Array<{ name: string; reg: string; typeName?: string }> = [];
+        const canFastArgc =
+          isOptBetEnabled("fast_view_argc_check", true) &&
+          vw.params.length >= 3 &&
+          vw.params.every((p) => !p.defaultExpr);
+        if (canFastArgc) {
+          const pSlots = vw.params.map((p) => b.allocaSlot("i64", `vp_${sanitizeSym(p.name)}_`));
+          const allOk = b.fresh("ha_all");
+          const expOk = b.fresh("ha_exp");
+          const fastLbl = b.freshLabel("vp_fast");
+          const slowLbl = b.freshLabel("vp_slow");
           const joinLbl = b.freshLabel("vp_join");
-          b.emit(`${hasArg} = icmp slt i32 ${pi}, %argc`);
-          b.emitTerm(`br i1 ${hasArg}, label %${loadLbl}, label %${dfltLbl}`);
-          b.label(loadLbl);
-          const ap = b.fresh("ap");
-          const av = b.fresh("av");
-          b.emit(`${ap} = getelementptr inbounds i64, ptr %args, i32 ${pi}`);
-          b.emit(`${av} = load i64, ptr ${ap}, align 8`);
-          b.emit(`store i64 ${av}, ptr ${pSlot}, align 8`);
+          b.emit(`${allOk} = icmp sge i32 %argc, ${vw.params.length}`);
+          b.emit(`${expOk} = call i1 @llvm.expect.i1(i1 ${allOk}, i1 true)`);
+          b.emitTerm(`br i1 ${expOk}, label %${fastLbl}, label %${slowLbl}`);
+          b.label(fastLbl);
+          for (let pi = 0; pi < vw.params.length; pi++) {
+            const ap = b.fresh("ap");
+            const av = b.fresh("av");
+            b.emit(`${ap} = getelementptr inbounds i64, ptr %args, i32 ${pi}`);
+            b.emit(`${av} = load i64, ptr ${ap}, align 8`);
+            b.emit(`store i64 ${av}, ptr ${pSlots[pi]}, align 8`);
+          }
           b.emitTerm(`br label %${joinLbl}`);
-          b.label(dfltLbl);
-          const dv = p.defaultExpr ? b.emitExpr(p.defaultExpr) : VERIN_NULL;
-          b.emit(`store i64 ${dv}, ptr ${pSlot}, align 8`);
+          b.label(slowLbl);
+          for (let pi = 0; pi < vw.params.length; pi++) {
+            const hasA = b.fresh("has");
+            const lLbl = b.freshLabel("vps_l");
+            const dLbl = b.freshLabel("vps_d");
+            const jLbl = b.freshLabel("vps_j");
+            b.emit(`${hasA} = icmp slt i32 ${pi}, %argc`);
+            b.emitTerm(`br i1 ${hasA}, label %${lLbl}, label %${dLbl}`);
+            b.label(lLbl);
+            const ap = b.fresh("aps");
+            const av = b.fresh("avs");
+            b.emit(`${ap} = getelementptr inbounds i64, ptr %args, i32 ${pi}`);
+            b.emit(`${av} = load i64, ptr ${ap}, align 8`);
+            b.emit(`store i64 ${av}, ptr ${pSlots[pi]}, align 8`);
+            b.emitTerm(`br label %${jLbl}`);
+            b.label(dLbl);
+            b.emit(`store i64 ${VERIN_NULL}, ptr ${pSlots[pi]}, align 8`);
+            b.emitTerm(`br label %${jLbl}`);
+            b.label(jLbl);
+          }
           b.emitTerm(`br label %${joinLbl}`);
           b.label(joinLbl);
-          const pv = b.fresh("pv");
-          b.emit(`${pv} = load i64, ptr ${pSlot}, align 8`);
-          paramRegs.push({ name: p.name, reg: pv, typeName: p.typeName });
+          for (let pi = 0; pi < vw.params.length; pi++) {
+            const pv = b.fresh("pv");
+            b.emit(`${pv} = load i64, ptr ${pSlots[pi]}, align 8`);
+            paramRegs.push({ name: vw.params[pi].name, reg: pv, typeName: vw.params[pi].typeName });
+          }
+        } else {
+          for (let pi = 0; pi < vw.params.length; pi++) {
+            const p = vw.params[pi];
+            const pSlot = b.allocaSlot("i64", `vp_${sanitizeSym(p.name)}_`);
+            const hasArg = b.fresh("ha");
+            const loadLbl = b.freshLabel("vp_load");
+            const dfltLbl = b.freshLabel("vp_def");
+            const joinLbl = b.freshLabel("vp_join");
+            b.emit(`${hasArg} = icmp slt i32 ${pi}, %argc`);
+            b.emitTerm(`br i1 ${hasArg}, label %${loadLbl}, label %${dfltLbl}`);
+            b.label(loadLbl);
+            const ap = b.fresh("ap");
+            const av = b.fresh("av");
+            b.emit(`${ap} = getelementptr inbounds i64, ptr %args, i32 ${pi}`);
+            b.emit(`${av} = load i64, ptr ${ap}, align 8`);
+            b.emit(`store i64 ${av}, ptr ${pSlot}, align 8`);
+            b.emitTerm(`br label %${joinLbl}`);
+            b.label(dfltLbl);
+            const dv = p.defaultExpr ? b.emitExpr(p.defaultExpr) : VERIN_NULL;
+            b.emit(`store i64 ${dv}, ptr ${pSlot}, align 8`);
+            b.emitTerm(`br label %${joinLbl}`);
+            b.label(joinLbl);
+            const pv = b.fresh("pv");
+            b.emit(`${pv} = load i64, ptr ${pSlot}, align 8`);
+            paramRegs.push({ name: p.name, reg: pv, typeName: p.typeName });
+          }
         }
         b.bindLocals(paramRegs, vw.body);
         const resSlot = b.allocaSlot("i64", "vres_");

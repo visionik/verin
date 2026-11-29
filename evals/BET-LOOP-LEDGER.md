@@ -480,3 +480,23 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Verified directly against compiled browser ESM bundle (`website/dist/engine/browser-entry.js`): `eventually === 1`, `verifyInBrowser` emits `FAILED: SAFETY INVARIANT VIOLATION` + `start --[go()] --> [VIOLATION]`, `getBrowserQuickFixes` produces 4 actionable fixes (`use fs`, `json.decode`, `.len`, `==`) in `<1ms` client-side.
   - `test/website.test.ts`: **3 / 3 passing** (including real HTTP/2 + HTTP/1.1 `website/server.verin` verification).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 28 - WASM `wasm_i64_floor_div_const` (Rejected & Reverted) + LLVM Single-Branch Multi-Arg View Entry (`fast_view_argc_check`)
+- **Category:** Faster (WASM Exploration - Rejected; LLVM Round 11 - Promoted)
+- **Sub-bet 28a (`wasm_i64_floor_div_const` in `src/wasm-rt-emit.ts` - REJECTED & REVERTED):**
+  - Hypothesis: Porting Cycle 26's `i64_floor_div_const` to WASM Fast would speed up `varint-leb128`, `hpack-int`, `timeago-human`, and `c-utf8-dfa`.
+  - Measurement: Fired on only 1/5 ports (`c-utf8-dfa`, because `wasm_auto_u32_i64_locals` leaves division-assigned locals in `f64`), yielding `-10B` size and `+1.7%` latency (noise). Reverted cleanly.
+- **Sub-bet 28b (`fast_view_argc_check` in `src/llvm-emit.ts` - PROMOTED):**
+  - Hypothesis: `verin_machine_eval_view` previously emitted `N` chained `icmp slt i32 pi, %argc` branches + `VERIN_NULL` default stores for `N`-parameter views. For 3+ parameter views without default expressions, emitting a single predicted-taken `icmp sge i32 %argc, N` fast path loads all `N` arguments straight-line with zero per-param branches.
+  - Changes:
+    - `src/llvm-emit.ts`: add `fast_view_argc_check` (`vw.params.length >= 3 && no defaults`, promoted default ON).
+    - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`, `README.md`: re-ran Go Batch 42 and checkpointed SQLite back to `DELETE` mode.
+  - Measurement:
+    - Interleaved `--paired-llvm "-fast_view_argc_check::+fast_view_argc_check"` (n=16 polyglot, 100% parity):
+      - `go-backoff-exp` (4-arg view): **`0.0177 us -> 0.0143 us` (`-18.9%`, `1.23x` faster!)**
+      - `c-siphash24` (3-arg view): **`0.0915 us -> 0.0900 us` (`-1.6%`)**
+      - 16-lib polyglot mean `llvmUs`: **`0.1269 us`** (new all-time low — **`-29.3%`** faster than Cycle 5's `0.1794 us`!).
+    - Real Go Batch 42 (`corpus/benchmarks.sqlite`): `go-backoff-exp` `18.7ns -> 14.2ns` (`0.56x -> 0.70x` vs Go 1.24), `go-strconv-atoi` `45.8ns -> 36.4ns` (`0.74x`), `go-filepath-clean` `185.0ns` (`2.77x`), Go geomean **`1.06x`**.
+  - Guardrails: `test/llvm-emit.test.ts` + `test/corpus.test.ts` 14/14 passing.
+- **Verdict:** **REJECTED & REVERTED** (`28a`); **PROMOTED** (`28b`).

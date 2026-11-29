@@ -94,7 +94,7 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Cyclomatic complexity** | `8,695 -> 6,517` (**-25.0%**) |
 | **Sandboxed `.wasm` size** | **8.1 KB** avg (3.2 KB to 17.4 KB) |
 | **LLVM Native binary size** | **59.3 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **176 / 224 (78.6%)** (median **2.17x**, geomean **2.18x**, range **0.05x to 68.25x**) |
+| **Verin LLVM Native vs OG** | Faster on **175 / 224 (78.1%)** (median **2.14x**, geomean **2.18x**, range **0.05x to 68.25x**) |
 | **Verin WASM (`i64`) vs OG** | Faster on **16 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
@@ -103,7 +103,7 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **TypeScript (V8)** | 9 | **8 / 9** | **2.87x** | `jwt-lite` **15.64x**, `cron-schedule` **10.11x**, `stomp-parser` **9.42x** |
 | **JavaScript (V8)** | 198 | **159 / 198** | **2.18x** | `p-limit` **68.25x**, `css-specificity` **25.58x**, `ulid-codec` **25.15x** |
 | **Rust (`rustc -O`)** | 4 | **3 / 4** | **1.12x** | `rs-zigzag-varint` **1.80x**, `rs-percent-encode` **1.22x**, `rs-aho-find` **1.01x** |
-| **Go 1.24** | 5 | **2 / 5** | **1.09x** | `go-filepath-clean` **3.11x**, `go-net-ip4` **1.25x**, `gobreaker` **0.97x** |
+| **Go 1.24** | 5 | **1 / 5** | **1.06x** | `go-filepath-clean` **2.77x**, `gobreaker` **0.97x**, `go-net-ip4` **0.96x** |
 | **C (`clang -O3`)** | 4 | **0 / 4** | **0.70x** | `c-pico-status` **0.77x**, `c-jsmn-tokens` **0.76x**, `c-siphash24` **0.72x** |
 
 ### Paired LLM Coding Evals & Code-Mode MCP Benchmarks
