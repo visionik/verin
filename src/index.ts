@@ -100,6 +100,13 @@ import {
   type PlaygroundServerOptions,
 } from "./playground.ts";
 import {
+  diffManifests,
+  formatSemanticDiff,
+  type SemanticDiffIssue,
+  type SemanticDiffResult,
+  type StateEventDiff,
+} from "./diff.ts";
+import {
   initProject,
   INIT_TEMPLATES,
   type InitProjectOptions,
@@ -281,9 +288,12 @@ export type {
   InitTemplate,
   InitTemplateFile,
   InitTemplateName,
+  SemanticDiffIssue,
+  SemanticDiffResult,
+  StateEventDiff,
 };
 
-export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES };
+export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */

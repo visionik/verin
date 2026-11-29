@@ -111,3 +111,15 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Also shrank `runtime/verin_rt.wasm` (`224K -> 223K`) and sped up WASM `go-filepath-clean` (`-11.4%`) and `py-textwrap-dedent` (`-8.8%`).
 - **Verdict:** **PROMOTED.**
 
+---
+
+## Cycle 7: Live Durable Worker Studio UI + Semantic `verin diff` Migration Checker (UX/DX Bet)
+
+- **Hypothesis:** Durable workflows feel opaque when you have to curl raw JSON endpoints, and deploying a v2 statechart without checking live-snapshot compatibility risks stranding paused instances or silently escalating capabilities.
+- **Implementation:**
+  - `src/durable-runtime.ts`: Added a zero-dependency dark-mode **Verin Durable Worker Studio** web dashboard served at `GET /` on `verin worker` (live instance table, spawn form, clickable allowed-event chips, pure `view` inspector via `GET /instances/:id/views`, manual timer tick, and live SHA-256 hash-chained journal audit).
+  - `src/diff.ts` + `verin diff <old.verin> <new.verin> [--json]`: Semantic statechart & capability diff checking `STATE_REMOVED_WITHOUT_MIGRATION`, `STATE_FINAL_CHANGED`, `REQUIRED_INPUT_ADDED`, `CAPABILITY_ESCALATION`, `WRITE_ESCALATION`, `EVENT_REMOVED`, `VIEW_REMOVED`, and `INVARIANT_REMOVED` (exit 1 on breaking changes for CI gates).
+- **Measured Result:** 8/8 passing across `test/diff-and-worker-ui.test.ts` and `test/durable-runtime.test.ts`, zero external dependencies.
+- **Verdict:** **PROMOTED.**
+
+

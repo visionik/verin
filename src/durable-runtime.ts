@@ -1084,6 +1084,219 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
+function sendHtml(res: ServerResponse, status: number, html: string): void {
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": Buffer.byteLength(html),
+  });
+  res.end(html);
+}
+
+function renderWorkerStudioHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Verin Durable Worker Studio</title>
+<style>
+  :root { --bg:#0b0f17; --card:#131a26; --card2:#192334; --line:#263348; --ink:#e6edf7; --muted:#93a4bd; --accent:#7c6cff; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:1rem 1.5rem; border-bottom:1px solid var(--line); background:var(--card); }
+  h1 { margin:0; font-size:1.1rem; letter-spacing:0.01em; display:flex; align-items:center; gap:0.6rem; }
+  .pill { font-size:0.74rem; padding:0.18rem 0.55rem; border-radius:999px; background:var(--card2); border:1px solid var(--line); color:var(--muted); font-family:var(--mono); }
+  .pill.ok { color:#86efac; border-color:rgba(34,197,94,0.35); background:rgba(34,197,94,0.12); }
+  .pill.err { color:#fca5a5; border-color:rgba(239,68,68,0.4); background:rgba(239,68,68,0.14); }
+  .pill.active { color:#c4b5fd; border-color:rgba(124,108,255,0.4); background:rgba(124,108,255,0.15); }
+  main { display:grid; grid-template-columns:1.15fr 1fr; gap:1rem; padding:1.25rem 1.5rem; max-width:1400px; margin:0 auto; }
+  @media (max-width: 960px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:1rem 1.15rem; }
+  .card h2 { margin:0 0 0.75rem; font-size:0.95rem; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:0.65rem; margin-bottom:1rem; }
+  .stat { background:var(--card2); border:1px solid var(--line); border-radius:10px; padding:0.65rem 0.8rem; }
+  .stat .k { font-size:0.72rem; color:var(--muted); text-transform:uppercase; }
+  .stat .v { font-size:1.25rem; font-weight:700; margin-top:0.2rem; font-family:var(--mono); }
+  table { width:100%; border-collapse:collapse; font-size:0.85rem; }
+  th, td { text-align:left; padding:0.55rem 0.5rem; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-size:0.74rem; text-transform:uppercase; }
+  tr.row { cursor:pointer; }
+  tr.row:hover, tr.row.sel { background:var(--card2); }
+  input, select, button, textarea { font:inherit; background:var(--bg); color:var(--ink); border:1px solid var(--line); border-radius:8px; padding:0.45rem 0.65rem; font-size:0.84rem; }
+  button { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+  button.sec { background:var(--card2); border-color:var(--line); color:var(--ink); }
+  button.danger { background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.4); color:#fca5a5; }
+  .row-flex { display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center; margin-bottom:0.75rem; }
+  pre { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:0.65rem; overflow:auto; font-family:var(--mono); font-size:0.78rem; max-height:220px; margin:0.4rem 0 0.8rem; }
+  .timeline { list-style:none; padding:0; margin:0.4rem 0 0; font-family:var(--mono); font-size:0.78rem; }
+  .timeline li { padding:0.4rem 0.55rem; border-left:2px solid var(--accent); margin:0 0 0.35rem 0.25rem; background:var(--card2); border-radius:0 6px 6px 0; }
+  .muted { color:var(--muted); font-size:0.82rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Verin Durable Worker Studio <span id="dbBadge" class="pill">sqlite</span></h1>
+  <div class="row-flex" style="margin:0">
+    <button class="sec" onclick="doTick()">Tick Timers</button>
+    <button class="sec" onclick="refreshAll()">Refresh</button>
+  </div>
+</header>
+<main>
+  <section>
+    <div class="stats">
+      <div class="stat"><div class="k">Workflows</div><div class="v" id="stWf">-</div></div>
+      <div class="stat"><div class="k">Instances</div><div class="v" id="stInst">-</div></div>
+      <div class="stat"><div class="k">Active</div><div class="v" id="stAct">-</div></div>
+      <div class="stat"><div class="k">Status</div><div class="v" style="color:var(--ok)">LIVE</div></div>
+    </div>
+    <div class="card" style="margin-bottom:1rem">
+      <h2>Spawn Durable Instance</h2>
+      <div class="row-flex">
+        <select id="wfSel"></select>
+        <input id="spawnId" placeholder="Optional ID (e.g. ord-1)" style="flex:1" />
+        <input id="spawnInputs" placeholder='Inputs JSON (e.g. {})' style="flex:1" />
+        <button onclick="doSpawn()">Spawn</button>
+      </div>
+      <div id="spawnMsg" class="muted"></div>
+    </div>
+    <div class="card">
+      <h2>Durable Instances</h2>
+      <table>
+        <thead><tr><th>ID</th><th>Workflow</th><th>State</th><th>Timer</th></tr></thead>
+        <tbody id="instBody"><tr><td colspan="4" class="muted">Loading...</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="card" id="inspector">
+    <h2>Instance Inspector &amp; SHA-256 Audit</h2>
+    <div id="inspEmpty" class="muted">Select an instance on the left to send events, evaluate views, or audit its SHA-256 hash-chained journal.</div>
+    <div id="inspBody" style="display:none">
+      <div class="row-flex">
+        <strong id="inspId" style="font-family:var(--mono)"></strong>
+        <span id="inspState" class="pill active"></span>
+        <span id="inspAudit" class="pill ok"></span>
+        <button class="danger" style="margin-left:auto" onclick="doCancel()">Cancel</button>
+      </div>
+      <div class="muted" style="margin-bottom:0.35rem">Send Event (click allowed event or type custom):</div>
+      <div id="evChips" class="row-flex"></div>
+      <div class="row-flex">
+        <input id="evName" placeholder="event name" style="width:130px" />
+        <input id="evArgs" placeholder='args JSON e.g. [42]' style="flex:1" />
+        <input id="evKey" placeholder="idempotency-key" style="width:140px" />
+        <button onclick="doSend()">Send</button>
+      </div>
+      <div id="evMsg" class="muted" style="margin-bottom:0.5rem"></div>
+      <div class="muted">Pure Views</div>
+      <pre id="inspViews">{}</pre>
+      <div class="muted">Snapshot Output &amp; Durable Vars</div>
+      <pre id="inspVars">{}</pre>
+      <div class="muted">SHA-256 Hash-Chained Journal</div>
+      <ul id="inspJournal" class="timeline"></ul>
+    </div>
+  </section>
+</main>
+<script>
+let selectedId = null;
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const body = await r.json();
+  return { status: r.status, body };
+}
+async function refreshAll() {
+  const [h, w, inst] = await Promise.all([api('/health'), api('/workflows'), api('/instances')]);
+  document.getElementById('dbBadge').textContent = h.body.dbPath || 'sqlite';
+  document.getElementById('stWf').textContent = h.body.workflows ?? 0;
+  document.getElementById('stInst').textContent = h.body.instances ?? 0;
+  document.getElementById('stAct').textContent = h.body.activeInstances ?? 0;
+  const sel = document.getElementById('wfSel');
+  const prev = sel.value;
+  sel.innerHTML = (w.body.workflows || []).map(x => '<option value="' + x.name + '">' + x.name + '@' + x.version + '</option>').join('');
+  if (prev) sel.value = prev;
+  const rows = inst.body.instances || [];
+  const tbody = document.getElementById('instBody');
+  tbody.innerHTML = rows.length ? rows.map(i => {
+    const t = i.nextTimerMs ? new Date(i.nextTimerMs).toLocaleTimeString() : '-';
+    const cls = i.id === selectedId ? 'row sel' : 'row';
+    const badge = i.done ? 'pill ok' : 'pill active';
+    return '<tr class="' + cls + '" onclick="selectInst(' + JSON.stringify(i.id) + ')">' +
+      '<td style="font-family:var(--mono)">' + i.id + '</td>' +
+      '<td>' + i.workflow + '@' + i.version + '</td>' +
+      '<td><span class="' + badge + '">' + i.state + '</span></td>' +
+      '<td style="font-family:var(--mono);font-size:0.78rem">' + t + '</td></tr>';
+  }).join('') : '<tr><td colspan="4" class="muted">No instances yet. Spawn one above.</td></tr>';
+  if (selectedId) await loadInspector(selectedId);
+}
+async function selectInst(id) { selectedId = id; await refreshAll(); }
+async function loadInspector(id) {
+  const [rec, rep, vws] = await Promise.all([
+    api('/instances/' + encodeURIComponent(id)),
+    api('/instances/' + encodeURIComponent(id) + '/replay'),
+    api('/instances/' + encodeURIComponent(id) + '/views'),
+  ]);
+  if (rec.status !== 200) return;
+  document.getElementById('inspEmpty').style.display = 'none';
+  document.getElementById('inspBody').style.display = 'block';
+  document.getElementById('inspId').textContent = rec.body.id + ' (' + rec.body.workflow + '@' + rec.body.version + ')';
+  const st = document.getElementById('inspState');
+  st.textContent = rec.body.state + (rec.body.done ? ' (final)' : '');
+  st.className = rec.body.done ? 'pill ok' : 'pill active';
+  const au = document.getElementById('inspAudit');
+  au.textContent = rep.body.ok ? 'SHA-256 VERIFIED (' + rep.body.journalLength + ')' : 'TAMPERED';
+  au.className = rep.body.ok ? 'pill ok' : 'pill err';
+  const allowed = (rec.body.snapshot && rec.body.snapshot.waiting && rec.body.snapshot.waiting.events) || [];
+  document.getElementById('evChips').innerHTML = allowed.map(ev =>
+    '<button class="sec" onclick="document.getElementById(\\'evName\\').value=' + JSON.stringify(ev) + '">' + ev + '</button>'
+  ).join('');
+  document.getElementById('inspViews').textContent = JSON.stringify(vws.body.views || {}, null, 2);
+  document.getElementById('inspVars').textContent = JSON.stringify({
+    output: rec.body.snapshot.output,
+    rootVars: rec.body.snapshot.rootVars,
+    timers: rec.body.timers,
+  }, null, 2);
+  document.getElementById('inspJournal').innerHTML = (rep.body.journal || []).map(j =>
+    '<li>#' + j.seq + ' <strong>' + j.kind + '</strong> ' + (j.fromState || '') + (j.toState ? ' &rarr; ' + j.toState : '') +
+    (j.event ? ' [' + j.event + ']' : '') + ' <span class="muted">(' + String(j.hash || '').slice(0, 12) + ')</span></li>'
+  ).join('');
+}
+async function doSpawn() {
+  const workflow = document.getElementById('wfSel').value;
+  const id = document.getElementById('spawnId').value.trim() || undefined;
+  let inputs = {};
+  const raw = document.getElementById('spawnInputs').value.trim();
+  if (raw) inputs = JSON.parse(raw);
+  const r = await api('/instances', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workflow, id, inputs }) });
+  document.getElementById('spawnMsg').textContent = r.status < 300 ? 'Spawned ' + r.body.record.id : ('Error: ' + r.body.error);
+  if (r.status < 300) selectedId = r.body.record.id;
+  await refreshAll();
+}
+async function doSend() {
+  if (!selectedId) return;
+  const event = document.getElementById('evName').value.trim();
+  const rawArgs = document.getElementById('evArgs').value.trim();
+  const args = rawArgs ? JSON.parse(rawArgs) : [];
+  const idempotencyKey = document.getElementById('evKey').value.trim() || undefined;
+  const r = await api('/instances/' + encodeURIComponent(selectedId) + '/events', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event, args, idempotencyKey })
+  });
+  document.getElementById('evMsg').textContent = r.body.ok ? ('Delivered ' + event + (r.body.deduplicated ? ' (deduplicated)' : '')) : ('Refused: ' + (r.body.stepResult?.refused?.reason || r.body.error));
+  await refreshAll();
+}
+async function doCancel() {
+  if (!selectedId) return;
+  await api('/instances/' + encodeURIComponent(selectedId) + '/cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ reason: 'studio_cancel' }) });
+  await refreshAll();
+}
+async function doTick() {
+  await api('/tick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  await refreshAll();
+}
+refreshAll();
+setInterval(refreshAll, 3000);
+</script>
+</body>
+</html>`;
+}
+
 function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -1130,6 +1343,11 @@ export function startWorkerHttpServer(
       const urlObj = new URL(req.url ?? "/", `http://${host}:${port}`);
       const method = (req.method ?? "GET").toUpperCase();
       const pathname = urlObj.pathname.replace(/\/+$/, "") || "/";
+
+      if (method === "GET" && pathname === "/") {
+        sendHtml(res, 200, renderWorkerStudioHtml());
+        return;
+      }
 
       if (method === "GET" && pathname === "/health") {
         const workflows = runtime.listWorkflows();
@@ -1248,6 +1466,12 @@ export function startWorkerHttpServer(
         if (method === "GET" && tail === "replay") {
           const audit = runtime.replay(instId);
           sendJson(res, audit.ok ? 200 : 422, audit);
+          return;
+        }
+
+        if (method === "GET" && tail === "views") {
+          const views = runtime.views(instId);
+          sendJson(res, 200, { instanceId: instId, views });
           return;
         }
 

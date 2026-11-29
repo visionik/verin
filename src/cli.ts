@@ -35,6 +35,8 @@ import {
   startWorkerHttpServer,
   initProject,
   INIT_TEMPLATES,
+  diffManifests,
+  formatSemanticDiff,
   type EmitWasmOptions,
   type InitTemplateName,
   type ExecutionMode,
@@ -74,6 +76,7 @@ function usage(): never {
       "  verin ps [--db ./verin.db] [--workflow <name>] [--state <state>] [--active|--done] [--json]",
       "  verin replay <instance-id> [--db ./verin.db] [--json]",
       "  verin init [mcp-sandbox|durable-workflow|binary-protocol] [--dir dir] [--force]",
+      "  verin diff <old.verin> <new.verin> [--json]",
       "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
@@ -178,6 +181,26 @@ if (cmd === "lsp") {
   if (res.skipped.length > 0) console.log(`  Skipped (existing): ${res.skipped.join(", ")}`);
   console.log("Next steps:");
   for (const step of res.nextSteps) console.log(`  ${step}`);
+} else if (cmd === "diff") {
+  let asJson = false;
+  const files: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--json") asJson = true;
+    else if (!args[i].startsWith("--")) files.push(args[i]);
+  }
+  if (files.length < 2) usage();
+  const [oldPath, newPath] = files;
+  const oldSrc = readFileSync(oldPath, "utf8");
+  const newSrc = readFileSync(newPath, "utf8");
+  const oldChecked = compile(oldSrc, { baseDir: dirname(resolve(oldPath)) }).checked;
+  const newChecked = compile(newSrc, { baseDir: dirname(resolve(newPath)) }).checked;
+  const diff = diffManifests(oldChecked.manifest, newChecked.manifest);
+  if (asJson) {
+    console.log(JSON.stringify(diff, null, 2));
+  } else {
+    process.stdout.write(formatSemanticDiff(diff));
+  }
+  if (!diff.compatible) process.exit(1);
 } else if (cmd === "playground") {
   let port = 4173;
   let host = "127.0.0.1";
