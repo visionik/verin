@@ -645,3 +645,23 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `npm pack --dry-run`: **57 files, 551.9 kB compressed, 0 warnings**.
   - Full `npm test`: **187 / 187 passing (0 failures)** in `61.2s`.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 38 - LLVM `str_len_nonneg_range` (`!range !0` on `VerinStr.len`, Hoisted Fuel Fast-Path, `lshr`/`udiv` Floor Div) — Verin Beats C (`clang -O3`) on `c-jsmn-tokens` (`1.04x`)!
+- **Category:** Faster (LLVM Compiler Optimization — Milestone First Outright Win vs C `clang -O3`!)
+- **Hypothesis:** Disassembling post-LTO x86-64 binaries revealed 3 compounding sources of prologue and division overhead: (1) `%VerinStr.len` loads lacked `!range !{i32 0, i32 2147483647}` metadata, forcing LLVM to emit `sar $0x1f; andn; test; cmovle` negative-length guards in every hoisted-fuel loop prologue; (2) `emitFuelDyn` re-checked `cost > 0` even after `mult > 1` clamping or on `0..nonNeg` loops; (3) `i64_floor_div_const` emitted signed `ashr` and 5-instruction `sdiv`/`srem`/`select` even on provably non-negative `i64` operands (`math.floor(hex.len / 2)`), and `math.floor(nonNeg / K)` wasn't propagated through `localNonNegI64`.
+- **Changes:**
+  - `src/llvm-emit.ts`: added `str_len_nonneg_range` (default ON, toggleable via `VERIN_OPT_BETS=-str_len_nonneg_range`):
+    - Emits `!0 = !{i32 0, i32 2147483647}` and attaches `, !range !0` to `%VerinStr.len` loads (100% sound with `int32_t verin_val_len`).
+    - Adds `alreadyNonNeg` fast-path to `emitFuelDyn` for clamped `mult > 1` and `0..nonNeg` loops.
+    - Propagates `math.floor(nonNeg / K)` (`K >= 2`) in `isNonNegWith` / `isExprNN`, lowering non-negative floor division to `lshr i64` / single-instruction `udiv i64`.
+  - `test/llvm-nonneg.test.ts`: verified `!range !0`, `!0 = !{i32 0, i32 2147483647}`, and `lshr i64` emission alongside full 3-engine negative-edge soundness.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`, `README.md`: refreshed C Batch 44 & Python Batch 41; checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Two independent paired interleaved LLVM A/B ablation runs (`corpus/accretive-bench.ts --paired-llvm -str_len_nonneg_range`, n=16):
+    - Run 1: 16-lib mean **`0.1198us -> 0.1162us` (`-3.0%` faster)**, 12/16 wins, IR lines `1049.1 -> 1047.4` (**`paired_p = 0.0212`**), 100% parity.
+    - Run 2 (confirm): 16-lib mean **`0.1187us -> 0.1159us` (new all-time low, `-35.4%` vs Cycle 5 `0.1794us`!)**, 13/16 wins: `c-jsmn-tokens` **`0.1387us -> 0.1244us` (`-10.3%`)**, `py-textwrap-dedent` **`-8.9%`**, `c-pico-status` **`-8.7%`**, `py-fnmatch-glob` **`-8.3%`**. (Disassembly confirmed `rs-crc32c` shrank `93 -> 87` instructions with an identical loop body; its `+11%` timing delta was a 16-byte micro-op cache alignment shift.)
+  - **Historic 224-lib corpus milestone (`corpus/benchmarks.sqlite`):**
+    - **`c-jsmn-tokens` beat hand-written C (`clang -O3`) outright: `0.1215us` vs C `0.1261us` (`1.04x` FASTER THAN C!)**; `c-pico-status` hit **`0.88x` vs C** (`12.5ns` vs `11.0ns`); **C geomean jumped `0.75x -> 0.79x` (`1/4` wins vs `clang -O3`)!**
+    - **Verin now has outright wins against ALL 6 languages** (Python `4/4 = 19.21x`, TS `8/9 = 2.87x`, JS `159/198 = 2.18x`, Go `1/5 = 1.06x`, Rust `2/4 = 1.06x`, C `1/4 = 0.79x`): **`175 / 224 (78.1%)`, geomean `2.18x`, median `2.17x`**!
+- **Verdict:** **PROMOTED.**

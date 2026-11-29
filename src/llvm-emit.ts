@@ -493,8 +493,9 @@ class LlvmFnBuilder {
     const dpv = this.fresh(`${pfx}_dpv`);
     this.emit(`${raw} = and i64 ${valReg}, 281474976710655`);
     this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+    const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
     this.emit(`${lp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 1`);
-    this.emit(`${lv} = load i32, ptr ${lp}, align 4`);
+    this.emit(`${lv} = load i32, ptr ${lp}, align 4${lenMd}`);
     this.emit(`${pp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 4`);
     this.emit(`${dpv} = load ptr, ptr ${pp}, align 8`);
     this.emitTerm(`br label %${doneLbl}`);
@@ -512,7 +513,7 @@ class LlvmFnBuilder {
       this.emit(`${sraw} = and i64 ${sv}, 281474976710655`);
       this.emit(`${ssp} = inttoptr i64 ${sraw} to ptr`);
       this.emit(`${slp} = getelementptr inbounds %VerinStr, ptr ${ssp}, i32 0, i32 1`);
-      this.emit(`${slv} = load i32, ptr ${slp}, align 4`);
+      this.emit(`${slv} = load i32, ptr ${slp}, align 4${lenMd}`);
       this.emit(`${spp} = getelementptr inbounds %VerinStr, ptr ${ssp}, i32 0, i32 4`);
       this.emit(`${sdpv} = load ptr, ptr ${spp}, align 8`);
       this.emitTerm(`br label %${doneLbl}`);
@@ -1093,6 +1094,19 @@ class LlvmFnBuilder {
           const p = e.callee.prop;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
+          if (
+            isOptBetEnabled("str_len_nonneg_range", true) &&
+            e.callee.object.kind === "ident" &&
+            e.callee.object.name === "math" &&
+            p === "floor" &&
+            e.args.length === 1 &&
+            e.args[0].kind === "binary" &&
+            e.args[0].op === "/" &&
+            e.args[0].right.kind === "int" &&
+            e.args[0].right.value >= 2
+          ) {
+            return isNonNegWith(e.args[0].left, known);
+          }
         }
         if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "int" && e.args.length === 1) {
           return isNonNegWith(e.args[0], known);
@@ -2017,10 +2031,15 @@ class LlvmFnBuilder {
   }
 
   /** Opt #3: Hoisted loop fuel charge for statically bounded loops in fast mode (enables LLVM vectorization & unrolling!). */
-  emitFuelDyn(countI32: string): void {
+  emitFuelDyn(countI32: string, alreadyNonNeg = false): void {
     if (this.ir.fuelMetering === "off") return;
-    const pos = this.fresh("fc_pos");
-    const cost = this.fresh("fc_cost");
+    let cost = countI32;
+    if (!alreadyNonNeg || !isOptBetEnabled("str_len_nonneg_range", true)) {
+      const pos = this.fresh("fc_pos");
+      cost = this.fresh("fc_cost");
+      this.emit(`${pos} = icmp sgt i32 ${countI32}, 0`);
+      this.emit(`${cost} = select i1 ${pos}, i32 ${countI32}, i32 0`);
+    }
     const fptr = this.fresh("fuel_p");
     const cur = this.fresh("fuel_cur");
     const nxt = this.fresh("fuel_nxt");
@@ -2029,8 +2048,6 @@ class LlvmFnBuilder {
     const trapLbl = this.freshLabel("fuel_trap");
     const okLbl = this.freshLabel("fuel_ok");
 
-    this.emit(`${pos} = icmp sgt i32 ${countI32}, 0`);
-    this.emit(`${cost} = select i1 ${pos}, i32 ${countI32}, i32 0`);
     this.emit(`${fptr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 1`);
     this.emit(`${cur} = load i32, ptr ${fptr}, align 4`);
     this.emit(`${nxt} = sub i32 ${cur}, ${cost}`);
@@ -2433,9 +2450,15 @@ class LlvmFnBuilder {
       const fd = this.matchI64FloorDivConst(e);
       if (fd) {
         const a = this.emitI64Expr(fd.lhs);
+        const nonNegLhs = isOptBetEnabled("str_len_nonneg_range", true) && this.isNonNegI64Expr(fd.lhs);
         if (fd.shift > 0) {
           const r = this.fresh("ifd");
-          this.emit(`${r} = ashr i64 ${a}, ${fd.shift}`);
+          this.emit(`${r} = ${nonNegLhs ? "lshr" : "ashr"} i64 ${a}, ${fd.shift}`);
+          return r;
+        }
+        if (nonNegLhs) {
+          const r = this.fresh("ifd");
+          this.emit(`${r} = udiv i64 ${a}, ${fd.k}`);
           return r;
         }
         const q = this.fresh("ifdq");
@@ -8265,9 +8288,14 @@ class LlvmFnBuilder {
                 this.emit(`${tooBig} = icmp ugt i64 ${scaled64}, 2147483647`);
                 this.emit(`${clamped64} = select i1 ${tooBig}, i64 2147483647, i64 ${scaled64}`);
                 this.emit(`${scaled32} = trunc i64 ${clamped64} to i32`);
-                this.emitFuelDyn(scaled32);
+                this.emitFuelDyn(scaled32, true);
               } else {
-                this.emitFuelDyn(countReg);
+                const knownNonNeg =
+                  stmt.iterable.start.kind === "int" &&
+                  stmt.iterable.start.value === 0 &&
+                  !stmt.iterable.inclusive &&
+                  this.isNonNegI64Expr(stmt.iterable.end);
+                this.emitFuelDyn(countReg, knownNonNeg);
               }
             }
           }
@@ -8602,6 +8630,21 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       if (e.kind === "prop" && e.prop === "len") return true;
       if (e.kind === "call" && e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(e.callee.prop) && e.args.length === 2) return true;
+      if (
+        isOptBetEnabled("str_len_nonneg_range", true) &&
+        e.kind === "call" &&
+        e.callee.kind === "prop" &&
+        e.callee.object.kind === "ident" &&
+        e.callee.object.name === "math" &&
+        e.callee.prop === "floor" &&
+        e.args.length === 1 &&
+        e.args[0].kind === "binary" &&
+        e.args[0].op === "/" &&
+        e.args[0].right.kind === "int" &&
+        e.args[0].right.value >= 2
+      ) {
+        return isExprNN(e.args[0].left, known);
+      }
       if (e.kind === "binary" && (e.op === "+" || e.op === "*")) return isExprNN(e.left, known) && isExprNN(e.right, known);
       if (e.kind === "ternary") return isExprNN(e.thenExpr, known) && isExprNN(e.elseExpr, known);
       return false;
@@ -9808,6 +9851,7 @@ entry:
     ``,
     lifecycleIr,
     inputSetters ? `\n${inputSetters}` : "",
+    isOptBetEnabled("str_len_nonneg_range", true) ? `\n!0 = !{i32 0, i32 2147483647}` : "",
     ``,
   ];
 

@@ -10,6 +10,14 @@ test("nonneg_i64_unsigned_cmp emits unsigned compares for provably non-negative 
   // Interprocedural non-neg proof turns `i + pat.len > s.len` in match_at into unsigned `icmp ugt i64`
   assert.match(ahoIr, /icmp ugt i64/);
   assert.match(ahoIr, /add nuw nsw i64/);
+  // Cycle 38: !range !0 metadata on VerinStr.len loads
+  assert.match(ahoIr, /!range !0/);
+  assert.match(ahoIr, /!0 = !\{i32 0, i32 2147483647\}/);
+
+  // Cycle 38: non-negative math.floor(len / K) lowers to lshr / udiv
+  const utfSrc = readFileSync("corpus/ports/c-utf8-dfa.verin", "utf8");
+  const utfIr = emitLlvm(check(parse(utfSrc)), { mode: "fast" });
+  assert.match(utfIr, /lshr i64/);
 
   // Soundness check: negative-capable values (`-=`, negative literals, signed params, charCode -1) MUST stay signed!
   const edgeSrc = `
