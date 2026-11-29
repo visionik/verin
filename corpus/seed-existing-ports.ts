@@ -639,7 +639,7 @@ int main(void) {
   ];
 
   for (const e of entries) {
-    const stSrc = readFileSync(join(PORTS, `${e.slug}.st`), "utf8");
+    const stSrc = readFileSync(join(PORTS, `${e.slug}.verin`), "utf8");
     const stMetrics = measureCode(stSrc);
     const res = e.run();
     upsertLibrary(db, {
@@ -658,7 +658,7 @@ int main(void) {
       native_bytes: res.nativeBytes,
       bugs_fixed: e.bugs,
       notes: e.notes,
-      st_path: `ports/${e.slug}.st`,
+      st_path: `ports/${e.slug}.verin`,
       og_path: `upstream:${e.repo}`,
     });
     recordBenchmark(db, {

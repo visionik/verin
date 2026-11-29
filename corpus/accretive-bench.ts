@@ -112,6 +112,41 @@ export async function createCompilerBetConfig() {
         "Folding unconditional constant-trip inner range loops (`0..8`, `0..4`, `0..2`) into the enclosing loop's single upfront fuel deduction removes hot `m->fuel` memory writes and enables full LLVM unrolling.",
       metric: "llvmUs, irLines",
     },
+    inline_str_starts_ends_const: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Inlining constant ASCII `.starts(...)` and `.ends(...)` checks (len 1..16) on entry-hoisted strings removes runtime calls on parsers (`c-pico-status` -25.7%).",
+      metric: "llvmUs",
+    },
+    inline_const_str_eq: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Inlining short constant ASCII string equality (`==` / `!=`, len 0..8) eliminates `verin_val_eq_i32` calls (`go-filepath-clean` -24.4%).",
+      metric: "llvmUs",
+    },
+    list_pop_and_split_len: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Lowering `xs = xs.slice(0, xs.len - 1)` to O(1) CoW `verin_list_pop_local`, `s.split(byte)` to `verin_str_split_byte`, and `s.split(byte).len` to zero-alloc `verin_str_split_byte_len` eliminates list copies (`go-filepath-clean` -18.4%; combined -30.4%, beating Go 1.24).",
+      metric: "llvmUs",
+    },
+    str_append_slice_and_noop: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Lowering `out = out + s.slice(a, b)` directly to `verin_str_append_slice` and skipping `out = out + \"\"` removes intermediate VerinStr allocations (`py-textwrap-dedent` -15.7%, `py-humanize-ordinal` -9.6%).",
+      metric: "llvmUs",
+    },
+    const_list_rodata: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Hoisting immutable constant literal int/str lists (`[1000, 900, ...]`, `[\"M\", \"CM\", ...]`) inside functions to module-level `.rodata` arrays eliminates per-call list heap allocation and push loops (`roman-numerals` 6.25x faster).",
+      metric: "llvmUs",
+    },
     wasm_math_bitwise_i32: {
       status: "accretive",
       default: true,

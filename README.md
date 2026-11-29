@@ -2,11 +2,11 @@
 
 **Software AI agents can write, and humans can actually trust.**
 
-[Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [208-Port Corpus](https://verin-lang.org/corpus) · [Live Server Stats](https://verin-lang.org/stats)
+[Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [224-Port Corpus](https://verin-lang.org/corpus) · [LLM Evals](https://verin-lang.org/evals) · [Live Server Stats](https://verin-lang.org/stats)
 
 **Verin** (`.verin`) is a small, zero-dependency programming language combining **capability sandboxing**, **JSON-snapshot durability**, **statechart model checking**, and **dual compilation** from one source file to:
-1. **Sandboxed WebAssembly (`.wasm`):** ~7.7 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
-2. **Full-LTO LLVM Native binaries (`--target native`):** ~47.4 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
+1. **Sandboxed WebAssembly (`.wasm`):** ~8.1 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
+2. **Full-LTO LLVM Native binaries (`--target native`):** ~59.3 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
 3. **Formal verification models:** built-in BFS model checking (`verin verify`) on the compiled `.wasm` binary plus 1:1 exports to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2**.
 
 ---
@@ -84,18 +84,32 @@ final state timedOut
 
 ---
 
-## Empirical Evidence: 208-Library Corpus
+## Empirical Evidence: 224-Library Polyglot Corpus & Paired LLM Evals
 
-To measure Verin beyond micro-benchmarks, we ported **208 permissively licensed open-source libraries** (196 JavaScript, 11 TypeScript, 1 Go; MIT / ISC / BSD / Apache-2.0) and recorded 3-way benchmarks in [`corpus/benchmarks.sqlite`](./corpus/benchmarks.sqlite), inspectable side-by-side at **[verin-lang.org/corpus](https://verin-lang.org/corpus)**:
+To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed open-source libraries** across 6 languages (198 JavaScript, 9 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C; MIT / ISC / BSD / Apache-2.0 / PSF-2.0) and recorded 3-way benchmarks in [`corpus/benchmarks.sqlite`](./corpus/benchmarks.sqlite), inspectable side-by-side at **[verin-lang.org/corpus](https://verin-lang.org/corpus)**:
 
-| Metric | Measured Result (`corpus/benchmarks.sqlite`) |
+| Metric | Measured Result (`corpus/benchmarks.sqlite`, n=224) |
 | :--- | :--- |
-| **Source lines (SLOC)** | `38,032 -> 17,206` (**-54.8%**) |
-| **Cyclomatic complexity** | `8,473 -> 6,240` (**-26.4%**) |
-| **Sandboxed `.wasm` size** | **7.7 KB** avg (3.2 KB to 17.2 KB) |
-| **LLVM Native binary size** | **47.4 KB** avg (29.5 KB to 203.8 KB) |
-| **Verin WASM (`i64`) vs OG** | Faster on **12 / 208** (median **0.19x**, max **2.96x**; pays JS-to-WASM marshaling + fuel metering in Node) |
-| **Verin LLVM Native vs OG** | Faster on **147 / 208** (median **1.53x**, geomean **1.58x**, range **0.05x to 49.71x**) |
+| **Source lines (SLOC)** | `38,553 -> 17,886` (**-53.6%**) |
+| **Cyclomatic complexity** | `8,695 -> 6,517` (**-25.0%**) |
+| **Sandboxed `.wasm` size** | **8.1 KB** avg (3.2 KB to 17.4 KB) |
+| **LLVM Native binary size** | **59.3 KB** avg (30.8 KB to 202.7 KB) |
+| **Verin LLVM Native vs OG** | Faster on **157 / 224 (70.1%)** (median **1.80x**, geomean **1.82x**, range **0.05x to 64.28x**) |
+| **Verin WASM (`i64`) vs OG** | Faster on **12 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
+
+| Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
+| :--- | :---: | :---: | :---: | :--- |
+| **Python 3.14** | 4 | **4 / 4** | **12.09x** | `py-fnmatch-glob` **27.63x**, `py-shlex-split` **18.09x** |
+| **TypeScript (V8)** | 9 | **8 / 9** | **2.49x** | `jwt-lite` **14.73x** |
+| **JavaScript (V8)** | 198 | **144 / 198** | **1.83x** | `p-limit` **64.28x**, `css-specificity` **21.78x**, `ulid-codec` **21.22x** |
+| **Go 1.24** | 5 | **1 / 5** | **0.83x** | `go-filepath-clean` **2.81x**, `gobreaker` **0.97x** |
+| **Rust (`rustc -O`)** | 4 | **0 / 4** | **0.76x** | `rs-crc32c-castagnoli` **0.99x**, `rs-aho-find` **0.83x** |
+| **C (`clang -O3`)** | 4 | **0 / 4** | **0.55x** | `c-siphash24` **0.64x**, `c-pico-status` **0.59x** |
+
+### Paired LLM Coding Evals (Verin + 1,207-Token `verin skill` vs. TypeScript)
+Full multi-model paired benchmarks (governed by `@deft/accretive`) are published at **[verin-lang.org/evals](https://verin-lang.org/evals)** and [`evals/LEDGER.md`](./evals/LEDGER.md):
+- **Core 16-Task Suite (Sonnet + Codex + Haiku, n=48 paired tasks):** **95.8% cold-start `pass@1`** (matching TypeScript; **100% on Sonnet & Codex**), **100.0% `pass@2` (48/48)**, **-17.3% output tokens** (-22.5% Frontier), and **-46.1% SLOC** (Holm p=0.0001).
+- **Tier-2 Hard 16-Task Suite (Concurrency, Transactions, Binary Codecs & Formal Traps, Frontier Sonnet + Codex, n=32):** **96.9% `pass@2`** (**100% / 16/16 certified `ACCRETIVE` on Claude Sonnet**, 15/16 on Codex), **-38.1% output tokens** (Holm p=0.0151), and **-62.4% SLOC** (Holm p=0.0000), with `verifyWasm` counterexample traces catching and repairing a subtle livelock cycle on both models on Attempt 2.
 
 The two targets serve different roles: use **`.wasm`** when you want tiny, portable, zero-C-toolchain sandboxing (browsers, edge hosts, AI agent runners), and **LLVM Native** when you want standalone executables, FFI libraries, or high-throughput server workloads.
 
@@ -119,21 +133,21 @@ Think of Verin as a **verifiable, durable, sandboxed layer** that embeds cleanly
 # Install globally from npm (provides the `verin` CLI) — or run via `npx verin-lang ...`
 npm i -g verin-lang
 
-# Print the <1,500-token AI Agent Primer
+# Print the ~1,207-token AI Agent Primer
 verin skill
 
-# Start the Verin MCP Code-Mode Sandbox (Streamable HTTP or stdio for Claude Code / Cursor / Codex)
-verin mcp --http --port 3100 --root . --caps fs:ro,pty --fuel 100000
+# Start the Verin MCP Code-Mode Sandbox (Streamable HTTP with built-in DDoS/amplification guard, or stdio)
+verin mcp --http --port 3100 --root . --caps fs:ro,pty --fuel 100000 --rate 60 --burst 20 --max-concurrent 16
 verin mcp --stdio --root . --caps fs:ro,pty
 ```
 
-Or clone the repository to run the full 141-test suite and 208-library corpus:
+Or clone the repository to run the full 150-test suite and 224-library corpus:
 
 ```bash
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 141-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, website)
+# Run the full 150-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, evals, website)
 npm test
 
 # Exhaustive BFS model checking & Lean 4 / TLA+ / Z3 export

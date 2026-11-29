@@ -355,3 +355,74 @@ final state done(r)
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("5. LLVM Round 4 optimizations (rodata const lists, inline starts/ends/eq, CoW list pop, split.len, slice append) match WASM bit-for-bit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ss-r4-test-"));
+  try {
+    const src = `
+fn r4_check(path: str, hdr: str): record {
+  vals = [100, 50, 10, 5, 1]
+  syms = ["C", "L", "X", "V", "I"]
+  n = 166
+  rom = ""
+  for i in 0..vals.len {
+    v = int(vals[i])
+    sym = str(syms[i])
+    for _k in 0..4 {
+      if n < v { break }
+      rom = rom + sym + ""
+      n -= v
+    }
+  }
+  parts = path.split("/")
+  st: list = []
+  for i in 0..parts.len {
+    seg = parts[i]
+    if seg == "" || seg == "." { continue }
+    if seg == ".." {
+      if st.len > 0 { st = st.slice(0, st.len - 1) }
+    } else {
+      st = [...st, seg]
+    }
+  }
+  joined = ""
+  for i in 0..st.len {
+    if i > 0 { joined = joined + "/" }
+    joined = joined + st[i].slice(0, st[i].len)
+  }
+  return {
+    rom: rom,
+    cleaned: "/" + joined,
+    splitCount: path.split("/").len,
+    isHttp: hdr.starts("HTTP/1."),
+    isCrlf: hdr.ends("\r\n"),
+    notRoot: joined != "",
+  }
+}
+view run(): record = r4_check("/a/b/../c/./d", "HTTP/1.1 200 OK\r\n")
+state ready { on go(p: str, h: str) -> done(r4_check(p, h)) }
+final state done(r)
+`;
+    const c = compile(src, { baseDir: CORPUS_PORTS });
+    const wLive = createLiveMachine(c.wasm, {}, { fuelLimit: 1_000_000 });
+    const wOut = wLive.view("run");
+    const expected = {
+      rom: "CLXVI",
+      cleaned: "/a/c/d",
+      splitCount: 7,
+      isHttp: true,
+      isCrlf: true,
+      notRoot: true,
+    };
+    assert.deepEqual(wOut, expected);
+
+    const exe = join(dir, "r4_native");
+    buildNativeBinary(c.checked, { mode: "fast", kind: "exe", outPath: exe });
+    const nOut = JSON.parse(
+      execFileSync(exe, ["--view", "run"], { encoding: "utf8" }).trim(),
+    );
+    assert.deepEqual(nOut, expected);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

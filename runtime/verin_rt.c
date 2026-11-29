@@ -524,6 +524,56 @@ VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch) {
   return verin_str_append_byte_slow(h, a, ch);
 }
 
+static void clamp_slice(int32_t len, int32_t* start, int32_t* end);
+
+VerinVal verin_str_append_slice(VerinRtHeader* h, VerinVal a, VerinVal src_v, int32_t start, int32_t end) {
+  if (__builtin_expect(!verin_is_str(src_v), 0)) {
+    return verin_str_append_local(h, a, verin_str_slice3(h, src_v, start, end));
+  }
+  VerinStr* sb = verin_as_str(src_v);
+  clamp_slice((int32_t)sb->len, &start, &end);
+  uint32_t slen = (uint32_t)(end - start);
+  if (slen == 0) return a;
+  VerinStr* sa = verin_val_to_sstr(h, a);
+  if (__builtin_expect(sa == sb, 0)) {
+    return verin_str_append_local(h, a, verin_str_slice3(h, src_v, start, end));
+  }
+  if (__builtin_expect((sa->flags & VERIN_STR_BUILDER) != 0 && sa->rc == 1, 1)) {
+    VerinStrBuilder* bld = (VerinStrBuilder*)sa;
+    uint32_t need = sa->len + slen + 1u;
+    if (__builtin_expect(need > bld->cap, 0)) {
+      uint32_t ncap = bld->cap * 2u;
+      while (ncap < need) ncap *= 2u;
+      char* nbuf = (char*)verin_arena_alloc(&h->arena, ncap);
+      if (sa->len > 0) memcpy(nbuf, sa->ptr, sa->len);
+      sa->ptr = nbuf;
+      bld->cap = ncap;
+    }
+    memcpy((char*)sa->ptr + sa->len, sb->ptr + start, slen);
+    sa->len += slen;
+    ((char*)sa->ptr)[sa->len] = '\0';
+    sa->hash = 0;
+    if (!(sb->flags & VERIN_STR_ASCII)) sa->flags &= ~VERIN_STR_ASCII;
+    return verin_tag_ptr(VERIN_TAG_STR, sa);
+  }
+  uint32_t len = sa->len + slen;
+  uint32_t cap = 64u;
+  while (cap < len + 16u) cap *= 2u;
+  VerinStrBuilder* bld = (VerinStrBuilder*)verin_arena_alloc(&h->arena, sizeof(VerinStrBuilder));
+  char* buf = (char*)verin_arena_alloc(&h->arena, cap);
+  if (sa->len > 0) memcpy(buf, sa->ptr, sa->len);
+  memcpy(buf + sa->len, sb->ptr + start, slen);
+  buf[len] = '\0';
+  bld->base.rc = 1;
+  bld->base.len = len;
+  bld->base.flags = (sa->flags & sb->flags & VERIN_STR_ASCII) | VERIN_STR_ARENA | VERIN_STR_BUILDER;
+  bld->base.hash = 0;
+  bld->base.ptr = buf;
+  bld->cap = cap;
+  bld->_pad = 0;
+  return verin_tag_ptr(VERIN_TAG_STR, &bld->base);
+}
+
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal sv, int32_t ch, int32_t from) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   if (from < 0) from = 0;
@@ -720,6 +770,44 @@ VerinVal verin_str_split(VerinRtHeader* h, VerinVal sv, VerinVal sep_v) {
     pos = (uint32_t)hit + sep->len;
   }
   return out;
+}
+
+VerinVal verin_str_split_byte(VerinRtHeader* h, VerinVal sv, int32_t ch_i) {
+  VerinStr* s = verin_val_to_sstr(h, sv);
+  VerinVal out = verin_list_new(h);
+  uint32_t ascii_flag = s->flags & VERIN_STR_ASCII;
+  if (__builtin_expect((s->flags & VERIN_STR_BUILDER) != 0, 0)) s->rc++;
+  unsigned char ch = (unsigned char)(ch_i & 0xff);
+  const char* base = s->ptr;
+  const char* end = base + s->len;
+  const char* hit = (const char*)memchr(base, ch, s->len);
+  if (!hit) {
+    verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, s));
+    return out;
+  }
+  const char* p = base;
+  while (hit) {
+    verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, p, (uint32_t)(hit - p), ascii_flag)));
+    p = hit + 1;
+    hit = (p < end) ? (const char*)memchr(p, ch, (size_t)(end - p)) : NULL;
+  }
+  verin_list_push(h, out, verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, p, (uint32_t)(end - p), ascii_flag)));
+  return out;
+}
+
+int32_t verin_str_split_byte_len(VerinRtHeader* h, VerinVal sv, int32_t ch_i) {
+  VerinStr* s = verin_val_to_sstr(h, sv);
+  unsigned char ch = (unsigned char)(ch_i & 0xff);
+  const char* p = s->ptr;
+  const char* end = p + s->len;
+  int32_t count = 1;
+  while (p < end) {
+    const char* hit = (const char*)memchr(p, ch, (size_t)(end - p));
+    if (!hit) break;
+    count++;
+    p = hit + 1;
+  }
+  return count;
 }
 
 VerinVal verin_str_lower(VerinRtHeader* h, VerinVal sv) {
@@ -1284,6 +1372,29 @@ VerinVal verin_list_append_local(VerinRtHeader* h, VerinVal lv, VerinVal item) {
   }
   VerinVal nl = verin_list_new(h);
   return verin_list_push(h, nl, item);
+}
+
+VerinVal verin_list_pop_local(VerinRtHeader* h, VerinVal lv) {
+  if (__builtin_expect(verin_is_list_v(lv), 1)) {
+    VerinList* l = verin_as_list(lv);
+    if (__builtin_expect(l->rc == 1 && (l->flags & VERIN_STR_ARENA), 1)) {
+      if (l->len > 0) l->len--;
+      return lv;
+    }
+    uint32_t nlen = l->len > 0 ? l->len - 1u : 0u;
+    VerinVal nl = verin_list_new(h);
+    VerinList* dl = verin_as_list(nl);
+    if (nlen > dl->cap) {
+      uint32_t ncap = 8u;
+      while (ncap < nlen) ncap *= 2u;
+      dl->items = (VerinVal*)verin_arena_alloc(&h->arena, sizeof(VerinVal) * ncap);
+      dl->cap = ncap;
+    }
+    if (nlen > 0) memcpy(dl->items, l->items, sizeof(VerinVal) * nlen);
+    dl->len = nlen;
+    return nl;
+  }
+  return verin_str_slice3(h, lv, 0, (int32_t)verin_val_len(lv) - 1);
 }
 
 VerinVal verin_list_extend(VerinRtHeader* h, VerinVal lv, VerinVal src) {

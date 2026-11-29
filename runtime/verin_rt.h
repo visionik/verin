@@ -262,6 +262,7 @@ VERIN_API VerinVal verin_str_lit(VerinRtHeader* h, const char* ptr, uint32_t len
 VerinVal verin_str_concat(VerinRtHeader* h, VerinVal a, VerinVal b);
 VerinVal verin_str_append_local(VerinRtHeader* h, VerinVal a, VerinVal b);
 VerinVal verin_str_append_byte(VerinRtHeader* h, VerinVal a, int32_t ch);
+VerinVal verin_str_append_slice(VerinRtHeader* h, VerinVal a, VerinVal src, int32_t start, int32_t end);
 int32_t verin_str_index_of(VerinRtHeader* h, VerinVal s, VerinVal sub, int32_t from);
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal s, int32_t ch, int32_t from);
 VerinVal verin_str_slice2(VerinRtHeader* h, VerinVal v, int32_t start);
@@ -274,6 +275,8 @@ int32_t verin_str_char_code(VerinRtHeader* h, VerinVal s, int32_t idx);
 int32_t verin_str_single_byte(VerinVal s);
 VerinVal verin_str_trim(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_split(VerinRtHeader* h, VerinVal s, VerinVal sep);
+VerinVal verin_str_split_byte(VerinRtHeader* h, VerinVal s, int32_t ch);
+int32_t verin_str_split_byte_len(VerinRtHeader* h, VerinVal s, int32_t ch);
 VerinVal verin_str_lines(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_chars(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_lower(VerinRtHeader* h, VerinVal s);
@@ -327,6 +330,7 @@ VerinVal verin_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const
 VerinVal verin_list_new(VerinRtHeader* h);
 VerinVal verin_list_push(VerinRtHeader* h, VerinVal list, VerinVal item);
 VerinVal verin_list_append_local(VerinRtHeader* h, VerinVal list, VerinVal item);
+VerinVal verin_list_pop_local(VerinRtHeader* h, VerinVal list);
 VerinVal verin_list_extend(VerinRtHeader* h, VerinVal list, VerinVal src);
 VerinVal verin_list_slice(VerinRtHeader* h, VerinVal list, int32_t start);
 int32_t verin_is_list(VerinVal v);

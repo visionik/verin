@@ -206,8 +206,8 @@ int main(void) {
     const s = loadWasm("etag-gen", {}, "safe");
     const f = loadWasm("etag-gen", {}, "fast");
     const stOut = s.live.view("generate", body, false);
-    assert.ok(ogOut.startsWith('"4c-'));
-    assert.ok(stOut.startsWith('"4c-'));
+    assert.ok(ogOut.startsWith('"46-'));
+    assert.ok(stOut.startsWith('"46-'));
     assert.equal(s.live.view("matches", "W/" + stOut, stOut, true), true);
     assert.equal(s.live.view("matches", "W/" + stOut, stOut, false), false);
 
