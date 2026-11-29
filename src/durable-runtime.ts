@@ -1,0 +1,1292 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { check } from "./checker.ts";
+import {
+  cancelMachine,
+  evalView,
+  evalViews,
+  initMachine,
+  migrateMachine,
+  readManifest,
+  stepMachine,
+  verifyJournal,
+  type HostOptions,
+  type JournalEntry,
+  type Snapshot,
+  type StepResult,
+} from "./host.ts";
+import { resolveProgramImports } from "./modules.ts";
+import { parse } from "./parser.ts";
+import { verifyWasm, type VerifyOptions, type VerifyResult } from "./verify.ts";
+import { emitWasm, type EmitWasmOptions } from "./wasm-emit.ts";
+
+export interface DurableRuntimeOptions {
+  /** Path to SQLite database file, or `":memory:"` for an in-memory store. Defaults to `":memory:"`. */
+  dbPath?: string;
+  /** Default host options forwarded to `initMachine` / `stepMachine` / `migrateMachine` / `evalView`. */
+  hostOptions?: HostOptions;
+  /** Default WASM emit options used when registering from Verin source. */
+  emitOptions?: EmitWasmOptions;
+  /** Optional clock provider (epoch ms) for deterministic tests. Defaults to `Date.now`. */
+  now?: () => number;
+}
+
+export interface RegisterWorkflowOptions {
+  /** Override manifest version string (defaults to the module's declared version). */
+  version?: string;
+  /** Base directory for resolving `import` statements when registering Verin source. */
+  baseDir?: string;
+  /** Run bounded model checker (`verifyWasm`) before persisting workflow. Rejects unsafe workflows. */
+  verify?: boolean;
+  /** Options forwarded to `verifyWasm` when `verify: true`. */
+  verifyOptions?: VerifyOptions;
+  /** Emit options override for this workflow. */
+  emitOptions?: EmitWasmOptions;
+}
+
+export interface WorkflowRecord {
+  name: string;
+  version: string;
+  wasmHash: string;
+  registeredAt: number;
+  verifyResult?: VerifyResult;
+}
+
+export interface TimerDeadline {
+  id: string;
+  kind: "after" | "every";
+  dueAtMs: number;
+  durationMs: number;
+}
+
+export interface InstanceRecord {
+  id: string;
+  workflow: string;
+  version: string;
+  wasmHash: string;
+  state: string;
+  done: boolean;
+  snapshot: Snapshot;
+  nextTimerMs: number | null;
+  nextTimerId: string | null;
+  timers: TimerDeadline[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EventLogRecord {
+  seq: number;
+  instanceId: string;
+  eventName: string;
+  args: unknown[];
+  idempotencyKey: string | null;
+  status: "ok" | "refused" | "migrated" | "cancelled";
+  result: StepResult;
+  createdAt: number;
+}
+
+export interface SpawnOptions {
+  /** Specific workflow version to instantiate. Defaults to the most recently registered version. */
+  version?: string;
+  /** If true and an instance with `id` already exists, return the existing instance without error. */
+  idempotent?: boolean;
+  /** Timestamp override (epoch ms). */
+  nowMs?: number;
+  /** Per-call host options override. */
+  hostOptions?: HostOptions;
+}
+
+export interface SendOptions {
+  /** Optional idempotency key. Repeated sends with the same `(instanceId, idempotencyKey)` return the cached result. */
+  idempotencyKey?: string;
+  /** Timestamp override (epoch ms). */
+  nowMs?: number;
+  /** Per-call host options override. */
+  hostOptions?: HostOptions;
+}
+
+export interface DurableStepOutcome {
+  ok: boolean;
+  created?: boolean;
+  deduplicated?: boolean;
+  record: InstanceRecord;
+  stepResult: StepResult;
+}
+
+export interface TickOutcomeItem {
+  instanceId: string;
+  workflow: string;
+  timerId: string;
+  ok: boolean;
+  fromState: string;
+  toState: string;
+  done: boolean;
+}
+
+export interface TickResult {
+  fired: number;
+  outcomes: TickOutcomeItem[];
+}
+
+export interface ListInstancesFilter {
+  workflow?: string;
+  state?: string;
+  done?: boolean;
+  limit?: number;
+}
+
+export interface ReplayAuditResult {
+  ok: boolean;
+  instanceId: string;
+  workflow: string;
+  version: string;
+  state: string;
+  done: boolean;
+  journalLength: number;
+  eventLogLength: number;
+  journalVerification: { ok: boolean; error?: string };
+  journal: JournalEntry[];
+  events: EventLogRecord[];
+}
+
+export interface WorkerHttpServerOptions {
+  host?: string;
+  port?: number;
+  /** Timer polling interval in ms. Set to `0` to disable automatic timer polling. Defaults to `250`. */
+  pollMs?: number;
+  /** Max request body size in bytes. Defaults to 1 MiB. */
+  maxBodyBytes?: number;
+}
+
+export interface WorkerHttpServerHandle {
+  url: string;
+  host: string;
+  port: number;
+  server: Server;
+  close(): Promise<void>;
+}
+
+interface RawWorkflowRow {
+  name: string;
+  version: string;
+  wasm_hash: string;
+  wasm_blob: Uint8Array;
+  source: string | null;
+  registered_at: number;
+}
+
+interface RawInstanceRow {
+  id: string;
+  workflow: string;
+  version: string;
+  wasm_hash: string;
+  state: string;
+  done: number;
+  snapshot_json: string;
+  next_timer_ms: number | null;
+  next_timer_id: string | null;
+  timer_deadlines_json: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface RawEventLogRow {
+  seq: number;
+  instance_id: string;
+  event_name: string;
+  args_json: string;
+  idempotency_key: string | null;
+  status: string;
+  result_json: string;
+  created_at: number;
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function compileSourceToWasm(
+  source: string,
+  baseDir?: string,
+  emitOptions?: EmitWasmOptions,
+): Uint8Array {
+  const ast = parse(source);
+  const resolved = resolveProgramImports(ast, { baseDir });
+  const checked = check(resolved);
+  const errors = checked.diagnostics.filter((d) => d.severity === "error");
+  if (errors.length > 0) {
+    throw new Error(`Verin check failed:\n${errors.map((e) => `  - ${e.message}`).join("\n")}`);
+  }
+  return emitWasm(checked, emitOptions);
+}
+
+function computeTimerDeadlines(
+  snapshot: Snapshot,
+  nowMs: number,
+  prevState?: string,
+  prevTransitionSeq?: number,
+  prevDeadlines?: TimerDeadline[],
+  firedTimerId?: string,
+): { deadlines: TimerDeadline[]; nextTimerMs: number | null; nextTimerId: string | null } {
+  if (snapshot.done || !snapshot.waiting || snapshot.waiting.timers.length === 0) {
+    return { deadlines: [], nextTimerMs: null, nextTimerId: null };
+  }
+
+  const stayedInState =
+    prevState !== undefined &&
+    prevState === snapshot.state &&
+    prevTransitionSeq === snapshot.transitionSeq;
+
+  const prevById = new Map<string, TimerDeadline>();
+  if (stayedInState && prevDeadlines) {
+    for (const d of prevDeadlines) prevById.set(d.id, d);
+  }
+
+  const deadlines: TimerDeadline[] = [];
+  for (const t of snapshot.waiting.timers) {
+    const existing = prevById.get(t.id);
+    if (stayedInState && existing && t.id !== firedTimerId) {
+      deadlines.push(existing);
+    } else if (stayedInState && existing && t.id === firedTimerId && t.kind === "after") {
+      // One-shot `after` timer already fired in this state without transitioning; do not re-arm.
+      continue;
+    } else {
+      deadlines.push({
+        id: t.id,
+        kind: t.kind,
+        dueAtMs: nowMs + Math.max(0, t.durationMs),
+        durationMs: t.durationMs,
+      });
+    }
+  }
+
+  if (deadlines.length === 0) {
+    return { deadlines: [], nextTimerMs: null, nextTimerId: null };
+  }
+
+  let earliest = deadlines[0];
+  for (let i = 1; i < deadlines.length; i++) {
+    if (deadlines[i].dueAtMs < earliest.dueAtMs) earliest = deadlines[i];
+  }
+  return {
+    deadlines,
+    nextTimerMs: earliest.dueAtMs,
+    nextTimerId: earliest.id,
+  };
+}
+
+function hydrateInstanceRow(row: RawInstanceRow): InstanceRecord {
+  const snapshot = JSON.parse(row.snapshot_json) as Snapshot;
+  let timers: TimerDeadline[] = [];
+  if (row.timer_deadlines_json) {
+    try {
+      timers = JSON.parse(row.timer_deadlines_json) as TimerDeadline[];
+    } catch {
+      timers = [];
+    }
+  }
+  return {
+    id: row.id,
+    workflow: row.workflow,
+    version: row.version,
+    wasmHash: row.wasm_hash,
+    state: row.state,
+    done: row.done !== 0,
+    snapshot,
+    nextTimerMs: row.next_timer_ms ?? null,
+    nextTimerId: row.next_timer_id ?? null,
+    timers,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function hydrateEventLogRow(row: RawEventLogRow): EventLogRecord {
+  return {
+    seq: row.seq,
+    instanceId: row.instance_id,
+    eventName: row.event_name,
+    args: JSON.parse(row.args_json) as unknown[],
+    idempotencyKey: row.idempotency_key ?? null,
+    status: row.status as EventLogRecord["status"],
+    result: JSON.parse(row.result_json) as StepResult,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * Zero-dependency durable execution runtime backed by Node 22's built-in `node:sqlite`.
+ * Persists compiled WASM workflows, SHA-256 hash-chained snapshots, idempotent event logs,
+ * and durable `after`/`every` timers across process restarts and hard crashes.
+ */
+export class DurableRuntime {
+  readonly dbPath: string;
+  private readonly db: DatabaseSync;
+  private readonly defaultHostOptions: HostOptions;
+  private readonly defaultEmitOptions: EmitWasmOptions;
+  private readonly now: () => number;
+  private readonly wasmCache = new Map<string, Uint8Array>();
+  private timerHandle: ReturnType<typeof setInterval> | null = null;
+  private closed = false;
+
+  constructor(options: DurableRuntimeOptions = {}) {
+    this.dbPath = options.dbPath ?? ":memory:";
+    this.defaultHostOptions = options.hostOptions ?? {};
+    this.defaultEmitOptions = options.emitOptions ?? {};
+    this.now = options.now ?? (() => Date.now());
+    this.db = new DatabaseSync(this.dbPath);
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec("PRAGMA busy_timeout = 5000;");
+    if (this.dbPath !== ":memory:") {
+      this.db.exec("PRAGMA journal_mode = WAL;");
+      this.db.exec("PRAGMA synchronous = FULL;");
+    }
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workflows (
+        name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        wasm_hash TEXT NOT NULL,
+        wasm_blob BLOB NOT NULL,
+        source TEXT,
+        registered_at INTEGER NOT NULL,
+        PRIMARY KEY (name, version)
+      );
+
+      CREATE TABLE IF NOT EXISTS instances (
+        id TEXT PRIMARY KEY,
+        workflow TEXT NOT NULL,
+        version TEXT NOT NULL,
+        wasm_hash TEXT NOT NULL,
+        state TEXT NOT NULL,
+        done INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        next_timer_ms INTEGER,
+        next_timer_id TEXT,
+        timer_deadlines_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_instances_timers
+        ON instances (done, next_timer_ms);
+
+      CREATE INDEX IF NOT EXISTS idx_instances_workflow
+        ON instances (workflow, done);
+
+      CREATE TABLE IF NOT EXISTS event_log (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        instance_id TEXT NOT NULL,
+        event_name TEXT NOT NULL,
+        args_json TEXT NOT NULL,
+        idempotency_key TEXT,
+        status TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE (instance_id, idempotency_key)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_event_log_instance
+        ON event_log (instance_id, seq);
+    `);
+  }
+
+  private ensureOpen(): void {
+    if (this.closed) throw new Error("DurableRuntime is closed");
+  }
+
+  private inTransaction<T>(fn: () => T): T {
+    this.db.exec("BEGIN IMMEDIATE;");
+    try {
+      const result = fn();
+      this.db.exec("COMMIT;");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback failure if transaction was already closed
+      }
+      throw err;
+    }
+  }
+
+  private mergeHostOptions(override?: HostOptions): HostOptions {
+    return override ? { ...this.defaultHostOptions, ...override } : this.defaultHostOptions;
+  }
+
+  private loadWasmByHash(wasmHash: string): Uint8Array {
+    const cached = this.wasmCache.get(wasmHash);
+    if (cached) return cached;
+    const row = this.db
+      .prepare("SELECT wasm_blob FROM workflows WHERE wasm_hash = ? LIMIT 1")
+      .get(wasmHash) as { wasm_blob: Uint8Array } | undefined;
+    if (!row) {
+      throw new Error(`No registered workflow WASM found for hash '${wasmHash}'`);
+    }
+    const copy = new Uint8Array(row.wasm_blob);
+    this.wasmCache.set(wasmHash, copy);
+    return copy;
+  }
+
+  private loadWorkflowRow(name: string, version?: string): RawWorkflowRow {
+    const row = version
+      ? (this.db
+          .prepare("SELECT * FROM workflows WHERE name = ? AND version = ?")
+          .get(name, version) as RawWorkflowRow | undefined)
+      : (this.db
+          .prepare("SELECT * FROM workflows WHERE name = ? ORDER BY registered_at DESC LIMIT 1")
+          .get(name) as RawWorkflowRow | undefined);
+    if (!row) {
+      throw new Error(
+        version
+          ? `Workflow '${name}' version '${version}' is not registered`
+          : `Workflow '${name}' is not registered`,
+      );
+    }
+    if (!this.wasmCache.has(row.wasm_hash)) {
+      this.wasmCache.set(row.wasm_hash, new Uint8Array(row.wasm_blob));
+    }
+    return row;
+  }
+
+  /**
+   * Register (or update) a Verin workflow from source text or compiled WASM bytes.
+   */
+  register(
+    name: string,
+    sourceOrWasm: string | Uint8Array,
+    options: RegisterWorkflowOptions = {},
+  ): WorkflowRecord {
+    this.ensureOpen();
+    if (!name || !name.trim()) throw new Error("Workflow name must be non-empty");
+
+    const source = typeof sourceOrWasm === "string" ? sourceOrWasm : null;
+    const wasmBytes =
+      typeof sourceOrWasm === "string"
+        ? compileSourceToWasm(sourceOrWasm, options.baseDir, {
+            ...this.defaultEmitOptions,
+            ...options.emitOptions,
+          })
+        : new Uint8Array(sourceOrWasm);
+
+    const manifest = readManifest(wasmBytes);
+    const version = options.version ?? manifest.version ?? "1.0.0";
+    const wasmHash = sha256Hex(wasmBytes);
+
+    let verifyResult: VerifyResult | undefined;
+    if (options.verify) {
+      verifyResult = verifyWasm(wasmBytes, options.verifyOptions);
+      if (!verifyResult.ok) {
+        const firstIssue = verifyResult.violation?.message ?? "verification failed";
+        throw new Error(`Workflow '${name}@${version}' failed verification: ${firstIssue}`);
+      }
+    }
+
+    const registeredAt = this.now();
+    this.inTransaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO workflows (name, version, wasm_hash, wasm_blob, source, registered_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(name, version) DO UPDATE SET
+             wasm_hash = excluded.wasm_hash,
+             wasm_blob = excluded.wasm_blob,
+             source = excluded.source,
+             registered_at = excluded.registered_at`,
+        )
+        .run(name, version, wasmHash, wasmBytes, source, registeredAt);
+    });
+
+    this.wasmCache.set(wasmHash, wasmBytes);
+    return {
+      name,
+      version,
+      wasmHash,
+      registeredAt,
+      ...(verifyResult ? { verifyResult } : {}),
+    };
+  }
+
+  listWorkflows(): WorkflowRecord[] {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare("SELECT name, version, wasm_hash, registered_at FROM workflows ORDER BY name ASC, registered_at DESC")
+      .all() as Array<{ name: string; version: string; wasm_hash: string; registered_at: number }>;
+    return rows.map((r) => ({
+      name: r.name,
+      version: r.version,
+      wasmHash: r.wasm_hash,
+      registeredAt: r.registered_at,
+    }));
+  }
+
+  /**
+   * Spawn a new durable workflow instance and persist its initial snapshot + timer schedule atomically.
+   */
+  spawn(
+    workflow: string,
+    id?: string,
+    inputs: Record<string, unknown> = {},
+    options: SpawnOptions = {},
+  ): DurableStepOutcome {
+    this.ensureOpen();
+    const instanceId = id && id.trim() ? id.trim() : `${workflow}-${randomUUID().slice(0, 8)}`;
+    const nowMs = options.nowMs ?? this.now();
+
+    return this.inTransaction(() => {
+      const existing = this.db
+        .prepare("SELECT * FROM instances WHERE id = ?")
+        .get(instanceId) as RawInstanceRow | undefined;
+      if (existing) {
+        if (options.idempotent) {
+          const record = hydrateInstanceRow(existing);
+          const stepResult: StepResult = {
+            ok: true,
+            snapshot: record.snapshot,
+            done: record.done,
+            eventuallySatisfied: record.done,
+            output: record.snapshot.output,
+            emits: [],
+            ptyOutput: "",
+            fuelUsed: 0,
+          };
+          return { ok: true, created: false, deduplicated: true, record, stepResult };
+        }
+        throw new Error(`Instance '${instanceId}' already exists`);
+      }
+
+      const wfRow = this.loadWorkflowRow(workflow, options.version);
+      const wasmBytes = this.wasmCache.get(wfRow.wasm_hash)!;
+      const stepResult = initMachine(wasmBytes, inputs, this.mergeHostOptions(options.hostOptions));
+      const snap = stepResult.snapshot;
+      const { deadlines, nextTimerMs, nextTimerId } = computeTimerDeadlines(snap, nowMs);
+
+      this.db
+        .prepare(
+          `INSERT INTO instances (
+             id, workflow, version, wasm_hash, state, done, snapshot_json,
+             next_timer_ms, next_timer_id, timer_deadlines_json, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          instanceId,
+          wfRow.name,
+          wfRow.version,
+          wfRow.wasm_hash,
+          snap.state,
+          snap.done ? 1 : 0,
+          JSON.stringify(snap),
+          nextTimerMs,
+          nextTimerId,
+          JSON.stringify(deadlines),
+          nowMs,
+          nowMs,
+        );
+
+      const record: InstanceRecord = {
+        id: instanceId,
+        workflow: wfRow.name,
+        version: wfRow.version,
+        wasmHash: wfRow.wasm_hash,
+        state: snap.state,
+        done: snap.done,
+        snapshot: snap,
+        nextTimerMs,
+        nextTimerId,
+        timers: deadlines,
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      };
+      return { ok: true, created: true, deduplicated: false, record, stepResult };
+    });
+  }
+
+  /**
+   * Deliver an event to a durable instance atomically, with optional idempotency key deduplication.
+   */
+  send(
+    instanceId: string,
+    eventName: string,
+    args: unknown[] = [],
+    options: SendOptions = {},
+  ): DurableStepOutcome {
+    this.ensureOpen();
+    const nowMs = options.nowMs ?? this.now();
+    const idemKey = options.idempotencyKey ?? null;
+
+    return this.inTransaction(() => {
+      return this.sendInTx(instanceId, eventName, args, idemKey, nowMs, options.hostOptions, undefined);
+    });
+  }
+
+  private sendInTx(
+    instanceId: string,
+    eventName: string,
+    args: unknown[],
+    idemKey: string | null,
+    nowMs: number,
+    hostOptionsOverride: HostOptions | undefined,
+    firedTimerId: string | undefined,
+  ): DurableStepOutcome {
+    const row = this.db
+      .prepare("SELECT * FROM instances WHERE id = ?")
+      .get(instanceId) as RawInstanceRow | undefined;
+    if (!row) {
+      throw new Error(`Instance '${instanceId}' not found`);
+    }
+
+    if (idemKey !== null) {
+      const prior = this.db
+        .prepare("SELECT result_json FROM event_log WHERE instance_id = ? AND idempotency_key = ?")
+        .get(instanceId, idemKey) as { result_json: string } | undefined;
+      if (prior) {
+        const cachedRes = JSON.parse(prior.result_json) as StepResult;
+        const record = hydrateInstanceRow(row);
+        return {
+          ok: cachedRes.ok,
+          deduplicated: true,
+          record,
+          stepResult: cachedRes,
+        };
+      }
+    }
+
+    const prevRecord = hydrateInstanceRow(row);
+    const wasmBytes = this.loadWasmByHash(prevRecord.wasmHash);
+    const stepResult = stepMachine(
+      wasmBytes,
+      prevRecord.snapshot,
+      { name: eventName, args },
+      this.mergeHostOptions(hostOptionsOverride),
+    );
+    const snap = stepResult.snapshot;
+    const { deadlines, nextTimerMs, nextTimerId } = computeTimerDeadlines(
+      snap,
+      nowMs,
+      prevRecord.state,
+      prevRecord.snapshot.transitionSeq,
+      prevRecord.timers,
+      firedTimerId,
+    );
+
+    this.db
+      .prepare(
+        `UPDATE instances
+         SET state = ?, done = ?, snapshot_json = ?,
+             next_timer_ms = ?, next_timer_id = ?, timer_deadlines_json = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        snap.state,
+        snap.done ? 1 : 0,
+        JSON.stringify(snap),
+        nextTimerMs,
+        nextTimerId,
+        JSON.stringify(deadlines),
+        nowMs,
+        instanceId,
+      );
+
+    const status = stepResult.ok ? "ok" : "refused";
+    this.db
+      .prepare(
+        `INSERT INTO event_log (
+           instance_id, event_name, args_json, idempotency_key, status, result_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        instanceId,
+        eventName,
+        JSON.stringify(args),
+        idemKey,
+        status,
+        JSON.stringify(stepResult),
+        nowMs,
+      );
+
+    const record: InstanceRecord = {
+      id: instanceId,
+      workflow: prevRecord.workflow,
+      version: prevRecord.version,
+      wasmHash: prevRecord.wasmHash,
+      state: snap.state,
+      done: snap.done,
+      snapshot: snap,
+      nextTimerMs,
+      nextTimerId,
+      timers: deadlines,
+      createdAt: prevRecord.createdAt,
+      updatedAt: nowMs,
+    };
+
+    return { ok: stepResult.ok, deduplicated: false, record, stepResult };
+  }
+
+  /**
+   * Fire all due `after` and `every` timers whose deadline is `<= nowMs`.
+   */
+  tick(nowMs?: number, limit = 100): TickResult {
+    this.ensureOpen();
+    const effectiveNow = nowMs ?? this.now();
+    const outcomes: TickOutcomeItem[] = [];
+
+    for (let i = 0; i < limit; i++) {
+      const firedOne = this.inTransaction<TickOutcomeItem | null>(() => {
+        const dueRow = this.db
+          .prepare(
+            `SELECT * FROM instances
+             WHERE done = 0 AND next_timer_ms IS NOT NULL AND next_timer_ms <= ?
+             ORDER BY next_timer_ms ASC
+             LIMIT 1`,
+          )
+          .get(effectiveNow) as RawInstanceRow | undefined;
+        if (!dueRow || !dueRow.next_timer_id) return null;
+
+        const timerId = dueRow.next_timer_id;
+        const fromState = dueRow.state;
+        const outcome = this.sendInTx(
+          dueRow.id,
+          timerId,
+          [],
+          null,
+          effectiveNow,
+          undefined,
+          timerId,
+        );
+        return {
+          instanceId: dueRow.id,
+          workflow: dueRow.workflow,
+          timerId,
+          ok: outcome.ok,
+          fromState,
+          toState: outcome.record.state,
+          done: outcome.record.done,
+        };
+      });
+
+      if (!firedOne) break;
+      outcomes.push(firedOne);
+    }
+
+    return { fired: outcomes.length, outcomes };
+  }
+
+  /**
+   * Live-migrate a single running instance to another registered version of its workflow.
+   */
+  migrate(
+    instanceId: string,
+    targetVersion: string,
+    options: { nowMs?: number; hostOptions?: HostOptions } = {},
+  ): DurableStepOutcome {
+    this.ensureOpen();
+    const nowMs = options.nowMs ?? this.now();
+
+    return this.inTransaction(() => {
+      const row = this.db
+        .prepare("SELECT * FROM instances WHERE id = ?")
+        .get(instanceId) as RawInstanceRow | undefined;
+      if (!row) throw new Error(`Instance '${instanceId}' not found`);
+
+      const prevRecord = hydrateInstanceRow(row);
+      const wfRow = this.loadWorkflowRow(prevRecord.workflow, targetVersion);
+      const newWasm = this.wasmCache.get(wfRow.wasm_hash)!;
+      const stepResult = migrateMachine(
+        newWasm,
+        prevRecord.snapshot,
+        this.mergeHostOptions(options.hostOptions),
+      );
+      const snap = stepResult.snapshot;
+      const { deadlines, nextTimerMs, nextTimerId } = computeTimerDeadlines(snap, nowMs);
+
+      this.db
+        .prepare(
+          `UPDATE instances
+           SET version = ?, wasm_hash = ?, state = ?, done = ?, snapshot_json = ?,
+               next_timer_ms = ?, next_timer_id = ?, timer_deadlines_json = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          wfRow.version,
+          wfRow.wasm_hash,
+          snap.state,
+          snap.done ? 1 : 0,
+          JSON.stringify(snap),
+          nextTimerMs,
+          nextTimerId,
+          JSON.stringify(deadlines),
+          nowMs,
+          instanceId,
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO event_log (
+             instance_id, event_name, args_json, idempotency_key, status, result_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          instanceId,
+          `__migrate__:${prevRecord.version}->${wfRow.version}`,
+          "[]",
+          null,
+          "migrated",
+          JSON.stringify(stepResult),
+          nowMs,
+        );
+
+      const record: InstanceRecord = {
+        id: instanceId,
+        workflow: prevRecord.workflow,
+        version: wfRow.version,
+        wasmHash: wfRow.wasm_hash,
+        state: snap.state,
+        done: snap.done,
+        snapshot: snap,
+        nextTimerMs,
+        nextTimerId,
+        timers: deadlines,
+        createdAt: prevRecord.createdAt,
+        updatedAt: nowMs,
+      };
+      return { ok: true, deduplicated: false, record, stepResult };
+    });
+  }
+
+  /**
+   * Migrate all active (non-done) instances of `workflow` that are not yet on `targetVersion`.
+   */
+  migrateAll(
+    workflow: string,
+    targetVersion: string,
+    options: { nowMs?: number; hostOptions?: HostOptions } = {},
+  ): { migrated: number; skipped: number; errors: Array<{ id: string; error: string }> } {
+    this.ensureOpen();
+    const candidates = this.list({ workflow, done: false });
+    let migrated = 0;
+    let skipped = 0;
+    const errors: Array<{ id: string; error: string }> = [];
+    for (const inst of candidates) {
+      if (inst.version === targetVersion) {
+        skipped++;
+        continue;
+      }
+      try {
+        this.migrate(inst.id, targetVersion, options);
+        migrated++;
+      } catch (err) {
+        errors.push({ id: inst.id, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return { migrated, skipped, errors };
+  }
+
+  /**
+   * Cancel an active durable instance, running its current state's `exit` handler and recording a journal entry.
+   */
+  cancel(
+    instanceId: string,
+    reason = "cancelled",
+    options: { nowMs?: number; hostOptions?: HostOptions } = {},
+  ): DurableStepOutcome {
+    this.ensureOpen();
+    const nowMs = options.nowMs ?? this.now();
+
+    return this.inTransaction(() => {
+      const row = this.db
+        .prepare("SELECT * FROM instances WHERE id = ?")
+        .get(instanceId) as RawInstanceRow | undefined;
+      if (!row) throw new Error(`Instance '${instanceId}' not found`);
+
+      const prevRecord = hydrateInstanceRow(row);
+      const wasmBytes = this.loadWasmByHash(prevRecord.wasmHash);
+      const stepResult = cancelMachine(
+        wasmBytes,
+        prevRecord.snapshot,
+        reason,
+        this.mergeHostOptions(options.hostOptions),
+      );
+      const snap = stepResult.snapshot;
+
+      this.db
+        .prepare(
+          `UPDATE instances
+           SET state = ?, done = 1, snapshot_json = ?,
+               next_timer_ms = NULL, next_timer_id = NULL, timer_deadlines_json = '[]',
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(snap.state, JSON.stringify(snap), nowMs, instanceId);
+
+      this.db
+        .prepare(
+          `INSERT INTO event_log (
+             instance_id, event_name, args_json, idempotency_key, status, result_json, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          instanceId,
+          "__cancel__",
+          JSON.stringify([reason]),
+          null,
+          "cancelled",
+          JSON.stringify(stepResult),
+          nowMs,
+        );
+
+      const record: InstanceRecord = {
+        ...prevRecord,
+        state: snap.state,
+        done: true,
+        snapshot: snap,
+        nextTimerMs: null,
+        nextTimerId: null,
+        timers: [],
+        updatedAt: nowMs,
+      };
+      return { ok: true, deduplicated: false, record, stepResult };
+    });
+  }
+
+  /**
+   * Evaluate a pure `view` function on a persisted instance without mutating state.
+   */
+  query(instanceId: string, viewName: string, ...args: unknown[]): unknown {
+    this.ensureOpen();
+    const record = this.get(instanceId);
+    if (!record) throw new Error(`Instance '${instanceId}' not found`);
+    const wasmBytes = this.loadWasmByHash(record.wasmHash);
+    return evalView(wasmBytes, record.snapshot, viewName, args, this.defaultHostOptions);
+  }
+
+  /**
+   * Evaluate all zero-argument `view` functions on a persisted instance.
+   */
+  views(instanceId: string): Record<string, unknown> {
+    this.ensureOpen();
+    const record = this.get(instanceId);
+    if (!record) throw new Error(`Instance '${instanceId}' not found`);
+    const wasmBytes = this.loadWasmByHash(record.wasmHash);
+    return evalViews(wasmBytes, record.snapshot, this.defaultHostOptions);
+  }
+
+  get(instanceId: string): InstanceRecord | null {
+    this.ensureOpen();
+    const row = this.db
+      .prepare("SELECT * FROM instances WHERE id = ?")
+      .get(instanceId) as RawInstanceRow | undefined;
+    return row ? hydrateInstanceRow(row) : null;
+  }
+
+  list(filter: ListInstancesFilter = {}): InstanceRecord[] {
+    this.ensureOpen();
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (filter.workflow !== undefined) {
+      clauses.push("workflow = ?");
+      params.push(filter.workflow);
+    }
+    if (filter.state !== undefined) {
+      clauses.push("state = ?");
+      params.push(filter.state);
+    }
+    if (filter.done !== undefined) {
+      clauses.push("done = ?");
+      params.push(filter.done ? 1 : 0);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limitClause = filter.limit !== undefined ? `LIMIT ${Math.max(0, Math.floor(filter.limit))}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM instances ${where} ORDER BY updated_at DESC ${limitClause}`)
+      .all(...params) as RawInstanceRow[];
+    return rows.map(hydrateInstanceRow);
+  }
+
+  events(instanceId: string): EventLogRecord[] {
+    this.ensureOpen();
+    const rows = this.db
+      .prepare("SELECT * FROM event_log WHERE instance_id = ? ORDER BY seq ASC")
+      .all(instanceId) as RawEventLogRow[];
+    return rows.map(hydrateEventLogRow);
+  }
+
+  /**
+   * Audit an instance's SHA-256 hash-chained journal and return its full event timeline.
+   */
+  replay(instanceId: string): ReplayAuditResult {
+    this.ensureOpen();
+    const record = this.get(instanceId);
+    if (!record) throw new Error(`Instance '${instanceId}' not found`);
+    const journalVerification = verifyJournal(record.snapshot.journal);
+    const events = this.events(instanceId);
+    return {
+      ok: journalVerification.ok,
+      instanceId: record.id,
+      workflow: record.workflow,
+      version: record.version,
+      state: record.state,
+      done: record.done,
+      journalLength: record.snapshot.journal.length,
+      eventLogLength: events.length,
+      journalVerification,
+      journal: record.snapshot.journal,
+      events,
+    };
+  }
+
+  /**
+   * Start background polling for due timers. Safe to call repeatedly.
+   */
+  startTimerLoop(pollMs = 250): void {
+    this.ensureOpen();
+    if (this.timerHandle !== null) return;
+    const interval = Math.max(10, Math.floor(pollMs));
+    this.timerHandle = setInterval(() => {
+      if (this.closed) return;
+      try {
+        this.tick();
+      } catch {
+        // Keep timer loop alive across transient errors
+      }
+    }, interval);
+    this.timerHandle.unref?.();
+  }
+
+  stopTimerLoop(): void {
+    if (this.timerHandle !== null) {
+      clearInterval(this.timerHandle);
+      this.timerHandle = null;
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.stopTimerLoop();
+    this.closed = true;
+    this.db.close();
+  }
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+  });
+  res.end(payload);
+}
+
+function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error(`Request body exceeded ${maxBytes} bytes`));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (chunks.length === 0) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        resolve(parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {});
+      } catch {
+        reject(new Error("Invalid JSON request body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+/**
+ * Start a zero-dependency HTTP API server + durable timer loop for a `DurableRuntime`.
+ */
+export function startWorkerHttpServer(
+  runtime: DurableRuntime,
+  options: WorkerHttpServerOptions = {},
+): Promise<WorkerHttpServerHandle> {
+  const host = options.host ?? "127.0.0.1";
+  const port = options.port ?? 8090;
+  const pollMs = options.pollMs ?? 250;
+  const maxBodyBytes = options.maxBodyBytes ?? 1024 * 1024;
+
+  const server = createServer(async (req, res) => {
+    try {
+      const urlObj = new URL(req.url ?? "/", `http://${host}:${port}`);
+      const method = (req.method ?? "GET").toUpperCase();
+      const pathname = urlObj.pathname.replace(/\/+$/, "") || "/";
+
+      if (method === "GET" && pathname === "/health") {
+        const workflows = runtime.listWorkflows();
+        const all = runtime.list();
+        const active = all.filter((i) => !i.done).length;
+        sendJson(res, 200, {
+          ok: true,
+          dbPath: runtime.dbPath,
+          workflows: workflows.length,
+          instances: all.length,
+          activeInstances: active,
+        });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/workflows") {
+        sendJson(res, 200, { workflows: runtime.listWorkflows() });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/workflows") {
+        const body = await readJsonBody(req, maxBodyBytes);
+        const name = String(body.name ?? "");
+        const source = String(body.source ?? "");
+        const record = runtime.register(name, source, {
+          version: typeof body.version === "string" ? body.version : undefined,
+          verify: Boolean(body.verify),
+        });
+        sendJson(res, 201, record);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/instances") {
+        const doneParam = urlObj.searchParams.get("done");
+        const limitParam = urlObj.searchParams.get("limit");
+        const instances = runtime.list({
+          workflow: urlObj.searchParams.get("workflow") ?? undefined,
+          state: urlObj.searchParams.get("state") ?? undefined,
+          done: doneParam === "true" ? true : doneParam === "false" ? false : undefined,
+          limit: limitParam ? Number(limitParam) : undefined,
+        });
+        sendJson(res, 200, { instances });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/instances") {
+        const body = await readJsonBody(req, maxBodyBytes);
+        const workflow = String(body.workflow ?? "");
+        const id = typeof body.id === "string" ? body.id : undefined;
+        const inputs =
+          body.inputs && typeof body.inputs === "object"
+            ? (body.inputs as Record<string, unknown>)
+            : {};
+        const outcome = runtime.spawn(workflow, id, inputs, {
+          version: typeof body.version === "string" ? body.version : undefined,
+          idempotent: Boolean(body.idempotent),
+        });
+        sendJson(res, outcome.created ? 201 : 200, outcome);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/tick") {
+        const body = await readJsonBody(req, maxBodyBytes);
+        const nowMs = typeof body.nowMs === "number" ? body.nowMs : undefined;
+        const result = runtime.tick(nowMs);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const instMatch = pathname.match(/^\/instances\/([^/]+)(?:\/(.+))?$/);
+      if (instMatch) {
+        const instId = decodeURIComponent(instMatch[1]);
+        const tail = instMatch[2] ?? "";
+
+        if (method === "GET" && tail === "") {
+          const rec = runtime.get(instId);
+          if (!rec) {
+            sendJson(res, 404, { error: `Instance '${instId}' not found` });
+            return;
+          }
+          sendJson(res, 200, rec);
+          return;
+        }
+
+        if (method === "POST" && tail === "events") {
+          const body = await readJsonBody(req, maxBodyBytes);
+          const event = String(body.event ?? "");
+          const args = Array.isArray(body.args) ? body.args : [];
+          const idempotencyKey =
+            typeof body.idempotencyKey === "string"
+              ? body.idempotencyKey
+              : typeof req.headers["idempotency-key"] === "string"
+                ? req.headers["idempotency-key"]
+                : undefined;
+          const outcome = runtime.send(instId, event, args, { idempotencyKey });
+          sendJson(res, outcome.ok ? 200 : 409, outcome);
+          return;
+        }
+
+        if (method === "POST" && tail === "migrate") {
+          const body = await readJsonBody(req, maxBodyBytes);
+          const version = String(body.version ?? "");
+          const outcome = runtime.migrate(instId, version);
+          sendJson(res, 200, outcome);
+          return;
+        }
+
+        if (method === "POST" && tail === "cancel") {
+          const body = await readJsonBody(req, maxBodyBytes);
+          const reason = typeof body.reason === "string" ? body.reason : "cancelled";
+          const outcome = runtime.cancel(instId, reason);
+          sendJson(res, 200, outcome);
+          return;
+        }
+
+        if (method === "GET" && tail === "replay") {
+          const audit = runtime.replay(instId);
+          sendJson(res, audit.ok ? 200 : 422, audit);
+          return;
+        }
+
+        if (method === "GET" && tail.startsWith("views/")) {
+          const viewName = decodeURIComponent(tail.slice("views/".length));
+          const argsParam = urlObj.searchParams.get("args");
+          const viewArgs = argsParam ? (JSON.parse(argsParam) as unknown[]) : [];
+          const value = runtime.query(instId, viewName, ...(Array.isArray(viewArgs) ? viewArgs : []));
+          sendJson(res, 200, { instanceId: instId, view: viewName, value });
+          return;
+        }
+      }
+
+      sendJson(res, 404, { error: `Not found: ${method} ${pathname}` });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = msg.includes("not found") ? 404 : msg.includes("already exists") ? 409 : 400;
+      sendJson(res, status, { error: msg });
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      const addr = server.address();
+      const boundPort = typeof addr === "object" && addr ? addr.port : port;
+      if (pollMs > 0) runtime.startTimerLoop(pollMs);
+      resolve({
+        url: `http://${host}:${boundPort}`,
+        host,
+        port: boundPort,
+        server,
+        close: () =>
+          new Promise<void>((resClose, rejClose) => {
+            runtime.stopTimerLoop();
+            server.close((err) => (err ? rejClose(err) : resClose()));
+          }),
+      });
+    });
+  });
+}

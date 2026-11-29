@@ -99,6 +99,25 @@ import {
   type PlaygroundServerHandle,
   type PlaygroundServerOptions,
 } from "./playground.ts";
+import {
+  DurableRuntime,
+  startWorkerHttpServer,
+  type DurableRuntimeOptions,
+  type DurableStepOutcome,
+  type EventLogRecord,
+  type InstanceRecord,
+  type ListInstancesFilter,
+  type RegisterWorkflowOptions,
+  type ReplayAuditResult,
+  type SendOptions,
+  type SpawnOptions,
+  type TickOutcomeItem,
+  type TickResult,
+  type TimerDeadline,
+  type WorkerHttpServerHandle,
+  type WorkerHttpServerOptions,
+  type WorkflowRecord,
+} from "./durable-runtime.ts";
 
 export {
   parse,
@@ -233,7 +252,24 @@ export type {
   PlaygroundExample,
   PlaygroundServerHandle,
   PlaygroundServerOptions,
+  DurableRuntimeOptions,
+  DurableStepOutcome,
+  EventLogRecord,
+  InstanceRecord,
+  ListInstancesFilter,
+  RegisterWorkflowOptions,
+  ReplayAuditResult,
+  SendOptions,
+  SpawnOptions,
+  TickOutcomeItem,
+  TickResult,
+  TimerDeadline,
+  WorkerHttpServerHandle,
+  WorkerHttpServerOptions,
+  WorkflowRecord,
 };
+
+export { DurableRuntime, startWorkerHttpServer };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */

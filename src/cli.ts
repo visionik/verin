@@ -31,6 +31,8 @@ import {
   startPlaygroundServer,
   startMcpHttpServer,
   startMcpStdioServer,
+  DurableRuntime,
+  startWorkerHttpServer,
   type EmitWasmOptions,
   type ExecutionMode,
   type FuelMeteringMode,
@@ -63,6 +65,11 @@ function usage(): never {
       "  verin flow <file.verin> [--send node:event[:arg1,arg2]]",
       "  verin playground [--port 4173] [--host 127.0.0.1]",
       "  verin mcp [--http|--stdio] [--port 3100] [--host 127.0.0.1] [--root dir] [--caps fs:ro,pty] [--fuel 100000] [--rate-limit 30] [--burst 60] [--max-concurrent 16] [--max-body-bytes 262144] [--max-output-bytes 262144] [--max-batch 16] [--timeout-ms 5000]",
+      "  verin worker <file.verin...> [--db ./verin.db] [--port 8090] [--host 127.0.0.1] [--poll-ms 250] [--verify] [--name wf]",
+      "  verin spawn <workflow> [--db ./verin.db] [--id <id>] [--file <file.verin>] [--version v1] [--input k=v] [--idempotent]",
+      "  verin send <instance-id> <event[:arg1,arg2]> [--db ./verin.db] [--key <idempotency-key>]",
+      "  verin ps [--db ./verin.db] [--workflow <name>] [--state <state>] [--active|--done] [--json]",
+      "  verin replay <instance-id> [--db ./verin.db] [--json]",
       "  verin lsp",
       "",
       "Mode & Performance Flags (individual switches override --mode preset):",
@@ -161,6 +168,208 @@ if (cmd === "lsp") {
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
   });
+} else if (cmd === "worker") {
+  let dbPath = "./verin.db";
+  let port = 8090;
+  let host = "127.0.0.1";
+  let pollMs = 250;
+  let verify = false;
+  let explicitName: string | undefined;
+  const files: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--db" && args[i + 1]) dbPath = args[++i];
+    else if (args[i] === "--port" && args[i + 1]) port = Number(args[++i]);
+    else if (args[i] === "--host" && args[i + 1]) host = args[++i];
+    else if (args[i] === "--poll-ms" && args[i + 1]) pollMs = Number(args[++i]);
+    else if (args[i] === "--verify") verify = true;
+    else if (args[i] === "--name" && args[i + 1]) explicitName = args[++i];
+    else if (!args[i].startsWith("--")) files.push(args[i]);
+  }
+  const runtime = new DurableRuntime({ dbPath: dbPath === ":memory:" ? ":memory:" : resolve(dbPath) });
+  for (const f of files) {
+    const abs = resolve(f);
+    const src = readFileSync(abs, "utf8");
+    const wfName =
+      explicitName && files.length === 1
+        ? explicitName
+        : basename(abs).replace(/\.(verin|st)$/i, "");
+    const rec = runtime.register(wfName, src, { baseDir: dirname(abs), verify });
+    console.log(`Registered workflow '${rec.name}@${rec.version}' (${rec.wasmHash.slice(0, 12)})`);
+  }
+  startWorkerHttpServer(runtime, { host, port, pollMs }).then((handle) => {
+    console.log(
+      `Verin Durable Worker listening at ${handle.url} (db=${runtime.dbPath}, poll=${pollMs}ms)`,
+    );
+    const shutdown = () => {
+      handle.close().then(() => {
+        runtime.close();
+        process.exit(0);
+      });
+    };
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+  });
+} else if (cmd === "spawn") {
+  let dbPath = "./verin.db";
+  let id: string | undefined;
+  let filePath: string | undefined;
+  let version: string | undefined;
+  let idempotent = false;
+  const inputs: Record<string, unknown> = {};
+  const positionals: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--db" && args[i + 1]) dbPath = args[++i];
+    else if (args[i] === "--id" && args[i + 1]) id = args[++i];
+    else if (args[i] === "--file" && args[i + 1]) filePath = args[++i];
+    else if (args[i] === "--version" && args[i + 1]) version = args[++i];
+    else if (args[i] === "--idempotent") idempotent = true;
+    else if (args[i] === "--input" && args[i + 1]) {
+      const kv = args[++i];
+      const eq = kv.indexOf("=");
+      if (eq > 0) inputs[kv.slice(0, eq)] = parseScalar(kv.slice(eq + 1));
+    } else if (!args[i].startsWith("--")) {
+      positionals.push(args[i]);
+    }
+  }
+  let workflow = positionals[0];
+  if (!workflow && !filePath) usage();
+  const runtime = new DurableRuntime({ dbPath: dbPath === ":memory:" ? ":memory:" : resolve(dbPath) });
+  try {
+    if (filePath) {
+      const abs = resolve(filePath);
+      const src = readFileSync(abs, "utf8");
+      workflow = workflow || basename(abs).replace(/\.(verin|st)$/i, "");
+      runtime.register(workflow, src, { baseDir: dirname(abs), version });
+    }
+    const outcome = runtime.spawn(workflow!, id, inputs, { version, idempotent });
+    console.log(
+      JSON.stringify(
+        {
+          id: outcome.record.id,
+          workflow: outcome.record.workflow,
+          version: outcome.record.version,
+          state: outcome.record.state,
+          done: outcome.record.done,
+          created: outcome.created,
+          nextTimerMs: outcome.record.nextTimerMs,
+          nextTimerId: outcome.record.nextTimerId,
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    runtime.close();
+  }
+} else if (cmd === "send") {
+  let dbPath = "./verin.db";
+  let idempotencyKey: string | undefined;
+  const positionals: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--db" && args[i + 1]) dbPath = args[++i];
+    else if ((args[i] === "--key" || args[i] === "--idempotency-key") && args[i + 1]) {
+      idempotencyKey = args[++i];
+    } else if (!args[i].startsWith("--")) {
+      positionals.push(args[i]);
+    }
+  }
+  const instanceId = positionals[0];
+  const eventSpec = positionals[1];
+  if (!instanceId || !eventSpec) usage();
+  const colon = eventSpec.indexOf(":");
+  const evName = colon >= 0 ? eventSpec.slice(0, colon) : eventSpec;
+  const evArgs = colon >= 0 ? eventSpec.slice(colon + 1).split(",").map(parseScalar) : [];
+  const runtime = new DurableRuntime({ dbPath: dbPath === ":memory:" ? ":memory:" : resolve(dbPath) });
+  try {
+    const outcome = runtime.send(instanceId, evName, evArgs, { idempotencyKey });
+    console.log(
+      JSON.stringify(
+        {
+          ok: outcome.ok,
+          deduplicated: outcome.deduplicated,
+          id: outcome.record.id,
+          state: outcome.record.state,
+          done: outcome.record.done,
+          output: outcome.stepResult.output,
+          refused: outcome.stepResult.refused,
+          nextTimerMs: outcome.record.nextTimerMs,
+        },
+        null,
+        2,
+      ),
+    );
+    if (!outcome.ok) process.exitCode = 2;
+  } finally {
+    runtime.close();
+  }
+} else if (cmd === "ps") {
+  let dbPath = "./verin.db";
+  let workflow: string | undefined;
+  let state: string | undefined;
+  let done: boolean | undefined;
+  let asJson = false;
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--db" && args[i + 1]) dbPath = args[++i];
+    else if (args[i] === "--workflow" && args[i + 1]) workflow = args[++i];
+    else if (args[i] === "--state" && args[i + 1]) state = args[++i];
+    else if (args[i] === "--active") done = false;
+    else if (args[i] === "--done") done = true;
+    else if (args[i] === "--json") asJson = true;
+  }
+  const runtime = new DurableRuntime({ dbPath: dbPath === ":memory:" ? ":memory:" : resolve(dbPath) });
+  try {
+    const list = runtime.list({ workflow, state, done });
+    if (asJson) {
+      console.log(JSON.stringify(list, null, 2));
+    } else if (list.length === 0) {
+      console.log("(no instances)");
+    } else {
+      console.log("ID\tWORKFLOW\tVERSION\tSTATE\tDONE\tNEXT_TIMER");
+      for (const inst of list) {
+        const timerStr = inst.nextTimerMs ? new Date(inst.nextTimerMs).toISOString() : "-";
+        console.log(`${inst.id}\t${inst.workflow}\t${inst.version}\t${inst.state}\t${inst.done}\t${timerStr}`);
+      }
+    }
+  } finally {
+    runtime.close();
+  }
+} else if (cmd === "replay") {
+  let dbPath = "./verin.db";
+  let asJson = false;
+  const positionals: string[] = [];
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--db" && args[i + 1]) dbPath = args[++i];
+    else if (args[i] === "--json") asJson = true;
+    else if (!args[i].startsWith("--")) positionals.push(args[i]);
+  }
+  const instanceId = positionals[0];
+  if (!instanceId) usage();
+  const runtime = new DurableRuntime({ dbPath: dbPath === ":memory:" ? ":memory:" : resolve(dbPath) });
+  try {
+    const audit = runtime.replay(instanceId);
+    if (asJson) {
+      console.log(JSON.stringify(audit, null, 2));
+    } else {
+      console.log(
+        `Instance: ${audit.instanceId} (${audit.workflow}@${audit.version}) state=${audit.state} done=${audit.done}`,
+      );
+      console.log(
+        `SHA-256 Journal: ${audit.ok ? "VERIFIED" : "FAILED"} (${audit.journalLength} entries, ${audit.eventLogLength} logged events)`,
+      );
+      if (!audit.ok && audit.journalVerification.error) {
+        console.error(`Error: ${audit.journalVerification.error}`);
+      }
+      for (const j of audit.journal) {
+        const detail = [j.fromState, j.toState ? `-> ${j.toState}` : "", j.event ? `[${j.event}]` : "", j.reason ?? ""]
+          .filter(Boolean)
+          .join(" ");
+        console.log(`  #${j.seq} ${j.kind} ${detail} (${j.hash.slice(0, 12)})`);
+      }
+    }
+    if (!audit.ok) process.exitCode = 1;
+  } finally {
+    runtime.close();
+  }
 } else {
   const file = args[1];
   if (!cmd || !file) usage();
