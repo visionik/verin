@@ -468,3 +468,15 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **WASM Fast (`i64`) vs OG:** **`16 / 224` wins** (up from `12/224`!).
   - Guardrails: full `npm test` (175/175 passing), `npm run build`, `node website/build.ts`, `npm pack --dry-run` (0 warnings).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 27 - Client-Side Plain-English Verify Explanations, 1-Click Quick-Fixes & `eventually` HUD Fix in Public Browser Playground (`verin-lang.org/playground`)
+- **Category:** Sexier + Better UX (Browser Playground)
+- **Hypothesis:** Visitors trying Verin in the zero-server client-side browser playground (`verin-lang.org/playground`) previously saw raw JSON counterexample traces on invariant failures, always saw `Eventually props: 0` due to a stale `prog.eventually` vs `prog.eventuallyProps` field lookup, and had no 1-click quick-fixes for common JS/Python reflexes or missing `use <cap>` / `final state`. Adding `formatVerifyExplanation` and client-side `getBrowserQuickFixes` directly into `website/browser-entry.ts` and `website/assets/playground.js` brings the full Cycles 9 + 13 DX straight into the browser with zero server calls.
+- **Changes:**
+  - `website/browser-entry.ts`: fix `prog.eventuallyProps` count; attach `explanation: formatVerifyExplanation(result)` to `verifyInBrowser`; add zero-dep `getBrowserQuickFixes(source, errMsg)` covering missing `use <cap>`, missing `final state`, and 8 JS/Python reflexes.
+  - `website/assets/playground.js`: render plain-English `v.explanation` in the Verify Proof panel and clickable 1-click `"Fix: ..."` buttons inside `setError()`.
+- **Measurement:**
+  - Verified directly against compiled browser ESM bundle (`website/dist/engine/browser-entry.js`): `eventually === 1`, `verifyInBrowser` emits `FAILED: SAFETY INVARIANT VIOLATION` + `start --[go()] --> [VIOLATION]`, `getBrowserQuickFixes` produces 4 actionable fixes (`use fs`, `json.decode`, `.len`, `==`) in `<1ms` client-side.
+  - `test/website.test.ts`: **3 / 3 passing** (including real HTTP/2 + HTTP/1.1 `website/server.verin` verification).
+- **Verdict:** **PROMOTED.**

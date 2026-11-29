@@ -5,7 +5,7 @@ import { resolveProgramImports } from "./modules.js";
 import { check } from "./checker.js";
 import { emitWasm } from "./wasm-emit.js";
 import { createLiveMachine, readManifest } from "./host.js";
-import { verifyWasm, emitSmtLib } from "./verify.js";
+import { verifyWasm, emitSmtLib, formatVerifyExplanation } from "./verify.js";
 import { toMermaid } from "./diagram.js";
 import { formatVerin } from "./fmt.js";
 import { emitLean4, emitTlaPlus } from "./formal-emit.js";
@@ -52,7 +52,7 @@ export function compileInBrowser(source: string) {
       typeName: inp.typeName ?? "any",
     })),
     invariants: (prog.invariants ?? []).length,
-    eventually: (prog.eventually ?? []).length,
+    eventually: (prog.eventuallyProps ?? []).length,
     tests: (prog.tests ?? []).length,
     capabilities: manifest.capabilities ?? [],
   };
@@ -110,7 +110,54 @@ export function verifyInBrowser(compiled: ReturnType<typeof compileInBrowser>) {
   const t0 = performance.now();
   const result = verifyWasm(compiled.wasm, { maxDepth: 10, maxStates: 400 });
   const verifyMs = performance.now() - t0;
-  return { ...result, verifyMs };
+  const explanation = formatVerifyExplanation(result);
+  return { ...result, verifyMs, explanation };
+}
+
+export interface BrowserQuickFix {
+  title: string;
+  apply: (src: string) => string;
+}
+
+const BROWSER_REFLEX_FIXES: Array<{ find: RegExp; title: string; replace: string }> = [
+  { find: /\bjson\.parse\(/g, title: "Replace 'json.parse(' with 'json.decode('", replace: "json.decode(" },
+  { find: /\bjson\.stringify\(/g, title: "Replace 'json.stringify(' with 'json.encode('", replace: "json.encode(" },
+  { find: /\.startsWith\(/g, title: "Replace '.startsWith(' with '.starts('", replace: ".starts(" },
+  { find: /\.endsWith\(/g, title: "Replace '.endsWith(' with '.ends('", replace: ".ends(" },
+  { find: /\.includes\(/g, title: "Replace '.includes(' with '.has('", replace: ".has(" },
+  { find: /\.length\b/g, title: "Replace '.length' with '.len'", replace: ".len" },
+  { find: /===/g, title: "Replace '===' with '=='", replace: "==" },
+  { find: /!==/g, title: "Replace '!==' with '!='", replace: "!=" },
+];
+
+export function getBrowserQuickFixes(source: string, errMsg = ""): BrowserQuickFix[] {
+  const fixes: BrowserQuickFix[] = [];
+  const capMatch = errMsg.match(/Undeclared capability ['"]([a-zA-Z0-9_]+)['"]/i);
+  if (capMatch) {
+    const cap = capMatch[1];
+    fixes.push({
+      title: `Add 'use ${cap}'`,
+      apply: (s) => (/^\s*use\s+/m.test(s) ? s.replace(/^(\s*use\s+[^\n]+)/m, `$1, ${cap}`) : `use ${cap}\n${s}`),
+    });
+  }
+  const stateMatch = errMsg.match(/Unknown target state ['"]([a-zA-Z0-9_]+)['"]/i);
+  if (stateMatch) {
+    const st = stateMatch[1];
+    fixes.push({
+      title: `Add 'final state ${st}'`,
+      apply: (s) => `${s.trimEnd()}\n\nfinal state ${st}\n`,
+    });
+  }
+  for (const r of BROWSER_REFLEX_FIXES) {
+    if (r.find.test(source)) {
+      r.find.lastIndex = 0;
+      fixes.push({
+        title: r.title,
+        apply: (s) => s.replace(r.find, r.replace),
+      });
+    }
+  }
+  return fixes;
 }
 
 export function runTestsInBrowser(source: string) {

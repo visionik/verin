@@ -7,6 +7,7 @@ import {
   runTestsInBrowser,
   formalExportsInBrowser,
   formatVerin,
+  getBrowserQuickFixes,
 } from "/engine/browser-entry.js";
 import { highlightVerin } from "/assets/highlight.js";
 
@@ -579,10 +580,32 @@ selEl.addEventListener("change", () => {
 function setError(msg) {
   if (!msg) {
     outError.style.display = "none";
-    outError.textContent = "";
+    outError.innerHTML = "";
   } else {
     outError.style.display = "block";
-    outError.textContent = msg;
+    outError.innerHTML = "";
+    const txt = document.createElement("div");
+    txt.textContent = msg;
+    outError.appendChild(txt);
+    const fixes = getBrowserQuickFixes(editorEl.value, msg);
+    if (fixes.length > 0) {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;";
+      for (const fx of fixes.slice(0, 4)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-sm";
+        btn.style.cssText = "font-size:0.75rem;padding:3px 9px;background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:6px;cursor:pointer;";
+        btn.textContent = "Fix: " + fx.title;
+        btn.addEventListener("click", () => {
+          editorEl.value = fx.apply(editorEl.value);
+          syncEditorHighlight();
+          compileAndRun();
+        });
+        row.appendChild(btn);
+      }
+      outError.appendChild(row);
+    }
   }
 }
 
@@ -864,11 +887,12 @@ function runVerify(quiet = false) {
       hudProof.textContent = "VIOLATION!";
       hudProof.className = "hud-value";
       hudProof.style.color = "#f87171";
-      outProof.textContent =
-        `✗ COUNTEREXAMPLE FOUND BY MODEL CHECKER!\n` +
-        `  Kind    : ${v.violation?.kind ?? "safety"}\n` +
-        `  Message : ${v.violation?.message ?? JSON.stringify(v)}\n` +
-        `  Trace   : ${JSON.stringify(v.violation?.counterexample ?? v.violation?.trace ?? [], null, 2)}`;
+      outProof.textContent = v.explanation
+        ? `${v.explanation}\n  Verification ms : ${v.verifyMs.toFixed(1)} ms (local in browser)`
+        : (`✗ COUNTEREXAMPLE FOUND BY MODEL CHECKER!\n` +
+          `  Kind    : ${v.violation?.kind ?? "safety"}\n` +
+          `  Message : ${v.violation?.message ?? JSON.stringify(v)}\n` +
+          `  Trace   : ${JSON.stringify(v.violation?.counterexample ?? v.violation?.trace ?? [], null, 2)}`);
     }
   } catch (err) {
     hudProof.style.color = "";
