@@ -1,14 +1,14 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1754 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 1758 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
 - **Libraries Ported:** **224** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
 - **Total Code Compression (SLOC):** 38,553 → **17,894** (**-53.6%**)
 - **Total Complexity Reduction (McCabe CC):** 8,695 → **6,520** (**-25.0%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **175 / 224** libraries (median **2.17× FASTER than V8**)
-- **LLVM Native vs Verin WASM Fast:** Median **11.4× faster**
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **174 / 224** libraries (median **2.17× FASTER than V8**)
+- **LLVM Native vs Verin WASM Fast:** Median **11.6× faster**
 - **Binary Footprint:** Total `.wasm` = **1853.5 KB** (avg 8.3 KB); avg standalone LLVM native binary = **61.9 KB**
 
 ## 1. LOC, Complexity & Binary Size Corpus
@@ -232,14 +232,14 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 215 | `go-strconv-atoi` | parsing | `golang/go (src/strconv/atoi.go)` (BSD-3-Clause) | 70 | 65 | **-7%** | 32 | 33 | +3% | 10.8 KB | 34 KB |
 | 216 | `go-net-ip4` | networking | `golang/go (src/net/netip)` (BSD-3-Clause) | 41 | 34 | **-17%** | 16 | 17 | +6% | 9.8 KB | 34 KB |
 | 217 | `rs-percent-encode` | encoding | `servo/rust-url (percent-encoding)` (MIT / Apache-2.0) | 42 | 55 | +31% | 12 | 26 | +117% | 10.8 KB | 37 KB |
-| 218 | `rs-zigzag-varint` | encoding | `tokio-rs/prost` (Apache-2.0) | 42 | 49 | +17% | 5 | 13 | +160% | 10.5 KB | 36 KB |
+| 218 | `rs-zigzag-varint` | encoding | `tokio-rs/prost` (Apache-2.0) | 42 | 49 | +17% | 5 | 13 | +160% | 10.5 KB | 35 KB |
 | 219 | `rs-aho-find` | matching | `BurntSushi/aho-corasick` (MIT / Unlicense) | 26 | 40 | +54% | 11 | 17 | +55% | 9.9 KB | 34 KB |
-| 220 | `rs-crc32c-castagnoli` | crypto | `zowens/crc32c` (MIT / Apache-2.0) | 14 | 19 | +36% | 4 | 4 | **0%** | 9.1 KB | 35 KB |
+| 220 | `rs-crc32c-castagnoli` | crypto | `zowens/crc32c` (MIT / Apache-2.0) | 14 | 19 | +36% | 4 | 4 | **0%** | 9.1 KB | 34 KB |
 | 221 | `c-jsmn-tokens` | parsing | `zserge/jsmn` (MIT) | 55 | 64 | +16% | 31 | 37 | +19% | 10.7 KB | 34 KB |
 | 222 | `c-utf8-dfa` | validation | `bjoern/utf8-dfa` (MIT) | 33 | 51 | +55% | 26 | 33 | +27% | 10.7 KB | 34 KB |
 | 223 | `c-siphash24` | crypto | `veorq/SipHash` (CC0 / MIT) | 38 | 51 | +34% | 6 | 9 | +50% | 11.4 KB | 35 KB |
 | 224 | `c-pico-status` | http | `h2o/picohttpparser` (MIT) | 24 | 30 | +25% | 25 | 19 | **-24%** | 9.9 KB | 33 KB |
-| | **TOTAL (224)** | | **100% Permissive** | **38553** | **17894** | **-53.6%** | **8695** | **6520** | **-25.0%** | **1853.5 KB** | **13861 KB** |
+| | **TOTAL (224)** | | **100% Permissive** | **38553** | **17894** | **-53.6%** | **8695** | **6520** | **-25.0%** | **1853.5 KB** | **13859 KB** |
 
 ## 2. 3-Way Performance: OG (V8) vs Verin WASM vs Verin LLVM Native
 
@@ -461,10 +461,10 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 214 | `go-filepath-clean` | path.Clean('/a/b/../c/./d//e/..') vs Go 1.24 | 0.51 | 13.41 | 4.27 | 8.3× | **0.185** | **5,404,032** | **2.77× FASTER** | **23.1×** |
 | 215 | `go-strconv-atoi` | ParseInt('0xdead_beef', 0) vs Go 1.24 | 0.03 | 2.68 | 2.36 | 88.3× | **0.036** | **27,457,441** | 1.36× | **64.9×** |
 | 216 | `go-net-ip4` | ParseIPv4Strict('192.168.1.42') vs Go 1.24 | 0.03 | 1.30 | 1.11 | 33.6× | **0.034** | **29,107,845** | 1.04× | **32.3×** |
-| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.18 | 55.24 | 4.76 | 27.2× | **0.144** | **6,958,313** | **1.22× FASTER** | **33.1×** |
-| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 10.05 | 2.54 | 79.4× | **0.018** | **56,066,383** | **1.80× FASTER** | **142.5×** |
-| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.17 | 7.82 | 2.81 | 16.6× | **0.169** | **5,936,127** | **1.01× FASTER** | **16.7×** |
-| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.11 | 130.44 | 1.68 | 15.8× | **0.151** | **6,623,833** | 1.42× | **11.1×** |
+| 217 | `rs-percent-encode` | percent_encode(37B URL query) vs rustc -O | 0.13 | 47.47 | 3.99 | 29.9× | **0.121** | **8,244,023** | **1.10× FASTER** | **32.9×** |
+| 218 | `rs-zigzag-varint` | encode_varint_hex(-100000) vs rustc -O | 0.03 | 7.18 | 2.33 | 78.0× | **0.023** | **44,068,394** | **1.32× FASTER** | **102.6×** |
+| 219 | `rs-aho-find` | count_keywords(102B log line, 5 patterns) vs rustc -O | 0.16 | 6.40 | 2.79 | 17.7× | **0.185** | **5,399,160** | 1.17× | **15.1×** |
+| 220 | `rs-crc32c-castagnoli` | crc32c(43B pangram) vs rustc -O | 0.10 | 116.80 | 2.92 | 29.6× | **0.106** | **9,430,137** | 1.07× | **27.6×** |
 | 221 | `c-jsmn-tokens` | jsmn_count_tokens(82B nested JSON) vs clang -O3 | 0.13 | 4.17 | 2.78 | 21.3× | **0.172** | **5,806,729** | 1.32× | **16.1×** |
 | 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 4.26 | 2.21 | 50.2× | **0.078** | **12,780,859** | 1.77× | **28.3×** |
 | 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 5.13 | 1.54 | 25.0× | **0.085** | **11,732,132** | 1.38× | **18.1×** |

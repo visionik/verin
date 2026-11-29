@@ -526,3 +526,26 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/eval-cli.test.ts` + `test/playground.test.ts` + `test/evals.test.ts`: **10 / 10 passing** (100% parity between `"field"` and `.field` across all 6 verbs).
   - Full hygiene gate: `npm test` (**179 / 179 passing**), `npm run build` (45 JS modules), `node website/build.ts`, `npm pack --dry-run` (0 warnings).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 31 - Re-Measure Claude Sonnet Code-Mode (`Holm p = 0.0272` Turns, `-60.7%` Latency `Holm p = 0.0456`) + Rust Batch 43 Refresh (`rs-crc32c` `151ns -> 106ns`, `-29.8%`)
+- **Category:** Better AX + Verification (End-to-End Re-Measurement after Cycles 20 & 30)
+- **Hypothesis:** Re-running the full 8-task paired Claude Sonnet Code-Mode benchmark (`evals/codemode-bench.ts --model sonnet`) after Cycles 20 (`math.round(x, d)`, MCP source aliases) and 30 (pipe verb symmetry for `sort`/`tally`/`group`/`sum`/`min`/`max`) tests whether Sonnet's turn count and wall latency drop to new lows, and re-running Rust Batch 43 captures Cycle 18-28's `-29.8%` latency drop on `rs-crc32c-castagnoli`.
+- **Changes:**
+  - `evals/results-codemode-claude-sonnet.json`: refreshed 8-task paired Claude Sonnet Code-Mode vs Raw MCP benchmark.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Rust Batch 43 and checkpointed SQLite back to `DELETE` mode.
+  - `README.md`: updated Sonnet Code-Mode (`Holm p=0.0272`, `-60.7%` latency) and exact Rust standings (`1.04x` geomean, `rs-crc32c` `0.93x` at `106ns`).
+- **Measurement:**
+  - **Claude Sonnet Code-Mode vs Raw MCP (`evals/results-codemode-claude-sonnet.json`, n=8 paired tasks):**
+    - Accuracy: **8 / 8 (100%)** both arms.
+    - Tool turns: **`11.25 -> 2.375` (`-78.9%`, `paired p = 0.0054`, `Holm p = 0.0272` — new all-time best!)**; 5/8 tasks solved in the theoretical minimum of 2.0 turns, 0 tasks >3 turns.
+    - Wall latency: **`14.33s -> 5.63s` (`-60.7%`, `2.55x` faster, `paired p = 0.0114`, `Holm p = 0.0456` — new all-time fastest!)**.
+    - Context tokens: **`502,563 -> 94,208` (`-81.3%`, `paired p = 0.0446`)**.
+    - Output tokens: **`14,810 -> 3,417` (`-76.9%`)**.
+    - Real billed USD: **`$2.0236 -> $0.1114` (`-94.5%`, `18.2x` cheaper, `paired p = 0.0261`, 8/8 wins; `cm-error-tally` `74x` cheaper at `$0.0085` vs `$0.6296`)**.
+  - **Rust Batch 43 (`corpus/benchmarks.sqlite`):**
+    - `rs-crc32c-castagnoli`: `151.0ns -> 106.0ns` (**`-29.8%`, `0.70x -> 0.93x` vs `rustc -O`**).
+    - `rs-percent-encode`: `143.7ns -> 121.3ns` (**`-15.6%`, `1.10x` vs `rustc -O`**).
+    - `rs-zigzag-varint`: `22.7ns` (**`1.32x` vs `rustc -O`**).
+    - Rust geomean: **`1.04x` (2/4 wins, still beats `rustc -O`)**; overall 224-lib corpus **`174 / 224 (77.7%)`, geomean `2.17x`**.
+- **Verdict:** **PROMOTED.**

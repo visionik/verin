@@ -94,7 +94,7 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Cyclomatic complexity** | `8,695 -> 6,517` (**-25.0%**) |
 | **Sandboxed `.wasm` size** | **8.1 KB** avg (3.2 KB to 17.4 KB) |
 | **LLVM Native binary size** | **59.3 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **175 / 224 (78.1%)** (median **2.14x**, geomean **2.18x**, range **0.05x to 68.25x**) |
+| **Verin LLVM Native vs OG** | Faster on **174 / 224 (77.7%)** (median **2.14x**, geomean **2.17x**, range **0.05x to 68.25x**) |
 | **Verin WASM (`i64`) vs OG** | Faster on **16 / 224** (median **0.17x**, max **2.82x**; 0.88x geomean vs Python 3.14; pays JS-to-WASM marshaling + fuel metering in Node) |
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
@@ -102,14 +102,14 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Python 3.14** | 4 | **4 / 4** | **19.22x** | `py-fnmatch-glob` **50.8x**, `py-shlex-split` **30.6x**, `py-textwrap-dedent` **12.7x** |
 | **TypeScript (V8)** | 9 | **8 / 9** | **2.87x** | `jwt-lite` **15.64x**, `cron-schedule` **10.11x**, `stomp-parser` **9.42x** |
 | **JavaScript (V8)** | 198 | **159 / 198** | **2.18x** | `p-limit` **68.25x**, `css-specificity` **25.58x**, `ulid-codec` **25.15x** |
-| **Rust (`rustc -O`)** | 4 | **3 / 4** | **1.12x** | `rs-zigzag-varint` **1.80x**, `rs-percent-encode` **1.22x**, `rs-aho-find` **1.01x** |
 | **Go 1.24** | 5 | **1 / 5** | **1.06x** | `go-filepath-clean` **2.77x**, `gobreaker` **0.97x**, `go-net-ip4` **0.96x** |
+| **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.04x** | `rs-zigzag-varint` **1.32x**, `rs-percent-encode` **1.10x**, `rs-crc32c-castagnoli` **0.93x** |
 | **C (`clang -O3`)** | 4 | **0 / 4** | **0.70x** | `c-pico-status` **0.77x**, `c-jsmn-tokens` **0.76x**, `c-siphash24` **0.72x** |
 
 ### Paired LLM Coding Evals & Code-Mode MCP Benchmarks
 Full multi-model paired benchmarks (governed by `@deft/accretive`) are published at **[verin-lang.org/evals](https://verin-lang.org/evals)**, [`evals/LEDGER.md`](./evals/LEDGER.md), and [`evals/BET-LOOP-LEDGER.md`](./evals/BET-LOOP-LEDGER.md):
 - **Code-Mode vs. Raw MCP Tool-Calling (Claude Sonnet & Claude Haiku, 8 paired multi-file tasks across a 30-file workspace):**
-  - **Claude Sonnet:** Both arms achieved **100% exact accuracy (8/8)**, while `verin mcp --stdio --caps fs:ro` cut tool turns by **-76.7% to -78.9%** (`11.25 -> 2.38-2.63`, **Holm p=0.0302-0.0369**), cut wall latency by **-56.1% to -57.3%** (`13.9s -> 5.9s`, paired p=0.0167), cut context tokens by **-80.6% to -81.3%**, and cut real billed USD by **-94.7% to -94.8% (18.7x to 19.4x cheaper)** (`$2.0178 -> $0.1077`, paired p=0.0258; 8/8 wins).
+  - **Claude Sonnet:** Both arms achieved **100% exact accuracy (8/8)**, while `verin mcp --stdio --caps fs:ro` cut tool turns by **-78.9%** (`11.25 -> 2.38`, paired p=0.0054, **Holm p=0.0272**), cut wall latency by **-60.7%** (`14.3s -> 5.6s`, **Holm p=0.0456**), cut context tokens by **-81.3%** (`502.6k -> 94.2k`, paired p=0.0446), and cut real billed USD by **-94.5% (18.2x cheaper)** (`$2.0236 -> $0.1114`, paired p=0.0261; 8/8 wins, up to **74x cheaper** on `cm-error-tally`).
   - **Claude Haiku:** Verin Code-Mode **improved accuracy from 75.0% (6/8) to 100.0% (8/8)** (Raw MCP failed both `cm-largest-ts` and `cm-p95-latency`), cut tool turns by **-66.7%** (`10.88 -> 3.63`, paired p=0.0151), cut context tokens by **-64.2%** (`499.2k -> 178.6k`), cut wall latency by **-56.5%** (`31.1s -> 13.5s`, 2.3x faster), and cut real billed USD by **-96.5% (28.7x cheaper)** (`$0.4513 -> $0.0157`; up to **168x cheaper** on `cm-error-tally`).
 - **Multi-Turn Cached Sessions (Claude Sonnet, 4x4 turns = 16 paired turns, real `claude --resume` prompt caching):** **93.8% `pass@1`** (beating TS 87.5%), **100.0% `pass@2` (16/16)**, **-51.1% output tokens** (Holm p=0.0334), **-67.4% SLOC** (Holm p=0.0000), and **-38.8% real billed USD** (`$0.8273 -> $0.5064`, paired p=0.0124).
 - **Core 16-Task Suite (Sonnet + Codex + Haiku, n=48 paired tasks):** **95.8% cold-start `pass@1`** (matching TypeScript; **100% on Sonnet & Codex**), **100.0% `pass@2` (48/48)**, **-17.3% output tokens** (-22.5% Frontier), and **-46.1% SLOC** (Holm p=0.0001).
