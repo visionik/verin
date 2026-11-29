@@ -665,3 +665,25 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - **`c-jsmn-tokens` beat hand-written C (`clang -O3`) outright: `0.1215us` vs C `0.1261us` (`1.04x` FASTER THAN C!)**; `c-pico-status` hit **`0.88x` vs C** (`12.5ns` vs `11.0ns`); **C geomean jumped `0.75x -> 0.79x` (`1/4` wins vs `clang -O3`)!**
     - **Verin now has outright wins against ALL 6 languages** (Python `4/4 = 19.21x`, TS `8/9 = 2.87x`, JS `159/198 = 2.18x`, Go `1/5 = 1.06x`, Rust `2/4 = 1.06x`, C `1/4 = 0.79x`): **`175 / 224 (78.1%)`, geomean `2.18x`, median `2.17x`**!
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 39 - Capability-Aware MCP Tool Annotations (`readOnlyHint`/`destructiveHint`/`openWorldHint`) + Multi-Vendor OpenAI Codex Code-Mode Proof (`Holm p <= 0.0315` Across ALL 4 Metrics!)
+- **Category:** Better AX + Multi-Vendor Verification (MCP Spec Annotations & OpenAI Codex Code-Mode Proof)
+- **Hypothesis:** (1) Testing `verin mcp --stdio --caps fs:ro` against OpenAI Codex exposed a real MCP protocol gap: without MCP tool `annotations`, Codex rejected `verin_run` under non-interactive approval policies (`MCP tool call requires approval`). Dynamically deriving `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` directly from Verin's enforced capability policy (`--caps fs:ro` vs `fs:rw`/`web`/`sh`) lets every MCP client auto-approve read-only Verin sandboxes safely. (2) Extending `evals/codemode-bench.ts` with `--agent codex` tests whether Verin Code-Mode's efficiency wins replicate on a second, completely independent LLM vendor (OpenAI Codex).
+- **Changes:**
+  - `src/mcp-server.ts`: added dynamic capability-aware MCP `annotations` on `tools/list` (`verin_run` advertises `readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false` under read-only caps, flipping accurately under write/network/shell caps; `verin_verify`/`verin_check`/`verin_diff`/`verin_skill` always advertise strictly read-only).
+  - `evals/raw-fs-mcp.ts`, `evals/codemode-bench.ts`: added symmetric read-only annotations to the control server and implemented `--agent codex` (`codex exec --ephemeral --json --sandbox read-only` in an empty isolated cwd).
+  - `evals/results-codemode-codex.json`: recorded full 8-task paired OpenAI Codex Code-Mode vs Raw MCP benchmark.
+  - `test/mcp-and-idempotency.test.ts`: added test #7 verifying capability-aware annotations under `fs:ro` and `fs:rw,web`.
+  - `website/build.ts`, `README.md`: added OpenAI Codex as the 3rd Code-Mode model alongside Claude Sonnet & Claude Haiku (24/24 = 100% pass across 2 vendors & 3 models).
+- **Measurement:**
+  - **OpenAI Codex Code-Mode vs Raw MCP (`evals/results-codemode-codex.json`, n=8 paired tasks):**
+    - Accuracy: **8 / 8 (100.0%)** both arms; **7 / 8 tasks solved in 1 single `verin_run` call (`turns = 2.0`, theoretical minimum!)**.
+    - Tool turns: **`11.00 -> 2.125` (`-80.7%`, `5.2x` fewer, `paired p = 0.0069`, `Holm p = 0.0207`)**.
+    - Wall latency: **`18.77s -> 12.96s` (`-31.0%`, `8/8` wins, `paired p = 0.00024`, `Holm p = 0.0012`)**.
+    - Context tokens: **`705,316 -> 498,964` (`-29.3%`, `paired p = 0.0027`, `Holm p = 0.0108`)**.
+    - Output tokens: **`3,625 -> 1,932` (`-46.7%`, `8/8` wins)**.
+    - Estimated API cost: **`$0.2192 -> $0.1588` (`-27.6%`, `paired p = 0.0158`, `Holm p = 0.0315`)**.
+    - **ALL FOUR efficiency metrics statistically significant after Holm-Bonferroni correction (`Holm p <= 0.0315`)!**
+  - `test/mcp-and-idempotency.test.ts` (7/7) + `test/website.test.ts` (3/3) + `npm run build` + `node website/build.ts`: **100% green**.
+- **Verdict:** **PROMOTED.**

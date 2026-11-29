@@ -529,22 +529,127 @@ function runClaudeWithMcp(opts: {
   });
 }
 
+function runCodexWithMcp(opts: {
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  serverName: string;
+  serverCommand: string;
+  serverArgs: string[];
+  cwd: string;
+}): Promise<ClaudeRunResult> {
+  return new Promise((res, rej) => {
+    const t0 = Date.now();
+    const tomlArgs = `[${opts.serverArgs.map((a) => JSON.stringify(a)).join(",")}]`;
+    const mcpOverride = `mcp_servers.${opts.serverName}={command=${JSON.stringify(opts.serverCommand)},args=${tomlArgs}}`;
+    const args = [
+      "exec",
+      "--ephemeral",
+      "--json",
+      "--skip-git-repo-check",
+      "--sandbox",
+      "read-only",
+      "-c",
+      "mcp_servers={}",
+      "-c",
+      mcpOverride,
+    ];
+    if (opts.model && opts.model !== "default" && opts.model !== "codex") {
+      args.push("--model", opts.model);
+    }
+
+    const fullPrompt = [
+      opts.systemPrompt,
+      "",
+      "CRITICAL: Do NOT use shell commands. Use ONLY the configured MCP server tools to access the workspace.",
+      "",
+      "Task:",
+      opts.userPrompt,
+    ].join("\n");
+
+    const child = spawn("codex", args, { cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      rej(new Error("codex CLI timed out after 180s"));
+    }, 180_000);
+    child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      rej(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        return rej(new Error(`codex exited ${code}: ${(stderr || stdout).slice(0, 500)}`));
+      }
+      try {
+        let lastText = "";
+        let mcpCalls = 0;
+        let totalIn = 0;
+        let cachedIn = 0;
+        let cacheWrite = 0;
+        let outTok = 0;
+        for (const line of stdout.split("\n")) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("{")) continue;
+          const ev = JSON.parse(trimmed);
+          if (ev.type === "item.completed" && ev.item?.type === "agent_message" && typeof ev.item.text === "string") {
+            lastText = ev.item.text;
+          } else if (ev.type === "item.completed" && ev.item?.type === "mcp_tool_call") {
+            mcpCalls++;
+          } else if (ev.type === "turn.completed" && ev.usage) {
+            totalIn += Number(ev.usage.input_tokens ?? 0);
+            cachedIn += Number(ev.usage.cached_input_tokens ?? 0);
+            cacheWrite += Number(ev.usage.cache_write_input_tokens ?? 0);
+            outTok += Number(ev.usage.output_tokens ?? 0);
+          }
+        }
+        const uncachedIn = Math.max(0, totalIn - cachedIn);
+        // Estimate USD using standard OpenAI GPT-5 / Codex published rates ($1.25/M uncached in, $0.125/M cached in, $10/M out)
+        const estCost =
+          (uncachedIn * 1.25 + cachedIn * 0.125 + outTok * 10.0) / 1_000_000;
+        res({
+          text: lastText,
+          numTurns: Math.max(1, mcpCalls + 1),
+          inputTokens: uncachedIn,
+          cacheCreateTokens: cacheWrite,
+          cacheReadTokens: cachedIn,
+          outputTokens: outTok,
+          costUsd: estCost,
+          wallMs: Date.now() - t0,
+        });
+      } catch (e: any) {
+        rej(new Error(`Invalid NDJSON from codex: ${e?.message ?? e}\nstdout=${stdout.slice(0, 300)}`));
+      }
+    });
+    child.stdin.write(fullPrompt);
+    child.stdin.end();
+  });
+}
+
 async function main() {
   const cliArgs = process.argv.slice(2);
+  let agent: "claude" | "codex" = "claude";
   let model = "sonnet";
   let onlyIds: Set<string> | null = null;
   let outPath = resolve("evals/results-codemode-claude-sonnet.json");
   for (let i = 0; i < cliArgs.length; i++) {
-    if (cliArgs[i] === "--model" && cliArgs[i + 1]) model = cliArgs[++i];
+    if (cliArgs[i] === "--agent" && cliArgs[i + 1]) agent = cliArgs[++i] as "claude" | "codex";
+    else if (cliArgs[i] === "--model" && cliArgs[i + 1]) model = cliArgs[++i];
     else if (cliArgs[i] === "--tasks" && cliArgs[i + 1]) {
       onlyIds = new Set(cliArgs[++i].split(",").map((s) => s.trim()).filter(Boolean));
     } else if (cliArgs[i] === "--out" && cliArgs[i + 1]) {
       outPath = resolve(cliArgs[++i]);
     }
   }
+  if (agent === "codex" && model === "sonnet") model = "codex";
 
   const ws = createWorkspaceFixture();
   const cfgDir = mkdtempSync(join(tmpdir(), "verin-codemode-cfg-"));
+  const emptyCwd = mkdtempSync(join(tmpdir(), "verin-codemode-cwd-"));
   const rawMcpScript = resolve("evals/raw-fs-mcp.ts");
   const verinCliScript = resolve("src/cli.ts");
 
@@ -599,16 +704,29 @@ async function main() {
       console.log(`\n=== Task: ${task.id} (${task.title}) ===`);
       for (const arm of ["raw-mcp", "verin-codemode"] as const) {
         const isVerin = arm === "verin-codemode";
-        const r = await runClaudeWithMcp({
-          model,
-          systemPrompt: isVerin ? verinSystem : rawSystem,
-          userPrompt: task.prompt,
-          mcpConfigPath: isVerin ? verinCfgPath : rawCfgPath,
-          allowedTools: isVerin
-            ? "mcp__verin__verin_run,mcp__verin__verin_check,mcp__verin__verin_skill"
-            : "mcp__rawfs__fs_glob,mcp__rawfs__fs_list,mcp__rawfs__fs_stat,mcp__rawfs__fs_read",
-          cwd: cfgDir,
-        });
+        const r =
+          agent === "codex"
+            ? await runCodexWithMcp({
+                model,
+                systemPrompt: isVerin ? verinSystem : rawSystem,
+                userPrompt: task.prompt,
+                serverName: isVerin ? "verin" : "rawfs",
+                serverCommand: process.execPath,
+                serverArgs: isVerin
+                  ? [verinCliScript, "mcp", "--stdio", "--root", ws.dir, "--caps", "fs:ro", "--fuel", "2000000"]
+                  : [rawMcpScript, "--root", ws.dir],
+                cwd: emptyCwd,
+              })
+            : await runClaudeWithMcp({
+                model,
+                systemPrompt: isVerin ? verinSystem : rawSystem,
+                userPrompt: task.prompt,
+                mcpConfigPath: isVerin ? verinCfgPath : rawCfgPath,
+                allowedTools: isVerin
+                  ? "mcp__verin__verin_run,mcp__verin__verin_check,mcp__verin__verin_skill"
+                  : "mcp__rawfs__fs_glob,mcp__rawfs__fs_list,mcp__rawfs__fs_stat,mcp__rawfs__fs_read",
+                cwd: cfgDir,
+              });
         const parsed = extractJson(r.text);
         const graded = task.grade(parsed, ws.truth);
         const totalContextTokens = r.inputTokens + r.cacheCreateTokens + r.cacheReadTokens;
@@ -727,6 +845,7 @@ async function main() {
   } finally {
     rmSync(ws.dir, { recursive: true, force: true });
     rmSync(cfgDir, { recursive: true, force: true });
+    rmSync(emptyCwd, { recursive: true, force: true });
   }
 }
 

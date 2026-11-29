@@ -1568,6 +1568,7 @@ const catRowsHtml = catOrder
 
 const cmModels = [
   { id: "sonnet", label: "Claude Sonnet", file: "results-codemode-claude-sonnet.json" },
+  { id: "codex", label: "OpenAI Codex", file: "results-codemode-codex.json" },
   { id: "haiku", label: "Claude Haiku", file: "results-codemode-claude-haiku.json" },
 ]
   .map((m) => {
@@ -1602,8 +1603,11 @@ const codeModeSectionHtml = cmModels.length > 0
       const rawObs = obs.filter((o) => o.arm === "raw-mcp");
       const verinObs = obs.filter((o) => o.arm === "verin-codemode");
       const haikuModel = cmModels.find((m) => m.id === "haiku");
+      const codexModel = cmModels.find((m) => m.id === "codex");
       const haikuRawObs: Array<Record<string, any>> = haikuModel ? (haikuModel.data.observations ?? []).filter((o: any) => o.arm === "raw-mcp") : [];
       const haikuVerinObs: Array<Record<string, any>> = haikuModel ? (haikuModel.data.observations ?? []).filter((o: any) => o.arm === "verin-codemode") : [];
+      const codexRawObs: Array<Record<string, any>> = codexModel ? (codexModel.data.observations ?? []).filter((o: any) => o.arm === "raw-mcp") : [];
+      const codexVerinObs: Array<Record<string, any>> = codexModel ? (codexModel.data.observations ?? []).filter((o: any) => o.arm === "verin-codemode") : [];
       const taskRows = rawObs
         .map((r) => {
           const v = verinObs.find((x) => x.taskId === r.taskId) ?? {};
@@ -1611,6 +1615,11 @@ const codeModeSectionHtml = cmModels.length > 0
           const vCost = Number(v.costUsd ?? 0);
           const hr = haikuRawObs.find((x) => x.taskId === r.taskId);
           const hv = haikuVerinObs.find((x) => x.taskId === r.taskId);
+          const cr = codexRawObs.find((x) => x.taskId === r.taskId);
+          const cv = codexVerinObs.find((x) => x.taskId === r.taskId);
+          const codexCell = cr && cv
+            ? `<td>${cr.numTurns} &rarr; <strong>${cv.numTurns}</strong> <span class="badge-fast">${pctDeltaStr(Number(cr.numTurns), Number(cv.numTurns))}</span> &middot; ${(Number(cr.wallMs) / 1000).toFixed(1)}s &rarr; <strong>${(Number(cv.wallMs) / 1000).toFixed(1)}s</strong></td>`
+            : "";
           const haikuCell = hr && hv
             ? `<td>${hr.pass ? "PASS" : "<strong>FAIL</strong>"} / <strong>${hv.pass ? "PASS" : "FAIL"}</strong> &middot; $${Number(hr.costUsd).toFixed(4)} &rarr; <strong>$${Number(hv.costUsd).toFixed(4)}</strong> <span class="badge-fast">${pctDeltaStr(Number(hr.costUsd), Number(hv.costUsd))}</span></td>`
             : "";
@@ -1619,6 +1628,7 @@ const codeModeSectionHtml = cmModels.length > 0
             <td>${r.pass ? "PASS" : "FAIL"} / <strong>${v.pass ? "PASS" : "FAIL"}</strong></td>
             <td>${r.numTurns} &rarr; <strong>${v.numTurns}</strong> <span class="badge-fast">${pctDeltaStr(Number(r.numTurns), Number(v.numTurns))}</span></td>
             <td>$${rCost.toFixed(4)} &rarr; <strong>$${vCost.toFixed(4)}</strong> <span class="${vCost <= rCost ? "badge-fast" : ""}">${pctDeltaStr(rCost, vCost)}</span></td>
+            ${codexCell}
             ${haikuCell}
           </tr>`;
         })
@@ -1626,26 +1636,28 @@ const codeModeSectionHtml = cmModels.length > 0
       const sRaw = primary.data.summary?.rawMcp ?? {};
       const sVerin = primary.data.summary?.verinCodeMode ?? {};
       const speedupX = sVerin.totalCostUsd > 0 ? (sRaw.totalCostUsd / sVerin.totalCostUsd).toFixed(1) : "1.0";
+      const cRaw = codexModel?.data.summary?.rawMcp;
+      const cVerin = codexModel?.data.summary?.verinCodeMode;
       const hRaw = haikuModel?.data.summary?.rawMcp;
       const hVerin = haikuModel?.data.summary?.verinCodeMode;
       const hSpeedupX = hRaw && hVerin && hVerin.totalCostUsd > 0 ? (hRaw.totalCostUsd / hVerin.totalCostUsd).toFixed(1) : null;
       const hRawPct = hRaw ? (Number(hRaw.passRate ?? 0) * 100).toFixed(1) : "0.0";
       const hVerinPct = hVerin ? (Number(hVerin.passRate ?? 0) * 100).toFixed(1) : "100.0";
       return `<div class="card" style="padding:1.5rem;margin-top:2rem">
-      <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (Multi-Model: Claude Sonnet &amp; Claude Haiku, ${primary.data.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
-      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${speedupX}x Cheaper on Sonnet${hSpeedupX ? `, ${hSpeedupX}x Cheaper &amp; Higher Accuracy on Haiku` : ""}</h2>
+      <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (Multi-Vendor: Claude Sonnet, OpenAI Codex &amp; Claude Haiku, ${primary.data.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${speedupX}x Cheaper on Sonnet${cRaw && cVerin ? `, ${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))} Turns on Codex` : ""}${hSpeedupX ? `, ${hSpeedupX}x Cheaper &amp; Higher Accuracy on Haiku` : ""}</h2>
       <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
-        Instead of flooding the LLM context window with raw source files, CSV tables, and NDJSON logs via atomic file tools (<code>fs_glob</code>, <code>fs_list</code>, <code>fs_stat</code>, <code>fs_read</code>), <code>verin mcp --stdio --caps fs:ro</code> lets the agent send a short <code>.verin</code> program that executes inside a read-only fuel-metered WebAssembly sandbox and returns only the compact computed JSON answer. Across 8 paired multi-file audit tasks, <strong>Claude Sonnet</strong> cut real billed USD by <strong>${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} (${speedupX}x cheaper)</strong> and turns by <strong>${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</strong> at 8/8 accuracy${hRaw && hVerin && hSpeedupX ? `, while <strong>Claude Haiku</strong> improved exact accuracy from <strong>${hRaw.passed}/8 (${hRawPct}%) to ${hVerin.passed}/8 (${hVerinPct}%)</strong>, cut turns by <strong>${pctDeltaStr(Number(hRaw.totalTurns), Number(hVerin.totalTurns))}</strong>, cut wall latency by <strong>${pctDeltaStr(Number(hRaw.meanWallMs), Number(hVerin.meanWallMs))}</strong>, and cut real billed USD by <strong>${pctDeltaStr(Number(hRaw.totalCostUsd), Number(hVerin.totalCostUsd))} (${hSpeedupX}x cheaper)</strong>` : ""}.
+        Instead of flooding the LLM context window with raw source files, CSV tables, and NDJSON logs via atomic file tools (<code>fs_glob</code>, <code>fs_list</code>, <code>fs_stat</code>, <code>fs_read</code>), <code>verin mcp --stdio --caps fs:ro</code> lets the agent send a short <code>.verin</code> program that executes inside a read-only fuel-metered WebAssembly sandbox and returns only the compact computed JSON answer. Across 8 paired multi-file audit tasks (24/24 = <strong>100% exact accuracy</strong> across all 3 models), <strong>Claude Sonnet</strong> cut real billed USD by <strong>${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} (${speedupX}x cheaper)</strong> and turns by <strong>${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</strong>${cRaw && cVerin ? `, <strong>OpenAI Codex</strong> cut tool turns by <strong>${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))}</strong> (7/8 tasks solved in 1 single <code>verin_run</code> call, Holm p=0.0207), wall latency by <strong>${pctDeltaStr(Number(cRaw.meanWallMs), Number(cVerin.meanWallMs))}</strong> (Holm p=0.0012), and context tokens by <strong>${pctDeltaStr(Number(cRaw.totalContextTokens), Number(cVerin.totalContextTokens))}</strong> (Holm p=0.0108)` : ""}${hRaw && hVerin && hSpeedupX ? `, and <strong>Claude Haiku</strong> improved exact accuracy from <strong>${hRaw.passed}/8 (${hRawPct}%) to ${hVerin.passed}/8 (${hVerinPct}%)</strong> while cutting real billed USD by <strong>${pctDeltaStr(Number(hRaw.totalCostUsd), Number(hVerin.totalCostUsd))} (${hSpeedupX}x cheaper)</strong>` : ""}.
       </p>
       <div class="corpus-table-wrap" style="margin-bottom:1.1rem">
         <table class="corpus-table">
-          <thead><tr><th>Model (8 Paired Workspace Tasks)</th><th>Exact Accuracy</th><th>Mean Turns</th><th>Mean Wall Latency</th><th>Total Real Billed USD</th></tr></thead>
+          <thead><tr><th>Model (8 Paired Workspace Tasks)</th><th>Exact Accuracy</th><th>Mean Turns</th><th>Mean Wall Latency</th><th>Total USD</th></tr></thead>
           <tbody>${modelSummaryRows}</tbody>
         </table>
       </div>
       <div class="corpus-table-wrap">
         <table class="corpus-table">
-          <thead><tr><th>Workspace Task</th><th>Sonnet Pass</th><th>Sonnet Turns</th><th>Sonnet USD</th>${haikuModel ? "<th>Haiku Pass &amp; USD</th>" : ""}</tr></thead>
+          <thead><tr><th>Workspace Task</th><th>Sonnet Pass</th><th>Sonnet Turns</th><th>Sonnet USD</th>${codexModel ? "<th>Codex Turns &amp; Wall</th>" : ""}${haikuModel ? "<th>Haiku Pass &amp; USD</th>" : ""}</tr></thead>
           <tbody>
             ${taskRows}
             <tr style="background:var(--surface-2);font-weight:600">
@@ -1653,13 +1665,14 @@ const codeModeSectionHtml = cmModels.length > 0
               <td>${sRaw.passed}/${primary.data.summary?.tasks ?? 8} / ${sVerin.passed}/${primary.data.summary?.tasks ?? 8}</td>
               <td>${sRaw.totalTurns} &rarr; ${sVerin.totalTurns} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</span></td>
               <td>$${Number(sRaw.totalCostUsd).toFixed(4)} &rarr; $${Number(sVerin.totalCostUsd).toFixed(4)} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))}</span></td>
+              ${cRaw && cVerin ? `<td>${cRaw.totalTurns} &rarr; <strong>${cVerin.totalTurns}</strong> <span class="badge-fast">${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))}</span> &middot; ${(Number(cRaw.meanWallMs) / 1000).toFixed(1)}s &rarr; <strong>${(Number(cVerin.meanWallMs) / 1000).toFixed(1)}s</strong></td>` : ""}
               ${hRaw && hVerin ? `<td>${hRaw.passed}/8 / <strong>${hVerin.passed}/8</strong> &middot; $${Number(hRaw.totalCostUsd).toFixed(4)} &rarr; <strong>$${Number(hVerin.totalCostUsd).toFixed(4)}</strong> <span class="badge-fast">${pctDeltaStr(Number(hRaw.totalCostUsd), Number(hVerin.totalCostUsd))}</span></td>` : ""}
             </tr>
           </tbody>
         </table>
       </div>
       <p style="color:var(--ink-soft);margin:0.85rem 0 0;font-size:0.86rem">
-        Reproduce directly with <code>node evals/codemode-bench.ts --model sonnet</code> or <code>--model haiku</code>.
+        Reproduce directly with <code>node evals/codemode-bench.ts --model sonnet</code>, <code>--agent codex</code>, or <code>--model haiku</code>.
       </p>
     </div>`;
     })()

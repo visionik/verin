@@ -358,7 +358,37 @@ export function handleMcpJsonRpc(
   }
 
   if (req.method === "tools/list") {
-    return { jsonrpc: "2.0", id, result: { tools: TOOL_DEFINITIONS } };
+    const capSet = new Set(allowCaps);
+    const runReadOnly =
+      (!capSet.has("fs") || fsReadOnly) &&
+      !capSet.has("sh") &&
+      !capSet.has("web") &&
+      !capSet.has("git") &&
+      !capSet.has("sql") &&
+      !capSet.has("kv");
+    const runOpenWorld = capSet.has("web") || capSet.has("sh");
+    const tools = TOOL_DEFINITIONS.map((t) =>
+      t.name === "verin_run"
+        ? {
+            ...t,
+            annotations: {
+              readOnlyHint: runReadOnly,
+              destructiveHint: !runReadOnly,
+              idempotentHint: runReadOnly,
+              openWorldHint: runOpenWorld,
+            },
+          }
+        : {
+            ...t,
+            annotations: {
+              readOnlyHint: true,
+              destructiveHint: false,
+              idempotentHint: true,
+              openWorldHint: false,
+            },
+          },
+    );
+    return { jsonrpc: "2.0", id, result: { tools } };
   }
 
   if (req.method === "tools/call") {

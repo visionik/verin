@@ -23,10 +23,18 @@ function confine(relPath: string): string {
   return full;
 }
 
+const RO_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+
 const TOOLS = [
   {
     name: "fs_glob",
     description: "Find files matching a glob pattern (e.g. 'src/**/*.ts', 'logs/*.ndjson') relative to the workspace root.",
+    annotations: RO_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -38,6 +46,7 @@ const TOOLS = [
   {
     name: "fs_list",
     description: "List entries in a directory relative to the workspace root.",
+    annotations: RO_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -48,6 +57,7 @@ const TOOLS = [
   {
     name: "fs_stat",
     description: "Return size and type metadata for a file or directory.",
+    annotations: RO_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {
@@ -59,6 +69,7 @@ const TOOLS = [
   {
     name: "fs_read",
     description: "Read the full UTF-8 contents of a file relative to the workspace root.",
+    annotations: RO_ANNOTATIONS,
     inputSchema: {
       type: "object",
       properties: {

@@ -464,3 +464,30 @@ final state cancelled
   assert.equal(pOk.ok, true);
   assert.equal(pOk.compatible, true);
 });
+
+test("7. MCP tools/list advertises capability-aware annotations (readOnlyHint, destructiveHint, openWorldHint)", () => {
+  const roResp = handleMcpJsonRpc({ jsonrpc: "2.0", id: 60, method: "tools/list" }, { caps: ["fs:ro"] });
+  const roTools = (roResp?.result as any).tools as Array<{ name: string; annotations: Record<string, boolean> }>;
+  const runRo = roTools.find((t) => t.name === "verin_run")!;
+  assert.deepEqual(runRo.annotations, {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  });
+  for (const name of ["verin_verify", "verin_check", "verin_diff", "verin_skill"]) {
+    const t = roTools.find((x) => x.name === name)!;
+    assert.equal(t.annotations.readOnlyHint, true);
+    assert.equal(t.annotations.destructiveHint, false);
+  }
+
+  const rwResp = handleMcpJsonRpc({ jsonrpc: "2.0", id: 61, method: "tools/list" }, { caps: ["fs:rw", "web"] });
+  const rwTools = (rwResp?.result as any).tools as Array<{ name: string; annotations: Record<string, boolean> }>;
+  const runRw = rwTools.find((t) => t.name === "verin_run")!;
+  assert.deepEqual(runRw.annotations, {
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  });
+});
