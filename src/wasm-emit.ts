@@ -4393,12 +4393,16 @@ class FnBuilder {
       this.emitParLoop(leftLocal, stage.args[0]);
       return;
     }
-    if (stage.name === "sort" && stage.args.length === 1) {
-      this.emitSortLoop(leftLocal, stage.args[0]);
+    if (stage.name === "sort" && stage.args.length <= 1) {
+      const descArg = stage.namedArgs.find((na) => na.name === "desc");
+      const forceDesc = descArg?.value.kind === "bool" && descArg.value.value === true;
+      const keyExpr: Expr = stage.args.length === 1 ? stage.args[0] : { kind: "subject", span: stage.span };
+      this.emitSortLoop(leftLocal, keyExpr, forceDesc);
       return;
     }
-    if (stage.name === "tally" && stage.args.length >= 1) {
-      this.emitTallyLoop(leftLocal, stage.args[0]);
+    if (stage.name === "tally" && stage.args.length <= 1) {
+      const keyExpr: Expr = stage.args.length === 1 ? stage.args[0] : { kind: "subject", span: stage.span };
+      this.emitTallyLoop(leftLocal, keyExpr);
       return;
     }
     if (stage.name === "takeWhile" && stage.args.length === 1) {
@@ -4643,11 +4647,11 @@ class FnBuilder {
     this.localGet(outLocal);
   }
 
-  private emitSortLoop(listLocal: number, keyExpr: Expr): void {
-    let desc = false;
+  private emitSortLoop(listLocal: number, keyExpr: Expr, forceDesc = false): void {
+    let desc = forceDesc;
     let inner = keyExpr;
     if (keyExpr.kind === "unary" && keyExpr.op === "-") {
-      desc = true;
+      desc = !desc;
       inner = keyExpr.expr;
     }
     const keysLocal = this.allocI32();

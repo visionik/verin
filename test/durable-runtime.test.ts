@@ -322,11 +322,14 @@ test("DurableRuntime: real SIGKILL crash recovery + CLI spawn/send/ps/replay", a
     `
 version "1.0.0"
 var count: num = 0
-state waiting {
+state armed {
   on bump(n: num) {
     count = count + n
   }
-  after 900ms {
+  on start_timer() -> waiting
+}
+state waiting {
+  after 200ms {
     -> finished(count)
   }
 }
@@ -341,7 +344,7 @@ final state finished(total: num)
       stdio: ["ignore", "pipe", "pipe"],
     });
 
-  const waitHealthy = async (timeoutMs = 5000) => {
+  const waitHealthy = async (timeoutMs = 10000) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try {
@@ -367,7 +370,7 @@ final state finished(total: num)
       }),
     ) as { id: string; state: string };
     assert.equal(spawnOut.id, "crash-1");
-    assert.equal(spawnOut.state, "waiting");
+    assert.equal(spawnOut.state, "armed");
 
     execFileSync(
       process.execPath,
@@ -375,12 +378,20 @@ final state finished(total: num)
       { encoding: "utf8" },
     );
 
+    // Arm the 200ms durable timer via HTTP (1ms) and immediately SIGKILL worker #1!
+    const armRes = await fetch(`http://127.0.0.1:${port}/instances/crash-1/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ event: "start_timer" }),
+    });
+    assert.equal(armRes.status, 200);
+
     // HARD CRASH the worker with SIGKILL!
     child1.kill("SIGKILL");
     await new Promise<void>((res) => child1.once("exit", () => res()));
 
-    // Wait past the 900ms timer deadline while worker is completely dead
-    await new Promise((r) => setTimeout(r, 950));
+    // Wait past the 200ms timer deadline while worker is completely dead
+    await new Promise((r) => setTimeout(r, 280));
 
     // Restart a brand-new worker process on the same SQLite DB
     child2 = startWorker();

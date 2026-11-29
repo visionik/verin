@@ -1566,6 +1566,60 @@ const catRowsHtml = catOrder
   })
   .join("\n");
 
+const cmPath = join(ROOT, "evals", "results-codemode-claude-sonnet.json");
+const cmData = existsSync(cmPath) ? (JSON.parse(readFileSync(cmPath, "utf8")) as any) : null;
+const codeModeSectionHtml = cmData
+  ? (() => {
+      const obs: Array<Record<string, any>> = cmData.observations ?? [];
+      const rawObs = obs.filter((o) => o.arm === "raw-mcp");
+      const verinObs = obs.filter((o) => o.arm === "verin-codemode");
+      const taskRows = rawObs
+        .map((r) => {
+          const v = verinObs.find((x) => x.taskId === r.taskId) ?? {};
+          const rCost = Number(r.costUsd ?? 0);
+          const vCost = Number(v.costUsd ?? 0);
+          return `<tr>
+            <td><code>${escHtml(String(r.taskId))}</code></td>
+            <td>${r.pass ? "PASS" : "FAIL"} / <strong>${v.pass ? "PASS" : "FAIL"}</strong></td>
+            <td>${r.numTurns} &rarr; <strong>${v.numTurns}</strong> <span class="badge-fast">${pctDeltaStr(Number(r.numTurns), Number(v.numTurns))}</span></td>
+            <td>${Number(r.totalContextTokens).toLocaleString()} &rarr; <strong>${Number(v.totalContextTokens).toLocaleString()}</strong></td>
+            <td>$${rCost.toFixed(4)} &rarr; <strong>$${vCost.toFixed(4)}</strong> <span class="${vCost <= rCost ? "badge-fast" : ""}">${pctDeltaStr(rCost, vCost)}</span></td>
+          </tr>`;
+        })
+        .join("\n");
+      const sRaw = cmData.summary?.rawMcp ?? {};
+      const sVerin = cmData.summary?.verinCodeMode ?? {};
+      const turnsStat = (cmData.accretiveReport ?? []).find((x: any) => x.metric === "numTurns");
+      const costStat = (cmData.accretiveReport ?? []).find((x: any) => x.metric === "costUsd");
+      const speedupX = sVerin.totalCostUsd > 0 ? (sRaw.totalCostUsd / sVerin.totalCostUsd).toFixed(1) : "1.0";
+      return `<div class="card" style="padding:1.5rem;margin-top:2rem">
+      <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (Real Claude Sonnet, ${cmData.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
+      <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))} Real Billed USD (${speedupX}x Cheaper) &amp; ${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))} Turns</h2>
+      <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
+        Instead of flooding the LLM context window with raw source files, CSV tables, and NDJSON logs via atomic file tools (<code>fs_glob</code>, <code>fs_list</code>, <code>fs_stat</code>, <code>fs_read</code>), <code>verin mcp --stdio --caps fs:ro</code> lets the agent send a short <code>.verin</code> program that executes inside a read-only fuel-metered WebAssembly sandbox and returns only the compact computed JSON answer. Across 8 paired multi-file audit tasks on Claude Sonnet (284 KB workspace), both arms achieved <strong>${sVerin.passed}/${cmData.summary?.tasks ?? 8} (100%) exact accuracy</strong>, while Verin Code-Mode cut turns from <strong>${Number(sRaw.meanTurns).toFixed(2)} to ${Number(sVerin.meanTurns).toFixed(2)}</strong> (${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}, paired p=${Number(turnsStat?.pValue ?? 0).toFixed(4)}, Holm p=${Number(turnsStat?.holmP ?? 0).toFixed(4)}), cut context tokens from <strong>${Number(sRaw.totalContextTokens).toLocaleString()} to ${Number(sVerin.totalContextTokens).toLocaleString()}</strong> (${pctDeltaStr(Number(sRaw.totalContextTokens), Number(sVerin.totalContextTokens))}), cut wall latency by <strong>${pctDeltaStr(Number(sRaw.meanWallMs), Number(sVerin.meanWallMs))}</strong>, and cut real billed USD from <strong>$${Number(sRaw.totalCostUsd).toFixed(4)} to $${Number(sVerin.totalCostUsd).toFixed(4)}</strong> (paired p=${Number(costStat?.pValue ?? 0).toFixed(4)}).
+      </p>
+      <div class="corpus-table-wrap">
+        <table class="corpus-table">
+          <thead><tr><th>Workspace Task</th><th>Raw / Verin</th><th>Tool Turns</th><th>Context Tokens</th><th>Real Billed USD</th></tr></thead>
+          <tbody>
+            ${taskRows}
+            <tr style="background:var(--surface-2);font-weight:600">
+              <td>Total Across All ${cmData.summary?.tasks ?? 8} Tasks</td>
+              <td>${sRaw.passed}/${cmData.summary?.tasks ?? 8} / ${sVerin.passed}/${cmData.summary?.tasks ?? 8}</td>
+              <td>${sRaw.totalTurns} &rarr; ${sVerin.totalTurns} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalTurns), Number(sVerin.totalTurns))}</span></td>
+              <td>${Number(sRaw.totalContextTokens).toLocaleString()} &rarr; ${Number(sVerin.totalContextTokens).toLocaleString()} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalContextTokens), Number(sVerin.totalContextTokens))}</span></td>
+              <td>$${Number(sRaw.totalCostUsd).toFixed(4)} &rarr; $${Number(sVerin.totalCostUsd).toFixed(4)} <span class="badge-fast">${pctDeltaStr(Number(sRaw.totalCostUsd), Number(sVerin.totalCostUsd))}</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="color:var(--ink-soft);margin:0.85rem 0 0;font-size:0.86rem">
+        Reproduce directly with <code>node evals/codemode-bench.ts --model sonnet</code> (<a href="https://github.com/visionik/verin/blob/main/evals/results-codemode-claude-sonnet.json" target="_blank" rel="noopener">raw JSON &#x2197;</a>).
+      </p>
+    </div>`;
+    })()
+  : "";
+
 const mtPath = join(ROOT, "evals", "results-multiturn-claude-sonnet.json");
 const mtData = existsSync(mtPath) ? (JSON.parse(readFileSync(mtPath, "utf8")) as any) : null;
 const multiTurnSectionHtml = mtData
@@ -1805,6 +1859,8 @@ const evalsHtml = pageShell({
         </tbody>
       </table>
     </div>
+
+    ${codeModeSectionHtml}
 
     ${multiTurnSectionHtml}
 

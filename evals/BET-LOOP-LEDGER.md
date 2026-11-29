@@ -1,0 +1,89 @@
+# Verin Accretive Improvement Loop Ledger (`feat/verin-better-loop`)
+
+Each cycle follows a strict 5-step `@deft/accretive` loop:
+1. Pick an idea to make Verin faster, more ergonomic, or stronger on AX/DX/UX.
+2. Implement it cleanly behind a measurable boundary or toggle.
+3. Evaluate as a paired `@deft/accretive` bet (zero regressions on parity/accuracy guardrails).
+4. Record the measured numbers honestly, promoting winners and reverting losers.
+5. Use the measurements to inspire the next cycle.
+
+---
+
+## Cycle 1: Real Code-Mode vs. Raw MCP Tool-Calling Benchmark (Baseline)
+
+- **Hypothesis:** Executing compact `.verin` programs via `verin mcp --stdio --caps fs:ro` beats atomic filesystem MCP tools (`fs_glob`, `fs_list`, `fs_stat`, `fs_read`) on turns, context tokens, latency, and real billed USD across realistic multi-file codebase/data tasks.
+- **Setup:** 8 deterministic tasks over a 30-file (284 KB) workspace (`src/**/*.ts`, `services/*/manifest.json`, `data/*.csv`, `logs/*.ndjson`), evaluated live on Claude Sonnet (`evals/codemode-bench.ts`).
+- **Measured Result (Baseline before AX optimizations):**
+  - Exact accuracy: `8/8 (100%)` both arms (after fixing 1 fixture ground-truth count where secret injection overwrote an export line).
+  - Tool turns: `90 -> 26` (`-71.1%`).
+  - Context tokens: `502,587 -> 157,575` (`-68.6%`).
+  - Real billed USD: `$2.0192 -> $0.2130` (`-89.5%`, `9.5x` cheaper).
+- **Inspired Next Idea:** Three tasks (`cm-revenue-join`, `cm-manifest-deps`, `cm-cross-ledger`) took 4 to 5 turns instead of 2. Inspecting `src/mcp-server.ts` revealed `verin_run` was dumping the full `snapshot` JSON (duplicating `output` + full SHA-256 journal) even when `done: true`, and omitting reflex hints on errors, while `src/host.ts` lacked `builtin.num` for CSV string cells.
+
+---
+
+## Cycle 2: WASM Fast Round 3 (`src/wasm-rt-emit.ts`)
+
+- **Hypothesis:** Bringing 4 proven LLVM optimizations to the zero-clang `i64` WASM emitter (`wasm_auto_i1_locals`, `wasm_coalesce_str_append_bytes`, `wasm_inline_str_starts_ends_const` for 1..16 ASCII bytes, `wasm_inline_const_str_eq` for 0..8 ASCII bytes) reduces `wasmFastUs` across the 16 polyglot corpus libraries with 100% parity.
+- **Measurement Upgrade:** Added interleaved monomorphic `rawView` paired A/B (`--paired-wasm`, median of 7 interleaved pairs per library) to `corpus/accretive-bench.ts` to eliminate V8 inline-cache polymorphism noise.
+- **Measured Result (n=16 polyglot, 100.0% parity):**
+  - `wasmFastUs`: `0.9717us -> 0.9212us` (**`-5.2%`**, `paired_p = 0.0286`).
+  - WASM binary size: `3,615B -> 3,600B` (`-0.4%`).
+  - Standouts: `go-filepath-clean` `-13.8%`, `go-strconv-atoi` `-12.0%`, `py-textwrap-dedent` `-11.7%`, `py-fnmatch-glob` `-11.4%`, `rs-percent-encode` `-9.9%`, `c-jsmn-tokens` `-8.1%`, `rs-zigzag-varint` `-7.5%`, `c-pico-status` `-6.1%`.
+- **Verdict:** **PROMOTED** (commit `ce0cf40`).
+- **Inspired Next Idea:** `py-shlex-split` (`2.397us`) and `rs-aho-find` (`1.495us`) remained the slowest libraries in WASM Fast, motivating two follow-on WASM experiments tested in Cycle 5a/5b.
+
+---
+
+## Cycle 3: Compact `verin_run` Responses + Reflex Hints + `builtin.num` (AX/DX Bet)
+
+- **Hypothesis:** Omitting the redundant `snapshot` payload when `verin_run` completes (`done: true`, opt-in via `includeSnapshot`), adding targeted Verin reflex hints on `verin_run` errors and JS-style calls in `src/host.ts`, adding `builtin.num`, and noting `int/num/keys/entries/uniq` + `r["k"]` in `src/skill.ts` (<1,000 tokens) will cut `verin-codemode` turns, tokens, and USD.
+- **Measured Result (n=8 paired tasks on Claude Sonnet, `evals/results-codemode-claude-sonnet.json`):**
+  - **Before vs. After Cycle 3 (`verin-codemode`):**
+    - Real billed USD: `$0.2130 -> $0.1487` (**`-30.2%`**).
+    - Context tokens: `157,575 -> 130,425` (**`-17.2%`**).
+    - Output tokens: `7,204 -> 5,579` (**`-22.6%`**).
+    - Mean wall time: `9.14s -> 8.17s` (**`-10.6%`**).
+    - `cm-revenue-join` alone dropped from 5 turns / `$0.0665` to 3 turns / `$0.0183` (**`-72.5%`**).
+  - **Head-to-Head (`verin-codemode` vs. `raw-mcp`, 8/8 = 100% accuracy both arms):**
+    - Mean turns: `11.25 -> 3.125` (**`-72.2%`**, `paired p = 0.0080`, **`Holm p = 0.0400`**).
+    - Real billed USD: `$2.0138 -> $0.1487` (**`-92.6%`**, **`13.5x` cheaper**, `paired p = 0.0300`).
+    - Context tokens: `502,562 -> 130,425` (**`-74.0%`**).
+    - Mean wall latency: `14.1s -> 8.2s` (**`-41.9%`**).
+- **Verdict:** **PROMOTED** (commit `91258e3`).
+- **Inspired Next Idea:** Only `cm-manifest-deps` (5 turns) and `cm-cross-ledger` (5 turns) still took >3 turns. Both asked for alphabetically sorted arrays.
+
+---
+
+## Cycle 4: Zero-Friction Adoption Pack + Non-Trapping Bitwise Safety Fix (DX/UX Bet)
+
+- **Hypothesis:** Adding `verin init [mcp-sandbox|durable-workflow|binary-protocol]`, a reusable `.github/actions/verin-verify/action.yml` PR verification Action, and fixing `package.json` metadata eliminates onboarding friction and npm publish warnings.
+- **Measured Result:**
+  - `npm pack --dry-run`: `4 warnings -> 0 warnings`.
+  - All 3 `verin init` starter templates compile, pass inline `test` blocks, and pass `verifyWasm`.
+  - Running `verifyWasm` on the `binary-protocol` template caught a real Safe-WASM safety bug (`i64.trunc_f64_s` trapping on symbolic string args), fixed by upgrading bitwise truncations in `src/wasm-emit.ts` to non-trapping `i64.trunc_sat_f64_s`.
+- **Verdict:** **PROMOTED** (commit `bee7408`).
+
+---
+
+## Cycle 5a & 5b: Rejected WASM Fast Bets (Honest Negative Results)
+
+- **Bet 5a (`wasm_inline_str_append_bytes`):** Inlined `VerinStrBuilder` 1/2/3-byte append fast-path in linear memory.
+  - Result: `py-shlex-split` `-1.9%`, `rs-percent-encode` `-1.2%`, overall `wasmFastUs` `-3.0%` (`paired_p = 0.2929`, INCONCLUSIVE), while bloating WASM binary size `+3.3%` (`py-shlex-split` `+992B`).
+  - **Verdict: REJECTED & REVERTED.** V8 TurboFan already makes intra-memory WASM calls ~2ns, so code bloat hurt icache.
+- **Bet 5b (`wasm_str_fn_abi`):** Passed `(val, dp, len, isStr)` in registers for `: str` params on internal user functions.
+  - Result: `rs-aho-find` `+2.3%`, `py-fnmatch-glob` `+13.9%`, overall `paired_p = 0.2150` (INCONCLUSIVE), WASM size `+0.5%` (`paired_p = 0.0165`).
+  - **Verdict: REJECTED & REVERTED.** Unlike LLVM `opt -O3`, V8 does not interprocedurally specialize constant string args across WASM calls.
+
+---
+
+## Cycle 5c: `sort` / `tally` Pipe Ergonomics (AX/DX Bet inspired by Cycle 3)
+
+- **Root Cause Found:** Probing Cycle 3's two 5-turn tasks (`cm-manifest-deps`, `cm-cross-ledger`) revealed that 0-arg `xs | sort` threw `Unknown host call: pipe.sort`, `sort(xs)` threw `Unknown host call: builtin.sort`, and multi-key `xs | sort([.path, .lineNumber])` compared arrays via JS `.toString()`.
+- **Implementation:** Added 0-arg `xs | sort`, `xs | sort(desc: true)`, `sort(xs)`, recursive tuple-key `sort_by_keys`, and 0-arg `xs | tally` in `src/wasm-emit.ts` and `src/host.ts`.
+- **Measured Result (re-running the 3 sorting tasks on Claude Sonnet):**
+  - `cm-manifest-deps`: `$0.0240 -> $0.0149` (**`-37.9%` vs Cycle 3, `-55.9%` vs Cycle 1**; now beats `raw-mcp`'s `$0.0199` even on 8 tiny JSON files!).
+  - `cm-cross-ledger`: `$0.0343 -> $0.0267` (**`-22.2%` vs Cycle 3, `-34.2%` vs Cycle 1**; turns `5 -> 4`, wall `14.3s -> 10.5s`).
+  - 3-task combined cost: `$0.0796 -> $0.0643` (**`-19.2%`**), context tokens `77,693 -> 68,419` (**`-11.9%`**).
+  - Verin Code-Mode now beats Raw MCP on real billed USD on **all 8 of 8 tasks (100% win rate)**.
+- **Verdict:** **PROMOTED.**

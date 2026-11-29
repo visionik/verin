@@ -106,8 +106,9 @@ To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed 
 | **Rust (`rustc -O`)** | 4 | **0 / 4** | **0.75x** | `rs-crc32c-castagnoli` **0.91x**, `rs-aho-find` **0.77x** |
 | **C (`clang -O3`)** | 4 | **0 / 4** | **0.62x** | `c-pico-status` **0.75x**, `c-siphash24` **0.71x**, `c-jsmn-tokens` **0.61x** |
 
-### Paired LLM Coding Evals (Verin + 994-Token `verin skill` vs. TypeScript)
-Full multi-model paired benchmarks (governed by `@deft/accretive`) are published at **[verin-lang.org/evals](https://verin-lang.org/evals)** and [`evals/LEDGER.md`](./evals/LEDGER.md):
+### Paired LLM Coding Evals & Code-Mode MCP Benchmarks
+Full multi-model paired benchmarks (governed by `@deft/accretive`) are published at **[verin-lang.org/evals](https://verin-lang.org/evals)**, [`evals/LEDGER.md`](./evals/LEDGER.md), and [`evals/BET-LOOP-LEDGER.md`](./evals/BET-LOOP-LEDGER.md):
+- **Code-Mode vs. Raw MCP Tool-Calling (Claude Sonnet, 8 paired multi-file tasks across a 30-file / 284 KB workspace):** Both arms achieved **100% exact accuracy (8/8)**, while `verin mcp --stdio --caps fs:ro` cut tool turns by **-72.2%** (`11.25 -> 3.125`, paired p=0.0080, Holm p=0.0400), cut context tokens by **-74.0%** (`502.6k -> 130.4k`), cut wall latency by **-41.9%** (`14.1s -> 8.2s`), and cut real billed USD by **-92.6% (13.5x cheaper)** (`$2.0138 -> $0.1487`, paired p=0.0300; up to 71x cheaper on NDJSON log audits).
 - **Multi-Turn Cached Sessions (Claude Sonnet, 4x4 turns = 16 paired turns, real `claude --resume` prompt caching):** **93.8% `pass@1`** (beating TS 87.5%), **100.0% `pass@2` (16/16)**, **-51.1% output tokens** (Holm p=0.0334), **-67.4% SLOC** (Holm p=0.0000), and **-38.8% real billed USD** (`$0.8273 -> $0.5064`, paired p=0.0124).
 - **Core 16-Task Suite (Sonnet + Codex + Haiku, n=48 paired tasks):** **95.8% cold-start `pass@1`** (matching TypeScript; **100% on Sonnet & Codex**), **100.0% `pass@2` (48/48)**, **-17.3% output tokens** (-22.5% Frontier), and **-46.1% SLOC** (Holm p=0.0001).
 - **Tier-2 Hard 16-Task Suite (Concurrency, Transactions, Binary Codecs & Formal Traps, Frontier Sonnet + Codex, n=32):** **96.9% `pass@2`** (**100% / 16/16 certified `ACCRETIVE` on Claude Sonnet**, 15/16 on Codex), **-38.1% output tokens** (Holm p=0.0151), and **-62.4% SLOC** (Holm p=0.0000), with `verifyWasm` counterexample traces catching and repairing a subtle livelock cycle on both models on Attempt 2.
@@ -131,16 +132,28 @@ Think of Verin as a **verifiable, durable, sandboxed layer** that embeds cleanly
 ## CLI Quickstart (Zero Runtime Dependencies, Node 22+)
 
 ```bash
-# Install globally from npm (provides the `verin` CLI) — or run via `npx verin-lang ...`
+# Install globally from npm (provides the `verin` CLI), or run via `npx verin-lang ...`
 npm i -g verin-lang
 
-# Print the ~994-token AI Agent Primer
+# Scaffold a verified starter project (mcp-sandbox | durable-workflow | binary-protocol)
+verin init durable-workflow --dir ./my-workflow
+
+# Run a zero-dep durable SQLite worker with HTTP API, durable timers & SIGKILL crash recovery
+verin worker ./my-workflow/workflow.verin --db ./verin.db --port 8090 --verify
+verin spawn workflow --db ./verin.db --id deploy-1
+verin send deploy-1 approve:alice --db ./verin.db --key k1
+verin ps --db ./verin.db
+verin replay deploy-1 --db ./verin.db
+
+# Print the <1,000-token AI Agent Primer
 verin skill
 
 # Start the Verin MCP Code-Mode Sandbox (Streamable HTTP with built-in DDoS/amplification guard, or stdio)
-verin mcp --http --port 3100 --root . --caps fs:ro,pty --fuel 100000 --rate 60 --burst 20 --max-concurrent 16
+verin mcp --http --port 3100 --root . --caps fs:ro,pty --fuel 100000 --rate-limit 60 --burst 20 --max-concurrent 16
 verin mcp --stdio --root . --caps fs:ro,pty
 ```
+
+You can also gate Pull Requests with the reusable GitHub Action at [`.github/actions/verin-verify/action.yml`](./.github/actions/verin-verify/action.yml), which runs `verin check`, `verin verify`, `verin test`, and posts Mermaid statechart summaries directly to `$GITHUB_STEP_SUMMARY`.
 
 Or clone the repository to run the full 150-test suite and 224-library corpus:
 

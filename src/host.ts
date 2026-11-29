@@ -1869,9 +1869,23 @@ function createRuntime(
     sort_by_keys: (listH: number, keysH: number, desc: number) => {
       const list = deref(listH) as unknown[];
       const keys = deref(keysH) as any[];
+      const cmpVal = (a: any, b: any): number => {
+        if (a === b) return 0;
+        if (Array.isArray(a) && Array.isArray(b)) {
+          const n = Math.min(a.length, b.length);
+          for (let i = 0; i < n; i++) {
+            const c = cmpVal(a[i], b[i]);
+            if (c !== 0) return c;
+          }
+          return a.length - b.length;
+        }
+        if (a === null || a === undefined) return -1;
+        if (b === null || b === undefined) return 1;
+        return a < b ? -1 : a > b ? 1 : 0;
+      };
       const paired = list.map((item, i) => ({ item, key: keys[i] }));
       paired.sort((a, b) => {
-        const cmp = a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+        const cmp = cmpVal(a.key, b.key);
         return desc ? -cmp : cmp;
       });
       return alloc(paired.map((p) => p.item));
@@ -3369,6 +3383,24 @@ function createRuntime(
           return { ok: true, value: target };
         case "uniq":
           return Array.isArray(target) ? Array.from(new Set(target)) : target;
+        case "sort": {
+          const arr = target instanceof StreamHandle ? target.collect() : Array.isArray(target) ? [...target] : [target];
+          const desc = Boolean(args[1]);
+          const cmp = (a: any, b: any): number => {
+            if (a === b) return 0;
+            if (Array.isArray(a) && Array.isArray(b)) {
+              const n = Math.min(a.length, b.length);
+              for (let i = 0; i < n; i++) {
+                const c = cmp(a[i], b[i]);
+                if (c !== 0) return c;
+              }
+              return a.length - b.length;
+            }
+            return a < b ? -1 : a > b ? 1 : 0;
+          };
+          arr.sort((a, b) => (desc ? -cmp(a, b) : cmp(a, b)));
+          return arr;
+        }
         case "tally_keys": {
           const keys = target as unknown[];
           const counts = new Map<string, number>();

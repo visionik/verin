@@ -283,3 +283,31 @@ final state aborted(reason)
   assert.ok((p.snapshot.rootVars.exits as string[]).includes("sec_exit"));
   assert.ok((p.snapshot.rootVars.exits as string[]).includes("qa_exit"));
 });
+
+test("6. 0-arg pipe sort, sort(desc: true), builtin sort(), tuple-key sort, and 0-arg tally", () => {
+  const src = `
+return {
+  alpha: ["webhooks", "invoices", "payments"] | sort,
+  descNums: [3, 1, 2] | sort(desc: true),
+  builtinSorted: sort(["b", "a", "c"]),
+  tupleSorted: [{ p: "b", n: 2 }, { p: "a", n: 10 }, { p: "a", n: 2 }] | sort([.p, .n]),
+  tallied: ["a", "b", "a"] | tally,
+}
+`;
+  const { wasm } = compile(src);
+  const res = initMachine(wasm);
+  assert.deepEqual(res.output, {
+    alpha: ["invoices", "payments", "webhooks"],
+    descNums: [3, 2, 1],
+    builtinSorted: ["a", "b", "c"],
+    tupleSorted: [
+      { p: "a", n: 2 },
+      { p: "a", n: 10 },
+      { p: "b", n: 2 },
+    ],
+    tallied: [
+      { key: "a", n: 2 },
+      { key: "b", n: 1 },
+    ],
+  });
+});
