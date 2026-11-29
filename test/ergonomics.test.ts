@@ -114,3 +114,38 @@ return x
   assert.match(errMsg, /\^/);
   assert.match(errMsg, /without 'use fs'/);
 });
+
+test("4. Parser allows newline before else in both if statements and if expressions", () => {
+  const src = `
+fn classify(n: int): str {
+  label = ""
+  if n < 0 {
+    label = "neg"
+  }
+  else if n == 0 {
+    label = "zero"
+  }
+  else {
+    label = "pos"
+  }
+  return label
+}
+
+val = if 2 > 5 {
+  "big"
+}
+else {
+  "small"
+}
+
+return {
+  a: classify(-3),
+  b: classify(0),
+  c: classify(7),
+  val: val,
+}
+`;
+  const { wasm } = compile(src);
+  const res = initMachine(wasm);
+  assert.deepEqual(res.output, { a: "neg", b: "zero", c: "pos", val: "small" });
+});

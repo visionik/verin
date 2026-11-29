@@ -1564,7 +1564,10 @@ class Parser {
       const cond = this.parseExpr();
       const thenBranch = this.parseBlock();
       let elseBranch: Stmt[] = [];
-      if (this.isKeyword("else")) {
+      let elseOff = 0;
+      while (this.peek(elseOff).kind === "newline") elseOff++;
+      if (this.peek(elseOff).kind === "ident" && this.peek(elseOff).value === "else") {
+        this.skipNewlines();
         this.advance();
         if (this.isKeyword("if")) elseBranch = [this.parseStmt()];
         else elseBranch = this.parseBlock();
@@ -2060,7 +2063,10 @@ class Parser {
         const cond = this.parseExpr();
         const thenBranch = this.parseBlock();
         let elseBranch: Stmt[] = [];
-        if (this.isKeyword("else")) {
+        let elseOff = 0;
+        while (this.peek(elseOff).kind === "newline") elseOff++;
+        if (this.peek(elseOff).kind === "ident" && this.peek(elseOff).value === "else") {
+          this.skipNewlines();
           this.advance();
           if (this.isKeyword("if")) {
             const nested = this.parsePrimary();

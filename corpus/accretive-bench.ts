@@ -78,10 +78,38 @@ export async function createCompilerBetConfig() {
       metric: "llvmUs, irLines",
     },
     chained_str_append: {
-      status: "bet",
-      default: false,
+      status: "accretive",
+      default: true,
       hypothesis:
         "Flattening chained `out = out + a + b + ...` into sequential verin_str_append_local calls and lowering 1-byte `s.slice(i, i+1)` appends into verin_str_append_byte removes O(N) intermediate VerinStr allocations.",
+      metric: "llvmUs, irLines",
+    },
+    hoist_str_param_ptr_len: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Hoisting `(ptr, len, isStr)` once on function entry for non-reassigned `: str` params (and single-assignment string-literal locals) eliminates repeated NaN-box tag checks and struct reloads inside byte loops.",
+      metric: "llvmUs, irLines",
+    },
+    i64_fn_abi: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Passing and returning `: int` params/returns as native `i64` in internal `fastcc` functions eliminates call-boundary `sitofp`/`fptosi` conversions and unlocks pure integer arithmetic inside helpers.",
+      metric: "llvmUs, irLines",
+    },
+    str_fn_abi: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Passing `(val, dp, len, isStr)` in registers for non-reassigned `: str` params on internal `fastcc` functions lets LLVM constant-fold string literal arguments (e.g., `match_at(s, i, \"ERROR\")`) into fixed-width comparisons.",
+      metric: "llvmUs, irLines",
+    },
+    hoist_const_inner_fuel: {
+      status: "accretive",
+      default: true,
+      hypothesis:
+        "Folding unconditional constant-trip inner range loops (`0..8`, `0..4`, `0..2`) into the enclosing loop's single upfront fuel deduction removes hot `m->fuel` memory writes and enables full LLVM unrolling.",
       metric: "llvmUs, irLines",
     },
   });
