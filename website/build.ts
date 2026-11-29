@@ -1680,7 +1680,7 @@ const codeModeSectionHtml = cmModels.length > 0
         })
         .join("\n");
       const nativeSectionHtml = nativeVsVerinModels.length > 0
-        ? `<div style="margin-top:1.5rem;padding-top:1.25rem;border-top:1px solid var(--border)">
+        ? `<div id="native" style="margin-top:1.5rem;padding-top:1.25rem;border-top:1px solid var(--border)">
         <div class="section-eyebrow">Head-to-Head vs. Native Agent (Default OS Bash / Python / Grep Tools)</div>
         <h3 style="margin:0.25rem 0 0.5rem;font-size:1.12rem">Sandboxed Verin Code-Mode vs. Unsandboxed Native Shell Across All 3 Frontier Vendors</h3>
         <p style="color:var(--ink-soft);margin:0 0 0.85rem;font-size:0.9rem">
@@ -1694,7 +1694,7 @@ const codeModeSectionHtml = cmModels.length > 0
         </div>
       </div>`
         : "";
-      return `<div class="card" style="padding:1.5rem;margin-top:2rem">
+      return `<div id="codemode" class="card" style="padding:1.5rem;margin-top:1.5rem">
       <div class="section-eyebrow">Code-Mode vs. Raw MCP Tool-Calling (3 Vendors, ${cmModels.length} Models: Claude Sonnet, OpenAI Codex, xAI Grok 4.7 &amp; Claude Haiku, ${primary.data.summary?.workspace?.fileCount ?? 30}-File Workspace)</div>
       <h2 style="margin:0.25rem 0 0.5rem;font-size:1.35rem">Sandboxed Verin Code-Mode: ${speedupX}x Cheaper on Sonnet${cRaw && cVerin ? `, ${pctDeltaStr(Number(cRaw.totalTurns), Number(cVerin.totalTurns))} Turns on Codex` : ""}${gSpeedupX ? `, ${gSpeedupX}x Cheaper &amp; 8/8 vs 5/8 on Grok 4.7` : ""}${hSpeedupX ? `, ${hSpeedupX}x Cheaper on Haiku` : ""}</h2>
       <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
@@ -1890,66 +1890,85 @@ const hardSectionHtml =
     : "";
 
 const evalsHtml = pageShell({
-  title: `LLM Coding Evals (Verin vs TypeScript) | Verin`,
-  description: `Reproducible multi-model paired LLM benchmark (n=${pooledBase.length} paired tasks across Claude Sonnet, OpenAI Codex, and Claude Haiku) comparing Verin + verin skill against TypeScript, governed by @deft/accretive.`,
+  title: `LLM & Agent Evals | Verin`,
+  description: `Reproducible multi-vendor AI agent benchmarks across Anthropic Claude, OpenAI Codex, and xAI Grok 4.7: Code-Mode vs Raw MCP, Code-Mode vs Native Bash/Python, and Cold-Start Coding vs TypeScript.`,
   active: "evals",
   canonicalPath: "/evals",
   body: `
 <section class="section" style="padding:2.5rem 0 4rem;border-bottom:none">
   <div class="container">
-    <div class="section-eyebrow">Reproducible Multi-Model Evidence (@deft/accretive)</div>
-    <h1 class="section-title" style="margin-bottom:0.5rem">LLM Coding Evals: Verin vs. TypeScript</h1>
+    <div class="section-eyebrow">Reproducible Multi-Vendor Evidence (Anthropic &middot; OpenAI &middot; xAI)</div>
+    <h1 class="section-title" style="margin-bottom:0.5rem">Verin LLM &amp; Agent Evals</h1>
     <p class="section-lead" style="margin-bottom:1.25rem">
-      Can frontier and fast LLMs write valid, formally verified Verin cold-start using only the 1,207-token <code>verin skill</code> primer?
-      Below are full paired results across <strong>${evalModels.length} models / 2 vendors (n=${pooledBase.length} paired tasks)</strong>. Both TypeScript and Verin run in isolated <code>/tmp</code> sandboxes with zero repo access and receive Attempt 1 (<code>pass@1</code>) plus at most 1 deterministic compiler/test retry (<code>pass@2</code>).
+      Can AI agents actually write Verin reliably, and is sandboxed Verin Code-Mode faster and cheaper than both standard MCP tools and normal bash/Python agents? All results below come from automated paired benchmarks with raw JSON transcripts linked in the repo.
     </p>
+
+    <div class="card" style="padding:1.35rem 1.5rem;margin-bottom:1.5rem;border-color:rgba(52,211,153,0.45);background:linear-gradient(135deg,rgba(16,185,129,0.08),rgba(56,189,248,0.04))">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.65rem">
+        <span class="section-eyebrow" style="margin:0;color:var(--accent)">TL;DR Executive Summary</span>
+        <span style="font-size:0.82rem;color:var(--ink-soft)">Jump to: <a href="#codemode">Code-Mode vs MCP</a> &middot; <a href="#native">vs Native Bash</a> &middot; <a href="#coding">vs TypeScript</a> &middot; <a href="#hard">Hard Suite</a></span>
+      </div>
+      <ul style="margin:0;padding-left:1.2rem;line-height:1.65;font-size:0.95rem">
+        <li><strong>vs. Standard File-Reading MCP (3 vendors, 4 models):</strong> Verin hit <strong>32 / 32 (100%)</strong> exact accuracy vs. <strong>27 / 32 (84%)</strong> for atomic file tools, cutting turns by <strong>57% to 81%</strong>, context tokens by up to <strong>88%</strong>, and cost by <strong>3.3x to 28.7x</strong>.</li>
+        <li><strong>vs. Normal Coding Agents (unrestricted Bash / Python / Grep):</strong> Tied at <strong>24 / 24 (100%)</strong> accuracy across Claude Sonnet, OpenAI Codex, and xAI Grok 4.7. On Claude Sonnet, sandboxed Verin actually <strong>beat normal Claude Code on tokens (-67%), cost (-44%), and speed (-11%)</strong> while removing OS shell access completely.</li>
+        <li><strong>Cold-Start Coding vs. TypeScript (Sonnet, Codex, Haiku):</strong> Matched TypeScript on cold-start <code>pass@1</code> (<strong>95.8%</strong>; <strong>100%</strong> on frontier models) and reached <strong>100% <code>pass@2</code> (48 / 48)</strong> with <strong>46% to 62% fewer lines of code</strong> and <strong>17% to 38% fewer output tokens</strong>.</li>
+      </ul>
+    </div>
 
     <div class="hero-metrics" style="margin-bottom:2rem">
       <div class="metric-card">
-        <div class="metric-value">${avgField(pooledTreat, "passAt1").toFixed(1)}%</div>
-        <div class="metric-label">Pooled Cold-Start pass@1<br><span style="font-size:0.78rem;color:var(--ink-soft)">Matches TS (${avgField(pooledBase, "passAt1").toFixed(1)}%) &middot; 100% Sonnet &amp; Codex</span></div>
+        <div class="metric-value">32 / 32</div>
+        <div class="metric-label">Code-Mode Accuracy (100%)<br><span style="font-size:0.78rem;color:var(--ink-soft)">Sonnet, Codex, Grok 4.7 &amp; Haiku &middot; vs 27/32 Raw MCP &middot; 3x to 29x cheaper</span></div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-value">-44% USD</div>
+        <div class="metric-label">vs. Native Claude Code (Bash)<br><span style="font-size:0.78rem;color:var(--ink-soft)">-67% tokens (Holm p=0.0024) &middot; -11% faster &middot; 8 KB read-only WASM</span></div>
       </div>
       <div class="metric-card">
         <div class="metric-value">${avgField(pooledTreat, "passAt2").toFixed(0)}%</div>
-        <div class="metric-label">Pooled pass@2 (All 3 Models)<br><span style="font-size:0.78rem;color:var(--ink-soft)">48/48 passing (Sonnet + Codex + Haiku)</span></div>
-      </div>
-      <div class="metric-card">
-        <div class="metric-value">${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))}</div>
-        <div class="metric-label">Output Tokens vs TypeScript<br><span style="font-size:0.78rem;color:var(--ink-soft)">${avgField(pooledBase, "outputTokens").toFixed(0)} TS &rarr; ${avgField(pooledTreat, "outputTokens").toFixed(0)} Verin (${pctDeltaStr(avgField(frontSmBase, "outputTokens"), avgField(frontSmTreat, "outputTokens"))} on state machines)</span></div>
+        <div class="metric-label">Cold-Start pass@2 vs. TS<br><span style="font-size:0.78rem;color:var(--ink-soft)">48/48 passing &middot; ${avgField(pooledTreat, "passAt1").toFixed(1)}% pass@1 (100% Sonnet &amp; Codex)</span></div>
       </div>
       <div class="metric-card">
         <div class="metric-value">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</div>
-        <div class="metric-label">Pooled SLOC Compression<br><span style="font-size:0.78rem;color:var(--ink-soft)">${avgField(pooledBase, "sloc").toFixed(1)} &rarr; ${avgField(pooledTreat, "sloc").toFixed(1)} SLOC (Holm p=0.0001)</span></div>
+        <div class="metric-label">Shorter Code vs. TypeScript<br><span style="font-size:0.78rem;color:var(--ink-soft)">${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))} output tokens (-38% / -62% SLOC on Hard Suite)</span></div>
       </div>
     </div>
 
-    <h2 style="font-size:1.35rem;margin:0 0 0.75rem">Per-Model Results (16 Paired Tasks Each, 1,207-Token Primer)</h2>
-    <div class="corpus-table-wrap">
-      <table class="corpus-table">
-        <thead>
-          <tr>
-            <th>Model</th>
-            <th>pass@1 (TS &rarr; Verin)</th>
-            <th>Verin pass@2</th>
-            <th>Safety Catch</th>
-            <th>Output Tokens</th>
-            <th>SLOC</th>
-            <th>Raw Data</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${modelRowsHtml}
-          <tr style="background:var(--surface-2);font-weight:600">
-            <td>Pooled All 3 Models (n=${pooledBase.length})</td>
-            <td>${avgField(pooledBase, "passAt1").toFixed(1)}% &rarr; ${avgField(pooledTreat, "passAt1").toFixed(1)}%</td>
-            <td>${avgField(pooledTreat, "passAt2").toFixed(1)}%</td>
-            <td>${avgField(pooledTreat, "safetyCatchRate").toFixed(1)}%</td>
-            <td>${avgField(pooledBase, "outputTokens").toFixed(0)} &rarr; ${avgField(pooledTreat, "outputTokens").toFixed(0)} (${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))})</td>
-            <td>${avgField(pooledBase, "sloc").toFixed(1)} &rarr; ${avgField(pooledTreat, "sloc").toFixed(1)} <span class="badge-fast">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</span></td>
-            <td><a href="https://github.com/visionik/verin/blob/main/evals/README.md" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem">README &#x2197;</a></td>
-          </tr>
-        </tbody>
-      </table>
+    ${codeModeSectionHtml}
+
+    <div id="coding" style="margin-top:2.25rem">
+      <div class="section-eyebrow">Cold-Start Coding Eval (n=${pooledBase.length} Paired Tasks Across ${evalModels.length} Models)</div>
+      <h2 style="font-size:1.35rem;margin:0.25rem 0 0.75rem">Verin vs. TypeScript: Per-Model Results (16 Paired Tasks Each)</h2>
+      <p style="color:var(--ink-soft);margin:0 0 1rem;font-size:0.95rem">
+        Both TypeScript and Verin run in isolated <code>/tmp</code> sandboxes with zero repo access and receive Attempt 1 (<code>pass@1</code>) plus at most 1 deterministic compiler/test retry (<code>pass@2</code>) using only the compact <code>verin skill</code> primer.
+      </p>
+      <div class="corpus-table-wrap">
+        <table class="corpus-table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>pass@1 (TS &rarr; Verin)</th>
+              <th>Verin pass@2</th>
+              <th>Safety Catch</th>
+              <th>Output Tokens</th>
+              <th>SLOC</th>
+              <th>Raw Data</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${modelRowsHtml}
+            <tr style="background:var(--surface-2);font-weight:600">
+              <td>Pooled All 3 Models (n=${pooledBase.length})</td>
+              <td>${avgField(pooledBase, "passAt1").toFixed(1)}% &rarr; ${avgField(pooledTreat, "passAt1").toFixed(1)}%</td>
+              <td>${avgField(pooledTreat, "passAt2").toFixed(1)}%</td>
+              <td>${avgField(pooledTreat, "safetyCatchRate").toFixed(1)}%</td>
+              <td>${avgField(pooledBase, "outputTokens").toFixed(0)} &rarr; ${avgField(pooledTreat, "outputTokens").toFixed(0)} (${pctDeltaStr(avgField(pooledBase, "outputTokens"), avgField(pooledTreat, "outputTokens"))})</td>
+              <td>${avgField(pooledBase, "sloc").toFixed(1)} &rarr; ${avgField(pooledTreat, "sloc").toFixed(1)} <span class="badge-fast">${pctDeltaStr(avgField(pooledBase, "sloc"), avgField(pooledTreat, "sloc"))}</span></td>
+              <td><a href="https://github.com/visionik/verin/blob/main/evals/README.md" target="_blank" rel="noopener" style="font-family:var(--font-mono);font-size:0.78rem">README &#x2197;</a></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <h2 style="font-size:1.35rem;margin:2rem 0 0.75rem">Breakdown by Domain (Pooled Across All 3 Models)</h2>
@@ -1970,11 +1989,9 @@ const evalsHtml = pageShell({
       </table>
     </div>
 
-    ${codeModeSectionHtml}
-
     ${multiTurnSectionHtml}
 
-    ${hardSectionHtml}
+    <div id="hard">${hardSectionHtml}</div>
 
     ${abSectionHtml}
 
