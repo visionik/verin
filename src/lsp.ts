@@ -1,5 +1,7 @@
 import { check, type CheckedProgram, type Diagnostic } from "./checker.ts";
 import { parseResilient } from "./parser.ts";
+import { formatVerifyExplanation, verifyWasm, type VerifyResult } from "./verify.ts";
+import { emitWasm } from "./wasm-emit.ts";
 
 export interface LspPosition {
   line: number; // 0-based
@@ -199,8 +201,22 @@ const EDGE_VERBS = [
 const CAPABILITIES = ["fs", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "unsafe.wasm"];
 const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval"];
 
+const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; title: string }> = [
+  { re: /\bjson\.parse\(/g, find: "json.parse(", replace: "json.decode(", title: "Replace 'json.parse(' with 'json.decode('" },
+  { re: /\bjson\.stringify\(/g, find: "json.stringify(", replace: "json.encode(", title: "Replace 'json.stringify(' with 'json.encode('" },
+  { re: /\.startsWith\(/g, find: ".startsWith(", replace: ".starts(", title: "Replace '.startsWith(' with '.starts('" },
+  { re: /\.endsWith\(/g, find: ".endsWith(", replace: ".ends(", title: "Replace '.endsWith(' with '.ends('" },
+  { re: /\.includes\(/g, find: ".includes(", replace: ".has(", title: "Replace '.includes(' with '.has('" },
+  { re: /\.length\b/g, find: ".length", replace: ".len", title: "Replace '.length' with '.len'" },
+  { re: /===/g, find: "===", replace: "==", title: "Replace '===' with '=='" },
+  { re: /!==/g, find: "!==", replace: "!=", title: "Replace '!==' with '!='" },
+];
+
 export class LspServer {
-  private docs = new Map<string, { text: string; checked?: CheckedProgram; parseErrors: Diagnostic[] }>();
+  private docs = new Map<
+    string,
+    { text: string; checked?: CheckedProgram; parseErrors: Diagnostic[]; allDiags: Diagnostic[]; verifyResult?: VerifyResult }
+  >();
   private notifications: LspMessage[] = [];
 
   drainNotifications(): LspMessage[] {
@@ -224,6 +240,7 @@ export class LspServer {
             hoverProvider: true,
             definitionProvider: true,
             renameProvider: true,
+            codeActionProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
           serverInfo: { name: "verin-lsp", version: "0.4.1" },
@@ -282,6 +299,12 @@ export class LspServer {
       return { jsonrpc: "2.0", id, result: this.codeLens(uri) };
     }
 
+    if (method === "textDocument/codeAction") {
+      const uri = msg.params.textDocument.uri;
+      const range: LspRange | undefined = msg.params.range;
+      return { jsonrpc: "2.0", id, result: this.codeAction(uri, range) };
+    }
+
     if (id !== undefined) {
       return { jsonrpc: "2.0", id, result: null };
     }
@@ -298,12 +321,40 @@ export class LspServer {
 
     let checked: CheckedProgram | undefined;
     let allDiags: Diagnostic[] = [...parseErrors];
+    let verifyResult: VerifyResult | undefined;
     if (parseErrors.length === 0) {
       checked = check(parsed.program);
-      allDiags = checked.diagnostics;
+      allDiags = [...checked.diagnostics];
+      const hasErrors = allDiags.some((d) => d.severity === "error");
+      const hasFormalProps =
+        (checked.manifest.invariantCount ?? 0) > 0 ||
+        (checked.manifest.ensureCount ?? 0) > 0 ||
+        (checked.manifest.eventuallyCount ?? 0) > 0;
+      const hasExternalIo = (checked.manifest.capabilities ?? []).some((c) =>
+        ["fs", "web", "sh", "sql", "kv", "git", "pty", "proc"].includes(c),
+      );
+      if (!hasErrors && hasFormalProps && !hasExternalIo) {
+        try {
+          const wasm = emitWasm(checked);
+          verifyResult = verifyWasm(wasm, { maxDepth: 8, maxStates: 400 });
+          if (!verifyResult.ok) {
+            const propLineIdx = text
+              .split("\n")
+              .findIndex((ln) => /^\s*(invariant|ensure|eventually)\b/.test(ln));
+            const lineNum = propLineIdx >= 0 ? propLineIdx + 1 : 1;
+            allDiags.push({
+              severity: "error",
+              message: formatVerifyExplanation(verifyResult).trim(),
+              span: { line: lineNum, col: 1, endLine: lineNum, endCol: 40 },
+            });
+          }
+        } catch {
+          // Ignore verification errors on incomplete/unsupported edits
+        }
+      }
     }
 
-    this.docs.set(uri, { text, checked, parseErrors });
+    this.docs.set(uri, { text, checked, parseErrors, allDiags, verifyResult });
 
     this.notifications.push({
       jsonrpc: "2.0",
@@ -313,7 +364,7 @@ export class LspServer {
         diagnostics: allDiags.map((d) => ({
           range: spanToRange(d.span),
           severity: d.severity === "error" ? 1 : 2,
-          source: "statescript",
+          source: d.message.startsWith("FAILED:") ? "verin-verify" : "statescript",
           message: d.message,
         })),
       },
@@ -478,6 +529,17 @@ export class LspServer {
     const doc = this.docs.get(uri);
     if (!doc?.checked) return [];
     const lenses: Array<{ range: LspRange; command: { title: string; command: string; arguments: unknown[] } }> = [];
+    if (doc.verifyResult) {
+      const propLineIdx = doc.text
+        .split("\n")
+        .findIndex((ln) => /^\s*(invariant|ensure|eventually)\b/.test(ln));
+      const line = propLineIdx >= 0 ? propLineIdx : 0;
+      const range: LspRange = { start: { line, character: 0 }, end: { line, character: 1 } };
+      const title = doc.verifyResult.ok
+        ? `✔ Verified (${doc.verifyResult.statesExplored} states, 0 violations)`
+        : `✖ Verification failed: ${doc.verifyResult.violation?.kind ?? "violation"}`;
+      lenses.push({ range, command: { title, command: "verin.verify", arguments: [uri] } });
+    }
     for (const def of doc.checked.symbols.defs) {
       if (def.kind === "flow" || def.kind === "protocol" || def.kind === "machine") {
         const range = spanToRange(def.span);
@@ -489,6 +551,103 @@ export class LspServer {
       }
     }
     return lenses;
+  }
+
+  private codeAction(
+    uri: string,
+    range?: LspRange,
+  ): Array<{
+    title: string;
+    kind: string;
+    isPreferred?: boolean;
+    edit: { changes: Record<string, Array<{ range: LspRange; newText: string }>> };
+  }> {
+    const doc = this.docs.get(uri);
+    if (!doc) return [];
+    const actions: Array<{
+      title: string;
+      kind: string;
+      isPreferred?: boolean;
+      edit: { changes: Record<string, Array<{ range: LspRange; newText: string }>> };
+    }> = [];
+    const seen = new Set<string>();
+    const lines = doc.text.split("\n");
+
+    // 1. Diagnostic-driven quick-fixes (missing `use <cap>`, missing target state)
+    for (const d of doc.allDiags) {
+      const capMatch = d.message.match(/Capability '([^']+)' is used without 'use ([^']+)'/);
+      if (capMatch) {
+        const cap = capMatch[2];
+        const title = `Add 'use ${cap}'`;
+        if (!seen.has(title)) {
+          seen.add(title);
+          actions.push({
+            title,
+            kind: "quickfix",
+            isPreferred: true,
+            edit: {
+              changes: {
+                [uri]: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: `use ${cap}\n` }],
+              },
+            },
+          });
+        }
+      }
+      const stMatch = d.message.match(/Unknown transition target state '([^']+)'/);
+      if (stMatch) {
+        const stName = stMatch[1];
+        const title = `Add 'final state ${stName}'`;
+        if (!seen.has(title)) {
+          seen.add(title);
+          const endLine = lines.length;
+          actions.push({
+            title,
+            kind: "quickfix",
+            edit: {
+              changes: {
+                [uri]: [{ range: { start: { line: endLine, character: 0 }, end: { line: endLine, character: 0 } }, newText: `\nfinal state ${stName}\n` }],
+              },
+            },
+          });
+        }
+      }
+    }
+
+    // 2. Reflex quick-fixes on requested range (or entire file if no range provided)
+    const startLine = Math.max(0, range?.start.line ?? 0);
+    const endLine = Math.min(lines.length - 1, range?.end.line ?? lines.length - 1);
+    for (let li = startLine; li <= endLine; li++) {
+      const ln = lines[li] ?? "";
+      for (const fix of REFLEX_QUICKFIXES) {
+        fix.re.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = fix.re.exec(ln)) !== null) {
+          const key = `${li}:${m.index}:${fix.title}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          actions.push({
+            title: fix.title,
+            kind: "quickfix",
+            isPreferred: true,
+            edit: {
+              changes: {
+                [uri]: [
+                  {
+                    range: {
+                      start: { line: li, character: m.index },
+                      end: { line: li, character: m.index + m[0].length },
+                    },
+                    newText: fix.replace,
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
+    }
+
+    return actions;
   }
 }
 

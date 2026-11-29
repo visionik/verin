@@ -209,3 +209,15 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/diff-and-worker-ui.test.ts` + `test/durable-runtime.test.ts`: **8 / 8 passing** (including real `SIGKILL` crash recovery and zero-CDN assertion).
   - External runtime/UI dependencies added: **0**.
 - **Verdict:** **PROMOTED.**
+
+## Cycle 13 - Live Formal Verification Diagnostics + 1-Click Quick-Fixes in `verin lsp`
+- **Category:** Better DX (Editor & IDE Experience)
+- **Hypothesis:** `verin lsp` previously published only parse/type errors and offered no `textDocument/codeAction` quick-fixes or live formal verification feedback. Running bounded `verifyWasm` (`maxDepth: 8, maxStates: 400`) inside `LspServer.analyze()` on pure verifiable specs (surfacing `verin-verify` counterexample squiggles + live `✔ Verified` / `✖ Verification failed` CodeLens) and adding 1-click `codeAction` quick-fixes for missing `use <cap>`, unknown target states, and 8 common JS/Python reflexes (`json.parse`, `json.stringify`, `.startsWith`, `.endsWith`, `.includes`, `.length`, `===`, `!==`) eliminates the edit-compile-CLI loop inside any LSP editor.
+- **Changes:**
+  - `src/lsp.ts`: advertise `codeActionProvider: true`, run live bounded `verifyWasm` in `analyze()` with `formatVerifyExplanation` counterexample diagnostics, add live verification status CodeLens, and implement `codeAction()` quick-fixes.
+  - `test/lsp-quickfix-verify.test.ts`: live violation -> edit -> verified CodeLens transition test + all diagnostic-driven and reflex quick-fix tests (including on files with parse errors).
+- **Measurement:**
+  - Live safety bug verification + counterexample publish + edit-to-green re-verification round-trip: **`61.6ms` total**.
+  - Quick-fix generation across 7 fixes (missing `use fs`, missing `final state`, and JS reflexes): **`4.3ms`**, **100% (7/7) actionable WorkspaceEdits**.
+  - Guardrails: `test/lsp-quickfix-verify.test.ts` + `test/protocols-flow-lsp.test.ts` **8 / 8 passing**, `npm run build` 44 JS modules clean.
+- **Verdict:** **PROMOTED.**
