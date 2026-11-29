@@ -4,3 +4,5 @@ dist/
 !runtime/verin_rt.wasm
 *.snap.json
 evals/results.sqlite*
+__pycache__/
+*.pyc
