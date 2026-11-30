@@ -1,4 +1,5 @@
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
+import { isInternalCompilerVar } from "./target.ts";
 
 export interface StateEventDiff {
   state: string;
@@ -141,22 +142,9 @@ export function diffManifests(
     });
   }
 
-function isInternalVarName(name: string): boolean {
-  return (
-    name.startsWith("__scxml_") ||
-    name.startsWith("__shist_") ||
-    name.startsWith("__dhist_") ||
-    name.startsWith("__sc_") ||
-    name.startsWith("__par_") ||
-    name.startsWith("__rep_") ||
-    name.startsWith("__retry_") ||
-    name === "__prev__"
-  );
-}
-
   const varDiff = setDiff(
-    after.vars.map((v) => v.name).filter((n) => !isInternalVarName(n)),
-    before.vars.map((v) => v.name).filter((n) => !isInternalVarName(n)),
+    after.vars.map((v) => v.name).filter((n) => !isInternalCompilerVar(n)),
+    before.vars.map((v) => v.name).filter((n) => !isInternalCompilerVar(n)),
   );
   for (const rv of varDiff.removed) {
     issues.push({

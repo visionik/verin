@@ -1,20 +1,6 @@
 import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { formalTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
-
-function isInternalFormalVar(name: string): boolean {
-  return (
-    name.startsWith("__scxml_") ||
-    name.startsWith("__shist_") ||
-    name.startsWith("__dhist_") ||
-    name.startsWith("__sc_") ||
-    name.startsWith("__par_") ||
-    name.startsWith("__rep_") ||
-    name.startsWith("__retry_") ||
-    name === "__prev__" ||
-    name === "__tless_tr"
-  );
-}
+import { formalTarget, isInternalCompilerVar, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 
 function leanDefaultForType(ty: string): string {
   if (ty === "Bool") return "false";
@@ -44,7 +30,7 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
   checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };
   const ns = sanitizeIdent(moduleName);
-  const userVars = checked.program.vars.filter((v) => !isInternalFormalVar(v.name));
+  const userVars = checked.program.vars.filter((v) => !isInternalCompilerVar(v.name));
   const ctxFieldSet = new Set(userVars.map((v) => v.name));
   const ctxFieldTypes = new Map<string, string>(
     userVars.map((v) => [v.name, inferLeanType(v.init, v.typeName)]),
@@ -256,7 +242,7 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
   const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
   checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };
   const mod = sanitizeIdent(moduleName);
-  const userVars = checked.program.vars.filter((v) => !isInternalFormalVar(v.name));
+  const userVars = checked.program.vars.filter((v) => !isInternalCompilerVar(v.name));
   const userVarNameSet = new Set(userVars.map((v) => v.name));
   const stringVars = new Set(
     userVars
@@ -475,7 +461,7 @@ function buildLeanCtxUpdate(
       if (!lhsTy) continue;
       const k = leanIdent(s.name);
       const rhs =
-        s.value.kind === "ident" && isInternalFormalVar(s.value.name)
+        s.value.kind === "ident" && isInternalCompilerVar(s.value.name)
           ? leanDefaultForType(lhsTy)
           : exprToLean(s.value, true, viewNames, stringVars, paramEnv);
       if (s.op === "=") updates.set(k, rhs);
@@ -510,7 +496,7 @@ function exprToLean(
       return `#[${expr.elements.map((el) => exprToLean(el, useCtx, viewNames, stringVars, paramEnv)).join(", ")}]`;
     case "ident":
       if (paramEnv?.has(expr.name)) return paramEnv.get(expr.name)!;
-      if (isInternalFormalVar(expr.name)) return "0";
+      if (isInternalCompilerVar(expr.name)) return "0";
       if (useCtx && viewNames?.has(expr.name)) return `(${leanIdent(expr.name)} ms)`;
       return useCtx ? `ms.ctx.${leanIdent(expr.name)}` : leanIdent(expr.name);
     case "prop":
@@ -644,7 +630,7 @@ function emitTlaVarUpdates(
       if (!allowed.has(s.name)) continue;
       const k = sanitizeIdent(s.name);
       const rhs =
-        s.value.kind === "ident" && isInternalFormalVar(s.value.name)
+        s.value.kind === "ident" && isInternalCompilerVar(s.value.name)
           ? (stringVars?.has(s.name) ? '""' : "0")
           : exprToTla(s.value, stringVars, paramEnv);
       if (s.op === "=") modified.set(k, rhs);
@@ -699,7 +685,7 @@ function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, 
       return `<<${expr.elements.map((el) => exprToTla(el, stringVars, paramEnv)).join(", ")}>>`;
     case "ident":
       if (paramEnv?.has(expr.name)) return paramEnv.get(expr.name)!;
-      if (isInternalFormalVar(expr.name)) return "0";
+      if (isInternalCompilerVar(expr.name)) return "0";
       return sanitizeIdent(expr.name);
     case "prop":
       if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {

@@ -121,6 +121,8 @@ test("Durable Worker HTTP server serves live Worker Studio HTML at GET / and GET
     assert.match(html, /id="instStatus"/);
     assert.match(html, /exportAudit\(\)/);
     assert.match(html, /renderStateGraph/);
+    assert.match(html, /id="showInternalVars"/);
+    assert.match(html, /isInternalStudioVar/);
     assert.doesNotMatch(html, /https?:\/\//i, "Worker Studio must stay 100% zero-dep with no external CDN links");
 
     const diffBadRes = await fetch(`${srv.url}/workflows/deploy/diff`, {

@@ -13,6 +13,7 @@ import {
 } from "./host.ts";
 import { resolveProgramImports } from "./modules.ts";
 import { parse } from "./parser.ts";
+import { isInternalCompilerVar } from "./target.ts";
 import { emitWasm, type EmitWasmOptions } from "./wasm-emit.ts";
 
 export interface TraceVarDiff {
@@ -79,19 +80,6 @@ function stableValJson(v: unknown): string {
   } catch {
     return String(v);
   }
-}
-
-function isInternalCompilerVar(name: string): boolean {
-  return (
-    name.startsWith("__scxml_") ||
-    name.startsWith("__shist_") ||
-    name.startsWith("__dhist_") ||
-    name.startsWith("__sc_") ||
-    name.startsWith("__par_") ||
-    name.startsWith("__rep_") ||
-    name.startsWith("__retry_") ||
-    name === "__prev__"
-  );
 }
 
 function computeVarDiffs(prev: Snapshot | null, next: Snapshot, includeInternal = false): TraceVarDiff[] {

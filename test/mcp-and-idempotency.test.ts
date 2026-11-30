@@ -557,4 +557,29 @@ final state done(v)
   const compactNames = ((compactList?.result as any).tools as Array<{ name: string }>).map((t) => t.name);
   assert.equal(compactNames.includes("verin_trace"), false);
   assert.equal(compactNames.includes("verin_run"), true);
+
+  // Verify paused SCXML verin_run exposes clean user `vars` without leaking internal __scxml_* registers
+  const scxmlResp = handleMcpJsonRpc({
+    jsonrpc: "2.0",
+    id: 65,
+    method: "tools/call",
+    params: {
+      name: "verin_run",
+      arguments: {
+        source: `
+var count = 0
+state flow {
+  initial state a { on go { count += 1; raise bumped() } -> b }
+  state b { on bumped { count += 10 } }
+}
+`,
+        events: [{ name: "go" }],
+      },
+    },
+  });
+  const scxmlPayload = JSON.parse((scxmlResp?.result as any).content[0].text);
+  assert.equal(scxmlPayload.ok, true);
+  assert.equal(scxmlPayload.state, "flow.b");
+  assert.deepEqual(scxmlPayload.vars, { count: 11 });
+  assert.equal("__scxml_iq" in scxmlPayload.vars, false);
 });

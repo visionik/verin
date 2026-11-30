@@ -1,5 +1,34 @@
 import type { Expr, MatchArm, MatchPattern, Program, Span, StateDecl, Stmt } from "./ast.ts";
 
+/**
+ * Returns true if `name` is an internal compiler-synthesized durable variable
+ * (e.g., SCXML internal queue / history registers, parallel/child-machine bookkeeping,
+ * retry counters, or `__prev__` history) that should be hidden from user-facing
+ * traces, diffs, formal models, and inspector UIs by default.
+ */
+export function isInternalCompilerVar(name: string): boolean {
+  return (
+    name.startsWith("__scxml_") ||
+    name.startsWith("__shist_") ||
+    name.startsWith("__dhist_") ||
+    name.startsWith("__sc_") ||
+    name.startsWith("__par_") ||
+    name.startsWith("__rep_") ||
+    name.startsWith("__retry_") ||
+    name === "__prev__" ||
+    name === "__tless_tr"
+  );
+}
+
+/** Returns a shallow copy of `vars` containing only user-declared durable variables. */
+export function filterUserVars(vars: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(vars)) {
+    if (!isInternalCompilerVar(k)) out[k] = v;
+  }
+  return out;
+}
+
 export interface CompileTarget {
   backend: "wasm" | "llvm" | "formal";
   simd: boolean;

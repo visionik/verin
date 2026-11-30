@@ -900,3 +900,19 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `gitignore-match`: **`3.913us -> 1.13–1.35us` (~3.0–3.5x faster LLVM Native)**; `posix-path`: **`0.268us -> 0.207us` (`-22.8%`, `4.04x` faster than V8 JS!)**; 16-lib polyglot `wasmFastUs` **`-9.2%`** (`1.0666 -> 0.9683us`), `llvmUs` **`-1.6%`**, 100% parity.
   - `test/v06-stdlib-perf.test.ts` + `test/corpus.test.ts`: **all PASS** (3-engine parity verified).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 52 - Sound SCXML Bisimulation Quotient in `verifyWasm` (2.06x Faster / -52.9% States) + Bitset Event Domains + Worker Studio & MCP Polish + Shared `isInternalCompilerVar`
+- **Category:** Faster + Better AX + Better UX + Better Code Quality (Model Checker, Worker Studio, MCP Server, DRY Consolidation)
+- **Hypothesis:** Auditing `verifyWasm`, Worker Studio UI (`src/durable-runtime.ts`), and `verin mcp` (`src/mcp-server.ts`) on v0.6.0 SCXML + `bitset` machines revealed: (1) `canonicalKey` hashed dead SCXML ring-buffer slots (`__scxml_iq`, `__scxml_iq_head`, `__scxml_iq_tail`, `__scxml_iq_a*`, `__scxml_done_*`, `__tless_tr`) even when the internal queue was drained (`head === tail`), doubling the explored state space on every `raise`; (2) `buildTypedEventDomain` had no symbolic domain for `bitset`-typed event parameters; (3) Worker Studio dumped 64-element `__scxml_iq` arrays into the Durable Vars panel; (4) paused MCP `verin_run` responses lacked a clean user-vars summary; and (5) `isInternalCompilerVar` was copy-pasted across 4 modules.
+- **Changes:**
+  - `src/target.ts`: exported canonical `isInternalCompilerVar` & `filterUserVars`, replacing 4 duplicated definitions across `src/trace.ts`, `src/diff.ts`, `src/formal-emit.ts`, and `src/verify.ts`.
+  - `src/verify.ts`: implemented sound SCXML empty-queue bisimulation quotient in `canonicalKey` (omitting dead ring-buffer slots when `__scxml_iq_head === __scxml_iq_tail` while strictly preserving `__shist_*`, `__dhist_*`, `__scxml_booted`, `__prev__`, `__par_*`, `__sc_*`), and added bitset-aware symbolic domains (`[0, firstFlag, allMask]`) in `buildTypedEventDomain`.
+  - `src/durable-runtime.ts`: filtered internal compiler vars in Worker Studio's Durable Vars inspector by default with a 1-click "Show internal vars" toggle (keeping persisted snapshots 100% untouched).
+  - `src/mcp-server.ts`: attached clean user `vars: filterUserVars(...)` on paused `verin_run` responses and refreshed `ParseError` hint with v0.6.0 `bitset`/`initial`/`always`/`raise` syntax.
+  - `test/verify-typed-domains.test.ts`, `test/diff-and-worker-ui.test.ts`, `test/mcp-and-idempotency.test.ts`: added regression tests for SCXML quotient state reduction, bitset safety bug detection, Worker Studio toggle, and MCP clean `vars`.
+- **Measurement:**
+  - `verifyWasm` on `examples/15-scxml-release-orchestrator.verin`: **`873 -> 411 states (-52.9%)`**, **`1,722 -> 840 transitions (-51.2%)`**, **`1,125ms -> 546.5ms (2.06x faster)`**, `exhaustive: true`.
+  - Bitset-typed event parameter violation (`on grant(p: Perms)` violating `invariant !cur.admin`): **caught immediately** via symbolic bitset probing.
+  - `test/verify-typed-domains.test.ts`, `test/diff-and-worker-ui.test.ts`, `test/mcp-and-idempotency.test.ts`, `test/trace-cli.test.ts`, `test/formal-provers.test.ts`: **20 / 20 PASS**.
+- **Verdict:** **PROMOTED.**

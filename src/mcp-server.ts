@@ -17,6 +17,7 @@ import { initMachine, readManifest, stepMachine, type HostOptions, type Snapshot
 import { resolveProgramImports } from "./modules.ts";
 import { parse } from "./parser.ts";
 import { getAgentPrimer } from "./skill.ts";
+import { filterUserVars } from "./target.ts";
 import { formatTraceTimeline, traceExecution } from "./trace.ts";
 import { emitSmtLib, formatVerifyExplanation, verifyWasm } from "./verify.ts";
 import { emitWasm } from "./wasm-emit.ts";
@@ -679,6 +680,8 @@ export function handleMcpJsonRpc(
           if (comp.manifest.capabilities.length > 0) payload.capabilities = comp.manifest.capabilities;
           if (lastJournal?.hash) payload.journalHash = lastJournal.hash;
           payload.state = res.snapshot.state;
+          const userVars = filterUserVars(res.snapshot.rootVars ?? {});
+          if (Object.keys(userVars).length > 0) payload.vars = userVars;
           payload.snapshot = res.snapshot;
         }
         return {
@@ -697,7 +700,7 @@ export function handleMcpJsonRpc(
       const msg = err?.message ?? String(err);
       let hint: string | undefined;
       if (/ParseError/i.test(msg)) {
-        hint = "Verin syntax: no let/const/function/===; use x = 1, fn f(a) { ... }, while cond { ... }, ==/!=, r[k] = v, r.a = v.";
+        hint = "Verin syntax: no let/const/function/===; use x = 1, fn f(a) { ... }, while cond { ... }, bitset F : u8 { a, b }, initial state s { always when cond -> t }, raise ev(), ==/!=, r[k] = v, r.a = v.";
       } else if (/Unknown host call/i.test(msg) && !/hint:/i.test(msg)) {
         hint = "Built-ins: int/float/num/str/keys/values/entries/uniq, json.decode/encode, data.csv/ndjson, .starts/.ends/.has/.slice/.split/.trim.";
       } else if (/string|number|NaN|type/i.test(msg)) {

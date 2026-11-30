@@ -1350,7 +1350,10 @@ function renderWorkerStudioHtml(): string {
       <div id="evMsg" class="muted" style="margin-bottom:0.5rem"></div>
       <div class="muted">Pure Views</div>
       <pre id="inspViews">{}</pre>
-      <div class="muted">Snapshot Output &amp; Durable Vars</div>
+      <div class="row-flex" style="justify-content:space-between;align-items:center">
+        <div class="muted">Snapshot Output &amp; Durable Vars</div>
+        <label class="muted" style="font-size:0.75rem;cursor:pointer"><input id="showInternalVars" type="checkbox" onchange="renderInspVars()" style="width:auto;margin-right:0.25rem"/>Show internal vars</label>
+      </div>
       <pre id="inspVars">{}</pre>
       <div class="muted">Time-Travel Replay &amp; SHA-256 Hash-Chained Journal</div>
       <div class="scrubber" id="scrubBar">
@@ -1545,6 +1548,22 @@ function exportAudit() {
   a.remove();
   URL.revokeObjectURL(url);
 }
+function isInternalStudioVar(k) {
+  return k.startsWith('__scxml_') || k.startsWith('__shist_') || k.startsWith('__dhist_') ||
+    k.startsWith('__sc_') || k.startsWith('__par_') || k.startsWith('__rep_') ||
+    k.startsWith('__retry_') || k === '__prev__' || k === '__tless_tr';
+}
+function renderInspVars() {
+  if (!lastRec) return;
+  const showAll = Boolean(document.getElementById('showInternalVars')?.checked);
+  const rawVars = (lastRec.snapshot && lastRec.snapshot.rootVars) || {};
+  const vars = showAll ? rawVars : Object.fromEntries(Object.entries(rawVars).filter(([k]) => !isInternalStudioVar(k)));
+  document.getElementById('inspVars').textContent = JSON.stringify({
+    output: lastRec.snapshot.output,
+    rootVars: vars,
+    timers: lastRec.timers,
+  }, null, 2);
+}
 async function selectInst(id) { selectedId = id; scrubIdx = null; await refreshAll(); }
 async function loadInspector(id) {
   const [rec, rep, vws] = await Promise.all([
@@ -1573,11 +1592,7 @@ async function loadInspector(id) {
     '<button class="sec" onclick="document.getElementById(\\'evName\\').value=' + JSON.stringify(ev) + '">' + ev + '</button>'
   ).join('');
   document.getElementById('inspViews').textContent = JSON.stringify(vws.body.views || {}, null, 2);
-  document.getElementById('inspVars').textContent = JSON.stringify({
-    output: rec.body.snapshot.output,
-    rootVars: rec.body.snapshot.rootVars,
-    timers: rec.body.timers,
-  }, null, 2);
+  renderInspVars();
   applyScrubView();
 }
 async function doSpawn() {

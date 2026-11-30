@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compile, verifyWasm, formatVerifyExplanation } from "../src/index.ts";
 
@@ -226,4 +226,28 @@ machine SafeGate {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("SCXML empty-queue bisimulation quotient halves state space while bitset-typed event domains catch real bugs", () => {
+  // 1. Bisimulation quotient on examples/15-scxml-release-orchestrator.verin (previously 873 states -> 411!)
+  const scxmlSrc = readFileSync(resolve(import.meta.dirname, "../examples/15-scxml-release-orchestrator.verin"), "utf8");
+  const r1 = verifyWasm(compile(scxmlSrc).wasm, { maxStates: 2000, maxDepth: 20 });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.exhaustive, true);
+  assert.ok(r1.statesExplored < 500, `expected <500 states after SCXML quotient, got ${r1.statesExplored}`);
+
+  // 2. Soundness check: bitset-typed event parameter probes [0, firstFlag, ALL] and catches an unguarded flag bug
+  const buggyBitset = `
+bitset Perms : u8 { read, write, admin }
+var cur: Perms = Perms.NONE
+invariant !cur.admin
+state ready {
+  on grant(p: Perms) { cur = p }
+  on finish -> done
+}
+final state done
+`;
+  const r2 = verifyWasm(compile(buggyBitset).wasm);
+  assert.equal(r2.ok, false, "expected bitset-typed event domain to catch admin flag violation");
+  assert.equal(r2.violation?.kind, "safety");
 });
