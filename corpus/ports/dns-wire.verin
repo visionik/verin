@@ -6,24 +6,13 @@
 /// - Length-prefixed QNAME domain label encoding/decoding + RFC 1035 §4.1.4 compression pointers
 /// - Prevents DNS compression-pointer infinite-loop DoS (max 16 pointer hops!).
 
-fn ascii_char(code: int): str {
-  tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-  if code >= 32 && code <= 126 { return tbl.slice(code - 32, code - 31) }
-  return "?"
-}
-
-fn char_to_ascii(ch: str): int {
-  tbl = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
-  p = tbl.indexOf(ch)
-  return p >= 0 ? p + 32 : 63
-}
-
 fn decode_qname(bytes: list, start_off: int): record {
   n = bytes.len
   off = start_off
   jumped = false
   end_off = start_off
-  labels = []
+  sb = str.builder(cap: 64)
+  has_lbl = false
   hops = 0
 
   for _step in 0..128 {
@@ -31,7 +20,7 @@ fn decode_qname(bytes: list, start_off: int): record {
     llen = int(bytes[off])
     if llen == 0 {
       if !jumped { end_off = off + 1 }
-      return { ok: true, name: labels.join("."), next_off: end_off }
+      return { ok: true, name: sb.str(), next_off: end_off }
     }
     // Compression pointer: top 2 bits == 11 (llen >= 192)
     if llen >= 192 {
@@ -48,11 +37,12 @@ fn decode_qname(bytes: list, start_off: int): record {
       return { ok: false, error: "invalid label length" }
     } else {
       if off + 1 + llen > n { return { ok: false, error: "label out of bounds" } }
-      lbl = ""
+      if has_lbl { sb.push.byte(46) }
       for i in 0..llen {
-        lbl = lbl + ascii_char(int(bytes[off + 1 + i]))
+        ch = int(bytes[off + 1 + i])
+        sb.push.byte(ch >= 32 && ch <= 126 ? ch : 63)
       }
-      labels = [...labels, lbl]
+      has_lbl = true
       off += 1 + llen
     }
   }
@@ -110,7 +100,8 @@ fn encode_dns_query(id: int, domain: str, qtype: int): list {
     if lbl.len > 0 {
       out = [...out, lbl.len]
       for i in 0..lbl.len {
-        out = [...out, char_to_ascii(lbl.slice(i, i + 1))]
+        ch = lbl.byte(i)
+        out = [...out, ch >= 32 && ch <= 126 ? ch : 63]
       }
     }
   }

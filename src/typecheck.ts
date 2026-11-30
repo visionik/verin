@@ -415,7 +415,12 @@ function checkStmts(
         inferExpr(s.target, env, nomEnv, durableNames, ctx);
         inferExpr(s.index, env, nomEnv, durableNames, ctx);
         inferExpr(s.value, env, nomEnv, durableNames, ctx);
-        if (s.target.kind === "ident" && durableNames.has(s.target.name) && !ctx.durableTypedArrays.has(s.target.name)) {
+        if (
+          s.target.kind === "ident" &&
+          durableNames.has(s.target.name) &&
+          !ctx.durableTypedArrays.has(s.target.name) &&
+          env.get(s.target.name) !== "list"
+        ) {
           diagnostics.push({
             severity: "error",
             message: `Type error: cannot mutate durable statechart variable '${s.target.name}' in-place with indexed assignment`,

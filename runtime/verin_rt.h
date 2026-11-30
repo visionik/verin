@@ -272,6 +272,7 @@ void verin_store_durable(VerinRtHeader* h, VerinVal* slot, VerinVal v);
 void verin_rec_set_durable(VerinRtHeader* h, VerinVal* slot, VerinVal key, VerinVal val);
 void verin_rec_del_durable(VerinRtHeader* h, VerinVal* slot, VerinVal key);
 void verin_list_append_durable(VerinRtHeader* h, VerinVal* slot, VerinVal item);
+void verin_list_set_durable(VerinRtHeader* h, VerinVal* slot, VerinVal kv, int32_t op, VerinVal val);
 void verin_list_slice1_durable(VerinRtHeader* h, VerinVal* slot);
 void verin_list_shift_push_durable(VerinRtHeader* h, VerinVal* slot, VerinVal item);
 void verin_list_remove_eq_durable(VerinRtHeader* h, VerinVal* slot, VerinVal target);

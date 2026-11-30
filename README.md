@@ -5,8 +5,8 @@
 [Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [226-Port Corpus](https://verin-lang.org/corpus) · [Agent Evals](https://verin-lang.org/evals) · [Live Server Stats](https://verin-lang.org/stats)
 
 **Verin** (`.verin`) is a small, zero-dependency programming language combining **capability sandboxing**, **JSON-snapshot durability**, **W3C SCXML hierarchical statechart model checking**, and **dual compilation** from one source file to:
-1. **Sandboxed WebAssembly (`.wasm`):** ~8.3 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
-2. **Full-LTO LLVM Native binaries (`--target native`):** ~65.2 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
+1. **Sandboxed WebAssembly (`.wasm`):** ~8.4 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
+2. **Full-LTO LLVM Native binaries (`--target native`):** ~66.1 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
 3. **Formal verification models:** built-in BFS model checking (`verin verify`) on the compiled `.wasm` binary plus 1:1 exports to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2**.
 
 ---
@@ -132,22 +132,22 @@ To measure Verin beyond micro-benchmarks, we ported **226 permissively licensed 
 
 | Metric | Measured Result (`corpus/benchmarks.sqlite`, n=226) |
 | :--- | :--- |
-| **Source lines (SLOC)** | `38,783 -> 18,042` (**-53.5%**) |
-| **Cyclomatic complexity** | `8,772 -> 6,584` (**-24.9%**) |
-| **Sandboxed `.wasm` size** | **8.3 KB** avg (3.2 KB to 19.8 KB) |
-| **LLVM Native binary size** | **66.7 KB** avg (31.7 KB to 218.6 KB) |
-| **Verin LLVM Native vs OG** | Faster on **208 / 226 (92.0%)** (median **2.83x**, geomean **2.79x**, range **0.21x to 52.08x**) |
-| **Verin WASM (`i64`) vs OG** | Faster on **16 / 226** (median **0.20x**, max **5.42x**; pays JS-to-WASM marshaling + fuel metering in Node) |
+| **Source lines (SLOC)** | `38,836 -> 18,053` (**-53.5%**) |
+| **Cyclomatic complexity** | `8,791 -> 6,598` (**-24.9%**) |
+| **Sandboxed `.wasm` size** | **8.4 KB** avg (3.2 KB to 19.8 KB) |
+| **LLVM Native binary size** | **66.1 KB** avg (31.7 KB to 226 KB) |
+| **Verin LLVM Native vs OG** | Faster on **213 / 226 (94.2%)** (median **2.84x**, geomean **2.84x**, range **0.25x to 52.09x**) |
+| **Verin WASM (`i64`) vs OG** | Faster on **16 / 226** (median **0.19x**, max **5.42x**; pays JS-to-WASM marshaling + fuel metering in Node) |
 
-> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats 92.0% of bare upstream libraries across 6 languages (94.7% vs JS/TS) *while* doing far more work under the hood: deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with `transact`/`unwind` rollback, and model-checkable W3C SCXML statecharts, all in `-53.5%` fewer lines of code.
+> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats 94.2% of bare upstream libraries across 6 languages (96.7% vs JS/TS, 75.0% vs Rust) *while* doing far more work under the hood: deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with `transact`/`unwind` rollback, and model-checkable W3C SCXML statecharts, all in `-53.5%` fewer lines of code.
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
 | **Python 3.14** | 4 | **4 / 4** | **19.1x** | `py-shlex-split` **50.4x**, `py-fnmatch-glob` **37.8x**, `py-textwrap-dedent` **10.1x** |
 | **TypeScript (V8)** | 11 | **10 / 11** | **3.53x** | `jwt-lite` **15.8x**, `stomp-parser` **12.15x**, `cron-schedule` **11.34x** |
-| **JavaScript (V8)** | 198 | **188 / 198** | **2.83x** | `p-limit` **52.1x**, `ulid-codec` **27.5x**, `normalize-path` **6.71x**, `scxml-order-machine` **3.19x** |
+| **JavaScript (V8)** | 198 | **192 / 198** | **2.89x** | `p-limit` **52.1x**, `ulid-codec` **27.5x**, `normalize-path` **6.71x**, `dns-wire` **1.92x** |
+| **Rust (`rustc -O`)** | 4 | **3 / 4** | **1.19x** | `rs-aho-find` **1.62x**, `rs-zigzag-varint` **1.47x**, `rs-percent-encode` **1.04x** |
 | **Go 1.24** | 5 | **3 / 5** | **1.17x** | `go-filepath-clean` **2.71x**, `gobreaker` **1.38x**, `go-net-ip4` **1.01x** |
-| **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.00x** | `rs-zigzag-varint` **1.29x**, `rs-percent-encode` **1.06x**, `rs-aho-find` **0.91x** |
 | **C (`clang -O3`)** | 4 | **1 / 4** | **0.79x** | `c-jsmn-tokens` **1.04x**, `c-pico-status` **0.88x**, `c-siphash24` **0.71x** |
 
 ### Paired LLM Coding Evals & Code-Mode MCP Benchmarks

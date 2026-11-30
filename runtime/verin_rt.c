@@ -1636,17 +1636,26 @@ VerinVal verin_list_new(VerinRtHeader* h) {
   return verin_tag_ptr(VERIN_TAG_LIST, l);
 }
 
+static __attribute__((noinline, cold)) void verin_list_grow(VerinRtHeader* h, VerinList* l) {
+  uint32_t ncap = l->cap ? l->cap * 2u : 8u;
+  VerinVal* nitems = (l->flags & VERIN_STR_ARENA)
+                      ? (VerinVal*)verin_arena_alloc(&h->arena, sizeof(VerinVal) * ncap)
+                      : (VerinVal*)malloc(sizeof(VerinVal) * ncap);
+  if (!nitems) abort();
+  if (l->len > 0) memcpy(nitems, l->items, sizeof(VerinVal) * l->len);
+  if (!(l->flags & VERIN_STR_ARENA)) free(l->items);
+  l->items = nitems;
+  l->cap = ncap;
+}
+
 VerinVal verin_list_push(VerinRtHeader* h, VerinVal lv, VerinVal item) {
   VerinList* l = verin_as_list(lv);
   if (__builtin_expect(l->len >= l->cap, 0)) {
-    uint32_t ncap = l->cap ? l->cap * 2u : 8u;
-    VerinVal* nitems = (l->flags & VERIN_STR_ARENA)
-                        ? (VerinVal*)verin_arena_alloc(&h->arena, sizeof(VerinVal) * ncap)
-                        : (VerinVal*)malloc(sizeof(VerinVal) * ncap);
-    if (l->len > 0) memcpy(nitems, l->items, sizeof(VerinVal) * l->len);
-    if (!(l->flags & VERIN_STR_ARENA)) free(l->items);
-    l->items = nitems;
-    l->cap = ncap;
+    verin_list_grow(h, l);
+  }
+  if (__builtin_expect(item < VERIN_TAG_STR, 1)) {
+    l->items[l->len++] = item;
+    return lv;
   }
   VerinVal stored = (l->flags & VERIN_STR_ARENA) ? item : verin_promote(h, item);
   l->items[l->len++] = stored;
@@ -1684,15 +1693,17 @@ VerinVal verin_list_append_local(VerinRtHeader* h, VerinVal lv, VerinVal item) {
     VerinList* l = verin_as_list(lv);
     if (__builtin_expect(l->rc == 1 && (l->flags & VERIN_STR_ARENA) != 0 && l->len < l->cap, 1)) {
       l->items[l->len++] = item;
-      if (__builtin_expect(verin_is_str(item), 1)) {
-        VerinStr* s = verin_as_str(item);
-        if (__builtin_expect((s->flags & VERIN_STR_BUILDER) != 0, 0)) s->rc++;
-      } else if (__builtin_expect(verin_is_list_v(item), 0)) {
-        VerinList* il = verin_as_list(item);
-        if (il->flags & VERIN_STR_ARENA) il->rc++;
-      } else if (__builtin_expect(verin_is_rec_v(item), 0)) {
-        VerinRec* ir = verin_as_rec(item);
-        if (ir->flags & VERIN_STR_ARENA) ir->rc++;
+      if (item >= VERIN_TAG_STR) {
+        if (__builtin_expect(verin_is_str(item), 1)) {
+          VerinStr* s = verin_as_str(item);
+          if (__builtin_expect((s->flags & VERIN_STR_BUILDER) != 0, 0)) s->rc++;
+        } else if (__builtin_expect(verin_is_list_v(item), 0)) {
+          VerinList* il = verin_as_list(item);
+          if (il->flags & VERIN_STR_ARENA) il->rc++;
+        } else if (__builtin_expect(verin_is_rec_v(item), 0)) {
+          VerinRec* ir = verin_as_rec(item);
+          if (ir->flags & VERIN_STR_ARENA) ir->rc++;
+        }
       }
       return lv;
     }
@@ -3320,6 +3331,38 @@ void verin_rec_del_durable(VerinRtHeader* h, VerinVal* slot, VerinVal kv) {
     }
   }
   verin_store_durable(h, slot, verin_rec_del_dyn(h, cur, kv));
+}
+
+/* O(1) in-place CoW mutation for durable `list[i] = v` when uniquely owned (rc == 1)! */
+void verin_list_set_durable(VerinRtHeader* h, VerinVal* slot, VerinVal kv, int32_t op, VerinVal val) {
+  VerinVal cur = *slot;
+  if (__builtin_expect(verin_is_list_v(cur), 1)) {
+    VerinList* l = verin_as_list(cur);
+    if (__builtin_expect(!(l->flags & VERIN_STR_ARENA) && l->rc == 1, 1)) {
+      int32_t idx = verin_unbox_i32(kv);
+      if (idx < 0) idx += (int32_t)l->len;
+      if (__builtin_expect(idx >= 0 && (uint32_t)idx < l->len, 1)) {
+        VerinVal old_el = l->items[idx];
+        VerinVal nextVal = val;
+        if (op != 0) {
+          double c = verin_is_num(old_el) ? verin_unbox_f64(old_el) : 0.0;
+          double r = verin_unbox_f64(val);
+          nextVal = verin_box_f64(op == 1 ? (c + r) : (c - r));
+        }
+        if (old_el != nextVal) {
+          if (__builtin_expect((nextVal < VERIN_TAG_STR) & (old_el < VERIN_TAG_STR), 1)) {
+            l->items[idx] = nextVal;
+          } else {
+            l->items[idx] = verin_promote(h, nextVal);
+            verin_defer_push(h, old_el);
+          }
+        }
+      }
+      return;
+    }
+  }
+  VerinVal updated = verin_index_set_dyn(h, cur, kv, op, val);
+  if (updated != cur) verin_store_durable(h, slot, updated);
 }
 
 /* O(1) amortized in-place append for durable `list = [...list, item]` when rc == 1! */

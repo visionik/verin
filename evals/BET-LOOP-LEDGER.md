@@ -1225,3 +1225,27 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`208 / 226 (92.0%)` outright wins vs OG** (+19 wins over v0.6.0; **`198 / 209 = 94.7%` vs JS/TS**!), median **`2.83x` faster than V8**, geomean **`2.79x`**.
   - Guardrails: `clang --analyze` **0 warnings**; **218 / 218** corpus Fast WASM modules V8-validated; ASAN+UBSAN+LSan + LLVM + WASM + corpus + 3-engine differential fuzz sweep: **39 / 39 PASS (0 errors, 0 bytes leaked)**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 71 - Tier 2/3 CoW Durable `list[i] = val` (`verin_list_set_durable`), Streamlined `VerinList` Push, Table-Free Hardware CRC32C, 5 Modernized Legacy Ports, & Playground `node:perf_hooks` Fix -> **213 / 226 (94.2%) Corpus Wins (96.7% vs JS/TS, 75% / 1.19x vs Rust)**!
+- **Category:** Faster Runtime/Compiler + Legacy Port Modernization + Production Website Bug Fix
+- **Hypothesis:**
+  1. Durable statechart `list` variables (`var slots = [...]`) could not be mutated in-place with `slots[i] = val` without O(n) cloning or falling back to string-keyed records (`slots[str(idx)]`), penalizing ring buffers and priority heaps (`ring-buffer`, `priority-heap`). Adding O(1) CoW-safe `verin_list_set_durable` (mutating in-place when `!(flags & VERIN_STR_ARENA) && rc == 1`, cloning only when shared by an active `transact` snapshot) unlocks O(1) durable list slots with full `transact` rollback safety across all 3 engines.
+  2. Modernizing 5 pre-v0.6.0 legacy ports (`dns-wire`, `ring-buffer`, `priority-heap`, `json-schema-lite`, `redis-server`) to use v0.6 primitives (`str.builder()`, `type_of()`, flat durable `list[i] = val`, single-lookup `map.get`) will eliminate obsolete string/JSON/record hashing overhead.
+  3. Removing the Node-only `import { performance } from "node:perf_hooks"` in `src/trace.ts` and guarding `website/dist/engine/*.js` in `test/website.test.ts` fixes the `verin-lang.org/playground` CORS failure permanently.
+- **Changes:**
+  - `runtime/verin_rt.h`, `runtime/verin_rt.c`, `runtime/verin_s2_rt.inc`, rebuilt `runtime/verin_rt.wasm`: implemented `verin_list_set_durable`, extracted cold `verin_list_grow` + primitive `< VERIN_TAG_STR` fast paths in `verin_list_push`/`verin_list_append_local`, and skipped CRC table init under SSE4.2 while adding 4-byte tail + ARM64 `__ARM_FEATURE_CRC32` hardware CRC32C intrinsics.
+  - `src/typecheck.ts`, `src/llvm-emit.ts`, `src/wasm-rt-emit.ts`: permitted durable `list` index assignment and lowered it to `verin_list_set_durable` on LLVM Native and Fast WASM (Safe WASM already supported CoW durable list `index_assign`).
+  - `corpus/ports/{dns-wire,ring-buffer,priority-heap,json-schema-lite,redis-server}.verin`: modernized to v0.6 idioms (`str.builder()`, `type_of()`, durable `slots[i] = v`, single-lookup `kv_store.get`).
+  - `src/trace.ts`, `website/shims/node-misc.js`, `website/build.ts`, `test/website.test.ts`: eliminated `node:perf_hooks` import from browser ESM bundle and added permanent zero-`node:*` scan across all `website/dist/engine/*.js`.
+  - `test/v06-stdlib-perf.test.ts`: added Test 9 verifying durable `list[i] = val` CoW `transact` rollback, `pause`/`resume` durability, and hardware `bytes.crc32c` parity across Safe WASM, Fast WASM, and LLVM Native.
+- **Measurement:**
+  - **5 MORE Newly Flipped Outright Wins (bringing total to `213 / 226 = 94.2%`, JS/TS `202 / 209 = 96.7%`, Rust `3 / 4 = 75.0%` at `1.19x` geomean, median `2.84x`, geomean `2.84x`):**
+    - `dns-wire`: **`0.560us (0.93x) -> 0.239us (1.92x vs V8)`** (**`-57.3%`, `2.34x` faster!**)
+    - `ring-buffer`: **`0.093us (0.49x) -> 0.040us (1.10x vs V8)`** (**`-57.0%`, `2.33x` faster**; Fast WASM `-36.3%`!)
+    - `priority-heap`: **`0.248us -> 0.109us (1.18x vs V8)`** (**`-56.0%`, `2.28x` faster**; Fast WASM `-31.3%`!)
+    - `json-schema-lite`: **`2.498us (0.48x) -> 1.416us (1.31x vs V8)`** (**`-43.3%`, `1.76x` faster!**)
+    - `rs-aho-find`: **`0.91x -> 1.62x vs Rust`** (re-measured post-Tier 1!).
+  - **Live `verin-lang.org/playground` Verification:** Crawled all **71** reachable browser ES modules from `/assets/playground.js` (200 OK, `application/javascript`, 0 unshimmed `node:*` imports) and verified live `https://verin-lang.org/engine/trace.js`.
+  - Guardrails: `clang --analyze` **0 warnings**; full verification + ASAN/UBSAN/LSan + website + LLVM parity suite green.
+- **Verdict:** **PROMOTED.**

@@ -8,7 +8,7 @@
 
 input capacity: int = 16
 
-var slots = {}
+var slots = []
 var head = 0
 var size = 0
 var evicted_count = 0
@@ -22,15 +22,18 @@ invariant head < capacity
 state ready {
   on enq(val) {
     tail = (head + size) % capacity
-    tk = str(tail)
     if size == capacity {
-      old = slots[tk]
-      slots = slots.set(tk, val)
+      old = slots[tail]
+      slots[tail] = val
       head = (head + 1) % capacity
       evicted_count += 1
       emit evicted(old)
     } else {
-      slots = slots.set(tk, val)
+      if tail < slots.len {
+        slots[tail] = val
+      } else {
+        slots = [...slots, val]
+      }
       size += 1
     }
   }
@@ -39,8 +42,7 @@ state ready {
     if size == 0 {
       emit empty()
     } else {
-      hk = str(head)
-      val = slots[hk]
+      val = slots[head]
       head = (head + 1) % capacity
       size -= 1
       emit dequeued(val)
@@ -48,13 +50,13 @@ state ready {
   }
 
   on clear {
-    slots = {}
+    slots = []
     head = 0
     size = 0
   }
 }
 
-view peek = size > 0 ? slots[str(head)] : null
+view peek = size > 0 ? slots[head] : null
 view len: int = size
 view is_empty: bool = size == 0
 view is_full: bool = size == capacity

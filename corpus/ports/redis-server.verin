@@ -34,7 +34,7 @@ fn is_digits(s: str): bool {
 fn resp_bulk(s: str): str {
   sb = str.builder(cap: s.len + 16)
   sb.push("$")
-  sb.push(str(s.len))
+  sb.push.int(s.len)
   sb.push("\r\n")
   sb.push(s)
   sb.push("\r\n")
@@ -108,8 +108,9 @@ state ready {
           }
         } else if cmd == "GET" && args.len >= 2 {
           k = "k:" + str(args[1])
-          if kv_store.has(k) {
-            emit reply(resp_bulk(str(kv_store.get(k))))
+          v = kv_store.get(k)
+          if v != null {
+            emit reply(resp_bulk(str(v)))
           } else {
             emit reply("$-1\r\n")
           }

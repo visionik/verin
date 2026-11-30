@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import http2 from "node:http2";
 import { createConnection } from "node:net";
 import { resolve } from "node:path";
@@ -59,6 +59,21 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
     "engine/shims/node-crypto.js",
   ]) {
     assert.ok(existsSync(resolve(DIST_DIR, rel)), `missing built asset: ${rel}`);
+  }
+
+  for (const rel of [
+    "engine/browser-entry.js",
+  ]) {
+    assert.ok(existsSync(resolve(DIST_DIR, rel)));
+  }
+
+  // Regression guard: ensure ZERO unshimmed `node:*` ESM imports leak into browser engine modules
+  // (browsers block `node:perf_hooks`, `node:fs`, etc. with CORS / ERR_FAILED on verin-lang.org/playground).
+  const engineDir = resolve(DIST_DIR, "engine");
+  for (const f of readdirSync(engineDir).filter((n) => n.endsWith(".js"))) {
+    const code = readFileSync(resolve(engineDir, f), "utf8");
+    const leaked = code.match(/(?:from|import\s*\()\s*["']node:[^"']+["']/g);
+    assert.equal(leaked, null, `unshimmed Node builtin import leaked into browser module engine/${f}: ${leaked?.join(", ")}`);
   }
 
   // Verify BrowserBuffer shim implements readUInt32BE (regression test for Playground "Try Live" hash.readUInt32BE error)

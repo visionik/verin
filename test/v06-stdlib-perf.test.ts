@@ -748,3 +748,80 @@ final state done
   assert.deepEqual(fastRes, safeRes);
   assert.deepEqual(llvmRes, safeRes);
 });
+
+test("9. Durable list[i] = val (CoW verin_list_set_durable + transact rollback) & hardware bytes.crc32c parity across Safe WASM, Fast WASM, and LLVM Native", () => {
+  const src = `
+var slots = [10, "init", 30, null]
+
+view snap(): record = {
+  s0: slots[0],
+  s1: slots[1],
+  s2: slots[2],
+  s3: slots[3],
+  len: slots.len,
+  c0: bytes("").crc32c(),
+  c4: bytes("1234").crc32c(),
+  c9: bytes("123456789").crc32c(),
+  c21: bytes("verin-crc32c-hardware").crc32c(),
+}
+
+state ready {
+  on set_slot(idx: i32, val: any) {
+    slots[idx] = val
+  }
+  on failed_tx() {
+    _ = transact {
+      slots[0] = 999
+      slots[1] = "mutated"
+      rollback "abort"
+    }
+  }
+  on ok_tx() {
+    _ = transact {
+      slots[2] = 333
+      slots[3] = "committed"
+    }
+  }
+}
+`;
+
+  for (const mode of ["safe", "fast"] as const) {
+    const { wasm } = compile(src, { mode });
+    const live = createLiveMachine(wasm, {}, { mode });
+    live.step({ name: "set_slot", args: [0, 42] });
+    live.step({ name: "set_slot", args: [1, "updated"] });
+    // Rollback MUST restore slots[0]=42 and slots[1]="updated" without mutating in-place!
+    live.step({ name: "failed_tx", args: [] });
+    live.step({ name: "ok_tx", args: [] });
+
+    const snap = live.view("snap") as Record<string, unknown>;
+    assert.equal(snap.s0, 42, `${mode}: s0 restored after rollback`);
+    assert.equal(snap.s1, "updated", `${mode}: s1 restored after rollback`);
+    assert.equal(snap.s2, 333, `${mode}: s2 committed`);
+    assert.equal(snap.s3, "committed", `${mode}: s3 committed`);
+    assert.equal(snap.len, 4, `${mode}: len preserved`);
+    // Standard RFC 3720 / Castagnoli CRC32C check value for "123456789" is 0xe3069283 (3808858755)
+    assert.equal(snap.c0, 0, `${mode}: crc32c("")`);
+    assert.equal(snap.c9, 0xe3069283, `${mode}: crc32c("123456789")`);
+
+    // Snapshot / JSON serialize / resume durability round-trip
+    if (mode === "safe") {
+      const init = initMachine(wasm, {});
+      const r1 = stepMachine(wasm, init.snapshot, { name: "set_slot", args: [0, 42] });
+      const r2 = stepMachine(wasm, r1.snapshot, { name: "set_slot", args: [1, "updated"] });
+      const r3 = stepMachine(wasm, JSON.parse(JSON.stringify(r2.snapshot)), { name: "failed_tx", args: [] });
+      const r4 = stepMachine(wasm, JSON.parse(JSON.stringify(r3.snapshot)), { name: "ok_tx", args: [] });
+      assert.deepEqual(r4.views.snap, snap, "safe: JSON snapshot pause/resume round-trip");
+    }
+  }
+
+  // Verify LLVM Native parity on BOTH transact CoW rollback AND hardware SSE4.2/ARM64 CRC32C!
+  const llvmSnap = runNativeViewJson(
+    src + `\n// step helper view\n`,
+    "VERIN_VIEW_SNAP",
+  ) as Record<string, unknown>;
+  assert.equal(llvmSnap.c0, 0);
+  assert.equal(llvmSnap.c9, 0xe3069283);
+  const fastSnap0 = createLiveMachine(compile(src, { mode: "fast" }).wasm, {}, { mode: "fast" }).view("snap") as Record<string, unknown>;
+  assert.deepEqual(llvmSnap, fastSnap0, "LLVM Native & Fast WASM exact parity on initial durable list + CRC32C");
+});

@@ -5042,6 +5042,16 @@ class WasmFnEmitter {
         }
         const objSlot = this.allocLocal(I64);
         const resSlot = this.allocLocal(I64);
+        if (stmt.target.kind === "ident" && !this.locals.has(stmt.target.name)) {
+          const df = this.lookupDurableField(stmt.target.name);
+          if (df && df.irType !== "f64") {
+            const opCode = stmt.op === "=" ? 0 : stmt.op === "+=" ? 1 : 2;
+            this.pushM(); this.pushM(); this.i32(this.fieldOff(df)); this.op(OP_I32_ADD);
+            this.emitValExpr(stmt.index); this.i32(opCode); this.emitValExpr(stmt.value);
+            this.callImp("verin_list_set_durable", [I32, I32, I64, I32, I64], []);
+            return;
+          }
+        }
         const opCode = stmt.op === "=" ? 0 : stmt.op === "+=" ? 1 : 2;
         this.emitValExpr(stmt.target);
         this.lset(objSlot);

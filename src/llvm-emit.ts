@@ -9507,6 +9507,17 @@ class LlvmFnBuilder {
           }
           return;
         }
+        if (stmt.target.kind === "ident" && !this.localSlots.has(stmt.target.name)) {
+          const df = this.lookupDurable(stmt.target.name);
+          if (df && !df.unboxedF64) {
+            const fp = this.emitFieldPtr(df.structFieldIdx);
+            const keyVal = this.emitExpr(stmt.index);
+            const rhsVal = this.emitExpr(stmt.value);
+            const opCode = stmt.op === "=" ? 0 : stmt.op === "+=" ? 1 : 2;
+            this.emit(`call void @verin_list_set_durable(ptr %m, ptr ${fp}, i64 ${keyVal}, i32 ${opCode}, i64 ${rhsVal})`);
+            return;
+          }
+        }
         const keyVal = this.emitExpr(stmt.index);
         const rhsVal = this.emitExpr(stmt.value);
         const opCode = stmt.op === "=" ? 0 : stmt.op === "+=" ? 1 : 2;
@@ -11585,6 +11596,7 @@ entry:
     `declare void @verin_rec_set_durable(ptr, ptr, i64, i64)`,
     `declare void @verin_rec_del_durable(ptr, ptr, i64)`,
     `declare void @verin_list_append_durable(ptr, ptr, i64)`,
+    `declare void @verin_list_set_durable(ptr, ptr, i64, i32, i64)`,
     `declare void @verin_list_slice1_durable(ptr, ptr)`,
     `declare void @verin_list_shift_push_durable(ptr, ptr, i64)`,
     `declare void @verin_list_remove_eq_durable(ptr, ptr, i64)`,

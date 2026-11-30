@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks";
 import { check } from "./checker.ts";
 import {
   evalView,

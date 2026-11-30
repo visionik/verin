@@ -404,17 +404,30 @@ double verin_bytes_crc32(VerinRtHeader* h, VerinVal bv) {
   return (double)verin_crc32_run(verin_crc32_tbl, p, n);
 }
 
+#if defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#endif
+
 double verin_bytes_crc32c(VerinRtHeader* h, VerinVal bv) {
-  verin_init_crc_tables();
   const uint8_t* p = NULL; uint32_t n = 0;
   verin_val_as_bytes(h, bv, &p, &n);
-#if defined(__SSE4_2__)
+#if defined(__SSE4_2__) && defined(__x86_64__)
   uint64_t c = 0xffffffffULL;
   uint32_t i = 0;
-  for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, p + i, 8); c = __builtin_ia32_crc32di(c, w); }
-  for (; i < n; i++) c = __builtin_ia32_crc32qi((uint32_t)c, p[i]);
-  return (double)((uint32_t)c ^ 0xffffffffu);
+  for (; i + 8u <= n; i += 8u) { uint64_t w; memcpy(&w, p + i, 8); c = __builtin_ia32_crc32di(c, w); }
+  uint32_t c32 = (uint32_t)c;
+  for (; i + 4u <= n; i += 4u) { uint32_t w; memcpy(&w, p + i, 4); c32 = __builtin_ia32_crc32si(c32, w); }
+  for (; i < n; i++) c32 = __builtin_ia32_crc32qi(c32, p[i]);
+  return (double)(c32 ^ 0xffffffffu);
+#elif defined(__ARM_FEATURE_CRC32)
+  uint32_t c = 0xffffffffu;
+  uint32_t i = 0;
+  for (; i + 8u <= n; i += 8u) { uint64_t w; memcpy(&w, p + i, 8); c = __crc32cd(c, w); }
+  for (; i + 4u <= n; i += 4u) { uint32_t w; memcpy(&w, p + i, 4); c = __crc32cw(c, w); }
+  for (; i < n; i++) c = __crc32cb(c, p[i]);
+  return (double)(c ^ 0xffffffffu);
 #else
+  verin_init_crc_tables();
   return (double)verin_crc32_run(verin_crc32c_tbl, p, n);
 #endif
 }

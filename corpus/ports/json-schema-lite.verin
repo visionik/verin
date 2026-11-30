@@ -6,20 +6,18 @@
 /// - Validates `required`, `properties`, `additionalProperties`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `enum`, `items`
 /// - Bounded recursion depth (`depth <= 16`) prevents deeply nested schema stack exhaustion.
 
-fn type_of(val): str {
-  if val == null { return "null" }
-  if val == true || val == false { return "boolean" }
-  enc = json.encode(val)
-  if enc.starts("{") { return "object" }
-  if enc.starts("[") { return "array" }
-  if enc.starts("\"") { return "string" }
-  return "number"
+fn json_type_of(val): str {
+  t = type_of(val)
+  if t == "record" { return "object" }
+  if t == "list" { return "array" }
+  if t == "bool" { return "boolean" }
+  return t
 }
 
 fn validate_node(val, schema: record, path: str, depth: int): list {
   if depth > 16 { return [path + ": max schema depth exceeded"] }
   errs = []
-  vt = type_of(val)
+  vt = json_type_of(val)
 
   if schema.has("type") {
     want = str(schema.type)

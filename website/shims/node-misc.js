@@ -1,4 +1,5 @@
-// Browser stubs for `node:child_process`, `node:net`, `node:zlib`, `node:module`, `node:worker_threads`.
+// Browser stubs for `node:child_process`, `node:net`, `node:zlib`, `node:module`, `node:worker_threads`, `node:perf_hooks`.
+export const performance = globalThis.performance ?? { now: () => Date.now() };
 export function execFileSync(cmd, args = []) {
   const full = [cmd, ...args].join(" ");
   if (full.includes("npm test")) return "131 passing (42ms) — simulated browser sandbox\n";
