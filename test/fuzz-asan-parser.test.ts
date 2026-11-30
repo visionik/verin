@@ -1598,6 +1598,101 @@ int main(void) {
     const lbufRes = runSanitizedBinary(lbufBin, [], "4f-lbuf-arena-asan");
     assertCleanSanitizerStderr(lbufRes.stderr, "4f-lbuf-arena-asan");
     assert.equal(lbufRes.stdout.trim(), "LBUF_ASAN_OK");
+
+    // 4. Weapon #4g (Cycle 63): ASAN+UBSAN+LSan torture on verin_s2_rt.inc crypto.* (multi-chunk BLAKE3,
+    // SHA-512, HMAC, AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519, HKDF, scrypt), glob/path/ip, & map.lru evict/del/clear!
+    const s2Src = `
+use crypto, glob, path, ip
+
+var lru = map.lru(cap: 4)
+
+fn exercise_s2(big: str): bool {
+  b3_0 = crypto.blake3("")
+  b3_big = crypto.blake3(big)
+  s512 = crypto.sha512(big)
+  hm = crypto.hmac.sha512("secret", big)
+  key = crypto.hkdf.sha256(bytes("ikm-s2"), bytes("salt"), bytes("info"), 32)
+  nonce = bytes("0123456789ab")
+  aad = bytes("aad-v1")
+  pt = bytes("payload-" + b3_0.slice(0, 8))
+  ct1 = crypto.aead.aes256gcm.seal(key, nonce, pt, aad)
+  op1 = crypto.aead.aes256gcm.open(key, nonce, ct1, aad)
+  ct2 = crypto.aead.chacha20.seal(key, nonce, pt, aad)
+  op2 = crypto.aead.chacha20.open(key, nonce, ct2, aad)
+  kp = crypto.ed25519.keygen()
+  sig = crypto.ed25519.sign(kp.secretKey, pt)
+  edOk = crypto.ed25519.verify(kp.publicKey, pt, sig) && !crypto.ed25519.verify(kp.publicKey, aad, sig)
+  a = crypto.x25519.keygen()
+  b = crypto.x25519.keygen()
+  dhOk = crypto.eq(crypto.x25519.shared(a.secretKey, b.publicKey), crypto.x25519.shared(b.secretKey, a.publicKey))
+  scr = crypto.scrypt(bytes("pw"), bytes("salt"), 16, 64)
+  gOk = glob.match("src/**/a/*.ts", "src/x/y/a/z.ts") && !glob.match("build/**/index.js", "build/xindex.js")
+  pOk = path.norm("/a/b/../c//d.ts") == "/a/c/d.ts" && path.base("/a/c/d.ts") == "d.ts" && path.ext("/a/c/d.ts") == ".ts"
+  ipOk = ip.cidr.has("10.0.0.0/8", "10.1.2.3") && !ip.cidr.has("10.0.0.0/8", "192.168.1.1") && ip.cidr.has("2001:db8::/32", "2001:db8:abcd::5")
+  return b3_big.len == 64 && s512.len == 128 && hm.len == 128 && op1 != null && op1.eq(pt) && op2 != null && op2.eq(pt) && edOk && dhOk && scr.len == 16 && gOk && pOk && ipOk
+}
+
+view check_s2(big: str): bool = exercise_s2(big)
+
+state ready {
+  on churn(big: str) {
+    lru.set("a", "v1")
+    lru.set("b", "v2")
+    lru.set("c", "v3")
+    lru.set("d", "v4")
+    lru.set("e", "v5")
+    _ = lru.get("b")
+    _ = lru.evict()
+    _ = lru.del("c")
+    lru.clear()
+    lru.set("z", big.slice(0, 16))
+  }
+}
+`;
+    const s2Checked = checkNoErrors(s2Src, "s2-crypto-asan");
+    const s2Ll = join(dir, "s2.ll");
+    const s2H = join(dir, "s2.h");
+    const s2Drv = join(dir, "s2_drv.c");
+    const s2Bin = join(dir, "s2_bin");
+    writeFileSync(s2Ll, emitLlvm(s2Checked, { mode: "fast" }), "utf8");
+    writeFileSync(s2H, emitCHeader(s2Checked, { mode: "fast" }), "utf8");
+    writeFileSync(
+      s2Drv,
+      `#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "s2.h"
+int main(void) {
+  VerinMachine* m = verin_machine_new(5000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  char big[2500];
+  memset(big, 'A', sizeof(big));
+  VerinVal bigV = verin_promote(h, verin_str_lit(h, big, (uint32_t)sizeof(big)));
+  for (int i = 0; i < 4; i++) {
+    VerinVal a[1] = { bigV };
+    VerinVal ok = verin_machine_eval_view(m, VERIN_VIEW_CHECK_S2, a, 1);
+    assert(ok == VERIN_TRUE);
+    verin_machine_step_fast(m, VERIN_EVENT_CHURN, a, 1);
+  }
+  verin_release_val(bigV);
+  verin_machine_free(m);
+  printf("S2_CRYPTO_ASAN_OK\\n");
+  return 0;
+}
+`,
+      "utf8",
+    );
+    execFileSync("clang", [
+      "-O1", "-g",
+      "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+      `-I${dir}`, `-I${resolve(root, "runtime")}`,
+      s2Ll, s2Drv, resolve(root, "runtime/verin_rt.c"),
+      "-lm", "-o", s2Bin,
+    ]);
+    const s2Res = runSanitizedBinary(s2Bin, [], "4g-s2-crypto-asan");
+    assertCleanSanitizerStderr(s2Res.stderr, "4g-s2-crypto-asan");
+    assert.equal(s2Res.stdout.trim(), "S2_CRYPTO_ASAN_OK");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -526,12 +526,11 @@ static void verin_blake3_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
   uint32_t stack[54][8];
   int sp = 0;
   uint32_t final_w[16];
-  int has_final = 0;
   if (len == 0) {
     uint32_t bw[16] = {0};
     verin_b3_compress(VERIN_B3_IV, bw, 0, 0, 1u | 2u | 8u, final_w);
-    has_final = 1;
   } else {
+    int has_final = 0;
     size_t pos = 0; uint64_t chunk_idx = 0;
     while (pos < len) {
       size_t clen = (len - pos) < 1024 ? (len - pos) : 1024;
@@ -1053,7 +1052,7 @@ static void verin_fe_car(verin_fe o) {
     o[i] += (1LL << 16);
     int64_t c = o[i] >> 16;
     o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
-    o[i] -= c << 16;
+    o[i] -= (int64_t)((uint64_t)c << 16);
   }
 }
 static void verin_fe_sel(verin_fe p, verin_fe q, int b) {
@@ -1186,7 +1185,7 @@ static void verin_ed_modL(uint8_t r[32], int64_t x[64]) {
     int64_t carry = 0;
     for (int j = i - 32; j < i - 12; j++) {
       x[j] += carry - 16 * x[i] * (int64_t)VERIN_ED_L[j - (i - 32)];
-      carry = (x[j] + 128) >> 8; x[j] -= carry << 8;
+      carry = (x[j] + 128) >> 8; x[j] -= (int64_t)((uint64_t)carry << 8);
     }
     x[i - 12] += carry; x[i] = 0;
   }
@@ -1624,8 +1623,9 @@ static VerinVal verin_map_set_raw(VerinRtHeader* h, VerinMap* m, VerinVal kv, Ve
     }
     return verin_tag_ptr(VERIN_TAG_REC, m);
   }
-  if ((m->bucket_used + 1) * 10 >= m->bucket_cap * 7) {
-    verin_map_rehash(m, m->base.len * 2 >= m->bucket_cap ? m->bucket_cap * 2 : m->bucket_cap);
+  if (m->bucket_cap == 0 || (m->bucket_used + 1) * 10 >= m->bucket_cap * 7) {
+    uint32_t next_bcap = m->bucket_cap == 0 ? 16u : (m->base.len * 2 >= m->bucket_cap ? m->bucket_cap * 2 : m->bucket_cap);
+    verin_map_rehash(m, next_bcap);
   }
   int32_t ni;
   if (m->free_head >= 0) {
@@ -1633,7 +1633,7 @@ static VerinVal verin_map_set_raw(VerinRtHeader* h, VerinMap* m, VerinVal kv, Ve
     m->free_head = m->nodes[ni].next;
   } else {
     if (m->node_len >= m->node_cap) {
-      m->node_cap *= 2;
+      m->node_cap = m->node_cap ? m->node_cap * 2 : 8u;
       m->nodes = (VerinLruNode*)realloc(m->nodes, sizeof(VerinLruNode) * m->node_cap);
     }
     ni = (int32_t)m->node_len++;

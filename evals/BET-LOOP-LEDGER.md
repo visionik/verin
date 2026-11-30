@@ -1068,3 +1068,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `.wasm` code size wins: `priority-heap` **`-384 B`**, `astar-grid` **`-344 B`**.
   - Guardrails: `test/v06-stdlib-perf.test.ts`, `test/v06-target-and-wasm.test.ts`, `test/named-bitset.test.ts`, `test/v06-scxml-fuzz.test.ts`, `test/corpus.test.ts`: **21 / 21 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 63 - C11 Runtime Static Analysis + Ed25519/X25519 Signed-Shift UB Fix + Zero-Cap Map Realloc Guard + Weapon #4g Crypto/S2 ASAN+UBSAN+LSan Torture
+- **Category:** More Reliable + More Secure + Code Quality (`runtime/verin_s2_rt.inc`, `runtime/verin_rt.wasm`, `test/fuzz-asan-parser.test.ts`)
+- **Hypothesis:** Running `clang --analyze` across the entire C11 runtime (`runtime/verin_rt.c`, `runtime/verin_s2_rt.inc`, `runtime/verin_posix.c`) and adding an ASAN+UBSAN+LSan torture harness (Weapon #4g) covering all of `runtime/verin_s2_rt.inc` (`crypto.*`, `glob`, `path`, `ip.cidr`, `map.lru` evict/del/clear) uncovered four real C11 soundness issues: (1) strict C11 Undefined Behavior in Ed25519/X25519 curve arithmetic (`verin_fe_car:1055` did `c << 16` on negative `int64_t c = -1`, and `verin_ed_modL:1188` did `carry << 8` on negative `int64_t carry`, both caught live by UBSAN!); (2) zero-size `realloc(m->nodes, 0)` / null-deref hazard in `verin_map_set_raw` when `m->node_cap == 0` or `m->bucket_cap == 0` (flagged by `clang --analyze` `[unix.Malloc]`); and (3) dead store `has_final = 1` in `verin_blake3_raw`. Fixing all four makes the entire C11 runtime 100% static-analyzer-clean and UBSAN/ASAN/LSan-clean across every cryptographic primitive.
+- **Changes:**
+  - `runtime/verin_s2_rt.inc`: replaced signed left shifts `c << 16` (`verin_fe_car`) and `carry << 8` (`verin_ed_modL`) with UB-free `(int64_t)((uint64_t)c << 16)` and `(int64_t)((uint64_t)carry << 8)`; guarded `m->node_cap == 0` and `m->bucket_cap == 0` before `realloc`/`rehash` in `verin_map_set_raw`; removed dead store `has_final` in `verin_blake3_raw`.
+  - `runtime/verin_rt.wasm`: rebuilt via `bash scripts/build-wasm-rt.sh` (`239K`).
+  - `test/fuzz-asan-parser.test.ts`: added Weapon #4g under ASAN+UBSAN+LSan (`detect_leaks=1`) torturing multi-chunk 2.5KB BLAKE3, SHA-512, HMAC-SHA512, HKDF-SHA256, AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519, scrypt, `glob.match`, `path.*`, IPv4/IPv6 `ip.cidr.has`, and `map.lru` `set`/`get`/`evict`/`del`/`clear`.
+- **Measurement:**
+  - `clang -std=c11 -O2 -Wall -Wextra -Wshadow -Wformat=2`: **0 warnings**.
+  - `clang --analyze` across `runtime/verin_rt.c` + `runtime/verin_s2_rt.inc` + `runtime/verin_posix.c`: **0 warnings** (`CLANG_ANALYZE_ZERO_WARNINGS`).
+  - `test/fuzz-asan-parser.test.ts` Weapon #4f + #4g (ASAN + UBSAN + LSan `detect_leaks=1`): **PASS (0 UB, 0 errors, 0 bytes leaked)**.
+  - `test/v06-stdlib-perf.test.ts`: **7 / 7 PASS** (bit-for-bit WASM == LLVM parity on all crypto vectors).
+- **Verdict:** **PROMOTED.**
