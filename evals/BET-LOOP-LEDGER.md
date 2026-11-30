@@ -973,3 +973,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `verin init --help`: **0 files created**, exit 0, clean usage output.
   - `test/init-adoption.test.ts`, `test/doctor-cli.test.ts`, `test/scxml-compound.test.ts`: **10 / 10 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 57 - Typed Unboxed Event Parameters & Durable Numeric Root Promotion (`unboxed_event_params`) -> 3.3x Statechart Speedup & 195 / 226 (86.3%) Corpus Wins!
+- **Category:** Faster (Mid-End IR Type Analysis + LLVM Native Event Dispatch)
+- **Hypothesis:** Disassembling `fixed-window-limiter.verin` and `raft-election.verin` revealed a huge missed optimization in `src/ir.ts` (`inferNumericRootVars`) and `src/llvm-emit.ts` (`verin_machine_handle_event`): `newBlock(h.params)` unconditionally marked EVERY event handler parameter as non-numeric even when explicitly typed (`on acquire(now_ms: int, cost: int)`), demoting durable root `var`s assigned from event parameters (`count += cost`, `window_start = now_ms - ...`, `term = req_term`) to boxed `VerinVal` (`i64`) and emitting 10 `@verin_bin_op` + 10 `@verin_store_durable` runtime calls per handler. Tracking numeric-typed event parameters (`int`/`float`/`u8..u64`/`i8..i64`/`f32`/`f64`/`bitset`/`enum`) in `inferNumericRootVars`, widening `numericInputNames` to all scalar numeric/bitset/enum types, and unboxing read-only numeric/bool event parameters once on handler entry (`abi: "f64"` / `"i1"`) eliminates all boxing/dispatch overhead in stateful event handlers.
+- **Changes:**
+  - `src/ir.ts`: updated `inferNumericRootVars` to track `blockNumParams` from `h.paramTypes`, widened `numericInputNames` to `SCALAR_CAST_NAMES` + `enumNames` (including bitsets), and passed `enumNames` through `isExprNumericWith`.
+  - `src/llvm-emit.ts`: unboxed non-reassigned scalar-numeric (`f64`) and `bool` (`i1`) event parameters once at handler entry in `verin_machine_handle_event` (`unboxed_event_params`, promoted default ON).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Batches 6, 8, 11, 18, 28, and 38 (30 libraries) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - `fixed-window-limiter` LLVM IR: `verin_bin_op` **`10 -> 0`**, `verin_store_durable` **`11 -> 0`**, IR lines `1007 -> 974`; runtime **`0.054us (0.44x) -> 0.020us (1.13x vs V8, 2.70x faster!)`**.
+  - `sliding-window`: **`0.072us (0.72x) -> 0.022us (2.14x vs V8, 3.27x faster!)`**.
+  - `leaky-bucket`: **`0.057us (0.90x) -> 0.017us (2.08x vs V8, 3.35x faster!)`**.
+  - `circuit-bulkhead`: **`0.044us -> 0.035us (-20.5%)`**; `raft-election`: **`0.190us -> 0.164us (-13.7%)`**; `priority-heap`: **`0.468us -> 0.424us (-9.4%)`**; `redis-server`: **`1.384us -> 1.276us (-7.8%)`**.
+  - **226-Library Corpus Scoreboard:** **`195 / 226 (86.3%)` outright wins vs OG** (up from 189/226 at v0.6.0), **geomean `2.517x`**!
+  - Guardrails: `test/llvm-parity.test.ts` + `test/scxml-compound.test.ts` + `test/fuzz-scxml-differential.test.ts` (1,000 fuzzed SCXML transitions + 3-engine differential + crash-rehydrate): **10 / 10 PASS**.
+- **Verdict:** **PROMOTED.**

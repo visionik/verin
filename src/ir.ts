@@ -65,6 +65,7 @@ export interface BuildIrOptions {
   mode?: ExecutionMode;
   fuelMetering?: FuelMeteringMode;
   isWasm32?: boolean;
+  unboxTypedEventParams?: boolean;
 }
 
 const BIT_METHOD_NAMES = new Set([
@@ -163,7 +164,13 @@ export function isExprNumericWith(
  * Greatest-fixpoint analysis identifying root `var`s that are provably numeric across every
  * initialization and assignment — allowing raw unboxed `double` fields in `%MachineState`.
  */
-export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Set<string>): Set<string> {
+export function inferNumericRootVars(
+  checked: CheckedProgram,
+  numericFnNames: Set<string>,
+  enumNames: Set<string> = new Set(),
+  unboxTypedEventParams = true,
+): Set<string> {
+  const isNumScalar = (t?: string): boolean => !!t && (SCALAR_CAST_NAMES.has(t) || enumNames.has(t));
   const excluded = new Set<string>();
   for (const inp of checked.program.inputs) excluded.add(inp.name);
   for (const sec of checked.program.secrets) excluded.add(sec.name);
@@ -185,6 +192,7 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
   const rootAssigns = new Map<string, Array<{ value: Expr; blockId: number }>>();
   const blockLocalAssigns = new Map<number, Map<string, Expr[]>>();
   const blockRangeVars = new Map<number, Set<string>>();
+  const blockNumParams = new Map<number, Set<string>>();
   const blockNonNum = new Map<number, Set<string>>();
   let nextBlockId = 1;
 
@@ -353,11 +361,18 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
     }
   };
 
-  const newBlock = (params: string[] = []): number => {
+  const newBlock = (params: string[] = [], paramTypes?: Array<string | undefined>): number => {
     const id = nextBlockId++;
     blockLocalAssigns.set(id, new Map());
     blockRangeVars.set(id, new Set());
-    blockNonNum.set(id, new Set(params));
+    const numP = new Set<string>();
+    const nonNumP = new Set<string>();
+    for (let i = 0; i < params.length; i++) {
+      if (unboxTypedEventParams && isNumScalar(paramTypes?.[i])) numP.add(params[i]);
+      else nonNumP.add(params[i]);
+    }
+    blockNumParams.set(id, numP);
+    blockNonNum.set(id, nonNumP);
     return id;
   };
 
@@ -368,7 +383,7 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
     scanStmts(st.exit, false, newBlock());
     scanStmts(st.body, false, newBlock());
     for (const h of st.onHandlers) {
-      const bH = newBlock(h.params);
+      const bH = newBlock(h.params, h.paramTypes);
       if (h.guard) scanExpr(h.guard, false, bH);
       scanStmts(h.action, false, bH);
       if (h.target) for (const a of h.target.args) scanExpr(a, false, bH);
@@ -383,7 +398,7 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
 
   const numericInputNames = new Set<string>();
   for (const inp of checked.program.inputs) {
-    if (inp.typeName === "int" || inp.typeName === "float") numericInputNames.add(inp.name);
+    if (isNumScalar(inp.typeName)) numericInputNames.add(inp.name);
   }
 
   const computeBlockLocalNums = (blockId: number, validSet: Set<string>): Set<string> => {
@@ -391,6 +406,9 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
     if (blockId === 0) return numSet;
     const locals = blockLocalAssigns.get(blockId)!;
     const nonNum = blockNonNum.get(blockId)!;
+    for (const np of blockNumParams.get(blockId)!) {
+      if (!nonNum.has(np) && !locals.has(np)) numSet.add(np);
+    }
     for (const rv of blockRangeVars.get(blockId)!) {
       if (!nonNum.has(rv) && !locals.has(rv)) numSet.add(rv);
     }
@@ -402,7 +420,7 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
       lChanged = false;
       for (const [lname, exprs] of locals) {
         if (!numSet.has(lname)) continue;
-        if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, numericFnNames))) {
+        if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, numericFnNames, enumNames))) {
           numSet.delete(lname);
           lChanged = true;
         }
@@ -429,7 +447,7 @@ export function inferNumericRootVars(checked: CheckedProgram, numericFnNames: Se
     };
     for (const name of Array.from(valid)) {
       const assigns = rootAssigns.get(name) ?? [];
-      if (!assigns.every((a) => isExprNumericWith(a.value, getNums(a.blockId), numericFnNames))) {
+      if (!assigns.every((a) => isExprNumericWith(a.value, getNums(a.blockId), numericFnNames, enumNames))) {
         valid.delete(name);
         changed = true;
       }
@@ -658,7 +676,12 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     if (isNumRet(vw.typeName)) numericFnNames.add(vw.name);
   }
 
-  const numericRootVars = inferNumericRootVars(checked, numericFnNames);
+  const numericRootVars = inferNumericRootVars(
+    checked,
+    numericFnNames,
+    enumNames,
+    options.unboxTypedEventParams ?? true,
+  );
   // Opt #3: Also track scalar-numeric `input` declarations as unboxed f64 fields in `%MachineState`!
   const numericInputs = new Set<string>();
   for (const inp of checked.program.inputs) {

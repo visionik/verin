@@ -8949,7 +8949,13 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const llvmTarget = options.target ?? defaultLlvmTarget();
   const loweredProg = lowerTargetMatchesInProgram(checked.program, llvmTarget);
   checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
-  const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering, isWasm32 });
+  const unboxEventParams = isOptBetEnabled("unboxed_event_params", true);
+  const ir = buildIr(checked, {
+    mode: options.mode,
+    fuelMetering: options.fuelMetering,
+    isWasm32,
+    unboxTypedEventParams: unboxEventParams,
+  });
   const strings = new LlvmStringPool();
   const autoStructs = new AutoStructPool();
   if (isOptBetEnabled("mono_struct_prop_ic", true)) {
@@ -9605,11 +9611,40 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
           b.label(armLbl);
         }
 
-        const paramRegs: Array<{ name: string; reg: string }> = [];
+        const paramRegs: Array<{ name: string; reg: string; abi?: "val" | "f64" | "i1"; typeName?: string }> = [];
+        const assignedInHandler = new Set<string>();
+        const collectAssigned = (ss: Stmt[]) => {
+          for (const s of ss) {
+            if (s.kind === "assign") assignedInHandler.add(s.name);
+            else if (s.kind === "if") { collectAssigned(s.thenBranch); collectAssigned(s.elseBranch); }
+            else if (s.kind === "for") { assignedInHandler.add(s.iterVar); collectAssigned(s.body); }
+            else if (s.kind === "while") collectAssigned(s.body);
+          }
+        };
+        collectAssigned(h.action);
         for (let pIdx = 0; pIdx < h.params.length; pIdx++) {
           const r = b.fresh("ea");
           b.emit(`${r} = call i64 @verin_event_arg(ptr %m, i32 ${pIdx})`);
-          paramRegs.push({ name: h.params[pIdx], reg: r });
+          const pName = h.params[pIdx];
+          const pTy = h.paramTypes?.[pIdx]?.trim();
+          if (
+            unboxEventParams &&
+            pTy &&
+            !assignedInHandler.has(pName) &&
+            (LLVM_SCALAR_NUM_TYPES.has(pTy) || enumNameSet.has(pTy))
+          ) {
+            const d = b.fresh("ead");
+            b.emit(`${d} = call double @verin_unbox_f64(i64 ${r})`);
+            paramRegs.push({ name: pName, reg: d, abi: "f64", typeName: pTy });
+          } else if (unboxEventParams && pTy === "bool" && !assignedInHandler.has(pName)) {
+            const tr = b.fresh("eat");
+            const bi = b.fresh("eab");
+            b.emit(`${tr} = call i32 @verin_is_truthy(i64 ${r})`);
+            b.emit(`${bi} = icmp ne i32 ${tr}, 0`);
+            paramRegs.push({ name: pName, reg: bi, abi: "i1", typeName: pTy });
+          } else {
+            paramRegs.push({ name: pName, reg: r, abi: "val", typeName: pTy });
+          }
         }
         const scanStmts: Stmt[] = [
           ...(h.guard ? [{ kind: "expr", expr: h.guard } as Stmt] : []),
@@ -10482,7 +10517,13 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
   const llvmTarget = options.target ?? defaultLlvmTarget();
   const loweredProg = lowerTargetMatchesInProgram(checked.program, llvmTarget);
   checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
-  const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering, isWasm32 });
+  const unboxEventParams = isOptBetEnabled("unboxed_event_params", true);
+  const ir = buildIr(checked, {
+    mode: options.mode,
+    fuelMetering: options.fuelMetering,
+    isWasm32,
+    unboxTypedEventParams: unboxEventParams,
+  });
   const guard = `VERIN_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
   const enumNamesHdr = new Set([
     ...(checked.program.enums ?? []).map((e) => e.name),
