@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-export type InitTemplateName = "mcp-sandbox" | "durable-workflow" | "binary-protocol";
+export type InitTemplateName = "mcp-sandbox" | "durable-workflow" | "binary-protocol" | "scxml-statechart";
 
 export interface InitTemplateFile {
   path: string;
@@ -253,6 +253,123 @@ npx verin compile protocol.verin --target wasm-rt --mode fast -o protocol.wasm
       "npx verin test protocol.verin",
       "npx verin verify protocol.verin",
       "npx verin compile protocol.verin --target wasm-rt --mode fast -o protocol.wasm",
+    ],
+  },
+
+  "scxml-statechart": {
+    name: "scxml-statechart",
+    description: "W3C SCXML hierarchical statechart with compound states, history, raise, and packed bitsets",
+    files: [
+      {
+        path: "statechart.verin",
+        content: `// W3C SCXML hierarchical statechart with compound states, history, raise, and packed bitset
+version "1.0.0"
+
+bitset Checks : u8 { built, tested, approved }
+
+var checks: Checks = Checks.NONE
+var pauses: int = 0
+
+view summary() {
+  return { raw: checks.raw(), ready: checks.all(), pauses: pauses }
+}
+
+invariant pauses >= 0 && pauses <= 2
+invariant !(in(released) && !checks.all())
+eventually in(released) || in(cancelled)
+
+initial state pipeline {
+  history
+  deepHistory
+
+  initial state build {
+    on build_ok {
+      checks.built = true
+      -> verify
+    }
+    on build_fail {
+      raise err.build()
+    }
+  }
+
+  state verify {
+    on checks_ok {
+      checks.tested = true
+      checks.approved = true
+    }
+    always when checks.all() -> ready
+  }
+
+  final state ready
+
+  on done -> released
+  on err.* -> cancelled
+  on pause when pauses < 2 {
+    pauses += 1
+    -> paused
+  }
+  on cancel -> cancelled
+}
+
+state paused {
+  on resume -> pipeline.history
+  on resume_deep -> pipeline.deepHistory
+  on cancel -> cancelled
+  after 24h -> cancelled
+}
+
+final state released
+final state cancelled
+
+test "pipeline pauses, resumes via history, and releases when all checks pass" {
+  run = start
+  assert run.state == "pipeline.build"
+  run.send(build_ok)
+  assert run.state == "pipeline.verify"
+  run.send(pause)
+  assert run.state == "paused"
+  run.send(resume)
+  assert run.state == "pipeline.verify"
+  run.send(checks_ok)
+  assert run.state == "released"
+  assert run.summary.ready == true
+}
+
+test "wildcard error aborts from any pipeline substep" {
+  run = start
+  run.send(err.network)
+  assert run.state == "cancelled"
+}
+`,
+      },
+      {
+        path: "README.md",
+        content: `# Verin SCXML Hierarchical Statechart Starter
+
+This starter uses v0.6.0 W3C SCXML compound states, shallow and deep history, prefix wildcard error handlers (\`on err.*\`), and packed \`bitset\` flags, all exhaustively verified by \`verin verify\`.
+
+## Quickstart
+
+\`\`\`bash
+# 1. Run inline tests
+npx verin test statechart.verin
+
+# 2. Exhaustively verify safety invariants and liveness
+npx verin verify statechart.verin --explain
+
+# 3. Inspect a step-by-step execution trace
+npx verin trace statechart.verin --event build_ok --event pause --event resume --event checks_ok
+
+# 4. Generate a Mermaid statechart diagram
+npx verin diagram statechart.verin
+\`\`\`
+`,
+      },
+    ],
+    nextSteps: [
+      "npx verin test statechart.verin",
+      "npx verin verify statechart.verin --explain",
+      "npx verin trace statechart.verin --event build_ok --event pause --event resume --event checks_ok",
     ],
   },
 };

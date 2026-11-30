@@ -182,14 +182,17 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
     });
   }
 
-  // 5. Live End-to-End Compiler + VM + Model Checker Smoke Test
+  // 5. Live End-to-End Compiler + VM + Model Checker Smoke Test (exercises v0.6.0 SCXML + bitset)
   const smokeSrc = `
-var ready = false
-invariant !(inState(done) && !ready)
+bitset Flags : u8 { ready }
+var flags: Flags = Flags.NONE
+invariant !(inState(done) && !flags.ready)
 eventually inState(done)
 view answer(n: int): int = n * 2
-state init {
-  on finish { ready = true } -> done
+initial state work {
+  initial state init {
+    on finish { flags.ready = true } -> done
+  }
 }
 final state done
 `;

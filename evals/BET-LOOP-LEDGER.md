@@ -957,3 +957,19 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Live Python 3 ctypes clobber repro: **`'CLOBBERED-ARENA-DATA-1234567890' -> 'hello-world-secret'` (100% exact)**.
   - `test/bindgen.test.ts` + `test/llvm-emit.test.ts`: **11 / 11 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 56 - Non-Destructive Subcommand `--help`, v0.6.0 `scxml-statechart` Starter Template, Dotted `run.send(err.foo)` Test-Runner Bugfix, & `verin doctor` SCXML+Bitset Smoke Check
+- **Category:** Better DX + Better UX + Reliability Bug Fixes (CLI, Init Templates, Inline Test Runner, Host Postpone Replay)
+- **Hypothesis:** Dogfooding `verin init --help` and scaffolding a v0.6.0 SCXML + `bitset` starter exposed 3 real DX/reliability bugs: (1) NO subcommand handled `--help`/`-h`, so `verin init --help` silently created `audit.verin` and `.mcp.json` in CWD!; (2) `src/test-runner.ts` only checked `evArg.kind === "ident"` in `run.send(...)`, causing dotted SCXML event calls like `run.send(err.network)` or `run.send(err.build("msg"))` inside `test` blocks to evaluate `err` as `undefined` and silently send `"null"`!; and (3) `replayPostponed` in `src/host.ts` bypassed `resolveEventId`, failing to match postponed dotted events against `on err.*`.
+- **Changes:**
+  - `src/cli.ts`: added `SUBCMD_HELP` non-destructive `--help`/`-h` handling for all 29 CLI subcommands, added `--template`/`-t`, `-d`, and unknown-option rejection to `verin init`, and listed `scxml-statechart` in usage.
+  - `src/init.ts`: added the 4th starter template `scxml-statechart` showcasing W3C SCXML compound states, `history`, `deepHistory`, `always`, `raise`, `on err.*`, `bitset`, `invariant`, `eventually`, and inline `test` blocks.
+  - `src/test-runner.ts`: added `extractDottedEvent` so `run.send(err.network)` and `run.send(err.build("msg"))` send exact dotted SCXML event names in inline tests.
+  - `src/host.ts`: switched `replayPostponed` from direct `eventIds[ev.name]` lookup to `resolveEventId(manifest.eventIds, ev.name)` so postponed dotted events match prefix wildcards (`on err.*`).
+  - `src/doctor.ts`: upgraded the live multi-engine smoke test to compile & verify a v0.6.0 SCXML compound + `bitset` machine across Safe WASM, Fast i64 WASM, and `verifyWasm`.
+  - `test/init-adoption.test.ts`: verified all 4 templates (including `scxml-statechart` compile + inline tests + `verifyWasm`) and non-destructive `verin init --help` / `verin doctor --help`.
+- **Measurement:**
+  - `verin init --help`: **0 files created**, exit 0, clean usage output.
+  - `test/init-adoption.test.ts`, `test/doctor-cli.test.ts`, `test/scxml-compound.test.ts`: **10 / 10 PASS**.
+- **Verdict:** **PROMOTED.**

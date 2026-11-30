@@ -289,12 +289,24 @@ function executeTestBlock(
               return target.advance(Number(evalExpr(expr.args[0])));
             }
             if (method === "send") {
+              const extractDottedEvent = (e: Expr): { name: string; root: string } | null => {
+                if (e.kind === "ident") return { name: e.name, root: e.name };
+                if (e.kind === "prop") {
+                  const base = extractDottedEvent(e.object);
+                  return base ? { name: `${base.name}.${e.prop}`, root: base.root } : null;
+                }
+                return null;
+              };
               const evArg = expr.args[0];
-              if (evArg.kind === "call" && evArg.callee.kind === "ident") {
-                return target.send(evArg.callee.name, evArg.args.map(evalExpr));
+              if (evArg.kind === "call") {
+                const dotted = extractDottedEvent(evArg.callee);
+                if (dotted && !env.has(dotted.root)) {
+                  return target.send(dotted.name, evArg.args.map(evalExpr));
+                }
               }
-              if (evArg.kind === "ident") {
-                return target.send(evArg.name, []);
+              const dotted = extractDottedEvent(evArg);
+              if (dotted && !env.has(dotted.root)) {
+                return target.send(dotted.name, expr.args.slice(1).map(evalExpr));
               }
               return target.send(String(evalExpr(evArg)), expr.args.slice(1).map(evalExpr));
             }

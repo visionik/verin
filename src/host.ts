@@ -3910,7 +3910,7 @@ function createRuntime(
       if (snapshot.done) break;
       const cur = stateByName.get(snapshot.state);
       if (!cur) break;
-      const evId = manifest.eventIds[ev.name] ?? manifest.eventIds["*"];
+      const evId = resolveEventId(manifest.eventIds, ev.name);
       if (evId === undefined) continue;
       currentEvent = ev;
       const handled = exports.handle_event(cur.id, evId);

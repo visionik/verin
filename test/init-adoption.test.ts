@@ -14,9 +14,9 @@ import {
   type InitTemplateName,
 } from "../src/index.ts";
 
-test("verin init: all 3 starter templates compile, pass inline tests, and verify cleanly", () => {
+test("verin init: all 4 starter templates compile, pass inline tests, and verify cleanly", () => {
   const templates = Object.keys(INIT_TEMPLATES) as InitTemplateName[];
-  assert.deepEqual(templates.sort(), ["binary-protocol", "durable-workflow", "mcp-sandbox"]);
+  assert.deepEqual(templates.sort(), ["binary-protocol", "durable-workflow", "mcp-sandbox", "scxml-statechart"]);
 
   for (const tpl of templates) {
     const dir = mkdtempSync(join(tmpdir(), `verin-init-${tpl}-`));
@@ -71,6 +71,23 @@ test("verin init CLI scaffolds project and .github/actions/verin-verify/action.y
     assert.match(out, /Initialized Verin 'durable-workflow'/);
     assert.ok(existsSync(join(dir, "workflow.verin")));
     assert.ok(existsSync(join(dir, "README.md")));
+
+    // Subcommand --help must print usage and NEVER create files or execute side effects
+    const helpDir = mkdtempSync(join(tmpdir(), "verin-init-help-"));
+    try {
+      const helpOut = execFileSync(process.execPath, [cliPath, "init", "--help"], {
+        cwd: helpDir,
+        encoding: "utf8",
+      });
+      assert.match(helpOut, /scxml-statechart/);
+      assert.equal(existsSync(join(helpDir, "audit.verin")), false);
+      assert.equal(existsSync(join(helpDir, ".mcp.json")), false);
+
+      const docHelp = execFileSync(process.execPath, [cliPath, "doctor", "--help"], { encoding: "utf8" });
+      assert.match(docHelp, /Usage: verin doctor/);
+    } finally {
+      rmSync(helpDir, { recursive: true, force: true });
+    }
 
     const actionPath = resolve(".github/actions/verin-verify/action.yml");
     assert.ok(existsSync(actionPath));

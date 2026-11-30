@@ -86,7 +86,7 @@ function usage(exitCode = 1): never {
       "  verin send <instance-id> <event[:arg1,arg2]> [--db ./verin.db] [--key <idempotency-key>]",
       "  verin ps [--db ./verin.db] [--workflow <name>] [--state <state>] [--active|--done] [--json]",
       "  verin replay <instance-id> [--db ./verin.db] [--json]",
-      "  verin init [mcp-sandbox|durable-workflow|binary-protocol] [--dir dir] [--force]",
+      "  verin init [mcp-sandbox|durable-workflow|binary-protocol|scxml-statechart] [--dir dir] [--force] [--list]",
       "  verin diff <old.verin> <new.verin> [--json]",
       "  verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]",
       "  verin doctor [--dir path] [--verify] [--no-scan] [--json]",
@@ -114,6 +114,44 @@ function usage(exitCode = 1): never {
 
 const args = process.argv.slice(2);
 const cmd = args[0];
+
+const SUBCMD_HELP: Record<string, string> = {
+  run: "Usage: verin run <file.verin> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [--mode safe|fast|raw]",
+  trace: "Usage: verin trace <file.verin> [--input k=v] [--event name[:arg1,arg2]]... [--tick] [--view name[:args]] [--strict] [--json]",
+  eval: "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
+  "-e": "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
+  compile: "Usage: verin compile <file.verin> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--emit-header out.h] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+  bindgen: "Usage: verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
+  check: "Usage: verin check <file.verin> [--json] [--watch]",
+  fmt: "Usage: verin fmt <file.verin> [--write|-w] [--check]",
+  verify: "Usage: verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain] [--watch]",
+  export: "Usage: verin export <file.verin> --format lean|tla|smt",
+  diagram: "Usage: verin diagram <file.verin>",
+  doc: "Usage: verin doc <file.verin>",
+  test: "Usage: verin test <file.verin> [--doc] [--watch]",
+  inspect: "Usage: verin inspect <file.wasm>",
+  sim: "Usage: verin sim <file.verin> [--seed 42] [--steps 500]",
+  flow: "Usage: verin flow <file.verin> [--send node:event[:arg1,arg2]]",
+  serve: "Usage: verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify]",
+  playground: "Usage: verin playground [--port 4173] [--host 127.0.0.1]",
+  mcp: "Usage: verin mcp [--http|--stdio] [--port 3100] [--host 127.0.0.1] [--root dir] [--caps fs:ro,pty] [--fuel 100000]",
+  worker: "Usage: verin worker <file.verin...> [--db ./verin.db] [--port 8090] [--host 127.0.0.1] [--poll-ms 250] [--verify] [--name wf]",
+  spawn: "Usage: verin spawn <workflow> [--db ./verin.db] [--id <id>] [--file <file.verin>] [--version v1] [--input k=v] [--idempotent]",
+  send: "Usage: verin send <instance-id> <event[:arg1,arg2]> [--db ./verin.db] [--key <idempotency-key>]",
+  ps: "Usage: verin ps [--db ./verin.db] [--workflow <name>] [--state <state>] [--active|--done] [--json]",
+  replay: "Usage: verin replay <instance-id> [--db ./verin.db] [--json]",
+  init: "Usage: verin init [mcp-sandbox|durable-workflow|binary-protocol|scxml-statechart] [--dir dir] [--force] [--list]",
+  diff: "Usage: verin diff <old.verin> <new.verin> [--json]",
+  bench: "Usage: verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]",
+  doctor: "Usage: verin doctor [--dir path] [--verify] [--no-scan] [--json]",
+  lsp: "Usage: verin lsp (starts JSON-RPC 2.0 Language Server over stdio)",
+  skill: "Usage: verin skill (prints the compact Verin AI agent primer)",
+};
+
+if (cmd && cmd in SUBCMD_HELP && (args[1] === "--help" || args[1] === "-h" || (cmd !== "eval" && cmd !== "-e" && args.slice(1).some((a) => a === "--help" || a === "-h")))) {
+  console.log(SUBCMD_HELP[cmd]);
+  process.exit(0);
+}
 
 if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
   const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "package.json");
@@ -309,14 +347,18 @@ if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
   let dir = ".";
   let force = false;
   for (let i = 1; i < args.length; i++) {
-    if (args[i] === "--dir" && args[i + 1]) dir = args[++i];
+    if ((args[i] === "--dir" || args[i] === "-d") && args[i + 1]) dir = args[++i];
+    else if ((args[i] === "--template" || args[i] === "-t") && args[i + 1]) template = args[++i] as InitTemplateName;
     else if (args[i] === "--force" || args[i] === "-f") force = true;
     else if (args[i] === "--list") {
       for (const t of Object.values(INIT_TEMPLATES)) {
         console.log(`${t.name.padEnd(18)} ${t.description}`);
       }
       process.exit(0);
-    } else if (!args[i].startsWith("--")) {
+    } else if (args[i].startsWith("-")) {
+      console.error(`Unknown option '${args[i]}' for 'verin init'. Run 'verin init --help' for usage.`);
+      process.exit(1);
+    } else {
       template = args[i] as InitTemplateName;
     }
   }
