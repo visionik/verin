@@ -1195,3 +1195,33 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
     - `roman-numerals`: **`1.069us -> 1.031us (-3.5%)`**
   - Validation: **218 / 218** corpus Fast i64 WASM modules validated cleanly with V8 `WebAssembly.Module`; `test/corpus.test.ts` + `test/v06-stdlib-perf.test.ts` + `test/v06-target-and-wasm.test.ts`: **16 / 16 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 70 - Tier 1 Compiler & Runtime Optimizations (#1–#5): Inline Const Regexes, `str.builder` Literal/Int Fast Paths, Zero-`strtod` ASCII Int Parsing, Dynamic List Index Fast Path, & Primitive `verin_store_durable` -> **208 / 226 (92.0%) Corpus Wins (94.7% vs JS/TS, Median `2.83x`)**!
+- **Category:** Faster LLVM Native + Fast i64 WASM + C11 Runtime (`runtime/verin_rt.h`, `runtime/verin_rt.c`, `runtime/verin_rt.wasm`, `src/llvm-emit.ts`, `src/wasm-rt-emit.ts`)
+- **Hypothesis:** Profiling the 23 remaining `< 1.0x` corpus libraries identified 5 low-risk, purely compiler/runtime bottlenecks affecting dozens of real programs:
+  1. Anchored numeric & ASCII char-class `.matches("...")` calls (`yaml-lite`, `semver-lite`, `json-pointer`, `mri`, `qss`, `toml-lite`, `csv-rfc4180`) fell into POSIX `regexec()` or 16-slot `verin_re_cache` linear scans.
+  2. `sb.push("...")` (1..8B ASCII literals like `" "`, `"\r\n"`, `"VALUE "`) and `sb.push(str(intExpr))` in LLVM/WASM allocated intermediate `VerinStr`s and called `snprintf` inside `verin_str_builder_push_int`/`push_hex`.
+  3. `int(x)` / `float(x)` in boxed `emitCall` contexts bypassed `isKnownI64Expr`/`isNumeric`, and `verin_unbox_f64_slow` called libc `strtod` even for simple `<=15`-digit ASCII integers.
+  4. Dynamic-index `list[idx]` (when `idx` came from an untyped struct field like `rl.bytes` in `mqtt-packet`) fell through to `@verin_get_index` instead of an inline `VerinList` bounds-checked load.
+  5. `verin_store_durable` called `verin_promote` and `verin_defer_push` even when both old and new values were NaN-boxed primitives (`< VERIN_TAG_STR`), and `verin_defer_push`/`verin_promote`/`verin_release` checked 3 separate tags instead of a single unsigned `< VERIN_TAG_STR` compare.
+- **Changes:**
+  - `runtime/verin_rt.h`, `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm` (`238K`):
+    - Added zero-alloc, zero-`regexec` exact numeric regex matchers (`verin_match_num_raw`, `verin_str_match_num`) for all 9 anchored integer/decimal patterns and hooked them into `verin_str_matches`.
+    - Replaced `snprintf` in `verin_str_builder_push_int` & `verin_str_builder_push_hex` with fast inline integer-to-ASCII loops.
+    - Added 1..15-digit exact ASCII integer fast path in `verin_unbox_f64_slow` ahead of `strtod`.
+    - Split `verin_store_durable` into a 6-line inlineable primitive fast path (`(v < VERIN_TAG_STR) & (old < VERIN_TAG_STR)`) calling `static __attribute__((noinline, cold)) verin_store_durable_slow(...)`, outlined `verin_defer_grow`, and simplified primitive tag checks to `v < VERIN_TAG_STR`.
+  - `src/llvm-emit.ts`: added `inline_const_regex` (inline ASCII char-class / digit loops + direct `@verin_str_match_num`), `inline_sb_push_int_and_lit` (inline 1..8B ASCII literal `store i8` + `sb.push(str(int))` -> `@verin_str_builder_push_int`), `inline_to_int` (known-`i64`/numeric lowering in `emitCall` & `emitNumExpr`), and `inline_dyn_list_get_index` (guarded `VerinList` load for dynamic numeric indices).
+  - `src/wasm-rt-emit.ts`: added `wasm_inline_const_regex` (inline WASM `^[0-9]+$` loop + `verin_str_match_num`), `sb.push(str(int))` -> `verin_str_builder_push_int`, and `wasm_inline_store_durable_prim`.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed 8 affected corpus batches (~45 libraries) and checkpointed SQLite cleanly.
+- **Measurement:**
+  - **5 Newly Flipped Wins vs V8:**
+    - `redis-parser`: **`1.347us (0.77x) -> 0.465us (2.55x vs V8)`** (**`-65.5%`, `2.90x` faster!**)
+    - `mqtt-packet`: **`0.497us (0.57x) -> 0.313us (1.46x vs V8)`** (**`-37.0%`, `1.59x` faster!**)
+    - `yaml-lite`: **`3.759us (0.79x) -> 2.741us (1.22x vs V8)`** (**`-27.1%` native**, Fast WASM **`-30.6%`**!)
+    - `memcached-proto`: **`1.067us (0.95x) -> 0.892us (1.29x vs V8)`** (**`-16.4%`**)
+    - `semver-lite`: **`2.556us (0.57x) -> 1.601us (1.23x vs V8)`** (**`-37.4%`, `1.60x` faster!**)
+  - **Additional Major Speedups:** `json-pointer` **`-45.7%` (`3.19x`)**, `qss` **`-33.5%` (`2.86x`)**, `redis-server` **`-31.8%`**, `compare-versions` **`-29.5%`**, `ms` **`-32.5%`**, `nats-protocol` **`-20.6%` (`3.04x`)**, `mri` **`-15.4%` (`2.73x`)**, `cron-schedule` **`-14.3%` (`11.34x`)**, `trouter` **`-10.7%`**, `eventsource-parser` **`-6.9%`**.
+  - **226-Library Corpus Scoreboard:** **`208 / 226 (92.0%)` outright wins vs OG** (+19 wins over v0.6.0; **`198 / 209 = 94.7%` vs JS/TS**!), median **`2.83x` faster than V8**, geomean **`2.79x`**.
+  - Guardrails: `clang --analyze` **0 warnings**; **218 / 218** corpus Fast WASM modules V8-validated; ASAN+UBSAN+LSan + LLVM + WASM + corpus + 3-engine differential fuzz sweep: **39 / 39 PASS (0 errors, 0 bytes leaked)**.
+- **Verdict:** **PROMOTED.**

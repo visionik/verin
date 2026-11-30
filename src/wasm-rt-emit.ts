@@ -2626,6 +2626,64 @@ class WasmFnEmitter {
         this.callImp("verin_str_eq_nocase", [I32, I64, I64], [I32]); return true;
       }
       if (p === "matches" && expr.args.length === 1) {
+        if (isWasmBetEnabled("wasm_inline_const_regex", true) && expr.args[0].kind === "str") {
+          const pat = expr.args[0].value;
+          const NUM_PATS: Record<string, number> = {
+            "^[0-9]+$": 0,
+            "^-?[0-9]+$": 1,
+            "^[+-]?[0-9]+$": 2,
+            "^(0|[1-9][0-9]*)$": 3,
+            "^-?(0|[1-9][0-9]*)$": 4,
+            "^-?(0|[1-9][0-9]*)\\.[0-9]+$": 5,
+            "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$": 6,
+            "^[+-]?[0-9]+\\.[0-9]+$": 7,
+            "^[0-9]+(\\.[0-9]+)?$": 8,
+          };
+          const nk = NUM_PATS[pat];
+          if (nk === 0) {
+            // Direct inline WASM loop for ^[0-9]+$ (zero cross-instance call!)
+            const sv = this.allocLocal(I64);
+            const sp = this.allocLocal(I32);
+            const dp = this.allocLocal(I32);
+            const len = this.allocLocal(I32);
+            const idx = this.allocLocal(I32);
+            const res = this.allocLocal(I32);
+            this.emitValExpr(obj); this.lset(sv);
+            this.lget(sv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_STR); this.op(OP_I64_EQ);
+            this.enterIf(I32);
+            this.lget(sv); this.op(OP_I32_WRAP_I64); this.ltee(sp);
+            this.i32Load(4); this.ltee(len);
+            this.op(OP_I32_EQZ);
+            this.enterIf(I32);
+            this.i32(0);
+            this.emitElse();
+            this.lget(sp); this.i32Load(16); this.lset(dp);
+            this.i32(0); this.lset(idx);
+            this.i32(1); this.lset(res);
+            this.enterBlock(VOID);
+            this.enterLoop(VOID);
+            this.lget(idx); this.lget(len); this.op(OP_I32_GE_U); this.brIf(1);
+            this.lget(dp); this.lget(idx); this.op(OP_I32_ADD); this.u8Load(0); this.i32(48); this.op(OP_I32_SUB); this.i32(10); this.op(OP_I32_GE_U);
+            this.enterIf(VOID);
+            this.i32(0); this.lset(res); this.br(2);
+            this.endBlock();
+            this.lget(idx); this.i32(1); this.op(OP_I32_ADD); this.lset(idx);
+            this.br(0);
+            this.endBlock();
+            this.endBlock();
+            this.lget(res);
+            this.endBlock();
+            this.emitElse();
+            this.pushM(); this.lget(sv); this.i32(0); this.callImp("verin_str_match_num", [I32, I64, I32], [I32]);
+            this.endBlock();
+            return true;
+          }
+          if (nk !== undefined) {
+            this.pushM(); this.emitValExpr(obj); this.i32(nk);
+            this.callImp("verin_str_match_num", [I32, I64, I32], [I32]);
+            return true;
+          }
+        }
         this.pushM(); this.emitValExpr(obj); this.emitValExpr(expr.args[0]);
         this.callImp("verin_str_matches", [I32, I64, I64], [I32]);
         return true;
@@ -3756,6 +3814,42 @@ class WasmFnEmitter {
             ? (this.localNumArrays.get(recv.name) ?? this.ir.durableNumArrays.get(recv.name))
             : undefined;
         for (const a of expr.args) {
+          if (
+            inlineTbufPush &&
+            a.kind === "call" &&
+            a.callee.kind === "ident" &&
+            a.callee.name === "str" &&
+            a.args.length === 1 &&
+            this.isKnownI64Expr(a.args[0])
+          ) {
+            const iv = this.allocLocal(I64);
+            this.emitI64Expr(a.args[0]); this.lset(iv);
+            this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+            this.enterIf(VOID);
+            this.lget(rv); this.op(OP_I32_WRAP_I64); this.i32Load(12); this.i32(32); this.op(OP_I32_AND);
+            this.enterIf(VOID);
+            this.pushM(); this.lget(rv); this.lget(iv); this.op(OP_F64_CONVERT_I64_S);
+            this.callImp("verin_str_builder_push_int", [I32, I64, F64], [I64]); this.op(OP_DROP);
+            this.emitElse();
+            this.pushM(); this.lget(rv); this.pushM(); this.lget(iv); this.op(OP_F64_CONVERT_I64_S); this.op(OP_I64_REINTERPRET_F64);
+            this.callImp("verin_to_str", [I32, I64], [I64]);
+            this.callImp("verin_tbuf_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.endBlock();
+            this.emitElse();
+            const sv = this.allocLocal(I64);
+            this.pushM(); this.lget(iv); this.op(OP_F64_CONVERT_I64_S); this.op(OP_I64_REINTERPRET_F64);
+            this.callImp("verin_to_str", [I32, I64], [I64]); this.lset(sv);
+            this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_LIST); this.op(OP_I64_EQ);
+            this.enterIf(VOID);
+            this.pushM(); this.lget(rv); this.lget(sv);
+            this.callImp("verin_list_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.emitElse();
+            this.pushM(); this.lget(rv); this.lget(sv);
+            this.callImp("verin_str_builder_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.endBlock();
+            this.endBlock();
+            continue;
+          }
           if (inlineTbufPush && a.kind === "str" && a.value.length === 1 && a.value.charCodeAt(0) < 128) {
             // Fast 1-byte ASCII string literal append directly into VerinTypedBuf u8 / str.builder!
             const ch = a.value.charCodeAt(0);
@@ -4829,8 +4923,27 @@ class WasmFnEmitter {
           return;
         }
         if (stmt.op === "=") {
-          this.pushM(); this.pushM(); this.i32(off); this.op(OP_I32_ADD); this.emitValExpr(stmt.value);
-          this.callImp("verin_store_durable", [I32, I32, I64], []);
+          if (isWasmBetEnabled("wasm_inline_store_durable_prim", true)) {
+            const nv = this.allocLocal(I64);
+            const ov = this.allocLocal(I64);
+            this.emitValExpr(stmt.value); this.lset(nv);
+            this.pushM(); this.i64Load(off); this.lset(ov);
+            this.lget(ov); this.lget(nv); this.op(OP_I64_NE);
+            this.enterIf(VOID);
+            this.lget(nv); this.i64(VERIN_TAG_STR); this.op(OP_I64_LT_U);
+            this.lget(ov); this.i64(VERIN_TAG_STR); this.op(OP_I64_LT_U);
+            this.op(OP_I32_AND);
+            this.enterIf(VOID);
+            this.pushM(); this.lget(nv); this.i64Store(off);
+            this.emitElse();
+            this.pushM(); this.pushM(); this.i32(off); this.op(OP_I32_ADD); this.lget(nv);
+            this.callImp("verin_store_durable", [I32, I32, I64], []);
+            this.endBlock();
+            this.endBlock();
+          } else {
+            this.pushM(); this.pushM(); this.i32(off); this.op(OP_I32_ADD); this.emitValExpr(stmt.value);
+            this.callImp("verin_store_durable", [I32, I32, I64], []);
+          }
         } else {
           const nv = this.allocLocal(I64);
           this.pushM(); this.i32(stmt.op === "+=" ? 1 : 2);

@@ -29,6 +29,21 @@ static __attribute__((noinline, cold)) double verin_unbox_f64_slow(VerinVal v) {
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
     if (s->len == 0) return 0.0;
+    if (__builtin_expect(s->len <= 15u, 1)) {
+      uint32_t i = 0;
+      bool neg = false;
+      if (s->ptr[0] == '-') { neg = true; i = 1u; }
+      else if (s->ptr[0] == '+') { i = 1u; }
+      if (i < s->len && (uint8_t)(s->ptr[i] - '0') < 10u) {
+        uint64_t acc = 0;
+        uint32_t j = i;
+        while (j < s->len && (uint8_t)(s->ptr[j] - '0') < 10u) {
+          acc = acc * 10ULL + (uint64_t)(s->ptr[j] - '0');
+          j++;
+        }
+        if (j == s->len) return neg ? -(double)acc : (double)acc;
+      }
+    }
     char buf[64];
     size_t n = s->len < sizeof(buf) - 1 ? s->len : sizeof(buf) - 1;
     memcpy(buf, s->ptr, n);
@@ -1320,9 +1335,74 @@ static bool try_compile_charclass(const char* p, uint32_t len, uint64_t bm[4], b
   return true;
 }
 
+static inline int32_t verin_match_num_raw(const char* p, uint32_t len, int32_t kind) {
+  if (len == 0) return 0;
+  uint32_t i = 0;
+  if (kind == 0) { /* ^[0-9]+$ */
+    for (; i < len; i++) {
+      if ((uint8_t)(p[i] - '0') >= 10u) return 0;
+    }
+    return 1;
+  }
+  if (kind == 1 || kind == 4 || kind == 5 || kind == 6) {
+    if (p[i] == '-') i++;
+  } else if (kind == 2 || kind == 7) {
+    if (p[i] == '-' || p[i] == '+') i++;
+  }
+  if (i >= len) return 0;
+  if (kind == 3 || kind == 4 || kind == 5 || kind == 6) {
+    /* (0|[1-9][0-9]*) */
+    if (p[i] == '0') {
+      i++;
+    } else if ((uint8_t)(p[i] - '1') < 9u) {
+      i++;
+      while (i < len && (uint8_t)(p[i] - '0') < 10u) i++;
+    } else {
+      return 0;
+    }
+  } else {
+    /* [0-9]+ */
+    if ((uint8_t)(p[i] - '0') >= 10u) return 0;
+    i++;
+    while (i < len && (uint8_t)(p[i] - '0') < 10u) i++;
+  }
+  if (kind == 1 || kind == 2 || kind == 3 || kind == 4) return i == len ? 1 : 0;
+  if (kind == 6 || kind == 8) {
+    if (i == len) return 1;
+  }
+  /* Require \.[0-9]+ */
+  if (i >= len || p[i] != '.') return 0;
+  i++;
+  if (i >= len || (uint8_t)(p[i] - '0') >= 10u) return 0;
+  i++;
+  while (i < len && (uint8_t)(p[i] - '0') < 10u) i++;
+  return i == len ? 1 : 0;
+}
+
+static int32_t try_match_num_pat(const char* p, uint32_t len) {
+  if (len < 8 || p[0] != '^' || p[len - 1] != '$') return -1;
+  if (len == 8 && memcmp(p, "^[0-9]+$", 8) == 0) return 0;
+  if (len == 10 && memcmp(p, "^-?[0-9]+$", 10) == 0) return 1;
+  if (len == 13 && memcmp(p, "^[+-]?[0-9]+$", 13) == 0) return 2;
+  if (len == 17 && memcmp(p, "^(0|[1-9][0-9]*)$", 17) == 0) return 3;
+  if (len == 19 && memcmp(p, "^-?(0|[1-9][0-9]*)$", 19) == 0) return 4;
+  if (len == 27 && memcmp(p, "^-?(0|[1-9][0-9]*)\\.[0-9]+$", 27) == 0) return 5;
+  if (len == 30 && memcmp(p, "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$", 30) == 0) return 6;
+  if (len == 21 && memcmp(p, "^[+-]?[0-9]+\\.[0-9]+$", 21) == 0) return 7;
+  if (len == 19 && memcmp(p, "^[0-9]+(\\.[0-9]+)?$", 19) == 0) return 8;
+  return -1;
+}
+
+int32_t verin_str_match_num(VerinRtHeader* h, VerinVal sv, int32_t kind) {
+  VerinStr* s = verin_val_to_sstr(h, sv);
+  return verin_match_num_raw(s->ptr, s->len, kind);
+}
+
 int32_t verin_str_matches(VerinRtHeader* h, VerinVal sv, VerinVal pat_v) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   VerinStr* p = verin_val_to_sstr(h, pat_v);
+  int32_t nk = try_match_num_pat(p->ptr, p->len);
+  if (nk >= 0) return verin_match_num_raw(s->ptr, s->len, nk);
   VerinRegexCacheEntry* ent = NULL;
   for (int i = 0; i < 16; i++) {
     if (verin_re_cache[i].valid && verin_re_cache[i].len == p->len &&
@@ -2898,19 +2978,23 @@ VerinVal verin_rec_entries(VerinRtHeader* h, VerinVal obj) {
 
 /* ===================== Durable Heap Promotion & Release ===================== */
 
+static __attribute__((noinline, cold)) void verin_defer_grow(VerinRtHeader* h) {
+  uint32_t ncap = h->defer_cap ? h->defer_cap * 2u : 16u;
+  h->defer_free = (VerinVal*)realloc(h->defer_free, sizeof(VerinVal) * ncap);
+  h->defer_cap = ncap;
+}
+
 static void verin_defer_push(VerinRtHeader* h, VerinVal old) {
-  if (verin_is_num(old) || verin_is_null(old) || verin_is_bool(old)) return;
+  if (old < VERIN_TAG_STR) return;
   if (verin_is_str(old) && (verin_as_str(old)->flags & (VERIN_STR_STATIC | VERIN_STR_ARENA))) return;
   if (__builtin_expect(h->defer_len >= h->defer_cap, 0)) {
-    uint32_t ncap = h->defer_cap ? h->defer_cap * 2u : 16u;
-    h->defer_free = (VerinVal*)realloc(h->defer_free, sizeof(VerinVal) * ncap);
-    h->defer_cap = ncap;
+    verin_defer_grow(h);
   }
   h->defer_free[h->defer_len++] = old;
 }
 
 static void verin_release(VerinVal v) {
-  if (verin_is_num(v) || verin_is_null(v) || verin_is_bool(v)) return;
+  if (v < VERIN_TAG_STR) return;
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
     if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC)) && --s->rc == 0) free(s);
@@ -3019,7 +3103,7 @@ static void verin_unretain_live(VerinRtHeader* h, VerinVal v) {
 
 VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   (void)h;
-  if (verin_is_num(v) || verin_is_null(v) || verin_is_bool(v)) return v;
+  if (v < VERIN_TAG_STR) return v;
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
     if (s->flags & VERIN_STR_STATIC) return v; /* .rodata constant: zero-cost no-op! */
@@ -3141,12 +3225,20 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   return v;
 }
 
-void verin_store_durable(VerinRtHeader* h, VerinVal* slot, VerinVal v) {
-  VerinVal old = *slot;
-  if (old == v) return;
+static __attribute__((noinline, cold)) void verin_store_durable_slow(VerinRtHeader* h, VerinVal* slot, VerinVal v, VerinVal old) {
   VerinVal promoted = verin_promote(h, v);
   *slot = promoted;
   verin_defer_push(h, old);
+}
+
+void verin_store_durable(VerinRtHeader* h, VerinVal* slot, VerinVal v) {
+  VerinVal old = *slot;
+  if (old == v) return;
+  if (__builtin_expect((v < VERIN_TAG_STR) & (old < VERIN_TAG_STR), 1)) {
+    *slot = v;
+    return;
+  }
+  verin_store_durable_slow(h, slot, v, old);
 }
 
 /* O(1) in-place CoW mutation for durable `rec = rec.set(k, v)` when uniquely owned (rc == 1)! */
@@ -3769,30 +3861,51 @@ VerinVal verin_str_builder_push_byte(VerinRtHeader* h, VerinVal b, int32_t ch) {
 
 VerinVal verin_str_builder_push_int(VerinRtHeader* h, VerinVal b, double v) {
   char tmp[32];
-  int len = snprintf(tmp, sizeof(tmp), "%lld", (long long)(int64_t)v);
-  if (len < 0) len = 0;
+  char rev[32];
+  int64_t iv = (int64_t)v;
+  uint64_t uv = iv < 0 ? (uint64_t)(-(iv + 1)) + 1ULL : (uint64_t)iv;
+  uint32_t rlen = 0;
+  do {
+    rev[rlen++] = (char)('0' + (uv % 10u));
+    uv /= 10u;
+  } while (uv != 0);
+  uint32_t len = 0;
+  if (iv < 0) tmp[len++] = '-';
+  while (rlen > 0) tmp[len++] = rev[--rlen];
   if (__builtin_expect(verin_is_tbuf_v(b), 1)) {
     VerinTypedBuf* tb = verin_as_tbuf(b);
-    verin_tbuf_grow(h, tb, tb->len + (uint32_t)len);
-    if (len > 0) memcpy(tb->data + tb->len, tmp, (size_t)len);
-    tb->len += (uint32_t)len;
+    if (__builtin_expect(tb->len + len > tb->cap || (tb->flags & VERIN_TBUF_SLICE), 0)) {
+      verin_tbuf_grow(h, tb, tb->len + len);
+    }
+    memcpy(tb->data + tb->len, tmp, len);
+    tb->len += len;
     return b;
   }
-  return verin_str_builder_push(h, b, verin_str_lit(h, tmp, (uint32_t)len));
+  return verin_str_builder_push(h, b, verin_str_lit(h, tmp, len));
 }
 
 VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v) {
-  char tmp[32];
-  int len = snprintf(tmp, sizeof(tmp), "%llx", (unsigned long long)(uint64_t)(int64_t)v);
-  if (len < 0) len = 0;
+  static const char HEX[16] = "0123456789abcdef";
+  char tmp[24];
+  char rev[24];
+  uint64_t uv = (uint64_t)(int64_t)v;
+  uint32_t rlen = 0;
+  do {
+    rev[rlen++] = HEX[uv & 15u];
+    uv >>= 4;
+  } while (uv != 0);
+  uint32_t len = 0;
+  while (rlen > 0) tmp[len++] = rev[--rlen];
   if (__builtin_expect(verin_is_tbuf_v(b), 1)) {
     VerinTypedBuf* tb = verin_as_tbuf(b);
-    verin_tbuf_grow(h, tb, tb->len + (uint32_t)len);
-    if (len > 0) memcpy(tb->data + tb->len, tmp, (size_t)len);
-    tb->len += (uint32_t)len;
+    if (__builtin_expect(tb->len + len > tb->cap || (tb->flags & VERIN_TBUF_SLICE), 0)) {
+      verin_tbuf_grow(h, tb, tb->len + len);
+    }
+    memcpy(tb->data + tb->len, tmp, len);
+    tb->len += len;
     return b;
   }
-  return verin_str_builder_push(h, b, verin_str_lit(h, tmp, (uint32_t)len));
+  return verin_str_builder_push(h, b, verin_str_lit(h, tmp, len));
 }
 
 VerinVal verin_str_builder_str(VerinRtHeader* h, VerinVal b) {

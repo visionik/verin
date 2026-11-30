@@ -336,6 +336,7 @@ VerinVal verin_str_builder_push_int(VerinRtHeader* h, VerinVal b, double v);
 VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v);
 VerinVal verin_str_builder_str(VerinRtHeader* h, VerinVal b);
 int32_t verin_str_matches(VerinRtHeader* h, VerinVal s, VerinVal pat);
+int32_t verin_str_match_num(VerinRtHeader* h, VerinVal s, int32_t kind);
 VERIN_API VerinVal verin_json_encode(VerinRtHeader* h, VerinVal v);
 VERIN_API VerinVal verin_json_decode(VerinRtHeader* h, VerinVal s);
 VerinVal verin_to_str(VerinRtHeader* h, VerinVal v);
