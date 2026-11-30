@@ -1053,3 +1053,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`196 / 226 (86.7%)` outright wins**, median **`2.50x` faster than V8**, median **`13.1x` faster than WASM Fast**!
   - Guardrails: 60/60 corpus libraries 100% differential parity; `test/corpus.test.ts` + `test/llvm-parity.test.ts`: **6 / 6 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 62 - Pure `i64` Promotion for `s.byte(i)`, Integer Typed Arrays, Method Bitwise Ops, Const Div/Mod & `hasTransact` CoW Elision in Fast i64 WASM (`wasm_i64_byte_tbuf_divmod`) -> `base58-btc` -23.7% & `levenshtein` -15.6% (Smaller `.wasm`, Zero `fmod` Import!)
+- **Category:** Faster + Smaller Artifacts (Fast i64 WASM Compiler `src/wasm-rt-emit.ts`)
+- **Hypothesis:** Auditing `src/wasm-rt-emit.ts` revealed four performance & code-size bugs mirroring Cycle 58/59 on LLVM: (1) `isIntWith` omitted `s.byte(i)`, integer typed-array indexing (`u8`/`i32`/`u32`), method-style bitwise ops (`x.band(y)`, `x.shr(y)`), and const `int(a / K)` / `a % K`; (2) `emitF64Expr` lowered every `%` to a cross-module imported `fmod(f64, f64)` call; (3) `emitF64Expr` had a dead duplicate `i32Load(4); i32.ge_u; drop` on every typed-array load; and (4) `inferBlockLocalTypes` omitted `ir.durableNumArrays` while `index_assign` emitted unconditional `verin_tbuf_cow_durable` even when `!ir.hasTransact`. Fixing all four in `wasm_i64_byte_tbuf_divmod` keeps byte/tbuf/radix loops in pure WASM `i64`/`i32` registers, eliminates `fmod` imports, and shrinks `.wasm` size.
+- **Changes:**
+  - `src/wasm-rt-emit.ts`: added `OP_I64_DIV_S` / `OP_I64_REM_S`, `wasm_i64_byte_tbuf_divmod` (promoted default ON), direct linear-memory `i64` typed-array load/store (`u8`/`i32`/`u32`), `durableNumArrays` unboxing, `ir.hasTransact` CoW guard elision, and removed the dead duplicate `i32Load(4)` on typed-array loads.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Batches 10, 11, and 15 and checkpointed SQLite back to `DELETE` mode.
+- **Measurement (6-round interleaved paired Fast WASM A/B, 100% parity):**
+  - `base58-btc`: **`2.274us -> 1.734us` (`-23.7%`, `1.31x` faster)**, `.wasm` **`8,562 -> 8,394 B (-168 B)`**, dropped `fmod` import completely.
+  - `levenshtein`: **`2.486us -> 2.099us` (`-15.6%`, `1.18x` faster)**, `.wasm` **`5,925 -> 5,866 B (-59 B)`**.
+  - `kmp-search`: **`2.830us -> 2.612us` (`-7.7%`, `1.08x` faster)**, `.wasm` **`4,283 -> 4,175 B (-108 B)`**.
+  - `.wasm` code size wins: `priority-heap` **`-384 B`**, `astar-grid` **`-344 B`**.
+  - Guardrails: `test/v06-stdlib-perf.test.ts`, `test/v06-target-and-wasm.test.ts`, `test/named-bitset.test.ts`, `test/v06-scxml-fuzz.test.ts`, `test/corpus.test.ts`: **21 / 21 PASS**.
+- **Verdict:** **PROMOTED.**
