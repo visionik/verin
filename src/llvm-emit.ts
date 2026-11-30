@@ -4158,6 +4158,131 @@ class LlvmFnBuilder {
     }
   }
 
+  private static matchConstLenSlice(expr: Expr): { obj: Expr; start: Expr; len: number } | null {
+    if (
+      expr.kind === "call" &&
+      expr.callee.kind === "prop" &&
+      expr.callee.prop === "slice" &&
+      expr.args.length === 2 &&
+      expr.namedArgs.length === 0
+    ) {
+      const [s, e] = expr.args;
+      if (
+        e.kind === "binary" &&
+        e.op === "+" &&
+        e.right.kind === "int" &&
+        Number.isInteger(e.right.value) &&
+        e.right.value >= 2 &&
+        e.right.value <= 4 &&
+        LlvmFnBuilder.exprStructEq(e.left, s)
+      ) {
+        return { obj: expr.callee.object, start: s, len: e.right.value };
+      }
+      if (
+        s.kind === "binary" &&
+        s.op === "+" &&
+        s.right.kind === "int" &&
+        e.kind === "binary" &&
+        e.op === "+" &&
+        e.right.kind === "int" &&
+        LlvmFnBuilder.exprStructEq(s.left, e.left)
+      ) {
+        const d = e.right.value - s.right.value;
+        if (Number.isInteger(d) && d >= 2 && d <= 4) {
+          return { obj: expr.callee.object, start: s, len: d };
+        }
+      }
+    }
+    return null;
+  }
+
+  private emitSliceByteI32(sl: { obj: Expr; start: Expr }): string {
+    if (isOptBetEnabled("zext_len_and_i64_str_bounds", true) && this.isKnownI64Expr(sl.start)) {
+      return this.emitStrByteFromI64(sl.obj, this.emitI64Expr(sl.start));
+    }
+    return this.emitStrByteI32(sl.obj, this.emitI32Expr(sl.start));
+  }
+
+  private emitInlineConstSliceEqI1(
+    sl: { obj: Expr; start: Expr; len: number },
+    lit: string,
+    negate: boolean,
+  ): string | null {
+    if (sl.obj.kind !== "ident") return null;
+    const h = this.hoistedStrParams.get(sl.obj.name);
+    if (!h || h.isStrReg !== "true") return null;
+    const pos = this.emitI32Expr(sl.start);
+    const slot = this.allocaSlot("i1", "sleq_");
+    const nonNeg = this.fresh("sleq_nn");
+    const chkLbl = this.freshLabel("sleq_chk");
+    const cmpLbl = this.freshLabel("sleq_cmp");
+    const slowLbl = this.freshLabel("sleq_slow");
+    const doneLbl = this.freshLabel("sleq_done");
+    this.emit(`store i1 ${negate ? "true" : "false"}, ptr ${slot}, align 1`);
+    this.emit(`${nonNeg} = icmp sge i32 ${pos}, 0`);
+    const expNN = this.fresh("sleq_enn");
+    this.emit(`${expNN} = call i1 @llvm.expect.i1(i1 ${nonNeg}, i1 true)`);
+    this.emitTerm(`br i1 ${expNN}, label %${chkLbl}, label %${slowLbl}`);
+
+    this.label(chkLbl);
+    const hasLen = this.fresh("sleq_hl");
+    const maxPos = this.fresh("sleq_mp");
+    const inb = this.fresh("sleq_ok");
+    const allOk = this.fresh("sleq_aok");
+    this.emit(`${hasLen} = icmp uge i32 ${h.lenReg}, ${sl.len}`);
+    this.emit(`${maxPos} = sub i32 ${h.lenReg}, ${sl.len}`);
+    this.emit(`${inb} = icmp ule i32 ${pos}, ${maxPos}`);
+    this.emit(`${allOk} = and i1 ${hasLen}, ${inb}`);
+    this.emitTerm(`br i1 ${allOk}, label %${cmpLbl}, label %${doneLbl}`);
+
+    this.label(cmpLbl);
+    let eqAcc = "";
+    for (let i = 0; i < sl.len; i++) {
+      const pOff = i === 0 ? pos : (() => { const t = this.fresh("sleq_o"); this.emit(`${t} = add nuw i32 ${pos}, ${i}`); return t; })();
+      const bp = this.fresh("sleq_bp");
+      const b8 = this.fresh("sleq_b");
+      const eq = this.fresh("sleq_c");
+      this.emit(`${bp} = getelementptr inbounds i8, ptr ${h.dpReg}, i32 ${pOff}`);
+      this.emit(`${b8} = load i8, ptr ${bp}, align 1`);
+      this.emit(`${eq} = icmp eq i8 ${b8}, ${lit.charCodeAt(i)}`);
+      if (i === 0) {
+        eqAcc = eq;
+      } else {
+        const nextAcc = this.fresh("sleq_and");
+        this.emit(`${nextAcc} = and i1 ${eqAcc}, ${eq}`);
+        eqAcc = nextAcc;
+      }
+    }
+    if (negate) {
+      const neq = this.fresh("sleq_ne");
+      this.emit(`${neq} = xor i1 ${eqAcc}, true`);
+      this.emit(`store i1 ${neq}, ptr ${slot}, align 1`);
+    } else {
+      this.emit(`store i1 ${eqAcc}, ptr ${slot}, align 1`);
+    }
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(slowLbl);
+    const endPos = this.fresh("sleq_ep");
+    const slVal = this.fresh("sleq_sv");
+    const { sym, byteLen } = this.strings.intern(lit);
+    const litVal = this.fresh("sleq_lv");
+    const eqI = this.fresh("sleq_eqi");
+    const eqB = this.fresh("sleq_eqb");
+    this.emit(`${endPos} = add i32 ${pos}, ${sl.len}`);
+    this.emit(`${slVal} = call i64 @verin_str_slice3(ptr %m, i64 ${h.valReg}, i32 ${pos}, i32 ${endPos}) cold`);
+    this.emit(`${litVal} = call i64 @verin_str_lit(ptr %m, ptr ${sym}, i32 ${byteLen}) cold`);
+    this.emit(`${eqI} = call i32 @verin_val_eq_i32(i64 ${slVal}, i64 ${litVal}) cold`);
+    this.emit(`${eqB} = icmp ${negate ? "eq" : "ne"} i32 ${eqI}, 0`);
+    this.emit(`store i1 ${eqB}, ptr ${slot}, align 1`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const out = this.fresh("sleq_out");
+    this.emit(`${out} = load i1, ptr ${slot}, align 1`);
+    return out;
+  }
+
   private static matchSingleByteSlice(expr: Expr): { obj: Expr; start: Expr } | null {
     if (
       expr.kind === "call" &&
@@ -5001,42 +5126,77 @@ class LlvmFnBuilder {
           return cmp;
         }
         if (expr.op === "==" || expr.op === "!=") {
-          // 1-byte slice equality peephole: `s.slice(i, i + 1) == "x"` -> `verin_str_char_code(s, i) == code`
+          // 1-byte slice equality peephole: `s.slice(i, i + 1) == "x"` -> hoisted byte load (zero C call!)
           const slL = LlvmFnBuilder.matchSingleByteSlice(expr.left);
           const chR = LlvmFnBuilder.getAsciiSingleByte(expr.right);
           if (slL && chR !== null) {
-            const obj = this.emitExpr(slL.obj);
-            const pos = this.emitI32Expr(slL.start);
-            const cc = this.fresh("scc");
+            const cc = isOptBetEnabled("inline_slice_byte_cmp", true)
+              ? this.emitSliceByteI32(slL)
+              : (() => {
+                  const obj = this.emitExpr(slL.obj);
+                  const pos = this.emitI32Expr(slL.start);
+                  const r = this.fresh("scc");
+                  this.emit(`${r} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+                  return r;
+                })();
             const cmp = this.fresh("seq");
-            this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
             this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${cc}, ${chR}`);
             return cmp;
           }
           const slR = LlvmFnBuilder.matchSingleByteSlice(expr.right);
           const chL = LlvmFnBuilder.getAsciiSingleByte(expr.left);
           if (slR && chL !== null) {
-            const obj = this.emitExpr(slR.obj);
-            const pos = this.emitI32Expr(slR.start);
-            const cc = this.fresh("scc");
+            const cc = isOptBetEnabled("inline_slice_byte_cmp", true)
+              ? this.emitSliceByteI32(slR)
+              : (() => {
+                  const obj = this.emitExpr(slR.obj);
+                  const pos = this.emitI32Expr(slR.start);
+                  const r = this.fresh("scc");
+                  this.emit(`${r} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+                  return r;
+                })();
             const cmp = this.fresh("seq");
-            this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
             this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${cc}, ${chL}`);
             return cmp;
           }
           // Zero-alloc 1-byte slice-vs-slice equality peephole: `a.slice(i, i + 1) == b.slice(j, j + 1)`
           if (slL && slR) {
-            const objL = this.emitExpr(slL.obj);
-            const posL = this.emitI32Expr(slL.start);
-            const objR = this.emitExpr(slR.obj);
-            const posR = this.emitI32Expr(slR.start);
-            const ccL = this.fresh("sccl");
-            const ccR = this.fresh("sccr");
+            const ccL = isOptBetEnabled("inline_slice_byte_cmp", true)
+              ? this.emitSliceByteI32(slL)
+              : (() => {
+                  const objL = this.emitExpr(slL.obj);
+                  const posL = this.emitI32Expr(slL.start);
+                  const r = this.fresh("sccl");
+                  this.emit(`${r} = call i32 @verin_str_char_code(ptr %m, i64 ${objL}, i32 ${posL})`);
+                  return r;
+                })();
+            const ccR = isOptBetEnabled("inline_slice_byte_cmp", true)
+              ? this.emitSliceByteI32(slR)
+              : (() => {
+                  const objR = this.emitExpr(slR.obj);
+                  const posR = this.emitI32Expr(slR.start);
+                  const r = this.fresh("sccr");
+                  this.emit(`${r} = call i32 @verin_str_char_code(ptr %m, i64 ${objR}, i32 ${posR})`);
+                  return r;
+                })();
             const cmp = this.fresh("sseq");
-            this.emit(`${ccL} = call i32 @verin_str_char_code(ptr %m, i64 ${objL}, i32 ${posL})`);
-            this.emit(`${ccR} = call i32 @verin_str_char_code(ptr %m, i64 ${objR}, i32 ${posR})`);
             this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i32 ${ccL}, ${ccR}`);
             return cmp;
+          }
+          // Cycle 65 Bet (`inline_slice_byte_cmp`): Zero-alloc 2..4 byte const slice equality (`s.slice(i, i + 2) == "\r\n"`).
+          if (isOptBetEnabled("inline_slice_byte_cmp", true)) {
+            const cslL = LlvmFnBuilder.matchConstLenSlice(expr.left);
+            const litR4 = LlvmFnBuilder.getConstAsciiStr(expr.right, 4);
+            if (cslL && litR4 !== null && litR4.length === cslL.len) {
+              const res = this.emitInlineConstSliceEqI1(cslL, litR4, expr.op === "!=");
+              if (res !== null) return res;
+            }
+            const cslR = LlvmFnBuilder.matchConstLenSlice(expr.right);
+            const litL4 = LlvmFnBuilder.getConstAsciiStr(expr.left, 4);
+            if (cslR && litL4 !== null && litL4.length === cslR.len) {
+              const res = this.emitInlineConstSliceEqI1(cslR, litL4, expr.op === "!=");
+              if (res !== null) return res;
+            }
           }
           // Round 4 Bet (`inline_const_str_eq`): Inline short ASCII string literal equality (`seg == "."`, `seg == ".."`, `line != ""`).
           if (isOptBetEnabled("inline_const_str_eq", true)) {
@@ -5061,12 +5221,17 @@ class LlvmFnBuilder {
           const slL = LlvmFnBuilder.matchSingleByteSlice(expr.left);
           const chR = LlvmFnBuilder.getAsciiSingleByte(expr.right);
           if (slL && chR !== null) {
-            const obj = this.emitExpr(slL.obj);
-            const pos = this.emitI32Expr(slL.start);
-            const cc = this.fresh("scc");
+            const cc = isOptBetEnabled("inline_slice_byte_cmp", true)
+              ? this.emitSliceByteI32(slL)
+              : (() => {
+                  const obj = this.emitExpr(slL.obj);
+                  const pos = this.emitI32Expr(slL.start);
+                  const r = this.fresh("scc");
+                  this.emit(`${r} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
+                  return r;
+                })();
             const cmp = this.fresh("scmp");
             const pred = expr.op === "<" ? "slt" : expr.op === "<=" ? "sle" : expr.op === ">" ? "sgt" : "sge";
-            this.emit(`${cc} = call i32 @verin_str_char_code(ptr %m, i64 ${obj}, i32 ${pos})`);
             this.emit(`${cmp} = icmp ${pred} i32 ${cc}, ${chR}`);
             return cmp;
           }

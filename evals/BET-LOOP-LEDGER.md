@@ -1102,3 +1102,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`199 / 226 (88.1%)` outright wins vs OG** (+10 wins over v0.6.0!), median **`2.52x` faster than V8**, median **`13.7x` faster than WASM Fast**!
   - Guardrails: 40/40 corpus ports 100% differential parity; `test/v06-stdlib-perf.test.ts` + `test/corpus.test.ts`: **12 / 12 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 65 - Zero-Call Hoisted Byte Loads for 1-Byte Slice Comparisons & Zero-Alloc 2..4-Byte Const Slice Equality (`inline_slice_byte_cmp`) -> **201 / 226 (88.9%) Corpus Wins**!
+- **Category:** Faster (LLVM Native String Slice Comparison Codegen)
+- **Hypothesis:** Disassembling `resp3-codec.verin` (`find_crlf` / `wire.slice(after + blen, after + blen + 2) != "\r\n"`) and `netstring-codec.verin` (`wire.slice(pend, pend + 1) != ","`) revealed that all four 1-byte slice comparison peepholes in `src/llvm-emit.ts` (`s.slice(i, i + 1) == "x"`, `"x" == s.slice(...)`, `a.slice(...) == b.slice(...)`, `s.slice(...) < "0"`) were still calling `@verin_str_char_code` instead of the zero-call hoisted `(dp, len)` byte loader (`emitStrByteFromI64` / `emitStrByteI32`), and 2..4-byte constant slice comparisons (`wire.slice(p, p + 2) != "\r\n"`) allocated a fresh slice via `@verin_str_slice3` just to compare 2 bytes! Replacing the C calls with `emitSliceByteI32` and adding a zero-alloc hoisted byte-comparison path (`emitInlineConstSliceEqI1`) for 2..4-byte ASCII slice equalities eliminates both C calls and slice allocations across 23 corpus parsers.
+- **Changes:**
+  - `src/llvm-emit.ts`: added `matchConstLenSlice`, `emitSliceByteI32`, and `emitInlineConstSliceEqI1` (`inline_slice_byte_cmp`, promoted default ON), upgrading all 4 single-byte slice comparison peepholes and 2..4-byte constant slice equalities (`==`/`!=`).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: verified & refreshed Batches 7, 12, 21, 22, 28, and 30 (30 libraries, 100% parity) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Corpus-wide static scan: **23 / 218 ports** eliminated `@verin_str_char_code` calls or gained zero-alloc 2..4B slice equalities (`bencode-codec` `6->1`, `snarkdown` `6->1`, `sql-where-eval` `6->1`, `url-join` `7->2`, `shell-quote` `5->1`, `resp3-codec` `3->1` + 2B slice eq, `txml-parser` `3->1` + 2B slice eq).
+  - Direct A/B (`-inline_slice_byte_cmp` vs `+inline_slice_byte_cmp`):
+    - `resp3-codec`: **`0.534us (0.86x) -> 0.469us (1.07x vs V8)`** (**`-12.2%`**, flipped from loss to win!).
+    - `netstring-codec`: **`0.411us (0.99x) -> 0.393us (1.02x vs V8)`** (**`-4.4%`**, flipped from loss to win!).
+    - `robots-txt`: **`1.277us -> 0.992us (-22.3%, 13.31x vs V8)`**; `ndjson-framer`: **`0.912us -> 0.794us (-12.9%, 2.91x vs V8)`**; `sql-where`: **`1.790us -> 1.716us (-4.1%, 3.01x vs V8)`**.
+  - **226-Library Corpus Scoreboard:** crossed **200+ wins** -> **`201 / 226 (88.9%)` outright wins vs OG** (+12 wins over v0.6.0!), median **`2.52x` faster than V8**, median **`13.7x` faster than WASM Fast**!
+  - Guardrails: 30/30 corpus ports 100% differential parity; `test/corpus.test.ts` + `test/llvm-parity.test.ts`: **6 / 6 PASS**.
+- **Verdict:** **PROMOTED.**
