@@ -694,9 +694,9 @@ const langBreakdownStr = langShortOrder
 
 const pkgVersion = (() => {
   try {
-    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version ?? "0.5.1";
+    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version ?? "0.6.0";
   } catch {
-    return "0.5.1";
+    return "0.6.0";
   }
 })();
 
@@ -833,15 +833,15 @@ const indexHtml = pageShell({
       </div>
 
       <div class="card">
-        <div class="card-kicker">05 &middot; Model Checking &amp; Formal Exports</div>
-        <h3>Check statechart invariants on the compiled binary before deploy</h3>
+        <div class="card-kicker">05 &middot; W3C SCXML &amp; Model Checking</div>
+        <h3>Hierarchical statecharts verified on the compiled binary</h3>
         <p>
-          Unit tests only exercise the paths someone thought to write. Verin&rsquo;s built-in BFS checker (<code>verifyWasm</code>)
-          explores reachable states and timers on the compiled <code>.wasm</code> binary to check <code>invariant</code> and
-          <code>eventually</code> rules, returning the shortest counterexample on failure. For unbounded proofs, the same source exports
-          to <strong>Lean 4</strong>, <strong>TLA+</strong>, and <strong>Z3</strong>.
+          Full W3C SCXML compound states, shallow/deep history, eventless <code>always</code>, FIFO <code>raise</code>,
+          <code>on err.*</code> wildcards, and packed <code>bitset</code> flags compile statically to WASM and LLVM.
+          Verin&rsquo;s built-in BFS checker (<code>verifyWasm</code>) proves <code>invariant</code> and <code>eventually</code> rules,
+          and exports to <strong>Lean 4</strong>, <strong>TLA+</strong>, and <strong>Z3</strong>.
         </p>
-        <div class="card-proof">Try deleting <code>approved = true</code> in the <a href="/playground#example=verified-deploy">Playground</a> and clicking Verify Proof.</div>
+        <div class="card-proof">Try the <a href="/playground#example=scxml-bitset">SCXML + Bitset Showcase</a> or delete <code>approved = true</code> in <a href="/playground#example=verified-deploy">Deploy Gate</a>.</div>
       </div>
 
       <div class="card">
@@ -2240,7 +2240,7 @@ npx -y verin-lang mcp --stdio --caps fs:ro
 
 - [Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md)
 - [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md)
-- [224-Port Benchmark Corpus](https://verin-lang.org/corpus.md)
+- [${corpusSummary.count}-Port Benchmark Corpus](https://verin-lang.org/corpus.md)
 - [Frequently Asked Questions](https://verin-lang.org/faq.md)
 - [Documentation Index](https://verin-lang.org/docs.md)
 - [Browser Playground](https://verin-lang.org/playground.md)
@@ -2400,7 +2400,7 @@ Any page on \`verin-lang.org\` returns clean Markdown when requested with \`Acce
 - [AI Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md): Compact (<1,000-token) complete syntax, capability, and stdlib primer for writing Verin reliably on the first try.
 - [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md): Paired benchmarks across Claude Sonnet/Haiku, OpenAI Codex, and xAI Grok 4.7 (Code-Mode vs Raw MCP, vs Native Bash/Python, and Cold-Start vs TypeScript).
 - [Frequently Asked Questions](https://verin-lang.org/faq.md): Honest answers on sandboxing, durability, WASM vs LLVM tradeoffs, and production readiness.
-- [224-Port Benchmark Corpus](https://verin-lang.org/corpus.md): Summary and per-language benchmarks across 6 languages (full JSON at https://verin-lang.org/corpus-data.json).
+- [${corpusSummary.count}-Port Benchmark Corpus](https://verin-lang.org/corpus.md): Summary and per-language benchmarks across 6 languages (full JSON at https://verin-lang.org/corpus-data.json).
 
 ## Documentation
 
@@ -2424,7 +2424,7 @@ const llmsFullTxt = [
   ...fullBundleIds
     .map((id) => rawDocsById.get(id)?.trim())
     .filter((s): s is string => Boolean(s)),
-  `# Additional Deep-Dive References\n\n- [Technical Whitepaper](https://verin-lang.org/docs/whitepaper.md)\n- [v0.5 High-Performance Primitives](https://verin-lang.org/docs/v05-perf.md)\n- [v0.6 Targets & Inline WASM SIMD](https://verin-lang.org/docs/v06-targets.md)\n- [Full 224-Library Corpus JSON](https://verin-lang.org/corpus-data.json)\n`,
+  `# Additional Deep-Dive References\n\n- [Technical Whitepaper](https://verin-lang.org/docs/whitepaper.md)\n- [v0.5 High-Performance Primitives](https://verin-lang.org/docs/v05-perf.md)\n- [v0.6 Targets & Inline WASM SIMD](https://verin-lang.org/docs/v06-targets.md)\n- [Full ${corpusSummary.count}-Library Corpus JSON](https://verin-lang.org/corpus-data.json)\n`,
 ].join("\n\n---\n\n") + "\n";
 writeFileSync(join(DIST, "llms-full.txt"), llmsFullTxt, "utf8");
 

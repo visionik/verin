@@ -2,11 +2,11 @@
 
 **Software AI agents can write, and humans can actually trust.**
 
-[Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [224-Port Corpus](https://verin-lang.org/corpus) · [Agent Evals](https://verin-lang.org/evals) · [Live Server Stats](https://verin-lang.org/stats)
+[Website (`verin-lang.org`)](https://verin-lang.org) · [Browser Playground](https://verin-lang.org/playground) · [Documentation](https://verin-lang.org/docs) · [FAQ](https://verin-lang.org/faq) · [226-Port Corpus](https://verin-lang.org/corpus) · [Agent Evals](https://verin-lang.org/evals) · [Live Server Stats](https://verin-lang.org/stats)
 
-**Verin** (`.verin`) is a small, zero-dependency programming language combining **capability sandboxing**, **JSON-snapshot durability**, **statechart model checking**, and **dual compilation** from one source file to:
-1. **Sandboxed WebAssembly (`.wasm`):** ~8.1 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
-2. **Full-LTO LLVM Native binaries (`--target native`):** ~59.3 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
+**Verin** (`.verin`) is a small, zero-dependency programming language combining **capability sandboxing**, **JSON-snapshot durability**, **W3C SCXML hierarchical statechart model checking**, and **dual compilation** from one source file to:
+1. **Sandboxed WebAssembly (`.wasm`):** ~8.3 KB average binary, zero C toolchain, embedded capability manifest, deterministic fuel metering.
+2. **Full-LTO LLVM Native binaries (`--target native`):** ~65.2 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
 3. **Formal verification models:** built-in BFS model checking (`verin verify`) on the compiled `.wasm` binary plus 1:1 exports to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2**.
 
 ---
@@ -82,28 +82,70 @@ final state aborted
 final state timedOut
 ```
 
+### 3. Hierarchical W3C SCXML Statechart + Packed `bitset` (`v0.6.0`)
+
+```verin
+// Zero-allocation packed hardware flags (u8/u16/u32) with coalesced writes & Z3/Lean/TLA+ proofs
+bitset GateFlags : u8 { built, tested, signed, notified }
+
+var flags = GateFlags {}
+var errors = 0
+
+invariant !(in(live) && !flags.all())
+
+initial state pipeline {
+  history { errors += 0 } -> build          // Fallback runs only on first visit
+
+  initial state build {
+    on build_ok { flags.built = true } -> verify
+    on build_fail(msg: str) { raise err.build(msg) }
+  }
+
+  state verify {
+    on checks_ok { flags.tested = true; flags.signed = true; flags.notified = true }
+    always when flags.all() -> ready("v0.6.0")
+  }
+
+  final state ready(pkg: str)               // Compound final payload -> parent `on done(pkg)`
+
+  on err.*(msg: str) { errors += 1 }        // Dot-prefix wildcard catches err.build / err.net
+  on pause           -> paused              // Records shallow & deep history on exit
+  on cancel, abort   -> aborted             // Multi-event handler
+  on done(pkg: str)  -> live(pkg)
+}
+
+state paused {
+  on resume, retry -> pipeline.history      // Restores active substate (or .deepHistory)
+}
+
+final state live(pkg: str)
+final state aborted
+```
+
+See the complete runnable example with inline tests in [`examples/15-scxml-release-orchestrator.verin`](./examples/15-scxml-release-orchestrator.verin).
+
 ---
 
-## Empirical Evidence: 224-Library Polyglot Corpus & Paired LLM Evals
+## Empirical Evidence: 226-Library Polyglot Corpus & Paired LLM Evals
 
-To measure Verin beyond micro-benchmarks, we ported **224 permissively licensed open-source libraries** across 6 languages (196 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C; MIT / ISC / BSD / Apache-2.0 / PSF-2.0) and recorded 3-way benchmarks in [`corpus/benchmarks.sqlite`](./corpus/benchmarks.sqlite), inspectable side-by-side at **[verin-lang.org/corpus](https://verin-lang.org/corpus)**:
+To measure Verin beyond micro-benchmarks, we ported **226 permissively licensed open-source libraries** across 6 languages (198 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C; MIT / ISC / BSD / Apache-2.0 / PSF-2.0) and recorded 3-way benchmarks in [`corpus/benchmarks.sqlite`](./corpus/benchmarks.sqlite), inspectable side-by-side at **[verin-lang.org/corpus](https://verin-lang.org/corpus)**:
 
-| Metric | Measured Result (`corpus/benchmarks.sqlite`, n=224) |
+| Metric | Measured Result (`corpus/benchmarks.sqlite`, n=226) |
 | :--- | :--- |
-| **Source lines (SLOC)** | `38,648 -> 17,974` (**-53.5%**) |
-| **Cyclomatic complexity** | `8,729 -> 6,562` (**-24.8%**) |
+| **Source lines (SLOC)** | `38,836 -> 18,065` (**-53.5%**) |
+| **Cyclomatic complexity** | `8,791 -> 6,597` (**-25.0%**) |
 | **Sandboxed `.wasm` size** | **8.3 KB** avg (3.2 KB to 17.4 KB) |
-| **LLVM Native binary size** | **65.3 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **188 / 224 (83.9%)** (median **2.41x**, geomean **2.44x**, range **0.06x to 69.74x**) |
-| **Verin WASM (`i64`) vs OG** | Faster on **15 / 224** (median **0.20x**, max **5.42x**; pays JS-to-WASM marshaling + fuel metering in Node) |
+| **LLVM Native binary size** | **65.2 KB** avg (30.8 KB to 202.7 KB) |
+| **Verin LLVM Native vs OG** | Faster on **189 / 226 (83.6%)** (median **2.38x**, range **0.06x to 69.74x**) |
+| **Verin WASM (`i64`) vs OG** | Faster on **15 / 226** (median **0.20x**, max **5.42x**; pays JS-to-WASM marshaling + fuel metering in Node) |
 
-> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats 83.9% of bare upstream libraries across 6 languages *while* doing far more work under the hood: deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with `transact`/`unwind` rollback, and model-checkable statecharts, all in `-53.5%` fewer lines of code.
+> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats 83.6% of bare upstream libraries across 6 languages *while* doing far more work under the hood: deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with `transact`/`unwind` rollback, and model-checkable W3C SCXML statecharts, all in `-53.5%` fewer lines of code.
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
 | **Python 3.14** | 4 | **4 / 4** | **19.11x** | `py-shlex-split` **50.4x**, `py-fnmatch-glob` **37.8x**, `py-textwrap-dedent` **10.1x** |
 | **TypeScript (V8)** | 11 | **10 / 11** | **3.03x** | `jwt-lite` **15.64x**, `stomp-parser` **9.11x**, `cron-schedule` **8.22x** |
-| **JavaScript (V8)** | 196 | **168 / 196** | **2.45x** | `p-limit` **69.74x**, `css-specificity` **25.58x**, `ulid-codec` **24.78x** |
+| **JavaScript (V8)** | 198 | **169 / 198** | **2.41x** | `p-limit` **69.74x**, `css-specificity` **25.58x**, `tcp-flags-bitset` **2.11x** |
 | **Go 1.24** | 5 | **3 / 5** | **1.20x** | `go-filepath-clean` **2.71x**, `gobreaker` **1.55x**, `go-net-ip4` **1.01x** |
 | **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.00x** | `rs-zigzag-varint` **1.29x**, `rs-percent-encode` **1.06x**, `rs-aho-find` **0.91x** |
 | **C (`clang -O3`)** | 4 | **1 / 4** | **0.79x** | `c-jsmn-tokens` **1.04x**, `c-pico-status` **0.88x**, `c-siphash24` **0.71x** |
@@ -189,13 +231,13 @@ verin mcp --stdio --root . --caps fs:ro,pty
 
 You can also gate Pull Requests with the reusable GitHub Action at [`.github/actions/verin-verify/action.yml`](./.github/actions/verin-verify/action.yml), which runs `verin check`, `verin verify`, `verin test`, and posts Mermaid statechart summaries directly to `$GITHUB_STEP_SUMMARY`.
 
-Or clone the repository to run the full 193-test suite and 224-library corpus:
+Or clone the repository to run the full 259-test verification suite (including 22 W3C SCXML IRP conformance suites, 1,000-transition Appendix D differential fuzzing, ASAN + UBSAN + LeakSanitizer zero-leak checks, and a 2,047-input parser fuzzer) and 226-library corpus:
 
 ```bash
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 193-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, MCP, verify, plugins, LSP, website)
+# Run the full 259-test suite (Safe WASM, Fast i64 WASM, LLVM Native, SCXML IRP, ASAN/UBSAN/LSan, differential & parser fuzzers, bindgen, MCP, verify, plugins, LSP, website)
 npm test
 
 # Exhaustive BFS model checking (with plain-English counterexample trace) & Lean 4 / TLA+ / Z3 export
@@ -242,11 +284,11 @@ Exposes `verin_run` (sandboxed `.verin -> .wasm` execution under strict capabili
 
 ## Documentation & Key Files
 
-- [**Introduction & Quickstart**](./docs/verin-intro.md) — plain-English tour with Mermaid diagrams and 6 compiled examples.
-- [**FAQ**](./docs/faq.md) — honest answers for engineers & technical leaders (OOP / Alan Kay, LLM cold-start, apples-to-apples corpus scope, crash-before-checkpoint idempotency, code upgrades with `migrate from vN`, formal verification boundaries).
-- [**AI Agent Primer (`SKILL.md`)**](./docs/AGENT_PRIMER.md) — compact `<1,500`-token spec designed for LLM context windows.
+- [**Introduction & Quickstart**](./docs/verin-intro.md): plain-English tour with Mermaid diagrams and compiled examples.
+- [**FAQ**](./docs/faq.md): honest answers for engineers & technical leaders (OOP / Alan Kay, LLM cold-start, apples-to-apples corpus scope, crash-before-checkpoint idempotency, code upgrades with `migrate from vN`, formal verification boundaries).
+- [**AI Agent Primer (`SKILL.md`)**](./docs/AGENT_PRIMER.md): compact `<1,500`-token spec designed for LLM context windows.
 - [**Language Specification**](./docs/language-spec.md) · [**Stdlib & Interop**](./docs/stdlib-and-interop.md) · [**Protocols & Codecs**](./docs/protocols.md) · [**Security Model**](./docs/security.md) · [**Architecture**](./docs/architecture.md) · [**Platform & Flows**](./docs/platform.md) · [**v0.5 High-Perf Primitives**](./docs/v0.5-high-perf-spec.md) · [**v0.6 Targets & Inline WASM SIMD**](./docs/v0.6-targets-and-inline-wasm.md) · [**Whitepaper**](./docs/whitepaper.md)
 
 ## License
 
-MIT (see [`package.json`](./package.json)). Pre-1.0 (`v0.5.1`), actively developed.
+MIT (see [`package.json`](./package.json)). Pre-1.0 (`v0.6.0`), actively developed.

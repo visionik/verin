@@ -1,0 +1,125 @@
+/// Verin v0.6.0 Showcase: W3C SCXML Hierarchical Release Orchestrator + Packed `bitset`
+/// Demonstrates nested compound states, state-scoped invariants, shallow/deep history with
+/// default fallback, eventless `always`, `raise` FIFO internal events, `on err.*` dot-prefix
+/// wildcards, multi-event handlers, compound `final` payloads -> `on done(v)`, and packed `bitset`.
+
+bitset GateFlags : u8 {
+  built,
+  tested,
+  signed,
+  notified,
+}
+
+var flags = GateFlags {}
+var artifact = "v0.6.0-rc1"
+var errors = 0
+var lastErr = ""
+var pauses = 0
+var log = ""
+
+view status(): record = {
+  flagsRaw: flags.raw(),
+  allPassed: flags.all(),
+  errors: errors,
+  lastErr: lastErr,
+  pauses: pauses,
+  log: log,
+}
+
+invariant errors >= 0
+invariant !(in(live) && !flags.all())
+eventually in(live) || in(aborted)
+
+initial state pipeline {
+  invariant !flags.notified || flags.signed
+
+  history {
+    log = log + "HDEF;"
+  } -> build
+
+  initial state build {
+    entry {
+      log = log + "E:build;"
+    }
+    on build_ok {
+      flags.built = true
+      log = log + "built;"
+    } -> verify
+    on build_fail(msg: str) {
+      raise err.build(msg)
+    }
+  }
+
+  state verify {
+    entry {
+      log = log + "E:verify;"
+    }
+    on checks_ok {
+      flags.tested = true
+      flags.signed = true
+      flags.notified = true
+      log = log + "verified;"
+    }
+    on net_flake(msg: str) {
+      raise err.net(msg)
+    }
+    always when flags.all() -> ready(artifact)
+  }
+
+  final state ready(pkg: str)
+
+  // Shared compound handlers inherited by all child states:
+  on err.*(msg: str) {
+    errors += 1
+    lastErr = msg
+    log = log + "ERR:" + msg + ";"
+    if errors >= 3 {
+      -> aborted("too_many_errors")
+    }
+  }
+  on pause when pauses < 2 {
+    pauses += 1
+    log = log + "paused;"
+  } -> paused
+  on cancel, abort -> aborted("cancelled")
+  on done(pkg: str) {
+    log = log + "SHIP:" + pkg + ";"
+  } -> live(pkg)
+}
+
+state paused {
+  on resume, retry -> pipeline.history
+  on resume_deep -> pipeline.deepHistory
+  on cancel -> aborted("cancelled_while_paused")
+  after 24h -> aborted("paused_timeout")
+}
+
+final state live(pkg: str)
+final state aborted(reason: str)
+
+test "hierarchical SCXML pipeline with bitset, raise err.*, history, and compound final payload" {
+  run = start
+  assert run.state == "pipeline.build"
+  run.send(build_fail("lint"))
+  assert run.status.errors == 1
+  assert run.status.lastErr == "lint"
+
+  run.send(build_ok)
+  assert run.state == "pipeline.verify"
+  run.send(net_flake("dns"))
+  assert run.status.errors == 2
+
+  // Pause & resume via shallow history back into pipeline.verify
+  run.send(pause)
+  assert run.state == "paused"
+  run.send(resume)
+  assert run.state == "pipeline.verify"
+
+  // Coalesced bitset writes satisfy `always when flags.all() -> ready(artifact)` -> `on done(pkg) -> live(pkg)`
+  run.send(checks_ok)
+  assert run.done
+  assert run.state == "live"
+  assert run.output == "v0.6.0-rc1"
+  assert run.status.allPassed == true
+  assert run.status.flagsRaw == 15
+}

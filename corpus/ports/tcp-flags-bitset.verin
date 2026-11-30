@@ -1,0 +1,45 @@
+/// RFC 9293 TCP Control Flags Codec & Packet Classifier using Verin Packed `bitset` (MIT License).
+/// Demonstrates zero-allocation `bitset TcpFlags : u8` hardware flags, direct `f.syn` / `f.ack`
+/// reads, `.none()`, `.raw()`, coalesced multi-flag writes, and invalid-flag scan detection.
+
+bitset TcpFlags : u8 { fin, syn, rst, psh, ack, urg, ece, cwr }
+
+fn is_invalid(f: TcpFlags): bool =
+  f.none() || (f.fin && f.psh && f.urg) || (f.syn && (f.fin || f.rst))
+
+fn classify_flags(f: TcpFlags): record {
+  invalid = is_invalid(f)
+  kind = invalid ? "invalid"
+    : f.rst ? "reset"
+    : (f.syn && f.ack) ? "syn_ack"
+    : f.syn ? "syn"
+    : (f.fin && f.ack) ? "fin_ack"
+    : f.fin ? "fin"
+    : (f.ack && f.psh) ? "psh_ack"
+    : f.ack ? "ack"
+    : "data"
+  return { raw: f.raw(), kind: kind, invalid: invalid, ecn: f.ece || f.cwr, handshake: f.syn && !invalid }
+}
+
+fn score_one(f: TcpFlags): int {
+  s = is_invalid(f) ? -10 : (f.syn && f.ack) ? 5 : f.syn ? 3 : f.rst ? -2 : f.ack ? 1 : 0
+  return (f.ece || f.cwr) ? s + 2 : s
+}
+
+fn build_syn_ack(ecn: bool): int {
+  f = TcpFlags { syn: true, ack: true }
+  if ecn { f.ece = true; f.cwr = true }
+  return f.raw()
+}
+
+fn score_batch(raws: list): int {
+  score = 0
+  for i in 0..raws.len { score += score_one(int(raws[i])) }
+  return score
+}
+
+view classify(raw: int): record = classify_flags(raw)
+view make_syn_ack(ecn: bool): int = build_syn_ack(ecn)
+view score(raws: list): int = score_batch(raws)
+
+state ready { on noop -> ready }

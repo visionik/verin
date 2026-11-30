@@ -1,15 +1,15 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source libraries, CLIs, protocols & servers; 2034 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source libraries, CLIs, protocols & servers; 2040 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
-- **Libraries Ported:** **224** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
-- **Total Code Compression (SLOC):** 38,648 → **17,974** (**-53.5%**)
-- **Total Complexity Reduction (McCabe CC):** 8,729 → **6,562** (**-24.8%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **188 / 224** libraries (median **2.40× FASTER than V8**)
-- **LLVM Native vs Verin WASM Fast:** Median **11.9× faster**
-- **Binary Footprint:** Total `.wasm` = **1859.7 KB** (avg 8.3 KB); avg standalone LLVM native binary = **65.3 KB**
+- **Libraries Ported:** **226** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
+- **Total Code Compression (SLOC):** 38,836 → **18,065** (**-53.5%**)
+- **Total Complexity Reduction (McCabe CC):** 8,791 → **6,597** (**-25.0%**)
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **189 / 226** libraries (median **2.38× FASTER than V8**)
+- **LLVM Native vs Verin WASM Fast:** Median **12.2× faster**
+- **Binary Footprint:** Total `.wasm` = **1884.0 KB** (avg 8.3 KB); avg standalone LLVM native binary = **65.2 KB**
 
 ## 1. LOC, Complexity & Binary Size Corpus
 
@@ -239,7 +239,9 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 222 | `c-utf8-dfa` | validation | `bjoern/utf8-dfa` (MIT) | 33 | 51 | +55% | 26 | 33 | +27% | 10.7 KB | 34 KB |
 | 223 | `c-siphash24` | crypto | `veorq/SipHash` (CC0 / MIT) | 38 | 51 | +34% | 6 | 9 | +50% | 11.4 KB | 35 KB |
 | 224 | `c-pico-status` | http | `h2o/picohttpparser` (MIT) | 24 | 30 | +25% | 25 | 19 | **-24%** | 9.9 KB | 33 KB |
-| | **TOTAL (224)** | | **100% Permissive** | **38648** | **17974** | **-53.5%** | **8729** | **6562** | **-24.8%** | **1859.7 KB** | **14635 KB** |
+| 225 | `scxml-order-machine` | statecharts | `w3c/scxml-checkout-ref` (MIT) | 121 | 57 | **-53%** | 25 | 5 | **-80%** | 19.7 KB | 60 KB |
+| 226 | `tcp-flags-bitset` | networking | `ietf/rfc9293-tcp-flags` (MIT) | 67 | 34 | **-49%** | 37 | 30 | **-19%** | 4.7 KB | 46 KB |
+| | **TOTAL (226)** | | **100% Permissive** | **38836** | **18065** | **-53.5%** | **8791** | **6597** | **-25.0%** | **1884.0 KB** | **14741 KB** |
 
 ## 2. 3-Way Performance: OG (V8) vs Verin WASM vs Verin LLVM Native
 
@@ -469,6 +471,8 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 | 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 5.16 | 2.40 | 53.3× | **0.077** | **13,061,310** | 1.70× | **31.3×** |
 | 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 5.69 | 1.41 | 24.0× | **0.082** | **12,157,759** | 1.40× | **17.1×** |
 | 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 3.00 | 1.04 | 94.6× | **0.013** | **79,821,201** | 1.14× | **83.4×** |
+| 225 | `scxml-order-machine` | 8-step hierarchical checkout + raise err.* + deepHistory resume | 1.10 | 846.87 | 1088.63 | 993.7× | **7.377** | **135,560** | 6.73× | **147.6×** |
+| 226 | `tcp-flags-bitset` | 12-packet RFC 9293 TCP flag classification & scan detection | 0.14 | 14.69 | 2.40 | 17.7× | **0.064** | **15,649,942** | **2.12× FASTER** | **37.5×** |
 
 ## 3. Compiler & Runtime Optimizations Discovered From This Corpus
 
@@ -736,3 +740,5 @@ Generated from `corpus/benchmarks.sqlite` (224 permissive-licensed open-source l
 - **`c-utf8-dfa`** (`bjoern/utf8-dfa`): Rejects overlong encodings (C0 AF), UTF-16 surrogates (ED A0 80), >U+10FFFF (F4 90 80 80), and truncated multibyte sequences.
 - **`c-siphash24`** (`veorq/SipHash`): Bit-exact HalfSipHash-2-4 keyed PRF across 0..43B inputs matching reference C veorq/SipHash.
 - **`c-pico-status`** (`h2o/picohttpparser`): Rejects bare CR/LF request-smuggling vectors and NUL bytes with memory-safe bounds checking.
+- **`scxml-order-machine`** (`w3c/scxml-checkout-ref`): Enforces compile-time & BFS-verified safety invariant !(in(shipped) && !paid), deterministic FIFO internal raise queue, and automatic deep history restoration without manual state-string switching.
+- **`tcp-flags-bitset`** (`ietf/rfc9293-tcp-flags`): Eliminates hand-rolled bit-shift masks with named packed bitset TcpFlags : u8 (auto-masked width, zero heap allocation, hardware bitfield ops, and Z3/Lean/TLA+ formal bitvector semantics).

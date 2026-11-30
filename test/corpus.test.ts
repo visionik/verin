@@ -249,6 +249,26 @@ test("2. Corpus WASM parity, security bug-fixes, and native `break` verification
   assert.equal(load("fnv1a-hash").view("hex", "foobar"), "bf9cf968");
   assert.deepEqual(load("kmp-search").view("find_all", "ABABDABACDABABCABABABABCABAB", "ABABCABAB"), [10, 19]);
   assert.equal(load("crc8-smbus").view("smbus", "123456789"), 0xf4);
+
+  // Batch 45 (v0.6.0 SCXML compound statecharts + packed bitset)
+  const ord = load("scxml-order-machine");
+  ord.step({ name: "add_item", args: [1200] });
+  ord.step({ name: "add_item", args: [3500] });
+  ord.step({ name: "checkout" });
+  ord.step({ name: "pay_fail" });
+  ord.step({ name: "hold" });
+  ord.step({ name: "resume" });
+  ord.step({ name: "pay_ok" });
+  assert.equal(ord.getSnapshot().state, "shipped");
+  assert.equal(ord.getSnapshot().done, true);
+  assert.equal(ord.view("summary").receipt, 4700);
+  assert.equal(ord.view("summary").errCount, 1);
+
+  const tcp = load("tcp-flags-bitset");
+  assert.equal(tcp.view("classify", 0x12).kind, "syn_ack");
+  assert.equal(tcp.view("classify", 0x29).invalid, true);
+  assert.equal(tcp.view("make_syn_ack", true), 0xd2);
+  assert.equal(tcp.view("score", [0x02, 0x12, 0x10, 0x00, 0x29]), -11);
 });
 
 test("3. Corpus SQLite database (benchmarks.sqlite) contains >=200 permissive libraries with 3-way metrics", () => {

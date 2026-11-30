@@ -19,7 +19,8 @@ Top-level statements = script (`return ...`); `state` blocks = durable statechar
 ## Key Stdlib, Capabilities & Pipes
 - **Caps (`use` on line 1):** `fs` (`fs.glob("src/**/*.ts", "services/*/manifest.json")`, `fs.read(path)` -> `{path, text, lines, bytes}`, `fs.list(".")`, `fs.exists`, `fs.stat`, `fs.write`, `fs.edit`), `web`, `sh`, `sql`, `kv`, `git`, `clock`, `rand`, `pty`.
 - **Built-ins:** `json.decode` / `json.encode`, `data.csv` / `data.ndjson`, `int` / `num` / `str` / `keys` / `values` / `entries`, `math.abs/min/max/floor/ceil/round`, `path.join(a, b, c, ...)`, `bytes`, `crypto`, `ip`, `inState`.
-- **Methods:** `.len`, `.starts(p)`, `.ends(s)`, `.has(x)`, `.indexOf(s)`, `.slice(a, b)`, `.split(s)`, `.trim()`, `.lower()`, `.upper()`, `.push(item)`. Records: `r[k] = v`, `r.a = v`. Bitwise: `&`, `^`, `<<`, `>>`, `math.bor(a, b)`. State checks: `in(a, b)` / `inState(a)`.
+- **Methods:** `.len`, `.starts(p)`, `.ends(s)`, `.has(x)`, `.indexOf(s)`, `.slice(a, b)`, `.split(s)`, `.trim()`, `.lower()`, `.upper()`, `.push(item)`. Packed `bitset B : u8 { a, b }`: `f.a`, `.all()`, `.any()`, `.none()`, `.raw()`, `.count()`, `.has(mask)`, `.clear()`, `.fill()`. Records: `r[k] = v`, `r.a = v`. Bitwise: `&`, `^`, `<<`, `>>`, `math.bor(a, b)`. State checks: `in(a, b)` / `inState(a)`.
+- **Hierarchical SCXML Statecharts:** `initial state`, nested compound `state`s, state-scoped `invariant`, parent-scoped RAII `var`s, `internal ->`, shallow `.history` & deep `.deepHistory` (`history { ... } -> fallback`), compound `final state ok(v)` -> `on done(v)`, eventless `always [when g]`, FIFO internal `raise ev(arg)`, `on *` / `on a, b` / `on err.*`, multi-target `-> par(a2, b2)`, and direct `parallel` branch escape.
 - **Pipes:** `where`, `map` (supports bare fn refs like `| map(fs.read)` or `| map(summarize)`), `select(.a, .b)`, `omit(.secret)`, `pluck(.id)`, `sort(-.lines, .path)`, `group(.svc)`, `tally(.svc)`, `take(n)`, `skip(n)`, `first`, `last`, `count` / `count(.ok)`, `unique` / `unique(.id)`, `sum`, `avg`, `min`, `max`, `flatten`, `compact`, `lines`, `len`.
 
 ## Code-Mode Audit Example
@@ -39,6 +40,6 @@ return under audit {
 
 ## Gotchas
 1. Loops: `for i in 0..n`, `for x in xs`, fuel-bounded `while cond [max N]` (`repeat` is state-only).
-2. No `let`/`const`/`function`/`===`/`#` comments — use `x = 1`, `fn f(x) { ... }`, `==`/`!=`, `//` comments.
-3. No inline `fn(x) { ... }` lambdas — use `.` (`| map(.len)`), arrow (`x => x + 1`), or a top-level `fn` (`| map(myFn)`).
+2. No `let`/`const`/`function`/`===`/`#` comments: use `x = 1`, `fn f(x) { ... }`, `==`/`!=`, `//` comments.
+3. No inline `fn(x) { ... }` lambdas: use `.` (`| map(.len)`), arrow (`x => x + 1`), or a top-level `fn` (`| map(myFn)`).
 4. Use `str(n)` instead of `"count=" + n`; canonical idioms are `.starts`/`.ends`/`.has`/`json.decode`/`| where(...)`.

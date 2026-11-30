@@ -453,6 +453,89 @@ test "enforces contract bounds and trait cancellation" {
   assert run.state == "cancelled"
 }`,
   },
+  {
+    id: "scxml-bitset",
+    title: "9. W3C SCXML Hierarchy + Packed Bitset (v0.6.0)",
+    ogSloc: 0,
+    desc: "New in v0.6.0: nested compound states, shallow/deep history, eventless `always`, FIFO internal `raise`, dot-prefix `on err.*`, compound `final` payloads, and zero-allocation packed `bitset` flags.",
+    source: `/// Verin v0.6.0: W3C SCXML Hierarchical Release Orchestrator + Packed \`bitset\`
+bitset GateFlags : u8 { built, tested, signed, notified }
+
+var flags = GateFlags {}
+var errors = 0
+var pauses = 0
+var lastErr = ""
+
+view status(): record = {
+  flagsRaw: flags.raw(),
+  allPassed: flags.all(),
+  errors: errors,
+  pauses: pauses,
+  lastErr: lastErr,
+}
+
+invariant errors >= 0 && errors <= 3
+invariant !(in(live) && !flags.all())
+eventually in(live) || in(aborted)
+
+initial state pipeline {
+  invariant !flags.notified || flags.signed
+  history -> build
+
+  initial state build {
+    on build_ok { flags.built = true } -> verify
+    on build_fail(msg: str) { raise err.build(msg) }
+  }
+
+  state verify {
+    on checks_ok {
+      flags.tested = true
+      flags.signed = true
+      flags.notified = true
+    }
+    on net_flake(msg: str) { raise err.net(msg) }
+    always when flags.all() -> ready("v0.6.0")
+  }
+
+  final state ready(pkg: str)
+
+  on err.*(msg: str) {
+    errors += 1
+    lastErr = msg
+    if errors >= 3 { -> aborted("too_many_errors") }
+  }
+  on pause when pauses < 2 { pauses += 1 } -> paused
+  on cancel, abort -> aborted("cancelled")
+  on done(pkg: str) -> live(pkg)
+}
+
+state paused {
+  on resume, retry -> pipeline.history
+  on cancel -> aborted("cancelled_while_paused")
+  after 24h -> aborted("paused_timeout")
+}
+
+final state live(pkg: str)
+final state aborted(reason: str)
+
+test "hierarchical SCXML pipeline with bitset, raise err.*, history, and final payload" {
+  run = start
+  assert run.state == "pipeline.build"
+  run.send(build_fail("lint"))
+  assert run.status.errors == 1
+  run.send(build_ok)
+  assert run.state == "pipeline.verify"
+  run.send(pause)
+  assert run.state == "paused"
+  run.send(resume)
+  assert run.state == "pipeline.verify"
+  run.send(checks_ok)
+  assert run.done
+  assert run.state == "live"
+  assert run.output == "v0.6.0"
+  assert run.status.flagsRaw == 15
+}`,
+  },
 ];
 
 // DOM refs

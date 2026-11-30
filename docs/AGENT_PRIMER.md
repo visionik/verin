@@ -24,10 +24,13 @@ trait      = "trait" ident "{" program "}" ;  (* attach via: has TraitA, TraitB 
 contract   = "contract" ident "{" { "accepts" sigs | "emits" sigs | "view" ident [":" type] } "}" ;
 frame      = "frame" ident [ "(" pargs ")" | "under" pref ] "{" { ident ":" ftype [","] } "}" ;
 grammar    = "grammar" ident ":" ("abnf"|"ebnf") [ "(" pargs ")" | "under" pref ] raw ;
-state      = [ "final" ] "state" ident [ "(" params ")" ] [ "under" pref ] [ "{" { entry | exit | var | child_run | region | on | timer | stmt } "}" ] ;
+state      = [ "initial" | "final" ] "state" ident [ "(" params ")" ] [ "under" pref ] [ "{" { entry | exit | var | invariant | history | always | state | child_run | region | on | timer | stmt } "}" ] ;
 child_run  = "run" ident [ "(" args ")" ] [ "{" { on } "}" ] ;
 region     = ("parallel"|"race") "{" { ident ( "=" "run" ident ["(" args ")"] | "{" program "}" ) } "}" [ "{" { on | timer } "}" ] ;
-on         = "on" ( ident | "_" ) [ "(" idents ")" ] [ "when" expr ] [ "under" pref ] ( block [ "->" target ] | "->" target ) ;
+on         = "on" ( ev_pat { "," ev_pat } | "*" | "_" ) [ "(" idents ")" ] [ "when" expr ] [ "under" pref ] ( block [ [ "internal" ] "->" target ] | [ "internal" ] "->" target ) ;
+always     = "always" [ "when" expr ] ( block [ [ "internal" ] "->" target ] | [ "internal" ] "->" target ) ;
+history    = ( "history" | "deepHistory" ) [ block ] "->" target ;
+bitset     = "bitset" ident [ ":" ("u8"|"u16"|"u32") ] "{" ident { "," ident } "}" ;
 timer      = ( "after" | "every" ) dur [ "when" expr ] ( block [ "->" target ] | "->" target ) ;
 repeat     = "repeat" block [ "else" ( "->" target | block ) ] ;
 retry      = "retry" [ "(" mixed_args ")" ] [ "under" pref ] [ "->" target | "else" ( "->" target | block ) ] ;
@@ -43,7 +46,8 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 - **Pipes (`|`):** `where`, `map`, `par`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `count`, `min`, `max`, `flat`, `chunk`, `reverse`, `lines`, `parse`, `parse.prefix`, `crlf`, `len` (single-loop fused for `where`/`map`/`take`/`sum`/`count`).
 - **v0.5 Systems Primitives (LLVM + WASM linear memory):**
   - Scalars & literals: `bool`, `i8`/`u8`, `i16`/`u16`, `i32`/`u32`, `i64`/`u64`, `f32`/`f64`, `0xFF`, `0b1010`, `1_000`, `b'a'`.
-  - Nominal types & `var` params: `enum E: u8 { A, B }`, `struct S { x: i32 = 0 }` (supports `with { ... }`, destructuring, auto-JSON), `fn f(var a: i32[], v: i32)`.
+  - Nominal types, packed bitsets & `var` params: `enum E: u8 { A, B }`, `bitset Flags : u8 { ready, armed }` (direct `f.ready` reads, coalesced multi-flag writes, `.all()`/`.any()`/`.none()`/`.count()`/`.raw()`/`.has()`/`.clear()`/`.fill()`), `struct S { x: i32 = 0 }` (supports `with { ... }`, `S { ...base, x: 1 }`, destructuring, auto-JSON), `fn f(var a: i32[], v: i32)`.
+  - W3C SCXML Hierarchical Statecharts: `initial state`, nested compound `state`s, state-scoped `invariant`, parent-scoped RAII `var`s, `internal ->` vs external `->`, shallow `.history` / deep `.deepHistory` (`history { ... } -> fallback`), compound `final state ok(v)` -> `on done(v)`, eventless `always`, FIFO internal `raise ev(arg)`, `on *` / `on a, b` / `on err.*`, multi-target `-> par(a2, b2)`, direct `parallel` branch escape, and `in(S)` subtree/parallel predicates.
   - Flat typed arrays & builders: `i32[n]`, `i32[n; fill]`, `i32[](cap: n)`, `u8[]`/`bytes`, `Struct[]`, `soa Struct[]`, `a[i] = v`, `a[lo..hi]`, `a.push`/`pop`/`swap`/`fill`/`extend`/`get`, `bytes.builder(cap:)` (`.push.u16be`/`u32le`/`u64be`, `.bytes()`), `str.builder(cap:)` (`.push`, `.push.byte`/`int`/`hex`, `.str()`).
   - Bitwise/wrapping/clamping (method & `|` pipe): `band`/`bor`/`bxor`/`bnot`/`shl`/`shr`/`rotl`/`rotr`/`wrap.add`/`sub`/`mul`/`clamp.add`/`sub`/`popcnt`/`clz`/`ctz`/`bswap`.
   - Zero-copy `str` & bounded loops: `s[a..b]`, `s.byte(i)`, `s.find`/`find.last`, `s.trim.start`/`end`, `s.strip.prefix`/`suffix`, `s.uri.encode`/`decode`, `s.parse.i64`/`u64`/`f64`/`hex`, `s.is.empty`/`blank`/`int`/`ascii`, `s.eq.nocase`, lazy `s.lines()`/`split()`/`chars()`, `repeat until cond limit N { ... }`, `Cursor(input)` (`.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`/`until()`, `.eat()`, `.take.until()`).
