@@ -6,83 +6,143 @@
 ///    segment matching — immune to ReDoS on crafted paths.
 /// 2. Durable route table with formal statechart guarantees & zero prototype pollution.
 
+struct Route {
+  method: str,
+  seg_count: int,
+  first_lit: str,
+  kinds: list,
+  names: list,
+  handler: str,
+  prefix: bool,
+  has_wild: bool,
+  has_params: bool,
+  min_len: int,
+}
+
 var routes = []
 
 fn strip_slashes(p: str): str {
-  if p == "" || p == "/" { return "" }
-  s = p.starts("/") ? p.slice(1) : p
-  if s.ends("/") { s = s.slice(0, s.len - 1) }
-  return s
+  n = p.len
+  if n == 0 || (n == 1 && p.byte(0) == 47) { return "" }
+  start = p.byte(0) == 47 ? 1 : 0
+  end = p.byte(n - 1) == 47 ? n - 1 : n
+  if start == 0 && end == n { return p }
+  return p.slice(start, end)
 }
 
 fn split_path(p: str): list {
   s = strip_slashes(p)
-  if s == "" { return [] }
+  if s.len == 0 { return [] }
   return s.split("/")
 }
 
-fn compile_route(method: str, pattern: str, handler: str, is_prefix: bool): record {
+fn compile_route(method: str, pattern: str, handler: str, is_prefix: bool): Route {
   segs = split_path(pattern)
-  return { method: method, segs: segs, handler: handler, prefix: is_prefix }
-}
-
-fn match_route(route: record, url_segs: list): record {
-  rsegs = route.segs
-  rlen = rsegs.len
-  ulen = url_segs.len
-  params = {}
-
-  if rlen == 0 {
-    if route.prefix || ulen == 0 {
-      return { ok: true, params: params }
-    }
-    return { ok: false, params: params }
-  }
-
-  for i in 0..rlen {
-    r = rsegs[i]
+  kinds = []
+  names = []
+  has_wild = false
+  has_params = false
+  min_len = 0
+  for r in segs {
     if r == "*" {
-      rest = []
-      for j in i..ulen { rest = [...rest, url_segs[j]] }
-      return { ok: true, params: params.set("*", rest.join("/")) }
-    }
-    if r.starts(":") {
-      is_opt = r.ends("?")
-      pname = is_opt ? r.slice(1, r.len - 1) : r.slice(1)
-      if i < ulen {
-        params = params.set(pname, url_segs[i])
-      } else if !is_opt {
-        return { ok: false, params: {} }
+      kinds = [...kinds, 3]
+      names = [...names, "*"]
+      has_wild = true
+      has_params = true
+    } else if r.len > 0 && r.byte(0) == 58 {
+      has_params = true
+      if r.byte(r.len - 1) == 63 {
+        kinds = [...kinds, 2]
+        names = [...names, r.slice(1, r.len - 1)]
+      } else {
+        kinds = [...kinds, 1]
+        names = [...names, r.slice(1)]
+        min_len += 1
       }
     } else {
-      if i >= ulen || url_segs[i] != r {
-        return { ok: false, params: {} }
-      }
+      kinds = [...kinds, 0]
+      names = [...names, r]
+      min_len += 1
     }
   }
-
-  if !route.prefix && ulen > rlen {
-    return { ok: false, params: {} }
+  first_lit = (segs.len > 0 && kinds[0] == 0) ? names[0] : ""
+  return Route {
+    method: method,
+    seg_count: segs.len,
+    first_lit: first_lit,
+    kinds: kinds,
+    names: names,
+    handler: handler,
+    prefix: is_prefix,
+    has_wild: has_wild,
+    has_params: has_params,
+    min_len: min_len,
   }
-  return { ok: true, params: params }
 }
 
 fn find_routes(table: list, method: str, url: str): record {
   q = url.indexOf("?")
   clean_url = q >= 0 ? url.slice(0, q) : url
   url_segs = split_path(clean_url)
+  ulen = url_segs.len
+  u0 = ulen > 0 ? url_segs[0] : ""
   is_head = method == "HEAD"
   handlers = []
   params = {}
 
   for r in table {
     m = r.method
-    if m == method || m == "" || (is_head && m == "GET") {
-      res = match_route(r, url_segs)
-      if res.ok {
+    if m == method || m.len == 0 || (is_head && m == "GET") {
+      rlen = r.seg_count
+      if ulen < r.min_len { continue }
+      if !r.prefix && !r.has_wild && ulen > rlen { continue }
+      fl = r.first_lit
+      if fl.len > 0 && u0 != fl { continue }
+      if rlen == 0 {
+        if r.prefix || ulen == 0 {
+          handlers = [...handlers, r.handler]
+        }
+        continue
+      }
+      if rlen == 1 && !r.has_params {
         handlers = [...handlers, r.handler]
-        for ent in res.params | entries {
-          params = params.set(ent.key, ent.value)
+        continue
+      }
+      matched = true
+      kinds = r.kinds
+      names = r.names
+      start_i = fl.len > 0 ? 1 : 0
+      for i in start_i..rlen {
+        k = kinds[i]
+        if k == 0 {
+          if i >= ulen || url_segs[i] != names[i] {
+            matched = false
+            break
+          }
+        } else if k == 3 {
+          break
+        } else if k == 1 && i >= ulen {
+          matched = false
+          break
+        }
+      }
+      if matched {
+        handlers = [...handlers, r.handler]
+        if r.has_params {
+          for i in start_i..rlen {
+            k = kinds[i]
+            if k == 3 {
+              sb = str.builder(cap: 32)
+              for j in i..ulen {
+                if j > i { sb.push("/") }
+                sb.push(url_segs[j])
+              }
+              params = params.set("*", sb.str())
+              break
+            } else if k == 1 || (k == 2 && i < ulen) {
+              params = params.set(names[i], url_segs[i])
+            }
+          }
         }
       }
     }

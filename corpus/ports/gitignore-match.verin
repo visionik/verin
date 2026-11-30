@@ -10,34 +10,69 @@ struct IgnoreRule {
   neg: bool,
   dir_only: bool,
   anchored: bool,
+  kind: int,
   pat: str,
   sub_pat: str,
   any_sub: str,
+  lit: str,
+  lit2: str,
+}
+
+fn is_plain_lit(s: str): bool {
+  for i in 0..s.len {
+    c = s.byte(i)
+    if c == 42 || c == 63 || c == 91 || c == 92 { return false }
+  }
+  return true
 }
 
 fn compile_rules(txt: str): list {
   rules = []
   for raw in txt.replace("\r\n", "\n").lines() {
     line = raw.trim()
-    if line != "" && !line.starts("#") {
+    if line.len != 0 && line.byte(0) != 35 {
       neg = false
-      if line.starts("!") {
+      if line.byte(0) == 33 {
         neg = true
         line = line.slice(1)
       }
-      dir_only = line.ends("/")
+      dir_only = line.len > 0 && line.byte(line.len - 1) == 47
       if dir_only { line = line.slice(0, line.len - 1) }
-      anchored = line.starts("/")
+      anchored = line.len > 0 && line.byte(0) == 47
       if anchored { line = line.slice(1) }
       has_slash = anchored || line.has("/")
-      if line != "" {
+      if line.len != 0 {
+        kind = 0
+        lit = ""
+        lit2 = ""
+        if !has_slash && !dir_only && is_plain_lit(line) {
+          kind = 1
+          lit = line + "/"
+        } else if !has_slash && !dir_only && line.len > 1 && line.byte(0) == 42 && is_plain_lit(line.slice(1)) {
+          kind = 2
+          lit = line.slice(1)
+        } else if !has_slash && dir_only && is_plain_lit(line) {
+          kind = 3
+          lit = line + "/"
+          lit2 = "/" + line + "/"
+        } else if has_slash && !dir_only {
+          ds = line.indexOf("/**/*")
+          if ds > 0 && is_plain_lit(line.slice(0, ds)) && is_plain_lit(line.slice(ds + 5)) {
+            kind = 4
+            lit = line.slice(0, ds) + "/"
+            lit2 = line.slice(ds + 5)
+          }
+        }
         rules.push(IgnoreRule {
           neg: neg,
           dir_only: dir_only,
           anchored: has_slash,
+          kind: kind,
           pat: line,
           sub_pat: line + "/**",
           any_sub: "**/" + line + "/**",
+          lit: lit,
+          lit2: lit2,
         })
       }
     }
@@ -46,16 +81,30 @@ fn compile_rules(txt: str): list {
 }
 
 fn eval_ignore(rules: list, raw_path: str): bool {
-  is_dir = raw_path.ends("/")
-  clean = raw_path.starts("/") ? raw_path.slice(1) : raw_path
-  if is_dir { clean = clean.slice(0, clean.len - 1) }
-  if clean == "" { return false }
+  n = raw_path.len
+  if n == 0 { return false }
+  is_dir = raw_path.byte(n - 1) == 47
+  start = raw_path.byte(0) == 47 ? 1 : 0
+  end = is_dir ? n - 1 : n
+  if start >= end { return false }
+  clean = (start == 0 && end == n) ? raw_path : raw_path.slice(start, end)
   base = path.base(clean)
   ignored = false
 
   for r in rules {
+    // Positive rule is a no-op if already ignored; negation rule is a no-op if not ignored
+    if r.neg != ignored { continue }
+    k = r.kind
     matched = false
-    if r.anchored {
+    if k == 1 {
+      matched = base == r.pat || clean.starts(r.lit)
+    } else if k == 2 {
+      matched = base.ends(r.lit) || glob.match(r.sub_pat, clean)
+    } else if k == 3 {
+      matched = clean.starts(r.lit) || (is_dir && base == r.pat) || clean.indexOf(r.lit2) >= 0
+    } else if k == 4 {
+      matched = clean.starts(r.lit) && (base.ends(r.lit2) || glob.match(r.sub_pat, clean))
+    } else if r.anchored {
       if r.dir_only {
         matched = (is_dir && glob.match(r.pat, clean)) || glob.match(r.sub_pat, clean)
       } else {

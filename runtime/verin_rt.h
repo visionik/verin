@@ -454,6 +454,7 @@ void verin_emit0(VerinRtHeader* h, const char* port, uint32_t port_len);
 void verin_emit1(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0);
 void verin_emit2(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0, VerinVal a1);
 void verin_emit3(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0, VerinVal a1, VerinVal a2);
+void verin_emit4(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0, VerinVal a1, VerinVal a2, VerinVal a3);
 void verin_transition(VerinRtHeader* h, int32_t target_id, VerinVal args_list);
 void verin_finish(VerinRtHeader* h, int32_t final_id, VerinVal result);
 VerinVal verin_math_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, VerinVal args_list);

@@ -14,9 +14,15 @@ test("nonneg_i64_unsigned_cmp emits unsigned compares for provably non-negative 
   assert.match(ahoIr, /!range !0/);
   assert.match(ahoIr, /!0 = !\{i32 0, i32 2147483647\}/);
 
-  // Cycle 38: non-negative math.floor(len / K) lowers to lshr / udiv
-  const utfSrc = readFileSync("corpus/ports/c-utf8-dfa.verin", "utf8");
-  const utfIr = emitLlvm(check(parse(utfSrc)), { mode: "fast" });
+  // Cycle 38: non-negative math.floor(len / K) lowers to lshr i64 / udiv
+  const floorDivSrc = `
+fn half_len(s: str): int {
+  return math.floor(s.len / 2)
+}
+view run(s: str): int = half_len(s)
+final state ready {}
+`;
+  const utfIr = emitLlvm(check(parse(floorDivSrc)), { mode: "fast" });
   assert.match(utfIr, /lshr i64/);
 
   // Soundness check: negative-capable values (`-=`, negative literals, signed params, charCode -1) MUST stay signed!

@@ -41,8 +41,11 @@ const VERIN_FALSE = "18444773748872577024";  // 0xfff9000000000000ULL
 const VERIN_TRUE = "18444773748872577025";   // 0xfff9000000000001ULL
 const VERIN_TAG_STR = "18445055223849287680"; // 0xfffa000000000000ULL
 const VERIN_TAG_MASK_S = "-281474976710656";      // 0xffff000000000000LL
+const VERIN_QNAN_MASK_S = "-2251799813685248";    // 0xfff8000000000000LL
+const VERIN_TAG_BOOL_S = "-1970324836974592";     // 0xfff9000000000000LL
 const VERIN_TAG_STR_S = "-1688849860263936";      // 0xfffa000000000000LL
 const VERIN_TAG_LIST_S = "-1407374883553280";     // 0xfffb000000000000LL
+const VERIN_TAG_REC_S = "-1125899906842624";      // 0xfffc000000000000LL
 const VERIN_TAG_STRUCT_S = "-844424930131968";    // 0xfffd000000000000LL
 const VERIN_TAG_TBUF_S = "-562949953421312";      // 0xfffe000000000000LL
 const VERIN_TAG_CURSOR_S = "-281474976710656";    // 0xffff000000000000LL
@@ -1674,9 +1677,20 @@ class LlvmFnBuilder {
             case "try_propagate":
               scanExprDisq(e.expr);
               break;
+            case "struct_lit":
+              for (const en of e.entries) scanExprDisq(en.value);
+              break;
             case "struct_with":
               scanExprDisq(e.base);
               for (const en of e.entries) scanExprDisq(en.value);
+              break;
+            case "spread":
+              scanExprDisq(e.expr);
+              break;
+            case "typed_array":
+              if (e.sizeExpr) scanExprDisq(e.sizeExpr);
+              if (e.fillExpr) scanExprDisq(e.fillExpr);
+              if (e.capExpr) scanExprDisq(e.capExpr);
               break;
             case "string":
               for (const p of e.parts) if (p.kind === "expr") scanExprDisq(p.expr);
@@ -1890,9 +1904,20 @@ class LlvmFnBuilder {
             case "try_propagate":
               scanListExpr(e.expr);
               break;
+            case "struct_lit":
+              for (const en of e.entries) scanListExpr(en.value);
+              break;
             case "struct_with":
               scanListExpr(e.base);
               for (const en of e.entries) scanListExpr(en.value);
+              break;
+            case "spread":
+              scanListExpr(e.expr);
+              break;
+            case "typed_array":
+              if (e.sizeExpr) scanListExpr(e.sizeExpr);
+              if (e.fillExpr) scanListExpr(e.fillExpr);
+              if (e.capExpr) scanListExpr(e.capExpr);
               break;
             case "string":
               for (const p of e.parts) if (p.kind === "expr") scanListExpr(p.expr);
@@ -5368,6 +5393,61 @@ class LlvmFnBuilder {
           return cmp;
         }
         if (expr.op === "==" || expr.op === "!=") {
+          // Inline `type_of(x) == "list"|"record"|"string"|"number"|"bool"|"null"` as a 1-2 instruction NaN-box tag check!
+          const matchTypeOf = (e: Expr): Expr | null => {
+            if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "type_of" && e.args.length === 1 && !this.userFnNames.has("type_of")) {
+              return e.args[0];
+            }
+            if (e.kind === "call" && e.callee.kind === "prop" && e.callee.prop === "type" && e.args.length === 0) {
+              return e.callee.object;
+            }
+            return null;
+          };
+          const toArgL = matchTypeOf(expr.left);
+          const toArgR = matchTypeOf(expr.right);
+          const toTarget = toArgL && expr.right.kind === "str" ? { arg: toArgL, ty: expr.right.value }
+            : (toArgR && expr.left.kind === "str" ? { arg: toArgR, ty: expr.left.value } : null);
+          if (toTarget && isOptBetEnabled("inline_type_of_cmp", true)) {
+            const v = this.emitExpr(toTarget.arg);
+            let isMatch: string;
+            if (toTarget.ty === "number") {
+              isMatch = this.fresh("ty_num");
+              this.emit(`${isMatch} = icmp ult i64 ${v}, ${VERIN_QNAN_MASK_S}`);
+            } else {
+              const tag = this.fresh("ty_tag");
+              this.emit(`${tag} = and i64 ${v}, ${VERIN_TAG_MASK_S}`);
+              if (toTarget.ty === "string") {
+                isMatch = this.fresh("ty_str");
+                this.emit(`${isMatch} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
+              } else if (toTarget.ty === "bool") {
+                isMatch = this.fresh("ty_bool");
+                this.emit(`${isMatch} = icmp eq i64 ${tag}, ${VERIN_TAG_BOOL_S}`);
+              } else if (toTarget.ty === "list") {
+                const c1 = this.fresh("ty_l1"); const c2 = this.fresh("ty_l2"); isMatch = this.fresh("ty_list");
+                this.emit(`${c1} = icmp eq i64 ${tag}, ${VERIN_TAG_LIST_S}`);
+                this.emit(`${c2} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
+                this.emit(`${isMatch} = or i1 ${c1}, ${c2}`);
+              } else if (toTarget.ty === "record") {
+                const c1 = this.fresh("ty_r1"); const c2 = this.fresh("ty_r2"); isMatch = this.fresh("ty_rec");
+                this.emit(`${c1} = icmp eq i64 ${tag}, ${VERIN_TAG_REC_S}`);
+                this.emit(`${c2} = icmp eq i64 ${tag}, ${VERIN_TAG_STRUCT_S}`);
+                this.emit(`${isMatch} = or i1 ${c1}, ${c2}`);
+              } else if (toTarget.ty === "null") {
+                const c1 = this.fresh("ty_n1"); const c2 = this.fresh("ty_n2"); isMatch = this.fresh("ty_null");
+                this.emit(`${c1} = icmp eq i64 ${tag}, ${VERIN_QNAN_MASK_S}`);
+                this.emit(`${c2} = icmp eq i64 ${tag}, ${VERIN_TAG_CURSOR_S}`);
+                this.emit(`${isMatch} = or i1 ${c1}, ${c2}`);
+              } else {
+                isMatch = "false";
+              }
+            }
+            if (expr.op === "!=") {
+              const inv = this.fresh("ty_ne");
+              this.emit(`${inv} = xor i1 ${isMatch}, true`);
+              return inv;
+            }
+            return isMatch;
+          }
           // 1-byte slice equality peephole: `s.slice(i, i + 1) == "x"` -> hoisted byte load (zero C call!)
           const slL = LlvmFnBuilder.matchSingleByteSlice(expr.left);
           const chR = LlvmFnBuilder.getAsciiSingleByte(expr.right);
@@ -9575,6 +9655,12 @@ class LlvmFnBuilder {
           const a1 = this.emitExpr(stmt.args[1]);
           const a2 = this.emitExpr(stmt.args[2]);
           this.emit(`call void @verin_emit3(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1}, i64 ${a2})`);
+        } else if (stmt.args.length === 4) {
+          const a0 = this.emitExpr(stmt.args[0]);
+          const a1 = this.emitExpr(stmt.args[1]);
+          const a2 = this.emitExpr(stmt.args[2]);
+          const a3 = this.emitExpr(stmt.args[3]);
+          this.emit(`call void @verin_emit4(ptr %m, ptr ${sym}, i32 ${byteLen}, i64 ${a0}, i64 ${a1}, i64 ${a2}, i64 ${a3})`);
         } else {
           const argsL = this.fresh("eargs");
           this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
@@ -11782,6 +11868,7 @@ entry:
     `declare void @verin_emit1(ptr, ptr, i32, i64)`,
     `declare void @verin_emit2(ptr, ptr, i32, i64, i64)`,
     `declare void @verin_emit3(ptr, ptr, i32, i64, i64, i64)`,
+    `declare void @verin_emit4(ptr, ptr, i32, i64, i64, i64, i64)`,
     `declare void @verin_transition(ptr, i32, i64)`,
     `declare void @verin_finish(ptr, i32, i64)`,
     `declare i64 @verin_math_call(ptr, ptr, i32, i64)`,

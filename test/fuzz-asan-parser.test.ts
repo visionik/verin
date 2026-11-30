@@ -1693,6 +1693,62 @@ int main(void) {
     const s2Res = runSanitizedBinary(s2Bin, [], "4g-s2-crypto-asan");
     assertCleanSanitizerStderr(s2Res.stderr, "4g-s2-crypto-asan");
     assert.equal(s2Res.stdout.trim(), "S2_CRYPTO_ASAN_OK");
+
+    // Regression: unboxed_list_builder + unboxed_str_builder escaping via struct_lit into durable state
+    const escSrc = `
+struct Packet {
+  tags: list,
+  joined: str,
+}
+var saved = []
+fn build_pkt(n: int): Packet {
+  tags = []
+  joined = ""
+  for i in 0..n {
+    tags = [...tags, i * 10]
+    joined = joined + "x"
+  }
+  return Packet { tags: tags, joined: joined }
+}
+view check_pkt(): record {
+  p = saved[0]
+  return { tlen: p.tags.len, t2: p.tags[2], jlen: p.joined.len }
+}
+state ready {
+  on add(n: int) {
+    saved = [...saved, build_pkt(n)]
+  }
+}
+`;
+    const escChecked = checkNoErrors(escSrc, "4h-struct-lit-escape");
+    const escExe = join(dir, "esc_bin");
+    buildNativeBinary(escChecked, {
+      mode: "fast",
+      kind: "exe",
+      outPath: escExe,
+      extraCFlags: ["-fsanitize=address,undefined", "-g", "-O1"],
+      driverCSource: `#include <assert.h>
+#include <stdio.h>
+#include "machine.h"
+int main(void) {
+  VerinMachine* m = verin_machine_new(5000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal a[1] = { verin_box_f64(4.0) };
+  verin_machine_step_fast(m, VERIN_EVENT_ADD, a, 1);
+  VerinVal res = verin_machine_eval_view(m, VERIN_VIEW_CHECK_PKT, NULL, 0);
+  assert((int)verin_unbox_f64(verin_get_prop_lit(h, res, "tlen", 4)) == 4);
+  assert((int)verin_unbox_f64(verin_get_prop_lit(h, res, "t2", 2)) == 20);
+  assert((int)verin_unbox_f64(verin_get_prop_lit(h, res, "jlen", 4)) == 4);
+  verin_machine_free(m);
+  printf("STRUCT_LIT_ESCAPE_ASAN_OK\\n");
+  return 0;
+}
+`,
+    });
+    const escRes = runSanitizedBinary(escExe, [], "4h-struct-lit-escape");
+    assertCleanSanitizerStderr(escRes.stderr, "4h-struct-lit-escape");
+    assert.equal(escRes.stdout.trim(), "STRUCT_LIT_ESCAPE_ASAN_OK");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

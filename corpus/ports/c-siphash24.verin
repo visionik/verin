@@ -7,36 +7,40 @@ fn halfsiphash24(s: str, k0: int, k1: int): int {
   v2 = math.bxor(1819895653, k0)
   v3 = math.bxor(1952801890, k1)
   n = s.len
-  full = math.band(n, 4294967292)
-  i = 0
-  for _blk in 0..n {
-    if i >= full { break }
+  blocks = math.bshr(n, 2)
+  full = math.bshl(blocks, 2)
+  for blk in 0..blocks {
+    i = math.bshl(blk, 2)
     m = math.bor(
-      math.bor(s.charCode(i), math.bshl(s.charCode(i + 1), 8)),
-      math.bor(math.bshl(s.charCode(i + 2), 16), math.bshl(s.charCode(i + 3), 24))
+      math.bor(s.byte(i), math.bshl(s.byte(i + 1), 8)),
+      math.bor(math.bshl(s.byte(i + 2), 16), math.bshl(s.byte(i + 3), 24))
     )
     v3 = math.bxor(v3, m)
-    for _r in 0..2 {
-      v0 = math.uadd(v0, v1); v1 = math.bxor(math.rotl(v1, 5), v0); v0 = math.rotl(v0, 16)
-      v2 = math.uadd(v2, v3); v3 = math.bxor(math.rotl(v3, 8), v2)
-      v0 = math.uadd(v0, v3); v3 = math.bxor(math.rotl(v3, 7), v0)
-      v2 = math.uadd(v2, v1); v1 = math.bxor(math.rotl(v1, 13), v2); v2 = math.rotl(v2, 16)
-    }
-    v0 = math.bxor(v0, m)
-    i += 4
-  }
-  b = math.bshl(math.band(n, 255), 24)
-  rem = n - full
-  if rem >= 3 { b = math.bor(b, math.bshl(s.charCode(full + 2), 16)) }
-  if rem >= 2 { b = math.bor(b, math.bshl(s.charCode(full + 1), 8)) }
-  if rem >= 1 { b = math.bor(b, s.charCode(full)) }
-  v3 = math.bxor(v3, b)
-  for _r in 0..2 {
+    // 2 unrolled SipRounds (zero inner loop fuel check!)
     v0 = math.uadd(v0, v1); v1 = math.bxor(math.rotl(v1, 5), v0); v0 = math.rotl(v0, 16)
     v2 = math.uadd(v2, v3); v3 = math.bxor(math.rotl(v3, 8), v2)
     v0 = math.uadd(v0, v3); v3 = math.bxor(math.rotl(v3, 7), v0)
     v2 = math.uadd(v2, v1); v1 = math.bxor(math.rotl(v1, 13), v2); v2 = math.rotl(v2, 16)
+    v0 = math.uadd(v0, v1); v1 = math.bxor(math.rotl(v1, 5), v0); v0 = math.rotl(v0, 16)
+    v2 = math.uadd(v2, v3); v3 = math.bxor(math.rotl(v3, 8), v2)
+    v0 = math.uadd(v0, v3); v3 = math.bxor(math.rotl(v3, 7), v0)
+    v2 = math.uadd(v2, v1); v1 = math.bxor(math.rotl(v1, 13), v2); v2 = math.rotl(v2, 16)
+    v0 = math.bxor(v0, m)
   }
+  b = math.bshl(math.band(n, 255), 24)
+  rem = n - full
+  if rem >= 3 { b = math.bor(b, math.bshl(s.byte(full + 2), 16)) }
+  if rem >= 2 { b = math.bor(b, math.bshl(s.byte(full + 1), 8)) }
+  if rem >= 1 { b = math.bor(b, s.byte(full)) }
+  v3 = math.bxor(v3, b)
+  v0 = math.uadd(v0, v1); v1 = math.bxor(math.rotl(v1, 5), v0); v0 = math.rotl(v0, 16)
+  v2 = math.uadd(v2, v3); v3 = math.bxor(math.rotl(v3, 8), v2)
+  v0 = math.uadd(v0, v3); v3 = math.bxor(math.rotl(v3, 7), v0)
+  v2 = math.uadd(v2, v1); v1 = math.bxor(math.rotl(v1, 13), v2); v2 = math.rotl(v2, 16)
+  v0 = math.uadd(v0, v1); v1 = math.bxor(math.rotl(v1, 5), v0); v0 = math.rotl(v0, 16)
+  v2 = math.uadd(v2, v3); v3 = math.bxor(math.rotl(v3, 8), v2)
+  v0 = math.uadd(v0, v3); v3 = math.bxor(math.rotl(v3, 7), v0)
+  v2 = math.uadd(v2, v1); v1 = math.bxor(math.rotl(v1, 13), v2); v2 = math.rotl(v2, 16)
   v0 = math.bxor(v0, b)
   v2 = math.bxor(v2, 255)
   for _r in 0..4 {

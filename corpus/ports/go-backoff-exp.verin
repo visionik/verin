@@ -1,15 +1,23 @@
 /// Exponential Backoff (MIT - cenkalti/backoff).
 
 fn next_backoff(initialMs: float, maxMs: float, mult: float, attempt: int): int {
-  if attempt < 0 { return math.floor(initialMs) }
+  if attempt <= 0 { return math.floor(initialMs) }
   cur = initialMs
-  lim = maxMs / mult
-  for _i in 0..attempt {
-    if cur >= lim {
-      cur = maxMs
-      break
+  if mult <= 1.0 { return math.floor(cur > maxMs ? maxMs : cur) }
+  // Fast exponentiation-by-squaring with overflow clamp (O(log attempt) multiplies vs O(attempt))
+  b = mult
+  e = attempt
+  for _k in 0..32 {
+    if e <= 0 { break }
+    if (e & 1) != 0 {
+      cur = cur * b
+      if cur >= maxMs { return math.floor(maxMs) }
     }
-    cur = cur * mult
+    e = e >> 1
+    if e > 0 {
+      b = b * b
+      if b > maxMs && cur >= 1.0 { return math.floor(maxMs) }
+    }
   }
   if cur > maxMs { cur = maxMs }
   return math.floor(cur)

@@ -26,45 +26,15 @@ view stats = { events: events_emitted, last_event_id: last_event_id, buffered: b
 emits event(ev), comment(text: str), retry(ms: int), error(kind: str, message: str)
 
 fn strip_leading_space(s: str): str {
-  if s.starts(" ") { return s.slice(1) }
+  if s.len > 0 && s.byte(0) == 32 { return s.slice(1) }
   return s
 }
 
 fn has_nul(s: str): bool {
   for i in 0..s.len {
-    if s.charCode(i) == 0 { return true }
+    if s.byte(i) == 0 { return true }
   }
   return false
-}
-
-fn split_next_line(work: str, pos: int): record {
-  n = work.len
-  if pos >= n { return { done: true, rest: "", trailing_cr: false } }
-  cr = work.indexOf("\r", pos)
-  lf = work.indexOf("\n", pos)
-  if cr == -1 && lf == -1 {
-    return { done: true, rest: work.slice(pos), trailing_cr: false }
-  }
-  eol = cr == -1 ? lf : (lf == -1 ? cr : (cr < lf ? cr : lf))
-  line = work.slice(pos, eol)
-  if eol == cr {
-    if eol + 1 == n {
-      return { done: false, line: line, next_pos: n, trailing_cr: true }
-    }
-    if work.slice(eol + 1, eol + 2) == "\n" {
-      return { done: false, line: line, next_pos: eol + 2, trailing_cr: false }
-    }
-    return { done: false, line: line, next_pos: eol + 1, trailing_cr: false }
-  }
-  return { done: false, line: line, next_pos: eol + 1, trailing_cr: false }
-}
-
-fn collect_lines(work: str, pos: int, acc: list): record {
-  step = split_next_line(work, pos)
-  if step.done { return { lines: acc, rest: step.rest, trailing_cr: false } }
-  next_acc = [...acc, step.line]
-  if step.trailing_cr { return { lines: next_acc, rest: "", trailing_cr: true } }
-  return collect_lines(work, step.next_pos, next_acc)
 }
 
 state parsing {
@@ -80,17 +50,17 @@ state parsing {
   }
 
   on feed(chunk: str) {
-    work = buf + chunk
-    buf = ""
+    work = buf.len == 0 ? chunk : buf + chunk
+    if buf.len != 0 { buf = "" }
 
-    if !bom_checked && work != "" {
+    if !bom_checked && work.len > 0 {
       if work.charCode(0) == 65279 { work = work.slice(1) }
       bom_checked = true
     }
 
-    if skip_next_lf && work != "" {
+    if skip_next_lf && work.len > 0 {
       skip_next_lf = false
-      if work.starts("\n") { work = work.slice(1) }
+      if work.byte(0) == 10 { work = work.slice(1) }
     }
 
     // Check buffer cap on ALL paths (fixes OG fast-path maxBufferSize bypass!)
@@ -99,56 +69,72 @@ state parsing {
       -> terminated
     }
 
-    parsed = collect_lines(work, 0, [])
-    buf = parsed.rest
-    if parsed.trailing_cr { skip_next_lf = true }
-
+    wlen = work.len
+    has_cr = work.indexOf("\r") >= 0
+    pos = 0
     overflow = false
-    for line in parsed.lines {
-      if !overflow {
-        if line == "" {
-          if data_lines > 0 {
-            events_emitted += 1
-            emit event({
-              id: has_id ? last_event_id : null,
-              event: event_type == "" ? null : event_type,
-              data: data_buf,
-            })
-          }
-          data_buf = ""
-          data_lines = 0
-          event_type = ""
-        } else if line.starts(":") {
-          emit comment(strip_leading_space(line.slice(1)))
-        } else {
-          colon = line.indexOf(":")
-          field = colon == -1 ? line : line.slice(0, colon)
-          val = colon == -1 ? "" : strip_leading_space(line.slice(colon + 1))
-
-          match field {
-            "data" => {
-              data_buf = data_lines == 0 ? val : data_buf + "\n" + val
-              data_lines += 1
-              if max_buffer_size > 0 && data_buf.len > max_buffer_size {
-                overflow = true
-                emit error("max-buffer-size-exceeded", "Event data exceeded max_buffer_size")
-                -> terminated
-              }
-            }
-            "event" => { event_type = val }
-            "id" => {
-              if !has_nul(val) {
-                last_event_id = val
-                has_id = true
-              }
-            }
-            "retry" => {
-              if val.isInt() && int(val) >= 0 { emit retry(int(val)) }
-            }
-            _ => { }
-          }
+    for _iter in 0..(wlen + 1) {
+      if pos >= wlen || overflow { break }
+      lf = work.indexOf("\n", pos)
+      cr = has_cr ? work.indexOf("\r", pos) : -1
+      if cr == -1 && lf == -1 {
+        buf = pos == 0 ? work : work.slice(pos)
+        break
+      }
+      eol = cr == -1 ? lf : (lf == -1 ? cr : (cr < lf ? cr : lf))
+      next_pos = eol + 1
+      if eol == cr {
+        if next_pos == wlen {
+          skip_next_lf = true
+        } else if work.byte(next_pos) == 10 {
+          next_pos = eol + 2
         }
       }
+      line_len = eol - pos
+      if line_len == 0 {
+        if data_lines > 0 {
+          events_emitted += 1
+          emit event({
+            id: has_id ? last_event_id : null,
+            event: event_type.len == 0 ? null : event_type,
+            data: data_buf,
+          })
+          data_buf = ""
+          data_lines = 0
+        }
+        if event_type.len != 0 { event_type = "" }
+      } else if work.byte(pos) == 58 {
+        cstart = (pos + 1 < eol && work.byte(pos + 1) == 32) ? pos + 2 : pos + 1
+        emit comment(work.slice(cstart, eol))
+      } else {
+        colon = work.indexOf(":", pos)
+        if colon < 0 || colon >= eol { colon = -1 }
+        fend = colon == -1 ? eol : colon
+        flen = fend - pos
+        vstart = colon == -1 ? eol : ((colon + 1 < eol && work.byte(colon + 1) == 32) ? colon + 2 : colon + 1)
+        if flen == 4 && work.byte(pos) == 100 && work.slice(pos, fend) == "data" {
+          val = work.slice(vstart, eol)
+          data_buf = data_lines == 0 ? val : data_buf + "\n" + val
+          data_lines += 1
+          if max_buffer_size > 0 && data_buf.len > max_buffer_size {
+            overflow = true
+            emit error("max-buffer-size-exceeded", "Event data exceeded max_buffer_size")
+            -> terminated
+          }
+        } else if flen == 5 && work.byte(pos) == 101 && work.slice(pos, fend) == "event" {
+          event_type = work.slice(vstart, eol)
+        } else if flen == 2 && work.byte(pos) == 105 && work.byte(pos + 1) == 100 {
+          val = work.slice(vstart, eol)
+          if !has_nul(val) {
+            last_event_id = val
+            has_id = true
+          }
+        } else if flen == 5 && work.byte(pos) == 114 && work.slice(pos, fend) == "retry" {
+          val = work.slice(vstart, eol)
+          if val.isInt() && int(val) >= 0 { emit retry(int(val)) }
+        }
+      }
+      pos = next_pos
     }
 
     if !overflow && max_buffer_size > 0 && buf.len + data_buf.len > max_buffer_size {

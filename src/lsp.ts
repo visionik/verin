@@ -289,7 +289,7 @@ export class LspServer {
             codeActionProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
-          serverInfo: { name: "verin-lsp", version: "0.6.0" },
+          serverInfo: { name: "verin-lsp", version: "0.6.1" },
         },
       };
     }

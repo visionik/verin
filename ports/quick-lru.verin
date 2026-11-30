@@ -6,6 +6,11 @@
 ///    (eliminates OG's hidden 2*maxSize two-Map memory overhead).
 /// 2. `expires_in(key, now)` returns `null` when expired (fixes OG's negative-ms bug).
 /// 3. `evict(count)` cleanly evicts up to `size` items including the final item.
+struct LruEntry {
+  value: any,
+  expiry: int,
+}
+
 input max_size: int = 3
 input default_max_age: int = 0
 
@@ -55,7 +60,7 @@ state active {
     ttl = ttl_ms ?? 0
     eff_ttl = ttl > 0 ? ttl : default_max_age
     exp = eff_ttl > 0 ? now + eff_ttl : 0
-    cache = cache.set(key, { value: value, expiry: exp })
+    cache.set(key, LruEntry { value: value, expiry: exp })
 
     if cache.len > cap {
       ev = cache.evict()

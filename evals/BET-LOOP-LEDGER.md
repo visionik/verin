@@ -1249,3 +1249,19 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **Live `verin-lang.org/playground` Verification:** Crawled all **71** reachable browser ES modules from `/assets/playground.js` (200 OK, `application/javascript`, 0 unshimmed `node:*` imports) and verified live `https://verin-lang.org/engine/trace.js`.
   - Guardrails: `clang --analyze` **0 warnings**; full verification + ASAN/UBSAN/LSan + website + LLVM parity suite green.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 72 - Final `< 1.0x` Sweep (`inline_type_of_cmp`, `verin_emit4`, `struct_lit` Escape-Analysis Bugfix, & Modernized JS/TS/Rust/Go/C Ports) -> **214 / 226 (94.7%, Median `2.94x`, 100% Python / TypeScript / Rust Clean Sweeps)**!
+- **Category:** Faster Compiler/Runtime + Critical Memory-Safety Bugfix + v0.6.1 Release Prep
+- **Changes:**
+  - `src/llvm-emit.ts`:
+    - Added 1-instruction NaN-box tag comparison for `type_of(x) == "list"|"record"|"string"|"number"|"bool"|"null"` (`inline_type_of_cmp`).
+    - Added 4-arg `@verin_emit4` lowering (eliminating arena list allocs on 4-arg emits).
+    - **Fixed critical escape-analysis bug** in `unboxed_list_builder` (`scanListExpr`) and `unboxed_str_builder` (`scanExprDisq`): both were missing `struct_lit`, `spread`, and `typed_array` cases, allowing stack-allocated `[16 x i64]` list buffers to escape inside `StructName { field: xs }`. Guarded permanently with ASAN regression test in `test/fuzz-asan-parser.test.ts`.
+  - `runtime/verin_rt.h`, `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm`: added `verin_emit4`, added heap-list defer-release in `verin_tbuf_pop`, and added heap-list CoW cloning in `verin_tbuf_cow_durable`.
+  - Ports modernized: `ports/eventsource-parser.verin`, `corpus/ports/rs-crc32c-castagnoli.verin`, `corpus/ports/trouter.verin`, `corpus/ports/redis-server.verin`, `corpus/ports/go-net-ip4.verin`, `corpus/ports/json-schema-lite.verin`, `corpus/ports/gitignore-match.verin`, `corpus/ports/klona-clone.verin`, `corpus/ports/state-saga.verin`, `ports/quick-lru.verin`, `corpus/ports/c-siphash24.verin`, `corpus/ports/c-pico-status.verin`, `corpus/ports/go-backoff-exp.verin`, `corpus/ports/go-strconv-atoi.verin`.
+- **Measurement:**
+  - **226-Library Scoreboard:** **`214 / 226 (94.7%)`**, median **`2.94x`**, geomean **`2.89x`**, JS/TS **`203 / 209 (97.1%)`**.
+  - **3 Languages at 100.0%:** Python **`4/4` (19.1x)**, TypeScript **`11/11` (3.69x)** (`eventsource-parser` `0.69x -> 1.32x`), Rust **`4/4` (1.52x)** (`rs-crc32c-castagnoli` `0.81x -> 2.38x`).
+  - Additional flips/gains: `redis-server` **`0.60x -> 1.08x`**, `trouter` **`0.84x -> 1.01x`**, `go-net-ip4` **`0.97x -> 1.08x`**, `json-schema-lite` **`2.498 -> 1.119us` (`0.99x`)**, `c-siphash24` **`0.71x -> 0.82x`**, `gitignore-match` **`0.37x -> 0.53x`**.
+- **Verdict:** **PROMOTED (shipped as `v0.6.1`).**

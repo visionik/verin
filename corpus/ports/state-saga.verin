@@ -12,34 +12,44 @@
 
 var steps_completed: int = 0
 var compensations_run: int = 0
-var comp_stack: list = []
+var comp_steps: list = ["", "", "", "", "", "", "", ""]
+var comp_actions: list = ["", "", "", "", "", "", "", ""]
+var comp_len: int = 0
 var failure_reason: str = ""
 
 invariant steps_completed >= 0
 invariant compensations_run >= 0
 invariant compensations_run <= steps_completed
-invariant comp_stack.len <= steps_completed
+invariant comp_len >= 0
+invariant comp_len <= steps_completed
 
 view status(): record = {
   steps_completed: steps_completed,
   compensations_run: compensations_run,
-  pending_compensations: comp_stack.len,
+  pending_compensations: comp_len,
   failure_reason: failure_reason,
 }
 
 state running {
   on step_ok(step_id: str, comp_action: str) {
     steps_completed += 1
-    comp_stack = [...comp_stack, { step_id: step_id, action: comp_action }]
+    if comp_len < comp_steps.len {
+      comp_steps[comp_len] = step_id
+      comp_actions[comp_len] = comp_action
+    } else {
+      comp_steps = [...comp_steps, step_id]
+      comp_actions = [...comp_actions, comp_action]
+    }
+    comp_len += 1
     emit recorded(step_id, steps_completed)
   }
   on finish() {
-    comp_stack = []
+    comp_len = 0
     -> committed(steps_completed)
   }
   on step_failed(reason: str) {
     failure_reason = reason
-    if comp_stack.len == 0 {
+    if comp_len == 0 {
       -> rolled_back(reason, 0)
     }
     -> compensating
@@ -48,14 +58,15 @@ state running {
 
 state compensating {
   on run_next_compensation() {
-    if comp_stack.len == 0 {
+    if comp_len == 0 {
       -> rolled_back(failure_reason, compensations_run)
     }
-    top = comp_stack[comp_stack.len - 1]
-    comp_stack = comp_stack.slice(0, comp_stack.len - 1)
+    comp_len -= 1
+    sid = comp_steps[comp_len]
+    act = comp_actions[comp_len]
     compensations_run += 1
-    emit compensate(top.step_id, top.action)
-    if comp_stack.len == 0 {
+    emit compensate(sid, act)
+    if comp_len == 0 {
       -> rolled_back(failure_reason, compensations_run)
     }
   }

@@ -2446,6 +2446,8 @@ double verin_bytes_read_endian(VerinVal tv, int32_t mode, int32_t off) {
   return (double)u;
 }
 
+static void verin_defer_push(VerinRtHeader* h, VerinVal old);
+
 VerinVal verin_tbuf_pop(VerinRtHeader* h, VerinVal tv) {
   (void)h;
   if (verin_is_tbuf_v(tv)) {
@@ -2457,7 +2459,11 @@ VerinVal verin_tbuf_pop(VerinRtHeader* h, VerinVal tv) {
   if (verin_is_list_v(tv)) {
     VerinList* l = verin_as_list(tv);
     if (l->len == 0) return VERIN_NULL;
-    return l->items[--l->len];
+    VerinVal popped = l->items[--l->len];
+    if (!(l->flags & VERIN_STR_ARENA) && popped >= VERIN_TAG_STR) {
+      verin_defer_push(h, popped);
+    }
+    return popped;
   }
   return VERIN_NULL;
 }
@@ -3625,6 +3631,14 @@ void verin_emit3(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal
   em->args[2] = a2;
 }
 
+void verin_emit4(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal a0, VerinVal a1, VerinVal a2, VerinVal a3) {
+  VerinEmit* em = verin_emit_slot(h, port, port_len, 4);
+  em->args[0] = a0;
+  em->args[1] = a1;
+  em->args[2] = a2;
+  em->args[3] = a3;
+}
+
 void verin_emit_event(VerinRtHeader* h, const char* port, uint32_t port_len, VerinVal args_list) {
   uint32_t n = 0;
   VerinList* l = verin_is_list_v(args_list) ? verin_as_list(args_list) : NULL;
@@ -4520,6 +4534,22 @@ VerinVal verin_json_decode(VerinRtHeader* h, VerinVal sv) {
 void verin_tbuf_cow_durable(VerinRtHeader* h, VerinVal* slot) {
   if (__builtin_expect(!h->extra || h->extra->tx_len == 0, 1)) return;
   VerinVal v = *slot;
+  if (verin_is_list_v(v)) {
+    VerinList* l = verin_as_list(v);
+    if (l->rc <= 1 && !(l->flags & VERIN_STR_ARENA)) return;
+    VerinList* hl = (VerinList*)malloc(sizeof(VerinList));
+    if (!hl) abort();
+    hl->rc = 1;
+    hl->len = l->len;
+    hl->cap = l->cap > l->len ? l->cap : (l->len > 8u ? l->len : 8u);
+    hl->flags = 0;
+    hl->items = (VerinVal*)malloc(sizeof(VerinVal) * hl->cap);
+    if (!hl->items) abort();
+    for (uint32_t i = 0; i < l->len; i++) hl->items[i] = verin_promote(h, l->items[i]);
+    *slot = verin_tag_ptr(VERIN_TAG_LIST, hl);
+    if (!(l->flags & VERIN_STR_ARENA)) verin_defer_push(h, v);
+    return;
+  }
   if (!verin_is_tbuf_v(v)) return;
   VerinTypedBuf* tb = verin_as_tbuf(v);
   if (tb->rc <= 1 && !(tb->flags & VERIN_STR_ARENA)) return;

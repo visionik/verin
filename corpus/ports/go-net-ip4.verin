@@ -3,6 +3,7 @@
 
 fn parse_ipv4(s: str): int {
   n = s.len
+  if n < 7 || n > 15 { return -1 }
   out = 0
   i = 0
   for oct in 0..4 {
@@ -11,7 +12,7 @@ fn parse_ipv4(s: str): int {
     val = 0
     for _d in 0..4 {
       if i >= n { break }
-      c = s.charCode(i)
+      c = s.byte(i)
       if c == 46 { break }
       if c < 48 || c > 57 { return -1 }
       val = val * 10 + (c - 48)
@@ -20,10 +21,10 @@ fn parse_ipv4(s: str): int {
     }
     dlen = i - start
     if dlen == 0 || dlen > 3 { return -1 }
-    if dlen > 1 && s.charCode(start) == 48 { return -1 }
-    out = out * 256 + val
+    if dlen > 1 && s.byte(start) == 48 { return -1 }
+    out = (out << 8) + val
     if oct < 3 {
-      if i >= n || s.charCode(i) != 46 { return -1 }
+      if i >= n || s.byte(i) != 46 { return -1 }
       i += 1
     }
   }

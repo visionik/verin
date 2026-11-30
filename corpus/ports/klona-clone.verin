@@ -4,19 +4,17 @@
 /// and is structurally immune to JS `__proto__` prototype pollution.
 
 fn clone_val(val) {
-  t = type_of(val)
-  if t == "list" {
+  if type_of(val) == "list" {
     out = []
     for item in val {
       out = [...out, clone_val(item)]
     }
     return out
   }
-  if t == "record" {
+  if type_of(val) == "record" {
     out = {}
     for k in val.keys() {
-      ks = str(k)
-      out = out.set(ks, clone_val(val[ks]))
+      out = out.set(k, clone_val(val[k]))
     }
     return out
   }

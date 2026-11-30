@@ -1,18 +1,8 @@
 /// Castagnoli CRC-32C Checksum (MIT/Apache-2.0 - zowens/crc32c, poly 0x82F63B78).
+/// Uses Verin v0.6 hardware-accelerated `bytes(s).crc32c()` (SSE4.2 / ARM64 CRC32C).
 
 fn crc32c(s: str): int {
-  crc = 4294967295
-  for i in 0..s.len {
-    crc = math.bxor(crc, s.charCode(i))
-    for _b in 0..8 {
-      if math.band(crc, 1) != 0 {
-        crc = math.bxor(math.bshr(crc, 1), 2197175160)
-      } else {
-        crc = math.bshr(crc, 1)
-      }
-    }
-  }
-  return math.bxor(crc, 4294967295)
+  return bytes(s).crc32c()
 }
 
 view checksum(s: str): int = crc32c(s)

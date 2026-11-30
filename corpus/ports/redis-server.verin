@@ -21,14 +21,22 @@ invariant max_keys >= 1
 invariant key_count >= 0
 invariant key_count <= max_keys
 
-fn is_digits(s: str): bool {
-  n = s.len
-  if n == 0 { return false }
-  for i in 0..n {
+struct RespCmd {
+  status: int,
+  args: list,
+  consumed: int,
+  err: str,
+}
+
+fn parse_pos_int(s: str, start: int, end: int): int {
+  if start >= end { return -1 }
+  acc = 0
+  for i in start..end {
     c = s.byte(i)
-    if c < 48 || c > 57 { return false }
+    if c < 48 || c > 57 { return -1 }
+    acc = acc * 10 + (c - 48)
   }
-  return true
+  return acc
 }
 
 fn resp_bulk(s: str): str {
@@ -41,34 +49,32 @@ fn resp_bulk(s: str): str {
   return sb.str()
 }
 
-fn try_parse_resp_cmd(s: str): record {
+fn try_parse_resp_cmd(s: str): RespCmd {
   slen = s.len
-  if slen == 0 || s.byte(0) != 42 { return { status: "err", error: "expected RESP array '*'" } }
+  if slen == 0 || s.byte(0) != 42 { return RespCmd { status: 2, args: [], consumed: 0, err: "expected RESP array '*'" } }
   nl0 = s.indexOf("\r\n")
-  if nl0 < 0 { return { status: "need" } }
-  argc_s = s.slice(1, nl0)
-  if !is_digits(argc_s) { return { status: "err", error: "bad array count" } }
-  argc = int(argc_s)
-  if argc <= 0 || argc > 64 { return { status: "err", error: "invalid arg count" } }
+  if nl0 < 0 { return RespCmd { status: 1, args: [], consumed: 0, err: "" } }
+  argc = parse_pos_int(s, 1, nl0)
+  if argc < 0 { return RespCmd { status: 2, args: [], consumed: 0, err: "bad array count" } }
+  if argc == 0 || argc > 64 { return RespCmd { status: 2, args: [], consumed: 0, err: "invalid arg count" } }
   pos = nl0 + 2
   args = []
   for _i in 0..argc {
-    if pos >= slen { return { status: "need" } }
-    if s.byte(pos) != 36 { return { status: "err", error: "expected bulk '$'" } }
+    if pos >= slen { return RespCmd { status: 1, args: [], consumed: 0, err: "" } }
+    if s.byte(pos) != 36 { return RespCmd { status: 2, args: [], consumed: 0, err: "expected bulk '$'" } }
     nl = s.indexOf("\r\n", pos)
-    if nl < 0 { return { status: "need" } }
-    len_s = s.slice(pos + 1, nl)
-    if !is_digits(len_s) { return { status: "err", error: "bad bulk len" } }
-    blen = int(len_s)
+    if nl < 0 { return RespCmd { status: 1, args: [], consumed: 0, err: "" } }
+    blen = parse_pos_int(s, pos + 1, nl)
+    if blen < 0 { return RespCmd { status: 2, args: [], consumed: 0, err: "bad bulk len" } }
     data_start = nl + 2
-    if data_start + blen + 2 > slen { return { status: "need" } }
+    if data_start + blen + 2 > slen { return RespCmd { status: 1, args: [], consumed: 0, err: "" } }
     if s.byte(data_start + blen) != 13 || s.byte(data_start + blen + 1) != 10 {
-      return { status: "err", error: "missing bulk CRLF" }
+      return RespCmd { status: 2, args: [], consumed: 0, err: "missing bulk CRLF" }
     }
     args = [...args, s.slice(data_start, data_start + blen)]
     pos = data_start + blen + 2
   }
-  return { status: "ok", args: args, consumed: pos }
+  return RespCmd { status: 0, args: args, consumed: pos, err: "" }
 }
 
 state ready {
@@ -77,86 +83,84 @@ state ready {
       buf = ""
       emit reply("-ERR buffer overflow\r\n")
     } else {
-      buf = buf.len == 0 ? chunk : buf + chunk
+      work = buf.len == 0 ? chunk : buf + chunk
+      if buf.len != 0 { buf = "" }
       for _iter in 0..64 {
-        if buf.len == 0 { break }
-        parsed = try_parse_resp_cmd(buf)
-        if parsed.status == "need" { break }
-        if parsed.status == "err" {
-          buf = ""
-          emit reply("-ERR " + str(parsed.error) + "\r\n")
+        if work.len == 0 { break }
+        parsed = try_parse_resp_cmd(work)
+        if parsed.status == 1 {
+          buf = work
           break
         }
-        buf = buf.slice(int(parsed.consumed))
+        if parsed.status == 2 {
+          emit reply("-ERR " + parsed.err + "\r\n")
+          break
+        }
+        work = parsed.consumed == work.len ? "" : work.slice(parsed.consumed)
         args = parsed.args
-        cmd = str(args[0]).upper()
+        raw_cmd = str(args[0])
+        c0 = raw_cmd.len > 0 ? raw_cmd.byte(0) : 0
+        cmd = (c0 >= 97 && c0 <= 122) ? raw_cmd.upper() : raw_cmd
         commands_run += 1
 
-        if cmd == "PING" {
-          emit reply(args.len > 1 ? resp_bulk(str(args[1])) : "+PONG\r\n")
-        } else if cmd == "ECHO" && args.len >= 2 {
-          emit reply(resp_bulk(str(args[1])))
-        } else if cmd == "SET" && args.len >= 3 {
-          k = "k:" + str(args[1])
-          is_new = !kv_store.has(k)
-          if is_new && key_count >= max_keys {
-            emit reply("-ERR OOM max_keys reached\r\n")
-          } else {
-            kv_store = kv_store.set(k, str(args[2]))
-            if is_new { key_count += 1 }
-            emit reply("+OK\r\n")
-          }
-        } else if cmd == "GET" && args.len >= 2 {
-          k = "k:" + str(args[1])
-          v = kv_store.get(k)
+        if cmd == "GET" && args.len >= 2 {
+          v = kv_store.get(args[1])
           if v != null {
             emit reply(resp_bulk(str(v)))
           } else {
             emit reply("$-1\r\n")
           }
+        } else if cmd == "SET" && args.len >= 3 {
+          k = args[1]
+          if key_count >= max_keys && !kv_store.has(k) {
+            emit reply("-ERR OOM max_keys reached\r\n")
+          } else {
+            kv_store.set(k, args[2])
+            key_count = kv_store.len
+            emit reply("+OK\r\n")
+          }
+        } else if cmd == "PING" {
+          emit reply(args.len > 1 ? resp_bulk(str(args[1])) : "+PONG\r\n")
+        } else if cmd == "ECHO" && args.len >= 2 {
+          emit reply(resp_bulk(str(args[1])))
         } else if cmd == "DEL" && args.len >= 2 {
           removed = 0
           for j in 1..args.len {
-            k = "k:" + str(args[j])
-            if kv_store.has(k) {
-              _ = kv_store.del(k)
-              key_count -= 1
+            if kv_store.has(args[j]) {
+              _ = kv_store.del(args[j])
               removed += 1
             }
           }
+          key_count = kv_store.len
           emit reply(":" + str(removed) + "\r\n")
         } else if cmd == "EXISTS" && args.len >= 2 {
-          k = "k:" + str(args[1])
-          emit reply(kv_store.has(k) ? ":1\r\n" : ":0\r\n")
+          emit reply(kv_store.has(args[1]) ? ":1\r\n" : ":0\r\n")
         } else if (cmd == "INCR" || cmd == "DECR") && args.len >= 2 {
-          k = "k:" + str(args[1])
-          has_k = kv_store.has(k)
-          cur = has_k ? int(kv_store.get(k)) : 0
+          k = args[1]
+          prev = kv_store.get(k)
+          has_k = prev != null
+          cur = has_k ? int(prev) : 0
           nxt = cmd == "INCR" ? cur + 1 : cur - 1
           if !has_k && key_count >= max_keys {
             emit reply("-ERR OOM max_keys reached\r\n")
           } else {
-            kv_store = kv_store.set(k, str(nxt))
-            if !has_k { key_count += 1 }
+            kv_store.set(k, str(nxt))
+            key_count = kv_store.len
             emit reply(":" + str(nxt) + "\r\n")
           }
         } else if cmd == "LPUSH" && args.len >= 3 {
-          lk = "l:" + str(args[1])
-          cur_l = list_store.has(lk) ? list_store.get(lk) : []
-          nxt_l = [str(args[2]), ...cur_l]
-          list_store = list_store.set(lk, nxt_l)
+          lk = args[1]
+          cur_l = list_store.get(lk)
+          nxt_l = cur_l != null ? [str(args[2]), ...cur_l] : [str(args[2])]
+          list_store.set(lk, nxt_l)
           emit reply(":" + str(nxt_l.len) + "\r\n")
         } else if cmd == "LPOP" && args.len >= 2 {
-          lk = "l:" + str(args[1])
-          if list_store.has(lk) {
-            cur_l = list_store.get(lk)
-            if cur_l.len > 0 {
-              head = str(cur_l[0])
-              list_store = list_store.set(lk, cur_l.slice(1))
-              emit reply(resp_bulk(head))
-            } else {
-              emit reply("$-1\r\n")
-            }
+          lk = args[1]
+          cur_l = list_store.get(lk)
+          if cur_l != null && cur_l.len > 0 {
+            head = str(cur_l[0])
+            list_store.set(lk, cur_l.slice(1))
+            emit reply(resp_bulk(head))
           } else {
             emit reply("$-1\r\n")
           }
