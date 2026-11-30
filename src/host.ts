@@ -458,6 +458,18 @@ export function initMachine(
   return rt.toStepResult(true);
 }
 
+function resolveEventId(eventIds: Record<string, number>, evName: string): number | undefined {
+  const exact = eventIds[evName];
+  if (exact !== undefined) return exact;
+  let dot = evName.lastIndexOf(".");
+  while (dot > 0) {
+    const pref = eventIds[`${evName.slice(0, dot)}.*`];
+    if (pref !== undefined) return pref;
+    dot = evName.lastIndexOf(".", dot - 1);
+  }
+  return eventIds["*"];
+}
+
 export function stepMachine(
   wasmBytes: Uint8Array,
   savedSnapshot: Snapshot,
@@ -540,8 +552,8 @@ export function stepMachine(
     ...stateEntry.timers.map((_, idx) => `__timer_${stateEntry.name}_${idx}__`),
   ];
 
-  // Match explicit event ID, or wildcard `*` handler if state has one!
-  const eventId = manifest.eventIds[event.name] ?? manifest.eventIds["*"];
+  // Match explicit event ID, dot-prefix wildcard (`err.*`), or global wildcard `*` handler!
+  const eventId = resolveEventId(manifest.eventIds, event.name);
   if (eventId === undefined) {
     const reason = `Event '${event.name}' is not allowed in state '${snapshot.state}'`;
     if (shouldJournal) {
@@ -737,7 +749,7 @@ export function createLiveMachine(
       const stateEntry = rt.stateByName.get(snapshot.state);
       if (!stateEntry) throw new Error(`Snapshot references unknown state '${snapshot.state}'`);
 
-      const eventId = manifest.eventIds[event.name] ?? manifest.eventIds["*"];
+      const eventId = resolveEventId(manifest.eventIds, event.name);
       if (eventId === undefined) {
         const allowed = [
           ...stateEntry.events,
@@ -826,7 +838,7 @@ export function createLiveMachine(
       const stateEntry = rt.stateByName.get(snapshot.state);
       if (!stateEntry) throw new Error(`Snapshot references unknown state '${snapshot.state}'`);
 
-      const eventId = manifest.eventIds[eventName] ?? manifest.eventIds["*"];
+      const eventId = resolveEventId(manifest.eventIds, eventName);
       if (eventId === undefined) {
         const allowed = [
           ...stateEntry.events,

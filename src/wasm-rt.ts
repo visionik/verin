@@ -1154,6 +1154,18 @@ export function createWasmRtMachine(
     return { ok, fuelUsed };
   };
 
+  const resolveEvId = (evName: string): number | undefined => {
+    const exact = eventIds[evName];
+    if (exact !== undefined) return exact;
+    let dot = evName.lastIndexOf(".");
+    while (dot > 0) {
+      const pref = eventIds[`${evName.slice(0, dot)}.*`];
+      if (pref !== undefined) return pref;
+      dot = evName.lastIndexOf(".", dot - 1);
+    }
+    return eventIds["*"];
+  };
+
   return {
     meta,
     manifest: embeddedManifest,
@@ -1169,7 +1181,7 @@ export function createWasmRtMachine(
     step(event: string | { name: string; args?: unknown[] }, args: unknown[] = []): any {
       const evName = typeof event === "string" ? event : event.name;
       const evArgs = typeof event === "string" ? args : (event.args ?? []);
-      const id = eventIds[evName] ?? eventIds["*"];
+      const id = resolveEvId(evName);
       if (id === undefined) {
         return typeof event === "string"
           ? false
@@ -1196,7 +1208,7 @@ export function createWasmRtMachine(
       };
     },
     stepFast(eventName: string, args: unknown[] = []) {
-      const id = eventIds[eventName] ?? eventIds["*"];
+      const id = resolveEvId(eventName);
       if (id === undefined) {
         return {
           ok: false,

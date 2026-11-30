@@ -306,9 +306,9 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.views.push(d);
-      } else if (this.isKeyword("on") && this.peek(1).kind === "ident") {
+      } else if (this.isKeyword("on") && (this.peek(1).kind === "ident" || this.peek(1).kind === "*")) {
         pendingDoc = undefined;
-        prog.globalOnHandlers.push(this.parseOnHandler());
+        prog.globalOnHandlers.push(...this.parseOnHandlers());
       } else if ((this.isKeyword("after") || this.isKeyword("every")) && this.peek(1).kind === "duration") {
         pendingDoc = undefined;
         prog.globalTimers.push(this.parseTimerHandler());
@@ -1224,7 +1224,7 @@ class Parser {
       this.skipSeps();
       while (!this.check("}") && !this.check("eof")) {
         if (this.isKeyword("on")) {
-          handlers.push(this.parseOnHandler());
+          handlers.push(...this.parseOnHandlers());
         } else if (this.isKeyword("after") || this.isKeyword("every")) {
           timers.push(this.parseTimerHandler());
         } else {
@@ -1311,7 +1311,7 @@ class Parser {
       } else if (this.isConcurrentRegionAhead()) {
         state.concurrentRegion = this.parseConcurrentRegionDecl();
       } else if (this.isKeyword("on")) {
-        state.onHandlers.push(this.parseOnHandler());
+        state.onHandlers.push(...this.parseOnHandlers());
       } else if (this.isKeyword("after") || this.isKeyword("every")) {
         state.timers.push(this.parseTimerHandler());
       } else {
@@ -1364,7 +1364,7 @@ class Parser {
       this.advance();
       this.skipSeps();
       while (!this.check("}") && !this.check("eof")) {
-        handlers.push(this.parseOnHandler());
+        handlers.push(...this.parseOnHandlers());
         this.skipSeps();
       }
       this.expect("}");
@@ -1372,10 +1372,39 @@ class Parser {
     return { machine, args, namedArgs, handlers, span };
   }
 
-  private parseOnHandler(): OnHandler {
+  private parseEventNamePattern(): string {
+    if (this.check("*")) {
+      this.advance();
+      return "*";
+    }
+    const first = this.expect("ident").value;
+    if (first === "_" && !this.check(".")) return "*";
+    let name = first;
+    while (this.check(".")) {
+      if (this.peek(1).kind === "*") {
+        this.advance();
+        this.advance();
+        name += ".*";
+        break;
+      }
+      if (this.peek(1).kind === "ident") {
+        this.advance();
+        name += "." + this.expect("ident").value;
+      } else {
+        break;
+      }
+    }
+    return name;
+  }
+
+  private parseOnHandlers(): OnHandler[] {
     const span = this.expectKeyword("on").span;
-    const evTok = this.expect("ident");
-    const event = evTok.value === "_" ? "*" : evTok.value;
+    const events: string[] = [this.parseEventNamePattern()];
+    while (this.check(",")) {
+      this.advance();
+      this.skipNewlines();
+      events.push(this.parseEventNamePattern());
+    }
     const params: string[] = [];
     const paramTypes: Array<string | undefined> = [];
     if (this.check("(")) {
@@ -1424,7 +1453,16 @@ class Parser {
       throw new ParseError("Expected '{' or '->' in 'on' handler", this.peek().span);
     }
 
-    return { event, params, ...(paramTypes.some(Boolean) ? { paramTypes } : {}), guard, underContexts, action, target, span };
+    return events.map((event) => ({
+      event,
+      params,
+      ...(paramTypes.some(Boolean) ? { paramTypes } : {}),
+      guard,
+      underContexts,
+      action,
+      target,
+      span,
+    }));
   }
 
   private parseTimerHandler(): TimerHandler {
@@ -1632,7 +1670,11 @@ class Parser {
 
     if (this.isKeyword("raise") && this.peek(1).kind === "ident") {
       this.advance();
-      const event = this.expect("ident").value;
+      let event = this.expect("ident").value;
+      while (this.check(".") && this.peek(1).kind === "ident") {
+        this.advance();
+        event += "." + this.expect("ident").value;
+      }
       const args: Expr[] = [];
       if (this.check("(")) {
         this.advance();

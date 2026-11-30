@@ -212,7 +212,7 @@ export function emitNativeCliDriverC(checked: CheckedProgram): string {
   const ir = buildIr(checked);
   const stateTable = ir.states.map((s) => `  { ${s.id}, ${JSON.stringify(s.name)} },`).join("\n");
   const eventTable = ir.events
-    .filter((e) => e.name !== "*" && !e.name.startsWith("__timer_"))
+    .filter((e) => !e.name.startsWith("__timer_"))
     .map((e) => `  { ${e.id}, ${JSON.stringify(e.name)} },`)
     .join("\n");
   const viewTable = ir.views.map((v) => `  { ${v.id}, ${JSON.stringify(v.name)} },`).join("\n");
@@ -241,6 +241,24 @@ static const char* find_state_name(int32_t id) {
 static int32_t find_id(const NamedId* tbl, const char* name) {
   for (int i = 0; tbl[i].name; i++) if (strcmp(tbl[i].name, name) == 0) return tbl[i].id;
   return -1;
+}
+static int32_t find_event_id(const char* name) {
+  int32_t id = find_id(EVENTS, name);
+  if (id >= 0) return id;
+  char buf[160];
+  size_t len = strlen(name);
+  if (len >= sizeof(buf) - 3) len = sizeof(buf) - 3;
+  memcpy(buf, name, len);
+  buf[len] = '\\0';
+  for (char* dot = strrchr(buf, '.'); dot && dot > buf; ) {
+    dot[1] = '*';
+    dot[2] = '\\0';
+    id = find_id(EVENTS, buf);
+    if (id >= 0) return id;
+    *dot = '\\0';
+    dot = strrchr(buf, '.');
+  }
+  return find_id(EVENTS, "*");
 }
 static VerinVal parse_scalar(VerinRtHeader* h, const char* raw) {
   if (strcmp(raw, "true") == 0) return VERIN_TRUE;
@@ -317,7 +335,7 @@ int main(int argc, char** argv) {
       if (el >= sizeof(ename)) el = sizeof(ename) - 1;
       memcpy(ename, spec, el);
       ename[el] = '\\0';
-      int32_t ev_id = find_id(EVENTS, ename);
+      int32_t ev_id = find_event_id(ename);
       if (ev_id < 0) {
         fprintf(stderr, "Unknown event '%s'\\n", ename);
         verin_machine_free(m);

@@ -774,3 +774,183 @@ final state finished
     `Expected illegal SCXML multi-target error, got: ${JSON.stringify(chk.diagnostics)}`,
   );
 });
+
+test("IRP 417b / 527: Compound final payload (`final state ok(val)` -> parent `on done(x)`) including guarded `on done(x) when ...`", () => {
+  const src = `
+var finalVal = 0
+var route = ""
+view out(): record = { finalVal: finalVal, route: route }
+
+state task {
+  on done(v) when v >= 10 {
+    finalVal = v
+    route = "big"
+  } -> bigDone
+  on done(v) {
+    finalVal = v
+    route = "small"
+  } -> smallDone
+
+  state running {
+    on finishBig   -> ok(42)
+    on finishSmall -> ok(3)
+  }
+
+  final state ok(result: int)
+}
+
+final state bigDone
+final state smallDone
+`;
+  const rBig = runAll(src, ["finishBig"], "out");
+  assert.deepEqual(rBig.safe, { finalVal: 42, route: "big" });
+  assert.deepEqual(rBig.fast, rBig.safe);
+  assert.deepEqual(rBig.llvm, rBig.safe);
+  assert.equal(rBig.safeState, "bigDone");
+
+  const rSmall = runAll(src, ["finishSmall"], "out");
+  assert.deepEqual(rSmall.safe, { finalVal: 3, route: "small" });
+  assert.deepEqual(rSmall.fast, rSmall.safe);
+  assert.deepEqual(rSmall.llvm, rSmall.safe);
+  assert.equal(rSmall.safeState, "smallDone");
+});
+
+test("IRP 147 / 148 / 355b: `on *` wildcard, multi-event `on retry, timeout`, and dot-prefix wildcards `on err.*`", () => {
+  const src = `
+var log = ""
+view getLog: str = log
+
+state active {
+  on retry, timeout { log = log + "RETRY;" } -> recovering
+  on err.io         { log = log + "EXACT_IO;" } -> failed
+  on err.*          { log = log + "PREFIX_ERR;" } -> failed
+  on *              { log = log + "ANY;" } -> fallback
+}
+
+state recovering {
+  on err.* { log = log + "REC_ERR;" } -> failed
+}
+
+final state failed
+final state fallback
+`;
+  // 1. Multi-event `retry` and `timeout` both hit the same handler!
+  const r1 = runAll(src, ["retry", "err.io"], "getLog");
+  // In recovering, `err.io` is a known concrete event from `active`, and `recovering` only has `on err.*`!
+  assert.equal(r1.safe, "RETRY;REC_ERR;");
+  assert.equal(r1.fast, r1.safe);
+  assert.equal(r1.llvm, r1.safe);
+
+  // 2. Exact `err.io` beats `err.*` in `active`!
+  const r2 = runAll(src, ["err.io"], "getLog");
+  assert.equal(r2.safe, "EXACT_IO;");
+  assert.equal(r2.fast, r2.safe);
+  assert.equal(r2.llvm, r2.safe);
+
+  // 3. Unknown runtime dotted event `err.net.timeout` matches `on err.*` across all 3 engines!
+  const r3 = runAll(src, ["err.net.timeout"], "getLog");
+  assert.equal(r3.safe, "PREFIX_ERR;");
+  assert.equal(r3.fast, r3.safe);
+  assert.equal(r3.llvm, r3.safe);
+
+  // 4. `on *` catches unrelated event `mystery`!
+  const r4 = runAll(src, ["mystery"], "getLog");
+  assert.equal(r4.safe, "ANY;");
+  assert.equal(r4.fast, r4.safe);
+  assert.equal(r4.llvm, r4.safe);
+});
+
+test("IRP 144b / 159b: `raise ev(arg)` with int & string payloads + guarded handlers + prefix match on raised dotted events", () => {
+  const src = `
+var total = 0
+var tag = ""
+view out(): record = { total: total, tag: tag }
+
+state s0 {
+  on go {
+    raise add(10)
+    raise add(25)
+    raise err.disk("nvme0")
+  } -> s1
+}
+
+state s1 {
+  on add(n) when n > 0 { total += n }
+  on err.*(dev) { tag = str(dev) } -> done
+}
+
+final state done
+`;
+  const r = runAll(src, ["go"], "out");
+  assert.deepEqual(r.safe, { total: 35, tag: "nvme0" });
+  assert.deepEqual(r.fast, r.safe);
+  assert.deepEqual(r.llvm, r.safe);
+  assert.equal(r.safeState, "done");
+});
+
+test("IRP 570 / 405b: Direct branch escape out of `parallel` preempts sibling & runs exits + compile error on dual-escape race", () => {
+  // 1. Direct escape: `left` jumps directly to `aborted` (outside `par`) while `right` also listens to `fatal` internally!
+  //    Exact SCXML preemption: `left`'s external escape preempts `right`'s internal move and exits BOTH branches!
+  const escSrc = `
+var log = ""
+view getLog: str = log
+
+state par {
+  parallel {
+    left {
+      state l0 {
+        exit { log = log + "Xl;" }
+        on fatal { log = log + "L_ESC;" } -> aborted
+      }
+      final state lDone
+    }
+    right {
+      state r0 {
+        exit { log = log + "Xr;" }
+        on fatal { log = log + "R_INT;" } -> r1
+      }
+      state r1 { on ok -> rDone }
+      final state rDone
+    }
+  } {
+    on all_done -> ok
+  }
+}
+
+final state ok
+final state aborted {
+  entry { log = log + "E_ABORT;" }
+}
+`;
+  const rEsc = runAll(escSrc, ["fatal"], "getLog");
+  assert.equal(rEsc.safe, "L_ESC;Xl;Xr;E_ABORT;");
+  assert.equal(rEsc.fast, rEsc.safe);
+  assert.equal(rEsc.llvm, rEsc.safe);
+  assert.equal(rEsc.safeState, "aborted");
+
+  // 2. Dual-escape race: both `left` (-> abortA) and `right` (-> abortB) escape to DIFFERENT outside states -> compile-time error!
+  const raceSrc = `
+state par {
+  parallel {
+    left {
+      state l0 { on boom -> abortA }
+      final state lDone
+    }
+    right {
+      state r0 { on boom -> abortB }
+      final state rDone
+    }
+  } {
+    on all_done -> ok
+  }
+}
+final state ok
+final state abortA
+final state abortB
+`;
+  const chk = check(parse(raceSrc));
+  assert.ok(
+    chk.diagnostics.some((d) => d.severity === "error" && /Ambiguous SCXML parallel escape race/.test(d.message)),
+    `Expected parallel escape race error, got: ${JSON.stringify(chk.diagnostics)}`,
+  );
+});

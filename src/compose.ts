@@ -1371,10 +1371,18 @@ export function lowerConcurrentRegions(
           stmts.push({ kind: "assign", name: nextStObj.params[pi].name, op: "=", value: val, span: sp });
         }
         stmts.push(...rb.renameStmts(nextStObj.entry), ...rb.renameStmts(nextStObj.body));
+        const nextTuple = [...tuple];
+        nextTuple[branchIdx] = target.state;
+        return { stmts, target: { state: compositeName(nextTuple), args: [], span: sp } };
       }
-      const nextTuple = [...tuple];
-      nextTuple[branchIdx] = target.state;
-      return { stmts, target: { state: compositeName(nextTuple), args: [], span: sp } };
+
+      // Direct SCXML branch escape to a state OUTSIDE the parallel parent (IRP 570):
+      // Preempt & run `exit` on all active orthogonal sibling branches before jumping out!
+      stmts.push(...collectSiblingExits(tuple, branchIdx));
+      return {
+        stmts,
+        target: { ...target, args: target.args.map((a) => rb.renameExpr(a)) },
+      };
     };
 
     const rewriteBranchStmtsWithTransitions = (
@@ -1543,6 +1551,10 @@ export function lowerConcurrentRegions(
         };
       };
 
+      const isExternalEscape = (e: { rb: ResolvedBranch; h: OnHandler }): boolean =>
+        Boolean(e.h.target && !e.rb.finalSet.has(e.h.target.state) && !e.rb.nonFinal.some((s) => s.name === e.h.target!.state));
+      const reportedParallelRaces = new Set<string>();
+
       for (const [evName, entries] of byEvent) {
         const distinctBranches = new Set(entries.map((e) => e.bIdx));
         if (evName !== "*" && distinctBranches.size >= 2 && distinctBranches.size <= 4) {
@@ -1555,6 +1567,53 @@ export function lowerConcurrentRegions(
               perBranch.push(e);
             }
           }
+
+          // SCXML parallel escape conflict check (IRP 570 / 405b):
+          const escaping = perBranch.filter(isExternalEscape);
+          if (escaping.length >= 2) {
+            const distinctEscapeTargets = new Set(escaping.map((e) => e.h.target!.state));
+            if (distinctEscapeTargets.size > 1 && escaping.every((e) => !e.h.guard)) {
+              const rKey = `${parentState.name}|${evName}`;
+              if (!reportedParallelRaces.has(rKey)) {
+                reportedParallelRaces.add(rKey);
+                diagnostics.push({
+                  severity: "error",
+                  message: `Ambiguous SCXML parallel escape race on event '${evName}': branches '${escaping[0]!.rb.name}' (-> ${escaping[0]!.h.target!.state}) and '${escaping[1]!.rb.name}' (-> ${escaping[1]!.h.target!.state}) escape '${parentState.name}' to different target states`,
+                  span: escaping[0]!.h.span,
+                });
+              }
+              handledEvents.add(evName);
+              continue;
+            }
+            // Same external target: run all branch actions + all active sibling exits -> shared external target
+            if (distinctEscapeTargets.size === 1) {
+              const combined: Stmt[] = [];
+              for (const e of escaping) combined.push(...e.rb.renameStmts(e.h.action));
+              combined.push(...collectSiblingExits(tuple, -1));
+              compOns.push({
+                ...escaping[0]!.h,
+                guard: undefined,
+                action: combined,
+                target: escaping[0]!.h.target,
+              });
+              handledEvents.add(evName);
+              continue;
+            }
+          }
+          if (escaping.length === 1 && !escaping[0]!.h.guard) {
+            // Single unguarded escaping branch cleanly preempts sibling internal moves (exact SCXML preemption!)
+            const esc = escaping[0]!;
+            const rw = rewriteBranchTransition(tuple, esc.bIdx, esc.bState, esc.h.target!);
+            compOns.push({
+              ...esc.h,
+              guard: undefined,
+              action: [...esc.rb.renameStmts(esc.h.action), ...rw.stmts],
+              target: rw.target,
+            });
+            handledEvents.add(evName);
+            continue;
+          }
+
           if (perBranch.every((e) => !e.h.guard)) {
             compOns.push(buildBroadcastHandler(perBranch, undefined));
           } else {
@@ -1785,13 +1844,15 @@ interface CompoundStateNode {
  * leaf states with exact static LCA exit -> action -> entry microstep chains.
  */
 export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnostic[]): Program {
-  // Pre-scan all statements for SCXML `raise <event>` internal queue statements
+  // Pre-scan all statements for SCXML `raise <event>[(args...)]` internal queue statements
   const raisedEventIds = new Map<string, number>();
+  let maxRaiseArgs = 0;
   const scanStmtsForRaise = (stmts?: Stmt[]) => {
     if (!stmts) return;
     for (const s of stmts) {
       if (s.kind === "raise") {
         if (!raisedEventIds.has(s.event)) raisedEventIds.set(s.event, raisedEventIds.size + 1);
+        if (s.args.length > maxRaiseArgs) maxRaiseArgs = s.args.length;
       } else if (s.kind === "if") {
         scanStmtsForRaise(s.thenBranch);
         scanStmtsForRaise(s.elseBranch);
@@ -1820,8 +1881,15 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
   };
   scanStatesForRaise(prog.states);
 
+  const hasPrefixWildcard = (states: StateDecl[]): boolean =>
+    states.some(
+      (s) =>
+        s.onHandlers.some((h) => h.event.endsWith(".*")) ||
+        (s.children ? hasPrefixWildcard(s.children) : false),
+    );
+
   const hasHierarchyFeature = (states: StateDecl[]): boolean => {
-    if (raisedEventIds.size > 0) return true;
+    if (raisedEventIds.size > 0 || hasPrefixWildcard(states)) return true;
     for (const s of states) {
       if ((s.children?.length ?? 0) > 0) return true;
       if ((s.invariants?.length ?? 0) > 0) return true;
@@ -2038,6 +2106,35 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
       { name: "__scxml_iq_head", typeName: "int", sealed: false, init: { kind: "int", value: 0, span: synthSpan }, span: synthSpan },
       { name: "__scxml_iq_tail", typeName: "int", sealed: false, init: { kind: "int", value: 0, span: synthSpan }, span: synthSpan },
     );
+    for (let ai = 0; ai < maxRaiseArgs; ai++) {
+      extraVars.push({
+        name: `__scxml_iq_a${ai}`,
+        sealed: false,
+        init: { kind: "list", items: [], span: synthSpan },
+        span: synthSpan,
+      });
+    }
+  }
+  // Allocate durable payload slots for compound states whose `final` child or `on done(...)` carries data (IRP 417b/527)
+  const doneArgVars = new Map<string, string[]>();
+  for (const n of allNodes) {
+    if (!n.isCompound) continue;
+    let maxDone = 0;
+    for (const ch of n.children) {
+      if (ch.isCompoundFinal && ch.decl.params.length > maxDone) maxDone = ch.decl.params.length;
+    }
+    for (const h of n.decl.onHandlers) {
+      if (h.event === "done" && h.params.length > maxDone) maxDone = h.params.length;
+    }
+    if (maxDone > 0) {
+      const slotNames: string[] = [];
+      for (let i = 0; i < maxDone; i++) {
+        const vn = `__scxml_done_${sanitize(n.canonicalName)}_${i}`;
+        slotNames.push(vn);
+        extraVars.push({ name: vn, sealed: false, init: { kind: "null", span: synthSpan }, span: n.decl.span });
+      }
+      doneArgVars.set(n.canonicalName, slotNames);
+    }
   }
   for (const n of allNodes) {
     if (n.isCompound) {
@@ -2267,6 +2364,26 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
           break;
         case "raise": {
           const evId = raisedEventIds.get(s.event) ?? 0;
+          const argPushStmts: Stmt[] = [];
+          for (let ai = 0; ai < maxRaiseArgs; ai++) {
+            const argVal = s.args[ai]
+              ? rewriteExpr(s.args[ai]!, scopeNode, renames, shadowed)
+              : { kind: "null" as const, span: s.span };
+            argPushStmts.push({
+              kind: "assign",
+              name: `__scxml_iq_a${ai}`,
+              op: "=",
+              value: {
+                kind: "list",
+                items: [
+                  { kind: "spread", expr: { kind: "ident", name: `__scxml_iq_a${ai}`, span: s.span }, span: s.span },
+                  argVal,
+                ],
+                span: s.span,
+              },
+              span: s.span,
+            });
+          }
           out.push({
             kind: "if",
             cond: {
@@ -2285,6 +2402,7 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
                 value: { kind: "int", value: evId, span: s.span },
                 span: s.span,
               },
+              ...argPushStmts,
               {
                 kind: "assign",
                 name: "__scxml_iq_tail",
@@ -2536,11 +2654,28 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
       checkParameterizedAncestors(owner, resolved.node, domain, target.span);
       const exits = buildExitStmts(sourceLeaf, domain, owner);
       const entries = buildEntryStmts(resolved.leaf, domain);
+      const rewrittenArgs = target.args.map((a) => rewriteExpr(a, owner, owner.varRenames, shadowed));
+      // If entering a compound `final state ok(val)` (IRP 417b / 527), bind payload into parent's `__scxml_done_*` slots!
+      const doneBindStmts: Stmt[] = [];
+      let passTargetArgs = rewrittenArgs;
+      if (resolved.leaf.isCompoundFinal && resolved.leaf.parent) {
+        const slots = doneArgVars.get(resolved.leaf.parent.canonicalName);
+        if (slots && slots.length > 0) {
+          for (let i = 0; i < slots.length; i++) {
+            const val = rewrittenArgs[i]
+              ?? (resolved.leaf.decl.params[i]?.defaultExpr
+                ? rewriteExpr(resolved.leaf.decl.params[i]!.defaultExpr!, resolved.leaf, resolved.leaf.varRenames, new Set())
+                : { kind: "null" as const, span: target.span });
+            doneBindStmts.push({ kind: "assign", name: slots[i]!, op: "=", value: val, span: target.span });
+          }
+          passTargetArgs = [];
+        }
+      }
       return {
-        stmts: [...exits, ...rewrittenAction, ...entries],
+        stmts: [...exits, ...rewrittenAction, ...doneBindStmts, ...entries],
         target: {
           state: resolved.leaf.canonicalName,
-          args: target.args.map((a) => rewriteExpr(a, owner, owner.varRenames, shadowed)),
+          args: passTargetArgs,
           span: target.span,
         },
       };
@@ -2711,7 +2846,7 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
 
   // Helper: build guarded `if/else if` chain for `always` + compound `final -> on done` transitions on leaf `L`
   const buildAlwaysAndDoneStmts = (leaf: CompoundStateNode): Stmt[] => {
-    const items: Array<{ owner: CompoundStateNode; guard?: Expr; action: Stmt[]; target: TransitionTarget; span: Span }> = [];
+    const items: Array<{ owner: CompoundStateNode; guard?: Expr; action: Stmt[]; target: TransitionTarget; doneParamRenames?: Map<string, string>; span: Span }> = [];
     const chain = [leaf, ...[...leaf.ancestors].reverse()];
     for (const owner of chain) {
       for (const a of owner.decl.alwaysHandlers ?? []) {
@@ -2719,9 +2854,17 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
       }
     }
     if (leaf.isCompoundFinal && leaf.parent) {
+      const slots = doneArgVars.get(leaf.parent.canonicalName);
       for (const h of leaf.parent.decl.onHandlers) {
         if (h.event === "done" && h.target) {
-          items.push({ owner: leaf.parent, guard: h.guard, action: h.action, target: h.target, span: h.span });
+          let doneParamRenames: Map<string, string> | undefined;
+          if (slots && h.params.length > 0) {
+            doneParamRenames = new Map<string, string>();
+            h.params.forEach((p, idx) => {
+              if (slots[idx]) doneParamRenames!.set(p, slots[idx]!);
+            });
+          }
+          items.push({ owner: leaf.parent, guard: h.guard, action: h.action, target: h.target, doneParamRenames, span: h.span });
         }
       }
     }
@@ -2729,7 +2872,10 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
     let acc: Stmt[] = [];
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i]!;
-      const lowered = lowerSingleTransition(leaf, it.owner, it.action, it.target, new Set());
+      const effOwner = it.doneParamRenames
+        ? { ...it.owner, varRenames: new Map([...it.owner.varRenames, ...it.doneParamRenames]) }
+        : it.owner;
+      const lowered = lowerSingleTransition(leaf, effOwner, it.action, it.target, new Set());
       const body: Stmt[] = [
         ...lowered.stmts,
         ...(lowered.target ? [{ kind: "transition" as const, target: lowered.target, span: it.span }] : []),
@@ -2740,7 +2886,7 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
         acc = [
           {
             kind: "if",
-            cond: rewriteExpr(it.guard, it.owner, it.owner.varRenames, new Set()),
+            cond: rewriteExpr(it.guard, effOwner, effOwner.varRenames, new Set()),
             thenBranch: body,
             elseBranch: acc,
             span: it.span,
@@ -2805,44 +2951,111 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
     return out;
   };
 
+  const eventMatchesPattern = (concrete: string, pattern: string): boolean => {
+    if (pattern === "*") return true;
+    if (pattern.endsWith(".*")) return concrete.startsWith(pattern.slice(0, -1));
+    return concrete === pattern;
+  };
+
+  // Collect all concrete event names in the machine so prefix wildcards (`on err.*`) also match known concrete dotted events
+  const allConcreteEvents = new Set<string>([...raisedEventIds.keys(), ...prog.accepts.map((a) => a.name)]);
+  for (const n of allNodes) {
+    for (const h of n.decl.onHandlers) {
+      if (h.event !== "*" && !h.event.endsWith(".*") && !(n.isCompound && h.event === "done")) {
+        allConcreteEvents.add(h.event);
+      }
+    }
+  }
+
   const buildRaiseDrainStmts = (
     leaf: CompoundStateNode,
     rawHandlers: OnHandler[],
     alwaysStmts: Stmt[],
   ): Stmt[] => {
     if (!hasRaiseQueue || leaf.isRootFinal) return [];
-    const eligible = rawHandlers.filter((h) => h.event === "*" || raisedEventIds.has(h.event));
     const sp = leaf.decl.span;
+    const matchingIdsFor = (pattern: string): number[] => {
+      if (pattern === "*") return [];
+      const ids: number[] = [];
+      for (const [evName, evId] of raisedEventIds) {
+        if (eventMatchesPattern(evName, pattern)) ids.push(evId);
+      }
+      return ids;
+    };
+    const eligible = rawHandlers.filter((h) => h.event === "*" || matchingIdsFor(h.event).length > 0);
     let dispatch: Stmt[] = [];
     for (let i = eligible.length - 1; i >= 0; i--) {
       const h = eligible[i]!;
-      const evCond: Expr | undefined =
-        h.event === "*"
-          ? undefined
-          : {
-              kind: "binary",
-              op: "==",
-              left: { kind: "ident", name: "__qev", span: sp },
-              right: { kind: "int", value: raisedEventIds.get(h.event)!, span: sp },
-              span: sp,
-            };
+      let evCond: Expr | undefined;
+      if (h.event !== "*") {
+        const ids = matchingIdsFor(h.event);
+        for (const id of ids) {
+          const eq: Expr = {
+            kind: "binary",
+            op: "==",
+            left: { kind: "ident", name: "__qev", span: sp },
+            right: { kind: "int", value: id, span: sp },
+            span: sp,
+          };
+          evCond = evCond ? { kind: "binary", op: "||", left: evCond, right: eq, span: sp } : eq;
+        }
+      }
+      // Bind handler params `on step(n)` to popped raise payload locals `__qa0, __qa1, ...`!
+      const paramRenames = new Map<string, string>();
+      h.params.forEach((p, idx) => {
+        if (idx < maxRaiseArgs) paramRenames.set(p, `__qa${idx}`);
+      });
+      const substGuard = h.guard && paramRenames.size > 0
+        ? rewriteExpr(h.guard, undefined, paramRenames, new Set())
+        : h.guard;
+      const substAction = paramRenames.size > 0
+        ? rewritePlainStmts(h.action, undefined, paramRenames, new Set())
+        : h.action;
+      const substTarget = h.target && paramRenames.size > 0
+        ? { ...h.target, args: h.target.args.map((a) => rewriteExpr(a, undefined, paramRenames, new Set())) }
+        : h.target;
+
       const cond: Expr | undefined =
-        evCond && h.guard
-          ? { kind: "binary", op: "&&", left: evCond, right: h.guard, span: sp }
-          : evCond ?? h.guard;
-      const body: Stmt[] = h.target
+        evCond && substGuard
+          ? { kind: "binary", op: "&&", left: evCond, right: substGuard, span: sp }
+          : evCond ?? substGuard;
+      const body: Stmt[] = substTarget
         ? [
-            ...h.action,
-            { kind: "transition", target: h.target, span: h.span },
+            ...substAction,
+            { kind: "transition", target: substTarget, span: h.span },
             { kind: "break", span: h.span },
           ]
         : [
-            ...markTransitions(h.action, undefined, true),
+            ...markTransitions(substAction, undefined, true),
             ...markTransitions(alwaysStmts, undefined, true),
           ];
       dispatch = cond
         ? [{ kind: "if", cond, thenBranch: body, elseBranch: dispatch, span: h.span }]
         : body;
+    }
+
+    const argPopStmts: Stmt[] = [];
+    const argResetStmts: Stmt[] = [];
+    for (let ai = 0; ai < maxRaiseArgs; ai++) {
+      argPopStmts.push({
+        kind: "assign",
+        name: `__qa${ai}`,
+        op: "=",
+        value: {
+          kind: "index",
+          object: { kind: "ident", name: `__scxml_iq_a${ai}`, span: sp },
+          index: { kind: "ident", name: "__scxml_iq_head", span: sp },
+          span: sp,
+        },
+        span: sp,
+      });
+      argResetStmts.push({
+        kind: "assign",
+        name: `__scxml_iq_a${ai}`,
+        op: "=",
+        value: { kind: "list", items: [], span: sp },
+        span: sp,
+      });
     }
 
     return [
@@ -2882,6 +3095,7 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
             },
             span: sp,
           },
+          ...argPopStmts,
           {
             kind: "assign",
             name: "__scxml_iq_head",
@@ -2901,6 +3115,7 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
             thenBranch: [
               { kind: "assign", name: "__scxml_iq_head", op: "=", value: { kind: "int", value: 0, span: sp }, span: sp },
               { kind: "assign", name: "__scxml_iq_tail", op: "=", value: { kind: "int", value: 0, span: sp }, span: sp },
+              ...argResetStmts,
             ],
             elseBranch: [],
             span: sp,
@@ -3012,7 +3227,25 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
     const postInternal = combineAlwaysAndRaise(alwaysStmts, raiseDrainStmts, leaf.decl.span);
 
     // Append post-internal (`always` then `raise` drain) to every targetless handler/timer!
-    const outHandlers: OnHandler[] = rawHandlers.map((h) => {
+    // Also expand prefix wildcard handlers (`on err.*`) to match any known concrete dotted events (`err.io`, etc.)!
+    const expandedHandlers: OnHandler[] = [];
+    const seenConcreteForLeaf = new Set<string>();
+    for (const h of rawHandlers) {
+      if (h.event.endsWith(".*")) {
+        expandedHandlers.push(h);
+        for (const concrete of allConcreteEvents) {
+          if (eventMatchesPattern(concrete, h.event) && !seenConcreteForLeaf.has(concrete)) {
+            expandedHandlers.push({ ...h, event: concrete });
+            if (!h.guard) seenConcreteForLeaf.add(concrete);
+          }
+        }
+      } else {
+        expandedHandlers.push(h);
+        if (!h.guard && h.event !== "*") seenConcreteForLeaf.add(h.event);
+      }
+    }
+
+    const outHandlers: OnHandler[] = expandedHandlers.map((h) => {
       if (h.target || postInternal.length === 0) return h;
       const actHasTrans = h.action.some((s) => s.kind === "transition" || s.kind === "if");
       if (!actHasTrans) return { ...h, action: [...h.action, ...postInternal] };
@@ -3057,6 +3290,7 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
       ...leaf.decl,
       name: leaf.canonicalName,
       isFinal: leaf.isRootFinal,
+      params: leaf.isCompoundFinal && doneArgVars.has(leaf.parent?.canonicalName ?? "") ? [] : leaf.decl.params,
       children: undefined,
       invariants: undefined,
       alwaysHandlers: undefined,
