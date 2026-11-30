@@ -163,6 +163,7 @@ class AutoStructPool {
   private byShape = new Map<string, { sym: string; fields: string[] }>();
   private list: Array<{ sym: string; fields: string[] }> = [];
   readonly monoPropMap = new Map<string, { descSym: string; slotIdx: number }>();
+  readonly polyPropMap = new Map<string, Array<{ descSym: string; slotIdx: number }>>();
 
   intern(fields: string[]): string {
     const key = fields.join("\0");
@@ -235,6 +236,8 @@ class AutoStructPool {
         else if (s.kind === "return") scanExpr(s.value);
         else if (s.kind === "expr") scanExpr(s.expr);
         else if (s.kind === "defer") scanStmts(s.body);
+        else if (s.kind === "match_stmt") { scanExpr(s.subject); for (const arm of s.arms) { scanExpr(arm.guard); scanStmts(arm.body); } }
+        else if (s.kind === "var") scanExpr(s.decl.init);
         else if (s.kind === "emit") for (const a of s.args ?? []) scanExpr(a);
         else if (s.kind === "transition") for (const a of s.target?.args ?? []) scanExpr(a);
       }
@@ -250,18 +253,20 @@ class AutoStructPool {
       for (const tm of st.timers) scanStmts(tm.action);
     }
 
-    // Build monomorphic property map across all declared structs + auto-record shapes.
+    // Build monomorphic & polymorphic (<= 4 shapes) property maps across all declared structs + auto-record shapes.
     const RESERVED_PROPS = new Set(["len", "length", "byteLen", "pos"]);
-    const candidates = new Map<string, { descSym: string; slotIdx: number } | null>();
+    const candidates = new Map<string, Array<{ descSym: string; slotIdx: number }>>();
     const recordShape = (descSym: string, fields: string[]) => {
       for (let idx = 0; idx < fields.length; idx++) {
         const f = fields[idx];
         if (RESERVED_PROPS.has(f)) continue;
-        const prev = candidates.get(f);
-        if (prev === undefined) {
-          candidates.set(f, { descSym, slotIdx: idx });
-        } else if (prev !== null && (prev.descSym !== descSym || prev.slotIdx !== idx)) {
-          candidates.set(f, null);
+        let arr = candidates.get(f);
+        if (!arr) {
+          arr = [];
+          candidates.set(f, arr);
+        }
+        if (!arr.some((e) => e.descSym === descSym)) {
+          arr.push({ descSym, slotIdx: idx });
         }
       }
     };
@@ -271,8 +276,14 @@ class AutoStructPool {
     for (const e of this.list) {
       recordShape(e.sym, e.fields);
     }
-    for (const [prop, info] of candidates) {
-      if (info !== null) this.monoPropMap.set(prop, info);
+    for (const [prop, arr] of candidates) {
+      if (arr.length === 1) {
+        this.monoPropMap.set(prop, arr[0]);
+      }
+      const sameSlot = arr.length > 0 && arr.every((e) => e.slotIdx === arr[0].slotIdx);
+      if (arr.length >= 1 && (arr.length <= 4 || (sameSlot && arr.length <= 8))) {
+        this.polyPropMap.set(prop, arr);
+      }
     }
   }
 
@@ -5495,47 +5506,89 @@ class LlvmFnBuilder {
           return b;
         }
         const obj = this.emitExpr(expr.object);
-        const mono = isOptBetEnabled("mono_struct_prop_ic", true)
-          ? this.autoStructs.monoPropMap.get(expr.prop)
-          : undefined;
-        if (mono) {
-          // Guarded monomorphic inline struct/auto-record field cache:
-          // checks (tag == VERIN_TAG_STRUCT && st->desc == mono.descSym) -> direct 1-cycle load!
+        const polyShapes = isOptBetEnabled("poly_struct_prop_ic", true)
+          ? this.autoStructs.polyPropMap.get(expr.prop)
+          : isOptBetEnabled("mono_struct_prop_ic", true) && this.autoStructs.monoPropMap.has(expr.prop)
+            ? [this.autoStructs.monoPropMap.get(expr.prop)!]
+            : undefined;
+        if (polyShapes && polyShapes.length > 0) {
+          // Guarded monomorphic/polymorphic (<=4 shapes) inline struct/auto-record field cache:
+          // checks (tag == VERIN_TAG_STRUCT && st->desc == desc_i) -> direct 1-cycle load!
           const tag = this.fresh("ic_tag");
           const isSt = this.fresh("ic_is");
+          const expSt = this.fresh("ic_es");
           const chkLbl = this.freshLabel("ic_chk");
-          const fastLbl = this.freshLabel("ic_fast");
           const slowLbl = this.freshLabel("ic_slow");
           const joinLbl = this.freshLabel("ic_join");
           const resSlot = this.allocaSlot("i64", "ic_r_");
           this.emit(`${tag} = and i64 ${obj}, -281474976710656`);
           this.emit(`${isSt} = icmp eq i64 ${tag}, -844424930131968`);
-          this.emitTerm(`br i1 ${isSt}, label %${chkLbl}, label %${slowLbl}`);
+          this.emit(`${expSt} = call i1 @llvm.expect.i1(i1 ${isSt}, i1 true)`);
+          this.emitTerm(`br i1 ${expSt}, label %${chkLbl}, label %${slowLbl}`);
           this.label(chkLbl);
           const raw = this.fresh("ic_raw");
           const sp = this.fresh("ic_p");
           const dp = this.fresh("ic_dp");
           const dv = this.fresh("ic_dv");
-          const ok = this.fresh("ic_ok");
           this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
           this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
           this.emit(`${dp} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 0, i32 2`);
           this.emit(`${dv} = load ptr, ptr ${dp}, align 8`);
-          this.emit(`${ok} = icmp eq ptr ${dv}, ${mono.descSym}`);
-          this.emitTerm(`br i1 ${ok}, label %${fastLbl}, label %${slowLbl}`);
-          this.label(fastLbl);
-          const fp0 = this.fresh("ic_f0");
-          const fp = this.fresh("ic_fp");
-          const fv = this.fresh("ic_fv");
-          this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
-          this.emit(`${fp} = getelementptr inbounds i64, ptr ${fp0}, i32 ${mono.slotIdx}`);
-          this.emit(`${fv} = load i64, ptr ${fp}, align 8`);
-          this.emit(`store i64 ${fv}, ptr ${resSlot}, align 8`);
-          this.emitTerm(`br label %${joinLbl}`);
+          const sameSlot = polyShapes.every((s) => s.slotIdx === polyShapes[0].slotIdx);
+          if (sameSlot) {
+            // Fast path: all shapes store this property at the exact same slot offset!
+            let hitReg = this.fresh("ic_ok0");
+            this.emit(`${hitReg} = icmp eq ptr ${dv}, ${polyShapes[0].descSym}`);
+            for (let i = 1; i < polyShapes.length; i++) {
+              const cmpI = this.fresh(`ic_ok${i}`);
+              const orI = this.fresh(`ic_or${i}`);
+              this.emit(`${cmpI} = icmp eq ptr ${dv}, ${polyShapes[i].descSym}`);
+              this.emit(`${orI} = or i1 ${hitReg}, ${cmpI}`);
+              hitReg = orI;
+            }
+            const expHit = this.fresh("ic_eh");
+            const fastLbl = this.freshLabel("ic_fast");
+            this.emit(`${expHit} = call i1 @llvm.expect.i1(i1 ${hitReg}, i1 true)`);
+            this.emitTerm(`br i1 ${expHit}, label %${fastLbl}, label %${slowLbl}`);
+            this.label(fastLbl);
+            const fp0 = this.fresh("ic_f0");
+            const fp = this.fresh("ic_fp");
+            const fv = this.fresh("ic_fv");
+            this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
+            this.emit(`${fp} = getelementptr inbounds i64, ptr ${fp0}, i32 ${polyShapes[0].slotIdx}`);
+            this.emit(`${fv} = load i64, ptr ${fp}, align 8`);
+            this.emit(`store i64 ${fv}, ptr ${resSlot}, align 8`);
+            this.emitTerm(`br label %${joinLbl}`);
+          } else {
+            // Polymorphic distinct slot offsets: compute slot index branchlessly via `select` -> 1 single load!
+            let slotReg = "-1";
+            for (let i = 0; i < polyShapes.length; i++) {
+              const cmpI = this.fresh(`ic_m${i}`);
+              const selI = this.fresh(`ic_s${i}`);
+              this.emit(`${cmpI} = icmp eq ptr ${dv}, ${polyShapes[i].descSym}`);
+              this.emit(`${selI} = select i1 ${cmpI}, i32 ${polyShapes[i].slotIdx}, i32 ${slotReg}`);
+              slotReg = selI;
+            }
+            const hit = this.fresh("ic_hit");
+            const expHit = this.fresh("ic_eh");
+            const fastLbl = this.freshLabel("ic_fast");
+            this.emit(`${hit} = icmp sge i32 ${slotReg}, 0`);
+            this.emit(`${expHit} = call i1 @llvm.expect.i1(i1 ${hit}, i1 true)`);
+            this.emitTerm(`br i1 ${expHit}, label %${fastLbl}, label %${slowLbl}`);
+            this.label(fastLbl);
+            const fp0 = this.fresh("ic_f0");
+            const fp = this.fresh("ic_fp");
+            const fv = this.fresh("ic_fv");
+            this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
+            this.emit(`${fp} = getelementptr inbounds i64, ptr ${fp0}, i32 ${slotReg}`);
+            this.emit(`${fv} = load i64, ptr ${fp}, align 8`);
+            this.emit(`store i64 ${fv}, ptr ${resSlot}, align 8`);
+            this.emitTerm(`br label %${joinLbl}`);
+          }
           this.label(slowLbl);
           const { sstrSym } = this.strings.intern(expr.prop);
           const sv = this.fresh("pr");
-          this.emit(`${sv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
+          this.emit(`${sv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym}) cold`);
           this.emit(`store i64 ${sv}, ptr ${resSlot}, align 8`);
           this.emitTerm(`br label %${joinLbl}`);
           this.label(joinLbl);

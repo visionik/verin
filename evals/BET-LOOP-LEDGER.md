@@ -1037,3 +1037,19 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `verin fmt` corpus stress check: **218 / 218 ports** 100% idempotent & error-free; `verin bench corpus/ports/tcp-flags-bitset.verin`: **6.8ns (146.2M/s, 237.9x vs Safe, Parity OK)**.
   - `test/lsp-quickfix-verify.test.ts`, `test/playground.test.ts`, `test/named-bitset.test.ts`, `test/protocols-flow-lsp.test.ts`, `test/bindgen.test.ts`, `test/formal-provers.test.ts`: **22 / 22 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 61 - Polymorphic (`<=4` Distinct / `<=8` Same-Slot) Branchless Struct/Auto-Record Field Inline Cache (`poly_struct_prop_ic`) -> `semver-range` -18.4% (`1.22x` vs V8) & Median `2.50x` Faster Than V8!
+- **Category:** Faster (LLVM Native Polymorphic Inline Field Cache)
+- **Hypothesis:** Profiling `semver-range.verin` (73 `@verin_get_prop_sstr` calls!) revealed why Cycle 54's monomorphic IC (`mono_struct_prop_ic`) missed protocol/parser records: functions routinely return 2-4 record shapes sharing field names (e.g. `{ ok: true, maj, min, pat, pre }` vs `{ maj, min, pat, pre }`, or `{ ok: true, ... }` vs `{ ok: false, error: ... }`). Extending `AutoStructPool` to track `polyPropMap` (`<= 4` distinct-slot shapes, or `<= 8` same-slot shapes), emitting an `or`-chained 1-load fast path when all shapes share the same slot offset, a branchless `select`-based slot computation when shapes differ, `@llvm.expect.i1(..., true)`, and `cold` on the fallback `@verin_get_prop_sstr` lets Full-LTO eliminate C runtime property lookups across 27+ corpus parsers (and constant-fold the entire IC away when descriptor pointers are known after inlining!).
+- **Changes:**
+  - `src/llvm-emit.ts`: added `AutoStructPool.polyPropMap` (plus `match_stmt` & `var` scanning in `preScanProgram`) and branchless polymorphic inline cache emission (`poly_struct_prop_ic`, promoted default ON) with `@llvm.expect.i1` and `cold` slow path.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed all 12 affected corpus batches (Batches 3, 5, 6, 7, 12, 16, 19, 21, 22, 23, 28, 39 — 60 libraries, 100% parity) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Corpus-wide scan: **27 / 218 ports** gained polymorphic ICs (`semver-range` `10 -> 146 (+136)`, `accepts-negotiate` `10 -> 50`, `negotiate-encoding` `12 -> 48`, `negotiate-lang` `32 -> 62`, `lww-crdt` `18 -> 46`, `expr-eval` `54 -> 72`, `bencode-codec` `6 -> 22`, `cidr-merge` `2 -> 18`, `json-patch` `16 -> 32`).
+  - Direct A/B (`-poly_struct_prop_ic` vs `+poly_struct_prop_ic`):
+    - `semver-range`: **`12.149us (0.96x) -> 9.913us (1.22x vs V8)`** (**`-18.4%`, `1.23x` faster**, flipped from loss to win!).
+    - `expr-eval`: **`2.239us -> 1.887us (-15.7%, 4.47x vs V8)`**; `mqtt-packet`: **`0.557us -> 0.500us (-10.2%)`**; `bencode-codec`: **`1.825us -> 1.670us (-8.5%, 1.36x vs V8)`**; `lww-crdt`: **`0.412us -> 0.393us (-4.6%, 1.79x vs V8)`**; `sql-where`: **`1.870us -> 1.790us (-4.3%, 2.80x vs V8)`**; `json-patch`: **`2.552us -> 2.446us (-4.2%, 1.33x vs V8)`**; `dns-wire`: **`0.540us -> 0.518us (-4.1%)`**.
+  - **226-Library Corpus Scoreboard:** **`196 / 226 (86.7%)` outright wins**, median **`2.50x` faster than V8**, median **`13.1x` faster than WASM Fast**!
+  - Guardrails: 60/60 corpus libraries 100% differential parity; `test/corpus.test.ts` + `test/llvm-parity.test.ts`: **6 / 6 PASS**.
+- **Verdict:** **PROMOTED.**
