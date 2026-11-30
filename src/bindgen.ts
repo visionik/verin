@@ -27,24 +27,67 @@ export interface NativeBindgenOptions {
 }
 
 function pascalCase(raw: string): string {
-  const parts = raw.replace(/\.[^.]+$/, "").split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const parts = raw.replace(/\.(verin|st|wasm|so|dylib|dll|ts|js|py|go|rs|c|h)$/i, "").split(/[^A-Za-z0-9]+/).filter(Boolean);
   if (parts.length === 0) return "Machine";
   return parts.map((p) => p[0].toUpperCase() + p.slice(1)).join("");
 }
 
+function pascalCaseIdent(raw: string): string {
+  const parts = raw.replace(/\*/g, "Wildcard").split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (parts.length === 0) return "Unnamed";
+  return parts.map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+}
+
+function snakeCaseIdent(raw: string): string {
+  const s = raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/\*/g, "wildcard")
+    .replace(/[^a-zA-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+  return s || "unnamed";
+}
+
+function uniqueConst(seen: Set<string>, base: string): string {
+  let sym = base;
+  let n = 2;
+  while (seen.has(sym)) sym = `${base}_${n++}`;
+  seen.add(sym);
+  return sym;
+}
+
 /**
  * Generates a strongly typed, Node 22 native TypeScript (`erasableSyntaxOnly`) wrapper
- * from a compiled StateScript `.wasm` binary's embedded capability manifest.
+ * from a compiled Verin `.wasm` binary's embedded capability manifest.
  */
-function tsType(stType?: string): string {
-  switch (stType) {
+function tsType(stType?: string, bitsetNames?: Set<string>): string {
+  if (!stType) return "unknown";
+  const raw = stType.trim();
+  if (raw.endsWith("?")) return `${tsType(raw.slice(0, -1), bitsetNames)} | null`;
+  if (raw.endsWith("[]")) return `Array<${tsType(raw.slice(0, -2), bitsetNames)}>`;
+  if (bitsetNames?.has(raw)) return "number";
+  switch (raw) {
     case "int":
     case "float":
+    case "u8":
+    case "i8":
+    case "u16":
+    case "i16":
+    case "u32":
+    case "i32":
+    case "u64":
+    case "i64":
+    case "f32":
+    case "f64":
       return "number";
     case "bool":
+    case "boolean":
       return "boolean";
     case "str":
+    case "string":
       return "string";
+    case "bytes":
+      return "Uint8Array";
     default:
       return "unknown";
   }
@@ -82,10 +125,23 @@ export function generateTypeScriptBindings(
       ? manifest.emits.map((e) => JSON.stringify(e)).join(" | ")
       : "string";
 
+  const bitsetList = manifest.bitsets ?? [];
+  const bitsetNames = new Set(bitsetList.map((b) => b.name));
+  const bitsetDecls: string[] = [];
+  for (const bs of bitsetList) {
+    bitsetDecls.push(`export const ${bs.name} = {`);
+    bitsetDecls.push(`  NONE: 0,`);
+    for (const f of bs.flags) {
+      bitsetDecls.push(`  ${f.name}: ${f.mask >>> 0},`);
+    }
+    bitsetDecls.push(`  ALL: ${bs.allMask >>> 0},`);
+    bitsetDecls.push(`} as const;`, "");
+  }
+
   const inputsFields =
     manifest.inputs.length > 0
       ? manifest.inputs
-          .map((inp) => `  ${inp.name}${inp.hasDefault ? "?" : ""}: unknown;`)
+          .map((inp) => `  ${inp.name}${inp.hasDefault ? "?" : ""}: ${tsType(inp.typeName, bitsetNames)};`)
           .join("\n")
       : "  [key: string]: unknown;";
 
@@ -93,7 +149,7 @@ export function generateTypeScriptBindings(
     manifest.vars.length > 0
       ? manifest.vars
           .filter((v) => !v.name.startsWith("__"))
-          .map((v) => `  ${v.name}: unknown;`)
+          .map((v) => `  ${v.name}: ${tsType(v.typeName, bitsetNames)};`)
           .join("\n")
       : "  [key: string]: unknown;";
 
@@ -101,17 +157,17 @@ export function generateTypeScriptBindings(
   const paramViews = (manifest.views ?? []).filter((v) => v.params.length > 0);
   const viewsFields =
     zeroArgViews.length > 0
-      ? zeroArgViews.map((v) => `  readonly ${v.name}: ${tsType(v.typeName)};`).join("\n")
+      ? zeroArgViews.map((v) => `  readonly ${v.name}: ${tsType(v.typeName, bitsetNames)};`).join("\n")
       : "";
 
   const paramViewFns = paramViews.map((v) => {
-    const fnName = `view${pascalCase(v.name)}`;
+    const fnName = `view${pascalCaseIdent(v.name)}`;
     const specs = v.paramTypes ?? v.params.map((p) => ({ name: p, typeName: undefined, hasDefault: false }));
     const tsParams = specs
-      .map((p) => `${p.name}${p.hasDefault ? "?" : ""}: ${tsType(p.typeName)}`)
+      .map((p) => `${p.name}${p.hasDefault ? "?" : ""}: ${tsType(p.typeName, bitsetNames)}`)
       .join(", ");
     const argPass = specs.map((p) => p.name).join(", ");
-    const ret = tsType(v.typeName);
+    const ret = tsType(v.typeName, bitsetNames);
     return [
       "",
       `export function ${fnName}(snapshot: Snapshot, ${tsParams}, options?: HostOptions): ${ret} {`,
@@ -155,6 +211,7 @@ export function generateTypeScriptBindings(
     `}`,
     ...(viewsFields ? ["", `export interface ${name}Views {`, viewsFields, `}`] : []),
     "",
+    ...bitsetDecls,
     `export const ${name}Capabilities = [${capList}] as const;`,
     "",
   ];
@@ -201,12 +258,12 @@ export function generateTypeScriptBindings(
 }
 
 function sanitizeCIdent(s: string): string {
-  return s.replace(/[^a-zA-Z0-9_]/g, "_");
+  return s.replace(/\*/g, "wildcard").replace(/[^a-zA-Z0-9_]/g, "_");
 }
 
 /**
  * Generates native FFI bindings (Python ctypes, Go cgo, Rust FFI, or Node N-API C addon)
- * wrapping a StateScript LLVM-compiled shared library (`--target native`).
+ * wrapping a Verin LLVM-compiled shared library (`--target native`).
  */
 export function generateNativeBindings(
   checked: CheckedProgram,
@@ -217,16 +274,29 @@ export function generateNativeBindings(
   const libPath = options.libPath ?? `./lib${sanitizeCIdent(options.name ?? "machine").toLowerCase()}.so`;
   const headerFile = options.headerFile ?? "machine.h";
   const inputs = ir.fields.filter((f) => f.scope === "input");
+  const bitsets = checked.program.bitsets ?? [];
 
   if (options.lang === "python") {
+    const seenPy = new Set<string>();
     const stateMap = ir.states.map((s) => `    ${s.id}: ${JSON.stringify(s.name)},`).join("\n");
     const eventConsts = ir.events
       .filter((e) => e.name !== "*" && !e.name.startsWith("__timer_"))
-      .map((e) => `    EVENT_${sanitizeCIdent(e.name).toUpperCase()} = ${e.id}`)
+      .map((e) => `    ${uniqueConst(seenPy, `EVENT_${sanitizeCIdent(e.name).toUpperCase()}`)} = ${e.id}`)
       .join("\n");
     const viewConsts = ir.views
-      .map((v) => `    VIEW_${sanitizeCIdent(v.name).toUpperCase()} = ${v.id}`)
+      .map((v) => `    ${uniqueConst(seenPy, `VIEW_${sanitizeCIdent(v.name).toUpperCase()}`)} = ${v.id}`)
       .join("\n");
+    const pyBitsets = bitsets
+      .map((bs) => {
+        const rows = [
+          `class ${bs.name}:`,
+          `    NONE = 0`,
+          ...bs.flags.map((f) => `    ${sanitizeCIdent(f.name).toUpperCase()} = ${f.mask >>> 0}`),
+          `    ALL = ${bs.allMask >>> 0}`,
+        ];
+        return rows.join("\n");
+      })
+      .join("\n\n");
     const inputSetters = inputs
       .map(
         (inp) =>
@@ -249,6 +319,7 @@ from pathlib import Path
 VERIN_NULL = 0xFFF8000000000000
 VERIN_FALSE = 0xFFF9000000000000
 VERIN_TRUE = 0xFFF9000000000001
+${pyBitsets ? "\n\n" + pyBitsets : ""}
 
 
 class ${name}Machine:
@@ -352,11 +423,28 @@ ${inputSetters || "            pass"}
 
   if (options.lang === "go") {
     const pkg = sanitizeCIdent(options.name ?? "machine").toLowerCase();
+    const seenGo = new Set<string>();
+    const stConsts = ir.states
+      .map((s) => `\t${uniqueConst(seenGo, `State${pascalCaseIdent(s.name)}`)} int32 = ${s.id}`)
+      .join("\n");
     const evConsts = ir.events
       .filter((e) => e.name !== "*" && !e.name.startsWith("__timer_"))
-      .map((e) => `\tEvent${pascalCase(e.name)} int32 = ${e.id}`)
+      .map((e) => `\t${uniqueConst(seenGo, `Event${pascalCaseIdent(e.name)}`)} int32 = ${e.id}`)
       .join("\n");
-    const vwConsts = ir.views.map((v) => `\tView${pascalCase(v.name)} int32 = ${v.id}`).join("\n");
+    const vwConsts = ir.views
+      .map((v) => `\t${uniqueConst(seenGo, `View${pascalCaseIdent(v.name)}`)} int32 = ${v.id}`)
+      .join("\n");
+    const bsConsts = bitsets
+      .flatMap((bs) => {
+        const prefix = `Bitset${pascalCaseIdent(bs.name)}`;
+        return [
+          `\t${uniqueConst(seenGo, `${prefix}None`)} uint32 = 0`,
+          ...bs.flags.map((f) => `\t${uniqueConst(seenGo, `${prefix}${pascalCaseIdent(f.name)}`)} uint32 = ${f.mask >>> 0}`),
+          `\t${uniqueConst(seenGo, `${prefix}All`)} uint32 = ${bs.allMask >>> 0}`,
+        ];
+      })
+      .join("\n");
+    const constGroups = [stConsts, evConsts, vwConsts, bsConsts].filter(Boolean).join("\n");
     return `// Auto-generated by \`verin bindgen --target native --lang go\`
 package ${pkg}
 
@@ -368,8 +456,7 @@ import "C"
 import "unsafe"
 
 const (
-${evConsts}
-${vwConsts}
+${constGroups}
 )
 
 type ${name} struct {
@@ -384,6 +471,10 @@ func New(fuelLimit int32, fastMode bool) *${name} {
 	m := C.verin_machine_new(C.int32_t(fuelLimit), fm)
 	C.verin_machine_start(m)
 	return &${name}{m: m}
+}
+
+func (x *${name}) StateID() int32 {
+	return int32((*C.VerinRtHeader)(unsafe.Pointer(x.m)).state_id)
 }
 
 func (x *${name}) StepFast(eventID int32, args ...C.VerinVal) bool {
@@ -411,13 +502,30 @@ func (x *${name}) Close() {
   }
 
   if (options.lang === "rust") {
+    const seenRs = new Set<string>();
+    const stConsts = ir.states
+      .map((s) => `pub const ${uniqueConst(seenRs, `STATE_${sanitizeCIdent(s.name).toUpperCase()}`)}: i32 = ${s.id};`)
+      .join("\n");
     const evConsts = ir.events
       .filter((e) => e.name !== "*" && !e.name.startsWith("__timer_"))
-      .map((e) => `pub const EVENT_${sanitizeCIdent(e.name).toUpperCase()}: i32 = ${e.id};`)
+      .map((e) => `pub const ${uniqueConst(seenRs, `EVENT_${sanitizeCIdent(e.name).toUpperCase()}`)}: i32 = ${e.id};`)
       .join("\n");
     const vwConsts = ir.views
-      .map((v) => `pub const VIEW_${sanitizeCIdent(v.name).toUpperCase()}: i32 = ${v.id};`)
+      .map((v) => `pub const ${uniqueConst(seenRs, `VIEW_${sanitizeCIdent(v.name).toUpperCase()}`)}: i32 = ${v.id};`)
       .join("\n");
+    const rsBitsets = bitsets
+      .map((bs) => {
+        const modName = snakeCaseIdent(bs.name);
+        const rows = [
+          `pub mod ${modName} {`,
+          `    pub const NONE: u32 = 0;`,
+          ...bs.flags.map((f) => `    pub const ${sanitizeCIdent(f.name).toUpperCase()}: u32 = ${f.mask >>> 0};`),
+          `    pub const ALL: u32 = ${bs.allMask >>> 0};`,
+          `}`,
+        ];
+        return rows.join("\n");
+      })
+      .join("\n\n");
     return `// Auto-generated by \`verin bindgen --target native --lang rust\`
 use core::ffi::c_void;
 
@@ -426,8 +534,9 @@ pub const VERIN_NULL: VerinVal = 0xFFF8_0000_0000_0000;
 pub const VERIN_FALSE: VerinVal = 0xFFF9_0000_0000_0000;
 pub const VERIN_TRUE: VerinVal = 0xFFF9_0000_0000_0001;
 
+${stConsts}
 ${evConsts}
-${vwConsts}
+${vwConsts}${rsBitsets ? "\n\n" + rsBitsets : ""}
 
 extern "C" {
     fn verin_machine_new(fuel_limit: i32, fast_mode: u8) -> *mut c_void;

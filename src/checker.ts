@@ -64,8 +64,14 @@ export interface CapabilityManifest {
   version: string;
   capabilities: string[];
   writes: boolean;
-  inputs: Array<{ name: string; hasDefault: boolean }>;
-  vars: Array<{ name: string; sealed: boolean }>;
+  inputs: Array<{ name: string; hasDefault: boolean; typeName?: string }>;
+  vars: Array<{ name: string; sealed: boolean; typeName?: string }>;
+  bitsets?: Array<{
+    name: string;
+    backingType?: string;
+    allMask: number;
+    flags: Array<{ name: string; bit: number; mask: number }>;
+  }>;
   views: Array<{
     name: string;
     typeName?: string;
@@ -1173,8 +1179,36 @@ export function check(rawProgram: Program): CheckedProgram {
     version: effectiveProgram.version ?? "0.1.0",
     capabilities: Array.from(new Set([...declaredCaps, ...usedCaps])).sort(),
     writes: hasWrites,
-    inputs: effectiveProgram.inputs.map((i) => ({ name: i.name, hasDefault: i.defaultExpr !== undefined })),
-    vars: effectiveProgram.vars.map((v) => ({ name: v.name, sealed: v.sealed })),
+    inputs: effectiveProgram.inputs.map((i) => ({
+      name: i.name,
+      hasDefault: i.defaultExpr !== undefined,
+      ...(i.typeName ? { typeName: i.typeName } : {}),
+    })),
+    vars: effectiveProgram.vars.map((v) => {
+      let typeName = v.typeName;
+      if (!typeName) {
+        if (v.init.kind === "int") typeName = "int";
+        else if (v.init.kind === "float") typeName = "float";
+        else if (v.init.kind === "bool") typeName = "bool";
+        else if (v.init.kind === "string" || v.init.kind === "raw") typeName = "str";
+        else if (v.init.kind === "struct_lit") typeName = v.init.structName;
+      }
+      return {
+        name: v.name,
+        sealed: v.sealed,
+        ...(typeName ? { typeName } : {}),
+      };
+    }),
+    ...((effectiveProgram.bitsets?.length ?? 0) > 0
+      ? {
+          bitsets: effectiveProgram.bitsets!.map((b) => ({
+            name: b.name,
+            ...(b.backingType ? { backingType: b.backingType } : {}),
+            allMask: b.allMask,
+            flags: b.flags.map((f) => ({ name: f.name, bit: f.bit, mask: f.mask })),
+          })),
+        }
+      : {}),
     views: (effectiveProgram.views ?? []).map((v) => ({
       name: v.name,
       typeName: v.typeName,

@@ -10310,6 +10310,27 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
       `typedef struct ${sLayout.cTypeName} { ${sLayout.fields.map((f) => `${f.cTy} ${sanitizeSym(f.name)};`).join(" ")} } ${sLayout.cTypeName};`,
     );
   }
+  const makeUniqueMacro = (prefix: string, seen: Set<string>, raw: string): string => {
+    const clean = sanitizeSym(raw.replace(/\*/g, "wildcard")).toUpperCase();
+    let sym = `${prefix}${clean}`;
+    let n = 2;
+    while (seen.has(sym)) sym = `${prefix}${clean}_${n++}`;
+    seen.add(sym);
+    return sym;
+  };
+  const seenMacros = new Set<string>();
+  const stateDefs = ir.states.map((s) => `#define ${makeUniqueMacro("VERIN_STATE_", seenMacros, s.name)} ${s.id}`);
+  const eventDefs = ir.events.map((e) => `#define ${makeUniqueMacro("VERIN_EVENT_", seenMacros, e.name)} ${e.id}`);
+  const viewDefs = ir.views.map((v) => `#define ${makeUniqueMacro("VERIN_VIEW_", seenMacros, v.name)} ${v.id}`);
+  const bitsetDefs: string[] = [];
+  for (const bs of checked.program.bitsets ?? []) {
+    const bsPrefix = `VERIN_BITSET_${sanitizeSym(bs.name).toUpperCase()}_`;
+    bitsetDefs.push(`#define ${bsPrefix}NONE 0u`);
+    for (const f of bs.flags) {
+      bitsetDefs.push(`#define ${bsPrefix}${sanitizeSym(f.name).toUpperCase()} ${f.mask >>> 0}u`);
+    }
+    bitsetDefs.push(`#define ${bsPrefix}ALL ${bs.allMask >>> 0}u`);
+  }
   const lines: string[] = [
     `#ifndef ${guard}`,
     `#define ${guard}`,
@@ -10323,13 +10344,14 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     ...structTypedefsC,
     ``,
     `/* State IDs */`,
-    ...ir.states.map((s) => `#define VERIN_STATE_${sanitizeSym(s.name).toUpperCase()} ${s.id}`),
+    ...stateDefs,
     ``,
     `/* Event IDs */`,
-    ...ir.events.map((e) => `#define VERIN_EVENT_${sanitizeSym(e.name).toUpperCase()} ${e.id}`),
+    ...eventDefs,
     ``,
     `/* View IDs */`,
-    ...ir.views.map((v) => `#define VERIN_VIEW_${sanitizeSym(v.name).toUpperCase()} ${v.id}`),
+    ...viewDefs,
+    ...(bitsetDefs.length > 0 ? [``, `/* Bitset Masks */`, ...bitsetDefs] : []),
     ``,
     `VerinMachine* verin_machine_new(int32_t fuel_limit, uint8_t fast_mode);`,
     `void verin_machine_start(VerinMachine* m);`,

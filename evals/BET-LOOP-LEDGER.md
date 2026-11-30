@@ -870,3 +870,17 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Audited all 17 examples + SCXML/bitset corpus ports across Lean 4, TLA+, and SMT-LIB2: **0 internal var leaks, 0 non-scalar view sort mismatches, 100% balanced SMT-LIB2 parentheses**.
   - `test/formal-provers.test.ts`, `test/verify-formal.test.ts`, `test/verify-typed-domains.test.ts`, `test/scxml-compound.test.ts`: **15 / 15 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 50 - `verin bindgen` C/TS/Python/Go/Rust Hardening for SCXML Dotted/Wildcard Events + Packed Bitset Constants
+- **Category:** Better Reliability + Better DX (Multi-Language FFI & SDK Bindgen)
+- **Hypothesis:** Auditing `emitCHeader`, `generateTypeScriptBindings`, and `generateNativeBindings` (Python/Go/Rust) on v0.6.0's SCXML + `bitset` machines uncovered a Go compile-breaking bug (`pascalCase` stripped everything after `.` via `raw.replace(/\.[^.]+$/, "")`, colliding `err.*`, `err.build`, and `err.net` into 3 duplicate `EventErr` constants!), ugly `EVENT_ERR__` macro names, untyped `unknown` TS `Vars` fields, and zero `bitset` mask constants in any binding language. Fixing dotted/wildcard identifier sanitization + deduplication across all 5 targets, embedding optional `bitsets` + inferred `typeName` in `CapabilityManifest`, and emitting typed `bitset` flag constants across C, TypeScript, Python, Go, and Rust makes multi-language v0.6.0 embedding production-grade.
+- **Changes:**
+  - `src/checker.ts`: added optional `bitsets` metadata and optional/inferred `typeName` on `inputs` & `vars` in `CapabilityManifest`.
+  - `src/llvm-emit.ts`: updated `emitCHeader` to map `*` -> `WILDCARD` (`VERIN_EVENT_ERR_WILDCARD`), deduplicate all generated `VERIN_STATE_*`/`VERIN_EVENT_*`/`VERIN_VIEW_*` macros, and emit `/* Bitset Masks */` (`#define VERIN_BITSET_<NAME>_<FLAG> <mask>u`).
+  - `src/bindgen.ts`: split `pascalCase` (file-extension-only stripping) vs `pascalCaseIdent` (dotted SCXML + wildcard preserving), added `uniqueConst` deduplication across Python/Go/Rust, expanded `tsType` (`u8..u64`, `i8..i64`, `f32`/`f64`, `bytes`, arrays, bitsets), emitted `export const <Bitset>` in TS, `class <Bitset>:` in Python, `State*` + `Bitset*` + `StateID()` in Go, and `STATE_*` + `pub mod <snake_bitset>` in Rust.
+  - `test/bindgen.test.ts`: added test #2 verifying C header (`clang -std=c11 -Wall -Wextra -fsyntax-only`), live Node 22 TS execution with `GateFlags`, Go zero-duplicate consts, Rust `pub mod gate_flags`, and live Python 3 `ctypes` execution against a compiled LLVM `.so` of `examples/15-scxml-release-orchestrator.verin`.
+- **Measurement:**
+  - Go duplicate constants on `15-scxml-release-orchestrator.verin` & `scxml-order-machine.verin`: **`3 -> 0`** (`EventErrWildcard`, `EventErrBuild`, `EventErrNet` all distinct).
+  - `test/bindgen.test.ts`, `test/diff-and-worker-ui.test.ts`, `test/v03-features.test.ts`, `test/oop-compose.test.ts`: **15 / 15 PASS** (including live `clang` + `python3` `.so` + Node 22 TS execution).
+- **Verdict:** **PROMOTED.**
