@@ -12,71 +12,7 @@
 #include <wasm_simd128.h>
 #endif
 
-/* ===================== Inline NaN-boxing helpers ===================== */
-
-static inline bool verin_is_num(VerinVal v) {
-  return (v & VERIN_QNAN_MASK) != VERIN_QNAN_MASK;
-}
-
-static inline bool verin_is_null(VerinVal v) {
-  return v == VERIN_NULL;
-}
-
-static inline bool verin_is_bool(VerinVal v) {
-  return (v & VERIN_TAG_MASK) == VERIN_TAG_BOOL;
-}
-
-static inline bool verin_is_str(VerinVal v) {
-  return (v & VERIN_TAG_MASK) == VERIN_TAG_STR;
-}
-
-static inline bool verin_is_list_v(VerinVal v) {
-  return (v & VERIN_TAG_MASK) == VERIN_TAG_LIST;
-}
-
-static inline bool verin_is_rec_v(VerinVal v) {
-  return (v & VERIN_TAG_MASK) == VERIN_TAG_REC;
-}
-
-static inline bool verin_is_struct_v(VerinVal v) {
-  return (v & VERIN_TAG_MASK) == VERIN_TAG_STRUCT;
-}
-
-static inline bool verin_is_tbuf_v(VerinVal v) {
-  return (v & VERIN_TAG_MASK) == VERIN_TAG_TBUF;
-}
-
-static inline bool verin_is_cursor_v(VerinVal v) {
-  return (v & VERIN_TAG_MASK) == VERIN_TAG_CURSOR;
-}
-
-static inline VerinStr* verin_as_str(VerinVal v) {
-  return (VerinStr*)(uintptr_t)(v & VERIN_PTR_MASK);
-}
-
-static inline VerinList* verin_as_list(VerinVal v) {
-  return (VerinList*)(uintptr_t)(v & VERIN_PTR_MASK);
-}
-
-static inline VerinRec* verin_as_rec(VerinVal v) {
-  return (VerinRec*)(uintptr_t)(v & VERIN_PTR_MASK);
-}
-
-static inline VerinStruct* verin_as_struct(VerinVal v) {
-  return (VerinStruct*)(uintptr_t)(v & VERIN_PTR_MASK);
-}
-
-static inline VerinTypedBuf* verin_as_tbuf(VerinVal v) {
-  return (VerinTypedBuf*)(uintptr_t)(v & VERIN_PTR_MASK);
-}
-
-static inline VerinCursor* verin_as_cursor(VerinVal v) {
-  return (VerinCursor*)(uintptr_t)(v & VERIN_PTR_MASK);
-}
-
-static inline VerinVal verin_tag_ptr(uint64_t tag, const void* p) {
-  return tag | ((uint64_t)(uintptr_t)p & VERIN_PTR_MASK);
-}
+/* ===================== Inline NaN-boxing helpers (declared in verin_rt.h) ===================== */
 
 VerinVal verin_box_f64(double d) {
   uint64_t u;
@@ -4268,7 +4204,7 @@ static VerinVal jp_val(JsonParser* jp) {
     jp_ws(jp);
     if (jp->p < jp->end && *jp->p == ']') { jp->p++; return arr; }
     while (jp->p < jp->end) {
-      verin_list_push(jp->h, arr, jp_val(jp));
+      arr = verin_list_push(jp->h, arr, jp_val(jp));
       jp_ws(jp);
       if (jp->p < jp->end && *jp->p == ',') { jp->p++; continue; }
       if (jp->p < jp->end && *jp->p == ']') { jp->p++; break; }
@@ -4287,7 +4223,7 @@ static VerinVal jp_val(JsonParser* jp) {
       jp_ws(jp);
       if (jp->p < jp->end && *jp->p == ':') jp->p++;
       VerinVal v = jp_val(jp);
-      if (verin_is_str(k)) verin_rec_set_sstr(jp->h, rec, verin_as_str(k), v);
+      if (verin_is_str(k)) rec = verin_rec_set_sstr(jp->h, rec, verin_as_str(k), v);
       jp_ws(jp);
       if (jp->p < jp->end && *jp->p == ',') { jp->p++; continue; }
       if (jp->p < jp->end && *jp->p == '}') { jp->p++; break; }

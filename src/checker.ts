@@ -539,6 +539,18 @@ export function check(rawProgram: Program): CheckedProgram {
   };
 
   const declaredFnNames = new Set<string>(effectiveProgram.fns.map((f) => f.name));
+  const declaredViewNames = new Set<string>(effectiveProgram.views.map((v) => v.name));
+  const declaredTypeNames = new Set<string>([
+    ...effectiveProgram.structs.map((s) => s.name),
+    ...effectiveProgram.enums.map((e) => e.name),
+  ]);
+  const KNOWN_BARE_BUILTINS = new Set([
+    "int", "float", "num", "str", "bool", "len", "keys", "values", "entries", "type_of",
+    "in", "inState", "in_state", "bytes", "Cursor", "bitset", "map", "lru", "range",
+    "ok", "fail", "err", "min", "max", "abs", "floor", "ceil", "round", "print", "log",
+    "assert", "format", "sorted", "reversed", "sum", "any", "all", "zip", "enumerate",
+    "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
+  ]);
   const PIPE_CALLABLE_VERBS = new Set(["map", "where", "find", "count", "takeWhile", "unique", "uniq", "par"]);
   const PIPE_BUILTIN_FNS = new Set(["int", "float", "num", "str", "bool", "len", "keys", "values", "type_of"]);
   const PIPE_NS_CALLABLES = new Set([
@@ -604,6 +616,25 @@ export function check(rawProgram: Program): CheckedProgram {
         return;
       case "call": {
         // Normalize unambiguous JS/TS/Python reflex aliases so all 3 engines work identically without retry turns!
+        if (expr.callee.kind === "ident" && expr.callee.name === "type" && !activeLocals.has("type") && !declaredFnNames.has("type") && !declaredViewNames.has("type")) {
+          expr.callee.name = "type_of";
+        }
+        if (expr.callee.kind === "ident") {
+          const cn = expr.callee.name;
+          if (
+            !declaredFnNames.has(cn) &&
+            !declaredViewNames.has(cn) &&
+            !declaredTypeNames.has(cn) &&
+            !KNOWN_BARE_BUILTINS.has(cn) &&
+            !activeLocals.has(cn)
+          ) {
+            diagnostics.push({
+              severity: "warning",
+              message: `Unknown function call '${cn}(...)' (not a declared fn, view, struct, or builtin; compiles to null in native mode)`,
+              span: expr.callee.span,
+            });
+          }
+        }
         if (expr.callee.kind === "prop") {
           const METHOD_ALIASES: Record<string, string> = {
             startsWith: "starts",
@@ -697,6 +728,21 @@ export function check(rawProgram: Program): CheckedProgram {
       }
       case "try_propagate":
       case "try":
+        if (
+          expr.expr.kind === "call" &&
+          expr.expr.callee.kind === "prop" &&
+          expr.expr.callee.object.kind === "ident" &&
+          expr.expr.callee.object.name === "json" &&
+          (expr.expr.callee.prop === "decode" || expr.expr.callee.prop === "parse")
+        ) {
+          diagnostics.push({
+            severity: "warning",
+            message: "'json.decode(...)' returns the decoded value directly (or null on error), not a Result; remove 'try' and check 'val is record' / 'val != null'",
+            span: expr.span,
+          });
+        }
+        checkExpr(expr.expr, fromState);
+        return;
       case "unary":
         checkExpr(expr.expr, fromState);
         return;

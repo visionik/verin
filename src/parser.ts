@@ -489,6 +489,7 @@ class Parser {
     let body: Stmt[];
     if (this.check("=")) {
       this.advance();
+      this.skipNewlines();
       const expr = this.parseExpr();
       body = [{ kind: "expr", expr, span: expr.span }];
     } else {
@@ -569,6 +570,7 @@ class Parser {
     let body: Stmt[];
     if (this.check("=")) {
       this.advance();
+      this.skipNewlines();
       const expr = this.parseExpr();
       body = [{ kind: "expr", expr, span: expr.span }];
     } else {
@@ -1804,15 +1806,79 @@ class Parser {
 
   private parseCmp(): Expr {
     let left = this.parseBitXor();
-    while (
-      this.check("==") || this.check("!=") ||
-      this.check("<") || this.check("<=") ||
-      this.check(">") || this.check(">=")
-    ) {
-      const op = this.advance();
-      this.skipNewlines();
-      const right = this.parseBitXor();
-      left = { kind: "binary", op: op.value, left, right, span: op.span };
+    const IS_TYPE_MAP: Record<string, string> = {
+      str: "string",
+      string: "string",
+      int: "number",
+      float: "number",
+      num: "number",
+      number: "number",
+      bool: "bool",
+      list: "list",
+      record: "record",
+      null: "null",
+    };
+    const matchIsType = (offset: number): string | undefined => {
+      const tok = this.peek(offset);
+      if (tok.kind === "null") return "null";
+      if (tok.kind === "ident" && Object.hasOwn(IS_TYPE_MAP, tok.value)) return IS_TYPE_MAP[tok.value];
+      return undefined;
+    };
+    while (true) {
+      if (
+        this.check("==") || this.check("!=") ||
+        this.check("<") || this.check("<=") ||
+        this.check(">") || this.check(">=")
+      ) {
+        const op = this.advance();
+        this.skipNewlines();
+        const right = this.parseBitXor();
+        left = { kind: "binary", op: op.value, left, right, span: op.span };
+        continue;
+      }
+      if (this.peek().kind === "ident" && this.peek().value === "is") {
+        const isTok = this.peek();
+        let negated = false;
+        let mapped: string | undefined;
+        if (this.peek(1).kind === "ident" && this.peek(1).value === "not") {
+          mapped = matchIsType(2);
+          if (mapped !== undefined) {
+            negated = true;
+            this.advance(); // is
+            this.advance(); // not
+            this.advance(); // type
+          }
+        } else {
+          mapped = matchIsType(1);
+          if (mapped !== undefined) {
+            this.advance(); // is
+            this.advance(); // type
+          }
+        }
+        if (mapped !== undefined) {
+          const op = negated ? "!=" : "==";
+          if (mapped === "null") {
+            left = { kind: "binary", op, left, right: { kind: "null", span: isTok.span }, span: isTok.span };
+          } else {
+            const typeCall: Expr = {
+              kind: "call",
+              callee: { kind: "ident", name: "type_of", span: isTok.span },
+              args: [left],
+              namedArgs: [],
+              span: isTok.span,
+            };
+            left = {
+              kind: "binary",
+              op,
+              left: typeCall,
+              right: { kind: "string", parts: [{ kind: "text", value: mapped }], span: isTok.span },
+              span: isTok.span,
+            };
+          }
+          continue;
+        }
+      }
+      break;
     }
     return left;
   }

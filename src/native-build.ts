@@ -116,6 +116,10 @@ export interface NativeBuildOptions extends EmitLlvmOptions {
   cacheDir?: string;
   /** Disable reading/writing the shared runtime & ThinLTO cache (`false` default). */
   noCache?: boolean;
+  /** Additional clang compiler flags (e.g. `-I/opt/openssl/include`, `-D...`). */
+  extraCFlags?: string[];
+  /** Additional linker flags (e.g. `-lpthread`, `-lssl`, `-lcrypto`). */
+  extraLinkerFlags?: string[];
 }
 
 export interface NativeBuildResult {
@@ -568,19 +572,21 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     ];
 
     if (kind === "object") {
-      linkArgs.push("-c", llPath, "-o", options.outPath);
+      linkArgs.push("-c", ...(options.extraCFlags ?? []), llPath, "-o", options.outPath);
     } else if (kind === "shared") {
-      linkArgs.push("-shared", "-fPIC", llPath, rtArtifactPath!, "-lm", "-o", options.outPath);
+      linkArgs.push("-shared", "-fPIC", ...(options.extraCFlags ?? []), llPath, rtArtifactPath!, "-lm", ...(options.extraLinkerFlags ?? []), "-o", options.outPath);
     } else {
       const driverPath = join(workDir, "driver.c");
       writeFileSync(driverPath, options.driverCSource ?? emitNativeCliDriverC(checked), "utf8");
       linkArgs.push(
         `-I${RUNTIME_DIR}`,
         `-I${workDir}`,
+        ...(options.extraCFlags ?? []),
         llPath,
         rtArtifactPath!,
         driverPath,
         "-lm",
+        ...(options.extraLinkerFlags ?? []),
         "-o",
         options.outPath,
       );
