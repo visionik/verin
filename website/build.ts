@@ -1484,6 +1484,44 @@ const statsHtml = pageShell({
     </div>
 
     <div class="dash-section-hdr">
+      <span class="dash-section-title">Durable Statechart Persistence (SiteFlow &middot; SiteStats)</span>
+    </div>
+    <div class="grid-4" style="margin-bottom:0.5rem">
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Lifetime Requests</span>
+          <span id="st-dur-flow" class="pill pill-ok">SiteFlow</span>
+        </div>
+        <div id="st-dur-reqs" class="kpi-val">-</div>
+        <div id="st-dur-split" class="kpi-sub">HTTP/2: - · HTTP/1.1: -</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Restarts Survived</span>
+          <span class="pill">durable</span>
+        </div>
+        <div id="st-dur-restarts" class="kpi-val">-</div>
+        <div id="st-dur-lastproto" class="kpi-sub">Last protocol: -</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-card-top">
+          <span class="kpi-label">Actor Schema</span>
+          <span id="st-dur-state" class="pill pill-ok">tracking</span>
+        </div>
+        <div id="st-dur-ver" class="kpi-val kpi-val-sm">-</div>
+        <div id="st-dur-mig" class="kpi-sub">Auto-migration ready</div>
+      </div>
+
+      <div class="kpi-card">
+        <div class="kpi-label">JSON Snapshot</div>
+        <div id="st-dur-saved" class="kpi-val kpi-val-sm">-</div>
+        <div class="kpi-sub"><code id="st-dur-path" style="font-size:0.71rem;word-break:break-word">-</code></div>
+      </div>
+    </div>
+
+    <div class="dash-section-hdr">
       <span class="dash-section-title">WASM Execution &amp; Runtime</span>
     </div>
     <div class="grid-4">

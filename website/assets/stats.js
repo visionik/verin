@@ -200,6 +200,7 @@
       const v = data.verification || {};
       const r = data.runtime || {};
       const sb = data.sandbox || {};
+      const d = data.durable || null;
 
       setText("st-status-label", `Live · ${data.protocolSupport || "HTTP/2 + HTTP/1.1"}`);
       const pill = $("st-status-pill");
@@ -276,6 +277,31 @@
 
       setText("st-uptime", fmtUptime(r.uptimeMs));
       setText("st-started", `Started ${new Date(r.startedAt).toLocaleTimeString()}`);
+
+      // Durable Statechart Persistence (SiteFlow / SiteStats) cards
+      if (d) {
+        setText("st-dur-flow", d.flow || "SiteFlow");
+        setText("st-dur-reqs", fmtNum(d.lifetimeRequests));
+        setText("st-dur-split", `HTTP/2: ${fmtNum(d.lifetimeH2)} · HTTP/1.1: ${fmtNum(d.lifetimeH1)}`);
+        setText("st-dur-restarts", fmtNum(d.restarts));
+        setText("st-dur-lastproto", `Last protocol: ${d.lastProto || "none"}`);
+        setText("st-dur-state", d.state || "tracking");
+        setText("st-dur-ver", d.version || "v2");
+        setText("st-dur-mig", d.migratedFrom ? `Migrated ${d.migratedFrom} -> ${d.version || "v2"}` : "No migration needed");
+        setText("st-dur-saved", d.lastSavedAt ? new Date(d.lastSavedAt).toLocaleTimeString() : "In-memory");
+        setText("st-dur-path", d.snapshotPath || "Pass --snapshot <file> to persist");
+      } else {
+        setText("st-dur-flow", "Single-machine");
+        setText("st-dur-reqs", fmtNum(curReqs));
+        setText("st-dur-split", `Session only (restart with SiteFlow --snapshot)`);
+        setText("st-dur-restarts", "0");
+        setText("st-dur-lastproto", "Last protocol: -");
+        setText("st-dur-state", "ephemeral");
+        setText("st-dur-ver", "v1");
+        setText("st-dur-mig", "No durable flow attached");
+        setText("st-dur-saved", "Disabled");
+        setText("st-dur-path", "none");
+      }
 
       // WASM Execution & Runtime cards
       const lat = r.stepLatencyUs || {};
