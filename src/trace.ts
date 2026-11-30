@@ -70,6 +70,8 @@ export interface TraceReport {
   allAccepted: boolean;
   output?: unknown;
   finalVars: Record<string, unknown>;
+  bitsets?: Record<string, Array<{ name: string; mask: number }>>;
+  varBitsets?: Record<string, string>;
   views: Record<string, unknown>;
   steps: TraceStep[];
 }
@@ -215,6 +217,17 @@ export function traceExecution(source: string, options: TraceOptions = {}): Trac
     finalVars[k] = v;
   }
 
+  const bitsets: Record<string, Array<{ name: string; mask: number }>> = {};
+  const varBitsets: Record<string, string> = {};
+  if (manifest.bitsets?.length) {
+    for (const bs of manifest.bitsets) {
+      bitsets[bs.name] = bs.flags.map((f) => ({ name: f.name, mask: f.mask }));
+    }
+    for (const v of manifest.vars ?? []) {
+      if (v.typeName && bitsets[v.typeName]) varBitsets[v.name] = v.typeName;
+    }
+  }
+
   return {
     label: options.label ?? "<inline>",
     wasmBytes: wasm.byteLength,
@@ -228,6 +241,7 @@ export function traceExecution(source: string, options: TraceOptions = {}): Trac
     allAccepted: steps.every((s) => s.accepted),
     output: cur.output,
     finalVars,
+    ...(Object.keys(varBitsets).length > 0 ? { bitsets, varBitsets } : {}),
     views,
     steps,
   };
@@ -236,6 +250,17 @@ export function traceExecution(source: string, options: TraceOptions = {}): Trac
 function fmtShort(v: unknown): string {
   const s = typeof v === "string" ? JSON.stringify(v) : stableValJson(v);
   return s.length > 72 ? s.slice(0, 69) + "..." : s;
+}
+
+function fmtTraceVarVal(name: string, v: unknown, report: TraceReport): string {
+  const bsName = report.varBitsets?.[name];
+  const flags = bsName ? report.bitsets?.[bsName] : undefined;
+  if (flags && typeof v === "number") {
+    const active = flags.filter((f) => (v & f.mask) !== 0).map((f) => f.name);
+    const hex = "0x" + (v >>> 0).toString(16).padStart(2, "0");
+    return `${hex} [${active.length > 0 ? active.join(", ") : "none"}]`;
+  }
+  return fmtShort(v);
 }
 
 export function formatTraceTimeline(report: TraceReport, opts: { compact?: boolean } = {}): string {
@@ -279,7 +304,9 @@ export function formatTraceTimeline(report: TraceReport, opts: { compact?: boole
     }
     if (s.varDiffs.length > 0) {
       const parts = s.varDiffs.map((d) =>
-        d.before === undefined ? `${d.name}=${fmtShort(d.after)}` : `${d.name}: ${fmtShort(d.before)} -> ${fmtShort(d.after)}`,
+        d.before === undefined
+          ? `${d.name}=${fmtTraceVarVal(d.name, d.after, report)}`
+          : `${d.name}: ${fmtTraceVarVal(d.name, d.before, report)} -> ${fmtTraceVarVal(d.name, d.after, report)}`,
       );
       lines.push(`${indent}${compact ? "vars: " : "vars:    "}${parts.join(", ")}`);
     }

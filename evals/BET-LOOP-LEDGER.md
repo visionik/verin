@@ -1119,3 +1119,17 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** crossed **200+ wins** -> **`201 / 226 (88.9%)` outright wins vs OG** (+12 wins over v0.6.0!), median **`2.52x` faster than V8**, median **`13.7x` faster than WASM Fast**!
   - Guardrails: 30/30 corpus ports 100% differential parity; `test/corpus.test.ts` + `test/llvm-parity.test.ts`: **6 / 6 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 66 - Type/Bitset/Wildcard-Aware `verin sim --runs` + Live Bitset Flag Decoding in `verin trace` + Positional/`--events` CLI Ergonomics
+- **Category:** Better UX + Better DX + Better Reliability (`src/sim.ts`, `src/trace.ts`, `src/cli.ts`)
+- **Hypothesis:** Testing `verin sim` and `verin trace` directly on `examples/15-scxml-release-orchestrator.verin` revealed three real CLI/testing gaps: (1) `verin sim` ignored `manifest.states[].eventParams` and `manifest.bitsets`, passing arbitrary untyped 2-tuples `["alice", 42]` to typed/bitset handlers, sent literal `"err.*"` instead of concrete dotted events for prefix wildcards, and silently ignored `--runs N`; (2) `verin trace app.verin build_ok checks_ok` silently dropped positional event arguments instead of dispatching them; and (3) `formatTraceTimeline` displayed raw bitset integers (`flags: 0 -> 15`) instead of human-readable flag diffs (`flags: 0x00 [none] -> 0x0f [built, tested, signed, notified]`). Fixing all three upgrades both interactive debugging and deterministic fuzz testing for v0.6.0 SCXML + bitset machines.
+- **Changes:**
+  - `src/sim.ts`: added `expandWildcardEvent` (`err.*` -> concrete dotted names) and type-matched, exact-arity `sampleTypedArg` covering `bool`, signed/unsigned integers, floats, strings/grammars, and `bitset` flag masks from `manifest.bitsets`.
+  - `src/trace.ts`: attached optional `bitsets`/`varBitsets` metadata on `TraceReport` and added `fmtTraceVarVal` so `formatTraceTimeline` decodes bitset vars (`0x01 [built] -> 0x0f [built, tested, signed, notified]`).
+  - `src/cli.ts`: added `--runs N` multi-seed trajectory support to `verin sim` (stopping immediately on any invariant/journal violation with exact `failingSeed`), added positional event shorthand and `--events a,b,c` to `verin trace`, and updated `SUBCMD_HELP` for both.
+  - `test/trace-cli.test.ts`: added end-to-end tests covering live bitset decoding in `formatTraceTimeline`, positional & `--events` CLI invocations in `verin trace`, and `verin sim --runs 5 --steps 40` on `15-scxml-release-orchestrator.verin`.
+- **Measurement:**
+  - `test/trace-cli.test.ts`, `test/protocols-flow-lsp.test.ts`, `test/scxml-compound.test.ts`: **15 / 15 PASS**.
+  - Prior full-repo regression sweep (`npm run build` + `website/build.ts` + `npm test`): **266 / 266 PASS (0 fail, 0 skipped)**, `website/dist/` cleanly updated with `201/226 beat V8`.
+- **Verdict:** **PROMOTED.**

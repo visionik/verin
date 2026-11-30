@@ -153,3 +153,45 @@ test("Cycle 46: SCXML & bitset cleanliness across traceExecution, diffManifests,
   assert.match(md, /\| 0 \| `0x01` \| `built` \|/);
   assert.match(md, /\| 3 \| `0x08` \| `notified` \|/);
 });
+
+test("Cycle 66: Trace live bitset flag decoding, positional/--events CLI args, & type/bitset/wildcard-aware `verin sim --runs`", () => {
+  const scxmlPath = "examples/15-scxml-release-orchestrator.verin";
+  const CLI = "src/cli.ts";
+  const src = readFileSync(scxmlPath, "utf8");
+
+  // 1. formatTraceTimeline decodes bitset vars (`flags: 0x00 [none] -> 0x01 [built]`)
+  const rep = traceExecution(src, {
+    label: "15-scxml",
+    events: [{ name: "build_ok", args: [] }, { name: "checks_ok", args: [] }],
+  });
+  const tl = formatTraceTimeline(rep);
+  assert.match(tl, /flags=0x00 \[none\]/);
+  assert.match(tl, /flags: 0x00 \[none\] -> 0x01 \[built\]/);
+  assert.match(tl, /flags: 0x01 \[built\] -> 0x0f \[built, tested, signed, notified\]/);
+
+  // 2. CLI `verin trace` accepts positional event args & `--events`
+  const posOut = execFileSync(process.execPath, [CLI, "trace", scxmlPath, "build_ok", "--json"], {
+    encoding: "utf8",
+  });
+  const posJson = JSON.parse(posOut);
+  assert.equal(posJson.totalSteps, 2);
+  assert.equal(posJson.finalState, "pipeline.verify");
+
+  const listOut = execFileSync(process.execPath, [CLI, "trace", scxmlPath, "--events", "build_ok,checks_ok", "--json"], {
+    encoding: "utf8",
+  });
+  const listJson = JSON.parse(listOut);
+  assert.equal(listJson.done, true);
+  assert.equal(listJson.finalState, "live");
+
+  // 3. CLI `verin sim --runs 5 --steps 40` runs multi-seed trajectories with typed/bitset/wildcard arg generation
+  const simOut = execFileSync(process.execPath, [CLI, "sim", scxmlPath, "--runs", "5", "--steps", "40", "--seed", "7"], {
+    encoding: "utf8",
+  });
+  const simJson = JSON.parse(simOut);
+  assert.equal(simJson.ok, true);
+  assert.equal(simJson.runs, 5);
+  assert.equal(simJson.totalSteps, 200);
+  assert.ok(simJson.statesVisited.includes("pipeline.build"));
+  assert.ok(simJson.transitions > 0);
+});

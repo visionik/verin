@@ -117,7 +117,7 @@ const cmd = args[0];
 
 const SUBCMD_HELP: Record<string, string> = {
   run: "Usage: verin run <file.verin> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [--mode safe|fast|raw]",
-  trace: "Usage: verin trace <file.verin> [--input k=v] [--event name[:arg1,arg2]]... [--tick] [--view name[:args]] [--strict] [--json]",
+  trace: "Usage: verin trace <file.verin> [event[:args]...] [--input k=v] [--event name[:arg1,arg2]]... [--events a,b] [--tick] [--view name[:args]] [--strict] [--json]",
   eval: "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
   "-e": "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
   compile: "Usage: verin compile <file.verin> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--emit-header out.h] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
@@ -130,7 +130,7 @@ const SUBCMD_HELP: Record<string, string> = {
   doc: "Usage: verin doc <file.verin>",
   test: "Usage: verin test <file.verin> [--doc] [--watch]",
   inspect: "Usage: verin inspect <file.wasm>",
-  sim: "Usage: verin sim <file.verin> [--seed 42] [--steps 500]",
+  sim: "Usage: verin sim <file.verin> [--seed 42] [--steps 500] [--runs 1]",
   flow: "Usage: verin flow <file.verin> [--send node:event[:arg1,arg2]]",
   serve: "Usage: verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify]",
   playground: "Usage: verin playground [--port 4173] [--host 127.0.0.1]",
@@ -1162,13 +1162,52 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const { wasm } = compile(src, { baseDir });
     let seed = 42;
     let steps = 500;
+    let runs = 1;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--seed" && rest[i + 1]) seed = Number(rest[++i]);
-      if (rest[i] === "--steps" && rest[i + 1]) steps = Number(rest[++i]);
+      else if (rest[i] === "--steps" && rest[i + 1]) steps = Number(rest[++i]);
+      else if (rest[i] === "--runs" && rest[i + 1]) runs = Math.max(1, Math.trunc(Number(rest[++i])));
     }
-    const res = simulateWasm(wasm, { seed, steps });
-    console.log(JSON.stringify(res, null, 2));
-    if (!res.ok) process.exit(1);
+    if (runs === 1) {
+      const res = simulateWasm(wasm, { seed, steps });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exit(1);
+    } else {
+      const visited = new Set<string>();
+      let totalSteps = 0;
+      let totalTransitions = 0;
+      let totalRefusals = 0;
+      let totalEmits = 0;
+      for (let r = 0; r < runs; r++) {
+        const res = simulateWasm(wasm, { seed: seed + r, steps });
+        totalSteps += res.stepsRun;
+        totalTransitions += res.transitions;
+        totalRefusals += res.refusals;
+        totalEmits += res.emitsCount;
+        for (const s of res.statesVisited) visited.add(s);
+        if (!res.ok) {
+          console.log(JSON.stringify({ ok: false, runsCompleted: r + 1, runsPlanned: runs, failingSeed: seed + r, ...res }, null, 2));
+          process.exit(1);
+        }
+      }
+      console.log(
+        JSON.stringify(
+          {
+            ok: true,
+            seedStart: seed,
+            runs,
+            stepsPerRun: steps,
+            totalSteps,
+            statesVisited: Array.from(visited),
+            transitions: totalTransitions,
+            refusals: totalRefusals,
+            emitsCount: totalEmits,
+          },
+          null,
+          2,
+        ),
+      );
+    }
   } else if (cmd === "flow") {
     const src = readFileSync(file, "utf8");
     const prog = resolveProgramImports(parse(src), { baseDir });
@@ -1195,17 +1234,27 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const views: Array<{ name: string; args: unknown[] }> = [];
     let asJson = false;
     let strict = false;
+    const pushEventSpec = (spec: string) => {
+      if (spec === "@timer") {
+        events.push({ name: "@timer", args: [] });
+        return;
+      }
+      const colon = spec.indexOf(":");
+      const name = colon >= 0 ? spec.slice(0, colon) : spec;
+      const evArgs = colon >= 0 ? spec.slice(colon + 1).split(",").map(parseScalar) : [];
+      events.push({ name, args: evArgs });
+    };
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--input" && rest[i + 1]) {
         const kv = rest[++i];
         const eq = kv.indexOf("=");
         if (eq > 0) inputs[kv.slice(0, eq)] = parseScalar(kv.slice(eq + 1));
       } else if (rest[i] === "--event" && rest[i + 1]) {
-        const spec = rest[++i];
-        const colon = spec.indexOf(":");
-        const name = colon >= 0 ? spec.slice(0, colon) : spec;
-        const evArgs = colon >= 0 ? spec.slice(colon + 1).split(",").map(parseScalar) : [];
-        events.push({ name, args: evArgs });
+        pushEventSpec(rest[++i]);
+      } else if (rest[i] === "--events" && rest[i + 1]) {
+        for (const item of rest[++i].split(",").map((s) => s.trim()).filter(Boolean)) {
+          pushEventSpec(item);
+        }
       } else if (rest[i] === "--tick") {
         events.push({ name: "@timer", args: [] });
       } else if (rest[i] === "--view" && rest[i + 1]) {
@@ -1218,6 +1267,8 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         asJson = true;
       } else if (rest[i] === "--strict") {
         strict = true;
+      } else if (!rest[i].startsWith("-")) {
+        pushEventSpec(rest[i]);
       }
     }
     const report = traceExecution(src, {

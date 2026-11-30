@@ -88,11 +88,13 @@ export function simulateWasm(wasmBytes: Uint8Array, options: SimOptions = {}): S
       const tm = waitingTimers[Math.floor(rng() * waitingTimers.length)];
       ev = { name: tm.id, args: [] };
     } else if (waitingEvents.length > 0 && roll < 0.75) {
-      const name = waitingEvents[Math.floor(rng() * waitingEvents.length)];
-      ev = { name, args: buildArgs(name, manifest, rng, options.sampleEventArgs) };
+      const rawName = waitingEvents[Math.floor(rng() * waitingEvents.length)];
+      const concreteName = expandWildcardEvent(rawName, rng);
+      ev = { name: concreteName, args: buildArgs(rawName, cur.snapshot.state, manifest, rng, options.sampleEventArgs) };
     } else if (allEventNames.length > 0) {
-      const name = allEventNames[Math.floor(rng() * allEventNames.length)];
-      ev = { name, args: buildArgs(name, manifest, rng, options.sampleEventArgs) };
+      const rawName = allEventNames[Math.floor(rng() * allEventNames.length)];
+      const concreteName = expandWildcardEvent(rawName, rng);
+      ev = { name: concreteName, args: buildArgs(rawName, cur.snapshot.state, manifest, rng, options.sampleEventArgs) };
     } else {
       break;
     }
@@ -153,13 +155,66 @@ export function simulateWasm(wasmBytes: Uint8Array, options: SimOptions = {}): S
   };
 }
 
+function expandWildcardEvent(rawName: string, rng: () => number): string {
+  if (!rawName.endsWith(".*")) return rawName;
+  const prefix = rawName.slice(0, -1); // keeps trailing '.'
+  const suffixes = ["sim", "timeout", "io", "net", "fault"];
+  return prefix + suffixes[Math.floor(rng() * suffixes.length)];
+}
+
+function sampleTypedArg(
+  typeName: string | undefined,
+  manifest: ReturnType<typeof readManifest>,
+  rng: () => number,
+): unknown {
+  const tn = (typeName ?? "").trim();
+  const bs = manifest.bitsets?.find((b) => b.name === tn);
+  if (bs) {
+    const masks = [0, bs.allMask, ...bs.flags.map((f) => f.mask)];
+    if (rng() < 0.3) return Math.floor(rng() * (bs.allMask + 1));
+    return masks[Math.floor(rng() * masks.length)];
+  }
+  if (tn === "bool") return rng() < 0.5;
+  if (tn === "u8" || tn === "u16" || tn === "u32" || tn === "u64") {
+    const vals = [0, 1, 2, 7, 15, 42, 128, 255];
+    return vals[Math.floor(rng() * vals.length)];
+  }
+  if (tn === "int" || tn === "i8" || tn === "i16" || tn === "i32" || tn === "i64") {
+    const vals = [0, 1, -1, 2, 5, 10, 42, 100, -10];
+    return vals[Math.floor(rng() * vals.length)];
+  }
+  if (tn === "float" || tn === "f32" || tn === "f64") {
+    const vals = [0, 0.5, 1, -1, 3.14, 100];
+    return vals[Math.floor(rng() * vals.length)];
+  }
+  if (tn === "str" || tn === "string") {
+    if (manifest.grammars.length > 0 && rng() < 0.5) {
+      const g = manifest.grammars[Math.floor(rng() * manifest.grammars.length)];
+      return generateSample(g, rng);
+    }
+    const vals = ["ok", "bad", "alice", "", "err-1", "HELLO/1"];
+    return vals[Math.floor(rng() * vals.length)];
+  }
+  const vals = ["ok", "bad", "alice", 1, 42, "HELLO/1"];
+  return vals[Math.floor(rng() * vals.length)];
+}
+
 function buildArgs(
   eventName: string,
+  currentState: string,
   manifest: ReturnType<typeof readManifest>,
   rng: () => number,
   custom?: Record<string, () => unknown[]>,
 ): unknown[] {
   if (custom?.[eventName]) return custom[eventName]();
+  const curSt = manifest.states.find((s) => s.name === currentState);
+  const paramSpecs =
+    curSt?.eventParams?.[eventName] ??
+    manifest.states.find((s) => s.eventParams?.[eventName])?.eventParams?.[eventName];
+  if (paramSpecs) {
+    if (paramSpecs.length === 0) return [];
+    return paramSpecs.map((p) => sampleTypedArg(p.typeName, manifest, rng));
+  }
   if (manifest.grammars.length > 0 && rng() < 0.5) {
     const g = manifest.grammars[Math.floor(rng() * manifest.grammars.length)];
     return [generateSample(g, rng)];
