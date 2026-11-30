@@ -1023,3 +1023,17 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`196 / 226 (86.7%)` outright wins vs OG**, median **`2.46x` faster than V8**.
   - Guardrails: 100% 3-engine differential parity across all 110 re-benchmarked corpus ports; `test/corpus.test.ts`, `test/v06-stdlib-perf.test.ts`, `test/v06-target-and-wasm.test.ts`, `test/v06-scxml-fuzz.test.ts`: **16 / 16 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 60 - Actionable Bitset Diagnostics + 1-Click LSP Quick-Fixes + Inferred Bitset Manifest `typeName` + v0.6.0 Playground Live Bitset Flag Decoder
+- **Category:** Better DX + Better UX + Bug Fix (`src/checker.ts`, `src/lsp.ts`, `src/playground.ts`)
+- **Hypothesis:** Auditing `verin fmt` (218/218 corpus ports 100% idempotent & error-free), `verin checker`, `verin lsp`, and `verin playground` uncovered four real v0.6.0 DX/UX gaps: (1) writing `flags.raw` without parentheses produced the misleading error `Unknown flag 'raw'`, calling `flags.built()` produced `Unknown method 'built()'`, calling `flags.has()` with 0 args produced `Unknown method 'has()' (valid: ..., has)`, and flag/method typos gave no `Did you mean` hint; (2) `lowerBitsets()` lowered `var flags = GateFlags {}` to `0` without preserving `typeName: "GateFlags"`, silently dropping bitset typing from `manifest.vars` (affecting both `bindgen` and Playground); (3) `verin playground` still showed `v0.4 Playground`, lacked all v0.6.0 keywords (`bitset`, `initial`, `always`, `history`, `deepHistory`, `raise`, `internal`, `wasm`, `const`, `target`) in its Monaco syntax highlighter, and displayed raw integers instead of decoded flag names for bitset vars; and (4) `src/lsp.ts` still had two stale `StateScript` hover/keyword strings.
+- **Changes:**
+  - `src/checker.ts`: added method-without-parens diagnostics (`Call 'raw()' with parentheses`), flag-called-as-method diagnostics (`Read it as '.built' without parentheses`), explicit arity errors for bitset methods, `closestName` `Did you mean` hints across all 5 bitset error sites, and preserved inferred `typeName: infBs.name` on lowered root bitset `var`s in `lowerBitsets()`.
+  - `src/lsp.ts`: added preferred 1-click `codeAction` quick-fixes for missing parens on bitset methods (`Call '.raw()' with parentheses`) and superfluous parens on bitset flags (`Read '.built' without parentheses`), alongside automatic `Did you mean` quick-fixes; updated stale `StateScript` hover/keyword branding to `Verin`.
+  - `src/playground.ts`: updated badge to `v0.6.0 Playground`, added all v0.6.0 keywords to Monaco's Monarch tokenizer, exposed `bitsets` & `varBitsets` from `/api/init` and `/api/step`, and rendered live decoded flags (`0x05 [built, signed]`) in the Playground Vars Inspector.
+  - `test/lsp-quickfix-verify.test.ts`, `test/playground.test.ts`: added comprehensive tests covering all 7 bitset diagnostic & quick-fix cases, v0.6.0 Playground badge & Monaco keywords, and live `varBitsets` metadata on `scxml-bitset`.
+- **Measurement:**
+  - `verin fmt` corpus stress check: **218 / 218 ports** 100% idempotent & error-free; `verin bench corpus/ports/tcp-flags-bitset.verin`: **6.8ns (146.2M/s, 237.9x vs Safe, Parity OK)**.
+  - `test/lsp-quickfix-verify.test.ts`, `test/playground.test.ts`, `test/named-bitset.test.ts`, `test/protocols-flow-lsp.test.ts`, `test/bindgen.test.ts`, `test/formal-provers.test.ts`: **22 / 22 PASS**.
+- **Verdict:** **PROMOTED.**

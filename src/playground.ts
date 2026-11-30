@@ -620,6 +620,24 @@ function makeSafeHostOptions(sandboxDir: string): HostOptions {
   };
 }
 
+function extractBitsetVarMeta(manifest: ReturnType<typeof readManifest> | null): {
+  bitsets: Record<string, Array<{ name: string; mask: number }>>;
+  varBitsets: Record<string, string>;
+} {
+  const bitsets: Record<string, Array<{ name: string; mask: number }>> = {};
+  const varBitsets: Record<string, string> = {};
+  if (!manifest?.bitsets?.length) return { bitsets, varBitsets };
+  for (const bs of manifest.bitsets) {
+    bitsets[bs.name] = bs.flags.map((f) => ({ name: f.name, mask: f.mask }));
+  }
+  for (const v of manifest.vars ?? []) {
+    if (v.typeName && bitsets[v.typeName]) {
+      varBitsets[v.name] = v.typeName;
+    }
+  }
+  return { bitsets, varBitsets };
+}
+
 function compileSourceForPlayground(source: string, baseDir: string) {
   const ast = resolveProgramImports(parse(source), { baseDir });
   const checked = check(ast);
@@ -803,6 +821,7 @@ export async function startPlaygroundServer(
         }
         const hostOpts = makeSafeHostOptions(sandboxDir);
         const step = initMachine(compiled.wasm, inputs, hostOpts);
+        const bsMeta = extractBitsetVarMeta(compiled.manifest);
         sendJson(res, 200, {
           ok: step.ok,
           isFlow: false,
@@ -810,6 +829,8 @@ export async function startPlaygroundServer(
           wasmBytes: compiled.wasm.byteLength,
           snapshot: step.snapshot,
           views: step.views ?? {},
+          bitsets: bsMeta.bitsets,
+          varBitsets: bsMeta.varBitsets,
           emits: step.emits,
           ptyOutput: step.ptyOutput,
           output: step.output,
@@ -854,11 +875,14 @@ export async function startPlaygroundServer(
           { name: String(ev.name), args: Array.isArray(ev.args) ? ev.args : [] },
           hostOpts,
         );
+        const bsMeta = extractBitsetVarMeta(compiled.manifest);
         sendJson(res, 200, {
           ok: step.ok,
           isFlow: false,
           snapshot: step.snapshot,
           views: step.views ?? {},
+          bitsets: bsMeta.bitsets,
+          varBitsets: bsMeta.varBitsets,
           emits: step.emits,
           ptyOutput: step.ptyOutput,
           output: step.output,
@@ -1180,7 +1204,7 @@ const PLAYGROUND_HTML = `<!doctype html>
   <header>
     <div class="brand">
       <span>Verin</span>
-      <span class="brand-tag">v0.4 Playground</span>
+      <span class="brand-tag">v0.6.0 Playground</span>
     </div>
     <select id="example-select" title="Load example"></select>
     <button id="btn-run" class="primary" title="Compile & Run (Ctrl/Cmd+Enter)">▶ Run / Reset</button>
@@ -1627,12 +1651,24 @@ const PLAYGROUND_HTML = `<!doctype html>
           viewsCard.style.display = "none";
         }
 
-        // Durable vars
+        // Durable vars (with live bitset flag decoding for v0.6.0 packed bitsets!)
         const varEntries = Object.entries(snap.rootVars || {}).filter(([k]) => !k.startsWith("__"));
+        const bsDefs = data.bitsets || {};
+        const varBs = data.varBitsets || {};
         varsGrid.innerHTML = varEntries.length > 0
-          ? varEntries.map(([k, v]) =>
-              '<div class="kv-item"><div class="kv-key">var ' + escapeHtml(k) + '</div><div class="kv-val">' + escapeHtml(JSON.stringify(v)) + '</div></div>'
-            ).join("")
+          ? varEntries.map(([k, v]) => {
+              const bsName = varBs[k];
+              const flags = bsName && bsDefs[bsName] ? bsDefs[bsName] : null;
+              let valHtml = escapeHtml(JSON.stringify(v));
+              let keyLabel = "var " + escapeHtml(k);
+              if (flags && typeof v === "number") {
+                const active = flags.filter(f => (v & f.mask) !== 0).map(f => f.name);
+                const hex = "0x" + (v >>> 0).toString(16).padStart(2, "0");
+                keyLabel = "var " + escapeHtml(k) + " : " + escapeHtml(bsName);
+                valHtml = escapeHtml(hex + (active.length ? " [" + active.join(", ") + "]" : " [none]"));
+              }
+              return '<div class="kv-item"><div class="kv-key">' + keyLabel + '</div><div class="kv-val">' + valHtml + '</div></div>';
+            }).join("")
           : '<span style="color:var(--muted);font-size:12px;">No top-level durable vars.</span>';
 
         const outParts = [];
@@ -1871,12 +1907,13 @@ const PLAYGROUND_HTML = `<!doctype html>
         monaco.languages.register({ id: "verin" });
         monaco.languages.setMonarchTokensProvider("verin", {
           keywords: [
-            "use","as","input","var","sealed","secret","policy","under","trait","has",
-            "contract","view","machine","protocol","flow","state","final","entry","exit",
-            "on","after","every","run","parallel","race","repeat","until","retry","match","if","else","for",
-            "in","while","fn","return","emit","emits","accepts","fail","try","postpone",
-            "transact","sandbox","commit","rollback","unwind","errdefer","migrate","from",
-            "invariant","ensure","eventually","flag","grammar","frame","test","assert",
+            "use","import","as","const","input","var","sealed","secret","enum","struct","bitset",
+            "policy","under","trait","has","contract","view","machine","protocol","flow",
+            "state","final","initial","history","deepHistory","entry","exit","internal","always","when","raise",
+            "on","after","every","run","parallel","race","repeat","until","retry","match","target","if","else","for",
+            "in","while","break","continue","fn","return","emit","emits","accepts","fail","try","postpone",
+            "transact","sandbox","commit","rollback","unwind","defer","errdefer","migrate","from","with",
+            "wasm","unsafe","sync","invariant","ensure","eventually","flag","grammar","frame","test","assert",
             "feeds","gates","informs","triggers","cancels","true","false","null"
           ],
           tokenizer: {

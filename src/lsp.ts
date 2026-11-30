@@ -598,7 +598,7 @@ export class LspServer {
         kind: d.kind === "fn" ? 3 : d.kind === "var" || d.kind === "input" || d.kind === "view" ? 6 : 7,
         detail: d.detail,
       }));
-    const kwItems = CORE_KEYWORDS.map((k) => ({ label: k, kind: 14, detail: "StateScript keyword" }));
+    const kwItems = CORE_KEYWORDS.map((k) => ({ label: k, kind: 14, detail: "Verin keyword" }));
     return [...symItems, ...kwItems];
   }
 
@@ -644,7 +644,7 @@ export class LspServer {
     }
     const def = doc.checked?.symbols.defs.find((d) => d.name === word);
     if (def) {
-      return { contents: { kind: "markdown", value: `\`\`\`statescript\n${def.detail}\n\`\`\`` } };
+      return { contents: { kind: "markdown", value: `\`\`\`verin\n${def.detail}\n\`\`\`` } };
     }
     const edge = EDGE_VERBS.find((e) => e.label === word);
     if (edge) {
@@ -775,6 +775,62 @@ export class LspServer {
                   {
                     range: { start: { line: li, character: col }, end: { line: li, character: col + wrong.length } },
                     newText: right,
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
+      const bsMethodMatch = d.message.match(/'(\w+)' is a method on bitset '[^']+', not a flag property\. Call '(\w+\([^)]*\))' with parentheses/);
+      if (bsMethodMatch) {
+        const prop = bsMethodMatch[1];
+        const callSig = bsMethodMatch[2];
+        const li = Math.max(0, (d.span?.line ?? 1) - 1);
+        const ln = lines[li] ?? "";
+        const needle = `.${prop}`;
+        const col = ln.indexOf(needle);
+        const replacement = callSig.startsWith("has(") ? `.has()` : `.${callSig}`;
+        const title = `Call '.${callSig}' with parentheses`;
+        if (col >= 0 && !seen.has(title)) {
+          seen.add(title);
+          actions.push({
+            title,
+            kind: "quickfix",
+            isPreferred: true,
+            edit: {
+              changes: {
+                [uri]: [
+                  {
+                    range: { start: { line: li, character: col }, end: { line: li, character: col + needle.length } },
+                    newText: replacement,
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
+      const bsFlagCallMatch = d.message.match(/'(\w+)' is a flag property on bitset '[^']+', not a method\. Read it as '\.(\w+)' without parentheses/);
+      if (bsFlagCallMatch) {
+        const flag = bsFlagCallMatch[1];
+        const li = Math.max(0, (d.span?.line ?? 1) - 1);
+        const ln = lines[li] ?? "";
+        const needle = `.${flag}()`;
+        const col = ln.indexOf(needle);
+        const title = `Read '.${flag}' without parentheses`;
+        if (col >= 0 && !seen.has(title)) {
+          seen.add(title);
+          actions.push({
+            title,
+            kind: "quickfix",
+            isPreferred: true,
+            edit: {
+              changes: {
+                [uri]: [
+                  {
+                    range: { start: { line: li, character: col }, end: { line: li, character: col + needle.length } },
+                    newText: `.${flag}`,
                   },
                 ],
               },

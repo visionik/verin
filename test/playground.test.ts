@@ -19,7 +19,7 @@ test("1. Playground serves SPA HTML and all curated examples compile, run, and p
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes("Verin Playground"));
-    assert.ok(html.includes("v0.4 Playground"));
+    assert.ok(html.includes("v0.6.0 Playground"));
     assert.ok(html.includes("panel-bench"));
     assert.ok(html.includes("quickfix-bar"));
     assert.ok(html.includes("registerCodeActionProvider"));
@@ -194,6 +194,20 @@ final state done(v)
       assert.equal(exp.status, 200, `export ${format} failed`);
       assert.ok(exp.data.content.length > 20, `empty export for ${format}`);
     }
+
+    // 6. Cycle 60: v0.6.0 Playground badge, Monaco v0.6.0 keywords, & live bitset flag decoding
+    const pageHtml = await (await fetch(srv.url)).text();
+    assert.match(pageHtml, /v0\.6\.0 Playground/);
+    for (const kw of ['"bitset"', '"initial"', '"always"', '"history"', '"deepHistory"', '"raise"', '"internal"', '"wasm"', '"const"']) {
+      assert.ok(pageHtml.includes(kw), `Expected Monaco keyword ${kw} in playground HTML`);
+    }
+    const scxmlEx = PLAYGROUND_EXAMPLES.find((e) => e.id === "scxml-bitset");
+    assert.ok(scxmlEx, "scxml-bitset example missing");
+    const scInit = await postJson(`${srv.url}/api/init`, { source: scxmlEx.source, inputs: {} });
+    assert.equal(scInit.status, 200);
+    assert.equal(scInit.data.ok, true);
+    assert.ok(scInit.data.bitsets?.GateFlags?.length === 4, "Expected GateFlags bitset metadata from /api/init");
+    assert.equal(scInit.data.varBitsets?.flags, "GateFlags", "Expected flags -> GateFlags varBitsets mapping");
   } finally {
     await srv.close();
   }

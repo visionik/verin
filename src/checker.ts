@@ -3218,9 +3218,10 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
         for (const en of e.entries) {
           const flag = bs.flags.find((f) => f.name === en.key);
           if (!flag) {
+            const hint = closestName(en.key, bs.flags.map((f) => f.name));
             diagnostics.push({
               severity: "error",
-              message: `Unknown flag '${en.key}' in bitset '${bs.name}' (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
+              message: `Unknown flag '${en.key}' in bitset '${bs.name}'${hint ? `. Did you mean '${hint}'?` : ""} (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
               span: e.span,
             });
             continue;
@@ -3253,9 +3254,10 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
           if (e.prop === "NONE") return intLit(0, e.span);
           const flag = bs.flags.find((f) => f.name === e.prop);
           if (flag) return intLit(flag.mask, e.span);
+          const hint = closestName(e.prop, [...bs.flags.map((f) => f.name), "ALL", "NONE"]);
           diagnostics.push({
             severity: "error",
-            message: `Unknown flag '${e.prop}' on bitset '${bs.name}' (valid: ${bs.flags.map((f) => f.name).join(", ")}, ALL, NONE)`,
+            message: `Unknown flag '${e.prop}' on bitset '${bs.name}'${hint ? `. Did you mean '${hint}'?` : ""} (valid: ${bs.flags.map((f) => f.name).join(", ")}, ALL, NONE)`,
             span: e.span,
           });
           return intLit(0, e.span);
@@ -3274,11 +3276,22 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
               span: e.span,
             };
           }
-          diagnostics.push({
-            severity: "error",
-            message: `Unknown flag '${e.prop}' on bitset '${bs.name}' (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
-            span: e.span,
-          });
+          const bitsetMethods = ["all", "any", "none", "clear", "fill", "count", "raw", "has"];
+          if (bitsetMethods.includes(e.prop)) {
+            const sig = e.prop === "has" ? "has(mask)" : `${e.prop}()`;
+            diagnostics.push({
+              severity: "error",
+              message: `'${e.prop}' is a method on bitset '${bs.name}', not a flag property. Call '${sig}' with parentheses.`,
+              span: e.span,
+            });
+          } else {
+            const hint = closestName(e.prop, bs.flags.map((f) => f.name));
+            diagnostics.push({
+              severity: "error",
+              message: `Unknown flag '${e.prop}' on bitset '${bs.name}'${hint ? `. Did you mean '${hint}'?` : ""} (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
+              span: e.span,
+            });
+          }
           return { kind: "bool", value: false, span: e.span };
         }
         return { ...e, object: lowerExpr(e.object, scope) };
@@ -3345,11 +3358,27 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
                 span: e.span,
               };
             }
-            diagnostics.push({
-              severity: "error",
-              message: `Unknown method '${m}()' on bitset '${bs.name}' (valid methods: all, any, none, clear, fill, count, raw, has)`,
-              span: e.span,
-            });
+            const bitsetMethods = ["all", "any", "none", "clear", "fill", "count", "raw", "has"];
+            if (bs.flags.some((f) => f.name === m)) {
+              diagnostics.push({
+                severity: "error",
+                message: `'${m}' is a flag property on bitset '${bs.name}', not a method. Read it as '.${m}' without parentheses.`,
+                span: e.span,
+              });
+            } else if (bitsetMethods.includes(m)) {
+              diagnostics.push({
+                severity: "error",
+                message: `Bitset method '${bs.name}.${m}()' expects ${m === "has" ? "1 argument (mask)" : "0 arguments"}, got ${e.args.length}`,
+                span: e.span,
+              });
+            } else {
+              const hint = closestName(m, bitsetMethods);
+              diagnostics.push({
+                severity: "error",
+                message: `Unknown method '${m}()' on bitset '${bs.name}'${hint ? `. Did you mean '${hint}()'?` : ""} (valid methods: all, any, none, clear, fill, count, raw, has)`,
+                span: e.span,
+              });
+            }
             return intLit(0, e.span);
           }
         }
@@ -3526,9 +3555,10 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
               const flag = bs.flags.find((f) => f.name === flagName);
               if (!flag) {
                 pending = flushPending(pending, out);
+                const hint = closestName(flagName, bs.flags.map((f) => f.name));
                 diagnostics.push({
                   severity: "error",
-                  message: `Unknown flag '${flagName}' on bitset '${bs.name}' (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
+                  message: `Unknown flag '${flagName}' on bitset '${bs.name}'${hint ? `. Did you mean '${hint}'?` : ""} (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
                   span: s.span,
                 });
                 break;
@@ -3677,7 +3707,10 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
 
   return {
     ...prog,
-    vars: prog.vars.map((v) => ({ ...v, init: lowerExpr(v.init, rootScope) })),
+    vars: prog.vars.map((v) => {
+      const infBs = getBs(v.name, rootScope);
+      return { ...v, ...(infBs && !v.typeName ? { typeName: infBs.name } : {}), init: lowerExpr(v.init, rootScope) };
+    }),
     views: prog.views.map((vw) => {
       const sub = new Map(rootScope);
       for (const p of vw.params) {

@@ -295,3 +295,51 @@ final state done
   assert.ok(actionsJs.some((a) => a.title === "Replace 'Math.floor(' with 'math.floor('"));
   assert.ok(actionsJs.some((a) => a.title === "Replace 'Math.max(' with 'math.max('"));
 });
+
+test("Cycle 60: Actionable bitset diagnostics (missing parens, flag called as method, arity, Did you mean) + 1-click LSP quick-fixes", () => {
+  const lsp = new LspServer();
+  const uri = "file:///bitset_dx.verin";
+  const src = `bitset GateFlags : u8 { built, tested, signed }
+var flags = GateFlags { buit: true }
+view v_raw: int = flags.raw
+view v_flag_call: bool = flags.built()
+view v_arity: bool = flags.has()
+view v_typo_read: bool = flags.signd
+view v_typo_method: int = flags.cont()
+state s {
+  on go {
+    flags.testd = true
+  } -> done
+}
+final state done
+`;
+  lsp.handleMessage({
+    jsonrpc: "2.0",
+    method: "textDocument/didOpen",
+    params: { textDocument: { uri, text: src } },
+  });
+  const notes = lsp.drainNotifications();
+  const diags = (notes.find((n) => n.method === "textDocument/publishDiagnostics")?.params?.diagnostics ?? []) as Array<{ message: string }>;
+  const msgs = diags.map((d) => d.message);
+
+  assert.ok(msgs.some((m) => m.includes("'raw' is a method on bitset 'GateFlags'") && m.includes("Call 'raw()' with parentheses")), `Expected raw() hint, got: ${msgs.join(" | ")}`);
+  assert.ok(msgs.some((m) => m.includes("'built' is a flag property on bitset 'GateFlags'") && m.includes("without parentheses")), `Expected built flag hint, got: ${msgs.join(" | ")}`);
+  assert.ok(msgs.some((m) => m.includes("Bitset method 'GateFlags.has()' expects 1 argument (mask), got 0")), `Expected has() arity error, got: ${msgs.join(" | ")}`);
+  assert.ok(msgs.some((m) => m.includes("Unknown flag 'buit'") && m.includes("Did you mean 'built'?")), `Expected buit->built hint, got: ${msgs.join(" | ")}`);
+  assert.ok(msgs.some((m) => m.includes("Unknown flag 'signd'") && m.includes("Did you mean 'signed'?")), `Expected signd->signed hint, got: ${msgs.join(" | ")}`);
+  assert.ok(msgs.some((m) => m.includes("Unknown method 'cont()'") && m.includes("Did you mean 'count()'?")), `Expected cont->count hint, got: ${msgs.join(" | ")}`);
+  assert.ok(msgs.some((m) => m.includes("Unknown flag 'testd'") && m.includes("Did you mean 'tested'?")), `Expected testd->tested hint, got: ${msgs.join(" | ")}`);
+
+  const actions = lsp.handleMessage({
+    jsonrpc: "2.0",
+    id: 30,
+    method: "textDocument/codeAction",
+    params: { textDocument: { uri } },
+  })?.result as Array<{ title: string; isPreferred?: boolean }>;
+  const titles = new Set(actions.map((a) => a.title));
+  assert.ok(titles.has("Call '.raw()' with parentheses"), `Expected raw() quick-fix, got: ${[...titles].join(" | ")}`);
+  assert.ok(titles.has("Read '.built' without parentheses"), `Expected built quick-fix, got: ${[...titles].join(" | ")}`);
+  assert.ok(titles.has("Replace 'buit' with 'built'"), `Expected buit->built quick-fix, got: ${[...titles].join(" | ")}`);
+  assert.ok(titles.has("Replace 'signd' with 'signed'"), `Expected signd->signed quick-fix, got: ${[...titles].join(" | ")}`);
+  assert.ok(titles.has("Replace 'testd' with 'tested'"), `Expected testd->tested quick-fix, got: ${[...titles].join(" | ")}`);
+});
