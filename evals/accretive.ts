@@ -143,6 +143,20 @@ export async function createVerinEvalConfig() {
       evidence:
         "claude/sonnet 4 sessions x 4 turns (n=16 paired turns, real `claude --resume` prompt caching): pass@1 87.5% TS -> 93.8% Verin (15/16), pass@2 100% (16/16), safetyCatchRate 100% (16/16), outputTokens -51.1% (paired p=0.0056, Holm p=0.0334), billedEqTokens -40.8% (p=0.0123), real billed USD -38.8% ($0.8273 TS -> $0.5064 Verin, p=0.0124), SLOC -67.4% (Holm p=0.0000).",
     },
+    mcp_merge_trace_into_run: {
+      status: "bet",
+      default: false,
+      hypothesis:
+        "Hiding duplicate `verin_trace` from advertised MCP `tools/list` behind `--compact-tools` while keeping `verin_run(trace: true)` and backward-compatible `verin_trace` dispatch saves ~150 schema tokens/turn without hurting trace discoverability.",
+      metric: "totalTokens, passAt2, safetyCatchRate",
+    },
+    primer_under_1k_v1: {
+      status: "bet",
+      default: false,
+      hypothesis:
+        "Trimming `AGENT_PRIMER` below 3,100 bytes (~950 o200k/cl100k tokens) after shipping `while`, bitwise ops, `xs.push`, `in(...)`, and `is` type guards lowers system-prompt token overhead while keeping non-inferior pass@1/pass@2.",
+      metric: "totalTokens, passAt1, passAt2, safetyCatchRate",
+    },
   });
 
   return { acc, economics, bets };

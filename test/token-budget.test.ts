@@ -18,8 +18,8 @@ test("1. AGENT_PRIMER stays strictly static and within CI token budget", () => {
 
   const bytes = Buffer.byteLength(p1, "utf8");
   const estTok = estimateTokens(p1);
-  assert.ok(bytes <= 4200, `AGENT_PRIMER byte budget exceeded: ${bytes} > 4200`);
-  assert.ok(estTok <= 1150, `AGENT_PRIMER token budget exceeded: ~${estTok} > 1150`);
+  assert.ok(bytes <= 3100, `AGENT_PRIMER byte budget exceeded: ${bytes} > 3100`);
+  assert.ok(estTok <= 850, `AGENT_PRIMER token budget exceeded: ~${estTok} > 850`);
 });
 
 test("2. MCP TOOL_DEFINITIONS stay within per-turn schema budget and use 1-token lowercase argument keys", () => {
