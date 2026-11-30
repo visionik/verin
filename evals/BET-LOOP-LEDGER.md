@@ -1133,3 +1133,21 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/trace-cli.test.ts`, `test/protocols-flow-lsp.test.ts`, `test/scxml-compound.test.ts`: **15 / 15 PASS**.
   - Prior full-repo regression sweep (`npm run build` + `website/build.ts` + `npm test`): **266 / 266 PASS (0 fail, 0 skipped)**, `website/dist/` cleanly updated with `201/226 beat V8`.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 67 - Flat Bump-Arena `VerinTypedBuf` Backing for `str.builder()` -> `normalize-path` 5.39x Faster, `base58-btc` 5.50x vs v0.6.0, & **202 / 226 (89.4%) Corpus Wins (Median `2.58x` vs V8)**!
+- **Category:** Faster + Smaller Runtime + Bug Fix (`runtime/verin_rt.c`, `runtime/verin_rt.wasm`)
+- **Hypothesis:** Profiling `dns-name-codec.verin` (`0.87x`) and `memcached-proto.verin` (`0.97x`) uncovered why `str.builder()` was slow across both LLVM Native and Fast i64 WASM: `verin_str_builder_new` allocated a `VerinList` (`VERIN_TAG_LIST`), pushing an empty `VerinStr`, so every `sb.push.byte(ch)` missed our 4-instruction inline `VERIN_TAG_TBUF` fast path, fell into `verin_str_builder_push_byte`, allocated a new 1-byte `VerinStr`, and reallocated/copied via `verin_str_append_local` on EVERY byte (and `sb.len` returned list length `1` instead of byte length!). Switching `verin_str_builder_new` to a flat 64-byte bump-arena `VerinTypedBuf` (`VERIN_ELEM_U8` + `VERIN_STR_BUILDER` flag) and handling `VERIN_STR_BUILDER` directly in `verin_tbuf_push`, `verin_str_builder_push_int/hex`, and `verin_str_builder_str` unlocks 1-cycle inline `store i8` for `sb.push.byte()`, zero intermediate string allocs for `push.int`/`push.hex`, exact `sb.len`, and faster execution on BOTH LLVM Native and Fast i64 WASM simultaneously.
+- **Changes:**
+  - `runtime/verin_rt.c`: backed `verin_str_builder_new` with a flat 64B arena `VerinTypedBuf` (`VERIN_ELEM_U8 | VERIN_STR_BUILDER`), added `VERIN_STR_BUILDER` coercion in `verin_tbuf_push`, and added zero-alloc `VerinTypedBuf` fast paths to `verin_str_builder_push`, `verin_str_builder_push_byte`, `verin_str_builder_push_int`, `verin_str_builder_push_hex`, and `verin_str_builder_str`.
+  - `runtime/verin_rt.wasm`: rebuilt via `bash scripts/build-wasm-rt.sh` (`239K -> 238K`).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: verified & refreshed all 10 `str.builder()` corpus batches (Batches 3, 4, 11, 14, 15, 27, 30, 35, 38, 39 — 50 libraries, 100% parity) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - `normalize-path`: **`0.798us (1.34x) -> 0.148us (6.72x vs V8)`** (**`-81.5%`, `5.39x` faster!**); Fast WASM `2.98 -> 2.16us (-27.5%)`.
+  - `base58-btc`: **`0.647us (1.96x) -> 0.394us (3.48x vs V8)`** (**`-39.1%`, `1.64x` faster**; **`5.50x` faster than v0.6.0's `2.168us`!**).
+  - `etag-http`: **`1.502us (1.41x) -> 1.011us (2.11x vs V8)`** (**`-32.7%`, `1.49x` faster**).
+  - `dns-name-codec`: **`1.129us (0.87x) -> 0.884us (1.18x vs V8)`** (**`-21.7%`, flipped from loss to win!**); Fast WASM `9.21 -> 7.11us (-22.8%)`.
+  - `redis-server`: **`1.344us -> 1.227us (-8.7%)`**; `sql-tokenizer`: **`1.596us (5.30x vs V8)`**.
+  - **226-Library Corpus Scoreboard:** **`202 / 226 (89.4%)` outright wins vs OG** (+13 wins over v0.6.0!), median **`2.58x` faster than V8**, median **`13.8x` faster than WASM Fast**!
+  - Guardrails: `clang --analyze` **0 warnings** (`CLANG_ANALYZE_ZERO_WARNINGS`); `test/v06-stdlib-perf.test.ts` + `test/corpus.test.ts`: **12 / 12 PASS**; `website/dist/` rebuilt cleanly (`202/226 beat V8`).
+- **Verdict:** **PROMOTED.**

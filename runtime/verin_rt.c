@@ -2276,6 +2276,13 @@ VerinVal verin_tbuf_push(VerinRtHeader* h, VerinVal tv, VerinVal val) {
       tb->len += src->len;
       return tv;
     }
+    if (tb->elem_kind == VERIN_ELEM_U8 && (tb->flags & VERIN_STR_BUILDER)) {
+      VerinStr* s = verin_val_to_sstr(h, val);
+      verin_tbuf_grow(h, tb, tb->len + s->len);
+      if (s->len > 0) memcpy(tb->data + tb->len, s->ptr, s->len);
+      tb->len += s->len;
+      return tv;
+    }
     if (__builtin_expect(tb->len >= tb->cap || (tb->flags & VERIN_TBUF_SLICE), 0)) {
       verin_tbuf_grow(h, tb, tb->len + 1u);
     }
@@ -3736,13 +3743,13 @@ VerinVal verin_str_parse_hex(VerinRtHeader* h, VerinVal sv) {
 }
 
 VerinVal verin_str_builder_new(VerinRtHeader* h) {
-  VerinVal b = verin_list_new(h);
-  verin_as_list(b)->flags |= VERIN_STR_BUILDER;
-  verin_list_push(h, b, verin_str_lit(h, "", 0));
+  VerinVal b = verin_tbuf_new(h, VERIN_ELEM_U8, 0, 64, 0, VERIN_NULL);
+  verin_as_tbuf(b)->flags |= VERIN_STR_BUILDER;
   return b;
 }
 
 VerinVal verin_str_builder_push(VerinRtHeader* h, VerinVal b, VerinVal sv) {
+  if (__builtin_expect(verin_is_tbuf_v(b), 1)) return verin_tbuf_push(h, b, sv);
   if (!verin_is_list_v(b)) return b;
   VerinList* l = verin_as_list(b);
   if (l->len == 0) verin_list_push(h, b, verin_str_lit(h, "", 0));
@@ -3751,6 +3758,7 @@ VerinVal verin_str_builder_push(VerinRtHeader* h, VerinVal b, VerinVal sv) {
 }
 
 VerinVal verin_str_builder_push_byte(VerinRtHeader* h, VerinVal b, int32_t ch) {
+  if (__builtin_expect(verin_is_tbuf_v(b), 1)) return verin_tbuf_push_byte(h, b, ch);
   char c = (char)(ch & 0xFF);
   return verin_str_builder_push(h, b, verin_str_lit(h, &c, 1));
 }
@@ -3759,6 +3767,13 @@ VerinVal verin_str_builder_push_int(VerinRtHeader* h, VerinVal b, double v) {
   char tmp[32];
   int len = snprintf(tmp, sizeof(tmp), "%lld", (long long)(int64_t)v);
   if (len < 0) len = 0;
+  if (__builtin_expect(verin_is_tbuf_v(b), 1)) {
+    VerinTypedBuf* tb = verin_as_tbuf(b);
+    verin_tbuf_grow(h, tb, tb->len + (uint32_t)len);
+    if (len > 0) memcpy(tb->data + tb->len, tmp, (size_t)len);
+    tb->len += (uint32_t)len;
+    return b;
+  }
   return verin_str_builder_push(h, b, verin_str_lit(h, tmp, (uint32_t)len));
 }
 
@@ -3766,10 +3781,18 @@ VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v) {
   char tmp[32];
   int len = snprintf(tmp, sizeof(tmp), "%llx", (unsigned long long)(uint64_t)(int64_t)v);
   if (len < 0) len = 0;
+  if (__builtin_expect(verin_is_tbuf_v(b), 1)) {
+    VerinTypedBuf* tb = verin_as_tbuf(b);
+    verin_tbuf_grow(h, tb, tb->len + (uint32_t)len);
+    if (len > 0) memcpy(tb->data + tb->len, tmp, (size_t)len);
+    tb->len += (uint32_t)len;
+    return b;
+  }
   return verin_str_builder_push(h, b, verin_str_lit(h, tmp, (uint32_t)len));
 }
 
 VerinVal verin_str_builder_str(VerinRtHeader* h, VerinVal b) {
+  if (__builtin_expect(verin_is_tbuf_v(b), 1)) return verin_tbuf_to_str(h, b);
   if (!verin_is_list_v(b)) return verin_to_str(h, b);
   VerinList* l = verin_as_list(b);
   return l->len > 0 ? l->items[0] : verin_str_lit(h, "", 0);
