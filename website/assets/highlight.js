@@ -3,8 +3,9 @@
 // Shared between website/build.ts (build-time static highlighting) and browser Playground (live highlighting).
 
 const STATE_KEYWORDS = new Set([
-  "state", "final", "on", "entry", "exit", "after",
-  "invariant", "ensure", "eventually", "always",
+  "state", "initial", "final", "on", "entry", "exit", "after", "every",
+  "invariant", "ensure", "eventually", "always", "history", "deepHistory",
+  "internal", "raise", "when", "postpone",
   "machine", "protocol", "flow", "parallel", "race",
   "transact", "unwind", "migrate", "test", "assert",
   "view", "policy", "under", "emit", "inState", "start",
@@ -12,9 +13,9 @@ const STATE_KEYWORDS = new Set([
 ]);
 
 const CORE_KEYWORDS = new Set([
-  "use", "const", "var", "input", "fn", "return",
+  "use", "const", "var", "input", "fn", "return", "while",
   "if", "else", "match", "for", "in", "repeat", "until", "retry",
-  "break", "continue", "try", "enum", "struct", "frame", "grammar",
+  "break", "continue", "try", "enum", "struct", "bitset", "frame", "grammar",
   "wasm", "unsafe", "export", "from", "as", "sealed", "flags",
   "true", "false", "null", "soa", "target", "budget", "caps",
   "where", "map", "select", "sort", "take", "group", "sum",

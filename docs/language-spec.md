@@ -161,29 +161,39 @@ Verin intentionally omits unbounded `while` / `loop` constructs so every handler
 
 ---
 
-## 4. Statecharts, Scoped Durability & OTP Supervision
+## 4. Statecharts, W3C SCXML Hierarchy & Scoped Durability
 
 ### The Outer Machine Rule
 Every Verin file compiles to a state machine:
 - **Level 1 (One-shot script):** Top-level statements run in an implicit single state and terminate in `final done(return_value)`.
-- **Level 2 (Top-level statechart):** Top-level `input`, `var`, and `state` declarations define the outer machine directly (first declared `state` is initial unless `initial:` is specified).
-- **Level 3 (Composable machines & protocols):** Named `machine Name(...) { ... }` and `protocol Name { ... }` blocks can be invoked as supervised child machines via `invoke`.
+- **Level 2 (Top-level statechart):** Top-level `input`, `var`, and `state` declarations define the outer machine directly (first declared `state` or `initial state` is initial).
+- **Level 3 (Composable machines & protocols):** Named `machine Name(...) { ... }` and `protocol Name { ... }` blocks can be invoked as supervised child machines via `run ChildMachine(...)`.
 
-### Scoped Durable State (No `ctx.`)
+### Scoped Durable State & Packed `bitset` (No `ctx.`)
 - **`input name: Type [= default]`**: durable, immutable machine startup parameter.
 - **`var name = expr`** at machine or state level; durable state serialized in snapshots while that scope is active; automatically dropped when leaving that state's scope (`exit`).
+- **`bitset Name [: u8|u16|u32] { flagA, flagB, ... }`**: zero-allocation packed hardware bitflag type with direct boolean property reads (`f.flagA`), coalesced consecutive flag writes, `.all()` / `.any()` / `.none()` / `.count()` / `.raw()` / `.has(mask)` / `.clear()` / `.fill()`, static masks (`Name.ALL`, `Name.NONE`, `Name.flagA`), and formal bitvector (`(_ BitVec N)`) lowering for Z3, Lean 4, and TLA+.
 - **`sealed var name = expr`**: encrypted at rest in snapshots and redacted from logs/receipts.
 - **`state name(param: Type)`**: typed state-local durable payload (prevents nullable global fields).
 - **Block-local bindings (`x = expr`)** inside handlers/blocks; ephemeral WASM locals.
 
+### W3C SCXML / Harel Hierarchical Statecharts (`v0.6.0`)
+Verin compiles hierarchical statecharts statically via LCA flattening across Safe WASM, Fast WASM, LLVM Native, Mermaid diagrams, and formal backends (passing 22 W3C SCXML IRP conformance suites):
+- **Compound states & `initial state`**: nest child `state` blocks inside a parent `state`; mark the default entry child with `initial state`. Ancestor `invariant` and RAII `var` declarations stay live across the entire subtree.
+- **External `->` vs `internal ->`**: external transitions exit the source up to the Least Common Ancestor (LCA), run the transition action (`exit -> action -> entry`), and enter the target; `internal ->` transitions from an ancestor to a strict descendant keep the ancestor live without firing its `exit`/`entry`.
+- **History (`history` / `deepHistory`)**: targeting `Parent.history` (shallow) or `Parent.deepHistory` (deep) restores the last active substate upon re-entry; optional `history { action } -> fallback` runs its default action only on first visit before any history is recorded.
+- **Compound `final` & `on done(v)`**: entering a `final state ok(val)` inside a compound state raises completion to the parent's `on done(v) [when guard]`, forwarding the payload.
+- **Eventless `always` & Internal `raise`**: `always [when guard] -> target` fires automatically in a bounded macrostep drain; `raise ev(arg)` pushes to a zero-allocation FIFO internal event queue (`always` takes priority over `raise` per W3C SCXML Appendix D).
+- **Event matching**: supports `on *` wildcard (`on _` also accepted), multi-event lists `on retry, timeout`, and dot-prefix wildcards `on err.*` across external and raised events.
+- **Orthogonal `parallel` regions**: `parallel { regionA { ... } regionB { ... } }` supports guarded maximal-subset event broadcast, multi-target entry `-> par(a2, b2)` (compile error on illegal same-region targets), direct branch escape with automatic sibling exits (compile error on dual-escape race), `in(S)` subtree/parallel predicates, and deep history over parallel children.
+
 ### Transitions, Supervision & Upgrades
-- `-> target(args)`: exits active inner states (`exit` inner-to-outer), commits the snapshot, and enters `target` (`entry` outer-to-inner).
-- `on event(params) [when guard] [require policy] [action] -> target`: event-driven transition (states with `on`/`after` handlers pause automatically and yield a durable snapshot).
-- `after <duration>`: durable one-shot timer (auto-cancelled on `exit`).
+- `-> target(args)`: exits active states inner-to-outer to the LCA, runs transition actions, enters `target` outer-to-inner, and commits the durable snapshot.
+- `on event(params) [when guard] [under policy] [action] -> target`: event-driven transition (states with `on`/`after` handlers pause automatically and yield a durable snapshot).
+- `after <duration>`: durable one-shot timer (auto-cancelled on `exit` or ancestor exit).
 - `every <duration> { ... }`: periodic timer (auto-cancelled on `exit`).
 - `postpone`: stashes an incoming event to replay automatically upon entering the next state.
-- `parallel state name { region a { ... } region b { ... } }`: concurrent orthogonal regions with automatic cascading cancellation.
-- `invoke alias = Child(args) [with { caps }] [restart { strategy, max, within }]`: OCap-attenuated supervised child machine with Erlang/OTP restart policies.
+- `run ChildMachine(args) { ... }`: OCap-attenuated supervised child machine invocation.
 - `migrate from vN { ... }`: hot code upgrade transform for paused snapshots.
 
 ---

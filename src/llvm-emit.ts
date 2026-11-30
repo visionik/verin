@@ -9345,6 +9345,22 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       if (enterStmts.length > 0) b.bindLocals([], enterStmts);
       if (st.entry.length > 0) b.emitStmts(st.entry);
       if (st.body.length > 0) b.emitStmts(st.body);
+      if (st.isFinal && !b.isTerminated()) {
+        if (st.params.length === 1) {
+          const sf = ir.stateArgFieldByName.get(st.params[0].name);
+          if (sf) {
+            const argP = b.emitFieldPtr(sf.structFieldIdx);
+            const argV = b.fresh("foutv");
+            const outP = b.fresh("foutp");
+            b.emit(`${argV} = load i64, ptr ${argP}, align 8`);
+            b.emit(`${outP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 8`);
+            b.emit(`store i64 ${argV}, ptr ${outP}, align 8`);
+          }
+        }
+        const doneP = b.fresh("fdonep");
+        b.emit(`${doneP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4`);
+        b.emit(`store i8 1, ptr ${doneP}, align 1`);
+      }
       if (!b.isTerminated()) b.emitTerm(`br label %${doneLbl}`);
     });
     b.label(doneLbl);
@@ -9717,24 +9733,56 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
     b.label(postLbl);
     const pendP = b.fresh("pendp");
-    const pendId = b.fresh("pid");
-    const hasTrans = b.fresh("ht");
+    const transLoopLbl = b.freshLabel("step_trans_loop");
     const transLbl = b.freshLabel("step_trans");
+    const afterTransLbl = b.freshLabel("step_after_trans");
     const invCheckLbl = b.freshLabel("step_inv");
+    const hopSlot = b.allocaSlot("i32", "hops_");
+    b.emit(`store i32 0, ptr ${hopSlot}, align 4`);
     b.emit(`${pendP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 3`);
+    const didTransSlot = b.allocaSlot("i32", "didt_");
+    b.emit(`store i32 0, ptr ${didTransSlot}, align 4`);
+    b.emitTerm(`br label %${transLoopLbl}`);
+
+    b.label(transLoopLbl);
+    const pendId = b.fresh("pid");
+    const curHops = b.fresh("chops");
+    const hasTrans = b.fresh("ht");
+    const underCap = b.fresh("ucap");
+    const doTrans = b.fresh("dotr");
     b.emit(`${pendId} = load i32, ptr ${pendP}, align 4`);
+    b.emit(`${curHops} = load i32, ptr ${hopSlot}, align 4`);
     b.emit(`${hasTrans} = icmp sge i32 ${pendId}, 0`);
-    b.emitTerm(`br i1 ${hasTrans}, label %${transLbl}, label %${invCheckLbl}`);
+    b.emit(`${underCap} = icmp slt i32 ${curHops}, 64`);
+    b.emit(`${doTrans} = and i1 ${hasTrans}, ${underCap}`);
+    b.emitTerm(`br i1 ${doTrans}, label %${transLbl}, label %${afterTransLbl}`);
 
     b.label(transLbl);
-    b.emit(`call void @verin_machine_exit_state(ptr %m, i32 ${curSt})`);
+    const nextHops = b.fresh("nhops");
+    const liveCurSt = b.fresh("lcst");
+    b.emit(`${nextHops} = add i32 ${curHops}, 1`);
+    b.emit(`store i32 ${nextHops}, ptr ${hopSlot}, align 4`);
+    b.emit(`store i32 1, ptr ${didTransSlot}, align 4`);
+    b.emit(`${liveCurSt} = load i32, ptr ${stP}, align 4`);
+    b.emit(`call void @verin_machine_exit_state(ptr %m, i32 ${liveCurSt})`);
     b.emit(`store i32 ${pendId}, ptr ${stP}, align 4`);
     b.emit(`store i32 -1, ptr ${pendP}, align 4`);
     if (!isRawStep) {
       const transKind = strings.intern("transition");
-      b.emit(`call void @verin_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${curSt}, i32 ${pendId}, i32 %event_id)`);
+      b.emit(`call void @verin_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${liveCurSt}, i32 ${pendId}, i32 %event_id)`);
     }
     b.emit(`call void @verin_machine_enter_state(ptr %m, i32 ${pendId})`);
+    b.emitTerm(`br label %${transLoopLbl}`);
+
+    b.label(afterTransLbl);
+    const didT = b.fresh("didtv");
+    const didTB = b.fresh("didtb");
+    const postReplayLbl = b.freshLabel("step_replay");
+    b.emit(`${didT} = load i32, ptr ${didTransSlot}, align 4`);
+    b.emit(`${didTB} = icmp ne i32 ${didT}, 0`);
+    b.emitTerm(`br i1 ${didTB}, label %${postReplayLbl}, label %${invCheckLbl}`);
+
+    b.label(postReplayLbl);
     if (!isRawStep || ir.hasPostpone) {
       // Replay any postponed events in FIFO order after transitioning!
       const popEv = b.allocaSlot("i32", "pev_");
@@ -9910,8 +9958,22 @@ start_done:
 
 define void @verin_machine_free(ptr %m) {
 entry:
+  %isnull = icmp eq ptr %m, null
+  br i1 %isnull, label %done, label %cleanup
+cleanup:
+${ir.fields
+  .filter((f) => f.irType === "val")
+  .map(
+    (f) =>
+      `  %free_p_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}\n` +
+      `  %free_v_${f.structFieldIdx} = load i64, ptr %free_p_${f.structFieldIdx}, align 8\n` +
+      `  call void @verin_release_val(i64 %free_v_${f.structFieldIdx})`,
+  )
+  .join("\n")}
   call void @verin_rt_destroy(ptr %m)
   call void @free(ptr %m)
+  br label %done
+done:
   ret void
 }
 `.trim();
@@ -9931,8 +9993,7 @@ entry:
         : `define void @verin_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
 entry:
   %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
-  %prom = call i64 @verin_promote(ptr %m, i64 %val)
-  store i64 %prom, ptr %p, align 8
+  call void @verin_store_durable(ptr %m, ptr %p, i64 %val)
   ret void
 }`,
     )
@@ -10007,6 +10068,7 @@ entry:
     `declare void @verin_trap_fuel(ptr) cold noreturn`,
     `declare void @verin_trap_invariant(ptr, i32) cold noreturn`,
     `declare i64 @verin_promote(ptr, i64)`,
+    `declare void @verin_release_val(i64)`,
     `declare void @verin_store_durable(ptr, ptr, i64)`,
     `declare void @verin_rec_set_durable(ptr, ptr, i64, i64)`,
     `declare void @verin_rec_del_durable(ptr, ptr, i64)`,

@@ -212,7 +212,7 @@ export function emitNativeCliDriverC(checked: CheckedProgram): string {
   const ir = buildIr(checked);
   const stateTable = ir.states.map((s) => `  { ${s.id}, ${JSON.stringify(s.name)} },`).join("\n");
   const eventTable = ir.events
-    .filter((e) => e.name !== "*" && !e.name.startsWith("__timer_"))
+    .filter((e) => !e.name.startsWith("__timer_"))
     .map((e) => `  { ${e.id}, ${JSON.stringify(e.name)} },`)
     .join("\n");
   const viewTable = ir.views.map((v) => `  { ${v.id}, ${JSON.stringify(v.name)} },`).join("\n");
@@ -241,6 +241,24 @@ static const char* find_state_name(int32_t id) {
 static int32_t find_id(const NamedId* tbl, const char* name) {
   for (int i = 0; tbl[i].name; i++) if (strcmp(tbl[i].name, name) == 0) return tbl[i].id;
   return -1;
+}
+static int32_t find_event_id(const char* name) {
+  int32_t id = find_id(EVENTS, name);
+  if (id >= 0) return id;
+  char buf[160];
+  size_t len = strlen(name);
+  if (len >= sizeof(buf) - 3) len = sizeof(buf) - 3;
+  memcpy(buf, name, len);
+  buf[len] = '\\0';
+  for (char* dot = strrchr(buf, '.'); dot && dot > buf; ) {
+    dot[1] = '*';
+    dot[2] = '\\0';
+    id = find_id(EVENTS, buf);
+    if (id >= 0) return id;
+    *dot = '\\0';
+    dot = strrchr(buf, '.');
+  }
+  return find_id(EVENTS, "*");
 }
 static VerinVal parse_scalar(VerinRtHeader* h, const char* raw) {
   if (strcmp(raw, "true") == 0) return VERIN_TRUE;
@@ -317,7 +335,7 @@ int main(int argc, char** argv) {
       if (el >= sizeof(ename)) el = sizeof(ename) - 1;
       memcpy(ename, spec, el);
       ename[el] = '\\0';
-      int32_t ev_id = find_id(EVENTS, ename);
+      int32_t ev_id = find_event_id(ename);
       if (ev_id < 0) {
         fprintf(stderr, "Unknown event '%s'\\n", ename);
         verin_machine_free(m);
@@ -379,6 +397,7 @@ function computeRuntimeCacheKey(params: {
   fpic: boolean;
   hideVisibility: boolean;
   ltoMode: LtoMode;
+  extraCFlags: string[];
 }): string {
   const h = createHash("sha256");
   h.update(`${RUNTIME_CACHE_SCHEMA}\0`);
@@ -386,6 +405,7 @@ function computeRuntimeCacheKey(params: {
   h.update(`${process.platform}\0${process.arch}\0`);
   h.update(`${params.optLevel}\0${params.marchNative ? "native" : "generic"}\0`);
   h.update(`${params.fpic ? "pic" : "nopic"}\0${params.hideVisibility ? "hidden" : "default"}\0${params.ltoMode}\0`);
+  h.update(`${params.extraCFlags.join("\x1f")}\0`);
   const entries = readdirSync(RUNTIME_DIR, { withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => e.name)
@@ -407,6 +427,7 @@ function getOrBuildRuntimeArtifact(params: {
   fpic: boolean;
   hideVisibility: boolean;
   ltoMode: LtoMode;
+  extraCFlags: string[];
   workDir: string;
   cacheDir: string;
   noCache: boolean;
@@ -428,6 +449,7 @@ function getOrBuildRuntimeArtifact(params: {
       ...march,
       ...(params.fpic ? ["-fPIC"] : []),
       ...(params.hideVisibility ? ["-fvisibility=hidden"] : []),
+      ...params.extraCFlags,
       ...ltoCompileFlags,
       `-I${RUNTIME_DIR}`,
       params.rtC,
@@ -451,6 +473,7 @@ function getOrBuildRuntimeArtifact(params: {
     fpic: params.fpic,
     hideVisibility: params.hideVisibility,
     ltoMode: params.ltoMode,
+    extraCFlags: params.extraCFlags,
   });
   const visTag = params.hideVisibility ? "hid" : "exp";
   const cachePath = join(
@@ -579,6 +602,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         fpic: kind === "shared",
         hideVisibility: hideRuntimeSymbols,
         ltoMode,
+        extraCFlags: options.extraCFlags ?? [],
         workDir,
         cacheDir,
         noCache,

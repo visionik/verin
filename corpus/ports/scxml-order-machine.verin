@@ -1,0 +1,74 @@
+/// Hierarchical SCXML Order Fulfillment & Recovery Statechart (MIT License).
+/// Modeled on W3C SCXML / XState v5 compound checkout statecharts:
+/// - Multi-level compound states (`active.cart`, `active.checkout.payment`, `active.checkout.confirm`)
+/// - Shallow `.history` pause/resume + compound `final` payload (`confirmed(total)`) -> `on done(total)`
+/// - Eventless `always` auto-advance, `raise err.payment(...)`, dot-prefix `on err.*`, multi-event handlers
+/// - Formal safety & liveness invariants verified across all reachable states by `verifyWasm`.
+
+var items = 0
+var cents = 0
+var paid = false
+var retries = 0
+var errCount = 0
+var receipt = 0
+
+invariant items >= 0
+invariant cents >= 0
+invariant !(in(shipped) && !paid)
+
+view summary(): record = {
+  items: items,
+  cents: cents,
+  paid: paid,
+  retries: retries,
+  errCount: errCount,
+  receipt: receipt,
+}
+
+initial state active {
+  initial state cart {
+    on add_item(price: int) {
+      if price > 0 {
+        items += 1
+        cents += price
+      }
+    }
+    on checkout when items > 0 -> active.checkout
+  }
+
+  state checkout {
+    initial state payment {
+      on pay_ok {
+        paid = true
+      } -> active.checkout.confirm
+      on pay_fail {
+        retries += 1
+        raise err.payment
+      }
+    }
+
+    state confirm {
+      always when paid -> confirmed(cents)
+    }
+
+    final state confirmed(total: int)
+
+    on done(total: int) {
+      receipt = total
+    } -> shipped
+  }
+
+  on err.* {
+    errCount += 1
+  }
+  on hold -> on_hold
+  on cancel, expire -> cancelled
+}
+
+state on_hold {
+  on resume -> active.deepHistory
+  on cancel -> cancelled
+}
+
+final state shipped
+final state cancelled

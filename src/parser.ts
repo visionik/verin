@@ -1,4 +1,5 @@
 import type {
+  AlwaysHandler,
   ChildRunDecl,
   ConcurrentRegionDecl,
   BitsetDecl,
@@ -305,9 +306,9 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.views.push(d);
-      } else if (this.isKeyword("on") && this.peek(1).kind === "ident") {
+      } else if (this.isKeyword("on") && (this.peek(1).kind === "ident" || this.peek(1).kind === "*")) {
         pendingDoc = undefined;
-        prog.globalOnHandlers.push(this.parseOnHandler());
+        prog.globalOnHandlers.push(...this.parseOnHandlers());
       } else if ((this.isKeyword("after") || this.isKeyword("every")) && this.peek(1).kind === "duration") {
         pendingDoc = undefined;
         prog.globalTimers.push(this.parseTimerHandler());
@@ -407,7 +408,18 @@ class Parser {
         pendingDoc = undefined;
         this.advance();
         this.advance();
-        prog.initialState = this.expect("ident").value;
+        let initName = this.expect("ident").value;
+        while (this.check(".") && this.peek(1).kind === "ident") {
+          this.advance();
+          initName += "." + this.expect("ident").value;
+        }
+        prog.initialState = initName;
+      } else if (this.isKeyword("initial") && this.isKeyword("state", 1)) {
+        const d = this.parseStateDecl(false, true);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.initialState = d.name;
+        prog.states.push(d);
       } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
         const d = this.parseVarDecl(true);
         d.doc = pendingDoc;
@@ -1212,7 +1224,7 @@ class Parser {
       this.skipSeps();
       while (!this.check("}") && !this.check("eof")) {
         if (this.isKeyword("on")) {
-          handlers.push(this.parseOnHandler());
+          handlers.push(...this.parseOnHandlers());
         } else if (this.isKeyword("after") || this.isKeyword("every")) {
           timers.push(this.parseTimerHandler());
         } else {
@@ -1228,8 +1240,15 @@ class Parser {
     return { mode, branches, handlers, timers, span };
   }
 
-  private parseStateDecl(isFinal: boolean): StateDecl {
-    const span = isFinal ? this.expectKeyword("final").span : this.peek().span;
+  private parseStateDecl(isFinal: boolean, isInitial = false): StateDecl {
+    let span = this.peek().span;
+    if (isInitial) {
+      span = this.expectKeyword("initial").span;
+    }
+    if (isFinal) {
+      const fSpan = this.expectKeyword("final").span;
+      if (!isInitial) span = fSpan;
+    }
     this.expectKeyword("state");
     const name = this.expect("ident").value;
     const params = this.check("(") ? this.parseParamList() : [];
@@ -1241,6 +1260,7 @@ class Parser {
     const state: StateDecl = {
       name,
       isFinal,
+      ...(isInitial ? { isInitial: true } : {}),
       params,
       underContexts,
       vars: [],
@@ -1267,12 +1287,31 @@ class Parser {
         state.vars.push(this.parseVarDecl(true));
       } else if (this.isKeyword("var")) {
         state.vars.push(this.parseVarDecl(false));
+      } else if (this.isKeyword("invariant")) {
+        this.advance();
+        (state.invariants ??= []).push(this.parseExpr());
+      } else if (this.isKeyword("initial") && this.isKeyword("state", 1)) {
+        (state.children ??= []).push(this.parseStateDecl(false, true));
+      } else if (this.isKeyword("final") && this.isKeyword("state", 1)) {
+        (state.children ??= []).push(this.parseStateDecl(true, false));
+      } else if (this.isKeyword("state") && this.peek(1).kind === "ident") {
+        (state.children ??= []).push(this.parseStateDecl(false, false));
+      } else if (this.isKeyword("history") && (this.isTransitionAhead(1) || this.peek(1).kind === "{")) {
+        this.advance();
+        if (this.check("{")) state.historyDefaultAction = this.parseBlock();
+        state.historyDefault = this.parseTransitionTarget();
+      } else if (this.isKeyword("deepHistory") && (this.isTransitionAhead(1) || this.peek(1).kind === "{")) {
+        this.advance();
+        if (this.check("{")) state.deepHistoryDefaultAction = this.parseBlock();
+        state.deepHistoryDefault = this.parseTransitionTarget();
+      } else if (this.isKeyword("always") && (this.isKeyword("when", 1) || this.peek(1).kind === "{" || this.isTransitionAhead(1))) {
+        (state.alwaysHandlers ??= []).push(this.parseAlwaysHandler());
       } else if (this.isKeyword("run") && this.peek(1).kind === "ident") {
         state.childRun = this.parseChildRunDecl();
       } else if (this.isConcurrentRegionAhead()) {
         state.concurrentRegion = this.parseConcurrentRegionDecl();
       } else if (this.isKeyword("on")) {
-        state.onHandlers.push(this.parseOnHandler());
+        state.onHandlers.push(...this.parseOnHandlers());
       } else if (this.isKeyword("after") || this.isKeyword("every")) {
         state.timers.push(this.parseTimerHandler());
       } else {
@@ -1282,6 +1321,34 @@ class Parser {
     }
     this.expect("}");
     return state;
+  }
+
+  private isTransitionAhead(offset = 0): boolean {
+    const t = this.peek(offset);
+    if (t.kind === "->") return true;
+    return t.kind === "ident" && t.value === "internal" && this.peek(offset + 1).kind === "->";
+  }
+
+  private parseAlwaysHandler(): AlwaysHandler {
+    const span = this.expectKeyword("always").span;
+    let guard: Expr | undefined;
+    if (this.isKeyword("when")) {
+      this.advance();
+      guard = this.parseExpr();
+    }
+    let action: Stmt[] = [];
+    let target: TransitionTarget | undefined;
+    if (this.check("{")) {
+      action = this.parseBlock();
+      if (this.isTransitionAhead()) target = this.parseTransitionTarget();
+    } else if (this.isTransitionAhead()) {
+      target = this.parseTransitionTarget();
+      if (this.check("{")) action = this.parseBlock();
+    }
+    if (!target) {
+      throw new ParseError("Expected '-> <state>' in 'always' transition", this.peek().span);
+    }
+    return { guard, action, target, span };
   }
 
   private parseChildRunDecl(): ChildRunDecl {
@@ -1297,7 +1364,7 @@ class Parser {
       this.advance();
       this.skipSeps();
       while (!this.check("}") && !this.check("eof")) {
-        handlers.push(this.parseOnHandler());
+        handlers.push(...this.parseOnHandlers());
         this.skipSeps();
       }
       this.expect("}");
@@ -1305,10 +1372,39 @@ class Parser {
     return { machine, args, namedArgs, handlers, span };
   }
 
-  private parseOnHandler(): OnHandler {
+  private parseEventNamePattern(): string {
+    if (this.check("*")) {
+      this.advance();
+      return "*";
+    }
+    const first = this.expect("ident").value;
+    if (first === "_" && !this.check(".")) return "*";
+    let name = first;
+    while (this.check(".")) {
+      if (this.peek(1).kind === "*") {
+        this.advance();
+        this.advance();
+        name += ".*";
+        break;
+      }
+      if (this.peek(1).kind === "ident") {
+        this.advance();
+        name += "." + this.expect("ident").value;
+      } else {
+        break;
+      }
+    }
+    return name;
+  }
+
+  private parseOnHandlers(): OnHandler[] {
     const span = this.expectKeyword("on").span;
-    const evTok = this.expect("ident");
-    const event = evTok.value === "_" ? "*" : evTok.value;
+    const events: string[] = [this.parseEventNamePattern()];
+    while (this.check(",")) {
+      this.advance();
+      this.skipNewlines();
+      events.push(this.parseEventNamePattern());
+    }
     const params: string[] = [];
     const paramTypes: Array<string | undefined> = [];
     if (this.check("(")) {
@@ -1349,15 +1445,24 @@ class Parser {
 
     if (this.check("{")) {
       action = this.parseBlock();
-      if (this.check("->")) target = this.parseTransitionTarget();
-    } else if (this.check("->")) {
+      if (this.isTransitionAhead()) target = this.parseTransitionTarget();
+    } else if (this.isTransitionAhead()) {
       target = this.parseTransitionTarget();
       if (this.check("{")) action = this.parseBlock();
     } else {
       throw new ParseError("Expected '{' or '->' in 'on' handler", this.peek().span);
     }
 
-    return { event, params, ...(paramTypes.some(Boolean) ? { paramTypes } : {}), guard, underContexts, action, target, span };
+    return events.map((event) => ({
+      event,
+      params,
+      ...(paramTypes.some(Boolean) ? { paramTypes } : {}),
+      guard,
+      underContexts,
+      action,
+      target,
+      span,
+    }));
   }
 
   private parseTimerHandler(): TimerHandler {
@@ -1376,8 +1481,8 @@ class Parser {
     let target: TransitionTarget | undefined;
     if (this.check("{")) {
       action = this.parseBlock();
-      if (this.check("->")) target = this.parseTransitionTarget();
-    } else if (this.check("->")) {
+      if (this.isTransitionAhead()) target = this.parseTransitionTarget();
+    } else if (this.isTransitionAhead()) {
       target = this.parseTransitionTarget();
       if (this.check("{")) action = this.parseBlock();
     } else {
@@ -1388,8 +1493,19 @@ class Parser {
   }
 
   private parseTransitionTarget(): TransitionTarget {
-    const span = this.expect("->").span;
-    const state = this.expect("ident").value;
+    let internal = false;
+    let span = this.peek().span;
+    if (this.isKeyword("internal") && this.peek(1).kind === "->") {
+      internal = true;
+      this.advance();
+    }
+    const arrowSpan = this.expect("->").span;
+    if (!internal) span = arrowSpan;
+    let state = this.expect("ident").value;
+    while (this.check(".") && this.peek(1).kind === "ident") {
+      this.advance();
+      state += "." + this.expect("ident").value;
+    }
     const args: Expr[] = [];
     if (this.check("(")) {
       this.advance();
@@ -1406,7 +1522,7 @@ class Parser {
       }
       this.expect(")");
     }
-    return { state, args, span };
+    return { state, args, ...(internal ? { internal: true } : {}), span };
   }
 
   private parseRepeatStmt(): Stmt {
@@ -1547,9 +1663,35 @@ class Parser {
   private parseStmt(): Stmt {
     const t = this.peek();
 
-    if (this.check("->")) {
+    if (this.isTransitionAhead()) {
       const target = this.parseTransitionTarget();
       return { kind: "transition", target, span: t.span };
+    }
+
+    if (this.isKeyword("raise") && this.peek(1).kind === "ident") {
+      this.advance();
+      let event = this.expect("ident").value;
+      while (this.check(".") && this.peek(1).kind === "ident") {
+        this.advance();
+        event += "." + this.expect("ident").value;
+      }
+      const args: Expr[] = [];
+      if (this.check("(")) {
+        this.advance();
+        this.skipNewlines();
+        while (!this.check(")") && !this.check("eof")) {
+          args.push(this.parseExpr());
+          this.skipNewlines();
+          if (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+          } else {
+            break;
+          }
+        }
+        this.expect(")");
+      }
+      return { kind: "raise", event, args, span: t.span };
     }
 
     if (this.isKeyword("repeat")) {
@@ -2287,10 +2429,19 @@ class Parser {
         if (args.length === 0) {
           throw new ParseError(`'${t.value}(...)' requires at least one state name`, span);
         }
+        const flattenDotName = (arg: Expr): Expr => {
+          if (arg.kind === "prop") {
+            const base = flattenDotName(arg.object);
+            if (base.kind === "ident") {
+              return { kind: "ident", name: `${base.name}.${arg.prop}`, span: arg.span };
+            }
+          }
+          return arg;
+        };
         const makeCheck = (arg: Expr): Expr => ({
           kind: "call",
           callee: { kind: "ident", name: "inState", span },
-          args: [arg],
+          args: [flattenDotName(arg)],
           namedArgs: [],
           span,
         });
@@ -2339,11 +2490,22 @@ class Parser {
         const body = this.parseExpr();
         return { kind: "lambda", params: [param], body, span: t.span };
       }
-      // Nominal struct literal: `Token { kind: K, start, end }` (PascalCase name + `{`)
+      // Nominal struct literal: `Token { kind: K, start, end }` or spread update `Token { ...base, start: 1 }`
       if (/^[A-Z]/.test(t.value) && this.peek(1).kind === "{") {
         this.advance();
         const rawEntries = this.parseRecordEntries();
+        const spreads = rawEntries.filter((e) => e.spread);
         const entries = rawEntries.filter((e) => !e.spread).map((e) => ({ key: e.key, value: e.value }));
+        if (spreads.length > 0) {
+          if (spreads.length > 1) {
+            throw new ParseError(
+              `Struct literal '${t.value}' supports at most one '...base' spread`,
+              t.span.line,
+              t.span.col,
+            );
+          }
+          return { kind: "struct_with", base: spreads[0]!.value, entries, span: t.span };
+        }
         return { kind: "struct_lit", structName: t.value, entries, span: t.span };
       }
       // Typed array & SoA constructors: `i32[n]`, `i32[n; fill]`, `i32[]`, `i32[](cap: n)`, `Token[]`, `Token[](cap: n)`, `soa Node[n]`

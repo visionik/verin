@@ -5,6 +5,33 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-30
+
+### Added
+- **Full Core W3C SCXML / Harel Hierarchical Statecharts (`src/compose.ts`, `src/parser.ts`, `src/checker.ts`, `src/wasm-emit.ts`, `src/wasm-rt-emit.ts`, `src/llvm-emit.ts`, `src/diagram.ts`):**
+  - Nested compound states with `initial state`, state-scoped `invariant`, parent-scoped RAII `var`s, static LCA `exit -> action -> entry` ordering, and nested Mermaid `stateDiagram-v2` boxes.
+  - `internal ->` vs SCXML external `->` transitions, shallow `.history` & deep `.deepHistory` (including `history { action } -> fallback` default transitions that run only on first visit), and compound `final state ok(val)` -> parent `on done(v)` payload handoff.
+  - Eventless `always [when guard]` transitions and zero-allocation FIFO internal `raise ev(arg)` event queue (`i32[64]` in Fast WASM & LLVM Native; `always` beats `raise` per W3C SCXML Appendix D).
+  - Event matching & concurrency ergonomics: `on *` wildcard (keeping `on _` silently accepted), multi-event `on a, b`, dot-prefix wildcards `on err.*` across all 3 engines and `raise`, multi-target parallel entry `-> par(a2, b2)` with compile-time same-region error, direct branch escape out of `parallel` with sibling exits and compile-time dual-escape race error, and `in(S)` subtree & parallel predicates.
+  - **22 W3C SCXML IRP Conformance Suites** (`test/scxml-irp-conformance.test.ts`, 55+ official IRP cases) verified across Safe WASM, Fast WASM, and LLVM Native.
+- **Heavy Differential, Chaos, ASAN/UBSAN/LSan & Parser Fuzzing (`test/fuzz-scxml-differential.test.ts`, `test/fuzz-asan-parser.test.ts`):**
+  - 1,000-transition W3C SCXML Appendix D unflattened reference oracle differential fuzzer, 3-engine (Safe WASM / Fast WASM / LLVM `-O3`) parity fuzzer, TigerBeetle step-by-step crash/rehydrate chaos harness, ASAN + UBSAN + LeakSanitizer (`detect_leaks=1` zero leaks), and 2,047-input deterministic parser/checker crash & hang fuzzer.
+- **Examples, Corpus & Playground (`examples/15-scxml-release-orchestrator.verin`, `corpus/run-batch45.ts`):**
+  - Added runnable SCXML + `bitset` release orchestrator example (`examples/15-scxml-release-orchestrator.verin`), expanded polyglot corpus to **226 libraries** with `scxml-order-machine` (-52.9% SLOC) and `tcp-flags-bitset` (-49.3% SLOC, **2.11x faster** than V8 in LLVM Native), and added interactive SCXML + `bitset` showcase to the Browser Playground and website.
+
+### Fixed
+- **Runtime Memory Safety & Zero-Leak Fixes (`runtime/verin_rt.c`, `runtime/verin_s2_rt.inc`, `runtime/verin_rt.h`, `runtime/verin_rt.wasm`, `src/llvm-emit.ts`):**
+  - Fixed critical `transact` heap-use-after-free and broken durable list/record rollback by retaining all heap-refcounted `VerinVal` tags in `verin_tx_begin` and unifying CoW defer-release in `verin_tx_end`, `verin_map_cow_durable`, and `verin_tbuf_cow_durable` (also promoting `VERIN_ELEM_VAL` elements during tbuf CoW).
+  - Fixed 2.15 MB `transact` CoW leak on `map` / `map.lru`, static-literal map key leak in `verin_str_dup_heap`, initial `rc == 2` leak in `verin_map_new`, and durable slot leaks in `@verin_machine_free` / `verin_rt_destroy` (verified 0 bytes leaked under LeakSanitizer `detect_leaks=1`).
+- **Compiler & Build Fixes (`src/wasm-emit.ts`, `src/wasm-rt-emit.ts`, `src/parser.ts`, `src/checker.ts`, `src/native-build.ts`):**
+  - Fixed `RangeError: Maximum call stack size exceeded` in WASM section emission on >100 KB modules.
+  - Lowered `StructName { ...base, field: val }` single-spread literals to `struct_with` instead of dropping spreads, deduplicated identical diagnostics across flattened compound leaves, and included `extraCFlags` in the native runtime artifact cache key.
+
+## [0.5.3] - 2026-11-30
+
+### Added
+- **First-Class Named Packed `bitset Name [: u8|u16|u32] { ... }`:** Zero-allocation hardware flag sets with direct `f.flag` boolean reads, coalesced multi-flag writes, `.all()`/`.any()`/`.none()`/`.count()`/`.raw()`/`.has()`/`.clear()`/`.fill()`, static `Name.ALL`/`Name.NONE`/`Name.flag` masks, and full support across Safe WASM, Fast WASM, LLVM Native, `verifyWasm`, Z3 SMT-LIB2 (`(_ BitVec N)`), Lean 4, and TLA+.
+
 ## [0.4.1] - 2026-11-29
 
 ### Added

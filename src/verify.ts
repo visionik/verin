@@ -403,8 +403,15 @@ export function emitSmtLib(checked: CheckedProgram): string {
     lines.push(`; bitset ${bs.name}${bs.backingType ? ` : ${bs.backingType}` : ""}: ${legend}; ALL=${bs.allMask}`);
     lines.push(`(define-sort ${smtIdent(bs.name)} () Int)`);
   }
+  const structFieldSorts = new Map<string, Map<string, string>>();
   for (const st of checked.program.structs ?? []) {
-    const fields = st.fields.map((f) => `(${smtIdent(st.name)}_${smtIdent(f.name)} ${smtSortFromTypeName(f.typeName)})`).join(" ");
+    const fm = new Map<string, string>();
+    const fields = st.fields.map((f) => {
+      const s = smtSortFromTypeName(f.typeName);
+      fm.set(f.name, s);
+      return `(${smtIdent(st.name)}_${smtIdent(f.name)} ${s})`;
+    }).join(" ");
+    structFieldSorts.set(st.name, fm);
     lines.push(`(declare-datatypes ((${smtIdent(st.name)} 0)) (((mk_${smtIdent(st.name)} ${fields}))))`);
   }
   lines.push("");
@@ -440,7 +447,7 @@ export function emitSmtLib(checked: CheckedProgram): string {
   const initClauses = [`(= state ${smtIdent(checked.manifest.initialState)})`];
   for (const v of checked.program.vars) {
     const sort = inferSmtSort(v.init, v.typeName);
-    initClauses.push(`(= ${smtIdent(v.name)} ${exprToSmtTyped(v.init, sort)})`);
+    initClauses.push(`(= ${smtIdent(v.name)} ${exprToSmtTyped(v.init, sort, structFieldSorts)})`);
   }
   lines.push(`(define-fun init () Bool (and ${initClauses.join(" ")}))`);
 
@@ -450,8 +457,8 @@ export function emitSmtLib(checked: CheckedProgram): string {
     safetyExprs.length === 0
       ? "true"
       : safetyExprs.length === 1
-        ? exprToSmt(safetyExprs[0])
-        : `(and ${safetyExprs.map(exprToSmt).join(" ")})`;
+        ? exprToSmt(safetyExprs[0], structFieldSorts)
+        : `(and ${safetyExprs.map((e) => exprToSmt(e, structFieldSorts)).join(" ")})`;
   lines.push(`(define-fun safety () Bool ${safetyBody})`);
   lines.push("");
 
@@ -489,13 +496,13 @@ function inferSmtSort(expr: Expr, typeName?: string): string {
   return "Int";
 }
 
-function exprToSmtTyped(expr: Expr, sort: string): string {
+function exprToSmtTyped(expr: Expr, sort: string, structFieldSorts?: Map<string, Map<string, string>>): string {
   if (sort.startsWith("(_ BitVec ") && expr.kind === "int") {
     const bits = Number(sort.slice(10, -1));
     const v = BigInt(Math.trunc(expr.value)) & ((1n << BigInt(bits)) - 1n);
     return `(_ bv${v.toString()} ${bits})`;
   }
-  return exprToSmt(expr);
+  return exprToSmt(expr, structFieldSorts);
 }
 
 function smtBitAndConst(x: string, mask: number): string {
@@ -546,7 +553,7 @@ function isSingleBitBand(expr: Expr): { x: Expr; bitVal: number } | null {
   return null;
 }
 
-function exprToSmt(expr: Expr): string {
+function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string>>): string {
   switch (expr.kind) {
     case "int":
     case "float":
@@ -561,9 +568,15 @@ function exprToSmt(expr: Expr): string {
       if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
         return `${smtIdent(expr.object.name)}_${smtIdent(expr.prop)}`;
       }
-      return `(${smtIdent(expr.prop)} ${exprToSmt(expr.object)})`;
-    case "struct_lit":
-      return `(mk_${smtIdent(expr.structName)} ${expr.entries.map((e) => exprToSmt(e.value)).join(" ")})`;
+      return `(${smtIdent(expr.prop)} ${exprToSmt(expr.object, structFieldSorts)})`;
+    case "struct_lit": {
+      const fm = structFieldSorts?.get(expr.structName);
+      const args = expr.entries.map((e) => {
+        const fs = fm?.get(e.key);
+        return fs ? exprToSmtTyped(e.value, fs, structFieldSorts) : exprToSmt(e.value, structFieldSorts);
+      });
+      return `(mk_${smtIdent(expr.structName)} ${args.join(" ")})`;
+    }
     case "unary":
       return expr.op === "!" ? `(not ${exprToSmt(expr.expr)})` : `(- ${exprToSmt(expr.expr)})`;
     case "ternary":

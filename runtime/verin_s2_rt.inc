@@ -1437,7 +1437,7 @@ static uint32_t verin_next_pow2(uint32_t v) {
 
 static VerinStr* verin_str_dup_heap(VerinStr* s) {
   VerinStr* cp = (VerinStr*)malloc(sizeof(VerinStr) + s->len + 1);
-  cp->rc = 1; cp->len = s->len; cp->flags = s->flags & ~VERIN_STR_ARENA;
+  cp->rc = 1; cp->len = s->len; cp->flags = s->flags & ~(VERIN_STR_ARENA | VERIN_STR_STATIC | VERIN_STR_BUILDER);
   cp->hash = s->hash;
   char* p = (char*)(cp + 1);
   if (s->len > 0) memcpy(p, s->ptr, s->len);
@@ -1512,7 +1512,6 @@ static int32_t verin_map_find_bucket(const VerinMap* m, const char* k, uint32_t 
 }
 
 VerinVal verin_map_new(VerinRtHeader* h, int32_t cap, int32_t lru_cap) {
-  (void)h;
   VerinMap* m = (VerinMap*)calloc(1, sizeof(VerinMap));
   m->base.rc = 1;
   m->base.flags = VERIN_REC_MAP | (lru_cap > 0 ? VERIN_REC_LRU : 0u);
@@ -1525,7 +1524,9 @@ VerinVal verin_map_new(VerinRtHeader* h, int32_t cap, int32_t lru_cap) {
   m->bucket_cap = verin_next_pow2(m->node_cap * 2);
   m->buckets = (int32_t*)malloc(sizeof(int32_t) * m->bucket_cap);
   for (uint32_t i = 0; i < m->bucket_cap; i++) m->buckets[i] = -1;
-  return verin_tag_ptr(VERIN_TAG_REC, m);
+  VerinVal mv = verin_tag_ptr(VERIN_TAG_REC, m);
+  if (h) verin_defer_push(h, mv);
+  return mv;
 }
 
 static VerinMap* verin_map_clone(const VerinMap* src) {
@@ -1547,13 +1548,13 @@ static VerinMap* verin_map_clone(const VerinMap* src) {
 
 void verin_map_cow_durable(VerinRtHeader* h, VerinVal* slot) {
   if (!slot || ((*slot) & VERIN_TAG_MASK) != VERIN_TAG_REC) return;
-  VerinRec* r = (VerinRec*)(uintptr_t)((*slot) & VERIN_PTR_MASK);
+  VerinVal old = *slot;
+  VerinRec* r = (VerinRec*)(uintptr_t)(old & VERIN_PTR_MASK);
   if (!(r->flags & VERIN_REC_MAP)) return;
   if (r->rc <= 1) return;
-  r->rc--;
   VerinMap* cp = verin_map_clone((const VerinMap*)r);
   *slot = verin_tag_ptr(VERIN_TAG_REC, cp);
-  (void)h;
+  verin_defer_push(h, old);
 }
 
 static VerinVal verin_map_get_raw(VerinRtHeader* h, VerinMap* m, VerinVal kv, int touch) {
