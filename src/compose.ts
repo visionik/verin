@@ -859,6 +859,8 @@ export function lowerConcurrentRegions(
     }>;
     compositeName: (tuple: string[]) => string;
     initTuple: string[];
+    tuples: string[][];
+    sentinel: string;
   }
   const parallelMetaByName = new Map<string, ParallelRegionMeta>();
 
@@ -983,7 +985,7 @@ export function lowerConcurrentRegions(
 
       brProg = lowerChildRuns(brProg, [...extraMachines, ...prog.machines], [...extraTraits, ...(prog.traits ?? [])], diagnostics);
       brProg = expandTraits(brProg, [...extraTraits, ...(prog.traits ?? [])], diagnostics);
-      brProg = lowerCompoundStates(brProg, diagnostics);
+      brProg = lowerCompoundStates(brProg, diagnostics, { skipRaise: true });
       brProg = applyDurableUnderPolicies(brProg);
 
       // Ergonomics: attach region-level `entry { ... }` / `exit { ... }` hooks onto the region's non-final states.
@@ -1129,6 +1131,8 @@ export function lowerConcurrentRegions(
               return { ...s, decl: { ...s.decl, init: renameExpr(s.decl.init) } };
             case "emit":
               return { ...s, args: s.args.map(renameExpr) };
+            case "raise":
+              return { ...s, args: s.args.map(renameExpr) };
             case "if":
               return { ...s, cond: renameExpr(s.cond), thenBranch: renameStmts(s.thenBranch), elseBranch: renameStmts(s.elseBranch) };
             case "for":
@@ -1229,7 +1233,7 @@ export function lowerConcurrentRegions(
       `${parentState.name}__${tuple.map((s) => (s === "__done__" ? "done" : s === "__failed__" ? "failed" : s)).join("__")}`;
 
     const initTuple = resolvedBranches.map((rb) => rb.initStateName);
-    parallelMetaByName.set(parentState.name, { parentState, resolvedBranches, compositeName, initTuple });
+    parallelMetaByName.set(parentState.name, { parentState, resolvedBranches, compositeName, initTuple, tuples, sentinel });
 
     // Parent entry state initializes all branches and transitions into initial composite state
     const entryStmts: Stmt[] = [...parentState.body];
@@ -1799,15 +1803,143 @@ export function lowerConcurrentRegions(
     outStates = outStates.map(rewriteMultiTargetState);
   }
 
+  // Expand `in(par)`, `in(par.left.a2)`, `in(left.a2)`, and `in(a2)` across parallel composite states (IRP 396)!
+  const parallelInStateMap = new Map<string, string[]>();
+  const bareBranchStateOwners = new Map<string, number>();
+  for (const [, meta] of parallelMetaByName) {
+    for (const rb of meta.resolvedBranches) {
+      for (const st of rb.nonFinal) {
+        bareBranchStateOwners.set(st.name, (bareBranchStateOwners.get(st.name) ?? 0) + 1);
+      }
+    }
+  }
+  for (const [parName, meta] of parallelMetaByName) {
+    const allComp = [parName, ...meta.tuples.map((t) => meta.compositeName(t))];
+    parallelInStateMap.set(parName, allComp);
+    meta.resolvedBranches.forEach((rb, bIdx) => {
+      const branchActive = meta.tuples.filter((t) => t[bIdx] !== meta.sentinel).map((t) => meta.compositeName(t));
+      if (branchActive.length > 0) parallelInStateMap.set(`${parName}.${rb.name}`, branchActive);
+      for (const st of rb.nonFinal) {
+        const matching = meta.tuples.filter((t) => t[bIdx] === st.name).map((t) => meta.compositeName(t));
+        if (matching.length === 0) continue;
+        parallelInStateMap.set(`${parName}.${rb.name}.${st.name}`, matching);
+        parallelInStateMap.set(`${rb.name}.${st.name}`, matching);
+        if (bareBranchStateOwners.get(st.name) === 1 && !parallelInStateMap.has(st.name)) {
+          parallelInStateMap.set(st.name, matching);
+        }
+      }
+    });
+  }
+
+  const expandParInStateExpr = (e: Expr): Expr => {
+    switch (e.kind) {
+      case "call":
+        if (
+          e.callee.kind === "ident" &&
+          (e.callee.name === "inState" || e.callee.name === "in_state") &&
+          e.args.length === 1 &&
+          e.args[0].kind === "ident"
+        ) {
+          const targets = parallelInStateMap.get(e.args[0].name);
+          if (targets && targets.length > 0) {
+            const mk = (stName: string): Expr => ({
+              kind: "call",
+              callee: { kind: "ident", name: "inState", span: e.span },
+              args: [{ kind: "ident", name: stName, span: e.span }],
+              namedArgs: [],
+              span: e.span,
+            });
+            let acc = mk(targets[0]!);
+            for (let i = 1; i < targets.length; i++) {
+              acc = { kind: "binary", op: "||", left: acc, right: mk(targets[i]!), span: e.span };
+            }
+            return acc;
+          }
+          return e;
+        }
+        return {
+          ...e,
+          callee: expandParInStateExpr(e.callee),
+          args: e.args.map(expandParInStateExpr),
+          namedArgs: e.namedArgs.map((na) => ({ ...na, value: expandParInStateExpr(na.value) })),
+        };
+      case "unary":
+        return { ...e, expr: expandParInStateExpr(e.expr) };
+      case "binary":
+        return { ...e, left: expandParInStateExpr(e.left), right: expandParInStateExpr(e.right) };
+      case "ternary":
+        return { ...e, cond: expandParInStateExpr(e.cond), thenExpr: expandParInStateExpr(e.thenExpr), elseExpr: expandParInStateExpr(e.elseExpr) };
+      case "record":
+      case "struct_lit":
+        return { ...e, entries: e.entries.map((en) => ({ ...en, value: expandParInStateExpr(en.value) })) };
+      case "list":
+        return { ...e, items: e.items.map(expandParInStateExpr) };
+      case "prop":
+        return { ...e, object: expandParInStateExpr(e.object) };
+      case "index":
+        return { ...e, object: expandParInStateExpr(e.object), index: expandParInStateExpr(e.index) };
+      default:
+        return e;
+    }
+  };
+  const expandParInStateStmts = (stmts: Stmt[]): Stmt[] =>
+    stmts.map((s) => {
+      switch (s.kind) {
+        case "assign":
+          return { ...s, value: expandParInStateExpr(s.value) };
+        case "var":
+          return { ...s, decl: { ...s.decl, init: expandParInStateExpr(s.decl.init) } };
+        case "if":
+          return { ...s, cond: expandParInStateExpr(s.cond), thenBranch: expandParInStateStmts(s.thenBranch), elseBranch: expandParInStateStmts(s.elseBranch) };
+        case "for":
+          return { ...s, iterable: expandParInStateExpr(s.iterable), body: expandParInStateStmts(s.body) };
+        case "return":
+          return { ...s, value: s.value ? expandParInStateExpr(s.value) : undefined };
+        case "expr":
+          return { ...s, expr: expandParInStateExpr(s.expr) };
+        case "emit":
+          return { ...s, args: s.args.map(expandParInStateExpr) };
+        case "raise":
+          return { ...s, args: s.args.map(expandParInStateExpr) };
+        default:
+          return s;
+      }
+    });
+  const expandParInStateOnState = (st: StateDecl): StateDecl => ({
+    ...st,
+    entry: expandParInStateStmts(st.entry),
+    exit: expandParInStateStmts(st.exit),
+    body: expandParInStateStmts(st.body),
+    invariants: st.invariants ? st.invariants.map(expandParInStateExpr) : undefined,
+    children: st.children ? st.children.map(expandParInStateOnState) : undefined,
+    onHandlers: st.onHandlers.map((h) => ({
+      ...h,
+      guard: h.guard ? expandParInStateExpr(h.guard) : undefined,
+      action: expandParInStateStmts(h.action),
+    })),
+    timers: st.timers.map((t) => ({
+      ...t,
+      guard: t.guard ? expandParInStateExpr(t.guard) : undefined,
+      action: expandParInStateStmts(t.action),
+    })),
+  });
+
+  if (parallelInStateMap.size > 0) {
+    outStates = outStates.map(expandParInStateOnState);
+  }
+
   return {
     ...prog,
     uses: Array.from(mergedUses),
     policies: mergedPolicies,
-    fns: mergedFns,
+    fns: mergedFns.map((fn) => (parallelInStateMap.size > 0 ? { ...fn, body: expandParInStateStmts(fn.body) } : fn)),
+    views: prog.views.map((vw) => (parallelInStateMap.size > 0 ? { ...vw, body: expandParInStateStmts(vw.body) } : vw)),
     frames: mergedFrames,
     grammars: mergedGrammars,
     vars: mergedVars,
-    invariants: mergedInvariants,
+    invariants: parallelInStateMap.size > 0 ? mergedInvariants.map(expandParInStateExpr) : mergedInvariants,
+    eventuallyProps: parallelInStateMap.size > 0 ? prog.eventuallyProps.map(expandParInStateExpr) : prog.eventuallyProps,
+    ensures: parallelInStateMap.size > 0 ? prog.ensures.map(expandParInStateExpr) : prog.ensures,
     states: outStates,
   };
 }
@@ -1843,12 +1975,16 @@ interface CompoundStateNode {
  * `internal ->` vs external `->`, and eventless `always` transitions into flat
  * leaf states with exact static LCA exit -> action -> entry microstep chains.
  */
-export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnostic[]): Program {
+export function lowerCompoundStates(
+  prog: Program,
+  diagnostics: ComposeDiagnostic[],
+  opts?: { skipRaise?: boolean },
+): Program {
   // Pre-scan all statements for SCXML `raise <event>[(args...)]` internal queue statements
   const raisedEventIds = new Map<string, number>();
   let maxRaiseArgs = 0;
   const scanStmtsForRaise = (stmts?: Stmt[]) => {
-    if (!stmts) return;
+    if (!stmts || opts?.skipRaise) return;
     for (const s of stmts) {
       if (s.kind === "raise") {
         if (!raisedEventIds.has(s.event)) raisedEventIds.set(s.event, raisedEventIds.size + 1);
@@ -2363,6 +2499,10 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
           out.push({ ...s, args: s.args.map((a) => rewriteExpr(a, scopeNode, renames, shadowed)) });
           break;
         case "raise": {
+          if (opts?.skipRaise) {
+            out.push({ ...s, args: s.args.map((a) => rewriteExpr(a, scopeNode, renames, shadowed)) });
+            break;
+          }
           const evId = raisedEventIds.get(s.event) ?? 0;
           const argPushStmts: Stmt[] = [];
           for (let ai = 0; ai < maxRaiseArgs; ai++) {

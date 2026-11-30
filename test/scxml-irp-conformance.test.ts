@@ -954,3 +954,246 @@ final state abortB
     `Expected parallel escape race error, got: ${JSON.stringify(chk.diagnostics)}`,
   );
 });
+
+test("IRP 396: in(par), in(par.left.a2), and in(a2) inside active parallel regions + invariants", () => {
+  const src = `
+var inParDuringEntry = false
+view status(): record = {
+  inPar: in(par),
+  inA1: in(a1),
+  inA2: in(a2),
+  inLeftA2: in(par.left.a2),
+  inB1: in(b1),
+  inB2: in(b2),
+  inDone: in(finished)
+}
+
+invariant !(in(par) && in(finished))
+
+state boot {
+  on start -> par
+}
+
+state par {
+  parallel {
+    left {
+      state a1 { on advA -> a2 }
+      state a2 { on endA -> aDone }
+      final state aDone
+    }
+    right {
+      state b1 { on advB -> b2 }
+      state b2 { on endB -> bDone }
+      final state bDone
+    }
+  } {
+    on all_done -> finished
+  }
+}
+
+final state finished
+`;
+  const rStart = runAll(src, ["start"], "status");
+  assert.deepEqual(rStart.safe, {
+    inPar: true,
+    inA1: true,
+    inA2: false,
+    inLeftA2: false,
+    inB1: true,
+    inB2: false,
+    inDone: false,
+  });
+  assert.deepEqual(rStart.fast, rStart.safe);
+  assert.deepEqual(rStart.llvm, rStart.safe);
+
+  const rAdv = runAll(src, ["start", "advA", "advB"], "status");
+  assert.deepEqual(rAdv.safe, {
+    inPar: true,
+    inA1: false,
+    inA2: true,
+    inLeftA2: true,
+    inB1: false,
+    inB2: true,
+    inDone: false,
+  });
+  assert.deepEqual(rAdv.fast, rAdv.safe);
+  assert.deepEqual(rAdv.llvm, rAdv.safe);
+
+  const rFin = runAll(src, ["start", "advA", "advB", "endA", "endB"], "status");
+  assert.deepEqual(rFin.safe, {
+    inPar: false,
+    inA1: false,
+    inA2: false,
+    inLeftA2: false,
+    inB1: false,
+    inB2: false,
+    inDone: true,
+  });
+  assert.deepEqual(rFin.fast, rFin.safe);
+  assert.deepEqual(rFin.llvm, rFin.safe);
+});
+
+test("IRP 354 / 378c: External self-transition on a leaf state runs exit -> action -> entry and resets leaf state-scoped vars", () => {
+  const src = `
+var log = ""
+var lastX = -1
+view out(): record = { log: log, lastX: lastX }
+
+state s0 {
+  var x = 10
+  entry { log = log + "E:" + str(x) + ";" }
+  exit  { log = log + "X:" + str(x) + ";"; lastX = x }
+  on inc   { x += 1 }
+  on reset { log = log + "ACT;" } -> s0
+  on done  -> end
+}
+final state end
+`;
+  // Note: s0 is a flat leaf with self-transition `-> s0` AND test inside a compound parent too!
+  const compoundSelfSrc = `
+var log = ""
+var lastX = -1
+view out(): record = { log: log, lastX: lastX }
+
+state box {
+  entry { log = log + "Eb;" }
+  exit  { log = log + "Xb;" }
+
+  state s0 {
+    var x = 10
+    entry { log = log + "E0;" }
+    exit  { log = log + "X0:" + str(x) + ";"; lastX = x }
+    on inc   { x += 1 }
+    on reset { log = log + "ACT;" } -> s0
+    on stop  -> end
+  }
+}
+final state end
+`;
+  const r = runAll(compoundSelfSrc, ["inc", "inc", "reset", "inc", "stop"], "out");
+  // Boot: Eb;E0; -> inc twice (x=12) -> reset (exits s0 ONLY, NOT box!): X0:12;ACT;E0; (x reset to 10!) -> inc (x=11) -> stop: X0:11;Xb;
+  assert.deepEqual(r.safe, { log: "Eb;E0;X0:12;ACT;E0;X0:11;Xb;", lastX: 11 });
+  assert.deepEqual(r.fast, r.safe);
+  assert.deepEqual(r.llvm, r.safe);
+});
+
+test("IRP 407b: Ancestor exit cancels active child `after` timer (no spurious timeout after leaving compound state)", () => {
+  const src = `
+var timedOut = false
+view getTimedOut: bool = timedOut
+
+state mapped {
+  on cancel -> idle
+
+  state waiting {
+    after 5s { timedOut = true } -> expired
+  }
+}
+
+state idle {
+  on restart -> mapped
+}
+final state expired
+`;
+  // Compile & check waiting timers before vs after `cancel`
+  const { wasm } = compile(src, { mode: "safe" });
+  const m = createLiveMachine(wasm);
+  assert.equal(m.getSnapshot().state, "mapped.waiting");
+  assert.equal(m.getSnapshot().waiting?.timers.length, 1);
+
+  m.step({ name: "cancel" });
+  assert.equal(m.getSnapshot().state, "idle");
+  assert.equal(m.getSnapshot().waiting?.timers.length ?? 0, 0);
+  assert.equal(m.view("getTimedOut"), false);
+
+  // Also verify verifyWasm proves no timer fires from `idle`!
+  const vr = verifyWasm(wasm, { maxDepth: 10, maxStates: 500 });
+  assert.equal(vr.ok, true);
+});
+
+test("IRP 558 / 560: `raise ev(arg)` from inside a `parallel` branch feeds internal FIFO queue cleanly", () => {
+  const src = `
+var log = ""
+var total = 0
+view out(): record = { log: log, total: total }
+
+state par {
+  parallel {
+    left {
+      state l0 {
+        on kick {
+          log = log + "L_KICK;"
+          raise followUp(7)
+        } -> l1
+      }
+      state l1 {
+        on followUp(n) {
+          log = log + "L_FU:" + str(n) + ";"
+          total += n
+        } -> lDone
+      }
+      final state lDone
+    }
+    right {
+      state r0 {
+        on followUp(n) {
+          log = log + "R_FU:" + str(n) + ";"
+          total += n
+        } -> rDone
+      }
+      final state rDone
+    }
+  } {
+    on all_done { log = log + "ALL;" } -> finished
+  }
+}
+
+final state finished
+`;
+  // `kick` moves left l0->l1 and raises `followUp(7)` -> internal queue broadcasts `followUp(7)` to BOTH left(l1) AND right(r0) -> ALL!
+  const r = runAll(src, ["kick"], "out");
+  assert.deepEqual(r.safe, { log: "L_KICK;L_FU:7;R_FU:7;ALL;", total: 14 });
+  assert.deepEqual(r.fast, r.safe);
+  assert.deepEqual(r.llvm, r.safe);
+  assert.equal(r.safeState, "finished");
+});
+
+test("IRP 388b / 579c: Deep history on a compound parent containing a `parallel` child restores exact parallel sub-configuration", () => {
+  const src = `
+var log = ""
+view getLog: str = log
+
+state work {
+  on pause -> paused
+
+  state par {
+    parallel {
+      left {
+        state a1 { on advA { log = log + "A2;" } -> a2 }
+        state a2 { on endA -> aDone }
+        final state aDone
+      }
+      right {
+        state b1 { on advB { log = log + "B2;" } -> b2 }
+        state b2 { on endB -> bDone }
+        final state bDone
+      }
+    } {
+      on all_done { log = log + "DONE;" } -> workDone
+    }
+  }
+
+  state workDone {}
+}
+
+state paused {
+  on resumeDeep -> work.deepHistory
+}
+`;
+  // Advance left to a2 (right stays b1), pause, resumeDeep -> restores exact `work.par__a2__b1` so advB + endA + endB finishes!
+  const r = runAll(src, ["advA", "pause", "resumeDeep", "advB", "endA", "endB"], "getLog");
+  assert.equal(r.safe, "A2;B2;DONE;");
+  assert.equal(r.fast, r.safe);
+  assert.equal(r.llvm, r.safe);
+  assert.equal(r.safeState, "work.workDone");
+});
