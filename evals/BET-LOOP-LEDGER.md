@@ -884,3 +884,19 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Go duplicate constants on `15-scxml-release-orchestrator.verin` & `scxml-order-machine.verin`: **`3 -> 0`** (`EventErrWildcard`, `EventErrBuild`, `EventErrNet` all distinct).
   - `test/bindgen.test.ts`, `test/diff-and-worker-ui.test.ts`, `test/v03-features.test.ts`, `test/oop-compose.test.ts`: **15 / 15 PASS** (including live `clang` + `python3` `.so` + Node 22 TS execution).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 51 - 64-Bit Bit-Parallel Thompson NFA + Globstar Fast Paths + Direct LLVM `path.*` & `glob.match` `i1` Lowering + `**/` Boundary Bugfix
+- **Category:** Faster + Reliability Bug Fix (C11/WASM S2 Runtime + LLVM Native Compiler + Safe WASM)
+- **Hypothesis:** Profiling the slowest corpus port (`gitignore-match`, `3.913us`, `0.057x` vs V8) revealed 4 compounding bottlenecks: (1) `verin_glob_match_raw` fell back to a byte-array `memset` NFA for `**/seg/**`, `pfx/**/*.ext`, and `*.ext/**`; (2) general NFA matching scanned all `m` tokens and cleared `nxt` on every character without early exit; (3) `path.base/dir/ext/norm` in LLVM Native allocated a `VerinList` and dispatched through `verin_ns_call` string comparisons; and (4) `glob.match(...)` inside boolean expressions boxed `i1 -> VerinVal -> verin_is_truthy`. Differential fuzzing (25,260 randomized cases) ALSO uncovered a real pre-existing 3-engine semantic bug: single-state `**/` allowed epsilon-skipping after consuming non-`/` characters (causing `build/**/index.js` to falsely match `build/xindex.js`!).
+- **Changes:**
+  - `runtime/verin_s2_rt.inc`, `runtime/verin_rt.h`, rebuilt `runtime/verin_rt.wasm`: fixed 2-state `**/` (`gs_slash_enter` + `gs_slash_body`) NFA semantics; added Fast Paths 3b (`*<lit>/**`), 4 (`**/<lit>/**`), 5 (`<pfx>/**/<sfx>`), and 6 (64-bit bit-parallel active-bit Thompson NFA for `m <= 63` with early exit on dead state); extracted direct C helpers `verin_path_norm`, `verin_path_dir`, `verin_path_base`, `verin_path_ext`.
+  - `src/s2-stdlib.ts`: fixed the matching 2-state `**/` NFA boundary bug in Safe WASM / JS `globMatch`.
+  - `src/llvm-emit.ts`: added direct zero-alloc LLVM lowering for `path.base/dir/ext/norm` and direct unboxed `i1` lowering for `glob.match` in `emitBoolExpr`.
+  - `test/v06-stdlib-perf.test.ts`: added 3-engine (Safe WASM == Fast WASM == LLVM Native) regression assertions for strict `**/` directory boundary matching and fast-path globs.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Batch 4 (`posix-path`) and Batch 12 (`gitignore-match`) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Differential C fuzzer under ASAN + UBSAN + LSan: **`25,260 / 25,260` exact parity, 0 sanitizer errors, 0 bytes leaked**.
+  - `gitignore-match`: **`3.913us -> 1.13–1.35us` (~3.0–3.5x faster LLVM Native)**; `posix-path`: **`0.268us -> 0.207us` (`-22.8%`, `4.04x` faster than V8 JS!)**; 16-lib polyglot `wasmFastUs` **`-9.2%`** (`1.0666 -> 0.9683us`), `llvmUs` **`-1.6%`**, 100% parity.
+  - `test/v06-stdlib-perf.test.ts` + `test/corpus.test.ts`: **all PASS** (3-engine parity verified).
+- **Verdict:** **PROMOTED.**

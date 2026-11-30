@@ -444,6 +444,12 @@ fn test_net_glob(): record {
   g5 = gc.match("docs/intro.md")
   // Linear-time stress check (would explode an exponential backtracking glob!)
   gStress = glob.match("a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  // Strict globstar directory boundary semantics (globstar-slash must match 0 dirs or end in /)
+  gBoundary1 = glob.match("build/**/index.js", "build/xindex.js")
+  gBoundary2 = glob.match("**/node_modules/**", "xnode_modules/a.js")
+  gSegHit = glob.match("**/node_modules/**", "a/node_modules/b.js")
+  gStarDirHit = glob.match("*.log/**", "debug.log/foo")
+  gStarDirMiss = glob.match("*.log/**", "debug.log")
 
   // Pure POSIX path
   pn = path.norm("/a/b/../c/./d//e")
@@ -466,6 +472,7 @@ fn test_net_glob(): record {
 
   return {
     g1, g2, g3, g4, g5, gStress,
+    gBoundary1, gBoundary2, gSegHit, gStarDirHit, gStarDirMiss,
     pn, pj, pd, pb, pe,
     v4Ver: v4.version, v4Int: v4.v4, v6Ver: v6.version, badIsNull: bad == null,
     c1, c2, c6, priv1, priv0, lo4, lo6
@@ -476,6 +483,8 @@ view run(): record = test_net_glob()
 state ready { on go() -> done() }
 final state done
 `;
+  const { wasm: safeWasm } = compile(src, { mode: "safe" });
+  const safeRes = createLiveMachine(safeWasm, {}, { mode: "safe" }).view("run") as Record<string, unknown>;
   const { wasm } = compile(src, { mode: "fast" });
   const live = createLiveMachine(wasm, {}, { mode: "fast" });
   const wasmRes = live.view("run") as Record<string, unknown>;
@@ -487,6 +496,12 @@ final state done
   assert.equal(wasmRes.g4, true);
   assert.equal(wasmRes.g5, true);
   assert.equal(wasmRes.gStress, false);
+  assert.equal(wasmRes.gBoundary1, false);
+  assert.equal(wasmRes.gBoundary2, false);
+  assert.equal(wasmRes.gSegHit, true);
+  assert.equal(wasmRes.gStarDirHit, true);
+  assert.equal(wasmRes.gStarDirMiss, false);
+  assert.deepEqual(safeRes, wasmRes);
   assert.equal(wasmRes.pn, "/a/c/d/e");
   assert.equal(wasmRes.pj, "/srv/static/index.html");
   assert.equal(wasmRes.pd, "/srv/app");

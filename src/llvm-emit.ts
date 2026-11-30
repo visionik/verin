@@ -4732,6 +4732,20 @@ class LlvmFnBuilder {
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
+          if (
+            expr.callee.object.kind === "ident" &&
+            expr.callee.object.name === "glob" &&
+            m === "match" &&
+            expr.args.length === 2
+          ) {
+            const a0 = this.emitExpr(expr.args[0]);
+            const a1 = this.emitExpr(expr.args[1]);
+            const c = this.fresh("gm");
+            const b = this.fresh("gmb");
+            this.emit(`${c} = call i32 @verin_glob_match(ptr %m, i64 ${a0}, i64 ${a1})`);
+            this.emit(`${b} = icmp ne i32 ${c}, 0`);
+            return b;
+          }
         }
         break;
     }
@@ -5725,6 +5739,20 @@ class LlvmFnBuilder {
         this.emit(`${c} = call i32 @verin_glob_match(ptr %m, i64 ${a0}, i64 ${a1})`);
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
+      }
+      if (ns === "path" && expr.args.length === 1) {
+        const pathFn =
+          fn === "base" ? "@verin_path_base" :
+          fn === "dir" ? "@verin_path_dir" :
+          fn === "ext" ? "@verin_path_ext" :
+          fn === "norm" ? "@verin_path_norm" :
+          null;
+        if (pathFn) {
+          const a0 = this.emitExpr(expr.args[0]);
+          const r = this.fresh("pth");
+          this.emit(`${r} = call i64 ${pathFn}(ptr %m, i64 ${a0})`);
+          return r;
+        }
       }
       if (ns === "bytes" && fn === "base64.url.decode" && expr.args.length === 1) {
         const a0 = this.emitExpr(expr.args[0]);
@@ -10226,6 +10254,10 @@ entry:
     `declare i32 @verin_u8_is_ws(i32)`,
     `declare i32 @verin_u8_is_ascii(i32)`,
     `declare i32 @verin_glob_match(ptr, i64, i64)`,
+    `declare i64 @verin_path_norm(ptr, i64)`,
+    `declare i64 @verin_path_dir(ptr, i64)`,
+    `declare i64 @verin_path_base(ptr, i64)`,
+    `declare i64 @verin_path_ext(ptr, i64)`,
     `declare i32 @verin_ip_cidr_has(ptr, i64, i64)`,
     `declare i32 @verin_ip_is_loopback(ptr, i64)`,
     `declare double @verin_bytes_crc32(ptr, i64)`,

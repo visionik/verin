@@ -1920,6 +1920,83 @@ static int32_t verin_glob_match_raw(const char* pat, uint32_t pn, const char* tx
     if (pfx_lit) {
       return tn > plen && txt[plen] == '/' && memcmp(txt, pat, plen) == 0;
     }
+    /* Fast path 3b: single leading star + literal segment (no slash) + slash-globstar */
+    if (plen >= 2 && pat[0] == '*' && pat[1] != '*') {
+      int seg_lit = 1;
+      for (uint32_t i = 1; i < plen; i++) {
+        char c = pat[i];
+        if (c == '*' || c == '?' || c == '[' || c == '/') { seg_lit = 0; break; }
+      }
+      if (seg_lit) {
+        const char* sl = (const char*)memchr(txt, '/', tn);
+        if (!sl) return 0;
+        uint32_t seg_len = (uint32_t)(sl - txt);
+        uint32_t slen = plen - 1;
+        return seg_len >= slen && memcmp(txt + (seg_len - slen), pat + 1, slen) == 0;
+      }
+    }
+  }
+  /* Fast path 4: globstar-slash + literal segment + slash-globstar */
+  if (pn >= 7 && pat[0] == '*' && pat[1] == '*' && pat[2] == '/' &&
+      pat[pn - 3] == '/' && pat[pn - 2] == '*' && pat[pn - 1] == '*') {
+    const char* mid = pat + 3;
+    uint32_t mlen = pn - 6;
+    int mid_lit = 1;
+    for (uint32_t i = 0; i < mlen; i++) {
+      char c = mid[i];
+      if (c == '*' || c == '?' || c == '[' || c == '/') { mid_lit = 0; break; }
+    }
+    if (mid_lit) {
+      if (tn > mlen && txt[mlen] == '/' && memcmp(txt, mid, mlen) == 0) return 1;
+      uint32_t pos = 0;
+      while (pos + mlen + 1 < tn) {
+        const char* sl = (const char*)memchr(txt + pos, '/', tn - pos);
+        if (!sl) return 0;
+        uint32_t next = (uint32_t)(sl - txt) + 1;
+        if (next + mlen < tn && txt[next + mlen] == '/' && memcmp(txt + next, mid, mlen) == 0) return 1;
+        pos = next;
+      }
+      return 0;
+    }
+  }
+  /* Fast path 5: literal prefix + slash-globstar-slash + suffix (star-ext or literal) */
+  for (uint32_t i = 1; i + 3 < pn; i++) {
+    if (pat[i] == '/' && pat[i + 1] == '*' && pat[i + 2] == '*' && pat[i + 3] == '/') {
+      int pfx_lit = 1;
+      for (uint32_t k = 0; k < i; k++) {
+        char c = pat[k];
+        if (c == '*' || c == '?' || c == '[') { pfx_lit = 0; break; }
+      }
+      if (pfx_lit) {
+        if (tn <= i || txt[i] != '/' || memcmp(txt, pat, i) != 0) return 0;
+        const char* rest = txt + i + 1;
+        uint32_t rlen = tn - i - 1;
+        const char* sfx = pat + i + 4;
+        uint32_t slen = pn - i - 4;
+        if (slen >= 2 && sfx[0] == '*' && sfx[1] != '*') {
+          int tail_lit = 1;
+          for (uint32_t k = 1; k < slen; k++) {
+            char c = sfx[k];
+            if (c == '*' || c == '?' || c == '[' || c == '/') { tail_lit = 0; break; }
+          }
+          if (tail_lit) {
+            uint32_t tlen = slen - 1;
+            return rlen >= tlen && memcmp(rest + (rlen - tlen), sfx + 1, tlen) == 0;
+          }
+        } else if (slen >= 1) {
+          int tail_lit = 1;
+          for (uint32_t k = 0; k < slen; k++) {
+            char c = sfx[k];
+            if (c == '*' || c == '?' || c == '[' || c == '/') { tail_lit = 0; break; }
+          }
+          if (tail_lit) {
+            if (rlen == slen && memcmp(rest, sfx, slen) == 0) return 1;
+            return rlen > slen && rest[rlen - slen - 1] == '/' && memcmp(rest + (rlen - slen), sfx, slen) == 0;
+          }
+        }
+      }
+      break;
+    }
   }
   VerinGlobTok stack_toks[128];
   VerinGlobTok* toks = pn < 128 ? stack_toks : (VerinGlobTok*)malloc(sizeof(VerinGlobTok) * (pn + 1));
@@ -1934,8 +2011,13 @@ static int32_t verin_glob_match_raw(const char* pat, uint32_t pn, const char* tx
       }
       if (dbl) {
         int slash_opt = (i < pn && pat[i] == '/');
-        if (slash_opt) i++;
-        toks[m++] = (VerinGlobTok){ slash_opt ? 4 : 3, 0, 0, 0, 0 };
+        if (slash_opt) {
+          i++;
+          toks[m++] = (VerinGlobTok){ 4, 0, 0, 0, 0 }; /* gs_slash_enter: eps->j+2, any->j+1, '/'->j+2 */
+          toks[m++] = (VerinGlobTok){ 6, 0, 0, 0, 0 }; /* gs_slash_body:  any->j, '/'->j+1 (no eps) */
+        } else {
+          toks[m++] = (VerinGlobTok){ 3, 0, 0, 0, 0 };
+        }
       } else {
         toks[m++] = (VerinGlobTok){ 2, 0, 0, 0, 0 };
       }
@@ -1956,11 +2038,79 @@ static int32_t verin_glob_match_raw(const char* pat, uint32_t pn, const char* tx
       toks[m++] = (VerinGlobTok){ 0, (uint8_t)c, 0, 0, 0 }; i++;
     }
   }
+  /* Fast path 6: 64-bit bit-parallel Thompson NFA for m <= 63 (zero memset, early exit on dead state) */
+  if (m <= 63) {
+    uint64_t q_mask = 0, star_mask = 0, dstar_mask = 0, gs_enter_mask = 0, gs_body_mask = 0, other_mask = 0;
+    for (uint32_t j = 0; j < m; j++) {
+      uint64_t bit = 1ULL << j;
+      uint8_t k = toks[j].kind;
+      if (k == 1) q_mask |= bit;
+      else if (k == 2) star_mask |= bit;
+      else if (k == 3) dstar_mask |= bit;
+      else if (k == 4) gs_enter_mask |= bit;
+      else if (k == 6) gs_body_mask |= bit;
+      else other_mask |= bit;
+    }
+    uint64_t eps1_mask = star_mask | dstar_mask;
+    uint64_t cur = 1ULL;
+    for (;;) {
+      uint64_t next = cur | ((cur & eps1_mask) << 1) | ((cur & gs_enter_mask) << 2);
+      if (next == cur) break;
+      cur = next;
+    }
+    for (uint32_t i = 0; i < tn; i++) {
+      uint8_t ch = (uint8_t)txt[i];
+      uint64_t nxt = (cur & (dstar_mask | gs_body_mask)) | ((cur & gs_enter_mask) << 1);
+      if (ch == '/') {
+        nxt |= ((cur & gs_enter_mask) << 2) | ((cur & gs_body_mask) << 1);
+      } else {
+        nxt |= (cur & star_mask) | ((cur & q_mask) << 1);
+      }
+      uint64_t active = cur & other_mask;
+      while (active) {
+        uint32_t j = (uint32_t)__builtin_ctzll(active);
+        active &= active - 1;
+        VerinGlobTok t = toks[j];
+        if (t.kind == 0) {
+          if (ch == t.ch) nxt |= 1ULL << (j + 1);
+        } else if (ch != '/') {
+          int hit = 0;
+          for (uint32_t k = t.cls_start; k < t.cls_end; ) {
+            if (k + 2 < t.cls_end && pat[k + 1] == '-') {
+              if (ch >= (uint8_t)pat[k] && ch <= (uint8_t)pat[k + 2]) hit = 1;
+              k += 3;
+            } else {
+              if (ch == (uint8_t)pat[k]) hit = 1;
+              k++;
+            }
+          }
+          if (t.neg ? !hit : hit) nxt |= 1ULL << (j + 1);
+        }
+      }
+      if (!nxt) {
+        if (pn >= 128) free(toks);
+        return 0;
+      }
+      for (;;) {
+        uint64_t closed = nxt | ((nxt & eps1_mask) << 1) | ((nxt & gs_enter_mask) << 2);
+        if (closed == nxt) break;
+        nxt = closed;
+      }
+      cur = nxt;
+    }
+    int32_t ans = (int32_t)((cur >> m) & 1ULL);
+    if (pn >= 128) free(toks);
+    return ans;
+  }
   uint8_t s_cur[129], s_nxt[129];
   uint8_t* cur = m < 128 ? s_cur : (uint8_t*)malloc(m + 1);
   uint8_t* nxt = m < 128 ? s_nxt : (uint8_t*)malloc(m + 1);
   memset(cur, 0, m + 1); cur[0] = 1;
-  for (uint32_t j = 0; j < m; j++) if (cur[j] && toks[j].kind >= 2 && toks[j].kind <= 4) cur[j + 1] = 1;
+  for (uint32_t j = 0; j < m; j++) {
+    if (!cur[j]) continue;
+    if (toks[j].kind == 2 || toks[j].kind == 3) cur[j + 1] = 1;
+    else if (toks[j].kind == 4 && j + 2 <= m) cur[j + 2] = 1;
+  }
   for (uint32_t i = 0; i < tn; i++) {
     uint8_t ch = (uint8_t)txt[i];
     memset(nxt, 0, m + 1);
@@ -1971,7 +2121,8 @@ static int32_t verin_glob_match_raw(const char* pat, uint32_t pn, const char* tx
       else if (t.kind == 1) { if (ch != '/') nxt[j + 1] = 1; }
       else if (t.kind == 2) { if (ch != '/') nxt[j] = 1; }
       else if (t.kind == 3) { nxt[j] = 1; }
-      else if (t.kind == 4) { nxt[j] = 1; if (ch == '/') nxt[j + 1] = 1; }
+      else if (t.kind == 4) { nxt[j + 1] = 1; if (ch == '/' && j + 2 <= m) nxt[j + 2] = 1; }
+      else if (t.kind == 6) { nxt[j] = 1; if (ch == '/') nxt[j + 1] = 1; }
       else if (t.kind == 5 && ch != '/') {
         int hit = 0;
         for (uint32_t k = t.cls_start; k < t.cls_end; ) {
@@ -1986,7 +2137,11 @@ static int32_t verin_glob_match_raw(const char* pat, uint32_t pn, const char* tx
         if (t.neg ? !hit : hit) nxt[j + 1] = 1;
       }
     }
-    for (uint32_t j = 0; j < m; j++) if (nxt[j] && toks[j].kind >= 2 && toks[j].kind <= 4) nxt[j + 1] = 1;
+    for (uint32_t j = 0; j < m; j++) {
+      if (!nxt[j]) continue;
+      if (toks[j].kind == 2 || toks[j].kind == 3) nxt[j + 1] = 1;
+      else if (toks[j].kind == 4 && j + 2 <= m) nxt[j + 2] = 1;
+    }
     uint8_t* tmp = cur; cur = nxt; nxt = tmp;
   }
   int32_t ans = cur[m];
@@ -2143,6 +2298,42 @@ int32_t verin_ip_is_loopback(VerinRtHeader* h, VerinVal addrv) {
   return ip.bytes[15] == 1;
 }
 
+VerinVal verin_path_norm(VerinRtHeader* h, VerinVal v) {
+  VerinStr* s = verin_val_to_sstr(h, v);
+  return verin_path_norm_raw(h, s->ptr, s->len);
+}
+
+VerinVal verin_path_dir(VerinRtHeader* h, VerinVal v) {
+  VerinStr* s = verin_val_to_sstr(h, v);
+  uint32_t l = s->len; while (l > 1 && s->ptr[l - 1] == '/') l--;
+  int32_t idx = -1;
+  for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
+  if (idx < 0) return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, ".", 1));
+  int32_t end = idx;
+  while (end > 1 && s->ptr[end - 1] == '/') end--;
+  if (end == 0) return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, "/", 1));
+  return verin_str_view_arena(h, s->ptr, (uint32_t)end);
+}
+
+VerinVal verin_path_base(VerinRtHeader* h, VerinVal v) {
+  VerinStr* s = verin_val_to_sstr(h, v);
+  uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
+  if (l == 0) return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, (s->len > 0 && s->ptr[0] == '/') ? "/" : "", (s->len > 0 && s->ptr[0] == '/') ? 1 : 0));
+  int32_t idx = -1;
+  for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
+  return idx < 0 ? verin_str_view_arena(h, s->ptr, l) : verin_str_view_arena(h, s->ptr + idx + 1, l - (uint32_t)idx - 1);
+}
+
+VerinVal verin_path_ext(VerinRtHeader* h, VerinVal v) {
+  VerinStr* s = verin_val_to_sstr(h, v);
+  uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
+  uint32_t bstart = 0;
+  for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { bstart = (uint32_t)(i + 1); break; }
+  int32_t dot = -1;
+  for (int32_t i = (int32_t)l - 1; i > (int32_t)bstart; i--) if (s->ptr[i] == '.') { dot = i; break; }
+  return dot <= (int32_t)bstart ? verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR) : verin_str_view_arena(h, s->ptr + dot, l - (uint32_t)dot);
+}
+
 /* ============================================================================
  * 6. Unified S2 Dispatchers (hooked into `verin_cap_call` & `verin_method_call`)
  * ============================================================================ */
@@ -2190,9 +2381,7 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
 
   /* `path.*` */
   if (ns_len == 4 && memcmp(ns, "path", 4) == 0) {
-    if (fn_len == 4 && memcmp(fn, "norm", 4) == 0) {
-      VerinStr* s = verin_val_to_sstr(h, a0); *out = verin_path_norm_raw(h, s->ptr, s->len); return 1;
-    }
+    if (fn_len == 4 && memcmp(fn, "norm", 4) == 0) { *out = verin_path_norm(h, a0); return 1; }
     if (fn_len == 4 && memcmp(fn, "join", 4) == 0) {
       VerinStr* sa = verin_val_to_sstr(h, a0); VerinStr* sb = verin_val_to_sstr(h, a1);
       if (sa->len == 0) { *out = verin_path_norm_raw(h, sb->ptr, sb->len); return 1; }
@@ -2201,37 +2390,9 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
       memcpy(tmp, sa->ptr, sa->len); tmp[sa->len] = '/'; memcpy(tmp + sa->len + 1, sb->ptr, sb->len);
       *out = verin_path_norm_raw(h, tmp, sa->len + sb->len + 1); return 1;
     }
-    if (fn_len == 3 && memcmp(fn, "dir", 3) == 0) {
-      VerinStr* s = verin_val_to_sstr(h, a0);
-      uint32_t l = s->len; while (l > 1 && s->ptr[l - 1] == '/') l--;
-      int32_t idx = -1;
-      for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
-      if (idx < 0) { *out = verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, ".", 1)); return 1; }
-      int32_t end = idx;
-      while (end > 1 && s->ptr[end - 1] == '/') end--;
-      if (end == 0) *out = verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, "/", 1));
-      else *out = verin_str_view_arena(h, s->ptr, (uint32_t)end);
-      return 1;
-    }
-    if (fn_len == 4 && memcmp(fn, "base", 4) == 0) {
-      VerinStr* s = verin_val_to_sstr(h, a0);
-      uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
-      if (l == 0) { *out = verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, (s->len > 0 && s->ptr[0] == '/') ? "/" : "", (s->len > 0 && s->ptr[0] == '/') ? 1 : 0)); return 1; }
-      int32_t idx = -1;
-      for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
-      *out = idx < 0 ? verin_str_view_arena(h, s->ptr, l) : verin_str_view_arena(h, s->ptr + idx + 1, l - (uint32_t)idx - 1);
-      return 1;
-    }
-    if (fn_len == 3 && memcmp(fn, "ext", 3) == 0) {
-      VerinStr* s = verin_val_to_sstr(h, a0);
-      uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
-      uint32_t bstart = 0;
-      for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { bstart = (uint32_t)(i + 1); break; }
-      int32_t dot = -1;
-      for (int32_t i = (int32_t)l - 1; i > (int32_t)bstart; i--) if (s->ptr[i] == '.') { dot = i; break; }
-      *out = dot <= (int32_t)bstart ? verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR) : verin_str_view_arena(h, s->ptr + dot, l - (uint32_t)dot);
-      return 1;
-    }
+    if (fn_len == 3 && memcmp(fn, "dir", 3) == 0) { *out = verin_path_dir(h, a0); return 1; }
+    if (fn_len == 4 && memcmp(fn, "base", 4) == 0) { *out = verin_path_base(h, a0); return 1; }
+    if (fn_len == 3 && memcmp(fn, "ext", 3) == 0) { *out = verin_path_ext(h, a0); return 1; }
   }
 
   /* `ip.*` */

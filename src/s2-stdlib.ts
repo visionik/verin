@@ -928,7 +928,9 @@ export function globMatch(pattern: string, text: string): boolean {
     | { kind: "lit"; ch: number }
     | { kind: "any1" }
     | { kind: "star" }
-    | { kind: "globstar"; slashOpt: boolean }
+    | { kind: "globstar" }
+    | { kind: "gs_slash_enter" }
+    | { kind: "gs_slash_body" }
     | { kind: "class"; neg: boolean; ranges: Array<[number, number]> };
 
   const toks: Tok[] = [];
@@ -942,8 +944,13 @@ export function globMatch(pattern: string, text: string): boolean {
       }
       if (dbl) {
         const slashOpt = i < pattern.length && pattern[i] === "/";
-        if (slashOpt) i++;
-        toks.push({ kind: "globstar", slashOpt });
+        if (slashOpt) {
+          i++;
+          toks.push({ kind: "gs_slash_enter" });
+          toks.push({ kind: "gs_slash_body" });
+        } else {
+          toks.push({ kind: "globstar" });
+        }
       } else {
         toks.push({ kind: "star" });
       }
@@ -989,6 +996,7 @@ export function globMatch(pattern: string, text: string): boolean {
       if (!arr[j]) continue;
       const t = toks[j];
       if (t.kind === "star" || t.kind === "globstar") arr[j + 1] = 1;
+      else if (t.kind === "gs_slash_enter" && j + 2 <= m) arr[j + 2] = 1;
     }
   };
   epsClosure(cur);
@@ -1006,12 +1014,13 @@ export function globMatch(pattern: string, text: string): boolean {
       } else if (t.kind === "star") {
         if (c !== 47) nxt[j] = 1;
       } else if (t.kind === "globstar") {
-        if (t.slashOpt) {
-          nxt[j] = 1;
-          if (c === 47) nxt[j + 1] = 1;
-        } else {
-          nxt[j] = 1;
-        }
+        nxt[j] = 1;
+      } else if (t.kind === "gs_slash_enter") {
+        nxt[j + 1] = 1;
+        if (c === 47 && j + 2 <= m) nxt[j + 2] = 1;
+      } else if (t.kind === "gs_slash_body") {
+        nxt[j] = 1;
+        if (c === 47) nxt[j + 1] = 1;
       } else if (t.kind === "class") {
         if (c !== 47) {
           let hit = false;
