@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { formatTraceTimeline, traceExecution } from "../src/index.ts";
+import { check, diffManifests, formatTraceTimeline, generateMarkdownDocs, parse, toMermaid, traceExecution } from "../src/index.ts";
 
 test("traceExecution tracks transitions, var diffs, timers (@timer), emits, views, and refused events", () => {
   const src = `
@@ -107,4 +107,49 @@ test("verin trace CLI works with --event, --tick, --strict, and --json on exampl
   assert.equal(json.totalSteps, 6);
   assert.equal(json.finalVars.approved, true);
   assert.equal(json.finalVars.attempts, 1);
+});
+
+test("Cycle 46: SCXML & bitset cleanliness across traceExecution, diffManifests, toMermaid, and generateMarkdownDocs", () => {
+  const src = readFileSync("examples/15-scxml-release-orchestrator.verin", "utf8");
+  const report = traceExecution(src, {
+    label: "15-scxml",
+    events: [{ name: "build_ok" }, { name: "pause" }, { name: "resume" }, { name: "checks_ok" }],
+  });
+
+  // 1. No internal __scxml_* / __shist_* / __dhist_* compiler vars leak into trace varDiffs or finalVars
+  assert.equal(report.done, true);
+  assert.equal(report.finalState, "live");
+  for (const k of Object.keys(report.finalVars)) {
+    assert.ok(!k.startsWith("__scxml_") && !k.startsWith("__shist_") && !k.startsWith("__dhist_"), `Leaked internal var: ${k}`);
+  }
+  for (const st of report.steps) {
+    for (const d of st.varDiffs) {
+      assert.ok(!d.name.startsWith("__scxml_") && !d.name.startsWith("__shist_") && !d.name.startsWith("__dhist_"), `Leaked internal diff: ${d.name}`);
+    }
+  }
+  // Opt-in includeInternalVars still exposes them for compiler debugging
+  const debugReport = traceExecution(src, { label: "15-scxml-dbg", includeInternalVars: true });
+  assert.ok(Object.keys(debugReport.finalVars).some((k) => k.startsWith("__scxml_")));
+
+  // 2. diffManifests ignores internal compiler vars when adding/removing `raise`
+  const v1 = check(parse(`var x = 0\ninitial state p { initial state a { on go -> b }; state b { on done -> fin } }\nfinal state fin`));
+  const v2 = check(parse(`var x = 0\ninitial state p { initial state a { on go { raise ping } -> b }; state b { on ping { x += 1 }; on done -> fin } }\nfinal state fin`));
+  const diff = diffManifests(v1.manifest, v2.manifest);
+  assert.equal(diff.vars.added.length, 0, `Internal vars leaked into diffManifests: ${JSON.stringify(diff.vars)}`);
+  assert.equal(diff.vars.removed.length, 0);
+
+  // 3. toMermaid deduplicates edges and collapses concrete err.build/err.net duplicates covered by err.*
+  const chk = check(parse(src));
+  const mmd = toMermaid(chk);
+  assert.ok(!mmd.includes(": on err.build"), "Redundant err.build edge should collapse into err.*");
+  assert.ok(!mmd.includes(": on err.net"), "Redundant err.net edge should collapse into err.*");
+  const edgeLines = mmd.split("\n").filter((l) => l.includes("-->"));
+  assert.equal(edgeLines.length, new Set(edgeLines).size, "toMermaid must not emit duplicate edges");
+
+  // 4. generateMarkdownDocs documents packed bitsets with bit/mask/flag table
+  const md = generateMarkdownDocs(chk, "Release Orchestrator");
+  assert.match(md, /## Packed Bitsets/);
+  assert.match(md, /### `bitset GateFlags : u8`/);
+  assert.match(md, /\| 0 \| `0x01` \| `built` \|/);
+  assert.match(md, /\| 3 \| `0x08` \| `notified` \|/);
 });

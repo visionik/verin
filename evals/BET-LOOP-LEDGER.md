@@ -803,3 +803,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/pipe-verbs-parity.test.ts`: **5 / 5 passing** (100% 3-engine parity on `path.join` 3–4 args, `omit`/`select` on lists & single records with `.field` & string keys, variadic `sort`, `fs.glob`, and `fs.glob.batch`).
   - `npm run build` + `node website/build.ts`: **clean**, 0 warnings, 0 new dependencies.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 46 - SCXML & Bitset UX/AX/DX Cleanliness (`verin trace`, `verin diff`, `verin diagram`, `verin doc`)
+- **Category:** Better UX + Better AX + Better DX (Post-v0.6.0 Polish)
+- **Hypothesis:** Auditing `verin trace`, `verin diff`, `verin diagram`, and `verin doc` on v0.6.0's hierarchical SCXML + `bitset` example (`examples/15-scxml-release-orchestrator.verin`) revealed 4 concrete leaks of compiler internals into user/agent output: (1) `traceExecution` dumped 64-element `__scxml_iq=[0,0,0,...]` and `__shist_*`/`__dhist_*` internal vars on every step; (2) `diffManifests` flagged internal `__scxml_*` vars as schema changes when adding/removing `raise`; (3) `toMermaid` emitted duplicate edges and noisy concrete `err.build`/`err.net` expansions already covered by `err.*`; and (4) `generateMarkdownDocs` omitted `bitset` declarations entirely.
+- **Changes:**
+  - `src/trace.ts`: filtered internal compiler variables (`__scxml_*`, `__shist_*`, `__dhist_*`, `__sc_*`, `__par_*`, `__rep_*`, `__retry_*`, `__prev__`) from `varDiffs` and `finalVars` by default (opt-in `includeInternalVars: true` for compiler debugging).
+  - `src/diff.ts`: excluded internal compiler variables from `diffManifests` variable diffs so adding `raise` or `.history` does not create spurious schema diffs.
+  - `src/diagram.ts`: deduplicated Mermaid edges and collapsed concrete prefix-wildcard expansions (`on err.build`) covered by `on err.*` as well as redundant `always`-inherited action edges.
+  - `src/docgen.ts`: added `## Packed Bitsets` section rendering bit-index, hex mask, and flag-name Markdown tables for every `bitset` declaration.
+  - `test/trace-cli.test.ts`: added regression coverage for all 4 improvements.
+- **Measurement:**
+  - `verin trace` Step 0 var output on `examples/15-scxml-release-orchestrator.verin`: **`310 chars -> 79 chars` (`-74.5%`)**, 0 internal compiler vars leaked.
+  - `verin diagram` edge count on `examples/15-scxml-release-orchestrator.verin`: **`42 -> 26 edges` (`-38.1%`)**, 0 duplicate edges.
+  - `verin diff` adding `raise` to compound state: **`0` spurious var diffs** (down from 6 internal vars).
+  - `test/trace-cli.test.ts`, `test/diff-and-worker-ui.test.ts`, `test/scxml-compound.test.ts`, `test/website.test.ts`: **all passing**.
+- **Verdict:** **PROMOTED.**

@@ -52,31 +52,49 @@ export function toMermaid(checked: CheckedProgram): string {
     }
   };
 
+  const seenEdges = new Set<string>();
+  const pushEdge = (src: string, dest: string, label?: string) => {
+    const key = `${src}|${dest}|${label ?? ""}`;
+    if (seenEdges.has(key)) return;
+    seenEdges.add(key);
+    lines.push(label ? `  ${src} --> ${dest}: ${label}` : `  ${src} --> ${dest}`);
+  };
+
   for (const st of checked.states) {
     const srcId = mId(st.name);
     const direct = new Set<string>();
     collectTransitions(st.entry, direct);
     collectTransitions(st.body, direct);
     for (const dest of direct) {
-      lines.push(`  ${srcId} --> ${mId(dest)}`);
+      pushEdge(srcId, mId(dest));
     }
+    // Track prefix wildcard handlers (`on err.*`) so redundant concrete expansions (`on err.build`) are collapsed.
+    const prefixWildcards = st.onHandlers
+      .filter((h) => h.event.endsWith(".*"))
+      .map((h) => h.event.slice(0, -1));
+    const isCoveredByPrefix = (ev: string) =>
+      !ev.endsWith(".*") && prefixWildcards.some((pfx) => ev.startsWith(pfx));
+
     for (const h of st.onHandlers) {
+      if (isCoveredByPrefix(h.event)) continue;
       if (h.target) {
-        lines.push(`  ${srcId} --> ${mId(h.target.state)}: on ${h.event}`);
+        pushEdge(srcId, mId(h.target.state), `on ${h.event}`);
       }
       const nested = new Set<string>();
       collectTransitions(h.action, nested);
       for (const dest of nested) {
-        lines.push(`  ${srcId} --> ${mId(dest)}: on ${h.event}`);
+        // Avoid noisy duplicate edges to the same target already reachable unconditionally via `entry`/`always`.
+        if (direct.has(dest) && h.target?.state !== dest) continue;
+        pushEdge(srcId, mId(dest), `on ${h.event}`);
       }
     }
     for (const tm of st.timers) {
       if (tm.target) {
-        lines.push(`  ${srcId} --> ${mId(tm.target.state)}: ${tm.kind} ${tm.durationRaw}`);
+        pushEdge(srcId, mId(tm.target.state), `${tm.kind} ${tm.durationRaw}`);
       }
     }
     if (st.isFinal) {
-      lines.push(`  ${srcId} --> [*]`);
+      pushEdge(srcId, "[*]");
     }
   }
 

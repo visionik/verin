@@ -144,6 +144,22 @@ export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Mod
     out.push("");
   }
 
+  // Packed Bitsets (v0.6+)
+  if ((prog.bitsets?.length ?? 0) > 0) {
+    out.push("## Packed Bitsets");
+    out.push("");
+    for (const bs of prog.bitsets!) {
+      out.push(`### \`bitset ${bs.name} : ${bs.backingType}\``);
+      out.push("");
+      out.push("| Bit | Mask | Flag |");
+      out.push("| ---: | :--- | :--- |");
+      for (const f of bs.flags) {
+        out.push(`| ${f.bit} | \`0x${f.mask.toString(16).padStart(2, "0")}\` | \`${f.name}\` |`);
+      }
+      out.push("");
+    }
+  }
+
   // Binary Frames (RFC ASCII Bit Layouts!)
   if (prog.frames.length > 0) {
     out.push("## Binary Wire Frames");

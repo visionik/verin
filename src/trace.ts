@@ -53,6 +53,7 @@ export interface TraceOptions {
   views?: Array<{ name: string; args?: unknown[] }>;
   hostOptions?: HostOptions;
   emitOptions?: EmitWasmOptions;
+  includeInternalVars?: boolean;
 }
 
 export interface TraceReport {
@@ -80,7 +81,20 @@ function stableValJson(v: unknown): string {
   }
 }
 
-function computeVarDiffs(prev: Snapshot | null, next: Snapshot): TraceVarDiff[] {
+function isInternalCompilerVar(name: string): boolean {
+  return (
+    name.startsWith("__scxml_") ||
+    name.startsWith("__shist_") ||
+    name.startsWith("__dhist_") ||
+    name.startsWith("__sc_") ||
+    name.startsWith("__par_") ||
+    name.startsWith("__rep_") ||
+    name.startsWith("__retry_") ||
+    name === "__prev__"
+  );
+}
+
+function computeVarDiffs(prev: Snapshot | null, next: Snapshot, includeInternal = false): TraceVarDiff[] {
   const diffs: TraceVarDiff[] = [];
   const compareScope = (
     scope: "var" | "state",
@@ -89,6 +103,7 @@ function computeVarDiffs(prev: Snapshot | null, next: Snapshot): TraceVarDiff[] 
   ) => {
     const keys = new Set([...Object.keys(beforeMap), ...Object.keys(afterMap)]);
     for (const k of Array.from(keys).sort()) {
+      if (!includeInternal && isInternalCompilerVar(k)) continue;
       const hasBefore = Object.prototype.hasOwnProperty.call(beforeMap, k);
       const hasAfter = Object.prototype.hasOwnProperty.call(afterMap, k);
       const bVal = hasBefore ? beforeMap[k] : undefined;
@@ -139,7 +154,7 @@ export function traceExecution(source: string, options: TraceOptions = {}): Trac
       : undefined,
     fuelUsed: cur.fuelUsed,
     wallMs: wall0,
-    varDiffs: computeVarDiffs(null, cur.snapshot),
+    varDiffs: computeVarDiffs(null, cur.snapshot, Boolean(options.includeInternalVars)),
     emits: cur.emits ?? [],
     waitingEvents: Array.from(new Set(cur.snapshot.waiting?.events ?? [])),
     waitingTimers: (cur.snapshot.waiting?.timers ?? []).map((t) => `${t.kind} ${t.durationRaw}`),
@@ -180,7 +195,7 @@ export function traceExecution(source: string, options: TraceOptions = {}): Trac
         : undefined,
       fuelUsed: next.fuelUsed,
       wallMs: wMs,
-      varDiffs: computeVarDiffs(prevSnap, next.snapshot),
+      varDiffs: computeVarDiffs(prevSnap, next.snapshot, Boolean(options.includeInternalVars)),
       emits: next.emits ?? [],
       waitingEvents: Array.from(new Set(next.snapshot.waiting?.events ?? [])),
       waitingTimers: (next.snapshot.waiting?.timers ?? []).map((t) => `${t.kind} ${t.durationRaw}`),
@@ -204,6 +219,14 @@ export function traceExecution(source: string, options: TraceOptions = {}): Trac
     }
   }
 
+  const includeInternal = Boolean(options.includeInternalVars);
+  const rawFinalVars = { ...(cur.snapshot.rootVars ?? {}), ...(cur.snapshot.stateVars ?? {}) };
+  const finalVars: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rawFinalVars)) {
+    if (!includeInternal && isInternalCompilerVar(k)) continue;
+    finalVars[k] = v;
+  }
+
   return {
     label: options.label ?? "<inline>",
     wasmBytes: wasm.byteLength,
@@ -216,7 +239,7 @@ export function traceExecution(source: string, options: TraceOptions = {}): Trac
     eventuallySatisfied: cur.eventuallySatisfied,
     allAccepted: steps.every((s) => s.accepted),
     output: cur.output,
-    finalVars: { ...(cur.snapshot.rootVars ?? {}), ...(cur.snapshot.stateVars ?? {}) },
+    finalVars,
     views,
     steps,
   };
