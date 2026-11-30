@@ -1242,6 +1242,17 @@ export function check(rawProgram: Program): CheckedProgram {
     })),
   };
 
+  // Deduplicate identical diagnostics that can be emitted across flattened compound leaves.
+  const seenDiag = new Set<string>();
+  const dedupedDiagnostics: Diagnostic[] = [];
+  for (const d of diagnostics) {
+    const key = `${d.severity}|${d.line}|${d.col}|${d.message}`;
+    if (!seenDiag.has(key)) {
+      seenDiag.add(key);
+      dedupedDiagnostics.push(d);
+    }
+  }
+
   return {
     program: effectiveProgram,
     states,
@@ -1251,7 +1262,7 @@ export function check(rawProgram: Program): CheckedProgram {
     implicitTerminalState,
     manifest,
     symbols,
-    diagnostics,
+    diagnostics: dedupedDiagnostics,
   };
 }
 

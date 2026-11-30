@@ -264,8 +264,15 @@ function encodeName(str: string): number[] {
   return [...uleb(bytes.length), ...bytes];
 }
 
+function appendBytes(dst: number[], src: number[]): void {
+  for (let i = 0; i < src.length; i++) dst.push(src[i]!);
+}
+
 function encodeSection(id: number, payload: number[]): number[] {
-  return [id, ...uleb(payload.length), ...payload];
+  const out: number[] = [id];
+  appendBytes(out, uleb(payload.length));
+  appendBytes(out, payload);
+  return out;
 }
 
 class StringPool {
@@ -6388,12 +6395,14 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     ...directViewBodies,
     ...lm.bodies,
   ];
-  sections.push(...encodeSection(10, [...uleb(bodies.length), ...bodies.flat()]));
+  const codePayload: number[] = [...uleb(bodies.length)];
+  for (const body of bodies) appendBytes(codePayload, body);
+  appendBytes(sections, encodeSection(10, codePayload));
 
   if (dataBytes.length > 0) {
-    sections.push(
-      ...encodeSection(11, [...uleb(1), 0x00, OP_I32_CONST, ...sleb32(0), OP_END, ...uleb(dataBytes.length), ...dataBytes]),
-    );
+    const dataPayload: number[] = [...uleb(1), 0x00, OP_I32_CONST, ...sleb32(0), OP_END, ...uleb(dataBytes.length)];
+    appendBytes(dataPayload, dataBytes);
+    appendBytes(sections, encodeSection(11, dataPayload));
   }
 
   // Compile any declared sub-machines (: Source, : Transform, : Sink, : Codec) into embedded .wasm modules
@@ -6468,7 +6477,9 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     }),
   };
   const manifestBytes = encodeUtf8(JSON.stringify(embeddedManifest));
-  sections.push(...encodeSection(0, [...encodeName("verin.manifest"), ...manifestBytes]));
+  const manifestPayload = [...encodeName("verin.manifest")];
+  appendBytes(manifestPayload, manifestBytes);
+  appendBytes(sections, encodeSection(0, manifestPayload));
 
   return new Uint8Array(sections);
 }

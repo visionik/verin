@@ -148,6 +148,29 @@ void verin_rt_reset_step(VerinRtHeader* h) {
 }
 
 void verin_rt_destroy(VerinRtHeader* h) {
+  verin_release(h->output);
+  h->output = VERIN_NULL;
+  if (h->extra) {
+    for (uint32_t i = 0; i < h->extra->tx_len; i++) {
+      VerinTxFrame* f = &h->extra->tx_stack[i];
+      if (f->saved_durable && f->durable_size > 0) {
+        const VerinVal* vals = (const VerinVal*)f->saved_durable;
+        size_t nvals = f->durable_size / sizeof(VerinVal);
+        for (size_t j = 0; j < nvals; j++) verin_release(vals[j]);
+      }
+      free(f->saved_durable);
+    }
+    free(h->extra->tx_stack);
+    free(h->extra->journal);
+    for (uint32_t i = 0; i < h->extra->postponed_len; i++) {
+      for (uint32_t j = 0; j < h->extra->postponed[i].argc; j++) {
+        verin_release(h->extra->postponed[i].args[j]);
+      }
+    }
+    free(h->extra->postponed);
+    free(h->extra);
+    h->extra = NULL;
+  }
   if (h->defer_len > 0) {
     for (uint32_t i = 0; i < h->defer_len; i++) verin_release(h->defer_free[i]);
     h->defer_len = 0;
@@ -155,14 +178,6 @@ void verin_rt_destroy(VerinRtHeader* h) {
   free(h->defer_free);
   h->defer_free = NULL;
   h->defer_cap = 0;
-  if (h->extra) {
-    for (uint32_t i = 0; i < h->extra->tx_len; i++) free(h->extra->tx_stack[i].saved_durable);
-    free(h->extra->tx_stack);
-    free(h->extra->journal);
-    free(h->extra->postponed);
-    free(h->extra);
-    h->extra = NULL;
-  }
   VerinArenaSlab* s = h->arena.head;
   while (s) {
     VerinArenaSlab* nxt = s->next;
@@ -2925,6 +2940,65 @@ static void verin_release(VerinVal v) {
   }
 }
 
+void verin_release_val(VerinVal v) {
+  verin_release(v);
+}
+
+static void verin_retain_durable(VerinVal v) {
+  if (verin_is_num(v) || verin_is_null(v) || verin_is_bool(v)) return;
+  if (verin_is_str(v)) {
+    VerinStr* s = verin_as_str(v);
+    if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC))) s->rc++;
+  } else if (verin_is_list_v(v)) {
+    VerinList* l = verin_as_list(v);
+    if (!(l->flags & VERIN_STR_ARENA)) l->rc++;
+  } else if (verin_is_rec_v(v)) {
+    VerinRec* r = verin_as_rec(v);
+    if (!(r->flags & VERIN_STR_ARENA)) r->rc++;
+  } else if (verin_is_struct_v(v)) {
+    VerinStruct* st = verin_as_struct(v);
+    if (!(st->flags & VERIN_STR_ARENA)) st->rc++;
+  } else if (verin_is_tbuf_v(v)) {
+    VerinTypedBuf* tb = verin_as_tbuf(v);
+    if (!(tb->flags & VERIN_STR_ARENA)) tb->rc++;
+  }
+}
+
+static void verin_unretain_live(VerinRtHeader* h, VerinVal v) {
+  if (verin_is_num(v) || verin_is_null(v) || verin_is_bool(v)) return;
+  if (verin_is_str(v)) {
+    VerinStr* s = verin_as_str(v);
+    if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC))) {
+      if (s->rc > 1) s->rc--;
+      else verin_defer_push(h, v);
+    }
+  } else if (verin_is_list_v(v)) {
+    VerinList* l = verin_as_list(v);
+    if (!(l->flags & VERIN_STR_ARENA)) {
+      if (l->rc > 1) l->rc--;
+      else verin_defer_push(h, v);
+    }
+  } else if (verin_is_rec_v(v)) {
+    VerinRec* r = verin_as_rec(v);
+    if (!(r->flags & VERIN_STR_ARENA)) {
+      if (r->rc > 1) r->rc--;
+      else verin_defer_push(h, v);
+    }
+  } else if (verin_is_struct_v(v)) {
+    VerinStruct* st = verin_as_struct(v);
+    if (!(st->flags & VERIN_STR_ARENA)) {
+      if (st->rc > 1) st->rc--;
+      else verin_defer_push(h, v);
+    }
+  } else if (verin_is_tbuf_v(v)) {
+    VerinTypedBuf* tb = verin_as_tbuf(v);
+    if (!(tb->flags & VERIN_STR_ARENA)) {
+      if (tb->rc > 1) tb->rc--;
+      else verin_defer_push(h, v);
+    }
+  }
+}
+
 VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   (void)h;
   if (verin_is_num(v) || verin_is_null(v) || verin_is_bool(v)) return v;
@@ -3410,7 +3484,7 @@ void verin_transition(VerinRtHeader* h, int32_t target_id, VerinVal args_list) {
 void verin_finish(VerinRtHeader* h, int32_t final_id, VerinVal result) {
   h->state_id = final_id;
   h->done = 1;
-  h->output = verin_promote(h, result);
+  verin_store_durable(h, &h->output, result);
 }
 
 VerinVal verin_math_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, VerinVal args_list) {
@@ -4265,7 +4339,7 @@ void verin_tbuf_cow_durable(VerinRtHeader* h, VerinVal* slot) {
     if (!ht->data) abort();
     if (nw > 0) memcpy(ht->data, tb->data, (size_t)nw * 8u);
     *slot = verin_tag_ptr(VERIN_TAG_TBUF, ht);
-    if (!(tb->flags & VERIN_STR_ARENA) && tb->rc > 1) tb->rc--;
+    if (!(tb->flags & VERIN_STR_ARENA)) verin_defer_push(h, v);
     return;
   }
   ht->cap = tb->cap > tb->len ? tb->cap : (tb->len > 8u ? tb->len : 8u);
@@ -4275,9 +4349,15 @@ void verin_tbuf_cow_durable(VerinRtHeader* h, VerinVal* slot) {
   ht->_pad = 0;
   ht->data = (uint8_t*)malloc((size_t)ht->cap * (size_t)ht->elem_size);
   if (!ht->data) abort();
-  if (tb->len > 0) memcpy(ht->data, tb->data, (size_t)tb->len * (size_t)tb->elem_size);
+  if (tb->elem_kind == VERIN_ELEM_VAL) {
+    VerinVal* dst = (VerinVal*)ht->data;
+    const VerinVal* src = (const VerinVal*)tb->data;
+    for (uint32_t i = 0; i < tb->len; i++) dst[i] = verin_promote(h, src[i]);
+  } else if (tb->len > 0) {
+    memcpy(ht->data, tb->data, (size_t)tb->len * (size_t)tb->elem_size);
+  }
   *slot = verin_tag_ptr(VERIN_TAG_TBUF, ht);
-  if (!(tb->flags & VERIN_STR_ARENA) && tb->rc > 1) tb->rc--;
+  if (!(tb->flags & VERIN_STR_ARENA)) verin_defer_push(h, v);
 }
 
 void verin_tx_begin(VerinRtHeader* h, int32_t mode, uint64_t machine_bytes) {
@@ -4298,13 +4378,7 @@ void verin_tx_begin(VerinRtHeader* h, int32_t mode, uint64_t machine_bytes) {
     const VerinVal* vals = (const VerinVal*)f->saved_durable;
     size_t nvals = dsize / sizeof(VerinVal);
     for (size_t i = 0; i < nvals; i++) {
-      if (verin_is_tbuf_v(vals[i])) {
-        VerinTypedBuf* tb = verin_as_tbuf(vals[i]);
-        if (!(tb->flags & VERIN_STR_ARENA)) tb->rc++;
-      } else if (verin_is_rec_v(vals[i])) {
-        VerinRec* r = verin_as_rec(vals[i]);
-        if (r->flags & VERIN_REC_MAP) r->rc++;
-      }
+      verin_retain_durable(vals[i]);
     }
   }
 }
@@ -4342,29 +4416,19 @@ VerinVal verin_tx_end(VerinRtHeader* h, VerinVal val, uint64_t machine_bytes) {
     size_t nvals = f.durable_size / sizeof(VerinVal);
     if (!should_commit) {
       for (size_t i = 0; i < nvals; i++) {
-        if (cur_vals[i] != saved_vals[i] && verin_is_tbuf_v(cur_vals[i])) verin_defer_push(h, cur_vals[i]);
-      }
-      memcpy(cur_vals, saved_vals, f.durable_size);
-      for (size_t i = 0; i < nvals; i++) {
-        if (verin_is_tbuf_v(saved_vals[i])) {
-          VerinTypedBuf* tb = verin_as_tbuf(saved_vals[i]);
-          if (!(tb->flags & VERIN_STR_ARENA) && tb->rc > 1) tb->rc--;
-        } else if (verin_is_rec_v(saved_vals[i])) {
-          VerinRec* r = verin_as_rec(saved_vals[i]);
-          if ((r->flags & VERIN_REC_MAP) && r->rc > 1) r->rc--;
+        if (cur_vals[i] != saved_vals[i]) {
+          verin_defer_push(h, cur_vals[i]);
+        } else {
+          verin_unretain_live(h, saved_vals[i]);
         }
       }
+      memcpy(cur_vals, saved_vals, f.durable_size);
     } else {
       for (size_t i = 0; i < nvals; i++) {
-        if (verin_is_tbuf_v(saved_vals[i])) {
-          VerinTypedBuf* tb = verin_as_tbuf(saved_vals[i]);
-          if (!(tb->flags & VERIN_STR_ARENA)) {
-            if (cur_vals[i] != saved_vals[i]) verin_defer_push(h, saved_vals[i]);
-            else if (tb->rc > 1) tb->rc--;
-          }
-        } else if (verin_is_rec_v(saved_vals[i])) {
-          VerinRec* r = verin_as_rec(saved_vals[i]);
-          if ((r->flags & VERIN_REC_MAP) && r->rc > 1) r->rc--;
+        if (cur_vals[i] != saved_vals[i]) {
+          verin_defer_push(h, saved_vals[i]);
+        } else {
+          verin_unretain_live(h, saved_vals[i]);
         }
       }
     }

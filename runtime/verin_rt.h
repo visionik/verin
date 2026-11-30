@@ -267,6 +267,7 @@ void verin_trap_invariant(VerinRtHeader* h, int32_t idx) __attribute__((cold, no
 
 /* Durable promotion, release & O(1) in-place CoW mutations */
 VERIN_API VerinVal verin_promote(VerinRtHeader* h, VerinVal v);
+VERIN_API void verin_release_val(VerinVal v);
 void verin_store_durable(VerinRtHeader* h, VerinVal* slot, VerinVal v);
 void verin_rec_set_durable(VerinRtHeader* h, VerinVal* slot, VerinVal key, VerinVal val);
 void verin_rec_del_durable(VerinRtHeader* h, VerinVal* slot, VerinVal key);

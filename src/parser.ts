@@ -2490,11 +2490,22 @@ class Parser {
         const body = this.parseExpr();
         return { kind: "lambda", params: [param], body, span: t.span };
       }
-      // Nominal struct literal: `Token { kind: K, start, end }` (PascalCase name + `{`)
+      // Nominal struct literal: `Token { kind: K, start, end }` or spread update `Token { ...base, start: 1 }`
       if (/^[A-Z]/.test(t.value) && this.peek(1).kind === "{") {
         this.advance();
         const rawEntries = this.parseRecordEntries();
+        const spreads = rawEntries.filter((e) => e.spread);
         const entries = rawEntries.filter((e) => !e.spread).map((e) => ({ key: e.key, value: e.value }));
+        if (spreads.length > 0) {
+          if (spreads.length > 1) {
+            throw new ParseError(
+              `Struct literal '${t.value}' supports at most one '...base' spread`,
+              t.span.line,
+              t.span.col,
+            );
+          }
+          return { kind: "struct_with", base: spreads[0]!.value, entries, span: t.span };
+        }
         return { kind: "struct_lit", structName: t.value, entries, span: t.span };
       }
       // Typed array & SoA constructors: `i32[n]`, `i32[n; fill]`, `i32[]`, `i32[](cap: n)`, `Token[]`, `Token[](cap: n)`, `soa Node[n]`

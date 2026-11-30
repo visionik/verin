@@ -244,8 +244,15 @@ function encodeName(s: string): number[] {
   return [...uleb(b.length), ...b];
 }
 
+function appendBytes(dst: number[], src: number[]): void {
+  for (let i = 0; i < src.length; i++) dst.push(src[i]!);
+}
+
 function encodeSection(id: number, payload: number[]): number[] {
-  return [id, ...uleb(payload.length), ...payload];
+  const out: number[] = [id];
+  appendBytes(out, uleb(payload.length));
+  appendBytes(out, payload);
+  return out;
 }
 
 function sanitizeSym(name: string): string {
@@ -5725,21 +5732,22 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
 
   // Section 10: Code
   const bodies = defEmitters.map((em) => em.finish(importCount));
-  sections.push(...encodeSection(10, [...uleb(bodies.length), ...bodies.flat()]));
+  const codePayload: number[] = [...uleb(bodies.length)];
+  for (const body of bodies) appendBytes(codePayload, body);
+  appendBytes(sections, encodeSection(10, codePayload));
 
   // Section 11: Active Data Segment at USER_DATA_BASE (131072)
   if (dataBytes.length > 0) {
-    sections.push(
-      ...encodeSection(11, [
-        ...uleb(1),
-        0x00,
-        OP_I32_CONST,
-        ...sleb32(USER_DATA_BASE),
-        OP_END,
-        ...uleb(dataBytes.length),
-        ...dataBytes,
-      ]),
-    );
+    const dataPayload: number[] = [
+      ...uleb(1),
+      0x00,
+      OP_I32_CONST,
+      ...sleb32(USER_DATA_BASE),
+      OP_END,
+      ...uleb(dataBytes.length),
+    ];
+    appendBytes(dataPayload, dataBytes);
+    appendBytes(sections, encodeSection(11, dataPayload));
   }
 
   // Check if any `unsafe wasm { ... }` survives target lowering
@@ -5805,9 +5813,13 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     heapBase,
   };
   const manifestBytes = Array.from(Buffer.from(JSON.stringify(embeddedManifest), "utf8"));
-  sections.push(...encodeSection(0, [...encodeName("verin.manifest"), ...manifestBytes]));
+  const manifestPayload = [...encodeName("verin.manifest")];
+  appendBytes(manifestPayload, manifestBytes);
+  appendBytes(sections, encodeSection(0, manifestPayload));
   const rtMetaBytes = Array.from(Buffer.from(JSON.stringify(meta), "utf8"));
-  sections.push(...encodeSection(0, [...encodeName("verin.wasmrt"), ...rtMetaBytes]));
+  const rtMetaPayload = [...encodeName("verin.wasmrt")];
+  appendBytes(rtMetaPayload, rtMetaBytes);
+  appendBytes(sections, encodeSection(0, rtMetaPayload));
 
   return { wasm: new Uint8Array(sections), meta, llBytes: 0 };
 }

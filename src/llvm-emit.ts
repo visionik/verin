@@ -9958,8 +9958,22 @@ start_done:
 
 define void @verin_machine_free(ptr %m) {
 entry:
+  %isnull = icmp eq ptr %m, null
+  br i1 %isnull, label %done, label %cleanup
+cleanup:
+${ir.fields
+  .filter((f) => f.irType === "val")
+  .map(
+    (f) =>
+      `  %free_p_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}\n` +
+      `  %free_v_${f.structFieldIdx} = load i64, ptr %free_p_${f.structFieldIdx}, align 8\n` +
+      `  call void @verin_release_val(i64 %free_v_${f.structFieldIdx})`,
+  )
+  .join("\n")}
   call void @verin_rt_destroy(ptr %m)
   call void @free(ptr %m)
+  br label %done
+done:
   ret void
 }
 `.trim();
@@ -9979,8 +9993,7 @@ entry:
         : `define void @verin_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
 entry:
   %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
-  %prom = call i64 @verin_promote(ptr %m, i64 %val)
-  store i64 %prom, ptr %p, align 8
+  call void @verin_store_durable(ptr %m, ptr %p, i64 %val)
   ret void
 }`,
     )
@@ -10055,6 +10068,7 @@ entry:
     `declare void @verin_trap_fuel(ptr) cold noreturn`,
     `declare void @verin_trap_invariant(ptr, i32) cold noreturn`,
     `declare i64 @verin_promote(ptr, i64)`,
+    `declare void @verin_release_val(i64)`,
     `declare void @verin_store_durable(ptr, ptr, i64)`,
     `declare void @verin_rec_set_durable(ptr, ptr, i64, i64)`,
     `declare void @verin_rec_del_durable(ptr, ptr, i64)`,
