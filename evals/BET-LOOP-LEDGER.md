@@ -1083,3 +1083,22 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `test/fuzz-asan-parser.test.ts` Weapon #4f + #4g (ASAN + UBSAN + LSan `detect_leaks=1`): **PASS (0 UB, 0 errors, 0 bytes leaked)**.
   - `test/v06-stdlib-perf.test.ts`: **7 / 7 PASS** (bit-for-bit WASM == LLVM parity on all crypto vectors).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 64 - Inline Typed-Array `.push(x)` & `.push.byte(b)` Fast Path (`inline_tbuf_push`) -> `rle-codec` -47.8%, `ws-frame` -28.8%, `astar-grid` -17.6%, & **199 / 226 (88.1%) Corpus Wins**!
+- **Category:** Faster (LLVM Native Typed-Buffer & Byte-Builder Append Codegen)
+- **Hypothesis:** Profiling binary codecs (`rle-codec`, `ws-frame`, `base58-btc`, `astar-grid`, `kmp-search`, `dns-name-codec`, `mqtt-packet`) revealed that every `out.push(val)` on a known typed array (`i32[]`, `u8[]`, `u32[]`, `f64[]`) converted `val` to `double`, called `@verin_box_f64`, and called `@verin_tbuf_push`, even when the buffer was pre-allocated with `cap:` and `len < cap`! Likewise, `sb.push.byte(b)` always called `@verin_tbuf_push_byte`. Emitting an inline `(len < cap && (flags & VERIN_TBUF_SLICE) == 0)` fast path with direct unboxed `i64`/`double` store and `cold` grow slow path eliminates all boxing, 11-way `elem_kind` dispatch, and C calls in tight append loops.
+- **Changes:**
+  - `src/llvm-emit.ts`: added `emitInlineTbufPush` (supporting direct `i64` -> `trunc` & `double` stores on `u8`/`i8`/`u16`/`i16`/`u32`/`i32`/`u64`/`i64`/`f32`/`f64` typed arrays with `VERIN_TBUF_SLICE` guard + `cold` grow fallback) and inline fast path for `push.byte(b)` (`inline_tbuf_push`, promoted default ON).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: verified & refreshed Batches 3, 5, 15, 18, 33, 35, 39, and 40 (40 libraries, 100% parity) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Direct A/B (`-inline_tbuf_push` vs `+inline_tbuf_push`):
+    - `rle-codec`: **`0.157us (0.81x) -> 0.082us (1.70x vs V8)`** (**`-47.8%`, `1.91x` faster**, flipped from loss to win!).
+    - `ws-frame`: **`0.132us (0.99x) -> 0.094us (1.43x vs V8)`** (**`-28.8%`, `1.40x` faster**, flipped from loss to win!).
+    - `kmp-search`: **`0.152us -> 0.112us (-26.3%, 3.07x vs V8)`**.
+    - `astar-grid`: **`1.490us -> 1.228us (-17.6%, 5.46x vs V8)`**.
+    - `base58-btc`: **`0.758us -> 0.647us (-14.6%, 1.96x vs V8; -70.2% vs v0.6.0)`**.
+    - `roman-numerals`: **`0.074us (1.54x vs V8)`** (flipped from `0.45x` loss!).
+  - **226-Library Corpus Scoreboard:** **`199 / 226 (88.1%)` outright wins vs OG** (+10 wins over v0.6.0!), median **`2.52x` faster than V8**, median **`13.7x` faster than WASM Fast**!
+  - Guardrails: 40/40 corpus ports 100% differential parity; `test/v06-stdlib-perf.test.ts` + `test/corpus.test.ts`: **12 / 12 PASS**.
+- **Verdict:** **PROMOTED.**
