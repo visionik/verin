@@ -475,6 +475,74 @@ class LlvmFnBuilder {
   private localListBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; escapes: boolean }>();
   private localNonNegI64 = new Set<string>();
   private fnReturnStruct = new Map<string, string>();
+  private static readonly INT_TBUF_ELEMS = new Set(["u8", "i8", "u16", "i16", "u32", "i32"]);
+  private static readonly UINT_TBUF_ELEMS = new Set(["u8", "u16", "u32"]);
+  private static readonly METHOD_BITWISE_BIN = new Set(["band", "bor", "bxor", "shl", "shr", "rotl", "rotr"]);
+  private static readonly METHOD_BITWISE_UN = new Set(["bnot", "popcnt", "clz", "ctz", "bswap"]);
+
+  private isMethodBitwiseI32Call(e: Expr): boolean {
+    if (e.kind !== "call" || e.callee.kind !== "prop" || e.namedArgs.length > 0 || !this.isNonCapMethodCall(e)) return false;
+    const p = e.callee.prop;
+    if (e.args.length === 1 && LlvmFnBuilder.METHOD_BITWISE_BIN.has(p)) return true;
+    if (e.args.length === 0 && LlvmFnBuilder.METHOD_BITWISE_UN.has(p)) return true;
+    return false;
+  }
+
+  private matchIntTruncDivConstWith(e: Expr, isIntLhs: (lhs: Expr) => boolean): { lhs: Expr; k: number } | null {
+    if (
+      e.kind === "call" &&
+      e.callee.kind === "ident" &&
+      e.callee.name === "int" &&
+      e.args.length === 1 &&
+      e.args[0].kind === "binary" &&
+      e.args[0].op === "/" &&
+      e.args[0].right.kind === "int"
+    ) {
+      const k = e.args[0].right.value;
+      if (Number.isInteger(k) && k >= 2 && k <= 1073741824 && isIntLhs(e.args[0].left)) {
+        return { lhs: e.args[0].left, k };
+      }
+    }
+    return null;
+  }
+
+  private matchIntModConstWith(e: Expr, isIntLhs: (lhs: Expr) => boolean): { lhs: Expr; k: number } | null {
+    if (e.kind === "binary" && e.op === "%" && e.right.kind === "int") {
+      const k = e.right.value;
+      if (Number.isInteger(k) && k >= 2 && k <= 1073741824 && isIntLhs(e.left)) {
+        return { lhs: e.left, k };
+      }
+    }
+    return null;
+  }
+
+  private isStrByteCall(e: Expr): boolean {
+    return (
+      e.kind === "call" &&
+      e.callee.kind === "prop" &&
+      e.callee.prop === "byte" &&
+      e.args.length <= 1 &&
+      !(e.callee.object.kind === "prop" && ["push", "peek", "next"].includes(e.callee.object.prop)) &&
+      this.isNonCapMethodCall(e)
+    );
+  }
+
+  private getIntIndexElemType(e: Expr, shadowLocals?: Set<string>): string | "rodata_i64" | null {
+    if (e.kind !== "index" || e.index.kind === "range" || e.object.kind !== "ident") return null;
+    const name = e.object.name;
+    const cl = this.constRodataLists.get(name);
+    if (cl && cl.kind === "i64") return "rodata_i64";
+    const sa = this.localStackArrays.get(name);
+    if (sa) return LlvmFnBuilder.INT_TBUF_ELEMS.has(sa.elemType) ? sa.elemType : null;
+    const locElem = this.localNumArrayElem.get(name);
+    if (locElem) return LlvmFnBuilder.INT_TBUF_ELEMS.has(locElem) ? locElem : null;
+    const isShadowed = shadowLocals ? shadowLocals.has(name) : this.localSlots.has(name);
+    if (!isShadowed) {
+      const durElem = this.ir.durableNumArrays.get(name);
+      if (durElem && LlvmFnBuilder.INT_TBUF_ELEMS.has(durElem)) return durElem;
+    }
+    return null;
+  }
 
   constructor(
     ir: IrModule,
@@ -1144,15 +1212,23 @@ class LlvmFnBuilder {
         if (p.abi === "i64") i64ParamNames.add(p.name);
       }
 
+      const shadowForDur = new Set<string>([...paramNameSet, ...localTypes.keys()]);
       const isIntExprWith = (e: Expr, knownInts: Set<string>): boolean => {
         if (e.kind === "int") return Number.isInteger(e.value) && Math.abs(e.value) <= 9007199254740991;
         if (e.kind === "ident") return knownInts.has(e.name) || i64ParamNames.has(e.name) || u32TypedNames.has(e.name);
         if (e.kind === "unary" && e.op === "-") return isIntExprWith(e.expr, knownInts);
         if (e.kind === "prop" && e.prop === "len" && !(e.object.kind === "ident" && this.localSoaType.has(e.object.name))) return true;
+        if (isOptBetEnabled("i64_byte_and_int_tbuf", true)) {
+          if (this.getIntIndexElemType(e, shadowForDur) !== null) return true;
+          if (this.isMethodBitwiseI32Call(e)) return true;
+          if (this.matchIntTruncDivConstWith(e, (l) => isIntExprWith(l, knownInts)) !== null) return true;
+          if (this.matchIntModConstWith(e, (l) => isIntExprWith(l, knownInts)) !== null) return true;
+        }
         if (e.kind === "call" && e.callee.kind === "ident" && this.userFnAbis.get(e.callee.name)?.retAbi === "i64") return true;
         if (e.kind === "call" && e.callee.kind === "prop") {
           const p = e.callee.prop;
           if (p === "charCode" && e.args.length <= 1) return true;
+          if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
         }
@@ -1199,10 +1275,18 @@ class LlvmFnBuilder {
       for (const p of paramRegs) {
         if (p.abi === "i64" && p.nonNeg) nonNegParams.add(p.name);
       }
+      const shadowForDurNN = new Set<string>([...paramNameSet, ...localTypes.keys()]);
       const isNonNegWith = (e: Expr, known: Set<string>): boolean => {
         if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 9007199254740991;
         if (e.kind === "ident") return known.has(e.name) || nonNegParams.has(e.name) || u32TypedNames.has(e.name);
         if (e.kind === "prop" && e.prop === "len" && !(e.object.kind === "ident" && this.localSoaType.has(e.object.name))) return true;
+        if (isOptBetEnabled("i64_byte_and_int_tbuf", true)) {
+          const idxElem = this.getIntIndexElemType(e, shadowForDurNN);
+          if (idxElem && LlvmFnBuilder.UINT_TBUF_ELEMS.has(idxElem)) return true;
+          if (this.isMethodBitwiseI32Call(e)) return true;
+          if (this.matchIntTruncDivConstWith(e, (l) => isNonNegWith(l, known)) !== null) return true;
+          if (this.matchIntModConstWith(e, (l) => isNonNegWith(l, known)) !== null) return true;
+        }
         if (e.kind === "call" && e.callee.kind === "prop") {
           const p = e.callee.prop;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -1969,6 +2053,12 @@ class LlvmFnBuilder {
       const bw = this.tryEmitPipeBitwiseI32(e.left, e.stage);
       if (bw !== null) return bw;
     }
+    if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isKnownI64Expr(e)) {
+      const v64 = this.emitI64Expr(e);
+      const r = this.fresh("i32u");
+      this.emit(`${r} = trunc i64 ${v64} to i32`);
+      return r;
+    }
     const da = this.emitNumExpr(e);
     const a64 = this.fresh("a64");
     const a32 = this.fresh("a32");
@@ -2472,6 +2562,13 @@ class LlvmFnBuilder {
       return this.localSlots.get(e.name)?.ty === "u32";
     }
     if (e.kind === "prop" && e.prop === "len" && !(e.object.kind === "ident" && this.localSoaType.has(e.object.name))) return true;
+    if (isOptBetEnabled("i64_byte_and_int_tbuf", true)) {
+      const idxElem = this.getIntIndexElemType(e);
+      if (idxElem && LlvmFnBuilder.UINT_TBUF_ELEMS.has(idxElem)) return true;
+      if (this.isMethodBitwiseI32Call(e)) return true;
+      if (this.matchIntTruncDivConstWith(e, (l) => this.isNonNegI64Expr(l)) !== null) return true;
+      if (this.matchIntModConstWith(e, (l) => this.isNonNegI64Expr(l)) !== null) return true;
+    }
     if (isOptBetEnabled("i64_floor_div_const", true)) {
       const fd = this.matchI64FloorDivConst(e);
       if (fd && this.isNonNegI64Expr(fd.lhs)) return true;
@@ -2499,6 +2596,12 @@ class LlvmFnBuilder {
     }
     if (e.kind === "unary" && e.op === "-") return this.isKnownI64Expr(e.expr);
     if (e.kind === "prop" && e.prop === "len" && !(e.object.kind === "ident" && this.localSoaType.has(e.object.name))) return true;
+    if (isOptBetEnabled("i64_byte_and_int_tbuf", true)) {
+      if (this.getIntIndexElemType(e) !== null) return true;
+      if (this.isMethodBitwiseI32Call(e)) return true;
+      if (this.matchIntTruncDivConstWith(e, (l) => this.isKnownI64Expr(l)) !== null) return true;
+      if (this.matchIntModConstWith(e, (l) => this.isKnownI64Expr(l)) !== null) return true;
+    }
     if (isOptBetEnabled("i64_floor_div_const", true)) {
       if (this.matchI64FloorDivConst(e)) return true;
       if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "int" && e.args.length === 1 && this.isKnownI64Expr(e.args[0])) return true;
@@ -2509,6 +2612,7 @@ class LlvmFnBuilder {
     if (e.kind === "call" && e.callee.kind === "prop") {
       const p = e.callee.prop;
       if (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) return true;
+      if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
     }
@@ -2559,6 +2663,61 @@ class LlvmFnBuilder {
       this.emit(`${r} = ${isOptBetEnabled("zext_len_and_i64_str_bounds", true) ? "zext" : "sext"} i32 ${l32} to i64`);
       return r;
     }
+    if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && e.kind === "index" && e.index.kind !== "range" && e.object.kind === "ident") {
+      const cl = this.constRodataLists.get(e.object.name);
+      if (cl && cl.kind === "i64") {
+        const idx = this.emitI32Expr(e.index);
+        const inb = this.fresh("cli_ok");
+        const inbLbl = this.freshLabel("cli_inb");
+        const doneLbl = this.freshLabel("cli_done");
+        const slot = this.allocaSlot("i64", "cli_r_");
+        this.emit(`store i64 0, ptr ${slot}, align 8`);
+        this.emit(`${inb} = icmp ult i32 ${idx}, ${cl.len}`);
+        this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+        this.label(inbLbl);
+        const ep = this.fresh("cli_ep");
+        const lv = this.fresh("cli_lv");
+        this.emit(`${ep} = getelementptr inbounds [${cl.len} x i64], ptr ${cl.sym}, i32 0, i32 ${idx}`);
+        this.emit(`${lv} = load i64, ptr ${ep}, align 8`);
+        this.emit(`store i64 ${lv}, ptr ${slot}, align 8`);
+        this.emitTerm(`br label %${doneLbl}`);
+        this.label(doneLbl);
+        const out = this.fresh("cli_out");
+        this.emit(`${out} = load i64, ptr ${slot}, align 8`);
+        return out;
+      }
+      const sa = this.localStackArrays.get(e.object.name);
+      if (sa && LlvmFnBuilder.INT_TBUF_ELEMS.has(sa.elemType)) {
+        const idx = this.emitI32Expr(e.index);
+        const inb = this.fresh("sai_ok");
+        const inbLbl = this.freshLabel("sai_inb");
+        const doneLbl = this.freshLabel("sai_done");
+        const slot = this.allocaSlot("i64", "sai_r_");
+        this.emit(`store i64 0, ptr ${slot}, align 8`);
+        this.emit(`${inb} = icmp ult i32 ${idx}, ${sa.len}`);
+        this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+        this.label(inbLbl);
+        const ep = this.fresh("sai_ep");
+        const lv = this.fresh("sai_lv");
+        const iv = this.fresh("sai_iv");
+        const ext = sa.elemType.startsWith("u") ? "zext" : "sext";
+        this.emit(`${ep} = getelementptr inbounds [${sa.len} x ${sa.irTy}], ptr ${sa.ptr}, i32 0, i32 ${idx}`);
+        this.emit(`${lv} = load ${sa.irTy}, ptr ${ep}, align ${sa.align}`);
+        this.emit(`${iv} = ${ext} ${sa.irTy} ${lv} to i64`);
+        this.emit(`store i64 ${iv}, ptr ${slot}, align 8`);
+        this.emitTerm(`br label %${doneLbl}`);
+        this.label(doneLbl);
+        const out = this.fresh("sai_out");
+        this.emit(`${out} = load i64, ptr ${slot}, align 8`);
+        return out;
+      }
+      const elemType = this.localNumArrayElem.get(e.object.name) ?? (!this.localSlots.has(e.object.name) ? this.ir.durableNumArrays.get(e.object.name) : undefined);
+      if (elemType && LlvmFnBuilder.INT_TBUF_ELEMS.has(elemType)) {
+        const obj = this.emitExpr(e.object);
+        const idx = this.emitI32Expr(e.index);
+        return this.emitInlineTbufGetI64(obj, idx, elemType);
+      }
+    }
     if (isOptBetEnabled("i64_floor_div_const", true)) {
       const fd = this.matchI64FloorDivConst(e);
       if (fd) {
@@ -2590,6 +2749,30 @@ class LlvmFnBuilder {
         return this.emitI64Expr(e.args[0]);
       }
     }
+    if (isOptBetEnabled("i64_byte_and_int_tbuf", true)) {
+      const td = this.matchIntTruncDivConstWith(e, (l) => this.isKnownI64Expr(l));
+      if (td) {
+        const a = this.emitI64Expr(td.lhs);
+        const r = this.fresh("itd");
+        const op = this.isNonNegI64Expr(td.lhs) ? "udiv" : "sdiv";
+        this.emit(`${r} = ${op} i64 ${a}, ${td.k}`);
+        return r;
+      }
+      const md = this.matchIntModConstWith(e, (l) => this.isKnownI64Expr(l));
+      if (md) {
+        const a = this.emitI64Expr(md.lhs);
+        const r = this.fresh("imd");
+        const op = this.isNonNegI64Expr(md.lhs) ? "urem" : "srem";
+        this.emit(`${r} = ${op} i64 ${a}, ${md.k}`);
+        return r;
+      }
+      if (this.isMethodBitwiseI32Call(e)) {
+        const u = this.emitExprAsU32(e);
+        const r = this.fresh("imbw");
+        this.emit(`${r} = zext i32 ${u} to i64`);
+        return r;
+      }
+    }
     if (e.kind === "call" && e.callee.kind === "ident" && this.userFnNames.has(e.callee.name)) {
       const abi = this.userFnAbis.get(e.callee.name);
       if (abi && abi.retAbi === "i64") {
@@ -2598,7 +2781,10 @@ class LlvmFnBuilder {
     }
     if (e.kind === "call" && e.callee.kind === "prop") {
       const p = e.callee.prop;
-      if (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) {
+      if (
+        (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) ||
+        (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e))
+      ) {
         const b32 =
           isOptBetEnabled("zext_len_and_i64_str_bounds", true) && e.args.length === 1 && this.isKnownI64Expr(e.args[0])
             ? this.emitStrByteFromI64(e.callee.object, this.emitI64Expr(e.args[0]))
@@ -2923,6 +3109,87 @@ class LlvmFnBuilder {
       const align = irTy === "i8" ? 1 : irTy === "i16" ? 2 : 4;
       const tr = this.fresh("ts_tr");
       this.emit(`${tr} = trunc i64 ${iv64} to ${irTy}`);
+      this.emit(`${ep} = getelementptr inbounds ${irTy}, ptr ${dp}, i32 ${idx}`);
+      this.emit(`store ${irTy} ${tr}, ptr ${ep}, align ${align}`);
+    }
+    this.emitTerm(`br label %${doneLbl}`);
+    this.label(doneLbl);
+  }
+
+  /** Cycle 59 Bet (`i64_byte_and_int_tbuf`): Inline `%VerinTypedBuf` integer element load directly to `i64` (zero FP!). */
+  private emitInlineTbufGetI64(obj: string, idx: string, elemType: string): string {
+    const raw = this.fresh("tgi_raw");
+    const tp = this.fresh("tgi_tp");
+    const lp = this.fresh("tgi_lp");
+    const len = this.fresh("tgi_len");
+    const inb = this.fresh("tgi_ok");
+    const inbLbl = this.freshLabel("tgi_inb");
+    const doneLbl = this.freshLabel("tgi_done");
+    const slot = this.allocaSlot("i64", "tgi_r_");
+    this.emit(`store i64 0, ptr ${slot}, align 8`);
+    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
+    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+
+    this.label(inbLbl);
+    const dpP = this.fresh("tgi_dpp");
+    const dp = this.fresh("tgi_dp");
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    const ep = this.fresh("tgi_ep");
+    const lv = this.fresh("tgi_lv");
+    const iv = this.fresh("tgi_iv");
+    const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
+      u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
+      u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
+      u32: { ty: "i32", align: 4, ext: "zext" }, i32: { ty: "i32", align: 4, ext: "sext" },
+    };
+    const spec = irMap[elemType] ?? irMap.i32;
+    this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${dp}, i32 ${idx}`);
+    this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+    this.emit(`${iv} = ${spec.ext} ${spec.ty} ${lv} to i64`);
+    this.emit(`store i64 ${iv}, ptr ${slot}, align 8`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const out = this.fresh("tgi_out");
+    this.emit(`${out} = load i64, ptr ${slot}, align 8`);
+    return out;
+  }
+
+  /** Cycle 59 Bet (`i64_byte_and_int_tbuf`): Inline `%VerinTypedBuf` integer element store directly from `i64` (zero FP!). */
+  private emitInlineTbufSetI64(obj: string, idx: string, valI64: string, elemType: string): void {
+    const raw = this.fresh("tsi_raw");
+    const tp = this.fresh("tsi_tp");
+    const lp = this.fresh("tsi_lp");
+    const len = this.fresh("tsi_len");
+    const inb = this.fresh("tsi_ok");
+    const inbLbl = this.freshLabel("tsi_inb");
+    const doneLbl = this.freshLabel("tsi_done");
+    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
+    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+
+    this.label(inbLbl);
+    const dpP = this.fresh("tsi_dpp");
+    const dp = this.fresh("tsi_dp");
+    const ep = this.fresh("tsi_ep");
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    if (elemType === "i64" || elemType === "u64") {
+      this.emit(`${ep} = getelementptr inbounds i64, ptr ${dp}, i32 ${idx}`);
+      this.emit(`store i64 ${valI64}, ptr ${ep}, align 8`);
+    } else {
+      const irTy = (elemType === "u8" || elemType === "i8") ? "i8" : (elemType === "u16" || elemType === "i16") ? "i16" : "i32";
+      const align = irTy === "i8" ? 1 : irTy === "i16" ? 2 : 4;
+      const tr = this.fresh("tsi_tr");
+      this.emit(`${tr} = trunc i64 ${valI64} to ${irTy}`);
       this.emit(`${ep} = getelementptr inbounds ${irTy}, ptr ${dp}, i32 ${idx}`);
       this.emit(`store ${irTy} ${tr}, ptr ${ep}, align ${align}`);
     }
@@ -4386,6 +4653,12 @@ class LlvmFnBuilder {
           (expr.op === "+" && this.isNumeric(expr.left) && this.isNumeric(expr.right))
         ) {
           // Opt B: Fast hardware `urem i32` for unsigned 32-bit `%` (avoids ~18ns external libc `fmod`!)
+          if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && expr.op === "%" && this.isKnownI64Expr(expr)) {
+            const iv = this.emitI64Expr(expr);
+            const d = this.fresh("imod_d");
+            this.emit(`${d} = sitofp i64 ${iv} to double`);
+            return d;
+          }
           if (expr.op === "%" && this.isKnownU32Expr(expr.left)) {
             const lu = this.emitExprAsU32(expr.left);
             const r = this.emitNumExpr(expr.right);
@@ -8254,7 +8527,11 @@ class LlvmFnBuilder {
           const sa = this.localStackArrays.get(stmt.target.name);
           if (sa) {
             const idx = this.emitI32Expr(stmt.index);
-            const valD = this.emitNumExpr(stmt.value);
+            const useI64 =
+              isOptBetEnabled("i64_byte_and_int_tbuf", true) &&
+              (LlvmFnBuilder.INT_TBUF_ELEMS.has(sa.elemType) || sa.elemType === "i64" || sa.elemType === "u64") &&
+              this.isKnownI64Expr(stmt.value);
+            const valReg = useI64 ? this.emitI64Expr(stmt.value) : this.emitNumExpr(stmt.value);
             const inb = this.fresh("sas_ok");
             const inbLbl = this.freshLabel("sas_inb");
             const doneLbl = this.freshLabel("sas_done");
@@ -8263,20 +8540,28 @@ class LlvmFnBuilder {
             this.label(inbLbl);
             const ep = this.fresh("sas_ep");
             this.emit(`${ep} = getelementptr inbounds [${sa.len} x ${sa.irTy}], ptr ${sa.ptr}, i32 0, i32 ${idx}`);
-            if (sa.elemType === "f64") {
-              this.emit(`store double ${valD}, ptr ${ep}, align 8`);
+            if (useI64) {
+              if (sa.elemType === "i64" || sa.elemType === "u64") {
+                this.emit(`store i64 ${valReg}, ptr ${ep}, align 8`);
+              } else {
+                const tr = this.fresh("sas_tr");
+                this.emit(`${tr} = trunc i64 ${valReg} to ${sa.irTy}`);
+                this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
+              }
+            } else if (sa.elemType === "f64") {
+              this.emit(`store double ${valReg}, ptr ${ep}, align 8`);
             } else if (sa.elemType === "f32") {
               const fv = this.fresh("sas_f32");
-              this.emit(`${fv} = fptrunc double ${valD} to float`);
+              this.emit(`${fv} = fptrunc double ${valReg} to float`);
               this.emit(`store float ${fv}, ptr ${ep}, align 4`);
             } else if (sa.elemType === "i64" || sa.elemType === "u64") {
               const iv = this.fresh("sas_i64");
-              this.emit(`${iv} = ${sa.elemType === "u64" ? "fptoui" : "fptosi"} double ${valD} to i64`);
+              this.emit(`${iv} = ${sa.elemType === "u64" ? "fptoui" : "fptosi"} double ${valReg} to i64`);
               this.emit(`store i64 ${iv}, ptr ${ep}, align 8`);
             } else {
               const iv64 = this.fresh("sas_i64");
               const tr = this.fresh("sas_tr");
-              this.emit(`${iv64} = fptosi double ${valD} to i64`);
+              this.emit(`${iv64} = fptosi double ${valReg} to i64`);
               this.emit(`${tr} = trunc i64 ${iv64} to ${sa.irTy}`);
               this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
             }
@@ -8322,6 +8607,25 @@ class LlvmFnBuilder {
         const knownElem = stmt.target.kind === "ident" ? (this.localNumArrayElem.get(stmt.target.name) ?? durableElemType) : undefined;
         if (knownElem && this.isNumeric(stmt.value)) {
           const idx = this.emitI32Expr(stmt.index);
+          if (
+            isOptBetEnabled("i64_byte_and_int_tbuf", true) &&
+            this.isKnownI64Expr(stmt.value) &&
+            (stmt.op === "="
+              ? (LlvmFnBuilder.INT_TBUF_ELEMS.has(knownElem) || knownElem === "i64" || knownElem === "u64")
+              : LlvmFnBuilder.INT_TBUF_ELEMS.has(knownElem))
+          ) {
+            if (stmt.op === "=") {
+              const iv = this.emitI64Expr(stmt.value);
+              this.emitInlineTbufSetI64(obj, idx, iv, knownElem);
+            } else {
+              const cur = this.emitInlineTbufGetI64(obj, idx, knownElem);
+              const rhs = this.emitI64Expr(stmt.value);
+              const nxt = this.fresh("tbai");
+              this.emit(`${nxt} = ${stmt.op === "+=" ? "add" : "sub"} i64 ${cur}, ${rhs}`);
+              this.emitInlineTbufSetI64(obj, idx, nxt, knownElem);
+            }
+            return;
+          }
           if (stmt.op === "=") {
             const d = this.emitNumExpr(stmt.value);
             this.emitInlineTbufSetF64(obj, idx, d, knownElem);

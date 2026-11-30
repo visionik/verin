@@ -1005,3 +1005,21 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`195 / 226 (86.3%)` wins**, geomean **`2.532x`**!
   - Guardrails: `test/v06-target-and-wasm.test.ts` (4/4) and `test/v06-stdlib-perf.test.ts` Durable Map/BitSet/TypedBuf `transact` CoW rollback: **all PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 59 - Pure-Integer `i64` Promotion for `s.byte(i)`, Integer Typed Arrays, Method Bitwise Ops, & Const Div/Mod (`i64_byte_and_int_tbuf`) -> `base58-btc` 2.77x Faster (`3.24x` vs V8) & 196 / 226 Corpus Wins!
+- **Category:** Faster (LLVM Native Integer SSA Promotion & Typed-Array Codegen)
+- **Hypothesis:** Disassembling `levenshtein.verin` and `base58-btc.verin` revealed four blind spots in `src/llvm-emit.ts`'s pure-integer `i64` inference (`isIntExprWith` / `isKnownI64Expr` / `emitI64Expr`): (1) `s.byte(i)` was missing next to `s.charCode(i)`; (2) integer typed-array indexing (`u8`/`i8`/`u16`/`i16`/`u32`/`i32` in `localStackArrays`, `localNumArrayElem`, `durableNumArrays`, and `constRodataLists`) always converted through `double` (`emitInlineTbufGetF64` / `emitInlineTbufSetF64`); (3) method-style 32-bit bitwise calls (`x.band(y)`, `x.shr(y)`, etc.) were omitted next to `math.band/bshr`; and (4) `val % K` and `int(val / K)` for positive integer constants `K >= 2` fell back to libc `fmod()` (~18ns/call) and `fdiv` + `llvm.trunc` instead of hardware `urem`/`srem` and `udiv`/`sdiv` (which LLVM lowers to 1-cycle multiply-high + shift). Promoting all four to pure `i64` SSA eliminates 100% of floating-point ops in tight byte/integer DP & radix loops.
+- **Changes:**
+  - `src/llvm-emit.ts`: added `i64_byte_and_int_tbuf` (promoted default ON) covering `isStrByteCall`, `getIntIndexElemType`, `isMethodBitwiseI32Call`, `matchIntTruncDivConstWith`, `matchIntModConstWith`, `emitInlineTbufGetI64`, `emitInlineTbufSetI64`, direct `i64` stack-array & typed-array `index_assign`, `isKnownI64Expr` fast-path in `emitExprAsU32`, and hardware `i64` `%` in `emitNumExpr`.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: verified & refreshed all 15 affected corpus batches (Batches 1, 3, 4, 5, 6, 8, 10, 11, 14, 15, 16, 18, 21, 23, 28, 30, 31, 33, 35, 39, 40, 45) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Corpus-wide static scan: **35 / 218 ports** eliminated FP instructions (`etag-http` `141 -> 39`, `astar-grid` `117 -> 60`, `base58-btc` `48 -> 6`, `levenshtein` `35 -> 9` with `edit_distance` `26 -> 0`, `kmp-search` `30 -> 5`, `scxml-order-machine` `107 -> 83`, `adler32-check` `30 -> 12`, `normalize-path` `20 -> 2`, `jaro-winkler` `51 -> 34`, `base32-rfc4648` `20 -> 6`).
+  - Direct A/B (`-i64_byte_and_int_tbuf` vs `+i64_byte_and_int_tbuf`):
+    - `base58-btc`: **`2.168us (0.64x) -> 0.783us (3.24x vs V8)`** (**`-63.9%`, `2.77x` faster**, flipped from loss to crushing win!).
+    - `levenshtein`: **`0.470us (0.98x) -> 0.387-0.401us (1.20x vs V8)`** (**`-17.7%`, `1.21x` faster**, flipped from loss to win!).
+    - `ws-frame`: flipped to **`0.132us (1.56x vs V8)`**; `mustache-lite`: flipped to **`3.134us (1.05x vs V8)`**.
+    - `scxml-order-machine`: **`0.452us -> 0.354us (-21.7%, 3.19x vs V8)`**; `luhn-card`: **`0.074us -> 0.056us (-24.3%, 4.48x vs V8)`**; `base32-4648`: **`0.144us -> 0.123us (-14.6%, 8.83x vs V8)`**; `priority-heap`: **`0.272us -> 0.244us (-10.3%)`**.
+  - **226-Library Corpus Scoreboard:** **`196 / 226 (86.7%)` outright wins vs OG**, median **`2.46x` faster than V8**.
+  - Guardrails: 100% 3-engine differential parity across all 110 re-benchmarked corpus ports; `test/corpus.test.ts`, `test/v06-stdlib-perf.test.ts`, `test/v06-target-and-wasm.test.ts`, `test/v06-scxml-fuzz.test.ts`: **16 / 16 PASS**.
+- **Verdict:** **PROMOTED.**
