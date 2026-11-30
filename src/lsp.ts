@@ -213,7 +213,7 @@ const EDGE_VERBS = [
   { label: "exchanges", detail: "Correlated bidirectional request/reply (alias: <->)" },
 ];
 
-const CAPABILITIES = ["fs", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "unsafe.wasm"];
+const CAPABILITIES = ["fs", "os", "net", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "unsafe.wasm"];
 const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval"];
 
 const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; title: string }> = [

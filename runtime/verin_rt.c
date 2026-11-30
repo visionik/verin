@@ -4569,49 +4569,25 @@ VerinVal verin_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const
       return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, hex, 64));
     }
   }
+#if defined(__GNUC__) || defined(__clang__)
+extern VerinVal verin_posix_cap_call(
+  VerinRtHeader* h,
+  const char* ns,
+  uint32_t ns_len,
+  const char* fn,
+  uint32_t fn_len,
+  VerinVal args_list
+) __attribute__((weak));
+#endif
+
   if (ns_len == 4 && memcmp(ns, "json", 4) == 0) {
     if (fn_len == 6 && memcmp(fn, "encode", 6) == 0) return verin_json_encode(h, a0);
     if (fn_len == 6 && memcmp(fn, "decode", 6) == 0) return verin_json_decode(h, a0);
   }
-  if (ns_len == 2 && memcmp(ns, "fs", 2) == 0) {
-    VerinStr* p = verin_val_to_sstr(h, a0);
-    char path[1024];
-    size_t pl = p->len < sizeof(path) - 1 ? p->len : sizeof(path) - 1;
-    memcpy(path, p->ptr, pl);
-    path[pl] = '\0';
-    if (fn_len == 6 && memcmp(fn, "exists", 6) == 0) {
-      FILE* f = fopen(path, "rb");
-      if (f) { fclose(f); return VERIN_TRUE; }
-      return VERIN_FALSE;
-    }
-    if (fn_len == 5 && memcmp(fn, "write", 5) == 0) {
-      VerinStr* body = verin_val_to_sstr(h, a1);
-      FILE* f = fopen(path, "wb");
-      if (!f) return verin_rec_make2(h, (VerinStr*)&VERIN_EMPTY_STR, VERIN_FALSE, (VerinStr*)&VERIN_EMPTY_STR, VERIN_NULL);
-      if (body->len > 0) fwrite(body->ptr, 1, body->len, f);
-      fclose(f);
-      VerinVal r = verin_rec_new(h);
-      verin_rec_set_lit(h, r, "ok", 2, VERIN_TRUE);
-      verin_rec_set_lit(h, r, "path", 4, a0);
-      return r;
-    }
-    if (fn_len == 4 && memcmp(fn, "read", 4) == 0) {
-      FILE* f = fopen(path, "rb");
-      if (!f) return VERIN_NULL;
-      fseek(f, 0, SEEK_END);
-      long sz = ftell(f);
-      fseek(f, 0, SEEK_SET);
-      char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)sz + 1u);
-      size_t rd = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
-      fclose(f);
-      buf[rd] = '\0';
-      VerinVal txt = verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, buf, (uint32_t)rd, is_all_ascii(buf, (uint32_t)rd) ? VERIN_STR_ASCII : 0u));
-      VerinVal r = verin_rec_new(h);
-      verin_rec_set_lit(h, r, "path", 4, a0);
-      verin_rec_set_lit(h, r, "text", 4, txt);
-      verin_rec_set_lit(h, r, "bytes", 5, verin_box_f64((double)rd));
-      return r;
-    }
+#if defined(__GNUC__) || defined(__clang__)
+  if (verin_posix_cap_call) {
+    return verin_posix_cap_call(h, ns, ns_len, fn, fn_len, args_list);
   }
+#endif
   return VERIN_NULL;
 }

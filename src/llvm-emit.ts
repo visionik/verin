@@ -31,7 +31,7 @@ export function isOptBetEnabled(name: string, defaultOn = false): boolean {
 }
 
 const CAP_NAMESPACES = new Set([
-  "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
+  "pty", "fs", "os", "net", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
   "map", "glob", "path", "ip",
 ]);

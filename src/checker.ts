@@ -129,6 +129,8 @@ export function checkFlagHygiene(
 
 const KNOWN_CAPABILITIES = new Set([
   "fs",
+  "os",
+  "net",
   "git",
   "web",
   "sh",
@@ -147,9 +149,14 @@ const KNOWN_CAPABILITIES = new Set([
 const WRITE_OPS = new Set([
   "fs.write",
   "fs.write.stream",
+  "fs.append",
+  "fs.mkdirp",
+  "fs.chmod",
   "fs.edit",
   "fs.edit.batch",
   "fs.remove",
+  "net.write",
+  "proc.exec",
   "git.commit",
   "web.post",
   "web.put",

@@ -80,14 +80,21 @@ export interface LlvmToolchainInfo {
 }
 
 export interface NativeBuildOptions extends EmitLlvmOptions {
-  /** Output kind: `"shared"` (.so/.dylib), `"object"` (.o), or `"exe"` (requires `driverCSource` or auto-generates CLI). */
-  kind?: "shared" | "object" | "exe";
+  /** Output kind: `"shared"` (.so/.dylib), `"object"` (.o), `"exe"` (test CLI or custom `driverCSource`), or `"app"` (standalone CLI app returning exit code from `main`). */
+  kind?: "shared" | "object" | "exe" | "app";
   /** Output file path. */
   outPath: string;
   /** Optional `.h` header output path. */
   headerOutPath?: string;
   /** Optional C driver source file (containing `main()`) when `kind === "exe"`. */
   driverCSource?: string;
+  /**
+   * Explicitly granted native POSIX capabilities (default-deny: `[]`).
+   * Supported POSIX caps: `"os"`, `"fs"`, `"net"`, `"proc"`.
+   * Only granted capabilities are compiled into `runtime/verin_posix.c` via `-DVERIN_CAP_*`;
+   * ungranted capabilities are excluded at link time (zero OS/network/process symbols in the ELF).
+   */
+  allowCapabilities?: string[];
   /**
    * High-level native build profile (individual `optLevel`, `lto`, `hideRuntimeSymbols` override the preset):
    * - `"dev"`: `O1` + `lto="off"` (fastest cold builds, no LTO).
@@ -472,6 +479,37 @@ function getOrBuildRuntimeArtifact(params: {
  * Compiles a checked StateScript program to a native binary / shared library / object
  * via LLVM IR (`.ll`) + content-hashed cached C11 runtime (`.o`/`.bc`) + configurable LTO (`off` | `thin` | `full`).
  */
+const NATIVE_POSIX_CAP_BITS: Record<string, { macro: string; bit: number }> = {
+  os: { macro: "VERIN_CAP_OS", bit: 1 << 0 },
+  fs: { macro: "VERIN_CAP_FS", bit: 1 << 1 },
+  net: { macro: "VERIN_CAP_NET", bit: 1 << 2 },
+  proc: { macro: "VERIN_CAP_PROC", bit: 1 << 3 },
+};
+
+function emitNativeAppDriverC(): string {
+  return `#include <stdint.h>
+#include "machine.h"
+
+#if defined(__GNUC__) || defined(__clang__)
+extern void verin_posix_set_args(int argc, char** argv) __attribute__((weak));
+#endif
+
+int main(int argc, char** argv) {
+#if defined(__GNUC__) || defined(__clang__)
+  if (verin_posix_set_args) verin_posix_set_args(argc, argv);
+#else
+  (void)argc; (void)argv;
+#endif
+  VerinMachine* m = verin_machine_new(100000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  int rc = verin_is_num(h->output) ? verin_unbox_i32(h->output) : 0;
+  verin_machine_free(m);
+  return rc;
+}
+`;
+}
+
 export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildOptions): NativeBuildResult {
   const tc = detectLlvmToolchain();
   if (!tc.available || !tc.clangPath) {
@@ -542,7 +580,30 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       runtimeCacheHit = rt.cacheHit;
     }
 
-    // Step 2: Compile & link `.ll` (+ cached runtime + optional driver C) with selected LTO mode.
+    // Step 1b: Default-deny native POSIX capability gate + link-time stripping.
+    const allowSet = new Set(options.allowCapabilities ?? []);
+    const declaredPosix = (checked.manifest.capabilities ?? []).filter((c) => Object.hasOwn(NATIVE_POSIX_CAP_BITS, c));
+    const deniedPosix = declaredPosix.filter((c) => !allowSet.has(c));
+    if (deniedPosix.length > 0) {
+      throw new Error(
+        `Capability policy denied: native binary requires POSIX capability '${deniedPosix.join("', '")}', ` +
+          `which is denied by default. Grant explicitly via allowCapabilities (or --allow-cap ${deniedPosix.join(",")}).`,
+      );
+    }
+    const posixFlags: string[] = [];
+    const posixSources: string[] = [];
+    if (declaredPosix.length > 0 && kind !== "object") {
+      let mask = 0;
+      for (const cap of declaredPosix) {
+        const spec = NATIVE_POSIX_CAP_BITS[cap]!;
+        posixFlags.push(`-D${spec.macro}=1`);
+        mask |= spec.bit;
+      }
+      posixFlags.push(`-DVERIN_POSIX_CAP_MASK=${mask}u`);
+      posixSources.push(join(RUNTIME_DIR, "verin_posix.c"));
+    }
+
+    // Step 2: Compile & link `.ll` (+ cached runtime + optional gated POSIX runtime + driver C) with selected LTO mode.
     const ltoLinkFlags: string[] =
       ltoMode === "full"
         ? ["-flto=full"]
@@ -574,16 +635,32 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     if (kind === "object") {
       linkArgs.push("-c", ...(options.extraCFlags ?? []), llPath, "-o", options.outPath);
     } else if (kind === "shared") {
-      linkArgs.push("-shared", "-fPIC", ...(options.extraCFlags ?? []), llPath, rtArtifactPath!, "-lm", ...(options.extraLinkerFlags ?? []), "-o", options.outPath);
-    } else {
-      const driverPath = join(workDir, "driver.c");
-      writeFileSync(driverPath, options.driverCSource ?? emitNativeCliDriverC(checked), "utf8");
       linkArgs.push(
-        `-I${RUNTIME_DIR}`,
-        `-I${workDir}`,
+        "-shared",
+        "-fPIC",
+        ...(posixSources.length > 0 ? [`-I${RUNTIME_DIR}`, ...posixFlags] : []),
         ...(options.extraCFlags ?? []),
         llPath,
         rtArtifactPath!,
+        ...posixSources,
+        "-lm",
+        ...(options.extraLinkerFlags ?? []),
+        "-o",
+        options.outPath,
+      );
+    } else {
+      const driverPath = join(workDir, "driver.c");
+      const driverSrc =
+        options.driverCSource ?? (kind === "app" ? emitNativeAppDriverC() : emitNativeCliDriverC(checked));
+      writeFileSync(driverPath, driverSrc, "utf8");
+      linkArgs.push(
+        `-I${RUNTIME_DIR}`,
+        `-I${workDir}`,
+        ...posixFlags,
+        ...(options.extraCFlags ?? []),
+        llPath,
+        rtArtifactPath!,
+        ...posixSources,
         driverPath,
         "-lm",
         ...(options.extraLinkerFlags ?? []),

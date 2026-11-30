@@ -955,11 +955,23 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         console.log(`Emitted C header -> ${headerOutPath}`);
       }
     } else if (target === "native") {
-      const kind = outPath.endsWith(".o")
-        ? "object"
-        : outPath.endsWith(".so") || outPath.endsWith(".dylib") || outPath.endsWith(".dll")
-          ? "shared"
-          : "exe";
+      const kind = rest.includes("--app")
+        ? "app"
+        : outPath.endsWith(".o")
+          ? "object"
+          : outPath.endsWith(".so") || outPath.endsWith(".dylib") || outPath.endsWith(".dll")
+            ? "shared"
+            : "exe";
+      const allowCapabilities: string[] = [];
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === "--allow-cap" && rest[i + 1]) {
+          for (const c of rest[i + 1].split(",")) {
+            const t = c.trim();
+            if (t) allowCapabilities.push(t);
+          }
+          i++;
+        }
+      }
       const profileIdx = rest.indexOf("--profile");
       let profile: NativeBuildProfile | undefined;
       if (profileIdx >= 0 && rest[profileIdx + 1]) {
@@ -1001,6 +1013,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         optLevel,
         hideRuntimeSymbols,
         noCache,
+        ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
       });
       console.log(
         `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
