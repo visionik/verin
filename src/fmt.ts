@@ -56,6 +56,75 @@ export function formatVerin(source: string): string {
     return { leadingCloses, netDelta };
   };
 
+  const normalizeReflexAliases = (line: string): string => {
+    // Rewrite unambiguous reflex aliases ONLY in code segments (never inside strings, shell backticks, or // comments)
+    let res = "";
+    let codeBuf = "";
+    let inStr = false;
+    let inShell = false;
+    const flushCode = () => {
+      if (!codeBuf) return;
+      res += codeBuf
+        .replace(/\.startsWith\s*\(/g, ".starts(")
+        .replace(/\.endsWith\s*\(/g, ".ends(")
+        .replace(/\.(?:includes|contains)\s*\(/g, ".has(")
+        .replace(/\.toLowerCase\s*\(/g, ".lower(")
+        .replace(/\.toUpperCase\s*\(/g, ".upper(")
+        .replace(/\.substring\s*\(/g, ".slice(")
+        .replace(/\bjson\.parse\s*\(/g, "json.decode(")
+        .replace(/\bjson\.stringify\s*\(/g, "json.encode(")
+        .replace(/\|\s*filter\s*\(/g, "| where(")
+        .replace(/\|\s*limit\s*\(/g, "| take(")
+        .replace(/\|\s*offset\s*\(/g, "| drop(")
+        .replace(/\|\s*distinct\b/g, "| unique");
+      codeBuf = "";
+    };
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      const next = line[i + 1];
+      if (!inStr && !inShell && ch === "/" && next === "/") {
+        flushCode();
+        res += line.slice(i);
+        return res;
+      }
+      if (inStr) {
+        res += ch;
+        if (ch === "\\" && next !== undefined) {
+          res += next;
+          i++;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (inShell) {
+        res += ch;
+        if (ch === "\\" && next !== undefined) {
+          res += next;
+          i++;
+        } else if (ch === "`") {
+          inShell = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        flushCode();
+        inStr = true;
+        res += ch;
+        continue;
+      }
+      if (ch === "`") {
+        flushCode();
+        inShell = true;
+        res += ch;
+        continue;
+      }
+      codeBuf += ch;
+    }
+    flushCode();
+    return res;
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
 
@@ -77,7 +146,7 @@ export function formatVerin(source: string): string {
       continue;
     }
 
-    const trimmed = rawLine.trim();
+    const trimmed = normalizeReflexAliases(rawLine.trim());
     if (trimmed.length === 0) {
       blankRun++;
       if (blankRun <= 1 && out.length > 0) out.push("");

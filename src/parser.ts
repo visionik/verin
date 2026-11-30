@@ -1608,6 +1608,39 @@ class Parser {
       return { kind: "continue", span: t.span };
     }
 
+    if (this.isKeyword("while")) {
+      this.advance();
+      const cond = this.parseExpr();
+      let maxIter = 2147483647;
+      if (this.isKeyword("max")) {
+        this.advance();
+        const maxTok = this.expect("int");
+        maxIter = Math.max(0, Math.min(2147483647, Number(maxTok.value)));
+      }
+      const body = this.parseBlock();
+      const guardBreak: Stmt = {
+        kind: "if",
+        cond: { kind: "unary", op: "!", expr: cond, span: cond.span },
+        thenBranch: [{ kind: "break", span: t.span }],
+        elseBranch: [],
+        span: t.span,
+      };
+      return {
+        kind: "for",
+        iterVar: "_",
+        iterable: {
+          kind: "range",
+          start: { kind: "int", value: 0, span: t.span },
+          end: { kind: "int", value: maxIter, span: t.span },
+          inclusive: false,
+          span: t.span,
+        },
+        body: [guardBreak, ...body],
+        noFuelHoist: true,
+        span: t.span,
+      };
+    }
+
     if (this.isKeyword("for")) {
       this.advance();
       const iterVar = this.expect("ident").value;
@@ -1770,7 +1803,7 @@ class Parser {
   }
 
   private parseCmp(): Expr {
-    let left = this.parseAdd();
+    let left = this.parseBitXor();
     while (
       this.check("==") || this.check("!=") ||
       this.check("<") || this.check("<=") ||
@@ -1778,8 +1811,60 @@ class Parser {
     ) {
       const op = this.advance();
       this.skipNewlines();
-      const right = this.parseAdd();
+      const right = this.parseBitXor();
       left = { kind: "binary", op: op.value, left, right, span: op.span };
+    }
+    return left;
+  }
+
+  private parseBitXor(): Expr {
+    let left = this.parseBitAnd();
+    while (this.check("^")) {
+      const op = this.advance();
+      this.skipNewlines();
+      const right = this.parseBitAnd();
+      left = {
+        kind: "call",
+        callee: { kind: "prop", object: { kind: "ident", name: "math", span: op.span }, prop: "bxor", span: op.span },
+        args: [left, right],
+        namedArgs: [],
+        span: op.span,
+      };
+    }
+    return left;
+  }
+
+  private parseBitAnd(): Expr {
+    let left = this.parseShift();
+    while (this.check("&")) {
+      const op = this.advance();
+      this.skipNewlines();
+      const right = this.parseShift();
+      left = {
+        kind: "call",
+        callee: { kind: "prop", object: { kind: "ident", name: "math", span: op.span }, prop: "band", span: op.span },
+        args: [left, right],
+        namedArgs: [],
+        span: op.span,
+      };
+    }
+    return left;
+  }
+
+  private parseShift(): Expr {
+    let left = this.parseAdd();
+    while (this.check("<<") || this.check(">>")) {
+      const op = this.advance();
+      this.skipNewlines();
+      const right = this.parseAdd();
+      const fnName = op.kind === "<<" ? "bshl" : "bshr";
+      left = {
+        kind: "call",
+        callee: { kind: "prop", object: { kind: "ident", name: "math", span: op.span }, prop: fnName, span: op.span },
+        args: [left, right],
+        namedArgs: [],
+        span: op.span,
+      };
     }
     return left;
   }
@@ -2086,6 +2171,27 @@ class Parser {
     }
 
     if (t.kind === "ident") {
+      if ((t.value === "in" || t.value === "inState") && this.peek(1).kind === "(") {
+        const span = this.advance().span;
+        const args: Expr[] = [];
+        const namedArgs: Array<{ name: string; value: Expr }> = [];
+        this.parseCallArgs(args, namedArgs);
+        if (args.length === 0) {
+          throw new ParseError(`'${t.value}(...)' requires at least one state name`, span);
+        }
+        const makeCheck = (arg: Expr): Expr => ({
+          kind: "call",
+          callee: { kind: "ident", name: "inState", span },
+          args: [arg],
+          namedArgs: [],
+          span,
+        });
+        let acc = makeCheck(args[0]!);
+        for (let i = 1; i < args.length; i++) {
+          acc = { kind: "binary", op: "||", left: acc, right: makeCheck(args[i]!), span };
+        }
+        return acc;
+      }
       if (t.value === "fn" && this.peek(1).kind === "(") {
         throw new ParseError(
           `Inline 'fn(...) { ... }' lambdas are not supported (hint: use '.' for the current pipe item like '| map(fs.read(.))', arrow 'x => expr', or declare a top-level 'fn' and pass '| map(myFn)')`,

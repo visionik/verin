@@ -19,7 +19,7 @@ Top-level statements = script (`return ...`); `state` blocks = durable statechar
 ## Key Stdlib, Capabilities & Pipes
 - **Caps (`use` on line 1):** `fs` (`fs.glob("src/**/*.ts", "services/*/manifest.json")`, `fs.read(path)` -> `{path, text, lines, bytes}`, `fs.list(".")`, `fs.exists`, `fs.stat`, `fs.write`, `fs.edit`), `web`, `sh`, `sql`, `kv`, `git`, `clock`, `rand`, `pty`.
 - **Built-ins:** `json.decode` / `json.encode`, `data.csv` / `data.ndjson`, `int` / `num` / `str` / `keys` / `values` / `entries`, `math.abs/min/max/floor/ceil/round`, `path.join(a, b, c, ...)`, `bytes`, `crypto`, `ip`, `inState`.
-- **Methods:** `.len`, `.starts(p)`, `.ends(s)`, `.has(x)`, `.indexOf(s)`, `.slice(a, b)`, `.split(s)`, `.trim()`, `.lower()`, `.upper()`. Lists: `[...xs, item]`. Records: `r[k] = v`, `r.a = v`.
+- **Methods:** `.len`, `.starts(p)`, `.ends(s)`, `.has(x)`, `.indexOf(s)`, `.slice(a, b)`, `.split(s)`, `.trim()`, `.lower()`, `.upper()`, `.push(item)`. Records: `r[k] = v`, `r.a = v`. Bitwise: `&`, `^`, `<<`, `>>`, `math.bor(a, b)`. State checks: `in(a, b)` / `inState(a)`.
 - **Pipes:** `where`, `map` (supports bare fn refs like `| map(fs.read)` or `| map(summarize)`), `select(.a, .b)`, `omit(.secret)`, `pluck(.id)`, `sort(-.lines, .path)`, `group(.svc)`, `tally(.svc)`, `take(n)`, `skip(n)`, `first`, `last`, `count` / `count(.ok)`, `unique` / `unique(.id)`, `sum`, `avg`, `min`, `max`, `flatten`, `compact`, `lines`, `len`.
 
 ## Code-Mode Audit Example
@@ -38,7 +38,7 @@ return under audit {
 ```
 
 ## Gotchas
-1. No `while` — use `for i in 0..n { if cond { break } ... }` (`repeat` is state-only).
+1. Loops: `for i in 0..n`, `for x in xs`, fuel-bounded `while cond [max N]` (`repeat` is state-only).
 2. No `let`/`const`/`function`/`===`/`#` comments — use `x = 1`, `fn f(x) { ... }`, `==`/`!=`, `//` comments.
 3. No inline `fn(x) { ... }` lambdas — use `.` (`| map(.len)`), arrow (`x => x + 1`), or a top-level `fn` (`| map(myFn)`).
-4. Use `str(n)` instead of `"count=" + n`; use `.starts`/`.ends`/`.has`/`json.decode`.
+4. Use `str(n)` instead of `"count=" + n`; canonical idioms are `.starts`/`.ends`/`.has`/`json.decode`/`| where(...)`.

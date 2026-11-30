@@ -2758,6 +2758,9 @@ VerinVal verin_get_prop_sstr(VerinRtHeader* h, VerinVal obj, VerinStr* key) {
   if (key->len == 7 && memcmp(key->ptr, "byteLen", 7) == 0 && verin_is_str(obj)) {
     return verin_box_f64((double)verin_as_str(obj)->len);
   }
+  if (key->len == 6 && memcmp(key->ptr, "length", 6) == 0 && (verin_is_str(obj) || verin_is_list_v(obj) || verin_is_tbuf_v(obj))) {
+    return verin_box_f64((double)verin_val_len(obj));
+  }
   return VERIN_NULL;
 }
 
@@ -2778,6 +2781,9 @@ VerinVal verin_get_prop_h(VerinRtHeader* h, VerinVal obj, const char* k, uint32_
     return e ? e->val : VERIN_NULL;
   }
   if (klen == 7 && memcmp(k, "byteLen", 7) == 0 && verin_is_str(obj)) return verin_box_f64((double)verin_as_str(obj)->len);
+  if (klen == 6 && memcmp(k, "length", 6) == 0 && (verin_is_str(obj) || verin_is_list_v(obj) || verin_is_tbuf_v(obj))) {
+    return verin_box_f64((double)verin_val_len(obj));
+  }
   return VERIN_NULL;
 }
 
@@ -2798,6 +2804,9 @@ VerinVal verin_get_prop_lit(VerinRtHeader* h, VerinVal obj, const char* k, uint3
   if (verin_is_rec_v(obj)) {
     VerinRecEntry* e = verin_rec_find(verin_as_rec(obj), k, klen, fnv1a_32(k, klen));
     return e ? e->val : VERIN_NULL;
+  }
+  if (klen == 6 && memcmp(k, "length", 6) == 0 && (verin_is_str(obj) || verin_is_list_v(obj) || verin_is_tbuf_v(obj))) {
+    return verin_box_f64((double)verin_val_len(obj));
   }
   return VERIN_NULL;
 }

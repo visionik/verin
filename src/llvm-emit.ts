@@ -6087,8 +6087,8 @@ class LlvmFnBuilder {
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
-      if (m === "push" && expr.args.length === 1) {
-        if (expr.callee.object.kind === "ident" && this.localSoaType.has(expr.callee.object.name)) {
+      if (m === "push" && expr.args.length >= 1) {
+        if (expr.args.length === 1 && expr.callee.object.kind === "ident" && this.localSoaType.has(expr.callee.object.name)) {
           const decl = this.structDecls.get(this.localSoaType.get(expr.callee.object.name)!)!;
           const row = this.emitExpr(expr.args[0]);
           const raw = this.fresh("sp_raw");
@@ -6109,10 +6109,14 @@ class LlvmFnBuilder {
           }
           return obj;
         }
-        const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("sbp");
-        this.emit(`${r} = call i64 @verin_tbuf_push(ptr %m, i64 ${obj}, i64 ${a0})`);
-        return r;
+        let last = obj;
+        for (const a of expr.args) {
+          const av = this.emitExpr(a);
+          const r = this.fresh("sbp");
+          this.emit(`${r} = call i64 @verin_tbuf_push(ptr %m, i64 ${last}, i64 ${av})`);
+          last = r;
+        }
+        return last;
       }
       if (m === "pop" && expr.args.length === 0) {
         const r = this.fresh("pop");
@@ -8532,7 +8536,7 @@ class LlvmFnBuilder {
           const idxSlot = this.allocaSlot("i32", "fi_");
           const s = this.emitI32Expr(stmt.iterable.start);
           const e = this.emitI32Expr(stmt.iterable.end);
-          if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off" && !this.hoistedFuelLoops.has(stmt)) {
+          if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off" && !stmt.noFuelHoist && !this.hoistedFuelLoops.has(stmt)) {
             let innerExtra = 0;
             if (isOptBetEnabled("hoist_const_inner_fuel", true)) {
               const getConstTrips = (it: Expr): number | null => {
@@ -8547,7 +8551,7 @@ class LlvmFnBuilder {
                 let extra = 0;
                 const loops: Stmt[] = [];
                 for (const st of ss) {
-                  if (st.kind === "for") {
+                  if (st.kind === "for" && !st.noFuelHoist) {
                     const tr = getConstTrips(st.iterable);
                     if (tr !== null) {
                       const nested = collectInner(st.body);
@@ -8628,7 +8632,7 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
 
           this.label(bodyLbl);
-          if (this.ir.mode === "safe") this.emitFuel(1, true);
+          if (this.ir.mode === "safe" || (stmt.noFuelHoist && this.ir.fuelMetering !== "off")) this.emitFuel(1, true);
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc) {
             if (iterLoc.ty === "i64") {
@@ -9327,6 +9331,8 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         b.emit(`${prom} = call i64 @verin_promote(ptr %m, i64 ${val})`);
         b.emit(`store i64 ${prom}, ptr ${p}, align 8`);
       }
+      const enterStmts = [...st.entry, ...st.body];
+      if (enterStmts.length > 0) b.bindLocals([], enterStmts);
       if (st.entry.length > 0) b.emitStmts(st.entry);
       if (st.body.length > 0) b.emitStmts(st.body);
       if (!b.isTerminated()) b.emitTerm(`br label %${doneLbl}`);
@@ -9345,7 +9351,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emitTerm(`switch i32 %state_id, label %${doneLbl} [\n${cases}\n  ]`);
     checked.states.forEach((st, idx) => {
       b.label(stateLabels[idx]);
-      if (st.exit.length > 0) b.emitStmts(st.exit);
+      if (st.exit.length > 0) {
+        b.bindLocals([], st.exit);
+        b.emitStmts(st.exit);
+      }
       if (!b.isTerminated()) b.emitTerm(`br label %${doneLbl}`);
     });
     b.label(doneLbl);

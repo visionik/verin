@@ -28,7 +28,7 @@ compose = "trait" ident "{" ... "}" | "contract" ident "{" { accepts | emits | v
 - **Policies:** \`budget(fuel:,calls:,time:)\`, \`retry(after:,backoff:,cap:,jitter:,max:)\`, \`caps(fs:"ro"|"none",web:[...])\`, \`cwd/seed\`.
 - **Caps (\`use\` line 1):** \`fs\` (\`read(.)->{path,text,lines,bytes}\`, \`read.stream\`, \`write\`, \`edit\`, \`glob("*.ext")->[path]\`, \`list(".")->[{name,kind,size}]\`, \`exists/stat/mkdir/remove\`), \`web\` (get/post/put/delete), \`sh\` (\`$\`cmd\`\`), \`sql\`, \`kv\`, \`git\`, \`clock\`, \`rand\`, \`flags\`, \`pty\`.
 - **Built-ins:** \`json\`(encode/decode), \`data\`(csv->strs/ndjson), \`int/num/str/keys/entries/uniq\`, \`math\`(abs/min/max/floor/ceil/band/bor/bxor/bshl/bshr/imul/uadd/rotl), \`bytes\`(\`bytes(s)\`,\`builder()\`,\`.extend/.bytes()/.str()\`,\`hex.decode\`), \`map/glob/path/ip/crypto/inState\`.
-- **Methods:** \`.len/.starts(p)/.ends(s)/.has(x)/.indexOf(s)/.slice(a,b)/.split(s)/.trim()/.lower()/.upper()/.charCode(i)\`; \`[...a,x]\`; \`r[k]=v\`, \`r[k]+=n\`, \`r.a=v\`.
+- **Methods:** \`.len/.starts(p)/.ends(s)/.has(x)/.indexOf(s)/.slice(a,b)/.split(s)/.trim()/.lower()/.upper()/.charCode(i)/.push(x)\`; \`[...a,x]\`; \`r[k]=v\`, \`r[k]+=n\`, \`r.a=v\`.
 - **Pipes:** \`where/map(fn(.))/par/select/sort/sort([-.a,.b])/group/tally/take/takeWhile/dropWhile/find/any/all/sum/min/max/flat/chunk/reverse/lines/len\`.
 - **Concurrency/Match:** \`parallel { a { ... } b { ... } } { on all_done(...) ... }\`, \`race { ... }\`, \`match xs { [] => ...; [h, ...t] -> s }\`.
 
@@ -58,9 +58,9 @@ machine Stripe : Gateway { has Cancellable; view ok: bool = true; state ready { 
 \`\`\`
 
 ## Gotchas
-1. No \`while\`: in \`fn\`/scripts use \`for i in 0..n { if cond { break } ... }\` (\`repeat\` is state-only).
-2. No \`let\`/\`const\` in fns, \`function\`, \`===\`, \`&\`/\`^\`: use \`x = 1\`, \`==\`/\`!=\`, \`math.band/bor/bxor/bshl/bshr\`.
-3. \`use\` line 1; types \`:\`; \`view\`s pure; no \`"s"+int\` (\`str(n)\`/\`"\${n}"\`); use \`.starts/.ends/.has/json.decode\`.
+1. Loops: \`for i in 0..n\`, \`for x in xs\`, fuel-bounded \`while cond [max N]\` (\`repeat\` is state-only). Bitwise: \`&\`, \`^\`, \`<<\`, \`>>\`, \`math.bor(a,b)\`.
+2. No \`let\`/\`const\` in fns, \`function\`, \`===\`, \`#\` comments: use \`x = 1\`, \`fn f(a)\`, \`==\`/\`!=\`, \`//\`.
+3. \`use\` line 1; types \`:\`; \`view\`s pure; state rules \`in(a, b)\` / \`inState(a)\`; no \`"s"+int\` (\`str(n)\`/\`"\${n}"\`).
 `;
 
 export function getAgentPrimer(): string {

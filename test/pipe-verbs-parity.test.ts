@@ -97,12 +97,16 @@ machine PipeParity {
   assert.deepEqual(out.compacted, [1, 2, 3]);
 });
 
-test("pipe reflex hints guide LLM/JS/SQL habits to idiomatic Verin verbs", () => {
+test("pipe reflex aliases work directly and remaining JS/SQL habits emit reflex hints", () => {
+  // Zero-ambiguity aliases (#7 Tier 1) now execute cleanly without retry turns
+  assert.deepEqual(runSource(`return [1, 2, 3] | filter(. > 1)`), [2, 3]);
+  assert.deepEqual(runSource(`return [1, 2, 2, 1] | distinct`), [1, 2]);
+  assert.deepEqual(runSource(`return [1, 2, 3, 4] | offset(1) | limit(2)`), [2, 3]);
+
+  // Remaining non-aliased JS/SQL habits still emit zero-token-cost reflex hints
   const cases: Array<[string, string]> = [
-    [`[1, 2, 3] | filter(. > 1)`, "where"],
     [`[{a: 1}] | groupBy("a")`, "group"],
     [`[{a: 1}] | sortBy("a")`, "sort"],
-    [`[1, 2] | distinct`, "unique"],
     [`[1, 2] | reduce(0)`, "sum / min / max / avg"],
   ];
   for (const [expr, expectedHint] of cases) {

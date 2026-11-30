@@ -603,6 +603,24 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.index, fromState);
         return;
       case "call": {
+        // Normalize unambiguous JS/TS/Python reflex aliases so all 3 engines work identically without retry turns!
+        if (expr.callee.kind === "prop") {
+          const METHOD_ALIASES: Record<string, string> = {
+            startsWith: "starts",
+            endsWith: "ends",
+            includes: "has",
+            contains: "has",
+            toLowerCase: "lower",
+            toUpperCase: "upper",
+            substring: "slice",
+          };
+          if (expr.callee.object.kind === "ident" && expr.callee.object.name === "json" && !activeLocals.has("json")) {
+            if (expr.callee.prop === "parse") expr.callee.prop = "decode";
+            else if (expr.callee.prop === "stringify") expr.callee.prop = "encode";
+          } else if (Object.hasOwn(METHOD_ALIASES, expr.callee.prop)) {
+            expr.callee.prop = METHOD_ALIASES[expr.callee.prop]!;
+          }
+        }
         const dotted = extractDottedPath(expr.callee);
         if (dotted && dotted.length >= 2) {
           const ns = dotted[0];
@@ -745,6 +763,16 @@ export function check(rawProgram: Program): CheckedProgram {
           requireCap("sh", expr.span, "sh.exec");
           for (const p of expr.stage.parts) if (p.kind === "expr") checkExpr(p.expr, fromState);
         } else if (expr.stage.kind === "verb") {
+          // Normalize unambiguous pipe verb aliases (filter->where, limit->take, offset->drop, distinct->unique)
+          const PIPE_ALIASES: Record<string, string> = {
+            filter: "where",
+            limit: "take",
+            offset: "drop",
+            distinct: "unique",
+          };
+          if (Object.hasOwn(PIPE_ALIASES, expr.stage.name)) {
+            expr.stage.name = PIPE_ALIASES[expr.stage.name]!;
+          }
           // Desugar variadic `| sort(k1, k2, ...)` into tuple-key `| sort([k1, k2, ...])`
           if (expr.stage.name === "sort" && expr.stage.args.length >= 2) {
             expr.stage.args = [{ kind: "list", items: expr.stage.args, span: expr.stage.args[0].span }];

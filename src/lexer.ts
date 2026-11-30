@@ -17,9 +17,9 @@ export type TokenKind =
   | "eof"
   // punctuation / operators
   | "(" | ")" | "{" | "}" | "[" | "]" | "," | ":" | ";" | "." | ".." | "..=" | "..."
-  | "|" | "?" | "?." | "??" | "=>" | "->" | ">>" | "~>" | "<->"
+  | "|" | "?" | "?." | "??" | "=>" | "->" | "<<" | ">>" | "~>" | "<->"
   | "=" | "+=" | "-=" | "==" | "!=" | "<" | "<=" | ">" | ">="
-  | "+" | "-" | "*" | "/" | "%" | "!" | "&&" | "||";
+  | "+" | "-" | "*" | "/" | "%" | "!" | "&" | "^" | "&&" | "||";
 
 export interface Token {
   kind: TokenKind;
@@ -390,7 +390,7 @@ export function lex(source: string): Token[] {
     if (
       two === "->" || two === "=>" || two === "==" || two === "!=" ||
       two === "<=" || two === ">=" || two === "&&" || two === "||" ||
-      two === "??" || two === "?." || two === "+=" || two === "-=" || two === ">>" || two === "~>" ||
+      two === "??" || two === "?." || two === "+=" || two === "-=" || two === "<<" || two === ">>" || two === "~>" ||
       two === ".."
     ) {
       advance(); advance();
@@ -398,24 +398,12 @@ export function lex(source: string): Token[] {
       continue;
     }
 
-    if ("(){}[].,:;|?=+-*/%!<>".includes(ch)) {
+    if ("(){}[].,:;|?=+-*/%!<>^&".includes(ch)) {
       advance();
       tokens.push({ kind: ch as TokenKind, value: ch, span: makeSpan(sLine, sCol, sOff) });
       continue;
     }
 
-    if (ch === "&") {
-      throw new LexError(
-        `Unexpected character '&' (hint: use math.band(a, b) for bitwise AND, or && for logical AND)`,
-        { line: sLine, col: sCol },
-      );
-    }
-    if (ch === "^") {
-      throw new LexError(
-        `Unexpected character '^' (hint: use math.bxor(a, b) for bitwise XOR)`,
-        { line: sLine, col: sCol },
-      );
-    }
     if (ch === "#") {
       throw new LexError(
         `Unexpected character '#' (hint: Verin uses '//' for line comments, not '#')`,

@@ -81,25 +81,25 @@ test("2. @deft/accretive SQLite WAL store records factor-stamped paired eval run
   }
 });
 
-test("3. Compiler & host emit zero-token-cost JS/Python reflex hints", () => {
-  // Bitwise '&' lexer hint
-  assert.throws(
-    () => compile(`return 3 & 1`),
-    /hint: use math\.band\(a, b\)/,
-  );
-  // String method reflex hint (.startsWith -> .starts)
+test("3. Compiler & host support native bitwise/aliases and emit reflex hints for remaining JS/Python idioms", () => {
+  // Native bitwise '&' now compiles and evaluates directly (#6)
+  const { wasm: wBit } = compile(`return 3 & 1`);
+  assert.equal(initMachine(wBit, {}).output, 1);
+
+  // Unambiguous reflex aliases (.startsWith -> .starts, json.parse -> json.decode) work directly (#7 Tier 1)
   const { wasm: w1 } = compile(`input s: str\nreturn s.startsWith("a")`);
-  assert.throws(
-    () => initMachine(w1, { s: "abc" }),
-    /hint: use \.starts\(prefix\)/,
-  );
-  // JSON reflex hint (json.parse -> json.decode)
+  assert.equal(initMachine(w1, { s: "abc" }).output, true);
+
   const { wasm: w2 } = compile(`input s: str\nreturn json.parse(s)`);
+  assert.deepEqual(initMachine(w2, { s: "{}" }).output, {});
+
+  // Python '#' comment lexer hint still fires
   assert.throws(
-    () => initMachine(w2, { s: "{}" }),
-    /hint: use json\.decode\(str\)/,
+    () => compile(`# python comment\nreturn 1`),
+    /Verin uses '\/\/' for line comments/,
   );
-  // Python list .append() reflex hint
+
+  // Python list .append() reflex hint still fires
   const { wasm: w3 } = compile(`xs = [1, 2]\nreturn xs.append(3)`);
   assert.throws(
     () => initMachine(w3, {}),

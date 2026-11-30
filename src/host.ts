@@ -1724,6 +1724,10 @@ function createRuntime(
       if (typeof obj === "object" && prop in (obj as Record<string, unknown>)) {
         return alloc((obj as Record<string, unknown>)[prop]);
       }
+      if (prop === "length") {
+        if (typeof obj === "string" || Array.isArray(obj) || obj instanceof Uint8Array) return alloc(obj.length);
+        if (obj instanceof VerinMapObj || obj instanceof VerinBitSetObj) return alloc(obj.len);
+      }
       return 0;
     },
     get_index: (objH: number, idxH: number) => {
@@ -3196,6 +3200,12 @@ function createRuntime(
             return Object.prototype.hasOwnProperty.call(target, String(args[1] ?? ""));
           }
           return toText(target).includes(String(args[1] ?? ""));
+        case "push":
+          if (Array.isArray(target)) {
+            target.push(...args.slice(1));
+            return target;
+          }
+          throw new Error("method.push requires a list receiver (use .push.byte(b) on bytes.builder())");
         case "indexOf":
         case "find": {
           const s = toText(target);

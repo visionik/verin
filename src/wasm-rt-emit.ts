@@ -3600,20 +3600,24 @@ class WasmFnEmitter {
       if ((mName === "bytes" || mName === "build" || mName === "finish") && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_tbuf_from_str", [I32, I64], [I64]); return;
       }
-      if (mName === "push" && expr.args.length === 1) {
+      if (mName === "push" && expr.args.length >= 1) {
         const rv = this.allocLocal(I64);
         this.emitValExpr(recv); this.lset(rv);
-        this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffe000000000000n); this.op(OP_I64_EQ);
-        this.enterIf(I64);
-        this.pushM(); this.lget(rv); this.emitValExpr(expr.args[0]); this.callImp("verin_tbuf_push", [I32, I64, I64], [I64]);
-        this.emitElse();
-        this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffb000000000000n); this.op(OP_I64_EQ);
-        this.enterIf(I64);
-        this.pushM(); this.lget(rv); this.emitValExpr(expr.args[0]); this.callImp("verin_list_push", [I32, I64, I64], [I64]);
-        this.emitElse();
-        this.pushM(); this.lget(rv); this.emitValExpr(expr.args[0]); this.callImp("verin_str_builder_push", [I32, I64, I64], [I64]);
-        this.endBlock();
-        this.endBlock();
+        for (const a of expr.args) {
+          this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffe000000000000n); this.op(OP_I64_EQ);
+          this.enterIf(I64);
+          this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_tbuf_push", [I32, I64, I64], [I64]);
+          this.emitElse();
+          this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffb000000000000n); this.op(OP_I64_EQ);
+          this.enterIf(I64);
+          this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_list_push", [I32, I64, I64], [I64]);
+          this.emitElse();
+          this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_str_builder_push", [I32, I64, I64], [I64]);
+          this.endBlock();
+          this.endBlock();
+          this.op(OP_DROP);
+        }
+        this.lget(rv);
         return;
       }
       if (mName === "push.byte" && expr.args.length === 1) {
@@ -4711,7 +4715,7 @@ class WasmFnEmitter {
           const end = this.allocLocal(I32);
           this.emitI32Expr(stmt.iterable.start); this.lset(idx);
           this.emitI32Expr(stmt.iterable.end); this.lset(end);
-          if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off" && !this.hoistedFuelLoops.has(stmt)) {
+          if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off" && !stmt.noFuelHoist && !this.hoistedFuelLoops.has(stmt)) {
             let innerExtra = 0;
             if (isWasmBetEnabled("wasm_hoist_const_inner_fuel", true)) {
               const getConstTrips = (it: Expr): number | null => {
@@ -4726,7 +4730,7 @@ class WasmFnEmitter {
                 let extra = 0;
                 const loops: Stmt[] = [];
                 for (const st of ss) {
-                  if (st.kind === "for") {
+                  if (st.kind === "for" && !st.noFuelHoist) {
                     const tr = getConstTrips(st.iterable);
                     if (tr !== null) {
                       const nested = collectInner(st.body);
@@ -4787,7 +4791,7 @@ class WasmFnEmitter {
           this.lget(idx); this.lget(end);
           this.op(stmt.iterable.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
           this.brIf(1); // break out
-          if (this.ir.mode === "safe") this.emitFuel(1, true);
+          if (this.ir.mode === "safe" || (stmt.noFuelHoist && this.ir.fuelMetering !== "off")) this.emitFuel(1, true);
           // Bind iterVar
           const loc = this.locals.get(stmt.iterVar);
           if (loc) {

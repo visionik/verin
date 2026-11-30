@@ -697,7 +697,7 @@ export function handleMcpJsonRpc(
       const msg = err?.message ?? String(err);
       let hint: string | undefined;
       if (/ParseError/i.test(msg)) {
-        hint = "Verin syntax: no let/const/function/while/===; use x = 1, fn f(a) { ... }, for i in 0..n { if c { break } }, ==/!=, r[k] = v, r.a = v.";
+        hint = "Verin syntax: no let/const/function/===; use x = 1, fn f(a) { ... }, while cond { ... }, ==/!=, r[k] = v, r.a = v.";
       } else if (/Unknown host call/i.test(msg) && !/hint:/i.test(msg)) {
         hint = "Built-ins: int/float/num/str/keys/values/entries/uniq, json.decode/encode, data.csv/ndjson, .starts/.ends/.has/.slice/.split/.trim.";
       } else if (/string|number|NaN|type/i.test(msg)) {

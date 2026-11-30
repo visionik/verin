@@ -395,7 +395,7 @@ export type Stmt =
   | { kind: "break"; span: Span }
   | { kind: "continue"; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
-  | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; span: Span }
+  | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; noFuelHoist?: boolean; span: Span }
   | { kind: "expr"; expr: Expr; span: Span };
 
 export type StringPart =
