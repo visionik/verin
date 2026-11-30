@@ -370,16 +370,17 @@ function findTransitionTarget(stmts: Stmt[]): string | undefined {
 }
 
 function buildLeanCtxUpdate(stmts: Stmt[], viewNames?: Set<string>): string {
-  const updates: string[] = [];
+  const updates = new Map<string, string>();
   for (const s of stmts) {
     if (s.kind === "assign") {
       const k = leanIdent(s.name);
-      if (s.op === "=") updates.push(`${k} := ${exprToLean(s.value, true, viewNames)}`);
-      else if (s.op === "+=") updates.push(`${k} := ms.ctx.${k} + ${exprToLean(s.value, true, viewNames)}`);
-      else if (s.op === "-=") updates.push(`${k} := ms.ctx.${k} - ${exprToLean(s.value, true, viewNames)}`);
+      if (s.op === "=") updates.set(k, exprToLean(s.value, true, viewNames));
+      else if (s.op === "+=") updates.set(k, `(${updates.get(k) ?? `ms.ctx.${k}`}) + ${exprToLean(s.value, true, viewNames)}`);
+      else if (s.op === "-=") updates.set(k, `(${updates.get(k) ?? `ms.ctx.${k}`}) - ${exprToLean(s.value, true, viewNames)}`);
     }
   }
-  return updates.length === 0 ? "ms.ctx" : `{ ms.ctx with ${updates.join(", ")} }`;
+  if (updates.size === 0) return "ms.ctx";
+  return `{ ms.ctx with ${Array.from(updates.entries()).map(([k, v]) => `${k} := ${v}`).join(", ")} }`;
 }
 
 function exprToLean(expr: Expr, useCtx: boolean, viewNames?: Set<string>): string {

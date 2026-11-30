@@ -9717,24 +9717,56 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
     b.label(postLbl);
     const pendP = b.fresh("pendp");
-    const pendId = b.fresh("pid");
-    const hasTrans = b.fresh("ht");
+    const transLoopLbl = b.freshLabel("step_trans_loop");
     const transLbl = b.freshLabel("step_trans");
+    const afterTransLbl = b.freshLabel("step_after_trans");
     const invCheckLbl = b.freshLabel("step_inv");
+    const hopSlot = b.allocaSlot("i32", "hops_");
+    b.emit(`store i32 0, ptr ${hopSlot}, align 4`);
     b.emit(`${pendP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 3`);
+    const didTransSlot = b.allocaSlot("i32", "didt_");
+    b.emit(`store i32 0, ptr ${didTransSlot}, align 4`);
+    b.emitTerm(`br label %${transLoopLbl}`);
+
+    b.label(transLoopLbl);
+    const pendId = b.fresh("pid");
+    const curHops = b.fresh("chops");
+    const hasTrans = b.fresh("ht");
+    const underCap = b.fresh("ucap");
+    const doTrans = b.fresh("dotr");
     b.emit(`${pendId} = load i32, ptr ${pendP}, align 4`);
+    b.emit(`${curHops} = load i32, ptr ${hopSlot}, align 4`);
     b.emit(`${hasTrans} = icmp sge i32 ${pendId}, 0`);
-    b.emitTerm(`br i1 ${hasTrans}, label %${transLbl}, label %${invCheckLbl}`);
+    b.emit(`${underCap} = icmp slt i32 ${curHops}, 64`);
+    b.emit(`${doTrans} = and i1 ${hasTrans}, ${underCap}`);
+    b.emitTerm(`br i1 ${doTrans}, label %${transLbl}, label %${afterTransLbl}`);
 
     b.label(transLbl);
-    b.emit(`call void @verin_machine_exit_state(ptr %m, i32 ${curSt})`);
+    const nextHops = b.fresh("nhops");
+    const liveCurSt = b.fresh("lcst");
+    b.emit(`${nextHops} = add i32 ${curHops}, 1`);
+    b.emit(`store i32 ${nextHops}, ptr ${hopSlot}, align 4`);
+    b.emit(`store i32 1, ptr ${didTransSlot}, align 4`);
+    b.emit(`${liveCurSt} = load i32, ptr ${stP}, align 4`);
+    b.emit(`call void @verin_machine_exit_state(ptr %m, i32 ${liveCurSt})`);
     b.emit(`store i32 ${pendId}, ptr ${stP}, align 4`);
     b.emit(`store i32 -1, ptr ${pendP}, align 4`);
     if (!isRawStep) {
       const transKind = strings.intern("transition");
-      b.emit(`call void @verin_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${curSt}, i32 ${pendId}, i32 %event_id)`);
+      b.emit(`call void @verin_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${liveCurSt}, i32 ${pendId}, i32 %event_id)`);
     }
     b.emit(`call void @verin_machine_enter_state(ptr %m, i32 ${pendId})`);
+    b.emitTerm(`br label %${transLoopLbl}`);
+
+    b.label(afterTransLbl);
+    const didT = b.fresh("didtv");
+    const didTB = b.fresh("didtb");
+    const postReplayLbl = b.freshLabel("step_replay");
+    b.emit(`${didT} = load i32, ptr ${didTransSlot}, align 4`);
+    b.emit(`${didTB} = icmp ne i32 ${didT}, 0`);
+    b.emitTerm(`br i1 ${didTB}, label %${postReplayLbl}, label %${invCheckLbl}`);
+
+    b.label(postReplayLbl);
     if (!isRawStep || ir.hasPostpone) {
       // Replay any postponed events in FIFO order after transitioning!
       const popEv = b.allocaSlot("i32", "pev_");

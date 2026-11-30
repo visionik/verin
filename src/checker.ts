@@ -6,6 +6,7 @@ import {
   checkMachineContract,
   expandTraits,
   lowerChildRuns,
+  lowerCompoundStates,
   lowerConcurrentRegions,
 } from "./compose.ts";
 import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryPolicyData } from "./policy.ts";
@@ -276,6 +277,7 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = lowerConcurrentRegions(effectiveProgram, rawProgram.machines, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = lowerChildRuns(effectiveProgram, rawProgram.machines, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
+  effectiveProgram = lowerCompoundStates(effectiveProgram, diagnostics);
   effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
   effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
   effectiveProgram = synthesizeFrameCodecs(effectiveProgram);

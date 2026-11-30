@@ -1,4 +1,5 @@
 import type {
+  AlwaysHandler,
   ContractDecl,
   Expr,
   MachineDecl,
@@ -7,6 +8,7 @@ import type {
   Program,
   Span,
   StateDecl,
+  StateHierarchyNode,
   Stmt,
   TimerHandler,
   TraitDecl,
@@ -676,10 +678,6 @@ export function lowerChildRuns(
   };
 }
 
-/**
- * Validates that a `machine Foo : ContractName` satisfies all required `accept` events,
- * `emits` ports, and `view` declarations of a user-defined `contract`.
- */
 export function checkMachineContract(
   machine: MachineDecl,
   expandedMachineProg: Program,
@@ -1489,5 +1487,1021 @@ export function lowerConcurrentRegions(
     vars: mergedVars,
     invariants: mergedInvariants,
     states: outStates,
+  };
+}
+
+// ============================================================================
+// W3C SCXML / Harel Hierarchical Compound States Flattener
+// ============================================================================
+
+interface CompoundStateNode {
+  decl: StateDecl;
+  canonicalName: string;
+  shortName: string;
+  parent?: CompoundStateNode;
+  ancestors: CompoundStateNode[]; // outermost -> innermost
+  children: CompoundStateNode[];
+  isCompound: boolean;
+  isFinal: boolean;
+  isRootFinal: boolean;
+  isCompoundFinal: boolean;
+  initialChild?: CompoundStateNode;
+  initialLeaf: CompoundStateNode;
+  descendantLeaves: CompoundStateNode[];
+  varRenames: Map<string, string>; // compound-scoped var -> synthetic root var
+  usesShallowHistory: boolean;
+  usesDeepHistory: boolean;
+  shallowHistVar?: string;
+  deepHistVar?: string;
+}
+
+/**
+ * Lowers W3C SCXML / Harel hierarchical compound states, state-scoped invariants,
+ * parent-scoped RAII vars, shallow/deep history, compound `final` -> `on done`,
+ * `internal ->` vs external `->`, and eventless `always` transitions into flat
+ * leaf states with exact static LCA exit -> action -> entry microstep chains.
+ */
+export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnostic[]): Program {
+  const hasHierarchyFeature = (states: StateDecl[]): boolean => {
+    for (const s of states) {
+      if ((s.children?.length ?? 0) > 0) return true;
+      if ((s.invariants?.length ?? 0) > 0) return true;
+      if ((s.alwaysHandlers?.length ?? 0) > 0) return true;
+      if (s.historyDefault || s.deepHistoryDefault) return true;
+      if (s.onHandlers.some((h) => h.target?.internal || h.target?.state.includes("."))) return true;
+      if (s.timers.some((t) => t.target?.internal || t.target?.state.includes("."))) return true;
+    }
+    return false;
+  };
+  if (!hasHierarchyFeature(prog.states)) return prog;
+
+  const sanitize = (s: string) => s.replace(/[^A-Za-z0-9_]/g, "_");
+  const nodeByCanonical = new Map<string, CompoundStateNode>();
+  const allNodes: CompoundStateNode[] = [];
+  const allLeaves: CompoundStateNode[] = [];
+  const hierarchyMeta: StateHierarchyNode[] = [];
+
+  const buildNode = (decl: StateDecl, parent?: CompoundStateNode): CompoundStateNode => {
+    const canonicalName = parent ? `${parent.canonicalName}.${decl.name}` : decl.name;
+    const ancestors = parent ? [...parent.ancestors, parent] : [];
+    const rawChildren = decl.children ?? [];
+    const isCompound = rawChildren.length > 0;
+    if (decl.isFinal && isCompound) {
+      diagnostics.push({
+        severity: "error",
+        message: `Final state '${canonicalName}' cannot declare child states`,
+        span: decl.span,
+      });
+    }
+    if (nodeByCanonical.has(canonicalName)) {
+      diagnostics.push({
+        severity: "error",
+        message: `Duplicate state '${canonicalName}'`,
+        span: decl.span,
+      });
+    }
+    const varRenames = new Map<string, string>(parent ? parent.varRenames : []);
+    if (isCompound) {
+      for (const v of decl.vars) {
+        varRenames.set(v.name, `__sc_${sanitize(canonicalName)}_${v.name}`);
+      }
+    }
+    const node: CompoundStateNode = {
+      decl,
+      canonicalName,
+      shortName: decl.name,
+      parent,
+      ancestors,
+      children: [],
+      isCompound,
+      isFinal: decl.isFinal,
+      isRootFinal: decl.isFinal && !parent,
+      isCompoundFinal: decl.isFinal && !!parent,
+      initialLeaf: undefined as unknown as CompoundStateNode,
+      descendantLeaves: [],
+      varRenames,
+      usesShallowHistory: false,
+      usesDeepHistory: false,
+    };
+    nodeByCanonical.set(canonicalName, node);
+    allNodes.push(node);
+
+    const childSeen = new Set<string>();
+    let explicitInitialCount = 0;
+    for (const chDecl of rawChildren) {
+      if (childSeen.has(chDecl.name)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Duplicate child state '${chDecl.name}' inside '${canonicalName}'`,
+          span: chDecl.span,
+        });
+        continue;
+      }
+      childSeen.add(chDecl.name);
+      if (chDecl.isInitial) explicitInitialCount++;
+      const chNode = buildNode(chDecl, node);
+      node.children.push(chNode);
+    }
+    if (explicitInitialCount > 1) {
+      diagnostics.push({
+        severity: "error",
+        message: `Compound state '${canonicalName}' has multiple 'initial' child states`,
+        span: decl.span,
+      });
+    }
+
+    if (isCompound) {
+      node.initialChild = node.children.find((c) => c.decl.isInitial) ?? node.children[0];
+      node.initialLeaf = node.initialChild.initialLeaf;
+      node.descendantLeaves = node.children.flatMap((c) => c.descendantLeaves);
+    } else {
+      node.initialLeaf = node;
+      node.descendantLeaves = [node];
+      allLeaves.push(node);
+    }
+
+    hierarchyMeta.push({
+      name: canonicalName,
+      shortName: decl.name,
+      parent: parent?.canonicalName,
+      isCompound,
+      isFinal: decl.isFinal,
+      isInitial: Boolean(decl.isInitial || (parent && parent.initialChild === node)),
+      initialChild: node.initialChild?.canonicalName,
+    });
+    return node;
+  };
+
+  const rootNodes = prog.states.map((s) => buildNode(s, undefined));
+
+  // Resolve lexical state/history reference from a given node scope
+  type ResolvedTarget =
+    | { kind: "state"; node: CompoundStateNode; leaf: CompoundStateNode }
+    | { kind: "history"; historyKind: "shallow" | "deep"; parent: CompoundStateNode }
+    | { kind: "unknown"; raw: string };
+
+  const resolveStateNode = (fromNode: CompoundStateNode | undefined, raw: string): CompoundStateNode | undefined => {
+    // 1. Walk lexical ancestors (sibling / child inside current parent chain first)
+    let cur = fromNode?.parent;
+    while (cur) {
+      const scoped = nodeByCanonical.get(`${cur.canonicalName}.${raw}`);
+      if (scoped) return scoped;
+      cur = cur.parent;
+    }
+    // 2. If `fromNode` is compound itself, also allow direct child shorthand `-> ready` on `mapped`
+    if (fromNode?.isCompound) {
+      const directChild = nodeByCanonical.get(`${fromNode.canonicalName}.${raw}`);
+      if (directChild) return directChild;
+    }
+    // 3. Exact canonical name from root (e.g. `dead`, `mapped`, `mapped.ready`)
+    return nodeByCanonical.get(raw);
+  };
+
+  const resolveTarget = (fromNode: CompoundStateNode | undefined, raw: string): ResolvedTarget => {
+    if (raw === "history" && fromNode?.parent) {
+      return { kind: "history", historyKind: "shallow", parent: fromNode.parent };
+    }
+    if (raw === "deepHistory" && fromNode?.parent) {
+      return { kind: "history", historyKind: "deep", parent: fromNode.parent };
+    }
+    if (raw.endsWith(".history")) {
+      const pName = raw.slice(0, -".history".length);
+      const pNode = resolveStateNode(fromNode, pName);
+      if (pNode?.isCompound) return { kind: "history", historyKind: "shallow", parent: pNode };
+    }
+    if (raw.endsWith(".deepHistory")) {
+      const pName = raw.slice(0, -".deepHistory".length);
+      const pNode = resolveStateNode(fromNode, pName);
+      if (pNode?.isCompound) return { kind: "history", historyKind: "deep", parent: pNode };
+    }
+    const found = resolveStateNode(fromNode, raw);
+    if (found) return { kind: "state", node: found, leaf: found.initialLeaf };
+    return { kind: "unknown", raw };
+  };
+
+  // Pre-scan all targets to detect which compound states actually use shallow/deep history
+  const scanTargetForHistory = (fromNode: CompoundStateNode, target?: TransitionTarget) => {
+    if (!target) return;
+    const r = resolveTarget(fromNode, target.state);
+    if (r.kind === "history") {
+      if (r.historyKind === "shallow") r.parent.usesShallowHistory = true;
+      else r.parent.usesDeepHistory = true;
+    }
+  };
+  const scanStmtsForHistory = (fromNode: CompoundStateNode, stmts: Stmt[]) => {
+    for (const s of stmts) {
+      if (s.kind === "transition") scanTargetForHistory(fromNode, s.target);
+      else if (s.kind === "if") {
+        scanStmtsForHistory(fromNode, s.thenBranch);
+        scanStmtsForHistory(fromNode, s.elseBranch);
+      } else if (s.kind === "for" || s.kind === "defer") {
+        scanStmtsForHistory(fromNode, s.body);
+      } else if (s.kind === "repeat") {
+        if (s.body) scanStmtsForHistory(fromNode, s.body);
+        if (s.fallback) scanTargetForHistory(fromNode, s.fallback);
+        if (s.fallbackBlock) scanStmtsForHistory(fromNode, s.fallbackBlock);
+      } else if (s.kind === "expr" && s.expr.kind === "match") {
+        for (const arm of s.expr.arms) scanStmtsForHistory(fromNode, arm.body);
+      }
+    }
+  };
+  for (const n of allNodes) {
+    scanStmtsForHistory(n, n.decl.entry);
+    scanStmtsForHistory(n, n.decl.exit);
+    scanStmtsForHistory(n, n.decl.body);
+    for (const h of n.decl.onHandlers) {
+      scanTargetForHistory(n, h.target);
+      scanStmtsForHistory(n, h.action);
+    }
+    for (const t of n.decl.timers) {
+      scanTargetForHistory(n, t.target);
+      scanStmtsForHistory(n, t.action);
+    }
+    for (const a of n.decl.alwaysHandlers ?? []) {
+      scanTargetForHistory(n, a.target);
+      scanStmtsForHistory(n, a.action);
+    }
+  }
+
+  // Allocate synthetic root vars for compound-scoped vars and active history slots
+  const extraVars: VarDecl[] = [];
+  const synthSpan: Span = { line: 1, col: 1 };
+  for (const n of allNodes) {
+    if (n.isCompound) {
+      for (const v of n.decl.vars) {
+        const renamed = n.varRenames.get(v.name)!;
+        extraVars.push({ ...v, name: renamed });
+      }
+    }
+    if (n.usesShallowHistory) {
+      n.shallowHistVar = `__shist_${sanitize(n.canonicalName)}`;
+      extraVars.push({
+        name: n.shallowHistVar,
+        typeName: "int",
+        sealed: false,
+        init: { kind: "int", value: 0, span: synthSpan },
+        span: n.decl.span,
+      });
+    }
+    if (n.usesDeepHistory) {
+      n.deepHistVar = `__dhist_${sanitize(n.canonicalName)}`;
+      extraVars.push({
+        name: n.deepHistVar,
+        typeName: "int",
+        sealed: false,
+        init: { kind: "int", value: 0, span: synthSpan },
+        span: n.decl.span,
+      });
+    }
+  }
+
+  // Helper: build `inState(L1) || inState(L2) || ...` for a node
+  const makeInNodeExpr = (node: CompoundStateNode, span: Span): Expr => {
+    const mk = (leaf: CompoundStateNode): Expr => ({
+      kind: "call",
+      callee: { kind: "ident", name: "inState", span },
+      args: [{ kind: "ident", name: leaf.canonicalName, span }],
+      namedArgs: [],
+      span,
+    });
+    let acc = mk(node.descendantLeaves[0]!);
+    for (let i = 1; i < node.descendantLeaves.length; i++) {
+      acc = { kind: "binary", op: "||", left: acc, right: mk(node.descendantLeaves[i]!), span };
+    }
+    return acc;
+  };
+
+  // Rewrite expressions: expand `inState(compound)` -> disjunction of leaves, and rename compound-scoped vars
+  const rewriteExpr = (
+    expr: Expr,
+    scopeNode: CompoundStateNode | undefined,
+    renames: Map<string, string>,
+    shadowed: Set<string>,
+  ): Expr => {
+    switch (expr.kind) {
+      case "ident":
+        if (!shadowed.has(expr.name) && renames.has(expr.name)) {
+          return { ...expr, name: renames.get(expr.name)! };
+        }
+        return expr;
+      case "call": {
+        if (
+          expr.callee.kind === "ident" &&
+          (expr.callee.name === "inState" || expr.callee.name === "in_state") &&
+          expr.args.length === 1 &&
+          expr.args[0].kind === "ident"
+        ) {
+          const target = resolveStateNode(scopeNode, expr.args[0].name);
+          if (target) {
+            return makeInNodeExpr(target, expr.span);
+          }
+          return expr;
+        }
+        return {
+          ...expr,
+          callee: rewriteExpr(expr.callee, scopeNode, renames, shadowed),
+          args: expr.args.map((a) => rewriteExpr(a, scopeNode, renames, shadowed)),
+          namedArgs: expr.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeNode, renames, shadowed) })),
+        };
+      }
+      case "unary":
+        return { ...expr, expr: rewriteExpr(expr.expr, scopeNode, renames, shadowed) };
+      case "binary":
+        return {
+          ...expr,
+          left: rewriteExpr(expr.left, scopeNode, renames, shadowed),
+          right: rewriteExpr(expr.right, scopeNode, renames, shadowed),
+        };
+      case "ternary":
+        return {
+          ...expr,
+          cond: rewriteExpr(expr.cond, scopeNode, renames, shadowed),
+          thenExpr: rewriteExpr(expr.thenExpr, scopeNode, renames, shadowed),
+          elseExpr: rewriteExpr(expr.elseExpr, scopeNode, renames, shadowed),
+        };
+      case "prop":
+        return { ...expr, object: rewriteExpr(expr.object, scopeNode, renames, shadowed) };
+      case "index":
+        return {
+          ...expr,
+          object: rewriteExpr(expr.object, scopeNode, renames, shadowed),
+          index: rewriteExpr(expr.index, scopeNode, renames, shadowed),
+        };
+      case "list":
+        return { ...expr, items: expr.items.map((it) => rewriteExpr(it, scopeNode, renames, shadowed)) };
+      case "record":
+        return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeNode, renames, shadowed) })) };
+      case "struct_lit":
+        return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeNode, renames, shadowed) })) };
+      case "struct_with":
+        return {
+          ...expr,
+          base: rewriteExpr(expr.base, scopeNode, renames, shadowed),
+          entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeNode, renames, shadowed) })),
+        };
+      case "string":
+      case "shell":
+        return {
+          ...expr,
+          parts: expr.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: rewriteExpr(p.expr, scopeNode, renames, shadowed) } : p)),
+        };
+      case "range":
+        return {
+          ...expr,
+          start: rewriteExpr(expr.start, scopeNode, renames, shadowed),
+          end: rewriteExpr(expr.end, scopeNode, renames, shadowed),
+        };
+      case "spread":
+      case "try":
+      case "try_propagate":
+        return { ...expr, expr: rewriteExpr(expr.expr, scopeNode, renames, shadowed) };
+      case "lambda": {
+        const nextSh = new Set(shadowed);
+        for (const p of expr.params) nextSh.add(p);
+        return { ...expr, body: rewriteExpr(expr.body, scopeNode, renames, nextSh) };
+      }
+      case "pipe": {
+        const left = rewriteExpr(expr.left, scopeNode, renames, shadowed);
+        const st = expr.stage;
+        if (st.kind === "verb") {
+          return {
+            ...expr,
+            left,
+            stage: {
+              ...st,
+              args: st.args.map((a) => rewriteExpr(a, scopeNode, renames, shadowed)),
+              namedArgs: st.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeNode, renames, shadowed) })),
+            },
+          };
+        }
+        if (st.kind === "lambda") {
+          const nextSh = new Set(shadowed);
+          for (const p of st.params) nextSh.add(p);
+          return { ...expr, left, stage: { ...st, body: rewriteExpr(st.body, scopeNode, renames, nextSh) } };
+        }
+        return {
+          ...expr,
+          left,
+          stage: { ...st, parts: st.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: rewriteExpr(p.expr, scopeNode, renames, shadowed) } : p)) },
+        };
+      }
+      case "match":
+        return {
+          ...expr,
+          subject: rewriteExpr(expr.subject, scopeNode, renames, shadowed),
+          arms: expr.arms.map((arm) => ({
+            ...arm,
+            guard: arm.guard ? rewriteExpr(arm.guard, scopeNode, renames, shadowed) : undefined,
+            body: rewritePlainStmts(arm.body, scopeNode, renames, new Set(shadowed)),
+          })),
+        };
+      default:
+        return expr;
+    }
+  };
+
+  const rewritePlainStmts = (
+    stmts: Stmt[],
+    scopeNode: CompoundStateNode | undefined,
+    renames: Map<string, string>,
+    shadowed: Set<string>,
+  ): Stmt[] => {
+    const out: Stmt[] = [];
+    for (const s of stmts) {
+      switch (s.kind) {
+        case "assign": {
+          const name = !shadowed.has(s.name) && renames.has(s.name) ? renames.get(s.name)! : s.name;
+          out.push({ ...s, name, value: rewriteExpr(s.value, scopeNode, renames, shadowed) });
+          break;
+        }
+        case "index_assign":
+          out.push({
+            ...s,
+            target: rewriteExpr(s.target, scopeNode, renames, shadowed),
+            index: rewriteExpr(s.index, scopeNode, renames, shadowed),
+            value: rewriteExpr(s.value, scopeNode, renames, shadowed),
+          });
+          break;
+        case "var": {
+          const nextInit = rewriteExpr(s.decl.init, scopeNode, renames, shadowed);
+          shadowed.add(s.decl.name);
+          out.push({ ...s, decl: { ...s.decl, init: nextInit } });
+          break;
+        }
+        case "if":
+          out.push({
+            ...s,
+            cond: rewriteExpr(s.cond, scopeNode, renames, shadowed),
+            thenBranch: rewritePlainStmts(s.thenBranch, scopeNode, renames, new Set(shadowed)),
+            elseBranch: rewritePlainStmts(s.elseBranch, scopeNode, renames, new Set(shadowed)),
+          });
+          break;
+        case "for": {
+          const nextSh = new Set(shadowed);
+          nextSh.add(s.iterVar);
+          out.push({
+            ...s,
+            iterable: rewriteExpr(s.iterable, scopeNode, renames, shadowed),
+            body: rewritePlainStmts(s.body, scopeNode, renames, nextSh),
+          });
+          break;
+        }
+        case "return":
+          out.push({ ...s, value: s.value ? rewriteExpr(s.value, scopeNode, renames, shadowed) : undefined });
+          break;
+        case "emit":
+          out.push({ ...s, args: s.args.map((a) => rewriteExpr(a, scopeNode, renames, shadowed)) });
+          break;
+        case "assert":
+          out.push({
+            ...s,
+            cond: rewriteExpr(s.cond, scopeNode, renames, shadowed),
+            message: s.message ? rewriteExpr(s.message, scopeNode, renames, shadowed) : undefined,
+          });
+          break;
+        case "defer":
+          out.push({ ...s, body: rewritePlainStmts(s.body, scopeNode, renames, new Set(shadowed)) });
+          break;
+        case "expr":
+          out.push({ ...s, expr: rewriteExpr(s.expr, scopeNode, renames, shadowed) });
+          break;
+        case "transition":
+          out.push({ ...s, target: { ...s.target, args: s.target.args.map((a) => rewriteExpr(a, scopeNode, renames, shadowed)) } });
+          break;
+        default:
+          out.push(s);
+          break;
+      }
+    }
+    return out;
+  };
+
+  // LCA & SCXML transition domain helpers
+  const isAncestorOrEq = (candidate: CompoundStateNode, ancestor: CompoundStateNode | undefined): boolean => {
+    if (!ancestor) return false;
+    return candidate === ancestor || candidate.ancestors.includes(ancestor);
+  };
+
+  const findLca = (a: CompoundStateNode, b: CompoundStateNode): CompoundStateNode | undefined => {
+    const aChain = [...a.ancestors, a];
+    const bChain = [...b.ancestors, b];
+    let lca: CompoundStateNode | undefined;
+    const len = Math.min(aChain.length, bChain.length);
+    for (let i = 0; i < len; i++) {
+      if (aChain[i] === bChain[i]) lca = aChain[i];
+      else break;
+    }
+    return lca;
+  };
+
+  const computeDomain = (
+    owner: CompoundStateNode,
+    targetNode: CompoundStateNode,
+    internal: boolean,
+  ): CompoundStateNode | undefined => {
+    const isStrictDescendant = targetNode !== owner && targetNode.ancestors.includes(owner);
+    if (internal && isStrictDescendant) return owner;
+    if (owner === targetNode || isStrictDescendant) return owner.parent; // SCXML external self / descendant re-enters `owner`
+    return findLca(owner, targetNode);
+  };
+
+  const buildExitStmts = (sourceLeaf: CompoundStateNode, domain: CompoundStateNode | undefined): Stmt[] => {
+    // Innermost -> outermost up to (not including) `domain`
+    const chain = [sourceLeaf, ...[...sourceLeaf.ancestors].reverse()];
+    const out: Stmt[] = [];
+    for (const node of chain) {
+      if (domain && (node === domain || !node.ancestors.includes(domain))) {
+        if (node === domain) break;
+      }
+      if (node.usesShallowHistory && node.shallowHistVar) {
+        const directIdx = node.children.findIndex((c) => c === sourceLeaf || sourceLeaf.ancestors.includes(c));
+        if (directIdx >= 0) {
+          out.push({
+            kind: "assign",
+            name: node.shallowHistVar,
+            op: "=",
+            value: { kind: "int", value: directIdx + 1, span: node.decl.span },
+            span: node.decl.span,
+          });
+        }
+      }
+      if (node.usesDeepHistory && node.deepHistVar) {
+        const leafIdx = node.descendantLeaves.indexOf(sourceLeaf);
+        if (leafIdx >= 0) {
+          out.push({
+            kind: "assign",
+            name: node.deepHistVar,
+            op: "=",
+            value: { kind: "int", value: leafIdx + 1, span: node.decl.span },
+            span: node.decl.span,
+          });
+        }
+      }
+      if (node.decl.exit.length > 0) {
+        out.push(...rewritePlainStmts(node.decl.exit, node, node.varRenames, new Set()));
+      }
+    }
+    return out;
+  };
+
+  const buildEntryStmts = (targetLeaf: CompoundStateNode, domain: CompoundStateNode | undefined): Stmt[] => {
+    // Outermost -> innermost starting right after `domain` down to `targetLeaf`
+    const full = [...targetLeaf.ancestors, targetLeaf];
+    const startIdx = domain ? full.indexOf(domain) + 1 : 0;
+    const out: Stmt[] = [];
+    for (let i = startIdx; i < full.length; i++) {
+      const node = full[i]!;
+      if (node.isCompound) {
+        for (const v of node.decl.vars) {
+          const renamed = node.varRenames.get(v.name)!;
+          out.push({
+            kind: "assign",
+            name: renamed,
+            op: "=",
+            value: rewriteExpr(v.init, node, node.varRenames, new Set()),
+            span: v.span,
+          });
+        }
+      }
+      if (node.decl.entry.length > 0) {
+        out.push(...rewritePlainStmts(node.decl.entry, node, node.varRenames, new Set()));
+      }
+    }
+    return out;
+  };
+
+  // Static check: jumping directly into a child of a parameterized ancestor without entering the ancestor directly
+  const checkedParamViolations = new Set<string>();
+  const checkParameterizedAncestors = (
+    owner: CompoundStateNode,
+    targetNode: CompoundStateNode,
+    domain: CompoundStateNode | undefined,
+    span: Span,
+  ) => {
+    const full = [...targetNode.ancestors, targetNode];
+    const startIdx = domain ? full.indexOf(domain) + 1 : 0;
+    for (let i = startIdx; i < full.length - 1; i++) {
+      const anc = full[i]!;
+      const reqParams = anc.decl.params.filter((p) => !p.defaultExpr);
+      if (reqParams.length > 0) {
+        const key = `${owner.canonicalName}->${targetNode.canonicalName}:${anc.canonicalName}`;
+        if (!checkedParamViolations.has(key)) {
+          checkedParamViolations.add(key);
+          diagnostics.push({
+            severity: "error",
+            message: `Cannot jump directly into '${targetNode.canonicalName}' bypassing required parameter(s) (${reqParams.map((p) => p.name).join(", ")}) of ancestor state '${anc.canonicalName}'`,
+            span,
+          });
+        }
+      }
+    }
+  };
+
+  // Lower a transition `(sourceLeaf, owner, action, target)` into SCXML microstep statements + optional target
+  const lowerSingleTransition = (
+    sourceLeaf: CompoundStateNode,
+    owner: CompoundStateNode,
+    action: Stmt[],
+    target: TransitionTarget,
+    shadowed: Set<string>,
+  ): { stmts: Stmt[]; target?: TransitionTarget } => {
+    const resolved = resolveTarget(owner, target.state);
+    const rewrittenAction = rewriteStmtsWithInlineTransitions(action, sourceLeaf, owner, shadowed);
+
+    if (resolved.kind === "unknown") {
+      return {
+        stmts: rewrittenAction,
+        target: { ...target, args: target.args.map((a) => rewriteExpr(a, owner, owner.varRenames, shadowed)) },
+      };
+    }
+
+    if (resolved.kind === "state") {
+      const domain = computeDomain(owner, resolved.node, Boolean(target.internal));
+      checkParameterizedAncestors(owner, resolved.node, domain, target.span);
+      const exits = buildExitStmts(sourceLeaf, domain);
+      const entries = buildEntryStmts(resolved.leaf, domain);
+      return {
+        stmts: [...exits, ...rewrittenAction, ...entries],
+        target: {
+          state: resolved.leaf.canonicalName,
+          args: target.args.map((a) => rewriteExpr(a, owner, owner.varRenames, shadowed)),
+          span: target.span,
+        },
+      };
+    }
+
+    // History target (shallow or deep)
+    const parentNode = resolved.parent;
+    const domain = computeDomain(owner, parentNode, Boolean(target.internal));
+    const exits = buildExitStmts(sourceLeaf, domain);
+    const histVar = resolved.historyKind === "shallow" ? parentNode.shallowHistVar! : parentNode.deepHistVar!;
+
+    // Default history target leaf
+    let defaultLeaf = parentNode.initialLeaf;
+    const explicitDef =
+      resolved.historyKind === "shallow" ? parentNode.decl.historyDefault : parentNode.decl.deepHistoryDefault;
+    if (explicitDef) {
+      const dr = resolveTarget(parentNode, explicitDef.state);
+      if (dr.kind === "state") defaultLeaf = dr.leaf;
+    }
+
+    const candidates: Array<{ id: number; leaf: CompoundStateNode }> =
+      resolved.historyKind === "shallow"
+        ? parentNode.children.map((c, i) => ({ id: i + 1, leaf: c.initialLeaf }))
+        : parentNode.descendantLeaves.map((d, i) => ({ id: i + 1, leaf: d }));
+
+    const mkBranch = (leaf: CompoundStateNode): Stmt[] => [
+      ...buildEntryStmts(leaf, domain),
+      { kind: "transition", target: { state: leaf.canonicalName, args: [], span: target.span }, span: target.span },
+    ];
+
+    let dispatchChain: Stmt[] = mkBranch(defaultLeaf);
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const c = candidates[i]!;
+      dispatchChain = [
+        {
+          kind: "if",
+          cond: {
+            kind: "binary",
+            op: "==",
+            left: { kind: "ident", name: histVar, span: target.span },
+            right: { kind: "int", value: c.id, span: target.span },
+            span: target.span,
+          },
+          thenBranch: mkBranch(c.leaf),
+          elseBranch: dispatchChain,
+          span: target.span,
+        },
+      ];
+    }
+
+    return {
+      stmts: [...exits, ...rewrittenAction, ...dispatchChain],
+      target: undefined,
+    };
+  };
+
+  // Lower statements inside an action block, also applying SCXML LCA to any inline `-> target` statements
+  const rewriteStmtsWithInlineTransitions = (
+    stmts: Stmt[],
+    sourceLeaf: CompoundStateNode,
+    owner: CompoundStateNode,
+    shadowed: Set<string>,
+  ): Stmt[] => {
+    const out: Stmt[] = [];
+    for (const s of stmts) {
+      if (s.kind === "transition") {
+        const lowered = lowerSingleTransition(sourceLeaf, owner, [], s.target, shadowed);
+        out.push(...lowered.stmts);
+        if (lowered.target) {
+          out.push({ kind: "transition", target: lowered.target, span: s.span });
+        }
+      } else if (s.kind === "if") {
+        out.push({
+          ...s,
+          cond: rewriteExpr(s.cond, owner, owner.varRenames, shadowed),
+          thenBranch: rewriteStmtsWithInlineTransitions(s.thenBranch, sourceLeaf, owner, new Set(shadowed)),
+          elseBranch: rewriteStmtsWithInlineTransitions(s.elseBranch, sourceLeaf, owner, new Set(shadowed)),
+        });
+      } else if (s.kind === "for") {
+        const nextSh = new Set(shadowed);
+        nextSh.add(s.iterVar);
+        out.push({
+          ...s,
+          iterable: rewriteExpr(s.iterable, owner, owner.varRenames, shadowed),
+          body: rewriteStmtsWithInlineTransitions(s.body, sourceLeaf, owner, nextSh),
+        });
+      } else if (s.kind === "expr" && s.expr.kind === "match") {
+        out.push({
+          ...s,
+          expr: {
+            ...s.expr,
+            subject: rewriteExpr(s.expr.subject, owner, owner.varRenames, shadowed),
+            arms: s.expr.arms.map((arm) => ({
+              ...arm,
+              guard: arm.guard ? rewriteExpr(arm.guard, owner, owner.varRenames, shadowed) : undefined,
+              body: rewriteStmtsWithInlineTransitions(arm.body, sourceLeaf, owner, new Set(shadowed)),
+            })),
+          },
+        });
+      } else {
+        out.push(...rewritePlainStmts([s], owner, owner.varRenames, shadowed));
+      }
+    }
+    return out;
+  };
+
+  // Static check 1: compound final child with no `on done` (and no outgoing handler on parent)
+  for (const n of allNodes) {
+    if (!n.isCompound) continue;
+    const finalChildren = n.children.filter((c) => c.isCompoundFinal);
+    if (finalChildren.length === 0) continue;
+    const hasDone = n.decl.onHandlers.some((h) => h.event === "done");
+    const hasAnyExit =
+      hasDone ||
+      n.decl.onHandlers.some((h) => Boolean(h.target)) ||
+      n.decl.timers.some((t) => Boolean(t.target)) ||
+      n.ancestors.some((a) => a.decl.onHandlers.some((h) => Boolean(h.target)));
+    if (!hasDone && !hasAnyExit) {
+      diagnostics.push({
+        severity: "warning",
+        message: `Compound state '${n.canonicalName}' has final child '${finalChildren[0]!.shortName}' but no 'on done' handler`,
+        span: n.decl.span,
+      });
+    }
+  }
+
+  // Static check 2: unguarded `always` cycle detection across leaf states
+  const unguardedAlwaysNext = new Map<string, string>();
+  for (const leaf of allLeaves) {
+    const chain = [leaf, ...[...leaf.ancestors].reverse()];
+    for (const owner of chain) {
+      const unguarded = (owner.decl.alwaysHandlers ?? []).find((a) => !a.guard);
+      if (unguarded) {
+        const res = resolveTarget(owner, unguarded.target.state);
+        if (res.kind === "state") {
+          unguardedAlwaysNext.set(leaf.canonicalName, res.leaf.canonicalName);
+        }
+        break;
+      }
+    }
+  }
+  const reportedCycles = new Set<string>();
+  for (const start of unguardedAlwaysNext.keys()) {
+    const visited = new Set<string>();
+    let cur: string | undefined = start;
+    while (cur && unguardedAlwaysNext.has(cur)) {
+      if (visited.has(cur)) {
+        if (!reportedCycles.has(cur)) {
+          reportedCycles.add(cur);
+          diagnostics.push({
+            severity: "error",
+            message: `Unguarded 'always' transition cycle detected involving state '${cur}'`,
+            span: nodeByCanonical.get(cur)?.decl.span,
+          });
+        }
+        break;
+      }
+      visited.add(cur);
+      cur = unguardedAlwaysNext.get(cur);
+    }
+  }
+
+  // Helper: build guarded `if/else if` chain for `always` + compound `final -> on done` transitions on leaf `L`
+  const buildAlwaysAndDoneStmts = (leaf: CompoundStateNode): Stmt[] => {
+    const items: Array<{ owner: CompoundStateNode; guard?: Expr; action: Stmt[]; target: TransitionTarget; span: Span }> = [];
+    const chain = [leaf, ...[...leaf.ancestors].reverse()];
+    for (const owner of chain) {
+      for (const a of owner.decl.alwaysHandlers ?? []) {
+        items.push({ owner, guard: a.guard, action: a.action, target: a.target, span: a.span });
+      }
+    }
+    if (leaf.isCompoundFinal && leaf.parent) {
+      for (const h of leaf.parent.decl.onHandlers) {
+        if (h.event === "done" && h.target) {
+          items.push({ owner: leaf.parent, guard: h.guard, action: h.action, target: h.target, span: h.span });
+        }
+      }
+    }
+    if (items.length === 0) return [];
+    let acc: Stmt[] = [];
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i]!;
+      const lowered = lowerSingleTransition(leaf, it.owner, it.action, it.target, new Set());
+      const body: Stmt[] = [
+        ...lowered.stmts,
+        ...(lowered.target ? [{ kind: "transition" as const, target: lowered.target, span: it.span }] : []),
+      ];
+      if (!it.guard) {
+        acc = body;
+      } else {
+        acc = [
+          {
+            kind: "if",
+            cond: rewriteExpr(it.guard, it.owner, it.owner.varRenames, new Set()),
+            thenBranch: body,
+            elseBranch: acc,
+            span: it.span,
+          },
+        ];
+      }
+    }
+    return acc;
+  };
+
+  // Determine initial leaf of the machine
+  let initialLeaf = rootNodes[0]?.initialLeaf;
+  if (prog.initialState) {
+    const initNode = nodeByCanonical.get(prog.initialState);
+    if (initNode) initialLeaf = initNode.initialLeaf;
+  }
+
+  // Startup entry chain for the machine's initial leaf (runs once on boot!)
+  const bootEntryChain = initialLeaf ? buildEntryStmts(initialLeaf, undefined) : [];
+  let bootedVarName: string | undefined;
+  if (bootEntryChain.length > 0) {
+    bootedVarName = "__scxml_booted";
+    extraVars.push({
+      name: bootedVarName,
+      typeName: "bool",
+      sealed: false,
+      init: { kind: "bool", value: false, span: synthSpan },
+      span: synthSpan,
+    });
+  }
+
+  // Flatten every leaf state with innermost -> outermost handlers, static shadowing warnings, and SCXML LCA chains
+  const shadowWarned = new Set<string>();
+  const flatStates: StateDecl[] = [];
+
+  for (const leaf of allLeaves) {
+    const chain = [leaf, ...[...leaf.ancestors].reverse()]; // innermost -> outermost
+    const alwaysStmts = buildAlwaysAndDoneStmts(leaf);
+    const outHandlers: OnHandler[] = [];
+    const outTimers: TimerHandler[] = [];
+    const unguardedHandled = new Map<string, CompoundStateNode>();
+
+    for (const owner of chain) {
+      for (const h of owner.decl.onHandlers) {
+        // `on done` on a compound parent is a completion handler for its `final` child, not a normal sibling event
+        if (owner.isCompound && h.event === "done") continue;
+
+        if (h.event !== "*" && unguardedHandled.has(h.event)) {
+          const shadower = unguardedHandled.get(h.event)!;
+          if (shadower !== owner) {
+            const wKey = `${shadower.canonicalName}|${owner.canonicalName}|${h.event}`;
+            if (!shadowWarned.has(wKey)) {
+              shadowWarned.add(wKey);
+              diagnostics.push({
+                severity: "warning",
+                message: `Unguarded handler 'on ${h.event}' in '${shadower.canonicalName}' shadows ancestor handler in '${owner.canonicalName}'`,
+                span: h.span,
+              });
+            }
+            continue; // Unreachable from this leaf — skip emitting dead handler!
+          }
+        }
+        if (h.event !== "*" && !h.guard && !unguardedHandled.has(h.event)) {
+          unguardedHandled.set(h.event, owner);
+        }
+
+        const paramShadow = new Set<string>(h.params);
+        const guard = h.guard ? rewriteExpr(h.guard, owner, owner.varRenames, paramShadow) : undefined;
+        if (h.target) {
+          const lowered = lowerSingleTransition(leaf, owner, h.action, h.target, paramShadow);
+          outHandlers.push({
+            ...h,
+            guard,
+            action: lowered.stmts,
+            target: lowered.target,
+          });
+        } else {
+          // Targetless handler = SCXML internal (zero exit/entry); still check `always` after action!
+          const act = rewriteStmtsWithInlineTransitions(h.action, leaf, owner, paramShadow);
+          outHandlers.push({
+            ...h,
+            guard,
+            action: alwaysStmts.length > 0 ? [...act, ...alwaysStmts] : act,
+            target: undefined,
+          });
+        }
+      }
+
+      for (const tm of owner.decl.timers) {
+        const guard = tm.guard ? rewriteExpr(tm.guard, owner, owner.varRenames, new Set()) : undefined;
+        if (tm.target) {
+          const lowered = lowerSingleTransition(leaf, owner, tm.action, tm.target, new Set());
+          outTimers.push({
+            ...tm,
+            guard,
+            action: lowered.stmts,
+            target: lowered.target,
+          });
+        } else {
+          const act = rewriteStmtsWithInlineTransitions(tm.action, leaf, owner, new Set());
+          outTimers.push({
+            ...tm,
+            guard,
+            action: alwaysStmts.length > 0 ? [...act, ...alwaysStmts] : act,
+            target: undefined,
+          });
+        }
+      }
+    }
+
+    const leafEntry: Stmt[] = [];
+    if (leaf === initialLeaf && bootedVarName && bootEntryChain.length > 0) {
+      leafEntry.push({
+        kind: "if",
+        cond: { kind: "unary", op: "!", expr: { kind: "ident", name: bootedVarName, span: synthSpan }, span: synthSpan },
+        thenBranch: [
+          { kind: "assign", name: bootedVarName, op: "=", value: { kind: "bool", value: true, span: synthSpan }, span: synthSpan },
+          ...bootEntryChain,
+        ],
+        elseBranch: [],
+        span: leaf.decl.span,
+      });
+    }
+    leafEntry.push(...alwaysStmts);
+
+    const leafBody = rewriteStmtsWithInlineTransitions(leaf.decl.body, leaf, leaf, new Set());
+
+    flatStates.push({
+      ...leaf.decl,
+      name: leaf.canonicalName,
+      isFinal: leaf.isRootFinal,
+      children: undefined,
+      invariants: undefined,
+      alwaysHandlers: undefined,
+      historyDefault: undefined,
+      deepHistoryDefault: undefined,
+      vars: leaf.decl.vars.map((v) => ({
+        ...v,
+        init: rewriteExpr(v.init, leaf, leaf.varRenames, new Set()),
+      })),
+      entry: leafEntry,
+      exit: [], // All exits were inlined in exact SCXML LCA order BEFORE transition actions!
+      body: leafBody,
+      onHandlers: outHandlers,
+      timers: outTimers,
+    });
+  }
+
+  // Lift state-scoped invariants from all nodes (both compound & leaf!)
+  const liftedInvariants: Expr[] = prog.invariants.map((e) => rewriteExpr(e, undefined, new Map(), new Set()));
+  for (const n of allNodes) {
+    for (const inv of n.decl.invariants ?? []) {
+      const rewrittenInv = rewriteExpr(inv, n, n.varRenames, new Set());
+      const inExpr = makeInNodeExpr(n, inv.span);
+      liftedInvariants.push({
+        kind: "unary",
+        op: "!",
+        expr: {
+          kind: "binary",
+          op: "&&",
+          left: inExpr,
+          right: { kind: "unary", op: "!", expr: rewrittenInv, span: inv.span },
+          span: inv.span,
+        },
+        span: inv.span,
+      });
+    }
+  }
+
+  const rootNoRenames = new Map<string, string>();
+  const rootNoShadow = new Set<string>();
+  return {
+    ...prog,
+    initialState: initialLeaf?.canonicalName ?? prog.initialState,
+    vars: [...prog.vars.map((v) => ({ ...v, init: rewriteExpr(v.init, undefined, rootNoRenames, rootNoShadow) })), ...extraVars],
+    views: prog.views.map((vw) => ({ ...vw, body: rewritePlainStmts(vw.body, undefined, rootNoRenames, new Set(vw.params.map((p) => p.name))) })),
+    fns: prog.fns.map((fn) => ({ ...fn, body: rewritePlainStmts(fn.body, undefined, rootNoRenames, new Set(fn.params.map((p) => p.name))) })),
+    invariants: liftedInvariants,
+    eventuallyProps: prog.eventuallyProps.map((e) => rewriteExpr(e, undefined, rootNoRenames, rootNoShadow)),
+    ensures: prog.ensures.map((e) => rewriteExpr(e, undefined, rootNoRenames, rootNoShadow)),
+    states: flatStates,
+    tests: prog.tests.map((t) => ({ ...t, body: rewritePlainStmts(t.body, undefined, rootNoRenames, new Set()) })),
+    topStmts: rewritePlainStmts(prog.topStmts, undefined, rootNoRenames, new Set()),
+    stateHierarchy: hierarchyMeta,
   };
 }

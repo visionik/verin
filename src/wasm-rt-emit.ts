@@ -5466,9 +5466,15 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     b.enterIf(VOID); b.i32(0); b.op(OP_RETURN); b.endBlock();
 
     const pend = b.allocLocal(I32);
+    const hops = b.allocLocal(I32);
+    b.i32(0); b.lset(hops);
+    b.enterBlock(VOID);
+    b.enterLoop(VOID);
     b.pushM(); b.i32Load(HDR_PEND_TARGET); b.ltee(pend);
-    b.i32(0); b.op(OP_I32_GE_S);
-    b.enterIf(VOID);
+    b.i32(0); b.op(OP_I32_LT_S); b.brIf(1);
+    b.lget(hops); b.i32(64); b.op(OP_I32_GE_S); b.brIf(1);
+    b.lget(hops); b.i32(1); b.op(OP_I32_ADD); b.lset(hops);
+    b.pushM(); b.i32Load(HDR_STATE_ID); b.lset(curSt);
     b.pushM(); b.lget(curSt); b.callDef(DEF_EXIT);
     b.pushM(); b.lget(pend); b.i32Store(HDR_STATE_ID);
     b.pushM(); b.i32(-1); b.i32Store(HDR_PEND_TARGET);
@@ -5478,6 +5484,8 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       b.callImp("verin_journal_append", [I32, I32, I32, I32, I32], []);
     }
     b.pushM(); b.lget(pend); b.callDef(DEF_ENTER);
+    b.br(0);
+    b.endBlock();
     b.endBlock();
 
     if (!isRaw) {
@@ -5526,6 +5534,24 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     const b = makeEmitter(1, false, "void");
     b.pushM(); b.callDef(DEF_INIT);
     b.pushM(); b.i32(ir.initialStateId); b.callDef(DEF_ENTER);
+    const pend = b.allocLocal(I32);
+    const curSt = b.allocLocal(I32);
+    const hops = b.allocLocal(I32);
+    b.i32(0); b.lset(hops);
+    b.enterBlock(VOID);
+    b.enterLoop(VOID);
+    b.pushM(); b.i32Load(HDR_PEND_TARGET); b.ltee(pend);
+    b.i32(0); b.op(OP_I32_LT_S); b.brIf(1);
+    b.lget(hops); b.i32(64); b.op(OP_I32_GE_S); b.brIf(1);
+    b.lget(hops); b.i32(1); b.op(OP_I32_ADD); b.lset(hops);
+    b.pushM(); b.i32Load(HDR_STATE_ID); b.lset(curSt);
+    b.pushM(); b.lget(curSt); b.callDef(DEF_EXIT);
+    b.pushM(); b.lget(pend); b.i32Store(HDR_STATE_ID);
+    b.pushM(); b.i32(-1); b.i32Store(HDR_PEND_TARGET);
+    b.pushM(); b.lget(pend); b.callDef(DEF_ENTER);
+    b.br(0);
+    b.endBlock();
+    b.endBlock();
     defEmitters[DEF_START] = b;
   }
 

@@ -206,6 +206,17 @@ export interface Program {
   underContexts?: PolicyRef[];
   regionEntry?: Stmt[];
   regionExit?: Stmt[];
+  stateHierarchy?: StateHierarchyNode[];
+}
+
+export interface StateHierarchyNode {
+  name: string;
+  shortName: string;
+  parent?: string;
+  isCompound: boolean;
+  isFinal: boolean;
+  isInitial: boolean;
+  initialChild?: string;
 }
 
 export interface TestDecl {
@@ -329,20 +340,33 @@ export interface Param {
   defaultExpr?: Expr;
 }
 
+export interface AlwaysHandler {
+  guard?: Expr;
+  action: Stmt[];
+  target: TransitionTarget;
+  span: Span;
+}
+
 export interface StateDecl {
   doc?: string;
   name: string;
   isFinal: boolean;
+  isInitial?: boolean;
   params: Param[];
   underContexts?: PolicyRef[];
   vars: VarDecl[];
+  invariants?: Expr[];
   entry: Stmt[];
   exit: Stmt[];
   body: Stmt[];
+  children?: StateDecl[];
+  historyDefault?: TransitionTarget;
+  deepHistoryDefault?: TransitionTarget;
   childRun?: ChildRunDecl;
   concurrentRegion?: ConcurrentRegionDecl;
   onHandlers: OnHandler[];
   timers: TimerHandler[];
+  alwaysHandlers?: AlwaysHandler[];
   span: Span;
 }
 
@@ -375,6 +399,7 @@ export interface TimerHandler {
 export interface TransitionTarget {
   state: string;
   args: Expr[];
+  internal?: boolean;
   span: Span;
 }
 
