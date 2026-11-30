@@ -486,7 +486,14 @@ const NATIVE_POSIX_CAP_BITS: Record<string, { macro: string; bit: number }> = {
   proc: { macro: "VERIN_CAP_PROC", bit: 1 << 3 },
 };
 
-function emitNativeAppDriverC(): string {
+function emitNativeAppDriverC(checked: CheckedProgram): string {
+  const ir = buildIr(checked);
+  const hasTick = ir.events.some((e) => e.name === "tick");
+  const tickLoop = hasTick
+    ? `  while (!h->done) {
+    verin_machine_step_fast(m, VERIN_EVENT_TICK, NULL, 0);
+  }\n`
+    : "";
   return `#include <stdint.h>
 #include "machine.h"
 
@@ -503,7 +510,7 @@ int main(int argc, char** argv) {
   VerinMachine* m = verin_machine_new(100000000, 1);
   verin_machine_start(m);
   VerinRtHeader* h = (VerinRtHeader*)m;
-  int rc = verin_is_num(h->output) ? verin_unbox_i32(h->output) : 0;
+${tickLoop}  int rc = verin_is_num(h->output) ? verin_unbox_i32(h->output) : 0;
   verin_machine_free(m);
   return rc;
 }
@@ -651,7 +658,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     } else {
       const driverPath = join(workDir, "driver.c");
       const driverSrc =
-        options.driverCSource ?? (kind === "app" ? emitNativeAppDriverC() : emitNativeCliDriverC(checked));
+        options.driverCSource ?? (kind === "app" ? emitNativeAppDriverC(checked) : emitNativeCliDriverC(checked));
       writeFileSync(driverPath, driverSrc, "utf8");
       linkArgs.push(
         `-I${RUNTIME_DIR}`,

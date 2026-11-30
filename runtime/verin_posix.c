@@ -27,6 +27,8 @@
 #ifdef VERIN_CAP_NET
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #endif
@@ -157,6 +159,63 @@ static int px_unix_connect(const char* sock_path, int timeout_ms) {
     return -1;
   }
   return fd;
+}
+
+static int px_set_nonblock(int fd, bool enabled) {
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl < 0) return -1;
+  return fcntl(fd, F_SETFL, enabled ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+}
+
+static int px_tcp_listen(const char* host, int port) {
+  signal(SIGPIPE, SIG_IGN);
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  int yes = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons((uint16_t)port);
+  if (!host || !*host || strcmp(host, "0.0.0.0") == 0) {
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  } else if (inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+    close(fd);
+    return -1;
+  }
+  if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+    close(fd);
+    return -1;
+  }
+  if (listen(fd, 128) != 0) {
+    close(fd);
+    return -1;
+  }
+  px_set_nonblock(fd, true);
+  return fd;
+}
+
+static int px_write_all_sock(int fd, const char* data, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+#ifdef MSG_NOSIGNAL
+    ssize_t w = send(fd, data + off, len - off, MSG_NOSIGNAL);
+#else
+    ssize_t w = write(fd, data + off, len - off);
+#endif
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        struct pollfd pfd = { fd, POLLOUT, 0 };
+        if (poll(&pfd, 1, 5000) <= 0) return -1;
+        continue;
+      }
+      return -1;
+    }
+    if (w == 0) return -1;
+    off += (size_t)w;
+  }
+  return 0;
 }
 #endif
 
@@ -409,6 +468,95 @@ VERIN_API VerinVal verin_posix_cap_call(
       int fd = verin_unbox_i32(a0);
       if (fd >= 0) close(fd);
       return VERIN_TRUE;
+    }
+    if (fn_len == 6 && memcmp(fn, "listen", 6) == 0) {
+      char host[256];
+      px_val_to_buf(h, a0, host, sizeof(host));
+      int port = verin_unbox_i32(a1);
+      return verin_box_f64((double)px_tcp_listen(host, port));
+    }
+    if (fn_len == 4 && memcmp(fn, "port", 4) == 0) {
+      int fd = verin_unbox_i32(a0);
+      if (fd < 0) return verin_box_f64(-1);
+      struct sockaddr_in sa;
+      socklen_t slen = sizeof(sa);
+      if (getsockname(fd, (struct sockaddr*)&sa, &slen) != 0) return verin_box_f64(-1);
+      return verin_box_f64((double)ntohs(sa.sin_port));
+    }
+    if (fn_len == 6 && memcmp(fn, "accept", 6) == 0) {
+      int lfd = verin_unbox_i32(a0);
+      if (lfd < 0) return verin_box_f64(-1);
+      int cfd = accept(lfd, NULL, NULL);
+      if (cfd >= 0) px_set_nonblock(cfd, true);
+      return verin_box_f64((double)cfd);
+    }
+    if (fn_len == 14 && memcmp(fn, "setNonBlocking", 14) == 0) {
+      int fd = verin_unbox_i32(a0);
+      bool en = verin_is_truthy(a1) != 0;
+      return (fd >= 0 && px_set_nonblock(fd, en) == 0) ? VERIN_TRUE : VERIN_FALSE;
+    }
+    if (fn_len == 4 && memcmp(fn, "poll", 4) == 0) {
+      VerinVal out = verin_list_new(h);
+      if (!verin_is_list_v(a0)) return out;
+      int32_t nfds = verin_iter_len(a0);
+      int timeout_ms = n > 1 ? verin_unbox_i32(a1) : 100;
+      if (nfds <= 0) {
+        if (timeout_ms > 0) poll(NULL, 0, timeout_ms);
+        return out;
+      }
+      if (nfds > 1024) nfds = 1024;
+      struct pollfd pfds[1024];
+      for (int32_t i = 0; i < nfds; i++) {
+        pfds[i].fd = verin_unbox_i32(verin_iter_get(a0, i));
+        pfds[i].events = POLLIN;
+        pfds[i].revents = 0;
+      }
+      int pr = poll(pfds, (nfds_t)nfds, timeout_ms);
+      if (pr <= 0) return out;
+      for (int32_t i = 0; i < nfds; i++) {
+        if (pfds[i].revents != 0) {
+          VerinVal item = verin_rec_new(h);
+          verin_rec_set_lit(h, item, "fd", 2, verin_box_f64((double)pfds[i].fd));
+          verin_rec_set_lit(h, item, "readable", 8, (pfds[i].revents & POLLIN) ? VERIN_TRUE : VERIN_FALSE);
+          verin_rec_set_lit(h, item, "hup", 3, (pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) ? VERIN_TRUE : VERIN_FALSE);
+          out = verin_list_push(h, out, item);
+        }
+      }
+      return out;
+    }
+    if (fn_len == 9 && memcmp(fn, "readBytes", 9) == 0) {
+      int fd = verin_unbox_i32(a0);
+      int32_t max_b = n > 1 ? verin_unbox_i32(a1) : 65536;
+      if (fd < 0) return VERIN_NULL;
+      if (max_b < 1) max_b = 1;
+      if (max_b > 262144) max_b = 262144;
+      uint8_t* tmp = (uint8_t*)malloc((size_t)max_b);
+      if (!tmp) return VERIN_NULL;
+      ssize_t r = read(fd, tmp, (size_t)max_b);
+      if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+        free(tmp);
+        return verin_tbuf_new(h, VERIN_ELEM_U8, 0, 0, 0, VERIN_NULL);
+      }
+      if (r <= 0) {
+        free(tmp);
+        return VERIN_NULL;
+      }
+      VerinVal tbv = verin_tbuf_new(h, VERIN_ELEM_U8, (int32_t)r, (int32_t)r, 0, VERIN_NULL);
+      VerinTypedBuf* tb = verin_as_tbuf(tbv);
+      memcpy(tb->data, tmp, (size_t)r);
+      free(tmp);
+      return tbv;
+    }
+    if (fn_len == 10 && memcmp(fn, "writeBytes", 10) == 0) {
+      int fd = verin_unbox_i32(a0);
+      if (fd < 0) return VERIN_FALSE;
+      if (verin_is_tbuf_v(a1)) {
+        VerinTypedBuf* tb = verin_as_tbuf(a1);
+        return px_write_all_sock(fd, (const char*)tb->data, (size_t)tb->len * tb->elem_size) == 0 ? VERIN_TRUE : VERIN_FALSE;
+      }
+      VerinVal sv = verin_is_str(a1) ? a1 : verin_to_str(h, a1);
+      VerinStr* s = verin_as_str(sv);
+      return px_write_all_sock(fd, s->ptr, s->len) == 0 ? VERIN_TRUE : VERIN_FALSE;
     }
   }
 #endif

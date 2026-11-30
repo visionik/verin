@@ -1,0 +1,492 @@
+/// Standalone Full-LTO LLVM Native HTTP/2 (RFC 9113 h2c) + HTTP/1.1 Server for verin-lang.org!
+/// 100% Pure Verin — ZERO Node.js, ZERO custom C driver, single-threaded `net.poll()` event loop,
+/// automatic O(1) per-tick arena reset via Verin's durable `on tick` statechart!
+///
+/// Build:
+///   verin build website/native-server.verin --target native --app --allow-cap os,fs,net --lto full -o website/dist/verin-web
+/// Run:
+///   ./website/dist/verin-web --root website/dist --host 0.0.0.0 --port 8080
+
+use ./lib/http2
+use os
+use fs
+use net
+use clock
+
+const BAD_PATH_TOKENS = ["..", "\\", "\0", "%2e", "%2E"]
+const AGENT_LINK_HDR = "</.well-known/api-catalog>; rel=\"api-catalog\"; type=\"application/linkset+json\", </llms.txt>; rel=\"describedby\"; type=\"text/plain\", </.well-known/agent-skills/index.json>; rel=\"https://agentskills.io/rel/index\"; type=\"application/json\""
+const NOT_FOUND_HTML = "<!doctype html><html><head><title>404 | Verin</title></head><body style=\"font-family:system-ui;padding:4rem;background:#fafaf8;color:#111\"><h1>404: Page Not Found</h1><p><a href=\"/\">Back to verin-lang.org</a></p></body></html>\n"
+
+struct HttpResponse {
+  code: str,
+  type: str,
+  cache: str = "no-store",
+  vary: str = "",
+  link: str = "",
+  mdTokens: int = 0,
+  body: str = "",
+  isHead: bool = false
+}
+
+var rootDir = "website/dist"
+var listenFd = -1
+var boundPort = 0
+var conns = []
+var totalReqs = 0
+var totalH2 = 0
+var totalH1 = 0
+var startedAtMs = 0
+
+fn isSafePath(p: str): bool {
+  return p.starts("/") && !p.has.any(BAD_PATH_TOKENS)
+}
+
+fn wantsMarkdown(accept: str): bool {
+  low = accept.lower()
+  if !low.has("text/markdown") { return false }
+  if low.has("text/markdown;q=0") && !low.has("text/markdown;q=0.") { return false }
+  if low.has("text/markdown; q=0") && !low.has("text/markdown; q=0.") { return false }
+  return true
+}
+
+fn routeToRelFile(rawTarget: str): str {
+  clean = rawTarget | before("?") | trim
+  if !isSafePath(clean) { return "" }
+  if clean.starts("/docs/") && !clean.has(".") {
+    return clean.slice(1) + ".html"
+  }
+  return match clean {
+    "/" | "/index.html" => "index.html"
+    "/playground"       => "playground.html"
+    "/docs"             => "docs.html"
+    "/faq"              => "faq.html"
+    "/corpus"           => "corpus.html"
+    "/evals"            => "evals.html"
+    "/stats"            => "stats.html"
+    _                   => clean.slice(1)
+  }
+}
+
+fn mimeFor(file: str): str {
+  if file == ".well-known/api-catalog" {
+    return "application/linkset+json; profile=\"https://www.rfc-editor.org/info/rfc9727\""
+  }
+  return match path.ext(file) {
+    ".html" => "text/html; charset=utf-8"
+    ".md"   => "text/markdown; charset=utf-8"
+    ".css"  => "text/css; charset=utf-8"
+    ".js"   => "application/javascript; charset=utf-8"
+    ".json" => "application/json; charset=utf-8"
+    ".svg"  => "image/svg+xml"
+    ".png"  => "image/png"
+    ".wasm" => "application/wasm"
+    ".txt"  => "text/plain; charset=utf-8"
+    ".xml"  => "application/xml; charset=utf-8"
+    _       => "application/octet-stream"
+  }
+}
+
+fn cacheControlFor(file: str): str {
+  if file.starts(".well-known/") { return "public, max-age=300, must-revalidate" }
+  return match path.ext(file) {
+    ".html" | ".md" => "public, max-age=0, must-revalidate"
+    ".txt"          => "public, max-age=300, must-revalidate"
+    ".json"         => "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
+    _               => "public, max-age=86400, s-maxage=604800"
+  }
+}
+
+fn statusLine(code: str): str {
+  return match code {
+    "200" => "200 OK"
+    "400" => "400 Bad Request"
+    "403" => "403 Forbidden"
+    "404" => "404 Not Found"
+    "405" => "405 Method Not Allowed"
+    _     => code
+  }
+}
+
+fn formatH1Response(resp: HttpResponse, keepAlive: bool): str {
+  conn = keepAlive ? "keep-alive" : "close"
+  outBody = resp.isHead ? "" : resp.body
+  hdrLines = [
+    "HTTP/1.1 " + statusLine(resp.code),
+    "Content-Type: " + resp.type,
+    "Content-Length: " + str(resp.body.byteLen),
+    "Cache-Control: " + resp.cache,
+  ]
+  if resp.vary != "" { hdrLines.push("Vary: " + resp.vary) }
+  if resp.link != "" { hdrLines.push("Link: " + resp.link) }
+  if resp.mdTokens > 0 { hdrLines.push("X-Markdown-Tokens: " + str(resp.mdTokens)) }
+  hdrLines.push("X-Content-Type-Options: nosniff")
+  hdrLines.push("X-Frame-Options: DENY")
+  hdrLines.push("Referrer-Policy: strict-origin-when-cross-origin")
+  hdrLines.push("X-Powered-By: Verin-H2-Native")
+  hdrLines.push("Connection: " + conn)
+  return (hdrLines | join("\r\n")) + "\r\n\r\n" + outBody
+}
+
+fn serveFile(root: str, rel: str, isHead: bool, accept: str): HttpResponse {
+  isHtmlRoute = rel.ends(".html")
+  if isHtmlRoute && wantsMarkdown(accept) {
+    mdRel = rel.slice(0, rel.len - 5) + ".md"
+    mf = fs.read(root + "/" + mdRel)
+    if mf is record && mf["text"] is str {
+      txt = mf["text"]
+      tokens = int((txt.byteLen + 3) / 4)
+      return HttpResponse {
+        code: "200",
+        type: "text/markdown; charset=utf-8",
+        cache: cacheControlFor(mdRel),
+        vary: "Accept",
+        link: AGENT_LINK_HDR,
+        mdTokens: tokens,
+        body: txt,
+        isHead: isHead
+      }
+    }
+  }
+  f = fs.read(root + "/" + rel)
+  if f is record && f["text"] is str {
+    txt = f["text"]
+    isMd = rel.ends(".md")
+    tokens = isMd ? int((txt.byteLen + 3) / 4) : 0
+    return HttpResponse {
+      code: "200",
+      type: mimeFor(rel),
+      cache: cacheControlFor(rel),
+      vary: isHtmlRoute ? "Accept" : "",
+      link: (isHtmlRoute || isMd) ? AGENT_LINK_HDR : "",
+      mdTokens: tokens,
+      body: txt,
+      isHead: isHead
+    }
+  }
+  return HttpResponse {
+    code: "404",
+    type: "text/html; charset=utf-8",
+    body: NOT_FOUND_HTML,
+    isHead: isHead
+  }
+}
+
+fn resolveStatic(root: str, method: str, target: str, proto: str, accept: str, statsRec: record): HttpResponse {
+  if (method == "GET" || method == "HEAD") && target == "/health" {
+    return HttpResponse {
+      code: "200",
+      type: "application/json; charset=utf-8",
+      body: "{\"ok\":true,\"site\":\"verin-lang.org\",\"protocol\":\"" + proto + "\",\"engine\":\"verin-llvm-native\",\"sandbox\":\"fs:ro\"}",
+      isHead: method == "HEAD"
+    }
+  }
+  if (method == "GET" || method == "HEAD") && target == "/api/stats" {
+    return HttpResponse {
+      code: "200",
+      type: "application/json; charset=utf-8",
+      cache: "no-store",
+      body: json.encode(statsRec),
+      isHead: method == "HEAD"
+    }
+  }
+  if method == "GET" || method == "HEAD" {
+    rel = routeToRelFile(target)
+    if rel == "" {
+      return HttpResponse { code: "403", type: "text/plain; charset=utf-8", body: "403 Forbidden\n", isHead: method == "HEAD" }
+    }
+    return serveFile(root, rel, method == "HEAD", accept)
+  }
+  return HttpResponse { code: "405", type: "text/plain; charset=utf-8", body: "405 Method Not Allowed\n" }
+}
+
+fn processH2Tick(root: str, bufIn: u8[], dynIn: list, connWinIn: int, pendingIn: list, includeServerSettings: bool, statsRec: record): record {
+  buf = bufIn
+  dyn = dynIn
+  connWin = connWinIn
+  pending = pendingIn
+  served = 0
+  shouldClose = false
+  out = bytes.builder(cap: 1024)
+
+  if includeServerSettings { out.extend(http2.encodeServerSettings()) }
+
+  for _step in 0..128 {
+    dec = H2Frame.tryDecode(buf)
+    if dec.status != "ok" { break }
+    fr = dec.frame
+    ft = int(fr.ftype)
+    fl = int(fr.flags)
+    sid = int(fr.stream_id).band(http2.H2_STREAM_MASK)
+    pay = fr.payload
+    flen = int(fr.length)
+
+    match ft {
+      H2Type.Settings => {
+        if !fl.has.bit(http2.H2_FLAG_ACK) { out.extend(http2.encodeSettingsAck()) }
+      }
+      H2Type.Ping => {
+        if !fl.has.bit(http2.H2_FLAG_ACK) && flen == 8 { out.extend(http2.encodePingAck(pay)) }
+      }
+      H2Type.WindowUpdate => {
+        if flen == 4 {
+          inc = http2.readWindowInc(pay)
+          if sid == 0 {
+            connWin += inc
+          } else {
+            pending = pending | map(st => int(st.sid) == sid ? { ...st, win: int(st.win) + inc } : st)
+          }
+        }
+      }
+      H2Type.Data => {
+        if flen > 0 {
+          out.extend(http2.encodeWindowUpdate(0, flen))
+          if sid > 0 { out.extend(http2.encodeWindowUpdate(sid, flen)) }
+        }
+      }
+      H2Type.Headers => {
+        hdrs = http2.decodeHeadersPayload(pay, fl, dyn)
+        dyn = hdrs.dyn
+        served += 1
+        resp = resolveStatic(root, hdrs.method, hdrs.path, "h2", hdrs.accept, statsRec)
+        bodyBytes = bytes(resp.body)
+        out.extend(http2.encodeHeadersFrame(sid, resp.code, resp.type, resp.cache, bodyBytes.len, resp.isHead, resp.vary, resp.mdTokens, resp.link))
+        if !resp.isHead && bodyBytes.len > 0 {
+          pending.push({ sid: sid, bodyBytes: bodyBytes, off: 0, total: bodyBytes.len, win: http2.H2_INIT_WIN })
+        }
+      }
+      H2Type.GoAway => {
+        buf = buf.clear()
+        pending = []
+        shouldClose = true
+        break
+      }
+      _ => { }
+    }
+    buf = buf.consume(int(dec.consumed))
+  }
+
+  if !shouldClose && pending.len > 0 && connWin > 0 {
+    dr = http2.drainStreams(pending, connWin, out)
+    pending = dr.pending
+    connWin = int(dr.connSendWin)
+  }
+
+  return { out: out.bytes(), buf: buf, dyn: dyn, connWin: connWin, pending: pending, served: served, closed: shouldClose }
+}
+
+fn tryReadH1(buf: str): record {
+  sep = buf.indexOf("\r\n\r\n")
+  if sep < 0 {
+    if buf.len > 16384 { return { status: "bad" } }
+    return { status: "needMore" }
+  }
+  head = buf.slice(0, sep)
+  afterHead = buf.slice(sep + 4, buf.len)
+  eol = head.indexOf("\r\n")
+  reqLine = eol >= 0 ? head.slice(0, eol) : head
+  hdrBlock = eol >= 0 ? head.slice(eol + 2, head.len) : ""
+  parts = reqLine.split(" ")
+  if parts.len < 3 || !parts[2].starts("HTTP/") {
+    return { status: "bad" }
+  }
+  method = parts[0]
+  target = parts[1]
+  cl = 0
+  accept = ""
+  keepAlive = true
+  for ln in hdrBlock.split("\r\n") {
+    low = ln.lower()
+    if low.starts("content-length:") {
+      cl = int(ln.slice(15, ln.len).trim())
+    } else if low.starts("accept:") {
+      accept = ln.slice(7, ln.len).trim()
+    } else if low.starts("connection:") && low.has("close") {
+      keepAlive = false
+    }
+  }
+  if afterHead.byteLen < cl {
+    return { status: "needMore" }
+  }
+  rest = cl > 0 ? afterHead.slice(cl, afterHead.len) : afterHead
+  return {
+    status: "ok",
+    req: { method: method, target: target, accept: accept, keepAlive: keepAlive },
+    rest: rest,
+  }
+}
+
+fn processH1Tick(root: str, h1In: str, statsRec: record): record {
+  return match tryReadH1(h1In) {
+    { status: "needMore" } => { out: "", rest: h1In, served: 0, close: false }
+    { status: "bad" } => {
+      out: HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } | formatH1Response(false),
+      rest: "",
+      served: 0,
+      close: true,
+    }
+    { status: "ok", req, rest } => {
+      out: resolveStatic(root, req.method, req.target, "http/1.1", req.accept, statsRec) | formatH1Response(req.keepAlive),
+      rest: rest,
+      served: 1,
+      close: !req.keepAlive,
+    }
+  }
+}
+
+state booting {
+  entry {
+    args = os.args()
+    host = "127.0.0.1"
+    port = 8080
+    root = "website/dist"
+    i = 0
+    while i < args.len {
+      a = args[i]
+      if a == "--root" && i + 1 < args.len { root = args[i + 1]; i += 2 }
+      else if a == "--host" && i + 1 < args.len { host = args[i + 1]; i += 2 }
+      else if a == "--port" && i + 1 < args.len { port = int(args[i + 1]); i += 2 }
+      else { i += 1 }
+    }
+    rootDir = root
+    startedAtMs = int(clock.now())
+    lfd = net.listen(host, port)
+    if lfd < 0 {
+      os.stderr("verin-web: failed to listen on " + host + ":" + str(port) + "\n")
+      return 1
+    }
+    listenFd = lfd
+    boundPort = net.port(lfd)
+    os.stdout("READY http://" + host + ":" + str(boundPort) + " root=" + rootDir + " engine=verin-llvm-native\n")
+    -> serving
+  }
+}
+
+state serving {
+  on tick {
+    fds = [listenFd]
+    for c in conns { fds.push(int(c["fd"])) }
+    ready = net.poll(fds, 50)
+    if ready.len == 0 {
+      // Idle tick: nothing to do, step arena resets automatically!
+    } else {
+      readyMap = {}
+      acceptNow = false
+      for ev in ready {
+        efd = int(ev["fd"])
+        if efd == listenFd {
+          acceptNow = true
+        } else {
+          readyMap[str(efd)] = ev
+        }
+      }
+
+      nextConns = []
+      statsRec = {
+        engine: "verin-llvm-native",
+        requests: totalReqs,
+        h2: totalH2,
+        h1: totalH1,
+        activeConnections: conns.len,
+        uptimeMs: int(clock.now()) - startedAtMs,
+      }
+
+      for c in conns {
+        cfd = int(c["fd"])
+        ev = readyMap[str(cfd)]
+        if ev == null {
+          nextConns.push(c)
+          continue
+        }
+        chunk = net.readBytes(cfd, 65536)
+        if chunk == null {
+          net.close(cfd)
+          continue
+        }
+        if chunk.len == 0 {
+          if ev["hup"] == true {
+            net.close(cfd)
+            continue
+          }
+          nextConns.push(c)
+          continue
+        }
+
+        mode = c["mode"]
+        keepOpen = true
+        if mode == "detect" {
+          rb = c["rawBuf"].extend(chunk)
+          if http2.hasFullPreface(rb) {
+            rb = rb.consume(http2.H2_PREFACE.len)
+            tick = processH2Tick(rootDir, rb, [], http2.H2_INIT_WIN, [], true, statsRec)
+            totalReqs += int(tick.served)
+            totalH2 += int(tick.served)
+            if tick.out.len > 0 {
+              if !net.writeBytes(cfd, tick.out) { keepOpen = false }
+            }
+            if tick.closed == true { keepOpen = false }
+            if keepOpen {
+              nextConns.push({ fd: cfd, mode: "h2", rawBuf: tick.buf, dyn: tick.dyn, connWin: int(tick.connWin), pending: tick.pending })
+            } else {
+              net.close(cfd)
+            }
+          } else if !http2.isPrefacePrefix(rb) {
+            h1Text = rb.str()
+            res = processH1Tick(rootDir, h1Text, statsRec)
+            totalReqs += int(res.served)
+            totalH1 += int(res.served)
+            if res.out != "" {
+              if !net.writeBytes(cfd, res.out) { keepOpen = false }
+            }
+            if res.close == true { keepOpen = false }
+            if keepOpen {
+              nextConns.push({ fd: cfd, mode: "h1", h1Buf: res.rest })
+            } else {
+              net.close(cfd)
+            }
+          } else {
+            nextConns.push({ fd: cfd, mode: "detect", rawBuf: rb })
+          }
+        } else if mode == "h2" {
+          rb = c["rawBuf"].extend(chunk)
+          tick = processH2Tick(rootDir, rb, c["dyn"], int(c["connWin"]), c["pending"], false, statsRec)
+          totalReqs += int(tick.served)
+          totalH2 += int(tick.served)
+          if tick.out.len > 0 {
+            if !net.writeBytes(cfd, tick.out) { keepOpen = false }
+          }
+          if tick.closed == true { keepOpen = false }
+          if keepOpen {
+            nextConns.push({ fd: cfd, mode: "h2", rawBuf: tick.buf, dyn: tick.dyn, connWin: int(tick.connWin), pending: tick.pending })
+          } else {
+            net.close(cfd)
+          }
+        } else {
+          h1Text = c["h1Buf"] + chunk.str()
+          res = processH1Tick(rootDir, h1Text, statsRec)
+          totalReqs += int(res.served)
+          totalH1 += int(res.served)
+          if res.out != "" {
+            if !net.writeBytes(cfd, res.out) { keepOpen = false }
+          }
+          if res.close == true { keepOpen = false }
+          if keepOpen {
+            nextConns.push({ fd: cfd, mode: "h1", h1Buf: res.rest })
+          } else {
+            net.close(cfd)
+          }
+        }
+      }
+
+      if acceptNow {
+        while true max 64 {
+          nfd = net.accept(listenFd)
+          if nfd < 0 { break }
+          nextConns.push({ fd: nfd, mode: "detect", rawBuf: u8[](cap: 256) })
+        }
+      }
+      conns = nextConns
+    }
+  }
+}
+
+final state stopped

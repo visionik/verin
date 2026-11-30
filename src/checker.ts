@@ -156,6 +156,8 @@ const WRITE_OPS = new Set([
   "fs.edit.batch",
   "fs.remove",
   "net.write",
+  "net.writeBytes",
+  "net.listen",
   "proc.exec",
   "git.commit",
   "web.post",

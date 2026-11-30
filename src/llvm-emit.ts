@@ -9880,6 +9880,21 @@ define void @verin_machine_start(ptr noalias %m) {
 entry:
   call void @verin_machine_init(ptr %m)
   call void @verin_machine_enter_state(ptr %m, i32 ${ir.initialStateId})
+  br label %start_drain
+start_drain:
+  %pendp = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 3
+  %pid = load i32, ptr %pendp, align 4
+  %has = icmp sge i32 %pid, 0
+  br i1 %has, label %start_trans, label %start_done
+start_trans:
+  %stp = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0
+  %cur = load i32, ptr %stp, align 4
+  call void @verin_machine_exit_state(ptr %m, i32 %cur)
+  store i32 %pid, ptr %stp, align 4
+  store i32 -1, ptr %pendp, align 4
+  call void @verin_machine_enter_state(ptr %m, i32 %pid)
+  br label %start_drain
+start_done:
   ret void
 }
 

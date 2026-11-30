@@ -1,6 +1,6 @@
 {
   "name": "verin-lang",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Verin — durable statechart, capability-sandboxed, formally verified language compiling to WebAssembly & LLVM native binaries",
   "license": "MIT",
   "author": "Viz <visionik@pobox.com>",
@@ -58,6 +58,7 @@
     "cli": "node src/cli.ts",
     "bench": "node scripts/bench.ts",
     "site:build": "node website/build.ts",
+    "site:build-native": "node src/cli.ts compile website/native-server.verin --target native --app --allow-cap os,fs,net --lto full -o website/dist/verin-web",
     "site:serve": "node src/cli.ts serve website/server.verin --root website/dist --verify --site verin-lang.org"
   },
   "engines": {
