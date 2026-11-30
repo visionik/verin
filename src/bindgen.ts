@@ -346,6 +346,10 @@ ${viewConsts ? "\n" + viewConsts : ""}
         self._lib.verin_rt_reset_step.argtypes = [ctypes.c_void_p]
         self._lib.verin_str_lit.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
         self._lib.verin_str_lit.restype = ctypes.c_uint64
+        self._lib.verin_promote.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+        self._lib.verin_promote.restype = ctypes.c_uint64
+        self._lib.verin_release_val.argtypes = [ctypes.c_uint64]
+        self._lib.verin_release_val.restype = None
         self._lib.verin_box_f64.argtypes = [ctypes.c_double]
         self._lib.verin_box_f64.restype = ctypes.c_uint64
         self._lib.verin_json_encode.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
@@ -358,7 +362,7 @@ ${inputArgtypes}
 ${inputSetters || "            pass"}
         self._lib.verin_machine_start(self._m)
 
-    def _box(self, val):
+    def _box(self, val, promote=False):
         if val is None:
             return VERIN_NULL
         if isinstance(val, bool):
@@ -367,7 +371,8 @@ ${inputSetters || "            pass"}
             return self._lib.verin_box_f64(float(val))
         if isinstance(val, str):
             b = val.encode("utf-8")
-            return self._lib.verin_str_lit(self._m, b, len(b))
+            sv = self._lib.verin_str_lit(self._m, b, len(b))
+            return self._lib.verin_promote(self._m, sv) if promote else sv
         raise TypeError(f"Unsupported argument type: {type(val)}")
 
     def _decode(self, val):
@@ -391,8 +396,20 @@ ${inputSetters || "            pass"}
         n = len(args)
         if n == 0:
             return self._lib.verin_machine_step_fast(self._m, event_id, None, 0) == 1
-        arr = (ctypes.c_uint64 * n)(*(self._box(a) for a in args))
-        return self._lib.verin_machine_step_fast(self._m, event_id, arr, n) == 1
+        # Promote string args before verin_machine_step_fast resets the step arena, then release.
+        boxed = []
+        promoted = []
+        for a in args:
+            v = self._box(a, promote=True)
+            boxed.append(v)
+            if isinstance(a, str):
+                promoted.append(v)
+        arr = (ctypes.c_uint64 * n)(*boxed)
+        try:
+            return self._lib.verin_machine_step_fast(self._m, event_id, arr, n) == 1
+        finally:
+            for pv in promoted:
+                self._lib.verin_release_val(pv)
 
     def view(self, view_id, *args):
         self._lib.verin_rt_reset_step(self._m)
@@ -618,11 +635,18 @@ static napi_value js_step_fast(napi_env env, napi_callback_info info) {
   size_t argc = 10;
   napi_value argv[10];
   napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  if (argc < 2) {
+    napi_value f;
+    napi_get_boolean(env, false, &f);
+    return f;
+  }
   VerinMachine* m = NULL;
   int32_t ev_id = 0;
   napi_get_value_external(env, argv[0], (void**)&m);
   napi_get_value_int32(env, argv[1], &ev_id);
   VerinVal sargs[8];
+  VerinVal promoted[8];
+  int32_t npromoted = 0;
   int32_t n = (int32_t)(argc > 2 ? argc - 2 : 0);
   if (n > 8) n = 8;
   for (int32_t i = 0; i < n; i++) {
@@ -640,25 +664,47 @@ static napi_value js_step_fast(napi_env env, napi_callback_info info) {
       size_t slen = 0;
       napi_get_value_string_utf8(env, argv[i + 2], NULL, 0, &slen);
       char* tmp = (char*)malloc(slen + 1);
-      napi_get_value_string_utf8(env, argv[i + 2], tmp, slen + 1, &slen);
-      sargs[i] = verin_str_lit((VerinRtHeader*)m, tmp, (uint32_t)slen);
-      free(tmp);
+      if (tmp) {
+        napi_get_value_string_utf8(env, argv[i + 2], tmp, slen + 1, &slen);
+        /* Promote before verin_machine_step_fast resets the step arena, then release. */
+        VerinVal pv = verin_promote((VerinRtHeader*)m, verin_str_lit((VerinRtHeader*)m, tmp, (uint32_t)slen));
+        free(tmp);
+        sargs[i] = pv;
+        promoted[npromoted++] = pv;
+      } else {
+        sargs[i] = VERIN_NULL;
+      }
     } else {
       sargs[i] = VERIN_NULL;
     }
   }
   int32_t ok = verin_machine_step_fast(m, ev_id, n > 0 ? sargs : NULL, n);
+  for (int32_t j = 0; j < npromoted; j++) verin_release_val(promoted[j]);
   napi_value res;
   napi_get_boolean(env, ok != 0, &res);
   return res;
 }
 
+static napi_value js_state_id(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  VerinMachine* m = NULL;
+  if (argc >= 1) napi_get_value_external(env, argv[0], (void**)&m);
+  int32_t sid = m ? ((VerinRtHeader*)m)->state_id : -1;
+  napi_value res;
+  napi_create_int32(env, sid, &res);
+  return res;
+}
+
 static napi_value init_addon(napi_env env, napi_value exports) {
-  napi_value fn_create, fn_step;
+  napi_value fn_create, fn_step, fn_state_id;
   napi_create_function(env, "create", NAPI_AUTO_LENGTH, js_create, NULL, &fn_create);
   napi_create_function(env, "stepFast", NAPI_AUTO_LENGTH, js_step_fast, NULL, &fn_step);
+  napi_create_function(env, "stateId", NAPI_AUTO_LENGTH, js_state_id, NULL, &fn_state_id);
   napi_set_named_property(env, exports, "create", fn_create);
   napi_set_named_property(env, exports, "stepFast", fn_step);
+  napi_set_named_property(env, exports, "stateId", fn_state_id);
   return exports;
 }
 

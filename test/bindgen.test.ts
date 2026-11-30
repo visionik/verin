@@ -149,6 +149,45 @@ with ReleaseMachine(lib_path=${JSON.stringify(soFile)}) as m:
       { encoding: "utf8" },
     ).trim();
     assert.deepEqual(JSON.parse(pyOut), { state: "live", flags: 15 });
+
+    // 6. Regression: Python ctypes & Node N-API string event args must survive step_fast arena reset without clobbering
+    const clobberSrc = `
+var saved = ""
+view get(): str = saved
+state ready {
+  on save(msg: str) {
+    tmp = "CLOBBERED-" + "ARENA-DATA-1234567890"
+    if tmp.len > 0 { saved = msg }
+  }
+}
+`;
+    const clobberChecked = compile(clobberSrc).checked;
+    const clobberPy = generateNativeBindings(clobberChecked, { name: "Echo", lang: "python" });
+    const clobberNapi = generateNativeBindings(clobberChecked, { name: "Echo", lang: "node", headerFile: "echo.h" });
+    assert.match(clobberNapi, /verin_promote/);
+    assert.match(clobberNapi, /verin_release_val/);
+    assert.match(clobberNapi, /js_state_id/);
+    writeFileSync(join(dir, "echo_wrap.py"), clobberPy, "utf8");
+    writeFileSync(join(dir, "echo.ll"), emitLlvm(clobberChecked, { mode: "fast" }), "utf8");
+    const echoSo = join(dir, "libecho.so");
+    execFileSync("clang", [
+      "-O2", "-shared", "-fPIC",
+      `-I${resolve(root, "runtime")}`,
+      join(dir, "echo.ll"), resolve(root, "runtime/verin_rt.c"), "-lm", "-o", echoSo,
+    ]);
+    const echoOut = execFileSync(
+      "python3",
+      [
+        "-c",
+        `import sys; sys.path.insert(0, ${JSON.stringify(dir)}); from echo_wrap import EchoMachine
+with EchoMachine(lib_path=${JSON.stringify(echoSo)}) as m:
+    m.step(m.EVENT_SAVE, "hello-world-secret")
+    assert m.view(m.VIEW_GET) == "hello-world-secret", repr(m.view(m.VIEW_GET))
+    print(m.view(m.VIEW_GET))`,
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    assert.equal(echoOut, "hello-world-secret");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

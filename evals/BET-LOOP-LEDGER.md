@@ -945,3 +945,15 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Paired 16-lib polyglot check (`--paired-llvm`): **100% parity, +0.0% IR bloat** on non-record ports.
   - Weapon #4f ASAN+UBSAN+LSan + `test/corpus.test.ts` + `test/llvm-parity.test.ts`: **all PASS, 0 bytes leaked**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 55 - Critical Python ctypes & Node N-API FFI String-Arg Arena Clobbering Bugfix (`verin_promote` + `verin_release_val`)
+- **Category:** Better Reliability + Better Memory Safety (Native FFI Bindgen)
+- **Hypothesis:** Both generated Python `ctypes` and Node N-API C addon bindings in `src/bindgen.ts` boxed string event arguments with `verin_str_lit` (step-arena allocation) and then immediately called `verin_machine_step_fast`, which invokes `verin_rt_reset_step` BEFORE reading event arguments. Any handler performing a single arena allocation before reading its string parameter silently overwrote the argument with garbage (reproduced live: `"hello-world-secret"` became `"CLOBBERED-ARENA-DATA-1234567890"`!). Promoting string arguments via `verin_promote` before `verin_machine_step_fast` and releasing them via `verin_release_val` immediately after fixes silent data corruption with zero leaks.
+- **Changes:**
+  - `src/bindgen.ts`: updated Python `ctypes` `step()` to promote string args via `verin_promote` and release them in a `finally:` block via `verin_release_val`; updated Node N-API `js_step_fast` to check `argc < 2`, guard `malloc`, promote string args and release them after `verin_machine_step_fast`, and exported `stateId(m)` (`js_state_id`).
+  - `test/bindgen.test.ts`: added live compiled `.so` + Python 3 regression test reproducing the arena-allocating handler before string read (`"hello-world-secret"` preserved identically) and verified Node N-API `verin_promote`/`verin_release_val`/`js_state_id`.
+- **Measurement:**
+  - Live Python 3 ctypes clobber repro: **`'CLOBBERED-ARENA-DATA-1234567890' -> 'hello-world-secret'` (100% exact)**.
+  - `test/bindgen.test.ts` + `test/llvm-emit.test.ts`: **11 / 11 PASS**.
+- **Verdict:** **PROMOTED.**
