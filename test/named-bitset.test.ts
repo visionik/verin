@@ -586,3 +586,56 @@ final state done
     }
   }
 });
+
+test("5. Regression checks: chained struct.bitsetField access, unannotated fn-return bitset inference, Fast WASM start drain, and SMT BitVec struct fields", () => {
+  const src = `
+bitset Ready : u8 { ramClean, diskClean }
+struct Header { flags: Ready, seq: u32 }
+
+fn mk(): Ready {
+  return Ready { ramClean: true, diskClean: false }
+}
+
+fn checkChained(): record {
+  h = Header { flags: Ready { ramClean: true }, seq: 7 }
+  r = mk()
+  return {
+    hRam: h.flags.ramClean,
+    hDisk: h.flags.diskClean,
+    hRaw: h.flags.raw(),
+    rRam: r.ramClean,
+    rRaw: r.raw(),
+  }
+}
+
+var hdr = Header { flags: Ready { ramClean: true }, seq: 1 }
+view out(): record = checkChained()
+view isReady(): bool = in(ready)
+
+state boot {
+  entry { -> ready }
+}
+state ready {
+  on ping {}
+}
+`;
+
+  const res = runTriple(src, "out");
+  const expected = { hRam: true, hDisk: false, hRaw: 1, rRam: true, rRaw: 1 };
+  assert.deepEqual(res.safe, expected);
+  assert.deepEqual(res.fast, expected);
+  assert.deepEqual(res.llvm, expected);
+
+  // Fast WASM drains initial-state entry transitions identically to Safe WASM!
+  for (const mode of ["safe", "fast"] as const) {
+    const { wasm } = compile(src, { mode });
+    const m = createLiveMachine(wasm);
+    assert.equal(m.view("isReady"), true);
+    assert.equal(m.getSnapshot().state, "ready");
+  }
+
+  // SMT-LIB2 emits BitVec literal `(_ bv1 32)` for u32 struct field!
+  const { checked } = compile(src, { mode: "safe" });
+  const smt = emitSmtLib(checked);
+  assert.match(smt, /\(mk_Header 1 \(_ bv1 32\)\)/);
+});

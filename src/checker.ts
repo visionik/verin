@@ -3066,33 +3066,102 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
 
   const intLit = (value: number, span: Span): Expr => ({ kind: "int", value, span });
 
-  const inferBitset = (expr: Expr, scope: Map<string, BitsetDecl>): BitsetDecl | undefined => {
-    if (expr.kind === "struct_lit" && bsMap.has(expr.structName)) return bsMap.get(expr.structName);
-    if (expr.kind === "ident") return scope.get(expr.name);
-    if (expr.kind === "prop" && expr.object.kind === "ident" && bsMap.has(expr.object.name)) {
-      return bsMap.get(expr.object.name);
+  // Track fn/view return types and struct field types so `r = mk(); r.flag` and `h.flags.flag` resolve seamlessly
+  const fnReturnBitset = new Map<string, BitsetDecl>();
+  const fnReturnStruct = new Map<string, string>();
+  const structFieldBitset = new Map<string, Map<string, BitsetDecl>>();
+  const structFieldStruct = new Map<string, Map<string, string>>();
+  const structNames = new Set((prog.structs ?? []).map((s) => s.name));
+  for (const st of prog.structs ?? []) {
+    const bm = new Map<string, BitsetDecl>();
+    const sm = new Map<string, string>();
+    for (const f of st.fields) {
+      const tn = (f.typeName ?? "").replace(/\?$/, "").trim();
+      if (bsMap.has(tn)) bm.set(f.name, bsMap.get(tn)!);
+      else if (structNames.has(tn)) sm.set(f.name, tn);
     }
-    if (expr.kind === "call" && expr.callee.kind === "prop" && (expr.callee.prop === "clear" || expr.callee.prop === "fill")) {
-      return inferBitset(expr.callee.object, scope);
+    if (bm.size > 0) structFieldBitset.set(st.name, bm);
+    if (sm.size > 0) structFieldStruct.set(st.name, sm);
+  }
+  for (const fn of prog.fns) {
+    const rt = (fn.returnType ?? "").replace(/\?$/, "").trim();
+    if (bsMap.has(rt)) fnReturnBitset.set(fn.name, bsMap.get(rt)!);
+    else if (structNames.has(rt)) fnReturnStruct.set(fn.name, rt);
+  }
+  for (const vw of prog.views) {
+    const rt = (vw.typeName ?? "").replace(/\?$/, "").trim();
+    if (bsMap.has(rt)) fnReturnBitset.set(vw.name, bsMap.get(rt)!);
+    else if (structNames.has(rt)) fnReturnStruct.set(vw.name, rt);
+  }
+
+  type ScopeEntry = BitsetDecl | string; // BitsetDecl for bitset vars, string for struct type names
+  const getBs = (name: string, scope: Map<string, ScopeEntry>): BitsetDecl | undefined => {
+    const v = scope.get(name);
+    return v && typeof v !== "string" ? v : undefined;
+  };
+  const getSt = (name: string, scope: Map<string, ScopeEntry>): string | undefined => {
+    const v = scope.get(name);
+    return typeof v === "string" ? v : undefined;
+  };
+
+  const inferStruct = (expr: Expr, scope: Map<string, ScopeEntry>): string | undefined => {
+    if (expr.kind === "struct_lit" && structNames.has(expr.structName)) return expr.structName;
+    if (expr.kind === "struct_with") return inferStruct(expr.base, scope);
+    if (expr.kind === "ident") return getSt(expr.name, scope);
+    if (expr.kind === "prop") {
+      const parent = inferStruct(expr.object, scope);
+      if (parent) return structFieldStruct.get(parent)?.get(expr.prop);
+    }
+    if (expr.kind === "call" && expr.callee.kind === "ident") {
+      return fnReturnStruct.get(expr.callee.name);
+    }
+    return undefined;
+  };
+
+  const inferBitset = (expr: Expr, scope: Map<string, ScopeEntry>): BitsetDecl | undefined => {
+    if (expr.kind === "struct_lit" && bsMap.has(expr.structName)) return bsMap.get(expr.structName);
+    if (expr.kind === "ident") return getBs(expr.name, scope);
+    if (expr.kind === "prop") {
+      if (expr.object.kind === "ident" && bsMap.has(expr.object.name)) {
+        return bsMap.get(expr.object.name);
+      }
+      const stName = inferStruct(expr.object, scope);
+      if (stName) return structFieldBitset.get(stName)?.get(expr.prop);
+    }
+    if (expr.kind === "call") {
+      if (expr.callee.kind === "ident") {
+        const retBs = fnReturnBitset.get(expr.callee.name);
+        if (retBs) return retBs;
+      }
+      if (expr.callee.kind === "prop" && (expr.callee.prop === "clear" || expr.callee.prop === "fill")) {
+        return inferBitset(expr.callee.object, scope);
+      }
     }
     return undefined;
   };
 
   // Seed root scope with inputs and durable root vars
-  const rootScope = new Map<string, BitsetDecl>();
+  const rootScope = new Map<string, ScopeEntry>();
   for (const inp of prog.inputs) {
     if (inp.typeName && bsMap.has(inp.typeName)) rootScope.set(inp.name, bsMap.get(inp.typeName)!);
+    else if (inp.typeName && structNames.has(inp.typeName)) rootScope.set(inp.name, inp.typeName);
   }
   for (const v of prog.vars) {
     if (v.typeName && bsMap.has(v.typeName)) {
       rootScope.set(v.name, bsMap.get(v.typeName)!);
+    } else if (v.typeName && structNames.has(v.typeName)) {
+      rootScope.set(v.name, v.typeName);
     } else {
       const inf = inferBitset(v.init, rootScope);
       if (inf) rootScope.set(v.name, inf);
+      else {
+        const sinf = inferStruct(v.init, rootScope);
+        if (sinf) rootScope.set(v.name, sinf);
+      }
     }
   }
 
-  const lowerExpr = (e: Expr, scope: Map<string, BitsetDecl>): Expr => {
+  const lowerExpr = (e: Expr, scope: Map<string, ScopeEntry>): Expr => {
     switch (e.kind) {
       case "struct_lit": {
         const bs = bsMap.get(e.structName);
@@ -3356,7 +3425,7 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
     return null;
   };
 
-  const lowerStmts = (stmts: Stmt[], scope: Map<string, BitsetDecl>): Stmt[] => {
+  const lowerStmts = (stmts: Stmt[], scope: Map<string, ScopeEntry>): Stmt[] => {
     const out: Stmt[] = [];
     let pending: PendingBitOp | null = null;
     for (const s of stmts) {
@@ -3366,9 +3435,15 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
           const d = s.decl;
           if (d.typeName && bsMap.has(d.typeName)) {
             scope.set(d.name, bsMap.get(d.typeName)!);
+          } else if (d.typeName && structNames.has(d.typeName)) {
+            scope.set(d.name, d.typeName);
           } else {
             const inf = inferBitset(d.init, scope);
             if (inf) scope.set(d.name, inf);
+            else {
+              const sinf = inferStruct(d.init, scope);
+              if (sinf) scope.set(d.name, sinf);
+            }
           }
           out.push({ ...s, decl: { ...d, init: lowerExpr(d.init, scope) } });
           break;
@@ -3376,8 +3451,12 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
         case "assign": {
           const inf = s.typeName && bsMap.has(s.typeName) ? bsMap.get(s.typeName) : inferBitset(s.value, scope);
           if (inf) scope.set(s.name, inf);
+          else {
+            const sinf = s.typeName && structNames.has(s.typeName) ? s.typeName : inferStruct(s.value, scope);
+            if (sinf) scope.set(s.name, sinf);
+          }
           const lowered = lowerExpr(s.value, scope);
-          const bs = scope.get(s.name);
+          const bs = getBs(s.name, scope);
           if (s.op === "=" && bs && lowered.kind === "int") {
             if (pending && pending.varName !== s.name) pending = flushPending(pending, out);
             pending = { kind: "const", varName: s.name, bs, value: lowered.value & bs.allMask, span: s.span };
@@ -3396,7 +3475,7 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
             s.index.parts.length === 1 &&
             s.index.parts[0].kind === "text"
           ) {
-            const bs = scope.get(s.target.name);
+            const bs = getBs(s.target.name, scope);
             if (bs) {
               const flagName = s.index.parts[0].value;
               const flag = bs.flags.find((f) => f.name === flagName);
@@ -3464,7 +3543,7 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
             (s.expr.callee.prop === "clear" || s.expr.callee.prop === "fill")
           ) {
             const varName = s.expr.callee.object.name;
-            const bs = scope.get(varName);
+            const bs = getBs(varName, scope);
             if (bs) {
               if (pending && pending.varName !== varName) pending = flushPending(pending, out);
               pending = {
@@ -3558,6 +3637,7 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
       const sub = new Map(rootScope);
       for (const p of vw.params) {
         if (p.typeName && bsMap.has(p.typeName)) sub.set(p.name, bsMap.get(p.typeName)!);
+        else if (p.typeName && structNames.has(p.typeName)) sub.set(p.name, p.typeName);
         else sub.delete(p.name);
       }
       return { ...vw, body: lowerStmts(vw.body, sub) };
@@ -3566,6 +3646,7 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
       const sub = new Map(rootScope);
       for (const p of fn.params) {
         if (p.typeName && bsMap.has(p.typeName)) sub.set(p.name, bsMap.get(p.typeName)!);
+        else if (p.typeName && structNames.has(p.typeName)) sub.set(p.name, p.typeName);
         else sub.delete(p.name);
       }
       return { ...fn, body: lowerStmts(fn.body, sub) };
