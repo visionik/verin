@@ -1,4 +1,4 @@
-import type { ConstDecl, Expr, FlowDecl, FnDecl, FrameDecl, MatchPattern, PolicyRef, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
+import type { BitsetDecl, ConstDecl, Expr, FlowDecl, FnDecl, FrameDecl, MatchPattern, PolicyRef, Program, Span, StateDecl, Stmt, TransitionTarget } from "./ast.ts";
 import { compileGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 import { parse } from "./parser.ts";
 import {
@@ -225,6 +225,7 @@ export function check(rawProgram: Program): CheckedProgram {
       imports: [...rawProgram.imports, ...proto.program.imports],
       consts: [...(rawProgram.consts ?? []), ...(proto.program.consts ?? [])],
       enums: [...(rawProgram.enums ?? []), ...(proto.program.enums ?? [])],
+      bitsets: [...(rawProgram.bitsets ?? []), ...(proto.program.bitsets ?? [])],
       structs: [...(rawProgram.structs ?? []), ...(proto.program.structs ?? [])],
       policies: [...(rawProgram.policies ?? []), ...(proto.program.policies ?? [])],
       traits: [...(rawProgram.traits ?? []), ...(proto.program.traits ?? [])],
@@ -250,6 +251,7 @@ export function check(rawProgram: Program): CheckedProgram {
       imports: [...rawProgram.imports, ...primary.program.imports],
       consts: [...(rawProgram.consts ?? []), ...(primary.program.consts ?? [])],
       enums: [...(rawProgram.enums ?? []), ...(primary.program.enums ?? [])],
+      bitsets: [...(rawProgram.bitsets ?? []), ...(primary.program.bitsets ?? [])],
       structs: [...(rawProgram.structs ?? []), ...(primary.program.structs ?? [])],
       policies: [...(rawProgram.policies ?? []), ...(primary.program.policies ?? [])],
       traits: [...(rawProgram.traits ?? []), ...(primary.program.traits ?? [])],
@@ -277,6 +279,7 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
   effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
   effectiveProgram = synthesizeFrameCodecs(effectiveProgram);
+  effectiveProgram = lowerBitsets(effectiveProgram, diagnostics);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({
@@ -550,8 +553,9 @@ export function check(rawProgram: Program): CheckedProgram {
   const declaredFnNames = new Set<string>(effectiveProgram.fns.map((f) => f.name));
   const declaredViewNames = new Set<string>(effectiveProgram.views.map((v) => v.name));
   const declaredTypeNames = new Set<string>([
-    ...effectiveProgram.structs.map((s) => s.name),
-    ...effectiveProgram.enums.map((e) => e.name),
+    ...(effectiveProgram.structs ?? []).map((s) => s.name),
+    ...(effectiveProgram.enums ?? []).map((e) => e.name),
+    ...(effectiveProgram.bitsets ?? []).map((b) => b.name),
   ]);
   const KNOWN_BARE_BUILTINS = new Set([
     "int", "float", "num", "str", "bool", "len", "keys", "values", "entries", "type_of",
@@ -3003,4 +3007,633 @@ function synthesizeFrameCodecs(prog: Program): Program {
 
   if (synthFns.length === 0) return prog;
   return { ...prog, fns: [...synthFns, ...prog.fns] };
+}
+
+/**
+ * Validates and lowers nominal `bitset Name [: u8|u16|u32] { flag1, flag2, ... }` types into
+ * zero-overhead packed integer bitmask operations (`math.band`, `math.bor`, `popcnt`) so
+ * Safe WASM, Fast i64 WASM, LLVM Native, `verifyWasm`, Z3, TLA+, and Lean 4 share 100% parity.
+ */
+function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
+  const bitsets = prog.bitsets ?? [];
+  if (bitsets.length === 0) return prog;
+
+  const bsMap = new Map<string, BitsetDecl>();
+  const existingTypeNames = new Set<string>([
+    ...(prog.enums ?? []).map((e) => e.name),
+    ...(prog.structs ?? []).map((s) => s.name),
+  ]);
+
+  for (const bs of bitsets) {
+    if (bsMap.has(bs.name) || existingTypeNames.has(bs.name)) {
+      diagnostics.push({ severity: "error", message: `Duplicate type declaration '${bs.name}'`, span: bs.span });
+      continue;
+    }
+    const maxBit =
+      bs.backingType === "u8" ? 7 : bs.backingType === "u16" ? 15 : 30;
+    if (bs.flags.length === 0) {
+      diagnostics.push({ severity: "error", message: `Bitset '${bs.name}' must declare at least one flag`, span: bs.span });
+    }
+    const seen = new Set<string>();
+    for (const f of bs.flags) {
+      if (seen.has(f.name)) {
+        diagnostics.push({ severity: "error", message: `Duplicate flag '${f.name}' in bitset '${bs.name}'`, span: f.span });
+      }
+      if (f.name === "ALL" || f.name === "NONE") {
+        diagnostics.push({ severity: "error", message: `Flag name '${f.name}' is reserved in bitset '${bs.name}'`, span: f.span });
+      }
+      if (f.bit < 0 || f.bit > maxBit) {
+        diagnostics.push({
+          severity: "error",
+          message: `Bit index ${f.bit} for flag '${f.name}' in bitset '${bs.name}' exceeds backing width (0..${maxBit})`,
+          span: f.span,
+        });
+      }
+      seen.add(f.name);
+    }
+    bsMap.set(bs.name, bs);
+  }
+
+  const mathCall = (fn: "band" | "bor", a: Expr, b: Expr, span: Span): Expr => ({
+    kind: "call",
+    callee: { kind: "prop", object: { kind: "ident", name: "math", span }, prop: fn, span },
+    args: [a, b],
+    namedArgs: [],
+    span,
+  });
+
+  const intLit = (value: number, span: Span): Expr => ({ kind: "int", value, span });
+
+  const inferBitset = (expr: Expr, scope: Map<string, BitsetDecl>): BitsetDecl | undefined => {
+    if (expr.kind === "struct_lit" && bsMap.has(expr.structName)) return bsMap.get(expr.structName);
+    if (expr.kind === "ident") return scope.get(expr.name);
+    if (expr.kind === "prop" && expr.object.kind === "ident" && bsMap.has(expr.object.name)) {
+      return bsMap.get(expr.object.name);
+    }
+    if (expr.kind === "call" && expr.callee.kind === "prop" && (expr.callee.prop === "clear" || expr.callee.prop === "fill")) {
+      return inferBitset(expr.callee.object, scope);
+    }
+    return undefined;
+  };
+
+  // Seed root scope with inputs and durable root vars
+  const rootScope = new Map<string, BitsetDecl>();
+  for (const inp of prog.inputs) {
+    if (inp.typeName && bsMap.has(inp.typeName)) rootScope.set(inp.name, bsMap.get(inp.typeName)!);
+  }
+  for (const v of prog.vars) {
+    if (v.typeName && bsMap.has(v.typeName)) {
+      rootScope.set(v.name, bsMap.get(v.typeName)!);
+    } else {
+      const inf = inferBitset(v.init, rootScope);
+      if (inf) rootScope.set(v.name, inf);
+    }
+  }
+
+  const lowerExpr = (e: Expr, scope: Map<string, BitsetDecl>): Expr => {
+    switch (e.kind) {
+      case "struct_lit": {
+        const bs = bsMap.get(e.structName);
+        if (!bs) {
+          return { ...e, entries: e.entries.map((en) => ({ ...en, value: lowerExpr(en.value, scope) })) };
+        }
+        let constMask = 0;
+        const dynMasks: Expr[] = [];
+        for (const en of e.entries) {
+          const flag = bs.flags.find((f) => f.name === en.key);
+          if (!flag) {
+            diagnostics.push({
+              severity: "error",
+              message: `Unknown flag '${en.key}' in bitset '${bs.name}' (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
+              span: e.span,
+            });
+            continue;
+          }
+          const lv = lowerExpr(en.value, scope);
+          if (lv.kind === "bool") {
+            if (lv.value) constMask |= flag.mask;
+          } else {
+            dynMasks.push({
+              kind: "ternary",
+              cond: lv,
+              thenExpr: intLit(flag.mask, e.span),
+              elseExpr: intLit(0, e.span),
+              span: e.span,
+            });
+          }
+        }
+        let acc: Expr = intLit(constMask, e.span);
+        for (const dm of dynMasks) {
+          acc = constMask === 0 && acc.kind === "int" && acc.value === 0 ? dm : mathCall("bor", acc, dm, e.span);
+        }
+        return acc;
+      }
+
+      case "prop": {
+        // Static constant: `Ready.ALL`, `Ready.NONE`, `Ready.ramClean`
+        if (e.object.kind === "ident" && bsMap.has(e.object.name) && !scope.has(e.object.name)) {
+          const bs = bsMap.get(e.object.name)!;
+          if (e.prop === "ALL") return intLit(bs.allMask, e.span);
+          if (e.prop === "NONE") return intLit(0, e.span);
+          const flag = bs.flags.find((f) => f.name === e.prop);
+          if (flag) return intLit(flag.mask, e.span);
+          diagnostics.push({
+            severity: "error",
+            message: `Unknown flag '${e.prop}' on bitset '${bs.name}' (valid: ${bs.flags.map((f) => f.name).join(", ")}, ALL, NONE)`,
+            span: e.span,
+          });
+          return intLit(0, e.span);
+        }
+        // Instance flag read: `ready.ramClean` -> `math.band(ready, mask) != 0`
+        const bs = inferBitset(e.object, scope);
+        if (bs) {
+          const flag = bs.flags.find((f) => f.name === e.prop);
+          if (flag) {
+            const obj = lowerExpr(e.object, scope);
+            return {
+              kind: "binary",
+              op: "!=",
+              left: mathCall("band", obj, intLit(flag.mask, e.span), e.span),
+              right: intLit(0, e.span),
+              span: e.span,
+            };
+          }
+          diagnostics.push({
+            severity: "error",
+            message: `Unknown flag '${e.prop}' on bitset '${bs.name}' (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
+            span: e.span,
+          });
+          return { kind: "bool", value: false, span: e.span };
+        }
+        return { ...e, object: lowerExpr(e.object, scope) };
+      }
+
+      case "call": {
+        if (e.callee.kind === "prop") {
+          const bs = inferBitset(e.callee.object, scope);
+          if (bs) {
+            const m = e.callee.prop;
+            const obj = lowerExpr(e.callee.object, scope);
+            if (m === "all" && e.args.length === 0) {
+              return {
+                kind: "binary",
+                op: "==",
+                left: mathCall("band", obj, intLit(bs.allMask, e.span), e.span),
+                right: intLit(bs.allMask, e.span),
+                span: e.span,
+              };
+            }
+            if (m === "any" && e.args.length === 0) {
+              return {
+                kind: "binary",
+                op: "!=",
+                left: mathCall("band", obj, intLit(bs.allMask, e.span), e.span),
+                right: intLit(0, e.span),
+                span: e.span,
+              };
+            }
+            if (m === "none" && e.args.length === 0) {
+              return {
+                kind: "binary",
+                op: "==",
+                left: mathCall("band", obj, intLit(bs.allMask, e.span), e.span),
+                right: intLit(0, e.span),
+                span: e.span,
+              };
+            }
+            if (m === "clear" && e.args.length === 0) {
+              return intLit(0, e.span);
+            }
+            if (m === "fill" && e.args.length === 0) {
+              return intLit(bs.allMask, e.span);
+            }
+            if (m === "raw" && e.args.length === 0) {
+              return obj;
+            }
+            if (m === "count" && e.args.length === 0) {
+              return {
+                kind: "call",
+                callee: { kind: "prop", object: obj, prop: "popcnt", span: e.span },
+                args: [],
+                namedArgs: [],
+                span: e.span,
+              };
+            }
+            if (m === "has" && e.args.length === 1) {
+              const maskExpr = lowerExpr(e.args[0], scope);
+              return {
+                kind: "binary",
+                op: "==",
+                left: mathCall("band", obj, maskExpr, e.span),
+                right: maskExpr,
+                span: e.span,
+              };
+            }
+            diagnostics.push({
+              severity: "error",
+              message: `Unknown method '${m}()' on bitset '${bs.name}' (valid methods: all, any, none, clear, fill, count, raw, has)`,
+              span: e.span,
+            });
+            return intLit(0, e.span);
+          }
+        }
+        return {
+          ...e,
+          callee: lowerExpr(e.callee, scope),
+          args: e.args.map((a) => lowerExpr(a, scope)),
+          namedArgs: e.namedArgs.map((na) => ({ ...na, value: lowerExpr(na.value, scope) })),
+        };
+      }
+
+      case "unary":
+        return { ...e, expr: lowerExpr(e.expr, scope) };
+      case "binary":
+        return { ...e, left: lowerExpr(e.left, scope), right: lowerExpr(e.right, scope) };
+      case "ternary":
+        return { ...e, cond: lowerExpr(e.cond, scope), thenExpr: lowerExpr(e.thenExpr, scope), elseExpr: lowerExpr(e.elseExpr, scope) };
+      case "list":
+        return { ...e, items: e.items.map((it) => lowerExpr(it, scope)) };
+      case "record":
+        return { ...e, entries: e.entries.map((en) => ({ ...en, value: lowerExpr(en.value, scope) })) };
+      case "struct_with":
+        return { ...e, base: lowerExpr(e.base, scope), entries: e.entries.map((en) => ({ ...en, value: lowerExpr(en.value, scope) })) };
+      case "index":
+        return { ...e, object: lowerExpr(e.object, scope), index: lowerExpr(e.index, scope) };
+      case "spread":
+      case "try":
+      case "try_propagate":
+        return { ...e, expr: lowerExpr(e.expr, scope) };
+      case "string":
+      case "shell":
+        return { ...e, parts: e.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: lowerExpr(p.expr, scope) } : p)) };
+      case "range":
+        return { ...e, start: lowerExpr(e.start, scope), end: lowerExpr(e.end, scope) };
+      case "lambda": {
+        const sub = new Map(scope);
+        for (const p of e.params) sub.delete(p);
+        return { ...e, body: lowerExpr(e.body, sub) };
+      }
+      case "pipe": {
+        const left = lowerExpr(e.left, scope);
+        const st = e.stage;
+        if (st.kind === "verb") {
+          return {
+            ...e,
+            left,
+            stage: {
+              ...st,
+              args: st.args.map((a) => lowerExpr(a, scope)),
+              namedArgs: st.namedArgs.map((na) => ({ ...na, value: lowerExpr(na.value, scope) })),
+            },
+          };
+        }
+        if (st.kind === "lambda") {
+          const sub = new Map(scope);
+          for (const p of st.params) sub.delete(p);
+          return { ...e, left, stage: { ...st, body: lowerExpr(st.body, sub) } };
+        }
+        return {
+          ...e,
+          left,
+          stage: { ...st, parts: st.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: lowerExpr(p.expr, scope) } : p)) },
+        };
+      }
+      case "match":
+        return {
+          ...e,
+          subject: lowerExpr(e.subject, scope),
+          arms: e.arms.map((arm) => ({
+            ...arm,
+            guard: arm.guard ? lowerExpr(arm.guard, scope) : undefined,
+            body: lowerStmts(arm.body, new Map(scope)),
+          })),
+        };
+      case "cd":
+        return { ...e, dir: lowerExpr(e.dir, scope), body: lowerStmts(e.body, new Map(scope)) };
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+        return { ...e, body: lowerStmts(e.body, new Map(scope)) };
+      case "concurrent_expr":
+        return { ...e, branches: e.branches.map((b) => ({ ...b, expr: lowerExpr(b.expr, scope) })) };
+      default:
+        return e;
+    }
+  };
+
+  // Helper to combine consecutive constant bitset mutations on the same var into a single op:
+  //   ready.clear(); ready.a = true; ready.b = true         -> ready = 3
+  //   ready.c = false; ready.d = false                      -> ready = math.band(ready, mask)
+  //   ready.a = true; ready.b = true                        -> ready = math.bor(ready, 3)
+  //   ready.a = true; ready.c = false                       -> ready = math.bor(math.band(ready, clrMask), setMask)
+  type PendingBitOp =
+    | { kind: "const"; varName: string; bs: BitsetDecl; value: number; span: Span }
+    | { kind: "delta"; varName: string; bs: BitsetDecl; setMask: number; clearMask: number; span: Span };
+
+  const flushPending = (pending: PendingBitOp | null, out: Stmt[]): null => {
+    if (!pending) return null;
+    const { varName, bs, span } = pending;
+    if (pending.kind === "const") {
+      out.push({ kind: "assign", name: varName, op: "=", value: intLit(pending.value, span), span });
+      return null;
+    }
+    const targetIdent: Expr = { kind: "ident", name: varName, span };
+    const keepMask = bs.allMask & ~pending.clearMask;
+    let expr: Expr = targetIdent;
+    if (pending.clearMask !== 0) {
+      expr = mathCall("band", expr, intLit(keepMask, span), span);
+    }
+    if (pending.setMask !== 0) {
+      expr = mathCall("bor", expr, intLit(pending.setMask, span), span);
+    }
+    if (pending.clearMask === 0 && pending.setMask === 0) {
+      return null;
+    }
+    out.push({ kind: "assign", name: varName, op: "=", value: expr, span });
+    return null;
+  };
+
+  const lowerStmts = (stmts: Stmt[], scope: Map<string, BitsetDecl>): Stmt[] => {
+    const out: Stmt[] = [];
+    let pending: PendingBitOp | null = null;
+    for (const s of stmts) {
+      switch (s.kind) {
+        case "var": {
+          pending = flushPending(pending, out);
+          const d = s.decl;
+          if (d.typeName && bsMap.has(d.typeName)) {
+            scope.set(d.name, bsMap.get(d.typeName)!);
+          } else {
+            const inf = inferBitset(d.init, scope);
+            if (inf) scope.set(d.name, inf);
+          }
+          out.push({ ...s, decl: { ...d, init: lowerExpr(d.init, scope) } });
+          break;
+        }
+        case "assign": {
+          const inf = s.typeName && bsMap.has(s.typeName) ? bsMap.get(s.typeName) : inferBitset(s.value, scope);
+          if (inf) scope.set(s.name, inf);
+          const lowered = lowerExpr(s.value, scope);
+          const bs = scope.get(s.name);
+          if (s.op === "=" && bs && lowered.kind === "int") {
+            if (pending && pending.varName !== s.name) pending = flushPending(pending, out);
+            pending = { kind: "const", varName: s.name, bs, value: lowered.value & bs.allMask, span: s.span };
+            break;
+          }
+          pending = flushPending(pending, out);
+          out.push({ ...s, value: lowered });
+          break;
+        }
+        case "index_assign": {
+          // `ready.ramClean = true|false|expr`
+          if (
+            s.target.kind === "ident" &&
+            s.op === "=" &&
+            s.index.kind === "string" &&
+            s.index.parts.length === 1 &&
+            s.index.parts[0].kind === "text"
+          ) {
+            const bs = scope.get(s.target.name);
+            if (bs) {
+              const flagName = s.index.parts[0].value;
+              const flag = bs.flags.find((f) => f.name === flagName);
+              if (!flag) {
+                pending = flushPending(pending, out);
+                diagnostics.push({
+                  severity: "error",
+                  message: `Unknown flag '${flagName}' on bitset '${bs.name}' (valid flags: ${bs.flags.map((f) => f.name).join(", ")})`,
+                  span: s.span,
+                });
+                break;
+              }
+              const lv = lowerExpr(s.value, scope);
+              if (lv.kind === "bool") {
+                if (pending && pending.varName !== s.target.name) {
+                  pending = flushPending(pending, out);
+                }
+                if (pending && pending.kind === "const") {
+                  pending.value = lv.value ? (pending.value | flag.mask) : (pending.value & ~flag.mask);
+                } else if (pending && pending.kind === "delta") {
+                  if (lv.value) {
+                    pending.setMask |= flag.mask;
+                    pending.clearMask &= ~flag.mask;
+                  } else {
+                    pending.clearMask |= flag.mask;
+                    pending.setMask &= ~flag.mask;
+                  }
+                } else {
+                  pending = {
+                    kind: "delta",
+                    varName: s.target.name,
+                    bs,
+                    setMask: lv.value ? flag.mask : 0,
+                    clearMask: lv.value ? 0 : flag.mask,
+                    span: s.span,
+                  };
+                }
+                break;
+              }
+              pending = flushPending(pending, out);
+              const targetIdent: Expr = { kind: "ident", name: s.target.name, span: s.target.span };
+              const setExpr = mathCall("bor", targetIdent, intLit(flag.mask, s.span), s.span);
+              const clrExpr = mathCall("band", targetIdent, intLit(bs.allMask ^ flag.mask, s.span), s.span);
+              const nextVal: Expr = { kind: "ternary", cond: lv, thenExpr: setExpr, elseExpr: clrExpr, span: s.span };
+              out.push({ kind: "assign", name: s.target.name, op: "=", value: nextVal, span: s.span });
+              break;
+            }
+          }
+          pending = flushPending(pending, out);
+          out.push({
+            ...s,
+            target: lowerExpr(s.target, scope),
+            index: lowerExpr(s.index, scope),
+            value: lowerExpr(s.value, scope),
+          });
+          break;
+        }
+        case "expr": {
+          // Statement-position `ready.clear()` -> `ready = 0` and `ready.fill()` -> `ready = ALL_MASK`
+          if (
+            s.expr.kind === "call" &&
+            s.expr.args.length === 0 &&
+            s.expr.callee.kind === "prop" &&
+            s.expr.callee.object.kind === "ident" &&
+            (s.expr.callee.prop === "clear" || s.expr.callee.prop === "fill")
+          ) {
+            const varName = s.expr.callee.object.name;
+            const bs = scope.get(varName);
+            if (bs) {
+              if (pending && pending.varName !== varName) pending = flushPending(pending, out);
+              pending = {
+                kind: "const",
+                varName,
+                bs,
+                value: s.expr.callee.prop === "clear" ? 0 : bs.allMask,
+                span: s.span,
+              };
+              break;
+            }
+          }
+          pending = flushPending(pending, out);
+          out.push({ ...s, expr: lowerExpr(s.expr, scope) });
+          break;
+        }
+        case "if":
+          pending = flushPending(pending, out);
+          out.push({
+            ...s,
+            cond: lowerExpr(s.cond, scope),
+            thenBranch: lowerStmts(s.thenBranch, new Map(scope)),
+            elseBranch: lowerStmts(s.elseBranch, new Map(scope)),
+          });
+          break;
+        case "for": {
+          pending = flushPending(pending, out);
+          const sub = new Map(scope);
+          sub.delete(s.iterVar);
+          out.push({ ...s, iterable: lowerExpr(s.iterable, scope), body: lowerStmts(s.body, sub) });
+          break;
+        }
+        case "repeat":
+          pending = flushPending(pending, out);
+          out.push({
+            ...s,
+            body: s.body ? lowerStmts(s.body, new Map(scope)) : undefined,
+            args: s.args ? s.args.map((a) => lowerExpr(a, scope)) : undefined,
+            until: s.until ? lowerExpr(s.until, scope) : undefined,
+            max: s.max ? lowerExpr(s.max, scope) : undefined,
+            fallback: s.fallback ? { ...s.fallback, args: s.fallback.args.map((a) => lowerExpr(a, scope)) } : undefined,
+            fallbackBlock: s.fallbackBlock ? lowerStmts(s.fallbackBlock, new Map(scope)) : undefined,
+          });
+          break;
+        case "return":
+          pending = flushPending(pending, out);
+          out.push({ ...s, value: s.value ? lowerExpr(s.value, scope) : undefined });
+          break;
+        case "emit":
+          pending = flushPending(pending, out);
+          out.push({ ...s, args: s.args.map((a) => lowerExpr(a, scope)) });
+          break;
+        case "transition":
+          pending = flushPending(pending, out);
+          out.push({ ...s, target: { ...s.target, args: s.target.args.map((a) => lowerExpr(a, scope)) } });
+          break;
+        case "until":
+          pending = flushPending(pending, out);
+          out.push({ ...s, cond: lowerExpr(s.cond, scope) });
+          break;
+        case "assert":
+          pending = flushPending(pending, out);
+          out.push({
+            ...s,
+            cond: lowerExpr(s.cond, scope),
+            message: s.message ? lowerExpr(s.message, scope) : undefined,
+          });
+          break;
+        case "defer":
+          pending = flushPending(pending, out);
+          out.push({ ...s, body: lowerStmts(s.body, new Map(scope)) });
+          break;
+        case "rollback":
+          pending = flushPending(pending, out);
+          out.push({ ...s, reason: s.reason ? lowerExpr(s.reason, scope) : undefined });
+          break;
+        default:
+          pending = flushPending(pending, out);
+          out.push(s);
+          break;
+      }
+    }
+    flushPending(pending, out);
+    return out;
+  };
+
+  return {
+    ...prog,
+    vars: prog.vars.map((v) => ({ ...v, init: lowerExpr(v.init, rootScope) })),
+    views: prog.views.map((vw) => {
+      const sub = new Map(rootScope);
+      for (const p of vw.params) {
+        if (p.typeName && bsMap.has(p.typeName)) sub.set(p.name, bsMap.get(p.typeName)!);
+        else sub.delete(p.name);
+      }
+      return { ...vw, body: lowerStmts(vw.body, sub) };
+    }),
+    fns: prog.fns.map((fn) => {
+      const sub = new Map(rootScope);
+      for (const p of fn.params) {
+        if (p.typeName && bsMap.has(p.typeName)) sub.set(p.name, bsMap.get(p.typeName)!);
+        else sub.delete(p.name);
+      }
+      return { ...fn, body: lowerStmts(fn.body, sub) };
+    }),
+    invariants: prog.invariants.map((inv) => lowerExpr(inv, rootScope)),
+    eventuallyProps: prog.eventuallyProps.map((ev) => lowerExpr(ev, rootScope)),
+    ensures: prog.ensures.map((en) => lowerExpr(en, rootScope)),
+    globalOnHandlers: prog.globalOnHandlers.map((oh) => {
+      const sub = new Map(rootScope);
+      oh.params.forEach((p, idx) => {
+        const tn = oh.paramTypes?.[idx];
+        if (tn && bsMap.has(tn)) sub.set(p, bsMap.get(tn)!);
+        else sub.delete(p);
+      });
+      return {
+        ...oh,
+        guard: oh.guard ? lowerExpr(oh.guard, sub) : undefined,
+        action: lowerStmts(oh.action, sub),
+        target: oh.target ? { ...oh.target, args: oh.target.args.map((a) => lowerExpr(a, sub)) } : undefined,
+      };
+    }),
+    globalTimers: prog.globalTimers.map((tm) => ({
+      ...tm,
+      guard: tm.guard ? lowerExpr(tm.guard, rootScope) : undefined,
+      action: lowerStmts(tm.action, new Map(rootScope)),
+      target: tm.target ? { ...tm.target, args: tm.target.args.map((a) => lowerExpr(a, rootScope)) } : undefined,
+    })),
+    states: prog.states.map((st) => {
+      const stScope = new Map(rootScope);
+      for (const p of st.params) {
+        if (p.typeName && bsMap.has(p.typeName)) stScope.set(p.name, bsMap.get(p.typeName)!);
+        else stScope.delete(p.name);
+      }
+      const loweredVars = st.vars.map((sv) => {
+        if (sv.typeName && bsMap.has(sv.typeName)) stScope.set(sv.name, bsMap.get(sv.typeName)!);
+        else {
+          const inf = inferBitset(sv.init, stScope);
+          if (inf) stScope.set(sv.name, inf);
+        }
+        return { ...sv, init: lowerExpr(sv.init, stScope) };
+      });
+      return {
+        ...st,
+        vars: loweredVars,
+        entry: lowerStmts(st.entry, new Map(stScope)),
+        exit: lowerStmts(st.exit, new Map(stScope)),
+        body: lowerStmts(st.body, new Map(stScope)),
+        onHandlers: st.onHandlers.map((oh) => {
+          const hScope = new Map(stScope);
+          oh.params.forEach((p, idx) => {
+            const tn = oh.paramTypes?.[idx];
+            if (tn && bsMap.has(tn)) hScope.set(p, bsMap.get(tn)!);
+            else hScope.delete(p);
+          });
+          return {
+            ...oh,
+            guard: oh.guard ? lowerExpr(oh.guard, hScope) : undefined,
+            action: lowerStmts(oh.action, hScope),
+            target: oh.target ? { ...oh.target, args: oh.target.args.map((a) => lowerExpr(a, hScope)) } : undefined,
+          };
+        }),
+        timers: st.timers.map((tm) => ({
+          ...tm,
+          guard: tm.guard ? lowerExpr(tm.guard, stScope) : undefined,
+          action: lowerStmts(tm.action, new Map(stScope)),
+          target: tm.target ? { ...tm.target, args: tm.target.args.map((a) => lowerExpr(a, stScope)) } : undefined,
+        })),
+      };
+    }),
+    tests: prog.tests.map((t) => ({ ...t, body: lowerStmts(t.body, new Map(rootScope)) })),
+    topStmts: lowerStmts(prog.topStmts, new Map(rootScope)),
+  };
 }

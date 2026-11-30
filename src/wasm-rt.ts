@@ -119,7 +119,10 @@ export function buildWasmRtModule(
     targetTriple: "wasm32-unknown-unknown",
   });
   const ir = buildIr(checked, { mode, fuelMetering: options.fuelMetering, isWasm32: true });
-  const enumNames = new Set((checked.program.enums ?? []).map((e) => e.name));
+  const enumNames = new Set([
+    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.bitsets ?? []).map((b) => b.name),
+  ]);
 
   const paramKind = (t?: string): "f64" | "bool" | "val" => {
     if (!t) return "val";

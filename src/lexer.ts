@@ -343,7 +343,7 @@ export function lex(source: string): Token[] {
           }
           return undefined;
         })();
-        const blockedPrev = prevNonNl?.kind === "ident" && ["if", "when", "else", "while", "for", "match", "state", "on", "struct", "enum", "fn", "view", "var", "input"].includes(prevNonNl.value);
+        const blockedPrev = prevNonNl?.kind === "ident" && ["if", "when", "else", "while", "for", "match", "state", "on", "struct", "enum", "bitset", "fn", "view", "var", "input"].includes(prevNonNl.value);
         if (peek(la) === "{" && !blockedPrev) {
           for (let s = 0; s < la; s++) advance();
           advance(); // '{'

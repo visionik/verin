@@ -645,7 +645,10 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
   const fuelMetering: FuelMeteringMode =
     options.fuelMetering ?? (mode === "raw" ? "off" : mode === "fast" ? "loops" : "full");
 
-  const enumNames = new Set<string>((checked.program.enums ?? []).map((e) => e.name));
+  const enumNames = new Set<string>([
+    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.bitsets ?? []).map((b) => b.name),
+  ]);
   const isNumRet = (t?: string) => !!t && (SCALAR_CAST_NAMES.has(t) || enumNames.has(t));
   const numericFnNames = new Set<string>(["int", "float", "len"]);
   for (const fn of checked.program.fns) {

@@ -474,6 +474,13 @@ class FnBuilder {
       for (const v of en.variants) m.set(v.name, v.value);
       this.enumValues.set(en.name, m);
     }
+    for (const bs of checked.program.bitsets ?? []) {
+      const m = new Map<string, number>();
+      for (const f of bs.flags) m.set(f.name, f.mask);
+      m.set("ALL", bs.allMask);
+      m.set("NONE", 0);
+      this.enumValues.set(bs.name, m);
+    }
     (checked.program.structs ?? []).forEach((st, id) => {
       let off = 16;
       const fields = st.fields.map((f) => {
@@ -5811,7 +5818,10 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   const tEvalView = getType([VAL_I32, VAL_I32], [VAL_I32]);
 
   // Register native WASM indices for all user `fn` declarations with unboxed scalar ABIs!
-  const enumNameSet = new Set((checked.program.enums ?? []).map((e) => e.name));
+  const enumNameSet = new Set([
+    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.bitsets ?? []).map((b) => b.name),
+  ]);
   const typeToAbi = (t?: string): ValueAbi => {
     if (!t) return "val";
     const clean = t.trim();

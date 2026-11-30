@@ -20,11 +20,17 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
     "",
   ];
 
-  // 0. User-declared nominal enums & structs (v0.5)
+  // 0. User-declared nominal enums, named bitsets & structs (v0.5)
   for (const en of checked.program.enums ?? []) {
     lines.push(`inductive ${leanIdent(en.name)} where`);
     for (const v of en.variants) lines.push(`  | ${leanIdent(v.name)}`);
     lines.push("  deriving Repr, DecidableEq");
+    lines.push("");
+  }
+  for (const bs of checked.program.bitsets ?? []) {
+    const legend = bs.flags.map((f) => `${f.name}=${f.mask} (bit ${f.bit})`).join(", ");
+    lines.push(`/- bitset ${bs.name}${bs.backingType ? ` : ${bs.backingType}` : ""}: ${legend}; ALL=${bs.allMask} -/`);
+    lines.push(`abbrev ${leanIdent(bs.name)} := Int`);
     lines.push("");
   }
   for (const st of checked.program.structs ?? []) {
@@ -80,6 +86,22 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   lines.push(`  { state := State.${leanIdent(checked.manifest.initialState)}, ctx := {} }`);
   lines.push("");
 
+  // Zero-arg scalar expression views (so invariants/guards referencing `view`s resolve cleanly in Lean 4)
+  const viewNames = new Set<string>();
+  for (const vw of checked.program.views) {
+    if (vw.params.length === 0 && vw.body.length === 1) {
+      const s0 = vw.body[0];
+      const vExpr = s0.kind === "expr" ? s0.expr : s0.kind === "return" ? s0.value : undefined;
+      if (vExpr) {
+        const ty = inferLeanType(vExpr, vw.typeName);
+        lines.push(`def ${leanIdent(vw.name)} (ms : MachineState) : ${ty} :=`);
+        lines.push(`  ${exprToLean(vExpr, true, viewNames)}`);
+        lines.push("");
+        viewNames.add(vw.name);
+      }
+    }
+  }
+
   // 5. Pure transition function `step : MachineState -> Event -> MachineState`
   lines.push("def step (ms : MachineState) (ev : Event) : MachineState :=");
   lines.push("  match ms.state, ev with");
@@ -96,7 +118,7 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
       if (handlers.length === 1 && !handlers[0].guard) {
         const h = handlers[0];
         const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
-        const ctxUpdate = buildLeanCtxUpdate(h.action);
+        const ctxUpdate = buildLeanCtxUpdate(h.action, viewNames);
         lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
       } else {
         lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} =>`);
@@ -104,9 +126,9 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
         for (let idx = handlers.length - 1; idx >= 0; idx--) {
           const h = handlers[idx];
           const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
-          const ctxUpdate = buildLeanCtxUpdate(h.action);
+          const ctxUpdate = buildLeanCtxUpdate(h.action, viewNames);
           const body = `{ state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`;
-          chain = h.guard ? `if ${exprToLean(h.guard, true)} then ${body} else ${chain}` : body;
+          chain = h.guard ? `if ${exprToLean(h.guard, true, viewNames)} then ${body} else ${chain}` : body;
         }
         lines.push(`      ${chain}`);
       }
@@ -114,7 +136,7 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
     st.timers.forEach((tm, idx) => {
       const evName = `__timer_${st.name}_${idx}__`;
       const nextState = tm.target?.state ?? findTransitionTarget(tm.action) ?? st.name;
-      const ctxUpdate = buildLeanCtxUpdate(tm.action);
+      const ctxUpdate = buildLeanCtxUpdate(tm.action, viewNames);
       lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
     });
   }
@@ -126,14 +148,14 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   const safetyExpr =
     safetyProps.length === 0
       ? "True"
-      : safetyProps.map((e) => exprToLeanProp(e)).join(" ∧ ");
+      : safetyProps.map((e) => exprToLeanProp(e, viewNames)).join(" ∧ ");
   lines.push(`def safetyInvariant (ms : MachineState) : Prop :=`);
   lines.push(`  ${safetyExpr}`);
   lines.push("");
 
   // 7. Liveness Goal (`eventually`)
   if (checked.program.eventuallyProps.length > 0) {
-    const liveExpr = checked.program.eventuallyProps.map((e) => exprToLeanProp(e)).join(" ∧ ");
+    const liveExpr = checked.program.eventuallyProps.map((e) => exprToLeanProp(e, viewNames)).join(" ∧ ");
     lines.push("def livenessGoal (ms : MachineState) : Prop :=");
     lines.push(`  ${liveExpr}`);
     lines.push("");
@@ -170,21 +192,40 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
     "",
   ];
 
-  // Nominal enum & struct type definitions (v0.5)
+  // Nominal enum, named bitset & struct type definitions (v0.5)
   for (const en of checked.program.enums ?? []) {
     lines.push(`${sanitizeIdent(en.name)} == { ${en.variants.map((v) => `"${v.name}"`).join(", ")} }`);
+  }
+  for (const bs of checked.program.bitsets ?? []) {
+    const legend = bs.flags.map((f) => `${f.name}=${f.mask} (bit ${f.bit})`).join(", ");
+    lines.push(`\\* bitset ${bs.name}${bs.backingType ? ` : ${bs.backingType}` : ""}: ${legend}; ALL=${bs.allMask}`);
+    lines.push(`${sanitizeIdent(bs.name)} == 0..${bs.allMask}`);
   }
   for (const st of checked.program.structs ?? []) {
     const fs = st.fields.map((f) => `${sanitizeIdent(f.name)} : ${tlaDomainForType(f.typeName)}`).join(", ");
     lines.push(`${sanitizeIdent(st.name)} == [ ${fs} ]`);
   }
-  if ((checked.program.enums?.length ?? 0) > 0 || (checked.program.structs?.length ?? 0) > 0) {
+  if ((checked.program.enums?.length ?? 0) > 0 || (checked.program.bitsets?.length ?? 0) > 0 || (checked.program.structs?.length ?? 0) > 0) {
     lines.push("");
   }
 
   lines.push(`VARIABLES ${varNames.join(", ")}`);
   lines.push(`vars == <<${varNames.join(", ")}>>`);
   lines.push("");
+
+  // Zero-arg expression views
+  let tlaViews = 0;
+  for (const vw of checked.program.views) {
+    if (vw.params.length === 0 && vw.body.length === 1) {
+      const s0 = vw.body[0];
+      const vExpr = s0.kind === "expr" ? s0.expr : s0.kind === "return" ? s0.value : undefined;
+      if (vExpr) {
+        lines.push(`${sanitizeIdent(vw.name)} == ${exprToTla(vExpr)}`);
+        tlaViews++;
+      }
+    }
+  }
+  if (tlaViews > 0) lines.push("");
 
   // Init
   lines.push("Init ==");
@@ -328,20 +369,20 @@ function findTransitionTarget(stmts: Stmt[]): string | undefined {
   return undefined;
 }
 
-function buildLeanCtxUpdate(stmts: Stmt[]): string {
+function buildLeanCtxUpdate(stmts: Stmt[], viewNames?: Set<string>): string {
   const updates: string[] = [];
   for (const s of stmts) {
     if (s.kind === "assign") {
       const k = leanIdent(s.name);
-      if (s.op === "=") updates.push(`${k} := ${exprToLean(s.value, true)}`);
-      else if (s.op === "+=") updates.push(`${k} := ms.ctx.${k} + ${exprToLean(s.value, true)}`);
-      else if (s.op === "-=") updates.push(`${k} := ms.ctx.${k} - ${exprToLean(s.value, true)}`);
+      if (s.op === "=") updates.push(`${k} := ${exprToLean(s.value, true, viewNames)}`);
+      else if (s.op === "+=") updates.push(`${k} := ms.ctx.${k} + ${exprToLean(s.value, true, viewNames)}`);
+      else if (s.op === "-=") updates.push(`${k} := ms.ctx.${k} - ${exprToLean(s.value, true, viewNames)}`);
     }
   }
   return updates.length === 0 ? "ms.ctx" : `{ ms.ctx with ${updates.join(", ")} }`;
 }
 
-function exprToLean(expr: Expr, useCtx: boolean): string {
+function exprToLean(expr: Expr, useCtx: boolean, viewNames?: Set<string>): string {
   switch (expr.kind) {
     case "int":
     case "float":
@@ -351,24 +392,27 @@ function exprToLean(expr: Expr, useCtx: boolean): string {
     case "string":
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
     case "ident":
+      if (useCtx && viewNames?.has(expr.name)) return `(${leanIdent(expr.name)} ms)`;
       return useCtx ? `ms.ctx.${leanIdent(expr.name)}` : leanIdent(expr.name);
     case "prop":
       if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
         return `${leanIdent(expr.object.name)}.${leanIdent(expr.prop)}`;
       }
-      return `${exprToLean(expr.object, useCtx)}.${leanIdent(expr.prop)}`;
+      return `${exprToLean(expr.object, useCtx, viewNames)}.${leanIdent(expr.prop)}`;
     case "struct_lit": {
-      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx)}`).join(", ");
+      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames)}`).join(", ");
       return `{ ${fs} : ${leanIdent(expr.structName)} }`;
     }
     case "struct_with": {
-      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx)}`).join(", ");
-      return `{ ${exprToLean(expr.base, useCtx)} with ${fs} }`;
+      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames)}`).join(", ");
+      return `{ ${exprToLean(expr.base, useCtx, viewNames)} with ${fs} }`;
     }
     case "unary":
-      return expr.op === "!" ? `(!${exprToLean(expr.expr, useCtx)})` : `(-${exprToLean(expr.expr, useCtx)})`;
+      return expr.op === "!" ? `(!${exprToLean(expr.expr, useCtx, viewNames)})` : `(-${exprToLean(expr.expr, useCtx, viewNames)})`;
+    case "ternary":
+      return `(if ${exprToLean(expr.cond, useCtx, viewNames)} then ${exprToLean(expr.thenExpr, useCtx, viewNames)} else ${exprToLean(expr.elseExpr, useCtx, viewNames)})`;
     case "binary":
-      return `(${exprToLean(expr.left, useCtx)} ${expr.op} ${exprToLean(expr.right, useCtx)})`;
+      return `(${exprToLean(expr.left, useCtx, viewNames)} ${expr.op} ${exprToLean(expr.right, useCtx, viewNames)})`;
     case "call":
       if (
         expr.callee.kind === "ident" &&
@@ -377,14 +421,25 @@ function exprToLean(expr: Expr, useCtx: boolean): string {
       ) {
         return `(ms.state == State.${leanIdent(expr.args[0].name)})`;
       }
+      if (
+        expr.callee.kind === "prop" &&
+        expr.callee.object.kind === "ident" &&
+        expr.callee.object.name === "math" &&
+        expr.args.length === 2
+      ) {
+        const a = exprToLean(expr.args[0], useCtx, viewNames);
+        const b = exprToLean(expr.args[1], useCtx, viewNames);
+        if (expr.callee.prop === "band") return `(Int.ofNat (Int.toNat ${a} &&& Int.toNat ${b}))`;
+        if (expr.callee.prop === "bor") return `(Int.ofNat (Int.toNat ${a} ||| Int.toNat ${b}))`;
+      }
       return "true";
     case "match": {
-      const subj = exprToLean(expr.subject, useCtx);
+      const subj = exprToLean(expr.subject, useCtx, viewNames);
       let chain = "0";
       for (let i = expr.arms.length - 1; i >= 0; i--) {
         const arm = expr.arms[i];
         const lastStmt = arm.body[arm.body.length - 1];
-        const bodyStr = lastStmt?.kind === "expr" ? exprToLean(lastStmt.expr, useCtx) : "0";
+        const bodyStr = lastStmt?.kind === "expr" ? exprToLean(lastStmt.expr, useCtx, viewNames) : "0";
         const cond = patternCondLean(subj, arm.pattern, arm.guard, useCtx);
         chain = cond === "true" ? bodyStr : `(if ${cond} then ${bodyStr} else ${chain})`;
       }
@@ -421,18 +476,18 @@ function patternCondLean(subj: string, pat: MatchPattern, guard: Expr | undefine
   return base === "true" ? g : `(${base} && ${g})`;
 }
 
-function exprToLeanProp(expr: Expr): string {
+function exprToLeanProp(expr: Expr, viewNames?: Set<string>): string {
   switch (expr.kind) {
     case "bool":
       return expr.value ? "True" : "False";
     case "unary":
-      return expr.op === "!" ? `¬(${exprToLeanProp(expr.expr)})` : `(-${exprToLean(expr.expr, true)})`;
+      return expr.op === "!" ? `¬(${exprToLeanProp(expr.expr, viewNames)})` : `(-${exprToLean(expr.expr, true, viewNames)})`;
     case "binary": {
-      if (expr.op === "&&") return `(${exprToLeanProp(expr.left)} ∧ ${exprToLeanProp(expr.right)})`;
-      if (expr.op === "||") return `(${exprToLeanProp(expr.left)} ∨ ${exprToLeanProp(expr.right)})`;
-      if (expr.op === "==") return `(${exprToLean(expr.left, true)} = ${exprToLean(expr.right, true)})`;
-      if (expr.op === "!=") return `(${exprToLean(expr.left, true)} ≠ ${exprToLean(expr.right, true)})`;
-      return `(${exprToLean(expr.left, true)} ${expr.op} ${exprToLean(expr.right, true)})`;
+      if (expr.op === "&&") return `(${exprToLeanProp(expr.left, viewNames)} ∧ ${exprToLeanProp(expr.right, viewNames)})`;
+      if (expr.op === "||") return `(${exprToLeanProp(expr.left, viewNames)} ∨ ${exprToLeanProp(expr.right, viewNames)})`;
+      if (expr.op === "==") return `(${exprToLean(expr.left, true, viewNames)} = ${exprToLean(expr.right, true, viewNames)})`;
+      if (expr.op === "!=") return `(${exprToLean(expr.left, true, viewNames)} ≠ ${exprToLean(expr.right, true, viewNames)})`;
+      return `(${exprToLean(expr.left, true, viewNames)} ${expr.op} ${exprToLean(expr.right, true, viewNames)})`;
     }
     case "call":
       if (
@@ -444,6 +499,7 @@ function exprToLeanProp(expr: Expr): string {
       }
       return "True";
     case "ident":
+      if (viewNames?.has(expr.name)) return `(${leanIdent(expr.name)} ms = true)`;
       return `(ms.ctx.${leanIdent(expr.name)} = true)`;
     default:
       return "True";
@@ -468,6 +524,30 @@ function emitTlaVarUpdates(lines: string[], allVars: string[], stmts: Stmt[]): v
   }
   if (unchanged.length === 1) lines.push(`  /\\ UNCHANGED ${unchanged[0]}`);
   else if (unchanged.length > 1) lines.push(`  /\\ UNCHANGED <<${unchanged.join(", ")}>>`);
+}
+
+function tlaBitAndConst(x: string, mask: number): string {
+  const m = mask >>> 0;
+  if (m === 0) return "0";
+  if ((m & (m - 1)) === 0) return `(((${x} \\div ${m}) % 2) * ${m})`;
+  if (((m + 1) & m) === 0) return `(${x} % ${m + 1})`;
+  const terms: string[] = [];
+  for (let b = 0; b < 31; b++) {
+    const bitVal = 1 << b;
+    if ((m & bitVal) !== 0) terms.push(`(((${x} \\div ${bitVal}) % 2) * ${bitVal})`);
+  }
+  return terms.length === 1 ? terms[0] : `(${terms.join(" + ")})`;
+}
+
+function tlaBitOrConst(x: string, mask: number): string {
+  const m = mask >>> 0;
+  if (m === 0) return x;
+  const adds: string[] = [];
+  for (let b = 0; b < 31; b++) {
+    const bitVal = 1 << b;
+    if ((m & bitVal) !== 0) adds.push(`(IF ((${x} \\div ${bitVal}) % 2) = 0 THEN ${bitVal} ELSE 0)`);
+  }
+  return `(${x} + ${adds.join(" + ")})`;
 }
 
 function exprToTla(expr: Expr): string {
@@ -496,6 +576,8 @@ function exprToTla(expr: Expr): string {
     }
     case "unary":
       return expr.op === "!" ? `~(${exprToTla(expr.expr)})` : `(-${exprToTla(expr.expr)})`;
+    case "ternary":
+      return `(IF ${exprToTla(expr.cond)} THEN ${exprToTla(expr.thenExpr)} ELSE ${exprToTla(expr.elseExpr)})`;
     case "binary": {
       const map: Record<string, string> = { "==": "=", "!=": "#", "&&": "/\\", "||": "\\/" };
       return `(${exprToTla(expr.left)} ${map[expr.op] ?? expr.op} ${exprToTla(expr.right)})`;
@@ -507,6 +589,17 @@ function exprToTla(expr: Expr): string {
         expr.args[0]?.kind === "ident"
       ) {
         return `(state = "${expr.args[0].name}")`;
+      }
+      if (
+        expr.callee.kind === "prop" &&
+        expr.callee.object.kind === "ident" &&
+        expr.callee.object.name === "math" &&
+        expr.args.length === 2
+      ) {
+        const a = exprToTla(expr.args[0]);
+        const b = expr.args[1];
+        if (expr.callee.prop === "band" && b.kind === "int") return tlaBitAndConst(a, Math.trunc(b.value));
+        if (expr.callee.prop === "bor" && b.kind === "int") return tlaBitOrConst(a, Math.trunc(b.value));
       }
       return "TRUE";
     case "match": {

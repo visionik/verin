@@ -1,6 +1,8 @@
 import type {
   ChildRunDecl,
   ConcurrentRegionDecl,
+  BitsetDecl,
+  BitsetFlagDecl,
   ConstDecl,
   ContractDecl,
   EdgeDefDecl,
@@ -103,6 +105,7 @@ function emptyProgram(): Program {
     imports: [],
     consts: [],
     enums: [],
+    bitsets: [],
     structs: [],
     policies: [],
     traits: [],
@@ -255,6 +258,15 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.enums!.push(d);
+      } else if (
+        this.isKeyword("bitset") &&
+        this.peek(1).kind === "ident" &&
+        (this.peek(2).kind === "{" || this.peek(2).kind === ":")
+      ) {
+        const d = this.parseBitsetDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.bitsets!.push(d);
       } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
         const d = this.parseStructDecl();
         d.doc = pendingDoc;
@@ -1004,6 +1016,36 @@ class Parser {
     }
     this.expect("}");
     return { name, backingType, variants, span };
+  }
+
+  private parseBitsetDecl(): BitsetDecl {
+    const span = this.expectKeyword("bitset").span;
+    const name = this.expect("ident").value;
+    let backingType: string | undefined;
+    if (this.check(":")) {
+      this.advance();
+      backingType = this.parseTypeName();
+    }
+    this.expect("{");
+    const flags: BitsetFlagDecl[] = [];
+    let nextBit = 0;
+    this.skipSeps();
+    while (!this.check("}") && !this.check("eof")) {
+      const fTok = this.expect("ident");
+      let bit = nextBit;
+      if (this.check("=")) {
+        this.advance();
+        bit = Number(this.expect("int").value);
+      }
+      flags.push({ name: fTok.value, bit, mask: 1 << bit, span: fTok.span });
+      nextBit = bit + 1;
+      if (this.check(",")) this.advance();
+      this.skipSeps();
+    }
+    this.expect("}");
+    let allMask = 0;
+    for (const f of flags) allMask |= f.mask;
+    return { name, backingType, flags, allMask, span };
   }
 
   private parseStructDecl(): StructDecl {

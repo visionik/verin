@@ -401,6 +401,13 @@ class LlvmFnBuilder {
       for (const v of en.variants) m.set(v.name, v.value);
       this.enumValues.set(en.name, m);
     }
+    for (const bs of ir.checked.program.bitsets ?? []) {
+      const m = new Map<string, number>();
+      for (const f of bs.flags) m.set(f.name, f.mask);
+      m.set("ALL", bs.allMask);
+      m.set("NONE", 0);
+      this.enumValues.set(bs.name, m);
+    }
     for (const st of ir.checked.program.structs ?? []) {
       this.structDecls.set(st.name, st);
       const fm = new Map<string, number>();
@@ -8766,7 +8773,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const fnsOut: string[] = [];
 
   // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1/%VerinValStruct_* params & returns + `alwaysinline`!)
-  const enumNameSet = new Set((checked.program.enums ?? []).map((e) => e.name));
+  const enumNameSet = new Set([
+    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.bitsets ?? []).map((b) => b.name),
+  ]);
   const scalarStructs = buildScalarStructLayouts(checked, enumNameSet);
   const scalarStructTypesIr: string[] = [];
   for (const sLayout of scalarStructs.values()) {
@@ -10209,7 +10219,10 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
   checked = { ...checked, program: loweredProg, states: lowerTargetMatchesInStates(checked.states, llvmTarget) };
   const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering, isWasm32 });
   const guard = `VERIN_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
-  const enumNamesHdr = new Set((checked.program.enums ?? []).map((e) => e.name));
+  const enumNamesHdr = new Set([
+    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.bitsets ?? []).map((b) => b.name),
+  ]);
   const scalarStructsHdr = buildScalarStructLayouts(checked, enumNamesHdr);
   const structTypedefsC: string[] = [];
   for (const sLayout of scalarStructsHdr.values()) {

@@ -393,10 +393,15 @@ export function emitSmtLib(checked: CheckedProgram): string {
   const stateConstructors = checked.states.map((s) => `(${smtIdent(s.name)})`).join(" ");
   lines.push(`(declare-datatypes ((State 0)) ((${stateConstructors})))`);
 
-  // User-declared v0.5 nominal enums & structs
+  // User-declared v0.5 nominal enums, named bitsets & structs
   for (const en of checked.program.enums ?? []) {
     const ctors = en.variants.map((v) => `(${smtIdent(en.name)}_${smtIdent(v.name)})`).join(" ");
     lines.push(`(declare-datatypes ((${smtIdent(en.name)} 0)) ((${ctors})))`);
+  }
+  for (const bs of checked.program.bitsets ?? []) {
+    const legend = bs.flags.map((f) => `${f.name}=${f.mask} (bit ${f.bit})`).join(", ");
+    lines.push(`; bitset ${bs.name}${bs.backingType ? ` : ${bs.backingType}` : ""}: ${legend}; ALL=${bs.allMask}`);
+    lines.push(`(define-sort ${smtIdent(bs.name)} () Int)`);
   }
   for (const st of checked.program.structs ?? []) {
     const fields = st.fields.map((f) => `(${smtIdent(st.name)}_${smtIdent(f.name)} ${smtSortFromTypeName(f.typeName)})`).join(" ");
@@ -413,6 +418,23 @@ export function emitSmtLib(checked: CheckedProgram): string {
     lines.push(`(declare-const ${smtIdent(v.name)}_next ${sort})`);
   }
   lines.push("");
+
+  // Zero-arg scalar expression views (so invariants/guards referencing `view`s resolve cleanly in Z3)
+  let emittedViews = 0;
+  for (const vw of checked.program.views) {
+    if (vw.params.length === 0 && vw.body.length === 1) {
+      const s0 = vw.body[0];
+      const vExpr = s0.kind === "expr" ? s0.expr : s0.kind === "return" ? s0.value : undefined;
+      if (vExpr) {
+        const sort = inferSmtSort(vExpr, vw.typeName);
+        if (sort === "Bool" || sort === "Int" || sort === "String" || sort === "Real") {
+          lines.push(`(define-fun ${smtIdent(vw.name)} () ${sort} ${exprToSmt(vExpr)})`);
+          emittedViews++;
+        }
+      }
+    }
+  }
+  if (emittedViews > 0) lines.push("");
 
   // Initial state predicate
   const initClauses = [`(= state ${smtIdent(checked.manifest.initialState)})`];
@@ -476,6 +498,54 @@ function exprToSmtTyped(expr: Expr, sort: string): string {
   return exprToSmt(expr);
 }
 
+function smtBitAndConst(x: string, mask: number): string {
+  const m = mask >>> 0;
+  if (m === 0) return "0";
+  if ((m & (m - 1)) === 0) {
+    return `(* (mod (div ${x} ${m}) 2) ${m})`;
+  }
+  if (((m + 1) & m) === 0) {
+    return `(mod ${x} ${m + 1})`;
+  }
+  const terms: string[] = [];
+  for (let b = 0; b < 31; b++) {
+    const bitVal = 1 << b;
+    if ((m & bitVal) !== 0) {
+      terms.push(`(* (mod (div ${x} ${bitVal}) 2) ${bitVal})`);
+    }
+  }
+  return terms.length === 1 ? terms[0] : `(+ ${terms.join(" ")})`;
+}
+
+function smtBitOrConst(x: string, mask: number): string {
+  const m = mask >>> 0;
+  if (m === 0) return x;
+  const adds: string[] = [];
+  for (let b = 0; b < 31; b++) {
+    const bitVal = 1 << b;
+    if ((m & bitVal) !== 0) {
+      adds.push(`(ite (= (mod (div ${x} ${bitVal}) 2) 0) ${bitVal} 0)`);
+    }
+  }
+  return `(+ ${x} ${adds.join(" ")})`;
+}
+
+function isSingleBitBand(expr: Expr): { x: Expr; bitVal: number } | null {
+  if (
+    expr.kind === "call" &&
+    expr.callee.kind === "prop" &&
+    expr.callee.object.kind === "ident" &&
+    expr.callee.object.name === "math" &&
+    expr.callee.prop === "band" &&
+    expr.args.length === 2 &&
+    expr.args[1].kind === "int"
+  ) {
+    const m = Math.trunc(expr.args[1].value);
+    if (m > 0 && (m & (m - 1)) === 0) return { x: expr.args[0], bitVal: m };
+  }
+  return null;
+}
+
 function exprToSmt(expr: Expr): string {
   switch (expr.kind) {
     case "int":
@@ -496,7 +566,16 @@ function exprToSmt(expr: Expr): string {
       return `(mk_${smtIdent(expr.structName)} ${expr.entries.map((e) => exprToSmt(e.value)).join(" ")})`;
     case "unary":
       return expr.op === "!" ? `(not ${exprToSmt(expr.expr)})` : `(- ${exprToSmt(expr.expr)})`;
+    case "ternary":
+      return `(ite ${exprToSmt(expr.cond)} ${exprToSmt(expr.thenExpr)} ${exprToSmt(expr.elseExpr)})`;
     case "binary": {
+      // Crisp LIA single-bit test: `math.band(x, 2^b) != 0` -> `(= (mod (div x 2^b) 2) 1)`
+      if ((expr.op === "!=" || expr.op === "==") && expr.right.kind === "int" && expr.right.value === 0) {
+        const sb = isSingleBitBand(expr.left);
+        if (sb) {
+          return `(= (mod (div ${exprToSmt(sb.x)} ${sb.bitVal}) 2) ${expr.op === "!=" ? 1 : 0})`;
+        }
+      }
       const map: Record<string, string> = {
         "==": "=",
         "&&": "and",
@@ -520,6 +599,27 @@ function exprToSmt(expr: Expr): string {
         expr.args[0]?.kind === "ident"
       ) {
         return `(= state ${smtIdent(expr.args[0].name)})`;
+      }
+      if (
+        expr.callee.kind === "prop" &&
+        expr.callee.object.kind === "ident" &&
+        expr.callee.object.name === "math" &&
+        expr.args.length === 2
+      ) {
+        const a = exprToSmt(expr.args[0]);
+        const b = expr.args[1];
+        if (expr.callee.prop === "band" && b.kind === "int") {
+          return smtBitAndConst(a, Math.trunc(b.value));
+        }
+        if (expr.callee.prop === "bor" && b.kind === "int") {
+          return smtBitOrConst(a, Math.trunc(b.value));
+        }
+      }
+      if (expr.callee.kind === "prop" && expr.callee.prop === "popcnt" && expr.args.length === 0) {
+        const a = exprToSmt(expr.callee.object);
+        const bits: string[] = [];
+        for (let b = 0; b < 31; b++) bits.push(`(mod (div ${a} ${1 << b}) 2)`);
+        return `(+ ${bits.join(" ")})`;
       }
       return "true";
     default:

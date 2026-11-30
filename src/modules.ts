@@ -87,6 +87,7 @@ export function resolveProgramImports(
   const mergedUses = new Set<string>(program.uses);
   const importedConsts: ConstDecl[] = [];
   const importedEnums: EnumDecl[] = [...(program.enums ?? [])];
+  const importedBitsets = [...(program.bitsets ?? [])];
   const importedStructs: StructDecl[] = [...(program.structs ?? [])];
   const importedPolicies: PolicyDecl[] = [];
   const importedTraits: TraitDecl[] = [...(program.traits ?? [])];
@@ -100,6 +101,7 @@ export function resolveProgramImports(
 
   const seenConstNames = new Set((program.consts ?? []).map((c) => c.name));
   const seenEnumNames = new Set((program.enums ?? []).map((e) => e.name));
+  const seenBitsetNames = new Set((program.bitsets ?? []).map((b) => b.name));
   const seenStructNames = new Set((program.structs ?? []).map((s) => s.name));
   const seenPolicyNames = new Set((program.policies ?? []).map((p) => p.name));
   const seenTraitNames = new Set((program.traits ?? []).map((t) => t.name));
@@ -160,6 +162,12 @@ export function resolveProgramImports(
       if (!seenEnumNames.has(en.name)) {
         seenEnumNames.add(en.name);
         importedEnums.push(en);
+      }
+    }
+    for (const bs of modProg.bitsets ?? []) {
+      if (!seenBitsetNames.has(bs.name)) {
+        seenBitsetNames.add(bs.name);
+        importedBitsets.push(bs);
       }
     }
     for (const st of modProg.structs ?? []) {
@@ -228,6 +236,7 @@ export function resolveProgramImports(
     uses: Array.from(mergedUses),
     consts: [...importedConsts, ...(program.consts ?? [])],
     enums: importedEnums,
+    bitsets: importedBitsets,
     structs: importedStructs,
     policies: [...importedPolicies, ...(program.policies ?? [])],
     traits: importedTraits,

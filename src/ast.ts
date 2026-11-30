@@ -129,6 +129,22 @@ export interface EnumDecl {
   span: Span;
 }
 
+export interface BitsetFlagDecl {
+  name: string;
+  bit: number;
+  mask: number;
+  span: Span;
+}
+
+export interface BitsetDecl {
+  doc?: string;
+  name: string;
+  backingType?: string;
+  flags: BitsetFlagDecl[];
+  allMask: number;
+  span: Span;
+}
+
 export interface StructFieldDecl {
   name: string;
   typeName: string;
@@ -158,6 +174,7 @@ export interface Program {
   imports: ImportDecl[];
   consts?: ConstDecl[];
   enums?: EnumDecl[];
+  bitsets?: BitsetDecl[];
   structs?: StructDecl[];
   policies: PolicyDecl[];
   traits: TraitDecl[];

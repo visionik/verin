@@ -1439,7 +1439,7 @@ class WasmFnEmitter {
           if (e.callee.kind === "ident") {
             if (this.userFns.get(e.callee.name)?.retAbi === "bool") return true;
             if (this.viewDefIdxs.get(e.callee.name)?.retAbi === "bool") return true;
-            if (e.callee.name === "has" || e.callee.name === "glob") return true;
+            if (e.callee.name === "has" || e.callee.name === "glob" || e.callee.name === "inState" || e.callee.name === "in_state") return true;
           } else if (e.callee.kind === "prop") {
             const p = e.callee.prop;
             if (p === "starts" || p === "startsWith" || p === "ends" || p === "endsWith" || p === "matches") return true;
@@ -2271,6 +2271,25 @@ class WasmFnEmitter {
       const vw = this.viewDefIdxs.get(expr.callee.name);
       if (vw && vw.retAbi === "bool") {
         this.emitViewCall(vw, expr.args);
+        return true;
+      }
+      if ((expr.callee.name === "inState" || expr.callee.name === "in_state") && expr.args.length === 1) {
+        const arg = expr.args[0];
+        const stateName =
+          arg.kind === "ident"
+            ? arg.name
+            : arg.kind === "string" && arg.parts[0]?.kind === "text"
+              ? arg.parts[0].value
+              : "";
+        const sid = this.ir.checked.stateIds.get(stateName);
+        if (sid === undefined) {
+          this.i32(0);
+        } else {
+          this.pushM();
+          this.i32Load(HDR_STATE_ID);
+          this.i32(sid);
+          this.op(OP_I32_EQ);
+        }
         return true;
       }
       if (expr.callee.name === "has" && expr.args.length === 2) {
@@ -5012,6 +5031,13 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     const m = new Map<string, number>();
     for (const v of en.variants) m.set(v.name, v.value);
     enumValues.set(en.name, m);
+  }
+  for (const bs of checked.program.bitsets ?? []) {
+    const m = new Map<string, number>();
+    for (const f of bs.flags) m.set(f.name, f.mask);
+    m.set("ALL", bs.allMask);
+    m.set("NONE", 0);
+    enumValues.set(bs.name, m);
   }
   const enumNames = new Set(enumValues.keys());
 

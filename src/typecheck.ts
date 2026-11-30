@@ -145,6 +145,17 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
       seen.add(v.name);
     }
   }
+  // Treat named `bitset` types as integer-backed nominal types for type checking
+  for (const bs of prog.bitsets ?? []) {
+    if (!enumMap.has(bs.name)) {
+      enumMap.set(bs.name, {
+        name: bs.name,
+        backingType: bs.backingType ?? "u32",
+        variants: bs.flags.map((f) => ({ name: f.name, value: f.mask })),
+        span: bs.span,
+      });
+    }
+  }
 
   for (const st of prog.structs ?? []) {
     if (structMap.has(st.name)) {
