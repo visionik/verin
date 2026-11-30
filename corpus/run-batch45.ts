@@ -98,7 +98,7 @@ try {
       slug,
       BENCH_HEADER + `
 static void run_one(void) {
-  VerinMachine* m = verin_machine_new(5000000, 0);
+  VerinMachine* m = verin_machine_new(5000000, 1);
   verin_machine_start(m);
   VerinVal p0 = verin_box_f64(1200.0);
   VerinVal p1 = verin_box_f64(3500.0);

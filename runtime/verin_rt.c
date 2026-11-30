@@ -69,9 +69,11 @@ int32_t verin_is_truthy(VerinVal v) {
 
 /* ===================== Fast Bump Arena ===================== */
 
-#define VERIN_ARENA_DEFAULT_CAP (64u * 1024u)
+#define VERIN_ARENA_DEFAULT_CAP (4u * 1024u)
 
-static VerinArenaSlab* verin_slab_new(size_t cap) {
+static VerinArenaSlab VERIN_EMPTY_SLAB = { NULL, 0, 0 };
+
+static __attribute__((noinline, cold)) VerinArenaSlab* verin_slab_new(size_t cap) {
   VerinArenaSlab* s = (VerinArenaSlab*)malloc(sizeof(VerinArenaSlab) + cap);
   if (!s) abort();
   s->next = NULL;
@@ -84,12 +86,20 @@ static void* verin_arena_alloc(VerinArena* a, size_t size) {
   size = (size + 7u) & ~7u;
   VerinArenaSlab* cur = a->cur;
   if (__builtin_expect(cur->used + size > cur->cap, 0)) {
-    size_t next_cap = cur->cap * 2u;
-    if (next_cap < size) next_cap = size;
-    VerinArenaSlab* ns = verin_slab_new(next_cap);
-    cur->next = ns;
-    a->cur = ns;
-    cur = ns;
+    if (cur == &VERIN_EMPTY_SLAB) {
+      size_t cap = size > VERIN_ARENA_DEFAULT_CAP ? size : VERIN_ARENA_DEFAULT_CAP;
+      VerinArenaSlab* ns = verin_slab_new(cap);
+      a->head = ns;
+      a->cur = ns;
+      cur = ns;
+    } else {
+      size_t next_cap = cur->cap * 2u;
+      if (next_cap < size) next_cap = size;
+      VerinArenaSlab* ns = verin_slab_new(next_cap);
+      cur->next = ns;
+      a->cur = ns;
+      cur = ns;
+    }
   }
   void* p = cur->data + cur->used;
   cur->used += size;
@@ -108,9 +118,8 @@ void verin_rt_init(VerinRtHeader* h, int32_t initial_state_id, int32_t fuel_limi
   h->output = VERIN_NULL;
   h->subject = VERIN_NULL;
   h->pending_args = VERIN_NULL;
-  VerinArenaSlab* slab = verin_slab_new(VERIN_ARENA_DEFAULT_CAP);
-  h->arena.head = slab;
-  h->arena.cur = slab;
+  h->arena.head = &VERIN_EMPTY_SLAB;
+  h->arena.cur = &VERIN_EMPTY_SLAB;
 }
 
 static void verin_release(VerinVal v);
@@ -138,7 +147,7 @@ void verin_rt_reset_step(VerinRtHeader* h) {
   if (__builtin_expect((h->defer_len != 0) | (head->next != NULL), 0)) {
     verin_rt_reset_step_slow(h);
   }
-  head->used = 0;
+  if (head->used != 0) head->used = 0;
   h->fuel_remaining = h->fuel_limit;
   h->pending_target_id = -1;
   h->pending_args = VERIN_NULL;
@@ -179,10 +188,12 @@ void verin_rt_destroy(VerinRtHeader* h) {
   h->defer_free = NULL;
   h->defer_cap = 0;
   VerinArenaSlab* s = h->arena.head;
-  while (s) {
-    VerinArenaSlab* nxt = s->next;
-    free(s);
-    s = nxt;
+  if (s && s != &VERIN_EMPTY_SLAB) {
+    while (s) {
+      VerinArenaSlab* nxt = s->next;
+      free(s);
+      s = nxt;
+    }
   }
   free(h->emits.items);
   h->arena.head = NULL;

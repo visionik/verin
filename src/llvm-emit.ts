@@ -7585,7 +7585,7 @@ class LlvmFnBuilder {
                   const oldP = this.fresh("lba_op");
                   const newP = this.fresh("lba_np");
                   this.emit(`${oldP} = load ptr, ptr ${lb.ptrSlot}, align 8`);
-                  this.emit(`${newP} = call ptr @verin_lbuf_grow(ptr %m, ptr ${oldP}, i32 ${l}, i32 ${need}, ptr ${lb.capSlot})`);
+                  this.emit(`${newP} = call ptr @verin_lbuf_grow(ptr %m, ptr ${oldP}, i32 ${l}, i32 ${need}, ptr ${lb.capSlot}) cold`);
                   this.emit(`store ptr ${newP}, ptr ${lb.ptrSlot}, align 8`);
                   this.emitTerm(`br label %${contLbl}`);
                   this.label(contLbl);
@@ -7702,7 +7702,7 @@ class LlvmFnBuilder {
                       const oldP = this.fresh("sbu_op");
                       const newP = this.fresh("sbu_np");
                       this.emit(`${oldP} = load ptr, ptr ${sb.ptrSlot}, align 8`);
-                      this.emit(`${newP} = call ptr @verin_sbuf_grow(ptr %m, ptr ${oldP}, i32 ${lenReg}, i32 ${need}, ptr ${sb.capSlot})`);
+                      this.emit(`${newP} = call ptr @verin_sbuf_grow(ptr %m, ptr ${oldP}, i32 ${lenReg}, i32 ${need}, ptr ${sb.capSlot}) cold`);
                       this.emit(`store ptr ${newP}, ptr ${sb.ptrSlot}, align 8`);
                       this.emitTerm(`br label %${okLbl}`);
                       this.label(okLbl);
@@ -8214,13 +8214,17 @@ class LlvmFnBuilder {
       }
       case "transition": {
         const targetId = this.ir.checked.stateIds.get(stmt.target.state)!;
-        const argsL = this.fresh("targs");
-        this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
-        for (const a of stmt.target.args) {
-          const av = this.emitExpr(a);
-          this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+        if (stmt.target.args.length === 0) {
+          this.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${VERIN_NULL})`);
+        } else {
+          const argsL = this.fresh("targs");
+          this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
+          for (const a of stmt.target.args) {
+            const av = this.emitExpr(a);
+            this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+          }
+          this.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
         }
-        this.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
         if (this.returnType === "i32") this.emitTerm(`ret i32 1`);
         else if (this.returnType === "void") this.emitTerm(`ret void`);
         return;
@@ -9308,6 +9312,12 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         b.label(okLbl);
       }
     }
+    const isTrivialDurableInit = (e: Expr): boolean =>
+      e.kind === "int" ||
+      e.kind === "float" ||
+      e.kind === "bool" ||
+      e.kind === "null" ||
+      (e.kind === "string" && e.parts.every((pt) => pt.kind === "text"));
     for (const v of checked.program.vars) {
       const slot = ir.rootFieldByName.get(v.name)!;
       const p = b.emitFieldPtr(slot.structFieldIdx);
@@ -9316,9 +9326,13 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         b.emit(`store double ${d}, ptr ${p}, align 8`);
       } else {
         const val = b.emitExpr(v.init);
-        const prom = b.fresh("rprom");
-        b.emit(`${prom} = call i64 @verin_promote(ptr %m, i64 ${val})`);
-        b.emit(`store i64 ${prom}, ptr ${p}, align 8`);
+        if (isTrivialDurableInit(v.init)) {
+          b.emit(`store i64 ${val}, ptr ${p}, align 8`);
+        } else {
+          const prom = b.fresh("rprom");
+          b.emit(`${prom} = call i64 @verin_promote(ptr %m, i64 ${val})`);
+          b.emit(`store i64 ${prom}, ptr ${p}, align 8`);
+        }
       }
     }
     fnsOut.push(b.finish(`define void @verin_machine_init(ptr noalias %m)`));
@@ -9434,13 +9448,17 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         if (!b.isTerminated()) {
           if (h.target) {
             const targetId = checked.stateIds.get(h.target.state)!;
-            const argsL = b.fresh("targs");
-            b.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
-            for (const a of h.target.args) {
-              const av = b.emitExpr(a);
-              b.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+            if (h.target.args.length === 0) {
+              b.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${VERIN_NULL})`);
+            } else {
+              const argsL = b.fresh("targs");
+              b.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
+              for (const a of h.target.args) {
+                const av = b.emitExpr(a);
+                b.emit(`call i64 @verin_list_push(ptr %m, i64 ${argsL}, i64 ${av})`);
+              }
+              b.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
             }
-            b.emit(`call void @verin_transition(ptr %m, i32 ${targetId}, i64 ${argsL})`);
           }
           b.emitTerm(`ret i32 1`);
         }
@@ -10083,12 +10101,12 @@ entry:
     `declare i64 @verin_str_append_byte(ptr, i64, i32)`,
     `declare i64 @verin_str_append_bytes2(ptr, i64, i32, i32)`,
     `declare i64 @verin_str_append_bytes3(ptr, i64, i32, i32, i32)`,
-    `declare ptr @verin_sbuf_grow(ptr, ptr, i32, i32, ptr)`,
+    `declare ptr @verin_sbuf_grow(ptr, ptr, i32, i32, ptr) cold`,
     `declare i64 @verin_sbuf_finish(ptr, ptr, i32, i32)`,
     `declare ptr @verin_sbuf_append_raw(ptr, ptr, ptr, ptr, ptr, i32)`,
     `declare ptr @verin_sbuf_append_val(ptr, ptr, ptr, ptr, ptr, i64)`,
     `declare ptr @verin_sbuf_append_slice(ptr, ptr, ptr, ptr, ptr, i64, i32, i32)`,
-    `declare ptr @verin_lbuf_grow(ptr, ptr, i32, i32, ptr)`,
+    `declare ptr @verin_lbuf_grow(ptr, ptr, i32, i32, ptr) cold`,
     `declare i64 @verin_lbuf_finish(ptr, ptr, i32, i32)`,
     `declare i64 @verin_str_append_slice(ptr, i64, i64, i32, i32)`,
     `declare i32 @verin_str_index_of(ptr, i64, i64, i32)`,

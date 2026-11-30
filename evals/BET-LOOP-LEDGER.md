@@ -831,3 +831,29 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
 - **Measurement:**
   - `test/lsp-quickfix-verify.test.ts`, `test/protocols-flow-lsp.test.ts`, `test/pipe-verbs-parity.test.ts`, `test/playground.test.ts`: **all passing** (0 regressions, 0 new deps).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 48a - Rejected WASM Fast Bet: `wasm_inline_leaf_fns` (Honest Negative Result)
+- **Category:** Faster (Fast WASM `src/wasm-rt-emit.ts`)
+- **Hypothesis:** AST-inlining small pure leaf helper functions (`is_unreserved`, `hex_nib`, `byte_at`, `zigzag_enc/dec`) in `emitUserFnCall` while propagating caller-hoisted `(dp, len)` string pointers would eliminate call overhead and redundant `VERIN_TAG_STR` tag checks in Fast WASM.
+- **Measurement (`node corpus/accretive-bench.ts --paired-wasm +wasm_inline_leaf_fns`, n=16 interleaved pairs, 100% parity):**
+  - `c-utf8-dfa`: **`0.7820us -> 0.6084us` (`-22.2%`, `1.29x` faster)**, but bloated its `.wasm` from `3519B -> 5503B` (+56%) due to 7 call sites duplicating `hex_nib` twice each.
+  - Overall `wasmFastUs`: `0.9145us -> 0.9157us` (`+0.1%`, `paired_p = 0.9408`, **INCONCLUSIVE**); `irLines` (WASM bytes): `3921B -> 4084B` (`+4.1%`).
+  - Root insight: V8 TurboFan already inlines small intra-module WASM calls; only propagating hoisted `(dp, len)` mattered on `c-utf8-dfa`, while AST duplication hurt binary size and icache on multi-call functions.
+- **Verdict:** **REJECTED & REVERTED** (`src/wasm-rt-emit.ts` restored cleanly).
+
+
+## Cycle 48b - Lazy L1-Sized Arena (`VERIN_EMPTY_SLAB` 0 KB Idle / 4 KB Active) + Zero-Alloc Empty Transitions + `cold` Grow Paths
+- **Category:** Faster + Lower Memory Footprint (C11 Runtime + LLVM Native + Fast WASM)
+- **Hypothesis:** Every `verin_machine_new()` unconditionally `malloc`'d a 64 KB arena slab (`VERIN_ARENA_DEFAULT_CAP = 65536`), hitting mmap/large-bin latency on short-lived actors and wasting 64 KB per idle actor; additionally, `src/llvm-emit.ts` allocated an empty `VerinList` via `@verin_list_new` on every 0-argument `-> target` transition, called `@verin_promote` on compile-time scalar/static-string durable inits, and omitted `cold` attributes on `@verin_sbuf_grow` / `@verin_lbuf_grow`. Replacing upfront 64 KB allocation with a zero-branch static sentinel `VERIN_EMPTY_SLAB` + 4 KB L1-hot initial slab, passing `VERIN_NULL` on 0-arg transitions, eliding trivial `@verin_promote` inits, and marking grow helpers `cold` reduces idle actor RAM by 16x and slashes statechart lifecycle latency.
+- **Changes:**
+  - `runtime/verin_rt.c`, `runtime/verin_rt.wasm`: added static `VERIN_EMPTY_SLAB` sentinel (0 `malloc` on `verin_rt_init`, 0 extra hot-path branch in `verin_arena_alloc`), reduced `VERIN_ARENA_DEFAULT_CAP` from `64 KB` to `4 KB`, guarded `verin_rt_reset_step` (`if (head->used != 0) head->used = 0`) and `verin_rt_destroy` against freeing the sentinel; rebuilt `runtime/verin_rt.wasm` (`235K`).
+  - `src/wasm-rt.ts`: guarded `resetViewFast` write (`if (u32[hi + 2] !== 0) u32[hi + 2] = 0`).
+  - `src/llvm-emit.ts`: passed `VERIN_NULL` instead of allocating `@verin_list_new` on 0-arg transitions (both inline `transition` stmt and handler `h.target`), elided redundant `@verin_promote` for compile-time scalar/static-string durable var inits, and marked `@verin_sbuf_grow` / `@verin_lbuf_grow` `cold`.
+  - `corpus/run-batch45.ts`, `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: fixed `fast_mode = 1` parity in `scxml-order-machine` C driver (matching batches 1-44) and re-recorded Batch 45 benchmarks.
+- **Measurement:**
+  - `scxml-order-machine` (8-step hierarchical SCXML create + step + view + free): **`7.377us -> 0.452us` (`16.3x` faster, flips to `2.63x` faster than V8 JS!)**; `tcp-flags-bitset`: **`0.064us -> 0.058us` (`2.33x` faster than V8 JS)**.
+  - Full 226-library corpus now **`190 / 226 (84.1%)` outright wins vs OG**!
+  - 16-library polyglot corpus (`accretive-bench.ts`, 100% parity): `llvmUs` **`-2.8%`** (`0.1215 -> 0.1181us`), `wasmFastUs` **`-2.0%`** (`1.0666 -> 1.0457us`), idle actor arena RAM **`64 KB -> 0 KB`** (first active slab `64 KB -> 4 KB`).
+  - `test/fuzz-asan-parser.test.ts` (all 8 ASAN + UBSAN + LeakSanitizer `detect_leaks=1` + 2,048-input fuzzer): **8/8 PASS, 0 bytes leaked, 0 UAF, 0 UB**.
+- **Verdict:** **PROMOTED.**

@@ -1,13 +1,13 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source libraries, CLIs, protocols & servers; 2040 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source libraries, CLIs, protocols & servers; 2044 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
 - **Libraries Ported:** **226** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
 - **Total Code Compression (SLOC):** 38,836 → **18,065** (**-53.5%**)
 - **Total Complexity Reduction (McCabe CC):** 8,791 → **6,597** (**-25.0%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **189 / 226** libraries (median **2.38× FASTER than V8**)
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **190 / 226** libraries (median **2.40× FASTER than V8**)
 - **LLVM Native vs Verin WASM Fast:** Median **12.2× faster**
 - **Binary Footprint:** Total `.wasm` = **1884.0 KB** (avg 8.3 KB); avg standalone LLVM native binary = **65.2 KB**
 
@@ -471,8 +471,8 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 222 | `c-utf8-dfa` | utf8_validate(23B mixed 1-4B UTF-8) vs clang -O3 | 0.04 | 5.16 | 2.40 | 53.3× | **0.077** | **13,061,310** | 1.70× | **31.3×** |
 | 223 | `c-siphash24` | halfsiphash24(43B pangram) vs clang -O3 | 0.06 | 5.69 | 1.41 | 24.0× | **0.082** | **12,157,759** | 1.40× | **17.1×** |
 | 224 | `c-pico-status` | pico_parse_status('HTTP/1.1 200 OK\r\n...') vs clang -O3 | 0.01 | 3.00 | 1.04 | 94.6× | **0.013** | **79,821,201** | 1.14× | **83.4×** |
-| 225 | `scxml-order-machine` | 8-step hierarchical checkout + raise err.* + deepHistory resume | 1.10 | 846.87 | 1088.63 | 993.7× | **7.377** | **135,560** | 6.73× | **147.6×** |
-| 226 | `tcp-flags-bitset` | 12-packet RFC 9293 TCP flag classification & scan detection | 0.14 | 14.69 | 2.40 | 17.7× | **0.064** | **15,649,942** | **2.12× FASTER** | **37.5×** |
+| 225 | `scxml-order-machine` | 8-step hierarchical checkout + raise err.* + deepHistory resume | 1.19 | 609.41 | 949.20 | 796.7× | **0.452** | **2,212,664** | **2.64× FASTER** | **2100.3×** |
+| 226 | `tcp-flags-bitset` | 12-packet RFC 9293 TCP flag classification & scan detection | 0.13 | 14.38 | 2.44 | 18.1× | **0.058** | **17,301,637** | **2.33× FASTER** | **42.3×** |
 
 ## 3. Compiler & Runtime Optimizations Discovered From This Corpus
 

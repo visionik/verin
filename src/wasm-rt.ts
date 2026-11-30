@@ -880,7 +880,7 @@ export function createWasmRtMachine(
     if (u32[mIdx + 22] === 0) {
       const hi = u32[mIdx + 16] >>> 2;
       if (u32[hi] === 0) {
-        u32[hi + 2] = 0;               // head->used = 0
+        if (u32[hi + 2] !== 0) u32[hi + 2] = 0; // head->used = 0
         i32Ref![mIdx + 1] = fuelLimit; // fuel_remaining = fuel_limit
         return;
       }
