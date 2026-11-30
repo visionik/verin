@@ -1000,6 +1000,9 @@ export function migrateMachine(
   enforceCapabilities(manifest, options.allow);
 
   const snapshot: Snapshot = JSON.parse(JSON.stringify(oldSnapshot)) as Snapshot;
+  if (!snapshot.stateArgs) snapshot.stateArgs = {};
+  if (!snapshot.stateVars) snapshot.stateVars = {};
+  if (!snapshot.rootVars) snapshot.rootVars = {};
   if (!Array.isArray(snapshot.postponed)) snapshot.postponed = [];
   if (!snapshot.pinnedFlags) snapshot.pinnedFlags = {};
   if (!snapshot.traceId) snapshot.traceId = newTraceId();

@@ -11,10 +11,11 @@ Group=visionik
 WorkingDirectory=/home/visionik/projects/statescript
 Environment=NODE_ENV=production
 # Change --host to 127.0.0.1 if you want Cloudflare-Tunnel-only access (0.0.0.0 also allows Tailscale)
-ExecStart=/usr/bin/node /home/visionik/projects/statescript/src/cli.ts serve /home/visionik/projects/statescript/website/server.verin --root /home/visionik/projects/statescript/website/dist --host 0.0.0.0 --port 8080 --verify --site verin-lang.org
+ExecStart=/usr/bin/node /home/visionik/projects/statescript/src/cli.ts serve /home/visionik/projects/statescript/website/server.verin --root /home/visionik/projects/statescript/website/dist --host 0.0.0.0 --port 8080 --verify --site verin-lang.org --snapshot /var/lib/verin-web/stats-snapshot.json
 Restart=always
 RestartSec=2
 LimitNOFILE=65536
+StateDirectory=verin-web
 
 # Defense-in-depth on top of Verin's WASM caps(fs: "ro") sandbox
 NoNewPrivileges=true

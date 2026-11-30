@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
 import { createConnection } from "node:net";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compile, decodeFrame, encodeFrame, generateMarkdownDocs, serveTcpWasm, verifyWasm } from "../src/index.ts";
 
@@ -503,5 +504,128 @@ test("3. `statescript serve website/server.verin --root website/dist --port 0 --
   } finally {
     child.kill("SIGTERM");
     await new Promise<void>((res) => child.once("exit", () => res()));
+  }
+});
+
+test("4. Full Verin dogfood: website/server.verin SiteFlow saves durable SiteStats JSON snapshot, auto-migrates v1 -> v2 on upgrade, and resumes counters across SIGTERM restarts", async () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "verin-web-durable-"));
+  const snapPath = join(tmpDir, "stats-snapshot.json");
+  try {
+    // 1. Seed a legacy v1 SiteStats snapshot on disk (predating `restarts` & `lastProto`)
+    writeFileSync(
+      snapPath,
+      JSON.stringify(
+        {
+          stats: {
+            version: "v1",
+            state: "tracking",
+            inputs: {},
+            rootVars: {
+              lifetimeRequests: 100,
+              lifetimeH2: 60,
+              lifetimeH1: 40,
+            },
+            stateVars: {},
+            journal: [],
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const startServer = async () => {
+      const child = spawn(
+        process.execPath,
+        [
+          resolve(ROOT, "src/cli.ts"),
+          "serve",
+          resolve(WEBSITE_DIR, "server.verin"),
+          "--root",
+          DIST_DIR,
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "0",
+          "--verify",
+          "--site",
+          "verin-lang.org",
+          "--snapshot",
+          snapPath,
+        ],
+        { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      const port = await new Promise<number>((res, rej) => {
+        let out = "";
+        let err = "";
+        const timer = setTimeout(() => rej(new Error(`CLI serve timed out. stdout=${out} stderr=${err}`)), 10_000);
+        child.stdout.on("data", (d) => {
+          out += d.toString("utf8");
+          const m = out.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+          if (m) {
+            clearTimeout(timer);
+            res(Number(m[1]));
+          }
+        });
+        child.stderr.on("data", (d) => { err += d.toString("utf8"); });
+        child.on("exit", (code) => {
+          clearTimeout(timer);
+          rej(new Error(`CLI serve exited early (${code}). stdout=${out} stderr=${err}`));
+        });
+      });
+      return {
+        port,
+        stop: async () => {
+          child.kill("SIGTERM");
+          await new Promise<void>((res) => child.once("exit", () => res()));
+        },
+      };
+    };
+
+    // 2. Boot #1: auto-migrates v1 -> v2, increments restarts to 1, serves 2 HTTP/1.1 requests + 1 /api/stats
+    const srv1 = await startServer();
+    try {
+      const h1 = await fetch(`http://127.0.0.1:${srv1.port}/health`, { headers: { Connection: "close" } });
+      assert.equal(h1.status, 200);
+      const h2 = await fetch(`http://127.0.0.1:${srv1.port}/health`, { headers: { Connection: "close" } });
+      assert.equal(h2.status, 200);
+      const s1 = await (await fetch(`http://127.0.0.1:${srv1.port}/api/stats`, { headers: { Connection: "close" } })).json();
+      assert.equal(s1.durable.flow, "SiteFlow");
+      assert.equal(s1.durable.version, "v2");
+      assert.equal(s1.durable.migratedFrom, "v1");
+      assert.equal(s1.durable.restarts, 1);
+      // 100 migrated + 2 /health requests already committed before this /api/stats response
+      assert.equal(s1.durable.lifetimeRequests, 102);
+      assert.equal(s1.durable.lifetimeH2, 60);
+      assert.equal(s1.durable.lifetimeH1, 42);
+      assert.equal(s1.durable.lastProto, "h1");
+    } finally {
+      await srv1.stop(); // SIGTERM atomically saves snapshot (including the /api/stats request itself -> 103!)
+    }
+
+    // 3. Inspect persisted Verin snapshot JSON on disk
+    const saved = JSON.parse(readFileSync(snapPath, "utf8"));
+    assert.equal(saved.stats.version, "v2");
+    assert.equal(saved.stats.rootVars.lifetimeRequests, 103);
+    assert.equal(saved.stats.rootVars.lifetimeH2, 60);
+    assert.equal(saved.stats.rootVars.lifetimeH1, 43);
+    assert.equal(saved.stats.rootVars.restarts, 1);
+
+    // 4. Boot #2 from saved v2 snapshot: resumes 103 lifetime requests, increments restarts to 2!
+    const srv2 = await startServer();
+    try {
+      const s2 = await (await fetch(`http://127.0.0.1:${srv2.port}/api/stats`, { headers: { Connection: "close" } })).json();
+      assert.equal(s2.durable.version, "v2");
+      assert.equal(s2.durable.migratedFrom, null);
+      assert.equal(s2.durable.restarts, 2);
+      assert.equal(s2.durable.lifetimeRequests, 103);
+      assert.equal(s2.durable.lifetimeH2, 60);
+      assert.equal(s2.durable.lifetimeH1, 43);
+    } finally {
+      await srv2.stop();
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });

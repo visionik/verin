@@ -222,7 +222,7 @@ export function check(rawProgram: Program): CheckedProgram {
   // If file contains a single `protocol Name { ... }` (or standalone `machine` definitions with no flow/topStmts),
   // check the primary protocol / last machine directly as the outer machine!
   let effectiveProgram = rawProgram;
-  if (rawProgram.states.length === 0 && rawProgram.topStmts.length === 0 && rawProgram.protocols.length === 1 && rawProgram.flows.length === 0) {
+  if (rawProgram.states.length === 0 && rawProgram.topStmts.length === 0 && rawProgram.protocols.length === 1) {
     const proto = rawProgram.protocols[0];
     symbols.defs.push({ name: proto.name, kind: "protocol", detail: `protocol ${proto.name}`, span: proto.span });
     effectiveProgram = {
@@ -238,6 +238,7 @@ export function check(rawProgram: Program): CheckedProgram {
       traits: [...(rawProgram.traits ?? []), ...(proto.program.traits ?? [])],
       contracts: [...(rawProgram.contracts ?? []), ...(proto.program.contracts ?? [])],
       machines: [...rawProgram.machines, ...proto.program.machines],
+      flows: [...rawProgram.flows, ...proto.program.flows],
       fns: [...rawProgram.fns, ...proto.program.fns],
       frames: [...rawProgram.frames, ...proto.program.frames],
       grammars: [...rawProgram.grammars, ...proto.program.grammars],

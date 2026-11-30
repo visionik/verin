@@ -695,18 +695,75 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         ? { cert: readFileSync(tlsCert), key: readFileSync(tlsKey), alpnProtocols: ["h2", "http/1.1"] }
         : undefined;
 
+    const countSloc = (s: string) =>
+      s.split(/\r?\n/).filter((l) => {
+        const t = l.trim();
+        return t.length > 0 && !t.startsWith("//");
+      }).length;
+    const serverSloc = countSloc(src);
+    let importedSloc = 0;
+    let http2Sloc = 0;
+    for (const imp of rawProg.imports ?? []) {
+      const spec = imp.specifier;
+      const hasExt = spec.endsWith(".verin") || spec.endsWith(".st");
+      const candidates = hasExt ? [resolve(baseDir, spec)] : [resolve(baseDir, `${spec}.verin`), resolve(baseDir, `${spec}.st`)];
+      const modPath = candidates.find((p) => existsSync(p));
+      if (modPath) {
+        const mSloc = countSloc(readFileSync(modPath, "utf8"));
+        importedSloc += mSloc;
+        if (spec.includes("http2")) http2Sloc = mSloc;
+      }
+    }
+    const protoLabel = tls ? "HTTP/2 (ALPN h2) + HTTP/1.1" : "HTTP/2 (h2c) + HTTP/1.1";
+
     if (prog.flows.length > 0) {
+      const autoBinary =
+        binaryFlag ??
+        (prog.protocols.some((p) =>
+          (p.program.accepts ?? []).some((a) => a.name === "data" && (a.params ?? []).some((pr) => pr.typeName === "u8[]" || pr.typeName === "bytes")) ||
+          p.program.states.some((s) => s.onHandlers.some((h) => h.event === "data" && (h.paramTypes ?? []).some((t) => t === "u8[]" || t === "bytes"))) ||
+          (p.program.frames?.length ?? 0) > 0,
+        ) || (prog.frames?.length ?? 0) > 0);
+      const fsRoPolicy = (prog.policies ?? []).find((p) => p.caps?.fs);
+      const policySummary = fsRoPolicy
+        ? `budget(fuel: ${fsRoPolicy.budget?.fuel ?? 20000000}, calls: ${fsRoPolicy.budget?.calls ?? 200}), caps(fs: "${fsRoPolicy.caps?.fs}")`
+        : undefined;
+
       serveTcpFlow(prog, {
         port,
         host,
+        binary: autoBinary,
         snapshotPath,
+        verify: verifyFlag,
         emitOptions,
         hostOptions: serveHostOptions,
         tls,
+        statsMeta: {
+          site: siteName || basename(file),
+          protocolSupport: protoLabel,
+          ...(policySummary
+            ? {
+                sandbox: {
+                  policy: policySummary,
+                  fsMode: fsRoPolicy?.caps?.fs ?? "ro",
+                  shell: prog.uses.includes("sh") ? "allowed" : "denied",
+                  network: prog.uses.includes("web") ? "allowed" : "denied",
+                },
+              }
+            : {}),
+          binary: {
+            serverSloc,
+            http2Sloc,
+            totalSloc: serverSloc + (http2Sloc || importedSloc),
+          },
+        },
         onLog: (m) => console.error(m),
       }).then((handle) => {
+        const scheme = tls ? "https" : "http";
+        const verifyTag = handle.verification ? ", verifyWasm=PASS" : "";
+        const snapTag = snapshotPath ? `, snapshot=${snapshotPath}` : "";
         console.log(
-          `Verin Flow TCP server '${handle.flowName}' listening on ${handle.host}:${handle.port} (${file})`,
+          `${siteName || handle.flowName} running on ${scheme}://${handle.host}:${handle.port} [${protoLabel}] (${(handle.connWasmBytes / 1024).toFixed(1)} KB .wasm${verifyTag}${snapTag}, durable flow live)`,
         );
         const shutdown = () => {
           handle.close().then(() => process.exit(0));
@@ -733,30 +790,10 @@ function runCli(cmd: string, file: string, rest: string[]): void {
             s.onHandlers.some((h) => h.event === "data" && (h.paramTypes ?? []).some((t: any) => t === "u8[]" || t === "bytes")),
           ));
 
-      const countSloc = (s: string) =>
-        s.split(/\r?\n/).filter((l) => {
-          const t = l.trim();
-          return t.length > 0 && !t.startsWith("//");
-        }).length;
-      const serverSloc = countSloc(src);
-      let importedSloc = 0;
-      let http2Sloc = 0;
-      for (const imp of rawProg.imports ?? []) {
-        const spec = imp.specifier;
-        const hasExt = spec.endsWith(".verin") || spec.endsWith(".st");
-        const candidates = hasExt ? [resolve(baseDir, spec)] : [resolve(baseDir, `${spec}.verin`), resolve(baseDir, `${spec}.st`)];
-        const modPath = candidates.find((p) => existsSync(p));
-        if (modPath) {
-          const mSloc = countSloc(readFileSync(modPath, "utf8"));
-          importedSloc += mSloc;
-          if (spec.includes("http2")) http2Sloc = mSloc;
-        }
-      }
       const fsRoPolicy = checked.program.policies.find((p) => p.caps?.fs);
       const policySummary = fsRoPolicy
         ? `budget(fuel: ${fsRoPolicy.budget?.fuel ?? 20000000}, calls: ${fsRoPolicy.budget?.calls ?? 200}), caps(fs: "${fsRoPolicy.caps?.fs}")`
         : undefined;
-      const protoLabel = tls ? "HTTP/2 (ALPN h2) + HTTP/1.1" : "HTTP/2 (h2c) + HTTP/1.1";
 
       serveTcpWasm(wasm, {
         port,

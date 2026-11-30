@@ -306,7 +306,7 @@ fn processH1Tick(h1In: str): record {
 machine H2Session {
   input initialBuf
   accepts connected(peer), data(chunk), closed
-  emits send(bytes), close
+  emits send(bytes), close, req_served(proto, count)
 
   var buf = u8[](cap: 256)
   var dynTable = []
@@ -322,7 +322,9 @@ machine H2Session {
       dynTable = tick.dyn
       connSendWin = int(tick.connWin)
       pendingStreams = tick.pending
-      served += int(tick.served)
+      s = int(tick.served)
+      served += s
+      if s > 0 { emit req_served("h2", s) }
       if tick.out.len > 0 { emit send(tick.out) }
       if tick.closed {
         emit close
@@ -338,7 +340,9 @@ machine H2Session {
       dynTable = tick.dyn
       connSendWin = int(tick.connWin)
       pendingStreams = tick.pending
-      served += int(tick.served)
+      s = int(tick.served)
+      served += s
+      if s > 0 { emit req_served("h2", s) }
       if tick.out.len > 0 { emit send(tick.out) }
       if tick.closed {
         emit close
@@ -357,7 +361,7 @@ machine H2Session {
 machine H1Session {
   input initialText
   accepts connected(peer), data(chunk), closed
-  emits send(bytes), close
+  emits send(bytes), close, req_served(proto, count)
 
   var h1Buf = ""
   var served = 0
@@ -367,7 +371,9 @@ machine H1Session {
       h1Buf = initialText
       res = processH1Tick(h1Buf)
       h1Buf = res.rest
-      served += int(res.served)
+      s = int(res.served)
+      served += s
+      if s > 0 { emit req_served("h1", s) }
       if res.out != "" { emit send(res.out) }
       if res.close {
         emit close
@@ -380,7 +386,9 @@ machine H1Session {
       h1Buf = h1Buf + chunk.str()
       res = processH1Tick(h1Buf)
       h1Buf = res.rest
-      served += int(res.served)
+      s = int(res.served)
+      served += s
+      if s > 0 { emit req_served("h1", s) }
       if res.out != "" { emit send(res.out) }
       if res.close {
         emit close
@@ -398,7 +406,7 @@ machine H1Session {
 /// Top-level protocol router: detects HTTP/2 vs HTTP/1.1 on first bytes, then runs the dedicated sub-machine.
 protocol SiteHttpServer {
   accepts connected(peer), data(chunk), closed
-  emits send(bytes), close
+  emits send(bytes), close, req_served(proto, count)
 
   var rawBuf = u8[](cap: 0)
   var requestsServed = 0
@@ -435,4 +443,60 @@ protocol SiteHttpServer {
   }
 
   final state closed
+}
+
+/// Durable singleton telemetry actor persisted as a JSON snapshot across server restarts & schema upgrades!
+machine SiteStats {
+  version v2
+  accepts record_req(proto: str, count: int), restarted
+
+  var lifetimeRequests = 0
+  var lifetimeH2 = 0
+  var lifetimeH1 = 0
+  var restarts = 0
+  var lastProto = "none"
+
+  migrate from v1 {
+    restarts = 0
+    lastProto = "migrated-v1"
+  }
+
+  invariant lifetimeRequests >= 0
+  invariant lifetimeH2 >= 0
+  invariant lifetimeH1 >= 0
+  invariant lifetimeRequests == lifetimeH2 + lifetimeH1
+  invariant restarts >= 0
+
+  view summary: record = {
+    lifetimeRequests: lifetimeRequests,
+    lifetimeH2: lifetimeH2,
+    lifetimeH1: lifetimeH1,
+    restarts: restarts,
+    lastProto: lastProto
+  }
+
+  state tracking {
+    on record_req(proto: str, count: int) {
+      c = int(count)
+      if c > 0 {
+        lifetimeRequests += c
+        lastProto = proto
+        if proto == "h2" {
+          lifetimeH2 += c
+        } else {
+          lifetimeH1 += c
+        }
+      }
+    }
+    on restarted {
+      restarts += 1
+    }
+  }
+}
+
+/// Production Verin Flow wiring per-connection HTTP/2+HTTP/1.1 statecharts into the durable SiteStats actor.
+flow SiteFlow {
+  http = SiteHttpServer
+  stats = SiteStats
+  http.req_served informs stats.record_req
 }
