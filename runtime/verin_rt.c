@@ -750,7 +750,7 @@ VerinVal verin_lbuf_finish(VerinRtHeader* h, VerinVal* ptr, uint32_t len, uint32
   l->rc = 1;
   l->len = len;
   l->cap = cap;
-  l->flags = 0;
+  l->flags = VERIN_STR_ARENA;
   l->items = ptr;
   return verin_tag_ptr(VERIN_TAG_LIST, l);
 }
@@ -2708,12 +2708,12 @@ VerinVal verin_get_prop_sstr(VerinRtHeader* h, VerinVal obj, VerinStr* key) {
     if (key->len == 3 && memcmp(key->ptr, "len", 3) == 0) return verin_box_f64((double)verin_as_cursor(obj)->len);
     return VERIN_NULL;
   }
-  if (__builtin_expect(verin_is_struct_v(obj), 0)) {
+  if (verin_is_struct_v(obj)) {
     VerinStruct* st = verin_as_struct(obj);
     int32_t idx = verin_struct_find_slot_sstr(st->desc, key);
     return idx >= 0 ? st->fields[idx] : VERIN_NULL;
   }
-  if (__builtin_expect(verin_is_rec_v(obj), 1)) {
+  if (verin_is_rec_v(obj)) {
     VerinRecEntry* e = verin_rec_find_sstr(verin_as_rec(obj), key);
     return e ? e->val : VERIN_NULL;
   }

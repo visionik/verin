@@ -1,15 +1,15 @@
 # Verin Test & Optimization Corpus Report
 
-Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source libraries, CLIs, protocols & servers; 2059 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
+Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source libraries, CLIs, protocols & servers; 2094 recorded benchmark runs; 35 tracked compiler/runtime optimizations).
 
 ## Executive Summary
 
 - **Libraries Ported:** **226** (100% permissive non-poison licenses: MIT / ISC / BSD / Apache-2.0)
 - **Total Code Compression (SLOC):** 38,836 → **18,065** (**-53.5%**)
 - **Total Complexity Reduction (McCabe CC):** 8,791 → **6,597** (**-25.0%**)
-- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **190 / 226** libraries (median **2.41× FASTER than V8**)
+- **LLVM Native vs OG (V8 JS/TS):** Beats V8 outright on **191 / 226** libraries (median **2.42× FASTER than V8**)
 - **LLVM Native vs Verin WASM Fast:** Median **12.6× faster**
-- **Binary Footprint:** Total `.wasm` = **1884.1 KB** (avg 8.3 KB); avg standalone LLVM native binary = **64.8 KB**
+- **Binary Footprint:** Total `.wasm` = **1885.0 KB** (avg 8.3 KB); avg standalone LLVM native binary = **65.3 KB**
 
 ## 1. LOC, Complexity & Binary Size Corpus
 
@@ -50,16 +50,16 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 33 | `smtp-server` | server | `nodemailer/smtp-server` (MIT) | 1041 | 158 | **-85%** | 288 | 29 | **-90%** | 8.8 KB | 65 KB |
 | 34 | `json-patch` | format | `Starcounter-Jack/JSON-Patch` (MIT) | 506 | 149 | **-71%** | 148 | 74 | **-50%** | 10.2 KB | 85 KB |
 | 35 | `toml-lite` | format | `iarna/iarna-toml` (ISC) | 1443 | 163 | **-89%** | 224 | 88 | **-61%** | 9.5 KB | 79 KB |
-| 36 | `sliding-window` | resilience | `animir/node-rate-limiter-flexible` (ISC) | 180 | 52 | **-71%** | 42 | 9 | **-79%** | 4.4 KB | 43 KB |
-| 37 | `leaky-bucket` | resilience | `jhurliman/node-rate-limiter` (MIT) | 130 | 40 | **-69%** | 28 | 6 | **-79%** | 4.0 KB | 42 KB |
-| 38 | `raft-election` | protocol | `raft-spec/election-safety` (MIT) | 240 | 130 | **-46%** | 48 | 20 | **-58%** | 7.7 KB | 51 KB |
-| 39 | `dns-wire` | protocol | `mafintosh/dns-packet` (MIT) | 1404 | 109 | **-92%** | 250 | 23 | **-91%** | 7.7 KB | 68 KB |
-| 40 | `glob-match` | parser | `fitzgen/glob-to-regexp` (BSD-2-Clause) | 87 | 72 | **-17%** | 38 | 27 | **-29%** | 11.1 KB | 54 KB |
-| 41 | `semver-lite` | parser | `npm/node-semver` (ISC) | 285 | 107 | **-63%** | 91 | 68 | **-25%** | 8.6 KB | 67 KB |
-| 42 | `ansi-strip` | cli | `chalk/strip-ansi` (MIT) | 22 | 53 | +141% | 5 | 19 | +280% | 10.6 KB | 47 KB |
-| 43 | `content-type` | protocol | `fastify/fast-content-type-parse` (MIT) | 206 | 83 | **-60%** | 62 | 33 | **-47%** | 6.1 KB | 137 KB |
+| 36 | `sliding-window` | resilience | `animir/node-rate-limiter-flexible` (ISC) | 180 | 52 | **-71%** | 42 | 9 | **-79%** | 4.5 KB | 44 KB |
+| 37 | `leaky-bucket` | resilience | `jhurliman/node-rate-limiter` (MIT) | 130 | 40 | **-69%** | 28 | 6 | **-79%** | 4.1 KB | 44 KB |
+| 38 | `raft-election` | protocol | `raft-spec/election-safety` (MIT) | 240 | 130 | **-46%** | 48 | 20 | **-58%** | 7.9 KB | 52 KB |
+| 39 | `dns-wire` | protocol | `mafintosh/dns-packet` (MIT) | 1404 | 109 | **-92%** | 250 | 23 | **-91%** | 7.7 KB | 70 KB |
+| 40 | `glob-match` | parser | `fitzgen/glob-to-regexp` (BSD-2-Clause) | 87 | 72 | **-17%** | 38 | 27 | **-29%** | 11.1 KB | 57 KB |
+| 41 | `semver-lite` | parser | `npm/node-semver` (ISC) | 285 | 107 | **-63%** | 91 | 68 | **-25%** | 8.6 KB | 70 KB |
+| 42 | `ansi-strip` | cli | `chalk/strip-ansi` (MIT) | 22 | 53 | +141% | 5 | 19 | +280% | 10.6 KB | 48 KB |
+| 43 | `content-type` | protocol | `fastify/fast-content-type-parse` (MIT) | 206 | 83 | **-60%** | 62 | 33 | **-47%** | 6.1 KB | 146 KB |
 | 44 | `accepts-negotiate` | protocol | `jshttp/negotiator` (MIT) | 93 | 90 | **-3%** | 25 | 33 | +32% | 6.3 KB | 72 KB |
-| 45 | `yaml-lite` | format | `nodeca/js-yaml` (MIT) | 1286 | 145 | **-89%** | 13 | 69 | +431% | 8.3 KB | 78 KB |
+| 45 | `yaml-lite` | format | `nodeca/js-yaml` (MIT) | 1286 | 145 | **-89%** | 13 | 69 | +431% | 8.3 KB | 80 KB |
 | 46 | `irc-parser` | protocol | `sigkell/irc-message` (MIT) | 108 | 94 | **-13%** | 26 | 30 | +15% | 5.9 KB | 62 KB |
 | 47 | `syslog-rfc5424` | protocol | `squeeks/glossy` (MIT) | 353 | 85 | **-76%** | 65 | 26 | **-60%** | 5.9 KB | 61 KB |
 | 48 | `bloom-filter` | cache | `jasondavies/bloomfilter.js` (BSD-3-Clause) | 304 | 48 | **-84%** | 88 | 7 | **-92%** | 10.3 KB | 128 KB |
@@ -80,11 +80,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 63 | `trie-router` | cache | `Yomguithereal/mnemonist` (MIT) | 83 | 94 | +13% | 16 | 21 | +31% | 6.2 KB | 65 KB |
 | 64 | `redis-server` | server | `redis/resp2-spec` (MIT) | 420 | 154 | **-63%** | 95 | 60 | **-37%** | 16.4 KB | 159 KB |
 | 65 | `sse-broker` | server | `whatwg/sse-broker` (MIT) | 185 | 74 | **-60%** | 38 | 18 | **-53%** | 5.5 KB | 64 KB |
-| 66 | `robots-txt` | parser | `samclarke/robots-parser` (MIT) | 228 | 126 | **-45%** | 59 | 45 | **-24%** | 7.4 KB | 68 KB |
-| 67 | `gitignore-match` | cli | `kaelzhang/node-ignore` (MIT) | 127 | 67 | **-47%** | 36 | 24 | **-33%** | 11.5 KB | 68 KB |
+| 66 | `robots-txt` | parser | `samclarke/robots-parser` (MIT) | 228 | 126 | **-45%** | 59 | 45 | **-24%** | 7.4 KB | 67 KB |
+| 67 | `gitignore-match` | cli | `kaelzhang/node-ignore` (MIT) | 127 | 67 | **-47%** | 36 | 24 | **-33%** | 11.5 KB | 69 KB |
 | 68 | `json-schema-lite` | format | `tdegrunt/jsonschema` (MIT) | 217 | 105 | **-52%** | 65 | 47 | **-28%** | 7.1 KB | 63 KB |
-| 69 | `expr-eval` | parser | `silentmatt/expr-eval` (MIT) | 1623 | 123 | **-92%** | 232 | 70 | **-70%** | 15.3 KB | 62 KB |
-| 70 | `sql-where-eval` | parser | `sql-where/predicate-spec` (MIT) | 190 | 183 | **-4%** | 48 | 109 | +127% | 17.6 KB | 66 KB |
+| 69 | `expr-eval` | parser | `silentmatt/expr-eval` (MIT) | 1623 | 123 | **-92%** | 232 | 70 | **-70%** | 15.3 KB | 63 KB |
+| 70 | `sql-where-eval` | parser | `sql-where/predicate-spec` (MIT) | 190 | 183 | **-4%** | 48 | 109 | +127% | 17.6 KB | 68 KB |
 | 71 | `basic-auth` | protocol | `jshttp/basic-auth` (MIT) | 43 | 31 | **-28%** | 9 | 8 | **-11%** | 4.7 KB | 135 KB |
 | 72 | `content-disposition` | protocol | `jshttp/content-disposition` (MIT) | 171 | 116 | **-32%** | 40 | 47 | +18% | 7.2 KB | 69 KB |
 | 73 | `mime-lookup` | protocol | `jshttp/mime-types` (MIT) | 84 | 79 | **-6%** | 30 | 22 | **-27%** | 14.5 KB | 61 KB |
@@ -135,11 +135,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 118 | `negotiate-lang` | http | `jshttp/negotiator` (MIT) | 92 | 107 | +16% | 29 | 37 | +28% | 7.0 KB | 59 KB |
 | 119 | `shell-quote` | cli | `ljharb/shell-quote` (MIT) | 207 | 174 | **-16%** | 43 | 92 | +114% | 9.0 KB | 57 KB |
 | 120 | `ndjson-framer` | protocol | `ndjson/ndjson-spec` (MIT) | 108 | 88 | **-19%** | 26 | 19 | **-27%** | 6.5 KB | 57 KB |
-| 121 | `dijkstra-path` | algorithm | `tcort/dijkstrajs` (MIT) | 92 | 62 | **-33%** | 15 | 20 | +33% | 11.5 KB | 60 KB |
-| 122 | `hex-codec` | codec | `ietf/rfc4648-base16` (MIT) | 78 | 52 | **-33%** | 18 | 6 | **-67%** | 5.5 KB | 133 KB |
-| 123 | `totp-rfc6238` | security | `ietf/rfc6238-totp` (MIT) | 145 | 66 | **-55%** | 30 | 7 | **-77%** | 6.0 KB | 132 KB |
-| 124 | `snowflake-id` | distributed | `twitter-archive/snowflake` (MIT) | 118 | 46 | **-61%** | 24 | 7 | **-71%** | 5.0 KB | 43 KB |
-| 125 | `lww-crdt` | distributed | `shapiro/lww-element-set-crdt` (MIT) | 124 | 77 | **-38%** | 28 | 15 | **-46%** | 6.0 KB | 69 KB |
+| 121 | `dijkstra-path` | algorithm | `tcort/dijkstrajs` (MIT) | 92 | 62 | **-33%** | 15 | 20 | +33% | 11.5 KB | 62 KB |
+| 122 | `hex-codec` | codec | `ietf/rfc4648-base16` (MIT) | 78 | 52 | **-33%** | 18 | 6 | **-67%** | 5.5 KB | 138 KB |
+| 123 | `totp-rfc6238` | security | `ietf/rfc6238-totp` (MIT) | 145 | 66 | **-55%** | 30 | 7 | **-77%** | 6.0 KB | 137 KB |
+| 124 | `snowflake-id` | distributed | `twitter-archive/snowflake` (MIT) | 118 | 46 | **-61%** | 24 | 7 | **-71%** | 5.1 KB | 44 KB |
+| 125 | `lww-crdt` | distributed | `shapiro/lww-element-set-crdt` (MIT) | 124 | 77 | **-38%** | 28 | 15 | **-46%** | 6.1 KB | 72 KB |
 | 126 | `pretty-ms` | template | `sindresorhus/pretty-ms` (MIT) | 113 | 69 | **-39%** | 36 | 28 | **-22%** | 5.8 KB | 47 KB |
 | 127 | `set-cookie-parser` | http | `nfriedly/set-cookie-parser` (MIT) | 172 | 91 | **-47%** | 38 | 35 | **-8%** | 6.3 KB | 54 KB |
 | 128 | `ini-codec` | format | `npm/ini` (ISC) | 225 | 103 | **-54%** | 83 | 43 | **-48%** | 6.1 KB | 61 KB |
@@ -183,11 +183,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 166 | `parse-github-url` | url | `jonschlinkert/parse-github-url` (MIT) | 118 | 73 | **-38%** | 47 | 25 | **-47%** | 5.5 KB | 57 KB |
 | 167 | `email-validate` | parser | `manishsaraan/email-validator` (MIT) | 19 | 54 | +184% | 9 | 30 | +233% | 5.0 KB | 51 KB |
 | 168 | `parse-data-url` | codec | `TooTallNate/node-data-uri-to-buffer` (MIT) | 82 | 46 | **-44%** | 20 | 14 | **-30%** | 4.3 KB | 138 KB |
-| 169 | `shunting-yard` | compiler | `dijkstra/shunting-yard` (MIT) | 145 | 139 | **-4%** | 38 | 46 | +21% | 8.3 KB | 52 KB |
-| 170 | `hkdf-sha256` | security | `ietf/rfc5869-hkdf` (MIT) | 90 | 26 | **-71%** | 18 | 5 | **-72%** | 4.3 KB | 124 KB |
-| 171 | `lru-ttl-cache` | cache | `standard/lru-ttl-cache` (MIT) | 155 | 55 | **-65%** | 34 | 12 | **-65%** | 5.3 KB | 205 KB |
-| 172 | `state-saga` | distributed | `garcia-molina/sagas-1987` (MIT) | 140 | 48 | **-66%** | 30 | 4 | **-87%** | 4.5 KB | 45 KB |
-| 173 | `astar-grid` | algorithm | `hart-nilsson-raphael/astar-1968` (MIT) | 148 | 128 | **-14%** | 36 | 41 | +14% | 15.3 KB | 59 KB |
+| 169 | `shunting-yard` | compiler | `dijkstra/shunting-yard` (MIT) | 145 | 139 | **-4%** | 38 | 46 | +21% | 8.3 KB | 60 KB |
+| 170 | `hkdf-sha256` | security | `ietf/rfc5869-hkdf` (MIT) | 90 | 26 | **-71%** | 18 | 5 | **-72%** | 4.3 KB | 130 KB |
+| 171 | `lru-ttl-cache` | cache | `standard/lru-ttl-cache` (MIT) | 155 | 55 | **-65%** | 34 | 12 | **-65%** | 5.4 KB | 223 KB |
+| 172 | `state-saga` | distributed | `garcia-molina/sagas-1987` (MIT) | 140 | 48 | **-66%** | 30 | 4 | **-87%** | 4.5 KB | 52 KB |
+| 173 | `astar-grid` | algorithm | `hart-nilsson-raphael/astar-1968` (MIT) | 148 | 128 | **-14%** | 36 | 41 | +14% | 15.3 KB | 68 KB |
 | 174 | `semver-diff` | parser | `sindresorhus/semver-diff` (MIT) | 51 | 105 | +106% | 40 | 52 | +30% | 7.0 KB | 53 KB |
 | 175 | `word-wrap` | string-util | `jonschlinkert/word-wrap` (MIT) | 46 | 111 | +141% | 13 | 45 | +246% | 12.8 KB | 49 KB |
 | 176 | `klona-clone` | data-structure | `lukeed/klona` (MIT) | 26 | 24 | **-8%** | 10 | 5 | **-50%** | 3.2 KB | 47 KB |
@@ -208,11 +208,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 191 | `strip-indent` | string-util | `sindresorhus/strip-indent` (MIT) | 26 | 72 | +177% | 12 | 31 | +158% | 11.3 KB | 47 KB |
 | 192 | `humanize-url` | string-util | `sindresorhus/humanize-url` (MIT) | 14 | 62 | +343% | 4 | 28 | +600% | 10.9 KB | 48 KB |
 | 193 | `parse-ms` | string-util | `sindresorhus/parse-ms` (MIT) | 47 | 32 | **-32%** | 5 | 6 | +20% | 9.7 KB | 35 KB |
-| 194 | `hpack-int` | protocol | `indutny/hpack.js` (MIT) | 65 | 43 | **-34%** | 14 | 10 | **-29%** | 4.9 KB | 44 KB |
-| 195 | `sql-tokenizer` | parser | `taozhi8833998/node-sql-parser` (Apache-2.0) | 185 | 115 | **-38%** | 38 | 43 | +13% | 14.2 KB | 51 KB |
-| 196 | `fixed-window-limiter` | state-machine | `animir/node-rate-limiter-flexible` (ISC) | 135 | 75 | **-44%** | 24 | 11 | **-54%** | 5.0 KB | 45 KB |
-| 197 | `trie-autocomplete` | data-structure | `joshjung/trie-search` (MIT) | 148 | 52 | **-65%** | 29 | 21 | **-28%** | 4.7 KB | 60 KB |
-| 198 | `cron-human` | string-util | `bradymholt/cRonstrue` (MIT) | 240 | 107 | **-55%** | 44 | 32 | **-27%** | 6.7 KB | 57 KB |
+| 194 | `hpack-int` | protocol | `indutny/hpack.js` (MIT) | 65 | 43 | **-34%** | 14 | 10 | **-29%** | 4.9 KB | 51 KB |
+| 195 | `sql-tokenizer` | parser | `taozhi8833998/node-sql-parser` (Apache-2.0) | 185 | 115 | **-38%** | 38 | 43 | +13% | 14.2 KB | 59 KB |
+| 196 | `fixed-window-limiter` | state-machine | `animir/node-rate-limiter-flexible` (ISC) | 135 | 75 | **-44%** | 24 | 11 | **-54%** | 5.1 KB | 45 KB |
+| 197 | `trie-autocomplete` | data-structure | `joshjung/trie-search` (MIT) | 148 | 52 | **-65%** | 29 | 21 | **-28%** | 4.7 KB | 69 KB |
+| 198 | `cron-human` | string-util | `bradymholt/cRonstrue` (MIT) | 240 | 107 | **-55%** | 44 | 32 | **-27%** | 6.7 KB | 64 KB |
 | 199 | `counting-bloom` | data-structure | `Callidon/bloom-filters` (MIT) | 120 | 58 | **-52%** | 22 | 12 | **-46%** | 10.9 KB | 61 KB |
 | 200 | `soundex-en` | string-util | `words/soundex-code` (MIT) | 55 | 49 | **-11%** | 14 | 14 | **0%** | 10.9 KB | 48 KB |
 | 201 | `markdown-toc` | parser | `jonschlinkert/markdown-toc` (MIT) | 140 | 50 | **-64%** | 28 | 21 | **-25%** | 10.4 KB | 68 KB |
@@ -241,7 +241,7 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 224 | `c-pico-status` | http | `h2o/picohttpparser` (MIT) | 24 | 30 | +25% | 25 | 19 | **-24%** | 9.9 KB | 33 KB |
 | 225 | `scxml-order-machine` | statecharts | `w3c/scxml-checkout-ref` (MIT) | 121 | 57 | **-53%** | 25 | 5 | **-80%** | 19.7 KB | 60 KB |
 | 226 | `tcp-flags-bitset` | networking | `ietf/rfc9293-tcp-flags` (MIT) | 67 | 34 | **-49%** | 37 | 30 | **-19%** | 4.7 KB | 46 KB |
-| | **TOTAL (226)** | | **100% Permissive** | **38836** | **18065** | **-53.5%** | **8791** | **6597** | **-25.0%** | **1884.1 KB** | **14643 KB** |
+| | **TOTAL (226)** | | **100% Permissive** | **38836** | **18065** | **-53.5%** | **8791** | **6597** | **-25.0%** | **1885.0 KB** | **14764 KB** |
 
 ## 2. 3-Way Performance: OG (V8) vs Verin WASM vs Verin LLVM Native
 
@@ -282,16 +282,16 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 33 | `smtp-server` | full 6-line SMTP mail tx | 0.83 | 44.25 | 12.02 | 14.4× | **0.688** | **1,452,986** | **1.21× FASTER** | **17.5×** |
 | 34 | `json-patch` | apply 4-op RFC 6902 patch | 3.39 | 81.96 | 28.36 | 8.4× | **2.563** | **390,099** | **1.32× FASTER** | **11.1×** |
 | 35 | `toml-lite` | parse 10-line TOML config | 18.45 | 108.62 | 18.56 | 1.0× | **3.556** | **281,232** | **5.19× FASTER** | **5.2×** |
-| 36 | `sliding-window` | consume(1, now_ms) | 0.05 | 8.05 | 1.18 | 24.3× | **0.066** | **15,211,670** | 1.35× | **18.0×** |
-| 37 | `leaky-bucket` | arrive(1.0, now_ms) | 0.03 | 7.40 | 1.26 | 37.9× | **0.051** | **19,450,712** | 1.55× | **24.5×** |
-| 38 | `raft-election` | elect+quorum+stepdown | 0.03 | 24.32 | 7.02 | 227.3× | **0.188** | **5,307,602** | 6.10× | **37.2×** |
-| 39 | `dns-wire` | decode DNS A query pkt | 0.46 | 38.60 | 10.00 | 21.6× | **0.538** | **1,858,556** | 1.16× | **18.6×** |
-| 40 | `glob-match` | globstar hit+miss match | 2.08 | 27.46 | 7.80 | 3.8× | **1.421** | **703,684** | **1.46× FASTER** | **5.5×** |
-| 41 | `semver-lite` | 2x SemVer 2.0 compare | 1.34 | 58.20 | 8.04 | 6.0× | **2.487** | **402,040** | 1.86× | **3.2×** |
-| 42 | `ansi-strip` | strip 6 ANSI CSI escapes | 0.56 | 13.39 | 3.79 | 6.7× | **0.177** | **5,634,692** | **3.18× FASTER** | **21.4×** |
-| 43 | `content-type` | parse quoted Content-Type | 1.03 | 30.62 | 8.03 | 7.8× | **0.705** | **1,417,832** | **1.46× FASTER** | **11.4×** |
-| 44 | `accepts-negotiate` | negotiate 5-type Accept | 14.07 | 84.07 | 16.27 | 1.2× | **3.703** | **270,039** | **3.80× FASTER** | **4.4×** |
-| 45 | `yaml-lite` | parse 9-line YAML manifest | 2.72 | 114.10 | 21.45 | 7.9× | **3.960** | **252,525** | 1.46× | **5.4×** |
+| 36 | `sliding-window` | consume(1, now_ms) | 0.05 | 9.45 | 1.48 | 28.6× | **0.072** | **13,856,749** | 1.40× | **20.5×** |
+| 37 | `leaky-bucket` | arrive(1.0, now_ms) | 0.05 | 7.68 | 1.36 | 26.7× | **0.057** | **17,623,319** | 1.11× | **24.0×** |
+| 38 | `raft-election` | elect+quorum+stepdown | 0.03 | 23.91 | 7.86 | 267.7× | **0.190** | **5,268,260** | 6.46× | **41.4×** |
+| 39 | `dns-wire` | decode DNS A query pkt | 0.48 | 41.40 | 11.01 | 23.0× | **0.538** | **1,857,928** | 1.12× | **20.5×** |
+| 40 | `glob-match` | globstar hit+miss match | 1.82 | 28.06 | 6.70 | 3.7× | **0.654** | **1,529,503** | **2.79× FASTER** | **10.2×** |
+| 41 | `semver-lite` | 2x SemVer 2.0 compare | 1.46 | 59.31 | 10.15 | 7.0× | **2.392** | **418,001** | 1.64× | **4.2×** |
+| 42 | `ansi-strip` | strip 6 ANSI CSI escapes | 0.60 | 14.42 | 3.83 | 6.4× | **0.185** | **5,393,249** | **3.23× FASTER** | **20.7×** |
+| 43 | `content-type` | parse quoted Content-Type | 1.06 | 33.76 | 8.20 | 7.7× | **0.737** | **1,356,041** | **1.44× FASTER** | **11.1×** |
+| 44 | `accepts-negotiate` | negotiate 5-type Accept | 14.05 | 99.38 | 19.00 | 1.4× | **3.734** | **267,801** | **3.76× FASTER** | **5.1×** |
+| 45 | `yaml-lite` | parse 9-line YAML manifest | 2.77 | 122.04 | 22.97 | 8.3× | **3.910** | **255,735** | 1.41× | **5.9×** |
 | 46 | `irc-parser` | parse IRCv3 PRIVMSG+tags | 1.90 | 9.15 | 7.80 | 4.1× | **0.445** | **2,245,576** | **4.27× FASTER** | **17.5×** |
 | 47 | `syslog-rfc5424` | parse RFC 5424 syslog+SD | 4.71 | 19.93 | 10.25 | 2.2× | **0.606** | **1,649,093** | **7.78× FASTER** | **16.9×** |
 | 48 | `bloom-filter` | hit + miss membership test | 0.16 | 19.46 | 2.84 | 17.6× | **0.159** | **6,279,238** | **1.01× FASTER** | **17.8×** |
@@ -312,11 +312,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 63 | `trie-router` | find('app') autocomplete (3 hits) | 2.98 | 56.41 | 7.36 | 2.5× | **1.672** | **597,990** | **1.78× FASTER** | **4.4×** |
 | 64 | `redis-server` | RESP2 SET + GET round-trip | 0.54 | 58.12 | 8.55 | 15.7× | **1.384** | **722,684** | 2.54× | **6.2×** |
 | 65 | `sse-broker` | publish SSE event to 2 subs | 0.46 | 14.74 | 7.83 | 17.2× | **0.408** | **2,449,942** | **1.11× FASTER** | **19.2×** |
-| 66 | `robots-txt` | parse + isAllowed (RFC 9309) | 15.91 | 55.85 | 14.35 | 0.9× | **1.558** | **641,916** | **10.21× FASTER** | **9.2×** |
-| 67 | `gitignore-match` | match 2 paths vs 4 rules | 0.30 | 93.63 | 40.54 | 136.7× | **1.353** | **738,800** | 4.57× | **30.0×** |
-| 68 | `json-schema-lite` | validate nested 3-prop object | 1.37 | 66.23 | 21.18 | 15.5× | **3.753** | **266,449** | 2.75× | **5.6×** |
-| 69 | `expr-eval` | parse+eval 6-op math expr | 12.72 | 214.25 | 17.20 | 1.4× | **3.387** | **295,242** | **3.76× FASTER** | **5.1×** |
-| 70 | `sql-where-eval` | parse+eval AND/OR/IN/LIKE | 6.70 | 168.86 | 20.26 | 3.0× | **2.403** | **416,157** | **2.79× FASTER** | **8.4×** |
+| 66 | `robots-txt` | parse + isAllowed (RFC 9309) | 11.74 | 42.52 | 11.21 | 1.0× | **1.347** | **742,235** | **8.71× FASTER** | **8.3×** |
+| 67 | `gitignore-match` | match 2 paths vs 4 rules | 0.29 | 76.94 | 31.76 | 111.3× | **0.683** | **1,464,054** | 2.39× | **46.5×** |
+| 68 | `json-schema-lite` | validate nested 3-prop object | 1.13 | 54.74 | 21.47 | 19.0× | **2.491** | **401,404** | 2.21× | **8.6×** |
+| 69 | `expr-eval` | parse+eval 6-op math expr | 8.25 | 148.07 | 17.34 | 2.1× | **2.239** | **446,724** | **3.69× FASTER** | **7.7×** |
+| 70 | `sql-where-eval` | parse+eval AND/OR/IN/LIKE | 5.26 | 115.95 | 14.27 | 2.7× | **1.870** | **534,663** | **2.81× FASTER** | **7.6×** |
 | 71 | `basic-auth` | parse Basic Auth header | 0.93 | 9.46 | 4.85 | 5.2× | **0.211** | **4,733,907** | **4.41× FASTER** | **23.0×** |
 | 72 | `content-disposition` | parse RFC 6266 + RFC 5987 hdr | 2.91 | 21.65 | 8.88 | 3.1× | **0.466** | **2,148,140** | **6.25× FASTER** | **19.1×** |
 | 73 | `mime-lookup` | content_type('/.../app.json') | 0.52 | 12.51 | 2.11 | 4.0× | **0.224** | **4,464,684** | **2.33× FASTER** | **9.4×** |
@@ -367,11 +367,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 118 | `negotiate-lang` | preferred 4-locale Accept-Language | 9.24 | 66.86 | 14.42 | 1.6× | **3.343** | **299,099** | **2.76× FASTER** | **4.3×** |
 | 119 | `shell-quote` | parse pipeline cmd w/ quotes & $USER env | 11.60 | 79.87 | 13.26 | 1.1× | **1.412** | **708,155** | **8.22× FASTER** | **9.4×** |
 | 120 | `ndjson-framer` | decode 3-record NDJSON stream | 2.17 | 19.01 | 9.90 | 4.6× | **0.849** | **1,177,749** | **2.55× FASTER** | **11.7×** |
-| 121 | `dijkstra-path` | shortest_path 6-node weighted graph | 4.65 | 80.35 | 20.69 | 4.5× | **2.201** | **454,253** | **2.11× FASTER** | **9.4×** |
-| 122 | `hex-codec` | decode 16-byte (32-char) hex | 1.20 | 45.31 | 8.89 | 7.4× | **0.284** | **3,520,953** | **4.23× FASTER** | **31.3×** |
-| 123 | `totp-rfc6238` | verify +/-1 window TOTP-SHA256 | 18.61 | 103.56 | 27.68 | 1.5× | **6.229** | **160,547** | **2.99× FASTER** | **4.4×** |
-| 124 | `snowflake-id` | mint 64-bit Snowflake ID statechart step | 0.08 | 7.40 | 2.74 | 32.3× | **0.091** | **10,927,290** | 1.08× | **29.9×** |
-| 125 | `lww-crdt` | commutative lattice merge of 2 replicas | 0.65 | 11.05 | 19.18 | 29.3× | **0.386** | **2,590,989** | **1.69× FASTER** | **49.7×** |
+| 121 | `dijkstra-path` | shortest_path 6-node weighted graph | 4.98 | 83.72 | 18.96 | 3.8× | **2.397** | **417,279** | **2.08× FASTER** | **7.9×** |
+| 122 | `hex-codec` | decode 16-byte (32-char) hex | 1.20 | 46.16 | 11.02 | 9.2× | **0.265** | **3,769,161** | **4.51× FASTER** | **41.5×** |
+| 123 | `totp-rfc6238` | verify +/-1 window TOTP-SHA256 | 22.18 | 91.84 | 19.37 | 0.9× | **6.402** | **156,211** | **3.46× FASTER** | **3.0×** |
+| 124 | `snowflake-id` | mint 64-bit Snowflake ID statechart step | 0.11 | 7.95 | 2.89 | 25.4× | **0.097** | **10,298,767** | **1.17× FASTER** | **29.8×** |
+| 125 | `lww-crdt` | commutative lattice merge of 2 replicas | 0.64 | 11.35 | 19.50 | 30.6× | **0.398** | **2,511,143** | **1.60× FASTER** | **49.0×** |
 | 126 | `pretty-ms` | format(1152902500) -> '13d 8h 15m 2.5s' | 1.25 | 19.52 | 3.61 | 2.9× | **0.486** | **2,058,219** | **2.57× FASTER** | **7.4×** |
 | 127 | `set-cookie-parser` | split + parse 2 combined Set-Cookie headers | 12.77 | 64.26 | 15.11 | 1.2× | **3.356** | **297,992** | **3.80× FASTER** | **4.5×** |
 | 128 | `ini-codec` | parse nested [db.primary] INI w/ arrays | 17.32 | 49.36 | 13.37 | 0.8× | **2.542** | **393,376** | **6.81× FASTER** | **5.3×** |
@@ -415,11 +415,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 166 | `parse-github-url` | parse GitHub blob URL (owner/repo/branch/filepath) | 9.74 | 25.08 | 7.08 | 0.7× | **0.467** | **2,143,462** | **20.87× FASTER** | **15.2×** |
 | 167 | `email-validate` | validate('alice.smith+dev@sub.example.com') | 0.38 | 13.29 | 4.57 | 12.0× | **0.291** | **3,439,759** | **1.31× FASTER** | **15.7×** |
 | 168 | `parse-data-url` | decode base64 JSON data: URI | 3.16 | 19.27 | 6.30 | 2.0× | **0.401** | **2,494,133** | **7.88× FASTER** | **15.7×** |
-| 169 | `shunting-yard` | compile + eval 19-token infix expression | 3.73 | 97.12 | 12.71 | 3.4× | **2.365** | **422,923** | **1.58× FASTER** | **5.4×** |
-| 170 | `hkdf-sha256` | HKDF-SHA256 extract + 3-block expand (96 bytes) | 15.11 | 36.93 | 18.13 | 1.2× | **7.022** | **142,400** | **2.15× FASTER** | **2.6×** |
-| 171 | `lru-ttl-cache` | TTL-checked LRU get + MRU promotion (32 keys) | 0.23 | 13.16 | 2.38 | 10.5× | **0.073** | **13,737,773** | **3.11× FASTER** | **32.7×** |
-| 172 | `state-saga` | 3-step forward Saga + full LIFO rollback | 0.22 | 3111.47 | 3.62 | 16.7× | **0.935** | **1,069,016** | 4.31× | **3.9×** |
-| 173 | `astar-grid` | A* shortest path on 5x5 obstacle maze | 7.09 | 41.79 | 16.32 | 2.3× | **1.423** | **702,617** | **4.98× FASTER** | **11.5×** |
+| 169 | `shunting-yard` | compile + eval 19-token infix expression | 3.89 | 104.87 | 13.04 | 3.4× | **1.809** | **552,687** | **2.15× FASTER** | **7.2×** |
+| 170 | `hkdf-sha256` | HKDF-SHA256 extract + 3-block expand (96 bytes) | 15.93 | 42.05 | 18.61 | 1.2× | **7.197** | **138,957** | **2.21× FASTER** | **2.6×** |
+| 171 | `lru-ttl-cache` | TTL-checked LRU get + MRU promotion (32 keys) | 0.22 | 13.91 | 2.35 | 10.8× | **0.072** | **13,805,290** | **3.01× FASTER** | **32.4×** |
+| 172 | `state-saga` | 3-step forward Saga + full LIFO rollback | 0.24 | 3168.41 | 3.78 | 15.8× | **0.770** | **1,297,916** | 3.22× | **4.9×** |
+| 173 | `astar-grid` | A* shortest path on 5x5 obstacle maze | 7.02 | 43.36 | 17.65 | 2.5× | **1.494** | **669,311** | **4.70× FASTER** | **11.8×** |
 | 174 | `semver-diff` | classify SemVer bump 1.2.3-alpha.1 -> 2.0.0-beta.2 | 1.24 | 13.95 | 5.70 | 4.6× | **0.645** | **1,550,412** | **1.93× FASTER** | **8.8×** |
 | 175 | `word-wrap` | wrap 124B paragraph to width 32 + indent + trim | 2.88 | 12.35 | 4.52 | 1.6× | **0.465** | **2,153,075** | **6.20× FASTER** | **9.7×** |
 | 176 | `klona-clone` | deep-clone nested service config JSON tree | 0.60 | 29.73 | 14.15 | 23.6× | **0.683** | **1,464,305** | 1.14× | **20.7×** |
@@ -440,11 +440,11 @@ Generated from `corpus/benchmarks.sqlite` (226 permissive-licensed open-source l
 | 191 | `strip-indent` | strip common 4-space indent from indented code block | 1.15 | 10.07 | 1.92 | 1.7× | **0.212** | **4,726,010** | **5.42× FASTER** | **9.1×** |
 | 192 | `humanize-url` | humanize https://www.Example.COM:443/docs//getting-started/?ref=nav#top | 2.02 | 14.70 | 3.52 | 1.7× | **0.367** | **2,722,266** | **5.51× FASTER** | **9.6×** |
 | 193 | `parse-ms` | decompose 1337000001.234567ms down to nanoseconds | 0.06 | 1.24 | 3.63 | 58.8× | **0.020** | **50,653,429** | **3.12× FASTER** | **183.7×** |
-| 194 | `hpack-int` | RFC 7541 C.1.2 encode+decode 1337 with 5-bit prefix | 0.23 | 10.32 | 5.17 | 22.8× | **0.053** | **18,703,825** | **4.24× FASTER** | **96.7×** |
-| 195 | `sql-tokenizer` | lex 135B SELECT query with comments, '' escape, >=, != | 8.43 | 71.96 | 38.12 | 4.5× | **1.735** | **576,410** | **4.86× FASTER** | **22.0×** |
-| 196 | `fixed-window-limiter` | acquire(now_ms, 1) with automatic 60s window rollover | 0.02 | 6.78 | 2.26 | 98.8× | **0.058** | **17,346,355** | 2.52× | **39.2×** |
-| 197 | `trie-autocomplete` | suggest('sta', topK=3) across 5 weighted indexed terms | 0.11 | 6.13 | 8.24 | 76.0× | **0.066** | **15,077,726** | **1.63× FASTER** | **124.2×** |
-| 198 | `cron-human` | translate '*/15 9-17 * * 1-5' to human English | 1.19 | 7.56 | 3.49 | 2.9× | **0.296** | **3,382,160** | **4.02× FASTER** | **11.8×** |
+| 194 | `hpack-int` | RFC 7541 C.1.2 encode+decode 1337 with 5-bit prefix | 0.24 | 10.43 | 6.22 | 26.2× | **0.059** | **16,821,424** | **3.99× FASTER** | **104.6×** |
+| 195 | `sql-tokenizer` | lex 135B SELECT query with comments, '' escape, >=, != | 8.42 | 78.14 | 37.39 | 4.4× | **1.654** | **604,612** | **5.09× FASTER** | **22.6×** |
+| 196 | `fixed-window-limiter` | acquire(now_ms, 1) with automatic 60s window rollover | 0.02 | 7.36 | 2.50 | 104.9× | **0.054** | **18,440,998** | 2.27× | **46.1×** |
+| 197 | `trie-autocomplete` | suggest('sta', topK=3) across 5 weighted indexed terms | 0.08 | 5.49 | 5.67 | 70.6× | **0.066** | **15,276,971** | **1.23× FASTER** | **86.7×** |
+| 198 | `cron-human` | translate '*/15 9-17 * * 1-5' to human English | 1.31 | 8.17 | 2.93 | 2.2× | **0.331** | **3,021,568** | **3.95× FASTER** | **8.9×** |
 | 199 | `counting-bloom` | has('alpha') 3-hash Counting Bloom membership lookup | 0.09 | 4.20 | 2.11 | 23.7× | **0.024** | **42,369,291** | **3.76× FASTER** | **89.3×** |
 | 200 | `soundex-en` | encode American Soundex('Ashcraft') -> 'A261' | 0.47 | 22.21 | 4.22 | 8.9× | **0.152** | **6,562,541** | **3.11× FASTER** | **27.7×** |
 | 201 | `markdown-toc` | extract 4 GFM headings + duplicate slug disambiguation | 2.73 | 32.63 | 10.51 | 3.9× | **0.895** | **1,117,107** | **3.04× FASTER** | **11.7×** |

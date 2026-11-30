@@ -1535,6 +1535,69 @@ int main(void) {
     const snapRes = runSanitizedBinary(snapBin, [], "4d-scxml-snap-asan");
     assertCleanSanitizerStderr(snapRes.stderr, "4d-scxml-snap-asan");
     assert.equal(snapRes.stdout.trim(), "SNAP_ASAN_OK");
+
+    // 3. Regression for verin_lbuf_finish missing VERIN_STR_ARENA flag:
+    // returning an unboxed list-builder from a user fn, storing it in a durable record/var, and freeing under ASAN+LSan!
+    const lbufSrc = `
+var store = {}
+fn build_items(n: int): list {
+  out = []
+  for i in 0..n {
+    out = [...out, "item-" + str(i)]
+  }
+  return out
+}
+view count(k: str): int = store[k].len
+state ready {
+  on put(k: str, n: int) {
+    s = store
+    s[k] = build_items(n)
+    store = s
+  }
+}
+`;
+    const lbufChecked = checkNoErrors(lbufSrc, "lbuf-arena-flag");
+    const lbufLl = join(dir, "lbuf.ll");
+    const lbufH = join(dir, "lbuf.h");
+    const lbufDrv = join(dir, "lbuf_drv.c");
+    const lbufBin = join(dir, "lbuf_bin");
+    writeFileSync(lbufLl, emitLlvm(lbufChecked, { mode: "fast" }), "utf8");
+    writeFileSync(lbufH, emitCHeader(lbufChecked, { mode: "fast" }), "utf8");
+    writeFileSync(
+      lbufDrv,
+      `#include <assert.h>
+#include <stdio.h>
+#include "lbuf.h"
+int main(void) {
+  VerinMachine* m = verin_machine_new(1000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal k1 = verin_promote(h, verin_str_lit(h, "k1", 2));
+  for (int i = 0; i < 20; i++) {
+    VerinVal a[2] = { k1, verin_box_f64((double)(i + 3)) };
+    verin_machine_step_fast(m, VERIN_EVENT_PUT, a, 2);
+  }
+  verin_rt_reset_step(h);
+  VerinVal q[1] = { k1 };
+  assert((int)verin_unbox_f64(verin_machine_eval_view(m, VERIN_VIEW_COUNT, q, 1)) == 22);
+  verin_release_val(k1);
+  verin_machine_free(m);
+  printf("LBUF_ASAN_OK\\n");
+  return 0;
+}
+`,
+      "utf8",
+    );
+    execFileSync("clang", [
+      "-O1", "-g",
+      "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+      `-I${dir}`, `-I${resolve(root, "runtime")}`,
+      lbufLl, lbufDrv, resolve(root, "runtime/verin_rt.c"),
+      "-lm", "-o", lbufBin,
+    ]);
+    const lbufRes = runSanitizedBinary(lbufBin, [], "4f-lbuf-arena-asan");
+    assertCleanSanitizerStderr(lbufRes.stderr, "4f-lbuf-arena-asan");
+    assert.equal(lbufRes.stdout.trim(), "LBUF_ASAN_OK");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

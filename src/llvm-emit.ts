@@ -162,6 +162,7 @@ interface LlvmUserFnAbi {
 class AutoStructPool {
   private byShape = new Map<string, { sym: string; fields: string[] }>();
   private list: Array<{ sym: string; fields: string[] }> = [];
+  readonly monoPropMap = new Map<string, { descSym: string; slotIdx: number }>();
 
   intern(fields: string[]): string {
     const key = fields.join("\0");
@@ -172,6 +173,107 @@ class AutoStructPool {
     this.byShape.set(key, entry);
     this.list.push(entry);
     return sym;
+  }
+
+  entries(): ReadonlyArray<{ sym: string; fields: string[] }> {
+    return this.list;
+  }
+
+  preScanProgram(checked: CheckedProgram): void {
+    const scanExpr = (e: Expr | undefined): void => {
+      if (!e) return;
+      switch (e.kind) {
+        case "record": {
+          if (!e.entries.some((en) => en.spread) && e.entries.length >= 1) {
+            const seen = new Set<string>();
+            const keys: string[] = [];
+            let ok = true;
+            for (const en of e.entries) {
+              if (seen.has(en.key)) { ok = false; break; }
+              seen.add(en.key);
+              keys.push(en.key);
+            }
+            if (ok) this.intern(keys);
+          }
+          for (const en of e.entries) scanExpr(en.value);
+          break;
+        }
+        case "list": for (const it of e.items) scanExpr(it); break;
+        case "struct_lit": for (const f of e.entries) scanExpr(f.value); break;
+        case "struct_with": scanExpr(e.base); for (const f of e.entries) scanExpr(f.value); break;
+        case "binary": scanExpr(e.left); scanExpr(e.right); break;
+        case "unary": case "spread": case "try": case "try_propagate": scanExpr(e.expr); break;
+        case "ternary": scanExpr(e.cond); scanExpr(e.thenExpr); scanExpr(e.elseExpr); break;
+        case "prop": scanExpr(e.object); break;
+        case "index": scanExpr(e.object); scanExpr(e.index); break;
+        case "call": scanExpr(e.callee); for (const a of e.args) scanExpr(a); break;
+        case "pipe":
+          scanExpr(e.left);
+          if (e.stage.kind === "lambda") scanExpr(e.stage.body);
+          else if (e.stage.kind === "verb") for (const a of e.stage.args) scanExpr(a);
+          break;
+        case "match":
+          scanExpr(e.subject);
+          for (const arm of e.arms) { scanExpr(arm.guard); scanStmts(arm.body); }
+          break;
+        case "transact": case "try_block": case "with_ctx": case "within": case "cd":
+          scanStmts(e.body); break;
+        case "typed_array":
+          scanExpr(e.sizeExpr); scanExpr(e.capExpr); scanExpr(e.initExpr); break;
+        default: break;
+      }
+    };
+    const scanStmts = (ss: Stmt[] | undefined): void => {
+      if (!ss) return;
+      for (const s of ss) {
+        if (s.kind === "assign") scanExpr(s.value);
+        else if (s.kind === "index_assign") { scanExpr(s.target); scanExpr(s.index); scanExpr(s.value); }
+        else if (s.kind === "prop_assign") { scanExpr(s.target); scanExpr(s.value); }
+        else if (s.kind === "if") { scanExpr(s.cond); scanStmts(s.thenBranch); scanStmts(s.elseBranch); }
+        else if (s.kind === "for") { scanExpr(s.iterable); scanStmts(s.body); }
+        else if (s.kind === "while") { scanExpr(s.cond); scanStmts(s.body); }
+        else if (s.kind === "return") scanExpr(s.value);
+        else if (s.kind === "expr") scanExpr(s.expr);
+        else if (s.kind === "defer") scanStmts(s.body);
+        else if (s.kind === "emit") for (const a of s.args ?? []) scanExpr(a);
+        else if (s.kind === "transition") for (const a of s.target?.args ?? []) scanExpr(a);
+      }
+    };
+    for (const v of checked.program.vars) scanExpr(v.init);
+    for (const f of checked.program.fns) scanStmts(f.body);
+    for (const vw of checked.program.views) scanStmts(vw.body);
+    for (const st of checked.states) {
+      for (const v of st.vars) scanExpr(v.init);
+      scanStmts(st.enter);
+      scanStmts(st.exit);
+      for (const h of st.onHandlers) { scanExpr(h.guard); scanStmts(h.action); }
+      for (const tm of st.timers) scanStmts(tm.action);
+    }
+
+    // Build monomorphic property map across all declared structs + auto-record shapes.
+    const RESERVED_PROPS = new Set(["len", "length", "byteLen", "pos"]);
+    const candidates = new Map<string, { descSym: string; slotIdx: number } | null>();
+    const recordShape = (descSym: string, fields: string[]) => {
+      for (let idx = 0; idx < fields.length; idx++) {
+        const f = fields[idx];
+        if (RESERVED_PROPS.has(f)) continue;
+        const prev = candidates.get(f);
+        if (prev === undefined) {
+          candidates.set(f, { descSym, slotIdx: idx });
+        } else if (prev !== null && (prev.descSym !== descSym || prev.slotIdx !== idx)) {
+          candidates.set(f, null);
+        }
+      }
+    };
+    for (const st of checked.program.structs ?? []) {
+      recordShape(`@verin_sdesc_${sanitizeSym(st.name)}`, st.fields.map((f) => f.name));
+    }
+    for (const e of this.list) {
+      recordShape(e.sym, e.fields);
+    }
+    for (const [prop, info] of candidates) {
+      if (info !== null) this.monoPropMap.set(prop, info);
+    }
   }
 
   emitGlobals(strings: LlvmStringPool): string[] {
@@ -5112,6 +5214,54 @@ class LlvmFnBuilder {
           return b;
         }
         const obj = this.emitExpr(expr.object);
+        const mono = isOptBetEnabled("mono_struct_prop_ic", true)
+          ? this.autoStructs.monoPropMap.get(expr.prop)
+          : undefined;
+        if (mono) {
+          // Guarded monomorphic inline struct/auto-record field cache:
+          // checks (tag == VERIN_TAG_STRUCT && st->desc == mono.descSym) -> direct 1-cycle load!
+          const tag = this.fresh("ic_tag");
+          const isSt = this.fresh("ic_is");
+          const chkLbl = this.freshLabel("ic_chk");
+          const fastLbl = this.freshLabel("ic_fast");
+          const slowLbl = this.freshLabel("ic_slow");
+          const joinLbl = this.freshLabel("ic_join");
+          const resSlot = this.allocaSlot("i64", "ic_r_");
+          this.emit(`${tag} = and i64 ${obj}, -281474976710656`);
+          this.emit(`${isSt} = icmp eq i64 ${tag}, -844424930131968`);
+          this.emitTerm(`br i1 ${isSt}, label %${chkLbl}, label %${slowLbl}`);
+          this.label(chkLbl);
+          const raw = this.fresh("ic_raw");
+          const sp = this.fresh("ic_p");
+          const dp = this.fresh("ic_dp");
+          const dv = this.fresh("ic_dv");
+          const ok = this.fresh("ic_ok");
+          this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+          this.emit(`${sp} = inttoptr i64 ${raw} to ptr`);
+          this.emit(`${dp} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 0, i32 2`);
+          this.emit(`${dv} = load ptr, ptr ${dp}, align 8`);
+          this.emit(`${ok} = icmp eq ptr ${dv}, ${mono.descSym}`);
+          this.emitTerm(`br i1 ${ok}, label %${fastLbl}, label %${slowLbl}`);
+          this.label(fastLbl);
+          const fp0 = this.fresh("ic_f0");
+          const fp = this.fresh("ic_fp");
+          const fv = this.fresh("ic_fv");
+          this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
+          this.emit(`${fp} = getelementptr inbounds i64, ptr ${fp0}, i32 ${mono.slotIdx}`);
+          this.emit(`${fv} = load i64, ptr ${fp}, align 8`);
+          this.emit(`store i64 ${fv}, ptr ${resSlot}, align 8`);
+          this.emitTerm(`br label %${joinLbl}`);
+          this.label(slowLbl);
+          const { sstrSym } = this.strings.intern(expr.prop);
+          const sv = this.fresh("pr");
+          this.emit(`${sv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
+          this.emit(`store i64 ${sv}, ptr ${resSlot}, align 8`);
+          this.emitTerm(`br label %${joinLbl}`);
+          this.label(joinLbl);
+          const out = this.fresh("ic_out");
+          this.emit(`${out} = load i64, ptr ${resSlot}, align 8`);
+          return out;
+        }
         const { sstrSym } = this.strings.intern(expr.prop);
         const r = this.fresh("pr");
         this.emit(`${r} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${obj}, ptr ${sstrSym})`);
@@ -8802,6 +8952,9 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const ir = buildIr(checked, { mode: options.mode, fuelMetering: options.fuelMetering, isWasm32 });
   const strings = new LlvmStringPool();
   const autoStructs = new AutoStructPool();
+  if (isOptBetEnabled("mono_struct_prop_ic", true)) {
+    autoStructs.preScanProgram(checked);
+  }
   const fnsOut: string[] = [];
 
   // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1/%VerinValStruct_* params & returns + `alwaysinline`!)

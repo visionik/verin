@@ -928,3 +928,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `clang -std=c11 -Wall -Wextra -Werror` across all 6 capability configurations (`0`, `OS`, `FS`, `NET`, `PROC`, `ALL=15`): **0 warnings, 0 errors**.
   - `test/fuzz-asan-parser.test.ts`: **9 / 9 PASS**, 0 ASAN/UBSAN/LSan findings, 0 bytes leaked, 2,048 parser/checker fuzz inputs (0 bugs).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 54 - Monomorphic Struct/Auto-Record Property Inline Cache (`mono_struct_prop_ic`) + Critical `verin_lbuf_finish` `VERIN_STR_ARENA` Bad-Free Fix
+- **Category:** Faster + Critical Memory-Safety Fix (LLVM Native Compiler + C11 Runtime)
+- **Hypothesis:** Rank 15 compiles closed record literals into `VerinStruct` (`@verin_arec_desc_N`), yet untyped property reads (`for r in rules { r.pat ... }`) still called `@verin_get_prop_sstr` (which also had an inverted `__builtin_expect(verin_is_struct_v(obj), 0)` branch hint!). Pre-scanning all declared `struct`s + closed record shapes to build a monomorphic property map (`monoPropMap`) and emitting a guarded 1-cycle direct slot load (`(obj & TAG_MASK) == TAG_STRUCT && st->desc == @desc -> st->fields[slot]`, falling back to `@verin_get_prop_sstr`) allows LLVM GVN/CSE to hoist the tag+descriptor check once per loop iteration across all fields. Testing Batch 38 ALSO caught a **critical pre-existing bad-free bug** in `verin_lbuf_finish` (`runtime/verin_rt.c:753`): it allocated an arena `VerinList` with `l->flags = 0` instead of `VERIN_STR_ARENA`, causing `verin_promote` to store a dangling arena pointer in durable state and `verin_machine_free` to `free()` inside the arena slab!
+- **Changes:**
+  - `src/llvm-emit.ts`: added `AutoStructPool.preScanProgram` + `monoPropMap` and guarded monomorphic inline struct/auto-record field cache (`mono_struct_prop_ic`, promoted default ON).
+  - `runtime/verin_rt.c`, rebuilt `runtime/verin_rt.wasm`: fixed `verin_lbuf_finish` (`l->flags = VERIN_STR_ARENA`), and removed inverted `__builtin_expect(verin_is_struct_v(obj), 0)` hint in `verin_get_prop_sstr`.
+  - `test/fuzz-asan-parser.test.ts`: added ASAN + UBSAN + LeakSanitizer (`detect_leaks=1`) regression inside Weapon #4f verifying durable promotion & destruction of lists returned from `unboxed_list_builder` functions (0 bytes leaked, 0 bad-free).
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Batches 6, 7, 12, 23, 33, and 38 (30 libraries) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - Interleaved paired A/B (`n=8` pairs) on `gitignore-match`: **`1.0404us -> 0.6300us` (`-39.45%`, `1.65x` faster, 8/8 wins; cumulative `5.7–6.2x` faster than v0.6.0 `3.913us`!)**.
+  - Batch 12 with `mono_struct_prop_ic`: `expr-eval` **`3.039 -> 2.239us (-26.3%, 3.69x vs V8)`**, `sql-where` **`2.284 -> 1.870us (-18.1%, 2.81x vs V8)`**, `gitignore-match` **`1.130 -> 0.683us (-39.6%)`**, `json-schema` **`2.615 -> 2.491us`**.
+  - Batch 38 with `verin_lbuf_finish` fix: `trie-autocomplete` **`0.065us` (`1.23x` vs V8, 0 crash)**, `hpack-int` **`0.059us` (`3.99x` vs V8)**, `sql-tokenizer` **`1.654us` (`5.09x` vs V8)**, `cron-human` **`0.331us` (`3.95x` vs V8)**.
+  - Paired 16-lib polyglot check (`--paired-llvm`): **100% parity, +0.0% IR bloat** on non-record ports.
+  - Weapon #4f ASAN+UBSAN+LSan + `test/corpus.test.ts` + `test/llvm-parity.test.ts`: **all PASS, 0 bytes leaked**.
+- **Verdict:** **PROMOTED.**
