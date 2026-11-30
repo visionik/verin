@@ -128,24 +128,24 @@ See the complete runnable example with inline tests in [`examples/15-scxml-relea
 
 ## Empirical Evidence: 226-Library Polyglot Corpus & Paired LLM Evals
 
-To measure Verin beyond micro-benchmarks, we ported **226 permissively licensed open-source libraries** across 6 languages (198 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C; MIT / ISC / BSD / Apache-2.0 / PSF-2.0) and recorded 3-way benchmarks in [`corpus/benchmarks.sqlite`](./corpus/benchmarks.sqlite), inspectable side-by-side at **[verin-lang.org/corpus](https://verin-lang.org/corpus)**:
+To measure Verin beyond micro-benchmarks, we ported **226 permissively licensed open-source libraries** across 6 languages (199 JavaScript, 10 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C; MIT / ISC / BSD / Apache-2.0 / PSF-2.0) and recorded 3-way benchmarks in [`corpus/benchmarks.sqlite`](./corpus/benchmarks.sqlite), inspectable side-by-side at **[verin-lang.org/corpus](https://verin-lang.org/corpus)**:
 
 | Metric | Measured Result (`corpus/benchmarks.sqlite`, n=226) |
 | :--- | :--- |
-| **Source lines (SLOC)** | `38,836 -> 18,065` (**-53.5%**) |
-| **Cyclomatic complexity** | `8,791 -> 6,597` (**-25.0%**) |
-| **Sandboxed `.wasm` size** | **8.3 KB** avg (3.2 KB to 17.4 KB) |
-| **LLVM Native binary size** | **65.2 KB** avg (30.8 KB to 202.7 KB) |
-| **Verin LLVM Native vs OG** | Faster on **189 / 226 (83.6%)** (median **2.38x**, range **0.06x to 69.74x**) |
-| **Verin WASM (`i64`) vs OG** | Faster on **15 / 226** (median **0.20x**, max **5.42x**; pays JS-to-WASM marshaling + fuel metering in Node) |
+| **Source lines (SLOC)** | `38,783 -> 18,042` (**-53.5%**) |
+| **Cyclomatic complexity** | `8,772 -> 6,584` (**-24.9%**) |
+| **Sandboxed `.wasm` size** | **8.3 KB** avg (3.2 KB to 19.8 KB) |
+| **LLVM Native binary size** | **66.7 KB** avg (31.7 KB to 218.6 KB) |
+| **Verin LLVM Native vs OG** | Faster on **203 / 226 (89.8%)** (median **2.58x**, geomean **2.68x**, range **0.21x to 57.04x**) |
+| **Verin WASM (`i64`) vs OG** | Faster on **16 / 226** (median **0.20x**, max **5.42x**; pays JS-to-WASM marshaling + fuel metering in Node) |
 
-> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats 83.6% of bare upstream libraries across 6 languages *while* doing far more work under the hood: deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with `transact`/`unwind` rollback, and model-checkable W3C SCXML statecharts, all in `-53.5%` fewer lines of code.
+> **Why these speed numbers matter (not bare-metal benchmarking):** Verin beats 89.8% of bare upstream libraries across 6 languages *while* doing far more work under the hood: deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable JSON snapshots with `transact`/`unwind` rollback, and model-checkable W3C SCXML statecharts, all in `-53.5%` fewer lines of code.
 
 | Original Language | Libraries | LLVM Faster | LLVM Geomean vs OG | Standouts |
 | :--- | :---: | :---: | :---: | :--- |
-| **Python 3.14** | 4 | **4 / 4** | **19.11x** | `py-shlex-split` **50.4x**, `py-fnmatch-glob` **37.8x**, `py-textwrap-dedent` **10.1x** |
-| **TypeScript (V8)** | 11 | **10 / 11** | **3.03x** | `jwt-lite` **15.64x**, `stomp-parser` **9.11x**, `cron-schedule` **8.22x** |
-| **JavaScript (V8)** | 198 | **169 / 198** | **2.41x** | `p-limit` **69.74x**, `css-specificity` **25.58x**, `tcp-flags-bitset` **2.11x** |
+| **Python 3.14** | 4 | **4 / 4** | **19.1x** | `py-shlex-split` **50.4x**, `py-fnmatch-glob` **37.8x**, `py-textwrap-dedent` **10.1x** |
+| **TypeScript (V8)** | 10 | **9 / 10** | **2.87x** | `jwt-lite` **15.8x**, `cron-schedule` **10.6x**, `stomp-parser` **9.54x** |
+| **JavaScript (V8)** | 199 | **184 / 199** | **2.74x** | `p-limit` **57.0x**, `ulid-codec` **27.5x**, `normalize-path` **6.71x**, `scxml-order-machine` **3.19x** |
 | **Go 1.24** | 5 | **3 / 5** | **1.20x** | `go-filepath-clean` **2.71x**, `gobreaker` **1.55x**, `go-net-ip4` **1.01x** |
 | **Rust (`rustc -O`)** | 4 | **2 / 4** | **1.00x** | `rs-zigzag-varint` **1.29x**, `rs-percent-encode` **1.06x**, `rs-aho-find` **0.91x** |
 | **C (`clang -O3`)** | 4 | **1 / 4** | **0.79x** | `c-jsmn-tokens` **1.04x**, `c-pico-status` **0.88x**, `c-siphash24` **0.71x** |
@@ -187,8 +187,8 @@ Think of Verin as a **verifiable, durable, sandboxed layer** that embeds cleanly
 # Install globally from npm (provides the `verin` CLI), or run via `npx verin-lang ...`
 npm i -g verin-lang
 
-# Scaffold a verified starter project (mcp-sandbox | durable-workflow | binary-protocol)
-verin init durable-workflow --dir ./my-workflow
+# Scaffold a verified starter project (mcp-sandbox | durable-workflow | binary-protocol | scxml-statechart)
+verin init scxml-statechart --dir ./my-statechart
 
 # Run a zero-dep durable SQLite worker with Worker Studio UI (live SVG statechart, search/filter, time-travel scrubber, JSON audit export & upgrade diff API), HTTP API & SIGKILL recovery
 verin worker ./my-workflow/workflow.verin --db ./verin.db --port 8090 --verify
@@ -197,8 +197,8 @@ verin send deploy-1 approve:alice --db ./verin.db --key k1
 verin ps --db ./verin.db
 verin replay deploy-1 --db ./verin.db
 
-# Step-by-step statechart execution tracer with var-diff timeline & automatic timer advancement
-verin trace examples/11-verified-deploy.verin --event failed --tick --event passed --event approve --event shipped --strict
+# Step-by-step statechart execution tracer with var-diff timeline, live bitset flag decoding & automatic timer advancement
+verin trace examples/15-scxml-release-orchestrator.verin --events build_ok,test_ok,sign_ok,notify_ok --strict
 
 # Live watch mode for verify (with --explain), test, and check
 verin verify workflow.verin --watch
@@ -231,13 +231,13 @@ verin mcp --stdio --root . --caps fs:ro,pty
 
 You can also gate Pull Requests with the reusable GitHub Action at [`.github/actions/verin-verify/action.yml`](./.github/actions/verin-verify/action.yml), which runs `verin check`, `verin verify`, `verin test`, and posts Mermaid statechart summaries directly to `$GITHUB_STEP_SUMMARY`.
 
-Or clone the repository to run the full 259-test verification suite (including 22 W3C SCXML IRP conformance suites, 1,000-transition Appendix D differential fuzzing, ASAN + UBSAN + LeakSanitizer zero-leak checks, and a 2,047-input parser fuzzer) and 226-library corpus:
+Or clone the repository to run the full 267-test verification suite (including 22 W3C SCXML IRP conformance suites, 1,000-transition Appendix D differential fuzzing, ASAN + UBSAN + LeakSanitizer zero-leak checks across runtime/POSIX/crypto, and a 2,048-input parser fuzzer) and 226-library corpus:
 
 ```bash
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 259-test suite (Safe WASM, Fast i64 WASM, LLVM Native, SCXML IRP, ASAN/UBSAN/LSan, differential & parser fuzzers, bindgen, MCP, verify, plugins, LSP, website)
+# Run the full 267-test suite (Safe WASM, Fast i64 WASM, LLVM Native, SCXML IRP, ASAN/UBSAN/LSan, differential & parser fuzzers, bindgen, MCP, verify, plugins, LSP, website)
 npm test
 
 # Exhaustive BFS model checking (with plain-English counterexample trace) & Lean 4 / TLA+ / Z3 export

@@ -5,6 +5,35 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Full v0.6.0 LSP Intelligence & Actionable Bitset Diagnostics (`src/lsp.ts`, `src/checker.ts`):** Added completions, hover, go-to-definition, and resilient mid-edit support for SCXML compound states, `.history`/`.deepHistory`, `raise`, and packed `bitset` types; added `Did you mean` diagnostics and 1-click LSP quick-fixes for bitset flag/method mistakes (plus JS-reflex quick-fixes).
+- **Live Bitset Decoding & CLI Ergonomics (`src/cli.ts`, `src/trace.ts`, `src/sim.ts`, `src/playground.ts`, `src/init.ts`, `src/docgen.ts`, `src/diff.ts`, `src/diagram.ts`):**
+  - Added `verin init scxml-statechart` starter template showcasing W3C SCXML compound states, shallow/deep history, `raise`, `on err.*`, packed bitsets, and formal invariants.
+  - Added live human-readable bitset flag decoding (`0x0f [built, tested, signed, notified]`) in both the v0.6.0 Browser Playground and `verin trace`, plus positional and `--events a,b,c` shorthand in `verin trace`.
+  - Upgraded `verin sim` with type/bitset/wildcard-aware event generation and `--runs N` multi-seed trajectory fuzzing.
+  - Added non-destructive `--help` across all 29 CLI subcommands, filtered internal SCXML compiler vars from `trace`/`diff`/Worker Studio/MCP output, deduplicated Mermaid diagram edges, and added bitset summary tables to `verin doc`.
+- **Polyglot `bindgen` Bitset & SCXML Support (`src/bindgen.ts`):** Emitted typed bitset constants across C, TypeScript, Python, Go, and Rust bindings and handled SCXML dotted/wildcard event names cleanly.
+- **Crypto, POSIX & Arena Sanitizer Torture Suites (`test/fuzz-asan-parser.test.ts`):** Added Weapons #4f and #4g exercising `runtime/verin_posix.c`, `runtime/verin_s2_rt.inc` (BLAKE3, SHA-512, HMAC, HKDF, AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519, scrypt, `glob`, `path.*`, `ip.cidr`, `map.lru`), and durable arena promotion under `ASAN + UBSAN + LeakSanitizer (detect_leaks=1)` with 0 errors and 0 leaked bytes.
+
+### Changed
+- **LLVM Native, C11 Runtime, & Fast i64 WASM Performance (`src/llvm-emit.ts`, `src/wasm-rt-emit.ts`, `src/ir.ts`, `runtime/verin_rt.c`, `runtime/verin_s2_rt.inc`, `runtime/verin_rt.wasm`):**
+  - Specialized `verin_machine_step_fast` (internal `_impl` dispatch with zero `@plt`, dead transition/invariant/postpone elision, compact handler inlining) and outlined cold `verin_journal_append_slow` and `verin_emit_grow` paths, cutting shared-lib `step_fast` code by 76% to 81% and stack frames from 568 B to 8 B (`circuit-bulkhead` flipped to **1.82x vs V8** at `29ns`).
+  - Re-backed `str.builder()` on flat arena `VerinTypedBuf`, added inline `.push()` / `.push.byte()` / 1-byte literal fast paths on both LLVM Native and Fast i64 WASM (`normalize-path` **5.39x faster**, `base58-btc` **5.50x faster than v0.6.0**, `rle-codec` `-47.8%` native / `-16.5%` WASM, `dns-name-codec` `-21.7%` native / `-25.6%` WASM), and shrank `runtime/verin_rt.wasm` to **237 KB**.
+  - Added polymorphic branchless struct/auto-record field inline caches (`poly_struct_prop_ic`), pure `i64` promotion for `s.byte(i)` / integer typed arrays / method bitwise ops / const div & mod on both LLVM and Fast WASM, hoisted byte loads & zero-alloc 2..4B slice equality, lazy L1 4 KB arena (`VERIN_EMPTY_SLAB`), zero-alloc 0-arg transitions, unboxed typed event params, durable typed-array local unboxing + static `hasTransact` CoW guard elision, and 64-bit bit-parallel glob NFA + direct LLVM `path.*` lowering.
+  - **226-Library Corpus Scoreboard:** Improved from `189 / 226 (83.6%)` in `v0.6.0` to **`203 / 226 (89.8%)` outright wins vs OG** (+14 wins; median **2.58x faster than V8**, geomean **2.68x**, median **13.8x faster than WASM Fast**).
+- **Model Checker & Formal Provers (`src/verify.ts`, `src/formal-emit.ts`):** Added SCXML bisimulation quotient in `verifyWasm` (**2.06x faster**, **-52.9% explored states**), automatic bitset event domain exploration, and leak-free Lean 4 / TLA+ / SMT-LIB2 formal exports for SCXML and bitsets.
+
+### Fixed
+- **C11 Runtime Memory Safety, UB & POSIX Hardening (`runtime/verin_rt.c`, `runtime/verin_s2_rt.inc`, `runtime/verin_posix.c`):**
+  - Fixed critical `VERIN_STR_ARENA` bad-free bug in `verin_lbuf_finish` when arena lists were promoted into durable state.
+  - Fixed two live UBSAN-caught strict C11 signed negative left-shift UBs in Ed25519/X25519 (`verin_fe_car`, `verin_ed_modL`), guarded zero-capacity `realloc`/`rehash` in `verin_map_set_raw`, and achieved **0 warnings** under `clang --analyze` across all 3 C11 runtime files.
+  - Fixed 6 bugs in `runtime/verin_posix.c`: 64 KB `proc.exec` stderr pipe deadlock (replaced with `poll()` multiplexing), `SIGPIPE` process termination on sockets/stdin, partial `pipe()` FD leaks, missing `EINTR` retry loops, silent UNIX socket path truncation & unchecked `malloc`, and 64 KB stack bloat in `net.readLine`.
+- **FFI & Compiler Fixes (`src/bindgen.ts`, `src/llvm-emit.ts`, `src/ir.ts`, `src/checker.ts`, `src/test-runner.ts`):**
+  - Fixed silent Python `ctypes` and Node N-API string-argument arena clobbering on `step_fast` by promoting and releasing string arguments cleanly, and fixed Go `bindgen` identifier collisions on dotted SCXML events.
+  - Fixed inverted `ir.hasPostpone` check in `emitStepFn`, hardened `stmtsHavePostpone` across nested blocks/functions, preserved inferred `typeName` on lowered root bitset vars, fixed `**/` globstar boundary matching, and fixed dotted `run.send` in the inline test runner and postpone wildcard handling.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

@@ -145,14 +145,15 @@ Doc comments (`///`) attach directly to `input`, `state`, `on`, `machine`, `prot
 Verin ships as a zero-dependency Node 22+ CLI (`npm i -g verin-lang`) covering scaffolding, verification, debugging, benchmarking, durable execution, and AI agent integration:
 
 ### Core CLI Commands
-- `verin init [dir] [--template script|workflow|server]` : scaffold a verified starter project (including inline tests and `.github/actions/verin-verify/action.yml`).
+- `verin init [mcp-sandbox|durable-workflow|binary-protocol|scxml-statechart] [--dir dir] [--force] [--list]` : scaffold a verified starter project (including inline tests, W3C SCXML + bitset starters, and CI workflow templates).
 - `verin eval -e '<expr>'` (or `verin -e '<expr>'`) : run sandboxed one-liners with automatic `stdin` piping (defaults to read-only `fs:ro`).
-- `verin trace <file.verin> [--event name[:args]] [--tick] [--view v] [--strict] [--json]` : step through multi-event statecharts showing exact per-step variable diffs, emitted events, fuel usage, and automatic `@timer` advancement.
+- `verin trace <file.verin> [event...] [--event name[:args]] [--events a,b,c] [--tick] [--view v] [--strict] [--json]` : step through multi-event statecharts showing exact per-step variable diffs (with live bitset flag decoding), emitted events, fuel usage, and automatic `@timer` advancement.
+- `verin sim <file.verin> [--seed n] [--steps n] [--runs n] [--json]` : run type/bitset/wildcard-aware deterministic simulation fuzzing across one or multiple seeds, stopping immediately with the exact failing seed on any invariant or journal violation.
 - `verin diff <old.verin> <new.verin> [--json]` : semantic upgrade compatibility auditor flagging breaking state removals, required input changes, capability escalations, and invariant regressions (exit 1 on breaking changes).
-- `verin verify <file.verin> [--explain] [--watch]` : exhaustive/bounded BFS model checking with typed symbolic event domains and plain-English counterexample explanations; `--watch` live re-verifies on every save (also supported on `verin test` and `verin check`).
+- `verin verify <file.verin> [--explain] [--watch]` : exhaustive/bounded BFS model checking with SCXML bisimulation quotient, typed/bitset symbolic event domains, and plain-English counterexample explanations; `--watch` live re-verifies on every save (also supported on `verin test` and `verin check`).
 - `verin bench <file.verin> [--view name] [--json]` : side-by-side 3-engine benchmark (`safe-wasm`, `fast-wasm`, `llvm-native`) with canonical JSON parity checks.
 - `verin doctor [--dir .] [--verify]` : verify Node 22+, `node:sqlite`, Fast WASM runtime, LLVM toolchain, and workspace `.verin` health.
-- `verin playground [--port 4173]` : local interactive Playground with Run, Trace (`POST /api/trace`), Bench, Proof/Formal export, LSP completions, and 1-click quick-fixes.
+- `verin playground [--port 4173]` : local interactive v0.6.0 Playground with Run, Trace (`POST /api/trace`) + live bitset flag decoding, Bench, Proof/Formal export, LSP completions, and 1-click quick-fixes.
 
 ### Durable Worker & Studio (`verin worker`)
 - SQLite WAL-backed durable workflow runtime (`node:sqlite`, zero dependencies) with SHA-256 hash-chained replay journals.
