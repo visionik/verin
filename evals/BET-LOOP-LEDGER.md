@@ -1151,3 +1151,26 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`202 / 226 (89.4%)` outright wins vs OG** (+13 wins over v0.6.0!), median **`2.58x` faster than V8**, median **`13.8x` faster than WASM Fast**!
   - Guardrails: `clang --analyze` **0 warnings** (`CLANG_ANALYZE_ZERO_WARNINGS`); `test/v06-stdlib-perf.test.ts` + `test/corpus.test.ts`: **12 / 12 PASS**; `website/dist/` rebuilt cleanly (`202/226 beat V8`).
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 68 - `step_fast_specialize` + Cold `verin_journal_append_slow` / `verin_emit_grow` Outlining + `ir.hasPostpone` Fix -> `circuit-bulkhead` Flipped to **1.83x vs V8** (`29ns`) & **203 / 226 (89.8%) Corpus Wins**!
+- **Category:** Faster + Smaller Runtime & LLVM Codegen + Correctness Hardening (`runtime/verin_rt.c`, `runtime/verin_rt.wasm`, `src/ir.ts`, `src/llvm-emit.ts`, `test/llvm-emit.test.ts`)
+- **Hypothesis:** Disassembling `verin_machine_step_fast` on `circuit-bulkhead` (`0.89x`) and `ring-buffer` (`0.71x`) revealed four compounding overheads on every statechart step:
+  1. `verin_journal_append` (containing `char payload[256]` + AVX2 SHA-256) was inlined by LLVM LTO directly into `verin_machine_step_fast` even when `record_journal == 0`, forcing a **`0x238` (568-byte) stack frame**, 6 callee-saved register spills, and `vzeroupper` on every event step (`595` x86-64 instructions!).
+  2. `verin_emit_slot` inlined `realloc(...)` at every `emit` site inside `verin_handle_event_impl`, bloating code size and blocking inlining into `verin_machine_step_fast`.
+  3. `src/llvm-emit.ts:10720` had an inverted guard (`!isRawStep || ir.hasPostpone`), emitting a `[8 x i64]` stack allocation, `verin_pop_postponed`, and self-recursive `call @verin_machine_step_fast` on every machine even with zero `postpone` statements; and `step_fast` emitted full transition loops and invariant checks even on single-state / zero-transition / zero-invariant machines.
+  4. `verin_machine_step_fast` called exported `@verin_machine_handle_event` / `enter_state` / `exit_state` / `check_invariants` (forcing `@plt` calls in shared `.so` builds and preventing inlining).
+- **Changes:**
+  - `runtime/verin_rt.c`: split `verin_journal_append` into a 2-instruction `if (__builtin_expect(!h->record_journal, 1)) return;` guard calling `static __attribute__((noinline, cold)) verin_journal_append_slow(...)`; extracted `static __attribute__((noinline, cold)) verin_emit_grow(...)` from `verin_emit_slot`. Rebuilt `runtime/verin_rt.wasm` (`238K -> 237K`); `clang --analyze` = **0 warnings**.
+  - `src/ir.ts`: hardened `stmtsHavePostpone` to recursively inspect `while`, `try_block`, `with_ctx`, `within`, `cd`, `transact`, and `checked.program.fns`.
+  - `src/llvm-emit.ts`: added `step_fast_specialize` opt bet (enabled by default):
+    - Emits `internal` `_impl` functions (`@verin_enter_state_impl`, `@verin_exit_state_impl`, `@verin_handle_event_impl`, `@verin_check_invariants_impl`) with ABI-preserving exported tail-call wrappers (zero `@plt` indirection in `.so` builds).
+    - Fixes `ir.hasPostpone` gating in `emitStepFn`, elides dead transition loops (`!hasAnyTransition`), dead exit/enter calls (`!hasAnyExitWork`/`!hasAnyEnterWork`), and dead invariant checks (`!hasAnySafety`), and marks compact `< 20 KB` statechart handlers `alwaysinline` at the `step_fast` call site with `inlinehint` on `step_fast`.
+  - `test/llvm-emit.test.ts`: strengthened assertion #2 to verify `verin_trap_invariant` is present when `invariants + ensures > 0` and cleanly elided when `0`.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Batches 18, 8, and 11 and checkpointed SQLite cleanly.
+- **Measurement:**
+  - Shared-lib `verin_machine_step_fast` disassembly: `circuit-bulkhead` **`595 -> 140` lines (-76.5%)**, stack frame **`568 B -> 8 B`**, zero `vzeroupper`, zero `@plt`; `ring-buffer` **`583 -> 111` lines (-81.0%)**.
+  - Paired executable A/B (7-run median): `circuit-bulkhead` **`0.0356us -> 0.0301us (-15.4%)`** (`20,648 B -> 19,912 B`); Batch 18 corpus run: **`0.029us (1.83x vs OG)`** — flipped from loss (`0.89x`) to clear win!
+  - **226-Library Corpus Scoreboard:** **`203 / 226 (89.8%)` outright wins vs OG** (+14 wins over v0.6.0; median **`2.58x` faster than V8**).
+  - Tests: `test/llvm-emit.test.ts` (9/9), `test/bindgen.test.ts` (2/2), plus full postpone/journal/SCXML/durability/differential sweep (59/59) — **100% PASS**.
+- **Verdict:** **PROMOTED.**

@@ -77,7 +77,12 @@ test("2. LLVM IR emitter produces well-formed opaque-pointer .ll & C header for 
       assert.ok(ll.includes("define ptr @verin_machine_new("), `${name}: missing verin_machine_new`);
       assert.ok(ll.includes("define i32 @verin_machine_step_fast("), `${name}: missing verin_machine_step_fast`);
       assert.ok(ll.includes("define i64 @verin_machine_eval_view("), `${name}: missing verin_machine_eval_view`);
-      assert.ok(ll.includes("call void @verin_trap_invariant"), `${name}: missing cold invariant trap`);
+      const hasSafety = checked.program.invariants.length + checked.program.ensures.length > 0;
+      if (hasSafety) {
+        assert.ok(ll.includes("call void @verin_trap_invariant"), `${name}: missing cold invariant trap`);
+      } else {
+        assert.ok(!ll.includes("call void @verin_trap_invariant"), `${name}: zero-invariant machine should elide dead invariant trap`);
+      }
       // Verify balanced function braces
       const opens = (ll.match(/^define /gm) ?? []).length;
       const closes = (ll.match(/^}$/gm) ?? []).length;

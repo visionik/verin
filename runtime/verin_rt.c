@@ -3451,11 +3451,15 @@ VerinVal verin_event_arg(VerinRtHeader* h, uint32_t idx) {
   return idx < h->event_argc ? h->event_args[idx] : VERIN_NULL;
 }
 
+static __attribute__((noinline, cold)) void verin_emit_grow(VerinRtHeader* h) {
+  uint32_t ncap = h->emits.cap ? h->emits.cap * 2u : 8u;
+  h->emits.items = (VerinEmit*)realloc(h->emits.items, sizeof(VerinEmit) * ncap);
+  h->emits.cap = ncap;
+}
+
 static inline VerinEmit* verin_emit_slot(VerinRtHeader* h, const char* port, uint32_t port_len, uint32_t argc) {
   if (__builtin_expect(h->emits.len >= h->emits.cap, 0)) {
-    uint32_t ncap = h->emits.cap ? h->emits.cap * 2u : 8u;
-    h->emits.items = (VerinEmit*)realloc(h->emits.items, sizeof(VerinEmit) * ncap);
-    h->emits.cap = ncap;
+    verin_emit_grow(h);
   }
   VerinEmit* em = &h->emits.items[h->emits.len++];
   em->port = port;
@@ -4222,8 +4226,8 @@ static void verin_hmac_sha256_hex(const uint8_t* key, size_t key_len, const uint
   verin_sha256_hex(out_buf, 96, out_hex);
 }
 
-void verin_journal_append(VerinRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id) {
-  if (!h->record_journal) return;
+static __attribute__((noinline, cold)) void verin_journal_append_slow(
+    VerinRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id) {
   VerinRtExtra* ex = verin_extra(h);
   if (ex->journal_len >= ex->journal_cap) {
     uint32_t ncap = ex->journal_cap ? ex->journal_cap * 2u : 16u;
@@ -4243,6 +4247,11 @@ void verin_journal_append(VerinRtHeader* h, const char* kind, int32_t from_state
                       e->seq, e->kind, e->from_state, e->to_state, e->event_id, e->prev_hash);
   verin_sha256_hex((const uint8_t*)payload, (size_t)plen, e->hash);
   ex->journal_len++;
+}
+
+void verin_journal_append(VerinRtHeader* h, const char* kind, int32_t from_state, int32_t to_state, int32_t event_id) {
+  if (__builtin_expect(!h->record_journal, 1)) return;
+  verin_journal_append_slow(h, kind, from_state, to_state, event_id);
 }
 
 int32_t verin_journal_verify(VerinRtHeader* h) {

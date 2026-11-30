@@ -10225,6 +10225,49 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     fnsOut.push(b.finish(`define void @verin_machine_init(ptr noalias %m)`));
   }
 
+  const specializeStepFast = isOptBetEnabled("step_fast_specialize", true);
+  const exprHasTransition = (e: Expr | undefined): boolean => {
+    if (!e) return false;
+    switch (e.kind) {
+      case "match": return e.arms.some((a) => stmtsHaveTransition(a.body));
+      case "try_block": case "with_ctx": case "within": case "cd": case "transact": return stmtsHaveTransition(e.body);
+      default: return false;
+    }
+  };
+  const stmtsHaveTransition = (ss: Stmt[]): boolean => {
+    for (const s of ss) {
+      if (s.kind === "transition") return true;
+      if (s.kind === "if" && (stmtsHaveTransition(s.thenBranch) || stmtsHaveTransition(s.elseBranch))) return true;
+      if (s.kind === "for" && stmtsHaveTransition(s.body)) return true;
+      if (s.kind === "while" && stmtsHaveTransition(s.body)) return true;
+      if (s.kind === "defer" && stmtsHaveTransition(s.body)) return true;
+      if (s.kind === "expr" && exprHasTransition(s.expr)) return true;
+      if (s.kind === "assign" && exprHasTransition(s.value)) return true;
+    }
+    return false;
+  };
+  const hasAnyTransition =
+    stmtsHaveTransition(checked.program.topStmts) ||
+    (checked.program.fns ?? []).some((f) => stmtsHaveTransition(f.body)) ||
+    checked.states.some(
+      (st) =>
+        stmtsHaveTransition(st.entry) ||
+        stmtsHaveTransition(st.body) ||
+        stmtsHaveTransition(st.exit) ||
+        st.onHandlers.some((h) => h.target !== undefined || stmtsHaveTransition(h.action)) ||
+        st.timers.some((t) => t.target !== undefined || stmtsHaveTransition(t.action)),
+    );
+  const hasAnyEnterWork = checked.states.some(
+    (st) => st.vars.length > 0 || st.entry.length > 0 || st.body.length > 0 || st.isFinal,
+  );
+  const hasAnyExitWork = checked.states.some((st) => st.exit.length > 0);
+  const hasAnySafety =
+    ir.mode !== "raw" && checked.program.invariants.length + checked.program.ensures.length > 0;
+  const enterFnSym = specializeStepFast ? "@verin_enter_state_impl" : "@verin_machine_enter_state";
+  const exitFnSym = specializeStepFast ? "@verin_exit_state_impl" : "@verin_machine_exit_state";
+  const handleFnSym = specializeStepFast ? "@verin_handle_event_impl" : "@verin_machine_handle_event";
+  const invFnSym = specializeStepFast ? "@verin_check_invariants_impl" : "@verin_machine_check_invariants";
+
   // 3. verin_machine_enter_state(ptr %m, i32 %state_id)
   {
     const b = new LlvmFnBuilder(ir, strings, "void", false, userFnAbis, autoStructs, undefined, scalarStructs);
@@ -10266,7 +10309,14 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     });
     b.label(doneLbl);
     b.emitTerm(`ret void`);
-    fnsOut.push(b.finish(`define void @verin_machine_enter_state(ptr noalias %m, i32 %state_id)`));
+    if (specializeStepFast) {
+      fnsOut.push(b.finish(`define internal void @verin_enter_state_impl(ptr noalias %m, i32 %state_id)`));
+      fnsOut.push(
+        `define void @verin_machine_enter_state(ptr noalias %m, i32 %state_id) {\nentry:\n  tail call void @verin_enter_state_impl(ptr %m, i32 %state_id)\n  ret void\n}`,
+      );
+    } else {
+      fnsOut.push(b.finish(`define void @verin_machine_enter_state(ptr noalias %m, i32 %state_id)`));
+    }
   }
 
   // 4. verin_machine_exit_state(ptr %m, i32 %state_id)
@@ -10286,9 +10336,17 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     });
     b.label(doneLbl);
     b.emitTerm(`ret void`);
-    fnsOut.push(b.finish(`define void @verin_machine_exit_state(ptr noalias %m, i32 %state_id)`));
+    if (specializeStepFast) {
+      fnsOut.push(b.finish(`define internal void @verin_exit_state_impl(ptr noalias %m, i32 %state_id)`));
+      fnsOut.push(
+        `define void @verin_machine_exit_state(ptr noalias %m, i32 %state_id) {\nentry:\n  tail call void @verin_exit_state_impl(ptr %m, i32 %state_id)\n  ret void\n}`,
+      );
+    } else {
+      fnsOut.push(b.finish(`define void @verin_machine_exit_state(ptr noalias %m, i32 %state_id)`));
+    }
   }
 
+  let handleEventIrBytes = 0;
   // 5. verin_machine_handle_event(ptr %m, i32 %state_id, i32 %event_id) -> i32 (1=handled, 0=refused)
   {
     const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
@@ -10386,7 +10444,24 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
     b.label(refusedLbl);
     b.emitTerm(`ret i32 0`);
-    fnsOut.push(b.finish(`define i32 @verin_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id)`));
+    if (specializeStepFast) {
+      const implIr = b.finish(`define internal i32 @verin_handle_event_impl(ptr noalias %m, i32 %state_id, i32 %event_id)`);
+      handleEventIrBytes = implIr.length;
+      const isCompact = implIr.length < 24000;
+      fnsOut.push(
+        isCompact
+          ? implIr.replace(
+              "define internal i32 @verin_handle_event_impl(ptr noalias %m, i32 %state_id, i32 %event_id) {",
+              "define internal i32 @verin_handle_event_impl(ptr noalias %m, i32 %state_id, i32 %event_id) inlinehint {",
+            )
+          : implIr,
+      );
+      fnsOut.push(
+        `define i32 @verin_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id) {\nentry:\n  %r = tail call i32 @verin_handle_event_impl(ptr %m, i32 %state_id, i32 %event_id)\n  ret i32 %r\n}`,
+      );
+    } else {
+      fnsOut.push(b.finish(`define i32 @verin_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id)`));
+    }
   }
 
   // 6. verin_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed; elided in raw mode!)
@@ -10407,7 +10482,14 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       });
     }
     b.emitTerm(`ret i32 1`);
-    fnsOut.push(b.finish(`define i32 @verin_machine_check_invariants(ptr noalias %m)`));
+    if (specializeStepFast) {
+      fnsOut.push(b.finish(`define internal i32 @verin_check_invariants_impl(ptr noalias %m)`));
+      fnsOut.push(
+        `define i32 @verin_machine_check_invariants(ptr noalias %m) {\nentry:\n  %r = tail call i32 @verin_check_invariants_impl(ptr %m)\n  ret i32 %r\n}`,
+      );
+    } else {
+      fnsOut.push(b.finish(`define i32 @verin_machine_check_invariants(ptr noalias %m)`));
+    }
   }
 
   // 7. verin_machine_eval_view(ptr %m, i32 %view_id, ptr %args, i32 %argc) -> i64
@@ -10661,90 +10743,100 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const postLbl = b.freshLabel("step_post");
     b.emit(`${stP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0`);
     b.emit(`${curSt} = load i32, ptr ${stP}, align 4`);
-    b.emit(`${handled} = call i32 @verin_machine_handle_event(ptr %m, i32 ${curSt}, i32 %event_id)`);
+    const inlineHandleAttr = specializeStepFast && !isRawStep && handleEventIrBytes < 20000 ? " alwaysinline" : "";
+    b.emit(`${handled} = call i32 ${handleFnSym}(ptr %m, i32 ${curSt}, i32 %event_id)${inlineHandleAttr}`);
     b.emit(`${okB} = icmp ne i32 ${handled}, 0`);
     b.emitTerm(`br i1 ${okB}, label %${postLbl}, label %${retZero}`);
 
     b.label(postLbl);
-    const pendP = b.fresh("pendp");
-    const transLoopLbl = b.freshLabel("step_trans_loop");
-    const transLbl = b.freshLabel("step_trans");
-    const afterTransLbl = b.freshLabel("step_after_trans");
     const invCheckLbl = b.freshLabel("step_inv");
-    const hopSlot = b.allocaSlot("i32", "hops_");
-    b.emit(`store i32 0, ptr ${hopSlot}, align 4`);
-    b.emit(`${pendP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 3`);
-    const didTransSlot = b.allocaSlot("i32", "didt_");
-    b.emit(`store i32 0, ptr ${didTransSlot}, align 4`);
-    b.emitTerm(`br label %${transLoopLbl}`);
+    if (!specializeStepFast || hasAnyTransition) {
+      const pendP = b.fresh("pendp");
+      const transLoopLbl = b.freshLabel("step_trans_loop");
+      const transLbl = b.freshLabel("step_trans");
+      const afterTransLbl = b.freshLabel("step_after_trans");
+      const hopSlot = b.allocaSlot("i32", "hops_");
+      b.emit(`store i32 0, ptr ${hopSlot}, align 4`);
+      b.emit(`${pendP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 3`);
+      const emitPostponeReplay = specializeStepFast ? ir.hasPostpone : !isRawStep || ir.hasPostpone;
+      const didTransSlot = emitPostponeReplay ? b.allocaSlot("i32", "didt_") : undefined;
+      if (didTransSlot) b.emit(`store i32 0, ptr ${didTransSlot}, align 4`);
+      b.emitTerm(`br label %${transLoopLbl}`);
 
-    b.label(transLoopLbl);
-    const pendId = b.fresh("pid");
-    const curHops = b.fresh("chops");
-    const hasTrans = b.fresh("ht");
-    const underCap = b.fresh("ucap");
-    const doTrans = b.fresh("dotr");
-    b.emit(`${pendId} = load i32, ptr ${pendP}, align 4`);
-    b.emit(`${curHops} = load i32, ptr ${hopSlot}, align 4`);
-    b.emit(`${hasTrans} = icmp sge i32 ${pendId}, 0`);
-    b.emit(`${underCap} = icmp slt i32 ${curHops}, 64`);
-    b.emit(`${doTrans} = and i1 ${hasTrans}, ${underCap}`);
-    b.emitTerm(`br i1 ${doTrans}, label %${transLbl}, label %${afterTransLbl}`);
+      b.label(transLoopLbl);
+      const pendId = b.fresh("pid");
+      const curHops = b.fresh("chops");
+      const hasTrans = b.fresh("ht");
+      const underCap = b.fresh("ucap");
+      const doTrans = b.fresh("dotr");
+      b.emit(`${pendId} = load i32, ptr ${pendP}, align 4`);
+      b.emit(`${curHops} = load i32, ptr ${hopSlot}, align 4`);
+      b.emit(`${hasTrans} = icmp sge i32 ${pendId}, 0`);
+      b.emit(`${underCap} = icmp slt i32 ${curHops}, 64`);
+      b.emit(`${doTrans} = and i1 ${hasTrans}, ${underCap}`);
+      b.emitTerm(`br i1 ${doTrans}, label %${transLbl}, label %${afterTransLbl}`);
 
-    b.label(transLbl);
-    const nextHops = b.fresh("nhops");
-    const liveCurSt = b.fresh("lcst");
-    b.emit(`${nextHops} = add i32 ${curHops}, 1`);
-    b.emit(`store i32 ${nextHops}, ptr ${hopSlot}, align 4`);
-    b.emit(`store i32 1, ptr ${didTransSlot}, align 4`);
-    b.emit(`${liveCurSt} = load i32, ptr ${stP}, align 4`);
-    b.emit(`call void @verin_machine_exit_state(ptr %m, i32 ${liveCurSt})`);
-    b.emit(`store i32 ${pendId}, ptr ${stP}, align 4`);
-    b.emit(`store i32 -1, ptr ${pendP}, align 4`);
-    if (!isRawStep) {
-      const transKind = strings.intern("transition");
-      b.emit(`call void @verin_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${liveCurSt}, i32 ${pendId}, i32 %event_id)`);
-    }
-    b.emit(`call void @verin_machine_enter_state(ptr %m, i32 ${pendId})`);
-    b.emitTerm(`br label %${transLoopLbl}`);
+      b.label(transLbl);
+      const nextHops = b.fresh("nhops");
+      const liveCurSt = b.fresh("lcst");
+      b.emit(`${nextHops} = add i32 ${curHops}, 1`);
+      b.emit(`store i32 ${nextHops}, ptr ${hopSlot}, align 4`);
+      if (didTransSlot) b.emit(`store i32 1, ptr ${didTransSlot}, align 4`);
+      b.emit(`${liveCurSt} = load i32, ptr ${stP}, align 4`);
+      if (!specializeStepFast || hasAnyExitWork) {
+        b.emit(`call void ${exitFnSym}(ptr %m, i32 ${liveCurSt})`);
+      }
+      b.emit(`store i32 ${pendId}, ptr ${stP}, align 4`);
+      b.emit(`store i32 -1, ptr ${pendP}, align 4`);
+      if (!isRawStep) {
+        const transKind = strings.intern("transition");
+        b.emit(`call void @verin_journal_append(ptr %m, ptr ${transKind.sym}, i32 ${liveCurSt}, i32 ${pendId}, i32 %event_id)`);
+      }
+      if (!specializeStepFast || hasAnyEnterWork) {
+        b.emit(`call void ${enterFnSym}(ptr %m, i32 ${pendId})`);
+      }
+      b.emitTerm(`br label %${transLoopLbl}`);
 
-    b.label(afterTransLbl);
-    const didT = b.fresh("didtv");
-    const didTB = b.fresh("didtb");
-    const postReplayLbl = b.freshLabel("step_replay");
-    b.emit(`${didT} = load i32, ptr ${didTransSlot}, align 4`);
-    b.emit(`${didTB} = icmp ne i32 ${didT}, 0`);
-    b.emitTerm(`br i1 ${didTB}, label %${postReplayLbl}, label %${invCheckLbl}`);
+      b.label(afterTransLbl);
+      if (emitPostponeReplay && didTransSlot) {
+        const didT = b.fresh("didtv");
+        const didTB = b.fresh("didtb");
+        const postReplayLbl = b.freshLabel("step_replay");
+        b.emit(`${didT} = load i32, ptr ${didTransSlot}, align 4`);
+        b.emit(`${didTB} = icmp ne i32 ${didT}, 0`);
+        b.emitTerm(`br i1 ${didTB}, label %${postReplayLbl}, label %${invCheckLbl}`);
 
-    b.label(postReplayLbl);
-    if (!isRawStep || ir.hasPostpone) {
-      // Replay any postponed events in FIFO order after transitioning!
-      const popEv = b.allocaSlot("i32", "pev_");
-      const popArgc = b.allocaSlot("i32", "pac_");
-      const popArgs = b.fresh("pargs");
-      b.allocas.push(`  ${popArgs} = alloca [8 x i64], align 8`);
-      const repHead = b.freshLabel("rep_head");
-      const repBody = b.freshLabel("rep_body");
-      b.emitTerm(`br label %${repHead}`);
-      b.label(repHead);
-      const hasPop = b.fresh("hp");
-      const hasPopB = b.fresh("hpb");
-      b.emit(`${hasPop} = call i32 @verin_pop_postponed(ptr %m, ptr ${popEv}, ptr ${popArgs}, ptr ${popArgc})`);
-      b.emit(`${hasPopB} = icmp ne i32 ${hasPop}, 0`);
-      b.emitTerm(`br i1 ${hasPopB}, label %${repBody}, label %${invCheckLbl}`);
-      b.label(repBody);
-      const rEv = b.fresh("rev");
-      const rAc = b.fresh("rac");
-      b.emit(`${rEv} = load i32, ptr ${popEv}, align 4`);
-      b.emit(`${rAc} = load i32, ptr ${popArgc}, align 4`);
-      b.emit(`call i32 @${fnName}(ptr %m, i32 ${rEv}, ptr ${popArgs}, i32 ${rAc})`);
-      b.emitTerm(`br label %${repHead}`);
+        b.label(postReplayLbl);
+        // Replay any postponed events in FIFO order after transitioning!
+        const popEv = b.allocaSlot("i32", "pev_");
+        const popArgc = b.allocaSlot("i32", "pac_");
+        const popArgs = b.fresh("pargs");
+        b.allocas.push(`  ${popArgs} = alloca [8 x i64], align 8`);
+        const repHead = b.freshLabel("rep_head");
+        const repBody = b.freshLabel("rep_body");
+        b.emitTerm(`br label %${repHead}`);
+        b.label(repHead);
+        const hasPop = b.fresh("hp");
+        const hasPopB = b.fresh("hpb");
+        b.emit(`${hasPop} = call i32 @verin_pop_postponed(ptr %m, ptr ${popEv}, ptr ${popArgs}, ptr ${popArgc})`);
+        b.emit(`${hasPopB} = icmp ne i32 ${hasPop}, 0`);
+        b.emitTerm(`br i1 ${hasPopB}, label %${repBody}, label %${invCheckLbl}`);
+        b.label(repBody);
+        const rEv = b.fresh("rev");
+        const rAc = b.fresh("rac");
+        b.emit(`${rEv} = load i32, ptr ${popEv}, align 4`);
+        b.emit(`${rAc} = load i32, ptr ${popArgc}, align 4`);
+        b.emit(`call i32 @${fnName}(ptr %m, i32 ${rEv}, ptr ${popArgs}, i32 ${rAc})`);
+        b.emitTerm(`br label %${repHead}`);
+      } else {
+        b.emitTerm(`br label %${invCheckLbl}`);
+      }
     } else {
       b.emitTerm(`br label %${invCheckLbl}`);
     }
 
     b.label(invCheckLbl);
-    if (!isRawStep) {
+    if (!isRawStep && (!specializeStepFast || hasAnySafety)) {
       const invFlagP = b.fresh("ifp");
       const invFlag = b.fresh("ifv");
       const doInv = b.fresh("doinv");
@@ -10760,7 +10852,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       const invBad = b.fresh("ibad");
       const invExp = b.fresh("iexp");
       const trapLbl = b.freshLabel("step_inv_trap");
-      b.emit(`${invRes} = call i32 @verin_machine_check_invariants(ptr %m)`);
+      b.emit(`${invRes} = call i32 ${invFnSym}(ptr %m)`);
       b.emit(`${invBad} = icmp slt i32 ${invRes}, 0`);
       b.emit(`${invExp} = call i1 @llvm.expect.i1(i1 ${invBad}, i1 false)`);
       b.emitTerm(`br i1 ${invExp}, label %${trapLbl}, label %${okRetLbl}`);
@@ -10779,7 +10871,8 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
     b.label(retZero);
     b.emitTerm(`ret i32 0`);
-    fnsOut.push(b.finish(`define i32 @${fnName}(ptr noalias %m, i32 %event_id, ptr %args, i32 %argc)`));
+    const stepHint = specializeStepFast && !isRawStep && handleEventIrBytes < 20000 ? " inlinehint" : "";
+    fnsOut.push(b.finish(`define i32 @${fnName}(ptr noalias %m, i32 %event_id, ptr %args, i32 %argc)${stepHint}`));
   };
   emitStepFn("verin_machine_step_fast", false, ir.mode === "raw");
   emitStepFn("verin_machine_step_raw", true, true);
@@ -10871,7 +10964,7 @@ ${ir.fields
 define void @verin_machine_start(ptr noalias %m) {
 entry:
   call void @verin_machine_init(ptr %m)
-  call void @verin_machine_enter_state(ptr %m, i32 ${ir.initialStateId})
+  call void ${enterFnSym}(ptr %m, i32 ${ir.initialStateId})
   br label %start_drain
 start_drain:
   %pendp = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 3
@@ -10881,10 +10974,10 @@ start_drain:
 start_trans:
   %stp = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0
   %cur = load i32, ptr %stp, align 4
-  call void @verin_machine_exit_state(ptr %m, i32 %cur)
+  call void ${exitFnSym}(ptr %m, i32 %cur)
   store i32 %pid, ptr %stp, align 4
   store i32 -1, ptr %pendp, align 4
-  call void @verin_machine_enter_state(ptr %m, i32 %pid)
+  call void ${enterFnSym}(ptr %m, i32 %pid)
   br label %start_drain
 start_done:
   ret void

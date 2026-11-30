@@ -792,20 +792,29 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     }
   }
 
+  const exprHasPostpone = (e: Expr | undefined): boolean => {
+    if (!e) return false;
+    switch (e.kind) {
+      case "match": return e.arms.some((a) => stmtsHavePostpone(a.body));
+      case "try_block": case "with_ctx": case "within": case "cd": case "transact": return stmtsHavePostpone(e.body);
+      default: return false;
+    }
+  };
   const stmtsHavePostpone = (ss: Stmt[]): boolean => {
     for (const s of ss) {
       if (s.kind === "postpone") return true;
       if (s.kind === "if" && (stmtsHavePostpone(s.thenBranch) || stmtsHavePostpone(s.elseBranch))) return true;
       if (s.kind === "for" && stmtsHavePostpone(s.body)) return true;
+      if (s.kind === "while" && stmtsHavePostpone(s.body)) return true;
       if (s.kind === "defer" && stmtsHavePostpone(s.body)) return true;
-      if (s.kind === "expr" && s.expr.kind === "match" && s.expr.arms.some((a) => stmtsHavePostpone(a.body))) {
-        return true;
-      }
+      if (s.kind === "expr" && exprHasPostpone(s.expr)) return true;
+      if (s.kind === "assign" && exprHasPostpone(s.value)) return true;
     }
     return false;
   };
   const hasPostpone =
     stmtsHavePostpone(checked.program.topStmts) ||
+    (checked.program.fns ?? []).some((f) => stmtsHavePostpone(f.body)) ||
     checked.states.some(
       (st) =>
         stmtsHavePostpone(st.entry) ||
