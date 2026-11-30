@@ -916,3 +916,15 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Bitset-typed event parameter violation (`on grant(p: Perms)` violating `invariant !cur.admin`): **caught immediately** via symbolic bitset probing.
   - `test/verify-typed-domains.test.ts`, `test/diff-and-worker-ui.test.ts`, `test/mcp-and-idempotency.test.ts`, `test/trace-cli.test.ts`, `test/formal-provers.test.ts`: **20 / 20 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 53 - `runtime/verin_posix.c` Security & Reliability Hardening (6 Real C11 Bugs Fixed) + ASAN/UBSAN/LSan Torture
+- **Category:** Better Reliability + Better Security (C11 Native POSIX Capability Layer)
+- **Hypothesis:** Line-by-line security and sanitizer auditing of `runtime/verin_posix.c` uncovered 6 real C11 bugs: (1) `proc.exec` drained `stdout` completely before reading `stderr`, causing a **permanent deadlock** whenever a child wrote >64 KB to `stderr`; (2) partial `pipe()` failure leaked open file descriptors; (3) `net.write` used raw `write()` instead of `px_write_all_sock` (`MSG_NOSIGNAL`) and `proc.exec` wrote stdin without ignoring `SIGPIPE`, allowing a peer-closed socket or early-exiting child to kill the host process with `SIGPIPE`; (4) `waitpid`, `os.stdin`, `net.readLine`, and `net.readAll` lacked `EINTR` retry loops; (5) `px_unix_connect` silently truncated overlong socket paths, `proc.exec` omitted `malloc` NULL checks, and `net.readLine` allocated a 64 KB stack array inside `verin_posix_cap_call` (bloating every POSIX call frame by 64 KB); and (6) unused-function warnings fired under subset capability builds.
+- **Changes:**
+  - `runtime/verin_posix.c`: replaced sequential `proc.exec` pipe reads with simultaneous `poll()` multiplexing (with 16 MB capture cap), closed all partial `pipe()` FDs on error, guarded `malloc` NULLs, handled `SIGPIPE` + `EINTR` in `proc.exec` / `net.write` / `os.stdin` / `net.readAll` / `waitpid`, rejected overlong UNIX socket paths in `px_unix_connect`, extracted `px_net_read_line` with a 1 KB chunked `StrBuilder` (cutting `verin_posix_cap_call` stack frame by ~63 KB), and gated static helpers for zero `-Wall -Wextra -Werror` warnings across all 6 capability configs.
+  - `test/fuzz-asan-parser.test.ts`: added Weapon #4f verifying `verin_posix.c` under ASAN + UBSAN + LeakSanitizer (`detect_leaks=1`) with simultaneous 128 KB stderr + 128 KB stdout `proc.exec`, 128 KB stdin to early-exiting `true`, `fs.write/append/read` + `os.randHex`, plus a 100-cycle `verin_machine_snapshot_json` + `verin_machine_check_invariants` leak torture on `examples/15-scxml-release-orchestrator.verin`.
+- **Measurement:**
+  - `clang -std=c11 -Wall -Wextra -Werror` across all 6 capability configurations (`0`, `OS`, `FS`, `NET`, `PROC`, `ALL=15`): **0 warnings, 0 errors**.
+  - `test/fuzz-asan-parser.test.ts`: **9 / 9 PASS**, 0 ASAN/UBSAN/LSan findings, 0 bytes leaked, 2,048 parser/checker fuzz inputs (0 bugs).
+- **Verdict:** **PROMOTED.**

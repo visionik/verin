@@ -1393,3 +1393,149 @@ initial state s {
   inst.step({ name: "abortTx" });
   assert.deepEqual(inst.view("snap"), { msg: "heap-original", itemsLen: 1, cacheLen: 1, a: 42 });
 });
+
+test("Weapon #4f [ASAN+UBSAN+LSan]: verin_posix.c 128KB stderr/stdout deadlock + SIGPIPE + fs/os & SCXML snapshot_json leak check", (t) => {
+  if (!SANITIZER_PROBE.available) {
+    t.skip(SANITIZER_PROBE.reason);
+    return;
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "verin-asan-posix-"));
+  const root = resolve(import.meta.dirname, "..");
+  try {
+    // 1. Direct C driver testing verin_posix.c under ASAN + UBSAN + LSan (detect_leaks=1)
+    const testFile = join(dir, "sub", "hello.txt");
+    const driverPath = join(dir, "posix_torture.c");
+    const binPath = join(dir, "posix_torture");
+    writeFileSync(
+      driverPath,
+      `#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "verin_rt.h"
+
+extern VerinVal verin_posix_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const char* fn, uint32_t fn_len, VerinVal args_list);
+
+static VerinVal call_px(VerinRtHeader* h, const char* ns, const char* fn, VerinVal* argv, int argc) {
+  VerinVal list = verin_list_new(h);
+  for (int i = 0; i < argc; i++) list = verin_list_push(h, list, argv[i]);
+  return verin_posix_cap_call(h, ns, (uint32_t)strlen(ns), fn, (uint32_t)strlen(fn), list);
+}
+
+int main(void) {
+  VerinRtHeader h;
+  verin_rt_init(&h, 0, 1000000, 1);
+
+  /* (a) proc.exec writing 128 KB stderr + 128 KB stdout simultaneously (regression for 64KB pipe deadlock!) */
+  VerinVal py_args = verin_list_new(&h);
+  py_args = verin_list_push(&h, py_args, verin_str_lit(&h, "-c", 2));
+  const char* py_script = "import sys; sys.stderr.write('E'*131072); sys.stderr.flush(); sys.stdout.write('O'*131072); sys.stdout.flush()";
+  py_args = verin_list_push(&h, py_args, verin_str_lit(&h, py_script, (uint32_t)strlen(py_script)));
+  VerinVal p_argv[2] = { verin_str_lit(&h, "python3", 7), py_args };
+  VerinVal pr = call_px(&h, "proc", "exec", p_argv, 2);
+  VerinVal out_v = verin_get_prop_lit(&h, pr, "stdout", 6);
+  VerinVal err_v = verin_get_prop_lit(&h, pr, "stderr", 6);
+  assert(verin_is_str(out_v) && verin_as_str(out_v)->len == 131072);
+  assert(verin_is_str(err_v) && verin_as_str(err_v)->len == 131072);
+  verin_rt_reset_step(&h);
+
+  /* (b) proc.exec piping 128 KB stdin to a child that exits immediately (regression for SIGPIPE crash!) */
+  char* big_in = (char*)malloc(131072);
+  memset(big_in, 'Z', 131072);
+  VerinVal empty_args = verin_list_new(&h);
+  VerinVal sig_argv[3] = {
+    verin_str_lit(&h, "true", 4),
+    empty_args,
+    verin_str_lit(&h, big_in, 131072),
+  };
+  VerinVal sr = call_px(&h, "proc", "exec", sig_argv, 3);
+  assert(verin_get_prop_lit(&h, sr, "ok", 2) == VERIN_TRUE);
+  free(big_in);
+  verin_rt_reset_step(&h);
+
+  /* (c) fs.write / fs.append / fs.read / fs.exists / os.randHex */
+  const char* fp = ${JSON.stringify(testFile)};
+  VerinVal w_argv[2] = { verin_str_lit(&h, fp, (uint32_t)strlen(fp)), verin_str_lit(&h, "hello ", 6) };
+  VerinVal wr = call_px(&h, "fs", "write", w_argv, 2);
+  assert(verin_get_prop_lit(&h, wr, "ok", 2) == VERIN_TRUE);
+  VerinVal a_argv[2] = { verin_str_lit(&h, fp, (uint32_t)strlen(fp)), verin_str_lit(&h, "verin!", 6) };
+  assert(call_px(&h, "fs", "append", a_argv, 2) == VERIN_TRUE);
+  VerinVal r_argv[1] = { verin_str_lit(&h, fp, (uint32_t)strlen(fp)) };
+  VerinVal rr = call_px(&h, "fs", "read", r_argv, 1);
+  VerinVal txt = verin_get_prop_lit(&h, rr, "text", 4);
+  assert(verin_is_str(txt) && verin_as_str(txt)->len == 12 && memcmp(verin_as_str(txt)->ptr, "hello verin!", 12) == 0);
+  VerinVal hx_argv[1] = { verin_box_f64(16.0) };
+  VerinVal hx = call_px(&h, "os", "randHex", hx_argv, 1);
+  assert(verin_is_str(hx) && verin_as_str(hx)->len == 32);
+
+  verin_rt_destroy(&h);
+  printf("POSIX_ASAN_OK\\n");
+  return 0;
+}
+`,
+      "utf8",
+    );
+    execFileSync("clang", [
+      "-std=c11", "-O1", "-g",
+      "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+      "-DVERIN_CAP_OS", "-DVERIN_CAP_FS", "-DVERIN_CAP_NET", "-DVERIN_CAP_PROC", "-DVERIN_POSIX_CAP_MASK=15",
+      `-I${resolve(root, "runtime")}`,
+      driverPath,
+      resolve(root, "runtime/verin_posix.c"),
+      resolve(root, "runtime/verin_rt.c"),
+      "-lm", "-o", binPath,
+    ]);
+    const pxRes = runSanitizedBinary(binPath, [], "4d-posix-asan");
+    assertCleanSanitizerStderr(pxRes.stderr, "4d-posix-asan");
+    assert.equal(pxRes.stdout.trim(), "POSIX_ASAN_OK");
+
+    // 2. verin_machine_snapshot_json + verin_machine_check_invariants 100-cycle torture on 15-scxml-release-orchestrator.verin
+    const scxmlSrc = readFileSync(resolve(root, "examples/15-scxml-release-orchestrator.verin"), "utf8");
+    const scxmlChecked = checkNoErrors(scxmlSrc, "15-scxml-release");
+    const llPath = join(dir, "rel.ll");
+    const hdrPath = join(dir, "rel.h");
+    const snapDriver = join(dir, "snap_torture.c");
+    const snapBin = join(dir, "snap_torture");
+    writeFileSync(llPath, emitLlvm(scxmlChecked, { mode: "fast" }), "utf8");
+    writeFileSync(hdrPath, emitCHeader(scxmlChecked, { mode: "fast" }), "utf8");
+    writeFileSync(
+      snapDriver,
+      `#include <assert.h>
+#include <stdio.h>
+#include "rel.h"
+int main(void) {
+  for (int i = 0; i < 100; i++) {
+    VerinMachine* m = verin_machine_new(1000000, 1);
+    verin_machine_start(m);
+    assert(verin_machine_check_invariants(m) == 1);
+    assert(verin_is_str(verin_machine_snapshot_json(m)));
+    verin_machine_step_fast(m, VERIN_EVENT_BUILD_OK, NULL, 0);
+    verin_machine_step_fast(m, VERIN_EVENT_PAUSE, NULL, 0);
+    assert(verin_is_str(verin_machine_snapshot_json(m)));
+    verin_machine_step_fast(m, VERIN_EVENT_RESUME, NULL, 0);
+    verin_machine_step_fast(m, VERIN_EVENT_CHECKS_OK, NULL, 0);
+    assert(verin_machine_check_invariants(m) == 1);
+    assert(verin_is_str(verin_machine_snapshot_json(m)));
+    verin_machine_free(m);
+  }
+  printf("SNAP_ASAN_OK\\n");
+  return 0;
+}
+`,
+      "utf8",
+    );
+    execFileSync("clang", [
+      "-O1", "-g",
+      "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+      `-I${dir}`, `-I${resolve(root, "runtime")}`,
+      llPath, snapDriver, resolve(root, "runtime/verin_rt.c"),
+      "-lm", "-o", snapBin,
+    ]);
+    const snapRes = runSanitizedBinary(snapBin, [], "4d-scxml-snap-asan");
+    assertCleanSanitizerStderr(snapRes.stderr, "4d-scxml-snap-asan");
+    assert.equal(snapRes.stdout.trim(), "SNAP_ASAN_OK");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

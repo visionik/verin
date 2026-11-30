@@ -34,6 +34,8 @@
 #endif
 
 #ifdef VERIN_CAP_PROC
+#include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #endif
 
@@ -54,6 +56,7 @@ VERIN_API void verin_posix_set_args(int argc, char** argv) {
   g_verin_argv = argv;
 }
 
+#if defined(VERIN_CAP_OS) || defined(VERIN_CAP_FS) || defined(VERIN_CAP_NET)
 static VerinVal px_str_copy(VerinRtHeader* h, const char* s, size_t len) {
   if (!s || len == 0) return verin_str_lit(h, "", 0);
   /* Arena-copy via verin_str_builder so caller can free temporary C buffers safely */
@@ -61,7 +64,9 @@ static VerinVal px_str_copy(VerinRtHeader* h, const char* s, size_t len) {
   sb = verin_str_builder_push(h, sb, verin_str_lit(h, s, (uint32_t)len));
   return verin_str_builder_str(h, sb);
 }
+#endif
 
+#if defined(VERIN_CAP_OS) || defined(VERIN_CAP_FS) || defined(VERIN_CAP_NET) || defined(VERIN_CAP_PROC)
 static void px_val_to_buf(VerinRtHeader* h, VerinVal v, char* out, size_t cap) {
   VerinVal sv = verin_is_str(v) ? v : verin_to_str(h, v);
   VerinStr* s = verin_as_str(sv);
@@ -69,8 +74,9 @@ static void px_val_to_buf(VerinRtHeader* h, VerinVal v, char* out, size_t cap) {
   if (n > 0) memcpy(out, s->ptr, n);
   out[n] = '\0';
 }
+#endif
 
-#if defined(VERIN_CAP_FS) || defined(VERIN_CAP_NET) || defined(VERIN_CAP_PROC)
+#if defined(VERIN_CAP_FS) || defined(VERIN_CAP_PROC)
 static int px_write_all(int fd, const char* data, size_t len) {
   size_t off = 0;
   while (off < len) {
@@ -147,13 +153,15 @@ static int px_tcp_connect(const char* host, int port, int timeout_ms) {
 }
 
 static int px_unix_connect(const char* sock_path, int timeout_ms) {
+  if (!sock_path || !*sock_path) return -1;
+  struct sockaddr_un addr;
+  if (strlen(sock_path) >= sizeof(addr.sun_path)) return -1;
   int fd = socket(AF_UNIX, SOCK_STREAM, 0);
   if (fd < 0) return -1;
   px_set_fd_timeout(fd, timeout_ms);
-  struct sockaddr_un addr;
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
-  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+  memcpy(addr.sun_path, sock_path, strlen(sock_path) + 1);
   if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
     close(fd);
     return -1;
@@ -217,6 +225,31 @@ static int px_write_all_sock(int fd, const char* data, size_t len) {
   }
   return 0;
 }
+static VerinVal px_net_read_line(VerinRtHeader* h, int fd) {
+  if (fd < 0) return verin_str_lit(h, "", 0);
+  VerinVal sb = verin_str_builder_new(h);
+  char chunk[1024];
+  size_t cpos = 0;
+  size_t total = 0;
+  while (total < 65535) {
+    char c;
+    ssize_t r = read(fd, &c, 1);
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (r == 0) break;
+    chunk[cpos++] = c;
+    total++;
+    if (cpos == sizeof(chunk) || c == '\n') {
+      sb = verin_str_builder_push(h, sb, verin_str_lit(h, chunk, (uint32_t)cpos));
+      cpos = 0;
+      if (c == '\n') break;
+    }
+  }
+  if (cpos > 0) sb = verin_str_builder_push(h, sb, verin_str_lit(h, chunk, (uint32_t)cpos));
+  return verin_str_builder_str(h, sb);
+}
 #endif
 
 VERIN_API VerinVal verin_posix_cap_call(
@@ -274,7 +307,10 @@ VERIN_API VerinVal verin_posix_cap_call(
       char buf[4096];
       ssize_t r;
       size_t total = 0;
-      while ((r = read(STDIN_FILENO, buf, sizeof(buf))) > 0 && total < 4u * 1024u * 1024u) {
+      while (total < 4u * 1024u * 1024u) {
+        r = read(STDIN_FILENO, buf, sizeof(buf));
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        if (r == 0) break;
         sb = verin_str_builder_push(h, sb, verin_str_lit(h, buf, (uint32_t)r));
         total += (size_t)r;
       }
@@ -413,22 +449,10 @@ VERIN_API VerinVal verin_posix_cap_call(
       if (fd < 0) return VERIN_FALSE;
       VerinVal sv = verin_is_str(a1) ? a1 : verin_to_str(h, a1);
       VerinStr* s = verin_as_str(sv);
-      return px_write_all(fd, s->ptr, s->len) == 0 ? VERIN_TRUE : VERIN_FALSE;
+      return px_write_all_sock(fd, s->ptr, s->len) == 0 ? VERIN_TRUE : VERIN_FALSE;
     }
     if (fn_len == 8 && memcmp(fn, "readLine", 8) == 0) {
-      int fd = verin_unbox_i32(a0);
-      if (fd < 0) return verin_str_lit(h, "", 0);
-      char buf[65536];
-      size_t i = 0;
-      while (i + 1 < sizeof(buf)) {
-        char c;
-        ssize_t r = read(fd, &c, 1);
-        if (r <= 0) break;
-        buf[i++] = c;
-        if (c == '\n') break;
-      }
-      buf[i] = '\0';
-      return px_str_copy(h, buf, i);
+      return px_net_read_line(h, verin_unbox_i32(a0));
     }
     if (fn_len == 9 && memcmp(fn, "readExact", 9) == 0) {
       int fd = verin_unbox_i32(a0);
@@ -458,7 +482,10 @@ VERIN_API VerinVal verin_posix_cap_call(
       char buf[4096];
       ssize_t r;
       size_t total = 0;
-      while ((r = read(fd, buf, sizeof(buf))) > 0 && total < 4u * 1024u * 1024u) {
+      while (total < 4u * 1024u * 1024u) {
+        r = read(fd, buf, sizeof(buf));
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        if (r == 0) break;
         sb = verin_str_builder_push(h, sb, verin_str_lit(h, buf, (uint32_t)r));
         total += (size_t)r;
       }
@@ -570,33 +597,44 @@ VERIN_API VerinVal verin_posix_cap_call(
       if (argc_extra > 32) argc_extra = 32;
       char* argv_exec[34];
       argv_exec[0] = bin;
+      int32_t alloc_args = 0;
+      bool alloc_ok = true;
       for (int32_t i = 0; i < argc_extra; i++) {
         VerinVal item = verin_iter_get(a1, i);
         VerinVal sv = verin_is_str(item) ? item : verin_to_str(h, item);
         VerinStr* s = verin_as_str(sv);
         char* cp = (char*)malloc(s->len + 1u);
+        if (!cp) { alloc_ok = false; break; }
         if (s->len > 0) memcpy(cp, s->ptr, s->len);
         cp[s->len] = '\0';
         argv_exec[i + 1] = cp;
+        alloc_args++;
       }
-      argv_exec[argc_extra + 1] = NULL;
+      argv_exec[alloc_args + 1] = NULL;
 
       VerinVal res = verin_rec_new(h);
-      int in_p[2], out_p[2], err_p[2];
-      if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
-        for (int32_t i = 0; i < argc_extra; i++) free(argv_exec[i + 1]);
+      int in_p[2] = { -1, -1 }, out_p[2] = { -1, -1 }, err_p[2] = { -1, -1 };
+      if (!alloc_ok || pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
+        if (in_p[0] >= 0) close(in_p[0]);
+        if (in_p[1] >= 0) close(in_p[1]);
+        if (out_p[0] >= 0) close(out_p[0]);
+        if (out_p[1] >= 0) close(out_p[1]);
+        if (err_p[0] >= 0) close(err_p[0]);
+        if (err_p[1] >= 0) close(err_p[1]);
+        for (int32_t i = 0; i < alloc_args; i++) free(argv_exec[i + 1]);
         verin_rec_set_lit(h, res, "ok", 2, VERIN_FALSE);
         verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64(-1));
         verin_rec_set_lit(h, res, "stdout", 6, verin_str_lit(h, "", 0));
         verin_rec_set_lit(h, res, "stderr", 6, verin_str_lit(h, "", 0));
         return res;
       }
+      signal(SIGPIPE, SIG_IGN);
       pid_t pid = fork();
       if (pid < 0) {
         close(in_p[0]); close(in_p[1]);
         close(out_p[0]); close(out_p[1]);
         close(err_p[0]); close(err_p[1]);
-        for (int32_t i = 0; i < argc_extra; i++) free(argv_exec[i + 1]);
+        for (int32_t i = 0; i < alloc_args; i++) free(argv_exec[i + 1]);
         verin_rec_set_lit(h, res, "ok", 2, VERIN_FALSE);
         verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64(-1));
         verin_rec_set_lit(h, res, "stdout", 6, verin_str_lit(h, "", 0));
@@ -604,6 +642,7 @@ VERIN_API VerinVal verin_posix_cap_call(
         return res;
       }
       if (pid == 0) {
+        signal(SIGPIPE, SIG_DFL);
         dup2(in_p[0], STDIN_FILENO);
         dup2(out_p[1], STDOUT_FILENO);
         dup2(err_p[1], STDERR_FILENO);
@@ -617,25 +656,55 @@ VERIN_API VerinVal verin_posix_cap_call(
       if (n > 2 && !verin_is_null(a2)) {
         VerinVal sv = verin_is_str(a2) ? a2 : verin_to_str(h, a2);
         VerinStr* s = verin_as_str(sv);
-        if (s->len > 0) px_write_all(in_p[1], s->ptr, s->len);
+        if (s->len > 0) (void)px_write_all(in_p[1], s->ptr, s->len);
       }
       close(in_p[1]);
 
+      /* Poll-multiplex stdout and stderr simultaneously to prevent 64 KB pipe deadlocks */
       VerinVal out_sb = verin_str_builder_new(h);
       VerinVal err_sb = verin_str_builder_new(h);
+      struct pollfd pfds[2] = {
+        { out_p[0], POLLIN, 0 },
+        { err_p[0], POLLIN, 0 },
+      };
+      int open_pipes = 2;
+      size_t out_total = 0, err_total = 0;
+      const size_t max_cap = 16u * 1024u * 1024u;
       char tmp[4096];
-      ssize_t r;
-      while ((r = read(out_p[0], tmp, sizeof(tmp))) > 0) {
-        out_sb = verin_str_builder_push(h, out_sb, verin_str_lit(h, tmp, (uint32_t)r));
+      while (open_pipes > 0) {
+        int pr = poll(pfds, 2, -1);
+        if (pr < 0) {
+          if (errno == EINTR) continue;
+          break;
+        }
+        for (int k = 0; k < 2; k++) {
+          if (pfds[k].fd < 0 || pfds[k].revents == 0) continue;
+          ssize_t r = read(pfds[k].fd, tmp, sizeof(tmp));
+          if (r > 0) {
+            if (k == 0 && out_total < max_cap) {
+              size_t take = (size_t)r;
+              if (out_total + take > max_cap) take = max_cap - out_total;
+              out_sb = verin_str_builder_push(h, out_sb, verin_str_lit(h, tmp, (uint32_t)take));
+              out_total += take;
+            } else if (k == 1 && err_total < max_cap) {
+              size_t take = (size_t)r;
+              if (err_total + take > max_cap) take = max_cap - err_total;
+              err_sb = verin_str_builder_push(h, err_sb, verin_str_lit(h, tmp, (uint32_t)take));
+              err_total += take;
+            }
+          } else if (r == 0 || (r < 0 && errno != EINTR && errno != EAGAIN)) {
+            close(pfds[k].fd);
+            pfds[k].fd = -1;
+            open_pipes--;
+          }
+        }
       }
-      while ((r = read(err_p[0], tmp, sizeof(tmp))) > 0) {
-        err_sb = verin_str_builder_push(h, err_sb, verin_str_lit(h, tmp, (uint32_t)r));
-      }
-      close(out_p[0]); close(err_p[0]);
+      if (pfds[0].fd >= 0) close(pfds[0].fd);
+      if (pfds[1].fd >= 0) close(pfds[1].fd);
       int status = 0;
-      waitpid(pid, &status, 0);
+      while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
       int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-      for (int32_t i = 0; i < argc_extra; i++) free(argv_exec[i + 1]);
+      for (int32_t i = 0; i < alloc_args; i++) free(argv_exec[i + 1]);
 
       verin_rec_set_lit(h, res, "ok", 2, code == 0 ? VERIN_TRUE : VERIN_FALSE);
       verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64((double)code));
