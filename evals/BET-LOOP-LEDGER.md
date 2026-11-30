@@ -857,3 +857,16 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - 16-library polyglot corpus (`accretive-bench.ts`, 100% parity): `llvmUs` **`-2.8%`** (`0.1215 -> 0.1181us`), `wasmFastUs` **`-2.0%`** (`1.0666 -> 1.0457us`), idle actor arena RAM **`64 KB -> 0 KB`** (first active slab `64 KB -> 4 KB`).
   - `test/fuzz-asan-parser.test.ts` (all 8 ASAN + UBSAN + LeakSanitizer `detect_leaks=1` + 2,048-input fuzzer): **8/8 PASS, 0 bytes leaked, 0 UAF, 0 UB**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 49 - Sound, Leak-Free Formal Exporters (Lean 4, TLA+, SMT-LIB2) for SCXML + Packed Bitsets
+- **Category:** Better Reliability + Better Formal Soundness (Rung 4 Provers)
+- **Hypothesis:** Auditing `emitLean4`, `emitTlaPlus`, and `emitSmtLib` on v0.6.0's SCXML + `bitset` machines (`examples/15-scxml-release-orchestrator.verin`, `corpus/ports/scxml-order-machine.verin`) exposed 7 real soundness/type errors: (1) internal compiler vars (`__scxml_iq`, `__scxml_done_*`, `__shist_*`, `__dhist_*`, `__tless_tr`) leaked into Lean 4 `Context`, TLA+ `VARIABLES`, and SMT-LIB2 `declare-const` (including invalid `{ ms.ctx with S___tless_tr := false }` and `(= __scxml_iq true)` Int/Bool sort mismatches); (2) non-literal `Context` initializers emitted `true` for `Array Int32` / `Int` / `String` fields; (3) string concatenation emitted `+` instead of `++` (Lean 4) and `\o` (TLA+); (4) event handler parameters emitted dangling `ms.ctx.msg` references; (5) non-scalar record/list views emitted `:= true` / `() Int true)`; (6) sanitized Lean 4 `Event` constructors could collide; and (7) SMT-LIB2 header still said `StateScript`.
+- **Changes:**
+  - `src/formal-emit.ts`: filtered internal compiler vars from `Context`, `VARIABLES`, `Init`, `UNCHANGED`, and expression/RHS reads (`__scxml_done_*` -> type-safe defaults); added `leanDefaultForType` and `list` literal formatting (`#[...]` / `<<...>>`); deduplicated sanitized Lean 4 `Event` constructors; emitted `++` (Lean 4) and `\o` (TLA+) for string concatenation; bound event handler parameters (`paramEnv`) to type-safe defaults; skipped non-scalar record/list zero-arg views.
+  - `src/verify.ts`: filtered internal compiler vars from `emitSmtLib`, skipped non-scalar record/list views, returned sort-matched SMT defaults (`smtDefaultForSort`) for non-scalar inits, and updated header branding to `Verin SMT-LIB2 backend`.
+  - `test/formal-provers.test.ts`: added test #3 verifying balanced parens, 0 internal var leaks, 0 bad views, string concat operators, and `GateFlags` bitset definitions across Lean 4, TLA+, and SMT-LIB2 on all SCXML + bitset machines.
+- **Measurement:**
+  - Audited all 17 examples + SCXML/bitset corpus ports across Lean 4, TLA+, and SMT-LIB2: **0 internal var leaks, 0 non-scalar view sort mismatches, 100% balanced SMT-LIB2 parentheses**.
+  - `test/formal-provers.test.ts`, `test/verify-formal.test.ts`, `test/verify-typed-domains.test.ts`, `test/scxml-compound.test.ts`: **15 / 15 PASS**.
+- **Verdict:** **PROMOTED.**

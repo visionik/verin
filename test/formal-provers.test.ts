@@ -82,3 +82,41 @@ final state ship
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test("3. SCXML compound/history/raise + bitset formal exports (Lean 4, TLA+, SMT-LIB2) are clean and leak-free", () => {
+  const internalVarRe = /__(scxml|shist|dhist|tless|sc_|par_|rep_|retry_|prev__)[A-Za-z0-9_]*/;
+  for (const rel of [
+    "examples/15-scxml-release-orchestrator.verin",
+    "corpus/ports/scxml-order-machine.verin",
+    "corpus/ports/tcp-flags-bitset.verin",
+  ]) {
+    const src = readFileSync(resolve(ROOT, rel), "utf8");
+    const { checked } = compile(src);
+    const smt = emitSmtLib(checked);
+    const lean = emitLean4(checked);
+    const tla = emitTlaPlus(checked);
+
+    assertBalancedParens(smt, `${rel} SMT-LIB2`);
+    assert.doesNotMatch(smt, internalVarRe, `${rel} SMT-LIB2 leaked internal compiler var`);
+    assert.doesNotMatch(lean, internalVarRe, `${rel} Lean 4 leaked internal compiler var`);
+    assert.doesNotMatch(tla, internalVarRe, `${rel} TLA+ leaked internal compiler var`);
+    assert.doesNotMatch(smt, /\(\) Int true\)/, `${rel} SMT-LIB2 emitted non-scalar view with bool fallback`);
+    assert.doesNotMatch(smt, /StateScript/, `${rel} SMT-LIB2 still references old StateScript branding`);
+  }
+
+  // Verify specific Lean 4 + TLA+ + SMT-LIB2 soundness details on 15-scxml-release-orchestrator
+  const relSrc = readFileSync(resolve(ROOT, "examples/15-scxml-release-orchestrator.verin"), "utf8");
+  const { checked } = compile(relSrc);
+  const lean = emitLean4(checked);
+  const tla = emitTlaPlus(checked);
+  const smt = emitSmtLib(checked);
+
+  assert.match(lean, /abbrev GateFlags := Int/);
+  assert.match(lean, /ms\.ctx\.log \+\+ "E:verify;"/);
+  assert.doesNotMatch(lean, /ms\.ctx\.msg/);
+  assert.doesNotMatch(lean, /S___tless_tr/);
+  assert.match(tla, /GateFlags == 0\.\.15/);
+  assert.match(tla, /log \\o "E:verify;"/);
+  assert.match(smt, /\(define-sort GateFlags \(\) Int\)/);
+  assert.match(smt, /\(= \(mod flags 16\) 15\)/);
+});

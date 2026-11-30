@@ -2,6 +2,39 @@ import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
 import { formalTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 
+function isInternalFormalVar(name: string): boolean {
+  return (
+    name.startsWith("__scxml_") ||
+    name.startsWith("__shist_") ||
+    name.startsWith("__dhist_") ||
+    name.startsWith("__sc_") ||
+    name.startsWith("__par_") ||
+    name.startsWith("__rep_") ||
+    name.startsWith("__retry_") ||
+    name === "__prev__" ||
+    name === "__tless_tr"
+  );
+}
+
+function leanDefaultForType(ty: string): string {
+  if (ty === "Bool") return "false";
+  if (ty === "String") return '""';
+  if (ty === "Float") return "0.0";
+  if (ty === "ByteArray") return "ByteArray.empty";
+  if (ty.startsWith("Array ")) return "#[]";
+  if (ty.startsWith("Option ")) return "none";
+  return "0";
+}
+
+function isStringTypedExpr(expr: Expr, stringVars?: Set<string>): boolean {
+  if (expr.kind === "string" || expr.kind === "raw") return true;
+  if (expr.kind === "ident" && stringVars?.has(expr.name)) return true;
+  if (expr.kind === "binary" && expr.op === "+") {
+    return isStringTypedExpr(expr.left, stringVars) || isStringTypedExpr(expr.right, stringVars);
+  }
+  return false;
+}
+
 // ============================================================================
 // Rung 4a: 1:1 Lean 4 Exporter (`--emit-lean`)
 // ============================================================================
@@ -11,6 +44,16 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
   checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };
   const ns = sanitizeIdent(moduleName);
+  const userVars = checked.program.vars.filter((v) => !isInternalFormalVar(v.name));
+  const ctxFieldSet = new Set(userVars.map((v) => v.name));
+  const ctxFieldTypes = new Map<string, string>(
+    userVars.map((v) => [v.name, inferLeanType(v.init, v.typeName)]),
+  );
+  const stringVars = new Set(
+    userVars
+      .filter((v) => inferLeanType(v.init, v.typeName) === "String")
+      .map((v) => v.name),
+  );
   const lines: string[] = [
     `/- Auto-generated 1:1 Lean 4 verification model from Verin -/`,
     ...(formalProg.uses.includes("unsafe.wasm")
@@ -37,7 +80,7 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
     lines.push(`structure ${leanIdent(st.name)} where`);
     for (const f of st.fields) {
       const ty = leanTypeFromName(f.typeName);
-      const def = f.defaultExpr ? ` := ${exprToLean(f.defaultExpr, false)}` : "";
+      const def = f.defaultExpr ? ` := ${exprToLean(f.defaultExpr, false, undefined, stringVars)}` : "";
       lines.push(`  ${leanIdent(f.name)} : ${ty}${def}`);
     }
     lines.push("  deriving Repr, DecidableEq");
@@ -52,24 +95,40 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   lines.push("  deriving Repr, DecidableEq");
   lines.push("");
 
-  // 2. Event inductive
-  const events = Array.from(checked.eventIds.keys()).filter((e) => e !== "*");
+  // 2. Event inductive (deduplicated after sanitization)
+  const rawEvents = Array.from(checked.eventIds.keys()).filter((e) => e !== "*");
+  const seenEventCtors = new Set<string>();
+  const eventCtorMap = new Map<string, string>();
+  for (const ev of rawEvents) {
+    let ctor = leanIdent(ev);
+    let suffix = 2;
+    while (seenEventCtors.has(ctor)) {
+      ctor = `${leanIdent(ev)}_${suffix++}`;
+    }
+    seenEventCtors.add(ctor);
+    eventCtorMap.set(ev, ctor);
+  }
   lines.push("inductive Event where");
-  if (events.length === 0) {
+  if (rawEvents.length === 0) {
     lines.push("  | tick");
   } else {
-    for (const ev of events) lines.push(`  | ${leanIdent(ev)}`);
+    for (const ev of rawEvents) lines.push(`  | ${eventCtorMap.get(ev)!}`);
   }
   lines.push("  deriving Repr, DecidableEq");
   lines.push("");
 
-  // 3. Durable Context structure
+  // 3. Durable Context structure (user-declared durable vars only, with type-safe defaults)
   lines.push("structure Context where");
-  if (checked.program.vars.length === 0) {
+  if (userVars.length === 0) {
     lines.push("  unit : Unit := ()");
   } else {
-    for (const v of checked.program.vars) {
-      lines.push(`  ${leanIdent(v.name)} : ${inferLeanType(v.init, v.typeName)} := ${exprToLean(v.init, false)}`);
+    for (const v of userVars) {
+      const ty = inferLeanType(v.init, v.typeName);
+      const initStr =
+        v.init.kind === "int" || v.init.kind === "float" || v.init.kind === "bool" || v.init.kind === "string" || v.init.kind === "struct_lit"
+          ? exprToLean(v.init, false, undefined, stringVars)
+          : leanDefaultForType(ty);
+      lines.push(`  ${leanIdent(v.name)} : ${ty} := ${initStr}`);
     }
   }
   lines.push("  deriving Repr, DecidableEq");
@@ -92,15 +151,26 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
     if (vw.params.length === 0 && vw.body.length === 1) {
       const s0 = vw.body[0];
       const vExpr = s0.kind === "expr" ? s0.expr : s0.kind === "return" ? s0.value : undefined;
-      if (vExpr) {
+      if (vExpr && vExpr.kind !== "record" && vExpr.kind !== "list") {
         const ty = inferLeanType(vExpr, vw.typeName);
         lines.push(`def ${leanIdent(vw.name)} (ms : MachineState) : ${ty} :=`);
-        lines.push(`  ${exprToLean(vExpr, true, viewNames)}`);
+        lines.push(`  ${exprToLean(vExpr, true, viewNames, stringVars)}`);
         lines.push("");
         viewNames.add(vw.name);
       }
     }
   }
+
+  const handlerParamEnv = (h: { params: string[]; paramTypes?: Array<string | undefined> }): Map<string, string> => {
+    const m = new Map<string, string>();
+    for (let i = 0; i < h.params.length; i++) {
+      const pName = h.params[i];
+      if (ctxFieldSet.has(pName)) continue;
+      const ty = leanTypeFromName(h.paramTypes?.[i]);
+      m.set(pName, leanDefaultForType(ty));
+    }
+    return m;
+  };
 
   // 5. Pure transition function `step : MachineState -> Event -> MachineState`
   lines.push("def step (ms : MachineState) (ev : Event) : MachineState :=");
@@ -115,29 +185,33 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
       byEvent.set(h.event, list);
     }
     for (const [evName, handlers] of byEvent) {
+      const evCtor = eventCtorMap.get(evName) ?? leanIdent(evName);
       if (handlers.length === 1 && !handlers[0].guard) {
         const h = handlers[0];
+        const pEnv = handlerParamEnv(h);
         const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
-        const ctxUpdate = buildLeanCtxUpdate(h.action, viewNames);
-        lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
+        const ctxUpdate = buildLeanCtxUpdate(h.action, ctxFieldTypes, viewNames, stringVars, pEnv);
+        lines.push(`  | State.${leanIdent(st.name)}, Event.${evCtor} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
       } else {
-        lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} =>`);
+        lines.push(`  | State.${leanIdent(st.name)}, Event.${evCtor} =>`);
         let chain = "ms";
         for (let idx = handlers.length - 1; idx >= 0; idx--) {
           const h = handlers[idx];
+          const pEnv = handlerParamEnv(h);
           const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
-          const ctxUpdate = buildLeanCtxUpdate(h.action, viewNames);
+          const ctxUpdate = buildLeanCtxUpdate(h.action, ctxFieldTypes, viewNames, stringVars, pEnv);
           const body = `{ state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`;
-          chain = h.guard ? `if ${exprToLean(h.guard, true, viewNames)} then ${body} else ${chain}` : body;
+          chain = h.guard ? `if ${exprToLean(h.guard, true, viewNames, stringVars, pEnv)} then ${body} else ${chain}` : body;
         }
         lines.push(`      ${chain}`);
       }
     }
     st.timers.forEach((tm, idx) => {
       const evName = `__timer_${st.name}_${idx}__`;
+      const evCtor = eventCtorMap.get(evName) ?? leanIdent(evName);
       const nextState = tm.target?.state ?? findTransitionTarget(tm.action) ?? st.name;
-      const ctxUpdate = buildLeanCtxUpdate(tm.action, viewNames);
-      lines.push(`  | State.${leanIdent(st.name)}, Event.${leanIdent(evName)} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
+      const ctxUpdate = buildLeanCtxUpdate(tm.action, ctxFieldTypes, viewNames, stringVars);
+      lines.push(`  | State.${leanIdent(st.name)}, Event.${evCtor} => { state := State.${leanIdent(nextState)}, ctx := ${ctxUpdate} }`);
     });
   }
   lines.push("  | _, _ => ms");
@@ -148,14 +222,14 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   const safetyExpr =
     safetyProps.length === 0
       ? "True"
-      : safetyProps.map((e) => exprToLeanProp(e, viewNames)).join(" ∧ ");
+      : safetyProps.map((e) => exprToLeanProp(e, viewNames, stringVars)).join(" ∧ ");
   lines.push(`def safetyInvariant (ms : MachineState) : Prop :=`);
   lines.push(`  ${safetyExpr}`);
   lines.push("");
 
   // 7. Liveness Goal (`eventually`)
   if (checked.program.eventuallyProps.length > 0) {
-    const liveExpr = checked.program.eventuallyProps.map((e) => exprToLeanProp(e, viewNames)).join(" ∧ ");
+    const liveExpr = checked.program.eventuallyProps.map((e) => exprToLeanProp(e, viewNames, stringVars)).join(" ∧ ");
     lines.push("def livenessGoal (ms : MachineState) : Prop :=");
     lines.push(`  ${liveExpr}`);
     lines.push("");
@@ -182,7 +256,14 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
   const formalProg = lowerTargetMatchesInProgram(checked.program, fTarget);
   checked = { ...checked, program: formalProg, states: lowerTargetMatchesInStates(checked.states, fTarget) };
   const mod = sanitizeIdent(moduleName);
-  const varNames = ["state", ...checked.program.vars.map((v) => sanitizeIdent(v.name))];
+  const userVars = checked.program.vars.filter((v) => !isInternalFormalVar(v.name));
+  const userVarNameSet = new Set(userVars.map((v) => v.name));
+  const stringVars = new Set(
+    userVars
+      .filter((v) => v.init.kind === "string" || v.init.kind === "raw" || v.typeName === "str" || v.typeName === "string")
+      .map((v) => v.name),
+  );
+  const varNames = ["state", ...userVars.map((v) => sanitizeIdent(v.name))];
   const lines: string[] = [
     `---- MODULE ${mod} ----`,
     ...(formalProg.uses.includes("unsafe.wasm")
@@ -219,8 +300,8 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
     if (vw.params.length === 0 && vw.body.length === 1) {
       const s0 = vw.body[0];
       const vExpr = s0.kind === "expr" ? s0.expr : s0.kind === "return" ? s0.value : undefined;
-      if (vExpr) {
-        lines.push(`${sanitizeIdent(vw.name)} == ${exprToTla(vExpr)}`);
+      if (vExpr && vExpr.kind !== "record" && vExpr.kind !== "list") {
+        lines.push(`${sanitizeIdent(vw.name)} == ${exprToTla(vExpr, stringVars)}`);
         tlaViews++;
       }
     }
@@ -230,8 +311,8 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
   // Init
   lines.push("Init ==");
   lines.push(`  /\\ state = "${checked.manifest.initialState}"`);
-  for (const v of checked.program.vars) {
-    lines.push(`  /\\ ${sanitizeIdent(v.name)} = ${exprToTla(v.init)}`);
+  for (const v of userVars) {
+    lines.push(`  /\\ ${sanitizeIdent(v.name)} = ${exprToTla(v.init, stringVars)}`);
   }
   lines.push("");
 
@@ -244,17 +325,28 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
     seenActions.set(clean, n);
     return n === 1 ? clean : `${clean}_${n}`;
   };
+  const tlaParamEnv = (h: { params: string[]; paramTypes?: Array<string | undefined> }): Map<string, string> => {
+    const m = new Map<string, string>();
+    for (let i = 0; i < h.params.length; i++) {
+      const pName = h.params[i];
+      if (userVarNameSet.has(pName)) continue;
+      const pt = h.paramTypes?.[i]?.trim();
+      m.set(pName, pt === "str" || pt === "string" ? '""' : pt === "bool" || pt === "boolean" ? "FALSE" : "0");
+    }
+    return m;
+  };
   for (const st of checked.states) {
     for (const h of st.onHandlers) {
       if (h.event === "*") continue;
       const act = uniqueActionName(`On_${st.name}_${h.event}`);
       actionNames.push(act);
+      const pEnv = tlaParamEnv(h);
       const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
       lines.push(`${act} ==`);
       lines.push(`  /\\ state = "${st.name}"`);
-      if (h.guard) lines.push(`  /\\ ${exprToTla(h.guard)}`);
+      if (h.guard) lines.push(`  /\\ ${exprToTla(h.guard, stringVars, pEnv)}`);
       lines.push(`  /\\ state' = "${nextState}"`);
-      emitTlaVarUpdates(lines, checked.program.vars.map((v) => v.name), h.action);
+      emitTlaVarUpdates(lines, userVars.map((v) => v.name), h.action, stringVars, pEnv);
       lines.push("");
     }
     st.timers.forEach((tm, idx) => {
@@ -264,7 +356,7 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
       lines.push(`${act} ==`);
       lines.push(`  /\\ state = "${st.name}"`);
       lines.push(`  /\\ state' = "${nextState}"`);
-      emitTlaVarUpdates(lines, checked.program.vars.map((v) => v.name), tm.action);
+      emitTlaVarUpdates(lines, userVars.map((v) => v.name), tm.action, stringVars);
       lines.push("");
     });
   }
@@ -281,14 +373,14 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
   const safety = [...checked.program.invariants, ...checked.program.ensures];
   lines.push("SafetyInv ==");
   if (safety.length === 0) lines.push("  TRUE");
-  else for (const s of safety) lines.push(`  /\\ ${exprToTla(s)}`);
+  else for (const s of safety) lines.push(`  /\\ ${exprToTla(s, stringVars)}`);
   lines.push("");
 
   // Liveness
   if (checked.program.eventuallyProps.length > 0) {
     lines.push("Liveness ==");
     for (const l of checked.program.eventuallyProps) {
-      lines.push(`  /\\ <>(${exprToTla(l)})`);
+      lines.push(`  /\\ <>(${exprToTla(l, stringVars)})`);
     }
     lines.push("");
   }
@@ -369,21 +461,43 @@ function findTransitionTarget(stmts: Stmt[]): string | undefined {
   return undefined;
 }
 
-function buildLeanCtxUpdate(stmts: Stmt[], viewNames?: Set<string>): string {
+function buildLeanCtxUpdate(
+  stmts: Stmt[],
+  ctxFieldTypes: Map<string, string>,
+  viewNames?: Set<string>,
+  stringVars?: Set<string>,
+  paramEnv?: Map<string, string>,
+): string {
   const updates = new Map<string, string>();
   for (const s of stmts) {
     if (s.kind === "assign") {
+      const lhsTy = ctxFieldTypes.get(s.name);
+      if (!lhsTy) continue;
       const k = leanIdent(s.name);
-      if (s.op === "=") updates.set(k, exprToLean(s.value, true, viewNames));
-      else if (s.op === "+=") updates.set(k, `(${updates.get(k) ?? `ms.ctx.${k}`}) + ${exprToLean(s.value, true, viewNames)}`);
-      else if (s.op === "-=") updates.set(k, `(${updates.get(k) ?? `ms.ctx.${k}`}) - ${exprToLean(s.value, true, viewNames)}`);
+      const rhs =
+        s.value.kind === "ident" && isInternalFormalVar(s.value.name)
+          ? leanDefaultForType(lhsTy)
+          : exprToLean(s.value, true, viewNames, stringVars, paramEnv);
+      if (s.op === "=") updates.set(k, rhs);
+      else if (s.op === "+=") {
+        const op = stringVars?.has(s.name) ? "++" : "+";
+        updates.set(k, `(${updates.get(k) ?? `ms.ctx.${k}`}) ${op} ${rhs}`);
+      } else if (s.op === "-=") {
+        updates.set(k, `(${updates.get(k) ?? `ms.ctx.${k}`}) - ${rhs}`);
+      }
     }
   }
   if (updates.size === 0) return "ms.ctx";
   return `{ ms.ctx with ${Array.from(updates.entries()).map(([k, v]) => `${k} := ${v}`).join(", ")} }`;
 }
 
-function exprToLean(expr: Expr, useCtx: boolean, viewNames?: Set<string>): string {
+function exprToLean(
+  expr: Expr,
+  useCtx: boolean,
+  viewNames?: Set<string>,
+  stringVars?: Set<string>,
+  paramEnv?: Map<string, string>,
+): string {
   switch (expr.kind) {
     case "int":
     case "float":
@@ -392,28 +506,37 @@ function exprToLean(expr: Expr, useCtx: boolean, viewNames?: Set<string>): strin
       return expr.value ? "true" : "false";
     case "string":
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
+    case "list":
+      return `#[${expr.elements.map((el) => exprToLean(el, useCtx, viewNames, stringVars, paramEnv)).join(", ")}]`;
     case "ident":
+      if (paramEnv?.has(expr.name)) return paramEnv.get(expr.name)!;
+      if (isInternalFormalVar(expr.name)) return "0";
       if (useCtx && viewNames?.has(expr.name)) return `(${leanIdent(expr.name)} ms)`;
       return useCtx ? `ms.ctx.${leanIdent(expr.name)}` : leanIdent(expr.name);
     case "prop":
       if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
         return `${leanIdent(expr.object.name)}.${leanIdent(expr.prop)}`;
       }
-      return `${exprToLean(expr.object, useCtx, viewNames)}.${leanIdent(expr.prop)}`;
+      return `${exprToLean(expr.object, useCtx, viewNames, stringVars, paramEnv)}.${leanIdent(expr.prop)}`;
     case "struct_lit": {
-      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames)}`).join(", ");
+      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames, stringVars, paramEnv)}`).join(", ");
       return `{ ${fs} : ${leanIdent(expr.structName)} }`;
     }
     case "struct_with": {
-      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames)}`).join(", ");
-      return `{ ${exprToLean(expr.base, useCtx, viewNames)} with ${fs} }`;
+      const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames, stringVars, paramEnv)}`).join(", ");
+      return `{ ${exprToLean(expr.base, useCtx, viewNames, stringVars, paramEnv)} with ${fs} }`;
     }
     case "unary":
-      return expr.op === "!" ? `(!${exprToLean(expr.expr, useCtx, viewNames)})` : `(-${exprToLean(expr.expr, useCtx, viewNames)})`;
+      return expr.op === "!" ? `(!${exprToLean(expr.expr, useCtx, viewNames, stringVars, paramEnv)})` : `(-${exprToLean(expr.expr, useCtx, viewNames, stringVars, paramEnv)})`;
     case "ternary":
-      return `(if ${exprToLean(expr.cond, useCtx, viewNames)} then ${exprToLean(expr.thenExpr, useCtx, viewNames)} else ${exprToLean(expr.elseExpr, useCtx, viewNames)})`;
-    case "binary":
-      return `(${exprToLean(expr.left, useCtx, viewNames)} ${expr.op} ${exprToLean(expr.right, useCtx, viewNames)})`;
+      return `(if ${exprToLean(expr.cond, useCtx, viewNames, stringVars, paramEnv)} then ${exprToLean(expr.thenExpr, useCtx, viewNames, stringVars, paramEnv)} else ${exprToLean(expr.elseExpr, useCtx, viewNames, stringVars, paramEnv)})`;
+    case "binary": {
+      const op =
+        expr.op === "+" && (isStringTypedExpr(expr.left, stringVars) || isStringTypedExpr(expr.right, stringVars))
+          ? "++"
+          : expr.op;
+      return `(${exprToLean(expr.left, useCtx, viewNames, stringVars, paramEnv)} ${op} ${exprToLean(expr.right, useCtx, viewNames, stringVars, paramEnv)})`;
+    }
     case "call":
       if (
         expr.callee.kind === "ident" &&
@@ -428,19 +551,19 @@ function exprToLean(expr: Expr, useCtx: boolean, viewNames?: Set<string>): strin
         expr.callee.object.name === "math" &&
         expr.args.length === 2
       ) {
-        const a = exprToLean(expr.args[0], useCtx, viewNames);
-        const b = exprToLean(expr.args[1], useCtx, viewNames);
+        const a = exprToLean(expr.args[0], useCtx, viewNames, stringVars, paramEnv);
+        const b = exprToLean(expr.args[1], useCtx, viewNames, stringVars, paramEnv);
         if (expr.callee.prop === "band") return `(Int.ofNat (Int.toNat ${a} &&& Int.toNat ${b}))`;
         if (expr.callee.prop === "bor") return `(Int.ofNat (Int.toNat ${a} ||| Int.toNat ${b}))`;
       }
       return "true";
     case "match": {
-      const subj = exprToLean(expr.subject, useCtx, viewNames);
+      const subj = exprToLean(expr.subject, useCtx, viewNames, stringVars, paramEnv);
       let chain = "0";
       for (let i = expr.arms.length - 1; i >= 0; i--) {
         const arm = expr.arms[i];
         const lastStmt = arm.body[arm.body.length - 1];
-        const bodyStr = lastStmt?.kind === "expr" ? exprToLean(lastStmt.expr, useCtx, viewNames) : "0";
+        const bodyStr = lastStmt?.kind === "expr" ? exprToLean(lastStmt.expr, useCtx, viewNames, stringVars, paramEnv) : "0";
         const cond = patternCondLean(subj, arm.pattern, arm.guard, useCtx);
         chain = cond === "true" ? bodyStr : `(if ${cond} then ${bodyStr} else ${chain})`;
       }
@@ -477,18 +600,18 @@ function patternCondLean(subj: string, pat: MatchPattern, guard: Expr | undefine
   return base === "true" ? g : `(${base} && ${g})`;
 }
 
-function exprToLeanProp(expr: Expr, viewNames?: Set<string>): string {
+function exprToLeanProp(expr: Expr, viewNames?: Set<string>, stringVars?: Set<string>): string {
   switch (expr.kind) {
     case "bool":
       return expr.value ? "True" : "False";
     case "unary":
-      return expr.op === "!" ? `¬(${exprToLeanProp(expr.expr, viewNames)})` : `(-${exprToLean(expr.expr, true, viewNames)})`;
+      return expr.op === "!" ? `¬(${exprToLeanProp(expr.expr, viewNames, stringVars)})` : `(-${exprToLean(expr.expr, true, viewNames, stringVars)})`;
     case "binary": {
-      if (expr.op === "&&") return `(${exprToLeanProp(expr.left, viewNames)} ∧ ${exprToLeanProp(expr.right, viewNames)})`;
-      if (expr.op === "||") return `(${exprToLeanProp(expr.left, viewNames)} ∨ ${exprToLeanProp(expr.right, viewNames)})`;
-      if (expr.op === "==") return `(${exprToLean(expr.left, true, viewNames)} = ${exprToLean(expr.right, true, viewNames)})`;
-      if (expr.op === "!=") return `(${exprToLean(expr.left, true, viewNames)} ≠ ${exprToLean(expr.right, true, viewNames)})`;
-      return `(${exprToLean(expr.left, true, viewNames)} ${expr.op} ${exprToLean(expr.right, true, viewNames)})`;
+      if (expr.op === "&&") return `(${exprToLeanProp(expr.left, viewNames, stringVars)} ∧ ${exprToLeanProp(expr.right, viewNames, stringVars)})`;
+      if (expr.op === "||") return `(${exprToLeanProp(expr.left, viewNames, stringVars)} ∨ ${exprToLeanProp(expr.right, viewNames, stringVars)})`;
+      if (expr.op === "==") return `(${exprToLean(expr.left, true, viewNames, stringVars)} = ${exprToLean(expr.right, true, viewNames, stringVars)})`;
+      if (expr.op === "!=") return `(${exprToLean(expr.left, true, viewNames, stringVars)} ≠ ${exprToLean(expr.right, true, viewNames, stringVars)})`;
+      return `(${exprToLean(expr.left, true, viewNames, stringVars)} ${expr.op} ${exprToLean(expr.right, true, viewNames, stringVars)})`;
     }
     case "call":
       if (
@@ -507,14 +630,26 @@ function exprToLeanProp(expr: Expr, viewNames?: Set<string>): string {
   }
 }
 
-function emitTlaVarUpdates(lines: string[], allVars: string[], stmts: Stmt[]): void {
+function emitTlaVarUpdates(
+  lines: string[],
+  allVars: string[],
+  stmts: Stmt[],
+  stringVars?: Set<string>,
+  paramEnv?: Map<string, string>,
+): void {
+  const allowed = new Set(allVars);
   const modified = new Map<string, string>();
   for (const s of stmts) {
     if (s.kind === "assign") {
+      if (!allowed.has(s.name)) continue;
       const k = sanitizeIdent(s.name);
-      if (s.op === "=") modified.set(k, exprToTla(s.value));
-      else if (s.op === "+=") modified.set(k, `${k} + ${exprToTla(s.value)}`);
-      else if (s.op === "-=") modified.set(k, `${k} - ${exprToTla(s.value)}`);
+      const rhs =
+        s.value.kind === "ident" && isInternalFormalVar(s.value.name)
+          ? (stringVars?.has(s.name) ? '""' : "0")
+          : exprToTla(s.value, stringVars, paramEnv);
+      if (s.op === "=") modified.set(k, rhs);
+      else if (s.op === "+=") modified.set(k, `${k} ${stringVars?.has(s.name) ? "\\o" : "+"} ${rhs}`);
+      else if (s.op === "-=") modified.set(k, `${k} - ${rhs}`);
     }
   }
   const unchanged: string[] = [];
@@ -551,7 +686,7 @@ function tlaBitOrConst(x: string, mask: number): string {
   return `(${x} + ${adds.join(" + ")})`;
 }
 
-function exprToTla(expr: Expr): string {
+function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, string>): string {
   switch (expr.kind) {
     case "int":
     case "float":
@@ -560,28 +695,36 @@ function exprToTla(expr: Expr): string {
       return expr.value ? "TRUE" : "FALSE";
     case "string":
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
+    case "list":
+      return `<<${expr.elements.map((el) => exprToTla(el, stringVars, paramEnv)).join(", ")}>>`;
     case "ident":
+      if (paramEnv?.has(expr.name)) return paramEnv.get(expr.name)!;
+      if (isInternalFormalVar(expr.name)) return "0";
       return sanitizeIdent(expr.name);
     case "prop":
       if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
         return `"${expr.prop}"`;
       }
-      return `${exprToTla(expr.object)}.${sanitizeIdent(expr.prop)}`;
+      return `${exprToTla(expr.object, stringVars, paramEnv)}.${sanitizeIdent(expr.prop)}`;
     case "struct_lit": {
-      const fs = expr.entries.map((e) => `${sanitizeIdent(e.key)} |-> ${exprToTla(e.value)}`).join(", ");
+      const fs = expr.entries.map((e) => `${sanitizeIdent(e.key)} |-> ${exprToTla(e.value, stringVars, paramEnv)}`).join(", ");
       return `[ ${fs} ]`;
     }
     case "struct_with": {
-      const fs = expr.entries.map((e) => `!.${sanitizeIdent(e.key)} = ${exprToTla(e.value)}`).join(", ");
-      return `[ ${exprToTla(expr.base)} EXCEPT ${fs} ]`;
+      const fs = expr.entries.map((e) => `!.${sanitizeIdent(e.key)} = ${exprToTla(e.value, stringVars, paramEnv)}`).join(", ");
+      return `[ ${exprToTla(expr.base, stringVars, paramEnv)} EXCEPT ${fs} ]`;
     }
     case "unary":
-      return expr.op === "!" ? `~(${exprToTla(expr.expr)})` : `(-${exprToTla(expr.expr)})`;
+      return expr.op === "!" ? `~(${exprToTla(expr.expr, stringVars, paramEnv)})` : `(-${exprToTla(expr.expr, stringVars, paramEnv)})`;
     case "ternary":
-      return `(IF ${exprToTla(expr.cond)} THEN ${exprToTla(expr.thenExpr)} ELSE ${exprToTla(expr.elseExpr)})`;
+      return `(IF ${exprToTla(expr.cond, stringVars, paramEnv)} THEN ${exprToTla(expr.thenExpr, stringVars, paramEnv)} ELSE ${exprToTla(expr.elseExpr, stringVars, paramEnv)})`;
     case "binary": {
       const map: Record<string, string> = { "==": "=", "!=": "#", "&&": "/\\", "||": "\\/" };
-      return `(${exprToTla(expr.left)} ${map[expr.op] ?? expr.op} ${exprToTla(expr.right)})`;
+      const op =
+        expr.op === "+" && (isStringTypedExpr(expr.left, stringVars) || isStringTypedExpr(expr.right, stringVars))
+          ? "\\o"
+          : map[expr.op] ?? expr.op;
+      return `(${exprToTla(expr.left, stringVars, paramEnv)} ${op} ${exprToTla(expr.right, stringVars, paramEnv)})`;
     }
     case "call":
       if (
@@ -597,17 +740,17 @@ function exprToTla(expr: Expr): string {
         expr.callee.object.name === "math" &&
         expr.args.length === 2
       ) {
-        const a = exprToTla(expr.args[0]);
+        const a = exprToTla(expr.args[0], stringVars, paramEnv);
         const b = expr.args[1];
         if (expr.callee.prop === "band" && b.kind === "int") return tlaBitAndConst(a, Math.trunc(b.value));
         if (expr.callee.prop === "bor" && b.kind === "int") return tlaBitOrConst(a, Math.trunc(b.value));
       }
       return "TRUE";
     case "match": {
-      const subj = exprToTla(expr.subject);
+      const subj = exprToTla(expr.subject, stringVars, paramEnv);
       const clauses = expr.arms.map((arm) => {
         const lastStmt = arm.body[arm.body.length - 1];
-        const bodyStr = lastStmt?.kind === "expr" ? exprToTla(lastStmt.expr) : "0";
+        const bodyStr = lastStmt?.kind === "expr" ? exprToTla(lastStmt.expr, stringVars, paramEnv) : "0";
         if (arm.pattern.kind === "wildcard" && !arm.guard) return `OTHER -> ${bodyStr}`;
         const cond = patternCondTla(subj, arm.pattern, arm.guard);
         return `${cond} -> ${bodyStr}`;
