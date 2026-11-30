@@ -990,3 +990,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`195 / 226 (86.3%)` outright wins vs OG** (up from 189/226 at v0.6.0), **geomean `2.517x`**!
   - Guardrails: `test/llvm-parity.test.ts` + `test/scxml-compound.test.ts` + `test/fuzz-scxml-differential.test.ts` (1,000 fuzzed SCXML transitions + 3-engine differential + crash-rehydrate): **10 / 10 PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 58 - Durable Typed-Array Local Unboxing + Static `hasTransact` CoW Guard Elision -> `priority-heap` -35.8% (`0.272us`) & Geomean `2.532x`
+- **Category:** Faster (Mid-End IR + LLVM Native Durable Typed-Array & Map Codegen)
+- **Hypothesis:** Profiling `priority-heap.verin` revealed two missed LLVM optimizations: (1) `bindLocals` (`src/llvm-emit.ts:793`) passed only `localNumArrayElem` (forgetting `this.ir.durableNumArrays`) into `inferBlockLocalTypes`, so locals loaded from durable typed arrays (`pp = prios[parent]`, `lp = prios[size]`, `lid = ids[size]`) stayed boxed `VerinVal` (`i64`), causing writes (`prios[pos] = pp`) to fall back to `@verin_index_set_dyn` instead of inline `store double` / `store i32`; and (2) every mutation on a durable typed array or map emitted `@verin_tbuf_cow_durable` / `@verin_map_cow_durable` even when the machine never uses `transact` or `sandbox` anywhere. Passing `durableNumArrays` into `inferBlockLocalTypes`, inlining `.len` on durable typed arrays, and adding static `ir.hasTransact` to elide no-op CoW guards unlocks direct 1-cycle loads/stores inside hot durable data-structure loops.
+- **Changes:**
+  - `src/ir.ts`: added static `hasTransact` analysis on `IrModule`.
+  - `src/llvm-emit.ts`: included `this.ir.durableNumArrays` in `inferBlockLocalTypes` (for non-user-fn blocks) and inline `.len` lowering, and guarded `@verin_tbuf_cow_durable` / `@verin_map_cow_durable` calls behind `this.ir.hasTransact`.
+  - `corpus/benchmarks.sqlite`, `corpus/REPORT.md`: refreshed Batches 1, 3, 5, 10, 11, 16, and 34 (35 libraries) and checkpointed SQLite back to `DELETE` mode.
+- **Measurement:**
+  - `priority-heap` LLVM IR: `@verin_tbuf_cow_durable` `10 -> 0`, `@verin_map_cow_durable` `2 -> 0`, `@verin_index_set_dyn` `4 -> 0`, `@verin_get_index_i32` `11 -> 4`, `@verin_bin_op` `2 -> 0`; latency **`0.424us -> 0.272us` (`-35.8%`, `1.56x` faster; `-41.9%` vs v0.6.0)**.
+  - `memcached-proto` flipped to **`1.05x`** vs V8; `trouter` **`0.665 -> 0.587us (-11.7%)`**; `consistent-hash` **`0.045us (1.72x vs V8)`**.
+  - **226-Library Corpus Scoreboard:** **`195 / 226 (86.3%)` wins**, geomean **`2.532x`**!
+  - Guardrails: `test/v06-target-and-wasm.test.ts` (4/4) and `test/v06-stdlib-perf.test.ts` Durable Map/BitSet/TypedBuf `transact` CoW rollback: **all PASS**.
+- **Verdict:** **PROMOTED.**

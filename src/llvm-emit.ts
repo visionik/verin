@@ -790,7 +790,11 @@ class LlvmFnBuilder {
     };
     scanMutRefAllS(stmts);
 
-    const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, new Set(this.localNumArrayElem.keys()));
+    const allNumArrays = new Set<string>([
+      ...this.localNumArrayElem.keys(),
+      ...(this.inUserFn ? [] : Array.from(this.ir.durableNumArrays.keys()).filter((k) => !paramNames.includes(k))),
+    ]);
+    const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays);
     for (const p of paramRegs) {
       if (p.isMutPtr || p.abi === "mutptr") {
         this.localSlots.set(p.name, { ptr: p.reg, ty: "val" });
@@ -4005,7 +4009,11 @@ class LlvmFnBuilder {
             this.emit(`${d} = uitofp i32 ${pos} to double`);
             return d;
           }
-          if (expr.prop === "len" && this.localNumArrayElem.has(expr.object.name)) {
+          if (
+            expr.prop === "len" &&
+            (this.localNumArrayElem.has(expr.object.name) ||
+              (!this.localSlots.has(expr.object.name) && this.ir.durableNumArrays.has(expr.object.name)))
+          ) {
             const obj = this.emitExpr(expr.object);
             const raw = this.fresh("tl_raw");
             const tp = this.fresh("tl_p");
@@ -6063,6 +6071,7 @@ class LlvmFnBuilder {
       const m = expr.callee.prop;
       // Durable CoW guard for mutating 2-dot methods (`arr.heap.push`, `arr.heap.pop`, `b.push.*`)
       if (
+        this.ir.hasTransact &&
         (ns === "heap" || ns === "push") &&
         expr.callee.object.object.kind === "ident" &&
         !this.localSlots.has(expr.callee.object.object.name)
@@ -6235,6 +6244,7 @@ class LlvmFnBuilder {
       const m = expr.callee.prop;
       // Durable CoW guard before mutating a durable Map / BitSet / TypedBuf directly (`cache.set`, `cache.del`, `cache.evict`, `bits.set`, `bits.clear`, `buf.copy`)
       if (
+        this.ir.hasTransact &&
         ["set", "del", "evict", "clear", "copy", "consume", "extend", "append", "push", "pop", "swap", "fill"].includes(m) &&
         expr.callee.object.kind === "ident" &&
         !this.localSlots.has(expr.callee.object.name)
@@ -8296,14 +8306,16 @@ class LlvmFnBuilder {
             return;
           }
         }
-        // Opt D: If mutating a durable `var` typed array, trigger O(1) CoW check if inside a `transact`!
+        // Opt D: If mutating a durable `var` typed array, trigger O(1) CoW check if machine uses `transact`!
         let durableElemType: string | undefined;
         if (stmt.target.kind === "ident" && !this.localSlots.has(stmt.target.name) && this.ir.durableNumArrays.has(stmt.target.name)) {
           const fld = this.lookupDurable(stmt.target.name);
           if (fld) {
             durableElemType = this.ir.durableNumArrays.get(stmt.target.name);
-            const fp = this.emitFieldPtr(fld.structFieldIdx);
-            this.emit(`call void @verin_tbuf_cow_durable(ptr %m, ptr ${fp})`);
+            if (this.ir.hasTransact) {
+              const fp = this.emitFieldPtr(fld.structFieldIdx);
+              this.emit(`call void @verin_tbuf_cow_durable(ptr %m, ptr ${fp})`);
+            }
           }
         }
         const obj = this.emitExpr(stmt.target);

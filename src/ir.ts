@@ -57,6 +57,7 @@ export interface IrModule {
   views: IrViewMeta[];
   fns: IrFnMeta[];
   hasPostpone: boolean;
+  hasTransact: boolean;
   isWasm32?: boolean;
   checked: CheckedProgram;
 }
@@ -814,6 +815,50 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
         st.timers.some((t) => stmtsHavePostpone(t.action)),
     );
 
+  const exprHasTransact = (e: Expr | undefined): boolean => {
+    if (!e) return false;
+    if (e.kind === "transact") return true;
+    switch (e.kind) {
+      case "binary": return exprHasTransact(e.left) || exprHasTransact(e.right);
+      case "unary": case "spread": case "try": case "try_propagate": return exprHasTransact(e.expr);
+      case "ternary": return exprHasTransact(e.cond) || exprHasTransact(e.thenExpr) || exprHasTransact(e.elseExpr);
+      case "call": return exprHasTransact(e.callee) || e.args.some(exprHasTransact);
+      case "prop": return exprHasTransact(e.object);
+      case "index": return exprHasTransact(e.object) || exprHasTransact(e.index);
+      case "list": return e.items.some(exprHasTransact);
+      case "record": return e.entries.some((en) => exprHasTransact(en.value));
+      case "struct_lit": return e.entries.some((f) => exprHasTransact(f.value));
+      case "struct_with": return exprHasTransact(e.base) || e.entries.some((f) => exprHasTransact(f.value));
+      case "match": return exprHasTransact(e.subject) || e.arms.some((a) => exprHasTransact(a.guard) || stmtsHaveTransact(a.body));
+      case "try_block": case "with_ctx": case "within": case "cd": return stmtsHaveTransact(e.body);
+      default: return false;
+    }
+  };
+  const stmtsHaveTransact = (ss: Stmt[]): boolean => {
+    for (const s of ss) {
+      if (s.kind === "assign" && exprHasTransact(s.value)) return true;
+      if (s.kind === "index_assign" && (exprHasTransact(s.target) || exprHasTransact(s.index) || exprHasTransact(s.value))) return true;
+      if (s.kind === "if" && (exprHasTransact(s.cond) || stmtsHaveTransact(s.thenBranch) || stmtsHaveTransact(s.elseBranch))) return true;
+      if (s.kind === "for" && (exprHasTransact(s.iterable) || stmtsHaveTransact(s.body))) return true;
+      if (s.kind === "while" && (exprHasTransact(s.cond) || stmtsHaveTransact(s.body))) return true;
+      if (s.kind === "defer" && stmtsHaveTransact(s.body)) return true;
+      if (s.kind === "expr" && exprHasTransact(s.expr)) return true;
+      if (s.kind === "return" && exprHasTransact(s.value)) return true;
+    }
+    return false;
+  };
+  const hasTransact =
+    stmtsHaveTransact(checked.program.topStmts) ||
+    checked.program.fns.some((f) => stmtsHaveTransact(f.body)) ||
+    checked.states.some(
+      (st) =>
+        stmtsHaveTransact(st.entry) ||
+        stmtsHaveTransact(st.body) ||
+        stmtsHaveTransact(st.exit) ||
+        st.onHandlers.some((h) => stmtsHaveTransact(h.action)) ||
+        st.timers.some((t) => stmtsHaveTransact(t.action)),
+    );
+
   return {
     version: checked.manifest.version,
     mode,
@@ -834,6 +879,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     views,
     fns,
     hasPostpone,
+    hasTransact,
     isWasm32: options.isWasm32 === true,
     checked,
   };
