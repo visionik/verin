@@ -1174,3 +1174,24 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **226-Library Corpus Scoreboard:** **`203 / 226 (89.8%)` outright wins vs OG** (+14 wins over v0.6.0; median **`2.58x` faster than V8**).
   - Tests: `test/llvm-emit.test.ts` (9/9), `test/bindgen.test.ts` (2/2), plus full postpone/journal/SCXML/durability/differential sweep (59/59) — **100% PASS**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 69 - Inline `VerinTypedBuf` `.push(x)`, `.push.byte(b)`, & 1-Byte `str.builder().push("c")` Fast Path in Fast i64 WASM (`wasm_inline_tbuf_push`)
+- **Category:** Faster Fast i64 WASM Codegen (`src/wasm-rt-emit.ts`)
+- **Hypothesis:** In Fast i64 WASM (`emitWasmRt`), every `.push.byte(b)` on `bytes` / `str.builder()` and every `.push(x)` on typed arrays (`u8`/`i32`/`u32`/`f64`) or 1-byte ASCII literals (`sb.push("/")`, `sb.push(" ")`) crossed the WASM instance import boundary into `runtime/verin_rt.wasm` (`verin_tbuf_push` / `verin_tbuf_push_byte` / `verin_str_builder_push_byte`), which V8 cannot inline across module instances. Now that `str.builder()` is backed by a flat arena `VerinTypedBuf` (Cycle 67), inlining the `len < cap && !(flags & VERIN_TBUF_SLICE) && elem_kind == expected` store directly in linear memory eliminates cross-instance calls and boxing on the fast path.
+- **Changes:**
+  - `src/wasm-rt-emit.ts`: added `wasm_inline_tbuf_push` (enabled by default, togglable via `VERIN_WASM_BETS`):
+    - Inlines `push.byte(b)` (`i32.store8` at `data + len` + `len++`) for both `bytes` and `str.builder()` `VerinTypedBuf` instances.
+    - Inlines 1-byte ASCII string literal `push("c")` directly into any `VERIN_ELEM_U8` `VerinTypedBuf` / `str.builder()`.
+    - Inlines numeric `push(x)` (`u8`, `i32`, `u32`, `f64`) on known typed-array locals/durables with single evaluation of `x` and exact fallback to `verin_tbuf_push` on capacity grow or slice views.
+- **Measurement:**
+  - Paired 7-run median A/B (`-wasm_inline_tbuf_push` vs `+wasm_inline_tbuf_push`, 100% bit-for-bit parity):
+    - `dns-name-codec`: **`1.457us -> 1.084us (-25.6%)`**
+    - `rle-codec`: **`1.488us -> 1.243us (-16.5%)`**
+    - `base58-btc`: **`3.142us -> 2.730us (-13.1%)`**
+    - `normalize-path`: **`2.445us -> 2.158us (-11.8%)`**
+    - `kmp-search`: **`1.378us -> 1.295us (-6.0%, -6 B)`**
+    - `etag-http`: **`7.433us -> 7.099us (-4.5%)`**
+    - `roman-numerals`: **`1.069us -> 1.031us (-3.5%)`**
+  - Validation: **218 / 218** corpus Fast i64 WASM modules validated cleanly with V8 `WebAssembly.Module`; `test/corpus.test.ts` + `test/v06-stdlib-perf.test.ts` + `test/v06-target-and-wasm.test.ts`: **16 / 16 PASS**.
+- **Verdict:** **PROMOTED.**

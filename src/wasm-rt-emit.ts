@@ -3750,12 +3750,94 @@ class WasmFnEmitter {
       if (mName === "push" && expr.args.length >= 1) {
         const rv = this.allocLocal(I64);
         this.emitValExpr(recv); this.lset(rv);
+        const inlineTbufPush = isWasmBetEnabled("wasm_inline_tbuf_push", true);
+        const recvElemTy =
+          inlineTbufPush && recv.kind === "ident"
+            ? (this.localNumArrays.get(recv.name) ?? this.ir.durableNumArrays.get(recv.name))
+            : undefined;
         for (const a of expr.args) {
-          this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffe000000000000n); this.op(OP_I64_EQ);
+          if (inlineTbufPush && a.kind === "str" && a.value.length === 1 && a.value.charCodeAt(0) < 128) {
+            // Fast 1-byte ASCII string literal append directly into VerinTypedBuf u8 / str.builder!
+            const ch = a.value.charCodeAt(0);
+            const ptr = this.allocLocal(I32);
+            const len = this.allocLocal(I32);
+            this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+            this.enterIf(VOID);
+            this.lget(rv); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+            this.i32Load(4); this.ltee(len);
+            this.lget(ptr); this.i32Load(8); this.op(OP_I32_LT_U);
+            this.lget(ptr); this.i32Load(12); this.i32(64); this.op(OP_I32_AND); this.op(OP_I32_EQZ);
+            this.op(OP_I32_AND);
+            this.lget(ptr); this.u8Load(16); this.op(OP_I32_EQZ);
+            this.op(OP_I32_AND);
+            this.enterIf(VOID);
+            this.lget(ptr); this.i32Load(20); this.lget(len); this.op(OP_I32_ADD); this.i32(ch); this.u8Store(0);
+            this.lget(ptr); this.lget(len); this.i32(1); this.op(OP_I32_ADD); this.i32Store(4);
+            this.emitElse();
+            this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_tbuf_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.endBlock();
+            this.emitElse();
+            this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_LIST); this.op(OP_I64_EQ);
+            this.enterIf(VOID);
+            this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_list_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.emitElse();
+            this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_str_builder_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.endBlock();
+            this.endBlock();
+            continue;
+          }
+          if (
+            inlineTbufPush &&
+            (recvElemTy === "u8" || recvElemTy === "i32" || recvElemTy === "u32" || recvElemTy === "f64") &&
+            (recvElemTy !== "u8" || this.isKnownI64Expr(a) || a.kind === "num")
+          ) {
+            const elemKind = recvElemTy === "u8" ? 0 : recvElemTy === "u32" ? 4 : recvElemTy === "i32" ? 5 : 9;
+            const ptr = this.allocLocal(I32);
+            const len = this.allocLocal(I32);
+            const valLoc = this.allocLocal(recvElemTy === "f64" ? F64 : I32);
+            if (recvElemTy === "f64") { this.emitF64Expr(a); this.lset(valLoc); }
+            else { this.emitI32Expr(a); this.lset(valLoc); }
+            const emitBoxedArg = () => {
+              if (recvElemTy === "f64") { this.lget(valLoc); this.boxF64OnStack(); }
+              else if (recvElemTy === "u32") { this.lget(valLoc); this.op(OP_F64_CONVERT_I32_U); this.op(OP_I64_REINTERPRET_F64); }
+              else { this.lget(valLoc); this.op(OP_F64_CONVERT_I32_S); this.op(OP_I64_REINTERPRET_F64); }
+            };
+            this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+            this.enterIf(VOID);
+            this.lget(rv); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+            this.i32Load(4); this.ltee(len);
+            this.lget(ptr); this.i32Load(8); this.op(OP_I32_LT_U);
+            this.lget(ptr); this.i32Load(12); this.i32(96); this.op(OP_I32_AND); this.op(OP_I32_EQZ);
+            this.op(OP_I32_AND);
+            this.lget(ptr); this.u8Load(16); this.i32(elemKind); this.op(OP_I32_EQ);
+            this.op(OP_I32_AND);
+            this.enterIf(VOID);
+            if (recvElemTy === "u8") {
+              this.lget(ptr); this.i32Load(20); this.lget(len); this.op(OP_I32_ADD); this.lget(valLoc); this.u8Store(0);
+            } else if (recvElemTy === "i32" || recvElemTy === "u32") {
+              this.lget(ptr); this.i32Load(20); this.lget(len); this.i32(2); this.op(OP_I32_SHL); this.op(OP_I32_ADD); this.lget(valLoc); this.i32Store(0);
+            } else {
+              this.lget(ptr); this.i32Load(20); this.lget(len); this.i32(3); this.op(OP_I32_SHL); this.op(OP_I32_ADD); this.lget(valLoc); this.f64Store(0);
+            }
+            this.lget(ptr); this.lget(len); this.i32(1); this.op(OP_I32_ADD); this.i32Store(4);
+            this.emitElse();
+            this.pushM(); this.lget(rv); emitBoxedArg(); this.callImp("verin_tbuf_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.endBlock();
+            this.emitElse();
+            this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_LIST); this.op(OP_I64_EQ);
+            this.enterIf(VOID);
+            this.pushM(); this.lget(rv); emitBoxedArg(); this.callImp("verin_list_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.emitElse();
+            this.pushM(); this.lget(rv); emitBoxedArg(); this.callImp("verin_str_builder_push", [I32, I64, I64], [I64]); this.op(OP_DROP);
+            this.endBlock();
+            this.endBlock();
+            continue;
+          }
+          this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
           this.enterIf(I64);
           this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_tbuf_push", [I32, I64, I64], [I64]);
           this.emitElse();
-          this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffb000000000000n); this.op(OP_I64_EQ);
+          this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_LIST); this.op(OP_I64_EQ);
           this.enterIf(I64);
           this.pushM(); this.lget(rv); this.emitValExpr(a); this.callImp("verin_list_push", [I32, I64, I64], [I64]);
           this.emitElse();
@@ -3770,7 +3852,33 @@ class WasmFnEmitter {
       if (mName === "push.byte" && expr.args.length === 1) {
         const rv = this.allocLocal(I64);
         this.emitValExpr(recv); this.lset(rv);
-        this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(0xfffe000000000000n); this.op(OP_I64_EQ);
+        if (isWasmBetEnabled("wasm_inline_tbuf_push", true)) {
+          const bv = this.allocLocal(I32);
+          const ptr = this.allocLocal(I32);
+          const len = this.allocLocal(I32);
+          this.emitI32Expr(expr.args[0]); this.lset(bv);
+          this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+          this.enterIf(I64);
+          this.lget(rv); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+          this.i32Load(4); this.ltee(len);
+          this.lget(ptr); this.i32Load(8); this.op(OP_I32_LT_U);
+          this.lget(ptr); this.i32Load(12); this.i32(64); this.op(OP_I32_AND); this.op(OP_I32_EQZ);
+          this.op(OP_I32_AND);
+          this.lget(ptr); this.u8Load(16); this.op(OP_I32_EQZ);
+          this.op(OP_I32_AND);
+          this.enterIf(I64);
+          this.lget(ptr); this.i32Load(20); this.lget(len); this.op(OP_I32_ADD); this.lget(bv); this.u8Store(0);
+          this.lget(ptr); this.lget(len); this.i32(1); this.op(OP_I32_ADD); this.i32Store(4);
+          this.lget(rv);
+          this.emitElse();
+          this.pushM(); this.lget(rv); this.lget(bv); this.callImp("verin_tbuf_push_byte", [I32, I64, I32], [I64]);
+          this.endBlock();
+          this.emitElse();
+          this.pushM(); this.lget(rv); this.lget(bv); this.callImp("verin_str_builder_push_byte", [I32, I64, I32], [I64]);
+          this.endBlock();
+          return;
+        }
+        this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
         this.enterIf(I64);
         this.pushM(); this.lget(rv); this.emitI32Expr(expr.args[0]); this.callImp("verin_tbuf_push_byte", [I32, I64, I32], [I64]);
         this.emitElse();
