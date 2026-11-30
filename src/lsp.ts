@@ -91,7 +91,9 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
     { label: "write", detail: "fs.write(path, content) — transactional (rolled back on transact fail)" },
     { label: "edit", detail: "fs.edit(path, oldText, newText) — transactional search-and-replace" },
     { label: "append", detail: "fs.append(path, content)" },
-    { label: "glob", detail: "fs.glob(\"src/**/*.ts\") — skips .git & node_modules" },
+    { label: "read.batch", detail: "fs.read.batch(paths) -> { ok, failed } batch read" },
+    { label: "glob", detail: "fs.glob(p1, p2, ...) — variadic glob skipping .git & node_modules" },
+    { label: "glob.batch", detail: "fs.glob.batch(patterns) -> { ok, failed }" },
     { label: "list", detail: "fs.list(dir) -> [{ name, kind, size }]" },
     { label: "exists", detail: "fs.exists(path) -> bool" },
     { label: "stat", detail: "fs.stat(path) -> { exists, isFile, isDir, size }" },
@@ -167,6 +169,16 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
     { label: "round", detail: "math.round(n, decimals?)" },
     { label: "min", detail: "math.min(a, b)" },
     { label: "max", detail: "math.max(a, b)" },
+    { label: "band", detail: "math.band(a, b) -> bitwise AND" },
+    { label: "bor", detail: "math.bor(a, b) -> bitwise OR" },
+    { label: "bxor", detail: "math.bxor(a, b) -> bitwise XOR" },
+    { label: "bshl", detail: "math.bshl(a, n) -> bitwise shift left" },
+    { label: "bshr", detail: "math.bshr(a, n) -> logical shift right" },
+    { label: "rotl", detail: "math.rotl(a, n) -> 32-bit rotate left" },
+  ],
+  map: [
+    { label: "new", detail: "map.new(cap?) -> durable O(1) hash map (CoW transact safe)" },
+    { label: "lru", detail: "map.lru(maxCap) -> durable O(1) LRU cache map (CoW transact safe)" },
   ],
   host: [
     { label: "idempotencyKey", detail: "host.idempotencyKey(label?) -> durable `${traceId}:${seq}[:label]` key" },
@@ -177,11 +189,12 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
   ],
   bytes: [
     { label: "builder", detail: "bytes.builder(cap?) -> mutable byte buffer builder" },
+    { label: "from", detail: "bytes.from(strOrList) -> u8[]" },
     { label: "fromHex", detail: "bytes.fromHex(str) -> u8[]" },
     { label: "fromBase64", detail: "bytes.fromBase64(str) -> u8[]" },
   ],
   path: [
-    { label: "join", detail: "path.join(a, b) -> normalized POSIX path" },
+    { label: "join", detail: "path.join(a, b, ...) -> variadic normalized POSIX path" },
     { label: "ext", detail: "path.ext(p) -> file extension (e.g. '.html')" },
     { label: "base", detail: "path.base(p) -> basename" },
     { label: "dir", detail: "path.dir(p) -> dirname" },
@@ -193,13 +206,25 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
 };
 
 const CORE_KEYWORDS = [
-  "use", "as", "policy", "under", "state", "final", "on", "when", "after", "every", "entry", "exit",
-  "var", "const", "input", "sealed", "secret", "view", "fn", "struct", "enum", "soa", "with",
+  "use", "as", "policy", "under", "state", "initial", "final", "on", "when", "always", "after", "every", "entry", "exit",
+  "history", "deepHistory", "internal", "raise",
+  "var", "const", "input", "sealed", "secret", "view", "fn", "struct", "enum", "bitset", "soa", "with",
   "trait", "has", "contract", "run", "parallel", "race",
   "machine", "protocol", "flow", "frame", "grammar", "accepts", "emits", "emit", "postpone",
-  "repeat", "until", "retry", "break", "continue", "transact", "sandbox", "defer", "unwind", "errdefer", "commit", "rollback",
+  "repeat", "until", "retry", "while", "break", "continue", "transact", "sandbox", "defer", "unwind", "errdefer", "commit", "rollback",
   "invariant", "ensure", "eventually", "migrate", "from", "version", "match", "target", "wasm", "unsafe",
   "if", "else", "for", "in", "try", "return", "test", "assert", "start",
+];
+
+const BITSET_METHODS = [
+  { label: "all", detail: "all() -> bool (true if every declared bit is set)" },
+  { label: "any", detail: "any() -> bool (true if at least one declared bit is set)" },
+  { label: "none", detail: "none() -> bool (true if no declared bits are set)" },
+  { label: "count", detail: "count() -> int (hardware popcnt of set flags)" },
+  { label: "raw", detail: "raw() -> int (underlying packed integer mask)" },
+  { label: "has", detail: "has(mask) -> bool (true if all bits in mask are set)" },
+  { label: "clear", detail: "clear() -> empty bitset (0)" },
+  { label: "fill", detail: "fill() -> full bitset (ALL)" },
 ];
 
 const EDGE_VERBS = [
@@ -225,6 +250,12 @@ const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; titl
   { re: /\.length\b/g, find: ".length", replace: ".len", title: "Replace '.length' with '.len'" },
   { re: /===/g, find: "===", replace: "==", title: "Replace '===' with '=='" },
   { re: /!==/g, find: "!==", replace: "!=", title: "Replace '!==' with '!='" },
+  { re: /\.toLowerCase\(/g, find: ".toLowerCase(", replace: ".lower(", title: "Replace '.toLowerCase(' with '.lower('" },
+  { re: /\.toUpperCase\(/g, find: ".toUpperCase(", replace: ".upper(", title: "Replace '.toUpperCase(' with '.upper('" },
+  { re: /\bMath\.floor\(/g, find: "Math.floor(", replace: "math.floor(", title: "Replace 'Math.floor(' with 'math.floor('" },
+  { re: /\bMath\.max\(/g, find: "Math.max(", replace: "math.max(", title: "Replace 'Math.max(' with 'math.max('" },
+  { re: /\bMath\.min\(/g, find: "Math.min(", replace: "math.min(", title: "Replace 'Math.min(' with 'math.min('" },
+  { re: /\bMath\.abs\(/g, find: "Math.abs(", replace: "math.abs(", title: "Replace 'Math.abs(' with 'math.abs('" },
 ];
 
 export class LspServer {
@@ -391,22 +422,129 @@ export class LspServer {
     if (!doc) return [];
     const lineText = (doc.text.split("\n")[pos.line] ?? "").slice(0, pos.character);
 
-    // 1. After `-> ` -> suggest declared states!
-    if (/->\s*[A-Za-z0-9_]*$/.test(lineText)) {
+    // 1. After `-> ` or `internal -> ` -> suggest declared states, compound states, & .history/.deepHistory!
+    if (/->\s*[A-Za-z0-9_.]*$/.test(lineText)) {
       const states = doc.checked?.manifest.states ?? [];
-      return states
-        .filter((s) => s.name !== "__main__" && !s.name.startsWith("__"))
-        .map((s) => ({
+      const items: Array<{ label: string; kind: number; detail?: string }> = [];
+      const seen = new Set<string>();
+      for (const h of doc.checked?.program.stateHierarchy ?? []) {
+        if (h.isCompound) {
+          if (!seen.has(h.name)) {
+            seen.add(h.name);
+            items.push({
+              label: h.name,
+              kind: 7,
+              detail: `compound state ${h.name} (initial: ${h.initialChild ?? "?"})`,
+            });
+          }
+          items.push({ label: `${h.name}.history`, kind: 7, detail: `shallow history of compound state ${h.name}` });
+          items.push({ label: `${h.name}.deepHistory`, kind: 7, detail: `deep history of compound state ${h.name}` });
+        }
+      }
+      for (const s of states) {
+        if (s.name === "__main__" || s.name.startsWith("__") || seen.has(s.name)) continue;
+        seen.add(s.name);
+        items.push({
           label: s.name,
           kind: 7, // Class/State
           detail: `${s.isFinal ? "final " : ""}state ${s.name}(${s.params.join(", ")})`,
-        }));
+        });
+      }
+      if (items.length === 0) {
+        // Resilient mid-edit fallback when current line is incomplete
+        for (const m of doc.text.matchAll(/\b(?:initial\s+|final\s+)?state\s+([A-Za-z_][A-Za-z0-9_]*)/g)) {
+          const nm = m[1];
+          if (!seen.has(nm)) {
+            seen.add(nm);
+            items.push({ label: nm, kind: 7, detail: `state ${nm}` });
+          }
+        }
+      }
+      return items;
     }
 
-    // 2. After `ns.` -> suggest stdlib member functions!
+    // 1b. After `raise ` -> suggest declared `on` event names in the machine!
+    if (/\braise\s+[A-Za-z0-9_.]*$/.test(lineText)) {
+      const evNames = new Set<string>();
+      for (const st of doc.checked?.states ?? []) {
+        for (const h of st.onHandlers) {
+          if (h.event !== "*" && h.event !== "_" && !h.event.endsWith(".*")) evNames.add(h.event);
+        }
+      }
+      if (evNames.size === 0) {
+        // Resilient mid-edit fallback when cursor line has a syntax error
+        for (const m of doc.text.matchAll(/\bon\s+([A-Za-z_][A-Za-z0-9_.*,\s]*)/g)) {
+          for (const rawEv of m[1].split(",")) {
+            const ev = rawEv.trim().split(/[\s({]/)[0] ?? "";
+            if (ev && ev !== "*" && ev !== "_" && !ev.endsWith(".*")) evNames.add(ev);
+          }
+        }
+      }
+      return Array.from(evNames)
+        .sort()
+        .map((ev) => ({ label: ev, kind: 23, detail: `raise internal FIFO event '${ev}'` }));
+    }
+
+    // 2. After `ident.` -> static bitset constants, user bitset variables (shadows stdlib like `flags`), or stdlib members!
     const nsMatch = lineText.match(/\b([A-Za-z_][A-Za-z0-9_]*)\.[A-Za-z0-9_]*$/);
-    if (nsMatch && STDLIB_MEMBERS[nsMatch[1]]) {
-      return STDLIB_MEMBERS[nsMatch[1]].map((m) => ({ label: m.label, kind: 2, detail: m.detail }));
+    if (nsMatch) {
+      const ident = nsMatch[1];
+      let bitsets = doc.checked?.program.bitsets ?? [];
+      if (bitsets.length === 0 && /\bbitset\s+[A-Z]/.test(doc.text)) {
+        // Resilient mid-edit fallback when current line has a syntax error (e.g., trailing `flags.`)
+        const parsedBs: Array<{ name: string; backingType: "u8" | "u16" | "u32"; flags: Array<{ name: string; bit: number; mask: number }>; allMask: number }> = [];
+        for (const m of doc.text.matchAll(/\bbitset\s+([A-Z][A-Za-z0-9_]*)\s*(?::\s*(u8|u16|u32))?\s*\{([^}]*)\}/g)) {
+          const bName = m[1];
+          const backing = (m[2] as "u8" | "u16" | "u32") ?? "u32";
+          const names = m[3]
+            .split(/[,\n]/)
+            .map((s) => s.replace(/\/\/.*$/, "").trim())
+            .filter((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s));
+          let allMask = 0;
+          const fl = names.map((nm, idx) => {
+            const mask = 1 << idx;
+            allMask |= mask;
+            return { name: nm, bit: idx, mask };
+          });
+          parsedBs.push({ name: bName, backingType: backing, flags: fl, allMask });
+        }
+        bitsets = parsedBs as any;
+      }
+      const staticBs = bitsets.find((b) => b.name === ident);
+      if (staticBs) {
+        return [
+          ...staticBs.flags.map((f) => ({
+            label: f.name,
+            kind: 21,
+            detail: `${staticBs.name}.${f.name} = 0x${f.mask.toString(16).padStart(2, "0")} (bit ${f.bit})`,
+          })),
+          { label: "ALL", kind: 21, detail: `${staticBs.name}.ALL = 0x${staticBs.allMask.toString(16)}` },
+          { label: "NONE", kind: 21, detail: `${staticBs.name}.NONE = 0x00` },
+        ];
+      }
+      const bsByName = new Map(bitsets.map((b) => [b.name, b]));
+      const declVar = doc.checked?.program.vars.find((v) => v.name === ident);
+      const declInp = doc.checked?.program.inputs.find((i) => i.name === ident);
+      let varBs = (declVar?.typeName && bsByName.get(declVar.typeName)) || (declInp?.typeName && bsByName.get(declInp.typeName));
+      if (!varBs && bitsets.length > 0) {
+        const initRe = new RegExp(`\\b(?:var\\s+)?${ident}\\s*(?::\\s*([A-Za-z_][A-Za-z0-9_]*)|=\\s*([A-Z][A-Za-z0-9_]*)\\s*\\{)`);
+        const m = doc.text.match(initRe);
+        const bsName = m?.[1] ?? m?.[2];
+        if (bsName) varBs = bsByName.get(bsName);
+      }
+      if (varBs) {
+        return [
+          ...varBs.flags.map((f) => ({
+            label: f.name,
+            kind: 5,
+            detail: `flag ${f.name}: bool (bit ${f.bit}, mask 0x${f.mask.toString(16).padStart(2, "0")})`,
+          })),
+          ...BITSET_METHODS.map((m) => ({ label: m.label, kind: 2, detail: m.detail })),
+        ];
+      }
+      if (STDLIB_MEMBERS[ident]) {
+        return STDLIB_MEMBERS[ident].map((m) => ({ label: m.label, kind: 2, detail: m.detail }));
+      }
     }
 
     // 3. After `| ` -> suggest pipe verbs!
@@ -479,6 +617,31 @@ export class LspServer {
     const word = this.wordAt(doc.text, pos);
     if (!word) return null;
 
+    const bs = (doc.checked?.program.bitsets ?? []).find((b) => b.name === word);
+    if (bs) {
+      const rows = bs.flags
+        .map((f) => `| ${f.bit} | \`0x${f.mask.toString(16).padStart(2, "0")}\` | \`${f.name}\` |`)
+        .join("\n");
+      return {
+        contents: {
+          kind: "markdown",
+          value: `**Packed Bitset \`bitset ${bs.name} : ${bs.backingType}\`** (\`${bs.flags.length}\` flags, \`ALL = 0x${bs.allMask.toString(16)}\`)\n\n| Bit | Mask | Flag |\n| ---: | :--- | :--- |\n${rows}`,
+        },
+      };
+    }
+    const hNode = (doc.checked?.program.stateHierarchy ?? []).find((h) => h.shortName === word || h.name === word);
+    if (hNode && hNode.isCompound) {
+      const children = (doc.checked?.program.stateHierarchy ?? [])
+        .filter((c) => c.parent === hNode.name)
+        .map((c) => `\`${c.shortName}\``)
+        .join(", ");
+      return {
+        contents: {
+          kind: "markdown",
+          value: `**Compound State \`${hNode.name}\`**\n- Initial child: \`${hNode.initialChild ?? "none"}\`\n- Children: ${children || "none"}\n- History targets: \`${hNode.name}.history\`, \`${hNode.name}.deepHistory\``,
+        },
+      };
+    }
     const def = doc.checked?.symbols.defs.find((d) => d.name === word);
     if (def) {
       return { contents: { kind: "markdown", value: `\`\`\`statescript\n${def.detail}\n\`\`\`` } };
@@ -507,6 +670,8 @@ export class LspServer {
     if (!doc?.checked) return null;
     const word = this.wordAt(doc.text, pos);
     if (!word) return null;
+    const bsDef = (doc.checked.program.bitsets ?? []).find((b) => b.name === word);
+    if (bsDef) return { uri, range: spanToRange(bsDef.span) };
     const def = doc.checked.symbols.defs.find((d) => d.name === word);
     if (!def) return null;
     return { uri, range: spanToRange(def.span) };

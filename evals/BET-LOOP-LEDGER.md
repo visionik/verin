@@ -820,3 +820,14 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `verin diff` adding `raise` to compound state: **`0` spurious var diffs** (down from 6 internal vars).
   - `test/trace-cli.test.ts`, `test/diff-and-worker-ui.test.ts`, `test/scxml-compound.test.ts`, `test/website.test.ts`: **all passing**.
 - **Verdict:** **PROMOTED.**
+
+
+## Cycle 47 - Full v0.6.0 LSP Intelligence (SCXML Compound/History/Raise + Packed Bitset + JS Reflex Quick-Fixes)
+- **Category:** Better DX + Better AX (Zero-Dep Language Server)
+- **Hypothesis:** Auditing `src/lsp.ts` showed zero LSP awareness of v0.6.0's hierarchical SCXML features (`initial`, `always`, `raise`, `history`, `deepHistory`, `internal`, dotted state targets) or packed `bitset` declarations, and missed high-frequency JS reflexes (`.toLowerCase(`, `.toUpperCase(`, `Math.floor/max/min/abs(`) plus `map`/`bytes.from`/`fs.read.batch`/`fs.glob.batch` stdlib docs. Adding full SCXML + `bitset` completions, hover bit-layout tables, compound hierarchy hover, go-to-definition, and reflex quick-fixes makes editor DX and agent IDE workflows first-class on v0.6.0.
+- **Changes:**
+  - `src/lsp.ts`: added v0.6.0 keywords (`initial`, `always`, `history`, `deepHistory`, `internal`, `raise`, `bitset`, `while`), `map`/`bytes.from`/`fs.read.batch`/`fs.glob.batch`/`math.band..rotl` stdlib completions, dotted `-> ` completions including compound states + `.history`/`.deepHistory`, `raise ` event completions, static (`BitsetName.ALL/NONE/flag`) & instance (`flags.flag`/`.all/.any/.none/.raw/.count/.has/.clear/.fill`) bitset completions, Markdown bit-layout hover & go-to-definition for `bitset`, compound state hierarchy hover, and 6 new 1-click JS-reflex quick-fixes.
+  - `test/lsp-quickfix-verify.test.ts`: added end-to-end test covering all 7 new LSP capabilities.
+- **Measurement:**
+  - `test/lsp-quickfix-verify.test.ts`, `test/protocols-flow-lsp.test.ts`, `test/pipe-verbs-parity.test.ts`, `test/playground.test.ts`: **all passing** (0 regressions, 0 new deps).
+- **Verdict:** **PROMOTED.**
