@@ -1296,11 +1296,13 @@ class Parser {
         (state.children ??= []).push(this.parseStateDecl(true, false));
       } else if (this.isKeyword("state") && this.peek(1).kind === "ident") {
         (state.children ??= []).push(this.parseStateDecl(false, false));
-      } else if (this.isKeyword("history") && this.isTransitionAhead(1)) {
+      } else if (this.isKeyword("history") && (this.isTransitionAhead(1) || this.peek(1).kind === "{")) {
         this.advance();
+        if (this.check("{")) state.historyDefaultAction = this.parseBlock();
         state.historyDefault = this.parseTransitionTarget();
-      } else if (this.isKeyword("deepHistory") && this.isTransitionAhead(1)) {
+      } else if (this.isKeyword("deepHistory") && (this.isTransitionAhead(1) || this.peek(1).kind === "{")) {
         this.advance();
+        if (this.check("{")) state.deepHistoryDefaultAction = this.parseBlock();
         state.deepHistoryDefault = this.parseTransitionTarget();
       } else if (this.isKeyword("always") && (this.isKeyword("when", 1) || this.peek(1).kind === "{" || this.isTransitionAhead(1))) {
         (state.alwaysHandlers ??= []).push(this.parseAlwaysHandler());
@@ -1626,6 +1628,28 @@ class Parser {
     if (this.isTransitionAhead()) {
       const target = this.parseTransitionTarget();
       return { kind: "transition", target, span: t.span };
+    }
+
+    if (this.isKeyword("raise") && this.peek(1).kind === "ident") {
+      this.advance();
+      const event = this.expect("ident").value;
+      const args: Expr[] = [];
+      if (this.check("(")) {
+        this.advance();
+        this.skipNewlines();
+        while (!this.check(")") && !this.check("eof")) {
+          args.push(this.parseExpr());
+          this.skipNewlines();
+          if (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+          } else {
+            break;
+          }
+        }
+        this.expect(")");
+      }
+      return { kind: "raise", event, args, span: t.span };
     }
 
     if (this.isKeyword("repeat")) {

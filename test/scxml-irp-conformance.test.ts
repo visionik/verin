@@ -584,3 +584,193 @@ final state done
   assert.deepEqual(rOnlyR.fast, rOnlyR.safe);
   assert.deepEqual(rOnlyR.llvm, rOnlyR.safe);
 });
+
+test("IRP 144 / 159 / 190 / 403d / 421: SCXML `raise` FIFO internal event queue, always-beats-raise priority, entry/exit raise, and unhandled discard", () => {
+  // 1. IRP 144 + 159 + 403d + 421:
+  //    - `entry` raises `e1` & `e2` (FIFO)
+  //    - `exit` raises `e3` (executes before action!)
+  //    - `action` raises `unhandled` (silently discarded, IRP 421!) and `e4`
+  //    - ALL drain in ONE macrostep in strict FIFO order!
+  const fifoSrc = `
+var log = ""
+view getLog: str = log
+
+state s0 {
+  entry { log = log + "E0;" }
+  exit  { log = log + "X0;"; raise e3 }
+  on go { log = log + "AGO;"; raise unknownEv; raise e4 } -> s1
+}
+
+state s1 {
+  entry { log = log + "E1;"; raise e1; raise e2 }
+  // Queue when s1.entry finishes: [e3 (from X0), unknownEv (from AGO), e4 (from AGO), e1 (from E1), e2 (from E1)]
+  on e3 { log = log + "R:e3;" } -> s2
+}
+
+state s2 {
+  entry { log = log + "E2;" }
+  // unknownEv is silently discarded (IRP 421), then e4 fires!
+  on e4 { log = log + "R:e4;" } -> s3
+}
+
+state s3 {
+  entry { log = log + "E3;" }
+  on e1 { log = log + "R:e1;" } -> s4
+}
+
+state s4 {
+  entry { log = log + "E4;" }
+  on e2 { log = log + "R:e2;" } -> done
+}
+
+final state done {
+  entry { log = log + "EDONE;" }
+}
+`;
+  const rFifo = runAll(fifoSrc, ["go"], "getLog");
+  assert.equal(rFifo.safe, "E0;X0;AGO;E1;R:e3;E2;R:e4;E3;R:e1;E4;R:e2;EDONE;");
+  assert.equal(rFifo.fast, rFifo.safe);
+  assert.equal(rFifo.llvm, rFifo.safe);
+  assert.equal(rFifo.safeState, "done");
+  assert.equal(rFifo.safeDone, true);
+
+  // 2. IRP 190 / 419b: Eventless `always` takes priority BEFORE raised internal events!
+  const prioSrc = `
+var log = ""
+view getLog: str = log
+
+state s0 {
+  on start { raise e1 } -> s1
+}
+
+state s1 {
+  // Both always -> s2 and on e1 -> wrong are enabled! SCXML IRP 190: always MUST win!
+  always { log = log + "ALW;" } -> s2
+  on e1  { log = log + "WRONG;" } -> wrong
+}
+
+state s2 {
+  // Now e1 is still at the head of the internal queue and fires cleanly in s2!
+  on e1 { log = log + "E1_IN_S2;" } -> ok
+}
+
+final state ok
+final state wrong
+`;
+  const rPrio = runAll(prioSrc, ["start"], "getLog");
+  assert.equal(rPrio.safe, "ALW;E1_IN_S2;");
+  assert.equal(rPrio.fast, rPrio.safe);
+  assert.equal(rPrio.llvm, rPrio.safe);
+  assert.equal(rPrio.safeState, "ok");
+
+  // 3. Startup `entry { raise bootDone }` drains on machine start across all 3 engines!
+  const bootRaiseSrc = `
+var ready = false
+view isReady: bool = ready
+
+state init {
+  entry { raise bootDone }
+  on bootDone { ready = true } -> running
+}
+state running { on noop {} }
+`;
+  const rBoot = runAll(bootRaiseSrc, [], "isReady");
+  assert.equal(rBoot.safe, true);
+  assert.equal(rBoot.fast, true);
+  assert.equal(rBoot.llvm, true);
+  assert.equal(rBoot.safeState, "running");
+});
+
+test("IRP 579 / 579b: History default transition `{ action }` runs ONLY on first visit, never after history is recorded", () => {
+  const src = `
+var log = ""
+view getLog: str = log
+
+state boot {
+  on enterH -> box.history
+}
+
+state box {
+  entry { log = log + "Eb;" }
+  exit  { log = log + "Xb;" }
+  history { log = log + "DEF_ACT;" } -> s2
+  on leave -> parked
+
+  state s1 {
+    entry { log = log + "Es1;" }
+  }
+  state s2 {
+    entry { log = log + "Es2;" }
+    on toS1 -> s1
+  }
+}
+
+state parked {
+  on back -> box.history
+}
+`;
+  // First visit (`enterH`): history never recorded -> runs DEF_ACT, enters box & s2!
+  // Then `toS1` -> `leave` (records s1) -> `back`: restores s1 WITHOUT running DEF_ACT!
+  const r = runAll(src, ["enterH", "toS1", "leave", "back"], "getLog");
+  assert.equal(r.safe, "DEF_ACT;Eb;Es2;Es1;Xb;Eb;Es1;");
+  assert.equal(r.fast, r.safe);
+  assert.equal(r.llvm, r.safe);
+  assert.equal(r.safeState, "box.s1");
+});
+
+test("IRP 504b / 570c: Multi-target transition into parallel siblings `-> par(a2, b2)` + compile error on illegal same-region targets", () => {
+  const src = `
+var log = ""
+view getLog: str = log
+
+state boot {
+  on jumpDirect -> par(a2, b2)
+}
+
+state par {
+  entry { log = log + "Epar;" }
+  parallel {
+    left {
+      state a1 {
+        entry { log = log + "Ea1;" }
+        on goA -> a2
+      }
+      state a2 {
+        entry { log = log + "Ea2;" }
+        on doneA -> aDone
+      }
+      final state aDone
+    }
+    right {
+      state b1 {
+        entry { log = log + "Eb1;" }
+        on goB -> b2
+      }
+      state b2 {
+        entry { log = log + "Eb2;" }
+        on doneB -> bDone
+      }
+      final state bDone
+    }
+  } {
+    on all_done { log = log + "ALL;" } -> finished
+  }
+}
+
+final state finished
+`;
+  // Jumping directly via `-> par(a2, b2)` MUST run Epar, Ea2, Eb2 (skipping Ea1 & Eb1!) and accept doneA + doneB -> finished!
+  const r = runAll(src, ["jumpDirect", "doneA", "doneB"], "getLog");
+  assert.equal(r.safe, "Epar;Ea2;Eb2;ALL;");
+  assert.equal(r.fast, r.safe);
+  assert.equal(r.llvm, r.safe);
+  assert.equal(r.safeState, "finished");
+
+  // IRP 570c: illegal multi-target naming two states in the SAME orthogonal region (`a1` and `a2` both in `left`)!
+  const badSrc = src.replace("-> par(a2, b2)", "-> par(a1, a2)");
+  const chk = check(parse(badSrc));
+  assert.ok(
+    chk.diagnostics.some((d) => d.severity === "error" && /Illegal SCXML multi-target transition/.test(d.message)),
+    `Expected illegal SCXML multi-target error, got: ${JSON.stringify(chk.diagnostics)}`,
+  );
+});

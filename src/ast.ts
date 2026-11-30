@@ -361,7 +361,9 @@ export interface StateDecl {
   body: Stmt[];
   children?: StateDecl[];
   historyDefault?: TransitionTarget;
+  historyDefaultAction?: Stmt[];
   deepHistoryDefault?: TransitionTarget;
+  deepHistoryDefaultAction?: Stmt[];
   parallelActiveExits?: Stmt[];
   childRun?: ChildRunDecl;
   concurrentRegion?: ConcurrentRegionDecl;
@@ -429,6 +431,7 @@ export type Stmt =
     }
   | { kind: "until"; cond: Expr; span: Span }
   | { kind: "emit"; port: string; args: Expr[]; span: Span }
+  | { kind: "raise"; event: string; args: Expr[]; span: Span }
   | { kind: "postpone"; span: Span }
   | { kind: "assert"; cond: Expr; message?: Expr; span: Span }
   | { kind: "defer"; onErrorOnly: boolean; body: Stmt[]; span: Span }
