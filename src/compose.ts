@@ -826,7 +826,9 @@ export function lowerConcurrentRegions(
   extraTraits: TraitDecl[],
   diagnostics: ComposeDiagnostic[],
 ): Program {
-  if (!prog.states.some((s) => s.concurrentRegion)) return prog;
+  const hasConcurrentRegion = (states: StateDecl[]): boolean =>
+    states.some((s) => Boolean(s.concurrentRegion) || (s.children ? hasConcurrentRegion(s.children) : false));
+  if (!hasConcurrentRegion(prog.states)) return prog;
 
   const machineMap = new Map<string, MachineDecl>();
   for (const m of extraMachines) machineMap.set(m.name, m);
@@ -846,13 +848,18 @@ export function lowerConcurrentRegions(
   const seenGrammars = new Set(mergedGrammars.map((g) => g.name));
   const seenVars = new Set(mergedVars.map((v) => v.name));
 
-  const outStates: StateDecl[] = [];
+  const lowerStateList = (states: StateDecl[]): StateDecl[] => {
+    const outStates: StateDecl[] = [];
 
-  for (const parentState of prog.states) {
-    if (!parentState.concurrentRegion) {
-      outStates.push(parentState);
-      continue;
-    }
+    for (const parentState of states) {
+      if (!parentState.concurrentRegion) {
+        if (parentState.children && parentState.children.length > 0) {
+          outStates.push({ ...parentState, children: lowerStateList(parentState.children) });
+        } else {
+          outStates.push(parentState);
+        }
+        continue;
+      }
 
     const region = parentState.concurrentRegion;
     if (region.branches.length < 2) {
@@ -961,6 +968,7 @@ export function lowerConcurrentRegions(
 
       brProg = lowerChildRuns(brProg, [...extraMachines, ...prog.machines], [...extraTraits, ...(prog.traits ?? [])], diagnostics);
       brProg = expandTraits(brProg, [...extraTraits, ...(prog.traits ?? [])], diagnostics);
+      brProg = lowerCompoundStates(brProg, diagnostics);
       brProg = applyDurableUnderPolicies(brProg);
 
       // Ergonomics: attach region-level `entry { ... }` / `exit { ... }` hooks onto the region's non-final states.
@@ -1402,6 +1410,9 @@ export function lowerConcurrentRegions(
       const compTimers: TimerHandler[] = [];
       const handledEvents = new Set<string>();
 
+      // Group active branch handlers by event so W3C SCXML broadcast works when 2+ orthogonal regions
+      // listen to the same event (IRP 401/402): all matching regions advance atomically in one microstep!
+      const byEvent = new Map<string, Array<{ bIdx: number; bState: StateDecl; rb: ResolvedBranch; h: OnHandler }>>();
       for (let bIdx = 0; bIdx < resolvedBranches.length; bIdx++) {
         const stName = tuple[bIdx];
         if (stName === sentinel) continue;
@@ -1409,21 +1420,9 @@ export function lowerConcurrentRegions(
         const bState = rb.nonFinal.find((s) => s.name === stName)!;
 
         for (const h of bState.onHandlers) {
-          const action = rewriteBranchStmtsWithTransitions(h.action, tuple, bIdx, bState);
-          let target: TransitionTarget | undefined;
-          let extra: Stmt[] = [];
-          if (h.target) {
-            const rw = rewriteBranchTransition(tuple, bIdx, bState, h.target);
-            extra = rw.stmts;
-            target = rw.target;
-          }
-          compOns.push({
-            ...h,
-            guard: h.guard ? rb.renameExpr(h.guard) : undefined,
-            action: [...action, ...extra],
-            target,
-          });
-          handledEvents.add(h.event);
+          const list = byEvent.get(h.event) ?? [];
+          list.push({ bIdx, bState, rb, h });
+          byEvent.set(h.event, list);
         }
 
         for (const t of bState.timers) {
@@ -1444,6 +1443,147 @@ export function lowerConcurrentRegions(
         }
       }
 
+      const buildBroadcastHandler = (
+        subset: Array<{ bIdx: number; bState: StateDecl; rb: ResolvedBranch; h: OnHandler }>,
+        guardExpr: Expr | undefined,
+      ): OnHandler => {
+        const curTuple = [...tuple];
+        const combinedAction: Stmt[] = [];
+        let finalTarget: TransitionTarget | undefined;
+        let joinedOut = false;
+        const sp = subset[0]!.h.span;
+
+        for (const { bIdx, bState, rb, h } of subset) {
+          combinedAction.push(...rb.renameStmts(h.action));
+          if (!h.target) continue;
+          combinedAction.push(...rb.renameStmts(bState.exit));
+          if (rb.finalSet.has(h.target.state)) {
+            const outVal: Expr =
+              h.target.args.length === 1
+                ? rb.renameExpr(h.target.args[0]!)
+                : h.target.args.length > 1
+                  ? { kind: "list", items: h.target.args.map((a) => rb.renameExpr(a)), span: sp }
+                  : { kind: "null", span: sp };
+            combinedAction.push({ kind: "assign", name: rb.outVar, op: "=", value: outVal, span: sp });
+            combinedAction.push({
+              kind: "assign",
+              name: rb.finalVar,
+              op: "=",
+              value: { kind: "string", parts: [{ kind: "text", value: h.target.state }], span: sp },
+              span: sp,
+            });
+            const failLike = FAILURE_FINAL_RE.test(h.target.state);
+            if (region.mode === "parallel" && failLike && anyFailedHandler) {
+              combinedAction.push(...collectSiblingExits(curTuple, bIdx));
+              const joined = invokeJoinHandler(
+                anyFailedHandler,
+                [{ kind: "string", parts: [{ kind: "text", value: rb.name }], span: sp }, { kind: "ident", name: rb.outVar, span: sp }],
+                sp,
+              );
+              combinedAction.push(...joined.stmts);
+              finalTarget = joined.target;
+              joinedOut = true;
+              break;
+            }
+            curTuple[bIdx] = sentinel;
+          } else {
+            const nextStObj = rb.nonFinal.find((s) => s.name === h.target!.state);
+            if (nextStObj) {
+              for (let pi = 0; pi < nextStObj.params.length; pi++) {
+                const val = h.target.args[pi]
+                  ? rb.renameExpr(h.target.args[pi]!)
+                  : nextStObj.params[pi]!.defaultExpr
+                    ? rb.renameExpr(nextStObj.params[pi]!.defaultExpr!)
+                    : { kind: "null" as const, span: sp };
+                combinedAction.push({ kind: "assign", name: nextStObj.params[pi]!.name, op: "=", value: val, span: sp });
+              }
+              combinedAction.push(...rb.renameStmts(nextStObj.entry), ...rb.renameStmts(nextStObj.body));
+            }
+            curTuple[bIdx] = h.target.state;
+          }
+        }
+
+        if (!joinedOut) {
+          if (region.mode === "parallel" && curTuple.every((x) => x === sentinel) && allDoneHandler) {
+            const joined = invokeJoinHandler(
+              allDoneHandler,
+              resolvedBranches.map((b) => ({ kind: "ident" as const, name: b.outVar, span: sp })),
+              sp,
+            );
+            combinedAction.push(...joined.stmts);
+            finalTarget = joined.target;
+          } else if (curTuple.some((v, idx) => v !== tuple[idx])) {
+            finalTarget = { state: compositeName(curTuple), args: [], span: sp };
+          }
+        }
+
+        return {
+          ...subset[0]!.h,
+          guard: guardExpr,
+          action: combinedAction,
+          target: finalTarget,
+        };
+      };
+
+      for (const [evName, entries] of byEvent) {
+        const distinctBranches = new Set(entries.map((e) => e.bIdx));
+        if (evName !== "*" && distinctBranches.size >= 2 && distinctBranches.size <= 4) {
+          // One primary handler per branch (preserving declaration order)
+          const perBranch: Array<{ bIdx: number; bState: StateDecl; rb: ResolvedBranch; h: OnHandler }> = [];
+          const seenB = new Set<number>();
+          for (const e of entries) {
+            if (!seenB.has(e.bIdx)) {
+              seenB.add(e.bIdx);
+              perBranch.push(e);
+            }
+          }
+          if (perBranch.every((e) => !e.h.guard)) {
+            compOns.push(buildBroadcastHandler(perBranch, undefined));
+          } else {
+            // Emit subsets from largest (all matching branches) down to single branches so
+            // exact W3C SCXML maximal simultaneous broadcast fires for guarded orthogonal regions!
+            const k = perBranch.length;
+            const subsets: Array<typeof perBranch> = [];
+            for (let mask = (1 << k) - 1; mask >= 1; mask--) {
+              const sub: typeof perBranch = [];
+              for (let i = 0; i < k; i++) if ((mask & (1 << i)) !== 0) sub.push(perBranch[i]!);
+              subsets.push(sub);
+            }
+            subsets.sort((a, b) => b.length - a.length);
+            for (const sub of subsets) {
+              const guards = sub
+                .filter((e) => e.h.guard)
+                .map((e) => e.rb.renameExpr(e.h.guard!));
+              let conj: Expr | undefined;
+              for (const g of guards) {
+                conj = conj ? { kind: "binary", op: "&&", left: conj, right: g, span: g.span } : g;
+              }
+              compOns.push(buildBroadcastHandler(sub, conj));
+              if (!conj) break; // Unconditional subset reached — smaller subsets are unreachable
+            }
+          }
+          handledEvents.add(evName);
+        } else {
+          for (const { bIdx, bState, rb, h } of entries) {
+            const action = rewriteBranchStmtsWithTransitions(h.action, tuple, bIdx, bState);
+            let target: TransitionTarget | undefined;
+            let extra: Stmt[] = [];
+            if (h.target) {
+              const rw = rewriteBranchTransition(tuple, bIdx, bState, h.target);
+              extra = rw.stmts;
+              target = rw.target;
+            }
+            compOns.push({
+              ...h,
+              guard: h.guard ? rb.renameExpr(h.guard) : undefined,
+              action: [...action, ...extra],
+              target,
+            });
+            handledEvents.add(h.event);
+          }
+        }
+      }
+
       // Attach region-level timers (`after 15m -> timed_out`, cancelling active branches)
       for (const rt of region.timers) {
         const exits = collectSiblingExits(tuple, -1);
@@ -1461,6 +1601,7 @@ export function lowerConcurrentRegions(
         compTimers.push({ ...pt, action: [...exits, ...pt.action] });
       }
 
+      const activeExits = collectSiblingExits(tuple, -1);
       outStates.push({
         name: compositeName(tuple),
         isFinal: false,
@@ -1469,13 +1610,18 @@ export function lowerConcurrentRegions(
         vars: [],
         entry: [],
         exit: [],
+        ...(activeExits.length > 0 ? { parallelActiveExits: activeExits } : {}),
         body: [],
         onHandlers: compOns,
         timers: compTimers,
         span: region.span,
       });
     }
-  }
+    }
+    return outStates;
+  };
+
+  const outStates = lowerStateList(prog.states);
 
   return {
     ...prog,
@@ -2005,10 +2151,14 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
     return findLca(owner, targetNode);
   };
 
-  const buildExitStmts = (sourceLeaf: CompoundStateNode, domain: CompoundStateNode | undefined): Stmt[] => {
+  const buildExitStmts = (sourceLeaf: CompoundStateNode, domain: CompoundStateNode | undefined, owner?: CompoundStateNode): Stmt[] => {
     // Innermost -> outermost up to (not including) `domain`
     const chain = [sourceLeaf, ...[...sourceLeaf.ancestors].reverse()];
     const out: Stmt[] = [];
+    // If an ancestor preempts a nested parallel composite leaf, exit all active orthogonal branches first (IRP 570b)!
+    if (owner && owner !== sourceLeaf && sourceLeaf.decl.parallelActiveExits && sourceLeaf.decl.parallelActiveExits.length > 0) {
+      out.push(...rewritePlainStmts(sourceLeaf.decl.parallelActiveExits, sourceLeaf, sourceLeaf.varRenames, new Set()));
+    }
     for (const node of chain) {
       if (domain && (node === domain || !node.ancestors.includes(domain))) {
         if (node === domain) break;
@@ -2044,6 +2194,72 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
     return out;
   };
 
+  // Fold `inState(X)` statically against `activeLeafName` for inlined `entry` blocks (W3C SCXML IRP 411)
+  const foldInStateExpr = (e: Expr, activeLeafName: string): Expr => {
+    switch (e.kind) {
+      case "call":
+        if (
+          e.callee.kind === "ident" &&
+          (e.callee.name === "inState" || e.callee.name === "in_state") &&
+          e.args.length === 1 &&
+          e.args[0].kind === "ident"
+        ) {
+          return { kind: "bool", value: e.args[0].name === activeLeafName, span: e.span };
+        }
+        return {
+          ...e,
+          callee: foldInStateExpr(e.callee, activeLeafName),
+          args: e.args.map((a) => foldInStateExpr(a, activeLeafName)),
+          namedArgs: e.namedArgs.map((na) => ({ ...na, value: foldInStateExpr(na.value, activeLeafName) })),
+        };
+      case "unary":
+        return { ...e, expr: foldInStateExpr(e.expr, activeLeafName) };
+      case "binary":
+        return { ...e, left: foldInStateExpr(e.left, activeLeafName), right: foldInStateExpr(e.right, activeLeafName) };
+      case "ternary":
+        return {
+          ...e,
+          cond: foldInStateExpr(e.cond, activeLeafName),
+          thenExpr: foldInStateExpr(e.thenExpr, activeLeafName),
+          elseExpr: foldInStateExpr(e.elseExpr, activeLeafName),
+        };
+      case "prop":
+        return { ...e, object: foldInStateExpr(e.object, activeLeafName) };
+      case "index":
+        return { ...e, object: foldInStateExpr(e.object, activeLeafName), index: foldInStateExpr(e.index, activeLeafName) };
+      case "list":
+        return { ...e, items: e.items.map((it) => foldInStateExpr(it, activeLeafName)) };
+      case "record":
+      case "struct_lit":
+        return { ...e, entries: e.entries.map((en) => ({ ...en, value: foldInStateExpr(en.value, activeLeafName) })) };
+      default:
+        return e;
+    }
+  };
+  const foldInStateStmts = (stmts: Stmt[], activeLeafName: string): Stmt[] =>
+    stmts.map((s) => {
+      switch (s.kind) {
+        case "assign":
+          return { ...s, value: foldInStateExpr(s.value, activeLeafName) };
+        case "index_assign":
+          return { ...s, target: foldInStateExpr(s.target, activeLeafName), index: foldInStateExpr(s.index, activeLeafName), value: foldInStateExpr(s.value, activeLeafName) };
+        case "var":
+          return { ...s, decl: { ...s.decl, init: foldInStateExpr(s.decl.init, activeLeafName) } };
+        case "if":
+          return { ...s, cond: foldInStateExpr(s.cond, activeLeafName), thenBranch: foldInStateStmts(s.thenBranch, activeLeafName), elseBranch: foldInStateStmts(s.elseBranch, activeLeafName) };
+        case "for":
+          return { ...s, iterable: foldInStateExpr(s.iterable, activeLeafName), body: foldInStateStmts(s.body, activeLeafName) };
+        case "expr":
+          return { ...s, expr: foldInStateExpr(s.expr, activeLeafName) };
+        case "emit":
+          return { ...s, args: s.args.map((a) => foldInStateExpr(a, activeLeafName)) };
+        case "return":
+          return { ...s, value: s.value ? foldInStateExpr(s.value, activeLeafName) : undefined };
+        default:
+          return s;
+      }
+    });
+
   const buildEntryStmts = (targetLeaf: CompoundStateNode, domain: CompoundStateNode | undefined): Stmt[] => {
     // Outermost -> innermost starting right after `domain` down to `targetLeaf`
     const full = [...targetLeaf.ancestors, targetLeaf];
@@ -2058,13 +2274,13 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
             kind: "assign",
             name: renamed,
             op: "=",
-            value: rewriteExpr(v.init, node, node.varRenames, new Set()),
+            value: foldInStateExpr(rewriteExpr(v.init, node, node.varRenames, new Set()), targetLeaf.canonicalName),
             span: v.span,
           });
         }
       }
       if (node.decl.entry.length > 0) {
-        out.push(...rewritePlainStmts(node.decl.entry, node, node.varRenames, new Set()));
+        out.push(...foldInStateStmts(rewritePlainStmts(node.decl.entry, node, node.varRenames, new Set()), targetLeaf.canonicalName));
       }
     }
     return out;
@@ -2118,7 +2334,7 @@ export function lowerCompoundStates(prog: Program, diagnostics: ComposeDiagnosti
     if (resolved.kind === "state") {
       const domain = computeDomain(owner, resolved.node, Boolean(target.internal));
       checkParameterizedAncestors(owner, resolved.node, domain, target.span);
-      const exits = buildExitStmts(sourceLeaf, domain);
+      const exits = buildExitStmts(sourceLeaf, domain, owner);
       const entries = buildEntryStmts(resolved.leaf, domain);
       return {
         stmts: [...exits, ...rewrittenAction, ...entries],

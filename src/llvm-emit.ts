@@ -9345,6 +9345,22 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       if (enterStmts.length > 0) b.bindLocals([], enterStmts);
       if (st.entry.length > 0) b.emitStmts(st.entry);
       if (st.body.length > 0) b.emitStmts(st.body);
+      if (st.isFinal && !b.isTerminated()) {
+        if (st.params.length === 1) {
+          const sf = ir.stateArgFieldByName.get(st.params[0].name);
+          if (sf) {
+            const argP = b.emitFieldPtr(sf.structFieldIdx);
+            const argV = b.fresh("foutv");
+            const outP = b.fresh("foutp");
+            b.emit(`${argV} = load i64, ptr ${argP}, align 8`);
+            b.emit(`${outP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 8`);
+            b.emit(`store i64 ${argV}, ptr ${outP}, align 8`);
+          }
+        }
+        const doneP = b.fresh("fdonep");
+        b.emit(`${doneP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4`);
+        b.emit(`store i8 1, ptr ${doneP}, align 1`);
+      }
       if (!b.isTerminated()) b.emitTerm(`br label %${doneLbl}`);
     });
     b.label(doneLbl);

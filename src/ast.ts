@@ -362,6 +362,7 @@ export interface StateDecl {
   children?: StateDecl[];
   historyDefault?: TransitionTarget;
   deepHistoryDefault?: TransitionTarget;
+  parallelActiveExits?: Stmt[];
   childRun?: ChildRunDecl;
   concurrentRegion?: ConcurrentRegionDecl;
   onHandlers: OnHandler[];
