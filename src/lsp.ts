@@ -194,27 +194,55 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
     { label: "fromBase64", detail: "bytes.fromBase64(str) -> u8[]" },
   ],
   path: [
+    { label: "norm", detail: "path.norm(p) -> normalized POSIX path" },
     { label: "join", detail: "path.join(a, b, ...) -> variadic normalized POSIX path" },
     { label: "ext", detail: "path.ext(p) -> file extension (e.g. '.html')" },
     { label: "base", detail: "path.base(p) -> basename" },
     { label: "dir", detail: "path.dir(p) -> dirname" },
   ],
   ip: [
-    { label: "isLoopback", detail: "ip.isLoopback(addr) -> bool" },
-    { label: "inCidr", detail: "ip.inCidr(addr, cidr) -> bool" },
+    { label: "parse", detail: "ip.parse(addr) -> { version, bytes, v4 } | null" },
+    { label: "cidr.has", detail: "ip.cidr.has(cidr, addr) -> bool (IPv4 & IPv6)" },
+    { label: "is.loopback", detail: "ip.is.loopback(addr) -> bool" },
+    { label: "is.private", detail: "ip.is.private(addr) -> bool" },
+  ],
+  glob: [
+    { label: "match", detail: "glob.match(pattern, text) -> bool (linear-time O(N*M) NFA)" },
+    { label: "compile", detail: "glob.compile(pattern) -> compiled glob matcher" },
   ],
 };
 
 const CORE_KEYWORDS = [
   "use", "as", "policy", "under", "state", "initial", "final", "on", "when", "always", "after", "every", "entry", "exit",
   "history", "deepHistory", "internal", "raise",
-  "var", "const", "input", "sealed", "secret", "view", "fn", "struct", "enum", "bitset", "soa", "with",
+  "var", "transient", "const", "input", "sealed", "secret", "view", "pure", "host", "fn", "struct", "enum", "bitset", "soa", "with", "impl", "Display", "Encode", "Decode",
   "trait", "has", "contract", "run", "parallel", "race",
-  "machine", "protocol", "flow", "frame", "grammar", "accepts", "emits", "emit", "postpone",
+  "machine", "protocol", "flow", "supervise", "oneForOne", "oneForAll", "restForOne", "maxRestarts", "onEscalate",
+  "frame", "grammar", "accepts", "emits", "emit", "postpone",
   "repeat", "until", "retry", "while", "break", "continue", "transact", "sandbox", "defer", "unwind", "errdefer", "commit", "rollback",
-  "invariant", "ensure", "eventually", "migrate", "from", "version", "match", "target", "wasm", "unsafe",
-  "if", "else", "for", "in", "try", "return", "test", "assert", "start",
+  "invariant", "ensure", "ensures", "eventually", "forall", "exists", "migrate", "from", "version", "match", "target", "wasm", "unsafe",
+  "if", "else", "for", "in", "try", "return", "test", "assert", "simulate", "mock", "start",
 ];
+
+const V08_KEYWORD_HOVER: Record<string, string> = {
+  pure: "**`pure fn`** — Verified by fixed-point analysis: zero capabilities, zero durable writes, zero `host fn` calls. Eligible for compile-time `const` evaluation into `.rodata`.",
+  host: "**`host fn name(args): Ret [ensures expr]*`** — Typed platform callback supplied by the host runtime (`HostOptions.hostFns` / `<Pfx>HostFns`). Postconditions are checked at FFI return and modeled as assume-guarantee contracts by `verifyWasm`, Lean 4, TLA+, and Z3.",
+  ensures: "**`ensures <boolExpr>`** — Postcondition clause on `host fn` declarations (referring to `result` and parameter names), enforced at runtime and assumed by formal verifiers.",
+  forall: "**`forall <v> in <lo>..<hi>: <boolExpr>`** — Bounded universal quantifier supported across Safe WASM, Fast `wasm-rt`, LLVM Native, `verifyWasm` BFS, Lean 4 (`∀`), TLA+ (`\\A`), and Z3 (`forall`).",
+  exists: "**`exists <v> in <lo>..<hi>: <boolExpr>`** — Bounded existential quantifier supported across Safe WASM, Fast `wasm-rt`, LLVM Native, `verifyWasm` BFS, Lean 4 (`∃`), TLA+ (`\\E`), and Z3 (`exists`).",
+  transient: "**`transient var`** — Ephemeral runtime field excluded from durable JSON snapshots and automatically re-initialized on snapshot restore.",
+  simulate: "**`simulate(seed: N) { mock ... }`** — Seeded deterministic effect-simulation block inside `test` for mocking `host fn`, `clock.now`, `fs.read`, and `web.get`.",
+  mock: "**`mock target(args) => expr`** — Registers a deterministic mock handler inside a `simulate(seed: N)` test block.",
+  supervise: "**`supervise { strategy: oneForOne | oneForAll | restForOne, maxRestarts: N, window: 10s, onEscalate: halt | alert | drain }`** — OTP-style actor supervision policy inside a `flow` graph.",
+  oneForOne: "**`oneForOne`** — OTP supervision strategy: restart only the crashed node.",
+  oneForAll: "**`oneForAll`** — OTP supervision strategy: restart all nodes in the flow when any node crashes.",
+  restForOne: "**`restForOne`** — OTP supervision strategy: restart the crashed node and all downstream nodes declared after it.",
+  onEscalate: "**`onEscalate: halt | alert | drain`** — Action taken when restart intensity exceeds `maxRestarts` within `window`.",
+  impl: "**`impl Display | Encode | Decode for MyStruct { pure fn ... }`** — Zero-vtable static structural protocol hook lowered at compile time to pure functions.",
+  Display: "**`impl Display for T`** — Implement `pure fn toString(self): str` to customize `str(x)`, `\"${x}\"`, and `x.toString()`.",
+  Encode: "**`impl Encode for T`** — Implement `pure fn toJson(self): record` to customize `json.encode(x)` (e.g. secret redaction or wire key mapping).",
+  Decode: "**`impl Decode for T`** — Implement `pure fn fromJson(raw: record): record` to validate external payloads via `T.decode(raw)` or `T.decodeJson(str)`.",
+};
 
 const BITSET_METHODS = [
   { label: "all", detail: "all() -> bool (true if every declared bit is set)" },
@@ -239,7 +267,7 @@ const EDGE_VERBS = [
 ];
 
 const CAPABILITIES = ["fs", "os", "net", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "unsafe.wasm"];
-const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval"];
+const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval", "service/manager", "std/path", "std/ip", "std/glob"];
 
 const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; title: string }> = [
   { re: /\bjson\.parse\(/g, find: "json.parse(", replace: "json.decode(", title: "Replace 'json.parse(' with 'json.decode('" },
@@ -253,6 +281,14 @@ const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; titl
   { re: /\.toLowerCase\(/g, find: ".toLowerCase(", replace: ".lower(", title: "Replace '.toLowerCase(' with '.lower('" },
   { re: /\.toUpperCase\(/g, find: ".toUpperCase(", replace: ".upper(", title: "Replace '.toUpperCase(' with '.upper('" },
   { re: /\bMath\.floor\(/g, find: "Math.floor(", replace: "math.floor(", title: "Replace 'Math.floor(' with 'math.floor('" },
+  { re: /\bone_for_one\b/g, find: "one_for_one", replace: "oneForOne", title: "Replace 'one_for_one' with camelCase 'oneForOne'" },
+  { re: /\bone_for_all\b/g, find: "one_for_all", replace: "oneForAll", title: "Replace 'one_for_all' with camelCase 'oneForAll'" },
+  { re: /\brest_for_one\b/g, find: "rest_for_one", replace: "restForOne", title: "Replace 'rest_for_one' with camelCase 'restForOne'" },
+  { re: /\bmax_restarts\b/g, find: "max_restarts", replace: "maxRestarts", title: "Replace 'max_restarts' with camelCase 'maxRestarts'" },
+  { re: /\bon_escalate\b/g, find: "on_escalate", replace: "onEscalate", title: "Replace 'on_escalate' with camelCase 'onEscalate'" },
+  { re: /\bip\.cidrHas\(/g, find: "ip.cidrHas(", replace: "ip.cidr.has(", title: "Replace 'ip.cidrHas(' with 'ip.cidr.has('" },
+  { re: /\bip\.isLoopback\(/g, find: "ip.isLoopback(", replace: "ip.is.loopback(", title: "Replace 'ip.isLoopback(' with 'ip.is.loopback('" },
+  { re: /\bip\.isPrivate\(/g, find: "ip.isPrivate(", replace: "ip.is.private(", title: "Replace 'ip.isPrivate(' with 'ip.is.private('" },
   { re: /\bMath\.max\(/g, find: "Math.max(", replace: "math.max(", title: "Replace 'Math.max(' with 'math.max('" },
   { re: /\bMath\.min\(/g, find: "Math.min(", replace: "math.min(", title: "Replace 'Math.min(' with 'math.min('" },
   { re: /\bMath\.abs\(/g, find: "Math.abs(", replace: "math.abs(", title: "Replace 'Math.abs(' with 'math.abs('" },
@@ -261,7 +297,7 @@ const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; titl
 export class LspServer {
   private docs = new Map<
     string,
-    { text: string; checked?: CheckedProgram; parseErrors: Diagnostic[]; allDiags: Diagnostic[]; verifyResult?: VerifyResult }
+    { text: string; parsedProgram?: any; checked?: CheckedProgram; parseErrors: Diagnostic[]; allDiags: Diagnostic[]; verifyResult?: VerifyResult }
   >();
   private notifications: LspMessage[] = [];
 
@@ -289,7 +325,7 @@ export class LspServer {
             codeActionProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
-          serverInfo: { name: "verin-lsp", version: "0.6.1" },
+          serverInfo: { name: "verin-lsp", version: "0.7.0" },
         },
       };
     }
@@ -400,7 +436,8 @@ export class LspServer {
       }
     }
 
-    this.docs.set(uri, { text, checked, parseErrors, allDiags, verifyResult });
+    const prev = this.docs.get(uri);
+    this.docs.set(uri, { text, parsedProgram: parsed.program, checked: checked ?? prev?.checked, parseErrors, allDiags, verifyResult });
 
     this.notifications.push({
       jsonrpc: "2.0",
@@ -642,9 +679,22 @@ export class LspServer {
         },
       };
     }
+    const hfDef = (doc.checked?.program.hostFns ?? doc.parsedProgram?.hostFns ?? []).find((h: any) => h.name === word);
+    if (hfDef) {
+      const pSig = hfDef.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ");
+      return {
+        contents: {
+          kind: "markdown",
+          value: `\`\`\`verin\nhost fn ${hfDef.name}(${pSig})${hfDef.returnType ? `: ${hfDef.returnType}` : ""}\n\`\`\`\nAssume-guarantee platform callback (${hfDef.ensures.length} \`ensures\` postcondition${hfDef.ensures.length === 1 ? "" : "s"}).`,
+        },
+      };
+    }
     const def = doc.checked?.symbols.defs.find((d) => d.name === word);
     if (def) {
       return { contents: { kind: "markdown", value: `\`\`\`verin\n${def.detail}\n\`\`\`` } };
+    }
+    if (V08_KEYWORD_HOVER[word]) {
+      return { contents: { kind: "markdown", value: V08_KEYWORD_HOVER[word] } };
     }
     const edge = EDGE_VERBS.find((e) => e.label === word);
     if (edge) {
@@ -753,8 +803,56 @@ export class LspServer {
     const seen = new Set<string>();
     const lines = doc.text.split("\n");
 
-    // 1. Diagnostic-driven quick-fixes (missing `use <cap>`, typo "Did you mean?", missing target state)
+    // 1. Diagnostic-driven quick-fixes (missing `use <cap>`, typo "Did you mean?", missing target state, stray `let`, missing `pure`)
     for (const d of doc.allDiags) {
+      if (d.message.includes("Verin does not use 'let' for local bindings")) {
+        const li = Math.max(0, (d.span?.line ?? 1) - 1);
+        const ln = lines[li] ?? "";
+        const m = ln.match(/\blet\s+/);
+        const title = "Remove 'let' keyword (assign directly)";
+        if (m && m.index !== undefined && !seen.has(title)) {
+          seen.add(title);
+          actions.push({
+            title,
+            kind: "quickfix",
+            isPreferred: true,
+            edit: {
+              changes: {
+                [uri]: [
+                  {
+                    range: { start: { line: li, character: m.index }, end: { line: li, character: m.index + m[0].length } },
+                    newText: "",
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
+      if (d.message.includes("must be declared 'pure fn'")) {
+        const li = Math.max(0, (d.span?.line ?? 1) - 1);
+        const ln = lines[li] ?? "";
+        const col = ln.indexOf("fn ");
+        const title = "Add 'pure' modifier to protocol method";
+        if (col >= 0 && !seen.has(title)) {
+          seen.add(title);
+          actions.push({
+            title,
+            kind: "quickfix",
+            isPreferred: true,
+            edit: {
+              changes: {
+                [uri]: [
+                  {
+                    range: { start: { line: li, character: col }, end: { line: li, character: col } },
+                    newText: "pure ",
+                  },
+                ],
+              },
+            },
+          });
+        }
+      }
       const dymMatch = d.message.match(/'([^']+)'[\s\S]*?Did you mean '([^']+)'\?/);
       if (dymMatch) {
         const wrong = dymMatch[1];
