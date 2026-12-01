@@ -2124,6 +2124,8 @@ class LlvmFnBuilder {
   }
 
   private u32PipeSubjects: string[] = [];
+  private f64PipeSubjects: string[] = [];
+  private branchlessPureExpr = false;
 
   private isKnownU32Expr(e: Expr): boolean {
     if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 0xffffffff;
@@ -2682,7 +2684,14 @@ class LlvmFnBuilder {
         }
       }
     }
-    return isExprNumericWith(expr, combined, this.ir.numericFnNames, this.ir.enumNames, numArrs);
+    return isExprNumericWith(
+      expr,
+      combined,
+      this.ir.numericFnNames,
+      this.ir.enumNames,
+      numArrs,
+      this.f64PipeSubjects.length > 0 || this.u32PipeSubjects.length > 0,
+    );
   }
 
   /** Round 2 Bet: Pure signed `i64` SSA expression detection & lowering (zero FP conversions!). */
@@ -5151,6 +5160,9 @@ class LlvmFnBuilder {
         }
         break;
       case "subject":
+        if (this.f64PipeSubjects.length > 0) {
+          return this.f64PipeSubjects[this.f64PipeSubjects.length - 1]!;
+        }
         if (this.u32PipeSubjects.length > 0) {
           const d = this.fresh("sud");
           this.emit(`${d} = uitofp i32 ${this.u32PipeSubjects[this.u32PipeSubjects.length - 1]} to double`);
@@ -5513,6 +5525,14 @@ class LlvmFnBuilder {
         return d;
       }
       case "ternary": {
+        if (this.branchlessPureExpr) {
+          const cond = this.emitBoolExpr(expr.cond);
+          const tv = this.emitNumExpr(expr.thenExpr);
+          const ev = this.emitNumExpr(expr.elseExpr);
+          const out = this.fresh("tern_sel");
+          this.emit(`${out} = select i1 ${cond}, double ${tv}, double ${ev}`);
+          return out;
+        }
         const cond = this.emitBoolExpr(expr.cond);
         const thenLbl = this.freshLabel("tern_t");
         const elseLbl = this.freshLabel("tern_e");
@@ -5704,6 +5724,13 @@ class LlvmFnBuilder {
       }
       case "binary":
         if (expr.op === "&&" || expr.op === "||") {
+          if (this.branchlessPureExpr) {
+            const lhs = this.emitBoolExpr(expr.left);
+            const rhs = this.emitBoolExpr(expr.right);
+            const out = this.fresh("bl_b");
+            this.emit(`${out} = ${expr.op === "&&" ? "and" : "or"} i1 ${lhs}, ${rhs}`);
+            return out;
+          }
           const slot = this.allocaSlot("i1", "sc_");
           const lhs = this.emitBoolExpr(expr.left);
           this.emit(`store i1 ${lhs}, ptr ${slot}, align 1`);
@@ -6282,6 +6309,11 @@ class LlvmFnBuilder {
         return VERIN_NULL;
       }
       case "subject": {
+        if (this.f64PipeSubjects.length > 0) {
+          const r = this.fresh("subfb");
+          this.emit(`${r} = call i64 @verin_box_f64(double ${this.f64PipeSubjects[this.f64PipeSubjects.length - 1]!})`);
+          return r;
+        }
         const p = this.fresh("subp");
         const v = this.fresh("subv");
         this.emit(`${p} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
@@ -8376,8 +8408,52 @@ class LlvmFnBuilder {
     return VERIN_NULL;
   }
 
+  private isPureNumericPipeExpr(e: Expr, lambdaParam?: string): boolean {
+    switch (e.kind) {
+      case "int":
+      case "float":
+      case "bool":
+      case "subject":
+        return true;
+      case "ident": {
+        if (lambdaParam !== undefined && e.name === lambdaParam) return true;
+        const loc = this.localSlots.get(e.name);
+        if (loc && (loc.ty === "f64" || loc.ty === "i64" || loc.ty === "u32")) return true;
+        return this.numericLocalNames.has(e.name);
+      }
+      case "unary":
+        return (e.op === "-" || e.op === "+" || e.op === "!") && this.isPureNumericPipeExpr(e.expr, lambdaParam);
+      case "binary":
+        if (
+          e.op === "+" || e.op === "-" || e.op === "*" || e.op === "/" || e.op === "%" ||
+          e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=" || e.op === "==" || e.op === "!=" ||
+          e.op === "&&" || e.op === "||"
+        ) {
+          return this.isPureNumericPipeExpr(e.left, lambdaParam) && this.isPureNumericPipeExpr(e.right, lambdaParam);
+        }
+        return false;
+      case "ternary":
+        return (
+          this.isPureNumericPipeExpr(e.cond, lambdaParam) &&
+          this.isPureNumericPipeExpr(e.thenExpr, lambdaParam) &&
+          this.isPureNumericPipeExpr(e.elseExpr, lambdaParam)
+        );
+      case "call":
+        if (
+          e.callee.kind === "ident" &&
+          !this.userFnNames.has(e.callee.name) &&
+          ["abs", "sqrt", "min", "max", "floor", "ceil", "round"].includes(e.callee.name)
+        ) {
+          return e.args.every((a) => this.isPureNumericPipeExpr(a, lambdaParam));
+        }
+        return false;
+      default:
+        return false;
+    }
+  }
+
   private tryEmitFusedPipe(expr: Extract<Expr, { kind: "pipe" }>): string | null {
-    // Flatten chained `|` stages: `source | where(p) | map(f) | take(k) | sum()` / `count()` / list!
+    // Flatten chained `|` stages: `source | where(p) | map(f) | take(k) | sum()` / `count()` / `avg()` / list!
     const stages: Array<{ name: string; arg?: Expr }> = [];
     let cur: Expr = expr;
     while (cur.kind === "pipe" && cur.stage.kind === "verb") {
@@ -8385,30 +8461,273 @@ class LlvmFnBuilder {
       if ((n === "where" || n === "map" || n === "take") && cur.stage.args.length === 1) {
         stages.unshift({ name: n, arg: cur.stage.args[0] });
         cur = cur.left;
-      } else if ((n === "sum" || n === "count") && cur.stage.args.length === 0 && stages.length === 0) {
-        stages.unshift({ name: n });
+      } else if ((n === "sum" || n === "count" || n === "avg" || n === "mean") && cur.stage.args.length === 0 && stages.length === 0) {
+        stages.unshift({ name: n === "mean" ? "avg" : n });
         cur = cur.left;
       } else {
         break;
       }
     }
     const last = stages[stages.length - 1];
-    const isScalarSink = last && (last.name === "sum" || last.name === "count");
+    const isScalarSink = last && (last.name === "sum" || last.name === "count" || last.name === "avg");
     if (stages.length < 2 && !isScalarSink) return null;
     if (stages.length === 0) return null;
 
     const sink = isScalarSink ? stages.pop()!.name : "list";
+
+    // Bet 123: Branchless unboxed AVX2-vectorizable fused pipeline over contiguous typed arrays & `soa Struct[]` columns!
+    let simdElemType: string | undefined;
+    if (isScalarSink && cur.kind !== "range") {
+      const soaCol = this.resolveSoaCol(cur);
+      if (soaCol) {
+        simdElemType = soaCol.elemType;
+      } else if (cur.kind === "ident") {
+        simdElemType =
+          this.localNumArrayElem.get(cur.name) ??
+          (!this.localSlots.has(cur.name) ? this.ir.durableNumArrays.get(cur.name) : undefined);
+      }
+    }
+    const TBUF_SPECS: Record<string, { ek: number; irTy: string; align: number; conv: string }> = {
+      u8: { ek: 0, irTy: "i8", align: 1, conv: "uitofp" },
+      i8: { ek: 1, irTy: "i8", align: 1, conv: "sitofp" },
+      u16: { ek: 2, irTy: "i16", align: 2, conv: "uitofp" },
+      i16: { ek: 3, irTy: "i16", align: 2, conv: "sitofp" },
+      u32: { ek: 4, irTy: "i32", align: 4, conv: "uitofp" },
+      i32: { ek: 5, irTy: "i32", align: 4, conv: "sitofp" },
+      u64: { ek: 6, irTy: "i64", align: 8, conv: "uitofp" },
+      i64: { ek: 7, irTy: "i64", align: 8, conv: "sitofp" },
+      f32: { ek: 8, irTy: "float", align: 4, conv: "fpext" },
+      f64: { ek: 9, irTy: "double", align: 8, conv: "" },
+    };
+    const simdSpec = simdElemType ? TBUF_SPECS[simdElemType] : undefined;
+    const canSimdPipe =
+      simdSpec !== undefined &&
+      stages.every((st) => {
+        if (st.name !== "where" && st.name !== "map") return false;
+        const a = st.arg!;
+        if (a.kind === "lambda") {
+          return a.params.length === 1 && this.isPureNumericPipeExpr(a.body, a.params[0]);
+        }
+        return this.isPureNumericPipeExpr(a);
+      });
+
+    let precomputedSrc: string | null = null;
+    let simdResSlot: string | null = null;
+    let simdMergeLbl: string | null = null;
+    if (canSimdPipe && simdSpec) {
+      precomputedSrc = this.emitExpr(cur);
+      simdResSlot = this.allocaSlot("i64", "fps_res_");
+      const fastChkLbl = this.freshLabel("fps_ek");
+      const fastLbl = this.freshLabel("fps_fast");
+      const slowLbl = this.freshLabel("fps_slow");
+      simdMergeLbl = this.freshLabel("fps_merge");
+
+      const tag = this.fresh("fps_tag");
+      const isTb = this.fresh("fps_istb");
+      this.emit(`${tag} = and i64 ${precomputedSrc}, ${VERIN_TAG_MASK_S}`);
+      this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
+      this.emitTerm(`br i1 ${isTb}, label %${fastChkLbl}, label %${slowLbl}`);
+
+      this.label(fastChkLbl);
+      const rawP = this.fresh("fps_raw");
+      const tp = this.fresh("fps_tp");
+      const ekp = this.fresh("fps_ekp");
+      const ek = this.fresh("fps_ek");
+      const ekOk = this.fresh("fps_ekok");
+      this.emit(`${rawP} = and i64 ${precomputedSrc}, 281474976710655`);
+      this.emit(`${tp} = inttoptr i64 ${rawP} to ptr`);
+      this.emit(`${ekp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 4`);
+      this.emit(`${ek} = load i8, ptr ${ekp}, align 1`);
+      this.emit(`${ekOk} = icmp eq i8 ${ek}, ${simdSpec.ek}`);
+      this.emitTerm(`br i1 ${ekOk}, label %${fastLbl}, label %${slowLbl}`);
+
+      this.label(fastLbl);
+      const lp = this.fresh("fps_lp");
+      const len32 = this.fresh("fps_len32");
+      const dpp = this.fresh("fps_dpp");
+      const dp = this.fresh("fps_dp");
+      this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+      this.emit(`${len32} = load i32, ptr ${lp}, align 4`);
+      this.emit(`${dpp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+      this.emit(`${dp} = load ptr, ptr ${dpp}, align 8`);
+
+      const hasWhere = stages.some((st) => st.name === "where");
+      if (sink === "count" && !hasWhere) {
+        const dLen = this.fresh("fps_cl");
+        const bLen = this.fresh("fps_cb");
+        this.emit(`${dLen} = sitofp i32 ${len32} to double`);
+        this.emit(`${bLen} = call i64 @verin_box_f64(double ${dLen})`);
+        this.emit(`store i64 ${bLen}, ptr ${simdResSlot}, align 8`);
+        this.emitTerm(`br label %${simdMergeLbl}`);
+      } else {
+        this.emitFuelDyn(len32, true);
+        const len64 = this.fresh("fps_len64");
+        this.emit(`${len64} = zext i32 ${len32} to i64`);
+        const iSlot = this.allocaSlot("i64", "fps_i_");
+        const sSlot = sink === "sum" || sink === "avg" ? this.allocaSlot("double", "fps_s_") : null;
+        const cSlot = sink === "count" || (sink === "avg" && hasWhere) ? this.allocaSlot("i32", "fps_c_") : null;
+        this.emit(`store i64 0, ptr ${iSlot}, align 8`);
+        if (sSlot) this.emit(`store double 0.0, ptr ${sSlot}, align 8`);
+        if (cSlot) this.emit(`store i32 0, ptr ${cSlot}, align 4`);
+
+        // Pre-allocate unboxed f64 lambda slots outside the loop so LLVM mem2reg promotes them cleanly!
+        const lamSlots: Array<string | null> = stages.map((st) =>
+          st.arg!.kind === "lambda" ? this.allocaSlot("double", `fps_lam_${st.arg!.params[0]}_`) : null,
+        );
+
+        const lHead = this.freshLabel("fps_head");
+        const lBody = this.freshLabel("fps_body");
+        const lExit = this.freshLabel("fps_exit");
+        this.emitTerm(`br label %${lHead}`);
+
+        this.label(lHead);
+        const iReg = this.fresh("fps_i");
+        const cmpI = this.fresh("fps_cmp");
+        this.emit(`${iReg} = load i64, ptr ${iSlot}, align 8`);
+        this.emit(`${cmpI} = icmp ult i64 ${iReg}, ${len64}`);
+        this.emitTerm(`br i1 ${cmpI}, label %${lBody}, label %${lExit}`);
+
+        this.label(lBody);
+        const ep = this.fresh("fps_ep");
+        const rawV = this.fresh("fps_rv");
+        this.emit(`${ep} = getelementptr inbounds ${simdSpec.irTy}, ptr ${dp}, i64 ${iReg}`);
+        this.emit(`${rawV} = load ${simdSpec.irTy}, ptr ${ep}, align ${simdSpec.align}`);
+        let curD = rawV;
+        if (simdSpec.conv) {
+          curD = this.fresh("fps_d");
+          this.emit(`${curD} = ${simdSpec.conv} ${simdSpec.irTy} ${rawV} to double`);
+        }
+
+        let activeReg = "true";
+        const prevBranchless = this.branchlessPureExpr;
+        this.branchlessPureExpr = true;
+        for (let si = 0; si < stages.length; si++) {
+          const st = stages[si]!;
+          const arg = st.arg!;
+          if (arg.kind === "lambda") {
+            const pname = arg.params[0]!;
+            const lslot = lamSlots[si]!;
+            const prevSlot = this.localSlots.get(pname);
+            const hadNum = this.numericLocalNames.has(pname);
+            this.emit(`store double ${curD}, ptr ${lslot}, align 8`);
+            this.localSlots.set(pname, { ptr: lslot, ty: "f64" });
+            this.numericLocalNames.add(pname);
+            if (st.name === "where") {
+              const cond = this.emitBoolExpr(arg.body);
+              if (activeReg === "true") activeReg = cond;
+              else {
+                const nxtA = this.fresh("fps_act");
+                this.emit(`${nxtA} = and i1 ${activeReg}, ${cond}`);
+                activeReg = nxtA;
+              }
+            } else {
+              curD = this.emitNumExpr(arg.body);
+            }
+            if (prevSlot) this.localSlots.set(pname, prevSlot);
+            else this.localSlots.delete(pname);
+            if (!hadNum) this.numericLocalNames.delete(pname);
+          } else {
+            this.f64PipeSubjects.push(curD);
+            if (st.name === "where") {
+              const cond = this.emitBoolExpr(arg);
+              if (activeReg === "true") activeReg = cond;
+              else {
+                const nxtA = this.fresh("fps_act");
+                this.emit(`${nxtA} = and i1 ${activeReg}, ${cond}`);
+                activeReg = nxtA;
+              }
+            } else {
+              curD = this.emitNumExpr(arg);
+            }
+            this.f64PipeSubjects.pop();
+          }
+        }
+        this.branchlessPureExpr = prevBranchless;
+
+        if (sSlot) {
+          let addV = curD;
+          if (hasWhere) {
+            addV = this.fresh("fps_sel");
+            this.emit(`${addV} = select i1 ${activeReg}, double ${curD}, double 0.0`);
+          }
+          const curS = this.fresh("fps_cs");
+          const nxtS = this.fresh("fps_ns");
+          this.emit(`${curS} = load double, ptr ${sSlot}, align 8`);
+          this.emit(`${nxtS} = fadd reassoc double ${curS}, ${addV}`);
+          this.emit(`store double ${nxtS}, ptr ${sSlot}, align 8`);
+        }
+        if (cSlot) {
+          const inc = this.fresh("fps_inc");
+          const curC = this.fresh("fps_cc");
+          const nxtC = this.fresh("fps_nc");
+          this.emit(`${inc} = zext i1 ${activeReg} to i32`);
+          this.emit(`${curC} = load i32, ptr ${cSlot}, align 4`);
+          this.emit(`${nxtC} = add nsw i32 ${curC}, ${inc}`);
+          this.emit(`store i32 ${nxtC}, ptr ${cSlot}, align 4`);
+        }
+
+        const nxtI = this.fresh("fps_ni");
+        this.emit(`${nxtI} = add nuw nsw i64 ${iReg}, 1`);
+        this.emit(`store i64 ${nxtI}, ptr ${iSlot}, align 8`);
+        this.emitTerm(`br label %${lHead}`);
+
+        this.label(lExit);
+        if (sink === "sum") {
+          const finS = this.fresh("fps_fs");
+          const boxS = this.fresh("fps_bs");
+          this.emit(`${finS} = load double, ptr ${sSlot!}, align 8`);
+          this.emit(`${boxS} = call i64 @verin_box_f64(double ${finS})`);
+          this.emit(`store i64 ${boxS}, ptr ${simdResSlot}, align 8`);
+        } else if (sink === "count") {
+          const finC = this.fresh("fps_fc");
+          const dC = this.fresh("fps_dc");
+          const boxC = this.fresh("fps_bc");
+          this.emit(`${finC} = load i32, ptr ${cSlot!}, align 4`);
+          this.emit(`${dC} = sitofp i32 ${finC} to double`);
+          this.emit(`${boxC} = call i64 @verin_box_f64(double ${dC})`);
+          this.emit(`store i64 ${boxC}, ptr ${simdResSlot}, align 8`);
+        } else {
+          // avg: returns null if count == 0!
+          const cntVal = cSlot ? (() => { const v = this.fresh("fps_ac"); this.emit(`${v} = load i32, ptr ${cSlot}, align 4`); return v; })() : len32;
+          const isZero = this.fresh("fps_az");
+          const avgOk = this.freshLabel("fps_aok");
+          const avgNull = this.freshLabel("fps_anul");
+          const avgDone = this.freshLabel("fps_adn");
+          this.emit(`${isZero} = icmp eq i32 ${cntVal}, 0`);
+          this.emitTerm(`br i1 ${isZero}, label %${avgNull}, label %${avgOk}`);
+          this.label(avgNull);
+          this.emit(`store i64 ${VERIN_NULL}, ptr ${simdResSlot}, align 8`);
+          this.emitTerm(`br label %${avgDone}`);
+          this.label(avgOk);
+          const finS = this.fresh("fps_as");
+          const dCnt = this.fresh("fps_adc");
+          const avgD = this.fresh("fps_ad");
+          const boxA = this.fresh("fps_ba");
+          this.emit(`${finS} = load double, ptr ${sSlot!}, align 8`);
+          this.emit(`${dCnt} = sitofp i32 ${cntVal} to double`);
+          this.emit(`${avgD} = fdiv double ${finS}, ${dCnt}`);
+          this.emit(`${boxA} = call i64 @verin_box_f64(double ${avgD})`);
+          this.emit(`store i64 ${boxA}, ptr ${simdResSlot}, align 8`);
+          this.emitTerm(`br label %${avgDone}`);
+          this.label(avgDone);
+        }
+        this.emitTerm(`br label %${simdMergeLbl}`);
+      }
+
+      this.label(slowLbl);
+    }
+
     const subjPtr = this.fresh("fsp");
     const prevSubj = this.fresh("fprev");
     this.emit(`${subjPtr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
     this.emit(`${prevSubj} = load i64, ptr ${subjPtr}, align 8`);
 
-    const sumSlot = sink === "sum" ? this.allocaSlot("double", "fsum_") : null;
-    const cntSlot = sink === "count" ? this.allocaSlot("i32", "fcnt_") : null;
+    const sumSlot = sink === "sum" || sink === "avg" ? this.allocaSlot("double", "fsum_") : null;
+    const cntSlot = sink === "count" || sink === "avg" ? this.allocaSlot("i32", "fcnt_") : null;
     let outList = VERIN_NULL;
     if (sumSlot) this.emit(`store double 0.0, ptr ${sumSlot}, align 8`);
-    else if (cntSlot) this.emit(`store i32 0, ptr ${cntSlot}, align 4`);
-    else {
+    if (cntSlot) this.emit(`store i32 0, ptr ${cntSlot}, align 4`);
+    if (!sumSlot && !cntSlot) {
       outList = this.fresh("fout");
       this.emit(`${outList} = call i64 @verin_list_new(ptr %m)`);
     }
@@ -8431,7 +8750,7 @@ class LlvmFnBuilder {
       endReg = this.emitI32Expr(cur.end);
       this.emit(`store i32 ${startReg}, ptr ${idxSlot}, align 4`);
     } else {
-      srcList = this.emitExpr(cur);
+      srcList = precomputedSrc ?? this.emitExpr(cur);
       endReg = this.fresh("flen");
       this.emit(`${endReg} = call i32 @verin_iter_len(i64 ${srcList})`);
       this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
@@ -8474,7 +8793,7 @@ class LlvmFnBuilder {
           const prevSlot = this.localSlots.get(pname);
           const lslot = this.allocaSlot("i64", `flam_${pname}_`);
           this.emit(`store i64 ${itemReg}, ptr ${lslot}, align 8`);
-          this.localSlots.set(pname, lslot);
+          this.localSlots.set(pname, { ptr: lslot, ty: "val" });
           ok = this.emitBoolExpr(st.arg!.body);
           if (prevSlot) this.localSlots.set(pname, prevSlot);
           else this.localSlots.delete(pname);
@@ -8490,7 +8809,7 @@ class LlvmFnBuilder {
           const prevSlot = this.localSlots.get(pname);
           const lslot = this.allocaSlot("i64", `flam_${pname}_`);
           this.emit(`store i64 ${itemReg}, ptr ${lslot}, align 8`);
-          this.localSlots.set(pname, lslot);
+          this.localSlots.set(pname, { ptr: lslot, ty: "val" });
           itemReg = this.emitExpr(st.arg!.body);
           if (prevSlot) this.localSlots.set(pname, prevSlot);
           else this.localSlots.delete(pname);
@@ -8522,13 +8841,15 @@ class LlvmFnBuilder {
       this.emit(`${addD} = call double @verin_unbox_f64(i64 ${itemReg})`);
       this.emit(`${nxtS} = fadd double ${curS}, ${addD}`);
       this.emit(`store double ${nxtS}, ptr ${sumSlot}, align 8`);
-    } else if (cntSlot) {
+    }
+    if (cntSlot) {
       const curC = this.fresh("fcc");
       const nxtC = this.fresh("fcn");
       this.emit(`${curC} = load i32, ptr ${cntSlot}, align 4`);
       this.emit(`${nxtC} = add nsw i32 ${curC}, 1`);
       this.emit(`store i32 ${nxtC}, ptr ${cntSlot}, align 4`);
-    } else {
+    }
+    if (!sumSlot && !cntSlot) {
       this.emit(`call i64 @verin_list_push(ptr %m, i64 ${outList}, i64 ${itemReg})`);
     }
     this.emitTerm(`br label %${stepLbl}`);
@@ -8541,23 +8862,58 @@ class LlvmFnBuilder {
 
     this.label(exitLbl);
     this.emit(`store i64 ${prevSubj}, ptr ${subjPtr}, align 8`);
-    if (sumSlot) {
+    let slowRes = outList;
+    if (sink === "avg") {
+      const finalC = this.fresh("fas_c");
+      const isZ = this.fresh("fas_z");
+      const aOk = this.freshLabel("fas_ok");
+      const aNul = this.freshLabel("fas_nul");
+      const aDn = this.freshLabel("fas_dn");
+      const aSlot = this.allocaSlot("i64", "fas_r_");
+      this.emit(`${finalC} = load i32, ptr ${cntSlot!}, align 4`);
+      this.emit(`${isZ} = icmp eq i32 ${finalC}, 0`);
+      this.emitTerm(`br i1 ${isZ}, label %${aNul}, label %${aOk}`);
+      this.label(aNul);
+      this.emit(`store i64 ${VERIN_NULL}, ptr ${aSlot}, align 8`);
+      this.emitTerm(`br label %${aDn}`);
+      this.label(aOk);
+      const finalS = this.fresh("fas_s");
+      const dC = this.fresh("fas_dc");
+      const aD = this.fresh("fas_d");
+      const boxA = this.fresh("fas_b");
+      this.emit(`${finalS} = load double, ptr ${sumSlot!}, align 8`);
+      this.emit(`${dC} = sitofp i32 ${finalC} to double`);
+      this.emit(`${aD} = fdiv double ${finalS}, ${dC}`);
+      this.emit(`${boxA} = call i64 @verin_box_f64(double ${aD})`);
+      this.emit(`store i64 ${boxA}, ptr ${aSlot}, align 8`);
+      this.emitTerm(`br label %${aDn}`);
+      this.label(aDn);
+      slowRes = this.fresh("fas_out");
+      this.emit(`${slowRes} = load i64, ptr ${aSlot}, align 8`);
+    } else if (sumSlot) {
       const finalS = this.fresh("fss");
       const boxS = this.fresh("fsb");
       this.emit(`${finalS} = load double, ptr ${sumSlot}, align 8`);
       this.emit(`${boxS} = call i64 @verin_box_f64(double ${finalS})`);
-      return boxS;
-    }
-    if (cntSlot) {
+      slowRes = boxS;
+    } else if (cntSlot) {
       const finalC = this.fresh("fcs");
       const dC = this.fresh("fcd");
       const boxC = this.fresh("fcb");
       this.emit(`${finalC} = load i32, ptr ${cntSlot}, align 4`);
       this.emit(`${dC} = sitofp i32 ${finalC} to double`);
       this.emit(`${boxC} = call i64 @verin_box_f64(double ${dC})`);
-      return boxC;
+      slowRes = boxC;
     }
-    return outList;
+    if (simdMergeLbl && simdResSlot) {
+      this.emit(`store i64 ${slowRes}, ptr ${simdResSlot}, align 8`);
+      this.emitTerm(`br label %${simdMergeLbl}`);
+      this.label(simdMergeLbl);
+      const merged = this.fresh("fps_m");
+      this.emit(`${merged} = load i64, ptr ${simdResSlot}, align 8`);
+      return merged;
+    }
+    return slowRes;
   }
 
   private emitPipe(expr: Extract<Expr, { kind: "pipe" }>): string {

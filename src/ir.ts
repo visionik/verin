@@ -85,11 +85,14 @@ export function isExprNumericWith(
   numericFnNames: Set<string>,
   enumNames?: Set<string>,
   numericArrayNames?: Set<string>,
+  subjectIsNumeric = false,
 ): boolean {
   switch (expr.kind) {
     case "int":
     case "float":
       return true;
+    case "subject":
+      return subjectIsNumeric;
     case "ident":
       return numericNames.has(expr.name);
     case "unary":
@@ -98,15 +101,15 @@ export function isExprNumericWith(
       if (expr.op === "-" || expr.op === "*" || expr.op === "/" || expr.op === "%") return true;
       if (expr.op === "+") {
         return (
-          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames, numericArrayNames) &&
-          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames, numericArrayNames)
+          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric) &&
+          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric)
         );
       }
       return false;
     case "ternary":
       return (
-        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames, numericArrayNames) &&
-        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames, numericArrayNames)
+        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric) &&
+        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric)
       );
     case "prop":
       if (expr.prop === "len" || expr.prop === "byteLen" || expr.prop === "pos") return true;
