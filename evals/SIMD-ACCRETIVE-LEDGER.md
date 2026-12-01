@@ -5,7 +5,7 @@
 
 | Stage | Count | Default |
 |---|---:|---|
-| **Accretive** (proven, live) | 41 | `true` |
+| **Accretive** (proven, live) | 49 | `true` |
 | **Banked** (folded into core) | 0 | core |
 | **Open Bets** (testing) | 0 | `false` |
 | **Dilutive** (rejected tombstones) | 3 | `false` |
@@ -24,7 +24,7 @@
 | Objective | `wasmSimdLatencyNs` | lower | WASM SIMD128 (Safe WASM wasm-lm and Fast wasm-rt) per-operation latency |
 | Objective | `throughputGBs` | higher | Effective data-processing throughput on bulk buffers/strings/typed arrays |
 
-## Accretive (Live Defaults) (41)
+## Accretive (Live Defaults) (49)
 
 | Bet | Metric | Evidence |
 |---|---|---|
@@ -69,6 +69,14 @@
 | `bet135_avx2_hex_nibble_lut_find_any_simd_path_and_streaming_hmac` | nativeLatencyNs, throughputGBs, crossEngineParity | 6/6 bit-exact benchmarks: find_any_8delims_4KB 3,421 -> 275.6 ns (12.41x, 14.9 GB/s); path_dir_base_ext250 697.3 -> 73.9 ns (9.44x); hex_decode_4KB 1,506 -> 803.9 ns (1.87x, 10.2 GB/s); hex_encode_4KB 566.2 -> 327.9 ns (1.73x, 25.0 GB/s); sha256_hex_64B 1.07x; hmac_sha256_hex_4KB 1.06x (zero malloc). Portable -Werror + 8/8 3-engine tests pass. |
 | `bet136_safe_wasm_direct_i32_bitwise_and_v128_bytes_suite` | wasmSimdLatencyNs, testPassRate | Safe WASM 4KB buffers + 4K u32[] loops (16/16 edge cases bit-exact): bytes.cmp 559,665 -> 1,433 ns (390.45x, 2.86 GB/s); bytes.starts+ends 614,530 -> 1,788 ns (343.75x); bytes.utf8.valid 309,158 -> 1,162 ns (266.01x, 3.52 GB/s); bytes.find.last 308,003 -> 2,869 ns (107.35x); bitMixU32 177,503 -> 59,161 ns (3.00x); xorU32 96,304 -> 49,993 ns (1.93x). 25/25 tests pass. |
 | `bet137_ts_compiler_uint8array_bytewriter_and_zero_clone_target` | compileTimeMs, binaryExactness | 6/6 SHA-256 bit-exact WASM binaries across 3 steady-state runs: ip.verin emitWasm 11.40 -> 4.70 ms (2.43x); path.verin emitWasm 7.22 -> 3.17 ms (2.28x); server.verin emitWasm 15.72 -> 9.20 ms (1.71x); server.verin emitWasmRt 10.99 -> 8.39 ms (1.31x); ip.verin emitWasmRt 7.97 -> 6.24 ms (1.28x); path.verin emitWasmRt 4.13 -> 3.67 ms (1.12x). |
+| `bet139_safe_wasm_v128_find_any_hex_and_geometric_alloc` | wasmSimdLatencyNs, testPassRate | Safe WASM 4KB buffers: bytes.find.any(<=4) 212.16x; bytes.find.any(5..8) 177.86x; bytes.hex.encode 22.78x; bytes.hex.decode 7.15x. 9/9 tests pass. |
+| `bet140_llvm_overflow_proof_i32_reductions` | nativeLatencyNs, throughputGBs, crossEngineParity | LLVM Native anti-LICM 4K loops (Safe WASM == LLVM Native bit-exact): maxI32 787.9 -> 199.8 ns (3.94x, 82.0 GB/s AVX2 vpmaxsd); countEqU8 974.6 -> 284.9 ns (3.42x); countCharStr 986.2 -> 311.4 ns (3.17x); sumU8 451.8 -> 219.7 ns (2.06x). 16/16 tests pass. |
+| `bet141_safe_wasm_v128_base64_and_cursor_digits_ident` | wasmSimdLatencyNs, testPassRate | Safe WASM (all edges bit-exact): takeDigits_320 23,143.7 -> 127.9 ns (180.95x, 2.50 GB/s); takeIdent_336 20,530.9 -> 146.2 ns (140.43x, 2.30 GB/s); b64UrlEnc_4KB 259,475.1 -> 3,352.5 ns (77.40x, 1.22 GB/s); b64Enc_4KB 361,386.9 -> 7,905.7 ns (45.71x); b64Dec_4KB 30,352.7 -> 6,525.8 ns (4.65x); b64UrlDec_4KB 19,855.9 -> 7,134.0 ns (2.78x). 21/21 tests pass. |
+| `bet142_runtime_256bit_bitmap_nibble_lut_cursor_regex_and_avx2_rfind` | nativeLatencyNs, throughputGBs, crossEngineParity | 8/8 bit-exact 4KB C runtime benchmarks (portable -Werror + 20/20 tests pass): str_matches_neg256 3,369.4 -> 315.3 ns (10.69x, 13.0 GB/s); str_matches_ascii 3,425.1 -> 358.5 ns (9.55x, 11.4 GB/s); cursor_skip_in_m16 2,751.3 -> 296.2 ns (9.29x, 13.8 GB/s); bytes_find_any_m16 2,558.0 -> 290.1 ns (8.82x, 14.1 GB/s); cursor_until_any_m16 2,559.6 -> 411.3 ns (6.22x); cursor_until_any_m6 2,665.4 -> 443.6 ns (6.01x); cursor_skip_in_m6 2,361.0 -> 400.9 ns (5.89x); str_find_last_byte 203.8 -> 106.7 ns (1.91x, 38.4 GB/s). |
+| `bet143_safe_wasm_v128_3tier_scan_set_cursor_and_find_any` | wasmSimdLatencyNs, testPassRate | Safe WASM 3.8-4KB buffers (all edges bit-exact): takeUntilAny_m3 195,560.8 -> 1,595.0 ns (122.61x, 2.4 GB/s); skipWhileIn_m3 193,959.8 -> 1,671.3 ns (116.05x); findAny_m16 109,217.2 -> 2,129.2 ns (51.29x); skipWhileIn_m6 100,341.0 -> 2,302.2 ns (43.58x); takeUntilAny_m6 86,717.3 -> 2,699.0 ns (32.13x); takeUntilAny_m16 40,432.2 -> 2,117.6 ns (19.09x); skipWhileIn_m16 29,083.0 -> 1,685.5 ns (17.25x). 21/21 tests pass. |
+| `bet144_llvm_branchless_tbuf_if_else_select_u32_minmax_and_cond_u8_sum` | nativeLatencyNs, throughputGBs, crossEngineParity | LLVM Native anti-LICM 4K/2K loops (Safe WASM == LLVM Native bit-exact): clampU8 2,594.0 -> 140.5 ns (18.46x, 58.3 GB/s R+W AVX2 vpminub); maxU32 996.5 -> 206.8 ns (4.82x, 79.2 GB/s AVX2 vpmaxud); sumCondU8 455.2 -> 254.2 ns (1.79x); reluF64 380.9 -> 338.4 ns (1.13x, 96.8 GB/s L1 R+W AVX2 vmaxpd). 20/20 tests pass. |
+| `bet145_wasm_rt_v128_simd_loop_autovectorizer` | wasmSimdLatencyNs, crossEngineParity | Fast i64 WASM 4K loops (204/204 edge cases + 20/20 tests bit-exact): countEqU8 13,173.6 -> 884.5 ns (14.89x); clampU8 11,993.9 -> 856.4 ns (14.01x); sumU8 12,616.3 -> 1,185.2 ns (10.64x); xorU8 14,002.8 -> 1,345.5 ns (10.41x); maxU32 15,467.9 -> 2,866.2 ns (5.40x); maxI32 14,986.4 -> 2,807.0 ns (5.34x); dotF64 15,911.3 -> 5,793.5 ns (2.75x); saxpyF64 15,805.2 -> 7,587.3 ns (2.08x); maxF64 20,278.5 -> 10,348.8 ns (1.96x). |
+| `bet146_safe_wasm_v128_simd_loop_autovectorizer_and_soa_fusion` | wasmSimdLatencyNs, deterministicFuel, testPassRate | Safe WASM 4K loops (10/10 bit-exact + exact fuel-limit trap verified + 26/26 tests pass): sumU8 19,395.0 -> 596.7 ns (32.50x, 6.86 GB/s); countEqU8 20,335.2 -> 848.6 ns (23.96x); clampU8 19,617.9 -> 879.3 ns (22.31x); xorU8 22,839.3 -> 1,284.3 ns (17.78x); maxU32 19,832.2 -> 2,433.4 ns (8.15x); maxI32 21,639.1 -> 3,253.7 ns (6.65x); dotF64 17,721.0 -> 5,521.0 ns (3.21x, 11.87 GB/s); soaStep 31,430.4 -> 10,997.2 ns (2.86x, 17.88 GB/s R+W = 362x cumulative vs pre-Bet 133); saxpyF64 19,620.2 -> 7,043.7 ns (2.79x); maxF64 19,625.0 -> 9,524.5 ns (2.06x). |
 
 ## Banked (Permanent Core) (0)
 

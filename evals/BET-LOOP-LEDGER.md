@@ -1382,3 +1382,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **Bet 137 (`579bc53`):** TS compiler `Uint8Array` `ByteWriter` (`TypedArray.set`), shared `FnMeta`, & zero-clone `target` pass (**`1.71x-2.43x`** faster `emitWasm`, **`1.12x-1.31x`** faster `emitWasmRt`, 6/6 SHA-256 bit-exact WASM outputs).
 - **Guardrails Certified (Bet 138):** `clang --analyze -Wall -Wextra -Werror` = **0 warnings**, portable `-mno-avx2 -mno-ssse3 -mno-aes -mno-pclmul -Werror` clean, full `npm test` passing, `npm run build && node website/build.ts` clean.
 - **Verdict:** **PROMOTED (ACCRETIVE)**.
+
+
+## Cycles 139-147 - Autonomous SIMD Accretive Loop Wave 5 (3-Engine v128 Auto-Vectorizers, 256-bit Bitmap Scanners, Branchless LLVM Select & i32 Reductions)
+- **Scorer & Full Ledger:** `scripts/score-accretive-simd-loop.ts` -> `evals/SIMD-ACCRETIVE-LEDGER.md` (`@deft/accretive`, **49 ACCRETIVE, 3 DILUTIVE REVERTED**, 0 regressions).
+- **Summary of Promoted SIMD Bets:**
+  - **Bet 139 (`7b988d7`):** Safe-WASM `v128` SIMD `bytes.find.any` (4-way **`212.16x`**, 5..8 nibble-LUT **`177.86x`**), `bytes.hex.encode` (**`22.78x`**), `bytes.hex.decode` (**`7.15x`**), & geometric `lm_alloc` growth.
+  - **Bet 140 (`55cc8b3`):** LLVM overflow-proof `i32` loop-local reductions (`maxI32` **`3.94x`** at **`82.0 GB/s`** AVX2 `vpmaxsd`, `countEqU8` **`3.42x`**, `countCharStr` **`3.17x`**, `sumU8` **`2.06x`**).
+  - **Bet 141 (`087f8c7`):** Safe-WASM `v128` SIMD `cursor.take.digits` (**`180.95x`**), `cursor.take.ident` (**`140.43x`**), `base64.url.encode` (**`77.40x`**), `base64.encode` (**`45.71x`**), `base64.decode` (**`4.65x`**), & `base64.url.decode` (**`2.78x`**).
+  - **Bet 142 (`cbb47d7`):** C runtime AVX2/SSSE3/SIMD128 `vpshufb`/`swizzle` 256-bit bitmap & nibble-LUT scanners for `str.matches` charclasses (**`9.55x-10.69x`**, up to `13.0 GB/s`), `cursor.skip.while.in` (**`5.89x-9.29x`**), `cursor.take.until.any` (**`6.01x-6.22x`**), `bytes.find.any` m>8 (**`8.82x`**, `14.1 GB/s`), & AVX2 `verin_str_find_last_byte` (**`1.91x`**, `38.4 GB/s`).
+  - **Bet 143 (`45be949`):** Safe-WASM `v128` SIMD 3-tier `scan_set_first` for `cursor.take.until.any` (**`19.09x-122.61x`**), `cursor.skip.while.in` (**`17.25x-116.05x`**), & `bytes.find.any` m>8 (**`51.29x`**).
+  - **Bet 144 (`88afb63`):** LLVM branchless hoisted typed-array `if`/`else` `select` (`clampU8` **`18.46x`** at **`58.3 GB/s`** R+W AVX2 `vpminub`, `reluF64` **`1.13x`** at **`96.8 GB/s`** L1 R+W `vmaxpd`), `u32[]` min/max (`maxU32` **`4.82x`** at **`79.2 GB/s`** `vpmaxud`), & conditional `u8[]` sum (`sumCondU8` **`1.79x`**).
+  - **Bet 145 (`1222c9e`):** Fast i64 WASM WebAssembly `v128` SIMD auto-vectorizer for hoisted loops + direct `i32` bitwise ops (`countEqU8` **`14.89x`**, `clampU8` **`14.01x`**, `sumU8` **`10.64x`**, `xorU8` **`10.41x`**, `maxU32` **`5.40x`**, `maxI32` **`5.34x`**, `dotF64` **`2.75x`**, `saxpyF64` **`2.08x`**, `maxF64` **`1.96x`**; 204/204 edge cases bit-exact).
+  - **Bet 146 (`68c472d`):** Safe-WASM `v128` SIMD auto-vectorizer with upfront deterministic fuel guard & multi-statement `soa Struct[]` SAXPY/elementwise fusion (`sumU8` **`32.50x`**, `countEqU8` **`23.96x`**, `clampU8` **`22.31x`**, `xorU8` **`17.78x`**, `maxU32` **`8.15x`**, `maxI32` **`6.65x`**, `dotF64` **`3.21x`**, `soaStep` **`2.86x`** = **`362x` cumulative**, `saxpyF64` **`2.79x`**, `maxF64` **`2.06x`**).
+- **Guardrails Certified (Bet 147):** `clang --analyze -Wall -Wextra -Werror` = **0 warnings**, portable `-mno-avx2 -mno-ssse3 -mno-aes -mno-pclmul -Werror` clean, full `npm test` passing, `npm run build && node website/build.ts` clean.
+- **Verdict:** **PROMOTED (ACCRETIVE)**.

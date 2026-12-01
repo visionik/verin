@@ -454,6 +454,78 @@ const registry = acc.defineBets({
     evidence:
       "6/6 SHA-256 bit-exact WASM binaries across 3 steady-state runs: ip.verin emitWasm 11.40 -> 4.70 ms (2.43x); path.verin emitWasm 7.22 -> 3.17 ms (2.28x); server.verin emitWasm 15.72 -> 9.20 ms (1.71x); server.verin emitWasmRt 10.99 -> 8.39 ms (1.31x); ip.verin emitWasmRt 7.97 -> 6.24 ms (1.28x); path.verin emitWasmRt 4.13 -> 3.67 ms (1.12x).",
   },
+  bet139_safe_wasm_v128_find_any_hex_and_geometric_alloc: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing Safe-WASM v128 SIMD bytes.find.any (4-way i8x16.eq + 5..8 delim i8x16.swizzle nibble-LUT), v128 bytes.hex.encode (zero-copy LmStr) and 32->16B bytes.hex.decode, plus geometric lm_alloc memory growth eliminates JS boundary calls and O(N) memory.grow storms.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM 4KB buffers: bytes.find.any(<=4) 212.16x; bytes.find.any(5..8) 177.86x; bytes.hex.encode 22.78x; bytes.hex.decode 7.15x. 9/9 tests pass.",
+  },
+  bet140_llvm_overflow_proof_i32_reductions: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Promoting overflow-proof loop-local integer reductions (count if cond { cnt += 1 }, bounded u8[]/s.byte(i) sum, and i32[]/u8[] min/max) from i64 to i32 inside hoisted LLVM fast loops unlocks 32-wide AVX2 vpcmpeqb+vpaddd and 32-wide memory-operand vpmaxsd/vpminsd.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "LLVM Native anti-LICM 4K loops (Safe WASM == LLVM Native bit-exact): maxI32 787.9 -> 199.8 ns (3.94x, 82.0 GB/s AVX2 vpmaxsd); countEqU8 974.6 -> 284.9 ns (3.42x); countCharStr 986.2 -> 311.4 ns (3.17x); sumU8 451.8 -> 219.7 ns (2.06x). 16/16 tests pass.",
+  },
+  bet141_safe_wasm_v128_base64_and_cursor_digits_ident: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing Safe-WASM v128 SIMD bytes.base64.encode/decode, bytes.base64.url.encode/decode (12B->16B Mula-Lemire swizzle), cursor.take.digits, and cursor.take.ident eliminates JS host boundary crossings on encoding and lexing hot paths.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM (all edges bit-exact): takeDigits_320 23,143.7 -> 127.9 ns (180.95x, 2.50 GB/s); takeIdent_336 20,530.9 -> 146.2 ns (140.43x, 2.30 GB/s); b64UrlEnc_4KB 259,475.1 -> 3,352.5 ns (77.40x, 1.22 GB/s); b64Enc_4KB 361,386.9 -> 7,905.7 ns (45.71x); b64Dec_4KB 30,352.7 -> 6,525.8 ns (4.65x); b64UrlDec_4KB 19,855.9 -> 7,134.0 ns (2.78x). 21/21 tests pass.",
+  },
+  bet142_runtime_256bit_bitmap_nibble_lut_cursor_regex_and_avx2_rfind: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding shared AVX2/SSSE3/SIMD128 vpshufb/swizzle 2-table nibble-LUT (5..8 delims) and exact 256-bit bitmap lookup (9..256 bytes and anchored regex charclasses ^[...]+$/^[^...]+$) for cursor.take.until.any, cursor.skip.while.in, bytes.find.any, and str.matches, plus sharing AVX2 verin_rfind_byte_raw in verin_str_find_last_byte accelerates multi-byte scanning and regex validation.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "8/8 bit-exact 4KB C runtime benchmarks (portable -Werror + 20/20 tests pass): str_matches_neg256 3,369.4 -> 315.3 ns (10.69x, 13.0 GB/s); str_matches_ascii 3,425.1 -> 358.5 ns (9.55x, 11.4 GB/s); cursor_skip_in_m16 2,751.3 -> 296.2 ns (9.29x, 13.8 GB/s); bytes_find_any_m16 2,558.0 -> 290.1 ns (8.82x, 14.1 GB/s); cursor_until_any_m16 2,559.6 -> 411.3 ns (6.22x); cursor_until_any_m6 2,665.4 -> 443.6 ns (6.01x); cursor_skip_in_m6 2,361.0 -> 400.9 ns (5.89x); str_find_last_byte 203.8 -> 106.7 ns (1.91x, 38.4 GB/s).",
+  },
+  bet143_safe_wasm_v128_3tier_scan_set_cursor_and_find_any: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing a shared Safe-WASM v128 SIMD 3-tier scanner (1..4 4-way i8x16.eq, 5..8 2-table i8x16.swizzle nibble-LUT, >8 exact 256-bit i8x16.swizzle bitmap with zero-leak scratch) for cursor.take.until.any, cursor.skip.while.in, and bytes.find.any m>8 eliminates JS host crossings and scalar scans.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM 3.8-4KB buffers (all edges bit-exact): takeUntilAny_m3 195,560.8 -> 1,595.0 ns (122.61x, 2.4 GB/s); skipWhileIn_m3 193,959.8 -> 1,671.3 ns (116.05x); findAny_m16 109,217.2 -> 2,129.2 ns (51.29x); skipWhileIn_m6 100,341.0 -> 2,302.2 ns (43.58x); takeUntilAny_m6 86,717.3 -> 2,699.0 ns (32.13x); takeUntilAny_m16 40,432.2 -> 2,117.6 ns (19.09x); skipWhileIn_m16 29,083.0 -> 1,685.5 ns (17.25x). 21/21 tests pass.",
+  },
+  bet144_llvm_branchless_tbuf_if_else_select_u32_minmax_and_cond_u8_sum: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Lowering hoisted typed-array conditional stores (if cond { a[i] = t } and if cond { a[i] = t } else { a[i] = e }) and 2-branch scalar assigns to branchless LLVM select inside fast-vec loops, plus extending overflow-proof i32 reductions to u32[] min/max (vpmaxud/vpminud) and conditional u8[]/str sums unlocks AVX2 auto-vectorization on clamp, ReLU, and unsigned reductions.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "LLVM Native anti-LICM 4K/2K loops (Safe WASM == LLVM Native bit-exact): clampU8 2,594.0 -> 140.5 ns (18.46x, 58.3 GB/s R+W AVX2 vpminub); maxU32 996.5 -> 206.8 ns (4.82x, 79.2 GB/s AVX2 vpmaxud); sumCondU8 455.2 -> 254.2 ns (1.79x); reluF64 380.9 -> 338.4 ns (1.13x, 96.8 GB/s L1 R+W AVX2 vmaxpd). 20/20 tests pass.",
+  },
+  bet145_wasm_rt_v128_simd_loop_autovectorizer: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding a WebAssembly v128 SIMD auto-vectorizer for hoisted unit-stride loops in Fast i64 WASM (2x unrolled f64x2 dot/sum/SAXPY/elem/minmax, 32B/iter u8 extadd_pairwise sum, i8x16.eq+popcnt count, i8x16.min_u/max_u clamp, v128 bitwise xor/and/or, and 8-wide i32x4 signed/unsigned min/max) plus direct i32 bitwise ops overcomes V8 TurboFan's lack of WASM auto-vectorization.",
+    metric: "wasmSimdLatencyNs, crossEngineParity",
+    evidence:
+      "Fast i64 WASM 4K loops (204/204 edge cases + 20/20 tests bit-exact): countEqU8 13,173.6 -> 884.5 ns (14.89x); clampU8 11,993.9 -> 856.4 ns (14.01x); sumU8 12,616.3 -> 1,185.2 ns (10.64x); xorU8 14,002.8 -> 1,345.5 ns (10.41x); maxU32 15,467.9 -> 2,866.2 ns (5.40x); maxI32 14,986.4 -> 2,807.0 ns (5.34x); dotF64 15,911.3 -> 5,793.5 ns (2.75x); saxpyF64 15,805.2 -> 7,587.3 ns (2.08x); maxF64 20,278.5 -> 10,348.8 ns (1.96x).",
+  },
+  bet146_safe_wasm_v128_simd_loop_autovectorizer_and_soa_fusion: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding a Safe-WASM v128 SIMD auto-vectorizer with upfront deterministic fuel-budget guarding and multi-statement (1..4) f64[]/soa Struct[] SAXPY+elementwise fusion accelerates user-written numeric and columnar particle loops in Safe WASM while preserving exact mid-loop fuel trapping.",
+    metric: "wasmSimdLatencyNs, deterministicFuel, testPassRate",
+    evidence:
+      "Safe WASM 4K loops (10/10 bit-exact + exact fuel-limit trap verified + 26/26 tests pass): sumU8 19,395.0 -> 596.7 ns (32.50x, 6.86 GB/s); countEqU8 20,335.2 -> 848.6 ns (23.96x); clampU8 19,617.9 -> 879.3 ns (22.31x); xorU8 22,839.3 -> 1,284.3 ns (17.78x); maxU32 19,832.2 -> 2,433.4 ns (8.15x); maxI32 21,639.1 -> 3,253.7 ns (6.65x); dotF64 17,721.0 -> 5,521.0 ns (3.21x, 11.87 GB/s); soaStep 31,430.4 -> 10,997.2 ns (2.86x, 17.88 GB/s R+W = 362x cumulative vs pre-Bet 133); saxpyF64 19,620.2 -> 7,043.7 ns (2.79x); maxF64 19,625.0 -> 9,524.5 ns (2.06x).",
+  },
 });
 
 const md = acc.renderLedgerMarkdown(registry, {
