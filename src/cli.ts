@@ -91,7 +91,7 @@ function usage(exitCode = 1): never {
       "  verin replay <instance-id> [--db ./verin.db] [--json]",
       "  verin init [mcp-sandbox|durable-workflow|binary-protocol|scxml-statechart] [--dir dir] [--force] [--list]",
       "  verin diff <old.verin> <new.verin> [--json]",
-      "  verin service <install|upgrade|start|stop|restart|rollback|uninstall|list|status|logs|snapshot> ...",
+      "  verin service <install|upgrade|start|stop|restart|rollback|uninstall|list|status|inspect|logs|snapshot> ...",
       "  verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]",
       "  verin doctor [--dir path] [--verify] [--no-scan] [--json]",
       "  verin lsp",

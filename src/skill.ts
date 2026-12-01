@@ -11,15 +11,15 @@ export const AGENT_PRIMER = `# Verin Primer (<1000 tok)
 3. \`:\` types/contracts (\`x:int\`, \`fn f(n:int):int\`, \`view v:int\`, \`machine M:Gw\`).
 4. \`->\` transitions ONLY (\`-> rev\`, \`after 24h -> err\`).
 5. \`under\` monotonic \`policy\` (nested only tightens).
-Top=script; \`state\`s=durable statechart. \`var x=0\` persists; \`x=0\` local. Raw:\`<<<t...t>>>\`/\`<<<$t...t>>>\`. Pipe:\`.\`.
+Top=script; \`state\`s=durable. \`[transient] var x=0\` persists; \`x=0\` local. Raw:\`<<<t...t>>>\`. Pipe:\`.\`.
 
 ## Syntax & Stdlib
-- Decls: \`use c1,c2\`(L1); \`policy p=budget(fuel:,calls:,time:),retry(after:,backoff:,cap:,max:),caps(fs:"ro"|"none",web:[...])\`; \`bitset B:u8{a,b}\`; \`fn/view f(a):T=e|{...}\`; \`[initial|final] state s(a){entry|exit|var|invariant|always->d|history->d|state c|on a,b|on err.*|on *[when g]{raise ev}->d|after 5s->d|repeat}\`; \`trait/contract/migrate\`.
+- Decls: \`use c1,c2\`(L1); \`policy p=budget(fuel:,calls:,time:),retry(after:,backoff:,cap:,max:),caps(fs:"ro"|"none",web:[...])\`; \`bitset B:u8{a,b}\`; \`[pure] fn/view f(a):T=e|{...}\`; \`host fn f(a):T ensures e\`; \`const c=pureFn()\`; \`[initial|final] state s(a){entry|exit|var|invariant|always->d|history->d|state c|on a,b|on err.*|on *[when g]{raise ev}->d|after 5s->d|repeat}\`; \`flow{supervise{strategy:restForOne,maxRestarts:3,window:10s}}\`; \`trait/contract/migrate\`.
 - Caps: \`fs\`(\`read(.)->{path,text,lines,bytes}\`,\`write/edit/glob/list/exists/stat/mkdir/remove/append\`),\`web\`,\`sh\`(\`$\`cmd\`\`),\`os/net/proc\`(--allow-cap),\`sql/kv/git/clock/rand/flags/pty\`.
-- Built-ins: \`json\`(encode/decode),\`data\`(csv/ndjson),\`int/num/str/bool/len/keys/entries/uniq/type_of\`,\`math\`(abs/min/max/floor/ceil/band/bor/bxor/bshl/bshr/rotl),\`bytes/map/glob/path/ip/crypto\`,\`in(a,b)\`,\`x is str|record|list|bool|int|null\`.
-- Methods: \`.len/.starts/.ends/.has/.indexOf/.slice/.split/.trim/.lower/.upper/.charCode/.push\`; bitset:\`.all/.any/.none/.raw/.count/.clear/.fill\`;\`[...a,x]\`;\`r[k]=v\`,\`r.a=v\`.
+- Built-ins: \`json\`(encode/decode),\`data\`(csv/ndjson),\`int/num/str/bool/len/keys/entries/uniq/type_of\`,\`math\`(abs/min/max/floor/ceil/band/bor/bxor/bshl/bshr),\`bytes/map/glob/path/ip/crypto\`,\`in(a,b)\`,\`x is str|record|list|bool|int|null\`.
+- Methods: \`.len/.starts/.ends/.has/.indexOf/.slice/.split/.trim/.lower/.upper/.charCode/.push\`; bitset:\`.all/.any/.none/.raw/.count/.clear/.fill\`;\`[...a,x]\`;\`r[k]=v\`.
 - Pipes: \`where/map/par/select/sort/group/tally/take/takeWhile/dropWhile/find/any/all/sum/min/max/flat/chunk/reverse/lines/len\`.
-- Par/SCXML: \`parallel{a=e1;b=e2}\`,\`race{...}\`,\`match xs{[]=>...;[h,...t]->s}\`,\`internal->d\`,\`.history\`/\`.deepHistory\`,\`->par(a2,b2)\`,\`final state ok(v)\`->\`on done(v)\`.
+- Par/SCXML: \`parallel{a=e1;b=e2}\`,\`race{...}\`,\`match xs{[]=>...;[h,...t]->s}\`,\`internal->d\`,\`.history\`/\`.deepHistory\`,\`final state ok(v)\`->\`on done(v)\`.
 
 ## Examples
 \`\`\`verin
@@ -44,9 +44,8 @@ machine Pay:Gw { has Stop; view ok:bool=true; state ready { on pay(n){ emit paid
 \`\`\`
 
 ## Gotchas
-1. Loops: \`for i in 0..n\`, \`for x in xs\`, \`while cond [max N]\`(\`repeat\` state-only). Bitwise:\`& ^ << >>\`,\`math.bor(a,b)\`.
-2. No \`let/const/function/===/#\`: use \`x=1\`, \`fn f(a)\`, \`==/!=\`, \`//\`.
-3. \`use\` L1; \`:\` types; \`view\` pure; \`json.decode\`->val|\`null\`; use \`str(n)\`/\`"\${n}"\`.
+1. \`for i in 0..n\`, \`forall/exists i in 0..n: p\`, \`while c\`, \`a=b=0\`, \`a,b=b,a\`, \`simulate(seed:1){mock f(x)=>e}\`.
+2. \`use\` L1; \`:\` types; \`view\`/\`pure fn\` pure; \`==/!=\`; \`//\`; \`str(n)\`/\`"\${n}"\`.
 `;
 
 export function getAgentPrimer(): string {

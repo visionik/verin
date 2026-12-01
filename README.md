@@ -9,6 +9,13 @@
 2. **Full-LTO LLVM Native binaries (`--target native`):** ~65.9 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
 3. **Formal verification models:** built-in BFS model checking (`verin verify`) on the compiled `.wasm` binary plus 1:1 exports to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2**.
 
+### New in `v0.7.0`
+- **Self-hosted native durable services (`verin service`):** zero-downtime verified upgrades with pre-flight snapshot migration, auto-rollback, `transient var`, `LISTEN_FDS` socket activation, and live Observer-lite introspection (`verin service inspect <name>`). Powers `verin-lang.org` at `2.4 MB RSS`.
+- **Multi-module native FFI & opaque C-buffer ABI:** `--prefix <name>`, static `.a` archives, multi-file `verin compile a.verin b.verin --target native -o libbundle.a`, Rust `--dlopen` bindgen, and thread-isolated `save` / `restore` / `clone` / `emit_json`.
+- **Bounded quantifiers (`forall` / `exists`):** `invariant forall i in 0..32: slots[i] >= 0` across Safe WASM, Fast `wasm-rt`, LLVM Native, BFS, Lean 4, TLA+, and Z3.
+- **Roc-inspired purity, comptime `const`, & `host fn`:** `pure fn` enforcement, automatic compile-time `const` evaluation into `.rodata`, and assume-guarantee `host fn ... ensures ...` platform callbacks.
+- **Deterministic simulation & OTP flow supervision:** `simulate(seed: 42) { mock ... }` in `test` blocks and `supervise { strategy: restForOne, maxRestarts: 3, window: 10s, onEscalate: halt }` in `flow` graphs.
+
 ---
 
 ## Quick Taste

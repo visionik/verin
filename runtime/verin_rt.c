@@ -4445,8 +4445,8 @@ uint32_t verin_journal_len(VerinRtHeader* h) {
   return h->extra ? h->extra->journal_len : 0;
 }
 
-/* Minimal recursive-descent JSON decoder into arena VerinVal */
-typedef struct { const char* p; const char* end; VerinRtHeader* h; } JsonParser;
+/* Minimal recursive-descent JSON decoder into arena VerinVal (fail-closed) */
+typedef struct { const char* p; const char* end; VerinRtHeader* h; int depth; bool err; } JsonParser;
 
 static void jp_ws(JsonParser* jp) {
   while (jp->p < jp->end && (*jp->p == ' ' || *jp->p == '\t' || *jp->p == '\n' || *jp->p == '\r')) jp->p++;
@@ -4455,12 +4455,17 @@ static void jp_ws(JsonParser* jp) {
 static VerinVal jp_val(JsonParser* jp);
 
 static VerinVal jp_str(JsonParser* jp) {
-  if (jp->p >= jp->end || *jp->p != '"') return VERIN_NULL;
+  if (jp->p >= jp->end || *jp->p != '"') { jp->err = true; return VERIN_NULL; }
   jp->p++;
   char stack[256];
   VerinStrBuf sb = { stack, 0, sizeof(stack), false };
   while (jp->p < jp->end && *jp->p != '"') {
-    if (*jp->p == '\\' && jp->p + 1 < jp->end) {
+    if (*jp->p == '\\') {
+      if (jp->p + 1 >= jp->end) {
+        if (sb.on_heap) free(sb.buf);
+        jp->err = true;
+        return VERIN_NULL;
+      }
       jp->p++;
       char c = *jp->p++;
       if (c == 'n') c = '\n';
@@ -4473,6 +4478,7 @@ static VerinVal jp_str(JsonParser* jp) {
   }
   if (jp->p >= jp->end || *jp->p != '"') {
     if (sb.on_heap) free(sb.buf);
+    jp->err = true;
     return VERIN_NULL;
   }
   jp->p++;
@@ -4482,58 +4488,103 @@ static VerinVal jp_str(JsonParser* jp) {
 }
 
 static VerinVal jp_val(JsonParser* jp) {
+  if (jp->err) return VERIN_NULL;
   jp_ws(jp);
-  if (jp->p >= jp->end) return VERIN_NULL;
+  if (jp->p >= jp->end) { jp->err = true; return VERIN_NULL; }
   char c = *jp->p;
   if (c == '"') return jp_str(jp);
   if (c == 't' && jp->p + 4 <= jp->end && memcmp(jp->p, "true", 4) == 0) { jp->p += 4; return VERIN_TRUE; }
   if (c == 'f' && jp->p + 5 <= jp->end && memcmp(jp->p, "false", 5) == 0) { jp->p += 5; return VERIN_FALSE; }
   if (c == 'n' && jp->p + 4 <= jp->end && memcmp(jp->p, "null", 4) == 0) { jp->p += 4; return VERIN_NULL; }
   if (c == '[') {
+    if (jp->depth >= 128) { jp->err = true; return VERIN_NULL; }
+    jp->depth++;
     jp->p++;
     VerinVal arr = verin_list_new(jp->h);
     jp_ws(jp);
-    if (jp->p < jp->end && *jp->p == ']') { jp->p++; return arr; }
+    if (jp->p < jp->end && *jp->p == ']') { jp->p++; jp->depth--; return arr; }
     while (jp->p < jp->end) {
-      arr = verin_list_push(jp->h, arr, jp_val(jp));
+      VerinVal elem = jp_val(jp);
+      if (jp->err) { jp->depth--; return VERIN_NULL; }
+      arr = verin_list_push(jp->h, arr, elem);
       jp_ws(jp);
       if (jp->p < jp->end && *jp->p == ',') { jp->p++; continue; }
-      if (jp->p < jp->end && *jp->p == ']') { jp->p++; return arr; }
+      if (jp->p < jp->end && *jp->p == ']') { jp->p++; jp->depth--; return arr; }
+      jp->err = true;
+      jp->depth--;
       return VERIN_NULL;
     }
+    jp->err = true;
+    jp->depth--;
     return VERIN_NULL;
   }
   if (c == '{') {
+    if (jp->depth >= 128) { jp->err = true; return VERIN_NULL; }
+    jp->depth++;
     jp->p++;
     VerinVal rec = verin_rec_new(jp->h);
     jp_ws(jp);
-    if (jp->p < jp->end && *jp->p == '}') { jp->p++; return rec; }
+    if (jp->p < jp->end && *jp->p == '}') { jp->p++; jp->depth--; return rec; }
     while (jp->p < jp->end) {
       jp_ws(jp);
       VerinVal k = jp_str(jp);
-      if (!verin_is_str(k)) return VERIN_NULL;
+      if (jp->err || !verin_is_str(k)) { jp->err = true; jp->depth--; return VERIN_NULL; }
       jp_ws(jp);
-      if (jp->p >= jp->end || *jp->p != ':') return VERIN_NULL;
+      if (jp->p >= jp->end || *jp->p != ':') { jp->err = true; jp->depth--; return VERIN_NULL; }
       jp->p++;
       VerinVal v = jp_val(jp);
+      if (jp->err) { jp->depth--; return VERIN_NULL; }
       rec = verin_rec_set_sstr(jp->h, rec, verin_as_str(k), v);
       jp_ws(jp);
       if (jp->p < jp->end && *jp->p == ',') { jp->p++; continue; }
-      if (jp->p < jp->end && *jp->p == '}') { jp->p++; return rec; }
+      if (jp->p < jp->end && *jp->p == '}') { jp->p++; jp->depth--; return rec; }
+      jp->err = true;
+      jp->depth--;
       return VERIN_NULL;
     }
+    jp->err = true;
+    jp->depth--;
     return VERIN_NULL;
   }
-  char* endp = NULL;
-  double d = strtod(jp->p, &endp);
-  if (endp != jp->p) { jp->p = endp; return verin_box_f64(d); }
+  if (c == '-' || (c >= '0' && c <= '9')) {
+    const char* start = jp->p;
+    const char* q = start;
+    if (q < jp->end && *q == '-') q++;
+    if (q >= jp->end || *q < '0' || *q > '9') { jp->err = true; return VERIN_NULL; }
+    while (q < jp->end && *q >= '0' && *q <= '9') q++;
+    if (q < jp->end && *q == '.') {
+      q++;
+      if (q >= jp->end || *q < '0' || *q > '9') { jp->err = true; return VERIN_NULL; }
+      while (q < jp->end && *q >= '0' && *q <= '9') q++;
+    }
+    if (q < jp->end && (*q == 'e' || *q == 'E')) {
+      q++;
+      if (q < jp->end && (*q == '+' || *q == '-')) q++;
+      if (q >= jp->end || *q < '0' || *q > '9') { jp->err = true; return VERIN_NULL; }
+      while (q < jp->end && *q >= '0' && *q <= '9') q++;
+    }
+    size_t nlen = (size_t)(q - start);
+    if (nlen == 0 || nlen >= 64) { jp->err = true; return VERIN_NULL; }
+    char numbuf[64];
+    memcpy(numbuf, start, nlen);
+    numbuf[nlen] = '\0';
+    char* endp = NULL;
+    double d = strtod(numbuf, &endp);
+    if (endp != numbuf + nlen) { jp->err = true; return VERIN_NULL; }
+    jp->p = q;
+    return verin_box_f64(d);
+  }
+  jp->err = true;
   return VERIN_NULL;
 }
 
 VerinVal verin_json_decode(VerinRtHeader* h, VerinVal sv) {
   VerinStr* s = verin_val_to_sstr(h, sv);
-  JsonParser jp = { s->ptr, s->ptr + s->len, h };
-  return jp_val(&jp);
+  JsonParser jp = { s->ptr, s->ptr + s->len, h, 0, false };
+  VerinVal v = jp_val(&jp);
+  jp_ws(&jp);
+  if (jp.err || jp.p != jp.end) return VERIN_NULL;
+  return v;
 }
 
 /* Native transact / sandbox rollback via flat durable struct snapshot */

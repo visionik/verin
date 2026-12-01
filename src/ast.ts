@@ -321,9 +321,21 @@ export interface FlowEdgeDecl {
   span: Span;
 }
 
+export type SuperviseStrategy = "oneForOne" | "oneForAll" | "restForOne";
+export type SuperviseEscalate = "halt" | "alert" | "drain";
+
+export interface FlowSupervisePolicy {
+  strategy: SuperviseStrategy;
+  maxRestarts: number;
+  windowMs: number;
+  onEscalate: SuperviseEscalate;
+  span: Span;
+}
+
 export interface FlowDecl {
   name: string;
   params?: FlowParamDecl[];
+  supervise?: FlowSupervisePolicy;
   nodes: FlowNodeDecl[];
   wires: FlowEdgeDecl[];
   span: Span;
@@ -448,6 +460,8 @@ export type Stmt =
   | { kind: "raise"; event: string; args: Expr[]; span: Span }
   | { kind: "postpone"; span: Span }
   | { kind: "assert"; cond: Expr; message?: Expr; span: Span }
+  | { kind: "mock"; target: string; params: string[]; body: Expr; span: Span }
+  | { kind: "simulate"; seed?: Expr; body: Stmt[]; span: Span }
   | { kind: "defer"; onErrorOnly: boolean; body: Stmt[]; span: Span }
   | { kind: "commit"; span: Span }
   | { kind: "rollback"; reason?: Expr; span: Span }

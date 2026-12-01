@@ -231,6 +231,21 @@
           <string>invariant</string>
           <string>eventually</string>
           <string>ensure</string>
+          <string>ensures</string>
+          <string>forall</string>
+          <string>exists</string>
+          <string>pure</string>
+          <string>host</string>
+          <string>transient</string>
+          <string>simulate</string>
+          <string>mock</string>
+          <string>supervise</string>
+          <string>bitset</string>
+          <string>while</string>
+          <string>raise</string>
+          <string>history</string>
+          <string>deepHistory</string>
+          <string>internal</string>
           <string>if</string>
           <string>else</string>
           <string>for</string>

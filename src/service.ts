@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createConnection } from "node:net";
 import {
   copyFileSync,
   existsSync,
@@ -158,6 +159,7 @@ export interface ServicePaths {
   currentLink: string;
   deployJsonPath: string;
   snapshotPath: string;
+  inspectSocketPath: string;
   unitDir: string;
   serviceUnitPath: string;
   socketUnitPath: string;
@@ -205,6 +207,7 @@ export function resolveServicePaths(
     currentLink: join(stateDir, "current"),
     deployJsonPath: join(stateDir, "deploy.json"),
     snapshotPath: join(stateDir, "snapshot.json"),
+    inspectSocketPath: join(stateDir, "inspect.sock"),
     unitDir,
     serviceUnitPath: join(unitDir, `${unitName}.service`),
     socketUnitPath: join(unitDir, `${unitName}.socket`),
@@ -521,6 +524,7 @@ export function formatServiceHelp(): string {
     "  verin service uninstall <name> [--purge]        Remove service units (preserves snapshot unless --purge)",
     "  verin service list | ls                         List installed Verin services",
     "  verin service status <name>                     Inspect service unit, release, and durable snapshot",
+    "  verin service inspect <name> [--socket <path>]  Live Observer-lite introspection over Unix socket",
     "  verin service logs <name> [-f] [-n 100]         View service logs",
     "  verin service snapshot <name> [--export <path>] Inspect or export live durable snapshot",
     "",
@@ -550,6 +554,38 @@ export interface ServiceCommandResult {
   exitCode: number;
   data: Record<string, unknown>;
   message: string;
+}
+
+export function inspectLiveServiceSocket(
+  socketPath: string,
+  timeoutMs = 2000,
+): Promise<Record<string, unknown>> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const done = (err: Error | null, val?: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) rejectPromise(err);
+      else resolvePromise(val!);
+    };
+    const sock = createConnection({ path: socketPath });
+    const timer = setTimeout(() => {
+      sock.destroy();
+      done(new Error(`Timed out connecting to inspect socket '${socketPath}'`));
+    }, timeoutMs);
+    sock.on("data", (c) => chunks.push(c));
+    sock.on("error", (err) => done(err));
+    sock.on("end", () => {
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8").trim();
+        done(null, JSON.parse(raw) as Record<string, unknown>);
+      } catch (e: any) {
+        done(new Error(`Invalid inspect JSON from '${socketPath}': ${e?.message ?? e}`));
+      }
+    });
+  });
 }
 
 export async function runServiceCommand(argv: string[]): Promise<ServiceCommandResult> {
@@ -1360,6 +1396,37 @@ export async function runServiceCommand(argv: string[]): Promise<ServiceCommandR
       const content = readFileSync(logFile, "utf8");
       const tail = content.split("\n").slice(-Number(lines)).join("\n");
       return emitResult(true, { name, logs: tail }, tail);
+    }
+  }
+
+  // --- inspect ---
+  if (sub === "inspect") {
+    const sockPath = typeof flags.socket === "string" ? resolve(flags.socket) : paths.inspectSocketPath;
+    if (!existsSync(sockPath)) {
+      return emitResult(
+        false,
+        { error: "no_inspect_socket", socketPath: sockPath },
+        `Live inspect socket not found at ${sockPath} (start service with --inspect-socket ${sockPath}).`,
+      );
+    }
+    try {
+      const payload = await inspectLiveServiceSocket(sockPath);
+      const snap = (payload.snapshot as Record<string, unknown> | null) ?? null;
+      const views = (payload.views as Record<string, unknown> | undefined) ?? {};
+      const lines = [
+        `Live Service '${name}' (pid=${payload.pid}, uptime=${payload.uptimeMs}ms)`,
+        `  State       : ${snap?.state ?? payload.stateId} (done=${payload.done}, transitions=${payload.transitionSeq})`,
+        `  Socket      : ${sockPath}`,
+        ...(Object.keys(views).length > 0 ? [`  Views       : ${JSON.stringify(views)}`] : []),
+        ...(snap?.rootVars ? [`  Root Vars   : ${JSON.stringify(snap.rootVars)}`] : []),
+      ];
+      return emitResult(true, { name, socketPath: sockPath, ...payload }, lines.join("\n"));
+    } catch (err: any) {
+      return emitResult(
+        false,
+        { error: "inspect_failed", socketPath: sockPath, message: err?.message ?? String(err) },
+        `Failed to inspect '${name}' via ${sockPath}: ${err?.message ?? err}`,
+      );
     }
   }
 

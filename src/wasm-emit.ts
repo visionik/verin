@@ -3560,7 +3560,7 @@ class FnBuilder {
         return;
       case "quantifier":
         this.emitBoolExpr(expr);
-        this.call(FN.box_bool);
+        this.call(FN.bool_const);
         return;
       case "match":
         this.emitMatch(expr.subject, expr.arms);
