@@ -11476,6 +11476,31 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emit(`${stV} = call i64 @verin_box_f64(double ${stD})`);
     const kStateId = strings.intern("state_id");
     b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kStateId.sstrSym}, i64 ${stV})`);
+    // Also serialize human-readable `state` name (matches WASM Snapshot format 1:1!)
+    const kState = strings.intern("state");
+    const stNameSlot = b.fresh("stname_p");
+    b.allocas.push(`${stNameSlot} = alloca i64, align 8`);
+    const stEmpty = b.emitStrLit("");
+    b.emit(`store i64 ${stEmpty}, ptr ${stNameSlot}, align 8`);
+    const stDoneLbl = b.freshLabel("sn_st_done");
+    for (let si = 0; si < ir.states.length; si++) {
+      const stMeta = ir.states[si];
+      const matchLbl = b.freshLabel(`sn_st_m${si}`);
+      const nextLbl = b.freshLabel(`sn_st_n${si}`);
+      const cmp = b.fresh("sn_sc");
+      b.emit(`${cmp} = icmp eq i32 ${stId}, ${stMeta.id}`);
+      b.emitTerm(`br i1 ${cmp}, label %${matchLbl}, label %${nextLbl}`);
+      b.label(matchLbl);
+      const sv = b.emitStrLit(stMeta.name);
+      b.emit(`store i64 ${sv}, ptr ${stNameSlot}, align 8`);
+      b.emitTerm(`br label %${stDoneLbl}`);
+      b.label(nextLbl);
+    }
+    b.emitTerm(`br label %${stDoneLbl}`);
+    b.label(stDoneLbl);
+    const stNameVal = b.fresh("stname_v");
+    b.emit(`${stNameVal} = load i64, ptr ${stNameSlot}, align 8`);
+    b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kState.sstrSym}, i64 ${stNameVal})`);
     const kVer = strings.intern("version");
     const vVer = b.emitStrLit(ir.version);
     b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kVer.sstrSym}, i64 ${vVer})`);
@@ -11490,7 +11515,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emit(`call i64 @verin_rec_set_sstr(ptr %m, i64 ${snap}, ptr ${kDone.sstrSym}, i64 ${dBox})`);
 
     for (const f of ir.fields) {
-      if (f.scope !== "root" || f.sealed) continue;
+      if (f.scope !== "root" || f.sealed || f.transient) continue;
       const fp = b.emitFieldPtr(f.structFieldIdx);
       const fk = strings.intern(f.name);
       if (f.irType === "f64") {
@@ -11519,6 +11544,260 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emit(`${outJson} = call i64 @verin_json_encode(ptr %m, i64 ${snap})`);
     b.emitTerm(`ret i64 ${outJson}`);
     fnsOut.push(b.finish(`define i64 @verin_machine_snapshot_json(ptr noalias %m)`));
+  }
+
+  // 8c. verin_machine_migrate(ptr %m, i32 %mig_idx) -> i32 (1 = ran, 0 = unknown idx)
+  const migrations = checked.program.migrations ?? [];
+  {
+    const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
+    if (migrations.length > 0) {
+      b.bindLocals([], migrations.flatMap((m) => m.body));
+    }
+    for (let mi = 0; mi < migrations.length; mi++) {
+      const mig = migrations[mi];
+      const hitLbl = b.freshLabel(`mig_hit_${mi}`);
+      const nextLbl = b.freshLabel(`mig_next_${mi}`);
+      const cmp = b.fresh("mig_c");
+      b.emit(`${cmp} = icmp eq i32 %mig_idx, ${mi}`);
+      b.emitTerm(`br i1 ${cmp}, label %${hitLbl}, label %${nextLbl}`);
+      b.label(hitLbl);
+      b.emitStmts(mig.body);
+      if (!b.isTerminated()) b.emitTerm(`ret i32 1`);
+      b.label(nextLbl);
+    }
+    b.emitTerm(`ret i32 0`);
+    fnsOut.push(b.finish(`define i32 @verin_machine_migrate(ptr noalias %m, i32 %mig_idx)`));
+  }
+
+  // 8d. verin_machine_restore_json(ptr %m, i64 %json_str) -> i32
+  // Returns: 0 = restored cleanly, 1 = restored + migrated, -1 = bad JSON, -2 = unknown state, -3 = unsupported version, -4 = invariant violated
+  {
+    const b = new LlvmFnBuilder(ir, strings, "i32", false);
+    // 0. Release any previously-held durable heap values before re-initializing slots (safe for repeated restore calls)
+    for (const f of ir.fields) {
+      if (f.irType === "val" && f.scope !== "input") {
+        const p = b.emitFieldPtr(f.structFieldIdx);
+        const oldV = b.fresh("rst_old");
+        b.emit(`${oldV} = load i64, ptr ${p}, align 8`);
+        b.emit(`call void @verin_release_val(i64 ${oldV})`);
+        b.emit(`store i64 ${VERIN_NULL}, ptr ${p}, align 8`);
+      }
+    }
+    // 1. Initialize all vars (ensuring new v2 vars AND transient vars have their declared defaults!)
+    b.emit(`call void @verin_machine_init(ptr %m)`);
+    const dec = b.fresh("rdec");
+    const isRec = b.fresh("risrec");
+    const isRecB = b.fresh("risrec_b");
+    b.emit(`${dec} = call i64 @verin_json_decode(ptr %m, i64 %json_str)`);
+    b.emit(`${isRec} = call i32 @verin_is_record(i64 ${dec})`);
+    b.emit(`${isRecB} = icmp ne i32 ${isRec}, 0`);
+    const okJsonLbl = b.freshLabel("rst_json_ok");
+    const badJsonLbl = b.freshLabel("rst_json_bad");
+    b.emitTerm(`br i1 ${isRecB}, label %${okJsonLbl}, label %${badJsonLbl}`);
+    b.label(badJsonLbl);
+    b.emitTerm(`ret i32 -1`);
+    b.label(okJsonLbl);
+
+    // 2. Restore state_id (prefer human-readable `state` name, fallback to `state_id`)
+    const kState = strings.intern("state");
+    const kStateId = strings.intern("state_id");
+    const resolvedSt = b.fresh("rst_stid_p");
+    b.allocas.push(`${resolvedSt} = alloca i32, align 4`);
+    b.emit(`store i32 -1, ptr ${resolvedSt}, align 4`);
+    const hasStName = b.fresh("rst_hsn");
+    const hasStNameB = b.fresh("rst_hsn_b");
+    b.emit(`${hasStName} = call i32 @verin_has_prop_sstr(i64 ${dec}, ptr ${kState.sstrSym})`);
+    b.emit(`${hasStNameB} = icmp ne i32 ${hasStName}, 0`);
+    const tryNameLbl = b.freshLabel("rst_try_name");
+    const tryIdLbl = b.freshLabel("rst_try_id");
+    const stResolvedLbl = b.freshLabel("rst_st_resolved");
+    b.emitTerm(`br i1 ${hasStNameB}, label %${tryNameLbl}, label %${tryIdLbl}`);
+    b.label(tryNameLbl);
+    const stNameV = b.fresh("rst_snv");
+    b.emit(`${stNameV} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${dec}, ptr ${kState.sstrSym})`);
+    for (let si = 0; si < ir.states.length; si++) {
+      const stMeta = ir.states[si];
+      const mLbl = b.freshLabel(`rst_nm_m${si}`);
+      const nLbl = b.freshLabel(`rst_nm_n${si}`);
+      const lit = b.emitStrLit(stMeta.name);
+      const eq = b.fresh("rst_nmeq");
+      const eqB = b.fresh("rst_nmeqb");
+      b.emit(`${eq} = call i32 @verin_val_eq_i32(i64 ${stNameV}, i64 ${lit})`);
+      b.emit(`${eqB} = icmp ne i32 ${eq}, 0`);
+      b.emitTerm(`br i1 ${eqB}, label %${mLbl}, label %${nLbl}`);
+      b.label(mLbl);
+      b.emit(`store i32 ${stMeta.id}, ptr ${resolvedSt}, align 4`);
+      b.emitTerm(`br label %${stResolvedLbl}`);
+      b.label(nLbl);
+    }
+    b.emitTerm(`br label %${tryIdLbl}`);
+    b.label(tryIdLbl);
+    const hasStId = b.fresh("rst_hsid");
+    const hasStIdB = b.fresh("rst_hsid_b");
+    b.emit(`${hasStId} = call i32 @verin_has_prop_sstr(i64 ${dec}, ptr ${kStateId.sstrSym})`);
+    b.emit(`${hasStIdB} = icmp ne i32 ${hasStId}, 0`);
+    const loadIdLbl = b.freshLabel("rst_load_id");
+    b.emitTerm(`br i1 ${hasStIdB}, label %${loadIdLbl}, label %${stResolvedLbl}`);
+    b.label(loadIdLbl);
+    const stIdV = b.fresh("rst_sidv");
+    const stIdI = b.fresh("rst_sidi");
+    b.emit(`${stIdV} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${dec}, ptr ${kStateId.sstrSym})`);
+    b.emit(`${stIdI} = call i32 @verin_unbox_i32(i64 ${stIdV})`);
+    const validId = b.fresh("rst_vid");
+    const validGe = b.fresh("rst_vge");
+    const validLt = b.fresh("rst_vlt");
+    b.emit(`${validGe} = icmp sge i32 ${stIdI}, 0`);
+    b.emit(`${validLt} = icmp slt i32 ${stIdI}, ${ir.states.length}`);
+    b.emit(`${validId} = and i1 ${validGe}, ${validLt}`);
+    const storeIdLbl = b.freshLabel("rst_store_id");
+    b.emitTerm(`br i1 ${validId}, label %${storeIdLbl}, label %${stResolvedLbl}`);
+    b.label(storeIdLbl);
+    b.emit(`store i32 ${stIdI}, ptr ${resolvedSt}, align 4`);
+    b.emitTerm(`br label %${stResolvedLbl}`);
+
+    b.label(stResolvedLbl);
+    const finalStId = b.fresh("rst_fst");
+    const stOk = b.fresh("rst_stok");
+    b.emit(`${finalStId} = load i32, ptr ${resolvedSt}, align 4`);
+    b.emit(`${stOk} = icmp sge i32 ${finalStId}, 0`);
+    const stValidLbl = b.freshLabel("rst_st_valid");
+    const stBadLbl = b.freshLabel("rst_st_bad");
+    b.emitTerm(`br i1 ${stOk}, label %${stValidLbl}, label %${stBadLbl}`);
+    b.label(stBadLbl);
+    b.emitTerm(`ret i32 -2`);
+    b.label(stValidLbl);
+    const hdrStP = b.fresh("rst_hstp");
+    b.emit(`${hdrStP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0`);
+    b.emit(`store i32 ${finalStId}, ptr ${hdrStP}, align 4`);
+
+    // Restore `done` flag if present
+    const kDone = strings.intern("done");
+    const hasDone = b.fresh("rst_hdone");
+    const hasDoneB = b.fresh("rst_hdone_b");
+    b.emit(`${hasDone} = call i32 @verin_has_prop_sstr(i64 ${dec}, ptr ${kDone.sstrSym})`);
+    b.emit(`${hasDoneB} = icmp ne i32 ${hasDone}, 0`);
+    const setDoneLbl = b.freshLabel("rst_set_done");
+    const afterDoneLbl = b.freshLabel("rst_after_done");
+    b.emitTerm(`br i1 ${hasDoneB}, label %${setDoneLbl}, label %${afterDoneLbl}`);
+    b.label(setDoneLbl);
+    const doneV = b.fresh("rst_dv");
+    const doneT = b.fresh("rst_dt");
+    const doneB = b.fresh("rst_db");
+    const hdrDoneP = b.fresh("rst_hdp");
+    b.emit(`${doneV} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${dec}, ptr ${kDone.sstrSym})`);
+    b.emit(`${doneT} = call i32 @verin_is_truthy(i64 ${doneV})`);
+    b.emit(`${doneB} = trunc i32 ${doneT} to i8`);
+    b.emit(`${hdrDoneP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4`);
+    b.emit(`store i8 ${doneB}, ptr ${hdrDoneP}, align 1`);
+    b.emitTerm(`br label %${afterDoneLbl}`);
+    b.label(afterDoneLbl);
+
+    // 3. Restore durable rootVars (skipping `sealed` and `transient` vars!)
+    const kRootVars = strings.intern("rootVars");
+    const hasRv = b.fresh("rst_hrv");
+    const hasRvB = b.fresh("rst_hrv_b");
+    b.emit(`${hasRv} = call i32 @verin_has_prop_sstr(i64 ${dec}, ptr ${kRootVars.sstrSym})`);
+    b.emit(`${hasRvB} = icmp ne i32 ${hasRv}, 0`);
+    const loadRvLbl = b.freshLabel("rst_load_rv");
+    const afterRvLbl = b.freshLabel("rst_after_rv");
+    b.emitTerm(`br i1 ${hasRvB}, label %${loadRvLbl}, label %${afterRvLbl}`);
+    b.label(loadRvLbl);
+    const rvarsV = b.fresh("rst_rvv");
+    const rvarsIsRec = b.fresh("rst_rvir");
+    const rvarsIsRecB = b.fresh("rst_rvir_b");
+    b.emit(`${rvarsV} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${dec}, ptr ${kRootVars.sstrSym})`);
+    b.emit(`${rvarsIsRec} = call i32 @verin_is_record(i64 ${rvarsV})`);
+    b.emit(`${rvarsIsRecB} = icmp ne i32 ${rvarsIsRec}, 0`);
+    const copyRvLbl = b.freshLabel("rst_copy_rv");
+    b.emitTerm(`br i1 ${rvarsIsRecB}, label %${copyRvLbl}, label %${afterRvLbl}`);
+    b.label(copyRvLbl);
+    for (const f of ir.fields) {
+      if (f.scope !== "root" || f.sealed || f.transient) continue;
+      const fk = strings.intern(f.name);
+      const hp = b.fresh("rst_hf");
+      const hpb = b.fresh("rst_hfb");
+      const setLbl = b.freshLabel(`rst_f_set_${f.structFieldIdx}`);
+      const skipLbl = b.freshLabel(`rst_f_skip_${f.structFieldIdx}`);
+      b.emit(`${hp} = call i32 @verin_has_prop_sstr(i64 ${rvarsV}, ptr ${fk.sstrSym})`);
+      b.emit(`${hpb} = icmp ne i32 ${hp}, 0`);
+      b.emitTerm(`br i1 ${hpb}, label %${setLbl}, label %${skipLbl}`);
+      b.label(setLbl);
+      const fv = b.fresh("rst_fv");
+      b.emit(`${fv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${rvarsV}, ptr ${fk.sstrSym})`);
+      const fp = b.emitFieldPtr(f.structFieldIdx);
+      if (f.irType === "f64") {
+        const fd = b.fresh("rst_fd");
+        b.emit(`${fd} = call double @verin_unbox_f64(i64 ${fv})`);
+        b.emit(`store double ${fd}, ptr ${fp}, align 8`);
+      } else {
+        b.emit(`call void @verin_store_durable(ptr %m, ptr ${fp}, i64 ${fv})`);
+      }
+      b.emitTerm(`br label %${skipLbl}`);
+      b.label(skipLbl);
+    }
+    b.emitTerm(`br label %${afterRvLbl}`);
+    b.label(afterRvLbl);
+
+    // 4. Version check + automatic `migrate from vN`
+    const migFlag = b.fresh("rst_mig_p");
+    b.allocas.push(`${migFlag} = alloca i32, align 4`);
+    b.emit(`store i32 0, ptr ${migFlag}, align 4`);
+    const kVer = strings.intern("version");
+    const hasVer = b.fresh("rst_hv");
+    const hasVerB = b.fresh("rst_hvb");
+    b.emit(`${hasVer} = call i32 @verin_has_prop_sstr(i64 ${dec}, ptr ${kVer.sstrSym})`);
+    b.emit(`${hasVerB} = icmp ne i32 ${hasVer}, 0`);
+    const chkVerLbl = b.freshLabel("rst_chk_ver");
+    const afterVerLbl = b.freshLabel("rst_after_ver");
+    b.emitTerm(`br i1 ${hasVerB}, label %${chkVerLbl}, label %${afterVerLbl}`);
+    b.label(chkVerLbl);
+    const snapVer = b.fresh("rst_sv");
+    const curVerLit = b.emitStrLit(ir.version);
+    const verEq = b.fresh("rst_veq");
+    const verEqB = b.fresh("rst_veqb");
+    b.emit(`${snapVer} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${dec}, ptr ${kVer.sstrSym})`);
+    b.emit(`${verEq} = call i32 @verin_val_eq_i32(i64 ${snapVer}, i64 ${curVerLit})`);
+    b.emit(`${verEqB} = icmp ne i32 ${verEq}, 0`);
+    const needMigLbl = b.freshLabel("rst_need_mig");
+    b.emitTerm(`br i1 ${verEqB}, label %${afterVerLbl}, label %${needMigLbl}`);
+    b.label(needMigLbl);
+    for (let mi = 0; mi < migrations.length; mi++) {
+      const mig = migrations[mi];
+      const migVerLit = b.emitStrLit(mig.fromVersion);
+      const meq = b.fresh("rst_meq");
+      const meqB = b.fresh("rst_meqb");
+      const runLbl = b.freshLabel(`rst_run_mig_${mi}`);
+      const nextLbl = b.freshLabel(`rst_next_mig_${mi}`);
+      b.emit(`${meq} = call i32 @verin_val_eq_i32(i64 ${snapVer}, i64 ${migVerLit})`);
+      b.emit(`${meqB} = icmp ne i32 ${meq}, 0`);
+      b.emitTerm(`br i1 ${meqB}, label %${runLbl}, label %${nextLbl}`);
+      b.label(runLbl);
+      b.emit(`call i32 @verin_machine_migrate(ptr %m, i32 ${mi})`);
+      b.emit(`store i32 1, ptr ${migFlag}, align 4`);
+      b.emitTerm(`br label %${afterVerLbl}`);
+      b.label(nextLbl);
+    }
+    // No migration handler matched snapVer -> fail closed (-3)!
+    b.emitTerm(`ret i32 -3`);
+
+    // 5. Post-restore / post-migration invariant verification (fail closed: -4!)
+    b.label(afterVerLbl);
+    if (checked.program.invariants.length > 0) {
+      const invRes = b.fresh("rst_inv");
+      const invFail = b.fresh("rst_invf");
+      const invBadLbl = b.freshLabel("rst_inv_bad");
+      const invOkLbl = b.freshLabel("rst_inv_ok");
+      b.emit(`${invRes} = call i32 @verin_machine_check_invariants(ptr %m)`);
+      b.emit(`${invFail} = icmp slt i32 ${invRes}, 0`);
+      b.emitTerm(`br i1 ${invFail}, label %${invBadLbl}, label %${invOkLbl}`);
+      b.label(invBadLbl);
+      b.emitTerm(`ret i32 -4`);
+      b.label(invOkLbl);
+    }
+    const retCode = b.fresh("rst_rc");
+    b.emit(`${retCode} = load i32, ptr ${migFlag}, align 4`);
+    b.emitTerm(`ret i32 ${retCode}`);
+    fnsOut.push(b.finish(`define i32 @verin_machine_restore_json(ptr noalias %m, i64 %json_str)`));
   }
 
   // 9. verin_machine_new / verin_machine_set_input / verin_machine_start / verin_machine_free
@@ -11997,6 +12276,8 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
       return `${retC} verin_view_${sanitizeSym(vw.name)}(${paramsC});`;
     })),
     `VerinVal verin_machine_snapshot_json(VerinMachine* m);`,
+    `int32_t verin_machine_migrate(VerinMachine* m, int32_t mig_idx);`,
+    `int32_t verin_machine_restore_json(VerinMachine* m, VerinVal json_str);`,
     `int32_t verin_machine_check_invariants(VerinMachine* m);`,
     `void verin_machine_free(VerinMachine* m);`,
     ...ir.fields

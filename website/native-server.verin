@@ -13,6 +13,8 @@ use fs
 use net
 use clock
 
+version v2
+
 const BAD_PATH_TOKENS = ["..", "\\", "\0", "%2e", "%2E"]
 const AGENT_LINK_HDR = "</.well-known/api-catalog>; rel=\"api-catalog\"; type=\"application/linkset+json\", </llms.txt>; rel=\"describedby\"; type=\"text/plain\", </.well-known/agent-skills/index.json>; rel=\"https://agentskills.io/rel/index\"; type=\"application/json\""
 const NOT_FOUND_HTML = "<!doctype html><html><head><title>404 | Verin</title></head><body style=\"font-family:system-ui;padding:4rem;background:#fafaf8;color:#111\"><h1>404: Page Not Found</h1><p><a href=\"/\">Back to verin-lang.org</a></p></body></html>\n"
@@ -28,14 +30,35 @@ struct HttpResponse {
   isHead: bool = false
 }
 
-var rootDir = "website/dist"
-var listenFd = -1
-var boundPort = 0
-var conns = []
+// Transient runtime state: excluded from snapshots and re-initialized on restore
+transient var rootDir = "website/dist"
+transient var hostAddr = "127.0.0.1"
+transient var listenPort = 8080
+transient var listenFd = -1
+transient var boundPort = 0
+transient var conns = []
+transient var startedAtMs = 0
+
+// Durable state: atomically persisted across restarts, scale-to-zero wakes, and zero-downtime upgrades
 var totalReqs = 0
 var totalH2 = 0
 var totalH1 = 0
-var startedAtMs = 0
+var restarts = 0
+var lastProto = "none"
+
+migrate from v1 {
+  restarts = 0
+  lastProto = "migrated-v1"
+}
+
+invariant totalReqs >= 0
+invariant totalH2 >= 0
+invariant totalH1 >= 0
+invariant totalReqs == totalH2 + totalH1
+invariant restarts >= 0
+
+view active_conns: int = conns.len
+view activity_seq: int = totalReqs
 
 fn isSafePath(p: str): bool {
   return p.starts("/") && !p.has.any(BAD_PATH_TOKENS)
@@ -333,36 +356,81 @@ fn processH1Tick(root: str, h1In: str, statsRec: record): record {
   }
 }
 
+fn parseCliArgs(): record {
+  args = os.args()
+  host = "127.0.0.1"
+  port = 8080
+  root = "website/dist"
+  i = 0
+  while i < args.len {
+    a = args[i]
+    if a == "--root" && i + 1 < args.len { root = args[i + 1]; i += 2 }
+    else if a == "--host" && i + 1 < args.len { host = args[i + 1]; i += 2 }
+    else if a == "--port" && i + 1 < args.len { port = int(args[i + 1]); i += 2 }
+    else { i += 1 }
+  }
+  return { host: host, port: port, root: root }
+}
+
 state booting {
   entry {
-    args = os.args()
-    host = "127.0.0.1"
-    port = 8080
-    root = "website/dist"
-    i = 0
-    while i < args.len {
-      a = args[i]
-      if a == "--root" && i + 1 < args.len { root = args[i + 1]; i += 2 }
-      else if a == "--host" && i + 1 < args.len { host = args[i + 1]; i += 2 }
-      else if a == "--port" && i + 1 < args.len { port = int(args[i + 1]); i += 2 }
-      else { i += 1 }
-    }
-    rootDir = root
+    cfg = parseCliArgs()
+    hostAddr = str(cfg.host)
+    listenPort = int(cfg.port)
+    rootDir = str(cfg.root)
     startedAtMs = int(clock.now())
-    lfd = net.listen(host, port)
+    lfd = net.listen(hostAddr, listenPort)
     if lfd < 0 {
-      os.stderr("verin-web: failed to listen on " + host + ":" + str(port) + "\n")
+      os.stderr("verin-web: failed to listen on " + hostAddr + ":" + str(listenPort) + "\n")
       return 1
     }
     listenFd = lfd
     boundPort = net.port(lfd)
-    os.stdout("READY http://" + host + ":" + str(boundPort) + " root=" + rootDir + " engine=verin-llvm-native\n")
+    os.stdout("READY http://" + hostAddr + ":" + str(boundPort) + " root=" + rootDir + " engine=verin-llvm-native\n")
     -> serving
   }
 }
 
 state serving {
+  on restarted {
+    restarts += 1
+    cfg = parseCliArgs()
+    hostAddr = str(cfg.host)
+    listenPort = int(cfg.port)
+    rootDir = str(cfg.root)
+    startedAtMs = int(clock.now())
+    lfd = net.listen(hostAddr, listenPort)
+    if lfd < 0 {
+      os.stderr("verin-web: failed to listen on " + hostAddr + ":" + str(listenPort) + "\n")
+      -> stopped
+    } else {
+      listenFd = lfd
+      boundPort = net.port(lfd)
+      os.stdout("READY http://" + hostAddr + ":" + str(boundPort) + " root=" + rootDir + " engine=verin-llvm-native restored=true restarts=" + str(restarts) + "\n")
+    }
+  }
+
+  on shutdown {
+    for c in conns {
+      net.close(int(c["fd"]))
+    }
+    conns = []
+    if listenFd >= 0 {
+      net.close(listenFd)
+      listenFd = -1
+    }
+  }
+
   on tick {
+    if listenFd < 0 {
+      cfg = parseCliArgs()
+      hostAddr = str(cfg.host)
+      listenPort = int(cfg.port)
+      rootDir = str(cfg.root)
+      startedAtMs = int(clock.now())
+      listenFd = net.listen(hostAddr, listenPort)
+      if listenFd >= 0 { boundPort = net.port(listenFd) }
+    }
     fds = [listenFd]
     for c in conns { fds.push(int(c["fd"])) }
     ready = net.poll(fds, 50)
@@ -383,11 +451,25 @@ state serving {
       nextConns = []
       statsRec = {
         engine: "verin-llvm-native",
+        version: "v2",
+        pid: int(os.pid()),
+        rssBytes: int(os.rssBytes()),
         requests: totalReqs,
         h2: totalH2,
         h1: totalH1,
+        restarts: restarts,
+        lastProto: lastProto,
+        activeConns: conns.len,
         activeConnections: conns.len,
         uptimeMs: int(clock.now()) - startedAtMs,
+        durable: {
+          version: "v2",
+          totalReqs: totalReqs,
+          totalH2: totalH2,
+          totalH1: totalH1,
+          restarts: restarts,
+          lastProto: lastProto,
+        },
       }
 
       for c in conns {
@@ -420,6 +502,7 @@ state serving {
             tick = processH2Tick(rootDir, rb, [], http2.H2_INIT_WIN, [], true, statsRec)
             totalReqs += int(tick.served)
             totalH2 += int(tick.served)
+            if int(tick.served) > 0 { lastProto = "h2" }
             if tick.out.len > 0 {
               if !net.writeBytes(cfd, tick.out) { keepOpen = false }
             }
@@ -434,6 +517,7 @@ state serving {
             res = processH1Tick(rootDir, h1Text, statsRec)
             totalReqs += int(res.served)
             totalH1 += int(res.served)
+            if int(res.served) > 0 { lastProto = "http/1.1" }
             if res.out != "" {
               if !net.writeBytes(cfd, res.out) { keepOpen = false }
             }
@@ -451,6 +535,7 @@ state serving {
           tick = processH2Tick(rootDir, rb, c["dyn"], int(c["connWin"]), c["pending"], false, statsRec)
           totalReqs += int(tick.served)
           totalH2 += int(tick.served)
+          if int(tick.served) > 0 { lastProto = "h2" }
           if tick.out.len > 0 {
             if !net.writeBytes(cfd, tick.out) { keepOpen = false }
           }
@@ -465,6 +550,7 @@ state serving {
           res = processH1Tick(rootDir, h1Text, statsRec)
           totalReqs += int(res.served)
           totalH1 += int(res.served)
+          if int(res.served) > 0 { lastProto = "http/1.1" }
           if res.out != "" {
             if !net.writeBytes(cfd, res.out) { keepOpen = false }
           }

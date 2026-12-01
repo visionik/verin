@@ -175,8 +175,34 @@ static int px_set_nonblock(int fd, bool enabled) {
   return fcntl(fd, F_SETFL, enabled ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
 }
 
+static int px_inherit_listen_fd(void) {
+  const char* lf = getenv("LISTEN_FDS");
+  if (!lf || !*lf) return -1;
+  int nfds = atoi(lf);
+  if (nfds < 1) return -1;
+  const char* lp = getenv("LISTEN_PID");
+  if (lp && *lp) {
+    long pid = atol(lp);
+    if (pid != (long)getpid()) return -1;
+  }
+  int fd = 3; /* SD_LISTEN_FDS_START */
+  int sock_type = 0;
+  socklen_t st_len = sizeof(sock_type);
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &sock_type, &st_len) != 0) {
+    return -1;
+  }
+  unsetenv("LISTEN_FDS");
+  unsetenv("LISTEN_PID");
+  px_set_nonblock(fd, true);
+  int fdfl = fcntl(fd, F_GETFD, 0);
+  if (fdfl >= 0) fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
+  return fd;
+}
+
 static int px_tcp_listen(const char* host, int port) {
   signal(SIGPIPE, SIG_IGN);
+  int inherited = px_inherit_listen_fd();
+  if (inherited >= 0) return inherited;
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return -1;
   int yes = 1;
@@ -200,6 +226,8 @@ static int px_tcp_listen(const char* host, int port) {
     return -1;
   }
   px_set_nonblock(fd, true);
+  int fdfl = fcntl(fd, F_GETFD, 0);
+  if (fdfl >= 0) fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
   return fd;
 }
 
@@ -330,6 +358,24 @@ VERIN_API VerinVal verin_posix_cap_call(
       fflush(stderr);
       return VERIN_TRUE;
     }
+    if (fn_len == 3 && memcmp(fn, "pid", 3) == 0) {
+      return verin_box_f64((double)getpid());
+    }
+    if (fn_len == 8 && memcmp(fn, "rssBytes", 8) == 0) {
+      double rss = 0.0;
+#ifdef __linux__
+      FILE* sf = fopen("/proc/self/statm", "r");
+      if (sf) {
+        unsigned long sz_pages = 0, res_pages = 0;
+        if (fscanf(sf, "%lu %lu", &sz_pages, &res_pages) == 2) {
+          long ps = sysconf(_SC_PAGESIZE);
+          if (ps > 0) rss = (double)res_pages * (double)ps;
+        }
+        fclose(sf);
+      }
+#endif
+      return verin_box_f64(rss);
+    }
     if (fn_len == 7 && memcmp(fn, "randHex", 7) == 0) {
       int32_t nb = n > 0 ? verin_unbox_i32(a0) : 6;
       if (nb < 1) nb = 1;
@@ -411,6 +457,29 @@ VERIN_API VerinVal verin_posix_cap_call(
       bool w_ok = px_write_all(fd, body->ptr, body->len) == 0;
       close(fd);
       if (w_ok && mode > 0) chmod(path, (mode_t)mode);
+      verin_rec_set_lit(h, r, "ok", 2, w_ok ? VERIN_TRUE : VERIN_FALSE);
+      verin_rec_set_lit(h, r, "path", 4, a0);
+      return r;
+    }
+    if (fn_len == 11 && memcmp(fn, "writeAtomic", 11) == 0) {
+      VerinVal sv = verin_is_str(a1) ? a1 : verin_to_str(h, a1);
+      VerinStr* body = verin_as_str(sv);
+      int32_t mode = n > 2 ? verin_unbox_i32(a2) : 0600;
+      px_ensure_parent_dir(path);
+      char tmp_path[4200];
+      snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path, (long)getpid());
+      int fd = open(tmp_path, O_CREAT | O_TRUNC | O_WRONLY, mode > 0 ? (mode_t)mode : 0600);
+      VerinVal r = verin_rec_new(h);
+      if (fd < 0) {
+        verin_rec_set_lit(h, r, "ok", 2, VERIN_FALSE);
+        verin_rec_set_lit(h, r, "path", 4, a0);
+        return r;
+      }
+      bool w_ok = px_write_all(fd, body->ptr, body->len) == 0 && fsync(fd) == 0;
+      close(fd);
+      if (w_ok && mode > 0) chmod(tmp_path, (mode_t)mode);
+      if (w_ok) w_ok = (rename(tmp_path, path) == 0);
+      if (!w_ok) unlink(tmp_path);
       verin_rec_set_lit(h, r, "ok", 2, w_ok ? VERIN_TRUE : VERIN_FALSE);
       verin_rec_set_lit(h, r, "path", 4, a0);
       return r;
