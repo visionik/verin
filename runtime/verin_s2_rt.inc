@@ -605,6 +605,43 @@ double verin_bytes_crc32c(VerinRtHeader* h, VerinVal bv) {
 #if defined(__SSE4_2__) && defined(__x86_64__)
   uint64_t c = 0xffffffffULL;
   uint32_t i = 0;
+#if defined(__PCLMUL__)
+  /* 3-way parallel hardware crc32q (hides 3-cycle crc32q latency) + PCLMULQDQ GF(2) recombine */
+  while (i + 3072u <= n) {
+    uint64_t c0 = c, c1 = 0, c2 = 0;
+    const uint8_t* q = p + i;
+    for (uint32_t j = 0; j < 1024u; j += 8u) {
+      uint64_t w0, w1, w2;
+      memcpy(&w0, q + j, 8);
+      memcpy(&w1, q + 1024u + j, 8);
+      memcpy(&w2, q + 2048u + j, 8);
+      c0 = __builtin_ia32_crc32di(c0, w0);
+      c1 = __builtin_ia32_crc32di(c1, w1);
+      c2 = __builtin_ia32_crc32di(c2, w2);
+    }
+    uint64_t p0 = (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_cvtsi32_si128((int)(uint32_t)c0), _mm_cvtsi32_si128((int)0xd07b8be2u), 0x00));
+    uint64_t p1 = (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_cvtsi32_si128((int)(uint32_t)c1), _mm_cvtsi32_si128((int)0x0b803b7du), 0x00));
+    c = __builtin_ia32_crc32di(0, (p0 ^ p1) << 1) ^ c2;
+    i += 3072u;
+  }
+  while (i + 768u <= n) {
+    uint64_t c0 = c, c1 = 0, c2 = 0;
+    const uint8_t* q = p + i;
+    for (uint32_t j = 0; j < 256u; j += 8u) {
+      uint64_t w0, w1, w2;
+      memcpy(&w0, q + j, 8);
+      memcpy(&w1, q + 256u + j, 8);
+      memcpy(&w2, q + 512u + j, 8);
+      c0 = __builtin_ia32_crc32di(c0, w0);
+      c1 = __builtin_ia32_crc32di(c1, w1);
+      c2 = __builtin_ia32_crc32di(c2, w2);
+    }
+    uint64_t p0 = (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_cvtsi32_si128((int)(uint32_t)c0), _mm_cvtsi32_si128((int)0x6ebf1d86u), 0x00));
+    uint64_t p1 = (uint64_t)_mm_cvtsi128_si64(_mm_clmulepi64_si128(_mm_cvtsi32_si128((int)(uint32_t)c1), _mm_cvtsi32_si128((int)0x5cf015c3u), 0x00));
+    c = __builtin_ia32_crc32di(0, (p0 ^ p1) << 1) ^ c2;
+    i += 768u;
+  }
+#endif
   for (; i + 8u <= n; i += 8u) { uint64_t w; memcpy(&w, p + i, 8); c = __builtin_ia32_crc32di(c, w); }
   uint32_t c32 = (uint32_t)c;
   for (; i + 4u <= n; i += 4u) { uint32_t w; memcpy(&w, p + i, 4); c32 = __builtin_ia32_crc32si(c32, w); }
@@ -685,8 +722,9 @@ VerinVal verin_bytes_xxhash64(VerinRtHeader* h, VerinVal bv, uint64_t seed) {
   h64 = (h64 ^ (h64 >> 33)) * P2;
   h64 = (h64 ^ (h64 >> 29)) * P3;
   h64 ^= h64 >> 32;
-  char hex[17];
-  snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)h64);
+  static const char H[] = "0123456789abcdef";
+  char hex[16];
+  for (int k = 15; k >= 0; k--) { hex[k] = H[h64 & 0xfu]; h64 >>= 4; }
   return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, hex, 16));
 }
 
