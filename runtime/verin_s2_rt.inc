@@ -2904,8 +2904,12 @@ typedef struct VerinLruNode {
   uint32_t hash;
   int32_t prev;
   int32_t next;
+  int32_t bucket_idx;
   uint8_t used;
 } VerinLruNode;
+
+#define VERIN_MAP_CTRL_EMPTY   0x80u
+#define VERIN_MAP_CTRL_DELETED 0xfeu
 
 typedef struct VerinMap {
   VerinRec base; /* base.flags |= VERIN_REC_MAP (and VERIN_REC_LRU if lru_cap > 0) */
@@ -2916,10 +2920,39 @@ typedef struct VerinMap {
   uint32_t node_cap;
   uint32_t node_len;
   VerinLruNode* nodes;
-  int32_t* buckets;  /* -1 = empty, -2 = tombstone, >=0 = node index */
+  int32_t* buckets;  /* node index (valid when ctrl[i] < 0x80); followed immediately by ctrl[bucket_cap + 16] */
+  uint8_t* ctrl;     /* Bet 159: 16-way SwissTable metadata (0x80=empty, 0xFE=deleted, 0..127=h2) */
   uint32_t bucket_cap;
   uint32_t bucket_used;
 } VerinMap;
+
+static inline uint8_t verin_map_h2(uint32_t hash) {
+  return (uint8_t)((hash >> 25) & 0x7fu);
+}
+
+static inline void verin_map_set_ctrl(uint8_t* ctrl, uint32_t bcap, uint32_t idx, uint8_t tag) {
+  ctrl[idx] = tag;
+  if (idx < 16u) ctrl[bcap + idx] = tag;
+}
+
+static inline uint32_t verin_map_find_free_slot(const uint8_t* ctrl, uint32_t bcap, uint32_t hash) {
+  uint32_t mask = bcap - 1u;
+  uint32_t pos = hash & mask;
+  for (;;) {
+#if defined(__SSE2__)
+    uint32_t fm = (uint32_t)_mm_movemask_epi8(_mm_loadu_si128((const __m128i*)(ctrl + pos)));
+    if (fm) return (pos + (uint32_t)__builtin_ctz(fm)) & mask;
+#elif defined(__wasm_simd128__)
+    uint32_t fm = (uint32_t)wasm_i8x16_bitmask(wasm_v128_load(ctrl + pos));
+    if (fm) return (pos + (uint32_t)__builtin_ctz(fm)) & mask;
+#else
+    for (uint32_t k = 0; k < 16u; k++) {
+      if (ctrl[pos + k] & 0x80u) return (pos + k) & mask;
+    }
+#endif
+    pos = (pos + 16u) & mask;
+  }
+}
 
 static uint32_t verin_next_pow2(uint32_t v) {
   uint32_t p = 16;
@@ -2956,19 +2989,23 @@ void verin_map_free_fwd(VerinRec* r) {
 }
 
 static void verin_map_rehash(VerinMap* m, uint32_t new_bcap) {
-  int32_t* nb = (int32_t*)malloc(sizeof(int32_t) * new_bcap);
-  for (uint32_t i = 0; i < new_bcap; i++) nb[i] = -1;
-  uint32_t mask = new_bcap - 1;
+  size_t tbl_bytes = sizeof(int32_t) * (size_t)new_bcap + (size_t)new_bcap + 16u;
+  int32_t* nb = (int32_t*)malloc(tbl_bytes);
+  uint8_t* nc = (uint8_t*)(nb + new_bcap);
+  memset(nc, VERIN_MAP_CTRL_EMPTY, (size_t)new_bcap + 16u);
   uint32_t used = 0;
   for (uint32_t i = 0; i < m->node_len; i++) {
     if (!m->nodes[i].used) continue;
-    uint32_t idx = m->nodes[i].hash & mask;
-    while (nb[idx] >= 0) idx = (idx + 1) & mask;
+    uint32_t h = m->nodes[i].hash;
+    uint32_t idx = verin_map_find_free_slot(nc, new_bcap, h);
+    verin_map_set_ctrl(nc, new_bcap, idx, verin_map_h2(h));
     nb[idx] = (int32_t)i;
+    m->nodes[i].bucket_idx = (int32_t)idx;
     used++;
   }
   free(m->buckets);
   m->buckets = nb;
+  m->ctrl = nc;
   m->bucket_cap = new_bcap;
   m->bucket_used = used;
 }
@@ -2988,19 +3025,67 @@ static void verin_map_link_tail(VerinMap* m, int32_t ni) {
 }
 
 static int32_t verin_map_find_bucket(const VerinMap* m, const char* k, uint32_t klen, uint32_t hash) {
-  uint32_t mask = m->bucket_cap - 1;
-  uint32_t idx = hash & mask;
+  uint32_t mask = m->bucket_cap - 1u;
+  uint32_t pos = hash & mask;
+  uint8_t h2 = verin_map_h2(hash);
+  const uint8_t* ctrl = m->ctrl;
+  const int32_t* buckets = m->buckets;
+  const VerinLruNode* nodes = m->nodes;
+#if defined(__SSE2__)
+  const __m128i vh2 = _mm_set1_epi8((char)h2);
+  const __m128i vempty = _mm_set1_epi8((char)VERIN_MAP_CTRL_EMPTY);
   for (;;) {
-    int32_t ni = m->buckets[idx];
-    if (ni == -1) return -1;
-    if (ni >= 0) {
-      const VerinLruNode* nd = &m->nodes[ni];
-      if (nd->hash == hash && nd->key->len == klen && (klen == 0 || memcmp(nd->key->ptr, k, klen) == 0)) {
-        return (int32_t)idx;
+    __m128i g = _mm_loadu_si128((const __m128i*)(ctrl + pos));
+    uint32_t match = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(g, vh2));
+    while (match) {
+      uint32_t tz = (uint32_t)__builtin_ctz(match);
+      uint32_t bi = (pos + tz) & mask;
+      const VerinLruNode* nd = &nodes[buckets[bi]];
+      if (__builtin_expect(nd->hash == hash && nd->key->len == klen && (klen == 0 || memcmp(nd->key->ptr, k, klen) == 0), 1)) {
+        return (int32_t)bi;
+      }
+      match &= match - 1u;
+    }
+    if (__builtin_expect(_mm_movemask_epi8(_mm_cmpeq_epi8(g, vempty)) != 0, 1)) return -1;
+    pos = (pos + 16u) & mask;
+  }
+#elif defined(__wasm_simd128__)
+  const v128_t vh2 = wasm_i8x16_splat((int8_t)h2);
+  const v128_t vempty = wasm_i8x16_splat((int8_t)VERIN_MAP_CTRL_EMPTY);
+  for (;;) {
+    v128_t g = wasm_v128_load(ctrl + pos);
+    uint32_t match = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(g, vh2));
+    while (match) {
+      uint32_t tz = (uint32_t)__builtin_ctz(match);
+      uint32_t bi = (pos + tz) & mask;
+      const VerinLruNode* nd = &nodes[buckets[bi]];
+      if (__builtin_expect(nd->hash == hash && nd->key->len == klen && (klen == 0 || memcmp(nd->key->ptr, k, klen) == 0), 1)) {
+        return (int32_t)bi;
+      }
+      match &= match - 1u;
+    }
+    if (__builtin_expect(wasm_i8x16_bitmask(wasm_i8x16_eq(g, vempty)) != 0, 1)) return -1;
+    pos = (pos + 16u) & mask;
+  }
+#else
+  for (;;) {
+    int saw_empty = 0;
+    for (uint32_t j = 0; j < 16u; j++) {
+      uint8_t c = ctrl[pos + j];
+      if (c == h2) {
+        uint32_t bi = (pos + j) & mask;
+        const VerinLruNode* nd = &nodes[buckets[bi]];
+        if (nd->hash == hash && nd->key->len == klen && (klen == 0 || memcmp(nd->key->ptr, k, klen) == 0)) {
+          return (int32_t)bi;
+        }
+      } else if (c == VERIN_MAP_CTRL_EMPTY) {
+        saw_empty = 1;
       }
     }
-    idx = (idx + 1) & mask;
+    if (saw_empty) return -1;
+    pos = (pos + 16u) & mask;
   }
+#endif
 }
 
 VerinVal verin_map_new(VerinRtHeader* h, int32_t cap, int32_t lru_cap) {
@@ -3014,8 +3099,10 @@ VerinVal verin_map_new(VerinRtHeader* h, int32_t cap, int32_t lru_cap) {
   m->node_cap = init < 8 ? 8 : init;
   m->nodes = (VerinLruNode*)calloc(m->node_cap, sizeof(VerinLruNode));
   m->bucket_cap = verin_next_pow2(m->node_cap * 2);
-  m->buckets = (int32_t*)malloc(sizeof(int32_t) * m->bucket_cap);
-  for (uint32_t i = 0; i < m->bucket_cap; i++) m->buckets[i] = -1;
+  size_t tbl_bytes = sizeof(int32_t) * (size_t)m->bucket_cap + (size_t)m->bucket_cap + 16u;
+  m->buckets = (int32_t*)malloc(tbl_bytes);
+  m->ctrl = (uint8_t*)(m->buckets + m->bucket_cap);
+  memset(m->ctrl, VERIN_MAP_CTRL_EMPTY, (size_t)m->bucket_cap + 16u);
   VerinVal mv = verin_tag_ptr(VERIN_TAG_REC, m);
   if (h) verin_defer_push(h, mv);
   return mv;
@@ -3033,8 +3120,10 @@ static VerinMap* verin_map_clone(const VerinMap* src) {
       cp->nodes[i].val = verin_promote(NULL, cp->nodes[i].val);
     }
   }
-  cp->buckets = (int32_t*)malloc(sizeof(int32_t) * src->bucket_cap);
-  memcpy(cp->buckets, src->buckets, sizeof(int32_t) * src->bucket_cap);
+  size_t tbl_bytes = sizeof(int32_t) * (size_t)src->bucket_cap + (size_t)src->bucket_cap + 16u;
+  cp->buckets = (int32_t*)malloc(tbl_bytes);
+  memcpy(cp->buckets, src->buckets, tbl_bytes);
+  cp->ctrl = (uint8_t*)(cp->buckets + src->bucket_cap);
   return cp;
 }
 
@@ -3066,7 +3155,7 @@ static int32_t verin_map_del_raw(VerinRtHeader* h, VerinMap* m, VerinVal kv) {
   int32_t bi = verin_map_find_bucket(m, ks->ptr, ks->len, verin_str_hash(ks));
   if (bi < 0) return 0;
   int32_t ni = m->buckets[bi];
-  m->buckets[bi] = -2;
+  verin_map_set_ctrl(m->ctrl, m->bucket_cap, (uint32_t)bi, VERIN_MAP_CTRL_DELETED);
   verin_map_unlink(m, ni);
   if (m->nodes[ni].key) verin_defer_push(h, verin_tag_ptr(VERIN_TAG_STR, m->nodes[ni].key));
   verin_defer_push(h, m->nodes[ni].val);
@@ -3083,8 +3172,7 @@ static VerinVal verin_map_evict_raw(VerinRtHeader* h, VerinMap* m) {
   if (m->head < 0) return VERIN_NULL;
   int32_t ni = m->head;
   VerinLruNode nd = m->nodes[ni];
-  int32_t bi = verin_map_find_bucket(m, nd.key->ptr, nd.key->len, nd.hash);
-  if (bi >= 0) m->buckets[bi] = -2;
+  if (nd.bucket_idx >= 0) verin_map_set_ctrl(m->ctrl, m->bucket_cap, (uint32_t)nd.bucket_idx, VERIN_MAP_CTRL_DELETED);
   verin_map_unlink(m, ni);
   if (nd.key) verin_defer_push(h, verin_tag_ptr(VERIN_TAG_STR, nd.key));
   verin_defer_push(h, nd.val);
@@ -3137,16 +3225,16 @@ static VerinVal verin_map_set_raw(VerinRtHeader* h, VerinMap* m, VerinVal kv, Ve
   m->nodes[ni].used = 1;
   m->nodes[ni].prev = m->nodes[ni].next = -1;
   verin_map_link_tail(m, ni);
-  uint32_t mask = m->bucket_cap - 1;
-  uint32_t idx = kh & mask;
-  while (m->buckets[idx] >= 0) idx = (idx + 1) & mask;
-  if (m->buckets[idx] == -1) m->bucket_used++;
+  uint32_t idx = verin_map_find_free_slot(m->ctrl, m->bucket_cap, kh);
+  if (m->ctrl[idx] == VERIN_MAP_CTRL_EMPTY) m->bucket_used++;
+  verin_map_set_ctrl(m->ctrl, m->bucket_cap, idx, verin_map_h2(kh));
   m->buckets[idx] = ni;
+  m->nodes[ni].bucket_idx = (int32_t)idx;
   m->base.len++;
   if (m->lru_cap > 0 && m->base.len > m->lru_cap && m->head >= 0) {
     int32_t old = m->head;
-    int32_t obi = verin_map_find_bucket(m, m->nodes[old].key->ptr, m->nodes[old].key->len, m->nodes[old].hash);
-    if (obi >= 0) m->buckets[obi] = -2;
+    int32_t obi = m->nodes[old].bucket_idx;
+    if (obi >= 0) verin_map_set_ctrl(m->ctrl, m->bucket_cap, (uint32_t)obi, VERIN_MAP_CTRL_DELETED);
     verin_map_unlink(m, old);
     if (m->nodes[old].key) verin_defer_push(h, verin_tag_ptr(VERIN_TAG_STR, m->nodes[old].key));
     verin_defer_push(h, m->nodes[old].val);
@@ -3161,11 +3249,19 @@ static VerinVal verin_map_set_raw(VerinRtHeader* h, VerinMap* m, VerinVal kv, Ve
 }
 
 static VerinVal verin_map_keys_raw(VerinRtHeader* h, const VerinMap* m) {
-  VerinVal lst = verin_list_new(h);
+  uint32_t n = m->base.len;
+  uint32_t cap = n > 8u ? n : 8u;
+  size_t list_sz = (sizeof(VerinList) + 7u) & ~7u;
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, list_sz + sizeof(VerinVal) * (size_t)cap);
+  VerinList* l = (VerinList*)mem;
+  VerinVal* items = (VerinVal*)(mem + list_sz);
+  l->rc = 1; l->len = n; l->cap = cap; l->flags = VERIN_STR_ARENA; l->items = items;
+  uint32_t idx = 0u;
   for (int32_t ni = m->head; ni >= 0; ni = m->nodes[ni].next) {
-    verin_list_push(h, lst, verin_tag_ptr(VERIN_TAG_STR, m->nodes[ni].key));
+    items[idx++] = verin_tag_ptr(VERIN_TAG_STR, m->nodes[ni].key);
   }
-  return lst;
+  l->len = idx;
+  return verin_tag_ptr(VERIN_TAG_LIST, l);
 }
 
 static VerinVal verin_map_get_fwd(VerinRtHeader* h, VerinVal mv, VerinVal kv) {
