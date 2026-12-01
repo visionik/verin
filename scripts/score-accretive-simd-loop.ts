@@ -256,6 +256,114 @@ const registry = acc.defineBets({
     evidence:
       "4K typed arrays: tbuf_u8_min 17,039 -> 140.5 ns (121.27x, 29.2 GB/s); tbuf_u32_max 15,999 -> 508 ns (31.50x, 32.3 GB/s); tbuf_f32_min 19,480 -> 765 ns (25.45x); tbuf_f32_sum 15,417 -> 814 ns (18.94x); list_num_sum 2K 7,967 -> 769 ns (10.37x). 12/12 perf-primitives pass.",
   },
+  bet118_simd_str_chars_lines_and_list_minmax_compact: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "SIMD AVX2/SSE2/SIMD128 fast paths for str.chars (pre-allocated 1B ASCII slab), NaN-boxed 4-wide finite-double list.min/max, branchless list.compact, and single-slab SIMD str.lines eliminate per-item allocation and boxing overhead.",
+    metric: "nativeLatencyNs, crossEngineParity",
+    evidence:
+      "str.chars 6,577 -> 544 ns (12.10x); list.min/max 9,216 -> 800 ns (11.52x); list.compact 9,073 -> 1,504 ns (6.03x); str.lines 3,151 -> 1,026 ns (3.07x). Zero warnings across native + portable builds.",
+  },
+  bet119_llvm_soa_columnar_avx2_hoist_and_unboxed_accum: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Extending LLVM loop-invariant typed-array hoisting to columnar 'soa Struct[]' fields (pts.col[i+-c]) and pre-populating preSoaTypes into unboxed f64/i64 accumulator inference unlocks pure-.verin AVX2 vectorization on SoA physics/analytics loops.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "4,096-particle 'soa Particle[]' step + sum in pure .verin: 327,604.1 -> 9,398.7 ns/call (34.86x faster, -97.1%, 27.9 GB/s). 4/4 simd-stdlib + SoA parity tests pass.",
+  },
+  bet120_simd_str_split_slab_and_streaming_ssse3_sha256: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Single-slab AVX2/SSE2/SIMD128 str.split for >63 tokens and zero-malloc streaming SSSE3 message schedule in verin_sha256_raw eliminate per-token arena churn and SHA-256 heap copies.",
+    metric: "nativeLatencyNs, crossEngineParity",
+    evidence:
+      "verin_str_split_byte (>63 tokens) 5,361 -> 2,132 ns (2.51x); verin_sha256_raw 23,530 -> 17,556 ns (1.34x). Crypto 3-engine parity verified.",
+  },
+  bet120b_xxhash32_sse41_reverted: {
+    status: "dilutive",
+    default: false,
+    hypothesis:
+      "Vectorizing the 4 independent XXHash32 lanes with SSE4.1 _mm_mullo_epi32 (pmulld) might beat 4-way scalar imul.",
+    metric: "nativeLatencyNs",
+    evidence:
+      "REJECTED & REVERTED: Measured 793.8 -> 1,235.3 ns (-35% slower) on x86_64 because pmulld latency (10 cycles / 2 uops) exceeds 4-way scalar 32-bit imul throughput. Reverted cleanly to scalar.",
+  },
+  bet121_simd_json_decoder_and_zero_scan_list_join: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding AVX2+SSE2/SIMD128 jp_scan_str_stop with fused ASCII tracking, a zero-strtod exact-integer JSON number fast path, and zero-scan verin_list_join accelerates JSON decoding and string assembly.",
+    metric: "nativeLatencyNs, crossEngineParity",
+    evidence:
+      "json_decode_15KB 73,520 -> 42,651 ns (1.72x); verin_list_join 4,166 -> 2,030 ns (2.05x). llvm-parity verified.",
+  },
+  bet121b_json_escape_avx2_reverted: {
+    status: "dilutive",
+    default: false,
+    hypothesis:
+      "Adding a 32-byte AVX2 path inside sb_append_json_str ahead of the 16-byte SSE2 path might speed up JSON encoding.",
+    metric: "nativeLatencyNs",
+    evidence:
+      "REJECTED & REVERTED: Measured 34,194 -> 35,174-38,128 ns (icache bloat + YMM setup overhead on short 2..5B JSON object keys). Reverted cleanly to SSE2+SIMD128.",
+  },
+  bet122_safe_wasm_v128_tbuf_avg_and_minmax: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding Safe-WASM linear-memory v128 SIMD tbuf_avg_h and tbuf_minmax_h (u8 16B/iter, i32/u32 4/iter, f64 2/iter) and dispatching direct arr | avg()/min()/max() eliminates JS host boundary calls.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM 4K arrays: min_u8 430,654 -> 2,114 ns (203.69x); max_i32 380,210 -> 1,148 ns (331.29x); min_u32 470,516 -> 1,252 ns (375.72x); max_f64 368,217 -> 3,573 ns (103.06x); avg_f64 430,943 -> 3,291 ns (130.95x). 17/17 tests + 19 edge cases pass.",
+  },
+  bet123_llvm_branchless_avx2_fused_pipe_over_tbuf_and_soa: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Emitting branchless unboxed SSA f64 loops with hoisted fuel and reassoc fadd for pure numeric where/map + sum/count/avg pipelines over contiguous typed arrays and soa Struct[] columns unlocks LLVM AVX2 FMA auto-vectorization (plus fixes a pre-existing localSlots lambda bug).",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "LLVM Native 4K arrays: directSumF64 26,192 -> 375.4 ns (69.77x, 87.3 GB/s); whereAvgI32 54,647 -> 932.8 ns (58.58x); mapSumF64 22,433 -> 640.5 ns (35.02x, 51.2 GB/s); whereMapSumF64 15,958 -> 638.7 ns (24.99x, 51.3 GB/s); whereCountF64 17,862 -> 829.2 ns (21.54x); soaWhereMapSum 24,249 -> 1,130.5 ns (21.45x); lambdaWhereMap 26,275 -> 1,319.3 ns (19.92x). 13/13 tests pass.",
+  },
+  bet124_avx2_4way_poly1305_curve25519_fe_mul_and_sha512: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing 4-way AVX2 radix-2^26 Poly1305 with pure-AVX2 vector block loading, AVX2/SIMD128 sliding-window 16-limb Curve25519 fe_mul/add/sub/sel, and AVX2 SHA-512 message schedule accelerates AEAD, X25519, Ed25519, and SHA-512.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "poly1305_4KB 5,048 -> 1,659 ns (3.04x, 2.47 GB/s); chacha20_poly1305_4KB 8,389 -> 3,919 ns (2.14x, 1.05 GB/s); x25519 691.5 -> 254.4 us (2.72x); ed25519_sign 3,650 -> 888.5 us (4.11x); ed25519_verify 2,282 -> 886.7 us (2.57x); sha512_32KB 110,860 -> 98,785 ns (1.12x). All 8/8 3-engine crypto parity tests bit-exact.",
+  },
+  bet125_4blk_karatsuba_ghash_8blk_aesni_and_midstate_pbkdf2: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Aggregating 4 blocks of Karatsuba PCLMULQDQ GHASH (1 GF(2^128) reduction per 64B), pipelining 8-block AES-NI CTR with vector counter increment, and caching HMAC ipad/opad midstates in zero-malloc PBKDF2-SHA256 saturates hardware crypto pipelines.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "ghash_4KB 3,550 -> 874.4 ns (4.06x, 4.68 GB/s); ghash_32KB 27,155 -> 6,858 ns (3.96x, 4.78 GB/s); aes256_gcm_4KB 5,531 -> 2,351 ns (2.35x on top of Bet 108 = 215.6x total, 1.74 GB/s AEAD); pbkdf2_sha256_2000 2,947 -> 1,179 us (2.50x); hmac_sha256_4KB 22,940 -> 19,283 ns (1.19x). 8/8 3-engine crypto parity tests bit-exact.",
+  },
+  bet126_safe_wasm_v128_bytes_eq_xor_find_count: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing Safe-WASM v128 SIMD linear-memory bytes.eq, bytes.xor (same-len + 1/2/4/8/16B splatted repeating masks), bytes.find, and bytes.count eliminates JS host marshaling on u8[] buffers.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM 4KB u8[]: bytes.eq 464,831 -> 1,347 ns (345.03x); bytes.xor(same) 508,613 -> 2,114 ns (240.59x); bytes.find 198,927 -> 2,014 ns (98.78x); bytes.count 295,252 -> 3,675 ns (80.35x); bytes.xor(4B mask) 282,872 -> 4,415 ns (64.07x). 21/21 parity tests pass.",
+  },
+  bet127_safe_wasm_zero_host_lm_fused_pipes_and_v128_f32: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding a zero-host-call unboxed f64 linear-memory fast path (and LM tbuf_get_h fallback) to Safe-WASM tryEmitFusedPipe eliminates O(N^2) linear-memory-to-JS array copies on typed-array pipes, plus adding v128 f32[] SIMD sum and min/max.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM 4K arrays: whereCountF64 1,003 ms -> 11.2 us (89,849x); mapSumF64 745 ms -> 16.8 us (44,271x); whereMapSumF64 716 ms -> 18.9 us (37,890x); soaWhereMapSum 732 ms -> 21.2 us (34,608x); whereAvgI32 676 ms -> 21.5 us (31,411x); f32[] sum 354 -> 4.30 us (82.3x); f32[] max 404 -> 4.91 us (82.4x). 14/14 parity tests pass.",
+  },
 });
 
 const md = acc.renderLedgerMarkdown(registry, {

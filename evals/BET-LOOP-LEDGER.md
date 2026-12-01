@@ -1349,3 +1349,20 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **Bet 116 (`2788369`):** AVX2/SSE2/SIMD128 `tbuf` `u8` min/max (**`121.27x`**), `u32` min/max (**`31.50x`**), `f32` min/max (**`25.45x`**) & sum (**`18.94x`**), & NaN-boxed `list` numeric sum (**`10.37x`**).
 - **Guardrails Certified (Bet 117):** `clang --analyze -Wall -Wextra -Werror` = **0 warnings**, ASAN+UBSAN+LSan + 2,052-input fuzzer + portable `-mno-avx2 -mno-ssse3 -mno-aes -mno-pclmul` `-Werror` builds clean, `npm run build && node website/build.ts` clean.
 - **Verdict:** **PROMOTED (ACCRETIVE)**.
+
+
+## Cycles 118-128 - Autonomous SIMD Accretive Loop Wave 3 (SoA Auto-Vec, Branchless AVX2 Pipes, 4-Blk GHASH/Poly1305/Curve25519, Safe-WASM v128)
+- **Scorer & Full Ledger:** `scripts/score-accretive-simd-loop.ts` -> `evals/SIMD-ACCRETIVE-LEDGER.md` (`@deft/accretive`, **32 ACCRETIVE, 2 DILUTIVE REVERTED**, 0 regressions).
+- **Summary of Promoted SIMD Bets:**
+  - **Bet 118 (`65c258b`):** AVX2/SSE2/SIMD128 `str.chars` (**`12.10x`**), NaN-boxed `list.min/max` (**`11.52x`**), `list.compact` (**`6.03x`**), single-slab SIMD `str.lines` (**`3.07x`**).
+  - **Bet 119 (`80c71be`):** LLVM columnar `soa Struct[]` AVX2 hoisting + unboxed `f64`/`i64` accumulator inference (4,096-particle `soa Particle[]` step+sum: `327.6 -> 9.40 us`, **`34.86x`**, `27.9 GB/s`).
+  - **Bet 120 (`f245388`):** Single-slab SIMD `str.split` >63 tokens (**`2.51x`**) & streaming SSSE3 `sha256` (**`1.34x`**). Reverted dilutive SSE4.1 `xxhash32` (`-35%`).
+  - **Bet 121 (`e75c836`):** SIMD JSON string scanner + zero-`strtod` exact-integer fast path (**`1.72x`**) & zero-scan `list.join` (**`2.05x`**). Reverted dilutive AVX2 `sb_append_json_str`.
+  - **Bet 122 (`72cdafe`):** Safe-WASM `v128` SIMD `tbuf_avg_h` & `tbuf_minmax_h` (**`103x-376x`** across `u8[]`, `i32[]`, `u32[]`, `f64[]`, `soa` cols).
+  - **Bet 123 (`afd4664`):** LLVM branchless AVX2 fused pipe (`where`/`map` + `sum`/`count`/`avg`) over typed arrays & `soa` cols (**`19.9x-69.8x`**, `directSumF64` **`87.3 GB/s`**, `whereMapSumF64` **`51.3 GB/s`**) + fixed pre-existing lambda `localSlots` bug.
+  - **Bet 124 (`6dba567`):** AVX2 4-way Poly1305 (**`3.04x`**, `2.47 GB/s`; ChaCha20-Poly1305 **`2.14x`**, `1.05 GB/s`), AVX2/SIMD128 Curve25519 `fe_mul` (**`2.72x` X25519**, **`4.11x` Ed25519 sign**, **`2.57x` Ed25519 verify**), & AVX2 SHA-512 (**`1.12x`**).
+  - **Bet 125 (`6581add`):** 4-block aggregated Karatsuba PCLMULQDQ GHASH (**`4.06x`**, **`4.78 GB/s`**), 8-block AES-NI CTR (**`2.36x`**, `1.74 GB/s` full AES-256-GCM AEAD = **`215.6x`** total vs scalar!), & zero-`malloc` midstate PBKDF2-SHA256 (**`2.50x`**) / HMAC (**`1.19x`**).
+  - **Bet 126 (`cfe873e`):** Safe-WASM `v128` SIMD `bytes.eq` (**`345.0x`**), `bytes.xor` (**`240.6x`** same-len, **`64.1x`** 4B mask), `bytes.find` (**`98.8x`**), & `bytes.count` (**`80.4x`**).
+  - **Bet 127 (`f9f2d6f`):** Safe-WASM zero-host-call unboxed `f64` LM fused pipes (**`31,411x-89,849x`**, fixing `O(N^2)` LM-to-JS copy in `iter_get`) & `v128` SIMD `f32[]` sum/min/max (**`82.3x-82.4x`**).
+- **Guardrails Certified (Bet 128):** `clang --analyze -Wall -Wextra -Werror` = **0 warnings**, portable `-mno-avx2 -mno-ssse3 -mno-aes -mno-pclmul -Werror` clean, full `npm test` passing, `npm run build && node website/build.ts` clean.
+- **Verdict:** **PROMOTED (ACCRETIVE)**.
