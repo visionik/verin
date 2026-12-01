@@ -446,6 +446,38 @@ class WasmFnEmitter {
   private localCursors = new Set<string>();
   private numericLocalNames = new Set<string>();
   private f64PipeSubjects: number[] = [];
+  private hoistedLoopTbufs = new Map<string, { dpLocal: number; elemType: string; iterVar: string; stride: number; minOff: number; maxOff: number }>();
+
+  private matchHoistedIterAffine(index: Expr, iterVar: string): { stride: number; off: number } | undefined {
+    const matchScaled = (ex: Expr): number | undefined => {
+      if (ex.kind === "ident" && ex.name === iterVar) return 1;
+      if (ex.kind === "binary" && ex.op === "*") {
+        if (ex.left.kind === "ident" && ex.left.name === iterVar && ex.right.kind === "int" && Number.isInteger(ex.right.value)) {
+          const s = ex.right.value;
+          if (s >= 1 && s <= 16) return s;
+        }
+        if (ex.right.kind === "ident" && ex.right.name === iterVar && ex.left.kind === "int" && Number.isInteger(ex.left.value)) {
+          const s = ex.left.value;
+          if (s >= 1 && s <= 16) return s;
+        }
+      }
+      return undefined;
+    };
+    const ds = matchScaled(index);
+    if (ds !== undefined) return { stride: ds, off: 0 };
+    if (index.kind === "binary" && (index.op === "+" || index.op === "-")) {
+      const ls = matchScaled(index.left);
+      if (ls !== undefined && index.right.kind === "int" && Number.isInteger(index.right.value)) {
+        const off = index.op === "+" ? index.right.value : -index.right.value;
+        if (Math.abs(off) <= 1024) return { stride: ls, off };
+      }
+      if (index.op === "+" && index.left.kind === "int" && Number.isInteger(index.left.value)) {
+        const rs = matchScaled(index.right);
+        if (rs !== undefined && Math.abs(index.left.value) <= 1024) return { stride: rs, off: index.left.value };
+      }
+    }
+    return undefined;
+  }
   private deferStack: Array<{ onErrorOnly: boolean; body: Stmt[]; armedLocal: number }> = [];
   private machineBytes: number;
   private txActive = false;
@@ -984,6 +1016,20 @@ class WasmFnEmitter {
     if (isWasmBetEnabled("wasm_i64_byte_tbuf_divmod", true)) {
       const elemTy = this.getIntTbufElem(e);
       if (elemTy && e.kind === "index" && e.index.kind !== "range") {
+        if (e.object.kind === "ident") {
+          const ht = this.hoistedLoopTbufs.get(e.object.name);
+          const aff = ht ? this.matchHoistedIterAffine(e.index, ht.iterVar) : undefined;
+          if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff) {
+            if (ht.elemType === "u8") {
+              this.lget(ht.dpLocal); this.emitI32Expr(e.index); this.op(OP_I32_ADD); this.u8Load(0); this.op(OP_I64_EXTEND_I32_U);
+            } else if (ht.elemType === "i32") {
+              this.lget(ht.dpLocal); this.emitI32Expr(e.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_I64_EXTEND_I32_S);
+            } else {
+              this.lget(ht.dpLocal); this.emitI32Expr(e.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_I64_EXTEND_I32_U);
+            }
+            return;
+          }
+        }
         const tv = this.allocLocal(I64);
         const ptr = this.allocLocal(I32);
         const idx = this.allocLocal(I32);
@@ -1218,6 +1264,7 @@ class WasmFnEmitter {
     this.localNumArrays.clear();
     this.localCursors.clear();
     this.numericLocalNames.clear();
+    this.hoistedLoopTbufs.clear();
 
     const assignedNames = new Set<string>();
     const assignCounts = new Map<string, number>();
@@ -1979,6 +2026,20 @@ class WasmFnEmitter {
           expr.object.kind === "ident" &&
           (this.localNumArrays.has(expr.object.name) || this.ir.durableNumArrays.has(expr.object.name))
         ) {
+          const ht = this.hoistedLoopTbufs.get(expr.object.name);
+          const aff = ht ? this.matchHoistedIterAffine(expr.index, ht.iterVar) : undefined;
+          if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff) {
+            if (ht.elemType === "u8") {
+              this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.op(OP_I32_ADD); this.u8Load(0); this.op(OP_F64_CONVERT_I32_U);
+            } else if (ht.elemType === "i32") {
+              this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_S);
+            } else if (ht.elemType === "u32") {
+              this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_U);
+            } else {
+              this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.f64Load(0);
+            }
+            return;
+          }
           const elemTy = this.localNumArrays.get(expr.object.name) ?? this.ir.durableNumArrays.get(expr.object.name);
           if (elemTy === "u8" || elemTy === "i32" || elemTy === "u32" || elemTy === "f64") {
             const tv = this.allocLocal(I64);
@@ -2055,6 +2116,18 @@ class WasmFnEmitter {
       this.emitI32Expr(expr.right);
       this.op(expr.op === "+" ? OP_I32_ADD : expr.op === "-" ? OP_I32_SUB : OP_I32_MUL);
       return;
+    }
+    if (expr.kind === "index" && expr.index.kind !== "range" && expr.object.kind === "ident") {
+      const ht = this.hoistedLoopTbufs.get(expr.object.name);
+      const aff = ht ? this.matchHoistedIterAffine(expr.index, ht.iterVar) : undefined;
+      if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff && (ht.elemType === "u8" || ht.elemType === "i32" || ht.elemType === "u32")) {
+        if (ht.elemType === "u8") {
+          this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.op(OP_I32_ADD); this.u8Load(0);
+        } else {
+          this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0);
+        }
+        return;
+      }
     }
     if (expr.kind === "call" && this.tryEmitI32Call(expr) !== 0) return;
     if (expr.kind === "pipe" && expr.stage.kind === "verb" && BIT_METHODS.has(expr.stage.name)) {
@@ -5325,6 +5398,24 @@ class WasmFnEmitter {
           stmt.target.kind === "ident" &&
           (this.localNumArrays.has(stmt.target.name) || this.ir.durableNumArrays.has(stmt.target.name));
         if (isNumArr && stmt.op === "=") {
+          const ht = this.hoistedLoopTbufs.get(stmt.target.name);
+          const aff = ht ? this.matchHoistedIterAffine(stmt.index, ht.iterVar) : undefined;
+          if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff) {
+            if (ht.elemType === "f64") {
+              this.lget(ht.dpLocal); this.emitI32Expr(stmt.index); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD);
+              this.emitF64Expr(stmt.value);
+              this.f64Store(0);
+            } else if (ht.elemType === "u8") {
+              this.lget(ht.dpLocal); this.emitI32Expr(stmt.index); this.op(OP_I32_ADD);
+              this.emitI32Expr(stmt.value);
+              this.u8Store(0);
+            } else {
+              this.lget(ht.dpLocal); this.emitI32Expr(stmt.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD);
+              this.emitI32Expr(stmt.value);
+              this.i32Store(0);
+            }
+            return;
+          }
           const elemTy = this.localNumArrays.get(stmt.target.name) ?? this.ir.durableNumArrays.get(stmt.target.name);
           if (
             isWasmBetEnabled("wasm_i64_byte_tbuf_divmod", true) &&
@@ -5549,32 +5640,179 @@ class WasmFnEmitter {
               this.emitFuelDyn(span);
             }
           }
-          this.enterBlock(VOID); // break target
-          const breakDepth = this.depth;
-          this.enterLoop(VOID);
-          const loopDepth = this.depth;
-          this.lget(idx); this.lget(end);
-          this.op(stmt.iterable.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
-          this.brIf(1); // break out
-          if (this.ir.mode === "safe" || (stmt.noFuelHoist && this.ir.fuelMetering !== "off")) this.emitFuel(1, true);
-          // Bind iterVar
-          const loc = this.locals.get(stmt.iterVar);
-          if (loc) {
-            if (loc.kind === "i64") { this.lget(idx); this.op(OP_I64_EXTEND_I32_S); this.lset(loc.slot); }
-            else if (loc.kind === "u32") { this.lget(idx); this.lset(loc.slot); }
-            else if (loc.kind === "f64") { this.lget(idx); this.op(OP_F64_CONVERT_I32_S); this.lset(loc.slot); }
-            else { this.lget(idx); this.op(OP_F64_CONVERT_I32_S); this.op(OP_I64_REINTERPRET_F64); this.lset(loc.slot); }
+          // Bet 132: Loop-invariant affine typed-array `(dp, len)` hoisting in Fast i64 WASM!
+          const hoistArrays: Array<{ name: string; elemType: string; ek: number; stride: number; minOff: number; maxOff: number }> = [];
+          const EK_MAP: Record<string, number> = { u8: 0, u32: 4, i32: 5, f64: 9 };
+          if (this.ir.mode === "fast" && !stmt.noFuelHoist && stmt.iterVar !== "_" && this.hoistedLoopTbufs.size === 0) {
+            const cands = new Map<string, { elemType: string; ek: number; stride: number; minOff: number; maxOff: number }>();
+            const tainted = new Set<string>();
+            let hasNested = false;
+            const getElem = (name: string, forWrite: boolean): string | undefined => {
+              const locE = this.localNumArrays.get(name);
+              if (locE && locE in EK_MAP) return locE;
+              if (!this.locals.has(name)) {
+                const durE = this.ir.durableNumArrays.get(name);
+                if (durE && durE in EK_MAP && (!forWrite || !this.ir.hasTransact)) return durE;
+              }
+              return undefined;
+            };
+            const rec = (name: string, elemType: string, stride: number, off: number) => {
+              const prev = cands.get(name);
+              if (!prev) cands.set(name, { elemType, ek: EK_MAP[elemType]!, stride, minOff: off, maxOff: off });
+              else if (prev.stride !== stride) tainted.add(name);
+              else {
+                if (off < prev.minOff) prev.minOff = off;
+                if (off > prev.maxOff) prev.maxOff = off;
+              }
+            };
+            const scanE = (ex: Expr, inArg: boolean): void => {
+              switch (ex.kind) {
+                case "ident": if (inArg) tainted.add(ex.name); break;
+                case "index": {
+                  const aff = ex.index.kind !== "range" ? this.matchHoistedIterAffine(ex.index, stmt.iterVar) : undefined;
+                  const et = aff && ex.object.kind === "ident" ? getElem(ex.object.name, false) : undefined;
+                  if (aff && et && ex.object.kind === "ident") rec(ex.object.name, et, aff.stride, aff.off);
+                  else scanE(ex.object, inArg);
+                  if (ex.index.kind === "range") { scanE(ex.index.start, false); scanE(ex.index.end, false); }
+                  else scanE(ex.index, false);
+                  break;
+                }
+                case "binary": scanE(ex.left, false); scanE(ex.right, false); break;
+                case "unary": scanE(ex.expr, false); break;
+                case "ternary": scanE(ex.cond, false); scanE(ex.thenExpr, false); scanE(ex.elseExpr, false); break;
+                case "prop": scanE(ex.object, inArg); break;
+                case "call":
+                  if (ex.callee.kind === "prop" && BIT_METHODS.has(ex.callee.prop)) {
+                    scanE(ex.callee.object, false);
+                    for (const a of ex.args) scanE(a, false);
+                  } else {
+                    scanE(ex.callee, true);
+                    for (const a of ex.args) scanE(a, true);
+                  }
+                  for (const na of ex.namedArgs) scanE(na.value, true);
+                  break;
+                case "pipe":
+                  scanE(ex.left, true);
+                  if (ex.stage.kind === "verb") for (const a of ex.stage.args) scanE(a, true);
+                  break;
+              }
+            };
+            const scanS = (ss: Stmt[]): void => {
+              for (const st of ss) {
+                if (st.kind === "for") { hasNested = true; return; }
+                if (st.kind === "assign") { tainted.add(st.name); scanE(st.value, false); }
+                else if (st.kind === "index_assign") {
+                  const aff = this.matchHoistedIterAffine(st.index, stmt.iterVar);
+                  const et = aff && st.target.kind === "ident" ? getElem(st.target.name, true) : undefined;
+                  if (aff && et && st.target.kind === "ident") rec(st.target.name, et, aff.stride, aff.off);
+                  else if (st.target.kind === "ident") tainted.add(st.target.name);
+                  scanE(st.index, false); scanE(st.value, false);
+                } else if (st.kind === "var") { tainted.add(st.decl.name); if (st.decl.init) scanE(st.decl.init, false); }
+                else if (st.kind === "if") { scanE(st.cond, false); scanS(st.thenBranch); scanS(st.elseBranch); }
+                else if (st.kind === "return" && st.value) scanE(st.value, false);
+                else if (st.kind === "expr") scanE(st.expr, false);
+              }
+            };
+            scanS(stmt.body);
+            if (!hasNested && !tainted.has(stmt.iterVar)) {
+              for (const [name, info] of cands) {
+                if (!tainted.has(name) && hoistArrays.length < 8) hoistArrays.push({ name, ...info });
+              }
+            }
           }
-          this.enterBlock(VOID); // continue target
-          const contDepth = this.depth;
-          this.loops.push({ breakDepth, continueDepth: contDepth });
-          this.emitStmts(stmt.body);
-          this.loops.pop();
-          this.endBlock(); // continue target lands here
-          this.lget(idx); this.i32(1); this.op(OP_I32_ADD); this.lset(idx);
-          this.br(this.depth - loopDepth);
-          this.endBlock(); // loop
-          this.endBlock(); // break target
+
+          const emitRangeLoopBody = () => {
+            this.enterBlock(VOID); // break target
+            const breakDepth = this.depth;
+            this.enterLoop(VOID);
+            const loopDepth = this.depth;
+            this.lget(idx); this.lget(end);
+            this.op(stmt.iterable.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
+            this.brIf(1); // break out
+            if (this.ir.mode === "safe" || (stmt.noFuelHoist && this.ir.fuelMetering !== "off")) this.emitFuel(1, true);
+            // Bind iterVar
+            const loc = this.locals.get(stmt.iterVar);
+            if (loc) {
+              if (loc.kind === "i64") { this.lget(idx); this.op(OP_I64_EXTEND_I32_S); this.lset(loc.slot); }
+              else if (loc.kind === "u32") { this.lget(idx); this.lset(loc.slot); }
+              else if (loc.kind === "f64") { this.lget(idx); this.op(OP_F64_CONVERT_I32_S); this.lset(loc.slot); }
+              else { this.lget(idx); this.op(OP_F64_CONVERT_I32_S); this.op(OP_I64_REINTERPRET_F64); this.lset(loc.slot); }
+            }
+            this.enterBlock(VOID); // continue target
+            const contDepth = this.depth;
+            this.loops.push({ breakDepth, continueDepth: contDepth });
+            this.emitStmts(stmt.body);
+            this.loops.pop();
+            this.endBlock(); // continue target lands here
+            this.lget(idx); this.i32(1); this.op(OP_I32_ADD); this.lset(idx);
+            this.br(this.depth - loopDepth);
+            this.endBlock(); // loop
+            this.endBlock(); // break target
+          };
+
+          if (hoistArrays.length > 0) {
+            const okLocal = this.allocLocal(I32);
+            let minStartReq = 0;
+            for (const ha of hoistArrays) {
+              if (ha.minOff < 0) {
+                const req = Math.ceil(-ha.minOff / ha.stride);
+                if (req > minStartReq) minStartReq = req;
+              }
+            }
+            this.lget(idx); this.i32(minStartReq); this.op(OP_I32_GE_S); this.lset(okLocal);
+            const dpLocals: number[] = [];
+            for (const ha of hoistArrays) {
+              const dpL = this.allocLocal(I32);
+              dpLocals.push(dpL);
+              this.lget(okLocal);
+              this.enterIf(VOID);
+              const tv = this.allocLocal(I64);
+              const ptr = this.allocLocal(I32);
+              this.emitValExpr({ kind: "ident", name: ha.name, span: stmt.span });
+              this.ltee(tv);
+              this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+              this.enterIf(VOID);
+              this.lget(tv); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+              this.u8Load(16); this.i32(ha.ek); this.op(OP_I32_EQ);
+              this.enterIf(VOID);
+              this.lget(ptr); this.i32Load(20); this.lset(dpL);
+              if (ha.stride === 1) {
+                this.lget(end);
+                this.lget(ptr); this.i32Load(4);
+                if (ha.maxOff > 0) { this.i32(ha.maxOff); this.op(OP_I32_SUB); }
+                this.op(stmt.iterable.inclusive ? OP_I32_LT_S : OP_I32_LE_S);
+              } else {
+                this.lget(end); this.op(OP_I64_EXTEND_I32_S);
+                if (!stmt.iterable.inclusive) { this.i64(1n); this.op(OP_I64_SUB); }
+                this.i64(BigInt(ha.stride)); this.op(OP_I64_MUL);
+                if (ha.maxOff !== 0) { this.i64(BigInt(ha.maxOff)); this.op(OP_I64_ADD); }
+                this.lget(ptr); this.i32Load(4); this.op(OP_I64_EXTEND_I32_U);
+                this.op(OP_I64_LT_S);
+              }
+              this.lset(okLocal);
+              this.emitElse();
+              this.i32(0); this.lset(okLocal);
+              this.endBlock();
+              this.emitElse();
+              this.i32(0); this.lset(okLocal);
+              this.endBlock();
+              this.endBlock();
+            }
+            this.lget(okLocal);
+            this.enterIf(VOID);
+            for (let hi = 0; hi < hoistArrays.length; hi++) {
+              const ha = hoistArrays[hi]!;
+              this.hoistedLoopTbufs.set(ha.name, { dpLocal: dpLocals[hi]!, elemType: ha.elemType, iterVar: stmt.iterVar, stride: ha.stride, minOff: ha.minOff, maxOff: ha.maxOff });
+            }
+            emitRangeLoopBody();
+            this.hoistedLoopTbufs.clear();
+            this.emitElse();
+            emitRangeLoopBody();
+            this.endBlock();
+            return;
+          }
+
+          emitRangeLoopBody();
           return;
         }
         // General iterable `for x in xs` (with hoisted zero-call VerinList fast path!)
