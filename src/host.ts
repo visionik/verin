@@ -1297,6 +1297,15 @@ function createRuntime(
       }
       return decoder.decode(u8.subarray(dp, dp + len));
     }
+    if (kind === 6) {
+      // LmBitSet: [0]=6, [4]=nbits, [8]=nbytes, [12]=dataPtr
+      const nbits = dv.getInt32(ptr + 4, true);
+      const nw32 = (nbits + 31) >>> 5;
+      const dp = dv.getInt32(ptr + 12, true);
+      const words = new Uint32Array(nw32);
+      for (let i = 0; i < nw32; i++) words[i] = dv.getUint32(dp + i * 4, true);
+      return new VerinBitSetObj(nbits, words);
+    }
     if (kind === 3) {
       // Cursor: [0]=3, [4]=pos, [8]=len, [12]=dataPtr, [16]=bitOff
       const c = { pos: dv.getInt32(ptr + 4, true), len: dv.getInt32(ptr + 8, true) };

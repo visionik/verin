@@ -1374,6 +1374,7 @@ class FnBuilder {
           const p = expr.callee.prop;
           if (
             p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" || p === "cmp" ||
+            (p === "count" && expr.args.length === 0) ||
             (p === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
             (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
               !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
@@ -1382,7 +1383,8 @@ class FnBuilder {
           if (expr.callee.object.kind === "prop") {
             const ns = expr.callee.object.prop;
             if ((ns === "wrap" || ns === "clamp") && ["add", "sub", "mul"].includes(p)) return true;
-            if (ns === "find" && (p === "last" || p === "any")) return true;
+            if (ns === "find" && (p === "last" || p === "any" || p === "bytes")) return true;
+            if (ns === "first" && (p === "one" || p === "zero")) return true;
             if ((ns === "peek" || ns === "next") && p === "byte") return true;
             if (ns === "skip" && (p === "ws" || p === "until")) return true;
           }
@@ -2048,6 +2050,25 @@ class FnBuilder {
             this.emit(OP_F64_CONVERT_I32_S);
             return;
           }
+          if (this.lm && ns === "first" && (m === "one" || m === "zero") && expr.args.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL);
+            this.call(m === "one" ? this.lm.bitset_first_one : this.lm.bitset_first_zero);
+            this.localTee(rL); this.i32Const(-2); this.emit(OP_I32_NE);
+            this.emit(OP_IF, VAL_F64);
+            this.localGet(rL); this.emit(OP_F64_CONVERT_I32_S);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "one" ? "first.one" : "first.zero");
+            this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
+            this.call(FN.unbox_f64);
+            this.emit(OP_END);
+            return;
+          }
         }
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
@@ -2062,6 +2083,24 @@ class FnBuilder {
             this.emit(OP_I32_LOAD, 0x00, 0x04); // pos
             this.emit(OP_I32_SUB);
             this.emit(OP_F64_CONVERT_I32_S);
+            return;
+          }
+          if (this.lm && m === "count" && expr.args.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object, false); this.localSet(oL);
+            this.localGet(oL); this.call(this.lm.bitset_count);
+            this.localTee(rL); this.i32Const(0); this.emit(OP_I32_GE_S);
+            this.emit(OP_IF, VAL_F64);
+            this.localGet(rL); this.emit(OP_F64_CONVERT_I32_S);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("count");
+            this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
+            this.call(FN.unbox_f64);
+            this.emit(OP_END);
             return;
           }
           if (
@@ -2497,6 +2536,27 @@ class FnBuilder {
             this.emitExpr(expr.callee.object, false);
             this.emitExpr(expr.args[0], false);
             this.call(this.lm.cursor_eat);
+            return;
+          }
+          if (this.lm && m === "test" && expr.args.length === 1) {
+            const oL = this.allocI32();
+            const iL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object, false); this.localSet(oL);
+            this.emitExprAsI32(expr.args[0]); this.localSet(iL);
+            this.localGet(oL); this.localGet(iL); this.call(this.lm.bitset_test);
+            this.localTee(rL); this.i32Const(0); this.emit(OP_I32_GE_S);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(iL); this.call(FN.box_i32); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("test");
+            this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
+            this.call(FN.is_truthy);
+            this.emit(OP_END);
             return;
           }
           if (this.lm && m === "eq" && expr.args.length === 1) {
@@ -5698,6 +5758,11 @@ class FnBuilder {
           this.call(this.lm.cursor_new);
           return;
         }
+        if (this.lm && expr.callee.kind === "ident" && (expr.callee.name === "bitset" || expr.callee.name === "BitSet") && expr.args.length <= 1 && expr.namedArgs.length === 0) {
+          if (expr.args.length === 1) this.emitExprAsI32(expr.args[0]); else this.i32Const(64);
+          this.call(this.lm.bitset_new);
+          return;
+        }
 
         // v0.5 WASM linear-memory two-dot methods (`b.push.*`, `c.peek.byte`, `c.next.byte`, `c.skip.*`, `c.take.until`)
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "prop") {
@@ -6131,6 +6196,24 @@ class FnBuilder {
             this.call(FN.list_new); this.localTee(lL);
             this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
             this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "encode" ? "uri.encode" : "uri.decode");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (ns === "first" && (m === "one" || m === "zero") && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL);
+            this.call(m === "one" ? this.lm.bitset_first_one : this.lm.bitset_first_zero);
+            this.localTee(rL); this.i32Const(-2); this.emit(OP_I32_NE);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL); this.call(FN.box_i32);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "one" ? "first.one" : "first.zero");
             this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
             this.emit(OP_END);
             return;
@@ -6731,6 +6814,85 @@ class FnBuilder {
             this.emitExpr(expr.args[0], false);
             this.emitExpr(expr.args[1], false);
             this.call(FN.rec_set_dyn);
+            return;
+          }
+          if (this.lm && (m === "set" || m === "clear") && expr.args.length === 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const iL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(obj, false); this.localSet(oL);
+            this.emitExprAsI32(expr.args[0]); this.localSet(iL);
+            this.localGet(oL); this.localGet(iL);
+            this.call(m === "set" ? this.lm.bitset_set : this.lm.bitset_clear);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(iL); this.call(FN.box_i32); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m);
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && m === "test" && expr.args.length === 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const iL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(obj, false); this.localSet(oL);
+            this.emitExprAsI32(expr.args[0]); this.localSet(iL);
+            this.localGet(oL); this.localGet(iL); this.call(this.lm.bitset_test);
+            this.localTee(rL); this.i32Const(0); this.emit(OP_I32_GE_S);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL); this.call(FN.bool_const);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(iL); this.call(FN.box_i32); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("test");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && m === "count" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(obj, false); this.localSet(oL);
+            this.localGet(oL); this.call(this.lm.bitset_count);
+            this.localTee(rL); this.i32Const(0); this.emit(OP_I32_GE_S);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL); this.call(FN.box_i32);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("count");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && (m === "and" || m === "or") && expr.args.length === 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const bL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(obj, false); this.localSet(oL);
+            this.emitExpr(expr.args[0], false); this.localSet(bL);
+            this.localGet(oL); this.localGet(bL); this.i32Const(m === "or" ? 1 : 0);
+            this.call(this.lm.bitset_binop);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(bL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m);
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
             return;
           }
           if (m === "del" && expr.args.length === 1) {
@@ -8899,7 +9061,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "index":
           return e.index.kind === "range" || checkE(e.object) || checkE(e.index);
         case "call":
-          if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes")) return true;
+          if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes" || e.callee.name === "bitset" || e.callee.name === "BitSet")) return true;
           if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && (e.callee.prop === "builder" || e.callee.prop === "from")) return true;
           if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode")) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
