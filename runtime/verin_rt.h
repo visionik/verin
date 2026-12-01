@@ -322,6 +322,7 @@ int32_t verin_str_is_blank(VerinRtHeader* h, VerinVal s);
 int32_t verin_str_is_ascii(VerinRtHeader* h, VerinVal s);
 int32_t verin_str_eq_nocase(VerinRtHeader* h, VerinVal a, VerinVal b);
 int32_t verin_str_find_last(VerinRtHeader* h, VerinVal s, VerinVal sub);
+int32_t verin_str_find_last_byte(VerinRtHeader* h, VerinVal s, int32_t ch);
 VerinVal verin_str_trim_start(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_trim_end(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_strip_prefix(VerinRtHeader* h, VerinVal s, VerinVal pre);

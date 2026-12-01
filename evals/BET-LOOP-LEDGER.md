@@ -1301,3 +1301,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - `std/glob`: **`72 -> 53 ns/call` (`55.30x` vs V8 TS, `1.83x` faster than C!)**; `wasm-rt` `27.5 -> 22.9 ms` (`0.98x` C).
   - Under strictest `fuelMetering: "full"` (`mode: "fast"`): `std/path` `95 ns` (`1.21x` C), `std/ip` `72 ns` (`1.10x` C), `std/glob` `50 ns` (`2.00x` C).
 - **Verdict:** **PROMOTED (ACCRETIVE)** - All 3 single-source `.verin` stdlib modules now outperform hand-written C with no WASM-vs-LLVM split needed.
+
+## Cycle 94 - SIMD Exploration & Promotion (Loop-Invariant `tbuf` AVX2 Hoist, SIMD `find.last("/")`, Clean-Path Fast Path, Full `v128` WAT->LLVM Lowering)
+- **Changes:**
+  - `src/llvm-emit.ts`: Loop-invariant read-only `VerinTypedBuf` ptr/len hoisting in bounded `for` loops (unlocking automatic LLVM AVX2/NEON vectorization with zero `unsafe`); `i64` inference & zero-alloc `@verin_str_find_last_byte` lowering for 1-byte `s.find.last("/")` & `s.find("/")`.
+  - `runtime/verin_rt.c` & `runtime/verin_rt.h` + `src/wasm-rt-emit.ts`: Bounds-exact SIMD `verin_str_find_last_byte` (SSE2 + WASM SIMD128 `i8x16.eq` + `clz`) and WASM SIMD128 `verin_str_index_of_byte` (`i8x16.eq` + `ctz`); rebuilt `runtime/verin_rt.wasm` (`clang --analyze -Wall -Wextra -Werror`: 0 warnings).
+  - `src/wat.ts`: Added LLVM IR lowering for `i8x16.swizzle`, `i8x16.all_true`, `v128.any_true`, `v128.not`, `v128.andnot`, `i8x16.extract_lane_u/s`, `i16x8.splat/add/sub/mul`, and `i32x4.dot_i16x8_s` (portable WASM SIMD128 + LLVM Native parity).
+  - `packages/std/ip.verin`: Added AVX2 auto-vectorized batch CIDR API (`cidrNet`, `cidrMask`, `cidrMatchCount`, `cidrMatchAny`).
+  - `packages/std/path.verin`: Single-pass zero-alloc clean-path fast return in `norm()` + SIMD `find.last("/")` for paths >= 32 B in `dir`/`base`/`ext`.
+  - `test/simd-stdlib.test.ts`: 3-engine parity tests for AVX2 batch CIDR, long-path SIMD `find.last("/")` + clean `norm`, and cross-target `unsafe wasm` `v128` (`i8x16.swizzle`, `i8x16.all_true`, `v128.and`).
+- **Measured Results:**
+  - 1,024-rule IPv4 CIDR table (`std/ip.cidrMatchCount`): **`2145.3 -> 212.9 ns` (`10.1x–10.6x` faster, `0.208 ns/rule` via 16-wide unrolled AVX2 `vpand`/`vpcmpeqd`/`vpaddq`!)**.
+  - Long clean 245 B path (`norm`/`dir`/`base`/`ext`): **`100.7 ns` vs `711.5 ns` C builtin (`7.07x` faster than C!)**.
+  - Short mixed benchmark (`scripts/bench-stdlib-migration.ts`): `path` **`78 ns` (`1.47x` C)**, `ip` **`73 ns` (`1.10x` C)**, `glob` **`49 ns` (`2.08x` C, `60.76x` V8 TS)**.
+  - Scratch microbenchmark (`scratch/bench_simd_explore.c`): 256-entry perfect-hash LUT (`mul=58865, shift=14`, 5 KB) `pshufb` IPv4 parser = **`8.90 ns` vs `17.36 ns` scalar (`1.95x` hot, `1.11x` L1-thrashed)**; 256-rule `v128` IPv6 CIDR table = **`237 ns` vs `667 ns` (`2.81x`)**.
+- **Verdict:** **PROMOTED (ACCRETIVE)**.

@@ -479,6 +479,7 @@ class LlvmFnBuilder {
   private suppressFuelDepth = 0;
   private numericLocalNames = new Set<string>();
   private localNumArrayElem = new Map<string, string>();
+  private hoistedLoopTbufs = new Map<string, { dpReg: string; elemType: string; iterVar: string }>();
   private localStackArrays = new Map<string, { ptr: string; len: number; elemType: string; irTy: string; align: number }>();
   private constRodataLists = new Map<string, { sym: string; len: number; kind: "i64" | "str" }>();
   private localCursors = new Set<string>();
@@ -776,6 +777,7 @@ class LlvmFnBuilder {
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
     this.localNumArrayElem.clear();
+    this.hoistedLoopTbufs.clear();
     this.localStackArrays.clear();
     this.localCursors.clear();
     this.aliasedLocals.clear();
@@ -1278,6 +1280,8 @@ class LlvmFnBuilder {
         if (e.kind === "call" && e.callee.kind === "prop") {
           const p = e.callee.prop;
           if (p === "charCode" && e.args.length <= 1) return true;
+          if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
+          if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
           if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
@@ -2693,6 +2697,8 @@ class LlvmFnBuilder {
     if (e.kind === "call" && e.callee.kind === "prop") {
       const p = e.callee.prop;
       if (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) return true;
+      if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
+      if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
       if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
@@ -2792,6 +2798,23 @@ class LlvmFnBuilder {
         this.emit(`${out} = load i64, ptr ${slot}, align 8`);
         return out;
       }
+      const ht = this.hoistedLoopTbufs.get(e.object.name);
+      if (ht && e.index.kind === "ident" && e.index.name === ht.iterVar && LlvmFnBuilder.INT_TBUF_ELEMS.has(ht.elemType)) {
+        const idx = this.emitI32Expr(e.index);
+        const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
+          u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
+          u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
+          u32: { ty: "i32", align: 4, ext: "zext" }, i32: { ty: "i32", align: 4, ext: "sext" },
+        };
+        const spec = irMap[ht.elemType] ?? irMap.i32;
+        const ep = this.fresh("ht_ep");
+        const lv = this.fresh("ht_lv");
+        const iv = this.fresh("ht_iv");
+        this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i32 ${idx}`);
+        this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+        this.emit(`${iv} = ${spec.ext} ${spec.ty} ${lv} to i64`);
+        return iv;
+      }
       const elemType = this.localNumArrayElem.get(e.object.name) ?? (!this.localSlots.has(e.object.name) ? this.ir.durableNumArrays.get(e.object.name) : undefined);
       if (elemType && LlvmFnBuilder.INT_TBUF_ELEMS.has(elemType)) {
         const obj = this.emitExpr(e.object);
@@ -2872,6 +2895,35 @@ class LlvmFnBuilder {
             : this.emitStrByteI32(e.callee.object, e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0");
         const r = this.fresh("icc");
         this.emit(`${r} = sext i32 ${b32} to i64`);
+        return r;
+      }
+      if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) {
+        const obj = this.emitExpr(e.callee.object);
+        const from = e.args.length === 2 ? this.emitI32Expr(e.args[1]) : "0";
+        const byteCh = LlvmFnBuilder.getAsciiSingleByte(e.args[0]);
+        const idx = this.fresh("iidx");
+        const r = this.fresh("iidx64");
+        if (byteCh !== null) {
+          this.emit(`${idx} = call i32 @verin_str_index_of_byte(ptr %m, i64 ${obj}, i32 ${byteCh}, i32 ${from})`);
+        } else {
+          const sub = this.emitExpr(e.args[0]);
+          this.emit(`${idx} = call i32 @verin_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
+        }
+        this.emit(`${r} = sext i32 ${idx} to i64`);
+        return r;
+      }
+      if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) {
+        const obj = this.emitExpr(e.callee.object.object);
+        const byteCh = LlvmFnBuilder.getAsciiSingleByte(e.args[0]);
+        const idx = this.fresh("ilidx");
+        const r = this.fresh("ilidx64");
+        if (byteCh !== null) {
+          this.emit(`${idx} = call i32 @verin_str_find_last_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
+        } else {
+          const sub = this.emitExpr(e.args[0]);
+          this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
+        }
+        this.emit(`${r} = sext i32 ${idx} to i64`);
         return r;
       }
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -4793,6 +4845,38 @@ class LlvmFnBuilder {
             this.emit(`${out} = load double, ptr ${slot}, align 8`);
             return out;
           }
+          const ht = this.hoistedLoopTbufs.get(expr.object.name);
+          if (ht && expr.index.kind === "ident" && expr.index.name === ht.iterVar) {
+            const idx = this.emitI32Expr(expr.index);
+            const ep = this.fresh("htf_ep");
+            if (ht.elemType === "f64") {
+              const lv = this.fresh("htf_v");
+              this.emit(`${ep} = getelementptr inbounds double, ptr ${ht.dpReg}, i32 ${idx}`);
+              this.emit(`${lv} = load double, ptr ${ep}, align 8`);
+              return lv;
+            }
+            if (ht.elemType === "f32") {
+              const lv = this.fresh("htf_v");
+              const dv = this.fresh("htf_d");
+              this.emit(`${ep} = getelementptr inbounds float, ptr ${ht.dpReg}, i32 ${idx}`);
+              this.emit(`${lv} = load float, ptr ${ep}, align 4`);
+              this.emit(`${dv} = fpext float ${lv} to double`);
+              return dv;
+            }
+            const irMap: Record<string, { ty: string; align: number; conv: "uitofp" | "sitofp" }> = {
+              u8: { ty: "i8", align: 1, conv: "uitofp" }, i8: { ty: "i8", align: 1, conv: "sitofp" },
+              u16: { ty: "i16", align: 2, conv: "uitofp" }, i16: { ty: "i16", align: 2, conv: "sitofp" },
+              u32: { ty: "i32", align: 4, conv: "uitofp" }, i32: { ty: "i32", align: 4, conv: "sitofp" },
+              u64: { ty: "i64", align: 8, conv: "uitofp" }, i64: { ty: "i64", align: 8, conv: "sitofp" },
+            };
+            const spec = irMap[ht.elemType] ?? irMap.i32;
+            const lv = this.fresh("htf_v");
+            const dv = this.fresh("htf_d");
+            this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i32 ${idx}`);
+            this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+            this.emit(`${dv} = ${spec.conv} ${spec.ty} ${lv} to double`);
+            return dv;
+          }
           const elemType = this.localNumArrayElem.get(expr.object.name) ?? (!this.localSlots.has(expr.object.name) ? this.ir.durableNumArrays.get(expr.object.name) : undefined);
           if (elemType) {
             const obj = this.emitExpr(expr.object);
@@ -5096,10 +5180,15 @@ class LlvmFnBuilder {
           const m = expr.callee.prop;
           if (expr.callee.object.kind === "prop" && expr.callee.object.prop === "find" && m === "last" && expr.args.length === 1) {
             const obj = this.emitExpr(expr.callee.object.object);
-            const sub = this.emitExpr(expr.args[0]);
+            const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
             const idx = this.fresh("lidx");
             const d = this.fresh("d");
-            this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
+            if (byteCh !== null) {
+              this.emit(`${idx} = call i32 @verin_str_find_last_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
+            } else {
+              const sub = this.emitExpr(expr.args[0]);
+              this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
+            }
             this.emit(`${d} = sitofp i32 ${idx} to double`);
             return d;
           }
@@ -7462,9 +7551,14 @@ class LlvmFnBuilder {
         return this.emitBoxBool(b);
       }
       if (ns === "find" && m === "last" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
+        const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
         const idx = this.fresh("fl"); const d = this.fresh("fld"); const b = this.fresh("flb");
-        this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${recv}, i64 ${a0})`);
+        if (byteCh !== null) {
+          this.emit(`${idx} = call i32 @verin_str_find_last_byte(ptr %m, i64 ${recv}, i32 ${byteCh})`);
+        } else {
+          const a0 = this.emitExpr(expr.args[0]);
+          this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${recv}, i64 ${a0})`);
+        }
         this.emit(`${d} = sitofp i32 ${idx} to double`);
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
@@ -10601,59 +10695,220 @@ class LlvmFnBuilder {
               }
             }
           }
-          this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
-          const headLbl = this.freshLabel("for_head");
-          const bodyLbl = this.freshLabel("for_body");
-          const stepLbl = this.freshLabel("for_step");
-          const exitLbl = this.freshLabel("for_exit");
-          this.emitTerm(`br label %${headLbl}`);
-
-          this.label(headLbl);
-          const cur = this.fresh("fi");
-          const cmp = this.fresh("fcmp");
-          this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
-          this.emit(`${cmp} = icmp ${stmt.iterable.inclusive ? "sle" : "slt"} i32 ${cur}, ${e}`);
-          this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
-
-          this.label(bodyLbl);
-          const didLoopFuel = this.ir.mode === "safe" || (Boolean(stmt.noFuelHoist) && this.ir.fuelMetering !== "off");
-          if (didLoopFuel) this.emitFuel(1, true);
-          const iterLoc = this.localSlots.get(stmt.iterVar);
-          if (iterLoc) {
-            if (iterLoc.ty === "i64") {
-              const i64v = this.fresh("fi64");
-              this.emit(`${i64v} = sext i32 ${cur} to i64`);
-              this.emit(`store i64 ${i64v}, ptr ${iterLoc.ptr}, align 8`);
-            } else if (iterLoc.ty === "f64") {
-              const d = this.fresh("fid");
-              this.emit(`${d} = sitofp i32 ${cur} to double`);
-              this.emit(`store double ${d}, ptr ${iterLoc.ptr}, align 8`);
-            } else {
-              const d = this.fresh("fid");
-              const b = this.fresh("fib");
-              this.emit(`${d} = sitofp i32 ${cur} to double`);
-              this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
-              this.emit(`store i64 ${b}, ptr ${iterLoc.ptr}, align 8`);
+          // Loop-invariant typed-array ptr/len hoisting for LLVM auto-vectorization (AVX2/NEON)!
+          const hoistArrays: Array<{ name: string; elemType: string }> = [];
+          if (
+            this.ir.mode === "fast" &&
+            !stmt.noFuelHoist &&
+            stmt.iterVar !== "_" &&
+            this.hoistedLoopTbufs.size === 0
+          ) {
+            const readCandidates = new Set<string>();
+            const tainted = new Set<string>();
+            let hasNestedLoop = false;
+            const scanExpr = (ex: Expr, insideCallArg: boolean): void => {
+              switch (ex.kind) {
+                case "ident":
+                  if (insideCallArg) tainted.add(ex.name);
+                  break;
+                case "index":
+                  if (
+                    ex.index.kind === "ident" &&
+                    ex.index.name === stmt.iterVar &&
+                    ex.object.kind === "ident" &&
+                    !this.localStackArrays.has(ex.object.name) &&
+                    !this.constRodataLists.has(ex.object.name) &&
+                    this.localNumArrayElem.has(ex.object.name)
+                  ) {
+                    readCandidates.add(ex.object.name);
+                  } else {
+                    scanExpr(ex.object, insideCallArg);
+                  }
+                  if (ex.index.kind === "range") {
+                    scanExpr(ex.index.start, false);
+                    scanExpr(ex.index.end, false);
+                  } else {
+                    scanExpr(ex.index, false);
+                  }
+                  break;
+                case "binary":
+                  scanExpr(ex.left, false);
+                  scanExpr(ex.right, false);
+                  break;
+                case "unary":
+                  scanExpr(ex.expr, false);
+                  break;
+                case "ternary":
+                  scanExpr(ex.cond, false);
+                  scanExpr(ex.thenExpr, false);
+                  scanExpr(ex.elseExpr, false);
+                  break;
+                case "prop":
+                  scanExpr(ex.object, insideCallArg);
+                  break;
+                case "call":
+                  if (ex.callee.kind === "prop" && ex.callee.object.kind === "ident") {
+                    tainted.add(ex.callee.object.name);
+                  } else {
+                    scanExpr(ex.callee, false);
+                  }
+                  for (const a of ex.args) scanExpr(a, true);
+                  for (const na of ex.namedArgs) scanExpr(na.value, true);
+                  break;
+              }
+            };
+            const scanStmts = (ss: Stmt[]): void => {
+              for (const st of ss) {
+                if (st.kind === "for") { hasNestedLoop = true; return; }
+                if (st.kind === "assign") {
+                  tainted.add(st.name);
+                  scanExpr(st.value, false);
+                } else if (st.kind === "index_assign") {
+                  if (st.target.kind === "ident") tainted.add(st.target.name);
+                  scanExpr(st.index, false);
+                  scanExpr(st.value, false);
+                } else if (st.kind === "prop_assign") {
+                  if (st.target.kind === "ident") tainted.add(st.target.name);
+                  scanExpr(st.value, false);
+                } else if (st.kind === "var") {
+                  tainted.add(st.decl.name);
+                  if (st.decl.init) scanExpr(st.decl.init, false);
+                } else if (st.kind === "if") {
+                  scanExpr(st.cond, false);
+                  scanStmts(st.thenBranch);
+                  scanStmts(st.elseBranch);
+                } else if (st.kind === "return" && st.value) {
+                  scanExpr(st.value, false);
+                } else if (st.kind === "expr") {
+                  scanExpr(st.expr, false);
+                }
+              }
+            };
+            scanStmts(stmt.body);
+            if (!hasNestedLoop && !tainted.has(stmt.iterVar)) {
+              for (const name of readCandidates) {
+                if (tainted.has(name)) continue;
+                const elemType = this.localNumArrayElem.get(name);
+                if (elemType && hoistArrays.length < 4) {
+                  hoistArrays.push({ name, elemType });
+                }
+              }
             }
           }
-          this.loopExitLabels.push(exitLbl);
-          this.loopContinueLabels.push(stepLbl);
-          if (suppressBodyFuel) this.suppressFuelDepth++;
-          this.emitStmts(stmt.body, didLoopFuel);
-          if (suppressBodyFuel) this.suppressFuelDepth--;
-          this.loopContinueLabels.pop();
-          this.loopExitLabels.pop();
-          if (!this.terminated) {
-            this.emitTerm(`br label %${stepLbl}`);
+
+          const emitRangeLoop = () => {
+            this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
+            const headLbl = this.freshLabel("for_head");
+            const bodyLbl = this.freshLabel("for_body");
+            const stepLbl = this.freshLabel("for_step");
+            const exitLbl = this.freshLabel("for_exit");
+            this.emitTerm(`br label %${headLbl}`);
+
+            this.label(headLbl);
+            const cur = this.fresh("fi");
+            const cmp = this.fresh("fcmp");
+            this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
+            this.emit(`${cmp} = icmp ${stmt.iterable.inclusive ? "sle" : "slt"} i32 ${cur}, ${e}`);
+            this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+
+            this.label(bodyLbl);
+            const didLoopFuel = this.ir.mode === "safe" || (Boolean(stmt.noFuelHoist) && this.ir.fuelMetering !== "off");
+            if (didLoopFuel) this.emitFuel(1, true);
+            const iterLoc = this.localSlots.get(stmt.iterVar);
+            if (iterLoc) {
+              if (iterLoc.ty === "i64") {
+                const i64v = this.fresh("fi64");
+                this.emit(`${i64v} = sext i32 ${cur} to i64`);
+                this.emit(`store i64 ${i64v}, ptr ${iterLoc.ptr}, align 8`);
+              } else if (iterLoc.ty === "f64") {
+                const d = this.fresh("fid");
+                this.emit(`${d} = sitofp i32 ${cur} to double`);
+                this.emit(`store double ${d}, ptr ${iterLoc.ptr}, align 8`);
+              } else {
+                const d = this.fresh("fid");
+                const b = this.fresh("fib");
+                this.emit(`${d} = sitofp i32 ${cur} to double`);
+                this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
+                this.emit(`store i64 ${b}, ptr ${iterLoc.ptr}, align 8`);
+              }
+            }
+            this.loopExitLabels.push(exitLbl);
+            this.loopContinueLabels.push(stepLbl);
+            if (suppressBodyFuel) this.suppressFuelDepth++;
+            this.emitStmts(stmt.body, didLoopFuel);
+            if (suppressBodyFuel) this.suppressFuelDepth--;
+            this.loopContinueLabels.pop();
+            this.loopExitLabels.pop();
+            if (!this.terminated) {
+              this.emitTerm(`br label %${stepLbl}`);
+            }
+            this.label(stepLbl);
+            const curStep = this.fresh("fis");
+            const nxt = this.fresh("fnxt");
+            this.emit(`${curStep} = load i32, ptr ${idxSlot}, align 4`);
+            this.emit(`${nxt} = add nsw i32 ${curStep}, 1`);
+            this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+            this.emitTerm(`br label %${headLbl}`);
+            this.label(exitLbl);
+          };
+
+          if (hoistArrays.length > 0) {
+            const slowLbl = this.freshLabel("for_slow");
+            const mergeLbl = this.freshLabel("for_merge");
+            const sNonNeg = this.fresh("hs_ge0");
+            this.emit(`${sNonNeg} = icmp sge i32 ${s}, 0`);
+            let nextCheckLbl = this.freshLabel("ht_chk");
+            this.emitTerm(`br i1 ${sNonNeg}, label %${nextCheckLbl}, label %${slowLbl}`);
+
+            const hoistedRegs: Array<{ name: string; elemType: string; dpReg: string }> = [];
+            for (let hi = 0; hi < hoistArrays.length; hi++) {
+              const ha = hoistArrays[hi]!;
+              this.label(nextCheckLbl);
+              const valReg = this.emitExpr({ kind: "ident", name: ha.name, span: stmt.span });
+              const tag = this.fresh("ht_tag");
+              const isTb = this.fresh("ht_istb");
+              const tbOkLbl = this.freshLabel("ht_tbok");
+              this.emit(`${tag} = and i64 ${valReg}, ${VERIN_TAG_MASK_S}`);
+              this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
+              this.emitTerm(`br i1 ${isTb}, label %${tbOkLbl}, label %${slowLbl}`);
+
+              this.label(tbOkLbl);
+              const raw = this.fresh("ht_raw");
+              const tp = this.fresh("ht_tp");
+              const lp = this.fresh("ht_lp");
+              const len = this.fresh("ht_len");
+              const dpp = this.fresh("ht_dpp");
+              const dp = this.fresh("ht_dp");
+              const inb = this.fresh("ht_inb");
+              this.emit(`${raw} = and i64 ${valReg}, 281474976710655`);
+              this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+              this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+              this.emit(`${len} = load i32, ptr ${lp}, align 4`);
+              this.emit(`${dpp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+              this.emit(`${dp} = load ptr, ptr ${dpp}, align 8`);
+              this.emit(`${inb} = icmp ${stmt.iterable.inclusive ? "slt" : "sle"} i32 ${e}, ${len}`);
+              hoistedRegs.push({ name: ha.name, elemType: ha.elemType, dpReg: dp });
+              nextCheckLbl = this.freshLabel(hi === hoistArrays.length - 1 ? "for_vec" : "ht_chk");
+              this.emitTerm(`br i1 ${inb}, label %${nextCheckLbl}, label %${slowLbl}`);
+            }
+
+            this.label(nextCheckLbl);
+            for (const hr of hoistedRegs) {
+              this.hoistedLoopTbufs.set(hr.name, { dpReg: hr.dpReg, elemType: hr.elemType, iterVar: stmt.iterVar });
+            }
+            emitRangeLoop();
+            this.hoistedLoopTbufs.clear();
+            if (!this.terminated) this.emitTerm(`br label %${mergeLbl}`);
+
+            this.label(slowLbl);
+            emitRangeLoop();
+            if (!this.terminated) this.emitTerm(`br label %${mergeLbl}`);
+
+            this.label(mergeLbl);
+            return;
           }
-          this.label(stepLbl);
-          const curStep = this.fresh("fis");
-          const nxt = this.fresh("fnxt");
-          this.emit(`${curStep} = load i32, ptr ${idxSlot}, align 4`);
-          this.emit(`${nxt} = add nsw i32 ${curStep}, 1`);
-          this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
-          this.emitTerm(`br label %${headLbl}`);
-          this.label(exitLbl);
+
+          emitRangeLoop();
           return;
         }
         // Generic list iteration
@@ -12743,6 +12998,7 @@ entry:
     `declare i32 @verin_str_is_ascii(ptr, i64)`,
     `declare i32 @verin_str_eq_nocase(ptr, i64, i64)`,
     `declare i32 @verin_str_find_last(ptr, i64, i64)`,
+    `declare i32 @verin_str_find_last_byte(ptr, i64, i32)`,
     `declare i64 @verin_str_trim_start(ptr, i64)`,
     `declare i64 @verin_str_trim_end(ptr, i64)`,
     `declare i64 @verin_str_strip_prefix(ptr, i64, i64)`,

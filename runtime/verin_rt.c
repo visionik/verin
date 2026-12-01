@@ -10,6 +10,8 @@
 #include <time.h>
 #if defined(__wasm_simd128__)
 #include <wasm_simd128.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
 #endif
 
 /* ===================== Inline NaN-boxing helpers (declared in verin_rt.h) ===================== */
@@ -773,9 +775,24 @@ VerinVal verin_lbuf_finish(VerinRtHeader* h, VerinVal* ptr, uint32_t len, uint32
 int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal sv, int32_t ch, int32_t from) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   if (from < 0) from = 0;
-  if ((uint32_t)from >= s->len) return -1;
-  const char* hit = (const char*)memchr(s->ptr + from, ch & 0xff, (size_t)(s->len - (uint32_t)from));
+  uint32_t i = (uint32_t)from, n = s->len;
+  if (i >= n) return -1;
+#if defined(__wasm_simd128__)
+  v128_t needle = wasm_i8x16_splat((int8_t)(ch & 0xff));
+  while (i + 16u <= n) {
+    uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(s->ptr + i), needle));
+    if (m != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(m));
+    i += 16u;
+  }
+  unsigned char c = (unsigned char)(ch & 0xff);
+  for (; i < n; i++) {
+    if ((unsigned char)s->ptr[i] == c) return (int32_t)i;
+  }
+  return -1;
+#else
+  const char* hit = (const char*)memchr(s->ptr + i, ch & 0xff, (size_t)(n - i));
   return hit ? (int32_t)(hit - s->ptr) : -1;
+#endif
 }
 
 int32_t verin_str_index_of(VerinRtHeader* h, VerinVal sv, VerinVal sub_v, int32_t from) {
@@ -3807,12 +3824,42 @@ int32_t verin_str_eq_nocase(VerinRtHeader* h, VerinVal av, VerinVal bv) {
   return 1;
 }
 
+int32_t verin_str_find_last_byte(VerinRtHeader* h, VerinVal sv, int32_t ch) {
+  if (verin_is_tbuf_v(sv)) return verin_bytes_find_last(h, sv, ch);
+  VerinStr* s = verin_val_to_sstr(h, sv);
+  uint32_t i = s->len;
+  const char* p = s->ptr;
+#if defined(__wasm_simd128__)
+  v128_t needle = wasm_i8x16_splat((int8_t)(ch & 0xff));
+  while (i >= 16u) {
+    i -= 16u;
+    uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), needle));
+    if (m != 0u) return (int32_t)(i + (uint32_t)(31 - __builtin_clz(m)));
+  }
+#elif defined(__SSE2__)
+  __m128i needle = _mm_set1_epi8((char)(ch & 0xff));
+  while (i >= 16u) {
+    i -= 16u;
+    __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
+    uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, needle));
+    if (m != 0u) return (int32_t)(i + (uint32_t)(31 - __builtin_clz(m)));
+  }
+#endif
+  unsigned char target = (unsigned char)(ch & 0xff);
+  while (i > 0u) {
+    i--;
+    if ((unsigned char)p[i] == target) return (int32_t)i;
+  }
+  return -1;
+}
+
 int32_t verin_str_find_last(VerinRtHeader* h, VerinVal sv, VerinVal sub_v) {
   if (verin_is_tbuf_v(sv)) return verin_bytes_find_last(h, sv, (int32_t)verin_unbox_f64(sub_v));
   VerinStr* s = verin_val_to_sstr(h, sv);
   VerinStr* sub = verin_val_to_sstr(h, sub_v);
   if (sub->len == 0) return (int32_t)s->len;
   if (sub->len > s->len) return -1;
+  if (sub->len == 1) return verin_str_find_last_byte(h, verin_tag_ptr(VERIN_TAG_STR, s), (unsigned char)sub->ptr[0]);
   for (int32_t i = (int32_t)(s->len - sub->len); i >= 0; i--) {
     if (memcmp(s->ptr + i, sub->ptr, sub->len) == 0) return i;
   }

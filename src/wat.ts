@@ -441,6 +441,8 @@ const SIMPLE_WASM_OPS: Record<string, number[]> = {
   "i8x16.bitmask": [0xfd, 0x64],
   "i8x16.add": [0xfd, 0x6e], "i8x16.sub": [0xfd, 0x71],
   "i8x16.min_u": [0xfd, 0x77], "i8x16.max_u": [0xfd, 0x79],
+  "i16x8.add": [0xfd, ...uleb(0x8e)], "i16x8.sub": [0xfd, ...uleb(0x91)], "i16x8.mul": [0xfd, ...uleb(0x95)],
+  "i32x4.dot_i16x8_s": [0xfd, ...uleb(0xba)],
   "i32x4.bitmask": [0xfd, ...uleb(0xa4)],
   "i32x4.shl": [0xfd, ...uleb(0xab)], "i32x4.shr_u": [0xfd, ...uleb(0xad)],
   "i32x4.add": [0xfd, ...uleb(0xae)], "i32x4.sub": [0xfd, ...uleb(0xb1)], "i32x4.mul": [0xfd, ...uleb(0xb5)],
@@ -1001,6 +1003,97 @@ export function emitWatToLlvm(
       const b = pop(), a = pop(), r = host.fresh("wvb");
       host.emit(`${r} = ${op.slice(5)} <16 x i8> ${a.reg}, ${b.reg}`);
       push(r, "v128");
+      continue;
+    }
+    if (op === "v128.not") {
+      const a = pop(), r = host.fresh("wvn");
+      host.emit(`${r} = xor <16 x i8> ${a.reg}, <i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1>`);
+      push(r, "v128");
+      continue;
+    }
+    if (op === "v128.andnot") {
+      const b = pop(), a = pop(), nb = host.fresh("wvnb"), r = host.fresh("wvan");
+      host.emit(`${nb} = xor <16 x i8> ${b.reg}, <i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1>`);
+      host.emit(`${r} = and <16 x i8> ${a.reg}, ${nb}`);
+      push(r, "v128");
+      continue;
+    }
+    if (op === "v128.any_true") {
+      const a = pop(), b128 = host.fresh("wvt"), c = host.fresh("wvc"), r = host.fresh("wvr");
+      host.emit(`${b128} = bitcast <16 x i8> ${a.reg} to i128`);
+      host.emit(`${c} = icmp ne i128 ${b128}, 0`);
+      host.emit(`${r} = zext i1 ${c} to i32`);
+      push(r, "i32");
+      continue;
+    }
+    if (op === "i8x16.all_true") {
+      const a = pop(), nz = host.fresh("wva"), m16 = host.fresh("wvm"), c = host.fresh("wvc"), r = host.fresh("wvr");
+      host.emit(`${nz} = icmp ne <16 x i8> ${a.reg}, zeroinitializer`);
+      host.emit(`${m16} = bitcast <16 x i1> ${nz} to i16`);
+      host.emit(`${c} = icmp eq i16 ${m16}, -1`);
+      host.emit(`${r} = zext i1 ${c} to i32`);
+      push(r, "i32");
+      continue;
+    }
+    if (op === "i8x16.swizzle") {
+      const idx = pop(), src = pop();
+      const slot = host.allocaSlot("<16 x i8>", "wsw_");
+      host.emit(`store <16 x i8> ${src.reg}, ptr ${slot}, align 16`);
+      let acc = "zeroinitializer";
+      for (let lane = 0; lane < 16; lane++) {
+        const iv = host.fresh("wswi");
+        const inb = host.fresh("wswb");
+        const ci = host.fresh("wswc");
+        const gp = host.fresh("wswp");
+        const lv = host.fresh("wswv");
+        const zv = host.fresh("wswz");
+        const nx = host.fresh("wswx");
+        host.emit(`${iv} = extractelement <16 x i8> ${idx.reg}, i32 ${lane}`);
+        host.emit(`${inb} = icmp ult i8 ${iv}, 16`);
+        host.emit(`${ci} = select i1 ${inb}, i8 ${iv}, i8 0`);
+        host.emit(`${gp} = getelementptr inbounds i8, ptr ${slot}, i8 ${ci}`);
+        host.emit(`${lv} = load i8, ptr ${gp}, align 1`);
+        host.emit(`${zv} = select i1 ${inb}, i8 ${lv}, i8 0`);
+        host.emit(`${nx} = insertelement <16 x i8> ${acc}, i8 ${zv}, i32 ${lane}`);
+        acc = nx;
+      }
+      push(acc, "v128");
+      continue;
+    }
+    if (op === "i16x8.splat") {
+      const a = pop(), h = host.fresh("wsh"), v0 = host.fresh("wsv0"), v1 = host.fresh("wsv1");
+      host.emit(`${h} = trunc i32 ${a.reg} to i16`);
+      host.emit(`${v0} = insertelement <8 x i16> undef, i16 ${h}, i32 0`);
+      host.emit(`${v1} = shufflevector <8 x i16> ${v0}, <8 x i16> undef, <8 x i32> zeroinitializer`);
+      push(backToI8x16(v1, "<8 x i16>"), "v128");
+      continue;
+    }
+    if (op === "i16x8.add" || op === "i16x8.sub" || op === "i16x8.mul") {
+      const b = pop(), a = pop(), r = host.fresh("wv8h");
+      const va = castVec(a, "<8 x i16>"), vb = castVec(b, "<8 x i16>");
+      host.emit(`${r} = ${op.slice(6)} <8 x i16> ${va}, ${vb}`);
+      push(backToI8x16(r, "<8 x i16>"), "v128");
+      continue;
+    }
+    if (op === "i32x4.dot_i16x8_s") {
+      const b = pop(), a = pop();
+      const va = castVec(a, "<8 x i16>"), vb = castVec(b, "<8 x i16>");
+      const va32 = host.fresh("wda"), vb32 = host.fresh("wdb"), prod = host.fresh("wdp");
+      const ev = host.fresh("wde"), od = host.fresh("wdo"), sum = host.fresh("wds");
+      host.emit(`${va32} = sext <8 x i16> ${va} to <8 x i32>`);
+      host.emit(`${vb32} = sext <8 x i16> ${vb} to <8 x i32>`);
+      host.emit(`${prod} = mul nsw <8 x i32> ${va32}, ${vb32}`);
+      host.emit(`${ev} = shufflevector <8 x i32> ${prod}, <8 x i32> undef, <4 x i32> <i32 0, i32 2, i32 4, i32 6>`);
+      host.emit(`${od} = shufflevector <8 x i32> ${prod}, <8 x i32> undef, <4 x i32> <i32 1, i32 3, i32 5, i32 7>`);
+      host.emit(`${sum} = add nsw <4 x i32> ${ev}, ${od}`);
+      push(backToI8x16(sum, "<4 x i32>"), "v128");
+      continue;
+    }
+    if (op === "i8x16.extract_lane_u" || op === "i8x16.extract_lane_s") {
+      const a = pop(), lane = parseWatNum(ins.imm!), b = host.fresh("wex8"), r = host.fresh("wexr");
+      host.emit(`${b} = extractelement <16 x i8> ${a.reg}, i32 ${lane}`);
+      host.emit(`${r} = ${op === "i8x16.extract_lane_u" ? "zext" : "sext"} i8 ${b} to i32`);
+      push(r, "i32");
       continue;
     }
     if (op === "i8x16.add" || op === "i8x16.sub") {

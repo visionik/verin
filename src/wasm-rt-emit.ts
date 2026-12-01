@@ -2841,6 +2841,12 @@ class WasmFnEmitter {
         return 1;
       }
       if (obj.kind === "prop" && obj.prop === "find" && p === "last" && expr.args.length === 1) {
+        if (expr.args[0].kind === "string" && expr.args[0].parts.length === 1 && expr.args[0].parts[0].kind === "text" && expr.args[0].parts[0].value.length === 1 && expr.args[0].parts[0].value.charCodeAt(0) < 128) {
+          this.pushM(); this.emitValExpr(obj.object);
+          this.i32(expr.args[0].parts[0].value.charCodeAt(0));
+          this.callImp("verin_str_find_last_byte", [I32, I64, I32], [I32]);
+          return 1;
+        }
         this.pushM(); this.emitValExpr(obj.object); this.emitValExpr(expr.args[0]);
         this.callImp("verin_str_find_last", [I32, I64, I64], [I32]);
         return 1;
