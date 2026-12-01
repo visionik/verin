@@ -1,5 +1,5 @@
 /// Pure single-source Verin stdlib: IPv4/IPv6 parsing & CIDR matching (`packages/std/ip.verin`).
-/// Zero capabilities, zero allocations on hot IPv4 path, identical across WASM and LLVM Native.
+/// Zero capabilities, zero-slice range parsers, single-buffer IPv6 parser, identical across WASM & LLVM Native.
 
 pure fn hexVal(ch: int): int {
   if ch >= 48 && ch <= 57 { return ch - 48 }
@@ -8,12 +8,11 @@ pure fn hexVal(ch: int): int {
   return -1
 }
 
-/// Parses an IPv4 dotted-quad into a packed u32 (or -1 if invalid).
-export pure fn parseV4(raw: str): int {
-  n = raw.len
-  i = 0
-  while i < n && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
-  end = n
+/// Parses an IPv4 dotted-quad in raw[start..end) into a packed u32 (or -1 if invalid).
+pure fn parseV4Range(raw: str, start: int, endIn: int): int {
+  i = start
+  while i < endIn && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
+  end = endIn
   while end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) { end -= 1 }
   if end - i < 7 || end - i > 15 { return -1 }
 
@@ -51,16 +50,19 @@ export pure fn parseV4(raw: str): int {
   return packed
 }
 
-/// Parses an IPv6 address into a 16-byte u8[] (or empty u8[0] if invalid).
-export pure fn parseV6(raw: str): u8[] {
-  n = raw.len
-  i = 0
-  while i < n && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
-  end = n
+export pure fn parseV4(raw: str): int {
+  return parseV4Range(raw, 0, raw.len)
+}
+
+/// Parses an IPv6 address in raw[start..end) into a single 16-byte u8[] (or empty u8[0] if invalid).
+pure fn parseV6Range(raw: str, start: int, endIn: int): u8[] {
+  i = start
+  while i < endIn && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
+  end = endIn
   while end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) { end -= 1 }
   if end - i < 2 { return u8[0] }
 
-  groups = i32[8]
+  out = u8[16]
   gCount = 0
   doubleIdx = -1
 
@@ -83,7 +85,8 @@ export pure fn parseV6(raw: str): u8[] {
       i += 1
     }
     if digits == 0 { return u8[0] }
-    groups[gCount] = val
+    out[gCount * 2] = (val >> 8) & 255
+    out[gCount * 2 + 1] = val & 255
     gCount += 1
     if i < end {
       if raw.byte(i) != 58 { return u8[0] }
@@ -98,24 +101,32 @@ export pure fn parseV6(raw: str): u8[] {
     }
   }
 
-  full = i32[8]
   if doubleIdx >= 0 {
     if gCount > 8 { return u8[0] }
     zeros = 8 - gCount
-    for k in 0..doubleIdx { full[k] = groups[k] }
-    for k in doubleIdx..gCount { full[k + zeros] = groups[k] }
-  } else {
-    if gCount != 8 { return u8[0] }
-    for k in 0..8 { full[k] = groups[k] }
-  }
-
-  out = u8[16]
-  for k in 0..8 {
-    g = full[k]
-    out[k * 2] = (g >> 8) & 255
-    out[k * 2 + 1] = g & 255
+    if zeros > 0 {
+      // Shift tail groups right in-place inside the same 16-byte buffer
+      k = gCount - 1
+      while k >= doubleIdx {
+        dst = (k + zeros) * 2
+        src = k * 2
+        out[dst] = out[src]
+        out[dst + 1] = out[src + 1]
+        k -= 1
+      }
+      for z in doubleIdx..(doubleIdx + zeros) {
+        out[z * 2] = 0
+        out[z * 2 + 1] = 0
+      }
+    }
+  } else if gCount != 8 {
+    return u8[0]
   }
   return out
+}
+
+export pure fn parseV6(raw: str): u8[] {
+  return parseV6Range(raw, 0, raw.len)
 }
 
 pure fn parseUint(s: str, start: int, end: int): int {
@@ -130,6 +141,15 @@ pure fn parseUint(s: str, start: int, end: int): int {
   return val
 }
 
+pure fn looksLikeV6(s: str, start: int, end: int): bool {
+  lim = start + 6
+  if lim > end { lim = end }
+  for i in start..lim {
+    if s.byte(i) == 58 { return true }
+  }
+  return false
+}
+
 export pure fn cidrHas(cidr: str, addr: str): bool {
   clen = cidr.len
   slash = -1
@@ -139,10 +159,11 @@ export pure fn cidrHas(cidr: str, addr: str): bool {
       break
     }
   }
-  netPart = slash >= 0 ? cidr.slice(0, slash) : cidr
-  a4 = parseV4(addr)
-  if a4 >= 0 {
-    n4 = parseV4(netPart)
+  netEnd = slash >= 0 ? slash : clen
+  if !looksLikeV6(addr, 0, addr.len) {
+    a4 = parseV4Range(addr, 0, addr.len)
+    if a4 < 0 { return false }
+    n4 = parseV4Range(cidr, 0, netEnd)
     if n4 < 0 { return false }
     if slash < 0 { return n4 == a4 }
     pfx = parseUint(cidr, slash + 1, clen)
@@ -151,9 +172,9 @@ export pure fn cidrHas(cidr: str, addr: str): bool {
     mask = -1 << (32 - pfx)
     return (n4 & mask) == (a4 & mask)
   }
-  a6 = parseV6(addr)
+  a6 = parseV6Range(addr, 0, addr.len)
   if a6.len != 16 { return false }
-  n6 = parseV6(netPart)
+  n6 = parseV6Range(cidr, 0, netEnd)
   if n6.len != 16 { return false }
   pfx = slash < 0 ? 128 : parseUint(cidr, slash + 1, clen)
   if pfx < 0 || pfx > 128 { return false }
@@ -170,9 +191,11 @@ export pure fn cidrHas(cidr: str, addr: str): bool {
 }
 
 export pure fn isLoopback(addr: str): bool {
-  v4 = parseV4(addr)
-  if v4 >= 0 { return ((v4 >> 24) & 255) == 127 }
-  v6 = parseV6(addr)
+  if !looksLikeV6(addr, 0, addr.len) {
+    v4 = parseV4Range(addr, 0, addr.len)
+    return v4 >= 0 && ((v4 >> 24) & 255) == 127
+  }
+  v6 = parseV6Range(addr, 0, addr.len)
   if v6.len != 16 { return false }
   for i in 0..15 {
     if v6[i] != 0 { return false }
@@ -181,13 +204,14 @@ export pure fn isLoopback(addr: str): bool {
 }
 
 export pure fn isPrivate(addr: str): bool {
-  v4 = parseV4(addr)
-  if v4 >= 0 {
+  if !looksLikeV6(addr, 0, addr.len) {
+    v4 = parseV4Range(addr, 0, addr.len)
+    if v4 < 0 { return false }
     a = (v4 >> 24) & 255
     b = (v4 >> 16) & 255
     return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a == 127
   }
-  v6 = parseV6(addr)
+  v6 = parseV6Range(addr, 0, addr.len)
   if v6.len != 16 { return false }
   if (v6[0] & 254) == 252 { return true }
   if v6[0] == 254 && (v6[1] & 192) == 128 { return true }
