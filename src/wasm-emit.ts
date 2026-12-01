@@ -467,7 +467,7 @@ class StringPool {
     pushI32(5);   // kind = 5 (LmStr)
     pushI32(len); // byteLen
     pushI32(ptr); // dataPtr
-    pushI32(1);   // flags = static
+    pushI32(len === str.length ? 3 : 1); // bit 0 = static, bit 1 = known ASCII
     const h = (hdr | LM_TAG) | 0;
     this.lmStrHandles.set(str, h);
     return h;
@@ -1373,7 +1373,7 @@ class FnBuilder {
         if (expr.callee.kind === "prop") {
           const p = expr.callee.prop;
           if (
-            p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" || p === "cmp" ||
+            p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" || p === "cmp" || p === "xxhash32" ||
             (p === "count" && expr.args.length === 0) ||
             (p === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
             (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
@@ -2098,6 +2098,30 @@ class FnBuilder {
             this.call(FN.list_new); this.localTee(lL);
             this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
             this.pushStrPtrLen("method"); this.pushStrPtrLen("count");
+            this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
+            this.call(FN.unbox_f64);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && m === "xxhash32" && expr.args.length <= 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const sL = this.allocI32();
+            const rL = this.allocF64();
+            this.emitExpr(expr.callee.object, false); this.localSet(oL);
+            if (expr.args.length === 1) this.emitExprAsU32(expr.args[0]); else this.i32Const(0);
+            this.localSet(sL);
+            this.localGet(oL); this.localGet(sL); this.call(this.lm.bytes_xxhash32);
+            this.localTee(rL); this.f64Const(0); this.emit(OP_F64_GE);
+            this.emit(OP_IF, VAL_F64);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            if (expr.args.length === 1) {
+              this.localGet(lL); this.localGet(sL); this.emit(OP_F64_CONVERT_I32_U); this.call(FN.box_f64); this.call(FN.list_push); this.emit(OP_DROP);
+            }
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("xxhash32");
             this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
             this.call(FN.unbox_f64);
             this.emit(OP_END);
@@ -6218,6 +6242,27 @@ class FnBuilder {
             this.emit(OP_END);
             return;
           }
+          if (ns === "strip" && (m === "prefix" || m === "suffix") && expr.args.length === 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const aL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.emitExpr(expr.args[0], false); this.localSet(aL);
+            this.localGet(oL); this.localGet(aL); this.i32Const(m === "suffix" ? 1 : 0);
+            this.call(this.lm.str_strip);
+            this.localTee(rL); this.i32Const(-1); this.emit(OP_I32_NE);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(aL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "suffix" ? "strip.suffix" : "strip.prefix");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
           if (ns === "eq" && m === "nocase" && expr.args.length === 1 && expr.namedArgs.length === 0) {
             const oL = this.allocI32();
             const aL = this.allocI32();
@@ -6891,6 +6936,50 @@ class FnBuilder {
             this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
             this.localGet(lL); this.localGet(bL); this.call(FN.list_push); this.emit(OP_DROP);
             this.pushStrPtrLen("method"); this.pushStrPtrLen(m);
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && (m === "before" || m === "after") && expr.args.length === 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const aL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(obj, false); this.localSet(oL);
+            this.emitExpr(expr.args[0], false); this.localSet(aL);
+            this.localGet(oL); this.localGet(aL); this.i32Const(m === "after" ? 1 : 0);
+            this.call(this.lm.str_before_after);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(aL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m);
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && m === "xxhash32" && expr.args.length <= 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const sL = this.allocI32();
+            const rL = this.allocF64();
+            this.emitExpr(obj, false); this.localSet(oL);
+            if (expr.args.length === 1) this.emitExprAsU32(expr.args[0]); else this.i32Const(0);
+            this.localSet(sL);
+            this.localGet(oL); this.localGet(sL); this.call(this.lm.bytes_xxhash32);
+            this.localTee(rL); this.f64Const(0); this.emit(OP_F64_GE);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL); this.call(FN.box_f64);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            if (expr.args.length === 1) {
+              this.localGet(lL); this.localGet(sL); this.emit(OP_F64_CONVERT_I32_U); this.call(FN.box_f64); this.call(FN.list_push); this.emit(OP_DROP);
+            }
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("xxhash32");
             this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
             this.emit(OP_END);
             return;
@@ -9063,7 +9152,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "call":
           if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes" || e.callee.name === "bitset" || e.callee.name === "BitSet")) return true;
           if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && (e.callee.prop === "builder" || e.callee.prop === "from")) return true;
-          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode")) return true;
+          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "before" || e.callee.prop === "after" || (e.callee.object.kind === "prop" && e.callee.object.prop === "strip"))) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
         case "binary": return checkE(e.left) || checkE(e.right);
         case "unary": case "try": case "try_propagate": case "spread": return checkE(e.expr);
