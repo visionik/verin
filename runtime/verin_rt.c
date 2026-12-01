@@ -6444,14 +6444,61 @@ static void verin_sha256_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
   }
 }
 
+static void verin_hex_encode_raw(const uint8_t* src, uint32_t len, char* dst) {
+  static const char H[] = "0123456789abcdef";
+  uint32_t i = 0;
+#if defined(__wasm_simd128__)
+  v128_t lut = wasm_v128_load(H);
+  v128_t mask0f = wasm_i8x16_splat(0x0f);
+  for (; i + 16u <= len; i += 16u) {
+    v128_t v = wasm_v128_load(src + i);
+    v128_t hi = wasm_v128_and(wasm_u16x8_shr(v, 4), mask0f);
+    v128_t lo = wasm_v128_and(v, mask0f);
+    v128_t a = wasm_i8x16_shuffle(hi, lo, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23);
+    v128_t b = wasm_i8x16_shuffle(hi, lo, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31);
+    wasm_v128_store(dst + i * 2u, wasm_i8x16_swizzle(lut, a));
+    wasm_v128_store(dst + i * 2u + 16u, wasm_i8x16_swizzle(lut, b));
+  }
+#elif defined(__AVX2__)
+  if (len >= 32u) {
+    __m256i lut = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)H));
+    __m256i mask0f = _mm256_set1_epi8(0x0f);
+    for (; i + 32u <= len; i += 32u) {
+      __m256i v = _mm256_loadu_si256((const __m256i*)(src + i));
+      __m256i hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), mask0f);
+      __m256i lo = _mm256_and_si256(v, mask0f);
+      __m256i h0 = _mm256_shuffle_epi8(lut, _mm256_unpacklo_epi8(hi, lo));
+      __m256i h1 = _mm256_shuffle_epi8(lut, _mm256_unpackhi_epi8(hi, lo));
+      _mm256_storeu_si256((__m256i*)(dst + i * 2u),       _mm256_permute2x128_si256(h0, h1, 0x20));
+      _mm256_storeu_si256((__m256i*)(dst + i * 2u + 32u), _mm256_permute2x128_si256(h0, h1, 0x31));
+    }
+  }
+#endif
+#if defined(__SSSE3__)
+  if (i + 16u <= len) {
+    __m128i lut = _mm_loadu_si128((const __m128i*)H);
+    __m128i mask0f = _mm_set1_epi8(0x0f);
+    for (; i + 16u <= len; i += 16u) {
+      __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+      __m128i hi = _mm_and_si128(_mm_srli_epi16(v, 4), mask0f);
+      __m128i lo = _mm_and_si128(v, mask0f);
+      __m128i a = _mm_unpacklo_epi8(hi, lo);
+      __m128i b = _mm_unpackhi_epi8(hi, lo);
+      _mm_storeu_si128((__m128i*)(dst + i * 2u), _mm_shuffle_epi8(lut, a));
+      _mm_storeu_si128((__m128i*)(dst + i * 2u + 16u), _mm_shuffle_epi8(lut, b));
+    }
+  }
+#endif
+  for (; i < len; i++) {
+    dst[i * 2u] = H[src[i] >> 4];
+    dst[i * 2u + 1u] = H[src[i] & 0xf];
+  }
+}
+
 void verin_sha256_hex(const uint8_t* data, size_t len, char out_hex[65]) {
   uint8_t digest[32];
   verin_sha256_raw(data, len, digest);
-  static const char HX[] = "0123456789abcdef";
-  for (int i = 0; i < 32; i++) {
-    out_hex[i*2] = HX[digest[i] >> 4];
-    out_hex[i*2 + 1] = HX[digest[i] & 0xf];
-  }
+  verin_hex_encode_raw(digest, 32u, out_hex);
   out_hex[64] = '\0';
 }
 
@@ -6464,19 +6511,54 @@ static void verin_hmac_sha256_hex(const uint8_t* key, size_t key_len, const uint
   uint8_t ipad[64], opad[64];
   for (int i = 0; i < 64; i++) { ipad[i] = kblock[i] ^ 0x36; opad[i] = kblock[i] ^ 0x5c; }
 
-  uint8_t stack_in[320];
-  size_t in_len = 64u + msg_len;
-  uint8_t* in_buf = in_len <= sizeof(stack_in) ? stack_in : (uint8_t*)malloc(in_len);
-  memcpy(in_buf, ipad, 64);
-  if (msg_len > 0) memcpy(in_buf + 64, msg, msg_len);
-  uint8_t inner[32];
-  verin_sha256_raw(in_buf, in_len, inner);
-  if (in_buf != stack_in) free(in_buf);
+  /* Zero-malloc streaming inner SHA-256(ipad || msg) */
+  uint32_t H[8] = {
+    0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+  };
+  verin_sha256_block(H, ipad);
+  size_t off = 0;
+  for (; off + 64u <= msg_len; off += 64u) {
+    verin_sha256_block(H, msg + off);
+  }
+  uint8_t tail[128];
+  size_t rem = msg_len - off;
+  size_t pad_total = (rem + 9u <= 64u) ? 64u : 128u;
+  if (rem > 0) memcpy(tail, msg + off, rem);
+  tail[rem] = 0x80;
+  memset(tail + rem + 1u, 0, pad_total - rem - 9u);
+  uint64_t bit_len = (64ULL + (uint64_t)msg_len) * 8ULL;
+  for (int i = 0; i < 8; i++) tail[pad_total - 1u - (size_t)i] = (uint8_t)(bit_len >> (i * 8));
+  verin_sha256_block(H, tail);
+  if (pad_total == 128u) verin_sha256_block(H, tail + 64);
 
-  uint8_t out_buf[96];
-  memcpy(out_buf, opad, 64);
-  memcpy(out_buf + 64, inner, 32);
-  verin_sha256_hex(out_buf, 96, out_hex);
+  /* Outer SHA-256(opad || inner) — always 96 bytes = 2 blocks */
+  uint8_t outer_tail[64];
+  for (int i = 0; i < 8; i++) {
+    outer_tail[i*4 + 0] = (uint8_t)(H[i] >> 24);
+    outer_tail[i*4 + 1] = (uint8_t)(H[i] >> 16);
+    outer_tail[i*4 + 2] = (uint8_t)(H[i] >> 8);
+    outer_tail[i*4 + 3] = (uint8_t)(H[i]);
+  }
+  outer_tail[32] = 0x80;
+  memset(outer_tail + 33, 0, 23);
+  /* 96 bytes = 768 bits = 0x0000000000000300 */
+  outer_tail[56] = 0; outer_tail[57] = 0; outer_tail[58] = 0; outer_tail[59] = 0;
+  outer_tail[60] = 0; outer_tail[61] = 0; outer_tail[62] = 0x03; outer_tail[63] = 0x00;
+
+  uint32_t H2[8] = {
+    0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+  };
+  verin_sha256_block(H2, opad);
+  verin_sha256_block(H2, outer_tail);
+  uint8_t digest[32];
+  for (int i = 0; i < 8; i++) {
+    digest[i*4 + 0] = (uint8_t)(H2[i] >> 24);
+    digest[i*4 + 1] = (uint8_t)(H2[i] >> 16);
+    digest[i*4 + 2] = (uint8_t)(H2[i] >> 8);
+    digest[i*4 + 3] = (uint8_t)(H2[i]);
+  }
+  verin_hex_encode_raw(digest, 32u, out_hex);
+  out_hex[64] = '\0';
 }
 
 static __attribute__((noinline, cold)) void verin_journal_append_slow(

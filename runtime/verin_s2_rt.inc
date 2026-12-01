@@ -33,38 +33,43 @@ static VerinVal verin_make_bytes(VerinRtHeader* h, const uint8_t* src, uint32_t 
   return tv;
 }
 
-static void verin_hex_encode_raw(const uint8_t* src, uint32_t len, char* dst) {
-  static const char H[] = "0123456789abcdef";
-  uint32_t i = 0;
+/* `verin_hex_encode_raw` is defined in verin_rt.c (AVX2 32B->64B / SSSE3 / WASM SIMD128) */
+
+static inline int32_t verin_rfind_byte_raw(const uint8_t* p, uint32_t n, uint8_t b) {
+  int32_t i = (int32_t)n;
 #if defined(__wasm_simd128__)
-  v128_t lut = wasm_v128_load(H);
-  v128_t mask0f = wasm_i8x16_splat(0x0f);
-  for (; i + 16u <= len; i += 16u) {
-    v128_t v = wasm_v128_load(src + i);
-    v128_t hi = wasm_v128_and(wasm_u16x8_shr(v, 4), mask0f);
-    v128_t lo = wasm_v128_and(v, mask0f);
-    v128_t a = wasm_i8x16_shuffle(hi, lo, 0,16,1,17,2,18,3,19,4,20,5,21,6,22,7,23);
-    v128_t b = wasm_i8x16_shuffle(hi, lo, 8,24,9,25,10,26,11,27,12,28,13,29,14,30,15,31);
-    wasm_v128_store(dst + i * 2u, wasm_i8x16_swizzle(lut, a));
-    wasm_v128_store(dst + i * 2u + 16u, wasm_i8x16_swizzle(lut, b));
+  if (i >= 16) {
+    v128_t vb = wasm_i8x16_splat((int8_t)b);
+    while (i >= 16) {
+      i -= 16;
+      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
+      if (mask != 0) return i + (31 - __builtin_clz((unsigned)mask));
+    }
   }
-#elif defined(__SSSE3__)
-  __m128i lut = _mm_loadu_si128((const __m128i*)H);
-  __m128i mask0f = _mm_set1_epi8(0x0f);
-  for (; i + 16u <= len; i += 16u) {
-    __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
-    __m128i hi = _mm_and_si128(_mm_srli_epi16(v, 4), mask0f);
-    __m128i lo = _mm_and_si128(v, mask0f);
-    __m128i a = _mm_unpacklo_epi8(hi, lo);
-    __m128i b = _mm_unpackhi_epi8(hi, lo);
-    _mm_storeu_si128((__m128i*)(dst + i * 2u), _mm_shuffle_epi8(lut, a));
-    _mm_storeu_si128((__m128i*)(dst + i * 2u + 16u), _mm_shuffle_epi8(lut, b));
+#elif defined(__AVX2__)
+  if (i >= 32) {
+    __m256i vb = _mm256_set1_epi8((char)b);
+    while (i >= 32) {
+      i -= 32;
+      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
+      if (mask != 0u) return i + (31 - __builtin_clz(mask));
+    }
   }
 #endif
-  for (; i < len; i++) {
-    dst[i * 2u] = H[src[i] >> 4];
-    dst[i * 2u + 1u] = H[src[i] & 0xf];
+#if defined(__SSE2__)
+  if (i >= 16) {
+    __m128i vb = _mm_set1_epi8((char)b);
+    while (i >= 16) {
+      i -= 16;
+      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
+      if (mask != 0u) return i + (31 - __builtin_clz(mask));
+    }
   }
+#endif
+  for (i = i - 1; i >= 0; i--) {
+    if (p[i] == b) return i;
+  }
+  return -1;
 }
 
 /* ============================================================================
@@ -96,40 +101,7 @@ int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t 
 int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle) {
   const uint8_t* p = NULL; uint32_t n = 0;
   verin_val_as_bytes(h, bv, &p, &n);
-  uint8_t b = (uint8_t)(needle & 0xff);
-  int32_t i = (int32_t)n;
-#if defined(__wasm_simd128__)
-  if (i >= 16) {
-    v128_t vb = wasm_i8x16_splat((int8_t)b);
-    while (i >= 16) {
-      i -= 16;
-      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
-      if (mask != 0) return i + (31 - __builtin_clz((unsigned)mask));
-    }
-  }
-#elif defined(__AVX2__)
-  if (i >= 32) {
-    __m256i vb = _mm256_set1_epi8((char)b);
-    while (i >= 32) {
-      i -= 32;
-      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
-      if (mask != 0u) return i + (31 - __builtin_clz(mask));
-    }
-  }
-#elif defined(__SSE2__)
-  if (i >= 16) {
-    __m128i vb = _mm_set1_epi8((char)b);
-    while (i >= 16) {
-      i -= 16;
-      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
-      if (mask != 0u) return i + (31 - __builtin_clz(mask));
-    }
-  }
-#endif
-  for (i = i - 1; i >= 0; i--) {
-    if (p[i] == b) return i;
-  }
-  return -1;
+  return verin_rfind_byte_raw(p, n, (uint8_t)(needle & 0xff));
 }
 
 int32_t verin_bytes_find_bytes(VerinRtHeader* h, VerinVal bv, VerinVal subv, int32_t from) {
@@ -210,6 +182,65 @@ int32_t verin_bytes_find_any(VerinRtHeader* h, VerinVal bv, VerinVal setv, int32
     for (; i < n; i++) {
       uint8_t c = p[i];
       for (uint32_t k = 0; k < m; k++) if (c == s[k]) return (int32_t)i;
+    }
+    return -1;
+  }
+#endif
+#if defined(__AVX2__) || defined(__SSSE3__) || defined(__wasm_simd128__)
+  if (m > 4u && m <= 8u && n - i >= 16u) {
+    /* Zero-false-positive 2-table nibble-LUT (vpshufb / i8x16.swizzle) for 5..8 distinct delimiters */
+    uint8_t lo_lut[16] = {0}, hi_lut[16] = {0};
+    for (uint32_t k = 0; k < m; k++) {
+      lo_lut[s[k] & 0x0fu] |= (uint8_t)(1u << k);
+      hi_lut[s[k] >> 4]    |= (uint8_t)(1u << k);
+    }
+#if defined(__AVX2__)
+    if (n - i >= 32u) {
+      __m256i vlo = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)lo_lut));
+      __m256i vhi = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)hi_lut));
+      __m256i m0f = _mm256_set1_epi8(0x0f);
+      __m256i v0 = _mm256_setzero_si256();
+      for (; i + 32u <= n; i += 32u) {
+        __m256i ch = _mm256_loadu_si256((const __m256i*)(p + i));
+        __m256i lo = _mm256_shuffle_epi8(vlo, _mm256_and_si256(ch, m0f));
+        __m256i hi = _mm256_shuffle_epi8(vhi, _mm256_and_si256(_mm256_srli_epi16(ch, 4), m0f));
+        uint32_t mask = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), v0));
+        if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
+      }
+    }
+#endif
+#if defined(__SSSE3__)
+    if (n - i >= 16u) {
+      __m128i vlo = _mm_loadu_si128((const __m128i*)lo_lut);
+      __m128i vhi = _mm_loadu_si128((const __m128i*)hi_lut);
+      __m128i m0f = _mm_set1_epi8(0x0f);
+      __m128i v0 = _mm_setzero_si128();
+      for (; i + 16u <= n; i += 16u) {
+        __m128i ch = _mm_loadu_si128((const __m128i*)(p + i));
+        __m128i lo = _mm_shuffle_epi8(vlo, _mm_and_si128(ch, m0f));
+        __m128i hi = _mm_shuffle_epi8(vhi, _mm_and_si128(_mm_srli_epi16(ch, 4), m0f));
+        uint32_t mask = (~(uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(lo, hi), v0))) & 0xffffu;
+        if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
+      }
+    }
+#elif defined(__wasm_simd128__)
+    if (n - i >= 16u) {
+      v128_t vlo = wasm_v128_load(lo_lut);
+      v128_t vhi = wasm_v128_load(hi_lut);
+      v128_t m0f = wasm_i8x16_splat(0x0f);
+      v128_t v0 = wasm_i8x16_splat(0);
+      for (; i + 16u <= n; i += 16u) {
+        v128_t ch = wasm_v128_load(p + i);
+        v128_t lo = wasm_i8x16_swizzle(vlo, wasm_v128_and(ch, m0f));
+        v128_t hi = wasm_i8x16_swizzle(vhi, wasm_v128_and(wasm_u16x8_shr(ch, 4), m0f));
+        uint32_t mask = (~(uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(lo, hi), v0))) & 0xffffu;
+        if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
+      }
+    }
+#endif
+    for (; i < n; i++) {
+      uint8_t c = p[i];
+      if ((lo_lut[c & 0x0fu] & hi_lut[c >> 4]) != 0u) return (int32_t)i;
     }
     return -1;
   }
@@ -380,7 +411,39 @@ VerinVal verin_bytes_hex_decode(VerinRtHeader* h, VerinVal sv) {
   VerinVal outv = verin_tbuf_new(h, VERIN_ELEM_U8, (int32_t)n, (int32_t)n, 0, VERIN_NULL);
   VerinTypedBuf* out = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
   uint32_t i = 0;
+#if defined(__AVX2__)
+  if (n >= 32u) {
+    __m256i v0m1 = _mm256_set1_epi8('0' - 1);
+    __m256i v9p1 = _mm256_set1_epi8('9' + 1);
+    __m256i v0 = _mm256_set1_epi8('0');
+    __m256i v20 = _mm256_set1_epi8(0x20);
+    __m256i vam1 = _mm256_set1_epi8('a' - 1);
+    __m256i vfp1 = _mm256_set1_epi8('f' + 1);
+    __m256i vaf = _mm256_set1_epi8('a' - 10);
+    __m256i mul_nib = _mm256_set1_epi16(0x0110);
+    for (; i + 32u <= n; i += 32u) {
+      __m256i c0 = _mm256_loadu_si256((const __m256i*)(s->ptr + i * 2u));
+      __m256i c1 = _mm256_loadu_si256((const __m256i*)(s->ptr + i * 2u + 32u));
+      __m256i d0 = _mm256_and_si256(_mm256_cmpgt_epi8(c0, v0m1), _mm256_cmpgt_epi8(v9p1, c0));
+      __m256i l0 = _mm256_or_si256(c0, v20);
+      __m256i h0 = _mm256_and_si256(_mm256_cmpgt_epi8(l0, vam1), _mm256_cmpgt_epi8(vfp1, l0));
+      __m256i d1 = _mm256_and_si256(_mm256_cmpgt_epi8(c1, v0m1), _mm256_cmpgt_epi8(v9p1, c1));
+      __m256i l1 = _mm256_or_si256(c1, v20);
+      __m256i h1 = _mm256_and_si256(_mm256_cmpgt_epi8(l1, vam1), _mm256_cmpgt_epi8(vfp1, l1));
+      if (__builtin_expect((uint32_t)_mm256_movemask_epi8(_mm256_and_si256(_mm256_or_si256(d0, h0), _mm256_or_si256(d1, h1))) != 0xffffffffu, 0)) {
+        return VERIN_NULL;
+      }
+      __m256i n0 = _mm256_or_si256(_mm256_and_si256(d0, _mm256_sub_epi8(c0, v0)), _mm256_and_si256(h0, _mm256_sub_epi8(l0, vaf)));
+      __m256i n1 = _mm256_or_si256(_mm256_and_si256(d1, _mm256_sub_epi8(c1, v0)), _mm256_and_si256(h1, _mm256_sub_epi8(l1, vaf)));
+      __m256i p0 = _mm256_maddubs_epi16(n0, mul_nib);
+      __m256i p1 = _mm256_maddubs_epi16(n1, mul_nib);
+      __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(p0, p1), 0xD8);
+      _mm256_storeu_si256((__m256i*)(out->data + i), packed);
+    }
+  }
+#endif
 #if defined(__SSSE3__)
+  if (i + 16u <= n) {
   __m128i v0m1 = _mm_set1_epi8('0' - 1);
   __m128i v9p1 = _mm_set1_epi8('9' + 1);
   __m128i v0 = _mm_set1_epi8('0');
@@ -406,6 +469,7 @@ VerinVal verin_bytes_hex_decode(VerinRtHeader* h, VerinVal sv) {
     __m128i p0 = _mm_maddubs_epi16(n0, mul_nib);
     __m128i p1 = _mm_maddubs_epi16(n1, mul_nib);
     _mm_storeu_si128((__m128i*)(out->data + i), _mm_packus_epi16(p0, p1));
+  }
   }
 #elif defined(__wasm_simd128__)
   v128_t v0 = wasm_i8x16_splat('0');
@@ -4011,8 +4075,7 @@ VerinVal verin_path_norm(VerinRtHeader* h, VerinVal v) {
 VerinVal verin_path_dir(VerinRtHeader* h, VerinVal v) {
   VerinStr* s = verin_val_to_sstr(h, v);
   uint32_t l = s->len; while (l > 1 && s->ptr[l - 1] == '/') l--;
-  int32_t idx = -1;
-  for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
+  int32_t idx = verin_rfind_byte_raw((const uint8_t*)s->ptr, l, '/');
   if (idx < 0) return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, ".", 1));
   int32_t end = idx;
   while (end > 1 && s->ptr[end - 1] == '/') end--;
@@ -4024,19 +4087,20 @@ VerinVal verin_path_base(VerinRtHeader* h, VerinVal v) {
   VerinStr* s = verin_val_to_sstr(h, v);
   uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
   if (l == 0) return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, (s->len > 0 && s->ptr[0] == '/') ? "/" : "", (s->len > 0 && s->ptr[0] == '/') ? 1 : 0));
-  int32_t idx = -1;
-  for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { idx = i; break; }
+  int32_t idx = verin_rfind_byte_raw((const uint8_t*)s->ptr, l, '/');
   return idx < 0 ? verin_str_view_arena(h, s->ptr, l) : verin_str_view_arena(h, s->ptr + idx + 1, l - (uint32_t)idx - 1);
 }
 
 VerinVal verin_path_ext(VerinRtHeader* h, VerinVal v) {
   VerinStr* s = verin_val_to_sstr(h, v);
   uint32_t l = s->len; while (l > 0 && s->ptr[l - 1] == '/') l--;
-  uint32_t bstart = 0;
-  for (int32_t i = (int32_t)l - 1; i >= 0; i--) if (s->ptr[i] == '/') { bstart = (uint32_t)(i + 1); break; }
-  int32_t dot = -1;
-  for (int32_t i = (int32_t)l - 1; i > (int32_t)bstart; i--) if (s->ptr[i] == '.') { dot = i; break; }
-  return dot <= (int32_t)bstart ? verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR) : verin_str_view_arena(h, s->ptr + dot, l - (uint32_t)dot);
+  int32_t sl = verin_rfind_byte_raw((const uint8_t*)s->ptr, l, '/');
+  uint32_t bstart = sl < 0 ? 0u : (uint32_t)(sl + 1);
+  if (l <= bstart + 1u) return verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR);
+  int32_t rel = verin_rfind_byte_raw((const uint8_t*)(s->ptr + bstart + 1u), l - bstart - 1u, '.');
+  if (rel < 0) return verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR);
+  uint32_t dot = bstart + 1u + (uint32_t)rel;
+  return verin_str_view_arena(h, s->ptr + dot, l - dot);
 }
 
 /* ============================================================================
