@@ -76,7 +76,16 @@ export function formatVerin(source: string): string {
         .replace(/\|\s*filter\s*\(/g, "| where(")
         .replace(/\|\s*limit\s*\(/g, "| take(")
         .replace(/\|\s*offset\s*\(/g, "| drop(")
-        .replace(/\|\s*distinct\b/g, "| unique");
+        .replace(/\|\s*distinct\b/g, "| unique")
+        .replace(/\bip\.cidrHas\s*\(/g, "ip.cidr.has(")
+        .replace(/\bip\.isLoopback\s*\(/g, "ip.is.loopback(")
+        .replace(/\bip\.isPrivate\s*\(/g, "ip.is.private(")
+        .replace(/\bone_for_one\b/g, "oneForOne")
+        .replace(/\bone_for_all\b/g, "oneForAll")
+        .replace(/\brest_for_one\b/g, "restForOne")
+        .replace(/\bmax_restarts\b/g, "maxRestarts")
+        .replace(/\bon_escalate\b/g, "onEscalate")
+        .replace(/^(\s*)let\s+([A-Za-z][A-Za-z0-9]*\s*=)/g, "$1$2");
       codeBuf = "";
     };
     for (let i = 0; i < line.length; i++) {
