@@ -1325,32 +1325,87 @@ static void verin_sha512_raw(const uint8_t* data, size_t len, uint8_t out[64]) {
   }
 }
 
+static void verin_sha256_finish_with_prefix(uint32_t H[8], const uint8_t* data, size_t len, uint64_t prefix_bytes, uint8_t out[32]) {
+  size_t off = 0;
+  for (; off + 64u <= len; off += 64u) verin_sha256_block(H, data + off);
+  uint8_t tail[128];
+  size_t rem = len - off;
+  size_t pad_total = (rem + 9u <= 64u) ? 64u : 128u;
+  if (rem > 0) memcpy(tail, data + off, rem);
+  tail[rem] = 0x80;
+  memset(tail + rem + 1u, 0, pad_total - rem - 9u);
+  uint64_t bit_len = (prefix_bytes + (uint64_t)len) * 8ULL;
+  for (int i = 0; i < 8; i++) tail[pad_total - 1u - (size_t)i] = (uint8_t)(bit_len >> (i * 8));
+  verin_sha256_block(H, tail);
+  if (pad_total == 128u) verin_sha256_block(H, tail + 64);
+  for (int i = 0; i < 8; i++) {
+    out[i*4 + 0] = (uint8_t)(H[i] >> 24);
+    out[i*4 + 1] = (uint8_t)(H[i] >> 16);
+    out[i*4 + 2] = (uint8_t)(H[i] >> 8);
+    out[i*4 + 3] = (uint8_t)(H[i]);
+  }
+}
+
+static void verin_sha512_finish_with_prefix(uint64_t H[8], const uint8_t* data, size_t len, uint64_t prefix_bytes, uint8_t out[64]) {
+  size_t pos = 0;
+  while (pos + 128u <= len) { verin_sha512_block(H, data + pos); pos += 128u; }
+  uint8_t tail[256]; memset(tail, 0, sizeof(tail));
+  size_t rem = len - pos;
+  if (rem > 0) memcpy(tail, data + pos, rem);
+  tail[rem] = 0x80;
+  size_t total_blocks = (rem + 1u + 16u <= 128u) ? 128u : 256u;
+  uint64_t total_bytes = prefix_bytes + (uint64_t)len;
+  uint64_t bits_lo = total_bytes * 8ULL;
+  uint64_t bits_hi = total_bytes >> 61;
+  for (int i = 0; i < 8; i++) {
+    tail[total_blocks - 16u + (size_t)i] = (uint8_t)(bits_hi >> (56 - i * 8));
+    tail[total_blocks - 8u + (size_t)i] = (uint8_t)(bits_lo >> (56 - i * 8));
+  }
+  verin_sha512_block(H, tail);
+  if (total_blocks == 256u) verin_sha512_block(H, tail + 128);
+  for (int i = 0; i < 8; i++) {
+    for (int j = 0; j < 8; j++) out[i * 8 + j] = (uint8_t)(H[i] >> (56 - j * 8));
+  }
+}
+
 static void verin_hmac_sha256_raw(const uint8_t* key, size_t klen, const uint8_t* msg, size_t mlen, uint8_t out[32]) {
   uint8_t kb[64]; memset(kb, 0, 64);
   if (klen > 64) verin_sha256_raw(key, klen, kb); else if (klen > 0) memcpy(kb, key, klen);
-  uint8_t* ibuf = (uint8_t*)malloc(64 + mlen);
-  for (int i = 0; i < 64; i++) ibuf[i] = kb[i] ^ 0x36;
-  if (mlen > 0) memcpy(ibuf + 64, msg, mlen);
-  uint8_t inner[32]; verin_sha256_raw(ibuf, 64 + mlen, inner);
-  free(ibuf);
-  uint8_t obuf[96];
-  for (int i = 0; i < 64; i++) obuf[i] = kb[i] ^ 0x5c;
-  memcpy(obuf + 64, inner, 32);
-  verin_sha256_raw(obuf, 96, out);
+  uint8_t pad[64];
+  for (int i = 0; i < 64; i++) pad[i] = kb[i] ^ 0x36;
+  uint32_t H[8] = {
+    0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
+  };
+  verin_sha256_block(H, pad);
+  uint8_t inner[32];
+  verin_sha256_finish_with_prefix(H, msg, mlen, 64ULL, inner);
+  for (int i = 0; i < 64; i++) pad[i] = kb[i] ^ 0x5c;
+  uint32_t Ho[8] = {
+    0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
+  };
+  verin_sha256_block(Ho, pad);
+  verin_sha256_finish_with_prefix(Ho, inner, 32u, 64ULL, out);
 }
 
 static void verin_hmac_sha512_raw(const uint8_t* key, size_t klen, const uint8_t* msg, size_t mlen, uint8_t out[64]) {
   uint8_t kb[128]; memset(kb, 0, 128);
   if (klen > 128) verin_sha512_raw(key, klen, kb); else if (klen > 0) memcpy(kb, key, klen);
-  uint8_t* ibuf = (uint8_t*)malloc(128 + mlen);
-  for (int i = 0; i < 128; i++) ibuf[i] = kb[i] ^ 0x36;
-  if (mlen > 0) memcpy(ibuf + 128, msg, mlen);
-  uint8_t inner[64]; verin_sha512_raw(ibuf, 128 + mlen, inner);
-  free(ibuf);
-  uint8_t obuf[192];
-  for (int i = 0; i < 128; i++) obuf[i] = kb[i] ^ 0x5c;
-  memcpy(obuf + 128, inner, 64);
-  verin_sha512_raw(obuf, 192, out);
+  uint8_t pad[128];
+  for (int i = 0; i < 128; i++) pad[i] = kb[i] ^ 0x36;
+  uint64_t H[8] = {
+    0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+    0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL
+  };
+  verin_sha512_block(H, pad);
+  uint8_t inner[64];
+  verin_sha512_finish_with_prefix(H, msg, mlen, 128ULL, inner);
+  for (int i = 0; i < 128; i++) pad[i] = kb[i] ^ 0x5c;
+  uint64_t Ho[8] = {
+    0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+    0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL
+  };
+  verin_sha512_block(Ho, pad);
+  verin_sha512_finish_with_prefix(Ho, inner, 64u, 128ULL, out);
 }
 
 /* --- 2c. HKDF-SHA256 (RFC 5869) --- */
@@ -1379,18 +1434,60 @@ static void verin_hkdf_sha256_raw(const uint8_t* ikm, size_t ikm_len, const uint
 /* --- 2d. PBKDF2-HMAC-SHA256 & scrypt (RFC 7914) --- */
 static void verin_pbkdf2_sha256(const uint8_t* pw, size_t pw_len, const uint8_t* salt, size_t salt_len,
                              uint32_t iters, uint8_t* out, size_t out_len) {
+  uint8_t kb[64]; memset(kb, 0, 64);
+  if (pw_len > 64) verin_sha256_raw(pw, pw_len, kb); else if (pw_len > 0) memcpy(kb, pw, pw_len);
+  uint8_t ipad[64], opad[64];
+  for (int i = 0; i < 64; i++) { ipad[i] = kb[i] ^ 0x36; opad[i] = kb[i] ^ 0x5c; }
+  uint32_t H_in[8] = {
+    0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
+  };
+  uint32_t H_out[8] = {
+    0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u
+  };
+  verin_sha256_block(H_in, ipad);
+  verin_sha256_block(H_out, opad);
+
   uint8_t* sb = (uint8_t*)malloc(salt_len + 4);
   if (salt_len > 0) memcpy(sb, salt, salt_len);
+  /* Pre-padded 64B message block for 32-byte input after 64-byte pad (total 96 bytes = 768 = 0x300 bits) */
+  uint8_t blk64[64];
+  memset(blk64, 0, 64);
+  blk64[32] = 0x80; blk64[62] = 0x03; blk64[63] = 0x00;
+
   size_t written = 0; uint32_t blk = 1;
   while (written < out_len) {
     sb[salt_len] = (uint8_t)(blk >> 24); sb[salt_len+1] = (uint8_t)(blk >> 16);
     sb[salt_len+2] = (uint8_t)(blk >> 8); sb[salt_len+3] = (uint8_t)blk;
+    uint32_t H[8];
+    memcpy(H, H_in, sizeof(H));
+    verin_sha256_finish_with_prefix(H, sb, salt_len + 4u, 64ULL, blk64);
+    memcpy(H, H_out, sizeof(H));
+    verin_sha256_block(H, blk64);
     uint8_t u[32], t[32];
-    verin_hmac_sha256_raw(pw, pw_len, sb, salt_len + 4, u);
+    for (int k = 0; k < 8; k++) {
+      u[k*4+0] = (uint8_t)(H[k] >> 24); u[k*4+1] = (uint8_t)(H[k] >> 16);
+      u[k*4+2] = (uint8_t)(H[k] >> 8);  u[k*4+3] = (uint8_t)(H[k]);
+    }
     memcpy(t, u, 32);
     for (uint32_t i = 1; i < iters; i++) {
-      verin_hmac_sha256_raw(pw, pw_len, u, 32, u);
+      memcpy(blk64, u, 32);
+      memcpy(H, H_in, sizeof(H));
+      verin_sha256_block(H, blk64);
+      for (int k = 0; k < 8; k++) {
+        blk64[k*4+0] = (uint8_t)(H[k] >> 24); blk64[k*4+1] = (uint8_t)(H[k] >> 16);
+        blk64[k*4+2] = (uint8_t)(H[k] >> 8);  blk64[k*4+3] = (uint8_t)(H[k]);
+      }
+      memcpy(H, H_out, sizeof(H));
+      verin_sha256_block(H, blk64);
+      for (int k = 0; k < 8; k++) {
+        u[k*4+0] = (uint8_t)(H[k] >> 24); u[k*4+1] = (uint8_t)(H[k] >> 16);
+        u[k*4+2] = (uint8_t)(H[k] >> 8);  u[k*4+3] = (uint8_t)(H[k]);
+      }
+#if defined(__AVX2__)
+      _mm256_storeu_si256((__m256i*)t, _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)t), _mm256_loadu_si256((const __m256i*)u)));
+#else
       for (int j = 0; j < 32; j++) t[j] ^= u[j];
+#endif
     }
     size_t take = (out_len - written) < 32 ? (out_len - written) : 32;
     memcpy(out + written, t, take);
@@ -2049,16 +2146,7 @@ static void verin_aes256_enc_block(const uint8_t rk[240], const uint8_t in[16], 
 }
 
 #if defined(__PCLMUL__) && defined(__SSSE3__)
-static inline __m128i verin_ghash_mul_v128(__m128i a, __m128i b) {
-  __m128i t3 = _mm_clmulepi64_si128(a, b, 0x00);
-  __m128i t4 = _mm_clmulepi64_si128(a, b, 0x10);
-  __m128i t5 = _mm_clmulepi64_si128(a, b, 0x01);
-  __m128i t6 = _mm_clmulepi64_si128(a, b, 0x11);
-  t4 = _mm_xor_si128(t4, t5);
-  t5 = _mm_slli_si128(t4, 8);
-  t4 = _mm_srli_si128(t4, 8);
-  t3 = _mm_xor_si128(t3, t5);
-  t6 = _mm_xor_si128(t6, t4);
+static inline __m128i verin_ghash_reduce_v128(__m128i t3, __m128i t6) {
   /* Shift 256-bit product left by 1 bit for GCM reflected bit order */
   __m128i t7 = _mm_srli_epi32(t3, 31);
   __m128i t8 = _mm_srli_epi32(t6, 31);
@@ -2079,11 +2167,22 @@ static inline __m128i verin_ghash_mul_v128(__m128i a, __m128i b) {
   t7 = _mm_slli_si128(t7, 12);
   t3 = _mm_xor_si128(t3, t7);
   __m128i t2 = _mm_srli_epi32(t3, 1);
-  t4 = _mm_srli_epi32(t3, 2);
-  t5 = _mm_srli_epi32(t3, 7);
+  __m128i t4 = _mm_srli_epi32(t3, 2);
+  __m128i t5 = _mm_srli_epi32(t3, 7);
   t2 = _mm_xor_si128(_mm_xor_si128(t2, t4), _mm_xor_si128(t5, t8));
   t3 = _mm_xor_si128(t3, t2);
   return _mm_xor_si128(t6, t3);
+}
+
+static inline __m128i verin_ghash_mul_v128(__m128i a, __m128i b) {
+  __m128i t3 = _mm_clmulepi64_si128(a, b, 0x00);
+  __m128i t6 = _mm_clmulepi64_si128(a, b, 0x11);
+  __m128i ax = _mm_xor_si128(a, _mm_srli_si128(a, 8));
+  __m128i bx = _mm_xor_si128(b, _mm_srli_si128(b, 8));
+  __m128i mid = _mm_xor_si128(_mm_clmulepi64_si128(ax, bx, 0x00), _mm_xor_si128(t3, t6));
+  t3 = _mm_xor_si128(t3, _mm_slli_si128(mid, 8));
+  t6 = _mm_xor_si128(t6, _mm_srli_si128(mid, 8));
+  return verin_ghash_reduce_v128(t3, t6);
 }
 #else
 static void verin_ghash_mul(const uint8_t X[16], const uint8_t Y[16], uint8_t out[16]) {
@@ -2108,6 +2207,43 @@ static void verin_ghash_update(const uint8_t H[16], uint8_t Y[16], const uint8_t
   __m128i vh = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)H), bswap);
   __m128i vy = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)Y), bswap);
   size_t pos = 0;
+  /* Bet 125: 4-block aggregated Karatsuba PCLMULQDQ GHASH (1 reduction per 64B!) */
+  if (len >= 64) {
+    __m128i h1 = vh;
+    __m128i h2 = verin_ghash_mul_v128(h1, h1);
+    __m128i h3 = verin_ghash_mul_v128(h2, h1);
+    __m128i h4 = verin_ghash_mul_v128(h2, h2);
+    __m128i hx1 = _mm_xor_si128(h1, _mm_srli_si128(h1, 8));
+    __m128i hx2 = _mm_xor_si128(h2, _mm_srli_si128(h2, 8));
+    __m128i hx3 = _mm_xor_si128(h3, _mm_srli_si128(h3, 8));
+    __m128i hx4 = _mm_xor_si128(h4, _mm_srli_si128(h4, 8));
+    for (; pos + 64 <= len; pos += 64) {
+      __m128i d0 = _mm_xor_si128(vy, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 0)), bswap));
+      __m128i d1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 16)), bswap);
+      __m128i d2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 32)), bswap);
+      __m128i d3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 48)), bswap);
+      __m128i lo = _mm_xor_si128(
+        _mm_xor_si128(_mm_clmulepi64_si128(d0, h4, 0x00), _mm_clmulepi64_si128(d1, h3, 0x00)),
+        _mm_xor_si128(_mm_clmulepi64_si128(d2, h2, 0x00), _mm_clmulepi64_si128(d3, h1, 0x00))
+      );
+      __m128i hi = _mm_xor_si128(
+        _mm_xor_si128(_mm_clmulepi64_si128(d0, h4, 0x11), _mm_clmulepi64_si128(d1, h3, 0x11)),
+        _mm_xor_si128(_mm_clmulepi64_si128(d2, h2, 0x11), _mm_clmulepi64_si128(d3, h1, 0x11))
+      );
+      __m128i d0x = _mm_xor_si128(d0, _mm_srli_si128(d0, 8));
+      __m128i d1x = _mm_xor_si128(d1, _mm_srli_si128(d1, 8));
+      __m128i d2x = _mm_xor_si128(d2, _mm_srli_si128(d2, 8));
+      __m128i d3x = _mm_xor_si128(d3, _mm_srli_si128(d3, 8));
+      __m128i mid = _mm_xor_si128(
+        _mm_xor_si128(_mm_clmulepi64_si128(d0x, hx4, 0x00), _mm_clmulepi64_si128(d1x, hx3, 0x00)),
+        _mm_xor_si128(_mm_clmulepi64_si128(d2x, hx2, 0x00), _mm_clmulepi64_si128(d3x, hx1, 0x00))
+      );
+      mid = _mm_xor_si128(mid, _mm_xor_si128(lo, hi));
+      lo = _mm_xor_si128(lo, _mm_slli_si128(mid, 8));
+      hi = _mm_xor_si128(hi, _mm_srli_si128(mid, 8));
+      vy = verin_ghash_reduce_v128(lo, hi);
+    }
+  }
   for (; pos + 16 <= len; pos += 16) {
     __m128i vd = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos)), bswap);
     vy = verin_ghash_mul_v128(_mm_xor_si128(vy, vd), vh);
@@ -2132,36 +2268,69 @@ static void verin_aes256_gcm_crypt(const uint8_t rk[240], const uint8_t nonce[12
   uint8_t ctr[16]; memcpy(ctr, nonce, 12); ctr[12]=0; ctr[13]=0; ctr[14]=0; ctr[15]=1;
   uint32_t c = 1u;
   size_t pos = 0;
-#if defined(__AES__)
+#if defined(__AES__) && defined(__SSSE3__)
   __m128i k[15];
   for (int r = 0; r < 15; r++) k[r] = _mm_loadu_si128((const __m128i*)(rk + r * 16));
-  if (len >= 64) {
-    uint8_t cb[4][16];
-    for (int j = 0; j < 4; j++) memcpy(cb[j], nonce, 12);
-    for (; pos + 64 <= len; pos += 64) {
-      for (int j = 0; j < 4; j++) {
-        c++;
-        cb[j][12]=(uint8_t)(c>>24); cb[j][13]=(uint8_t)(c>>16); cb[j][14]=(uint8_t)(c>>8); cb[j][15]=(uint8_t)c;
-      }
-      __m128i m0 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[0]), k[0]);
-      __m128i m1 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[1]), k[0]);
-      __m128i m2 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[2]), k[0]);
-      __m128i m3 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[3]), k[0]);
-      for (int r = 1; r < 14; r++) {
-        m0 = _mm_aesenc_si128(m0, k[r]);
-        m1 = _mm_aesenc_si128(m1, k[r]);
-        m2 = _mm_aesenc_si128(m2, k[r]);
-        m3 = _mm_aesenc_si128(m3, k[r]);
-      }
-      m0 = _mm_aesenclast_si128(m0, k[14]);
-      m1 = _mm_aesenclast_si128(m1, k[14]);
-      m2 = _mm_aesenclast_si128(m2, k[14]);
-      m3 = _mm_aesenclast_si128(m3, k[14]);
-      _mm_storeu_si128((__m128i*)(out + pos + 0),  _mm_xor_si128(m0, _mm_loadu_si128((const __m128i*)(in + pos + 0))));
-      _mm_storeu_si128((__m128i*)(out + pos + 16), _mm_xor_si128(m1, _mm_loadu_si128((const __m128i*)(in + pos + 16))));
-      _mm_storeu_si128((__m128i*)(out + pos + 32), _mm_xor_si128(m2, _mm_loadu_si128((const __m128i*)(in + pos + 32))));
-      _mm_storeu_si128((__m128i*)(out + pos + 48), _mm_xor_si128(m3, _mm_loadu_si128((const __m128i*)(in + pos + 48))));
+  const __m128i bswap_ctr = _mm_setr_epi8(0,1,2,3, 4,5,6,7, 8,9,10,11, 15,14,13,12);
+  const __m128i one = _mm_setr_epi32(0, 0, 0, 1);
+  __m128i vctr = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)ctr), bswap_ctr);
+  for (; pos + 128 <= len; pos += 128) {
+    __m128i c0 = _mm_add_epi32(vctr, one);
+    __m128i c1 = _mm_add_epi32(c0, one);
+    __m128i c2 = _mm_add_epi32(c1, one);
+    __m128i c3 = _mm_add_epi32(c2, one);
+    __m128i c4 = _mm_add_epi32(c3, one);
+    __m128i c5 = _mm_add_epi32(c4, one);
+    __m128i c6 = _mm_add_epi32(c5, one);
+    __m128i c7 = _mm_add_epi32(c6, one);
+    vctr = c7; c += 8u;
+    __m128i m0 = _mm_xor_si128(_mm_shuffle_epi8(c0, bswap_ctr), k[0]);
+    __m128i m1 = _mm_xor_si128(_mm_shuffle_epi8(c1, bswap_ctr), k[0]);
+    __m128i m2 = _mm_xor_si128(_mm_shuffle_epi8(c2, bswap_ctr), k[0]);
+    __m128i m3 = _mm_xor_si128(_mm_shuffle_epi8(c3, bswap_ctr), k[0]);
+    __m128i m4 = _mm_xor_si128(_mm_shuffle_epi8(c4, bswap_ctr), k[0]);
+    __m128i m5 = _mm_xor_si128(_mm_shuffle_epi8(c5, bswap_ctr), k[0]);
+    __m128i m6 = _mm_xor_si128(_mm_shuffle_epi8(c6, bswap_ctr), k[0]);
+    __m128i m7 = _mm_xor_si128(_mm_shuffle_epi8(c7, bswap_ctr), k[0]);
+    for (int r = 1; r < 14; r++) {
+      m0 = _mm_aesenc_si128(m0, k[r]); m1 = _mm_aesenc_si128(m1, k[r]);
+      m2 = _mm_aesenc_si128(m2, k[r]); m3 = _mm_aesenc_si128(m3, k[r]);
+      m4 = _mm_aesenc_si128(m4, k[r]); m5 = _mm_aesenc_si128(m5, k[r]);
+      m6 = _mm_aesenc_si128(m6, k[r]); m7 = _mm_aesenc_si128(m7, k[r]);
     }
+    m0 = _mm_aesenclast_si128(m0, k[14]); m1 = _mm_aesenclast_si128(m1, k[14]);
+    m2 = _mm_aesenclast_si128(m2, k[14]); m3 = _mm_aesenclast_si128(m3, k[14]);
+    m4 = _mm_aesenclast_si128(m4, k[14]); m5 = _mm_aesenclast_si128(m5, k[14]);
+    m6 = _mm_aesenclast_si128(m6, k[14]); m7 = _mm_aesenclast_si128(m7, k[14]);
+    _mm_storeu_si128((__m128i*)(out + pos +   0), _mm_xor_si128(m0, _mm_loadu_si128((const __m128i*)(in + pos +   0))));
+    _mm_storeu_si128((__m128i*)(out + pos +  16), _mm_xor_si128(m1, _mm_loadu_si128((const __m128i*)(in + pos +  16))));
+    _mm_storeu_si128((__m128i*)(out + pos +  32), _mm_xor_si128(m2, _mm_loadu_si128((const __m128i*)(in + pos +  32))));
+    _mm_storeu_si128((__m128i*)(out + pos +  48), _mm_xor_si128(m3, _mm_loadu_si128((const __m128i*)(in + pos +  48))));
+    _mm_storeu_si128((__m128i*)(out + pos +  64), _mm_xor_si128(m4, _mm_loadu_si128((const __m128i*)(in + pos +  64))));
+    _mm_storeu_si128((__m128i*)(out + pos +  80), _mm_xor_si128(m5, _mm_loadu_si128((const __m128i*)(in + pos +  80))));
+    _mm_storeu_si128((__m128i*)(out + pos +  96), _mm_xor_si128(m6, _mm_loadu_si128((const __m128i*)(in + pos +  96))));
+    _mm_storeu_si128((__m128i*)(out + pos + 112), _mm_xor_si128(m7, _mm_loadu_si128((const __m128i*)(in + pos + 112))));
+  }
+  for (; pos + 64 <= len; pos += 64) {
+    __m128i c0 = _mm_add_epi32(vctr, one);
+    __m128i c1 = _mm_add_epi32(c0, one);
+    __m128i c2 = _mm_add_epi32(c1, one);
+    __m128i c3 = _mm_add_epi32(c2, one);
+    vctr = c3; c += 4u;
+    __m128i m0 = _mm_xor_si128(_mm_shuffle_epi8(c0, bswap_ctr), k[0]);
+    __m128i m1 = _mm_xor_si128(_mm_shuffle_epi8(c1, bswap_ctr), k[0]);
+    __m128i m2 = _mm_xor_si128(_mm_shuffle_epi8(c2, bswap_ctr), k[0]);
+    __m128i m3 = _mm_xor_si128(_mm_shuffle_epi8(c3, bswap_ctr), k[0]);
+    for (int r = 1; r < 14; r++) {
+      m0 = _mm_aesenc_si128(m0, k[r]); m1 = _mm_aesenc_si128(m1, k[r]);
+      m2 = _mm_aesenc_si128(m2, k[r]); m3 = _mm_aesenc_si128(m3, k[r]);
+    }
+    m0 = _mm_aesenclast_si128(m0, k[14]); m1 = _mm_aesenclast_si128(m1, k[14]);
+    m2 = _mm_aesenclast_si128(m2, k[14]); m3 = _mm_aesenclast_si128(m3, k[14]);
+    _mm_storeu_si128((__m128i*)(out + pos +  0), _mm_xor_si128(m0, _mm_loadu_si128((const __m128i*)(in + pos +  0))));
+    _mm_storeu_si128((__m128i*)(out + pos + 16), _mm_xor_si128(m1, _mm_loadu_si128((const __m128i*)(in + pos + 16))));
+    _mm_storeu_si128((__m128i*)(out + pos + 32), _mm_xor_si128(m2, _mm_loadu_si128((const __m128i*)(in + pos + 32))));
+    _mm_storeu_si128((__m128i*)(out + pos + 48), _mm_xor_si128(m3, _mm_loadu_si128((const __m128i*)(in + pos + 48))));
   }
 #endif
   for (; pos < len; pos += 16) {
