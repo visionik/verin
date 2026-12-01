@@ -1514,6 +1514,43 @@ static void sb_append(VerinStrBuf* sb, const char* data, size_t n) {
   sb->buf[sb->len] = '\0';
 }
 
+static inline void sb_append_i64(VerinStrBuf* sb, int64_t iv) {
+  char tmp[24];
+  char* p = tmp + sizeof(tmp);
+  uint64_t u = iv < 0 ? (uint64_t)(-(iv + 1)) + 1ULL : (uint64_t)iv;
+  do {
+    *--p = (char)('0' + (u % 10ULL));
+    u /= 10ULL;
+  } while (u != 0);
+  if (iv < 0) *--p = '-';
+  sb_append(sb, p, (size_t)((tmp + sizeof(tmp)) - p));
+}
+
+static inline void sb_append_json_str(VerinStrBuf* sb, const char* ptr, uint32_t len) {
+  sb_append(sb, "\"", 1);
+  uint32_t start = 0;
+  for (uint32_t i = 0; i < len; i++) {
+    unsigned char uc = (unsigned char)ptr[i];
+    if (__builtin_expect(uc >= 0x20 && uc != '"' && uc != '\\', 1)) continue;
+    if (i > start) sb_append(sb, ptr + start, i - start);
+    if (uc == '"') sb_append(sb, "\\\"", 2);
+    else if (uc == '\\') sb_append(sb, "\\\\", 2);
+    else if (uc == '\n') sb_append(sb, "\\n", 2);
+    else if (uc == '\r') sb_append(sb, "\\r", 2);
+    else if (uc == '\t') sb_append(sb, "\\t", 2);
+    else if (uc == '\b') sb_append(sb, "\\b", 2);
+    else if (uc == '\f') sb_append(sb, "\\f", 2);
+    else {
+      static const char hex[] = "0123456789abcdef";
+      char esc[6] = { '\\', 'u', '0', '0', hex[uc >> 4], hex[uc & 15] };
+      sb_append(sb, esc, 6);
+    }
+    start = i + 1;
+  }
+  if (len > start) sb_append(sb, ptr + start, len - start);
+  sb_append(sb, "\"", 1);
+}
+
 static void sb_append_json(VerinStrBuf* sb, VerinVal v) {
   if (verin_is_null(v)) {
     sb_append(sb, "null", 4);
@@ -1524,24 +1561,19 @@ static void sb_append_json(VerinStrBuf* sb, VerinVal v) {
   } else if (verin_is_num(v)) {
     double d;
     memcpy(&d, &v, sizeof(d));
+    if (__builtin_expect(isfinite(d) && d >= -9007199254740991.0 && d <= 9007199254740991.0, 1)) {
+      int64_t iv = (int64_t)d;
+      if (__builtin_expect((double)iv == d, 1)) {
+        sb_append_i64(sb, iv);
+        return;
+      }
+    }
     char tmp[64];
-    int n = (isfinite(d) && floor(d) == d && fabs(d) < 9007199254740992.0)
-                ? snprintf(tmp, sizeof(tmp), "%.0f", d)
-                : snprintf(tmp, sizeof(tmp), "%.15g", d);
+    int n = snprintf(tmp, sizeof(tmp), "%.15g", d);
     if (n > 0) sb_append(sb, tmp, (size_t)n);
   } else if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
-    sb_append(sb, "\"", 1);
-    for (uint32_t i = 0; i < s->len; i++) {
-      char c = s->ptr[i];
-      if (c == '"') sb_append(sb, "\\\"", 2);
-      else if (c == '\\') sb_append(sb, "\\\\", 2);
-      else if (c == '\n') sb_append(sb, "\\n", 2);
-      else if (c == '\r') sb_append(sb, "\\r", 2);
-      else if (c == '\t') sb_append(sb, "\\t", 2);
-      else sb_append(sb, &c, 1);
-    }
-    sb_append(sb, "\"", 1);
+    sb_append_json_str(sb, s->ptr, s->len);
   } else if (verin_is_list_v(v)) {
     VerinList* l = verin_as_list(v);
     sb_append(sb, "[", 1);
@@ -1563,7 +1595,8 @@ static void sb_append_json(VerinStrBuf* sb, VerinVal v) {
       if (r->entries[i].state == 1) {
         if (!first) sb_append(sb, ",", 1);
         first = false;
-        sb_append_json(sb, verin_tag_ptr(VERIN_TAG_STR, r->entries[i].key));
+        VerinStr* ks = r->entries[i].key;
+        sb_append_json_str(sb, ks->ptr, ks->len);
         sb_append(sb, ":", 1);
         sb_append_json(sb, r->entries[i].val);
       }
@@ -1575,7 +1608,8 @@ static void sb_append_json(VerinStrBuf* sb, VerinVal v) {
     sb_append(sb, "{", 1);
     for (uint32_t i = 0; i < d->nfields; i++) {
       if (i > 0) sb_append(sb, ",", 1);
-      sb_append_json(sb, verin_tag_ptr(VERIN_TAG_STR, d->field_names[i]));
+      const VerinStr* ks = d->field_names[i];
+      sb_append_json_str(sb, ks->ptr, ks->len);
       sb_append(sb, ":", 1);
       sb_append_json(sb, st->fields[i]);
     }
@@ -1595,8 +1629,7 @@ static void sb_append_json(VerinStrBuf* sb, VerinVal v) {
           if (idx < tb->len) {
             if (!first) sb_append(sb, ",", 1);
             first = false;
-            char tmp[24]; int k = snprintf(tmp, sizeof(tmp), "%u", idx);
-            if (k > 0) sb_append(sb, tmp, (size_t)k);
+            sb_append_i64(sb, (int64_t)idx);
           }
           word &= word - 1ULL;
         }
@@ -1605,9 +1638,23 @@ static void sb_append_json(VerinStrBuf* sb, VerinVal v) {
       return;
     }
     sb_append(sb, "[", 1);
-    for (uint32_t i = 0; i < tb->len; i++) {
-      if (i > 0) sb_append(sb, ",", 1);
-      sb_append_json(sb, verin_tbuf_get_i32(NULL, v, (int32_t)i));
+    if (tb->elem_kind == VERIN_ELEM_I32) {
+      const int32_t* d = (const int32_t*)tb->data;
+      for (uint32_t i = 0; i < tb->len; i++) {
+        if (i > 0) sb_append(sb, ",", 1);
+        sb_append_i64(sb, (int64_t)d[i]);
+      }
+    } else if (tb->elem_kind == VERIN_ELEM_U8) {
+      const uint8_t* d = (const uint8_t*)tb->data;
+      for (uint32_t i = 0; i < tb->len; i++) {
+        if (i > 0) sb_append(sb, ",", 1);
+        sb_append_i64(sb, (int64_t)d[i]);
+      }
+    } else {
+      for (uint32_t i = 0; i < tb->len; i++) {
+        if (i > 0) sb_append(sb, ",", 1);
+        sb_append_json(sb, verin_tbuf_get_i32(NULL, v, (int32_t)i));
+      }
     }
     sb_append(sb, "]", 1);
   }
