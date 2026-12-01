@@ -1,0 +1,661 @@
+/// Self-hosted Verin Service Manager (`packages/service/manager.verin`)
+///
+/// Pure, formally verified deployment & zero-downtime upgrade statechart plus
+/// hardened systemd (.service / .socket) and macOS launchd (.plist) unit
+/// generators. Compiled to WASM and driven directly by `verin service`.
+
+version v1
+
+// --- Pure Configuration & Validation Helpers ---
+
+fn hasUnsafeChars(s: str): bool {
+  for i in 0..s.len {
+    c = s.charCode(i)
+    if c == 10 || c == 13 || c == 0 || c == 9 {
+      return true
+    }
+  }
+  return false
+}
+
+fn isValidServiceName(name: str): bool {
+  if name.len == 0 || name.len > 64 { return false }
+  c0 = name.charCode(0)
+  ok0 = (c0 >= 97 && c0 <= 122) || (c0 >= 48 && c0 <= 57)
+  if !ok0 { return false }
+  for i in 1..name.len {
+    c = name.charCode(i)
+    ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
+    if !ok { return false }
+  }
+  return true
+}
+
+fn parsePositiveInt(s: str): int {
+  if s.len == 0 || s.len > 9 { return -1 }
+  acc = 0
+  for i in 0..s.len {
+    c = s.charCode(i)
+    if c < 48 || c > 57 { return -1 }
+    acc = acc * 10 + (c - 48)
+  }
+  return acc
+}
+
+/// Parses duration strings like "0", "30s", "15m", "2h", "1d", or plain seconds.
+/// Returns -1 on invalid syntax.
+fn parseDurationSecFn(raw: str): int {
+  s = raw.trim()
+  if s == "" || s == "0" || s == "0s" || s == "off" || s == "none" {
+    return 0
+  }
+  last = s.charCode(s.len - 1)
+  if last >= 48 && last <= 57 {
+    return parsePositiveInt(s)
+  }
+  body = s.slice(0, s.len - 1)
+  n = parsePositiveInt(body)
+  if n < 0 { return -1 }
+  if last == 115 { return n }           // 's'
+  if last == 109 { return n * 60 }      // 'm'
+  if last == 104 { return n * 3600 }    // 'h'
+  if last == 100 { return n * 86400 }   // 'd'
+  return -1
+}
+
+/// Normalizes a `--listen` spec, enforcing loopback-only (`127.0.0.1`) by default.
+/// Bare ports (`8080`, `:8080`) map to `127.0.0.1:8080`.
+/// Public binds (`0.0.0.0:8080`, `[::]:8080`, `:::8080`) require explicit opt-in and set `isPublic: true`.
+fn normalizeListenFn(raw: str): record {
+  s = raw.trim()
+  if s == "" {
+    return {
+      hasListen: false,
+      host: "",
+      port: 0,
+      addr: "",
+      isPublic: false,
+      valid: true,
+      error: ""
+    }
+  }
+  if hasUnsafeChars(s) || s.indexOf(" ") >= 0 {
+    return {
+      hasListen: false,
+      host: "",
+      port: 0,
+      addr: "",
+      isPublic: false,
+      valid: false,
+      error: "listen address contains invalid whitespace or control characters"
+    }
+  }
+
+  host = "127.0.0.1"
+  portStr = ""
+  isIpv6 = false
+
+  if s.starts("[") {
+    rb = s.indexOf("]")
+    if rb < 0 || rb + 2 > s.len || s.charCode(rb + 1) != 58 {
+      return {
+        hasListen: false,
+        host: "",
+        port: 0,
+        addr: "",
+        isPublic: false,
+        valid: false,
+        error: "invalid IPv6 listen format; expected [::1]:8080"
+      }
+    }
+    host = s.slice(1, rb)
+    portStr = s.slice(rb + 2)
+    isIpv6 = true
+  } else {
+    lastColon = s.find.last(":")
+    if lastColon < 0 {
+      // Bare port: "8080" -> loopback 127.0.0.1:8080
+      host = "127.0.0.1"
+      portStr = s
+    } else if lastColon == 0 {
+      // ":8080" -> loopback 127.0.0.1:8080 (safe by default!)
+      host = "127.0.0.1"
+      portStr = s.slice(1)
+    } else {
+      host = s.slice(0, lastColon)
+      portStr = s.slice(lastColon + 1)
+      if host == "localhost" { host = "127.0.0.1" }
+      if host.indexOf(":") >= 0 { isIpv6 = true }
+    }
+  }
+
+  port = parsePositiveInt(portStr)
+  if port < 1 || port > 65535 {
+    return {
+      hasListen: false,
+      host: "",
+      port: 0,
+      addr: "",
+      isPublic: false,
+      valid: false,
+      error: "port must be between 1 and 65535"
+    }
+  }
+
+  isPublic = host == "0.0.0.0" || host == "::" || host == "*"
+  if host == "*" { host = "0.0.0.0" }
+  addr = isIpv6 ? "[" + host + "]:" + str(port) : host + ":" + str(port)
+
+  return {
+    hasListen: true,
+    host: host,
+    port: port,
+    addr: addr,
+    isPublic: isPublic,
+    valid: true,
+    error: ""
+  }
+}
+
+fn xmlEscape(s: str): str {
+  out = s.replace("&", "&amp;")
+  out = out.replace("<", "&lt;")
+  out = out.replace(">", "&gt;")
+  out = out.replace("\"", "&quot;")
+  return out
+}
+
+fn unitNameFor(name: str): str {
+  if name.starts("verin-") { return name }
+  return "verin-" + name
+}
+
+/// Renders a hardened systemd `.service` unit derived from the compiled Verin capability manifest.
+fn renderSystemdServiceFn(cfg: record): str {
+  name = str(cfg.name)
+  unit = unitNameFor(name)
+  desc = cfg.description != null && str(cfg.description) != "" ? str(cfg.description) : "Verin native durable service (" + name + ")"
+  binPath = str(cfg.binPath)
+  snapshotPath = str(cfg.snapshotPath)
+  stateDir = str(cfg.stateDir)
+  rootDir = cfg.rootDir != null ? str(cfg.rootDir) : ""
+  listenHost = cfg.listenHost != null ? str(cfg.listenHost) : ""
+  listenPort = cfg.listenPort != null ? int(cfg.listenPort) : 0
+  hasListen = cfg.hasListen == true
+  idleSec = cfg.idleTimeoutSec != null ? int(cfg.idleTimeoutSec) : 0
+  isSystem = cfg.system == true
+  hasNet = cfg.hasNet == true
+  hasFs = cfg.hasFs == true
+  hasProc = cfg.hasProc == true
+  extraArgs = cfg.extraArgs != null ? str(cfg.extraArgs) : ""
+  serviceUser = cfg.user != null ? str(cfg.user) : ""
+
+  execCmd = binPath + " --snapshot " + snapshotPath
+  if idleSec > 0 {
+    execCmd = execCmd + " --idle-timeout " + str(idleSec) + "s"
+  }
+  if hasListen && listenPort > 0 {
+    execCmd = execCmd + " --host " + listenHost + " --port " + str(listenPort)
+  }
+  if rootDir != "" {
+    execCmd = execCmd + " --root " + rootDir
+  }
+  if extraArgs != "" {
+    execCmd = execCmd + " " + extraArgs
+  }
+
+  lines = [
+    "[Unit]",
+    "Description=" + desc,
+    hasListen ? "After=network-online.target " + unit + ".socket" : "After=network.target",
+    hasListen ? "Requires=" + unit + ".socket" : "",
+    "",
+    "[Service]",
+    "Type=simple",
+    "ExecStart=" + execCmd,
+    "WorkingDirectory=" + stateDir,
+    "KillSignal=SIGTERM",
+    "TimeoutStopSec=15",
+    idleSec > 0 && hasListen ? "Restart=on-failure" : "Restart=always",
+    "RestartSec=2s",
+    "NoNewPrivileges=true"
+  ]
+
+  if isSystem {
+    if serviceUser != "" {
+      lines.push("User=" + serviceUser)
+    } else {
+      lines.push("DynamicUser=yes")
+    }
+    lines.push("StateDirectory=" + unit)
+    lines.push("ProtectSystem=strict")
+    if rootDir.starts("/home/") || rootDir.starts("/root/") {
+      lines.push("ProtectHome=read-only")
+    } else if hasFs {
+      lines.push("ProtectHome=read-only")
+    } else {
+      lines.push("ProtectHome=yes")
+    }
+    lines.push("PrivateTmp=true")
+    lines.push("PrivateDevices=true")
+    lines.push("ProtectKernelTunables=true")
+    lines.push("ProtectKernelModules=true")
+    lines.push("ProtectControlGroups=true")
+    if !hasNet && !hasListen {
+      lines.push("PrivateNetwork=yes")
+    }
+    if !hasProc {
+      lines.push("RestrictNamespaces=true")
+    }
+    if rootDir != "" {
+      lines.push("ReadOnlyPaths=" + rootDir)
+    }
+    lines.push("ReadWritePaths=" + stateDir)
+  } else {
+    if !hasNet && !hasListen {
+      lines.push("# Pure non-network worker (no net capability declared)")
+    }
+  }
+
+  lines.push("")
+  lines.push("[Install]")
+  lines.push(isSystem ? "WantedBy=multi-user.target" : "WantedBy=default.target")
+
+  out = ""
+  for ln in lines {
+    if ln != "" || out.ends("\n") {
+      out = out + ln + "\n"
+    }
+  }
+  return out
+}
+
+/// Renders a systemd `.socket` unit for zero-downtime upgrades and scale-to-zero activation.
+fn renderSystemdSocketFn(cfg: record): str {
+  name = str(cfg.name)
+  unit = unitNameFor(name)
+  addr = str(cfg.listenAddr)
+  if addr == "" { return "" }
+  lines = [
+    "[Unit]",
+    "Description=Verin socket activation for " + name,
+    "",
+    "[Socket]",
+    "ListenStream=" + addr,
+    "ReusePort=true",
+    "Backlog=4096",
+    "Service=" + unit + ".service",
+    "",
+    "[Install]",
+    "WantedBy=sockets.target"
+  ]
+  return lines.join("\n") + "\n"
+}
+
+/// Renders a macOS `launchd` `.plist` agent/daemon definition.
+fn renderLaunchdPlistFn(cfg: record): str {
+  name = str(cfg.name)
+  label = "org.verin.service." + name
+  binPath = str(cfg.binPath)
+  snapshotPath = str(cfg.snapshotPath)
+  stateDir = str(cfg.stateDir)
+  rootDir = cfg.rootDir != null ? str(cfg.rootDir) : ""
+  listenHost = cfg.listenHost != null ? str(cfg.listenHost) : ""
+  listenPort = cfg.listenPort != null ? int(cfg.listenPort) : 0
+  hasListen = cfg.hasListen == true
+  idleSec = cfg.idleTimeoutSec != null ? int(cfg.idleTimeoutSec) : 0
+
+  args = [binPath, "--snapshot", snapshotPath]
+  if idleSec > 0 {
+    args.push("--idle-timeout")
+    args.push(str(idleSec) + "s")
+  }
+  if hasListen && listenPort > 0 {
+    args.push("--host")
+    args.push(listenHost)
+    args.push("--port")
+    args.push(str(listenPort))
+  }
+  if rootDir != "" {
+    args.push("--root")
+    args.push(rootDir)
+  }
+
+  argXml = ""
+  for a in args {
+    argXml = argXml + "    <string>" + xmlEscape(a) + "</string>\n"
+  }
+
+  sockXml = ""
+  if hasListen && listenPort > 0 {
+    sockXml = "  <key>Sockets</key>\n  <dict>\n    <key>Listeners</key>\n    <dict>\n      <key>SockNodeName</key>\n      <string>" + xmlEscape(listenHost) + "</string>\n      <key>SockServiceName</key>\n      <string>" + str(listenPort) + "</string>\n      <key>SockType</key>\n      <string>stream</string>\n    </dict>\n  </dict>\n"
+  }
+
+  keepAliveXml = "  <key>KeepAlive</key>\n  <true/>\n"
+  if idleSec > 0 && hasListen {
+    keepAliveXml = "  <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n"
+  }
+
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" +
+    "<plist version=\"1.0\">\n" +
+    "<dict>\n" +
+    "  <key>Label</key>\n" +
+    "  <string>" + xmlEscape(label) + "</string>\n" +
+    "  <key>ProgramArguments</key>\n" +
+    "  <array>\n" + argXml + "  </array>\n" +
+    "  <key>WorkingDirectory</key>\n" +
+    "  <string>" + xmlEscape(stateDir) + "</string>\n" +
+    "  <key>RunAtLoad</key>\n" +
+    "  <true/>\n" +
+    keepAliveXml +
+    sockXml +
+    "  <key>StandardOutPath</key>\n" +
+    "  <string>" + xmlEscape(stateDir + "/stdout.log") + "</string>\n" +
+    "  <key>StandardErrorPath</key>\n" +
+    "  <string>" + xmlEscape(stateDir + "/stderr.log") + "</string>\n" +
+    "</dict>\n" +
+    "</plist>\n"
+}
+
+// --- Formally Verified Service Deployment & Zero-Downtime Upgrade Statechart ---
+
+var op: str = "install"
+var verified: bool = false
+var migrationOk: bool = false
+var waitForIdle: bool = false
+var activeConns: int = 0
+var drainPolls: int = 0
+var drainTimedOut: bool = false
+var healthOk: bool = false
+var hadPrevious: bool = false
+var swapDone: bool = false
+var errorMsg: str = ""
+
+// Exported pure views invoked directly by `src/service.ts`
+view validateServiceName(name: str): bool = isValidServiceName(name)
+view normalizeListen(raw: str): record = normalizeListenFn(raw)
+view parseDurationSec(raw: str): int = parseDurationSecFn(raw)
+view renderSystemdService(cfg: record): str = renderSystemdServiceFn(cfg)
+view renderSystemdSocket(cfg: record): str = renderSystemdSocketFn(cfg)
+view renderLaunchdPlist(cfg: record): str = renderLaunchdPlistFn(cfg)
+view summary: record = {
+  op: op,
+  verified: verified,
+  migrationOk: migrationOk,
+  waitForIdle: waitForIdle,
+  activeConns: activeConns,
+  drainTimedOut: drainTimedOut,
+  healthOk: healthOk,
+  hadPrevious: hadPrevious,
+  swapDone: swapDone,
+  error: errorMsg
+}
+
+// Formal safety & liveness properties proven exhaustively by `verin verify`:
+invariant !inState(swapping) || (verified && migrationOk)
+invariant !inState(deployed) || (verified && migrationOk && healthOk)
+invariant !inState(swapping) || !waitForIdle || activeConns == 0 || drainTimedOut
+invariant !inState(rolled_back) || hadPrevious
+eventually inState(deployed) || inState(rolled_back) || inState(failed)
+
+state idle {
+  on begin_install {
+    op = "install"
+    verified = false
+    migrationOk = false
+    waitForIdle = false
+    activeConns = 0
+    drainPolls = 0
+    drainTimedOut = false
+    healthOk = false
+    hadPrevious = false
+    swapDone = false
+    errorMsg = ""
+  } -> compiling
+
+  on begin_upgrade(whenIdle: bool, curConns: int) {
+    op = "upgrade"
+    verified = false
+    migrationOk = false
+    waitForIdle = whenIdle
+    activeConns = curConns >= 0 ? curConns : 0
+    drainPolls = 0
+    drainTimedOut = false
+    healthOk = false
+    hadPrevious = true
+    swapDone = false
+    errorMsg = ""
+  } -> compiling
+
+  on begin_rollback {
+    op = "rollback"
+    verified = true
+    migrationOk = true
+    waitForIdle = false
+    activeConns = 0
+    drainPolls = 0
+    drainTimedOut = false
+    healthOk = false
+    hadPrevious = true
+    swapDone = false
+    errorMsg = ""
+  } -> swapping
+}
+
+state compiling {
+  on compiled -> verifying
+  on compile_failed(reason: str) {
+    errorMsg = reason
+  } -> failed
+}
+
+state verifying {
+  on verify_ok {
+    verified = true
+  } -> dry_run_migrating
+
+  on verify_failed(reason: str) {
+    verified = false
+    errorMsg = reason
+  } -> failed
+}
+
+state dry_run_migrating {
+  on migrate_ok {
+    migrationOk = true
+  } -> waiting_idle
+
+  on migrate_failed(reason: str) {
+    migrationOk = false
+    errorMsg = reason
+  } -> failed
+}
+
+state waiting_idle {
+  on proceed when !waitForIdle || activeConns == 0 -> swapping
+
+  on conns_updated(n: int) when waitForIdle && activeConns > 0 && drainPolls < 3 {
+    activeConns = n >= 0 ? n : 0
+    drainPolls += 1
+  }
+
+  on drain_timeout {
+    drainTimedOut = true
+  } -> swapping
+
+  on abort_drain(reason: str) {
+    errorMsg = reason
+  } -> failed
+}
+
+state swapping {
+  on swapped {
+    swapDone = true
+  } -> health_checking
+
+  on swap_failed(reason: str) {
+    errorMsg = reason
+  } -> failed
+}
+
+state health_checking {
+  on health_ok {
+    healthOk = true
+  } -> deployed
+
+  on health_failed(reason: str) when hadPrevious {
+    healthOk = false
+    errorMsg = reason
+  } -> rolled_back
+
+  on health_failed(reason: str) when !hadPrevious {
+    healthOk = false
+    errorMsg = reason
+  } -> failed
+}
+
+final state deployed
+final state rolled_back
+final state failed
+
+// --- Inline Self-Tests (`verin test packages/service/manager.verin`) ---
+
+test "normalizeListen enforces loopback-only default and flags public binds" {
+  run = start
+  d1 = run.normalizeListen("8080")
+  assert d1.valid && d1.hasListen
+  assert d1.host == "127.0.0.1"
+  assert d1.port == 8080
+  assert d1.addr == "127.0.0.1:8080"
+  assert !d1.isPublic
+
+  d2 = run.normalizeListen(":9000")
+  assert d2.valid && d2.addr == "127.0.0.1:9000" && !d2.isPublic
+
+  d3 = run.normalizeListen("0.0.0.0:8080")
+  assert d3.valid && d3.addr == "0.0.0.0:8080" && d3.isPublic
+
+  d4 = run.normalizeListen("[::]:8080")
+  assert d4.valid && d4.addr == "[::]:8080" && d4.isPublic
+
+  d5 = run.normalizeListen("")
+  assert d5.valid && !d5.hasListen
+
+  bad1 = run.normalizeListen("99999")
+  assert !bad1.valid
+
+  bad2 = run.normalizeListen("127.0.0.1:8080\nExecStart=/bin/sh")
+  assert !bad2.valid
+}
+
+test "parseDurationSec and validateServiceName" {
+  run = start
+  assert run.parseDurationSec("0") == 0
+  assert run.parseDurationSec("30s") == 30
+  assert run.parseDurationSec("15m") == 900
+  assert run.parseDurationSec("2h") == 7200
+  assert run.parseDurationSec("1d") == 86400
+  assert run.parseDurationSec("bad") == -1
+
+  assert run.validateServiceName("verin-web")
+  assert run.validateServiceName("api_worker_2")
+  assert !run.validateServiceName("../evil")
+  assert !run.validateServiceName("BadCaps")
+  assert !run.validateServiceName("")
+}
+
+test "systemd and launchd unit generation derives least-privilege hardening" {
+  run = start
+  svc = run.renderSystemdService({
+    name: "verin-web",
+    binPath: "/var/lib/verin-web/current/verin-web",
+    snapshotPath: "/var/lib/verin-web/snapshot.json",
+    stateDir: "/var/lib/verin-web",
+    rootDir: "/var/www/verin",
+    listenHost: "127.0.0.1",
+    listenPort: 8080,
+    hasListen: true,
+    idleTimeoutSec: 900,
+    system: true,
+    hasNet: true,
+    hasFs: true,
+    hasProc: false
+  })
+  assert svc.has("StateDirectory=verin-web")
+  assert svc.has("ProtectSystem=strict")
+  assert svc.has("--snapshot /var/lib/verin-web/snapshot.json")
+  assert svc.has("--idle-timeout 900s")
+  assert svc.has("RestrictNamespaces=true")
+  assert !svc.has("PrivateNetwork=yes")
+
+  workerSvc = run.renderSystemdService({
+    name: "batch-worker",
+    binPath: "/var/lib/verin-batch-worker/current/batch-worker",
+    snapshotPath: "/var/lib/verin-batch-worker/snapshot.json",
+    stateDir: "/var/lib/verin-batch-worker",
+    hasListen: false,
+    idleTimeoutSec: 0,
+    system: true,
+    hasNet: false,
+    hasFs: false,
+    hasProc: false
+  })
+  assert workerSvc.has("PrivateNetwork=yes")
+  assert workerSvc.has("ProtectHome=yes")
+
+  sock = run.renderSystemdSocket({ name: "verin-web", listenAddr: "127.0.0.1:8080" })
+  assert sock.has("ListenStream=127.0.0.1:8080")
+  assert sock.has("ReusePort=true")
+
+  plist = run.renderLaunchdPlist({
+    name: "verin-web",
+    binPath: "/Users/me/.verin/services/verin-web/current/verin-web",
+    snapshotPath: "/Users/me/.verin/services/verin-web/snapshot.json",
+    stateDir: "/Users/me/.verin/services/verin-web",
+    listenHost: "127.0.0.1",
+    listenPort: 8080,
+    hasListen: true,
+    idleTimeoutSec: 900
+  })
+  assert plist.has("org.verin.service.verin-web")
+  assert plist.has("<string>127.0.0.1</string>")
+  assert plist.has("<string>8080</string>")
+}
+
+test "upgrade with --when-idle blocks swap until activeConns reaches 0 and rolls back on bad health" {
+  run = start
+  run.send(begin_upgrade(true, 3))
+  assert run.state == "compiling"
+  run.send(compiled)
+  run.send(verify_ok)
+  run.send(migrate_ok)
+  assert run.state == "waiting_idle"
+
+  // Guard refuses premature swap while 3 connections are active
+  blocked = run.send(proceed)
+  assert !blocked.ok
+  assert run.state == "waiting_idle"
+
+  // Once connections drain to 0, swap proceeds cleanly
+  run.send(conns_updated(0))
+  run.send(proceed)
+  assert run.state == "swapping"
+  run.send(swapped)
+  assert run.state == "health_checking"
+
+  // Failed health check triggers automatic rollback since hadPrevious == true
+  run.send(health_failed("HTTP 500 on /health"))
+  assert run.state == "rolled_back"
+  assert run.summary.error == "HTTP 500 on /health"
+}
+
+test "failed dry-run migration aborts before touching live service" {
+  run = start
+  run.send(begin_upgrade(false, 0))
+  run.send(compiled)
+  run.send(verify_ok)
+  run.send(migrate_failed("missing migrate from v1 handler"))
+  assert run.state == "failed"
+  assert !run.summary.swapDone
+}

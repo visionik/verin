@@ -65,7 +65,7 @@ export interface CapabilityManifest {
   capabilities: string[];
   writes: boolean;
   inputs: Array<{ name: string; hasDefault: boolean; typeName?: string }>;
-  vars: Array<{ name: string; sealed: boolean; typeName?: string }>;
+  vars: Array<{ name: string; sealed: boolean; transient?: boolean; typeName?: string }>;
   bitsets?: Array<{
     name: string;
     backingType?: string;
@@ -976,7 +976,7 @@ export function check(rawProgram: Program): CheckedProgram {
     symbols.defs.push({
       name: v.name,
       kind: "var",
-      detail: `${v.sealed ? "sealed " : ""}var ${v.name}`,
+      detail: `${v.sealed ? "sealed " : v.transient ? "transient " : ""}var ${v.name}`,
       span: v.span,
     });
     checkExpr(v.init);
@@ -1197,6 +1197,7 @@ export function check(rawProgram: Program): CheckedProgram {
       return {
         name: v.name,
         sealed: v.sealed,
+        ...(v.transient ? { transient: true } : {}),
         ...(typeName ? { typeName } : {}),
       };
     }),

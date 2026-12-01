@@ -421,12 +421,17 @@ class Parser {
         prog.initialState = d.name;
         prog.states.push(d);
       } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
-        const d = this.parseVarDecl(true);
+        const d = this.parseVarDecl(true, false);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.vars.push(d);
+      } else if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
+        const d = this.parseVarDecl(false, true);
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.vars.push(d);
       } else if (this.isKeyword("var")) {
-        const d = this.parseVarDecl(false);
+        const d = this.parseVarDecl(false, false);
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.vars.push(d);
@@ -1099,8 +1104,12 @@ class Parser {
     return { name, typeName, defaultExpr, span };
   }
 
-  private parseVarDecl(sealed: boolean): VarDecl {
-    const span = sealed ? this.expectKeyword("sealed").span : this.peek().span;
+  private parseVarDecl(sealed: boolean, transient = false): VarDecl {
+    const span = sealed
+      ? this.expectKeyword("sealed").span
+      : transient
+        ? this.expectKeyword("transient").span
+        : this.peek().span;
     this.expectKeyword("var");
     const name = this.expect("ident").value;
     let typeName: string | undefined;
@@ -1110,7 +1119,7 @@ class Parser {
     }
     this.expect("=");
     const init = this.parseExpr();
-    return { name, typeName, sealed, init, span };
+    return { name, typeName, sealed, ...(transient ? { transient: true } : {}), init, span };
   }
 
   private parseParamList(): Param[] {
@@ -1284,9 +1293,11 @@ class Parser {
         this.advance();
         state.exit.push(...this.parseBlock());
       } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
-        state.vars.push(this.parseVarDecl(true));
+        state.vars.push(this.parseVarDecl(true, false));
+      } else if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
+        state.vars.push(this.parseVarDecl(false, true));
       } else if (this.isKeyword("var")) {
-        state.vars.push(this.parseVarDecl(false));
+        state.vars.push(this.parseVarDecl(false, false));
       } else if (this.isKeyword("invariant")) {
         this.advance();
         (state.invariants ??= []).push(this.parseExpr());
@@ -1837,12 +1848,17 @@ class Parser {
     }
 
     if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
-      const decl = this.parseVarDecl(true);
+      const decl = this.parseVarDecl(true, false);
+      return { kind: "var", decl, span: decl.span };
+    }
+
+    if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
+      const decl = this.parseVarDecl(false, true);
       return { kind: "var", decl, span: decl.span };
     }
 
     if (this.isKeyword("var")) {
-      const decl = this.parseVarDecl(false);
+      const decl = this.parseVarDecl(false, false);
       return { kind: "var", decl, span: decl.span };
     }
 

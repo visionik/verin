@@ -411,6 +411,21 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   return { wasm, checked, mermaid };
 }
 
+export {
+  createServiceManagerMachine,
+  normalizeListenSpec,
+  validateServiceNameSpec,
+  parseDurationSeconds,
+  renderServiceUnits,
+  resolveServicePaths,
+  formatServiceHelp,
+  runServiceCommand,
+  type NormalizedListen,
+  type ServiceDeployConfig,
+  type ServicePaths,
+  type ServiceCommandResult,
+} from "./service.ts";
+
 export function runSource(
   source: string,
   inputs: Record<string, unknown> = {},

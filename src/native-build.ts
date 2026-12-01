@@ -509,32 +509,349 @@ const NATIVE_POSIX_CAP_BITS: Record<string, { macro: string; bit: number }> = {
   proc: { macro: "VERIN_CAP_PROC", bit: 1 << 3 },
 };
 
-function emitNativeAppDriverC(checked: CheckedProgram): string {
+function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false): string {
   const ir = buildIr(checked);
-  const hasTick = ir.events.some((e) => e.name === "tick");
-  const tickLoop = hasTick
-    ? `  while (!h->done) {
-    verin_machine_step_fast(m, VERIN_EVENT_TICK, NULL, 0);
+  const tickEv = ir.events.find((e) => e.name === "tick");
+  const restartedEv = ir.events.find((e) => e.name === "restarted");
+  const shutdownEv = ir.events.find((e) => e.name === "shutdown");
+  const activeConnsVw = ir.views.find(
+    (v) => (v.name === "active_conns" || v.name === "activeConns") && v.params.length === 0,
+  );
+  const activitySeqVw = ir.views.find(
+    (v) => (v.name === "activity_seq" || v.name === "activitySeq") && v.params.length === 0,
+  );
+
+  const activeConnsExpr = activeConnsVw
+    ? `{ VerinVal _ac = verin_machine_eval_view(m, ${activeConnsVw.id}, NULL, 0); cur_active = verin_is_num(_ac) ? verin_unbox_i32(_ac) : 0; }`
+    : `cur_active = 0;`;
+  const activitySeqExpr = activitySeqVw
+    ? `{ VerinVal _as = verin_machine_eval_view(m, ${activitySeqVw.id}, NULL, 0); cur_act_seq = verin_is_num(_as) ? (int64_t)verin_unbox_f64(_as) : 0; }`
+    : `cur_act_seq = 0;`;
+
+  const restartedCall = restartedEv
+    ? `      if (!h->done) verin_machine_step_fast(m, ${restartedEv.id}, NULL, 0);\n`
+    : "";
+  const shutdownCall = shutdownEv
+    ? `  if (!h->done) verin_machine_step_fast(m, ${shutdownEv.id}, NULL, 0);\n`
+    : "";
+
+  const tickLoop = tickEv
+    ? `  uint32_t prev_tseq = h->transition_seq;
+  int64_t prev_act_seq = -1;
+  int64_t last_active_ms = drv_mono_ms();
+  int64_t last_flush_ms = last_active_ms;
+  int32_t cur_active = 0;
+  int64_t cur_act_seq = 0;
+  ${activitySeqExpr}
+  prev_act_seq = cur_act_seq;
+  while (!h->done && !g_verin_stop) {
+    verin_machine_step_fast(m, ${tickEv.id}, NULL, 0);
+    int64_t now_ms = drv_mono_ms();
+    ${activeConnsExpr}
+    ${activitySeqExpr}
+    if (cur_active > 0 || cur_act_seq != prev_act_seq || h->transition_seq != prev_tseq) {
+      last_active_ms = now_ms;
+      prev_act_seq = cur_act_seq;
+      prev_tseq = h->transition_seq;
+    }
+    if (g_verin_drain_idle && cur_active == 0) {
+      break;
+    }
+    if (idle_timeout_ms > 0 && cur_active == 0 && (now_ms - last_active_ms) >= idle_timeout_ms) {
+      break;
+    }
+    if (snap_path && (now_ms - last_flush_ms) >= flush_interval_ms) {
+      int changed = drv_save_snapshot(m, snap_path, &last_snap, &last_snap_len, 0);
+      if (changed > 0) last_active_ms = now_ms;
+      last_flush_ms = now_ms;
+    }
   }\n`
     : "";
-  return `#include <stdint.h>
+
+  return `#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #include "machine.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 extern void verin_posix_set_args(int argc, char** argv) __attribute__((weak));
 #endif
 
-int main(int argc, char** argv) {
-#if defined(__GNUC__) || defined(__clang__)
-  if (verin_posix_set_args) verin_posix_set_args(argc, argv);
-#else
-  (void)argc; (void)argv;
-#endif
-  VerinMachine* m = verin_machine_new(100000000, 1);
-  verin_machine_start(m);
+static volatile sig_atomic_t g_verin_stop = 0;
+static volatile sig_atomic_t g_verin_drain_idle = 0;
+
+static void drv_on_stop_signal(int sig) {
+  (void)sig;
+  g_verin_stop = 1;
+}
+
+static void drv_on_drain_signal(int sig) {
+  (void)sig;
+  g_verin_drain_idle = 1;
+}
+
+static void drv_install_signals(void) {
+  struct sigaction sa;
+  memset(&sa, 0, sizeof(sa));
+  sa.sa_handler = drv_on_stop_signal;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0; /* No SA_RESTART so poll() wakes immediately on EINTR */
+  sigaction(SIGTERM, &sa, NULL);
+  sigaction(SIGINT, &sa, NULL);
+  sa.sa_handler = drv_on_drain_signal;
+  sigaction(SIGUSR1, &sa, NULL);
+}
+
+static int64_t drv_mono_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static int64_t drv_parse_duration_ms(const char* s) {
+  if (!s || !*s) return 0;
+  char* end = NULL;
+  double val = strtod(s, &end);
+  if (end == s || val <= 0.0) return 0;
+  double mult = 1000.0;
+  if (end && *end) {
+    if (strcmp(end, "ms") == 0) mult = 1.0;
+    else if (strcmp(end, "s") == 0) mult = 1000.0;
+    else if (strcmp(end, "m") == 0) mult = 60.0 * 1000.0;
+    else if (strcmp(end, "h") == 0) mult = 3600.0 * 1000.0;
+    else if (strcmp(end, "d") == 0) mult = 86400.0 * 1000.0;
+  }
+  return (int64_t)(val * mult);
+}
+
+${allowFs ? `static int drv_mkdir_p(const char* path, mode_t mode) {
+  char tmp[4096];
+  size_t n = strlen(path);
+  if (n == 0 || n >= sizeof(tmp)) return -1;
+  memcpy(tmp, path, n + 1);
+  for (char* p = tmp + 1; *p; p++) {
+    if (*p == '/') {
+      *p = '\\0';
+      if (mkdir(tmp, mode) != 0 && errno != EEXIST) return -1;
+      *p = '/';
+    }
+  }
+  if (mkdir(tmp, mode) != 0 && errno != EEXIST) return -1;
+  return 0;
+}
+
+static void drv_ensure_parent_dir(const char* filepath) {
+  char dir[4096];
+  size_t n = strlen(filepath);
+  if (n == 0 || n >= sizeof(dir)) return;
+  memcpy(dir, filepath, n + 1);
+  char* slash = strrchr(dir, '/');
+  if (slash && slash != dir) {
+    *slash = '\\0';
+    drv_mkdir_p(dir, 0750);
+  }
+}` : `static void drv_ensure_parent_dir(const char* filepath) { (void)filepath; }`}
+
+static int drv_write_all(int fd, const char* data, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+    ssize_t w = write(fd, data + off, len - off);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    off += (size_t)w;
+  }
+  return 0;
+}
+
+static int drv_write_atomic(const char* path, const char* data, size_t len) {
+  drv_ensure_parent_dir(path);
+  char tmp_path[4200];
+  snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path, (long)getpid());
+  int fd = open(tmp_path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+  if (fd < 0) return -1;
+  int ok = (drv_write_all(fd, data, len) == 0 && fsync(fd) == 0);
+  if (close(fd) != 0) ok = 0;
+  if (ok) ok = (rename(tmp_path, path) == 0);
+  if (!ok) unlink(tmp_path);
+  return ok ? 0 : -1;
+}
+
+static char* drv_read_file(const char* path, size_t* out_len) {
+  *out_len = 0;
+  FILE* f = fopen(path, "rb");
+  if (!f) return NULL;
+  if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+  long sz = ftell(f);
+  if (sz < 0 || sz > 32L * 1024L * 1024L) { fclose(f); return NULL; }
+  if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+  char* buf = (char*)malloc((size_t)sz + 1u);
+  if (!buf) { fclose(f); return NULL; }
+  size_t rd = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
+  fclose(f);
+  buf[rd] = '\\0';
+  *out_len = rd;
+  return buf;
+}
+
+static const char* drv_restore_err_msg(int32_t rc) {
+  switch (rc) {
+    case -1: return "invalid snapshot JSON";
+    case -2: return "unknown state in snapshot";
+    case -3: return "unsupported snapshot version (no matching migrate handler)";
+    case -4: return "post-restore invariant violated";
+    default: return "restore failed";
+  }
+}
+
+static int drv_save_snapshot(
+  VerinMachine* m,
+  const char* snap_path,
+  char** last_snap,
+  size_t* last_snap_len,
+  int force
+) {
   VerinRtHeader* h = (VerinRtHeader*)m;
-${tickLoop}  int rc = verin_is_num(h->output) ? verin_unbox_i32(h->output) : 0;
+  VerinVal sv = verin_machine_snapshot_json(m);
+  if (!verin_is_str(sv)) {
+    verin_rt_reset_step(h);
+    return -1;
+  }
+  VerinStr* s = verin_as_str(sv);
+  if (!force && *last_snap && *last_snap_len == s->len && memcmp(*last_snap, s->ptr, s->len) == 0) {
+    verin_rt_reset_step(h);
+    return 0;
+  }
+  int wr = drv_write_atomic(snap_path, s->ptr, s->len);
+  if (wr == 0) {
+    char* copy = (char*)realloc(*last_snap, s->len + 1u);
+    if (copy) {
+      memcpy(copy, s->ptr, s->len);
+      copy[s->len] = '\\0';
+      *last_snap = copy;
+      *last_snap_len = s->len;
+    }
+  }
+  verin_rt_reset_step(h);
+  return wr == 0 ? 1 : -1;
+}
+
+int main(int argc, char** argv) {
+  const char* snap_path = NULL;
+  const char* check_migrate_path = NULL;
+  int64_t idle_timeout_ms = 0;
+  int64_t flush_interval_ms = 5000;
+  (void)idle_timeout_ms;
+  (void)flush_interval_ms;
+
+  char** filtered_argv = (char**)malloc((size_t)(argc + 1) * sizeof(char*));
+  int filtered_argc = 0;
+  if (filtered_argv && argc > 0) filtered_argv[filtered_argc++] = argv[0];
+
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--snapshot") == 0 && i + 1 < argc) {
+      snap_path = argv[++i];
+    } else if (strcmp(argv[i], "--check-migrate") == 0 && i + 1 < argc) {
+      check_migrate_path = argv[++i];
+    } else if (strcmp(argv[i], "--idle-timeout") == 0 && i + 1 < argc) {
+      idle_timeout_ms = drv_parse_duration_ms(argv[++i]);
+    } else if (strcmp(argv[i], "--flush-interval") == 0 && i + 1 < argc) {
+      int64_t v = drv_parse_duration_ms(argv[++i]);
+      if (v > 0) flush_interval_ms = v;
+    } else if (filtered_argv) {
+      filtered_argv[filtered_argc++] = argv[i];
+    }
+  }
+  if (filtered_argv) filtered_argv[filtered_argc] = NULL;
+
+#if defined(__GNUC__) || defined(__clang__)
+  if (verin_posix_set_args) verin_posix_set_args(filtered_argv ? filtered_argc : argc, filtered_argv ? filtered_argv : argv);
+#endif
+
+  /* Dry-run migration check mode: never starts sockets or modifies snapshot file */
+  if (check_migrate_path) {
+    size_t slen = 0;
+    char* sbuf = drv_read_file(check_migrate_path, &slen);
+    if (!sbuf || slen == 0) {
+      free(sbuf);
+      free(filtered_argv);
+      printf("{\\"ok\\":false,\\"rc\\":-1,\\"error\\":\\"unable to read snapshot file\\"}\\n");
+      return 1;
+    }
+    VerinMachine* m = verin_machine_new(100000000, 0);
+    VerinRtHeader* h = (VerinRtHeader*)m;
+    int32_t rc = verin_machine_restore_json(m, verin_str_lit(h, sbuf, (uint32_t)slen));
+    free(sbuf);
+    if (rc < 0) {
+      printf("{\\"ok\\":false,\\"rc\\":%d,\\"error\\":\\"%s\\"}\\n", (int)rc, drv_restore_err_msg(rc));
+      verin_machine_free(m);
+      free(filtered_argv);
+      return 1;
+    }
+    verin_rt_reset_step(h);
+    VerinVal out_sv = verin_machine_snapshot_json(m);
+    VerinStr* os = verin_is_str(out_sv) ? verin_as_str(out_sv) : NULL;
+    printf("{\\"ok\\":true,\\"migrated\\":%s,\\"rc\\":%d,\\"snapshot\\":%.*s}\\n",
+      rc == 1 ? "true" : "false",
+      (int)rc,
+      os ? (int)os->len : 4,
+      os ? os->ptr : "null");
+    verin_machine_free(m);
+    free(filtered_argv);
+    return 0;
+  }
+
+  drv_install_signals();
+
+  VerinMachine* m = verin_machine_new(100000000, 1);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  char* last_snap = NULL;
+  size_t last_snap_len = 0;
+  int restored = 0;
+
+  if (snap_path) {
+    size_t slen = 0;
+    char* sbuf = drv_read_file(snap_path, &slen);
+    if (sbuf && slen > 0) {
+      int32_t rrc = verin_machine_restore_json(m, verin_str_lit(h, sbuf, (uint32_t)slen));
+      free(sbuf);
+      if (rrc < 0) {
+        fprintf(stderr, "verin: failed to restore snapshot '%s' (rc=%d: %s)\\n",
+          snap_path, (int)rrc, drv_restore_err_msg(rrc));
+        verin_machine_free(m);
+        free(filtered_argv);
+        return 1;
+      }
+      verin_rt_reset_step(h);
+      restored = 1;
+${restartedCall}    } else {
+      free(sbuf);
+    }
+  }
+
+  if (!restored) {
+    verin_machine_start(m);
+  }
+
+${tickLoop}${shutdownCall}  if (snap_path) {
+    (void)drv_save_snapshot(m, snap_path, &last_snap, &last_snap_len, 1);
+  }
+
+  int rc = (g_verin_stop || g_verin_drain_idle)
+    ? 0
+    : (verin_is_num(h->output) ? verin_unbox_i32(h->output) : 0);
+  free(last_snap);
   verin_machine_free(m);
+  free(filtered_argv);
   return rc;
 }
 `;
@@ -682,7 +999,8 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     } else {
       const driverPath = join(workDir, "driver.c");
       const driverSrc =
-        options.driverCSource ?? (kind === "app" ? emitNativeAppDriverC(checked) : emitNativeCliDriverC(checked));
+        options.driverCSource ??
+        (kind === "app" ? emitNativeAppDriverC(checked, allowSet.has("fs")) : emitNativeCliDriverC(checked));
       writeFileSync(driverPath, driverSrc, "utf8");
       linkArgs.push(
         `-I${RUNTIME_DIR}`,

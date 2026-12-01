@@ -45,6 +45,7 @@ import {
   formatDoctorReport,
   traceExecution,
   formatTraceTimeline,
+  runServiceCommand,
   type EmitWasmOptions,
   type InitTemplateName,
   type ExecutionMode,
@@ -88,6 +89,7 @@ function usage(exitCode = 1): never {
       "  verin replay <instance-id> [--db ./verin.db] [--json]",
       "  verin init [mcp-sandbox|durable-workflow|binary-protocol|scxml-statechart] [--dir dir] [--force] [--list]",
       "  verin diff <old.verin> <new.verin> [--json]",
+      "  verin service <install|upgrade|start|stop|restart|rollback|uninstall|list|status|logs|snapshot> ...",
       "  verin bench <file.verin> [--view name] [--args '[...]'] [--iters n] [--skip-native] [--lto off|thin|full] [--json]",
       "  verin doctor [--dir path] [--verify] [--no-scan] [--json]",
       "  verin lsp",
@@ -324,6 +326,20 @@ if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
   }
 } else if (cmd === "skill") {
   process.stdout.write(getAgentPrimer());
+} else if (cmd === "service") {
+  const wantJson = args.includes("--json");
+  runServiceCommand(args.slice(1))
+    .then((res) => {
+      if (wantJson) console.log(JSON.stringify({ ok: res.ok, ...res.data, message: res.message }, null, 2));
+      else if (res.message) (res.ok ? console.log : console.error)(res.message);
+      if (!res.ok) process.exit(res.exitCode);
+    })
+    .catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (wantJson) console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
+      else console.error(msg);
+      process.exit(1);
+    });
 } else if (cmd === "doctor") {
   let dir: string | undefined;
   let verifyFiles = false;

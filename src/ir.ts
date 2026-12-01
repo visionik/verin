@@ -15,6 +15,7 @@ export interface IrFieldSlot {
   structFieldIdx: number;
   irType: "f64" | "val";
   sealed: boolean;
+  transient?: boolean;
 }
 
 export interface IrStateMeta {
@@ -719,6 +720,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
       structFieldIdx: nextIdx++,
       irType: numericRootVars.has(v.name) ? "f64" : "val",
       sealed: v.sealed,
+      ...(v.transient ? { transient: true } : {}),
     };
     fields.push(slot);
     rootFieldByName.set(v.name, slot);

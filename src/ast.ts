@@ -329,6 +329,7 @@ export interface VarDecl {
   name: string;
   typeName?: string;
   sealed: boolean;
+  transient?: boolean;
   init: Expr;
   span: Span;
 }

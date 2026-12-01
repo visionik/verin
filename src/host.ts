@@ -696,9 +696,24 @@ export function createLiveMachine(
   const shouldJournal = options.recordJournal ?? !isFastMode;
   const isLazySnapshots = options.lazySnapshots ?? isFastMode;
 
+  const transientVars = new Set<string>(
+    (manifest.vars ?? []).filter((v) => v.transient).map((v) => v.name),
+  );
   const rt = createRuntime(wasmBytes, manifest, snapshot, options);
   let initialResult: StepResult;
   if (restoredSnapshot) {
+    snapshot.rootVars ??= {};
+    snapshot.stateVars ??= {};
+    snapshot.stateArgs ??= {};
+    snapshot.inputs ??= {};
+    if (transientVars.size > 0) {
+      const savedDurable = { ...snapshot.rootVars };
+      rt.exports.init_machine();
+      for (const [k, v] of Object.entries(savedDurable)) {
+        if (!transientVars.has(k)) snapshot.rootVars[k] = v;
+      }
+      rt.pinDurableHeap();
+    }
     rt.initSecretsOnly();
     rt.loadNumGlobals();
     initialResult = rt.toStepResult(true);
@@ -957,7 +972,11 @@ export function createLiveMachine(
     getSnapshot(): Snapshot {
       rt.flushNumGlobals();
       if (isLazySnapshots && !snapshot.done) rt.refreshWaiting();
-      return JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+      const copy = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+      if (transientVars.size > 0 && copy.rootVars) {
+        for (const tv of transientVars) delete copy.rootVars[tv];
+      }
+      return copy;
     },
   };
 }
