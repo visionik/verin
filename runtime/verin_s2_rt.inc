@@ -49,9 +49,22 @@ int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t 
   const uint8_t* p = NULL; uint32_t n = 0;
   verin_val_as_bytes(h, bv, &p, &n);
   if (from < 0) from = 0;
-  if ((uint32_t)from >= n) return -1;
-  const uint8_t* hit = (const uint8_t*)memchr(p + from, needle & 0xff, n - (uint32_t)from);
+  uint32_t i = (uint32_t)from;
+  if (i >= n) return -1;
+#if defined(__wasm_simd128__)
+  v128_t vb = wasm_i8x16_splat((int8_t)(needle & 0xff));
+  while (i + 16u <= n) {
+    uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
+    if (m != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(m));
+    i += 16u;
+  }
+  uint8_t b = (uint8_t)(needle & 0xff);
+  for (; i < n; i++) if (p[i] == b) return (int32_t)i;
+  return -1;
+#else
+  const uint8_t* hit = (const uint8_t*)memchr(p + i, needle & 0xff, n - i);
   return hit ? (int32_t)(hit - p) : -1;
+#endif
 }
 
 int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle) {
@@ -66,6 +79,24 @@ int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle) {
       i -= 16;
       int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
       if (mask != 0) return i + (31 - __builtin_clz((unsigned)mask));
+    }
+  }
+#elif defined(__AVX2__)
+  if (i >= 32) {
+    __m256i vb = _mm256_set1_epi8((char)b);
+    while (i >= 32) {
+      i -= 32;
+      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
+      if (mask != 0u) return i + (31 - __builtin_clz(mask));
+    }
+  }
+#elif defined(__SSE2__)
+  if (i >= 16) {
+    __m128i vb = _mm_set1_epi8((char)b);
+    while (i >= 16) {
+      i -= 16;
+      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
+      if (mask != 0u) return i + (31 - __builtin_clz(mask));
     }
   }
 #endif
@@ -124,6 +155,48 @@ int32_t verin_bytes_find_any(VerinRtHeader* h, VerinVal bv, VerinVal setv, int32
     }
     return -1;
   }
+#elif defined(__AVX2__)
+  if (m <= 4u && n - i >= 32u) {
+    __m256i v0 = _mm256_set1_epi8((char)s[0]);
+    __m256i v1 = _mm256_set1_epi8((char)s[m > 1u ? 1u : 0u]);
+    __m256i v2 = _mm256_set1_epi8((char)s[m > 2u ? 2u : 0u]);
+    __m256i v3 = _mm256_set1_epi8((char)s[m > 3u ? 3u : 0u]);
+    for (; i + 32u <= n; i += 32u) {
+      __m256i ch = _mm256_loadu_si256((const __m256i*)(p + i));
+      __m256i eq = _mm256_or_si256(
+        _mm256_or_si256(_mm256_cmpeq_epi8(ch, v0), _mm256_cmpeq_epi8(ch, v1)),
+        _mm256_or_si256(_mm256_cmpeq_epi8(ch, v2), _mm256_cmpeq_epi8(ch, v3))
+      );
+      uint32_t mask = (uint32_t)_mm256_movemask_epi8(eq);
+      if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
+    }
+    for (; i < n; i++) {
+      uint8_t c = p[i];
+      for (uint32_t k = 0; k < m; k++) if (c == s[k]) return (int32_t)i;
+    }
+    return -1;
+  }
+#elif defined(__SSE2__)
+  if (m <= 4u && n - i >= 16u) {
+    __m128i v0 = _mm_set1_epi8((char)s[0]);
+    __m128i v1 = _mm_set1_epi8((char)s[m > 1u ? 1u : 0u]);
+    __m128i v2 = _mm_set1_epi8((char)s[m > 2u ? 2u : 0u]);
+    __m128i v3 = _mm_set1_epi8((char)s[m > 3u ? 3u : 0u]);
+    for (; i + 16u <= n; i += 16u) {
+      __m128i ch = _mm_loadu_si128((const __m128i*)(p + i));
+      __m128i eq = _mm_or_si128(
+        _mm_or_si128(_mm_cmpeq_epi8(ch, v0), _mm_cmpeq_epi8(ch, v1)),
+        _mm_or_si128(_mm_cmpeq_epi8(ch, v2), _mm_cmpeq_epi8(ch, v3))
+      );
+      uint32_t mask = (uint32_t)_mm_movemask_epi8(eq);
+      if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
+    }
+    for (; i < n; i++) {
+      uint8_t c = p[i];
+      for (uint32_t k = 0; k < m; k++) if (c == s[k]) return (int32_t)i;
+    }
+    return -1;
+  }
 #endif
   uint8_t tbl[256];
   memset(tbl, 0, sizeof(tbl));
@@ -146,6 +219,22 @@ int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle) {
     for (; i + 16 <= n; i += 16) {
       int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
       c += __builtin_popcount((unsigned)mask);
+    }
+  }
+#elif defined(__AVX2__)
+  if (n >= 32u) {
+    __m256i vb = _mm256_set1_epi8((char)b);
+    for (; i + 32u <= n; i += 32u) {
+      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
+      c += __builtin_popcount(mask);
+    }
+  }
+#elif defined(__SSE2__)
+  if (n >= 16u) {
+    __m128i vb = _mm_set1_epi8((char)b);
+    for (; i + 16u <= n; i += 16u) {
+      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
+      c += __builtin_popcount(mask);
     }
   }
 #endif
@@ -214,22 +303,35 @@ VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv) {
   VerinTypedBuf* out = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
   if (n == 0) return outv;
   if (ml == 0) { memcpy(out->data, p, n); return outv; }
-  if (ml == 4) {
-    /* Fast WebSocket 4-byte mask path (16B/cycle WASM SIMD128 + AVX2/NEON!) */
-    uint32_t mk;
-    memcpy(&mk, m, 4);
+  if (ml == 1 || ml == 2 || ml == 4 || ml == 8 || ml == 16) {
+    /* Fast power-of-2 repeating mask XOR (WebSocket 4-byte mask + 1/2/8/16B keys: 32B/cycle AVX2, 16B/cycle SSE2/WASM!) */
+    uint8_t rep[32];
+    for (uint32_t k = 0; k < 32u; k++) rep[k] = m[k & (ml - 1u)];
     uint32_t i = 0;
 #if defined(__wasm_simd128__)
-    v128_t vmk = wasm_i32x4_splat((int32_t)mk);
-    for (; i + 16 <= n; i += 16) {
+    v128_t vmk = wasm_v128_load(rep);
+    for (; i + 16u <= n; i += 16u) {
       wasm_v128_store(out->data + i, wasm_v128_xor(wasm_v128_load(p + i), vmk));
     }
-#endif
-    uint64_t mk8 = (uint64_t)mk | ((uint64_t)mk << 32);
-    for (; i + 8 <= n; i += 8) {
-      uint64_t v; memcpy(&v, p + i, 8); v ^= mk8; memcpy(out->data + i, &v, 8);
+#elif defined(__AVX2__)
+    __m256i vmk = _mm256_loadu_si256((const __m256i*)rep);
+    for (; i + 32u <= n; i += 32u) {
+      _mm256_storeu_si256((__m256i*)(out->data + i), _mm256_xor_si256(_mm256_loadu_si256((const __m256i*)(p + i)), vmk));
     }
-    for (; i < n; i++) out->data[i] = p[i] ^ m[i & 3];
+#elif defined(__SSE2__)
+    __m128i vmk = _mm_loadu_si128((const __m128i*)rep);
+    for (; i + 16u <= n; i += 16u) {
+      _mm_storeu_si128((__m128i*)(out->data + i), _mm_xor_si128(_mm_loadu_si128((const __m128i*)(p + i)), vmk));
+    }
+#endif
+    uint64_t mk8;
+    memcpy(&mk8, rep, 8);
+    if (ml <= 8u) {
+      for (; i + 8u <= n; i += 8u) {
+        uint64_t v; memcpy(&v, p + i, 8); v ^= mk8; memcpy(out->data + i, &v, 8);
+      }
+    }
+    for (; i < n; i++) out->data[i] = p[i] ^ m[i & (ml - 1u)];
     return outv;
   }
   for (uint32_t i = 0; i < n; i++) out->data[i] = p[i] ^ m[i % ml];
