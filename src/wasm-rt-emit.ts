@@ -1113,7 +1113,7 @@ class WasmFnEmitter {
   private static readonly METHOD_BITWISE_UN = new Set(["bnot", "popcnt", "clz", "ctz", "bswap"]);
   private static readonly METHOD_SUB_NS = new Set([
     "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "take", "skip", "peek", "next",
-    "hex", "base64", "url", "utf8", "heap", "bit", "wrap", "clamp",
+    "hex", "base64", "url", "utf8", "uri", "heap", "bit", "wrap", "clamp",
     "while", "until", "u64", "first", "has", "starts", "ends",
   ]);
 
@@ -4573,6 +4573,14 @@ class WasmFnEmitter {
       if (mName === "hex.encode" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv);
         this.callImp("verin_bytes_hex_encode", [I32, I64], [I64]); return;
+      }
+      if ((mName === "uri.encode" || mName === "uriEncode") && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(recv);
+        this.callImp("verin_str_uri_encode", [I32, I64], [I64]); return;
+      }
+      if ((mName === "uri.decode" || mName === "uriDecode") && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(recv);
+        this.callImp("verin_str_uri_decode", [I32, I64], [I64]); return;
       }
       if (mName === "base64.encode" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.i32(0);
