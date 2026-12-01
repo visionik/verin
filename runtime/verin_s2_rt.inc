@@ -683,11 +683,68 @@ static uint32_t verin_crc32_run(const uint32_t tbl[4][256], const uint8_t* p, ui
   return c ^ 0xffffffffu;
 }
 
+#if defined(__PCLMUL__) && defined(__SSE4_1__)
+static uint32_t verin_crc32_pclmul(const uint8_t* p, uint32_t n) {
+  if (n < 64u) {
+    verin_init_crc_tables();
+    return verin_crc32_run(verin_crc32_tbl, p, n);
+  }
+  /* Intel PCLMULQDQ IEEE 802.3 CRC-32 (0xedb88320 reflected) 4x16B folding */
+  __m128i x0 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)(p + 0)), _mm_cvtsi32_si128((int)0xffffffffu));
+  __m128i x1 = _mm_loadu_si128((const __m128i*)(p + 16));
+  __m128i x2 = _mm_loadu_si128((const __m128i*)(p + 32));
+  __m128i x3 = _mm_loadu_si128((const __m128i*)(p + 48));
+  uint32_t i = 64u;
+  const __m128i rk12 = _mm_set_epi64x(0x00000001c6e41596LL, 0x0000000154442bd4LL); /* k2, k1 */
+  while (i + 64u <= n) {
+    __m128i t0 = _mm_clmulepi64_si128(x0, rk12, 0x00);
+    __m128i t1 = _mm_clmulepi64_si128(x1, rk12, 0x00);
+    __m128i t2 = _mm_clmulepi64_si128(x2, rk12, 0x00);
+    __m128i t3 = _mm_clmulepi64_si128(x3, rk12, 0x00);
+    x0 = _mm_xor_si128(_mm_xor_si128(t0, _mm_clmulepi64_si128(x0, rk12, 0x11)), _mm_loadu_si128((const __m128i*)(p + i + 0)));
+    x1 = _mm_xor_si128(_mm_xor_si128(t1, _mm_clmulepi64_si128(x1, rk12, 0x11)), _mm_loadu_si128((const __m128i*)(p + i + 16)));
+    x2 = _mm_xor_si128(_mm_xor_si128(t2, _mm_clmulepi64_si128(x2, rk12, 0x11)), _mm_loadu_si128((const __m128i*)(p + i + 32)));
+    x3 = _mm_xor_si128(_mm_xor_si128(t3, _mm_clmulepi64_si128(x3, rk12, 0x11)), _mm_loadu_si128((const __m128i*)(p + i + 48)));
+    i += 64u;
+  }
+  /* Fold 4 vectors -> 1 vector */
+  const __m128i rk34 = _mm_set_epi64x(0x00000000ccaa009eLL, 0x00000001751997d0LL); /* k4, k3 */
+  x1 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x0, rk34, 0x00), _mm_clmulepi64_si128(x0, rk34, 0x11)), x1);
+  x2 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x1, rk34, 0x00), _mm_clmulepi64_si128(x1, rk34, 0x11)), x2);
+  x0 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x2, rk34, 0x00), _mm_clmulepi64_si128(x2, rk34, 0x11)), x3);
+  while (i + 16u <= n) {
+    x0 = _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(x0, rk34, 0x00), _mm_clmulepi64_si128(x0, rk34, 0x11)),
+                       _mm_loadu_si128((const __m128i*)(p + i)));
+    i += 16u;
+  }
+  /* Fold 128 -> 64 bits */
+  __m128i t = _mm_clmulepi64_si128(x0, rk34, 0x10); /* lo64 * k4 */
+  x0 = _mm_xor_si128(_mm_srli_si128(x0, 8), t);
+  const __m128i mask32 = _mm_set_epi32(0, 0, 0, (int)0xffffffffu);
+  const __m128i rk5 = _mm_set_epi64x(0, 0x0000000163cd6124LL);
+  x0 = _mm_xor_si128(_mm_srli_si128(x0, 4), _mm_clmulepi64_si128(_mm_and_si128(x0, mask32), rk5, 0x00));
+  /* Barrett reduction 64 -> 32 bits */
+  const __m128i rbar = _mm_set_epi64x(0x00000001db710641LL, 0x00000001f7011641LL); /* poly, mu */
+  __m128i q = _mm_clmulepi64_si128(_mm_and_si128(x0, mask32), rbar, 0x00);
+  q = _mm_clmulepi64_si128(_mm_and_si128(q, mask32), rbar, 0x10);
+  uint32_t c = (uint32_t)_mm_extract_epi32(_mm_xor_si128(x0, q), 1);
+  if (i < n) {
+    verin_init_crc_tables();
+    for (; i < n; i++) c = verin_crc32_tbl[0][(c ^ p[i]) & 0xff] ^ (c >> 8);
+  }
+  return c ^ 0xffffffffu;
+}
+#endif
+
 double verin_bytes_crc32(VerinRtHeader* h, VerinVal bv) {
-  verin_init_crc_tables();
   const uint8_t* p = NULL; uint32_t n = 0;
   verin_val_as_bytes(h, bv, &p, &n);
+#if defined(__PCLMUL__) && defined(__SSE4_1__)
+  return (double)verin_crc32_pclmul(p, n);
+#else
+  verin_init_crc_tables();
   return (double)verin_crc32_run(verin_crc32_tbl, p, n);
+#endif
 }
 
 #if defined(__ARM_FEATURE_CRC32)
@@ -3391,10 +3448,97 @@ static VerinVal verin_path_norm_raw(VerinRtHeader* h, const char* p, uint32_t n)
 
 typedef struct { int version; uint8_t bytes[16]; uint32_t v4; } VerinParsedIp;
 
+#if defined(__SSSE3__)
+typedef struct {
+  uint8_t shuf[16];
+  uint16_t expected_mask;
+  uint8_t valid;
+  uint8_t pad;
+} VerinIpv4LutEntry;
+
+static VerinIpv4LutEntry verin_ipv4_lut[256];
+static int verin_ipv4_lut_ready = 0;
+
+static void verin_init_ipv4_lut(void) {
+  if (__builtin_expect(verin_ipv4_lut_ready, 1)) return;
+  memset(verin_ipv4_lut, 0, sizeof(verin_ipv4_lut));
+  for (int l0 = 1; l0 <= 3; l0++) {
+    for (int l1 = 1; l1 <= 3; l1++) {
+      for (int l2 = 1; l2 <= 3; l2++) {
+        for (int l3 = 1; l3 <= 3; l3++) {
+          int d0 = l0, d1 = d0 + 1 + l1, d2 = d1 + 1 + l2, end = d2 + 1 + l3;
+          uint16_t mask = (uint16_t)((1u << d0) | (1u << d1) | (1u << d2) | (1u << end));
+          uint8_t h = (uint8_t)(((uint32_t)mask * 58865u) >> 14);
+          VerinIpv4LutEntry* e = &verin_ipv4_lut[h];
+          e->expected_mask = mask;
+          e->valid = 1;
+          int lens[4] = { l0, l1, l2, l3 };
+          int pos = 0;
+          for (int o = 0; o < 4; o++) {
+            int l = lens[o];
+            e->shuf[o * 4 + 0] = 0x80;
+            e->shuf[o * 4 + 1] = (l == 3) ? (uint8_t)(pos + 0) : 0x80;
+            e->shuf[o * 4 + 2] = (l >= 2) ? (uint8_t)(pos + l - 2) : 0x80;
+            e->shuf[o * 4 + 3] = (uint8_t)(pos + l - 1);
+            pos += l + (o < 3 ? 1 : 0);
+          }
+        }
+      }
+    }
+  }
+  verin_ipv4_lut_ready = 1;
+}
+#endif
+
 static int verin_ip_parse_raw(const char* raw, uint32_t n, VerinParsedIp* out) {
   while (n > 0 && verin_u8_is_ws((uint8_t)raw[0])) { raw++; n--; }
   while (n > 0 && verin_u8_is_ws((uint8_t)raw[n - 1])) n--;
   if (n == 0) return 0;
+#if defined(__SSSE3__)
+  if (n >= 7u && n <= 15u) {
+    uint8_t buf[16] = {0};
+    if (n >= 8u) {
+      memcpy(buf, raw, 8);
+      memcpy(buf + n - 8u, raw + n - 8u, 8);
+    } else {
+      memcpy(buf, raw, 4);
+      memcpy(buf + 3, raw + 3, 4);
+    }
+    __m128i vraw = _mm_loadu_si128((const __m128i*)buf);
+    uint32_t dot_mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(vraw, _mm_set1_epi8('.')));
+    uint32_t col_mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(vraw, _mm_set1_epi8(':')));
+    if (dot_mask != 0 && col_mask == 0) {
+      verin_init_ipv4_lut();
+      uint32_t len_mask = (1u << n) - 1u;
+      uint32_t key = (dot_mask & len_mask) | (1u << n);
+      uint8_t h = (uint8_t)((key * 58865u) >> 14);
+      const VerinIpv4LutEntry* e = &verin_ipv4_lut[h];
+      if (!e->valid || e->expected_mask != (uint16_t)key) return 0;
+      __m128i digits = _mm_sub_epi8(vraw, _mm_set1_epi8('0'));
+      __m128i bad = _mm_cmpgt_epi8(_mm_xor_si128(digits, _mm_set1_epi8((char)0x80)),
+                                   _mm_set1_epi8((char)(9 ^ 0x80)));
+      if (((uint32_t)_mm_movemask_epi8(bad) & len_mask & ~dot_mask) != 0) return 0;
+      __m128i sm = _mm_loadu_si128((const __m128i*)e->shuf);
+      __m128i aligned = _mm_shuffle_epi8(digits, sm);
+      __m128i is_zero = _mm_cmpeq_epi8(aligned, _mm_setzero_si128());
+      __m128i present = _mm_cmpgt_epi8(sm, _mm_set1_epi8(-1));
+      uint32_t zp = (uint32_t)_mm_movemask_epi8(_mm_and_si128(is_zero, present));
+      uint32_t pr = (uint32_t)_mm_movemask_epi8(present);
+      if (((zp & 0x2222u) | ((~((pr & 0x2222u) << 1)) & (zp & 0x4444u))) != 0) return 0;
+      __m128i w8 = _mm_setr_epi8(0, 100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1, 0, 100, 10, 1);
+      __m128i octs32 = _mm_madd_epi16(_mm_maddubs_epi16(aligned, w8), _mm_set1_epi16(1));
+      if (_mm_movemask_epi8(_mm_cmpgt_epi32(octs32, _mm_set1_epi32(255))) != 0) return 0;
+      __m128i b_shuf = _mm_setr_epi8(0, 4, 8, 12, 12, 8, 4, 0, -1, -1, -1, -1, -1, -1, -1, -1);
+      __m128i packed = _mm_shuffle_epi8(octs32, b_shuf);
+      uint64_t both = (uint64_t)_mm_cvtsi128_si64(packed);
+      uint32_t b_le = (uint32_t)both;
+      out->version = 4;
+      memcpy(out->bytes, &b_le, 4);
+      out->v4 = (uint32_t)(both >> 32);
+      return 1;
+    }
+  }
+#endif
   if (memchr(raw, ':', n) != NULL) {
     /* IPv6 */
     uint16_t left[8], right[8]; int nl = 0, nr = 0, seen_dc = 0;
@@ -3494,8 +3638,64 @@ int32_t verin_ip_is_loopback(VerinRtHeader* h, VerinVal addrv) {
   return ip.bytes[15] == 1;
 }
 
+static inline int verin_path_is_clean_simd(const char* p, uint32_t n) {
+  if (n == 0) return 0;
+  if (n == 1) return p[0] != '.';
+  if (p[0] == '.' || p[n - 1u] == '/') return 0;
+  uint32_t i = 0;
+  uint32_t prev_slash = 0;
+#if defined(__AVX2__)
+  if (n >= 32u) {
+    const __m256i vsl = _mm256_set1_epi8('/');
+    const __m256i vdt = _mm256_set1_epi8('.');
+    for (; i + 32u <= n; i += 32u) {
+      __m256i v = _mm256_loadu_si256((const __m256i*)(p + i));
+      uint32_t ms = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, vsl));
+      uint32_t md = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, vdt));
+      uint32_t prev_shifted = (ms << 1) | prev_slash;
+      if ((prev_shifted & (ms | md)) != 0) return 0;
+      prev_slash = ms >> 31;
+    }
+  }
+#endif
+#if defined(__SSE2__)
+  if (n - i >= 16u) {
+    const __m128i vsl = _mm_set1_epi8('/');
+    const __m128i vdt = _mm_set1_epi8('.');
+    for (; i + 16u <= n; i += 16u) {
+      __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
+      uint32_t ms = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, vsl));
+      uint32_t md = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, vdt));
+      uint32_t prev_shifted = ((ms << 1) | prev_slash) & 0xffffu;
+      if ((prev_shifted & (ms | md)) != 0) return 0;
+      prev_slash = (ms >> 15) & 1u;
+    }
+  }
+#elif defined(__wasm_simd128__)
+  if (n - i >= 16u) {
+    const v128_t vsl = wasm_i8x16_splat('/');
+    const v128_t vdt = wasm_i8x16_splat('.');
+    for (; i + 16u <= n; i += 16u) {
+      v128_t v = wasm_v128_load(p + i);
+      uint32_t ms = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(v, vsl));
+      uint32_t md = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(v, vdt));
+      uint32_t prev_shifted = ((ms << 1) | prev_slash) & 0xffffu;
+      if ((prev_shifted & (ms | md)) != 0) return 0;
+      prev_slash = (ms >> 15) & 1u;
+    }
+  }
+#endif
+  for (; i < n; i++) {
+    char c = p[i];
+    if (prev_slash && (c == '/' || c == '.')) return 0;
+    prev_slash = (c == '/');
+  }
+  return 1;
+}
+
 VerinVal verin_path_norm(VerinRtHeader* h, VerinVal v) {
   VerinStr* s = verin_val_to_sstr(h, v);
+  if (verin_path_is_clean_simd(s->ptr, s->len)) return verin_tag_ptr(VERIN_TAG_STR, s);
   return verin_path_norm_raw(h, s->ptr, s->len);
 }
 
