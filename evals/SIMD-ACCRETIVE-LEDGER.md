@@ -5,10 +5,10 @@
 
 | Stage | Count | Default |
 |---|---:|---|
-| **Accretive** (proven, live) | 32 | `true` |
+| **Accretive** (proven, live) | 41 | `true` |
 | **Banked** (folded into core) | 0 | core |
 | **Open Bets** (testing) | 0 | `false` |
-| **Dilutive** (rejected tombstones) | 2 | `false` |
+| **Dilutive** (rejected tombstones) | 3 | `false` |
 
 ## Unit Economics Scorecard
 
@@ -24,7 +24,7 @@
 | Objective | `wasmSimdLatencyNs` | lower | WASM SIMD128 (Safe WASM wasm-lm and Fast wasm-rt) per-operation latency |
 | Objective | `throughputGBs` | higher | Effective data-processing throughput on bulk buffers/strings/typed arrays |
 
-## Accretive (Live Defaults) (32)
+## Accretive (Live Defaults) (41)
 
 | Bet | Metric | Evidence |
 |---|---|---|
@@ -60,6 +60,15 @@
 | `bet125_4blk_karatsuba_ghash_8blk_aesni_and_midstate_pbkdf2` | nativeLatencyNs, throughputGBs, crossEngineParity | ghash_4KB 3,550 -> 874.4 ns (4.06x, 4.68 GB/s); ghash_32KB 27,155 -> 6,858 ns (3.96x, 4.78 GB/s); aes256_gcm_4KB 5,531 -> 2,351 ns (2.35x on top of Bet 108 = 215.6x total, 1.74 GB/s AEAD); pbkdf2_sha256_2000 2,947 -> 1,179 us (2.50x); hmac_sha256_4KB 22,940 -> 19,283 ns (1.19x). 8/8 3-engine crypto parity tests bit-exact. |
 | `bet126_safe_wasm_v128_bytes_eq_xor_find_count` | wasmSimdLatencyNs, testPassRate | Safe WASM 4KB u8[]: bytes.eq 464,831 -> 1,347 ns (345.03x); bytes.xor(same) 508,613 -> 2,114 ns (240.59x); bytes.find 198,927 -> 2,014 ns (98.78x); bytes.count 295,252 -> 3,675 ns (80.35x); bytes.xor(4B mask) 282,872 -> 4,415 ns (64.07x). 21/21 parity tests pass. |
 | `bet127_safe_wasm_zero_host_lm_fused_pipes_and_v128_f32` | wasmSimdLatencyNs, testPassRate | Safe WASM 4K arrays: whereCountF64 1,003 ms -> 11.2 us (89,849x); mapSumF64 745 ms -> 16.8 us (44,271x); whereMapSumF64 716 ms -> 18.9 us (37,890x); soaWhereMapSum 732 ms -> 21.2 us (34,608x); whereAvgI32 676 ms -> 21.5 us (31,411x); f32[] sum 354 -> 4.30 us (82.3x); f32[] max 404 -> 4.91 us (82.4x). 14/14 parity tests pass. |
+| `bet129_wasm_rt_zero_alloc_unboxed_fused_pipes` | wasmSimdLatencyNs, crossEngineParity | Fast i64 WASM 4K arrays: whereMapSumF64 15.37x; whereAvgI32 10.16x; whereCountF64 9.74x; mapSumF64 9.69x. 17/17 3-engine parity tests pass. |
+| `bet130_llvm_affine_strided_hoist_fma_and_branchless_select` | nativeLatencyNs, throughputGBs, crossEngineParity | LLVM Native anti-LICM 4K loops: handwrittenMaxF64 5,830 -> 372.3 ns (15.66x, 88.0 GB/s AVX2 vmaxpd); handwrittenSumPos 8,951 -> 888.7 ns (10.07x, 36.9 GB/s); rgbaLuma 4,035 -> 677.4 ns (5.96x); dotProductF64 6,207 -> 1,084.2 ns (5.72x, 60.4 GB/s AVX2 FMA); complexDot 4,682 -> 1,584.2 ns (2.96x, 41.4 GB/s). 26/26 tests pass. |
+| `bet131_single_pass_simd_str_replace_and_swar_int_parse` | nativeLatencyNs, crossEngineParity | replace_url_4KB 10,353 -> 1,847 ns (5.61x); replace_crlf_4KB 3,753 -> 1,298 ns (2.89x); replace_1to3_4KB 2,875 -> 1,341 ns (2.14x); parse_i64_x8 197.6 -> 100.1 ns (1.97x); parse_u64_x8 140.7 -> 76.1 ns (1.85x); parse_hex_x8 156.6 -> 127.9 ns (1.22x). Portable -Werror + 13/13 tests pass. |
+| `bet132_wasm_rt_loop_invariant_affine_tbuf_hoisting` | wasmSimdLatencyNs, crossEngineParity | Fast i64 WASM 4K loops: xorU32 67,260 -> 7,183 ns (9.36x); saxpyF64 24,952 -> 4,789 ns (5.21x); dotProductF64 33,968 -> 7,585 ns (4.48x); stencilF64 58,579 -> 14,643 ns (4.00x); rgbaLuma 13,392 -> 3,555 ns (3.77x). 16/16 3-engine parity tests pass. |
+| `bet133_safe_wasm_affine_tbuf_and_soa_hoisting` | wasmSimdLatencyNs, crossEngineParity | Safe WASM 4K loops: soaStep 4,272,011 -> 33,743 ns (126.60x); stencilF64 191,229 -> 25,409 ns (7.53x); saxpyF64 146,535 -> 28,877 ns (5.07x); dotProductF64 96,186 -> 24,539 ns (3.92x); rgbaLuma 52,673 -> 23,135 ns (2.28x); xorU32 132,766 -> 67,967 ns (1.95x). 17/17 tests pass. |
+| `bet134_2digit_u8_lut_direct_json_fmt_and_avx2_base64` | nativeLatencyNs, throughputGBs, crossEngineParity | 12/12 bit-exact benchmarks: json_encode_u8_4KB 78,910 -> 4,614 ns (17.10x); crypto_b64_dec_4KB 17,025 -> 1,011 ns (16.84x, 5.4 GB/s); crypto_b64_enc_4KB 6,876 -> 581 ns (11.83x, 7.0 GB/s); json_encode_u32_4KB 280,108 -> 54,998 ns (5.09x); intlist_1K 3.34x; f64_1K 3.18x; i32_4KB 2.82x; to_str_ints 2.04x; str_builder_int 1.99x; bytes_b64_dec 1.97x; bytes_b64_enc 1.79x; json_encode_str_4KB 1.76x (8.9 GB/s). Portable -Werror + 27/27 tests pass; verin_rt.wasm shrank 332K -> 330K. |
+| `bet135_avx2_hex_nibble_lut_find_any_simd_path_and_streaming_hmac` | nativeLatencyNs, throughputGBs, crossEngineParity | 6/6 bit-exact benchmarks: find_any_8delims_4KB 3,421 -> 275.6 ns (12.41x, 14.9 GB/s); path_dir_base_ext250 697.3 -> 73.9 ns (9.44x); hex_decode_4KB 1,506 -> 803.9 ns (1.87x, 10.2 GB/s); hex_encode_4KB 566.2 -> 327.9 ns (1.73x, 25.0 GB/s); sha256_hex_64B 1.07x; hmac_sha256_hex_4KB 1.06x (zero malloc). Portable -Werror + 8/8 3-engine tests pass. |
+| `bet136_safe_wasm_direct_i32_bitwise_and_v128_bytes_suite` | wasmSimdLatencyNs, testPassRate | Safe WASM 4KB buffers + 4K u32[] loops (16/16 edge cases bit-exact): bytes.cmp 559,665 -> 1,433 ns (390.45x, 2.86 GB/s); bytes.starts+ends 614,530 -> 1,788 ns (343.75x); bytes.utf8.valid 309,158 -> 1,162 ns (266.01x, 3.52 GB/s); bytes.find.last 308,003 -> 2,869 ns (107.35x); bitMixU32 177,503 -> 59,161 ns (3.00x); xorU32 96,304 -> 49,993 ns (1.93x). 25/25 tests pass. |
+| `bet137_ts_compiler_uint8array_bytewriter_and_zero_clone_target` | compileTimeMs, binaryExactness | 6/6 SHA-256 bit-exact WASM binaries across 3 steady-state runs: ip.verin emitWasm 11.40 -> 4.70 ms (2.43x); path.verin emitWasm 7.22 -> 3.17 ms (2.28x); server.verin emitWasm 15.72 -> 9.20 ms (1.71x); server.verin emitWasmRt 10.99 -> 8.39 ms (1.31x); ip.verin emitWasmRt 7.97 -> 6.24 ms (1.28x); path.verin emitWasmRt 4.13 -> 3.67 ms (1.12x). |
 
 ## Banked (Permanent Core) (0)
 
@@ -69,9 +78,10 @@ _None._
 
 _None._
 
-## Dilutive (Rejected Tombstones) (2)
+## Dilutive (Rejected Tombstones) (3)
 
 | Bet | Metric | Evidence |
 |---|---|---|
 | `bet120b_xxhash32_sse41_reverted` | nativeLatencyNs | REJECTED & REVERTED: Measured 793.8 -> 1,235.3 ns (-35% slower) on x86_64 because pmulld latency (10 cycles / 2 uops) exceeds 4-way scalar 32-bit imul throughput. Reverted cleanly to scalar. |
 | `bet121b_json_escape_avx2_reverted` | nativeLatencyNs | REJECTED & REVERTED: Measured 34,194 -> 35,174-38,128 ns (icache bloat + YMM setup overhead on short 2..5B JSON object keys). Reverted cleanly to SSE2+SIMD128. |
+| `bet131b_scrypt_avx2_xor_reverted` | nativeLatencyNs | REJECTED & REVERTED: Measured 2,292 -> 2,470 us (flat/noisy, clang -O3 already auto-vectorizes the 16-word XOR loop). Reverted cleanly. |

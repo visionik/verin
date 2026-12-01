@@ -364,6 +364,96 @@ const registry = acc.defineBets({
     evidence:
       "Safe WASM 4K arrays: whereCountF64 1,003 ms -> 11.2 us (89,849x); mapSumF64 745 ms -> 16.8 us (44,271x); whereMapSumF64 716 ms -> 18.9 us (37,890x); soaWhereMapSum 732 ms -> 21.2 us (34,608x); whereAvgI32 676 ms -> 21.5 us (31,411x); f32[] sum 354 -> 4.30 us (82.3x); f32[] max 404 -> 4.91 us (82.4x). 14/14 parity tests pass.",
   },
+  bet129_wasm_rt_zero_alloc_unboxed_fused_pipes: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Emitting zero-alloc unboxed f64 linear-memory loops for fused where/map + sum/count/avg pipes over VerinTypedBuf and lists in Fast i64 WASM (plus fixing pre-existing lambda support in where/map) eliminates per-element boxing and runtime calls.",
+    metric: "wasmSimdLatencyNs, crossEngineParity",
+    evidence:
+      "Fast i64 WASM 4K arrays: whereMapSumF64 15.37x; whereAvgI32 10.16x; whereCountF64 9.74x; mapSumF64 9.69x. 17/17 3-engine parity tests pass.",
+  },
+  bet130_llvm_affine_strided_hoist_fma_and_branchless_select: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Hoisting affine strided array accesses (a[i*s+-c], 1<=s<=16, |c|<=1024), adding reassoc contract FMA + nnan nsz fcmp, and lowering conditional scalar updates to branchless select nnan nsz inside hoisted LLVM --mode fast loops unlocks AVX2 vmaxpd/vfmaddpd auto-vectorization.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "LLVM Native anti-LICM 4K loops: handwrittenMaxF64 5,830 -> 372.3 ns (15.66x, 88.0 GB/s AVX2 vmaxpd); handwrittenSumPos 8,951 -> 888.7 ns (10.07x, 36.9 GB/s); rgbaLuma 4,035 -> 677.4 ns (5.96x); dotProductF64 6,207 -> 1,084.2 ns (5.72x, 60.4 GB/s AVX2 FMA); complexDot 4,682 -> 1,584.2 ns (2.96x, 41.4 GB/s). 26/26 tests pass.",
+  },
+  bet131_single_pass_simd_str_replace_and_swar_int_parse: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Replacing two-pass string replacement with a single-pass AVX2/SSE2/SIMD128 hits[256] collector with O(1) ASCII propagation and accelerating verin_str_parse_i64/u64 via Lemire/Mula 8-digit SWAR + 256-LUT 4-unroll parse_hex cuts string processing latency.",
+    metric: "nativeLatencyNs, crossEngineParity",
+    evidence:
+      "replace_url_4KB 10,353 -> 1,847 ns (5.61x); replace_crlf_4KB 3,753 -> 1,298 ns (2.89x); replace_1to3_4KB 2,875 -> 1,341 ns (2.14x); parse_i64_x8 197.6 -> 100.1 ns (1.97x); parse_u64_x8 140.7 -> 76.1 ns (1.85x); parse_hex_x8 156.6 -> 127.9 ns (1.22x). Portable -Werror + 13/13 tests pass.",
+  },
+  bet131b_scrypt_avx2_xor_reverted: {
+    status: "dilutive",
+    default: false,
+    hypothesis:
+      "Manually vectorizing the 16-word scrypt blockmix XOR with AVX2 intrinsics might beat clang auto-vectorization.",
+    metric: "nativeLatencyNs",
+    evidence:
+      "REJECTED & REVERTED: Measured 2,292 -> 2,470 us (flat/noisy, clang -O3 already auto-vectorizes the 16-word XOR loop). Reverted cleanly.",
+  },
+  bet132_wasm_rt_loop_invariant_affine_tbuf_hoisting: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Hoisting loop-invariant affine typed-array (dp, len) pointers for up to 8 arrays (u8, i32, u32, f64) with direct i32 reads/writes in Fast i64 WASM eliminates repeated bounds checks and header loads inside hot numeric loops.",
+    metric: "wasmSimdLatencyNs, crossEngineParity",
+    evidence:
+      "Fast i64 WASM 4K loops: xorU32 67,260 -> 7,183 ns (9.36x); saxpyF64 24,952 -> 4,789 ns (5.21x); dotProductF64 33,968 -> 7,585 ns (4.48x); stencilF64 58,579 -> 14,643 ns (4.00x); rgbaLuma 13,392 -> 3,555 ns (3.77x). 16/16 3-engine parity tests pass.",
+  },
+  bet133_safe_wasm_affine_tbuf_and_soa_hoisting: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Hoisting loop-invariant affine typed-array and soa Struct[] column (dp, len) pointers with native i32 loop-index tracking (and fixing missing soa Struct[] column inference in isKnownNumericWith) eliminates f64-to-i32 round-trips and LM dispatch inside Safe-WASM loops.",
+    metric: "wasmSimdLatencyNs, crossEngineParity",
+    evidence:
+      "Safe WASM 4K loops: soaStep 4,272,011 -> 33,743 ns (126.60x); stencilF64 191,229 -> 25,409 ns (7.53x); saxpyF64 146,535 -> 28,877 ns (5.07x); dotProductF64 96,186 -> 24,539 ns (3.92x); rgbaLuma 52,673 -> 23,135 ns (2.28x); xorU32 132,766 -> 67,967 ns (1.95x). 17/17 tests pass.",
+  },
+  bet134_2digit_u8_lut_direct_json_fmt_and_avx2_base64: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Replacing digit-by-digit /10 loops and per-element sb_append calls in JSON/int formatting with a 200-byte 2-digit LUT, a 256-entry 4-byte u8 comma LUT, single-reserve direct buffer loops, AVX2 clean-string scan, and upgrading base64 encode/decode (including crypto.base64Encode/Decode) to 256-bit AVX2 cuts serialization and encoding latency.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "12/12 bit-exact benchmarks: json_encode_u8_4KB 78,910 -> 4,614 ns (17.10x); crypto_b64_dec_4KB 17,025 -> 1,011 ns (16.84x, 5.4 GB/s); crypto_b64_enc_4KB 6,876 -> 581 ns (11.83x, 7.0 GB/s); json_encode_u32_4KB 280,108 -> 54,998 ns (5.09x); intlist_1K 3.34x; f64_1K 3.18x; i32_4KB 2.82x; to_str_ints 2.04x; str_builder_int 1.99x; bytes_b64_dec 1.97x; bytes_b64_enc 1.79x; json_encode_str_4KB 1.76x (8.9 GB/s). Portable -Werror + 27/27 tests pass; verin_rt.wasm shrank 332K -> 330K.",
+  },
+  bet135_avx2_hex_nibble_lut_find_any_simd_path_and_streaming_hmac: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Upgrading verin_hex_encode_raw (32B->64B) and verin_bytes_hex_decode (64B->32B) to 256-bit AVX2, adding a zero-false-positive vpshufb/i8x16.swizzle nibble-LUT in verin_bytes_find_any for 5..8 delimiters, switching path.dir/base/ext to AVX2 reverse byte scan, and eliminating malloc in verin_hmac_sha256_hex speeds up encoding, scanning, and hashing.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "6/6 bit-exact benchmarks: find_any_8delims_4KB 3,421 -> 275.6 ns (12.41x, 14.9 GB/s); path_dir_base_ext250 697.3 -> 73.9 ns (9.44x); hex_decode_4KB 1,506 -> 803.9 ns (1.87x, 10.2 GB/s); hex_encode_4KB 566.2 -> 327.9 ns (1.73x, 25.0 GB/s); sha256_hex_64B 1.07x; hmac_sha256_hex_4KB 1.06x (zero malloc). Portable -Werror + 8/8 3-engine tests pass.",
+  },
+  bet136_safe_wasm_direct_i32_bitwise_and_v128_bytes_suite: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Emitting direct i32 bitwise ops in Safe-WASM emitExprAsI32 (eliminating 6 f64<->i32 conversions per op) and implementing pure-WASM v128 SIMD linear-memory bytes.cmp, bytes.starts, bytes.ends, bytes.find.last, and bytes.utf8.valid eliminates JS host calls and unboxing overhead.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM 4KB buffers + 4K u32[] loops (16/16 edge cases bit-exact): bytes.cmp 559,665 -> 1,433 ns (390.45x, 2.86 GB/s); bytes.starts+ends 614,530 -> 1,788 ns (343.75x); bytes.utf8.valid 309,158 -> 1,162 ns (266.01x, 3.52 GB/s); bytes.find.last 308,003 -> 2,869 ns (107.35x); bitMixU32 177,503 -> 59,161 ns (3.00x); xorU32 96,304 -> 49,993 ns (1.93x). 25/25 tests pass.",
+  },
+  bet137_ts_compiler_uint8array_bytewriter_and_zero_clone_target: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Replacing per-opcode uleb/sleb/f64/TextEncoder/Set array allocations and byte-by-byte number[] appendBytes in wasm-lm, wasm-emit, and wasm-rt-emit with growable Uint8Array ByteWriters (V8 SIMD TypedArray.set), shared FnMeta, and zero-clone target-match skipping accelerates WASM compilation while producing bit-exact binaries.",
+    metric: "compileTimeMs, binaryExactness",
+    evidence:
+      "6/6 SHA-256 bit-exact WASM binaries across 3 steady-state runs: ip.verin emitWasm 11.40 -> 4.70 ms (2.43x); path.verin emitWasm 7.22 -> 3.17 ms (2.28x); server.verin emitWasm 15.72 -> 9.20 ms (1.71x); server.verin emitWasmRt 10.99 -> 8.39 ms (1.31x); ip.verin emitWasmRt 7.97 -> 6.24 ms (1.28x); path.verin emitWasmRt 4.13 -> 3.67 ms (1.12x).",
+  },
 });
 
 const md = acc.renderLedgerMarkdown(registry, {

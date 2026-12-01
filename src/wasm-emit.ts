@@ -43,6 +43,7 @@ const OP_F64_CONST = 0x44;
 const OP_I32_EQZ = 0x45;
 const OP_I32_EQ = 0x46;
 const OP_I32_NE = 0x47;
+const OP_I32_LT_S = 0x48;
 const OP_I32_LT_U = 0x49;
 const OP_I32_GT_S = 0x4a;
 const OP_I32_LE_S = 0x4c;
