@@ -1,4 +1,4 @@
-import type { Expr, FlowDecl, FlowEdgeDecl, FlowNodeDecl, Program, SemanticEdgeVerb } from "./ast.ts";
+import type { Expr, FlowDecl, FlowEdgeDecl, FlowNodeDecl, Program, SemanticEdgeVerb, SuperviseEscalate, SuperviseStrategy } from "./ast.ts";
 import { check } from "./checker.ts";
 import { checkMachineContract, expandTraits } from "./compose.ts";
 import { buildPolicyTable, type PolicyTable } from "./policy.ts";
@@ -48,8 +48,20 @@ export interface FlowTraceEntry {
   args: unknown[];
 }
 
+export interface FlowSupervisionEvent {
+  node: string;
+  strategy: SuperviseStrategy;
+  restartedNodes: string[];
+  escalated?: SuperviseEscalate;
+  reason: string;
+  timestamp: number;
+}
+
 export interface FlowRunResult {
   flowName: string;
+  halted?: boolean;
+  draining?: boolean;
+  supervisionLog?: FlowSupervisionEvent[];
   nodes: Record<
     string,
     {
@@ -115,6 +127,10 @@ function resolveEdgeConfig(
 
 export function flowToMermaid(flow: FlowDecl): string {
   const lines: string[] = ["flowchart LR"];
+  if (flow.supervise) {
+    const s = flow.supervise;
+    lines.push(`  %% supervise: strategy=${s.strategy} maxRestarts=${s.maxRestarts} window=${s.windowMs}ms onEscalate=${s.onEscalate}`);
+  }
   for (const n of flow.nodes) {
     const label = n.replicas > 1 ? `${n.name}["${n.name}: ${n.machine} x${n.replicas}"]` : `${n.name}["${n.name}: ${n.machine}"]`;
     lines.push(`  ${label}`);
@@ -152,6 +168,10 @@ export class FlowRunner {
   readonly nodes = new Map<string, FlowNodeRuntime>();
   readonly queues: FlowQueue[] = [];
   readonly trace: FlowTraceEntry[] = [];
+  readonly supervisionLog: FlowSupervisionEvent[] = [];
+  halted = false;
+  draining = false;
+  private restartTimestamps: number[] = [];
   private program: Program;
   private hostOptions: HostOptions;
   private edgeConfigs: Record<string, unknown>[];
@@ -329,7 +349,76 @@ export class FlowRunner {
     this.routeEmits(nodeName, res.emits);
   }
 
+  private handleNodeCrash(nodeName: string, err: unknown): void {
+    const rt = this.nodes.get(nodeName)!;
+    const reason = err instanceof Error ? err.message : String(err);
+    const sup = this.flow.supervise;
+    if (sup) {
+      const now = this.hostOptions.clockNow ? this.hostOptions.clockNow() : Date.now();
+      this.restartTimestamps = this.restartTimestamps.filter((ts) => now - ts <= sup.windowMs);
+      if (this.restartTimestamps.length < sup.maxRestarts) {
+        this.restartTimestamps.push(now);
+        const order = this.flow.nodes.map((n) => n.name);
+        const idx = order.indexOf(nodeName);
+        const targets =
+          sup.strategy === "oneForAll"
+            ? order
+            : sup.strategy === "restForOne" && idx >= 0
+              ? order.slice(idx)
+              : [nodeName];
+        const targetSet = new Set(targets);
+        for (const q of this.queues) {
+          if (targetSet.has(q.toNode)) q.items.length = 0;
+        }
+        for (const tn of targets) {
+          const nrt = this.nodes.get(tn);
+          if (!nrt || nrt.cancelled) continue;
+          nrt.restarts++;
+          this.bootNode(tn);
+        }
+        this.supervisionLog.push({
+          node: nodeName,
+          strategy: sup.strategy,
+          restartedNodes: targets,
+          reason,
+          timestamp: now,
+        });
+        return;
+      }
+      // Restart intensity exceeded -> escalate!
+      this.supervisionLog.push({
+        node: nodeName,
+        strategy: sup.strategy,
+        restartedNodes: [],
+        escalated: sup.onEscalate,
+        reason,
+        timestamp: now,
+      });
+      if (sup.onEscalate === "halt") {
+        this.halted = true;
+        for (const [, nrt] of this.nodes) nrt.cancelled = true;
+        throw new Error(
+          `Flow '${this.flow.name}' supervision escalated (halt): exceeded ${sup.maxRestarts} restarts in ${sup.windowMs}ms on node '${nodeName}' (${reason})`,
+        );
+      }
+      if (sup.onEscalate === "drain") {
+        this.draining = true;
+        return;
+      }
+      // "alert": log escalation and continue without crashing host
+      return;
+    }
+    if (rt.restarts < rt.maxRestarts) {
+      rt.restarts++;
+      this.bootNode(nodeName);
+    } else {
+      throw err;
+    }
+  }
+
   send(nodeName: string, event: StepEvent): void {
+    if (this.halted) throw new Error(`Flow '${this.flow.name}' is halted after supervision escalation`);
+    if (this.draining) return;
     const rt = this.nodes.get(nodeName);
     if (!rt) throw new Error(`Unknown flow node '${nodeName}'`);
     if (rt.cancelled) return;
@@ -342,13 +431,7 @@ export class FlowRunner {
       rt.ptyOutput += res.ptyOutput;
       this.routeEmits(nodeName, res.emits);
     } catch (err) {
-      // Supervised restart on crash!
-      if (rt.restarts < rt.maxRestarts) {
-        rt.restarts++;
-        this.bootNode(nodeName);
-      } else {
-        throw err;
-      }
+      this.handleNodeCrash(nodeName, err);
     }
     this.drain();
   }
@@ -432,10 +515,15 @@ export class FlowRunner {
         }
         const ev = q.items.shift()!;
         progressed = true;
-        const res = stepMachine(target.wasm, target.snapshot, ev, this.hostOptions);
-        target.snapshot = res.snapshot;
-        target.ptyOutput += res.ptyOutput;
-        this.routeEmits(target.name, res.emits);
+        try {
+          const res = stepMachine(target.wasm, target.snapshot, ev, this.hostOptions);
+          target.snapshot = res.snapshot;
+          target.ptyOutput += res.ptyOutput;
+          this.routeEmits(target.name, res.emits);
+        } catch (err) {
+          this.handleNodeCrash(target.name, err);
+          if (this.halted) return;
+        }
       }
       if (!progressed) break;
     }
@@ -458,6 +546,9 @@ export class FlowRunner {
     }
     return {
       flowName: this.flow.name,
+      ...(this.halted ? { halted: true } : {}),
+      ...(this.draining ? { draining: true } : {}),
+      ...(this.supervisionLog.length > 0 ? { supervisionLog: this.supervisionLog } : {}),
       nodes: nodesOut,
       trace: this.trace,
       droppedPackets: this.queues.reduce((sum, q) => sum + q.dropped, 0),

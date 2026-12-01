@@ -509,7 +509,7 @@ const NATIVE_POSIX_CAP_BITS: Record<string, { macro: string; bit: number }> = {
   proc: { macro: "VERIN_CAP_PROC", bit: 1 << 3 },
 };
 
-function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false): string {
+function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false, allowInspectSocket = false): string {
   const ir = buildIr(checked);
   const tickEv = ir.events.find((e) => e.name === "tick");
   const restartedEv = ir.events.find((e) => e.name === "restarted");
@@ -520,6 +520,7 @@ function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false): string 
   const activitySeqVw = ir.views.find(
     (v) => (v.name === "activity_seq" || v.name === "activitySeq") && v.params.length === 0,
   );
+  const useInspect = allowInspectSocket && Boolean(tickEv);
 
   const activeConnsExpr = activeConnsVw
     ? `{ VerinVal _ac = verin_machine_eval_view(m, ${activeConnsVw.id}, NULL, 0); cur_active = verin_is_num(_ac) ? verin_unbox_i32(_ac) : 0; }`
@@ -535,6 +536,17 @@ function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false): string 
     ? `  if (!h->done) verin_machine_step_fast(m, ${shutdownEv.id}, NULL, 0);\n`
     : "";
 
+  const zeroArgViews = ir.views.filter((v) => v.params.length === 0);
+  const inspectViewEmitC = zeroArgViews
+    .map(
+      (v, idx) =>
+        `    { VerinVal _vv = verin_machine_eval_view(m, ${v.id}, NULL, 0); VerinVal _vj = verin_json_encode(h, _vv); VerinStr* _vs = verin_is_str(_vj) ? verin_as_str(_vj) : NULL; ` +
+        `if (_vs) { if (${idx > 0 ? "1" : "0"}) (void)drv_write_all(cfd, ",", 1); ` +
+        `(void)drv_write_all(cfd, ${JSON.stringify(`"${v.name}":`)}, ${v.name.length + 3}); ` +
+        `(void)drv_write_all(cfd, _vs->ptr, _vs->len); } }`,
+    )
+    .join("\n");
+
   const tickLoop = tickEv
     ? `  uint32_t prev_tseq = h->transition_seq;
   int64_t prev_act_seq = -1;
@@ -545,8 +557,8 @@ function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false): string 
   ${activitySeqExpr}
   prev_act_seq = cur_act_seq;
   while (!h->done && !g_verin_stop) {
-    verin_machine_step_fast(m, ${tickEv.id}, NULL, 0);
-    int64_t now_ms = drv_mono_ms();
+${useInspect ? "    if (inspect_fd >= 0) drv_serve_inspect(inspect_fd, m, boot_ms);\n" : ""}    verin_machine_step_fast(m, ${tickEv.id}, NULL, 0);
+${useInspect ? "    if (inspect_fd >= 0) drv_serve_inspect(inspect_fd, m, boot_ms);\n" : ""}    int64_t now_ms = drv_mono_ms();
     ${activeConnsExpr}
     ${activitySeqExpr}
     if (cur_active > 0 || cur_act_seq != prev_act_seq || h->transition_seq != prev_tseq) {
@@ -568,6 +580,76 @@ function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false): string 
   }\n`
     : "";
 
+  const inspectHeadersC = useInspect ? "#include <sys/socket.h>\n#include <sys/time.h>\n#include <sys/un.h>\n" : "";
+  const inspectHelpersC = useInspect
+    ? `
+static int drv_open_inspect_socket(const char* path) {
+  if (!path || !*path) return -1;
+  struct sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  if (strlen(path) >= sizeof(addr.sun_path)) return -1;
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+  int fdfl = fcntl(fd, F_GETFD, 0);
+  if (fdfl >= 0) fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
+  unlink(path);
+  addr.sun_family = AF_UNIX;
+  memcpy(addr.sun_path, path, strlen(path) + 1);
+  if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+    close(fd);
+    return -1;
+  }
+  chmod(path, 0600);
+  if (listen(fd, 8) != 0) {
+    close(fd);
+    unlink(path);
+    return -1;
+  }
+  return fd;
+}
+
+static void drv_serve_inspect(int sock_fd, VerinMachine* m, int64_t boot_ms) {
+  if (sock_fd < 0) return;
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  for (int served = 0; served < 8; served++) {
+    int cfd = accept(sock_fd, NULL, NULL);
+    if (cfd < 0) break;
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 50000;
+    (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    char hdr[256];
+    int64_t up = drv_mono_ms() - boot_ms;
+    int hlen = snprintf(
+      hdr,
+      sizeof(hdr),
+      "{\\"ok\\":true,\\"pid\\":%d,\\"stateId\\":%d,\\"done\\":%s,\\"transitionSeq\\":%u,\\"uptimeMs\\":%lld,\\"snapshot\\":",
+      (int)getpid(),
+      (int)h->state_id,
+      h->done ? "true" : "false",
+      (unsigned)h->transition_seq,
+      (long long)(up >= 0 ? up : 0)
+    );
+    if (hlen > 0) (void)drv_write_all(cfd, hdr, (size_t)hlen);
+    VerinVal sv = verin_machine_snapshot_json(m);
+    if (verin_is_str(sv)) {
+      VerinStr* s = verin_as_str(sv);
+      (void)drv_write_all(cfd, s->ptr, s->len);
+    } else {
+      (void)drv_write_all(cfd, "null", 4);
+    }
+    (void)drv_write_all(cfd, ",\\"views\\":{", 10);
+${inspectViewEmitC}
+    (void)drv_write_all(cfd, "}}\\n", 3);
+    verin_rt_reset_step(h);
+    close(cfd);
+  }
+}
+`
+    : "";
+
   return `#define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
@@ -576,7 +658,7 @@ function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false): string 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
+${inspectHeadersC}#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "machine.h"
@@ -608,6 +690,8 @@ static void drv_install_signals(void) {
   sigaction(SIGINT, &sa, NULL);
   sa.sa_handler = drv_on_drain_signal;
   sigaction(SIGUSR1, &sa, NULL);
+  sa.sa_handler = SIG_IGN;
+  sigaction(SIGPIPE, &sa, NULL);
 }
 
 static int64_t drv_mono_ms(void) {
@@ -744,14 +828,18 @@ static int drv_save_snapshot(
   verin_rt_reset_step(h);
   return wr == 0 ? 1 : -1;
 }
-
+${inspectHelpersC}
 int main(int argc, char** argv) {
   const char* snap_path = NULL;
   const char* check_migrate_path = NULL;
+  const char* inspect_path = getenv("VERIN_INSPECT_SOCKET");
   int64_t idle_timeout_ms = 0;
   int64_t flush_interval_ms = 5000;
+  int64_t boot_ms = drv_mono_ms();
   (void)idle_timeout_ms;
   (void)flush_interval_ms;
+  (void)boot_ms;
+  (void)inspect_path;
 
   char** filtered_argv = (char**)malloc((size_t)(argc + 1) * sizeof(char*));
   int filtered_argc = 0;
@@ -762,6 +850,8 @@ int main(int argc, char** argv) {
       snap_path = argv[++i];
     } else if (strcmp(argv[i], "--check-migrate") == 0 && i + 1 < argc) {
       check_migrate_path = argv[++i];
+    } else if (strcmp(argv[i], "--inspect-socket") == 0 && i + 1 < argc) {
+      inspect_path = argv[++i];
     } else if (strcmp(argv[i], "--idle-timeout") == 0 && i + 1 < argc) {
       idle_timeout_ms = drv_parse_duration_ms(argv[++i]);
     } else if (strcmp(argv[i], "--flush-interval") == 0 && i + 1 < argc) {
@@ -842,7 +932,8 @@ ${restartedCall}    } else {
     verin_machine_start(m);
   }
 
-${tickLoop}${shutdownCall}  if (snap_path) {
+${useInspect ? "  int inspect_fd = drv_open_inspect_socket(inspect_path);\n  (void)inspect_fd;\n" : ""}
+${tickLoop}${shutdownCall}${useInspect ? "  if (inspect_fd >= 0) {\n    close(inspect_fd);\n    if (inspect_path && *inspect_path) unlink(inspect_path);\n  }\n" : ""}  if (snap_path) {
     (void)drv_save_snapshot(m, snap_path, &last_snap, &last_snap_len, 1);
   }
 
@@ -1023,7 +1114,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       const driverPath = join(workDir, "driver.c");
       const driverSrc =
         options.driverCSource ??
-        (kind === "app" ? emitNativeAppDriverC(checked, allowSet.has("fs")) : emitNativeCliDriverC(checked));
+        (kind === "app" ? emitNativeAppDriverC(checked, allowSet.has("fs"), allowSet.has("net")) : emitNativeCliDriverC(checked));
       writeFileSync(driverPath, driverSrc, "utf8");
       linkArgs.push(
         `-I${RUNTIME_DIR}`,

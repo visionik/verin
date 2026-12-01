@@ -5,6 +5,34 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-01
+
+### Added
+- **Self-Hosted Durable Native Service Manager (`verin service`, `packages/service/manager.verin`, `src/service.ts`, `src/native-build.ts`):**
+  - Full lifecycle CLI (`install`, `upgrade`, `start`, `stop`, `restart`, `rollback`, `uninstall`, `list`, `status`, `inspect`, `logs`, `snapshot`) governed by a formally verified Verin statechart (`packages/service/manager.verin`).
+  - Added `transient var` declarations (auto-reinitialized on snapshot restore), native `verin_machine_restore_json` and `verin_machine_migrate`, `LISTEN_FDS` systemd socket activation, `--when-idle` drain, `--idle-timeout` scale-to-zero, and atomic pre-upgrade dry-run migration verification with automatic rollback on failed health checks.
+  - Added live Observer-lite introspection (`verin service inspect <name> [--socket <path>] [--json]`) backed by a non-blocking `0600` Unix domain socket (`--inspect-socket`) on native `--app` binaries reporting PID, uptime, live state, snapshot, and zero-arg views.
+  - Cut `verin-lang.org` over to its standalone LLVM native binary (`2.4 MB RSS`, down from `127 MB` Node).
+- **Multi-Module Native FFI & Opaque C-Buffer ABI (#10, #11, `src/llvm-emit.ts`, `src/native-build.ts`, `src/bindgen.ts`, `runtime/verin_rt.c`, `runtime/verin_rt.wasm`):**
+  - Added `--prefix <name>` symbol and C header macro namespacing (default `verin_` for full backwards compatibility), static `.a` archive builds (`kind: "static"`), and multi-file native bundles (`verin compile a.verin b.verin ... --target native -o libbundle.a|.so`, `buildNativeBundle()`) sharing a single copy of `verin_rt.c`.
+  - Added plain C-buffer FFI entrypoints: `<pfx>machine_save` (2-call sizing with `-5`), `<pfx>machine_restore` (restoring typed `VerinTypedBuf`/`bitset` slots via `verin_restore_slot`, auto-checking invariants, fail-closed `-1..-4`), `<pfx>machine_clone` (thread-isolated deep copy with `rc = 1` via `verin_clone_durable`), `<pfx>machine_emit_count`, `<pfx>machine_emit_json`, `<pfx>machine_clear_emits`, `<pfx>machine_set_inputs_json`, `<pfx>machine_state_id`, and `<pfx>machine_is_done`.
+  - Upgraded Rust native bindgen (`verin bindgen --target native --lang rust`) with `--prefix`, direct unboxed `view_*`, `check_invariants()`, opaque `save`/`restore`/`clone_machine`/`emit_*`/`new_with_inputs_json`, optional `#[link(name = ...)]`, and zero-crate `--dlopen` (`dlopen(RTLD_NOW | RTLD_LOCAL)` + `dlsym`) wrapper generation.
+- **Bounded `forall` / `exists` Quantifiers (#11.2):**
+  - Added `forall <v> in <lo>..<hi>: <expr>`, inclusive `..=`, list domains, and nested quantifiers across Safe WASM, Fast `wasm-rt`, LLVM Native, `verifyWasm` BFS, Lean 4 (`∀`/`∃`), TLA+ (`\A`/`\E`), and Z3 SMT-LIB2 (`forall`/`exists`).
+- **Roc-Inspired Purity, Compile-Time `const` Evaluation, & Hosted Platform Functions (`src/comptime.ts`, `src/checker.ts`, `src/llvm-emit.ts`, `src/verify.ts`, `src/formal-emit.ts`):**
+  - Added explicit `pure fn` verification via fixed-point transitive analysis (zero capabilities, zero durable mutations, zero `host fn` calls).
+  - Added fuel-bounded compile-time evaluation of pure `const` initializers (folding CRC32/lookup tables, recursive helpers, `u8[]`/`i32[]`/`u32[]` arrays, and quantifiers directly into `.rodata` on WASM and LLVM).
+  - Added typed `host fn name(args): Ret [ensures expr]*` platform callbacks with runtime FFI boundary postcondition enforcement across Safe WASM (`HostOptions.hostFns`) and LLVM Native (`<Pfx>HostFns` + `<pfx>machine_set_host_fns` + Rust `#[repr(C)] HostFns`), plus assume-guarantee modeling in `verifyWasm` BFS (symbolic branching + `assumptions` reporting), Lean 4 (`axiom`), TLA+ (`_Domain`), and Z3 SMT-LIB2 (`declare-fun` + `assert forall`).
+- **Deterministic Effect Simulation & OTP Flow Supervision (`src/test-runner.ts`, `src/flow.ts`):**
+  - Added `simulate(seed: N) { ... }` and `mock fnName(args) => expr` (for `host fn`, `clock.now`, `fs.read`, `web.get`) inside inline `test` blocks.
+  - Added OTP-style `supervise { strategy: oneForOne | oneForAll | restForOne, maxRestarts: N, window: 10s, onEscalate: halt | alert | drain }` blocks inside `flow` actor graphs with sliding-window intensity checks and supervision event logs.
+- **Multi-Assignment & Broadcast (`src/parser.ts`):**
+  - Added conflict-free chained broadcast (`a = b = c = 0`, `var a = b = c = 0`), parallel assignment/swaps (`a, b = b, a`, `a, b, c = 1, 2, 3`), and typed zero-default multi-declarations (`var totalReqs, totalH2, totalH1: int`).
+
+### Fixed
+- Hardened `jp_str` and `jp_val` in `runtime/verin_rt.c` so malformed JSON objects, arrays, and unterminated strings fail closed (`VERIN_NULL`) instead of returning partial values.
+- Fixed `expr.items` property access in Lean 4 and TLA+ list emitters (`src/formal-emit.ts`), `u32`/`i64` local unboxing in `storeLocalOrDurableVal` (`src/wasm-rt-emit.ts`), and browser ESM engine bundling for `comptime.ts` (`website/build.ts`).
+
 ## [0.6.1] - 2026-11-30
 
 ### Added

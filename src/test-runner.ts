@@ -46,6 +46,7 @@ class TestMachineHandle {
   get vars(): Record<string, unknown> { return this.last.snapshot.rootVars; }
   get views(): Record<string, unknown> { return this.last.views ?? {}; }
   get snapshot(): Snapshot { return this.last.snapshot; }
+  get invariantsHold(): boolean { return this.last.ok || !this.last.refused; }
 
   send(eventName: string, args: unknown[] = []): Record<string, unknown> {
     this.last = stepMachine(this.wasm, this.last.snapshot, { name: eventName, args }, this.hostOptions);
@@ -169,10 +170,24 @@ function executeTestBlock(
   compiledMap: Map<string, Uint8Array>,
   policyTable: PolicyTable,
   baseHostOptions: HostOptions,
+  parentEnv?: Map<string, unknown>,
 ): void {
-  const env = new Map<string, unknown>();
+  const env = new Map<string, unknown>(parentEnv);
+  const simHostOptions: HostOptions = {
+    ...baseHostOptions,
+    ...(baseHostOptions.hostFns ? { hostFns: { ...baseHostOptions.hostFns } } : {}),
+  };
+  let implicitHandle: TestMachineHandle | null = null;
+  const ensureImplicitHandle = (): TestMachineHandle => {
+    if (!implicitHandle) {
+      const wasm = compiledMap.get("__default__");
+      if (!wasm) throw new Error("No default machine available for implicit simulate handle");
+      implicitHandle = new TestMachineHandle(wasm, {}, { ...simHostOptions });
+    }
+    return implicitHandle;
+  };
 
-  const evalExpr = (expr: Expr): any => {
+  const evalExpr = (expr: Expr, localEnv: Map<string, unknown> = env): any => {
     switch (expr.kind) {
       case "int":
       case "float":
@@ -183,18 +198,22 @@ function executeTestBlock(
       case "null":
         return null;
       case "string":
-        return expr.parts.map((p) => (p.kind === "text" ? p.value : String(evalExpr(p.expr)))).join("");
+        return expr.parts.map((p) => (p.kind === "text" ? p.value : String(evalExpr(p.expr, localEnv)))).join("");
       case "ident":
-        return env.has(expr.name) ? env.get(expr.name) : expr.name;
+        if (localEnv.has(expr.name)) return localEnv.get(expr.name);
+        if (expr.name === "state" && implicitHandle) return implicitHandle.state;
+        if (expr.name === "done" && implicitHandle) return implicitHandle.done;
+        if (expr.name === "invariantsHold") return implicitHandle ? implicitHandle.invariantsHold : true;
+        return expr.name;
       case "list":
-        return expr.items.map(evalExpr);
+        return expr.items.map((it) => evalExpr(it, localEnv));
       case "record": {
         const obj: Record<string, unknown> = {};
-        for (const ent of expr.entries) obj[ent.key] = evalExpr(ent.value);
+        for (const ent of expr.entries) obj[ent.key] = evalExpr(ent.value, localEnv);
         return obj;
       }
       case "prop": {
-        const obj = evalExpr(expr.object);
+        const obj = evalExpr(expr.object, localEnv);
         if (obj == null) return undefined;
         if (obj instanceof TestMachineHandle && !(expr.prop in obj) && obj.views && expr.prop in obj.views) {
           return obj.views[expr.prop];
@@ -203,30 +222,33 @@ function executeTestBlock(
         return obj[expr.prop];
       }
       case "index": {
-        const obj = evalExpr(expr.object);
-        const idx = evalExpr(expr.index);
+        const obj = evalExpr(expr.object, localEnv);
+        const idx = evalExpr(expr.index, localEnv);
         return obj?.[idx];
       }
       case "unary": {
-        const v = evalExpr(expr.expr);
+        const v = evalExpr(expr.expr, localEnv);
         return expr.op === "!" ? !v : -v;
       }
+      case "ternary":
+        return evalExpr(expr.cond, localEnv) ? evalExpr(expr.thenExpr, localEnv) : evalExpr(expr.elseExpr, localEnv);
       case "binary": {
-        const a = evalExpr(expr.left);
-        const b = evalExpr(expr.right);
+        if (expr.op === "&&") return Boolean(evalExpr(expr.left, localEnv)) && Boolean(evalExpr(expr.right, localEnv));
+        if (expr.op === "||") return Boolean(evalExpr(expr.left, localEnv)) || Boolean(evalExpr(expr.right, localEnv));
+        const a = evalExpr(expr.left, localEnv);
+        const b = evalExpr(expr.right, localEnv);
         switch (expr.op) {
           case "+": return a + b;
           case "-": return a - b;
           case "*": return a * b;
           case "/": return a / b;
+          case "%": return a % b;
           case "==": return a === b;
           case "!=": return a !== b;
           case "<": return a < b;
           case "<=": return a <= b;
           case ">": return a > b;
           case ">=": return a >= b;
-          case "&&": return Boolean(a) && Boolean(b);
-          case "||": return Boolean(a) || Boolean(b);
           case "??": return a ?? b;
           default: throw new Error(`Unsupported binary op '${expr.op}' in test`);
         }
@@ -234,33 +256,38 @@ function executeTestBlock(
       case "start": {
         const wasm = compiledMap.get(expr.target ?? "__default__");
         if (!wasm) throw new Error(`Unknown test target machine '${expr.target}'`);
-        const inputs = expr.inputs ? (evalExpr(expr.inputs) as Record<string, unknown>) : {};
-        const opts: HostOptions = { ...baseHostOptions };
+        const inputs = expr.inputs ? (evalExpr(expr.inputs, localEnv) as Record<string, unknown>) : {};
+        const opts: HostOptions = { ...simHostOptions };
         if (expr.underContexts) {
           for (const ctx of expr.underContexts) {
             for (const ent of policyTable.resolveRef(ctx)) {
               if (ent.kind === "flags") {
                 const flagObj: Record<string, unknown> = { ...((opts.flags as Record<string, unknown>) ?? {}) };
-                for (const [k, v] of Object.entries(ent.args)) flagObj[k] = evalExpr(v.value);
+                for (const [k, v] of Object.entries(ent.args)) flagObj[k] = evalExpr(v.value, localEnv);
                 opts.flags = flagObj;
               } else if (ent.kind === "seed") {
                 const s = ent.args._value ?? ent.args.seed;
-                if (s) opts.seed = Number(evalExpr(s.value));
+                if (s) opts.seed = Number(evalExpr(s.value, localEnv));
               }
             }
           }
         }
         if (expr.withOpts) {
           for (const ent of expr.withOpts) {
-            const val = evalExpr(ent.value);
+            const val = evalExpr(ent.value, localEnv);
             if (ent.key === "flags") opts.flags = val;
             else if (ent.key === "secrets") opts.secrets = val;
             else if (ent.key === "sh") opts.shMocks = val as Record<string, ShMockRule | ShMockRule[]>;
           }
         }
-        return new TestMachineHandle(wasm, inputs, opts);
+        const h = new TestMachineHandle(wasm, inputs, opts);
+        implicitHandle = h;
+        return h;
       }
       case "call": {
+        if (expr.callee.kind === "start") {
+          return evalExpr(expr.callee, localEnv);
+        }
         if (expr.callee.kind === "ident" && (expr.callee.name === "start" || expr.callee.name === "spawn")) {
           let targetName = "__default__";
           let inputs: Record<string, unknown> = {};
@@ -268,25 +295,42 @@ function executeTestBlock(
             if (expr.args[0].kind === "ident" && compiledMap.has(expr.args[0].name)) {
               targetName = expr.args[0].name;
             } else {
-              const v = evalExpr(expr.args[0]);
+              const v = evalExpr(expr.args[0], localEnv);
               if (typeof v === "string" && compiledMap.has(v)) targetName = v;
               else if (v && typeof v === "object") inputs = v as Record<string, unknown>;
             }
           } else if (expr.args.length >= 2) {
-            targetName = expr.args[0].kind === "ident" ? expr.args[0].name : String(evalExpr(expr.args[0]));
-            const v = evalExpr(expr.args[1]);
+            targetName = expr.args[0].kind === "ident" ? expr.args[0].name : String(evalExpr(expr.args[0], localEnv));
+            const v = evalExpr(expr.args[1], localEnv);
             if (v && typeof v === "object") inputs = v as Record<string, unknown>;
           }
           const wasm = compiledMap.get(targetName);
           if (!wasm) throw new Error(`Unknown test target machine '${targetName}'`);
-          return new TestMachineHandle(wasm, inputs, { ...baseHostOptions });
+          const h = new TestMachineHandle(wasm, inputs, { ...simHostOptions });
+          implicitHandle = h;
+          return h;
+        }
+        if (expr.callee.kind === "ident" && expr.callee.name === "send") {
+          const h = ensureImplicitHandle();
+          const evArg = expr.args[0];
+          if (evArg.kind === "call" && evArg.callee.kind === "ident") {
+            return h.send(evArg.callee.name, evArg.args.map((a) => evalExpr(a, localEnv)));
+          }
+          const evName = evArg.kind === "ident" && !localEnv.has(evArg.name) ? evArg.name : String(evalExpr(evArg, localEnv));
+          return h.send(evName, expr.args.slice(1).map((a) => evalExpr(a, localEnv)));
+        }
+        if (expr.callee.kind === "ident" && expr.callee.name === "advance") {
+          return ensureImplicitHandle().advance(Number(evalExpr(expr.args[0], localEnv)));
+        }
+        if (expr.callee.kind === "ident" && implicitHandle) {
+          return implicitHandle.evalView(expr.callee.name, expr.args.map((a) => evalExpr(a, localEnv)));
         }
         if (expr.callee.kind === "prop") {
-          const target = evalExpr(expr.callee.object);
+          const target = evalExpr(expr.callee.object, localEnv);
           const method = expr.callee.prop;
           if (target instanceof TestMachineHandle) {
             if (method === "advance") {
-              return target.advance(Number(evalExpr(expr.args[0])));
+              return target.advance(Number(evalExpr(expr.args[0], localEnv)));
             }
             if (method === "send") {
               const extractDottedEvent = (e: Expr): { name: string; root: string } | null => {
@@ -300,24 +344,24 @@ function executeTestBlock(
               const evArg = expr.args[0];
               if (evArg.kind === "call") {
                 const dotted = extractDottedEvent(evArg.callee);
-                if (dotted && !env.has(dotted.root)) {
-                  return target.send(dotted.name, evArg.args.map(evalExpr));
+                if (dotted && !localEnv.has(dotted.root)) {
+                  return target.send(dotted.name, evArg.args.map((a) => evalExpr(a, localEnv)));
                 }
               }
               const dotted = extractDottedEvent(evArg);
-              if (dotted && !env.has(dotted.root)) {
-                return target.send(dotted.name, expr.args.slice(1).map(evalExpr));
+              if (dotted && !localEnv.has(dotted.root)) {
+                return target.send(dotted.name, expr.args.slice(1).map((a) => evalExpr(a, localEnv)));
               }
-              return target.send(String(evalExpr(evArg)), expr.args.slice(1).map(evalExpr));
+              return target.send(String(evalExpr(evArg, localEnv)), expr.args.slice(1).map((a) => evalExpr(a, localEnv)));
             }
             // Parameterized (or 0-arg) read-only view call: `run.qty("tea")`
-            return target.evalView(method, expr.args.map(evalExpr));
+            return target.evalView(method, expr.args.map((a) => evalExpr(a, localEnv)));
           }
           if (Array.isArray(target) && method === "has") {
-            return target.includes(evalExpr(expr.args[0]));
+            return target.includes(evalExpr(expr.args[0], localEnv));
           }
           if (typeof target === "string" && method === "has") {
-            return target.includes(String(evalExpr(expr.args[0])));
+            return target.includes(String(evalExpr(expr.args[0], localEnv)));
           }
         }
         throw new Error(`Unsupported call in test block at ${expr.span.line}:${expr.span.col}`);
@@ -328,8 +372,61 @@ function executeTestBlock(
   };
 
   for (const st of stmts) {
-    if (st.kind === "assign") {
+    if (st.kind === "var") {
+      env.set(st.decl.name, evalExpr(st.decl.init));
+    } else if (st.kind === "assign") {
       env.set(st.name, evalExpr(st.value));
+    } else if (st.kind === "mock") {
+      const invokeMock = (callArgs: unknown[]) => {
+        const mEnv = new Map(env);
+        for (let i = 0; i < st.params.length; i++) mEnv.set(st.params[i], callArgs[i]);
+        return evalExpr(st.body, mEnv);
+      };
+      if (st.target === "clock.now") {
+        if (simHostOptions.allow) simHostOptions.allow = Array.from(new Set([...simHostOptions.allow, "clock"]));
+        simHostOptions.clockNow = () => Number(invokeMock([]));
+      } else if (st.target === "fs.read") {
+        if (simHostOptions.allow) simHostOptions.allow = Array.from(new Set([...simHostOptions.allow, "fs"]));
+        const baseVf = simHostOptions.virtualFiles ?? {};
+        simHostOptions.virtualFiles = new Proxy(baseVf, {
+          has: (_t, prop) => typeof prop === "string",
+          getOwnPropertyDescriptor: (_t, prop) =>
+            typeof prop === "string"
+              ? { configurable: true, enumerable: true, value: String(invokeMock([prop])) }
+              : undefined,
+          get: (_t, prop) => (typeof prop === "string" ? String(invokeMock([prop])) : undefined),
+        });
+      } else if (st.target === "web.get" || st.target === "web.post" || st.target === "web.request") {
+        if (simHostOptions.allow) simHostOptions.allow = Array.from(new Set([...simHostOptions.allow, "web"]));
+        const baseWm = simHostOptions.webMocks ?? {};
+        simHostOptions.webMocks = new Proxy(baseWm, {
+          has: (_t, prop) => typeof prop === "string",
+          getOwnPropertyDescriptor: (_t, prop) => {
+            if (typeof prop !== "string") return undefined;
+            const res = invokeMock([prop]);
+            const val = typeof res === "string" ? { status: 200, body: res } : res;
+            return { configurable: true, enumerable: true, value: val };
+          },
+          get: (_t, prop) => {
+            if (typeof prop !== "string") return undefined;
+            const res = invokeMock([prop]);
+            if (typeof res === "string") return { status: 200, body: res };
+            return res;
+          },
+        });
+      } else {
+        simHostOptions.hostFns = {
+          ...(simHostOptions.hostFns ?? {}),
+          [st.target]: (...args: unknown[]) => invokeMock(args),
+        };
+      }
+    } else if (st.kind === "simulate") {
+      const childOpts: HostOptions = {
+        ...simHostOptions,
+        ...(simHostOptions.hostFns ? { hostFns: { ...simHostOptions.hostFns } } : {}),
+        seed: st.seed ? Number(evalExpr(st.seed)) : (simHostOptions.seed ?? 0),
+      };
+      executeTestBlock(st.body, compiledMap, policyTable, childOpts, env);
     } else if (st.kind === "assert") {
       const ok = evalExpr(st.cond);
       if (!ok) {

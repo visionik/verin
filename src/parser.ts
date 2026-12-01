@@ -14,6 +14,7 @@ import type {
   FlowEdgeDecl,
   FlowNodeDecl,
   FlowParamDecl,
+  FlowSupervisePolicy,
   FnDecl,
   FrameDecl,
   GrammarDecl,
@@ -903,11 +904,54 @@ class Parser {
     this.expect("{");
     const nodes: FlowNodeDecl[] = [];
     const wires: FlowEdgeDecl[] = [];
+    let supervise: FlowSupervisePolicy | undefined;
     this.skipSeps();
 
     while (!this.check("}") && !this.check("eof")) {
-      // Node declaration: `ident = Machine(...) [* N] [under Policy | with { ... }]`
-      if (this.check("ident") && this.peek(1).kind === "=") {
+      // Optional OTP-style supervision policy: `supervise { strategy: oneForOne | oneForAll | restForOne, maxRestarts: 3, window: 10s, onEscalate: halt | alert | drain }`
+      if (this.isKeyword("supervise") && this.peek(1).kind === "{") {
+        const supSpan = this.advance().span;
+        this.expect("{");
+        let strategy: FlowSupervisePolicy["strategy"] = "oneForOne";
+        let maxRestarts = 3;
+        let windowMs = 10_000;
+        let onEscalate: FlowSupervisePolicy["onEscalate"] = "halt";
+        this.skipSeps();
+        while (!this.check("}") && !this.check("eof")) {
+          const kTok = this.expect("ident");
+          this.expect(":");
+          const k = kTok.value;
+          if (k === "strategy") {
+            const vTok = this.expect("ident");
+            if (vTok.value !== "oneForOne" && vTok.value !== "oneForAll" && vTok.value !== "restForOne") {
+              throw new ParseError(`Invalid supervise strategy '${vTok.value}' (expected oneForOne, oneForAll, or restForOne)`, vTok.span);
+            }
+            strategy = vTok.value;
+          } else if (k === "maxRestarts") {
+            maxRestarts = Number(this.expect("int").value);
+          } else if (k === "window") {
+            const wTok = this.peek();
+            if (wTok.kind === "duration") {
+              this.advance();
+              windowMs = parseDurationMs(wTok.value);
+            } else {
+              windowMs = Number(this.expect("int").value);
+            }
+          } else if (k === "onEscalate") {
+            const eTok = this.expect("ident");
+            if (eTok.value !== "halt" && eTok.value !== "alert" && eTok.value !== "drain") {
+              throw new ParseError(`Invalid supervise onEscalate '${eTok.value}' (expected halt, alert, or drain)`, eTok.span);
+            }
+            onEscalate = eTok.value;
+          } else {
+            throw new ParseError(`Unknown supervise option '${k}'`, kTok.span);
+          }
+          if (this.check(",")) this.advance();
+          this.skipSeps();
+        }
+        this.expect("}");
+        supervise = { strategy, maxRestarts, windowMs, onEscalate, span: supSpan };
+      } else if (this.check("ident") && this.peek(1).kind === "=") {
         const nTok = this.advance();
         this.expect("=");
         const machineName = this.expect("ident").value;
@@ -953,7 +997,7 @@ class Parser {
     }
 
     this.expect("}");
-    return { name, params: params.length > 0 ? params : undefined, nodes, wires, span };
+    return { name, params: params.length > 0 ? params : undefined, ...(supervise ? { supervise } : {}), nodes, wires, span };
   }
 
   private parsePortRef(): PortRef {
@@ -2195,6 +2239,51 @@ class Parser {
         message = this.parseExpr();
       }
       return { kind: "assert", cond, message, span: t.span };
+    }
+
+    if (this.isKeyword("mock") && this.peek(1).kind === "ident") {
+      const mSpan = this.advance().span;
+      let target = this.expect("ident").value;
+      while (this.check(".") && this.peek(1).kind === "ident") {
+        this.advance();
+        target += "." + this.expect("ident").value;
+      }
+      const params: string[] = [];
+      if (this.check("(")) {
+        this.advance();
+        this.skipNewlines();
+        while (!this.check(")") && !this.check("eof")) {
+          params.push(this.expect("ident").value);
+          this.skipNewlines();
+          if (this.check(",")) { this.advance(); this.skipNewlines(); }
+          else break;
+        }
+        this.expect(")");
+      }
+      if (this.check("=>")) this.advance();
+      else this.expect("=");
+      const body = this.parseExpr();
+      return { kind: "mock", target, params, body, span: mSpan };
+    }
+
+    if (this.isKeyword("simulate") && (this.peek(1).kind === "(" || this.peek(1).kind === "{")) {
+      const sSpan = this.advance().span;
+      let seed: Expr | undefined;
+      if (this.check("(")) {
+        this.advance();
+        this.skipNewlines();
+        if (!this.check(")")) {
+          if (this.check("ident") && this.peek(1).kind === ":") {
+            this.advance();
+            this.advance();
+          }
+          seed = this.parseExpr();
+        }
+        this.skipNewlines();
+        this.expect(")");
+      }
+      const body = this.parseBlock();
+      return { kind: "simulate", seed, body, span: sSpan };
     }
 
     if (this.isKeyword("emit")) {
