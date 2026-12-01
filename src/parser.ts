@@ -17,6 +17,7 @@ import type {
   FnDecl,
   FrameDecl,
   GrammarDecl,
+  HostFnDecl,
   ImportDecl,
   InputDecl,
   MachineDecl,
@@ -321,6 +322,19 @@ class Parser {
         pendingDoc = undefined;
         this.advance();
         (prog.regionExit ??= []).push(...this.parseBlock());
+      } else if (this.isKeyword("pure") && this.isKeyword("fn", 1)) {
+        const pureSpan = this.advance().span;
+        const d = this.parseFnDecl();
+        d.isPure = true;
+        d.span = pureSpan;
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.fns.push(d);
+      } else if (this.isKeyword("host") && this.isKeyword("fn", 1)) {
+        const d = this.parseHostFnDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        (prog.hostFns ??= []).push(d);
       } else if (this.isKeyword("fn")) {
         const d = this.parseFnDecl();
         d.doc = pendingDoc;
@@ -526,6 +540,32 @@ class Parser {
       body = this.parseBlock();
     }
     return { name, params, returnType, body, span };
+  }
+
+  private parseHostFnDecl(): HostFnDecl {
+    const span = this.expectKeyword("host").span;
+    this.expectKeyword("fn");
+    const name = this.expect("ident").value;
+    const params = this.parseParamList();
+    let returnType: string | undefined;
+    if (this.check(":")) {
+      this.advance();
+      returnType = this.parseTypeName();
+    }
+    const ensures: Expr[] = [];
+    while (true) {
+      let off = 0;
+      while (this.peek(off).kind === "newline") off++;
+      const tok = this.peek(off);
+      if (tok.kind === "ident" && (tok.value === "ensures" || tok.value === "ensure")) {
+        this.skipNewlines();
+        this.advance();
+        ensures.push(this.parseExpr());
+      } else {
+        break;
+      }
+    }
+    return { name, params, returnType, ensures, span };
   }
 
   private parseEventSigList(): EventSig[] {

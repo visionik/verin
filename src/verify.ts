@@ -32,6 +32,8 @@ export interface VerifyResult {
   transitionsExplored: number;
   terminalStates: string[];
   exhaustive: boolean;
+  /** Assume-guarantee host function contracts used during verification (empty/omitted for closed-world proofs). */
+  assumptions?: string[];
   violation?: {
     kind: "safety" | "liveness_terminal" | "liveness_cycle" | "runtime_error";
     message: string;
@@ -169,9 +171,13 @@ export function formatVerifyExplanation(res: VerifyResult): string {
   if (res.ok) {
     const scope = res.exhaustive ? "exhaustive" : "bounded";
     const terms = res.terminalStates.length > 0 ? res.terminalStates.join(", ") : "(none)";
+    const extra = res.assumptions && res.assumptions.length > 0
+      ? [`Host assumptions (runtime-checked): ${res.assumptions.join("; ")}`]
+      : [];
     return [
       `VERIFIED (${scope}): 0 violations across ${res.statesExplored} states and ${res.transitionsExplored} transitions.`,
       `Terminal states reached: ${terms}`,
+      ...extra,
     ].join("\n") + "\n";
   }
   const v = res.violation;
@@ -227,6 +233,54 @@ export function verifyWasm(wasmBytes: Uint8Array, options: VerifyOptions = {}): 
         counterexample: [],
       },
     };
+  }
+
+  // Build symbolic assume-guarantee return domains for declared `host fn`s when not mocked explicitly by caller
+  const hostFnMeta = manifest.hostFns ?? [];
+  const hostAssumptions: string[] = [];
+  const symbolicHostBranches: Array<Record<string, unknown>> = [];
+  if (hostFnMeta.length > 0 && !options.hostOptions?.hostFns) {
+    const perFnVals: Array<{ name: string; vals: unknown[] }> = hostFnMeta.map((hf) => {
+      if (hf.enumVariants && hf.enumVariants.length > 0) {
+        hostAssumptions.push(`${hf.name}: enum(${hf.enumVariants.join(",")})`);
+        return { name: hf.name, vals: hf.enumVariants };
+      }
+      const rt = (hf.returnType ?? "").trim().toLowerCase();
+      if (rt === "bool" || rt === "boolean") {
+        hostAssumptions.push(`${hf.name}: bool`);
+        return { name: hf.name, vals: [false, true] };
+      }
+      if (hf.bounds && (hf.bounds.min !== undefined || hf.bounds.max !== undefined)) {
+        const lo = hf.bounds.min ?? -1;
+        const hi = hf.bounds.max ?? Math.max(lo + 1, 1);
+        const vals: number[] = [];
+        const add = (n: number) => { if (!vals.includes(n)) vals.push(n); };
+        add(lo);
+        if (lo < 0 && hi >= 0) add(0);
+        if (lo < 1 && hi >= 1) add(1);
+        add(hi);
+        hostAssumptions.push(`${hf.name}: [${lo}..${hi}] (ensures enforced at runtime)`);
+        return { name: hf.name, vals };
+      }
+      if (NUMERIC_PARAM_TYPES.has(rt)) {
+        hostAssumptions.push(`${hf.name}: ${hf.returnType} (symbolic)`);
+        return { name: hf.name, vals: [-1, 0, 1] };
+      }
+      hostAssumptions.push(`${hf.name}: ${hf.returnType || "any"} (symbolic)`);
+      return { name: hf.name, vals: ["hostVal"] };
+    });
+    let combos: Array<Record<string, unknown>> = [{}];
+    for (const pf of perFnVals) {
+      const next: Array<Record<string, unknown>> = [];
+      for (const base of combos) {
+        for (const v of pf.vals) {
+          if (next.length >= 12) break;
+          next.push({ ...base, [pf.name]: v });
+        }
+      }
+      combos = next;
+    }
+    symbolicHostBranches.push(...combos);
   }
 
   const rootKey = canonicalKey(initRes.snapshot);
@@ -289,48 +343,70 @@ export function verifyWasm(wasmBytes: Uint8Array, options: VerifyOptions = {}): 
     }
 
     for (const ev of candidates) {
-      const stepTrace: CounterexampleStep = {
-        from: cur.snapshot.state,
-        event: ev.name,
-        args: ev.args ?? [],
-      };
-      try {
-        const nextRes = stepMachine(wasmBytes, cur.snapshot, ev, options.hostOptions ?? {});
-        if (!nextRes.ok) continue;
-        transitionsExplored++;
-        stepTrace.to = nextRes.snapshot.state;
-        const nextKey = canonicalKey(nextRes.snapshot);
-        cur.outgoing.push({ event: ev.name, args: ev.args ?? [], toKey: nextKey });
-
-        if (!nodes.has(nextKey)) {
-          if (nodes.size >= maxStates) {
-            truncated = true;
+      const branchCount = symbolicHostBranches.length > 0 ? symbolicHostBranches.length : 1;
+      for (let bi = 0; bi < branchCount; bi++) {
+        let hostInvoked = false;
+        let stepHostOpts: HostOptions = options.hostOptions ?? {};
+        if (symbolicHostBranches.length > 0) {
+          const branchVals = symbolicHostBranches[bi]!;
+          const mockFns: Record<string, (...args: any[]) => unknown> = {};
+          for (const [k, v] of Object.entries(branchVals)) {
+            mockFns[k] = () => {
+              hostInvoked = true;
+              return v;
+            };
+          }
+          stepHostOpts = { ...stepHostOpts, hostFns: mockFns };
+        }
+        const stepTrace: CounterexampleStep = {
+          from: cur.snapshot.state,
+          event: ev.name,
+          args: ev.args ?? [],
+        };
+        try {
+          const nextRes = stepMachine(wasmBytes, cur.snapshot, ev, stepHostOpts);
+          if (!nextRes.ok) {
+            if (!hostInvoked) break;
             continue;
           }
-          const nextNode: GraphNode = {
-            key: nextKey,
-            snapshot: nextRes.snapshot,
-            depth: cur.depth + 1,
-            eventuallySatisfied: nextRes.eventuallySatisfied,
-            path: [...cur.path, stepTrace],
-            outgoing: [],
+          transitionsExplored++;
+          stepTrace.to = nextRes.snapshot.state;
+          const nextKey = canonicalKey(nextRes.snapshot);
+          cur.outgoing.push({ event: ev.name, args: ev.args ?? [], toKey: nextKey });
+
+          if (!nodes.has(nextKey)) {
+            if (nodes.size >= maxStates) {
+              truncated = true;
+              if (!hostInvoked) break;
+              continue;
+            }
+            const nextNode: GraphNode = {
+              key: nextKey,
+              snapshot: nextRes.snapshot,
+              depth: cur.depth + 1,
+              eventuallySatisfied: nextRes.eventuallySatisfied,
+              path: [...cur.path, stepTrace],
+              outgoing: [],
+            };
+            nodes.set(nextKey, nextNode);
+            queue.push(nextNode);
+          }
+          if (!hostInvoked) break;
+        } catch (err: any) {
+          return {
+            ok: false,
+            statesExplored: nodes.size,
+            transitionsExplored: transitionsExplored + 1,
+            terminalStates: Array.from(terminalStates),
+            exhaustive: false,
+            ...(hostAssumptions.length > 0 ? { assumptions: hostAssumptions } : {}),
+            violation: {
+              kind: err instanceof InvariantViolationError ? "safety" : "runtime_error",
+              message: err?.message ?? String(err),
+              counterexample: [...cur.path, stepTrace],
+            },
           };
-          nodes.set(nextKey, nextNode);
-          queue.push(nextNode);
         }
-      } catch (err: any) {
-        return {
-          ok: false,
-          statesExplored: nodes.size,
-          transitionsExplored: transitionsExplored + 1,
-          terminalStates: Array.from(terminalStates),
-          exhaustive: false,
-          violation: {
-            kind: err instanceof InvariantViolationError ? "safety" : "runtime_error",
-            message: err?.message ?? String(err),
-            counterexample: [...cur.path, stepTrace],
-          },
-        };
       }
     }
   }
@@ -360,6 +436,7 @@ export function verifyWasm(wasmBytes: Uint8Array, options: VerifyOptions = {}): 
     transitionsExplored,
     terminalStates: Array.from(terminalStates),
     exhaustive: !truncated,
+    ...(hostAssumptions.length > 0 ? { assumptions: hostAssumptions } : {}),
   };
 }
 
@@ -468,6 +545,27 @@ export function emitSmtLib(checked: CheckedProgram): string {
     lines.push(`(declare-const ${smtIdent(v.name)}_next ${sort})`);
   }
   lines.push("");
+
+  // Assume-guarantee uninterpreted `host fn` declarations + `ensures` axioms
+  for (const hf of checked.program.hostFns ?? []) {
+    const pSorts = hf.params.map((p) => smtSortFromTypeName(p.typeName)).join(" ");
+    const rSort = smtSortFromTypeName(hf.returnType);
+    lines.push(`(declare-fun ${smtIdent(hf.name)} (${pSorts}) ${rSort})`);
+    const callTerm =
+      hf.params.length > 0
+        ? `(${smtIdent(hf.name)} ${hf.params.map((p) => smtIdent(p.name)).join(" ")})`
+        : smtIdent(hf.name);
+    for (const ens of hf.ensures) {
+      const body = exprToSmt(ens, structFieldSorts).replace(/\bresult\b/g, callTerm);
+      if (hf.params.length > 0) {
+        const binders = hf.params.map((p) => `(${smtIdent(p.name)} ${smtSortFromTypeName(p.typeName)})`).join(" ");
+        lines.push(`(assert (forall (${binders}) ${body}))`);
+      } else {
+        lines.push(`(assert ${body})`);
+      }
+    }
+  }
+  if ((checked.program.hostFns?.length ?? 0) > 0) lines.push("");
 
   // Zero-arg scalar expression views (so invariants/guards referencing `view`s resolve cleanly in Z3)
   let emittedViews = 0;

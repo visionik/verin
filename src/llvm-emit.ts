@@ -6872,6 +6872,138 @@ class LlvmFnBuilder {
         }
         return reg;
       }
+      // Typed `host fn` platform callback with runtime null-safety + `ensures` checks
+      const hostFns = this.ir.checked.program.hostFns ?? [];
+      const hfIdx = hostFns.findIndex((h) => h.name === name);
+      if (hfIdx >= 0) {
+        const hf = hostFns[hfIdx]!;
+        const enumNamesSet = new Set([
+          ...(this.ir.checked.program.enums ?? []).map((e) => e.name),
+          ...(this.ir.checked.program.bitsets ?? []).map((b) => b.name),
+        ]);
+        const hfAbi = (t?: string): "f64" | "i1" | "val" => {
+          if (!t) return "val";
+          const c = t.trim();
+          if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesSet.has(c)) return "f64";
+          if (c === "bool") return "i1";
+          return "val";
+        };
+        const hfFnsIdx = this.ir.fields.length + 1;
+        const hfUdIdx = this.ir.fields.length + 2;
+
+        const fnsSlotP = this.fresh("hft_p");
+        const fnsPtr = this.fresh("hft");
+        const fnsNull = this.fresh("hft_n");
+        const trapNullLbl = this.freshLabel("hf_null_trap");
+        const loadFpLbl = this.freshLabel("hf_load_fp");
+        const callLbl = this.freshLabel("hf_call");
+
+        this.emit(`${fnsSlotP} = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${hfFnsIdx}`);
+        this.emit(`${fnsPtr} = load ptr, ptr ${fnsSlotP}, align 8`);
+        this.emit(`${fnsNull} = icmp eq ptr ${fnsPtr}, null`);
+        this.emitTerm(`br i1 ${fnsNull}, label %${trapNullLbl}, label %${loadFpLbl}`);
+
+        this.label(loadFpLbl);
+        const fpSlotP = this.fresh("hfp_p");
+        const fpPtr = this.fresh("hfp");
+        const fpNull = this.fresh("hfp_n");
+        this.emit(`${fpSlotP} = getelementptr inbounds ptr, ptr ${fnsPtr}, i32 ${hfIdx}`);
+        this.emit(`${fpPtr} = load ptr, ptr ${fpSlotP}, align 8`);
+        this.emit(`${fpNull} = icmp eq ptr ${fpPtr}, null`);
+        this.emitTerm(`br i1 ${fpNull}, label %${trapNullLbl}, label %${callLbl}`);
+
+        this.label(trapNullLbl);
+        this.emit(`call void @verin_trap_invariant(ptr %m, i32 ${9000 + hfIdx}) cold`);
+        this.emitTerm(`unreachable`);
+
+        this.label(callLbl);
+        const udSlotP = this.fresh("hfud_p");
+        const udPtr = this.fresh("hfud");
+        this.emit(`${udSlotP} = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${hfUdIdx}`);
+        this.emit(`${udPtr} = load ptr, ptr ${udSlotP}, align 8`);
+
+        const callArgs: string[] = [`ptr ${udPtr}`];
+        const paramVals: Array<{ name: string; abi: "f64" | "i1" | "val"; reg: string }> = [];
+        for (let pi = 0; pi < hf.params.length; pi++) {
+          const p = hf.params[pi]!;
+          const pAbi = hfAbi(p.typeName);
+          const named = expr.namedArgs.find((na) => na.name === p.name);
+          const argExpr = named ? named.value : pi < expr.args.length ? expr.args[pi] : p.defaultExpr;
+          if (pAbi === "f64") {
+            const d = argExpr ? this.emitNumExpr(argExpr) : "0.0";
+            callArgs.push(`double ${d}`);
+            paramVals.push({ name: p.name, abi: "f64", reg: d });
+          } else if (pAbi === "i1") {
+            const b = argExpr ? this.emitBoolExpr(argExpr) : "false";
+            callArgs.push(`i1 zeroext ${b}`);
+            paramVals.push({ name: p.name, abi: "i1", reg: b });
+          } else {
+            const v = argExpr ? this.emitExpr(argExpr) : VERIN_NULL;
+            callArgs.push(`i64 ${v}`);
+            paramVals.push({ name: p.name, abi: "val", reg: v });
+          }
+        }
+
+        const rAbi = hfAbi(hf.returnType);
+        const rawRes = this.fresh("hfr");
+        let boxedRes: string;
+        if (rAbi === "f64") {
+          this.emit(`${rawRes} = call double ${fpPtr}(${callArgs.join(", ")})`);
+          const b = this.fresh("hfb");
+          this.emit(`${b} = call i64 @verin_box_f64(double ${rawRes})`);
+          boxedRes = b;
+        } else if (rAbi === "i1") {
+          this.emit(`${rawRes} = call zeroext i1 ${fpPtr}(${callArgs.join(", ")})`);
+          boxedRes = this.emitBoxBool(rawRes);
+        } else {
+          this.emit(`${rawRes} = call i64 ${fpPtr}(${callArgs.join(", ")})`);
+          boxedRes = rawRes;
+        }
+
+        // Enforce runtime `ensures` postconditions at the FFI return boundary (elided only in raw mode)
+        if (hf.ensures.length > 0 && this.ir.mode !== "raw") {
+          const savedSlots = new Map<string, { ptr: string; ty: "f64" | "u32" | "i64" | "i1" | "val" | "sval"; structName?: string } | undefined>();
+          const bindTemp = (bName: string, abi: "f64" | "i1" | "val", reg: string) => {
+            savedSlots.set(bName, this.localSlots.get(bName));
+            if (abi === "f64") {
+              const s = this.allocaSlot("double", `hfe_${sanitizeSym(bName)}_`);
+              this.emit(`store double ${reg}, ptr ${s}, align 8`);
+              this.localSlots.set(bName, { ptr: s, ty: "f64" });
+            } else if (abi === "i1") {
+              const s = this.allocaSlot("i1", `hfe_${sanitizeSym(bName)}_`);
+              this.emit(`store i1 ${reg}, ptr ${s}, align 1`);
+              this.localSlots.set(bName, { ptr: s, ty: "i1" });
+            } else {
+              const s = this.allocaSlot("i64", `hfe_${sanitizeSym(bName)}_`);
+              this.emit(`store i64 ${reg}, ptr ${s}, align 8`);
+              this.localSlots.set(bName, { ptr: s, ty: "val" });
+            }
+          };
+          bindTemp("result", rAbi, rawRes);
+          for (const pv of paramVals) bindTemp(pv.name, pv.abi, pv.reg);
+
+          try {
+            for (let ei = 0; ei < hf.ensures.length; ei++) {
+              const ok = this.emitBoolExpr(hf.ensures[ei]!);
+              const exp = this.fresh("hfe_exp");
+              const failLbl = this.freshLabel("hf_ens_fail");
+              const okLbl = this.freshLabel("hf_ens_ok");
+              this.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${ok}, i1 true)`);
+              this.emitTerm(`br i1 ${exp}, label %${okLbl}, label %${failLbl}`);
+              this.label(failLbl);
+              this.emit(`call void @verin_trap_invariant(ptr %m, i32 ${9100 + hfIdx * 16 + ei}) cold`);
+              this.emitTerm(`unreachable`);
+              this.label(okLbl);
+            }
+          } finally {
+            for (const [k, v] of savedSlots) {
+              if (v !== undefined) this.localSlots.set(k, v);
+              else this.localSlots.delete(k);
+            }
+          }
+        }
+        return boxedRes;
+      }
       // Parameterized view call
       const vId = this.viewIdByName.get(name);
       if (vId !== undefined) {
@@ -11993,9 +12125,39 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     fnsOut.push(b.finish(`define i32 @${pfx}machine_set_inputs_json(ptr noalias %m, ptr %buf, ${sizeTy} %len)`));
   }
 
-  // 9. <pfx>machine_new / start / free / save / restore / clone / emit_* / state_id / is_done / set_input_*
+  // 9. <pfx>machine_new / start / free / save / restore / clone / emit_* / state_id / is_done / set_input_* / set_host_fns
+  const hostFnsList = checked.program.hostFns ?? [];
+  const hasHostFns = hostFnsList.length > 0;
   const fieldTypes = ir.fields.map((f) => (f.irType === "f64" ? "double" : "i64"));
-  const machineStruct = `%MachineState = type { %VerinRtHeader${fieldTypes.length > 0 ? ", " + fieldTypes.join(", ") : ""} }`;
+  const hostFieldsIr = hasHostFns ? ", ptr, ptr" : "";
+  const machineStruct = `%MachineState = type { %VerinRtHeader${fieldTypes.length > 0 ? ", " + fieldTypes.join(", ") : ""}${hostFieldsIr} }`;
+
+  const hostCloneCopies = hasHostFns
+    ? `\n  %cl_hfs_p = getelementptr inbounds %MachineState, ptr %src, i32 0, i32 ${ir.fields.length + 1}
+  %cl_hfd_p = getelementptr inbounds %MachineState, ptr %dst, i32 0, i32 ${ir.fields.length + 1}
+  %cl_hf_v = load ptr, ptr %cl_hfs_p, align 8
+  store ptr %cl_hf_v, ptr %cl_hfd_p, align 8
+  %cl_uds_p = getelementptr inbounds %MachineState, ptr %src, i32 0, i32 ${ir.fields.length + 2}
+  %cl_udd_p = getelementptr inbounds %MachineState, ptr %dst, i32 0, i32 ${ir.fields.length + 2}
+  %cl_ud_v = load ptr, ptr %cl_uds_p, align 8
+  store ptr %cl_ud_v, ptr %cl_udd_p, align 8`
+    : "";
+
+  const hostSetterIr = hasHostFns
+    ? `\ndefine void @${pfx}machine_set_host_fns(ptr noalias %m, ptr %fns, ptr %user_data) {
+entry:
+  %isnull = icmp eq ptr %m, null
+  br i1 %isnull, label %done, label %set
+set:
+  %fp = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${ir.fields.length + 1}
+  store ptr %fns, ptr %fp, align 8
+  %up = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${ir.fields.length + 2}
+  store ptr %user_data, ptr %up, align 8
+  br label %done
+done:
+  ret void
+}`
+    : "";
 
   const cloneFieldCopies = ir.fields
     .map((f) =>
@@ -12010,7 +12172,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   %cl_cv_${f.structFieldIdx} = call i64 @verin_clone_durable(ptr %dst, i64 %cl_sv_${f.structFieldIdx})
   store i64 %cl_cv_${f.structFieldIdx}, ptr %cl_dp_${f.structFieldIdx}, align 8`,
     )
-    .join("\n");
+    .join("\n") + hostCloneCopies;
 
   const lifecycleIr = `
 define ptr @${pfx}machine_new(i32 %fuel_limit, i8 %fast_mode) {
@@ -12167,7 +12329,7 @@ ok:
   %p = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4
   %d = load i8, ptr %p, align 1
   ret i8 %d
-}
+}${hostSetterIr}
 `.trim();
 
   // Optional setter helpers for each declared `input` (zero-overhead C ABI!)
@@ -12605,6 +12767,36 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     `uint8_t ${pfx}machine_is_done(const VerinMachine* m);`,
     `int32_t ${pfx}machine_check_invariants(VerinMachine* m);`,
     `void ${pfx}machine_free(VerinMachine* m);`,
+    ...((checked.program.hostFns?.length ?? 0) > 0
+      ? (() => {
+          const pfxPascal = pfx
+            .replace(/_+$/, "")
+            .split(/[^a-zA-Z0-9]+/)
+            .filter(Boolean)
+            .map((w) => w[0]!.toUpperCase() + w.slice(1))
+            .join("") || "Verin";
+          const hostStruct = `${pfxPascal}HostFns`;
+          const cHfTy = (t?: string): string => {
+            if (!t) return "VerinVal";
+            const c = t.trim();
+            if (LLVM_SCALAR_NUM_TYPES.has(c) || enumNamesHdr.has(c)) return "double";
+            if (c === "bool") return "bool";
+            return "VerinVal";
+          };
+          const fieldsC = checked.program.hostFns!.map((hf) => {
+            const pList = ["void* user_data", ...hf.params.map((p) => `${cHfTy(p.typeName)} p_${sanitizeSym(p.name)}`)].join(", ");
+            return `  ${cHfTy(hf.returnType)} (*${sanitizeSym(hf.name)})(${pList});`;
+          });
+          return [
+            ``,
+            `/* Hosted Platform Callbacks (\`host fn\`) */`,
+            `typedef struct ${hostStruct} {`,
+            ...fieldsC,
+            `} ${hostStruct};`,
+            `void ${pfx}machine_set_host_fns(VerinMachine* m, const ${hostStruct}* fns, void* user_data);`,
+          ];
+        })()
+      : []),
     ...ir.fields
       .filter((f) => f.scope === "input")
       .map((f) => `void ${pfx}machine_set_input_${sanitizeSym(f.name)}(VerinMachine* m, VerinVal val);`),

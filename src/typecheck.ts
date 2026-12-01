@@ -178,6 +178,15 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
   for (const fn of prog.fns) {
     fnMap.set(fn.name, fn);
   }
+  for (const hf of prog.hostFns ?? []) {
+    fnMap.set(hf.name, {
+      name: hf.name,
+      params: hf.params,
+      returnType: hf.returnType,
+      body: [],
+      span: hf.span,
+    });
+  }
   // Register parameterized views as callable read-only functions in typecheck!
   for (const vw of prog.views ?? []) {
     if (vw.params.length > 0) {
@@ -265,6 +274,32 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
         message: `Type error: function '${fn.name}' declares return type '${expectedRet}', but returns '${actualRet}'`,
         span: fn.span,
       });
+    }
+  }
+
+  // Check `host fn` postconditions (`ensures`)
+  for (const hf of prog.hostFns ?? []) {
+    const env = new Map<string, TypeTag>(globalTypes);
+    const nomEnv = new Map<string, string>(globalNominal);
+    for (const p of hf.params) {
+      env.set(p.name, normalizeType(p.typeName, ctx));
+      const nom = extractNominalName(p.typeName, ctx);
+      if (nom) nomEnv.set(p.name, nom);
+      else nomEnv.delete(p.name);
+    }
+    env.set("result", normalizeType(hf.returnType, ctx));
+    const retNom = extractNominalName(hf.returnType, ctx);
+    if (retNom) nomEnv.set("result", retNom);
+    else nomEnv.delete("result");
+    for (const ens of hf.ensures) {
+      const et = inferExpr(ens, env, nomEnv, durableNames, ctx);
+      if (et !== "any" && et !== "bool") {
+        diagnostics.push({
+          severity: "error",
+          message: `Type error: 'ensures' on host fn '${hf.name}' must evaluate to 'bool', got '${et}'`,
+          span: ens.span,
+        });
+      }
     }
   }
 

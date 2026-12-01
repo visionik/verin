@@ -31,6 +31,18 @@ export interface FnDecl {
   params: Param[];
   returnType?: string;
   body: Stmt[];
+  /** Explicitly declared `pure fn`: compiler enforces zero capabilities, zero durable writes, zero host fns. */
+  isPure?: boolean;
+  span: Span;
+}
+
+export interface HostFnDecl {
+  doc?: string;
+  name: string;
+  params: Param[];
+  returnType?: string;
+  /** Optional postconditions checked at the FFI return boundary & modeled as assume-guarantee contracts by BFS/TLA+/Lean 4/Z3. */
+  ensures: Expr[];
   span: Span;
 }
 
@@ -184,6 +196,7 @@ export interface Program {
   globalOnHandlers: OnHandler[];
   globalTimers: TimerHandler[];
   fns: FnDecl[];
+  hostFns?: HostFnDecl[];
   migrations: MigrateDecl[];
   inputs: InputDecl[];
   vars: VarDecl[];

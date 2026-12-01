@@ -251,6 +251,8 @@ export interface HostOptions {
   kvStore?: Map<string, unknown>;
   /** Virtual clock override (epoch ms) for deterministic `use clock`. */
   clockNow?: () => number;
+  /** Implementations for declared `host fn` platform callbacks (Roc-style hosted functions). */
+  hostFns?: Record<string, (...args: any[]) => unknown>;
 }
 
 export interface LiveMachine {
@@ -2232,6 +2234,19 @@ function createRuntime(
   };
 
   const dispatchHostCall = (ns: string, fn: string, args: any[]): unknown => {
+    if (ns === "hostfn") {
+      const impl = options.hostFns?.[fn];
+      if (!impl) {
+        throw new Error(`Host function '${fn}' was called but not provided in HostOptions.hostFns`);
+      }
+      return impl(...args);
+    }
+    if (ns === "builtin" && fn === "host_ensures_fail") {
+      throw new InvariantViolationError(
+        `Host function '${args[0]}' violated ensures #${args[1]} (returned ${JSON.stringify(args[2])})`,
+        snapshot,
+      );
+    }
     if (ns === "host" && fn === "secret") {
       anySecretCreated = true;
       const key = String(args[0]);

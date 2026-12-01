@@ -13,6 +13,7 @@ import { buildPolicyTable, extractRetryPolicyData, type PolicyTable, type RetryP
 import { typecheckProgram } from "./typecheck.ts";
 import { getTargetMatchKind, matchArmHasWildcard } from "./target.ts";
 import { parseAndValidateWat } from "./wat.ts";
+import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -77,6 +78,14 @@ export interface CapabilityManifest {
     typeName?: string;
     params: string[];
     paramTypes?: Array<{ name: string; typeName?: string; hasDefault: boolean }>;
+  }>;
+  hostFns?: Array<{
+    name: string;
+    returnType?: string;
+    params: Array<{ name: string; typeName?: string }>;
+    ensuresCount: number;
+    bounds?: { min?: number; max?: number };
+    enumVariants?: number[];
   }>;
   secrets: Array<{ name: string; key: string }>;
   accepts: string[];
@@ -240,6 +249,7 @@ export function check(rawProgram: Program): CheckedProgram {
       machines: [...rawProgram.machines, ...proto.program.machines],
       flows: [...rawProgram.flows, ...proto.program.flows],
       fns: [...rawProgram.fns, ...proto.program.fns],
+      hostFns: [...(rawProgram.hostFns ?? []), ...(proto.program.hostFns ?? [])],
       frames: [...rawProgram.frames, ...proto.program.frames],
       grammars: [...rawProgram.grammars, ...proto.program.grammars],
       tests: [...rawProgram.tests, ...proto.program.tests],
@@ -266,6 +276,7 @@ export function check(rawProgram: Program): CheckedProgram {
       contracts: [...(rawProgram.contracts ?? []), ...(primary.program.contracts ?? [])],
       machines: [...rawProgram.machines, ...primary.program.machines],
       fns: [...rawProgram.fns, ...primary.program.fns],
+      hostFns: [...(rawProgram.hostFns ?? []), ...(primary.program.hostFns ?? [])],
       frames: [...rawProgram.frames, ...primary.program.frames],
       grammars: [...rawProgram.grammars, ...primary.program.grammars],
       tests: [...rawProgram.tests, ...primary.program.tests],
@@ -559,7 +570,10 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
 
-  const declaredFnNames = new Set<string>(effectiveProgram.fns.map((f) => f.name));
+  const declaredFnNames = new Set<string>([
+    ...effectiveProgram.fns.map((f) => f.name),
+    ...(effectiveProgram.hostFns ?? []).map((h) => h.name),
+  ]);
   const declaredViewNames = new Set<string>(effectiveProgram.views.map((v) => v.name));
   const declaredTypeNames = new Set<string>([
     ...(effectiveProgram.structs ?? []).map((s) => s.name),
@@ -995,16 +1009,69 @@ export function check(rawProgram: Program): CheckedProgram {
 
   const acceptNames = effectiveProgram.accepts.map((a) => a.name);
 
+  const purity = analyzeFnPurity(effectiveProgram);
+  const hostFnNames = new Set((effectiveProgram.hostFns ?? []).map((h) => h.name));
+
   for (const fn of effectiveProgram.fns) {
     symbols.defs.push({
       name: fn.name,
       kind: "fn",
-      detail: `fn ${fn.name}(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? ` -> ${fn.returnType}` : ""}`,
+      detail: `${fn.isPure ? "pure " : ""}fn ${fn.name}(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? ` -> ${fn.returnType}` : ""}`,
       span: fn.span,
     });
+    if (fn.isPure && purity.impurityReasons.has(fn.name)) {
+      diagnostics.push({
+        severity: "error",
+        message: `pure fn '${fn.name}' is not pure: ${purity.impurityReasons.get(fn.name)}`,
+        span: fn.span,
+      });
+    }
     withLocalScope(fn.params.map((p) => p.name), () => {
       for (const s of fn.body) checkStmt("", s);
     });
+  }
+
+  for (const hf of effectiveProgram.hostFns ?? []) {
+    symbols.defs.push({
+      name: hf.name,
+      kind: "fn",
+      detail: `host fn ${hf.name}(${hf.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${hf.returnType ? `: ${hf.returnType}` : ""}`,
+      span: hf.span,
+    });
+    withLocalScope(["result", ...hf.params.map((p) => p.name)], () => {
+      for (const ens of hf.ensures) {
+        checkExpr(ens);
+        const imp = findImpureInExpr(ens, purity, hostFnNames);
+        if (imp) {
+          diagnostics.push({
+            severity: "error",
+            message: `Postcondition 'ensures' on host fn '${hf.name}' must be pure: ${imp}`,
+            span: ens.span,
+          });
+        }
+      }
+    });
+  }
+
+  for (const inv of effectiveProgram.invariants) {
+    const imp = findImpureInExpr(inv, purity, hostFnNames);
+    if (imp) {
+      diagnostics.push({
+        severity: "error",
+        message: `Invariant must be pure: ${imp}`,
+        span: inv.span,
+      });
+    }
+  }
+  for (const ens of effectiveProgram.ensures) {
+    const imp = findImpureInExpr(ens, purity, hostFnNames);
+    if (imp) {
+      diagnostics.push({
+        severity: "error",
+        message: `Ensure must be pure: ${imp}`,
+        span: ens.span,
+      });
+    }
   }
 
   for (const mig of effectiveProgram.migrations) {
@@ -1092,6 +1159,15 @@ export function check(rawProgram: Program): CheckedProgram {
   const rootVarNames = new Set(effectiveProgram.vars.map((v) => v.name));
   const MUTATING_VIEW_METHODS = new Set(["set", "del", "evict", "clear", "push", "pop", "swap", "fill", "extend", "append", "copy"]);
   const checkExprViewPurity = (viewName: string, e: Expr) => {
+    const imp = findImpureInExpr(e, purity, hostFnNames, undefined, { allowReadOnlyEnvCaps: true });
+    if (imp) {
+      diagnostics.push({
+        severity: "error",
+        message: `View '${viewName}' must be pure: ${imp}`,
+        span: e.span,
+      });
+      return;
+    }
     if (e.kind === "call" && e.callee.kind === "prop") {
       const m = e.callee.prop;
       if (e.callee.object.kind === "ident" && rootVarNames.has(e.callee.object.name) && MUTATING_VIEW_METHODS.has(m)) {
@@ -1225,6 +1301,54 @@ export function check(rawProgram: Program): CheckedProgram {
         hasDefault: p.defaultExpr !== undefined,
       })),
     })),
+    ...((effectiveProgram.hostFns?.length ?? 0) > 0
+      ? {
+          hostFns: effectiveProgram.hostFns!.map((hf) => {
+            const bounds: { min?: number; max?: number } = {};
+            const extractBounds = (e: Expr): void => {
+              if (e.kind === "binary" && e.op === "&&") {
+                extractBounds(e.left);
+                extractBounds(e.right);
+                return;
+              }
+              if (e.kind === "binary") {
+                const asSignedInt = (x: Expr): number | null => {
+                  if (x.kind === "int" || x.kind === "float") return x.value;
+                  if (x.kind === "unary" && x.op === "-" && (x.expr.kind === "int" || x.expr.kind === "float")) return -x.expr.value;
+                  return null;
+                };
+                if (e.left.kind === "ident" && e.left.name === "result") {
+                  const rv = asSignedInt(e.right);
+                  if (rv !== null) {
+                    if (e.op === ">=") bounds.min = bounds.min === undefined ? rv : Math.max(bounds.min, rv);
+                    else if (e.op === ">") bounds.min = bounds.min === undefined ? rv + 1 : Math.max(bounds.min, rv + 1);
+                    else if (e.op === "<=") bounds.max = bounds.max === undefined ? rv : Math.min(bounds.max, rv);
+                    else if (e.op === "<") bounds.max = bounds.max === undefined ? rv - 1 : Math.min(bounds.max, rv - 1);
+                  }
+                } else if (e.right.kind === "ident" && e.right.name === "result") {
+                  const lv = asSignedInt(e.left);
+                  if (lv !== null) {
+                    if (e.op === "<=") bounds.min = bounds.min === undefined ? lv : Math.max(bounds.min, lv);
+                    else if (e.op === "<") bounds.min = bounds.min === undefined ? lv + 1 : Math.max(bounds.min, lv + 1);
+                    else if (e.op === ">=") bounds.max = bounds.max === undefined ? lv : Math.min(bounds.max, lv);
+                    else if (e.op === ">") bounds.max = bounds.max === undefined ? lv - 1 : Math.min(bounds.max, lv - 1);
+                  }
+                }
+              }
+            };
+            for (const ens of hf.ensures) extractBounds(ens);
+            const retEnum = (effectiveProgram.enums ?? []).find((en) => en.name === hf.returnType);
+            return {
+              name: hf.name,
+              ...(hf.returnType ? { returnType: hf.returnType } : {}),
+              params: hf.params.map((p) => ({ name: p.name, ...(p.typeName ? { typeName: p.typeName } : {}) })),
+              ensuresCount: hf.ensures.length,
+              ...(bounds.min !== undefined || bounds.max !== undefined ? { bounds } : {}),
+              ...(retEnum ? { enumVariants: retEnum.variants.map((v) => v.value) } : {}),
+            };
+          }),
+        }
+      : {}),
     secrets: effectiveProgram.secrets.map((s) => {
       let key = s.name;
       if (
@@ -2495,10 +2619,55 @@ function lowerConsts(prog: Program, diagnostics: Diagnostic[]): Program {
   const constDecls = prog.consts ?? [];
   if (constDecls.length === 0) return prog;
 
+  const purity = analyzeFnPurity(prog);
+  const hostFnNames = new Set((prog.hostFns ?? []).map((h) => h.name));
+  const fnsByName = new Map(prog.fns.map((f) => [f.name, f]));
+  const runtimeVars = new Set<string>([
+    ...prog.vars.map((v) => v.name),
+    ...prog.inputs.map((i) => i.name),
+  ]);
+
   const constMap = new Map<string, Expr>();
+  const priorCtVals = new Map<string, any>();
   const resolvedDecls: ConstDecl[] = [];
   for (const cd of constDecls) {
-    const folded = foldConstExpr(cd.value, constMap, diagnostics);
+    const imp = findImpureInExpr(cd.value, purity, hostFnNames, runtimeVars);
+    if (imp) {
+      diagnostics.push({
+        severity: "error",
+        message: `Const '${cd.name}' initializer must be pure and compile-time constant: ${imp}`,
+        span: cd.span,
+      });
+    }
+    let folded = foldConstExpr(cd.value, constMap, diagnostics);
+    const litVal = astLiteralToCtVal(folded);
+    if (litVal !== undefined) {
+      priorCtVals.set(cd.name, litVal);
+    } else if (!imp) {
+      const ct = tryEvalComptimeConst({ ...cd, value: folded }, priorCtVals, fnsByName, purity.pureFns);
+      if (ct.ok) {
+        folded = ct.expr;
+        priorCtVals.set(cd.name, ct.val);
+      } else {
+        // Report compile-time failure when calling user functions or evaluating typed arrays/quantifiers
+        const usesComptimeConstruct = (e: Expr): boolean => {
+          if (e.kind === "call" && e.callee.kind === "ident" && fnsByName.has(e.callee.name)) return true;
+          if (e.kind === "typed_array" || e.kind === "quantifier") return true;
+          if (e.kind === "binary") return usesComptimeConstruct(e.left) || usesComptimeConstruct(e.right);
+          if (e.kind === "unary") return usesComptimeConstruct(e.expr);
+          if (e.kind === "ternary") return usesComptimeConstruct(e.cond) || usesComptimeConstruct(e.thenExpr) || usesComptimeConstruct(e.elseExpr);
+          if (e.kind === "call") return e.args.some(usesComptimeConstruct);
+          return false;
+        };
+        if (usesComptimeConstruct(folded)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Compile-time evaluation of const '${cd.name}' failed: ${ct.error}`,
+            span: cd.span,
+          });
+        }
+      }
+    }
     constMap.set(cd.name, folded);
     resolvedDecls.push({ ...cd, value: folded });
   }

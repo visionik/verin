@@ -93,6 +93,8 @@ export function resolveProgramImports(
   const importedTraits: TraitDecl[] = [...(program.traits ?? [])];
   const importedContracts: ContractDecl[] = [...(program.contracts ?? [])];
   const importedFns: FnDecl[] = [];
+  const seenHostFnNames = new Set((program.hostFns ?? []).map((h) => h.name));
+  const importedHostFns = [...(program.hostFns ?? [])];
   const importedFrames = [...program.frames];
   const importedGrammars = [...program.grammars];
   const importedMachines: typeof program.machines = [];
@@ -199,6 +201,12 @@ export function resolveProgramImports(
         importedFns.push({ ...fn, name: qualified });
       }
     }
+    for (const hf of modProg.hostFns ?? []) {
+      if (!seenHostFnNames.has(hf.name)) {
+        seenHostFnNames.add(hf.name);
+        importedHostFns.push(hf);
+      }
+    }
     for (const fr of modProg.frames) {
       if (!seenFrameNames.has(fr.name)) {
         seenFrameNames.add(fr.name);
@@ -242,6 +250,7 @@ export function resolveProgramImports(
     traits: importedTraits,
     contracts: importedContracts,
     fns: [...importedFns, ...program.fns],
+    hostFns: importedHostFns,
     frames: importedFrames,
     grammars: importedGrammars,
     machines: [...importedMachines, ...program.machines],
