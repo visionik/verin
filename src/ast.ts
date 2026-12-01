@@ -179,6 +179,16 @@ export interface ConstDecl {
   span: Span;
 }
 
+export type ImplProtocol = "Display" | "Encode" | "Decode";
+
+export interface ImplDecl {
+  doc?: string;
+  protocol: ImplProtocol;
+  targetType: string;
+  methods: FnDecl[];
+  span: Span;
+}
+
 export interface Program {
   doc?: string;
   version?: string;
@@ -188,6 +198,7 @@ export interface Program {
   enums?: EnumDecl[];
   bitsets?: BitsetDecl[];
   structs?: StructDecl[];
+  impls?: ImplDecl[];
   policies: PolicyDecl[];
   traits: TraitDecl[];
   contracts: ContractDecl[];

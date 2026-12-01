@@ -14,6 +14,7 @@ import { typecheckProgram } from "./typecheck.ts";
 import { getTargetMatchKind, matchArmHasWildcard } from "./target.ts";
 import { parseAndValidateWat } from "./wat.ts";
 import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
+import { lowerImplProtocols } from "./protocols.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -297,6 +298,7 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = lowerCompoundStates(effectiveProgram, diagnostics);
   effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
+  effectiveProgram = lowerImplProtocols(effectiveProgram, diagnostics);
   effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
   effectiveProgram = synthesizeFrameCodecs(effectiveProgram);
   effectiveProgram = lowerBitsets(effectiveProgram, diagnostics);

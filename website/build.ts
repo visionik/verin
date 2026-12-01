@@ -100,6 +100,7 @@ const ENGINE_FILES = [
   "parser.ts",
   "compose.ts",
   "comptime.ts",
+  "protocols.ts",
   "checker.ts",
   "typecheck.ts",
   "policy.ts",

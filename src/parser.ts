@@ -19,6 +19,8 @@ import type {
   FrameDecl,
   GrammarDecl,
   HostFnDecl,
+  ImplDecl,
+  ImplProtocol,
   ImportDecl,
   InputDecl,
   MachineDecl,
@@ -110,6 +112,7 @@ function emptyProgram(): Program {
     enums: [],
     bitsets: [],
     structs: [],
+    impls: [],
     policies: [],
     traits: [],
     contracts: [],
@@ -276,6 +279,17 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.structs!.push(d);
+      } else if (
+        this.peek().kind === "ident" &&
+        this.peek().value === "impl" &&
+        this.peek(1).kind === "ident" &&
+        this.peek(2).kind === "ident" &&
+        this.peek(2).value === "for"
+      ) {
+        const d = this.parseImplDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        prog.impls!.push(d);
       } else if (this.isKeyword("policy")) {
         const d = this.parsePolicyDecl();
         d.doc = pendingDoc;
@@ -1148,6 +1162,53 @@ class Parser {
     let allMask = 0;
     for (const f of flags) allMask |= f.mask;
     return { name, backingType, flags, allMask, span };
+  }
+
+  private parseImplDecl(): ImplDecl {
+    const span = this.advance().span; // 'impl'
+    const protoTok = this.expect("ident");
+    const protoName = protoTok.value;
+    if (protoName !== "Display" && protoName !== "Encode" && protoName !== "Decode") {
+      throw new ParseError(
+        `Unknown protocol '${protoName}' in impl declaration (expected Display, Encode, or Decode)`,
+        protoTok.span,
+      );
+    }
+    this.expectKeyword("for");
+    const targetType = this.expect("ident").value;
+    this.skipNewlines();
+    this.expect("{");
+    const methods: FnDecl[] = [];
+    this.skipNewlines();
+    while (!this.check("}") && !this.check("eof")) {
+      let methodDoc: string | undefined;
+      if (this.check("doc")) {
+        methodDoc = this.consumeDocComments();
+        this.skipNewlines();
+      }
+      let isPure = false;
+      if (this.peek().kind === "ident" && this.peek().value === "pure" && this.peek(1).kind === "ident" && this.peek(1).value === "fn") {
+        this.advance();
+        isPure = true;
+      }
+      const fn = this.parseFnDecl();
+      fn.isPure = isPure;
+      fn.doc = methodDoc;
+      for (const p of fn.params) {
+        if (p.name === "self" && !p.typeName) {
+          p.typeName = targetType;
+        }
+      }
+      methods.push(fn);
+      this.skipNewlines();
+    }
+    this.expect("}");
+    return {
+      protocol: protoName as ImplProtocol,
+      targetType,
+      methods,
+      span,
+    };
   }
 
   private parseStructDecl(): StructDecl {

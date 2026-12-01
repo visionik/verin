@@ -89,6 +89,8 @@ export function resolveProgramImports(
   const importedEnums: EnumDecl[] = [...(program.enums ?? [])];
   const importedBitsets = [...(program.bitsets ?? [])];
   const importedStructs: StructDecl[] = [...(program.structs ?? [])];
+  const importedImpls = [...(program.impls ?? [])];
+  const seenImplKeys = new Set(importedImpls.map((im) => `${im.protocol}:${im.targetType}`));
   const importedPolicies: PolicyDecl[] = [];
   const importedTraits: TraitDecl[] = [...(program.traits ?? [])];
   const importedContracts: ContractDecl[] = [...(program.contracts ?? [])];
@@ -178,6 +180,13 @@ export function resolveProgramImports(
         importedStructs.push(st);
       }
     }
+    for (const im of modProg.impls ?? []) {
+      const k = `${im.protocol}:${im.targetType}`;
+      if (!seenImplKeys.has(k)) {
+        seenImplKeys.add(k);
+        importedImpls.push(im);
+      }
+    }
     for (const tr of modProg.traits ?? []) {
       if (!seenTraitNames.has(tr.name)) {
         seenTraitNames.add(tr.name);
@@ -246,6 +255,7 @@ export function resolveProgramImports(
     enums: importedEnums,
     bitsets: importedBitsets,
     structs: importedStructs,
+    impls: importedImpls,
     policies: [...importedPolicies, ...(program.policies ?? [])],
     traits: importedTraits,
     contracts: importedContracts,
