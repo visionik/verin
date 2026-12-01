@@ -10764,16 +10764,10 @@ class LlvmFnBuilder {
         return;
       }
       case "if": {
-        // Bet 130: Inside hoisted fast-vec loops, lower pure single-assign `if (cond) { x =/+=/-= rhs }`
-        // into branchless LLVM `select` (+ `fadd reassoc contract`) so LLVM LoopVectorize emits AVX2 vmaxpd/vblendvpd!
-        if (
-          this.inFastVecLoop &&
-          stmt.elseBranch.length === 0 &&
-          stmt.thenBranch.length === 1 &&
-          stmt.thenBranch[0]!.kind === "assign"
-        ) {
-          const asg = stmt.thenBranch[0]!;
-          const loc = this.localSlots.get(asg.name);
+        // Bet 130 + Bet 144: Inside hoisted fast-vec loops, lower pure scalar or hoisted typed-array
+        // `if (cond) { ... }` / `if (cond) { ... } else { ... }` into branchless LLVM `select`
+        // so LLVM LoopVectorize emits AVX2 vmaxpd/vpminub/vpmaxsd/vblendvpd!
+        if (this.inFastVecLoop && stmt.thenBranch.length === 1 && stmt.elseBranch.length <= 1) {
           const isPureVecExpr = (ex: Expr): boolean => {
             if (this.isPureNumericPipeExpr(ex)) return true;
             if (ex.kind === "index" && ex.index.kind !== "range") {
@@ -10797,49 +10791,170 @@ class LlvmFnBuilder {
             if (ex.kind === "unary") return isPureVecExpr(ex.expr);
             return false;
           };
-          if (
-            loc &&
-            (loc.ty === "f64" || loc.ty === "i64") &&
-            (asg.op === "=" || asg.op === "+=" || asg.op === "-=") &&
-            isPureVecExpr(stmt.cond) &&
-            isPureVecExpr(asg.value)
-          ) {
-            const prevBl = this.branchlessPureExpr;
-            this.branchlessPureExpr = true;
-            const cond = this.emitBoolExpr(stmt.cond);
-            this.branchlessPureExpr = prevBl;
-            if (loc.ty === "f64") {
-              const cur = this.fresh("ifs_c");
-              const rhs = this.emitNumExpr(asg.value);
-              this.emit(`${cur} = load double, ptr ${loc.ptr}, align 8`);
-              if (asg.op === "=") {
-                const nxt = this.fresh("ifs_sel");
-                this.emit(`${nxt} = select nnan nsz i1 ${cond}, double ${rhs}, double ${cur}`);
-                this.emit(`store double ${nxt}, ptr ${loc.ptr}, align 8`);
+          const t0 = stmt.thenBranch[0]!;
+          const e0 = stmt.elseBranch.length === 1 ? stmt.elseBranch[0]! : null;
+          // Subcase A: scalar `if (cond) { x =/+=/-= rhs }` or `if (cond) { x = a } else { x = b }`
+          if (t0.kind === "assign" && (!e0 || (e0.kind === "assign" && e0.name === t0.name && t0.op === "=" && e0.op === "="))) {
+            const loc = this.localSlots.get(t0.name);
+            if (
+              loc &&
+              (loc.ty === "f64" || loc.ty === "i64") &&
+              (t0.op === "=" || t0.op === "+=" || t0.op === "-=") &&
+              isPureVecExpr(stmt.cond) &&
+              isPureVecExpr(t0.value) &&
+              (!e0 || isPureVecExpr((e0 as Extract<Stmt, { kind: "assign" }>).value))
+            ) {
+              const prevBl = this.branchlessPureExpr;
+              this.branchlessPureExpr = true;
+              const cond = this.emitBoolExpr(stmt.cond);
+              this.branchlessPureExpr = prevBl;
+              if (loc.ty === "f64") {
+                const rhs = this.emitNumExpr(t0.value);
+                if (e0) {
+                  const erhs = this.emitNumExpr((e0 as Extract<Stmt, { kind: "assign" }>).value);
+                  const nxt = this.fresh("ifs_sel");
+                  this.emit(`${nxt} = select nnan nsz i1 ${cond}, double ${rhs}, double ${erhs}`);
+                  this.emit(`store double ${nxt}, ptr ${loc.ptr}, align 8`);
+                } else {
+                  const cur = this.fresh("ifs_c");
+                  this.emit(`${cur} = load double, ptr ${loc.ptr}, align 8`);
+                  if (t0.op === "=") {
+                    const nxt = this.fresh("ifs_sel");
+                    this.emit(`${nxt} = select nnan nsz i1 ${cond}, double ${rhs}, double ${cur}`);
+                    this.emit(`store double ${nxt}, ptr ${loc.ptr}, align 8`);
+                  } else {
+                    const delta = this.fresh("ifs_d");
+                    const nxt = this.fresh("ifs_n");
+                    this.emit(`${delta} = select i1 ${cond}, double ${rhs}, double 0.0`);
+                    this.emit(`${nxt} = ${t0.op === "+=" ? "fadd" : "fsub"} reassoc contract double ${cur}, ${delta}`);
+                    this.emit(`store double ${nxt}, ptr ${loc.ptr}, align 8`);
+                  }
+                }
               } else {
-                const delta = this.fresh("ifs_d");
-                const nxt = this.fresh("ifs_n");
-                this.emit(`${delta} = select i1 ${cond}, double ${rhs}, double 0.0`);
-                this.emit(`${nxt} = ${asg.op === "+=" ? "fadd" : "fsub"} reassoc contract double ${cur}, ${delta}`);
-                this.emit(`store double ${nxt}, ptr ${loc.ptr}, align 8`);
+                const rhs = this.emitI64Expr(t0.value);
+                if (e0) {
+                  const erhs = this.emitI64Expr((e0 as Extract<Stmt, { kind: "assign" }>).value);
+                  const nxt = this.fresh("ifs_isel");
+                  this.emit(`${nxt} = select i1 ${cond}, i64 ${rhs}, i64 ${erhs}`);
+                  this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
+                } else {
+                  const cur = this.fresh("ifs_ic");
+                  this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
+                  if (t0.op === "=") {
+                    const nxt = this.fresh("ifs_isel");
+                    this.emit(`${nxt} = select i1 ${cond}, i64 ${rhs}, i64 ${cur}`);
+                    this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
+                  } else {
+                    const delta = this.fresh("ifs_id");
+                    const nxt = this.fresh("ifs_in");
+                    this.emit(`${delta} = select i1 ${cond}, i64 ${rhs}, i64 0`);
+                    this.emit(`${nxt} = ${t0.op === "+=" ? "add" : "sub"} i64 ${cur}, ${delta}`);
+                    this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
+                  }
+                }
               }
-            } else {
-              const cur = this.fresh("ifs_ic");
-              const rhs = this.emitI64Expr(asg.value);
-              this.emit(`${cur} = load i64, ptr ${loc.ptr}, align 8`);
-              if (asg.op === "=") {
-                const nxt = this.fresh("ifs_isel");
-                this.emit(`${nxt} = select i1 ${cond}, i64 ${rhs}, i64 ${cur}`);
-                this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
-              } else {
-                const delta = this.fresh("ifs_id");
-                const nxt = this.fresh("ifs_in");
-                this.emit(`${delta} = select i1 ${cond}, i64 ${rhs}, i64 0`);
-                this.emit(`${nxt} = ${asg.op === "+=" ? "add" : "sub"} i64 ${cur}, ${delta}`);
-                this.emit(`store i64 ${nxt}, ptr ${loc.ptr}, align 8`);
+              return;
+            }
+          }
+          // Subcase B: hoisted typed-array element store `if (cond) { a[idx] = tVal }` (clamp/ReLU)
+          // or `if (cond) { a[idx] = tVal } else { a[idx] = eVal }` (threshold/blend)!
+          if (t0.kind === "index_assign" && t0.op === "=" && (!e0 || (e0.kind === "index_assign" && e0.op === "="))) {
+            const tKey = t0.target.kind === "ident" ? t0.target.name : this.resolveSoaCol(t0.target)?.key;
+            const ht = tKey ? this.hoistedLoopTbufs.get(tKey) : undefined;
+            const tAff = ht ? this.matchHoistedIterAffine(t0.index, ht.iterVar) : undefined;
+            let sameTarget = Boolean(ht && tAff && tAff.stride === ht.stride && tAff.off >= ht.minOff && tAff.off <= ht.maxOff);
+            if (sameTarget && e0 && e0.kind === "index_assign") {
+              const eKey = e0.target.kind === "ident" ? e0.target.name : this.resolveSoaCol(e0.target)?.key;
+              const eAff = ht ? this.matchHoistedIterAffine(e0.index, ht.iterVar) : undefined;
+              sameTarget = Boolean(eKey === tKey && eAff && tAff && eAff.stride === tAff.stride && eAff.off === tAff.off);
+            }
+            if (
+              sameTarget &&
+              ht &&
+              isPureVecExpr(stmt.cond) &&
+              isPureVecExpr(t0.value) &&
+              (!e0 || isPureVecExpr((e0 as Extract<Stmt, { kind: "index_assign" }>).value))
+            ) {
+              const prevBl = this.branchlessPureExpr;
+              this.branchlessPureExpr = true;
+              const cond = this.emitBoolExpr(stmt.cond);
+              this.branchlessPureExpr = prevBl;
+              const idx = this.emitI32Expr(t0.index);
+              if (ht.elemType === "f64") {
+                const ep = this.fresh("ifh_ep");
+                this.emit(`${ep} = getelementptr inbounds double, ptr ${ht.dpReg}, i32 ${idx}`);
+                const tv = this.emitNumExpr(t0.value);
+                const ev = e0
+                  ? this.emitNumExpr((e0 as Extract<Stmt, { kind: "index_assign" }>).value)
+                  : (() => {
+                      const c = this.fresh("ifh_c");
+                      this.emit(`${c} = load double, ptr ${ep}, align 8`);
+                      return c;
+                    })();
+                const sel = this.fresh("ifh_sel");
+                this.emit(`${sel} = select nnan nsz i1 ${cond}, double ${tv}, double ${ev}`);
+                this.emit(`store double ${sel}, ptr ${ep}, align 8`);
+                return;
+              }
+              if (ht.elemType === "f32") {
+                const ep = this.fresh("ifh_ep");
+                this.emit(`${ep} = getelementptr inbounds float, ptr ${ht.dpReg}, i32 ${idx}`);
+                const td = this.emitNumExpr(t0.value);
+                const tv = this.fresh("ifh_tf");
+                this.emit(`${tv} = fptrunc double ${td} to float`);
+                const ev = e0
+                  ? (() => {
+                      const ed = this.emitNumExpr((e0 as Extract<Stmt, { kind: "index_assign" }>).value);
+                      const ef = this.fresh("ifh_ef");
+                      this.emit(`${ef} = fptrunc double ${ed} to float`);
+                      return ef;
+                    })()
+                  : (() => {
+                      const c = this.fresh("ifh_c");
+                      this.emit(`${c} = load float, ptr ${ep}, align 4`);
+                      return c;
+                    })();
+                const sel = this.fresh("ifh_sel");
+                this.emit(`${sel} = select nnan nsz i1 ${cond}, float ${tv}, float ${ev}`);
+                this.emit(`store float ${sel}, ptr ${ep}, align 4`);
+                return;
+              }
+              if (LlvmFnBuilder.INT_TBUF_ELEMS.has(ht.elemType)) {
+                const irMap: Record<string, { ty: string; align: number }> = {
+                  u8: { ty: "i8", align: 1 }, i8: { ty: "i8", align: 1 },
+                  u16: { ty: "i16", align: 2 }, i16: { ty: "i16", align: 2 },
+                  u32: { ty: "i32", align: 4 }, i32: { ty: "i32", align: 4 },
+                };
+                const spec = irMap[ht.elemType] ?? irMap.i32;
+                const ep = this.fresh("ifh_ep");
+                this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i32 ${idx}`);
+                const emitElemVal = (ex: Expr): string => {
+                  const iv64 = this.isKnownI64Expr(ex)
+                    ? this.emitI64Expr(ex)
+                    : (() => {
+                        const d = this.emitNumExpr(ex);
+                        const r = this.fresh("ifh_i64");
+                        this.emit(`${r} = fptosi double ${d} to i64`);
+                        return r;
+                      })();
+                  const tr = this.fresh("ifh_tr");
+                  this.emit(`${tr} = trunc i64 ${iv64} to ${spec.ty}`);
+                  return tr;
+                };
+                const tv = emitElemVal(t0.value);
+                const ev = e0
+                  ? emitElemVal((e0 as Extract<Stmt, { kind: "index_assign" }>).value)
+                  : (() => {
+                      const c = this.fresh("ifh_c");
+                      this.emit(`${c} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+                      return c;
+                    })();
+                const sel = this.fresh("ifh_sel");
+                this.emit(`${sel} = select i1 ${cond}, ${spec.ty} ${tv}, ${spec.ty} ${ev}`);
+                this.emit(`store ${spec.ty} ${sel}, ptr ${ep}, align ${spec.align}`);
+                return;
               }
             }
-            return;
           }
         }
         const cond = this.emitBoolExpr(stmt.cond);
@@ -11756,13 +11871,13 @@ class LlvmFnBuilder {
                 if (ex.kind === "unary") return isHoistedPure(ex.expr);
                 return false;
               };
-              const matchHoistedElemI32 = (ex: Expr): { kind: "u8" | "i32"; dpReg: string; idxExpr: Expr } | null => {
+              const matchHoistedElemI32 = (ex: Expr): { kind: "u8" | "i32" | "u32"; dpReg: string; idxExpr: Expr } | null => {
                 if (ex.kind === "index" && ex.index.kind !== "range") {
                   const key = ex.object.kind === "ident" ? ex.object.name : this.resolveSoaCol(ex.object)?.key;
                   const ht = key ? this.hoistedLoopTbufs.get(key) : undefined;
                   const aff = ht ? this.matchHoistedIterAffine(ex.index, ht.iterVar) : undefined;
                   if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff) {
-                    if (ht.elemType === "u8" || ht.elemType === "i32") {
+                    if (ht.elemType === "u8" || ht.elemType === "i32" || ht.elemType === "u32") {
                       return { kind: ht.elemType, dpReg: ht.dpReg, idxExpr: ex.index };
                     }
                   }
@@ -11782,7 +11897,7 @@ class LlvmFnBuilder {
                 }
                 return null;
               };
-              const emitElemI32 = (el: { kind: "u8" | "i32"; dpReg: string; idxExpr: Expr }, curI32: string): string => {
+              const emitElemI32 = (el: { kind: "u8" | "i32" | "u32"; dpReg: string; idxExpr: Expr }, curI32: string): string => {
                 let idxReg = curI32;
                 if (!(el.idxExpr.kind === "ident" && el.idxExpr.name === stmt.iterVar)) {
                   idxReg = this.emitI32Expr(el.idxExpr);
@@ -11865,26 +11980,93 @@ class LlvmFnBuilder {
                   return true;
                 }
 
-                // Case 3: i32[] / u8[] min or max: `if (rhs > best) { best = rhs }` / `if (rhs < best) { best = rhs }`
+                // Case 1b (Bet 144): Bounded conditional u8[] / s.byte(i) i32 sum: `if (cond) { s += a[i] }` or `s = s + a[i]`
+                let condSumRhs: Expr | null = null;
+                if (asg.op === "+=") condSumRhs = asg.value;
+                else if (asg.op === "=" && asg.value.kind === "binary" && asg.value.op === "+") {
+                  if (asg.value.left.kind === "ident" && asg.value.left.name === asg.name) condSumRhs = asg.value.right;
+                  else if (asg.value.right.kind === "ident" && asg.value.right.name === asg.name) condSumRhs = asg.value.left;
+                }
+                const condSumEl = condSumRhs ? matchHoistedElemI32(condSumRhs) : null;
+                if (loc && loc.ty === "i64" && condSumEl && condSumEl.kind === "u8" && isHoistedPure(b0.cond) && !exprMentions(b0.cond, asg.name)) {
+                  const trip = this.fresh("rcu8_tr");
+                  const okTrip = this.fresh("rcu8_ok");
+                  const goLbl = this.freshLabel("rcu8_go");
+                  this.emit(`${trip} = sub i32 ${e}, ${s}`);
+                  this.emit(`${okTrip} = icmp sle i32 ${trip}, 8000000`);
+                  this.emitTerm(`br i1 ${okTrip}, label %${goLbl}, label %${slowLbl}`);
+                  this.label(goLbl);
+                  const dSlot = this.allocaSlot("i32", "rcu8_");
+                  this.emit(`store i32 0, ptr ${dSlot}, align 4`);
+                  this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
+                  const headLbl = this.freshLabel("rcu8_head");
+                  const bodyLbl = this.freshLabel("rcu8_body");
+                  const exitLbl = this.freshLabel("rcu8_exit");
+                  this.emitTerm(`br label %${headLbl}`);
+                  this.label(headLbl);
+                  const cur = this.fresh("rcu8i");
+                  const cmp = this.fresh("rcu8c");
+                  this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
+                  this.emit(`${cmp} = icmp ${stmt.iterable.inclusive ? "sle" : "slt"} i32 ${cur}, ${e}`);
+                  this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+                  this.label(bodyLbl);
+                  if (iterLoc && iterLoc.ty === "i64") {
+                    const c64 = this.fresh("rcu8i64");
+                    this.emit(`${c64} = sext i32 ${cur} to i64`);
+                    this.emit(`store i64 ${c64}, ptr ${iterLoc.ptr}, align 8`);
+                  }
+                  const prevBl = this.branchlessPureExpr;
+                  this.branchlessPureExpr = true;
+                  const cnd = this.emitBoolExpr(b0.cond);
+                  this.branchlessPureExpr = prevBl;
+                  const v32 = emitElemI32(condSumEl, cur);
+                  const addVal = this.fresh("rcu8_sel");
+                  const dc = this.fresh("rcu8_d");
+                  const dn = this.fresh("rcu8_n");
+                  const nxt = this.fresh("rcu8i_n");
+                  this.emit(`${addVal} = select i1 ${cnd}, i32 ${v32}, i32 0`);
+                  this.emit(`${dc} = load i32, ptr ${dSlot}, align 4`);
+                  this.emit(`${dn} = add nsw i32 ${dc}, ${addVal}`);
+                  this.emit(`store i32 ${dn}, ptr ${dSlot}, align 4`);
+                  this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
+                  this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+                  this.emitTerm(`br label %${headLbl}`);
+                  this.label(exitLbl);
+                  const df = this.fresh("rcu8_df");
+                  const df64 = this.fresh("rcu8_df64");
+                  const old64 = this.fresh("rcu8_old");
+                  const sum64 = this.fresh("rcu8_sum");
+                  this.emit(`${df} = load i32, ptr ${dSlot}, align 4`);
+                  this.emit(`${df64} = zext i32 ${df} to i64`);
+                  this.emit(`${old64} = load i64, ptr ${loc.ptr}, align 8`);
+                  this.emit(`${sum64} = add i64 ${old64}, ${df64}`);
+                  this.emit(`store i64 ${sum64}, ptr ${loc.ptr}, align 8`);
+                  return true;
+                }
+
+                // Case 3: i32[] / u32[] / u8[] min or max: `if (rhs > best) { best = rhs }` / `if (rhs < best) { best = rhs }`
                 if (loc && loc.ty === "i64" && asg.op === "=" && b0.cond.kind === "binary") {
                   const el = matchHoistedElemI32(asg.value);
                   const op = b0.cond.op;
-                  const sameHoistedElem = (e1: Expr, e2: { kind: "u8" | "i32"; dpReg: string; idxExpr: Expr }): boolean => {
+                  const sameHoistedElem = (e1: Expr, e2: { kind: "u8" | "i32" | "u32"; dpReg: string; idxExpr: Expr }): boolean => {
                     const m1 = matchHoistedElemI32(e1);
                     if (!m1 || m1.kind !== e2.kind || m1.dpReg !== e2.dpReg) return false;
                     const a1 = this.matchHoistedIterAffine(m1.idxExpr, stmt.iterVar);
                     const a2 = this.matchHoistedIterAffine(e2.idxExpr, stmt.iterVar);
                     return Boolean(a1 && a2 && a1.stride === a2.stride && a1.off === a2.off);
                   };
-                  let cmpPred: "sgt" | "slt" | null = null;
+                  let isGt: boolean | null = null;
                   if (el && (op === ">" || op === ">=" || op === "<" || op === "<=")) {
                     if (sameHoistedElem(b0.cond.left, el) && b0.cond.right.kind === "ident" && b0.cond.right.name === asg.name) {
-                      cmpPred = op === ">" || op === ">=" ? "sgt" : "slt";
+                      isGt = op === ">" || op === ">=";
                     } else if (sameHoistedElem(b0.cond.right, el) && b0.cond.left.kind === "ident" && b0.cond.left.name === asg.name) {
-                      cmpPred = op === "<" || op === "<=" ? "sgt" : "slt";
+                      isGt = op === "<" || op === "<=";
                     }
                   }
-                  if (el && cmpPred) {
+                  if (el && isGt !== null) {
+                    const isUnsigned = el.kind === "u32";
+                    const cmpPred = isUnsigned ? (isGt ? "ugt" : "ult") : (isGt ? "sgt" : "slt");
+                    const extOp = isUnsigned ? "zext" : "sext";
                     const init64 = this.fresh("rmm_i64");
                     const init32 = this.fresh("rmm_i32");
                     const initChk = this.fresh("rmm_chk");
@@ -11892,7 +12074,7 @@ class LlvmFnBuilder {
                     const goLbl = this.freshLabel("rmm_go");
                     this.emit(`${init64} = load i64, ptr ${loc.ptr}, align 8`);
                     this.emit(`${init32} = trunc i64 ${init64} to i32`);
-                    this.emit(`${initChk} = sext i32 ${init32} to i64`);
+                    this.emit(`${initChk} = ${extOp} i32 ${init32} to i64`);
                     this.emit(`${fits} = icmp eq i64 ${init64}, ${initChk}`);
                     this.emitTerm(`br i1 ${fits}, label %${goLbl}, label %${slowLbl}`);
                     this.label(goLbl);
@@ -11931,7 +12113,7 @@ class LlvmFnBuilder {
                     const bf = this.fresh("rmmbf");
                     const bf64 = this.fresh("rmmbf64");
                     this.emit(`${bf} = load i32, ptr ${bSlot}, align 4`);
-                    this.emit(`${bf64} = sext i32 ${bf} to i64`);
+                    this.emit(`${bf64} = ${extOp} i32 ${bf} to i64`);
                     this.emit(`store i64 ${bf64}, ptr ${loc.ptr}, align 8`);
                     return true;
                   }
