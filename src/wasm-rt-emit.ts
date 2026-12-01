@@ -3000,6 +3000,10 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(obj.object); this.emitValExpr(expr.args[0]);
         this.callImp("verin_str_eq_nocase", [I32, I64, I64], [I32]); return true;
       }
+      if (obj.kind === "prop" && obj.prop === "utf8" && p === "valid" && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(obj.object);
+        this.callImp("verin_bytes_utf8_valid", [I32, I64], [I32]); return true;
+      }
       if (p === "matches" && expr.args.length === 1) {
         if (isWasmBetEnabled("wasm_inline_const_regex", true) && expr.args[0].kind === "str") {
           const pat = expr.args[0].value;
@@ -3171,6 +3175,17 @@ class WasmFnEmitter {
       if (obj.kind === "prop" && obj.prop === "skip" && p === "until" && expr.args.length === 1) {
         this.emitValExpr(obj.object); this.emitI32Expr(expr.args[0]);
         this.callImp("verin_cursor_skip_until", [I64, I32], [I32]);
+        return 1;
+      }
+      if (obj.kind === "prop" && obj.prop === "while" && p === "in" && obj.object.kind === "prop" && obj.object.prop === "skip" && expr.args.length === 1) {
+        this.pushM(); this.emitValExpr(obj.object.object); this.emitValExpr(expr.args[0]);
+        this.callImp("verin_cursor_skip_while_in", [I32, I64, I64], [I32]);
+        return 1;
+      }
+      if (obj.kind === "prop" && obj.prop === "find" && (p === "any" || p === "bytes") && (expr.args.length === 1 || expr.args.length === 2)) {
+        this.pushM(); this.emitValExpr(obj.object); this.emitValExpr(expr.args[0]);
+        if (expr.args.length === 2) this.emitI32Expr(expr.args[1]); else this.i32(0);
+        this.callImp(p === "any" ? "verin_bytes_find_any" : "verin_bytes_find_bytes", [I32, I64, I64, I32], [I32]);
         return 1;
       }
       if (p === "bsearch" && expr.args.length === 1) {
@@ -4449,6 +4464,44 @@ class WasmFnEmitter {
       if (mName === "take.until.any" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_cursor_take_until_any", [I32, I64, I64], [I64]); return;
+      }
+      if (mName === "skip.while.in" && expr.args.length === 1) {
+        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
+        this.callImp("verin_cursor_skip_while_in", [I32, I64, I64], [I32]);
+        this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64); return;
+      }
+      if ((mName === "find.any" || mName === "find.bytes") && (expr.args.length === 1 || expr.args.length === 2)) {
+        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
+        if (expr.args.length === 2) this.emitI32Expr(expr.args[1]); else this.i32(0);
+        this.callImp(mName === "find.any" ? "verin_bytes_find_any" : "verin_bytes_find_bytes", [I32, I64, I64, I32], [I32]);
+        this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64); return;
+      }
+      if (mName === "hex.encode" && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(recv);
+        this.callImp("verin_bytes_hex_encode", [I32, I64], [I64]); return;
+      }
+      if (mName === "base64.encode" && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(recv); this.i32(0);
+        this.callImp("verin_bytes_base64_encode", [I32, I64, I32], [I64]); return;
+      }
+      if (mName === "base64.url.encode" && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(recv); this.i32(1);
+        this.callImp("verin_bytes_base64_encode", [I32, I64, I32], [I64]); return;
+      }
+      if (mName === "utf8.valid" && expr.args.length === 0) {
+        const c = this.allocLocal(I32);
+        this.pushM(); this.emitValExpr(recv);
+        this.callImp("verin_bytes_utf8_valid", [I32, I64], [I32]);
+        this.lset(c); this.emitBoxBool(c); return;
+      }
+      if (mName === "xor" && expr.args.length === 1) {
+        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
+        this.callImp("verin_bytes_xor", [I32, I64, I64], [I64]); return;
+      }
+      if (mName === "xxhash64" && (expr.args.length === 0 || expr.args.length === 1)) {
+        this.pushM(); this.emitValExpr(recv);
+        if (expr.args.length === 1) { this.emitI64Expr(expr.args[0]); } else { this.i64(0n); }
+        this.callImp("verin_bytes_xxhash64", [I32, I64, I64], [I64]); return;
       }
 
       // Universal C11 method dispatcher (`verin_method_call` handles ALL remaining str/bytes/Cursor/Map/LruMap/BitSet/tbuf/list/rec methods!)

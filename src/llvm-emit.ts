@@ -1362,6 +1362,8 @@ class LlvmFnBuilder {
           if (p === "charCode" && e.args.length <= 1) return true;
           if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
+          if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && (p === "any" || p === "bytes") && (e.args.length === 1 || e.args.length === 2)) return true;
+          if (e.callee.object.kind === "prop" && e.callee.object.prop === "while" && p === "in" && e.callee.object.object.kind === "prop" && e.callee.object.object.prop === "skip" && e.args.length === 1) return true;
           if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
@@ -2798,6 +2800,8 @@ class LlvmFnBuilder {
       if (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) return true;
       if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
+      if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && (p === "any" || p === "bytes") && (e.args.length === 1 || e.args.length === 2)) return true;
+      if (e.callee.object.kind === "prop" && e.callee.object.prop === "while" && p === "in" && e.callee.object.object.kind === "prop" && e.callee.object.object.prop === "skip" && e.args.length === 1) return true;
       if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
@@ -3063,6 +3067,25 @@ class LlvmFnBuilder {
           this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
         }
         this.emit(`${r} = sext i32 ${idx} to i64`);
+        return r;
+      }
+      if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && (p === "any" || p === "bytes") && (e.args.length === 1 || e.args.length === 2)) {
+        const obj = this.emitExpr(e.callee.object.object);
+        const arg0 = this.emitExpr(e.args[0]);
+        const from = e.args.length === 2 ? this.emitI32Expr(e.args[1]) : "0";
+        const idx = this.fresh("ifab");
+        const r = this.fresh("ifab64");
+        this.emit(`${idx} = call i32 @${p === "any" ? "verin_bytes_find_any" : "verin_bytes_find_bytes"}(ptr %m, i64 ${obj}, i64 ${arg0}, i32 ${from})`);
+        this.emit(`${r} = sext i32 ${idx} to i64`);
+        return r;
+      }
+      if (e.callee.object.kind === "prop" && e.callee.object.prop === "while" && p === "in" && e.callee.object.object.kind === "prop" && e.callee.object.object.prop === "skip" && e.args.length === 1) {
+        const obj = this.emitExpr(e.callee.object.object.object);
+        const setv = this.emitExpr(e.args[0]);
+        const cnt = this.fresh("cswi");
+        const r = this.fresh("cswi64");
+        this.emit(`${cnt} = call i32 @verin_cursor_skip_while_in(ptr %m, i64 ${obj}, i64 ${setv})`);
+        this.emit(`${r} = sext i32 ${cnt} to i64`);
         return r;
       }
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -5422,6 +5445,30 @@ class LlvmFnBuilder {
               this.emit(`${d} = sitofp i32 ${v} to double`);
               return d;
             }
+            if (ns === "while" && m === "in" && expr.callee.object.object.kind === "prop" && expr.callee.object.object.prop === "skip" && expr.args.length === 1) {
+              const recv = this.emitExpr(expr.callee.object.object.object);
+              const setv = this.emitExpr(expr.args[0]);
+              const v = this.fresh("cswi"); const d = this.fresh("cswid");
+              this.emit(`${v} = call i32 @verin_cursor_skip_while_in(ptr %m, i64 ${recv}, i64 ${setv})`);
+              this.emit(`${d} = sitofp i32 ${v} to double`);
+              return d;
+            }
+            if (ns === "find" && (m === "any" || m === "bytes") && (expr.args.length === 1 || expr.args.length === 2)) {
+              const recv = this.emitExpr(expr.callee.object.object);
+              const a0 = this.emitExpr(expr.args[0]);
+              const from = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
+              const v = this.fresh("bfa"); const d = this.fresh("bfad");
+              this.emit(`${v} = call i32 @${m === "any" ? "verin_bytes_find_any" : "verin_bytes_find_bytes"}(ptr %m, i64 ${recv}, i64 ${a0}, i32 ${from})`);
+              this.emit(`${d} = sitofp i32 ${v} to double`);
+              return d;
+            }
+          }
+          if (m === "xxhash32" && (expr.args.length === 0 || expr.args.length === 1)) {
+            const obj = this.emitExpr(expr.callee.object);
+            const seed = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
+            const d = this.fresh("xx32");
+            this.emit(`${d} = call double @verin_bytes_xxhash32(ptr %m, i64 ${obj}, i32 ${seed})`);
+            return d;
           }
           if (m === "remaining" && expr.args.length === 0) {
             const obj = this.emitExpr(expr.callee.object);
@@ -6065,6 +6112,14 @@ class LlvmFnBuilder {
           if (m === "eof" && expr.args.length === 0) {
             const obj = this.emitExpr(expr.callee.object);
             return this.emitInlineCursorEofI1(obj);
+          }
+          if (m === "valid" && expr.args.length === 0 && expr.callee.object.kind === "prop" && expr.callee.object.prop === "utf8") {
+            const recv = this.emitExpr(expr.callee.object.object);
+            const c = this.fresh("u8v");
+            const b = this.fresh("u8vb");
+            this.emit(`${c} = call i32 @verin_bytes_utf8_valid(ptr %m, i64 ${recv})`);
+            this.emit(`${b} = icmp ne i32 ${c}, 0`);
+            return b;
           }
           if (m === "eat" && expr.args.length === 1) {
             const obj = this.emitExpr(expr.callee.object);
@@ -7644,6 +7699,20 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_bytes_base64_encode(ptr %m, i64 ${recv}, i32 1)`);
         return r;
       }
+      if (mFull === "take.until.any" && expr.args.length === 1) {
+        const setv = this.emitExpr(expr.args[0]);
+        const r = this.fresh("ctua");
+        this.emit(`${r} = call i64 @verin_cursor_take_until_any(ptr %m, i64 ${recv}, i64 ${setv})`);
+        return r;
+      }
+      if (mFull === "skip.while.in" && expr.args.length === 1) {
+        const setv = this.emitExpr(expr.args[0]);
+        const v = this.fresh("cswi"); const d = this.fresh("cswid"); const b = this.fresh("cswib");
+        this.emit(`${v} = call i32 @verin_cursor_skip_while_in(ptr %m, i64 ${recv}, i64 ${setv})`);
+        this.emit(`${d} = sitofp i32 ${v} to double`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
+        return b;
+      }
       const argsL = this.fresh("m3args");
       this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       for (const a of expr.args) {
@@ -7719,6 +7788,41 @@ class LlvmFnBuilder {
         const r = this.fresh("ctu");
         this.emit(`${r} = call i64 @verin_cursor_take_until(ptr %m, i64 ${recv}, i32 ${ch})`);
         return r;
+      }
+      if (ns === "take" && m === "digits" && expr.args.length === 0) {
+        const r = this.fresh("ctd");
+        this.emit(`${r} = call i64 @verin_cursor_take_digits(ptr %m, i64 ${recv})`);
+        return r;
+      }
+      if (ns === "take" && m === "ident" && expr.args.length === 0) {
+        const r = this.fresh("cti");
+        this.emit(`${r} = call i64 @verin_cursor_take_ident(ptr %m, i64 ${recv})`);
+        return r;
+      }
+      if (ns === "find" && (m === "any" || m === "bytes") && (expr.args.length === 1 || expr.args.length === 2)) {
+        const a0 = this.emitExpr(expr.args[0]);
+        const from = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
+        const v = this.fresh("bfab"); const d = this.fresh("bfabd"); const b = this.fresh("bfabb");
+        this.emit(`${v} = call i32 @${m === "any" ? "verin_bytes_find_any" : "verin_bytes_find_bytes"}(ptr %m, i64 ${recv}, i64 ${a0}, i32 ${from})`);
+        this.emit(`${d} = sitofp i32 ${v} to double`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
+        return b;
+      }
+      if (ns === "hex" && m === "encode" && expr.args.length === 0) {
+        const r = this.fresh("bhe");
+        this.emit(`${r} = call i64 @verin_bytes_hex_encode(ptr %m, i64 ${recv})`);
+        return r;
+      }
+      if (ns === "base64" && m === "encode" && expr.args.length === 0) {
+        const r = this.fresh("b64e");
+        this.emit(`${r} = call i64 @verin_bytes_base64_encode(ptr %m, i64 ${recv}, i32 0)`);
+        return r;
+      }
+      if (ns === "utf8" && m === "valid" && expr.args.length === 0) {
+        const c = this.fresh("u8v"); const b = this.fresh("u8vb");
+        this.emit(`${c} = call i32 @verin_bytes_utf8_valid(ptr %m, i64 ${recv})`);
+        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        return this.emitBoxBool(b);
       }
       if (ns === "uri" && m === "encode") {
         const r = this.fresh("ue"); this.emit(`${r} = call i64 @verin_str_uri_encode(ptr %m, i64 ${recv})`); return r;
@@ -7933,6 +8037,25 @@ class LlvmFnBuilder {
         this.emit(`${d} = call double @verin_bytes_crc32c(ptr %m, i64 ${obj})`);
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
+      }
+      if (m === "xor" && expr.args.length === 1) {
+        const mask = this.emitExpr(expr.args[0]);
+        const r = this.fresh("bxor");
+        this.emit(`${r} = call i64 @verin_bytes_xor(ptr %m, i64 ${obj}, i64 ${mask})`);
+        return r;
+      }
+      if (m === "xxhash32" && (expr.args.length === 0 || expr.args.length === 1)) {
+        const seed = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
+        const d = this.fresh("xx32"); const b = this.fresh("xx32b");
+        this.emit(`${d} = call double @verin_bytes_xxhash32(ptr %m, i64 ${obj}, i32 ${seed})`);
+        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
+        return b;
+      }
+      if (m === "xxhash64" && (expr.args.length === 0 || expr.args.length === 1)) {
+        const seed = expr.args.length === 1 ? (this.isKnownI64Expr(expr.args[0]) ? this.emitI64Expr(expr.args[0]) : (() => { const d = this.emitNumExpr(expr.args[0]); const s = this.fresh("xxs"); this.emit(`${s} = fptoui double ${d} to i64`); return s; })()) : "0";
+        const r = this.fresh("xx64");
+        this.emit(`${r} = call i64 @verin_bytes_xxhash64(ptr %m, i64 ${obj}, i64 ${seed})`);
+        return r;
       }
       if (m === "bsearch" && expr.args.length === 1) {
         const tv = this.emitNumExpr(expr.args[0]);
@@ -14386,9 +14509,16 @@ entry:
     `declare i32 @verin_ip_is_loopback(ptr, i64)`,
     `declare double @verin_bytes_crc32(ptr, i64)`,
     `declare double @verin_bytes_crc32c(ptr, i64)`,
+    `declare double @verin_bytes_xxhash32(ptr, i64, i32)`,
+    `declare i64 @verin_bytes_xxhash64(ptr, i64, i64)`,
+    `declare i32 @verin_bytes_find_any(ptr, i64, i64, i32)`,
+    `declare i32 @verin_bytes_find_bytes(ptr, i64, i64, i32)`,
+    `declare i64 @verin_bytes_xor(ptr, i64, i64)`,
+    `declare i64 @verin_bytes_hex_encode(ptr, i64)`,
     `declare i64 @verin_bytes_base64_encode(ptr, i64, i32)`,
     `declare i64 @verin_bytes_base64_decode(ptr, i64, i32)`,
     `declare i64 @verin_bytes_hex_decode(ptr, i64)`,
+    `declare i32 @verin_bytes_utf8_valid(ptr, i64)`,
     `declare i32 @verin_tbuf_bsearch_val(i64, double)`,
     `declare void @verin_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
     `declare i64 @verin_tbuf_push(ptr, i64, i64)`,
@@ -14413,6 +14543,10 @@ entry:
     `declare i32 @verin_cursor_skip_until(i64, i32)`,
     `declare i32 @verin_cursor_eat(i64, i64)`,
     `declare i64 @verin_cursor_take_until(ptr, i64, i32)`,
+    `declare i64 @verin_cursor_take_digits(ptr, i64)`,
+    `declare i64 @verin_cursor_take_ident(ptr, i64)`,
+    `declare i64 @verin_cursor_take_until_any(ptr, i64, i64)`,
+    `declare i32 @verin_cursor_skip_while_in(ptr, i64, i64)`,
     `declare i64 @verin_cursor_slice(ptr, i64, i32, i32)`,
     `declare i32 @verin_val_len(i64)`,
     `declare i32 @verin_val_eq_i32(i64, i64)`,
