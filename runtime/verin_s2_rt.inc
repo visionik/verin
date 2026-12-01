@@ -332,6 +332,12 @@ int32_t verin_bytes_utf8_valid(VerinRtHeader* h, VerinVal bv) {
 #if defined(__wasm_simd128__)
     while (i + 16 <= n && wasm_i8x16_bitmask(wasm_v128_load(p + i)) == 0) i += 16;
     if (i >= n) break;
+#elif defined(__AVX2__)
+    while (i + 32u <= n && _mm256_movemask_epi8(_mm256_loadu_si256((const __m256i*)(p + i))) == 0) i += 32u;
+    if (i >= n) break;
+#elif defined(__SSE2__)
+    while (i + 16u <= n && _mm_movemask_epi8(_mm_loadu_si128((const __m128i*)(p + i))) == 0) i += 16u;
+    if (i >= n) break;
 #endif
     uint8_t b0 = p[i];
     if (b0 < 0x80) { i++; continue; }

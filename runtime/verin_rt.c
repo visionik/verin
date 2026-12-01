@@ -11,7 +11,7 @@
 #if defined(__wasm_simd128__)
 #include <wasm_simd128.h>
 #elif defined(__SSE2__)
-#include <emmintrin.h>
+#include <immintrin.h>
 #endif
 
 /* ===================== Inline NaN-boxing helpers (declared in verin_rt.h) ===================== */
@@ -1075,6 +1075,24 @@ VerinVal verin_str_lower(VerinRtHeader* h, VerinVal sv) {
     int32_t mask = wasm_i8x16_bitmask(wasm_u8x16_lt(wasm_i8x16_sub(ch, vA), v26));
     if (mask != 0) { first = i + (uint32_t)__builtin_ctz((unsigned)mask); break; }
   }
+#elif defined(__AVX2__)
+  __m256i vAm1_32 = _mm256_set1_epi8('A' - 1);
+  __m256i vZp1_32 = _mm256_set1_epi8('Z' + 1);
+  __m256i v20_32 = _mm256_set1_epi8(0x20);
+  for (; i + 32u <= n; i += 32u) {
+    __m256i ch = _mm256_loadu_si256((const __m256i*)(p + i));
+    uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpgt_epi8(ch, vAm1_32), _mm256_cmpgt_epi8(vZp1_32, ch)));
+    if (mask != 0u) { first = i + (uint32_t)__builtin_ctz(mask); break; }
+  }
+#elif defined(__SSE2__)
+  __m128i vAm1_16 = _mm_set1_epi8('A' - 1);
+  __m128i vZp1_16 = _mm_set1_epi8('Z' + 1);
+  __m128i v20_16 = _mm_set1_epi8(0x20);
+  for (; i + 16u <= n; i += 16u) {
+    __m128i ch = _mm_loadu_si128((const __m128i*)(p + i));
+    uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_and_si128(_mm_cmpgt_epi8(ch, vAm1_16), _mm_cmpgt_epi8(vZp1_16, ch)));
+    if (mask != 0u) { first = i + (uint32_t)__builtin_ctz(mask); break; }
+  }
 #endif
   if (first == n) {
     for (; i < n; i++) {
@@ -1090,6 +1108,18 @@ VerinVal verin_str_lower(VerinRtHeader* h, VerinVal sv) {
     v128_t ch = wasm_v128_load(p + j);
     v128_t is_up = wasm_u8x16_lt(wasm_i8x16_sub(ch, vA), v26);
     wasm_v128_store(buf + j, wasm_v128_or(ch, wasm_v128_and(is_up, v20)));
+  }
+#elif defined(__AVX2__)
+  for (; j + 32u <= n; j += 32u) {
+    __m256i ch = _mm256_loadu_si256((const __m256i*)(p + j));
+    __m256i is_up = _mm256_and_si256(_mm256_cmpgt_epi8(ch, vAm1_32), _mm256_cmpgt_epi8(vZp1_32, ch));
+    _mm256_storeu_si256((__m256i*)(buf + j), _mm256_or_si256(ch, _mm256_and_si256(is_up, v20_32)));
+  }
+#elif defined(__SSE2__)
+  for (; j + 16u <= n; j += 16u) {
+    __m128i ch = _mm_loadu_si128((const __m128i*)(p + j));
+    __m128i is_up = _mm_and_si128(_mm_cmpgt_epi8(ch, vAm1_16), _mm_cmpgt_epi8(vZp1_16, ch));
+    _mm_storeu_si128((__m128i*)(buf + j), _mm_or_si128(ch, _mm_and_si128(is_up, v20_16)));
   }
 #endif
   for (; j < n; j++) {
@@ -1120,6 +1150,24 @@ VerinVal verin_str_upper(VerinRtHeader* h, VerinVal sv) {
     int32_t mask = wasm_i8x16_bitmask(wasm_u8x16_lt(wasm_i8x16_sub(ch, va), v26));
     if (mask != 0) { first = i + (uint32_t)__builtin_ctz((unsigned)mask); break; }
   }
+#elif defined(__AVX2__)
+  __m256i vam1_32 = _mm256_set1_epi8('a' - 1);
+  __m256i vzp1_32 = _mm256_set1_epi8('z' + 1);
+  __m256i v20_32 = _mm256_set1_epi8(0x20);
+  for (; i + 32u <= n; i += 32u) {
+    __m256i ch = _mm256_loadu_si256((const __m256i*)(p + i));
+    uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpgt_epi8(ch, vam1_32), _mm256_cmpgt_epi8(vzp1_32, ch)));
+    if (mask != 0u) { first = i + (uint32_t)__builtin_ctz(mask); break; }
+  }
+#elif defined(__SSE2__)
+  __m128i vam1_16 = _mm_set1_epi8('a' - 1);
+  __m128i vzp1_16 = _mm_set1_epi8('z' + 1);
+  __m128i v20_16 = _mm_set1_epi8(0x20);
+  for (; i + 16u <= n; i += 16u) {
+    __m128i ch = _mm_loadu_si128((const __m128i*)(p + i));
+    uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_and_si128(_mm_cmpgt_epi8(ch, vam1_16), _mm_cmpgt_epi8(vzp1_16, ch)));
+    if (mask != 0u) { first = i + (uint32_t)__builtin_ctz(mask); break; }
+  }
 #endif
   if (first == n) {
     for (; i < n; i++) {
@@ -1135,6 +1183,18 @@ VerinVal verin_str_upper(VerinRtHeader* h, VerinVal sv) {
     v128_t ch = wasm_v128_load(p + j);
     v128_t is_lo = wasm_u8x16_lt(wasm_i8x16_sub(ch, va), v26);
     wasm_v128_store(buf + j, wasm_v128_xor(ch, wasm_v128_and(is_lo, v20)));
+  }
+#elif defined(__AVX2__)
+  for (; j + 32u <= n; j += 32u) {
+    __m256i ch = _mm256_loadu_si256((const __m256i*)(p + j));
+    __m256i is_lo = _mm256_and_si256(_mm256_cmpgt_epi8(ch, vam1_32), _mm256_cmpgt_epi8(vzp1_32, ch));
+    _mm256_storeu_si256((__m256i*)(buf + j), _mm256_xor_si256(ch, _mm256_and_si256(is_lo, v20_32)));
+  }
+#elif defined(__SSE2__)
+  for (; j + 16u <= n; j += 16u) {
+    __m128i ch = _mm_loadu_si128((const __m128i*)(p + j));
+    __m128i is_lo = _mm_and_si128(_mm_cmpgt_epi8(ch, vam1_16), _mm_cmpgt_epi8(vzp1_16, ch));
+    _mm_storeu_si128((__m128i*)(buf + j), _mm_xor_si128(ch, _mm_and_si128(is_lo, v20_16)));
   }
 #endif
   for (; j < n; j++) {
@@ -3819,6 +3879,14 @@ int32_t verin_str_is_ascii(VerinRtHeader* h, VerinVal sv) {
   for (; i + 16 <= n; i += 16) {
     if (wasm_i8x16_bitmask(wasm_v128_load(p + i)) != 0) return 0;
   }
+#elif defined(__AVX2__)
+  for (; i + 32u <= n; i += 32u) {
+    if (_mm256_movemask_epi8(_mm256_loadu_si256((const __m256i*)(p + i))) != 0) return 0;
+  }
+#elif defined(__SSE2__)
+  for (; i + 16u <= n; i += 16u) {
+    if (_mm_movemask_epi8(_mm_loadu_si128((const __m128i*)(p + i))) != 0) return 0;
+  }
 #endif
   for (; i < n; i++) {
     if ((unsigned char)p[i] > 127u) return 0;
@@ -3842,6 +3910,32 @@ int32_t verin_str_eq_nocase(VerinRtHeader* h, VerinVal av, VerinVal bv) {
       ca = wasm_v128_or(ca, wasm_v128_and(wasm_u8x16_lt(wasm_i8x16_sub(ca, vA), v26), v20));
       cb = wasm_v128_or(cb, wasm_v128_and(wasm_u8x16_lt(wasm_i8x16_sub(cb, vA), v26), v20));
       if (wasm_i8x16_bitmask(wasm_i8x16_eq(ca, cb)) != 0xffff) return 0;
+    }
+  }
+#elif defined(__AVX2__)
+  if (n >= 32u) {
+    __m256i vAm1 = _mm256_set1_epi8('A' - 1);
+    __m256i vZp1 = _mm256_set1_epi8('Z' + 1);
+    __m256i v20 = _mm256_set1_epi8(0x20);
+    for (; i + 32u <= n; i += 32u) {
+      __m256i ca = _mm256_loadu_si256((const __m256i*)(a->ptr + i));
+      __m256i cb = _mm256_loadu_si256((const __m256i*)(b->ptr + i));
+      ca = _mm256_or_si256(ca, _mm256_and_si256(_mm256_and_si256(_mm256_cmpgt_epi8(ca, vAm1), _mm256_cmpgt_epi8(vZp1, ca)), v20));
+      cb = _mm256_or_si256(cb, _mm256_and_si256(_mm256_and_si256(_mm256_cmpgt_epi8(cb, vAm1), _mm256_cmpgt_epi8(vZp1, cb)), v20));
+      if ((uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(ca, cb)) != 0xffffffffu) return 0;
+    }
+  }
+#elif defined(__SSE2__)
+  if (n >= 16u) {
+    __m128i vAm1 = _mm_set1_epi8('A' - 1);
+    __m128i vZp1 = _mm_set1_epi8('Z' + 1);
+    __m128i v20 = _mm_set1_epi8(0x20);
+    for (; i + 16u <= n; i += 16u) {
+      __m128i ca = _mm_loadu_si128((const __m128i*)(a->ptr + i));
+      __m128i cb = _mm_loadu_si128((const __m128i*)(b->ptr + i));
+      ca = _mm_or_si128(ca, _mm_and_si128(_mm_and_si128(_mm_cmpgt_epi8(ca, vAm1), _mm_cmpgt_epi8(vZp1, ca)), v20));
+      cb = _mm_or_si128(cb, _mm_and_si128(_mm_and_si128(_mm_cmpgt_epi8(cb, vAm1), _mm_cmpgt_epi8(vZp1, cb)), v20));
+      if (_mm_movemask_epi8(_mm_cmpeq_epi8(ca, cb)) != 0xffff) return 0;
     }
   }
 #endif
@@ -4093,7 +4187,7 @@ VerinVal verin_str_builder_push_slice(VerinRtHeader* h, VerinVal b, VerinVal sv,
 }
 
 VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v) {
-  static const char HEX[16] = "0123456789abcdef";
+  static const char HEX[] = "0123456789abcdef";
   char tmp[24];
   char rev[24];
   uint64_t uv = (uint64_t)(int64_t)v;
