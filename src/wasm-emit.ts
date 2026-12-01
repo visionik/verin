@@ -434,8 +434,45 @@ class StringPool {
   private offsets = new Map<string, { ptr: number; len: number }>();
   private lmStrHandles = new Map<string, number>();
   private lmBytesHandles = new Map<string, number>();
+  private crcS4Tables = new Map<number, number>();
   private chunks = new ByteWriter(512);
   sharedMeta?: SharedFnMeta;
+
+  /** Lazily intern a 4KB slicing-by-4 CRC32 table in WASM .rodata (only emitted if crc32/crc32c is used). */
+  internCrc32S4Table(poly: number): number {
+    const existing = this.crcS4Tables.get(poly);
+    if (existing !== undefined) return existing;
+    while ((this.chunks.len & 3) !== 0) this.chunks.u8(0);
+    const ptr = this.chunks.len;
+    const t0 = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? ((poly ^ (c >>> 1)) >>> 0) : (c >>> 1);
+      t0[i] = c >>> 0;
+    }
+    const tables = [t0, new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
+    for (let k = 1; k < 4; k++) {
+      const prev = tables[k - 1]!;
+      const cur = tables[k]!;
+      for (let i = 0; i < 256; i++) cur[i] = ((prev[i]! >>> 8) ^ t0[prev[i]! & 0xff]!) >>> 0;
+    }
+    this.chunks.ensure(4096);
+    let p = this.chunks.len;
+    const buf = this.chunks.buf;
+    for (let k = 0; k < 4; k++) {
+      const tk = tables[k]!;
+      for (let i = 0; i < 256; i++) {
+        const v = tk[i]!;
+        buf[p++] = v & 0xff;
+        buf[p++] = (v >>> 8) & 0xff;
+        buf[p++] = (v >>> 16) & 0xff;
+        buf[p++] = (v >>> 24) & 0xff;
+      }
+    }
+    this.chunks.len = p;
+    this.crcS4Tables.set(poly, ptr);
+    return ptr;
+  }
 
   intern(str: string): { ptr: number; len: number } {
     const existing = this.offsets.get(str);
@@ -1373,7 +1410,7 @@ class FnBuilder {
         if (expr.callee.kind === "prop") {
           const p = expr.callee.prop;
           if (
-            p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" || p === "cmp" || p === "xxhash32" ||
+            p === "indexOf" || p === "charCode" || p === "find" || p === "remaining" || p === "cmp" || p === "xxhash32" || p === "crc32" || p === "crc32c" ||
             (p === "count" && expr.args.length === 0) ||
             (p === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
             (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
@@ -2122,6 +2159,25 @@ class FnBuilder {
               this.localGet(lL); this.localGet(sL); this.emit(OP_F64_CONVERT_I32_U); this.call(FN.box_f64); this.call(FN.list_push); this.emit(OP_DROP);
             }
             this.pushStrPtrLen("method"); this.pushStrPtrLen("xxhash32");
+            this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
+            this.call(FN.unbox_f64);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && (m === "crc32" || m === "crc32c") && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocF64();
+            const tblPtr = this.pool.internCrc32S4Table(m === "crc32c" ? 0x82f63b78 : 0xedb88320);
+            this.emitExpr(expr.callee.object, false); this.localSet(oL);
+            this.localGet(oL); this.i32Const(tblPtr); this.call(this.lm.bytes_crc32_s4);
+            this.localTee(rL); this.f64Const(0); this.emit(OP_F64_GE);
+            this.emit(OP_IF, VAL_F64);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m);
             this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
             this.call(FN.unbox_f64);
             this.emit(OP_END);
@@ -6984,6 +7040,47 @@ class FnBuilder {
             this.emit(OP_END);
             return;
           }
+          if (this.lm && m === "xxhash64" && expr.args.length <= 1 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const sL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(obj, false); this.localSet(oL);
+            if (expr.args.length === 1) this.emitExprAsU32(expr.args[0]); else this.i32Const(0);
+            this.localSet(sL);
+            this.localGet(oL); this.localGet(sL); this.call(this.lm.bytes_xxhash64);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            if (expr.args.length === 1) {
+              this.localGet(lL); this.localGet(sL); this.emit(OP_F64_CONVERT_I32_U); this.call(FN.box_f64); this.call(FN.list_push); this.emit(OP_DROP);
+            }
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("xxhash64");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && (m === "crc32" || m === "crc32c") && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocF64();
+            const tblPtr = this.pool.internCrc32S4Table(m === "crc32c" ? 0x82f63b78 : 0xedb88320);
+            this.emitExpr(obj, false); this.localSet(oL);
+            this.localGet(oL); this.i32Const(tblPtr); this.call(this.lm.bytes_crc32_s4);
+            this.localTee(rL); this.f64Const(0); this.emit(OP_F64_GE);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL); this.call(FN.box_f64);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m);
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
           if (m === "del" && expr.args.length === 1) {
             this.emitExpr(obj, false);
             this.emitExpr(expr.args[0], false);
@@ -9152,7 +9249,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "call":
           if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes" || e.callee.name === "bitset" || e.callee.name === "BitSet")) return true;
           if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && (e.callee.prop === "builder" || e.callee.prop === "from")) return true;
-          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "before" || e.callee.prop === "after" || (e.callee.object.kind === "prop" && e.callee.object.prop === "strip"))) return true;
+          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "xxhash64" || e.callee.prop === "crc32" || e.callee.prop === "crc32c" || e.callee.prop === "before" || e.callee.prop === "after" || (e.callee.object.kind === "prop" && e.callee.object.prop === "strip"))) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
         case "binary": return checkE(e.left) || checkE(e.right);
         case "unary": case "try": case "try_propagate": case "spread": return checkE(e.expr);
