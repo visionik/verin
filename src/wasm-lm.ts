@@ -229,6 +229,7 @@ class MiniWasm {
   i8x16Splat(): void { this.e(0xfd, 0x0f); }
   i16x8Splat(): void { this.e(0xfd, 0x10); }
   i32x4Splat(): void { this.e(0xfd, 0x11); }
+  i64x2Splat(): void { this.e(0xfd, 0x12); }
   f64x2Splat(): void { this.e(0xfd, 0x14); }
   i8x16ExtractU(lane: number): void { this.e(0xfd, 0x16, lane); }
   i32x4Extract(lane: number): void { this.e(0xfd, 0x1b, lane); }
@@ -236,6 +237,7 @@ class MiniWasm {
   f64x2Extract(lane: number): void { this.e(0xfd, 0x21, lane); }
   i8x16Eq(): void { this.e(0xfd, 0x23); }
   v128Or(): void { this.e(0xfd, 0x50); }
+  v128Xor(): void { this.e(0xfd, 0x51); }
   i8x16AllTrue(): void { this.e(0xfd, 0x63); }
   i8x16Bitmask(): void { this.e(0xfd, 0x64); }
   i8x16MinU(): void { this.e(0xfd, 0x77); }
@@ -243,6 +245,7 @@ class MiniWasm {
   i16x8ExtaddU8(): void { this.e(0xfd, 0x7d); }
   i32x4ExtaddU16(): void { this.e(0xfd, 0x7f); }
   i32Ctz(): void { this.e(0x68); }
+  i32Popcnt(): void { this.e(0x69); }
   i32x4Add(): void { this.e(0xfd, 0xae, 0x01); }
   i32x4MinS(): void { this.e(0xfd, 0xb6, 0x01); }
   i32x4MinU(): void { this.e(0xfd, 0xb7, 0x01); }
@@ -324,6 +327,10 @@ export interface LmFnTable {
   tbuf_consume: number;
   tbuf_avg_h: number;
   tbuf_minmax_h: number;
+  bytes_count: number;
+  bytes_find_byte: number;
+  bytes_eq: number;
+  bytes_xor: number;
 }
 
 export interface LmCompiled {
@@ -376,6 +383,10 @@ export function buildLmRuntime(
     tbuf_consume: nextIdx++,
     tbuf_avg_h: nextIdx++,
     tbuf_minmax_h: nextIdx++,
+    bytes_count: nextIdx++,
+    bytes_find_byte: nextIdx++,
+    bytes_eq: nextIdx++,
+    bytes_xor: nextIdx++,
   };
 
   const typeIds: number[] = [];
@@ -2104,6 +2115,269 @@ export function buildLmRuntime(
     w.e(OP_END);
     w.e(OP_END);
     w.get(fbest); w.call(imp.box_f64);
+  });
+
+  // 37. lm_bytes_count(h: i32, needle_h: i32) -> i32 (-1 sentinel if not LM u8[])
+  addFn([VAL_I32, VAL_I32], [VAL_I32], (w) => {
+    const p = w.allocI32();
+    const len = w.allocI32();
+    const dp = w.allocI32();
+    const nb = w.allocI32();
+    const i = w.allocI32();
+    const cnt = w.allocI32();
+    const vn = w.allocV128();
+    // Guard: h must be LM TypedBuf(kind=1) with elemKind=0 (u8), needle_h not LM
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.get(1); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
+    w.get(p); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.get(p); w.load32(12); w.i32(0); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(p); w.load32(4); w.set(len);
+    w.get(p); w.load32(16); w.set(dp);
+    w.get(1); w.call(imp.unbox_i32); w.i32(255); w.e(OP_I32_AND); w.set(nb);
+    w.get(nb); w.i8x16Splat(); w.set(vn);
+    w.i32(0); w.set(i); w.i32(0); w.set(cnt);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.get(len); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(cnt);
+    w.get(dp); w.get(i); w.e(OP_I32_ADD); w.v128Load(0); w.get(vn); w.i8x16Eq(); w.i8x16Bitmask(); w.i32Popcnt();
+    w.e(OP_I32_ADD); w.set(cnt);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(len); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(cnt);
+    w.get(dp); w.get(i); w.e(OP_I32_ADD); w.load8u(0); w.get(nb); w.e(OP_I32_EQ);
+    w.e(OP_I32_ADD); w.set(cnt);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(cnt);
+  });
+
+  // 38. lm_bytes_find_byte(h: i32, needle_h: i32, start: i32) -> i32 (-2 sentinel if not LM u8[])
+  addFn([VAL_I32, VAL_I32, VAL_I32], [VAL_I32], (w) => {
+    const p = w.allocI32();
+    const len = w.allocI32();
+    const dp = w.allocI32();
+    const nb = w.allocI32();
+    const i = w.allocI32();
+    const m = w.allocI32();
+    const vn = w.allocV128();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.get(1); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-2); w.e(OP_RETURN); w.e(OP_END);
+    w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
+    w.get(p); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.get(p); w.load32(12); w.i32(0); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-2); w.e(OP_RETURN); w.e(OP_END);
+    w.get(p); w.load32(4); w.set(len);
+    w.get(p); w.load32(16); w.set(dp);
+    w.get(2); w.set(i);
+    w.get(i); w.i32(0); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.set(i); w.e(OP_END);
+    w.get(i); w.get(len); w.e(OP_I32_GE_S);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(1); w.call(imp.unbox_i32); w.i32(255); w.e(OP_I32_AND); w.set(nb);
+    w.get(nb); w.i8x16Splat(); w.set(vn);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.get(len); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.e(OP_I32_ADD); w.v128Load(0); w.get(vn); w.i8x16Eq(); w.i8x16Bitmask(); w.tee(m);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(i); w.get(m); w.i32Ctz(); w.e(OP_I32_ADD); w.e(OP_RETURN);
+    w.e(OP_END);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(len); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.e(OP_I32_ADD); w.load8u(0); w.get(nb); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.get(i); w.e(OP_RETURN); w.e(OP_END);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.i32(-1);
+  });
+
+  // 39. lm_bytes_eq(a_h: i32, b_h: i32) -> i32 (-1 sentinel if not both LM u8[], else 0 or 1)
+  addFn([VAL_I32, VAL_I32], [VAL_I32], (w) => {
+    const pa = w.allocI32();
+    const pb = w.allocI32();
+    const len = w.allocI32();
+    const dpa = w.allocI32();
+    const dpb = w.allocI32();
+    const i = w.allocI32();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.get(1); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(pa);
+    w.get(1); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(pb);
+    w.get(pa); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.get(pa); w.load32(12); w.i32(0); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.get(pb); w.load32(0); w.i32(1); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.get(pb); w.load32(12); w.i32(0); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(pa); w.load32(4); w.set(len);
+    w.get(len); w.get(pb); w.load32(4); w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(pa); w.load32(16); w.set(dpa);
+    w.get(pb); w.load32(16); w.set(dpb);
+    w.i32(0); w.set(i);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.get(len); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dpa); w.get(i); w.e(OP_I32_ADD); w.v128Load(0);
+    w.get(dpb); w.get(i); w.e(OP_I32_ADD); w.v128Load(0);
+    w.i8x16Eq(); w.i8x16AllTrue(); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(len); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dpa); w.get(i); w.e(OP_I32_ADD); w.load8u(0);
+    w.get(dpb); w.get(i); w.e(OP_I32_ADD); w.load8u(0);
+    w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.i32(1);
+  });
+
+  // 40. lm_bytes_xor(a_h: i32, m_h: i32) -> i32 (0 sentinel if not both LM u8[], else new LM u8[])
+  addFn([VAL_I32, VAL_I32], [VAL_I32], (w) => {
+    const pa = w.allocI32();
+    const pm = w.allocI32();
+    const lenA = w.allocI32();
+    const lenM = w.allocI32();
+    const dpa = w.allocI32();
+    const dpm = w.allocI32();
+    const outH = w.allocI32();
+    const dpo = w.allocI32();
+    const i = w.allocI32();
+    const j = w.allocI32();
+    const vm = w.allocV128();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.get(1); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(pa);
+    w.get(1); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(pm);
+    w.get(pa); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.get(pa); w.load32(12); w.i32(0); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.get(pm); w.load32(0); w.i32(1); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.get(pm); w.load32(12); w.i32(0); w.e(OP_I32_NE); w.e(OP_I32_OR);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(pa); w.load32(4); w.set(lenA);
+    w.get(pm); w.load32(4); w.set(lenM);
+    // Allocate output u8[lenA] BEFORE reloading dpa/dpm (tbuf_new may grow memory; pointers are byte offsets so stay valid!)
+    w.i32(0); w.get(lenA); w.get(lenA); w.call(fns.tbuf_new); w.set(outH);
+    w.get(outH); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.load32(16); w.set(dpo);
+    w.get(pa); w.load32(16); w.set(dpa);
+    w.get(pm); w.load32(16); w.set(dpm);
+    // Empty mask: bulk copy a -> out
+    w.get(lenM); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dpo); w.get(dpa); w.get(lenA); w.memCopy();
+    w.get(outH); w.e(OP_RETURN);
+    w.e(OP_END);
+    // Equal-length (lenM >= lenA): 16B/iter v128.xor
+    w.get(lenM); w.get(lenA); w.e(OP_I32_GE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.i32(0); w.set(i);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.get(lenA); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dpo); w.get(i); w.e(OP_I32_ADD);
+    w.get(dpa); w.get(i); w.e(OP_I32_ADD); w.v128Load(0);
+    w.get(dpm); w.get(i); w.e(OP_I32_ADD); w.v128Load(0);
+    w.v128Xor(); w.v128Store(0);
+    w.get(i); w.i32(16); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(lenA); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dpo); w.get(i); w.e(OP_I32_ADD);
+    w.get(dpa); w.get(i); w.e(OP_I32_ADD); w.load8u(0);
+    w.get(dpm); w.get(i); w.e(OP_I32_ADD); w.load8u(0);
+    w.e(OP_I32_XOR); w.store8(0);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(outH); w.e(OP_RETURN);
+    w.e(OP_END);
+    // Power-of-two repeating masks (1, 2, 4, 8, 16 bytes -> single splatted v128!)
+    const emitConstMaskLoop = () => {
+      w.i32(0); w.set(i);
+      w.e(OP_LOOP, BLOCK_VOID);
+      w.get(i); w.i32(16); w.e(OP_I32_ADD); w.get(lenA); w.e(OP_I32_LE_S);
+      w.e(OP_IF, BLOCK_VOID);
+      w.get(dpo); w.get(i); w.e(OP_I32_ADD);
+      w.get(dpa); w.get(i); w.e(OP_I32_ADD); w.v128Load(0);
+      w.get(vm); w.v128Xor(); w.v128Store(0);
+      w.get(i); w.i32(16); w.e(OP_I32_ADD); w.set(i);
+      w.e(OP_BR, 1);
+      w.e(OP_END);
+      w.e(OP_END);
+      w.i32(0); w.set(j);
+      w.e(OP_LOOP, BLOCK_VOID);
+      w.get(i); w.get(lenA); w.e(OP_I32_LT_S);
+      w.e(OP_IF, BLOCK_VOID);
+      w.get(dpo); w.get(i); w.e(OP_I32_ADD);
+      w.get(dpa); w.get(i); w.e(OP_I32_ADD); w.load8u(0);
+      w.get(dpm); w.get(j); w.e(OP_I32_ADD); w.load8u(0);
+      w.e(OP_I32_XOR); w.store8(0);
+      w.get(j); w.i32(1); w.e(OP_I32_ADD); w.tee(j); w.get(lenM); w.e(OP_I32_EQ);
+      w.e(OP_IF, BLOCK_VOID); w.i32(0); w.set(j); w.e(OP_END);
+      w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+      w.e(OP_BR, 1);
+      w.e(OP_END);
+      w.e(OP_END);
+      w.get(outH); w.e(OP_RETURN);
+    };
+    w.get(lenM); w.i32(4); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.get(dpm); w.load32(0); w.i32x4Splat(); w.set(vm); emitConstMaskLoop(); w.e(OP_END);
+    w.get(lenM); w.i32(1); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.get(dpm); w.load8u(0); w.i8x16Splat(); w.set(vm); emitConstMaskLoop(); w.e(OP_END);
+    w.get(lenM); w.i32(2); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.get(dpm); w.load16u(0); w.i16x8Splat(); w.set(vm); emitConstMaskLoop(); w.e(OP_END);
+    w.get(lenM); w.i32(8); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.get(dpm); w.load64(0); w.i64x2Splat(); w.set(vm); emitConstMaskLoop(); w.e(OP_END);
+    w.get(lenM); w.i32(16); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.get(dpm); w.v128Load(0); w.set(vm); emitConstMaskLoop(); w.e(OP_END);
+    // Generic repeating mask (zero division!)
+    w.i32(0); w.set(i); w.i32(0); w.set(j);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(lenA); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dpo); w.get(i); w.e(OP_I32_ADD);
+    w.get(dpa); w.get(i); w.e(OP_I32_ADD); w.load8u(0);
+    w.get(dpm); w.get(j); w.e(OP_I32_ADD); w.load8u(0);
+    w.e(OP_I32_XOR); w.store8(0);
+    w.get(j); w.i32(1); w.e(OP_I32_ADD); w.tee(j); w.get(lenM); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.set(j); w.e(OP_END);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(outH);
   });
 
   return { fns, typeIds, bodies };
