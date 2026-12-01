@@ -795,31 +795,236 @@ static const uint32_t VERIN_B3_IV[8] = {
   0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
   0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
 };
-static const uint8_t VERIN_B3_PERM[16] = { 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8 };
+static const uint8_t VERIN_B3_SCHED[7][16] = {
+  { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,15 },
+  { 2, 6, 3,10, 7, 0, 4,13, 1,11,12, 5, 9,14,15, 8 },
+  { 3, 4,10,12,13, 2, 7,14, 6, 5, 9, 0,11,15, 8, 1 },
+  {10, 7,12, 9,14, 3,13,15, 4, 0,11, 2, 5, 8, 1, 6 },
+  {12,13, 9,11,15,10,14, 8, 7, 2, 5, 3, 0, 1, 6, 4 },
+  { 9,14,11, 5, 8,12,15, 1,13, 3, 0,10, 2, 6, 4, 7 },
+  {11,15, 5, 0, 1, 9, 8, 6,14,10, 2,12, 3, 4, 7,13 }
+};
 
+#if !defined(__SSE2__) && !defined(__wasm_simd128__)
 static inline void verin_b3_g(uint32_t s[16], int a, int b, int c, int d, uint32_t mx, uint32_t my) {
   s[a] = s[a] + s[b] + mx; s[d] = verin_rotl32(s[d] ^ s[a], 16);
   s[c] = s[c] + s[d];      s[b] = verin_rotl32(s[b] ^ s[c], 20);
   s[a] = s[a] + s[b] + my; s[d] = verin_rotl32(s[d] ^ s[a], 24);
   s[c] = s[c] + s[d];      s[b] = verin_rotl32(s[b] ^ s[c], 25);
 }
+#endif
 
 static void verin_b3_compress(const uint32_t cv[8], const uint32_t bw[16], uint64_t counter, uint32_t blen, uint32_t flags, uint32_t out[16]) {
-  uint32_t s[16], m[16], tmp[16];
+#if defined(__SSE2__)
+  __m128i r0 = _mm_loadu_si128((const __m128i*)(cv + 0));
+  __m128i r1 = _mm_loadu_si128((const __m128i*)(cv + 4));
+  __m128i r2 = _mm_loadu_si128((const __m128i*)VERIN_B3_IV);
+  __m128i r3 = _mm_setr_epi32((int)(uint32_t)counter, (int)(uint32_t)(counter >> 32), (int)blen, (int)flags);
+#if defined(__SSSE3__)
+  const __m128i rotr16 = _mm_setr_epi8(2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13);
+  const __m128i rotr8  = _mm_setr_epi8(1,2,3,0, 5,6,7,4, 9,10,11,8, 13,14,15,12);
+#endif
+  for (int r = 0; r < 7; r++) {
+    const uint8_t* sc = VERIN_B3_SCHED[r];
+    __m128i mx = _mm_setr_epi32((int)bw[sc[0]], (int)bw[sc[2]], (int)bw[sc[4]], (int)bw[sc[6]]);
+    __m128i my = _mm_setr_epi32((int)bw[sc[1]], (int)bw[sc[3]], (int)bw[sc[5]], (int)bw[sc[7]]);
+    /* Column G */
+    r0 = _mm_add_epi32(_mm_add_epi32(r0, r1), mx); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rotr16);
+#else
+    r3 = _mm_or_si128(_mm_srli_epi32(r3, 16), _mm_slli_epi32(r3, 16));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_srli_epi32(r1, 12), _mm_slli_epi32(r1, 20));
+    r0 = _mm_add_epi32(_mm_add_epi32(r0, r1), my); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rotr8);
+#else
+    r3 = _mm_or_si128(_mm_srli_epi32(r3, 8), _mm_slli_epi32(r3, 24));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_srli_epi32(r1, 7), _mm_slli_epi32(r1, 25));
+    /* Diagonal shift */
+    r1 = _mm_shuffle_epi32(r1, _MM_SHUFFLE(0, 3, 2, 1));
+    r2 = _mm_shuffle_epi32(r2, _MM_SHUFFLE(1, 0, 3, 2));
+    r3 = _mm_shuffle_epi32(r3, _MM_SHUFFLE(2, 1, 0, 3));
+    mx = _mm_setr_epi32((int)bw[sc[8]], (int)bw[sc[10]], (int)bw[sc[12]], (int)bw[sc[14]]);
+    my = _mm_setr_epi32((int)bw[sc[9]], (int)bw[sc[11]], (int)bw[sc[13]], (int)bw[sc[15]]);
+    /* Diagonal G */
+    r0 = _mm_add_epi32(_mm_add_epi32(r0, r1), mx); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rotr16);
+#else
+    r3 = _mm_or_si128(_mm_srli_epi32(r3, 16), _mm_slli_epi32(r3, 16));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_srli_epi32(r1, 12), _mm_slli_epi32(r1, 20));
+    r0 = _mm_add_epi32(_mm_add_epi32(r0, r1), my); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rotr8);
+#else
+    r3 = _mm_or_si128(_mm_srli_epi32(r3, 8), _mm_slli_epi32(r3, 24));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_srli_epi32(r1, 7), _mm_slli_epi32(r1, 25));
+    /* Undo diagonal shift */
+    r1 = _mm_shuffle_epi32(r1, _MM_SHUFFLE(2, 1, 0, 3));
+    r2 = _mm_shuffle_epi32(r2, _MM_SHUFFLE(1, 0, 3, 2));
+    r3 = _mm_shuffle_epi32(r3, _MM_SHUFFLE(0, 3, 2, 1));
+  }
+  __m128i cv0 = _mm_loadu_si128((const __m128i*)(cv + 0));
+  __m128i cv1 = _mm_loadu_si128((const __m128i*)(cv + 4));
+  _mm_storeu_si128((__m128i*)(out + 0),  _mm_xor_si128(r0, r2));
+  _mm_storeu_si128((__m128i*)(out + 4),  _mm_xor_si128(r1, r3));
+  _mm_storeu_si128((__m128i*)(out + 8),  _mm_xor_si128(r2, cv0));
+  _mm_storeu_si128((__m128i*)(out + 12), _mm_xor_si128(r3, cv1));
+#elif defined(__wasm_simd128__)
+  v128_t r0 = wasm_v128_load(cv + 0);
+  v128_t r1 = wasm_v128_load(cv + 4);
+  v128_t r2 = wasm_v128_load(VERIN_B3_IV);
+  v128_t r3 = wasm_u32x4_make((uint32_t)counter, (uint32_t)(counter >> 32), blen, flags);
+  for (int r = 0; r < 7; r++) {
+    const uint8_t* sc = VERIN_B3_SCHED[r];
+    v128_t mx = wasm_u32x4_make(bw[sc[0]], bw[sc[2]], bw[sc[4]], bw[sc[6]]);
+    v128_t my = wasm_u32x4_make(bw[sc[1]], bw[sc[3]], bw[sc[5]], bw[sc[7]]);
+    r0 = wasm_i32x4_add(wasm_i32x4_add(r0, r1), mx); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_u32x4_shr(r3, 16), wasm_i32x4_shl(r3, 16));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_u32x4_shr(r1, 12), wasm_i32x4_shl(r1, 20));
+    r0 = wasm_i32x4_add(wasm_i32x4_add(r0, r1), my); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_u32x4_shr(r3, 8), wasm_i32x4_shl(r3, 24));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_u32x4_shr(r1, 7), wasm_i32x4_shl(r1, 25));
+    r1 = wasm_i32x4_shuffle(r1, r1, 1, 2, 3, 0);
+    r2 = wasm_i32x4_shuffle(r2, r2, 2, 3, 0, 1);
+    r3 = wasm_i32x4_shuffle(r3, r3, 3, 0, 1, 2);
+    mx = wasm_u32x4_make(bw[sc[8]], bw[sc[10]], bw[sc[12]], bw[sc[14]]);
+    my = wasm_u32x4_make(bw[sc[9]], bw[sc[11]], bw[sc[13]], bw[sc[15]]);
+    r0 = wasm_i32x4_add(wasm_i32x4_add(r0, r1), mx); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_u32x4_shr(r3, 16), wasm_i32x4_shl(r3, 16));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_u32x4_shr(r1, 12), wasm_i32x4_shl(r1, 20));
+    r0 = wasm_i32x4_add(wasm_i32x4_add(r0, r1), my); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_u32x4_shr(r3, 8), wasm_i32x4_shl(r3, 24));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_u32x4_shr(r1, 7), wasm_i32x4_shl(r1, 25));
+    r1 = wasm_i32x4_shuffle(r1, r1, 3, 0, 1, 2);
+    r2 = wasm_i32x4_shuffle(r2, r2, 2, 3, 0, 1);
+    r3 = wasm_i32x4_shuffle(r3, r3, 1, 2, 3, 0);
+  }
+  wasm_v128_store(out + 0,  wasm_v128_xor(r0, r2));
+  wasm_v128_store(out + 4,  wasm_v128_xor(r1, r3));
+  wasm_v128_store(out + 8,  wasm_v128_xor(r2, wasm_v128_load(cv + 0)));
+  wasm_v128_store(out + 12, wasm_v128_xor(r3, wasm_v128_load(cv + 4)));
+#else
+  uint32_t s[16];
   memcpy(s, cv, 32);
   memcpy(s + 8, VERIN_B3_IV, 16);
   s[12] = (uint32_t)counter; s[13] = (uint32_t)(counter >> 32);
   s[14] = blen; s[15] = flags;
-  memcpy(m, bw, 64);
   for (int r = 0; r < 7; r++) {
-    verin_b3_g(s, 0, 4, 8, 12, m[0], m[1]);  verin_b3_g(s, 1, 5, 9, 13, m[2], m[3]);
-    verin_b3_g(s, 2, 6, 10, 14, m[4], m[5]); verin_b3_g(s, 3, 7, 11, 15, m[6], m[7]);
-    verin_b3_g(s, 0, 5, 10, 15, m[8], m[9]); verin_b3_g(s, 1, 6, 11, 12, m[10], m[11]);
-    verin_b3_g(s, 2, 7, 8, 13, m[12], m[13]); verin_b3_g(s, 3, 4, 9, 14, m[14], m[15]);
-    if (r < 6) { for (int i = 0; i < 16; i++) tmp[i] = m[VERIN_B3_PERM[i]]; memcpy(m, tmp, 64); }
+    const uint8_t* sc = VERIN_B3_SCHED[r];
+    verin_b3_g(s, 0, 4, 8, 12, bw[sc[0]],  bw[sc[1]]);  verin_b3_g(s, 1, 5, 9, 13, bw[sc[2]],  bw[sc[3]]);
+    verin_b3_g(s, 2, 6, 10, 14, bw[sc[4]], bw[sc[5]]);  verin_b3_g(s, 3, 7, 11, 15, bw[sc[6]], bw[sc[7]]);
+    verin_b3_g(s, 0, 5, 10, 15, bw[sc[8]], bw[sc[9]]);  verin_b3_g(s, 1, 6, 11, 12, bw[sc[10]], bw[sc[11]]);
+    verin_b3_g(s, 2, 7, 8, 13, bw[sc[12]], bw[sc[13]]); verin_b3_g(s, 3, 4, 9, 14, bw[sc[14]], bw[sc[15]]);
   }
   for (int i = 0; i < 8; i++) { out[i] = s[i] ^ s[i + 8]; out[i + 8] = s[i + 8] ^ cv[i]; }
+#endif
 }
+
+#if defined(__AVX2__)
+static void verin_b3_hash8_chunks_avx2(const uint8_t* data, uint64_t start_ctr, uint32_t out_cvs[8][8]) {
+  __m256i cv[8];
+  for (int i = 0; i < 8; i++) cv[i] = _mm256_set1_epi32((int)VERIN_B3_IV[i]);
+  const __m256i iv0 = _mm256_set1_epi32((int)VERIN_B3_IV[0]);
+  const __m256i iv1 = _mm256_set1_epi32((int)VERIN_B3_IV[1]);
+  const __m256i iv2 = _mm256_set1_epi32((int)VERIN_B3_IV[2]);
+  const __m256i iv3 = _mm256_set1_epi32((int)VERIN_B3_IV[3]);
+  const __m256i rotr16 = _mm256_setr_epi8(
+    2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13,
+    2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13);
+  const __m256i rotr8 = _mm256_setr_epi8(
+    1,2,3,0, 5,6,7,4, 9,10,11,8, 13,14,15,12,
+    1,2,3,0, 5,6,7,4, 9,10,11,8, 13,14,15,12);
+  uint32_t clo[8], chi[8];
+  for (int j = 0; j < 8; j++) {
+    uint64_t c = start_ctr + (uint64_t)j;
+    clo[j] = (uint32_t)c; chi[j] = (uint32_t)(c >> 32);
+  }
+  const __m256i v_clo = _mm256_loadu_si256((const __m256i*)clo);
+  const __m256i v_chi = _mm256_loadu_si256((const __m256i*)chi);
+  const __m256i v_blen = _mm256_set1_epi32(64);
+  #define VERIN_B3_G8(a, b, c, d, mx, my) do { \
+    v[a] = _mm256_add_epi32(_mm256_add_epi32(v[a], v[b]), mx); \
+    v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), rotr16); \
+    v[c] = _mm256_add_epi32(v[c], v[d]); \
+    v[b] = _mm256_xor_si256(v[b], v[c]); \
+    v[b] = _mm256_or_si256(_mm256_srli_epi32(v[b], 12), _mm256_slli_epi32(v[b], 20)); \
+    v[a] = _mm256_add_epi32(_mm256_add_epi32(v[a], v[b]), my); \
+    v[d] = _mm256_shuffle_epi8(_mm256_xor_si256(v[d], v[a]), rotr8); \
+    v[c] = _mm256_add_epi32(v[c], v[d]); \
+    v[b] = _mm256_xor_si256(v[b], v[c]); \
+    v[b] = _mm256_or_si256(_mm256_srli_epi32(v[b], 7), _mm256_slli_epi32(v[b], 25)); \
+  } while (0)
+  for (int blk = 0; blk < 16; blk++) {
+    __m256i m[16];
+    for (int g = 0; g < 16; g += 4) {
+      size_t off = (size_t)blk * 64u + (size_t)g * 4u;
+      __m256i t0 = _mm256_set_m128i(_mm_loadu_si128((const __m128i*)(data + 4*1024 + off)), _mm_loadu_si128((const __m128i*)(data + 0*1024 + off)));
+      __m256i t1 = _mm256_set_m128i(_mm_loadu_si128((const __m128i*)(data + 5*1024 + off)), _mm_loadu_si128((const __m128i*)(data + 1*1024 + off)));
+      __m256i t2 = _mm256_set_m128i(_mm_loadu_si128((const __m128i*)(data + 6*1024 + off)), _mm_loadu_si128((const __m128i*)(data + 2*1024 + off)));
+      __m256i t3 = _mm256_set_m128i(_mm_loadu_si128((const __m128i*)(data + 7*1024 + off)), _mm_loadu_si128((const __m128i*)(data + 3*1024 + off)));
+      __m256i u0 = _mm256_unpacklo_epi32(t0, t1);
+      __m256i u1 = _mm256_unpackhi_epi32(t0, t1);
+      __m256i u2 = _mm256_unpacklo_epi32(t2, t3);
+      __m256i u3 = _mm256_unpackhi_epi32(t2, t3);
+      m[g + 0] = _mm256_unpacklo_epi64(u0, u2);
+      m[g + 1] = _mm256_unpackhi_epi64(u0, u2);
+      m[g + 2] = _mm256_unpacklo_epi64(u1, u3);
+      m[g + 3] = _mm256_unpackhi_epi64(u1, u3);
+    }
+    __m256i v[16];
+    for (int i = 0; i < 8; i++) v[i] = cv[i];
+    v[8] = iv0; v[9] = iv1; v[10] = iv2; v[11] = iv3;
+    v[12] = v_clo; v[13] = v_chi; v[14] = v_blen;
+    v[15] = _mm256_set1_epi32((blk == 0 ? 1 : 0) | (blk == 15 ? 2 : 0));
+    for (int r = 0; r < 7; r++) {
+      const uint8_t* sc = VERIN_B3_SCHED[r];
+      VERIN_B3_G8(0, 4,  8, 12, m[sc[0]],  m[sc[1]]);
+      VERIN_B3_G8(1, 5,  9, 13, m[sc[2]],  m[sc[3]]);
+      VERIN_B3_G8(2, 6, 10, 14, m[sc[4]],  m[sc[5]]);
+      VERIN_B3_G8(3, 7, 11, 15, m[sc[6]],  m[sc[7]]);
+      VERIN_B3_G8(0, 5, 10, 15, m[sc[8]],  m[sc[9]]);
+      VERIN_B3_G8(1, 6, 11, 12, m[sc[10]], m[sc[11]]);
+      VERIN_B3_G8(2, 7,  8, 13, m[sc[12]], m[sc[13]]);
+      VERIN_B3_G8(3, 4,  9, 14, m[sc[14]], m[sc[15]]);
+    }
+    for (int i = 0; i < 8; i++) cv[i] = _mm256_xor_si256(v[i], v[i + 8]);
+  }
+  #undef VERIN_B3_G8
+  /* Transpose cv[0..7] -> out_cvs[chunk 0..7][word 0..7] */
+  for (int g = 0; g < 8; g += 4) {
+    __m256i u0 = _mm256_unpacklo_epi32(cv[g + 0], cv[g + 1]);
+    __m256i u1 = _mm256_unpackhi_epi32(cv[g + 0], cv[g + 1]);
+    __m256i u2 = _mm256_unpacklo_epi32(cv[g + 2], cv[g + 3]);
+    __m256i u3 = _mm256_unpackhi_epi32(cv[g + 2], cv[g + 3]);
+    __m256i r0 = _mm256_unpacklo_epi64(u0, u2);
+    __m256i r1 = _mm256_unpackhi_epi64(u0, u2);
+    __m256i r2 = _mm256_unpacklo_epi64(u1, u3);
+    __m256i r3 = _mm256_unpackhi_epi64(u1, u3);
+    _mm_storeu_si128((__m128i*)(out_cvs[0] + g), _mm256_castsi256_si128(r0));
+    _mm_storeu_si128((__m128i*)(out_cvs[1] + g), _mm256_castsi256_si128(r1));
+    _mm_storeu_si128((__m128i*)(out_cvs[2] + g), _mm256_castsi256_si128(r2));
+    _mm_storeu_si128((__m128i*)(out_cvs[3] + g), _mm256_castsi256_si128(r3));
+    _mm_storeu_si128((__m128i*)(out_cvs[4] + g), _mm256_extracti128_si256(r0, 1));
+    _mm_storeu_si128((__m128i*)(out_cvs[5] + g), _mm256_extracti128_si256(r1, 1));
+    _mm_storeu_si128((__m128i*)(out_cvs[6] + g), _mm256_extracti128_si256(r2, 1));
+    _mm_storeu_si128((__m128i*)(out_cvs[7] + g), _mm256_extracti128_si256(r3, 1));
+  }
+}
+#endif
 
 static void verin_blake3_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
   uint32_t stack[54][8];
@@ -831,6 +1036,40 @@ static void verin_blake3_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
   } else {
     int has_final = 0;
     size_t pos = 0; uint64_t chunk_idx = 0;
+#if defined(__AVX2__)
+    /* Fast 8-way AVX2 batch for full 8 KB (8-chunk) groups */
+    while (pos + 8192 <= len) {
+      uint32_t cvs[8][8];
+      verin_b3_hash8_chunks_avx2(data + pos, chunk_idx, cvs);
+      pos += 8192;
+      for (int j = 0; j < 8; j++) {
+        uint32_t cv[8]; memcpy(cv, cvs[j], 32);
+        int is_last_chunk = (pos == len && j == 7);
+        if (!is_last_chunk) {
+          uint64_t tc = chunk_idx + 1;
+          while ((tc & 1ULL) == 0) {
+            uint32_t bw[16], res[16];
+            memcpy(bw, stack[--sp], 32); memcpy(bw + 8, cv, 32);
+            verin_b3_compress(VERIN_B3_IV, bw, 0, 64, 4u, res);
+            memcpy(cv, res, 32); tc >>= 1;
+          }
+          memcpy(stack[sp++], cv, 32);
+        } else {
+          while (sp > 1) {
+            uint32_t bw[16], res[16];
+            memcpy(bw, stack[--sp], 32); memcpy(bw + 8, cv, 32);
+            verin_b3_compress(VERIN_B3_IV, bw, 0, 64, 4u, res);
+            memcpy(cv, res, 32);
+          }
+          uint32_t bw[16];
+          memcpy(bw, stack[--sp], 32); memcpy(bw + 8, cv, 32);
+          verin_b3_compress(VERIN_B3_IV, bw, 0, 64, 4u | 8u, final_w);
+          has_final = 1;
+        }
+        chunk_idx++;
+      }
+    }
+#endif
     while (pos < len) {
       size_t clen = (len - pos) < 1024 ? (len - pos) : 1024;
       int is_last_chunk = (pos + clen == len);
@@ -839,8 +1078,13 @@ static void verin_blake3_raw(const uint8_t* data, size_t len, uint8_t out[32]) {
       while (boff < clen) {
         size_t blen = (clen - boff) < 64 ? (clen - boff) : 64;
         int is_last_blk = (boff + blen == clen);
-        uint8_t blk[64]; memset(blk, 0, 64); memcpy(blk, data + pos + boff, blen);
-        uint32_t bw[16]; memcpy(bw, blk, 64);
+        uint32_t bw[16];
+        if (blen == 64) {
+          memcpy(bw, data + pos + boff, 64);
+        } else {
+          uint8_t blk[64]; memset(blk, 0, 64); memcpy(blk, data + pos + boff, blen);
+          memcpy(bw, blk, 64);
+        }
         uint32_t fl = (bcnt == 0 ? 1u : 0u) | (is_last_blk ? 2u : 0u);
         uint32_t res[16];
         if (is_last_chunk && is_last_blk && sp == 0) {
@@ -1032,6 +1276,71 @@ static void verin_pbkdf2_sha256(const uint8_t* pw, size_t pw_len, const uint8_t*
 }
 
 static void verin_salsa20_8(uint32_t B[16]) {
+#if defined(__SSE2__)
+  __m128i d0 = _mm_setr_epi32((int)B[0],  (int)B[5],  (int)B[10], (int)B[15]);
+  __m128i d1 = _mm_setr_epi32((int)B[4],  (int)B[9],  (int)B[14], (int)B[3]);
+  __m128i d2 = _mm_setr_epi32((int)B[8],  (int)B[13], (int)B[2],  (int)B[7]);
+  __m128i d3 = _mm_setr_epi32((int)B[12], (int)B[1],  (int)B[6],  (int)B[11]);
+  __m128i x0 = d0, x1 = d1, x2 = d2, x3 = d3;
+  for (int i = 0; i < 4; i++) {
+    __m128i t;
+    t = _mm_add_epi32(x0, x3); x1 = _mm_xor_si128(x1, _mm_or_si128(_mm_slli_epi32(t, 7),  _mm_srli_epi32(t, 25)));
+    t = _mm_add_epi32(x1, x0); x2 = _mm_xor_si128(x2, _mm_or_si128(_mm_slli_epi32(t, 9),  _mm_srli_epi32(t, 23)));
+    t = _mm_add_epi32(x2, x1); x3 = _mm_xor_si128(x3, _mm_or_si128(_mm_slli_epi32(t, 13), _mm_srli_epi32(t, 19)));
+    t = _mm_add_epi32(x3, x2); x0 = _mm_xor_si128(x0, _mm_or_si128(_mm_slli_epi32(t, 18), _mm_srli_epi32(t, 14)));
+    x1 = _mm_shuffle_epi32(x1, _MM_SHUFFLE(2, 1, 0, 3));
+    x2 = _mm_shuffle_epi32(x2, _MM_SHUFFLE(1, 0, 3, 2));
+    x3 = _mm_shuffle_epi32(x3, _MM_SHUFFLE(0, 3, 2, 1));
+    t = _mm_add_epi32(x0, x1); x3 = _mm_xor_si128(x3, _mm_or_si128(_mm_slli_epi32(t, 7),  _mm_srli_epi32(t, 25)));
+    t = _mm_add_epi32(x3, x0); x2 = _mm_xor_si128(x2, _mm_or_si128(_mm_slli_epi32(t, 9),  _mm_srli_epi32(t, 23)));
+    t = _mm_add_epi32(x2, x3); x1 = _mm_xor_si128(x1, _mm_or_si128(_mm_slli_epi32(t, 13), _mm_srli_epi32(t, 19)));
+    t = _mm_add_epi32(x1, x2); x0 = _mm_xor_si128(x0, _mm_or_si128(_mm_slli_epi32(t, 18), _mm_srli_epi32(t, 14)));
+    x1 = _mm_shuffle_epi32(x1, _MM_SHUFFLE(0, 3, 2, 1));
+    x2 = _mm_shuffle_epi32(x2, _MM_SHUFFLE(1, 0, 3, 2));
+    x3 = _mm_shuffle_epi32(x3, _MM_SHUFFLE(2, 1, 0, 3));
+  }
+  uint32_t o0[4], o1[4], o2[4], o3[4];
+  _mm_storeu_si128((__m128i*)o0, _mm_add_epi32(x0, d0));
+  _mm_storeu_si128((__m128i*)o1, _mm_add_epi32(x1, d1));
+  _mm_storeu_si128((__m128i*)o2, _mm_add_epi32(x2, d2));
+  _mm_storeu_si128((__m128i*)o3, _mm_add_epi32(x3, d3));
+  B[0]=o0[0]; B[5]=o0[1]; B[10]=o0[2]; B[15]=o0[3];
+  B[4]=o1[0]; B[9]=o1[1]; B[14]=o1[2]; B[3]=o1[3];
+  B[8]=o2[0]; B[13]=o2[1]; B[2]=o2[2]; B[7]=o2[3];
+  B[12]=o3[0]; B[1]=o3[1]; B[6]=o3[2]; B[11]=o3[3];
+#elif defined(__wasm_simd128__)
+  v128_t d0 = wasm_u32x4_make(B[0],  B[5],  B[10], B[15]);
+  v128_t d1 = wasm_u32x4_make(B[4],  B[9],  B[14], B[3]);
+  v128_t d2 = wasm_u32x4_make(B[8],  B[13], B[2],  B[7]);
+  v128_t d3 = wasm_u32x4_make(B[12], B[1],  B[6],  B[11]);
+  v128_t x0 = d0, x1 = d1, x2 = d2, x3 = d3;
+  for (int i = 0; i < 4; i++) {
+    v128_t t;
+    t = wasm_i32x4_add(x0, x3); x1 = wasm_v128_xor(x1, wasm_v128_or(wasm_i32x4_shl(t, 7),  wasm_u32x4_shr(t, 25)));
+    t = wasm_i32x4_add(x1, x0); x2 = wasm_v128_xor(x2, wasm_v128_or(wasm_i32x4_shl(t, 9),  wasm_u32x4_shr(t, 23)));
+    t = wasm_i32x4_add(x2, x1); x3 = wasm_v128_xor(x3, wasm_v128_or(wasm_i32x4_shl(t, 13), wasm_u32x4_shr(t, 19)));
+    t = wasm_i32x4_add(x3, x2); x0 = wasm_v128_xor(x0, wasm_v128_or(wasm_i32x4_shl(t, 18), wasm_u32x4_shr(t, 14)));
+    x1 = wasm_i32x4_shuffle(x1, x1, 3, 0, 1, 2);
+    x2 = wasm_i32x4_shuffle(x2, x2, 2, 3, 0, 1);
+    x3 = wasm_i32x4_shuffle(x3, x3, 1, 2, 3, 0);
+    t = wasm_i32x4_add(x0, x1); x3 = wasm_v128_xor(x3, wasm_v128_or(wasm_i32x4_shl(t, 7),  wasm_u32x4_shr(t, 25)));
+    t = wasm_i32x4_add(x3, x0); x2 = wasm_v128_xor(x2, wasm_v128_or(wasm_i32x4_shl(t, 9),  wasm_u32x4_shr(t, 23)));
+    t = wasm_i32x4_add(x2, x3); x1 = wasm_v128_xor(x1, wasm_v128_or(wasm_i32x4_shl(t, 13), wasm_u32x4_shr(t, 19)));
+    t = wasm_i32x4_add(x1, x2); x0 = wasm_v128_xor(x0, wasm_v128_or(wasm_i32x4_shl(t, 18), wasm_u32x4_shr(t, 14)));
+    x1 = wasm_i32x4_shuffle(x1, x1, 1, 2, 3, 0);
+    x2 = wasm_i32x4_shuffle(x2, x2, 2, 3, 0, 1);
+    x3 = wasm_i32x4_shuffle(x3, x3, 3, 0, 1, 2);
+  }
+  uint32_t o0[4], o1[4], o2[4], o3[4];
+  wasm_v128_store(o0, wasm_i32x4_add(x0, d0));
+  wasm_v128_store(o1, wasm_i32x4_add(x1, d1));
+  wasm_v128_store(o2, wasm_i32x4_add(x2, d2));
+  wasm_v128_store(o3, wasm_i32x4_add(x3, d3));
+  B[0]=o0[0]; B[5]=o0[1]; B[10]=o0[2]; B[15]=o0[3];
+  B[4]=o1[0]; B[9]=o1[1]; B[14]=o1[2]; B[3]=o1[3];
+  B[8]=o2[0]; B[13]=o2[1]; B[2]=o2[2]; B[7]=o2[3];
+  B[12]=o3[0]; B[1]=o3[1]; B[6]=o3[2]; B[11]=o3[3];
+#else
   uint32_t x[16]; memcpy(x, B, 64);
   for (int i = 0; i < 8; i += 2) {
     x[ 4] ^= verin_rotl32(x[ 0]+x[12], 7); x[ 8] ^= verin_rotl32(x[ 4]+x[ 0], 9);
@@ -1052,6 +1361,7 @@ static void verin_salsa20_8(uint32_t B[16]) {
     x[14] ^= verin_rotl32(x[13]+x[12],13); x[15] ^= verin_rotl32(x[14]+x[13],18);
   }
   for (int i = 0; i < 16; i++) B[i] += x[i];
+#endif
 }
 
 static void verin_scrypt_blockmix(uint32_t* B, uint32_t* Y, uint32_t r) {
