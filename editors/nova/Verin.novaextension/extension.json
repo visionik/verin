@@ -3,7 +3,7 @@
   "name": "Verin",
   "organization": "visionik",
   "description": "Syntax highlighting, symbols sidebar, and Language Server (LSP) support for Verin (.verin / .st).",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "min_runtime": "10",
   "license": "MIT",
   "bugs": "https://github.com/visionik/verin/issues",

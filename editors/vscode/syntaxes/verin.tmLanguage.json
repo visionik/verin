@@ -88,7 +88,7 @@
       "patterns": [
         {
           "name": "keyword.control.verin",
-          "match": "\\b(use|as|version|policy|under|trait|has|contract|view|run|input|var|transient|const|struct|enum|bitset|soa|with|sealed|secret|pure|host|initial|state|final|entry|exit|internal|history|deepHistory|on|when|after|every|parallel|race|repeat|until|retry|while|break|continue|postpone|raise|emit|emits|accepts|migrate|from|invariant|eventually|ensure|ensures|forall|exists|if|else|for|in|match|target|wasm|unsafe|return|try|transact|sandbox|commit|rollback|defer|unwind|errdefer|assert|start|test|simulate|mock|supervise)\\b"
+          "match": "\\b(use|as|version|policy|under|trait|has|contract|view|run|input|var|transient|const|struct|enum|bitset|soa|with|impl|Display|Encode|Decode|sealed|secret|pure|host|initial|state|final|entry|exit|internal|history|deepHistory|on|when|after|every|parallel|race|repeat|until|retry|while|break|continue|postpone|raise|emit|emits|accepts|migrate|from|invariant|eventually|ensure|ensures|forall|exists|if|else|for|in|match|target|wasm|unsafe|return|try|transact|sandbox|commit|rollback|defer|unwind|errdefer|assert|start|test|simulate|mock|supervise)\\b"
         },
         {
           "name": "keyword.operator.flow.verin",

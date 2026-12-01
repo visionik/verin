@@ -240,6 +240,10 @@
           <string>simulate</string>
           <string>mock</string>
           <string>supervise</string>
+          <string>impl</string>
+          <string>Display</string>
+          <string>Encode</string>
+          <string>Decode</string>
           <string>bitset</string>
           <string>while</string>
           <string>raise</string>
