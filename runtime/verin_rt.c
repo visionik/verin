@@ -1573,11 +1573,37 @@ VerinVal verin_str_uri_decode(VerinRtHeader* h, VerinVal sv) {
 
 int32_t verin_str_is_int(VerinRtHeader* h, VerinVal sv) {
   VerinStr* s = verin_val_to_sstr(h, sv);
-  if (s->len == 0) return 0;
+  uint32_t n = s->len;
+  if (n == 0u) return 0;
   uint32_t i = (s->ptr[0] == '-') ? 1u : 0u;
-  if (i == s->len) return 0;
-  for (; i < s->len; i++) {
-    if (s->ptr[i] < '0' || s->ptr[i] > '9') return 0;
+  if (i == n) return 0;
+  const char* p = s->ptr;
+#if defined(__AVX2__)
+  if (n - i >= 32u) {
+    __m256i v0m1 = _mm256_set1_epi8('0' - 1), v9p1 = _mm256_set1_epi8('9' + 1);
+    for (; i + 32u <= n; i += 32u) {
+      __m256i v = _mm256_loadu_si256((const __m256i*)(p + i));
+      if ((uint32_t)_mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpgt_epi8(v, v0m1), _mm256_cmpgt_epi8(v9p1, v))) != 0xffffffffu) return 0;
+    }
+  }
+#elif defined(__SSE2__)
+  if (n - i >= 16u) {
+    __m128i v0m1 = _mm_set1_epi8('0' - 1), v9p1 = _mm_set1_epi8('9' + 1);
+    for (; i + 16u <= n; i += 16u) {
+      __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
+      if (_mm_movemask_epi8(_mm_and_si128(_mm_cmpgt_epi8(v, v0m1), _mm_cmpgt_epi8(v9p1, v))) != 0xffff) return 0;
+    }
+  }
+#elif defined(__wasm_simd128__)
+  if (n - i >= 16u) {
+    v128_t v0 = wasm_i8x16_splat('0'), v10 = wasm_i8x16_splat(10);
+    for (; i + 16u <= n; i += 16u) {
+      if (wasm_i8x16_bitmask(wasm_u8x16_lt(wasm_i8x16_sub(wasm_v128_load(p + i), v0), v10)) != 0xffff) return 0;
+    }
+  }
+#endif
+  for (; i < n; i++) {
+    if (p[i] < '0' || p[i] > '9') return 0;
   }
   return 1;
 }
