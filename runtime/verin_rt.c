@@ -5070,9 +5070,60 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
           uint64_t tmp[2]; _mm_storeu_si128((__m128i*)tmp, acc);
           s64 = tmp[0] + tmp[1];
         }
+#elif defined(__wasm_simd128__)
+        if (len >= 16u) {
+          v128_t acc = wasm_i32x4_splat(0);
+          for (; i + 16u <= len; i += 16u) {
+            v128_t p16 = wasm_u16x8_extadd_pairwise_u8x16(wasm_v128_load(dp + i));
+            acc = wasm_i32x4_add(acc, wasm_u32x4_extadd_pairwise_u16x8(p16));
+          }
+          s64 = (uint64_t)(uint32_t)wasm_i32x4_extract_lane(acc, 0) +
+                (uint64_t)(uint32_t)wasm_i32x4_extract_lane(acc, 1) +
+                (uint64_t)(uint32_t)wasm_i32x4_extract_lane(acc, 2) +
+                (uint64_t)(uint32_t)wasm_i32x4_extract_lane(acc, 3);
+        }
 #endif
         for (; i < len; i++) s64 += (uint64_t)dp[i];
         tot = (double)s64;
+      } else if (tb->elem_kind == VERIN_ELEM_F32) {
+        const float* dp = (const float*)tb->data;
+#if defined(__AVX2__)
+        if (len >= 8u) {
+          __m256d acc0 = _mm256_setzero_pd();
+          __m256d acc1 = _mm256_setzero_pd();
+          for (; i + 8u <= len; i += 8u) {
+            acc0 = _mm256_add_pd(acc0, _mm256_cvtps_pd(_mm_loadu_ps(dp + i)));
+            acc1 = _mm256_add_pd(acc1, _mm256_cvtps_pd(_mm_loadu_ps(dp + i + 4u)));
+          }
+          double tmp[4]; _mm256_storeu_pd(tmp, _mm256_add_pd(acc0, acc1));
+          tot = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+        }
+#elif defined(__SSE2__)
+        if (len >= 4u) {
+          __m128d acc0 = _mm_setzero_pd();
+          __m128d acc1 = _mm_setzero_pd();
+          for (; i + 4u <= len; i += 4u) {
+            __m128 v = _mm_loadu_ps(dp + i);
+            acc0 = _mm_add_pd(acc0, _mm_cvtps_pd(v));
+            acc1 = _mm_add_pd(acc1, _mm_cvtps_pd(_mm_movehl_ps(v, v)));
+          }
+          double tmp[2]; _mm_storeu_pd(tmp, _mm_add_pd(acc0, acc1));
+          tot = tmp[0] + tmp[1];
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 4u) {
+          v128_t acc0 = wasm_f64x2_splat(0.0);
+          v128_t acc1 = wasm_f64x2_splat(0.0);
+          for (; i + 4u <= len; i += 4u) {
+            v128_t v = wasm_v128_load(dp + i);
+            acc0 = wasm_f64x2_add(acc0, wasm_f64x2_promote_low_f32x4(v));
+            acc1 = wasm_f64x2_add(acc1, wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(v, v, 2, 3, 2, 3)));
+          }
+          v128_t s = wasm_f64x2_add(acc0, acc1);
+          tot = wasm_f64x2_extract_lane(s, 0) + wasm_f64x2_extract_lane(s, 1);
+        }
+#endif
+        for (; i < len; i++) tot += (double)dp[i];
       } else {
         for (; i < len; i++) tot += verin_unbox_f64(verin_tbuf_read_elem(tb, i));
       }
@@ -5083,10 +5134,56 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
       if (is_avg && l->len == 0) return VERIN_NULL;
       double tot = 0.0;
       VerinStr* fld = n > 0 ? verin_val_to_sstr(h, a0) : NULL;
-      for (uint32_t i = 0; i < l->len; i++) {
-        VerinVal it = fld ? verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len) : l->items[i];
-        double d = verin_unbox_f64(it);
-        if (isfinite(d)) tot += d;
+      if (!fld) {
+        uint32_t i = 0, len = l->len;
+        const VerinVal* items = l->items;
+#if defined(__AVX2__)
+        if (len >= 4u) {
+          const __m256i exp_mask = _mm256_set1_epi64x(0x7ff0000000000000LL);
+          __m256d acc = _mm256_setzero_pd();
+          for (; i + 4u <= len; i += 4u) {
+            __m256i v = _mm256_loadu_si256((const __m256i*)(items + i));
+            __m256i nonfin = _mm256_cmpeq_epi64(_mm256_and_si256(v, exp_mask), exp_mask);
+            if (__builtin_expect(_mm256_movemask_epi8(nonfin) == 0, 1)) {
+              acc = _mm256_add_pd(acc, _mm256_castsi256_pd(v));
+            } else {
+              for (uint32_t k = 0; k < 4u; k++) {
+                double d = verin_unbox_f64(items[i + k]);
+                if (isfinite(d)) tot += d;
+              }
+            }
+          }
+          double tmp[4]; _mm256_storeu_pd(tmp, acc);
+          tot += (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 2u) {
+          const v128_t exp_mask = wasm_i64x2_splat(0x7ff0000000000000LL);
+          v128_t acc = wasm_f64x2_splat(0.0);
+          for (; i + 2u <= len; i += 2u) {
+            v128_t v = wasm_v128_load(items + i);
+            if (__builtin_expect(!wasm_v128_any_true(wasm_i64x2_eq(wasm_v128_and(v, exp_mask), exp_mask)), 1)) {
+              acc = wasm_f64x2_add(acc, v);
+            } else {
+              for (uint32_t k = 0; k < 2u; k++) {
+                double d = verin_unbox_f64(items[i + k]);
+                if (isfinite(d)) tot += d;
+              }
+            }
+          }
+          tot += wasm_f64x2_extract_lane(acc, 0) + wasm_f64x2_extract_lane(acc, 1);
+        }
+#endif
+        for (; i < len; i++) {
+          double d = verin_unbox_f64(items[i]);
+          if (isfinite(d)) tot += d;
+        }
+      } else {
+        for (uint32_t i = 0; i < l->len; i++) {
+          VerinVal it = verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len);
+          double d = verin_unbox_f64(it);
+          if (isfinite(d)) tot += d;
+        }
       }
       return verin_box_f64(is_avg ? (tot / (double)l->len) : tot);
     }
@@ -5122,9 +5219,60 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
           double tmp[2]; _mm_storeu_pd(tmp, vb);
           best = (is_max ? (tmp[1] > tmp[0]) : (tmp[1] < tmp[0])) ? tmp[1] : tmp[0];
         }
+#elif defined(__wasm_simd128__)
+        if (len >= 2u) {
+          v128_t vb = wasm_v128_load(dp);
+          for (i = 2u; i + 2u <= len; i += 2u) {
+            v128_t v = wasm_v128_load(dp + i);
+            vb = is_max ? wasm_f64x2_pmax(vb, v) : wasm_f64x2_pmin(vb, v);
+          }
+          double a = wasm_f64x2_extract_lane(vb, 0), b = wasm_f64x2_extract_lane(vb, 1);
+          best = (is_max ? (b > a) : (b < a)) ? b : a;
+        }
 #endif
         for (; i < len; i++) if (is_max ? (dp[i] > best) : (dp[i] < best)) best = dp[i];
         return verin_box_f64(best);
+      }
+      if (tb->elem_kind == VERIN_ELEM_F32) {
+        const float* dp = (const float*)tb->data;
+        float best = dp[0];
+        uint32_t i = 1;
+#if defined(__AVX2__)
+        if (len >= 8u) {
+          __m256 vb = _mm256_loadu_ps(dp);
+          for (i = 8u; i + 8u <= len; i += 8u) {
+            __m256 v = _mm256_loadu_ps(dp + i);
+            vb = is_max ? _mm256_max_ps(vb, v) : _mm256_min_ps(vb, v);
+          }
+          float tmp[8]; _mm256_storeu_ps(tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 8; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#elif defined(__SSE2__)
+        if (len >= 4u) {
+          __m128 vb = _mm_loadu_ps(dp);
+          for (i = 4u; i + 4u <= len; i += 4u) {
+            __m128 v = _mm_loadu_ps(dp + i);
+            vb = is_max ? _mm_max_ps(vb, v) : _mm_min_ps(vb, v);
+          }
+          float tmp[4]; _mm_storeu_ps(tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 4u) {
+          v128_t vb = wasm_v128_load(dp);
+          for (i = 4u; i + 4u <= len; i += 4u) {
+            v128_t v = wasm_v128_load(dp + i);
+            vb = is_max ? wasm_f32x4_pmax(vb, v) : wasm_f32x4_pmin(vb, v);
+          }
+          float tmp[4]; wasm_v128_store(tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#endif
+        for (; i < len; i++) if (is_max ? (dp[i] > best) : (dp[i] < best)) best = dp[i];
+        return verin_box_f64((double)best);
       }
       if (tb->elem_kind == VERIN_ELEM_I32) {
         const int32_t* dp = (const int32_t*)tb->data;
@@ -5141,6 +5289,17 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
           best = tmp[0];
           for (int k = 1; k < 8; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
         }
+#elif defined(__SSE4_1__)
+        if (len >= 4u) {
+          __m128i vb = _mm_loadu_si128((const __m128i*)dp);
+          for (i = 4u; i + 4u <= len; i += 4u) {
+            __m128i v = _mm_loadu_si128((const __m128i*)(dp + i));
+            vb = is_max ? _mm_max_epi32(vb, v) : _mm_min_epi32(vb, v);
+          }
+          int32_t tmp[4]; _mm_storeu_si128((__m128i*)tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
 #elif defined(__wasm_simd128__)
         if (len >= 4u) {
           v128_t vb = wasm_v128_load(dp);
@@ -5151,6 +5310,95 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
           int32_t tmp[4]; wasm_v128_store(tmp, vb);
           best = tmp[0];
           for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#endif
+        for (; i < len; i++) if (is_max ? (dp[i] > best) : (dp[i] < best)) best = dp[i];
+        return verin_box_f64((double)best);
+      }
+      if (tb->elem_kind == VERIN_ELEM_U32) {
+        const uint32_t* dp = (const uint32_t*)tb->data;
+        uint32_t best = dp[0];
+        uint32_t i = 1;
+#if defined(__AVX2__)
+        if (len >= 8u) {
+          __m256i vb = _mm256_loadu_si256((const __m256i*)dp);
+          for (i = 8u; i + 8u <= len; i += 8u) {
+            __m256i v = _mm256_loadu_si256((const __m256i*)(dp + i));
+            vb = is_max ? _mm256_max_epu32(vb, v) : _mm256_min_epu32(vb, v);
+          }
+          uint32_t tmp[8]; _mm256_storeu_si256((__m256i*)tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 8; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#elif defined(__SSE4_1__)
+        if (len >= 4u) {
+          __m128i vb = _mm_loadu_si128((const __m128i*)dp);
+          for (i = 4u; i + 4u <= len; i += 4u) {
+            __m128i v = _mm_loadu_si128((const __m128i*)(dp + i));
+            vb = is_max ? _mm_max_epu32(vb, v) : _mm_min_epu32(vb, v);
+          }
+          uint32_t tmp[4]; _mm_storeu_si128((__m128i*)tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 4u) {
+          v128_t vb = wasm_v128_load(dp);
+          for (i = 4u; i + 4u <= len; i += 4u) {
+            v128_t v = wasm_v128_load(dp + i);
+            vb = is_max ? wasm_u32x4_max(vb, v) : wasm_u32x4_min(vb, v);
+          }
+          uint32_t tmp[4]; wasm_v128_store(tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#endif
+        for (; i < len; i++) if (is_max ? (dp[i] > best) : (dp[i] < best)) best = dp[i];
+        return verin_box_f64((double)best);
+      }
+      if (tb->elem_kind == VERIN_ELEM_U8) {
+        const uint8_t* dp = tb->data;
+        uint8_t best = dp[0];
+        uint32_t i = 1;
+#if defined(__AVX2__)
+        if (len >= 32u) {
+          __m256i vb = _mm256_loadu_si256((const __m256i*)dp);
+          for (i = 32u; i + 32u <= len; i += 32u) {
+            __m256i v = _mm256_loadu_si256((const __m256i*)(dp + i));
+            vb = is_max ? _mm256_max_epu8(vb, v) : _mm256_min_epu8(vb, v);
+          }
+          __m128i lo = _mm256_castsi256_si128(vb);
+          __m128i hi = _mm256_extracti128_si256(vb, 1);
+          __m128i m = is_max ? _mm_max_epu8(lo, hi) : _mm_min_epu8(lo, hi);
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 8)) : _mm_min_epu8(m, _mm_srli_si128(m, 8));
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 4)) : _mm_min_epu8(m, _mm_srli_si128(m, 4));
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 2)) : _mm_min_epu8(m, _mm_srli_si128(m, 2));
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 1)) : _mm_min_epu8(m, _mm_srli_si128(m, 1));
+          best = (uint8_t)_mm_cvtsi128_si32(m);
+        }
+#elif defined(__SSE2__)
+        if (len >= 16u) {
+          __m128i m = _mm_loadu_si128((const __m128i*)dp);
+          for (i = 16u; i + 16u <= len; i += 16u) {
+            __m128i v = _mm_loadu_si128((const __m128i*)(dp + i));
+            m = is_max ? _mm_max_epu8(m, v) : _mm_min_epu8(m, v);
+          }
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 8)) : _mm_min_epu8(m, _mm_srli_si128(m, 8));
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 4)) : _mm_min_epu8(m, _mm_srli_si128(m, 4));
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 2)) : _mm_min_epu8(m, _mm_srli_si128(m, 2));
+          m = is_max ? _mm_max_epu8(m, _mm_srli_si128(m, 1)) : _mm_min_epu8(m, _mm_srli_si128(m, 1));
+          best = (uint8_t)_mm_cvtsi128_si32(m);
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 16u) {
+          v128_t vb = wasm_v128_load(dp);
+          for (i = 16u; i + 16u <= len; i += 16u) {
+            v128_t v = wasm_v128_load(dp + i);
+            vb = is_max ? wasm_u8x16_max(vb, v) : wasm_u8x16_min(vb, v);
+          }
+          uint8_t tmp[16]; wasm_v128_store(tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 16; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
         }
 #endif
         for (; i < len; i++) if (is_max ? (dp[i] > best) : (dp[i] < best)) best = dp[i];
