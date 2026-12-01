@@ -4613,11 +4613,24 @@ class WasmFnEmitter {
   }
 
   emitStmts(stmts: Stmt[]): void {
-    for (const s of stmts) this.emitStmt(s);
+    let i = 0;
+    const isStraightLine = (st: Stmt): boolean =>
+      st.kind === "assign" || st.kind === "index_assign" || st.kind === "var" || st.kind === "emit";
+    while (i < stmts.length) {
+      let run = 1;
+      while (i + run < stmts.length && isStraightLine(stmts[i + run - 1]!)) {
+        run++;
+      }
+      this.emitFuel(run, false);
+      for (let k = 0; k < run; k++) {
+        this.emitStmt(stmts[i + k]!, false);
+      }
+      i += run;
+    }
   }
 
-  emitStmt(stmt: Stmt): void {
-    this.emitFuel(1, false);
+  emitStmt(stmt: Stmt, chargeFuel = true): void {
+    if (chargeFuel) this.emitFuel(1, false);
     switch (stmt.kind) {
       case "var": {
         this.storeLocalOrDurableVal(stmt.decl.name, () => this.emitValExpr(stmt.decl.init));

@@ -9074,11 +9074,23 @@ class LlvmFnBuilder {
     }
   }
 
-  emitStmts(stmts: Stmt[]): void {
-    for (const st of stmts) {
+  emitStmts(stmts: Stmt[], skipLeadingFuel = false): void {
+    let i = 0;
+    const isStraightLine = (st: Stmt): boolean =>
+      st.kind === "assign" || st.kind === "index_assign" || st.kind === "var" || st.kind === "emit";
+    while (i < stmts.length) {
       if (this.terminated) break;
-      this.emitFuel(1, false);
-      this.emitStmt(st);
+      let run = 1;
+      while (i + run < stmts.length && isStraightLine(stmts[i + run - 1]!)) {
+        run++;
+      }
+      const cost = skipLeadingFuel && i === 0 ? run - 1 : run;
+      if (cost > 0) this.emitFuel(cost, false);
+      for (let k = 0; k < run; k++) {
+        if (this.terminated) break;
+        this.emitStmt(stmts[i + k]!);
+      }
+      i += run;
     }
   }
 
@@ -10358,7 +10370,8 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
 
           this.label(bodyLbl);
-          if (this.ir.mode === "safe" || (stmt.noFuelHoist && this.ir.fuelMetering !== "off")) this.emitFuel(1, true);
+          const didLoopFuel = this.ir.mode === "safe" || (Boolean(stmt.noFuelHoist) && this.ir.fuelMetering !== "off");
+          if (didLoopFuel) this.emitFuel(1, true);
           const iterLoc = this.localSlots.get(stmt.iterVar);
           if (iterLoc) {
             if (iterLoc.ty === "i64") {
@@ -10379,7 +10392,7 @@ class LlvmFnBuilder {
           }
           this.loopExitLabels.push(exitLbl);
           this.loopContinueLabels.push(stepLbl);
-          this.emitStmts(stmt.body);
+          this.emitStmts(stmt.body, didLoopFuel);
           this.loopContinueLabels.pop();
           this.loopExitLabels.pop();
           if (!this.terminated) {
