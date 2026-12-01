@@ -1,0 +1,82 @@
+/// Pure single-source Verin stdlib: POSIX path utilities (`packages/std/path.verin`).
+/// Zero capabilities, zero C/TS duplication, identical across Safe WASM, Fast WASM, and LLVM Native.
+
+export pure fn norm(p: str): str {
+  n = p.len
+  if n == 0 { return "." }
+  isAbs = p.byte(0) == 47
+  parts = p.split("/")
+  stack = []
+  top = 0
+  for i in 0..parts.len {
+    seg = parts[i]
+    if seg == "" || seg == "." { continue }
+    if seg == ".." {
+      if top > 0 && stack[top - 1] != ".." {
+        stack.pop()
+        top -= 1
+      } else if !isAbs {
+        stack.push("..")
+        top += 1
+      }
+    } else {
+      stack.push(seg)
+      top += 1
+    }
+  }
+  joined = stack.join("/")
+  if isAbs { return "/" + joined }
+  return joined.len > 0 ? joined : "."
+}
+
+export pure fn join(a: str, b: str): str {
+  if a.len == 0 { return norm(b) }
+  if b.len == 0 { return norm(a) }
+  return norm(a + "/" + b)
+}
+
+export pure fn dir(p: str): str {
+  end = p.len
+  while end > 0 && p.byte(end - 1) == 47 {
+    end -= 1
+  }
+  if end == 0 {
+    return p.len > 0 && p.byte(0) == 47 ? "/" : "."
+  }
+  slash = end - 1
+  while slash >= 0 && p.byte(slash) != 47 {
+    slash -= 1
+  }
+  if slash < 0 { return "." }
+  while slash > 1 && p.byte(slash - 1) == 47 {
+    slash -= 1
+  }
+  if slash == 0 { return "/" }
+  return p.slice(0, slash)
+}
+
+export pure fn base(p: str): str {
+  end = p.len
+  while end > 0 && p.byte(end - 1) == 47 {
+    end -= 1
+  }
+  if end == 0 {
+    return p.len > 0 && p.byte(0) == 47 ? "/" : ""
+  }
+  slash = end - 1
+  while slash >= 0 && p.byte(slash) != 47 {
+    slash -= 1
+  }
+  if slash < 0 { return p.slice(0, end) }
+  return p.slice(slash + 1, end)
+}
+
+export pure fn ext(p: str): str {
+  b = base(p)
+  dot = b.len - 1
+  while dot > 0 && b.byte(dot) != 46 {
+    dot -= 1
+  }
+  if dot <= 0 { return "" }
+  return b.slice(dot, b.len)
+}

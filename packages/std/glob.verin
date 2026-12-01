@@ -1,0 +1,270 @@
+/// Pure single-source Verin stdlib: Linear-time O(N*M) NFA glob matcher (`packages/std/glob.verin`).
+/// Zero catastrophic backtracking / ReDoS, zero-alloc fast paths for common patterns, identical across WASM & LLVM.
+
+pure fn hasMeta(s: str, start: int, end: int): bool {
+  for i in start..end {
+    c = s.byte(i)
+    if c == 42 || c == 63 || c == 91 { return true }
+  }
+  return false
+}
+
+pure fn hasSlash(s: str, start: int, end: int): bool {
+  for i in start..end {
+    if s.byte(i) == 47 { return true }
+  }
+  return false
+}
+
+pure fn eqSlice(a: str, aOff: int, b: str, bOff: int, len: int): bool {
+  for i in 0..len {
+    if a.byte(aOff + i) != b.byte(bOff + i) { return false }
+  }
+  return true
+}
+
+pure fn matchCharClass(pattern: str, cs: int, ce: int, neg: bool, ch: int): bool {
+  hit = false
+  ck = cs
+  while ck < ce {
+    if ck + 2 < ce && pattern.byte(ck + 1) == 45 {
+      lo = pattern.byte(ck)
+      hi = pattern.byte(ck + 2)
+      if ch >= lo && ch <= hi { hit = true; break }
+      ck += 3
+    } else {
+      if ch == pattern.byte(ck) { hit = true; break }
+      ck += 1
+    }
+  }
+  return neg ? !hit : hit
+}
+
+export pure fn match(pattern: str, text: str): bool {
+  pn = pattern.len
+  tn = text.len
+
+  // Fast path 1: pure literal (no *, ?, [)
+  if !hasMeta(pattern, 0, pn) {
+    return pn == tn && eqSlice(pattern, 0, text, 0, pn)
+  }
+
+  // Fast path 2: `*.ext` (single leading `*`, literal rest without `/`)
+  if pn >= 2 && pattern.byte(0) == 42 && !hasMeta(pattern, 1, pn) && !hasSlash(pattern, 1, pn) {
+    sfxLen = pn - 1
+    if tn < sfxLen || hasSlash(text, 0, tn) { return false }
+    return eqSlice(pattern, 1, text, tn - sfxLen, sfxLen)
+  }
+
+  // Fast path 3: `prefix/**` (literal prefix + `/**`)
+  if pn >= 3 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
+    preLen = pn - 3
+    if !hasMeta(pattern, 0, preLen) {
+      if tn <= preLen || text.byte(preLen) != 47 { return false }
+      return eqSlice(pattern, 0, text, 0, preLen)
+    }
+  }
+
+  // Fast path 4: `**/...` patterns (zero-alloc)
+  if pn >= 4 && pattern.byte(0) == 42 && pattern.byte(1) == 42 && pattern.byte(2) == 47 {
+    // 4a: `**/seg/**` (literal segment bounded by slashes anywhere in text)
+    if pn >= 7 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
+      segLen = pn - 6
+      if segLen > 0 && !hasMeta(pattern, 3, 3 + segLen) && !hasSlash(pattern, 3, 3 + segLen) {
+        pos = 0
+        while pos + segLen < tn {
+          if (pos == 0 || text.byte(pos - 1) == 47) && text.byte(pos + segLen) == 47 {
+            if eqSlice(pattern, 3, text, pos, segLen) { return true }
+          }
+          // Jump to next slash
+          while pos < tn && text.byte(pos) != 47 { pos += 1 }
+          pos += 1
+        }
+        return false
+      }
+    }
+    // 4b: `**/*.ext` (leading `**/*` + literal suffix with no `/`)
+    if pattern.byte(3) == 42 && pn >= 5 && !hasMeta(pattern, 4, pn) && !hasSlash(pattern, 4, pn) {
+      sfxLen = pn - 4
+      if tn < sfxLen { return false }
+      return eqSlice(pattern, 4, text, tn - sfxLen, sfxLen)
+    }
+    // 4c: `**/literal` (no meta, no slash)
+    if !hasMeta(pattern, 3, pn) && !hasSlash(pattern, 3, pn) {
+      sfxLen = pn - 3
+      if tn < sfxLen { return false }
+      if tn > sfxLen && text.byte(tn - sfxLen - 1) != 47 { return false }
+      return eqSlice(pattern, 3, text, tn - sfxLen, sfxLen)
+    }
+  }
+
+  // Fast path 5: literal prefix + `[class]` + `*` + literal suffix (e.g. `src/[a-z]*.verin`, zero-alloc!)
+  firstMeta = -1
+  for fi in 0..pn {
+    fc = pattern.byte(fi)
+    if fc == 42 || fc == 63 || fc == 91 {
+      firstMeta = fi
+      break
+    }
+  }
+  if firstMeta >= 0 && pattern.byte(firstMeta) == 91 {
+    close = -1
+    for ci in (firstMeta + 1)..pn {
+      if pattern.byte(ci) == 93 { close = ci; break }
+    }
+    if close > firstMeta + 1 && close + 1 < pn && pattern.byte(close + 1) == 42 {
+      sfxStart = close + 2
+      if !hasMeta(pattern, sfxStart, pn) && !hasSlash(pattern, sfxStart, pn) {
+        sfxLen = pn - sfxStart
+        if tn < firstMeta + 1 + sfxLen { return false }
+        if !eqSlice(pattern, 0, text, 0, firstMeta) { return false }
+        ch = text.byte(firstMeta)
+        if ch == 47 { return false }
+        cs = firstMeta + 1
+        neg = false
+        if pattern.byte(cs) == 33 || pattern.byte(cs) == 94 { neg = true; cs += 1 }
+        if !matchCharClass(pattern, cs, close, neg, ch) { return false }
+        if hasSlash(text, firstMeta + 1, tn - sfxLen) { return false }
+        return eqSlice(pattern, sfxStart, text, tn - sfxLen, sfxLen)
+      }
+    }
+  }
+
+  // Fast path 6: single `*` between two literals (`prefix*suffix`, no `?`, `[`, `**`)
+  if firstMeta >= 0 && pattern.byte(firstMeta) == 42 && !hasMeta(pattern, firstMeta + 1, pn) {
+    sfxLen = pn - (firstMeta + 1)
+    if tn < firstMeta + sfxLen { return false }
+    if !eqSlice(pattern, 0, text, 0, firstMeta) { return false }
+    if hasSlash(text, firstMeta, tn - sfxLen) { return false }
+    return eqSlice(pattern, firstMeta + 1, text, tn - sfxLen, sfxLen)
+  }
+
+  // General linear-time Thompson NFA DP over flat typed token arrays
+  kinds = u8[pn + 2]
+  chs = u8[pn + 2]
+  clsStart = i32[pn + 2]
+  clsEnd = i32[pn + 2]
+  clsNeg = u8[pn + 2]
+  m = 0
+
+  i = 0
+  while i < pn {
+    c = pattern.byte(i)
+    if c == 42 {
+      dbl = false
+      while i < pn && pattern.byte(i) == 42 {
+        if i + 1 < pn && pattern.byte(i + 1) == 42 { dbl = true }
+        i += 1
+      }
+      if dbl {
+        if i < pn && pattern.byte(i) == 47 {
+          i += 1
+          kinds[m] = 4
+          m += 1
+          kinds[m] = 5
+          m += 1
+        } else {
+          kinds[m] = 3
+          m += 1
+        }
+      } else {
+        kinds[m] = 2
+        m += 1
+      }
+    } else if c == 63 {
+      kinds[m] = 1
+      m += 1
+      i += 1
+    } else if c == 91 {
+      close = -1
+      k = i + 1
+      while k < pn {
+        if pattern.byte(k) == 93 {
+          close = k
+          break
+        }
+        k += 1
+      }
+      if close > i + 1 {
+        cs = i + 1
+        neg = 0
+        first = pattern.byte(cs)
+        if first == 33 || first == 94 {
+          neg = 1
+          cs += 1
+        }
+        kinds[m] = 6
+        clsStart[m] = cs
+        clsEnd[m] = close
+        clsNeg[m] = neg
+        m += 1
+        i = close + 1
+      } else {
+        kinds[m] = 0
+        chs[m] = 91
+        m += 1
+        i += 1
+      }
+    } else {
+      kinds[m] = 0
+      chs[m] = c
+      m += 1
+      i += 1
+    }
+  }
+
+  cur = u8[m + 1]
+  nxt = u8[m + 1]
+  cur[0] = 1
+
+  for j in 0..m {
+    if cur[j] != 0 {
+      tk = kinds[j]
+      if tk == 2 || tk == 3 { cur[j + 1] = 1 }
+      else if tk == 4 && j + 2 <= m { cur[j + 2] = 1 }
+    }
+  }
+
+  for ti in 0..tn {
+    c = text.byte(ti)
+    for j in 0..=m { nxt[j] = 0 }
+    alive = false
+    for j in 0..m {
+      if cur[j] == 0 { continue }
+      tk = kinds[j]
+      if tk == 0 {
+        if c == chs[j] { nxt[j + 1] = 1; alive = true }
+      } else if tk == 1 {
+        if c != 47 { nxt[j + 1] = 1; alive = true }
+      } else if tk == 2 {
+        if c != 47 { nxt[j] = 1; alive = true }
+      } else if tk == 3 {
+        nxt[j] = 1
+        alive = true
+      } else if tk == 4 {
+        nxt[j + 1] = 1
+        alive = true
+        if c == 47 && j + 2 <= m { nxt[j + 2] = 1 }
+      } else if tk == 5 {
+        nxt[j] = 1
+        alive = true
+        if c == 47 { nxt[j + 1] = 1 }
+      } else if tk == 6 {
+        if c != 47 && matchCharClass(pattern, clsStart[j], clsEnd[j], clsNeg[j] != 0, c) {
+          nxt[j + 1] = 1
+          alive = true
+        }
+      }
+    }
+    if !alive { return false }
+    for j in 0..m {
+      if nxt[j] != 0 {
+        tk = kinds[j]
+        if tk == 2 || tk == 3 { nxt[j + 1] = 1 }
+        else if tk == 4 && j + 2 <= m { nxt[j + 2] = 1 }
+      }
+    }
+    for j in 0..=m { cur[j] = nxt[j] }
+  }
+  return cur[m] != 0
+}
