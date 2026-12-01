@@ -842,6 +842,9 @@ export async function runServiceCommand(argv: string[]): Promise<ServiceCommandR
 
     // Only invoke OS supervisor if we didn't redirect into a test --base-dir
     const skipSupervisor = Boolean(baseDir || process.env.VERIN_SERVICE_DIR);
+    if (!skipSupervisor && isSystem && user && typeof process.getuid === "function" && process.getuid() === 0) {
+      spawnSync("chown", ["-R", `${user}:${user}`, paths.stateDir], { stdio: "ignore" });
+    }
     let started = false;
     if (!skipSupervisor) {
       if (plat === "linux") {
@@ -1081,6 +1084,9 @@ export async function runServiceCommand(argv: string[]): Promise<ServiceCommandR
     mgr.step("swapped");
 
     if (!skipSupervisor) {
+      if (cfg.system && cfg.user && typeof process.getuid === "function" && process.getuid() === 0) {
+        spawnSync("chown", ["-R", `${cfg.user}:${cfg.user}`, paths.stateDir], { stdio: "ignore" });
+      }
       if (plat === "linux") {
         runSystemctl(["daemon-reload"], cfg.system);
         runSystemctl(["restart", `${paths.unitName}.service`], cfg.system);
