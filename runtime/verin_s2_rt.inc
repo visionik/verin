@@ -1091,19 +1091,113 @@ static void verin_scrypt_raw(const uint8_t* pw, size_t pw_len, const uint8_t* sa
 }
 
 /* --- 2e. ChaCha20-Poly1305 AEAD (RFC 8439) --- */
+#if !defined(__SSE2__) && !defined(__wasm_simd128__)
 static inline void verin_chacha_qr(uint32_t s[16], int a, int b, int c, int d) {
   s[a] += s[b]; s[d] = verin_rotl32(s[d] ^ s[a], 16);
   s[c] += s[d]; s[b] = verin_rotl32(s[b] ^ s[c], 12);
   s[a] += s[b]; s[d] = verin_rotl32(s[d] ^ s[a], 8);
   s[c] += s[d]; s[b] = verin_rotl32(s[b] ^ s[c], 7);
 }
+#endif
 
 static void verin_chacha20_block(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], uint8_t out[64]) {
-  uint32_t st[16], x[16];
+  uint32_t st[16];
   st[0] = 0x61707865u; st[1] = 0x3320646eu; st[2] = 0x79622d32u; st[3] = 0x6b206574u;
   memcpy(st + 4, key, 32);
   st[12] = ctr;
   memcpy(st + 13, nonce, 12);
+#if defined(__SSE2__)
+  __m128i s0 = _mm_loadu_si128((const __m128i*)(st + 0));
+  __m128i s1 = _mm_loadu_si128((const __m128i*)(st + 4));
+  __m128i s2 = _mm_loadu_si128((const __m128i*)(st + 8));
+  __m128i s3 = _mm_loadu_si128((const __m128i*)(st + 12));
+  __m128i r0 = s0, r1 = s1, r2 = s2, r3 = s3;
+#if defined(__SSSE3__)
+  const __m128i rot16 = _mm_setr_epi8(2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13);
+  const __m128i rot8  = _mm_setr_epi8(3,0,1,2, 7,4,5,6, 11,8,9,10, 15,12,13,14);
+#endif
+  for (int i = 0; i < 10; i++) {
+    /* Column round */
+    r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rot16);
+#else
+    r3 = _mm_or_si128(_mm_slli_epi32(r3, 16), _mm_srli_epi32(r3, 16));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_slli_epi32(r1, 12), _mm_srli_epi32(r1, 20));
+    r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rot8);
+#else
+    r3 = _mm_or_si128(_mm_slli_epi32(r3, 8), _mm_srli_epi32(r3, 24));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_slli_epi32(r1, 7), _mm_srli_epi32(r1, 25));
+    /* Diagonal alignment */
+    r1 = _mm_shuffle_epi32(r1, _MM_SHUFFLE(0, 3, 2, 1));
+    r2 = _mm_shuffle_epi32(r2, _MM_SHUFFLE(1, 0, 3, 2));
+    r3 = _mm_shuffle_epi32(r3, _MM_SHUFFLE(2, 1, 0, 3));
+    /* Diagonal round */
+    r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rot16);
+#else
+    r3 = _mm_or_si128(_mm_slli_epi32(r3, 16), _mm_srli_epi32(r3, 16));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_slli_epi32(r1, 12), _mm_srli_epi32(r1, 20));
+    r0 = _mm_add_epi32(r0, r1); r3 = _mm_xor_si128(r3, r0);
+#if defined(__SSSE3__)
+    r3 = _mm_shuffle_epi8(r3, rot8);
+#else
+    r3 = _mm_or_si128(_mm_slli_epi32(r3, 8), _mm_srli_epi32(r3, 24));
+#endif
+    r2 = _mm_add_epi32(r2, r3); r1 = _mm_xor_si128(r1, r2);
+    r1 = _mm_or_si128(_mm_slli_epi32(r1, 7), _mm_srli_epi32(r1, 25));
+    /* Undo diagonal alignment */
+    r1 = _mm_shuffle_epi32(r1, _MM_SHUFFLE(2, 1, 0, 3));
+    r2 = _mm_shuffle_epi32(r2, _MM_SHUFFLE(1, 0, 3, 2));
+    r3 = _mm_shuffle_epi32(r3, _MM_SHUFFLE(0, 3, 2, 1));
+  }
+  _mm_storeu_si128((__m128i*)(out + 0),  _mm_add_epi32(r0, s0));
+  _mm_storeu_si128((__m128i*)(out + 16), _mm_add_epi32(r1, s1));
+  _mm_storeu_si128((__m128i*)(out + 32), _mm_add_epi32(r2, s2));
+  _mm_storeu_si128((__m128i*)(out + 48), _mm_add_epi32(r3, s3));
+#elif defined(__wasm_simd128__)
+  v128_t s0 = wasm_v128_load(st + 0), s1 = wasm_v128_load(st + 4);
+  v128_t s2 = wasm_v128_load(st + 8), s3 = wasm_v128_load(st + 12);
+  v128_t r0 = s0, r1 = s1, r2 = s2, r3 = s3;
+  for (int i = 0; i < 10; i++) {
+    r0 = wasm_i32x4_add(r0, r1); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_i32x4_shl(r3, 16), wasm_u32x4_shr(r3, 16));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_i32x4_shl(r1, 12), wasm_u32x4_shr(r1, 20));
+    r0 = wasm_i32x4_add(r0, r1); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_i32x4_shl(r3, 8), wasm_u32x4_shr(r3, 24));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_i32x4_shl(r1, 7), wasm_u32x4_shr(r1, 25));
+    r1 = wasm_i32x4_shuffle(r1, r1, 1, 2, 3, 0);
+    r2 = wasm_i32x4_shuffle(r2, r2, 2, 3, 0, 1);
+    r3 = wasm_i32x4_shuffle(r3, r3, 3, 0, 1, 2);
+    r0 = wasm_i32x4_add(r0, r1); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_i32x4_shl(r3, 16), wasm_u32x4_shr(r3, 16));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_i32x4_shl(r1, 12), wasm_u32x4_shr(r1, 20));
+    r0 = wasm_i32x4_add(r0, r1); r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_v128_or(wasm_i32x4_shl(r3, 8), wasm_u32x4_shr(r3, 24));
+    r2 = wasm_i32x4_add(r2, r3); r1 = wasm_v128_xor(r1, r2);
+    r1 = wasm_v128_or(wasm_i32x4_shl(r1, 7), wasm_u32x4_shr(r1, 25));
+    r1 = wasm_i32x4_shuffle(r1, r1, 3, 0, 1, 2);
+    r2 = wasm_i32x4_shuffle(r2, r2, 2, 3, 0, 1);
+    r3 = wasm_i32x4_shuffle(r3, r3, 1, 2, 3, 0);
+  }
+  wasm_v128_store(out + 0,  wasm_i32x4_add(r0, s0));
+  wasm_v128_store(out + 16, wasm_i32x4_add(r1, s1));
+  wasm_v128_store(out + 32, wasm_i32x4_add(r2, s2));
+  wasm_v128_store(out + 48, wasm_i32x4_add(r3, s3));
+#else
+  uint32_t x[16];
   memcpy(x, st, 64);
   for (int i = 0; i < 10; i++) {
     verin_chacha_qr(x, 0, 4, 8, 12); verin_chacha_qr(x, 1, 5, 9, 13);
@@ -1113,11 +1207,109 @@ static void verin_chacha20_block(const uint8_t key[32], uint32_t ctr, const uint
   }
   for (int i = 0; i < 16; i++) x[i] += st[i];
   memcpy(out, x, 64);
+#endif
 }
 
 static void verin_chacha20_xor(const uint8_t key[32], uint32_t ctr, const uint8_t nonce[12], const uint8_t* in, uint8_t* out, size_t len) {
+  size_t pos = 0;
+#if defined(__AVX2__)
+  if (len >= 128) {
+    uint32_t st[16];
+    st[0] = 0x61707865u; st[1] = 0x3320646eu; st[2] = 0x79622d32u; st[3] = 0x6b206574u;
+    memcpy(st + 4, key, 32);
+    st[12] = 0;
+    memcpy(st + 13, nonce, 12);
+    __m128i k0 = _mm_loadu_si128((const __m128i*)(st + 0));
+    __m128i k1 = _mm_loadu_si128((const __m128i*)(st + 4));
+    __m128i k2 = _mm_loadu_si128((const __m128i*)(st + 8));
+    __m128i k3_base = _mm_loadu_si128((const __m128i*)(st + 12));
+    __m256i s0 = _mm256_broadcastsi128_si256(k0);
+    __m256i s1 = _mm256_broadcastsi128_si256(k1);
+    __m256i s2 = _mm256_broadcastsi128_si256(k2);
+    __m256i s3_base = _mm256_broadcastsi128_si256(k3_base);
+    const __m256i rot16 = _mm256_setr_epi8(
+      2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13,
+      2,3,0,1, 6,7,4,5, 10,11,8,9, 14,15,12,13);
+    const __m256i rot8 = _mm256_setr_epi8(
+      3,0,1,2, 7,4,5,6, 11,8,9,10, 15,12,13,14,
+      3,0,1,2, 7,4,5,6, 11,8,9,10, 15,12,13,14);
+    #define VERIN_CHACHA_AVX2_ROUND(a0, a1, a2, a3) do { \
+      a0 = _mm256_add_epi32(a0, a1); a3 = _mm256_shuffle_epi8(_mm256_xor_si256(a3, a0), rot16); \
+      a2 = _mm256_add_epi32(a2, a3); a1 = _mm256_xor_si256(a1, a2); \
+      a1 = _mm256_or_si256(_mm256_slli_epi32(a1, 12), _mm256_srli_epi32(a1, 20)); \
+      a0 = _mm256_add_epi32(a0, a1); a3 = _mm256_shuffle_epi8(_mm256_xor_si256(a3, a0), rot8); \
+      a2 = _mm256_add_epi32(a2, a3); a1 = _mm256_xor_si256(a1, a2); \
+      a1 = _mm256_or_si256(_mm256_slli_epi32(a1, 7), _mm256_srli_epi32(a1, 25)); \
+    } while (0)
+    #define VERIN_CHACHA_AVX2_XOR2(dst_p, src_p, x0, x1, x2, x3) do { \
+      __m128i lo0 = _mm256_castsi256_si128(x0), hi0 = _mm256_extracti128_si256(x0, 1); \
+      __m128i lo1 = _mm256_castsi256_si128(x1), hi1 = _mm256_extracti128_si256(x1, 1); \
+      __m128i lo2 = _mm256_castsi256_si128(x2), hi2 = _mm256_extracti128_si256(x2, 1); \
+      __m128i lo3 = _mm256_castsi256_si128(x3), hi3 = _mm256_extracti128_si256(x3, 1); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 0),   _mm_xor_si128(lo0, _mm_loadu_si128((const __m128i*)((src_p) + 0)))); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 16),  _mm_xor_si128(lo1, _mm_loadu_si128((const __m128i*)((src_p) + 16)))); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 32),  _mm_xor_si128(lo2, _mm_loadu_si128((const __m128i*)((src_p) + 32)))); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 48),  _mm_xor_si128(lo3, _mm_loadu_si128((const __m128i*)((src_p) + 48)))); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 64),  _mm_xor_si128(hi0, _mm_loadu_si128((const __m128i*)((src_p) + 64)))); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 80),  _mm_xor_si128(hi1, _mm_loadu_si128((const __m128i*)((src_p) + 80)))); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 96),  _mm_xor_si128(hi2, _mm_loadu_si128((const __m128i*)((src_p) + 96)))); \
+      _mm_storeu_si128((__m128i*)((dst_p) + 112), _mm_xor_si128(hi3, _mm_loadu_si128((const __m128i*)((src_p) + 112)))); \
+    } while (0)
+    /* 4-block (256-byte) interleaved AVX2 loop */
+    for (; pos + 256 <= len; pos += 256, ctr += 4) {
+      __m256i s3a = _mm256_add_epi32(s3_base, _mm256_setr_epi32((int)ctr, 0, 0, 0, (int)(ctr + 1u), 0, 0, 0));
+      __m256i s3b = _mm256_add_epi32(s3_base, _mm256_setr_epi32((int)(ctr + 2u), 0, 0, 0, (int)(ctr + 3u), 0, 0, 0));
+      __m256i a0 = s0, a1 = s1, a2 = s2, a3 = s3a;
+      __m256i b0 = s0, b1 = s1, b2 = s2, b3 = s3b;
+      for (int i = 0; i < 10; i++) {
+        VERIN_CHACHA_AVX2_ROUND(a0, a1, a2, a3);
+        VERIN_CHACHA_AVX2_ROUND(b0, b1, b2, b3);
+        a1 = _mm256_shuffle_epi32(a1, _MM_SHUFFLE(0, 3, 2, 1));
+        a2 = _mm256_shuffle_epi32(a2, _MM_SHUFFLE(1, 0, 3, 2));
+        a3 = _mm256_shuffle_epi32(a3, _MM_SHUFFLE(2, 1, 0, 3));
+        b1 = _mm256_shuffle_epi32(b1, _MM_SHUFFLE(0, 3, 2, 1));
+        b2 = _mm256_shuffle_epi32(b2, _MM_SHUFFLE(1, 0, 3, 2));
+        b3 = _mm256_shuffle_epi32(b3, _MM_SHUFFLE(2, 1, 0, 3));
+        VERIN_CHACHA_AVX2_ROUND(a0, a1, a2, a3);
+        VERIN_CHACHA_AVX2_ROUND(b0, b1, b2, b3);
+        a1 = _mm256_shuffle_epi32(a1, _MM_SHUFFLE(2, 1, 0, 3));
+        a2 = _mm256_shuffle_epi32(a2, _MM_SHUFFLE(1, 0, 3, 2));
+        a3 = _mm256_shuffle_epi32(a3, _MM_SHUFFLE(0, 3, 2, 1));
+        b1 = _mm256_shuffle_epi32(b1, _MM_SHUFFLE(2, 1, 0, 3));
+        b2 = _mm256_shuffle_epi32(b2, _MM_SHUFFLE(1, 0, 3, 2));
+        b3 = _mm256_shuffle_epi32(b3, _MM_SHUFFLE(0, 3, 2, 1));
+      }
+      a0 = _mm256_add_epi32(a0, s0); a1 = _mm256_add_epi32(a1, s1);
+      a2 = _mm256_add_epi32(a2, s2); a3 = _mm256_add_epi32(a3, s3a);
+      b0 = _mm256_add_epi32(b0, s0); b1 = _mm256_add_epi32(b1, s1);
+      b2 = _mm256_add_epi32(b2, s2); b3 = _mm256_add_epi32(b3, s3b);
+      VERIN_CHACHA_AVX2_XOR2(out + pos, in + pos, a0, a1, a2, a3);
+      VERIN_CHACHA_AVX2_XOR2(out + pos + 128, in + pos + 128, b0, b1, b2, b3);
+    }
+    /* 2-block (128-byte) AVX2 tail */
+    for (; pos + 128 <= len; pos += 128, ctr += 2) {
+      __m256i s3a = _mm256_add_epi32(s3_base, _mm256_setr_epi32((int)ctr, 0, 0, 0, (int)(ctr + 1u), 0, 0, 0));
+      __m256i a0 = s0, a1 = s1, a2 = s2, a3 = s3a;
+      for (int i = 0; i < 10; i++) {
+        VERIN_CHACHA_AVX2_ROUND(a0, a1, a2, a3);
+        a1 = _mm256_shuffle_epi32(a1, _MM_SHUFFLE(0, 3, 2, 1));
+        a2 = _mm256_shuffle_epi32(a2, _MM_SHUFFLE(1, 0, 3, 2));
+        a3 = _mm256_shuffle_epi32(a3, _MM_SHUFFLE(2, 1, 0, 3));
+        VERIN_CHACHA_AVX2_ROUND(a0, a1, a2, a3);
+        a1 = _mm256_shuffle_epi32(a1, _MM_SHUFFLE(2, 1, 0, 3));
+        a2 = _mm256_shuffle_epi32(a2, _MM_SHUFFLE(1, 0, 3, 2));
+        a3 = _mm256_shuffle_epi32(a3, _MM_SHUFFLE(0, 3, 2, 1));
+      }
+      a0 = _mm256_add_epi32(a0, s0); a1 = _mm256_add_epi32(a1, s1);
+      a2 = _mm256_add_epi32(a2, s2); a3 = _mm256_add_epi32(a3, s3a);
+      VERIN_CHACHA_AVX2_XOR2(out + pos, in + pos, a0, a1, a2, a3);
+    }
+    #undef VERIN_CHACHA_AVX2_ROUND
+    #undef VERIN_CHACHA_AVX2_XOR2
+  }
+#endif
   uint8_t blk[64];
-  for (size_t pos = 0; pos < len; pos += 64, ctr++) {
+  for (; pos < len; pos += 64, ctr++) {
     verin_chacha20_block(key, ctr, nonce, blk);
     size_t n = (len - pos) < 64 ? (len - pos) : 64;
     for (size_t i = 0; i < n; i++) out[pos + i] = in[pos + i] ^ blk[i];
@@ -1249,7 +1441,9 @@ static const uint8_t VERIN_AES_SBOX[256] = {
   0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
 };
 
+#if !defined(__AES__)
 static inline uint8_t verin_xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
+#endif
 
 static void verin_aes256_expand(const uint8_t key[32], uint8_t rk[240]) {
   static const uint8_t RCON[8] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 };
@@ -1269,6 +1463,14 @@ static void verin_aes256_expand(const uint8_t key[32], uint8_t rk[240]) {
 }
 
 static void verin_aes256_enc_block(const uint8_t rk[240], const uint8_t in[16], uint8_t out[16]) {
+#if defined(__AES__)
+  __m128i m = _mm_xor_si128(_mm_loadu_si128((const __m128i*)in), _mm_loadu_si128((const __m128i*)rk));
+  for (int r = 1; r < 14; r++) {
+    m = _mm_aesenc_si128(m, _mm_loadu_si128((const __m128i*)(rk + r * 16)));
+  }
+  m = _mm_aesenclast_si128(m, _mm_loadu_si128((const __m128i*)(rk + 14 * 16)));
+  _mm_storeu_si128((__m128i*)out, m);
+#else
   uint8_t s[16];
   for (int i = 0; i < 16; i++) s[i] = in[i] ^ rk[i];
   for (int r = 1; r <= 14; r++) {
@@ -1291,8 +1493,47 @@ static void verin_aes256_enc_block(const uint8_t rk[240], const uint8_t in[16], 
     for (int i = 0; i < 16; i++) s[i] ^= rk[r * 16 + i];
   }
   memcpy(out, s, 16);
+#endif
 }
 
+#if defined(__PCLMUL__) && defined(__SSSE3__)
+static inline __m128i verin_ghash_mul_v128(__m128i a, __m128i b) {
+  __m128i t3 = _mm_clmulepi64_si128(a, b, 0x00);
+  __m128i t4 = _mm_clmulepi64_si128(a, b, 0x10);
+  __m128i t5 = _mm_clmulepi64_si128(a, b, 0x01);
+  __m128i t6 = _mm_clmulepi64_si128(a, b, 0x11);
+  t4 = _mm_xor_si128(t4, t5);
+  t5 = _mm_slli_si128(t4, 8);
+  t4 = _mm_srli_si128(t4, 8);
+  t3 = _mm_xor_si128(t3, t5);
+  t6 = _mm_xor_si128(t6, t4);
+  /* Shift 256-bit product left by 1 bit for GCM reflected bit order */
+  __m128i t7 = _mm_srli_epi32(t3, 31);
+  __m128i t8 = _mm_srli_epi32(t6, 31);
+  t3 = _mm_slli_epi32(t3, 1);
+  t6 = _mm_slli_epi32(t6, 1);
+  __m128i t9 = _mm_srli_si128(t7, 12);
+  t8 = _mm_slli_si128(t8, 4);
+  t7 = _mm_slli_si128(t7, 4);
+  t3 = _mm_or_si128(t3, t7);
+  t6 = _mm_or_si128(t6, t8);
+  t6 = _mm_or_si128(t6, t9);
+  /* Two-phase fast reduction mod x^128 + x^127 + x^126 + x^121 + 1 */
+  t7 = _mm_slli_epi32(t3, 31);
+  t8 = _mm_slli_epi32(t3, 30);
+  t9 = _mm_slli_epi32(t3, 25);
+  t7 = _mm_xor_si128(t7, _mm_xor_si128(t8, t9));
+  t8 = _mm_srli_si128(t7, 4);
+  t7 = _mm_slli_si128(t7, 12);
+  t3 = _mm_xor_si128(t3, t7);
+  __m128i t2 = _mm_srli_epi32(t3, 1);
+  t4 = _mm_srli_epi32(t3, 2);
+  t5 = _mm_srli_epi32(t3, 7);
+  t2 = _mm_xor_si128(_mm_xor_si128(t2, t4), _mm_xor_si128(t5, t8));
+  t3 = _mm_xor_si128(t3, t2);
+  return _mm_xor_si128(t6, t3);
+}
+#else
 static void verin_ghash_mul(const uint8_t X[16], const uint8_t Y[16], uint8_t out[16]) {
   uint8_t Z[16] = {0}, V[16];
   memcpy(V, Y, 16);
@@ -1307,19 +1548,71 @@ static void verin_ghash_mul(const uint8_t X[16], const uint8_t Y[16], uint8_t ou
   }
   memcpy(out, Z, 16);
 }
+#endif
 
 static void verin_ghash_update(const uint8_t H[16], uint8_t Y[16], const uint8_t* data, size_t len) {
+#if defined(__PCLMUL__) && defined(__SSSE3__)
+  const __m128i bswap = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+  __m128i vh = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)H), bswap);
+  __m128i vy = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)Y), bswap);
+  size_t pos = 0;
+  for (; pos + 16 <= len; pos += 16) {
+    __m128i vd = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos)), bswap);
+    vy = verin_ghash_mul_v128(_mm_xor_si128(vy, vd), vh);
+  }
+  if (pos < len) {
+    uint8_t blk[16] = {0};
+    memcpy(blk, data + pos, len - pos);
+    __m128i vd = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)blk), bswap);
+    vy = verin_ghash_mul_v128(_mm_xor_si128(vy, vd), vh);
+  }
+  _mm_storeu_si128((__m128i*)Y, _mm_shuffle_epi8(vy, bswap));
+#else
   for (size_t pos = 0; pos < len; pos += 16) {
     size_t n = (len - pos) < 16 ? (len - pos) : 16;
     for (size_t i = 0; i < n; i++) Y[i] ^= data[pos + i];
     verin_ghash_mul(Y, H, Y);
   }
+#endif
 }
 
 static void verin_aes256_gcm_crypt(const uint8_t rk[240], const uint8_t nonce[12], const uint8_t* in, uint8_t* out, size_t len) {
   uint8_t ctr[16]; memcpy(ctr, nonce, 12); ctr[12]=0; ctr[13]=0; ctr[14]=0; ctr[15]=1;
-  for (size_t pos = 0; pos < len; pos += 16) {
-    uint32_t c = ((uint32_t)ctr[12]<<24)|((uint32_t)ctr[13]<<16)|((uint32_t)ctr[14]<<8)|ctr[15];
+  uint32_t c = 1u;
+  size_t pos = 0;
+#if defined(__AES__)
+  __m128i k[15];
+  for (int r = 0; r < 15; r++) k[r] = _mm_loadu_si128((const __m128i*)(rk + r * 16));
+  if (len >= 64) {
+    uint8_t cb[4][16];
+    for (int j = 0; j < 4; j++) memcpy(cb[j], nonce, 12);
+    for (; pos + 64 <= len; pos += 64) {
+      for (int j = 0; j < 4; j++) {
+        c++;
+        cb[j][12]=(uint8_t)(c>>24); cb[j][13]=(uint8_t)(c>>16); cb[j][14]=(uint8_t)(c>>8); cb[j][15]=(uint8_t)c;
+      }
+      __m128i m0 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[0]), k[0]);
+      __m128i m1 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[1]), k[0]);
+      __m128i m2 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[2]), k[0]);
+      __m128i m3 = _mm_xor_si128(_mm_loadu_si128((const __m128i*)cb[3]), k[0]);
+      for (int r = 1; r < 14; r++) {
+        m0 = _mm_aesenc_si128(m0, k[r]);
+        m1 = _mm_aesenc_si128(m1, k[r]);
+        m2 = _mm_aesenc_si128(m2, k[r]);
+        m3 = _mm_aesenc_si128(m3, k[r]);
+      }
+      m0 = _mm_aesenclast_si128(m0, k[14]);
+      m1 = _mm_aesenclast_si128(m1, k[14]);
+      m2 = _mm_aesenclast_si128(m2, k[14]);
+      m3 = _mm_aesenclast_si128(m3, k[14]);
+      _mm_storeu_si128((__m128i*)(out + pos + 0),  _mm_xor_si128(m0, _mm_loadu_si128((const __m128i*)(in + pos + 0))));
+      _mm_storeu_si128((__m128i*)(out + pos + 16), _mm_xor_si128(m1, _mm_loadu_si128((const __m128i*)(in + pos + 16))));
+      _mm_storeu_si128((__m128i*)(out + pos + 32), _mm_xor_si128(m2, _mm_loadu_si128((const __m128i*)(in + pos + 32))));
+      _mm_storeu_si128((__m128i*)(out + pos + 48), _mm_xor_si128(m3, _mm_loadu_si128((const __m128i*)(in + pos + 48))));
+    }
+  }
+#endif
+  for (; pos < len; pos += 16) {
     c++;
     ctr[12]=(uint8_t)(c>>24); ctr[13]=(uint8_t)(c>>16); ctr[14]=(uint8_t)(c>>8); ctr[15]=(uint8_t)c;
     uint8_t ks[16]; verin_aes256_enc_block(rk, ctr, ks);
