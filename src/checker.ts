@@ -2467,6 +2467,54 @@ function checkFlow(
       break;
     }
   }
+
+  // Static validation of OTP `supervise` policy
+  if (flow.supervise) {
+    const sup = flow.supervise;
+    const validStrategies = new Set(["oneForOne", "oneForAll", "restForOne"]);
+    const validEscalations = new Set(["halt", "alert", "drain"]);
+    if (!validStrategies.has(sup.strategy)) {
+      diagnostics.push({
+        severity: "error",
+        message: `Invalid supervise strategy '${sup.strategy}' in flow '${flow.name}' (expected oneForOne, oneForAll, or restForOne)`,
+        span: sup.span,
+      });
+    }
+    if (!validEscalations.has(sup.onEscalate)) {
+      diagnostics.push({
+        severity: "error",
+        message: `Invalid supervise onEscalate '${sup.onEscalate}' in flow '${flow.name}' (expected halt, alert, or drain)`,
+        span: sup.span,
+      });
+    }
+    if (!Number.isInteger(sup.maxRestarts) || sup.maxRestarts < 0) {
+      diagnostics.push({
+        severity: "error",
+        message: `supervise maxRestarts must be a non-negative integer in flow '${flow.name}' (got ${sup.maxRestarts})`,
+        span: sup.span,
+      });
+    }
+    if (sup.windowMs <= 0) {
+      diagnostics.push({
+        severity: "error",
+        message: `supervise window must be a positive duration in flow '${flow.name}'`,
+        span: sup.span,
+      });
+    }
+    if (flow.nodes.length === 0 && (flow.params?.length ?? 0) === 0) {
+      diagnostics.push({
+        severity: "warning",
+        message: `supervise policy declared on flow '${flow.name}' with no child nodes`,
+        span: sup.span,
+      });
+    } else if (sup.strategy === "restForOne" && flow.nodes.length + (flow.params?.length ?? 0) === 1) {
+      diagnostics.push({
+        severity: "warning",
+        message: `supervise strategy 'restForOne' on single-node flow '${flow.name}' is equivalent to 'oneForOne'`,
+        span: sup.span,
+      });
+    }
+  }
 }
 
 /**
