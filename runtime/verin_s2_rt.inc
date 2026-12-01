@@ -139,17 +139,7 @@ int32_t verin_bytes_find_bytes(VerinRtHeader* h, VerinVal bv, VerinVal subv, int
   verin_val_as_bytes(h, subv, &q, &m);
   if (from < 0) from = 0;
   if (m == 0) return (uint32_t)from <= n ? from : -1;
-  if ((uint32_t)from > n || m > n - (uint32_t)from) return -1;
-  uint32_t limit = n - m;
-  uint8_t first = q[0];
-  for (uint32_t i = (uint32_t)from; i <= limit; ) {
-    const uint8_t* hit = (const uint8_t*)memchr(p + i, first, (limit - i) + 1);
-    if (!hit) return -1;
-    i = (uint32_t)(hit - p);
-    if (m == 1 || memcmp(p + i + 1, q + 1, m - 1) == 0) return (int32_t)i;
-    i++;
-  }
-  return -1;
+  return verin_simd_memmem(p, n, q, m, (uint32_t)from);
 }
 
 int32_t verin_bytes_find_any(VerinRtHeader* h, VerinVal bv, VerinVal setv, int32_t from) {

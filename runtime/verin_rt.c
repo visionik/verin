@@ -809,33 +809,103 @@ int32_t verin_str_index_of_byte(VerinRtHeader* h, VerinVal sv, int32_t ch, int32
 #endif
 }
 
+static inline int32_t verin_simd_memmem(const uint8_t* hay, uint32_t hlen, const uint8_t* ndl, uint32_t nlen, uint32_t from) {
+  if (nlen == 0u) return from <= hlen ? (int32_t)from : (int32_t)hlen;
+  if (from > hlen || nlen > hlen - from) return -1;
+  uint8_t first = ndl[0];
+  if (nlen == 1u) {
+#if defined(__wasm_simd128__)
+    uint32_t i = from;
+    v128_t vf = wasm_i8x16_splat((int8_t)first);
+    while (i + 16u <= hlen) {
+      uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(hay + i), vf));
+      if (m != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(m));
+      i += 16u;
+    }
+    for (; i < hlen; i++) if (hay[i] == first) return (int32_t)i;
+    return -1;
+#else
+    const uint8_t* hit = (const uint8_t*)memchr(hay + from, first, (size_t)(hlen - from));
+    return hit ? (int32_t)(hit - hay) : -1;
+#endif
+  }
+  uint32_t last_off = nlen - 1u;
+  uint8_t last = ndl[last_off];
+  uint32_t limit = hlen - nlen; /* inclusive max start index */
+  uint32_t i = from;
+#if defined(__AVX2__)
+  if (limit >= i + 31u) {
+    __m256i vf = _mm256_set1_epi8((char)first);
+    __m256i vl = _mm256_set1_epi8((char)last);
+    while (i + 31u <= limit) {
+      __m256i b0 = _mm256_loadu_si256((const __m256i*)(hay + i));
+      __m256i b1 = _mm256_loadu_si256((const __m256i*)(hay + i + last_off));
+      uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpeq_epi8(b0, vf), _mm256_cmpeq_epi8(b1, vl)));
+      while (m != 0u) {
+        uint32_t bit = (uint32_t)__builtin_ctz(m);
+        if (nlen == 2u || memcmp(hay + i + bit + 1u, ndl + 1u, nlen - 2u) == 0) {
+          return (int32_t)(i + bit);
+        }
+        m &= m - 1u;
+      }
+      i += 32u;
+    }
+  }
+#elif defined(__SSE2__)
+  if (limit >= i + 15u) {
+    __m128i vf = _mm_set1_epi8((char)first);
+    __m128i vl = _mm_set1_epi8((char)last);
+    while (i + 15u <= limit) {
+      __m128i b0 = _mm_loadu_si128((const __m128i*)(hay + i));
+      __m128i b1 = _mm_loadu_si128((const __m128i*)(hay + i + last_off));
+      uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(b0, vf), _mm_cmpeq_epi8(b1, vl)));
+      while (m != 0u) {
+        uint32_t bit = (uint32_t)__builtin_ctz(m);
+        if (nlen == 2u || memcmp(hay + i + bit + 1u, ndl + 1u, nlen - 2u) == 0) {
+          return (int32_t)(i + bit);
+        }
+        m &= m - 1u;
+      }
+      i += 16u;
+    }
+  }
+#elif defined(__wasm_simd128__)
+  if (limit >= i + 15u) {
+    v128_t vf = wasm_i8x16_splat((int8_t)first);
+    v128_t vl = wasm_i8x16_splat((int8_t)last);
+    while (i + 15u <= limit) {
+      v128_t b0 = wasm_v128_load(hay + i);
+      v128_t b1 = wasm_v128_load(hay + i + last_off);
+      uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_v128_and(wasm_i8x16_eq(b0, vf), wasm_i8x16_eq(b1, vl)));
+      while (m != 0u) {
+        uint32_t bit = (uint32_t)__builtin_ctz(m);
+        if (nlen == 2u || memcmp(hay + i + bit + 1u, ndl + 1u, nlen - 2u) == 0) {
+          return (int32_t)(i + bit);
+        }
+        m &= m - 1u;
+      }
+      i += 16u;
+    }
+  }
+#endif
+  while (i <= limit) {
+    const uint8_t* hit = (const uint8_t*)memchr(hay + i, first, (size_t)(limit - i + 1u));
+    if (!hit) return -1;
+    i = (uint32_t)(hit - hay);
+    if (hay[i + last_off] == last && (nlen == 2u || memcmp(hay + i + 1u, ndl + 1u, nlen - 2u) == 0)) {
+      return (int32_t)i;
+    }
+    i++;
+  }
+  return -1;
+}
+
 int32_t verin_str_index_of(VerinRtHeader* h, VerinVal sv, VerinVal sub_v, int32_t from) {
   if (verin_is_tbuf_v(sv)) return verin_bytes_find(h, sv, (int32_t)verin_unbox_f64(sub_v), from);
   VerinStr* s = verin_val_to_sstr(h, sv);
   VerinStr* sub = verin_val_to_sstr(h, sub_v);
   if (from < 0) from = 0;
-  if (sub->len == 0) return (uint32_t)from <= s->len ? from : (int32_t)s->len;
-  if ((uint32_t)from + sub->len > s->len) return -1;
-
-  const char* base = s->ptr;
-  const char* p = base + from;
-  const char* end = base + s->len - sub->len + 1;
-  uint8_t first = (uint8_t)sub->ptr[0];
-
-  if (sub->len == 1) {
-    const char* hit = (const char*)memchr(p, first, (size_t)(s->len - (uint32_t)from));
-    return hit ? (int32_t)(hit - base) : -1;
-  }
-
-  while (p < end) {
-    const char* hit = (const char*)memchr(p, first, (size_t)(end - p));
-    if (!hit) return -1;
-    if (memcmp(hit + 1, sub->ptr + 1, sub->len - 1) == 0) {
-      return (int32_t)(hit - base);
-    }
-    p = hit + 1;
-  }
-  return -1;
+  return verin_simd_memmem((const uint8_t*)s->ptr, s->len, (const uint8_t*)sub->ptr, sub->len, (uint32_t)from);
 }
 
 static void clamp_slice(int32_t len, int32_t* start, int32_t* end) {
