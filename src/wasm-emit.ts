@@ -4973,6 +4973,60 @@ class FnBuilder {
             this.emit(OP_END);
             return;
           }
+          if (
+            expr.callee.object.object.kind === "prop" &&
+            expr.callee.object.object.prop === "take" &&
+            ns === "until" &&
+            m === "any" &&
+            expr.args.length === 1 &&
+            expr.namedArgs.length === 0
+          ) {
+            const oL = this.allocI32();
+            const sL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object.object, false); this.localSet(oL);
+            this.emitExpr(expr.args[0], false); this.localSet(sL);
+            this.localGet(oL); this.localGet(sL); this.call(this.lm.cursor_take_until_any);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(sL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("take.until.any");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (
+            expr.callee.object.object.kind === "prop" &&
+            expr.callee.object.object.prop === "skip" &&
+            ns === "while" &&
+            m === "in" &&
+            expr.args.length === 1 &&
+            expr.namedArgs.length === 0
+          ) {
+            const oL = this.allocI32();
+            const sL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object.object, false); this.localSet(oL);
+            this.emitExpr(expr.args[0], false); this.localSet(sL);
+            this.localGet(oL); this.localGet(sL); this.call(this.lm.cursor_skip_while_in);
+            this.localTee(rL); this.i32Const(0); this.emit(OP_I32_GE_S);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL); this.call(FN.box_i32);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(sL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("skip.while.in");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
         }
 
         // Direct specialized WASM imports & linear-memory methods (ZERO JS calls for linear-memory objects!)
