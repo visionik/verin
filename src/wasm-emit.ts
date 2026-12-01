@@ -418,6 +418,53 @@ class FnBuilder {
   private f64Locals = new Map<string, number>();
   private boolLocals = new Map<string, number>();
   private localNumArrays = new Set<string>();
+  private localNumArrayElem = new Map<string, string>();
+  private hoistedLoopTbufs = new Map<string, { dpLocal: number; elemType: string; iterVar: string; stride: number; minOff: number; maxOff: number }>();
+  private hoistedLoopIterI32 = new Map<string, number>();
+
+  private resolveSoaCol(expr: Expr): { key: string; soaVar: string; elemType: string } | undefined {
+    if (expr.kind !== "prop" || expr.object.kind !== "ident") return undefined;
+    const sName = this.localSoaType.get(expr.object.name);
+    if (!sName) return undefined;
+    const decl = this.structDecls.get(sName);
+    if (!decl) return undefined;
+    const fld = decl.fields.find((f) => f.name === expr.prop);
+    if (!fld) return undefined;
+    const base = fld.typeName.replace(/\?$/, "").trim();
+    if (!["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(base)) return undefined;
+    return { key: `${expr.object.name}.${expr.prop}`, soaVar: expr.object.name, elemType: base };
+  }
+
+  private matchHoistedIterAffine(index: Expr, iterVar: string): { stride: number; off: number } | undefined {
+    const matchScaled = (ex: Expr): number | undefined => {
+      if (ex.kind === "ident" && ex.name === iterVar) return 1;
+      if (ex.kind === "binary" && ex.op === "*") {
+        if (ex.left.kind === "ident" && ex.left.name === iterVar && ex.right.kind === "int" && Number.isInteger(ex.right.value)) {
+          const s = ex.right.value;
+          if (s >= 1 && s <= 16) return s;
+        }
+        if (ex.right.kind === "ident" && ex.right.name === iterVar && ex.left.kind === "int" && Number.isInteger(ex.left.value)) {
+          const s = ex.left.value;
+          if (s >= 1 && s <= 16) return s;
+        }
+      }
+      return undefined;
+    };
+    const ds = matchScaled(index);
+    if (ds !== undefined) return { stride: ds, off: 0 };
+    if (index.kind === "binary" && (index.op === "+" || index.op === "-")) {
+      const ls = matchScaled(index.left);
+      if (ls !== undefined && index.right.kind === "int" && Number.isInteger(index.right.value)) {
+        const off = index.op === "+" ? index.right.value : -index.right.value;
+        if (Math.abs(off) <= 1024) return { stride: ls, off };
+      }
+      if (index.op === "+" && index.left.kind === "int" && Number.isInteger(index.left.value)) {
+        const rs = matchScaled(index.right);
+        if (rs !== undefined && Math.abs(index.left.value) <= 1024) return { stride: rs, off: index.left.value };
+      }
+    }
+    return undefined;
+  }
   private enumValues = new Map<string, Map<string, number>>();
   private structDecls = new Map<string, {
     id: number;
@@ -726,6 +773,9 @@ class FnBuilder {
     this.f64Locals.clear();
     this.boolLocals.clear();
     this.localNumArrays.clear();
+    this.localNumArrayElem.clear();
+    this.hoistedLoopTbufs.clear();
+    this.hoistedLoopIterI32.clear();
     this.localStructType.clear();
     this.localSoaType.clear();
 
@@ -753,6 +803,9 @@ class FnBuilder {
       }
       if (isNumericArrayType(pb.typeName)) {
         this.localNumArrays.add(pb.name);
+        const elemBase = pb.typeName!.replace(/\?$/, "").replace(/\[\]$/, "").trim();
+        if (elemBase === "bytes") this.localNumArrayElem.set(pb.name, "u8");
+        else if (WASM_SCALAR_NUM_TYPES.has(elemBase)) this.localNumArrayElem.set(pb.name, elemBase);
       }
       paramNames.add(pb.name);
     }
@@ -764,6 +817,7 @@ class FnBuilder {
               this.localSoaType.set(s.name, s.value.elemType);
             } else if (!s.value.soa && WASM_SCALAR_NUM_TYPES.has(s.value.elemType)) {
               this.localNumArrays.add(s.name);
+              this.localNumArrayElem.set(s.name, s.value.elemType);
             }
           } else if (
             s.value.kind === "call" &&
@@ -771,8 +825,12 @@ class FnBuilder {
               (s.value.callee.kind === "prop" && s.value.callee.prop === "bytes" && s.value.args.length === 0))
           ) {
             this.localNumArrays.add(s.name);
+            this.localNumArrayElem.set(s.name, "u8");
           } else if (isNumericArrayType(s.typeName)) {
             this.localNumArrays.add(s.name);
+            const elemBase = s.typeName!.replace(/\?$/, "").replace(/\[\]$/, "").trim();
+            if (elemBase === "bytes") this.localNumArrayElem.set(s.name, "u8");
+            else if (WASM_SCALAR_NUM_TYPES.has(elemBase)) this.localNumArrayElem.set(s.name, elemBase);
           } else {
             const stName = (s.typeName && this.structDecls.has(s.typeName.replace(/\?$/, "").trim()))
               ? s.typeName.replace(/\?$/, "").trim()
@@ -1002,6 +1060,9 @@ class FnBuilder {
     this.f64Locals.clear();
     this.boolLocals.clear();
     this.localNumArrays.clear();
+    this.localNumArrayElem.clear();
+    this.hoistedLoopTbufs.clear();
+    this.hoistedLoopIterI32.clear();
   }
 
   private isKnownBoolWith(expr: Expr, boolSet: Set<string>): boolean {
@@ -1081,13 +1142,16 @@ class FnBuilder {
         }
         return false;
       case "index":
-        if (
-          this.lm &&
-          expr.index.kind !== "range" &&
-          expr.object.kind === "ident" &&
-          (this.localNumArrays.has(expr.object.name) || this.durableTbufGlobals.has(expr.object.name))
-        ) {
-          return true;
+        if (this.lm && expr.index.kind !== "range") {
+          if (
+            expr.object.kind === "ident" &&
+            (this.localNumArrays.has(expr.object.name) || this.durableTbufGlobals.has(expr.object.name))
+          ) {
+            return true;
+          }
+          if (this.resolveSoaCol(expr.object) !== undefined) {
+            return true;
+          }
         }
         return false;
       case "call":
@@ -1484,6 +1548,25 @@ class FnBuilder {
       }
       case "index":
         if (this.lm && expr.index.kind !== "range") {
+          const hKey = expr.object.kind === "ident" ? expr.object.name : this.resolveSoaCol(expr.object)?.key;
+          const ht = hKey ? this.hoistedLoopTbufs.get(hKey) : undefined;
+          const aff = ht ? this.matchHoistedIterAffine(expr.index, ht.iterVar) : undefined;
+          if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff) {
+            if (ht.elemType === "f64") {
+              this.localGet(ht.dpLocal); this.emitExprAsI32(expr.index); this.i32Const(3);
+              this.emit(OP_I32_SHL, OP_I32_ADD, OP_F64_LOAD, 0x00, 0x00);
+            } else if (ht.elemType === "i32") {
+              this.localGet(ht.dpLocal); this.emitExprAsI32(expr.index); this.i32Const(2);
+              this.emit(OP_I32_SHL, OP_I32_ADD, OP_I32_LOAD, 0x00, 0x00, OP_F64_CONVERT_I32_S);
+            } else if (ht.elemType === "u32") {
+              this.localGet(ht.dpLocal); this.emitExprAsI32(expr.index); this.i32Const(2);
+              this.emit(OP_I32_SHL, OP_I32_ADD, OP_I32_LOAD, 0x00, 0x00, OP_F64_CONVERT_I32_U);
+            } else {
+              this.localGet(ht.dpLocal); this.emitExprAsI32(expr.index);
+              this.emit(OP_I32_ADD, OP_I32_LOAD8_U, 0x00, 0x00, OP_F64_CONVERT_I32_U);
+            }
+            return;
+          }
           this.emitExpr(expr.object, false);
           this.emitExprAsI32(expr.index);
           this.call(this.lm.tbuf_get_f64);
@@ -2166,6 +2249,37 @@ class FnBuilder {
       this.i32Const(expr.value | 0);
       return;
     }
+    if (expr.kind === "ident" && this.hoistedLoopIterI32.has(expr.name)) {
+      this.localGet(this.hoistedLoopIterI32.get(expr.name)!);
+      return;
+    }
+    if (expr.kind === "binary" && (expr.op === "+" || expr.op === "-" || expr.op === "*")) {
+      const isSimpleI32 = (e: Expr): boolean =>
+        e.kind === "int" ||
+        (e.kind === "ident" && this.hoistedLoopIterI32.has(e.name)) ||
+        (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*") && isSimpleI32(e.left) && isSimpleI32(e.right));
+      if (isSimpleI32(expr.left) && isSimpleI32(expr.right)) {
+        this.emitExprAsI32(expr.left);
+        this.emitExprAsI32(expr.right);
+        this.emit(expr.op === "+" ? OP_I32_ADD : expr.op === "-" ? OP_I32_SUB : OP_I32_MUL);
+        return;
+      }
+    }
+    if (this.lm && expr.kind === "index" && expr.index.kind !== "range") {
+      const hKey = expr.object.kind === "ident" ? expr.object.name : this.resolveSoaCol(expr.object)?.key;
+      const ht = hKey ? this.hoistedLoopTbufs.get(hKey) : undefined;
+      const aff = ht ? this.matchHoistedIterAffine(expr.index, ht.iterVar) : undefined;
+      if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff && (ht.elemType === "u8" || ht.elemType === "i32" || ht.elemType === "u32")) {
+        if (ht.elemType === "u8") {
+          this.localGet(ht.dpLocal); this.emitExprAsI32(expr.index);
+          this.emit(OP_I32_ADD, OP_I32_LOAD8_U, 0x00, 0x00);
+        } else {
+          this.localGet(ht.dpLocal); this.emitExprAsI32(expr.index); this.i32Const(2);
+          this.emit(OP_I32_SHL, OP_I32_ADD, OP_I32_LOAD, 0x00, 0x00);
+        }
+        return;
+      }
+    }
     if (this.isKnownNumeric(expr)) {
       this.emitNumExpr(expr);
       this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_I32_WRAP_I64);
@@ -2508,6 +2622,54 @@ class FnBuilder {
         return;
       }
       case "index_assign": {
+        if (this.lm) {
+          const hKey = stmt.target.kind === "ident" ? stmt.target.name : this.resolveSoaCol(stmt.target)?.key;
+          const ht = hKey ? this.hoistedLoopTbufs.get(hKey) : undefined;
+          const aff = ht ? this.matchHoistedIterAffine(stmt.index, ht.iterVar) : undefined;
+          if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff && (stmt.op !== "=" || this.isKnownNumeric(stmt.value))) {
+            if (ht.elemType === "f64") {
+              if (stmt.op === "=") {
+                this.localGet(ht.dpLocal); this.emitExprAsI32(stmt.index); this.i32Const(3); this.emit(OP_I32_SHL, OP_I32_ADD);
+                this.emitNumExpr(stmt.value);
+                this.emit(OP_F64_STORE, 0x00, 0x00);
+              } else {
+                const addrL = this.allocI32();
+                this.localGet(ht.dpLocal); this.emitExprAsI32(stmt.index); this.i32Const(3); this.emit(OP_I32_SHL, OP_I32_ADD);
+                this.localTee(addrL);
+                this.localGet(addrL); this.emit(OP_F64_LOAD, 0x00, 0x00);
+                this.emitNumExpr(stmt.value);
+                this.emit(stmt.op === "+=" ? OP_F64_ADD : OP_F64_SUB, OP_F64_STORE, 0x00, 0x00);
+              }
+            } else if (ht.elemType === "u8") {
+              if (stmt.op === "=") {
+                this.localGet(ht.dpLocal); this.emitExprAsI32(stmt.index); this.emit(OP_I32_ADD);
+                this.emitExprAsI32(stmt.value);
+                this.emit(OP_I32_STORE8, 0x00, 0x00);
+              } else {
+                const addrL = this.allocI32();
+                this.localGet(ht.dpLocal); this.emitExprAsI32(stmt.index); this.emit(OP_I32_ADD);
+                this.localTee(addrL);
+                this.localGet(addrL); this.emit(OP_I32_LOAD8_U, 0x00, 0x00);
+                this.emitExprAsI32(stmt.value);
+                this.emit(stmt.op === "+=" ? OP_I32_ADD : OP_I32_SUB, OP_I32_STORE8, 0x00, 0x00);
+              }
+            } else {
+              if (stmt.op === "=") {
+                this.localGet(ht.dpLocal); this.emitExprAsI32(stmt.index); this.i32Const(2); this.emit(OP_I32_SHL, OP_I32_ADD);
+                this.emitExprAsI32(stmt.value);
+                this.emit(OP_I32_STORE, 0x00, 0x00);
+              } else {
+                const addrL = this.allocI32();
+                this.localGet(ht.dpLocal); this.emitExprAsI32(stmt.index); this.i32Const(2); this.emit(OP_I32_SHL, OP_I32_ADD);
+                this.localTee(addrL);
+                this.localGet(addrL); this.emit(OP_I32_LOAD, 0x00, 0x00);
+                this.emitExprAsI32(stmt.value);
+                this.emit(stmt.op === "+=" ? OP_I32_ADD : OP_I32_SUB, OP_I32_STORE, 0x00, 0x00);
+              }
+            }
+            return;
+          }
+        }
         const objL = this.allocI32();
         this.emitExpr(stmt.target, false);
         this.localSet(objL);
@@ -2759,48 +2921,206 @@ class FnBuilder {
           const fSlot = this.f64Locals.get(stmt.iterVar);
           const wSlot = this.wasmLocals.get(stmt.iterVar);
 
-          this.emit(OP_BLOCK, BLOCK_VOID);
-          const breakTarget = this.blockDepth;
-          this.emit(OP_LOOP, BLOCK_VOID);
-          this.localGet(idxLocal);
-          this.localGet(endLocal);
-          this.emit(stmt.iterable.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
-          this.emit(OP_BR_IF, ...uleb(1));
-
-          this.emitFuel(1, true);
-          if (needsVar) {
-            if (fSlot !== undefined) {
-              this.localGet(idxLocal);
-              this.emit(OP_F64_CONVERT_I32_S);
-              this.localSet(fSlot);
-            } else if (wSlot !== undefined) {
-              this.localGet(idxLocal);
-              this.call(FN.box_i32);
-              this.localSet(wSlot);
-            } else {
-              this.pushStrPtrLen(stmt.iterVar);
-              this.localGet(idxLocal);
-              this.call(FN.box_i32);
-              this.call(FN.set_local);
+          // Bet 133: Loop-invariant affine typed-array & `soa Struct[]` column `(dp, len)` hoisting in Safe WASM!
+          const EK_MAP: Record<string, number> = { u8: 0, u32: 4, i32: 5, f64: 9 };
+          const hoistArrays: Array<{ key: string; targetExpr: Expr; rootName: string; elemType: string; ek: number; stride: number; minOff: number; maxOff: number }> = [];
+          let iterUntainted = false;
+          if (this.lm && stmt.iterVar !== "_" && this.hoistedLoopTbufs.size === 0) {
+            const cands = new Map<string, { targetExpr: Expr; rootName: string; elemType: string; ek: number; stride: number; minOff: number; maxOff: number }>();
+            const tainted = new Set<string>();
+            let hasNested = false;
+            const rec = (key: string, targetExpr: Expr, rootName: string, elemType: string, stride: number, off: number) => {
+              if (!(elemType in EK_MAP)) return;
+              const prev = cands.get(key);
+              if (!prev) cands.set(key, { targetExpr, rootName, elemType, ek: EK_MAP[elemType]!, stride, minOff: off, maxOff: off });
+              else if (prev.stride !== stride) tainted.add(rootName);
+              else {
+                if (off < prev.minOff) prev.minOff = off;
+                if (off > prev.maxOff) prev.maxOff = off;
+              }
+            };
+            const scanE = (ex: Expr, inArg: boolean): void => {
+              switch (ex.kind) {
+                case "ident": if (inArg) tainted.add(ex.name); break;
+                case "index": {
+                  const aff = ex.index.kind !== "range" ? this.matchHoistedIterAffine(ex.index, stmt.iterVar) : undefined;
+                  const dirElem = aff && ex.object.kind === "ident" ? this.localNumArrayElem.get(ex.object.name) : undefined;
+                  const soaCol = aff && ex.object.kind === "prop" ? this.resolveSoaCol(ex.object) : undefined;
+                  if (aff && dirElem && ex.object.kind === "ident") {
+                    rec(ex.object.name, ex.object, ex.object.name, dirElem, aff.stride, aff.off);
+                  } else if (aff && soaCol) {
+                    rec(soaCol.key, ex.object, soaCol.soaVar, soaCol.elemType, aff.stride, aff.off);
+                  } else {
+                    scanE(ex.object, inArg);
+                  }
+                  if (ex.index.kind === "range") { scanE(ex.index.start, false); scanE(ex.index.end, false); }
+                  else scanE(ex.index, false);
+                  break;
+                }
+                case "binary": scanE(ex.left, false); scanE(ex.right, false); break;
+                case "unary": scanE(ex.expr, false); break;
+                case "ternary": scanE(ex.cond, false); scanE(ex.thenExpr, false); scanE(ex.elseExpr, false); break;
+                case "prop": scanE(ex.object, inArg); break;
+                case "call":
+                  if (ex.callee.kind === "prop" && ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(ex.callee.prop)) {
+                    scanE(ex.callee.object, false);
+                    for (const a of ex.args) scanE(a, false);
+                  } else {
+                    scanE(ex.callee, true);
+                    for (const a of ex.args) scanE(a, true);
+                  }
+                  for (const na of ex.namedArgs) scanE(na.value, true);
+                  break;
+                case "pipe":
+                  scanE(ex.left, true);
+                  if (ex.stage.kind === "verb") for (const a of ex.stage.args) scanE(a, true);
+                  break;
+              }
+            };
+            const scanS = (ss: Stmt[]): void => {
+              for (const st of ss) {
+                if (st.kind === "for") { hasNested = true; return; }
+                if (st.kind === "assign") { tainted.add(st.name); scanE(st.value, false); }
+                else if (st.kind === "index_assign") {
+                  const aff = this.matchHoistedIterAffine(st.index, stmt.iterVar);
+                  const dirElem = aff && st.target.kind === "ident" ? this.localNumArrayElem.get(st.target.name) : undefined;
+                  const soaCol = aff && st.target.kind === "prop" ? this.resolveSoaCol(st.target) : undefined;
+                  if (aff && dirElem && st.target.kind === "ident") {
+                    rec(st.target.name, st.target, st.target.name, dirElem, aff.stride, aff.off);
+                  } else if (aff && soaCol) {
+                    rec(soaCol.key, st.target, soaCol.soaVar, soaCol.elemType, aff.stride, aff.off);
+                  } else if (st.target.kind === "ident") {
+                    tainted.add(st.target.name);
+                  } else if (st.target.kind === "prop" && st.target.object.kind === "ident") {
+                    tainted.add(st.target.object.name);
+                  }
+                  scanE(st.index, false); scanE(st.value, false);
+                } else if (st.kind === "if") { scanE(st.cond, false); scanS(st.thenBranch); scanS(st.elseBranch); }
+                else if (st.kind === "return" && st.value) scanE(st.value, false);
+                else if (st.kind === "expr") scanE(st.expr, false);
+              }
+            };
+            scanS(stmt.body);
+            if (!hasNested && !tainted.has(stmt.iterVar)) {
+              iterUntainted = true;
+              for (const [key, info] of cands) {
+                if (!tainted.has(info.rootName) && hoistArrays.length < 8) hoistArrays.push({ key, ...info });
+              }
             }
           }
 
-          this.emit(OP_BLOCK, BLOCK_VOID);
-          const continueTarget = this.blockDepth;
-          this.loopBreakDepths.push(breakTarget);
-          this.loopContinueDepths.push(continueTarget);
-          this.emitStmts(stmt.body);
-          this.loopContinueDepths.pop();
-          this.loopBreakDepths.pop();
-          this.emit(OP_END);
+          const emitRangeLoopBody = () => {
+            this.emit(OP_BLOCK, BLOCK_VOID);
+            const breakTarget = this.blockDepth;
+            this.emit(OP_LOOP, BLOCK_VOID);
+            this.localGet(idxLocal);
+            this.localGet(endLocal);
+            this.emit(stmt.iterable.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
+            this.emit(OP_BR_IF, ...uleb(1));
 
-          this.localGet(idxLocal);
-          this.i32Const(1);
-          this.emit(OP_I32_ADD);
-          this.localSet(idxLocal);
-          this.emit(OP_BR, ...uleb(0));
-          this.emit(OP_END);
-          this.emit(OP_END);
+            this.emitFuel(1, true);
+            if (needsVar) {
+              if (fSlot !== undefined) {
+                this.localGet(idxLocal);
+                this.emit(OP_F64_CONVERT_I32_S);
+                this.localSet(fSlot);
+              } else if (wSlot !== undefined) {
+                this.localGet(idxLocal);
+                this.call(FN.box_i32);
+                this.localSet(wSlot);
+              } else {
+                this.pushStrPtrLen(stmt.iterVar);
+                this.localGet(idxLocal);
+                this.call(FN.box_i32);
+                this.call(FN.set_local);
+              }
+            }
+
+            this.emit(OP_BLOCK, BLOCK_VOID);
+            const continueTarget = this.blockDepth;
+            this.loopBreakDepths.push(breakTarget);
+            this.loopContinueDepths.push(continueTarget);
+            this.emitStmts(stmt.body);
+            this.loopContinueDepths.pop();
+            this.loopBreakDepths.pop();
+            this.emit(OP_END);
+
+            this.localGet(idxLocal);
+            this.i32Const(1);
+            this.emit(OP_I32_ADD);
+            this.localSet(idxLocal);
+            this.emit(OP_BR, ...uleb(0));
+            this.emit(OP_END);
+            this.emit(OP_END);
+          };
+
+          if (hoistArrays.length > 0 && this.lm) {
+            const okLocal = this.allocI32();
+            let minStartReq = 0;
+            for (const ha of hoistArrays) {
+              if (ha.minOff < 0) {
+                const req = Math.ceil(-ha.minOff / ha.stride);
+                if (req > minStartReq) minStartReq = req;
+              }
+            }
+            this.localGet(idxLocal); this.i32Const(minStartReq); this.emit(OP_I32_GE_S); this.localSet(okLocal);
+            const dpLocals: number[] = [];
+            for (const ha of hoistArrays) {
+              const dpL = this.allocI32();
+              dpLocals.push(dpL);
+              this.localGet(okLocal);
+              this.emit(OP_IF, BLOCK_VOID);
+              const hL = this.allocI32();
+              const pL = this.allocI32();
+              this.emitExpr(ha.targetExpr, false);
+              this.localTee(hL);
+              this.i32Const(LM_TAG); this.emit(OP_I32_AND);
+              this.emit(OP_IF, BLOCK_VOID);
+              this.localGet(hL); this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND); this.localTee(pL);
+              this.emit(OP_I32_LOAD, 0x00, 0x00); this.i32Const(1); this.emit(OP_I32_EQ);
+              this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 0x0c); this.i32Const(ha.ek); this.emit(OP_I32_EQ);
+              this.emit(OP_I32_AND);
+              this.emit(OP_IF, BLOCK_VOID);
+              this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 0x10); this.localSet(dpL);
+              if (ha.stride === 1) {
+                this.localGet(endLocal);
+                this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 0x04);
+                if (ha.maxOff > 0) { this.i32Const(ha.maxOff); this.emit(OP_I32_SUB); }
+                this.emit(stmt.iterable.inclusive ? OP_I32_LT_S : OP_I32_LE_S);
+              } else {
+                this.localGet(endLocal); this.emit(0xac); // i64.extend_i32_s
+                if (!stmt.iterable.inclusive) { this.i64Const(1n); this.emit(0x7d); } // i64.sub
+                this.i64Const(BigInt(ha.stride)); this.emit(0x7e); // i64.mul
+                if (ha.maxOff !== 0) { this.i64Const(BigInt(ha.maxOff)); this.emit(0x7c); } // i64.add
+                this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 0x04); this.emit(0xad); // i64.extend_i32_u
+                this.emit(0x53); // i64.lt_s
+              }
+              this.localSet(okLocal);
+              this.emit(OP_ELSE);
+              this.i32Const(0); this.localSet(okLocal);
+              this.emit(OP_END);
+              this.emit(OP_ELSE);
+              this.i32Const(0); this.localSet(okLocal);
+              this.emit(OP_END);
+              this.emit(OP_END);
+            }
+            this.localGet(okLocal);
+            this.emit(OP_IF, BLOCK_VOID);
+            for (let hi = 0; hi < hoistArrays.length; hi++) {
+              const ha = hoistArrays[hi]!;
+              this.hoistedLoopTbufs.set(ha.key, { dpLocal: dpLocals[hi]!, elemType: ha.elemType, iterVar: stmt.iterVar, stride: ha.stride, minOff: ha.minOff, maxOff: ha.maxOff });
+            }
+            if (iterUntainted) this.hoistedLoopIterI32.set(stmt.iterVar, idxLocal);
+            emitRangeLoopBody();
+            this.hoistedLoopTbufs.clear();
+            this.hoistedLoopIterI32.delete(stmt.iterVar);
+            this.emit(OP_ELSE);
+            emitRangeLoopBody();
+            this.emit(OP_END);
+            return;
+          }
+
+          emitRangeLoopBody();
           return;
         }
 
