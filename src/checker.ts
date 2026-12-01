@@ -978,6 +978,13 @@ export function check(rawProgram: Program): CheckedProgram {
         });
         return;
       case "expr":
+        if (stmt.expr.kind === "ident" && stmt.expr.name === "let" && !activeLocals.has("let")) {
+          diagnostics.push({
+            severity: "warning",
+            message: "Verin does not use 'let' for local bindings; assign directly (e.g. 'x = ...')",
+            span: stmt.span,
+          });
+        }
         checkExpr(stmt.expr, fromState);
         return;
     }

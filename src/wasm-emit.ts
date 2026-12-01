@@ -904,6 +904,9 @@ class FnBuilder {
         if (s.kind === "assign") {
           recordAssign(s.name, s.value);
           scanExpr(s.value);
+        } else if (s.kind === "var") {
+          recordAssign(s.decl.name, s.decl.init);
+          scanExpr(s.decl.init);
         } else if (s.kind === "index_assign") {
           scanExpr(s.target);
           scanExpr(s.index);
@@ -2287,6 +2290,24 @@ class FnBuilder {
     this.emitFuel(1);
     switch (stmt.kind) {
       case "var": {
+        const fSlot = this.f64Locals.get(stmt.decl.name);
+        if (fSlot !== undefined) {
+          this.emitNumExpr(stmt.decl.init);
+          this.localSet(fSlot);
+          return;
+        }
+        const bSlot = this.boolLocals.get(stmt.decl.name);
+        if (bSlot !== undefined) {
+          this.emitBoolExpr(stmt.decl.init);
+          this.localSet(bSlot);
+          return;
+        }
+        const wSlot = this.wasmLocals.get(stmt.decl.name);
+        if (wSlot !== undefined) {
+          this.emitExpr(stmt.decl.init, false);
+          this.localSet(wSlot);
+          return;
+        }
         this.pushStrPtrLen(stmt.decl.name);
         this.emitExpr(stmt.decl.init, false);
         this.i32Const(1);
