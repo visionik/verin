@@ -8,8 +8,17 @@ import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts"
 export interface EmitLlvmOptions extends EmitWasmOptions {
   /** Optional LLVM target triple (defaults to host / unspecified so `clang` picks native target). */
   targetTriple?: string;
-  /** Prefix for exported C symbols (defaults to `"verin_machine"`). */
+  /** Prefix for exported C symbols (defaults to `"verin_"` -> `verin_machine_*`, `verin_view_*`). */
   symbolPrefix?: string;
+}
+
+/** Normalizes a native C symbol prefix (defaults to `"verin_"`). */
+export function normalizeSymbolPrefix(raw?: string): string {
+  if (!raw || !raw.trim()) return "verin_";
+  let clean = raw.trim().replace(/[^A-Za-z0-9_]+/g, "_");
+  if (/^[0-9]/.test(clean)) clean = "_" + clean;
+  if (!clean.endsWith("_")) clean += "_";
+  return clean;
 }
 
 /**
@@ -1149,6 +1158,8 @@ class LlvmFnBuilder {
               for (const p of e.parts) if (p.kind === "expr") checkExprUse(p.expr); break;
             case "range":
               checkExprUse(e.start); checkExprUse(e.end); break;
+            case "quantifier":
+              checkExprUse(e.domain); checkExprUse(e.body); break;
             case "pipe":
               checkExprUse(e.left);
               if (e.stage.kind === "verb") {
@@ -1479,6 +1490,7 @@ class LlvmFnBuilder {
           if (e.capExpr) markEscapeExpr(e.capExpr);
           break;
         case "range": markEscapeExpr(e.start); markEscapeExpr(e.end); break;
+        case "quantifier": markEscapeExpr(e.domain); markEscapeExpr(e.body); break;
         case "string": case "shell": for (const p of e.parts) if (p.kind === "expr") markEscapeExpr(p.expr); break;
         case "pipe": markEscapeExpr(e.left); if (e.stage.kind === "lambda") markEscapeExpr(e.stage.body); else if (e.stage.kind === "verb") for (const a of e.stage.args) markEscapeExpr(a); break;
         case "match": markEscapeExpr(e.subject); for (const a of e.arms) { if (a.guard) markEscapeExpr(a.guard); scanStackEscape(a.body); } break;
@@ -5298,6 +5310,111 @@ class LlvmFnBuilder {
           return r;
         }
         break;
+      case "quantifier": {
+        const isForall = expr.op === "forall";
+        const resSlot = this.allocaSlot("i1", "qres_");
+        this.emit(`store i1 ${isForall ? "true" : "false"}, ptr ${resSlot}, align 1`);
+        const prevSlot = this.localSlots.get(expr.iterVar);
+
+        if (expr.domain.kind === "range") {
+          const idxSlot = this.allocaSlot("i32", "qi_");
+          const iterSlot = this.allocaSlot("i64", "qv_");
+          const startV = this.emitI32Expr(expr.domain.start);
+          const endV = this.emitI32Expr(expr.domain.end);
+          this.emit(`store i32 ${startV}, ptr ${idxSlot}, align 4`);
+          this.localSlots.set(expr.iterVar, { ptr: iterSlot, ty: "i64" });
+
+          const headLbl = this.freshLabel("q_head");
+          const bodyLbl = this.freshLabel("q_body");
+          const failLbl = this.freshLabel("q_short");
+          const stepLbl = this.freshLabel("q_step");
+          const exitLbl = this.freshLabel("q_exit");
+          this.emitTerm(`br label %${headLbl}`);
+
+          this.label(headLbl);
+          const ci = this.fresh("qi");
+          const cmp = this.fresh("qcmp");
+          this.emit(`${ci} = load i32, ptr ${idxSlot}, align 4`);
+          this.emit(`${cmp} = icmp ${expr.domain.inclusive ? "sle" : "slt"} i32 ${ci}, ${endV}`);
+          this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+
+          this.label(bodyLbl);
+          this.emitFuel(1, true);
+          const ci64 = this.fresh("qi64");
+          this.emit(`${ci64} = sext i32 ${ci} to i64`);
+          this.emit(`store i64 ${ci64}, ptr ${iterSlot}, align 8`);
+          const cond = this.emitBoolExpr(expr.body);
+          this.emitTerm(
+            isForall
+              ? `br i1 ${cond}, label %${stepLbl}, label %${failLbl}`
+              : `br i1 ${cond}, label %${failLbl}, label %${stepLbl}`,
+          );
+
+          this.label(failLbl);
+          this.emit(`store i1 ${isForall ? "false" : "true"}, ptr ${resSlot}, align 1`);
+          this.emitTerm(`br label %${exitLbl}`);
+
+          this.label(stepLbl);
+          const nextI = this.fresh("qni");
+          this.emit(`${nextI} = add nsw i32 ${ci}, 1`);
+          this.emit(`store i32 ${nextI}, ptr ${idxSlot}, align 4`);
+          this.emitTerm(`br label %${headLbl}`);
+
+          this.label(exitLbl);
+        } else {
+          const listV = this.emitExpr(expr.domain);
+          const lenV = this.fresh("qlen");
+          this.emit(`${lenV} = call i32 @verin_iter_len(i64 ${listV})`);
+          const idxSlot = this.allocaSlot("i32", "qi_");
+          const itemSlot = this.allocaSlot("i64", "qv_");
+          this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
+          this.localSlots.set(expr.iterVar, { ptr: itemSlot, ty: "val" });
+
+          const headLbl = this.freshLabel("q_head");
+          const bodyLbl = this.freshLabel("q_body");
+          const failLbl = this.freshLabel("q_short");
+          const stepLbl = this.freshLabel("q_step");
+          const exitLbl = this.freshLabel("q_exit");
+          this.emitTerm(`br label %${headLbl}`);
+
+          this.label(headLbl);
+          const ci = this.fresh("qi");
+          const cmp = this.fresh("qcmp");
+          this.emit(`${ci} = load i32, ptr ${idxSlot}, align 4`);
+          this.emit(`${cmp} = icmp slt i32 ${ci}, ${lenV}`);
+          this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+
+          this.label(bodyLbl);
+          this.emitFuel(1, true);
+          const item = this.fresh("qit");
+          this.emit(`${item} = call i64 @verin_iter_get(i64 ${listV}, i32 ${ci})`);
+          this.emit(`store i64 ${item}, ptr ${itemSlot}, align 8`);
+          const cond = this.emitBoolExpr(expr.body);
+          this.emitTerm(
+            isForall
+              ? `br i1 ${cond}, label %${stepLbl}, label %${failLbl}`
+              : `br i1 ${cond}, label %${failLbl}, label %${stepLbl}`,
+          );
+
+          this.label(failLbl);
+          this.emit(`store i1 ${isForall ? "false" : "true"}, ptr ${resSlot}, align 1`);
+          this.emitTerm(`br label %${exitLbl}`);
+
+          this.label(stepLbl);
+          const nextI = this.fresh("qni");
+          this.emit(`${nextI} = add nsw i32 ${ci}, 1`);
+          this.emit(`store i32 ${nextI}, ptr ${idxSlot}, align 4`);
+          this.emitTerm(`br label %${headLbl}`);
+
+          this.label(exitLbl);
+        }
+
+        if (prevSlot !== undefined) this.localSlots.set(expr.iterVar, prevSlot);
+        else this.localSlots.delete(expr.iterVar);
+        const out = this.fresh("qout");
+        this.emit(`${out} = load i1, ptr ${resSlot}, align 1`);
+        return out;
+      }
       case "binary":
         if (expr.op === "&&" || expr.op === "||") {
           const slot = this.allocaSlot("i1", "sc_");
@@ -6563,6 +6680,12 @@ class LlvmFnBuilder {
         const e = this.emitExpr(expr.end);
         const r = this.fresh("rng");
         this.emit(`${r} = call i64 @verin_range_new(ptr %m, i64 ${s}, i64 ${e}, i32 ${expr.inclusive ? 1 : 0})`);
+        return r;
+      }
+      case "quantifier": {
+        const b = this.emitBoolExpr(expr);
+        const r = this.fresh("qbox");
+        this.emit(`${r} = select i1 ${b}, i64 ${VERIN_TRUE}, i64 ${VERIN_FALSE}`);
         return r;
       }
       case "call":
@@ -10226,6 +10349,7 @@ class LlvmFnBuilder {
 }
 
 export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {}): string {
+  const pfx = normalizeSymbolPrefix(options.symbolPrefix);
   const isWasm32 = (options.targetTriple ?? "").startsWith("wasm32");
   const sizeTy = isWasm32 ? "i32" : "i64";
   const llvmTarget = options.target ?? defaultLlvmTarget();
@@ -10804,7 +10928,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         }
       }
     }
-    fnsOut.push(b.finish(`define void @verin_machine_init(ptr noalias %m)`));
+    fnsOut.push(b.finish(`define internal void @verin_machine_init(ptr noalias %m)`));
   }
 
   const specializeStepFast = isOptBetEnabled("step_fast_specialize", true);
@@ -10845,10 +10969,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const hasAnyExitWork = checked.states.some((st) => st.exit.length > 0);
   const hasAnySafety =
     ir.mode !== "raw" && checked.program.invariants.length + checked.program.ensures.length > 0;
-  const enterFnSym = specializeStepFast ? "@verin_enter_state_impl" : "@verin_machine_enter_state";
-  const exitFnSym = specializeStepFast ? "@verin_exit_state_impl" : "@verin_machine_exit_state";
-  const handleFnSym = specializeStepFast ? "@verin_handle_event_impl" : "@verin_machine_handle_event";
-  const invFnSym = specializeStepFast ? "@verin_check_invariants_impl" : "@verin_machine_check_invariants";
+  const enterFnSym = specializeStepFast ? "@verin_enter_state_impl" : `@${pfx}machine_enter_state`;
+  const exitFnSym = specializeStepFast ? "@verin_exit_state_impl" : `@${pfx}machine_exit_state`;
+  const handleFnSym = specializeStepFast ? "@verin_handle_event_impl" : `@${pfx}machine_handle_event`;
+  const invFnSym = specializeStepFast ? "@verin_check_invariants_impl" : `@${pfx}machine_check_invariants`;
 
   // 3. verin_machine_enter_state(ptr %m, i32 %state_id)
   {
@@ -10894,10 +11018,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (specializeStepFast) {
       fnsOut.push(b.finish(`define internal void @verin_enter_state_impl(ptr noalias %m, i32 %state_id)`));
       fnsOut.push(
-        `define void @verin_machine_enter_state(ptr noalias %m, i32 %state_id) {\nentry:\n  tail call void @verin_enter_state_impl(ptr %m, i32 %state_id)\n  ret void\n}`,
+        `define internal void @${pfx}machine_enter_state(ptr noalias %m, i32 %state_id) {\nentry:\n  tail call void @verin_enter_state_impl(ptr %m, i32 %state_id)\n  ret void\n}`,
       );
     } else {
-      fnsOut.push(b.finish(`define void @verin_machine_enter_state(ptr noalias %m, i32 %state_id)`));
+      fnsOut.push(b.finish(`define internal void @${pfx}machine_enter_state(ptr noalias %m, i32 %state_id)`));
     }
   }
 
@@ -10921,10 +11045,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (specializeStepFast) {
       fnsOut.push(b.finish(`define internal void @verin_exit_state_impl(ptr noalias %m, i32 %state_id)`));
       fnsOut.push(
-        `define void @verin_machine_exit_state(ptr noalias %m, i32 %state_id) {\nentry:\n  tail call void @verin_exit_state_impl(ptr %m, i32 %state_id)\n  ret void\n}`,
+        `define internal void @${pfx}machine_exit_state(ptr noalias %m, i32 %state_id) {\nentry:\n  tail call void @verin_exit_state_impl(ptr %m, i32 %state_id)\n  ret void\n}`,
       );
     } else {
-      fnsOut.push(b.finish(`define void @verin_machine_exit_state(ptr noalias %m, i32 %state_id)`));
+      fnsOut.push(b.finish(`define internal void @${pfx}machine_exit_state(ptr noalias %m, i32 %state_id)`));
     }
   }
 
@@ -11039,14 +11163,14 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
           : implIr,
       );
       fnsOut.push(
-        `define i32 @verin_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id) {\nentry:\n  %r = tail call i32 @verin_handle_event_impl(ptr %m, i32 %state_id, i32 %event_id)\n  ret i32 %r\n}`,
+        `define internal i32 @${pfx}machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id) {\nentry:\n  %r = tail call i32 @verin_handle_event_impl(ptr %m, i32 %state_id, i32 %event_id)\n  ret i32 %r\n}`,
       );
     } else {
-      fnsOut.push(b.finish(`define i32 @verin_machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id)`));
+      fnsOut.push(b.finish(`define internal i32 @${pfx}machine_handle_event(ptr noalias %m, i32 %state_id, i32 %event_id)`));
     }
   }
 
-  // 6. verin_machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed; elided in raw mode!)
+  // 6. <pfx>machine_check_invariants(ptr %m) -> i32 (1 = ok, -(idx+1) = failed; elided in raw mode!)
   {
     const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
     if (ir.mode !== "raw") {
@@ -11067,10 +11191,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (specializeStepFast) {
       fnsOut.push(b.finish(`define internal i32 @verin_check_invariants_impl(ptr noalias %m)`));
       fnsOut.push(
-        `define i32 @verin_machine_check_invariants(ptr noalias %m) {\nentry:\n  %r = tail call i32 @verin_check_invariants_impl(ptr %m)\n  ret i32 %r\n}`,
+        `define i32 @${pfx}machine_check_invariants(ptr noalias %m) {\nentry:\n  %r = tail call i32 @verin_check_invariants_impl(ptr %m)\n  ret i32 %r\n}`,
       );
     } else {
-      fnsOut.push(b.finish(`define i32 @verin_machine_check_invariants(ptr noalias %m)`));
+      fnsOut.push(b.finish(`define i32 @${pfx}machine_check_invariants(ptr noalias %m)`));
     }
   }
 
@@ -11147,7 +11271,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         "ptr noalias %out",
       ].join(", ");
       fnsOut.push(
-        `define void @verin_view_${sanitizeSym(vw.name)}(${sigParams}) {\nentry:\n  %res = call fastcc ${retSLayout.llTypeName} ${helperName}(${callArgs})\n  store ${retSLayout.llTypeName} %res, ptr %out, align 8\n  ret void\n}`,
+        `define void @${pfx}view_${sanitizeSym(vw.name)}(${sigParams}) {\nentry:\n  %res = call fastcc ${retSLayout.llTypeName} ${helperName}(${callArgs})\n  store ${retSLayout.llTypeName} %res, ptr %out, align 8\n  ret void\n}`,
       );
       continue;
     }
@@ -11175,7 +11299,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       "ptr noalias %m",
       ...vw.params.map((_, i) => (pAbis[i] === "f64" ? `double %arg${i}` : pAbis[i] === "i1" ? `i1 %arg${i}` : `i64 %arg${i}`)),
     ].join(", ");
-    fnsOut.push(vb.finish(`define ${llRet} @verin_view_${sanitizeSym(vw.name)}(${sigParams})`));
+    fnsOut.push(vb.finish(`define ${llRet} @${pfx}view_${sanitizeSym(vw.name)}(${sigParams})`));
   }
   {
     const b = new LlvmFnBuilder(ir, strings, "i64", true, userFnAbis, autoStructs, undefined, scalarStructs);
@@ -11290,7 +11414,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     }
     b.label(defLbl);
     b.emitTerm(`ret i64 ${VERIN_NULL}`);
-    fnsOut.push(b.finish(`define i64 @verin_machine_eval_view(ptr noalias %m, i32 %view_id, ptr %args, i32 %argc)`));
+    fnsOut.push(b.finish(`define i64 @${pfx}machine_eval_view(ptr noalias %m, i32 %view_id, ptr %args, i32 %argc)`));
   }
 
   // 8. verin_machine_step_fast(ptr %m, i32 %event_id, ptr %args, i32 %argc) -> i32
@@ -11456,8 +11580,8 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const stepHint = specializeStepFast && !isRawStep && handleEventIrBytes < 20000 ? " inlinehint" : "";
     fnsOut.push(b.finish(`define i32 @${fnName}(ptr noalias %m, i32 %event_id, ptr %args, i32 %argc)${stepHint}`));
   };
-  emitStepFn("verin_machine_step_fast", false, ir.mode === "raw");
-  emitStepFn("verin_machine_step_raw", true, true);
+  emitStepFn(`${pfx}machine_step_fast`, false, ir.mode === "raw");
+  emitStepFn(`${pfx}machine_step_raw`, true, true);
 
   // 8b. verin_machine_snapshot_json(ptr %m) -> i64 (VerinStr containing durable JSON snapshot)
   {
@@ -11543,10 +11667,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const outJson = b.fresh("sjson");
     b.emit(`${outJson} = call i64 @verin_json_encode(ptr %m, i64 ${snap})`);
     b.emitTerm(`ret i64 ${outJson}`);
-    fnsOut.push(b.finish(`define i64 @verin_machine_snapshot_json(ptr noalias %m)`));
+    fnsOut.push(b.finish(`define i64 @${pfx}machine_snapshot_json(ptr noalias %m)`));
   }
 
-  // 8c. verin_machine_migrate(ptr %m, i32 %mig_idx) -> i32 (1 = ran, 0 = unknown idx)
+  // 8c. <pfx>machine_migrate(ptr %m, i32 %mig_idx) -> i32 (1 = ran, 0 = unknown idx)
   const migrations = checked.program.migrations ?? [];
   {
     const b = new LlvmFnBuilder(ir, strings, "i32", false, userFnAbis, autoStructs, undefined, scalarStructs);
@@ -11566,7 +11690,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       b.label(nextLbl);
     }
     b.emitTerm(`ret i32 0`);
-    fnsOut.push(b.finish(`define i32 @verin_machine_migrate(ptr noalias %m, i32 %mig_idx)`));
+    fnsOut.push(b.finish(`define i32 @${pfx}machine_migrate(ptr noalias %m, i32 %mig_idx)`));
   }
 
   // 8d. verin_machine_restore_json(ptr %m, i64 %json_str) -> i32
@@ -11730,7 +11854,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         b.emit(`${fd} = call double @verin_unbox_f64(i64 ${fv})`);
         b.emit(`store double ${fd}, ptr ${fp}, align 8`);
       } else {
-        b.emit(`call void @verin_store_durable(ptr %m, ptr ${fp}, i64 ${fv})`);
+        b.emit(`call void @verin_restore_slot(ptr %m, ptr ${fp}, i64 ${fv})`);
       }
       b.emitTerm(`br label %${skipLbl}`);
       b.label(skipLbl);
@@ -11772,7 +11896,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       b.emit(`${meqB} = icmp ne i32 ${meq}, 0`);
       b.emitTerm(`br i1 ${meqB}, label %${runLbl}, label %${nextLbl}`);
       b.label(runLbl);
-      b.emit(`call i32 @verin_machine_migrate(ptr %m, i32 ${mi})`);
+      b.emit(`call i32 @${pfx}machine_migrate(ptr %m, i32 ${mi})`);
       b.emit(`store i32 1, ptr ${migFlag}, align 4`);
       b.emitTerm(`br label %${afterVerLbl}`);
       b.label(nextLbl);
@@ -11787,7 +11911,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       const invFail = b.fresh("rst_invf");
       const invBadLbl = b.freshLabel("rst_inv_bad");
       const invOkLbl = b.freshLabel("rst_inv_ok");
-      b.emit(`${invRes} = call i32 @verin_machine_check_invariants(ptr %m)`);
+      b.emit(`${invRes} = call i32 @${pfx}machine_check_invariants(ptr %m)`);
       b.emit(`${invFail} = icmp slt i32 ${invRes}, 0`);
       b.emitTerm(`br i1 ${invFail}, label %${invBadLbl}, label %${invOkLbl}`);
       b.label(invBadLbl);
@@ -11797,15 +11921,99 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const retCode = b.fresh("rst_rc");
     b.emit(`${retCode} = load i32, ptr ${migFlag}, align 4`);
     b.emitTerm(`ret i32 ${retCode}`);
-    fnsOut.push(b.finish(`define i32 @verin_machine_restore_json(ptr noalias %m, i64 %json_str)`));
+    fnsOut.push(b.finish(`define i32 @${pfx}machine_restore_json(ptr noalias %m, i64 %json_str)`));
   }
 
-  // 9. verin_machine_new / verin_machine_set_input / verin_machine_start / verin_machine_free
+  // 8e. <pfx>machine_set_inputs_json(ptr %m, ptr %buf, size_t %len) -> i32 (count set, or -1 on invalid JSON)
+  {
+    const b = new LlvmFnBuilder(ir, strings, "i32", false);
+    const badLbl = b.freshLabel("sinp_bad");
+    const parseLbl = b.freshLabel("sinp_parse");
+    const nullBuf = b.fresh("sinp_nb");
+    const zeroLen = b.fresh("sinp_zl");
+    const isBad = b.fresh("sinp_badc");
+    b.emit(`${nullBuf} = icmp eq ptr %buf, null`);
+    b.emit(`${zeroLen} = icmp eq ${sizeTy} %len, 0`);
+    b.emit(`${isBad} = or i1 ${nullBuf}, ${zeroLen}`);
+    b.emitTerm(`br i1 ${isBad}, label %${badLbl}, label %${parseLbl}`);
+    b.label(badLbl);
+    b.emitTerm(`ret i32 -1`);
+    b.label(parseLbl);
+    const len32 = isWasm32 ? "%len" : (() => { const r = b.fresh("sinp_l32"); b.emit(`${r} = trunc i64 %len to i32`); return r; })();
+    const sv = b.fresh("sinp_sv");
+    const dec = b.fresh("sinp_dec");
+    const isRec = b.fresh("sinp_ir");
+    const isRecB = b.fresh("sinp_irb");
+    const okRecLbl = b.freshLabel("sinp_okrec");
+    const badRecLbl = b.freshLabel("sinp_badrec");
+    b.emit(`${sv} = call i64 @verin_str_lit(ptr %m, ptr %buf, i32 ${len32})`);
+    b.emit(`${dec} = call i64 @verin_json_decode(ptr %m, i64 ${sv})`);
+    b.emit(`${isRec} = call i32 @verin_is_record(i64 ${dec})`);
+    b.emit(`${isRecB} = icmp ne i32 ${isRec}, 0`);
+    b.emitTerm(`br i1 ${isRecB}, label %${okRecLbl}, label %${badRecLbl}`);
+    b.label(badRecLbl);
+    b.emit(`call void @verin_rt_reset_step(ptr %m)`);
+    b.emitTerm(`ret i32 -1`);
+    b.label(okRecLbl);
+    const cntSlot = b.allocaSlot("i32", "sinp_c_");
+    b.emit(`store i32 0, ptr ${cntSlot}, align 4`);
+    for (const f of ir.fields) {
+      if (f.scope !== "input") continue;
+      const fk = strings.intern(f.name);
+      const hp = b.fresh("sinp_hf");
+      const hpb = b.fresh("sinp_hfb");
+      const setLbl = b.freshLabel(`sinp_set_${f.structFieldIdx}`);
+      const skipLbl = b.freshLabel(`sinp_skip_${f.structFieldIdx}`);
+      b.emit(`${hp} = call i32 @verin_has_prop_sstr(i64 ${dec}, ptr ${fk.sstrSym})`);
+      b.emit(`${hpb} = icmp ne i32 ${hp}, 0`);
+      b.emitTerm(`br i1 ${hpb}, label %${setLbl}, label %${skipLbl}`);
+      b.label(setLbl);
+      const fv = b.fresh("sinp_fv");
+      b.emit(`${fv} = call i64 @verin_get_prop_sstr(ptr %m, i64 ${dec}, ptr ${fk.sstrSym})`);
+      const fp = b.emitFieldPtr(f.structFieldIdx);
+      if (f.irType === "f64") {
+        const fd = b.fresh("sinp_fd");
+        b.emit(`${fd} = call double @verin_unbox_f64(i64 ${fv})`);
+        b.emit(`store double ${fd}, ptr ${fp}, align 8`);
+      } else {
+        b.emit(`call void @verin_store_durable(ptr %m, ptr ${fp}, i64 ${fv})`);
+      }
+      const cOld = b.fresh("sinp_co");
+      const cNew = b.fresh("sinp_cn");
+      b.emit(`${cOld} = load i32, ptr ${cntSlot}, align 4`);
+      b.emit(`${cNew} = add nsw i32 ${cOld}, 1`);
+      b.emit(`store i32 ${cNew}, ptr ${cntSlot}, align 4`);
+      b.emitTerm(`br label %${skipLbl}`);
+      b.label(skipLbl);
+    }
+    b.emit(`call void @verin_rt_reset_step(ptr %m)`);
+    const outCnt = b.fresh("sinp_out");
+    b.emit(`${outCnt} = load i32, ptr ${cntSlot}, align 4`);
+    b.emitTerm(`ret i32 ${outCnt}`);
+    fnsOut.push(b.finish(`define i32 @${pfx}machine_set_inputs_json(ptr noalias %m, ptr %buf, ${sizeTy} %len)`));
+  }
+
+  // 9. <pfx>machine_new / start / free / save / restore / clone / emit_* / state_id / is_done / set_input_*
   const fieldTypes = ir.fields.map((f) => (f.irType === "f64" ? "double" : "i64"));
   const machineStruct = `%MachineState = type { %VerinRtHeader${fieldTypes.length > 0 ? ", " + fieldTypes.join(", ") : ""} }`;
 
+  const cloneFieldCopies = ir.fields
+    .map((f) =>
+      f.irType === "f64"
+        ? `  %cl_sp_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %src, i32 0, i32 ${f.structFieldIdx}
+  %cl_dp_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %dst, i32 0, i32 ${f.structFieldIdx}
+  %cl_dv_${f.structFieldIdx} = load double, ptr %cl_sp_${f.structFieldIdx}, align 8
+  store double %cl_dv_${f.structFieldIdx}, ptr %cl_dp_${f.structFieldIdx}, align 8`
+        : `  %cl_sp_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %src, i32 0, i32 ${f.structFieldIdx}
+  %cl_dp_${f.structFieldIdx} = getelementptr inbounds %MachineState, ptr %dst, i32 0, i32 ${f.structFieldIdx}
+  %cl_sv_${f.structFieldIdx} = load i64, ptr %cl_sp_${f.structFieldIdx}, align 8
+  %cl_cv_${f.structFieldIdx} = call i64 @verin_clone_durable(ptr %dst, i64 %cl_sv_${f.structFieldIdx})
+  store i64 %cl_cv_${f.structFieldIdx}, ptr %cl_dp_${f.structFieldIdx}, align 8`,
+    )
+    .join("\n");
+
   const lifecycleIr = `
-define ptr @verin_machine_new(i32 %fuel_limit, i8 %fast_mode) {
+define ptr @${pfx}machine_new(i32 %fuel_limit, i8 %fast_mode) {
 entry:
   %szp = getelementptr %MachineState, ptr null, i32 1
   %sz = ptrtoint ptr %szp to ${sizeTy}
@@ -11822,7 +12030,7 @@ ${ir.fields
   ret ptr %raw
 }
 
-define void @verin_machine_start(ptr noalias %m) {
+define void @${pfx}machine_start(ptr noalias %m) {
 entry:
   call void @verin_machine_init(ptr %m)
   call void ${enterFnSym}(ptr %m, i32 ${ir.initialStateId})
@@ -11844,7 +12052,7 @@ start_done:
   ret void
 }
 
-define void @verin_machine_free(ptr %m) {
+define void @${pfx}machine_free(ptr %m) {
 entry:
   %isnull = icmp eq ptr %m, null
   br i1 %isnull, label %done, label %cleanup
@@ -11864,6 +12072,102 @@ ${ir.fields
 done:
   ret void
 }
+
+define i32 @${pfx}machine_save(ptr noalias %m, ptr %out_buf, ${sizeTy} %cap, ptr %out_len) {
+entry:
+  %isnull = icmp eq ptr %m, null
+  br i1 %isnull, label %bad, label %run
+bad:
+  ret i32 -1
+run:
+  %sv = call i64 @${pfx}machine_snapshot_json(ptr %m)
+  %rc = call i32 @verin_str_copy_out(i64 %sv, ptr %out_buf, ${sizeTy} %cap, ptr %out_len)
+  call void @verin_rt_reset_step(ptr %m)
+  ret i32 %rc
+}
+
+define i32 @${pfx}machine_restore(ptr noalias %m, ptr %buf, ${sizeTy} %len) {
+entry:
+  %mnull = icmp eq ptr %m, null
+  %bnull = icmp eq ptr %buf, null
+  %zlen = icmp eq ${sizeTy} %len, 0
+  %b1 = or i1 %mnull, %bnull
+  %badc = or i1 %b1, %zlen
+  br i1 %badc, label %bad, label %run
+bad:
+  ret i32 -1
+run:
+  ${isWasm32 ? "" : "%len32 = trunc i64 %len to i32"}
+  %sv = call i64 @verin_str_lit(ptr %m, ptr %buf, i32 ${isWasm32 ? "%len" : "%len32"})
+  %rc = call i32 @${pfx}machine_restore_json(ptr %m, i64 %sv)
+  call void @verin_rt_reset_step(ptr %m)
+  ret i32 %rc
+}
+
+define ptr @${pfx}machine_clone(ptr %src) {
+entry:
+  %isnull = icmp eq ptr %src, null
+  br i1 %isnull, label %ret_null, label %do_clone
+ret_null:
+  ret ptr null
+do_clone:
+  %szp = getelementptr %MachineState, ptr null, i32 1
+  %sz = ptrtoint ptr %szp to ${sizeTy}
+  %dst = call ptr @calloc(${sizeTy} 1, ${sizeTy} %sz)
+  %st_p = getelementptr inbounds %VerinRtHeader, ptr %src, i32 0, i32 0
+  %st_id = load i32, ptr %st_p, align 4
+  %fl_p = getelementptr inbounds %VerinRtHeader, ptr %src, i32 0, i32 2
+  %fl_lim = load i32, ptr %fl_p, align 4
+  %ci_p = getelementptr inbounds %VerinRtHeader, ptr %src, i32 0, i32 5
+  %ci_v = load i8, ptr %ci_p, align 1
+  %fast_m = xor i8 %ci_v, 1
+  call void @verin_rt_init(ptr %dst, i32 %st_id, i32 %fl_lim, i8 %fast_m)
+  call void @verin_rt_clone_header(ptr %dst, ptr %src)
+${cloneFieldCopies}
+  ret ptr %dst
+}
+
+define i32 @${pfx}machine_emit_count(ptr %m) {
+entry:
+  %n = tail call i32 @verin_rt_emit_count(ptr %m)
+  ret i32 %n
+}
+
+define i32 @${pfx}machine_emit_json(ptr noalias %m, ptr %out_buf, ${sizeTy} %cap, ptr %out_len) {
+entry:
+  %rc = tail call i32 @verin_rt_emit_json(ptr %m, ptr %out_buf, ${sizeTy} %cap, ptr %out_len)
+  ret i32 %rc
+}
+
+define void @${pfx}machine_clear_emits(ptr %m) {
+entry:
+  tail call void @verin_rt_clear_emits(ptr %m)
+  ret void
+}
+
+define i32 @${pfx}machine_state_id(ptr %m) {
+entry:
+  %isnull = icmp eq ptr %m, null
+  br i1 %isnull, label %bad, label %ok
+bad:
+  ret i32 -1
+ok:
+  %p = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0
+  %id = load i32, ptr %p, align 4
+  ret i32 %id
+}
+
+define i8 @${pfx}machine_is_done(ptr %m) {
+entry:
+  %isnull = icmp eq ptr %m, null
+  br i1 %isnull, label %bad, label %ok
+bad:
+  ret i8 0
+ok:
+  %p = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4
+  %d = load i8, ptr %p, align 1
+  ret i8 %d
+}
 `.trim();
 
   // Optional setter helpers for each declared `input` (zero-overhead C ABI!)
@@ -11871,14 +12175,14 @@ done:
     .filter((f) => f.scope === "input")
     .map((f) =>
       f.irType === "f64"
-        ? `define void @verin_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
+        ? `define void @${pfx}machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
 entry:
   %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
   %d = call double @verin_unbox_f64(i64 %val)
   store double %d, ptr %p, align 8
   ret void
 }`
-        : `define void @verin_machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
+        : `define void @${pfx}machine_set_input_${sanitizeSym(f.name)}(ptr noalias %m, i64 %val) {
 entry:
   %p = getelementptr inbounds %MachineState, ptr %m, i32 0, i32 ${f.structFieldIdx}
   call void @verin_store_durable(ptr %m, ptr %p, i64 %val)
@@ -11949,6 +12253,13 @@ entry:
     `declare void @verin_rt_init(ptr, i32, i32, i8)`,
     `declare void @verin_rt_reset_step(ptr)`,
     `declare void @verin_rt_destroy(ptr)`,
+    `declare i32 @verin_str_copy_out(i64, ptr, ${sizeTy}, ptr)`,
+    `declare void @verin_restore_slot(ptr, ptr, i64)`,
+    `declare i64 @verin_clone_durable(ptr, i64)`,
+    `declare void @verin_rt_clone_header(ptr, ptr)`,
+    `declare i32 @verin_rt_emit_count(ptr)`,
+    `declare i32 @verin_rt_emit_json(ptr, ptr, ${sizeTy}, ptr)`,
+    `declare void @verin_rt_clear_emits(ptr)`,
     `declare i64 @verin_box_f64(double)`,
     `declare double @verin_unbox_f64(i64)`,
     `declare i32 @verin_unbox_i32(i64)`,
@@ -12181,7 +12492,9 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     isWasm32,
     unboxTypedEventParams: unboxEventParams,
   });
-  const guard = `VERIN_GEN_${sanitizeSym(options.symbolPrefix ?? "MACHINE").toUpperCase()}_H`;
+  const pfx = normalizeSymbolPrefix(options.symbolPrefix);
+  const macroPfx = pfx.toUpperCase();
+  const guard = `VERIN_GEN_${sanitizeSym(pfx.slice(0, -1) || "MACHINE").toUpperCase()}_H`;
   const enumNamesHdr = new Set([
     ...(checked.program.enums ?? []).map((e) => e.name),
     ...(checked.program.bitsets ?? []).map((b) => b.name),
@@ -12190,7 +12503,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
   const structTypedefsC: string[] = [];
   for (const sLayout of scalarStructsHdr.values()) {
     structTypedefsC.push(
-      `typedef struct ${sLayout.cTypeName} { ${sLayout.fields.map((f) => `${f.cTy} ${sanitizeSym(f.name)};`).join(" ")} } ${sLayout.cTypeName};`,
+      `#ifndef VERIN_STRUCT_${sLayout.cTypeName}_DEFINED\n#define VERIN_STRUCT_${sLayout.cTypeName}_DEFINED\ntypedef struct ${sLayout.cTypeName} { ${sLayout.fields.map((f) => `${f.cTy} ${sanitizeSym(f.name)};`).join(" ")} } ${sLayout.cTypeName};\n#endif`,
     );
   }
   const makeUniqueMacro = (prefix: string, seen: Set<string>, raw: string): string => {
@@ -12202,12 +12515,12 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     return sym;
   };
   const seenMacros = new Set<string>();
-  const stateDefs = ir.states.map((s) => `#define ${makeUniqueMacro("VERIN_STATE_", seenMacros, s.name)} ${s.id}`);
-  const eventDefs = ir.events.map((e) => `#define ${makeUniqueMacro("VERIN_EVENT_", seenMacros, e.name)} ${e.id}`);
-  const viewDefs = ir.views.map((v) => `#define ${makeUniqueMacro("VERIN_VIEW_", seenMacros, v.name)} ${v.id}`);
+  const stateDefs = ir.states.map((s) => `#define ${makeUniqueMacro(`${macroPfx}STATE_`, seenMacros, s.name)} ${s.id}`);
+  const eventDefs = ir.events.map((e) => `#define ${makeUniqueMacro(`${macroPfx}EVENT_`, seenMacros, e.name)} ${e.id}`);
+  const viewDefs = ir.views.map((v) => `#define ${makeUniqueMacro(`${macroPfx}VIEW_`, seenMacros, v.name)} ${v.id}`);
   const bitsetDefs: string[] = [];
   for (const bs of checked.program.bitsets ?? []) {
-    const bsPrefix = `VERIN_BITSET_${sanitizeSym(bs.name).toUpperCase()}_`;
+    const bsPrefix = `${macroPfx}BITSET_${sanitizeSym(bs.name).toUpperCase()}_`;
     bitsetDefs.push(`#define ${bsPrefix}NONE 0u`);
     for (const f of bs.flags) {
       bitsetDefs.push(`#define ${bsPrefix}${sanitizeSym(f.name).toUpperCase()} ${f.mask >>> 0}u`);
@@ -12223,7 +12536,10 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     `extern "C" {`,
     `#endif`,
     ``,
+    `#ifndef VERIN_MACHINE_TYPEDEF_DEFINED`,
+    `#define VERIN_MACHINE_TYPEDEF_DEFINED`,
     `typedef struct VerinMachine VerinMachine;`,
+    `#endif`,
     ...structTypedefsC,
     ``,
     `/* State IDs */`,
@@ -12236,11 +12552,11 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     ...viewDefs,
     ...(bitsetDefs.length > 0 ? [``, `/* Bitset Masks */`, ...bitsetDefs] : []),
     ``,
-    `VerinMachine* verin_machine_new(int32_t fuel_limit, uint8_t fast_mode);`,
-    `void verin_machine_start(VerinMachine* m);`,
-    `int32_t verin_machine_step_fast(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
-    `int32_t verin_machine_step_raw(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
-    `VerinVal verin_machine_eval_view(VerinMachine* m, int32_t view_id, const VerinVal* args, int32_t argc);`,
+    `VerinMachine* ${pfx}machine_new(int32_t fuel_limit, uint8_t fast_mode);`,
+    `void ${pfx}machine_start(VerinMachine* m);`,
+    `int32_t ${pfx}machine_step_fast(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
+    `int32_t ${pfx}machine_step_raw(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
+    `VerinVal ${pfx}machine_eval_view(VerinMachine* m, int32_t view_id, const VerinVal* args, int32_t argc);`,
     ...((checked.program.views ?? []).map((vw) => {
       const cParamTy = (t?: string): string => {
         if (!t) return "VerinVal";
@@ -12266,23 +12582,32 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
           ...vw.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
           `${retSLayout.cTypeName}* out`,
         ].join(", ");
-        return `void verin_view_${sanitizeSym(vw.name)}(${paramsC});`;
+        return `void ${pfx}view_${sanitizeSym(vw.name)}(${paramsC});`;
       }
       const retC = llvmBodyHasTryPropagateOrNullReturn(vw.body) ? "VerinVal" : cRetTy(vw.typeName);
       const paramsC = [
         "VerinMachine* m",
         ...vw.params.map((p) => `${cParamTy(p.typeName)} p_${sanitizeSym(p.name)}`),
       ].join(", ");
-      return `${retC} verin_view_${sanitizeSym(vw.name)}(${paramsC});`;
+      return `${retC} ${pfx}view_${sanitizeSym(vw.name)}(${paramsC});`;
     })),
-    `VerinVal verin_machine_snapshot_json(VerinMachine* m);`,
-    `int32_t verin_machine_migrate(VerinMachine* m, int32_t mig_idx);`,
-    `int32_t verin_machine_restore_json(VerinMachine* m, VerinVal json_str);`,
-    `int32_t verin_machine_check_invariants(VerinMachine* m);`,
-    `void verin_machine_free(VerinMachine* m);`,
+    `VerinVal ${pfx}machine_snapshot_json(VerinMachine* m);`,
+    `int32_t ${pfx}machine_migrate(VerinMachine* m, int32_t mig_idx);`,
+    `int32_t ${pfx}machine_restore_json(VerinMachine* m, VerinVal json_str);`,
+    `int32_t ${pfx}machine_save(VerinMachine* m, uint8_t* out_buf, size_t cap, size_t* out_len);`,
+    `int32_t ${pfx}machine_restore(VerinMachine* m, const uint8_t* buf, size_t len);`,
+    `VerinMachine* ${pfx}machine_clone(const VerinMachine* m);`,
+    `uint32_t ${pfx}machine_emit_count(const VerinMachine* m);`,
+    `int32_t ${pfx}machine_emit_json(VerinMachine* m, uint8_t* out_buf, size_t cap, size_t* out_len);`,
+    `void ${pfx}machine_clear_emits(VerinMachine* m);`,
+    `int32_t ${pfx}machine_set_inputs_json(VerinMachine* m, const uint8_t* buf, size_t len);`,
+    `int32_t ${pfx}machine_state_id(const VerinMachine* m);`,
+    `uint8_t ${pfx}machine_is_done(const VerinMachine* m);`,
+    `int32_t ${pfx}machine_check_invariants(VerinMachine* m);`,
+    `void ${pfx}machine_free(VerinMachine* m);`,
     ...ir.fields
       .filter((f) => f.scope === "input")
-      .map((f) => `void verin_machine_set_input_${sanitizeSym(f.name)}(VerinMachine* m, VerinVal val);`),
+      .map((f) => `void ${pfx}machine_set_input_${sanitizeSym(f.name)}(VerinMachine* m, VerinVal val);`),
     ``,
     `#ifdef __cplusplus`,
     `}`,

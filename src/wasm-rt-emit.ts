@@ -2189,6 +2189,99 @@ class WasmFnEmitter {
           return;
         }
         break;
+      case "quantifier": {
+        const isForall = expr.op === "forall";
+        const res = this.allocLocal(I32);
+        this.i32(isForall ? 1 : 0);
+        this.lset(res);
+        const prevLoc = this.locals.get(expr.iterVar);
+
+        if (expr.domain.kind === "range") {
+          const idx = this.allocLocal(I32);
+          const end = this.allocLocal(I32);
+          const iterSlot = this.allocLocal(I64);
+          this.emitI32Expr(expr.domain.start);
+          this.lset(idx);
+          this.emitI32Expr(expr.domain.end);
+          this.lset(end);
+          this.locals.set(expr.iterVar, { slot: iterSlot, kind: "i64" });
+
+          this.enterBlock(VOID);
+          this.enterLoop(VOID);
+          this.lget(idx);
+          this.lget(end);
+          this.op(expr.domain.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
+          this.brIf(1);
+
+          this.emitFuel(1, true);
+          this.lget(idx);
+          this.op(OP_I64_EXTEND_I32_S);
+          this.lset(iterSlot);
+
+          this.emitBoolExpr(expr.body);
+          if (isForall) this.op(OP_I32_EQZ);
+          this.enterIf(VOID);
+          this.i32(isForall ? 0 : 1);
+          this.lset(res);
+          this.br(2);
+          this.endBlock();
+
+          this.lget(idx);
+          this.i32(1);
+          this.op(OP_I32_ADD);
+          this.lset(idx);
+          this.br(0);
+          this.endBlock();
+          this.endBlock();
+        } else {
+          const listV = this.allocLocal(I64);
+          const len = this.allocLocal(I32);
+          const idx = this.allocLocal(I32);
+          const itemSlot = this.allocLocal(I64);
+          this.emitValExpr(expr.domain);
+          this.lset(listV);
+          this.lget(listV);
+          this.callImp("verin_iter_len", [I64], [I32]);
+          this.lset(len);
+          this.i32(0);
+          this.lset(idx);
+          this.locals.set(expr.iterVar, { slot: itemSlot, kind: "val" });
+
+          this.enterBlock(VOID);
+          this.enterLoop(VOID);
+          this.lget(idx);
+          this.lget(len);
+          this.op(OP_I32_GE_S);
+          this.brIf(1);
+
+          this.emitFuel(1, true);
+          this.lget(listV);
+          this.lget(idx);
+          this.callImp("verin_iter_get", [I64, I32], [I64]);
+          this.lset(itemSlot);
+
+          this.emitBoolExpr(expr.body);
+          if (isForall) this.op(OP_I32_EQZ);
+          this.enterIf(VOID);
+          this.i32(isForall ? 0 : 1);
+          this.lset(res);
+          this.br(2);
+          this.endBlock();
+
+          this.lget(idx);
+          this.i32(1);
+          this.op(OP_I32_ADD);
+          this.lset(idx);
+          this.br(0);
+          this.endBlock();
+          this.endBlock();
+        }
+
+        if (prevLoc !== undefined) this.locals.set(expr.iterVar, prevLoc);
+        else this.locals.delete(expr.iterVar);
+        this.lget(res);
+        return;
+      }
       case "binary": {
         if (expr.op === "&&") {
           this.emitBoolExpr(expr.left);
@@ -3373,6 +3466,13 @@ class WasmFnEmitter {
         this.emitValExpr(expr.end);
         this.i32(expr.inclusive ? 1 : 0);
         this.callImp("verin_range_new", [I32, I64, I64, I32], [I64]);
+        return;
+      }
+      case "quantifier": {
+        this.i64(VERIN_TRUE);
+        this.i64(VERIN_FALSE);
+        this.emitBoolExpr(expr);
+        this.op(OP_SELECT);
         return;
       }
       case "call": {

@@ -637,7 +637,24 @@ function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string
     case "unary":
       return expr.op === "!" ? `(not ${exprToSmt(expr.expr)})` : `(- ${exprToSmt(expr.expr)})`;
     case "ternary":
-      return `(ite ${exprToSmt(expr.cond)} ${exprToSmt(expr.thenExpr)} ${exprToSmt(expr.elseExpr)})`;
+      return `(ite ${exprToSmt(expr.cond, structFieldSorts)} ${exprToSmt(expr.thenExpr, structFieldSorts)} ${exprToSmt(expr.elseExpr, structFieldSorts)})`;
+    case "quantifier": {
+      const iv = smtIdent(expr.iterVar);
+      const qKw = expr.op === "forall" ? "forall" : "exists";
+      const body = exprToSmt(expr.body, structFieldSorts);
+      if (expr.domain.kind === "range") {
+        const lo = exprToSmt(expr.domain.start, structFieldSorts);
+        const hi = exprToSmt(expr.domain.end, structFieldSorts);
+        const hiOp = expr.domain.inclusive ? "<=" : "<";
+        const bounds = `(and (<= ${lo} ${iv}) (${hiOp} ${iv} ${hi}))`;
+        return expr.op === "forall"
+          ? `(${qKw} ((${iv} Int)) (=> ${bounds} ${body}))`
+          : `(${qKw} ((${iv} Int)) (and ${bounds} ${body}))`;
+      }
+      return `(${qKw} ((${iv} Int)) ${body})`;
+    }
+    case "index":
+      return `(select ${exprToSmt(expr.object, structFieldSorts)} ${exprToSmt(expr.index, structFieldSorts)})`;
     case "binary": {
       // Crisp LIA single-bit test: `math.band(x, 2^b) != 0` -> `(= (mod (div x 2^b) 2) 1)`
       if ((expr.op === "!=" || expr.op === "==") && expr.right.kind === "int" && expr.right.value === 0) {

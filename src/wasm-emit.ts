@@ -1808,6 +1808,109 @@ class FnBuilder {
         this.emitBoolExpr(expr.elseExpr);
         this.emit(OP_END);
         return;
+      case "quantifier": {
+        const isForall = expr.op === "forall";
+        const resLocal = this.allocI32();
+        this.i32Const(isForall ? 1 : 0);
+        this.localSet(resLocal);
+
+        const prevF64 = this.f64Locals.get(expr.iterVar);
+        const prevWasm = this.wasmLocals.get(expr.iterVar);
+        const prevBool = this.boolLocals.get(expr.iterVar);
+        this.f64Locals.delete(expr.iterVar);
+        this.wasmLocals.delete(expr.iterVar);
+        this.boolLocals.delete(expr.iterVar);
+
+        if (expr.domain.kind === "range") {
+          const idxLocal = this.allocI32();
+          const endLocal = this.allocI32();
+          const iterF64 = this.allocF64();
+          this.emitExprAsI32(expr.domain.start);
+          this.localSet(idxLocal);
+          this.emitExprAsI32(expr.domain.end);
+          this.localSet(endLocal);
+          this.f64Locals.set(expr.iterVar, iterF64);
+
+          this.emit(OP_BLOCK, BLOCK_VOID);
+          this.emit(OP_LOOP, BLOCK_VOID);
+          this.localGet(idxLocal);
+          this.localGet(endLocal);
+          this.emit(expr.domain.inclusive ? OP_I32_GT_S : OP_I32_GE_S);
+          this.emit(OP_BR_IF, ...uleb(1));
+
+          this.emitFuel(1, true);
+          this.localGet(idxLocal);
+          this.emit(OP_F64_CONVERT_I32_S);
+          this.localSet(iterF64);
+
+          this.emitBoolExpr(expr.body);
+          if (isForall) this.emit(OP_I32_EQZ);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.i32Const(isForall ? 0 : 1);
+          this.localSet(resLocal);
+          this.emit(OP_BR, ...uleb(2));
+          this.emit(OP_END);
+
+          this.localGet(idxLocal);
+          this.i32Const(1);
+          this.emit(OP_I32_ADD);
+          this.localSet(idxLocal);
+          this.emit(OP_BR, ...uleb(0));
+          this.emit(OP_END);
+          this.emit(OP_END);
+        } else {
+          const listLocal = this.allocI32();
+          const lenLocal = this.allocI32();
+          const idxLocal = this.allocI32();
+          const itemLocal = this.allocI32();
+          this.emitExpr(expr.domain, false);
+          this.localSet(listLocal);
+          this.localGet(listLocal);
+          this.call(FN.iter_len);
+          this.localSet(lenLocal);
+          this.i32Const(0);
+          this.localSet(idxLocal);
+          this.wasmLocals.set(expr.iterVar, itemLocal);
+
+          this.emit(OP_BLOCK, BLOCK_VOID);
+          this.emit(OP_LOOP, BLOCK_VOID);
+          this.localGet(idxLocal);
+          this.localGet(lenLocal);
+          this.emit(OP_I32_GE_S);
+          this.emit(OP_BR_IF, ...uleb(1));
+
+          this.emitFuel(1, true);
+          this.localGet(listLocal);
+          this.localGet(idxLocal);
+          this.call(FN.iter_get);
+          this.localSet(itemLocal);
+
+          this.emitBoolExpr(expr.body);
+          if (isForall) this.emit(OP_I32_EQZ);
+          this.emit(OP_IF, BLOCK_VOID);
+          this.i32Const(isForall ? 0 : 1);
+          this.localSet(resLocal);
+          this.emit(OP_BR, ...uleb(2));
+          this.emit(OP_END);
+
+          this.localGet(idxLocal);
+          this.i32Const(1);
+          this.emit(OP_I32_ADD);
+          this.localSet(idxLocal);
+          this.emit(OP_BR, ...uleb(0));
+          this.emit(OP_END);
+          this.emit(OP_END);
+        }
+
+        this.f64Locals.delete(expr.iterVar);
+        this.wasmLocals.delete(expr.iterVar);
+        if (prevF64 !== undefined) this.f64Locals.set(expr.iterVar, prevF64);
+        if (prevWasm !== undefined) this.wasmLocals.set(expr.iterVar, prevWasm);
+        if (prevBool !== undefined) this.boolLocals.set(expr.iterVar, prevBool);
+
+        this.localGet(resLocal);
+        return;
+      }
       case "match":
         this.emitMatchBool(expr.subject, expr.arms);
         return;
@@ -1981,6 +2084,7 @@ class FnBuilder {
         case "typed_array": return (e.sizeExpr ? checkE(e.sizeExpr) : false) || (e.fillExpr ? checkE(e.fillExpr) : false) || (e.capExpr ? checkE(e.capExpr) : false);
         case "string": case "shell": return e.parts.some((p) => p.kind === "expr" && checkE(p.expr));
         case "range": return checkE(e.start) || checkE(e.end);
+        case "quantifier": return checkE(e.domain) || (e.iterVar !== name && checkE(e.body));
         case "lambda": return checkE(e.body);
         case "pipe": return checkE(e.left) || (e.stage.kind === "lambda" ? checkE(e.stage.body) : e.stage.kind === "verb" ? e.stage.args.some(checkE) : e.stage.parts.some((p) => p.kind === "expr" && checkE(p.expr)));
         case "match": return checkE(e.subject) || e.arms.some((a) => (a.guard ? checkE(a.guard) : false) || this.stmtUsesIdent(a.body, name));
@@ -3453,6 +3557,10 @@ class FnBuilder {
         this.emitExpr(expr.end, false);
         this.i32Const(expr.inclusive ? 1 : 0);
         this.call(FN.range_new);
+        return;
+      case "quantifier":
+        this.emitBoolExpr(expr);
+        this.call(FN.box_bool);
         return;
       case "match":
         this.emitMatch(expr.subject, expr.arms);
@@ -5876,6 +5984,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "record": return e.entries.some((en) => checkE(en.value));
         case "string": case "shell": return e.parts.some((p) => p.kind === "expr" && checkE(p.expr));
         case "range": return checkE(e.start) || checkE(e.end);
+        case "quantifier": return checkE(e.domain) || checkE(e.body);
         case "lambda": return checkE(e.body);
         case "pipe": return checkE(e.left) || (e.stage.kind === "lambda" ? checkE(e.stage.body) : e.stage.kind === "verb" ? e.stage.args.some(checkE) : false);
         case "match": return checkE(e.subject) || e.arms.some((a) => (a.guard ? checkE(a.guard) : false) || checkS(a.body));

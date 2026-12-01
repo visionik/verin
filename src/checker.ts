@@ -776,6 +776,10 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.start, fromState);
         checkExpr(expr.end, fromState);
         return;
+      case "quantifier":
+        checkExpr(expr.domain, fromState);
+        checkExpr(expr.body, fromState);
+        return;
       case "match": {
         const tKind = getTargetMatchKind(expr.subject);
         if (tKind) {
@@ -1390,6 +1394,10 @@ function collectReferencedVars(stmts: Stmt[], extraExprs: Expr[] = [], out = new
       case "range":
         walkExpr(e.start);
         walkExpr(e.end);
+        return;
+      case "quantifier":
+        walkExpr(e.domain);
+        walkExpr(e.body);
         return;
       case "ternary":
         walkExpr(e.cond);
@@ -2523,6 +2531,11 @@ function lowerConsts(prog: Program, diagnostics: Diagnostic[]): Program {
         return { ...e, left: substExpr(e.left, shadowed), right: substExpr(e.right, shadowed) };
       case "range":
         return { ...e, start: substExpr(e.start, shadowed), end: substExpr(e.end, shadowed) };
+      case "quantifier": {
+        const sub = new Set(shadowed);
+        sub.add(e.iterVar);
+        return { ...e, domain: substExpr(e.domain, shadowed), body: substExpr(e.body, sub) };
+      }
       case "ternary":
         return { ...e, cond: substExpr(e.cond, shadowed), thenExpr: substExpr(e.thenExpr, shadowed), elseExpr: substExpr(e.elseExpr, shadowed) };
       case "record":
@@ -2826,6 +2839,7 @@ function synthesizeFrameCodecs(prog: Program): Program {
       case "unary": case "try": case "try_propagate": case "spread": scanE(e.expr); break;
       case "ternary": scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); break;
       case "range": scanE(e.start); scanE(e.end); break;
+      case "quantifier": scanE(e.domain); scanE(e.body); break;
       case "list": for (const it of e.items) scanE(it); break;
       case "record": for (const en of e.entries) scanE(en.value); break;
       case "struct_lit": for (const en of e.entries) scanE(en.value); break;
@@ -3415,6 +3429,11 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
         return { ...e, parts: e.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: lowerExpr(p.expr, scope) } : p)) };
       case "range":
         return { ...e, start: lowerExpr(e.start, scope), end: lowerExpr(e.end, scope) };
+      case "quantifier": {
+        const sub = new Map(scope);
+        sub.delete(e.iterVar);
+        return { ...e, domain: lowerExpr(e.domain, scope), body: lowerExpr(e.body, sub) };
+      }
       case "lambda": {
         const sub = new Map(scope);
         for (const p of e.params) sub.delete(p);

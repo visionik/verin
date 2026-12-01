@@ -7,7 +7,9 @@ import {
   emitLlvm,
   emitWasmRt,
   emitCHeader,
+  normalizeSymbolPrefix,
   buildNativeBinary,
+  buildNativeBundle,
   initMachine,
   stepMachine,
   readManifest,
@@ -67,11 +69,11 @@ function usage(exitCode = 1): never {
       "  verin trace <file.verin> [--input k=v] [--event name[:arg1,arg2]]... [--tick] [--view name[:args]] [--strict] [--json] [mode flags]",
       "  verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
       "  verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
-      "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
+      "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so --prefix pfx_ --dlopen]",
       "  verin check <file.verin> [--json] [--watch]",
       "  verin fmt <file.verin> [--write|-w] [--check]",
       "  verin skill",
-      "  verin compile <file.verin> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  verin compile <file.verin...> [-o out.wasm|out.ll|out.so|libout.a] [--target wasm|wasm-rt|llvm|native] [--prefix pfx_] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain] [--watch]",
       "  verin export <file.verin> --format lean|tla|smt",
       "  verin diagram <file.verin>",
@@ -108,6 +110,7 @@ function usage(exitCode = 1): never {
       "  --lto off|thin|full        Link-Time Optimization mode (default: thin for O2/O3, off for O0/O1)",
       "  --opt O0|O1|O2|O3          Clang optimization level (default: O3)",
       "  --hide-runtime / --export-runtime      Hide internal C11 runtime symbols in .so builds (default: hidden; keeps FFI ABI)",
+      "  --prefix <name>            Symbol prefix for native FFI exports (default: verin_; e.g. --prefix cow_mm_)",
       "  --no-cache                 Disable content-hashed runtime & ThinLTO build cache",
     ].join("\n"),
   );
@@ -122,8 +125,8 @@ const SUBCMD_HELP: Record<string, string> = {
   trace: "Usage: verin trace <file.verin> [event[:args]...] [--input k=v] [--event name[:arg1,arg2]]... [--events a,b] [--tick] [--view name[:args]] [--strict] [--json]",
   eval: "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
   "-e": "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
-  compile: "Usage: verin compile <file.verin> [-o out.wasm|out.ll|out.so] [--target wasm|wasm-rt|llvm|native] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--emit-header out.h] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
-  bindgen: "Usage: verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so]",
+  compile: "Usage: verin compile <file.verin...> [-o out.wasm|out.ll|out.so|libout.a] [--target wasm|wasm-rt|llvm|native] [--prefix pfx_] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--emit-header out.h] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+  bindgen: "Usage: verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so --prefix pfx_ --dlopen]",
   check: "Usage: verin check <file.verin> [--json] [--watch]",
   fmt: "Usage: verin fmt <file.verin> [--write|-w] [--check]",
   verify: "Usage: verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain] [--watch]",
@@ -876,8 +879,11 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       const libPath = libIdx >= 0 ? rest[libIdx + 1] : undefined;
       const hdrIdx = rest.indexOf("--header");
       const headerFile = hdrIdx >= 0 ? rest[hdrIdx + 1] : undefined;
+      const pfxIdx = rest.indexOf("--prefix");
+      const symbolPrefix = pfxIdx >= 0 ? rest[pfxIdx + 1] : undefined;
+      const dlopen = rest.includes("--dlopen");
       const { checked } = compile(readFileSync(file, "utf8"), { baseDir, ...emitOptions });
-      const code = generateNativeBindings(checked, { name, lang, libPath, headerFile });
+      const code = generateNativeBindings(checked, { name, lang, libPath, headerFile, symbolPrefix, dlopen });
       if (outPath) {
         writeFileSync(outPath, code, "utf8");
         console.log(`Generated native ${lang} bindings -> ${outPath} (${code.length} bytes)`);
@@ -1036,27 +1042,122 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const outPath = outIdx >= 0 ? rest[outIdx + 1] : file.replace(/\.(?:verin|st)$/, defaultExt);
     const hdrIdx = rest.indexOf("--emit-header");
     const headerOutPath = hdrIdx >= 0 ? rest[hdrIdx + 1] : undefined;
+    const pfxIdx = rest.indexOf("--prefix");
+    const symbolPrefix = pfxIdx >= 0 ? rest[pfxIdx + 1] : undefined;
     const leanIdx = rest.indexOf("--emit-lean");
     const tlaIdx = rest.indexOf("--emit-tla");
     const smtIdx = rest.indexOf("--emit-smt");
+
+    // Collect additional positional .verin/.st source files for multi-module native bundles
+    const compileValueFlags = new Set([
+      "-o", "--target", "--prefix", "--emit-header", "--emit-lean", "--emit-tla", "--emit-smt",
+      "--allow-cap", "--profile", "--lto", "--opt", "--mode", "--fuel", "--fuel-limit",
+    ]);
+    const extraFiles: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (compileValueFlags.has(rest[i])) {
+        i++;
+        continue;
+      }
+      if (!rest[i].startsWith("-")) {
+        extraFiles.push(rest[i]);
+      }
+    }
+    const allFiles = [file, ...extraFiles];
+
+    if (allFiles.length > 1) {
+      if (target !== "native") {
+        throw new Error(`Multi-file compilation is only supported with --target native (got --target ${target})`);
+      }
+      const bundleKind: "static" | "shared" = outPath.endsWith(".a") ? "static" : "shared";
+      const allowCapabilities: string[] = [];
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === "--allow-cap" && rest[i + 1]) {
+          for (const c of rest[i + 1].split(",")) {
+            const t = c.trim();
+            if (t) allowCapabilities.push(t);
+          }
+          i++;
+        }
+      }
+      const profileIdx = rest.indexOf("--profile");
+      let profile: NativeBuildProfile | undefined;
+      if (profileIdx >= 0 && rest[profileIdx + 1]) {
+        const raw = rest[profileIdx + 1];
+        if (raw !== "dev" && raw !== "fast" && raw !== "release") {
+          throw new Error(`Invalid --profile '${raw}' (expected 'dev', 'fast', or 'release')`);
+        }
+        profile = raw;
+      }
+      const ltoIdx = rest.indexOf("--lto");
+      let lto: LtoMode | undefined;
+      if (ltoIdx >= 0 && rest[ltoIdx + 1]) {
+        const raw = rest[ltoIdx + 1];
+        if (raw !== "off" && raw !== "thin" && raw !== "full") {
+          throw new Error(`Invalid --lto '${raw}' (expected 'off', 'thin', or 'full')`);
+        }
+        lto = raw;
+      }
+      const optIdx = rest.indexOf("--opt");
+      let optLevel: NativeOptLevel | undefined;
+      if (optIdx >= 0 && rest[optIdx + 1]) {
+        const raw = rest[optIdx + 1];
+        if (raw !== "O0" && raw !== "O1" && raw !== "O2" && raw !== "O3") {
+          throw new Error(`Invalid --opt '${raw}' (expected 'O0', 'O1', 'O2', or 'O3')`);
+        }
+        optLevel = raw;
+      }
+      let hideRuntimeSymbols: boolean | undefined;
+      if (rest.includes("--hide-runtime")) hideRuntimeSymbols = true;
+      if (rest.includes("--export-runtime")) hideRuntimeSymbols = false;
+      const noCache = rest.includes("--no-cache");
+      const nsPrefix = symbolPrefix ? normalizeSymbolPrefix(symbolPrefix) : "";
+      const modules = allFiles.map((f) => {
+        const stem = basename(f).replace(/\.(?:verin|st)$/, "");
+        const modPrefix = normalizeSymbolPrefix(`${nsPrefix}${stem}`);
+        const { checked: modChecked } = compile(readFileSync(f, "utf8"), { baseDir: dirname(f), ...emitOptions });
+        return { checked: modChecked, prefix: modPrefix };
+      });
+      const res = buildNativeBundle(modules, {
+        ...emitOptions,
+        outPath,
+        headerOutPath,
+        kind: bundleKind,
+        profile,
+        lto,
+        optLevel,
+        hideRuntimeSymbols,
+        noCache,
+        ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
+      });
+      console.log(
+        `Compiled ${allFiles.length} modules -> ${res.outPath} (${bundleKind}, ${res.optLevel}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
+      );
+      if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
+      return;
+    }
+
     const src = readFileSync(file, "utf8");
     const { wasm, checked } = compile(src, { baseDir, ...emitOptions });
     if (target === "llvm") {
-      const ll = emitLlvm(checked, emitOptions);
+      const llvmOpts = { ...emitOptions, ...(symbolPrefix ? { symbolPrefix } : {}) };
+      const ll = emitLlvm(checked, llvmOpts);
       writeFileSync(outPath, ll, "utf8");
       console.log(`Compiled ${file} -> ${outPath} (${Buffer.byteLength(ll, "utf8")} bytes LLVM IR)`);
       if (headerOutPath) {
-        writeFileSync(headerOutPath, emitCHeader(checked, emitOptions), "utf8");
+        writeFileSync(headerOutPath, emitCHeader(checked, llvmOpts), "utf8");
         console.log(`Emitted C header -> ${headerOutPath}`);
       }
     } else if (target === "native") {
       const kind = rest.includes("--app")
         ? "app"
-        : outPath.endsWith(".o")
-          ? "object"
-          : outPath.endsWith(".so") || outPath.endsWith(".dylib") || outPath.endsWith(".dll")
-            ? "shared"
-            : "exe";
+        : outPath.endsWith(".a")
+          ? "static"
+          : outPath.endsWith(".o")
+            ? "object"
+            : outPath.endsWith(".so") || outPath.endsWith(".dylib") || outPath.endsWith(".dll")
+              ? "shared"
+              : "exe";
       const allowCapabilities: string[] = [];
       for (let i = 0; i < rest.length; i++) {
         if (rest[i] === "--allow-cap" && rest[i + 1]) {
@@ -1100,6 +1201,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       const noCache = rest.includes("--no-cache");
       const res = buildNativeBinary(checked, {
         ...emitOptions,
+        ...(symbolPrefix ? { symbolPrefix } : {}),
         outPath,
         headerOutPath,
         kind,

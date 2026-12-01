@@ -94,9 +94,13 @@ test("2. LLVM IR emitter produces well-formed opaque-pointer .ll & C header for 
     const fastFuelCalls = (llFast.match(/@verin_trap_fuel/g) ?? []).length;
     assert.ok(fastFuelCalls <= safeFuelCalls, `${name}: fast mode should emit <= fuel checks than safe mode`);
 
-    // Header exports matching IDs
-    assert.ok(hdr.includes("verin_machine_step_fast"), `${name}: header missing verin_machine_step_fast`);
-    assert.ok(hdr.includes("#define VERIN_STATE_"), `${name}: header missing state ID defines`);
+    // Header exports matching IDs (default verin_ prefix + custom --prefix)
+    const defaultHdr = emitCHeader(checked);
+    assert.ok(defaultHdr.includes("verin_machine_step_fast"), `${name}: header missing verin_machine_step_fast`);
+    assert.ok(defaultHdr.includes("#define VERIN_STATE_"), `${name}: header missing state ID defines`);
+    const pfx = name.replace(/[^a-zA-Z0-9_]/g, "_") + "_";
+    assert.ok(hdr.includes(`${pfx}machine_step_fast`), `${name}: prefixed header missing ${pfx}machine_step_fast`);
+    assert.ok(hdr.includes(`#define ${pfx.toUpperCase()}STATE_`), `${name}: prefixed header missing state ID defines`);
   }
 });
 

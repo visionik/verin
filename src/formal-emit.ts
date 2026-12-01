@@ -493,7 +493,7 @@ function exprToLean(
     case "string":
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
     case "list":
-      return `#[${expr.elements.map((el) => exprToLean(el, useCtx, viewNames, stringVars, paramEnv)).join(", ")}]`;
+      return `#[${(expr.items ?? []).map((el) => exprToLean(el, useCtx, viewNames, stringVars, paramEnv)).join(", ")}]`;
     case "ident":
       if (paramEnv?.has(expr.name)) return paramEnv.get(expr.name)!;
       if (isInternalCompilerVar(expr.name)) return "0";
@@ -504,6 +504,25 @@ function exprToLean(
         return `${leanIdent(expr.object.name)}.${leanIdent(expr.prop)}`;
       }
       return `${exprToLean(expr.object, useCtx, viewNames, stringVars, paramEnv)}.${leanIdent(expr.prop)}`;
+    case "index":
+      return `(${exprToLean(expr.object, useCtx, viewNames, stringVars, paramEnv)}.getD (${exprToLean(expr.index, useCtx, viewNames, stringVars, paramEnv)}).toNat 0)`;
+    case "quantifier": {
+      const iv = leanIdent(expr.iterVar);
+      const subEnv = new Map(paramEnv ?? []);
+      subEnv.set(expr.iterVar, iv);
+      if (expr.domain.kind === "range") {
+        const lo = exprToLean(expr.domain.start, useCtx, viewNames, stringVars, paramEnv);
+        const hi = exprToLean(expr.domain.end, useCtx, viewNames, stringVars, paramEnv);
+        const qFn = expr.op === "forall" ? "all" : "any";
+        const span = expr.domain.inclusive ? `((${hi}) - (${lo}) + 1).toNat` : `((${hi}) - (${lo})).toNat`;
+        const body = exprToLean(expr.body, useCtx, viewNames, stringVars, subEnv);
+        return `(List.range ${span} |>.${qFn} fun _k => let ${iv} : Int := (${lo}) + Int.ofNat _k; ${body})`;
+      }
+      const dom = exprToLean(expr.domain, useCtx, viewNames, stringVars, paramEnv);
+      const qFn = expr.op === "forall" ? "all" : "any";
+      const body = exprToLean(expr.body, useCtx, viewNames, stringVars, subEnv);
+      return `(${dom}.${qFn} fun ${iv} => ${body})`;
+    }
     case "struct_lit": {
       const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames, stringVars, paramEnv)}`).join(", ");
       return `{ ${fs} : ${leanIdent(expr.structName)} }`;
@@ -586,18 +605,35 @@ function patternCondLean(subj: string, pat: MatchPattern, guard: Expr | undefine
   return base === "true" ? g : `(${base} && ${g})`;
 }
 
-function exprToLeanProp(expr: Expr, viewNames?: Set<string>, stringVars?: Set<string>): string {
+function exprToLeanProp(expr: Expr, viewNames?: Set<string>, stringVars?: Set<string>, paramEnv?: Map<string, string>): string {
   switch (expr.kind) {
     case "bool":
       return expr.value ? "True" : "False";
+    case "quantifier": {
+      const iv = leanIdent(expr.iterVar);
+      const subEnv = new Map(paramEnv ?? []);
+      subEnv.set(expr.iterVar, iv);
+      const qSym = expr.op === "forall" ? "∀" : "∃";
+      const conn = expr.op === "forall" ? "→" : "∧";
+      if (expr.domain.kind === "range") {
+        const lo = exprToLean(expr.domain.start, true, viewNames, stringVars, paramEnv);
+        const hi = exprToLean(expr.domain.end, true, viewNames, stringVars, paramEnv);
+        const hiOp = expr.domain.inclusive ? "≤" : "<";
+        const body = exprToLeanProp(expr.body, viewNames, stringVars, subEnv);
+        return `(${qSym} ${iv} : Int, (${lo} ≤ ${iv} ∧ ${iv} ${hiOp} ${hi}) ${conn} ${body})`;
+      }
+      const dom = exprToLean(expr.domain, true, viewNames, stringVars, paramEnv);
+      const body = exprToLeanProp(expr.body, viewNames, stringVars, subEnv);
+      return `(${qSym} ${iv}, (${iv} ∈ ${dom}) ${conn} ${body})`;
+    }
     case "unary":
-      return expr.op === "!" ? `¬(${exprToLeanProp(expr.expr, viewNames, stringVars)})` : `(-${exprToLean(expr.expr, true, viewNames, stringVars)})`;
+      return expr.op === "!" ? `¬(${exprToLeanProp(expr.expr, viewNames, stringVars, paramEnv)})` : `(-${exprToLean(expr.expr, true, viewNames, stringVars, paramEnv)})`;
     case "binary": {
-      if (expr.op === "&&") return `(${exprToLeanProp(expr.left, viewNames, stringVars)} ∧ ${exprToLeanProp(expr.right, viewNames, stringVars)})`;
-      if (expr.op === "||") return `(${exprToLeanProp(expr.left, viewNames, stringVars)} ∨ ${exprToLeanProp(expr.right, viewNames, stringVars)})`;
-      if (expr.op === "==") return `(${exprToLean(expr.left, true, viewNames, stringVars)} = ${exprToLean(expr.right, true, viewNames, stringVars)})`;
-      if (expr.op === "!=") return `(${exprToLean(expr.left, true, viewNames, stringVars)} ≠ ${exprToLean(expr.right, true, viewNames, stringVars)})`;
-      return `(${exprToLean(expr.left, true, viewNames, stringVars)} ${expr.op} ${exprToLean(expr.right, true, viewNames, stringVars)})`;
+      if (expr.op === "&&") return `(${exprToLeanProp(expr.left, viewNames, stringVars, paramEnv)} ∧ ${exprToLeanProp(expr.right, viewNames, stringVars, paramEnv)})`;
+      if (expr.op === "||") return `(${exprToLeanProp(expr.left, viewNames, stringVars, paramEnv)} ∨ ${exprToLeanProp(expr.right, viewNames, stringVars, paramEnv)})`;
+      if (expr.op === "==") return `(${exprToLean(expr.left, true, viewNames, stringVars, paramEnv)} = ${exprToLean(expr.right, true, viewNames, stringVars, paramEnv)})`;
+      if (expr.op === "!=") return `(${exprToLean(expr.left, true, viewNames, stringVars, paramEnv)} ≠ ${exprToLean(expr.right, true, viewNames, stringVars, paramEnv)})`;
+      return `(${exprToLean(expr.left, true, viewNames, stringVars, paramEnv)} ${expr.op} ${exprToLean(expr.right, true, viewNames, stringVars, paramEnv)})`;
     }
     case "call":
       if (
@@ -682,7 +718,7 @@ function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, 
     case "string":
       return `"${expr.parts.map((p) => (p.kind === "text" ? p.value : "")).join("")}"`;
     case "list":
-      return `<<${expr.elements.map((el) => exprToTla(el, stringVars, paramEnv)).join(", ")}>>`;
+      return `<<${(expr.items ?? []).map((el) => exprToTla(el, stringVars, paramEnv)).join(", ")}>>`;
     case "ident":
       if (paramEnv?.has(expr.name)) return paramEnv.get(expr.name)!;
       if (isInternalCompilerVar(expr.name)) return "0";
@@ -692,6 +728,23 @@ function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, 
         return `"${expr.prop}"`;
       }
       return `${exprToTla(expr.object, stringVars, paramEnv)}.${sanitizeIdent(expr.prop)}`;
+    case "index":
+      return `${exprToTla(expr.object, stringVars, paramEnv)}[${exprToTla(expr.index, stringVars, paramEnv)}]`;
+    case "quantifier": {
+      const iv = sanitizeIdent(expr.iterVar);
+      const subEnv = new Map(paramEnv ?? []);
+      subEnv.set(expr.iterVar, iv);
+      const qSym = expr.op === "forall" ? "\\A" : "\\E";
+      const body = exprToTla(expr.body, stringVars, subEnv);
+      if (expr.domain.kind === "range") {
+        const lo = exprToTla(expr.domain.start, stringVars, paramEnv);
+        const hi = exprToTla(expr.domain.end, stringVars, paramEnv);
+        const hiBound = expr.domain.inclusive ? hi : `(${hi} - 1)`;
+        return `(${qSym} ${iv} \\in (${lo})..${hiBound} : ${body})`;
+      }
+      const dom = exprToTla(expr.domain, stringVars, paramEnv);
+      return `(${qSym} ${iv} \\in DOMAIN ${dom} : ${body})`;
+    }
     case "struct_lit": {
       const fs = expr.entries.map((e) => `${sanitizeIdent(e.key)} |-> ${exprToTla(e.value, stringVars, paramEnv)}`).join(", ");
       return `[ ${fs} ]`;

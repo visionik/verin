@@ -148,6 +148,7 @@ class Parser {
   private tokens: Token[];
   private pos = 0;
   private disallowArrowLambda = false;
+  private multiTempSeq = 0;
 
   private inTestBlock = false;
   constructor(tokens: Token[]) {
@@ -421,20 +422,20 @@ class Parser {
         prog.initialState = d.name;
         prog.states.push(d);
       } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
-        const d = this.parseVarDecl(true, false);
-        d.doc = pendingDoc;
+        const ds = this.parseVarDecls(true, false);
+        if (ds[0]) ds[0].doc = pendingDoc;
         pendingDoc = undefined;
-        prog.vars.push(d);
+        prog.vars.push(...ds);
       } else if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
-        const d = this.parseVarDecl(false, true);
-        d.doc = pendingDoc;
+        const ds = this.parseVarDecls(false, true);
+        if (ds[0]) ds[0].doc = pendingDoc;
         pendingDoc = undefined;
-        prog.vars.push(d);
+        prog.vars.push(...ds);
       } else if (this.isKeyword("var")) {
-        const d = this.parseVarDecl(false, false);
-        d.doc = pendingDoc;
+        const ds = this.parseVarDecls(false, false);
+        if (ds[0]) ds[0].doc = pendingDoc;
         pendingDoc = undefined;
-        prog.vars.push(d);
+        prog.vars.push(...ds);
       } else if (this.isKeyword("final") && this.isKeyword("state", 1)) {
         const d = this.parseStateDecl(true);
         d.doc = pendingDoc;
@@ -450,7 +451,7 @@ class Parser {
           prog.doc = pendingDoc;
           pendingDoc = undefined;
         }
-        prog.topStmts.push(this.parseStmt());
+        prog.topStmts.push(...this.parseStmts());
       }
       isFirstItem = false;
       this.skipSeps();
@@ -1104,22 +1105,250 @@ class Parser {
     return { name, typeName, defaultExpr, span };
   }
 
-  private parseVarDecl(sealed: boolean, transient = false): VarDecl {
+  private scanOptionalTypeAhead(off: number): { nextOff: number; hasType: boolean } {
+    if (this.peek(off).kind !== ":") return { nextOff: off, hasType: false };
+    let cur = off + 1;
+    if (this.peek(cur).kind === "ident" && this.peek(cur).value === "soa" && this.peek(cur + 1).kind === "ident") {
+      cur++;
+    }
+    if (this.peek(cur).kind !== "ident") return { nextOff: off, hasType: false };
+    cur++;
+    while (this.peek(cur).kind === "[" && this.peek(cur + 1).kind === "]") cur += 2;
+    if (this.peek(cur).kind === "?") cur++;
+    return { nextOff: cur, hasType: true };
+  }
+
+  private isChainedAssignTargetAhead(): boolean {
+    if (this.peek(0).kind !== "ident") return false;
+    const { nextOff } = this.scanOptionalTypeAhead(1);
+    return this.peek(nextOff).kind === "=";
+  }
+
+  private isMultiTargetStmtAhead(): boolean {
+    if (this.peek(0).kind !== "ident") return false;
+    let scan = this.scanOptionalTypeAhead(1);
+    if (this.peek(scan.nextOff).kind !== ",") return false;
+    let lastHasType = scan.hasType;
+    let off = scan.nextOff;
+    while (this.peek(off).kind === ",") {
+      off++;
+      if (this.peek(off).kind !== "ident") return false;
+      scan = this.scanOptionalTypeAhead(off + 1);
+      lastHasType = scan.hasType;
+      off = scan.nextOff;
+    }
+    const endKind = this.peek(off).kind;
+    if (endKind === "=") return true;
+    if (lastHasType && (endKind === "newline" || endKind === ";" || endKind === "}" || endKind === "eof")) {
+      return true;
+    }
+    return false;
+  }
+
+  private propagateTrailingTypes(targets: Array<{ name: string; typeName?: string; span: Span }>): void {
+    for (let i = targets.length - 2; i >= 0; i--) {
+      if (!targets[i]!.typeName && targets[i + 1]!.typeName) {
+        targets[i]!.typeName = targets[i + 1]!.typeName;
+      }
+    }
+  }
+
+  private defaultZeroExpr(typeName: string | undefined, span: Span): Expr | null {
+    if (!typeName) return null;
+    switch (typeName.trim()) {
+      case "int":
+      case "i8":
+      case "u8":
+      case "i16":
+      case "u16":
+      case "i32":
+      case "u32":
+      case "i64":
+      case "u64":
+      case "num":
+        return { kind: "int", value: 0, span };
+      case "float":
+      case "f32":
+      case "f64":
+        return { kind: "float", value: 0, span };
+      case "str":
+        return { kind: "string", parts: [{ kind: "text", value: "" }], span };
+      case "bool":
+        return { kind: "bool", value: false, span };
+      case "list":
+        return { kind: "list", items: [], span };
+      case "record":
+        return { kind: "record", entries: [], span };
+      default:
+        return null;
+    }
+  }
+
+  private isPureLiteralInit(e: Expr): boolean {
+    if (e.kind === "int" || e.kind === "float" || e.kind === "bool" || e.kind === "null") return true;
+    if (e.kind === "string") return e.parts.every((p) => p.kind === "text");
+    if (e.kind === "list") return e.items.length === 0;
+    if (e.kind === "record") return e.entries.length === 0;
+    if (e.kind === "unary" && (e.op === "-" || e.op === "+")) {
+      return e.expr.kind === "int" || e.expr.kind === "float";
+    }
+    return false;
+  }
+
+  private exprRefsAnyIdent(node: unknown, names: Set<string>): boolean {
+    if (!node || typeof node !== "object") return false;
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (this.exprRefsAnyIdent(item, names)) return true;
+      }
+      return false;
+    }
+    const obj = node as Record<string, unknown>;
+    if (obj.kind === "ident" && typeof obj.name === "string" && names.has(obj.name)) {
+      return true;
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === "span" || k === "kind" || k === "prop" || k === "key") continue;
+      if (typeof v === "object" && v !== null && this.exprRefsAnyIdent(v, names)) return true;
+    }
+    return false;
+  }
+
+  private parseVarDecls(sealed: boolean, transient = false): VarDecl[] {
     const span = sealed
       ? this.expectKeyword("sealed").span
       : transient
         ? this.expectKeyword("transient").span
         : this.peek().span;
     this.expectKeyword("var");
-    const name = this.expect("ident").value;
-    let typeName: string | undefined;
+
+    const targets: Array<{ name: string; typeName?: string; span: Span }> = [];
+    const firstTok = this.expect("ident");
+    let firstType: string | undefined;
     if (this.check(":")) {
       this.advance();
-      typeName = this.parseTypeName();
+      firstType = this.parseTypeName();
     }
+    targets.push({ name: firstTok.value, typeName: firstType, span: firstTok.span });
+
+    // Parallel / comma-separated declarations: `var a, b, c = 1, 2, 3` or `var a, b, c: int`
+    if (this.check(",")) {
+      while (this.check(",")) {
+        this.advance();
+        const nt = this.expect("ident");
+        let tn: string | undefined;
+        if (this.check(":")) {
+          this.advance();
+          tn = this.parseTypeName();
+        }
+        targets.push({ name: nt.value, typeName: tn, span: nt.span });
+      }
+      this.propagateTrailingTypes(targets);
+
+      if (this.check("=")) {
+        this.advance();
+        const rhs: Expr[] = [this.parseExpr()];
+        while (this.check(",")) {
+          this.advance();
+          rhs.push(this.parseExpr());
+        }
+        if (rhs.length !== targets.length) {
+          if (rhs.length === 1) {
+            const chainHint = targets.map((tg) => tg.name).join(" = ");
+            throw new ParseError(
+              `Multi-variable declaration expects ${targets.length} values (got 1). For broadcast initialization, use chained '=': var ${chainHint} = <value>`,
+              span,
+            );
+          }
+          throw new ParseError(
+            `Multi-variable declaration expects ${targets.length} values, got ${rhs.length}`,
+            span,
+          );
+        }
+        return targets.map((tg, i) => ({
+          name: tg.name,
+          typeName: tg.typeName,
+          sealed,
+          ...(transient ? { transient: true } : {}),
+          init: rhs[i]!,
+          span: i === 0 ? span : tg.span,
+        }));
+      }
+
+      // Zero-value typed declaration: `var totalReqs, totalH2, totalH1: int`
+      return targets.map((tg, i) => {
+        const zero = this.defaultZeroExpr(tg.typeName, tg.span);
+        if (!zero) {
+          throw new ParseError(
+            tg.typeName
+              ? `Type '${tg.typeName}' has no implicit zero default; provide an explicit '= <value>' initializer`
+              : `Expected '=' initializer or typed zero-default declaration (e.g. 'var ${targets.map((x) => x.name).join(", ")}: int')`,
+            tg.span,
+          );
+        }
+        return {
+          name: tg.name,
+          typeName: tg.typeName,
+          sealed,
+          ...(transient ? { transient: true } : {}),
+          init: zero,
+          span: i === 0 ? span : tg.span,
+        };
+      });
+    }
+
+    // Single zero-value typed declaration: `var count: int`
+    if (!this.check("=")) {
+      const zero = this.defaultZeroExpr(firstType, firstTok.span);
+      if (zero) {
+        return [{
+          name: firstTok.value,
+          typeName: firstType,
+          sealed,
+          ...(transient ? { transient: true } : {}),
+          init: zero,
+          span,
+        }];
+      }
+      this.expect("=");
+    }
+
     this.expect("=");
+
+    // Chained broadcast declaration: `var a = b = c = 0`
+    while (this.isChainedAssignTargetAhead()) {
+      const nt = this.expect("ident");
+      let tn: string | undefined;
+      if (this.check(":")) {
+        this.advance();
+        tn = this.parseTypeName();
+      }
+      this.expect("=");
+      targets.push({ name: nt.value, typeName: tn, span: nt.span });
+    }
+    this.propagateTrailingTypes(targets);
     const init = this.parseExpr();
-    return { name, typeName, sealed, ...(transient ? { transient: true } : {}), init, span };
+
+    if (targets.length === 1) {
+      return [{
+        name: targets[0]!.name,
+        typeName: targets[0]!.typeName,
+        sealed,
+        ...(transient ? { transient: true } : {}),
+        init,
+        span,
+      }];
+    }
+
+    const pure = this.isPureLiteralInit(init);
+    return targets.map((tg, i) => ({
+      name: tg.name,
+      typeName: tg.typeName,
+      sealed,
+      ...(transient ? { transient: true } : {}),
+      init: i === 0 || pure ? init : { kind: "ident", name: targets[0]!.name, span: tg.span },
+      span: i === 0 ? span : tg.span,
+    }));
   }
 
   private parseParamList(): Param[] {
@@ -1293,11 +1522,11 @@ class Parser {
         this.advance();
         state.exit.push(...this.parseBlock());
       } else if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
-        state.vars.push(this.parseVarDecl(true, false));
+        state.vars.push(...this.parseVarDecls(true, false));
       } else if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
-        state.vars.push(this.parseVarDecl(false, true));
+        state.vars.push(...this.parseVarDecls(false, true));
       } else if (this.isKeyword("var")) {
-        state.vars.push(this.parseVarDecl(false, false));
+        state.vars.push(...this.parseVarDecls(false, false));
       } else if (this.isKeyword("invariant")) {
         this.advance();
         (state.invariants ??= []).push(this.parseExpr());
@@ -1326,7 +1555,7 @@ class Parser {
       } else if (this.isKeyword("after") || this.isKeyword("every")) {
         state.timers.push(this.parseTimerHandler());
       } else {
-        state.body.push(this.parseStmt());
+        state.body.push(...this.parseStmts());
       }
       this.skipSeps();
     }
@@ -1597,7 +1826,7 @@ class Parser {
     const stmts: Stmt[] = [];
     this.skipSeps();
     while (!this.check("}") && !this.check("eof")) {
-      stmts.push(this.parseStmt());
+      stmts.push(...this.parseStmts());
       this.skipSeps();
     }
     this.expect("}");
@@ -1671,6 +1900,174 @@ class Parser {
     };
   }
 
+  private parseStmts(): Stmt[] {
+    const t = this.peek();
+
+    if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
+      return this.parseVarDecls(true, false).map((decl) => ({ kind: "var", decl, span: decl.span }));
+    }
+
+    if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
+      return this.parseVarDecls(false, true).map((decl) => ({ kind: "var", decl, span: decl.span }));
+    }
+
+    if (this.isKeyword("var")) {
+      return this.parseVarDecls(false, false).map((decl) => ({ kind: "var", decl, span: decl.span }));
+    }
+
+    // Parallel assignment (`a, b, c = 1, 2, 3`, `a, b = b, a`) or multi zero-value typed local (`code, first, idx: int`)
+    if (this.isMultiTargetStmtAhead()) {
+      const targets: Array<{ name: string; typeName?: string; span: Span }> = [];
+      const firstTok = this.expect("ident");
+      let firstType: string | undefined;
+      if (this.check(":")) {
+        this.advance();
+        firstType = this.parseTypeName();
+      }
+      targets.push({ name: firstTok.value, typeName: firstType, span: firstTok.span });
+      while (this.check(",")) {
+        this.advance();
+        const nt = this.expect("ident");
+        let tn: string | undefined;
+        if (this.check(":")) {
+          this.advance();
+          tn = this.parseTypeName();
+        }
+        targets.push({ name: nt.value, typeName: tn, span: nt.span });
+      }
+      this.propagateTrailingTypes(targets);
+
+      if (this.check("=")) {
+        this.advance();
+        const rhs: Expr[] = [this.parseExpr()];
+        while (this.check(",")) {
+          // Stop if `,` separates single-line match arms (e.g. `, <pat> =>`) once we have enough values
+          if (rhs.length >= targets.length && this.peek(2).kind === "=>") break;
+          this.advance();
+          rhs.push(this.parseExpr());
+        }
+        if (rhs.length !== targets.length) {
+          if (rhs.length === 1) {
+            const chainHint = targets.map((tg) => tg.name).join(" = ");
+            throw new ParseError(
+              `Parallel assignment expects ${targets.length} values (got 1). For broadcast assignment, use chained '=': ${chainHint} = <value>`,
+              t.span,
+            );
+          }
+          throw new ParseError(
+            `Parallel assignment expects ${targets.length} values, got ${rhs.length}`,
+            t.span,
+          );
+        }
+        const lhsNames = new Set(targets.map((tg) => tg.name));
+        const needsTemps = rhs.some((e) => this.exprRefsAnyIdent(e, lhsNames));
+        if (!needsTemps) {
+          return targets.map((tg, i) => ({
+            kind: "assign",
+            name: tg.name,
+            ...(tg.typeName ? { typeName: tg.typeName } : {}),
+            op: "=" as const,
+            value: rhs[i]!,
+            span: tg.span,
+          }));
+        }
+        const stmts: Stmt[] = [];
+        const tmpNames: string[] = [];
+        for (let i = 0; i < targets.length; i++) {
+          const tmp = `__par_${this.multiTempSeq++}`;
+          tmpNames.push(tmp);
+          stmts.push({ kind: "assign", name: tmp, op: "=", value: rhs[i]!, span: targets[i]!.span });
+        }
+        for (let i = 0; i < targets.length; i++) {
+          const tg = targets[i]!;
+          stmts.push({
+            kind: "assign",
+            name: tg.name,
+            ...(tg.typeName ? { typeName: tg.typeName } : {}),
+            op: "=",
+            value: { kind: "ident", name: tmpNames[i]!, span: tg.span },
+            span: tg.span,
+          });
+        }
+        return stmts;
+      }
+
+      // Multi zero-value typed local declaration: `code, first, idx, clen: int`
+      return targets.map((tg) => {
+        const zero = this.defaultZeroExpr(tg.typeName, tg.span);
+        if (!zero) {
+          throw new ParseError(
+            `Type '${tg.typeName ?? ""}' has no implicit zero default; provide an explicit '= <value>' initializer`,
+            tg.span,
+          );
+        }
+        return {
+          kind: "assign",
+          name: tg.name,
+          typeName: tg.typeName,
+          op: "=" as const,
+          value: zero,
+          span: tg.span,
+        };
+      });
+    }
+
+    // Chained broadcast assignment: `code = first = idx = clen = 0` (also handles single `x[: T] = expr`)
+    if (this.isChainedAssignTargetAhead()) {
+      const targets: Array<{ name: string; typeName?: string; span: Span }> = [];
+      while (this.isChainedAssignTargetAhead()) {
+        const nt = this.expect("ident");
+        let tn: string | undefined;
+        if (this.check(":")) {
+          this.advance();
+          tn = this.parseTypeName();
+        }
+        this.expect("=");
+        targets.push({ name: nt.value, typeName: tn, span: nt.span });
+      }
+      this.propagateTrailingTypes(targets);
+      const value = this.parseExpr();
+
+      if (targets.length === 1) {
+        const tg = targets[0]!;
+        return [{
+          kind: "assign",
+          name: tg.name,
+          ...(tg.typeName ? { typeName: tg.typeName } : {}),
+          op: "=",
+          value,
+          span: tg.span,
+        }];
+      }
+
+      if (this.isPureLiteralInit(value)) {
+        return targets.map((tg) => ({
+          kind: "assign",
+          name: tg.name,
+          ...(tg.typeName ? { typeName: tg.typeName } : {}),
+          op: "=" as const,
+          value,
+          span: tg.span,
+        }));
+      }
+      const tmp = `__chain_${this.multiTempSeq++}`;
+      const stmts: Stmt[] = [{ kind: "assign", name: tmp, op: "=", value, span: t.span }];
+      for (const tg of targets) {
+        stmts.push({
+          kind: "assign",
+          name: tg.name,
+          ...(tg.typeName ? { typeName: tg.typeName } : {}),
+          op: "=",
+          value: { kind: "ident", name: tmp, span: tg.span },
+          span: tg.span,
+        });
+      }
+      return stmts;
+    }
+
+    return [this.parseStmt()];
+  }
+
   private parseStmt(): Stmt {
     const t = this.peek();
 
@@ -1732,7 +2129,7 @@ class Parser {
     ) {
       const kw = this.advance().value;
       const onErrorOnly = kw === "unwind" || kw === "errdefer";
-      const body = this.check("{") ? this.parseBlock() : [this.parseStmt()];
+      const body = this.check("{") ? this.parseBlock() : this.parseStmts();
       return { kind: "defer", onErrorOnly, body, span: t.span };
     }
 
@@ -1848,17 +2245,17 @@ class Parser {
     }
 
     if (this.isKeyword("sealed") && this.isKeyword("var", 1)) {
-      const decl = this.parseVarDecl(true, false);
+      const decl = this.parseVarDecls(true, false)[0]!;
       return { kind: "var", decl, span: decl.span };
     }
 
     if (this.isKeyword("transient") && this.isKeyword("var", 1)) {
-      const decl = this.parseVarDecl(false, true);
+      const decl = this.parseVarDecls(false, true)[0]!;
       return { kind: "var", decl, span: decl.span };
     }
 
     if (this.isKeyword("var")) {
-      const decl = this.parseVarDecl(false, false);
+      const decl = this.parseVarDecls(false, false)[0]!;
       return { kind: "var", decl, span: decl.span };
     }
 
@@ -1957,6 +2354,21 @@ class Parser {
   }
 
   private parseTernary(): Expr {
+    if (
+      (this.isKeyword("forall") || this.isKeyword("exists")) &&
+      this.peek(1).kind === "ident" &&
+      this.isKeyword("in", 2)
+    ) {
+      const opTok = this.advance();
+      const op = opTok.value as "forall" | "exists";
+      const iterVar = this.expect("ident").value;
+      this.expectKeyword("in");
+      const domain = this.parseRange();
+      this.expect(":");
+      this.skipNewlines();
+      const body = this.parseTernary();
+      return { kind: "quantifier", op, iterVar, domain, body, span: opTok.span };
+    }
     const cond = this.parseRange();
     if (this.check("?")) {
       const span = this.advance().span;
@@ -2610,7 +3022,7 @@ class Parser {
         if (this.check("{") && !this.isRecordAhead()) {
           body = this.parseBlock();
         } else {
-          body = [this.parseStmt()];
+          body = this.parseStmts();
         }
       }
       arms.push({ pattern, guard, body, span: armSpan });

@@ -450,6 +450,8 @@ export function lowerChildRuns(
           return { ...e, left: renameExpr(e.left), right: renameExpr(e.right) };
         case "range":
           return { ...e, start: renameExpr(e.start), end: renameExpr(e.end) };
+        case "quantifier":
+          return { ...e, domain: renameExpr(e.domain), body: renameExpr(e.body) };
         case "ternary":
           return { ...e, cond: renameExpr(e.cond), thenExpr: renameExpr(e.thenExpr), elseExpr: renameExpr(e.elseExpr) };
         case "lambda":
@@ -1090,6 +1092,8 @@ export function lowerConcurrentRegions(
             return { ...e, left: renameExpr(e.left), right: renameExpr(e.right) };
           case "range":
             return { ...e, start: renameExpr(e.start), end: renameExpr(e.end) };
+          case "quantifier":
+            return { ...e, domain: renameExpr(e.domain), body: renameExpr(e.body) };
           case "ternary":
             return { ...e, cond: renameExpr(e.cond), thenExpr: renameExpr(e.thenExpr), elseExpr: renameExpr(e.elseExpr) };
           case "lambda":
@@ -2397,6 +2401,15 @@ export function lowerCompoundStates(
           start: rewriteExpr(expr.start, scopeNode, renames, shadowed),
           end: rewriteExpr(expr.end, scopeNode, renames, shadowed),
         };
+      case "quantifier": {
+        const nextSh = new Set(shadowed);
+        nextSh.add(expr.iterVar);
+        return {
+          ...expr,
+          domain: rewriteExpr(expr.domain, scopeNode, renames, shadowed),
+          body: rewriteExpr(expr.body, scopeNode, renames, nextSh),
+        };
+      }
       case "spread":
       case "try":
       case "try_propagate":
