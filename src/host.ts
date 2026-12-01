@@ -3091,6 +3091,22 @@ function createRuntime(
       if (Array.isArray(target)) {
         if (fn === "push") { target.push(args[1]); return target; }
         if (fn === "pop") return target.length > 0 ? target.pop() : null;
+        if (fn === "swap") {
+          const i = Number(args[1] ?? 0) | 0;
+          const j = Number(args[2] ?? 0) | 0;
+          const ii = i < 0 ? target.length + i : i;
+          const jj = j < 0 ? target.length + j : j;
+          if (ii >= 0 && ii < target.length && jj >= 0 && jj < target.length) {
+            const tmp = target[ii];
+            target[ii] = target[jj];
+            target[jj] = tmp;
+          }
+          return target;
+        }
+        if (fn === "fill") {
+          for (let i = 0; i < target.length; i++) target[i] = args[1];
+          return target;
+        }
         if (fn === "bsearch") return arrBsearch(target as number[], Number(args[1] ?? 0));
         if (fn === "heap.push") return arrHeapPush(target as number[], Number(args[1] ?? 0));
         if (fn === "heap.pop") return arrHeapPop(target as number[]);

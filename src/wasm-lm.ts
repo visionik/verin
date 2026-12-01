@@ -711,6 +711,8 @@ export function buildLmRuntime(
     const len = w.allocI32();
     const kind = w.allocI32();
     const dp = w.allocI32();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.get(0); w.e(OP_RETURN); w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(4); w.set(len);
     w.get(p); w.get(len); w.i32(1); w.e(OP_I32_ADD); w.call(fns.tbuf_grow);
@@ -731,6 +733,8 @@ export function buildLmRuntime(
     const p = w.allocI32();
     const len = w.allocI32();
     const out = w.allocI32();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(4); w.tee(len); w.e(OP_I32_EQZ);
     w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
@@ -749,6 +753,8 @@ export function buildLmRuntime(
     const pj = w.allocI32();
     const t32 = w.allocI32();
     const t64 = w.allocI64();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.e(OP_RETURN); w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(4); w.set(len);
     w.get(1); w.i32(0); w.e(OP_I32_LT_S); w.e(OP_IF, BLOCK_VOID); w.get(1); w.get(len); w.e(OP_I32_ADD); w.set(1); w.e(OP_END);
@@ -793,6 +799,8 @@ export function buildLmRuntime(
     const v32 = w.allocI32();
     const vf64 = w.allocF64();
     const vec = w.allocV128();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.e(OP_RETURN); w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(4); w.set(len);
     w.get(p); w.load32(12); w.set(ek);
@@ -1040,6 +1048,8 @@ export function buildLmRuntime(
     const dst = w.allocI32();
     const u64 = w.allocI64();
     const i = w.allocI32();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.get(0); w.e(OP_RETURN); w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
     w.get(p); w.load32(4); w.set(len);
     w.get(1); w.i32(1); w.e(OP_I32_LE_S); w.e(OP_IF, BLOCK_VOID); w.i32(2); w.set(nb);
