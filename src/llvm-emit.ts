@@ -5321,6 +5321,17 @@ class LlvmFnBuilder {
           const iterSlot = this.allocaSlot("i64", "qv_");
           const startV = this.emitI32Expr(expr.domain.start);
           const endV = this.emitI32Expr(expr.domain.end);
+          if (this.ir.fuelMetering !== "off") {
+            const diff = this.fresh("qdiff");
+            this.emit(`${diff} = sub nsw i32 ${endV}, ${startV}`);
+            if (expr.domain.inclusive) {
+              const incDiff = this.fresh("qidiff");
+              this.emit(`${incDiff} = add nsw i32 ${diff}, 1`);
+              this.emitFuelDyn(incDiff, false);
+            } else {
+              this.emitFuelDyn(diff, false);
+            }
+          }
           this.emit(`store i32 ${startV}, ptr ${idxSlot}, align 4`);
           this.localSlots.set(expr.iterVar, { ptr: iterSlot, ty: "i64" });
 
@@ -5339,7 +5350,6 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
 
           this.label(bodyLbl);
-          this.emitFuel(1, true);
           const ci64 = this.fresh("qi64");
           this.emit(`${ci64} = sext i32 ${ci} to i64`);
           this.emit(`store i64 ${ci64}, ptr ${iterSlot}, align 8`);
@@ -5365,6 +5375,9 @@ class LlvmFnBuilder {
           const listV = this.emitExpr(expr.domain);
           const lenV = this.fresh("qlen");
           this.emit(`${lenV} = call i32 @verin_iter_len(i64 ${listV})`);
+          if (this.ir.fuelMetering !== "off") {
+            this.emitFuelDyn(lenV, true);
+          }
           const idxSlot = this.allocaSlot("i32", "qi_");
           const itemSlot = this.allocaSlot("i64", "qv_");
           this.emit(`store i32 0, ptr ${idxSlot}, align 4`);
@@ -5385,7 +5398,6 @@ class LlvmFnBuilder {
           this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
 
           this.label(bodyLbl);
-          this.emitFuel(1, true);
           const item = this.fresh("qit");
           this.emit(`${item} = call i64 @verin_iter_get(i64 ${listV}, i32 ${ci})`);
           this.emit(`store i64 ${item}, ptr ${itemSlot}, align 8`);
