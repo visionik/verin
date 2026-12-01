@@ -1055,6 +1055,8 @@ class FnBuilder {
       case "int":
       case "float":
         return true;
+      case "subject":
+        return this.f64PipeSubjects.length > 0;
       case "ident":
         return numSet.has(expr.name) || this.numericRootGlobals.has(expr.name);
       case "unary":
@@ -2969,6 +2971,11 @@ class FnBuilder {
         return;
       }
       case "subject":
+        if (this.f64PipeSubjects.length > 0) {
+          this.localGet(this.f64PipeSubjects[this.f64PipeSubjects.length - 1]);
+          this.call(FN.box_f64);
+          return;
+        }
         this.call(FN.get_subject);
         return;
       case "subject_prop":
@@ -4777,6 +4784,41 @@ class FnBuilder {
     }
   }
 
+  private isPureNumericPipeExpr(e: Expr, lambdaParam?: string): boolean {
+    switch (e.kind) {
+      case "int":
+      case "float":
+      case "bool":
+      case "subject":
+        return true;
+      case "ident":
+        return (
+          (lambdaParam !== undefined && e.name === lambdaParam) ||
+          this.f64Locals.has(e.name) ||
+          this.numericRootGlobals.has(e.name)
+        );
+      case "unary":
+        return (e.op === "-" || e.op === "+" || e.op === "!") && this.isPureNumericPipeExpr(e.expr, lambdaParam);
+      case "binary":
+        if (
+          e.op === "+" || e.op === "-" || e.op === "*" || e.op === "/" || e.op === "%" ||
+          e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=" || e.op === "==" || e.op === "!=" ||
+          e.op === "&&" || e.op === "||"
+        ) {
+          return this.isPureNumericPipeExpr(e.left, lambdaParam) && this.isPureNumericPipeExpr(e.right, lambdaParam);
+        }
+        return false;
+      case "ternary":
+        return (
+          this.isPureNumericPipeExpr(e.cond, lambdaParam) &&
+          this.isPureNumericPipeExpr(e.thenExpr, lambdaParam) &&
+          this.isPureNumericPipeExpr(e.elseExpr, lambdaParam)
+        );
+      default:
+        return false;
+    }
+  }
+
   private tryEmitFusedPipe(left: Expr, stage: PipeStage): boolean {
     if (stage.kind !== "verb") return false;
     if (this.lm && stage.args.length === 0 && (stage.name === "sum" || stage.name === "avg" || stage.name === "min" || stage.name === "max")) {
@@ -4801,8 +4843,8 @@ class FnBuilder {
     const n0 = stage.name;
     if ((n0 === "where" || n0 === "map" || n0 === "take") && stage.args.length === 1) {
       stages.unshift({ name: n0, arg: stage.args[0] });
-    } else if ((n0 === "sum" || n0 === "count") && stage.args.length === 0) {
-      stages.unshift({ name: n0 });
+    } else if ((n0 === "sum" || n0 === "count" || n0 === "avg" || n0 === "mean") && stage.args.length === 0) {
+      stages.unshift({ name: n0 === "mean" ? "avg" : n0 });
     } else {
       return false;
     }
@@ -4817,20 +4859,192 @@ class FnBuilder {
       }
     }
     const last = stages[stages.length - 1];
-    const isScalarSink = last.name === "sum" || last.name === "count";
+    const isScalarSink = last.name === "sum" || last.name === "count" || last.name === "avg";
     if (stages.length < 2 && !isScalarSink) return false;
 
     const sink = isScalarSink ? stages.pop()!.name : "list";
+
+    // Bet 127: Zero-host-call unboxed f64 linear-memory fused pipe over typed arrays & `soa Struct[]` columns!
+    const isDirectLmNumArr =
+      this.lm &&
+      isScalarSink &&
+      cur.kind !== "range" &&
+      ((cur.kind === "ident" && this.localNumArrays.has(cur.name)) ||
+        (cur.kind === "prop" && cur.object.kind === "ident" && this.localSoaType.has(cur.object.name)));
+    const canLmPurePipe =
+      isDirectLmNumArr &&
+      stages.every((st) => {
+        if (st.name !== "where" && st.name !== "map") return false;
+        const a = st.arg!;
+        if (a.kind === "lambda") {
+          return a.params.length === 1 && this.isPureNumericPipeExpr(a.body, a.params[0]);
+        }
+        return this.isPureNumericPipeExpr(a);
+      });
+    if (canLmPurePipe && this.lm) {
+      const srcL = this.allocI32();
+      const pL = this.allocI32();
+      const lenL = this.allocI32();
+      const ekL = this.allocI32();
+      const dpL = this.allocI32();
+      const idxL = this.allocI32();
+      const curD = this.allocF64();
+      const sumL = sink === "sum" || sink === "avg" ? this.allocF64() : -1;
+      const cntL = sink === "count" || sink === "avg" ? this.allocI32() : -1;
+      this.emitExpr(cur, false);
+      this.localTee(srcL);
+      this.i32Const(LM_PTR_MASK);
+      this.emit(OP_I32_AND);
+      this.localTee(pL);
+      this.emit(OP_I32_LOAD, 0x00, 0x04);
+      this.localSet(lenL);
+      this.localGet(pL);
+      this.emit(OP_I32_LOAD, 0x00, 0x0c);
+      this.localSet(ekL);
+      this.localGet(pL);
+      this.emit(OP_I32_LOAD, 0x00, 0x10);
+      this.localSet(dpL);
+      if (sumL >= 0) { this.f64Const(0); this.localSet(sumL); }
+      if (cntL >= 0) { this.i32Const(0); this.localSet(cntL); }
+      this.i32Const(0);
+      this.localSet(idxL);
+
+      const lamLocals = stages.map((st) => (st.arg!.kind === "lambda" ? this.allocF64() : -1));
+
+      this.emit(OP_BLOCK, BLOCK_VOID);
+      this.emit(OP_LOOP, BLOCK_VOID);
+      this.localGet(idxL);
+      this.localGet(lenL);
+      this.emit(OP_I32_GE_S);
+      this.emit(OP_BR_IF, ...uleb(1));
+
+      this.emit(OP_BLOCK, BLOCK_VOID); // continue target (depth 0)
+      // Inline fast load for f64(9), i32(5), u8(0), else lm.tbuf_get_f64
+      this.localGet(ekL);
+      this.i32Const(9);
+      this.emit(OP_I32_EQ);
+      this.emit(OP_IF, VAL_F64);
+      this.localGet(dpL);
+      this.localGet(idxL);
+      this.i32Const(3);
+      this.emit(OP_I32_SHL, OP_I32_ADD, OP_F64_LOAD, 0x00, 0x00);
+      this.emit(OP_ELSE);
+      this.localGet(ekL);
+      this.i32Const(5);
+      this.emit(OP_I32_EQ);
+      this.emit(OP_IF, VAL_F64);
+      this.localGet(dpL);
+      this.localGet(idxL);
+      this.i32Const(2);
+      this.emit(OP_I32_SHL, OP_I32_ADD, OP_I32_LOAD, 0x00, 0x00, OP_F64_CONVERT_I32_S);
+      this.emit(OP_ELSE);
+      this.localGet(ekL);
+      this.emit(OP_I32_EQZ);
+      this.emit(OP_IF, VAL_F64);
+      this.localGet(dpL);
+      this.localGet(idxL);
+      this.emit(OP_I32_ADD, OP_I32_LOAD8_U, 0x00, 0x00, OP_F64_CONVERT_I32_U);
+      this.emit(OP_ELSE);
+      this.localGet(srcL);
+      this.localGet(idxL);
+      this.call(this.lm.tbuf_get_f64);
+      this.emit(OP_END);
+      this.emit(OP_END);
+      this.emit(OP_END);
+      this.localSet(curD);
+
+      for (let si = 0; si < stages.length; si++) {
+        const st = stages[si]!;
+        const arg = st.arg!;
+        if (arg.kind === "lambda") {
+          const pname = arg.params[0]!;
+          const lamF64 = lamLocals[si]!;
+          const prevF64 = this.f64Locals.get(pname);
+          const prevWasm = this.wasmLocals.get(pname);
+          const prevBool = this.boolLocals.get(pname);
+          this.localGet(curD);
+          this.localSet(lamF64);
+          this.f64Locals.set(pname, lamF64);
+          this.wasmLocals.delete(pname);
+          this.boolLocals.delete(pname);
+          if (st.name === "where") {
+            this.emitBoolExpr(arg.body);
+            this.emit(OP_I32_EQZ);
+            this.emit(OP_BR_IF, ...uleb(0));
+          } else {
+            this.emitNumExpr(arg.body);
+            this.localSet(curD);
+          }
+          if (prevF64 !== undefined) this.f64Locals.set(pname, prevF64); else this.f64Locals.delete(pname);
+          if (prevWasm !== undefined) this.wasmLocals.set(pname, prevWasm);
+          if (prevBool !== undefined) this.boolLocals.set(pname, prevBool);
+        } else {
+          this.f64PipeSubjects.push(curD);
+          if (st.name === "where") {
+            this.emitBoolExpr(arg);
+            this.emit(OP_I32_EQZ);
+            this.emit(OP_BR_IF, ...uleb(0));
+          } else {
+            this.emitNumExpr(arg);
+            this.localSet(curD);
+          }
+          this.f64PipeSubjects.pop();
+        }
+      }
+
+      if (sumL >= 0) {
+        this.localGet(sumL);
+        this.localGet(curD);
+        this.emit(OP_F64_ADD);
+        this.localSet(sumL);
+      }
+      if (cntL >= 0) {
+        this.localGet(cntL);
+        this.i32Const(1);
+        this.emit(OP_I32_ADD);
+        this.localSet(cntL);
+      }
+      this.emit(OP_END); // continue block
+
+      this.localGet(idxL);
+      this.i32Const(1);
+      this.emit(OP_I32_ADD);
+      this.localSet(idxL);
+      this.emit(OP_BR, ...uleb(0));
+      this.emit(OP_END); // loop
+      this.emit(OP_END); // exit block
+
+      if (sink === "avg") {
+        this.localGet(cntL);
+        this.emit(OP_I32_EQZ);
+        this.emit(OP_IF, VAL_I32);
+        this.call(FN.null_const);
+        this.emit(OP_ELSE);
+        this.localGet(sumL);
+        this.localGet(cntL);
+        this.emit(OP_F64_CONVERT_I32_S, OP_F64_DIV);
+        this.call(FN.box_f64);
+        this.emit(OP_END);
+      } else if (sumL >= 0) {
+        this.localGet(sumL);
+        this.call(FN.box_f64);
+      } else {
+        this.localGet(cntL);
+        this.call(FN.box_i32);
+      }
+      return true;
+    }
+
     const prevSubj = this.allocI32();
     this.call(FN.get_subject);
     this.localSet(prevSubj);
 
-    const sumL = sink === "sum" ? this.allocF64() : -1;
-    const cntL = sink === "count" ? this.allocI32() : -1;
+    const sumL = sink === "sum" || sink === "avg" ? this.allocF64() : -1;
+    const cntL = sink === "count" || sink === "avg" ? this.allocI32() : -1;
     const outL = sink === "list" ? this.allocI32() : -1;
     if (sumL >= 0) { this.f64Const(0); this.localSet(sumL); }
-    else if (cntL >= 0) { this.i32Const(0); this.localSet(cntL); }
-    else { this.call(FN.list_new); this.localSet(outL); }
+    if (cntL >= 0) { this.i32Const(0); this.localSet(cntL); }
+    if (outL >= 0) { this.call(FN.list_new); this.localSet(outL); }
 
     const takeLocals = stages.map((st) => {
       if (st.name !== "take") return null;
@@ -4857,7 +5071,19 @@ class FnBuilder {
     } else {
       this.emitExpr(cur, false);
       this.localTee(srcL);
-      this.call(FN.iter_len);
+      if (this.lm) {
+        this.i32Const(LM_TAG);
+        this.emit(OP_I32_AND);
+        this.emit(OP_IF, VAL_I32);
+        this.localGet(srcL);
+        this.call(this.lm.val_len_fast);
+        this.emit(OP_ELSE);
+        this.localGet(srcL);
+        this.call(FN.iter_len);
+        this.emit(OP_END);
+      } else {
+        this.call(FN.iter_len);
+      }
       this.localSet(endL);
       this.i32Const(0);
       this.localSet(idxL);
@@ -4876,6 +5102,19 @@ class FnBuilder {
     if (isRange) {
       this.localGet(idxL);
       this.call(FN.box_i32);
+    } else if (this.lm) {
+      this.localGet(srcL);
+      this.i32Const(LM_TAG);
+      this.emit(OP_I32_AND);
+      this.emit(OP_IF, VAL_I32);
+      this.localGet(srcL);
+      this.localGet(idxL);
+      this.call(this.lm.tbuf_get_h);
+      this.emit(OP_ELSE);
+      this.localGet(srcL);
+      this.localGet(idxL);
+      this.call(FN.iter_get);
+      this.emit(OP_END);
     } else {
       this.localGet(srcL);
       this.localGet(idxL);
@@ -4918,12 +5157,14 @@ class FnBuilder {
       this.call(FN.unbox_f64);
       this.emit(OP_F64_ADD);
       this.localSet(sumL);
-    } else if (cntL >= 0) {
+    }
+    if (cntL >= 0) {
       this.localGet(cntL);
       this.i32Const(1);
       this.emit(OP_I32_ADD);
       this.localSet(cntL);
-    } else {
+    }
+    if (outL >= 0) {
       this.localGet(outL);
       this.localGet(itemL);
       this.call(FN.list_push);
@@ -4941,7 +5182,18 @@ class FnBuilder {
 
     this.localGet(prevSubj);
     this.call(FN.set_subject);
-    if (sumL >= 0) { this.localGet(sumL); this.call(FN.box_f64); }
+    if (sink === "avg") {
+      this.localGet(cntL);
+      this.emit(OP_I32_EQZ);
+      this.emit(OP_IF, VAL_I32);
+      this.call(FN.null_const);
+      this.emit(OP_ELSE);
+      this.localGet(sumL);
+      this.localGet(cntL);
+      this.emit(OP_F64_CONVERT_I32_S, OP_F64_DIV);
+      this.call(FN.box_f64);
+      this.emit(OP_END);
+    } else if (sumL >= 0) { this.localGet(sumL); this.call(FN.box_f64); }
     else if (cntL >= 0) { this.localGet(cntL); this.call(FN.box_i32); }
     else { this.localGet(outL); }
     return true;

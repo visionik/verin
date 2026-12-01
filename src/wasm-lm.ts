@@ -257,6 +257,11 @@ class MiniWasm {
   f64x2Add(): void { this.e(0xfd, 0xf0, 0x01); }
   f64x2Pmin(): void { this.e(0xfd, 0xf6, 0x01); }
   f64x2Pmax(): void { this.e(0xfd, 0xf7, 0x01); }
+  f32x4Extract(lane: number): void { this.e(0xfd, 0x1f, lane); }
+  f32x4Pmin(): void { this.e(0xfd, 0xea, 0x01); }
+  f32x4Pmax(): void { this.e(0xfd, 0xeb, 0x01); }
+  f64x2PromoteLowF32x4(): void { this.e(0xfd, 0x5f); }
+  i8x16ShuffleHi64(): void { this.e(0xfd, 0x0d, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7); }
 
   finish(): number[] {
     const groups: Array<{ count: number; type: number }> = [];
@@ -1824,6 +1829,34 @@ export function buildLmRuntime(
     w.e(OP_END);
     w.get(acc); w.e(OP_RETURN);
     w.e(OP_END);
+    // SIMD f32[] path (ek == 8: 4 x f32 -> 2 x f64x2.promote_low_f32x4 + f64x2.add, exact f64 sum!)
+    w.get(ek); w.i32(8); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID);
+    w.v128ConstZero(); w.set(vsum);
+    w.i32(0); w.set(i);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.i32(4); w.e(OP_I32_ADD); w.get(len); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.i32(2); w.e(OP_I32_SHL); w.e(OP_I32_ADD); w.v128Load(0); w.set(vtmp);
+    w.get(vsum); w.get(vtmp); w.f64x2PromoteLowF32x4(); w.f64x2Add();
+    w.get(vtmp); w.get(vtmp); w.i8x16ShuffleHi64(); w.f64x2PromoteLowF32x4(); w.f64x2Add(); w.set(vsum);
+    w.get(i); w.i32(4); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(vsum); w.f64x2Extract(0);
+    w.get(vsum); w.f64x2Extract(1); w.e(OP_F64_ADD);
+    w.set(acc);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(len); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(acc); w.get(dp); w.get(i); w.i32(2); w.e(OP_I32_SHL); w.e(OP_I32_ADD); w.loadF32(0); w.e(OP_F64_PROMOTE_F32, OP_F64_ADD); w.set(acc);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(acc); w.e(OP_RETURN);
+    w.e(OP_END);
     // Generic scalar fallback
     w.f64(0); w.set(acc);
     w.i32(0); w.set(i);
@@ -2096,6 +2129,52 @@ export function buildLmRuntime(
     w.get(i); w.get(len); w.e(OP_I32_LT_S);
     w.e(OP_IF, BLOCK_VOID);
     w.get(dp); w.get(i); w.i32(3); w.e(OP_I32_SHL); w.e(OP_I32_ADD); w.loadF64(0); w.set(fcur);
+    updateF64();
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i); w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(fbest); w.call(imp.box_f64); w.e(OP_RETURN);
+    w.e(OP_END);
+
+    // 4b. SIMD f32[] path (ek == 8: 4 lanes/iter!)
+    w.get(ek); w.i32(8); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.loadF32(0); w.e(OP_F64_PROMOTE_F32); w.set(fbest);
+    w.i32(1); w.set(i);
+    w.get(len); w.i32(4); w.e(OP_I32_GE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.v128Load(0); w.set(vb);
+    w.i32(4); w.set(i);
+    w.get(1);
+    w.e(OP_IF, BLOCK_VOID);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.i32(4); w.e(OP_I32_ADD); w.get(len); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.i32(2); w.e(OP_I32_SHL); w.e(OP_I32_ADD); w.v128Load(0); w.set(vt);
+    w.get(vb); w.get(vt); w.f32x4Pmax(); w.set(vb);
+    w.get(i); w.i32(4); w.e(OP_I32_ADD); w.set(i); w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.e(OP_ELSE);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.i32(4); w.e(OP_I32_ADD); w.get(len); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.i32(2); w.e(OP_I32_SHL); w.e(OP_I32_ADD); w.v128Load(0); w.set(vt);
+    w.get(vb); w.get(vt); w.f32x4Pmin(); w.set(vb);
+    w.get(i); w.i32(4); w.e(OP_I32_ADD); w.set(i); w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(vb); w.f32x4Extract(0); w.e(OP_F64_PROMOTE_F32); w.set(fbest);
+    for (let lane = 1; lane < 4; lane++) {
+      w.get(vb); w.f32x4Extract(lane); w.e(OP_F64_PROMOTE_F32); w.set(fcur);
+      updateF64();
+    }
+    w.e(OP_END);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(len); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.i32(2); w.e(OP_I32_SHL); w.e(OP_I32_ADD); w.loadF32(0); w.e(OP_F64_PROMOTE_F32); w.set(fcur);
     updateF64();
     w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i); w.e(OP_BR, 1);
     w.e(OP_END);
