@@ -113,8 +113,13 @@ export function isExprNumericWith(
       if (enumNames && expr.object.kind === "ident" && enumNames.has(expr.object.name)) return true;
       return false;
     case "index":
-      if (numericArrayNames && expr.index.kind !== "range" && expr.object.kind === "ident" && numericArrayNames.has(expr.object.name)) {
-        return true;
+      if (numericArrayNames && expr.index.kind !== "range") {
+        if (expr.object.kind === "ident" && numericArrayNames.has(expr.object.name)) return true;
+        if (
+          expr.object.kind === "prop" &&
+          expr.object.object.kind === "ident" &&
+          numericArrayNames.has(`${expr.object.object.name}.${expr.object.prop}`)
+        ) return true;
       }
       return false;
     case "call":

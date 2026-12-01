@@ -587,8 +587,26 @@ class LlvmFnBuilder {
     }
   }
 
+  private resolveSoaCol(expr: Expr): { key: string; soaVar: string; fieldIdx: number; elemType: string } | undefined {
+    if (expr.kind !== "prop" || expr.object.kind !== "ident") return undefined;
+    const sName = this.localSoaType.get(expr.object.name);
+    if (!sName) return undefined;
+    const decl = this.structDecls.get(sName);
+    if (!decl) return undefined;
+    const fieldIdx = decl.fields.findIndex((f) => f.name === expr.prop);
+    if (fieldIdx < 0) return undefined;
+    const fBase = decl.fields[fieldIdx]!.typeName.replace(/\?$/, "").trim();
+    if (!["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(fBase)) return undefined;
+    return { key: `${expr.object.name}.${expr.prop}`, soaVar: expr.object.name, fieldIdx, elemType: fBase };
+  }
+
   private getIntIndexElemType(e: Expr, shadowLocals?: Set<string>): string | "rodata_i64" | null {
-    if (e.kind !== "index" || e.index.kind === "range" || e.object.kind !== "ident") return null;
+    if (e.kind !== "index" || e.index.kind === "range") return null;
+    if (e.object.kind === "prop") {
+      const col = this.resolveSoaCol(e.object);
+      return col && LlvmFnBuilder.INT_TBUF_ELEMS.has(col.elemType) ? col.elemType : null;
+    }
+    if (e.object.kind !== "ident") return null;
     const name = e.object.name;
     const cl = this.constRodataLists.get(name);
     if (cl && cl.kind === "i64") return "rodata_i64";
@@ -928,6 +946,33 @@ class LlvmFnBuilder {
       ...this.localNumArrayElem.keys(),
       ...(this.inUserFn ? [] : Array.from(this.ir.durableNumArrays.keys()).filter((k) => !paramNames.includes(k))),
     ]);
+    // Pre-populate SoA numeric column keys (e.g. `pts.x`) so `inferBlockLocalTypes` unboxes `s += pts.x[i]` to f64!
+    const preSoaTypes = new Map<string, string>();
+    for (const p of paramRegs) {
+      if (p.typeName?.startsWith("soa ")) {
+        const sb = p.typeName.slice(4).replace(/\[\]\??$/, "").trim();
+        if (this.structDecls.has(sb)) preSoaTypes.set(p.name, sb);
+      }
+    }
+    const preSoaScan = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign" && s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
+          preSoaTypes.set(s.name, s.value.elemType);
+        } else if (s.kind === "if") { preSoaScan(s.thenBranch); preSoaScan(s.elseBranch); }
+        else if (s.kind === "for") { preSoaScan(s.body); }
+      }
+    };
+    preSoaScan(stmts);
+    for (const [soaVar, sName] of preSoaTypes) {
+      const decl = this.structDecls.get(sName);
+      if (!decl) continue;
+      for (const fld of decl.fields) {
+        const fBase = fld.typeName.replace(/\?$/, "").trim();
+        if (["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(fBase)) {
+          allNumArrays.add(`${soaVar}.${fld.name}`);
+        }
+      }
+    }
     const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays);
     for (const p of paramRegs) {
       if (p.isMutPtr || p.abi === "mutptr") {
@@ -2627,6 +2672,16 @@ class LlvmFnBuilder {
     }
     const combined = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames]);
     const numArrs = new Set<string>([...this.localNumArrayElem.keys(), ...this.ir.durableNumArrays.keys()]);
+    for (const [soaVar, sName] of this.localSoaType) {
+      const decl = this.structDecls.get(sName);
+      if (!decl) continue;
+      for (const fld of decl.fields) {
+        const fBase = fld.typeName.replace(/\?$/, "").trim();
+        if (["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(fBase)) {
+          numArrs.add(`${soaVar}.${fld.name}`);
+        }
+      }
+    }
     return isExprNumericWith(expr, combined, this.ir.numericFnNames, this.ir.enumNames, numArrs);
   }
 
@@ -2837,6 +2892,32 @@ class LlvmFnBuilder {
         const obj = this.emitExpr(e.object);
         const idx = this.emitI32Expr(e.index);
         return this.emitInlineTbufGetI64(obj, idx, elemType);
+      }
+    }
+    if (e.kind === "index" && e.object.kind === "prop" && e.index.kind !== "range") {
+      const col = this.resolveSoaCol(e.object);
+      if (col && LlvmFnBuilder.INT_TBUF_ELEMS.has(col.elemType)) {
+        const ht = this.hoistedLoopTbufs.get(col.key);
+        const hOff = ht ? this.matchHoistedIterOffset(e.index, ht.iterVar) : undefined;
+        if (ht && hOff !== undefined && hOff >= ht.minOff && hOff <= ht.maxOff) {
+          const idx = this.emitI32Expr(e.index);
+          const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
+            u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
+            u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
+            u32: { ty: "i32", align: 4, ext: "zext" }, i32: { ty: "i32", align: 4, ext: "sext" },
+          };
+          const spec = irMap[ht.elemType] ?? irMap.i32;
+          const ep = this.fresh("ht_ep");
+          const lv = this.fresh("ht_lv");
+          const iv = this.fresh("ht_iv");
+          this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i32 ${idx}`);
+          this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+          this.emit(`${iv} = ${spec.ext} ${spec.ty} ${lv} to i64`);
+          return iv;
+        }
+        const obj = this.emitExpr(e.object);
+        const idx = this.emitI32Expr(e.index);
+        return this.emitInlineTbufGetI64(obj, idx, col.elemType);
       }
     }
     if (isOptBetEnabled("i64_floor_div_const", true)) {
@@ -4913,6 +4994,47 @@ class LlvmFnBuilder {
             const obj = this.emitExpr(expr.object);
             const idx = this.emitI32Expr(expr.index);
             return this.emitInlineTbufGetF64(obj, idx, elemType);
+          }
+        }
+        if (expr.object.kind === "prop" && expr.index.kind !== "range") {
+          const col = this.resolveSoaCol(expr.object);
+          if (col) {
+            const ht = this.hoistedLoopTbufs.get(col.key);
+            const hOff = ht ? this.matchHoistedIterOffset(expr.index, ht.iterVar) : undefined;
+            if (ht && hOff !== undefined && hOff >= ht.minOff && hOff <= ht.maxOff) {
+              const idx = this.emitI32Expr(expr.index);
+              const ep = this.fresh("htf_ep");
+              if (ht.elemType === "f64") {
+                const lv = this.fresh("htf_v");
+                this.emit(`${ep} = getelementptr inbounds double, ptr ${ht.dpReg}, i32 ${idx}`);
+                this.emit(`${lv} = load double, ptr ${ep}, align 8`);
+                return lv;
+              }
+              if (ht.elemType === "f32") {
+                const lv = this.fresh("htf_v");
+                const dv = this.fresh("htf_d");
+                this.emit(`${ep} = getelementptr inbounds float, ptr ${ht.dpReg}, i32 ${idx}`);
+                this.emit(`${lv} = load float, ptr ${ep}, align 4`);
+                this.emit(`${dv} = fpext float ${lv} to double`);
+                return dv;
+              }
+              const irMap: Record<string, { ty: string; align: number; conv: "uitofp" | "sitofp" }> = {
+                u8: { ty: "i8", align: 1, conv: "uitofp" }, i8: { ty: "i8", align: 1, conv: "sitofp" },
+                u16: { ty: "i16", align: 2, conv: "uitofp" }, i16: { ty: "i16", align: 2, conv: "sitofp" },
+                u32: { ty: "i32", align: 4, conv: "uitofp" }, i32: { ty: "i32", align: 4, conv: "sitofp" },
+                u64: { ty: "i64", align: 8, conv: "uitofp" }, i64: { ty: "i64", align: 8, conv: "sitofp" },
+              };
+              const spec = irMap[ht.elemType] ?? irMap.i32;
+              const lv = this.fresh("htf_v");
+              const dv = this.fresh("htf_d");
+              this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i32 ${idx}`);
+              this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+              this.emit(`${dv} = ${spec.conv} ${spec.ty} ${lv} to double`);
+              return dv;
+            }
+            const obj = this.emitExpr(expr.object);
+            const idx = this.emitI32Expr(expr.index);
+            return this.emitInlineTbufGetF64(obj, idx, col.elemType);
           }
         }
         break;
@@ -10004,7 +10126,8 @@ class LlvmFnBuilder {
             }
           }
         }
-        const ht = stmt.target.kind === "ident" ? this.hoistedLoopTbufs.get(stmt.target.name) : undefined;
+        const htKey = stmt.target.kind === "ident" ? stmt.target.name : this.resolveSoaCol(stmt.target)?.key;
+        const ht = htKey ? this.hoistedLoopTbufs.get(htKey) : undefined;
         const hOff = ht ? this.matchHoistedIterOffset(stmt.index, ht.iterVar) : undefined;
         if (ht && hOff !== undefined && hOff >= ht.minOff && hOff <= ht.maxOff && this.isNumeric(stmt.value)) {
           const idx = this.emitI32Expr(stmt.index);
@@ -10812,8 +10935,8 @@ class LlvmFnBuilder {
               }
             }
           }
-          // Loop-invariant typed-array & string ptr/len hoisting for LLVM auto-vectorization (AVX2/NEON)!
-          const hoistArrays: Array<{ name: string; elemType: string; minOff: number; maxOff: number }> = [];
+          // Loop-invariant typed-array, SoA column, & string ptr/len hoisting for LLVM auto-vectorization (AVX2/NEON)!
+          const hoistArrays: Array<{ key: string; name: string; soaFieldIdx?: number; elemType: string; minOff: number; maxOff: number }> = [];
           const hoistStrs: Array<{ name: string }> = [];
           const getHoistableArrayElem = (name: string, forWrite: boolean): string | undefined => {
             if (this.localStackArrays.has(name) || this.constRodataLists.has(name)) return undefined;
@@ -10832,10 +10955,10 @@ class LlvmFnBuilder {
             this.hoistedLoopTbufs.size === 0 &&
             this.hoistedLoopStrs.size === 0
           ) {
-            const readCandidates = new Map<string, { minOff: number; maxOff: number }>();
-            const recordCandidate = (name: string, off: number): void => {
-              const prev = readCandidates.get(name);
-              if (!prev) readCandidates.set(name, { minOff: off, maxOff: off });
+            const readCandidates = new Map<string, { name: string; soaFieldIdx?: number; elemType: string; minOff: number; maxOff: number }>();
+            const recordCandidate = (key: string, name: string, elemType: string, off: number, soaFieldIdx?: number): void => {
+              const prev = readCandidates.get(key);
+              if (!prev) readCandidates.set(key, { name, soaFieldIdx, elemType, minOff: off, maxOff: off });
               else {
                 if (off < prev.minOff) prev.minOff = off;
                 if (off > prev.maxOff) prev.maxOff = off;
@@ -10851,12 +10974,12 @@ class LlvmFnBuilder {
                   break;
                 case "index": {
                   const off = ex.index.kind !== "range" ? this.matchHoistedIterOffset(ex.index, stmt.iterVar) : undefined;
-                  if (
-                    off !== undefined &&
-                    ex.object.kind === "ident" &&
-                    getHoistableArrayElem(ex.object.name, false) !== undefined
-                  ) {
-                    recordCandidate(ex.object.name, off);
+                  const directElem = off !== undefined && ex.object.kind === "ident" ? getHoistableArrayElem(ex.object.name, false) : undefined;
+                  const soaCol = off !== undefined && ex.object.kind === "prop" ? this.resolveSoaCol(ex.object) : undefined;
+                  if (off !== undefined && directElem && ex.object.kind === "ident") {
+                    recordCandidate(ex.object.name, ex.object.name, directElem, off);
+                  } else if (off !== undefined && soaCol) {
+                    recordCandidate(soaCol.key, soaCol.soaVar, soaCol.elemType, off, soaCol.fieldIdx);
                   } else {
                     scanExpr(ex.object, insideCallArg);
                   }
@@ -10914,14 +11037,16 @@ class LlvmFnBuilder {
                   scanExpr(st.value, false);
                 } else if (st.kind === "index_assign") {
                   const off = this.matchHoistedIterOffset(st.index, stmt.iterVar);
-                  if (
-                    st.target.kind === "ident" &&
-                    off !== undefined &&
-                    getHoistableArrayElem(st.target.name, true) !== undefined
-                  ) {
-                    recordCandidate(st.target.name, off);
+                  const directElem = off !== undefined && st.target.kind === "ident" ? getHoistableArrayElem(st.target.name, true) : undefined;
+                  const soaCol = off !== undefined && st.target.kind === "prop" ? this.resolveSoaCol(st.target) : undefined;
+                  if (off !== undefined && directElem && st.target.kind === "ident") {
+                    recordCandidate(st.target.name, st.target.name, directElem, off);
+                  } else if (off !== undefined && soaCol) {
+                    recordCandidate(soaCol.key, soaCol.soaVar, soaCol.elemType, off, soaCol.fieldIdx);
                   } else if (st.target.kind === "ident") {
                     tainted.add(st.target.name);
+                  } else if (st.target.kind === "prop" && st.target.object.kind === "ident") {
+                    tainted.add(st.target.object.name);
                   }
                   scanExpr(st.index, false);
                   scanExpr(st.value, false);
@@ -10944,11 +11069,10 @@ class LlvmFnBuilder {
             };
             scanStmts(stmt.body);
             if (!hasNestedLoop && !tainted.has(stmt.iterVar)) {
-              for (const [name, bounds] of readCandidates) {
-                if (tainted.has(name)) continue;
-                const elemType = getHoistableArrayElem(name, false);
-                if (elemType && hoistArrays.length < 8) {
-                  hoistArrays.push({ name, elemType, minOff: bounds.minOff, maxOff: bounds.maxOff });
+              for (const [key, info] of readCandidates) {
+                if (tainted.has(info.name)) continue;
+                if (hoistArrays.length < 8) {
+                  hoistArrays.push({ key, name: info.name, soaFieldIdx: info.soaFieldIdx, elemType: info.elemType, minOff: info.minOff, maxOff: info.maxOff });
                 }
               }
               for (const name of strCandidates) {
@@ -11026,11 +11150,31 @@ class LlvmFnBuilder {
             let nextCheckLbl = this.freshLabel("ht_chk");
             this.emitTerm(`br i1 ${sNonNeg}, label %${nextCheckLbl}, label %${slowLbl}`);
 
-            const hoistedRegs: Array<{ name: string; elemType: string; dpReg: string; minOff: number; maxOff: number }> = [];
+            const hoistedRegs: Array<{ key: string; elemType: string; dpReg: string; minOff: number; maxOff: number }> = [];
             for (let hi = 0; hi < hoistArrays.length; hi++) {
               const ha = hoistArrays[hi]!;
               this.label(nextCheckLbl);
-              const valReg = this.emitExpr({ kind: "ident", name: ha.name, span: stmt.span });
+              let valReg = this.emitExpr({ kind: "ident", name: ha.name, span: stmt.span });
+              if (ha.soaFieldIdx !== undefined) {
+                const stag = this.fresh("hts_tag");
+                const isSt = this.fresh("hts_isst");
+                const stOkLbl = this.freshLabel("hts_ok");
+                this.emit(`${stag} = and i64 ${valReg}, ${VERIN_TAG_MASK_S}`);
+                this.emit(`${isSt} = icmp eq i64 ${stag}, ${VERIN_TAG_STRUCT_S}`);
+                this.emitTerm(`br i1 ${isSt}, label %${stOkLbl}, label %${slowLbl}`);
+                this.label(stOkLbl);
+                const sraw = this.fresh("hts_raw");
+                const sp = this.fresh("hts_sp");
+                const fp0 = this.fresh("hts_f0");
+                const cp = this.fresh("hts_cp");
+                const colVal = this.fresh("hts_col");
+                this.emit(`${sraw} = and i64 ${valReg}, 281474976710655`);
+                this.emit(`${sp} = inttoptr i64 ${sraw} to ptr`);
+                this.emit(`${fp0} = getelementptr inbounds %VerinStructHdr, ptr ${sp}, i32 1`);
+                this.emit(`${cp} = getelementptr inbounds i64, ptr ${fp0}, i32 ${ha.soaFieldIdx}`);
+                this.emit(`${colVal} = load i64, ptr ${cp}, align 8`);
+                valReg = colVal;
+              }
               const tag = this.fresh("ht_tag");
               const isTb = this.fresh("ht_istb");
               const tbOkLbl = this.freshLabel("ht_tbok");
@@ -11058,7 +11202,7 @@ class LlvmFnBuilder {
                 this.emit(`${limReg} = sub i32 ${len}, ${ha.maxOff}`);
               }
               this.emit(`${inb} = icmp ${stmt.iterable.inclusive ? "slt" : "sle"} i32 ${e}, ${limReg}`);
-              hoistedRegs.push({ name: ha.name, elemType: ha.elemType, dpReg: dp, minOff: ha.minOff, maxOff: ha.maxOff });
+              hoistedRegs.push({ key: ha.key, elemType: ha.elemType, dpReg: dp, minOff: ha.minOff, maxOff: ha.maxOff });
               const isLastCheck = hi === hoistArrays.length - 1 && hoistStrs.length === 0;
               nextCheckLbl = this.freshLabel(isLastCheck ? "for_vec" : "ht_chk");
               this.emitTerm(`br i1 ${inb}, label %${nextCheckLbl}, label %${slowLbl}`);
@@ -11084,7 +11228,7 @@ class LlvmFnBuilder {
 
             this.label(nextCheckLbl);
             for (const hr of hoistedRegs) {
-              this.hoistedLoopTbufs.set(hr.name, { dpReg: hr.dpReg, elemType: hr.elemType, iterVar: stmt.iterVar, minOff: hr.minOff, maxOff: hr.maxOff });
+              this.hoistedLoopTbufs.set(hr.key, { dpReg: hr.dpReg, elemType: hr.elemType, iterVar: stmt.iterVar, minOff: hr.minOff, maxOff: hr.maxOff });
             }
             for (const hsr of hoistedStrRegs) {
               this.hoistedLoopStrs.set(hsr.name, { dpReg: hsr.dpReg, iterVar: stmt.iterVar });
