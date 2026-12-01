@@ -5696,6 +5696,106 @@ VerinVal verin_str_builder_str(VerinRtHeader* h, VerinVal b) {
 
 static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, VerinVal target, VerinList* args, VerinVal* out);
 
+static VerinVal verin_list_uniq_core(VerinRtHeader* h, VerinList* l, VerinList* keys) {
+  uint32_t len = l->len;
+  if (len == 0u) return verin_list_new(h);
+  if (len <= 16u) {
+    VerinVal seen = keys ? verin_list_new(h) : VERIN_NULL;
+    VerinVal out = verin_list_new(h);
+    for (uint32_t i = 0; i < len; i++) {
+      VerinVal k = keys ? (i < keys->len ? keys->items[i] : VERIN_NULL) : l->items[i];
+      if (!verin_val_has(h, keys ? seen : out, k)) {
+        if (keys) verin_list_push(h, seen, k);
+        verin_list_push(h, out, l->items[i]);
+      }
+    }
+    return out;
+  }
+  /* O(N) SIMD SwissTable (16-way SSE2 / WASM SIMD128 control-byte group probing) */
+  uint32_t cap = 32u;
+  while (cap < len * 2u) cap <<= 1;
+  uint32_t mask = cap - 1u;
+  size_t list_sz = (sizeof(VerinList) + 7u) & ~7u;
+  size_t out_sz = sizeof(VerinVal) * (size_t)len;
+  size_t vals_sz = sizeof(VerinVal) * (size_t)cap;
+  size_t ctrl_sz = (size_t)cap + 16u;
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, list_sz + out_sz + vals_sz + ctrl_sz);
+  VerinList* o = (VerinList*)mem;
+  VerinVal* dst = (VerinVal*)(mem + list_sz);
+  VerinVal* vals = (VerinVal*)(mem + list_sz + out_sz);
+  uint8_t* ctrl = mem + list_sz + out_sz + vals_sz;
+  memset(ctrl, 0, ctrl_sz);
+  uint32_t out_n = 0;
+#if defined(__SSE2__)
+  const __m128i vzero = _mm_setzero_si128();
+#elif defined(__wasm_simd128__)
+  const v128_t vzero = wasm_i8x16_splat(0);
+#endif
+  for (uint32_t i = 0; i < len; i++) {
+    VerinVal k = keys ? (i < keys->len ? keys->items[i] : VERIN_NULL) : l->items[i];
+    if (verin_is_num(k)) {
+      double d; memcpy(&d, &k, sizeof(d));
+      if (isnan(d)) { dst[out_n++] = l->items[i]; continue; }
+    }
+    uint64_t hv;
+    if (verin_is_str(k)) {
+      uint32_t sh = verin_str_hash(verin_as_str(k));
+      hv = ((uint64_t)sh * 0x9e3779b97f4a7c15ULL) ^ ((uint64_t)sh << 32);
+    } else {
+      uint64_t norm = (verin_is_num(k) && (k & 0x7fffffffffffffffULL) == 0ULL) ? 0ULL : k;
+      hv = (norm ^ (norm >> 30)) * 0xbf58476d1ce4e5b9ULL;
+      hv = (hv ^ (hv >> 27)) * 0x94d049bb133111ebULL;
+      hv ^= hv >> 31;
+    }
+    uint8_t tag = (uint8_t)(0x80u | ((hv >> 57) & 0x7fu));
+    uint32_t g = (uint32_t)hv & mask;
+#if defined(__SSE2__)
+    const __m128i vtag = _mm_set1_epi8((char)tag);
+#elif defined(__wasm_simd128__)
+    const v128_t vtag = wasm_i8x16_splat((int8_t)tag);
+#endif
+    for (;;) {
+      uint32_t mm, em;
+#if defined(__SSE2__)
+      __m128i grp = _mm_loadu_si128((const __m128i*)(ctrl + g));
+      mm = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(grp, vtag));
+      em = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(grp, vzero));
+#elif defined(__wasm_simd128__)
+      v128_t grp = wasm_v128_load(ctrl + g);
+      mm = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(grp, vtag));
+      em = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(grp, vzero));
+#else
+      mm = 0u; em = 0u;
+      for (uint32_t b = 0; b < 16u; b++) {
+        uint8_t cb = ctrl[g + b];
+        if (cb == tag) mm |= (1u << b);
+        else if (cb == 0u) em |= (1u << b);
+      }
+#endif
+      int dup = 0;
+      while (mm) {
+        uint32_t b = (uint32_t)__builtin_ctz(mm);
+        uint32_t slot = (g + b) & mask;
+        if (verin_val_eq(vals[slot], k)) { dup = 1; break; }
+        mm &= mm - 1u;
+      }
+      if (dup) break;
+      if (em) {
+        uint32_t b = (uint32_t)__builtin_ctz(em);
+        uint32_t slot = (g + b) & mask;
+        ctrl[slot] = tag;
+        if (slot < 16u) ctrl[cap + slot] = tag;
+        vals[slot] = k;
+        dst[out_n++] = l->items[i];
+        break;
+      }
+      g = (g + 16u) & mask;
+    }
+  }
+  o->rc = 1; o->len = out_n; o->cap = len; o->flags = VERIN_STR_ARENA; o->items = dst;
+  return verin_tag_ptr(VERIN_TAG_LIST, o);
+}
+
 VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, VerinVal target, VerinVal args_list) {
   VerinList* args = verin_is_list_v(args_list) ? verin_as_list(args_list) : NULL;
   VerinVal s2_out = VERIN_NULL;
@@ -6332,26 +6432,10 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
     return verin_tag_ptr(VERIN_TAG_LIST, o);
   }
   if (((fn_len == 4 && memcmp(fn, "uniq", 4) == 0) || (fn_len == 6 && memcmp(fn, "unique", 6) == 0)) && verin_is_list_v(target)) {
-    VerinList* l = verin_as_list(target);
-    VerinVal out = verin_list_new(h);
-    for (uint32_t i = 0; i < l->len; i++) {
-      if (!verin_val_has(h, out, l->items[i])) verin_list_push(h, out, l->items[i]);
-    }
-    return out;
+    return verin_list_uniq_core(h, verin_as_list(target), NULL);
   }
   if (fn_len == 12 && memcmp(fn, "uniq_by_keys", 12) == 0 && verin_is_list_v(target) && verin_is_list_v(a0)) {
-    VerinList* l = verin_as_list(target);
-    VerinList* keys = verin_as_list(a0);
-    VerinVal seen = verin_list_new(h);
-    VerinVal out = verin_list_new(h);
-    for (uint32_t i = 0; i < l->len; i++) {
-      VerinVal k = i < keys->len ? keys->items[i] : VERIN_NULL;
-      if (!verin_val_has(h, seen, k)) {
-        verin_list_push(h, seen, k);
-        verin_list_push(h, out, l->items[i]);
-      }
-    }
-    return out;
+    return verin_list_uniq_core(h, verin_as_list(target), verin_as_list(a0));
   }
   if (((fn_len == 4 && memcmp(fn, "flat", 4) == 0) || (fn_len == 7 && memcmp(fn, "flatten", 7) == 0)) && verin_is_list_v(target)) {
     VerinList* l = verin_as_list(target);
@@ -6363,11 +6447,7 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
     return out;
   }
   if (fn_len == 5 && memcmp(fn, "lines", 5) == 0) {
-    VerinVal norm = verin_str_replace(h, target, verin_str_lit(h, "\r\n", 2), verin_str_lit(h, "\n", 1));
-    VerinVal parts = verin_str_split(h, norm, verin_str_lit(h, "\n", 1));
-    VerinList* l = verin_as_list(parts);
-    if (l->len > 0 && verin_val_len(l->items[l->len - 1]) == 0) l->len--;
-    return parts;
+    return verin_str_lines(h, target);
   }
   if (fn_len == 6 && memcmp(fn, "select", 6) == 0) {
     if (verin_is_list_v(target)) {
