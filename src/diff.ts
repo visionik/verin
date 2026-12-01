@@ -21,6 +21,10 @@ export interface SemanticDiffIssue {
     | "VIEW_REMOVED"
     | "VAR_REMOVED"
     | "INVARIANT_REMOVED"
+    | "HOST_FN_ADDED"
+    | "HOST_FN_REMOVED"
+    | "HOST_FN_SIGNATURE_CHANGED"
+    | "HOST_FN_CONTRACT_WEAKENED"
     | "VERSION_UNCHANGED";
   message: string;
 }
@@ -186,6 +190,46 @@ export function diffManifests(
       code: "INVARIANT_REMOVED",
       message: `Safety regression: invariant count decreased (${before.invariantCount} -> ${after.invariantCount}).`,
     });
+  }
+
+  // Host platform callback (`host fn`) ABI & assume-guarantee contract diff
+  const oldHostFns = new Map((before.hostFns ?? []).map((h) => [h.name, h]));
+  const newHostFns = new Map((after.hostFns ?? []).map((h) => [h.name, h]));
+  for (const [name, nh] of newHostFns) {
+    const oh = oldHostFns.get(name);
+    if (!oh) {
+      issues.push({
+        severity: "breaking",
+        code: "HOST_FN_ADDED",
+        message: `New host fn '${name}' required by module (existing host bindings without '${name}' will trap).`,
+      });
+      continue;
+    }
+    const oldSig = `${oh.params.map((p) => p.typeName ?? "any").join(",")}=>${oh.returnType ?? "any"}`;
+    const newSig = `${nh.params.map((p) => p.typeName ?? "any").join(",")}=>${nh.returnType ?? "any"}`;
+    if (oldSig !== newSig) {
+      issues.push({
+        severity: "breaking",
+        code: "HOST_FN_SIGNATURE_CHANGED",
+        message: `host fn '${name}' signature changed (${oldSig} -> ${newSig}).`,
+      });
+    }
+    if (nh.ensuresCount < oh.ensuresCount) {
+      issues.push({
+        severity: "warning",
+        code: "HOST_FN_CONTRACT_WEAKENED",
+        message: `host fn '${name}' postcondition count decreased (${oh.ensuresCount} -> ${nh.ensuresCount}).`,
+      });
+    }
+  }
+  for (const [name] of oldHostFns) {
+    if (!newHostFns.has(name)) {
+      issues.push({
+        severity: "info",
+        code: "HOST_FN_REMOVED",
+        message: `host fn '${name}' was removed from module requirements.`,
+      });
+    }
   }
 
   const hasStructuralChanges =

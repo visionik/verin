@@ -144,6 +144,46 @@ export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Mod
     out.push("");
   }
 
+  // Host Platform Callbacks (v0.7+)
+  if ((prog.hostFns?.length ?? 0) > 0) {
+    out.push("## Host Platform Callbacks (`host fn`)");
+    out.push("");
+    out.push("| Name | Signature | Ensures Clauses | Description |");
+    out.push("| :--- | :--- | ---: | :--- |");
+    for (const hf of prog.hostFns!) {
+      const sig = `(${hf.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${hf.returnType ? `: ${hf.returnType}` : ""}`;
+      out.push(`| \`${hf.name}\` | \`${sig}\` | ${hf.ensures.length} | ${oneLine(hf.doc)} |`);
+    }
+    out.push("");
+  }
+
+  // Structural Protocols (v0.8+)
+  if ((prog.impls?.length ?? 0) > 0) {
+    out.push("## Structural Protocols (`impl`)");
+    out.push("");
+    out.push("| Protocol | Target Type | Pure Methods |");
+    out.push("| :--- | :--- | :--- |");
+    for (const im of prog.impls!) {
+      const mList = im.methods.map((m) => `\`${m.name}\``).join(", ");
+      out.push(`| \`${im.protocol}\` | \`${im.targetType}\` | ${mList} |`);
+    }
+    out.push("");
+  }
+
+  // Pure Functions (excluding internal lowered __impl_ helpers)
+  const pureFns = prog.fns.filter((f) => f.isPure && !f.name.startsWith("__impl_"));
+  if (pureFns.length > 0) {
+    out.push("## Pure Functions");
+    out.push("");
+    out.push("| Name | Signature | Description |");
+    out.push("| :--- | :--- | :--- |");
+    for (const fn of pureFns) {
+      const sig = `(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? `: ${fn.returnType}` : ""}`;
+      out.push(`| \`${fn.name}\` | \`${sig}\` | ${oneLine(fn.doc)} |`);
+    }
+    out.push("");
+  }
+
   // Packed Bitsets (v0.6+)
   if ((prog.bitsets?.length ?? 0) > 0) {
     out.push("## Packed Bitsets");
