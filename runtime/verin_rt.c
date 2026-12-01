@@ -2004,24 +2004,40 @@ static inline bool is_uri_unreserved(uint8_t c) {
 }
 
 static inline uint32_t scan_uri_unreserved(const char* p, uint32_t i, uint32_t n) {
+  /* Bet 161: 6-op vpshufb/i8x16.swizzle 256-bit bitmap for encodeURIComponent unreserved set! */
 #if defined(__AVX2__)
-  __m256i vAm1 = _mm256_set1_epi8('A' - 1), vZp1 = _mm256_set1_epi8('Z' + 1);
-  __m256i vam1 = _mm256_set1_epi8('a' - 1), vzp1 = _mm256_set1_epi8('z' + 1);
-  __m256i v0m1 = _mm256_set1_epi8('0' - 1), v9p1 = _mm256_set1_epi8('9' + 1);
-  __m256i vdash = _mm256_set1_epi8('-'), vund = _mm256_set1_epi8('_');
-  __m256i vdot = _mm256_set1_epi8('.'), vtil = _mm256_set1_epi8('~');
+  const __m256i v0f = _mm256_set1_epi8(0x0f);
+  const __m256i vzero = _mm256_setzero_si256();
+  const __m256i vlut = _mm256_setr_epi8(
+    (char)0xa8, (char)0xfc, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xfc,
+    (char)0xfc, (char)0xfc, (char)0xf4, (char)0x50, (char)0x50, (char)0x54, (char)0xd4, (char)0x70,
+    (char)0xa8, (char)0xfc, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xfc,
+    (char)0xfc, (char)0xfc, (char)0xf4, (char)0x50, (char)0x50, (char)0x54, (char)0xd4, (char)0x70);
+  const __m256i vhibit = _mm256_setr_epi8(
+    1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
   while (i + 32u <= n) {
     __m256i v = _mm256_loadu_si256((const __m256i*)(p + i));
-    __m256i ok = _mm256_or_si256(
-      _mm256_or_si256(_mm256_and_si256(_mm256_cmpgt_epi8(v, vAm1), _mm256_cmpgt_epi8(vZp1, v)),
-                      _mm256_and_si256(_mm256_cmpgt_epi8(v, vam1), _mm256_cmpgt_epi8(vzp1, v))),
-      _mm256_or_si256(_mm256_and_si256(_mm256_cmpgt_epi8(v, v0m1), _mm256_cmpgt_epi8(v9p1, v)),
-                      _mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v, vdash), _mm256_cmpeq_epi8(v, vund)),
-                                      _mm256_or_si256(_mm256_cmpeq_epi8(v, vdot), _mm256_cmpeq_epi8(v, vtil))))
-    );
-    uint32_t m = (uint32_t)_mm256_movemask_epi8(ok);
-    if (m != 0xffffffffu) return i + (uint32_t)__builtin_ctz(~m);
+    __m256i row = _mm256_shuffle_epi8(vlut, _mm256_and_si256(v, v0f));
+    __m256i bit = _mm256_shuffle_epi8(vhibit, _mm256_and_si256(_mm256_srli_epi16(v, 4), v0f));
+    uint32_t bad = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(row, bit), vzero));
+    if (bad) return i + (uint32_t)__builtin_ctz(bad);
     i += 32u;
+  }
+#elif defined(__SSSE3__)
+  const __m128i v0f = _mm_set1_epi8(0x0f);
+  const __m128i vzero = _mm_setzero_si128();
+  const __m128i vlut = _mm_setr_epi8(
+    (char)0xa8, (char)0xfc, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xfc,
+    (char)0xfc, (char)0xfc, (char)0xf4, (char)0x50, (char)0x50, (char)0x54, (char)0xd4, (char)0x70);
+  const __m128i vhibit = _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
+  while (i + 16u <= n) {
+    __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
+    __m128i row = _mm_shuffle_epi8(vlut, _mm_and_si128(v, v0f));
+    __m128i bit = _mm_shuffle_epi8(vhibit, _mm_and_si128(_mm_srli_epi16(v, 4), v0f));
+    uint32_t bad = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(row, bit), vzero));
+    if (bad) return i + (uint32_t)__builtin_ctz(bad);
+    i += 16u;
   }
 #elif defined(__SSE2__)
   __m128i vAm1 = _mm_set1_epi8('A' - 1), vZp1 = _mm_set1_epi8('Z' + 1);
@@ -2043,20 +2059,18 @@ static inline uint32_t scan_uri_unreserved(const char* p, uint32_t i, uint32_t n
     i += 16u;
   }
 #elif defined(__wasm_simd128__)
-  v128_t vA = wasm_i8x16_splat('A'), va = wasm_i8x16_splat('a'), v26 = wasm_i8x16_splat(26);
-  v128_t v0 = wasm_i8x16_splat('0'), v10 = wasm_i8x16_splat(10);
-  v128_t vdash = wasm_i8x16_splat('-'), vund = wasm_i8x16_splat('_');
-  v128_t vdot = wasm_i8x16_splat('.'), vtil = wasm_i8x16_splat('~');
+  const v128_t v0f = wasm_i8x16_splat(0x0f);
+  const v128_t vzero = wasm_i8x16_splat(0);
+  const v128_t vlut = wasm_i8x16_const(
+    (int8_t)0xa8, (int8_t)0xfc, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xfc,
+    (int8_t)0xfc, (int8_t)0xfc, (int8_t)0xf4, (int8_t)0x50, (int8_t)0x50, (int8_t)0x54, (int8_t)0xd4, (int8_t)0x70);
+  const v128_t vhibit = wasm_i8x16_const(1, 2, 4, 8, 16, 32, 64, (int8_t)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
   while (i + 16u <= n) {
     v128_t v = wasm_v128_load(p + i);
-    v128_t ok = wasm_v128_or(
-      wasm_v128_or(wasm_u8x16_lt(wasm_i8x16_sub(v, vA), v26), wasm_u8x16_lt(wasm_i8x16_sub(v, va), v26)),
-      wasm_v128_or(wasm_u8x16_lt(wasm_i8x16_sub(v, v0), v10),
-                   wasm_v128_or(wasm_v128_or(wasm_i8x16_eq(v, vdash), wasm_i8x16_eq(v, vund)),
-                                wasm_v128_or(wasm_i8x16_eq(v, vdot), wasm_i8x16_eq(v, vtil))))
-    );
-    uint32_t m = (uint32_t)wasm_i8x16_bitmask(ok);
-    if (m != 0xffffu) return i + (uint32_t)__builtin_ctz(~m);
+    v128_t row = wasm_i8x16_swizzle(vlut, wasm_v128_and(v, v0f));
+    v128_t bit = wasm_i8x16_swizzle(vhibit, wasm_u8x16_shr(v, 4));
+    uint32_t bad = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(row, bit), vzero));
+    if (bad) return i + (uint32_t)__builtin_ctz(bad);
     i += 16u;
   }
 #endif
@@ -2074,21 +2088,146 @@ VerinVal verin_str_uri_encode(VerinRtHeader* h, VerinVal sv) {
   char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)n * 3u + 1u);
   if (i > 0u) memcpy(buf, s->ptr, i);
   uint32_t out = i;
-  while (i < n) {
-    uint8_t c = (uint8_t)s->ptr[i];
-    if (is_uri_unreserved(c)) {
-      uint32_t seg = i;
-      i = scan_uri_unreserved(s->ptr, i, n);
-      while (i < n && is_uri_unreserved((uint8_t)s->ptr[i])) i++;
-      uint32_t slen = i - seg;
-      memcpy(buf + out, s->ptr + seg, slen);
-      out += slen;
-    } else {
-      buf[out++] = '%';
-      buf[out++] = HEX[c >> 4];
-      buf[out++] = HEX[c & 0x0fu];
-      i++;
+  const char* src = s->ptr;
+#if defined(__AVX2__)
+  const __m256i v0f = _mm256_set1_epi8(0x0f);
+  const __m256i vzero = _mm256_setzero_si256();
+  const __m256i vlut = _mm256_setr_epi8(
+    (char)0xa8, (char)0xfc, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xfc,
+    (char)0xfc, (char)0xfc, (char)0xf4, (char)0x50, (char)0x50, (char)0x54, (char)0xd4, (char)0x70,
+    (char)0xa8, (char)0xfc, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xfc,
+    (char)0xfc, (char)0xfc, (char)0xf4, (char)0x50, (char)0x50, (char)0x54, (char)0xd4, (char)0x70);
+  const __m256i vhibit = _mm256_setr_epi8(
+    1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
+  while (i + 32u <= n) {
+    __m256i v = _mm256_loadu_si256((const __m256i*)(src + i));
+    __m256i row = _mm256_shuffle_epi8(vlut, _mm256_and_si256(v, v0f));
+    __m256i bit = _mm256_shuffle_epi8(vhibit, _mm256_and_si256(_mm256_srli_epi16(v, 4), v0f));
+    uint32_t bad = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(row, bit), vzero));
+    if (!bad) {
+      _mm256_storeu_si256((__m256i*)(buf + out), v);
+      i += 32u;
+      out += 32u;
+      continue;
     }
+    uint32_t off = 0u;
+    while (bad) {
+      uint32_t tz = (uint32_t)__builtin_ctz(bad);
+      uint32_t lit = tz - off;
+      if (lit > 0u) {
+        if (lit <= 8u && off <= 24u) {
+          uint64_t w; memcpy(&w, src + i + off, 8u); memcpy(buf + out, &w, 8u);
+        } else if (lit <= 16u && off <= 16u) {
+          __m128i w = _mm_loadu_si128((const __m128i*)(src + i + off));
+          _mm_storeu_si128((__m128i*)(buf + out), w);
+        } else {
+          memcpy(buf + out, src + i + off, lit);
+        }
+        out += lit;
+      }
+      uint8_t c = (uint8_t)src[i + tz];
+      buf[out] = '%';
+      buf[out + 1] = HEX[c >> 4];
+      buf[out + 2] = HEX[c & 0x0fu];
+      out += 3u;
+      off = tz + 1u;
+      bad &= bad - 1u;
+    }
+    i += off;
+  }
+#elif defined(__SSSE3__)
+  const __m128i v0f = _mm_set1_epi8(0x0f);
+  const __m128i vzero = _mm_setzero_si128();
+  const __m128i vlut = _mm_setr_epi8(
+    (char)0xa8, (char)0xfc, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xf8, (char)0xfc,
+    (char)0xfc, (char)0xfc, (char)0xf4, (char)0x50, (char)0x50, (char)0x54, (char)0xd4, (char)0x70);
+  const __m128i vhibit = _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
+  while (i + 16u <= n) {
+    __m128i v = _mm_loadu_si128((const __m128i*)(src + i));
+    __m128i row = _mm_shuffle_epi8(vlut, _mm_and_si128(v, v0f));
+    __m128i bit = _mm_shuffle_epi8(vhibit, _mm_and_si128(_mm_srli_epi16(v, 4), v0f));
+    uint32_t bad = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(row, bit), vzero));
+    if (!bad) {
+      _mm_storeu_si128((__m128i*)(buf + out), v);
+      i += 16u;
+      out += 16u;
+      continue;
+    }
+    uint32_t off = 0u;
+    while (bad) {
+      uint32_t tz = (uint32_t)__builtin_ctz(bad);
+      uint32_t lit = tz - off;
+      if (lit > 0u) {
+        if (lit <= 8u && off <= 8u) {
+          uint64_t w; memcpy(&w, src + i + off, 8u); memcpy(buf + out, &w, 8u);
+        } else {
+          memcpy(buf + out, src + i + off, lit);
+        }
+        out += lit;
+      }
+      uint8_t c = (uint8_t)src[i + tz];
+      buf[out] = '%';
+      buf[out + 1] = HEX[c >> 4];
+      buf[out + 2] = HEX[c & 0x0fu];
+      out += 3u;
+      off = tz + 1u;
+      bad &= bad - 1u;
+    }
+    i += off;
+  }
+#elif defined(__wasm_simd128__)
+  const v128_t v0f = wasm_i8x16_splat(0x0f);
+  const v128_t vzero = wasm_i8x16_splat(0);
+  const v128_t vlut = wasm_i8x16_const(
+    (int8_t)0xa8, (int8_t)0xfc, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xf8, (int8_t)0xfc,
+    (int8_t)0xfc, (int8_t)0xfc, (int8_t)0xf4, (int8_t)0x50, (int8_t)0x50, (int8_t)0x54, (int8_t)0xd4, (int8_t)0x70);
+  const v128_t vhibit = wasm_i8x16_const(1, 2, 4, 8, 16, 32, 64, (int8_t)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
+  while (i + 16u <= n) {
+    v128_t v = wasm_v128_load(src + i);
+    v128_t row = wasm_i8x16_swizzle(vlut, wasm_v128_and(v, v0f));
+    v128_t bit = wasm_i8x16_swizzle(vhibit, wasm_u8x16_shr(v, 4));
+    uint32_t bad = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(row, bit), vzero));
+    if (!bad) {
+      wasm_v128_store(buf + out, v);
+      i += 16u;
+      out += 16u;
+      continue;
+    }
+    uint32_t off = 0u;
+    while (bad) {
+      uint32_t tz = (uint32_t)__builtin_ctz(bad);
+      uint32_t lit = tz - off;
+      if (lit > 0u) {
+        if (lit <= 8u && off <= 8u) {
+          uint64_t w; memcpy(&w, src + i + off, 8u); memcpy(buf + out, &w, 8u);
+        } else {
+          memcpy(buf + out, src + i + off, lit);
+        }
+        out += lit;
+      }
+      uint8_t c = (uint8_t)src[i + tz];
+      buf[out] = '%';
+      buf[out + 1] = HEX[c >> 4];
+      buf[out + 2] = HEX[c & 0x0fu];
+      out += 3u;
+      off = tz + 1u;
+      bad &= bad - 1u;
+    }
+    i += off;
+  }
+#endif
+  while (i < n) {
+    uint8_t c = (uint8_t)src[i];
+    if (is_uri_unreserved(c)) {
+      buf[out++] = (char)c;
+    } else {
+      buf[out] = '%';
+      buf[out + 1] = HEX[c >> 4];
+      buf[out + 2] = HEX[c & 0x0fu];
+      out += 3u;
+    }
+    i++;
   }
   buf[out] = '\0';
   return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, buf, out, VERIN_STR_ASCII));
