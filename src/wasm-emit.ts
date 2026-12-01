@@ -9249,7 +9249,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "call":
           if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes" || e.callee.name === "bitset" || e.callee.name === "BitSet")) return true;
           if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && (e.callee.prop === "builder" || e.callee.prop === "from")) return true;
-          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "xxhash64" || e.callee.prop === "crc32" || e.callee.prop === "crc32c" || e.callee.prop === "before" || e.callee.prop === "after" || (e.callee.object.kind === "prop" && e.callee.object.prop === "strip"))) return true;
+          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "xxhash64" || e.callee.prop === "crc32" || e.callee.prop === "crc32c")) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
         case "binary": return checkE(e.left) || checkE(e.right);
         case "unary": case "try": case "try_propagate": case "spread": return checkE(e.expr);

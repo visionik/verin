@@ -598,6 +598,96 @@ const registry = acc.defineBets({
     evidence:
       "3-engine bit-exact edge cases + portable -Werror clean + verin_rt.wasm 336K (also fixed Fast WASM uri.* METHOD_SUB_NS): split_empty_1KB 6,532.3 -> 289.4 ns (22.57x); split_crlf_4KB 2,016.0 -> 740.3 ns (2.72x); split_csv2_4KB 4,681.1 -> 1,900.9 ns (2.46x); uri_decode_dense 2,604.0 -> 1,419.7 ns (1.83x); uri_decode_sprs 173.3 -> 151.6 ns (1.14x, 13.5 GB/s).",
   },
+  bet157_safe_wasm_v128_bytes_find_bytes_and_str_replace_1b: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding Safe-WASM v128 dual-mask first+last-byte search (bytes_find_bytes for u8[] bytes.find.bytes and ASCII LmStr find/indexOf) and v128.bitselect 1B->1B str_replace_1b (with zero-copy on miss and UTF-8 ASCII guard) eliminates host bridge calls on substring search and character replacement.",
+    metric: "safeWasmStrLatencyNs, unicodeParity",
+    evidence:
+      "Safe WASM 4KB buffers (LM == NoLM Unicode parity + 21/21 tests pass): bytesFindBytes_4KB 246,723 -> 545.3 ns (452.45x, 7.5 GB/s); strReplace1b_4KB 80,484 -> 623.2 ns (129.15x, 6.6 GB/s); strReplaceMiss_4KB 6,005 -> 240.2 ns (25.00x, 17.1 GB/s); strFindMulti_4KB 2,379 -> 668.7 ns (3.56x, 6.1 GB/s).",
+  },
+  bet158_safe_and_fast_wasm_v128_int_sum_scale_copy_fill_thresh: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Extending both Safe-WASM and Fast i64 WASM v128 auto-vectorizers with overflow-proof i64x2 i32[]/u32[] sums (8 ints/iter), f64[]/soa scalar affine scaling, 32B/iter unit-stride copy and constant fill, and f64[]/soa if/else bitselect thresholds covers the next tier of user-written loops.",
+    metric: "wasmSimdLatencyNs, deterministicFuel, crossEngineParity",
+    evidence:
+      "Safe WASM / Fast i64 WASM (12 edge sizes bit-exact + deterministic fuel trap + 21/21 tests pass): copyFillU8_4K 89.14x (33.2 GB/s) / 19.72x (43.1 GB/s); sumU32_4K 16.24x / 3.40x; sumI32_4K 13.79x / 2.75x; threshF64_2K 10.06x / 2.15x (30.0 GB/s); scaleF64_4K 9.55x (34.1 GB/s) / 2.30x (33.1 GB/s).",
+  },
+  bet159_rt_simd_swisstable_verin_map_and_o1_lru_evict: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Upgrading VerinMap/LruMap with a 16-way SSE2/WASM-SIMD128 SwissTable ctrl[] metadata array co-allocated with buckets[] (with 16B mirrored tail), O(1) LRU eviction via stored node.bucket_idx, and single-slab verin_map_keys_raw cuts cache misses on map lookups and LRU churn.",
+    metric: "rtMapLatencyNs, crossEngineParity, portableBuildClean",
+    evidence:
+      "C11 runtime (portable -Werror + ASAN/UBSAN/LSan + 8/8 v06-stdlib-perf incl. CoW transact rollback pass): map68_miss_5.6K 29.40 -> 8.30 ns (3.54x); map_get_miss_4K 22.95 -> 6.80 ns (3.38x); map_keys_4K 69.9 -> 37.5 us (1.87x); lru_churn_512 106.9 -> 60.7 ns (1.76x).",
+  },
+  bet160_safe_wasm_v128_str_is_int_and_uri_encode_decode: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing Safe-WASM v128 str_is_int, 6-op i8x16.swizzle 256-bit bitmap str_uri_encode with fused 16B store+skip, and fused v128 str_uri_decode (falling back to JS on %80..%FF for exact UTF-8 validation) eliminates host calls on URL/query parsing.",
+    metric: "safeWasmUriLatencyNs, unicodeParity",
+    evidence:
+      "Safe WASM (LM == NoLM ASCII/Unicode/invalid escapes + 21/21 tests pass): uriDecodePlain_4K 88.21x (16.4 GB/s); uriEncodePlain_4K 27.27x (6.3 GB/s); strIsInt 17.33x (8.2 GB/s); uriDecodeDense_2K 4.44x; uriEncodeDense_1.6K 2.70x.",
+  },
+  bet161_rt_6op_vpshufb_bitmap_uri_encode: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Replacing 20-op range comparisons and per-segment memcpy in scan_uri_unreserved and verin_str_uri_encode with a 6-op AVX2/SSSE3/WASM-SIMD128 vpshufb/swizzle 256-bit ASCII bitmap and fused 32B/16B store+drain eliminates register pressure and inner copy overhead.",
+    metric: "rtUriEncodeLatencyNs, throughputGBs, portableBuildClean",
+    evidence:
+      "C11 runtime (4-engine bit-exact on all 127 ASCII bytes + UTF-8, portable -Werror clean, verin_rt.wasm 336K): uri_enc_dense_2K 5,547.8 -> 1,556.7 ns (3.56x); uri_enc_plain_4K 329.7 -> 196.0 ns (1.68x, 20.90 GB/s); uri_enc_sparse_4K 485.0 -> 370.5 ns (1.31x, 11.06 GB/s).",
+  },
+  bet162_llvm_and_wasm_rt_direct_zero_alloc_bitset_and_map: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Exposing direct C runtime entrypoints for BitSet (set, clear, test, count, first.one, first.zero, and/or), generic 0-arg count (verin_val_count0), and Map/LruMap (peek, evict) and lowering them directly in LLVM Native and Fast i64 WASM (also removing the obsolete VERIN_REC_MAP list-alloc branch on Map set/del in Fast WASM) eliminates per-call VerinList allocations.",
+    metric: "llvmAndFastWasmLatencyNs, crossEngineParity",
+    evidence:
+      "3-engine bit-exact parity + portable -Werror + 17/17 tests pass (incl. CoW transact rollback): bitsetHotLoop (non-foldable) LLVM 74,317 -> 771.0 ns/rep (96.39x, 1.00 ns/op), Fast WASM 103,745.7 -> 7,729.1 ns/rep (13.42x); bitsetOps Fast WASM 3.76x, LLVM 1.72x; mapOps LLVM 2.18x, Fast WASM 1.92x; lruOps Fast WASM 2.20x, LLVM 1.33x.",
+  },
+  bet163_safe_wasm_v128_lm_bitset: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Representing local BitSet in Safe-WASM linear memory (kind=6, 16B-padded zero-filled buffer) with v128 i8x16.popcnt + extadd_pairwise count, v128.any_true/not first.one/first.zero, and v128.and/or binops (with automatic JS fallback for durable VerinBitSetObj handles) eliminates host calls on bitset workloads.",
+    metric: "safeWasmBitsetLatencyNs, crossEngineParity",
+    evidence:
+      "Safe WASM (edge sizes 0..256 + mixed local/durable + decodeLm view return + transact rollback + 14/14 tests pass): bitsetHotLoop 727,329.9 -> 10,576.1 ns/rep (68.77x); bitsetFirst4K 2,732.2 -> 111.9 ns/rep (24.42x); bitsetCount4K 1,825.3 -> 164.2 ns/rep (11.12x); bitsetBinop4K 8,228.0 -> 807.5 ns/rep (10.19x).",
+  },
+  bet164_safe_wasm_v128_xxhash32_and_zero_copy_lmstr_strip_before_after: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing 4-lane i32x4 SIMD lm_bytes_xxhash32 (16B/iter, zero JS copy) and zero-copy 16B LmStr slices for strip.prefix/strip.suffix/before/after with O(1) cached ASCII flag (bit 1 on LmStr) keeps chained string parsing and hashing entirely inside Safe-WASM linear memory.",
+    metric: "safeWasmHashAndStrLatencyNs, unicodeParity",
+    evidence:
+      "Safe WASM (14 xxhash32 edge lengths + ASCII/Unicode/miss parity + 24/24 tests pass): xxhash32_64B 11,306.8 -> 39.8 ns/rep (284.09x, 1.61 GB/s); xxhash32_4KB 280,381.5 -> 1,310.2 ns/rep (214.00x, 3.13 GB/s); beforeAfter4K 11,186.7 -> 944.3 ns/rep (11.85x, 8.7 GB/s); headerChain 10,228.9 -> 1,003.8 ns/rep (10.19x); stripPfxSfx 11,422.7 -> 1,713.6 ns/rep (6.67x).",
+  },
+  bet165b_rec_swisstable_reverted: {
+    status: "dilutive",
+    default: false,
+    hypothesis:
+      "Adding a 16-way SSE2/WASM-SIMD128 SwissTable ctrl[] array after VerinRec entries[] (cap >= 16) might speed up plain record lookups as it did for indirect-node VerinMap.",
+    metric: "rtRecHitAndMissLatencyNs",
+    evidence:
+      "REJECTED & REVERTED: Measured rec_miss_4K 23.62 -> 11.85 ns (1.99x faster) and rec_miss_68pct 29.73 -> 15.09 ns (1.97x faster), but REGRESSED rec_hit_4K 21.45 -> 40.64 ns (1.89x slower) and rec_del_reins_512 15.22 -> 28.79 ns (1.89x slower) because VerinRec stores entries inline (probe-0 direct hit in 1 cache line) whereas SwissTable adds a serial ctrl[] -> ctz -> entries[] dependency. Reverted cleanly.",
+  },
+  bet165_safe_wasm_xxhash64_v128_hex_and_slicing4_crc32: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing 4-lane native i64 lm_bytes_xxhash64 with a 6-op v128 i8x16.swizzle 16-char lowercase hex LmStr encoder and slicing-by-4 lm_bytes_crc32_s4 (with lazy .rodata tables emitted only when crc32/crc32c is used) eliminates JS BigInt allocations and Uint8Array host copies in Safe WASM.",
+    metric: "safeWasmChecksumThroughputGBs, crossEngineParity",
+    evidence:
+      "Safe WASM (18 edge lengths 0..131 bit-exact with Fast i64 WASM + 9/9 tests pass): xxh64_4KB 571,151.3 -> 732.9 ns/rep (779.30x, 5.59 GB/s); xxh64_64B 22,678.9 -> 43.9 ns/rep (516.60x, 1.46 GB/s); crc32c_4KB 343,107.4 -> 5,895.4 ns/rep (58.20x, 695 MB/s); crc32_4KB 281,564.4 -> 5,962.1 ns/rep (47.23x, 687 MB/s).",
+  },
 });
 
 const md = acc.renderLedgerMarkdown(registry, {
