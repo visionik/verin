@@ -465,7 +465,17 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
 /* v0.6 S2 Pure Core & Modern Crypto Direct Entrypoints */
 VerinVal verin_map_new(VerinRtHeader* h, int32_t cap, int32_t lru_cap);
 void verin_map_cow_durable(VerinRtHeader* h, VerinVal* slot);
+VerinVal verin_map_peek(VerinRtHeader* h, VerinVal mv, VerinVal kv);
+VerinVal verin_map_evict(VerinRtHeader* h, VerinVal mv);
 VerinVal verin_bitset_new(VerinRtHeader* h, int32_t nbits);
+VerinVal verin_bitset_set(VerinVal bv, int32_t i);
+VerinVal verin_bitset_clear(VerinVal bv, int32_t i);
+int32_t verin_bitset_test(VerinVal bv, int32_t i);
+int32_t verin_bitset_count(VerinVal bv);
+int32_t verin_bitset_first_one(VerinVal bv);
+int32_t verin_bitset_first_zero(VerinVal bv);
+VerinVal verin_bitset_binop(VerinRtHeader* h, VerinVal av, VerinVal bv, int32_t is_or);
+int32_t verin_val_count0(VerinVal v);
 int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t from);
 int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle);
 int32_t verin_bytes_find_bytes(VerinRtHeader* h, VerinVal bv, VerinVal subv, int32_t from);

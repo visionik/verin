@@ -3281,6 +3281,20 @@ static int32_t verin_map_has_fwd(VerinRtHeader* h, VerinVal mv, VerinVal kv) {
 static VerinVal verin_map_keys_fwd(VerinRtHeader* h, VerinVal mv) {
   return verin_map_keys_raw(h, (const VerinMap*)(uintptr_t)(mv & VERIN_PTR_MASK));
 }
+VerinVal verin_map_peek(VerinRtHeader* h, VerinVal mv, VerinVal kv) {
+  if ((mv & VERIN_TAG_MASK) == VERIN_TAG_REC) {
+    VerinRec* r = (VerinRec*)(uintptr_t)(mv & VERIN_PTR_MASK);
+    if (r->flags & VERIN_REC_MAP) return verin_map_get_raw(h, (VerinMap*)r, kv, 0);
+  }
+  return VERIN_NULL;
+}
+VerinVal verin_map_evict(VerinRtHeader* h, VerinVal mv) {
+  if ((mv & VERIN_TAG_MASK) == VERIN_TAG_REC) {
+    VerinRec* r = (VerinRec*)(uintptr_t)(mv & VERIN_PTR_MASK);
+    if (r->flags & VERIN_REC_MAP) return verin_map_evict_raw(h, (VerinMap*)r);
+  }
+  return VERIN_NULL;
+}
 
 void verin_map_append_json_fwd(VerinStrBuf* sb, VerinVal v) {
   const VerinMap* m = (const VerinMap*)(uintptr_t)(v & VERIN_PTR_MASK);
@@ -3307,22 +3321,26 @@ VerinVal verin_bitset_new(VerinRtHeader* h, int32_t nbits) {
   return tv;
 }
 
-static VerinVal verin_bitset_set(VerinVal bv, int32_t i) {
+VerinVal verin_bitset_set(VerinVal bv, int32_t i) {
+  if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return bv;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   if (i >= 0 && (uint32_t)i < tb->len) ((uint64_t*)tb->data)[(uint32_t)i >> 6] |= 1ULL << (i & 63);
   return bv;
 }
-static VerinVal verin_bitset_clear(VerinVal bv, int32_t i) {
+VerinVal verin_bitset_clear(VerinVal bv, int32_t i) {
+  if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return bv;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   if (i >= 0 && (uint32_t)i < tb->len) ((uint64_t*)tb->data)[(uint32_t)i >> 6] &= ~(1ULL << (i & 63));
   return bv;
 }
-static int32_t verin_bitset_test(VerinVal bv, int32_t i) {
+int32_t verin_bitset_test(VerinVal bv, int32_t i) {
+  if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return 0;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   if (i < 0 || (uint32_t)i >= tb->len) return 0;
   return (int32_t)((((const uint64_t*)tb->data)[(uint32_t)i >> 6] >> (i & 63)) & 1ULL);
 }
-static int32_t verin_bitset_count(VerinVal bv) {
+int32_t verin_bitset_count(VerinVal bv) {
+  if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return 0;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   uint32_t nw = (tb->len + 63u) >> 6;
   const uint64_t* w = (const uint64_t*)tb->data;
@@ -3367,7 +3385,8 @@ static int32_t verin_bitset_count(VerinVal bv) {
   for (; i < nw; i++) total += __builtin_popcountll(w[i]);
   return total;
 }
-static int32_t verin_bitset_first_one(VerinVal bv) {
+int32_t verin_bitset_first_one(VerinVal bv) {
+  if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return -1;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   uint32_t nw = (tb->len + 63u) >> 6;
   const uint64_t* w = (const uint64_t*)tb->data;
@@ -3390,7 +3409,8 @@ static int32_t verin_bitset_first_one(VerinVal bv) {
   }
   return -1;
 }
-static int32_t verin_bitset_first_zero(VerinVal bv) {
+int32_t verin_bitset_first_zero(VerinVal bv) {
+  if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return -1;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   uint32_t nw = (tb->len + 63u) >> 6;
   const uint64_t* w = (const uint64_t*)tb->data;
@@ -3415,7 +3435,8 @@ static int32_t verin_bitset_first_zero(VerinVal bv) {
   }
   return -1;
 }
-static VerinVal verin_bitset_binop(VerinRtHeader* h, VerinVal av, VerinVal bv, int is_or) {
+VerinVal verin_bitset_binop(VerinRtHeader* h, VerinVal av, VerinVal bv, int32_t is_or) {
+  if (__builtin_expect((av & VERIN_TAG_MASK) != VERIN_TAG_TBUF || (bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return VERIN_NULL;
   VerinTypedBuf* a = (VerinTypedBuf*)(uintptr_t)(av & VERIN_PTR_MASK);
   VerinTypedBuf* b = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   uint32_t nbits = is_or ? (a->len > b->len ? a->len : b->len) : (a->len < b->len ? a->len : b->len);
@@ -3460,6 +3481,13 @@ static VerinVal verin_bitset_binop(VerinRtHeader* h, VerinVal av, VerinVal bv, i
     memcpy(wo + i, src + i, (size_t)(nw - i) * sizeof(uint64_t));
   }
   return outv;
+}
+int32_t verin_val_count0(VerinVal v) {
+  if ((v & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
+    VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(v & VERIN_PTR_MASK);
+    if (tb->flags & VERIN_TBUF_BITSET) return verin_bitset_count(v);
+  }
+  return verin_val_len(v);
 }
 
 /* --- Typed-Array `bsearch`, `heap.push`, `heap.pop` --- */
