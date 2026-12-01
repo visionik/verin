@@ -9973,6 +9973,91 @@ class LlvmFnBuilder {
             }
           }
         }
+        const ht = stmt.target.kind === "ident" ? this.hoistedLoopTbufs.get(stmt.target.name) : undefined;
+        if (ht && stmt.index.kind === "ident" && stmt.index.name === ht.iterVar && this.isNumeric(stmt.value)) {
+          const idx = this.emitI32Expr(stmt.index);
+          const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
+            u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
+            u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
+            u32: { ty: "i32", align: 4, ext: "zext" }, i32: { ty: "i32", align: 4, ext: "sext" },
+          };
+          if (ht.elemType === "f64") {
+            const ep = this.fresh("htw_ep");
+            this.emit(`${ep} = getelementptr inbounds double, ptr ${ht.dpReg}, i32 ${idx}`);
+            if (stmt.op === "=") {
+              const d = this.emitNumExpr(stmt.value);
+              this.emit(`store double ${d}, ptr ${ep}, align 8`);
+            } else {
+              const cur = this.fresh("htw_c");
+              const rhs = this.emitNumExpr(stmt.value);
+              const nxt = this.fresh("htw_n");
+              this.emit(`${cur} = load double, ptr ${ep}, align 8`);
+              this.emit(`${nxt} = ${stmt.op === "+=" ? "fadd" : "fsub"} double ${cur}, ${rhs}`);
+              this.emit(`store double ${nxt}, ptr ${ep}, align 8`);
+            }
+            return;
+          }
+          if (ht.elemType === "f32") {
+            const ep = this.fresh("htw_ep");
+            this.emit(`${ep} = getelementptr inbounds float, ptr ${ht.dpReg}, i32 ${idx}`);
+            if (stmt.op === "=") {
+              const d = this.emitNumExpr(stmt.value);
+              const f = this.fresh("htw_f");
+              this.emit(`${f} = fptrunc double ${d} to float`);
+              this.emit(`store float ${f}, ptr ${ep}, align 4`);
+            } else {
+              const cf = this.fresh("htw_cf");
+              const cd = this.fresh("htw_cd");
+              const rhs = this.emitNumExpr(stmt.value);
+              const nd = this.fresh("htw_nd");
+              const nf = this.fresh("htw_nf");
+              this.emit(`${cf} = load float, ptr ${ep}, align 4`);
+              this.emit(`${cd} = fpext float ${cf} to double`);
+              this.emit(`${nd} = ${stmt.op === "+=" ? "fadd" : "fsub"} double ${cd}, ${rhs}`);
+              this.emit(`${nf} = fptrunc double ${nd} to float`);
+              this.emit(`store float ${nf}, ptr ${ep}, align 4`);
+            }
+            return;
+          }
+          if (LlvmFnBuilder.INT_TBUF_ELEMS.has(ht.elemType)) {
+            const spec = irMap[ht.elemType] ?? irMap.i32;
+            const ep = this.fresh("htw_ep");
+            this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i32 ${idx}`);
+            const useI64 = isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isKnownI64Expr(stmt.value);
+            if (stmt.op === "=") {
+              let iv64: string;
+              if (useI64) {
+                iv64 = this.emitI64Expr(stmt.value);
+              } else {
+                const d = this.emitNumExpr(stmt.value);
+                iv64 = this.fresh("htw_i64");
+                this.emit(`${iv64} = fptosi double ${d} to i64`);
+              }
+              const tr = this.fresh("htw_tr");
+              this.emit(`${tr} = trunc i64 ${iv64} to ${spec.ty}`);
+              this.emit(`store ${spec.ty} ${tr}, ptr ${ep}, align ${spec.align}`);
+            } else {
+              const cur = this.fresh("htw_c");
+              const cur64 = this.fresh("htw_c64");
+              this.emit(`${cur} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+              this.emit(`${cur64} = ${spec.ext} ${spec.ty} ${cur} to i64`);
+              const rhs64 = useI64
+                ? this.emitI64Expr(stmt.value)
+                : (() => {
+                    const d = this.emitNumExpr(stmt.value);
+                    const r = this.fresh("htw_r64");
+                    this.emit(`${r} = fptosi double ${d} to i64`);
+                    return r;
+                  })();
+              const nxt = this.fresh("htw_n");
+              const tr = this.fresh("htw_tr");
+              this.emit(`${nxt} = ${stmt.op === "+=" ? "add" : "sub"} i64 ${cur64}, ${rhs64}`);
+              this.emit(`${tr} = trunc i64 ${nxt} to ${spec.ty}`);
+              this.emit(`store ${spec.ty} ${tr}, ptr ${ep}, align ${spec.align}`);
+            }
+            return;
+          }
+        }
         const obj = this.emitExpr(stmt.target);
         const knownElem = stmt.target.kind === "ident" ? (this.localNumArrayElem.get(stmt.target.name) ?? durableElemType) : undefined;
         if (knownElem && this.isNumeric(stmt.value)) {
@@ -10764,7 +10849,18 @@ class LlvmFnBuilder {
                   tainted.add(st.name);
                   scanExpr(st.value, false);
                 } else if (st.kind === "index_assign") {
-                  if (st.target.kind === "ident") tainted.add(st.target.name);
+                  if (
+                    st.target.kind === "ident" &&
+                    st.index.kind === "ident" &&
+                    st.index.name === stmt.iterVar &&
+                    !this.localStackArrays.has(st.target.name) &&
+                    !this.constRodataLists.has(st.target.name) &&
+                    this.localNumArrayElem.has(st.target.name)
+                  ) {
+                    readCandidates.add(st.target.name);
+                  } else if (st.target.kind === "ident") {
+                    tainted.add(st.target.name);
+                  }
                   scanExpr(st.index, false);
                   scanExpr(st.value, false);
                 } else if (st.kind === "prop_assign") {
