@@ -77,7 +77,7 @@ class TestMachineHandle {
 
 export function runInlineTests(
   source: string,
-  options: { includeDoctests?: boolean; hostOptions?: HostOptions; baseDir?: string } = {},
+  options: { includeDoctests?: boolean; hostOptions?: HostOptions; baseDir?: string; filter?: string; seedOverride?: number } = {},
 ): InlineTestSuiteResult {
   const parsed = parse(source);
   const prog = options.baseDir ? resolveProgramImports(parsed, { baseDir: options.baseDir }) : parsed;
@@ -120,10 +120,16 @@ export function runInlineTests(
   const results: InlineTestOutcome[] = [];
   const policyTable = buildPolicyTable(prog);
 
+  const filterLower = options.filter?.toLowerCase();
   for (const t of prog.tests) {
+    if (filterLower && !t.name.toLowerCase().includes(filterLower)) continue;
     const t0 = Date.now();
     try {
-      executeTestBlock(t.body, compiledMap, policyTable, options.hostOptions ?? {});
+      const baseHost: HostOptions = {
+        ...(options.hostOptions ?? {}),
+        ...(options.seedOverride !== undefined ? { seed: options.seedOverride } : {}),
+      };
+      executeTestBlock(t.body, compiledMap, policyTable, baseHost, undefined, options.seedOverride);
       results.push({ name: t.name, passed: true, durationMs: Date.now() - t0 });
     } catch (err: any) {
       results.push({
@@ -171,6 +177,7 @@ function executeTestBlock(
   policyTable: PolicyTable,
   baseHostOptions: HostOptions,
   parentEnv?: Map<string, unknown>,
+  seedOverride?: number,
 ): void {
   const env = new Map<string, unknown>(parentEnv);
   const simHostOptions: HostOptions = {
@@ -424,9 +431,9 @@ function executeTestBlock(
       const childOpts: HostOptions = {
         ...simHostOptions,
         ...(simHostOptions.hostFns ? { hostFns: { ...simHostOptions.hostFns } } : {}),
-        seed: st.seed ? Number(evalExpr(st.seed)) : (simHostOptions.seed ?? 0),
+        seed: seedOverride !== undefined ? seedOverride : (st.seed ? Number(evalExpr(st.seed)) : (simHostOptions.seed ?? 0)),
       };
-      executeTestBlock(st.body, compiledMap, policyTable, childOpts, env);
+      executeTestBlock(st.body, compiledMap, policyTable, childOpts, env, seedOverride);
     } else if (st.kind === "assert") {
       const ok = evalExpr(st.cond);
       if (!ok) {

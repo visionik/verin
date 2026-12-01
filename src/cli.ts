@@ -1004,17 +1004,30 @@ function runCli(cmd: string, file: string, rest: string[]): void {
   } else if (cmd === "test") {
     const includeDoctests = rest.includes("--doc");
     const watchMode = rest.includes("--watch");
+    const jsonMode = rest.includes("--json");
+    const filterIdx = rest.indexOf("--filter");
+    const filter = filterIdx >= 0 ? rest[filterIdx + 1] : undefined;
+    const seedIdx = rest.indexOf("--seed");
+    const seedOverride = seedIdx >= 0 && rest[seedIdx + 1] !== undefined ? Number(rest[seedIdx + 1]) : undefined;
     const runOnce = () => {
       try {
         const src = readFileSync(file, "utf8");
-        const res = runInlineTests(src, { includeDoctests });
-        for (const r of res.results) {
-          console.log(`${r.passed ? "PASS" : "FAIL"} ${r.name} (${r.durationMs}ms)${r.error ? `: ${r.error}` : ""}`);
+        const res = runInlineTests(src, { includeDoctests, baseDir, filter, seedOverride });
+        if (jsonMode) {
+          console.log(JSON.stringify({ ok: res.failed === 0, file, filter: filter ?? null, seed: seedOverride ?? null, ...res }, null, 2));
+        } else {
+          for (const r of res.results) {
+            console.log(`${r.passed ? "PASS" : "FAIL"} ${r.name} (${r.durationMs}ms)${r.error ? `: ${r.error}` : ""}`);
+          }
+          console.log(`\n${res.passed} passed, ${res.failed} failed`);
         }
-        console.log(`\n${res.passed} passed, ${res.failed} failed`);
         return res.failed === 0;
       } catch (err: any) {
-        console.error(err?.message ?? String(err));
+        if (jsonMode) {
+          console.log(JSON.stringify({ ok: false, error: err?.message ?? String(err) }));
+        } else {
+          console.error(err?.message ?? String(err));
+        }
         return false;
       }
     };
