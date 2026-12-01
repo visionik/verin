@@ -4846,6 +4846,133 @@ class FnBuilder {
             this.emit(OP_END);
             return;
           }
+          if (ns === "base64" && m === "encode" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL); this.i32Const(0); this.call(this.lm.bytes_base64_encode);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("base64.encode");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (
+            ns === "base64" &&
+            m === "decode" &&
+            expr.callee.object.object.kind === "ident" &&
+            expr.callee.object.object.name === "bytes" &&
+            !this.isShadowedLocal("bytes") &&
+            expr.args.length === 1 &&
+            expr.namedArgs.length === 0
+          ) {
+            const aL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.args[0], false); this.localSet(aL);
+            this.localGet(aL); this.i32Const(0); this.call(this.lm.bytes_base64_decode);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(aL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("bytes"); this.pushStrPtrLen("base64.decode");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (
+            expr.callee.object.object.kind === "prop" &&
+            expr.callee.object.object.prop === "base64" &&
+            ns === "url" &&
+            m === "encode" &&
+            expr.args.length === 0 &&
+            expr.namedArgs.length === 0
+          ) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object.object, false); this.localSet(oL);
+            this.localGet(oL); this.i32Const(1); this.call(this.lm.bytes_base64_encode);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("base64.url.encode");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (
+            expr.callee.object.object.kind === "prop" &&
+            expr.callee.object.object.prop === "base64" &&
+            ns === "url" &&
+            m === "decode" &&
+            expr.callee.object.object.object.kind === "ident" &&
+            expr.callee.object.object.object.name === "bytes" &&
+            !this.isShadowedLocal("bytes") &&
+            expr.args.length === 1 &&
+            expr.namedArgs.length === 0
+          ) {
+            const aL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.args[0], false); this.localSet(aL);
+            this.localGet(aL); this.i32Const(1); this.call(this.lm.bytes_base64_decode);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(aL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("bytes"); this.pushStrPtrLen("base64.url.decode");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (ns === "take" && m === "digits" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL); this.call(this.lm.cursor_take_digits);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("take.digits");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (ns === "take" && m === "ident" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL); this.call(this.lm.cursor_take_ident);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("take.ident");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
         }
 
         // Direct specialized WASM imports & linear-memory methods (ZERO JS calls for linear-memory objects!)
