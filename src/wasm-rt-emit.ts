@@ -445,6 +445,7 @@ class WasmFnEmitter {
   private localNumArrays = new Map<string, string>();
   private localCursors = new Set<string>();
   private numericLocalNames = new Set<string>();
+  private f64PipeSubjects: number[] = [];
   private deferStack: Array<{ onErrorOnly: boolean; body: Stmt[]; armedLocal: number }> = [];
   private machineBytes: number;
   private txActive = false;
@@ -1196,7 +1197,14 @@ class WasmFnEmitter {
   isNumeric(expr: Expr): boolean {
     const numNames = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames]);
     const arrNames = new Set<string>([...this.ir.durableNumArrays.keys(), ...this.localNumArrays.keys()]);
-    return isExprNumericWith(expr, numNames, this.ir.numericFnNames, this.ir.enumNames, arrNames);
+    return isExprNumericWith(
+      expr,
+      numNames,
+      this.ir.numericFnNames,
+      this.ir.enumNames,
+      arrNames,
+      this.f64PipeSubjects.length > 0,
+    );
   }
 
   bindLocals(
@@ -1938,6 +1946,12 @@ class WasmFnEmitter {
         this.emitF64Expr(expr.elseExpr);
         this.endBlock();
         return;
+      case "subject":
+        if (this.f64PipeSubjects.length > 0) {
+          this.lget(this.f64PipeSubjects[this.f64PipeSubjects.length - 1]);
+          return;
+        }
+        break;
       case "prop": {
         if (expr.object.kind === "ident") {
           const ev = this.enumValues.get(expr.object.name);
@@ -3214,6 +3228,11 @@ class WasmFnEmitter {
         return;
       }
       case "subject":
+        if (this.f64PipeSubjects.length > 0) {
+          this.lget(this.f64PipeSubjects[this.f64PipeSubjects.length - 1]);
+          this.boxF64OnStack();
+          return;
+        }
         this.pushM();
         this.i64Load(HDR_SUBJECT);
         return;
@@ -4364,6 +4383,203 @@ class WasmFnEmitter {
     }
   }
 
+  private isPureNumericPipeExpr(e: Expr, lambdaParam?: string): boolean {
+    switch (e.kind) {
+      case "int":
+      case "float":
+      case "bool":
+      case "subject":
+        return true;
+      case "ident": {
+        if (lambdaParam !== undefined && e.name === lambdaParam) return true;
+        const loc = this.locals.get(e.name);
+        if (loc && (loc.kind === "f64" || loc.kind === "i64" || loc.kind === "u32")) return true;
+        return this.numericLocalNames.has(e.name);
+      }
+      case "unary":
+        return (e.op === "-" || e.op === "+" || e.op === "!") && this.isPureNumericPipeExpr(e.expr, lambdaParam);
+      case "binary":
+        if (
+          e.op === "+" || e.op === "-" || e.op === "*" || e.op === "/" || e.op === "%" ||
+          e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=" || e.op === "==" || e.op === "!=" ||
+          e.op === "&&" || e.op === "||"
+        ) {
+          return this.isPureNumericPipeExpr(e.left, lambdaParam) && this.isPureNumericPipeExpr(e.right, lambdaParam);
+        }
+        return false;
+      case "ternary":
+        return (
+          this.isPureNumericPipeExpr(e.cond, lambdaParam) &&
+          this.isPureNumericPipeExpr(e.thenExpr, lambdaParam) &&
+          this.isPureNumericPipeExpr(e.elseExpr, lambdaParam)
+        );
+      default:
+        return false;
+    }
+  }
+
+  /** Bet 129: Single-loop zero-allocation fused pipe over VerinTypedBuf & lists in Fast i64 WASM! */
+  private tryEmitFusedPipe(expr: Extract<Expr, { kind: "pipe" }>): boolean {
+    const stages: Array<{ name: string; arg?: Expr }> = [];
+    let cur: Expr = expr;
+    while (cur.kind === "pipe" && cur.stage.kind === "verb") {
+      const n = cur.stage.name;
+      if ((n === "where" || n === "filter" || n === "map") && cur.stage.args.length === 1) {
+        stages.unshift({ name: n === "filter" ? "where" : n, arg: cur.stage.args[0] });
+        cur = cur.left;
+      } else if ((n === "sum" || n === "count" || n === "avg" || n === "mean") && cur.stage.args.length === 0 && stages.length === 0) {
+        stages.unshift({ name: n === "mean" ? "avg" : n });
+        cur = cur.left;
+      } else {
+        break;
+      }
+    }
+    if (stages.length < 2) return false;
+    const last = stages[stages.length - 1]!;
+    if (last.name !== "sum" && last.name !== "count" && last.name !== "avg") return false;
+    const sink = stages.pop()!.name;
+
+    const allPureNum = stages.every((st) => {
+      if (st.name !== "where" && st.name !== "map") return false;
+      const a = st.arg!;
+      if (a.kind === "lambda") return a.params.length === 1 && this.isPureNumericPipeExpr(a.body, a.params[0]);
+      return this.isPureNumericPipeExpr(a);
+    });
+    if (!allPureNum) return false;
+
+    const srcVal = this.allocLocal(I64);
+    this.emitValExpr(cur);
+    this.lset(srcVal);
+
+    const sumL = sink === "sum" || sink === "avg" ? this.allocLocal(F64) : -1;
+    const cntL = sink === "count" || sink === "avg" ? this.allocLocal(I32) : -1;
+    if (sumL >= 0) { this.f64(0); this.lset(sumL); }
+    if (cntL >= 0) { this.i32(0); this.lset(cntL); }
+
+    const idxL = this.allocLocal(I32);
+    const lenL = this.allocLocal(I32);
+    const curD = this.allocLocal(F64);
+    const lamLocals = stages.map((st) => (st.arg!.kind === "lambda" ? this.allocLocal(F64) : -1));
+
+    const emitStageChain = () => {
+      for (let si = 0; si < stages.length; si++) {
+        const st = stages[si]!;
+        const arg = st.arg!;
+        if (arg.kind === "lambda") {
+          const pname = arg.params[0]!;
+          const lamF64 = lamLocals[si]!;
+          const prevLoc = this.locals.get(pname);
+          const hadNum = this.numericLocalNames.has(pname);
+          this.lget(curD); this.lset(lamF64);
+          this.locals.set(pname, { slot: lamF64, kind: "f64" });
+          this.numericLocalNames.add(pname);
+          if (st.name === "where") {
+            this.emitBoolExpr(arg.body);
+            this.op(OP_I32_EQZ); this.brIf(0);
+          } else {
+            this.emitF64Expr(arg.body);
+            this.lset(curD);
+          }
+          if (prevLoc) this.locals.set(pname, prevLoc); else this.locals.delete(pname);
+          if (!hadNum) this.numericLocalNames.delete(pname);
+        } else {
+          this.f64PipeSubjects.push(curD);
+          if (st.name === "where") {
+            this.emitBoolExpr(arg);
+            this.op(OP_I32_EQZ); this.brIf(0);
+          } else {
+            this.emitF64Expr(arg);
+            this.lset(curD);
+          }
+          this.f64PipeSubjects.pop();
+        }
+      }
+      if (sumL >= 0) { this.lget(sumL); this.lget(curD); this.op(OP_F64_ADD); this.lset(sumL); }
+      if (cntL >= 0) { this.lget(cntL); this.i32(1); this.op(OP_I32_ADD); this.lset(cntL); }
+    };
+
+    // Runtime check: is srcVal a VerinTypedBuf? If yes, ZERO import calls + direct linear memory loads!
+    this.lget(srcVal); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+    this.enterIf(VOID);
+    const ptrL = this.allocLocal(I32);
+    const ekL = this.allocLocal(I32);
+    const dpL = this.allocLocal(I32);
+    this.lget(srcVal); this.op(OP_I32_WRAP_I64); this.lset(ptrL);
+    this.lget(ptrL); this.i32Load(4); this.lset(lenL);
+    this.lget(ptrL); this.u8Load(16); this.lset(ekL);
+    this.lget(ptrL); this.i32Load(20); this.lset(dpL);
+    this.i32(0); this.lset(idxL);
+
+    this.enterBlock(VOID);
+    this.enterLoop(VOID);
+    this.lget(idxL); this.lget(lenL); this.op(OP_I32_GE_S); this.brIf(1);
+    this.enterBlock(VOID); // continue target (depth 0)
+    // Inline fast load for f64(9), i32(5), u32(4), u8(0), else verin_tbuf_get_f64
+    this.lget(ekL); this.i32(9); this.op(OP_I32_EQ);
+    this.enterIf(F64);
+    this.lget(dpL); this.lget(idxL); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.f64Load(0);
+    this.emitElse();
+    this.lget(ekL); this.i32(5); this.op(OP_I32_EQ);
+    this.enterIf(F64);
+    this.lget(dpL); this.lget(idxL); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_S);
+    this.emitElse();
+    this.lget(ekL); this.i32(4); this.op(OP_I32_EQ);
+    this.enterIf(F64);
+    this.lget(dpL); this.lget(idxL); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_U);
+    this.emitElse();
+    this.lget(ekL); this.op(OP_I32_EQZ);
+    this.enterIf(F64);
+    this.lget(dpL); this.lget(idxL); this.op(OP_I32_ADD); this.u8Load(0); this.op(OP_F64_CONVERT_I32_U);
+    this.emitElse();
+    this.lget(srcVal); this.lget(idxL); this.callImp("verin_tbuf_get_f64", [I64, I32], [F64]);
+    this.endBlock();
+    this.endBlock();
+    this.endBlock();
+    this.endBlock();
+    this.lset(curD);
+    emitStageChain();
+    this.endBlock(); // continue
+    this.lget(idxL); this.i32(1); this.op(OP_I32_ADD); this.lset(idxL);
+    this.br(0);
+    this.endBlock(); // loop
+    this.endBlock(); // exit
+
+    this.emitElse();
+    // Non-tbuf iterable (VerinList etc.): single fused loop, zero intermediate VerinList!
+    this.lget(srcVal); this.callImp("verin_iter_len", [I64], [I32]); this.lset(lenL);
+    this.i32(0); this.lset(idxL);
+    this.enterBlock(VOID);
+    this.enterLoop(VOID);
+    this.lget(idxL); this.lget(lenL); this.op(OP_I32_GE_S); this.brIf(1);
+    this.enterBlock(VOID);
+    this.lget(srcVal); this.lget(idxL); this.callImp("verin_iter_get", [I64, I32], [I64]);
+    this.callImp("verin_unbox_f64", [I64], [F64]);
+    this.lset(curD);
+    emitStageChain();
+    this.endBlock();
+    this.lget(idxL); this.i32(1); this.op(OP_I32_ADD); this.lset(idxL);
+    this.br(0);
+    this.endBlock();
+    this.endBlock();
+    this.endBlock(); // end isTbuf if
+
+    if (sink === "avg") {
+      this.lget(cntL); this.op(OP_I32_EQZ);
+      this.enterIf(I64);
+      this.i64(VERIN_NULL);
+      this.emitElse();
+      this.lget(sumL); this.lget(cntL); this.op(OP_F64_CONVERT_I32_S, OP_F64_DIV);
+      this.boxF64OnStack();
+      this.endBlock();
+    } else if (sink === "sum") {
+      this.lget(sumL);
+      this.boxF64OnStack();
+    } else {
+      this.lget(cntL); this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64);
+    }
+    return true;
+  }
+
   private emitPipeExpr(expr: Extract<Expr, { kind: "pipe" }>): void {
     const stage: PipeStage = expr.stage;
     if (stage.kind === "verb") {
@@ -4386,6 +4602,7 @@ class WasmFnEmitter {
         });
         return;
       }
+      if (this.tryEmitFusedPipe(expr)) return;
       const lv = this.allocLocal(I64);
       this.emitValExpr(expr.left);
       this.lset(lv);
