@@ -1265,3 +1265,26 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **3 Languages at 100.0%:** Python **`4/4` (19.1x)**, TypeScript **`11/11` (3.69x)** (`eventsource-parser` `0.69x -> 1.32x`), Rust **`4/4` (1.52x)** (`rs-crc32c-castagnoli` `0.81x -> 2.38x`).
   - Additional flips/gains: `redis-server` **`0.60x -> 1.08x`**, `trouter` **`0.84x -> 1.01x`**, `go-net-ip4` **`0.97x -> 1.08x`**, `json-schema-lite` **`2.498 -> 1.119us` (`0.99x`)**, `c-siphash24` **`0.71x -> 0.82x`**, `gitignore-match` **`0.37x -> 0.53x`**.
 - **Verdict:** **PROMOTED (shipped as `v0.6.1`).**
+
+
+## Cycles 73-92 (20-Bet Overnight `@deft/accretive` Loop) - Stdlib Benchmarks, Zero-Vtable Protocols (`impl Display/Encode/Decode`), Compiler/Runtime Speedups, Memory-Safety Hardening & Full LSP/CLI Catch-Up
+- **Scorecard:** Governed by `@deft/accretive` (`scripts/score-accretive-v08-loop.ts` -> `evals/V08-ACCRETIVE-LEDGER.md`).
+- **Summary of All 20 Bets (20/20 PROMOTED, 0 dilutive/reverted):**
+  - **Cycle 73 (Bet 1 - UX/Safety):** Live `v0.7.0` site/Playground Ex #10/docs, auto `--inspect-socket` in `packages/service/manager.verin`, fixed Safe WASM `.pop()` linear-memory corruption (`LM_TAG`), fixed POSIX `pathDir("/")`.
+  - **Cycle 74 (Bet 2 - Perf/Stdlib):** Single-source `packages/std/glob.verin` zero-alloc fast paths: `244.9 ms -> 9.6 ms` (**`-96.1%`**, **`30.87x` vs V8 TS**, **`1.04x` vs C**); Fast `wasm-rt` `428.9 ms -> 34.9 ms` (`12.3x`).
+  - **Cycle 75 (Bet 3 - Perf/Stdlib):** Zero-`split` `packages/std/path.verin` (`23.5 -> 18.6 ms`, `-20.9%`, `2.82x` vs V8) & zero-`slice` single-buffer `packages/std/ip.verin` (`5.61x` vs V8, `wasm-rt -7.3%`).
+  - **Cycle 76 (Bet 4 - Perf/Compiler):** Basic-block fuel coalescing + `while`/safe-`for` double-fuel elimination in `src/llvm-emit.ts` & `src/wasm-rt-emit.ts`: `glob` -> **`7.2 ms` (`39.90x` vs V8, `1.39x` vs C!)**, `ip` -> **`16.8 ms` (`-22.9%`, `7.27x` vs V8)**, `path` -> **`16.9 ms` (`-9.1%`, `3.17x` vs V8)**; `wasm-rt` `ip -17.2%`, `glob -11.3%` (`1:1` with C).
+  - **Cycles 77-79 (Bets 5-7 - Features):** Zero-vtable static structural protocols (`impl Display`, `impl Encode`, `impl Decode`) in `src/protocols.ts` across Safe WASM, Fast `wasm-rt`, LLVM Native, `verifyWasm` BFS, Lean 4, TLA+, and Z3 (`test/impl-protocols.test.ts` 4/4).
+  - **Cycle 80 (Bet 8 - Reliability/DX):** Fixed Safe WASM local `var` inside `fn`/`view` bodies (no longer leaks via `FN.set_durable`) + added DX warning for stray `let x = ...`.
+  - **Cycles 81-82 (Bets 9-10 - DX/AX):** Full `src/lsp.ts` v0.7/v0.8 catch-up: completions (`pure`, `host`, `forall`, `simulate`, `supervise`, `impl`, `ip.*`/`glob.*`/`path.*`), mid-edit resilient `host fn` hover, and 1-click quick-fixes (`let`, missing `pure`, snake_case supervise keys, `ip.cidrHas`) (`test/lsp-v08.test.ts` 2/2).
+  - **Cycle 83 (Bet 11 - UX/Editors):** Updated Nova (`v0.3.1`) & VS Code syntax grammars for `impl Display/Encode/Decode`.
+  - **Cycle 84 (Bet 12 - Memory Safety):** Audited & guarded all 5 remaining unguarded `src/wasm-lm.ts` helpers (`push_byte`, `pop`, `swap`, `fill`, `push_endian`) with `LM_TAG` checks + JS-list `swap`/`fill` fallback (`test/wasm-lm-safety.test.ts`).
+  - **Cycle 85 (Bet 13 - Perf/Compiler):** Hoisted LLVM `forall`/`exists` quantifier fuel check out of loop body: `forall i in 0..256` invariant **`33.94 -> 24.22 ms` (`-28.6%`, `1.40x` faster)** + O(1) oversized-range fuel trapping.
+  - **Cycle 86 (Bet 14 - Verification/DX):** Static validation of OTP `flow supervise` policies in `src/checker.ts`.
+  - **Cycle 87 (Bet 15 - CLI UX):** Upgraded `verin test` with `--filter`, `--seed` override, `--json` output, and fixed `baseDir` import resolution.
+  - **Cycle 88 (Bet 16 - CLI DX):** Upgraded `verin fmt` with v0.7/v0.8 reflex normalizations and round-trip idempotency.
+  - **Cycle 89 (Bet 17 - CLI DX/Safety):** Upgraded `verin diff` (`host fn` ABI & contract regression checks) and `verin doc` (`host fn`, `impl` protocols, `pure fn` tables).
+  - **Cycle 90 (Bet 18 - Perf/Runtime):** Span bulk copy, zero-`snprintf` inline `int64`, direct `i32`/`u8` typed-buffer loops, and RFC 8259 control escapes in `runtime/verin_rt.c` `sb_append_json`: **`93.90 -> 18.66 ms` (`-80.1%`, `5.03x` faster!)**, rebuilt `runtime/verin_rt.wasm` (`245 KB`), `clang --analyze -Wall -Wextra -Werror`: **0 warnings**.
+  - **Cycle 91 (Bet 19 - AX/Site):** Updated `docs/v0.7-services-ffi-and-roc.md` (0 em/en-dashes), rebuilt `dist/` (50 JS modules) + `website/dist/` (29 browser ESM modules), verified `impl Display/Encode` in browser playground ESM & `AGENT_PRIMER <= 3,100 B`.
+  - **Cycle 92 (Bet 20 - Certification):** `@deft/accretive` scorecard ledger exported (`evals/V08-ACCRETIVE-LEDGER.md`), full `npm test` certified 100% green, clean `npm pack --dry-run`.
+- **Verdict:** **20/20 PROMOTED (ACCRETIVE).**
