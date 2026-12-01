@@ -2383,26 +2383,47 @@ VerinVal verin_list_join(VerinRtHeader* h, VerinVal lv, VerinVal sep_v) {
   VerinList* l = verin_as_list(lv);
   if (l->len == 0) return verin_str_lit(h, "", 0);
   VerinStr* sep = verin_val_to_sstr(h, sep_v);
-  VerinStr** parts = (VerinStr**)verin_arena_alloc(&h->arena, sizeof(VerinStr*) * l->len);
-  uint32_t total = sep->len * (l->len - 1u);
-  for (uint32_t i = 0; i < l->len; i++) {
-    parts[i] = verin_val_to_sstr(h, l->items[i]);
-    total += parts[i]->len;
+  uint32_t n = l->len;
+  VerinStr* stack_parts[64];
+  VerinStr** parts = n <= 64u ? stack_parts : (VerinStr**)verin_arena_alloc(&h->arena, sizeof(VerinStr*) * (size_t)n);
+  uint32_t total = sep->len * (n - 1u);
+  uint32_t ascii_flag = sep->flags & VERIN_STR_ASCII;
+  for (uint32_t i = 0; i < n; i++) {
+    VerinStr* ps = verin_val_to_sstr(h, l->items[i]);
+    parts[i] = ps;
+    total += ps->len;
+    ascii_flag &= ps->flags;
   }
-  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)total + 1u);
+  uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, sizeof(VerinStr) + (size_t)total + 1u);
+  VerinStr* out = (VerinStr*)mem;
+  char* buf = (char*)(mem + sizeof(VerinStr));
   char* dst = buf;
-  for (uint32_t i = 0; i < l->len; i++) {
-    if (i > 0 && sep->len > 0) {
-      memcpy(dst, sep->ptr, sep->len);
-      dst += sep->len;
+  if (sep->len == 1u) {
+    char sc = sep->ptr[0];
+    for (uint32_t i = 0; i < n; i++) {
+      if (i > 0) *dst++ = sc;
+      uint32_t pl = parts[i]->len;
+      if (pl > 0) { memcpy(dst, parts[i]->ptr, pl); dst += pl; }
     }
-    if (parts[i]->len > 0) {
-      memcpy(dst, parts[i]->ptr, parts[i]->len);
-      dst += parts[i]->len;
+  } else if (sep->len == 0u) {
+    for (uint32_t i = 0; i < n; i++) {
+      uint32_t pl = parts[i]->len;
+      if (pl > 0) { memcpy(dst, parts[i]->ptr, pl); dst += pl; }
+    }
+  } else {
+    for (uint32_t i = 0; i < n; i++) {
+      if (i > 0) { memcpy(dst, sep->ptr, sep->len); dst += sep->len; }
+      uint32_t pl = parts[i]->len;
+      if (pl > 0) { memcpy(dst, parts[i]->ptr, pl); dst += pl; }
     }
   }
   *dst = '\0';
-  return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, buf, total, is_all_ascii(buf, total) ? VERIN_STR_ASCII : 0u));
+  out->rc = 1;
+  out->len = total;
+  out->flags = ascii_flag | VERIN_STR_ARENA;
+  out->hash = 0;
+  out->ptr = buf;
+  return verin_tag_ptr(VERIN_TAG_STR, out);
 }
 
 VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v) {
@@ -6127,27 +6148,65 @@ static void jp_ws(JsonParser* jp) {
 
 static VerinVal jp_val(JsonParser* jp);
 
-static inline const char* jp_scan_str_stop(const char* p, const char* end) {
+static inline const char* jp_scan_str_stop(const char* p, const char* end, uint32_t* ascii_out) {
+  uint32_t non_ascii = 0;
 #if defined(__wasm_simd128__)
   v128_t vq = wasm_i8x16_splat('"');
   v128_t vbs = wasm_i8x16_splat('\\');
   while (p + 16 <= end) {
     v128_t v = wasm_v128_load(p);
     uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_v128_or(wasm_i8x16_eq(v, vq), wasm_i8x16_eq(v, vbs)));
-    if (m != 0u) return p + (uint32_t)__builtin_ctz(m);
+    uint32_t hi = (uint32_t)wasm_i8x16_bitmask(v);
+    if (m != 0u) {
+      uint32_t bit = (uint32_t)__builtin_ctz(m);
+      non_ascii |= hi & ((1u << bit) - 1u);
+      *ascii_out = (non_ascii == 0u) ? VERIN_STR_ASCII : 0u;
+      return p + bit;
+    }
+    non_ascii |= hi;
     p += 16;
   }
 #elif defined(__SSE2__)
+#if defined(__AVX2__)
+  if (end - p >= 32) {
+    __m256i vq32 = _mm256_set1_epi8('"');
+    __m256i vbs32 = _mm256_set1_epi8('\\');
+    while (p + 32 <= end) {
+      __m256i v = _mm256_loadu_si256((const __m256i*)p);
+      uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_or_si256(_mm256_cmpeq_epi8(v, vq32), _mm256_cmpeq_epi8(v, vbs32)));
+      uint32_t hi = (uint32_t)_mm256_movemask_epi8(v);
+      if (m != 0u) {
+        uint32_t bit = (uint32_t)__builtin_ctz(m);
+        non_ascii |= hi & ((1u << bit) - 1u);
+        *ascii_out = (non_ascii == 0u) ? VERIN_STR_ASCII : 0u;
+        return p + bit;
+      }
+      non_ascii |= hi;
+      p += 32;
+    }
+  }
+#endif
   __m128i vq = _mm_set1_epi8('"');
   __m128i vbs = _mm_set1_epi8('\\');
   while (p + 16 <= end) {
     __m128i v = _mm_loadu_si128((const __m128i*)p);
     uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(v, vq), _mm_cmpeq_epi8(v, vbs)));
-    if (m != 0u) return p + (uint32_t)__builtin_ctz(m);
+    uint32_t hi = (uint32_t)_mm_movemask_epi8(v);
+    if (m != 0u) {
+      uint32_t bit = (uint32_t)__builtin_ctz(m);
+      non_ascii |= hi & ((1u << bit) - 1u);
+      *ascii_out = (non_ascii == 0u) ? VERIN_STR_ASCII : 0u;
+      return p + bit;
+    }
+    non_ascii |= hi;
     p += 16;
   }
 #endif
-  while (p < end && *p != '"' && *p != '\\') p++;
+  while (p < end && *p != '"' && *p != '\\') {
+    non_ascii |= (uint32_t)((unsigned char)*p & 0x80u);
+    p++;
+  }
+  *ascii_out = (non_ascii == 0u) ? VERIN_STR_ASCII : 0u;
   return p;
 }
 
@@ -6155,11 +6214,18 @@ static VerinVal jp_str(JsonParser* jp) {
   if (jp->p >= jp->end || *jp->p != '"') { jp->err = true; return VERIN_NULL; }
   jp->p++;
   const char* start = jp->p;
-  const char* p = jp_scan_str_stop(start, jp->end);
+  uint32_t ascii_flag = VERIN_STR_ASCII;
+  const char* p = jp_scan_str_stop(start, jp->end, &ascii_flag);
   if (__builtin_expect(p < jp->end && *p == '"', 1)) {
-    /* Fast path: unescaped JSON string -> single bulk arena copy! */
+    /* Fast path: unescaped JSON string -> single bulk arena copy with fused ASCII flag! */
     jp->p = p + 1;
-    VerinStr* s = verin_str_copy_arena(jp->h, start, (uint32_t)(p - start));
+    uint32_t slen = (uint32_t)(p - start);
+    uint8_t* mem = (uint8_t*)verin_arena_alloc(&jp->h->arena, sizeof(VerinStr) + (size_t)slen + 1u);
+    VerinStr* s = (VerinStr*)mem;
+    char* buf = (char*)(mem + sizeof(VerinStr));
+    if (slen > 0) memcpy(buf, start, slen);
+    buf[slen] = '\0';
+    s->rc = 1; s->len = slen; s->flags = ascii_flag | VERIN_STR_ARENA; s->hash = 0; s->ptr = buf;
     return verin_tag_ptr(VERIN_TAG_STR, s);
   }
   char stack[256];
@@ -6181,7 +6247,8 @@ static VerinVal jp_str(JsonParser* jp) {
       sb_append(&sb, &c, 1);
     } else {
       const char* seg = jp->p;
-      const char* stop = jp_scan_str_stop(seg, jp->end);
+      uint32_t seg_ascii = 0;
+      const char* stop = jp_scan_str_stop(seg, jp->end, &seg_ascii);
       if (stop > seg) sb_append(&sb, seg, (size_t)(stop - seg));
       jp->p = stop;
     }
@@ -6259,9 +6326,21 @@ static VerinVal jp_val(JsonParser* jp) {
   if (c == '-' || (c >= '0' && c <= '9')) {
     const char* start = jp->p;
     const char* q = start;
-    if (q < jp->end && *q == '-') q++;
+    bool neg = false;
+    if (q < jp->end && *q == '-') { neg = true; q++; }
     if (q >= jp->end || *q < '0' || *q > '9') { jp->err = true; return VERIN_NULL; }
-    while (q < jp->end && *q >= '0' && *q <= '9') q++;
+    uint64_t iv = 0;
+    const char* dig_start = q;
+    while (q < jp->end && *q >= '0' && *q <= '9') {
+      iv = iv * 10ULL + (uint64_t)(*q - '0');
+      q++;
+    }
+    /* Fast path: exact integer <= 15 digits (no '.', no 'e'/'E') -> zero strtod! */
+    if (__builtin_expect((size_t)(q - dig_start) <= 15u && (q >= jp->end || (*q != '.' && *q != 'e' && *q != 'E')), 1)) {
+      jp->p = q;
+      double d = (double)iv;
+      return verin_box_f64(neg ? -d : d);
+    }
     if (q < jp->end && *q == '.') {
       q++;
       if (q >= jp->end || *q < '0' || *q > '9') { jp->err = true; return VERIN_NULL; }
