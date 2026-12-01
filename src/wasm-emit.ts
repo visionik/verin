@@ -249,22 +249,157 @@ function sleb64(value: bigint): number[] {
   return out;
 }
 
+const _wasmF64Buf = new ArrayBuffer(8);
+const _wasmF64View = new DataView(_wasmF64Buf);
+const _wasmF64U8 = new Uint8Array(_wasmF64Buf);
+const _wasmTextEnc = new TextEncoder();
+const _wasmScratchHdr = new Uint8Array(256);
+
+class ByteWriter {
+  buf: Uint8Array;
+  len = 0;
+
+  constructor(initialCap = 256) {
+    this.buf = new Uint8Array(initialCap);
+  }
+
+  ensure(extra: number): void {
+    const need = this.len + extra;
+    if (need <= this.buf.length) return;
+    let cap = this.buf.length << 1;
+    while (cap < need) cap <<= 1;
+    const next = new Uint8Array(cap);
+    next.set(this.buf.subarray(0, this.len));
+    this.buf = next;
+  }
+
+  u8(b: number): void {
+    if (this.len >= this.buf.length) this.ensure(1);
+    this.buf[this.len++] = b;
+  }
+
+  uleb(n: number): void {
+    let v = n >>> 0;
+    if (v < 0x80) {
+      if (this.len >= this.buf.length) this.ensure(1);
+      this.buf[this.len++] = v;
+      return;
+    }
+    this.ensure(5);
+    let p = this.len;
+    const buf = this.buf;
+    do {
+      let b = v & 0x7f;
+      v >>>= 7;
+      if (v !== 0) b |= 0x80;
+      buf[p++] = b;
+    } while (v !== 0);
+    this.len = p;
+  }
+
+  sleb32(n: number): void {
+    let v = n | 0;
+    if (v >= -64 && v <= 63) {
+      if (this.len >= this.buf.length) this.ensure(1);
+      this.buf[this.len++] = v & 0x7f;
+      return;
+    }
+    this.ensure(5);
+    let p = this.len;
+    const buf = this.buf;
+    while (true) {
+      const b = v & 0x7f;
+      v >>= 7;
+      if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
+        buf[p++] = b;
+        this.len = p;
+        return;
+      }
+      buf[p++] = b | 0x80;
+    }
+  }
+
+  sleb64(value: bigint): void {
+    this.ensure(10);
+    let v = BigInt.asIntN(64, value);
+    let p = this.len;
+    const buf = this.buf;
+    while (true) {
+      const b = Number(v & 0x7fn);
+      v >>= 7n;
+      if ((v === 0n && (b & 0x40) === 0) || (v === -1n && (b & 0x40) !== 0)) {
+        buf[p++] = b;
+        this.len = p;
+        return;
+      }
+      buf[p++] = b | 0x80;
+    }
+  }
+
+  f64(value: number): void {
+    this.ensure(8);
+    _wasmF64View.setFloat64(0, value, true);
+    this.buf.set(_wasmF64U8, this.len);
+    this.len += 8;
+  }
+
+  bytes(src: Uint8Array | number[]): void {
+    const n = src.length;
+    if (n === 0) return;
+    this.ensure(n);
+    this.buf.set(src, this.len);
+    this.len += n;
+  }
+
+  writeSection(id: number, payload: Uint8Array | number[]): void {
+    this.u8(id);
+    this.uleb(payload.length);
+    this.bytes(payload);
+  }
+
+  view(): Uint8Array {
+    return this.buf.subarray(0, this.len);
+  }
+
+  slice(): Uint8Array {
+    return this.buf.slice(0, this.len);
+  }
+}
+
 function f64Bytes(value: number): number[] {
-  const buf = new ArrayBuffer(8);
-  new DataView(buf).setFloat64(0, value, true);
-  return Array.from(new Uint8Array(buf));
+  _wasmF64View.setFloat64(0, value, true);
+  return [_wasmF64U8[0]!, _wasmF64U8[1]!, _wasmF64U8[2]!, _wasmF64U8[3]!, _wasmF64U8[4]!, _wasmF64U8[5]!, _wasmF64U8[6]!, _wasmF64U8[7]!];
+}
+
+function encodeUtf8U8(str: string): Uint8Array {
+  const n = str.length;
+  let ascii = true;
+  for (let i = 0; i < n; i++) {
+    if (str.charCodeAt(i) >= 0x80) { ascii = false; break; }
+  }
+  if (ascii) {
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = str.charCodeAt(i);
+    return out;
+  }
+  return _wasmTextEnc.encode(str);
 }
 
 function encodeUtf8(str: string): number[] {
-  return Array.from(new TextEncoder().encode(str));
+  const u8 = encodeUtf8U8(str);
+  const out = new Array<number>(u8.length);
+  for (let i = 0; i < u8.length; i++) out[i] = u8[i]!;
+  return out;
 }
 
 function encodeName(str: string): number[] {
-  const bytes = encodeUtf8(str);
-  return [...uleb(bytes.length), ...bytes];
+  const bytes = encodeUtf8U8(str);
+  const out = uleb(bytes.length);
+  for (let i = 0; i < bytes.length; i++) out.push(bytes[i]!);
+  return out;
 }
 
-function appendBytes(dst: number[], src: number[]): void {
+function appendBytes(dst: number[], src: Uint8Array | number[]): void {
   for (let i = 0; i < src.length; i++) dst.push(src[i]!);
 }
 
@@ -275,18 +410,36 @@ function encodeSection(id: number, payload: number[]): number[] {
   return out;
 }
 
+interface SharedFnMeta {
+  policyTable: PolicyTable;
+  enumValues: Map<string, Map<string, number>>;
+  structDecls: Map<
+    string,
+    {
+      id: number;
+      name: string;
+      byteSize: number;
+      fields: Array<{ name: string; typeName: string; defaultExpr?: Expr; kind: "f" | "b" | "h"; offset: number }>;
+    }
+  >;
+  fnReturnStruct: Map<string, string>;
+  durableNames: Set<string>;
+  numericFnNames: Set<string>;
+}
+
 class StringPool {
   private offsets = new Map<string, { ptr: number; len: number }>();
   private lmStrHandles = new Map<string, number>();
   private lmBytesHandles = new Map<string, number>();
-  private chunks: number[] = [];
+  private chunks = new ByteWriter(512);
+  sharedMeta?: SharedFnMeta;
 
   intern(str: string): { ptr: number; len: number } {
     const existing = this.offsets.get(str);
     if (existing) return existing;
-    const bytes = encodeUtf8(str);
-    const ptr = this.chunks.length;
-    for (const b of bytes) this.chunks.push(b);
+    const bytes = encodeUtf8U8(str);
+    const ptr = this.chunks.len;
+    this.chunks.bytes(bytes);
     const entry = { ptr, len: bytes.length };
     this.offsets.set(str, entry);
     return entry;
@@ -297,10 +450,16 @@ class StringPool {
     const existing = this.lmStrHandles.get(str);
     if (existing !== undefined) return existing;
     const { ptr, len } = this.intern(str);
-    while ((this.chunks.length & 3) !== 0) this.chunks.push(0);
-    const hdr = this.chunks.length;
+    while ((this.chunks.len & 3) !== 0) this.chunks.u8(0);
+    const hdr = this.chunks.len;
     const pushI32 = (v: number) => {
-      this.chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+      this.chunks.ensure(4);
+      const p = this.chunks.len;
+      this.chunks.buf[p] = v & 0xff;
+      this.chunks.buf[p + 1] = (v >>> 8) & 0xff;
+      this.chunks.buf[p + 2] = (v >>> 16) & 0xff;
+      this.chunks.buf[p + 3] = (v >>> 24) & 0xff;
+      this.chunks.len = p + 4;
     };
     pushI32(5);   // kind = 5 (LmStr)
     pushI32(len); // byteLen
@@ -316,14 +475,21 @@ class StringPool {
     const existing = this.lmBytesHandles.get(hex);
     if (existing !== undefined) return existing;
     const rawLen = hex.length >>> 1;
-    const dataPtr = this.chunks.length;
+    const dataPtr = this.chunks.len;
+    this.chunks.ensure(rawLen + 24);
     for (let i = 0; i < hex.length; i += 2) {
-      this.chunks.push(parseInt(hex.slice(i, i + 2), 16) & 0xff);
+      this.chunks.u8(parseInt(hex.slice(i, i + 2), 16) & 0xff);
     }
-    while ((this.chunks.length & 3) !== 0) this.chunks.push(0);
-    const hdr = this.chunks.length;
+    while ((this.chunks.len & 3) !== 0) this.chunks.u8(0);
+    const hdr = this.chunks.len;
     const pushI32 = (v: number) => {
-      this.chunks.push(v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff);
+      this.chunks.ensure(4);
+      const p = this.chunks.len;
+      this.chunks.buf[p] = v & 0xff;
+      this.chunks.buf[p + 1] = (v >>> 8) & 0xff;
+      this.chunks.buf[p + 2] = (v >>> 16) & 0xff;
+      this.chunks.buf[p + 3] = (v >>> 24) & 0xff;
+      this.chunks.len = p + 4;
     };
     pushI32(1);       // kind = 1 (TypedBuf)
     pushI32(rawLen);  // len
@@ -335,12 +501,24 @@ class StringPool {
     return h;
   }
 
-  bytes(): number[] {
-    return this.chunks;
+  bytes(): Uint8Array {
+    return this.chunks.view();
   }
 }
 
 type ValueAbi = "val" | "num" | "bool";
+
+const DOT_METHOD_NS = new Set([
+  "uri", "parse", "is", "eq", "trim", "strip", "find", "push",
+  "hex", "base64", "utf8", "heap", "first", "take", "skip", "read",
+  "has", "starts", "ends",
+]);
+
+const EMIT_CAP_NAMESPACES = new Set([
+  "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
+  "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes", "str",
+  "map", "glob", "path", "ip",
+]);
 
 const WASM_SCALAR_NUM_TYPES = new Set([
   "int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
@@ -401,7 +579,7 @@ interface UserFnInfo {
 }
 
 class FnBuilder {
-  private code: number[] = [];
+  private code = new ByteWriter(256);
   private paramCount: number;
   private returnsI32: boolean;
   private inUserFn: boolean;
@@ -517,78 +695,96 @@ class FnBuilder {
     this.lm = lm;
     this.pool = pool;
     this.checked = checked;
-    this.policyTable = buildPolicyTable(checked.program);
     this.userFns = userFns;
     this.evalViewFuncIdx = IMPORTS.length + 7;
     this.defaultDoneId =
       checked.stateIds.get("done") ?? checked.manifest.states.find((s) => s.isFinal)?.id ?? 0;
 
-    for (const en of checked.program.enums ?? []) {
-      const m = new Map<string, number>();
-      for (const v of en.variants) m.set(v.name, v.value);
-      this.enumValues.set(en.name, m);
-    }
-    for (const bs of checked.program.bitsets ?? []) {
-      const m = new Map<string, number>();
-      for (const f of bs.flags) m.set(f.name, f.mask);
-      m.set("ALL", bs.allMask);
-      m.set("NONE", 0);
-      this.enumValues.set(bs.name, m);
-    }
-    (checked.program.structs ?? []).forEach((st, id) => {
-      let off = 16;
-      const fields = st.fields.map((f) => {
-        const tn = (f.typeName ?? "").trim();
-        const opt = tn.endsWith("?");
-        let kind: "f" | "b" | "h" = "h";
-        let offset = off;
-        if (!opt && (WASM_SCALAR_NUM_TYPES.has(tn) || this.enumValues.has(tn))) {
-          offset = (off + 7) & ~7;
-          kind = "f";
-          off = offset + 8;
-        } else if (!opt && tn === "bool") {
-          kind = "b";
-          off = offset + 4;
-        } else {
-          kind = "h";
-          off = offset + 4;
-        }
-        return { name: f.name, typeName: f.typeName, defaultExpr: f.defaultExpr, kind, offset };
-      });
-      const byteSize = (off + 7) & ~7;
-      this.structDecls.set(st.name, { id, name: st.name, byteSize, fields });
-    });
-    for (const fn of checked.program.fns) {
-      if (fn.returnType) {
-        const base = fn.returnType.replace(/\?$/, "").trim();
-        if (this.structDecls.has(base)) this.fnReturnStruct.set(fn.name, base);
+    let meta = pool.sharedMeta;
+    if (!meta) {
+      const enumValues = new Map<string, Map<string, number>>();
+      for (const en of checked.program.enums ?? []) {
+        const m = new Map<string, number>();
+        for (const v of en.variants) m.set(v.name, v.value);
+        enumValues.set(en.name, m);
       }
+      for (const bs of checked.program.bitsets ?? []) {
+        const m = new Map<string, number>();
+        for (const f of bs.flags) m.set(f.name, f.mask);
+        m.set("ALL", bs.allMask);
+        m.set("NONE", 0);
+        enumValues.set(bs.name, m);
+      }
+      const structDecls: SharedFnMeta["structDecls"] = new Map();
+      (checked.program.structs ?? []).forEach((st, id) => {
+        let off = 16;
+        const fields = st.fields.map((f) => {
+          const tn = (f.typeName ?? "").trim();
+          const opt = tn.endsWith("?");
+          let kind: "f" | "b" | "h" = "h";
+          let offset = off;
+          if (!opt && (WASM_SCALAR_NUM_TYPES.has(tn) || enumValues.has(tn))) {
+            offset = (off + 7) & ~7;
+            kind = "f";
+            off = offset + 8;
+          } else if (!opt && tn === "bool") {
+            kind = "b";
+            off = offset + 4;
+          } else {
+            kind = "h";
+            off = offset + 4;
+          }
+          return { name: f.name, typeName: f.typeName, defaultExpr: f.defaultExpr, kind, offset };
+        });
+        const byteSize = (off + 7) & ~7;
+        structDecls.set(st.name, { id, name: st.name, byteSize, fields });
+      });
+      const fnReturnStruct = new Map<string, string>();
+      for (const fn of checked.program.fns) {
+        if (fn.returnType) {
+          const base = fn.returnType.replace(/\?$/, "").trim();
+          if (structDecls.has(base)) fnReturnStruct.set(fn.name, base);
+        }
+      }
+      const durableNames = new Set<string>([
+        ...checked.program.vars.map((v) => v.name),
+        ...checked.program.inputs.map((i) => i.name),
+        ...checked.program.secrets.map((s) => s.name),
+        ...(checked.program.views ?? []).map((v) => v.name),
+        ...checked.manifest.grammars.map((g) => g.name),
+        ...checked.manifest.frames.map((f) => f.name),
+      ]);
+      for (const st of checked.states) {
+        for (const v of st.vars) durableNames.add(v.name);
+        for (const p of st.params) durableNames.add(p.name);
+      }
+      const numTypeNames = new Set([
+        "int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
+        ...(checked.program.enums ?? []).map((e) => e.name),
+      ]);
+      const numericFnNames = new Set<string>(["int", "float", "len", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"]);
+      for (const fn of checked.program.fns) {
+        if (fn.returnType && numTypeNames.has(fn.returnType)) numericFnNames.add(fn.name);
+      }
+      for (const vw of checked.program.views ?? []) {
+        if (vw.typeName && numTypeNames.has(vw.typeName)) numericFnNames.add(vw.name);
+      }
+      meta = {
+        policyTable: buildPolicyTable(checked.program),
+        enumValues,
+        structDecls,
+        fnReturnStruct,
+        durableNames,
+        numericFnNames,
+      };
+      pool.sharedMeta = meta;
     }
-
-    this.durableNames = new Set<string>([
-      ...checked.program.vars.map((v) => v.name),
-      ...checked.program.inputs.map((i) => i.name),
-      ...checked.program.secrets.map((s) => s.name),
-      ...(checked.program.views ?? []).map((v) => v.name),
-      ...checked.manifest.grammars.map((g) => g.name),
-      ...checked.manifest.frames.map((f) => f.name),
-    ]);
-    for (const st of checked.states) {
-      for (const v of st.vars) this.durableNames.add(v.name);
-      for (const p of st.params) this.durableNames.add(p.name);
-    }
-
-    const numTypeNames = new Set([
-      "int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
-      ...(checked.program.enums ?? []).map((e) => e.name),
-    ]);
-    this.numericFnNames = new Set<string>(["int", "float", "len", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"]);
-    for (const fn of checked.program.fns) {
-      if (fn.returnType && numTypeNames.has(fn.returnType)) this.numericFnNames.add(fn.name);
-    }
-    for (const vw of checked.program.views ?? []) {
-      if (vw.typeName && numTypeNames.has(vw.typeName)) this.numericFnNames.add(vw.name);
-    }
+    this.policyTable = meta.policyTable;
+    this.enumValues = meta.enumValues;
+    this.structDecls = meta.structDecls;
+    this.fnReturnStruct = meta.fnReturnStruct;
+    this.durableNames = meta.durableNames;
+    this.numericFnNames = meta.numericFnNames;
   }
 
   private resolveEnumConst(enumName: string, variant: string): number | undefined {
@@ -1340,9 +1536,8 @@ class FnBuilder {
     if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
     if (expr.callee.object.kind === "ident" && CAP_NAMESPACES.has(expr.callee.object.name) && !this.isShadowedLocal(expr.callee.object.name)) return false;
     if (expr.callee.object.kind === "ident" && this.userFns.has(`${expr.callee.object.name}__${expr.callee.prop}`)) return false;
-    const DOT_NS = new Set(["uri", "parse", "is", "eq", "trim", "strip", "find", "push", "hex", "base64", "utf8", "heap", "first", "take", "skip", "read", "has", "starts", "ends"]);
-    if (expr.callee.object.kind === "prop" && DOT_NS.has(expr.callee.object.prop)) return false;
-    if (expr.callee.object.kind === "prop" && expr.callee.object.object.kind === "prop" && DOT_NS.has(expr.callee.object.object.prop)) return false;
+    if (expr.callee.object.kind === "prop" && DOT_METHOD_NS.has(expr.callee.object.prop)) return false;
+    if (expr.callee.object.kind === "prop" && expr.callee.object.object.kind === "prop" && DOT_METHOD_NS.has(expr.callee.object.object.prop)) return false;
     return true;
   }
 
@@ -2450,41 +2645,64 @@ class FnBuilder {
     return false;
   }
 
-  emit(...bytes: number[]): void {
-    if (bytes.length > 0) {
-      const op = bytes[0];
-      if (op === OP_BLOCK || op === OP_LOOP || op === OP_IF) this.blockDepth++;
-      else if (op === OP_END) this.blockDepth--;
+  emit(b0: number, b1?: number, b2?: number, ...rest: number[]): void {
+    if (b0 === OP_BLOCK || b0 === OP_LOOP || b0 === OP_IF) this.blockDepth++;
+    else if (b0 === OP_END) this.blockDepth--;
+    if (b1 === undefined) {
+      this.code.u8(b0);
+      return;
     }
-    for (const b of bytes) this.code.push(b);
+    if (b2 === undefined) {
+      this.code.ensure(2);
+      const p = this.code.len;
+      this.code.buf[p] = b0;
+      this.code.buf[p + 1] = b1;
+      this.code.len = p + 2;
+      return;
+    }
+    this.code.ensure(3 + rest.length);
+    let p = this.code.len;
+    const buf = this.code.buf;
+    buf[p++] = b0;
+    buf[p++] = b1;
+    buf[p++] = b2;
+    for (let i = 0; i < rest.length; i++) buf[p++] = rest[i]!;
+    this.code.len = p;
   }
 
   i32Const(v: number): void {
-    this.emit(OP_I32_CONST, ...sleb32(v));
+    this.code.u8(OP_I32_CONST);
+    this.code.sleb32(v);
   }
 
   i64Const(v: bigint): void {
-    this.emit(OP_I64_CONST, ...sleb64(v));
+    this.code.u8(OP_I64_CONST);
+    this.code.sleb64(v);
   }
 
   f64Const(v: number): void {
-    this.emit(OP_F64_CONST, ...f64Bytes(v));
+    this.code.u8(OP_F64_CONST);
+    this.code.f64(v);
   }
 
   localGet(idx: number): void {
-    this.emit(OP_LOCAL_GET, ...uleb(idx));
+    this.code.u8(OP_LOCAL_GET);
+    this.code.uleb(idx);
   }
 
   localSet(idx: number): void {
-    this.emit(OP_LOCAL_SET, ...uleb(idx));
+    this.code.u8(OP_LOCAL_SET);
+    this.code.uleb(idx);
   }
 
   localTee(idx: number): void {
-    this.emit(OP_LOCAL_TEE, ...uleb(idx));
+    this.code.u8(OP_LOCAL_TEE);
+    this.code.uleb(idx);
   }
 
   call(fnIdx: number): void {
-    this.emit(OP_CALL, ...uleb(fnIdx));
+    this.code.u8(OP_CALL);
+    this.code.uleb(fnIdx);
   }
 
   pushStrPtrLen(s: string): void {
@@ -5055,16 +5273,8 @@ class FnBuilder {
         this.call(FN.list_new);
         this.localSet(argsList);
 
-        const capNamespaces = new Set([
-          "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
-          "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes", "str",
-          "map", "glob", "path", "ip",
-        ]);
-        const dotMethodNamespaces = new Set([
-          "uri", "parse", "is", "eq", "trim", "strip", "find", "push",
-          "hex", "base64", "utf8", "heap", "first", "take", "skip", "read",
-          "has", "starts", "ends",
-        ]);
+        const capNamespaces = EMIT_CAP_NAMESPACES;
+        const dotMethodNamespaces = DOT_METHOD_NS;
         const extractChain = (e: Expr): string[] | null => {
           if (e.kind === "ident") return [e.name];
           if (e.kind === "prop") {
@@ -6795,20 +7005,43 @@ class FnBuilder {
     }
   }
 
-  finish(): number[] {
+  finishInto(out: ByteWriter): void {
     // RLE-encode interleaved `i32` / `f64` extra locals into valid WASM local declarations
     const runs: Array<{ count: number; type: number }> = [];
-    for (const t of this.extraLocalTypes) {
+    for (let i = 0; i < this.extraLocalTypes.length; i++) {
+      const t = this.extraLocalTypes[i]!;
       const last = runs[runs.length - 1];
       if (last && last.type === t) last.count++;
       else runs.push({ count: 1, type: t });
     }
-    const localsHeader = [
-      ...uleb(runs.length),
-      ...runs.flatMap((r) => [...uleb(r.count), r.type]),
-    ];
-    const body = [...localsHeader, ...this.code, OP_END];
-    return [...uleb(body.length), ...body];
+    const hdrBuf = runs.length * 6 + 8 <= _wasmScratchHdr.length ? _wasmScratchHdr : new Uint8Array(runs.length * 6 + 8);
+    let lp = 0;
+    const writeUleb = (dst: Uint8Array, off: number, n: number): number => {
+      let v = n >>> 0;
+      do {
+        let b = v & 0x7f;
+        v >>>= 7;
+        if (v !== 0) b |= 0x80;
+        dst[off++] = b;
+      } while (v !== 0);
+      return off;
+    };
+    lp = writeUleb(hdrBuf, lp, runs.length);
+    for (let i = 0; i < runs.length; i++) {
+      lp = writeUleb(hdrBuf, lp, runs[i]!.count);
+      hdrBuf[lp++] = runs[i]!.type;
+    }
+    const bodyLen = lp + this.code.len + 1;
+    out.uleb(bodyLen);
+    out.bytes(hdrBuf.subarray(0, lp));
+    out.bytes(this.code.view());
+    out.u8(OP_END);
+  }
+
+  finish(): Uint8Array {
+    const out = new ByteWriter(this.code.len + 32);
+    this.finishInto(out);
+    return out.view();
   }
 }
 
@@ -7303,7 +7536,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         lm_host_index_set: FN.lm_host_index_set,
         lm_read_endian: FN.lm_read_endian,
       })
-    : { fns: null as LmFnTable | null, typeIds: [] as number[], bodies: [] as number[][] };
+    : { fns: null as LmFnTable | null, typeIds: [] as number[], bodies: [] as Uint8Array[] };
 
   // 1. init_machine()
   const initFn = new FnBuilder(0, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
@@ -7584,7 +7817,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   viewFn.i32Const(0);
 
   // 9+. User-defined `fn` declarations compiled as native typed WASM functions!
-  const userFnBodies: number[][] = checked.program.fns.map((fn) => {
+  const userFnBodies: Uint8Array[] = checked.program.fns.map((fn) => {
     const info = userFns.get(fn.name)!;
     const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, info.retAbi, durableTbufGlobals);
     b.setPushedHostFrame(false);
@@ -7613,7 +7846,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   });
 
   // Direct typed view bodies (`__v_<pSig>_<rSig>__<name>`)
-  const directViewBodies: number[][] = directViewInfos.map((dv) => {
+  const directViewBodies: Uint8Array[] = directViewInfos.map((dv) => {
     const vw = dv.vw;
     const b = new FnBuilder(vw.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, dv.retAbi, durableTbufGlobals);
     b.setPushedHostFrame(false);
@@ -7641,44 +7874,55 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     return b.finish();
   });
 
-  const sections: number[] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  const sections = new ByteWriter(16384);
+  sections.bytes([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
-  const typePayload = [...uleb(types.length)];
+  const typePayload = new ByteWriter(512);
+  typePayload.uleb(types.length);
   for (const t of types) {
-    typePayload.push(0x60, ...uleb(t.params.length), ...t.params, ...uleb(t.results.length), ...t.results);
+    typePayload.u8(0x60);
+    typePayload.uleb(t.params.length);
+    typePayload.bytes(t.params);
+    typePayload.uleb(t.results.length);
+    typePayload.bytes(t.results);
   }
-  sections.push(...encodeSection(1, typePayload));
+  sections.writeSection(1, typePayload.view());
 
-  const importPayload = [...uleb(IMPORTS.length)];
+  const importPayload = new ByteWriter(1024);
+  importPayload.uleb(IMPORTS.length);
   IMPORTS.forEach((imp, idx) => {
-    importPayload.push(...encodeName("env"), ...encodeName(imp.name), 0x00, ...uleb(importTypeIds[idx]));
+    importPayload.bytes(encodeName("env"));
+    importPayload.bytes(encodeName(imp.name));
+    importPayload.u8(0x00);
+    importPayload.uleb(importTypeIds[idx]!);
   });
-  sections.push(...encodeSection(2, importPayload));
+  sections.writeSection(2, importPayload.view());
 
   const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, tMigrate, tEvalView, ...userFnTypeIds, ...directViewTypeIds, ...lm.typeIds];
-  const funcPayload = [...uleb(defTypes.length), ...defTypes.flatMap((t) => uleb(t))];
-  sections.push(...encodeSection(3, funcPayload));
+  const funcPayload = new ByteWriter(256);
+  funcPayload.uleb(defTypes.length);
+  for (let i = 0; i < defTypes.length; i++) funcPayload.uleb(defTypes[i]!);
+  sections.writeSection(3, funcPayload.view());
 
   const dataBytes = pool.bytes();
   const varStackBase = (dataBytes.length + 15) & ~15;
   const heapBase = (varStackBase + 16384 + 15) & ~15;
   const minPages = Math.max(4, Math.ceil((heapBase + 131072) / 65536));
-  sections.push(...encodeSection(5, [...uleb(1), 0x00, ...uleb(minPages)]));
+  sections.writeSection(5, [...uleb(1), 0x00, ...uleb(minPages)]);
 
   // Section 6: Global 0 = fuel_remaining; Globals 1..K = numeric root vars; K+1 = $var_sp; K+2 = $heap_ptr; K+3.. = durable typed arrays
-  const globalEntries: number[] = [
-    VAL_I32, 0x01, OP_I32_CONST, ...sleb32(1_000_000), OP_END,
-  ];
-  const zeroF64 = f64Bytes(0);
+  const globPayload = new ByteWriter(256);
+  globPayload.uleb(3 + numericRootNames.length + durableTbufInfos.length);
+  globPayload.u8(VAL_I32); globPayload.u8(0x01); globPayload.u8(OP_I32_CONST); globPayload.sleb32(1_000_000); globPayload.u8(OP_END);
   for (let i = 0; i < numericRootNames.length; i++) {
-    globalEntries.push(VAL_F64, 0x01, OP_F64_CONST, ...zeroF64, OP_END);
+    globPayload.u8(VAL_F64); globPayload.u8(0x01); globPayload.u8(OP_F64_CONST); globPayload.f64(0); globPayload.u8(OP_END);
   }
-  globalEntries.push(VAL_I32, 0x01, OP_I32_CONST, ...sleb32(varStackBase), OP_END);
-  globalEntries.push(VAL_I32, 0x01, OP_I32_CONST, ...sleb32(heapBase), OP_END);
+  globPayload.u8(VAL_I32); globPayload.u8(0x01); globPayload.u8(OP_I32_CONST); globPayload.sleb32(varStackBase); globPayload.u8(OP_END);
+  globPayload.u8(VAL_I32); globPayload.u8(0x01); globPayload.u8(OP_I32_CONST); globPayload.sleb32(heapBase); globPayload.u8(OP_END);
   for (let i = 0; i < durableTbufInfos.length; i++) {
-    globalEntries.push(VAL_I32, 0x01, OP_I32_CONST, ...sleb32(0), OP_END);
+    globPayload.u8(VAL_I32); globPayload.u8(0x01); globPayload.u8(OP_I32_CONST); globPayload.sleb32(0); globPayload.u8(OP_END);
   }
-  sections.push(...encodeSection(6, [...uleb(3 + numericRootNames.length + durableTbufInfos.length), ...globalEntries]));
+  sections.writeSection(6, globPayload.view());
 
   const exports: Array<{ name: string; kind: number; idx: number }> = [
     { name: "memory", kind: 0x02, idx: 0 },
@@ -7707,31 +7951,41 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
           })
       : []),
   ];
-  const exportPayload = [...uleb(exports.length)];
-  for (const exp of exports) exportPayload.push(...encodeName(exp.name), exp.kind, ...uleb(exp.idx));
-  sections.push(...encodeSection(7, exportPayload));
+  const exportPayload = new ByteWriter(512);
+  exportPayload.uleb(exports.length);
+  for (const exp of exports) {
+    exportPayload.bytes(encodeName(exp.name));
+    exportPayload.u8(exp.kind);
+    exportPayload.uleb(exp.idx);
+  }
+  sections.writeSection(7, exportPayload.view());
 
-  const bodies = [
-    initFn.finish(),
-    enterFn.finish(),
-    exitFn.finish(),
-    handleFn.finish(),
-    invFn.finish(),
-    evFn.finish(),
-    migFn.finish(),
-    viewFn.finish(),
-    ...userFnBodies,
-    ...directViewBodies,
-    ...lm.bodies,
-  ];
-  const codePayload: number[] = [...uleb(bodies.length)];
-  for (const body of bodies) appendBytes(codePayload, body);
-  appendBytes(sections, encodeSection(10, codePayload));
+  const totalFnCount = 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length;
+  const codePayload = new ByteWriter(16384);
+  codePayload.uleb(totalFnCount);
+  initFn.finishInto(codePayload);
+  enterFn.finishInto(codePayload);
+  exitFn.finishInto(codePayload);
+  handleFn.finishInto(codePayload);
+  invFn.finishInto(codePayload);
+  evFn.finishInto(codePayload);
+  migFn.finishInto(codePayload);
+  viewFn.finishInto(codePayload);
+  for (let i = 0; i < userFnBodies.length; i++) codePayload.bytes(userFnBodies[i]!);
+  for (let i = 0; i < directViewBodies.length; i++) codePayload.bytes(directViewBodies[i]!);
+  for (let i = 0; i < lm.bodies.length; i++) codePayload.bytes(lm.bodies[i]!);
+  sections.writeSection(10, codePayload.view());
 
   if (dataBytes.length > 0) {
-    const dataPayload: number[] = [...uleb(1), 0x00, OP_I32_CONST, ...sleb32(0), OP_END, ...uleb(dataBytes.length)];
-    appendBytes(dataPayload, dataBytes);
-    appendBytes(sections, encodeSection(11, dataPayload));
+    const dataPayload = new ByteWriter(16 + dataBytes.length);
+    dataPayload.uleb(1);
+    dataPayload.u8(0x00);
+    dataPayload.u8(OP_I32_CONST);
+    dataPayload.sleb32(0);
+    dataPayload.u8(OP_END);
+    dataPayload.uleb(dataBytes.length);
+    dataPayload.bytes(dataBytes);
+    sections.writeSection(11, dataPayload.view());
   }
 
   // Compile any declared sub-machines (: Source, : Transform, : Sink, : Codec) into embedded .wasm modules
@@ -7805,10 +8059,11 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
       return { name: s.name, fields: s.fields.map((f) => f.name), fieldKinds, fieldOffsets };
     }),
   };
-  const manifestBytes = encodeUtf8(JSON.stringify(embeddedManifest));
-  const manifestPayload = [...encodeName("verin.manifest")];
-  appendBytes(manifestPayload, manifestBytes);
-  appendBytes(sections, encodeSection(0, manifestPayload));
+  const manifestBytes = encodeUtf8U8(JSON.stringify(embeddedManifest));
+  const manifestPayload = new ByteWriter(32 + manifestBytes.length);
+  manifestPayload.bytes(encodeName("verin.manifest"));
+  manifestPayload.bytes(manifestBytes);
+  sections.writeSection(0, manifestPayload.view());
 
-  return new Uint8Array(sections);
+  return sections.slice();
 }

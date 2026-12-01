@@ -131,45 +131,72 @@ const OP_F64_CONVERT_I64_U = 0xba;
 const OP_F64_PROMOTE_F32 = 0xbb;
 const OP_I32_REINTERPRET_F32 = 0xbc;
 
-function uleb(n: number): number[] {
-  const out: number[] = [];
-  let v = n >>> 0;
-  do {
-    let b = v & 0x7f;
-    v >>>= 7;
-    if (v !== 0) b |= 0x80;
-    out.push(b);
-  } while (v !== 0);
-  return out;
-}
+const _lmF64Buf = new ArrayBuffer(8);
+const _lmF64View = new DataView(_lmF64Buf);
+const _lmF64U8 = new Uint8Array(_lmF64Buf);
 
-function sleb32(n: number): number[] {
-  const out: number[] = [];
-  let v = n | 0;
-  while (true) {
-    const b = v & 0x7f;
-    v >>= 7;
-    if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
-      out.push(b);
-      return out;
-    }
-    out.push(b | 0x80);
-  }
-}
-
-function f64Bytes(n: number): number[] {
-  const buf = new ArrayBuffer(8);
-  new DataView(buf).setFloat64(0, n, true);
-  return Array.from(new Uint8Array(buf));
-}
+const _lmScratchCode = new Uint8Array(8192);
+const _lmScratchLoc = new Uint8Array(256);
 
 class MiniWasm {
-  private code: number[] = [];
+  private buf: Uint8Array = _lmScratchCode;
+  private len = 0;
   private paramCount: number;
   private locals: number[] = [];
 
   constructor(paramCount: number) {
     this.paramCount = paramCount;
+  }
+
+  private ensure(extra: number): void {
+    const need = this.len + extra;
+    if (need <= this.buf.length) return;
+    let cap = this.buf.length << 1;
+    while (cap < need) cap <<= 1;
+    const next = new Uint8Array(cap);
+    next.set(this.buf.subarray(0, this.len));
+    this.buf = next;
+  }
+
+  private pushUleb(n: number): void {
+    let v = n >>> 0;
+    if (v < 0x80) {
+      if (this.len >= this.buf.length) this.ensure(1);
+      this.buf[this.len++] = v;
+      return;
+    }
+    this.ensure(5);
+    let p = this.len;
+    const buf = this.buf;
+    do {
+      let b = v & 0x7f;
+      v >>>= 7;
+      if (v !== 0) b |= 0x80;
+      buf[p++] = b;
+    } while (v !== 0);
+    this.len = p;
+  }
+
+  private pushSleb32(n: number): void {
+    let v = n | 0;
+    if (v >= -64 && v <= 63) {
+      if (this.len >= this.buf.length) this.ensure(1);
+      this.buf[this.len++] = v & 0x7f;
+      return;
+    }
+    this.ensure(5);
+    let p = this.len;
+    const buf = this.buf;
+    while (true) {
+      const b = v & 0x7f;
+      v >>= 7;
+      if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
+        buf[p++] = b;
+        this.len = p;
+        return;
+      }
+      buf[p++] = b | 0x80;
+    }
   }
 
   allocI32(): number {
@@ -196,37 +223,73 @@ class MiniWasm {
     return idx;
   }
 
-  e(...bytes: number[]): void {
-    for (const b of bytes) this.code.push(b);
+  e(b0: number, b1?: number, b2?: number, b3?: number, ...rest: number[]): void {
+    if (b1 === undefined) {
+      if (this.len >= this.buf.length) this.ensure(1);
+      this.buf[this.len++] = b0;
+      return;
+    }
+    if (b2 === undefined) {
+      this.ensure(2);
+      this.buf[this.len++] = b0;
+      this.buf[this.len++] = b1;
+      return;
+    }
+    if (b3 === undefined) {
+      this.ensure(3);
+      this.buf[this.len++] = b0;
+      this.buf[this.len++] = b1;
+      this.buf[this.len++] = b2;
+      return;
+    }
+    this.ensure(4 + rest.length);
+    this.buf[this.len++] = b0;
+    this.buf[this.len++] = b1;
+    this.buf[this.len++] = b2;
+    this.buf[this.len++] = b3;
+    for (let i = 0; i < rest.length; i++) this.buf[this.len++] = rest[i]!;
   }
 
-  i32(n: number): void { this.e(OP_I32_CONST, ...sleb32(n)); }
-  f64(n: number): void { this.e(OP_F64_CONST, ...f64Bytes(n)); }
-  get(l: number): void { this.e(OP_LOCAL_GET, ...uleb(l)); }
-  set(l: number): void { this.e(OP_LOCAL_SET, ...uleb(l)); }
-  tee(l: number): void { this.e(OP_LOCAL_TEE, ...uleb(l)); }
-  gget(g: number): void { this.e(OP_GLOBAL_GET, ...uleb(g)); }
-  gset(g: number): void { this.e(OP_GLOBAL_SET, ...uleb(g)); }
-  call(fn: number): void { this.e(OP_CALL, ...uleb(fn)); }
-  load32(off = 0): void { this.e(OP_I32_LOAD, 0x00, ...uleb(off)); }
-  store32(off = 0): void { this.e(OP_I32_STORE, 0x00, ...uleb(off)); }
-  load8u(off = 0): void { this.e(OP_I32_LOAD8_U, 0x00, ...uleb(off)); }
-  load8s(off = 0): void { this.e(OP_I32_LOAD8_S, 0x00, ...uleb(off)); }
-  store8(off = 0): void { this.e(OP_I32_STORE8, 0x00, ...uleb(off)); }
-  load16u(off = 0): void { this.e(OP_I32_LOAD16_U, 0x00, ...uleb(off)); }
-  load16s(off = 0): void { this.e(OP_I32_LOAD16_S, 0x00, ...uleb(off)); }
-  store16(off = 0): void { this.e(OP_I32_STORE16, 0x00, ...uleb(off)); }
-  load64(off = 0): void { this.e(OP_I64_LOAD, 0x00, ...uleb(off)); }
-  store64(off = 0): void { this.e(OP_I64_STORE, 0x00, ...uleb(off)); }
-  loadF32(off = 0): void { this.e(OP_F32_LOAD, 0x00, ...uleb(off)); }
-  storeF32(off = 0): void { this.e(OP_F32_STORE, 0x00, ...uleb(off)); }
-  loadF64(off = 0): void { this.e(OP_F64_LOAD, 0x00, ...uleb(off)); }
-  storeF64(off = 0): void { this.e(OP_F64_STORE, 0x00, ...uleb(off)); }
+  private opUleb(op: number, n: number): void {
+    this.ensure(6);
+    this.buf[this.len++] = op;
+    this.pushUleb(n);
+  }
+
+  private memOp(op: number, off: number): void {
+    this.ensure(7);
+    this.buf[this.len++] = op;
+    this.buf[this.len++] = 0x00;
+    this.pushUleb(off);
+  }
+
+  i32(n: number): void { this.ensure(6); this.buf[this.len++] = OP_I32_CONST; this.pushSleb32(n); }
+  f64(n: number): void { this.ensure(9); this.buf[this.len++] = OP_F64_CONST; _lmF64View.setFloat64(0, n, true); this.buf.set(_lmF64U8, this.len); this.len += 8; }
+  get(l: number): void { this.opUleb(OP_LOCAL_GET, l); }
+  set(l: number): void { this.opUleb(OP_LOCAL_SET, l); }
+  tee(l: number): void { this.opUleb(OP_LOCAL_TEE, l); }
+  gget(g: number): void { this.opUleb(OP_GLOBAL_GET, g); }
+  gset(g: number): void { this.opUleb(OP_GLOBAL_SET, g); }
+  call(fn: number): void { this.opUleb(OP_CALL, fn); }
+  load32(off = 0): void { this.memOp(OP_I32_LOAD, off); }
+  store32(off = 0): void { this.memOp(OP_I32_STORE, off); }
+  load8u(off = 0): void { this.memOp(OP_I32_LOAD8_U, off); }
+  load8s(off = 0): void { this.memOp(OP_I32_LOAD8_S, off); }
+  store8(off = 0): void { this.memOp(OP_I32_STORE8, off); }
+  load16u(off = 0): void { this.memOp(OP_I32_LOAD16_U, off); }
+  load16s(off = 0): void { this.memOp(OP_I32_LOAD16_S, off); }
+  store16(off = 0): void { this.memOp(OP_I32_STORE16, off); }
+  load64(off = 0): void { this.memOp(OP_I64_LOAD, off); }
+  store64(off = 0): void { this.memOp(OP_I64_STORE, off); }
+  loadF32(off = 0): void { this.memOp(OP_F32_LOAD, off); }
+  storeF32(off = 0): void { this.memOp(OP_F32_STORE, off); }
+  loadF64(off = 0): void { this.memOp(OP_F64_LOAD, off); }
+  storeF64(off = 0): void { this.memOp(OP_F64_STORE, off); }
   memFill(): void { this.e(0xfc, 0x0b, 0x00); }
   memCopy(): void { this.e(0xfc, 0x0a, 0x00, 0x00); }
-  v128Load(off = 0): void { this.e(0xfd, 0x00, 0x00, ...uleb(off)); }
-  v128Store(off = 0): void { this.e(0xfd, 0x0b, 0x00, ...uleb(off)); }
-  v128ConstZero(): void { this.e(0xfd, 0x0c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0); }
+  v128Load(off = 0): void { this.ensure(8); this.buf[this.len++] = 0xfd; this.buf[this.len++] = 0x00; this.buf[this.len++] = 0x00; this.pushUleb(off); }
+  v128Store(off = 0): void { this.ensure(8); this.buf[this.len++] = 0xfd; this.buf[this.len++] = 0x0b; this.buf[this.len++] = 0x00; this.pushUleb(off); }
+  v128ConstZero(): void { this.ensure(18); this.buf[this.len++] = 0xfd; this.buf[this.len++] = 0x0c; this.buf.fill(0, this.len, this.len + 16); this.len += 16; }
   i8x16Splat(): void { this.e(0xfd, 0x0f); }
   i16x8Splat(): void { this.e(0xfd, 0x10); }
   i32x4Splat(): void { this.e(0xfd, 0x11); }
@@ -265,16 +328,38 @@ class MiniWasm {
   f64x2PromoteLowF32x4(): void { this.e(0xfd, 0x5f); }
   i8x16ShuffleHi64(): void { this.e(0xfd, 0x0d, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7); }
 
-  finish(): number[] {
+  finishInto(out: Uint8Array, outOff: number): number {
     const groups: Array<{ count: number; type: number }> = [];
-    for (const ty of this.locals) {
-      if (groups.length > 0 && groups[groups.length - 1].type === ty) groups[groups.length - 1].count++;
+    for (let i = 0; i < this.locals.length; i++) {
+      const ty = this.locals[i]!;
+      if (groups.length > 0 && groups[groups.length - 1]!.type === ty) groups[groups.length - 1]!.count++;
       else groups.push({ count: 1, type: ty });
     }
-    const locBytes: number[] = [...uleb(groups.length)];
-    for (const g of groups) locBytes.push(...uleb(g.count), g.type);
-    const body = [...locBytes, ...this.code, OP_END];
-    return [...uleb(body.length), ...body];
+    const locBuf = _lmScratchLoc;
+    let lp = 0;
+    const writeUleb = (dst: Uint8Array, off: number, n: number): number => {
+      let v = n >>> 0;
+      do {
+        let b = v & 0x7f;
+        v >>>= 7;
+        if (v !== 0) b |= 0x80;
+        dst[off++] = b;
+      } while (v !== 0);
+      return off;
+    };
+    lp = writeUleb(locBuf, lp, groups.length);
+    for (let i = 0; i < groups.length; i++) {
+      lp = writeUleb(locBuf, lp, groups[i]!.count);
+      locBuf[lp++] = groups[i]!.type;
+    }
+    const bodyLen = lp + this.len + 1;
+    let p = writeUleb(out, outOff, bodyLen);
+    out.set(locBuf.subarray(0, lp), p);
+    p += lp;
+    out.set(this.buf.subarray(0, this.len), p);
+    p += this.len;
+    out[p++] = OP_END;
+    return p;
   }
 }
 
@@ -348,7 +433,7 @@ export interface LmFnTable {
 export interface LmCompiled {
   fns: LmFnTable;
   typeIds: number[];
-  bodies: number[][];
+  bodies: Uint8Array[];
 }
 
 export function buildLmRuntime(
@@ -407,12 +492,21 @@ export function buildLmRuntime(
   };
 
   const typeIds: number[] = [];
-  const bodies: number[][] = [];
+  const bodies: Uint8Array[] = [];
+  let lmArena = new Uint8Array(16384);
+  let lmArenaPos = 0;
   const addFn = (params: number[], results: number[], build: (w: MiniWasm) => void) => {
     typeIds.push(getType(params, results));
     const w = new MiniWasm(params.length);
     build(w);
-    bodies.push(w.finish());
+    if (lmArenaPos + 4096 > lmArena.length) {
+      const next = new Uint8Array(lmArena.length << 1);
+      next.set(lmArena.subarray(0, lmArenaPos));
+      lmArena = next;
+    }
+    const start = lmArenaPos;
+    lmArenaPos = w.finishInto(lmArena, lmArenaPos);
+    bodies.push(lmArena.subarray(start, lmArenaPos));
   };
 
   // 1. lm_alloc(bytes: i32) -> i32

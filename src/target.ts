@@ -317,7 +317,149 @@ export function lowerTargetMatchesInStmts(stmts: Stmt[], target: CompileTarget):
   return out;
 }
 
+function hasTargetMatchInExpr(e: Expr | undefined): boolean {
+  if (!e) return false;
+  switch (e.kind) {
+    case "match":
+      if (getTargetMatchKind(e.subject) !== null) return true;
+      if (hasTargetMatchInExpr(e.subject)) return true;
+      for (const a of e.arms) {
+        if (hasTargetMatchInExpr(a.guard) || hasTargetMatchInStmts(a.body)) return true;
+      }
+      return false;
+    case "binary":
+      return hasTargetMatchInExpr(e.left) || hasTargetMatchInExpr(e.right);
+    case "unary":
+    case "try":
+    case "try_propagate":
+    case "spread":
+      return hasTargetMatchInExpr(e.expr);
+    case "ternary":
+      return hasTargetMatchInExpr(e.cond) || hasTargetMatchInExpr(e.thenExpr) || hasTargetMatchInExpr(e.elseExpr);
+    case "prop":
+      return hasTargetMatchInExpr(e.object);
+    case "index":
+      return hasTargetMatchInExpr(e.object) || hasTargetMatchInExpr(e.index);
+    case "call":
+      if (hasTargetMatchInExpr(e.callee)) return true;
+      for (const a of e.args) if (hasTargetMatchInExpr(a)) return true;
+      for (const n of e.namedArgs) if (hasTargetMatchInExpr(n.value)) return true;
+      return false;
+    case "list":
+      for (const it of e.items) if (hasTargetMatchInExpr(it)) return true;
+      return false;
+    case "record":
+      for (const en of e.entries) if (hasTargetMatchInExpr(en.value)) return true;
+      return false;
+    case "struct_lit":
+      for (const f of e.entries) if (hasTargetMatchInExpr(f.value)) return true;
+      return false;
+    case "struct_with":
+      if (hasTargetMatchInExpr(e.base)) return true;
+      for (const f of e.entries) if (hasTargetMatchInExpr(f.value)) return true;
+      return false;
+    case "typed_array":
+      return hasTargetMatchInExpr(e.sizeExpr) || hasTargetMatchInExpr(e.fillExpr) || hasTargetMatchInExpr(e.capExpr);
+    case "range":
+      return hasTargetMatchInExpr(e.start) || hasTargetMatchInExpr(e.end);
+    case "quantifier":
+      return hasTargetMatchInExpr(e.domain) || hasTargetMatchInExpr(e.predicate);
+    case "string":
+    case "shell":
+      for (const p of e.parts) if (p.kind === "expr" && hasTargetMatchInExpr(p.expr)) return true;
+      return false;
+    case "lambda":
+      return hasTargetMatchInExpr(e.body);
+    case "pipe":
+      if (hasTargetMatchInExpr(e.left)) return true;
+      if (e.stage.kind === "lambda") return hasTargetMatchInExpr(e.stage.body);
+      if (e.stage.kind === "verb") {
+        for (const a of e.stage.args) if (hasTargetMatchInExpr(a)) return true;
+        for (const n of e.stage.namedArgs) if (hasTargetMatchInExpr(n.value)) return true;
+      }
+      return false;
+    case "transact":
+    case "try_block":
+    case "with_ctx":
+    case "within":
+    case "cd":
+      return hasTargetMatchInStmts(e.body);
+    case "concurrent_expr":
+      for (const b of e.branches) if (hasTargetMatchInExpr(b.expr)) return true;
+      return false;
+    default:
+      return false;
+  }
+}
+
+function hasTargetMatchInStmts(stmts: Stmt[]): boolean {
+  for (let i = 0; i < stmts.length; i++) {
+    const s = stmts[i]!;
+    switch (s.kind) {
+      case "expr":
+        if (hasTargetMatchInExpr(s.expr)) return true;
+        break;
+      case "assign":
+      case "var":
+        if (hasTargetMatchInExpr(s.value)) return true;
+        break;
+      case "index_assign":
+        if (hasTargetMatchInExpr(s.target) || hasTargetMatchInExpr(s.index) || hasTargetMatchInExpr(s.value)) return true;
+        break;
+      case "destructure_assign":
+        if (hasTargetMatchInExpr(s.value)) return true;
+        break;
+      case "if":
+        if (hasTargetMatchInExpr(s.cond) || hasTargetMatchInStmts(s.thenBranch) || hasTargetMatchInStmts(s.elseBranch)) return true;
+        break;
+      case "for":
+        if (hasTargetMatchInExpr(s.iterable) || hasTargetMatchInStmts(s.body)) return true;
+        break;
+      case "repeat_until":
+        if (hasTargetMatchInStmts(s.body) || hasTargetMatchInExpr(s.cond) || hasTargetMatchInExpr(s.limit)) return true;
+        break;
+      case "return":
+        if (hasTargetMatchInExpr(s.value)) return true;
+        break;
+      case "goto":
+        for (const a of s.target.args) if (hasTargetMatchInExpr(a)) return true;
+        break;
+      case "emit":
+        if (hasTargetMatchInExpr(s.payload)) return true;
+        break;
+      case "assert":
+        if (hasTargetMatchInExpr(s.cond)) return true;
+        break;
+      case "defer":
+        if (hasTargetMatchInStmts(s.body)) return true;
+        break;
+      case "rollback":
+        if (hasTargetMatchInExpr(s.reason)) return true;
+        break;
+    }
+  }
+  return false;
+}
+
+function hasTargetMatchInStates(states: StateDecl[]): boolean {
+  for (const st of states) {
+    for (const p of st.params) if (hasTargetMatchInExpr(p.defaultExpr)) return true;
+    for (const v of st.vars) if (hasTargetMatchInExpr(v.init)) return true;
+    if (hasTargetMatchInStmts(st.entry) || hasTargetMatchInStmts(st.body) || hasTargetMatchInStmts(st.exit)) return true;
+    for (const h of st.onHandlers) {
+      if (hasTargetMatchInExpr(h.guard) || hasTargetMatchInStmts(h.action)) return true;
+      if (h.target) for (const a of h.target.args) if (hasTargetMatchInExpr(a)) return true;
+    }
+    for (const t of st.timers) {
+      if (hasTargetMatchInExpr(t.guard) || hasTargetMatchInStmts(t.action)) return true;
+      if (t.target) for (const a of t.target.args) if (hasTargetMatchInExpr(a)) return true;
+    }
+  }
+  return false;
+}
+
 export function lowerTargetMatchesInStates(states: StateDecl[], target: CompileTarget): StateDecl[] {
+  if (!hasTargetMatchInStates(states)) return states;
   return states.map((st) => ({
     ...st,
     vars: st.vars.map((v) => ({ ...v, init: lowerTargetMatchesInExpr(v.init, target) })),
@@ -340,6 +482,17 @@ export function lowerTargetMatchesInStates(states: StateDecl[], target: CompileT
 }
 
 export function lowerTargetMatchesInProgram(prog: Program, target: CompileTarget): Program {
+  let found = false;
+  for (const inp of prog.inputs) if (hasTargetMatchInExpr(inp.defaultExpr)) { found = true; break; }
+  if (!found) for (const v of prog.vars) if (hasTargetMatchInExpr(v.init)) { found = true; break; }
+  if (!found) for (const fn of prog.fns) if (hasTargetMatchInStmts(fn.body)) { found = true; break; }
+  if (!found) for (const vw of prog.views ?? []) if (hasTargetMatchInStmts(vw.body)) { found = true; break; }
+  if (!found) for (const e of prog.invariants) if (hasTargetMatchInExpr(e)) { found = true; break; }
+  if (!found) for (const e of prog.eventuallyProps) if (hasTargetMatchInExpr(e)) { found = true; break; }
+  if (!found) for (const e of prog.ensures) if (hasTargetMatchInExpr(e)) { found = true; break; }
+  if (!found && hasTargetMatchInStmts(prog.topStmts)) found = true;
+  if (!found && hasTargetMatchInStates(prog.states)) found = true;
+  if (!found) return prog;
   return {
     ...prog,
     inputs: prog.inputs.map((inp) => ({

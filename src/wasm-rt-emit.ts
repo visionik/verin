@@ -235,18 +235,157 @@ function sleb64(v: bigint): number[] {
   return out;
 }
 
+const _rtF64Buf = new ArrayBuffer(8);
+const _rtF64View = new DataView(_rtF64Buf);
+const _rtF64U8 = new Uint8Array(_rtF64Buf);
+const _rtTextEnc = new TextEncoder();
+
+class RtByteWriter {
+  buf: Uint8Array;
+  len = 0;
+
+  constructor(initialCap = 256) {
+    this.buf = new Uint8Array(initialCap);
+  }
+
+  ensure(extra: number): void {
+    const need = this.len + extra;
+    if (need <= this.buf.length) return;
+    let cap = this.buf.length << 1;
+    while (cap < need) cap <<= 1;
+    const next = new Uint8Array(cap);
+    next.set(this.buf.subarray(0, this.len));
+    this.buf = next;
+  }
+
+  u8(b: number): void {
+    if (this.len >= this.buf.length) this.ensure(1);
+    this.buf[this.len++] = b;
+  }
+
+  uleb(n: number): void {
+    let v = n >>> 0;
+    if (v < 0x80) {
+      if (this.len >= this.buf.length) this.ensure(1);
+      this.buf[this.len++] = v;
+      return;
+    }
+    this.ensure(5);
+    let p = this.len;
+    const buf = this.buf;
+    do {
+      let b = v & 0x7f;
+      v >>>= 7;
+      if (v !== 0) b |= 0x80;
+      buf[p++] = b;
+    } while (v !== 0);
+    this.len = p;
+  }
+
+  sleb32(n: number): void {
+    let v = n | 0;
+    if (v >= -64 && v <= 63) {
+      if (this.len >= this.buf.length) this.ensure(1);
+      this.buf[this.len++] = v & 0x7f;
+      return;
+    }
+    this.ensure(5);
+    let p = this.len;
+    const buf = this.buf;
+    while (true) {
+      const b = v & 0x7f;
+      v >>= 7;
+      if ((v === 0 && (b & 0x40) === 0) || (v === -1 && (b & 0x40) !== 0)) {
+        buf[p++] = b;
+        this.len = p;
+        return;
+      }
+      buf[p++] = b | 0x80;
+    }
+  }
+
+  sleb64(v: bigint): void {
+    this.ensure(10);
+    let n = BigInt.asIntN(64, v);
+    let p = this.len;
+    const buf = this.buf;
+    while (true) {
+      const b = Number(n & 0x7fn);
+      n >>= 7n;
+      if ((n === 0n && (b & 0x40) === 0) || (n === -1n && (b & 0x40) !== 0)) {
+        buf[p++] = b;
+        this.len = p;
+        return;
+      }
+      buf[p++] = b | 0x80;
+    }
+  }
+
+  f64(v: number): void {
+    this.ensure(8);
+    _rtF64View.setFloat64(0, v, true);
+    this.buf.set(_rtF64U8, this.len);
+    this.len += 8;
+  }
+
+  bytes(src: Uint8Array | number[]): void {
+    const n = src.length;
+    if (n === 0) return;
+    this.ensure(n);
+    this.buf.set(src, this.len);
+    this.len += n;
+  }
+
+  writeName(s: string): void {
+    const u8 = encodeUtf8U8(s);
+    this.uleb(u8.length);
+    this.bytes(u8);
+  }
+
+  writeSection(id: number, payload: Uint8Array | number[]): void {
+    this.u8(id);
+    this.uleb(payload.length);
+    this.bytes(payload);
+  }
+
+  view(): Uint8Array {
+    return this.buf.subarray(0, this.len);
+  }
+
+  slice(): Uint8Array {
+    return this.buf.slice(0, this.len);
+  }
+}
+
+const _rtScratchBody = new RtByteWriter(4096);
+
+function encodeUtf8U8(s: string): Uint8Array {
+  const n = s.length;
+  let ascii = true;
+  for (let i = 0; i < n; i++) {
+    if (s.charCodeAt(i) >= 0x80) { ascii = false; break; }
+  }
+  if (ascii) {
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+  return _rtTextEnc.encode(s);
+}
+
 function f64Bytes(v: number): number[] {
-  const buf = new ArrayBuffer(8);
-  new DataView(buf).setFloat64(0, v, true);
-  return Array.from(new Uint8Array(buf));
+  _rtF64View.setFloat64(0, v, true);
+  return [_rtF64U8[0]!, _rtF64U8[1]!, _rtF64U8[2]!, _rtF64U8[3]!, _rtF64U8[4]!, _rtF64U8[5]!, _rtF64U8[6]!, _rtF64U8[7]!];
 }
 
 function encodeName(s: string): number[] {
-  const b = Array.from(Buffer.from(s, "utf8"));
-  return [...uleb(b.length), ...b];
+  const b = encodeUtf8U8(s);
+  const out = uleb(b.length);
+  for (let i = 0; i < b.length; i++) out.push(b[i]!);
+  return out;
 }
 
-function appendBytes(dst: number[], src: number[]): void {
+function appendBytes(dst: number[], src: Uint8Array | number[]): void {
   for (let i = 0; i < src.length; i++) dst.push(src[i]!);
 }
 
@@ -424,7 +563,7 @@ interface StructInfo {
   fieldIdx: Map<string, number>;
 }
 
-type CodeChunk = number[] | { defCall: number };
+type CodeChunk = Uint8Array | { defCall: number };
 
 interface LoopTarget {
   breakDepth: number;
@@ -433,7 +572,7 @@ interface LoopTarget {
 
 class WasmFnEmitter {
   private chunks: CodeChunk[] = [];
-  private cur: number[] = [];
+  private cur = new RtByteWriter(256);
   private extraLocals: number[] = [];
   private paramCount: number;
   private depth = 0; // block/loop/if nesting depth
@@ -522,27 +661,52 @@ class WasmFnEmitter {
   }
 
   // Raw byte emission
-  op(...bytes: number[]): void {
-    for (let i = 0; i < bytes.length; i++) this.cur.push(bytes[i]);
+  op(b0: number, b1?: number, b2?: number, ...rest: number[]): void {
+    if (b1 === undefined) {
+      this.cur.u8(b0);
+      return;
+    }
+    if (b2 === undefined) {
+      this.cur.ensure(2);
+      const p = this.cur.len;
+      this.cur.buf[p] = b0;
+      this.cur.buf[p + 1] = b1;
+      this.cur.len = p + 2;
+      return;
+    }
+    this.cur.ensure(3 + rest.length);
+    let p = this.cur.len;
+    const buf = this.cur.buf;
+    buf[p++] = b0;
+    buf[p++] = b1;
+    buf[p++] = b2;
+    for (let i = 0; i < rest.length; i++) buf[p++] = rest[i]!;
+    this.cur.len = p;
   }
-  i32(v: number): void { this.op(OP_I32_CONST, ...sleb32(v)); }
-  i64(v: bigint): void { this.op(OP_I64_CONST, ...sleb64(v)); }
-  f64(v: number): void { this.op(OP_F64_CONST, ...f64Bytes(v)); }
-  lget(slot: number): void { this.op(OP_LOCAL_GET, ...uleb(slot)); }
-  lset(slot: number): void { this.op(OP_LOCAL_SET, ...uleb(slot)); }
-  ltee(slot: number): void { this.op(OP_LOCAL_TEE, ...uleb(slot)); }
-  gget(idx: number): void { this.op(OP_GLOBAL_GET, ...uleb(idx)); }
-  gset(idx: number): void { this.op(OP_GLOBAL_SET, ...uleb(idx)); }
+  i32(v: number): void { this.cur.u8(OP_I32_CONST); this.cur.sleb32(v); }
+  i64(v: bigint): void { this.cur.u8(OP_I64_CONST); this.cur.sleb64(v); }
+  f64(v: number): void { this.cur.u8(OP_F64_CONST); this.cur.f64(v); }
+  lget(slot: number): void { this.cur.u8(OP_LOCAL_GET); this.cur.uleb(slot); }
+  lset(slot: number): void { this.cur.u8(OP_LOCAL_SET); this.cur.uleb(slot); }
+  ltee(slot: number): void { this.cur.u8(OP_LOCAL_TEE); this.cur.uleb(slot); }
+  gget(idx: number): void { this.cur.u8(OP_GLOBAL_GET); this.cur.uleb(idx); }
+  gset(idx: number): void { this.cur.u8(OP_GLOBAL_SET); this.cur.uleb(idx); }
 
-  i32Load(off = 0, align = 2): void { this.op(OP_I32_LOAD, align, ...uleb(off)); }
-  i64Load(off = 0, align = 3): void { this.op(OP_I64_LOAD, align, ...uleb(off)); }
-  f64Load(off = 0, align = 3): void { this.op(OP_F64_LOAD, align, ...uleb(off)); }
-  u8Load(off = 0): void { this.op(OP_I32_LOAD8_U, 0, ...uleb(off)); }
-  u16Load(off = 0, align = 0): void { this.op(OP_I32_LOAD16_U, align, ...uleb(off)); }
-  i32Store(off = 0, align = 2): void { this.op(OP_I32_STORE, align, ...uleb(off)); }
-  i64Store(off = 0, align = 3): void { this.op(OP_I64_STORE, align, ...uleb(off)); }
-  f64Store(off = 0, align = 3): void { this.op(OP_F64_STORE, align, ...uleb(off)); }
-  u8Store(off = 0): void { this.op(OP_I32_STORE8, 0, ...uleb(off)); }
+  private memOp(op: number, align: number, off: number): void {
+    this.cur.ensure(7);
+    this.cur.buf[this.cur.len++] = op;
+    this.cur.buf[this.cur.len++] = align;
+    this.cur.uleb(off);
+  }
+  i32Load(off = 0, align = 2): void { this.memOp(OP_I32_LOAD, align, off); }
+  i64Load(off = 0, align = 3): void { this.memOp(OP_I64_LOAD, align, off); }
+  f64Load(off = 0, align = 3): void { this.memOp(OP_F64_LOAD, align, off); }
+  u8Load(off = 0): void { this.memOp(OP_I32_LOAD8_U, 0, off); }
+  u16Load(off = 0, align = 0): void { this.memOp(OP_I32_LOAD16_U, align, off); }
+  i32Store(off = 0, align = 2): void { this.memOp(OP_I32_STORE, align, off); }
+  i64Store(off = 0, align = 3): void { this.memOp(OP_I64_STORE, align, off); }
+  f64Store(off = 0, align = 3): void { this.memOp(OP_F64_STORE, align, off); }
+  u8Store(off = 0): void { this.memOp(OP_I32_STORE8, 0, off); }
 
   allocLocal(ty: number): number {
     const idx = this.paramCount + this.extraLocals.length;
@@ -552,13 +716,14 @@ class WasmFnEmitter {
 
   callImp(name: string, params: number[], results: number[]): void {
     const idx = this.tbl.useImport(name, params, results);
-    this.op(OP_CALL, ...uleb(idx));
+    this.cur.u8(OP_CALL);
+    this.cur.uleb(idx);
   }
 
   callDef(defIdx: number): void {
-    if (this.cur.length > 0) {
-      this.chunks.push(this.cur);
-      this.cur = [];
+    if (this.cur.len > 0) {
+      this.chunks.push(this.cur.slice());
+      this.cur.len = 0;
     }
     this.chunks.push({ defCall: defIdx });
   }
@@ -566,33 +731,40 @@ class WasmFnEmitter {
   enterBlock(bt = VOID): void { this.op(OP_BLOCK, bt); this.depth++; }
   enterLoop(bt = VOID): void { this.op(OP_LOOP, bt); this.depth++; }
   enterIf(bt = VOID): void { this.op(OP_IF, bt); this.depth++; }
-  emitElse(): void { this.op(OP_ELSE); }
-  endBlock(): void { this.op(OP_END); this.depth--; }
-  br(rel: number): void { this.op(OP_BR, ...uleb(rel)); }
-  brIf(rel: number): void { this.op(OP_BR_IF, ...uleb(rel)); }
+  emitElse(): void { this.cur.u8(OP_ELSE); }
+  endBlock(): void { this.cur.u8(OP_END); this.depth--; }
+  br(rel: number): void { this.cur.u8(OP_BR); this.cur.uleb(rel); }
+  brIf(rel: number): void { this.cur.u8(OP_BR_IF); this.cur.uleb(rel); }
 
-  finish(importCount: number): number[] {
-    if (this.cur.length > 0) {
-      this.chunks.push(this.cur);
-      this.cur = [];
+  finishInto(out: RtByteWriter, importCount: number): void {
+    if (this.cur.len > 0) {
+      this.chunks.push(this.cur.view());
     }
-    // Encode locals with run-length grouping
     const runs: Array<{ count: number; ty: number }> = [];
-    for (const ty of this.extraLocals) {
-      if (runs.length > 0 && runs[runs.length - 1].ty === ty) runs[runs.length - 1].count++;
+    for (let i = 0; i < this.extraLocals.length; i++) {
+      const ty = this.extraLocals[i]!;
+      if (runs.length > 0 && runs[runs.length - 1]!.ty === ty) runs[runs.length - 1]!.count++;
       else runs.push({ count: 1, ty });
     }
-    const out: number[] = [...uleb(runs.length)];
-    for (const r of runs) out.push(...uleb(r.count), r.ty);
-    for (const ch of this.chunks) {
-      if (Array.isArray(ch)) {
-        for (let i = 0; i < ch.length; i++) out.push(ch[i]);
+    const body = _rtScratchBody;
+    body.len = 0;
+    body.uleb(runs.length);
+    for (let i = 0; i < runs.length; i++) {
+      body.uleb(runs[i]!.count);
+      body.u8(runs[i]!.ty);
+    }
+    for (let i = 0; i < this.chunks.length; i++) {
+      const ch = this.chunks[i]!;
+      if (ch instanceof Uint8Array) {
+        body.bytes(ch);
       } else {
-        out.push(OP_CALL, ...uleb(importCount + ch.defCall));
+        body.u8(OP_CALL);
+        body.uleb(importCount + ch.defCall);
       }
     }
-    out.push(OP_END);
-    return [...uleb(out.length), ...out];
+    body.u8(OP_END);
+    out.uleb(body.len);
+    out.bytes(body.view());
   }
 
   // Machine field offset (m + 104 + (slot - 1) * 8)
@@ -908,6 +1080,11 @@ class WasmFnEmitter {
   private static readonly INT_TBUF_ELEMS = new Set(["u8", "i32", "u32"]);
   private static readonly METHOD_BITWISE_BIN = new Set(["band", "bor", "bxor", "shl", "shr", "rotl", "rotr"]);
   private static readonly METHOD_BITWISE_UN = new Set(["bnot", "popcnt", "clz", "ctz", "bswap"]);
+  private static readonly METHOD_SUB_NS = new Set([
+    "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "take", "skip", "peek", "next",
+    "hex", "base64", "url", "utf8", "heap", "bit", "wrap", "clamp",
+    "while", "until", "u64", "first", "has", "starts", "ends",
+  ]);
 
   private isMethodBitwiseI32Call(e: Expr): boolean {
     if (e.kind !== "call" || e.callee.kind !== "prop" || e.namedArgs.length > 0) return false;
@@ -3810,11 +3987,7 @@ class WasmFnEmitter {
 
       // Instance method calls (including 2-level & 3-level dot methods like `b.hex.encode()`, `b.base64.url.encode()`, `c.take.digits()`, `s.trim.start()`, `h.heap.push(v)`)!
       // Find the receiver: stop unwinding as soon as we hit a known method-namespace prefix or top object!
-      const METHOD_SUB_NS = new Set([
-        "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "take", "skip", "peek", "next",
-        "hex", "base64", "url", "utf8", "heap", "bit", "wrap", "clamp",
-        "while", "until", "u64", "first", "has", "starts", "ends",
-      ]);
+      const METHOD_SUB_NS = WasmFnEmitter.METHOD_SUB_NS;
       const mParts: string[] = [expr.callee.prop];
       let recv: Expr = expr.callee.object;
       while (recv.kind === "prop" && METHOD_SUB_NS.has(recv.prop)) {
@@ -6652,34 +6825,42 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   const scratchStackBase = (USER_DATA_BASE + dataBytes.length + 15) & ~15;
   const heapBase = (scratchStackBase + 4096 + 15) & ~15;
 
-  const sections: number[] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  const sections = new RtByteWriter(16384);
+  sections.bytes([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
   // Section 1: Types
-  const typePayload: number[] = [...uleb(tbl.types.length)];
+  const typePayload = new RtByteWriter(512);
+  typePayload.uleb(tbl.types.length);
   for (const t of tbl.types) {
-    typePayload.push(0x60, ...uleb(t.params.length), ...t.params, ...uleb(t.results.length), ...t.results);
+    typePayload.u8(0x60);
+    typePayload.uleb(t.params.length);
+    typePayload.bytes(t.params);
+    typePayload.uleb(t.results.length);
+    typePayload.bytes(t.results);
   }
-  sections.push(...encodeSection(1, typePayload));
+  sections.writeSection(1, typePayload.view());
 
   // Section 2: Imports (env.memory + used env.ss_* functions)
-  const impPayload: number[] = [...uleb(1 + tbl.imports.length)];
-  impPayload.push(...encodeName("env"), ...encodeName("memory"), 0x02, 0x00, ...uleb(8));
+  const impPayload = new RtByteWriter(1024);
+  impPayload.uleb(1 + tbl.imports.length);
+  impPayload.writeName("env"); impPayload.writeName("memory"); impPayload.u8(0x02); impPayload.u8(0x00); impPayload.uleb(8);
   for (const imp of tbl.imports) {
-    impPayload.push(...encodeName("env"), ...encodeName(imp.name), 0x00, ...uleb(imp.typeIdx));
+    impPayload.writeName("env"); impPayload.writeName(imp.name); impPayload.u8(0x00); impPayload.uleb(imp.typeIdx);
   }
-  sections.push(...encodeSection(2, impPayload));
+  sections.writeSection(2, impPayload.view());
 
   // Section 3: Functions
-  sections.push(...encodeSection(3, [...uleb(defTypeIds.length), ...defTypeIds.flatMap((t) => uleb(t))]));
+  const funcPayload = new RtByteWriter(256);
+  funcPayload.uleb(defTypeIds.length);
+  for (let i = 0; i < defTypeIds.length; i++) funcPayload.uleb(defTypeIds[i]!);
+  sections.writeSection(3, funcPayload.view());
 
   // Section 6: Globals (0 = mutable scratch SP, 1 = immutable __heap_base)
-  sections.push(
-    ...encodeSection(6, [
-      ...uleb(2),
-      I32, 0x01, OP_I32_CONST, ...sleb32(scratchStackBase), OP_END,
-      I32, 0x00, OP_I32_CONST, ...sleb32(heapBase), OP_END,
-    ]),
-  );
+  const globPayload = new RtByteWriter(32);
+  globPayload.uleb(2);
+  globPayload.u8(I32); globPayload.u8(0x01); globPayload.u8(OP_I32_CONST); globPayload.sleb32(scratchStackBase); globPayload.u8(OP_END);
+  globPayload.u8(I32); globPayload.u8(0x00); globPayload.u8(OP_I32_CONST); globPayload.sleb32(heapBase); globPayload.u8(OP_END);
+  sections.writeSection(6, globPayload.view());
 
   // Section 7: Exports
   const exports: Array<{ name: string; kind: number; idx: number }> = [
@@ -6703,28 +6884,28 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       idx: importCount + rf.defIdx,
     })),
   ];
-  const expPayload: number[] = [...uleb(exports.length)];
-  for (const e of exports) expPayload.push(...encodeName(e.name), e.kind, ...uleb(e.idx));
-  sections.push(...encodeSection(7, expPayload));
+  const expPayload = new RtByteWriter(512);
+  expPayload.uleb(exports.length);
+  for (const e of exports) { expPayload.writeName(e.name); expPayload.u8(e.kind); expPayload.uleb(e.idx); }
+  sections.writeSection(7, expPayload.view());
 
   // Section 10: Code
-  const bodies = defEmitters.map((em) => em.finish(importCount));
-  const codePayload: number[] = [...uleb(bodies.length)];
-  for (const body of bodies) appendBytes(codePayload, body);
-  appendBytes(sections, encodeSection(10, codePayload));
+  const codePayload = new RtByteWriter(16384);
+  codePayload.uleb(defEmitters.length);
+  for (let i = 0; i < defEmitters.length; i++) defEmitters[i]!.finishInto(codePayload, importCount);
+  sections.writeSection(10, codePayload.view());
 
   // Section 11: Active Data Segment at USER_DATA_BASE (131072)
   if (dataBytes.length > 0) {
-    const dataPayload: number[] = [
-      ...uleb(1),
-      0x00,
-      OP_I32_CONST,
-      ...sleb32(USER_DATA_BASE),
-      OP_END,
-      ...uleb(dataBytes.length),
-    ];
-    appendBytes(dataPayload, dataBytes);
-    appendBytes(sections, encodeSection(11, dataPayload));
+    const dataPayload = new RtByteWriter(16 + dataBytes.length);
+    dataPayload.uleb(1);
+    dataPayload.u8(0x00);
+    dataPayload.u8(OP_I32_CONST);
+    dataPayload.sleb32(USER_DATA_BASE);
+    dataPayload.u8(OP_END);
+    dataPayload.uleb(dataBytes.length);
+    dataPayload.bytes(dataBytes);
+    sections.writeSection(11, dataPayload.view());
   }
 
   // Check if any `unsafe wasm { ... }` survives target lowering
@@ -6789,14 +6970,16 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     fuelMetering: ir.fuelMetering,
     heapBase,
   };
-  const manifestBytes = Array.from(Buffer.from(JSON.stringify(embeddedManifest), "utf8"));
-  const manifestPayload = [...encodeName("verin.manifest")];
-  appendBytes(manifestPayload, manifestBytes);
-  appendBytes(sections, encodeSection(0, manifestPayload));
-  const rtMetaBytes = Array.from(Buffer.from(JSON.stringify(meta), "utf8"));
-  const rtMetaPayload = [...encodeName("verin.wasmrt")];
-  appendBytes(rtMetaPayload, rtMetaBytes);
-  appendBytes(sections, encodeSection(0, rtMetaPayload));
+  const manifestBytes = encodeUtf8U8(JSON.stringify(embeddedManifest));
+  const manifestPayload = new RtByteWriter(32 + manifestBytes.length);
+  manifestPayload.writeName("verin.manifest");
+  manifestPayload.bytes(manifestBytes);
+  sections.writeSection(0, manifestPayload.view());
+  const rtMetaBytes = encodeUtf8U8(JSON.stringify(meta));
+  const rtMetaPayload = new RtByteWriter(32 + rtMetaBytes.length);
+  rtMetaPayload.writeName("verin.wasmrt");
+  rtMetaPayload.bytes(rtMetaBytes);
+  sections.writeSection(0, rtMetaPayload.view());
 
-  return { wasm: new Uint8Array(sections), meta, llBytes: 0 };
+  return { wasm: sections.slice(), meta, llBytes: 0 };
 }
