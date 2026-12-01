@@ -243,8 +243,22 @@ static inline uint32_t fnv1a_32(const char* p, uint32_t len) {
 }
 
 static inline bool is_all_ascii(const char* p, uint32_t len) {
+  uint32_t i = 0;
+#if defined(__wasm_simd128__)
+  for (; i + 16u <= len; i += 16u) {
+    if (wasm_i8x16_bitmask(wasm_v128_load(p + i)) != 0) return false;
+  }
+#elif defined(__AVX2__)
+  for (; i + 32u <= len; i += 32u) {
+    if (_mm256_movemask_epi8(_mm256_loadu_si256((const __m256i*)(p + i))) != 0) return false;
+  }
+#elif defined(__SSE2__)
+  for (; i + 16u <= len; i += 16u) {
+    if (_mm_movemask_epi8(_mm_loadu_si128((const __m128i*)(p + i))) != 0) return false;
+  }
+#endif
   uint8_t acc = 0;
-  for (uint32_t i = 0; i < len; i++) acc |= (uint8_t)p[i];
+  for (; i < len; i++) acc |= (uint8_t)p[i];
   return (acc & 0x80u) == 0;
 }
 
