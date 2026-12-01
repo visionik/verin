@@ -2439,11 +2439,11 @@ class FnBuilder {
         if (this.lm && expr.callee.kind === "prop" && expr.callee.object.kind === "prop" && expr.namedArgs.length === 0) {
           const ns = expr.callee.object.prop;
           const m = expr.callee.prop;
-          if (ns === "is" && (m === "ascii" || m === "blank") && expr.args.length === 0) {
+          if (ns === "is" && (m === "ascii" || m === "blank" || m === "int") && expr.args.length === 0) {
             const oL = this.allocI32();
             const rL = this.allocI32();
             this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
-            this.localGet(oL); this.call(m === "ascii" ? this.lm.str_is_ascii : this.lm.str_is_blank);
+            this.localGet(oL); this.call(m === "ascii" ? this.lm.str_is_ascii : m === "blank" ? this.lm.str_is_blank : this.lm.str_is_int);
             this.localTee(rL); this.i32Const(0); this.emit(OP_I32_GE_S);
             this.emit(OP_IF, VAL_I32);
             this.localGet(rL);
@@ -2451,7 +2451,7 @@ class FnBuilder {
             const lL = this.allocI32();
             this.call(FN.list_new); this.localTee(lL);
             this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
-            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "ascii" ? "is.ascii" : "is.blank");
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "ascii" ? "is.ascii" : m === "blank" ? "is.blank" : "is.int");
             this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
             this.call(FN.is_truthy);
             this.emit(OP_END);
@@ -6101,11 +6101,11 @@ class FnBuilder {
             this.emit(OP_END);
             return;
           }
-          if (ns === "is" && (m === "ascii" || m === "blank") && expr.args.length === 0 && expr.namedArgs.length === 0) {
+          if (ns === "is" && (m === "ascii" || m === "blank" || m === "int") && expr.args.length === 0 && expr.namedArgs.length === 0) {
             const oL = this.allocI32();
             const rL = this.allocI32();
             this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
-            this.localGet(oL); this.call(m === "ascii" ? this.lm.str_is_ascii : this.lm.str_is_blank);
+            this.localGet(oL); this.call(m === "ascii" ? this.lm.str_is_ascii : m === "blank" ? this.lm.str_is_blank : this.lm.str_is_int);
             this.localTee(rL); this.i32Const(0); this.emit(OP_I32_GE_S);
             this.emit(OP_IF, VAL_I32);
             this.localGet(rL); this.call(FN.bool_const);
@@ -6113,7 +6113,24 @@ class FnBuilder {
             const lL = this.allocI32();
             this.call(FN.list_new); this.localTee(lL);
             this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
-            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "ascii" ? "is.ascii" : "is.blank");
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "ascii" ? "is.ascii" : m === "blank" ? "is.blank" : "is.int");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (ns === "uri" && (m === "encode" || m === "decode") && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL); this.call(m === "encode" ? this.lm.str_uri_encode : this.lm.str_uri_decode);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(m === "encode" ? "uri.encode" : "uri.decode");
             this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
             this.emit(OP_END);
             return;
