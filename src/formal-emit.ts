@@ -131,6 +131,30 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   lines.push(`  { state := State.${leanIdent(checked.manifest.initialState)}, ctx := {} }`);
   lines.push("");
 
+  // Assume-guarantee `host fn` axioms + postcondition hypotheses
+  for (const hf of checked.program.hostFns ?? []) {
+    const pTypes = hf.params.map((p) => leanTypeFromName(p.typeName));
+    const rType = leanTypeFromName(hf.returnType);
+    const sig = pTypes.length > 0 ? `${pTypes.join(" -> ")} -> ${rType}` : rType;
+    lines.push(`axiom ${leanIdent(hf.name)} : ${sig}`);
+    const paramEnv = new Map<string, string>();
+    for (const p of hf.params) paramEnv.set(p.name, leanIdent(p.name));
+    const callStr =
+      hf.params.length > 0
+        ? `(${leanIdent(hf.name)} ${hf.params.map((p) => leanIdent(p.name)).join(" ")})`
+        : leanIdent(hf.name);
+    paramEnv.set("result", callStr);
+    hf.ensures.forEach((ens, idx) => {
+      const prop = exprToLeanProp(ens, undefined, stringVars, paramEnv);
+      const quant =
+        hf.params.length > 0
+          ? `∀ ${hf.params.map((p) => `(${leanIdent(p.name)} : ${leanTypeFromName(p.typeName)})`).join(" ")}, `
+          : "";
+      lines.push(`axiom ${leanIdent(hf.name)}_ensures_${idx + 1} : ${quant}${prop}`);
+    });
+  }
+  if ((checked.program.hostFns?.length ?? 0) > 0) lines.push("");
+
   // Zero-arg scalar expression views (so invariants/guards referencing `view`s resolve cleanly in Lean 4)
   const viewNames = new Set<string>();
   for (const vw of checked.program.views) {
@@ -279,6 +303,17 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
   lines.push(`VARIABLES ${varNames.join(", ")}`);
   lines.push(`vars == <<${varNames.join(", ")}>>`);
   lines.push("");
+
+  // Assume-guarantee `host fn` environment return domains
+  for (const hf of checked.program.hostFns ?? []) {
+    const dom = tlaDomainForType(hf.returnType);
+    lines.push(`\\* Assume-guarantee host fn ${hf.name}(${hf.params.map((p) => `${p.name}: ${p.typeName ?? "any"}`).join(", ")}) : ${hf.returnType ?? "any"}`);
+    lines.push(`${sanitizeIdent(hf.name)}_Domain == ${dom}`);
+    for (const ens of hf.ensures) {
+      lines.push(`\\* ensures: ${exprToTla(ens, stringVars)}`);
+    }
+  }
+  if ((checked.program.hostFns?.length ?? 0) > 0) lines.push("");
 
   // Zero-arg expression views
   let tlaViews = 0;

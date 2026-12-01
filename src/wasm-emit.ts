@@ -3648,6 +3648,98 @@ class FnBuilder {
           return;
         }
 
+        // Typed `host fn` platform callback with runtime `ensures` contract checks
+        if (expr.callee.kind === "ident") {
+          const hf = (this.checked.program.hostFns ?? []).find((h) => h.name === expr.callee.name);
+          if (hf) {
+            const hArgs = this.allocI32();
+            const paramLocals: Array<{ name: string; local: number }> = [];
+            this.call(FN.list_new);
+            this.localSet(hArgs);
+            for (let i = 0; i < hf.params.length; i++) {
+              const p = hf.params[i];
+              const pLoc = this.allocI32();
+              const named = expr.namedArgs.find((na) => na.name === p.name);
+              if (named) this.emitExpr(named.value, false);
+              else if (i < expr.args.length) this.emitExpr(expr.args[i], false);
+              else if (p.defaultExpr) this.emitExpr(p.defaultExpr, false);
+              else this.call(FN.null_const);
+              this.localSet(pLoc);
+              paramLocals.push({ name: p.name, local: pLoc });
+              this.localGet(hArgs);
+              this.localGet(pLoc);
+              this.call(FN.list_push);
+              this.emit(OP_DROP);
+            }
+            this.pushStrPtrLen("hostfn");
+            this.pushStrPtrLen(hf.name);
+            this.localGet(hArgs);
+            this.i32Const(tryMode ? 1 : 0);
+            this.call(FN.call_host);
+            if (hf.ensures.length > 0 && this.mode !== "raw" && !tryMode) {
+              const resLoc = this.allocI32();
+              this.localSet(resLoc);
+              this.call(FN.push_frame);
+              this.pushStrPtrLen("result");
+              this.localGet(resLoc);
+              this.call(FN.set_local);
+              const boundNames = ["result", ...paramLocals.map((pl) => pl.name)];
+              for (const pl of paramLocals) {
+                this.pushStrPtrLen(pl.name);
+                this.localGet(pl.local);
+                this.call(FN.set_local);
+              }
+              // Temporarily hide any outer unboxed locals with the same name so `ensures` reads the pushed frame locals
+              const savedF64 = new Map<string, number>();
+              const savedBool = new Map<string, number>();
+              const savedWasm = new Map<string, number>();
+              for (const bn of boundNames) {
+                if (this.f64Locals.has(bn)) { savedF64.set(bn, this.f64Locals.get(bn)!); this.f64Locals.delete(bn); }
+                if (this.boolLocals.has(bn)) { savedBool.set(bn, this.boolLocals.get(bn)!); this.boolLocals.delete(bn); }
+                if (this.wasmLocals.has(bn)) { savedWasm.set(bn, this.wasmLocals.get(bn)!); this.wasmLocals.delete(bn); }
+              }
+              try {
+                for (let ei = 0; ei < hf.ensures.length; ei++) {
+                  this.emitBoolExpr(hf.ensures[ei]);
+                  this.emit(OP_I32_EQZ);
+                  this.emit(OP_IF, BLOCK_VOID);
+                  this.call(FN.pop_frame);
+                  const errArgs = this.allocI32();
+                  this.call(FN.list_new);
+                  this.localSet(errArgs);
+                  this.localGet(errArgs);
+                  this.emitStrHandle(hf.name);
+                  this.call(FN.list_push);
+                  this.emit(OP_DROP);
+                  this.localGet(errArgs);
+                  this.i32Const(ei + 1);
+                  this.call(FN.box_i32);
+                  this.call(FN.list_push);
+                  this.emit(OP_DROP);
+                  this.localGet(errArgs);
+                  this.localGet(resLoc);
+                  this.call(FN.list_push);
+                  this.emit(OP_DROP);
+                  this.pushStrPtrLen("builtin");
+                  this.pushStrPtrLen("host_ensures_fail");
+                  this.localGet(errArgs);
+                  this.i32Const(0);
+                  this.call(FN.call_host);
+                  this.emit(OP_DROP);
+                  this.emit(OP_END);
+                }
+              } finally {
+                for (const [k, v] of savedF64) this.f64Locals.set(k, v);
+                for (const [k, v] of savedBool) this.boolLocals.set(k, v);
+                for (const [k, v] of savedWasm) this.wasmLocals.set(k, v);
+              }
+              this.call(FN.pop_frame);
+              this.localGet(resLoc);
+            }
+            return;
+          }
+        }
+
         // Direct read-only `view` call (0-arg or parameterized, e.g. `qty("tea")`, `low_stock(5)`)
         if (expr.callee.kind === "ident") {
           const vIdx = (this.checked.program.views ?? []).findIndex((v) => v.name === expr.callee.name);

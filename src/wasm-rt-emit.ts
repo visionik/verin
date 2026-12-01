@@ -4583,6 +4583,8 @@ class WasmFnEmitter {
     const loc = this.locals.get(name);
     if (loc) {
       if (loc.kind === "f64") { pushVal(); this.unboxF64OnStack(); this.lset(loc.slot); return; }
+      if (loc.kind === "u32") { pushVal(); this.callImp("verin_unbox_i32", [I64], [I32]); this.lset(loc.slot); return; }
+      if (loc.kind === "i64") { pushVal(); this.unboxF64OnStack(); this.op(OP_I64_TRUNC_F64_S); this.lset(loc.slot); return; }
       if (loc.kind === "i1") { pushVal(); this.callImp("verin_is_truthy", [I64], [I32]); this.lset(loc.slot); return; }
       if (loc.kind === "mutptr") { this.lget(loc.slot); pushVal(); this.i64Store(0); return; }
       pushVal(); this.lset(loc.slot); return;

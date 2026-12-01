@@ -365,6 +365,7 @@ export function isWasmRtEligible(checked: CheckedProgram): boolean {
   if (prog.migrations.length > 0) return false;
   if (prog.secrets.length > 0) return false;
   if (prog.machines.length > 0) return false;
+  if ((prog.hostFns?.length ?? 0) > 0) return false;
   for (const cap of checked.manifest.capabilities) {
     if (LEGACY_ONLY_CAPS.has(cap)) return false;
   }

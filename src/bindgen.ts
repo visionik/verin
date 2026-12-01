@@ -579,6 +579,20 @@ func (x *${name}) Close() {
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
+    const hostFns = checked.program.hostFns ?? [];
+    const rsHostStruct = hostFns.length > 0
+      ? [
+          `#[repr(C)]`,
+          `pub struct ${name}HostFns {`,
+          ...hostFns.map((hf) => {
+            const pTys = ["*mut c_void", ...hf.params.map((p) => rsTy(p.typeName) ?? "VerinVal")].join(", ");
+            const rTy = rsTy(hf.returnType) ?? "VerinVal";
+            return `    pub ${snakeCaseIdent(hf.name)}: Option<unsafe extern "C" fn(${pTys}) -> ${rTy}>,`;
+          }),
+          `}`,
+        ].join("\n")
+      : "";
+
     if (options.dlopen) {
       const fnFields = directViews
         .map((v) => {
@@ -609,7 +623,7 @@ pub const VERIN_TRUE: VerinVal = 0xFFF9_0000_0000_0001;
 
 ${stConsts}
 ${evConsts}
-${vwConsts}${rsBitsets ? "\n\n" + rsBitsets : ""}
+${vwConsts}${rsBitsets ? "\n\n" + rsBitsets : ""}${rsHostStruct ? "\n\n" + rsHostStruct : ""}
 
 #[cfg(target_os = "macos")]
 const RTLD_NOW_LOCAL: c_int = 0x2 | 0x4;
@@ -648,7 +662,7 @@ pub struct ${name}Lib {
     machine_state_id: unsafe extern "C" fn(*const c_void) -> i32,
     machine_is_done: unsafe extern "C" fn(*const c_void) -> u8,
     machine_free: unsafe extern "C" fn(*mut c_void),
-    rt_reset_step: unsafe extern "C" fn(*mut c_void),
+    rt_reset_step: unsafe extern "C" fn(*mut c_void),${hostFns.length > 0 ? `\n    machine_set_host_fns: unsafe extern "C" fn(*mut c_void, *const ${name}HostFns, *mut c_void),` : ""}
 ${fnFields}
 }
 
@@ -681,7 +695,7 @@ impl ${name}Lib {
                 machine_state_id: load_sym(handle, "${pfx}machine_state_id\\0")?,
                 machine_is_done: load_sym(handle, "${pfx}machine_is_done\\0")?,
                 machine_free: load_sym(handle, "${pfx}machine_free\\0")?,
-                rt_reset_step: load_sym(handle, "verin_rt_reset_step\\0")?,
+                rt_reset_step: load_sym(handle, "verin_rt_reset_step\\0")?,${hostFns.length > 0 ? `\n                machine_set_host_fns: load_sym(handle, "${pfx}machine_set_host_fns\\0")?,` : ""}
 ${fnLoads}
             }))
         }
@@ -782,7 +796,7 @@ impl ${name} {
 
     pub fn clear_emits(&mut self) {
         unsafe { (self.lib.machine_clear_emits)(self.ptr); }
-    }
+    }${hostFns.length > 0 ? `\n\n    pub fn set_host_fns(&mut self, fns: *const ${name}HostFns, user_data: *mut c_void) {\n        unsafe { (self.lib.machine_set_host_fns)(self.ptr, fns, user_data); }\n    }` : ""}
 ${viewMethods ? "\n" + viewMethods : ""}
 }
 
@@ -825,7 +839,7 @@ pub const VERIN_TRUE: VerinVal = 0xFFF9_0000_0000_0001;
 
 ${stConsts}
 ${evConsts}
-${vwConsts}${rsBitsets ? "\n\n" + rsBitsets : ""}
+${vwConsts}${rsBitsets ? "\n\n" + rsBitsets : ""}${rsHostStruct ? "\n\n" + rsHostStruct : ""}
 
 ${linkAttr}extern "C" {
     fn ${pfx}machine_new(fuel_limit: i32, fast_mode: u8) -> *mut c_void;
@@ -846,7 +860,7 @@ ${linkAttr}extern "C" {
     fn ${pfx}machine_free(m: *mut c_void);
     fn verin_rt_reset_step(m: *mut c_void);
     fn verin_box_f64(d: f64) -> VerinVal;
-    fn verin_unbox_f64(v: VerinVal) -> f64;
+    fn verin_unbox_f64(v: VerinVal) -> f64;${hostFns.length > 0 ? `\n    fn ${pfx}machine_set_host_fns(m: *mut c_void, fns: *const ${name}HostFns, user_data: *mut c_void);` : ""}
 ${externViews}
 }
 
@@ -881,7 +895,7 @@ impl ${name} {
     pub fn box_f64(d: f64) -> VerinVal { unsafe { verin_box_f64(d) } }
     pub fn unbox_f64(v: VerinVal) -> f64 { unsafe { verin_unbox_f64(v) } }
     pub fn state_id(&self) -> i32 { unsafe { ${pfx}machine_state_id(self.ptr) } }
-    pub fn is_done(&self) -> bool { unsafe { ${pfx}machine_is_done(self.ptr) != 0 } }
+    pub fn is_done(&self) -> bool { unsafe { ${pfx}machine_is_done(self.ptr) != 0 } }${hostFns.length > 0 ? `\n\n    pub fn set_host_fns(&mut self, fns: *const ${name}HostFns, user_data: *mut c_void) {\n        unsafe { ${pfx}machine_set_host_fns(self.ptr, fns, user_data); }\n    }` : ""}
 
     pub fn step_fast(&mut self, event_id: i32, args: &[VerinVal]) -> bool {
         unsafe { ${pfx}machine_step_fast(self.ptr, event_id, args.as_ptr(), args.len() as i32) != 0 }
