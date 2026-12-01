@@ -2180,20 +2180,112 @@ int32_t verin_u8_is_ascii(int32_t b) { return b >= 0 && b <= 127; }
 VerinVal verin_cursor_take_digits(VerinRtHeader* h, VerinVal cv) {
   if ((cv & VERIN_TAG_MASK) != VERIN_TAG_CURSOR) return verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR);
   VerinCursor* c = (VerinCursor*)(uintptr_t)(cv & VERIN_PTR_MASK);
-  uint32_t start = c->pos;
-  while (c->pos < c->len && c->base[c->pos] >= '0' && c->base[c->pos] <= '9') c->pos++;
-  return verin_str_view_arena(h, (const char*)(c->base + start), c->pos - start);
+  uint32_t start = c->pos, pos = start, len = c->len;
+  const uint8_t* p = c->base;
+#if defined(__AVX2__)
+  if (len - pos >= 32u) {
+    const __m256i voff = _mm256_set1_epi8((char)('0' + 128));
+    const __m256i vlim = _mm256_set1_epi8((char)(10 - 128));
+    while (pos + 32u <= len) {
+      __m256i v = _mm256_loadu_si256((const __m256i*)(p + pos));
+      uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_cmpgt_epi8(vlim, _mm256_sub_epi8(v, voff)));
+      if (m != 0xffffffffu) { pos += (uint32_t)__builtin_ctz(~m); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+      pos += 32u;
+    }
+  }
+#elif defined(__SSE2__)
+  if (len - pos >= 16u) {
+    const __m128i voff = _mm_set1_epi8((char)('0' + 128));
+    const __m128i vlim = _mm_set1_epi8((char)(10 - 128));
+    while (pos + 16u <= len) {
+      __m128i v = _mm_loadu_si128((const __m128i*)(p + pos));
+      uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpgt_epi8(vlim, _mm_sub_epi8(v, voff)));
+      if (m != 0xffffu) { pos += (uint32_t)__builtin_ctz(~m); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+      pos += 16u;
+    }
+  }
+#elif defined(__wasm_simd128__)
+  if (len - pos >= 16u) {
+    const v128_t vz = wasm_i8x16_splat('0');
+    const v128_t v9 = wasm_i8x16_splat(9);
+    while (pos + 16u <= len) {
+      uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_u8x16_le(wasm_i8x16_sub(wasm_v128_load(p + pos), vz), v9));
+      if (m != 0xffffu) { pos += (uint32_t)__builtin_ctz(~m); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+      pos += 16u;
+    }
+  }
+#endif
+  while (pos < len && (uint8_t)(p[pos] - '0') <= 9u) pos++;
+  c->pos = pos;
+  return verin_str_view_arena(h, (const char*)(p + start), pos - start);
 }
 
 VerinVal verin_cursor_take_ident(VerinRtHeader* h, VerinVal cv) {
   if ((cv & VERIN_TAG_MASK) != VERIN_TAG_CURSOR) return verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR);
   VerinCursor* c = (VerinCursor*)(uintptr_t)(cv & VERIN_PTR_MASK);
-  uint32_t start = c->pos;
-  if (c->pos < c->len && (verin_u8_is_alpha(c->base[c->pos]) || c->base[c->pos] == '_')) {
-    c->pos++;
-    while (c->pos < c->len && (verin_u8_is_alnum(c->base[c->pos]) || c->base[c->pos] == '_')) c->pos++;
+  uint32_t start = c->pos, pos = start, len = c->len;
+  const uint8_t* p = c->base;
+  if (pos < len && (verin_u8_is_alpha(p[pos]) || p[pos] == '_')) {
+    pos++;
+#if defined(__AVX2__)
+    if (len - pos >= 32u) {
+      const __m256i v20 = _mm256_set1_epi8(0x20);
+      const __m256i va_off = _mm256_set1_epi8((char)('a' + 128));
+      const __m256i va_lim = _mm256_set1_epi8((char)(26 - 128));
+      const __m256i v0_off = _mm256_set1_epi8((char)('0' + 128));
+      const __m256i v0_lim = _mm256_set1_epi8((char)(10 - 128));
+      const __m256i vus = _mm256_set1_epi8('_');
+      while (pos + 32u <= len) {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(p + pos));
+        __m256i is_a = _mm256_cmpgt_epi8(va_lim, _mm256_sub_epi8(_mm256_or_si256(v, v20), va_off));
+        __m256i is_d = _mm256_cmpgt_epi8(v0_lim, _mm256_sub_epi8(v, v0_off));
+        __m256i is_u = _mm256_cmpeq_epi8(v, vus);
+        uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(is_a, is_d), is_u));
+        if (m != 0xffffffffu) { pos += (uint32_t)__builtin_ctz(~m); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+        pos += 32u;
+      }
+    }
+#endif
+#if defined(__SSE2__)
+    if (len - pos >= 16u) {
+      const __m128i v20 = _mm_set1_epi8(0x20);
+      const __m128i va_off = _mm_set1_epi8((char)('a' + 128));
+      const __m128i va_lim = _mm_set1_epi8((char)(26 - 128));
+      const __m128i v0_off = _mm_set1_epi8((char)('0' + 128));
+      const __m128i v0_lim = _mm_set1_epi8((char)(10 - 128));
+      const __m128i vus = _mm_set1_epi8('_');
+      while (pos + 16u <= len) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(p + pos));
+        __m128i is_a = _mm_cmpgt_epi8(va_lim, _mm_sub_epi8(_mm_or_si128(v, v20), va_off));
+        __m128i is_d = _mm_cmpgt_epi8(v0_lim, _mm_sub_epi8(v, v0_off));
+        __m128i is_u = _mm_cmpeq_epi8(v, vus);
+        uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(is_a, is_d), is_u));
+        if (m != 0xffffu) { pos += (uint32_t)__builtin_ctz(~m); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+        pos += 16u;
+      }
+    }
+#elif defined(__wasm_simd128__)
+    if (len - pos >= 16u) {
+      const v128_t v20 = wasm_i8x16_splat(0x20);
+      const v128_t va = wasm_i8x16_splat('a'), v25 = wasm_i8x16_splat(25);
+      const v128_t v0 = wasm_i8x16_splat('0'), v9 = wasm_i8x16_splat(9);
+      const v128_t vus = wasm_i8x16_splat('_');
+      while (pos + 16u <= len) {
+        v128_t v = wasm_v128_load(p + pos);
+        v128_t ok = wasm_v128_or(
+          wasm_v128_or(wasm_u8x16_le(wasm_i8x16_sub(wasm_v128_or(v, v20), va), v25),
+                       wasm_u8x16_le(wasm_i8x16_sub(v, v0), v9)),
+          wasm_i8x16_eq(v, vus));
+        uint32_t m = (uint32_t)wasm_i8x16_bitmask(ok);
+        if (m != 0xffffu) { pos += (uint32_t)__builtin_ctz(~m); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+        pos += 16u;
+      }
+    }
+#endif
+    while (pos < len && (verin_u8_is_alnum(p[pos]) || p[pos] == '_')) pos++;
   }
-  return verin_str_view_arena(h, (const char*)(c->base + start), c->pos - start);
+  c->pos = pos;
+  return verin_str_view_arena(h, (const char*)(p + start), pos - start);
 }
 
 VerinVal verin_cursor_take_until_any(VerinRtHeader* h, VerinVal cv, VerinVal setv) {
@@ -2201,11 +2293,68 @@ VerinVal verin_cursor_take_until_any(VerinRtHeader* h, VerinVal cv, VerinVal set
   VerinCursor* c = (VerinCursor*)(uintptr_t)(cv & VERIN_PTR_MASK);
   const uint8_t* s = NULL; uint32_t m = 0;
   verin_val_as_bytes(h, setv, &s, &m);
+  uint32_t start = c->pos, pos = start, len = c->len;
+  const uint8_t* p = c->base;
+  if (m == 0) { c->pos = len; return verin_str_view_arena(h, (const char*)(p + start), len - start); }
+  if (m <= 4u) {
+    uint8_t s0 = s[0], s1 = m > 1u ? s[1] : s0, s2 = m > 2u ? s[2] : s0, s3 = m > 3u ? s[3] : s0;
+#if defined(__AVX2__)
+    if (len - pos >= 32u) {
+      __m256i v0 = _mm256_set1_epi8((char)s0), v1 = _mm256_set1_epi8((char)s1);
+      __m256i v2 = _mm256_set1_epi8((char)s2), v3 = _mm256_set1_epi8((char)s3);
+      while (pos + 32u <= len) {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(p + pos));
+        __m256i eq = _mm256_or_si256(
+          _mm256_or_si256(_mm256_cmpeq_epi8(v, v0), _mm256_cmpeq_epi8(v, v1)),
+          _mm256_or_si256(_mm256_cmpeq_epi8(v, v2), _mm256_cmpeq_epi8(v, v3)));
+        uint32_t mask = (uint32_t)_mm256_movemask_epi8(eq);
+        if (mask) { pos += (uint32_t)__builtin_ctz(mask); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+        pos += 32u;
+      }
+    }
+#endif
+#if defined(__SSE2__)
+    if (len - pos >= 16u) {
+      __m128i v0 = _mm_set1_epi8((char)s0), v1 = _mm_set1_epi8((char)s1);
+      __m128i v2 = _mm_set1_epi8((char)s2), v3 = _mm_set1_epi8((char)s3);
+      while (pos + 16u <= len) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(p + pos));
+        __m128i eq = _mm_or_si128(
+          _mm_or_si128(_mm_cmpeq_epi8(v, v0), _mm_cmpeq_epi8(v, v1)),
+          _mm_or_si128(_mm_cmpeq_epi8(v, v2), _mm_cmpeq_epi8(v, v3)));
+        uint32_t mask = (uint32_t)_mm_movemask_epi8(eq);
+        if (mask) { pos += (uint32_t)__builtin_ctz(mask); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+        pos += 16u;
+      }
+    }
+#elif defined(__wasm_simd128__)
+    if (len - pos >= 16u) {
+      v128_t v0 = wasm_i8x16_splat((int8_t)s0), v1 = wasm_i8x16_splat((int8_t)s1);
+      v128_t v2 = wasm_i8x16_splat((int8_t)s2), v3 = wasm_i8x16_splat((int8_t)s3);
+      while (pos + 16u <= len) {
+        v128_t v = wasm_v128_load(p + pos);
+        v128_t eq = wasm_v128_or(
+          wasm_v128_or(wasm_i8x16_eq(v, v0), wasm_i8x16_eq(v, v1)),
+          wasm_v128_or(wasm_i8x16_eq(v, v2), wasm_i8x16_eq(v, v3)));
+        uint32_t mask = (uint32_t)wasm_i8x16_bitmask(eq);
+        if (mask) { pos += (uint32_t)__builtin_ctz(mask); c->pos = pos; return verin_str_view_arena(h, (const char*)(p + start), pos - start); }
+        pos += 16u;
+      }
+    }
+#endif
+    while (pos < len) {
+      uint8_t b = p[pos];
+      if (b == s0 || b == s1 || b == s2 || b == s3) break;
+      pos++;
+    }
+    c->pos = pos;
+    return verin_str_view_arena(h, (const char*)(p + start), pos - start);
+  }
   uint8_t tbl[256]; memset(tbl, 0, sizeof(tbl));
   for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
-  uint32_t start = c->pos;
-  while (c->pos < c->len && !tbl[c->base[c->pos]]) c->pos++;
-  return verin_str_view_arena(h, (const char*)(c->base + start), c->pos - start);
+  while (pos < len && !tbl[p[pos]]) pos++;
+  c->pos = pos;
+  return verin_str_view_arena(h, (const char*)(p + start), pos - start);
 }
 
 int32_t verin_cursor_skip_while_in(VerinRtHeader* h, VerinVal cv, VerinVal setv) {
@@ -2213,11 +2362,68 @@ int32_t verin_cursor_skip_while_in(VerinRtHeader* h, VerinVal cv, VerinVal setv)
   VerinCursor* c = (VerinCursor*)(uintptr_t)(cv & VERIN_PTR_MASK);
   const uint8_t* s = NULL; uint32_t m = 0;
   verin_val_as_bytes(h, setv, &s, &m);
+  if (m == 0) return 0;
+  uint32_t start = c->pos, pos = start, len = c->len;
+  const uint8_t* p = c->base;
+  if (m <= 4u) {
+    uint8_t s0 = s[0], s1 = m > 1u ? s[1] : s0, s2 = m > 2u ? s[2] : s0, s3 = m > 3u ? s[3] : s0;
+#if defined(__AVX2__)
+    if (len - pos >= 32u) {
+      __m256i v0 = _mm256_set1_epi8((char)s0), v1 = _mm256_set1_epi8((char)s1);
+      __m256i v2 = _mm256_set1_epi8((char)s2), v3 = _mm256_set1_epi8((char)s3);
+      while (pos + 32u <= len) {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(p + pos));
+        __m256i eq = _mm256_or_si256(
+          _mm256_or_si256(_mm256_cmpeq_epi8(v, v0), _mm256_cmpeq_epi8(v, v1)),
+          _mm256_or_si256(_mm256_cmpeq_epi8(v, v2), _mm256_cmpeq_epi8(v, v3)));
+        uint32_t mask = (uint32_t)_mm256_movemask_epi8(eq);
+        if (mask != 0xffffffffu) { pos += (uint32_t)__builtin_ctz(~mask); c->pos = pos; return (int32_t)(pos - start); }
+        pos += 32u;
+      }
+    }
+#endif
+#if defined(__SSE2__)
+    if (len - pos >= 16u) {
+      __m128i v0 = _mm_set1_epi8((char)s0), v1 = _mm_set1_epi8((char)s1);
+      __m128i v2 = _mm_set1_epi8((char)s2), v3 = _mm_set1_epi8((char)s3);
+      while (pos + 16u <= len) {
+        __m128i v = _mm_loadu_si128((const __m128i*)(p + pos));
+        __m128i eq = _mm_or_si128(
+          _mm_or_si128(_mm_cmpeq_epi8(v, v0), _mm_cmpeq_epi8(v, v1)),
+          _mm_or_si128(_mm_cmpeq_epi8(v, v2), _mm_cmpeq_epi8(v, v3)));
+        uint32_t mask = (uint32_t)_mm_movemask_epi8(eq);
+        if (mask != 0xffffu) { pos += (uint32_t)__builtin_ctz(~mask); c->pos = pos; return (int32_t)(pos - start); }
+        pos += 16u;
+      }
+    }
+#elif defined(__wasm_simd128__)
+    if (len - pos >= 16u) {
+      v128_t v0 = wasm_i8x16_splat((int8_t)s0), v1 = wasm_i8x16_splat((int8_t)s1);
+      v128_t v2 = wasm_i8x16_splat((int8_t)s2), v3 = wasm_i8x16_splat((int8_t)s3);
+      while (pos + 16u <= len) {
+        v128_t v = wasm_v128_load(p + pos);
+        v128_t eq = wasm_v128_or(
+          wasm_v128_or(wasm_i8x16_eq(v, v0), wasm_i8x16_eq(v, v1)),
+          wasm_v128_or(wasm_i8x16_eq(v, v2), wasm_i8x16_eq(v, v3)));
+        uint32_t mask = (uint32_t)wasm_i8x16_bitmask(eq);
+        if (mask != 0xffffu) { pos += (uint32_t)__builtin_ctz(~mask); c->pos = pos; return (int32_t)(pos - start); }
+        pos += 16u;
+      }
+    }
+#endif
+    while (pos < len) {
+      uint8_t b = p[pos];
+      if (b != s0 && b != s1 && b != s2 && b != s3) break;
+      pos++;
+    }
+    c->pos = pos;
+    return (int32_t)(pos - start);
+  }
   uint8_t tbl[256]; memset(tbl, 0, sizeof(tbl));
   for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
-  uint32_t start = c->pos;
-  while (c->pos < c->len && tbl[c->base[c->pos]]) c->pos++;
-  return (int32_t)(c->pos - start);
+  while (pos < len && tbl[p[pos]]) pos++;
+  c->pos = pos;
+  return (int32_t)(pos - start);
 }
 
 VerinVal verin_cursor_read_u64_dec(VerinVal cv) {
