@@ -10782,6 +10782,17 @@ class LlvmFnBuilder {
               const aff = ht ? this.matchHoistedIterAffine(ex.index, ht.iterVar) : undefined;
               return Boolean(ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff);
             }
+            if (
+              ex.kind === "call" &&
+              ex.callee.kind === "prop" &&
+              ex.callee.prop === "byte" &&
+              ex.callee.object.kind === "ident" &&
+              ex.args.length === 1 &&
+              ex.namedArgs.length === 0
+            ) {
+              const hs = this.hoistedLoopStrs.get(ex.callee.object.name);
+              return Boolean(hs && ex.args[0]!.kind === "ident" && ex.args[0]!.name === hs.iterVar);
+            }
             if (ex.kind === "binary") return isPureVecExpr(ex.left) && isPureVecExpr(ex.right);
             if (ex.kind === "unary") return isPureVecExpr(ex.expr);
             return false;
@@ -11706,8 +11717,288 @@ class LlvmFnBuilder {
               this.hoistedLoopStrs.set(hsr.name, { dpReg: hsr.dpReg, iterVar: stmt.iterVar });
             }
             const prevFastVec = this.inFastVecLoop;
-            if (this.ir.mode === "fast" && hoistedRegs.length > 0) this.inFastVecLoop = true;
-            emitRangeLoop();
+            if (this.ir.mode === "fast" && (hoistedRegs.length > 0 || hoistedStrRegs.length > 0)) this.inFastVecLoop = true;
+
+            // Bet 140: Overflow-proof i32 reduction promotion inside hoisted fast-vec loops
+            // Unlocks 32-wide AVX2 vpcmpeqb+vpaddd (u8/str counts & u8 sums) and 32-wide memory-operand vpmaxsd/vpminsd (i32 min/max)!
+            const tryEmitI32ReductionLoop = (): boolean => {
+              if (!this.inFastVecLoop || stmt.body.length !== 1) return false;
+              const b0 = stmt.body[0]!;
+              const exprMentions = (ex: Expr, nm: string): boolean => {
+                if (ex.kind === "ident") return ex.name === nm;
+                if (ex.kind === "binary") return exprMentions(ex.left, nm) || exprMentions(ex.right, nm);
+                if (ex.kind === "unary") return exprMentions(ex.expr, nm);
+                if (ex.kind === "index") return exprMentions(ex.object, nm) || exprMentions(ex.index, nm);
+                if (ex.kind === "call") return exprMentions(ex.callee, nm) || ex.args.some((a) => exprMentions(a, nm));
+                if (ex.kind === "prop") return exprMentions(ex.object, nm);
+                return false;
+              };
+              const isHoistedPure = (ex: Expr): boolean => {
+                if (this.isPureNumericPipeExpr(ex)) return true;
+                if (ex.kind === "index" && ex.index.kind !== "range") {
+                  const key = ex.object.kind === "ident" ? ex.object.name : this.resolveSoaCol(ex.object)?.key;
+                  const ht = key ? this.hoistedLoopTbufs.get(key) : undefined;
+                  const aff = ht ? this.matchHoistedIterAffine(ex.index, ht.iterVar) : undefined;
+                  return Boolean(ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff);
+                }
+                if (
+                  ex.kind === "call" &&
+                  ex.callee.kind === "prop" &&
+                  ex.callee.prop === "byte" &&
+                  ex.callee.object.kind === "ident" &&
+                  ex.args.length === 1 &&
+                  ex.namedArgs.length === 0
+                ) {
+                  const hs = this.hoistedLoopStrs.get(ex.callee.object.name);
+                  return Boolean(hs && ex.args[0]!.kind === "ident" && ex.args[0]!.name === hs.iterVar);
+                }
+                if (ex.kind === "binary") return isHoistedPure(ex.left) && isHoistedPure(ex.right);
+                if (ex.kind === "unary") return isHoistedPure(ex.expr);
+                return false;
+              };
+              const matchHoistedElemI32 = (ex: Expr): { kind: "u8" | "i32"; dpReg: string; idxExpr: Expr } | null => {
+                if (ex.kind === "index" && ex.index.kind !== "range") {
+                  const key = ex.object.kind === "ident" ? ex.object.name : this.resolveSoaCol(ex.object)?.key;
+                  const ht = key ? this.hoistedLoopTbufs.get(key) : undefined;
+                  const aff = ht ? this.matchHoistedIterAffine(ex.index, ht.iterVar) : undefined;
+                  if (ht && aff && aff.stride === ht.stride && aff.off >= ht.minOff && aff.off <= ht.maxOff) {
+                    if (ht.elemType === "u8" || ht.elemType === "i32") {
+                      return { kind: ht.elemType, dpReg: ht.dpReg, idxExpr: ex.index };
+                    }
+                  }
+                }
+                if (
+                  ex.kind === "call" &&
+                  ex.callee.kind === "prop" &&
+                  ex.callee.prop === "byte" &&
+                  ex.callee.object.kind === "ident" &&
+                  ex.args.length === 1 &&
+                  ex.namedArgs.length === 0
+                ) {
+                  const hs = this.hoistedLoopStrs.get(ex.callee.object.name);
+                  if (hs && ex.args[0]!.kind === "ident" && ex.args[0]!.name === hs.iterVar) {
+                    return { kind: "u8", dpReg: hs.dpReg, idxExpr: ex.args[0]! };
+                  }
+                }
+                return null;
+              };
+              const emitElemI32 = (el: { kind: "u8" | "i32"; dpReg: string; idxExpr: Expr }, curI32: string): string => {
+                let idxReg = curI32;
+                if (!(el.idxExpr.kind === "ident" && el.idxExpr.name === stmt.iterVar)) {
+                  idxReg = this.emitI32Expr(el.idxExpr);
+                }
+                const ep = this.fresh("ri_ep");
+                const lv = this.fresh("ri_lv");
+                if (el.kind === "u8") {
+                  this.emit(`${ep} = getelementptr inbounds i8, ptr ${el.dpReg}, i32 ${idxReg}`);
+                  this.emit(`${lv} = load i8, ptr ${ep}, align 1`);
+                  const z = this.fresh("ri_z");
+                  this.emit(`${z} = zext i8 ${lv} to i32`);
+                  return z;
+                }
+                this.emit(`${ep} = getelementptr inbounds i32, ptr ${el.dpReg}, i32 ${idxReg}`);
+                this.emit(`${lv} = load i32, ptr ${ep}, align 4`);
+                return lv;
+              };
+              const iterLoc = this.localSlots.get(stmt.iterVar);
+
+              // Case 1: Bounded i32 counter: `if (cond) { cnt = cnt + 1 }` or `if (cond) { cnt += 1 }`
+              if (b0.kind === "if" && b0.elseBranch.length === 0 && b0.thenBranch.length === 1 && b0.thenBranch[0]!.kind === "assign") {
+                const asg = b0.thenBranch[0]!;
+                const loc = this.localSlots.get(asg.name);
+                const isInc1 =
+                  (asg.op === "+=" && asg.value.kind === "int" && asg.value.value === 1) ||
+                  (asg.op === "=" &&
+                    asg.value.kind === "binary" &&
+                    asg.value.op === "+" &&
+                    ((asg.value.left.kind === "ident" && asg.value.left.name === asg.name && asg.value.right.kind === "int" && asg.value.right.value === 1) ||
+                      (asg.value.right.kind === "ident" && asg.value.right.name === asg.name && asg.value.left.kind === "int" && asg.value.left.value === 1)));
+                if (loc && loc.ty === "i64" && isInc1 && isHoistedPure(b0.cond) && !exprMentions(b0.cond, asg.name)) {
+                  const dSlot = this.allocaSlot("i32", "rcnt_");
+                  this.emit(`store i32 0, ptr ${dSlot}, align 4`);
+                  this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
+                  const headLbl = this.freshLabel("rc_head");
+                  const bodyLbl = this.freshLabel("rc_body");
+                  const exitLbl = this.freshLabel("rc_exit");
+                  this.emitTerm(`br label %${headLbl}`);
+                  this.label(headLbl);
+                  const cur = this.fresh("rci");
+                  const cmp = this.fresh("rcc");
+                  this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
+                  this.emit(`${cmp} = icmp ${stmt.iterable.inclusive ? "sle" : "slt"} i32 ${cur}, ${e}`);
+                  this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+                  this.label(bodyLbl);
+                  if (iterLoc && iterLoc.ty === "i64") {
+                    const c64 = this.fresh("rci64");
+                    this.emit(`${c64} = sext i32 ${cur} to i64`);
+                    this.emit(`store i64 ${c64}, ptr ${iterLoc.ptr}, align 8`);
+                  } else if (iterLoc && iterLoc.ty === "f64") {
+                    const cf = this.fresh("rcf");
+                    this.emit(`${cf} = sitofp i32 ${cur} to double`);
+                    this.emit(`store double ${cf}, ptr ${iterLoc.ptr}, align 8`);
+                  }
+                  const prevBl = this.branchlessPureExpr;
+                  this.branchlessPureExpr = true;
+                  const cnd = this.emitBoolExpr(b0.cond);
+                  this.branchlessPureExpr = prevBl;
+                  const cz = this.fresh("rcz");
+                  const dc = this.fresh("rcd");
+                  const dn = this.fresh("rcn");
+                  const nxt = this.fresh("rci_n");
+                  this.emit(`${cz} = zext i1 ${cnd} to i32`);
+                  this.emit(`${dc} = load i32, ptr ${dSlot}, align 4`);
+                  this.emit(`${dn} = add nsw i32 ${dc}, ${cz}`);
+                  this.emit(`store i32 ${dn}, ptr ${dSlot}, align 4`);
+                  this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
+                  this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+                  this.emitTerm(`br label %${headLbl}`);
+                  this.label(exitLbl);
+                  const df = this.fresh("rcdf");
+                  const df64 = this.fresh("rcdf64");
+                  const old64 = this.fresh("rcold");
+                  const sum64 = this.fresh("rcsum");
+                  this.emit(`${df} = load i32, ptr ${dSlot}, align 4`);
+                  this.emit(`${df64} = zext i32 ${df} to i64`);
+                  this.emit(`${old64} = load i64, ptr ${loc.ptr}, align 8`);
+                  this.emit(`${sum64} = add i64 ${old64}, ${df64}`);
+                  this.emit(`store i64 ${sum64}, ptr ${loc.ptr}, align 8`);
+                  return true;
+                }
+
+                // Case 3: i32[] / u8[] min or max: `if (rhs > best) { best = rhs }` / `if (rhs < best) { best = rhs }`
+                if (loc && loc.ty === "i64" && asg.op === "=" && b0.cond.kind === "binary") {
+                  const el = matchHoistedElemI32(asg.value);
+                  const op = b0.cond.op;
+                  const sameHoistedElem = (e1: Expr, e2: { kind: "u8" | "i32"; dpReg: string; idxExpr: Expr }): boolean => {
+                    const m1 = matchHoistedElemI32(e1);
+                    if (!m1 || m1.kind !== e2.kind || m1.dpReg !== e2.dpReg) return false;
+                    const a1 = this.matchHoistedIterAffine(m1.idxExpr, stmt.iterVar);
+                    const a2 = this.matchHoistedIterAffine(e2.idxExpr, stmt.iterVar);
+                    return Boolean(a1 && a2 && a1.stride === a2.stride && a1.off === a2.off);
+                  };
+                  let cmpPred: "sgt" | "slt" | null = null;
+                  if (el && (op === ">" || op === ">=" || op === "<" || op === "<=")) {
+                    if (sameHoistedElem(b0.cond.left, el) && b0.cond.right.kind === "ident" && b0.cond.right.name === asg.name) {
+                      cmpPred = op === ">" || op === ">=" ? "sgt" : "slt";
+                    } else if (sameHoistedElem(b0.cond.right, el) && b0.cond.left.kind === "ident" && b0.cond.left.name === asg.name) {
+                      cmpPred = op === "<" || op === "<=" ? "sgt" : "slt";
+                    }
+                  }
+                  if (el && cmpPred) {
+                    const init64 = this.fresh("rmm_i64");
+                    const init32 = this.fresh("rmm_i32");
+                    const initChk = this.fresh("rmm_chk");
+                    const fits = this.fresh("rmm_fit");
+                    const goLbl = this.freshLabel("rmm_go");
+                    this.emit(`${init64} = load i64, ptr ${loc.ptr}, align 8`);
+                    this.emit(`${init32} = trunc i64 ${init64} to i32`);
+                    this.emit(`${initChk} = sext i32 ${init32} to i64`);
+                    this.emit(`${fits} = icmp eq i64 ${init64}, ${initChk}`);
+                    this.emitTerm(`br i1 ${fits}, label %${goLbl}, label %${slowLbl}`);
+                    this.label(goLbl);
+                    const bSlot = this.allocaSlot("i32", "rmm_");
+                    this.emit(`store i32 ${init32}, ptr ${bSlot}, align 4`);
+                    this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
+                    const headLbl = this.freshLabel("rmm_head");
+                    const bodyLbl = this.freshLabel("rmm_body");
+                    const exitLbl = this.freshLabel("rmm_exit");
+                    this.emitTerm(`br label %${headLbl}`);
+                    this.label(headLbl);
+                    const cur = this.fresh("rmmi");
+                    const cmp = this.fresh("rmmc");
+                    this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
+                    this.emit(`${cmp} = icmp ${stmt.iterable.inclusive ? "sle" : "slt"} i32 ${cur}, ${e}`);
+                    this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+                    this.label(bodyLbl);
+                    if (iterLoc && iterLoc.ty === "i64") {
+                      const c64 = this.fresh("rmmi64");
+                      this.emit(`${c64} = sext i32 ${cur} to i64`);
+                      this.emit(`store i64 ${c64}, ptr ${iterLoc.ptr}, align 8`);
+                    }
+                    const v32 = emitElemI32(el, cur);
+                    const bc = this.fresh("rmmb");
+                    const cond = this.fresh("rmm_gt");
+                    const sel = this.fresh("rmm_sel");
+                    const nxt = this.fresh("rmmi_n");
+                    this.emit(`${bc} = load i32, ptr ${bSlot}, align 4`);
+                    this.emit(`${cond} = icmp ${cmpPred} i32 ${v32}, ${bc}`);
+                    this.emit(`${sel} = select i1 ${cond}, i32 ${v32}, i32 ${bc}`);
+                    this.emit(`store i32 ${sel}, ptr ${bSlot}, align 4`);
+                    this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
+                    this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+                    this.emitTerm(`br label %${headLbl}`);
+                    this.label(exitLbl);
+                    const bf = this.fresh("rmmbf");
+                    const bf64 = this.fresh("rmmbf64");
+                    this.emit(`${bf} = load i32, ptr ${bSlot}, align 4`);
+                    this.emit(`${bf64} = sext i32 ${bf} to i64`);
+                    this.emit(`store i64 ${bf64}, ptr ${loc.ptr}, align 8`);
+                    return true;
+                  }
+                }
+              }
+
+              // Case 2: Bounded u8[] / s.byte(i) i32 sum: `s = s + a[i]` or `s += a[i]`
+              if (b0.kind === "assign") {
+                const loc = this.localSlots.get(b0.name);
+                let rhsExpr: Expr | null = null;
+                if (b0.op === "+=") rhsExpr = b0.value;
+                else if (b0.op === "=" && b0.value.kind === "binary" && b0.value.op === "+") {
+                  if (b0.value.left.kind === "ident" && b0.value.left.name === b0.name) rhsExpr = b0.value.right;
+                  else if (b0.value.right.kind === "ident" && b0.value.right.name === b0.name) rhsExpr = b0.value.left;
+                }
+                const el = rhsExpr ? matchHoistedElemI32(rhsExpr) : null;
+                if (loc && loc.ty === "i64" && el && el.kind === "u8") {
+                  const trip = this.fresh("ru8_tr");
+                  const okTrip = this.fresh("ru8_ok");
+                  const goLbl = this.freshLabel("ru8_go");
+                  this.emit(`${trip} = sub i32 ${e}, ${s}`);
+                  this.emit(`${okTrip} = icmp sle i32 ${trip}, 8000000`);
+                  this.emitTerm(`br i1 ${okTrip}, label %${goLbl}, label %${slowLbl}`);
+                  this.label(goLbl);
+                  const sSlot = this.allocaSlot("i32", "ru8s_");
+                  this.emit(`store i32 0, ptr ${sSlot}, align 4`);
+                  this.emit(`store i32 ${s}, ptr ${idxSlot}, align 4`);
+                  const headLbl = this.freshLabel("ru8_head");
+                  const bodyLbl = this.freshLabel("ru8_body");
+                  const exitLbl = this.freshLabel("ru8_exit");
+                  this.emitTerm(`br label %${headLbl}`);
+                  this.label(headLbl);
+                  const cur = this.fresh("ru8i");
+                  const cmp = this.fresh("ru8c");
+                  this.emit(`${cur} = load i32, ptr ${idxSlot}, align 4`);
+                  this.emit(`${cmp} = icmp ${stmt.iterable.inclusive ? "sle" : "slt"} i32 ${cur}, ${e}`);
+                  this.emitTerm(`br i1 ${cmp}, label %${bodyLbl}, label %${exitLbl}`);
+                  this.label(bodyLbl);
+                  const v32 = emitElemI32(el, cur);
+                  const sc = this.fresh("ru8sc");
+                  const sn = this.fresh("ru8sn");
+                  const nxt = this.fresh("ru8i_n");
+                  this.emit(`${sc} = load i32, ptr ${sSlot}, align 4`);
+                  this.emit(`${sn} = add nsw i32 ${sc}, ${v32}`);
+                  this.emit(`store i32 ${sn}, ptr ${sSlot}, align 4`);
+                  this.emit(`${nxt} = add nsw i32 ${cur}, 1`);
+                  this.emit(`store i32 ${nxt}, ptr ${idxSlot}, align 4`);
+                  this.emitTerm(`br label %${headLbl}`);
+                  this.label(exitLbl);
+                  const sf = this.fresh("ru8sf");
+                  const sf64 = this.fresh("ru8sf64");
+                  const old64 = this.fresh("ru8old");
+                  const sum64 = this.fresh("ru8sum");
+                  this.emit(`${sf} = load i32, ptr ${sSlot}, align 4`);
+                  this.emit(`${sf64} = zext i32 ${sf} to i64`);
+                  this.emit(`${old64} = load i64, ptr ${loc.ptr}, align 8`);
+                  this.emit(`${sum64} = add i64 ${old64}, ${sf64}`);
+                  this.emit(`store i64 ${sum64}, ptr ${loc.ptr}, align 8`);
+                  return true;
+                }
+              }
+              return false;
+            };
+
+            if (!tryEmitI32ReductionLoop()) {
+              emitRangeLoop();
+            }
             this.inFastVecLoop = prevFastVec;
             this.hoistedLoopTbufs.clear();
             this.hoistedLoopStrs.clear();
