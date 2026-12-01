@@ -1373,7 +1373,7 @@ class FnBuilder {
           if (expr.callee.object.kind === "prop") {
             const ns = expr.callee.object.prop;
             if ((ns === "wrap" || ns === "clamp") && ["add", "sub", "mul"].includes(p)) return true;
-            if (ns === "find" && p === "last") return true;
+            if (ns === "find" && (p === "last" || p === "any")) return true;
             if ((ns === "peek" || ns === "next") && p === "byte") return true;
             if (ns === "skip" && (p === "ws" || p === "until")) return true;
           }
@@ -1971,6 +1971,34 @@ class FnBuilder {
             this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
             this.localGet(lL); this.localGet(nL); this.call(FN.list_push); this.emit(OP_DROP);
             this.pushStrPtrLen("method"); this.pushStrPtrLen("find.last");
+            this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
+            this.call(FN.unbox_f64);
+            this.emit(OP_END);
+            return;
+          }
+          if (this.lm && ns === "find" && m === "any" && (expr.args.length === 1 || expr.args.length === 2) && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const setL = this.allocI32();
+            const stL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.emitExpr(expr.args[0], false); this.localSet(setL);
+            if (expr.args.length === 2) this.emitExprAsI32(expr.args[1]); else this.i32Const(0);
+            this.localSet(stL);
+            this.localGet(oL); this.localGet(setL); this.localGet(stL);
+            this.call(this.lm.bytes_find_any);
+            this.localTee(rL); this.i32Const(-2); this.emit(OP_I32_NE);
+            this.emit(OP_IF, VAL_F64);
+            this.localGet(rL); this.emit(OP_F64_CONVERT_I32_S);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(setL); this.call(FN.list_push); this.emit(OP_DROP);
+            if (expr.args.length === 2) {
+              this.localGet(lL); this.localGet(stL); this.call(FN.box_i32); this.call(FN.list_push); this.emit(OP_DROP);
+            }
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("find.any");
             this.localGet(lL); this.i32Const(0); this.call(FN.call_host);
             this.call(FN.unbox_f64);
             this.emit(OP_END);
@@ -4745,6 +4773,75 @@ class FnBuilder {
             this.call(FN.list_new); this.localTee(lL);
             this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
             this.pushStrPtrLen("method"); this.pushStrPtrLen("utf8.valid");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (ns === "find" && m === "any" && (expr.args.length === 1 || expr.args.length === 2) && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const setL = this.allocI32();
+            const stL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.emitExpr(expr.args[0], false); this.localSet(setL);
+            if (expr.args.length === 2) this.emitExprAsI32(expr.args[1]); else this.i32Const(0);
+            this.localSet(stL);
+            this.localGet(oL); this.localGet(setL); this.localGet(stL);
+            this.call(this.lm.bytes_find_any);
+            this.localTee(rL); this.i32Const(-2); this.emit(OP_I32_NE);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL); this.call(FN.box_i32);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.localGet(lL); this.localGet(setL); this.call(FN.list_push); this.emit(OP_DROP);
+            if (expr.args.length === 2) {
+              this.localGet(lL); this.localGet(stL); this.call(FN.box_i32); this.call(FN.list_push); this.emit(OP_DROP);
+            }
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("find.any");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (ns === "hex" && m === "encode" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL); this.call(this.lm.bytes_hex_encode);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen("hex.encode");
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
+          if (
+            ns === "hex" &&
+            m === "decode" &&
+            expr.callee.object.object.kind === "ident" &&
+            expr.callee.object.object.name === "bytes" &&
+            !this.isShadowedLocal("bytes") &&
+            expr.args.length === 1 &&
+            expr.namedArgs.length === 0
+          ) {
+            const aL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.args[0], false); this.localSet(aL);
+            this.localGet(aL); this.call(this.lm.bytes_hex_decode);
+            this.localTee(rL);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(aL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("bytes"); this.pushStrPtrLen("hex.decode");
             this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
             this.emit(OP_END);
             return;
