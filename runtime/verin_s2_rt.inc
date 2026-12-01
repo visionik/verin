@@ -33,44 +33,8 @@ static VerinVal verin_make_bytes(VerinRtHeader* h, const uint8_t* src, uint32_t 
   return tv;
 }
 
-/* `verin_hex_encode_raw` is defined in verin_rt.c (AVX2 32B->64B / SSSE3 / WASM SIMD128) */
-
-static inline int32_t verin_rfind_byte_raw(const uint8_t* p, uint32_t n, uint8_t b) {
-  int32_t i = (int32_t)n;
-#if defined(__wasm_simd128__)
-  if (i >= 16) {
-    v128_t vb = wasm_i8x16_splat((int8_t)b);
-    while (i >= 16) {
-      i -= 16;
-      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
-      if (mask != 0) return i + (31 - __builtin_clz((unsigned)mask));
-    }
-  }
-#elif defined(__AVX2__)
-  if (i >= 32) {
-    __m256i vb = _mm256_set1_epi8((char)b);
-    while (i >= 32) {
-      i -= 32;
-      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
-      if (mask != 0u) return i + (31 - __builtin_clz(mask));
-    }
-  }
-#endif
-#if defined(__SSE2__)
-  if (i >= 16) {
-    __m128i vb = _mm_set1_epi8((char)b);
-    while (i >= 16) {
-      i -= 16;
-      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
-      if (mask != 0u) return i + (31 - __builtin_clz(mask));
-    }
-  }
-#endif
-  for (i = i - 1; i >= 0; i--) {
-    if (p[i] == b) return i;
-  }
-  return -1;
-}
+/* `verin_hex_encode_raw`, `verin_rfind_byte_raw`, `verin_scan_nibble8_first`, and
+ * `verin_scan_bitmap256_first` are defined in verin_rt.c (AVX2 / SSSE3 / WASM SIMD128) */
 
 /* ============================================================================
  * 1. `bytes.*` — Scanning, Memory Ops, Encodings, & Hardware Checksums
@@ -187,71 +151,16 @@ int32_t verin_bytes_find_any(VerinRtHeader* h, VerinVal bv, VerinVal setv, int32
   }
 #endif
 #if defined(__AVX2__) || defined(__SSSE3__) || defined(__wasm_simd128__)
-  if (m > 4u && m <= 8u && n - i >= 16u) {
-    /* Zero-false-positive 2-table nibble-LUT (vpshufb / i8x16.swizzle) for 5..8 distinct delimiters */
-    uint8_t lo_lut[16] = {0}, hi_lut[16] = {0};
-    for (uint32_t k = 0; k < m; k++) {
-      lo_lut[s[k] & 0x0fu] |= (uint8_t)(1u << k);
-      hi_lut[s[k] >> 4]    |= (uint8_t)(1u << k);
-    }
-#if defined(__AVX2__)
-    if (n - i >= 32u) {
-      __m256i vlo = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)lo_lut));
-      __m256i vhi = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)hi_lut));
-      __m256i m0f = _mm256_set1_epi8(0x0f);
-      __m256i v0 = _mm256_setzero_si256();
-      for (; i + 32u <= n; i += 32u) {
-        __m256i ch = _mm256_loadu_si256((const __m256i*)(p + i));
-        __m256i lo = _mm256_shuffle_epi8(vlo, _mm256_and_si256(ch, m0f));
-        __m256i hi = _mm256_shuffle_epi8(vhi, _mm256_and_si256(_mm256_srli_epi16(ch, 4), m0f));
-        uint32_t mask = ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), v0));
-        if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
-      }
-    }
-#endif
-#if defined(__SSSE3__)
-    if (n - i >= 16u) {
-      __m128i vlo = _mm_loadu_si128((const __m128i*)lo_lut);
-      __m128i vhi = _mm_loadu_si128((const __m128i*)hi_lut);
-      __m128i m0f = _mm_set1_epi8(0x0f);
-      __m128i v0 = _mm_setzero_si128();
-      for (; i + 16u <= n; i += 16u) {
-        __m128i ch = _mm_loadu_si128((const __m128i*)(p + i));
-        __m128i lo = _mm_shuffle_epi8(vlo, _mm_and_si128(ch, m0f));
-        __m128i hi = _mm_shuffle_epi8(vhi, _mm_and_si128(_mm_srli_epi16(ch, 4), m0f));
-        uint32_t mask = (~(uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(lo, hi), v0))) & 0xffffu;
-        if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
-      }
-    }
-#elif defined(__wasm_simd128__)
-    if (n - i >= 16u) {
-      v128_t vlo = wasm_v128_load(lo_lut);
-      v128_t vhi = wasm_v128_load(hi_lut);
-      v128_t m0f = wasm_i8x16_splat(0x0f);
-      v128_t v0 = wasm_i8x16_splat(0);
-      for (; i + 16u <= n; i += 16u) {
-        v128_t ch = wasm_v128_load(p + i);
-        v128_t lo = wasm_i8x16_swizzle(vlo, wasm_v128_and(ch, m0f));
-        v128_t hi = wasm_i8x16_swizzle(vhi, wasm_v128_and(wasm_u16x8_shr(ch, 4), m0f));
-        uint32_t mask = (~(uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(lo, hi), v0))) & 0xffffu;
-        if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
-      }
-    }
-#endif
-    for (; i < n; i++) {
-      uint8_t c = p[i];
-      if ((lo_lut[c & 0x0fu] & hi_lut[c >> 4]) != 0u) return (int32_t)i;
-    }
-    return -1;
+  if (m > 4u && m <= 8u) {
+    uint32_t hit = verin_scan_nibble8_first(p, i, n, s, m, 1);
+    return hit < n ? (int32_t)hit : -1;
   }
 #endif
-  uint8_t tbl[256];
-  memset(tbl, 0, sizeof(tbl));
-  for (uint32_t k = 0; k < m; k++) tbl[s[k]] = 1;
-  for (; i < n; i++) {
-    if (tbl[p[i]]) return (int32_t)i;
-  }
-  return -1;
+  uint8_t bm[32];
+  memset(bm, 0, sizeof(bm));
+  for (uint32_t k = 0; k < m; k++) bm[s[k] >> 3] |= (uint8_t)(1u << (s[k] & 7u));
+  uint32_t hit = verin_scan_bitmap256_first(p, i, n, bm, 1);
+  return hit < n ? (int32_t)hit : -1;
 }
 
 int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle) {
@@ -2780,9 +2689,13 @@ VerinVal verin_cursor_take_until_any(VerinRtHeader* h, VerinVal cv, VerinVal set
     c->pos = pos;
     return verin_str_view_arena(h, (const char*)(p + start), pos - start);
   }
-  uint8_t tbl[256]; memset(tbl, 0, sizeof(tbl));
-  for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
-  while (pos < len && !tbl[p[pos]]) pos++;
+  if (m <= 8u) {
+    pos = verin_scan_nibble8_first(p, pos, len, s, m, 1);
+  } else {
+    uint8_t bm[32]; memset(bm, 0, sizeof(bm));
+    for (uint32_t i = 0; i < m; i++) bm[s[i] >> 3] |= (uint8_t)(1u << (s[i] & 7u));
+    pos = verin_scan_bitmap256_first(p, pos, len, bm, 1);
+  }
   c->pos = pos;
   return verin_str_view_arena(h, (const char*)(p + start), pos - start);
 }
@@ -2849,9 +2762,13 @@ int32_t verin_cursor_skip_while_in(VerinRtHeader* h, VerinVal cv, VerinVal setv)
     c->pos = pos;
     return (int32_t)(pos - start);
   }
-  uint8_t tbl[256]; memset(tbl, 0, sizeof(tbl));
-  for (uint32_t i = 0; i < m; i++) tbl[s[i]] = 1;
-  while (pos < len && tbl[p[pos]]) pos++;
+  if (m <= 8u) {
+    pos = verin_scan_nibble8_first(p, pos, len, s, m, 0);
+  } else {
+    uint8_t bm[32]; memset(bm, 0, sizeof(bm));
+    for (uint32_t i = 0; i < m; i++) bm[s[i] >> 3] |= (uint8_t)(1u << (s[i] & 7u));
+    pos = verin_scan_bitmap256_first(p, pos, len, bm, 0);
+  }
   c->pos = pos;
   return (int32_t)(pos - start);
 }

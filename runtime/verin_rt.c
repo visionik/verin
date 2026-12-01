@@ -2161,6 +2161,229 @@ int32_t verin_str_match_num(VerinRtHeader* h, VerinVal sv, int32_t kind) {
   return verin_match_num_raw(s->ptr, s->len, kind);
 }
 
+/* Exact 256-bit byte-set scanner: returns first pos in [start, len) whose membership == want_in (or len).
+ * Uses AVX2 (32B/iter), SSSE3 (16B/iter), or WASM SIMD128 (16B/iter) vpshufb/swizzle bitmap lookup. */
+static inline uint32_t verin_scan_bitmap256_first(
+    const uint8_t* p, uint32_t start, uint32_t len, const uint8_t bm[32], int want_in) {
+  uint32_t pos = start;
+#if defined(__AVX2__) || defined(__SSSE3__) || defined(__wasm_simd128__)
+  if (len - pos >= 16u) {
+    uint64_t hi2 = 0, hi3 = 0;
+    memcpy(&hi2, bm + 16, 8);
+    memcpy(&hi3, bm + 24, 8);
+    int ascii_only = ((hi2 | hi3) == 0ULL);
+#if defined(__AVX2__)
+    if (len - pos >= 32u) {
+      const __m256i vbm0 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)bm));
+      const __m256i vbit = _mm256_setr_epi8(
+        1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0,
+        1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
+      const __m256i m07 = _mm256_set1_epi8(0x07);
+      const __m256i m0f = _mm256_set1_epi8(0x0f);
+      const __m256i m80 = _mm256_set1_epi8((char)0x80);
+      const __m256i zero = _mm256_setzero_si256();
+      if (ascii_only) {
+        for (; pos + 32u <= len; pos += 32u) {
+          __m256i v = _mm256_loadu_si256((const __m256i*)(p + pos));
+          __m256i idx = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(v, 3), m0f), _mm256_and_si256(v, m80));
+          __m256i lut = _mm256_shuffle_epi8(vbm0, idx);
+          __m256i bit = _mm256_shuffle_epi8(vbit, _mm256_and_si256(v, m07));
+          uint32_t miss = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lut, bit), zero));
+          uint32_t stop = want_in ? ~miss : miss;
+          if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+        }
+      } else {
+        const __m256i vbm1 = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)(bm + 16)));
+        for (; pos + 32u <= len; pos += 32u) {
+          __m256i v = _mm256_loadu_si256((const __m256i*)(p + pos));
+          __m256i bidx = _mm256_and_si256(_mm256_srli_epi16(v, 3), m0f);
+          __m256i hif = _mm256_and_si256(v, m80);
+          __m256i lut0 = _mm256_shuffle_epi8(vbm0, _mm256_or_si256(bidx, hif));
+          __m256i lut1 = _mm256_shuffle_epi8(vbm1, _mm256_or_si256(bidx, _mm256_xor_si256(hif, m80)));
+          __m256i bit = _mm256_shuffle_epi8(vbit, _mm256_and_si256(v, m07));
+          uint32_t miss = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(_mm256_or_si256(lut0, lut1), bit), zero));
+          uint32_t stop = want_in ? ~miss : miss;
+          if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+        }
+      }
+    }
+#endif
+#if defined(__SSSE3__)
+    if (len - pos >= 16u) {
+      const __m128i vbm0 = _mm_loadu_si128((const __m128i*)bm);
+      const __m128i vbit = _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, (char)0x80, 0, 0, 0, 0, 0, 0, 0, 0);
+      const __m128i m07 = _mm_set1_epi8(0x07);
+      const __m128i m0f = _mm_set1_epi8(0x0f);
+      const __m128i m80 = _mm_set1_epi8((char)0x80);
+      const __m128i zero = _mm_setzero_si128();
+      if (ascii_only) {
+        for (; pos + 16u <= len; pos += 16u) {
+          __m128i v = _mm_loadu_si128((const __m128i*)(p + pos));
+          __m128i idx = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(v, 3), m0f), _mm_and_si128(v, m80));
+          __m128i lut = _mm_shuffle_epi8(vbm0, idx);
+          __m128i bit = _mm_shuffle_epi8(vbit, _mm_and_si128(v, m07));
+          uint32_t miss = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(lut, bit), zero));
+          uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
+          if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+        }
+      } else {
+        const __m128i vbm1 = _mm_loadu_si128((const __m128i*)(bm + 16));
+        for (; pos + 16u <= len; pos += 16u) {
+          __m128i v = _mm_loadu_si128((const __m128i*)(p + pos));
+          __m128i bidx = _mm_and_si128(_mm_srli_epi16(v, 3), m0f);
+          __m128i hif = _mm_and_si128(v, m80);
+          __m128i lut0 = _mm_shuffle_epi8(vbm0, _mm_or_si128(bidx, hif));
+          __m128i lut1 = _mm_shuffle_epi8(vbm1, _mm_or_si128(bidx, _mm_xor_si128(hif, m80)));
+          __m128i bit = _mm_shuffle_epi8(vbit, _mm_and_si128(v, m07));
+          uint32_t miss = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(_mm_or_si128(lut0, lut1), bit), zero));
+          uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
+          if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+        }
+      }
+    }
+#elif defined(__wasm_simd128__)
+    if (len - pos >= 16u) {
+      const v128_t vbm0 = wasm_v128_load(bm);
+      const v128_t vbit = wasm_i8x16_const(1, 2, 4, 8, 16, 32, 64, (int8_t)-128, 0, 0, 0, 0, 0, 0, 0, 0);
+      const v128_t m07 = wasm_i8x16_splat(0x07);
+      const v128_t m1f = wasm_i8x16_splat(0x1f);
+      const v128_t zero = wasm_i8x16_splat(0);
+      if (ascii_only) {
+        for (; pos + 16u <= len; pos += 16u) {
+          v128_t v = wasm_v128_load(p + pos);
+          v128_t idx = wasm_v128_and(wasm_u16x8_shr(v, 3), m1f);
+          v128_t lut = wasm_i8x16_swizzle(vbm0, idx);
+          v128_t bit = wasm_i8x16_swizzle(vbit, wasm_v128_and(v, m07));
+          uint32_t miss = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(lut, bit), zero));
+          uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
+          if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+        }
+      } else {
+        const v128_t vbm1 = wasm_v128_load(bm + 16);
+        const v128_t m10 = wasm_i8x16_splat(0x10);
+        for (; pos + 16u <= len; pos += 16u) {
+          v128_t v = wasm_v128_load(p + pos);
+          v128_t idx0 = wasm_v128_and(wasm_u16x8_shr(v, 3), m1f);
+          v128_t lut = wasm_v128_or(wasm_i8x16_swizzle(vbm0, idx0), wasm_i8x16_swizzle(vbm1, wasm_v128_xor(idx0, m10)));
+          v128_t bit = wasm_i8x16_swizzle(vbit, wasm_v128_and(v, m07));
+          uint32_t miss = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(lut, bit), zero));
+          uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
+          if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+        }
+      }
+    }
+#endif
+  }
+#endif
+  for (; pos < len; pos++) {
+    uint8_t c = p[pos];
+    int in = (bm[c >> 3] & (uint8_t)(1u << (c & 7u))) != 0;
+    if (in == want_in) return pos;
+  }
+  return len;
+}
+
+/* Zero-false-positive 2-table nibble-LUT scanner for 5..8 distinct bytes (AVX2 / SSSE3 / WASM SIMD128). */
+static inline uint32_t verin_scan_nibble8_first(
+    const uint8_t* p, uint32_t start, uint32_t len, const uint8_t* s, uint32_t m, int want_in) {
+  uint32_t pos = start;
+  uint8_t lo_lut[16] = {0}, hi_lut[16] = {0};
+  for (uint32_t k = 0; k < m; k++) {
+    lo_lut[s[k] & 0x0fu] |= (uint8_t)(1u << k);
+    hi_lut[s[k] >> 4]    |= (uint8_t)(1u << k);
+  }
+#if defined(__AVX2__)
+  if (len - pos >= 32u) {
+    const __m256i vlo = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)lo_lut));
+    const __m256i vhi = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)hi_lut));
+    const __m256i m0f = _mm256_set1_epi8(0x0f);
+    const __m256i v0 = _mm256_setzero_si256();
+    for (; pos + 32u <= len; pos += 32u) {
+      __m256i ch = _mm256_loadu_si256((const __m256i*)(p + pos));
+      __m256i lo = _mm256_shuffle_epi8(vlo, _mm256_and_si256(ch, m0f));
+      __m256i hi = _mm256_shuffle_epi8(vhi, _mm256_and_si256(_mm256_srli_epi16(ch, 4), m0f));
+      uint32_t miss = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), v0));
+      uint32_t stop = want_in ? ~miss : miss;
+      if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+    }
+  }
+#endif
+#if defined(__SSSE3__)
+  if (len - pos >= 16u) {
+    const __m128i vlo = _mm_loadu_si128((const __m128i*)lo_lut);
+    const __m128i vhi = _mm_loadu_si128((const __m128i*)hi_lut);
+    const __m128i m0f = _mm_set1_epi8(0x0f);
+    const __m128i v0 = _mm_setzero_si128();
+    for (; pos + 16u <= len; pos += 16u) {
+      __m128i ch = _mm_loadu_si128((const __m128i*)(p + pos));
+      __m128i lo = _mm_shuffle_epi8(vlo, _mm_and_si128(ch, m0f));
+      __m128i hi = _mm_shuffle_epi8(vhi, _mm_and_si128(_mm_srli_epi16(ch, 4), m0f));
+      uint32_t miss = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(lo, hi), v0));
+      uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
+      if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+    }
+  }
+#elif defined(__wasm_simd128__)
+  if (len - pos >= 16u) {
+    const v128_t vlo = wasm_v128_load(lo_lut);
+    const v128_t vhi = wasm_v128_load(hi_lut);
+    const v128_t m0f = wasm_i8x16_splat(0x0f);
+    const v128_t v0 = wasm_i8x16_splat(0);
+    for (; pos + 16u <= len; pos += 16u) {
+      v128_t ch = wasm_v128_load(p + pos);
+      v128_t lo = wasm_i8x16_swizzle(vlo, wasm_v128_and(ch, m0f));
+      v128_t hi = wasm_i8x16_swizzle(vhi, wasm_v128_and(wasm_u16x8_shr(ch, 4), m0f));
+      uint32_t miss = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(lo, hi), v0));
+      uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
+      if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
+    }
+  }
+#endif
+  for (; pos < len; pos++) {
+    uint8_t c = p[pos];
+    int in = (lo_lut[c & 0x0fu] & hi_lut[c >> 4]) != 0u;
+    if (in == want_in) return pos;
+  }
+  return len;
+}
+
+static inline int32_t verin_rfind_byte_raw(const uint8_t* p, uint32_t n, uint8_t b) {
+  int32_t i = (int32_t)n;
+#if defined(__wasm_simd128__)
+  if (i >= 16) {
+    v128_t vb = wasm_i8x16_splat((int8_t)b);
+    while (i >= 16) {
+      i -= 16;
+      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
+      if (mask != 0) return i + (31 - __builtin_clz((unsigned)mask));
+    }
+  }
+#elif defined(__AVX2__)
+  if (i >= 32) {
+    __m256i vb = _mm256_set1_epi8((char)b);
+    while (i >= 32) {
+      i -= 32;
+      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
+      if (mask != 0u) return i + (31 - __builtin_clz(mask));
+    }
+  }
+#endif
+#if defined(__SSE2__)
+  if (i >= 16) {
+    __m128i vb = _mm_set1_epi8((char)b);
+    while (i >= 16) {
+      i -= 16;
+      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
+      if (mask != 0u) return i + (31 - __builtin_clz(mask));
+    }
+  }
+#endif
+  for (i = i - 1; i >= 0; i--) {
+    if (p[i] == b) return i;
+  }
+  return -1;
+}
+
 int32_t verin_str_matches(VerinRtHeader* h, VerinVal sv, VerinVal pat_v) {
   VerinStr* s = verin_val_to_sstr(h, sv);
   VerinStr* p = verin_val_to_sstr(h, pat_v);
@@ -2176,12 +2399,7 @@ int32_t verin_str_matches(VerinRtHeader* h, VerinVal sv, VerinVal pat_v) {
   }
   if (ent && ent->is_charclass) {
     if (ent->require_nonempty && s->len == 0) return 0;
-    const uint64_t* bm = ent->bitmap;
-    for (uint32_t i = 0; i < s->len; i++) {
-      uint8_t c = (uint8_t)s->ptr[i];
-      if ((bm[c >> 6] & (1ULL << (c & 63u))) == 0) return 0;
-    }
-    return 1;
+    return verin_scan_bitmap256_first((const uint8_t*)s->ptr, 0u, s->len, (const uint8_t*)ent->bitmap, 0) == s->len ? 1 : 0;
   }
   regex_t* re = ent ? &ent->re : NULL;
   regex_t tmp_re;
@@ -2199,11 +2417,7 @@ int32_t verin_str_matches(VerinRtHeader* h, VerinVal sv, VerinVal pat_v) {
       verin_re_cache[slot].require_nonempty = req_ne;
       memcpy(verin_re_cache[slot].bitmap, bm, sizeof(bm));
       if (req_ne && s->len == 0) return 0;
-      for (uint32_t i = 0; i < s->len; i++) {
-        uint8_t c = (uint8_t)s->ptr[i];
-        if ((bm[c >> 6] & (1ULL << (c & 63u))) == 0) return 0;
-      }
-      return 1;
+      return verin_scan_bitmap256_first((const uint8_t*)s->ptr, 0u, s->len, (const uint8_t*)bm, 0) == s->len ? 1 : 0;
     }
     char cpat[512];
     size_t out = 0;
@@ -5021,30 +5235,7 @@ int32_t verin_str_eq_nocase(VerinRtHeader* h, VerinVal av, VerinVal bv) {
 int32_t verin_str_find_last_byte(VerinRtHeader* h, VerinVal sv, int32_t ch) {
   if (verin_is_tbuf_v(sv)) return verin_bytes_find_last(h, sv, ch);
   VerinStr* s = verin_val_to_sstr(h, sv);
-  uint32_t i = s->len;
-  const char* p = s->ptr;
-#if defined(__wasm_simd128__)
-  v128_t needle = wasm_i8x16_splat((int8_t)(ch & 0xff));
-  while (i >= 16u) {
-    i -= 16u;
-    uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), needle));
-    if (m != 0u) return (int32_t)(i + (uint32_t)(31 - __builtin_clz(m)));
-  }
-#elif defined(__SSE2__)
-  __m128i needle = _mm_set1_epi8((char)(ch & 0xff));
-  while (i >= 16u) {
-    i -= 16u;
-    __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
-    uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, needle));
-    if (m != 0u) return (int32_t)(i + (uint32_t)(31 - __builtin_clz(m)));
-  }
-#endif
-  unsigned char target = (unsigned char)(ch & 0xff);
-  while (i > 0u) {
-    i--;
-    if ((unsigned char)p[i] == target) return (int32_t)i;
-  }
-  return -1;
+  return verin_rfind_byte_raw((const uint8_t*)s->ptr, s->len, (uint8_t)(ch & 0xff));
 }
 
 int32_t verin_str_find_last(VerinRtHeader* h, VerinVal sv, VerinVal sub_v) {
