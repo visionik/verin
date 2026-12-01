@@ -10,6 +10,10 @@ pure fn hasMeta(s: str, start: int, end: int): bool {
 }
 
 pure fn hasSlash(s: str, start: int, end: int): bool {
+  if end - start >= 16 {
+    idx = s.find("/", start)
+    return idx >= 0 && idx < end
+  }
   for i in start..end {
     if s.byte(i) == 47 { return true }
   }
@@ -44,29 +48,37 @@ export pure fn match(pattern: str, text: str): bool {
   pn = pattern.len
   tn = text.len
 
-  // Fast path 1: pure literal (no *, ?, [)
-  if !hasMeta(pattern, 0, pn) {
-    return pn == tn && eqSlice(pattern, 0, text, 0, pn)
+  // Single-pass scan for first glob metacharacter (`*`, `?`, `[`)
+  firstMeta = -1
+  for fi in 0..pn {
+    fc = pattern.byte(fi)
+    if fc == 42 || fc == 63 || fc == 91 {
+      firstMeta = fi
+      break
+    }
+  }
+
+  // Fast path 1: pure literal (no *, ?, [) -> SIMD str eq
+  if firstMeta < 0 {
+    return pattern == text
   }
 
   // Fast path 2: `*.ext` (single leading `*`, literal rest without `/`)
-  if pn >= 2 && pattern.byte(0) == 42 && !hasMeta(pattern, 1, pn) && !hasSlash(pattern, 1, pn) {
+  if firstMeta == 0 && pn >= 2 && pattern.byte(0) == 42 && !hasMeta(pattern, 1, pn) && !hasSlash(pattern, 1, pn) {
     sfxLen = pn - 1
     if tn < sfxLen || hasSlash(text, 0, tn) { return false }
     return eqSlice(pattern, 1, text, tn - sfxLen, sfxLen)
   }
 
   // Fast path 3: `prefix/**` (literal prefix + `/**`)
-  if pn >= 3 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
+  if firstMeta == pn - 2 && pn >= 3 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
     preLen = pn - 3
-    if !hasMeta(pattern, 0, preLen) {
-      if tn <= preLen || text.byte(preLen) != 47 { return false }
-      return eqSlice(pattern, 0, text, 0, preLen)
-    }
+    if tn <= preLen || text.byte(preLen) != 47 { return false }
+    return eqSlice(pattern, 0, text, 0, preLen)
   }
 
   // Fast path 4: `**/...` patterns (zero-alloc)
-  if pn >= 4 && pattern.byte(0) == 42 && pattern.byte(1) == 42 && pattern.byte(2) == 47 {
+  if firstMeta == 0 && pn >= 4 && pattern.byte(0) == 42 && pattern.byte(1) == 42 && pattern.byte(2) == 47 {
     // 4a: `**/seg/**` (literal segment bounded by slashes anywhere in text)
     if pn >= 7 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
       segLen = pn - 6
@@ -76,9 +88,10 @@ export pure fn match(pattern: str, text: str): bool {
           if (pos == 0 || text.byte(pos - 1) == 47) && text.byte(pos + segLen) == 47 {
             if eqSlice(pattern, 3, text, pos, segLen) { return true }
           }
-          // Jump to next slash
-          while pos < tn && text.byte(pos) != 47 { pos += 1 }
-          pos += 1
+          // SIMD jump to next slash
+          nextSl = text.find("/", pos)
+          if nextSl < 0 { break }
+          pos = nextSl + 1
         }
         return false
       }
@@ -99,15 +112,7 @@ export pure fn match(pattern: str, text: str): bool {
   }
 
   // Fast path 5: literal prefix + `[class]` + `*` + literal suffix (e.g. `src/[a-z]*.verin`, zero-alloc!)
-  firstMeta = -1
-  for fi in 0..pn {
-    fc = pattern.byte(fi)
-    if fc == 42 || fc == 63 || fc == 91 {
-      firstMeta = fi
-      break
-    }
-  }
-  if firstMeta >= 0 && pattern.byte(firstMeta) == 91 {
+  if pattern.byte(firstMeta) == 91 {
     close = -1
     for ci in (firstMeta + 1)..pn {
       if pattern.byte(ci) == 93 { close = ci; break }
