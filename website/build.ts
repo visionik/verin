@@ -613,7 +613,7 @@ function renderFooter(): string {
   return `<footer class="footer">
   <div class="container footer-inner">
     <div>
-      <strong>verin-lang.org</strong> &middot; MIT License &middot; Served by a verified Verin HTTP/2 + HTTP/1.1 WASM server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.verin</code></a>) behind Cloudflare.
+      <strong>verin-lang.org</strong> &middot; MIT License &middot; Served by a pure-Verin HTTP/2 + HTTP/1.1 server binary (formally BFS analyzed) (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.verin</code></a>) behind Cloudflare.
     </div>
     <div class="footer-links">
       <a href="/playground">Playground</a>
