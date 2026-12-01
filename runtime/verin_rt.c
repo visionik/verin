@@ -2664,7 +2664,75 @@ void verin_tbuf_fill(VerinRtHeader* h, VerinVal tv, VerinVal val) {
   (void)h;
   if (verin_is_tbuf_v(tv)) {
     VerinTypedBuf* tb = verin_as_tbuf(tv);
-    for (uint32_t i = 0; i < tb->len; i++) verin_tbuf_write_elem(tb, i, val);
+    uint32_t n = tb->len;
+    if (n == 0u) return;
+    double d = verin_unbox_f64(val);
+    switch (tb->elem_kind) {
+      case VERIN_ELEM_U8:
+        memset(tb->data, (uint8_t)((int64_t)d & 0xff), n);
+        return;
+      case VERIN_ELEM_I8:
+        memset(tb->data, (int8_t)(int64_t)d, n);
+        return;
+      case VERIN_ELEM_I32:
+      case VERIN_ELEM_U32:
+      case VERIN_ELEM_F32: {
+        uint32_t w;
+        if (tb->elem_kind == VERIN_ELEM_F32) {
+          float f = (float)d;
+          memcpy(&w, &f, 4);
+        } else if (tb->elem_kind == VERIN_ELEM_I32) {
+          int32_t iv = (int32_t)(int64_t)d;
+          memcpy(&w, &iv, 4);
+        } else {
+          w = (uint32_t)(int64_t)d;
+        }
+        uint32_t* dp = (uint32_t*)tb->data;
+        uint32_t i = 0;
+#if defined(__wasm_simd128__)
+        v128_t vw = wasm_i32x4_splat((int32_t)w);
+        for (; i + 4u <= n; i += 4u) wasm_v128_store(dp + i, vw);
+#elif defined(__AVX2__)
+        __m256i vw = _mm256_set1_epi32((int)w);
+        for (; i + 8u <= n; i += 8u) _mm256_storeu_si256((__m256i*)(dp + i), vw);
+#elif defined(__SSE2__)
+        __m128i vw = _mm_set1_epi32((int)w);
+        for (; i + 4u <= n; i += 4u) _mm_storeu_si128((__m128i*)(dp + i), vw);
+#endif
+        for (; i < n; i++) dp[i] = w;
+        return;
+      }
+      case VERIN_ELEM_F64:
+      case VERIN_ELEM_I64:
+      case VERIN_ELEM_U64: {
+        uint64_t w;
+        if (tb->elem_kind == VERIN_ELEM_F64) {
+          memcpy(&w, &d, 8);
+        } else if (tb->elem_kind == VERIN_ELEM_I64) {
+          int64_t iv = (int64_t)d;
+          memcpy(&w, &iv, 8);
+        } else {
+          w = (uint64_t)(int64_t)d;
+        }
+        uint64_t* dp = (uint64_t*)tb->data;
+        uint32_t i = 0;
+#if defined(__wasm_simd128__)
+        v128_t vw = wasm_i64x2_splat((int64_t)w);
+        for (; i + 2u <= n; i += 2u) wasm_v128_store(dp + i, vw);
+#elif defined(__AVX2__)
+        __m256i vw = _mm256_set1_epi64x((long long)w);
+        for (; i + 4u <= n; i += 4u) _mm256_storeu_si256((__m256i*)(dp + i), vw);
+#elif defined(__SSE2__)
+        __m128i vw = _mm_set1_epi64x((long long)w);
+        for (; i + 2u <= n; i += 2u) _mm_storeu_si128((__m128i*)(dp + i), vw);
+#endif
+        for (; i < n; i++) dp[i] = w;
+        return;
+      }
+      default:
+        for (uint32_t i = 0; i < n; i++) verin_tbuf_write_elem(tb, i, val);
+        return;
+    }
   } else if (verin_is_list_v(tv)) {
     VerinList* l = verin_as_list(tv);
     for (uint32_t i = 0; i < l->len; i++) l->items[i] = val;

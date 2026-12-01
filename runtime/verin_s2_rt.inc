@@ -504,10 +504,43 @@ VerinVal verin_bytes_base64_decode(VerinRtHeader* h, VerinVal sv, int url_safe) 
   const char* p = s->ptr; uint32_t n = s->len;
   while (n > 0 && (p[0] == ' ' || p[0] == '\t' || p[0] == '\r' || p[0] == '\n')) { p++; n--; }
   while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\r' || p[n - 1] == '\n')) n--;
-  uint32_t max_out = ((n + 3) / 4) * 3;
-  uint8_t* tmp = (uint8_t*)verin_arena_alloc(&h->arena, max_out + 1);
-  uint32_t o = 0, acc = 0; int bits = 0;
-  for (uint32_t i = 0; i < n; i++) {
+  uint32_t max_out = ((n + 3u) / 4u) * 3u;
+  VerinVal outv = verin_tbuf_new(h, VERIN_ELEM_U8, 0, (int32_t)(max_out + 4u), 0, VERIN_NULL);
+  VerinTypedBuf* out_tb = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
+  uint8_t* tmp = out_tb->data;
+  uint32_t i = 0, o = 0, acc = 0; int bits = 0;
+#if defined(__SSSE3__)
+  if (n >= 16u) {
+    __m128i vAm1 = _mm_set1_epi8('A' - 1), vZp1 = _mm_set1_epi8('Z' + 1), vA = _mm_set1_epi8('A');
+    __m128i vam1 = _mm_set1_epi8('a' - 1), vzp1 = _mm_set1_epi8('z' + 1), va = _mm_set1_epi8('a' - 26);
+    __m128i v0m1 = _mm_set1_epi8('0' - 1), v9p1 = _mm_set1_epi8('9' + 1), v0 = _mm_set1_epi8(4);
+    __m128i vc62 = _mm_set1_epi8(url_safe ? '-' : '+'), vc63 = _mm_set1_epi8(url_safe ? '_' : '/');
+    __m128i v62 = _mm_set1_epi8(62), v63 = _mm_set1_epi8(63);
+    __m128i m_ab = _mm_set1_epi32(0x01400140);
+    __m128i m_cd = _mm_set1_epi32(0x00011000);
+    __m128i pack = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
+    while (i + 16u <= n) {
+      __m128i in = _mm_loadu_si128((const __m128i*)(p + i));
+      __m128i is_up = _mm_and_si128(_mm_cmpgt_epi8(in, vAm1), _mm_cmpgt_epi8(vZp1, in));
+      __m128i is_lo = _mm_and_si128(_mm_cmpgt_epi8(in, vam1), _mm_cmpgt_epi8(vzp1, in));
+      __m128i is_dg = _mm_and_si128(_mm_cmpgt_epi8(in, v0m1), _mm_cmpgt_epi8(v9p1, in));
+      __m128i is_62 = _mm_cmpeq_epi8(in, vc62);
+      __m128i is_63 = _mm_cmpeq_epi8(in, vc63);
+      __m128i ok = _mm_or_si128(_mm_or_si128(is_up, is_lo), _mm_or_si128(is_dg, _mm_or_si128(is_62, is_63)));
+      if (__builtin_expect(_mm_movemask_epi8(ok) != 0xffff, 0)) break;
+      __m128i v = _mm_or_si128(
+        _mm_or_si128(_mm_and_si128(is_up, _mm_sub_epi8(in, vA)), _mm_and_si128(is_lo, _mm_sub_epi8(in, va))),
+        _mm_or_si128(_mm_and_si128(is_dg, _mm_add_epi8(in, v0)), _mm_or_si128(_mm_and_si128(is_62, v62), _mm_and_si128(is_63, v63)))
+      );
+      __m128i m0 = _mm_maddubs_epi16(v, m_ab);
+      __m128i m1 = _mm_madd_epi16(m0, m_cd);
+      _mm_storeu_si128((__m128i*)(tmp + o), _mm_shuffle_epi8(m1, pack));
+      i += 16u;
+      o += 12u;
+    }
+  }
+#endif
+  for (; i < n; i++) {
     uint8_t c = (uint8_t)p[i];
     if (c == '=') break;
     int v = -1;
@@ -523,7 +556,8 @@ VerinVal verin_bytes_base64_decode(VerinRtHeader* h, VerinVal sv, int url_safe) 
     bits += 6;
     if (bits >= 8) { bits -= 8; tmp[o++] = (uint8_t)((acc >> bits) & 0xff); }
   }
-  return verin_make_bytes(h, tmp, o);
+  out_tb->len = o;
+  return outv;
 }
 
 int32_t verin_bytes_utf8_valid(VerinRtHeader* h, VerinVal bv) {
