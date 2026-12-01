@@ -3988,6 +3988,32 @@ VerinVal verin_str_builder_push_int(VerinRtHeader* h, VerinVal b, double v) {
   return verin_str_builder_push(h, b, verin_str_lit(h, tmp, len));
 }
 
+VerinVal verin_str_builder_push_slice(VerinRtHeader* h, VerinVal b, VerinVal sv, int32_t lo, int32_t hi) {
+  if (__builtin_expect(verin_is_tbuf_v(b) && verin_is_str(sv), 1)) {
+    VerinTypedBuf* tb = verin_as_tbuf(b);
+    if (__builtin_expect((tb->flags & VERIN_STR_BUILDER) != 0, 1)) {
+      VerinStr* s = verin_as_str(sv);
+      int32_t n = (int32_t)s->len;
+      if (lo < 0) lo += n;
+      if (lo < 0) lo = 0;
+      if (lo > n) lo = n;
+      if (hi < 0) hi += n;
+      if (hi < 0) hi = 0;
+      if (hi > n) hi = n;
+      if (hi <= lo) return b;
+      uint32_t slen = (uint32_t)(hi - lo);
+      if (__builtin_expect(tb->len + slen > tb->cap || (tb->flags & VERIN_TBUF_SLICE), 0)) {
+        verin_tbuf_grow(h, tb, tb->len + slen);
+      }
+      memcpy(tb->data + tb->len, s->ptr + lo, slen);
+      tb->len += slen;
+      return b;
+    }
+  }
+  if (verin_is_list_v(b)) return verin_list_push(h, b, verin_str_slice3(h, sv, lo, hi));
+  return verin_tbuf_push(h, b, verin_str_slice3(h, sv, lo, hi));
+}
+
 VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v) {
   static const char HEX[16] = "0123456789abcdef";
   char tmp[24];

@@ -253,8 +253,8 @@ const tsGlob = benchTs((n) => {
 });
 
 // Benchmark 2: Fast wasm-rt (Built-in C vs Pure Verin)
-const builtinFast = compile(builtinBenchSrc, { baseDir: ROOT, mode: "fast", runtime: "wasm-rt", fuelMetering: "none" });
-const verinFast = compile(verinStdBenchSrc, { baseDir: ROOT, mode: "fast", runtime: "wasm-rt", fuelMetering: "none" });
+const builtinFast = compile(builtinBenchSrc, { baseDir: ROOT, mode: "fast", runtime: "wasm-rt", fuelMetering: "loops" });
+const verinFast = compile(verinStdBenchSrc, { baseDir: ROOT, mode: "fast", runtime: "wasm-rt", fuelMetering: "loops" });
 
 function benchWasmRt(wasm: Uint8Array, viewName: string): { ms: number; sum: number } {
   const m = createWasmRtMachine(wasm, { fuel: 50_000_000 });
@@ -290,8 +290,8 @@ assert.equal(wVerinGlob.sum, tsGlob.sum);
 // Benchmark 3: LLVM Native O3 (Built-in C vs Pure Verin)
 const tc = detectLlvmToolchain();
 const dir = mkdtempSync(join(tmpdir(), "verin-stdlib-bench-"));
-function benchNative(src: string, label: string): { pathMs: number; ipMs: number; globMs: number } {
-  const { checked } = compile(src, { baseDir: ROOT, mode: "fast", fuelMetering: "none" });
+function benchNative(src: string, label: string, fuelMetering: "full" | "loops" | "off" = "loops"): { pathMs: number; ipMs: number; globMs: number } {
+  const { checked } = compile(src, { baseDir: ROOT, mode: "fast", fuelMetering });
   const libPath = join(dir, `lib${label}.a`);
   const hdrPath = join(dir, `${label}.h`);
   buildNativeBinary(checked, {
@@ -301,7 +301,8 @@ function benchNative(src: string, label: string): { pathMs: number; ipMs: number
     optLevel: "O3",
     lto: "off",
     noCache: true,
-    fuelMetering: "none",
+    mode: "fast",
+    fuelMetering,
   });
   const cPath = join(dir, `${label}.c`);
   const binPath = join(dir, label);

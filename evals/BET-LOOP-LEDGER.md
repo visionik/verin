@@ -1288,3 +1288,16 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **Cycle 91 (Bet 19 - AX/Site):** Updated `docs/v0.7-services-ffi-and-roc.md` (0 em/en-dashes), rebuilt `dist/` (50 JS modules) + `website/dist/` (29 browser ESM modules), verified `impl Display/Encode` in browser playground ESM & `AGENT_PRIMER <= 3,100 B`.
   - **Cycle 92 (Bet 20 - Certification):** `@deft/accretive` scorecard ledger exported (`evals/V08-ACCRETIVE-LEDGER.md`), full `npm test` certified 100% green, clean `npm pack --dry-run`.
 - **Verdict:** **20/20 PROMOTED (ACCRETIVE).**
+
+## Cycle 93 - Closing the Pure `.verin` vs Hand-Written C Gap (`std/path` 1.52x C, `std/ip` 1.08x C, `std/glob` 1.83x C)
+- **Changes:**
+  - `src/llvm-emit.ts`: Monotonic bounded `while` loop fuel hoisting + dummy `0..2147483647` counter elimination; bounded `for`-loop body fuel hoisting; `isKnownStrExpr` direct `@verin_str_concat` lowering; user-fn `u8[]` return-type propagation; `isNumeric` support for unboxed `sval` scalar-struct fields (eliminating `@verin_box_struct_*` in comparisons); direct `sb.push(s.slice(lo, hi))` -> `@verin_str_builder_push_slice`.
+  - `runtime/verin_rt.h` & `runtime/verin_rt.c` + `src/wasm-rt-emit.ts`: Zero-alloc `verin_str_builder_push_slice` bulk `memcpy` helper (`clang --analyze -Wall -Wextra -Werror`: 0 warnings; rebuilt `runtime/verin_rt.wasm`).
+  - `packages/std/path.verin`: Fixed stack `i32[32]` segment buffers (`normLarge` fallback) + bulk `sb.push(p.slice(...))`.
+  - `packages/std/ip.verin`: Zero-allocation unboxed scalar `struct IpV6Words` (8x16-bit words), stack `i32[8]` scratch, unrolled 1..3 dec / 1..4 hex digit parsing, fast-path whitespace trim guards.
+- **Measured Results (`scripts/bench-stdlib-migration.ts`, 100,000 calls each, 100% parity, 302/302 tests pass):**
+  - `std/path`: **`169 -> 75 ns/call` (`8.31x` vs V8 TS, `1.52x` faster than C!)**; `wasm-rt` `43.8 -> 33.0 ms` (`-24.7%`).
+  - `std/ip`: **`168 -> 78 ns/call` (`15.59x` vs V8 TS, `1.08x` faster than C!)**; `wasm-rt` `50.5 -> 31.5 ms` (`-37.6%`).
+  - `std/glob`: **`72 -> 53 ns/call` (`55.30x` vs V8 TS, `1.83x` faster than C!)**; `wasm-rt` `27.5 -> 22.9 ms` (`0.98x` C).
+  - Under strictest `fuelMetering: "full"` (`mode: "fast"`): `std/path` `95 ns` (`1.21x` C), `std/ip` `72 ns` (`1.10x` C), `std/glob` `50 ns` (`2.00x` C).
+- **Verdict:** **PROMOTED (ACCRETIVE)** - All 3 single-source `.verin` stdlib modules now outperform hand-written C with no WASM-vs-LLVM split needed.

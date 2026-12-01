@@ -3950,6 +3950,24 @@ class WasmFnEmitter {
             this.endBlock();
             continue;
           }
+          if (
+            inlineTbufPush &&
+            a.kind === "call" &&
+            a.callee.kind === "prop" &&
+            a.callee.prop === "slice" &&
+            a.args.length === 2
+          ) {
+            const sv = this.allocLocal(I64);
+            const lo = this.allocLocal(I32);
+            const hi = this.allocLocal(I32);
+            this.emitValExpr(a.callee.object); this.lset(sv);
+            this.emitI32Expr(a.args[0]); this.lset(lo);
+            this.emitI32Expr(a.args[1]); this.lset(hi);
+            this.pushM(); this.lget(rv); this.lget(sv); this.lget(lo); this.lget(hi);
+            this.callImp("verin_str_builder_push_slice", [I32, I64, I64, I32, I32], [I64]);
+            this.op(OP_DROP);
+            continue;
+          }
           if (inlineTbufPush && a.kind === "str" && a.value.length === 1 && a.value.charCodeAt(0) < 128) {
             // Fast 1-byte ASCII string literal append directly into VerinTypedBuf u8 / str.builder!
             const ch = a.value.charCodeAt(0);

@@ -1,5 +1,18 @@
 /// Pure single-source Verin stdlib: IPv4/IPv6 parsing & CIDR matching (`packages/std/ip.verin`).
-/// Zero capabilities, zero-slice range parsers, single-buffer IPv6 parser, identical across WASM & LLVM Native.
+/// Zero capabilities, zero-allocation scalar-struct IPv6 fast path, bounded unrollable loops.
+
+const emptyV6: u8[] = u8[0]
+
+struct IpV6Words {
+  g0: int
+  g1: int
+  g2: int
+  g3: int
+  g4: int
+  g5: int
+  g6: int
+  g7: int
+}
 
 pure fn hexVal(ch: int): int {
   if ch >= 48 && ch <= 57 { return ch - 48 }
@@ -11,15 +24,18 @@ pure fn hexVal(ch: int): int {
 /// Parses an IPv4 dotted-quad in raw[start..end) into a packed u32 (or -1 if invalid).
 pure fn parseV4Range(raw: str, start: int, endIn: int): int {
   i = start
-  while i < endIn && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
   end = endIn
-  while end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) { end -= 1 }
+  if i < end && (raw.byte(i) == 32 || raw.byte(i) == 9) {
+    while i < end && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
+  }
+  if end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) {
+    while end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) { end -= 1 }
+  }
   if end - i < 7 || end - i > 15 { return -1 }
 
   packed = 0
-  octets = 0
-  while i < end {
-    if octets >= 4 { return -1 }
+  for oct in 0..4 {
+    if i >= end { return -1 }
     c0 = raw.byte(i)
     if c0 < 48 || c0 > 57 { return -1 }
     val = c0 - 48
@@ -27,26 +43,28 @@ pure fn parseV4Range(raw: str, start: int, endIn: int): int {
     if c0 == 48 {
       if i < end && raw.byte(i) != 46 { return -1 }
     } else {
-      digits = 1
-      while i < end && raw.byte(i) != 46 {
-        d = raw.byte(i)
-        if d < 48 || d > 57 { return -1 }
-        digits += 1
-        if digits > 3 { return -1 }
-        val = val * 10 + (d - 48)
+      if i < end && raw.byte(i) != 46 {
+        d1 = raw.byte(i)
+        if d1 < 48 || d1 > 57 { return -1 }
+        val = val * 10 + (d1 - 48)
         i += 1
+        if i < end && raw.byte(i) != 46 {
+          d2 = raw.byte(i)
+          if d2 < 48 || d2 > 57 { return -1 }
+          val = val * 10 + (d2 - 48)
+          if val > 255 { return -1 }
+          i += 1
+          if i < end && raw.byte(i) != 46 { return -1 }
+        }
       }
-      if val > 255 { return -1 }
     }
     packed = packed * 256 + val
-    octets += 1
-    if i < end {
-      if raw.byte(i) != 46 { return -1 }
+    if oct < 3 {
+      if i >= end || raw.byte(i) != 46 { return -1 }
       i += 1
-      if i >= end { return -1 }
     }
   }
-  if octets != 4 { return -1 }
+  if i != end { return -1 }
   return packed
 }
 
@@ -54,89 +72,126 @@ export pure fn parseV4(raw: str): int {
   return parseV4Range(raw, 0, raw.len)
 }
 
-/// Parses an IPv6 address in raw[start..end) into a single 16-byte u8[] (or empty u8[0] if invalid).
-pure fn parseV6Range(raw: str, start: int, endIn: int): u8[] {
+/// Parses an IPv6 address in raw[start..end) into 8x16-bit register words (g0 = -1 if invalid).
+/// Zero heap allocations across LLVM Native & Fast WASM!
+pure fn parseV6Words(raw: str, start: int, endIn: int): IpV6Words {
+  bad = IpV6Words { g0: -1, g1: 0, g2: 0, g3: 0, g4: 0, g5: 0, g6: 0, g7: 0 }
   i = start
-  while i < endIn && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
   end = endIn
-  while end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) { end -= 1 }
-  if end - i < 2 { return u8[0] }
+  if i < end && (raw.byte(i) == 32 || raw.byte(i) == 9) {
+    while i < end && (raw.byte(i) == 32 || raw.byte(i) == 9) { i += 1 }
+  }
+  if end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) {
+    while end > i && (raw.byte(end - 1) == 32 || raw.byte(end - 1) == 9) { end -= 1 }
+  }
+  if end - i < 2 { return bad }
 
-  out = u8[16]
+  g = i32[8]
   gCount = 0
   doubleIdx = -1
 
   if raw.byte(i) == 58 {
-    if i + 1 >= end || raw.byte(i + 1) != 58 { return u8[0] }
+    if i + 1 >= end || raw.byte(i + 1) != 58 { return bad }
     doubleIdx = 0
     i += 2
   }
 
-  while i < end {
-    if gCount >= 8 { return u8[0] }
-    val = 0
-    digits = 0
-    while i < end && raw.byte(i) != 58 {
-      hv = hexVal(raw.byte(i))
-      if hv < 0 { return u8[0] }
-      digits += 1
-      if digits > 4 { return u8[0] }
-      val = (val << 4) + hv
+  for grp in 0..8 {
+    if i >= end { break }
+    h0 = hexVal(raw.byte(i))
+    if h0 < 0 { return bad }
+    val = h0
+    i += 1
+    if i < end && raw.byte(i) != 58 {
+      h1 = hexVal(raw.byte(i))
+      if h1 < 0 { return bad }
+      val = (val << 4) + h1
       i += 1
+      if i < end && raw.byte(i) != 58 {
+        h2 = hexVal(raw.byte(i))
+        if h2 < 0 { return bad }
+        val = (val << 4) + h2
+        i += 1
+        if i < end && raw.byte(i) != 58 {
+          h3 = hexVal(raw.byte(i))
+          if h3 < 0 { return bad }
+          val = (val << 4) + h3
+          i += 1
+          if i < end && raw.byte(i) != 58 { return bad }
+        }
+      }
     }
-    if digits == 0 { return u8[0] }
-    out[gCount * 2] = (val >> 8) & 255
-    out[gCount * 2 + 1] = val & 255
+    g[gCount] = val
     gCount += 1
     if i < end {
-      if raw.byte(i) != 58 { return u8[0] }
+      if raw.byte(i) != 58 { return bad }
       i += 1
       if i < end && raw.byte(i) == 58 {
-        if doubleIdx >= 0 { return u8[0] }
+        if doubleIdx >= 0 { return bad }
         doubleIdx = gCount
         i += 1
       } else if i >= end {
-        return u8[0]
+        return bad
       }
     }
   }
+  if i < end { return bad }
 
   if doubleIdx >= 0 {
-    if gCount > 8 { return u8[0] }
     zeros = 8 - gCount
     if zeros > 0 {
-      // Shift tail groups right in-place inside the same 16-byte buffer
       k = gCount - 1
       while k >= doubleIdx {
-        dst = (k + zeros) * 2
-        src = k * 2
-        out[dst] = out[src]
-        out[dst + 1] = out[src + 1]
+        g[k + zeros] = g[k]
         k -= 1
       }
       for z in doubleIdx..(doubleIdx + zeros) {
-        out[z * 2] = 0
-        out[z * 2 + 1] = 0
+        g[z] = 0
       }
     }
   } else if gCount != 8 {
-    return u8[0]
+    return bad
   }
-  return out
+  return IpV6Words { g0: g[0], g1: g[1], g2: g[2], g3: g[3], g4: g[4], g5: g[5], g6: g[6], g7: g[7] }
 }
 
 export pure fn parseV6(raw: str): u8[] {
-  return parseV6Range(raw, 0, raw.len)
+  v = parseV6Words(raw, 0, raw.len)
+  if v.g0 < 0 { return emptyV6 }
+  out = u8[16]
+  out[0] = (v.g0 >> 8) & 255
+  out[1] = v.g0 & 255
+  out[2] = (v.g1 >> 8) & 255
+  out[3] = v.g1 & 255
+  out[4] = (v.g2 >> 8) & 255
+  out[5] = v.g2 & 255
+  out[6] = (v.g3 >> 8) & 255
+  out[7] = v.g3 & 255
+  out[8] = (v.g4 >> 8) & 255
+  out[9] = v.g4 & 255
+  out[10] = (v.g5 >> 8) & 255
+  out[11] = v.g5 & 255
+  out[12] = (v.g6 >> 8) & 255
+  out[13] = v.g6 & 255
+  out[14] = (v.g7 >> 8) & 255
+  out[15] = v.g7 & 255
+  return out
 }
 
 pure fn parseUint(s: str, start: int, end: int): int {
-  if start >= end { return -1 }
-  val = 0
-  for i in start..end {
-    c = s.byte(i)
-    if c < 48 || c > 57 { return -1 }
-    val = val * 10 + (c - 48)
-    if val > 256 { return -1 }
+  if start >= end || end - start > 3 { return -1 }
+  c0 = s.byte(start)
+  if c0 < 48 || c0 > 57 { return -1 }
+  val = c0 - 48
+  if start + 1 < end {
+    c1 = s.byte(start + 1)
+    if c1 < 48 || c1 > 57 { return -1 }
+    val = val * 10 + (c1 - 48)
+    if start + 2 < end {
+      c2 = s.byte(start + 2)
+      if c2 < 48 || c2 > 57 { return -1 }
+      val = val * 10 + (c2 - 48)
+    }
   }
   return val
 }
@@ -148,6 +203,13 @@ pure fn looksLikeV6(s: str, start: int, end: int): bool {
     if s.byte(i) == 58 { return true }
   }
   return false
+}
+
+pure fn matchWord(a: int, b: int, bits: int): bool {
+  if bits <= 0 { return true }
+  if bits >= 16 { return a == b }
+  mask = (65535 << (16 - bits)) & 65535
+  return (a & mask) == (b & mask)
 }
 
 export pure fn cidrHas(cidr: str, addr: str): bool {
@@ -172,22 +234,27 @@ export pure fn cidrHas(cidr: str, addr: str): bool {
     mask = -1 << (32 - pfx)
     return (n4 & mask) == (a4 & mask)
   }
-  a6 = parseV6Range(addr, 0, addr.len)
-  if a6.len != 16 { return false }
-  n6 = parseV6Range(cidr, 0, netEnd)
-  if n6.len != 16 { return false }
+  a6 = parseV6Words(addr, 0, addr.len)
+  if a6.g0 < 0 { return false }
+  n6 = parseV6Words(cidr, 0, netEnd)
+  if n6.g0 < 0 { return false }
   pfx = slash < 0 ? 128 : parseUint(cidr, slash + 1, clen)
   if pfx < 0 || pfx > 128 { return false }
-  fullBytes = pfx >> 3
-  remBits = pfx & 7
-  for i in 0..fullBytes {
-    if n6[i] != a6[i] { return false }
-  }
-  if remBits > 0 {
-    mask = (255 << (8 - remBits)) & 255
-    if (n6[fullBytes] & mask) != (a6[fullBytes] & mask) { return false }
-  }
-  return true
+  if !matchWord(n6.g0, a6.g0, pfx) { return false }
+  if pfx <= 16 { return true }
+  if !matchWord(n6.g1, a6.g1, pfx - 16) { return false }
+  if pfx <= 32 { return true }
+  if !matchWord(n6.g2, a6.g2, pfx - 32) { return false }
+  if pfx <= 48 { return true }
+  if !matchWord(n6.g3, a6.g3, pfx - 48) { return false }
+  if pfx <= 64 { return true }
+  if !matchWord(n6.g4, a6.g4, pfx - 64) { return false }
+  if pfx <= 80 { return true }
+  if !matchWord(n6.g5, a6.g5, pfx - 80) { return false }
+  if pfx <= 96 { return true }
+  if !matchWord(n6.g6, a6.g6, pfx - 96) { return false }
+  if pfx <= 112 { return true }
+  return matchWord(n6.g7, a6.g7, pfx - 112)
 }
 
 export pure fn isLoopback(addr: str): bool {
@@ -195,12 +262,9 @@ export pure fn isLoopback(addr: str): bool {
     v4 = parseV4Range(addr, 0, addr.len)
     return v4 >= 0 && ((v4 >> 24) & 255) == 127
   }
-  v6 = parseV6Range(addr, 0, addr.len)
-  if v6.len != 16 { return false }
-  for i in 0..15 {
-    if v6[i] != 0 { return false }
-  }
-  return v6[15] == 1
+  v6 = parseV6Words(addr, 0, addr.len)
+  if v6.g0 < 0 { return false }
+  return v6.g0 == 0 && v6.g1 == 0 && v6.g2 == 0 && v6.g3 == 0 && v6.g4 == 0 && v6.g5 == 0 && v6.g6 == 0 && v6.g7 == 1
 }
 
 export pure fn isPrivate(addr: str): bool {
@@ -211,12 +275,9 @@ export pure fn isPrivate(addr: str): bool {
     b = (v4 >> 16) & 255
     return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a == 127
   }
-  v6 = parseV6Range(addr, 0, addr.len)
-  if v6.len != 16 { return false }
-  if (v6[0] & 254) == 252 { return true }
-  if v6[0] == 254 && (v6[1] & 192) == 128 { return true }
-  for i in 0..15 {
-    if v6[i] != 0 { return false }
-  }
-  return v6[15] == 1
+  v6 = parseV6Words(addr, 0, addr.len)
+  if v6.g0 < 0 { return false }
+  if (v6.g0 & 65024) == 64512 { return true }
+  if (v6.g0 & 65472) == 65152 { return true }
+  return v6.g0 == 0 && v6.g1 == 0 && v6.g2 == 0 && v6.g3 == 0 && v6.g4 == 0 && v6.g5 == 0 && v6.g6 == 0 && v6.g7 == 1
 }
