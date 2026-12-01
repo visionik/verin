@@ -480,6 +480,7 @@ class LlvmFnBuilder {
   private numericLocalNames = new Set<string>();
   private localNumArrayElem = new Map<string, string>();
   private hoistedLoopTbufs = new Map<string, { dpReg: string; elemType: string; iterVar: string }>();
+  private hoistedLoopStrs = new Map<string, { dpReg: string; iterVar: string }>();
   private localStackArrays = new Map<string, { ptr: string; len: number; elemType: string; irTy: string; align: number }>();
   private constRodataLists = new Map<string, { sym: string; len: number; kind: "i64" | "str" }>();
   private localCursors = new Set<string>();
@@ -778,6 +779,7 @@ class LlvmFnBuilder {
     this.numericLocalNames.clear();
     this.localNumArrayElem.clear();
     this.hoistedLoopTbufs.clear();
+    this.hoistedLoopStrs.clear();
     this.localStackArrays.clear();
     this.localCursors.clear();
     this.aliasedLocals.clear();
@@ -2889,6 +2891,19 @@ class LlvmFnBuilder {
         (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) ||
         (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e))
       ) {
+        if (e.callee.object.kind === "ident" && e.args.length === 1 && e.args[0].kind === "ident") {
+          const hs = this.hoistedLoopStrs.get(e.callee.object.name);
+          if (hs && hs.iterVar === e.args[0].name) {
+            const idx = this.emitI32Expr(e.args[0]);
+            const bp = this.fresh("hsl_bp");
+            const b8 = this.fresh("hsl_b8");
+            const r = this.fresh("hsl_i64");
+            this.emit(`${bp} = getelementptr inbounds i8, ptr ${hs.dpReg}, i32 ${idx}`);
+            this.emit(`${b8} = load i8, ptr ${bp}, align 1`);
+            this.emit(`${r} = zext i8 ${b8} to i64`);
+            return r;
+          }
+        }
         const b32 =
           isOptBetEnabled("zext_len_and_i64_str_bounds", true) && e.args.length === 1 && this.isKnownI64Expr(e.args[0])
             ? this.emitStrByteFromI64(e.callee.object, this.emitI64Expr(e.args[0]))
@@ -10780,15 +10795,28 @@ class LlvmFnBuilder {
               }
             }
           }
-          // Loop-invariant typed-array ptr/len hoisting for LLVM auto-vectorization (AVX2/NEON)!
+          // Loop-invariant typed-array & string ptr/len hoisting for LLVM auto-vectorization (AVX2/NEON)!
           const hoistArrays: Array<{ name: string; elemType: string }> = [];
+          const hoistStrs: Array<{ name: string }> = [];
+          const getHoistableArrayElem = (name: string, forWrite: boolean): string | undefined => {
+            if (this.localStackArrays.has(name) || this.constRodataLists.has(name)) return undefined;
+            const locElem = this.localNumArrayElem.get(name);
+            if (locElem) return locElem;
+            if (!this.localSlots.has(name)) {
+              const durElem = this.ir.durableNumArrays.get(name);
+              if (durElem && (!forWrite || !this.ir.hasTransact)) return durElem;
+            }
+            return undefined;
+          };
           if (
             this.ir.mode === "fast" &&
             !stmt.noFuelHoist &&
             stmt.iterVar !== "_" &&
-            this.hoistedLoopTbufs.size === 0
+            this.hoistedLoopTbufs.size === 0 &&
+            this.hoistedLoopStrs.size === 0
           ) {
             const readCandidates = new Set<string>();
+            const strCandidates = new Set<string>();
             const tainted = new Set<string>();
             let hasNestedLoop = false;
             const scanExpr = (ex: Expr, insideCallArg: boolean): void => {
@@ -10801,9 +10829,7 @@ class LlvmFnBuilder {
                     ex.index.kind === "ident" &&
                     ex.index.name === stmt.iterVar &&
                     ex.object.kind === "ident" &&
-                    !this.localStackArrays.has(ex.object.name) &&
-                    !this.constRodataLists.has(ex.object.name) &&
-                    this.localNumArrayElem.has(ex.object.name)
+                    getHoistableArrayElem(ex.object.name, false) !== undefined
                   ) {
                     readCandidates.add(ex.object.name);
                   } else {
@@ -10832,6 +10858,18 @@ class LlvmFnBuilder {
                   scanExpr(ex.object, insideCallArg);
                   break;
                 case "call":
+                  if (
+                    ex.callee.kind === "prop" &&
+                    ex.callee.object.kind === "ident" &&
+                    (ex.callee.prop === "byte" || ex.callee.prop === "charCode") &&
+                    ex.args.length === 1 &&
+                    ex.args[0].kind === "ident" &&
+                    ex.args[0].name === stmt.iterVar &&
+                    this.hoistedStrParams.has(ex.callee.object.name)
+                  ) {
+                    strCandidates.add(ex.callee.object.name);
+                    break;
+                  }
                   if (ex.callee.kind === "prop" && ex.callee.object.kind === "ident") {
                     tainted.add(ex.callee.object.name);
                   } else {
@@ -10853,9 +10891,7 @@ class LlvmFnBuilder {
                     st.target.kind === "ident" &&
                     st.index.kind === "ident" &&
                     st.index.name === stmt.iterVar &&
-                    !this.localStackArrays.has(st.target.name) &&
-                    !this.constRodataLists.has(st.target.name) &&
-                    this.localNumArrayElem.has(st.target.name)
+                    getHoistableArrayElem(st.target.name, true) !== undefined
                   ) {
                     readCandidates.add(st.target.name);
                   } else if (st.target.kind === "ident") {
@@ -10884,10 +10920,14 @@ class LlvmFnBuilder {
             if (!hasNestedLoop && !tainted.has(stmt.iterVar)) {
               for (const name of readCandidates) {
                 if (tainted.has(name)) continue;
-                const elemType = this.localNumArrayElem.get(name);
+                const elemType = getHoistableArrayElem(name, false);
                 if (elemType && hoistArrays.length < 4) {
                   hoistArrays.push({ name, elemType });
                 }
+              }
+              for (const name of strCandidates) {
+                if (tainted.has(name)) continue;
+                if (hoistStrs.length < 2) hoistStrs.push({ name });
               }
             }
           }
@@ -10948,7 +10988,7 @@ class LlvmFnBuilder {
             this.label(exitLbl);
           };
 
-          if (hoistArrays.length > 0) {
+          if (hoistArrays.length > 0 || hoistStrs.length > 0) {
             const slowLbl = this.freshLabel("for_slow");
             const mergeLbl = this.freshLabel("for_merge");
             const sNonNeg = this.fresh("hs_ge0");
@@ -10984,16 +11024,39 @@ class LlvmFnBuilder {
               this.emit(`${dp} = load ptr, ptr ${dpp}, align 8`);
               this.emit(`${inb} = icmp ${stmt.iterable.inclusive ? "slt" : "sle"} i32 ${e}, ${len}`);
               hoistedRegs.push({ name: ha.name, elemType: ha.elemType, dpReg: dp });
-              nextCheckLbl = this.freshLabel(hi === hoistArrays.length - 1 ? "for_vec" : "ht_chk");
+              const isLastCheck = hi === hoistArrays.length - 1 && hoistStrs.length === 0;
+              nextCheckLbl = this.freshLabel(isLastCheck ? "for_vec" : "ht_chk");
               this.emitTerm(`br i1 ${inb}, label %${nextCheckLbl}, label %${slowLbl}`);
+            }
+
+            const hoistedStrRegs: Array<{ name: string; dpReg: string }> = [];
+            for (let si = 0; si < hoistStrs.length; si++) {
+              const hs = hoistStrs[si]!;
+              const hp = this.hoistedStrParams.get(hs.name)!;
+              this.label(nextCheckLbl);
+              const inb = this.fresh("hs_inb");
+              this.emit(`${inb} = icmp ${stmt.iterable.inclusive ? "slt" : "sle"} i32 ${e}, ${hp.lenReg}`);
+              const ok = this.fresh("hs_ok");
+              if (hp.isStrReg === "true") {
+                this.emit(`${ok} = select i1 ${inb}, i1 true, i1 false`);
+              } else {
+                this.emit(`${ok} = and i1 ${hp.isStrReg}, ${inb}`);
+              }
+              hoistedStrRegs.push({ name: hs.name, dpReg: hp.dpReg });
+              nextCheckLbl = this.freshLabel(si === hoistStrs.length - 1 ? "for_vec" : "ht_chk");
+              this.emitTerm(`br i1 ${ok}, label %${nextCheckLbl}, label %${slowLbl}`);
             }
 
             this.label(nextCheckLbl);
             for (const hr of hoistedRegs) {
               this.hoistedLoopTbufs.set(hr.name, { dpReg: hr.dpReg, elemType: hr.elemType, iterVar: stmt.iterVar });
             }
+            for (const hsr of hoistedStrRegs) {
+              this.hoistedLoopStrs.set(hsr.name, { dpReg: hsr.dpReg, iterVar: stmt.iterVar });
+            }
             emitRangeLoop();
             this.hoistedLoopTbufs.clear();
+            this.hoistedLoopStrs.clear();
             if (!this.terminated) this.emitTerm(`br label %${mergeLbl}`);
 
             this.label(slowLbl);
