@@ -1211,25 +1211,92 @@ static inline uint64_t verin_rotr64(uint64_t x, int r) { return (x >> r) | (x <<
 
 static void verin_sha512_block(uint64_t H[8], const uint8_t b[128]) {
   uint64_t w[80];
+  uint64_t wk[80];
+#if defined(__AVX2__)
+  {
+    const __m256i bswap = _mm256_setr_epi8(
+      7,6,5,4,3,2,1,0, 15,14,13,12,11,10,9,8,
+      7,6,5,4,3,2,1,0, 15,14,13,12,11,10,9,8
+    );
+    for (int i = 0; i < 16; i += 4) {
+      __m256i v = _mm256_shuffle_epi8(_mm256_loadu_si256((const __m256i*)(b + i * 8)), bswap);
+      _mm256_storeu_si256((__m256i*)(w + i), v);
+      _mm256_storeu_si256((__m256i*)(wk + i), _mm256_add_epi64(v, _mm256_loadu_si256((const __m256i*)(VERIN_SHA512_K + i))));
+    }
+    for (int i = 16; i < 80; i += 4) {
+      __m256i v16 = _mm256_loadu_si256((const __m256i*)(w + i - 16));
+      __m256i v15 = _mm256_loadu_si256((const __m256i*)(w + i - 15));
+      __m256i v7  = _mm256_loadu_si256((const __m256i*)(w + i - 7));
+      __m256i s0 = _mm256_xor_si256(
+        _mm256_xor_si256(
+          _mm256_or_si256(_mm256_srli_epi64(v15, 1), _mm256_slli_epi64(v15, 63)),
+          _mm256_or_si256(_mm256_srli_epi64(v15, 8), _mm256_slli_epi64(v15, 56))
+        ),
+        _mm256_srli_epi64(v15, 7)
+      );
+      __m256i base = _mm256_add_epi64(_mm256_add_epi64(v16, s0), v7);
+      __m128i lo_base = _mm256_castsi256_si128(base);
+      __m128i hi_base = _mm256_extracti128_si256(base, 1);
+
+      __m128i v2a = _mm_loadu_si128((const __m128i*)(w + i - 2));
+      __m128i s1a = _mm_xor_si128(
+        _mm_xor_si128(
+          _mm_or_si128(_mm_srli_epi64(v2a, 19), _mm_slli_epi64(v2a, 45)),
+          _mm_or_si128(_mm_srli_epi64(v2a, 61), _mm_slli_epi64(v2a, 3))
+        ),
+        _mm_srli_epi64(v2a, 6)
+      );
+      __m128i w_lo = _mm_add_epi64(lo_base, s1a);
+      _mm_storeu_si128((__m128i*)(w + i), w_lo);
+
+      __m128i s1b = _mm_xor_si128(
+        _mm_xor_si128(
+          _mm_or_si128(_mm_srli_epi64(w_lo, 19), _mm_slli_epi64(w_lo, 45)),
+          _mm_or_si128(_mm_srli_epi64(w_lo, 61), _mm_slli_epi64(w_lo, 3))
+        ),
+        _mm_srli_epi64(w_lo, 6)
+      );
+      __m128i w_hi = _mm_add_epi64(hi_base, s1b);
+      _mm_storeu_si128((__m128i*)(w + i + 2), w_hi);
+
+      __m256i w4 = _mm256_inserti128_si256(_mm256_castsi128_si256(w_lo), w_hi, 1);
+      _mm256_storeu_si256((__m256i*)(wk + i), _mm256_add_epi64(w4, _mm256_loadu_si256((const __m256i*)(VERIN_SHA512_K + i))));
+    }
+  }
+#else
   for (int i = 0; i < 16; i++) {
     w[i] = ((uint64_t)b[i*8]<<56)|((uint64_t)b[i*8+1]<<48)|((uint64_t)b[i*8+2]<<40)|((uint64_t)b[i*8+3]<<32)|
            ((uint64_t)b[i*8+4]<<24)|((uint64_t)b[i*8+5]<<16)|((uint64_t)b[i*8+6]<<8)|(uint64_t)b[i*8+7];
+    wk[i] = w[i] + VERIN_SHA512_K[i];
   }
   for (int i = 16; i < 80; i++) {
     uint64_t s0 = verin_rotr64(w[i-15], 1) ^ verin_rotr64(w[i-15], 8) ^ (w[i-15] >> 7);
     uint64_t s1 = verin_rotr64(w[i-2], 19) ^ verin_rotr64(w[i-2], 61) ^ (w[i-2] >> 6);
     w[i] = w[i-16] + s0 + w[i-7] + s1;
+    wk[i] = w[i] + VERIN_SHA512_K[i];
   }
+#endif
   uint64_t a=H[0],b0=H[1],c=H[2],d=H[3],e=H[4],f=H[5],g=H[6],h=H[7];
-  for (int i = 0; i < 80; i++) {
-    uint64_t S1 = verin_rotr64(e,14) ^ verin_rotr64(e,18) ^ verin_rotr64(e,41);
-    uint64_t ch = (e & f) ^ ((~e) & g);
-    uint64_t t1 = h + S1 + ch + VERIN_SHA512_K[i] + w[i];
-    uint64_t S0 = verin_rotr64(a,28) ^ verin_rotr64(a,34) ^ verin_rotr64(a,39);
-    uint64_t maj = (a & b0) ^ (a & c) ^ (b0 & c);
-    uint64_t t2 = S0 + maj;
-    h=g; g=f; f=e; e=d+t1; d=c; c=b0; b0=a; a=t1+t2;
+#define VERIN_SHA512_RND(A,B,C,D,E,F,G,H_,WK) do { \
+    uint64_t S1 = verin_rotr64((E),14) ^ verin_rotr64((E),18) ^ verin_rotr64((E),41); \
+    uint64_t ch = (((F) ^ (G)) & (E)) ^ (G); \
+    uint64_t t1 = (H_) + S1 + ch + (WK); \
+    uint64_t S0 = verin_rotr64((A),28) ^ verin_rotr64((A),34) ^ verin_rotr64((A),39); \
+    uint64_t maj = ((A) & (B)) | ((C) & ((A) | (B))); \
+    (D) += t1; \
+    (H_) = t1 + S0 + maj; \
+  } while (0)
+  for (int i = 0; i < 80; i += 8) {
+    VERIN_SHA512_RND(a, b0, c, d, e, f, g, h, wk[i + 0]);
+    VERIN_SHA512_RND(h, a, b0, c, d, e, f, g, wk[i + 1]);
+    VERIN_SHA512_RND(g, h, a, b0, c, d, e, f, wk[i + 2]);
+    VERIN_SHA512_RND(f, g, h, a, b0, c, d, e, wk[i + 3]);
+    VERIN_SHA512_RND(e, f, g, h, a, b0, c, d, wk[i + 4]);
+    VERIN_SHA512_RND(d, e, f, g, h, a, b0, c, wk[i + 5]);
+    VERIN_SHA512_RND(c, d, e, f, g, h, a, b0, wk[i + 6]);
+    VERIN_SHA512_RND(b0, c, d, e, f, g, h, a, wk[i + 7]);
   }
+#undef VERIN_SHA512_RND
   H[0]+=a; H[1]+=b0; H[2]+=c; H[3]+=d; H[4]+=e; H[5]+=f; H[6]+=g; H[7]+=h;
 }
 
@@ -1699,10 +1766,128 @@ static void verin_poly1305_init(VerinPoly1305* st, const uint8_t key[32]) {
   st->leftover = 0;
 }
 
+#if defined(__AVX2__)
+static inline void verin_poly1305_mul26(uint32_t out[5], const uint32_t a[5], const uint32_t b[5]) {
+  uint32_t s1 = b[1] * 5u, s2 = b[2] * 5u, s3 = b[3] * 5u, s4 = b[4] * 5u;
+  uint64_t d0 = (uint64_t)a[0]*b[0] + (uint64_t)a[1]*s4 + (uint64_t)a[2]*s3 + (uint64_t)a[3]*s2 + (uint64_t)a[4]*s1;
+  uint64_t d1 = (uint64_t)a[0]*b[1] + (uint64_t)a[1]*b[0] + (uint64_t)a[2]*s4 + (uint64_t)a[3]*s3 + (uint64_t)a[4]*s2;
+  uint64_t d2 = (uint64_t)a[0]*b[2] + (uint64_t)a[1]*b[1] + (uint64_t)a[2]*b[0] + (uint64_t)a[3]*s4 + (uint64_t)a[4]*s3;
+  uint64_t d3 = (uint64_t)a[0]*b[3] + (uint64_t)a[1]*b[2] + (uint64_t)a[2]*b[1] + (uint64_t)a[3]*b[0] + (uint64_t)a[4]*s4;
+  uint64_t d4 = (uint64_t)a[0]*b[4] + (uint64_t)a[1]*b[3] + (uint64_t)a[2]*b[2] + (uint64_t)a[3]*b[1] + (uint64_t)a[4]*b[0];
+  uint64_t c;
+  c = d0 >> 26; out[0] = (uint32_t)d0 & 0x3ffffffu; d1 += c;
+  c = d1 >> 26; out[1] = (uint32_t)d1 & 0x3ffffffu; d2 += c;
+  c = d2 >> 26; out[2] = (uint32_t)d2 & 0x3ffffffu; d3 += c;
+  c = d3 >> 26; out[3] = (uint32_t)d3 & 0x3ffffffu; d4 += c;
+  c = d4 >> 26; out[4] = (uint32_t)d4 & 0x3ffffffu;
+  uint64_t t0 = (uint64_t)out[0] + c * 5ULL;
+  c = t0 >> 26; out[0] = (uint32_t)t0 & 0x3ffffffu;
+  uint64_t t1 = (uint64_t)out[1] + c;
+  c = t1 >> 26; out[1] = (uint32_t)t1 & 0x3ffffffu;
+  out[2] += (uint32_t)c;
+}
+
+static inline void verin_poly1305_load4_avx2(const uint8_t* m, uint32_t hibit,
+  __m256i* m0, __m256i* m1, __m256i* m2, __m256i* m3, __m256i* m4) {
+  const __m256i mask26 = _mm256_set1_epi64x(0x3ffffffULL);
+  const __m256i v01 = _mm256_loadu_si256((const __m256i*)(m + 0));
+  const __m256i v23 = _mm256_loadu_si256((const __m256i*)(m + 32));
+  const __m256i lo = _mm256_permute4x64_epi64(_mm256_unpacklo_epi64(v01, v23), 0xD8);
+  const __m256i hi = _mm256_permute4x64_epi64(_mm256_unpackhi_epi64(v01, v23), 0xD8);
+  *m0 = _mm256_and_si256(lo, mask26);
+  *m1 = _mm256_and_si256(_mm256_srli_epi64(lo, 26), mask26);
+  *m2 = _mm256_and_si256(_mm256_or_si256(_mm256_srli_epi64(lo, 52), _mm256_slli_epi64(hi, 12)), mask26);
+  *m3 = _mm256_and_si256(_mm256_srli_epi64(hi, 14), mask26);
+  *m4 = _mm256_or_si256(_mm256_srli_epi64(hi, 40), _mm256_set1_epi64x((uint64_t)hibit));
+}
+#endif
+
 static void verin_poly1305_blocks(VerinPoly1305* st, const uint8_t* m, size_t bytes, uint32_t hibit) {
   uint32_t r0=st->r[0], r1=st->r[1], r2=st->r[2], r3=st->r[3], r4=st->r[4];
   uint32_t s1=r1*5, s2=r2*5, s3=r3*5, s4=r4*5;
   uint32_t h0=st->h[0], h1=st->h[1], h2=st->h[2], h3=st->h[3], h4=st->h[4];
+#if defined(__AVX2__)
+  if (bytes >= 64) {
+    uint32_t p2[5], p3[5], p4[5];
+    verin_poly1305_mul26(p2, st->r, st->r);
+    verin_poly1305_mul26(p3, p2, st->r);
+    verin_poly1305_mul26(p4, p2, p2);
+    const __m256i mask26 = _mm256_set1_epi64x(0x3ffffffULL);
+    __m256i H0, H1, H2, H3, H4;
+    verin_poly1305_load4_avx2(m, hibit, &H0, &H1, &H2, &H3, &H4);
+    H0 = _mm256_add_epi64(H0, _mm256_setr_epi64x(h0, 0, 0, 0));
+    H1 = _mm256_add_epi64(H1, _mm256_setr_epi64x(h1, 0, 0, 0));
+    H2 = _mm256_add_epi64(H2, _mm256_setr_epi64x(h2, 0, 0, 0));
+    H3 = _mm256_add_epi64(H3, _mm256_setr_epi64x(h3, 0, 0, 0));
+    H4 = _mm256_add_epi64(H4, _mm256_setr_epi64x(h4, 0, 0, 0));
+    m += 64; bytes -= 64;
+    const __m256i R0 = _mm256_set1_epi64x(p4[0]), R1 = _mm256_set1_epi64x(p4[1]),
+                  R2 = _mm256_set1_epi64x(p4[2]), R3 = _mm256_set1_epi64x(p4[3]), R4 = _mm256_set1_epi64x(p4[4]);
+    const __m256i S1 = _mm256_set1_epi64x((uint64_t)p4[1]*5ULL), S2 = _mm256_set1_epi64x((uint64_t)p4[2]*5ULL),
+                  S3 = _mm256_set1_epi64x((uint64_t)p4[3]*5ULL), S4 = _mm256_set1_epi64x((uint64_t)p4[4]*5ULL);
+    while (bytes >= 64) {
+      __m256i D0 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, R0), _mm256_mul_epu32(H1, S4)),
+                   _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, S3), _mm256_mul_epu32(H3, S2)), _mm256_mul_epu32(H4, S1)));
+      __m256i D1 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, R1), _mm256_mul_epu32(H1, R0)),
+                   _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, S4), _mm256_mul_epu32(H3, S3)), _mm256_mul_epu32(H4, S2)));
+      __m256i D2 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, R2), _mm256_mul_epu32(H1, R1)),
+                   _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, R0), _mm256_mul_epu32(H3, S4)), _mm256_mul_epu32(H4, S3)));
+      __m256i D3 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, R3), _mm256_mul_epu32(H1, R2)),
+                   _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, R1), _mm256_mul_epu32(H3, R0)), _mm256_mul_epu32(H4, S4)));
+      __m256i D4 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, R4), _mm256_mul_epu32(H1, R3)),
+                   _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, R2), _mm256_mul_epu32(H3, R1)), _mm256_mul_epu32(H4, R0)));
+      __m256i M0, M1, M2, M3, M4;
+      verin_poly1305_load4_avx2(m, hibit, &M0, &M1, &M2, &M3, &M4);
+      __m256i c;
+      c = _mm256_srli_epi64(D0, 26); H0 = _mm256_and_si256(D0, mask26); D1 = _mm256_add_epi64(D1, c);
+      c = _mm256_srli_epi64(D1, 26); H1 = _mm256_and_si256(D1, mask26); D2 = _mm256_add_epi64(D2, c);
+      c = _mm256_srli_epi64(D2, 26); H2 = _mm256_and_si256(D2, mask26); D3 = _mm256_add_epi64(D3, c);
+      c = _mm256_srli_epi64(D3, 26); H3 = _mm256_and_si256(D3, mask26); D4 = _mm256_add_epi64(D4, c);
+      c = _mm256_srli_epi64(D4, 26); H4 = _mm256_and_si256(D4, mask26);
+      H0 = _mm256_add_epi64(H0, _mm256_add_epi64(c, _mm256_slli_epi64(c, 2)));
+      c = _mm256_srli_epi64(H0, 26); H0 = _mm256_and_si256(H0, mask26);
+      H1 = _mm256_add_epi64(H1, c);
+      H0 = _mm256_add_epi64(H0, M0); H1 = _mm256_add_epi64(H1, M1);
+      H2 = _mm256_add_epi64(H2, M2); H3 = _mm256_add_epi64(H3, M3); H4 = _mm256_add_epi64(H4, M4);
+      m += 64; bytes -= 64;
+    }
+    /* Final 4-lane combine: L[0]*r^4 + L[1]*r^3 + L[2]*r^2 + L[3]*r^1 */
+    const __m256i F0 = _mm256_setr_epi64x(p4[0], p3[0], p2[0], r0);
+    const __m256i F1 = _mm256_setr_epi64x(p4[1], p3[1], p2[1], r1);
+    const __m256i F2 = _mm256_setr_epi64x(p4[2], p3[2], p2[2], r2);
+    const __m256i F3 = _mm256_setr_epi64x(p4[3], p3[3], p2[3], r3);
+    const __m256i F4 = _mm256_setr_epi64x(p4[4], p3[4], p2[4], r4);
+    const __m256i G1 = _mm256_add_epi64(F1, _mm256_slli_epi64(F1, 2));
+    const __m256i G2 = _mm256_add_epi64(F2, _mm256_slli_epi64(F2, 2));
+    const __m256i G3 = _mm256_add_epi64(F3, _mm256_slli_epi64(F3, 2));
+    const __m256i G4 = _mm256_add_epi64(F4, _mm256_slli_epi64(F4, 2));
+    __m256i D0 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, F0), _mm256_mul_epu32(H1, G4)),
+                 _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, G3), _mm256_mul_epu32(H3, G2)), _mm256_mul_epu32(H4, G1)));
+    __m256i D1 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, F1), _mm256_mul_epu32(H1, F0)),
+                 _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, G4), _mm256_mul_epu32(H3, G3)), _mm256_mul_epu32(H4, G2)));
+    __m256i D2 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, F2), _mm256_mul_epu32(H1, F1)),
+                 _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, F0), _mm256_mul_epu32(H3, G4)), _mm256_mul_epu32(H4, G3)));
+    __m256i D3 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, F3), _mm256_mul_epu32(H1, F2)),
+                 _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, F1), _mm256_mul_epu32(H3, F0)), _mm256_mul_epu32(H4, G4)));
+    __m256i D4 = _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H0, F4), _mm256_mul_epu32(H1, F3)),
+                 _mm256_add_epi64(_mm256_add_epi64(_mm256_mul_epu32(H2, F2), _mm256_mul_epu32(H3, F1)), _mm256_mul_epu32(H4, F0)));
+    uint64_t t[4];
+    #define VERIN_HSUM4(V, DST) do { _mm256_storeu_si256((__m256i*)t, (V)); (DST) = t[0] + t[1] + t[2] + t[3]; } while (0)
+    uint64_t d0, d1, d2, d3, d4, c;
+    VERIN_HSUM4(D0, d0); VERIN_HSUM4(D1, d1); VERIN_HSUM4(D2, d2); VERIN_HSUM4(D3, d3); VERIN_HSUM4(D4, d4);
+    #undef VERIN_HSUM4
+    c = d0 >> 26; h0 = (uint32_t)d0 & 0x3ffffffu; d1 += c;
+    c = d1 >> 26; h1 = (uint32_t)d1 & 0x3ffffffu; d2 += c;
+    c = d2 >> 26; h2 = (uint32_t)d2 & 0x3ffffffu; d3 += c;
+    c = d3 >> 26; h3 = (uint32_t)d3 & 0x3ffffffu; d4 += c;
+    c = d4 >> 26; h4 = (uint32_t)d4 & 0x3ffffffu;
+    uint64_t u0 = (uint64_t)h0 + c * 5ULL;
+    c = u0 >> 26; h0 = (uint32_t)u0 & 0x3ffffffu;
+    uint64_t u1 = (uint64_t)h1 + c;
+    c = u1 >> 26; h1 = (uint32_t)u1 & 0x3ffffffu;
+    h2 += (uint32_t)c;
+  }
+#endif
   while (bytes >= 16) {
     uint32_t t0, t1, t2, t3;
     memcpy(&t0, m, 4); memcpy(&t1, m+4, 4); memcpy(&t2, m+8, 4); memcpy(&t3, m+12, 4);
@@ -2007,16 +2192,31 @@ static void verin_aes256_gcm_tag(const uint8_t rk[240], const uint8_t nonce[12],
 typedef int64_t verin_fe[16]; /* TweetNaCl-style 16x16-bit limbs mod 2^255-19 */
 
 static void verin_fe_car(verin_fe o) {
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 15; i++) {
     o[i] += (1LL << 16);
     int64_t c = o[i] >> 16;
-    o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
+    o[i + 1] += c - 1;
     o[i] -= (int64_t)((uint64_t)c << 16);
   }
+  o[15] += (1LL << 16);
+  int64_t c = o[15] >> 16;
+  o[0] += 38 * (c - 1);
+  o[15] -= (int64_t)((uint64_t)c << 16);
 }
 static void verin_fe_sel(verin_fe p, verin_fe q, int b) {
   int64_t c = ~(int64_t)(b - 1);
+#if defined(__AVX2__)
+  __m256i vc = _mm256_set1_epi64x(c);
+  for (int i = 0; i < 16; i += 4) {
+    __m256i vp = _mm256_loadu_si256((const __m256i*)(p + i));
+    __m256i vq = _mm256_loadu_si256((const __m256i*)(q + i));
+    __m256i vt = _mm256_and_si256(vc, _mm256_xor_si256(vp, vq));
+    _mm256_storeu_si256((__m256i*)(p + i), _mm256_xor_si256(vp, vt));
+    _mm256_storeu_si256((__m256i*)(q + i), _mm256_xor_si256(vq, vt));
+  }
+#else
   for (int i = 0; i < 16; i++) { int64_t t = c & (p[i] ^ q[i]); p[i] ^= t; q[i] ^= t; }
+#endif
 }
 static void verin_fe_pack(uint8_t o[32], const verin_fe n) {
   verin_fe m, t; memcpy(t, n, sizeof(t));
@@ -2035,14 +2235,79 @@ static void verin_fe_unpack(verin_fe o, const uint8_t n[32]) {
   for (int i = 0; i < 16; i++) o[i] = (int64_t)n[2 * i] + ((int64_t)n[2 * i + 1] << 8);
   o[15] &= 0x7fff;
 }
-static void verin_fe_add(verin_fe o, const verin_fe a, const verin_fe b) { for (int i = 0; i < 16; i++) o[i] = a[i] + b[i]; }
-static void verin_fe_sub(verin_fe o, const verin_fe a, const verin_fe b) { for (int i = 0; i < 16; i++) o[i] = a[i] - b[i]; }
+static void verin_fe_add(verin_fe o, const verin_fe a, const verin_fe b) {
+#if defined(__AVX2__)
+  for (int i = 0; i < 16; i += 4)
+    _mm256_storeu_si256((__m256i*)(o + i), _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)(a + i)), _mm256_loadu_si256((const __m256i*)(b + i))));
+#else
+  for (int i = 0; i < 16; i++) o[i] = a[i] + b[i];
+#endif
+}
+static void verin_fe_sub(verin_fe o, const verin_fe a, const verin_fe b) {
+#if defined(__AVX2__)
+  for (int i = 0; i < 16; i += 4)
+    _mm256_storeu_si256((__m256i*)(o + i), _mm256_sub_epi64(_mm256_loadu_si256((const __m256i*)(a + i)), _mm256_loadu_si256((const __m256i*)(b + i))));
+#else
+  for (int i = 0; i < 16; i++) o[i] = a[i] - b[i];
+#endif
+}
 static void verin_fe_mul(verin_fe o, const verin_fe a, const verin_fe b) {
+#if defined(__AVX2__)
+  int64_t bb[32];
+  const __m256i v38 = _mm256_set1_epi64x(38);
+  for (int j = 0; j < 16; j += 4) {
+    __m256i vb = _mm256_loadu_si256((const __m256i*)(b + j));
+    _mm256_storeu_si256((__m256i*)(bb + 16 + j), vb);
+    _mm256_storeu_si256((__m256i*)(bb + j), _mm256_mul_epi32(vb, v38));
+  }
+  __m256i t0 = _mm256_setzero_si256(), t1 = _mm256_setzero_si256(),
+          t2 = _mm256_setzero_si256(), t3 = _mm256_setzero_si256();
+  for (int i = 0; i < 16; i++) {
+    __m256i va = _mm256_set1_epi64x(a[i]);
+    const int64_t* bp = bb + (16 - i);
+    t0 = _mm256_add_epi64(t0, _mm256_mul_epi32(va, _mm256_loadu_si256((const __m256i*)(bp + 0))));
+    t1 = _mm256_add_epi64(t1, _mm256_mul_epi32(va, _mm256_loadu_si256((const __m256i*)(bp + 4))));
+    t2 = _mm256_add_epi64(t2, _mm256_mul_epi32(va, _mm256_loadu_si256((const __m256i*)(bp + 8))));
+    t3 = _mm256_add_epi64(t3, _mm256_mul_epi32(va, _mm256_loadu_si256((const __m256i*)(bp + 12))));
+  }
+  _mm256_storeu_si256((__m256i*)(o + 0), t0);
+  _mm256_storeu_si256((__m256i*)(o + 4), t1);
+  _mm256_storeu_si256((__m256i*)(o + 8), t2);
+  _mm256_storeu_si256((__m256i*)(o + 12), t3);
+  verin_fe_car(o); verin_fe_car(o);
+#elif defined(__wasm_simd128__)
+  int64_t bb[32];
+  const v128_t v38 = wasm_i64x2_splat(38);
+  for (int j = 0; j < 16; j += 2) {
+    v128_t vb = wasm_v128_load(b + j);
+    wasm_v128_store(bb + 16 + j, vb);
+    wasm_v128_store(bb + j, wasm_i64x2_mul(vb, v38));
+  }
+  v128_t t0 = wasm_i64x2_splat(0), t1 = t0, t2 = t0, t3 = t0, t4 = t0, t5 = t0, t6 = t0, t7 = t0;
+  for (int i = 0; i < 16; i++) {
+    v128_t va = wasm_i64x2_splat(a[i]);
+    const int64_t* bp = bb + (16 - i);
+    t0 = wasm_i64x2_add(t0, wasm_i64x2_mul(va, wasm_v128_load(bp + 0)));
+    t1 = wasm_i64x2_add(t1, wasm_i64x2_mul(va, wasm_v128_load(bp + 2)));
+    t2 = wasm_i64x2_add(t2, wasm_i64x2_mul(va, wasm_v128_load(bp + 4)));
+    t3 = wasm_i64x2_add(t3, wasm_i64x2_mul(va, wasm_v128_load(bp + 6)));
+    t4 = wasm_i64x2_add(t4, wasm_i64x2_mul(va, wasm_v128_load(bp + 8)));
+    t5 = wasm_i64x2_add(t5, wasm_i64x2_mul(va, wasm_v128_load(bp + 10)));
+    t6 = wasm_i64x2_add(t6, wasm_i64x2_mul(va, wasm_v128_load(bp + 12)));
+    t7 = wasm_i64x2_add(t7, wasm_i64x2_mul(va, wasm_v128_load(bp + 14)));
+  }
+  wasm_v128_store(o + 0, t0); wasm_v128_store(o + 2, t1);
+  wasm_v128_store(o + 4, t2); wasm_v128_store(o + 6, t3);
+  wasm_v128_store(o + 8, t4); wasm_v128_store(o + 10, t5);
+  wasm_v128_store(o + 12, t6); wasm_v128_store(o + 14, t7);
+  verin_fe_car(o); verin_fe_car(o);
+#else
   int64_t t[31] = {0};
   for (int i = 0; i < 16; i++) for (int j = 0; j < 16; j++) t[i + j] += a[i] * b[j];
   for (int i = 0; i < 15; i++) t[i] += 38 * t[i + 16];
   for (int i = 0; i < 16; i++) o[i] = t[i];
   verin_fe_car(o); verin_fe_car(o);
+#endif
 }
 static void verin_fe_sq(verin_fe o, const verin_fe a) { verin_fe_mul(o, a, a); }
 static void verin_fe_inv(verin_fe o, const verin_fe i) {
