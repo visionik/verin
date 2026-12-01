@@ -1316,3 +1316,21 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - Short mixed benchmark (`scripts/bench-stdlib-migration.ts`): `path` **`78 ns` (`1.47x` C)**, `ip` **`73 ns` (`1.10x` C)**, `glob` **`49 ns` (`2.08x` C, `60.76x` V8 TS)**.
   - Scratch microbenchmark (`scratch/bench_simd_explore.c`): 256-entry perfect-hash LUT (`mul=58865, shift=14`, 5 KB) `pshufb` IPv4 parser = **`8.90 ns` vs `17.36 ns` scalar (`1.95x` hot, `1.11x` L1-thrashed)**; 256-rule `v128` IPv6 CIDR table = **`237 ns` vs `667 ns` (`2.81x`)**.
 - **Verdict:** **PROMOTED (ACCRETIVE)**.
+
+## Cycles 95-107 - Autonomous SIMD Accretive Loop Wave 1 (12 Consecutive Wins, Full 305/305 & Static-Analyzer Certification)
+- **Scorer & Full Ledger:** `scripts/score-accretive-simd-loop.ts` -> `evals/SIMD-ACCRETIVE-LEDGER.md` (`@deft/accretive`, 13/13 ACCRETIVE, 0 regressions).
+- **Summary of Promoted SIMD Bets:**
+  - **Bet 95 (`3a8d927`):** AVX2/SSE2/SIMD128 JSON string escaping & span decoder (`json_encode` `1.47x`, `json_decode` `3.22x`).
+  - **Bet 96 (`b975800`):** AVX2/SSE2 `is_ascii` (`21.0x`), `eq_nocase` (`18.5x`), `utf8_valid` (`21.3x`), `lower`/`upper` (`1.24x`).
+  - **Bet 97 (`ae47e08`):** AVX2/SSE2/SIMD128 `bytes.count` (`3.20x`), `bytes.xor` (`2.30x`), `bytes.find_last` (`1.47x`), `bytes.find_any`.
+  - **Bet 98 (`015efb3`):** SSSE3/SIMD128 `hex.encode` (`8.18x`), `hex.decode` (`10.40x`), `base64.encode` (`14.83x`), `is_all_ascii` + lazy `hash=0`.
+  - **Bet 99 (`94f8817`):** SSSE3 `base64.decode` (`6.26x`) & AVX2/SSE2/SIMD128 `tbuf.fill` (`39.63x`, 37.8 GB/s).
+  - **Bet 100 (`ca2f6d7`):** LLVM R/W `tbuf` loop-invariant hoist -> AVX2 FMA SAXPY (`3.77x`, ~67 GB/s) & `u32[]` XOR (`5.02x`, ~61 GB/s).
+  - **Bet 101 (`0218f30`):** AVX2/SSE2/SIMD128 `split_byte_len` (`24.95x`), `is_blank` (`21.89x`), 1B->1B `str.replace` (`55.35x`), `cursor.skip_ws`.
+  - **Bet 102 (`8d5e63b`):** Hardware `vpshufb` for `i8x16.swizzle` (`92->27` asm lines) & AVX2/SSE2/SIMD128 `tbuf` `sum`/`avg`/`min`/`max` (28.9-35.9 GB/s).
+  - **Bet 103 (`1d3f974`):** AVX2/SSE2/SIMD128 `uri_encode` (`15.40x` clean, `4.68x` mixed), `uri_decode` (`4.37x`), & WASM SIMD128 `base64` (`2.43x`).
+  - **Bet 104 (`c28a621`):** AVX2/SSE2/SIMD128 first+last-byte substring search in `str.indexOf` & `bytes.find` (`2.81x` HTTP, `5.17x` HTML).
+  - **Bet 105 (`d83704e`):** Durable `var` typed array AVX2 hoist (`10.74x`, `0.196 ns/rule`) & `str.byte(i)` bounds elimination.
+  - **Bet 106 (`632217c`):** Safe-WASM `v128` SIMD `lm_cursor_skip_until`, `lm_cursor_skip_ws`, `lm_str_eq` + runtime SIMD `str.is_int`.
+- **Guardrails Certified (Bet 107):** `clang --analyze -Wall -Wextra -Werror` on `runtime/verin_rt.c` + `runtime/verin_posix.c` = **0 warnings**; full `npm test` = **305 / 305 passing (0 fail)** including ASAN/UBSAN/LSan torture & 2,052-input parser fuzzing; `npm run build && node website/build.ts` clean.
+- **Verdict:** **PROMOTED (ACCRETIVE)**.
