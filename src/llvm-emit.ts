@@ -13018,6 +13018,9 @@ entry:
     `declare i32 @llvm.fshr.i32(i32, i32, i32)`,
     `declare i32 @llvm.ctpop.i32(i32)`,
     `declare i32 @llvm.ctlz.i32(i32, i1)`,
+    ...(fnsOut.some((f) => f.includes("@llvm.x86.ssse3.pshuf.b.128"))
+      ? [`declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)`]
+      : []),
     `declare i32 @llvm.cttz.i32(i32, i1)`,
     `declare i16 @llvm.bswap.i16(i16)`,
     `declare i32 @llvm.bswap.i32(i32)`,

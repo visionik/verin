@@ -4511,56 +4511,228 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
     int32_t k = n > 0 ? verin_unbox_i32(a0) : 0;
     return verin_str_slice2(h, target, k);
   }
-  if (fn_len == 3 && memcmp(fn, "sum", 3) == 0 && verin_is_list_v(target)) {
-    VerinList* l = verin_as_list(target);
-    double tot = 0.0;
-    VerinStr* fld = n > 0 ? verin_val_to_sstr(h, a0) : NULL;
-    for (uint32_t i = 0; i < l->len; i++) {
-      VerinVal it = fld ? verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len) : l->items[i];
-      double d = verin_unbox_f64(it);
-      if (isfinite(d)) tot += d;
+  if ((fn_len == 3 && memcmp(fn, "sum", 3) == 0) || (fn_len == 3 && memcmp(fn, "avg", 3) == 0) || (fn_len == 4 && memcmp(fn, "mean", 4) == 0)) {
+    bool is_avg = fn_len == 4 || fn[0] == 'a';
+    if (verin_is_tbuf_v(target)) {
+      VerinTypedBuf* tb = verin_as_tbuf(target);
+      uint32_t len = tb->len;
+      if (len == 0u) return is_avg ? VERIN_NULL : verin_box_f64(0.0);
+      double tot = 0.0;
+      uint32_t i = 0;
+      if (tb->elem_kind == VERIN_ELEM_F64) {
+        const double* dp = (const double*)tb->data;
+#if defined(__AVX2__)
+        if (len >= 4u) {
+          __m256d acc = _mm256_setzero_pd();
+          for (; i + 4u <= len; i += 4u) acc = _mm256_add_pd(acc, _mm256_loadu_pd(dp + i));
+          double tmp[4]; _mm256_storeu_pd(tmp, acc);
+          tot = (tmp[0] + tmp[1]) + (tmp[2] + tmp[3]);
+        }
+#elif defined(__SSE2__)
+        if (len >= 2u) {
+          __m128d acc = _mm_setzero_pd();
+          for (; i + 2u <= len; i += 2u) acc = _mm_add_pd(acc, _mm_loadu_pd(dp + i));
+          double tmp[2]; _mm_storeu_pd(tmp, acc);
+          tot = tmp[0] + tmp[1];
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 2u) {
+          v128_t acc = wasm_f64x2_splat(0.0);
+          for (; i + 2u <= len; i += 2u) acc = wasm_f64x2_add(acc, wasm_v128_load(dp + i));
+          tot = wasm_f64x2_extract_lane(acc, 0) + wasm_f64x2_extract_lane(acc, 1);
+        }
+#endif
+        for (; i < len; i++) tot += dp[i];
+      } else if (tb->elem_kind == VERIN_ELEM_I32) {
+        const int32_t* dp = (const int32_t*)tb->data;
+        int64_t s64 = 0;
+#if defined(__AVX2__)
+        if (len >= 8u) {
+          __m256i acc0 = _mm256_setzero_si256();
+          __m256i acc1 = _mm256_setzero_si256();
+          for (; i + 8u <= len; i += 8u) {
+            __m128i lo = _mm_loadu_si128((const __m128i*)(dp + i));
+            __m128i hi = _mm_loadu_si128((const __m128i*)(dp + i + 4u));
+            acc0 = _mm256_add_epi64(acc0, _mm256_cvtepi32_epi64(lo));
+            acc1 = _mm256_add_epi64(acc1, _mm256_cvtepi32_epi64(hi));
+          }
+          __m256i acc = _mm256_add_epi64(acc0, acc1);
+          int64_t tmp[4]; _mm256_storeu_si256((__m256i*)tmp, acc);
+          s64 = tmp[0] + tmp[1] + tmp[2] + tmp[3];
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 4u) {
+          v128_t acc = wasm_i64x2_splat(0);
+          for (; i + 4u <= len; i += 4u) {
+            v128_t v = wasm_v128_load(dp + i);
+            acc = wasm_i64x2_add(acc, wasm_i64x2_extend_low_i32x4(v));
+            acc = wasm_i64x2_add(acc, wasm_i64x2_extend_high_i32x4(v));
+          }
+          s64 = wasm_i64x2_extract_lane(acc, 0) + wasm_i64x2_extract_lane(acc, 1);
+        }
+#endif
+        for (; i < len; i++) s64 += (int64_t)dp[i];
+        tot = (double)s64;
+      } else if (tb->elem_kind == VERIN_ELEM_U32) {
+        const uint32_t* dp = (const uint32_t*)tb->data;
+        uint64_t s64 = 0;
+#if defined(__AVX2__)
+        if (len >= 8u) {
+          __m256i acc0 = _mm256_setzero_si256();
+          __m256i acc1 = _mm256_setzero_si256();
+          for (; i + 8u <= len; i += 8u) {
+            __m128i lo = _mm_loadu_si128((const __m128i*)(dp + i));
+            __m128i hi = _mm_loadu_si128((const __m128i*)(dp + i + 4u));
+            acc0 = _mm256_add_epi64(acc0, _mm256_cvtepu32_epi64(lo));
+            acc1 = _mm256_add_epi64(acc1, _mm256_cvtepu32_epi64(hi));
+          }
+          __m256i acc = _mm256_add_epi64(acc0, acc1);
+          uint64_t tmp[4]; _mm256_storeu_si256((__m256i*)tmp, acc);
+          s64 = tmp[0] + tmp[1] + tmp[2] + tmp[3];
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 4u) {
+          v128_t acc = wasm_i64x2_splat(0);
+          for (; i + 4u <= len; i += 4u) {
+            v128_t v = wasm_v128_load(dp + i);
+            acc = wasm_i64x2_add(acc, wasm_u64x2_extend_low_u32x4(v));
+            acc = wasm_i64x2_add(acc, wasm_u64x2_extend_high_u32x4(v));
+          }
+          s64 = (uint64_t)wasm_i64x2_extract_lane(acc, 0) + (uint64_t)wasm_i64x2_extract_lane(acc, 1);
+        }
+#endif
+        for (; i < len; i++) s64 += (uint64_t)dp[i];
+        tot = (double)s64;
+      } else if (tb->elem_kind == VERIN_ELEM_U8) {
+        const uint8_t* dp = tb->data;
+        uint64_t s64 = 0;
+#if defined(__AVX2__)
+        if (len >= 32u) {
+          __m256i v0 = _mm256_setzero_si256();
+          __m256i acc = _mm256_setzero_si256();
+          for (; i + 32u <= len; i += 32u) {
+            acc = _mm256_add_epi64(acc, _mm256_sad_epu8(_mm256_loadu_si256((const __m256i*)(dp + i)), v0));
+          }
+          uint64_t tmp[4]; _mm256_storeu_si256((__m256i*)tmp, acc);
+          s64 = tmp[0] + tmp[1] + tmp[2] + tmp[3];
+        }
+#elif defined(__SSE2__)
+        if (len >= 16u) {
+          __m128i v0 = _mm_setzero_si128();
+          __m128i acc = _mm_setzero_si128();
+          for (; i + 16u <= len; i += 16u) {
+            acc = _mm_add_epi64(acc, _mm_sad_epu8(_mm_loadu_si128((const __m128i*)(dp + i)), v0));
+          }
+          uint64_t tmp[2]; _mm_storeu_si128((__m128i*)tmp, acc);
+          s64 = tmp[0] + tmp[1];
+        }
+#endif
+        for (; i < len; i++) s64 += (uint64_t)dp[i];
+        tot = (double)s64;
+      } else {
+        for (; i < len; i++) tot += verin_unbox_f64(verin_tbuf_read_elem(tb, i));
+      }
+      return verin_box_f64(is_avg ? (tot / (double)len) : tot);
     }
-    return verin_box_f64(tot);
+    if (verin_is_list_v(target)) {
+      VerinList* l = verin_as_list(target);
+      if (is_avg && l->len == 0) return VERIN_NULL;
+      double tot = 0.0;
+      VerinStr* fld = n > 0 ? verin_val_to_sstr(h, a0) : NULL;
+      for (uint32_t i = 0; i < l->len; i++) {
+        VerinVal it = fld ? verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len) : l->items[i];
+        double d = verin_unbox_f64(it);
+        if (isfinite(d)) tot += d;
+      }
+      return verin_box_f64(is_avg ? (tot / (double)l->len) : tot);
+    }
   }
-  if (((fn_len == 3 && memcmp(fn, "avg", 3) == 0) || (fn_len == 4 && memcmp(fn, "mean", 4) == 0)) && verin_is_list_v(target)) {
-    VerinList* l = verin_as_list(target);
-    if (l->len == 0) return VERIN_NULL;
-    double tot = 0.0;
-    VerinStr* fld = n > 0 ? verin_val_to_sstr(h, a0) : NULL;
-    for (uint32_t i = 0; i < l->len; i++) {
-      VerinVal it = fld ? verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len) : l->items[i];
-      double d = verin_unbox_f64(it);
-      if (isfinite(d)) tot += d;
+  if ((fn_len == 3 && memcmp(fn, "min", 3) == 0) || (fn_len == 3 && memcmp(fn, "max", 3) == 0)) {
+    bool is_max = fn[1] == 'a';
+    if (verin_is_tbuf_v(target)) {
+      VerinTypedBuf* tb = verin_as_tbuf(target);
+      uint32_t len = tb->len;
+      if (len == 0u) return VERIN_NULL;
+      if (tb->elem_kind == VERIN_ELEM_F64) {
+        const double* dp = (const double*)tb->data;
+        double best = dp[0];
+        uint32_t i = 1;
+#if defined(__AVX2__)
+        if (len >= 4u) {
+          __m256d vb = _mm256_loadu_pd(dp);
+          for (i = 4u; i + 4u <= len; i += 4u) {
+            __m256d v = _mm256_loadu_pd(dp + i);
+            vb = is_max ? _mm256_max_pd(vb, v) : _mm256_min_pd(vb, v);
+          }
+          double tmp[4]; _mm256_storeu_pd(tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#elif defined(__SSE2__)
+        if (len >= 2u) {
+          __m128d vb = _mm_loadu_pd(dp);
+          for (i = 2u; i + 2u <= len; i += 2u) {
+            __m128d v = _mm_loadu_pd(dp + i);
+            vb = is_max ? _mm_max_pd(vb, v) : _mm_min_pd(vb, v);
+          }
+          double tmp[2]; _mm_storeu_pd(tmp, vb);
+          best = (is_max ? (tmp[1] > tmp[0]) : (tmp[1] < tmp[0])) ? tmp[1] : tmp[0];
+        }
+#endif
+        for (; i < len; i++) if (is_max ? (dp[i] > best) : (dp[i] < best)) best = dp[i];
+        return verin_box_f64(best);
+      }
+      if (tb->elem_kind == VERIN_ELEM_I32) {
+        const int32_t* dp = (const int32_t*)tb->data;
+        int32_t best = dp[0];
+        uint32_t i = 1;
+#if defined(__AVX2__)
+        if (len >= 8u) {
+          __m256i vb = _mm256_loadu_si256((const __m256i*)dp);
+          for (i = 8u; i + 8u <= len; i += 8u) {
+            __m256i v = _mm256_loadu_si256((const __m256i*)(dp + i));
+            vb = is_max ? _mm256_max_epi32(vb, v) : _mm256_min_epi32(vb, v);
+          }
+          int32_t tmp[8]; _mm256_storeu_si256((__m256i*)tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 8; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#elif defined(__wasm_simd128__)
+        if (len >= 4u) {
+          v128_t vb = wasm_v128_load(dp);
+          for (i = 4u; i + 4u <= len; i += 4u) {
+            v128_t v = wasm_v128_load(dp + i);
+            vb = is_max ? wasm_i32x4_max(vb, v) : wasm_i32x4_min(vb, v);
+          }
+          int32_t tmp[4]; wasm_v128_store(tmp, vb);
+          best = tmp[0];
+          for (int k = 1; k < 4; k++) if (is_max ? (tmp[k] > best) : (tmp[k] < best)) best = tmp[k];
+        }
+#endif
+        for (; i < len; i++) if (is_max ? (dp[i] > best) : (dp[i] < best)) best = dp[i];
+        return verin_box_f64((double)best);
+      }
+      double best = verin_unbox_f64(verin_tbuf_read_elem(tb, 0));
+      for (uint32_t i = 1; i < len; i++) {
+        double cur = verin_unbox_f64(verin_tbuf_read_elem(tb, i));
+        if (is_max ? (cur > best) : (cur < best)) best = cur;
+      }
+      return verin_box_f64(best);
     }
-    return verin_box_f64(tot / (double)l->len);
-  }
-  if (fn_len == 3 && memcmp(fn, "min", 3) == 0 && verin_is_list_v(target)) {
-    VerinList* l = verin_as_list(target);
-    if (l->len == 0) return VERIN_NULL;
-    VerinStr* fld = n > 0 ? verin_val_to_sstr(h, a0) : NULL;
-    VerinVal best = fld ? verin_get_prop_lit(h, l->items[0], fld->ptr, fld->len) : l->items[0];
-    for (uint32_t i = 1; i < l->len; i++) {
-      VerinVal cur = fld ? verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len) : l->items[i];
-      bool less = (verin_is_str(cur) && verin_is_str(best))
-        ? (verin_str_cmp_raw(verin_as_str(cur), verin_as_str(best)) < 0)
-        : (verin_unbox_f64(cur) < verin_unbox_f64(best));
-      if (less) best = cur;
+    if (verin_is_list_v(target)) {
+      VerinList* l = verin_as_list(target);
+      if (l->len == 0) return VERIN_NULL;
+      VerinStr* fld = n > 0 ? verin_val_to_sstr(h, a0) : NULL;
+      VerinVal best = fld ? verin_get_prop_lit(h, l->items[0], fld->ptr, fld->len) : l->items[0];
+      for (uint32_t i = 1; i < l->len; i++) {
+        VerinVal cur = fld ? verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len) : l->items[i];
+        bool better = (verin_is_str(cur) && verin_is_str(best))
+          ? (is_max ? (verin_str_cmp_raw(verin_as_str(cur), verin_as_str(best)) > 0) : (verin_str_cmp_raw(verin_as_str(cur), verin_as_str(best)) < 0))
+          : (is_max ? (verin_unbox_f64(cur) > verin_unbox_f64(best)) : (verin_unbox_f64(cur) < verin_unbox_f64(best)));
+        if (better) best = cur;
+      }
+      return best;
     }
-    return best;
-  }
-  if (fn_len == 3 && memcmp(fn, "max", 3) == 0 && verin_is_list_v(target)) {
-    VerinList* l = verin_as_list(target);
-    if (l->len == 0) return VERIN_NULL;
-    VerinStr* fld = n > 0 ? verin_val_to_sstr(h, a0) : NULL;
-    VerinVal best = fld ? verin_get_prop_lit(h, l->items[0], fld->ptr, fld->len) : l->items[0];
-    for (uint32_t i = 1; i < l->len; i++) {
-      VerinVal cur = fld ? verin_get_prop_lit(h, l->items[i], fld->ptr, fld->len) : l->items[i];
-      bool greater = (verin_is_str(cur) && verin_is_str(best))
-        ? (verin_str_cmp_raw(verin_as_str(cur), verin_as_str(best)) > 0)
-        : (verin_unbox_f64(cur) > verin_unbox_f64(best));
-      if (greater) best = cur;
-    }
-    return best;
   }
   if (fn_len == 5 && memcmp(fn, "pluck", 5) == 0 && verin_is_list_v(target)) {
     VerinList* l = verin_as_list(target);

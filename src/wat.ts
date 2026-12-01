@@ -1037,6 +1037,17 @@ export function emitWatToLlvm(
     }
     if (op === "i8x16.swizzle") {
       const idx = pop(), src = pop();
+      if (typeof process !== "undefined" && process.arch === "x64") {
+        // Hardware 1-cycle SSSE3/AVX2 vpshufb! Clamp idx > 15 to -128 (0x80) so OOB lanes zero identically to WASM i8x16.swizzle.
+        const oob = host.fresh("wswo");
+        const msk = host.fresh("wswm");
+        const res = host.fresh("wswr");
+        host.emit(`${oob} = icmp ugt <16 x i8> ${idx.reg}, <i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15, i8 15>`);
+        host.emit(`${msk} = select <16 x i1> ${oob}, <16 x i8> <i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128, i8 -128>, <16 x i8> ${idx.reg}`);
+        host.emit(`${res} = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> ${src.reg}, <16 x i8> ${msk})`);
+        push(res, "v128");
+        continue;
+      }
       const slot = host.allocaSlot("<16 x i8>", "wsw_");
       host.emit(`store <16 x i8> ${src.reg}, ptr ${slot}, align 16`);
       let acc = "zeroinitializer";
