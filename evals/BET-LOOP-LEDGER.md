@@ -1334,3 +1334,18 @@ Each cycle follows a strict 5-step `@deft/accretive` loop:
   - **Bet 106 (`632217c`):** Safe-WASM `v128` SIMD `lm_cursor_skip_until`, `lm_cursor_skip_ws`, `lm_str_eq` + runtime SIMD `str.is_int`.
 - **Guardrails Certified (Bet 107):** `clang --analyze -Wall -Wextra -Werror` on `runtime/verin_rt.c` + `runtime/verin_posix.c` = **0 warnings**; full `npm test` = **305 / 305 passing (0 fail)** including ASAN/UBSAN/LSan torture & 2,052-input parser fuzzing; `npm run build && node website/build.ts` clean.
 - **Verdict:** **PROMOTED (ACCRETIVE)**.
+
+## Cycles 108-117 - Autonomous SIMD Accretive Loop Wave 2 (Crypto, Collections, Compiler Auto-Vec, Safe-WASM, TS Lexer)
+- **Scorer & Full Ledger:** `scripts/score-accretive-simd-loop.ts` -> `evals/SIMD-ACCRETIVE-LEDGER.md` (`@deft/accretive`, **22/22 ACCRETIVE**, 0 regressions).
+- **Summary of Promoted SIMD Bets:**
+  - **Bet 108 (`353771d`):** Hardware AES-NI (4-block CTR) + PCLMULQDQ GHASH AES-256-GCM (**`96.37x`**, `506.9 -> 5.26 us`) & 4-block AVX2 / SSE2 / SIMD128 ChaCha20 (**`5.59x`**, `1.69 GB/s`).
+  - **Bet 109 (`d0f312d`):** 8-way AVX2 BLAKE3 (**`5.06x`**, `2.11 GB/s`) + 4-lane SSE2/SIMD128 `b3_compress` & Salsa20/8 `scrypt` (**`1.26x`**).
+  - **Bet 110 (`8739315`):** AVX2/SSE2/SIMD128 `str.find.last` (**`46.26x`**), `str.reverse` (**`21.44x`**), `list.has` (**`17.82x`**), `list.reverse` (**`9.05x`**), `bitset` ops (`1.31-2.65x`).
+  - **Bet 111 (`79a5c1e`):** AVX2+SSE2/SIMD128 `cursor.skip_while_in` (**`14.93x`**), `str.trim` (**`11.62x`**), `cursor.take_until_any` (**`10.58x`**), `cursor.take_ident` (**`2.68x`**).
+  - **Bet 112 (`7cff413`):** LLVM 8-array + constant-offset `a[i+-c]` AVX2 auto-vec (pure `.verin` `std/ip.cidrV6MatchCount` **`5.23x`**, `0.590 ns/rule`; 4K `f64` 3-point stencil **`5.98x`**, `~41 GB/s`) & `v128` min/max/shift WAT->LLVM lowering.
+  - **Bet 113 (`bf4e71f`):** Safe-WASM `wasm-lm` `memory.fill` for `u8`/`i8` (**`71.21x`**), `v128` fill for `u16`/`i16`/`f32`, & `v128` sum for `u8[]` (**`15.41x`**) & `u32[]` (**`10.37x`**).
+  - **Bet 114 (`b972a58`):** TS `src/lexer.ts` `Uint8Array(128)` LUT + V8 SIMD `indexOf` + zero-alloc `charCodeAt` (**`3.73x`**, `10.3 -> 38.4 MB/s`; 2,052-input parser fuzzer worst-case `186.2 -> 25.0 ms`, `7.45x`).
+  - **Bet 115 (`76adc81`):** PCLMULQDQ IEEE CRC-32 (**`18.2x`**, `17.2 GB/s`), AVX2/SSE2/SIMD128 zero-alloc clean-path `path.norm` (**`38.0x`**), & SSSE3 256-LUT IPv4 parser (`1.19x`).
+  - **Bet 116 (`2788369`):** AVX2/SSE2/SIMD128 `tbuf` `u8` min/max (**`121.27x`**), `u32` min/max (**`31.50x`**), `f32` min/max (**`25.45x`**) & sum (**`18.94x`**), & NaN-boxed `list` numeric sum (**`10.37x`**).
+- **Guardrails Certified (Bet 117):** `clang --analyze -Wall -Wextra -Werror` = **0 warnings**, ASAN+UBSAN+LSan + 2,052-input fuzzer + portable `-mno-avx2 -mno-ssse3 -mno-aes -mno-pclmul` `-Werror` builds clean, `npm run build && node website/build.ts` clean.
+- **Verdict:** **PROMOTED (ACCRETIVE)**.

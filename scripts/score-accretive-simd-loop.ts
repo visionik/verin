@@ -175,6 +175,87 @@ const registry = acc.defineBets({
     evidence:
       "Safe-WASM 2 KB buffers: lm_cursor_skip_until 260 ns, lm_cursor_skip_ws 336 ns, lm_str_eq 305 ns. 13/13 v05-perf-primitives + wasm-lm-safety tests pass.",
   },
+  bet108_aesni_pclmul_gcm_and_avx2_chacha20: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Replacing scalar byte-by-byte AES-256-GCM and bit-by-bit GHASH in runtime/verin_s2_rt.inc with hardware AES-NI (4-block pipelined CTR) + PCLMULQDQ reflected GF(2^128) multiply, and vectorizing ChaCha20 with 4-block AVX2 / 4-row SSE2 & WASM-SIMD128 accelerates AEAD crypto by an order of magnitude.",
+    metric: "nativeLatencyNs, wasmSimdLatencyNs, crossEngineParity",
+    evidence:
+      "4 KB payloads: aes256_gcm 506,883 -> 5,260 ns (96.37x faster, -98.96%); chacha20_xor 13,567 -> 2,428 ns (5.59x, 1.69 GB/s); chacha20_poly1305 16,863 -> 6,228 ns (2.71x). Bit-exact RFC vectors across Safe WASM, Fast wasm-rt, and LLVM Native.",
+  },
+  bet109_avx2_8way_blake3_and_simd_salsa20: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding 8-way AVX2 lockstep chunk hashing (verin_b3_hash8_chunks_avx2) + 4-lane SSE2/SIMD128 verin_b3_compress for BLAKE3 and 4-lane diagonal-parallel SSE2/SIMD128 Salsa20/8 for scrypt speeds up hashing and KDF workloads.",
+    metric: "nativeLatencyNs, wasmSimdLatencyNs, throughputGBs",
+    evidence:
+      "blake3_8KB 19,689 -> 3,889 ns (5.06x, 2.11 GB/s); blake3_32KB 77,502 -> 15,984 ns (4.85x, 2.05 GB/s); blake3_1KB 2,163 -> 1,358 ns (1.59x); scrypt(1024,8,1) 2,602 -> 2,069 us (1.26x). Bit-exact parity across all 3 engines.",
+  },
+  bet110_simd_reverse_list_has_find_last_bitset: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Vectorizing verin_list_reverse (list & string), verin_val_has (4-wide i64 AVX2/SSE4.1/SIMD128 list search), verin_str_find_last (reverse dual-byte search), and verin_bitset_* (popcnt/first_one/first_zero/binop) eliminates scalar loops across collections and strings.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "str_find_last 4KB 16,001 -> 346 ns (46.26x); str_reverse 4KB 3,798 -> 177 ns (21.44x, 23.1 GB/s); list_has 1K 4,386 -> 246 ns (17.82x, 33.3 GB/s); list_reverse 1K 5,305 -> 586 ns (9.05x); bitset_first_one 64K 2.65x; bitset_count 64K 1.31x.",
+  },
+  bet111_simd_cursor_scanners_and_str_trim: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Vectorizing cursor.take_digits, cursor.take_ident, cursor.take_until_any (<=4 delims zero-table), cursor.skip_while_in, and str.trim/trim_start/trim_end with AVX2 + SSE2 16B tail + WASM-SIMD128 removes 256B table memsets and scalar loops.",
+    metric: "nativeLatencyNs, wasmSimdLatencyNs",
+    evidence:
+      "cursor_skip_while_500B 582 -> 39.0 ns (14.93x); str_trim_padded_267B 249 -> 21.4 ns (11.62x); cursor_until_any_1KB 1,276 -> 121 ns (10.58x); cursor_take_ident_60B 133 -> 49.7 ns (2.68x); cursor_until_any_24B 47.1 -> 39.3 ns (1.20x).",
+  },
+  bet112_llvm_8array_and_stencil_autovec_ipv6: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Raising LLVM loop-invariant typed-array hoist cap from 4 to 8 arrays and adding constant-offset a[i+-c] bounds hoisting unlocks pure-.verin AVX2 auto-vectorization for 8-array SoA IPv6 CIDR tables and stencil loops, plus adding v128 min/max/shift WAT->LLVM lowering.",
+    metric: "nativeLatencyNs, crossEngineParity",
+    evidence:
+      "Pure .verin 1,024-rule 128-bit IPv6 CIDR table (std/ip.cidrV6MatchCount): 3,162 -> 604 ns (5.23x, 0.590 ns/rule). 4K f64 3-point stencil (a[i-1]/a[i]/a[i+1]): 9,482 -> 1,587 ns (5.98x, ~41 GB/s AVX2 FMA). 4/4 simd-stdlib 3-engine parity tests pass.",
+  },
+  bet113_safe_wasm_lm_memfill_and_v128_sums: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Using WASM bulk memory.fill for u8/i8 lm_tbuf_fill, v128 fill for u16/i16/f32, and v128 extadd_pairwise/i64x2 sums for u8[] & u32[] in src/wasm-lm.ts eliminates per-element JS unboxing calls in Safe WASM.",
+    metric: "wasmSimdLatencyNs, testPassRate",
+    evidence:
+      "Safe WASM 4K buffers: fill_u8 96,120 -> 1,350 ns (71.21x); sum_u8 24,422 -> 1,585 ns (15.41x); sum_u32 31,259 -> 3,014 ns (10.37x). 13/13 v05-perf-primitives + wasm-lm-safety tests pass.",
+  },
+  bet114_ts_lexer_simd_indexof_and_lut: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Replacing per-character regexes and 1-char string allocations in src/lexer.ts with a Uint8Array(128) char-class LUT, V8 native SIMD indexOf for comments and plain strings, and zero-alloc charCodeAt dispatch accelerates compilation and LSP responsiveness.",
+    metric: "throughputGBs, testPassRate",
+    evidence:
+      "72.2 KB across 6 real .verin files (18,047 tokens, 100% golden span parity): 7,016 -> 1,880 us (3.73x faster, 10.3 -> 38.4 MB/s). Weapon #5 2,052-input parser fuzzer worst-case dropped 186.2 -> 25.0 ms (7.45x); 17/17 ASAN/UBSAN/LSan/fuzz tests pass.",
+  },
+  bet115_pclmul_crc32_simd_path_clean_and_ipv4_lut: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding Intel PCLMULQDQ 4-way IEEE CRC-32 folding, AVX2/SSE2/SIMD128 zero-alloc clean-path detection in verin_path_norm, and SSSE3 256-entry perfect-hash LUT IPv4 parsing speeds up checksums, path handling, and IP parsing.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "crc32_32KB 34,793 -> 1,912 ns (18.2x, 17.2 GB/s); crc32_4KB 4,378 -> 262 ns (16.7x, 16.0 GB/s); path_norm_clean_245B 907 -> 23.9 ns (38.0x); ip_parse_v4 30.7 -> 25.8 ns (1.19x). All 13 CRC32 lengths & 3-engine parity tests bit-exact.",
+  },
+  bet116_simd_tbuf_u8_u32_f32_minmax_sum_and_list_sum: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding AVX2/SSE2/SIMD128 min/max/sum across u8[], u32[], f32[], f64[] VerinTypedBuf and NaN-boxed 4-wide finite-double AVX2/SIMD128 sum on VerinList eliminates scalar boxing loops on array reductions.",
+    metric: "nativeLatencyNs, throughputGBs, crossEngineParity",
+    evidence:
+      "4K typed arrays: tbuf_u8_min 17,039 -> 140.5 ns (121.27x, 29.2 GB/s); tbuf_u32_max 15,999 -> 508 ns (31.50x, 32.3 GB/s); tbuf_f32_min 19,480 -> 765 ns (25.45x); tbuf_f32_sum 15,417 -> 814 ns (18.94x); list_num_sum 2K 7,967 -> 769 ns (10.37x). 12/12 perf-primitives pass.",
+  },
 });
 
 const md = acc.renderLedgerMarkdown(registry, {
