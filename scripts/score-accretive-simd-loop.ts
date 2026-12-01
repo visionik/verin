@@ -526,6 +526,78 @@ const registry = acc.defineBets({
     evidence:
       "Safe WASM 4K loops (10/10 bit-exact + exact fuel-limit trap verified + 26/26 tests pass): sumU8 19,395.0 -> 596.7 ns (32.50x, 6.86 GB/s); countEqU8 20,335.2 -> 848.6 ns (23.96x); clampU8 19,617.9 -> 879.3 ns (22.31x); xorU8 22,839.3 -> 1,284.3 ns (17.78x); maxU32 19,832.2 -> 2,433.4 ns (8.15x); maxI32 21,639.1 -> 3,253.7 ns (6.65x); dotF64 17,721.0 -> 5,521.0 ns (3.21x, 11.87 GB/s); soaStep 31,430.4 -> 10,997.2 ns (2.86x, 17.88 GB/s R+W = 362x cumulative vs pre-Bet 133); saxpyF64 19,620.2 -> 7,043.7 ns (2.79x); maxF64 19,625.0 -> 9,524.5 ns (2.06x).",
   },
+  bet148_safe_wasm_v128_lmstr_string_suite: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Upgrading Safe-WASM v128 SIMD linear-memory string ops for LmStr (starts/ends, is.ascii, zero-copy trim/trim.start/trim.end, lower/upper, is.blank, eq.nocase) with exact single-instruction bitmask non-ASCII fallback to JS eliminates host bridge crossings on ASCII text workloads.",
+    metric: "safeWasmStrLatencyNs, unicodeParity",
+    evidence:
+      "Safe WASM 4KB LmStr ops (20/20 Unicode LM=false/true checks + 24/24 tests pass): starts/ends 316.57x; is.ascii 241.56x; trim/trim.start/trim.end 26.34x (zero-copy LmStr view); lower/upper 22.87x; is.blank 13.46x; eq.nocase 11.32x. Also guarded 2-dot LM dispatch when this.lm is null.",
+  },
+  bet149_rt_simd_swisstable_uniq_and_lines: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Replacing O(N^2) list.uniq/unique/uniq_by_keys with a 16-way SSE2/WASM-SIMD128 SwissTable ctrl[] group prober and routing verin_method_call('lines') to single-slab AVX2 verin_str_lines eliminates quadratic scans and per-line heap allocations.",
+    metric: "rtLatencyNs, portableBuildClean",
+    evidence:
+      "C11 runtime (portable -Werror clean, verin_rt.wasm 335K, 25/25 tests pass): list_uniq_str_1K 91.11x; list_uniq_int_2K 7.78x; list_uniq_by_keys_1K 4.79x; method_lines 4.72x.",
+  },
+  bet150_safe_wasm_lmstr_find_count_and_std_glob: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Enabling Safe-WASM v128 LmStr support in find/find.last/count (with UTF-16-safe ASCII checks) and optimizing pure-Verin packages/std/glob.verin to use single-pass firstMeta, fast pattern == text, and SIMD s.find('/', start) speeds up glob matching across all 3 engines.",
+    metric: "globLatencyNs, crossEngineParity",
+    evidence:
+      "3-engine bit-exact parity (21/21 tests pass): safe_wasm_glob 3.90x; llvm_native_glob 1.88x; fast_wasm_glob 1.35x.",
+  },
+  bet151_rt_3way_crc32c_pclmul_and_xxhash64_lut: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Interleaving 3 independent hardware crc32q instruction streams with PCLMULQDQ GF(2) recombination in verin_bytes_crc32c saturates 3-cycle crc32 latency, and replacing snprintf with a 16-char LUT in verin_bytes_xxhash64 removes formatting overhead.",
+    metric: "checksumThroughputGBs, portableBuildClean",
+    evidence:
+      "24/24 CRC32C boundary sizes bit-exact, portable -Werror clean, verin_rt.wasm 335K, 8/8 tests pass: crc32c_32KB 4,609.4 -> 1,674.6 ns (2.75x, 19.57 GB/s); crc32c_4KB 576.6 -> 233.3 ns (2.47x, 17.55 GB/s); xxh64_64B 2.84x; xxh64_4KB 1.20x (9.48 GB/s).",
+  },
+  bet152_safe_and_fast_wasm_v128_str_bitwise_threshold_condsum_relu: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Extending both Safe-WASM and Fast i64 WASM v128 SIMD auto-vectorizers with hoisted s.byte(i), bitwise scalar constants, u8[] if/else bitselect thresholds, conditional u8[]/str sums, and f64[] ReLU/clamp covers the next wave of user-written loops across both WASM backends.",
+    metric: "wasmSimdLatencyNs, deterministicFuel, crossEngineParity",
+    evidence:
+      "Safe WASM / Fast i64 WASM (11/11 edge sizes + exact fuel trap + 26/26 tests pass): countCharStr_4K 57,930.5 -> 589.8 ns (98.22x, 6.94 GB/s) / 19,310.5 -> 502.1 ns (38.46x, 8.16 GB/s); condSumU8_4K 28,944.7 -> 681.8 ns (42.45x) / 26,423.1 -> 1,452.4 ns (18.19x); thresholdU8_4K 31,738.1 -> 929.0 ns (34.16x) / 29,508.6 -> 1,018.9 ns (28.96x); xorConstU8_4K 33,520.7 -> 995.5 ns (33.67x) / 18,027.4 -> 1,008.5 ns (17.88x); reluF64_2K 12,524.6 -> 3,345.3 ns (3.74x) / 6,445.3 -> 3,039.7 ns (2.12x).",
+  },
+  bet153_llvm_and_wasm_rt_direct_zero_alloc_simd_calls: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Emitting direct zero-allocation calls to verin_bytes_find_any/find_bytes/xor/hex_encode/base64_encode/utf8_valid/xxhash32/xxhash64 and verin_cursor_take_digits/take_ident/take_until_any/skip_while_in in LLVM Native and Fast i64 WASM eliminates per-call VerinList args allocation and string-dispatch overhead.",
+    metric: "llvmAndFastWasmLatencyNs, crossEngineParity",
+    evidence:
+      "Bit-exact across LLVM Native & Fast i64 WASM (25/25 tests pass): bytesFindAny LLVM 2,650.7 -> 466.8 ns (5.68x), Fast WASM 3,631.2 -> 863.2 ns (4.21x); cursorTokens LLVM 785.0 -> 260.8 ns (3.01x), Fast WASM 451.5 -> 237.1 ns (1.90x); bytesCodec LLVM 1,139.9 -> 670.7 ns (1.70x), Fast WASM 1,709.3 -> 584.7 ns (2.92x).",
+  },
+  bet154_wasm_rt_columnar_soa_and_multi_stmt_v128_fusion: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing columnar soa Struct[] layout (VerinStruct of contiguous VerinTypedBufs), column hoisting, and multi-statement (1..4) f64x2 SAXPY/elementwise v128 fusion in Fast i64 WASM brings 3-engine parity and full SIMD fusion to particle/ECS workloads.",
+    metric: "fastWasmSoaLatencyNs, crossEngineParity",
+    evidence:
+      "Fast i64 WASM (20/20 tests pass, bit-exact with Safe WASM): multiF64Step_4K 7,460.9 -> 4,709.1 ns/iter (1.58x, 27.8 GB/s R+W); soaStep_4K fixed from OOM/wrong-result to 4,785.3 ns/iter (27.4 GB/s R+W); soaPushLen fixed 200 -> 209.",
+  },
+  bet155_rt_simd_multichar_split_and_uri_decode: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Upgrading multi-char verin_str_split with single-pass AVX2/SSE2/WASM-SIMD128 dual-mask hit collection + single-slab allocation (and empty-sep delegation to AVX2 verin_str_chars), plus upgrading verin_str_uri_decode with a 256B hex LUT, SIMD 32B/16B % scan, and single-pass ASCII tracking speeds up HTTP/URL parsing.",
+    metric: "rtSplitAndUriLatencyNs, crossEngineParity, portableBuildClean",
+    evidence:
+      "3-engine bit-exact edge cases + portable -Werror clean + verin_rt.wasm 336K (also fixed Fast WASM uri.* METHOD_SUB_NS): split_empty_1KB 6,532.3 -> 289.4 ns (22.57x); split_crlf_4KB 2,016.0 -> 740.3 ns (2.72x); split_csv2_4KB 4,681.1 -> 1,900.9 ns (2.46x); uri_decode_dense 2,604.0 -> 1,419.7 ns (1.83x); uri_decode_sprs 173.3 -> 151.6 ns (1.14x, 13.5 GB/s).",
+  },
 });
 
 const md = acc.renderLedgerMarkdown(registry, {
