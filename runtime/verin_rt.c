@@ -2222,15 +2222,70 @@ VerinVal verin_list_join(VerinRtHeader* h, VerinVal lv, VerinVal sep_v) {
 VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v) {
   if (verin_is_list_v(v)) {
     VerinList* l = verin_as_list(v);
-    VerinVal out = verin_list_new(h);
-    for (int32_t i = (int32_t)l->len - 1; i >= 0; i--) verin_list_push(h, out, l->items[i]);
-    return out;
+    uint32_t n = l->len;
+    uint32_t cap = n > 8u ? n : 8u;
+    size_t list_sz = (sizeof(VerinList) + 7u) & ~7u;
+    uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, list_sz + sizeof(VerinVal) * (size_t)cap);
+    VerinList* o = (VerinList*)mem;
+    o->rc = 1;
+    o->len = n;
+    o->cap = cap;
+    o->flags = VERIN_STR_ARENA;
+    o->items = (VerinVal*)(mem + list_sz);
+    const VerinVal* src = l->items;
+    VerinVal* dst = o->items;
+    uint32_t i = 0;
+#if defined(__AVX2__)
+    for (; i + 4u <= n; i += 4u) {
+      __m256i x = _mm256_loadu_si256((const __m256i*)(src + (n - i - 4u)));
+      _mm256_storeu_si256((__m256i*)(dst + i), _mm256_permute4x64_epi64(x, 0x1B));
+    }
+#elif defined(__SSE2__)
+    for (; i + 2u <= n; i += 2u) {
+      __m128i x = _mm_loadu_si128((const __m128i*)(src + (n - i - 2u)));
+      _mm_storeu_si128((__m128i*)(dst + i), _mm_shuffle_epi32(x, 0x4E));
+    }
+#elif defined(__wasm_simd128__)
+    for (; i + 2u <= n; i += 2u) {
+      v128_t x = wasm_v128_load(src + (n - i - 2u));
+      wasm_v128_store(dst + i, wasm_i64x2_shuffle(x, x, 1, 0));
+    }
+#endif
+    for (; i < n; i++) dst[i] = src[n - 1u - i];
+    return verin_tag_ptr(VERIN_TAG_LIST, o);
   }
   VerinStr* s = verin_val_to_sstr(h, v);
-  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)s->len + 1u);
-  for (uint32_t i = 0; i < s->len; i++) buf[i] = s->ptr[s->len - 1u - i];
-  buf[s->len] = '\0';
-  return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, buf, s->len, s->flags & VERIN_STR_ASCII));
+  uint32_t n = s->len;
+  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)n + 1u);
+  const char* src = s->ptr;
+  uint32_t i = 0;
+#if defined(__AVX2__)
+  const __m256i rev16 = _mm256_setr_epi8(
+    15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,
+    15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+  for (; i + 32u <= n; i += 32u) {
+    __m256i x = _mm256_loadu_si256((const __m256i*)(src + (n - i - 32u)));
+    __m256i r = _mm256_shuffle_epi8(x, rev16);
+    _mm256_storeu_si256((__m256i*)(buf + i), _mm256_permute2x128_si256(r, r, 0x01));
+  }
+#elif defined(__SSSE3__)
+  const __m128i rev16 = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+  for (; i + 16u <= n; i += 16u) {
+    __m128i x = _mm_loadu_si128((const __m128i*)(src + (n - i - 16u)));
+    _mm_storeu_si128((__m128i*)(buf + i), _mm_shuffle_epi8(x, rev16));
+  }
+#elif defined(__wasm_simd128__)
+  const v128_t rev16 = wasm_i8x16_const(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+  for (; i + 16u <= n; i += 16u) {
+    v128_t x = wasm_v128_load(src + (n - i - 16u));
+    wasm_v128_store(buf + i, wasm_i8x16_swizzle(x, rev16));
+  }
+#endif
+  for (; i < n; i++) buf[i] = src[n - 1u - i];
+  buf[n] = '\0';
+  VerinStr* ns = verin_str_alloc_arena(h, buf, n, s->flags & VERIN_STR_ASCII);
+  ns->hash = 0;
+  return verin_tag_ptr(VERIN_TAG_STR, ns);
 }
 
 /* ===================== Open-Addressed CoW Records ===================== */
@@ -4031,8 +4086,59 @@ int32_t verin_val_eq_i32(VerinVal a, VerinVal b) {
 int32_t verin_val_has(VerinRtHeader* h, VerinVal obj, VerinVal key) {
   if (verin_is_list_v(obj)) {
     VerinList* l = verin_as_list(obj);
-    for (uint32_t i = 0; i < l->len; i++) {
-      if (verin_val_eq(l->items[i], key)) return 1;
+    uint32_t n = l->len;
+    const VerinVal* items = l->items;
+    if (!verin_is_str(key) && !verin_is_struct_v(key)) {
+      int is_zero_num = 0;
+      if (verin_is_num(key)) {
+        double dk; memcpy(&dk, &key, sizeof(dk));
+        if (isnan(dk)) return 0;
+        is_zero_num = (dk == 0.0);
+      }
+      uint32_t i = 0;
+      if (!is_zero_num) {
+#if defined(__AVX2__)
+        __m256i vk = _mm256_set1_epi64x((long long)key);
+        for (; i + 4u <= n; i += 4u) {
+          __m256i eq = _mm256_cmpeq_epi64(_mm256_loadu_si256((const __m256i*)(items + i)), vk);
+          if (_mm256_movemask_epi8(eq) != 0) return 1;
+        }
+#elif defined(__SSE4_1__)
+        __m128i vk = _mm_set1_epi64x((long long)key);
+        for (; i + 2u <= n; i += 2u) {
+          __m128i eq = _mm_cmpeq_epi64(_mm_loadu_si128((const __m128i*)(items + i)), vk);
+          if (_mm_movemask_epi8(eq) != 0) return 1;
+        }
+#elif defined(__wasm_simd128__)
+        v128_t vk = wasm_i64x2_splat((int64_t)key);
+        for (; i + 2u <= n; i += 2u) {
+          if (wasm_v128_any_true(wasm_i64x2_eq(wasm_v128_load(items + i), vk))) return 1;
+        }
+#endif
+        for (; i < n; i++) if (items[i] == key) return 1;
+        return 0;
+      } else {
+        /* +0.0 == -0.0: match (v & 0x7fffffffffffffffULL) == 0 */
+#if defined(__AVX2__)
+        __m256i vmask = _mm256_set1_epi64x(0x7fffffffffffffffLL);
+        __m256i vzero = _mm256_setzero_si256();
+        for (; i + 4u <= n; i += 4u) {
+          __m256i v = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(items + i)), vmask);
+          if (_mm256_movemask_epi8(_mm256_cmpeq_epi64(v, vzero)) != 0) return 1;
+        }
+#elif defined(__wasm_simd128__)
+        v128_t vmask = wasm_i64x2_splat(0x7fffffffffffffffLL);
+        v128_t vzero = wasm_i64x2_splat(0);
+        for (; i + 2u <= n; i += 2u) {
+          if (wasm_v128_any_true(wasm_i64x2_eq(wasm_v128_and(wasm_v128_load(items + i), vmask), vzero))) return 1;
+        }
+#endif
+        for (; i < n; i++) if ((items[i] & 0x7fffffffffffffffULL) == 0ULL) return 1;
+        return 0;
+      }
+    }
+    for (uint32_t i = 0; i < n; i++) {
+      if (verin_val_eq(items[i], key)) return 1;
     }
     return 0;
   }
@@ -4393,8 +4499,67 @@ int32_t verin_str_find_last(VerinRtHeader* h, VerinVal sv, VerinVal sub_v) {
   if (sub->len == 0) return (int32_t)s->len;
   if (sub->len > s->len) return -1;
   if (sub->len == 1) return verin_str_find_last_byte(h, verin_tag_ptr(VERIN_TAG_STR, s), (unsigned char)sub->ptr[0]);
-  for (int32_t i = (int32_t)(s->len - sub->len); i >= 0; i--) {
-    if (memcmp(s->ptr + i, sub->ptr, sub->len) == 0) return i;
+  const char* hay = s->ptr;
+  const char* ndl = sub->ptr;
+  uint32_t m = sub->len;
+  uint32_t max_pos = s->len - m;
+  int32_t pos = (int32_t)max_pos;
+  char fch = ndl[0], lch = ndl[m - 1u];
+#if defined(__AVX2__)
+  if (max_pos >= 31u) {
+    __m256i vf = _mm256_set1_epi8(fch);
+    __m256i vl = _mm256_set1_epi8(lch);
+    while (pos >= 31) {
+      int32_t base = pos - 31;
+      __m256i eqf = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(hay + base)), vf);
+      __m256i eql = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(hay + base + (m - 1u))), vl);
+      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_and_si256(eqf, eql));
+      while (mask) {
+        int bit = 31 - __builtin_clz(mask);
+        if (m <= 2u || memcmp(hay + base + bit + 1, ndl + 1, m - 2u) == 0) return base + bit;
+        mask &= ~(1u << bit);
+      }
+      pos = base - 1;
+    }
+  }
+#elif defined(__SSE2__)
+  if (max_pos >= 15u) {
+    __m128i vf = _mm_set1_epi8(fch);
+    __m128i vl = _mm_set1_epi8(lch);
+    while (pos >= 15) {
+      int32_t base = pos - 15;
+      __m128i eqf = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(hay + base)), vf);
+      __m128i eql = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(hay + base + (m - 1u))), vl);
+      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_and_si128(eqf, eql));
+      while (mask) {
+        int bit = 31 - __builtin_clz(mask);
+        if (m <= 2u || memcmp(hay + base + bit + 1, ndl + 1, m - 2u) == 0) return base + bit;
+        mask &= ~(1u << bit);
+      }
+      pos = base - 1;
+    }
+  }
+#elif defined(__wasm_simd128__)
+  if (max_pos >= 15u) {
+    v128_t vf = wasm_i8x16_splat((int8_t)fch);
+    v128_t vl = wasm_i8x16_splat((int8_t)lch);
+    while (pos >= 15) {
+      int32_t base = pos - 15;
+      v128_t eqf = wasm_i8x16_eq(wasm_v128_load(hay + base), vf);
+      v128_t eql = wasm_i8x16_eq(wasm_v128_load(hay + base + (m - 1u)), vl);
+      uint32_t mask = (uint32_t)wasm_i8x16_bitmask(wasm_v128_and(eqf, eql));
+      while (mask) {
+        int bit = 31 - __builtin_clz(mask);
+        if (m <= 2u || memcmp(hay + base + bit + 1, ndl + 1, m - 2u) == 0) return base + bit;
+        mask &= ~(1u << bit);
+      }
+      pos = base - 1;
+    }
+  }
+#endif
+  for (; pos >= 0; pos--) {
+    if (hay[pos] == fch && hay[pos + (int32_t)(m - 1u)] == lch &&
+        (m <= 2u || memcmp(hay + pos + 1, ndl + 1, m - 2u) == 0)) return pos;
   }
   return -1;
 }

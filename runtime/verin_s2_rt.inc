@@ -2640,14 +2640,62 @@ static int32_t verin_bitset_count(VerinVal bv) {
   uint32_t nw = (tb->len + 63u) >> 6;
   const uint64_t* w = (const uint64_t*)tb->data;
   int32_t total = 0;
-  for (uint32_t i = 0; i < nw; i++) total += __builtin_popcountll(w[i]);
+  uint32_t i = 0;
+#if defined(__AVX2__)
+  if (nw >= 8u) {
+    const __m256i lut = _mm256_setr_epi8(
+      0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4,
+      0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4);
+    const __m256i lo_mask = _mm256_set1_epi8(0x0f);
+    const __m256i zero = _mm256_setzero_si256();
+    __m256i acc = zero;
+    for (; i + 4u <= nw; ) {
+      __m256i local = zero;
+      uint32_t chunk_end = i + 120u;
+      if (chunk_end > (nw & ~3u)) chunk_end = nw & ~3u;
+      for (; i < chunk_end; i += 4u) {
+        __m256i v = _mm256_loadu_si256((const __m256i*)(w + i));
+        __m256i lo = _mm256_and_si256(v, lo_mask);
+        __m256i hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), lo_mask);
+        local = _mm256_add_epi8(local, _mm256_add_epi8(_mm256_shuffle_epi8(lut, lo), _mm256_shuffle_epi8(lut, hi)));
+      }
+      acc = _mm256_add_epi64(acc, _mm256_sad_epu8(local, zero));
+    }
+    uint64_t lanes[4];
+    _mm256_storeu_si256((__m256i*)lanes, acc);
+    total += (int32_t)(lanes[0] + lanes[1] + lanes[2] + lanes[3]);
+  }
+#elif defined(__wasm_simd128__)
+  if (nw >= 4u) {
+    v128_t acc = wasm_i32x4_splat(0);
+    for (; i + 2u <= nw; i += 2u) {
+      v128_t c8 = wasm_i8x16_popcnt(wasm_v128_load(w + i));
+      v128_t c16 = wasm_u16x8_extadd_pairwise_u8x16(c8);
+      acc = wasm_i32x4_add(acc, wasm_u32x4_extadd_pairwise_u16x8(c16));
+    }
+    total += wasm_i32x4_extract_lane(acc, 0) + wasm_i32x4_extract_lane(acc, 1) +
+             wasm_i32x4_extract_lane(acc, 2) + wasm_i32x4_extract_lane(acc, 3);
+  }
+#endif
+  for (; i < nw; i++) total += __builtin_popcountll(w[i]);
   return total;
 }
 static int32_t verin_bitset_first_one(VerinVal bv) {
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   uint32_t nw = (tb->len + 63u) >> 6;
   const uint64_t* w = (const uint64_t*)tb->data;
-  for (uint32_t i = 0; i < nw; i++) {
+  uint32_t i = 0;
+#if defined(__AVX2__)
+  for (; i + 4u <= nw; i += 4u) {
+    __m256i v = _mm256_loadu_si256((const __m256i*)(w + i));
+    if (!_mm256_testz_si256(v, v)) break;
+  }
+#elif defined(__wasm_simd128__)
+  for (; i + 2u <= nw; i += 2u) {
+    if (wasm_v128_any_true(wasm_v128_load(w + i))) break;
+  }
+#endif
+  for (; i < nw; i++) {
     if (w[i] != 0) {
       int32_t idx = (int32_t)(i << 6) + __builtin_ctzll(w[i]);
       return (uint32_t)idx < tb->len ? idx : -1;
@@ -2659,7 +2707,19 @@ static int32_t verin_bitset_first_zero(VerinVal bv) {
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   uint32_t nw = (tb->len + 63u) >> 6;
   const uint64_t* w = (const uint64_t*)tb->data;
-  for (uint32_t i = 0; i < nw; i++) {
+  uint32_t i = 0;
+#if defined(__AVX2__)
+  __m256i ones = _mm256_set1_epi8(-1);
+  for (; i + 4u <= nw; i += 4u) {
+    __m256i v = _mm256_loadu_si256((const __m256i*)(w + i));
+    if (!_mm256_testc_si256(v, ones)) break;
+  }
+#elif defined(__wasm_simd128__)
+  for (; i + 2u <= nw; i += 2u) {
+    if (wasm_v128_any_true(wasm_v128_not(wasm_v128_load(w + i)))) break;
+  }
+#endif
+  for (; i < nw; i++) {
     uint64_t inv = ~w[i];
     if (inv != 0) {
       int32_t idx = (int32_t)(i << 6) + __builtin_ctzll(inv);
@@ -2676,13 +2736,41 @@ static VerinVal verin_bitset_binop(VerinRtHeader* h, VerinVal av, VerinVal bv, i
   VerinTypedBuf* o = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
   uint32_t nw = (nbits + 63u) >> 6;
   uint32_t na = (a->len + 63u) >> 6, nb = (b->len + 63u) >> 6;
+  uint32_t nmin = na < nb ? na : nb;
+  if (nmin > nw) nmin = nw;
   const uint64_t* wa = (const uint64_t*)a->data;
   const uint64_t* wb = (const uint64_t*)b->data;
   uint64_t* wo = (uint64_t*)o->data;
-  for (uint32_t i = 0; i < nw; i++) {
-    uint64_t va = i < na ? wa[i] : 0ULL;
-    uint64_t vb = i < nb ? wb[i] : 0ULL;
-    wo[i] = is_or ? (va | vb) : (va & vb);
+  uint32_t i = 0;
+#if defined(__AVX2__)
+  if (is_or) {
+    for (; i + 4u <= nmin; i += 4u)
+      _mm256_storeu_si256((__m256i*)(wo + i), _mm256_or_si256(_mm256_loadu_si256((const __m256i*)(wa + i)), _mm256_loadu_si256((const __m256i*)(wb + i))));
+  } else {
+    for (; i + 4u <= nmin; i += 4u)
+      _mm256_storeu_si256((__m256i*)(wo + i), _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(wa + i)), _mm256_loadu_si256((const __m256i*)(wb + i))));
+  }
+#elif defined(__SSE2__)
+  if (is_or) {
+    for (; i + 2u <= nmin; i += 2u)
+      _mm_storeu_si128((__m128i*)(wo + i), _mm_or_si128(_mm_loadu_si128((const __m128i*)(wa + i)), _mm_loadu_si128((const __m128i*)(wb + i))));
+  } else {
+    for (; i + 2u <= nmin; i += 2u)
+      _mm_storeu_si128((__m128i*)(wo + i), _mm_and_si128(_mm_loadu_si128((const __m128i*)(wa + i)), _mm_loadu_si128((const __m128i*)(wb + i))));
+  }
+#elif defined(__wasm_simd128__)
+  if (is_or) {
+    for (; i + 2u <= nmin; i += 2u)
+      wasm_v128_store(wo + i, wasm_v128_or(wasm_v128_load(wa + i), wasm_v128_load(wb + i)));
+  } else {
+    for (; i + 2u <= nmin; i += 2u)
+      wasm_v128_store(wo + i, wasm_v128_and(wasm_v128_load(wa + i), wasm_v128_load(wb + i)));
+  }
+#endif
+  for (; i < nmin; i++) wo[i] = is_or ? (wa[i] | wb[i]) : (wa[i] & wb[i]);
+  if (is_or && i < nw) {
+    const uint64_t* src = (na > nb) ? wa : wb;
+    memcpy(wo + i, src + i, (size_t)(nw - i) * sizeof(uint64_t));
   }
   return outv;
 }
