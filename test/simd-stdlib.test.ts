@@ -229,3 +229,104 @@ state s { on noop { acc += 1 } }
     }
   }
 });
+
+
+test("4. Bet 112: 8-array AVX2 IPv6 CIDR batch, stencil a[i-1]/a[i]/a[i+1] (+ OOB fallback), and v128 min/max/shift parity", () => {
+  const src = `
+use std/ip as sip
+var acc: int = 0
+
+pure fn stencil3(a: f64[], out: f64[], lo: int, hi: int): float {
+  for i in lo..hi {
+    out[i] = (a[i - 1] + 2.0 * a[i] + a[i + 1]) * 0.25
+  }
+  return out[hi - 1]
+}
+
+fn testMinMaxShift(): i32 {
+  wasm {
+    i32.const 10
+    i32x4.splat
+    i32.const 25
+    i32x4.splat
+    i32x4.max_s
+    i32.const 2
+    i32x4.shl
+    i32.const 1
+    i32x4.shr_u
+    i32x4.extract_lane 0
+  }
+}
+
+view testBet112(): float {
+  n0 = u32[4]; n1 = u32[4]; n2 = u32[4]; n3 = u32[4]
+  m0 = u32[4]; m1 = u32[4]; m2 = u32[4]; m3 = u32[4]
+  m0[0] = 4294967295; m1[0] = 4294967295; n0[0] = 536939520; n1[0] = 0
+  m0[1] = 4294967295; m1[1] = 4294967295; m2[1] = 4294967295; m3[1] = 4294967295
+  n0[1] = 536939520; n1[1] = 0; n2[1] = 0; n3[1] = 1
+  m0[2] = 4294967295; n0[2] = 4261412864
+  m0[3] = 4294967295; n0[3] = 536939520
+
+  // Matches rules 0, 1, 3 -> 3
+  c1 = sip.cidrV6MatchCount(n0, n1, n2, n3, m0, m1, m2, m3, 536939520, 0, 0, 1)
+  // Matches rule 2 -> any = true (1)
+  c2 = sip.cidrV6MatchAny(n0, n1, n2, n3, m0, m1, m2, m3, 4261412864, 99, 88, 77) ? 1 : 0
+  // Stencil hoisted fast path: a[i] = i*4 -> stencil(1..5) at i=4 is (12 + 32 + 20)/4 = 16
+  a = f64[6]; out = f64[6]
+  for i in 0..6 { a[i] = i * 4.0 }
+  st1 = stencil3(a, out, 1, 5)
+  // Stencil slow OOB fallback (hi=6 accesses a[6] == 0): at i=5 is (16 + 40 + 0)/4 = 14
+  st2 = stencil3(a, out, 1, 6)
+  // v128: max(10, 25)=25, <<2=100, >>1=50
+  v = testMinMaxShift()
+  return c1 + c2 * 10 + st1 * 100 + st2 * 10000 + v * 1000000
+}
+
+state s { on noop { acc += 1 } }
+`;
+  const expected = 3 + 10 + 1600 + 140000 + 50000000;
+  // Safe WASM
+  const safe = compile(src, { baseDir: ROOT, mode: "safe" });
+  const sm = initMachine(safe.wasm);
+  assert.equal(evalView(safe.wasm, sm.snapshot, "testBet112"), expected);
+
+  // Fast wasm-rt
+  const fast = compile(src, { baseDir: ROOT, mode: "fast", runtime: "wasm-rt", fuelMetering: "loops" });
+  const fm = createWasmRtMachine(fast.wasm, { fuel: 1_000_000 });
+  try {
+    assert.equal(fm.view("testBet112"), expected);
+  } finally {
+    (fm as any).destroy?.();
+  }
+
+  // LLVM Native O3
+  const tc = detectLlvmToolchain();
+  if (tc.available && tc.clangPath) {
+    const dir = mkdtempSync(join(tmpdir(), "verin-simd-b112-"));
+    try {
+      const lib = join(dir, "libb.a");
+      const hdr = join(dir, "b.h");
+      buildNativeBinary(fast.checked, {
+        outPath: lib,
+        headerOutPath: hdr,
+        kind: "static",
+        optLevel: "O3",
+        lto: "off",
+        noCache: true,
+        mode: "fast",
+        fuelMetering: "loops",
+      });
+      const cPath = join(dir, "b.c");
+      const bin = join(dir, "b");
+      writeFileSync(
+        cPath,
+        `#include <stdio.h>\n#include "verin_rt.h"\n#include "b.h"\nint main(void){\n  VerinMachine* m = verin_machine_new(1000000, 1);\n  verin_machine_start(m);\n  printf("%.0f\\n", verin_view_testBet112(m));\n  verin_machine_free(m);\n}\n`,
+      );
+      execFileSync(tc.clangPath, ["-O3", "-march=native", "-Iruntime", `-I${dir}`, cPath, lib, "-lm", "-o", bin]);
+      const out = Number(execFileSync(bin, { encoding: "utf8" }).trim());
+      assert.equal(out, expected);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

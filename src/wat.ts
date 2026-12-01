@@ -439,13 +439,17 @@ const SIMPLE_WASM_OPS: Record<string, number[]> = {
   "v128.any_true": [0xfd, 0x53],
   "i8x16.all_true": [0xfd, 0x63],
   "i8x16.bitmask": [0xfd, 0x64],
+  "i8x16.shl": [0xfd, 0x6b], "i8x16.shr_u": [0xfd, 0x6d],
   "i8x16.add": [0xfd, 0x6e], "i8x16.sub": [0xfd, 0x71],
   "i8x16.min_u": [0xfd, 0x77], "i8x16.max_u": [0xfd, 0x79],
+  "i16x8.shl": [0xfd, ...uleb(0x8b)], "i16x8.shr_u": [0xfd, ...uleb(0x8d)],
   "i16x8.add": [0xfd, ...uleb(0x8e)], "i16x8.sub": [0xfd, ...uleb(0x91)], "i16x8.mul": [0xfd, ...uleb(0x95)],
   "i32x4.dot_i16x8_s": [0xfd, ...uleb(0xba)],
   "i32x4.bitmask": [0xfd, ...uleb(0xa4)],
   "i32x4.shl": [0xfd, ...uleb(0xab)], "i32x4.shr_u": [0xfd, ...uleb(0xad)],
   "i32x4.add": [0xfd, ...uleb(0xae)], "i32x4.sub": [0xfd, ...uleb(0xb1)], "i32x4.mul": [0xfd, ...uleb(0xb5)],
+  "i32x4.min_s": [0xfd, ...uleb(0xb6)], "i32x4.min_u": [0xfd, ...uleb(0xb7)],
+  "i32x4.max_s": [0xfd, ...uleb(0xb8)], "i32x4.max_u": [0xfd, ...uleb(0xb9)],
   "f64x2.add": [0xfd, ...uleb(0xf0)], "f64x2.sub": [0xfd, ...uleb(0xf1)],
   "f64x2.mul": [0xfd, ...uleb(0xf2)], "f64x2.div": [0xfd, ...uleb(0xf3)],
   "f64x2.min": [0xfd, ...uleb(0xf4)], "f64x2.max": [0xfd, ...uleb(0xf5)],
@@ -1126,6 +1130,53 @@ export function emitWatToLlvm(
       const lop = op === "f64x2.add" ? "fadd" : op === "f64x2.sub" ? "fsub" : op === "f64x2.mul" ? "fmul" : "fdiv";
       host.emit(`${r} = ${lop} <2 x double> ${va}, ${vb}`);
       push(backToI8x16(r, "<2 x double>"), "v128");
+      continue;
+    }
+    if (op === "f64x2.min" || op === "f64x2.max") {
+      const b = pop(), a = pop();
+      const va = castVec(a, "<2 x double>"), vb = castVec(b, "<2 x double>");
+      const cmp = host.fresh("wfm"), r = host.fresh("wfr");
+      host.emit(`${cmp} = fcmp ${op === "f64x2.min" ? "olt" : "ogt"} <2 x double> ${va}, ${vb}`);
+      host.emit(`${r} = select <2 x i1> ${cmp}, <2 x double> ${va}, <2 x double> ${vb}`);
+      push(backToI8x16(r, "<2 x double>"), "v128");
+      continue;
+    }
+    if (op === "i32x4.min_s" || op === "i32x4.max_s" || op === "i32x4.min_u" || op === "i32x4.max_u") {
+      const b = pop(), a = pop();
+      const va = castVec(a, "<4 x i32>"), vb = castVec(b, "<4 x i32>");
+      const pred = op === "i32x4.min_s" ? "slt" : op === "i32x4.max_s" ? "sgt" : op === "i32x4.min_u" ? "ult" : "ugt";
+      const cmp = host.fresh("wim"), r = host.fresh("wir");
+      host.emit(`${cmp} = icmp ${pred} <4 x i32> ${va}, ${vb}`);
+      host.emit(`${r} = select <4 x i1> ${cmp}, <4 x i32> ${va}, <4 x i32> ${vb}`);
+      push(backToI8x16(r, "<4 x i32>"), "v128");
+      continue;
+    }
+    if (op === "i8x16.min_u" || op === "i8x16.max_u") {
+      const b = pop(), a = pop();
+      const cmp = host.fresh("wbm"), r = host.fresh("wbr");
+      host.emit(`${cmp} = icmp ${op === "i8x16.min_u" ? "ult" : "ugt"} <16 x i8> ${a.reg}, ${b.reg}`);
+      host.emit(`${r} = select <16 x i1> ${cmp}, <16 x i8> ${a.reg}, <16 x i8> ${b.reg}`);
+      push(r, "v128");
+      continue;
+    }
+    if (op === "i8x16.shl" || op === "i8x16.shr_u" || op === "i16x8.shl" || op === "i16x8.shr_u" || op === "i32x4.shl" || op === "i32x4.shr_u") {
+      const cnt = pop(), a = pop();
+      const is8 = op.startsWith("i8x16"), is16 = op.startsWith("i16x8");
+      const mask = is8 ? 7 : is16 ? 15 : 31;
+      const laneTy = is8 ? "i8" : is16 ? "i16" : "i32";
+      const vecTy = is8 ? "<16 x i8>" : is16 ? "<8 x i16>" : "<4 x i32>";
+      const nLanes = is8 ? 16 : is16 ? 8 : 4;
+      const va = is8 ? a.reg : castVec(a, vecTy);
+      const masked = host.fresh("wsm"), tr = host.fresh("wst"), v0 = host.fresh("wsv0"), vs = host.fresh("wsvs"), r = host.fresh("wsr");
+      host.emit(`${masked} = and i32 ${cnt.reg}, ${mask}`);
+      if (is8 || is16) {
+        host.emit(`${tr} = trunc i32 ${masked} to ${laneTy}`);
+      }
+      const scalar = (is8 || is16) ? tr : masked;
+      host.emit(`${v0} = insertelement ${vecTy} undef, ${laneTy} ${scalar}, i32 0`);
+      host.emit(`${vs} = shufflevector ${vecTy} ${v0}, ${vecTy} undef, <${nLanes} x i32> zeroinitializer`);
+      host.emit(`${r} = ${op.endsWith("shl") ? "shl" : "lshr"} ${vecTy} ${va}, ${vs}`);
+      push(is8 ? r : backToI8x16(r, vecTy), "v128");
       continue;
     }
     if (op === "i32x4.extract_lane" || op === "f64x2.extract_lane") {
