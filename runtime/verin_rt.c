@@ -1546,9 +1546,39 @@ static inline void sb_append_i64(VerinStrBuf* sb, int64_t iv) {
 static inline void sb_append_json_str(VerinStrBuf* sb, const char* ptr, uint32_t len) {
   sb_append(sb, "\"", 1);
   uint32_t start = 0;
-  for (uint32_t i = 0; i < len; i++) {
+  uint32_t i = 0;
+#if defined(__wasm_simd128__)
+  v128_t v20 = wasm_i8x16_splat(0x20);
+  v128_t vq = wasm_i8x16_splat('"');
+  v128_t vbs = wasm_i8x16_splat('\\');
+#elif defined(__SSE2__)
+  __m128i v1f = _mm_set1_epi8(0x1f);
+  __m128i v0 = _mm_setzero_si128();
+  __m128i vq = _mm_set1_epi8('"');
+  __m128i vbs = _mm_set1_epi8('\\');
+#endif
+  while (i < len) {
+#if defined(__wasm_simd128__)
+    while (i + 16u <= len) {
+      v128_t v = wasm_v128_load(ptr + i);
+      v128_t bad = wasm_v128_or(wasm_u8x16_lt(v, v20), wasm_v128_or(wasm_i8x16_eq(v, vq), wasm_i8x16_eq(v, vbs)));
+      uint32_t m = (uint32_t)wasm_i8x16_bitmask(bad);
+      if (m != 0u) { i += (uint32_t)__builtin_ctz(m); break; }
+      i += 16u;
+    }
+#elif defined(__SSE2__)
+    while (i + 16u <= len) {
+      __m128i v = _mm_loadu_si128((const __m128i*)(ptr + i));
+      __m128i ctrl = _mm_cmpeq_epi8(_mm_subs_epu8(v, v1f), v0);
+      __m128i bad = _mm_or_si128(ctrl, _mm_or_si128(_mm_cmpeq_epi8(v, vq), _mm_cmpeq_epi8(v, vbs)));
+      uint32_t m = (uint32_t)_mm_movemask_epi8(bad);
+      if (m != 0u) { i += (uint32_t)__builtin_ctz(m); break; }
+      i += 16u;
+    }
+#endif
+    if (i >= len) break;
     unsigned char uc = (unsigned char)ptr[i];
-    if (__builtin_expect(uc >= 0x20 && uc != '"' && uc != '\\', 1)) continue;
+    if (__builtin_expect(uc >= 0x20 && uc != '"' && uc != '\\', 1)) { i++; continue; }
     if (i > start) sb_append(sb, ptr + start, i - start);
     if (uc == '"') sb_append(sb, "\\\"", 2);
     else if (uc == '\\') sb_append(sb, "\\\\", 2);
@@ -1562,7 +1592,8 @@ static inline void sb_append_json_str(VerinStrBuf* sb, const char* ptr, uint32_t
       char esc[6] = { '\\', 'u', '0', '0', hex[uc >> 4], hex[uc & 15] };
       sb_append(sb, esc, 6);
     }
-    start = i + 1;
+    i++;
+    start = i;
   }
   if (len > start) sb_append(sb, ptr + start, len - start);
   sb_append(sb, "\"", 1);
@@ -4574,11 +4605,45 @@ static void jp_ws(JsonParser* jp) {
 
 static VerinVal jp_val(JsonParser* jp);
 
+static inline const char* jp_scan_str_stop(const char* p, const char* end) {
+#if defined(__wasm_simd128__)
+  v128_t vq = wasm_i8x16_splat('"');
+  v128_t vbs = wasm_i8x16_splat('\\');
+  while (p + 16 <= end) {
+    v128_t v = wasm_v128_load(p);
+    uint32_t m = (uint32_t)wasm_i8x16_bitmask(wasm_v128_or(wasm_i8x16_eq(v, vq), wasm_i8x16_eq(v, vbs)));
+    if (m != 0u) return p + (uint32_t)__builtin_ctz(m);
+    p += 16;
+  }
+#elif defined(__SSE2__)
+  __m128i vq = _mm_set1_epi8('"');
+  __m128i vbs = _mm_set1_epi8('\\');
+  while (p + 16 <= end) {
+    __m128i v = _mm_loadu_si128((const __m128i*)p);
+    uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(v, vq), _mm_cmpeq_epi8(v, vbs)));
+    if (m != 0u) return p + (uint32_t)__builtin_ctz(m);
+    p += 16;
+  }
+#endif
+  while (p < end && *p != '"' && *p != '\\') p++;
+  return p;
+}
+
 static VerinVal jp_str(JsonParser* jp) {
   if (jp->p >= jp->end || *jp->p != '"') { jp->err = true; return VERIN_NULL; }
   jp->p++;
+  const char* start = jp->p;
+  const char* p = jp_scan_str_stop(start, jp->end);
+  if (__builtin_expect(p < jp->end && *p == '"', 1)) {
+    /* Fast path: unescaped JSON string -> single bulk arena copy! */
+    jp->p = p + 1;
+    VerinStr* s = verin_str_copy_arena(jp->h, start, (uint32_t)(p - start));
+    return verin_tag_ptr(VERIN_TAG_STR, s);
+  }
   char stack[256];
   VerinStrBuf sb = { stack, 0, sizeof(stack), false };
+  if (p > start) sb_append(&sb, start, (size_t)(p - start));
+  jp->p = p;
   while (jp->p < jp->end && *jp->p != '"') {
     if (*jp->p == '\\') {
       if (jp->p + 1 >= jp->end) {
@@ -4593,7 +4658,10 @@ static VerinVal jp_str(JsonParser* jp) {
       else if (c == 't') c = '\t';
       sb_append(&sb, &c, 1);
     } else {
-      sb_append(&sb, jp->p++, 1);
+      const char* seg = jp->p;
+      const char* stop = jp_scan_str_stop(seg, jp->end);
+      if (stop > seg) sb_append(&sb, seg, (size_t)(stop - seg));
+      jp->p = stop;
     }
   }
   if (jp->p >= jp->end || *jp->p != '"') {
