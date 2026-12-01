@@ -1373,19 +1373,96 @@ static inline int hex_val(char c) {
   return -1;
 }
 
+static inline bool is_uri_unreserved(uint8_t c) {
+  return (unsigned)(c - 'A') < 26u || (unsigned)(c - 'a') < 26u || (unsigned)(c - '0') < 10u ||
+         c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')';
+}
+
+static inline uint32_t scan_uri_unreserved(const char* p, uint32_t i, uint32_t n) {
+#if defined(__AVX2__)
+  __m256i vAm1 = _mm256_set1_epi8('A' - 1), vZp1 = _mm256_set1_epi8('Z' + 1);
+  __m256i vam1 = _mm256_set1_epi8('a' - 1), vzp1 = _mm256_set1_epi8('z' + 1);
+  __m256i v0m1 = _mm256_set1_epi8('0' - 1), v9p1 = _mm256_set1_epi8('9' + 1);
+  __m256i vdash = _mm256_set1_epi8('-'), vund = _mm256_set1_epi8('_');
+  __m256i vdot = _mm256_set1_epi8('.'), vtil = _mm256_set1_epi8('~');
+  while (i + 32u <= n) {
+    __m256i v = _mm256_loadu_si256((const __m256i*)(p + i));
+    __m256i ok = _mm256_or_si256(
+      _mm256_or_si256(_mm256_and_si256(_mm256_cmpgt_epi8(v, vAm1), _mm256_cmpgt_epi8(vZp1, v)),
+                      _mm256_and_si256(_mm256_cmpgt_epi8(v, vam1), _mm256_cmpgt_epi8(vzp1, v))),
+      _mm256_or_si256(_mm256_and_si256(_mm256_cmpgt_epi8(v, v0m1), _mm256_cmpgt_epi8(v9p1, v)),
+                      _mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v, vdash), _mm256_cmpeq_epi8(v, vund)),
+                                      _mm256_or_si256(_mm256_cmpeq_epi8(v, vdot), _mm256_cmpeq_epi8(v, vtil))))
+    );
+    uint32_t m = (uint32_t)_mm256_movemask_epi8(ok);
+    if (m != 0xffffffffu) return i + (uint32_t)__builtin_ctz(~m);
+    i += 32u;
+  }
+#elif defined(__SSE2__)
+  __m128i vAm1 = _mm_set1_epi8('A' - 1), vZp1 = _mm_set1_epi8('Z' + 1);
+  __m128i vam1 = _mm_set1_epi8('a' - 1), vzp1 = _mm_set1_epi8('z' + 1);
+  __m128i v0m1 = _mm_set1_epi8('0' - 1), v9p1 = _mm_set1_epi8('9' + 1);
+  __m128i vdash = _mm_set1_epi8('-'), vund = _mm_set1_epi8('_');
+  __m128i vdot = _mm_set1_epi8('.'), vtil = _mm_set1_epi8('~');
+  while (i + 16u <= n) {
+    __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
+    __m128i ok = _mm_or_si128(
+      _mm_or_si128(_mm_and_si128(_mm_cmpgt_epi8(v, vAm1), _mm_cmpgt_epi8(vZp1, v)),
+                   _mm_and_si128(_mm_cmpgt_epi8(v, vam1), _mm_cmpgt_epi8(vzp1, v))),
+      _mm_or_si128(_mm_and_si128(_mm_cmpgt_epi8(v, v0m1), _mm_cmpgt_epi8(v9p1, v)),
+                   _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, vdash), _mm_cmpeq_epi8(v, vund)),
+                                _mm_or_si128(_mm_cmpeq_epi8(v, vdot), _mm_cmpeq_epi8(v, vtil))))
+    );
+    uint32_t m = (uint32_t)_mm_movemask_epi8(ok);
+    if (m != 0xffffu) return i + (uint32_t)__builtin_ctz(~m);
+    i += 16u;
+  }
+#elif defined(__wasm_simd128__)
+  v128_t vA = wasm_i8x16_splat('A'), va = wasm_i8x16_splat('a'), v26 = wasm_i8x16_splat(26);
+  v128_t v0 = wasm_i8x16_splat('0'), v10 = wasm_i8x16_splat(10);
+  v128_t vdash = wasm_i8x16_splat('-'), vund = wasm_i8x16_splat('_');
+  v128_t vdot = wasm_i8x16_splat('.'), vtil = wasm_i8x16_splat('~');
+  while (i + 16u <= n) {
+    v128_t v = wasm_v128_load(p + i);
+    v128_t ok = wasm_v128_or(
+      wasm_v128_or(wasm_u8x16_lt(wasm_i8x16_sub(v, vA), v26), wasm_u8x16_lt(wasm_i8x16_sub(v, va), v26)),
+      wasm_v128_or(wasm_u8x16_lt(wasm_i8x16_sub(v, v0), v10),
+                   wasm_v128_or(wasm_v128_or(wasm_i8x16_eq(v, vdash), wasm_i8x16_eq(v, vund)),
+                                wasm_v128_or(wasm_i8x16_eq(v, vdot), wasm_i8x16_eq(v, vtil))))
+    );
+    uint32_t m = (uint32_t)wasm_i8x16_bitmask(ok);
+    if (m != 0xffffu) return i + (uint32_t)__builtin_ctz(~m);
+    i += 16u;
+  }
+#endif
+  while (i < n && is_uri_unreserved((uint8_t)p[i])) i++;
+  return i;
+}
+
 VerinVal verin_str_uri_encode(VerinRtHeader* h, VerinVal sv) {
   static const char HEX[] = "0123456789ABCDEF";
   VerinStr* s = verin_val_to_sstr(h, sv);
-  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)s->len * 3u + 1u);
-  uint32_t out = 0;
-  for (uint32_t i = 0; i < s->len; i++) {
+  uint32_t n = s->len;
+  uint32_t i = scan_uri_unreserved(s->ptr, 0, n);
+  while (i < n && is_uri_unreserved((uint8_t)s->ptr[i])) i++;
+  if (i == n) return verin_tag_ptr(VERIN_TAG_STR, s); /* Zero-copy fast path! */
+  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)n * 3u + 1u);
+  if (i > 0u) memcpy(buf, s->ptr, i);
+  uint32_t out = i;
+  while (i < n) {
     uint8_t c = (uint8_t)s->ptr[i];
-    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')') {
-      buf[out++] = (char)c;
+    if (is_uri_unreserved(c)) {
+      uint32_t seg = i;
+      i = scan_uri_unreserved(s->ptr, i, n);
+      while (i < n && is_uri_unreserved((uint8_t)s->ptr[i])) i++;
+      uint32_t slen = i - seg;
+      memcpy(buf + out, s->ptr + seg, slen);
+      out += slen;
     } else {
       buf[out++] = '%';
       buf[out++] = HEX[c >> 4];
       buf[out++] = HEX[c & 0x0fu];
+      i++;
     }
   }
   buf[out] = '\0';
@@ -1394,22 +1471,32 @@ VerinVal verin_str_uri_encode(VerinRtHeader* h, VerinVal sv) {
 
 VerinVal verin_str_uri_decode(VerinRtHeader* h, VerinVal sv) {
   VerinStr* s = verin_val_to_sstr(h, sv);
-  if (!memchr(s->ptr, '%', s->len)) return verin_tag_ptr(VERIN_TAG_STR, s);
+  const char* hit = (const char*)memchr(s->ptr, '%', s->len);
+  if (!hit) return verin_tag_ptr(VERIN_TAG_STR, s);
   char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)s->len + 1u);
   uint32_t out = 0;
-  for (uint32_t i = 0; i < s->len; i++) {
-    if (s->ptr[i] == '%' && i + 2 < s->len) {
-      int hi = hex_val(s->ptr[i + 1]);
-      int lo = hex_val(s->ptr[i + 2]);
+  const char* cur = s->ptr;
+  const char* end = s->ptr + s->len;
+  while (hit) {
+    size_t chunk = (size_t)(hit - cur);
+    if (chunk > 0) { memcpy(buf + out, cur, chunk); out += (uint32_t)chunk; }
+    if (hit + 2 < end) {
+      int hi = hex_val(hit[1]);
+      int lo = hex_val(hit[2]);
       if (hi >= 0 && lo >= 0) {
         buf[out++] = (char)((hi << 4) | lo);
-        i += 2;
-        continue;
+        cur = hit + 3;
+      } else {
+        return verin_tag_ptr(VERIN_TAG_STR, s); /* invalid escape -> return original */
       }
-      return verin_tag_ptr(VERIN_TAG_STR, s); /* invalid escape -> return original */
+    } else {
+      buf[out++] = '%';
+      cur = hit + 1;
     }
-    buf[out++] = s->ptr[i];
+    hit = cur < end ? (const char*)memchr(cur, '%', (size_t)(end - cur)) : NULL;
   }
+  size_t rem = (size_t)(end - cur);
+  if (rem > 0) { memcpy(buf + out, cur, rem); out += (uint32_t)rem; }
   buf[out] = '\0';
   return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, buf, out, is_all_ascii(buf, out) ? VERIN_STR_ASCII : 0u));
 }
