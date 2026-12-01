@@ -4541,6 +4541,24 @@ class FnBuilder {
 
   private tryEmitFusedPipe(left: Expr, stage: PipeStage): boolean {
     if (stage.kind !== "verb") return false;
+    if (this.lm && stage.args.length === 0 && (stage.name === "sum" || stage.name === "avg" || stage.name === "min" || stage.name === "max")) {
+      const isDirectNumArr =
+        (left.kind === "ident" && this.localNumArrays.has(left.name)) ||
+        (left.kind === "prop" && left.object.kind === "ident" && this.localSoaType.has(left.object.name));
+      if (isDirectNumArr) {
+        this.emitExpr(left, false);
+        if (stage.name === "sum") {
+          this.call(this.lm.tbuf_sum_f64);
+          this.call(FN.box_f64);
+        } else if (stage.name === "avg") {
+          this.call(this.lm.tbuf_avg_h);
+        } else {
+          this.i32Const(stage.name === "max" ? 1 : 0);
+          this.call(this.lm.tbuf_minmax_h);
+        }
+        return true;
+      }
+    }
     const stages: Array<{ name: string; arg?: Expr }> = [];
     const n0 = stage.name;
     if ((n0 === "where" || n0 === "map" || n0 === "take") && stage.args.length === 1) {
@@ -4558,17 +4576,6 @@ class FnBuilder {
         cur = cur.left;
       } else {
         break;
-      }
-    }
-    if (this.lm && stage.kind === "verb" && stage.name === "sum" && stage.args.length === 0) {
-      const isDirectNumArr =
-        (left.kind === "ident" && this.localNumArrays.has(left.name)) ||
-        (left.kind === "prop" && left.object.kind === "ident" && this.localSoaType.has(left.object.name));
-      if (isDirectNumArr) {
-        this.emitExpr(left, false);
-        this.call(this.lm.tbuf_sum_f64);
-        this.call(FN.box_f64);
-        return true;
       }
     }
     const last = stages[stages.length - 1];
