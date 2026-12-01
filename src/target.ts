@@ -200,6 +200,12 @@ export function lowerTargetMatchesInExpr(expr: Expr, target: CompileTarget): Exp
       };
     case "range":
       return { ...expr, start: lowerTargetMatchesInExpr(expr.start, target), end: lowerTargetMatchesInExpr(expr.end, target) };
+    case "quantifier":
+      return {
+        ...expr,
+        domain: lowerTargetMatchesInExpr(expr.domain, target),
+        body: lowerTargetMatchesInExpr(expr.body, target),
+      };
     case "string":
       return { ...expr, parts: expr.parts.map((p) => (p.kind === "expr" ? { kind: "expr", expr: lowerTargetMatchesInExpr(p.expr, target) } : p)) };
     case "shell":

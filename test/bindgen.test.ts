@@ -63,11 +63,16 @@ test("2. bindgen C/TS/Python/Go/Rust handle SCXML dotted/wildcard events + packe
 
     // 1. C header: zero duplicate macros, wildcard naming, bitset mask constants, clang clean
     const hdr = emitCHeader(checked, { symbolPrefix: "release" });
-    assert.match(hdr, /#define VERIN_EVENT_ERR_WILDCARD /);
-    assert.match(hdr, /#define VERIN_EVENT_ERR_BUILD /);
-    assert.match(hdr, /#define VERIN_EVENT_ERR_NET /);
-    assert.match(hdr, /#define VERIN_BITSET_GATEFLAGS_BUILT 1u/);
-    assert.match(hdr, /#define VERIN_BITSET_GATEFLAGS_ALL 15u/);
+    assert.match(hdr, /#define RELEASE_EVENT_ERR_WILDCARD /);
+    assert.match(hdr, /#define RELEASE_EVENT_ERR_BUILD /);
+    assert.match(hdr, /#define RELEASE_EVENT_ERR_NET /);
+    assert.match(hdr, /#define RELEASE_BITSET_GATEFLAGS_BUILT 1u/);
+    assert.match(hdr, /#define RELEASE_BITSET_GATEFLAGS_ALL 15u/);
+    assert.match(hdr, /release_machine_step_fast/);
+    // Default (unprefixed) C header preserves VERIN_* compatibility
+    const defaultHdr = emitCHeader(checked);
+    assert.match(defaultHdr, /#define VERIN_EVENT_ERR_WILDCARD /);
+    assert.match(defaultHdr, /#define VERIN_BITSET_GATEFLAGS_ALL 15u/);
     const cMacros = [...hdr.matchAll(/#define ([A-Za-z0-9_]+)/g)].map((m) => m[1]);
     assert.equal(new Set(cMacros).size, cMacros.length, "duplicate C #define macros");
     const hdrFile = join(dir, "release.h");

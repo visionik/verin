@@ -4471,7 +4471,11 @@ static VerinVal jp_str(JsonParser* jp) {
       sb_append(&sb, jp->p++, 1);
     }
   }
-  if (jp->p < jp->end && *jp->p == '"') jp->p++;
+  if (jp->p >= jp->end || *jp->p != '"') {
+    if (sb.on_heap) free(sb.buf);
+    return VERIN_NULL;
+  }
+  jp->p++;
   VerinStr* s = verin_str_copy_arena(jp->h, sb.buf, (uint32_t)sb.len);
   if (sb.on_heap) free(sb.buf);
   return verin_tag_ptr(VERIN_TAG_STR, s);
@@ -4494,10 +4498,10 @@ static VerinVal jp_val(JsonParser* jp) {
       arr = verin_list_push(jp->h, arr, jp_val(jp));
       jp_ws(jp);
       if (jp->p < jp->end && *jp->p == ',') { jp->p++; continue; }
-      if (jp->p < jp->end && *jp->p == ']') { jp->p++; break; }
-      break;
+      if (jp->p < jp->end && *jp->p == ']') { jp->p++; return arr; }
+      return VERIN_NULL;
     }
-    return arr;
+    return VERIN_NULL;
   }
   if (c == '{') {
     jp->p++;
@@ -4507,16 +4511,18 @@ static VerinVal jp_val(JsonParser* jp) {
     while (jp->p < jp->end) {
       jp_ws(jp);
       VerinVal k = jp_str(jp);
+      if (!verin_is_str(k)) return VERIN_NULL;
       jp_ws(jp);
-      if (jp->p < jp->end && *jp->p == ':') jp->p++;
+      if (jp->p >= jp->end || *jp->p != ':') return VERIN_NULL;
+      jp->p++;
       VerinVal v = jp_val(jp);
-      if (verin_is_str(k)) rec = verin_rec_set_sstr(jp->h, rec, verin_as_str(k), v);
+      rec = verin_rec_set_sstr(jp->h, rec, verin_as_str(k), v);
       jp_ws(jp);
       if (jp->p < jp->end && *jp->p == ',') { jp->p++; continue; }
-      if (jp->p < jp->end && *jp->p == '}') { jp->p++; break; }
-      break;
+      if (jp->p < jp->end && *jp->p == '}') { jp->p++; return rec; }
+      return VERIN_NULL;
     }
-    return rec;
+    return VERIN_NULL;
   }
   char* endp = NULL;
   double d = strtod(jp->p, &endp);
@@ -4883,4 +4889,224 @@ extern VerinVal verin_posix_cap_call(
   }
 #endif
   return VERIN_NULL;
+}
+
+/* ===================== Opaque FFI Helpers (save / restore / clone / emits) ===================== */
+
+VERIN_API int32_t verin_str_copy_out(VerinVal sv, uint8_t* out_buf, size_t cap, size_t* out_len) {
+  if (!verin_is_str(sv)) {
+    if (out_len) *out_len = 0;
+    return -1;
+  }
+  VerinStr* s = verin_as_str(sv);
+  size_t need = (size_t)s->len;
+  if (out_len) *out_len = need;
+  if (!out_buf || cap < need) return -5;
+  if (need > 0) memcpy(out_buf, s->ptr, need);
+  if (cap > need) out_buf[need] = '\0';
+  return 0;
+}
+
+VERIN_API void verin_restore_slot(VerinRtHeader* h, VerinVal* slot, VerinVal val) {
+  if (verin_is_tbuf_v(*slot) && verin_is_list_v(val)) {
+    VerinTypedBuf* cur = verin_as_tbuf(*slot);
+    VerinList* l = verin_as_list(val);
+    if (cur->flags & VERIN_TBUF_BITSET) {
+      VerinVal bs = verin_bitset_new(h, (int32_t)cur->len);
+      VerinTypedBuf* ntb = verin_as_tbuf(bs);
+      for (uint32_t i = 0; i < l->len; i++) {
+        int32_t bit = verin_unbox_i32(l->items[i]);
+        if (bit >= 0 && (uint32_t)bit < ntb->len) {
+          uint64_t* words = (uint64_t*)ntb->data;
+          words[(uint32_t)bit >> 6] |= (1ULL << ((uint32_t)bit & 63u));
+        }
+      }
+      verin_store_durable(h, slot, bs);
+      return;
+    }
+    int32_t n = (int32_t)l->len;
+    VerinVal tbv = verin_tbuf_new(h, (int32_t)cur->elem_kind, n, n, 0, VERIN_NULL);
+    for (int32_t i = 0; i < n; i++) {
+      verin_tbuf_set_i32(h, tbv, i, l->items[i]);
+    }
+    verin_store_durable(h, slot, tbv);
+    return;
+  }
+  verin_store_durable(h, slot, val);
+}
+
+VERIN_API VerinVal verin_clone_durable(VerinRtHeader* dst_h, VerinVal v) {
+  (void)dst_h;
+  if (v < VERIN_TAG_STR) return v;
+  if (verin_is_str(v)) {
+    VerinStr* s = verin_as_str(v);
+    if (s->flags & VERIN_STR_STATIC) return v;
+    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u);
+    if (!hs) abort();
+    char* data = (char*)(hs + 1);
+    if (s->len > 0) memcpy(data, s->ptr, s->len);
+    data[s->len] = '\0';
+    hs->rc = 1;
+    hs->len = s->len;
+    hs->flags = s->flags & ~(VERIN_STR_ARENA | VERIN_STR_BUILDER);
+    hs->hash = s->hash;
+    hs->ptr = data;
+    return verin_tag_ptr(VERIN_TAG_STR, hs);
+  }
+  if (verin_is_list_v(v)) {
+    VerinList* l = verin_as_list(v);
+    VerinList* hl = (VerinList*)malloc(sizeof(VerinList));
+    if (!hl) abort();
+    hl->rc = 1;
+    hl->len = l->len;
+    hl->cap = l->len > 8u ? l->len : 8u;
+    hl->flags = 0;
+    hl->items = (VerinVal*)malloc(sizeof(VerinVal) * hl->cap);
+    if (!hl->items) abort();
+    for (uint32_t i = 0; i < l->len; i++) hl->items[i] = verin_clone_durable(dst_h, l->items[i]);
+    return verin_tag_ptr(VERIN_TAG_LIST, hl);
+  }
+  if (verin_is_rec_v(v)) {
+    VerinRec* r = verin_as_rec(v);
+    if (r->flags & VERIN_REC_FLAT) {
+      VerinRec* hr = (VerinRec*)malloc(sizeof(VerinRec) + sizeof(VerinRecEntry) * r->len);
+      if (!hr) abort();
+      VerinRecEntry* ent = (VerinRecEntry*)(hr + 1);
+      hr->rc = 1;
+      hr->len = r->len;
+      hr->used = r->len;
+      hr->cap = r->len;
+      hr->flags = VERIN_REC_FLAT | VERIN_REC_INLINE;
+      hr->entries = ent;
+      for (uint32_t i = 0; i < r->len; i++) {
+        ent[i].key = verin_as_str(verin_clone_durable(dst_h, verin_tag_ptr(VERIN_TAG_STR, r->entries[i].key)));
+        ent[i].val = verin_clone_durable(dst_h, r->entries[i].val);
+        ent[i].hash = r->entries[i].hash;
+        ent[i].state = 1;
+      }
+      return verin_tag_ptr(VERIN_TAG_REC, hr);
+    }
+    VerinRec* hr = (VerinRec*)malloc(sizeof(VerinRec));
+    if (!hr) abort();
+    hr->rc = 1;
+    hr->len = r->len;
+    hr->used = r->len;
+    hr->cap = r->cap;
+    hr->flags = r->flags & ~(VERIN_STR_ARENA | VERIN_REC_INLINE);
+    hr->entries = (VerinRecEntry*)calloc(r->cap, sizeof(VerinRecEntry));
+    if (!hr->entries) abort();
+    uint32_t mask = r->cap - 1u;
+    for (uint32_t i = 0; i < r->cap; i++) {
+      if (r->entries[i].state == 1) {
+        uint32_t slot = r->entries[i].hash & mask;
+        while (hr->entries[slot].state == 1) slot = (slot + 1u) & mask;
+        hr->entries[slot].key = verin_as_str(verin_clone_durable(dst_h, verin_tag_ptr(VERIN_TAG_STR, r->entries[i].key)));
+        hr->entries[slot].val = verin_clone_durable(dst_h, r->entries[i].val);
+        hr->entries[slot].hash = r->entries[i].hash;
+        hr->entries[slot].state = 1;
+      }
+    }
+    return verin_tag_ptr(VERIN_TAG_REC, hr);
+  }
+  if (verin_is_struct_v(v)) {
+    VerinStruct* st = verin_as_struct(v);
+    uint32_t nf = st->desc->nfields;
+    VerinStruct* hs = (VerinStruct*)malloc(sizeof(VerinStruct) + sizeof(VerinVal) * (size_t)nf);
+    if (!hs) abort();
+    hs->rc = 1;
+    hs->flags = 0;
+    hs->desc = st->desc;
+    for (uint32_t i = 0; i < nf; i++) hs->fields[i] = verin_clone_durable(dst_h, st->fields[i]);
+    return verin_tag_ptr(VERIN_TAG_STRUCT, hs);
+  }
+  if (verin_is_tbuf_v(v)) {
+    VerinTypedBuf* tb = verin_as_tbuf(v);
+    VerinTypedBuf* ht = (VerinTypedBuf*)malloc(sizeof(VerinTypedBuf));
+    if (!ht) abort();
+    ht->rc = 1;
+    ht->len = tb->len;
+    ht->cap = tb->cap > tb->len ? tb->cap : tb->len;
+    ht->flags = tb->flags & ~(VERIN_STR_ARENA | VERIN_TBUF_SLICE);
+    ht->elem_kind = tb->elem_kind;
+    ht->elem_size = tb->elem_size;
+    ht->_pad = 0;
+    size_t byte_cap = (tb->flags & VERIN_TBUF_BITSET)
+                        ? (((size_t)ht->cap + 63u) >> 6) * sizeof(uint64_t)
+                        : (size_t)ht->cap * (size_t)tb->elem_size;
+    size_t byte_len = (tb->flags & VERIN_TBUF_BITSET)
+                        ? (((size_t)tb->len + 63u) >> 6) * sizeof(uint64_t)
+                        : (size_t)tb->len * (size_t)tb->elem_size;
+    if (byte_cap == 0) byte_cap = 8;
+    ht->data = (uint8_t*)calloc(1, byte_cap);
+    if (!ht->data) abort();
+    if (tb->elem_kind == VERIN_ELEM_VAL) {
+      const VerinVal* src_vals = (const VerinVal*)tb->data;
+      VerinVal* dst_vals = (VerinVal*)ht->data;
+      for (uint32_t i = 0; i < tb->len; i++) dst_vals[i] = verin_clone_durable(dst_h, src_vals[i]);
+    } else if (byte_len > 0 && tb->data) {
+      memcpy(ht->data, tb->data, byte_len);
+    }
+    return verin_tag_ptr(VERIN_TAG_TBUF, ht);
+  }
+  return v;
+}
+
+VERIN_API void verin_rt_clone_header(VerinRtHeader* dst, const VerinRtHeader* src) {
+  if (!dst || !src) return;
+  dst->state_id = src->state_id;
+  dst->fuel_remaining = src->fuel_remaining;
+  dst->fuel_limit = src->fuel_limit;
+  dst->pending_target_id = -1;
+  dst->done = src->done;
+  dst->check_invariants = src->check_invariants;
+  dst->record_journal = src->record_journal;
+  dst->lazy_snapshots = src->lazy_snapshots;
+  dst->transition_seq = src->transition_seq;
+  dst->output = verin_clone_durable(dst, src->output);
+}
+
+VERIN_API uint32_t verin_rt_emit_count(const VerinRtHeader* h) {
+  return h ? h->emits.len : 0u;
+}
+
+VERIN_API void verin_rt_clear_emits(VerinRtHeader* h) {
+  if (h) h->emits.len = 0u;
+}
+
+VERIN_API int32_t verin_rt_emit_json(VerinRtHeader* h, uint8_t* out_buf, size_t cap, size_t* out_len) {
+  if (!h) {
+    if (out_len) *out_len = 0;
+    return -1;
+  }
+  char stack[256];
+  VerinStrBuf sb = { stack, 0, sizeof(stack), false };
+  sb_append(&sb, "[", 1);
+  for (uint32_t i = 0; i < h->emits.len; i++) {
+    if (i > 0) sb_append(&sb, ",", 1);
+    const VerinEmit* em = &h->emits.items[i];
+    sb_append(&sb, "{\"port\":\"", 9);
+    for (uint32_t j = 0; j < em->port_len; j++) {
+      char c = em->port[j];
+      if (c == '"') sb_append(&sb, "\\\"", 2);
+      else if (c == '\\') sb_append(&sb, "\\\\", 2);
+      else sb_append(&sb, &c, 1);
+    }
+    sb_append(&sb, "\",\"args\":[", 10);
+    for (uint32_t a = 0; a < em->argc; a++) {
+      if (a > 0) sb_append(&sb, ",", 1);
+      sb_append_json(&sb, em->args[a]);
+    }
+    sb_append(&sb, "]}", 2);
+  }
+  sb_append(&sb, "]", 1);
+  if (out_len) *out_len = sb.len;
+  int32_t rc = 0;
+  if (!out_buf || cap < sb.len) {
+    rc = -5;
+  } else {
+    if (sb.len > 0) memcpy(out_buf, sb.buf, sb.len);
+    if (cap > sb.len) out_buf[sb.len] = '\0';
+  }
+  if (sb.on_heap) free(sb.buf);
+  return rc;
 }

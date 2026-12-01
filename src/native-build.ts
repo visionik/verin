@@ -15,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CheckedProgram } from "./checker.ts";
 import { buildIr } from "./ir.ts";
-import { emitCHeader, emitLlvm, isOptBetEnabled, type EmitLlvmOptions } from "./llvm-emit.ts";
+import { emitCHeader, emitLlvm, isOptBetEnabled, normalizeSymbolPrefix, type EmitLlvmOptions } from "./llvm-emit.ts";
 
 interface NativeTargetAttrs {
   dataLayout: string;
@@ -80,8 +80,8 @@ export interface LlvmToolchainInfo {
 }
 
 export interface NativeBuildOptions extends EmitLlvmOptions {
-  /** Output kind: `"shared"` (.so/.dylib), `"object"` (.o), `"exe"` (test CLI or custom `driverCSource`), or `"app"` (standalone CLI app returning exit code from `main`). */
-  kind?: "shared" | "object" | "exe" | "app";
+  /** Output kind: `"shared"` (.so/.dylib), `"static"` (.a archive), `"object"` (.o), `"exe"` (test CLI or custom `driverCSource`), or `"app"` (standalone CLI app returning exit code from `main`). */
+  kind?: "shared" | "static" | "object" | "exe" | "app";
   /** Output file path. */
   outPath: string;
   /** Optional `.h` header output path. */
@@ -881,13 +881,15 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
   const opt = `-${optLevel}`;
   const marchNative = options.marchNative !== false;
   const march = marchNative ? ["-march=native"] : [];
-  const ltoMode =
-    options.lto !== undefined
-      ? resolveLtoMode(options.lto, optLevel)
-      : options.optLevel !== undefined
-        ? resolveLtoMode(undefined, optLevel)
-        : preset.lto;
   const kind = options.kind ?? "shared";
+  const ltoMode: LtoMode =
+    kind === "static"
+      ? "off"
+      : options.lto !== undefined
+        ? resolveLtoMode(options.lto, optLevel)
+        : options.optLevel !== undefined
+          ? resolveLtoMode(undefined, optLevel)
+          : preset.lto;
   const hideRuntimeSymbols =
     kind === "shared" ? (options.hideRuntimeSymbols ?? preset.hideRuntimeSymbols) : false;
   const cacheDir = options.cacheDir ?? getDefaultRuntimeCacheDir();
@@ -916,7 +918,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         rtC,
         optLevel,
         marchNative,
-        fpic: kind === "shared",
+        fpic: kind === "shared" || kind === "static",
         hideVisibility: hideRuntimeSymbols,
         ltoMode,
         extraCFlags: options.extraCFlags ?? [],
@@ -982,6 +984,26 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
 
     if (kind === "object") {
       linkArgs.push("-c", ...(options.extraCFlags ?? []), llPath, "-o", options.outPath);
+      execFileSync(tc.clangPath, linkArgs, { stdio: "pipe" });
+    } else if (kind === "static") {
+      const modObj = join(workDir, "module.o");
+      execFileSync(
+        tc.clangPath,
+        [opt, ...march, ...(options.mode === "raw" ? ["-fno-math-errno"] : []), "-Wno-override-module", "-c", "-fPIC", ...(options.extraCFlags ?? []), llPath, "-o", modObj],
+        { stdio: "pipe" },
+      );
+      const archiveObjs = [modObj, rtArtifactPath!];
+      for (let pi = 0; pi < posixSources.length; pi++) {
+        const po = join(workDir, `posix_${pi}.o`);
+        execFileSync(
+          tc.clangPath,
+          [opt, ...march, "-c", "-fPIC", `-I${RUNTIME_DIR}`, ...posixFlags, ...(options.extraCFlags ?? []), posixSources[pi]!, "-o", po],
+          { stdio: "pipe" },
+        );
+        archiveObjs.push(po);
+      }
+      rmSync(options.outPath, { force: true });
+      execFileSync("ar", ["rcs", options.outPath, ...archiveObjs], { stdio: "pipe" });
     } else if (kind === "shared") {
       linkArgs.push(
         "-shared",
@@ -996,6 +1018,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         "-o",
         options.outPath,
       );
+      execFileSync(tc.clangPath, linkArgs, { stdio: "pipe" });
     } else {
       const driverPath = join(workDir, "driver.c");
       const driverSrc =
@@ -1016,9 +1039,8 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         "-o",
         options.outPath,
       );
+      execFileSync(tc.clangPath, linkArgs, { stdio: "pipe" });
     }
-
-    execFileSync(tc.clangPath, linkArgs, { stdio: "pipe" });
 
     return {
       outPath: options.outPath,
@@ -1030,6 +1052,218 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       hideRuntimeSymbols,
       runtimeCacheHit,
       runtimeCachePath: !noCache ? rtArtifactPath : undefined,
+    };
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+export interface NativeBundleModule {
+  checked: CheckedProgram;
+  /** C symbol prefix for this module (e.g. `"cow_mm_"` or `"fleet_"`). */
+  prefix?: string;
+  /** Alias for `prefix` (matches `EmitLlvmOptions.symbolPrefix`). */
+  symbolPrefix?: string;
+  /** Optional individual `.h` output path for this module. */
+  headerOutPath?: string;
+}
+
+export interface NativeBundleOptions extends Omit<NativeBuildOptions, "symbolPrefix" | "driverCSource" | "kind"> {
+  /** Output kind: `"static"` (`.a` archive) or `"shared"` (`.so`/`.dylib`). Auto-inferred from `outPath` if omitted. */
+  kind?: "static" | "shared";
+}
+
+export interface NativeBundleResult extends NativeBuildResult {
+  modules: Array<{ prefix: string; llBytes: number; headerPath?: string }>;
+}
+
+/**
+ * Compiles multiple Verin statechart modules with distinct C symbol prefixes into a single
+ * static archive (`.a`) or shared library (`.so`/`.dylib`) sharing ONE copy of `verin_rt.c`.
+ */
+export function buildNativeBundle(
+  modules: NativeBundleModule[],
+  options: NativeBundleOptions,
+): NativeBundleResult {
+  if (modules.length === 0) {
+    throw new Error("buildNativeBundle requires at least one module");
+  }
+  const tc = detectLlvmToolchain();
+  if (!tc.available || !tc.clangPath) {
+    throw new Error(`LLVM/clang toolchain not found on PATH.\nInstall it with:\n  ${tc.installHint}`);
+  }
+  const rtC = join(RUNTIME_DIR, "verin_rt.c");
+  if (!existsSync(rtC)) {
+    throw new Error(`Native runtime not found at ${rtC}`);
+  }
+
+  const seenPrefixes = new Set<string>();
+  const normModules = modules.map((m) => {
+    const pfx = normalizeSymbolPrefix(m.prefix ?? m.symbolPrefix);
+    if (seenPrefixes.has(pfx)) {
+      throw new Error(`Duplicate symbol prefix '${pfx}' in native bundle; each module needs a distinct prefix.`);
+    }
+    seenPrefixes.add(pfx);
+    return { ...m, prefix: pfx };
+  });
+
+  const kind: "static" | "shared" =
+    options.kind ?? (options.outPath.endsWith(".a") ? "static" : "shared");
+  const preset = resolveBuildProfile(options.profile);
+  const optLevel: NativeOptLevel = options.optLevel ?? preset.optLevel;
+  const opt = `-${optLevel}`;
+  const marchNative = options.marchNative !== false;
+  const march = marchNative ? ["-march=native"] : [];
+  const ltoMode: LtoMode =
+    kind === "static"
+      ? "off"
+      : options.lto !== undefined
+        ? resolveLtoMode(options.lto, optLevel)
+        : options.optLevel !== undefined
+          ? resolveLtoMode(undefined, optLevel)
+          : preset.lto;
+  const hideRuntimeSymbols =
+    kind === "shared" ? (options.hideRuntimeSymbols ?? preset.hideRuntimeSymbols) : false;
+  const cacheDir = options.cacheDir ?? getDefaultRuntimeCacheDir();
+  const noCache = options.noCache === true;
+  const clangVersion = tc.clangVersion ?? "clang";
+
+  const allowSet = new Set(options.allowCapabilities ?? []);
+  const declaredPosixSet = new Set<string>();
+  for (const mod of normModules) {
+    for (const c of mod.checked.manifest.capabilities ?? []) {
+      if (Object.hasOwn(NATIVE_POSIX_CAP_BITS, c)) declaredPosixSet.add(c);
+    }
+  }
+  const declaredPosix = [...declaredPosixSet];
+  const deniedPosix = declaredPosix.filter((c) => !allowSet.has(c));
+  if (deniedPosix.length > 0) {
+    throw new Error(
+      `Capability policy denied: native bundle requires POSIX capability '${deniedPosix.join("', '")}', ` +
+        `which is denied by default. Grant explicitly via allowCapabilities (or --allow-cap ${deniedPosix.join(",")}).`,
+    );
+  }
+
+  const workDir = mkdtempSync(join(tmpdir(), "verin-llvm-bundle-"));
+  try {
+    const targetAttrs =
+      !options.targetTriple && isOptBetEnabled("native_lto_target_attrs", true)
+        ? probeNativeTargetAttrs(tc.clangPath, marchNative)
+        : null;
+
+    const rt = getOrBuildRuntimeArtifact({
+      clangPath: tc.clangPath,
+      clangVersion,
+      rtC,
+      optLevel,
+      marchNative,
+      fpic: true,
+      hideVisibility: hideRuntimeSymbols,
+      ltoMode,
+      extraCFlags: options.extraCFlags ?? [],
+      workDir,
+      cacheDir,
+      noCache,
+    });
+
+    const posixFlags: string[] = [];
+    const posixSources: string[] = [];
+    if (declaredPosix.length > 0) {
+      let mask = 0;
+      for (const cap of declaredPosix) {
+        const spec = NATIVE_POSIX_CAP_BITS[cap]!;
+        posixFlags.push(`-D${spec.macro}=1`);
+        mask |= spec.bit;
+      }
+      posixFlags.push(`-DVERIN_POSIX_CAP_MASK=${mask}u`);
+      posixSources.push(join(RUNTIME_DIR, "verin_posix.c"));
+    }
+
+    const llPaths: string[] = [];
+    const combinedHeaders: string[] = [];
+    const modResults: Array<{ prefix: string; llBytes: number; headerPath?: string }> = [];
+    let totalLlBytes = 0;
+
+    for (let i = 0; i < normModules.length; i++) {
+      const mod = normModules[i]!;
+      const modOpts: EmitLlvmOptions = { ...options, symbolPrefix: mod.prefix };
+      let ll = emitLlvm(mod.checked, modOpts);
+      if (targetAttrs) ll = stampNativeTargetAttrs(ll, targetAttrs);
+      const llPath = join(workDir, `mod_${i}_${mod.prefix.replace(/_+$/, "")}.ll`);
+      writeFileSync(llPath, ll, "utf8");
+      llPaths.push(llPath);
+      const llBytes = Buffer.byteLength(ll, "utf8");
+      totalLlBytes += llBytes;
+
+      const hdr = emitCHeader(mod.checked, modOpts);
+      if (mod.headerOutPath) writeFileSync(mod.headerOutPath, hdr, "utf8");
+      if (options.headerOutPath) combinedHeaders.push(hdr);
+      modResults.push({ prefix: mod.prefix, llBytes, headerPath: mod.headerOutPath });
+    }
+
+    if (options.headerOutPath) {
+      writeFileSync(options.headerOutPath, combinedHeaders.join("\n"), "utf8");
+    }
+
+    if (kind === "static") {
+      const archiveObjs: string[] = [];
+      for (let i = 0; i < llPaths.length; i++) {
+        const objPath = join(workDir, `mod_${i}.o`);
+        execFileSync(
+          tc.clangPath,
+          [opt, ...march, ...(options.mode === "raw" ? ["-fno-math-errno"] : []), "-Wno-override-module", "-c", "-fPIC", ...(options.extraCFlags ?? []), llPaths[i]!, "-o", objPath],
+          { stdio: "pipe" },
+        );
+        archiveObjs.push(objPath);
+      }
+      archiveObjs.push(rt.path);
+      for (let pi = 0; pi < posixSources.length; pi++) {
+        const po = join(workDir, `posix_${pi}.o`);
+        execFileSync(
+          tc.clangPath,
+          [opt, ...march, "-c", "-fPIC", `-I${RUNTIME_DIR}`, ...posixFlags, ...(options.extraCFlags ?? []), posixSources[pi]!, "-o", po],
+          { stdio: "pipe" },
+        );
+        archiveObjs.push(po);
+      }
+      rmSync(options.outPath, { force: true });
+      execFileSync("ar", ["rcs", options.outPath, ...archiveObjs], { stdio: "pipe" });
+    } else {
+      const ltoLinkFlags: string[] =
+        ltoMode === "full" ? ["-flto=full"] : ltoMode === "thin" ? ["-flto=thin"] : [];
+      const linkArgs: string[] = [
+        opt,
+        ...march,
+        ...(options.mode === "raw" ? ["-fno-math-errno"] : []),
+        ...ltoLinkFlags,
+        ...(tc.hasLld ? ["-fuse-ld=lld"] : []),
+        "-Wno-override-module",
+        "-shared",
+        "-fPIC",
+        ...(posixSources.length > 0 ? [`-I${RUNTIME_DIR}`, ...posixFlags] : []),
+        ...(options.extraCFlags ?? []),
+        ...llPaths,
+        rt.path,
+        ...posixSources,
+        "-lm",
+        ...(options.extraLinkerFlags ?? []),
+        "-o",
+        options.outPath,
+      ];
+      execFileSync(tc.clangPath, linkArgs, { stdio: "pipe" });
+    }
+
+    return {
+      outPath: options.outPath,
+      headerPath: options.headerOutPath,
+      llBytes: totalLlBytes,
+      clangVersion,
+      lto: ltoMode,
+      optLevel,
+      hideRuntimeSymbols,
+      runtimeCacheHit: rt.cacheHit,
+      runtimeCachePath: !noCache ? rt.path : undefined,
+      modules: modResults,
     };
   } finally {
     rmSync(workDir, { recursive: true, force: true });

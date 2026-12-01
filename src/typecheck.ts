@@ -620,6 +620,13 @@ function inferExpr(
       inferExpr(expr.start, env, nomEnv, durableNames, ctx);
       inferExpr(expr.end, env, nomEnv, durableNames, ctx);
       return "list";
+    case "quantifier": {
+      inferExpr(expr.domain, env, nomEnv, durableNames, ctx);
+      const subEnv = new Map(env);
+      subEnv.set(expr.iterVar, expr.domain.kind === "range" ? "int" : "any");
+      inferExpr(expr.body, subEnv, nomEnv, durableNames, ctx);
+      return "bool";
+    }
     case "ident":
       return env.get(expr.name) ?? "any";
     case "unary": {

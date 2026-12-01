@@ -503,6 +503,15 @@ int32_t verin_ip_cidr_has(VerinRtHeader* h, VerinVal cidrv, VerinVal addrv);
 int32_t verin_ip_is_loopback(VerinRtHeader* h, VerinVal addrv);
 int32_t verin_tbuf_bsearch_val(VerinVal tv, double target);
 
+/* Opaque FFI helpers (save/restore/clone/emits) */
+VERIN_API int32_t verin_str_copy_out(VerinVal sv, uint8_t* out_buf, size_t cap, size_t* out_len);
+VERIN_API void verin_restore_slot(VerinRtHeader* h, VerinVal* slot, VerinVal val);
+VERIN_API VerinVal verin_clone_durable(VerinRtHeader* dst_h, VerinVal v);
+VERIN_API void verin_rt_clone_header(VerinRtHeader* dst, const VerinRtHeader* src);
+VERIN_API uint32_t verin_rt_emit_count(const VerinRtHeader* h);
+VERIN_API int32_t verin_rt_emit_json(VerinRtHeader* h, uint8_t* out_buf, size_t cap, size_t* out_len);
+VERIN_API void verin_rt_clear_emits(VerinRtHeader* h);
+
 /* Formatting / debug */
 void verin_val_print(VerinVal v);
 

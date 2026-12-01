@@ -3,9 +3,10 @@ import { resolveProgramImports, type ModuleResolveOptions } from "./modules.ts";
 import { check, checkFlagHygiene, type CheckedProgram, type Diagnostic, type FlagRegistryEntry, type SymbolIndex } from "./checker.ts";
 import { emitWasm, type EmitWasmOptions, type ExecutionMode, type FuelMeteringMode } from "./wasm-emit.ts";
 import { buildIr, formatIrSummary, type BuildIrOptions, type IrFieldSlot, type IrModule, type IrType } from "./ir.ts";
-import { emitCHeader, emitLlvm, type EmitLlvmOptions } from "./llvm-emit.ts";
+import { emitCHeader, emitLlvm, normalizeSymbolPrefix, type EmitLlvmOptions } from "./llvm-emit.ts";
 import {
   buildNativeBinary,
+  buildNativeBundle,
   detectLlvmToolchain,
   emitNativeCliDriverC,
   getDefaultRuntimeCacheDir,
@@ -16,6 +17,9 @@ import {
   type NativeBuildOptions,
   type NativeBuildProfile,
   type NativeBuildResult,
+  type NativeBundleModule,
+  type NativeBundleOptions,
+  type NativeBundleResult,
   type NativeOptLevel,
 } from "./native-build.ts";
 import { emitWasmRt, type EmitWasmRtOptions } from "./wasm-rt-emit.ts";
@@ -173,8 +177,10 @@ export {
   formatIrSummary,
   emitLlvm,
   emitCHeader,
+  normalizeSymbolPrefix,
   detectLlvmToolchain,
   buildNativeBinary,
+  buildNativeBundle,
   emitNativeCliDriverC,
   getDefaultRuntimeCacheDir,
   resolveBuildProfile,
@@ -260,6 +266,9 @@ export type {
   NativeBuildOptions,
   NativeBuildProfile,
   NativeBuildResult,
+  NativeBundleModule,
+  NativeBundleOptions,
+  NativeBundleResult,
   NativeOptLevel,
   BuildWasmRtOptions,
   EmitWasmRtOptions,
