@@ -3957,8 +3957,27 @@ class FnBuilder {
             return;
           }
           if (this.lm && m === "pop" && expr.args.length === 0) {
+            const oL = this.allocI32();
             this.emitExpr(obj, false);
+            this.localTee(oL);
+            this.i32Const(LM_TAG);
+            this.emit(OP_I32_AND);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(oL);
             this.call(this.lm.tbuf_pop);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new);
+            this.localTee(lL);
+            this.localGet(oL);
+            this.call(FN.list_push);
+            this.emit(OP_DROP);
+            this.pushStrPtrLen("method");
+            this.pushStrPtrLen("pop");
+            this.localGet(lL);
+            this.i32Const(0);
+            this.call(FN.call_host);
+            this.emit(OP_END);
             return;
           }
           if (this.lm && m === "swap" && expr.args.length === 2) {

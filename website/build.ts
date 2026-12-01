@@ -571,6 +571,7 @@ const DOC_MANIFEST = [
   { id: "platform", file: "platform.md", title: "Durability, Snapshots & Platform", group: "Safety & Architecture" },
   { id: "v05-perf", file: "v0.5-high-perf-spec.md", title: "v0.5 High-Performance Primitives", group: "Performance & Targets" },
   { id: "v06-targets", file: "v0.6-targets-and-inline-wasm.md", title: "v0.6 Targets & Inline WASM SIMD", group: "Performance & Targets" },
+  { id: "v07-features", file: "v0.7-services-ffi-and-roc.md", title: "v0.7 Services, FFI, Quantifiers & Roc/Elixir", group: "Performance & Targets" },
   { id: "whitepaper", file: "whitepaper.md", title: "Technical Whitepaper", group: "Deep Dive" },
 ];
 
@@ -2463,7 +2464,7 @@ const llmsFullTxt = [
   ...fullBundleIds
     .map((id) => rawDocsById.get(id)?.trim())
     .filter((s): s is string => Boolean(s)),
-  `# Additional Deep-Dive References\n\n- [Technical Whitepaper](https://verin-lang.org/docs/whitepaper.md)\n- [v0.5 High-Performance Primitives](https://verin-lang.org/docs/v05-perf.md)\n- [v0.6 Targets & Inline WASM SIMD](https://verin-lang.org/docs/v06-targets.md)\n- [Full ${corpusSummary.count}-Library Corpus JSON](https://verin-lang.org/corpus-data.json)\n`,
+  `# Additional Deep-Dive References\n\n- [Technical Whitepaper](https://verin-lang.org/docs/whitepaper.md)\n- [v0.5 High-Performance Primitives](https://verin-lang.org/docs/v05-perf.md)\n- [v0.6 Targets & Inline WASM SIMD](https://verin-lang.org/docs/v06-targets.md)\n- [v0.7 Services, FFI, Quantifiers & Roc/Elixir](https://verin-lang.org/docs/v07-features.md)\n- [Full ${corpusSummary.count}-Library Corpus JSON](https://verin-lang.org/corpus-data.json)\n`,
 ].join("\n\n---\n\n") + "\n";
 writeFileSync(join(DIST, "llms-full.txt"), llmsFullTxt, "utf8");
 

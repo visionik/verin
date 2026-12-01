@@ -536,6 +536,81 @@ test "hierarchical SCXML pipeline with bitset, raise err.*, history, and final p
   assert run.status.flagsRaw == 15
 }`,
   },
+  {
+    id: "v07-roc-forall-sim",
+    title: "10. v0.7.0: pure fn + Comptime const + forall + host fn + simulate",
+    ogSloc: 0,
+    desc: "New in v0.7.0: fixed-point `pure fn`, compile-time `const` `.rodata` evaluation, bounded `forall`/`exists` quantifiers, assume-guarantee `host fn ... ensures`, and deterministic `simulate`/`mock` tests.",
+    source: `/// Verin v0.7.0: Pure Compile-Time Tables, Bounded Quantifiers, Host Contracts & Simulation
+/// Click "Verify" to see assume-guarantee BFS proof + assumptions, or "Run Tests" for simulate/mock!
+
+// 1. Platform callback contract: enforced at runtime FFI boundary & modeled symbolically in verifyWasm
+host fn allocFrame(order: int): int ensures result >= -1 && result < 4
+
+// 2. Fixed-point pure helper evaluated at compile time into .rodata (zero runtime startup cost)
+pure fn buildWeightTable(n: int): i32[] {
+  var tbl: i32[] = i32[4]
+  for i in 0..n {
+    tbl[i] = (i + 1) * 10
+  }
+  return tbl
+}
+
+const slotWeights: i32[] = buildWeightTable(4)
+const maxWeight: int = slotWeights[3]
+
+var owner: i32[] = i32[4]
+var usedCount, failedCount: int
+
+// 3. Bounded quantifiers verified across WASM, LLVM Native, BFS, Lean 4, TLA+, and Z3
+invariant forall i in 0..4: owner[i] >= 0 && owner[i] <= 1
+invariant usedCount >= 0 && usedCount <= 4
+invariant !(exists i in 0..4: owner[i] > 1)
+
+view used(): int = usedCount
+view weightOf(idx: int): int = slotWeights[idx]
+view hasFreeSlot(): bool = exists i in 0..4: owner[i] == 0
+
+state ready {
+  on acquire(order: int) {
+    let slot = allocFrame(order)
+    if slot >= 0 && owner[slot] == 0 {
+      owner[slot] = 1
+      usedCount += 1
+    } else {
+      failedCount += 1
+    }
+  }
+
+  on release(slot: int) {
+    if slot >= 0 && slot < 4 && owner[slot] == 1 {
+      owner[slot] = 0
+      usedCount -= 1
+    }
+  }
+
+  on resetCounters {
+    usedCount = failedCount = 0
+    for i in 0..4 {
+      owner[i] = 0
+    }
+  }
+}
+
+// 4. Deterministic effect simulation with seeded mock callbacks
+test "deterministic allocation simulation respects invariants" {
+  simulate(seed: 42) {
+    mock allocFrame(order) => order >= 0 && order < 4 ? order : -1
+    send(acquire(0))
+    send(acquire(2))
+    send(acquire(9))
+    assert state == "ready"
+    assert invariantsHold
+    send(release(0))
+    assert invariantsHold
+  }
+}`,
+  },
 ];
 
 // DOM refs

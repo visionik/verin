@@ -1062,6 +1062,7 @@ export function pathJoin(a: string, b: string): string {
 
 export function pathDir(p: string): string {
   const n = p.replace(/\/+$/, "");
+  if (n.length === 0) return p.startsWith("/") ? "/" : ".";
   const idx = n.lastIndexOf("/");
   if (idx < 0) return ".";
   let end = idx;

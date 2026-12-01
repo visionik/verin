@@ -191,6 +191,9 @@ fn renderSystemdServiceFn(cfg: record): str {
   serviceUser = cfg.user != null ? str(cfg.user) : ""
 
   execCmd = binPath + " --snapshot " + snapshotPath
+  if hasNet && stateDir != "" {
+    execCmd = execCmd + " --inspect-socket " + stateDir + "/inspect.sock"
+  }
   if idleSec > 0 {
     execCmd = execCmd + " --idle-timeout " + str(idleSec) + "s"
   }
@@ -303,9 +306,14 @@ fn renderLaunchdPlistFn(cfg: record): str {
   listenHost = cfg.listenHost != null ? str(cfg.listenHost) : ""
   listenPort = cfg.listenPort != null ? int(cfg.listenPort) : 0
   hasListen = cfg.hasListen == true
+  hasNet = cfg.hasNet == true
   idleSec = cfg.idleTimeoutSec != null ? int(cfg.idleTimeoutSec) : 0
 
   args = [binPath, "--snapshot", snapshotPath]
+  if hasNet && stateDir != "" {
+    args.push("--inspect-socket")
+    args.push(stateDir + "/inspect.sock")
+  }
   if idleSec > 0 {
     args.push("--idle-timeout")
     args.push(str(idleSec) + "s")

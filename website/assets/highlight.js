@@ -4,18 +4,18 @@
 
 const STATE_KEYWORDS = new Set([
   "state", "initial", "final", "on", "entry", "exit", "after", "every",
-  "invariant", "ensure", "eventually", "always", "history", "deepHistory",
+  "invariant", "ensure", "ensures", "eventually", "always", "history", "deepHistory",
   "internal", "raise", "when", "postpone",
-  "machine", "protocol", "flow", "parallel", "race",
-  "transact", "unwind", "migrate", "test", "assert",
+  "machine", "protocol", "flow", "supervise", "parallel", "race",
+  "transact", "unwind", "migrate", "test", "assert", "simulate", "mock",
   "view", "policy", "under", "emit", "inState", "start",
   "run", "ask", "inform", "step",
 ]);
 
 const CORE_KEYWORDS = new Set([
-  "use", "const", "var", "input", "fn", "return", "while",
-  "if", "else", "match", "for", "in", "repeat", "until", "retry",
-  "break", "continue", "try", "enum", "struct", "bitset", "frame", "grammar",
+  "use", "const", "var", "transient", "input", "pure", "host", "fn", "return", "while",
+  "if", "else", "match", "for", "in", "forall", "exists", "repeat", "until", "retry",
+  "break", "continue", "try", "enum", "struct", "bitset", "frame", "grammar", "impl",
   "wasm", "unsafe", "export", "from", "as", "sealed", "flags",
   "true", "false", "null", "soa", "target", "budget", "caps",
   "where", "map", "select", "sort", "take", "group", "sum",
