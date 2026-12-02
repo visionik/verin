@@ -2,9 +2,19 @@
 /// Zero catastrophic backtracking / ReDoS, zero-alloc fast paths for common patterns, identical across WASM & LLVM.
 
 pure fn hasMeta(s: str, start: int, end: int): bool {
-  for i in start..end {
+  i = start
+  vStar: u8x16 = u8x16.splat(42)
+  vQ: u8x16 = u8x16.splat(63)
+  vBr: u8x16 = u8x16.splat(91)
+  while i + 16 <= end {
+    v: u8x16 = u8x16.load(s, i)
+    if ((v == vStar) || (v == vQ) || (v == vBr)).any() { return true }
+    i += 16
+  }
+  while i < end {
     c = s.byte(i)
     if c == 42 || c == 63 || c == 91 { return true }
+    i += 1
   }
   return false
 }
@@ -21,8 +31,16 @@ pure fn hasSlash(s: str, start: int, end: int): bool {
 }
 
 pure fn eqSlice(a: str, aOff: int, b: str, bOff: int, len: int): bool {
-  for i in 0..len {
+  i = 0
+  while i + 16 <= len {
+    va: u8x16 = u8x16.load(a, aOff + i)
+    vb: u8x16 = u8x16.load(b, bOff + i)
+    if !(va == vb).all() { return false }
+    i += 16
+  }
+  while i < len {
     if a.byte(aOff + i) != b.byte(bOff + i) { return false }
+    i += 1
   }
   return true
 }
@@ -44,7 +62,7 @@ pure fn matchCharClass(pattern: str, cs: int, ce: int, neg: bool, ch: int): bool
   return neg ? !hit : hit
 }
 
-export pure fn match(pattern: str, text: str): bool {
+pure fn matchImpl(pattern: str, text: str): bool {
   pn = pattern.len
   tn = text.len
 
@@ -272,4 +290,16 @@ export pure fn match(pattern: str, text: str): bool {
     for j in 0..=m { cur[j] = nxt[j] }
   }
   return cur[m] != 0
+}
+
+export pure fn match(pattern: str, text: str): bool {
+  return matchImpl(pattern, text)
+}
+
+export pure fn compile(pattern: str): record {
+  return { __ssGlob: true, pattern: pattern }
+}
+
+export pure fn matchCompiled(g: any, text: str): bool {
+  return matchImpl(g.pattern, text)
 }

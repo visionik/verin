@@ -6500,20 +6500,6 @@ class LlvmFnBuilder {
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
-          if (
-            expr.callee.object.kind === "ident" &&
-            expr.callee.object.name === "glob" &&
-            m === "match" &&
-            expr.args.length === 2
-          ) {
-            const a0 = this.emitExpr(expr.args[0]);
-            const a1 = this.emitExpr(expr.args[1]);
-            const c = this.fresh("gm");
-            const b = this.fresh("gmb");
-            this.emit(`${c} = call i32 @verin_glob_match(ptr %m, i64 ${a0}, i64 ${a1})`);
-            this.emit(`${b} = icmp ne i32 ${c}, 0`);
-            return b;
-          }
         }
         break;
     }
@@ -8095,14 +8081,6 @@ class LlvmFnBuilder {
       const ns = capChain[0];
       const fn = capChain.slice(1).join(".");
       // Zero-alloc direct LLVM fast paths for hot pure S2 ops!
-      if (ns === "glob" && fn === "match" && expr.args.length === 2) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const a1 = this.emitExpr(expr.args[1]);
-        const c = this.fresh("gm"); const b = this.fresh("gmb");
-        this.emit(`${c} = call i32 @verin_glob_match(ptr %m, i64 ${a0}, i64 ${a1})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
-      }
       if (ns === "path" && expr.args.length === 1) {
         const pathFn =
           fn === "base" ? "@verin_path_base" :
@@ -15197,7 +15175,6 @@ entry:
     `declare i32 @verin_u8_is_alnum(i32)`,
     `declare i32 @verin_u8_is_ws(i32)`,
     `declare i32 @verin_u8_is_ascii(i32)`,
-    `declare i32 @verin_glob_match(ptr, i64, i64)`,
     `declare i64 @verin_bytes_xxhash64(ptr, i64, i64)`,
     `declare i64 @verin_bytes_xor(ptr, i64, i64)`,
     `declare void @verin_tbuf_add_i32(ptr, i64, i32, i32, i64)`,

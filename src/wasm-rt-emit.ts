@@ -3055,13 +3055,6 @@ class WasmFnEmitter {
         this.callImp("verin_val_has", [I32, I64, I64], [I32]);
         return true;
       }
-      if (expr.callee.name === "glob" && expr.args.length === 2) {
-        this.pushM();
-        this.emitValExpr(expr.args[0]);
-        this.emitValExpr(expr.args[1]);
-        this.callImp("verin_glob_match", [I32, I64, I64], [I32]);
-        return true;
-      }
     }
     if (expr.callee.kind === "prop") {
       const p = expr.callee.prop;
@@ -3077,11 +3070,6 @@ class WasmFnEmitter {
           this.callImp(fnMap[p], [I32], [I32]);
           return true;
         }
-      }
-      if (obj.kind === "ident" && obj.name === "glob" && p === "match" && expr.args.length === 2) {
-        this.pushM(); this.emitValExpr(expr.args[0]); this.emitValExpr(expr.args[1]);
-        this.callImp("verin_glob_match", [I32, I64, I64], [I32]);
-        return true;
       }
       // ip.cidr.has / ip.is.loopback
       if (obj.kind === "prop" && obj.object.kind === "ident" && obj.object.name === "ip") {

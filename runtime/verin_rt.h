@@ -537,7 +537,6 @@ VerinVal verin_cursor_read_zigzag(VerinVal cv);
 VerinVal verin_cursor_read_bits(VerinVal cv, int32_t nbits);
 VerinVal verin_tbuf_push_uleb128(VerinRtHeader* h, VerinVal tv, double val);
 VerinVal verin_tbuf_push_zigzag(VerinRtHeader* h, VerinVal tv, double val);
-int32_t verin_glob_match(VerinRtHeader* h, VerinVal patv, VerinVal txtv);
 
 /* Opaque FFI helpers (save/restore/clone/emits) */
 VERIN_API int32_t verin_str_copy_out(VerinVal sv, uint8_t* out_buf, size_t cap, size_t* out_len);

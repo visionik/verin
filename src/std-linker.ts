@@ -393,6 +393,7 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "path.base": { mod: "path", fn: "base", minArgs: 1, maxArgs: 1 },
   "path.ext": { mod: "path", fn: "ext", minArgs: 1, maxArgs: 1 },
   "glob.match": { mod: "glob", fn: "match", minArgs: 2, maxArgs: 2 },
+  "glob.compile": { mod: "glob", fn: "compile", minArgs: 1, maxArgs: 1 },
   "ip.parse": { mod: "ip", fn: "parse", minArgs: 1, maxArgs: 1 },
   "ip.cidr.has": { mod: "ip", fn: "cidrHas", minArgs: 2, maxArgs: 2 },
   "ip.is.private": { mod: "ip", fn: "isPrivate", minArgs: 1, maxArgs: 1 },
@@ -491,6 +492,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "find.any": { mod: "bytes", fn: "findAny", minArgs: 1, maxArgs: 2 },
   "eq": { mod: "bytes", fn: "eq", minArgs: 1, maxArgs: 1 },
   "cmp": { mod: "bytes", fn: "cmp", minArgs: 1, maxArgs: 1 },
+  "match": { mod: "glob", fn: "matchCompiled", minArgs: 1, maxArgs: 1 },
 };
 
 function extractPropChain(e: Expr): { root: Expr; chain: string[] } {
@@ -604,7 +606,7 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
                 for (let j = 0; j < chain.length - k; j++) r = { kind: "prop", object: r, prop: chain[j]! };
                 return r;
               })();
-              if (recvExpr.kind === "ident" && (recvExpr.name === "bytes" || recvExpr.name === "u8" || recvExpr.name === "str" || recvExpr.name === "crypto" || recvExpr.name === "json") && !scopeShadow.has(recvExpr.name)) continue;
+              if (recvExpr.kind === "ident" && (recvExpr.name === "bytes" || recvExpr.name === "u8" || recvExpr.name === "str" || recvExpr.name === "crypto" || recvExpr.name === "json" || recvExpr.name === "glob") && !scopeShadow.has(recvExpr.name)) continue;
               const okMin = target.minArgs === undefined || newArgs.length >= target.minArgs;
               const okMax = target.maxArgs === undefined || newArgs.length <= target.maxArgs;
               if (okMin && okMax) {
