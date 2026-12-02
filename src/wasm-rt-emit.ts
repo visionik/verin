@@ -3402,11 +3402,6 @@ class WasmFnEmitter {
         this.callImp("verin_cursor_skip_until", [I64, I32], [I32]);
         return 1;
       }
-      if (obj.kind === "prop" && obj.prop === "while" && p === "in" && obj.object.kind === "prop" && obj.object.prop === "skip" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(obj.object.object); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_cursor_skip_while_in", [I32, I64, I64], [I32]);
-        return 1;
-      }
       if (p === "count" && expr.args.length === 0) {
         this.emitValExpr(obj);
         this.callImp("verin_val_count0", [I64], [I32]);
@@ -4451,17 +4446,8 @@ class WasmFnEmitter {
         this.callImp("verin_bitset_binop", [I32, I64, I64, I32], [I64]);
         return;
       }
-      if (mName === "parse.i64" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_parse_i64", [I32, I64], [I64]); return;
-      }
-      if (mName === "parse.u64" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_parse_u64", [I32, I64], [I64]); return;
-      }
       if (mName === "parse.f64" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_parse_f64", [I32, I64], [I64]); return;
-      }
-      if (mName === "parse.hex" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_parse_hex", [I32, I64], [I64]); return;
       }
       if ((mName === "str" || mName === "toString") && expr.args.length === 0) {
         const rv = this.allocLocal(I64);
@@ -4732,21 +4718,6 @@ class WasmFnEmitter {
       if (mName === "take.until" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
         this.callImp("verin_cursor_take_until", [I32, I64, I32], [I64]); return;
-      }
-      if (mName === "take.digits" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_cursor_take_digits", [I32, I64], [I64]); return;
-      }
-      if (mName === "take.ident" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_cursor_take_ident", [I32, I64], [I64]); return;
-      }
-      if (mName === "take.until.any" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_cursor_take_until_any", [I32, I64, I64], [I64]); return;
-      }
-      if (mName === "skip.while.in" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_cursor_skip_while_in", [I32, I64, I64], [I32]);
-        this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64); return;
       }
       if (mName === "hex.encode" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv);

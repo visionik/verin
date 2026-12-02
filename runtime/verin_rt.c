@@ -2159,69 +2159,7 @@ static inline uint32_t verin_scan_bitmap256_first(
   return len;
 }
 
-/* Zero-false-positive 2-table nibble-LUT scanner for 5..8 distinct bytes (AVX2 / SSSE3 / WASM SIMD128). */
-static inline uint32_t verin_scan_nibble8_first(
-    const uint8_t* p, uint32_t start, uint32_t len, const uint8_t* s, uint32_t m, int want_in) {
-  uint32_t pos = start;
-  uint8_t lo_lut[16] = {0}, hi_lut[16] = {0};
-  for (uint32_t k = 0; k < m; k++) {
-    lo_lut[s[k] & 0x0fu] |= (uint8_t)(1u << k);
-    hi_lut[s[k] >> 4]    |= (uint8_t)(1u << k);
-  }
-#if defined(__AVX2__)
-  if (len - pos >= 32u) {
-    const __m256i vlo = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)lo_lut));
-    const __m256i vhi = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)hi_lut));
-    const __m256i m0f = _mm256_set1_epi8(0x0f);
-    const __m256i v0 = _mm256_setzero_si256();
-    for (; pos + 32u <= len; pos += 32u) {
-      __m256i ch = _mm256_loadu_si256((const __m256i*)(p + pos));
-      __m256i lo = _mm256_shuffle_epi8(vlo, _mm256_and_si256(ch, m0f));
-      __m256i hi = _mm256_shuffle_epi8(vhi, _mm256_and_si256(_mm256_srli_epi16(ch, 4), m0f));
-      uint32_t miss = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(lo, hi), v0));
-      uint32_t stop = want_in ? ~miss : miss;
-      if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
-    }
-  }
-#endif
-#if defined(__SSSE3__)
-  if (len - pos >= 16u) {
-    const __m128i vlo = _mm_loadu_si128((const __m128i*)lo_lut);
-    const __m128i vhi = _mm_loadu_si128((const __m128i*)hi_lut);
-    const __m128i m0f = _mm_set1_epi8(0x0f);
-    const __m128i v0 = _mm_setzero_si128();
-    for (; pos + 16u <= len; pos += 16u) {
-      __m128i ch = _mm_loadu_si128((const __m128i*)(p + pos));
-      __m128i lo = _mm_shuffle_epi8(vlo, _mm_and_si128(ch, m0f));
-      __m128i hi = _mm_shuffle_epi8(vhi, _mm_and_si128(_mm_srli_epi16(ch, 4), m0f));
-      uint32_t miss = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(lo, hi), v0));
-      uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
-      if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
-    }
-  }
-#elif defined(__wasm_simd128__)
-  if (len - pos >= 16u) {
-    const v128_t vlo = wasm_v128_load(lo_lut);
-    const v128_t vhi = wasm_v128_load(hi_lut);
-    const v128_t m0f = wasm_i8x16_splat(0x0f);
-    const v128_t v0 = wasm_i8x16_splat(0);
-    for (; pos + 16u <= len; pos += 16u) {
-      v128_t ch = wasm_v128_load(p + pos);
-      v128_t lo = wasm_i8x16_swizzle(vlo, wasm_v128_and(ch, m0f));
-      v128_t hi = wasm_i8x16_swizzle(vhi, wasm_v128_and(wasm_u16x8_shr(ch, 4), m0f));
-      uint32_t miss = (uint32_t)wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_and(lo, hi), v0));
-      uint32_t stop = want_in ? ((~miss) & 0xffffu) : miss;
-      if (stop != 0u) return pos + (uint32_t)__builtin_ctz(stop);
-    }
-  }
-#endif
-  for (; pos < len; pos++) {
-    uint8_t c = p[pos];
-    int in = (lo_lut[c & 0x0fu] & hi_lut[c >> 4]) != 0u;
-    if (in == want_in) return pos;
-  }
-  return len;
-}
+// verin_scan_nibble8_first removed (all callers migrated to packages/std/)
 
 static inline int32_t verin_rfind_byte_raw(const uint8_t* p, uint32_t n, uint8_t b) {
   int32_t i = (int32_t)n;
@@ -5333,59 +5271,7 @@ VerinVal verin_str_chars(VerinRtHeader* h, VerinVal sv) {
   return verin_tag_ptr(VERIN_TAG_LIST, l);
 }
 
-/* Bet 131: SWAR 8-digit ASCII decimal parser (Lemire/Mula: 1 load + 6 ops, zero per-digit branches!) */
-static inline int64_t verin_parse_8digits_swar(const char* p) {
-  uint64_t v;
-  memcpy(&v, p, 8);
-  uint64_t d = v - 0x3030303030303030ULL;
-  if (((v + 0x4646464646464646ULL) | d) & 0x8080808080808080ULL) return -1;
-  d = ((d & 0x00ff00ff00ff00ffULL) * 10ULL) + ((d >> 8) & 0x00ff00ff00ff00ffULL);
-  d = ((d & 0x0000ffff0000ffffULL) * 100ULL) + ((d >> 16) & 0x0000ffff0000ffffULL);
-  d = ((d & 0x00000000ffffffffULL) * 10000ULL) + (d >> 32);
-  return (int64_t)d;
-}
-
-VerinVal verin_str_parse_i64(VerinRtHeader* h, VerinVal sv) {
-  VerinStr* s = verin_val_to_sstr(h, sv);
-  if (s->len == 0) return VERIN_NULL;
-  uint32_t i = 0;
-  int neg = 0;
-  if (s->ptr[0] == '-') { neg = 1; i = 1; }
-  else if (s->ptr[0] == '+') { i = 1; }
-  if (i >= s->len) return VERIN_NULL;
-  int64_t acc = 0;
-  while (i + 8u <= s->len) {
-    int64_t chunk = verin_parse_8digits_swar(s->ptr + i);
-    if (chunk < 0) return VERIN_NULL;
-    acc = acc * 100000000LL + chunk;
-    i += 8u;
-  }
-  for (; i < s->len; i++) {
-    unsigned char c = (unsigned char)(s->ptr[i] - '0');
-    if (c > 9u) return VERIN_NULL;
-    acc = acc * 10 + (int64_t)c;
-  }
-  return verin_box_f64((double)(neg ? -acc : acc));
-}
-
-VerinVal verin_str_parse_u64(VerinRtHeader* h, VerinVal sv) {
-  VerinStr* s = verin_val_to_sstr(h, sv);
-  if (s->len == 0) return VERIN_NULL;
-  uint32_t i = 0;
-  uint64_t acc = 0;
-  while (i + 8u <= s->len) {
-    int64_t chunk = verin_parse_8digits_swar(s->ptr + i);
-    if (chunk < 0) return VERIN_NULL;
-    acc = acc * 100000000ULL + (uint64_t)chunk;
-    i += 8u;
-  }
-  for (; i < s->len; i++) {
-    unsigned char c = (unsigned char)(s->ptr[i] - '0');
-    if (c > 9u) return VERIN_NULL;
-    acc = acc * 10u + (uint64_t)c;
-  }
-  return verin_box_f64((double)acc);
-}
+// verin_str_parse_i64, verin_str_parse_u64, verin_str_parse_hex migrated to packages/std/str.verin
 
 VerinVal verin_str_parse_f64(VerinRtHeader* h, VerinVal sv) {
   VerinStr* s = verin_val_to_sstr(h, sv);
@@ -5398,49 +5284,6 @@ VerinVal verin_str_parse_f64(VerinRtHeader* h, VerinVal sv) {
   double v = strtod(tmp, &endp);
   if (endp != tmp + s->len || !isfinite(v)) return VERIN_NULL;
   return verin_box_f64(v);
-}
-
-static const int8_t VERIN_PARSE_HEX_LUT[256] = {
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-   0, 1, 2, 3, 4, 5, 6, 7, 8, 9,-1,-1,-1,-1,-1,-1,
-  -1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,10,11,12,13,14,15,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-  -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
-};
-
-VerinVal verin_str_parse_hex(VerinRtHeader* h, VerinVal sv) {
-  VerinStr* s = verin_val_to_sstr(h, sv);
-  if (s->len == 0) return VERIN_NULL;
-  uint32_t i = 0;
-  if (s->len >= 2 && s->ptr[0] == '0' && (s->ptr[1] == 'x' || s->ptr[1] == 'X')) i = 2;
-  if (i >= s->len) return VERIN_NULL;
-  uint64_t acc = 0;
-  while (i + 4u <= s->len) {
-    int8_t d0 = VERIN_PARSE_HEX_LUT[(unsigned char)s->ptr[i]];
-    int8_t d1 = VERIN_PARSE_HEX_LUT[(unsigned char)s->ptr[i + 1u]];
-    int8_t d2 = VERIN_PARSE_HEX_LUT[(unsigned char)s->ptr[i + 2u]];
-    int8_t d3 = VERIN_PARSE_HEX_LUT[(unsigned char)s->ptr[i + 3u]];
-    if ((d0 | d1 | d2 | d3) < 0) return VERIN_NULL;
-    acc = (acc << 16) | ((uint64_t)d0 << 12) | ((uint64_t)d1 << 8) | ((uint64_t)d2 << 4) | (uint64_t)d3;
-    i += 4u;
-  }
-  for (; i < s->len; i++) {
-    int8_t d = VERIN_PARSE_HEX_LUT[(unsigned char)s->ptr[i]];
-    if (d < 0) return VERIN_NULL;
-    acc = (acc << 4) | (uint64_t)d;
-  }
-  return verin_box_f64((double)acc);
 }
 
 VerinVal verin_str_builder_new(VerinRtHeader* h) {

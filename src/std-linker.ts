@@ -513,6 +513,19 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "has.any": { mod: "str", fn: "hasAny", minArgs: 1, maxArgs: 1 },
   "starts.any": { mod: "str", fn: "startsAny", minArgs: 1, maxArgs: 1 },
   "ends.any": { mod: "str", fn: "endsAny", minArgs: 1, maxArgs: 1 },
+  // Cycle 8: str.parse.* (i64/u64/hex) and extended Cursor scanners
+  "parse.i64": { mod: "str", fn: "parseI64", minArgs: 0, maxArgs: 0 },
+  "parse.u64": { mod: "str", fn: "parseU64", minArgs: 0, maxArgs: 0 },
+  "parse.hex": { mod: "str", fn: "parseHex", minArgs: 0, maxArgs: 0 },
+  "take.digits": { mod: "cursor", fn: "takeDigits", minArgs: 0, maxArgs: 0 },
+  "take.ident": { mod: "cursor", fn: "takeIdent", minArgs: 0, maxArgs: 0 },
+  "take.until.any": { mod: "cursor", fn: "takeUntilAny", minArgs: 1, maxArgs: 1 },
+  "skip.while.in": { mod: "cursor", fn: "skipWhileIn", minArgs: 1, maxArgs: 1 },
+  "read.u64.dec": { mod: "cursor", fn: "readU64Dec", minArgs: 0, maxArgs: 0 },
+  "read.u64.hex": { mod: "cursor", fn: "readU64Hex", minArgs: 0, maxArgs: 0 },
+  "read.uleb128": { mod: "cursor", fn: "readUleb128", minArgs: 0, maxArgs: 0 },
+  "read.varint": { mod: "cursor", fn: "readUleb128", minArgs: 0, maxArgs: 0 },
+  "read.zigzag": { mod: "cursor", fn: "readZigzag", minArgs: 0, maxArgs: 0 },
 };
 
 function extractPropChain(e: Expr): { root: Expr; chain: string[] } {

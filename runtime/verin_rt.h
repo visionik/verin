@@ -351,10 +351,7 @@ VerinVal verin_str_chars(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_replace(VerinRtHeader* h, VerinVal s, VerinVal from, VerinVal to);
 int32_t verin_str_find_last(VerinRtHeader* h, VerinVal s, VerinVal sub);
 int32_t verin_str_find_last_byte(VerinRtHeader* h, VerinVal s, int32_t ch);
-VerinVal verin_str_parse_i64(VerinRtHeader* h, VerinVal s);
-VerinVal verin_str_parse_u64(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_parse_f64(VerinRtHeader* h, VerinVal s);
-VerinVal verin_str_parse_hex(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_builder_new(VerinRtHeader* h);
 VerinVal verin_str_builder_push(VerinRtHeader* h, VerinVal b, VerinVal s);
 VerinVal verin_str_builder_push_byte(VerinRtHeader* h, VerinVal b, int32_t ch);
@@ -506,14 +503,6 @@ int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle);
 int32_t verin_bytes_starts(VerinRtHeader* h, VerinVal bv, VerinVal pfxv);
 int32_t verin_bytes_ends(VerinRtHeader* h, VerinVal bv, VerinVal sfxv);
 VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv);
-VerinVal verin_cursor_take_digits(VerinRtHeader* h, VerinVal cv);
-VerinVal verin_cursor_take_ident(VerinRtHeader* h, VerinVal cv);
-VerinVal verin_cursor_take_until_any(VerinRtHeader* h, VerinVal cv, VerinVal setv);
-int32_t verin_cursor_skip_while_in(VerinRtHeader* h, VerinVal cv, VerinVal setv);
-VerinVal verin_cursor_read_u64_dec(VerinVal cv);
-VerinVal verin_cursor_read_u64_hex(VerinVal cv);
-VerinVal verin_cursor_read_uleb128(VerinVal cv);
-VerinVal verin_cursor_read_zigzag(VerinVal cv);
 VerinVal verin_cursor_read_bits(VerinVal cv, int32_t nbits);
 
 /* Opaque FFI helpers (save/restore/clone/emits) */

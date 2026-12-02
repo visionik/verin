@@ -1,0 +1,152 @@
+/// Pure single-source Verin stdlib: Extended `Cursor` scanners (`packages/std/cursor.verin`).
+/// Built cleanly on the core `Cursor` primitives (`eof`, `pos`, `peek.byte`, `next.byte`, `slice`).
+
+pure fn hexDig(b: int): int {
+  if b >= 48 && b <= 57 { return b - 48 }
+  if b >= 97 && b <= 102 { return b - 87 }
+  if b >= 65 && b <= 70 { return b - 55 }
+  return -1
+}
+
+/// Consumes and returns a contiguous run of ASCII digits `[0-9]*`.
+export pure fn takeDigits(c: any): str {
+  sb = str.builder(cap: 32)
+  while !c.eof() {
+    b = c.peek.byte()
+    if b >= 48 && b <= 57 { sb.push.byte(c.next.byte()) }
+    else { break }
+  }
+  return sb.str()
+}
+
+/// Consumes and returns an ASCII identifier `[A-Za-z_][A-Za-z0-9_]*` (or `""`).
+export pure fn takeIdent(c: any): str {
+  if c.eof() { return "" }
+  b0 = c.peek.byte()
+  if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95) {
+    return ""
+  }
+  sb = str.builder(cap: 32)
+  sb.push.byte(c.next.byte())
+  while !c.eof() {
+    b = c.peek.byte()
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 {
+      sb.push.byte(c.next.byte())
+    } else {
+      break
+    }
+  }
+  return sb.str()
+}
+
+/// Consumes and returns bytes until any byte in `setIn` is encountered (or EOF).
+export pure fn takeUntilAny(c: any, setIn: any): str {
+  sb = str.builder(cap: 64)
+  set = bytes(setIn)
+  sn = set.len
+  if sn == 0 {
+    while !c.eof() { sb.push.byte(c.next.byte()) }
+    return sb.str()
+  }
+  if sn <= 4 {
+    s0 = set[0]
+    s1 = sn > 1 ? set[1] : s0
+    s2 = sn > 2 ? set[2] : s0
+    s3 = sn > 3 ? set[3] : s0
+    while !c.eof() {
+      b = c.peek.byte()
+      if b == s0 || b == s1 || b == s2 || b == s3 { break }
+      sb.push.byte(c.next.byte())
+    }
+    return sb.str()
+  }
+  tbl = u8[256]
+  for k in 0..sn { tbl[set[k]] = 1 }
+  while !c.eof() {
+    b = c.peek.byte()
+    if tbl[b] != 0 { break }
+    sb.push.byte(c.next.byte())
+  }
+  return sb.str()
+}
+
+/// Skips bytes while they belong to `setIn`, returning the number of bytes skipped.
+export pure fn skipWhileIn(c: any, setIn: any): int {
+  lo = c.pos
+  set = bytes(setIn)
+  sn = set.len
+  if sn == 0 { return 0 }
+  if sn <= 4 {
+    s0 = set[0]
+    s1 = sn > 1 ? set[1] : s0
+    s2 = sn > 2 ? set[2] : s0
+    s3 = sn > 3 ? set[3] : s0
+    while !c.eof() {
+      b = c.peek.byte()
+      if b == s0 || b == s1 || b == s2 || b == s3 { _ = c.next.byte() }
+      else { break }
+    }
+    return c.pos - lo
+  }
+  tbl = u8[256]
+  for k in 0..sn { tbl[set[k]] = 1 }
+  while !c.eof() {
+    b = c.peek.byte()
+    if tbl[b] != 0 { _ = c.next.byte() }
+    else { break }
+  }
+  return c.pos - lo
+}
+
+/// Reads an unsigned base-10 integer from the cursor (or `null` if no digit at cursor).
+export pure fn readU64Dec(c: any): any {
+  if c.eof() { return null }
+  b0 = c.peek.byte()
+  if b0 < 48 || b0 > 57 { return null }
+  acc = 0
+  while !c.eof() {
+    b = c.peek.byte()
+    if b < 48 || b > 57 { break }
+    acc = acc * 10 + (b - 48)
+    _ = c.next.byte()
+  }
+  return acc
+}
+
+/// Reads an unsigned hexadecimal integer from the cursor (or `null` if no hex digit at cursor).
+export pure fn readU64Hex(c: any): any {
+  if c.eof() { return null }
+  if hexDig(c.peek.byte()) < 0 { return null }
+  acc = 0
+  while !c.eof() {
+    d = hexDig(c.peek.byte())
+    if d < 0 { break }
+    acc = acc * 16 + d
+    _ = c.next.byte()
+  }
+  return acc
+}
+
+/// Reads an unsigned LEB128 varint from the cursor (or `null` on EOF/overflow).
+export pure fn readUleb128(c: any): any {
+  if c.eof() { return null }
+  acc = 0.0
+  mult = 1.0
+  shift = 0
+  while !c.eof() && shift < 64 {
+    b = c.next.byte()
+    acc = acc + float(b.and(127)) * mult
+    if b.and(128) == 0 { return acc }
+    mult = mult * 128.0
+    shift += 7
+  }
+  return null
+}
+
+/// Reads a ZigZag-encoded signed varint from the cursor (or `null` on EOF/overflow).
+export pure fn readZigzag(c: any): any {
+  u = readUleb128(c)
+  if u == null { return null }
+  if int(u % 2) == 0 { return math.floor(u / 2) }
+  return 0 - math.floor((u + 1) / 2)
+}
