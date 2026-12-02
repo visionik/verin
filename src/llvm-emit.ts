@@ -622,6 +622,21 @@ class LlvmFnBuilder {
     );
   }
 
+  private isCursorByteCall(e: Expr): "peek" | "next" | null {
+    if (
+      e.kind === "call" &&
+      e.callee.kind === "prop" &&
+      e.callee.prop === "byte" &&
+      e.args.length === 0 &&
+      e.callee.object.kind === "prop" &&
+      (e.callee.object.prop === "peek" || e.callee.object.prop === "next") &&
+      this.isNonCapMethodCall(e)
+    ) {
+      return e.callee.object.prop;
+    }
+    return null;
+  }
+
   private isKnownStrExpr(e: Expr): boolean {
     switch (e.kind) {
       case "string":
@@ -657,6 +672,7 @@ class LlvmFnBuilder {
 
   private getIntIndexElemType(e: Expr, shadowLocals?: Set<string>): string | "rodata_i64" | null {
     if (e.kind !== "index" || e.index.kind === "range") return null;
+    if (e.object.kind === "bytes_lit") return "u8";
     if (e.object.kind === "prop") {
       const col = this.resolveSoaCol(e.object);
       return col && LlvmFnBuilder.INT_TBUF_ELEMS.has(col.elemType) ? col.elemType : null;
@@ -1033,6 +1049,8 @@ class LlvmFnBuilder {
           if (!aset) { aset = new Set(); numArrAssigns.set(s.name, aset); }
           if (s.value.kind === "typed_array" && !s.value.soa && ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(s.value.elemType)) {
             aset.add(s.value.elemType);
+          } else if (s.value.kind === "bytes_lit") {
+            aset.add("u8");
           } else if (
             s.value.kind === "call" &&
             ((s.value.callee.kind === "ident" && s.value.callee.name === "bytes") ||
@@ -1555,7 +1573,7 @@ class LlvmFnBuilder {
           if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
           if (p === "count" && e.args.length === 0 && this.isNonCapMethodCall(e)) return true;
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
-          if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
+          if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && (this.isStrByteCall(e) || this.isCursorByteCall(e) !== null)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
         }
@@ -2414,6 +2432,11 @@ class LlvmFnBuilder {
         const pos = e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0";
         return this.emitStrByteI32(e.callee.object, pos);
       }
+      const curB = this.isCursorByteCall(e);
+      if (curB !== null && e.callee.object.kind === "prop") {
+        const recv = this.emitExpr(e.callee.object.object);
+        return this.emitInlineCursorByteI32(recv, curB === "next");
+      }
       if (
         this.isNonCapMethodCall(e) &&
         e.args.length === 1 &&
@@ -3090,7 +3113,7 @@ class LlvmFnBuilder {
       if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
       if (p === "count" && e.args.length === 0 && this.isNonCapMethodCall(e)) return true;
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
-      if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
+      if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && (this.isStrByteCall(e) || this.isCursorByteCall(e) !== null)) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
     }
@@ -3142,6 +3165,38 @@ class LlvmFnBuilder {
       const r = this.fresh("ilen");
       this.emit(`${r} = ${isOptBetEnabled("zext_len_and_i64_str_bounds", true) ? "zext" : "sext"} i32 ${l32} to i64`);
       return r;
+    }
+    if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && e.kind === "index" && e.index.kind !== "range") {
+      const blit =
+        e.object.kind === "bytes_lit"
+          ? this.strings.internBytes(e.object.hex)
+          : e.object.kind === "ident"
+            ? this.localBytesLits.get(e.object.name)
+            : undefined;
+      if (blit) {
+        if (blit.byteLen === 0) return "0";
+        const idx = this.emitI32Expr(e.index);
+        const inb = this.fresh("bli_ok");
+        const inbLbl = this.freshLabel("bli_inb");
+        const doneLbl = this.freshLabel("bli_done");
+        const slot = this.allocaSlot("i64", "bli_r_");
+        this.emit(`store i64 0, ptr ${slot}, align 8`);
+        this.emit(`${inb} = icmp ult i32 ${idx}, ${blit.byteLen}`);
+        this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
+        this.label(inbLbl);
+        const ep = this.fresh("bli_ep");
+        const lv = this.fresh("bli_lv");
+        const iv = this.fresh("bli_iv");
+        this.emit(`${ep} = getelementptr inbounds i8, ptr ${blit.sym}, i32 ${idx}`);
+        this.emit(`${lv} = load i8, ptr ${ep}, align 1`);
+        this.emit(`${iv} = zext i8 ${lv} to i64`);
+        this.emit(`store i64 ${iv}, ptr ${slot}, align 8`);
+        this.emitTerm(`br label %${doneLbl}`);
+        this.label(doneLbl);
+        const out = this.fresh("bli_out");
+        this.emit(`${out} = load i64, ptr ${slot}, align 8`);
+        return out;
+      }
     }
     if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && e.kind === "index" && e.index.kind !== "range" && e.object.kind === "ident") {
       const cl = this.constRodataLists.get(e.object.name);
@@ -3329,6 +3384,14 @@ class LlvmFnBuilder {
             : this.emitStrByteI32(e.callee.object, e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0");
         const r = this.fresh("icc");
         this.emit(`${r} = sext i32 ${b32} to i64`);
+        return r;
+      }
+      const curB = this.isCursorByteCall(e);
+      if (curB !== null && e.callee.object.kind === "prop") {
+        const recv = this.emitExpr(e.callee.object.object);
+        const v32 = this.emitInlineCursorByteI32(recv, curB === "next");
+        const r = this.fresh("icb");
+        this.emit(`${r} = sext i32 ${v32} to i64`);
         return r;
       }
       if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) {

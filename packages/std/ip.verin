@@ -3,6 +3,17 @@
 
 const emptyV6: u8[] = u8[0]
 
+const IP_HEX_LUT1: bytes = bytes.hex.decode(<<<hex
+0000000000000000000000000000000000000000000000000000000000000000
+000000000000000000000000000000000102030405060708090a000000000000
+000b0c0d0e0f1000000000000000000000000000000000000000000000000000
+000b0c0d0e0f1000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+hex>>>)
+
 struct IpV6Words {
   g0: int
   g1: int
@@ -12,13 +23,6 @@ struct IpV6Words {
   g5: int
   g6: int
   g7: int
-}
-
-pure fn hexVal(ch: int): int {
-  if ch >= 48 && ch <= 57 { return ch - 48 }
-  if ch >= 65 && ch <= 70 { return ch - 55 }
-  if ch >= 97 && ch <= 102 { return ch - 87 }
-  return -1
 }
 
 /// Parses an IPv4 dotted-quad in raw[start..end) into a packed u32 (or -1 if invalid).
@@ -107,26 +111,27 @@ pure fn parseV6Words(raw: str, start: int, endIn: int): IpV6Words {
     i += 2
   }
 
+  hexTbl = IP_HEX_LUT1
   for grp in 0..8 {
     if i >= end { break }
-    h0 = hexVal(raw.byte(i))
-    if h0 < 0 { return bad }
-    val = h0
+    h0 = hexTbl[raw.byte(i)]
+    if h0 == 0 { return bad }
+    val = h0 - 1
     i += 1
     if i < end && raw.byte(i) != 58 {
-      h1 = hexVal(raw.byte(i))
-      if h1 < 0 { return bad }
-      val = val.shl(4) + h1
+      h1 = hexTbl[raw.byte(i)]
+      if h1 == 0 { return bad }
+      val = val.shl(4) + h1 - 1
       i += 1
       if i < end && raw.byte(i) != 58 {
-        h2 = hexVal(raw.byte(i))
-        if h2 < 0 { return bad }
-        val = val.shl(4) + h2
+        h2 = hexTbl[raw.byte(i)]
+        if h2 == 0 { return bad }
+        val = val.shl(4) + h2 - 1
         i += 1
         if i < end && raw.byte(i) != 58 {
-          h3 = hexVal(raw.byte(i))
-          if h3 < 0 { return bad }
-          val = val.shl(4) + h3
+          h3 = hexTbl[raw.byte(i)]
+          if h3 == 0 { return bad }
+          val = val.shl(4) + h3 - 1
           i += 1
           if i < end && raw.byte(i) != 58 { return bad }
         }

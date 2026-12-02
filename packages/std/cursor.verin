@@ -1,12 +1,28 @@
 /// Pure single-source Verin stdlib: Extended `Cursor` scanners (`packages/std/cursor.verin`).
-/// Built cleanly on the core `Cursor` primitives (`eof`, `pos`, `peek.byte`, `next.byte`, `slice`).
+/// Built cleanly on the core `Cursor` primitives (`eof`, `pos`, `peek.byte`, `next.byte`, `take.until`)
+/// with zero-alloc `.rodata` 256-byte LUTs for O(1) hex & identifier classification.
 
-pure fn hexDig(b: int): int {
-  if b >= 48 && b <= 57 { return b - 48 }
-  if b >= 97 && b <= 102 { return b - 87 }
-  if b >= 65 && b <= 70 { return b - 55 }
-  return -1
-}
+const CUR_HEX_LUT1: bytes = bytes.hex.decode(<<<hex
+0000000000000000000000000000000000000000000000000000000000000000
+000000000000000000000000000000000102030405060708090a000000000000
+000b0c0d0e0f1000000000000000000000000000000000000000000000000000
+000b0c0d0e0f1000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+hex>>>)
+
+const CUR_IDENT_LUT: bytes = bytes.hex.decode(<<<hex
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000002020202020202020202000000000000
+0003030303030303030303030303030303030303030303030303030000000003
+0003030303030303030303030303030303030303030303030303030000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+hex>>>)
 
 /// Consumes and returns a contiguous run of ASCII digits `[0-9]*`.
 export pure fn takeDigits(c: any): str {
@@ -24,15 +40,16 @@ export pure fn takeDigits(c: any): str {
 
 /// Consumes and returns an ASCII identifier `[A-Za-z_][A-Za-z0-9_]*` (or `""`).
 export pure fn takeIdent(c: any): str {
+  tbl = CUR_IDENT_LUT
   b0 = c.peek.byte()
-  if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95) {
+  if tbl[b0].and(1) == 0 {
     return ""
   }
   sb = str.builder(cap: 32)
   sb.push.byte(c.next.byte())
   while true {
     b = c.peek.byte()
-    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 {
+    if tbl[b] != 0 {
       sb.push.byte(c.next.byte())
     } else {
       break
@@ -124,14 +141,15 @@ export pure fn readU64Dec(c: any): any {
 
 /// Reads an unsigned hexadecimal integer from the cursor (or `null` if no hex digit at cursor).
 export pure fn readU64Hex(c: any): any {
-  d0 = hexDig(c.peek.byte())
-  if d0 < 0 { return null }
-  acc = d0
+  tbl = CUR_HEX_LUT1
+  d0 = tbl[c.peek.byte()]
+  if d0 == 0 { return null }
+  acc = d0 - 1
   _ = c.next.byte()
   while true {
-    d = hexDig(c.peek.byte())
-    if d < 0 { break }
-    acc = acc * 16 + d
+    d = tbl[c.peek.byte()]
+    if d == 0 { break }
+    acc = acc * 16 + (d - 1)
     _ = c.next.byte()
   }
   return acc

@@ -1272,6 +1272,7 @@ class WasmFnEmitter {
 
   private getIntTbufElem(e: Expr, shadowLocals?: Set<string>): "u8" | "i32" | "u32" | null {
     if (e.kind !== "index" || e.index.kind === "range") return null;
+    if (e.object.kind === "bytes_lit") return "u8";
     if (e.object.kind === "prop") {
       const sc = this.resolveSoaCol(e.object);
       if (sc && WasmFnEmitter.INT_TBUF_ELEMS.has(sc.elemType)) return sc.elemType as "u8" | "i32" | "u32";
@@ -1338,6 +1339,7 @@ class WasmFnEmitter {
     if (e.kind === "call" && e.callee.kind === "prop") {
       const p = e.callee.prop;
       if ((p === "charCode" || p === "byte") && e.args.length <= 1 && !(e.callee.object.kind === "prop" && ["push", "peek", "next"].includes(e.callee.object.prop))) return true;
+      if (p === "byte" && e.args.length === 0 && e.callee.object.kind === "prop" && (e.callee.object.prop === "peek" || e.callee.object.prop === "next")) return true;
       if (p === "count" && e.args.length === 0) return true;
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -1377,6 +1379,24 @@ class WasmFnEmitter {
     if (isWasmBetEnabled("wasm_i64_byte_tbuf_divmod", true)) {
       const elemTy = this.getIntTbufElem(e);
       if (elemTy && e.kind === "index" && e.index.kind !== "range") {
+        const blit =
+          e.object.kind === "bytes_lit"
+            ? this.pool.internSsBytesInfo(e.object.hex)
+            : e.object.kind === "ident"
+              ? this.localBytesLits.get(e.object.name)
+              : undefined;
+        if (blit) {
+          if (blit.byteLen === 0) { this.i64(0n); return; }
+          const idx = this.allocLocal(I32);
+          this.emitI32Expr(e.index); this.ltee(idx);
+          this.i32(blit.byteLen); this.op(OP_I32_LT_U);
+          this.enterIf(I64);
+          this.lget(idx); this.u8Load(blit.dataPtr, 0); this.op(OP_I64_EXTEND_I32_U);
+          this.emitElse();
+          this.i64(0n);
+          this.endBlock();
+          return;
+        }
         const hKey = e.object.kind === "ident" ? e.object.name : this.resolveSoaCol(e.object)?.key;
         if (hKey) {
           const ht = this.hoistedLoopTbufs.get(hKey);
@@ -1796,6 +1816,8 @@ class WasmFnEmitter {
             this.localSoaType.set(s.name, s.value.elemType);
           } else if (s.value.kind === "typed_array" && !s.value.soa && SCALAR_NUM_TYPES.has(s.value.elemType)) {
             this.localNumArrays.set(s.name, s.value.elemType);
+          } else if (s.value.kind === "bytes_lit") {
+            this.localNumArrays.set(s.name, "u8");
           } else if (
             s.value.kind === "call" &&
             ((s.value.callee.kind === "ident" && s.value.callee.name === "bytes") ||
@@ -1947,6 +1969,7 @@ class WasmFnEmitter {
           const p = e.callee.prop;
           if (p === "charCode" && e.args.length <= 1) return true;
           if (isWasmBetEnabled("wasm_i64_byte_tbuf_divmod", true) && p === "byte" && e.args.length <= 1 && !(e.callee.object.kind === "prop" && ["push", "peek", "next"].includes(e.callee.object.prop))) return true;
+          if (isWasmBetEnabled("wasm_i64_byte_tbuf_divmod", true) && p === "byte" && e.args.length === 0 && e.callee.object.kind === "prop" && (e.callee.object.prop === "peek" || e.callee.object.prop === "next")) return true;
           if (p === "count" && e.args.length === 0) return true;
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -2449,6 +2472,26 @@ class WasmFnEmitter {
         break;
       }
       case "index": {
+        if (expr.index.kind !== "range") {
+          const blit =
+            expr.object.kind === "bytes_lit"
+              ? this.pool.internSsBytesInfo(expr.object.hex)
+              : expr.object.kind === "ident"
+                ? this.localBytesLits.get(expr.object.name)
+                : undefined;
+          if (blit) {
+            if (blit.byteLen === 0) { this.f64(0); return; }
+            const idx = this.allocLocal(I32);
+            this.emitI32Expr(expr.index); this.ltee(idx);
+            this.i32(blit.byteLen); this.op(OP_I32_LT_U);
+            this.enterIf(F64);
+            this.lget(idx); this.u8Load(blit.dataPtr, 0); this.op(OP_F64_CONVERT_I32_U);
+            this.emitElse();
+            this.f64(0);
+            this.endBlock();
+            return;
+          }
+        }
         const soaCol = expr.index.kind !== "range" && expr.object.kind === "prop" ? this.resolveSoaCol(expr.object) : undefined;
         if (
           expr.index.kind !== "range" &&
