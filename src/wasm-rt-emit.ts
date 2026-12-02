@@ -1553,6 +1553,14 @@ class WasmFnEmitter {
       return;
     }
     if (e.kind === "ternary" && this.isKnownI64Expr(e.thenExpr) && this.isKnownI64Expr(e.elseExpr)) {
+      const isPureLeaf = (x: Expr) => x.kind === "int" || x.kind === "ident";
+      if (isPureLeaf(e.thenExpr) && isPureLeaf(e.elseExpr)) {
+        this.emitI64Expr(e.thenExpr);
+        this.emitI64Expr(e.elseExpr);
+        this.emitBoolExpr(e.cond);
+        this.op(OP_SELECT);
+        return;
+      }
       this.emitBoolExpr(e.cond);
       this.enterIf(I64);
       this.emitI64Expr(e.thenExpr);
@@ -2619,6 +2627,24 @@ class WasmFnEmitter {
           this.emitValExpr(expr.object);
           this.emitI32Expr(expr.index);
           this.callImp("verin_tbuf_get_f64", [I64, I32], [F64]);
+          return;
+        }
+        if (expr.index.kind !== "range" && this.isNumeric(expr.index)) {
+          const tv = this.allocLocal(I64);
+          const tag = this.allocLocal(I64);
+          const idx = this.allocLocal(I32);
+          this.emitValExpr(expr.object); this.ltee(tv);
+          this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.lset(tag);
+          this.emitI32Expr(expr.index); this.lset(idx);
+          this.lget(tag); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+          this.lget(tag); this.i64(VERIN_TAG_LIST); this.op(OP_I64_EQ);
+          this.op(OP_I32_OR);
+          this.enterIf(F64);
+          this.lget(tv); this.lget(idx); this.callImp("verin_tbuf_get_f64", [I64, I32], [F64]);
+          this.emitElse();
+          this.pushM(); this.lget(tv); this.lget(idx); this.callImp("verin_get_index_i32", [I32, I64, I32], [I64]);
+          this.unboxF64OnStack();
+          this.endBlock();
           return;
         }
         break;

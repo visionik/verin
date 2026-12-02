@@ -3451,6 +3451,15 @@ class LlvmFnBuilder {
       return out;
     }
     if (e.kind === "ternary") {
+      const isPureLeaf = (x: Expr) => x.kind === "int" || x.kind === "ident";
+      if (isPureLeaf(e.thenExpr) && isPureLeaf(e.elseExpr)) {
+        const c = this.emitBoolExpr(e.cond);
+        const tv = this.emitI64Expr(e.thenExpr);
+        const ev = this.emitI64Expr(e.elseExpr);
+        const out = this.fresh("isel");
+        this.emit(`${out} = select i1 ${c}, i64 ${tv}, i64 ${ev}`);
+        return out;
+      }
       const c = this.emitBoolExpr(e.cond);
       const slot = this.allocaSlot("i64", "itern_");
       const tLbl = this.freshLabel("it_then");
@@ -5648,6 +5657,39 @@ class LlvmFnBuilder {
             const idx = this.emitI32Expr(expr.index);
             return this.emitInlineTbufGetF64(obj, idx, col.elemType);
           }
+        }
+        if (expr.index.kind !== "range" && this.isNumeric(expr.index)) {
+          const obj = this.emitExpr(expr.object);
+          const idx = this.emitI32Expr(expr.index);
+          const tag = this.fresh("igf_t");
+          const isTbuf = this.fresh("igf_tb");
+          const isList = this.fresh("igf_l");
+          const isFast = this.fresh("igf_ok");
+          const fastLbl = this.freshLabel("igf_fast");
+          const slowLbl = this.freshLabel("igf_slow");
+          const doneLbl = this.freshLabel("igf_done");
+          const slot = this.allocaSlot("double", "igf_r_");
+          this.emit(`${tag} = and i64 ${obj}, -281474976710656`);
+          this.emit(`${isTbuf} = icmp eq i64 ${tag}, -562949953421312`);
+          this.emit(`${isList} = icmp eq i64 ${tag}, -1407374883553280`);
+          this.emit(`${isFast} = or i1 ${isTbuf}, ${isList}`);
+          this.emitTerm(`br i1 ${isFast}, label %${fastLbl}, label %${slowLbl}`);
+          this.label(fastLbl);
+          const fv = this.fresh("igf_fv");
+          this.emit(`${fv} = call double @verin_tbuf_get_f64(i64 ${obj}, i32 ${idx})`);
+          this.emit(`store double ${fv}, ptr ${slot}, align 8`);
+          this.emitTerm(`br label %${doneLbl}`);
+          this.label(slowLbl);
+          const sv = this.fresh("igf_sv");
+          const sd = this.fresh("igf_sd");
+          this.emit(`${sv} = call i64 @verin_get_index_i32(ptr %m, i64 ${obj}, i32 ${idx}) cold`);
+          this.emit(`${sd} = call double @verin_unbox_f64(i64 ${sv}) cold`);
+          this.emit(`store double ${sd}, ptr ${slot}, align 8`);
+          this.emitTerm(`br label %${doneLbl}`);
+          this.label(doneLbl);
+          const out = this.fresh("igf_out");
+          this.emit(`${out} = load double, ptr ${slot}, align 8`);
+          return out;
         }
         break;
       case "prop":
