@@ -42,11 +42,13 @@ const OP_GLOBAL_GET = 0x23;
 const OP_GLOBAL_SET = 0x24;
 const OP_I32_LOAD = 0x28;
 const OP_I64_LOAD = 0x29;
+const OP_F32_LOAD = 0x2a;
 const OP_F64_LOAD = 0x2b;
 const OP_I32_LOAD8_U = 0x2d;
 const OP_I32_LOAD16_U = 0x2f;
 const OP_I32_STORE = 0x36;
 const OP_I64_STORE = 0x37;
+const OP_F32_STORE = 0x38;
 const OP_F64_STORE = 0x39;
 const OP_I32_STORE8 = 0x3a;
 const OP_I32_CONST = 0x41;
@@ -116,9 +118,11 @@ const OP_I32_TRUNC_F64_U = 0xab;
 const OP_I64_EXTEND_I32_S = 0xac;
 const OP_I64_EXTEND_I32_U = 0xad;
 const OP_I64_TRUNC_F64_S = 0xb0;
+const OP_F32_DEMOTE_F64 = 0xb6;
 const OP_F64_CONVERT_I32_S = 0xb7;
 const OP_F64_CONVERT_I32_U = 0xb8;
 const OP_F64_CONVERT_I64_S = 0xb9;
+const OP_F64_PROMOTE_F32 = 0xbb;
 const OP_I64_REINTERPRET_F64 = 0xbd;
 const OP_F64_REINTERPRET_I64 = 0xbf;
 
@@ -713,11 +717,13 @@ class WasmFnEmitter {
   }
   i32Load(off = 0, align = 2): void { this.memOp(OP_I32_LOAD, align, off); }
   i64Load(off = 0, align = 3): void { this.memOp(OP_I64_LOAD, align, off); }
+  f32Load(off = 0, align = 2): void { this.memOp(OP_F32_LOAD, align, off); }
   f64Load(off = 0, align = 3): void { this.memOp(OP_F64_LOAD, align, off); }
   u8Load(off = 0): void { this.memOp(OP_I32_LOAD8_U, 0, off); }
   u16Load(off = 0, align = 0): void { this.memOp(OP_I32_LOAD16_U, align, off); }
   i32Store(off = 0, align = 2): void { this.memOp(OP_I32_STORE, align, off); }
   i64Store(off = 0, align = 3): void { this.memOp(OP_I64_STORE, align, off); }
+  f32Store(off = 0, align = 2): void { this.memOp(OP_F32_STORE, align, off); }
   f64Store(off = 0, align = 3): void { this.memOp(OP_F64_STORE, align, off); }
   u8Store(off = 0): void { this.memOp(OP_I32_STORE8, 0, off); }
   // Bet 145: WebAssembly SIMD128 (v128) helpers for hoisted loop auto-vectorization
@@ -726,6 +732,7 @@ class WasmFnEmitter {
   v128Zero(): void { this.cur.u8(0xfd); this.cur.u8(0x0c); for (let i = 0; i < 16; i++) this.cur.u8(0); }
   simd(op: number): void { this.cur.u8(0xfd); this.cur.uleb(op); }
   simdLane(op: number, lane: number): void { this.cur.u8(0xfd); this.cur.uleb(op); this.cur.u8(lane); }
+  simdShuffle(lanes: number[]): void { this.cur.u8(0xfd); this.cur.u8(0x0d); for (const l of lanes) this.cur.u8(l); }
 
   allocLocal(ty: number): number {
     const idx = this.paramCount + this.extraLocals.length;
@@ -2264,13 +2271,15 @@ class WasmFnEmitter {
               this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_S);
             } else if (ht.elemType === "u32") {
               this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_U);
+            } else if (ht.elemType === "f32") {
+              this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.f32Load(0); this.op(OP_F64_PROMOTE_F32);
             } else {
               this.lget(ht.dpLocal); this.emitI32Expr(expr.index); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.f64Load(0);
             }
             return;
           }
           const elemTy = soaCol ? soaCol.elemType : (this.localNumArrays.get(hKey) ?? this.ir.durableNumArrays.get(hKey));
-          if (elemTy === "u8" || elemTy === "i32" || elemTy === "u32" || elemTy === "f64") {
+          if (elemTy === "u8" || elemTy === "i32" || elemTy === "u32" || elemTy === "f32" || elemTy === "f64") {
             const tv = this.allocLocal(I64);
             const ptr = this.allocLocal(I32);
             const idx = this.allocLocal(I32);
@@ -2287,6 +2296,8 @@ class WasmFnEmitter {
               this.lget(ptr); this.i32Load(20); this.lget(idx); this.i32(2); this.op(OP_I32_SHL); this.op(OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_S);
             } else if (elemTy === "u32") {
               this.lget(ptr); this.i32Load(20); this.lget(idx); this.i32(2); this.op(OP_I32_SHL); this.op(OP_I32_ADD); this.i32Load(0); this.op(OP_F64_CONVERT_I32_U);
+            } else if (elemTy === "f32") {
+              this.lget(ptr); this.i32Load(20); this.lget(idx); this.i32(2); this.op(OP_I32_SHL); this.op(OP_I32_ADD); this.f32Load(0); this.op(OP_F64_PROMOTE_F32);
             } else {
               this.lget(ptr); this.i32Load(20); this.lget(idx); this.i32(3); this.op(OP_I32_SHL); this.op(OP_I32_ADD); this.f64Load(0);
             }
@@ -5795,6 +5806,11 @@ class WasmFnEmitter {
               this.lget(ht.dpLocal); this.emitI32Expr(stmt.index); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD);
               this.emitF64Expr(stmt.value);
               this.f64Store(0);
+            } else if (ht.elemType === "f32") {
+              this.lget(ht.dpLocal); this.emitI32Expr(stmt.index); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD);
+              this.emitF64Expr(stmt.value);
+              this.op(OP_F32_DEMOTE_F64);
+              this.f32Store(0);
             } else if (ht.elemType === "u8") {
               this.lget(ht.dpLocal); this.emitI32Expr(stmt.index); this.op(OP_I32_ADD);
               this.emitI32Expr(stmt.value);
@@ -5838,7 +5854,7 @@ class WasmFnEmitter {
             this.endBlock();
             return;
           }
-          if (elemTy === "u8" || elemTy === "i32" || elemTy === "u32" || elemTy === "f64") {
+          if (elemTy === "u8" || elemTy === "i32" || elemTy === "u32" || elemTy === "f32" || elemTy === "f64") {
             const tv = this.allocLocal(I64);
             const ptr = this.allocLocal(I32);
             const idx = this.allocLocal(I32);
@@ -5860,6 +5876,9 @@ class WasmFnEmitter {
             } else if (elemTy === "u32") {
               this.lget(ptr); this.i32Load(20); this.lget(idx); this.i32(2); this.op(OP_I32_SHL); this.op(OP_I32_ADD);
               this.lget(val); this.f64ToI32(); this.i32Store(0);
+            } else if (elemTy === "f32") {
+              this.lget(ptr); this.i32Load(20); this.lget(idx); this.i32(2); this.op(OP_I32_SHL); this.op(OP_I32_ADD);
+              this.lget(val); this.op(OP_F32_DEMOTE_F64); this.f32Store(0);
             } else {
               this.lget(ptr); this.i32Load(20); this.lget(idx); this.i32(3); this.op(OP_I32_SHL); this.op(OP_I32_ADD);
               this.lget(val); this.f64Store(0);
@@ -6033,7 +6052,7 @@ class WasmFnEmitter {
           // Bet 132 + Bet 152 + Bet 154: Loop-invariant affine typed-array, soa column, & str.byte(i) `(dp, len)` hoisting in Fast i64 WASM!
           const hoistArrays: Array<{ key: string; targetExpr: Expr; rootName: string; elemType: string; ek: number; stride: number; minOff: number; maxOff: number }> = [];
           const hoistStrs: string[] = [];
-          const EK_MAP: Record<string, number> = { u8: 0, u32: 4, i32: 5, f64: 9 };
+          const EK_MAP: Record<string, number> = { u8: 0, u32: 4, i32: 5, f32: 8, f64: 9 };
           if (this.ir.mode === "fast" && !stmt.noFuelHoist && stmt.iterVar !== "_" && this.hoistedLoopTbufs.size === 0) {
             const cands = new Map<string, { targetExpr: Expr; rootName: string; elemType: string; ek: number; stride: number; minOff: number; maxOff: number }>();
             const strCands = new Set<string>();
@@ -6288,21 +6307,24 @@ class WasmFnEmitter {
                 return ee;
               };
               const emitV128Loop = () => {
-                // Pattern 0 (Bet 154 + Bet 158): Multi-statement (1..4) f64[] / soa Struct[] SAXPY, elementwise, & scalar affine fusion (4 doubles/iter!)
-                type F64VecOp =
+                // Pattern 0 (Bet 154 + Bet 158 + Bet 169): Multi-statement (1..4) f64[] / f32[] / soa Struct[] SAXPY, elementwise, & scalar affine fusion!
+                type FltVecOp =
                   | { kind: "saxpy"; dstKey: string; dstDp: number; xKey: string; xDp: number; cExpr: Expr }
                   | { kind: "bin"; dstKey: string; dstDp: number; aKey: string; aDp: number; bKey: string; bDp: number; simdOp: number }
                   | { kind: "scale"; dstKey: string; dstDp: number; aKey: string; aDp: number; cExpr: Expr; simdOp: number; rev: boolean };
-                const f64Ops: F64VecOp[] = [];
-                let allF64Ops = true;
+                const fltOps: FltVecOp[] = [];
+                let fltTy: "f64" | "f32" | null = null;
+                let allFltOps = true;
                 for (const st of stmt.body) {
                   if (st.kind !== "index_assign" || st.index.kind !== "ident" || st.index.name !== stmt.iterVar) {
-                    allF64Ops = false; break;
+                    allFltOps = false; break;
                   }
                   const dk = resolveArrKey(st.target);
                   const dht = dk ? this.hoistedLoopTbufs.get(dk) : undefined;
-                  if (!dht || dht.elemType !== "f64" || dht.stride !== 1) { allF64Ops = false; break; }
-                  let matched: F64VecOp | null = null;
+                  if (!dht || (dht.elemType !== "f64" && dht.elemType !== "f32") || dht.stride !== 1) { allFltOps = false; break; }
+                  if (fltTy === null) fltTy = dht.elemType;
+                  else if (fltTy !== dht.elemType) { allFltOps = false; break; }
+                  let matched: FltVecOp | null = null;
                   let mulE: Expr | null = null;
                   if (st.op === "+=" && st.value.kind === "binary" && st.value.op === "*") mulE = st.value;
                   else if (st.op === "=" && st.value.kind === "binary" && st.value.op === "+") {
@@ -6314,7 +6336,7 @@ class WasmFnEmitter {
                   if (mulE && mulE.kind === "binary") {
                     const mxL = matchUnit(mulE.left);
                     const mxR = matchUnit(mulE.right);
-                    const mx = mxL?.elemType === "f64" && !exprUsesIter(mulE.right) ? mxL : mxR?.elemType === "f64" && !exprUsesIter(mulE.left) ? mxR : null;
+                    const mx = mxL?.elemType === fltTy && !exprUsesIter(mulE.right) ? mxL : mxR?.elemType === fltTy && !exprUsesIter(mulE.left) ? mxR : null;
                     const cE = mx === mxL ? mulE.right : mulE.left;
                     if (mx && !exprUsesIter(cE) && this.isNumeric(cE)) {
                       matched = { kind: "saxpy", dstKey: dk!, dstDp: dht.dpLocal, xKey: mx.name, xDp: mx.dpLocal, cExpr: cE };
@@ -6323,24 +6345,25 @@ class WasmFnEmitter {
                   if (!matched && st.op === "=" && st.value.kind === "binary" && (st.value.op === "+" || st.value.op === "-" || st.value.op === "*" || st.value.op === "/")) {
                     const ma = matchUnit(st.value.left);
                     const mb = matchUnit(st.value.right);
-                    const simdOp = st.value.op === "+" ? 0xf0 : st.value.op === "-" ? 0xf1 : st.value.op === "*" ? 0xf2 : 0xf3;
-                    if (ma && mb && ma.elemType === "f64" && mb.elemType === "f64") {
+                    const baseOp = fltTy === "f64" ? 0xf0 : 0xe4;
+                    const simdOp = st.value.op === "+" ? baseOp : st.value.op === "-" ? baseOp + 1 : st.value.op === "*" ? baseOp + 2 : baseOp + 3;
+                    if (ma && mb && ma.elemType === fltTy && mb.elemType === fltTy) {
                       matched = { kind: "bin", dstKey: dk!, dstDp: dht.dpLocal, aKey: ma.name, aDp: ma.dpLocal, bKey: mb.name, bDp: mb.dpLocal, simdOp };
-                    } else if (ma && !mb && ma.elemType === "f64" && !exprUsesIter(st.value.right) && this.isNumeric(st.value.right)) {
+                    } else if (ma && !mb && ma.elemType === fltTy && !exprUsesIter(st.value.right) && this.isNumeric(st.value.right)) {
                       matched = { kind: "scale", dstKey: dk!, dstDp: dht.dpLocal, aKey: ma.name, aDp: ma.dpLocal, cExpr: st.value.right, simdOp, rev: false };
-                    } else if (mb && !ma && mb.elemType === "f64" && !exprUsesIter(st.value.left) && this.isNumeric(st.value.left)) {
+                    } else if (mb && !ma && mb.elemType === fltTy && !exprUsesIter(st.value.left) && this.isNumeric(st.value.left)) {
                       matched = { kind: "scale", dstKey: dk!, dstDp: dht.dpLocal, aKey: mb.name, aDp: mb.dpLocal, cExpr: st.value.left, simdOp, rev: true };
                     }
                   }
-                  if (!matched) { allF64Ops = false; break; }
-                  f64Ops.push(matched);
+                  if (!matched) { allFltOps = false; break; }
+                  fltOps.push(matched);
                 }
-                if (allF64Ops && f64Ops.length > 0) {
+                if (allFltOps && fltOps.length > 0 && fltTy !== null) {
                   // Ensure no cross-statement write-read aliasing across distinct statements (for 2..4 statements)
                   let aliasSafe = true;
-                  if (f64Ops.length > 1) {
+                  if (fltOps.length > 1) {
                     const written = new Set<string>();
-                    for (const op of f64Ops) {
+                    for (const op of fltOps) {
                       if (op.kind === "saxpy") {
                         if (written.has(op.dstKey) || written.has(op.xKey)) { aliasSafe = false; break; }
                       } else if (op.kind === "scale") {
@@ -6352,29 +6375,38 @@ class WasmFnEmitter {
                     }
                   }
                   if (aliasSafe) {
+                    const isF32 = fltTy === "f32";
+                    const sh = isF32 ? 2 : 3;
+                    const step = isF32 ? 8 : 4;
+                    const mulOp = isF32 ? 0xe6 : 0xf2;
+                    const addOp = isF32 ? 0xe4 : 0xf0;
                     const ee = makeEndExcl();
                     const ptrMap = new Map<string, number>();
                     const getPtr = (k: string, dpLocal: number): number => {
                       let pl = ptrMap.get(k);
                       if (pl === undefined) {
                         pl = this.allocLocal(I32);
-                        this.lget(dpLocal); this.lget(idx); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pl);
+                        this.lget(dpLocal); this.lget(idx); this.i32(sh); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pl);
                         ptrMap.set(k, pl);
                       }
                       return pl;
                     };
                     const vcLocals: number[] = [];
-                    for (const op of f64Ops) {
+                    for (const op of fltOps) {
                       getPtr(op.dstKey, op.dstDp);
                       if (op.kind === "saxpy") {
                         getPtr(op.xKey, op.xDp);
                         const vc = this.allocLocal(V128);
-                        this.emitF64Expr(op.cExpr); this.simd(0x14); this.lset(vc);
+                        this.emitF64Expr(op.cExpr);
+                        if (isF32) { this.op(OP_F32_DEMOTE_F64); this.simd(0x13); } else { this.simd(0x14); }
+                        this.lset(vc);
                         vcLocals.push(vc);
                       } else if (op.kind === "scale") {
                         getPtr(op.aKey, op.aDp);
                         const vc = this.allocLocal(V128);
-                        this.emitF64Expr(op.cExpr); this.simd(0x14); this.lset(vc);
+                        this.emitF64Expr(op.cExpr);
+                        if (isF32) { this.op(OP_F32_DEMOTE_F64); this.simd(0x13); } else { this.simd(0x14); }
+                        this.lset(vc);
                         vcLocals.push(vc);
                       } else {
                         getPtr(op.aKey, op.aDp);
@@ -6383,16 +6415,16 @@ class WasmFnEmitter {
                       }
                     }
                     this.enterLoop(VOID);
-                    this.lget(idx); this.i32(4); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                    this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
                     this.enterIf(VOID);
-                    for (let oi = 0; oi < f64Ops.length; oi++) {
-                      const op = f64Ops[oi]!;
+                    for (let oi = 0; oi < fltOps.length; oi++) {
+                      const op = fltOps[oi]!;
                       const pD = ptrMap.get(op.dstKey)!;
                       if (op.kind === "saxpy") {
                         const pX = ptrMap.get(op.xKey)!;
                         const vc = vcLocals[oi]!;
-                        this.lget(pD); this.lget(pD); this.v128Load(0); this.lget(pX); this.v128Load(0); this.lget(vc); this.simd(0xf2); this.simd(0xf0); this.v128Store(0);
-                        this.lget(pD); this.lget(pD); this.v128Load(16); this.lget(pX); this.v128Load(16); this.lget(vc); this.simd(0xf2); this.simd(0xf0); this.v128Store(16);
+                        this.lget(pD); this.lget(pD); this.v128Load(0); this.lget(pX); this.v128Load(0); this.lget(vc); this.simd(mulOp); this.simd(addOp); this.v128Store(0);
+                        this.lget(pD); this.lget(pD); this.v128Load(16); this.lget(pX); this.v128Load(16); this.lget(vc); this.simd(mulOp); this.simd(addOp); this.v128Store(16);
                       } else if (op.kind === "scale") {
                         const pA = ptrMap.get(op.aKey)!;
                         const vc = vcLocals[oi]!;
@@ -6413,7 +6445,7 @@ class WasmFnEmitter {
                     for (const pl of ptrMap.values()) {
                       this.lget(pl); this.i32(32); this.op(OP_I32_ADD); this.lset(pl);
                     }
-                    this.lget(idx); this.i32(4); this.op(OP_I32_ADD); this.lset(idx);
+                    this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lset(idx);
                     this.br(1);
                     this.endBlock();
                     this.endBlock();
@@ -6465,6 +6497,48 @@ class WasmFnEmitter {
                       this.lset(loc.slot);
                       return;
                     }
+                    // 1a-f32 (Bet 169): f32[] dot product `s += a[i] * b[i]` promoted to f64x2 (8 floats/iter, full f64 precision!)
+                    if (ma && mb && ma.elemType === "f32" && mb.elemType === "f32") {
+                      const ee = makeEndExcl();
+                      const hiShuf = [8,9,10,11,12,13,14,15, 8,9,10,11,12,13,14,15];
+                      const acc0 = this.allocLocal(V128);
+                      const acc1 = this.allocLocal(V128);
+                      const va = this.allocLocal(V128);
+                      const vb = this.allocLocal(V128);
+                      const pA = this.allocLocal(I32);
+                      const pB = this.allocLocal(I32);
+                      const sumV = this.allocLocal(V128);
+                      this.v128Zero(); this.lset(acc0);
+                      this.v128Zero(); this.lset(acc1);
+                      this.lget(ma.dpLocal); this.lget(idx); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pA);
+                      this.lget(mb.dpLocal); this.lget(idx); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pB);
+                      this.enterLoop(VOID);
+                      this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                      this.enterIf(VOID);
+                      this.lget(pA); this.v128Load(0); this.lset(va);
+                      this.lget(pB); this.v128Load(0); this.lset(vb);
+                      this.lget(acc0); this.lget(va); this.simd(0x5f); this.lget(vb); this.simd(0x5f); this.simd(0xf2); this.simd(0xf0); this.lset(acc0);
+                      this.lget(acc1); this.lget(va); this.lget(va); this.simdShuffle(hiShuf); this.simd(0x5f);
+                      this.lget(vb); this.lget(vb); this.simdShuffle(hiShuf); this.simd(0x5f); this.simd(0xf2); this.simd(0xf0); this.lset(acc1);
+                      this.lget(pA); this.v128Load(16); this.lset(va);
+                      this.lget(pB); this.v128Load(16); this.lset(vb);
+                      this.lget(acc0); this.lget(va); this.simd(0x5f); this.lget(vb); this.simd(0x5f); this.simd(0xf2); this.simd(0xf0); this.lset(acc0);
+                      this.lget(acc1); this.lget(va); this.lget(va); this.simdShuffle(hiShuf); this.simd(0x5f);
+                      this.lget(vb); this.lget(vb); this.simdShuffle(hiShuf); this.simd(0x5f); this.simd(0xf2); this.simd(0xf0); this.lset(acc1);
+                      this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
+                      this.lget(pB); this.i32(32); this.op(OP_I32_ADD); this.lset(pB);
+                      this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lset(idx);
+                      this.br(1);
+                      this.endBlock();
+                      this.endBlock();
+                      this.lget(acc0); this.lget(acc1); this.simd(0xf0); this.lset(sumV);
+                      this.lget(loc.slot);
+                      this.lget(sumV); this.simdLane(0x21, 0);
+                      this.lget(sumV); this.simdLane(0x21, 1);
+                      this.op(OP_F64_ADD, OP_F64_ADD);
+                      this.lset(loc.slot);
+                      return;
+                    }
                   }
                   // 1b: f64[] sum `s += a[i]`
                   const mSum = rhs ? matchUnit(rhs) : null;
@@ -6484,6 +6558,40 @@ class WasmFnEmitter {
                     this.lget(acc1); this.lget(pA); this.v128Load(16); this.simd(0xf0); this.lset(acc1);
                     this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
                     this.lget(idx); this.i32(4); this.op(OP_I32_ADD); this.lset(idx);
+                    this.br(1);
+                    this.endBlock();
+                    this.endBlock();
+                    this.lget(acc0); this.lget(acc1); this.simd(0xf0); this.lset(sumV);
+                    this.lget(loc.slot);
+                    this.lget(sumV); this.simdLane(0x21, 0);
+                    this.lget(sumV); this.simdLane(0x21, 1);
+                    this.op(OP_F64_ADD, OP_F64_ADD);
+                    this.lset(loc.slot);
+                    return;
+                  }
+                  // 1b-f32 (Bet 169): f32[] sum `s += a[i]` promoted to f64x2 (8 floats/iter, full f64 precision!)
+                  if (loc && loc.kind === "f64" && mSum && mSum.elemType === "f32") {
+                    const ee = makeEndExcl();
+                    const hiShuf = [8,9,10,11,12,13,14,15, 8,9,10,11,12,13,14,15];
+                    const acc0 = this.allocLocal(V128);
+                    const acc1 = this.allocLocal(V128);
+                    const va = this.allocLocal(V128);
+                    const pA = this.allocLocal(I32);
+                    const sumV = this.allocLocal(V128);
+                    this.v128Zero(); this.lset(acc0);
+                    this.v128Zero(); this.lset(acc1);
+                    this.lget(mSum.dpLocal); this.lget(idx); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pA);
+                    this.enterLoop(VOID);
+                    this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                    this.enterIf(VOID);
+                    this.lget(pA); this.v128Load(0); this.lset(va);
+                    this.lget(acc0); this.lget(va); this.simd(0x5f); this.simd(0xf0); this.lset(acc0);
+                    this.lget(acc1); this.lget(va); this.lget(va); this.simdShuffle(hiShuf); this.simd(0x5f); this.simd(0xf0); this.lset(acc1);
+                    this.lget(pA); this.v128Load(16); this.lset(va);
+                    this.lget(acc0); this.lget(va); this.simd(0x5f); this.simd(0xf0); this.lset(acc0);
+                    this.lget(acc1); this.lget(va); this.lget(va); this.simdShuffle(hiShuf); this.simd(0x5f); this.simd(0xf0); this.lset(acc1);
+                    this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
+                    this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lset(idx);
                     this.br(1);
                     this.endBlock();
                     this.endBlock();
@@ -6761,6 +6869,7 @@ class WasmFnEmitter {
                         const vk = this.allocLocal(V128);
                         const pD = this.allocLocal(I32);
                         if (dstHt.elemType === "f64") { this.emitF64Expr(b0.value); this.simd(0x14); }
+                        else if (dstHt.elemType === "f32") { this.emitF64Expr(b0.value); this.op(OP_F32_DEMOTE_F64); this.simd(0x13); }
                         else if (dstHt.elemType === "u8") { this.emitI32Expr(b0.value); this.simd(0x0f); }
                         else { this.emitI32Expr(b0.value); this.simd(0x11); }
                         this.lset(vk);
@@ -6839,7 +6948,7 @@ class WasmFnEmitter {
                       return;
                     }
                   }
-                  // 3-else-f64 (Bet 158): f64[]/soa threshold `if (src[i] <cmp> k) { dst[i] = tV } else { dst[i] = eV }` (4 doubles/iter bitselect!)
+                  // 3-else-flt (Bet 158 + Bet 169): f64[]/f32[]/soa threshold `if (src[i] <cmp> k) { dst[i] = tV } else { dst[i] = eV }` (4 doubles or 8 floats/iter bitselect!)
                   if (
                     e0 &&
                     t0.kind === "index_assign" && t0.op === "=" && t0.index.kind === "ident" && t0.index.name === stmt.iterVar &&
@@ -6850,46 +6959,63 @@ class WasmFnEmitter {
                     const dk = resolveArrKey(t0.target);
                     const ek = resolveArrKey(e0.target);
                     const dstHt = dk && dk === ek ? this.hoistedLoopTbufs.get(dk) : undefined;
-                    const f64CmpOp = (o: string, flipped: boolean): number | null => {
-                      if (o === "==") return 0x41;
-                      if (o === "!=") return 0x42;
-                      if (o === "<") return flipped ? 0x44 : 0x43;
-                      if (o === "<=") return flipped ? 0x46 : 0x45;
-                      if (o === ">") return flipped ? 0x43 : 0x44;
-                      if (o === ">=") return flipped ? 0x45 : 0x46;
+                    const fltCmpOp = (o: string, flipped: boolean, isF32: boolean): number | null => {
+                      const base = isF32 ? 0x41 : 0x47;
+                      if (o === "==") return base;
+                      if (o === "!=") return base + 1;
+                      if (o === "<") return flipped ? base + 3 : base + 2;
+                      if (o === "<=") return flipped ? base + 5 : base + 4;
+                      if (o === ">") return flipped ? base + 2 : base + 3;
+                      if (o === ">=") return flipped ? base + 4 : base + 5;
                       return null;
                     };
                     const mL = matchUnit(b0.cond.left);
                     const mR = matchUnit(b0.cond.right);
-                    const ma = mL?.elemType === "f64" && !exprUsesIter(b0.cond.right) && this.isNumeric(b0.cond.right)
+                    const ma = (mL?.elemType === "f64" || mL?.elemType === "f32") && !exprUsesIter(b0.cond.right) && this.isNumeric(b0.cond.right)
                       ? { m: mL, kExpr: b0.cond.right, flip: false }
-                      : mR?.elemType === "f64" && !exprUsesIter(b0.cond.left) && this.isNumeric(b0.cond.left)
+                      : (mR?.elemType === "f64" || mR?.elemType === "f32") && !exprUsesIter(b0.cond.left) && this.isNumeric(b0.cond.left)
                         ? { m: mR, kExpr: b0.cond.left, flip: true }
                         : null;
-                    const cmpSimd = ma ? f64CmpOp(op, ma.flip) : null;
-                    if (dstHt && dstHt.elemType === "f64" && dstHt.stride === 1 && ma && cmpSimd !== null) {
+                    const isF32 = ma?.m.elemType === "f32";
+                    const cmpSimd = ma ? fltCmpOp(op, ma.flip, isF32) : null;
+                    if (dstHt && dstHt.elemType === ma?.m.elemType && dstHt.stride === 1 && ma && cmpSimd !== null) {
                       const ee = makeEndExcl();
-                      const vk = this.allocLocal(V128);
-                      const vt = this.allocLocal(V128);
-                      const ve = this.allocLocal(V128);
-                      const pS = this.allocLocal(I32);
-                      const pD = this.allocLocal(I32);
-                      this.emitF64Expr(ma.kExpr); this.simd(0x14); this.lset(vk);
-                      this.emitF64Expr(t0.value); this.simd(0x14); this.lset(vt);
-                      this.emitF64Expr(e0.value); this.simd(0x14); this.lset(ve);
-                      this.lget(ma.m.dpLocal); this.lget(idx); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pS);
-                      this.lget(dstHt.dpLocal); this.lget(idx); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pD);
-                      this.enterLoop(VOID);
-                      this.lget(idx); this.i32(4); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
-                      this.enterIf(VOID);
-                      this.lget(pD); this.lget(vt); this.lget(ve); this.lget(pS); this.v128Load(0); this.lget(vk); this.simd(cmpSimd); this.simd(0x52); this.v128Store(0);
-                      this.lget(pD); this.lget(vt); this.lget(ve); this.lget(pS); this.v128Load(16); this.lget(vk); this.simd(cmpSimd); this.simd(0x52); this.v128Store(16);
-                      this.lget(pS); this.i32(32); this.op(OP_I32_ADD); this.lset(pS);
-                      this.lget(pD); this.i32(32); this.op(OP_I32_ADD); this.lset(pD);
-                      this.lget(idx); this.i32(4); this.op(OP_I32_ADD); this.lset(idx);
-                      this.br(1);
-                      this.endBlock();
-                      this.endBlock();
+                      const emitThresh = () => {
+                        const sh = isF32 ? 2 : 3;
+                        const step = isF32 ? 8 : 4;
+                        const vk = this.allocLocal(V128);
+                        const vt = this.allocLocal(V128);
+                        const ve = this.allocLocal(V128);
+                        const pS = this.allocLocal(I32);
+                        const pD = this.allocLocal(I32);
+                        this.emitF64Expr(ma.kExpr); if (isF32) { this.op(OP_F32_DEMOTE_F64); this.simd(0x13); } else { this.simd(0x14); } this.lset(vk);
+                        this.emitF64Expr(t0.value); if (isF32) { this.op(OP_F32_DEMOTE_F64); this.simd(0x13); } else { this.simd(0x14); } this.lset(vt);
+                        this.emitF64Expr(e0.value); if (isF32) { this.op(OP_F32_DEMOTE_F64); this.simd(0x13); } else { this.simd(0x14); } this.lset(ve);
+                        this.lget(ma.m.dpLocal); this.lget(idx); this.i32(sh); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pS);
+                        this.lget(dstHt.dpLocal); this.lget(idx); this.i32(sh); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pD);
+                        this.enterLoop(VOID);
+                        this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                        this.enterIf(VOID);
+                        this.lget(pD); this.lget(vt); this.lget(ve); this.lget(pS); this.v128Load(0); this.lget(vk); this.simd(cmpSimd); this.simd(0x52); this.v128Store(0);
+                        this.lget(pD); this.lget(vt); this.lget(ve); this.lget(pS); this.v128Load(16); this.lget(vk); this.simd(cmpSimd); this.simd(0x52); this.v128Store(16);
+                        this.lget(pS); this.i32(32); this.op(OP_I32_ADD); this.lset(pS);
+                        this.lget(pD); this.i32(32); this.op(OP_I32_ADD); this.lset(pD);
+                        this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lset(idx);
+                        this.br(1);
+                        this.endBlock();
+                        this.endBlock();
+                      };
+                      if (isF32) {
+                        const kL = this.allocLocal(F64);
+                        this.emitF64Expr(ma.kExpr); this.ltee(kL);
+                        this.op(OP_F32_DEMOTE_F64, OP_F64_PROMOTE_F32);
+                        this.lget(kL); this.op(OP_F64_EQ);
+                        this.enterIf(VOID);
+                        emitThresh();
+                        this.endBlock();
+                      } else {
+                        emitThresh();
+                      }
                       return;
                     }
                   }
@@ -6957,8 +7083,8 @@ class WasmFnEmitter {
                       return;
                     }
                   }
-                  // 3a: u8[] count eq `if (a[i] == k) { cnt += 1 }` (32B/iter via i8x16.eq + bitmask + popcnt!)
-                  if (t0.kind === "assign" && op === "==") {
+                  // 3a (Bet 145 + Bet 169): u8[] count eq/ne (scalar `a[i] == k` / `!= k` OR 2-array `a[i] == b[i]` / `!= b[i]`, 32B/iter!)
+                  if (t0.kind === "assign" && (op === "==" || op === "!=")) {
                     const loc = this.locals.get(t0.name);
                     const isInc1 =
                       (t0.op === "+=" && t0.value.kind === "int" && t0.value.value === 1) ||
@@ -6967,6 +7093,35 @@ class WasmFnEmitter {
                          (t0.value.right.kind === "ident" && t0.value.right.name === t0.name && t0.value.left.kind === "int" && t0.value.left.value === 1)));
                     const mL = matchUnit(b0.cond.left);
                     const mR = matchUnit(b0.cond.right);
+                    const cmpOp = op === "==" ? 0x23 : 0x24;
+                    if (loc && (loc.kind === "i64" || loc.kind === "f64") && isInc1 && mL?.elemType === "u8" && mR?.elemType === "u8") {
+                      const ee = makeEndExcl();
+                      const pA = this.allocLocal(I32);
+                      const pB = this.allocLocal(I32);
+                      const dCnt = this.allocLocal(I32);
+                      this.lget(mL.dpLocal); this.lget(idx); this.op(OP_I32_ADD); this.lset(pA);
+                      this.lget(mR.dpLocal); this.lget(idx); this.op(OP_I32_ADD); this.lset(pB);
+                      this.i32(0); this.lset(dCnt);
+                      this.enterLoop(VOID);
+                      this.lget(idx); this.i32(32); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                      this.enterIf(VOID);
+                      this.lget(dCnt);
+                      this.lget(pA); this.v128Load(0); this.lget(pB); this.v128Load(0); this.simd(cmpOp); this.simd(0x64); this.op(OP_I32_POPCNT, OP_I32_ADD);
+                      this.lget(pA); this.v128Load(16); this.lget(pB); this.v128Load(16); this.simd(cmpOp); this.simd(0x64); this.op(OP_I32_POPCNT, OP_I32_ADD);
+                      this.lset(dCnt);
+                      this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
+                      this.lget(pB); this.i32(32); this.op(OP_I32_ADD); this.lset(pB);
+                      this.lget(idx); this.i32(32); this.op(OP_I32_ADD); this.lset(idx);
+                      this.br(1);
+                      this.endBlock();
+                      this.endBlock();
+                      if (loc.kind === "i64") {
+                        this.lget(loc.slot); this.lget(dCnt); this.op(OP_I64_EXTEND_I32_U, OP_I64_ADD); this.lset(loc.slot);
+                      } else {
+                        this.lget(loc.slot); this.lget(dCnt); this.op(OP_F64_CONVERT_I32_U, OP_F64_ADD); this.lset(loc.slot);
+                      }
+                      return;
+                    }
                     const ma = mL?.elemType === "u8" && !exprUsesIter(b0.cond.right) ? mL : mR?.elemType === "u8" && !exprUsesIter(b0.cond.left) ? mR : null;
                     const kExpr = ma === mL ? b0.cond.right : b0.cond.left;
                     if (loc && (loc.kind === "i64" || loc.kind === "f64") && isInc1 && ma && this.isNumeric(kExpr) && !exprUsesIter(kExpr)) {
@@ -6985,8 +7140,8 @@ class WasmFnEmitter {
                       this.lget(idx); this.i32(32); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
                       this.enterIf(VOID);
                       this.lget(dCnt);
-                      this.lget(pA); this.v128Load(0); this.lget(vk); this.simd(0x23); this.simd(0x64); this.op(OP_I32_POPCNT, OP_I32_ADD);
-                      this.lget(pA); this.v128Load(16); this.lget(vk); this.simd(0x23); this.simd(0x64); this.op(OP_I32_POPCNT, OP_I32_ADD);
+                      this.lget(pA); this.v128Load(0); this.lget(vk); this.simd(cmpOp); this.simd(0x64); this.op(OP_I32_POPCNT, OP_I32_ADD);
+                      this.lget(pA); this.v128Load(16); this.lget(vk); this.simd(cmpOp); this.simd(0x64); this.op(OP_I32_POPCNT, OP_I32_ADD);
                       this.lset(dCnt);
                       this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
                       this.lget(idx); this.i32(32); this.op(OP_I32_ADD); this.lset(idx);
@@ -7043,7 +7198,7 @@ class WasmFnEmitter {
                       }
                     }
                   }
-                  // 3b2 (Bet 152): f64[] ReLU / clamp `if (a[i] < k) { a[i] = k }` (f64x2.max) or `> k` (f64x2.min), 4 doubles/iter!
+                  // 3b2 (Bet 152 + Bet 169): f64[] / f32[] ReLU / clamp `if (a[i] < k) { a[i] = k }` (f64x2/f32x4.max) or `> k` (min), 4 doubles or 8 floats/iter!
                   if (
                     t0.kind === "index_assign" && t0.op === "=" &&
                     t0.index.kind === "ident" && t0.index.name === stmt.iterVar &&
@@ -7051,8 +7206,10 @@ class WasmFnEmitter {
                   ) {
                     const dk = resolveArrKey(t0.target);
                     const ht = dk ? this.hoistedLoopTbufs.get(dk) : undefined;
-                    if (ht && ht.elemType === "f64" && ht.stride === 1) {
+                    if (ht && (ht.elemType === "f64" || ht.elemType === "f32") && ht.stride === 1) {
                       const kv = t0.value.value;
+                      const isF32 = ht.elemType === "f32";
+                      const exactOk = !isF32 || Math.fround(kv) === kv;
                       let isMinF: boolean | null = null;
                       const mL = matchUnit(b0.cond.left);
                       const mR = matchUnit(b0.cond.right);
@@ -7063,20 +7220,24 @@ class WasmFnEmitter {
                         if (op === "<" || op === "<=") isMinF = true;
                         else if (op === ">" || op === ">=") isMinF = false;
                       }
-                      if (isMinF !== null) {
+                      if (isMinF !== null && exactOk) {
+                        const sh = isF32 ? 2 : 3;
+                        const step = isF32 ? 8 : 4;
                         const ee = makeEndExcl();
                         const vk = this.allocLocal(V128);
                         const pA = this.allocLocal(I32);
-                        const simdOp = isMinF ? 0xf4 : 0xf5;
-                        this.f64(kv); this.simd(0x14); this.lset(vk);
-                        this.lget(ht.dpLocal); this.lget(idx); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pA);
+                        const simdOp = isF32 ? (isMinF ? 0xea : 0xeb) : (isMinF ? 0xf6 : 0xf7);
+                        this.f64(kv);
+                        if (isF32) { this.op(OP_F32_DEMOTE_F64); this.simd(0x13); } else { this.simd(0x14); }
+                        this.lset(vk);
+                        this.lget(ht.dpLocal); this.lget(idx); this.i32(sh); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pA);
                         this.enterLoop(VOID);
-                        this.lget(idx); this.i32(4); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                        this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
                         this.enterIf(VOID);
                         this.lget(pA); this.lget(pA); this.v128Load(0); this.lget(vk); this.simd(simdOp); this.v128Store(0);
                         this.lget(pA); this.lget(pA); this.v128Load(16); this.lget(vk); this.simd(simdOp); this.v128Store(16);
                         this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
-                        this.lget(idx); this.i32(4); this.op(OP_I32_ADD); this.lset(idx);
+                        this.lget(idx); this.i32(step); this.op(OP_I32_ADD); this.lset(idx);
                         this.br(1);
                         this.endBlock();
                         this.endBlock();
@@ -7084,7 +7245,7 @@ class WasmFnEmitter {
                       }
                     }
                   }
-                  // 3c: f64[] / i32[] / u32[] min or max: `if (a[i] > best) { best = a[i] }` or `<`
+                  // 3c: f64[] / f32[] / i32[] / u32[] min or max: `if (a[i] > best) { best = a[i] }` or `<`
                   if (t0.kind === "assign" && t0.op === "=" && (op === ">" || op === ">=" || op === "<" || op === "<=")) {
                     const loc = this.locals.get(t0.name);
                     const ma = matchUnit(t0.value);
@@ -7105,7 +7266,7 @@ class WasmFnEmitter {
                         const acc1 = this.allocLocal(V128);
                         const pA = this.allocLocal(I32);
                         const mV = this.allocLocal(V128);
-                        const simdOp = isMax ? 0xf5 : 0xf4;
+                        const simdOp = isMax ? 0xf7 : 0xf6;
                         this.lget(loc.slot); this.simd(0x14); this.ltee(acc0); this.lset(acc1);
                         this.lget(ma.dpLocal); this.lget(idx); this.i32(3); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pA);
                         this.enterLoop(VOID);
@@ -7123,6 +7284,38 @@ class WasmFnEmitter {
                         this.lget(mV); this.simdLane(0x21, 1);
                         this.op(isMax ? OP_F64_MAX : OP_F64_MIN);
                         this.lset(loc.slot);
+                        return;
+                      }
+                      if (ma.elemType === "f32" && loc.kind === "f64") {
+                        this.lget(loc.slot); this.op(OP_F32_DEMOTE_F64, OP_F64_PROMOTE_F32);
+                        this.lget(loc.slot); this.op(OP_F64_EQ);
+                        this.enterIf(VOID);
+                        const ee = makeEndExcl();
+                        const acc0 = this.allocLocal(V128);
+                        const acc1 = this.allocLocal(V128);
+                        const pA = this.allocLocal(I32);
+                        const mV = this.allocLocal(V128);
+                        const simdOp = isMax ? 0xeb : 0xea;
+                        const f64Op = isMax ? OP_F64_MAX : OP_F64_MIN;
+                        this.lget(loc.slot); this.op(OP_F32_DEMOTE_F64); this.simd(0x13); this.ltee(acc0); this.lset(acc1);
+                        this.lget(ma.dpLocal); this.lget(idx); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(pA);
+                        this.enterLoop(VOID);
+                        this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                        this.enterIf(VOID);
+                        this.lget(acc0); this.lget(pA); this.v128Load(0); this.simd(simdOp); this.lset(acc0);
+                        this.lget(acc1); this.lget(pA); this.v128Load(16); this.simd(simdOp); this.lset(acc1);
+                        this.lget(pA); this.i32(32); this.op(OP_I32_ADD); this.lset(pA);
+                        this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lset(idx);
+                        this.br(1);
+                        this.endBlock();
+                        this.endBlock();
+                        this.lget(acc0); this.lget(acc1); this.simd(simdOp); this.lset(mV);
+                        this.lget(mV); this.simdLane(0x1f, 0); this.op(OP_F64_PROMOTE_F32);
+                        this.lget(mV); this.simdLane(0x1f, 1); this.op(OP_F64_PROMOTE_F32); this.op(f64Op);
+                        this.lget(mV); this.simdLane(0x1f, 2); this.op(OP_F64_PROMOTE_F32); this.op(f64Op);
+                        this.lget(mV); this.simdLane(0x1f, 3); this.op(OP_F64_PROMOTE_F32); this.op(f64Op);
+                        this.lset(loc.slot);
+                        this.endBlock();
                         return;
                       }
                       if ((ma.elemType === "i32" || ma.elemType === "u32") && loc.kind === "i64") {
