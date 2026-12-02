@@ -21,14 +21,28 @@ export pure fn find(input: any, needle: int, from: int = 0): int {
   return -1
 }
 
-/// Reverse single-byte search (returns last index of `needle` or -1).
+/// Portable `u8x16` SIMD reverse single-byte search (returns last index of `needle` or -1).
 export pure fn findLast(input: any, needle: int): int {
   b = bytes(input)
   ch = needle.and(255)
-  i = b.len - 1
-  while i >= 0 {
-    if b[i] == ch { return i }
+  i = b.len
+  vn: u8x16 = u8x16.splat(ch)
+  while i >= 16 {
+    i -= 16
+    v: u8x16 = u8x16.load(b, i)
+    m: boolx16 = v == vn
+    if m.any() {
+      bm = m.bitmask()
+      k = 15
+      while k >= 0 {
+        if bm.and(1.shl(k)) != 0 { return i + k }
+        k -= 1
+      }
+    }
+  }
+  while i > 0 {
     i -= 1
+    if b[i] == ch { return i }
   }
   return -1
 }
@@ -59,6 +73,7 @@ export pure fn findBytes(input: any, subIn: any, from: int = 0): int {
 }
 
 /// Finds first index in `input` (from `from`) matching any byte in `setIn` (returns index or -1).
+/// Uses zero-alloc `u8x16` SIMD fast path for 1..4-byte sets and a 256-byte LUT for larger sets.
 export pure fn findAny(input: any, setIn: any, from: int = 0): int {
   b = bytes(input)
   set = bytes(setIn)
@@ -66,6 +81,29 @@ export pure fn findAny(input: any, setIn: any, from: int = 0): int {
   sn = set.len
   start = from < 0 ? 0 : from
   if sn == 0 || start >= n { return -1 }
+  if sn <= 4 {
+    s0 = set[0]
+    s1 = sn > 1 ? set[1] : s0
+    s2 = sn > 2 ? set[2] : s0
+    s3 = sn > 3 ? set[3] : s0
+    v0: u8x16 = u8x16.splat(s0)
+    v1: u8x16 = u8x16.splat(s1)
+    v2: u8x16 = u8x16.splat(s2)
+    v3: u8x16 = u8x16.splat(s3)
+    i = start
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(b, i)
+      m: boolx16 = (v == v0) || (v == v1) || (v == v2) || (v == v3)
+      if m.any() { return i + m.first() }
+      i += 16
+    }
+    while i < n {
+      c = b[i]
+      if c == s0 || c == s1 || c == s2 || c == s3 { return i }
+      i += 1
+    }
+    return -1
+  }
   tbl = u8[256]
   for k in 0..sn { tbl[set[k]] = 1 }
   for i in start..n {
