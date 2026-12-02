@@ -1,19 +1,76 @@
 /// Pure single-source Verin stdlib: Checksums & non-crypto hashes (`packages/std/checksum.verin`).
+/// Zero-alloc .rodata 256-entry LUT 16B-batched CRC-32 / CRC-32C + portable `u32x4` SIMD xxHash32.
 /// Zero capabilities, bit-exact across Safe WASM, Fast i64 WASM, and LLVM Native.
 
-const CRC32_IEEE_NIB: u32[] = [
-  0, 498536548, 997073096, 651767980,
-  1994146192, 1802195444, 1303535960, 1342533948,
-  3988292384, 4027552580, 3604390888, 3412177804,
-  2607071920, 2262029012, 2685067896, 3183342108
-]
+const CRC32_IEEE_TBL: bytes = bytes.hex.decode(<<<hex
+00000000963007772c610eeeba51099919c46d078ff46a7035a563e9a395649e
+3288db0ea4b8dc791ee9d5e088d9d2972b4cb609bd7cb17e072db8e7911dbf90
+6410b71df220b06a4871b9f3de41be847dd4da1aebe4dd6d51b5d4f4c785d383
+56986c13c0a86b647af962fdecc9658a4f5c0114d96c0663633d0ffaf50d088d
+c8206e3b5e10694ce44160d5727167a2d1e4033c47d4044bfd850dd26bb50aa5
+faa8b5356c98b242d6c9bbdb40f9bcace36cd832755cdf45cf0dd6dc593dd1ab
+ac30d9263a00de518051d7c81661d0bfb5f4b42123c4b3569995bacf0fa5bdb8
+9eb802280888055fb2d90cc624e90bb1877c6f2f114c6858ab1d61c13d2d66b6
+9041dc760671db01bc20d2982a10d5ef8985b1711fb5b606a5e4bf9f33d4b8e8
+a2c9077834f9000f8ea8099618980ee1bb0d6a7f2d3d6d08976c6491015c63e6
+f4516b6b62616c1cd83065854e0062f2ed95066c7ba5011bc1f4088257c40ff5
+c6d9b06550e9b712eab8be8b7c88b9fcdf1ddd62492dda15f37cd38c654cd4fb
+5861b24dce51b53a7400bca3e230bbd441a5df4ad795d83d6dc4d1a4fbf4d6d3
+6ae96943fcd96e34468867add0b860da732d0444e51d03335f4c0aaac97c0ddd
+3c710550aa41022710100bbe86200cc925b56857b3856f2009d466b99fe461ce
+0ef9de5e98c9d9292298d0b0b4a8d7c7173db359810db42e3b5cbdb7ad6cbac0
+2083b8edb6b3bf9a0ce2b6039ad2b1743947d5eaaf77d29d1526db048316dc73
+120b63e3843b64943e6a6d0da85a6a7a0bcf0ee49dff099327ae000ab19e077d
+44930ff0d2a3088768f2011efec206695d5762f7cb67658071366c19e7066b6e
+761bd4fee02bd3895a7ada10cc4add676fdfb9f9f9efbe8e43beb717d58eb060
+e8a3d6d67e93d1a1c4c2d83852f2df4ff167bbd16757bca6dd06b53f4b36b248
+da2b0dd84c1b0aaff64a0336607a0441c3ef60df55df67a8ef8e6e3179be6946
+8cb361cb1a8366bca0d26f2536e2685295770ccc03470bbbb91602222f260555
+be3bbac5280bbdb2925ab42b046ab35ca7ffd7c231cfd0b58b9ed92c1daede5b
+b0c2649b26f263ec9ca36a750a936d02a906099c3f360eeb8567077213570005
+824abf95147ab8e2ae2bb17b381bb60c9b8ed2920dbed5e5b7efdc7c21dfdb0b
+d4d2d38642e2d4f1f8b3dd686e83da1fcd16be815b26b9f6e177b06f7747b718
+e65a0888706a0fffca3b06665c0b0111ff9e658f69ae62f8d3ff6b6145cf6c16
+78e20aa0eed20dd75483044ec2b30339612667a7f71660d04d476949db776e3e
+4a6ad1aedc5ad6d9660bdf40f03bd83753aebca9c59ebbde7fcfb247e9ffb530
+1cf2bdbd8ac2baca3093b353a6a3b4240536d0ba9306d7cd2957de54bf67d923
+2e7a66b3b84a61c4021b685d942b6f2a37be0bb4a18e0cc31bdf055a8def022d
+hex>>>)
 
-const CRC32C_NIB: u32[] = [
-  0, 274646895, 549293790, 820201905,
-  1098587580, 1361435347, 1640403810, 1905808397,
-  2197175160, 2460548119, 2722870694, 2987750089,
-  3280807620, 3553878443, 3811616794, 4084100981
-]
+const CRC32C_TBL: bytes = bytes.hex.decode(<<<hex
+0000000003836bf2f7703be1f4f350131f979ac71c14f135e8e7a126eb64cad4
+cf58d98accdbb2783828e26b3bab8999d0cf434dd34c28bf27bf78ac243c135e
+6fc75e106c4435e298b765f19b340e037050c4d773d3af258720ff3684a394c4
+a09f879aa31cec6857efbc7b546cd789bf081d5dbc8b76af487826bc4bfb4d4e
+de8ebd20dd0dd6d229fe86c12a7ded33c11927e7c29a4c1536691c0635ea77f4
+11d664aa12550f58e6a65f4be52534b90e41fe6d0dc2959ff931c58cfab2ae7e
+b149e330b2ca88c24639d8d145bab323aede79f7ad5d120559ae42165a2d29e4
+7e113aba7d9251488961015b8ae26aa96186a07d6205cb8f96f69b9c9575f06e
+bc1d7b41bf9e10b34b6d40a048ee2b52a38ae186a0098a7454fada675779b195
+7345a2cb70c6c9398435992a87b6f2d86cd2380c6f5153fe9ba203ed9821681f
+d3da2551d0594ea324aa1eb027297542cc4dbf96cfced4643b3d847738beef85
+1c82fcdb1f019729ebf2c73ae871acc80315661c00960deef4655dfdf7e6360f
+6293c6616110ad9395e3fd80966096727d045ca67e8737548a74674789f70cb5
+adcb1febae4874195abb240a59384ff8b25c852cb1dfeede452cbecd46afd53f
+0d5498710ed7f383fa24a390f9a7c86212c302b611406944e5b33957e63052a5
+c20c41fbc18f2a09357c7a1a36ff11e8dd9bdb3cde18b0ce2aebe0dd29688b2f
+783bf6827bb89d708f4bcd638cc8a69167ac6c45642f07b790dc57a4935f3c56
+b7632f08b4e044fa401314e943907f1ba8f4b5cfab77de3d5f848e2e5c07e5dc
+17fca892147fc360e08c9373e30ff881086b32550be859a7ff1b09b4fc986246
+d8a47118db271aea2fd44af92c57210bc733ebdfc4b0802d3043d03e33c0bbcc
+a6b54ba2a536205051c5704352461bb1b922d165baa1ba974e52ea844dd18176
+69ed92286a6ef9da9e9da9c99d1ec23b767a08ef75f9631d810a330e828958fc
+c97215b2caf17e403e022e533d8145a1d6e58f75d566e4872195b4942216df66
+062acc3805a9a7caf15af7d9f2d99c2b19bd56ff1a3e3d0deecd6d1eed4e06ec
+c4268dc3c7a5e6313356b62230d5ddd0dbb11704d8327cf62cc12ce52f424717
+0b7e544908fd3fbbfc0e6fa8ff8d045a14e9ce8e176aa57ce399f56fe01a9e9d
+abe1d3d3a862b8215c91e8325f1283c0b4764914b7f522e6430672f540851907
+64b90a59673a61ab93c931b8904a5a4a7b2e909e78adfb6c8c5eab7f8fddc08d
+1aa830e3192b5b11edd80b02ee5b60f0053faa2406bcc1d6f24f91c5f1ccfa37
+d5f0e969d673829b2280d2882103b97aca6773aec9e4185c3d17484f3e9423bd
+756f6ef376ec0501821f5512819c3ee06af8f434697b9fc69d88cfd59e0ba427
+ba37b779b9b4dc8b4d478c984ec4e76aa5a02dbea623464c52d0165f51537dad
+hex>>>)
 
 pure fn toU32Int(v: int): int {
   return v < 0 ? v + 4294967296 : v
@@ -23,11 +80,36 @@ pure fn toU32Int(v: int): int {
 export pure fn crc32(input: any): int {
   b = bytes(input)
   n = b.len
+  tbl = CRC32_IEEE_TBL
   c: u32 = 4294967295
-  for i in 0..n {
-    by = b[i]
-    c = CRC32_IEEE_NIB[c.xor(by).and(15)].xor(c.shr.u(4))
-    c = CRC32_IEEE_NIB[c.xor(by.shr.u(4)).and(15)].xor(c.shr.u(4))
+  i = 0
+  while i + 16 <= n {
+    w: u32x4 = u8x16.load(b, i).as.u32x4()
+    c = c.xor(w[0])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = c.xor(w[1])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = c.xor(w[2])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = c.xor(w[3])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    i += 16
+  }
+  while i < n {
+    c = tbl.u32le(c.xor(b[i]).and(255).shl(2)).xor(c.shr.u(8))
+    i += 1
   }
   return toU32Int(c.xor(4294967295))
 }
@@ -36,11 +118,36 @@ export pure fn crc32(input: any): int {
 export pure fn crc32c(input: any): int {
   b = bytes(input)
   n = b.len
+  tbl = CRC32C_TBL
   c: u32 = 4294967295
-  for i in 0..n {
-    by = b[i]
-    c = CRC32C_NIB[c.xor(by).and(15)].xor(c.shr.u(4))
-    c = CRC32C_NIB[c.xor(by.shr.u(4)).and(15)].xor(c.shr.u(4))
+  i = 0
+  while i + 16 <= n {
+    w: u32x4 = u8x16.load(b, i).as.u32x4()
+    c = c.xor(w[0])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = c.xor(w[1])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = c.xor(w[2])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = c.xor(w[3])
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    c = tbl.u32le(c.and(255).shl(2)).xor(c.shr.u(8))
+    i += 16
+  }
+  while i < n {
+    c = tbl.u32le(c.xor(b[i]).and(255).shl(2)).xor(c.shr.u(8))
+    i += 1
   }
   return toU32Int(c.xor(4294967295))
 }
@@ -49,7 +156,7 @@ pure fn readU32Le(b: bytes, p: int): u32 {
   return b[p].or(b[p + 1].shl(8)).or(b[p + 2].shl(16)).or(b[p + 3].shl(24))
 }
 
-/// xxHash32 non-cryptographic hash (bit-exact with reference XXH32).
+/// Portable `u32x4` SIMD xxHash32 non-cryptographic hash (bit-exact with reference XXH32).
 export pure fn xxhash32(input: any, seed: int = 0): int {
   b = bytes(input)
   n = b.len
@@ -61,19 +168,23 @@ export pure fn xxhash32(input: any, seed: int = 0): int {
   p = 0
   h32: u32 = 0
   if n >= 16 {
-    v1: u32 = seed.wrap.add(p1).wrap.add(p2)
-    v2: u32 = seed.wrap.add(p2)
-    v3: u32 = seed
-    v4: u32 = seed.wrap.sub(p1)
+    vp1: u32x4 = u32x4.splat(p1)
+    vp2: u32x4 = u32x4.splat(p2)
+    v: u32x4 = u32x4(
+      seed.wrap.add(p1).wrap.add(p2),
+      seed.wrap.add(p2),
+      seed,
+      seed.wrap.sub(p1)
+    )
     limit = n - 16
     while p <= limit {
-      v1 = v1.wrap.add(readU32Le(b, p).wrap.mul(p2)).rotl(13).wrap.mul(p1)
-      v2 = v2.wrap.add(readU32Le(b, p + 4).wrap.mul(p2)).rotl(13).wrap.mul(p1)
-      v3 = v3.wrap.add(readU32Le(b, p + 8).wrap.mul(p2)).rotl(13).wrap.mul(p1)
-      v4 = v4.wrap.add(readU32Le(b, p + 12).wrap.mul(p2)).rotl(13).wrap.mul(p1)
+      inp: u32x4 = u8x16.load(b, p).as.u32x4()
+      v = v + inp * vp2
+      v = v.shl(13).or(v.shr.u(19))
+      v = v * vp1
       p += 16
     }
-    h32 = v1.rotl(1).wrap.add(v2.rotl(7)).wrap.add(v3.rotl(12)).wrap.add(v4.rotl(18))
+    h32 = v[0].rotl(1).wrap.add(v[1].rotl(7)).wrap.add(v[2].rotl(12)).wrap.add(v[3].rotl(18))
   } else {
     h32 = seed.wrap.add(p5)
   }

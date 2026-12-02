@@ -65,6 +65,9 @@ export class LlvmSimdEmitter {
       this.h.emit(`${r} = fptrunc double ${d} to float`);
       return r;
     }
+    if (vi.elemBits === 64) {
+      return this.h.emitI64Expr(e);
+    }
     const i32v = this.h.emitI32Expr(e);
     if (vi.elemBits === 32) return i32v;
     const r = this.h.fresh("slane");

@@ -5898,6 +5898,10 @@ class LlvmFnBuilder {
 
   emitI32Expr(expr: Expr): string {
     if (expr.kind === "int") return String(Math.trunc(expr.value) | 0);
+    if (expr.kind === "call") {
+      const bw = this.tryEmitBitwiseCallI32(expr);
+      if (bw !== null) return bw;
+    }
     if (isOptBetEnabled("auto_infer_i64_locals", true) && this.isKnownI64Expr(expr)) {
       const v64 = this.emitI64Expr(expr);
       const r = this.fresh("i32");
@@ -5906,8 +5910,10 @@ class LlvmFnBuilder {
     }
     if (this.isNumeric(expr)) {
       const d = this.emitNumExpr(expr);
+      const r64 = this.fresh("i64_");
       const r = this.fresh("i");
-      this.emit(`${r} = fptosi double ${d} to i32`);
+      this.emit(`${r64} = fptosi double ${d} to i64`);
+      this.emit(`${r} = trunc i64 ${r64} to i32`);
       return r;
     }
     const v = this.emitExpr(expr);
