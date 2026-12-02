@@ -311,6 +311,15 @@ export pure fn base64UrlDecode(s: str): any {
   return b64DecodeImpl(s, true)
 }
 
+export pure fn base64DecodeStr(s: str): str {
+  d = b64DecodeImpl(s, false)
+  if d == null {
+    d = b64DecodeImpl(s, true)
+    if d == null { return "" }
+  }
+  return d.str()
+}
+
 /// Strict RFC 3629 UTF-8 validator with 256-bit `u8x32` + `u8x16` SIMD ASCII fast-skip.
 export pure fn utf8Valid(input: any): bool {
   b = bytes(input)

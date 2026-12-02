@@ -2621,7 +2621,7 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
       uint8_t dig[64]; verin_sha512_raw(p, l, dig);
       *out = verin_make_bytes(h, dig, 64); return 1;
     }
-    if (fn_len == 11 && memcmp(fn, "hmac.sha256", 11) == 0) {
+    if ((fn_len == 11 && memcmp(fn, "hmac.sha256", 11) == 0) || (fn_len == 10 && memcmp(fn, "hmacSha256", 10) == 0)) {
       const uint8_t *pk = NULL, *pm = NULL; uint32_t lk = 0, lm = 0;
       verin_val_as_bytes(h, a0, &pk, &lk); verin_val_as_bytes(h, a1, &pm, &lm);
       uint8_t dig[32]; verin_hmac_sha256_raw(pk, lk, pm, lm, dig);

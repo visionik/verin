@@ -416,6 +416,8 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "encoding.utf8Valid": { mod: "encoding", fn: "utf8Valid", minArgs: 1, maxArgs: 1 },
   "encoding.uriEncode": { mod: "encoding", fn: "uriEncode", minArgs: 1, maxArgs: 1 },
   "encoding.uriDecode": { mod: "encoding", fn: "uriDecode", minArgs: 1, maxArgs: 1 },
+  "crypto.base64Encode": { mod: "encoding", fn: "base64Encode", minArgs: 1, maxArgs: 1 },
+  "crypto.base64Decode": { mod: "encoding", fn: "base64DecodeStr", minArgs: 1, maxArgs: 1 },
 
   // Tier 1b: packages/std/data.verin & packages/std/checksum.verin
   "data.csv": { mod: "data", fn: "csv", minArgs: 1, maxArgs: 1 },
