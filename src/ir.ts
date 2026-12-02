@@ -1373,7 +1373,12 @@ export function collectFullOverwriteU8Locals(
         if (p === "u8x32" || p === "i8x32") return 32;
         if (p === "u8x64" || p === "i8x64") return 64;
       }
-      if (obj.kind === "prop" && (obj.prop === "zip" || obj.prop === "unzip" || obj.prop === "shr" || obj.prop === "add" || obj.prop === "sub")) {
+      if (obj.kind === "prop" && obj.prop === "load" && obj.object.kind === "ident") {
+        if (obj.object.name === "u8x16" || obj.object.name === "i8x16") return 16;
+        if (obj.object.name === "u8x32" || obj.object.name === "i8x32") return 32;
+        if (obj.object.name === "u8x64" || obj.object.name === "i8x64") return 64;
+      }
+      if (obj.kind === "prop" && (obj.prop === "zip" || obj.prop === "unzip" || obj.prop === "shr" || obj.prop === "add" || obj.prop === "sub" || obj.prop === "aes")) {
         return inferSimdU8Bytes(obj.object);
       }
       if (p === "and" || p === "or" || p === "xor" || p === "not" || p === "shl" || p === "shr" || p === "swizzle") {
@@ -1574,6 +1579,7 @@ export function collectFullOverwriteU8Locals(
     curAtZero: boolean;
     maxRem: number;
     covered: boolean;
+    tailDone: boolean;
     terminated: boolean;
     ok: boolean;
   };
@@ -1584,13 +1590,43 @@ export function collectFullOverwriteU8Locals(
     bufName: string,
     lenVar: string,
     scale: number,
+    tailConst: number,
     init: TrackState,
   ): TrackState => {
     const st: TrackState = { ...init };
     for (let idx = startIdx; idx < ss.length; idx++) {
       if (!st.ok || st.terminated) return st;
-      if (st.covered) return st;
+      if (st.covered && st.tailDone) return st;
       const s = ss[idx]!;
+      if (st.covered && !st.tailDone) {
+        if (
+          s.kind === "expr" &&
+          s.expr.kind === "call" &&
+          s.expr.namedArgs.length === 0 &&
+          s.expr.args.length === 2 &&
+          s.expr.callee.kind === "prop" &&
+          s.expr.callee.prop === "store" &&
+          s.expr.args[0]!.kind === "ident" &&
+          s.expr.args[0]!.name === bufName &&
+          s.expr.args[1]!.kind === "ident" &&
+          s.expr.args[1]!.name === lenVar &&
+          !exprMentions(s.expr.callee.object, bufName, true) &&
+          inferSimdU8Bytes(s.expr.callee.object) === tailConst
+        ) {
+          st.tailDone = true;
+          return st;
+        }
+        if (s.kind === "return") {
+          if (s.value && exprMentions(s.value, bufName, false)) { st.ok = false; return st; }
+          st.terminated = true;
+          return st;
+        }
+        if (stmtsMention([s], bufName, false) || stmtsAssign([s], lenVar)) {
+          st.ok = false;
+          return st;
+        }
+        continue;
+      }
       if (s.kind === "assign") {
         if (s.name === bufName || s.name === lenVar) { st.ok = false; return st; }
         if (exprMentions(s.value, bufName, true)) { st.ok = false; return st; }
@@ -1768,11 +1804,12 @@ export function collectFullOverwriteU8Locals(
               }
             }
             // Subcase A2: `thenBranch` itself proves `covered = true` (e.g. `o = i * 2; while i < n { ... }`)
-            const thenSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, st);
+            const thenSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, tailConst, st);
             if (!thenSt.ok) { st.ok = false; return st; }
             if (thenSt.covered) {
               st.covered = true;
               st.maxRem = 0;
+              if (thenSt.tailDone && tailConst === 0) st.tailDone = true;
               continue;
             }
           }
@@ -1783,9 +1820,9 @@ export function collectFullOverwriteU8Locals(
             continue;
           }
           // Case C: guarded sub-block (e.g. `if n >= 32 { while j + 32 <= n { ... } }` or `if mlen == ... { ...; return out }`)
-          const thenSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, st);
+          const thenSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, tailConst, st);
           if (!thenSt.ok) { st.ok = false; return st; }
-          if (thenSt.terminated || (thenSt.covered && s.thenBranch.length > 0 && s.thenBranch[s.thenBranch.length - 1]!.kind === "return")) {
+          if (thenSt.terminated || (thenSt.covered && thenSt.tailDone && s.thenBranch.length > 0 && s.thenBranch[s.thenBranch.length - 1]!.kind === "return")) {
             // `thenBranch` exited via return (either covered or didn't observe bufName); fallthrough state unchanged!
             continue;
           }
@@ -1829,13 +1866,13 @@ export function collectFullOverwriteU8Locals(
           ) {
             continue;
           }
-          const tSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, st);
-          const eSt = walkBlock(s.elseBranch, 0, bufName, lenVar, scale, st);
+          const tSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, tailConst, st);
+          const eSt = walkBlock(s.elseBranch, 0, bufName, lenVar, scale, tailConst, st);
           if (!tSt.ok || !eSt.ok) { st.ok = false; return st; }
-          if (tSt.covered && eSt.covered) { st.covered = true; st.maxRem = 0; continue; }
+          if (tSt.covered && eSt.covered) { st.covered = true; st.maxRem = 0; st.tailDone = tSt.tailDone && eSt.tailDone; continue; }
           if (tSt.terminated && eSt.terminated) { st.terminated = true; return st; }
-          if (tSt.terminated && eSt.covered) { st.covered = true; st.maxRem = 0; continue; }
-          if (eSt.terminated && tSt.covered) { st.covered = true; st.maxRem = 0; continue; }
+          if (tSt.terminated && eSt.covered) { st.covered = true; st.maxRem = 0; st.tailDone = eSt.tailDone; continue; }
+          if (eSt.terminated && tSt.covered) { st.covered = true; st.maxRem = 0; st.tailDone = tSt.tailDone; continue; }
           st.ok = false;
           return st;
         }
@@ -1873,6 +1910,7 @@ export function collectFullOverwriteU8Locals(
       ) {
         let lenVar: string | null = null;
         let scale = 1;
+        let tailConst = 0;
         const sz = s.value.sizeExpr;
         if (sz.kind === "ident") {
           lenVar = sz.name;
@@ -1885,18 +1923,29 @@ export function collectFullOverwriteU8Locals(
             lenVar = sz.right.name;
             scale = sz.left.value;
           }
+        } else if (sz.kind === "binary" && sz.op === "+") {
+          if (sz.left.kind === "ident" && sz.right.kind === "int" && (sz.right.value === 16 || sz.right.value === 32 || sz.right.value === 64)) {
+            lenVar = sz.left.name;
+            scale = 1;
+            tailConst = sz.right.value;
+          } else if (sz.right.kind === "ident" && sz.left.kind === "int" && (sz.left.value === 16 || sz.left.value === 32 || sz.left.value === 64)) {
+            lenVar = sz.right.name;
+            scale = 1;
+            tailConst = sz.left.value;
+          }
         }
         if (lenVar && !stmtsMention(ss.slice(0, i), s.name, false)) {
-          const endSt = walkBlock(ss, i + 1, s.name, lenVar, scale, {
+          const endSt = walkBlock(ss, i + 1, s.name, lenVar, scale, tailConst, {
             curVar: null,
             outVar: null,
             curAtZero: false,
             maxRem: Infinity,
             covered: false,
+            tailDone: tailConst === 0,
             terminated: false,
             ok: true,
           });
-          if (endSt.ok && (endSt.covered || endSt.terminated)) {
+          if (endSt.ok && ((endSt.covered && endSt.tailDone) || endSt.terminated)) {
             result.add(s.name);
           }
         }

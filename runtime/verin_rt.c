@@ -6474,300 +6474,13 @@ int32_t verin_pop_postponed(VerinRtHeader* h, int32_t* out_event_id, VerinVal ou
 
 /* ============================================================================
  * Core Runtime Primitives (folded from retired runtime/verin_s2_rt.inc):
- *   - Hardware AES-NI / PCLMULQDQ AES-256-GCM AEAD + OS entropy (crypto.randomBytes)
+ *   - OS entropy (crypto.randomBytes) -- 100% of cryptography (including AES-256-GCM) is in packages/std/crypto.verin!
  *   - Cursor sub-byte bit reader (Cursor.read.bits)
  *   - Durable CoW SwissTable VerinMap / VerinLruMap & SIMD VerinBitSet
  *   - Remaining dynamic S2 capability & method dispatch
  * ============================================================================ */
 
-/* --- 2f. AES-256-GCM AEAD (NIST SP 800-38D) --- */
-static const uint8_t VERIN_AES_SBOX[256] = {
-  0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
-  0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
-  0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
-  0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
-  0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
-  0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
-  0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
-  0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
-  0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
-  0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
-  0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
-  0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
-  0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
-  0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
-  0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
-  0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
-};
-
-#if !defined(__AES__)
-static inline uint8_t verin_xtime(uint8_t x) { return (uint8_t)((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
-#endif
-
-static void verin_aes256_expand(const uint8_t key[32], uint8_t rk[240]) {
-  static const uint8_t RCON[8] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 };
-  memcpy(rk, key, 32);
-  int rcon_i = 0;
-  for (int i = 32; i < 240; i += 4) {
-    uint8_t t[4]; memcpy(t, rk + i - 4, 4);
-    if ((i & 31) == 0) {
-      uint8_t tmp = t[0];
-      t[0] = VERIN_AES_SBOX[t[1]] ^ RCON[rcon_i++];
-      t[1] = VERIN_AES_SBOX[t[2]]; t[2] = VERIN_AES_SBOX[t[3]]; t[3] = VERIN_AES_SBOX[tmp];
-    } else if ((i & 31) == 16) {
-      for (int k = 0; k < 4; k++) t[k] = VERIN_AES_SBOX[t[k]];
-    }
-    for (int k = 0; k < 4; k++) rk[i + k] = rk[i - 32 + k] ^ t[k];
-  }
-}
-
-static void verin_aes256_enc_block(const uint8_t rk[240], const uint8_t in[16], uint8_t out[16]) {
-#if defined(__AES__)
-  __m128i m = _mm_xor_si128(_mm_loadu_si128((const __m128i*)in), _mm_loadu_si128((const __m128i*)rk));
-  for (int r = 1; r < 14; r++) {
-    m = _mm_aesenc_si128(m, _mm_loadu_si128((const __m128i*)(rk + r * 16)));
-  }
-  m = _mm_aesenclast_si128(m, _mm_loadu_si128((const __m128i*)(rk + 14 * 16)));
-  _mm_storeu_si128((__m128i*)out, m);
-#else
-  uint8_t s[16];
-  for (int i = 0; i < 16; i++) s[i] = in[i] ^ rk[i];
-  for (int r = 1; r <= 14; r++) {
-    uint8_t t[16];
-    /* SubBytes + ShiftRows */
-    t[0]=VERIN_AES_SBOX[s[0]];  t[1]=VERIN_AES_SBOX[s[5]];  t[2]=VERIN_AES_SBOX[s[10]]; t[3]=VERIN_AES_SBOX[s[15]];
-    t[4]=VERIN_AES_SBOX[s[4]];  t[5]=VERIN_AES_SBOX[s[9]];  t[6]=VERIN_AES_SBOX[s[14]]; t[7]=VERIN_AES_SBOX[s[3]];
-    t[8]=VERIN_AES_SBOX[s[8]];  t[9]=VERIN_AES_SBOX[s[13]]; t[10]=VERIN_AES_SBOX[s[2]]; t[11]=VERIN_AES_SBOX[s[7]];
-    t[12]=VERIN_AES_SBOX[s[12]]; t[13]=VERIN_AES_SBOX[s[1]]; t[14]=VERIN_AES_SBOX[s[6]]; t[15]=VERIN_AES_SBOX[s[11]];
-    if (r < 14) {
-      for (int c = 0; c < 4; c++) {
-        uint8_t a0=t[c*4], a1=t[c*4+1], a2=t[c*4+2], a3=t[c*4+3];
-        uint8_t xr = a0^a1^a2^a3;
-        s[c*4]   = a0 ^ xr ^ verin_xtime(a0 ^ a1);
-        s[c*4+1] = a1 ^ xr ^ verin_xtime(a1 ^ a2);
-        s[c*4+2] = a2 ^ xr ^ verin_xtime(a2 ^ a3);
-        s[c*4+3] = a3 ^ xr ^ verin_xtime(a3 ^ a0);
-      }
-    } else memcpy(s, t, 16);
-    for (int i = 0; i < 16; i++) s[i] ^= rk[r * 16 + i];
-  }
-  memcpy(out, s, 16);
-#endif
-}
-
-#if defined(__PCLMUL__) && defined(__SSSE3__)
-static inline __m128i verin_ghash_reduce_v128(__m128i t3, __m128i t6) {
-  /* Shift 256-bit product left by 1 bit for GCM reflected bit order */
-  __m128i t7 = _mm_srli_epi32(t3, 31);
-  __m128i t8 = _mm_srli_epi32(t6, 31);
-  t3 = _mm_slli_epi32(t3, 1);
-  t6 = _mm_slli_epi32(t6, 1);
-  __m128i t9 = _mm_srli_si128(t7, 12);
-  t8 = _mm_slli_si128(t8, 4);
-  t7 = _mm_slli_si128(t7, 4);
-  t3 = _mm_or_si128(t3, t7);
-  t6 = _mm_or_si128(t6, t8);
-  t6 = _mm_or_si128(t6, t9);
-  /* Two-phase fast reduction mod x^128 + x^127 + x^126 + x^121 + 1 */
-  t7 = _mm_slli_epi32(t3, 31);
-  t8 = _mm_slli_epi32(t3, 30);
-  t9 = _mm_slli_epi32(t3, 25);
-  t7 = _mm_xor_si128(t7, _mm_xor_si128(t8, t9));
-  t8 = _mm_srli_si128(t7, 4);
-  t7 = _mm_slli_si128(t7, 12);
-  t3 = _mm_xor_si128(t3, t7);
-  __m128i t2 = _mm_srli_epi32(t3, 1);
-  __m128i t4 = _mm_srli_epi32(t3, 2);
-  __m128i t5 = _mm_srli_epi32(t3, 7);
-  t2 = _mm_xor_si128(_mm_xor_si128(t2, t4), _mm_xor_si128(t5, t8));
-  t3 = _mm_xor_si128(t3, t2);
-  return _mm_xor_si128(t6, t3);
-}
-
-static inline __m128i verin_ghash_mul_v128(__m128i a, __m128i b) {
-  __m128i t3 = _mm_clmulepi64_si128(a, b, 0x00);
-  __m128i t6 = _mm_clmulepi64_si128(a, b, 0x11);
-  __m128i ax = _mm_xor_si128(a, _mm_srli_si128(a, 8));
-  __m128i bx = _mm_xor_si128(b, _mm_srli_si128(b, 8));
-  __m128i mid = _mm_xor_si128(_mm_clmulepi64_si128(ax, bx, 0x00), _mm_xor_si128(t3, t6));
-  t3 = _mm_xor_si128(t3, _mm_slli_si128(mid, 8));
-  t6 = _mm_xor_si128(t6, _mm_srli_si128(mid, 8));
-  return verin_ghash_reduce_v128(t3, t6);
-}
-#else
-static void verin_ghash_mul(const uint8_t X[16], const uint8_t Y[16], uint8_t out[16]) {
-  uint8_t Z[16] = {0}, V[16];
-  memcpy(V, Y, 16);
-  for (int i = 0; i < 128; i++) {
-    uint8_t bit = (X[i >> 3] >> (7 - (i & 7))) & 1u;
-    uint8_t mask = (uint8_t)(0u - bit);
-    for (int k = 0; k < 16; k++) Z[k] ^= V[k] & mask;
-    uint8_t lsb = V[15] & 1u;
-    for (int k = 15; k > 0; k--) V[k] = (uint8_t)((V[k] >> 1) | (V[k - 1] << 7));
-    V[0] >>= 1;
-    V[0] ^= (uint8_t)(0xe1u & (0u - lsb));
-  }
-  memcpy(out, Z, 16);
-}
-#endif
-
-static void verin_ghash_update(const uint8_t H[16], uint8_t Y[16], const uint8_t* data, size_t len) {
-#if defined(__PCLMUL__) && defined(__SSSE3__)
-  const __m128i bswap = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
-  __m128i vh = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)H), bswap);
-  __m128i vy = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)Y), bswap);
-  size_t pos = 0;
-  /* Bet 125: 4-block aggregated Karatsuba PCLMULQDQ GHASH (1 reduction per 64B!) */
-  if (len >= 64) {
-    __m128i h1 = vh;
-    __m128i h2 = verin_ghash_mul_v128(h1, h1);
-    __m128i h3 = verin_ghash_mul_v128(h2, h1);
-    __m128i h4 = verin_ghash_mul_v128(h2, h2);
-    __m128i hx1 = _mm_xor_si128(h1, _mm_srli_si128(h1, 8));
-    __m128i hx2 = _mm_xor_si128(h2, _mm_srli_si128(h2, 8));
-    __m128i hx3 = _mm_xor_si128(h3, _mm_srli_si128(h3, 8));
-    __m128i hx4 = _mm_xor_si128(h4, _mm_srli_si128(h4, 8));
-    for (; pos + 64 <= len; pos += 64) {
-      __m128i d0 = _mm_xor_si128(vy, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 0)), bswap));
-      __m128i d1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 16)), bswap);
-      __m128i d2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 32)), bswap);
-      __m128i d3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos + 48)), bswap);
-      __m128i lo = _mm_xor_si128(
-        _mm_xor_si128(_mm_clmulepi64_si128(d0, h4, 0x00), _mm_clmulepi64_si128(d1, h3, 0x00)),
-        _mm_xor_si128(_mm_clmulepi64_si128(d2, h2, 0x00), _mm_clmulepi64_si128(d3, h1, 0x00))
-      );
-      __m128i hi = _mm_xor_si128(
-        _mm_xor_si128(_mm_clmulepi64_si128(d0, h4, 0x11), _mm_clmulepi64_si128(d1, h3, 0x11)),
-        _mm_xor_si128(_mm_clmulepi64_si128(d2, h2, 0x11), _mm_clmulepi64_si128(d3, h1, 0x11))
-      );
-      __m128i d0x = _mm_xor_si128(d0, _mm_srli_si128(d0, 8));
-      __m128i d1x = _mm_xor_si128(d1, _mm_srli_si128(d1, 8));
-      __m128i d2x = _mm_xor_si128(d2, _mm_srli_si128(d2, 8));
-      __m128i d3x = _mm_xor_si128(d3, _mm_srli_si128(d3, 8));
-      __m128i mid = _mm_xor_si128(
-        _mm_xor_si128(_mm_clmulepi64_si128(d0x, hx4, 0x00), _mm_clmulepi64_si128(d1x, hx3, 0x00)),
-        _mm_xor_si128(_mm_clmulepi64_si128(d2x, hx2, 0x00), _mm_clmulepi64_si128(d3x, hx1, 0x00))
-      );
-      mid = _mm_xor_si128(mid, _mm_xor_si128(lo, hi));
-      lo = _mm_xor_si128(lo, _mm_slli_si128(mid, 8));
-      hi = _mm_xor_si128(hi, _mm_srli_si128(mid, 8));
-      vy = verin_ghash_reduce_v128(lo, hi);
-    }
-  }
-  for (; pos + 16 <= len; pos += 16) {
-    __m128i vd = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(data + pos)), bswap);
-    vy = verin_ghash_mul_v128(_mm_xor_si128(vy, vd), vh);
-  }
-  if (pos < len) {
-    uint8_t blk[16] = {0};
-    memcpy(blk, data + pos, len - pos);
-    __m128i vd = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)blk), bswap);
-    vy = verin_ghash_mul_v128(_mm_xor_si128(vy, vd), vh);
-  }
-  _mm_storeu_si128((__m128i*)Y, _mm_shuffle_epi8(vy, bswap));
-#else
-  for (size_t pos = 0; pos < len; pos += 16) {
-    size_t n = (len - pos) < 16 ? (len - pos) : 16;
-    for (size_t i = 0; i < n; i++) Y[i] ^= data[pos + i];
-    verin_ghash_mul(Y, H, Y);
-  }
-#endif
-}
-
-static void verin_aes256_gcm_crypt(const uint8_t rk[240], const uint8_t nonce[12], const uint8_t* in, uint8_t* out, size_t len) {
-  uint8_t ctr[16]; memcpy(ctr, nonce, 12); ctr[12]=0; ctr[13]=0; ctr[14]=0; ctr[15]=1;
-  uint32_t c = 1u;
-  size_t pos = 0;
-#if defined(__AES__) && defined(__SSSE3__)
-  __m128i k[15];
-  for (int r = 0; r < 15; r++) k[r] = _mm_loadu_si128((const __m128i*)(rk + r * 16));
-  const __m128i bswap_ctr = _mm_setr_epi8(0,1,2,3, 4,5,6,7, 8,9,10,11, 15,14,13,12);
-  const __m128i one = _mm_setr_epi32(0, 0, 0, 1);
-  __m128i vctr = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)ctr), bswap_ctr);
-  for (; pos + 128 <= len; pos += 128) {
-    __m128i c0 = _mm_add_epi32(vctr, one);
-    __m128i c1 = _mm_add_epi32(c0, one);
-    __m128i c2 = _mm_add_epi32(c1, one);
-    __m128i c3 = _mm_add_epi32(c2, one);
-    __m128i c4 = _mm_add_epi32(c3, one);
-    __m128i c5 = _mm_add_epi32(c4, one);
-    __m128i c6 = _mm_add_epi32(c5, one);
-    __m128i c7 = _mm_add_epi32(c6, one);
-    vctr = c7; c += 8u;
-    __m128i m0 = _mm_xor_si128(_mm_shuffle_epi8(c0, bswap_ctr), k[0]);
-    __m128i m1 = _mm_xor_si128(_mm_shuffle_epi8(c1, bswap_ctr), k[0]);
-    __m128i m2 = _mm_xor_si128(_mm_shuffle_epi8(c2, bswap_ctr), k[0]);
-    __m128i m3 = _mm_xor_si128(_mm_shuffle_epi8(c3, bswap_ctr), k[0]);
-    __m128i m4 = _mm_xor_si128(_mm_shuffle_epi8(c4, bswap_ctr), k[0]);
-    __m128i m5 = _mm_xor_si128(_mm_shuffle_epi8(c5, bswap_ctr), k[0]);
-    __m128i m6 = _mm_xor_si128(_mm_shuffle_epi8(c6, bswap_ctr), k[0]);
-    __m128i m7 = _mm_xor_si128(_mm_shuffle_epi8(c7, bswap_ctr), k[0]);
-    for (int r = 1; r < 14; r++) {
-      m0 = _mm_aesenc_si128(m0, k[r]); m1 = _mm_aesenc_si128(m1, k[r]);
-      m2 = _mm_aesenc_si128(m2, k[r]); m3 = _mm_aesenc_si128(m3, k[r]);
-      m4 = _mm_aesenc_si128(m4, k[r]); m5 = _mm_aesenc_si128(m5, k[r]);
-      m6 = _mm_aesenc_si128(m6, k[r]); m7 = _mm_aesenc_si128(m7, k[r]);
-    }
-    m0 = _mm_aesenclast_si128(m0, k[14]); m1 = _mm_aesenclast_si128(m1, k[14]);
-    m2 = _mm_aesenclast_si128(m2, k[14]); m3 = _mm_aesenclast_si128(m3, k[14]);
-    m4 = _mm_aesenclast_si128(m4, k[14]); m5 = _mm_aesenclast_si128(m5, k[14]);
-    m6 = _mm_aesenclast_si128(m6, k[14]); m7 = _mm_aesenclast_si128(m7, k[14]);
-    _mm_storeu_si128((__m128i*)(out + pos +   0), _mm_xor_si128(m0, _mm_loadu_si128((const __m128i*)(in + pos +   0))));
-    _mm_storeu_si128((__m128i*)(out + pos +  16), _mm_xor_si128(m1, _mm_loadu_si128((const __m128i*)(in + pos +  16))));
-    _mm_storeu_si128((__m128i*)(out + pos +  32), _mm_xor_si128(m2, _mm_loadu_si128((const __m128i*)(in + pos +  32))));
-    _mm_storeu_si128((__m128i*)(out + pos +  48), _mm_xor_si128(m3, _mm_loadu_si128((const __m128i*)(in + pos +  48))));
-    _mm_storeu_si128((__m128i*)(out + pos +  64), _mm_xor_si128(m4, _mm_loadu_si128((const __m128i*)(in + pos +  64))));
-    _mm_storeu_si128((__m128i*)(out + pos +  80), _mm_xor_si128(m5, _mm_loadu_si128((const __m128i*)(in + pos +  80))));
-    _mm_storeu_si128((__m128i*)(out + pos +  96), _mm_xor_si128(m6, _mm_loadu_si128((const __m128i*)(in + pos +  96))));
-    _mm_storeu_si128((__m128i*)(out + pos + 112), _mm_xor_si128(m7, _mm_loadu_si128((const __m128i*)(in + pos + 112))));
-  }
-  for (; pos + 64 <= len; pos += 64) {
-    __m128i c0 = _mm_add_epi32(vctr, one);
-    __m128i c1 = _mm_add_epi32(c0, one);
-    __m128i c2 = _mm_add_epi32(c1, one);
-    __m128i c3 = _mm_add_epi32(c2, one);
-    vctr = c3; c += 4u;
-    __m128i m0 = _mm_xor_si128(_mm_shuffle_epi8(c0, bswap_ctr), k[0]);
-    __m128i m1 = _mm_xor_si128(_mm_shuffle_epi8(c1, bswap_ctr), k[0]);
-    __m128i m2 = _mm_xor_si128(_mm_shuffle_epi8(c2, bswap_ctr), k[0]);
-    __m128i m3 = _mm_xor_si128(_mm_shuffle_epi8(c3, bswap_ctr), k[0]);
-    for (int r = 1; r < 14; r++) {
-      m0 = _mm_aesenc_si128(m0, k[r]); m1 = _mm_aesenc_si128(m1, k[r]);
-      m2 = _mm_aesenc_si128(m2, k[r]); m3 = _mm_aesenc_si128(m3, k[r]);
-    }
-    m0 = _mm_aesenclast_si128(m0, k[14]); m1 = _mm_aesenclast_si128(m1, k[14]);
-    m2 = _mm_aesenclast_si128(m2, k[14]); m3 = _mm_aesenclast_si128(m3, k[14]);
-    _mm_storeu_si128((__m128i*)(out + pos +  0), _mm_xor_si128(m0, _mm_loadu_si128((const __m128i*)(in + pos +  0))));
-    _mm_storeu_si128((__m128i*)(out + pos + 16), _mm_xor_si128(m1, _mm_loadu_si128((const __m128i*)(in + pos + 16))));
-    _mm_storeu_si128((__m128i*)(out + pos + 32), _mm_xor_si128(m2, _mm_loadu_si128((const __m128i*)(in + pos + 32))));
-    _mm_storeu_si128((__m128i*)(out + pos + 48), _mm_xor_si128(m3, _mm_loadu_si128((const __m128i*)(in + pos + 48))));
-  }
-#endif
-  for (; pos < len; pos += 16) {
-    c++;
-    ctr[12]=(uint8_t)(c>>24); ctr[13]=(uint8_t)(c>>16); ctr[14]=(uint8_t)(c>>8); ctr[15]=(uint8_t)c;
-    uint8_t ks[16]; verin_aes256_enc_block(rk, ctr, ks);
-    size_t n = (len - pos) < 16 ? (len - pos) : 16;
-    for (size_t i = 0; i < n; i++) out[pos + i] = in[pos + i] ^ ks[i];
-  }
-}
-
-static void verin_aes256_gcm_tag(const uint8_t rk[240], const uint8_t nonce[12],
-                              const uint8_t* aad, size_t aad_len, const uint8_t* ct, size_t ct_len, uint8_t tag[16]) {
-  uint8_t H[16], Z[16] = {0}, Y[16] = {0};
-  verin_aes256_enc_block(rk, Z, H);
-  if (aad_len > 0) verin_ghash_update(H, Y, aad, aad_len);
-  if (ct_len > 0) verin_ghash_update(H, Y, ct, ct_len);
-  uint8_t lens[16];
-  uint64_t ab = (uint64_t)aad_len * 8ULL, cb = (uint64_t)ct_len * 8ULL;
-  for (int i = 0; i < 8; i++) { lens[i] = (uint8_t)(ab >> (56 - i * 8)); lens[8 + i] = (uint8_t)(cb >> (56 - i * 8)); }
-  verin_ghash_update(H, Y, lens, 16);
-  uint8_t j0[16]; memcpy(j0, nonce, 12); j0[12]=0; j0[13]=0; j0[14]=0; j0[15]=1;
-  uint8_t s0[16]; verin_aes256_enc_block(rk, j0, s0);
-  for (int i = 0; i < 16; i++) tag[i] = Y[i] ^ s0[i];
-}
-
-// Curve25519 (X25519 + Ed25519) migrated to packages/std/crypto.verin!
+// AES-256-GCM AEAD & Curve25519 (X25519 + Ed25519) migrated to packages/std/crypto.verin!
 
 static void verin_random_bytes_os(VerinRtHeader* h, uint8_t* out, size_t len) {
   FILE* f = fopen("/dev/urandom", "rb");
@@ -7412,9 +7125,6 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
                           VerinList* args, VerinVal* out) {
   uint32_t n = args ? args->len : 0;
   VerinVal a0 = n > 0 ? args->items[0] : VERIN_NULL;
-  VerinVal a1 = n > 1 ? args->items[1] : VERIN_NULL;
-  VerinVal a2 = n > 2 ? args->items[2] : VERIN_NULL;
-  VerinVal a3 = n > 3 ? args->items[3] : VERIN_NULL;
 
   /* bytes.{hex,base64,base64.url}.decode migrated to packages/std/encoding.verin */
 
@@ -7432,36 +7142,8 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
 
   // glob.match, glob.compile, path.*, ip.* migrated to packages/std/
 
-  /* `crypto.*` modern suite */
+  /* `crypto.randomBytes` (all cryptographic algorithms migrated to packages/std/crypto.verin) */
   if (ns_len == 6 && memcmp(ns, "crypto", 6) == 0) {
-    // eq, blake3, blake3.bytes, sha256, sha256.bytes, sha512, sha512.bytes, hmac.*, hkdf.*, scrypt migrated to packages/std/crypto.verin
-    if (fn_len == 19 && memcmp(fn, "aead.aes256gcm.seal", 19) == 0) {
-      const uint8_t *k=NULL,*nc=NULL,*pt=NULL,*ad=NULL; uint32_t kl=0,nl=0,pl=0,al=0;
-      verin_val_as_bytes_raw(h, a0, &k, &kl); verin_val_as_bytes_raw(h, a1, &nc, &nl); verin_val_as_bytes_raw(h, a2, &pt, &pl);
-      if (n >= 4 && a3 != VERIN_NULL) verin_val_as_bytes_raw(h, a3, &ad, &al);
-      if (kl != 32 || nl != 12) { *out = VERIN_NULL; return 1; }
-      uint8_t rk[240]; verin_aes256_expand(k, rk);
-      VerinVal outv = verin_tbuf_new_uninit_u8(h, pl + 16u, pl + 16u);
-      VerinTypedBuf* ob = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
-      verin_aes256_gcm_crypt(rk, nc, pt, ob->data, pl);
-      verin_aes256_gcm_tag(rk, nc, ad, al, ob->data, pl, ob->data + pl);
-      *out = outv; return 1;
-    }
-    if (fn_len == 19 && memcmp(fn, "aead.aes256gcm.open", 19) == 0) {
-      const uint8_t *k=NULL,*nc=NULL,*ct=NULL,*ad=NULL; uint32_t kl=0,nl=0,cl=0,al=0;
-      verin_val_as_bytes_raw(h, a0, &k, &kl); verin_val_as_bytes_raw(h, a1, &nc, &nl); verin_val_as_bytes_raw(h, a2, &ct, &cl);
-      if (n >= 4 && a3 != VERIN_NULL) verin_val_as_bytes_raw(h, a3, &ad, &al);
-      if (kl != 32 || nl != 12 || cl < 16) { *out = VERIN_NULL; return 1; }
-      uint8_t rk[240], exp_tag[16]; verin_aes256_expand(k, rk);
-      uint32_t pl = cl - 16;
-      verin_aes256_gcm_tag(rk, nc, ad, al, ct, pl, exp_tag);
-      volatile uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= exp_tag[i] ^ ct[pl + i];
-      if (diff != 0) { *out = VERIN_NULL; return 1; }
-      VerinVal outv = verin_tbuf_new_uninit_u8(h, pl, pl);
-      VerinTypedBuf* ob = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
-      verin_aes256_gcm_crypt(rk, nc, ct, ob->data, pl);
-      *out = outv; return 1;
-    }
     if (fn_len == 11 && memcmp(fn, "randomBytes", 11) == 0) {
       int32_t rlen = n > 0 ? (int32_t)verin_unbox_f64(a0) : 32;
       if (rlen < 0) rlen = 0;
@@ -7470,7 +7152,6 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
       if (rlen > 0) verin_random_bytes_os(h, ob->data, (size_t)rlen);
       *out = outv; return 1;
     }
-    // ed25519.*, x25519.*, hkdf.sha256 and scrypt migrated to packages/std/crypto.verin
   }
 
   return 0;

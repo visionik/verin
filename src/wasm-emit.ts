@@ -1540,14 +1540,16 @@ class FnBuilder {
         }
         return false;
       case "index":
-        if (this.lm && expr.index.kind !== "range") {
+        if (expr.index.kind !== "range") {
+          if (expr.object.kind === "bytes_lit") return true;
           if (
+            this.lm &&
             expr.object.kind === "ident" &&
             (this.localNumArrays.has(expr.object.name) || this.durableTbufGlobals.has(expr.object.name))
           ) {
             return true;
           }
-          if (this.resolveSoaCol(expr.object) !== undefined) {
+          if (this.lm && this.resolveSoaCol(expr.object) !== undefined) {
             return true;
           }
         }

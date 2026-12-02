@@ -424,6 +424,8 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "crypto.sha512.bytes": { mod: "crypto", fn: "sha512Bytes", minArgs: 1, maxArgs: 1 },
   "crypto.aead.chacha20.seal": { mod: "crypto", fn: "chacha20Seal", minArgs: 3, maxArgs: 4 },
   "crypto.aead.chacha20.open": { mod: "crypto", fn: "chacha20Open", minArgs: 3, maxArgs: 4 },
+  "crypto.aead.aes256gcm.seal": { mod: "crypto", fn: "aes256GcmSeal", minArgs: 3, maxArgs: 4 },
+  "crypto.aead.aes256gcm.open": { mod: "crypto", fn: "aes256GcmOpen", minArgs: 3, maxArgs: 4 },
   "crypto.x25519.keygen": { mod: "crypto", fn: "x25519Keygen", minArgs: 0, maxArgs: 0 },
   "crypto.x25519.shared": { mod: "crypto", fn: "x25519Shared", minArgs: 2, maxArgs: 2 },
   "crypto.ed25519.keygen": { mod: "crypto", fn: "ed25519Keygen", minArgs: 0, maxArgs: 0 },
@@ -627,6 +629,8 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
     "__std_crypto_scrypt",
     "__std_crypto_aeadChacha20Seal",
     "__std_crypto_aeadChacha20Open",
+    "__std_crypto_aes256GcmSeal",
+    "__std_crypto_aes256GcmOpen",
   ]);
   const isBytesExpr = (e: Expr, bVars: ReadonlySet<string>): boolean => {
     if (e.kind === "ident") return bVars.has(e.name);

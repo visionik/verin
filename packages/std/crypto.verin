@@ -2397,3 +2397,484 @@ export fn ed25519Verify(pkIn: any, msgIn: any, sigIn: any): bool {
   edPack(t, 0, ws, 0, 144)
   return eq32(t, sig)
 }
+
+// ============================================================================
+// Pure Single-Source AES-256-GCM AEAD (NIST SP 800-38D)
+// 8-way pipelined u8x16.aes.enc/enclast CTR + 4-way aggregated Karatsuba u64x2.clmul GHASH
+// Lowers to HW AES-NI + PCLMULQDQ on x86-64, AESE/AESMC + PMULL on ARM64,
+// and constant-time 16x i8x16.swizzle + GF(2) clmul on WASM SIMD128!
+// ============================================================================
+
+const AES_SBOX_TBL: bytes = bytes.hex.decode(<<<hex
+637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0
+b7fd9326363ff7cc34a5e5f171d8311504c723c31896059a071280e2eb27b275
+09832c1a1b6e5aa0523bd6b329e32f8453d100ed20fcb15b6acbbe394a4c58cf
+d0efaafb434d338545f9027f503c9fa851a3408f929d38f5bcb6da2110fff3d2
+cd0c13ec5f974417c4a77e3d645d197360814fdc222a908846eeb814de5e0bdb
+e0323a0a4906245cc2d3ac629195e479e7c8376d8dd54ea96c56f4ea657aae08
+ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9e
+e1f8981169d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16
+hex>>>)
+
+const AES_RCON_TBL: bytes = bytes.hex.decode("0102040810204080")
+
+pure fn aes256Expand(key: bytes): bytes {
+  rk = u8[240]
+  u8x16.load(key, 0).store(rk, 0)
+  u8x16.load(key, 16).store(rk, 16)
+  rconI = 0
+  i = 32
+  while i < 240 {
+    t0 = rk[i - 4]
+    t1 = rk[i - 3]
+    t2 = rk[i - 2]
+    t3 = rk[i - 1]
+    rem = i.and(31)
+    if rem == 0 {
+      tmp = t0
+      t0 = AES_SBOX_TBL[t1].xor(AES_RCON_TBL[rconI])
+      rconI += 1
+      t1 = AES_SBOX_TBL[t2]
+      t2 = AES_SBOX_TBL[t3]
+      t3 = AES_SBOX_TBL[tmp]
+    } else if rem == 16 {
+      t0 = AES_SBOX_TBL[t0]
+      t1 = AES_SBOX_TBL[t1]
+      t2 = AES_SBOX_TBL[t2]
+      t3 = AES_SBOX_TBL[t3]
+    }
+    rk[i] = rk[i - 32].xor(t0)
+    rk[i + 1] = rk[i - 31].xor(t1)
+    rk[i + 2] = rk[i - 30].xor(t2)
+    rk[i + 3] = rk[i - 29].xor(t3)
+    i += 4
+  }
+  return rk
+}
+
+pure fn aes256EncBlock(rk: bytes, blk: u8x16): u8x16 {
+  m: u8x16 = blk.xor(u8x16.load(rk, 0))
+  m = m.aes.enc(u8x16.load(rk, 16))
+  m = m.aes.enc(u8x16.load(rk, 32))
+  m = m.aes.enc(u8x16.load(rk, 48))
+  m = m.aes.enc(u8x16.load(rk, 64))
+  m = m.aes.enc(u8x16.load(rk, 80))
+  m = m.aes.enc(u8x16.load(rk, 96))
+  m = m.aes.enc(u8x16.load(rk, 112))
+  m = m.aes.enc(u8x16.load(rk, 128))
+  m = m.aes.enc(u8x16.load(rk, 144))
+  m = m.aes.enc(u8x16.load(rk, 160))
+  m = m.aes.enc(u8x16.load(rk, 176))
+  m = m.aes.enc(u8x16.load(rk, 192))
+  m = m.aes.enc(u8x16.load(rk, 208))
+  return m.aes.enclast(u8x16.load(rk, 224))
+}
+
+pure fn ghashReduce(t3In: u64x2, t6In: u64x2): u64x2 {
+  z: u8x16 = u8x16.zero()
+  t3: u32x4 = t3In.as.u32x4()
+  t6: u32x4 = t6In.as.u32x4()
+  t7: u32x4 = t3.shr.u(31)
+  t8: u32x4 = t6.shr.u(31)
+  t3 = t3.shl(1)
+  t6 = t6.shl(1)
+  t9: u32x4 = t7.as.u8x16().slide(z, 12).as.u32x4()
+  t8 = z.slide(t8.as.u8x16(), 12).as.u32x4()
+  t7 = z.slide(t7.as.u8x16(), 12).as.u32x4()
+  t3 = t3.or(t7)
+  t6 = t6.or(t8).or(t9)
+  a7: u32x4 = t3.shl(31).xor(t3.shl(30)).xor(t3.shl(25))
+  a8: u32x4 = a7.as.u8x16().slide(z, 4).as.u32x4()
+  a7s: u32x4 = z.slide(a7.as.u8x16(), 4).as.u32x4()
+  t3 = t3.xor(a7s)
+  t2: u32x4 = t3.shr.u(1).xor(t3.shr.u(2)).xor(t3.shr.u(7)).xor(a8)
+  t3 = t3.xor(t2)
+  return t6.xor(t3).as.u64x2()
+}
+
+pure fn ghashMul(a: u64x2, b: u64x2): u64x2 {
+  z: u8x16 = u8x16.zero()
+  t3: u64x2 = a.clmul(b, 0)
+  t6: u64x2 = a.clmul(b, 17)
+  ax: u64x2 = a.xor(a.as.u8x16().slide(z, 8).as.u64x2())
+  bx: u64x2 = b.xor(b.as.u8x16().slide(z, 8).as.u64x2())
+  mid: u64x2 = ax.clmul(bx, 0).xor(t3).xor(t6)
+  t3 = t3.xor(z.slide(mid.as.u8x16(), 8).as.u64x2())
+  t6 = t6.xor(mid.as.u8x16().slide(z, 8).as.u64x2())
+  return ghashReduce(t3, t6)
+}
+
+pure fn ghashUpdate(h1: u64x2, yInit: u64x2, data: bytes, n: int): u64x2 {
+  bswap: u8x16 = u8x16(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+  z: u8x16 = u8x16.zero()
+  vy: u64x2 = yInit
+  pos = 0
+  if n >= 64 {
+    h2: u64x2 = ghashMul(h1, h1)
+    h3: u64x2 = ghashMul(h2, h1)
+    h4: u64x2 = ghashMul(h2, h2)
+    hx1: u64x2 = h1.xor(h1.as.u8x16().slide(z, 8).as.u64x2())
+    hx2: u64x2 = h2.xor(h2.as.u8x16().slide(z, 8).as.u64x2())
+    hx3: u64x2 = h3.xor(h3.as.u8x16().slide(z, 8).as.u64x2())
+    hx4: u64x2 = h4.xor(h4.as.u8x16().slide(z, 8).as.u64x2())
+    if n >= 128 {
+      h5: u64x2 = ghashMul(h4, h1)
+      h6: u64x2 = ghashMul(h4, h2)
+      h7: u64x2 = ghashMul(h4, h3)
+      h8: u64x2 = ghashMul(h4, h4)
+      hx5: u64x2 = h5.xor(h5.as.u8x16().slide(z, 8).as.u64x2())
+      hx6: u64x2 = h6.xor(h6.as.u8x16().slide(z, 8).as.u64x2())
+      hx7: u64x2 = h7.xor(h7.as.u8x16().slide(z, 8).as.u64x2())
+      hx8: u64x2 = h8.xor(h8.as.u8x16().slide(z, 8).as.u64x2())
+      while pos + 128 <= n {
+        d0: u64x2 = vy.xor(u8x16.load(data, pos).swizzle(bswap).as.u64x2())
+        d1: u64x2 = u8x16.load(data, pos + 16).swizzle(bswap).as.u64x2()
+        d2: u64x2 = u8x16.load(data, pos + 32).swizzle(bswap).as.u64x2()
+        d3: u64x2 = u8x16.load(data, pos + 48).swizzle(bswap).as.u64x2()
+        lo: u64x2 = d0.clmul(h8, 0).xor(d1.clmul(h7, 0)).xor(d2.clmul(h6, 0)).xor(d3.clmul(h5, 0))
+        hi: u64x2 = d0.clmul(h8, 17).xor(d1.clmul(h7, 17)).xor(d2.clmul(h6, 17)).xor(d3.clmul(h5, 17))
+        d0x: u64x2 = d0.xor(d0.as.u8x16().slide(z, 8).as.u64x2())
+        d1x: u64x2 = d1.xor(d1.as.u8x16().slide(z, 8).as.u64x2())
+        d2x: u64x2 = d2.xor(d2.as.u8x16().slide(z, 8).as.u64x2())
+        d3x: u64x2 = d3.xor(d3.as.u8x16().slide(z, 8).as.u64x2())
+        mid: u64x2 = d0x.clmul(hx8, 0).xor(d1x.clmul(hx7, 0)).xor(d2x.clmul(hx6, 0)).xor(d3x.clmul(hx5, 0))
+        d4: u64x2 = u8x16.load(data, pos + 64).swizzle(bswap).as.u64x2()
+        d5: u64x2 = u8x16.load(data, pos + 80).swizzle(bswap).as.u64x2()
+        d6: u64x2 = u8x16.load(data, pos + 96).swizzle(bswap).as.u64x2()
+        d7: u64x2 = u8x16.load(data, pos + 112).swizzle(bswap).as.u64x2()
+        lo = lo.xor(d4.clmul(h4, 0)).xor(d5.clmul(h3, 0)).xor(d6.clmul(h2, 0)).xor(d7.clmul(h1, 0))
+        hi = hi.xor(d4.clmul(h4, 17)).xor(d5.clmul(h3, 17)).xor(d6.clmul(h2, 17)).xor(d7.clmul(h1, 17))
+        d4x: u64x2 = d4.xor(d4.as.u8x16().slide(z, 8).as.u64x2())
+        d5x: u64x2 = d5.xor(d5.as.u8x16().slide(z, 8).as.u64x2())
+        d6x: u64x2 = d6.xor(d6.as.u8x16().slide(z, 8).as.u64x2())
+        d7x: u64x2 = d7.xor(d7.as.u8x16().slide(z, 8).as.u64x2())
+        mid = mid.xor(d4x.clmul(hx4, 0)).xor(d5x.clmul(hx3, 0)).xor(d6x.clmul(hx2, 0)).xor(d7x.clmul(hx1, 0)).xor(lo).xor(hi)
+        lo = lo.xor(z.slide(mid.as.u8x16(), 8).as.u64x2())
+        hi = hi.xor(mid.as.u8x16().slide(z, 8).as.u64x2())
+        vy = ghashReduce(lo, hi)
+        pos += 128
+      }
+    }
+    while pos + 64 <= n {
+      d0: u64x2 = vy.xor(u8x16.load(data, pos).swizzle(bswap).as.u64x2())
+      d1: u64x2 = u8x16.load(data, pos + 16).swizzle(bswap).as.u64x2()
+      d2: u64x2 = u8x16.load(data, pos + 32).swizzle(bswap).as.u64x2()
+      d3: u64x2 = u8x16.load(data, pos + 48).swizzle(bswap).as.u64x2()
+      lo: u64x2 = d0.clmul(h4, 0).xor(d1.clmul(h3, 0)).xor(d2.clmul(h2, 0)).xor(d3.clmul(h1, 0))
+      hi: u64x2 = d0.clmul(h4, 17).xor(d1.clmul(h3, 17)).xor(d2.clmul(h2, 17)).xor(d3.clmul(h1, 17))
+      d0x: u64x2 = d0.xor(d0.as.u8x16().slide(z, 8).as.u64x2())
+      d1x: u64x2 = d1.xor(d1.as.u8x16().slide(z, 8).as.u64x2())
+      d2x: u64x2 = d2.xor(d2.as.u8x16().slide(z, 8).as.u64x2())
+      d3x: u64x2 = d3.xor(d3.as.u8x16().slide(z, 8).as.u64x2())
+      mid: u64x2 = d0x.clmul(hx4, 0).xor(d1x.clmul(hx3, 0)).xor(d2x.clmul(hx2, 0)).xor(d3x.clmul(hx1, 0)).xor(lo).xor(hi)
+      lo = lo.xor(z.slide(mid.as.u8x16(), 8).as.u64x2())
+      hi = hi.xor(mid.as.u8x16().slide(z, 8).as.u64x2())
+      vy = ghashReduce(lo, hi)
+      pos += 64
+    }
+  }
+  while pos + 16 <= n {
+    vd: u64x2 = u8x16.load(data, pos).swizzle(bswap).as.u64x2()
+    vy = ghashMul(vy.xor(vd), h1)
+    pos += 16
+  }
+  if pos < n {
+    rem = n - pos
+    // Load partial block with exact 0-padding beyond n (even when data.len > n, e.g. ct has 16B tag appended!)
+    blk = u8[16]
+    for k in 0..rem { blk[k] = data[pos + k] }
+    vd: u64x2 = u8x16.load(blk, 0).swizzle(bswap).as.u64x2()
+    vy = ghashMul(vy.xor(vd), h1)
+  }
+  return vy
+}
+
+pure fn aes256GcmCryptAlloc(rk: bytes, nonce: bytes, inp: bytes, n: int): bytes {
+  k0: u8x16 = u8x16.load(rk, 0)
+  k1: u8x16 = u8x16.load(rk, 16)
+  k2: u8x16 = u8x16.load(rk, 32)
+  k3: u8x16 = u8x16.load(rk, 48)
+  k4: u8x16 = u8x16.load(rk, 64)
+  k5: u8x16 = u8x16.load(rk, 80)
+  k6: u8x16 = u8x16.load(rk, 96)
+  k7: u8x16 = u8x16.load(rk, 112)
+  k8: u8x16 = u8x16.load(rk, 128)
+  k9: u8x16 = u8x16.load(rk, 144)
+  k10: u8x16 = u8x16.load(rk, 160)
+  k11: u8x16 = u8x16.load(rk, 176)
+  k12: u8x16 = u8x16.load(rk, 192)
+  k13: u8x16 = u8x16.load(rk, 208)
+  k14: u8x16 = u8x16.load(rk, 224)
+
+  bswapCtr: u8x16 = u8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 14, 13, 12)
+  one: u32x4 = u32x4(0, 0, 0, 1)
+  j0Buf = u8[16]
+  for k in 0..12 { j0Buf[k] = nonce[k] }
+  j0Buf[15] = 1
+  vctr: u32x4 = u8x16.load(j0Buf, 0).swizzle(bswapCtr).as.u32x4()
+
+  out = u8[n]
+  pos = 0
+  while pos + 128 <= n {
+    c0: u32x4 = vctr + one
+    c1: u32x4 = c0 + one
+    c2: u32x4 = c1 + one
+    c3: u32x4 = c2 + one
+    c4: u32x4 = c3 + one
+    c5: u32x4 = c4 + one
+    c6: u32x4 = c5 + one
+    c7: u32x4 = c6 + one
+    vctr = c7
+    m0: u8x16 = c0.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m1: u8x16 = c1.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m2: u8x16 = c2.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m3: u8x16 = c3.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m4: u8x16 = c4.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m5: u8x16 = c5.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m6: u8x16 = c6.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m7: u8x16 = c7.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m0 = m0.aes.enc(k1); m1 = m1.aes.enc(k1); m2 = m2.aes.enc(k1); m3 = m3.aes.enc(k1)
+    m4 = m4.aes.enc(k1); m5 = m5.aes.enc(k1); m6 = m6.aes.enc(k1); m7 = m7.aes.enc(k1)
+    m0 = m0.aes.enc(k2); m1 = m1.aes.enc(k2); m2 = m2.aes.enc(k2); m3 = m3.aes.enc(k2)
+    m4 = m4.aes.enc(k2); m5 = m5.aes.enc(k2); m6 = m6.aes.enc(k2); m7 = m7.aes.enc(k2)
+    m0 = m0.aes.enc(k3); m1 = m1.aes.enc(k3); m2 = m2.aes.enc(k3); m3 = m3.aes.enc(k3)
+    m4 = m4.aes.enc(k3); m5 = m5.aes.enc(k3); m6 = m6.aes.enc(k3); m7 = m7.aes.enc(k3)
+    m0 = m0.aes.enc(k4); m1 = m1.aes.enc(k4); m2 = m2.aes.enc(k4); m3 = m3.aes.enc(k4)
+    m4 = m4.aes.enc(k4); m5 = m5.aes.enc(k4); m6 = m6.aes.enc(k4); m7 = m7.aes.enc(k4)
+    m0 = m0.aes.enc(k5); m1 = m1.aes.enc(k5); m2 = m2.aes.enc(k5); m3 = m3.aes.enc(k5)
+    m4 = m4.aes.enc(k5); m5 = m5.aes.enc(k5); m6 = m6.aes.enc(k5); m7 = m7.aes.enc(k5)
+    m0 = m0.aes.enc(k6); m1 = m1.aes.enc(k6); m2 = m2.aes.enc(k6); m3 = m3.aes.enc(k6)
+    m4 = m4.aes.enc(k6); m5 = m5.aes.enc(k6); m6 = m6.aes.enc(k6); m7 = m7.aes.enc(k6)
+    m0 = m0.aes.enc(k7); m1 = m1.aes.enc(k7); m2 = m2.aes.enc(k7); m3 = m3.aes.enc(k7)
+    m4 = m4.aes.enc(k7); m5 = m5.aes.enc(k7); m6 = m6.aes.enc(k7); m7 = m7.aes.enc(k7)
+    m0 = m0.aes.enc(k8); m1 = m1.aes.enc(k8); m2 = m2.aes.enc(k8); m3 = m3.aes.enc(k8)
+    m4 = m4.aes.enc(k8); m5 = m5.aes.enc(k8); m6 = m6.aes.enc(k8); m7 = m7.aes.enc(k8)
+    m0 = m0.aes.enc(k9); m1 = m1.aes.enc(k9); m2 = m2.aes.enc(k9); m3 = m3.aes.enc(k9)
+    m4 = m4.aes.enc(k9); m5 = m5.aes.enc(k9); m6 = m6.aes.enc(k9); m7 = m7.aes.enc(k9)
+    m0 = m0.aes.enc(k10); m1 = m1.aes.enc(k10); m2 = m2.aes.enc(k10); m3 = m3.aes.enc(k10)
+    m4 = m4.aes.enc(k10); m5 = m5.aes.enc(k10); m6 = m6.aes.enc(k10); m7 = m7.aes.enc(k10)
+    m0 = m0.aes.enc(k11); m1 = m1.aes.enc(k11); m2 = m2.aes.enc(k11); m3 = m3.aes.enc(k11)
+    m4 = m4.aes.enc(k11); m5 = m5.aes.enc(k11); m6 = m6.aes.enc(k11); m7 = m7.aes.enc(k11)
+    m0 = m0.aes.enc(k12); m1 = m1.aes.enc(k12); m2 = m2.aes.enc(k12); m3 = m3.aes.enc(k12)
+    m4 = m4.aes.enc(k12); m5 = m5.aes.enc(k12); m6 = m6.aes.enc(k12); m7 = m7.aes.enc(k12)
+    m0 = m0.aes.enc(k13); m1 = m1.aes.enc(k13); m2 = m2.aes.enc(k13); m3 = m3.aes.enc(k13)
+    m4 = m4.aes.enc(k13); m5 = m5.aes.enc(k13); m6 = m6.aes.enc(k13); m7 = m7.aes.enc(k13)
+    m0.aes.enclast(k14).xor(u8x16.load(inp, pos)).store(out, pos)
+    m1.aes.enclast(k14).xor(u8x16.load(inp, pos + 16)).store(out, pos + 16)
+    m2.aes.enclast(k14).xor(u8x16.load(inp, pos + 32)).store(out, pos + 32)
+    m3.aes.enclast(k14).xor(u8x16.load(inp, pos + 48)).store(out, pos + 48)
+    m4.aes.enclast(k14).xor(u8x16.load(inp, pos + 64)).store(out, pos + 64)
+    m5.aes.enclast(k14).xor(u8x16.load(inp, pos + 80)).store(out, pos + 80)
+    m6.aes.enclast(k14).xor(u8x16.load(inp, pos + 96)).store(out, pos + 96)
+    m7.aes.enclast(k14).xor(u8x16.load(inp, pos + 112)).store(out, pos + 112)
+    pos += 128
+  }
+  while pos + 16 <= n {
+    vctr = vctr + one
+    m: u8x16 = vctr.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m = m.aes.enc(k1); m = m.aes.enc(k2); m = m.aes.enc(k3); m = m.aes.enc(k4)
+    m = m.aes.enc(k5); m = m.aes.enc(k6); m = m.aes.enc(k7); m = m.aes.enc(k8)
+    m = m.aes.enc(k9); m = m.aes.enc(k10); m = m.aes.enc(k11); m = m.aes.enc(k12)
+    m = m.aes.enc(k13)
+    m.aes.enclast(k14).xor(u8x16.load(inp, pos)).store(out, pos)
+    pos += 16
+  }
+  if pos < n {
+    vctr = vctr + one
+    m: u8x16 = vctr.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m = m.aes.enc(k1); m = m.aes.enc(k2); m = m.aes.enc(k3); m = m.aes.enc(k4)
+    m = m.aes.enc(k5); m = m.aes.enc(k6); m = m.aes.enc(k7); m = m.aes.enc(k8)
+    m = m.aes.enc(k9); m = m.aes.enc(k10); m = m.aes.enc(k11); m = m.aes.enc(k12)
+    m = m.aes.enc(k13)
+    ks: u8x16 = m.aes.enclast(k14)
+    u8x16.load.pad(inp, pos).xor(ks).store.part(out, pos, n - pos)
+  }
+  return out
+}
+
+pure fn aes256GcmTag(rk: bytes, nonce: bytes, aad: bytes, aadLen: int, ct: bytes, ctLen: int): u8x16 {
+  bswap: u8x16 = u8x16(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+  h1: u64x2 = aes256EncBlock(rk, u8x16.zero()).swizzle(bswap).as.u64x2()
+  vy: u64x2 = u64x2.zero()
+  if aadLen > 0 { vy = ghashUpdate(h1, vy, aad, aadLen) }
+  if ctLen > 0 { vy = ghashUpdate(h1, vy, ct, ctLen) }
+  lens = u8[16]
+  abHi = aadLen.shr.u(29)
+  abLo = aadLen.shl(3)
+  cbHi = ctLen.shr.u(29)
+  cbLo = ctLen.shl(3)
+  lens[0] = abHi.shr.u(24).and(255); lens[1] = abHi.shr.u(16).and(255); lens[2] = abHi.shr.u(8).and(255); lens[3] = abHi.and(255)
+  lens[4] = abLo.shr.u(24).and(255); lens[5] = abLo.shr.u(16).and(255); lens[6] = abLo.shr.u(8).and(255); lens[7] = abLo.and(255)
+  lens[8] = cbHi.shr.u(24).and(255); lens[9] = cbHi.shr.u(16).and(255); lens[10] = cbHi.shr.u(8).and(255); lens[11] = cbHi.and(255)
+  lens[12] = cbLo.shr.u(24).and(255); lens[13] = cbLo.shr.u(16).and(255); lens[14] = cbLo.shr.u(8).and(255); lens[15] = cbLo.and(255)
+  vy = ghashMul(vy.xor(u8x16.load(lens, 0).swizzle(bswap).as.u64x2()), h1)
+  j0 = u8[16]
+  for k in 0..12 { j0[k] = nonce[k] }
+  j0[15] = 1
+  s0: u8x16 = aes256EncBlock(rk, u8x16.load(j0, 0))
+  return vy.as.u8x16().swizzle(bswap).xor(s0)
+}
+
+export pure fn aes256GcmSeal(keyIn: any, nonceIn: any, ptIn: any, aadIn: any = null): any {
+  key = bytes(keyIn)
+  nonce = bytes(nonceIn)
+  if key.len != 32 || nonce.len != 12 { return null }
+  pt = bytes(ptIn)
+  pl = pt.len
+  aad = aadIn != null ? bytes(aadIn) : u8[0]
+  rk = aes256Expand(key)
+  k0: u8x16 = u8x16.load(rk, 0)
+  k1: u8x16 = u8x16.load(rk, 16)
+  k2: u8x16 = u8x16.load(rk, 32)
+  k3: u8x16 = u8x16.load(rk, 48)
+  k4: u8x16 = u8x16.load(rk, 64)
+  k5: u8x16 = u8x16.load(rk, 80)
+  k6: u8x16 = u8x16.load(rk, 96)
+  k7: u8x16 = u8x16.load(rk, 112)
+  k8: u8x16 = u8x16.load(rk, 128)
+  k9: u8x16 = u8x16.load(rk, 144)
+  k10: u8x16 = u8x16.load(rk, 160)
+  k11: u8x16 = u8x16.load(rk, 176)
+  k12: u8x16 = u8x16.load(rk, 192)
+  k13: u8x16 = u8x16.load(rk, 208)
+  k14: u8x16 = u8x16.load(rk, 224)
+
+  bswap: u8x16 = u8x16(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+  bswapCtr: u8x16 = u8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 14, 13, 12)
+  one: u32x4 = u32x4(0, 0, 0, 1)
+  z: u8x16 = u8x16.zero()
+
+  // Compute H = AES(K, 0) and S0 = AES(K, J0) in parallel using already-loaded k0..k14!
+  j0Buf = u8[16]
+  for k in 0..12 { j0Buf[k] = nonce[k] }
+  j0Buf[15] = 1
+  j0Vec: u8x16 = u8x16.load(j0Buf, 0)
+  vctr: u32x4 = j0Vec.swizzle(bswapCtr).as.u32x4()
+
+  hBlk: u8x16 = k0
+  s0Blk: u8x16 = j0Vec.xor(k0)
+  hBlk = hBlk.aes.enc(k1); s0Blk = s0Blk.aes.enc(k1)
+  hBlk = hBlk.aes.enc(k2); s0Blk = s0Blk.aes.enc(k2)
+  hBlk = hBlk.aes.enc(k3); s0Blk = s0Blk.aes.enc(k3)
+  hBlk = hBlk.aes.enc(k4); s0Blk = s0Blk.aes.enc(k4)
+  hBlk = hBlk.aes.enc(k5); s0Blk = s0Blk.aes.enc(k5)
+  hBlk = hBlk.aes.enc(k6); s0Blk = s0Blk.aes.enc(k6)
+  hBlk = hBlk.aes.enc(k7); s0Blk = s0Blk.aes.enc(k7)
+  hBlk = hBlk.aes.enc(k8); s0Blk = s0Blk.aes.enc(k8)
+  hBlk = hBlk.aes.enc(k9); s0Blk = s0Blk.aes.enc(k9)
+  hBlk = hBlk.aes.enc(k10); s0Blk = s0Blk.aes.enc(k10)
+  hBlk = hBlk.aes.enc(k11); s0Blk = s0Blk.aes.enc(k11)
+  hBlk = hBlk.aes.enc(k12); s0Blk = s0Blk.aes.enc(k12)
+  hBlk = hBlk.aes.enc(k13); s0Blk = s0Blk.aes.enc(k13)
+  h1: u64x2 = hBlk.aes.enclast(k14).swizzle(bswap).as.u64x2()
+  s0: u8x16 = s0Blk.aes.enclast(k14)
+
+  vy: u64x2 = u64x2.zero()
+  if aad.len > 0 { vy = ghashUpdate(h1, vy, aad, aad.len) }
+
+  out = u8[pl + 16]
+  pos = 0
+  while pos + 128 <= pl {
+    c0: u32x4 = vctr + one
+    c1: u32x4 = c0 + one
+    c2: u32x4 = c1 + one
+    c3: u32x4 = c2 + one
+    c4: u32x4 = c3 + one
+    c5: u32x4 = c4 + one
+    c6: u32x4 = c5 + one
+    c7: u32x4 = c6 + one
+    vctr = c7
+    m0: u8x16 = c0.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m1: u8x16 = c1.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m2: u8x16 = c2.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m3: u8x16 = c3.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m4: u8x16 = c4.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m5: u8x16 = c5.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m6: u8x16 = c6.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m7: u8x16 = c7.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m0 = m0.aes.enc(k1); m1 = m1.aes.enc(k1); m2 = m2.aes.enc(k1); m3 = m3.aes.enc(k1)
+    m4 = m4.aes.enc(k1); m5 = m5.aes.enc(k1); m6 = m6.aes.enc(k1); m7 = m7.aes.enc(k1)
+    m0 = m0.aes.enc(k2); m1 = m1.aes.enc(k2); m2 = m2.aes.enc(k2); m3 = m3.aes.enc(k2)
+    m4 = m4.aes.enc(k2); m5 = m5.aes.enc(k2); m6 = m6.aes.enc(k2); m7 = m7.aes.enc(k2)
+    m0 = m0.aes.enc(k3); m1 = m1.aes.enc(k3); m2 = m2.aes.enc(k3); m3 = m3.aes.enc(k3)
+    m4 = m4.aes.enc(k3); m5 = m5.aes.enc(k3); m6 = m6.aes.enc(k3); m7 = m7.aes.enc(k3)
+    m0 = m0.aes.enc(k4); m1 = m1.aes.enc(k4); m2 = m2.aes.enc(k4); m3 = m3.aes.enc(k4)
+    m4 = m4.aes.enc(k4); m5 = m5.aes.enc(k4); m6 = m6.aes.enc(k4); m7 = m7.aes.enc(k4)
+    m0 = m0.aes.enc(k5); m1 = m1.aes.enc(k5); m2 = m2.aes.enc(k5); m3 = m3.aes.enc(k5)
+    m4 = m4.aes.enc(k5); m5 = m5.aes.enc(k5); m6 = m6.aes.enc(k5); m7 = m7.aes.enc(k5)
+    m0 = m0.aes.enc(k6); m1 = m1.aes.enc(k6); m2 = m2.aes.enc(k6); m3 = m3.aes.enc(k6)
+    m4 = m4.aes.enc(k6); m5 = m5.aes.enc(k6); m6 = m6.aes.enc(k6); m7 = m7.aes.enc(k6)
+    m0 = m0.aes.enc(k7); m1 = m1.aes.enc(k7); m2 = m2.aes.enc(k7); m3 = m3.aes.enc(k7)
+    m4 = m4.aes.enc(k7); m5 = m5.aes.enc(k7); m6 = m6.aes.enc(k7); m7 = m7.aes.enc(k7)
+    m0 = m0.aes.enc(k8); m1 = m1.aes.enc(k8); m2 = m2.aes.enc(k8); m3 = m3.aes.enc(k8)
+    m4 = m4.aes.enc(k8); m5 = m5.aes.enc(k8); m6 = m6.aes.enc(k8); m7 = m7.aes.enc(k8)
+    m0 = m0.aes.enc(k9); m1 = m1.aes.enc(k9); m2 = m2.aes.enc(k9); m3 = m3.aes.enc(k9)
+    m4 = m4.aes.enc(k9); m5 = m5.aes.enc(k9); m6 = m6.aes.enc(k9); m7 = m7.aes.enc(k9)
+    m0 = m0.aes.enc(k10); m1 = m1.aes.enc(k10); m2 = m2.aes.enc(k10); m3 = m3.aes.enc(k10)
+    m4 = m4.aes.enc(k10); m5 = m5.aes.enc(k10); m6 = m6.aes.enc(k10); m7 = m7.aes.enc(k10)
+    m0 = m0.aes.enc(k11); m1 = m1.aes.enc(k11); m2 = m2.aes.enc(k11); m3 = m3.aes.enc(k11)
+    m4 = m4.aes.enc(k11); m5 = m5.aes.enc(k11); m6 = m6.aes.enc(k11); m7 = m7.aes.enc(k11)
+    m0 = m0.aes.enc(k12); m1 = m1.aes.enc(k12); m2 = m2.aes.enc(k12); m3 = m3.aes.enc(k12)
+    m4 = m4.aes.enc(k12); m5 = m5.aes.enc(k12); m6 = m6.aes.enc(k12); m7 = m7.aes.enc(k12)
+    m0 = m0.aes.enc(k13); m1 = m1.aes.enc(k13); m2 = m2.aes.enc(k13); m3 = m3.aes.enc(k13)
+    m4 = m4.aes.enc(k13); m5 = m5.aes.enc(k13); m6 = m6.aes.enc(k13); m7 = m7.aes.enc(k13)
+    m0.aes.enclast(k14).xor(u8x16.load(pt, pos)).store(out, pos)
+    m1.aes.enclast(k14).xor(u8x16.load(pt, pos + 16)).store(out, pos + 16)
+    m2.aes.enclast(k14).xor(u8x16.load(pt, pos + 32)).store(out, pos + 32)
+    m3.aes.enclast(k14).xor(u8x16.load(pt, pos + 48)).store(out, pos + 48)
+    m4.aes.enclast(k14).xor(u8x16.load(pt, pos + 64)).store(out, pos + 64)
+    m5.aes.enclast(k14).xor(u8x16.load(pt, pos + 80)).store(out, pos + 80)
+    m6.aes.enclast(k14).xor(u8x16.load(pt, pos + 96)).store(out, pos + 96)
+    m7.aes.enclast(k14).xor(u8x16.load(pt, pos + 112)).store(out, pos + 112)
+    pos += 128
+  }
+  while pos + 16 <= pl {
+    vctr = vctr + one
+    m: u8x16 = vctr.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m = m.aes.enc(k1); m = m.aes.enc(k2); m = m.aes.enc(k3); m = m.aes.enc(k4)
+    m = m.aes.enc(k5); m = m.aes.enc(k6); m = m.aes.enc(k7); m = m.aes.enc(k8)
+    m = m.aes.enc(k9); m = m.aes.enc(k10); m = m.aes.enc(k11); m = m.aes.enc(k12)
+    m = m.aes.enc(k13)
+    m.aes.enclast(k14).xor(u8x16.load(pt, pos)).store(out, pos)
+    pos += 16
+  }
+  if pos < pl {
+    vctr = vctr + one
+    m: u8x16 = vctr.as.u8x16().swizzle(bswapCtr).xor(k0)
+    m = m.aes.enc(k1); m = m.aes.enc(k2); m = m.aes.enc(k3); m = m.aes.enc(k4)
+    m = m.aes.enc(k5); m = m.aes.enc(k6); m = m.aes.enc(k7); m = m.aes.enc(k8)
+    m = m.aes.enc(k9); m = m.aes.enc(k10); m = m.aes.enc(k11); m = m.aes.enc(k12)
+    m = m.aes.enc(k13)
+    ks: u8x16 = m.aes.enclast(k14)
+    u8x16.load.pad(pt, pos).xor(ks).store.part(out, pos, pl - pos)
+  }
+  // Initialize tag slot before passing out to ghashUpdate (proves full [0, pl + 16) coverage -> zero-memset alloc!)
+  z.store(out, pl)
+  if pl > 0 { vy = ghashUpdate(h1, vy, out, pl) }
+  lens = u8[16]
+  abHi = aad.len.shr.u(29); abLo = aad.len.shl(3)
+  cbHi = pl.shr.u(29); cbLo = pl.shl(3)
+  lens[0] = abHi.shr.u(24).and(255); lens[1] = abHi.shr.u(16).and(255); lens[2] = abHi.shr.u(8).and(255); lens[3] = abHi.and(255)
+  lens[4] = abLo.shr.u(24).and(255); lens[5] = abLo.shr.u(16).and(255); lens[6] = abLo.shr.u(8).and(255); lens[7] = abLo.and(255)
+  lens[8] = cbHi.shr.u(24).and(255); lens[9] = cbHi.shr.u(16).and(255); lens[10] = cbHi.shr.u(8).and(255); lens[11] = cbHi.and(255)
+  lens[12] = cbLo.shr.u(24).and(255); lens[13] = cbLo.shr.u(16).and(255); lens[14] = cbLo.shr.u(8).and(255); lens[15] = cbLo.and(255)
+  vy = ghashMul(vy.xor(u8x16.load(lens, 0).swizzle(bswap).as.u64x2()), h1)
+  vy.as.u8x16().swizzle(bswap).xor(s0).store(out, pl)
+  return out
+}
+
+export pure fn aes256GcmOpen(keyIn: any, nonceIn: any, ctIn: any, aadIn: any = null): any {
+  key = bytes(keyIn)
+  nonce = bytes(nonceIn)
+  ct = bytes(ctIn)
+  cl = ct.len
+  if key.len != 32 || nonce.len != 12 || cl < 16 { return null }
+  pl = cl - 16
+  aad = aadIn != null ? bytes(aadIn) : u8[0]
+  rk = aes256Expand(key)
+  expTag: u8x16 = aes256GcmTag(rk, nonce, aad, aad.len, ct, pl)
+  gotTag: u8x16 = u8x16.load(ct, pl)
+  if (expTag.xor(gotTag).as.u32x4() != u32x4.zero()).any() { return null }
+  if pl == 0 { return u8[0] }
+  return aes256GcmCryptAlloc(rk, nonce, ct, pl)
+}

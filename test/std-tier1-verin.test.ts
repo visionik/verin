@@ -902,3 +902,115 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("17. Pure-Verin AES-256-GCM AEAD (NIST SP 800-38D TC 13-16, 8-way GHASH, tamper rejection, zero-memset, 3-engine + SW fallback)", () => {
+  const src = `
+use crypto
+
+pure fn makeBuf(n: int, seed: int): bytes {
+  b = u8[n]
+  for i in 0..n { b[i] = (i * 31 + seed).and(255) }
+  return b
+}
+
+state Start {
+  entry {
+    k0 = u8[32]
+    n0 = u8[12]
+    // NIST SP 800-38D Test Case 13: empty pt, empty aad
+    c13 = crypto.aead.aes256gcm.seal(k0, n0, u8[0])
+    p13 = crypto.aead.aes256gcm.open(k0, n0, c13)
+    // NIST SP 800-38D Test Case 14: 16B zero pt, empty aad
+    c14 = crypto.aead.aes256gcm.seal(k0, n0, u8[16])
+    p14 = crypto.aead.aes256gcm.open(k0, n0, c14)
+    // NIST SP 800-38D Test Case 15: 64B pt, empty aad
+    k15 = bytes.hex.decode("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+    n15 = bytes.hex.decode("cafebabefacedbaddecaf888")
+    pt15 = bytes.hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255")
+    c15 = crypto.aead.aes256gcm.seal(k15, n15, pt15)
+    p15 = crypto.aead.aes256gcm.open(k15, n15, c15)
+    // NIST SP 800-38D Test Case 16: 60B pt + 20B aad
+    pt16 = bytes.hex.decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    aad16 = bytes.hex.decode("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    c16 = crypto.aead.aes256gcm.seal(k15, n15, pt16, aad16)
+    p16 = crypto.aead.aes256gcm.open(k15, n15, c16, aad16)
+
+    // Multi-block roundtrip across 8-way/4-way/1-way/partial boundaries
+    aadBig = makeBuf(137, 7)
+    okSizes = 0
+    for sz in [0, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 300] {
+      pt = makeBuf(sz, sz + 3)
+      ct = crypto.aead.aes256gcm.seal(k15, n15, pt, aadBig)
+      dec = crypto.aead.aes256gcm.open(k15, n15, ct, aadBig)
+      if dec != null && dec.len == sz && crypto.eq(dec, pt) { okSizes += 1 }
+    }
+
+    // Tamper & invalid-input rejection
+    badCt2 = bytes.hex.decode(bytes.hex.encode(c16))
+    badCt2[0] = (badCt2[0] + 1) % 256
+    badTag = bytes.hex.decode(bytes.hex.encode(c16))
+    badTag[badTag.len - 1] = (badTag[badTag.len - 1] + 1) % 256
+
+    -> Done({
+      c13: bytes.hex.encode(c13),
+      p13Len: p13.len,
+      c14: bytes.hex.encode(c14),
+      p14Ok: crypto.eq(p14, u8[16]),
+      c15: bytes.hex.encode(c15),
+      p15Ok: crypto.eq(p15, pt15),
+      c16: bytes.hex.encode(c16),
+      p16Ok: crypto.eq(p16, pt16),
+      okSizes: okSizes,
+      rejCt: crypto.aead.aes256gcm.open(k15, n15, badCt2, aad16) == null,
+      rejTag: crypto.aead.aes256gcm.open(k15, n15, badTag, aad16) == null,
+      rejAad: crypto.aead.aes256gcm.open(k15, n15, c16, u8[1]) == null,
+      rejShort: crypto.aead.aes256gcm.open(k15, n15, u8[15], aad16) == null,
+      rejKey: crypto.aead.aes256gcm.seal(u8[16], n15, pt16) == null,
+      rejNonce: crypto.aead.aes256gcm.seal(k15, u8[8], pt16) == null,
+    })
+  }
+}
+final state Done(res)
+`;
+  const compiled = compile(src, { mode: "fast", runtime: "wasm-rt" });
+  const ll = emitLlvm(compiled.checked, { mode: "fast" });
+  const sealIr = ll.match(/define internal (?:fastcc )?i64 @verin_fn___std_crypto__aes256GcmSeal[\s\S]*?\n\}/)?.[0] ?? "";
+  const cryptIr = ll.match(/define internal (?:fastcc )?i64 @verin_fn___std_crypto__aes256GcmCryptAlloc[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.match(sealIr, /@verin_tbuf_new_uninit_u8/);
+  assert.match(cryptIr, /@verin_tbuf_new_uninit_u8/);
+
+  const r = runAllThree(src, 20_000_000);
+  // NIST SP 800-38D official vectors
+  assert.equal(r.safe.c13, "530f8afbc74536b9a963b4f1c4cb738b");
+  assert.equal(r.safe.p13Len, 0);
+  assert.equal(r.safe.c14, "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919");
+  assert.equal(r.safe.p14Ok, true);
+  assert.equal(
+    r.safe.c15,
+    "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015adb094dac5d93471bdec1a502270e3cc6c",
+  );
+  assert.equal(r.safe.p15Ok, true);
+  assert.equal(
+    r.safe.c16,
+    "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b",
+  );
+  assert.equal(r.safe.p16Ok, true);
+  assert.equal(r.safe.okSizes, 12);
+  assert.equal(r.safe.rejCt, true);
+  assert.equal(r.safe.rejTag, true);
+  assert.equal(r.safe.rejAad, true);
+  assert.equal(r.safe.rejShort, true);
+  assert.equal(r.safe.rejKey, true);
+  assert.equal(r.safe.rejNonce, true);
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) {
+    assert.deepEqual(r.native, r.safe);
+    // Verify LLVM portable software fallback IR emits @__verin_aes_round_sw and @__verin_clmul64_sw
+    const llSw = emitLlvm(compiled.checked, {
+      mode: "fast",
+      cryptoTarget: { aesni: false, pclmul: false, armCrypto: false },
+    });
+    assert.match(llSw, /@__verin_aes_round_sw/);
+    assert.match(llSw, /@__verin_clmul64_sw/);
+  }
+});
