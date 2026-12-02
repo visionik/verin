@@ -311,20 +311,34 @@ export pure fn base64UrlDecode(s: str): any {
   return b64DecodeImpl(s, true)
 }
 
-/// Strict RFC 3629 UTF-8 validator with `u8x16` SIMD 16-byte ASCII fast-skip.
+/// Strict RFC 3629 UTF-8 validator with 256-bit `u8x32` + `u8x16` SIMD ASCII fast-skip.
 export pure fn utf8Valid(input: any): bool {
   b = bytes(input)
   n = b.len
   i = 0
-  vHi: u8x16 = u8x16.splat(128)
-  vZero: u8x16 = u8x16.zero()
+  vHi32: u8x32 = u8x32.splat(128)
+  vZero32: u8x32 = u8x32.zero()
+  vHi16: u8x16 = u8x16.splat(128)
+  vZero16: u8x16 = u8x16.zero()
   while i < n {
+    while i + 32 <= n {
+      c32: u8x32 = u8x32.load(b, i)
+      non32: boolx32 = c32.and(vHi32) != vZero32
+      if non32.any() {
+        i += non32.first()
+        break
+      }
+      i += 32
+    }
+    if i >= n { break }
     if i + 16 <= n {
-      chunk: u8x16 = u8x16.load(b, i)
-      if (chunk.and(vHi) == vZero).all() {
+      c16: u8x16 = u8x16.load(b, i)
+      non16: boolx16 = c16.and(vHi16) != vZero16
+      if !non16.any() {
         i += 16
         continue
       }
+      i += non16.first()
     }
     b0 = b[i]
     if b0 < 128 {

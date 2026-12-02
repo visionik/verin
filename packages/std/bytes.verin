@@ -1,18 +1,29 @@
 /// Pure single-source Verin stdlib: SIMD byte buffer scanning & memory ops (`packages/std/bytes.verin`).
-/// Portable `u8x16` SIMD acceleration across Safe WASM, Fast i64 WASM, and LLVM Native.
+/// Portable 256-bit `u8x32` + 128-bit `u8x16` SIMD acceleration across Safe WASM, Fast i64 WASM, and LLVM Native.
 
-/// Portable `u8x16` SIMD single-byte search starting at `from` (returns index or -1).
+/// Portable `u8x32`/`u8x16` SIMD single-byte search starting at `from` (returns index or -1).
 export pure fn find(input: any, needle: int, from: int = 0): int {
   b = bytes(input)
   n = b.len
   i = from < 0 ? 0 : from
   ch = needle.and(255)
-  vn: u8x16 = u8x16.splat(ch)
-  while i + 16 <= n {
-    v: u8x16 = u8x16.load(b, i)
-    m: boolx16 = v == vn
-    if m.any() { return i + m.first() }
-    i += 16
+  if i + 32 <= n {
+    vn32: u8x32 = u8x32.splat(ch)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(b, i)
+      m32: boolx32 = v32 == vn32
+      if m32.any() { return i + m32.first() }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
+    vn16: u8x16 = u8x16.splat(ch)
+    while i + 16 <= n {
+      v16: u8x16 = u8x16.load(b, i)
+      m16: boolx16 = v16 == vn16
+      if m16.any() { return i + m16.first() }
+      i += 16
+    }
   }
   while i < n {
     if b[i] == ch { return i }
@@ -21,19 +32,33 @@ export pure fn find(input: any, needle: int, from: int = 0): int {
   return -1
 }
 
-/// Portable `u8x16` SIMD reverse single-byte search (returns last index of `needle` or -1).
+/// Portable `u8x32`/`u8x16` SIMD reverse single-byte search (returns last index of `needle` or -1).
 export pure fn findLast(input: any, needle: int): int {
   b = bytes(input)
   ch = needle.and(255)
   i = b.len
-  vn: u8x16 = u8x16.splat(ch)
-  while i >= 16 {
-    i -= 16
-    v: u8x16 = u8x16.load(b, i)
-    m: boolx16 = v == vn
-    if m.any() {
-      bm = m.bitmask()
-      return i + (31 - bm.clz())
+  if i >= 32 {
+    vn32: u8x32 = u8x32.splat(ch)
+    while i >= 32 {
+      i -= 32
+      v32: u8x32 = u8x32.load(b, i)
+      m32: boolx32 = v32 == vn32
+      if m32.any() {
+        bm = m32.bitmask()
+        return i + (31 - bm.clz())
+      }
+    }
+  }
+  if i >= 16 {
+    vn16: u8x16 = u8x16.splat(ch)
+    while i >= 16 {
+      i -= 16
+      v16: u8x16 = u8x16.load(b, i)
+      m16: boolx16 = v16 == vn16
+      if m16.any() {
+        bm16 = m16.bitmask()
+        return i + (31 - bm16.clz())
+      }
     }
   }
   while i > 0 {
@@ -108,18 +133,28 @@ export pure fn findAny(input: any, setIn: any, from: int = 0): int {
   return -1
 }
 
-/// Portable `u8x16` SIMD byte occurrence counter.
+/// Portable `u8x32`/`u8x16` SIMD byte occurrence counter.
 export pure fn count(input: any, needle: int): int {
   b = bytes(input)
   n = b.len
   ch = needle.and(255)
-  vn: u8x16 = u8x16.splat(ch)
   hits = 0
   i = 0
-  while i + 16 <= n {
-    v: u8x16 = u8x16.load(b, i)
-    hits += (v == vn).count()
-    i += 16
+  if n >= 32 {
+    vn32: u8x32 = u8x32.splat(ch)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(b, i)
+      hits += (v32 == vn32).count()
+      i += 32
+    }
+  }
+  if i + 16 <= n {
+    vn16: u8x16 = u8x16.splat(ch)
+    while i + 16 <= n {
+      v16: u8x16 = u8x16.load(b, i)
+      hits += (v16 == vn16).count()
+      i += 16
+    }
   }
   while i < n {
     if b[i] == ch { hits += 1 }
@@ -128,17 +163,23 @@ export pure fn count(input: any, needle: int): int {
   return hits
 }
 
-/// Portable `u8x16` SIMD byte equality check.
+/// Portable `u8x32`/`u8x16` SIMD byte equality check.
 export pure fn eq(aIn: any, bIn: any): bool {
   a = bytes(aIn)
   b = bytes(bIn)
   n = a.len
   if n != b.len { return false }
   i = 0
+  while i + 32 <= n {
+    va32: u8x32 = u8x32.load(a, i)
+    vb32: u8x32 = u8x32.load(b, i)
+    if !(va32 == vb32).all() { return false }
+    i += 32
+  }
   while i + 16 <= n {
-    va: u8x16 = u8x16.load(a, i)
-    vb: u8x16 = u8x16.load(b, i)
-    if !(va == vb).all() { return false }
+    va16: u8x16 = u8x16.load(a, i)
+    vb16: u8x16 = u8x16.load(b, i)
+    if !(va16 == vb16).all() { return false }
     i += 16
   }
   while i < n {
@@ -156,12 +197,22 @@ export pure fn cmp(aIn: any, bIn: any): int {
   nb = b.len
   n = na < nb ? na : nb
   i = 0
+  while i + 32 <= n {
+    va32: u8x32 = u8x32.load(a, i)
+    vb32: u8x32 = u8x32.load(b, i)
+    m32: boolx32 = va32 != vb32
+    if m32.any() {
+      k = i + m32.first()
+      return a[k] < b[k] ? -1 : 1
+    }
+    i += 32
+  }
   while i + 16 <= n {
-    va: u8x16 = u8x16.load(a, i)
-    vb: u8x16 = u8x16.load(b, i)
-    m: boolx16 = va != vb
-    if m.any() {
-      k = i + m.first()
+    va16: u8x16 = u8x16.load(a, i)
+    vb16: u8x16 = u8x16.load(b, i)
+    m16: boolx16 = va16 != vb16
+    if m16.any() {
+      k = i + m16.first()
       return a[k] < b[k] ? -1 : 1
     }
     i += 16
@@ -173,17 +224,23 @@ export pure fn cmp(aIn: any, bIn: any): int {
   return na < nb ? -1 : na > nb ? 1 : 0
 }
 
-/// Portable `u8x16` SIMD prefix check.
+/// Portable `u8x32`/`u8x16` SIMD prefix check.
 export pure fn starts(input: any, pfxIn: any): bool {
   b = bytes(input)
   pfx = bytes(pfxIn)
   pn = pfx.len
   if pn > b.len { return false }
   i = 0
+  while i + 32 <= pn {
+    va32: u8x32 = u8x32.load(b, i)
+    vb32: u8x32 = u8x32.load(pfx, i)
+    if !(va32 == vb32).all() { return false }
+    i += 32
+  }
   while i + 16 <= pn {
-    va: u8x16 = u8x16.load(b, i)
-    vb: u8x16 = u8x16.load(pfx, i)
-    if !(va == vb).all() { return false }
+    va16: u8x16 = u8x16.load(b, i)
+    vb16: u8x16 = u8x16.load(pfx, i)
+    if !(va16 == vb16).all() { return false }
     i += 16
   }
   while i < pn {
@@ -193,7 +250,7 @@ export pure fn starts(input: any, pfxIn: any): bool {
   return true
 }
 
-/// Portable `u8x16` SIMD suffix check.
+/// Portable `u8x32`/`u8x16` SIMD suffix check.
 export pure fn ends(input: any, sfxIn: any): bool {
   b = bytes(input)
   sfx = bytes(sfxIn)
@@ -201,10 +258,16 @@ export pure fn ends(input: any, sfxIn: any): bool {
   if sn > b.len { return false }
   off = b.len - sn
   i = 0
+  while i + 32 <= sn {
+    va32: u8x32 = u8x32.load(b, off + i)
+    vb32: u8x32 = u8x32.load(sfx, i)
+    if !(va32 == vb32).all() { return false }
+    i += 32
+  }
   while i + 16 <= sn {
-    va: u8x16 = u8x16.load(b, off + i)
-    vb: u8x16 = u8x16.load(sfx, i)
-    if !(va == vb).all() { return false }
+    va16: u8x16 = u8x16.load(b, off + i)
+    vb16: u8x16 = u8x16.load(sfx, i)
+    if !(va16 == vb16).all() { return false }
     i += 16
   }
   while i < sn {
@@ -225,12 +288,28 @@ export pure fn copy(dst: any, dstOff: int, srcIn: any, srcOff: int = 0, reqLen: 
   if n > maxDst { n = maxDst }
   if n <= 0 { return 0 }
   if dstOff > srcOff && srcOff + n > dstOff {
-    if dstOff - srcOff >= 16 {
+    if dstOff - srcOff >= 32 {
+      rem = n
+      while rem >= 32 {
+        rem -= 32
+        v32: u8x32 = u8x32.load(src, srcOff + rem)
+        v32.store(dst, dstOff + rem)
+      }
+      while rem >= 16 {
+        rem -= 16
+        v16: u8x16 = u8x16.load(src, srcOff + rem)
+        v16.store(dst, dstOff + rem)
+      }
+      while rem > 0 {
+        rem -= 1
+        dst[dstOff + rem] = src[srcOff + rem]
+      }
+    } else if dstOff - srcOff >= 16 {
       rem = n
       while rem >= 16 {
         rem -= 16
-        v: u8x16 = u8x16.load(src, srcOff + rem)
-        v.store(dst, dstOff + rem)
+        v16b: u8x16 = u8x16.load(src, srcOff + rem)
+        v16b.store(dst, dstOff + rem)
       }
       while rem > 0 {
         rem -= 1
@@ -246,9 +325,14 @@ export pure fn copy(dst: any, dstOff: int, srcIn: any, srcOff: int = 0, reqLen: 
     return n
   }
   i = 0
+  while i + 32 <= n {
+    vf32: u8x32 = u8x32.load(src, srcOff + i)
+    vf32.store(dst, dstOff + i)
+    i += 32
+  }
   while i + 16 <= n {
-    v: u8x16 = u8x16.load(src, srcOff + i)
-    v.store(dst, dstOff + i)
+    vf16: u8x16 = u8x16.load(src, srcOff + i)
+    vf16.store(dst, dstOff + i)
     i += 16
   }
   while i < n {
@@ -258,7 +342,7 @@ export pure fn copy(dst: any, dstOff: int, srcIn: any, srcOff: int = 0, reqLen: 
   return n
 }
 
-/// Portable `u8x16` SIMD repeating-key XOR (fast vectorized path for 1/2/4/8/16-byte masks).
+/// Portable `u8x32`/`u8x16` SIMD repeating-key XOR (fast vectorized path for 1/2/4/8/16-byte masks).
 export pure fn xorMask(input: any, maskIn: any): bytes {
   b = bytes(input)
   mask = bytes(maskIn)
@@ -270,17 +354,38 @@ export pure fn xorMask(input: any, maskIn: any): bytes {
     return out
   }
   if mlen == 1 || mlen == 2 || mlen == 4 || mlen == 8 || mlen == 16 {
-    mBuf = u8[16]
-    for k in 0..16 { mBuf[k] = mask[k % mlen] }
-    vm: u8x16 = u8x16.load(mBuf, 0)
+    vm32: u8x32 = u8x32.zero()
+    vm16: u8x16 = u8x16.zero()
+    if mlen == 1 {
+      vm32 = u8x32.splat(mask[0])
+      vm16 = u8x16.splat(mask[0])
+    } else if mlen == 4 {
+      w = mask.u32le(0)
+      vm32 = u32x8.splat(w).as.u8x32()
+      vm16 = u32x4.splat(w).as.u8x16()
+    } else {
+      mBuf = u8[32]
+      for k in 0..32 { mBuf[k] = mask[k.and(mlen - 1)] }
+      vm32 = u8x32.load(mBuf, 0)
+      vm16 = u8x16.load(mBuf, 0)
+    }
     i = 0
-    while i < n {
-      v: u8x16 = u8x16.load.pad(b, i)
-      x: u8x16 = v.xor(vm)
-      rem = n - i
-      if rem >= 16 { x.store(out, i) }
-      else { x.store.part(out, i, rem) }
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(b, i)
+      x32: u8x32 = v32.xor(vm32)
+      x32.store(out, i)
+      i += 32
+    }
+    while i + 16 <= n {
+      v16: u8x16 = u8x16.load(b, i)
+      x16: u8x16 = v16.xor(vm16)
+      x16.store(out, i)
       i += 16
+    }
+    if i < n {
+      vt: u8x16 = u8x16.load.pad(b, i)
+      xt: u8x16 = vt.xor(vm16)
+      xt.store.part(out, i, n - i)
     }
     return out
   }
