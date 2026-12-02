@@ -425,25 +425,27 @@ function checkStmts(
             span: s.span,
           });
         }
-        if (s.op === "+=" || s.op === "-=") {
-          if (prevT && prevT !== "any" && !isNumeric(prevT) && !(s.op === "+=" && prevT === "str")) {
+        if (s.name !== "_") {
+          if (s.op === "+=" || s.op === "-=") {
+            if (prevT && prevT !== "any" && !isNumeric(prevT) && !(s.op === "+=" && prevT === "str")) {
+              diagnostics.push({
+                severity: "error",
+                message: `Type error: cannot apply '${s.op}' to '${s.name}' of type '${prevT}'`,
+                span: s.span,
+              });
+            }
+          } else if (prevT && prevT !== "any" && !isAssignable(prevT, valT)) {
             diagnostics.push({
               severity: "error",
-              message: `Type error: cannot apply '${s.op}' to '${s.name}' of type '${prevT}'`,
+              message: `Type error: cannot assign '${valT}' to '${s.name}' (expected '${prevT}')`,
               span: s.span,
             });
+          } else if (!prevT) {
+            env.set(s.name, declT && declT !== "any" ? declT : valT);
           }
-        } else if (prevT && prevT !== "any" && !isAssignable(prevT, valT)) {
-          diagnostics.push({
-            severity: "error",
-            message: `Type error: cannot assign '${valT}' to '${s.name}' (expected '${prevT}')`,
-            span: s.span,
-          });
-        } else if (!prevT) {
-          env.set(s.name, declT && declT !== "any" ? declT : valT);
+          const nom = extractNominalName(s.typeName, ctx) ?? inferNominalExpr(s.value, nomEnv, ctx);
+          if (nom) nomEnv.set(s.name, nom);
         }
-        const nom = extractNominalName(s.typeName, ctx) ?? inferNominalExpr(s.value, nomEnv, ctx);
-        if (nom) nomEnv.set(s.name, nom);
         break;
       }
       case "index_assign": {
