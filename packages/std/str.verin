@@ -98,20 +98,20 @@ export pure fn isInt(s: str): bool {
   }
   if n - i >= 32 {
     v0_32: u8x32 = u8x32.splat(48)
-    v9_32: u8x32 = u8x32.splat(57)
+    v10_32: u8x32 = u8x32.splat(10)
     while i + 32 <= n {
       v32: u8x32 = u8x32.load(s, i)
-      dig32: boolx32 = (v32 >= v0_32) && (v32 <= v9_32)
+      dig32: boolx32 = (v32 - v0_32) < v10_32
       if !dig32.all() { return false }
       i += 32
     }
   }
   if i + 16 <= n {
     v0: u8x16 = u8x16.splat(48)
-    v9: u8x16 = u8x16.splat(57)
+    v10: u8x16 = u8x16.splat(10)
     while i + 16 <= n {
       v: u8x16 = u8x16.load(s, i)
-      dig: boolx16 = (v >= v0) && (v <= v9)
+      dig: boolx16 = (v - v0) < v10
       if !dig.all() { return false }
       i += 16
     }
@@ -124,21 +124,20 @@ export pure fn isInt(s: str): bool {
   return true
 }
 
-/// Portable `u8x16` SIMD branchless ASCII lowercase conversion with zero-copy fast path.
+/// Portable 256-bit `u8x32` SIMD branchless ASCII lowercase conversion with zero-copy fast path.
 export pure fn lower(s: str): str {
   n = s.len
   if n == 0 { return "" }
-  vA: u8x16 = u8x16.splat(65)
-  vZ: u8x16 = u8x16.splat(90)
-  v32: u8x16 = u8x16.splat(32)
-  // Fast scan: return original string without allocation if already lowercase!
   changed = false
   i = 0
-  while i + 16 <= n {
-    v: u8x16 = u8x16.load(s, i)
-    m: boolx16 = (v >= vA) && (v <= vZ)
-    if m.any() { changed = true; break }
-    i += 16
+  if n >= 32 {
+    vA32: u8x32 = u8x32.splat(65)
+    v26_32: u8x32 = u8x32.splat(26)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      if ((v32 - vA32) < v26_32).any() { changed = true; break }
+      i += 32
+    }
   }
   if !changed {
     while i < n {
@@ -150,32 +149,38 @@ export pure fn lower(s: str): str {
   if !changed { return s }
   out = u8[n]
   j = 0
+  if n >= 32 {
+    vA32b: u8x32 = u8x32.splat(65)
+    v26_32b: u8x32 = u8x32.splat(26)
+    v32_32: u8x32 = u8x32.splat(32)
+    while j + 32 <= n {
+      v32b: u8x32 = u8x32.load(s, j)
+      ((v32b - vA32b) < v26_32b).select(v32b.or(v32_32), v32b).store(out, j)
+      j += 32
+    }
+  }
   while j < n {
-    v: u8x16 = u8x16.load.pad(s, j)
-    m: boolx16 = (v >= vA) && (v <= vZ)
-    folded: u8x16 = m.select(v + v32, v)
-    rem = n - j
-    if rem >= 16 { folded.store(out, j) }
-    else { folded.store.part(out, j, rem) }
-    j += 16
+    c = s.byte(j)
+    out[j] = (c >= 65 && c <= 90) ? (c + 32) : c
+    j += 1
   }
   return out.str()
 }
 
-/// Portable `u8x16` SIMD branchless ASCII uppercase conversion with zero-copy fast path.
+/// Portable 256-bit `u8x32` SIMD branchless ASCII uppercase conversion with zero-copy fast path.
 export pure fn upper(s: str): str {
   n = s.len
   if n == 0 { return "" }
-  va: u8x16 = u8x16.splat(97)
-  vz: u8x16 = u8x16.splat(122)
-  v32: u8x16 = u8x16.splat(32)
   changed = false
   i = 0
-  while i + 16 <= n {
-    v: u8x16 = u8x16.load(s, i)
-    m: boolx16 = (v >= va) && (v <= vz)
-    if m.any() { changed = true; break }
-    i += 16
+  if n >= 32 {
+    va32: u8x32 = u8x32.splat(97)
+    v26_32: u8x32 = u8x32.splat(26)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      if ((v32 - va32) < v26_32).any() { changed = true; break }
+      i += 32
+    }
   }
   if !changed {
     while i < n {
@@ -187,46 +192,54 @@ export pure fn upper(s: str): str {
   if !changed { return s }
   out = u8[n]
   j = 0
+  if n >= 32 {
+    va32b: u8x32 = u8x32.splat(97)
+    v26_32b: u8x32 = u8x32.splat(26)
+    v32_32: u8x32 = u8x32.splat(32)
+    while j + 32 <= n {
+      v32b: u8x32 = u8x32.load(s, j)
+      ((v32b - va32b) < v26_32b).select(v32b - v32_32, v32b).store(out, j)
+      j += 32
+    }
+  }
   while j < n {
-    v: u8x16 = u8x16.load.pad(s, j)
-    m: boolx16 = (v >= va) && (v <= vz)
-    folded: u8x16 = m.select(v - v32, v)
-    rem = n - j
-    if rem >= 16 { folded.store(out, j) }
-    else { folded.store.part(out, j, rem) }
-    j += 16
+    c = s.byte(j)
+    out[j] = (c >= 97 && c <= 122) ? (c - 32) : c
+    j += 1
   }
   return out.str()
 }
 
-/// ASCII case-insensitive equality (256-bit `u8x32` + `u8x16` SIMD accelerated).
+/// ASCII case-insensitive equality (256-bit `u8x32` + `u8x16` SIMD accelerated, zero-blend XOR fast path).
 export pure fn eqNocase(a: str, b: str): bool {
   n = a.len
   if n != b.len { return false }
   i = 0
   if n >= 32 {
-    vA32: u8x32 = u8x32.splat(65)
-    vZ32: u8x32 = u8x32.splat(90)
+    vaLo32: u8x32 = u8x32.splat(97)
+    v26_32: u8x32 = u8x32.splat(26)
     v32_32: u8x32 = u8x32.splat(32)
+    z32: u8x32 = u8x32.zero()
     while i + 32 <= n {
       va32: u8x32 = u8x32.load(a, i)
       vb32: u8x32 = u8x32.load(b, i)
-      fa32: u8x32 = ((va32 >= vA32) && (va32 <= vZ32)).select(va32 + v32_32, va32)
-      fb32: u8x32 = ((vb32 >= vA32) && (vb32 <= vZ32)).select(vb32 + v32_32, vb32)
-      if !(fa32 == fb32).all() { return false }
+      diff32: u8x32 = va32.xor(vb32)
+      ok32: boolx32 = (diff32 == z32) || ((diff32 == v32_32) && ((va32.or(v32_32) - vaLo32) < v26_32))
+      if !ok32.all() { return false }
       i += 32
     }
   }
   if i + 16 <= n {
-    vA: u8x16 = u8x16.splat(65)
-    vZ: u8x16 = u8x16.splat(90)
+    vaLo: u8x16 = u8x16.splat(97)
+    v26: u8x16 = u8x16.splat(26)
     v32: u8x16 = u8x16.splat(32)
+    z16: u8x16 = u8x16.zero()
     while i + 16 <= n {
       va: u8x16 = u8x16.load(a, i)
       vb: u8x16 = u8x16.load(b, i)
-      fa: u8x16 = ((va >= vA) && (va <= vZ)).select(va + v32, va)
-      fb: u8x16 = ((vb >= vA) && (vb <= vZ)).select(vb + v32, vb)
-      if !(fa == fb).all() { return false }
+      diff: u8x16 = va.xor(vb)
+      ok16: boolx16 = (diff == z16) || ((diff == v32) && ((va.or(v32) - vaLo) < v26))
+      if !ok16.all() { return false }
       i += 16
     }
   }
@@ -353,10 +366,9 @@ export pure fn parseHex(s: str): any {
     i = 2
   }
   if i >= n { return null }
-  tbl = STR_HEX_LUT1
   acc = 0
   while i < n {
-    d = tbl[s.byte(i)]
+    d = STR_HEX_LUT1[s.byte(i)]
     if d == 0 { return null }
     acc = acc * 16 + (d - 1)
     i += 1
@@ -559,20 +571,19 @@ export pure fn pushHex(sb: any, val: float): any {
     v = float(int(v).and(4294967295))
     if v < 0.0 { v = v + 4294967296.0 }
   }
-  tbl = STR_HEX_LO
   buf = u8[16]
   k = 0
   if v <= 4294967295.0 {
     u: u32 = u32(v)
     while u != 0 {
-      buf[k] = tbl[u.and(15)]
+      buf[k] = STR_HEX_LO[u.and(15)]
       u = u.shr.u(4)
       k += 1
     }
   } else {
     while v > 0.0 && k < 16 {
       d = int(v % 16.0)
-      buf[k] = tbl[d]
+      buf[k] = STR_HEX_LO[d]
       v = math.floor(v / 16.0)
       k += 1
     }
