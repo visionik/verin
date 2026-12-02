@@ -103,10 +103,10 @@ fn testEncoding(): record {
   b64Ok = bytes.base64.decode(" " + b64_1 + "\\n").str() == "a" && bytes.base64.decode(b64_2).str() == "ab"
   b64uOk = bytes.base64.url.decode(b64_u).str() == "foo?bar>baz"
   // Boundary lengths (15B -> 20 b64 chars, 16B -> 22 url chars, 17B -> 23 url chars, 33B -> 44 chars)
-  b64Bnd = bytes.base64.url.decode(bytes("0123456789abcde").base64.url.encode()).str() == "0123456789abcde"
-    && bytes.base64.url.decode(bytes("0123456789abcdef").base64.url.encode()).str() == "0123456789abcdef"
-    && bytes.base64.decode(bytes("0123456789abcdefg").base64.encode()).str() == "0123456789abcdefg"
-    && bytes.base64.decode(bytes("0123456789abcdef0123456789abcdefX").base64.encode()).str() == "0123456789abcdef0123456789abcdefX"
+  b64Bnd = bytes.base64.url.decode(bytes("0123456789abcde").base64.url.encode()).str() == "0123456789abcde" &&
+    bytes.base64.url.decode(bytes("0123456789abcdef").base64.url.encode()).str() == "0123456789abcdef" &&
+    bytes.base64.decode(bytes("0123456789abcdefg").base64.encode()).str() == "0123456789abcdefg" &&
+    bytes.base64.decode(bytes("0123456789abcdef0123456789abcdefX").base64.encode()).str() == "0123456789abcdef0123456789abcdefX"
   b64Bad = bytes.base64.decode("@@@!") == null
 
   // SIMD UTF-8 fast-skip (>32B ASCII) + valid multibyte + invalid overlong/surrogate

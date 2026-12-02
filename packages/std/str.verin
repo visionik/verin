@@ -1,7 +1,23 @@
 /// Pure single-source Verin stdlib: High-level string utilities (`packages/std/str.verin`).
-/// Portable `u8x16` SIMD ASCII validation & branchless case folding across all 3 engines.
+/// Portable 256-bit `u8x32` + `u8x16` SIMD ASCII validation, branchless case folding,
+/// 1B->1B replace, reverse search, and `.rodata` LUT hex parsing/formatting across all 3 engines.
 
-/// Portable `u8x16` SIMD check whether a byte (`int`) or all bytes in a `str` are 7-bit ASCII (< 128).
+const STR_HEX_LO: bytes = bytes.hex.decode(<<<hex
+30313233343536373839616263646566
+hex>>>)
+
+const STR_HEX_LUT1: bytes = bytes.hex.decode(<<<hex
+0000000000000000000000000000000000000000000000000000000000000000
+000000000000000000000000000000000102030405060708090a000000000000
+000b0c0d0e0f1000000000000000000000000000000000000000000000000000
+000b0c0d0e0f1000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+hex>>>)
+
+/// Portable 256-bit `u8x32` + `u8x16` SIMD check whether a byte (`int`) or all bytes in a `str` are 7-bit ASCII (< 128).
 export pure fn isAscii(x: any): bool {
   if x is int || x is float {
     return x >= 0 && x <= 127
@@ -9,21 +25,48 @@ export pure fn isAscii(x: any): bool {
   s = str(x)
   n = s.len
   i = 0
-  vHi: u8x16 = u8x16.splat(128)
-  vZero: u8x16 = u8x16.zero()
+  if n >= 32 {
+    vHi32: u8x32 = u8x32.splat(128)
+    vZero32: u8x32 = u8x32.zero()
+    while i + 32 <= n {
+      c32: u8x32 = u8x32.load(s, i)
+      if !(c32.and(vHi32) == vZero32).all() { return false }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
+    vHi16: u8x16 = u8x16.splat(128)
+    vZero16: u8x16 = u8x16.zero()
+    while i + 16 <= n {
+      c16: u8x16 = u8x16.load(s, i)
+      if !(c16.and(vHi16) == vZero16).all() { return false }
+      i += 16
+    }
+  }
   while i < n {
-    chunk: u8x16 = u8x16.load.pad(s, i)
-    if !(chunk.and(vHi) == vZero).all() { return false }
-    i += 16
+    if s.byte(i) >= 128 { return false }
+    i += 1
   }
   return true
 }
 
-/// Portable `u8x16` SIMD check whether `s` contains only ASCII whitespace (` `, `\t`, `\n`, `\r`).
+/// Portable 256-bit `u8x32` + `u8x16` SIMD check whether `s` contains only ASCII whitespace (` `, `\t`, `\n`, `\r`).
 export pure fn isBlank(s: str): bool {
   n = s.len
   i = 0
-  if n >= 16 {
+  if n >= 32 {
+    vSp32: u8x32 = u8x32.splat(32)
+    vTb32: u8x32 = u8x32.splat(9)
+    vLf32: u8x32 = u8x32.splat(10)
+    vCr32: u8x32 = u8x32.splat(13)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      ws32: boolx32 = (v32 == vSp32) || (v32 == vTb32) || (v32 == vLf32) || (v32 == vCr32)
+      if !ws32.all() { return false }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
     vSp: u8x16 = u8x16.splat(32)
     vTb: u8x16 = u8x16.splat(9)
     vLf: u8x16 = u8x16.splat(10)
@@ -43,7 +86,7 @@ export pure fn isBlank(s: str): bool {
   return true
 }
 
-/// Portable `u8x16` SIMD check whether `s` is a valid base-10 integer string (optional leading `+`/`-`).
+/// Portable 256-bit `u8x32` + `u8x16` SIMD check whether `s` is a valid base-10 integer string (optional leading `+`/`-`).
 export pure fn isInt(s: str): bool {
   n = s.len
   if n == 0 { return false }
@@ -53,7 +96,17 @@ export pure fn isInt(s: str): bool {
     if n == 1 { return false }
     i = 1
   }
-  if n - i >= 16 {
+  if n - i >= 32 {
+    v0_32: u8x32 = u8x32.splat(48)
+    v9_32: u8x32 = u8x32.splat(57)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      dig32: boolx32 = (v32 >= v0_32) && (v32 <= v9_32)
+      if !dig32.all() { return false }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
     v0: u8x16 = u8x16.splat(48)
     v9: u8x16 = u8x16.splat(57)
     while i + 16 <= n {
@@ -146,21 +199,44 @@ export pure fn upper(s: str): str {
   return out.str()
 }
 
-/// ASCII case-insensitive equality (`u8x16` SIMD accelerated).
+/// ASCII case-insensitive equality (256-bit `u8x32` + `u8x16` SIMD accelerated).
 export pure fn eqNocase(a: str, b: str): bool {
   n = a.len
   if n != b.len { return false }
-  vA: u8x16 = u8x16.splat(65)
-  vZ: u8x16 = u8x16.splat(90)
-  v32: u8x16 = u8x16.splat(32)
   i = 0
+  if n >= 32 {
+    vA32: u8x32 = u8x32.splat(65)
+    vZ32: u8x32 = u8x32.splat(90)
+    v32_32: u8x32 = u8x32.splat(32)
+    while i + 32 <= n {
+      va32: u8x32 = u8x32.load(a, i)
+      vb32: u8x32 = u8x32.load(b, i)
+      fa32: u8x32 = ((va32 >= vA32) && (va32 <= vZ32)).select(va32 + v32_32, va32)
+      fb32: u8x32 = ((vb32 >= vA32) && (vb32 <= vZ32)).select(vb32 + v32_32, vb32)
+      if !(fa32 == fb32).all() { return false }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
+    vA: u8x16 = u8x16.splat(65)
+    vZ: u8x16 = u8x16.splat(90)
+    v32: u8x16 = u8x16.splat(32)
+    while i + 16 <= n {
+      va: u8x16 = u8x16.load(a, i)
+      vb: u8x16 = u8x16.load(b, i)
+      fa: u8x16 = ((va >= vA) && (va <= vZ)).select(va + v32, va)
+      fb: u8x16 = ((vb >= vA) && (vb <= vZ)).select(vb + v32, vb)
+      if !(fa == fb).all() { return false }
+      i += 16
+    }
+  }
   while i < n {
-    va: u8x16 = u8x16.load.pad(a, i)
-    vb: u8x16 = u8x16.load.pad(b, i)
-    fa: u8x16 = ((va >= vA) && (va <= vZ)).select(va + v32, va)
-    fb: u8x16 = ((vb >= vA) && (vb <= vZ)).select(vb + v32, vb)
-    if !(fa == fb).all() { return false }
-    i += 16
+    ca = a.byte(i)
+    cb = b.byte(i)
+    if ca >= 65 && ca <= 90 { ca += 32 }
+    if cb >= 65 && cb <= 90 { cb += 32 }
+    if ca != cb { return false }
+    i += 1
   }
   return true
 }
@@ -277,22 +353,19 @@ export pure fn parseHex(s: str): any {
     i = 2
   }
   if i >= n { return null }
+  tbl = STR_HEX_LUT1
   acc = 0
   while i < n {
-    c = s.byte(i)
-    d = -1
-    if c >= 48 && c <= 57 { d = c - 48 }
-    else if c >= 97 && c <= 102 { d = c - 87 }
-    else if c >= 65 && c <= 70 { d = c - 55 }
-    else { return null }
-    acc = acc * 16 + d
+    d = tbl[s.byte(i)]
+    if d == 0 { return null }
+    acc = acc * 16 + (d - 1)
     i += 1
   }
   return acc
 }
 
 /// Replaces all non-overlapping occurrences of `from` in `s` with `to`.
-/// Uses zero-copy fast path when absent and `u8x16` SIMD branchless select for 1B->1B replacements.
+/// Uses zero-copy fast path when absent and 256-bit `u8x32` + `u8x16` SIMD branchless select for 1B->1B replacements.
 export pure fn replace(s: str, from: str, to: str): str {
   n = s.len
   m = from.len
@@ -305,24 +378,44 @@ export pure fn replace(s: str, from: str, to: str): str {
     if ch == rep { return s }
     out = u8[n]
     i = 0
+    while i + 32 <= first {
+      cp32: u8x32 = u8x32.load(s, i)
+      cp32.store(out, i)
+      i += 32
+    }
     while i + 16 <= first {
-      v: u8x16 = u8x16.load(s, i)
-      v.store(out, i)
+      cp16: u8x16 = u8x16.load(s, i)
+      cp16.store(out, i)
       i += 16
     }
     while i < first {
       out[i] = s.byte(i)
       i += 1
     }
-    vFrom: u8x16 = u8x16.splat(ch)
-    vTo: u8x16 = u8x16.splat(rep)
+    if i + 32 <= n {
+      vFrom32: u8x32 = u8x32.splat(ch)
+      vTo32: u8x32 = u8x32.splat(rep)
+      while i + 32 <= n {
+        v32: u8x32 = u8x32.load(s, i)
+        r32: u8x32 = (v32 == vFrom32).select(vTo32, v32)
+        r32.store(out, i)
+        i += 32
+      }
+    }
+    if i + 16 <= n {
+      vFrom: u8x16 = u8x16.splat(ch)
+      vTo: u8x16 = u8x16.splat(rep)
+      while i + 16 <= n {
+        v: u8x16 = u8x16.load(s, i)
+        r: u8x16 = (v == vFrom).select(vTo, v)
+        r.store(out, i)
+        i += 16
+      }
+    }
     while i < n {
-      v: u8x16 = u8x16.load.pad(s, i)
-      r: u8x16 = (v == vFrom).select(vTo, v)
-      rem = n - i
-      if rem >= 16 { r.store(out, i) }
-      else { r.store.part(out, i, rem) }
-      i += 16
+      c = s.byte(i)
+      out[i] = c == ch ? rep : c
+      i += 1
     }
     return out.str()
   }
@@ -352,6 +445,18 @@ export pure fn findLast(x: any, needle: any): int {
     fch = sub.byte(0)
     if m == 1 {
       i = n
+      if i >= 32 {
+        vf32: u8x32 = u8x32.splat(fch)
+        while i >= 32 {
+          i -= 32
+          v32: u8x32 = u8x32.load(s, i)
+          eq32: boolx32 = v32 == vf32
+          if eq32.any() {
+            bm32 = eq32.bitmask()
+            return i + (31 - bm32.clz())
+          }
+        }
+      }
       if i >= 16 {
         vf: u8x16 = u8x16.splat(fch)
         while i >= 16 {
@@ -415,6 +520,18 @@ export pure fn findLast(x: any, needle: any): int {
   b = bytes(x)
   ch = int(needle).and(255)
   i = b.len
+  if i >= 32 {
+    vn32: u8x32 = u8x32.splat(ch)
+    while i >= 32 {
+      i -= 32
+      vb32: u8x32 = u8x32.load(b, i)
+      eqb32: boolx32 = vb32 == vn32
+      if eqb32.any() {
+        bmb32 = eqb32.bitmask()
+        return i + (31 - bmb32.clz())
+      }
+    }
+  }
   if i >= 16 {
     vn: u8x16 = u8x16.splat(ch)
     while i >= 16 {
@@ -437,18 +554,28 @@ export pure fn findLast(x: any, needle: any): int {
 /// Appends lowercase hexadecimal representation of an unsigned integer to a `str.builder()`.
 export pure fn pushHex(sb: any, val: float): any {
   v = math.floor(val)
-  if v <= 0 {
-    if v == 0 { sb.push.byte(48); return sb }
+  if v <= 0.0 {
+    if v == 0.0 { sb.push.byte(48); return sb }
     v = float(int(v).and(4294967295))
     if v < 0.0 { v = v + 4294967296.0 }
   }
+  tbl = STR_HEX_LO
   buf = u8[16]
   k = 0
-  while v > 0.0 && k < 16 {
-    d = int(v % 16.0)
-    buf[k] = d < 10 ? 48 + d : 87 + d
-    v = math.floor(v / 16.0)
-    k += 1
+  if v <= 4294967295.0 {
+    u: u32 = u32(v)
+    while u != 0 {
+      buf[k] = tbl[u.and(15)]
+      u = u.shr.u(4)
+      k += 1
+    }
+  } else {
+    while v > 0.0 && k < 16 {
+      d = int(v % 16.0)
+      buf[k] = tbl[d]
+      v = math.floor(v / 16.0)
+      k += 1
+    }
   }
   while k > 0 {
     k -= 1
