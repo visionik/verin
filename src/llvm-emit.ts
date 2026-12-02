@@ -495,6 +495,7 @@ class LlvmFnBuilder {
   private lblId = 0;
   private terminated = false;
   private inUserFn: boolean;
+  private inStdFn: boolean;
   private returnType: "void" | "i32" | "i64" | "i64int" | "double" | "i1" | `simd:${string}`;
   private returnStructName?: string;
   private simdEnv = new Map<string, string>();
@@ -695,7 +696,7 @@ class LlvmFnBuilder {
     const locElem = this.localNumArrayElem.get(name);
     if (locElem) return LlvmFnBuilder.INT_TBUF_ELEMS.has(locElem) ? locElem : null;
     const isShadowed = shadowLocals ? shadowLocals.has(name) : this.localSlots.has(name);
-    if (!isShadowed) {
+    if (!isShadowed && !this.inStdFn) {
       const durElem = this.ir.durableNumArrays.get(name);
       if (durElem && LlvmFnBuilder.INT_TBUF_ELEMS.has(durElem)) return durElem;
     }
@@ -711,6 +712,7 @@ class LlvmFnBuilder {
     autoStructs: AutoStructPool = new AutoStructPool(),
     returnStructName?: string,
     scalarStructs: Map<string, ScalarStructLayout> = new Map(),
+    inStdFn = false,
   ) {
     this.ir = ir;
     this.strings = strings;
@@ -719,6 +721,7 @@ class LlvmFnBuilder {
     this.returnStructName = returnStructName;
     this.scalarStructs = scalarStructs;
     this.inUserFn = inUserFn;
+    this.inStdFn = inStdFn;
     this.userFnNames = new Set(ir.fns.map((f) => f.name));
     this.userFnAbis = userFnAbis;
     this.viewIdByName = new Map(ir.views.map((v) => [v.name, v.id]));
@@ -1307,7 +1310,7 @@ class LlvmFnBuilder {
         }
       }
     }
-    const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays, this.simdEnv, this.fnRetSimd);
+    const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays, this.simdEnv, this.fnRetSimd, this.inStdFn);
     // Cycle 40: Scan SIMD buffer param usage & prove non-resizing so TypedBuf/bytes params can be hoisted once at entry.
     const simdBufParamUsed = new Set<string>();
     const tbufParamMaybeResized = new Set<string>();
@@ -2974,6 +2977,7 @@ class LlvmFnBuilder {
   }
 
   private lookupDurable(name: string): IrFieldSlot | undefined {
+    if (this.inStdFn) return undefined;
     return (
       this.ir.stateArgFieldByName.get(name) ??
       this.ir.stateVarFieldByName.get(name) ??
@@ -3314,8 +3318,8 @@ class LlvmFnBuilder {
         if (f && f.kind === "f64") return true;
       }
     }
-    const combined = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames, ...this.unsignedVars]);
-    const numArrs = new Set<string>([...this.localNumArrayElem.keys(), ...this.ir.durableNumArrays.keys()]);
+    const combined = new Set<string>([...(this.inStdFn ? [] : this.ir.numericRootVars), ...this.numericLocalNames, ...this.unsignedVars]);
+    const numArrs = new Set<string>([...this.localNumArrayElem.keys(), ...(this.inStdFn ? [] : this.ir.durableNumArrays.keys())]);
     for (const [soaVar, sName] of this.localSoaType) {
       const decl = this.structDecls.get(sName);
       if (!decl) continue;
@@ -13963,6 +13967,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       autoStructs,
       retStructName,
       scalarStructs,
+      fn.name.startsWith("__std_"),
     );
     const paramRegs = fn.params.map((p, idx) => ({
       name: p.name,

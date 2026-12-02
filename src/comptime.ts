@@ -76,6 +76,7 @@ export function analyzeFnPurity(prog: Program): PurityAnalysis {
   };
 
   for (const fn of prog.fns) {
+    const checkDurable = !fn.name.startsWith("__std_");
     const locals = new Set<string>(fn.params.map((p) => p.name));
     const called = new Set<string>();
     let reason: string | null = null;
@@ -211,7 +212,7 @@ export function analyzeFnPurity(prog: Program): PurityAnalysis {
           case "assign":
             scanExpr(s.value);
             if (!locals.has(s.name)) {
-              if (durableVars.has(s.name)) {
+              if (checkDurable && durableVars.has(s.name)) {
                 setReason(`mutates durable variable '${s.name}'`);
               } else {
                 locals.add(s.name);
@@ -223,7 +224,7 @@ export function analyzeFnPurity(prog: Program): PurityAnalysis {
             scanExpr(s.index);
             scanExpr(s.value);
             const root = rootIdentOf(s.target);
-            if (root && !locals.has(root) && durableVars.has(root)) {
+            if (checkDurable && root && !locals.has(root) && durableVars.has(root)) {
               setReason(`mutates durable variable '${root}'`);
             }
             break;
@@ -232,7 +233,7 @@ export function analyzeFnPurity(prog: Program): PurityAnalysis {
             scanExpr(s.target);
             scanExpr(s.value);
             const root = rootIdentOf(s.target);
-            if (root && !locals.has(root) && durableVars.has(root)) {
+            if (checkDurable && root && !locals.has(root) && durableVars.has(root)) {
               setReason(`mutates durable variable '${root}'`);
             }
             break;

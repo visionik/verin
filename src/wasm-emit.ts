@@ -739,6 +739,7 @@ class FnBuilder {
     lm: LmFnTable | null = null,
     currentFnRetAbi: ValueAbi = "val",
     durableTbufGlobals: Map<string, number> = new Map(),
+    ignoreDurable = false,
   ) {
     this.paramCount = paramCount;
     this.returnsI32 = returnsI32;
@@ -878,7 +879,7 @@ class FnBuilder {
     this.enumValues = meta.enumValues;
     this.structDecls = meta.structDecls;
     this.fnReturnStruct = meta.fnReturnStruct;
-    this.durableNames = meta.durableNames;
+    this.durableNames = ignoreDurable ? new Set() : meta.durableNames;
     this.numericFnNames = meta.numericFnNames;
   }
 
@@ -10351,7 +10352,22 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
       totalWasmParams += abi.startsWith("simd:") ? getSimdTypeInfo(abi.slice(5))!.k128 : 1;
       return { name: p.name, slot, mutable: p.mutable, typeName: p.typeName, abi };
     });
-    const b = new FnBuilder(totalWasmParams, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, info.retAbi, durableTbufGlobals);
+    const isStdFn = fn.name.startsWith("__std_");
+    const b = new FnBuilder(
+      totalWasmParams,
+      pool,
+      checked,
+      true,
+      userFns,
+      true,
+      fuelMetering,
+      isStdFn ? new Map() : numericRootGlobals,
+      varSpGlobalIdx,
+      lm.fns,
+      info.retAbi,
+      isStdFn ? new Map() : durableTbufGlobals,
+      isStdFn,
+    );
     b.setPushedHostFrame(false);
     b.bindFastLocals(paramBindings, fn.body);
     if (info.retAbi.startsWith("simd:")) {

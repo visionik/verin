@@ -492,10 +492,11 @@ export function inferBlockLocalTypes(
   numericArrayNames?: Set<string>,
   simdEnv?: ReadonlyMap<string, string>,
   fnRetSimd?: ReadonlyMap<string, string>,
+  ignoreDurables = false,
 ): Map<string, "f64" | "val"> {
   const paramSet = new Set(paramNames);
   const durable = new Set<string>();
-  if (!allowDurableOverride) {
+  if (!allowDurableOverride && !ignoreDurables) {
     for (const f of ir.fields) durable.add(f.name);
   }
   const assigned = new Map<string, Expr[]>();
@@ -652,7 +653,7 @@ export function inferBlockLocalTypes(
 
   scanStmts(body);
 
-  const numSet = new Set<string>(ir.numericRootVars);
+  const numSet = new Set<string>(ignoreDurables ? [] : ir.numericRootVars);
   if (extraNumParams) {
     for (const p of extraNumParams) numSet.add(p);
   }

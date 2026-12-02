@@ -486,6 +486,44 @@ export class WasmSimdEmitter {
 
       case "binary": {
         if (vi && ["+", "-", "*", "/"].includes(expr.op)) {
+          // Automatic widening multiply peephole: `a.to.<wide>() * b.to.<wide>()` -> WASM SIMD128 `extmul_{low,high}`!
+          if (expr.op === "*" && !vi.isFloat && (vi.elemBits === 64 || vi.elemBits === 32 || vi.elemBits === 16)) {
+            const matchWiden = (ex: Expr): { inner: Expr; srcVi: SimdVectorInfo; signed: boolean } | null => {
+              if (
+                ex.kind === "call" &&
+                ex.args.length === 0 &&
+                ex.namedArgs.length === 0 &&
+                ex.callee.kind === "prop" &&
+                ex.callee.object.kind === "prop" &&
+                ex.callee.object.prop === "to"
+              ) {
+                const inner = ex.callee.object.object;
+                const srcTy = this.inferType(inner);
+                const srcVi = srcTy ? getSimdVectorInfo(srcTy) : undefined;
+                if (srcVi && !srcVi.isFloat && srcVi.lanes === vi.lanes && srcVi.elemBits * 2 === vi.elemBits && srcVi.k128 * 2 === vi.k128) {
+                  return { inner, srcVi, signed: srcVi.isSigned };
+                }
+              }
+              return null;
+            };
+            const wl = matchWiden(expr.left);
+            const wr = matchWiden(expr.right);
+            if (wl && wr && wl.signed === wr.signed) {
+              const la = this.emitSimdToLocals(wl.inner, wl.srcVi.name);
+              const rb = this.emitSimdToLocals(wr.inner, wr.srcVi.name);
+              const loOp =
+                vi.elemBits === 64 ? (wl.signed ? 0xdc : 0xde) :
+                vi.elemBits === 32 ? (wl.signed ? 0xbc : 0xbe) :
+                (wl.signed ? 0x9c : 0x9e);
+              const hiOp = loOp + 1;
+              const out = this.allocChunks(vi.k128);
+              for (let c = 0; c < wl.srcVi.k128; c++) {
+                this.h.localGet(la[c]!); this.h.localGet(rb[c]!); this.h.simd(loOp); this.h.localSet(out[c * 2]!);
+                this.h.localGet(la[c]!); this.h.localGet(rb[c]!); this.h.simd(hiOp); this.h.localSet(out[c * 2 + 1]!);
+              }
+              return out;
+            }
+          }
           const a = this.emitVecOrSplat(expr.left, vi);
           const b = this.emitVecOrSplat(expr.right, vi);
           const out = this.allocChunks(vi.k128);

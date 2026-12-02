@@ -1547,32 +1547,32 @@ pure fn polyFeedPadded(st: u32[], rp: u32[], hasPow: bool, buf: bytes, bufLen: i
     mask26: u64x4 = u64x4.splat(67108863)
     vHibit: u64x4 = u64x4.splat(16777216)
 
-    // Load first 4 blocks (64 bytes) and add incoming scalar h into lane 0
+    // Load first 4 blocks (64 bytes) and add incoming scalar h into lane 0 (all limbs < 2^28 -> u32x4!)
     la: u64x2 = u8x16.load(buf, 0).as.u64x2()
     lb: u64x2 = u8x16.load(buf, 16).as.u64x2()
     lc: u64x2 = u8x16.load(buf, 32).as.u64x2()
     ld: u64x2 = u8x16.load(buf, 48).as.u64x2()
     lo: u64x4 = u64x4.join(la.zip.lo(lb), lc.zip.lo(ld))
     hi: u64x4 = u64x4.join(la.zip.hi(lb), lc.zip.hi(ld))
-    vH0: u64x4 = lo.and(mask26) + u32x4(st[0], 0, 0, 0).to.u64()
-    vH1: u64x4 = lo.shr.u(26).and(mask26) + u32x4(st[1], 0, 0, 0).to.u64()
-    vH2: u64x4 = lo.shr.u(52).or(hi.shl(12)).and(mask26) + u32x4(st[2], 0, 0, 0).to.u64()
-    vH3: u64x4 = hi.shr.u(14).and(mask26) + u32x4(st[3], 0, 0, 0).to.u64()
-    vH4: u64x4 = hi.shr.u(40).or(vHibit) + u32x4(st[4], 0, 0, 0).to.u64()
+    vH0: u32x4 = lo.and(mask26).to.u32() + u32x4(st[0], 0, 0, 0)
+    vH1: u32x4 = lo.shr.u(26).and(mask26).to.u32() + u32x4(st[1], 0, 0, 0)
+    vH2: u32x4 = lo.shr.u(52).or(hi.shl(12)).and(mask26).to.u32() + u32x4(st[2], 0, 0, 0)
+    vH3: u32x4 = hi.shr.u(14).and(mask26).to.u32() + u32x4(st[3], 0, 0, 0)
+    vH4: u32x4 = hi.shr.u(40).or(vHibit).to.u32() + u32x4(st[4], 0, 0, 0)
     pos = 64
 
     p40 = rp[15]; p41 = rp[16]; p42 = rp[17]; p43 = rp[18]; p44 = rp[19]
-    vR0: u64x4 = u32x4.splat(p40).to.u64(); vR1: u64x4 = u32x4.splat(p41).to.u64(); vR2: u64x4 = u32x4.splat(p42).to.u64()
-    vR3: u64x4 = u32x4.splat(p43).to.u64(); vR4: u64x4 = u32x4.splat(p44).to.u64()
-    vS1: u64x4 = u32x4.splat(p41 * 5).to.u64(); vS2: u64x4 = u32x4.splat(p42 * 5).to.u64()
-    vS3: u64x4 = u32x4.splat(p43 * 5).to.u64(); vS4: u64x4 = u32x4.splat(p44 * 5).to.u64()
+    vR0: u32x4 = u32x4.splat(p40); vR1: u32x4 = u32x4.splat(p41); vR2: u32x4 = u32x4.splat(p42)
+    vR3: u32x4 = u32x4.splat(p43); vR4: u32x4 = u32x4.splat(p44)
+    vS1: u32x4 = u32x4.splat(p41 * 5); vS2: u32x4 = u32x4.splat(p42 * 5)
+    vS3: u32x4 = u32x4.splat(p43 * 5); vS4: u32x4 = u32x4.splat(p44 * 5)
 
     while pos + 64 <= bufLen {
-      vD0: u64x4 = vH0 * vR0 + vH1 * vS4 + vH2 * vS3 + vH3 * vS2 + vH4 * vS1
-      vD1: u64x4 = vH0 * vR1 + vH1 * vR0 + vH2 * vS4 + vH3 * vS3 + vH4 * vS2
-      vD2: u64x4 = vH0 * vR2 + vH1 * vR1 + vH2 * vR0 + vH3 * vS4 + vH4 * vS3
-      vD3: u64x4 = vH0 * vR3 + vH1 * vR2 + vH2 * vR1 + vH3 * vR0 + vH4 * vS4
-      vD4: u64x4 = vH0 * vR4 + vH1 * vR3 + vH2 * vR2 + vH3 * vR1 + vH4 * vR0
+      vD0: u64x4 = vH0.to.u64() * vR0.to.u64() + vH1.to.u64() * vS4.to.u64() + vH2.to.u64() * vS3.to.u64() + vH3.to.u64() * vS2.to.u64() + vH4.to.u64() * vS1.to.u64()
+      vD1: u64x4 = vH0.to.u64() * vR1.to.u64() + vH1.to.u64() * vR0.to.u64() + vH2.to.u64() * vS4.to.u64() + vH3.to.u64() * vS3.to.u64() + vH4.to.u64() * vS2.to.u64()
+      vD2: u64x4 = vH0.to.u64() * vR2.to.u64() + vH1.to.u64() * vR1.to.u64() + vH2.to.u64() * vR0.to.u64() + vH3.to.u64() * vS4.to.u64() + vH4.to.u64() * vS3.to.u64()
+      vD3: u64x4 = vH0.to.u64() * vR3.to.u64() + vH1.to.u64() * vR2.to.u64() + vH2.to.u64() * vR1.to.u64() + vH3.to.u64() * vR0.to.u64() + vH4.to.u64() * vS4.to.u64()
+      vD4: u64x4 = vH0.to.u64() * vR4.to.u64() + vH1.to.u64() * vR3.to.u64() + vH2.to.u64() * vR2.to.u64() + vH3.to.u64() * vR1.to.u64() + vH4.to.u64() * vR0.to.u64()
 
       la = u8x16.load(buf, pos).as.u64x2()
       lb = u8x16.load(buf, pos + 16).as.u64x2()
@@ -1581,38 +1581,38 @@ pure fn polyFeedPadded(st: u32[], rp: u32[], hasPow: bool, buf: bytes, bufLen: i
       lo = u64x4.join(la.zip.lo(lb), lc.zip.lo(ld))
       hi = u64x4.join(la.zip.hi(lb), lc.zip.hi(ld))
 
-      vc: u64x4 = vD0.shr.u(26); vH0 = vD0.and(mask26); vD1 = vD1 + vc
-      vc = vD1.shr.u(26); vH1 = vD1.and(mask26); vD2 = vD2 + vc
-      vc = vD2.shr.u(26); vH2 = vD2.and(mask26); vD3 = vD3 + vc
-      vc = vD3.shr.u(26); vH3 = vD3.and(mask26); vD4 = vD4 + vc
-      vc = vD4.shr.u(26); vH4 = vD4.and(mask26)
-      vH0 = vH0 + vc + vc.shl(2)
-      vc = vH0.shr.u(26); vH0 = vH0.and(mask26)
-      vH1 = vH1 + vc
+      vc: u64x4 = vD0.shr.u(26); rH0: u64x4 = vD0.and(mask26); vD1 = vD1 + vc
+      vc = vD1.shr.u(26); rH1: u64x4 = vD1.and(mask26); vD2 = vD2 + vc
+      vc = vD2.shr.u(26); rH2: u64x4 = vD2.and(mask26); vD3 = vD3 + vc
+      vc = vD3.shr.u(26); rH3: u64x4 = vD3.and(mask26); vD4 = vD4 + vc
+      vc = vD4.shr.u(26); rH4: u64x4 = vD4.and(mask26)
+      rH0 = rH0 + vc + vc.shl(2)
+      vc = rH0.shr.u(26); rH0 = rH0.and(mask26)
+      rH1 = rH1 + vc
 
-      vH0 = vH0 + lo.and(mask26)
-      vH1 = vH1 + lo.shr.u(26).and(mask26)
-      vH2 = vH2 + lo.shr.u(52).or(hi.shl(12)).and(mask26)
-      vH3 = vH3 + hi.shr.u(14).and(mask26)
-      vH4 = vH4 + hi.shr.u(40).or(vHibit)
+      vH0 = (rH0 + lo.and(mask26)).to.u32()
+      vH1 = (rH1 + lo.shr.u(26).and(mask26)).to.u32()
+      vH2 = (rH2 + lo.shr.u(52).or(hi.shl(12)).and(mask26)).to.u32()
+      vH3 = (rH3 + hi.shr.u(14).and(mask26)).to.u32()
+      vH4 = (rH4 + hi.shr.u(40).or(vHibit)).to.u32()
       pos += 64
     }
 
-    // Final 4-lane combine: L[0]*r^4 + L[1]*r^3 + L[2]*r^2 + L[3]*r (exact 64-bit horizontal sum!)
-    vF0: u64x4 = u32x4(p40, rp[10], rp[5], rp[0]).to.u64()
-    vF1: u64x4 = u32x4(p41, rp[11], rp[6], rp[1]).to.u64()
-    vF2: u64x4 = u32x4(p42, rp[12], rp[7], rp[2]).to.u64()
-    vF3: u64x4 = u32x4(p43, rp[13], rp[8], rp[3]).to.u64()
-    vF4: u64x4 = u32x4(p44, rp[14], rp[9], rp[4]).to.u64()
-    vG1: u64x4 = u32x4(p41 * 5, rp[11] * 5, rp[6] * 5, rp[1] * 5).to.u64()
-    vG2: u64x4 = u32x4(p42 * 5, rp[12] * 5, rp[7] * 5, rp[2] * 5).to.u64()
-    vG3: u64x4 = u32x4(p43 * 5, rp[13] * 5, rp[8] * 5, rp[3] * 5).to.u64()
-    vG4: u64x4 = u32x4(p44 * 5, rp[14] * 5, rp[9] * 5, rp[4] * 5).to.u64()
-    fD0: u64x4 = vH0 * vF0 + vH1 * vG4 + vH2 * vG3 + vH3 * vG2 + vH4 * vG1
-    fD1: u64x4 = vH0 * vF1 + vH1 * vF0 + vH2 * vG4 + vH3 * vG3 + vH4 * vG2
-    fD2: u64x4 = vH0 * vF2 + vH1 * vF1 + vH2 * vF0 + vH3 * vG4 + vH4 * vG3
-    fD3: u64x4 = vH0 * vF3 + vH1 * vF2 + vH2 * vF1 + vH3 * vF0 + vH4 * vG4
-    fD4: u64x4 = vH0 * vF4 + vH1 * vF3 + vH2 * vF2 + vH3 * vF1 + vH4 * vF0
+    // Final 4-lane combine: L[0]*r^4 + L[1]*r^3 + L[2]*r^2 + L[3]*r (exact 32x32->64 widening mul!)
+    vF0: u32x4 = u32x4(p40, rp[10], rp[5], rp[0])
+    vF1: u32x4 = u32x4(p41, rp[11], rp[6], rp[1])
+    vF2: u32x4 = u32x4(p42, rp[12], rp[7], rp[2])
+    vF3: u32x4 = u32x4(p43, rp[13], rp[8], rp[3])
+    vF4: u32x4 = u32x4(p44, rp[14], rp[9], rp[4])
+    vG1: u32x4 = u32x4(p41 * 5, rp[11] * 5, rp[6] * 5, rp[1] * 5)
+    vG2: u32x4 = u32x4(p42 * 5, rp[12] * 5, rp[7] * 5, rp[2] * 5)
+    vG3: u32x4 = u32x4(p43 * 5, rp[13] * 5, rp[8] * 5, rp[3] * 5)
+    vG4: u32x4 = u32x4(p44 * 5, rp[14] * 5, rp[9] * 5, rp[4] * 5)
+    fD0: u64x4 = vH0.to.u64() * vF0.to.u64() + vH1.to.u64() * vG4.to.u64() + vH2.to.u64() * vG3.to.u64() + vH3.to.u64() * vG2.to.u64() + vH4.to.u64() * vG1.to.u64()
+    fD1: u64x4 = vH0.to.u64() * vF1.to.u64() + vH1.to.u64() * vF0.to.u64() + vH2.to.u64() * vG4.to.u64() + vH3.to.u64() * vG3.to.u64() + vH4.to.u64() * vG2.to.u64()
+    fD2: u64x4 = vH0.to.u64() * vF2.to.u64() + vH1.to.u64() * vF1.to.u64() + vH2.to.u64() * vF0.to.u64() + vH3.to.u64() * vG4.to.u64() + vH4.to.u64() * vG3.to.u64()
+    fD3: u64x4 = vH0.to.u64() * vF3.to.u64() + vH1.to.u64() * vF2.to.u64() + vH2.to.u64() * vF1.to.u64() + vH3.to.u64() * vF0.to.u64() + vH4.to.u64() * vG4.to.u64()
+    fD4: u64x4 = vH0.to.u64() * vF4.to.u64() + vH1.to.u64() * vF3.to.u64() + vH2.to.u64() * vF2.to.u64() + vH3.to.u64() * vF1.to.u64() + vH4.to.u64() * vF0.to.u64()
 
     p0: u64x2 = fD0.lo() + fD0.hi()
     p1: u64x2 = fD1.lo() + fD1.hi()
@@ -1861,61 +1861,61 @@ pure fn feMul(ws: i32[], o: int, a: int, b: int) {
   t0: i64x4 = i64x4.zero(); t1: i64x4 = i64x4.zero()
   t2: i64x4 = i64x4.zero(); t3: i64x4 = i64x4.zero()
 
-  // Unrolled 16 steps (zero inner loop, zero fuel ticks/bounds checks inside feMul!)
+  // Unrolled 16 steps (zero inner loop, zero fuel ticks/bounds checks inside feMul; 32x32->64 extmul!)
   ag: i32x4 = i32x4.load(ws, a)
-  va: i64x4 = i32x4.splat(ag[0]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va: i32x4 = i32x4.splat(ag[0])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3: i32x4 = r3 * v38; n0: i32x4 = w3.slide(r0, 3); n1: i32x4 = r0.slide(r1, 3); n2: i32x4 = r1.slide(r2, 3); n3: i32x4 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[1]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[1])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[2]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[2])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[3]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[3])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
 
   ag = i32x4.load(ws, a + 4)
-  va = i32x4.splat(ag[0]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[0])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[1]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[1])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[2]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[2])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[3]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[3])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
 
   ag = i32x4.load(ws, a + 8)
-  va = i32x4.splat(ag[0]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[0])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[1]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[1])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[2]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[2])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[3]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[3])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
 
   ag = i32x4.load(ws, a + 12)
-  va = i32x4.splat(ag[0]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[0])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[1]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[1])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[2]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[2])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
   w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
-  va = i32x4.splat(ag[3]).to.i64()
-  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  va = i32x4.splat(ag[3])
+  t0 = t0 + va.to.i64() * r0.to.i64(); t1 = t1 + va.to.i64() * r1.to.i64(); t2 = t2 + va.to.i64() * r2.to.i64(); t3 = t3 + va.to.i64() * r3.to.i64()
 
   // 2x biased unsigned parallel carry reduction (single-cycle vpsrlq + vpand, zero signed 64-bit shr!)
   // Bias = 2^52 guarantees s = t + Bias > 0; (s & 0xffff) + ((s >> 16) - 2^36) * 2^16 == t identically!

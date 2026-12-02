@@ -256,10 +256,12 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
     globalTypes.set(vw.name, normalizeType(vw.typeName, ctx));
   }
 
-  // Check user `fn` declarations
+  // Check user `fn` declarations (linked `__std_*` stdlib fns are lexically isolated from user durable vars/inputs/views)
   for (const fn of prog.fns) {
-    const env = new Map<string, TypeTag>(globalTypes);
-    const nomEnv = new Map<string, string>(globalNominal);
+    const isStdFn = fn.name.startsWith("__std_");
+    const env = isStdFn ? new Map<string, TypeTag>() : new Map<string, TypeTag>(globalTypes);
+    const nomEnv = isStdFn ? new Map<string, string>() : new Map<string, string>(globalNominal);
+    const fnDurables = isStdFn ? new Set<string>() : durableNames;
     for (const p of fn.params) {
       env.set(p.name, normalizeType(p.typeName, ctx));
       const nom = extractNominalName(p.typeName, ctx);
@@ -267,7 +269,7 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
       else nomEnv.delete(p.name);
     }
     const expectedRet = normalizeType(fn.returnType, ctx);
-    const actualRet = checkStmts(fn.body, env, nomEnv, durableNames, ctx, expectedRet, `function '${fn.name}'`);
+    const actualRet = checkStmts(fn.body, env, nomEnv, fnDurables, ctx, expectedRet, `function '${fn.name}'`);
     if (expectedRet !== "any" && actualRet !== "any" && !isAssignable(expectedRet, actualRet)) {
       diagnostics.push({
         severity: "error",

@@ -689,6 +689,7 @@ class WasmFnEmitter {
   readonly enumValues: Map<string, Map<string, number>>;
   readonly viewDefIdxs: Map<string, { defIdx: number; paramAbis: ValAbi[]; retAbi: "f64" | "bool" | "val"; view: ViewDecl }>;
   readonly inUserFn: boolean;
+  readonly inStdFn: boolean;
   readonly retAbi: RetAbi | "void";
   readonly spGlobalIdx: number;
 
@@ -702,6 +703,7 @@ class WasmFnEmitter {
     enumValues: Map<string, Map<string, number>>;
     viewDefIdxs: Map<string, { defIdx: number; paramAbis: ValAbi[]; retAbi: "f64" | "bool" | "val"; view: ViewDecl }>;
     inUserFn: boolean;
+    inStdFn?: boolean;
     retAbi: RetAbi | "void";
     machineBytes: number;
     spGlobalIdx: number;
@@ -717,6 +719,7 @@ class WasmFnEmitter {
     this.enumValues = ctx.enumValues;
     this.viewDefIdxs = ctx.viewDefIdxs;
     this.inUserFn = ctx.inUserFn;
+    this.inStdFn = ctx.inStdFn ?? false;
     this.retAbi = ctx.retAbi;
     this.machineBytes = ctx.machineBytes;
     this.spGlobalIdx = ctx.spGlobalIdx;
@@ -1737,8 +1740,8 @@ class WasmFnEmitter {
   isNumeric(expr: Expr): boolean {
     if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "num") return true;
     if (inferSimdExprType(expr, this.simdEnv, this.fnRetSimd)) return false;
-    const numNames = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames, ...this.unsignedVars]);
-    const arrNames = new Set<string>([...this.ir.durableNumArrays.keys(), ...this.localNumArrays.keys()]);
+    const numNames = new Set<string>([...(this.inStdFn ? [] : this.ir.numericRootVars), ...this.numericLocalNames, ...this.unsignedVars]);
+    const arrNames = new Set<string>([...(this.inStdFn ? [] : this.ir.durableNumArrays.keys()), ...this.localNumArrays.keys()]);
     return isExprNumericWith(
       expr,
       numNames,
@@ -1991,6 +1994,7 @@ class WasmFnEmitter {
       numArrNames,
       this.simdEnv,
       this.fnRetSimd,
+      this.inStdFn,
     );
 
     // Also collect any pattern-bound or repeat/for vars
@@ -2482,6 +2486,7 @@ class WasmFnEmitter {
   }
 
   isDurableField(name: string): boolean {
+    if (this.inStdFn) return false;
     if (this.inUserFn) {
       return this.ir.rootFieldByName.has(name) || this.ir.inputFieldByName.has(name);
     }
@@ -2494,6 +2499,7 @@ class WasmFnEmitter {
   }
 
   lookupDurableField(name: string): IrFieldSlot | undefined {
+    if (this.inStdFn) return undefined;
     if (!this.inUserFn) {
       const sv = this.ir.stateVarFieldByName.get(name);
       if (sv) return sv;
@@ -8346,7 +8352,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   const defTypeIds: number[] = new Array(nextDef);
   const defEmitters: WasmFnEmitter[] = new Array(nextDef);
 
-  const makeEmitter = (paramCount: number, inUserFn: boolean, retAbi: RetAbi | "void") =>
+  const makeEmitter = (paramCount: number, inUserFn: boolean, retAbi: RetAbi | "void", inStdFn = false) =>
     new WasmFnEmitter({
       paramCount,
       ir,
@@ -8357,6 +8363,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       enumValues,
       viewDefIdxs,
       inUserFn,
+      inStdFn,
       retAbi,
       machineBytes,
       spGlobalIdx,
@@ -8740,7 +8747,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     }
     const rTypes = abiToWasmVals(info.retAbi);
     defTypeIds[info.defIdx] = tbl.getType(pTypes, rTypes);
-    const b = makeEmitter(pTypes.length, true, info.retAbi);
+    const b = makeEmitter(pTypes.length, true, info.retAbi, fn.name.startsWith("__std_"));
     b.bindLocals(boundParams, fn.body);
     if (info.retAbi.startsWith("simd:")) {
       const st = info.retAbi.slice(5);

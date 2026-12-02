@@ -683,3 +683,41 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("13. Linked __std_* pure fns are lexically isolated from user durable vars (key/nonce/out/b/n/s) across all 3 engines", () => {
+  const src = `
+use crypto
+var key = u8[32]
+var nonce = u8[12]
+var out = 999
+var b = "untouched"
+var n = 777
+var s = "KEEP"
+
+state Start {
+  entry {
+    k = u8[32]; for i in 0..32 { k[i] = i + 1 }
+    nc = u8[12]; for i in 0..12 { nc[i] = i + 2 }
+    key = k
+    nonce = nc
+    ct = crypto.aead.chacha20.seal(key, nonce, "secret payload for isolation test", "aad")
+    pt = crypto.aead.chacha20.open(key, nonce, ct, "aad")
+    lo = s.lower()
+    -> Done({ pt: pt.str(), lo: lo, out: out, b: b, n: n, s: s, k0: key[0] })
+  }
+}
+final state Done(res)
+`;
+  const r = runAllThree(src, 10_000_000);
+  assert.deepEqual(r.safe, {
+    pt: "secret payload for isolation test",
+    lo: "keep",
+    out: 999,
+    b: "untouched",
+    n: 777,
+    s: "KEEP",
+    k0: 1,
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
