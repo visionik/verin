@@ -1,6 +1,6 @@
 import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram, StateManifestEntry } from "./checker.ts";
-import { isSimdScalarResultExpr } from "./simd.ts";
+import { isSimdScalarResultExpr, SIMD_VECTOR_TYPES } from "./simd.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 
 /**
@@ -682,6 +682,231 @@ export function inferBlockLocalTypes(
     out.set(name, numSet.has(name) ? "f64" : "val");
   }
   return out;
+}
+
+/**
+ * Cycle 60: Automatic non-escaping owned `u8[]` analysis for zero-copy `return buf.str()` move optimization.
+ * Returns local variable names that are exclusively initialized via `u8[...]` and never escape or alias
+ * anywhere in `stmts`, making `return buf.str()` mathematically safe to zero-copy wrap via `verin_tbuf_into_str`.
+ */
+export function collectNonEscapingOwnedU8Locals(
+  paramNames: Iterable<string>,
+  stmts: ReadonlyArray<Stmt>,
+  durableNames?: ReadonlySet<string>,
+): Set<string> {
+  const paramSet = new Set(paramNames);
+  const cands = new Set<string>();
+  const disqualified = new Set<string>();
+  let hasDefer = false;
+
+  const isFreshU8 = (e: Expr): boolean => e.kind === "typed_array" && e.elemType === "u8" && !e.soa;
+
+  const collectCands = (ss: ReadonlyArray<Stmt>) => {
+    for (const s of ss) {
+      if (s.kind === "defer") { hasDefer = true; return; }
+      if (s.kind === "assign") {
+        if (s.op === "=" && isFreshU8(s.value) && !paramSet.has(s.name) && !durableNames?.has(s.name)) {
+          cands.add(s.name);
+        } else {
+          disqualified.add(s.name);
+        }
+      } else if (s.kind === "if") {
+        collectCands(s.thenBranch);
+        collectCands(s.elseBranch);
+      } else if (s.kind === "for" || s.kind === "while") {
+        if (s.kind === "for") disqualified.add(s.iterVar);
+        collectCands(s.body);
+      } else if (s.kind === "repeat") {
+        if (s.body) collectCands(s.body);
+        if (s.fallbackBlock) collectCands(s.fallbackBlock);
+      } else if (s.kind === "match_stmt") {
+        for (const a of s.arms) collectCands(a.body);
+      }
+    }
+  };
+  collectCands(stmts);
+  if (hasDefer) return new Set();
+  for (const d of disqualified) cands.delete(d);
+  if (cands.size === 0) return cands;
+
+  const isSafeStrCall = (e: Expr): string | null => {
+    if (
+      e.kind === "call" &&
+      e.args.length === 0 &&
+      e.namedArgs.length === 0 &&
+      e.callee.kind === "prop" &&
+      e.callee.prop === "str" &&
+      e.callee.object.kind === "ident" &&
+      cands.has(e.callee.object.name)
+    ) {
+      return e.callee.object.name;
+    }
+    return null;
+  };
+
+  const scanExpr = (e: Expr): void => {
+    switch (e.kind) {
+      case "ident":
+        cands.delete(e.name);
+        return;
+      case "prop":
+        if (e.prop === "len" && e.object.kind === "ident" && cands.has(e.object.name)) return;
+        scanExpr(e.object);
+        return;
+      case "index":
+        if (e.object.kind === "ident" && cands.has(e.object.name)) {
+          if (e.index.kind === "range") {
+            if (e.index.start) scanExpr(e.index.start);
+            if (e.index.end) scanExpr(e.index.end);
+          } else {
+            scanExpr(e.index);
+          }
+          return;
+        }
+        scanExpr(e.object);
+        if (e.index.kind === "range") {
+          if (e.index.start) scanExpr(e.index.start);
+          if (e.index.end) scanExpr(e.index.end);
+        } else {
+          scanExpr(e.index);
+        }
+        return;
+      case "call": {
+        // Allow SIMD buffer load/store methods (`v.store(buf, i)`, `v.store.part(buf, i, cnt)`, `T.load(buf, i)`, `T.load.pad(buf, i, ...)`)
+        let safeBufArg0 = false;
+        if (e.namedArgs.length === 0 && e.args.length >= 2 && e.args[0]!.kind === "ident" && cands.has(e.args[0]!.name)) {
+          if (e.callee.kind === "prop") {
+            const p = e.callee.prop;
+            if (p === "store" && e.args.length === 2) safeBufArg0 = true;
+            else if (p === "part" && e.callee.object.kind === "prop" && e.callee.object.prop === "store" && e.args.length === 3) safeBufArg0 = true;
+            else if (p === "load" && e.args.length === 2 && e.callee.object.kind === "ident" && SIMD_VECTOR_TYPES.has(e.callee.object.name)) safeBufArg0 = true;
+            else if (
+              p === "pad" &&
+              (e.args.length === 2 || e.args.length === 3) &&
+              e.callee.object.kind === "prop" &&
+              e.callee.object.prop === "load" &&
+              e.callee.object.object.kind === "ident" &&
+              SIMD_VECTOR_TYPES.has(e.callee.object.object.name)
+            ) {
+              safeBufArg0 = true;
+            }
+          }
+        }
+        scanExpr(e.callee);
+        for (let i = 0; i < e.args.length; i++) {
+          if (i === 0 && safeBufArg0) continue;
+          scanExpr(e.args[i]!);
+        }
+        for (const na of e.namedArgs) scanExpr(na.value);
+        return;
+      }
+      case "binary": scanExpr(e.left); scanExpr(e.right); return;
+      case "unary": case "spread": case "try": case "try_propagate": scanExpr(e.expr); return;
+      case "ternary": scanExpr(e.cond); scanExpr(e.thenExpr); scanExpr(e.elseExpr); return;
+      case "if_expr": scanExpr(e.cond); scanExpr(e.thenExpr); scanExpr(e.elseExpr); return;
+      case "list": for (const it of e.items) scanExpr(it); return;
+      case "record": for (const en of e.entries) scanExpr(en.value); return;
+      case "struct_lit": for (const en of e.entries) scanExpr(en.value); return;
+      case "struct_with": scanExpr(e.base); for (const en of e.entries) scanExpr(en.value); return;
+      case "typed_array":
+        if (e.sizeExpr) scanExpr(e.sizeExpr);
+        if (e.capExpr) scanExpr(e.capExpr);
+        if (e.fillExpr) scanExpr(e.fillExpr);
+        return;
+      case "string":
+      case "shell":
+        for (const pt of e.parts) if (pt.kind === "expr") scanExpr(pt.expr);
+        return;
+      case "pipe":
+        scanExpr(e.left);
+        if (e.stage.kind === "verb") {
+          for (const a of e.stage.args) scanExpr(a);
+          for (const na of e.stage.namedArgs) scanExpr(na.value);
+        } else if (e.stage.kind === "lambda") {
+          scanExpr(e.stage.body);
+        }
+        return;
+      case "lambda": scanExpr(e.body); return;
+      case "quantifier": scanExpr(e.domain); scanExpr(e.body); return;
+      case "match":
+        scanExpr(e.subject);
+        for (const arm of e.arms) {
+          if (arm.guard) scanExpr(arm.guard);
+          scanStmts(arm.body, false, false);
+        }
+        return;
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+      case "cd":
+        scanStmts(e.body, false, false);
+        return;
+      case "concurrent_expr":
+        for (const b of e.branches) scanExpr(b.expr);
+        return;
+      default:
+        return;
+    }
+  };
+
+  const scanStmts = (ss: ReadonlyArray<Stmt>, allowReturnMove: boolean, isTopLevel: boolean): void => {
+    for (let idx = 0; idx < ss.length; idx++) {
+      const s = ss[idx]!;
+      switch (s.kind) {
+        case "assign": scanExpr(s.value); break;
+        case "var": scanExpr(s.decl.init); break;
+        case "index_assign":
+          if (!(s.target.kind === "ident" && cands.has(s.target.name))) scanExpr(s.target);
+          scanExpr(s.index);
+          scanExpr(s.value);
+          break;
+        case "expr":
+          if (isTopLevel && allowReturnMove && idx === ss.length - 1 && isSafeStrCall(s.expr) !== null) break;
+          scanExpr(s.expr);
+          break;
+        case "return":
+          if (s.value) {
+            if (allowReturnMove && isSafeStrCall(s.value) !== null) break;
+            scanExpr(s.value);
+          }
+          break;
+        case "if":
+          scanExpr(s.cond);
+          scanStmts(s.thenBranch, allowReturnMove, false);
+          scanStmts(s.elseBranch, allowReturnMove, false);
+          break;
+        case "for":
+          scanExpr(s.iterable);
+          scanStmts(s.body, allowReturnMove, false);
+          break;
+        case "while":
+          scanExpr(s.cond);
+          scanStmts(s.body, allowReturnMove, false);
+          break;
+        case "repeat":
+          if (s.until) scanExpr(s.until);
+          if (s.body) scanStmts(s.body, allowReturnMove, false);
+          if (s.fallbackBlock) scanStmts(s.fallbackBlock, allowReturnMove, false);
+          break;
+        case "until": scanExpr(s.cond); break;
+        case "emit": for (const a of s.args) scanExpr(a); break;
+        case "transition": for (const a of s.target.args) scanExpr(a); break;
+        case "assert": scanExpr(s.cond); break;
+        case "match_stmt":
+          scanExpr(s.subject);
+          for (const arm of s.arms) {
+            if (arm.guard) scanExpr(arm.guard);
+            scanStmts(arm.body, allowReturnMove, false);
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  };
+  scanStmts(stmts, true, true);
+  return cands;
 }
 
 export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): IrModule {

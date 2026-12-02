@@ -8,7 +8,7 @@
  */
 import type { Expr, FnDecl, MatchArm, MatchPattern, PipeStage, Stmt, ViewDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { buildIr, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { buildIr, collectNonEscapingOwnedU8Locals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, type CompileTarget } from "./target.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
@@ -676,6 +676,7 @@ class WasmFnEmitter {
   private simdEnv = new Map<string, string>();
   private simdLocals = new Map<string, { slots: number[]; simdType: string }>();
   private simdScalarLocals = new Map<string, { slot: number; simdType: string }>();
+  private ownedU8MoveLocals = new Set<string>();
   private fnRetSimd: ReadonlyMap<string, string>;
   private simdEmitter: WasmSimdEmitter;
   private machineBytes: number;
@@ -1792,6 +1793,13 @@ class WasmFnEmitter {
     }
     const inferredSimd = collectSimdLocals(params, stmts, this.fnRetSimd);
     for (const [name, simdType] of inferredSimd) this.simdEnv.set(name, simdType);
+    this.ownedU8MoveLocals = this.inUserFn
+      ? collectNonEscapingOwnedU8Locals(
+          params.map((p) => p.name),
+          stmts,
+          this.inStdFn ? undefined : new Set(this.ir.fields.map((f) => f.name)),
+        )
+      : new Set();
     const lane0ScalarU64 = collectLane0ScalarU64Locals(params, stmts, this.simdEnv, this.fnRetSimd);
     for (const [name, simdType] of inferredSimd) {
       if (!this.simdLocals.has(name) && !this.simdScalarLocals.has(name)) {
@@ -5769,6 +5777,25 @@ class WasmFnEmitter {
     }
   }
 
+  emitReturnValExpr(expr: Expr): void {
+    if (
+      this.inUserFn &&
+      expr.kind === "call" &&
+      expr.args.length === 0 &&
+      expr.namedArgs.length === 0 &&
+      expr.callee.kind === "prop" &&
+      expr.callee.prop === "str" &&
+      expr.callee.object.kind === "ident" &&
+      this.ownedU8MoveLocals.has(expr.callee.object.name)
+    ) {
+      this.pushM();
+      this.emitValExpr(expr.callee.object);
+      this.callImp("verin_tbuf_into_str", [I32, I64], [I64]);
+      return;
+    }
+    this.emitValExpr(expr);
+  }
+
   emitStmt(stmt: Stmt, chargeFuel = true): void {
     const simdMark = this.simdEmitter.saveScratch();
     try {
@@ -8090,7 +8117,7 @@ class WasmFnEmitter {
           } else if (this.retAbi === "bool") {
             if (stmt.value) this.emitBoolExpr(stmt.value); else this.i32(0);
           } else if (this.retAbi === "val") {
-            if (stmt.value) this.emitValExpr(stmt.value); else this.i64(VERIN_NULL);
+            if (stmt.value) this.emitReturnValExpr(stmt.value); else this.i64(VERIN_NULL);
           }
           this.op(OP_RETURN);
           return;
@@ -8817,7 +8844,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
         if (info.retAbi === "f64") b.emitF64Expr(st.expr);
         else if (info.retAbi === "i64") b.emitI64Expr(st.expr);
         else if (info.retAbi === "bool") b.emitBoolExpr(st.expr);
-        else b.emitValExpr(st.expr);
+        else b.emitReturnValExpr(st.expr);
         b.lset(retSlot);
       } else {
         b.emitStmt(st);

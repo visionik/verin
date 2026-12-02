@@ -3409,6 +3409,29 @@ VerinVal verin_tbuf_to_str(VerinRtHeader* h, VerinVal tv) {
   return verin_str_builder_str(h, tv);
 }
 
+/* Zero-copy move of a uniquely-owned, non-escaping arena u8[] into a VerinStr on `return buf.str()`.
+ * Safe because `tb->data` lives in the same step arena and always has VERIN_SIMD_GUARD (64B) zeroed slack. */
+VerinVal verin_tbuf_into_str(VerinRtHeader* h, VerinVal tv) {
+  if (__builtin_expect(verin_is_tbuf_v(tv), 1)) {
+    VerinTypedBuf* tb = verin_as_tbuf(tv);
+    if (__builtin_expect(
+            (tb->flags & (VERIN_STR_ARENA | VERIN_TBUF_SLICE | VERIN_STR_STATIC)) == VERIN_STR_ARENA &&
+            tb->rc == 1 && tb->elem_kind == VERIN_ELEM_U8,
+            1)) {
+      VerinStr* s = (VerinStr*)verin_arena_alloc(&h->arena, sizeof(VerinStr));
+      tb->data[tb->len] = '\0';
+      s->rc = 1;
+      s->len = tb->len;
+      s->flags = (is_all_ascii((const char*)tb->data, tb->len) ? VERIN_STR_ASCII : 0u) | VERIN_STR_ARENA;
+      s->hash = 0;
+      s->ptr = (char*)tb->data;
+      return verin_tag_ptr(VERIN_TAG_STR, s);
+    }
+    return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, (const char*)tb->data, tb->len));
+  }
+  return verin_str_builder_str(h, tv);
+}
+
 VerinVal verin_cursor_new(VerinRtHeader* h, VerinVal input) {
   VerinCursor* c = (VerinCursor*)verin_arena_alloc(&h->arena, sizeof(VerinCursor));
   c->pos = 0;

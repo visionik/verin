@@ -441,6 +441,7 @@ VerinVal verin_tbuf_consume(VerinRtHeader* h, VerinVal tv, int32_t n);
 VerinVal verin_tbuf_slice(VerinRtHeader* h, VerinVal tv, int32_t lo, int32_t hi);
 double verin_bytes_read_endian(VerinVal tv, int32_t mode, int32_t off);
 VerinVal verin_tbuf_to_str(VerinRtHeader* h, VerinVal tv);
+VerinVal verin_tbuf_into_str(VerinRtHeader* h, VerinVal tv);
 
 /* Forward Scanner `Cursor(input)` */
 VerinVal verin_cursor_new(VerinRtHeader* h, VerinVal input);

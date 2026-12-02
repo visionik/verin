@@ -721,3 +721,62 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("14. Auto zero-copy `return buf.str()` move preserves immutability, durable promotion, & aliasing safety across all 3 engines", () => {
+  const src = `
+var saved: str = ""
+
+pure fn movedAscii(): str {
+  out = u8[5]
+  out[0] = 104; out[1] = 101; out[2] = 108; out[3] = 108; out[4] = 111
+  return out.str()
+}
+
+pure fn movedUtf8(): str {
+  out = u8[2]
+  out[0] = 195; out[1] = 169
+  return out.str()
+}
+
+pure fn movedEmpty(): str {
+  out = u8[0]
+  return out.str()
+}
+
+pure fn mutateAfterStr(): str {
+  buf = u8[3]
+  buf[0] = 65; buf[1] = 66; buf[2] = 67
+  s = buf.str()
+  buf[0] = 90
+  return s
+}
+
+state Start {
+  entry {
+    saved = movedAscii()
+    -> Done({
+      saved: saved,
+      utf8: movedUtf8(),
+      empty: movedEmpty(),
+      immut: mutateAfterStr(),
+      lower: "Hello_WORLD_123".lower(),
+      hex: bytes.hex.encode(bytes("Verin")),
+      b64: bytes.base64.encode(bytes("Verin")),
+    })
+  }
+}
+final state Done(res)
+`;
+  const r = runAllThree(src, 10_000_000);
+  assert.deepEqual(r.safe, {
+    saved: "hello",
+    utf8: "\u00e9",
+    empty: "",
+    immut: "ABC",
+    lower: "hello_world_123",
+    hex: "566572696e",
+    b64: "VmVyaW4=",
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});

@@ -1,6 +1,6 @@
 import type { EnumDecl, Expr, MatchArm, MatchPattern, Stmt, StructDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { buildIr, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { buildIr, collectNonEscapingOwnedU8Locals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultLlvmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 import { emitWatToLlvm, parseAndValidateWat } from "./wat.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts";
@@ -565,6 +565,7 @@ class LlvmFnBuilder {
   private localSoaType = new Map<string, string>();
   private localStrBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; ascSlot: string }>();
   private localListBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; escapes: boolean }>();
+  private ownedU8MoveLocals = new Set<string>();
   private localNonNegI64 = new Set<string>();
   private fnReturnStruct = new Map<string, string>();
   private static readonly INT_TBUF_ELEMS = new Set(["u8", "i8", "u16", "i16", "u32", "i32"]);
@@ -1125,8 +1126,16 @@ class LlvmFnBuilder {
     this.localSoaType.clear();
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
+    this.ownedU8MoveLocals.clear();
     this.simdSlots.clear();
     this.simdScalarSlots.clear();
+    this.ownedU8MoveLocals = this.inUserFn
+      ? collectNonEscapingOwnedU8Locals(
+          paramRegs.map((p) => p.name),
+          stmts,
+          this.inStdFn ? undefined : new Set(this.ir.fields.map((f) => f.name)),
+        )
+      : new Set();
     this.simdEnv = collectSimdLocals(paramRegs, stmts, this.fnRetSimd);
     const lane0ScalarU64 = collectLane0ScalarU64Locals(paramRegs, stmts, this.simdEnv, this.fnRetSimd);
     const markExprAliased = (e: Expr, targetName: string) => {
@@ -2669,6 +2678,7 @@ class LlvmFnBuilder {
     this.localSoaType.clear();
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
+    this.ownedU8MoveLocals.clear();
     this.simdSlots.clear();
     this.simdScalarSlots.clear();
     this.simdEnv.clear();
@@ -10971,6 +10981,25 @@ class LlvmFnBuilder {
     }
   }
 
+  emitReturnValExpr(expr: Expr): string {
+    if (
+      this.inUserFn &&
+      expr.kind === "call" &&
+      expr.args.length === 0 &&
+      expr.namedArgs.length === 0 &&
+      expr.callee.kind === "prop" &&
+      expr.callee.prop === "str" &&
+      expr.callee.object.kind === "ident" &&
+      this.ownedU8MoveLocals.has(expr.callee.object.name)
+    ) {
+      const obj = this.emitExpr(expr.callee.object);
+      const r = this.fresh("tbmove");
+      this.emit(`${r} = call i64 @verin_tbuf_into_str(ptr %m, i64 ${obj})`);
+      return r;
+    }
+    return this.emitExpr(expr);
+  }
+
   emitStmt(stmt: Stmt): void {
     switch (stmt.kind) {
       case "assign": {
@@ -11977,7 +12006,7 @@ class LlvmFnBuilder {
             this.emitTerm(`ret i1 ${b}`);
             return;
           }
-          const val = stmt.value ? this.emitExpr(stmt.value) : VERIN_NULL;
+          const val = stmt.value ? this.emitReturnValExpr(stmt.value) : VERIN_NULL;
           this.emitTerm(`ret i64 ${val}`);
         } else {
           const val = stmt.value ? this.emitExpr(stmt.value) : VERIN_NULL;
@@ -14021,7 +14050,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
           const bv = b.emitBoolExpr(st.expr);
           b.emit(`store i1 ${bv}, ptr ${retSlot}, align 1`);
         } else {
-          const v = b.emitExpr(st.expr);
+          const v = b.emitReturnValExpr(st.expr);
           b.emit(`store i64 ${v}, ptr ${retSlot}, align 8`);
         }
       } else {
@@ -15647,6 +15676,7 @@ entry:
     `declare i64 @verin_tbuf_slice(ptr, i64, i32, i32)`,
     `declare double @verin_bytes_read_endian(i64, i32, i32)`,
     `declare i64 @verin_tbuf_to_str(ptr, i64)`,
+    `declare i64 @verin_tbuf_into_str(ptr, i64)`,
     `declare i64 @verin_cursor_new(ptr, i64)`,
     `declare i32 @verin_cursor_skip_ws(i64)`,
     `declare i32 @verin_cursor_skip_until(i64, i32)`,
