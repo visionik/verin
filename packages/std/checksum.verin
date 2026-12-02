@@ -1,0 +1,93 @@
+/// Pure single-source Verin stdlib: Checksums & non-crypto hashes (`packages/std/checksum.verin`).
+/// Zero capabilities, bit-exact across Safe WASM, Fast i64 WASM, and LLVM Native.
+
+const CRC32_IEEE_NIB: u32[] = [
+  0, 498536548, 997073096, 651767980,
+  1994146192, 1802195444, 1303535960, 1342533948,
+  3988292384, 4027552580, 3604390888, 3412177804,
+  2607071920, 2262029012, 2685067896, 3183342108
+]
+
+const CRC32C_NIB: u32[] = [
+  0, 274646895, 549293790, 820201905,
+  1098587580, 1361435347, 1640403810, 1905808397,
+  2197175160, 2460548119, 2722870694, 2987750089,
+  3280807620, 3553878443, 3811616794, 4084100981
+]
+
+pure fn toU32Int(v: int): int {
+  return v < 0 ? v + 4294967296 : v
+}
+
+/// IEEE 802.3 CRC-32 (`0xEDB88320`). Canonical check: `crc32("123456789") == 0xcbf43926`.
+export pure fn crc32(input: any): int {
+  b = bytes(input)
+  n = b.len
+  c: u32 = 4294967295
+  for i in 0..n {
+    by = b[i]
+    c = CRC32_IEEE_NIB[c.xor(by).and(15)].xor(c.shr.u(4))
+    c = CRC32_IEEE_NIB[c.xor(by.shr.u(4)).and(15)].xor(c.shr.u(4))
+  }
+  return toU32Int(c.xor(4294967295))
+}
+
+/// Castagnoli CRC-32C (`0x82F63B78`). Canonical check: `crc32c("123456789") == 0xe3069283`.
+export pure fn crc32c(input: any): int {
+  b = bytes(input)
+  n = b.len
+  c: u32 = 4294967295
+  for i in 0..n {
+    by = b[i]
+    c = CRC32C_NIB[c.xor(by).and(15)].xor(c.shr.u(4))
+    c = CRC32C_NIB[c.xor(by.shr.u(4)).and(15)].xor(c.shr.u(4))
+  }
+  return toU32Int(c.xor(4294967295))
+}
+
+pure fn readU32Le(b: bytes, p: int): u32 {
+  return b[p].or(b[p + 1].shl(8)).or(b[p + 2].shl(16)).or(b[p + 3].shl(24))
+}
+
+/// xxHash32 non-cryptographic hash (bit-exact with reference XXH32).
+export pure fn xxhash32(input: any, seed: int = 0): int {
+  b = bytes(input)
+  n = b.len
+  p1: u32 = 2654435761
+  p2: u32 = 2246822519
+  p3: u32 = 3266489917
+  p4: u32 = 668265263
+  p5: u32 = 374761393
+  p = 0
+  h32: u32 = 0
+  if n >= 16 {
+    v1: u32 = seed.wrap.add(p1).wrap.add(p2)
+    v2: u32 = seed.wrap.add(p2)
+    v3: u32 = seed
+    v4: u32 = seed.wrap.sub(p1)
+    limit = n - 16
+    while p <= limit {
+      v1 = v1.wrap.add(readU32Le(b, p).wrap.mul(p2)).rotl(13).wrap.mul(p1)
+      v2 = v2.wrap.add(readU32Le(b, p + 4).wrap.mul(p2)).rotl(13).wrap.mul(p1)
+      v3 = v3.wrap.add(readU32Le(b, p + 8).wrap.mul(p2)).rotl(13).wrap.mul(p1)
+      v4 = v4.wrap.add(readU32Le(b, p + 12).wrap.mul(p2)).rotl(13).wrap.mul(p1)
+      p += 16
+    }
+    h32 = v1.rotl(1).wrap.add(v2.rotl(7)).wrap.add(v3.rotl(12)).wrap.add(v4.rotl(18))
+  } else {
+    h32 = seed.wrap.add(p5)
+  }
+  h32 = h32.wrap.add(n)
+  while p + 4 <= n {
+    h32 = h32.wrap.add(readU32Le(b, p).wrap.mul(p3)).rotl(17).wrap.mul(p4)
+    p += 4
+  }
+  while p < n {
+    h32 = h32.wrap.add(b[p].wrap.mul(p5)).rotl(11).wrap.mul(p1)
+    p += 1
+  }
+  h32 = h32.xor(h32.shr.u(15)).wrap.mul(p2)
+  h32 = h32.xor(h32.shr.u(13)).wrap.mul(p3)
+  h32 = h32.xor(h32.shr.u(16))
+  return toU32Int(h32)
+}

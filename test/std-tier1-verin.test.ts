@@ -1,0 +1,255 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { bytesXxhash32 } from "../src/s2-stdlib.ts";
+import {
+  compile,
+  createWasmRtMachine,
+  initMachine,
+  parse,
+  resolveProgramImports,
+  buildNativeBinary,
+  detectLlvmToolchain,
+} from "../src/index.ts";
+
+const tc = detectLlvmToolchain();
+
+function runAllThree(src: string): { safe: any; fast: any; native?: any } {
+  const { wasm: wSafe } = compile(src, { mode: "safe" });
+  const safe = initMachine(wSafe, {}).output;
+
+  const { wasm: wFast, checked } = compile(src, { mode: "fast", runtime: "wasm-rt" });
+  const fm = createWasmRtMachine(wFast);
+  let fast: any;
+  try {
+    fast = fm.snapshot.output;
+  } finally {
+    (fm as any).destroy?.();
+  }
+
+  let native: any = undefined;
+  if (tc.available) {
+    const dir = mkdtempSync(join(tmpdir(), "verin-std-t1-"));
+    try {
+      const exe = join(dir, "t1_bin");
+      const driver = `#include "machine.h"
+#include <stdio.h>
+int main(void) {
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal j = verin_json_encode(h, h->output);
+  VerinStr* s = (VerinStr*)(uintptr_t)(j & VERIN_PTR_MASK);
+  fwrite(s->ptr, 1, s->len, stdout);
+  verin_machine_free(m);
+  return 0;
+}`;
+      buildNativeBinary(checked, { mode: "fast", kind: "exe", outPath: exe, driverCSource: driver });
+      const stdout = execFileSync(exe, { encoding: "utf8" });
+      native = JSON.parse(stdout);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return { safe, fast, native };
+}
+
+test("1. Tier 1 std-linker tree-shakes unused stdlib functions and preserves local shadowing", () => {
+  const onlyExt = resolveProgramImports(parse(`
+fn f(p: str): str { return path.ext(p) }
+state S { entry { -> D(f("/a/b.ts")) } }
+final state D(res)
+`));
+  const stdFns = onlyExt.fns.filter((f) => f.name.startsWith("__std_")).map((f) => f.name);
+  assert.deepEqual(stdFns, ["__std_path__ext"]);
+
+  const none = resolveProgramImports(parse(`
+fn f(x: int): int { return x + 1 }
+state S { entry { -> D(f(41)) } }
+final state D(res)
+`));
+  assert.equal(none.fns.filter((f) => f.name.startsWith("__std_")).length, 0);
+
+  const shadowed = resolveProgramImports(parse(`
+fn f(): str {
+  path = { ext: "local" }
+  return path.ext
+}
+state S { entry { -> D(f()) } }
+final state D(res)
+`));
+  assert.equal(shadowed.fns.filter((f) => f.name.startsWith("__std_")).length, 0);
+});
+
+test("2. Tier 1 packages/std/encoding.verin: SIMD hex, base64/base64url, SIMD utf8Valid, uriEncode/Decode match across all 3 engines", () => {
+  const src = `
+fn testEncoding(): record {
+  // 0B, 3B, 16B, and 19B SIMD hex round-trips
+  h0 = bytes("").hex.encode()
+  h3 = bytes("Hi!").hex.encode()
+  h19 = bytes("0123456789abcdefXYZ").hex.encode()
+  hdOk = bytes.hex.decode(h19).str() == "0123456789abcdefXYZ"
+  hdOdd = bytes.hex.decode("abc") == null
+  hdBad = bytes.hex.decode("zz") == null
+
+  // Base64 & Base64URL across rem 0, 1, 2
+  b64_0 = bytes("abc").base64.encode()
+  b64_1 = bytes("a").base64.encode()
+  b64_2 = bytes("ab").base64.encode()
+  b64_u = bytes("foo?bar>baz").base64.url.encode()
+  b64Ok = bytes.base64.decode(" " + b64_1 + "\\n").str() == "a" && bytes.base64.decode(b64_2).str() == "ab"
+  b64uOk = bytes.base64.url.decode(b64_u).str() == "foo?bar>baz"
+  b64Bad = bytes.base64.decode("@@@!") == null
+
+  // SIMD UTF-8 fast-skip (>32B ASCII) + valid multibyte + invalid overlong/surrogate
+  longAscii = bytes("The quick brown fox jumps over the lazy dog 1234567890!").utf8.valid()
+  badSur = u8[3]
+  badSur[0] = 237
+  badSur[1] = 160
+  badSur[2] = 128
+  surInvalid = badSur.utf8.valid()
+
+  // URI encode / decode
+  uEnc = "hello world/a?b=1&c=2~_-.!".uri.encode()
+  uDec = uEnc.uri.decode()
+
+  return { h0, h3, h19, hdOk, hdOdd, hdBad, b64_0, b64_1, b64_2, b64_u, b64Ok, b64uOk, b64Bad, longAscii, surInvalid, uEnc, uDec }
+}
+state Start { entry { -> Done(testEncoding()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.equal(r.safe.h0, "");
+  assert.equal(r.safe.h3, "486921");
+  assert.equal(r.safe.h19, Buffer.from("0123456789abcdefXYZ").toString("hex"));
+  assert.equal(r.safe.hdOk, true);
+  assert.equal(r.safe.hdOdd, true);
+  assert.equal(r.safe.hdBad, true);
+  assert.equal(r.safe.b64_0, "YWJj");
+  assert.equal(r.safe.b64_1, "YQ==");
+  assert.equal(r.safe.b64_2, "YWI=");
+  assert.equal(r.safe.b64_u, Buffer.from("foo?bar>baz").toString("base64url"));
+  assert.equal(r.safe.b64Ok, true);
+  assert.equal(r.safe.b64uOk, true);
+  assert.equal(r.safe.b64Bad, true);
+  assert.equal(r.safe.longAscii, true);
+  assert.equal(r.safe.surInvalid, false);
+  assert.equal(r.safe.uEnc, "hello%20world%2Fa%3Fb%3D1%26c%3D2~_-.%21");
+  assert.equal(r.safe.uDec, "hello world/a?b=1&c=2~_-.!");
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
+
+test("3. Tier 1 packages/std/checksum.verin: crc32, crc32c, xxhash32 (short & >=16B) match across all 3 engines", () => {
+  const src = `
+fn testChecksums(): record {
+  v = bytes("123456789")
+  longV = bytes("The quick brown fox jumps over the lazy dog!")
+  return {
+    c32: v.crc32(),
+    c32c: v.crc32c(),
+    xxShort: v.xxhash32(0),
+    xxSeed: v.xxhash32(42),
+    xxLong: longV.xxhash32(0),
+    c32Empty: bytes("").crc32()
+  }
+}
+state Start { entry { -> Done(testChecksums()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.equal(r.safe.c32, 0xcbf43926);
+  assert.equal(r.safe.c32c, 0xe3069283);
+  assert.equal(r.safe.c32Empty, 0);
+  assert.equal(r.safe.xxShort, 0x937bad67);
+  assert.equal(r.safe.xxSeed, bytesXxhash32(Buffer.from("123456789"), 42));
+  assert.equal(r.safe.xxLong, bytesXxhash32(Buffer.from("The quick brown fox jumps over the lazy dog!"), 0));
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
+
+test("4. Tier 1 packages/std/data.verin: data.csv & data.ndjson match across Safe WASM, Fast i64 WASM, and LLVM Native", () => {
+  const src = `
+fn testData(): record {
+  csvSrc = " name , role , note \\r\\nalice,admin,\\"hello, \\"\\"world\\"\\"\\"\\r\\nbob,user,ok\\r\\n\\r\\n"
+  rows = data.csv(csvSrc)
+  ndSrc = "{\\"id\\":1,\\"k\\":\\"a\\"}\\n\\n{\\"id\\":2,\\"k\\":\\"b\\"}\\r\\n"
+  items = data.ndjson(ndSrc)
+  return {
+    csvLen: rows.len,
+    r0Name: rows[0].name,
+    r0Note: rows[0].note,
+    r1Role: rows[1].role,
+    ndLen: items.len,
+    n0Id: items[0].id,
+    n1K: items[1].k
+  }
+}
+state Start { entry { -> Done(testData()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.deepEqual(r.safe, {
+    csvLen: 2,
+    r0Name: "alice",
+    r0Note: 'hello, "world"',
+    r1Role: "user",
+    ndLen: 2,
+    n0Id: 1,
+    n1K: "b",
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
+
+test("5. Tier 1 packages/std/str.verin: SIMD lower/upper/isAscii/eqNocase + trim/strip/before/after match across all 3 engines", () => {
+  const src = `
+fn testStr(): record {
+  s = "Hello, Verin SIMD World 2026!"
+  return {
+    lo: s.lower(),
+    up: s.upper(),
+    asc1: str.isAscii(s),
+    eqNc1: s.eq.nocase("hello, verin simd world 2026!"),
+    eqNc0: s.eq.nocase("hello, verin simd world 2025!"),
+    blk1: "  \\t\\n\\r ".is.blank(),
+    blk0: "  x ".is.blank(),
+    int1: "-4209".is.int(),
+    int0: "12a3".is.int(),
+    tr: "  hi there \\t\\n".trim(),
+    ts: "  hi  ".trim.start(),
+    te: "  hi  ".trim.end(),
+    sp: "prefix:val".strip.prefix("prefix:"),
+    ss: "file.verin".strip.suffix(".verin"),
+    bf: "key=val=2".before("="),
+    af: "key=val=2".after("=")
+  }
+}
+state Start { entry { -> Done(testStr()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.deepEqual(r.safe, {
+    lo: "hello, verin simd world 2026!",
+    up: "HELLO, VERIN SIMD WORLD 2026!",
+    asc1: true,
+    eqNc1: true,
+    eqNc0: false,
+    blk1: true,
+    blk0: false,
+    int1: true,
+    int0: false,
+    tr: "hi there",
+    ts: "hi  ",
+    te: "  hi",
+    sp: "val",
+    ss: "file",
+    bf: "key",
+    af: "val=2",
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});

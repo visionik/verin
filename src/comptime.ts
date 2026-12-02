@@ -795,7 +795,11 @@ function evalExprCt(expr: Expr, env: Map<string, CtVal>, ctx: CtContext): CtVal 
           if (m === "not" || m === "bnot") return (~(recv | 0)) >>> 0;
         }
         if (typeof recv === "string") {
-          if (m === "charCodeAt" || m === "char_code_at") return recv.charCodeAt(Math.trunc(toNum(args[0])));
+          if (m === "charCodeAt" || m === "char_code_at" || m === "charCode" || m === "byte") {
+            const idx = Math.trunc(toNum(args[0] ?? 0));
+            const buf = Buffer.from(recv, "utf8");
+            return idx >= 0 && idx < buf.length ? buf[idx]! : -1;
+          }
           if (m === "trim") return recv.trim();
           if (m === "upper" || m === "toUpperCase") return recv.toUpperCase();
           if (m === "lower" || m === "toLowerCase") return recv.toLowerCase();

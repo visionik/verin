@@ -1,0 +1,151 @@
+/// Pure single-source Verin stdlib: High-level string utilities (`packages/std/str.verin`).
+/// Portable `u8x16` SIMD ASCII validation & branchless case folding across all 3 engines.
+
+/// Portable `u8x16` SIMD check whether all bytes in `s` are 7-bit ASCII (< 128).
+export pure fn isAscii(s: str): bool {
+  n = s.len
+  i = 0
+  vHi: u8x16 = u8x16.splat(128)
+  vZero: u8x16 = u8x16.zero()
+  while i < n {
+    chunk: u8x16 = u8x16.load.pad(s, i)
+    if !(chunk.and(vHi) == vZero).all() { return false }
+    i += 16
+  }
+  return true
+}
+
+/// Returns true if `s` contains only ASCII whitespace (` `, `\t`, `\n`, `\r`).
+export pure fn isBlank(s: str): bool {
+  n = s.len
+  for i in 0..n {
+    c = s.byte(i)
+    if c != 32 && c != 9 && c != 10 && c != 13 { return false }
+  }
+  return true
+}
+
+/// Returns true if `s` is a valid base-10 integer string (optional leading `+`/`-`).
+export pure fn isInt(s: str): bool {
+  n = s.len
+  if n == 0 { return false }
+  i = 0
+  c0 = s.byte(0)
+  if c0 == 45 || c0 == 43 {
+    if n == 1 { return false }
+    i = 1
+  }
+  while i < n {
+    c = s.byte(i)
+    if c < 48 || c > 57 { return false }
+    i += 1
+  }
+  return true
+}
+
+/// Portable `u8x16` SIMD branchless ASCII lowercase conversion.
+export pure fn lower(s: str): str {
+  n = s.len
+  if n == 0 { return "" }
+  out = u8[n]
+  vA: u8x16 = u8x16.splat(65)
+  vZ: u8x16 = u8x16.splat(90)
+  v32: u8x16 = u8x16.splat(32)
+  i = 0
+  while i < n {
+    v: u8x16 = u8x16.load.pad(s, i)
+    m: boolx16 = (v >= vA) && (v <= vZ)
+    folded: u8x16 = m.select(v + v32, v)
+    rem = n - i
+    if rem >= 16 { folded.store(out, i) }
+    else { folded.store.part(out, i, rem) }
+    i += 16
+  }
+  return out.str()
+}
+
+/// Portable `u8x16` SIMD branchless ASCII uppercase conversion.
+export pure fn upper(s: str): str {
+  n = s.len
+  if n == 0 { return "" }
+  out = u8[n]
+  va: u8x16 = u8x16.splat(97)
+  vz: u8x16 = u8x16.splat(122)
+  v32: u8x16 = u8x16.splat(32)
+  i = 0
+  while i < n {
+    v: u8x16 = u8x16.load.pad(s, i)
+    m: boolx16 = (v >= va) && (v <= vz)
+    folded: u8x16 = m.select(v - v32, v)
+    rem = n - i
+    if rem >= 16 { folded.store(out, i) }
+    else { folded.store.part(out, i, rem) }
+    i += 16
+  }
+  return out.str()
+}
+
+/// ASCII case-insensitive equality (`u8x16` SIMD accelerated).
+export pure fn eqNocase(a: str, b: str): bool {
+  n = a.len
+  if n != b.len { return false }
+  vA: u8x16 = u8x16.splat(65)
+  vZ: u8x16 = u8x16.splat(90)
+  v32: u8x16 = u8x16.splat(32)
+  i = 0
+  while i < n {
+    va: u8x16 = u8x16.load.pad(a, i)
+    vb: u8x16 = u8x16.load.pad(b, i)
+    fa: u8x16 = ((va >= vA) && (va <= vZ)).select(va + v32, va)
+    fb: u8x16 = ((vb >= vA) && (vb <= vZ)).select(vb + v32, vb)
+    if !(fa == fb).all() { return false }
+    i += 16
+  }
+  return true
+}
+
+export pure fn trimStart(s: str): str {
+  lo = 0
+  hi = s.len
+  while lo < hi && (s.byte(lo) == 32 || s.byte(lo) == 9 || s.byte(lo) == 10 || s.byte(lo) == 13) { lo += 1 }
+  if lo == 0 { return s }
+  return s.slice(lo, hi)
+}
+
+export pure fn trimEnd(s: str): str {
+  hi = s.len
+  while hi > 0 && (s.byte(hi - 1) == 32 || s.byte(hi - 1) == 9 || s.byte(hi - 1) == 10 || s.byte(hi - 1) == 13) { hi -= 1 }
+  if hi == s.len { return s }
+  return s.slice(0, hi)
+}
+
+export pure fn trim(s: str): str {
+  lo = 0
+  hi = s.len
+  while lo < hi && (s.byte(lo) == 32 || s.byte(lo) == 9 || s.byte(lo) == 10 || s.byte(lo) == 13) { lo += 1 }
+  while hi > lo && (s.byte(hi - 1) == 32 || s.byte(hi - 1) == 9 || s.byte(hi - 1) == 10 || s.byte(hi - 1) == 13) { hi -= 1 }
+  if lo == 0 && hi == s.len { return s }
+  return s.slice(lo, hi)
+}
+
+export pure fn stripPrefix(s: str, pre: str): str {
+  if pre.len == 0 || !s.starts(pre) { return s }
+  return s.slice(pre.len, s.len)
+}
+
+export pure fn stripSuffix(s: str, suf: str): str {
+  if suf.len == 0 || !s.ends(suf) { return s }
+  return s.slice(0, s.len - suf.len)
+}
+
+export pure fn before(s: str, delim: str): str {
+  idx = s.indexOf(delim)
+  if idx < 0 { return s }
+  return s.slice(0, idx)
+}
+
+export pure fn after(s: str, delim: str): str {
+  idx = s.indexOf(delim)
+  if idx < 0 { return "" }
+  return s.slice(idx + delim.len, s.len)
+}

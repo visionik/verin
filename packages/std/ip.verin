@@ -72,6 +72,17 @@ export pure fn parseV4(raw: str): int {
   return parseV4Range(raw, 0, raw.len)
 }
 
+export pure fn parse(raw: str): any {
+  if !looksLikeV6(raw, 0, raw.len) {
+    v4 = parseV4Range(raw, 0, raw.len)
+    if v4 < 0 { return null }
+    return { version: 4, v4: v4 }
+  }
+  b6 = parseV6(raw)
+  if b6.len != 16 { return null }
+  return { version: 6, bytes: b6 }
+}
+
 /// Parses an IPv6 address in raw[start..end) into 8x16-bit register words (g0 = -1 if invalid).
 /// Zero heap allocations across LLVM Native & Fast WASM!
 pure fn parseV6Words(raw: str, start: int, endIn: int): IpV6Words {

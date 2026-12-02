@@ -117,6 +117,7 @@ const ENGINE_FILES = [
   "otel.ts",
   "flow.ts",
   "docgen.ts",
+  "std-linker.ts",
   "modules.ts",
   "host.ts",
   "verify.ts",

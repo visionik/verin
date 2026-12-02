@@ -1,0 +1,311 @@
+/// Pure single-source Verin stdlib: Binary/text encodings (`packages/std/encoding.verin`).
+/// Hardware-portable `u8x16` SIMD hex encoder & ASCII UTF-8 fast-skip validator,
+/// plus Base64, Base64URL, and RFC 3986 URI percent-encoding. Zero capabilities.
+
+pure fn hexNib(c: int): int {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  return -1
+}
+
+/// Portable `u8x16` SIMD lowercase hex encoder (16 bytes -> 32 ASCII hex chars per vector iter).
+export pure fn hexEncode(input: any): str {
+  b = bytes(input)
+  n = b.len
+  if n == 0 { return "" }
+  hexLut: u8x16 = u8x16(48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 97, 98, 99, 100, 101, 102)
+  out = u8[n * 2]
+  i = 0
+  while i < n {
+    chunk: u8x16 = u8x16.load.pad(b, i)
+    hiNib: u8x16 = chunk.shr.u(4)
+    loNib: u8x16 = chunk.and(15)
+    hiAscii: u8x16 = hexLut.swizzle(hiNib)
+    loAscii: u8x16 = hexLut.swizzle(loNib)
+    outLo: u8x16 = hiAscii.zip.lo(loAscii)
+    outHi: u8x16 = hiAscii.zip.hi(loAscii)
+    rem = n - i
+    if rem >= 16 {
+      outLo.store(out, i * 2)
+      outHi.store(out, i * 2 + 16)
+    } else {
+      outLo.store.part(out, i * 2, rem * 2)
+      if rem > 8 {
+        outHi.store.part(out, i * 2 + 16, (rem - 8) * 2)
+      }
+    }
+    i += 16
+  }
+  return out.str()
+}
+
+/// Strict hex decoder ignoring ASCII whitespace, returning `u8[]` (or `null` on odd digit count or invalid char).
+export pure fn hexDecode(s: str): any {
+  n = s.len
+  // Count hex digits (ignoring spaces, tabs, CR, LF) so multi-line `<<<hex ... hex>>>` blocks work!
+  digits = 0
+  hasWs = false
+  for i in 0..n {
+    c = s.byte(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      hasWs = true
+    } else {
+      digits += 1
+    }
+  }
+  if digits.and(1) != 0 { return null }
+  outLen = digits.shr.u(1)
+  out = u8[outLen]
+  if !hasWs {
+    i = 0
+    while i < outLen {
+      hi = hexNib(s.byte(i * 2))
+      lo = hexNib(s.byte(i * 2 + 1))
+      if hi < 0 || lo < 0 { return null }
+      out[i] = hi.shl(4).or(lo)
+      i += 1
+    }
+    return out
+  }
+  o = 0
+  hiNib = -1
+  for i in 0..n {
+    c = s.byte(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 { continue }
+    nib = hexNib(c)
+    if nib < 0 { return null }
+    if hiNib < 0 {
+      hiNib = nib
+    } else {
+      out[o] = hiNib.shl(4).or(nib)
+      o += 1
+      hiNib = -1
+    }
+  }
+  return out
+}
+
+pure fn b64Char(idx: int, urlSafe: bool): int {
+  if idx < 26 { return 65 + idx }
+  if idx < 52 { return 97 + (idx - 26) }
+  if idx < 62 { return 48 + (idx - 52) }
+  if idx == 62 { return urlSafe ? 45 : 43 }
+  return urlSafe ? 95 : 47
+}
+
+pure fn b64Val(c: int, urlSafe: bool): int {
+  if c >= 65 && c <= 90 { return c - 65 }
+  if c >= 97 && c <= 122 { return c - 97 + 26 }
+  if c >= 48 && c <= 57 { return c - 48 + 52 }
+  if urlSafe {
+    if c == 45 { return 62 }
+    if c == 95 { return 63 }
+  } else {
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+  }
+  return -1
+}
+
+pure fn b64EncodeImpl(input: any, urlSafe: bool): str {
+  b = bytes(input)
+  n = b.len
+  if n == 0 { return "" }
+  fullGroups = int(n / 3)
+  rem = n - fullGroups * 3
+  outLen = fullGroups * 4
+  if rem == 1 { outLen += urlSafe ? 2 : 4 }
+  else if rem == 2 { outLen += urlSafe ? 3 : 4 }
+  out = u8[outLen]
+  i = 0
+  o = 0
+  while i + 3 <= n {
+    b0 = b[i]
+    b1 = b[i + 1]
+    b2 = b[i + 2]
+    out[o] = b64Char(b0.shr.u(2), urlSafe)
+    out[o + 1] = b64Char(b0.and(3).shl(4).or(b1.shr.u(4)), urlSafe)
+    out[o + 2] = b64Char(b1.and(15).shl(2).or(b2.shr.u(6)), urlSafe)
+    out[o + 3] = b64Char(b2.and(63), urlSafe)
+    i += 3
+    o += 4
+  }
+  if rem == 1 {
+    b0 = b[i]
+    out[o] = b64Char(b0.shr.u(2), urlSafe)
+    out[o + 1] = b64Char(b0.and(3).shl(4), urlSafe)
+    if !urlSafe {
+      out[o + 2] = 61
+      out[o + 3] = 61
+    }
+  } else if rem == 2 {
+    b0 = b[i]
+    b1 = b[i + 1]
+    out[o] = b64Char(b0.shr.u(2), urlSafe)
+    out[o + 1] = b64Char(b0.and(3).shl(4).or(b1.shr.u(4)), urlSafe)
+    out[o + 2] = b64Char(b1.and(15).shl(2), urlSafe)
+    if !urlSafe {
+      out[o + 3] = 61
+    }
+  }
+  return out.str()
+}
+
+export pure fn base64Encode(input: any): str {
+  return b64EncodeImpl(input, false)
+}
+
+export pure fn base64UrlEncode(input: any): str {
+  return b64EncodeImpl(input, true)
+}
+
+pure fn b64DecodeImpl(s: str, urlSafe: bool): any {
+  lo = 0
+  hi = s.len
+  while lo < hi && (s.byte(lo) == 32 || s.byte(lo) == 9 || s.byte(lo) == 10 || s.byte(lo) == 13) { lo += 1 }
+  while hi > lo && (s.byte(hi - 1) == 32 || s.byte(hi - 1) == 9 || s.byte(hi - 1) == 10 || s.byte(hi - 1) == 13) { hi -= 1 }
+  // Strip up to 2 trailing '=' padding chars
+  pad = 0
+  while hi > lo && pad < 2 && s.byte(hi - 1) == 61 {
+    hi -= 1
+    pad += 1
+  }
+  n = hi - lo
+  if n == 0 { return u8[0] }
+  if n.and(3) == 1 { return null }
+  full = int(n / 4)
+  rem = n - full * 4
+  outLen = full * 3 + (rem == 2 ? 1 : rem == 3 ? 2 : 0)
+  out = u8[outLen]
+  i = lo
+  o = 0
+  while i + 4 <= hi {
+    v0 = b64Val(s.byte(i), urlSafe)
+    v1 = b64Val(s.byte(i + 1), urlSafe)
+    v2 = b64Val(s.byte(i + 2), urlSafe)
+    v3 = b64Val(s.byte(i + 3), urlSafe)
+    if v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0 { return null }
+    out[o] = v0.shl(2).or(v1.shr.u(4))
+    out[o + 1] = v1.and(15).shl(4).or(v2.shr.u(2))
+    out[o + 2] = v2.and(3).shl(6).or(v3)
+    i += 4
+    o += 3
+  }
+  if rem == 2 {
+    v0 = b64Val(s.byte(i), urlSafe)
+    v1 = b64Val(s.byte(i + 1), urlSafe)
+    if v0 < 0 || v1 < 0 { return null }
+    out[o] = v0.shl(2).or(v1.shr.u(4))
+  } else if rem == 3 {
+    v0 = b64Val(s.byte(i), urlSafe)
+    v1 = b64Val(s.byte(i + 1), urlSafe)
+    v2 = b64Val(s.byte(i + 2), urlSafe)
+    if v0 < 0 || v1 < 0 || v2 < 0 { return null }
+    out[o] = v0.shl(2).or(v1.shr.u(4))
+    out[o + 1] = v1.and(15).shl(4).or(v2.shr.u(2))
+  }
+  return out
+}
+
+export pure fn base64Decode(s: str): any {
+  return b64DecodeImpl(s, false)
+}
+
+export pure fn base64UrlDecode(s: str): any {
+  return b64DecodeImpl(s, true)
+}
+
+/// Strict RFC 3629 UTF-8 validator with `u8x16` SIMD 16-byte ASCII fast-skip.
+export pure fn utf8Valid(input: any): bool {
+  b = bytes(input)
+  n = b.len
+  i = 0
+  vHi: u8x16 = u8x16.splat(128)
+  vZero: u8x16 = u8x16.zero()
+  while i < n {
+    if i + 16 <= n {
+      chunk: u8x16 = u8x16.load(b, i)
+      if (chunk.and(vHi) == vZero).all() {
+        i += 16
+        continue
+      }
+    }
+    b0 = b[i]
+    if b0 < 128 {
+      i += 1
+      continue
+    }
+    if b0 >= 194 && b0 <= 223 {
+      if i + 1 >= n || b[i + 1].and(192) != 128 { return false }
+      i += 2
+    } else if b0 >= 224 && b0 <= 239 {
+      if i + 2 >= n { return false }
+      b1 = b[i + 1]
+      b2 = b[i + 2]
+      if b1.and(192) != 128 || b2.and(192) != 128 { return false }
+      if b0 == 224 && b1 < 160 { return false }
+      if b0 == 237 && b1 >= 160 { return false }
+      i += 3
+    } else if b0 >= 240 && b0 <= 244 {
+      if i + 3 >= n { return false }
+      b1 = b[i + 1]
+      b2 = b[i + 2]
+      b3 = b[i + 3]
+      if b1.and(192) != 128 || b2.and(192) != 128 || b3.and(192) != 128 { return false }
+      if b0 == 240 && b1 < 144 { return false }
+      if b0 == 244 && b1 >= 144 { return false }
+      i += 4
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+pure fn hexUpper(v: int): int {
+  return v < 10 ? 48 + v : 55 + v
+}
+
+pure fn isUriUnreserved(c: int): bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126
+}
+
+/// RFC 3986 percent-encoder (`encodeURIComponent`-compatible unreserved set).
+export pure fn uriEncode(s: str): str {
+  n = s.len
+  sb = str.builder(cap: n + 16)
+  for i in 0..n {
+    c = s.byte(i)
+    if isUriUnreserved(c) {
+      sb.push.byte(c)
+    } else {
+      sb.push.byte(37)
+      sb.push.byte(hexUpper(c.shr.u(4)))
+      sb.push.byte(hexUpper(c.and(15)))
+    }
+  }
+  return sb.str()
+}
+
+/// RFC 3986 percent-decoder.
+export pure fn uriDecode(s: str): str {
+  n = s.len
+  sb = str.builder(cap: n)
+  i = 0
+  while i < n {
+    c = s.byte(i)
+    if c == 37 && i + 2 < n {
+      hi = hexNib(s.byte(i + 1))
+      lo = hexNib(s.byte(i + 2))
+      if hi >= 0 && lo >= 0 {
+        sb.push.byte(hi.shl(4).or(lo))
+        i += 3
+        continue
+      }
+    }
+    sb.push.byte(c)
+    i += 1
+  }
+  return sb.str()
+}

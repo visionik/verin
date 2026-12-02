@@ -2,11 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import type { ConstDecl, ContractDecl, EnumDecl, FnDecl, PolicyDecl, Program, StructDecl, TraitDecl } from "./ast.ts";
 import { parse } from "./parser.ts";
+import { linkStdlib } from "./std-linker.ts";
 
 export interface ModuleResolveOptions {
   baseDir?: string;
   modulePaths?: string[];
   virtualModules?: Record<string, string>;
+  disableStdLink?: boolean;
 }
 
 function defaultAlias(specifier: string): string {
@@ -39,12 +41,21 @@ function resolveModuleFile(
     candidates.push(resolve(baseDir, specifier, "index.verin"));
     candidates.push(resolve(baseDir, specifier, "index.st"));
   } else {
-    // Package import like `use acp/client` -> searches modulePaths, ./packages, ./lib, ./modules
+    // Package import like `use acp/client` -> searches modulePaths, ./packages, ./lib, ./modules, plus built-in packages/
+    const builtinPkgRoots: string[] = [];
+    try {
+      if (typeof import.meta?.url === "string" && import.meta.url.startsWith("file://")) {
+        builtinPkgRoots.push(join(decodeURIComponent(new URL("..", import.meta.url).pathname), "packages"));
+      }
+    } catch {
+      // ignore in restricted environments
+    }
     const roots = [
       ...modulePaths,
       join(baseDir, "packages"),
       join(baseDir, "lib"),
       join(baseDir, "modules"),
+      ...builtinPkgRoots,
       join(process.cwd(), "packages"),
       join(process.cwd(), "lib"),
       join(process.cwd(), "modules"),
@@ -79,7 +90,10 @@ export function resolveProgramImports(
   options: ModuleResolveOptions = {},
   visited = new Set<string>(),
 ): Program {
-  if (!program.imports || program.imports.length === 0) return program;
+  const isRootCall = visited.size === 0;
+  if (!program.imports || program.imports.length === 0) {
+    return isRootCall ? linkStdlib(program, options) : program;
+  }
 
   const baseDir = options.baseDir ?? process.cwd();
   const modulePaths = options.modulePaths ?? [];
@@ -248,7 +262,7 @@ export function resolveProgramImports(
     }
   }
 
-  return {
+  const merged: Program = {
     ...program,
     uses: Array.from(mergedUses),
     consts: [...importedConsts, ...(program.consts ?? [])],
@@ -267,4 +281,5 @@ export function resolveProgramImports(
     protocols: importedProtocols,
     edges: importedEdges,
   };
+  return isRootCall ? linkStdlib(merged, options) : merged;
 }

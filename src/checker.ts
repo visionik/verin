@@ -16,6 +16,7 @@ import { parseAndValidateWat } from "./wat.ts";
 import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
 import { lowerImplProtocols } from "./protocols.ts";
 import { ALL_SIMD_TYPES, lowerSimdLayouts, validateSimdProgram } from "./simd.ts";
+import { linkStdlib, pruneUnusedStdFns } from "./std-linker.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -300,7 +301,9 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = lowerCompoundStates(effectiveProgram, diagnostics);
   effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
   effectiveProgram = lowerImplProtocols(effectiveProgram, diagnostics);
+  effectiveProgram = linkStdlib(effectiveProgram);
   effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
+  effectiveProgram = pruneUnusedStdFns(effectiveProgram);
   effectiveProgram = synthesizeFrameCodecs(effectiveProgram);
   effectiveProgram = lowerBitsets(effectiveProgram, diagnostics);
   effectiveProgram = lowerSimdLayouts(effectiveProgram);
