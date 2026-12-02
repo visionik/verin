@@ -582,7 +582,11 @@ export pure fn crc32c(input: any): int {
   return toU32Int(c.xor(4294967295))
 }
 
-/// Portable `u32x4` SIMD xxHash32 non-cryptographic hash (bit-exact with reference XXH32).
+const XXH_HEX_LO: bytes = bytes.hex.decode(<<<hex
+30313233343536373839616263646566
+hex>>>)
+
+/// Portable `u32x4` SIMD xxHash32 non-cryptographic hash (4x unrolled via `u8x32.load`, bit-exact with reference XXH32).
 export pure fn xxhash32(input: any, seed: int = 0): int {
   b = bytes(input)
   n = b.len
@@ -602,12 +606,23 @@ export pure fn xxhash32(input: any, seed: int = 0): int {
       seed,
       seed.wrap.sub(p1)
     )
-    limit = n - 16
-    while p <= limit {
+    while p + 64 <= n {
+      wA: u32x8 = u8x32.load(b, p).as.u32x8()
+      wB: u32x8 = u8x32.load(b, p + 32).as.u32x8()
+      v = v + wA.lo() * vp2
+      v = v.shl(13).or(v.shr.u(19)) * vp1
+      v = v + wA.hi() * vp2
+      v = v.shl(13).or(v.shr.u(19)) * vp1
+      v = v + wB.lo() * vp2
+      v = v.shl(13).or(v.shr.u(19)) * vp1
+      v = v + wB.hi() * vp2
+      v = v.shl(13).or(v.shr.u(19)) * vp1
+      p += 64
+    }
+    while p + 16 <= n {
       inp: u32x4 = u8x16.load(b, p).as.u32x4()
       v = v + inp * vp2
-      v = v.shl(13).or(v.shr.u(19))
-      v = v * vp1
+      v = v.shl(13).or(v.shr.u(19)) * vp1
       p += 16
     }
     h32 = v[0].rotl(1).wrap.add(v[1].rotl(7)).wrap.add(v[2].rotl(12)).wrap.add(v[3].rotl(18))
@@ -630,10 +645,9 @@ export pure fn xxhash32(input: any, seed: int = 0): int {
 }
 
 pure fn add64(var aLo: u32, var aHi: u32, bLo: u32, bHi: u32) {
-  s0 = aLo.and(65535) + bLo.and(65535)
-  s1 = aLo.shr.u(16) + bLo.shr.u(16) + s0.shr.u(16)
-  aLo = s0.and(65535).or(s1.shl(16))
-  aHi = aHi.wrap.add(bHi).wrap.add(s1.shr.u(16))
+  sum: u32 = aLo.wrap.add(bLo)
+  aHi = aHi.wrap.add(bHi).wrap.add(sum < aLo ? 1 : 0)
+  aLo = sum
 }
 
 pure fn mul64(var aLo: u32, var aHi: u32, bLo: u32, bHi: u32) {
@@ -703,6 +717,8 @@ export pure fn xxhash64(input: any, seed: int = 0): str {
     vvLo: u32x4 = u32x4(v1Lo, v2Lo, sLo, v4Lo)
     vvHi: u32x4 = u32x4(v1Hi, v2Hi, sHi, v4Hi)
     vMask: u32x4 = u32x4.splat(65535)
+    vOne: u32x4 = u32x4.splat(1)
+    vZero: u32x4 = u32x4.zero()
     vp2L0: u32x4 = u32x4.splat(60239)
     vp2L1: u32x4 = u32x4.splat(10196)
     vp2L: u32x4 = u32x4.splat(668265295)
@@ -714,42 +730,40 @@ export pure fn xxhash64(input: any, seed: int = 0): str {
 
     limit = n - 32
     while p <= limit {
-      w0: u32x4 = u8x16.load(b, p).as.u32x4()
-      w1: u32x4 = u8x16.load(b, p + 16).as.u32x4()
+      w32: u32x8 = u8x32.load(b, p).as.u32x8()
+      w0: u32x4 = w32.lo()
+      w1: u32x4 = w32.hi()
       kLo: u32x4 = w0.unzip.even(w1)
       kHi: u32x4 = w0.unzip.odd(w1)
 
-      // k = k * P2 (exact 64-bit multiply across 4 lanes)
+      // k = k * P2 (direct low multiply + exact carry-high)
+      mkLo: u32x4 = kLo * vp2L
       ka0: u32x4 = kLo.and(vMask)
       ka1: u32x4 = kLo.shr.u(16)
       kp00: u32x4 = ka0 * vp2L0
       kp01: u32x4 = ka0 * vp2L1
       kp10: u32x4 = ka1 * vp2L0
-      kp11: u32x4 = ka1 * vp2L1
       kmid: u32x4 = kp00.shr.u(16) + kp01.and(vMask) + kp10.and(vMask)
-      mkLo: u32x4 = kp00.and(vMask).or(kmid.shl(16))
-      mkHi: u32x4 = kp11 + kp01.shr.u(16) + kp10.shr.u(16) + kmid.shr.u(16) + kLo * vp2H + kHi * vp2L
+      mkHi: u32x4 = ka1 * vp2L1 + kp01.shr.u(16) + kp10.shr.u(16) + kmid.shr.u(16) + kLo * vp2H + kHi * vp2L
 
-      // vv = vv + mk (exact 64-bit add across 4 lanes)
-      as0: u32x4 = vvLo.and(vMask) + mkLo.and(vMask)
-      as1: u32x4 = vvLo.shr.u(16) + mkLo.shr.u(16) + as0.shr.u(16)
-      sumLo: u32x4 = as0.and(vMask).or(as1.shl(16))
-      sumHi: u32x4 = vvHi + mkHi + as1.shr.u(16)
+      // vv = vv + mk (4-op exact unsigned-carry 64-bit add across 4 lanes)
+      sumLo: u32x4 = vvLo + mkLo
+      carry: u32x4 = (sumLo < vvLo).select(vOne, vZero)
+      sumHi: u32x4 = vvHi + mkHi + carry
 
       // rotl64(sum, 31)
       rotLo: u32x4 = sumLo.shl(31).or(sumHi.shr.u(1))
       rotHi: u32x4 = sumHi.shl(31).or(sumLo.shr.u(1))
 
       // vv = rot * P1
+      vvLo = rotLo * vp1L
       ra0: u32x4 = rotLo.and(vMask)
       ra1: u32x4 = rotLo.shr.u(16)
       rp00: u32x4 = ra0 * vp1L0
       rp01: u32x4 = ra0 * vp1L1
       rp10: u32x4 = ra1 * vp1L0
-      rp11: u32x4 = ra1 * vp1L1
       rmid: u32x4 = rp00.shr.u(16) + rp01.and(vMask) + rp10.and(vMask)
-      vvLo = rp00.and(vMask).or(rmid.shl(16))
-      vvHi = rp11 + rp01.shr.u(16) + rp10.shr.u(16) + rmid.shr.u(16) + rotLo * vp1H + rotHi * vp1L
+      vvHi = ra1 * vp1L1 + rp01.shr.u(16) + rp10.shr.u(16) + rmid.shr.u(16) + rotLo * vp1H + rotHi * vp1L
       p += 32
     }
 
@@ -824,13 +838,12 @@ export pure fn xxhash64(input: any, seed: int = 0): str {
   mul64(hLo, hHi, 2654435833, 374761393)
   hLo = hLo.xor(hHi)
 
+  tbl = XXH_HEX_LO
   out = u8[16]
   for k in 0..8 {
     sh = (7 - k).shl(2)
-    nh = hHi.shr.u(sh).and(15)
-    out[k] = nh < 10 ? 48 + nh : 87 + nh
-    nl = hLo.shr.u(sh).and(15)
-    out[k + 8] = nl < 10 ? 48 + nl : 87 + nl
+    out[k] = tbl[hHi.shr.u(sh).and(15)]
+    out[k + 8] = tbl[hLo.shr.u(sh).and(15)]
   }
   return out.str()
 }
