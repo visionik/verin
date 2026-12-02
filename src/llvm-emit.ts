@@ -8456,10 +8456,6 @@ class LlvmFnBuilder {
         const d = this.emitNumExpr(expr.args[0]);
         const r = this.fresh("pbi"); this.emit(`${r} = call i64 @verin_str_builder_push_int(ptr %m, i64 ${recv}, double ${d})`); return r;
       }
-      if (ns === "push" && m === "hex" && expr.args.length === 1) {
-        const d = this.emitNumExpr(expr.args[0]);
-        const r = this.fresh("pbh"); this.emit(`${r} = call i64 @verin_str_builder_push_hex(ptr %m, i64 ${recv}, double ${d})`); return r;
-      }
       // Generic 2-dot method dispatch (`b.hex.encode`, `b.base64.encode`, `b.utf8.valid`, `b.find.bytes`, `b.find.any`, `a.heap.push`, `a.heap.pop`, `bs.first.one`, `bs.first.zero`, `c.take.digits`, `c.take.ident`, `c.read.uleb128`, `c.read.varint`, `c.read.zigzag`, `c.read.bits`, `b.push.uleb128`, `b.push.varint`, `b.push.zigzag`, `u8.is.*`)
       const argsL = this.fresh("m2args");
       this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
@@ -14934,7 +14930,6 @@ entry:
     `declare i64 @verin_str_builder_push(ptr, i64, i64)`,
     `declare i64 @verin_str_builder_push_byte(ptr, i64, i32)`,
     `declare i64 @verin_str_builder_push_int(ptr, i64, double)`,
-    `declare i64 @verin_str_builder_push_hex(ptr, i64, double)`,
     `declare i64 @verin_str_builder_push_slice(ptr, i64, i64, i32, i32)`,
     `declare i64 @verin_str_builder_str(ptr, i64)`,
     `declare i32 @verin_str_matches(ptr, i64, i64)`,

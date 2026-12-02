@@ -4989,29 +4989,7 @@ VerinVal verin_str_builder_push_slice(VerinRtHeader* h, VerinVal b, VerinVal sv,
   return verin_tbuf_push(h, b, verin_str_slice3(h, sv, lo, hi));
 }
 
-VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v) {
-  static const char HEX[] = "0123456789abcdef";
-  char tmp[24];
-  char rev[24];
-  uint64_t uv = (uint64_t)(int64_t)v;
-  uint32_t rlen = 0;
-  do {
-    rev[rlen++] = HEX[uv & 15u];
-    uv >>= 4;
-  } while (uv != 0);
-  uint32_t len = 0;
-  while (rlen > 0) tmp[len++] = rev[--rlen];
-  if (__builtin_expect(verin_is_tbuf_v(b), 1)) {
-    VerinTypedBuf* tb = verin_as_tbuf(b);
-    if (__builtin_expect(tb->len + len > tb->cap || (tb->flags & VERIN_TBUF_SLICE), 0)) {
-      verin_tbuf_grow(h, tb, tb->len + len);
-    }
-    memcpy(tb->data + tb->len, tmp, len);
-    tb->len += len;
-    return b;
-  }
-  return verin_str_builder_push(h, b, verin_str_lit(h, tmp, len));
-}
+// verin_str_builder_push_hex migrated to packages/std/str.verin
 
 VerinVal verin_str_builder_str(VerinRtHeader* h, VerinVal b) {
   if (__builtin_expect(verin_is_tbuf_v(b), 1)) return verin_tbuf_to_str(h, b);

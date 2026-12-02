@@ -10,8 +10,11 @@ pure fn hexDig(b: int): int {
 
 /// Consumes and returns a contiguous run of ASCII digits `[0-9]*`.
 export pure fn takeDigits(c: any): str {
+  b0 = c.peek.byte()
+  if b0 < 48 || b0 > 57 { return "" }
   sb = str.builder(cap: 32)
-  while !c.eof() {
+  sb.push.byte(c.next.byte())
+  while true {
     b = c.peek.byte()
     if b >= 48 && b <= 57 { sb.push.byte(c.next.byte()) }
     else { break }
@@ -21,14 +24,13 @@ export pure fn takeDigits(c: any): str {
 
 /// Consumes and returns an ASCII identifier `[A-Za-z_][A-Za-z0-9_]*` (or `""`).
 export pure fn takeIdent(c: any): str {
-  if c.eof() { return "" }
   b0 = c.peek.byte()
   if !((b0 >= 65 && b0 <= 90) || (b0 >= 97 && b0 <= 122) || b0 == 95) {
     return ""
   }
   sb = str.builder(cap: 32)
   sb.push.byte(c.next.byte())
-  while !c.eof() {
+  while true {
     b = c.peek.byte()
     if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 {
       sb.push.byte(c.next.byte())
@@ -41,11 +43,18 @@ export pure fn takeIdent(c: any): str {
 
 /// Consumes and returns bytes until any byte in `setIn` is encountered (or EOF).
 export pure fn takeUntilAny(c: any, setIn: any): str {
-  sb = str.builder(cap: 64)
   set = bytes(setIn)
   sn = set.len
+  if sn == 1 {
+    return c.take.until(set[0])
+  }
+  sb = str.builder(cap: 64)
   if sn == 0 {
-    while !c.eof() { sb.push.byte(c.next.byte()) }
+    while true {
+      b = c.next.byte()
+      if b < 0 { break }
+      sb.push.byte(b)
+    }
     return sb.str()
   }
   if sn <= 4 {
@@ -53,18 +62,18 @@ export pure fn takeUntilAny(c: any, setIn: any): str {
     s1 = sn > 1 ? set[1] : s0
     s2 = sn > 2 ? set[2] : s0
     s3 = sn > 3 ? set[3] : s0
-    while !c.eof() {
+    while true {
       b = c.peek.byte()
-      if b == s0 || b == s1 || b == s2 || b == s3 { break }
+      if b < 0 || b == s0 || b == s1 || b == s2 || b == s3 { break }
       sb.push.byte(c.next.byte())
     }
     return sb.str()
   }
   tbl = u8[256]
   for k in 0..sn { tbl[set[k]] = 1 }
-  while !c.eof() {
+  while true {
     b = c.peek.byte()
-    if tbl[b] != 0 { break }
+    if b < 0 || tbl[b] != 0 { break }
     sb.push.byte(c.next.byte())
   }
   return sb.str()
@@ -81,7 +90,7 @@ export pure fn skipWhileIn(c: any, setIn: any): int {
     s1 = sn > 1 ? set[1] : s0
     s2 = sn > 2 ? set[2] : s0
     s3 = sn > 3 ? set[3] : s0
-    while !c.eof() {
+    while true {
       b = c.peek.byte()
       if b == s0 || b == s1 || b == s2 || b == s3 { _ = c.next.byte() }
       else { break }
@@ -90,9 +99,9 @@ export pure fn skipWhileIn(c: any, setIn: any): int {
   }
   tbl = u8[256]
   for k in 0..sn { tbl[set[k]] = 1 }
-  while !c.eof() {
+  while true {
     b = c.peek.byte()
-    if tbl[b] != 0 { _ = c.next.byte() }
+    if b >= 0 && tbl[b] != 0 { _ = c.next.byte() }
     else { break }
   }
   return c.pos - lo
@@ -100,11 +109,11 @@ export pure fn skipWhileIn(c: any, setIn: any): int {
 
 /// Reads an unsigned base-10 integer from the cursor (or `null` if no digit at cursor).
 export pure fn readU64Dec(c: any): any {
-  if c.eof() { return null }
   b0 = c.peek.byte()
   if b0 < 48 || b0 > 57 { return null }
-  acc = 0
-  while !c.eof() {
+  acc = b0 - 48
+  _ = c.next.byte()
+  while true {
     b = c.peek.byte()
     if b < 48 || b > 57 { break }
     acc = acc * 10 + (b - 48)
@@ -115,10 +124,11 @@ export pure fn readU64Dec(c: any): any {
 
 /// Reads an unsigned hexadecimal integer from the cursor (or `null` if no hex digit at cursor).
 export pure fn readU64Hex(c: any): any {
-  if c.eof() { return null }
-  if hexDig(c.peek.byte()) < 0 { return null }
-  acc = 0
-  while !c.eof() {
+  d0 = hexDig(c.peek.byte())
+  if d0 < 0 { return null }
+  acc = d0
+  _ = c.next.byte()
+  while true {
     d = hexDig(c.peek.byte())
     if d < 0 { break }
     acc = acc * 16 + d
@@ -129,14 +139,25 @@ export pure fn readU64Hex(c: any): any {
 
 /// Reads an unsigned LEB128 varint from the cursor (or `null` on EOF/overflow).
 export pure fn readUleb128(c: any): any {
-  if c.eof() { return null }
-  acc = 0.0
-  mult = 1.0
-  shift = 0
-  while !c.eof() && shift < 64 {
+  b0 = c.next.byte()
+  if b0 < 0 { return null }
+  if b0 < 128 { return b0 }
+  acc = b0.and(127)
+  shift = 7
+  while shift < 28 {
     b = c.next.byte()
-    acc = acc + float(b.and(127)) * mult
-    if b.and(128) == 0 { return acc }
+    if b < 0 { return null }
+    acc = acc.or(b.and(127).shl(shift))
+    if b < 128 { return acc }
+    shift += 7
+  }
+  facc = float(acc)
+  mult = 268435456.0
+  while shift < 64 {
+    b = c.next.byte()
+    if b < 0 { return null }
+    facc = facc + float(b.and(127)) * mult
+    if b < 128 { return facc }
     mult = mult * 128.0
     shift += 7
   }
@@ -147,6 +168,11 @@ export pure fn readUleb128(c: any): any {
 export pure fn readZigzag(c: any): any {
   u = readUleb128(c)
   if u == null { return null }
+  if u < 2147483648 {
+    ui = int(u)
+    half = ui.shr.u(1)
+    return ui.and(1) == 0 ? half : -1 - half
+  }
   if int(u % 2) == 0 { return math.floor(u / 2) }
   return 0 - math.floor((u + 1) / 2)
 }

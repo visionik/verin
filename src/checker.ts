@@ -1218,8 +1218,8 @@ export function check(rawProgram: Program): CheckedProgram {
             message: `View '${viewName}' must be read-only and cannot mutate var '${e.args[0]!.name}' via '.heap.${m}()'`,
             span: e.span,
           });
-        } else if (fnName === "__std_bytes__copy" || fnName === "__std_bytes__pushUleb128" || fnName === "__std_bytes__pushZigzag") {
-          const m = fnName === "__std_bytes__copy" ? "copy" : fnName === "__std_bytes__pushUleb128" ? "push.uleb128" : "push.zigzag";
+        } else if (fnName === "__std_bytes__copy" || fnName === "__std_bytes__pushUleb128" || fnName === "__std_bytes__pushZigzag" || fnName === "__std_str__pushHex") {
+          const m = fnName === "__std_bytes__copy" ? "copy" : fnName === "__std_bytes__pushUleb128" ? "push.uleb128" : fnName === "__std_bytes__pushZigzag" ? "push.zigzag" : "push.hex";
           diagnostics.push({
             severity: "error",
             message: `View '${viewName}' must be read-only and cannot mutate var '${e.args[0]!.name}' via '.${m}()'`,

@@ -353,7 +353,6 @@ VerinVal verin_str_builder_new(VerinRtHeader* h);
 VerinVal verin_str_builder_push(VerinRtHeader* h, VerinVal b, VerinVal s);
 VerinVal verin_str_builder_push_byte(VerinRtHeader* h, VerinVal b, int32_t ch);
 VerinVal verin_str_builder_push_int(VerinRtHeader* h, VerinVal b, double v);
-VerinVal verin_str_builder_push_hex(VerinRtHeader* h, VerinVal b, double v);
 VerinVal verin_str_builder_push_slice(VerinRtHeader* h, VerinVal b, VerinVal sv, int32_t lo, int32_t hi);
 VerinVal verin_str_builder_str(VerinRtHeader* h, VerinVal b);
 int32_t verin_str_matches(VerinRtHeader* h, VerinVal s, VerinVal pat);

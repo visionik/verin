@@ -517,6 +517,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "push.uleb128": { mod: "bytes", fn: "pushUleb128", minArgs: 1, maxArgs: 1 },
   "push.varint": { mod: "bytes", fn: "pushUleb128", minArgs: 1, maxArgs: 1 },
   "push.zigzag": { mod: "bytes", fn: "pushZigzag", minArgs: 1, maxArgs: 1 },
+  "push.hex": { mod: "str", fn: "pushHex", minArgs: 1, maxArgs: 1 },
   "has.any": { mod: "str", fn: "hasAny", minArgs: 1, maxArgs: 1 },
   "starts.any": { mod: "str", fn: "startsAny", minArgs: 1, maxArgs: 1 },
   "ends.any": { mod: "str", fn: "endsAny", minArgs: 1, maxArgs: 1 },

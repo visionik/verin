@@ -4683,10 +4683,6 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.emitF64Expr(expr.args[0]);
         this.callImp("verin_str_builder_push_int", [I32, I64, F64], [I64]); return;
       }
-      if (mName === "push.hex" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitF64Expr(expr.args[0]);
-        this.callImp("verin_str_builder_push_hex", [I32, I64, F64], [I64]); return;
-      }
       if (mName.startsWith("push.") && mName.slice(5) in ENDIAN_MODES && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.i32(ENDIAN_MODES[mName.slice(5)]); this.emitF64Expr(expr.args[0]);
         this.callImp("verin_tbuf_push_endian", [I32, I64, I32, F64], [I64]); return;
