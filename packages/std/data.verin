@@ -2,26 +2,47 @@
 /// Portable `u8x16` SIMD zero-copy RFC 4180 CSV parser & NDJSON parser across all 3 engines.
 
 pure fn trimCell(s: str): str {
-  lo = 0
   hi = s.len
+  if hi == 0 { return s }
+  if s.byte(0) > 32 && s.byte(hi - 1) > 32 { return s }
+  lo = 0
   while lo < hi && (s.byte(lo) == 32 || s.byte(lo) == 9 || s.byte(lo) == 10 || s.byte(lo) == 13) { lo += 1 }
   while hi > lo && (s.byte(hi - 1) == 32 || s.byte(hi - 1) == 9 || s.byte(hi - 1) == 10 || s.byte(hi - 1) == 13) { hi -= 1 }
   if lo == 0 && hi == s.len { return s }
   return s.slice(lo, hi)
 }
 
-/// Portable `u8x16` SIMD scan to next `,`, `"`, `\n`, or `\r`.
+/// Portable `u8x16` -> 256-bit `u8x32` SIMD scan to next `,`, `"`, `\n`, or `\r`.
+/// Checks first 16 bytes with `u8x16` to avoid 256-bit setup on short CSV cells, then escalates to `u8x32`.
 pure fn scanCsvStop(s: str, posIn: int, n: int): int {
   i = posIn
-  vCom: u8x16 = u8x16.splat(44)
-  vQ: u8x16 = u8x16.splat(34)
-  vLf: u8x16 = u8x16.splat(10)
-  vCr: u8x16 = u8x16.splat(13)
-  while i + 16 <= n {
-    v: u8x16 = u8x16.load(s, i)
-    m: boolx16 = (v == vCom) || (v == vQ) || (v == vLf) || (v == vCr)
-    if m.any() { return i + m.first() }
+  if i + 16 <= n {
+    vCom: u8x16 = u8x16.splat(44)
+    vQ: u8x16 = u8x16.splat(34)
+    vLf: u8x16 = u8x16.splat(10)
+    vCr: u8x16 = u8x16.splat(13)
+    v0: u8x16 = u8x16.load(s, i)
+    m0: boolx16 = (v0 == vCom) || (v0 == vQ) || (v0 == vLf) || (v0 == vCr)
+    if m0.any() { return i + m0.first() }
     i += 16
+    if i + 32 <= n {
+      vCom32: u8x32 = u8x32.splat(44)
+      vQ32: u8x32 = u8x32.splat(34)
+      vLf32: u8x32 = u8x32.splat(10)
+      vCr32: u8x32 = u8x32.splat(13)
+      while i + 32 <= n {
+        v32: u8x32 = u8x32.load(s, i)
+        m32: boolx32 = (v32 == vCom32) || (v32 == vQ32) || (v32 == vLf32) || (v32 == vCr32)
+        if m32.any() { return i + m32.first() }
+        i += 32
+      }
+    }
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      m: boolx16 = (v == vCom) || (v == vQ) || (v == vLf) || (v == vCr)
+      if m.any() { return i + m.first() }
+      i += 16
+    }
   }
   while i < n {
     c = s.byte(i)
@@ -31,15 +52,26 @@ pure fn scanCsvStop(s: str, posIn: int, n: int): int {
   return i
 }
 
-/// Portable `u8x16` SIMD scan to next `"` inside a quoted CSV field.
+/// Portable 256-bit `u8x32` + `u8x16` SIMD scan to next `"` inside a quoted CSV field.
 pure fn scanQuote(s: str, posIn: int, n: int): int {
   i = posIn
-  vQ: u8x16 = u8x16.splat(34)
-  while i + 16 <= n {
-    v: u8x16 = u8x16.load(s, i)
-    m: boolx16 = v == vQ
-    if m.any() { return i + m.first() }
-    i += 16
+  if i + 32 <= n {
+    vQ32: u8x32 = u8x32.splat(34)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      m32: boolx32 = v32 == vQ32
+      if m32.any() { return i + m32.first() }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
+    vQ: u8x16 = u8x16.splat(34)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      m: boolx16 = v == vQ
+      if m.any() { return i + m.first() }
+      i += 16
+    }
   }
   while i < n {
     if s.byte(i) == 34 { return i }
@@ -48,15 +80,26 @@ pure fn scanQuote(s: str, posIn: int, n: int): int {
   return i
 }
 
-/// Portable `u8x16` SIMD scan to next `\n`.
+/// Portable 256-bit `u8x32` + `u8x16` SIMD scan to next `\n`.
 pure fn scanLf(s: str, posIn: int, n: int): int {
   i = posIn
-  vLf: u8x16 = u8x16.splat(10)
-  while i + 16 <= n {
-    v: u8x16 = u8x16.load(s, i)
-    m: boolx16 = v == vLf
-    if m.any() { return i + m.first() }
-    i += 16
+  if i + 32 <= n {
+    vLf32: u8x32 = u8x32.splat(10)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      m32: boolx32 = v32 == vLf32
+      if m32.any() { return i + m32.first() }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
+    vLf: u8x16 = u8x16.splat(10)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      m: boolx16 = v == vLf
+      if m.any() { return i + m.first() }
+      i += 16
+    }
   }
   while i < n {
     if s.byte(i) == 10 { return i }
@@ -65,155 +108,157 @@ pure fn scanLf(s: str, posIn: int, n: int): int {
   return i
 }
 
-/// Parses RFC 4180 CSV text into a list of records keyed by the trimmed header row.
+/// Parses one RFC 4180 CSV field starting at `st[0]` into `text`.
+/// Updates `st[0]` = next pos, `st[1]` = 0 (comma), 1 (newline), 2 (EOF).
+pure fn nextCsvCell(text: str, n: int, st: i32[]): str {
+  i = st[0]
+  if i >= n { st[1] = 2; return "" }
+  ch = text.byte(i)
+  if ch == 34 {
+    i += 1
+    qStart = i
+    qStop = scanQuote(text, i, n)
+    if qStop < n && !(qStop + 1 < n && text.byte(qStop + 1) == 34) {
+      cellStr = text.slice(qStart, qStop)
+      i = qStop + 1
+      if i < n {
+        nx = text.byte(i)
+        if nx == 44 { st[0] = i + 1; st[1] = 0; return cellStr }
+        if nx == 13 || nx == 10 {
+          st[0] = (nx == 13 && i + 1 < n && text.byte(i + 1) == 10) ? i + 2 : i + 1
+          st[1] = 1
+          return cellStr
+        }
+        sb = str.builder(cap: cellStr.len + 16)
+        sb.push(cellStr)
+        while i < n {
+          cc = text.byte(i)
+          if cc == 44 { st[0] = i + 1; st[1] = 0; return sb.str() }
+          if cc == 13 || cc == 10 {
+            st[0] = (cc == 13 && i + 1 < n && text.byte(i + 1) == 10) ? i + 2 : i + 1
+            st[1] = 1
+            return sb.str()
+          }
+          sb.push.byte(cc)
+          i += 1
+        }
+        st[0] = n; st[1] = 2
+        return sb.str()
+      }
+      st[0] = n; st[1] = 2
+      return cellStr
+    }
+    sb = str.builder(cap: 64)
+    if qStop > qStart { sb.push(text.slice(qStart, qStop)) }
+    i = qStop
+    while i < n {
+      if text.byte(i) == 34 {
+        if i + 1 < n && text.byte(i + 1) == 34 { sb.push.byte(34); i += 2 }
+        else { i += 1; break }
+      } else {
+        segEnd = scanQuote(text, i, n)
+        if segEnd > i { sb.push(text.slice(i, segEnd)) }
+        i = segEnd
+      }
+    }
+    if i < n {
+      nx = text.byte(i)
+      if nx == 44 { st[0] = i + 1; st[1] = 0; return sb.str() }
+      if nx == 13 || nx == 10 {
+        st[0] = (nx == 13 && i + 1 < n && text.byte(i + 1) == 10) ? i + 2 : i + 1
+        st[1] = 1
+        return sb.str()
+      }
+    }
+    st[0] = i; st[1] = i >= n ? 2 : 0
+    return sb.str()
+  }
+  start = i
+  stop = scanCsvStop(text, i, n)
+  if stop < n && text.byte(stop) == 34 {
+    sb = str.builder(cap: 64)
+    if stop > start { sb.push(text.slice(start, stop)) }
+    i = stop + 1
+    inQ = true
+    while i < n {
+      cc = text.byte(i)
+      if inQ {
+        if cc == 34 && i + 1 < n && text.byte(i + 1) == 34 { sb.push.byte(34); i += 2; continue }
+        if cc == 34 { inQ = false; i += 1; continue }
+        sb.push.byte(cc); i += 1
+      } else {
+        if cc == 44 { st[0] = i + 1; st[1] = 0; return sb.str() }
+        if cc == 13 || cc == 10 {
+          st[0] = (cc == 13 && i + 1 < n && text.byte(i + 1) == 10) ? i + 2 : i + 1
+          st[1] = 1
+          return sb.str()
+        }
+        sb.push.byte(cc); i += 1
+      }
+    }
+    st[0] = n; st[1] = 2
+    return sb.str()
+  }
+  cell = text.slice(start, stop)
+  if stop < n {
+    delim = text.byte(stop)
+    if delim == 44 { st[0] = stop + 1; st[1] = 0; return cell }
+    if delim == 13 {
+      st[0] = (stop + 1 < n && text.byte(stop + 1) == 10) ? stop + 2 : stop + 1
+      st[1] = 1
+      return cell
+    }
+    if delim == 10 { st[0] = stop + 1; st[1] = 1; return cell }
+  }
+  st[0] = stop; st[1] = 2
+  return cell
+}
+
+/// Parses RFC 4180 CSV text in a single streaming pass directly into records keyed by the trimmed header row.
 export pure fn csv(text: str): any {
   n = text.len
   if n == 0 { return [] }
-  rows = []
-  row = []
-  i = 0
-  while i < n {
-    ch = text.byte(i)
-    if ch == 34 {
-      // Quoted field
-      i += 1
-      qStart = i
-      qStop = scanQuote(text, i, n)
-      if qStop < n && !(qStop + 1 < n && text.byte(qStop + 1) == 34) {
-        // Fast path: no escaped "" inside quotes -> zero-copy slice!
-        cellStr = text.slice(qStart, qStop)
-        i = qStop + 1
-        // Consume any trailing chars until delimiter
-        if i < n {
-          nx = text.byte(i)
-          if nx == 44 {
-            row = row.push(cellStr)
-            i += 1
-          } else if nx == 13 || nx == 10 {
-            row = row.push(cellStr)
-            rows = rows.push(row)
-            row = []
-            if nx == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
-          } else {
-            sb = str.builder(cap: cellStr.len + 16)
-            sb.push(cellStr)
-            while i < n {
-              cc = text.byte(i)
-              if cc == 44 { row = row.push(sb.str()); i += 1; break }
-              if cc == 13 || cc == 10 {
-                row = row.push(sb.str())
-                rows = rows.push(row)
-                row = []
-                if cc == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
-                break
-              }
-              sb.push.byte(cc)
-              i += 1
-            }
-            if i >= n { row = row.push(sb.str()) }
+  st = i32[2]
+  st[0] = 0
+  st[1] = 0
+  hdr = []
+  while true {
+    cell = nextCsvCell(text, n, st)
+    hdr = hdr.push(trimCell(cell))
+    if st[1] == 0 {
+      if st[0] == n { hdr = hdr.push(""); break }
+      continue
+    }
+    break
+  }
+  hdrLen = hdr.len
+  if hdrLen == 0 || st[0] >= n { return [] }
+  out = []
+  while st[0] < n {
+    c0 = nextCsvCell(text, n, st)
+    if st[1] != 0 && c0 == "" { continue }
+    obj = {}
+    obj[hdr[0]] = c0
+    col = 1
+    if st[1] == 0 {
+      while true {
+        cv = nextCsvCell(text, n, st)
+        if col < hdrLen { obj[hdr[col]] = cv }
+        col += 1
+        if st[1] == 0 {
+          if st[0] == n {
+            if col < hdrLen { obj[hdr[col]] = "" }
+            col += 1
+            break
           }
-        } else {
-          row = row.push(cellStr)
+          continue
         }
-      } else {
-        // Escaped "" path
-        sb = str.builder(cap: 64)
-        if qStop > qStart { sb.push(text.slice(qStart, qStop)) }
-        i = qStop
-        while i < n {
-          if text.byte(i) == 34 {
-            if i + 1 < n && text.byte(i + 1) == 34 {
-              sb.push.byte(34)
-              i += 2
-            } else {
-              i += 1
-              break
-            }
-          } else {
-            segEnd = scanQuote(text, i, n)
-            if segEnd > i { sb.push(text.slice(i, segEnd)) }
-            i = segEnd
-          }
-        }
-        row = row.push(sb.str())
-        if i < n {
-          nx = text.byte(i)
-          if nx == 44 { i += 1 }
-          else if nx == 13 || nx == 10 {
-            rows = rows.push(row)
-            row = []
-            if nx == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
-          }
-        }
-      }
-    } else {
-      // Unquoted field: zero-copy SIMD scan to next delimiter!
-      start = i
-      stop = scanCsvStop(text, i, n)
-      if stop < n && text.byte(stop) == 34 {
-        // Rare mid-field quote fallback: copy up to quote then scan to delim
-        sb = str.builder(cap: 64)
-        if stop > start { sb.push(text.slice(start, stop)) }
-        i = stop + 1
-        inQ = true
-        while i < n {
-          cc = text.byte(i)
-          if inQ {
-            if cc == 34 && i + 1 < n && text.byte(i + 1) == 34 { sb.push.byte(34); i += 2; continue }
-            if cc == 34 { inQ = false; i += 1; continue }
-            sb.push.byte(cc); i += 1
-          } else {
-            if cc == 44 { row = row.push(sb.str()); i += 1; break }
-            if cc == 13 || cc == 10 {
-              row = row.push(sb.str())
-              rows = rows.push(row)
-              row = []
-              if cc == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
-              break
-            }
-            sb.push.byte(cc); i += 1
-          }
-        }
-        if i >= n { row = row.push(sb.str()) }
-      } else {
-        row = row.push(text.slice(start, stop))
-        i = stop
-        if i < n {
-          delim = text.byte(i)
-          if delim == 44 {
-            i += 1
-            if i == n { row = row.push("") }
-          } else if delim == 13 {
-            rows = rows.push(row)
-            row = []
-            if i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
-          } else if delim == 10 {
-            rows = rows.push(row)
-            row = []
-            i += 1
-          }
-        }
+        break
       }
     }
-  }
-  if row.len > 0 {
-    rows = rows.push(row)
-  }
-  if rows.len == 0 { return [] }
-  rawHdr = rows[0]
-  hdrLen = rawHdr.len
-  hdr = []
-  for h in 0..hdrLen {
-    hdr = hdr.push(trimCell(rawHdr[h]))
-  }
-  out = []
-  for r in 1..rows.len {
-    cur = rows[r]
-    if cur.len == 1 && cur[0] == "" { continue }
-    obj = {}
-    curLen = cur.len
-    for c in 0..hdrLen {
-      obj[hdr[c]] = c < curLen ? cur[c] : ""
+    while col < hdrLen {
+      obj[hdr[col]] = ""
+      col += 1
     }
     out = out.push(obj)
   }
@@ -229,10 +274,10 @@ export pure fn ndjson(text: str): any {
     start = i
     end = scanLf(text, i, n)
     i = end < n ? end + 1 : end
-    if end > start && text.byte(end - 1) == 13 { end -= 1 }
-    line = trimCell(text.slice(start, end))
-    if line.len > 0 {
-      out = out.push(json.decode(line))
+    while start < end && (text.byte(start) == 32 || text.byte(start) == 9 || text.byte(start) == 10 || text.byte(start) == 13) { start += 1 }
+    while end > start && (text.byte(end - 1) == 32 || text.byte(end - 1) == 9 || text.byte(end - 1) == 10 || text.byte(end - 1) == 13) { end -= 1 }
+    if end > start {
+      out = out.push(json.decode(text.slice(start, end)))
     }
   }
   return out
