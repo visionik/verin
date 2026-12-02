@@ -493,3 +493,517 @@ export fn scrypt(pwIn: any, saltIn: any, outLen: int = 32, nCost: int = 16384): 
   }
   return pbkdf2Sha256Iter1(pw, bFinal, outLen)
 }
+
+/// Single-block `u32x4` SIMD BLAKE3 compression returning first 8 words (`out[outOff..outOff+8]`).
+pure fn b3Compress(cv0: u32x4, cv1: u32x4, bw: u32[], ctrLo: int, ctrHi: int, blen: int, flags: int, out: u32[], outOff: int) {
+  r0: u32x4 = cv0
+  r1: u32x4 = cv1
+  r2: u32x4 = u32x4(1779033703, 3144134277, 1013904242, 2773480762)
+  r3: u32x4 = u32x4(ctrLo, ctrHi, blen, flags)
+
+  m0 = bw[0]; m1 = bw[1]; m2 = bw[2]; m3 = bw[3]
+  m4 = bw[4]; m5 = bw[5]; m6 = bw[6]; m7 = bw[7]
+  m8 = bw[8]; m9 = bw[9]; m10 = bw[10]; m11 = bw[11]
+  m12 = bw[12]; m13 = bw[13]; m14 = bw[14]; m15 = bw[15]
+
+  for rd in 0..7 {
+    mx: u32x4 = u32x4(m0, m2, m4, m6)
+    my: u32x4 = u32x4(m1, m3, m5, m7)
+    r0 = r0 + r1 + mx
+    r3 = r3.xor(r0)
+    r3 = r3.shr.u(16).or(r3.shl(16))
+    r2 = r2 + r3
+    r1 = r1.xor(r2)
+    r1 = r1.shr.u(12).or(r1.shl(20))
+    r0 = r0 + r1 + my
+    r3 = r3.xor(r0)
+    r3 = r3.shr.u(8).or(r3.shl(24))
+    r2 = r2 + r3
+    r1 = r1.xor(r2)
+    r1 = r1.shr.u(7).or(r1.shl(25))
+
+    r1 = r1.slide(r1, 1)
+    r2 = r2.slide(r2, 2)
+    r3 = r3.slide(r3, 3)
+
+    mx = u32x4(m8, m10, m12, m14)
+    my = u32x4(m9, m11, m13, m15)
+    r0 = r0 + r1 + mx
+    r3 = r3.xor(r0)
+    r3 = r3.shr.u(16).or(r3.shl(16))
+    r2 = r2 + r3
+    r1 = r1.xor(r2)
+    r1 = r1.shr.u(12).or(r1.shl(20))
+    r0 = r0 + r1 + my
+    r3 = r3.xor(r0)
+    r3 = r3.shr.u(8).or(r3.shl(24))
+    r2 = r2 + r3
+    r1 = r1.xor(r2)
+    r1 = r1.shr.u(7).or(r1.shl(25))
+
+    r1 = r1.slide(r1, 3)
+    r2 = r2.slide(r2, 2)
+    r3 = r3.slide(r3, 1)
+
+    if rd < 6 {
+      t0 = m0; t1 = m1
+      m0 = m2; m2 = m3; m3 = m10; m10 = m12; m12 = m9; m9 = m11; m11 = m5; m5 = t0
+      m1 = m6; m6 = m4; m4 = m7; m7 = m13; m13 = m14; m14 = m15; m15 = m8; m8 = t1
+    }
+  }
+  r0.xor(r2).store(out, outOff)
+  r1.xor(r3).store(out, outOff + 4)
+}
+
+/// 8-way `u32x8` SIMD BLAKE3 chunk batcher: hashes 8 full 1 KB chunks (8 KB) in parallel!
+pure fn b3Hash8Chunks(data: bytes, baseOff: int, startCtr: int, outCvs: u32[]) {
+  if baseOff < 0 || baseOff + 8192 > data.len || outCvs.len < 64 { return }
+  iv0: u32x8 = u32x8.splat(1779033703)
+  iv1: u32x8 = u32x8.splat(3144134277)
+  iv2: u32x8 = u32x8.splat(1013904242)
+  iv3: u32x8 = u32x8.splat(2773480762)
+  cv0: u32x8 = iv0
+  cv1: u32x8 = iv1
+  cv2: u32x8 = iv2
+  cv3: u32x8 = iv3
+  cv4: u32x8 = u32x8.splat(1359893119)
+  cv5: u32x8 = u32x8.splat(2600822924)
+  cv6: u32x8 = u32x8.splat(528734635)
+  cv7: u32x8 = u32x8.splat(1541459225)
+
+  vClo: u32x8 = u32x8(
+    startCtr, startCtr + 1, startCtr + 2, startCtr + 3,
+    startCtr + 4, startCtr + 5, startCtr + 6, startCtr + 7
+  )
+  vChi: u32x8 = u32x8.zero()
+  vBlen: u32x8 = u32x8.splat(64)
+
+  for blk in 0..16 {
+    off = baseOff + blk.shl(6)
+
+    // Group 0: words 0..3 across 8 chunks (pure-register 4x4 transpose x2 -> u32x8)
+    a0: u32x4 = u8x16.load(data, off).as.u32x4()
+    a1: u32x4 = u8x16.load(data, off + 1024).as.u32x4()
+    a2: u32x4 = u8x16.load(data, off + 2048).as.u32x4()
+    a3: u32x4 = u8x16.load(data, off + 3072).as.u32x4()
+    u0: u32x4 = a0.zip.lo(a1); u1: u32x4 = a0.zip.hi(a1)
+    u2: u32x4 = a2.zip.lo(a3); u3: u32x4 = a2.zip.hi(a3)
+    l0: u32x4 = u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4()
+    l1: u32x4 = u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4()
+    l2: u32x4 = u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4()
+    l3: u32x4 = u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4()
+    b0: u32x4 = u8x16.load(data, off + 4096).as.u32x4()
+    b1: u32x4 = u8x16.load(data, off + 5120).as.u32x4()
+    b2: u32x4 = u8x16.load(data, off + 6144).as.u32x4()
+    b3: u32x4 = u8x16.load(data, off + 7168).as.u32x4()
+    u0 = b0.zip.lo(b1); u1 = b0.zip.hi(b1)
+    u2 = b2.zip.lo(b3); u3 = b2.zip.hi(b3)
+    m0: u32x8 = u32x8.join(l0, u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4())
+    m1: u32x8 = u32x8.join(l1, u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4())
+    m2: u32x8 = u32x8.join(l2, u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4())
+    m3: u32x8 = u32x8.join(l3, u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4())
+
+    // Group 1: words 4..7
+    o1 = off + 16
+    a0 = u8x16.load(data, o1).as.u32x4()
+    a1 = u8x16.load(data, o1 + 1024).as.u32x4()
+    a2 = u8x16.load(data, o1 + 2048).as.u32x4()
+    a3 = u8x16.load(data, o1 + 3072).as.u32x4()
+    u0 = a0.zip.lo(a1); u1 = a0.zip.hi(a1)
+    u2 = a2.zip.lo(a3); u3 = a2.zip.hi(a3)
+    l0 = u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4()
+    l1 = u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4()
+    l2 = u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4()
+    l3 = u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4()
+    b0 = u8x16.load(data, o1 + 4096).as.u32x4()
+    b1 = u8x16.load(data, o1 + 5120).as.u32x4()
+    b2 = u8x16.load(data, o1 + 6144).as.u32x4()
+    b3 = u8x16.load(data, o1 + 7168).as.u32x4()
+    u0 = b0.zip.lo(b1); u1 = b0.zip.hi(b1)
+    u2 = b2.zip.lo(b3); u3 = b2.zip.hi(b3)
+    m4: u32x8 = u32x8.join(l0, u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4())
+    m5: u32x8 = u32x8.join(l1, u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4())
+    m6: u32x8 = u32x8.join(l2, u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4())
+    m7: u32x8 = u32x8.join(l3, u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4())
+
+    // Group 2: words 8..11
+    o2 = off + 32
+    a0 = u8x16.load(data, o2).as.u32x4()
+    a1 = u8x16.load(data, o2 + 1024).as.u32x4()
+    a2 = u8x16.load(data, o2 + 2048).as.u32x4()
+    a3 = u8x16.load(data, o2 + 3072).as.u32x4()
+    u0 = a0.zip.lo(a1); u1 = a0.zip.hi(a1)
+    u2 = a2.zip.lo(a3); u3 = a2.zip.hi(a3)
+    l0 = u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4()
+    l1 = u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4()
+    l2 = u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4()
+    l3 = u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4()
+    b0 = u8x16.load(data, o2 + 4096).as.u32x4()
+    b1 = u8x16.load(data, o2 + 5120).as.u32x4()
+    b2 = u8x16.load(data, o2 + 6144).as.u32x4()
+    b3 = u8x16.load(data, o2 + 7168).as.u32x4()
+    u0 = b0.zip.lo(b1); u1 = b0.zip.hi(b1)
+    u2 = b2.zip.lo(b3); u3 = b2.zip.hi(b3)
+    m8: u32x8 = u32x8.join(l0, u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4())
+    m9: u32x8 = u32x8.join(l1, u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4())
+    m10: u32x8 = u32x8.join(l2, u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4())
+    m11: u32x8 = u32x8.join(l3, u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4())
+
+    // Group 3: words 12..15
+    o3 = off + 48
+    a0 = u8x16.load(data, o3).as.u32x4()
+    a1 = u8x16.load(data, o3 + 1024).as.u32x4()
+    a2 = u8x16.load(data, o3 + 2048).as.u32x4()
+    a3 = u8x16.load(data, o3 + 3072).as.u32x4()
+    u0 = a0.zip.lo(a1); u1 = a0.zip.hi(a1)
+    u2 = a2.zip.lo(a3); u3 = a2.zip.hi(a3)
+    l0 = u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4()
+    l1 = u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4()
+    l2 = u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4()
+    l3 = u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4()
+    b0 = u8x16.load(data, o3 + 4096).as.u32x4()
+    b1 = u8x16.load(data, o3 + 5120).as.u32x4()
+    b2 = u8x16.load(data, o3 + 6144).as.u32x4()
+    b3 = u8x16.load(data, o3 + 7168).as.u32x4()
+    u0 = b0.zip.lo(b1); u1 = b0.zip.hi(b1)
+    u2 = b2.zip.lo(b3); u3 = b2.zip.hi(b3)
+    m12: u32x8 = u32x8.join(l0, u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4())
+    m13: u32x8 = u32x8.join(l1, u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4())
+    m14: u32x8 = u32x8.join(l2, u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4())
+    m15: u32x8 = u32x8.join(l3, u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4())
+
+    v0: u32x8 = cv0; v1: u32x8 = cv1; v2: u32x8 = cv2; v3: u32x8 = cv3
+    v4: u32x8 = cv4; v5: u32x8 = cv5; v6: u32x8 = cv6; v7: u32x8 = cv7
+    v8: u32x8 = iv0; v9: u32x8 = iv1; v10: u32x8 = iv2; v11: u32x8 = iv3
+    v12: u32x8 = vClo; v13: u32x8 = vChi; v14: u32x8 = vBlen
+    v15: u32x8 = u32x8.splat((blk == 0 ? 1 : 0).or(blk == 15 ? 2 : 0))
+
+    // Unrolled 7 BLAKE3 rounds over immutable m0..m15 (eliminates 112 256-bit permutation spills!)
+    // Round 0: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]
+    v0 = v0 + v4 + m0; v12 = v12.xor(v0); v12 = v12.shr.u(16).or(v12.shl(16)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(12).or(v4.shl(20)); v0 = v0 + v4 + m1; v12 = v12.xor(v0); v12 = v12.shr.u(8).or(v12.shl(24)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(7).or(v4.shl(25))
+    v1 = v1 + v5 + m2; v13 = v13.xor(v1); v13 = v13.shr.u(16).or(v13.shl(16)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(12).or(v5.shl(20)); v1 = v1 + v5 + m3; v13 = v13.xor(v1); v13 = v13.shr.u(8).or(v13.shl(24)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(7).or(v5.shl(25))
+    v2 = v2 + v6 + m4; v14 = v14.xor(v2); v14 = v14.shr.u(16).or(v14.shl(16)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(12).or(v6.shl(20)); v2 = v2 + v6 + m5; v14 = v14.xor(v2); v14 = v14.shr.u(8).or(v14.shl(24)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(7).or(v6.shl(25))
+    v3 = v3 + v7 + m6; v15 = v15.xor(v3); v15 = v15.shr.u(16).or(v15.shl(16)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(12).or(v7.shl(20)); v3 = v3 + v7 + m7; v15 = v15.xor(v3); v15 = v15.shr.u(8).or(v15.shl(24)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(7).or(v7.shl(25))
+    v0 = v0 + v5 + m8; v15 = v15.xor(v0); v15 = v15.shr.u(16).or(v15.shl(16)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(12).or(v5.shl(20)); v0 = v0 + v5 + m9; v15 = v15.xor(v0); v15 = v15.shr.u(8).or(v15.shl(24)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(7).or(v5.shl(25))
+    v1 = v1 + v6 + m10; v12 = v12.xor(v1); v12 = v12.shr.u(16).or(v12.shl(16)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(12).or(v6.shl(20)); v1 = v1 + v6 + m11; v12 = v12.xor(v1); v12 = v12.shr.u(8).or(v12.shl(24)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(7).or(v6.shl(25))
+    v2 = v2 + v7 + m12; v13 = v13.xor(v2); v13 = v13.shr.u(16).or(v13.shl(16)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(12).or(v7.shl(20)); v2 = v2 + v7 + m13; v13 = v13.xor(v2); v13 = v13.shr.u(8).or(v13.shl(24)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(7).or(v7.shl(25))
+    v3 = v3 + v4 + m14; v14 = v14.xor(v3); v14 = v14.shr.u(16).or(v14.shl(16)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(12).or(v4.shl(20)); v3 = v3 + v4 + m15; v14 = v14.xor(v3); v14 = v14.shr.u(8).or(v14.shl(24)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(7).or(v4.shl(25))
+
+    // Round 1: [2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8]
+    v0 = v0 + v4 + m2; v12 = v12.xor(v0); v12 = v12.shr.u(16).or(v12.shl(16)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(12).or(v4.shl(20)); v0 = v0 + v4 + m6; v12 = v12.xor(v0); v12 = v12.shr.u(8).or(v12.shl(24)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(7).or(v4.shl(25))
+    v1 = v1 + v5 + m3; v13 = v13.xor(v1); v13 = v13.shr.u(16).or(v13.shl(16)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(12).or(v5.shl(20)); v1 = v1 + v5 + m10; v13 = v13.xor(v1); v13 = v13.shr.u(8).or(v13.shl(24)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(7).or(v5.shl(25))
+    v2 = v2 + v6 + m7; v14 = v14.xor(v2); v14 = v14.shr.u(16).or(v14.shl(16)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(12).or(v6.shl(20)); v2 = v2 + v6 + m0; v14 = v14.xor(v2); v14 = v14.shr.u(8).or(v14.shl(24)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(7).or(v6.shl(25))
+    v3 = v3 + v7 + m4; v15 = v15.xor(v3); v15 = v15.shr.u(16).or(v15.shl(16)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(12).or(v7.shl(20)); v3 = v3 + v7 + m13; v15 = v15.xor(v3); v15 = v15.shr.u(8).or(v15.shl(24)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(7).or(v7.shl(25))
+    v0 = v0 + v5 + m1; v15 = v15.xor(v0); v15 = v15.shr.u(16).or(v15.shl(16)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(12).or(v5.shl(20)); v0 = v0 + v5 + m11; v15 = v15.xor(v0); v15 = v15.shr.u(8).or(v15.shl(24)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(7).or(v5.shl(25))
+    v1 = v1 + v6 + m12; v12 = v12.xor(v1); v12 = v12.shr.u(16).or(v12.shl(16)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(12).or(v6.shl(20)); v1 = v1 + v6 + m5; v12 = v12.xor(v1); v12 = v12.shr.u(8).or(v12.shl(24)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(7).or(v6.shl(25))
+    v2 = v2 + v7 + m9; v13 = v13.xor(v2); v13 = v13.shr.u(16).or(v13.shl(16)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(12).or(v7.shl(20)); v2 = v2 + v7 + m14; v13 = v13.xor(v2); v13 = v13.shr.u(8).or(v13.shl(24)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(7).or(v7.shl(25))
+    v3 = v3 + v4 + m15; v14 = v14.xor(v3); v14 = v14.shr.u(16).or(v14.shl(16)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(12).or(v4.shl(20)); v3 = v3 + v4 + m8; v14 = v14.xor(v3); v14 = v14.shr.u(8).or(v14.shl(24)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(7).or(v4.shl(25))
+
+    // Round 2: [3,4,10,12,13,2,7,14,6,5,9,0,11,15,8,1]
+    v0 = v0 + v4 + m3; v12 = v12.xor(v0); v12 = v12.shr.u(16).or(v12.shl(16)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(12).or(v4.shl(20)); v0 = v0 + v4 + m4; v12 = v12.xor(v0); v12 = v12.shr.u(8).or(v12.shl(24)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(7).or(v4.shl(25))
+    v1 = v1 + v5 + m10; v13 = v13.xor(v1); v13 = v13.shr.u(16).or(v13.shl(16)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(12).or(v5.shl(20)); v1 = v1 + v5 + m12; v13 = v13.xor(v1); v13 = v13.shr.u(8).or(v13.shl(24)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(7).or(v5.shl(25))
+    v2 = v2 + v6 + m13; v14 = v14.xor(v2); v14 = v14.shr.u(16).or(v14.shl(16)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(12).or(v6.shl(20)); v2 = v2 + v6 + m2; v14 = v14.xor(v2); v14 = v14.shr.u(8).or(v14.shl(24)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(7).or(v6.shl(25))
+    v3 = v3 + v7 + m7; v15 = v15.xor(v3); v15 = v15.shr.u(16).or(v15.shl(16)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(12).or(v7.shl(20)); v3 = v3 + v7 + m14; v15 = v15.xor(v3); v15 = v15.shr.u(8).or(v15.shl(24)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(7).or(v7.shl(25))
+    v0 = v0 + v5 + m6; v15 = v15.xor(v0); v15 = v15.shr.u(16).or(v15.shl(16)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(12).or(v5.shl(20)); v0 = v0 + v5 + m5; v15 = v15.xor(v0); v15 = v15.shr.u(8).or(v15.shl(24)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(7).or(v5.shl(25))
+    v1 = v1 + v6 + m9; v12 = v12.xor(v1); v12 = v12.shr.u(16).or(v12.shl(16)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(12).or(v6.shl(20)); v1 = v1 + v6 + m0; v12 = v12.xor(v1); v12 = v12.shr.u(8).or(v12.shl(24)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(7).or(v6.shl(25))
+    v2 = v2 + v7 + m11; v13 = v13.xor(v2); v13 = v13.shr.u(16).or(v13.shl(16)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(12).or(v7.shl(20)); v2 = v2 + v7 + m15; v13 = v13.xor(v2); v13 = v13.shr.u(8).or(v13.shl(24)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(7).or(v7.shl(25))
+    v3 = v3 + v4 + m8; v14 = v14.xor(v3); v14 = v14.shr.u(16).or(v14.shl(16)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(12).or(v4.shl(20)); v3 = v3 + v4 + m1; v14 = v14.xor(v3); v14 = v14.shr.u(8).or(v14.shl(24)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(7).or(v4.shl(25))
+
+    // Round 3: [10,7,12,9,14,3,13,15,4,0,11,2,5,8,1,6]
+    v0 = v0 + v4 + m10; v12 = v12.xor(v0); v12 = v12.shr.u(16).or(v12.shl(16)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(12).or(v4.shl(20)); v0 = v0 + v4 + m7; v12 = v12.xor(v0); v12 = v12.shr.u(8).or(v12.shl(24)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(7).or(v4.shl(25))
+    v1 = v1 + v5 + m12; v13 = v13.xor(v1); v13 = v13.shr.u(16).or(v13.shl(16)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(12).or(v5.shl(20)); v1 = v1 + v5 + m9; v13 = v13.xor(v1); v13 = v13.shr.u(8).or(v13.shl(24)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(7).or(v5.shl(25))
+    v2 = v2 + v6 + m14; v14 = v14.xor(v2); v14 = v14.shr.u(16).or(v14.shl(16)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(12).or(v6.shl(20)); v2 = v2 + v6 + m3; v14 = v14.xor(v2); v14 = v14.shr.u(8).or(v14.shl(24)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(7).or(v6.shl(25))
+    v3 = v3 + v7 + m13; v15 = v15.xor(v3); v15 = v15.shr.u(16).or(v15.shl(16)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(12).or(v7.shl(20)); v3 = v3 + v7 + m15; v15 = v15.xor(v3); v15 = v15.shr.u(8).or(v15.shl(24)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(7).or(v7.shl(25))
+    v0 = v0 + v5 + m4; v15 = v15.xor(v0); v15 = v15.shr.u(16).or(v15.shl(16)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(12).or(v5.shl(20)); v0 = v0 + v5 + m0; v15 = v15.xor(v0); v15 = v15.shr.u(8).or(v15.shl(24)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(7).or(v5.shl(25))
+    v1 = v1 + v6 + m11; v12 = v12.xor(v1); v12 = v12.shr.u(16).or(v12.shl(16)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(12).or(v6.shl(20)); v1 = v1 + v6 + m2; v12 = v12.xor(v1); v12 = v12.shr.u(8).or(v12.shl(24)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(7).or(v6.shl(25))
+    v2 = v2 + v7 + m5; v13 = v13.xor(v2); v13 = v13.shr.u(16).or(v13.shl(16)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(12).or(v7.shl(20)); v2 = v2 + v7 + m8; v13 = v13.xor(v2); v13 = v13.shr.u(8).or(v13.shl(24)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(7).or(v7.shl(25))
+    v3 = v3 + v4 + m1; v14 = v14.xor(v3); v14 = v14.shr.u(16).or(v14.shl(16)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(12).or(v4.shl(20)); v3 = v3 + v4 + m6; v14 = v14.xor(v3); v14 = v14.shr.u(8).or(v14.shl(24)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(7).or(v4.shl(25))
+
+    // Round 4: [12,13,9,11,15,10,14,8,7,2,5,3,0,1,6,4]
+    v0 = v0 + v4 + m12; v12 = v12.xor(v0); v12 = v12.shr.u(16).or(v12.shl(16)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(12).or(v4.shl(20)); v0 = v0 + v4 + m13; v12 = v12.xor(v0); v12 = v12.shr.u(8).or(v12.shl(24)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(7).or(v4.shl(25))
+    v1 = v1 + v5 + m9; v13 = v13.xor(v1); v13 = v13.shr.u(16).or(v13.shl(16)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(12).or(v5.shl(20)); v1 = v1 + v5 + m11; v13 = v13.xor(v1); v13 = v13.shr.u(8).or(v13.shl(24)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(7).or(v5.shl(25))
+    v2 = v2 + v6 + m15; v14 = v14.xor(v2); v14 = v14.shr.u(16).or(v14.shl(16)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(12).or(v6.shl(20)); v2 = v2 + v6 + m10; v14 = v14.xor(v2); v14 = v14.shr.u(8).or(v14.shl(24)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(7).or(v6.shl(25))
+    v3 = v3 + v7 + m14; v15 = v15.xor(v3); v15 = v15.shr.u(16).or(v15.shl(16)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(12).or(v7.shl(20)); v3 = v3 + v7 + m8; v15 = v15.xor(v3); v15 = v15.shr.u(8).or(v15.shl(24)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(7).or(v7.shl(25))
+    v0 = v0 + v5 + m7; v15 = v15.xor(v0); v15 = v15.shr.u(16).or(v15.shl(16)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(12).or(v5.shl(20)); v0 = v0 + v5 + m2; v15 = v15.xor(v0); v15 = v15.shr.u(8).or(v15.shl(24)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(7).or(v5.shl(25))
+    v1 = v1 + v6 + m5; v12 = v12.xor(v1); v12 = v12.shr.u(16).or(v12.shl(16)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(12).or(v6.shl(20)); v1 = v1 + v6 + m3; v12 = v12.xor(v1); v12 = v12.shr.u(8).or(v12.shl(24)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(7).or(v6.shl(25))
+    v2 = v2 + v7 + m0; v13 = v13.xor(v2); v13 = v13.shr.u(16).or(v13.shl(16)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(12).or(v7.shl(20)); v2 = v2 + v7 + m1; v13 = v13.xor(v2); v13 = v13.shr.u(8).or(v13.shl(24)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(7).or(v7.shl(25))
+    v3 = v3 + v4 + m6; v14 = v14.xor(v3); v14 = v14.shr.u(16).or(v14.shl(16)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(12).or(v4.shl(20)); v3 = v3 + v4 + m4; v14 = v14.xor(v3); v14 = v14.shr.u(8).or(v14.shl(24)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(7).or(v4.shl(25))
+
+    // Round 5: [9,14,11,5,8,12,15,1,13,3,0,10,2,6,4,7]
+    v0 = v0 + v4 + m9; v12 = v12.xor(v0); v12 = v12.shr.u(16).or(v12.shl(16)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(12).or(v4.shl(20)); v0 = v0 + v4 + m14; v12 = v12.xor(v0); v12 = v12.shr.u(8).or(v12.shl(24)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(7).or(v4.shl(25))
+    v1 = v1 + v5 + m11; v13 = v13.xor(v1); v13 = v13.shr.u(16).or(v13.shl(16)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(12).or(v5.shl(20)); v1 = v1 + v5 + m5; v13 = v13.xor(v1); v13 = v13.shr.u(8).or(v13.shl(24)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(7).or(v5.shl(25))
+    v2 = v2 + v6 + m8; v14 = v14.xor(v2); v14 = v14.shr.u(16).or(v14.shl(16)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(12).or(v6.shl(20)); v2 = v2 + v6 + m12; v14 = v14.xor(v2); v14 = v14.shr.u(8).or(v14.shl(24)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(7).or(v6.shl(25))
+    v3 = v3 + v7 + m15; v15 = v15.xor(v3); v15 = v15.shr.u(16).or(v15.shl(16)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(12).or(v7.shl(20)); v3 = v3 + v7 + m1; v15 = v15.xor(v3); v15 = v15.shr.u(8).or(v15.shl(24)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(7).or(v7.shl(25))
+    v0 = v0 + v5 + m13; v15 = v15.xor(v0); v15 = v15.shr.u(16).or(v15.shl(16)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(12).or(v5.shl(20)); v0 = v0 + v5 + m3; v15 = v15.xor(v0); v15 = v15.shr.u(8).or(v15.shl(24)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(7).or(v5.shl(25))
+    v1 = v1 + v6 + m0; v12 = v12.xor(v1); v12 = v12.shr.u(16).or(v12.shl(16)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(12).or(v6.shl(20)); v1 = v1 + v6 + m10; v12 = v12.xor(v1); v12 = v12.shr.u(8).or(v12.shl(24)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(7).or(v6.shl(25))
+    v2 = v2 + v7 + m2; v13 = v13.xor(v2); v13 = v13.shr.u(16).or(v13.shl(16)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(12).or(v7.shl(20)); v2 = v2 + v7 + m6; v13 = v13.xor(v2); v13 = v13.shr.u(8).or(v13.shl(24)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(7).or(v7.shl(25))
+    v3 = v3 + v4 + m4; v14 = v14.xor(v3); v14 = v14.shr.u(16).or(v14.shl(16)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(12).or(v4.shl(20)); v3 = v3 + v4 + m7; v14 = v14.xor(v3); v14 = v14.shr.u(8).or(v14.shl(24)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(7).or(v4.shl(25))
+
+    // Round 6: [11,15,5,0,1,9,8,6,14,10,2,12,3,4,7,13]
+    v0 = v0 + v4 + m11; v12 = v12.xor(v0); v12 = v12.shr.u(16).or(v12.shl(16)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(12).or(v4.shl(20)); v0 = v0 + v4 + m15; v12 = v12.xor(v0); v12 = v12.shr.u(8).or(v12.shl(24)); v8 = v8 + v12; v4 = v4.xor(v8); v4 = v4.shr.u(7).or(v4.shl(25))
+    v1 = v1 + v5 + m5; v13 = v13.xor(v1); v13 = v13.shr.u(16).or(v13.shl(16)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(12).or(v5.shl(20)); v1 = v1 + v5 + m0; v13 = v13.xor(v1); v13 = v13.shr.u(8).or(v13.shl(24)); v9 = v9 + v13; v5 = v5.xor(v9); v5 = v5.shr.u(7).or(v5.shl(25))
+    v2 = v2 + v6 + m1; v14 = v14.xor(v2); v14 = v14.shr.u(16).or(v14.shl(16)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(12).or(v6.shl(20)); v2 = v2 + v6 + m9; v14 = v14.xor(v2); v14 = v14.shr.u(8).or(v14.shl(24)); v10 = v10 + v14; v6 = v6.xor(v10); v6 = v6.shr.u(7).or(v6.shl(25))
+    v3 = v3 + v7 + m8; v15 = v15.xor(v3); v15 = v15.shr.u(16).or(v15.shl(16)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(12).or(v7.shl(20)); v3 = v3 + v7 + m6; v15 = v15.xor(v3); v15 = v15.shr.u(8).or(v15.shl(24)); v11 = v11 + v15; v7 = v7.xor(v11); v7 = v7.shr.u(7).or(v7.shl(25))
+    v0 = v0 + v5 + m14; v15 = v15.xor(v0); v15 = v15.shr.u(16).or(v15.shl(16)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(12).or(v5.shl(20)); v0 = v0 + v5 + m10; v15 = v15.xor(v0); v15 = v15.shr.u(8).or(v15.shl(24)); v10 = v10 + v15; v5 = v5.xor(v10); v5 = v5.shr.u(7).or(v5.shl(25))
+    v1 = v1 + v6 + m2; v12 = v12.xor(v1); v12 = v12.shr.u(16).or(v12.shl(16)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(12).or(v6.shl(20)); v1 = v1 + v6 + m12; v12 = v12.xor(v1); v12 = v12.shr.u(8).or(v12.shl(24)); v11 = v11 + v12; v6 = v6.xor(v11); v6 = v6.shr.u(7).or(v6.shl(25))
+    v2 = v2 + v7 + m3; v13 = v13.xor(v2); v13 = v13.shr.u(16).or(v13.shl(16)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(12).or(v7.shl(20)); v2 = v2 + v7 + m4; v13 = v13.xor(v2); v13 = v13.shr.u(8).or(v13.shl(24)); v8 = v8 + v13; v7 = v7.xor(v8); v7 = v7.shr.u(7).or(v7.shl(25))
+    v3 = v3 + v4 + m7; v14 = v14.xor(v3); v14 = v14.shr.u(16).or(v14.shl(16)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(12).or(v4.shl(20)); v3 = v3 + v4 + m13; v14 = v14.xor(v3); v14 = v14.shr.u(8).or(v14.shl(24)); v9 = v9 + v14; v4 = v4.xor(v9); v4 = v4.shr.u(7).or(v4.shl(25))
+
+    cv0 = v0.xor(v8); cv1 = v1.xor(v9); cv2 = v2.xor(v10); cv3 = v3.xor(v11)
+    cv4 = v4.xor(v12); cv5 = v5.xor(v13); cv6 = v6.xor(v14); cv7 = v7.xor(v15)
+  }
+
+  // Transpose cv0..cv3 -> outCvs[chunk 0..7][0..3]
+  u0: u32x4 = cv0.lo().zip.lo(cv1.lo()); u1: u32x4 = cv0.lo().zip.hi(cv1.lo())
+  u2: u32x4 = cv2.lo().zip.lo(cv3.lo()); u3: u32x4 = cv2.lo().zip.hi(cv3.lo())
+  u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4().store(outCvs, 0)
+  u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4().store(outCvs, 8)
+  u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4().store(outCvs, 16)
+  u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4().store(outCvs, 24)
+  u0 = cv0.hi().zip.lo(cv1.hi()); u1 = cv0.hi().zip.hi(cv1.hi())
+  u2 = cv2.hi().zip.lo(cv3.hi()); u3 = cv2.hi().zip.hi(cv3.hi())
+  u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4().store(outCvs, 32)
+  u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4().store(outCvs, 40)
+  u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4().store(outCvs, 48)
+  u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4().store(outCvs, 56)
+
+  // Transpose cv4..cv7 -> outCvs[chunk 0..7][4..7]
+  u0 = cv4.lo().zip.lo(cv5.lo()); u1 = cv4.lo().zip.hi(cv5.lo())
+  u2 = cv6.lo().zip.lo(cv7.lo()); u3 = cv6.lo().zip.hi(cv7.lo())
+  u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4().store(outCvs, 4)
+  u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4().store(outCvs, 12)
+  u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4().store(outCvs, 20)
+  u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4().store(outCvs, 28)
+  u0 = cv4.hi().zip.lo(cv5.hi()); u1 = cv4.hi().zip.hi(cv5.hi())
+  u2 = cv6.hi().zip.lo(cv7.hi()); u3 = cv6.hi().zip.hi(cv7.hi())
+  u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4().store(outCvs, 36)
+  u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4().store(outCvs, 44)
+  u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4().store(outCvs, 52)
+  u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4().store(outCvs, 60)
+}
+
+/// Zero-alloc single-block (<= 64B) `u32x4` SIMD BLAKE3 compression directly into `out[0..32]` or 64-byte hex.
+pure fn b3Small(data: bytes, len: int, asHex: bool): bytes {
+  w0: u32x4 = u8x16.load.pad(data, 0).as.u32x4()
+  w1: u32x4 = u8x16.load.pad(data, 16).as.u32x4()
+  w2: u32x4 = u8x16.load.pad(data, 32).as.u32x4()
+  w3: u32x4 = u8x16.load.pad(data, 48).as.u32x4()
+  m0 = w0[0]; m1 = w0[1]; m2 = w0[2]; m3 = w0[3]
+  m4 = w1[0]; m5 = w1[1]; m6 = w1[2]; m7 = w1[3]
+  m8 = w2[0]; m9 = w2[1]; m10 = w2[2]; m11 = w2[3]
+  m12 = w3[0]; m13 = w3[1]; m14 = w3[2]; m15 = w3[3]
+
+  r0: u32x4 = u32x4(1779033703, 3144134277, 1013904242, 2773480762)
+  r1: u32x4 = u32x4(1359893119, 2600822924, 528734635, 1541459225)
+  r2: u32x4 = r0
+  r3: u32x4 = u32x4(0, 0, len, 11)
+
+  // Round 0
+  r0 = r0 + r1 + u32x4(m0, m2, m4, m6); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m1, m3, m5, m7); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+  r0 = r0 + r1 + u32x4(m8, m10, m12, m14); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m9, m11, m13, m15); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+
+  // Round 1
+  r0 = r0 + r1 + u32x4(m2, m3, m7, m4); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m6, m10, m0, m13); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+  r0 = r0 + r1 + u32x4(m1, m12, m9, m15); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m11, m5, m14, m8); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+
+  // Round 2
+  r0 = r0 + r1 + u32x4(m3, m10, m13, m7); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m4, m12, m2, m14); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+  r0 = r0 + r1 + u32x4(m6, m9, m11, m8); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m5, m0, m15, m1); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+
+  // Round 3
+  r0 = r0 + r1 + u32x4(m10, m12, m14, m13); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m7, m9, m3, m15); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+  r0 = r0 + r1 + u32x4(m4, m11, m5, m1); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m0, m2, m8, m6); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+
+  // Round 4
+  r0 = r0 + r1 + u32x4(m12, m9, m15, m14); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m13, m11, m10, m8); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+  r0 = r0 + r1 + u32x4(m7, m5, m0, m6); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m2, m3, m1, m4); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+
+  // Round 5
+  r0 = r0 + r1 + u32x4(m9, m11, m8, m15); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m14, m5, m12, m1); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+  r0 = r0 + r1 + u32x4(m13, m0, m2, m4); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m3, m10, m6, m7); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+
+  // Round 6
+  r0 = r0 + r1 + u32x4(m11, m5, m1, m8); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m15, m0, m9, m6); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+  r0 = r0 + r1 + u32x4(m14, m2, m3, m7); r3 = r3.xor(r0); r3 = r3.shr.u(16).or(r3.shl(16)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(12).or(r1.shl(20))
+  r0 = r0 + r1 + u32x4(m10, m12, m4, m13); r3 = r3.xor(r0); r3 = r3.shr.u(8).or(r3.shl(24)); r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shr.u(7).or(r1.shl(25))
+  r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+
+  h0: u8x16 = r0.xor(r2).as.u8x16()
+  h1: u8x16 = r1.xor(r3).as.u8x16()
+  if !asHex {
+    out = u8[32]
+    h0.store(out, 0)
+    h1.store(out, 16)
+    return out
+  }
+  lut: u8x16 = u8x16.load(CRYPTO_HEX_LUT, 0)
+  vMask: u8x16 = u8x16.splat(15)
+  outHex = u8[64]
+  hi0: u8x16 = lut.swizzle(h0.shr.u(4))
+  lo0: u8x16 = lut.swizzle(h0.and(vMask))
+  hi0.zip.lo(lo0).store(outHex, 0)
+  hi0.zip.hi(lo0).store(outHex, 16)
+  hi1: u8x16 = lut.swizzle(h1.shr.u(4))
+  lo1: u8x16 = lut.swizzle(h1.and(vMask))
+  hi1.zip.lo(lo1).store(outHex, 32)
+  hi1.zip.hi(lo1).store(outHex, 48)
+  return outHex
+}
+
+/// Raw 32-byte BLAKE3 cryptographic hash with 8-way `u32x8` SIMD tree batching (zero C calls!).
+export pure fn blake3Bytes(input: any): bytes {
+  data = bytes(input)
+  len = data.len
+  // Fast path: single block (<= 64 bytes) — zero Merkle stack, zero intermediate buffers!
+  if len <= 64 {
+    return b3Small(data, len, false)
+  }
+  ivLo: u32x4 = u32x4(1779033703, 3144134277, 1013904242, 2773480762)
+  ivHi: u32x4 = u32x4(1359893119, 2600822924, 528734635, 1541459225)
+
+  stack = u32[432] // 54 * 8
+  sp = 0
+  bw = u32[16]
+  cv = u32[8]
+  finalW = u32[8]
+  hasFinal = false
+  pos = 0
+  chunkIdx = 0
+
+  // 8-way SIMD batch for full 8 KB (8-chunk) groups
+  if len >= 8192 {
+    cvs8 = u32[64]
+    while pos + 8192 <= len {
+      b3Hash8Chunks(data, pos, chunkIdx, cvs8)
+      pos += 8192
+      for j in 0..8 {
+        u32x8.load(cvs8, j.shl(3)).store(cv, 0)
+        isLast = pos == len && j == 7
+        if !isLast {
+          tc = chunkIdx + 1
+          while tc.and(1) == 0 {
+            sp -= 1
+            u32x8.load(stack, sp.shl(3)).store(bw, 0)
+            u32x8.load(cv, 0).store(bw, 8)
+            b3Compress(ivLo, ivHi, bw, 0, 0, 64, 4, cv, 0)
+            tc = tc.shr.u(1)
+          }
+          u32x8.load(cv, 0).store(stack, sp.shl(3))
+          sp += 1
+        } else {
+          while sp > 1 {
+            sp -= 1
+            u32x8.load(stack, sp.shl(3)).store(bw, 0)
+            u32x8.load(cv, 0).store(bw, 8)
+            b3Compress(ivLo, ivHi, bw, 0, 0, 64, 4, cv, 0)
+          }
+          sp -= 1
+          u32x8.load(stack, sp.shl(3)).store(bw, 0)
+          u32x8.load(cv, 0).store(bw, 8)
+          b3Compress(ivLo, ivHi, bw, 0, 0, 64, 12, finalW, 0)
+          hasFinal = true
+        }
+        chunkIdx += 1
+      }
+    }
+  }
+
+  while pos < len {
+    rem = len - pos
+    clen = rem < 1024 ? rem : 1024
+    isLastChunk = pos + clen == len
+    cv0: u32x4 = ivLo
+    cv1: u32x4 = ivHi
+    boff = 0
+    bcnt = 0
+    while boff < clen {
+      brem = clen - boff
+      blen = brem < 64 ? brem : 64
+      isLastBlk = boff + blen == clen
+      if blen == 64 {
+        u8x64.load(data, pos + boff).as.u32x16().store(bw, 0)
+      } else {
+        u8x64.load.pad(data, pos + boff).as.u32x16().store(bw, 0)
+        // Zero any bytes beyond pos+boff+blen if data extends past chunk end (cannot happen on partial block since clen < 1024 only at EOF!)
+      }
+      fl = (bcnt == 0 ? 1 : 0).or(isLastBlk ? 2 : 0)
+      if isLastChunk && isLastBlk && sp == 0 {
+        b3Compress(cv0, cv1, bw, chunkIdx, 0, blen, fl.or(8), finalW, 0)
+        hasFinal = true
+      } else {
+        b3Compress(cv0, cv1, bw, chunkIdx, 0, blen, fl, cv, 0)
+        cv0 = u32x4.load(cv, 0)
+        cv1 = u32x4.load(cv, 4)
+      }
+      boff += blen
+      bcnt += 1
+    }
+    pos += clen
+    if !hasFinal {
+      if !isLastChunk {
+        tc = chunkIdx + 1
+        while tc.and(1) == 0 {
+          sp -= 1
+          u32x8.load(stack, sp.shl(3)).store(bw, 0)
+          u32x8.load(cv, 0).store(bw, 8)
+          b3Compress(ivLo, ivHi, bw, 0, 0, 64, 4, cv, 0)
+          tc = tc.shr.u(1)
+        }
+        u32x8.load(cv, 0).store(stack, sp.shl(3))
+        sp += 1
+      } else {
+        while sp > 1 {
+          sp -= 1
+          u32x8.load(stack, sp.shl(3)).store(bw, 0)
+          u32x8.load(cv, 0).store(bw, 8)
+          b3Compress(ivLo, ivHi, bw, 0, 0, 64, 4, cv, 0)
+        }
+        sp -= 1
+        u32x8.load(stack, sp.shl(3)).store(bw, 0)
+        u32x8.load(cv, 0).store(bw, 8)
+        b3Compress(ivLo, ivHi, bw, 0, 0, 64, 12, finalW, 0)
+        hasFinal = true
+      }
+    }
+    chunkIdx += 1
+  }
+
+  out = u8[32]
+  u32x8.load(finalW, 0).as.u8x32().store(out, 0)
+  return out
+}
+
+/// BLAKE3 cryptographic hash returning 64-char lowercase hex (8-way `u32x8` SIMD, zero C calls!).
+export pure fn blake3(input: any): str {
+  data = bytes(input)
+  if data.len <= 64 {
+    return b3Small(data, data.len, true).str()
+  }
+  return bytesToHex(blake3Bytes(data))
+}

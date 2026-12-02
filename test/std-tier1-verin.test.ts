@@ -409,3 +409,51 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("8. Tier 1 packages/std/crypto.verin: 8-way SIMD BLAKE3 official vectors across <=64B, 1KB, 8KB, 16KB+ boundaries match across all 3 engines", () => {
+  const src = `
+use crypto
+fn makePat(n: int): bytes {
+  b = u8[n]
+  for i in 0..n { b[i] = i % 251 }
+  return b
+}
+fn testBlake3() {
+  b8k = makePat(8192)
+  raw8k = crypto.blake3.bytes(b8k)
+  return {
+    b0: crypto.blake3(makePat(0)),
+    b64: crypto.blake3(makePat(64)),
+    b65: crypto.blake3(makePat(65)),
+    b1024: crypto.blake3(makePat(1024)),
+    b1025: crypto.blake3(makePat(1025)),
+    b8192: crypto.blake3(b8k),
+    b9000: crypto.blake3(makePat(9000)),
+    b16384: crypto.blake3(makePat(16384)),
+    b20000: crypto.blake3(makePat(20000)),
+    rawLen: raw8k.len,
+    rawB0: raw8k[0],
+    rawB31: raw8k[31]
+  }
+}
+state Start { entry { -> Done(testBlake3()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.deepEqual(r.safe, {
+    b0: "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    b64: "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98",
+    b65: "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee",
+    b1024: "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7",
+    b1025: "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444",
+    b8192: "aae792484c8efe4f19e2ca7d371d8c467ffb10748d8a5a1ae579948f718a2a63",
+    b9000: "e9daa1ff8a19d7618f9721c83a17cffd6976a323aa116d030aac239c98b6a046",
+    b16384: "f875d6646de28985646f34ee13be9a576fd515f76b5b0a26bb324735041ddde4",
+    b20000: "dc2d2e3d3dc2da545071887b7c8b1208967d6690daef412de911c25b1afc40fd",
+    rawLen: 32,
+    rawB0: 0xaa,
+    rawB31: 0x63,
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
