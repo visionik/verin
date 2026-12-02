@@ -2385,6 +2385,16 @@ class LlvmFnBuilder {
         const pos = e.args.length === 1 ? this.emitI32Expr(e.args[0]) : "0";
         return this.emitStrByteI32(e.callee.object, pos);
       }
+      if (
+        this.isNonCapMethodCall(e) &&
+        e.args.length === 1 &&
+        ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le"].includes(e.callee.prop) &&
+        !(e.callee.object.kind === "prop" && e.callee.object.prop === "push")
+      ) {
+        const obj = this.emitExpr(e.callee.object);
+        const off = this.emitI32Expr(e.args[0]);
+        return this.emitInlineBytesReadU32I32(obj, e.callee.prop, off);
+      }
       const bw = this.tryEmitBitwiseCallI32(e);
       if (bw !== null) return bw;
     }
@@ -3535,6 +3545,128 @@ class LlvmFnBuilder {
     this.label(doneLbl);
     const out = this.fresh("be_out");
     this.emit(`${out} = load double, ptr ${slot}, align 8`);
+    return out;
+  }
+
+  /** Direct i32/u32 inline endian read on `%VerinTypedBuf` (`u16be..u32le`) without f64 roundtrip. */
+  private emitInlineBytesReadU32I32(obj: string, op: string, off: string): string {
+    const endianMap: Record<string, { id: number; bytes: number; be: boolean }> = {
+      u16be: { id: 0, bytes: 2, be: true }, u16le: { id: 1, bytes: 2, be: false },
+      u32be: { id: 2, bytes: 4, be: true }, u32le: { id: 3, bytes: 4, be: false },
+      u24be: { id: 6, bytes: 3, be: true }, u24le: { id: 7, bytes: 3, be: false },
+    };
+    const info = endianMap[op]!;
+    const tag = this.fresh("bei_tag");
+    const isTb = this.fresh("bei_is");
+    const fastLbl = this.freshLabel("bei_fast");
+    const inbLbl = this.freshLabel("bei_inb");
+    const slowLbl = this.freshLabel("bei_slow");
+    const doneLbl = this.freshLabel("bei_done");
+    const slot = this.allocaSlot("i32", "bei_r_");
+    this.emit(`store i32 0, ptr ${slot}, align 4`);
+    this.emit(`${tag} = and i64 ${obj}, ${VERIN_TAG_MASK_S}`);
+    this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
+    this.emitTerm(`br i1 ${isTb}, label %${fastLbl}, label %${slowLbl}`);
+
+    this.label(fastLbl);
+    const raw = this.fresh("bei_raw");
+    const tp = this.fresh("bei_tp");
+    const lp = this.fresh("bei_lp");
+    const len = this.fresh("bei_len");
+    const ok1 = this.fresh("bei_ok1");
+    const lim = this.fresh("bei_lim");
+    const ok2 = this.fresh("bei_ok2");
+    const ok = this.fresh("bei_ok");
+    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
+    this.emit(`${ok1} = icmp uge i32 ${len}, ${info.bytes}`);
+    this.emit(`${lim} = sub i32 ${len}, ${info.bytes}`);
+    this.emit(`${ok2} = icmp ule i32 ${off}, ${lim}`);
+    this.emit(`${ok} = and i1 ${ok1}, ${ok2}`);
+    this.emitTerm(`br i1 ${ok}, label %${inbLbl}, label %${doneLbl}`);
+
+    this.label(inbLbl);
+    const dpP = this.fresh("bei_dpp");
+    const dp = this.fresh("bei_dp");
+    const ep = this.fresh("bei_ep");
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    this.emit(`${ep} = getelementptr inbounds i8, ptr ${dp}, i32 ${off}`);
+    if (info.bytes === 3) {
+      const ep1 = this.fresh("bei_ep1");
+      const ep2 = this.fresh("bei_ep2");
+      const b0 = this.fresh("bei_b0");
+      const b1 = this.fresh("bei_b1");
+      const b2 = this.fresh("bei_b2");
+      const z0 = this.fresh("bei_z0");
+      const z1 = this.fresh("bei_z1");
+      const z2 = this.fresh("bei_z2");
+      const s0 = this.fresh("bei_s0");
+      const s1 = this.fresh("bei_s1");
+      const o1 = this.fresh("bei_o1");
+      const o2 = this.fresh("bei_o2");
+      this.emit(`${ep1} = getelementptr inbounds i8, ptr ${ep}, i32 1`);
+      this.emit(`${ep2} = getelementptr inbounds i8, ptr ${ep}, i32 2`);
+      this.emit(`${b0} = load i8, ptr ${ep}, align 1`);
+      this.emit(`${b1} = load i8, ptr ${ep1}, align 1`);
+      this.emit(`${b2} = load i8, ptr ${ep2}, align 1`);
+      this.emit(`${z0} = zext i8 ${b0} to i32`);
+      this.emit(`${z1} = zext i8 ${b1} to i32`);
+      this.emit(`${z2} = zext i8 ${b2} to i32`);
+      if (info.be) {
+        this.emit(`${s0} = shl i32 ${z0}, 16`);
+        this.emit(`${s1} = shl i32 ${z1}, 8`);
+        this.emit(`${o1} = or i32 ${s0}, ${s1}`);
+        this.emit(`${o2} = or i32 ${o1}, ${z2}`);
+      } else {
+        this.emit(`${s0} = shl i32 ${z2}, 16`);
+        this.emit(`${s1} = shl i32 ${z1}, 8`);
+        this.emit(`${o1} = or i32 ${s0}, ${s1}`);
+        this.emit(`${o2} = or i32 ${o1}, ${z0}`);
+      }
+      this.emit(`store i32 ${o2}, ptr ${slot}, align 4`);
+      this.emitTerm(`br label %${doneLbl}`);
+    } else if (info.bytes === 2) {
+      const lv = this.fresh("bei_lv");
+      this.emit(`${lv} = load i16, ptr ${ep}, align 1`);
+      let val = lv;
+      if (info.be) {
+        const sw = this.fresh("bei_sw");
+        this.emit(`${sw} = call i16 @llvm.bswap.i16(i16 ${lv})`);
+        val = sw;
+      }
+      const z = this.fresh("bei_z");
+      this.emit(`${z} = zext i16 ${val} to i32`);
+      this.emit(`store i32 ${z}, ptr ${slot}, align 4`);
+      this.emitTerm(`br label %${doneLbl}`);
+    } else {
+      const lv = this.fresh("bei_lv");
+      this.emit(`${lv} = load i32, ptr ${ep}, align 1`);
+      let val = lv;
+      if (info.be) {
+        const sw = this.fresh("bei_sw");
+        this.emit(`${sw} = call i32 @llvm.bswap.i32(i32 ${lv})`);
+        val = sw;
+      }
+      this.emit(`store i32 ${val}, ptr ${slot}, align 4`);
+      this.emitTerm(`br label %${doneLbl}`);
+    }
+
+    this.label(slowLbl);
+    const sv = this.fresh("bei_sv");
+    const sv64 = this.fresh("bei_sv64");
+    const sv32 = this.fresh("bei_sv32");
+    this.emit(`${sv} = call double @verin_bytes_read_endian(i64 ${obj}, i32 ${info.id}, i32 ${off})`);
+    this.emit(`${sv64} = fptosi double ${sv} to i64`);
+    this.emit(`${sv32} = trunc i64 ${sv64} to i32`);
+    this.emit(`store i32 ${sv32}, ptr ${slot}, align 4`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const out = this.fresh("bei_out");
+    this.emit(`${out} = load i32, ptr ${slot}, align 4`);
     return out;
   }
 

@@ -16,23 +16,25 @@ export pure fn bsearch(arr: any, target: float): int {
   return 0 - (lo + 1)
 }
 
-/// In-place binary min-heap push on a mutable typed array or list.
+/// In-place binary min-heap push on a mutable typed array or list (hole-sift, 2x fewer writes).
 export pure fn heapPush(h: any, val: any): any {
   h.push(val)
   i = h.len - 1
   while i > 0 {
     p = (i - 1).shr.u(1)
-    if h[i] < h[p] {
-      h.swap(i, p)
+    pv = h[p]
+    if val < pv {
+      h[i] = pv
       i = p
     } else {
       break
     }
   }
+  h[i] = val
   return h
 }
 
-/// In-place binary min-heap pop returning the minimum element (or `null` if empty).
+/// In-place binary min-heap pop returning the minimum element (or `null` if empty, hole-sift).
 export pure fn heapPop(h: any): any {
   n = h.len
   if n == 0 { return null }
@@ -40,18 +42,25 @@ export pure fn heapPop(h: any): any {
   last = h.pop()
   n -= 1
   if n > 0 {
-    h[0] = last
     i = 0
-    while true {
-      l = i * 2 + 1
+    half = n.shr.u(1)
+    while i < half {
+      l = i.shl(1) + 1
       r = l + 1
-      sm = i
-      if l < n && h[l] < h[sm] { sm = l }
-      if r < n && h[r] < h[sm] { sm = r }
-      if sm == i { break }
-      h.swap(i, sm)
-      i = sm
+      best = l
+      bv = h[l]
+      if r < n {
+        rv = h[r]
+        if rv < bv {
+          best = r
+          bv = rv
+        }
+      }
+      if !(bv < last) { break }
+      h[i] = bv
+      i = best
     }
+    h[i] = last
   }
   return top
 }

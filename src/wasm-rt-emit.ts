@@ -75,6 +75,7 @@ const OP_I32_LT_U = 0x49;
 const OP_I32_GT_S = 0x4a;
 const OP_I32_GT_U = 0x4b;
 const OP_I32_LE_S = 0x4c;
+const OP_I32_LE_U = 0x4d;
 const OP_I32_GE_S = 0x4e;
 const OP_I32_GE_U = 0x4f;
 const OP_I64_EQ = 0x51;
@@ -3333,6 +3334,53 @@ class WasmFnEmitter {
       if ((p === "charCode" || p === "byte") && expr.args.length <= 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "peek" || obj.prop === "next"))) {
         this.emitStrByteI32(obj, expr.args[0]);
         return 1;
+      }
+      if ((p === "u32le" || p === "u16le" || p === "u32be" || p === "u16be") && expr.args.length === 1 && !(obj.kind === "prop" && obj.prop === "push")) {
+        const bytes = p === "u32le" || p === "u32be" ? 4 : 2;
+        const rv = this.allocLocal(I64);
+        const off = this.allocLocal(I32);
+        this.emitValExpr(obj); this.lset(rv);
+        this.emitI32Expr(expr.args[0]); this.lset(off);
+        this.lget(rv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+        this.enterIf(I32);
+        const ptr = this.allocLocal(I32);
+        const len = this.allocLocal(I32);
+        this.lget(rv); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+        this.i32Load(4); this.ltee(len);
+        this.i32(bytes); this.op(OP_I32_GE_U);
+        this.enterIf(I32);
+        this.lget(off); this.lget(len); this.i32(bytes); this.op(OP_I32_SUB, OP_I32_LE_U);
+        this.enterIf(I32);
+        this.lget(ptr); this.i32Load(20); this.lget(off); this.op(OP_I32_ADD);
+        if (p === "u32le") {
+          this.i32Load(0, 0);
+        } else if (p === "u16le") {
+          this.u16Load(0, 0);
+        } else if (p === "u16be") {
+          const v = this.allocLocal(I32);
+          this.u16Load(0, 0); this.ltee(v);
+          this.i32(255); this.op(OP_I32_AND); this.i32(8); this.op(OP_I32_SHL);
+          this.lget(v); this.i32(8); this.op(OP_I32_SHR_U, OP_I32_OR);
+        } else {
+          const v = this.allocLocal(I32);
+          this.i32Load(0, 0); this.ltee(v);
+          this.i32(255); this.op(OP_I32_AND); this.i32(24); this.op(OP_I32_SHL);
+          this.lget(v); this.i32(0xff00); this.op(OP_I32_AND); this.i32(8); this.op(OP_I32_SHL, OP_I32_OR);
+          this.lget(v); this.i32(8); this.op(OP_I32_SHR_U); this.i32(0xff00); this.op(OP_I32_AND, OP_I32_OR);
+          this.lget(v); this.i32(24); this.op(OP_I32_SHR_U, OP_I32_OR);
+        }
+        this.emitElse();
+        this.i32(0);
+        this.endBlock();
+        this.emitElse();
+        this.i32(0);
+        this.endBlock();
+        this.emitElse();
+        this.lget(rv); this.i32(ENDIAN_MODES[p]); this.lget(off);
+        this.callImp("verin_bytes_read_endian", [I64, I32, I32], [F64]);
+        this.op(OP_I32_TRUNC_F64_U);
+        this.endBlock();
+        return 2;
       }
       if ((p === "indexOf" || p === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
         if (expr.args[0].kind === "string" && expr.args[0].parts.length === 1 && expr.args[0].parts[0].kind === "text" && expr.args[0].parts[0].value.length === 1 && expr.args[0].parts[0].value.charCodeAt(0) < 128) {
