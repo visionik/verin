@@ -333,6 +333,17 @@ fn testBytes(): record {
   m3 = bytes.xor(buf, bytes("KEY"))
   u3 = bytes.xor(m3, bytes("KEY"))
 
+  // 256-bit SIMD findBytes bit-31 hit + 5+ ASCII swizzle bitmap + non-ASCII fallback
+  big = u8[64]
+  for k in 0..64 { big[k] = 97 }
+  big[31] = 120; big[32] = 121; big[33] = 122
+  big[50] = 200
+  fbBit31 = big.find.bytes(bytes("xyz"), 0)
+  faAscii10 = big.find.any(bytes("0123456789y"), 0)
+  hiSet = u8[6]
+  hiSet[0] = 48; hiSet[1] = 49; hiSet[2] = 50; hiSet[3] = 51; hiSet[4] = 52; hiSet[5] = 200
+  faNonAscii = big.find.any(hiSet, 0)
+
   return {
     f1: f1,
     f2: f2,
@@ -361,6 +372,9 @@ fn testBytes(): record {
     dstSliceOk: dst.slice(2, 12).eq(bytes("ABABCDEFGH")),
     xor4Ok: u4.eq(buf) && !m4.eq(buf),
     xor3Ok: u3.eq(buf) && !m3.eq(buf),
+    fbBit31: fbBit31,
+    faAscii10: faAscii10,
+    faNonAscii: faNonAscii,
   }
 }
 
@@ -397,6 +411,9 @@ final state Done(res)
     dstSliceOk: true,
     xor4Ok: true,
     xor3Ok: true,
+    fbBit31: 31,
+    faAscii10: 32,
+    faNonAscii: 50,
   };
   assert.deepEqual(safe, expected, "Safe WASM bytes mismatch");
   assert.deepEqual(fast, expected, "Fast i64 WASM bytes mismatch");
