@@ -1,4 +1,4 @@
-import type { Expr, Stmt } from "./ast.ts";
+import type { Expr, Program, Stmt, StructDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
 
 export type SimdElemType = "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "f32" | "f64";
@@ -311,4 +311,558 @@ export function isUnsignedBitwiseExpr(
     if (bw && (bw.op === "shr.u" || isUnsignedBitwiseExpr(bw.receiver, unsignedVars, subjectUnsigned))) return true;
   }
   return false;
+}
+
+// ============================================================================
+// #20 Phase 1: SIMD-First Default Memory Layouts
+//   1. Static unboxed homogeneous typed-array list literals (`xs: f32[] = [1.0, 2.0]`, `bs: bool[] = [true, false]`)
+//   2. Automatic SoA promotion for non-escaping primitive `Struct[]` (with `aos Struct[]` opt-out)
+// ============================================================================
+
+const PRIMITIVE_LAYOUT_ELEMS = new Set([
+  "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64", "bool", "int", "float",
+]);
+
+function normalizeLayoutElem(t: string): string {
+  if (t === "int") return "i64";
+  if (t === "float") return "f64";
+  return t;
+}
+
+function isPrimitiveStruct(st: StructDecl): boolean {
+  if (st.fields.length === 0) return false;
+  return st.fields.every((f) => PRIMITIVE_LAYOUT_ELEMS.has(f.typeName.trim()));
+}
+
+function lowerSimdLayoutsInStmts(
+  stmts: Stmt[],
+  primitiveStructs: Map<string, StructDecl>,
+  durableNames: Set<string>,
+): Stmt[] {
+  // Pass 1: normalize `int[]`/`float[]` typed_array elems and unbox typed homogeneous list literals
+  const pass1: Stmt[] = [];
+  const normExpr = (e: Expr): Expr => {
+    switch (e.kind) {
+      case "typed_array": {
+        const elemType = normalizeLayoutElem(e.elemType);
+        const sizeExpr = e.sizeExpr ? normExpr(e.sizeExpr) : undefined;
+        const fillExpr = e.fillExpr ? normExpr(e.fillExpr) : undefined;
+        const capExpr = e.capExpr ? normExpr(e.capExpr) : undefined;
+        return { ...e, elemType, sizeExpr, fillExpr, capExpr };
+      }
+      case "binary":
+        return { ...e, left: normExpr(e.left), right: normExpr(e.right) };
+      case "unary":
+        return { ...e, expr: normExpr(e.expr) };
+      case "ternary":
+        return { ...e, cond: normExpr(e.cond), thenExpr: normExpr(e.thenExpr), elseExpr: normExpr(e.elseExpr) };
+      case "prop":
+        return { ...e, object: normExpr(e.object) };
+      case "index":
+        return { ...e, object: normExpr(e.object), index: normExpr(e.index) };
+      case "call":
+        return {
+          ...e,
+          callee: normExpr(e.callee),
+          args: e.args.map(normExpr),
+          namedArgs: e.namedArgs.map((na) => ({ ...na, value: normExpr(na.value) })),
+        };
+      case "list":
+        return { ...e, items: e.items.map((it) => (it.kind === "spread" ? { ...it, expr: normExpr(it.expr) } : normExpr(it))) };
+      case "record":
+        return {
+          ...e,
+          entries: e.entries.map((en) =>
+            en.kind === "spread"
+              ? { ...en, expr: normExpr(en.expr) }
+              : { ...en, value: normExpr(en.value) },
+          ),
+        };
+      case "struct_lit":
+        return { ...e, entries: e.entries.map((en) => ({ ...en, value: normExpr(en.value) })) };
+      case "struct_with":
+        return { ...e, base: normExpr(e.base), entries: e.entries.map((en) => ({ ...en, value: normExpr(en.value) })) };
+      case "pipe":
+        return {
+          ...e,
+          left: normExpr(e.left),
+          stage: e.stage.kind === "verb"
+            ? { ...e.stage, args: e.stage.args.map(normExpr), namedArgs: e.stage.namedArgs.map((na) => ({ ...na, value: normExpr(na.value) })) }
+            : e.stage.kind === "lambda"
+              ? { ...e.stage, body: normExpr(e.stage.body) }
+              : e.stage,
+        };
+      case "match":
+        return {
+          ...e,
+          subject: normExpr(e.subject),
+          arms: e.arms.map((a) => ({
+            ...a,
+            guard: a.guard ? normExpr(a.guard) : undefined,
+            body: lowerSimdLayoutsInStmts(a.body, primitiveStructs, durableNames),
+          })),
+        };
+      default:
+        return e;
+    }
+  };
+
+  for (const s of stmts) {
+    if (
+      s.kind === "assign" &&
+      s.op === "=" &&
+      !durableNames.has(s.name) &&
+      s.typeName &&
+      s.value.kind === "list" &&
+      s.value.items.every((it) => it.kind !== "spread")
+    ) {
+      const m = /^(u8|i8|u16|i16|u32|i32|u64|i64|f32|f64|bool|int|float)\[\]$/.exec(s.typeName.trim());
+      if (m) {
+        const elemType = normalizeLayoutElem(m[1]!);
+        const items = s.value.items.map((it) => normExpr(it as Expr));
+        pass1.push({
+          kind: "assign",
+          name: s.name,
+          typeName: `${elemType}[]`,
+          op: "=",
+          value: {
+            kind: "typed_array",
+            elemType,
+            sizeExpr: { kind: "int", value: items.length, span: s.span },
+            span: s.span,
+          },
+          span: s.span,
+        });
+        for (let i = 0; i < items.length; i++) {
+          pass1.push({
+            kind: "index_assign",
+            target: { kind: "ident", name: s.name, span: s.span },
+            index: { kind: "int", value: i, span: s.span },
+            op: "=",
+            value: items[i]!,
+            span: s.span,
+          });
+        }
+        continue;
+      }
+    }
+    if (s.kind === "assign") {
+      pass1.push({ ...s, value: normExpr(s.value) });
+    } else if (s.kind === "index_assign") {
+      pass1.push({ ...s, target: normExpr(s.target), index: normExpr(s.index), value: normExpr(s.value) });
+    } else if (s.kind === "if") {
+      pass1.push({
+        ...s,
+        cond: normExpr(s.cond),
+        thenBranch: lowerSimdLayoutsInStmts(s.thenBranch, primitiveStructs, durableNames),
+        elseBranch: lowerSimdLayoutsInStmts(s.elseBranch, primitiveStructs, durableNames),
+      });
+    } else if (s.kind === "for") {
+      pass1.push({
+        ...s,
+        iterable: normExpr(s.iterable),
+        body: lowerSimdLayoutsInStmts(s.body, primitiveStructs, durableNames),
+      });
+    } else if (s.kind === "while") {
+      pass1.push({
+        ...s,
+        cond: normExpr(s.cond),
+        body: lowerSimdLayoutsInStmts(s.body, primitiveStructs, durableNames),
+      });
+    } else if (s.kind === "return") {
+      pass1.push({ ...s, value: s.value ? normExpr(s.value) : undefined });
+    } else if (s.kind === "expr") {
+      pass1.push({ ...s, expr: normExpr(s.expr) });
+    } else {
+      pass1.push(s);
+    }
+  }
+
+  // Pass 2: Auto-SoA for non-escaping primitive `Struct[]` (opt out via `aos Struct[]`)
+  const candidates = new Map<string, { structName: string; fields: Set<string>; assignCount: number }>();
+  const assignCounts = new Map<string, number>();
+  const scanAssigns = (ss: Stmt[]) => {
+    for (const s of ss) {
+      if (s.kind === "assign") {
+        assignCounts.set(s.name, (assignCounts.get(s.name) ?? 0) + 1);
+        if (
+          s.op === "=" &&
+          !durableNames.has(s.name) &&
+          !s.typeName?.trim().startsWith("aos ") &&
+          s.value.kind === "typed_array" &&
+          !s.value.soa &&
+          !s.value.aos &&
+          primitiveStructs.has(s.value.elemType)
+        ) {
+          const st = primitiveStructs.get(s.value.elemType)!;
+          candidates.set(s.name, {
+            structName: st.name,
+            fields: new Set(st.fields.map((f) => f.name)),
+            assignCount: 0,
+          });
+        }
+      } else if (s.kind === "if") {
+        scanAssigns(s.thenBranch);
+        scanAssigns(s.elseBranch);
+      } else if (s.kind === "for" || s.kind === "while") {
+        scanAssigns(s.body);
+      } else if (s.kind === "match_stmt") {
+        for (const a of s.arms) scanAssigns(a.body);
+      }
+    }
+  };
+  scanAssigns(pass1);
+  if (candidates.size === 0) return pass1;
+
+  const escaped = new Set<string>();
+  for (const [name] of candidates) {
+    if ((assignCounts.get(name) ?? 0) > 1) escaped.add(name);
+  }
+
+  const checkExpr = (e: Expr | undefined): void => {
+    if (!e) return;
+    switch (e.kind) {
+      case "ident":
+        if (candidates.has(e.name)) escaped.add(e.name);
+        return;
+      case "prop": {
+        // Allowed: `pts.len`, `pts.field`
+        if (e.object.kind === "ident" && candidates.has(e.object.name)) {
+          const c = candidates.get(e.object.name)!;
+          if (e.prop === "len" || c.fields.has(e.prop)) return;
+          escaped.add(e.object.name);
+          return;
+        }
+        // Allowed: `pts[i].field` (will rewrite to `pts.field[i]`)
+        if (
+          e.object.kind === "index" &&
+          e.object.index.kind !== "range" &&
+          e.object.object.kind === "ident" &&
+          candidates.has(e.object.object.name)
+        ) {
+          const c = candidates.get(e.object.object.name)!;
+          if (c.fields.has(e.prop)) {
+            checkExpr(e.object.index);
+            return;
+          }
+          escaped.add(e.object.object.name);
+          checkExpr(e.object.index);
+          return;
+        }
+        checkExpr(e.object);
+        return;
+      }
+      case "call": {
+        // Allowed: `pts.push(row)`
+        if (
+          e.callee.kind === "prop" &&
+          e.callee.object.kind === "ident" &&
+          candidates.has(e.callee.object.name) &&
+          e.callee.prop === "push" &&
+          e.args.length === 1 &&
+          e.namedArgs.length === 0
+        ) {
+          checkExpr(e.args[0]);
+          return;
+        }
+        checkExpr(e.callee);
+        for (const a of e.args) checkExpr(a);
+        for (const na of e.namedArgs) checkExpr(na.value);
+        return;
+      }
+      case "index":
+        checkExpr(e.object);
+        checkExpr(e.index);
+        return;
+      case "binary":
+        checkExpr(e.left);
+        checkExpr(e.right);
+        return;
+      case "unary":
+        checkExpr(e.expr);
+        return;
+      case "ternary":
+        checkExpr(e.cond);
+        checkExpr(e.thenExpr);
+        checkExpr(e.elseExpr);
+        return;
+      case "list":
+        for (const it of e.items) checkExpr(it.kind === "spread" ? it.expr : it);
+        return;
+      case "record":
+        for (const en of e.entries) checkExpr(en.kind === "spread" ? en.expr : en.value);
+        return;
+      case "struct_lit":
+        for (const en of e.entries) checkExpr(en.value);
+        return;
+      case "struct_with":
+        checkExpr(e.base);
+        for (const en of e.entries) checkExpr(en.value);
+        return;
+      case "typed_array":
+        checkExpr(e.sizeExpr);
+        checkExpr(e.fillExpr);
+        checkExpr(e.capExpr);
+        return;
+      case "pipe":
+        checkExpr(e.left);
+        if (e.stage.kind === "verb") {
+          for (const a of e.stage.args) checkExpr(a);
+          for (const na of e.stage.namedArgs) checkExpr(na.value);
+        } else if (e.stage.kind === "lambda") {
+          checkExpr(e.stage.body);
+        }
+        return;
+      case "string":
+      case "shell":
+        for (const p of e.parts) if (p.kind === "expr") checkExpr(p.expr);
+        return;
+      case "range":
+        checkExpr(e.start);
+        checkExpr(e.end);
+        return;
+      case "match":
+        checkExpr(e.subject);
+        for (const a of e.arms) {
+          checkExpr(a.guard);
+          checkStmts(a.body);
+        }
+        return;
+      case "lambda":
+        checkExpr(e.body);
+        return;
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+      case "cd":
+        checkStmts(e.body);
+        return;
+      case "concurrent_expr":
+        for (const b of e.branches) checkExpr(b.expr);
+        return;
+      default:
+        return;
+    }
+  };
+
+  const checkStmts = (ss: Stmt[]): void => {
+    for (const s of ss) {
+      if (s.kind === "assign") {
+        checkExpr(s.value);
+      } else if (s.kind === "index_assign") {
+        // Allowed: `pts[i].field = val` (parsed as target=index(pts, i), index=string(field))
+        if (
+          s.target.kind === "index" &&
+          s.target.index.kind !== "range" &&
+          s.target.object.kind === "ident" &&
+          candidates.has(s.target.object.name) &&
+          s.index.kind === "string" &&
+          s.index.parts.length === 1 &&
+          s.index.parts[0]!.kind === "text" &&
+          candidates.get(s.target.object.name)!.fields.has(s.index.parts[0]!.value)
+        ) {
+          checkExpr(s.target.index);
+          checkExpr(s.value);
+          continue;
+        }
+        // Allowed: `pts.field[i] = val`
+        if (
+          s.target.kind === "prop" &&
+          s.target.object.kind === "ident" &&
+          candidates.has(s.target.object.name) &&
+          candidates.get(s.target.object.name)!.fields.has(s.target.prop)
+        ) {
+          checkExpr(s.index);
+          checkExpr(s.value);
+          continue;
+        }
+        checkExpr(s.target);
+        checkExpr(s.index);
+        checkExpr(s.value);
+      } else if (s.kind === "if") {
+        checkExpr(s.cond);
+        checkStmts(s.thenBranch);
+        checkStmts(s.elseBranch);
+      } else if (s.kind === "for") {
+        checkExpr(s.iterable);
+        checkStmts(s.body);
+      } else if (s.kind === "while") {
+        checkExpr(s.cond);
+        checkStmts(s.body);
+      } else if (s.kind === "return") {
+        checkExpr(s.value);
+      } else if (s.kind === "expr") {
+        checkExpr(s.expr);
+      } else if (s.kind === "match_stmt") {
+        checkExpr(s.subject);
+        for (const a of s.arms) {
+          checkExpr(a.guard);
+          checkStmts(a.body);
+        }
+      } else if (s.kind === "emit" || s.kind === "raise") {
+        for (const a of s.args) checkExpr(a);
+      }
+    }
+  };
+  checkStmts(pass1);
+
+  const promoted = new Map<string, Set<string>>();
+  for (const [name, info] of candidates) {
+    if (!escaped.has(name)) promoted.set(name, info.fields);
+  }
+  if (promoted.size === 0) return pass1;
+
+  // Rewrite promoted candidates to `soa: true` and rewrite `pts[i].field` -> `pts.field[i]`
+  const rwExpr = (e: Expr): Expr => {
+    switch (e.kind) {
+      case "prop": {
+        if (
+          e.object.kind === "index" &&
+          e.object.index.kind !== "range" &&
+          e.object.object.kind === "ident" &&
+          promoted.get(e.object.object.name)?.has(e.prop)
+        ) {
+          return {
+            kind: "index",
+            object: { kind: "prop", object: e.object.object, prop: e.prop, span: e.span },
+            index: rwExpr(e.object.index),
+            span: e.span,
+          };
+        }
+        return { ...e, object: rwExpr(e.object) };
+      }
+      case "index":
+        return { ...e, object: rwExpr(e.object), index: rwExpr(e.index) };
+      case "binary":
+        return { ...e, left: rwExpr(e.left), right: rwExpr(e.right) };
+      case "unary":
+        return { ...e, expr: rwExpr(e.expr) };
+      case "ternary":
+        return { ...e, cond: rwExpr(e.cond), thenExpr: rwExpr(e.thenExpr), elseExpr: rwExpr(e.elseExpr) };
+      case "call":
+        return {
+          ...e,
+          callee: rwExpr(e.callee),
+          args: e.args.map(rwExpr),
+          namedArgs: e.namedArgs.map((na) => ({ ...na, value: rwExpr(na.value) })),
+        };
+      case "list":
+        return { ...e, items: e.items.map((it) => (it.kind === "spread" ? { ...it, expr: rwExpr(it.expr) } : rwExpr(it))) };
+      case "record":
+        return {
+          ...e,
+          entries: e.entries.map((en) =>
+            en.kind === "spread" ? { ...en, expr: rwExpr(en.expr) } : { ...en, value: rwExpr(en.value) },
+          ),
+        };
+      case "struct_lit":
+        return { ...e, entries: e.entries.map((en) => ({ ...en, value: rwExpr(en.value) })) };
+      case "struct_with":
+        return { ...e, base: rwExpr(e.base), entries: e.entries.map((en) => ({ ...en, value: rwExpr(en.value) })) };
+      case "pipe":
+        return {
+          ...e,
+          left: rwExpr(e.left),
+          stage: e.stage.kind === "verb"
+            ? { ...e.stage, args: e.stage.args.map(rwExpr), namedArgs: e.stage.namedArgs.map((na) => ({ ...na, value: rwExpr(na.value) })) }
+            : e.stage.kind === "lambda"
+              ? { ...e.stage, body: rwExpr(e.stage.body) }
+              : e.stage,
+        };
+      case "string":
+      case "shell":
+        return { ...e, parts: e.parts.map((p) => (p.kind === "expr" ? { ...p, expr: rwExpr(p.expr) } : p)) };
+      case "range":
+        return { ...e, start: rwExpr(e.start), end: rwExpr(e.end) };
+      case "match":
+        return {
+          ...e,
+          subject: rwExpr(e.subject),
+          arms: e.arms.map((a) => ({ ...a, guard: a.guard ? rwExpr(a.guard) : undefined, body: rwStmts(a.body) })),
+        };
+      default:
+        return e;
+    }
+  };
+  const rwStmts = (ss: Stmt[]): Stmt[] =>
+    ss.map((s) => {
+      if (s.kind === "assign") {
+        if (promoted.has(s.name) && s.value.kind === "typed_array") {
+          return {
+            ...s,
+            typeName: s.typeName ? (s.typeName.startsWith("soa ") ? s.typeName : `soa ${s.typeName}`) : undefined,
+            value: { ...s.value, soa: true },
+          };
+        }
+        return { ...s, value: rwExpr(s.value) };
+      }
+      if (s.kind === "index_assign") {
+        if (
+          s.target.kind === "index" &&
+          s.target.index.kind !== "range" &&
+          s.target.object.kind === "ident" &&
+          s.index.kind === "string" &&
+          s.index.parts.length === 1 &&
+          s.index.parts[0]!.kind === "text" &&
+          promoted.get(s.target.object.name)?.has(s.index.parts[0]!.value)
+        ) {
+          const field = s.index.parts[0]!.value;
+          return {
+            ...s,
+            target: { kind: "prop", object: s.target.object, prop: field, span: s.span },
+            index: rwExpr(s.target.index),
+            value: rwExpr(s.value),
+          };
+        }
+        return { ...s, target: rwExpr(s.target), index: rwExpr(s.index), value: rwExpr(s.value) };
+      }
+      if (s.kind === "if") return { ...s, cond: rwExpr(s.cond), thenBranch: rwStmts(s.thenBranch), elseBranch: rwStmts(s.elseBranch) };
+      if (s.kind === "for") return { ...s, iterable: rwExpr(s.iterable), body: rwStmts(s.body) };
+      if (s.kind === "while") return { ...s, cond: rwExpr(s.cond), body: rwStmts(s.body) };
+      if (s.kind === "return") return { ...s, value: s.value ? rwExpr(s.value) : undefined };
+      if (s.kind === "expr") return { ...s, expr: rwExpr(s.expr) };
+      if (s.kind === "match_stmt") {
+        return {
+          ...s,
+          subject: rwExpr(s.subject),
+          arms: s.arms.map((a) => ({ ...a, guard: a.guard ? rwExpr(a.guard) : undefined, body: rwStmts(a.body) })),
+        };
+      }
+      return s;
+    });
+
+  return rwStmts(pass1);
+}
+
+export function lowerSimdLayouts(prog: Program): Program {
+  const primitiveStructs = new Map<string, StructDecl>();
+  for (const st of prog.structs ?? []) {
+    if (isPrimitiveStruct(st)) primitiveStructs.set(st.name, st);
+  }
+  const durableNames = new Set<string>([
+    ...prog.vars.map((v) => v.name),
+    ...prog.inputs.map((i) => i.name),
+  ]);
+  for (const st of prog.states) {
+    for (const sv of st.vars) durableNames.add(sv.name);
+  }
+  const ls = (ss: Stmt[]) => lowerSimdLayoutsInStmts(ss, primitiveStructs, durableNames);
+  return {
+    ...prog,
+    fns: prog.fns.map((fn) => ({ ...fn, body: ls(fn.body) })),
+    views: prog.views.map((vw) => ({ ...vw, body: ls(vw.body) })),
+    globalOnHandlers: prog.globalOnHandlers.map((oh) => ({ ...oh, action: ls(oh.action) })),
+    globalTimers: prog.globalTimers.map((tm) => ({ ...tm, action: ls(tm.action) })),
+    states: prog.states.map((st) => ({
+      ...st,
+      entry: ls(st.entry),
+      exit: ls(st.exit),
+      body: ls(st.body),
+      onHandlers: st.onHandlers.map((oh) => ({ ...oh, action: ls(oh.action) })),
+      timers: st.timers.map((tm) => ({ ...tm, action: ls(tm.action) })),
+    })),
+    tests: prog.tests.map((t) => ({ ...t, body: ls(t.body) })),
+    topStmts: ls(prog.topStmts),
+  };
 }

@@ -156,8 +156,15 @@ class Parser {
   private multiTempSeq = 0;
 
   private inTestBlock = false;
+  private parsedStructNames = new Set<string>();
   constructor(tokens: Token[]) {
     this.tokens = tokens;
+    // Pre-scan `struct Name` declarations so `Name[n]` works even before/across orderings
+    for (let i = 0; i + 1 < tokens.length; i++) {
+      if (tokens[i]!.kind === "ident" && tokens[i]!.value === "struct" && tokens[i + 1]!.kind === "ident") {
+        this.parsedStructNames.add(tokens[i + 1]!.value);
+      }
+    }
   }
 
   private peek(offset = 0): Token {
@@ -1112,6 +1119,9 @@ class Parser {
     if (this.isKeyword("soa")) {
       this.advance();
       prefix = "soa ";
+    } else if (this.isKeyword("aos")) {
+      this.advance();
+      prefix = "aos ";
     }
     let name = this.expect("ident").value;
     while (this.check("[") && this.peek(1).kind === "]") {
@@ -1288,7 +1298,7 @@ class Parser {
   private scanOptionalTypeAhead(off: number): { nextOff: number; hasType: boolean } {
     if (this.peek(off).kind !== ":") return { nextOff: off, hasType: false };
     let cur = off + 1;
-    if (this.peek(cur).kind === "ident" && this.peek(cur).value === "soa" && this.peek(cur + 1).kind === "ident") {
+    if (this.peek(cur).kind === "ident" && (this.peek(cur).value === "soa" || this.peek(cur).value === "aos") && this.peek(cur + 1).kind === "ident") {
       cur++;
     }
     if (this.peek(cur).kind !== "ident") return { nextOff: off, hasType: false };
@@ -2489,9 +2499,9 @@ class Parser {
       this.peek(1).kind === ":" &&
       this.peek(2).kind === "ident"
     ) {
-      // Look ahead past optional `soa`, `[]`, `?` to verify `=` follows
+      // Look ahead past optional `soa`/`aos`, `[]`, `?` to verify `=` follows
       let off = 2;
-      if (this.peek(off).kind === "ident" && this.peek(off).value === "soa" && this.peek(off + 1).kind === "ident") off++;
+      if (this.peek(off).kind === "ident" && (this.peek(off).value === "soa" || this.peek(off).value === "aos") && this.peek(off + 1).kind === "ident") off++;
       off++;
       while (this.peek(off).kind === "[" && this.peek(off + 1).kind === "]") off += 2;
       if (this.peek(off).kind === "?") off++;
@@ -3159,20 +3169,27 @@ class Parser {
         }
         return { kind: "struct_lit", structName: t.value, entries, span: t.span };
       }
-      // Typed array & SoA constructors: `i32[n]`, `i32[n; fill]`, `i32[]`, `i32[](cap: n)`, `Token[]`, `Token[](cap: n)`, `soa Node[n]`
+      // Typed array, SoA, & AoS constructors: `i32[n]`, `i32[n; fill]`, `i32[]`, `i32[](cap: n)`, `Token[]`, `Point[n]`, `soa Node[n]`, `aos Node[n]`
       const scalarArrayTypes = new Set([
-        "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "bool",
+        "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64", "bool", "int", "float",
       ]);
       const isSoaArray = t.value === "soa" && this.peek(1).kind === "ident" && this.peek(2).kind === "[";
+      const isAosArray = t.value === "aos" && this.peek(1).kind === "ident" && this.peek(2).kind === "[";
       const isScalarArray = scalarArrayTypes.has(t.value) && this.peek(1).kind === "[";
       const isStructEmptyArray = /^[A-Z]/.test(t.value) && this.peek(1).kind === "[" && this.peek(2).kind === "]";
-      if (isSoaArray || isScalarArray || isStructEmptyArray) {
+      const isStructSizedArray = this.parsedStructNames.has(t.value) && this.peek(1).kind === "[";
+      if (isSoaArray || isAosArray || isScalarArray || isStructEmptyArray || isStructSizedArray) {
         const span = t.span;
         let soa = false;
+        let aos = false;
         let elemType: string;
         if (isSoaArray) {
           this.advance(); // 'soa'
           soa = true;
+          elemType = this.expect("ident").value;
+        } else if (isAosArray) {
+          this.advance(); // 'aos'
+          aos = true;
           elemType = this.expect("ident").value;
         } else {
           elemType = this.advance().value;
@@ -3196,7 +3213,7 @@ class Parser {
           const capNamed = namedArgs.find((na) => na.name === "cap");
           capExpr = capNamed ? capNamed.value : args[0];
         }
-        return { kind: "typed_array", elemType, sizeExpr, fillExpr, capExpr, soa: soa || undefined, span };
+        return { kind: "typed_array", elemType, sizeExpr, fillExpr, capExpr, soa: soa || undefined, aos: aos || undefined, span };
       }
       this.advance();
       if (t.value === "true") return { kind: "bool", value: true, span: t.span };

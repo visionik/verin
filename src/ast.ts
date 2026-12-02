@@ -541,6 +541,7 @@ export type Expr =
       fillExpr?: Expr;
       capExpr?: Expr;
       soa?: boolean;
+      aos?: boolean;
       span: Span;
     }
   | { kind: "prop"; object: Expr; prop: string; span: Span }

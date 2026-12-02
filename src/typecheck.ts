@@ -50,7 +50,7 @@ function normalizeType(name?: string, ctx?: TypeCtx): TypeTag {
   if (!name) return "any";
   let base = name.trim();
   if (base.endsWith("?")) base = base.slice(0, -1).trim();
-  if (base.startsWith("soa ")) return "list";
+  if (base.startsWith("soa ") || base.startsWith("aos ")) return "list";
   if (base.endsWith("[]")) {
     return base === "u8[]" ? "bytes" : "list";
   }

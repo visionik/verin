@@ -639,9 +639,9 @@ export function buildLmRuntime(
     const curBytes = w.allocI32();
     const needPages = w.allocI32();
     const dblPages = w.allocI32();
-    // bytes = (bytes + 7) & ~7
-    w.get(0); w.i32(7); w.e(OP_I32_ADD); w.i32(-8); w.e(OP_I32_AND); w.set(0);
-    w.gget(heapPtrGlobalIdx); w.tee(p);
+    // #20 Phase 1: 16B-aligned linear memory bump allocator (v128-aligned)
+    w.get(0); w.i32(15); w.e(OP_I32_ADD); w.i32(-16); w.e(OP_I32_AND); w.set(0);
+    w.gget(heapPtrGlobalIdx); w.i32(15); w.e(OP_I32_ADD); w.i32(-16); w.e(OP_I32_AND); w.tee(p);
     w.get(0); w.e(OP_I32_ADD); w.tee(nxt);
     w.e(OP_MEMORY_SIZE, 0x00); w.tee(curPages); w.i32(16); w.e(OP_I32_SHL); w.tee(curBytes);
     w.e(OP_I32_GT_U);
@@ -685,7 +685,9 @@ export function buildLmRuntime(
     w.get(2); w.i32(8); w.e(OP_I32_LT_S); w.e(OP_IF, BLOCK_VOID); w.i32(8); w.set(2); w.e(OP_END);
     w.i32(24); w.call(fns.alloc); w.set(hdr);
     w.get(0); w.call(fns.elem_size); w.set(es);
-    w.get(2); w.get(es); w.e(OP_I32_MUL); w.call(fns.alloc); w.set(dp);
+    // #20 Phase 1: 16B-aligned TypedBuf data + 16B zeroed tail guard zone
+    w.get(2); w.get(es); w.e(OP_I32_MUL); w.i32(16); w.e(OP_I32_ADD); w.call(fns.alloc); w.set(dp);
+    w.get(dp); w.i32(0); w.get(2); w.get(es); w.e(OP_I32_MUL); w.i32(16); w.e(OP_I32_ADD); w.memFill();
     w.get(1); w.i32(0); w.e(OP_I32_GT_S);
     w.e(OP_IF, BLOCK_VOID);
     w.get(0); w.i32(11); w.e(OP_I32_EQ);
@@ -703,8 +705,6 @@ export function buildLmRuntime(
     w.e(OP_BR, 1);
     w.e(OP_END);
     w.e(OP_END);
-    w.e(OP_ELSE);
-    w.get(dp); w.i32(0); w.get(1); w.get(es); w.e(OP_I32_MUL); w.memFill();
     w.e(OP_END);
     w.e(OP_END);
     w.get(hdr); w.i32(1); w.store32(0);
@@ -737,15 +737,17 @@ export function buildLmRuntime(
     w.get(0); w.load32(0); w.set(kind);
     w.get(kind); w.i32(2); w.e(OP_I32_EQ);
     w.e(OP_IF, BLOCK_VOID);
-    // StrBuilder: dataPtr is at +12, elemSize = 1
-    w.get(ncap); w.call(fns.alloc); w.set(nd);
+    // StrBuilder: dataPtr is at +12, elemSize = 1 (+ 16B zeroed tail guard zone)
+    w.get(ncap); w.i32(16); w.e(OP_I32_ADD); w.call(fns.alloc); w.set(nd);
+    w.get(nd); w.i32(0); w.get(ncap); w.i32(16); w.e(OP_I32_ADD); w.memFill();
     w.get(nd); w.get(0); w.load32(12); w.get(0); w.load32(4); w.memCopy();
     w.get(0); w.get(ncap); w.store32(8);
     w.get(0); w.get(nd); w.store32(12);
     w.e(OP_ELSE);
-    // TypedBuf: elemKind at +12, dataPtr at +16
+    // TypedBuf: elemKind at +12, dataPtr at +16 (+ 16B zeroed tail guard zone)
     w.get(0); w.load32(12); w.call(fns.elem_size); w.set(es);
-    w.get(ncap); w.get(es); w.e(OP_I32_MUL); w.call(fns.alloc); w.set(nd);
+    w.get(ncap); w.get(es); w.e(OP_I32_MUL); w.i32(16); w.e(OP_I32_ADD); w.call(fns.alloc); w.set(nd);
+    w.get(nd); w.i32(0); w.get(ncap); w.get(es); w.e(OP_I32_MUL); w.i32(16); w.e(OP_I32_ADD); w.memFill();
     w.get(nd); w.get(0); w.load32(16); w.get(0); w.load32(4); w.get(es); w.e(OP_I32_MUL); w.memCopy();
     w.get(0); w.get(ncap); w.store32(8);
     w.get(0); w.get(nd); w.store32(16);

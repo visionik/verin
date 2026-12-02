@@ -35,8 +35,10 @@ extern void verin_host_random_bytes(uint8_t* ptr, uint32_t len);
 extern unsigned char __heap_base;
 
 typedef struct BlockHdr {
-  uint32_t size; /* payload size (multiple of 8) */
+  uint32_t size; /* payload size (multiple of 16) */
   uint32_t bin;  /* 0..NUM_BINS-1 or 0xFFFFFFFF for large */
+  uint32_t _pad0;
+  uint32_t _pad1;
 } BlockHdr;
 
 typedef struct FreeNode {
@@ -49,7 +51,7 @@ static uint32_t g_heap_cur = 0;
 static uint32_t g_heap_end = 0;
 static uint32_t g_heap_floor = 262144u; /* Reserve [0..256KB) for rt + user module static data & stacks */
 
-static inline uint32_t align8(uint32_t v) { return (v + 7u) & ~7u; }
+static inline uint32_t align16(uint32_t v) { return (v + 15u) & ~15u; }
 
 static inline uint32_t size_to_bin(uint32_t sz, uint32_t* out_cap) {
   uint32_t c = 16u;
@@ -60,7 +62,7 @@ static inline uint32_t size_to_bin(uint32_t sz, uint32_t* out_cap) {
     }
     c <<= 1;
   }
-  *out_cap = align8(sz);
+  *out_cap = align16(sz);
   return 0xFFFFFFFFu;
 }
 
@@ -69,7 +71,7 @@ void verin_wasm_init_heap(uint32_t min_addr) {
   uint32_t base = (uint32_t)(uintptr_t)&__heap_base;
   if (min_addr > base) base = min_addr;
   if (g_heap_floor > base) base = g_heap_floor;
-  base = align8(base);
+  base = align16(base);
   if (g_heap_cur == 0 || base > g_heap_cur) {
     g_heap_cur = base;
     uint32_t pages = (uint32_t)__builtin_wasm_memory_size(0);
@@ -84,7 +86,7 @@ void verin_wasm_init_heap(uint32_t min_addr) {
 
 static void* bump_alloc(uint32_t total) {
   if (g_heap_cur == 0) verin_wasm_init_heap(0);
-  uint32_t p = align8(g_heap_cur);
+  uint32_t p = align16(g_heap_cur);
   uint32_t next = p + total;
   if (next < p) __builtin_trap();
   if (next > g_heap_end) {

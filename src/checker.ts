@@ -15,6 +15,7 @@ import { getTargetMatchKind, matchArmHasWildcard } from "./target.ts";
 import { parseAndValidateWat } from "./wat.ts";
 import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
 import { lowerImplProtocols } from "./protocols.ts";
+import { lowerSimdLayouts } from "./simd.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -302,6 +303,7 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
   effectiveProgram = synthesizeFrameCodecs(effectiveProgram);
   effectiveProgram = lowerBitsets(effectiveProgram, diagnostics);
+  effectiveProgram = lowerSimdLayouts(effectiveProgram);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({

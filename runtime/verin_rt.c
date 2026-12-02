@@ -4,7 +4,9 @@
 #include <ctype.h>
 #include <math.h>
 #include <regex.h>
+#if !defined(__wasm__)
 #include <setjmp.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,16 +90,68 @@ int32_t verin_is_truthy(VerinVal v) {
 /* ===================== Fast Bump Arena ===================== */
 
 #define VERIN_ARENA_DEFAULT_CAP (4u * 1024u)
+#define VERIN_SIMD_ALIGN 64u
+#define VERIN_SIMD_GUARD 64u
+
+static inline void* verin_simd_malloc(size_t size) {
+  if (size == 0) size = 1u;
+#if defined(__wasm__) || defined(_WIN32)
+  return malloc(size);
+#else
+  void* p = NULL;
+  if (posix_memalign(&p, VERIN_SIMD_ALIGN, size) != 0) return NULL;
+  return p;
+#endif
+}
+
+static inline void* verin_simd_calloc(size_t size) {
+  void* p = verin_simd_malloc(size);
+  if (p) memset(p, 0, size);
+  return p;
+}
 
 static VerinArenaSlab VERIN_EMPTY_SLAB = { NULL, 0, 0 };
 
 static __attribute__((noinline, cold)) VerinArenaSlab* verin_slab_new(size_t cap) {
-  VerinArenaSlab* s = (VerinArenaSlab*)malloc(sizeof(VerinArenaSlab) + cap);
+  /* #20 Phase 1: 64B-aligned arena slab + 64B zeroed slab guard zone past s->cap */
+  size_t total = sizeof(VerinArenaSlab) + cap + VERIN_SIMD_GUARD;
+  VerinArenaSlab* s = (VerinArenaSlab*)verin_simd_malloc(total);
   if (!s) abort();
   s->next = NULL;
   s->cap = cap;
   s->used = 0;
+  memset(s->data + cap, 0, VERIN_SIMD_GUARD);
   return s;
+}
+
+static void* verin_arena_alloc_aligned(VerinArena* a, size_t size, size_t align) {
+  size = (size + 7u) & ~7u;
+  if (align < 8u) align = 8u;
+  VerinArenaSlab* cur = a->cur;
+  uintptr_t base = (uintptr_t)(cur->data + cur->used);
+  size_t pad = (size_t)((align - (base & (align - 1u))) & (align - 1u));
+  if (__builtin_expect(cur->used + pad + size > cur->cap, 0)) {
+    size_t req = size + align;
+    if (cur == &VERIN_EMPTY_SLAB) {
+      size_t cap = req > VERIN_ARENA_DEFAULT_CAP ? req : VERIN_ARENA_DEFAULT_CAP;
+      VerinArenaSlab* ns = verin_slab_new(cap);
+      a->head = ns;
+      a->cur = ns;
+      cur = ns;
+    } else {
+      size_t next_cap = cur->cap * 2u;
+      if (next_cap < req) next_cap = req;
+      VerinArenaSlab* ns = verin_slab_new(next_cap);
+      cur->next = ns;
+      a->cur = ns;
+      cur = ns;
+    }
+    base = (uintptr_t)(cur->data + cur->used);
+    pad = (size_t)((align - (base & (align - 1u))) & (align - 1u));
+  }
+  void* p = cur->data + cur->used + pad;
+  cur->used += pad + size;
+  return p;
 }
 
 static void* verin_arena_alloc(VerinArena* a, size_t size) {
@@ -225,19 +279,25 @@ void verin_rt_destroy(VerinRtHeader* h) {
 }
 
 void verin_trap_fuel(VerinRtHeader* h) {
+#if !defined(__wasm__)
   if (h && h->extra && h->extra->trap_jmp) {
     snprintf(h->extra->trap_msg, sizeof(h->extra->trap_msg), "Fuel budget exceeded");
     longjmp(*(jmp_buf*)h->extra->trap_jmp, 1);
   }
+#else
+  (void)h;
+#endif
   fprintf(stderr, "Verin runtime error: Fuel budget exceeded\n");
   abort();
 }
 
 void verin_trap_invariant(VerinRtHeader* h, int32_t idx) {
+#if !defined(__wasm__)
   if (h && h->extra && h->extra->trap_jmp) {
     snprintf(h->extra->trap_msg, sizeof(h->extra->trap_msg), "Invariant #%d violated in state %d", idx + 1, h->state_id);
     longjmp(*(jmp_buf*)h->extra->trap_jmp, 2);
   }
+#endif
   fprintf(stderr, "Verin runtime error: Invariant #%d violated in state %d\n", idx + 1, h ? h->state_id : -1);
   abort();
 }
@@ -3464,9 +3524,7 @@ VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v) {
     uint32_t n = tb->len;
     uint8_t es = tb->elem_size;
     uint32_t cap = n > 8u ? n : 8u;
-    size_t hdr_sz = (sizeof(VerinTypedBuf) + 15u) & ~15u;
-    uint8_t* raw = (uint8_t*)verin_arena_alloc(&h->arena, hdr_sz + (size_t)cap * (size_t)es);
-    VerinTypedBuf* o = (VerinTypedBuf*)raw;
+    VerinTypedBuf* o = (VerinTypedBuf*)verin_arena_alloc(&h->arena, sizeof(VerinTypedBuf));
     o->rc = 1;
     o->len = n;
     o->cap = cap;
@@ -3474,7 +3532,9 @@ VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v) {
     o->elem_kind = tb->elem_kind;
     o->elem_size = es;
     o->_pad = 0;
-    o->data = raw + hdr_sz;
+    size_t total_bytes = (size_t)cap * (size_t)es;
+    o->data = (uint8_t*)verin_arena_alloc_aligned(&h->arena, total_bytes + VERIN_SIMD_GUARD, VERIN_SIMD_ALIGN);
+    memset(o->data + (size_t)n * (size_t)es, 0, (total_bytes - (size_t)n * (size_t)es) + VERIN_SIMD_GUARD);
     VerinVal outv = verin_tag_ptr(VERIN_TAG_TBUF, o);
     const uint8_t* src = tb->data;
     uint8_t* dst = o->data;
@@ -3999,11 +4059,14 @@ static void verin_tbuf_grow(VerinRtHeader* h, VerinTypedBuf* tb, uint32_t need) 
   uint32_t ncap = tb->cap ? tb->cap * 2u : 16u;
   while (ncap < need) ncap *= 2u;
   size_t bytes = (size_t)ncap * (size_t)tb->elem_size;
+  size_t alloc_bytes = bytes + VERIN_SIMD_GUARD;
   uint8_t* nd = (tb->flags & VERIN_STR_ARENA)
-                    ? (uint8_t*)verin_arena_alloc(&h->arena, bytes)
-                    : (uint8_t*)malloc(bytes);
+                    ? (uint8_t*)verin_arena_alloc_aligned(&h->arena, alloc_bytes, VERIN_SIMD_ALIGN)
+                    : (uint8_t*)verin_simd_malloc(alloc_bytes);
   if (!nd) abort();
-  if (tb->len > 0 && tb->data) memcpy(nd, tb->data, (size_t)tb->len * (size_t)tb->elem_size);
+  size_t used_bytes = (size_t)tb->len * (size_t)tb->elem_size;
+  if (used_bytes > 0 && tb->data) memcpy(nd, tb->data, used_bytes);
+  memset(nd + used_bytes, 0, alloc_bytes - used_bytes);
   if (!(tb->flags & (VERIN_STR_ARENA | VERIN_TBUF_SLICE))) free(tb->data);
   tb->data = nd;
   tb->cap = ncap;
@@ -4024,7 +4087,9 @@ VerinVal verin_tbuf_new(VerinRtHeader* h, int32_t elem_kind, int32_t len, int32_
   tb->elem_size = es;
   tb->_pad = 0;
   size_t bytes = (size_t)cap * (size_t)es;
-  tb->data = (uint8_t*)verin_arena_alloc(&h->arena, bytes);
+  size_t alloc_bytes = bytes + VERIN_SIMD_GUARD;
+  tb->data = (uint8_t*)verin_arena_alloc_aligned(&h->arena, alloc_bytes, VERIN_SIMD_ALIGN);
+  size_t used_bytes = (size_t)len * (size_t)es;
   if (len > 0) {
     if (has_fill) {
       if (elem_kind == VERIN_ELEM_U8 || elem_kind == VERIN_ELEM_I8 || elem_kind == VERIN_ELEM_BOOL) {
@@ -4033,12 +4098,16 @@ VerinVal verin_tbuf_new(VerinRtHeader* h, int32_t elem_kind, int32_t len, int32_
       } else {
         for (uint32_t i = 0; i < (uint32_t)len; i++) verin_tbuf_write_elem(tb, i, fill_val);
       }
+      memset(tb->data + used_bytes, 0, alloc_bytes - used_bytes);
     } else if (elem_kind == VERIN_ELEM_VAL) {
       VerinVal* vp = (VerinVal*)tb->data;
       for (uint32_t i = 0; i < (uint32_t)len; i++) vp[i] = VERIN_NULL;
+      memset(tb->data + used_bytes, 0, alloc_bytes - used_bytes);
     } else {
-      memset(tb->data, 0, (size_t)len * (size_t)es);
+      memset(tb->data, 0, alloc_bytes);
     }
+  } else {
+    memset(tb->data, 0, alloc_bytes);
   }
   return verin_tag_ptr(VERIN_TAG_TBUF, tb);
 }
@@ -4222,7 +4291,11 @@ VerinVal verin_tbuf_pop(VerinRtHeader* h, VerinVal tv) {
     VerinTypedBuf* tb = verin_as_tbuf(tv);
     if (tb->len == 0) return VERIN_NULL;
     tb->len--;
-    return verin_tbuf_read_elem(tb, tb->len);
+    VerinVal out = verin_tbuf_read_elem(tb, tb->len);
+    if (!(tb->flags & (VERIN_TBUF_SLICE | VERIN_STR_STATIC))) {
+      memset(tb->data + (size_t)tb->len * (size_t)tb->elem_size, 0, (size_t)tb->elem_size);
+    }
+    return out;
   }
   if (verin_is_list_v(tv)) {
     VerinList* l = verin_as_list(tv);
@@ -4384,6 +4457,7 @@ VerinVal verin_tbuf_consume(VerinRtHeader* h, VerinVal tv, int32_t n) {
   }
   uint32_t rem = tb->len - un;
   memmove(tb->data, tb->data + (size_t)un * (size_t)tb->elem_size, (size_t)rem * (size_t)tb->elem_size);
+  memset(tb->data + (size_t)rem * (size_t)tb->elem_size, 0, (size_t)un * (size_t)tb->elem_size);
   tb->len = rem;
   return tv;
 }
@@ -5019,11 +5093,11 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
     VerinStr* s = verin_as_str(v);
     if (s->flags & VERIN_STR_STATIC) return v; /* .rodata constant: zero-cost no-op! */
     if (!(s->flags & VERIN_STR_ARENA)) { verin_rc_inc(&s->rc, s->flags); return v; }
-    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u);
+    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u + VERIN_SIMD_GUARD);
     if (!hs) abort();
     char* data = (char*)(hs + 1);
     if (s->len > 0) memcpy(data, s->ptr, s->len);
-    data[s->len] = '\0';
+    memset(data + s->len, 0, 1u + VERIN_SIMD_GUARD);
     hs->rc = 1;
     hs->len = s->len;
     hs->flags = s->flags & ~(VERIN_STR_ARENA | VERIN_STR_BUILDER);
@@ -5122,7 +5196,7 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
     ht->elem_kind = tb->elem_kind;
     ht->elem_size = tb->elem_size;
     ht->_pad = 0;
-    ht->data = (uint8_t*)malloc((size_t)ht->cap * (size_t)ht->elem_size);
+    ht->data = (uint8_t*)verin_simd_calloc((size_t)ht->cap * (size_t)ht->elem_size + VERIN_SIMD_GUARD);
     if (!ht->data) abort();
     if (tb->elem_kind == VERIN_ELEM_VAL) {
       VerinVal* dst = (VerinVal*)ht->data;
@@ -7707,7 +7781,7 @@ void verin_tbuf_cow_durable(VerinRtHeader* h, VerinVal* slot) {
   ht->elem_kind = tb->elem_kind;
   ht->elem_size = tb->elem_size;
   ht->_pad = 0;
-  ht->data = (uint8_t*)malloc((size_t)ht->cap * (size_t)ht->elem_size);
+  ht->data = (uint8_t*)verin_simd_calloc((size_t)ht->cap * (size_t)ht->elem_size + VERIN_SIMD_GUARD);
   if (!ht->data) abort();
   if (tb->elem_kind == VERIN_ELEM_VAL) {
     VerinVal* dst = (VerinVal*)ht->data;
@@ -8261,11 +8335,11 @@ VERIN_API VerinVal verin_clone_durable(VerinRtHeader* dst_h, VerinVal v) {
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
     if (s->flags & VERIN_STR_STATIC) return v;
-    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u);
+    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u + VERIN_SIMD_GUARD);
     if (!hs) abort();
     char* data = (char*)(hs + 1);
     if (s->len > 0) memcpy(data, s->ptr, s->len);
-    data[s->len] = '\0';
+    memset(data + s->len, 0, 1u + VERIN_SIMD_GUARD);
     hs->rc = 1;
     hs->len = s->len;
     hs->flags = s->flags & ~(VERIN_STR_ARENA | VERIN_STR_BUILDER);
@@ -8357,7 +8431,7 @@ VERIN_API VerinVal verin_clone_durable(VerinRtHeader* dst_h, VerinVal v) {
                         ? (((size_t)tb->len + 63u) >> 6) * sizeof(uint64_t)
                         : (size_t)tb->len * (size_t)tb->elem_size;
     if (byte_cap == 0) byte_cap = 8;
-    ht->data = (uint8_t*)calloc(1, byte_cap);
+    ht->data = (uint8_t*)verin_simd_calloc(byte_cap + VERIN_SIMD_GUARD);
     if (!ht->data) abort();
     if (tb->elem_kind == VERIN_ELEM_VAL) {
       const VerinVal* src_vals = (const VerinVal*)tb->data;
@@ -8520,11 +8594,11 @@ VERIN_API VerinVal verin_freeze_shared(VerinRtHeader* h, VerinVal v) {
       __atomic_fetch_add(&s->rc, 1u, __ATOMIC_RELAXED);
       return v;
     }
-    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u);
+    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u + VERIN_SIMD_GUARD);
     if (!hs) abort();
     char* data = (char*)(hs + 1);
     if (s->len > 0) memcpy(data, s->ptr, s->len);
-    data[s->len] = '\0';
+    memset(data + s->len, 0, 1u + VERIN_SIMD_GUARD);
     hs->rc = 1;
     hs->len = s->len;
     hs->flags = (s->flags & ~(VERIN_STR_ARENA | VERIN_STR_BUILDER)) | VERIN_FLAG_SHARED;
@@ -8635,7 +8709,7 @@ VERIN_API VerinVal verin_freeze_shared(VerinRtHeader* h, VerinVal v) {
                         ? (((size_t)tb->len + 63u) >> 6) * sizeof(uint64_t)
                         : (size_t)tb->len * (size_t)tb->elem_size;
     if (byte_cap == 0) byte_cap = 8;
-    ht->data = (uint8_t*)calloc(1, byte_cap);
+    ht->data = (uint8_t*)verin_simd_calloc(byte_cap + VERIN_SIMD_GUARD);
     if (!ht->data) abort();
     if (tb->elem_kind == VERIN_ELEM_VAL) {
       const VerinVal* src_vals = (const VerinVal*)tb->data;
