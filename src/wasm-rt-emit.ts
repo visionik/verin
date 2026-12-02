@@ -7157,6 +7157,144 @@ class WasmFnEmitter {
                       return;
                     }
                   }
+                  // 3a-i32bit (Bet 170): u32[] / i32[] bitwise-mask / CIDR / 2-array eq/ne count (8 lanes/iter via i32x4!)
+                  if (t0.kind === "assign" && (op === "==" || op === "!=" || op === "&&")) {
+                    const loc = this.locals.get(t0.name);
+                    const isInc1 =
+                      (t0.op === "+=" && t0.value.kind === "int" && t0.value.value === 1) ||
+                      (t0.op === "=" && t0.value.kind === "binary" && t0.value.op === "+" &&
+                        ((t0.value.left.kind === "ident" && t0.value.left.name === t0.name && t0.value.right.kind === "int" && t0.value.right.value === 1) ||
+                         (t0.value.right.kind === "ident" && t0.value.right.name === t0.name && t0.value.left.kind === "int" && t0.value.left.value === 1)));
+                    if (loc && (loc.kind === "i64" || loc.kind === "f64") && isInc1) {
+                      type BitNode =
+                        | { kind: "arr"; key: string; dpLocal: number }
+                        | { kind: "scalar"; expr: Expr }
+                        | { kind: "bin"; op: number; left: BitNode; right: BitNode };
+                      const hasArr = (n: BitNode): boolean =>
+                        n.kind === "arr" ? true : n.kind === "bin" ? hasArr(n.left) || hasArr(n.right) : false;
+                      const parseBitNode = (ex: Expr): BitNode | null => {
+                        const m = matchUnit(ex);
+                        if (m && (m.elemType === "u32" || m.elemType === "i32")) return { kind: "arr", key: m.name, dpLocal: m.dpLocal };
+                        if (ex.kind === "binary" && (ex.op === "&" || ex.op === "|" || ex.op === "^")) {
+                          const l = parseBitNode(ex.left);
+                          const r = parseBitNode(ex.right);
+                          if (l && r) return { kind: "bin", op: ex.op === "&" ? 0x4e : ex.op === "|" ? 0x50 : 0x51, left: l, right: r };
+                          return null;
+                        }
+                        if (ex.kind === "call" && ex.callee.kind === "prop" && ex.namedArgs.length === 0) {
+                          const bp = ex.callee.prop;
+                          if (bp === "band" || bp === "bor" || bp === "bxor") {
+                            const sop = bp === "band" ? 0x4e : bp === "bor" ? 0x50 : 0x51;
+                            if (ex.callee.object.kind === "ident" && ex.callee.object.name === "math" && ex.args.length === 2) {
+                              const l = parseBitNode(ex.args[0]!);
+                              const r = parseBitNode(ex.args[1]!);
+                              if (l && r) return { kind: "bin", op: sop, left: l, right: r };
+                            } else if (ex.args.length === 1) {
+                              const l = parseBitNode(ex.callee.object);
+                              const r = parseBitNode(ex.args[0]!);
+                              if (l && r) return { kind: "bin", op: sop, left: l, right: r };
+                            }
+                          }
+                          return null;
+                        }
+                        if (!exprUsesIter(ex) && this.isNumeric(ex)) return { kind: "scalar", expr: ex };
+                        return null;
+                      };
+                      const parseZeroTerm = (ex: Expr, allowNe: boolean): { node: BitNode; isNe: boolean } | null => {
+                        if (ex.kind !== "binary" || (ex.op !== "==" && (!allowNe || ex.op !== "!="))) return null;
+                        const isNe = ex.op === "!=";
+                        const zL = ex.left.kind === "int" && ex.left.value === 0;
+                        const zR = ex.right.kind === "int" && ex.right.value === 0;
+                        if (zL || zR) {
+                          const n = parseBitNode(zR ? ex.left : ex.right);
+                          if (n && n.kind === "bin" && hasArr(n)) return { node: n, isNe };
+                        }
+                        const mL = matchUnit(ex.left);
+                        const mR = matchUnit(ex.right);
+                        if (mL && mR && (mL.elemType === "u32" || mL.elemType === "i32") && mL.elemType === mR.elemType) {
+                          return { node: { kind: "bin", op: 0x51, left: { kind: "arr", key: mL.name, dpLocal: mL.dpLocal }, right: { kind: "arr", key: mR.name, dpLocal: mR.dpLocal } }, isNe };
+                        }
+                        return null;
+                      };
+                      let root: BitNode | null = null;
+                      let isNe = false;
+                      if (op === "&&") {
+                        const flat: Expr[] = [];
+                        const collect = (e: Expr) => {
+                          if (e.kind === "binary" && e.op === "&&") { collect(e.left); collect(e.right); }
+                          else flat.push(e);
+                        };
+                        collect(b0.cond);
+                        if (flat.length >= 2 && flat.length <= 8) {
+                          let ok = true;
+                          for (const f of flat) {
+                            const t = parseZeroTerm(f, false);
+                            if (!t) { ok = false; break; }
+                            root = root ? { kind: "bin", op: 0x50, left: root, right: t.node } : t.node;
+                          }
+                          if (!ok) root = null;
+                        }
+                      } else {
+                        const t = parseZeroTerm(b0.cond, true);
+                        if (t) { root = t.node; isNe = t.isNe; }
+                      }
+                      if (root) {
+                        const ee = makeEndExcl();
+                        const arrPtrs = new Map<string, number>();
+                        const scalarVecs = new Map<Expr, number>();
+                        const prep = (n: BitNode) => {
+                          if (n.kind === "arr") {
+                            if (!arrPtrs.has(n.key)) {
+                              const p = this.allocLocal(I32);
+                              this.lget(n.dpLocal); this.lget(idx); this.i32(2); this.op(OP_I32_SHL, OP_I32_ADD); this.lset(p);
+                              arrPtrs.set(n.key, p);
+                            }
+                          } else if (n.kind === "scalar") {
+                            const v = this.allocLocal(V128);
+                            this.emitI32Expr(n.expr); this.simd(0x11); this.lset(v);
+                            scalarVecs.set(n.expr, v);
+                          } else {
+                            prep(n.left); prep(n.right);
+                          }
+                        };
+                        prep(root);
+                        const vZero = this.allocLocal(V128);
+                        const dCnt = this.allocLocal(I32);
+                        this.v128Zero(); this.lset(vZero);
+                        this.i32(0); this.lset(dCnt);
+                        const cmpOp = isNe ? 0x38 : 0x37; // i32x4.ne / i32x4.eq
+                        const evalNode = (n: BitNode, off: number) => {
+                          if (n.kind === "arr") {
+                            this.lget(arrPtrs.get(n.key)!); this.v128Load(off);
+                          } else if (n.kind === "scalar") {
+                            this.lget(scalarVecs.get(n.expr)!);
+                          } else {
+                            evalNode(n.left, off); evalNode(n.right, off); this.simd(n.op);
+                          }
+                        };
+                        this.enterLoop(VOID);
+                        this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lget(ee); this.op(OP_I32_LE_S);
+                        this.enterIf(VOID);
+                        this.lget(dCnt);
+                        evalNode(root, 0); this.lget(vZero); this.simd(cmpOp); this.simd(0xa4); this.op(OP_I32_POPCNT, OP_I32_ADD);
+                        evalNode(root, 16); this.lget(vZero); this.simd(cmpOp); this.simd(0xa4); this.op(OP_I32_POPCNT, OP_I32_ADD);
+                        this.lset(dCnt);
+                        for (const p of arrPtrs.values()) {
+                          this.lget(p); this.i32(32); this.op(OP_I32_ADD); this.lset(p);
+                        }
+                        this.lget(idx); this.i32(8); this.op(OP_I32_ADD); this.lset(idx);
+                        this.br(1);
+                        this.endBlock();
+                        this.endBlock();
+                        if (loc.kind === "i64") {
+                          this.lget(loc.slot); this.lget(dCnt); this.op(OP_I64_EXTEND_I32_U, OP_I64_ADD); this.lset(loc.slot);
+                        } else {
+                          this.lget(loc.slot); this.lget(dCnt); this.op(OP_F64_CONVERT_I32_U, OP_F64_ADD); this.lset(loc.slot);
+                        }
+                        return;
+                      }
+                    }
+                  }
                   // 3b: u8[] clamp `if (a[i] > k) { a[i] = k }` (i8x16.min_u) or `< k` (i8x16.max_u), 32B/iter!
                   if (
                     t0.kind === "index_assign" && t0.op === "=" &&
