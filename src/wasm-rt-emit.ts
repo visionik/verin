@@ -678,6 +678,9 @@ class WasmFnEmitter {
   private simdScalarLocals = new Map<string, { slot: number; simdType: string }>();
   private ownedU8MoveLocals = new Set<string>();
   private readOnlyBytesViewLocals = new Set<string>();
+  private hoistedTbufs = new Map<string, { dpSlot: number; lenSlot: number }>();
+  private hoistedLocalTbufInit = new Set<string>();
+  private currentParamNames = new Set<string>();
   private fnRetSimd: ReadonlyMap<string, string>;
   private simdEmitter: WasmSimdEmitter;
   private machineBytes: number;
@@ -799,6 +802,8 @@ class WasmFnEmitter {
       if (sb) return { dpLocal: sb.ptrSlot, lenLocal: sb.lenSlot };
       const h = this.hoistedStrParams.get(e.name);
       if (h && h.constDp === undefined) return { dpLocal: h.dpSlot, lenLocal: h.lenSlot };
+      const ht = this.hoistedTbufs.get(e.name);
+      if (ht) return { dpLocal: ht.dpSlot, lenLocal: ht.lenSlot };
     }
     const dpLocal = this.simdEmitter.allocI32();
     const lenLocal = this.simdEmitter.allocI32();
@@ -822,7 +827,7 @@ class WasmFnEmitter {
         return { dpLocal, lenLocal };
       }
       const locElem = this.localNumArrays.get(e.name);
-      if (locElem && locElem !== "u8") {
+      if (locElem && (!this.currentParamNames.has(e.name) || locElem !== "u8")) {
         const ptr = this.simdEmitter.allocI32();
         this.emitValExpr(e);
         this.op(OP_I32_WRAP_I64);
@@ -1169,6 +1174,11 @@ class WasmFnEmitter {
           this.i32Load(4);
           return;
         }
+      }
+      const ht = this.hoistedTbufs.get(objExpr.name);
+      if (ht) {
+        this.lget(ht.lenSlot);
+        return;
       }
       const h = this.hoistedStrParams.get(objExpr.name);
       if (h) {
@@ -1865,6 +1875,11 @@ class WasmFnEmitter {
           assignedNames.add(s.iterVar);
           assignCounts.set(s.iterVar, (assignCounts.get(s.iterVar) ?? 0) + 1);
           scanMetaE(s.iterable); scanMetaS(s.body);
+        } else if (s.kind === "while") {
+          scanMetaE(s.cond); scanMetaS(s.body);
+        } else if (s.kind === "match_stmt") {
+          scanMetaE(s.subject);
+          for (const arm of s.arms) { if (arm.guard) scanMetaE(arm.guard); scanMetaS(arm.body); }
         } else if (s.kind === "repeat") {
           if (s.body) scanMetaS(s.body);
           if (s.fallbackBlock) scanMetaS(s.fallbackBlock);
@@ -1875,6 +1890,136 @@ class WasmFnEmitter {
     };
     scanMetaS(stmts);
 
+    // Cycle 62: Scan SIMD buffer usage & prove non-resizing so bytes/T[] params & single-assign locals hoist dp+len once!
+    const simdBufUsed = new Set<string>();
+    const tbufMaybeResized = new Set<string>();
+    const TBUF_RESIZE_METHODS = new Set(["push", "pop", "extend", "consume", "clear", "resize", "append", "shift", "splice"]);
+    const userFnResizeCache = new Map<string, boolean>();
+    const fnMayResizeAnyBuf = (fnName: string, seen = new Set<string>()): boolean => {
+      const hit = userFnResizeCache.get(fnName);
+      if (hit !== undefined) return hit;
+      if (seen.has(fnName)) return false;
+      const decl = this.ir.checked.program.fns.find((f) => f.name === fnName);
+      if (!decl) return true;
+      seen.add(fnName);
+      let res = false;
+      const checkE = (e: Expr | undefined) => {
+        if (!e || res) return;
+        switch (e.kind) {
+          case "call":
+            if (e.callee.kind === "prop") {
+              let cur: Expr = e.callee;
+              while (cur.kind === "prop") {
+                if (TBUF_RESIZE_METHODS.has(cur.prop)) { res = true; return; }
+                cur = cur.object;
+              }
+              checkE(e.callee);
+            } else if (e.callee.kind === "ident") {
+              if (this.ir.checked.program.fns.some((f) => f.name === e.callee.name)) {
+                if (fnMayResizeAnyBuf(e.callee.name, seen)) { res = true; return; }
+              }
+            } else {
+              checkE(e.callee);
+            }
+            for (const a of e.args) checkE(a);
+            for (const na of e.namedArgs) checkE(na.value);
+            break;
+          case "prop": checkE(e.object); break;
+          case "index": checkE(e.object); if (e.index.kind !== "range") checkE(e.index); else { if (e.index.start) checkE(e.index.start); if (e.index.end) checkE(e.index.end); } break;
+          case "binary": checkE(e.left); checkE(e.right); break;
+          case "unary": case "spread": case "try": case "try_propagate": checkE(e.expr); break;
+          case "ternary": case "if_expr": checkE(e.cond); checkE(e.thenExpr); checkE(e.elseExpr); break;
+          case "list": for (const el of e.items) checkE(el); break;
+          case "record": case "struct_lit": for (const f of e.entries) checkE(f.value); break;
+          case "struct_with": checkE(e.base); for (const f of e.entries) checkE(f.value); break;
+          default: break;
+        }
+      };
+      const checkS = (ss: Stmt[]) => {
+        for (const s of ss) {
+          if (res) return;
+          if (s.kind === "assign") checkE(s.value);
+          else if (s.kind === "index_assign") { checkE(s.target); checkE(s.index); checkE(s.value); }
+          else if (s.kind === "expr") checkE(s.expr);
+          else if (s.kind === "return" && s.value) checkE(s.value);
+          else if (s.kind === "if") { checkE(s.cond); checkS(s.thenBranch); checkS(s.elseBranch); }
+          else if (s.kind === "for") { checkE(s.iterable); checkS(s.body); }
+          else if (s.kind === "while") { checkE(s.cond); checkS(s.body); }
+          else if (s.kind === "repeat") { if (s.until) checkE(s.until); if (s.body) checkS(s.body); if (s.fallbackBlock) checkS(s.fallbackBlock); }
+          else if (s.kind === "match_stmt") { checkE(s.subject); for (const arm of s.arms) checkS(arm.body); }
+          else if (s.kind === "defer") checkS(s.body);
+        }
+      };
+      checkS(decl.body);
+      userFnResizeCache.set(fnName, res);
+      return res;
+    };
+    const scanSimdBufE = (e: Expr | undefined) => {
+      if (!e) return;
+      switch (e.kind) {
+        case "call": {
+          if (e.callee.kind === "prop") {
+            const p = e.callee.prop;
+            if ((p === "load" || p === "store") && e.args.length >= 2 && e.args[0]!.kind === "ident") {
+              simdBufUsed.add(e.args[0]!.name);
+            } else if (
+              (p === "pad" || p === "part") &&
+              e.callee.object.kind === "prop" &&
+              (e.callee.object.prop === "load" || e.callee.object.prop === "store") &&
+              e.args.length >= 2 &&
+              e.args[0]!.kind === "ident"
+            ) {
+              simdBufUsed.add(e.args[0]!.name);
+            }
+            let root: Expr = e.callee;
+            let sawResize = false;
+            while (root.kind === "prop") {
+              if (TBUF_RESIZE_METHODS.has(root.prop)) sawResize = true;
+              root = root.object;
+            }
+            if (sawResize && root.kind === "ident") tbufMaybeResized.add(root.name);
+            scanSimdBufE(e.callee);
+          } else if (e.callee.kind === "ident") {
+            if (fnMayResizeAnyBuf(e.callee.name)) {
+              for (const a of e.args) { if (a.kind === "ident") tbufMaybeResized.add(a.name); }
+            }
+          } else {
+            scanSimdBufE(e.callee);
+          }
+          for (const a of e.args) scanSimdBufE(a);
+          for (const na of e.namedArgs) scanSimdBufE(na.value);
+          break;
+        }
+        case "prop": scanSimdBufE(e.object); break;
+        case "index": scanSimdBufE(e.object); if (e.index.kind !== "range") scanSimdBufE(e.index); else { if (e.index.start) scanSimdBufE(e.index.start); if (e.index.end) scanSimdBufE(e.index.end); } break;
+        case "binary": scanSimdBufE(e.left); scanSimdBufE(e.right); break;
+        case "unary": case "spread": case "try": case "try_propagate": scanSimdBufE(e.expr); break;
+        case "ternary": case "if_expr": scanSimdBufE(e.cond); scanSimdBufE(e.thenExpr); scanSimdBufE(e.elseExpr); break;
+        case "list": for (const el of e.items) scanSimdBufE(el); break;
+        case "record": case "struct_lit": for (const f of e.entries) scanSimdBufE(f.value); break;
+        case "struct_with": scanSimdBufE(e.base); for (const f of e.entries) scanSimdBufE(f.value); break;
+        default: break;
+      }
+    };
+    const scanSimdBufS = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign") scanSimdBufE(s.value);
+        else if (s.kind === "index_assign") { scanSimdBufE(s.target); scanSimdBufE(s.index); scanSimdBufE(s.value); }
+        else if (s.kind === "expr") scanSimdBufE(s.expr);
+        else if (s.kind === "return" && s.value) scanSimdBufE(s.value);
+        else if (s.kind === "if") { scanSimdBufE(s.cond); scanSimdBufS(s.thenBranch); scanSimdBufS(s.elseBranch); }
+        else if (s.kind === "for") { scanSimdBufE(s.iterable); scanSimdBufS(s.body); }
+        else if (s.kind === "while") { scanSimdBufE(s.cond); scanSimdBufS(s.body); }
+        else if (s.kind === "repeat") { if (s.until) scanSimdBufE(s.until); if (s.body) scanSimdBufS(s.body); if (s.fallbackBlock) scanSimdBufS(s.fallbackBlock); }
+        else if (s.kind === "match_stmt") { scanSimdBufE(s.subject); for (const arm of s.arms) scanSimdBufS(arm.body); }
+        else if (s.kind === "defer") scanSimdBufS(s.body);
+      }
+    };
+    scanSimdBufS(stmts);
+    this.hoistedTbufs.clear();
+    this.hoistedLocalTbufInit.clear();
+    this.currentParamNames.clear();
+
     const extraNums = new Set<string>();
     const paramNames: string[] = [];
     const paramNameSet = new Set<string>();
@@ -1882,6 +2027,7 @@ class WasmFnEmitter {
     for (const p of params) {
       paramNames.push(p.name);
       paramNameSet.add(p.name);
+      this.currentParamNames.add(p.name);
       if (p.abi.startsWith("simd:")) continue;
       if (p.abi === "f64") {
         this.locals.set(p.name, { slot: p.slot, kind: "f64" });
@@ -1913,6 +2059,47 @@ class WasmFnEmitter {
           !mutRefPassed.has(p.name)
         ) {
           this.hoistedStrParams.set(p.name, this.emitHoistStrFromSlot(p.slot));
+        } else {
+          const ptn = (p.typeName ?? "").trim();
+          const isBufParam =
+            ptn === "bytes" ||
+            (ptn.endsWith("[]") && !ptn.startsWith("soa ") && SCALAR_NUM_TYPES.has(ptn.slice(0, -2).trim()));
+          if (
+            isBufParam &&
+            !assignedNames.has(p.name) &&
+            !mutRefPassed.has(p.name) &&
+            !tbufMaybeResized.has(p.name) &&
+            simdBufUsed.has(p.name)
+          ) {
+            const dpSlot = this.allocLocal(I32);
+            const lenSlot = this.allocLocal(I32);
+            const ptr = this.allocLocal(I32);
+            this.lget(p.slot);
+            this.op(OP_I32_WRAP_I64);
+            this.ltee(ptr);
+            this.i32Load(4);
+            this.lset(lenSlot);
+            if (ptn === "bytes") {
+              this.lget(p.slot);
+              this.i64(VERIN_TAG_MASK);
+              this.op(OP_I64_AND);
+              this.i64(VERIN_TAG_STR);
+              this.op(OP_I64_EQ);
+              this.enterIf(I32);
+              this.lget(ptr);
+              this.i32Load(16);
+              this.emitElse();
+              this.lget(ptr);
+              this.i32Load(20);
+              this.endBlock();
+              this.lset(dpSlot);
+            } else {
+              this.lget(ptr);
+              this.i32Load(20);
+              this.lset(dpSlot);
+            }
+            this.hoistedTbufs.set(p.name, { dpSlot, lenSlot });
+          }
         }
       }
       const tn = (p.typeName ?? "").trim();
@@ -1976,12 +2163,51 @@ class WasmFnEmitter {
         } else if (s.kind === "if") {
           scanTyped(s.thenBranch);
           scanTyped(s.elseBranch);
-        } else if (s.kind === "for") {
+        } else if (s.kind === "for" || s.kind === "while") {
           scanTyped(s.body);
         }
       }
     };
     scanTyped(stmts);
+    // Cycle 62: Allocate hoisted (dpSlot, lenSlot) for single-assign non-resizing local typed buffers used in SIMD ops!
+    const scanHoistLocals = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (
+          s.kind === "assign" &&
+          s.op === "=" &&
+          !paramNameSet.has(s.name) &&
+          !this.isDurableField(s.name) &&
+          !mutRefPassed.has(s.name) &&
+          assignCounts.get(s.name) === 1 &&
+          !tbufMaybeResized.has(s.name) &&
+          simdBufUsed.has(s.name) &&
+          !this.hoistedTbufs.has(s.name)
+        ) {
+          const isGuaranteedTbuf =
+            (s.value.kind === "typed_array" && !s.value.soa && SCALAR_NUM_TYPES.has(s.value.elemType)) ||
+            (s.value.kind === "call" &&
+              s.value.callee.kind === "ident" &&
+              s.value.callee.name === "bytes" &&
+              s.value.args.length === 1 &&
+              s.value.namedArgs.length === 0);
+          if (isGuaranteedTbuf) {
+            this.hoistedTbufs.set(s.name, { dpSlot: this.allocLocal(I32), lenSlot: this.allocLocal(I32) });
+            this.hoistedLocalTbufInit.add(s.name);
+          }
+        } else if (s.kind === "if") {
+          scanHoistLocals(s.thenBranch);
+          scanHoistLocals(s.elseBranch);
+        } else if (s.kind === "for" || s.kind === "while") {
+          scanHoistLocals(s.body);
+        } else if (s.kind === "repeat") {
+          if (s.body) scanHoistLocals(s.body);
+          if (s.fallbackBlock) scanHoistLocals(s.fallbackBlock);
+        } else if (s.kind === "match_stmt") {
+          for (const arm of s.arms) scanHoistLocals(arm.body);
+        }
+      }
+    };
+    scanHoistLocals(stmts);
     const bytesLitMutated = new Set<string>();
     const scanBlitMut = (ss: Stmt[]) => {
       for (const s of ss) {
@@ -6232,9 +6458,23 @@ class WasmFnEmitter {
               this.emitValExpr(stmt.value.args[0]!);
               this.callImp("verin_tbuf_view_str", [I32, I64], [I64]);
               this.lset(loc.slot);
+              if (this.hoistedLocalTbufInit.has(stmt.name)) {
+                const ht = this.hoistedTbufs.get(stmt.name)!;
+                const ptr = this.simdEmitter.allocI32();
+                this.lget(loc.slot); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+                this.i32Load(4); this.lset(ht.lenSlot);
+                this.lget(ptr); this.i32Load(20); this.lset(ht.dpSlot);
+              }
               return;
             }
             this.emitValExpr(stmt.value); this.lset(loc.slot);
+            if (this.hoistedLocalTbufInit.has(stmt.name)) {
+              const ht = this.hoistedTbufs.get(stmt.name)!;
+              const ptr = this.simdEmitter.allocI32();
+              this.lget(loc.slot); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+              this.i32Load(4); this.lset(ht.lenSlot);
+              this.lget(ptr); this.i32Load(20); this.lset(ht.dpSlot);
+            }
           } else {
             this.pushM(); this.i32(stmt.op === "+=" ? 1 : 2); this.lget(loc.slot); this.emitValExpr(stmt.value);
             this.callImp("verin_bin_op", [I32, I32, I64, I64], [I64]);
