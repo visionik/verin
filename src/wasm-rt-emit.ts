@@ -4277,6 +4277,16 @@ class WasmFnEmitter {
         this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64);
         return;
       }
+      if (mName === "heap.push" && expr.args.length === 1) {
+        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
+        this.callImp("verin_tbuf_heap_push", [I32, I64, I64], [I64]);
+        return;
+      }
+      if (mName === "heap.pop" && expr.args.length === 0) {
+        this.pushM(); this.emitValExpr(recv);
+        this.callImp("verin_tbuf_heap_pop", [I32, I64], [I64]);
+        return;
+      }
       if ((mName === "and" || mName === "or") && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]); this.i32(mName === "or" ? 1 : 0);
         this.callImp("verin_bitset_binop", [I32, I64, I64, I32], [I64]);

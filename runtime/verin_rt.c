@@ -3448,6 +3448,98 @@ VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v) {
     for (; i < n; i++) dst[i] = src[n - 1u - i];
     return verin_tag_ptr(VERIN_TAG_LIST, o);
   }
+  if (verin_is_tbuf_v(v)) {
+    VerinTypedBuf* tb = verin_as_tbuf(v);
+    uint32_t n = tb->len;
+    uint8_t es = tb->elem_size;
+    uint32_t cap = n > 8u ? n : 8u;
+    size_t hdr_sz = (sizeof(VerinTypedBuf) + 15u) & ~15u;
+    uint8_t* raw = (uint8_t*)verin_arena_alloc(&h->arena, hdr_sz + (size_t)cap * (size_t)es);
+    VerinTypedBuf* o = (VerinTypedBuf*)raw;
+    o->rc = 1;
+    o->len = n;
+    o->cap = cap;
+    o->flags = VERIN_STR_ARENA;
+    o->elem_kind = tb->elem_kind;
+    o->elem_size = es;
+    o->_pad = 0;
+    o->data = raw + hdr_sz;
+    VerinVal outv = verin_tag_ptr(VERIN_TAG_TBUF, o);
+    const uint8_t* src = tb->data;
+    uint8_t* dst = o->data;
+    uint32_t i = 0;
+    if (es == 1u) {
+#if defined(__AVX2__)
+      const __m256i rev16 = _mm256_setr_epi8(
+        15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,
+        15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+      for (; i + 32u <= n; i += 32u) {
+        __m256i x = _mm256_loadu_si256((const __m256i*)(src + (n - i - 32u)));
+        __m256i r = _mm256_shuffle_epi8(x, rev16);
+        _mm256_storeu_si256((__m256i*)(dst + i), _mm256_permute2x128_si256(r, r, 0x01));
+      }
+#elif defined(__SSSE3__)
+      const __m128i rev16 = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+      for (; i + 16u <= n; i += 16u) {
+        __m128i x = _mm_loadu_si128((const __m128i*)(src + (n - i - 16u)));
+        _mm_storeu_si128((__m128i*)(dst + i), _mm_shuffle_epi8(x, rev16));
+      }
+#elif defined(__wasm_simd128__)
+      const v128_t rev16 = wasm_i8x16_const(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
+      for (; i + 16u <= n; i += 16u) {
+        v128_t x = wasm_v128_load(src + (n - i - 16u));
+        wasm_v128_store(dst + i, wasm_i8x16_swizzle(x, rev16));
+      }
+#endif
+      for (; i < n; i++) dst[i] = src[n - 1u - i];
+    } else if (es == 4u) {
+      const uint32_t* s32 = (const uint32_t*)src;
+      uint32_t* d32 = (uint32_t*)dst;
+#if defined(__AVX2__)
+      for (; i + 8u <= n; i += 8u) {
+        __m256i x = _mm256_loadu_si256((const __m256i*)(s32 + (n - i - 8u)));
+        __m256i r = _mm256_shuffle_epi32(x, 0x1B);
+        _mm256_storeu_si256((__m256i*)(d32 + i), _mm256_permute2x128_si256(r, r, 0x01));
+      }
+#elif defined(__SSE2__)
+      for (; i + 4u <= n; i += 4u) {
+        __m128i x = _mm_loadu_si128((const __m128i*)(s32 + (n - i - 4u)));
+        _mm_storeu_si128((__m128i*)(d32 + i), _mm_shuffle_epi32(x, 0x1B));
+      }
+#elif defined(__wasm_simd128__)
+      for (; i + 4u <= n; i += 4u) {
+        v128_t x = wasm_v128_load(s32 + (n - i - 4u));
+        wasm_v128_store(d32 + i, wasm_i32x4_shuffle(x, x, 3, 2, 1, 0));
+      }
+#endif
+      for (; i < n; i++) d32[i] = s32[n - 1u - i];
+    } else if (es == 8u) {
+      const uint64_t* s64 = (const uint64_t*)src;
+      uint64_t* d64 = (uint64_t*)dst;
+#if defined(__AVX2__)
+      for (; i + 4u <= n; i += 4u) {
+        __m256i x = _mm256_loadu_si256((const __m256i*)(s64 + (n - i - 4u)));
+        _mm256_storeu_si256((__m256i*)(d64 + i), _mm256_permute4x64_epi64(x, 0x1B));
+      }
+#elif defined(__SSE2__)
+      for (; i + 2u <= n; i += 2u) {
+        __m128i x = _mm_loadu_si128((const __m128i*)(s64 + (n - i - 2u)));
+        _mm_storeu_si128((__m128i*)(d64 + i), _mm_shuffle_epi32(x, 0x4E));
+      }
+#elif defined(__wasm_simd128__)
+      for (; i + 2u <= n; i += 2u) {
+        v128_t x = wasm_v128_load(s64 + (n - i - 2u));
+        wasm_v128_store(d64 + i, wasm_i64x2_shuffle(x, x, 1, 0));
+      }
+#endif
+      for (; i < n; i++) d64[i] = s64[n - 1u - i];
+    } else {
+      const uint16_t* s16 = (const uint16_t*)src;
+      uint16_t* d16 = (uint16_t*)dst;
+      for (; i < n; i++) d16[i] = s16[n - 1u - i];
+    }
+    return outv;
+  }
   VerinStr* s = verin_val_to_sstr(h, v);
   uint32_t n = s->len;
   char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)n + 1u);

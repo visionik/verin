@@ -1365,6 +1365,7 @@ class LlvmFnBuilder {
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && (p === "any" || p === "bytes") && (e.args.length === 1 || e.args.length === 2)) return true;
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "while" && p === "in" && e.callee.object.object.kind === "prop" && e.callee.object.object.prop === "skip" && e.args.length === 1) return true;
           if (p === "count" && e.args.length === 0 && this.isNonCapMethodCall(e)) return true;
+          if (p === "bsearch" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
           if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -2805,6 +2806,7 @@ class LlvmFnBuilder {
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && (p === "any" || p === "bytes") && (e.args.length === 1 || e.args.length === 2)) return true;
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "while" && p === "in" && e.callee.object.object.kind === "prop" && e.callee.object.object.prop === "skip" && e.args.length === 1) return true;
       if (p === "count" && e.args.length === 0 && this.isNonCapMethodCall(e)) return true;
+      if (p === "bsearch" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
       if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -3098,6 +3100,15 @@ class LlvmFnBuilder {
         const r = this.fresh("vcnt64");
         this.emit(`${cnt} = call i32 @verin_val_count0(i64 ${obj})`);
         this.emit(`${r} = sext i32 ${cnt} to i64`);
+        return r;
+      }
+      if (p === "bsearch" && e.args.length === 1 && this.isNonCapMethodCall(e)) {
+        const obj = this.emitExpr(e.callee.object);
+        const tv = this.emitNumExpr(e.args[0]);
+        const idx = this.fresh("bsi");
+        const r = this.fresh("bsi64");
+        this.emit(`${idx} = call i32 @verin_tbuf_bsearch_val(i64 ${obj}, double ${tv})`);
+        this.emit(`${r} = sext i32 ${idx} to i64`);
         return r;
       }
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) {
@@ -5497,6 +5508,14 @@ class LlvmFnBuilder {
             this.emit(`${d} = sitofp i32 ${v} to double`);
             return d;
           }
+          if (m === "bsearch" && expr.args.length === 1) {
+            const obj = this.emitExpr(expr.callee.object);
+            const tv = this.emitNumExpr(expr.args[0]);
+            const v = this.fresh("bsi"); const d = this.fresh("bsid");
+            this.emit(`${v} = call i32 @verin_tbuf_bsearch_val(i64 ${obj}, double ${tv})`);
+            this.emit(`${d} = sitofp i32 ${v} to double`);
+            return d;
+          }
           if (m === "xxhash32" && (expr.args.length === 0 || expr.args.length === 1)) {
             const obj = this.emitExpr(expr.callee.object);
             const seed = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
@@ -7857,6 +7876,17 @@ class LlvmFnBuilder {
         this.emit(`${d} = sitofp i32 ${v} to double`);
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
+      }
+      if (ns === "heap" && m === "push" && expr.args.length === 1) {
+        const v = this.emitExpr(expr.args[0]);
+        const r = this.fresh("hpu");
+        this.emit(`${r} = call i64 @verin_tbuf_heap_push(ptr %m, i64 ${recv}, i64 ${v})`);
+        return r;
+      }
+      if (ns === "heap" && m === "pop" && expr.args.length === 0) {
+        const r = this.fresh("hpo");
+        this.emit(`${r} = call i64 @verin_tbuf_heap_pop(ptr %m, i64 ${recv})`);
+        return r;
       }
       if (ns === "hex" && m === "encode" && expr.args.length === 0) {
         const r = this.fresh("bhe");
@@ -14629,6 +14659,8 @@ entry:
     `declare i64 @verin_bytes_hex_decode(ptr, i64)`,
     `declare i32 @verin_bytes_utf8_valid(ptr, i64)`,
     `declare i32 @verin_tbuf_bsearch_val(i64, double)`,
+    `declare i64 @verin_tbuf_heap_push(ptr, i64, i64)`,
+    `declare i64 @verin_tbuf_heap_pop(ptr, i64)`,
     `declare void @verin_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
     `declare i64 @verin_tbuf_push(ptr, i64, i64)`,
     `declare i64 @verin_tbuf_push_byte(ptr, i64, i32)`,

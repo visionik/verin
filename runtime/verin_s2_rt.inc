@@ -3490,11 +3490,41 @@ int32_t verin_val_count0(VerinVal v) {
   return verin_val_len(v);
 }
 
-/* --- Typed-Array `bsearch`, `heap.push`, `heap.pop` --- */
+/* --- Typed-Array `bsearch`, `heap.push`, `heap.pop` (Bet 167: direct specialized i32/f64/u32 loops) --- */
 static int32_t verin_tbuf_bsearch(VerinVal tv, double target) {
   if ((tv & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
     VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(tv & VERIN_PTR_MASK);
     int32_t lo = 0, hi = (int32_t)tb->len - 1;
+    if (tb->elem_kind == VERIN_ELEM_I32) {
+      const int32_t* p = (const int32_t*)tb->data;
+      while (lo <= hi) {
+        int32_t mid = lo + ((hi - lo) >> 1);
+        double v = (double)p[mid];
+        if (v == target) return mid;
+        if (v < target) lo = mid + 1; else hi = mid - 1;
+      }
+      return -(lo + 1);
+    }
+    if (tb->elem_kind == VERIN_ELEM_F64) {
+      const double* p = (const double*)tb->data;
+      while (lo <= hi) {
+        int32_t mid = lo + ((hi - lo) >> 1);
+        double v = p[mid];
+        if (v == target) return mid;
+        if (v < target) lo = mid + 1; else hi = mid - 1;
+      }
+      return -(lo + 1);
+    }
+    if (tb->elem_kind == VERIN_ELEM_U32) {
+      const uint32_t* p = (const uint32_t*)tb->data;
+      while (lo <= hi) {
+        int32_t mid = lo + ((hi - lo) >> 1);
+        double v = (double)p[mid];
+        if (v == target) return mid;
+        if (v < target) lo = mid + 1; else hi = mid - 1;
+      }
+      return -(lo + 1);
+    }
     while (lo <= hi) {
       int32_t mid = lo + ((hi - lo) >> 1);
       double v = verin_tbuf_get_f64(tv, mid);
@@ -3517,11 +3547,35 @@ static int32_t verin_tbuf_bsearch(VerinVal tv, double target) {
   return -1;
 }
 
-static VerinVal verin_tbuf_heap_push(VerinRtHeader* h, VerinVal tv, VerinVal val) {
+VerinVal verin_tbuf_heap_push(VerinRtHeader* h, VerinVal tv, VerinVal val) {
   if ((tv & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
     tv = verin_tbuf_push(h, tv, val);
     VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(tv & VERIN_PTR_MASK);
     int32_t i = (int32_t)tb->len - 1;
+    if (tb->elem_kind == VERIN_ELEM_I32) {
+      int32_t* a = (int32_t*)tb->data;
+      int32_t cur = a[i];
+      while (i > 0) {
+        int32_t p = (i - 1) >> 1;
+        if (a[p] <= cur) break;
+        a[i] = a[p];
+        i = p;
+      }
+      a[i] = cur;
+      return tv;
+    }
+    if (tb->elem_kind == VERIN_ELEM_F64) {
+      double* a = (double*)tb->data;
+      double cur = a[i];
+      while (i > 0) {
+        int32_t p = (i - 1) >> 1;
+        if (a[p] <= cur) break;
+        a[i] = a[p];
+        i = p;
+      }
+      a[i] = cur;
+      return tv;
+    }
     while (i > 0) {
       int32_t p = (i - 1) >> 1;
       if (verin_tbuf_get_f64(tv, p) <= verin_tbuf_get_f64(tv, i)) break;
@@ -3545,10 +3599,50 @@ static VerinVal verin_tbuf_heap_push(VerinRtHeader* h, VerinVal tv, VerinVal val
   return tv;
 }
 
-static VerinVal verin_tbuf_heap_pop(VerinRtHeader* h, VerinVal tv) {
+VerinVal verin_tbuf_heap_pop(VerinRtHeader* h, VerinVal tv) {
   if ((tv & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
     VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(tv & VERIN_PTR_MASK);
     if (tb->len == 0) return VERIN_NULL;
+    if (tb->elem_kind == VERIN_ELEM_I32) {
+      int32_t* a = (int32_t*)tb->data;
+      int32_t top = a[0];
+      int32_t n = (int32_t)(--tb->len);
+      if (n > 0) {
+        int32_t last = a[n];
+        int32_t i = 0;
+        for (;;) {
+          int32_t l = i * 2 + 1;
+          if (l >= n) break;
+          int32_t r = l + 1;
+          int32_t best = (r < n && a[r] < a[l]) ? r : l;
+          if (last <= a[best]) break;
+          a[i] = a[best];
+          i = best;
+        }
+        a[i] = last;
+      }
+      return verin_box_f64((double)top);
+    }
+    if (tb->elem_kind == VERIN_ELEM_F64) {
+      double* a = (double*)tb->data;
+      double top = a[0];
+      int32_t n = (int32_t)(--tb->len);
+      if (n > 0) {
+        double last = a[n];
+        int32_t i = 0;
+        for (;;) {
+          int32_t l = i * 2 + 1;
+          if (l >= n) break;
+          int32_t r = l + 1;
+          int32_t best = (r < n && a[r] < a[l]) ? r : l;
+          if (last <= a[best]) break;
+          a[i] = a[best];
+          i = best;
+        }
+        a[i] = last;
+      }
+      return verin_box_f64(top);
+    }
     VerinVal top = verin_tbuf_get_i32(h, tv, 0);
     VerinVal last = verin_tbuf_pop(h, tv);
     if (tb->len > 0) {
