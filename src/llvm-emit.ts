@@ -8922,13 +8922,6 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_str_lines(ptr %m, i64 ${obj})`);
         return r;
       }
-      if (m === "replace" && expr.args.length === 2) {
-        const f = this.emitExpr(expr.args[0]);
-        const t = this.emitExpr(expr.args[1]);
-        const r = this.fresh("rp");
-        this.emit(`${r} = call i64 @verin_str_replace(ptr %m, i64 ${obj}, i64 ${f}, i64 ${t})`);
-        return r;
-      }
       if (m === "matches" && expr.args.length === 1) {
         const fast = this.tryEmitConstRegexMatchI1(expr.callee.object, obj, expr.args[0]);
         if (fast) return this.emitBoxBool(fast);
@@ -14918,7 +14911,6 @@ entry:
     `declare i32 @verin_str_split_byte_len(ptr, i64, i32)`,
     `declare i64 @verin_str_lines(ptr, i64)`,
     `declare i64 @verin_str_chars(ptr, i64)`,
-    `declare i64 @verin_str_replace(ptr, i64, i64, i64)`,
     `declare i32 @verin_str_find_last(ptr, i64, i64)`,
     `declare i32 @verin_str_find_last_byte(ptr, i64, i32)`,
     `declare i64 @verin_str_parse_f64(ptr, i64)`,

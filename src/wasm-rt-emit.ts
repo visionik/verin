@@ -4357,10 +4357,6 @@ class WasmFnEmitter {
       if (mName === "chars" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_chars", [I32, I64], [I64]); return;
       }
-      if (mName === "replace" && expr.args.length === 2) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]); this.emitValExpr(expr.args[1]);
-        this.callImp("verin_str_replace", [I32, I64, I64, I64], [I64]); return;
-      }
       if (mName === "join" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_list_join", [I32, I64, I64], [I64]); return;

@@ -348,7 +348,6 @@ VerinVal verin_str_split_byte(VerinRtHeader* h, VerinVal s, int32_t ch);
 int32_t verin_str_split_byte_len(VerinRtHeader* h, VerinVal s, int32_t ch);
 VerinVal verin_str_lines(VerinRtHeader* h, VerinVal s);
 VerinVal verin_str_chars(VerinRtHeader* h, VerinVal s);
-VerinVal verin_str_replace(VerinRtHeader* h, VerinVal s, VerinVal from, VerinVal to);
 int32_t verin_str_find_last(VerinRtHeader* h, VerinVal s, VerinVal sub);
 int32_t verin_str_find_last_byte(VerinRtHeader* h, VerinVal s, int32_t ch);
 VerinVal verin_str_parse_f64(VerinRtHeader* h, VerinVal s);

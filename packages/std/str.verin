@@ -308,3 +308,52 @@ export pure fn parseHex(s: str): any {
   }
   return acc
 }
+
+/// Replaces all non-overlapping occurrences of `from` in `s` with `to`.
+/// Uses zero-copy fast path when absent and `u8x16` SIMD branchless select for 1B->1B replacements.
+export pure fn replace(s: str, from: str, to: str): str {
+  n = s.len
+  m = from.len
+  if m == 0 || n < m { return s }
+  first = s.indexOf(from)
+  if first < 0 { return s }
+  if m == 1 && to.len == 1 {
+    ch = from.byte(0)
+    rep = to.byte(0)
+    if ch == rep { return s }
+    out = u8[n]
+    i = 0
+    while i + 16 <= first {
+      v: u8x16 = u8x16.load(s, i)
+      v.store(out, i)
+      i += 16
+    }
+    while i < first {
+      out[i] = s.byte(i)
+      i += 1
+    }
+    vFrom: u8x16 = u8x16.splat(ch)
+    vTo: u8x16 = u8x16.splat(rep)
+    while i < n {
+      v: u8x16 = u8x16.load.pad(s, i)
+      r: u8x16 = (v == vFrom).select(vTo, v)
+      rem = n - i
+      if rem >= 16 { r.store(out, i) }
+      else { r.store.part(out, i, rem) }
+      i += 16
+    }
+    return out.str()
+  }
+  sb = str.builder(cap: n + 32)
+  pos = 0
+  idx = first
+  while idx >= 0 {
+    if idx > pos { sb.push(s.slice(pos, idx)) }
+    if to.len > 0 { sb.push(to) }
+    pos = idx + m
+    if pos + m > n { break }
+    idx = s.indexOf(from, pos)
+  }
+  if pos < n { sb.push(s.slice(pos, n)) }
+  return sb.str()
+}

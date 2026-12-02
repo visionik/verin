@@ -253,3 +253,42 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("6. Tier 1 packages/std/str.verin: SIMD 1B->1B & general replace match across all 3 engines", () => {
+  const src = `
+fn testReplace(): record {
+  longStr = "a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v-w-x-y-z"
+  return {
+    emptyFrom: "abc".replace("", "X"),
+    absent: "hello world".replace("xyz", "123"),
+    same1: "hello".replace("l", "l"),
+    simd1to1: longStr.replace("-", "_"),
+    oneToMany: "a,b,c".replace(",", ", "),
+    oneToEmpty: "a-b-c-".replace("-", ""),
+    multiToShorter: "foo::bar::baz".replace("::", "/"),
+    multiToLonger: "foo/bar/baz".replace("/", "::"),
+    nonOverlap: "aaaa".replace("aa", "b"),
+    nonOverlapOdd: "aaa".replace("aa", "b"),
+    nsCall: str.replace("one-two-three", "-", ".")
+  }
+}
+state Start { entry { -> Done(testReplace()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.deepEqual(r.safe, {
+    emptyFrom: "abc",
+    absent: "hello world",
+    same1: "hello",
+    simd1to1: "a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_p_q_r_s_t_u_v_w_x_y_z",
+    oneToMany: "a, b, c",
+    oneToEmpty: "abc",
+    multiToShorter: "foo/bar/baz",
+    multiToLonger: "foo::bar::baz",
+    nonOverlap: "bb",
+    nonOverlapOdd: "ba",
+    nsCall: "one.two.three",
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
