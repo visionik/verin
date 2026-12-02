@@ -62,37 +62,49 @@ pure fn matchCharClass(pattern: str, cs: int, ce: int, neg: bool, ch: int): bool
   return neg ? !hit : hit
 }
 
-pure fn matchImpl(pattern: str, text: str): bool {
+pure fn findFirstMeta(s: str, n: int): int {
+  i = 0
+  if n >= 16 {
+    vStar: u8x16 = u8x16.splat(42)
+    vQ: u8x16 = u8x16.splat(63)
+    vBr: u8x16 = u8x16.splat(91)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      m: boolx16 = (v == vStar) || (v == vQ) || (v == vBr)
+      if m.any() { return i + m.first() }
+      i += 16
+    }
+  }
+  while i < n {
+    c = s.byte(i)
+    if c == 42 || c == 63 || c == 91 { return i }
+    i += 1
+  }
+  return -1
+}
+
+/// Tries zero-alloc O(1) SIMD fast paths. Returns 1 (match), 0 (no match), or -1 (needs general NFA).
+pure fn matchFastPath(pattern: str, text: str, firstMeta: int): int {
   pn = pattern.len
   tn = text.len
 
-  // Single-pass scan for first glob metacharacter (`*`, `?`, `[`)
-  firstMeta = -1
-  for fi in 0..pn {
-    fc = pattern.byte(fi)
-    if fc == 42 || fc == 63 || fc == 91 {
-      firstMeta = fi
-      break
-    }
-  }
-
   // Fast path 1: pure literal (no *, ?, [) -> SIMD str eq
   if firstMeta < 0 {
-    return pattern == text
+    return pattern == text ? 1 : 0
   }
 
   // Fast path 2: `*.ext` (single leading `*`, literal rest without `/`)
   if firstMeta == 0 && pn >= 2 && pattern.byte(0) == 42 && !hasMeta(pattern, 1, pn) && !hasSlash(pattern, 1, pn) {
     sfxLen = pn - 1
-    if tn < sfxLen || hasSlash(text, 0, tn) { return false }
-    return eqSlice(pattern, 1, text, tn - sfxLen, sfxLen)
+    if tn < sfxLen || hasSlash(text, 0, tn) { return 0 }
+    return eqSlice(pattern, 1, text, tn - sfxLen, sfxLen) ? 1 : 0
   }
 
   // Fast path 3: `prefix/**` (literal prefix + `/**`)
   if firstMeta == pn - 2 && pn >= 3 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
     preLen = pn - 3
-    if tn <= preLen || text.byte(preLen) != 47 { return false }
-    return eqSlice(pattern, 0, text, 0, preLen)
+    if tn <= preLen || text.byte(preLen) != 47 { return 0 }
+    return eqSlice(pattern, 0, text, 0, preLen) ? 1 : 0
   }
 
   // Fast path 4: `**/...` patterns (zero-alloc)
@@ -104,28 +116,27 @@ pure fn matchImpl(pattern: str, text: str): bool {
         pos = 0
         while pos + segLen < tn {
           if (pos == 0 || text.byte(pos - 1) == 47) && text.byte(pos + segLen) == 47 {
-            if eqSlice(pattern, 3, text, pos, segLen) { return true }
+            if eqSlice(pattern, 3, text, pos, segLen) { return 1 }
           }
-          // SIMD jump to next slash
           nextSl = text.find("/", pos)
           if nextSl < 0 { break }
           pos = nextSl + 1
         }
-        return false
+        return 0
       }
     }
     // 4b: `**/*.ext` (leading `**/*` + literal suffix with no `/`)
     if pattern.byte(3) == 42 && pn >= 5 && !hasMeta(pattern, 4, pn) && !hasSlash(pattern, 4, pn) {
       sfxLen = pn - 4
-      if tn < sfxLen { return false }
-      return eqSlice(pattern, 4, text, tn - sfxLen, sfxLen)
+      if tn < sfxLen { return 0 }
+      return eqSlice(pattern, 4, text, tn - sfxLen, sfxLen) ? 1 : 0
     }
     // 4c: `**/literal` (no meta, no slash)
     if !hasMeta(pattern, 3, pn) && !hasSlash(pattern, 3, pn) {
       sfxLen = pn - 3
-      if tn < sfxLen { return false }
-      if tn > sfxLen && text.byte(tn - sfxLen - 1) != 47 { return false }
-      return eqSlice(pattern, 3, text, tn - sfxLen, sfxLen)
+      if tn < sfxLen { return 0 }
+      if tn > sfxLen && text.byte(tn - sfxLen - 1) != 47 { return 0 }
+      return eqSlice(pattern, 3, text, tn - sfxLen, sfxLen) ? 1 : 0
     }
   }
 
@@ -139,16 +150,16 @@ pure fn matchImpl(pattern: str, text: str): bool {
       sfxStart = close + 2
       if !hasMeta(pattern, sfxStart, pn) && !hasSlash(pattern, sfxStart, pn) {
         sfxLen = pn - sfxStart
-        if tn < firstMeta + 1 + sfxLen { return false }
-        if !eqSlice(pattern, 0, text, 0, firstMeta) { return false }
+        if tn < firstMeta + 1 + sfxLen { return 0 }
+        if !eqSlice(pattern, 0, text, 0, firstMeta) { return 0 }
         ch = text.byte(firstMeta)
-        if ch == 47 { return false }
+        if ch == 47 { return 0 }
         cs = firstMeta + 1
         neg = false
         if pattern.byte(cs) == 33 || pattern.byte(cs) == 94 { neg = true; cs += 1 }
-        if !matchCharClass(pattern, cs, close, neg, ch) { return false }
-        if hasSlash(text, firstMeta + 1, tn - sfxLen) { return false }
-        return eqSlice(pattern, sfxStart, text, tn - sfxLen, sfxLen)
+        if !matchCharClass(pattern, cs, close, neg, ch) { return 0 }
+        if hasSlash(text, firstMeta + 1, tn - sfxLen) { return 0 }
+        return eqSlice(pattern, sfxStart, text, tn - sfxLen, sfxLen) ? 1 : 0
       }
     }
   }
@@ -156,20 +167,18 @@ pure fn matchImpl(pattern: str, text: str): bool {
   // Fast path 6: single `*` between two literals (`prefix*suffix`, no `?`, `[`, `**`)
   if firstMeta >= 0 && pattern.byte(firstMeta) == 42 && !hasMeta(pattern, firstMeta + 1, pn) {
     sfxLen = pn - (firstMeta + 1)
-    if tn < firstMeta + sfxLen { return false }
-    if !eqSlice(pattern, 0, text, 0, firstMeta) { return false }
-    if hasSlash(text, firstMeta, tn - sfxLen) { return false }
-    return eqSlice(pattern, firstMeta + 1, text, tn - sfxLen, sfxLen)
+    if tn < firstMeta + sfxLen { return 0 }
+    if !eqSlice(pattern, 0, text, 0, firstMeta) { return 0 }
+    if hasSlash(text, firstMeta, tn - sfxLen) { return 0 }
+    return eqSlice(pattern, firstMeta + 1, text, tn - sfxLen, sfxLen) ? 1 : 0
   }
 
-  // General linear-time Thompson NFA DP over flat typed token arrays
-  kinds = u8[pn + 2]
-  chs = u8[pn + 2]
-  clsStart = i32[pn + 2]
-  clsEnd = i32[pn + 2]
-  clsNeg = u8[pn + 2]
-  m = 0
+  return -1
+}
 
+pure fn parseTokens(pattern: str, kinds: u8[], chs: u8[], clsStart: i32[], clsEnd: i32[], clsNeg: u8[]): int {
+  pn = pattern.len
+  m = 0
   i = 0
   while i < pn {
     c = pattern.byte(i)
@@ -235,7 +244,93 @@ pure fn matchImpl(pattern: str, text: str): bool {
       i += 1
     }
   }
+  return m
+}
 
+pure fn epsClose(maskIn: int, eps1Mask: int, ds0Mask: int): int {
+  cur = maskIn
+  while true {
+    en = cur.or(cur.and(eps1Mask).shl(1)).or(cur.and(ds0Mask).shl(2))
+    if en == cur { return cur }
+    cur = en
+  }
+  return cur
+}
+
+pure fn matchBitNfaDirect(pattern: str, text: str, m: int, kinds: u8[], chs: u8[], clsStart: i32[], clsEnd: i32[], clsNeg: u8[]): bool {
+  starMask = 0
+  dstarMask = 0
+  ds0Mask = 0
+  ds1Mask = 0
+  qMask = 0
+  eps1Mask = 0
+  checkMask = 0
+  for j in 0..m {
+    bit = 1.shl(j)
+    tk = kinds[j]
+    if tk == 0 || tk == 6 { checkMask = checkMask.or(bit) }
+    else if tk == 1 { qMask = qMask.or(bit) }
+    else if tk == 2 { starMask = starMask.or(bit); eps1Mask = eps1Mask.or(bit) }
+    else if tk == 3 { dstarMask = dstarMask.or(bit); eps1Mask = eps1Mask.or(bit) }
+    else if tk == 4 { ds0Mask = ds0Mask.or(bit) }
+    else if tk == 5 { ds1Mask = ds1Mask.or(bit) }
+  }
+  cur = epsClose(1, eps1Mask, ds0Mask)
+  tn = text.len
+  for ti in 0..tn {
+    c = text.byte(ti)
+    nxt = cur.and(dstarMask)
+    if c != 47 {
+      nxt = nxt.or(cur.and(starMask)).or(cur.and(qMask).shl(1))
+    }
+    if ds0Mask != 0 {
+      ds0 = cur.and(ds0Mask)
+      if ds0 != 0 {
+        nxt = nxt.or(ds0.shl(1))
+        if c == 47 { nxt = nxt.or(ds0.shl(2)) }
+      }
+      ds1 = cur.and(ds1Mask)
+      if ds1 != 0 {
+        nxt = nxt.or(ds1)
+        if c == 47 { nxt = nxt.or(ds1.shl(1)) }
+      }
+    }
+    act = cur.and(checkMask)
+    while act != 0 {
+      j = act.ctz()
+      act = act.and(act - 1)
+      if kinds[j] == 0 {
+        if c == chs[j] { nxt = nxt.or(1.shl(j + 1)) }
+      } else if c != 47 && matchCharClass(pattern, clsStart[j], clsEnd[j], clsNeg[j] != 0, c) {
+        nxt = nxt.or(1.shl(j + 1))
+      }
+    }
+    if nxt == 0 { return false }
+    cur = epsClose(nxt, eps1Mask, ds0Mask)
+  }
+  return cur.and(1.shl(m)) != 0
+}
+
+pure fn matchImpl(pattern: str, text: str): bool {
+  pn = pattern.len
+  firstMeta = findFirstMeta(pattern, pn)
+  fp = matchFastPath(pattern, text, firstMeta)
+  if fp >= 0 { return fp != 0 }
+
+  kinds = u8[pn + 2]
+  chs = u8[pn + 2]
+  clsStart = i32[pn + 2]
+  clsEnd = i32[pn + 2]
+  clsNeg = u8[pn + 2]
+  m = parseTokens(pattern, kinds, chs, clsStart, clsEnd, clsNeg)
+
+  // Fast bit-parallel Thompson NFA for patterns with <= 30 tokens (zero per-char DP array overhead!)
+  if m <= 30 {
+    return matchBitNfaDirect(pattern, text, m, kinds, chs, clsStart, clsEnd, clsNeg)
+  }
+
+  // Fallback general NFA DP for very long patterns (> 30 tokens)
+  tn = text.len
   cur = u8[m + 1]
   nxt = u8[m + 1]
   cur[0] = 1
@@ -297,9 +392,105 @@ export pure fn match(pattern: str, text: str): bool {
 }
 
 export pure fn compile(pattern: str): record {
-  return { __ssGlob: true, pattern: pattern }
+  pn = pattern.len
+  firstMeta = findFirstMeta(pattern, pn)
+  // Check if pattern fits fast path or needs pre-compiled bit-parallel NFA table
+  if firstMeta < 0 {
+    return { __ssGlob: true, pattern: pattern, mode: 0, firstMeta: -1 }
+  }
+  kinds = u8[pn + 2]
+  chs = u8[pn + 2]
+  clsStart = i32[pn + 2]
+  clsEnd = i32[pn + 2]
+  clsNeg = u8[pn + 2]
+  m = parseTokens(pattern, kinds, chs, clsStart, clsEnd, clsNeg)
+  if m <= 30 {
+    charTab = i32[256]
+    starMask = 0
+    dstarMask = 0
+    ds0Mask = 0
+    ds1Mask = 0
+    eps1Mask = 0
+    for j in 0..m {
+      bit = 1.shl(j)
+      tk = kinds[j]
+      if tk == 0 {
+        c = chs[j]
+        charTab[c] = charTab[c].or(bit)
+      } else if tk == 1 {
+        for c in 0..256 {
+          if c != 47 { charTab[c] = charTab[c].or(bit) }
+        }
+      } else if tk == 2 {
+        starMask = starMask.or(bit)
+        eps1Mask = eps1Mask.or(bit)
+      } else if tk == 3 {
+        dstarMask = dstarMask.or(bit)
+        eps1Mask = eps1Mask.or(bit)
+      } else if tk == 4 {
+        ds0Mask = ds0Mask.or(bit)
+      } else if tk == 5 {
+        ds1Mask = ds1Mask.or(bit)
+      } else if tk == 6 {
+        cs = clsStart[j]
+        ce = clsEnd[j]
+        neg = clsNeg[j] != 0
+        for c in 0..256 {
+          if c != 47 && matchCharClass(pattern, cs, ce, neg, c) {
+            charTab[c] = charTab[c].or(bit)
+          }
+        }
+      }
+    }
+    initMask = epsClose(1, eps1Mask, ds0Mask)
+    return {
+      __ssGlob: true,
+      pattern: pattern,
+      mode: 1,
+      charTab: charTab,
+      initMask: initMask,
+      acceptBit: 1.shl(m),
+      starMask: starMask,
+      dstarMask: dstarMask,
+      ds0Mask: ds0Mask,
+      ds1Mask: ds1Mask,
+      eps1Mask: eps1Mask
+    }
+  }
+  return { __ssGlob: true, pattern: pattern, mode: 0, firstMeta: firstMeta }
 }
 
 export pure fn matchCompiled(g: any, text: str): bool {
+  if g.mode == 1 {
+    charTab: i32[] = g.charTab
+    cur = g.initMask
+    acceptBit = g.acceptBit
+    starMask = g.starMask
+    dstarMask = g.dstarMask
+    ds0Mask = g.ds0Mask
+    ds1Mask = g.ds1Mask
+    eps1Mask = g.eps1Mask
+    tn = text.len
+    for ti in 0..tn {
+      c = text.byte(ti)
+      nxt = cur.and(charTab[c]).shl(1).or(cur.and(dstarMask))
+      if c != 47 { nxt = nxt.or(cur.and(starMask)) }
+      if ds0Mask != 0 {
+        ds0 = cur.and(ds0Mask)
+        if ds0 != 0 {
+          nxt = nxt.or(ds0.shl(1))
+          if c == 47 { nxt = nxt.or(ds0.shl(2)) }
+        }
+        ds1 = cur.and(ds1Mask)
+        if ds1 != 0 {
+          nxt = nxt.or(ds1)
+          if c == 47 { nxt = nxt.or(ds1.shl(1)) }
+        }
+      }
+      if nxt == 0 { return false }
+      cur = epsClose(nxt, eps1Mask, ds0Mask)
+    }
+    return cur.and(acceptBit) != 0
+  }
   return matchImpl(g.pattern, text)
 }

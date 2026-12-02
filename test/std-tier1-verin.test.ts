@@ -322,3 +322,48 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("7. Tier 1 packages/std/glob.verin: bit-parallel NFA, pre-compiled charTab, >30-token fallback, & ReDoS immunity match across all 3 engines", () => {
+  const src = `
+fn testGlob(): record {
+  g1 = glob.compile("src/**/test_[0-9]?_*.verin")
+  g2 = glob.compile("foo/[!a-z]*/bar")
+  gLit = glob.compile("exact/path/file.txt")
+  gLong = glob.compile("a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q")
+  gRedos = glob.compile("a*a*a*a*a*a*a*a*b")
+  return {
+    c1Hit: g1.match("src/pkg/sub/test_4x_parser.verin"),
+    c1ZeroSeg: g1.match("src/test_0a_x.verin"),
+    c1Miss: g1.match("src/pkg/sub/test_ax_parser.verin"),
+    c2Hit: g2.match("foo/999/bar"),
+    c2Miss: g2.match("foo/abc/bar"),
+    litHit: gLit.match("exact/path/file.txt"),
+    litMiss: gLit.match("exact/path/other.txt"),
+    longHit: gLong.match("a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q"),
+    longMiss: gLong.match("a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6z"),
+    redosFalse: gRedos.match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    oneShot: glob.match("api/*/v[1-3]/**/items/*.json", "api/prod/v2/us/east/items/order.json"),
+    oneShotMiss: glob.match("api/*/v[1-3]/**/items/*.json", "api/prod/v4/us/east/items/order.json")
+  }
+}
+state Start { entry { -> Done(testGlob()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.deepEqual(r.safe, {
+    c1Hit: true,
+    c1ZeroSeg: true,
+    c1Miss: false,
+    c2Hit: true,
+    c2Miss: false,
+    litHit: true,
+    litMiss: false,
+    longHit: true,
+    longMiss: false,
+    redosFalse: false,
+    oneShot: true,
+    oneShotMiss: false,
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
