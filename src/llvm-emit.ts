@@ -7189,9 +7189,107 @@ class LlvmFnBuilder {
         this.emit(`${res} = call i64 @verin_tx_end(ptr %m, i64 ${v}, i64 ${sz})`);
         return res;
       }
-      case "try_block":
-      case "with_ctx":
+      case "shell": {
+        const argvL = this.fresh("shargs");
+        this.emit(`${argvL} = call i64 @verin_list_new(ptr %m)`);
+        for (const p of expr.parts) {
+          let pv: string;
+          if (p.kind === "word") {
+            const s = this.strings.intern(p.value);
+            pv = this.fresh("shw");
+            this.emit(`${pv} = call i64 @verin_str_lit(ptr %m, ptr ${s.sym}, i32 ${s.byteLen})`);
+          } else {
+            pv = this.emitExpr(p.expr);
+          }
+          this.emit(`call i64 @verin_list_push(ptr %m, i64 ${argvL}, i64 ${pv})`);
+        }
+        const callArgs = this.fresh("shcall");
+        this.emit(`${callArgs} = call i64 @verin_list_new(ptr %m)`);
+        this.emit(`call i64 @verin_list_push(ptr %m, i64 ${callArgs}, i64 ${argvL})`);
+        const nsStr = this.strings.intern("sh");
+        const fnStr = this.strings.intern("exec");
+        const r = this.fresh("shres");
+        this.emit(
+          `${r} = call i64 @verin_cap_call(ptr %m, ptr ${nsStr.sym}, i32 ${nsStr.byteLen}, ptr ${fnStr.sym}, i32 ${fnStr.byteLen}, i64 ${callArgs})`,
+        );
+        return r;
+      }
       case "within": {
+        const timeEntry = expr.budget.find((b) => b.key === "time");
+        let prevDl: string | null = null;
+        if (timeEntry) {
+          const tv = this.emitExpr(timeEntry.value);
+          const td = this.fresh("wtd");
+          prevDl = this.fresh("wdl");
+          this.emit(`${td} = call double @verin_unbox_f64(i64 ${tv})`);
+          this.emit(`${prevDl} = call i64 @verin_rt_within_push_ms(ptr %m, double ${td})`);
+        }
+        const valSlot = this.allocaSlot("i64", "blkv_");
+        this.emit(`store i64 ${VERIN_NULL}, ptr ${valSlot}, align 8`);
+        for (let i = 0; i < expr.body.length; i++) {
+          if (this.terminated) break;
+          const st = expr.body[i];
+          if (i === expr.body.length - 1 && st.kind === "expr") {
+            const v = this.emitExpr(st.expr);
+            this.emit(`store i64 ${v}, ptr ${valSlot}, align 8`);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+        if (prevDl && !this.terminated) {
+          this.emit(`call void @verin_rt_within_pop(ptr %m, i64 ${prevDl})`);
+        }
+        if (this.terminated) return VERIN_NULL;
+        const v = this.fresh("bv");
+        this.emit(`${v} = load i64, ptr ${valSlot}, align 8`);
+        return v;
+      }
+      case "with_ctx": {
+        let timeExpr: Expr | undefined;
+        const scanRefs = (refs: Array<{ name: string; args: Array<{ key: string; value: Expr }> }>, seen: Set<string>): void => {
+          for (const ctx of refs) {
+            if (ctx.name === "budget") {
+              const t = ctx.args.find((a) => a.key === "time");
+              if (t) timeExpr = t.value;
+            } else if (!seen.has(ctx.name)) {
+              const decl = this.ir.program.policies?.find((p) => p.name === ctx.name);
+              if (decl) {
+                seen.add(ctx.name);
+                scanRefs(decl.items, seen);
+              }
+            }
+          }
+        };
+        scanRefs(expr.contexts, new Set());
+        let prevDl: string | null = null;
+        if (timeExpr) {
+          const tv = this.emitExpr(timeExpr);
+          const td = this.fresh("wtd");
+          prevDl = this.fresh("wdl");
+          this.emit(`${td} = call double @verin_unbox_f64(i64 ${tv})`);
+          this.emit(`${prevDl} = call i64 @verin_rt_within_push_ms(ptr %m, double ${td})`);
+        }
+        const valSlot = this.allocaSlot("i64", "blkv_");
+        this.emit(`store i64 ${VERIN_NULL}, ptr ${valSlot}, align 8`);
+        for (let i = 0; i < expr.body.length; i++) {
+          if (this.terminated) break;
+          const st = expr.body[i];
+          if (i === expr.body.length - 1 && st.kind === "expr") {
+            const v = this.emitExpr(st.expr);
+            this.emit(`store i64 ${v}, ptr ${valSlot}, align 8`);
+          } else {
+            this.emitStmt(st);
+          }
+        }
+        if (prevDl && !this.terminated) {
+          this.emit(`call void @verin_rt_within_pop(ptr %m, i64 ${prevDl})`);
+        }
+        if (this.terminated) return VERIN_NULL;
+        const v = this.fresh("bv");
+        this.emit(`${v} = load i64, ptr ${valSlot}, align 8`);
+        return v;
+      }
+      case "try_block": {
         const valSlot = this.allocaSlot("i64", "blkv_");
         this.emit(`store i64 ${VERIN_NULL}, ptr ${valSlot}, align 8`);
         for (let i = 0; i < expr.body.length; i++) {
@@ -14566,6 +14664,8 @@ entry:
     `declare void @verin_tx_commit(ptr)`,
     `declare void @verin_tx_rollback(ptr, i64)`,
     `declare i64 @verin_tx_end(ptr, i64, i64)`,
+    `declare i64 @verin_rt_within_push_ms(ptr, double)`,
+    `declare void @verin_rt_within_pop(ptr, i64)`,
     `declare i32 @verin_check_propagate(ptr, i64, i32)`,
     `declare void @verin_postpone_event(ptr, i32)`,
     `declare i32 @verin_pop_postponed(ptr, ptr, ptr, ptr)`,

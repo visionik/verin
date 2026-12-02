@@ -170,7 +170,10 @@ void verin_rt_reset_step(VerinRtHeader* h) {
   h->pending_args = VERIN_NULL;
   h->subject = VERIN_NULL;
   h->emits.len = 0;
-  if (__builtin_expect(h->extra != NULL, 0)) h->extra->transition_seq++;
+  if (__builtin_expect(h->extra != NULL, 0)) {
+    h->extra->transition_seq++;
+    h->extra->within_deadline_ns = 0;
+  }
 }
 
 void verin_rt_destroy(VerinRtHeader* h) {
@@ -8403,4 +8406,63 @@ VERIN_API int32_t verin_rt_emit_json(VerinRtHeader* h, uint8_t* out_buf, size_t 
   }
   if (sb.on_heap) free(sb.buf);
   return rc;
+}
+
+/* ===================== Cancellation, Deadlines (`within`) & Cap Attenuation ===================== */
+
+#if defined(__GNUC__) || defined(__clang__)
+extern int64_t verin_posix_monotonic_ns(void) __attribute__((weak));
+#endif
+
+VERIN_API void verin_rt_set_cancel(VerinRtHeader* h, VerinCancelToken* tok) {
+  if (!h) return;
+  if (!tok && !h->extra) return;
+  verin_extra(h)->cancel = tok;
+}
+
+VERIN_API VerinCancelToken* verin_rt_get_cancel(const VerinRtHeader* h) {
+  return (h && h->extra) ? h->extra->cancel : NULL;
+}
+
+VERIN_API void verin_rt_set_cap_attenuation(VerinRtHeader* h, const VerinCapAttenuation* cap) {
+  if (!h) return;
+  if (!cap && !h->extra) return;
+  verin_extra(h)->cap_attenuation = cap;
+}
+
+VERIN_API const VerinCapAttenuation* verin_rt_get_cap_attenuation(const VerinRtHeader* h) {
+  return (h && h->extra) ? h->extra->cap_attenuation : NULL;
+}
+
+VERIN_API void verin_rt_set_proc_limits(VerinRtHeader* h, uint32_t stderr_tail_bytes, uint32_t kill_grace_ms) {
+  if (!h) return;
+  VerinRtExtra* ex = verin_extra(h);
+  ex->stderr_tail_bytes = stderr_tail_bytes;
+  ex->kill_grace_ms = kill_grace_ms;
+}
+
+VERIN_API int64_t verin_rt_within_push_ms(VerinRtHeader* h, double timeout_ms) {
+  if (!h) return 0;
+  VerinRtExtra* ex = verin_extra(h);
+  int64_t prev = ex->within_deadline_ns;
+  if (timeout_ms > 0.0) {
+    int64_t now_ns = 0;
+#if defined(__GNUC__) || defined(__clang__)
+    if (verin_posix_monotonic_ns) now_ns = verin_posix_monotonic_ns();
+#endif
+    if (now_ns > 0) {
+      int64_t add_ns = (int64_t)(timeout_ms * 1000000.0);
+      if (add_ns < 1000000LL) add_ns = 1000000LL;
+      int64_t next_dl = now_ns + add_ns;
+      if (prev <= 0 || next_dl < prev) {
+        ex->within_deadline_ns = next_dl;
+      }
+    }
+  }
+  return prev;
+}
+
+VERIN_API void verin_rt_within_pop(VerinRtHeader* h, int64_t prev_deadline_ns) {
+  if (!h || !h->extra) return;
+  h->extra->within_deadline_ns = prev_deadline_ns;
 }

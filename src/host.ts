@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from "node:fs";
 import { resolve, relative, join, basename } from "node:path";
 import type { NodeCapAttenuation } from "./ast.ts";
+import { runShellSync } from "./shell-worker.ts";
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
 import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 import {
@@ -220,6 +220,12 @@ export interface HostOptions {
   fsReadOnly?: boolean;
   /** Declarative per-node capability attenuation (from `flow` `with { sh: ..., fs: ..., web: ..., net: ... }`). */
   capAttenuation?: NodeCapAttenuation;
+  /** Maximum bytes retained for subprocess stderr circular tail buffer (default: 16384 or VERIN_STDERR_TAIL_BYTES). */
+  stderrTailBytes?: number;
+  /** Grace period in ms between SIGTERM and SIGKILL when cancelling/timing out a subprocess group (default: 2000 or VERIN_KILL_GRACE_MS). */
+  killGraceMs?: number;
+  /** Optional shared Int32Array(1) backed by SharedArrayBuffer; setting index 0 to non-zero cancels in-flight subprocesses. */
+  cancelFlag?: Int32Array;
   /** Read-only virtual files overlaid before disk lookup in `fs.read` (respects `caps(fs: "none")`). */
   virtualFiles?: Record<string, string | (() => string)>;
   /** Optional read-only live runtime telemetry callback exposed to StateScript via `host.stats()`. */
@@ -2167,9 +2173,11 @@ function createRuntime(
         const idx = shMockCursor.get(cmdLine) ?? 0;
         const rule = Array.isArray(entry) ? entry[Math.min(idx, entry.length - 1)] : entry;
         shMockCursor.set(cmdLine, idx + 1);
+        const mockCode = rule.code ?? (rule.ok ? 0 : 1);
         const mockRes = {
           ok: rule.ok,
-          code: rule.code ?? (rule.ok ? 0 : 1),
+          code: mockCode,
+          exitCode: mockCode,
           stdout: rule.stdout ?? "",
           stderr: rule.stderr ?? "",
         };
@@ -2182,48 +2190,46 @@ function createRuntime(
       const cmd = argv[0];
       const cmdArgs = argv.slice(1);
       const stdinText = stdinH !== 0 ? toText(deref(stdinH)) : undefined;
-      try {
-        const stdout = execFileSync(cmd, cmdArgs, {
-          cwd: cwdStack[cwdStack.length - 1],
-          input: stdinText,
-          encoding: "utf8",
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        options.telemetry?.onSpan?.({
-          traceId: snapshot.traceId,
-          spanId: newSpanId(),
-          parentSpanId: currentParentSpanId,
-          name: `cap.sh.exec:${cmd}`,
-          kind: "CLIENT",
-          startTimeMs: shStart,
-          endTimeMs: Date.now(),
-          status: "OK",
-          attributes: { "sh.cmd": cmd, "sh.exit_code": 0 },
-          events: [],
-        });
-        return alloc({ ok: true, code: 0, stdout, stderr: "" });
-      } catch (err: any) {
-        const res = {
-          ok: false,
-          code: typeof err.status === "number" ? err.status : 1,
-          stdout: String(err.stdout ?? ""),
-          stderr: String(err.stderr ?? err.message ?? ""),
-        };
-        options.telemetry?.onSpan?.({
-          traceId: snapshot.traceId,
-          spanId: newSpanId(),
-          parentSpanId: currentParentSpanId,
-          name: `cap.sh.exec:${cmd}`,
-          kind: "CLIENT",
-          startTimeMs: shStart,
-          endTimeMs: Date.now(),
-          status: "ERROR",
-          attributes: { "sh.cmd": cmd, "sh.exit_code": res.code },
-          events: [],
-        });
-        if (tryMode) return alloc(res);
-        throw new Error(`Shell command failed (exit ${res.code}): ${cmdLine}\n${res.stderr}`);
+      let remMs: number | undefined;
+      if (deadlineMs !== Infinity) {
+        remMs = deadlineMs - Date.now();
+        if (remMs <= 0) {
+          const tRes = { ok: false, code: -1, exitCode: -1, stdout: "", stderr: "", reason: "timeout" as const };
+          if (tryMode) return alloc(tRes);
+          throw new Error(`Time budget exceeded in 'within' block`);
+        }
       }
+      const res = runShellSync({
+        cmd,
+        args: cmdArgs,
+        cwd: cwdStack[cwdStack.length - 1],
+        stdin: stdinText,
+        timeoutMs: remMs,
+        stderrTailBytes: options.stderrTailBytes,
+        killGraceMs: options.killGraceMs,
+        cancelFlag: options.cancelFlag,
+      });
+      options.telemetry?.onSpan?.({
+        traceId: snapshot.traceId,
+        spanId: newSpanId(),
+        parentSpanId: currentParentSpanId,
+        name: `cap.sh.exec:${cmd}`,
+        kind: "CLIENT",
+        startTimeMs: shStart,
+        endTimeMs: Date.now(),
+        status: res.ok ? "OK" : "ERROR",
+        attributes: {
+          "sh.cmd": cmd,
+          "sh.exit_code": res.code,
+          ...(res.reason ? { "sh.reason": res.reason } : {}),
+        },
+        events: [],
+      });
+      if (res.ok || tryMode) {
+        return alloc(res);
+      }
+      const detail = res.reason ? `${res.reason}` : `exit ${res.code}`;
+      throw new Error(`Shell command failed (${detail}): ${cmdLine}\n${res.stderr}`);
     },
     call_host: (nsPtr: number, nsLen: number, fnPtr: number, fnLen: number, argsH: number, tryMode: number) => {
       const ns = readMemStr(nsPtr, nsLen);
@@ -2508,6 +2514,72 @@ function createRuntime(
       if (fn === "has") return kv.has(String(args[0]));
       if (fn === "keys") return kv.keys(args[0] !== undefined ? String(args[0]) : "");
       if (fn === "incr") return kv.incr(String(args[0]), args[1] !== undefined ? Number(args[1]) : 1);
+    }
+
+    if (ns === "proc") {
+      if (fn === "exec") {
+        const bin = String(args[0] ?? "");
+        const argvExtra = Array.isArray(args[1]) ? args[1].map(String) : [];
+        const attSh = options.capAttenuation?.shAllow;
+        if (attSh !== undefined) {
+          const execBase = basename(bin);
+          const allowed = attSh.some((pat) =>
+            pat.includes("/") ? globMatch(pat, bin) : (bin === pat || execBase === pat || globMatch(pat, execBase)),
+          );
+          if (!allowed) {
+            return {
+              ok: false,
+              code: -1,
+              exitCode: -1,
+              stdout: "",
+              stderr: `Capability denied: shell command '${bin}' blocked by 'with { sh: sh.allow(...) }'`,
+              reason: "denied",
+            };
+          }
+        }
+        let stdinText: string | undefined;
+        let optsRec: Record<string, unknown> | undefined;
+        if (args[2] !== undefined && args[2] !== null) {
+          if (typeof args[2] === "object" && !Array.isArray(args[2])) {
+            optsRec = args[2] as Record<string, unknown>;
+          } else {
+            stdinText = toText(args[2]);
+          }
+        }
+        if (args[3] !== undefined && args[3] !== null && typeof args[3] === "object" && !Array.isArray(args[3])) {
+          optsRec = args[3] as Record<string, unknown>;
+        }
+        let timeoutMs: number | undefined;
+        if (optsRec) {
+          const tv = optsRec.timeout ?? optsRec.timeoutMs;
+          if (typeof tv === "number" && tv > 0) timeoutMs = tv;
+        }
+        if (deadlineMs !== Infinity) {
+          const rem = deadlineMs - Date.now();
+          if (rem <= 0) {
+            return { ok: false, code: -1, exitCode: -1, stdout: "", stderr: "", reason: "timeout" };
+          }
+          timeoutMs = timeoutMs !== undefined ? Math.min(timeoutMs, rem) : rem;
+        }
+        const stderrTailBytes =
+          optsRec && typeof (optsRec.stderrTail ?? optsRec.stderrTailBytes) === "number"
+            ? Number(optsRec.stderrTail ?? optsRec.stderrTailBytes)
+            : options.stderrTailBytes;
+        const killGraceMs =
+          optsRec && typeof (optsRec.graceMs ?? optsRec.killGraceMs) === "number"
+            ? Number(optsRec.graceMs ?? optsRec.killGraceMs)
+            : options.killGraceMs;
+        return runShellSync({
+          cmd: bin,
+          args: argvExtra,
+          cwd: cwdStack[cwdStack.length - 1],
+          stdin: stdinText,
+          timeoutMs,
+          stderrTailBytes,
+          killGraceMs,
+          cancelFlag: options.cancelFlag,
+        });
+      }
     }
 
     if (ns === "git") {

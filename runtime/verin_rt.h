@@ -207,6 +207,36 @@ typedef struct VerinPostponedEvent {
   VerinVal args[8];
 } VerinPostponedEvent;
 
+typedef enum VerinCancelReason {
+  VERIN_CANCEL_NONE = 0,
+  VERIN_CANCEL_CANCELLED = 1,
+  VERIN_CANCEL_TIMEOUT = 2
+} VerinCancelReason;
+
+typedef struct VerinCancelToken {
+  volatile uint32_t cancelled; /* 0 = active, 1 = cancelled, 2 = timeout (accessed via __atomic_*) */
+  int wake_rd;                 /* eventfd (Linux) or pipe read end (POSIX), -1 if unused */
+  int wake_wr;                 /* eventfd (same as wake_rd on Linux) or pipe write end, -1 if unused */
+  int64_t deadline_ns;         /* CLOCK_MONOTONIC deadline in ns; 0 = unbounded */
+} VerinCancelToken;
+
+typedef struct VerinCapAttenuation {
+  const char* const* sh_allow;
+  uint32_t sh_allow_len;
+  uint8_t has_sh_allow;
+  const char* const* fs_readonly;
+  uint32_t fs_readonly_len;
+  uint8_t has_fs_readonly;
+  const char* const* fs_allow;
+  uint32_t fs_allow_len;
+  uint8_t has_fs_allow;
+  const char* const* web_allow;
+  uint32_t web_allow_len;
+  uint8_t has_web_allow;
+  int32_t net_listen_port;
+  uint8_t net_listen_denied;
+} VerinCapAttenuation;
+
 typedef struct VerinRtExtra {
   VerinJournalEntry* journal;
   uint32_t journal_len;
@@ -221,6 +251,11 @@ typedef struct VerinRtExtra {
   int32_t current_event_id;
   uint64_t transition_seq;
   char trace_id[33];
+  VerinCancelToken* cancel;
+  const VerinCapAttenuation* cap_attenuation;
+  int64_t within_deadline_ns;
+  uint32_t stderr_tail_bytes;
+  uint32_t kill_grace_ms;
 } VerinRtExtra;
 
 /*
@@ -525,6 +560,22 @@ VERIN_API void verin_rt_clone_header(VerinRtHeader* dst, const VerinRtHeader* sr
 VERIN_API uint32_t verin_rt_emit_count(const VerinRtHeader* h);
 VERIN_API int32_t verin_rt_emit_json(VerinRtHeader* h, uint8_t* out_buf, size_t cap, size_t* out_len);
 VERIN_API void verin_rt_clear_emits(VerinRtHeader* h);
+
+/* Cancellation, deadlines (`within`), and per-machine capability attenuation */
+VERIN_API void verin_rt_set_cancel(VerinRtHeader* h, VerinCancelToken* tok);
+VERIN_API VerinCancelToken* verin_rt_get_cancel(const VerinRtHeader* h);
+VERIN_API void verin_rt_set_cap_attenuation(VerinRtHeader* h, const VerinCapAttenuation* cap);
+VERIN_API const VerinCapAttenuation* verin_rt_get_cap_attenuation(const VerinRtHeader* h);
+VERIN_API void verin_rt_set_proc_limits(VerinRtHeader* h, uint32_t stderr_tail_bytes, uint32_t kill_grace_ms);
+VERIN_API int64_t verin_rt_within_push_ms(VerinRtHeader* h, double timeout_ms);
+VERIN_API void verin_rt_within_pop(VerinRtHeader* h, int64_t prev_deadline_ns);
+
+/* POSIX monotonic clock & cancel token lifecycle (implemented in runtime/verin_posix.c) */
+VERIN_API int64_t verin_posix_monotonic_ns(void);
+VERIN_API int verin_cancel_init(VerinCancelToken* tok, int64_t timeout_ms);
+VERIN_API void verin_cancel_trigger(VerinCancelToken* tok, uint32_t reason);
+VERIN_API uint32_t verin_cancel_reason(const VerinCancelToken* tok);
+VERIN_API void verin_cancel_destroy(VerinCancelToken* tok);
 
 /* Formatting / debug */
 void verin_val_print(VerinVal v);

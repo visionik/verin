@@ -508,6 +508,7 @@ const NATIVE_POSIX_CAP_BITS: Record<string, { macro: string; bit: number }> = {
   net: { macro: "VERIN_CAP_NET", bit: 1 << 2 },
   proc: { macro: "VERIN_CAP_PROC", bit: 1 << 3 },
   git: { macro: "VERIN_CAP_GIT", bit: 1 << 4 },
+  sh: { macro: "VERIN_CAP_SH", bit: 1 << 5 },
 };
 
 function emitNativeAppDriverC(checked: CheckedProgram, allowFs = false, allowInspectSocket = false): string {
