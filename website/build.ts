@@ -130,10 +130,11 @@ function rewriteImportsForBrowser(js: string, prependInit: boolean): string {
     .replace(/from\s+["']node:crypto["']/g, `from "./shims/node-crypto.js?v=${BUILD_VER}"`)
     .replace(/from\s+["']node:fs["']/g, `from "./shims/node-fs.js?v=${BUILD_VER}"`)
     .replace(/from\s+["']node:path["']/g, `from "./shims/node-path.js?v=${BUILD_VER}"`)
-    .replace(/from\s+["']node:(?:child_process|net|zlib|module|worker_threads|perf_hooks)["']/g, `from "./shims/node-misc.js?v=${BUILD_VER}"`)
+    .replace(/from\s+["']node:(?:child_process|net|zlib|module|worker_threads|perf_hooks|os)["']/g, `from "./shims/node-misc.js?v=${BUILD_VER}"`)
     .replace(/(from\s+["']\.\/[^"']+)\.ts(["'])/g, `$1.js?v=${BUILD_VER}$2`)
     // Strip unused `import ... from "./wasm-rt.ts"` in browser host.ts (wasm_safe runs standalone in browser!)
-    .replace(/import\s+\{[^}]*\}\s+from\s+["']\.\/wasm-rt\.js(?:\?v=[^"']*)?["'];?/g, "const readWasmRtMeta = () => null; const createWasmRtMachine = () => { throw new Error('wasm-rt requires Node'); };");
+    .replace(/import\s+\{[^}]*\}\s+from\s+["']\.\/wasm-rt\.js(?:\?v=[^"']*)?["'];?/g, "const readWasmRtMeta = () => null; const createWasmRtMachine = () => { throw new Error('wasm-rt requires Node'); };")
+    .replace(/from\s+["']\.\/shell-worker\.js(?:\?v=[^"']*)?["']/g, `from "./shims/node-misc.js?v=${BUILD_VER}"`);
   return (prependInit ? `import "./shims/browser-init.js?v=${BUILD_VER}";\n` : "") + mapped;
 }
 

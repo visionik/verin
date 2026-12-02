@@ -238,7 +238,7 @@ void verin_trap_invariant(VerinRtHeader* h, int32_t idx) {
     snprintf(h->extra->trap_msg, sizeof(h->extra->trap_msg), "Invariant #%d violated in state %d", idx + 1, h->state_id);
     longjmp(*(jmp_buf*)h->extra->trap_jmp, 2);
   }
-  fprintf(stderr, "Verin runtime error: Invariant #%d violated in state %d\n", idx + 1, h->state_id);
+  fprintf(stderr, "Verin runtime error: Invariant #%d violated in state %d\n", idx + 1, h ? h->state_id : -1);
   abort();
 }
 

@@ -1437,7 +1437,10 @@ int main(void) {
   VerinVal out_v = verin_get_prop_lit(&h, pr, "stdout", 6);
   VerinVal err_v = verin_get_prop_lit(&h, pr, "stderr", 6);
   assert(verin_is_str(out_v) && verin_as_str(out_v)->len == 131072);
-  assert(verin_is_str(err_v) && verin_as_str(err_v)->len == 131072);
+  /* Issue #19: default stderr circular tail cap is 16 KiB + "[stderr truncated]\\n" (19 B), still draining 128 KB pipe to EOF with 0 deadlock */
+  assert(verin_is_str(err_v) && verin_as_str(err_v)->len == 16384u + 19u);
+  assert(memcmp(verin_as_str(err_v)->ptr, "[stderr truncated]\\n", 19u) == 0);
+  assert(verin_as_str(err_v)->ptr[verin_as_str(err_v)->len - 1u] == 'E');
   verin_rt_reset_step(&h);
 
   /* (b) proc.exec piping 128 KB stdin to a child that exits immediately (regression for SIGPIPE crash!) */

@@ -1066,7 +1066,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     if (ltoMode === "thin" && kind !== "object" && !noCache) {
       const thinCacheDir = join(cacheDir, "thinlto");
       mkdirSync(thinCacheDir, { recursive: true });
-      if (tc.hasLld && process.platform === "linux") {
+      if (tc.hasLld && !hasSanitizer && process.platform === "linux") {
         thinCacheFlags.push(`-Wl,--thinlto-cache-dir=${thinCacheDir}`);
       } else if (process.platform === "darwin") {
         thinCacheFlags.push(`-Wl,-cache_path_lto,${thinCacheDir}`);

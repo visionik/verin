@@ -19,4 +19,9 @@ export function isIP(str) {
 export function gzipSync(buf) { return buf; }
 export function gunzipSync(buf) { return buf; }
 export function createRequire() { return () => { throw new Error("require() unavailable in browser sandbox"); }; }
+export function availableParallelism() { return Number(globalThis.navigator?.hardwareConcurrency) || 4; }
 export class Worker { constructor() { throw new Error("Worker unavailable in browser shim"); } }
+export function runShellSync(req) {
+  const stdout = execFileSync(req.cmd, req.args ?? []);
+  return { ok: true, code: 0, exitCode: 0, stdout, stderr: "" };
+}

@@ -1115,6 +1115,7 @@ VERIN_API VerinVal verin_posix_cap_call(
       int fd = verin_unbox_i32(a0);
       if (fd < 0) return verin_box_f64(-1);
       struct sockaddr_in sa;
+      memset(&sa, 0, sizeof(sa));
       socklen_t slen = sizeof(sa);
       if (getsockname(fd, (struct sockaddr*)&sa, &slen) != 0) return verin_box_f64(-1);
       return verin_box_f64((double)ntohs(sa.sin_port));
