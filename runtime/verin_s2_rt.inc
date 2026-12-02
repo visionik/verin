@@ -1180,13 +1180,7 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
     }
   }
 
-  /* `n.has.bit(mask)` on numeric values (u8.is.* migrated to packages/std/) */
-  if ((target & VERIN_QNAN_MASK) != VERIN_QNAN_MASK) {
-    if (fn_len == 7 && memcmp(fn, "has.bit", 7) == 0) {
-      *out = (((uint32_t)(int64_t)verin_unbox_f64(target)) & ((uint32_t)(int64_t)verin_unbox_f64(a0))) != 0u ? VERIN_TRUE : VERIN_FALSE;
-      return 1;
-    }
-  }
+  // n.has.bit(mask) inlined directly in std-linker.ts as (n.and(mask)) != 0; u8.is.* in packages/std/bytes.verin
 
   /* `Cursor` sub-byte bit reader (extended scanners migrated to packages/std/cursor.verin) */
   if ((target & VERIN_TAG_MASK) == VERIN_TAG_CURSOR) {

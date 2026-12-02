@@ -661,6 +661,28 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
             }
           }
 
+          // 1b. Zero-cost inline lowering: `x.has.bit(mask)` -> `(x.and(mask)) != 0`
+          if (chain.length >= 2 && chain[chain.length - 2] === "has" && chain[chain.length - 1] === "bit" && newArgs.length === 1) {
+            let recvExpr: Expr = root;
+            for (let j = 0; j < chain.length - 2; j++) {
+              recvExpr = { kind: "prop", object: recvExpr, prop: chain[j]!, span: expr.callee.span };
+            }
+            const newRecv = rewriteExpr(recvExpr, scopeShadow);
+            return {
+              kind: "binary",
+              op: "!=",
+              left: {
+                kind: "call",
+                callee: { kind: "prop", object: newRecv, prop: "and", span: expr.callee.span },
+                args: [newArgs[0]!],
+                namedArgs: [],
+                span: expr.span,
+              },
+              right: { kind: "int", value: 0, span: expr.span },
+              span: expr.span,
+            };
+          }
+
           // 2. Unambiguous instance method chains: `b.hex.encode()`, `b.base64.url.encode()`, `b.crc32()`, etc.
           if (chain.length >= 1) {
             // Try longest suffix of chain first (up to 3 parts, e.g. `base64.url.encode`)

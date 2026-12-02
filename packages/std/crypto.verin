@@ -2042,34 +2042,101 @@ pure fn edAdd(ws: i32[], p: int, q: int, tmp: int, d2: int) {
   feMul(ws, p + 32, g, f); feMul(ws, p + 48, e, h)
 }
 
-pure fn edCswap(ws: i32[], p: int, q: int, b: int) {
-  feSel(ws, p, q, b)
-  feSel(ws, p + 16, q + 16, b)
-  feSel(ws, p + 32, q + 32, b)
-  feSel(ws, p + 48, q + 48, b)
+/// Extended twisted Edwards point doubling `p = 2*p` skipping T3 (7 feMuls; valid before another doubling).
+pure fn edDblNoT(ws: i32[], p: int, tmp: int) {
+  a = tmp; b = tmp + 16; c = tmp + 32; e = tmp + 48
+  f = tmp + 64; g = tmp + 80; h = tmp + 96
+  feMul(ws, a, p, p)
+  feMul(ws, b, p + 16, p + 16)
+  feMul(ws, c, p + 32, p + 32); feAdd(ws, c, c, c)
+  feAdd(ws, e, p, p + 16); feMul(ws, e, e, e); feSub(ws, e, e, a); feSub(ws, e, e, b)
+  feSub(ws, g, b, a)
+  feSub(ws, f, g, c)
+  feZero(ws, h); feSub(ws, h, h, a); feSub(ws, h, h, b)
+  feMul(ws, p, e, f)
+  feMul(ws, p + 16, g, h)
+  feMul(ws, p + 32, f, g)
 }
 
-pure fn edScalarmult(ws: i32[], p: int, q: int, s: bytes, sOff: int, tmp: int, d2: int) {
-  feZero(ws, p); feZero(ws, p + 16); feZero(ws, p + 32); feZero(ws, p + 48)
-  ws[p + 16] = 1
-  ws[p + 32] = 1
-  i = 255
-  while i >= 0 {
-    b = s[sOff + i.shr.u(3)].shr.u(i.and(7)).and(1)
-    edCswap(ws, p, q, b)
-    edAdd(ws, q, p, tmp, d2)
-    edAdd(ws, p, p, tmp, d2)
-    edCswap(ws, p, q, b)
-    i -= 1
+/// Extended twisted Edwards point doubling `p = 2*p` with full extended T3 (8 feMuls; valid before edAdd).
+pure fn edDbl(ws: i32[], p: int, tmp: int) {
+  a = tmp; b = tmp + 16; c = tmp + 32; e = tmp + 48
+  f = tmp + 64; g = tmp + 80; h = tmp + 96
+  feMul(ws, a, p, p)
+  feMul(ws, b, p + 16, p + 16)
+  feMul(ws, c, p + 32, p + 32); feAdd(ws, c, c, c)
+  feAdd(ws, e, p, p + 16); feMul(ws, e, e, e); feSub(ws, e, e, a); feSub(ws, e, e, b)
+  feSub(ws, g, b, a)
+  feSub(ws, f, g, c)
+  feZero(ws, h); feSub(ws, h, h, a); feSub(ws, h, h, b)
+  feMul(ws, p, e, f)
+  feMul(ws, p + 16, g, h)
+  feMul(ws, p + 32, f, g)
+  feMul(ws, p + 48, e, h)
+}
+
+pure fn edCopy(ws: i32[], dst: int, src: int) {
+  for k in 0..16 {
+    off = k.shl(2)
+    i32x4.load(ws, src + off).store(ws, dst + off)
   }
 }
 
-pure fn edScalarbase(ws: i32[], p: int, q: int, s: bytes, sOff: int, tmp: int, d2: int) {
-  feUnpackAt(ws, q, ED25519_CONSTS, 64)
-  feUnpackAt(ws, q + 16, ED25519_CONSTS, 96)
-  feZero(ws, q + 32); ws[q + 32] = 1
-  feMul(ws, q + 48, q, q + 16)
-  edScalarmult(ws, p, q, s, sOff, tmp, d2)
+/// Constant-time SIMD conditional move: `if b == 1 { ws[dst..dst+64] = ws[src..src+64] }`.
+pure fn edCmov(ws: i32[], dst: int, src: int, b: int) {
+  m: i32x4 = i32x4.splat(0 - b)
+  for k in 0..16 {
+    off = k.shl(2)
+    vd: i32x4 = i32x4.load(ws, dst + off)
+    vs: i32x4 = i32x4.load(ws, src + off)
+    vd.xor(vd.xor(vs).and(m)).store(ws, dst + off)
+  }
+}
+
+/// Builds 16-point table `[0*B, 1*B, ..., 15*B]` at `tbl` (1024 i32s) for constant-time 4-bit windowed scalarbase.
+pure fn edBuildBaseTable(ws: i32[], tbl: int, tmp: int, d2: int) {
+  // tbl[0] = identity (0, 1, 1, 0)
+  feZero(ws, tbl); feZero(ws, tbl + 16); feZero(ws, tbl + 32); feZero(ws, tbl + 48)
+  ws[tbl + 16] = 1
+  ws[tbl + 32] = 1
+  // tbl[1] = base point B
+  b1 = tbl + 64
+  feUnpackAt(ws, b1, ED25519_CONSTS, 64)
+  feUnpackAt(ws, b1 + 16, ED25519_CONSTS, 96)
+  feZero(ws, b1 + 32); ws[b1 + 32] = 1
+  feMul(ws, b1 + 48, b1, b1 + 16)
+  // tbl[k] = tbl[k-1] + B for k = 2..15
+  for k in 2..16 {
+    cur = tbl + k.shl(6)
+    edCopy(ws, cur, cur - 64)
+    edAdd(ws, cur, b1, tmp, d2)
+  }
+}
+
+/// Constant-time 4-bit fixed-window base-point multiplication `p = s * B` using pre-built `tbl[0..15]`.
+pure fn edScalarbaseWin(ws: i32[], p: int, selPt: int, tbl: int, s: bytes, sOff: int, tmp: int, d2: int) {
+  nib = 63
+  while nib >= 0 {
+    if nib < 63 {
+      edDblNoT(ws, p, tmp)
+      edDblNoT(ws, p, tmp)
+      edDblNoT(ws, p, tmp)
+      edDbl(ws, p, tmp)
+    }
+    by = s[sOff + nib.shr.u(1)]
+    w = nib.and(1) == 1 ? by.shr.u(4) : by.and(15)
+    edCopy(ws, selPt, tbl)
+    for k in 1..16 {
+      eq = (w.xor(k) - 1).shr.u(31).and(1)
+      edCmov(ws, selPt, tbl + k.shl(6), eq)
+    }
+    if nib == 63 {
+      edCopy(ws, p, selPt)
+    } else {
+      edAdd(ws, p, selPt, tmp, d2)
+    }
+    nib -= 1
+  }
 }
 
 pure fn edPack(out: bytes, outOff: int, ws: i32[], p: int, tmp: int) {
@@ -2210,10 +2277,11 @@ fn ed25519Pubkey(sk: bytes): bytes {
   for i in 0..64 { d[i] = dRaw[i] }
   d[0] = d[0].and(248)
   d[31] = d[31].and(63).or(64)
-  // ws layout: p=0(64), q=64(64), d2=128(16), tmp=144(144) => 288 i32s
-  ws = i32[288]
+  // ws layout: p=0(64), selPt=64(64), d2=128(16), tmp=144(144), tbl=288(1024) => 1312 i32s
+  ws = i32[1312]
   feUnpackAt(ws, 128, ED25519_CONSTS, 32)
-  edScalarbase(ws, 0, 64, d, 0, 144, 128)
+  edBuildBaseTable(ws, 288, 144, 128)
+  edScalarbaseWin(ws, 0, 64, 288, d, 0, 144, 128)
   pk = u8[32]
   edPack(pk, 0, ws, 0, 144)
   return pk
@@ -2238,9 +2306,11 @@ export fn ed25519Sign(skIn: any, msgIn: any): any {
   d[0] = d[0].and(248)
   d[31] = d[31].and(63).or(64)
 
-  ws = i32[288]
+  // ws layout: p=0(64), selPt=64(64), d2=128(16), tmp=144(144), tbl=288(1024) => 1312 i32s
+  ws = i32[1312]
   feUnpackAt(ws, 128, ED25519_CONSTS, 32)
-  edScalarbase(ws, 0, 64, d, 0, 144, 128)
+  edBuildBaseTable(ws, 288, 144, 128)
+  edScalarbaseWin(ws, 0, 64, 288, d, 0, 144, 128)
   pk = u8[32]
   edPack(pk, 0, ws, 0, 144)
 
@@ -2250,7 +2320,7 @@ export fn ed25519Sign(skIn: any, msgIn: any): any {
   r = edReduce(sha512Bytes(buf1))
 
   sig = u8[64]
-  edScalarbase(ws, 0, 64, r, 0, 144, 128)
+  edScalarbaseWin(ws, 0, 64, 288, r, 0, 144, 128)
   edPack(sig, 0, ws, 0, 144)
 
   buf2 = u8[64 + mlen]
@@ -2271,7 +2341,7 @@ export fn ed25519Sign(skIn: any, msgIn: any): any {
   return sig
 }
 
-/// RFC 8032 Ed25519 constant-time signature verification.
+/// RFC 8032 Ed25519 signature verification using Shamir's simultaneous double-scalar mult (`hram*A + s*B`).
 export fn ed25519Verify(pkIn: any, msgIn: any, sigIn: any): bool {
   pk = bytes(pkIn)
   msg = bytes(msgIn)
@@ -2279,8 +2349,8 @@ export fn ed25519Verify(pkIn: any, msgIn: any, sigIn: any): bool {
   if pk.len != 32 || sig.len != 64 { return false }
   mlen = msg.len
 
-  // ws layout: p=0(64), q=64(64), d2=128(16), tmp=144(176 for unpackneg), q2=320(64) => 384 i32s
-  ws = i32[384]
+  // ws layout: p=0(64), ptA=64(64), d2=128(16), tmp=144(176 for unpackneg), ptB=320(64), ptAB=384(64) => 448 i32s
+  ws = i32[448]
   if !edUnpackneg(ws, 64, pk, 144) { return false }
   feUnpackAt(ws, 128, ED25519_CONSTS, 32)
 
@@ -2290,12 +2360,40 @@ export fn ed25519Verify(pkIn: any, msgIn: any, sigIn: any): bool {
   if mlen > 0 { copyBytes(buf, 64, msg, 0, mlen) }
   hram = edReduce(sha512Bytes(buf))
 
-  edScalarmult(ws, 0, 64, hram, 0, 144, 128)
-  edScalarbase(ws, 64, 320, sig, 32, 144, 128)
-  edAdd(ws, 0, 64, 144, 128)
+  // Build ptB = B and ptAB = A + B
+  feUnpackAt(ws, 320, ED25519_CONSTS, 64)
+  feUnpackAt(ws, 336, ED25519_CONSTS, 96)
+  feZero(ws, 352); ws[352] = 1
+  feMul(ws, 368, 320, 336)
+  edCopy(ws, 384, 64)
+  edAdd(ws, 384, 320, 144, 128)
+
+  // Shamir's trick: single 256-bit scan for `p = hram * A + sig[32..64] * B`
+  feZero(ws, 0); feZero(ws, 16); feZero(ws, 32); feZero(ws, 48)
+  ws[16] = 1; ws[32] = 1
+  started = false
+  i = 255
+  while i >= 0 {
+    bi = i.shr.u(3)
+    sh = i.and(7)
+    ba = hram[bi].shr.u(sh).and(1)
+    bb = sig[32 + bi].shr.u(sh).and(1)
+    sel = ba + bb.shl(1)
+    if started {
+      if sel == 0 {
+        edDblNoT(ws, 0, 144)
+      } else {
+        edDbl(ws, 0, 144)
+        edAdd(ws, 0, sel == 1 ? 64 : (sel == 2 ? 320 : 384), 144, 128)
+      }
+    } else if sel != 0 {
+      edCopy(ws, 0, sel == 1 ? 64 : (sel == 2 ? 320 : 384))
+      started = true
+    }
+    i -= 1
+  }
+
   t = u8[32]
   edPack(t, 0, ws, 0, 144)
-
-  // Constant-time 32-byte compare via u32x4 XOR + OR
   return eq32(t, sig)
 }
