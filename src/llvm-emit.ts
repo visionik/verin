@@ -1525,11 +1525,7 @@ class LlvmFnBuilder {
           const p = e.callee.prop;
           if (p === "charCode" && e.args.length <= 1) return true;
           if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
-          if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
-          if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && (p === "any" || p === "bytes") && (e.args.length === 1 || e.args.length === 2)) return true;
-          if (e.callee.object.kind === "prop" && e.callee.object.prop === "while" && p === "in" && e.callee.object.object.kind === "prop" && e.callee.object.object.prop === "skip" && e.args.length === 1) return true;
           if (p === "count" && e.args.length === 0 && this.isNonCapMethodCall(e)) return true;
-          if (p === "bsearch" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
           if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -3044,11 +3040,7 @@ class LlvmFnBuilder {
       const p = e.callee.prop;
       if (p === "charCode" && e.args.length <= 1 && this.isNonCapMethodCall(e)) return true;
       if ((p === "indexOf" || p === "find") && (e.args.length === 1 || e.args.length === 2) && this.isNonCapMethodCall(e)) return true;
-      if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
-      if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && (p === "any" || p === "bytes") && (e.args.length === 1 || e.args.length === 2)) return true;
-      if (e.callee.object.kind === "prop" && e.callee.object.prop === "while" && p === "in" && e.callee.object.object.kind === "prop" && e.callee.object.object.prop === "skip" && e.args.length === 1) return true;
       if (p === "count" && e.args.length === 0 && this.isNonCapMethodCall(e)) return true;
-      if (p === "bsearch" && e.args.length === 1 && this.isNonCapMethodCall(e)) return true;
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
       if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && this.isStrByteCall(e)) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
@@ -3302,20 +3294,6 @@ class LlvmFnBuilder {
         } else {
           const sub = this.emitExpr(e.args[0]);
           this.emit(`${idx} = call i32 @verin_str_index_of(ptr %m, i64 ${obj}, i64 ${sub}, i32 ${from})`);
-        }
-        this.emit(`${r} = sext i32 ${idx} to i64`);
-        return r;
-      }
-      if (e.callee.object.kind === "prop" && e.callee.object.prop === "find" && p === "last" && e.args.length === 1 && this.isNonCapMethodCall(e)) {
-        const obj = this.emitExpr(e.callee.object.object);
-        const byteCh = LlvmFnBuilder.getAsciiSingleByte(e.args[0]);
-        const idx = this.fresh("ilidx");
-        const r = this.fresh("ilidx64");
-        if (byteCh !== null) {
-          this.emit(`${idx} = call i32 @verin_str_find_last_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
-        } else {
-          const sub = this.emitExpr(e.args[0]);
-          this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
         }
         this.emit(`${r} = sext i32 ${idx} to i64`);
         return r;
@@ -5641,20 +5619,6 @@ class LlvmFnBuilder {
         }
         if (this.isNonCapMethodCall(expr)) {
           const m = expr.callee.prop;
-          if (expr.callee.object.kind === "prop" && expr.callee.object.prop === "find" && m === "last" && expr.args.length === 1) {
-            const obj = this.emitExpr(expr.callee.object.object);
-            const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
-            const idx = this.fresh("lidx");
-            const d = this.fresh("d");
-            if (byteCh !== null) {
-              this.emit(`${idx} = call i32 @verin_str_find_last_byte(ptr %m, i64 ${obj}, i32 ${byteCh})`);
-            } else {
-              const sub = this.emitExpr(expr.args[0]);
-              this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${obj}, i64 ${sub})`);
-            }
-            this.emit(`${d} = sitofp i32 ${idx} to double`);
-            return d;
-          }
           if ((m === "indexOf" || m === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
             const obj = this.emitExpr(expr.callee.object);
             const from = expr.args.length === 2 ? this.emitI32Expr(expr.args[1]) : "0";
@@ -5714,13 +5678,6 @@ class LlvmFnBuilder {
             const v = this.fresh("vcnt"); const d = this.fresh("vcntd");
             this.emit(`${v} = call i32 @verin_val_count0(i64 ${obj})`);
             this.emit(`${d} = sitofp i32 ${v} to double`);
-            return d;
-          }
-          if (m === "xxhash32" && (expr.args.length === 0 || expr.args.length === 1)) {
-            const obj = this.emitExpr(expr.callee.object);
-            const seed = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
-            const d = this.fresh("xx32");
-            this.emit(`${d} = call double @verin_bytes_xxhash32(ptr %m, i64 ${obj}, i32 ${seed})`);
             return d;
           }
           if (m === "remaining" && expr.args.length === 0) {
@@ -6373,14 +6330,6 @@ class LlvmFnBuilder {
           if (m === "eof" && expr.args.length === 0) {
             const obj = this.emitExpr(expr.callee.object);
             return this.emitInlineCursorEofI1(obj);
-          }
-          if (m === "valid" && expr.args.length === 0 && expr.callee.object.kind === "prop" && expr.callee.object.prop === "utf8") {
-            const recv = this.emitExpr(expr.callee.object.object);
-            const c = this.fresh("u8v");
-            const b = this.fresh("u8vb");
-            this.emit(`${c} = call i32 @verin_bytes_utf8_valid(ptr %m, i64 ${recv})`);
-            this.emit(`${b} = icmp ne i32 ${c}, 0`);
-            return b;
           }
           if (m === "eat" && expr.args.length === 1) {
             const obj = this.emitExpr(expr.callee.object);
@@ -8061,54 +8010,6 @@ class LlvmFnBuilder {
     ) {
       const ns = capChain[0];
       const fn = capChain.slice(1).join(".");
-      // Zero-alloc direct LLVM fast paths for hot pure S2 ops!
-      if (ns === "path" && expr.args.length === 1) {
-        const pathFn =
-          fn === "base" ? "@verin_path_base" :
-          fn === "dir" ? "@verin_path_dir" :
-          fn === "ext" ? "@verin_path_ext" :
-          fn === "norm" ? "@verin_path_norm" :
-          null;
-        if (pathFn) {
-          const a0 = this.emitExpr(expr.args[0]);
-          const r = this.fresh("pth");
-          this.emit(`${r} = call i64 ${pathFn}(ptr %m, i64 ${a0})`);
-          return r;
-        }
-      }
-      if (ns === "bytes" && fn === "base64.url.decode" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("b64ud");
-        this.emit(`${r} = call i64 @verin_bytes_base64_decode(ptr %m, i64 ${a0}, i32 1)`);
-        return r;
-      }
-      if (ns === "bytes" && fn === "base64.decode" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("b64d");
-        this.emit(`${r} = call i64 @verin_bytes_base64_decode(ptr %m, i64 ${a0}, i32 0)`);
-        return r;
-      }
-      if (ns === "bytes" && fn === "hex.decode" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("hexd");
-        this.emit(`${r} = call i64 @verin_bytes_hex_decode(ptr %m, i64 ${a0})`);
-        return r;
-      }
-      if (ns === "ip" && fn === "cidr.has" && expr.args.length === 2) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const a1 = this.emitExpr(expr.args[1]);
-        const c = this.fresh("ic"); const b = this.fresh("icb");
-        this.emit(`${c} = call i32 @verin_ip_cidr_has(ptr %m, i64 ${a0}, i64 ${a1})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
-      }
-      if (ns === "ip" && fn === "is.loopback" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const c = this.fresh("il"); const b = this.fresh("ilb");
-        this.emit(`${c} = call i32 @verin_ip_is_loopback(ptr %m, i64 ${a0})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
-      }
       const argsL = this.fresh("cargs");
       this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       if (ns === "map" && (fn === "new" || fn === "lru") && expr.args.length === 0) {
@@ -8208,11 +8109,6 @@ class LlvmFnBuilder {
     ) {
       const mFull = `${expr.callee.object.object.prop}.${expr.callee.object.prop}.${expr.callee.prop}`;
       const recv = this.emitExpr(expr.callee.object.object.object);
-      if (mFull === "base64.url.encode" && expr.args.length === 0) {
-        const r = this.fresh("b64ue");
-        this.emit(`${r} = call i64 @verin_bytes_base64_encode(ptr %m, i64 ${recv}, i32 1)`);
-        return r;
-      }
       const argsL = this.fresh("m3args");
       this.emit(`${argsL} = call i64 @verin_list_new(ptr %m)`);
       for (const a of expr.args) {
@@ -8289,22 +8185,6 @@ class LlvmFnBuilder {
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
-      if (ns === "hex" && m === "encode" && expr.args.length === 0) {
-        const r = this.fresh("bhe");
-        this.emit(`${r} = call i64 @verin_bytes_hex_encode(ptr %m, i64 ${recv})`);
-        return r;
-      }
-      if (ns === "base64" && m === "encode" && expr.args.length === 0) {
-        const r = this.fresh("b64e");
-        this.emit(`${r} = call i64 @verin_bytes_base64_encode(ptr %m, i64 ${recv}, i32 0)`);
-        return r;
-      }
-      if (ns === "utf8" && m === "valid" && expr.args.length === 0) {
-        const c = this.fresh("u8v"); const b = this.fresh("u8vb");
-        this.emit(`${c} = call i32 @verin_bytes_utf8_valid(ptr %m, i64 ${recv})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
-      }
       if (ns === "has" && m === "bit" && expr.args.length === 1) {
         const a = this.emitI32Expr(expr.callee.object.object);
         const mask = this.emitI32Expr(expr.args[0]);
@@ -8313,19 +8193,6 @@ class LlvmFnBuilder {
         this.emit(`${masked} = and i32 ${a}, ${mask}`);
         this.emit(`${nz} = icmp ne i32 ${masked}, 0`);
         return this.emitBoxBool(nz);
-      }
-      if (ns === "find" && m === "last" && expr.args.length === 1) {
-        const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
-        const idx = this.fresh("fl"); const d = this.fresh("fld"); const b = this.fresh("flb");
-        if (byteCh !== null) {
-          this.emit(`${idx} = call i32 @verin_str_find_last_byte(ptr %m, i64 ${recv}, i32 ${byteCh})`);
-        } else {
-          const a0 = this.emitExpr(expr.args[0]);
-          this.emit(`${idx} = call i32 @verin_str_find_last(ptr %m, i64 ${recv}, i64 ${a0})`);
-        }
-        this.emit(`${d} = sitofp i32 ${idx} to double`);
-        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
-        return b;
       }
       if (ns === "is" && m === "empty") {
         const l = this.emitInlineValLenI32(recv);
@@ -8453,30 +8320,11 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_type_of(i64 ${obj})`);
         return r;
       }
-      if (m === "crc32" && expr.args.length === 0) {
-        const d = this.fresh("c32"); const b = this.fresh("c32b");
-        this.emit(`${d} = call double @verin_bytes_crc32(ptr %m, i64 ${obj})`);
-        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
-        return b;
-      }
-      if (m === "crc32c" && expr.args.length === 0) {
-        const d = this.fresh("c32c"); const b = this.fresh("c32cb");
-        this.emit(`${d} = call double @verin_bytes_crc32c(ptr %m, i64 ${obj})`);
-        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
-        return b;
-      }
       if (m === "xor" && expr.args.length === 1) {
         const mask = this.emitExpr(expr.args[0]);
         const r = this.fresh("bxor");
         this.emit(`${r} = call i64 @verin_bytes_xor(ptr %m, i64 ${obj}, i64 ${mask})`);
         return r;
-      }
-      if (m === "xxhash32" && (expr.args.length === 0 || expr.args.length === 1)) {
-        const seed = expr.args.length === 1 ? this.emitI32Expr(expr.args[0]) : "0";
-        const d = this.fresh("xx32"); const b = this.fresh("xx32b");
-        this.emit(`${d} = call double @verin_bytes_xxhash32(ptr %m, i64 ${obj}, i32 ${seed})`);
-        this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
-        return b;
       }
       if (m === "xxhash64" && (expr.args.length === 0 || expr.args.length === 1)) {
         const seed = expr.args.length === 1 ? (this.isKnownI64Expr(expr.args[0]) ? this.emitI64Expr(expr.args[0]) : (() => { const d = this.emitNumExpr(expr.args[0]); const s = this.fresh("xxs"); this.emit(`${s} = fptoui double ${d} to i64`); return s; })()) : "0";
@@ -14911,8 +14759,6 @@ entry:
     `declare i32 @verin_str_split_byte_len(ptr, i64, i32)`,
     `declare i64 @verin_str_lines(ptr, i64)`,
     `declare i64 @verin_str_chars(ptr, i64)`,
-    `declare i32 @verin_str_find_last(ptr, i64, i64)`,
-    `declare i32 @verin_str_find_last_byte(ptr, i64, i32)`,
     `declare i64 @verin_str_parse_f64(ptr, i64)`,
     `declare i64 @verin_str_builder_new(ptr)`,
     `declare i64 @verin_str_builder_push(ptr, i64, i64)`,

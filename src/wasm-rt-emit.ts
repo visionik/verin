@@ -3059,19 +3059,6 @@ class WasmFnEmitter {
     if (expr.callee.kind === "prop") {
       const p = expr.callee.prop;
       const obj = expr.callee.object;
-      // ip.cidr.has / ip.is.loopback
-      if (obj.kind === "prop" && obj.object.kind === "ident" && obj.object.name === "ip") {
-        if (obj.prop === "cidr" && p === "has" && expr.args.length === 2) {
-          this.pushM(); this.emitValExpr(expr.args[0]); this.emitValExpr(expr.args[1]);
-          this.callImp("verin_ip_cidr_has", [I32, I64, I64], [I32]);
-          return true;
-        }
-        if (obj.prop === "is" && p === "loopback" && expr.args.length === 1) {
-          this.pushM(); this.emitValExpr(expr.args[0]);
-          this.callImp("verin_ip_is_loopback", [I32, I64], [I32]);
-          return true;
-        }
-      }
       if ((p === "startsWith" || p === "starts") && expr.args.length === 1) {
         if (isWasmBetEnabled("wasm_inline_str_starts_ends_const", true)) {
           const prefBytes = WasmFnEmitter.getShortAsciiLit(expr.args[0], 1, 16);
@@ -3218,10 +3205,6 @@ class WasmFnEmitter {
         this.callImp("verin_str_ends", [I32, I64, I64], [I32]);
         return true;
       }
-      if (obj.kind === "prop" && obj.prop === "utf8" && p === "valid" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(obj.object);
-        this.callImp("verin_bytes_utf8_valid", [I32, I64], [I32]); return true;
-      }
       if (p === "matches" && expr.args.length === 1) {
         if (isWasmBetEnabled("wasm_inline_const_regex", true) && expr.args[0].kind === "str") {
           const pat = expr.args[0].value;
@@ -3349,17 +3332,6 @@ class WasmFnEmitter {
       }
       if ((p === "charCode" || p === "byte") && expr.args.length <= 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "peek" || obj.prop === "next"))) {
         this.emitStrByteI32(obj, expr.args[0]);
-        return 1;
-      }
-      if (obj.kind === "prop" && obj.prop === "find" && p === "last" && expr.args.length === 1) {
-        if (expr.args[0].kind === "string" && expr.args[0].parts.length === 1 && expr.args[0].parts[0].kind === "text" && expr.args[0].parts[0].value.length === 1 && expr.args[0].parts[0].value.charCodeAt(0) < 128) {
-          this.pushM(); this.emitValExpr(obj.object);
-          this.i32(expr.args[0].parts[0].value.charCodeAt(0));
-          this.callImp("verin_str_find_last_byte", [I32, I64, I32], [I32]);
-          return 1;
-        }
-        this.pushM(); this.emitValExpr(obj.object); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_str_find_last", [I32, I64, I64], [I32]);
         return 1;
       }
       if ((p === "indexOf" || p === "find") && (expr.args.length === 1 || expr.args.length === 2)) {
@@ -3518,17 +3490,6 @@ class WasmFnEmitter {
         this.emitValExpr(obj); this.i32(ENDIAN_MODES[p]); this.emitI32Expr(expr.args[0]);
         this.callImp("verin_bytes_read_endian", [I64, I32, I32], [F64]);
         return true;
-      }
-      if (p === "crc32" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(obj); this.callImp("verin_bytes_crc32", [I32, I64], [F64]); return true;
-      }
-      if (p === "crc32c" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(obj); this.callImp("verin_bytes_crc32c", [I32, I64], [F64]); return true;
-      }
-      if (p === "xxhash32" && (expr.args.length === 0 || expr.args.length === 1)) {
-        this.pushM(); this.emitValExpr(obj);
-        if (expr.args.length === 1) this.emitI32Expr(expr.args[0]); else this.i32(0);
-        this.callImp("verin_bytes_xxhash32", [I32, I64, I32], [F64]); return true;
       }
     }
     return false;
@@ -4714,24 +4675,6 @@ class WasmFnEmitter {
       if (mName === "take.until" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
         this.callImp("verin_cursor_take_until", [I32, I64, I32], [I64]); return;
-      }
-      if (mName === "hex.encode" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv);
-        this.callImp("verin_bytes_hex_encode", [I32, I64], [I64]); return;
-      }
-      if (mName === "base64.encode" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.i32(0);
-        this.callImp("verin_bytes_base64_encode", [I32, I64, I32], [I64]); return;
-      }
-      if (mName === "base64.url.encode" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.i32(1);
-        this.callImp("verin_bytes_base64_encode", [I32, I64, I32], [I64]); return;
-      }
-      if (mName === "utf8.valid" && expr.args.length === 0) {
-        const c = this.allocLocal(I32);
-        this.pushM(); this.emitValExpr(recv);
-        this.callImp("verin_bytes_utf8_valid", [I32, I64], [I32]);
-        this.lset(c); this.emitBoxBool(c); return;
       }
       if (mName === "xor" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);

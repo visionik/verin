@@ -63,8 +63,8 @@ fn f(p: str): str { return path.ext(p) }
 state S { entry { -> D(f("/a/b.ts")) } }
 final state D(res)
 `));
-  const stdFns = onlyExt.fns.filter((f) => f.name.startsWith("__std_")).map((f) => f.name);
-  assert.deepEqual(stdFns, ["__std_path__ext"]);
+  const stdFns = onlyExt.fns.filter((f) => f.name.startsWith("__std_")).map((f) => f.name).sort();
+  assert.deepEqual(stdFns, ["__std_path__ext", "__std_path__rfindSlash"]);
 
   const none = resolveProgramImports(parse(`
 fn f(x: int): int { return x + 1 }
@@ -269,7 +269,17 @@ fn testReplace(): record {
     multiToLonger: "foo/bar/baz".replace("/", "::"),
     nonOverlap: "aaaa".replace("aa", "b"),
     nonOverlapOdd: "aaa".replace("aa", "b"),
-    nsCall: str.replace("one-two-three", "-", ".")
+    nsCall: str.replace("one-two-three", "-", "."),
+    flByteLong: longStr.find.last("-"),
+    flByteNone: longStr.find.last("?"),
+    flEmpty: "abc".find.last(""),
+    flTooLong: "ab".find.last("abc"),
+    flMultiLong: "alpha::beta::gamma::delta::epsilon::zeta::eta::theta".find.last("::"),
+    flMultiMid: "0123456789abcdef_needle_0123456789abcdef_needle_tail".find.last("needle"),
+    flMultiNone: "0123456789abcdef_0123456789abcdef".find.last("xyz"),
+    flBytes: bytes("0123456789abcdef!0123456789abcdef!end").find.last(33),
+    flBytesNone: bytes("0123456789abcdef0123456789abcdef").find.last(33),
+    flNs: str.find.last("a/b/c/d", "/")
   }
 }
 state Start { entry { -> Done(testReplace()) } }
@@ -288,6 +298,16 @@ final state Done(res)
     nonOverlap: "bb",
     nonOverlapOdd: "ba",
     nsCall: "one.two.three",
+    flByteLong: 49,
+    flByteNone: -1,
+    flEmpty: 3,
+    flTooLong: -1,
+    flMultiLong: 45,
+    flMultiMid: 41,
+    flMultiNone: -1,
+    flBytes: 33,
+    flBytesNone: -1,
+    flNs: 5,
   });
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);

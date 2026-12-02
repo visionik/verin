@@ -439,6 +439,7 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "str.before": { mod: "str", fn: "before", minArgs: 2, maxArgs: 2 },
   "str.after": { mod: "str", fn: "after", minArgs: 2, maxArgs: 2 },
   "str.replace": { mod: "str", fn: "replace", minArgs: 3, maxArgs: 3 },
+  "str.find.last": { mod: "str", fn: "findLast", minArgs: 2, maxArgs: 2 },
 
   // Tier 2: packages/std/{json,bytes}.verin
   "json.decode": { mod: "json", fn: "decode", minArgs: 1, maxArgs: 1 },
@@ -493,6 +494,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "before": { mod: "str", fn: "before", minArgs: 1, maxArgs: 1 },
   "after": { mod: "str", fn: "after", minArgs: 1, maxArgs: 1 },
   "replace": { mod: "str", fn: "replace", minArgs: 2, maxArgs: 2 },
+  "find.last": { mod: "str", fn: "findLast", minArgs: 1, maxArgs: 1 },
   // Tier 2: packages/std/{collections,bytes}.verin
   "bsearch": { mod: "collections", fn: "bsearch", minArgs: 1, maxArgs: 1 },
   "heap.push": { mod: "collections", fn: "heapPush", minArgs: 1, maxArgs: 1 },

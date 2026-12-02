@@ -33,11 +33,7 @@ export pure fn findLast(input: any, needle: int): int {
     m: boolx16 = v == vn
     if m.any() {
       bm = m.bitmask()
-      k = 15
-      while k >= 0 {
-        if bm.and(1.shl(k)) != 0 { return i + k }
-        k -= 1
-      }
+      return i + (31 - bm.clz())
     }
   }
   while i > 0 {

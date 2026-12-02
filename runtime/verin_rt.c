@@ -1913,44 +1913,7 @@ static inline uint32_t verin_scan_bitmap256_first(
   return len;
 }
 
-// verin_scan_nibble8_first removed (all callers migrated to packages/std/)
-
-static inline int32_t verin_rfind_byte_raw(const uint8_t* p, uint32_t n, uint8_t b) {
-  int32_t i = (int32_t)n;
-#if defined(__wasm_simd128__)
-  if (i >= 16) {
-    v128_t vb = wasm_i8x16_splat((int8_t)b);
-    while (i >= 16) {
-      i -= 16;
-      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
-      if (mask != 0) return i + (31 - __builtin_clz((unsigned)mask));
-    }
-  }
-#elif defined(__AVX2__)
-  if (i >= 32) {
-    __m256i vb = _mm256_set1_epi8((char)b);
-    while (i >= 32) {
-      i -= 32;
-      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
-      if (mask != 0u) return i + (31 - __builtin_clz(mask));
-    }
-  }
-#endif
-#if defined(__SSE2__)
-  if (i >= 16) {
-    __m128i vb = _mm_set1_epi8((char)b);
-    while (i >= 16) {
-      i -= 16;
-      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
-      if (mask != 0u) return i + (31 - __builtin_clz(mask));
-    }
-  }
-#endif
-  for (i = i - 1; i >= 0; i--) {
-    if (p[i] == b) return i;
-  }
-  return -1;
-}
+// verin_scan_nibble8_first, verin_rfind_byte_raw removed (all callers migrated to packages/std/)
 
 int32_t verin_str_matches(VerinRtHeader* h, VerinVal sv, VerinVal pat_v) {
   VerinStr* s = verin_val_to_sstr(h, sv);
@@ -4796,85 +4759,7 @@ VerinVal verin_math_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Veri
   return VERIN_NULL;
 }
 
-// verin_str_is_blank, verin_str_is_ascii, verin_str_eq_nocase migrated to packages/std/str.verin
-
-int32_t verin_str_find_last_byte(VerinRtHeader* h, VerinVal sv, int32_t ch) {
-  if (verin_is_tbuf_v(sv)) return verin_bytes_find_last(h, sv, ch);
-  VerinStr* s = verin_val_to_sstr(h, sv);
-  return verin_rfind_byte_raw((const uint8_t*)s->ptr, s->len, (uint8_t)(ch & 0xff));
-}
-
-int32_t verin_str_find_last(VerinRtHeader* h, VerinVal sv, VerinVal sub_v) {
-  if (verin_is_tbuf_v(sv)) return verin_bytes_find_last(h, sv, (int32_t)verin_unbox_f64(sub_v));
-  VerinStr* s = verin_val_to_sstr(h, sv);
-  VerinStr* sub = verin_val_to_sstr(h, sub_v);
-  if (sub->len == 0) return (int32_t)s->len;
-  if (sub->len > s->len) return -1;
-  if (sub->len == 1) return verin_str_find_last_byte(h, verin_tag_ptr(VERIN_TAG_STR, s), (unsigned char)sub->ptr[0]);
-  const char* hay = s->ptr;
-  const char* ndl = sub->ptr;
-  uint32_t m = sub->len;
-  uint32_t max_pos = s->len - m;
-  int32_t pos = (int32_t)max_pos;
-  char fch = ndl[0], lch = ndl[m - 1u];
-#if defined(__AVX2__)
-  if (max_pos >= 31u) {
-    __m256i vf = _mm256_set1_epi8(fch);
-    __m256i vl = _mm256_set1_epi8(lch);
-    while (pos >= 31) {
-      int32_t base = pos - 31;
-      __m256i eqf = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(hay + base)), vf);
-      __m256i eql = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(hay + base + (m - 1u))), vl);
-      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_and_si256(eqf, eql));
-      while (mask) {
-        int bit = 31 - __builtin_clz(mask);
-        if (m <= 2u || memcmp(hay + base + bit + 1, ndl + 1, m - 2u) == 0) return base + bit;
-        mask &= ~(1u << bit);
-      }
-      pos = base - 1;
-    }
-  }
-#elif defined(__SSE2__)
-  if (max_pos >= 15u) {
-    __m128i vf = _mm_set1_epi8(fch);
-    __m128i vl = _mm_set1_epi8(lch);
-    while (pos >= 15) {
-      int32_t base = pos - 15;
-      __m128i eqf = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(hay + base)), vf);
-      __m128i eql = _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(hay + base + (m - 1u))), vl);
-      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_and_si128(eqf, eql));
-      while (mask) {
-        int bit = 31 - __builtin_clz(mask);
-        if (m <= 2u || memcmp(hay + base + bit + 1, ndl + 1, m - 2u) == 0) return base + bit;
-        mask &= ~(1u << bit);
-      }
-      pos = base - 1;
-    }
-  }
-#elif defined(__wasm_simd128__)
-  if (max_pos >= 15u) {
-    v128_t vf = wasm_i8x16_splat((int8_t)fch);
-    v128_t vl = wasm_i8x16_splat((int8_t)lch);
-    while (pos >= 15) {
-      int32_t base = pos - 15;
-      v128_t eqf = wasm_i8x16_eq(wasm_v128_load(hay + base), vf);
-      v128_t eql = wasm_i8x16_eq(wasm_v128_load(hay + base + (m - 1u)), vl);
-      uint32_t mask = (uint32_t)wasm_i8x16_bitmask(wasm_v128_and(eqf, eql));
-      while (mask) {
-        int bit = 31 - __builtin_clz(mask);
-        if (m <= 2u || memcmp(hay + base + bit + 1, ndl + 1, m - 2u) == 0) return base + bit;
-        mask &= ~(1u << bit);
-      }
-      pos = base - 1;
-    }
-  }
-#endif
-  for (; pos >= 0; pos--) {
-    if (hay[pos] == fch && hay[pos + (int32_t)(m - 1u)] == lch &&
-        (m <= 2u || memcmp(hay + pos + 1, ndl + 1, m - 2u) == 0)) return pos;
-  }
-  return -1;
-}
+// verin_str_is_blank, verin_str_is_ascii, verin_str_eq_nocase, verin_str_find_last* migrated to packages/std/str.verin
 
 // verin_str_trim_start/end, verin_str_strip_prefix/suffix migrated to packages/std/str.verin
 

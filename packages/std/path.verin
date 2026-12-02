@@ -100,6 +100,27 @@ export pure fn join(a: str, b: str): str {
   return norm(a + "/" + b)
 }
 
+pure fn rfindSlash(p: str, end: int): int {
+  i = end
+  if i >= 16 {
+    vs: u8x16 = u8x16.splat(47)
+    while i >= 16 {
+      i -= 16
+      v: u8x16 = u8x16.load(p, i)
+      eq: boolx16 = v == vs
+      if eq.any() {
+        bm = eq.bitmask()
+        return i + (31 - bm.clz())
+      }
+    }
+  }
+  while i > 0 {
+    i -= 1
+    if p.byte(i) == 47 { return i }
+  }
+  return -1
+}
+
 export pure fn dir(p: str): str {
   end = p.len
   if end > 0 && p.byte(end - 1) == 47 {
@@ -110,14 +131,7 @@ export pure fn dir(p: str): str {
   if end == 0 {
     return p.len > 0 && p.byte(0) == 47 ? "/" : "."
   }
-  slash = end - 1
-  if end == p.len && end >= 32 {
-    slash = p.find.last("/")
-  } else {
-    while slash >= 0 && p.byte(slash) != 47 {
-      slash -= 1
-    }
-  }
+  slash = rfindSlash(p, end)
   if slash < 0 { return "." }
   if slash > 1 && p.byte(slash - 1) == 47 {
     while slash > 1 && p.byte(slash - 1) == 47 {
@@ -138,14 +152,7 @@ export pure fn base(p: str): str {
   if end == 0 {
     return p.len > 0 && p.byte(0) == 47 ? "/" : ""
   }
-  slash = end - 1
-  if end == p.len && end >= 32 {
-    slash = p.find.last("/")
-  } else {
-    while slash >= 0 && p.byte(slash) != 47 {
-      slash -= 1
-    }
-  }
+  slash = rfindSlash(p, end)
   if slash < 0 { return p.slice(0, end) }
   return p.slice(slash + 1, end)
 }
@@ -158,14 +165,7 @@ export pure fn ext(p: str): str {
     }
   }
   if end == 0 { return "" }
-  slash = end - 1
-  if end == p.len && end >= 32 {
-    slash = p.find.last("/")
-  } else {
-    while slash >= 0 && p.byte(slash) != 47 {
-      slash -= 1
-    }
-  }
+  slash = rfindSlash(p, end)
   bStart = slash + 1
   dot = end - 1
   while dot > bStart && p.byte(dot) != 46 {

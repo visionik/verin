@@ -79,33 +79,24 @@ export pure fn lower(s: str): str {
   vZ: u8x16 = u8x16.splat(90)
   v32: u8x16 = u8x16.splat(32)
   // Fast scan: return original string without allocation if already lowercase!
-  first = n
+  changed = false
   i = 0
   while i + 16 <= n {
     v: u8x16 = u8x16.load(s, i)
     m: boolx16 = (v >= vA) && (v <= vZ)
-    if m.any() { first = i; break }
+    if m.any() { changed = true; break }
     i += 16
   }
-  if first == n {
+  if !changed {
     while i < n {
       c = s.byte(i)
-      if c >= 65 && c <= 90 { first = i; break }
+      if c >= 65 && c <= 90 { changed = true; break }
       i += 1
     }
   }
-  if first == n { return s }
+  if !changed { return s }
   out = u8[n]
   j = 0
-  while j + 16 <= first {
-    v: u8x16 = u8x16.load(s, j)
-    v.store(out, j)
-    j += 16
-  }
-  while j < first {
-    out[j] = s.byte(j)
-    j += 1
-  }
   while j < n {
     v: u8x16 = u8x16.load.pad(s, j)
     m: boolx16 = (v >= vA) && (v <= vZ)
@@ -125,33 +116,24 @@ export pure fn upper(s: str): str {
   va: u8x16 = u8x16.splat(97)
   vz: u8x16 = u8x16.splat(122)
   v32: u8x16 = u8x16.splat(32)
-  first = n
+  changed = false
   i = 0
   while i + 16 <= n {
     v: u8x16 = u8x16.load(s, i)
     m: boolx16 = (v >= va) && (v <= vz)
-    if m.any() { first = i; break }
+    if m.any() { changed = true; break }
     i += 16
   }
-  if first == n {
+  if !changed {
     while i < n {
       c = s.byte(i)
-      if c >= 97 && c <= 122 { first = i; break }
+      if c >= 97 && c <= 122 { changed = true; break }
       i += 1
     }
   }
-  if first == n { return s }
+  if !changed { return s }
   out = u8[n]
   j = 0
-  while j + 16 <= first {
-    v: u8x16 = u8x16.load(s, j)
-    v.store(out, j)
-    j += 16
-  }
-  while j < first {
-    out[j] = s.byte(j)
-    j += 1
-  }
   while j < n {
     v: u8x16 = u8x16.load.pad(s, j)
     m: boolx16 = (v >= va) && (v <= vz)
@@ -356,4 +338,98 @@ export pure fn replace(s: str, from: str, to: str): str {
   }
   if pos < n { sb.push(s.slice(pos, n)) }
   return sb.str()
+}
+
+/// Portable `u8x16` SIMD reverse search for `str.find.last(sub)` and `bytes.find.last(byte)`.
+export pure fn findLast(x: any, needle: any): int {
+  if x is str {
+    s = str(x)
+    sub = str(needle)
+    n = s.len
+    m = sub.len
+    if m == 0 { return n }
+    if m > n { return -1 }
+    fch = sub.byte(0)
+    if m == 1 {
+      i = n
+      if i >= 16 {
+        vf: u8x16 = u8x16.splat(fch)
+        while i >= 16 {
+          i -= 16
+          v: u8x16 = u8x16.load(s, i)
+          eq: boolx16 = v == vf
+          if eq.any() {
+            bm = eq.bitmask()
+            return i + (31 - bm.clz())
+          }
+        }
+      }
+      while i > 0 {
+        i -= 1
+        if s.byte(i) == fch { return i }
+      }
+      return -1
+    }
+    lch = sub.byte(m - 1)
+    pos = n - m
+    if pos >= 15 {
+      vf2: u8x16 = u8x16.splat(fch)
+      vl2: u8x16 = u8x16.splat(lch)
+      while pos >= 15 {
+        base = pos - 15
+        v0: u8x16 = u8x16.load(s, base)
+        v1: u8x16 = u8x16.load(s, base + m - 1)
+        both: boolx16 = (v0 == vf2) && (v1 == vl2)
+        if both.any() {
+          bm = both.bitmask()
+          while bm != 0 {
+            bit = 31 - bm.clz()
+            cand = base + bit
+            ok = true
+            j = 1
+            while j < m - 1 {
+              if s.byte(cand + j) != sub.byte(j) { ok = false; break }
+              j += 1
+            }
+            if ok { return cand }
+            bm -= 1.shl(bit)
+          }
+        }
+        pos = base - 1
+      }
+    }
+    while pos >= 0 {
+      if s.byte(pos) == fch && s.byte(pos + m - 1) == lch {
+        ok = true
+        j = 1
+        while j < m - 1 {
+          if s.byte(pos + j) != sub.byte(j) { ok = false; break }
+          j += 1
+        }
+        if ok { return pos }
+      }
+      pos -= 1
+    }
+    return -1
+  }
+  b = bytes(x)
+  ch = int(needle).and(255)
+  i = b.len
+  if i >= 16 {
+    vn: u8x16 = u8x16.splat(ch)
+    while i >= 16 {
+      i -= 16
+      vb: u8x16 = u8x16.load(b, i)
+      eqb: boolx16 = vb == vn
+      if eqb.any() {
+        bm = eqb.bitmask()
+        return i + (31 - bm.clz())
+      }
+    }
+  }
+  while i > 0 {
+    i -= 1
+    if b[i] == ch { return i }
+  }
+  return -1
 }

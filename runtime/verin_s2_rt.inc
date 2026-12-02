@@ -62,13 +62,7 @@ int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t 
 #endif
 }
 
-int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle) {
-  const uint8_t* p = NULL; uint32_t n = 0;
-  verin_val_as_bytes(h, bv, &p, &n);
-  return verin_rfind_byte_raw(p, n, (uint8_t)(needle & 0xff));
-}
-
-// verin_bytes_find_bytes, verin_bytes_find_any migrated to packages/std/bytes.verin
+// verin_bytes_find_last, verin_bytes_find_bytes, verin_bytes_find_any migrated to packages/std/
 
 int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle) {
   const uint8_t* p = NULL; uint32_t n = 0;
@@ -2888,7 +2882,7 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
   if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF || (target & VERIN_TAG_MASK) == VERIN_TAG_STR) {
     if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
       if (fn_len == 4 && memcmp(fn, "find", 4) == 0) { *out = verin_box_f64((double)verin_bytes_find(h, target, (int32_t)verin_unbox_f64(a0), n >= 2 ? (int32_t)verin_unbox_f64(a1) : 0)); return 1; }
-      if (fn_len == 9 && memcmp(fn, "find.last", 9) == 0) { *out = verin_box_f64((double)verin_bytes_find_last(h, target, (int32_t)verin_unbox_f64(a0))); return 1; }
+      // find.last migrated to packages/std/str.verin
       if (fn_len == 5 && memcmp(fn, "count", 5) == 0) { *out = verin_box_f64((double)verin_bytes_count(h, target, (int32_t)verin_unbox_f64(a0))); return 1; }
       // eq, cmp migrated to packages/std/bytes.verin
       if (fn_len == 6 && memcmp(fn, "starts", 6) == 0) { *out = verin_bytes_starts(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
