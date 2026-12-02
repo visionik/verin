@@ -111,25 +111,24 @@ pure fn parseV6Words(raw: str, start: int, endIn: int): IpV6Words {
     i += 2
   }
 
-  hexTbl = IP_HEX_LUT1
   for grp in 0..8 {
     if i >= end { break }
-    h0 = hexTbl[raw.byte(i)]
+    h0 = IP_HEX_LUT1[raw.byte(i)]
     if h0 == 0 { return bad }
     val = h0 - 1
     i += 1
     if i < end && raw.byte(i) != 58 {
-      h1 = hexTbl[raw.byte(i)]
+      h1 = IP_HEX_LUT1[raw.byte(i)]
       if h1 == 0 { return bad }
       val = val.shl(4) + h1 - 1
       i += 1
       if i < end && raw.byte(i) != 58 {
-        h2 = hexTbl[raw.byte(i)]
+        h2 = IP_HEX_LUT1[raw.byte(i)]
         if h2 == 0 { return bad }
         val = val.shl(4) + h2 - 1
         i += 1
         if i < end && raw.byte(i) != 58 {
-          h3 = hexTbl[raw.byte(i)]
+          h3 = IP_HEX_LUT1[raw.byte(i)]
           if h3 == 0 { return bad }
           val = val.shl(4) + h3 - 1
           i += 1

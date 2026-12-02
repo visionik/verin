@@ -216,6 +216,27 @@ pure fn matchFastPath(pattern: str, text: str, firstMeta: int): int {
     return hasSlash(text, firstMeta, tn - sfxLen) ? 0 : 1
   }
 
+  // Fast path 7: `prefix/**/*.ext` and `prefix/**/literal` (zero-alloc O(1) SIMD!)
+  if firstMeta >= 2 && pattern.byte(firstMeta - 1) == 47 && firstMeta + 3 <= pn && pattern.byte(firstMeta) == 42 && pattern.byte(firstMeta + 1) == 42 && pattern.byte(firstMeta + 2) == 47 {
+    // 7a: `prefix/**/*.ext` (or `prefix/**/*`)
+    if firstMeta + 4 <= pn && pattern.byte(firstMeta + 3) == 42 && !hasMeta(pattern, firstMeta + 4, pn) && !hasSlash(pattern, firstMeta + 4, pn) {
+      sfxStart = firstMeta + 4
+      sfxLen = pn - sfxStart
+      if tn < firstMeta + sfxLen { return 0 }
+      if !eqSlice(pattern, 0, text, 0, firstMeta) { return 0 }
+      return eqSlice(pattern, sfxStart, text, tn - sfxLen, sfxLen) ? 1 : 0
+    }
+    // 7b: `prefix/**/literal`
+    if firstMeta + 3 < pn && !hasMeta(pattern, firstMeta + 3, pn) && !hasSlash(pattern, firstMeta + 3, pn) {
+      sfxStart = firstMeta + 3
+      sfxLen = pn - sfxStart
+      if tn < firstMeta + sfxLen { return 0 }
+      if !eqSlice(pattern, 0, text, 0, firstMeta) { return 0 }
+      if tn > firstMeta + sfxLen && text.byte(tn - sfxLen - 1) != 47 { return 0 }
+      return eqSlice(pattern, sfxStart, text, tn - sfxLen, sfxLen) ? 1 : 0
+    }
+  }
+
   return -1
 }
 
@@ -498,6 +519,24 @@ export pure fn compile(pattern: str): record {
     return { __ssGlob: true, pattern: pattern, meta: meta }
   }
 
+  // Modes 9 & 10: `prefix/**/*.ext` and `prefix/**/literal`
+  if firstMeta >= 2 && pattern.byte(firstMeta - 1) == 47 && firstMeta + 3 <= pn && pattern.byte(firstMeta) == 42 && pattern.byte(firstMeta + 1) == 42 && pattern.byte(firstMeta + 2) == 47 {
+    if firstMeta + 4 <= pn && pattern.byte(firstMeta + 3) == 42 && !hasMeta(pattern, firstMeta + 4, pn) && !hasSlash(pattern, firstMeta + 4, pn) {
+      meta = i32[3]
+      meta[0] = 9
+      meta[1] = firstMeta
+      meta[2] = pn - (firstMeta + 4)
+      return { __ssGlob: true, pattern: pattern, meta: meta }
+    }
+    if firstMeta + 3 < pn && !hasMeta(pattern, firstMeta + 3, pn) && !hasSlash(pattern, firstMeta + 3, pn) {
+      meta = i32[3]
+      meta[0] = 10
+      meta[1] = firstMeta
+      meta[2] = pn - (firstMeta + 3)
+      return { __ssGlob: true, pattern: pattern, meta: meta }
+    }
+  }
+
   kinds = u8[pn + 2]
   chs = u8[pn + 2]
   clsStart = i32[pn + 2]
@@ -547,10 +586,10 @@ export pure fn compile(pattern: str): record {
     sfxLit = 0
     while sfxLit < m - preLit && kinds[m - 1 - sfxLit] == 0 { sfxLit += 1 }
     initMask = epsClose(1.shl(preLit), eps1Mask, ds0Mask)
-    meta = i32[11]
+    meta = i32[12]
     meta[0] = 1
     meta[1] = initMask
-    meta[2] = 1.shl(m)
+    meta[2] = 1.shl(m - sfxLit)
     meta[3] = starMask
     meta[4] = dstarMask
     meta[5] = ds0Mask
@@ -559,6 +598,7 @@ export pure fn compile(pattern: str): record {
     meta[8] = preLit
     meta[9] = sfxLit
     meta[10] = pn - sfxLit
+    meta[11] = 1.shl(m)
     return {
       __ssGlob: true,
       pattern: pattern,
@@ -615,6 +655,21 @@ export pure fn matchCompiled(g: any, text: str): bool {
     if !eqSlice(pat, preLen + 1, text, tn - sfxLen, sfxLen) { return false }
     return !hasSlash(text, preLen, tn - sfxLen)
   }
+  if mode == 9 {
+    preLen = meta[1]
+    sfxLen = meta[2]
+    if tn < preLen + sfxLen { return false }
+    if !eqSlice(pat, 0, text, 0, preLen) { return false }
+    return eqSlice(pat, preLen + 4, text, tn - sfxLen, sfxLen)
+  }
+  if mode == 10 {
+    preLen = meta[1]
+    sfxLen = meta[2]
+    if tn < preLen + sfxLen { return false }
+    if !eqSlice(pat, 0, text, 0, preLen) { return false }
+    if tn > preLen + sfxLen && text.byte(tn - sfxLen - 1) != 47 { return false }
+    return eqSlice(pat, preLen + 3, text, tn - sfxLen, sfxLen)
+  }
   if mode == 2 {
     return pat == text
   }
@@ -625,25 +680,26 @@ export pure fn matchCompiled(g: any, text: str): bool {
     if preLit > 0 && !eqSlice(pat, 0, text, 0, preLit) { return false }
     if sfxLit > 0 && !eqSlice(pat, meta[10], text, tn - sfxLit, sfxLit) { return false }
     charTab: i32[] = g.charTab
-    cur = meta[1]
-    acceptBit = meta[2]
-    starMask = meta[3]
-    dstarMask = meta[4]
-    ds0Mask = meta[5]
-    ds1Mask = meta[6]
-    eps1Mask = meta[7]
-    epsAny = eps1Mask.or(ds0Mask)
-    for ti in preLit..tn {
+    cur: u32 = meta[1]
+    acceptBit: u32 = meta[2]
+    starMask: u32 = meta[3]
+    dstarMask: u32 = meta[4]
+    ds0Mask: u32 = meta[5]
+    ds1Mask: u32 = meta[6]
+    eps1Mask: u32 = meta[7]
+    epsAny: u32 = eps1Mask.or(ds0Mask)
+    endPos = tn - sfxLit
+    for ti in preLit..endPos {
       c = text.byte(ti)
-      nxt = cur.and(charTab[c]).shl(1).or(cur.and(dstarMask))
+      nxt: u32 = cur.and(charTab[c]).shl(1).or(cur.and(dstarMask))
       if c != 47 { nxt = nxt.or(cur.and(starMask)) }
       if ds0Mask != 0 {
-        ds0 = cur.and(ds0Mask)
+        ds0: u32 = cur.and(ds0Mask)
         if ds0 != 0 {
           nxt = nxt.or(ds0.shl(1))
           if c == 47 { nxt = nxt.or(ds0.shl(2)) }
         }
-        ds1 = cur.and(ds1Mask)
+        ds1: u32 = cur.and(ds1Mask)
         if ds1 != 0 {
           nxt = nxt.or(ds1)
           if c == 47 { nxt = nxt.or(ds1.shl(1)) }
@@ -651,7 +707,10 @@ export pure fn matchCompiled(g: any, text: str): bool {
       }
       if nxt == 0 { return false }
       if epsAny != 0 && nxt.and(epsAny) != 0 {
-        cur = epsClose(nxt, eps1Mask, ds0Mask)
+        cur = nxt.or(nxt.and(eps1Mask).shl(1)).or(nxt.and(ds0Mask).shl(2))
+        if cur != nxt && cur.and(epsAny) != 0 {
+          cur = epsClose(cur, eps1Mask, ds0Mask)
+        }
       } else {
         cur = nxt
       }
