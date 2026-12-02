@@ -526,6 +526,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "read.uleb128": { mod: "cursor", fn: "readUleb128", minArgs: 0, maxArgs: 0 },
   "read.varint": { mod: "cursor", fn: "readUleb128", minArgs: 0, maxArgs: 0 },
   "read.zigzag": { mod: "cursor", fn: "readZigzag", minArgs: 0, maxArgs: 0 },
+  "copy": { mod: "bytes", fn: "copy", minArgs: 2, maxArgs: 4 },
 };
 
 function extractPropChain(e: Expr): { root: Expr; chain: string[] } {
@@ -639,7 +640,7 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
                 for (let j = 0; j < chain.length - k; j++) r = { kind: "prop", object: r, prop: chain[j]! };
                 return r;
               })();
-              if (recvExpr.kind === "ident" && (recvExpr.name === "bytes" || recvExpr.name === "u8" || recvExpr.name === "str" || recvExpr.name === "crypto" || recvExpr.name === "json" || recvExpr.name === "glob") && !scopeShadow.has(recvExpr.name)) continue;
+              if (recvExpr.kind === "ident" && (recvExpr.name === "bytes" || recvExpr.name === "u8" || recvExpr.name === "str" || recvExpr.name === "crypto" || recvExpr.name === "json" || recvExpr.name === "glob" || recvExpr.name === "fs") && !scopeShadow.has(recvExpr.name)) continue;
               const okMin = target.minArgs === undefined || newArgs.length >= target.minArgs;
               const okMax = target.maxArgs === undefined || newArgs.length <= target.maxArgs;
               if (okMin && okMax) {

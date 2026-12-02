@@ -366,42 +366,105 @@ pure fn isUriUnreserved(c: int): bool {
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126
 }
 
-/// RFC 3986 percent-encoder (`encodeURIComponent`-compatible unreserved set).
+/// Portable `u8x16` SIMD scan to next byte requiring percent-encoding.
+pure fn scanUriStop(s: str, posIn: int, n: int): int {
+  i = posIn
+  if n - i >= 16 {
+    vA: u8x16 = u8x16.splat(65)
+    vZ: u8x16 = u8x16.splat(90)
+    va: u8x16 = u8x16.splat(97)
+    vz: u8x16 = u8x16.splat(122)
+    v0: u8x16 = u8x16.splat(48)
+    v9: u8x16 = u8x16.splat(57)
+    vDash: u8x16 = u8x16.splat(45)
+    vUnd: u8x16 = u8x16.splat(95)
+    vDot: u8x16 = u8x16.splat(46)
+    vTil: u8x16 = u8x16.splat(126)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      ok: boolx16 = ((v >= vA) && (v <= vZ)) || ((v >= va) && (v <= vz)) || ((v >= v0) && (v <= v9)) || (v == vDash) || (v == vUnd) || (v == vDot) || (v == vTil)
+      bad: boolx16 = !ok
+      if bad.any() { return i + bad.first() }
+      i += 16
+    }
+  }
+  while i < n {
+    if !isUriUnreserved(s.byte(i)) { return i }
+    i += 1
+  }
+  return i
+}
+
+/// Portable `u8x16` SIMD scan to next `%` byte.
+pure fn scanPct(s: str, posIn: int, n: int): int {
+  i = posIn
+  if n - i >= 16 {
+    vPct: u8x16 = u8x16.splat(37)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      m: boolx16 = v == vPct
+      if m.any() { return i + m.first() }
+      i += 16
+    }
+  }
+  while i < n {
+    if s.byte(i) == 37 { return i }
+    i += 1
+  }
+  return i
+}
+
+/// RFC 3986 percent-encoder with `u8x16` SIMD zero-copy fast path and chunked slice copying.
 export pure fn uriEncode(s: str): str {
   n = s.len
-  sb = str.builder(cap: n + 16)
-  for i in 0..n {
+  first = scanUriStop(s, 0, n)
+  if first == n { return s }
+  sb = str.builder(cap: n + 24)
+  if first > 0 { sb.push(s.slice(0, first)) }
+  i = first
+  while i < n {
     c = s.byte(i)
-    if isUriUnreserved(c) {
-      sb.push.byte(c)
-    } else {
-      sb.push.byte(37)
-      sb.push.byte(hexUpper(c.shr.u(4)))
-      sb.push.byte(hexUpper(c.and(15)))
+    sb.push.byte(37)
+    sb.push.byte(hexUpper(c.shr.u(4)))
+    sb.push.byte(hexUpper(c.and(15)))
+    i += 1
+    if i < n {
+      next = scanUriStop(s, i, n)
+      if next > i { sb.push(s.slice(i, next)) }
+      i = next
     }
   }
   return sb.str()
 }
 
-/// RFC 3986 percent-decoder (zero-copy fast path when no `%` is present).
+/// RFC 3986 percent-decoder with `u8x16` SIMD `%` fast-skip and chunked slice copying.
 export pure fn uriDecode(s: str): str {
-  if s.indexOf("%") < 0 { return s }
   n = s.len
+  first = scanPct(s, 0, n)
+  if first == n { return s }
   sb = str.builder(cap: n)
-  i = 0
+  if first > 0 { sb.push(s.slice(0, first)) }
+  i = first
   while i < n {
-    c = s.byte(i)
-    if c == 37 && i + 2 < n {
+    if i + 2 < n {
       hi = hexNib(s.byte(i + 1))
       lo = hexNib(s.byte(i + 2))
       if hi >= 0 && lo >= 0 {
         sb.push.byte(hi.shl(4).or(lo))
         i += 3
-        continue
+      } else {
+        sb.push.byte(37)
+        i += 1
       }
+    } else {
+      sb.push.byte(37)
+      i += 1
     }
-    sb.push.byte(c)
-    i += 1
+    if i < n {
+      next = scanPct(s, i, n)
+      if next > i { sb.push(s.slice(i, next)) }
+      i = next
+    }
   }
   return sb.str()
 }

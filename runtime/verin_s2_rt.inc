@@ -123,21 +123,7 @@ int32_t verin_bytes_ends(VerinRtHeader* h, VerinVal bv, VerinVal sfxv) {
   return m <= n && (m == 0 || memcmp(p + (n - m), q, m) == 0);
 }
 
-int32_t verin_bytes_copy(VerinRtHeader* h, VerinVal dstv, int32_t dst_off, VerinVal srcv, int32_t src_off, int32_t len) {
-  if ((dstv & VERIN_TAG_MASK) != VERIN_TAG_TBUF) return 0;
-  VerinTypedBuf* dst = (VerinTypedBuf*)(uintptr_t)(dstv & VERIN_PTR_MASK);
-  uint32_t dn = dst->len * dst->elem_size;
-  const uint8_t* sp = NULL; uint32_t sn = 0;
-  verin_val_as_bytes(h, srcv, &sp, &sn);
-  if (dst_off < 0 || src_off < 0 || (uint32_t)dst_off >= dn || (uint32_t)src_off >= sn) return 0;
-  uint32_t max_src = sn - (uint32_t)src_off;
-  uint32_t max_dst = dn - (uint32_t)dst_off;
-  uint32_t n = len < 0 ? max_src : (uint32_t)len;
-  if (n > max_src) n = max_src;
-  if (n > max_dst) n = max_dst;
-  if (n > 0) memmove(dst->data + dst_off, sp + src_off, n);
-  return (int32_t)n;
-}
+// verin_bytes_copy migrated to packages/std/bytes.verin
 
 VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv) {
   const uint8_t* p = NULL; uint32_t n = 0;
@@ -2847,8 +2833,6 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
   uint32_t n = args ? args->len : 0;
   VerinVal a0 = n > 0 ? args->items[0] : VERIN_NULL;
   VerinVal a1 = n > 1 ? args->items[1] : VERIN_NULL;
-  VerinVal a2 = n > 2 ? args->items[2] : VERIN_NULL;
-  VerinVal a3 = n > 3 ? args->items[3] : VERIN_NULL;
 
   // Compiled glob g.match(text) migrated to packages/std/glob.verin
 
@@ -2909,11 +2893,7 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
       // eq, cmp migrated to packages/std/bytes.verin
       if (fn_len == 6 && memcmp(fn, "starts", 6) == 0) { *out = verin_bytes_starts(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
       if (fn_len == 4 && memcmp(fn, "ends", 4) == 0) { *out = verin_bytes_ends(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-      if (fn_len == 4 && memcmp(fn, "copy", 4) == 0) {
-        *out = verin_box_f64((double)verin_bytes_copy(h, target, (int32_t)verin_unbox_f64(a0), a1,
-          n >= 3 ? (int32_t)verin_unbox_f64(a2) : 0, n >= 4 ? (int32_t)verin_unbox_f64(a3) : -1));
-        return 1;
-      }
+      // copy migrated to packages/std/bytes.verin
     }
     // find.bytes, find.any migrated to packages/std/bytes.verin
     if (fn_len == 3 && memcmp(fn, "xor", 3) == 0) { *out = verin_bytes_xor(h, target, a0); return 1; }
