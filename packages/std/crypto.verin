@@ -1939,6 +1939,14 @@ pure fn edPack(out: bytes, outOff: int, ws: i32[], p: int, tmp: int) {
   out[outOff + 31] = out[outOff + 31].xor(xb[0].and(1).shl(7))
 }
 
+/// Constant-time 32-byte equality using u32x4 XOR+OR reduction (zero cross-module deps).
+pure fn eq32(a: bytes, b: bytes): bool {
+  d0: u32x4 = u8x16.load(a, 0).xor(u8x16.load(b, 0)).as.u32x4()
+  d1: u32x4 = u8x16.load(a, 16).xor(u8x16.load(b, 16)).as.u32x4()
+  d: u32x4 = d0.or(d1)
+  return d[0].or(d[1]).or(d[2]).or(d[3]) == 0
+}
+
 pure fn edUnpackneg(ws: i32[], r: int, pk: bytes, tmp: int): bool {
   t = tmp; chk = tmp + 16; num = tmp + 32; den = tmp + 48
   den2 = tmp + 64; den4 = tmp + 80; den6 = tmp + 96
@@ -1965,10 +1973,10 @@ pure fn edUnpackneg(ws: i32[], r: int, pk: bytes, tmp: int): bool {
   feMul(ws, chk, r, r); feMul(ws, chk, chk, den)
   c1 = u8[32]; c2 = u8[32]
   fePack(c1, 0, ws, chk); fePack(c2, 0, ws, num)
-  if !c1.eq(c2) { feMul(ws, r, r, edI) }
+  if !eq32(c1, c2) { feMul(ws, r, r, edI) }
   feMul(ws, chk, r, r); feMul(ws, chk, chk, den)
   fePack(c1, 0, ws, chk)
-  if !c1.eq(c2) { return false }
+  if !eq32(c1, c2) { return false }
 
   xb = u8[32]
   fePack(xb, 0, ws, r)
@@ -2118,8 +2126,5 @@ export fn ed25519Verify(pkIn: any, msgIn: any, sigIn: any): bool {
   edPack(t, 0, ws, 0, 144)
 
   // Constant-time 32-byte compare via u32x4 XOR + OR
-  d0: u32x4 = u8x16.load(t, 0).xor(u8x16.load(sig, 0)).as.u32x4()
-  d1: u32x4 = u8x16.load(t, 16).xor(u8x16.load(sig, 16)).as.u32x4()
-  d: u32x4 = d0.or(d1)
-  return d[0].or(d[1]).or(d[2]).or(d[3]) == 0
+  return eq32(t, sig)
 }
