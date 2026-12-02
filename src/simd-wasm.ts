@@ -1012,8 +1012,37 @@ export class WasmSimdEmitter {
             }
             if (p === "swizzle" && expr.args.length === 1 && rvi.name === "u8x16" && vi) {
               const lut = this.emitSimdToLocals(obj, "u8x16");
-              const idx = this.emitSimdToLocals(expr.args[0]!, vi.name);
-              const out = this.allocChunks(vi.k128);
+              const idxArg = expr.args[0]!;
+              const out = validDest ?? this.allocChunks(vi.k128);
+              // Fast path: constant u8x16/u8x32/u8x64 index literal -> single i8x16.shuffle per chunk!
+              if (
+                idxArg.kind === "call" &&
+                idxArg.callee.kind === "ident" &&
+                idxArg.callee.name === vi.name &&
+                idxArg.args.length === vi.lanes &&
+                idxArg.args.every((a) => a.kind === "int" && Number.isInteger(a.value))
+              ) {
+                for (let c = 0; c < vi.k128; c++) {
+                  const lanes: number[] = new Array(16);
+                  let needsZero = false;
+                  for (let j = 0; j < 16; j++) {
+                    const raw = (idxArg.args[c * 16 + j] as Extract<Expr, { kind: "int" }>).value & 0xff;
+                    if (raw >= 0 && raw < 16) {
+                      lanes[j] = raw;
+                    } else {
+                      lanes[j] = 16;
+                      needsZero = true;
+                    }
+                  }
+                  this.h.localGet(lut[0]!);
+                  if (needsZero) this.h.v128Zero();
+                  else this.h.localGet(lut[0]!);
+                  this.h.simdShuffle(lanes);
+                  this.h.localSet(out[c]!);
+                }
+                return out;
+              }
+              const idx = this.emitSimdToLocals(idxArg, vi.name);
               for (let c = 0; c < vi.k128; c++) {
                 this.h.localGet(lut[0]!);
                 this.h.localGet(idx[c]!);
@@ -1030,7 +1059,7 @@ export class WasmSimdEmitter {
               const m = this.expandMaskForVector(mRaw, rmi, vi);
               const a = this.emitVecOrSplat(expr.args[0]!, vi);
               const b = this.emitVecOrSplat(expr.args[1]!, vi);
-              const out = this.allocChunks(vi.k128);
+              const out = validDest ?? this.allocChunks(vi.k128);
               for (let c = 0; c < vi.k128; c++) {
                 this.h.localGet(a[c]!);
                 this.h.localGet(b[c]!);

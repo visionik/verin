@@ -70,20 +70,7 @@ export pure fn heapPop(h: any): any {
   return top
 }
 
-/// Polymorphic `reverse` for lists and strings (16-byte `u8x16.swizzle` SIMD byte reversal for strings).
-export pure fn reverse(v: any): any {
-  t = v.type()
-  if t == "list" {
-    n = v.len
-    out = []
-    i = n - 1
-    while i >= 0 {
-      out = out.push(v[i])
-      i -= 1
-    }
-    return out
-  }
-  s = t == "string" ? v : str(v)
+pure fn reverseStr(s: str): str {
   n = s.len
   if n <= 1 { return s }
   outB = u8[n]
@@ -112,20 +99,35 @@ export pure fn reverse(v: any): any {
   return outB.str()
 }
 
+/// Polymorphic `reverse` for lists and strings (16-byte `u8x16.swizzle` SIMD byte reversal for strings).
+export pure fn reverse(v: any): any {
+  if v is list {
+    n = v.len
+    out = []
+    i = n - 1
+    while i >= 0 {
+      out = [...out, v[i]]
+      i -= 1
+    }
+    return out
+  }
+  return reverseStr(v is str ? v : str(v))
+}
+
 /// Flattens nested lists one level (`xs | flat`, `xs | flatten`, `xs.flat()`).
 export pure fn flat(xs: any): list {
-  if xs.type() != "list" { return [] }
+  if !(xs is list) { return [] }
   n = xs.len
   out = []
   for i in 0..n {
     it = xs[i]
-    if it.type() == "list" {
+    if it is list {
       m = it.len
       for j in 0..m {
-        out = out.push(it[j])
+        out = [...out, it[j]]
       }
     } else {
-      out = out.push(it)
+      out = [...out, it]
     }
   }
   return out
