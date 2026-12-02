@@ -750,6 +750,21 @@ class WasmFnEmitter {
       emitExprAsF64: (e) => this.emitF64Expr(e),
       emitBoolExpr: (e) => this.emitBoolExpr(e),
       emitBufPtrLen: (e) => this.emitSimdBufPtrLen(e),
+      getConstBuf: (e) => {
+        if (e.kind === "bytes_lit") {
+          const info = this.pool.internSsBytesInfo(e.hex);
+          return { dataPtr: info.dataPtr, byteLen: info.byteLen };
+        }
+        if (e.kind === "ident") {
+          const bl = this.localBytesLits.get(e.name);
+          if (bl) return bl;
+          const h = this.hoistedStrParams.get(e.name);
+          if (h && h.constDp !== undefined && h.constLen !== undefined) {
+            return { dataPtr: h.constDp, byteLen: h.constLen };
+          }
+        }
+        return null;
+      },
       emitAllocScratch: (bytes) => {
         const p = this.simdEmitter.allocI32();
         this.i32(this.pool.allocSimdScratch(bytes));

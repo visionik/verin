@@ -142,6 +142,8 @@ export interface WasmSimdHost {
   emitBoolExpr(e: Expr): void;
   /** Emits buffer `{ dpLocal, lenLocal }` (i32 byte ptr, i32 elem length) for `str` or `TypedBuf` / SoA col. */
   emitBufPtrLen(e: Expr): { dpLocal: number; lenLocal: number };
+  /** Optional compile-time `.rodata` constant buffer info (`bytes_lit` / `localBytesLits`) for zero-check loads. */
+  getConstBuf?(e: Expr): { dataPtr: number; byteLen: number } | null;
   /** Allocates a temporary `bytes`-byte linear-memory scratch buffer (returns i32 local holding ptr). */
   emitAllocScratch(bytes: number): number;
   /** Optional fuel charge (Safe WASM). */
@@ -821,7 +823,7 @@ export class WasmSimdEmitter {
               }
             }
             if (p === "load" && vi && expr.args.length === 2) {
-              return this.emitLoad(vi, expr.args[0]!, expr.args[1]!);
+              return this.emitLoad(vi, expr.args[0]!, expr.args[1]!, validDest);
             }
             if (p === "join" && vi && vi.halfName && expr.args.length === 2) {
               const lo = this.emitSimdToLocals(expr.args[0]!, vi.halfName);
@@ -883,7 +885,7 @@ export class WasmSimdEmitter {
               }
               if (ns === "as" && expr.args.length === 0 && vi) {
                 // Zero-cost bitwise reinterpret: same K v128 locals!
-                return this.emitSimdToLocals(recvExpr, rvi.name);
+                return this.emitSimdToLocals(recvExpr, rvi.name, validDest);
               }
             }
           }
@@ -1273,8 +1275,71 @@ export class WasmSimdEmitter {
     return out;
   }
 
-  private emitLoad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr): number[] {
+  private emitLoad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr, dest?: number[]): number[] {
+    const out = dest ?? this.allocChunks(vi.k128);
+    const constIdx =
+      idxExpr.kind === "int" && Number.isInteger(idxExpr.value) && idxExpr.value >= 0 && idxExpr.value <= 0x10000000 ? idxExpr.value : -1;
+    const constBuf = this.h.getConstBuf ? this.h.getConstBuf(srcExpr) : null;
+    if (constBuf) {
+      const elemCount = Math.floor(constBuf.byteLen / vi.elemBytes);
+      if (constIdx >= 0 && constIdx + vi.lanes <= elemCount) {
+        // Compile-time proven in-bounds .rodata SIMD load: zero bounds check, zero address locals!
+        const baseOff = constBuf.dataPtr + constIdx * vi.elemBytes;
+        for (let c = 0; c < vi.k128; c++) {
+          this.h.i32Const(0);
+          this.h.v128Load(baseOff + c * 16);
+          this.h.localSet(out[c]!);
+        }
+        return out;
+      }
+      const idxL = this.allocI32();
+      this.h.emitExprAsI32(idxExpr);
+      this.h.localSet(idxL);
+      this.h.localGet(idxL); this.h.i32Const(0); this.h.emit(OP_I32_LT_S);
+      this.h.localGet(idxL); this.h.i32Const(vi.lanes); this.h.emit(OP_I32_ADD); this.h.i32Const(elemCount); this.h.emit(OP_I32_GT_S);
+      this.h.emit(OP_I32_OR);
+      this.h.emit(OP_IF, BLOCK_VOID); this.h.emit(OP_UNREACHABLE); this.h.emit(OP_END);
+      if (vi.k128 === 1) {
+        this.h.localGet(idxL);
+        if (vi.elemBytes > 1) {
+          this.h.i32Const(vi.elemBytes === 2 ? 1 : vi.elemBytes === 4 ? 2 : 3);
+          this.h.emit(OP_I32_SHL);
+        }
+        this.h.v128Load(constBuf.dataPtr);
+        this.h.localSet(out[0]!);
+        return out;
+      }
+      const pL = this.allocI32();
+      this.h.localGet(idxL);
+      if (vi.elemBytes > 1) {
+        this.h.i32Const(vi.elemBytes === 2 ? 1 : vi.elemBytes === 4 ? 2 : 3);
+        this.h.emit(OP_I32_SHL);
+      }
+      this.h.localSet(pL);
+      for (let c = 0; c < vi.k128; c++) {
+        this.h.localGet(pL);
+        this.h.v128Load(constBuf.dataPtr + c * 16);
+        this.h.localSet(out[c]!);
+      }
+      return out;
+    }
     const { dpLocal, lenLocal } = this.h.emitBufPtrLen(srcExpr);
+    if (constIdx >= 0) {
+      // Constant non-negative index: single compare `constIdx + lanes > len` + immediate offset!
+      this.h.i32Const(constIdx + vi.lanes);
+      this.h.localGet(lenLocal);
+      this.h.emit(OP_I32_GT_S);
+      this.h.emit(OP_IF, BLOCK_VOID);
+      this.h.emit(OP_UNREACHABLE);
+      this.h.emit(OP_END);
+      const byteOff = constIdx * vi.elemBytes;
+      for (let c = 0; c < vi.k128; c++) {
+        this.h.localGet(dpLocal);
+        this.h.v128Load(byteOff + c * 16);
+        this.h.localSet(out[c]!);
+      }
+      return out;
+    }
     const idxL = this.allocI32();
     this.h.emitExprAsI32(idxExpr);
     this.h.localSet(idxL);
@@ -1285,6 +1350,18 @@ export class WasmSimdEmitter {
     this.h.emit(OP_IF, BLOCK_VOID);
     this.h.emit(OP_UNREACHABLE);
     this.h.emit(OP_END);
+    if (vi.k128 === 1) {
+      this.h.localGet(dpLocal);
+      this.h.localGet(idxL);
+      if (vi.elemBytes > 1) {
+        this.h.i32Const(vi.elemBytes === 2 ? 1 : vi.elemBytes === 4 ? 2 : 3);
+        this.h.emit(OP_I32_SHL);
+      }
+      this.h.emit(OP_I32_ADD);
+      this.h.v128Load(0);
+      this.h.localSet(out[0]!);
+      return out;
+    }
     const pL = this.allocI32();
     this.h.localGet(dpLocal);
     this.h.localGet(idxL);
@@ -1294,7 +1371,6 @@ export class WasmSimdEmitter {
     }
     this.h.emit(OP_I32_ADD);
     this.h.localSet(pL);
-    const out = this.allocChunks(vi.k128);
     for (let c = 0; c < vi.k128; c++) {
       this.h.localGet(pL);
       this.h.v128Load(c * 16);
@@ -1812,15 +1888,37 @@ export class WasmSimdEmitter {
       if (!vi) return false;
       const vec = this.emitSimdToLocals(expr.callee.object, vi.name);
       const { dpLocal, lenLocal } = this.h.emitBufPtrLen(expr.args[0]!);
+      const idxArg = expr.args[1]!;
+      const constIdx =
+        idxArg.kind === "int" && Number.isInteger(idxArg.value) && idxArg.value >= 0 && idxArg.value <= 0x10000000 ? idxArg.value : -1;
+      if (constIdx >= 0) {
+        this.h.i32Const(constIdx + vi.lanes);
+        this.h.localGet(lenLocal);
+        this.h.emit(OP_I32_GT_S);
+        this.h.emit(OP_IF, BLOCK_VOID); this.h.emit(OP_UNREACHABLE); this.h.emit(OP_END);
+        const byteOff = constIdx * vi.elemBytes;
+        for (let c = 0; c < vi.k128; c++) {
+          this.h.localGet(dpLocal); this.h.localGet(vec[c]!); this.h.v128Store(byteOff + c * 16);
+        }
+        return true;
+      }
       const idxL = this.allocI32();
-      this.h.emitExprAsI32(expr.args[1]!);
+      this.h.emitExprAsI32(idxArg);
       this.h.localSet(idxL);
       this.h.localGet(idxL); this.h.i32Const(0); this.h.emit(OP_I32_LT_S);
       this.h.localGet(idxL); this.h.i32Const(vi.lanes); this.h.emit(OP_I32_ADD); this.h.localGet(lenLocal); this.h.emit(OP_I32_GT_S);
       this.h.emit(OP_I32_OR);
       this.h.emit(OP_IF, BLOCK_VOID); this.h.emit(OP_UNREACHABLE); this.h.emit(OP_END);
-      const pL = this.allocI32();
       const sh = vi.elemBytes === 1 ? 0 : vi.elemBytes === 2 ? 1 : vi.elemBytes === 4 ? 2 : 3;
+      if (vi.k128 === 1) {
+        this.h.localGet(dpLocal); this.h.localGet(idxL);
+        if (sh > 0) { this.h.i32Const(sh); this.h.emit(OP_I32_SHL); }
+        this.h.emit(OP_I32_ADD);
+        this.h.localGet(vec[0]!);
+        this.h.v128Store(0);
+        return true;
+      }
+      const pL = this.allocI32();
       this.h.localGet(dpLocal); this.h.localGet(idxL);
       if (sh > 0) { this.h.i32Const(sh); this.h.emit(OP_I32_SHL); }
       this.h.emit(OP_I32_ADD); this.h.localSet(pL);
