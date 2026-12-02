@@ -22,6 +22,11 @@ import {
   type NativeBundleResult,
   type NativeOptLevel,
 } from "./native-build.ts";
+import {
+  buildNativeFlowBinary,
+  type NativeFlowBuildOptions,
+  type NativeFlowBuildResult,
+} from "./native-flow.ts";
 import { emitWasmRt, type EmitWasmRtOptions } from "./wasm-rt-emit.ts";
 import { toMermaid } from "./diagram.ts";
 import {
@@ -188,6 +193,7 @@ export {
   detectLlvmToolchain,
   buildNativeBinary,
   buildNativeBundle,
+  buildNativeFlowBinary,
   emitNativeCliDriverC,
   getDefaultRuntimeCacheDir,
   resolveBuildProfile,
@@ -279,6 +285,8 @@ export type {
   NativeBundleModule,
   NativeBundleOptions,
   NativeBundleResult,
+  NativeFlowBuildOptions,
+  NativeFlowBuildResult,
   NativeOptLevel,
   BuildWasmRtOptions,
   EmitWasmRtOptions,

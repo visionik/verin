@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <regex.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,12 +225,19 @@ void verin_rt_destroy(VerinRtHeader* h) {
 }
 
 void verin_trap_fuel(VerinRtHeader* h) {
-  (void)h;
+  if (h && h->extra && h->extra->trap_jmp) {
+    snprintf(h->extra->trap_msg, sizeof(h->extra->trap_msg), "Fuel budget exceeded");
+    longjmp(*(jmp_buf*)h->extra->trap_jmp, 1);
+  }
   fprintf(stderr, "Verin runtime error: Fuel budget exceeded\n");
   abort();
 }
 
 void verin_trap_invariant(VerinRtHeader* h, int32_t idx) {
+  if (h && h->extra && h->extra->trap_jmp) {
+    snprintf(h->extra->trap_msg, sizeof(h->extra->trap_msg), "Invariant #%d violated in state %d", idx + 1, h->state_id);
+    longjmp(*(jmp_buf*)h->extra->trap_jmp, 2);
+  }
   fprintf(stderr, "Verin runtime error: Invariant #%d violated in state %d\n", idx + 1, h->state_id);
   abort();
 }
@@ -8460,6 +8468,22 @@ VERIN_API int64_t verin_rt_within_push_ms(VerinRtHeader* h, double timeout_ms) {
     }
   }
   return prev;
+}
+
+VERIN_API void verin_val_release(VerinVal v) {
+  verin_release(v);
+}
+
+VERIN_API void verin_rt_set_trap_jmp(VerinRtHeader* h, void* jmp_buf_ptr) {
+  if (!h) return;
+  if (!jmp_buf_ptr && !h->extra) return;
+  VerinRtExtra* ex = verin_extra(h);
+  ex->trap_jmp = jmp_buf_ptr;
+  if (jmp_buf_ptr) ex->trap_msg[0] = '\0';
+}
+
+VERIN_API const char* verin_rt_trap_msg(const VerinRtHeader* h) {
+  return (h && h->extra) ? h->extra->trap_msg : "";
 }
 
 VERIN_API void verin_rt_within_pop(VerinRtHeader* h, int64_t prev_deadline_ns) {

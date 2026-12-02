@@ -10,6 +10,7 @@ import {
   normalizeSymbolPrefix,
   buildNativeBinary,
   buildNativeBundle,
+  buildNativeFlowBinary,
   initMachine,
   stepMachine,
   readManifest,
@@ -1212,23 +1213,41 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       if (rest.includes("--hide-runtime")) hideRuntimeSymbols = true;
       if (rest.includes("--export-runtime")) hideRuntimeSymbols = false;
       const noCache = rest.includes("--no-cache");
-      const res = buildNativeBinary(checked, {
-        ...emitOptions,
-        ...(symbolPrefix ? { symbolPrefix } : {}),
-        outPath,
-        headerOutPath,
-        kind,
-        profile,
-        lto,
-        optLevel,
-        hideRuntimeSymbols,
-        noCache,
-        ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
-      });
-      console.log(
-        `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
-      );
-      if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
+      const flowNameIdx = rest.indexOf("--flow");
+      const flowName = flowNameIdx >= 0 && rest[flowNameIdx + 1] ? rest[flowNameIdx + 1] : undefined;
+      if ((kind === "app" || kind === "exe") && checked.program.flows.length > 0 && checked.program.states.length === 0) {
+        const fres = buildNativeFlowBinary(checked, {
+          ...emitOptions,
+          flowName,
+          outPath,
+          profile,
+          lto,
+          optLevel,
+          noCache,
+          ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
+        });
+        console.log(
+          `Compiled flow '${fres.flowName}' (${fres.nodes.length} nodes, ${fres.machines.length} machines) -> ${fres.outPath} (${fres.optLevel}, LTO=${fres.lto}, ${fres.clangVersion})`,
+        );
+      } else {
+        const res = buildNativeBinary(checked, {
+          ...emitOptions,
+          ...(symbolPrefix ? { symbolPrefix } : {}),
+          outPath,
+          headerOutPath,
+          kind,
+          profile,
+          lto,
+          optLevel,
+          hideRuntimeSymbols,
+          noCache,
+          ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
+        });
+        console.log(
+          `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
+        );
+        if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
+      }
     } else if (target === "wasm") {
       writeFileSync(outPath, wasm);
       console.log(`Compiled ${file} -> ${outPath} (${wasm.byteLength} bytes)`);

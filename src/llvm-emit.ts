@@ -13248,7 +13248,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         st.timers.some((t) => t.target !== undefined || stmtsHaveTransition(t.action)),
     );
   const hasAnyEnterWork = checked.states.some(
-    (st) => st.vars.length > 0 || st.entry.length > 0 || st.body.length > 0 || st.isFinal,
+    (st) => st.params.length > 0 || st.vars.length > 0 || st.entry.length > 0 || st.body.length > 0 || st.isFinal,
   );
   const hasAnyExitWork = checked.states.some((st) => st.exit.length > 0);
   const hasAnySafety =
@@ -13267,13 +13267,25 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     b.emitTerm(`switch i32 %state_id, label %${doneLbl} [\n${cases}\n  ]`);
     checked.states.forEach((st, idx) => {
       b.label(stateLabels[idx]);
+      if (st.params.length > 0) {
+        const paPtr = b.fresh("pap");
+        const paVal = b.fresh("pav");
+        b.emit(`${paPtr} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 13`);
+        b.emit(`${paVal} = load i64, ptr ${paPtr}, align 8`);
+        for (let pi = 0; pi < st.params.length; pi++) {
+          const sf = ir.stateArgFieldByName.get(st.params[pi]!.name);
+          if (!sf) continue;
+          const p = b.emitFieldPtr(sf.structFieldIdx);
+          const av = b.fresh("parg");
+          b.emit(`${av} = call i64 @verin_iter_get(i64 ${paVal}, i32 ${pi})`);
+          b.emit(`call void @verin_store_durable(ptr %m, ptr ${p}, i64 ${av})`);
+        }
+      }
       for (const v of st.vars) {
         const slot = ir.stateVarFieldByName.get(v.name)!;
         const p = b.emitFieldPtr(slot.structFieldIdx);
         const val = b.emitExpr(v.init);
-        const prom = b.fresh("svprom");
-        b.emit(`${prom} = call i64 @verin_promote(ptr %m, i64 ${val})`);
-        b.emit(`store i64 ${prom}, ptr ${p}, align 8`);
+        b.emit(`call void @verin_store_durable(ptr %m, ptr ${p}, i64 ${val})`);
       }
       const enterStmts = [...st.entry, ...st.body];
       if (enterStmts.length > 0) b.bindLocals([], enterStmts);
@@ -13288,7 +13300,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
             const outP = b.fresh("foutp");
             b.emit(`${argV} = load i64, ptr ${argP}, align 8`);
             b.emit(`${outP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 8`);
-            b.emit(`store i64 ${argV}, ptr ${outP}, align 8`);
+            b.emit(`call void @verin_store_durable(ptr %m, ptr ${outP}, i64 ${argV})`);
           }
         }
         const doneP = b.fresh("fdonep");
@@ -14366,6 +14378,25 @@ start_done:
   ret void
 }
 
+define void @${pfx}machine_cancel(ptr %m) {
+entry:
+  %isnull = icmp eq ptr %m, null
+  br i1 %isnull, label %cancel_done, label %cancel_check
+cancel_check:
+  %donep = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 4
+  %donev = load i8, ptr %donep, align 1
+  %already = icmp ne i8 %donev, 0
+  br i1 %already, label %cancel_done, label %cancel_run
+cancel_run:
+  %stp = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 0
+  %cur = load i32, ptr %stp, align 4
+  call void ${exitFnSym}(ptr %m, i32 %cur)
+  store i8 1, ptr %donep, align 1
+  br label %cancel_done
+cancel_done:
+  ret void
+}
+
 define void @${pfx}machine_free(ptr %m) {
 entry:
   %isnull = icmp eq ptr %m, null
@@ -14898,6 +14929,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
     ``,
     `VerinMachine* ${pfx}machine_new(int32_t fuel_limit, uint8_t fast_mode);`,
     `void ${pfx}machine_start(VerinMachine* m);`,
+    `void ${pfx}machine_cancel(VerinMachine* m);`,
     `int32_t ${pfx}machine_step_fast(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
     `int32_t ${pfx}machine_step_raw(VerinMachine* m, int32_t event_id, const VerinVal* args, int32_t argc);`,
     `VerinVal ${pfx}machine_eval_view(VerinMachine* m, int32_t view_id, const VerinVal* args, int32_t argc);`,

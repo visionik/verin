@@ -256,6 +256,8 @@ typedef struct VerinRtExtra {
   int64_t within_deadline_ns;
   uint32_t stderr_tail_bytes;
   uint32_t kill_grace_ms;
+  void* trap_jmp;
+  char trap_msg[128];
 } VerinRtExtra;
 
 /*
@@ -556,10 +558,13 @@ VerinVal verin_tbuf_heap_pop(VerinRtHeader* h, VerinVal tv);
 VERIN_API int32_t verin_str_copy_out(VerinVal sv, uint8_t* out_buf, size_t cap, size_t* out_len);
 VERIN_API void verin_restore_slot(VerinRtHeader* h, VerinVal* slot, VerinVal val);
 VERIN_API VerinVal verin_clone_durable(VerinRtHeader* dst_h, VerinVal v);
+VERIN_API void verin_val_release(VerinVal v);
 VERIN_API void verin_rt_clone_header(VerinRtHeader* dst, const VerinRtHeader* src);
 VERIN_API uint32_t verin_rt_emit_count(const VerinRtHeader* h);
 VERIN_API int32_t verin_rt_emit_json(VerinRtHeader* h, uint8_t* out_buf, size_t cap, size_t* out_len);
 VERIN_API void verin_rt_clear_emits(VerinRtHeader* h);
+VERIN_API void verin_rt_set_trap_jmp(VerinRtHeader* h, void* jmp_buf_ptr);
+VERIN_API const char* verin_rt_trap_msg(const VerinRtHeader* h);
 
 /* Cancellation, deadlines (`within`), and per-machine capability attenuation */
 VERIN_API void verin_rt_set_cancel(VerinRtHeader* h, VerinCancelToken* tok);
@@ -571,6 +576,7 @@ VERIN_API int64_t verin_rt_within_push_ms(VerinRtHeader* h, double timeout_ms);
 VERIN_API void verin_rt_within_pop(VerinRtHeader* h, int64_t prev_deadline_ns);
 
 /* POSIX monotonic clock & cancel token lifecycle (implemented in runtime/verin_posix.c) */
+VERIN_API void verin_posix_set_args(int argc, char** argv);
 VERIN_API int64_t verin_posix_monotonic_ns(void);
 VERIN_API int verin_cancel_init(VerinCancelToken* tok, int64_t timeout_ms);
 VERIN_API void verin_cancel_trigger(VerinCancelToken* tok, uint32_t reason);
