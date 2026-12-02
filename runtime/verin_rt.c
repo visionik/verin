@@ -203,14 +203,24 @@ static __attribute__((noinline, cold)) void verin_rt_reset_step_slow(VerinRtHead
   }
   VerinArenaSlab* head = h->arena.head;
   if (head->next != NULL) {
-    VerinArenaSlab* s = head->next;
-    while (s) {
+    /* Retain the largest slab (capped at 4 MiB) as the new single head slab so
+     * steady-state steps avoid repeated mmap/page-fault/munmap churn across steps. */
+    const size_t VERIN_ARENA_RETAIN_MAX = 4u * 1024u * 1024u;
+    VerinArenaSlab* best = head;
+    for (VerinArenaSlab* s = head->next; s; s = s->next) {
+      if (s->cap <= VERIN_ARENA_RETAIN_MAX && (s->cap > best->cap || best->cap > VERIN_ARENA_RETAIN_MAX)) {
+        best = s;
+      }
+    }
+    for (VerinArenaSlab* s = head; s; ) {
       VerinArenaSlab* nxt = s->next;
-      free(s);
+      if (s != best) free(s);
       s = nxt;
     }
-    head->next = NULL;
-    h->arena.cur = head;
+    best->next = NULL;
+    best->used = 0;
+    h->arena.head = best;
+    h->arena.cur = best;
   }
 }
 
@@ -218,6 +228,7 @@ void verin_rt_reset_step(VerinRtHeader* h) {
   VerinArenaSlab* head = h->arena.head;
   if (__builtin_expect((h->defer_len != 0) | (head->next != NULL), 0)) {
     verin_rt_reset_step_slow(h);
+    head = h->arena.head;
   }
   if (head->used != 0) head->used = 0;
   h->fuel_remaining = h->fuel_limit;
@@ -2570,7 +2581,7 @@ static void verin_rec_put_inplace(VerinRtHeader* h, VerinRec* r, VerinStr* key, 
   if (__builtin_expect((r->flags & VERIN_REC_FLAT) != 0, 0)) {
     verin_rec_rehash(h, r, r->cap < 8u ? 8u : r->cap * 2u);
   }
-  if ((r->used + 1u) * 10u >= r->cap * 7u) {
+  if ((r->used + 1u) * 4u > r->cap * 3u) {
     uint32_t ncap = (r->len * 2u >= r->cap) ? r->cap * 2u : r->cap;
     verin_rec_rehash(h, r, ncap);
   }

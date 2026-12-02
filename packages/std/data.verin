@@ -233,20 +233,68 @@ export pure fn csv(text: str): any {
   }
   hdrLen = hdr.len
   if hdrLen == 0 || st[0] >= n { return [] }
+  hdr0 = hdr[0]
   out = []
-  while st[0] < n {
-    c0 = nextCsvCell(text, n, st)
-    if st[1] != 0 && c0 == "" { continue }
+  pos = st[0]
+  vCom: u8x16 = u8x16.splat(44)
+  vQ: u8x16 = u8x16.splat(34)
+  vLf: u8x16 = u8x16.splat(10)
+  vCr: u8x16 = u8x16.splat(13)
+  while pos < n {
+    c0 = ""
+    delim0 = 2
+    if pos + 16 <= n && text.byte(pos) != 34 {
+      v0: u8x16 = u8x16.load(text, pos)
+      m0: boolx16 = (v0 == vCom) || (v0 == vQ) || (v0 == vLf) || (v0 == vCr)
+      if m0.any() {
+        stop0 = pos + m0.first()
+        dc0 = text.byte(stop0)
+        if dc0 != 34 {
+          c0 = text.slice(pos, stop0)
+          if dc0 == 44 { pos = stop0 + 1; delim0 = 0 }
+          else if dc0 == 10 { pos = stop0 + 1; delim0 = 1 }
+          else { pos = (stop0 + 1 < n && text.byte(stop0 + 1) == 10) ? stop0 + 2 : stop0 + 1; delim0 = 1 }
+        } else {
+          st[0] = pos; c0 = nextCsvCell(text, n, st); pos = st[0]; delim0 = st[1]
+        }
+      } else {
+        st[0] = pos; c0 = nextCsvCell(text, n, st); pos = st[0]; delim0 = st[1]
+      }
+    } else {
+      st[0] = pos; c0 = nextCsvCell(text, n, st); pos = st[0]; delim0 = st[1]
+    }
+    if delim0 != 0 && c0 == "" { continue }
     obj = {}
-    obj[hdr[0]] = c0
+    obj[hdr0] = c0
     col = 1
-    if st[1] == 0 {
+    if delim0 == 0 {
       while true {
-        cv = nextCsvCell(text, n, st)
+        cv = ""
+        delim = 2
+        if pos + 16 <= n && text.byte(pos) != 34 {
+          vc: u8x16 = u8x16.load(text, pos)
+          mc: boolx16 = (vc == vCom) || (vc == vQ) || (vc == vLf) || (vc == vCr)
+          if mc.any() {
+            stop = pos + mc.first()
+            dc = text.byte(stop)
+            if dc != 34 {
+              cv = text.slice(pos, stop)
+              if dc == 44 { pos = stop + 1; delim = 0 }
+              else if dc == 10 { pos = stop + 1; delim = 1 }
+              else { pos = (stop + 1 < n && text.byte(stop + 1) == 10) ? stop + 2 : stop + 1; delim = 1 }
+            } else {
+              st[0] = pos; cv = nextCsvCell(text, n, st); pos = st[0]; delim = st[1]
+            }
+          } else {
+            st[0] = pos; cv = nextCsvCell(text, n, st); pos = st[0]; delim = st[1]
+          }
+        } else {
+          st[0] = pos; cv = nextCsvCell(text, n, st); pos = st[0]; delim = st[1]
+        }
         if col < hdrLen { obj[hdr[col]] = cv }
         col += 1
-        if st[1] == 0 {
-          if st[0] == n {
+        if delim == 0 {
+          if pos == n {
             if col < hdrLen { obj[hdr[col]] = "" }
             col += 1
             break
@@ -270,12 +318,29 @@ export pure fn ndjson(text: str): any {
   n = text.len
   out = []
   i = 0
+  vLf32: u8x32 = u8x32.splat(10)
   while i < n {
     start = i
-    end = scanLf(text, i, n)
+    end = i
+    found = false
+    while end + 32 <= n {
+      v32: u8x32 = u8x32.load(text, end)
+      m32: boolx32 = v32 == vLf32
+      if m32.any() {
+        end = end + m32.first()
+        found = true
+        break
+      }
+      end += 32
+    }
+    if !found { end = scanLf(text, end, n) }
     i = end < n ? end + 1 : end
-    while start < end && (text.byte(start) == 32 || text.byte(start) == 9 || text.byte(start) == 10 || text.byte(start) == 13) { start += 1 }
-    while end > start && (text.byte(end - 1) == 32 || text.byte(end - 1) == 9 || text.byte(end - 1) == 10 || text.byte(end - 1) == 13) { end -= 1 }
+    if start < end && text.byte(start) <= 32 {
+      while start < end && (text.byte(start) == 32 || text.byte(start) == 9 || text.byte(start) == 10 || text.byte(start) == 13) { start += 1 }
+    }
+    if end > start && text.byte(end - 1) <= 32 {
+      while end > start && (text.byte(end - 1) == 32 || text.byte(end - 1) == 9 || text.byte(end - 1) == 10 || text.byte(end - 1) == 13) { end -= 1 }
+    }
     if end > start {
       out = out.push(json.decode(text.slice(start, end)))
     }
