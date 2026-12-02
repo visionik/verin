@@ -506,6 +506,7 @@ class LlvmFnBuilder {
   private localSlots = new Map<string, { ptr: string; ty: "f64" | "u32" | "i64" | "i1" | "val" | "sval"; structName?: string }>();
   private hoistedStrParams = new Map<string, { valReg: string; dpReg: string; lenReg: string; isStrReg: string }>();
   private hoistedTbufParams = new Map<string, { dpReg: string; lenReg: string }>();
+  private hoistedLocalTbufs = new Map<string, { dpSlot: string; lenSlot: string }>();
   private currentParamNames = new Set<string>();
   private hoistedFuelLoops = new Set<Stmt>();
   private suppressFuelDepth = 0;
@@ -851,6 +852,14 @@ class LlvmFnBuilder {
       if (hs) return { dpReg: hs.dpReg, lenReg: hs.lenReg };
       const ht = this.hoistedTbufParams.get(e.name);
       if (ht) return { dpReg: ht.dpReg, lenReg: ht.lenReg };
+      const hlt = this.hoistedLocalTbufs.get(e.name);
+      if (hlt) {
+        const dpReg = this.fresh("hlt_dp");
+        const lenReg = this.fresh("hlt_len");
+        this.emit(`${dpReg} = load ptr, ptr ${hlt.dpSlot}, align 8`);
+        this.emit(`${lenReg} = load i32, ptr ${hlt.lenSlot}, align 4`);
+        return { dpReg, lenReg };
+      }
       const sa = this.localStackArrays.get(e.name);
       if (sa) return { dpReg: sa.ptr, lenReg: String(sa.len) };
       const arrElem = this.localNumArrayElem.get(e.name);
@@ -1111,6 +1120,7 @@ class LlvmFnBuilder {
     this.constRodataLists.clear();
     this.hoistedStrParams.clear();
     this.hoistedTbufParams.clear();
+    this.hoistedLocalTbufs.clear();
     this.currentParamNames.clear();
     for (const p of paramRegs) this.currentParamNames.add(p.name);
     this.hoistedFuelLoops.clear();
@@ -2187,6 +2197,55 @@ class LlvmFnBuilder {
       this.localStackArrays.set(name, { ptr, len: info.len, elemType: info.elemType, irTy: spec.irTy, align: spec.align });
     }
 
+    // Cycle 63: Hoist (dp, len) into non-escaping SSA allocas for single-assign non-resizing local typed buffers used in SIMD ops!
+    const hltAssignCounts = new Map<string, number>();
+    const hltCands = new Set<string>();
+    const scanHlt = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign") {
+          hltAssignCounts.set(s.name, (hltAssignCounts.get(s.name) ?? 0) + 1);
+          if (
+            s.op === "=" &&
+            !this.currentParamNames.has(s.name) &&
+            !this.lookupDurable(s.name) &&
+            !mutRefPassedAll.has(s.name) &&
+            !this.localStackArrays.has(s.name) &&
+            !tbufParamMaybeResized.has(s.name) &&
+            simdBufParamUsed.has(s.name)
+          ) {
+            const isGuaranteedTbuf =
+              (s.value.kind === "typed_array" && !s.value.soa && !!llvmNumericArrayElemType(`${s.value.elemType}[]`)) ||
+              (s.value.kind === "call" &&
+                s.value.callee.kind === "ident" &&
+                s.value.callee.name === "bytes" &&
+                s.value.args.length === 1 &&
+                s.value.namedArgs.length === 0);
+            if (isGuaranteedTbuf) hltCands.add(s.name);
+          }
+        } else if (s.kind === "if") {
+          scanHlt(s.thenBranch);
+          scanHlt(s.elseBranch);
+        } else if (s.kind === "for" || s.kind === "while") {
+          if (s.kind === "for") hltAssignCounts.set(s.iterVar, (hltAssignCounts.get(s.iterVar) ?? 0) + 1);
+          scanHlt(s.body);
+        } else if (s.kind === "repeat") {
+          if (s.body) scanHlt(s.body);
+          if (s.fallbackBlock) scanHlt(s.fallbackBlock);
+        } else if (s.kind === "match_stmt") {
+          for (const arm of s.arms) scanHlt(arm.body);
+        }
+      }
+    };
+    scanHlt(stmts);
+    for (const name of hltCands) {
+      if (hltAssignCounts.get(name) !== 1) continue;
+      const dpSlot = this.allocaSlot("ptr", `hlt_dp_${sanitizeSym(name)}_`);
+      const lenSlot = this.allocaSlot("i32", `hlt_len_${sanitizeSym(name)}_`);
+      this.emit(`store ptr null, ptr ${dpSlot}, align 8`);
+      this.emit(`store i32 0, ptr ${lenSlot}, align 4`);
+      this.hoistedLocalTbufs.set(name, { dpSlot, lenSlot });
+    }
+
     for (const [name, simdType] of this.simdEnv) {
       if (this.simdSlots.has(name) || this.simdScalarSlots.has(name)) continue;
       if (lane0ScalarU64.has(name)) {
@@ -2677,6 +2736,7 @@ class LlvmFnBuilder {
     this.constRodataLists.clear();
     this.hoistedStrParams.clear();
     this.hoistedTbufParams.clear();
+    this.hoistedLocalTbufs.clear();
     this.currentParamNames.clear();
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
@@ -3105,6 +3165,14 @@ class LlvmFnBuilder {
       if (lb) {
         const l = this.fresh("lblen");
         this.emit(`${l} = load i32, ptr ${lb.lenSlot}, align 4`);
+        return l;
+      }
+      const ht = this.hoistedTbufParams.get(objExpr.name);
+      if (ht) return ht.lenReg;
+      const hlt = this.hoistedLocalTbufs.get(objExpr.name);
+      if (hlt) {
+        const l = this.fresh("hltlen");
+        this.emit(`${l} = load i32, ptr ${hlt.lenSlot}, align 4`);
         return l;
       }
       const h = this.hoistedStrParams.get(objExpr.name);
@@ -11549,6 +11617,25 @@ class LlvmFnBuilder {
                   return;
                 }
               }
+              const emitHltInit = (valReg: string) => {
+                const hlt = this.hoistedLocalTbufs.get(stmt.name);
+                if (!hlt) return;
+                const raw = this.fresh("hlt_raw");
+                const bp = this.fresh("hlt_bp");
+                const lp = this.fresh("hlt_lp");
+                const lv = this.fresh("hlt_lv");
+                const dp = this.fresh("hlt_dp");
+                const dv = this.fresh("hlt_dv");
+                const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+                this.emit(`${raw} = and i64 ${valReg}, 281474976710655`);
+                this.emit(`${bp} = inttoptr i64 ${raw} to ptr`);
+                this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${bp}, i32 0, i32 1`);
+                this.emit(`${lv} = load i32, ptr ${lp}, align 4${lenMd}`);
+                this.emit(`store i32 ${lv}, ptr ${hlt.lenSlot}, align 4`);
+                this.emit(`${dp} = getelementptr inbounds %VerinTypedBuf, ptr ${bp}, i32 0, i32 7`);
+                this.emit(`${dv} = load ptr, ptr ${dp}, align 8`);
+                this.emit(`store ptr ${dv}, ptr ${hlt.dpSlot}, align 8`);
+              };
               if (
                 this.readOnlyBytesViewLocals.has(stmt.name) &&
                 stmt.value.kind === "call" &&
@@ -11561,10 +11648,12 @@ class LlvmFnBuilder {
                 const vw = this.fresh("tbview");
                 this.emit(`${vw} = call i64 @verin_tbuf_view_str(ptr %m, i64 ${a0})`);
                 this.emit(`store i64 ${vw}, ptr ${loc.ptr}, align 8`);
+                emitHltInit(vw);
                 return;
               }
               const v = this.emitExpr(stmt.value);
               this.emit(`store i64 ${v}, ptr ${loc.ptr}, align 8`);
+              emitHltInit(v);
             } else {
               const cur = this.fresh("c");
               const rhs = this.emitExpr(stmt.value);
@@ -12514,7 +12603,7 @@ class LlvmFnBuilder {
           return;
         }
         if (stmt.iterable.kind === "range") {
-          // Fast-path: monotonic bounded `while` loop (`while i < hi && ... { ... i += 1 }` or `while i > lo && ... { ... i -= 1 }`).
+          // Fast-path: monotonic bounded `while` loop (`while i < hi && ... { ... i += 1 }` or in fast mode `while i + K <= n { ... i += S; j += T }`).
           // Hoists fuel ONCE before the loop and eliminates the dummy `0..2147483647` counter!
           if (
             stmt.noFuelHoist &&
@@ -12529,48 +12618,59 @@ class LlvmFnBuilder {
           ) {
             const whileCond = stmt.body[0].cond.expr;
             const bodyRest = stmt.body.slice(1);
-            const lastStmt = bodyRest[bodyRest.length - 1];
-            let monoVar: string | null = null;
-            let monoDir: 1 | -1 | 0 = 0;
-            if (
-              lastStmt?.kind === "assign" &&
-              (lastStmt.op === "+=" || lastStmt.op === "-=") &&
-              lastStmt.value.kind === "int" &&
-              lastStmt.value.value === 1
-            ) {
-              const loc = this.localSlots.get(lastStmt.name);
-              if (loc && loc.ty === "i64") {
-                monoVar = lastStmt.name;
-                monoDir = lastStmt.op === "+=" ? 1 : -1;
+            const allowGeneralized = this.ir.mode === "fast";
+            const trailingSteps: Array<{ name: string; dir: 1 | -1; step: number; idx: number }> = [];
+            const seenTrail = new Set<string>();
+            for (let ti = bodyRest.length - 1; ti >= 0; ti--) {
+              const st = bodyRest[ti];
+              if (
+                st?.kind === "assign" &&
+                (st.op === "+=" || st.op === "-=") &&
+                st.value.kind === "int" &&
+                Number.isInteger(st.value.value) &&
+                st.value.value >= 1 &&
+                st.value.value <= 1048576 &&
+                !seenTrail.has(st.name)
+              ) {
+                const loc = this.localSlots.get(st.name);
+                if (loc && loc.ty === "i64" && (allowGeneralized || (ti === bodyRest.length - 1 && st.value.value === 1))) {
+                  trailingSteps.push({ name: st.name, dir: st.op === "+=" ? 1 : -1, step: Math.trunc(st.value.value), idx: ti });
+                  seenTrail.add(st.name);
+                  if (!allowGeneralized) break;
+                  continue;
+                }
               }
+              break;
             }
-            if (monoVar && monoDir !== 0) {
-              // Collect all variables assigned inside bodyRest (excluding the final step)
+            if (trailingSteps.length > 0) {
+              // Collect all variables assigned inside bodyRest and verify no nested loops / continue
+              const assignedCounts = new Map<string, number>();
               const assignedInBody = new Set<string>();
               let unsafeInner = false;
               let stmtCount = 0;
-              const scanBody = (ss: Stmt[], isTop: boolean) => {
+              const scanBody = (ss: Stmt[]) => {
                 for (let idx = 0; idx < ss.length; idx++) {
                   const st = ss[idx]!;
                   stmtCount++;
-                  if (st.kind === "for" || st.kind === "continue") { unsafeInner = true; return; }
+                  if (st.kind === "for" || st.kind === "while" || st.kind === "repeat" || st.kind === "continue" || st.kind === "match_stmt") {
+                    unsafeInner = true;
+                    return;
+                  }
                   if (st.kind === "assign") {
-                    if (!(isTop && idx === ss.length - 1)) {
-                      if (st.name === monoVar) { unsafeInner = true; return; }
-                    }
+                    assignedCounts.set(st.name, (assignedCounts.get(st.name) ?? 0) + 1);
                     assignedInBody.add(st.name);
                   } else if (st.kind === "if") {
-                    scanBody(st.thenBranch, false);
-                    scanBody(st.elseBranch, false);
+                    scanBody(st.thenBranch);
+                    scanBody(st.elseBranch);
                   } else if (st.kind === "var") {
-                    if (st.decl.name === monoVar) { unsafeInner = true; return; }
+                    assignedCounts.set(st.decl.name, (assignedCounts.get(st.decl.name) ?? 0) + 2);
                     assignedInBody.add(st.decl.name);
                   }
                 }
               };
-              scanBody(bodyRest, true);
+              scanBody(bodyRest);
 
-              // Collect top-level && conjuncts of whileCond to find `monoVar < bound` / `monoVar > bound`
+              // Collect top-level && conjuncts of whileCond
               const conjuncts: Expr[] = [];
               const splitAnd = (ex: Expr) => {
                 if (ex.kind === "binary" && ex.op === "&&") { splitAnd(ex.left); splitAnd(ex.right); }
@@ -12589,56 +12689,104 @@ class LlvmFnBuilder {
                 }
               };
 
-              let boundExpr: Expr | null = null;
-              let inclusive = false;
+              const matchMonoSide = (ex: Expr, vName: string, dir: 1 | -1): number | null => {
+                if (ex.kind === "ident" && ex.name === vName) return 0;
+                if (!allowGeneralized || ex.kind !== "binary") return null;
+                if (dir === 1 && ex.op === "+") {
+                  if (ex.left.kind === "ident" && ex.left.name === vName && ex.right.kind === "int" && Number.isInteger(ex.right.value) && ex.right.value >= 0 && ex.right.value <= 1048576) {
+                    return Math.trunc(ex.right.value);
+                  }
+                  if (ex.right.kind === "ident" && ex.right.name === vName && ex.left.kind === "int" && Number.isInteger(ex.left.value) && ex.left.value >= 0 && ex.left.value <= 1048576) {
+                    return Math.trunc(ex.left.value);
+                  }
+                } else if (dir === -1 && ex.op === "-") {
+                  if (ex.left.kind === "ident" && ex.left.name === vName && ex.right.kind === "int" && Number.isInteger(ex.right.value) && ex.right.value >= 0 && ex.right.value <= 1048576) {
+                    return Math.trunc(ex.right.value);
+                  }
+                }
+                return null;
+              };
+
+              let matched: { name: string; dir: 1 | -1; step: number; boundExpr: Expr; off: number; inclusive: boolean } | null = null;
               if (!unsafeInner) {
-                for (const c of conjuncts) {
-                  if (c.kind !== "binary") continue;
-                  if (monoDir === 1 && (c.op === "<" || c.op === "<=") && c.left.kind === "ident" && c.left.name === monoVar && !exprUsesAssigned(c.right)) {
-                    boundExpr = c.right;
-                    inclusive = c.op === "<=";
-                    break;
+                for (const cand of trailingSteps) {
+                  if (assignedCounts.get(cand.name) !== 1) continue;
+                  for (const c of conjuncts) {
+                    if (c.kind !== "binary") continue;
+                    if (cand.dir === 1 && (c.op === "<" || c.op === "<=")) {
+                      const off = matchMonoSide(c.left, cand.name, 1);
+                      if (off !== null && !exprUsesAssigned(c.right)) {
+                        matched = { name: cand.name, dir: 1, step: cand.step, boundExpr: c.right, off, inclusive: c.op === "<=" };
+                        break;
+                      }
+                    } else if (cand.dir === 1 && allowGeneralized && (c.op === ">" || c.op === ">=")) {
+                      const off = matchMonoSide(c.right, cand.name, 1);
+                      if (off !== null && !exprUsesAssigned(c.left)) {
+                        matched = { name: cand.name, dir: 1, step: cand.step, boundExpr: c.left, off, inclusive: c.op === ">=" };
+                        break;
+                      }
+                    } else if (cand.dir === -1 && (c.op === ">" || c.op === ">=")) {
+                      const off = matchMonoSide(c.left, cand.name, -1);
+                      if (off !== null && !exprUsesAssigned(c.right)) {
+                        matched = { name: cand.name, dir: -1, step: cand.step, boundExpr: c.right, off, inclusive: c.op === ">=" };
+                        break;
+                      }
+                    } else if (cand.dir === -1 && allowGeneralized && (c.op === "<" || c.op === "<=")) {
+                      const off = matchMonoSide(c.right, cand.name, -1);
+                      if (off !== null && !exprUsesAssigned(c.left)) {
+                        matched = { name: cand.name, dir: -1, step: cand.step, boundExpr: c.left, off, inclusive: c.op === "<=" };
+                        break;
+                      }
+                    }
                   }
-                  if (monoDir === -1 && (c.op === ">" || c.op === ">=") && c.left.kind === "ident" && c.left.name === monoVar && !exprUsesAssigned(c.right)) {
-                    boundExpr = c.right;
-                    inclusive = c.op === ">=";
-                    break;
-                  }
+                  if (matched) break;
                 }
               }
 
-              if (boundExpr) {
+              if (matched) {
                 if (this.ir.fuelMetering !== "off" && this.suppressFuelDepth === 0) {
-                  const vCur = this.emitI32Expr({ kind: "ident", name: monoVar, span: stmt.span });
-                  const bVal = this.emitI32Expr(boundExpr);
-                  const diff = this.fresh("wdiff");
-                  this.emit(monoDir === 1 ? `${diff} = sub i32 ${bVal}, ${vCur}` : `${diff} = sub i32 ${vCur}, ${bVal}`);
-                  let trips = diff;
-                  if (inclusive) {
-                    const t1 = this.fresh("wdiff1");
-                    this.emit(`${t1} = add i32 ${diff}, 1`);
-                    trips = t1;
+                  const vCur64 = this.emitI64Expr({ kind: "ident", name: matched.name, span: stmt.span });
+                  const bVal64 = this.emitI64Expr(matched.boundExpr);
+                  const diff0 = this.fresh("wdiff");
+                  this.emit(matched.dir === 1 ? `${diff0} = sub i64 ${bVal64}, ${vCur64}` : `${diff0} = sub i64 ${vCur64}, ${bVal64}`);
+                  const adjConst = (matched.inclusive ? 1 : 0) - matched.off;
+                  let span64 = diff0;
+                  if (adjConst !== 0) {
+                    span64 = this.fresh("wspan");
+                    this.emit(`${span64} = add i64 ${diff0}, ${adjConst}`);
                   }
+                  const posC = this.fresh("wp_pos");
+                  this.emit(`${posC} = icmp sgt i64 ${span64}, 0`);
+                  let trips64 = span64;
+                  if (matched.step > 1) {
+                    const sm1 = this.fresh("wsm1");
+                    const q = this.fresh("wq");
+                    const qp1 = this.fresh("wqp1");
+                    this.emit(`${sm1} = sub i64 ${span64}, 1`);
+                    if ((matched.step & (matched.step - 1)) === 0) {
+                      const sh = Math.round(Math.log2(matched.step));
+                      this.emit(`${q} = lshr i64 ${sm1}, ${sh}`);
+                    } else {
+                      this.emit(`${q} = udiv i64 ${sm1}, ${matched.step}`);
+                    }
+                    this.emit(`${qp1} = add i64 ${q}, 1`);
+                    trips64 = qp1;
+                  }
+                  const cPos = this.fresh("wp_cp");
+                  this.emit(`${cPos} = select i1 ${posC}, i64 ${trips64}, i64 0`);
                   const mult = this.ir.fuelMetering === "full" ? Math.max(1, stmtCount) : 1;
+                  let cost64 = cPos;
                   if (mult > 1) {
-                    const posC = this.fresh("wp_pos");
-                    const cPos = this.fresh("wp_cp");
-                    const c64 = this.fresh("wp_64");
-                    const sc64 = this.fresh("wp_sc");
-                    const ov = this.fresh("wp_ov");
-                    const cl64 = this.fresh("wp_cl");
-                    const sc32 = this.fresh("wp_32");
-                    this.emit(`${posC} = icmp sgt i32 ${trips}, 0`);
-                    this.emit(`${cPos} = select i1 ${posC}, i32 ${trips}, i32 0`);
-                    this.emit(`${c64} = zext i32 ${cPos} to i64`);
-                    this.emit(`${sc64} = mul nuw nsw i64 ${c64}, ${mult}`);
-                    this.emit(`${ov} = icmp ugt i64 ${sc64}, 2147483647`);
-                    this.emit(`${cl64} = select i1 ${ov}, i64 2147483647, i64 ${sc64}`);
-                    this.emit(`${sc32} = trunc i64 ${cl64} to i32`);
-                    this.emitFuelDyn(sc32, true);
-                  } else {
-                    this.emitFuelDyn(trips, false);
+                    cost64 = this.fresh("wp_sc");
+                    this.emit(`${cost64} = mul i64 ${cPos}, ${mult}`);
                   }
+                  const ov = this.fresh("wp_ov");
+                  const cl64 = this.fresh("wp_cl");
+                  const sc32 = this.fresh("wp_32");
+                  this.emit(`${ov} = icmp ugt i64 ${cost64}, 2147483647`);
+                  this.emit(`${cl64} = select i1 ${ov}, i64 2147483647, i64 ${cost64}`);
+                  this.emit(`${sc32} = trunc i64 ${cl64} to i32`);
+                  this.emitFuelDyn(sc32, true);
                 }
                 const headLbl = this.freshLabel("wh_head");
                 const bodyLbl = this.freshLabel("wh_body");

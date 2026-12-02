@@ -6730,6 +6730,207 @@ class WasmFnEmitter {
       case "for": {
         // Fast path 1: `for i in start..end` / `start..=end` (unboxed i32 loop!)
         if (stmt.iterable.kind === "range") {
+          // Cycle 63: Monotonic bounded `while` fast-path (`while i + K <= n { ... i += S; j += T }`).
+          // Hoists fuel ONCE before the loop and eliminates the dummy `0..2147483647` counter & per-iteration fuel check!
+          if (
+            this.ir.mode === "fast" &&
+            stmt.noFuelHoist &&
+            stmt.iterVar === "_" &&
+            stmt.body.length >= 2 &&
+            stmt.body[0]?.kind === "if" &&
+            stmt.body[0].thenBranch.length === 1 &&
+            stmt.body[0].thenBranch[0]?.kind === "break" &&
+            stmt.body[0].elseBranch.length === 0 &&
+            stmt.body[0].cond.kind === "unary" &&
+            stmt.body[0].cond.op === "!"
+          ) {
+            const whileCond = stmt.body[0].cond.expr;
+            const bodyRest = stmt.body.slice(1);
+            const trailingSteps: Array<{ name: string; dir: 1 | -1; step: number }> = [];
+            const seenTrail = new Set<string>();
+            for (let ti = bodyRest.length - 1; ti >= 0; ti--) {
+              const st = bodyRest[ti];
+              if (
+                st?.kind === "assign" &&
+                (st.op === "+=" || st.op === "-=") &&
+                st.value.kind === "int" &&
+                Number.isInteger(st.value.value) &&
+                st.value.value >= 1 &&
+                st.value.value <= 1048576 &&
+                !seenTrail.has(st.name)
+              ) {
+                const loc = this.locals.get(st.name);
+                if (loc && loc.kind === "i64") {
+                  trailingSteps.push({ name: st.name, dir: st.op === "+=" ? 1 : -1, step: Math.trunc(st.value.value) });
+                  seenTrail.add(st.name);
+                  continue;
+                }
+              }
+              break;
+            }
+            if (trailingSteps.length > 0) {
+              const assignedCounts = new Map<string, number>();
+              const assignedInBody = new Set<string>();
+              let unsafeInner = false;
+              const scanBody = (ss: Stmt[]) => {
+                for (let idx = 0; idx < ss.length; idx++) {
+                  const st = ss[idx]!;
+                  if (st.kind === "for" || st.kind === "while" || st.kind === "repeat" || st.kind === "continue" || st.kind === "match_stmt") {
+                    unsafeInner = true;
+                    return;
+                  }
+                  if (st.kind === "assign") {
+                    assignedCounts.set(st.name, (assignedCounts.get(st.name) ?? 0) + 1);
+                    assignedInBody.add(st.name);
+                  } else if (st.kind === "if") {
+                    scanBody(st.thenBranch);
+                    scanBody(st.elseBranch);
+                  } else if (st.kind === "var") {
+                    assignedCounts.set(st.decl.name, (assignedCounts.get(st.decl.name) ?? 0) + 2);
+                    assignedInBody.add(st.decl.name);
+                  }
+                }
+              };
+              scanBody(bodyRest);
+
+              const conjuncts: Expr[] = [];
+              const splitAnd = (ex: Expr) => {
+                if (ex.kind === "binary" && ex.op === "&&") { splitAnd(ex.left); splitAnd(ex.right); }
+                else conjuncts.push(ex);
+              };
+              splitAnd(whileCond);
+
+              const exprUsesAssigned = (ex: Expr): boolean => {
+                switch (ex.kind) {
+                  case "ident": return assignedInBody.has(ex.name);
+                  case "binary": return exprUsesAssigned(ex.left) || exprUsesAssigned(ex.right);
+                  case "unary": return exprUsesAssigned(ex.expr);
+                  case "prop": return exprUsesAssigned(ex.object);
+                  case "int": case "float": return false;
+                  default: return true;
+                }
+              };
+
+              const matchMonoSide = (ex: Expr, vName: string, dir: 1 | -1): number | null => {
+                if (ex.kind === "ident" && ex.name === vName) return 0;
+                if (ex.kind !== "binary") return null;
+                if (dir === 1 && ex.op === "+") {
+                  if (ex.left.kind === "ident" && ex.left.name === vName && ex.right.kind === "int" && Number.isInteger(ex.right.value) && ex.right.value >= 0 && ex.right.value <= 1048576) {
+                    return Math.trunc(ex.right.value);
+                  }
+                  if (ex.right.kind === "ident" && ex.right.name === vName && ex.left.kind === "int" && Number.isInteger(ex.left.value) && ex.left.value >= 0 && ex.left.value <= 1048576) {
+                    return Math.trunc(ex.left.value);
+                  }
+                } else if (dir === -1 && ex.op === "-") {
+                  if (ex.left.kind === "ident" && ex.left.name === vName && ex.right.kind === "int" && Number.isInteger(ex.right.value) && ex.right.value >= 0 && ex.right.value <= 1048576) {
+                    return Math.trunc(ex.right.value);
+                  }
+                }
+                return null;
+              };
+
+              let matched: { name: string; dir: 1 | -1; step: number; boundExpr: Expr; off: number; inclusive: boolean } | null = null;
+              if (!unsafeInner) {
+                for (const cand of trailingSteps) {
+                  if (assignedCounts.get(cand.name) !== 1) continue;
+                  for (const c of conjuncts) {
+                    if (c.kind !== "binary") continue;
+                    if (cand.dir === 1 && (c.op === "<" || c.op === "<=")) {
+                      const off = matchMonoSide(c.left, cand.name, 1);
+                      if (off !== null && !exprUsesAssigned(c.right)) {
+                        matched = { name: cand.name, dir: 1, step: cand.step, boundExpr: c.right, off, inclusive: c.op === "<=" };
+                        break;
+                      }
+                    } else if (cand.dir === 1 && (c.op === ">" || c.op === ">=")) {
+                      const off = matchMonoSide(c.right, cand.name, 1);
+                      if (off !== null && !exprUsesAssigned(c.left)) {
+                        matched = { name: cand.name, dir: 1, step: cand.step, boundExpr: c.left, off, inclusive: c.op === ">=" };
+                        break;
+                      }
+                    } else if (cand.dir === -1 && (c.op === ">" || c.op === ">=")) {
+                      const off = matchMonoSide(c.left, cand.name, -1);
+                      if (off !== null && !exprUsesAssigned(c.right)) {
+                        matched = { name: cand.name, dir: -1, step: cand.step, boundExpr: c.right, off, inclusive: c.op === ">=" };
+                        break;
+                      }
+                    } else if (cand.dir === -1 && (c.op === "<" || c.op === "<=")) {
+                      const off = matchMonoSide(c.right, cand.name, -1);
+                      if (off !== null && !exprUsesAssigned(c.left)) {
+                        matched = { name: cand.name, dir: -1, step: cand.step, boundExpr: c.left, off, inclusive: c.op === "<=" };
+                        break;
+                      }
+                    }
+                  }
+                  if (matched) break;
+                }
+              }
+
+              if (matched) {
+                if (this.ir.fuelMetering !== "off") {
+                  const span64 = this.allocLocal(I64);
+                  const trips32 = this.allocLocal(I32);
+                  if (matched.dir === 1) {
+                    this.emitI64Expr(matched.boundExpr);
+                    this.emitI64Expr({ kind: "ident", name: matched.name, span: stmt.span });
+                  } else {
+                    this.emitI64Expr({ kind: "ident", name: matched.name, span: stmt.span });
+                    this.emitI64Expr(matched.boundExpr);
+                  }
+                  this.op(OP_I64_SUB);
+                  const adjConst = (matched.inclusive ? 1 : 0) - matched.off;
+                  if (adjConst !== 0) {
+                    this.i64(BigInt(adjConst));
+                    this.op(OP_I64_ADD);
+                  }
+                  this.ltee(span64);
+                  this.i64(0n);
+                  this.op(OP_I64_GT_S);
+                  this.enterIf(VOID);
+                  if (matched.step > 1) {
+                    this.lget(span64);
+                    this.i64(1n);
+                    this.op(OP_I64_SUB);
+                    if ((matched.step & (matched.step - 1)) === 0) {
+                      this.i64(BigInt(Math.round(Math.log2(matched.step))));
+                      this.op(OP_I64_SHR_U);
+                    } else {
+                      this.i64(BigInt(matched.step));
+                      this.op(OP_I64_DIV_S);
+                    }
+                    this.i64(1n);
+                    this.op(OP_I64_ADD);
+                    this.lset(span64);
+                  }
+                  this.lget(span64);
+                  this.i64(2147483647n);
+                  this.op(OP_I64_GT_U);
+                  this.enterIf(I32);
+                  this.i32(2147483647);
+                  this.emitElse();
+                  this.lget(span64);
+                  this.op(OP_I32_WRAP_I64);
+                  this.endBlock();
+                  this.lset(trips32);
+                  this.emitFuelDyn(trips32);
+                  this.endBlock();
+                }
+                this.enterBlock(VOID); // break target
+                const breakDepth = this.depth;
+                this.enterLoop(VOID);
+                const loopDepth = this.depth;
+                this.emitBoolExpr(whileCond);
+                this.op(OP_I32_EQZ);
+                this.brIf(1); // break out
+                this.loops.push({ breakDepth, continueDepth: loopDepth });
+                this.emitStmts(bodyRest);
+                this.loops.pop();
+                this.br(this.depth - loopDepth);
+                this.endBlock(); // loop
+                this.endBlock(); // break target
+                return;
+              }
+            }
+          }
           const idx = this.allocLocal(I32);
           const end = this.allocLocal(I32);
           this.emitI32Expr(stmt.iterable.start); this.lset(idx);
