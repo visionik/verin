@@ -1,5 +1,6 @@
 import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram, StateManifestEntry } from "./checker.ts";
+import { isSimdScalarResultExpr } from "./simd.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 
 /**
@@ -87,7 +88,12 @@ export function isExprNumericWith(
   enumNames?: Set<string>,
   numericArrayNames?: Set<string>,
   subjectIsNumeric = false,
+  simdEnv?: ReadonlyMap<string, string>,
+  fnRetSimd?: ReadonlyMap<string, string>,
 ): boolean {
+  if (simdEnv && fnRetSimd && isSimdScalarResultExpr(expr, simdEnv, fnRetSimd) === "num") {
+    return true;
+  }
   switch (expr.kind) {
     case "int":
     case "float":
@@ -102,28 +108,31 @@ export function isExprNumericWith(
       if (expr.op === "-" || expr.op === "*" || expr.op === "/" || expr.op === "%") return true;
       if (expr.op === "+") {
         return (
-          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric) &&
-          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric)
+          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd) &&
+          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd)
         );
       }
       return false;
     case "ternary":
       return (
-        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric) &&
-        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric)
+        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd) &&
+        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd)
       );
     case "prop":
       if (expr.prop === "len" || expr.prop === "byteLen" || expr.prop === "pos") return true;
       if (enumNames && expr.object.kind === "ident" && enumNames.has(expr.object.name)) return true;
       return false;
     case "index":
-      if (numericArrayNames && expr.index.kind !== "range") {
-        if (expr.object.kind === "ident" && numericArrayNames.has(expr.object.name)) return true;
-        if (
-          expr.object.kind === "prop" &&
-          expr.object.object.kind === "ident" &&
-          numericArrayNames.has(`${expr.object.object.name}.${expr.object.prop}`)
-        ) return true;
+      if (expr.index.kind !== "range") {
+        if (expr.object.kind === "bytes_lit") return true;
+        if (numericArrayNames) {
+          if (expr.object.kind === "ident" && numericArrayNames.has(expr.object.name)) return true;
+          if (
+            expr.object.kind === "prop" &&
+            expr.object.object.kind === "ident" &&
+            numericArrayNames.has(`${expr.object.object.name}.${expr.object.prop}`)
+          ) return true;
+        }
       }
       return false;
     case "call":
@@ -481,6 +490,8 @@ export function inferBlockLocalTypes(
   allowDurableOverride = false,
   extraNumParams?: Set<string>,
   numericArrayNames?: Set<string>,
+  simdEnv?: ReadonlyMap<string, string>,
+  fnRetSimd?: ReadonlyMap<string, string>,
 ): Map<string, "f64" | "val"> {
   const paramSet = new Set(paramNames);
   const durable = new Set<string>();
@@ -656,7 +667,7 @@ export function inferBlockLocalTypes(
     changed = false;
     for (const [name, exprs] of assigned) {
       if (!numSet.has(name)) continue;
-      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames, ir.enumNames, numericArrayNames))) {
+      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames, ir.enumNames, numericArrayNames, false, simdEnv, fnRetSimd))) {
         numSet.delete(name);
         changed = true;
       }

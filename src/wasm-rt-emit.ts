@@ -22,6 +22,7 @@ import {
   getSimdChunkCount,
   getSimdVectorInfo,
   inferSimdExprType,
+  isSimdScalarI64Expr,
   isSimdScalarResultExpr,
   isSimdVoidExpr,
   isUnsignedBitwiseExpr,
@@ -1434,6 +1435,7 @@ class WasmFnEmitter {
       if (this.matchIntTruncDivConstWith(e, (l) => this.isKnownI64Expr(l)) !== null) return true;
       if (this.matchIntModConstWith(e, (l) => this.isKnownI64Expr(l)) !== null) return true;
     }
+    if (isSimdScalarI64Expr(e, this.simdEnv, this.fnRetSimd)) return true;
     if (e.kind === "call" && e.callee.kind === "ident") {
       const fn = this.userFns.get(e.callee.name);
       if (fn && fn.retAbi === "i64") return true;
@@ -1987,6 +1989,8 @@ class WasmFnEmitter {
       this.inUserFn,
       extraNums,
       numArrNames,
+      this.simdEnv,
+      this.fnRetSimd,
     );
 
     // Also collect any pattern-bound or repeat/for vars
@@ -2085,6 +2089,7 @@ class WasmFnEmitter {
           if (this.matchIntTruncDivConstWith(e, (l) => isIntWith(l, known)) !== null) return true;
           if (this.matchIntModConstWith(e, (l) => isIntWith(l, known)) !== null) return true;
         }
+        if (isSimdScalarI64Expr(e, this.simdEnv, this.fnRetSimd)) return true;
         if (e.kind === "call" && e.callee.kind === "ident" && this.userFns.get(e.callee.name)?.retAbi === "i64") return true;
         if (e.kind === "call" && e.callee.kind === "prop") {
           const p = e.callee.prop;
@@ -2183,6 +2188,7 @@ class WasmFnEmitter {
           return isBoolWith(e.left, known) && isBoolWith(e.right, known);
         }
         if (e.kind === "ternary") return isBoolWith(e.thenExpr, known) && isBoolWith(e.elseExpr, known);
+        if (isSimdScalarResultExpr(e, this.simdEnv, this.fnRetSimd) === "bool") return true;
         if (e.kind === "call") {
           if (e.callee.kind === "ident") {
             if (this.userFns.get(e.callee.name)?.retAbi === "bool") return true;

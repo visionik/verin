@@ -14,6 +14,7 @@ import {
   getSimdTypeInfo,
   getSimdVectorInfo,
   inferSimdExprType,
+  isSimdScalarI64Expr,
   isSimdScalarResultExpr,
   isUnsignedBitwiseExpr,
 } from "./simd.ts";
@@ -1306,7 +1307,7 @@ class LlvmFnBuilder {
         }
       }
     }
-    const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays);
+    const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays, this.simdEnv, this.fnRetSimd);
     // Cycle 40: Scan SIMD buffer param usage & prove non-resizing so TypedBuf/bytes params can be hoisted once at entry.
     const simdBufParamUsed = new Set<string>();
     const tbufParamMaybeResized = new Set<string>();
@@ -1835,6 +1836,7 @@ class LlvmFnBuilder {
           if (this.matchIntTruncDivConstWith(e, (l) => isIntExprWith(l, knownInts)) !== null) return true;
           if (this.matchIntModConstWith(e, (l) => isIntExprWith(l, knownInts)) !== null) return true;
         }
+        if (isSimdScalarI64Expr(e, this.simdEnv, this.fnRetSimd)) return true;
         if (e.kind === "call" && e.callee.kind === "ident" && this.userFnAbis.get(e.callee.name)?.retAbi === "i64") return true;
         if (e.kind === "call" && e.callee.kind === "prop") {
           const p = e.callee.prop;
@@ -3409,6 +3411,7 @@ class LlvmFnBuilder {
       if (this.matchI64FloorDivConst(e)) return true;
       if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "int" && e.args.length === 1 && this.isKnownI64Expr(e.args[0])) return true;
     }
+    if (isSimdScalarI64Expr(e, this.simdEnv, this.fnRetSimd)) return true;
     if (e.kind === "call" && e.callee.kind === "ident" && this.userFnNames.has(e.callee.name)) {
       if (this.userFnAbis.get(e.callee.name)?.retAbi === "i64") return true;
     }

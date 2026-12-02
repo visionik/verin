@@ -81,14 +81,16 @@ final state D(res)
     ["__std_bytes__eq"],
   );
 
-  // crypto.eq(a, b) must NOT be rewritten to __std_bytes__eq
+  // crypto.eq(a, b) must link __std_crypto__eq, NOT __std_bytes__eq
   const cryptoEq = resolveProgramImports(parse(`
 use crypto
 fn f(): bool { return crypto.eq("abc", "abc") }
 state S { entry { -> D(f()) } }
 final state D(res)
 `));
-  assert.equal(cryptoEq.fns.filter((f) => f.name.startsWith("__std_")).length, 0);
+  const cryptoEqFns = cryptoEq.fns.filter((f) => f.name.startsWith("__std_")).map((f) => f.name);
+  assert.ok(cryptoEqFns.includes("__std_crypto__eq"));
+  assert.ok(!cryptoEqFns.includes("__std_bytes__eq"));
 
   // json.decode pulls only decoder helpers, NOT encoder helpers
   const onlyDec = resolveProgramImports(parse(`

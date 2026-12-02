@@ -15,11 +15,10 @@ hex>>>)
 
 pure fn parseHex4(s: str, pos: int, n: int): int {
   if pos + 4 > n { return -1 }
-  tbl = JSON_HEX_LUT1
-  h0 = tbl[s.byte(pos)]
-  h1 = tbl[s.byte(pos + 1)]
-  h2 = tbl[s.byte(pos + 2)]
-  h3 = tbl[s.byte(pos + 3)]
+  h0 = JSON_HEX_LUT1[s.byte(pos)]
+  h1 = JSON_HEX_LUT1[s.byte(pos + 1)]
+  h2 = JSON_HEX_LUT1[s.byte(pos + 2)]
+  h3 = JSON_HEX_LUT1[s.byte(pos + 3)]
   if h0 == 0 || h1 == 0 || h2 == 0 || h3 == 0 { return -1 }
   return (h0 - 1).shl(12).or((h1 - 1).shl(8)).or((h2 - 1).shl(4)).or(h3 - 1)
 }
@@ -48,6 +47,8 @@ pure fn skipWs(s: str, posIn: int, n: int): int {
   c0 = s.byte(i)
   if c0 > 32 || (c0 != 32 && c0 != 9 && c0 != 10 && c0 != 13) { return i }
   i += 1
+  if i >= n { return i }
+  if s.byte(i) > 32 { return i }
   if i + 16 <= n {
     vSp: u8x16 = u8x16.splat(32)
     vTb: u8x16 = u8x16.splat(9)
@@ -111,10 +112,29 @@ pure fn parseStr(s: str, n: int, st: i32[]): any {
   if p >= n || s.byte(p) != 34 { st[1] = 1; return null }
   p += 1
   start = p
-  stop = scanStrStop(s, p, n)
-  if stop < n && s.byte(stop) == 34 {
-    st[0] = stop + 1
-    return s.slice(start, stop)
+  stop = p
+  if p + 16 <= n {
+    v0: u8x16 = u8x16.load(s, p)
+    m0: boolx16 = (v0 == u8x16.splat(34)) || (v0 == u8x16.splat(92)) || (v0 < u8x16.splat(32))
+    if m0.any() {
+      stop = p + m0.first()
+      if s.byte(stop) == 34 {
+        st[0] = stop + 1
+        return s.slice(start, stop)
+      }
+    } else {
+      stop = scanStrStop(s, p + 16, n)
+      if stop < n && s.byte(stop) == 34 {
+        st[0] = stop + 1
+        return s.slice(start, stop)
+      }
+    }
+  } else {
+    stop = scanStrStop(s, p, n)
+    if stop < n && s.byte(stop) == 34 {
+      st[0] = stop + 1
+      return s.slice(start, stop)
+    }
   }
   sb = str.builder(cap: 64)
   if stop > start { sb.push(s.slice(start, stop)) }
@@ -169,12 +189,12 @@ pure fn parseStr(s: str, n: int, st: i32[]): any {
 
 pure fn parseVal(s: str, n: int, st: i32[], depth: int): any {
   if st[1] != 0 { return null }
-  p = skipWs(s, st[0], n)
-  st[0] = p
+  p = st[0]
+  if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
   if p >= n { st[1] = 1; return null }
   c = s.byte(p)
 
-  if c == 34 { return parseStr(s, n, st) }
+  if c == 34 { st[0] = p; return parseStr(s, n, st) }
   if c == 116 {
     if p + 4 <= n && s.byte(p + 1) == 114 && s.byte(p + 2) == 117 && s.byte(p + 3) == 101 {
       st[0] = p + 4
@@ -203,17 +223,22 @@ pure fn parseVal(s: str, n: int, st: i32[], depth: int): any {
   // Array `[ ... ]`
   if c == 91 {
     if depth >= 128 { st[1] = 1; return null }
-    p = skipWs(s, p + 1, n)
-    st[0] = p
+    p += 1
+    if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
     arr = []
     if p < n && s.byte(p) == 93 { st[0] = p + 1; return arr }
-    while st[0] < n {
+    st[0] = p
+    while p < n {
       el = parseVal(s, n, st, depth + 1)
       if st[1] != 0 { return null }
       arr = arr.push(el)
-      p = skipWs(s, st[0], n)
-      st[0] = p
-      if p < n && s.byte(p) == 44 { st[0] = p + 1; continue }
+      p = st[0]
+      if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
+      if p < n && s.byte(p) == 44 {
+        p += 1
+        st[0] = p
+        continue
+      }
       if p < n && s.byte(p) == 93 { st[0] = p + 1; return arr }
       st[1] = 1
       return null
@@ -225,23 +250,28 @@ pure fn parseVal(s: str, n: int, st: i32[], depth: int): any {
   // Object `{ ... }`
   if c == 123 {
     if depth >= 128 { st[1] = 1; return null }
-    p = skipWs(s, p + 1, n)
-    st[0] = p
+    p += 1
+    if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
     rec = {}
     if p < n && s.byte(p) == 125 { st[0] = p + 1; return rec }
-    while st[0] < n {
-      st[0] = skipWs(s, st[0], n)
+    while p < n {
+      st[0] = p
       k = parseStr(s, n, st)
       if st[1] != 0 { return null }
-      p = skipWs(s, st[0], n)
+      p = st[0]
+      if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
       if p >= n || s.byte(p) != 58 { st[1] = 1; return null }
       st[0] = p + 1
       v = parseVal(s, n, st, depth + 1)
       if st[1] != 0 { return null }
       rec[k] = v
-      p = skipWs(s, st[0], n)
-      st[0] = p
-      if p < n && s.byte(p) == 44 { st[0] = p + 1; continue }
+      p = st[0]
+      if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
+      if p < n && s.byte(p) == 44 {
+        p += 1
+        if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
+        continue
+      }
       if p < n && s.byte(p) == 125 { st[0] = p + 1; return rec }
       st[1] = 1
       return null
@@ -271,23 +301,40 @@ pure fn parseVal(s: str, n: int, st: i32[], depth: int): any {
         p += 1
       }
     }
+    intDigs = p - digStart
     isFloat = false
+    fracDigs = 0
+    scale = 1
     if p < n && s.byte(p) == 46 {
       isFloat = true
       p += 1
       if p >= n || s.byte(p) < 48 || s.byte(p) > 57 { st[1] = 1; return null }
-      while p < n && s.byte(p) >= 48 && s.byte(p) <= 57 { p += 1 }
+      while p < n {
+        ch = s.byte(p)
+        if ch < 48 || ch > 57 { break }
+        if intDigs + fracDigs < 15 {
+          iv = iv * 10 + (ch - 48)
+          scale = scale * 10
+        }
+        fracDigs += 1
+        p += 1
+      }
     }
+    hasExp = false
     if p < n && (s.byte(p) == 101 || s.byte(p) == 69) {
       isFloat = true
+      hasExp = true
       p += 1
       if p < n && (s.byte(p) == 43 || s.byte(p) == 45) { p += 1 }
       if p >= n || s.byte(p) < 48 || s.byte(p) > 57 { st[1] = 1; return null }
       while p < n && s.byte(p) >= 48 && s.byte(p) <= 57 { p += 1 }
     }
     st[0] = p
-    if !isFloat && p - digStart <= 15 {
+    if !isFloat && intDigs <= 15 {
       return neg ? (0 - iv) : iv
+    }
+    if !hasExp && intDigs + fracDigs <= 15 && !(neg && iv == 0) {
+      return float(neg ? (0 - iv) : iv) / float(scale)
     }
     fv = s.slice(start, p).parse.f64()
     if fv == null { st[1] = 1; return null }
@@ -306,7 +353,8 @@ export pure fn decode(s: str): any {
   st[1] = 0
   val = parseVal(s, n, st, 0)
   if st[1] != 0 { return null }
-  endPos = skipWs(s, st[0], n)
+  endPos = st[0]
+  if endPos < n && s.byte(endPos) <= 32 { endPos = skipWs(s, endPos, n) }
   if endPos != n { return null }
   return val
 }
