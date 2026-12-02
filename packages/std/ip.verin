@@ -338,20 +338,33 @@ export pure fn cidrMask(cidr: str): int {
   return v < 0 ? v + 4294967296 : v
 }
 
-/// Portable native SIMD (`u32x4`) IPv4 CIDR table match count across Safe WASM, Fast WASM, and LLVM Native.
+/// Portable 256-bit `u32x8` + `u32x4` SIMD IPv4 CIDR table match count across Safe WASM, Fast WASM, and LLVM Native.
 export pure fn cidrMatchCount(nets: u32[], masks: u32[], ip: int): int {
   n = nets.len
   if masks.len < n { n = masks.len }
   hits = 0
-  vip: u32x4 = u32x4.splat(ip)
-  vz: u32x4 = u32x4.zero()
   i = 0
-  while i + 4 <= n {
-    vn: u32x4 = u32x4.load(nets, i)
-    vm: u32x4 = u32x4.load(masks, i)
-    m: boolx4 = vip.and(vm).xor(vn) == vz
-    hits += m.count()
-    i += 4
+  if n >= 8 {
+    vip8: u32x8 = u32x8.splat(ip)
+    vz8: u32x8 = u32x8.zero()
+    while i + 8 <= n {
+      vn8: u32x8 = u32x8.load(nets, i)
+      vm8: u32x8 = u32x8.load(masks, i)
+      m8: boolx8 = vip8.and(vm8).xor(vn8) == vz8
+      hits += m8.count()
+      i += 8
+    }
+  }
+  if i + 4 <= n {
+    vip4: u32x4 = u32x4.splat(ip)
+    vz4: u32x4 = u32x4.zero()
+    while i + 4 <= n {
+      vn4: u32x4 = u32x4.load(nets, i)
+      vm4: u32x4 = u32x4.load(masks, i)
+      m4: boolx4 = vip4.and(vm4).xor(vn4) == vz4
+      hits += m4.count()
+      i += 4
+    }
   }
   while i < n {
     if ip.and(masks[i]).xor(nets[i]) == 0 { hits += 1 }
@@ -360,12 +373,41 @@ export pure fn cidrMatchCount(nets: u32[], masks: u32[], ip: int): int {
   return hits
 }
 
-/// AVX2/NEON auto-vectorized IPv4 CIDR table membership check.
+/// Portable 256-bit `u32x8` + `u32x4` SIMD IPv4 CIDR table membership check with immediate early exit.
 export pure fn cidrMatchAny(nets: u32[], masks: u32[], ip: int): bool {
-  return cidrMatchCount(nets, masks, ip) > 0
+  n = nets.len
+  if masks.len < n { n = masks.len }
+  i = 0
+  if n >= 8 {
+    vip8: u32x8 = u32x8.splat(ip)
+    vz8: u32x8 = u32x8.zero()
+    while i + 8 <= n {
+      vn8: u32x8 = u32x8.load(nets, i)
+      vm8: u32x8 = u32x8.load(masks, i)
+      m8: boolx8 = vip8.and(vm8).xor(vn8) == vz8
+      if m8.any() { return true }
+      i += 8
+    }
+  }
+  if i + 4 <= n {
+    vip4: u32x4 = u32x4.splat(ip)
+    vz4: u32x4 = u32x4.zero()
+    while i + 4 <= n {
+      vn4: u32x4 = u32x4.load(nets, i)
+      vm4: u32x4 = u32x4.load(masks, i)
+      m4: boolx4 = vip4.and(vm4).xor(vn4) == vz4
+      if m4.any() { return true }
+      i += 4
+    }
+  }
+  while i < n {
+    if ip.and(masks[i]).xor(nets[i]) == 0 { return true }
+    i += 1
+  }
+  return false
 }
 
-/// AVX2/NEON auto-vectorized 128-bit IPv6 CIDR table match count (0.6 ns/rule on LLVM Native).
+/// Portable 256-bit `u32x8` + `u32x4` SIMD 128-bit IPv6 CIDR table match count across all 3 engines.
 /// Rules are stored in 8 SoA u32[] arrays: network words (n0..n3) and mask words (m0..m3).
 export pure fn cidrV6MatchCount(
   n0: u32[], n1: u32[], n2: u32[], n3: u32[],
@@ -381,19 +423,100 @@ export pure fn cidrV6MatchCount(
   if m2.len < n { n = m2.len }
   if m3.len < n { n = m3.len }
   hits = 0
-  for i in 0..n {
+  i = 0
+  if n >= 8 {
+    va0_8: u32x8 = u32x8.splat(a0)
+    va1_8: u32x8 = u32x8.splat(a1)
+    va2_8: u32x8 = u32x8.splat(a2)
+    va3_8: u32x8 = u32x8.splat(a3)
+    vz8: u32x8 = u32x8.zero()
+    while i + 8 <= n {
+      d0: u32x8 = va0_8.and(u32x8.load(m0, i)).xor(u32x8.load(n0, i))
+      d1: u32x8 = va1_8.and(u32x8.load(m1, i)).xor(u32x8.load(n1, i))
+      d2: u32x8 = va2_8.and(u32x8.load(m2, i)).xor(u32x8.load(n2, i))
+      d3: u32x8 = va3_8.and(u32x8.load(m3, i)).xor(u32x8.load(n3, i))
+      hit8: boolx8 = d0.or(d1).or(d2).or(d3) == vz8
+      hits += hit8.count()
+      i += 8
+    }
+  }
+  if i + 4 <= n {
+    va0_4: u32x4 = u32x4.splat(a0)
+    va1_4: u32x4 = u32x4.splat(a1)
+    va2_4: u32x4 = u32x4.splat(a2)
+    va3_4: u32x4 = u32x4.splat(a3)
+    vz4: u32x4 = u32x4.zero()
+    while i + 4 <= n {
+      e0: u32x4 = va0_4.and(u32x4.load(m0, i)).xor(u32x4.load(n0, i))
+      e1: u32x4 = va1_4.and(u32x4.load(m1, i)).xor(u32x4.load(n1, i))
+      e2: u32x4 = va2_4.and(u32x4.load(m2, i)).xor(u32x4.load(n2, i))
+      e3: u32x4 = va3_4.and(u32x4.load(m3, i)).xor(u32x4.load(n3, i))
+      hit4: boolx4 = e0.or(e1).or(e2).or(e3) == vz4
+      hits += hit4.count()
+      i += 4
+    }
+  }
+  while i < n {
     if a0.and(m0[i]).xor(n0[i]).or(a1.and(m1[i]).xor(n1[i])).or(a2.and(m2[i]).xor(n2[i])).or(a3.and(m3[i]).xor(n3[i])) == 0 {
       hits += 1
     }
+    i += 1
   }
   return hits
 }
 
-/// AVX2/NEON auto-vectorized 128-bit IPv6 CIDR table membership check.
+/// Portable 256-bit `u32x8` + `u32x4` SIMD 128-bit IPv6 CIDR table membership check with immediate early exit.
 export pure fn cidrV6MatchAny(
   n0: u32[], n1: u32[], n2: u32[], n3: u32[],
   m0: u32[], m1: u32[], m2: u32[], m3: u32[],
   a0: int, a1: int, a2: int, a3: int
 ): bool {
-  return cidrV6MatchCount(n0, n1, n2, n3, m0, m1, m2, m3, a0, a1, a2, a3) > 0
+  n = n0.len
+  if n1.len < n { n = n1.len }
+  if n2.len < n { n = n2.len }
+  if n3.len < n { n = n3.len }
+  if m0.len < n { n = m0.len }
+  if m1.len < n { n = m1.len }
+  if m2.len < n { n = m2.len }
+  if m3.len < n { n = m3.len }
+  i = 0
+  if n >= 8 {
+    va0_8: u32x8 = u32x8.splat(a0)
+    va1_8: u32x8 = u32x8.splat(a1)
+    va2_8: u32x8 = u32x8.splat(a2)
+    va3_8: u32x8 = u32x8.splat(a3)
+    vz8: u32x8 = u32x8.zero()
+    while i + 8 <= n {
+      d0: u32x8 = va0_8.and(u32x8.load(m0, i)).xor(u32x8.load(n0, i))
+      d1: u32x8 = va1_8.and(u32x8.load(m1, i)).xor(u32x8.load(n1, i))
+      d2: u32x8 = va2_8.and(u32x8.load(m2, i)).xor(u32x8.load(n2, i))
+      d3: u32x8 = va3_8.and(u32x8.load(m3, i)).xor(u32x8.load(n3, i))
+      hit8: boolx8 = d0.or(d1).or(d2).or(d3) == vz8
+      if hit8.any() { return true }
+      i += 8
+    }
+  }
+  if i + 4 <= n {
+    va0_4: u32x4 = u32x4.splat(a0)
+    va1_4: u32x4 = u32x4.splat(a1)
+    va2_4: u32x4 = u32x4.splat(a2)
+    va3_4: u32x4 = u32x4.splat(a3)
+    vz4: u32x4 = u32x4.zero()
+    while i + 4 <= n {
+      e0: u32x4 = va0_4.and(u32x4.load(m0, i)).xor(u32x4.load(n0, i))
+      e1: u32x4 = va1_4.and(u32x4.load(m1, i)).xor(u32x4.load(n1, i))
+      e2: u32x4 = va2_4.and(u32x4.load(m2, i)).xor(u32x4.load(n2, i))
+      e3: u32x4 = va3_4.and(u32x4.load(m3, i)).xor(u32x4.load(n3, i))
+      hit4: boolx4 = e0.or(e1).or(e2).or(e3) == vz4
+      if hit4.any() { return true }
+      i += 4
+    }
+  }
+  while i < n {
+    if a0.and(m0[i]).xor(n0[i]).or(a1.and(m1[i]).xor(n1[i])).or(a2.and(m2[i]).xor(n2[i])).or(a3.and(m3[i]).xor(n3[i])) == 0 {
+      return true
+    }
+    i += 1
+  }
+  return false
 }
