@@ -771,7 +771,19 @@ class WasmFnEmitter {
   private emitSimdBufPtrLen(e: Expr): { dpLocal: number; lenLocal: number } {
     const dpLocal = this.allocLocal(I32);
     const lenLocal = this.allocLocal(I32);
+    if (e.kind === "bytes_lit") {
+      const info = this.pool.internSsBytesInfo(e.hex);
+      this.i32(info.dataPtr); this.lset(dpLocal);
+      this.i32(info.byteLen); this.lset(lenLocal);
+      return { dpLocal, lenLocal };
+    }
     if (e.kind === "ident") {
+      const bl = this.localBytesLits.get(e.name);
+      if (bl) {
+        this.i32(bl.dataPtr); this.lset(dpLocal);
+        this.i32(bl.byteLen); this.lset(lenLocal);
+        return { dpLocal, lenLocal };
+      }
       const sb = this.localStrBuilders.get(e.name);
       if (sb) {
         this.lget(sb.ptrSlot); this.lset(dpLocal);
@@ -787,6 +799,19 @@ class WasmFnEmitter {
         }
         this.lget(h.dpSlot); this.lset(dpLocal);
         this.lget(h.lenSlot); this.lset(lenLocal);
+        return { dpLocal, lenLocal };
+      }
+      const locElem = this.localNumArrays.get(e.name);
+      if (locElem && locElem !== "u8") {
+        const ptr = this.allocLocal(I32);
+        this.emitValExpr(e);
+        this.op(OP_I32_WRAP_I64);
+        this.ltee(ptr);
+        this.i32Load(4);
+        this.lset(lenLocal);
+        this.lget(ptr);
+        this.i32Load(20);
+        this.lset(dpLocal);
         return { dpLocal, lenLocal };
       }
     }

@@ -412,6 +412,10 @@ export class LlvmSimdEmitter {
 
           if (rvi) {
             if (p === "and" || p === "or" || p === "xor") {
+              if ((p === "or" || p === "xor") && !rvi.isFloat && expr.args.length === 1) {
+                const rot = this.tryEmitSimdRotate(obj, expr.args[0]!, rvi);
+                if (rot) return rot;
+              }
               const a = this.emitSimdExpr(obj, rvi.name);
               const b = this.emitVecOrSplat(expr.args[0]!, rvi);
               const r = this.h.fresh("sbw");
@@ -548,6 +552,45 @@ export class LlvmSimdEmitter {
     throw new Error(`LLVM SIMD: unsupported expression kind '${expr.kind}' for type '${ty}'`);
   }
 
+  /** Automatic rotate peephole: `x.shl(k).or(x.shr.u(W-k))` / `x.shr.u(k).or(x.shl(W-k))` -> `@llvm.fshl`. */
+  private tryEmitSimdRotate(lhs: Expr, rhs: Expr, rvi: SimdVectorInfo): string | null {
+    const matchShift = (e: Expr): { ident: string; dir: "shl" | "lshr"; k: number } | null => {
+      if (e.kind !== "call" || e.namedArgs.length > 0 || e.args.length !== 1) return null;
+      const arg = e.args[0]!;
+      if (arg.kind !== "int" || !Number.isInteger(arg.value)) return null;
+      const k = arg.value;
+      if (k <= 0 || k >= rvi.elemBits) return null;
+      if (e.callee.kind !== "prop") return null;
+      if (e.callee.prop === "shl" && e.callee.object.kind === "ident") {
+        return { ident: e.callee.object.name, dir: "shl", k };
+      }
+      if (e.callee.prop === "shr" && !rvi.isSigned && e.callee.object.kind === "ident") {
+        return { ident: e.callee.object.name, dir: "lshr", k };
+      }
+      if (
+        e.callee.prop === "u" &&
+        e.callee.object.kind === "prop" &&
+        e.callee.object.prop === "shr" &&
+        e.callee.object.object.kind === "ident"
+      ) {
+        return { ident: e.callee.object.object.name, dir: "lshr", k };
+      }
+      return null;
+    };
+    const m1 = matchShift(lhs);
+    const m2 = matchShift(rhs);
+    if (!m1 || !m2 || m1.ident !== m2.ident || m1.dir === m2.dir || m1.k + m2.k !== rvi.elemBits) return null;
+    const shlAmt = m1.dir === "shl" ? m1.k : m2.k;
+    const targetExpr: Expr = { kind: "ident", name: m1.ident, span: lhs.span };
+    const a = this.emitSimdExpr(targetExpr, rvi.name);
+    const kVec = this.emitSplatVal(String(shlAmt), rvi);
+    const intr = `@llvm.fshl.${llvmIntrinsicSuffix(rvi)}`;
+    this.h.declareIntrinsic(`declare ${rvi.llvmVec} ${intr}(${rvi.llvmVec}, ${rvi.llvmVec}, ${rvi.llvmVec})`);
+    const r = this.h.fresh("srot");
+    this.h.emit(`${r} = call ${rvi.llvmVec} ${intr}(${rvi.llvmVec} ${a}, ${rvi.llvmVec} ${a}, ${rvi.llvmVec} ${kVec})`);
+    return r;
+  }
+
   private emitShiftAmountVec(arg: Expr, vi: SimdVectorInfo): string {
     const raw = this.emitVecOrSplat(arg, vi);
     const mask = this.emitSplatVal(String(vi.elemBits - 1), vi);
@@ -559,20 +602,30 @@ export class LlvmSimdEmitter {
   private emitLoad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr): string {
     const { dpReg, lenReg } = this.h.emitBufPtrLen(srcExpr);
     const idx = this.h.emitI32Expr(idxExpr);
-    const ge0 = this.h.fresh("sl_ge0");
-    const end = this.h.fresh("sl_end");
-    const leLen = this.h.fresh("sl_le");
-    const ok = this.h.fresh("sl_ok");
-    const okLbl = this.h.freshLabel("sl_ok");
-    const trapLbl = this.h.freshLabel("sl_oob");
-    this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
-    this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
-    this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
-    this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
-    this.h.emitTerm(`br i1 ${ok}, label %${okLbl}, label %${trapLbl}`);
-    this.h.label(trapLbl);
-    this.h.emitOobTrap();
-    this.h.label(okLbl);
+    const constSafe =
+      idxExpr.kind === "int" &&
+      Number.isInteger(idxExpr.value) &&
+      idxExpr.value >= 0 &&
+      /^\d+$/.test(lenReg) &&
+      idxExpr.value + vi.lanes <= Number(lenReg);
+    if (!constSafe) {
+      const ge0 = this.h.fresh("sl_ge0");
+      const end = this.h.fresh("sl_end");
+      const leLen = this.h.fresh("sl_le");
+      const ok = this.h.fresh("sl_ok");
+      const exp = this.h.fresh("sl_exp");
+      const okLbl = this.h.freshLabel("sl_ok");
+      const trapLbl = this.h.freshLabel("sl_oob");
+      this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
+      this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
+      this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
+      this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
+      this.h.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${ok}, i1 true)`);
+      this.h.emitTerm(`br i1 ${exp}, label %${okLbl}, label %${trapLbl}`);
+      this.h.label(trapLbl);
+      this.h.emitOobTrap();
+      this.h.label(okLbl);
+    }
     const ptr = this.h.fresh("sl_p");
     const res = this.h.fresh("sl_v");
     this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
@@ -820,20 +873,31 @@ export class LlvmSimdEmitter {
       const vec = this.emitSimdExpr(expr.callee.object, vi.name);
       const { dpReg, lenReg } = this.h.emitBufPtrLen(expr.args[0]!);
       const idx = this.h.emitI32Expr(expr.args[1]!);
-      const ge0 = this.h.fresh("ss_ge0");
-      const end = this.h.fresh("ss_end");
-      const leLen = this.h.fresh("ss_le");
-      const ok = this.h.fresh("ss_ok");
-      const okLbl = this.h.freshLabel("ss_ok");
-      const trapLbl = this.h.freshLabel("ss_oob");
-      this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
-      this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
-      this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
-      this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
-      this.h.emitTerm(`br i1 ${ok}, label %${okLbl}, label %${trapLbl}`);
-      this.h.label(trapLbl);
-      this.h.emitOobTrap();
-      this.h.label(okLbl);
+      const idxArg = expr.args[1]!;
+      const constSafe =
+        idxArg.kind === "int" &&
+        Number.isInteger(idxArg.value) &&
+        idxArg.value >= 0 &&
+        /^\d+$/.test(lenReg) &&
+        idxArg.value + vi.lanes <= Number(lenReg);
+      if (!constSafe) {
+        const ge0 = this.h.fresh("ss_ge0");
+        const end = this.h.fresh("ss_end");
+        const leLen = this.h.fresh("ss_le");
+        const ok = this.h.fresh("ss_ok");
+        const exp = this.h.fresh("ss_exp");
+        const okLbl = this.h.freshLabel("ss_ok");
+        const trapLbl = this.h.freshLabel("ss_oob");
+        this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
+        this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
+        this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
+        this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
+        this.h.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${ok}, i1 true)`);
+        this.h.emitTerm(`br i1 ${exp}, label %${okLbl}, label %${trapLbl}`);
+        this.h.label(trapLbl);
+        this.h.emitOobTrap();
+        this.h.label(okLbl);
+      }
       const ptr = this.h.fresh("ss_p");
       this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
       this.h.emit(`store ${vi.llvmVec} ${vec}, ptr ${ptr}, align 1`);

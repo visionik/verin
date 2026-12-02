@@ -1947,6 +1947,34 @@ pure fn eq32(a: bytes, b: bytes): bool {
   return d[0].or(d[1]).or(d[2]).or(d[3]) == 0
 }
 
+/// Constant-time byte-sequence equality (`crypto.eq(a, b)`).
+/// Processes 32 bytes/iter via `u8x32` XOR+OR reduction with zero data-dependent branches on equal lengths.
+export pure fn eq(aIn: any, bIn: any): bool {
+  a = bytes(aIn)
+  b = bytes(bIn)
+  n = a.len
+  if n != b.len { return false }
+  if n == 32 { return eq32(a, b) }
+  i = 0
+  acc32: u8x32 = u8x32.zero()
+  while i + 32 <= n {
+    acc32 = acc32.or(u8x32.load(a, i).xor(u8x32.load(b, i)))
+    i += 32
+  }
+  acc16: u8x16 = acc32.lo().or(acc32.hi())
+  if i + 16 <= n {
+    acc16 = acc16.or(u8x16.load(a, i).xor(u8x16.load(b, i)))
+    i += 16
+  }
+  w: u32x4 = acc16.as.u32x4()
+  diff = w[0].or(w[1]).or(w[2]).or(w[3])
+  while i < n {
+    diff = diff.or(a[i].xor(b[i]))
+    i += 1
+  }
+  return diff == 0
+}
+
 pure fn edUnpackneg(ws: i32[], r: int, pk: bytes, tmp: int): bool {
   t = tmp; chk = tmp + 16; num = tmp + 32; den = tmp + 48
   den2 = tmp + 64; den4 = tmp + 80; den6 = tmp + 96

@@ -500,6 +500,8 @@ class LlvmFnBuilder {
   private simdEmitter!: LlvmSimdEmitter;
   private localSlots = new Map<string, { ptr: string; ty: "f64" | "u32" | "i64" | "i1" | "val" | "sval"; structName?: string }>();
   private hoistedStrParams = new Map<string, { valReg: string; dpReg: string; lenReg: string; isStrReg: string }>();
+  private hoistedTbufParams = new Map<string, { dpReg: string; lenReg: string }>();
+  private currentParamNames = new Set<string>();
   private hoistedFuelLoops = new Set<Stmt>();
   private suppressFuelDepth = 0;
   private numericLocalNames = new Set<string>();
@@ -761,7 +763,7 @@ class LlvmFnBuilder {
       declareIntrinsic: (decl) => self.autoStructs.extraIntrinsics.add(decl),
       emitBufPtrLen: (e) => self.emitSimdBufPtrLen(e),
       emitOobTrap: () => {
-        self.emit(`call void @verin_trap_fuel(ptr %m)`);
+        self.emit(`call void @verin_trap_fuel(ptr %m) cold`);
         self.emitTerm(`unreachable`);
       },
       get simdTarget() { return self.autoStructs.simdTarget; },
@@ -828,11 +830,37 @@ class LlvmFnBuilder {
   }
 
   private emitSimdBufPtrLen(e: Expr): { dpReg: string; lenReg: string } {
+    if (e.kind === "bytes_lit") {
+      const info = this.strings.internBytes(e.hex);
+      return { dpReg: info.sym, lenReg: String(info.byteLen) };
+    }
     if (e.kind === "ident") {
+      const bl = this.localBytesLits.get(e.name);
+      if (bl) return { dpReg: bl.sym, lenReg: String(bl.byteLen) };
       const hs = this.hoistedStrParams.get(e.name);
       if (hs) return { dpReg: hs.dpReg, lenReg: hs.lenReg };
+      const ht = this.hoistedTbufParams.get(e.name);
+      if (ht) return { dpReg: ht.dpReg, lenReg: ht.lenReg };
       const sa = this.localStackArrays.get(e.name);
       if (sa) return { dpReg: sa.ptr, lenReg: String(sa.len) };
+      const arrElem = this.localNumArrayElem.get(e.name);
+      if (arrElem && (!this.currentParamNames.has(e.name) || arrElem !== "u8")) {
+        // Known VerinTypedBuf (never VerinStr): 4 straight-line instructions, zero tag-branch diamond!
+        const val = this.emitExpr(e);
+        const raw = this.fresh("sbl_raw");
+        const basePtr = this.fresh("sbl_bp");
+        const tlp = this.fresh("sbl_tlp");
+        const lenReg = this.fresh("sbl_len");
+        const tdp = this.fresh("sbl_tdp");
+        const dpReg = this.fresh("sbl_dp");
+        this.emit(`${raw} = and i64 ${val}, 281474976710655`);
+        this.emit(`${basePtr} = inttoptr i64 ${raw} to ptr`);
+        this.emit(`${tlp} = getelementptr inbounds %VerinTypedBuf, ptr ${basePtr}, i32 0, i32 1`);
+        this.emit(`${lenReg} = load i32, ptr ${tlp}, align 4`);
+        this.emit(`${tdp} = getelementptr inbounds %VerinTypedBuf, ptr ${basePtr}, i32 0, i32 7`);
+        this.emit(`${dpReg} = load ptr, ptr ${tdp}, align 8`);
+        return { dpReg, lenReg };
+      }
     }
     const val = this.emitExpr(e);
     const tag = this.fresh("sbl_tag");
@@ -981,6 +1009,80 @@ class LlvmFnBuilder {
     return { dpReg, lenReg, isStrReg: isStr };
   }
 
+  /** Cycle 40: Hoist `(dp, len)` once at function entry for non-resized TypedBuf/bytes parameters used in SIMD ops. */
+  private emitHoistTbufValue(valReg: string, pfx = "ht", allowStr = false): { dpReg: string; lenReg: string } {
+    const tag = this.fresh(`${pfx}_tag`);
+    const isTb = this.fresh(`${pfx}_istb`);
+    const expTb = this.fresh(`${pfx}_exptb`);
+    const tbLbl = this.freshLabel(`${pfx}_tb`);
+    const elseLbl = this.freshLabel(`${pfx}_else`);
+    const doneLbl = this.freshLabel(`${pfx}_done`);
+    this.emit(`${tag} = and i64 ${valReg}, ${VERIN_TAG_MASK_S}`);
+    this.emit(`${isTb} = icmp eq i64 ${tag}, ${VERIN_TAG_TBUF_S}`);
+    this.emit(`${expTb} = call i1 @llvm.expect.i1(i1 ${isTb}, i1 true)`);
+    this.emitTerm(`br i1 ${expTb}, label %${tbLbl}, label %${elseLbl}`);
+
+    this.label(tbLbl);
+    const raw = this.fresh(`${pfx}_raw`);
+    const tp = this.fresh(`${pfx}_tp`);
+    const tlp = this.fresh(`${pfx}_tlp`);
+    const tlv = this.fresh(`${pfx}_tlv`);
+    const tdp = this.fresh(`${pfx}_tdp`);
+    const tdv = this.fresh(`${pfx}_tdv`);
+    const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+    this.emit(`${raw} = and i64 ${valReg}, 281474976710655`);
+    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+    this.emit(`${tlp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${tlv} = load i32, ptr ${tlp}, align 4${lenMd}`);
+    this.emit(`${tdp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${tdv} = load ptr, ptr ${tdp}, align 8`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    if (allowStr) {
+      this.label(elseLbl);
+      const isStr = this.fresh(`${pfx}_isstr`);
+      const strLbl = this.freshLabel(`${pfx}_str`);
+      const nilLbl = this.freshLabel(`${pfx}_nil`);
+      this.emit(`${isStr} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
+      this.emitTerm(`br i1 ${isStr}, label %${strLbl}, label %${nilLbl}`);
+
+      this.label(strLbl);
+      const sraw = this.fresh(`${pfx}_sraw`);
+      const sp = this.fresh(`${pfx}_sp`);
+      const slp = this.fresh(`${pfx}_slp`);
+      const slv = this.fresh(`${pfx}_slv`);
+      const sdp = this.fresh(`${pfx}_sdp`);
+      const sdv = this.fresh(`${pfx}_sdv`);
+      this.emit(`${sraw} = and i64 ${valReg}, 281474976710655`);
+      this.emit(`${sp} = inttoptr i64 ${sraw} to ptr`);
+      this.emit(`${slp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 1`);
+      this.emit(`${slv} = load i32, ptr ${slp}, align 4${lenMd}`);
+      this.emit(`${sdp} = getelementptr inbounds %VerinStr, ptr ${sp}, i32 0, i32 4`);
+      this.emit(`${sdv} = load ptr, ptr ${sdp}, align 8`);
+      this.emitTerm(`br label %${doneLbl}`);
+
+      this.label(nilLbl);
+      this.emitTerm(`br label %${doneLbl}`);
+
+      this.label(doneLbl);
+      const lenReg = this.fresh(`${pfx}_len`);
+      const dpReg = this.fresh(`${pfx}_dp`);
+      this.emit(`${lenReg} = phi i32 [ ${tlv}, %${tbLbl} ], [ ${slv}, %${strLbl} ], [ 0, %${nilLbl} ]`);
+      this.emit(`${dpReg} = phi ptr [ ${tdv}, %${tbLbl} ], [ ${sdv}, %${strLbl} ], [ null, %${nilLbl} ]`);
+      return { dpReg, lenReg };
+    }
+
+    this.label(elseLbl);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const lenReg = this.fresh(`${pfx}_len`);
+    const dpReg = this.fresh(`${pfx}_dp`);
+    this.emit(`${lenReg} = phi i32 [ ${tlv}, %${tbLbl} ], [ 0, %${elseLbl} ]`);
+    this.emit(`${dpReg} = phi ptr [ ${tdv}, %${tbLbl} ], [ null, %${elseLbl} ]`);
+    return { dpReg, lenReg };
+  }
+
   bindLocals(
     paramRegs: Array<{
       name: string;
@@ -998,6 +1100,9 @@ class LlvmFnBuilder {
     this.localSlots.clear();
     this.constRodataLists.clear();
     this.hoistedStrParams.clear();
+    this.hoistedTbufParams.clear();
+    this.currentParamNames.clear();
+    for (const p of paramRegs) this.currentParamNames.add(p.name);
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
     this.localBytesLits.clear();
@@ -1196,6 +1301,143 @@ class LlvmFnBuilder {
       }
     }
     const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays);
+    // Cycle 40: Scan SIMD buffer param usage & prove non-resizing so TypedBuf/bytes params can be hoisted once at entry.
+    const simdBufParamUsed = new Set<string>();
+    const tbufParamMaybeResized = new Set<string>();
+    const TBUF_RESIZE_METHODS = new Set(["push", "pop", "extend", "consume", "clear", "resize", "append", "shift", "splice"]);
+    const userFnResizeCache = new Map<string, boolean>();
+    const fnMayResizeAnyBuf = (fnName: string, seen = new Set<string>()): boolean => {
+      const hit = userFnResizeCache.get(fnName);
+      if (hit !== undefined) return hit;
+      if (seen.has(fnName)) return false;
+      const decl = this.ir.checked.program.fns.find((f) => f.name === fnName);
+      if (!decl) return true;
+      seen.add(fnName);
+      let res = false;
+      const checkE = (e: Expr | undefined) => {
+        if (!e || res) return;
+        switch (e.kind) {
+          case "call":
+            if (e.callee.kind === "prop") {
+              let cur: Expr = e.callee;
+              while (cur.kind === "prop") {
+                if (TBUF_RESIZE_METHODS.has(cur.prop)) { res = true; return; }
+                cur = cur.object;
+              }
+              checkE(e.callee);
+            } else if (e.callee.kind === "ident") {
+              if (this.ir.checked.program.fns.some((f) => f.name === e.callee.name)) {
+                if (fnMayResizeAnyBuf(e.callee.name, seen)) { res = true; return; }
+              }
+            } else {
+              checkE(e.callee);
+            }
+            for (const a of e.args) checkE(a);
+            for (const na of e.namedArgs) checkE(na.value);
+            break;
+          case "prop": checkE(e.object); break;
+          case "index": checkE(e.object); if (e.index.kind !== "range") checkE(e.index); else { if (e.index.start) checkE(e.index.start); if (e.index.end) checkE(e.index.end); } break;
+          case "binary": checkE(e.left); checkE(e.right); break;
+          case "unary": checkE(e.operand); break;
+          case "ternary": checkE(e.cond); checkE(e.thenExpr); checkE(e.elseExpr); break;
+          case "list": for (const el of e.items) checkE(el); break;
+          case "record": for (const f of e.entries) checkE(f.value); break;
+          case "struct_lit": for (const f of e.entries) checkE(f.value); break;
+          case "struct_with": checkE(e.base); for (const f of e.entries) checkE(f.value); break;
+          default: break;
+        }
+      };
+      const checkS = (ss: Stmt[]) => {
+        for (const s of ss) {
+          if (res) return;
+          if (s.kind === "assign") checkE(s.value);
+          else if (s.kind === "index_assign") { checkE(s.target); checkE(s.index); checkE(s.value); }
+          else if (s.kind === "prop_assign") { checkE(s.object); checkE(s.value); }
+          else if (s.kind === "expr") checkE(s.expr);
+          else if (s.kind === "return" && s.value) checkE(s.value);
+          else if (s.kind === "if") { checkE(s.cond); checkS(s.thenBranch); checkS(s.elseBranch); }
+          else if (s.kind === "for") { checkE(s.iter); checkS(s.body); }
+          else if (s.kind === "while") { checkE(s.cond); checkS(s.body); }
+          else if (s.kind === "repeat") { if (s.count) checkE(s.count); if (s.body) checkS(s.body); }
+          else if (s.kind === "match_stmt") { checkE(s.subject); for (const arm of s.arms) checkS(arm.body); }
+        }
+      };
+      checkS(decl.body);
+      userFnResizeCache.set(fnName, res);
+      return res;
+    };
+    const scanSimdBufE = (e: Expr | undefined) => {
+      if (!e) return;
+      switch (e.kind) {
+        case "call": {
+          if (e.callee.kind === "prop") {
+            const p = e.callee.prop;
+            // Detect SIMD load/store buffer argument (`T.load(buf, i)`, `T.load.pad(buf, i, ...)`, `v.store(buf, i)`, `v.store.part(buf, i, n)`)
+            if (
+              (p === "load" || p === "store") &&
+              e.args.length >= 2 &&
+              e.args[0]!.kind === "ident"
+            ) {
+              simdBufParamUsed.add(e.args[0]!.name);
+            } else if (
+              (p === "pad" || p === "part") &&
+              e.callee.object.kind === "prop" &&
+              (e.callee.object.prop === "load" || e.callee.object.prop === "store") &&
+              e.args.length >= 2 &&
+              e.args[0]!.kind === "ident"
+            ) {
+              simdBufParamUsed.add(e.args[0]!.name);
+            }
+            // Detect resizing methods directly on a param (`buf.push(...)`, `buf.push.byte(...)`, etc.)
+            let root: Expr = e.callee;
+            let sawResize = false;
+            while (root.kind === "prop") {
+              if (TBUF_RESIZE_METHODS.has(root.prop)) sawResize = true;
+              root = root.object;
+            }
+            if (sawResize && root.kind === "ident") tbufParamMaybeResized.add(root.name);
+            scanSimdBufE(e.callee);
+          } else if (e.callee.kind === "ident") {
+            const mayResize = fnMayResizeAnyBuf(e.callee.name);
+            if (mayResize) {
+              for (const a of e.args) {
+                if (a.kind === "ident") tbufParamMaybeResized.add(a.name);
+              }
+            }
+          } else {
+            scanSimdBufE(e.callee);
+          }
+          for (const a of e.args) scanSimdBufE(a);
+          for (const na of e.namedArgs) scanSimdBufE(na.value);
+          break;
+        }
+        case "prop": scanSimdBufE(e.object); break;
+        case "index": scanSimdBufE(e.object); if (e.index.kind !== "range") scanSimdBufE(e.index); else { if (e.index.start) scanSimdBufE(e.index.start); if (e.index.end) scanSimdBufE(e.index.end); } break;
+        case "binary": scanSimdBufE(e.left); scanSimdBufE(e.right); break;
+        case "unary": scanSimdBufE(e.operand); break;
+        case "ternary": scanSimdBufE(e.cond); scanSimdBufE(e.thenExpr); scanSimdBufE(e.elseExpr); break;
+        case "list": for (const el of e.items) scanSimdBufE(el); break;
+        case "record": for (const f of e.entries) scanSimdBufE(f.value); break;
+        case "struct_lit": for (const f of e.entries) scanSimdBufE(f.value); break;
+        case "struct_with": scanSimdBufE(e.base); for (const f of e.entries) scanSimdBufE(f.value); break;
+        default: break;
+      }
+    };
+    const scanSimdBufS = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign") scanSimdBufE(s.value);
+        else if (s.kind === "index_assign") { scanSimdBufE(s.target); scanSimdBufE(s.index); scanSimdBufE(s.value); }
+        else if (s.kind === "prop_assign") { scanSimdBufE(s.object); scanSimdBufE(s.value); }
+        else if (s.kind === "expr") scanSimdBufE(s.expr);
+        else if (s.kind === "return" && s.value) scanSimdBufE(s.value);
+        else if (s.kind === "if") { scanSimdBufE(s.cond); scanSimdBufS(s.thenBranch); scanSimdBufS(s.elseBranch); }
+        else if (s.kind === "for") { scanSimdBufE(s.iter); scanSimdBufS(s.body); }
+        else if (s.kind === "while") { scanSimdBufE(s.cond); scanSimdBufS(s.body); }
+        else if (s.kind === "repeat") { if (s.count) scanSimdBufE(s.count); if (s.body) scanSimdBufS(s.body); }
+        else if (s.kind === "match_stmt") { scanSimdBufE(s.subject); for (const arm of s.arms) scanSimdBufS(arm.body); }
+      }
+    };
+    scanSimdBufS(stmts);
     for (const p of paramRegs) {
       if (p.isMutPtr || p.abi === "mutptr") {
         this.localSlots.set(p.name, { ptr: p.reg, ty: "val" });
@@ -1247,6 +1489,18 @@ class LlvmFnBuilder {
             lenReg: h.lenReg,
             isStrReg: h.isStrReg,
           });
+        } else {
+          const arrElem = llvmNumericArrayElemType(p.typeName);
+          if (
+            arrElem &&
+            !assignedNames.has(p.name) &&
+            !mutRefPassedAll.has(p.name) &&
+            simdBufParamUsed.has(p.name) &&
+            !tbufParamMaybeResized.has(p.name)
+          ) {
+            const ht = this.emitHoistTbufValue(p.reg, `ht_${sanitizeSym(p.name)}`, arrElem === "u8");
+            this.hoistedTbufParams.set(p.name, ht);
+          }
         }
       }
       if (p.typeName) {
@@ -2357,6 +2611,8 @@ class LlvmFnBuilder {
     this.localSlots.clear();
     this.constRodataLists.clear();
     this.hoistedStrParams.clear();
+    this.hoistedTbufParams.clear();
+    this.currentParamNames.clear();
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
     this.localBytesLits.clear();

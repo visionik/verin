@@ -481,6 +481,7 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "u8.is.alnum": { mod: "bytes", fn: "isAlnum", minArgs: 1, maxArgs: 1 },
   "u8.is.ws": { mod: "bytes", fn: "isWs", minArgs: 1, maxArgs: 1 },
   "u8.is.ascii": { mod: "bytes", fn: "isAsciiByte", minArgs: 1, maxArgs: 1 },
+  "crypto.eq": { mod: "crypto", fn: "eq", minArgs: 2, maxArgs: 2 },
 };
 
 /**

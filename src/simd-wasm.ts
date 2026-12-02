@@ -778,6 +778,10 @@ export class WasmSimdEmitter {
 
           if (rvi) {
             if (p === "and" || p === "or" || p === "xor") {
+              if ((p === "or" || p === "xor") && !rvi.isFloat && expr.args.length === 1) {
+                const rot = this.tryEmitByteRotate(obj, expr.args[0]!, rvi);
+                if (rot) return rot;
+              }
               const a = this.emitSimdToLocals(obj, rvi.name);
               const b = this.emitVecOrSplat(expr.args[0]!, rvi);
               const out = this.allocChunks(rvi.k128);
@@ -1271,6 +1275,55 @@ export class WasmSimdEmitter {
     this.h.emit(stOp, 0x00, 0x00);
     const out = this.allocChunks(vi.k128);
     for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.v128Load(c * 16); this.h.localSet(out[c]!); }
+    return out;
+  }
+
+  /** Automatic byte-aligned rotate peephole: `x.shl(k).or(x.shr.u(W-k))` -> single `i8x16.shuffle` per v128 chunk. */
+  private tryEmitByteRotate(lhs: Expr, rhs: Expr, rvi: SimdVectorInfo): number[] | null {
+    if (rvi.elemBytes < 2) return null;
+    const matchShift = (e: Expr): { ident: string; dir: "shl" | "lshr"; k: number } | null => {
+      if (e.kind !== "call" || e.namedArgs.length > 0 || e.args.length !== 1) return null;
+      const arg = e.args[0]!;
+      if (arg.kind !== "int" || !Number.isInteger(arg.value)) return null;
+      const k = arg.value;
+      if (k <= 0 || k >= rvi.elemBits || (k & 7) !== 0) return null;
+      if (e.callee.kind !== "prop") return null;
+      if (e.callee.prop === "shl" && e.callee.object.kind === "ident") {
+        return { ident: e.callee.object.name, dir: "shl", k };
+      }
+      if (e.callee.prop === "shr" && !rvi.isSigned && e.callee.object.kind === "ident") {
+        return { ident: e.callee.object.name, dir: "lshr", k };
+      }
+      if (
+        e.callee.prop === "u" &&
+        e.callee.object.kind === "prop" &&
+        e.callee.object.prop === "shr" &&
+        e.callee.object.object.kind === "ident"
+      ) {
+        return { ident: e.callee.object.object.name, dir: "lshr", k };
+      }
+      return null;
+    };
+    const m1 = matchShift(lhs);
+    const m2 = matchShift(rhs);
+    if (!m1 || !m2 || m1.ident !== m2.ident || m1.dir === m2.dir || m1.k + m2.k !== rvi.elemBits) return null;
+    const shlBytes = (m1.dir === "shl" ? m1.k : m2.k) >>> 3;
+    const w = rvi.elemBytes;
+    const lanes: number[] = new Array(16);
+    for (let j = 0; j < 16; j++) {
+      const base = Math.floor(j / w) * w;
+      const off = j % w;
+      lanes[j] = base + ((off - shlBytes + w) % w);
+    }
+    const targetExpr: Expr = { kind: "ident", name: m1.ident, span: lhs.span };
+    const a = this.emitSimdToLocals(targetExpr, rvi.name);
+    const out = this.allocChunks(rvi.k128);
+    for (let c = 0; c < rvi.k128; c++) {
+      this.h.localGet(a[c]!);
+      this.h.localGet(a[c]!);
+      this.h.simdShuffle(lanes);
+      this.h.localSet(out[c]!);
+    }
     return out;
   }
 

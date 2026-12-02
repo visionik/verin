@@ -1098,15 +1098,7 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
 
   /* `crypto.*` modern suite */
   if (ns_len == 6 && memcmp(ns, "crypto", 6) == 0) {
-    if (fn_len == 2 && memcmp(fn, "eq", 2) == 0) {
-      const uint8_t *pa = NULL, *pb = NULL; uint32_t na = 0, nb = 0;
-      verin_val_as_bytes(h, a0, &pa, &na); verin_val_as_bytes(h, a1, &pb, &nb);
-      if (na != nb) { *out = VERIN_FALSE; return 1; }
-      volatile uint8_t diff = 0;
-      for (uint32_t i = 0; i < na; i++) diff |= pa[i] ^ pb[i];
-      *out = diff == 0 ? VERIN_TRUE : VERIN_FALSE; return 1;
-    }
-    // blake3 and blake3.bytes migrated to packages/std/crypto.verin
+    // eq, blake3, blake3.bytes migrated to packages/std/crypto.verin
     if (fn_len == 12 && memcmp(fn, "sha256.bytes", 12) == 0) {
       const uint8_t* p = NULL; uint32_t l = 0; verin_val_as_bytes(h, a0, &p, &l);
       uint8_t dig[32]; verin_sha256_raw(p, l, dig);
