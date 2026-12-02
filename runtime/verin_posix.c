@@ -8,7 +8,13 @@
  *   - Each capability namespace is guarded by BOTH compile-time `#ifdef VERIN_CAP_<NAME>`
  *     (link-time exclusion) AND a runtime capability bitmask (`VERIN_POSIX_CAP_MASK`).
  */
+#ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#else
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include "verin_rt.h"
 
 #include <ctype.h>
@@ -397,10 +403,17 @@ static VerinVal px_net_read_line(VerinRtHeader* h, int fd) {
 #endif
 
 #if defined(VERIN_CAP_PROC) || defined(VERIN_CAP_GIT) || defined(VERIN_CAP_SH)
-static void px_set_cloexec(int fd) {
-  if (fd < 0) return;
-  int fl = fcntl(fd, F_GETFD, 0);
-  if (fl >= 0) fcntl(fd, F_SETFD, fl | FD_CLOEXEC);
+static int px_pipe_cloexec(int p[2]) {
+#ifdef __linux__
+  return pipe2(p, O_CLOEXEC);
+#else
+  if (pipe(p) != 0) return -1;
+  for (int i = 0; i < 2; i++) {
+    int fl = fcntl(p[i], F_GETFD, 0);
+    if (fl >= 0) fcntl(p[i], F_SETFD, fl | FD_CLOEXEC);
+  }
+  return 0;
+#endif
 }
 
 static void px_set_fd_nonblock(int fd) {
@@ -561,7 +574,7 @@ static VerinVal px_exec_argv(
   bool err_wrapped = false;
 
   int in_p[2] = { -1, -1 }, out_p[2] = { -1, -1 }, err_p[2] = { -1, -1 };
-  if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
+  if (px_pipe_cloexec(in_p) != 0 || px_pipe_cloexec(out_p) != 0 || px_pipe_cloexec(err_p) != 0) {
     if (in_p[0] >= 0) close(in_p[0]);
     if (in_p[1] >= 0) close(in_p[1]);
     if (out_p[0] >= 0) close(out_p[0]);
@@ -571,9 +584,6 @@ static VerinVal px_exec_argv(
     free(err_ring);
     return px_make_err_cmd_result(h, "pipe() failed", NULL);
   }
-  px_set_cloexec(in_p[1]);
-  px_set_cloexec(out_p[0]);
-  px_set_cloexec(err_p[0]);
 
   signal(SIGPIPE, SIG_IGN);
   pid_t pid = fork();

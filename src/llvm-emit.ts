@@ -176,6 +176,7 @@ class AutoStructPool {
   private list: Array<{ sym: string; fields: string[] }> = [];
   readonly monoPropMap = new Map<string, { descSym: string; slotIdx: number }>();
   readonly polyPropMap = new Map<string, Array<{ descSym: string; slotIdx: number }>>();
+  readonly parThunks: { fns: string[]; nextId: number; used: boolean } = { fns: [], nextId: 0, used: false };
 
   intern(fields: string[]): string {
     const key = fields.join("\0");
@@ -231,6 +232,10 @@ class AutoStructPool {
           break;
         case "transact": case "try_block": case "with_ctx": case "within": case "cd":
           scanStmts(e.body); break;
+        case "concurrent_expr":
+          for (const br of e.branches) scanExpr(br.expr); break;
+        case "lambda":
+          scanExpr(e.body); break;
         case "typed_array":
           scanExpr(e.sizeExpr); scanExpr(e.capExpr); scanExpr(e.initExpr); break;
         default: break;
@@ -7306,15 +7311,164 @@ class LlvmFnBuilder {
         this.emit(`${v} = load i64, ptr ${valSlot}, align 8`);
         return v;
       }
+      case "concurrent_expr":
+        return this.emitConcurrentExpr(expr);
       default:
         return VERIN_NULL;
     }
   }
 
+  private emitParThunkCaptureEnv(): { capNames: string[]; envPtr: string; frozenRegs: string[] } {
+    const capNames = Array.from(this.localSlots.keys());
+    const frozenRegs: string[] = [];
+    if (capNames.length === 0) {
+      return { capNames, envPtr: "null", frozenRegs };
+    }
+    const envArr = this.allocaSlot(`[${capNames.length} x i64]`, "penv_");
+    for (let i = 0; i < capNames.length; i++) {
+      const name = capNames[i]!;
+      const rawV = this.emitExpr({
+        kind: "ident",
+        name,
+        span: { line: 0, col: 0, endLine: 0, endCol: 0, offset: 0, endOffset: 0 },
+      });
+      const fv = this.fresh("pfz");
+      this.emit(`${fv} = call i64 @verin_freeze_shared(ptr null, i64 ${rawV})`);
+      frozenRegs.push(fv);
+      const gep = this.fresh("penvp");
+      this.emit(`${gep} = getelementptr inbounds [${capNames.length} x i64], ptr ${envArr}, i32 0, i32 ${i}`);
+      this.emit(`store i64 ${fv}, ptr ${gep}, align 8`);
+    }
+    return { capNames, envPtr: envArr, frozenRegs };
+  }
+
+  private emitParThunkFn(
+    capNames: string[],
+    bodyExpr: Expr,
+    lambdaParam?: string,
+  ): string {
+    const thunkId = this.autoStructs.parThunks.nextId++;
+    const thunkSym = `@verin_par_thunk_${thunkId}`;
+    const tb = new LlvmFnBuilder(
+      this.ir,
+      this.strings,
+      "i64",
+      true,
+      this.userFnAbis,
+      this.autoStructs,
+      undefined,
+      this.scalarStructs,
+    );
+    // Unpack frozen captured locals from %env and bind them via bindLocals so they aren't cleared
+    const thunkParams: Array<{ name: string; reg: string; abi?: "f64" | "i64" | "i1" | "val" }> = [];
+    for (let i = 0; i < capNames.length; i++) {
+      const name = capNames[i]!;
+      if (name === lambdaParam) continue;
+      const gep = tb.fresh("cgep");
+      const val = tb.fresh("cval");
+      tb.emit(`${gep} = getelementptr inbounds i64, ptr %env, i32 ${i}`);
+      tb.emit(`${val} = load i64, ptr ${gep}, align 8`);
+      thunkParams.push({ name, reg: val, abi: "val" });
+    }
+    if (lambdaParam) {
+      const subjP = tb.fresh("psubjp");
+      const subjV = tb.fresh("psubjv");
+      tb.emit(`${subjP} = getelementptr inbounds %VerinRtHeader, ptr %m, i32 0, i32 9`);
+      tb.emit(`${subjV} = load i64, ptr ${subjP}, align 8`);
+      thunkParams.push({ name: lambdaParam, reg: subjV, abi: "val" });
+    }
+    tb.bindLocals(thunkParams, [{ kind: "expr", expr: bodyExpr, span: bodyExpr.span }]);
+    const rv = tb.emitExpr(bodyExpr);
+    if (!tb.isTerminated()) {
+      tb.emitTerm(`ret i64 ${rv}`);
+    }
+    this.autoStructs.parThunks.fns.push(
+      tb.finish(`define internal i64 ${thunkSym}(ptr noalias %m, ptr %env, i32 %idx)`),
+    );
+    return thunkSym;
+  }
+
+  private emitConcurrentExpr(expr: Extract<Expr, { kind: "concurrent_expr" }>): string {
+    if (expr.underContexts && expr.underContexts.length > 0) {
+      return this.emitExpr({
+        kind: "with_ctx",
+        contexts: expr.underContexts,
+        body: [{ kind: "expr", expr: { ...expr, underContexts: undefined }, span: expr.span }],
+        span: expr.span,
+      });
+    }
+    this.autoStructs.parThunks.used = true;
+    const count = expr.branches.length;
+    if (count === 0) {
+      const rec = this.fresh("paremp");
+      this.emit(`${rec} = call i64 @verin_rec_new(ptr %m)`);
+      return rec;
+    }
+
+    const { capNames, envPtr, frozenRegs } = this.emitParThunkCaptureEnv();
+    const brArr = this.allocaSlot(`[${count} x %VerinParBranch]`, "pbrs_");
+    for (let i = 0; i < count; i++) {
+      const br = expr.branches[i]!;
+      const thunkSym = this.emitParThunkFn(capNames, br.expr);
+      const nameStr = this.strings.intern(br.name);
+      const pName = this.fresh("pbn");
+      const pLen = this.fresh("pbl");
+      const pFn = this.fresh("pbf");
+      const pEnv = this.fresh("pbe");
+      this.emit(`${pName} = getelementptr inbounds [${count} x %VerinParBranch], ptr ${brArr}, i32 0, i32 ${i}, i32 0`);
+      this.emit(`store ptr ${nameStr.sym}, ptr ${pName}, align 8`);
+      this.emit(`${pLen} = getelementptr inbounds [${count} x %VerinParBranch], ptr ${brArr}, i32 0, i32 ${i}, i32 1`);
+      this.emit(`store i32 ${nameStr.byteLen}, ptr ${pLen}, align 4`);
+      this.emit(`${pFn} = getelementptr inbounds [${count} x %VerinParBranch], ptr ${brArr}, i32 0, i32 ${i}, i32 2`);
+      this.emit(`store ptr ${thunkSym}, ptr ${pFn}, align 8`);
+      this.emit(`${pEnv} = getelementptr inbounds [${count} x %VerinParBranch], ptr ${brArr}, i32 0, i32 ${i}, i32 3`);
+      this.emit(`store ptr ${envPtr}, ptr ${pEnv}, align 8`);
+    }
+
+    const szp = this.fresh("pmszp");
+    const sz = this.fresh("pmsz");
+    this.emit(`${szp} = getelementptr %MachineState, ptr null, i32 1`);
+    this.emit(`${sz} = ptrtoint ptr ${szp} to i64`);
+    const nValFields = this.ir.fields.filter((f) => f.irType === "val").length;
+    const offsPtr = nValFields > 0 ? "@verin_par_val_offs" : "null";
+    const poolFn = expr.mode === "race" ? "@verin_pool_race" : "@verin_pool_parallel";
+    const res = this.fresh("parres");
+    this.emit(
+      `${res} = call i64 ${poolFn}(ptr %m, i64 ${sz}, ptr ${offsPtr}, i32 ${nValFields}, ptr ${brArr}, i32 ${count}, i32 0)`,
+    );
+    for (const fv of frozenRegs) {
+      this.emit(`call void @verin_val_release(i64 ${fv})`);
+    }
+    return res;
+  }
+
   private emitCall(expr: Extract<Expr, { kind: "call" }>): string {
-    // Direct built-in calls: int(), str(), len(), in_state()
+    // Direct built-in calls: int(), str(), len(), in_state(), fail(), ok()
     if (expr.callee.kind === "ident") {
       const name = expr.callee.name;
+      if ((name === "fail" || name === "err") && !this.userFnNames.has(name)) {
+        const msgV = expr.args.length >= 1
+          ? this.emitExpr(expr.args[0]!)
+          : (() => {
+              const s = this.strings.intern("failed");
+              const r = this.fresh("fdef");
+              this.emit(`${r} = call i64 @verin_str_lit(ptr %m, ptr ${s.sym}, i32 ${s.byteLen})`);
+              return r;
+            })();
+        const kOk = this.strings.intern("ok");
+        const kErr = this.strings.intern("error");
+        const r = this.fresh("failr");
+        this.emit(`${r} = call i64 @verin_rec_make2(ptr %m, ptr ${kOk.sstrSym}, i64 ${VERIN_FALSE}, ptr ${kErr.sstrSym}, i64 ${msgV})`);
+        return r;
+      }
+      if (name === "ok" && !this.userFnNames.has(name)) {
+        const valV = expr.args.length >= 1 ? this.emitExpr(expr.args[0]!) : VERIN_NULL;
+        const kOk = this.strings.intern("ok");
+        const kVal = this.strings.intern("value");
+        const r = this.fresh("okr");
+        this.emit(`${r} = call i64 @verin_rec_make2(ptr %m, ptr ${kOk.sstrSym}, i64 ${VERIN_TRUE}, ptr ${kVal.sstrSym}, i64 ${valV})`);
+        return r;
+      }
       if (name === "int" && expr.args.length >= 1) {
         const a0 = expr.args[0];
         if (isOptBetEnabled("inline_to_int", true)) {
@@ -9315,6 +9469,29 @@ class LlvmFnBuilder {
 
     const left = this.emitExpr(expr.left);
     if (expr.stage.kind === "verb") {
+      // Native bounded persistent worker pool for `xs | par(x => expr)` (preserves deterministic order)
+      if (expr.stage.name === "par" && expr.stage.args.length >= 1) {
+        this.autoStructs.parThunks.used = true;
+        const arg0 = expr.stage.args[0]!;
+        const lambdaParam = arg0.kind === "lambda" ? arg0.params[0] : undefined;
+        const bodyExpr = arg0.kind === "lambda" ? arg0.body : arg0;
+        const { capNames, envPtr, frozenRegs } = this.emitParThunkCaptureEnv();
+        const thunkSym = this.emitParThunkFn(capNames, bodyExpr, lambdaParam);
+        const szp = this.fresh("pmszp");
+        const sz = this.fresh("pmsz");
+        this.emit(`${szp} = getelementptr %MachineState, ptr null, i32 1`);
+        this.emit(`${sz} = ptrtoint ptr ${szp} to i64`);
+        const nValFields = this.ir.fields.filter((f) => f.irType === "val").length;
+        const offsPtr = nValFields > 0 ? "@verin_par_val_offs" : "null";
+        const res = this.fresh("pmres");
+        this.emit(
+          `${res} = call i64 @verin_pool_par_map(ptr %m, i64 ${sz}, ptr ${offsPtr}, i32 ${nValFields}, i64 ${left}, ptr ${thunkSym}, ptr ${envPtr}, i32 0)`,
+        );
+        for (const fv of frozenRegs) {
+          this.emit(`call void @verin_val_release(i64 ${fv})`);
+        }
+        return res;
+      }
       // Native LLVM loop for `| where(pred)`
       if (expr.stage.name === "where" && expr.stage.args.length === 1) {
         const pred = expr.stage.args[0];
@@ -14838,8 +15015,28 @@ entry:
     `declare void @verin_finish(ptr, i32, i64)`,
     `declare i64 @verin_math_call(ptr, ptr, i32, i64)`,
     `declare i64 @verin_method_call(ptr, ptr, i32, i64, i64)`,
+    ...(autoStructs.parThunks.used
+      ? [
+          ``,
+          `%VerinParBranch = type { ptr, i32, ptr, ptr }`,
+          ...(ir.fields.filter((f) => f.irType === "val").length > 0
+            ? [
+                `@verin_par_val_offs = private unnamed_addr constant [${ir.fields.filter((f) => f.irType === "val").length} x i32] [ ${ir.fields
+                  .filter((f) => f.irType === "val")
+                  .map((f) => `i32 ptrtoint (ptr getelementptr (%MachineState, ptr null, i32 0, i32 ${f.structFieldIdx}) to i32)`)
+                  .join(", ")} ]`,
+              ]
+            : []),
+          `declare i64 @verin_freeze_shared(ptr, i64)`,
+          `declare void @verin_val_release(i64)`,
+          `declare i64 @verin_pool_parallel(ptr, i64, ptr, i32, ptr, i32, i32)`,
+          `declare i64 @verin_pool_race(ptr, i64, ptr, i32, ptr, i32, i32)`,
+          `declare i64 @verin_pool_par_map(ptr, i64, ptr, i32, i64, ptr, ptr, i32)`,
+        ]
+      : []),
     ``,
     ...fnsOut,
+    ...(autoStructs.parThunks.fns.length > 0 ? ["", ...autoStructs.parThunks.fns] : []),
     ``,
     lifecycleIr,
     inputSetters ? `\n${inputSetters}` : "",

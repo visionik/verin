@@ -1045,6 +1045,14 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       posixFlags.push(`-DVERIN_POSIX_CAP_MASK=${mask}u`);
       posixSources.push(join(RUNTIME_DIR, "verin_posix.c"));
     }
+    const needsPool = kind !== "object" && ll.includes("@verin_pool_");
+    if (needsPool) {
+      posixSources.push(join(RUNTIME_DIR, "verin_pool.c"));
+    }
+    const poolLinkFlags = needsPool ? ["-lpthread"] : [];
+    const hasSanitizer =
+      (options.extraCFlags ?? []).some((f) => f.startsWith("-fsanitize=")) ||
+      (options.extraLinkerFlags ?? []).some((f) => f.startsWith("-fsanitize="));
 
     // Step 2: Compile & link `.ll` (+ cached runtime + optional gated POSIX runtime + driver C) with selected LTO mode.
     const ltoLinkFlags: string[] =
@@ -1070,7 +1078,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       ...march,
       ...(options.mode === "raw" ? ["-fno-math-errno"] : []),
       ...(kind !== "object" ? ltoLinkFlags : []),
-      ...(tc.hasLld && kind !== "object" ? ["-fuse-ld=lld"] : []),
+      ...(tc.hasLld && kind !== "object" && !hasSanitizer ? ["-fuse-ld=lld"] : []),
       ...thinCacheFlags,
       "-Wno-override-module",
     ];
@@ -1107,6 +1115,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         rtArtifactPath!,
         ...posixSources,
         "-lm",
+        ...poolLinkFlags,
         ...(options.extraLinkerFlags ?? []),
         "-o",
         options.outPath,
@@ -1128,6 +1137,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         ...posixSources,
         driverPath,
         "-lm",
+        ...poolLinkFlags,
         ...(options.extraLinkerFlags ?? []),
         "-o",
         options.outPath,

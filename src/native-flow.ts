@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -636,7 +636,7 @@ static void enqueue_to_node(
   msg.event[el] = '\\0';
   msg.argc = argc > 8u ? 8u : argc;
   for (uint32_t i = 0; i < msg.argc; i++) {
-    msg.args[i] = verin_clone_durable(NULL, raw_args[i]);
+    msg.args[i] = verin_freeze_shared(NULL, raw_args[i]);
   }
 
   pthread_mutex_lock(&g_sched_mu);
@@ -1546,11 +1546,23 @@ export function buildNativeFlowBinary(
     const effectiveLto: LtoMode = hasSanitizer ? "off" : ltoMode;
     const ltoLinkFlags = effectiveLto === "full" ? ["-flto=full"] : effectiveLto === "thin" ? ["-flto=thin"] : [];
 
-    // Compile runtime, posix layer, and supervisor C driver cleanly
+    // Compile runtime, posix layer, optional worker pool, and supervisor C driver cleanly
     const rtObj = join(workDir, "verin_rt.o");
     const posixObj = join(workDir, "verin_posix.o");
     const supObj = join(workDir, "flow_supervisor.o");
     const cLtoFlag = effectiveLto === "thin" ? ["-flto=thin"] : effectiveLto === "full" ? ["-flto=full"] : [];
+    const needsPool = compiledMachines.some((m) => readFileSync(m.llPath, "utf8").includes("@verin_pool_"));
+    const poolObjs: string[] = [];
+    if (needsPool) {
+      const poolC = join(RUNTIME_DIR, "verin_pool.c");
+      const poolObj = join(workDir, "verin_pool.o");
+      execFileSync(
+        tc.clangPath,
+        ["-std=c11", opt, ...march, ...cLtoFlag, ...extraCFlags, "-c", `-I${RUNTIME_DIR}`, poolC, "-o", poolObj],
+        { stdio: "pipe" },
+      );
+      poolObjs.push(poolObj);
+    }
 
     execFileSync(
       tc.clangPath,
@@ -1593,6 +1605,7 @@ export function buildNativeFlowBinary(
       ...compiledMachines.map((m) => m.llPath),
       rtObj,
       posixObj,
+      ...poolObjs,
       supObj,
       "-lpthread",
       "-lm",

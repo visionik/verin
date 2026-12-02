@@ -4889,21 +4889,36 @@ static void verin_defer_push(VerinRtHeader* h, VerinVal old) {
   h->defer_free[h->defer_len++] = old;
 }
 
+static inline void verin_rc_inc(uint32_t* rc, uint32_t flags) {
+  if (__builtin_expect((flags & VERIN_FLAG_SHARED) != 0u, 0)) {
+    __atomic_fetch_add(rc, 1u, __ATOMIC_RELAXED);
+  } else {
+    (*rc)++;
+  }
+}
+
+static inline bool verin_rc_dec_is_zero(uint32_t* rc, uint32_t flags) {
+  if (__builtin_expect((flags & VERIN_FLAG_SHARED) != 0u, 0)) {
+    return __atomic_sub_fetch(rc, 1u, __ATOMIC_ACQ_REL) == 0u;
+  }
+  return --(*rc) == 0u;
+}
+
 static void verin_release(VerinVal v) {
   if (v < VERIN_TAG_STR) return;
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
-    if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC)) && --s->rc == 0) free(s);
+    if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC)) && verin_rc_dec_is_zero(&s->rc, s->flags)) free(s);
   } else if (verin_is_list_v(v)) {
     VerinList* l = verin_as_list(v);
-    if (!(l->flags & VERIN_STR_ARENA) && --l->rc == 0) {
+    if (!(l->flags & VERIN_STR_ARENA) && verin_rc_dec_is_zero(&l->rc, l->flags)) {
       for (uint32_t i = 0; i < l->len; i++) verin_release(l->items[i]);
       free(l->items);
       free(l);
     }
   } else if (verin_is_rec_v(v)) {
     VerinRec* r = verin_as_rec(v);
-    if (!(r->flags & VERIN_STR_ARENA) && --r->rc == 0) {
+    if (!(r->flags & VERIN_STR_ARENA) && verin_rc_dec_is_zero(&r->rc, r->flags)) {
       if (r->flags & VERIN_REC_MAP) {
         extern void verin_map_free_fwd(VerinRec* r);
         verin_map_free_fwd(r);
@@ -4921,13 +4936,13 @@ static void verin_release(VerinVal v) {
     }
   } else if (verin_is_struct_v(v)) {
     VerinStruct* st = verin_as_struct(v);
-    if (!(st->flags & VERIN_STR_ARENA) && --st->rc == 0) {
+    if (!(st->flags & VERIN_STR_ARENA) && verin_rc_dec_is_zero(&st->rc, st->flags)) {
       for (uint32_t i = 0; i < st->desc->nfields; i++) verin_release(st->fields[i]);
       free(st);
     }
   } else if (verin_is_tbuf_v(v)) {
     VerinTypedBuf* tb = verin_as_tbuf(v);
-    if (!(tb->flags & VERIN_STR_ARENA) && --tb->rc == 0) {
+    if (!(tb->flags & VERIN_STR_ARENA) && verin_rc_dec_is_zero(&tb->rc, tb->flags)) {
       if (tb->elem_kind == VERIN_ELEM_VAL) {
         VerinVal* vp = (VerinVal*)tb->data;
         for (uint32_t i = 0; i < tb->len; i++) verin_release(vp[i]);
@@ -4946,19 +4961,19 @@ static void verin_retain_durable(VerinVal v) {
   if (verin_is_num(v) || verin_is_null(v) || verin_is_bool(v)) return;
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
-    if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC))) s->rc++;
+    if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC))) verin_rc_inc(&s->rc, s->flags);
   } else if (verin_is_list_v(v)) {
     VerinList* l = verin_as_list(v);
-    if (!(l->flags & VERIN_STR_ARENA)) l->rc++;
+    if (!(l->flags & VERIN_STR_ARENA)) verin_rc_inc(&l->rc, l->flags);
   } else if (verin_is_rec_v(v)) {
     VerinRec* r = verin_as_rec(v);
-    if (!(r->flags & VERIN_STR_ARENA)) r->rc++;
+    if (!(r->flags & VERIN_STR_ARENA)) verin_rc_inc(&r->rc, r->flags);
   } else if (verin_is_struct_v(v)) {
     VerinStruct* st = verin_as_struct(v);
-    if (!(st->flags & VERIN_STR_ARENA)) st->rc++;
+    if (!(st->flags & VERIN_STR_ARENA)) verin_rc_inc(&st->rc, st->flags);
   } else if (verin_is_tbuf_v(v)) {
     VerinTypedBuf* tb = verin_as_tbuf(v);
-    if (!(tb->flags & VERIN_STR_ARENA)) tb->rc++;
+    if (!(tb->flags & VERIN_STR_ARENA)) verin_rc_inc(&tb->rc, tb->flags);
   }
 }
 
@@ -4967,32 +4982,32 @@ static void verin_unretain_live(VerinRtHeader* h, VerinVal v) {
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
     if (!(s->flags & (VERIN_STR_ARENA | VERIN_STR_STATIC))) {
-      if (s->rc > 1) s->rc--;
-      else verin_defer_push(h, v);
+      if ((s->flags & VERIN_FLAG_SHARED) || s->rc <= 1) verin_defer_push(h, v);
+      else s->rc--;
     }
   } else if (verin_is_list_v(v)) {
     VerinList* l = verin_as_list(v);
     if (!(l->flags & VERIN_STR_ARENA)) {
-      if (l->rc > 1) l->rc--;
-      else verin_defer_push(h, v);
+      if ((l->flags & VERIN_FLAG_SHARED) || l->rc <= 1) verin_defer_push(h, v);
+      else l->rc--;
     }
   } else if (verin_is_rec_v(v)) {
     VerinRec* r = verin_as_rec(v);
     if (!(r->flags & VERIN_STR_ARENA)) {
-      if (r->rc > 1) r->rc--;
-      else verin_defer_push(h, v);
+      if ((r->flags & VERIN_FLAG_SHARED) || r->rc <= 1) verin_defer_push(h, v);
+      else r->rc--;
     }
   } else if (verin_is_struct_v(v)) {
     VerinStruct* st = verin_as_struct(v);
     if (!(st->flags & VERIN_STR_ARENA)) {
-      if (st->rc > 1) st->rc--;
-      else verin_defer_push(h, v);
+      if ((st->flags & VERIN_FLAG_SHARED) || st->rc <= 1) verin_defer_push(h, v);
+      else st->rc--;
     }
   } else if (verin_is_tbuf_v(v)) {
     VerinTypedBuf* tb = verin_as_tbuf(v);
     if (!(tb->flags & VERIN_STR_ARENA)) {
-      if (tb->rc > 1) tb->rc--;
-      else verin_defer_push(h, v);
+      if ((tb->flags & VERIN_FLAG_SHARED) || tb->rc <= 1) verin_defer_push(h, v);
+      else tb->rc--;
     }
   }
 }
@@ -5003,7 +5018,7 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
     if (s->flags & VERIN_STR_STATIC) return v; /* .rodata constant: zero-cost no-op! */
-    if (!(s->flags & VERIN_STR_ARENA)) { s->rc++; return v; }
+    if (!(s->flags & VERIN_STR_ARENA)) { verin_rc_inc(&s->rc, s->flags); return v; }
     VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u);
     if (!hs) abort();
     char* data = (char*)(hs + 1);
@@ -5018,7 +5033,7 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   }
   if (verin_is_list_v(v)) {
     VerinList* l = verin_as_list(v);
-    if (!(l->flags & VERIN_STR_ARENA)) { l->rc++; return v; }
+    if (!(l->flags & VERIN_STR_ARENA)) { verin_rc_inc(&l->rc, l->flags); return v; }
     VerinList* hl = (VerinList*)malloc(sizeof(VerinList));
     if (!hl) abort();
     hl->rc = 1;
@@ -5031,7 +5046,7 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   }
   if (verin_is_rec_v(v)) {
     VerinRec* r = verin_as_rec(v);
-    if (!(r->flags & VERIN_STR_ARENA)) { r->rc++; return v; }
+    if (!(r->flags & VERIN_STR_ARENA)) { verin_rc_inc(&r->rc, r->flags); return v; }
     /* Single-allocation flat promoted record for small (<= 4 key) records! */
     if (r->flags & VERIN_REC_FLAT) {
       VerinRec* hr = (VerinRec*)malloc(sizeof(VerinRec) + sizeof(VerinRecEntry) * r->len);
@@ -5074,7 +5089,7 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   }
   if (verin_is_struct_v(v)) {
     VerinStruct* st = verin_as_struct(v);
-    if (!(st->flags & VERIN_STR_ARENA)) { st->rc++; return v; }
+    if (!(st->flags & VERIN_STR_ARENA)) { verin_rc_inc(&st->rc, st->flags); return v; }
     uint32_t nf = st->desc->nfields;
     VerinStruct* hs = (VerinStruct*)malloc(sizeof(VerinStruct) + sizeof(VerinVal) * (size_t)nf);
     if (!hs) abort();
@@ -5086,7 +5101,7 @@ VerinVal verin_promote(VerinRtHeader* h, VerinVal v) {
   }
   if (verin_is_tbuf_v(v)) {
     VerinTypedBuf* tb = verin_as_tbuf(v);
-    if (!(tb->flags & VERIN_STR_ARENA)) { tb->rc++; return v; }
+    if (!(tb->flags & VERIN_STR_ARENA)) { verin_rc_inc(&tb->rc, tb->flags); return v; }
     VerinTypedBuf* ht = (VerinTypedBuf*)malloc(sizeof(VerinTypedBuf));
     if (!ht) abort();
     ht->rc = 1;
@@ -5150,7 +5165,7 @@ void verin_rec_set_durable(VerinRtHeader* h, VerinVal* slot, VerinVal kv, VerinV
   if (is_proto_key(key->ptr, key->len)) return;
   if (__builtin_expect(verin_is_rec_v(cur), 1)) {
     VerinRec* r = verin_as_rec(cur);
-    if (__builtin_expect(!(r->flags & VERIN_STR_ARENA) && r->rc == 1, 1)) {
+    if (__builtin_expect(!(r->flags & (VERIN_STR_ARENA | VERIN_FLAG_SHARED)) && r->rc == 1, 1)) {
       if (__builtin_expect((r->flags & VERIN_REC_FLAT) != 0, 0)) {
         verin_rec_rehash(h, r, 8u);
       }
@@ -5201,7 +5216,7 @@ void verin_rec_del_durable(VerinRtHeader* h, VerinVal* slot, VerinVal kv) {
   VerinStr* key = verin_val_to_sstr(h, kv);
   if (__builtin_expect(verin_is_rec_v(cur), 1)) {
     VerinRec* r = verin_as_rec(cur);
-    if (__builtin_expect(!(r->flags & VERIN_STR_ARENA) && r->rc == 1, 1)) {
+    if (__builtin_expect(!(r->flags & (VERIN_STR_ARENA | VERIN_FLAG_SHARED)) && r->rc == 1, 1)) {
       if (__builtin_expect((r->flags & VERIN_REC_FLAT) != 0, 0)) {
         verin_rec_rehash(h, r, 8u);
       }
@@ -5223,7 +5238,7 @@ void verin_list_set_durable(VerinRtHeader* h, VerinVal* slot, VerinVal kv, int32
   VerinVal cur = *slot;
   if (__builtin_expect(verin_is_list_v(cur), 1)) {
     VerinList* l = verin_as_list(cur);
-    if (__builtin_expect(!(l->flags & VERIN_STR_ARENA) && l->rc == 1, 1)) {
+    if (__builtin_expect(!(l->flags & (VERIN_STR_ARENA | VERIN_FLAG_SHARED)) && l->rc == 1, 1)) {
       int32_t idx = verin_unbox_i32(kv);
       if (idx < 0) idx += (int32_t)l->len;
       if (__builtin_expect(idx >= 0 && (uint32_t)idx < l->len, 1)) {
@@ -5255,7 +5270,7 @@ void verin_list_append_durable(VerinRtHeader* h, VerinVal* slot, VerinVal item) 
   VerinVal cur = *slot;
   if (__builtin_expect(verin_is_list_v(cur), 1)) {
     VerinList* l = verin_as_list(cur);
-    if (__builtin_expect(!(l->flags & VERIN_STR_ARENA) && l->rc == 1, 1)) {
+    if (__builtin_expect(!(l->flags & (VERIN_STR_ARENA | VERIN_FLAG_SHARED)) && l->rc == 1, 1)) {
       verin_list_push(h, cur, item);
       return;
     }
@@ -5271,7 +5286,7 @@ void verin_list_slice1_durable(VerinRtHeader* h, VerinVal* slot) {
   VerinVal cur = *slot;
   if (__builtin_expect(verin_is_list_v(cur), 1)) {
     VerinList* l = verin_as_list(cur);
-    if (__builtin_expect(!(l->flags & VERIN_STR_ARENA) && l->rc == 1, 1)) {
+    if (__builtin_expect(!(l->flags & (VERIN_STR_ARENA | VERIN_FLAG_SHARED)) && l->rc == 1, 1)) {
       if (l->len > 0) {
         verin_defer_push(h, l->items[0]);
         l->len--;
@@ -5287,7 +5302,7 @@ void verin_list_shift_push_durable(VerinRtHeader* h, VerinVal* slot, VerinVal it
   VerinVal cur = *slot;
   if (__builtin_expect(verin_is_list_v(cur), 1)) {
     VerinList* l = verin_as_list(cur);
-    if (__builtin_expect(!(l->flags & VERIN_STR_ARENA) && l->rc == 1 && l->len > 0, 1)) {
+    if (__builtin_expect(!(l->flags & (VERIN_STR_ARENA | VERIN_FLAG_SHARED)) && l->rc == 1 && l->len > 0, 1)) {
       verin_defer_push(h, l->items[0]);
       if (l->len > 1) memmove(l->items, l->items + 1, sizeof(VerinVal) * (l->len - 1u));
       l->items[l->len - 1u] = verin_promote(h, item);
@@ -5306,7 +5321,7 @@ void verin_list_remove_eq_durable(VerinRtHeader* h, VerinVal* slot, VerinVal tar
   VerinVal cur = *slot;
   if (__builtin_expect(verin_is_list_v(cur), 1)) {
     VerinList* l = verin_as_list(cur);
-    if (__builtin_expect(!(l->flags & VERIN_STR_ARENA) && l->rc == 1, 1)) {
+    if (__builtin_expect(!(l->flags & (VERIN_STR_ARENA | VERIN_FLAG_SHARED)) && l->rc == 1, 1)) {
       uint32_t w = 0;
       for (uint32_t i = 0; i < l->len; i++) {
         if (verin_val_eq(l->items[i], target)) {
@@ -8472,6 +8487,166 @@ VERIN_API int64_t verin_rt_within_push_ms(VerinRtHeader* h, double timeout_ms) {
 
 VERIN_API void verin_val_release(VerinVal v) {
   verin_release(v);
+}
+
+VERIN_API void verin_defer_release(VerinRtHeader* h, VerinVal v) {
+  if (!h) {
+    verin_release(v);
+    return;
+  }
+  verin_defer_push(h, v);
+}
+
+VERIN_API int32_t verin_is_shared(VerinVal v) {
+  if (v < VERIN_TAG_STR) return 1;
+  if (verin_is_str(v)) {
+    uint32_t fl = verin_as_str(v)->flags;
+    return (fl & (VERIN_FLAG_SHARED | VERIN_STR_STATIC)) ? 1 : 0;
+  }
+  if (verin_is_list_v(v)) return (verin_as_list(v)->flags & VERIN_FLAG_SHARED) ? 1 : 0;
+  if (verin_is_rec_v(v)) return (verin_as_rec(v)->flags & VERIN_FLAG_SHARED) ? 1 : 0;
+  if (verin_is_struct_v(v)) return (verin_as_struct(v)->flags & VERIN_FLAG_SHARED) ? 1 : 0;
+  if (verin_is_tbuf_v(v)) return (verin_as_tbuf(v)->flags & VERIN_FLAG_SHARED) ? 1 : 0;
+  return 0;
+}
+
+VERIN_API VerinVal verin_freeze_shared(VerinRtHeader* h, VerinVal v) {
+  (void)h;
+  if (v < VERIN_TAG_STR) return v;
+  if (verin_is_str(v)) {
+    VerinStr* s = verin_as_str(v);
+    if (s->flags & VERIN_STR_STATIC) return v;
+    if (s->flags & VERIN_FLAG_SHARED) {
+      __atomic_fetch_add(&s->rc, 1u, __ATOMIC_RELAXED);
+      return v;
+    }
+    VerinStr* hs = (VerinStr*)malloc(sizeof(VerinStr) + (size_t)s->len + 1u);
+    if (!hs) abort();
+    char* data = (char*)(hs + 1);
+    if (s->len > 0) memcpy(data, s->ptr, s->len);
+    data[s->len] = '\0';
+    hs->rc = 1;
+    hs->len = s->len;
+    hs->flags = (s->flags & ~(VERIN_STR_ARENA | VERIN_STR_BUILDER)) | VERIN_FLAG_SHARED;
+    hs->hash = s->hash ? s->hash : fnv1a_32(data, s->len);
+    hs->ptr = data;
+    return verin_tag_ptr(VERIN_TAG_STR, hs);
+  }
+  if (verin_is_list_v(v)) {
+    VerinList* l = verin_as_list(v);
+    if (l->flags & VERIN_FLAG_SHARED) {
+      __atomic_fetch_add(&l->rc, 1u, __ATOMIC_RELAXED);
+      return v;
+    }
+    VerinList* hl = (VerinList*)malloc(sizeof(VerinList));
+    if (!hl) abort();
+    hl->rc = 1;
+    hl->len = l->len;
+    hl->cap = l->len > 8u ? l->len : 8u;
+    hl->flags = VERIN_FLAG_SHARED;
+    hl->items = (VerinVal*)malloc(sizeof(VerinVal) * hl->cap);
+    if (!hl->items) abort();
+    for (uint32_t i = 0; i < l->len; i++) hl->items[i] = verin_freeze_shared(h, l->items[i]);
+    return verin_tag_ptr(VERIN_TAG_LIST, hl);
+  }
+  if (verin_is_rec_v(v)) {
+    VerinRec* r = verin_as_rec(v);
+    if (r->flags & VERIN_FLAG_SHARED) {
+      __atomic_fetch_add(&r->rc, 1u, __ATOMIC_RELAXED);
+      return v;
+    }
+    if (r->flags & VERIN_REC_FLAT) {
+      VerinRec* hr = (VerinRec*)malloc(sizeof(VerinRec) + sizeof(VerinRecEntry) * r->len);
+      if (!hr) abort();
+      VerinRecEntry* ent = (VerinRecEntry*)(hr + 1);
+      hr->rc = 1;
+      hr->len = r->len;
+      hr->used = r->len;
+      hr->cap = r->len;
+      hr->flags = VERIN_REC_FLAT | VERIN_REC_INLINE | VERIN_FLAG_SHARED;
+      hr->entries = ent;
+      for (uint32_t i = 0; i < r->len; i++) {
+        VerinVal fk = verin_freeze_shared(h, verin_tag_ptr(VERIN_TAG_STR, r->entries[i].key));
+        ent[i].key = verin_as_str(fk);
+        ent[i].val = verin_freeze_shared(h, r->entries[i].val);
+        ent[i].hash = ent[i].key->hash;
+        ent[i].state = 1;
+      }
+      return verin_tag_ptr(VERIN_TAG_REC, hr);
+    }
+    VerinRec* hr = (VerinRec*)malloc(sizeof(VerinRec));
+    if (!hr) abort();
+    hr->rc = 1;
+    hr->len = r->len;
+    hr->used = r->len;
+    hr->cap = r->cap;
+    hr->flags = (r->flags & ~(VERIN_STR_ARENA | VERIN_REC_INLINE)) | VERIN_FLAG_SHARED;
+    hr->entries = (VerinRecEntry*)calloc(r->cap, sizeof(VerinRecEntry));
+    if (!hr->entries) abort();
+    uint32_t mask = r->cap - 1u;
+    for (uint32_t i = 0; i < r->cap; i++) {
+      if (r->entries[i].state == 1) {
+        VerinVal fk = verin_freeze_shared(h, verin_tag_ptr(VERIN_TAG_STR, r->entries[i].key));
+        VerinStr* fks = verin_as_str(fk);
+        uint32_t slot = fks->hash & mask;
+        while (hr->entries[slot].state == 1) slot = (slot + 1u) & mask;
+        hr->entries[slot].key = fks;
+        hr->entries[slot].val = verin_freeze_shared(h, r->entries[i].val);
+        hr->entries[slot].hash = fks->hash;
+        hr->entries[slot].state = 1;
+      }
+    }
+    return verin_tag_ptr(VERIN_TAG_REC, hr);
+  }
+  if (verin_is_struct_v(v)) {
+    VerinStruct* st = verin_as_struct(v);
+    if (st->flags & VERIN_FLAG_SHARED) {
+      __atomic_fetch_add(&st->rc, 1u, __ATOMIC_RELAXED);
+      return v;
+    }
+    uint32_t nf = st->desc->nfields;
+    VerinStruct* hs = (VerinStruct*)malloc(sizeof(VerinStruct) + sizeof(VerinVal) * (size_t)nf);
+    if (!hs) abort();
+    hs->rc = 1;
+    hs->flags = VERIN_FLAG_SHARED;
+    hs->desc = st->desc;
+    for (uint32_t i = 0; i < nf; i++) hs->fields[i] = verin_freeze_shared(h, st->fields[i]);
+    return verin_tag_ptr(VERIN_TAG_STRUCT, hs);
+  }
+  if (verin_is_tbuf_v(v)) {
+    VerinTypedBuf* tb = verin_as_tbuf(v);
+    if (tb->flags & VERIN_FLAG_SHARED) {
+      __atomic_fetch_add(&tb->rc, 1u, __ATOMIC_RELAXED);
+      return v;
+    }
+    VerinTypedBuf* ht = (VerinTypedBuf*)malloc(sizeof(VerinTypedBuf));
+    if (!ht) abort();
+    ht->rc = 1;
+    ht->len = tb->len;
+    ht->cap = tb->cap > tb->len ? tb->cap : tb->len;
+    ht->flags = (tb->flags & ~(VERIN_STR_ARENA | VERIN_TBUF_SLICE)) | VERIN_FLAG_SHARED;
+    ht->elem_kind = tb->elem_kind;
+    ht->elem_size = tb->elem_size;
+    ht->_pad = 0;
+    size_t byte_cap = (tb->flags & VERIN_TBUF_BITSET)
+                        ? (((size_t)ht->cap + 63u) >> 6) * sizeof(uint64_t)
+                        : (size_t)ht->cap * (size_t)tb->elem_size;
+    size_t byte_len = (tb->flags & VERIN_TBUF_BITSET)
+                        ? (((size_t)tb->len + 63u) >> 6) * sizeof(uint64_t)
+                        : (size_t)tb->len * (size_t)tb->elem_size;
+    if (byte_cap == 0) byte_cap = 8;
+    ht->data = (uint8_t*)calloc(1, byte_cap);
+    if (!ht->data) abort();
+    if (tb->elem_kind == VERIN_ELEM_VAL) {
+      const VerinVal* src_vals = (const VerinVal*)tb->data;
+      VerinVal* dst_vals = (VerinVal*)ht->data;
+      for (uint32_t i = 0; i < tb->len; i++) dst_vals[i] = verin_freeze_shared(h, src_vals[i]);
+    } else if (byte_len > 0 && tb->data) {
+      memcpy(ht->data, tb->data, byte_len);
+    }
+    return verin_tag_ptr(VERIN_TAG_TBUF, ht);
+  }
+  return v;
 }
 
 VERIN_API void verin_rt_set_trap_jmp(VerinRtHeader* h, void* jmp_buf_ptr) {

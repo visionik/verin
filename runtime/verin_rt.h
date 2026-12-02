@@ -52,6 +52,7 @@ typedef uint64_t VerinVal;
 #define VERIN_TBUF_BITSET 128u
 #define VERIN_REC_MAP     256u
 #define VERIN_REC_LRU     512u
+#define VERIN_FLAG_SHARED 1024u /* Freeze-on-share immutable value: atomic RC + COW on mutation */
 
 typedef struct VerinStr {
   uint32_t rc;
@@ -558,7 +559,10 @@ VerinVal verin_tbuf_heap_pop(VerinRtHeader* h, VerinVal tv);
 VERIN_API int32_t verin_str_copy_out(VerinVal sv, uint8_t* out_buf, size_t cap, size_t* out_len);
 VERIN_API void verin_restore_slot(VerinRtHeader* h, VerinVal* slot, VerinVal val);
 VERIN_API VerinVal verin_clone_durable(VerinRtHeader* dst_h, VerinVal v);
+VERIN_API VerinVal verin_freeze_shared(VerinRtHeader* h, VerinVal v);
+VERIN_API int32_t verin_is_shared(VerinVal v);
 VERIN_API void verin_val_release(VerinVal v);
+VERIN_API void verin_defer_release(VerinRtHeader* h, VerinVal v);
 VERIN_API void verin_rt_clone_header(VerinRtHeader* dst, const VerinRtHeader* src);
 VERIN_API uint32_t verin_rt_emit_count(const VerinRtHeader* h);
 VERIN_API int32_t verin_rt_emit_json(VerinRtHeader* h, uint8_t* out_buf, size_t cap, size_t* out_len);
@@ -582,6 +586,47 @@ VERIN_API int verin_cancel_init(VerinCancelToken* tok, int64_t timeout_ms);
 VERIN_API void verin_cancel_trigger(VerinCancelToken* tok, uint32_t reason);
 VERIN_API uint32_t verin_cancel_reason(const VerinCancelToken* tok);
 VERIN_API void verin_cancel_destroy(VerinCancelToken* tok);
+
+/* Bounded persistent native worker pool (implemented in runtime/verin_pool.c) */
+typedef VerinVal (*VerinParTaskFn)(VerinRtHeader* worker_h, void* env, int32_t idx);
+
+typedef struct VerinParBranch {
+  const char* name;
+  uint32_t name_len;
+  VerinParTaskFn fn;
+  void* env;
+} VerinParBranch;
+
+VERIN_API VerinVal verin_pool_parallel(
+  VerinRtHeader* parent_h,
+  size_t state_size,
+  const uint32_t* val_field_offsets,
+  uint32_t num_val_fields,
+  const VerinParBranch* branches,
+  uint32_t count,
+  int32_t max_workers
+);
+
+VERIN_API VerinVal verin_pool_race(
+  VerinRtHeader* parent_h,
+  size_t state_size,
+  const uint32_t* val_field_offsets,
+  uint32_t num_val_fields,
+  const VerinParBranch* branches,
+  uint32_t count,
+  int32_t max_workers
+);
+
+VERIN_API VerinVal verin_pool_par_map(
+  VerinRtHeader* parent_h,
+  size_t state_size,
+  const uint32_t* val_field_offsets,
+  uint32_t num_val_fields,
+  VerinVal list_v,
+  VerinParTaskFn fn,
+  void* env,
+  int32_t max_workers
+);
 
 /* Formatting / debug */
 void verin_val_print(VerinVal v);
