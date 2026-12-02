@@ -1,8 +1,12 @@
 /// Pure single-source Verin stdlib: High-level string utilities (`packages/std/str.verin`).
 /// Portable `u8x16` SIMD ASCII validation & branchless case folding across all 3 engines.
 
-/// Portable `u8x16` SIMD check whether all bytes in `s` are 7-bit ASCII (< 128).
-export pure fn isAscii(s: str): bool {
+/// Portable `u8x16` SIMD check whether a byte (`int`) or all bytes in a `str` are 7-bit ASCII (< 128).
+export pure fn isAscii(x: any): bool {
+  if x is int || x is float {
+    return x >= 0 && x <= 127
+  }
+  s = str(x)
   n = s.len
   i = 0
   vHi: u8x16 = u8x16.splat(128)
@@ -148,4 +152,28 @@ export pure fn after(s: str, delim: str): str {
   idx = s.indexOf(delim)
   if idx < 0 { return "" }
   return s.slice(idx + delim.len, s.len)
+}
+
+export pure fn hasAny(s: str, needles: any): bool {
+  n = needles.len
+  for i in 0..n {
+    if s.indexOf(needles[i]) >= 0 { return true }
+  }
+  return false
+}
+
+export pure fn startsAny(s: str, prefixes: any): bool {
+  n = prefixes.len
+  for i in 0..n {
+    if s.starts(prefixes[i]) { return true }
+  }
+  return false
+}
+
+export pure fn endsAny(s: str, suffixes: any): bool {
+  n = suffixes.len
+  for i in 0..n {
+    if s.ends(suffixes[i]) { return true }
+  }
+  return false
 }

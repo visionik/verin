@@ -293,3 +293,51 @@ export pure fn xorMask(input: any, maskIn: any): bytes {
   }
   return out
 }
+
+/// ASCII byte predicates (`u8.is.*` and `b'x'.is.*`).
+export pure fn isDigit(b: int): bool {
+  return b >= 48 && b <= 57
+}
+
+export pure fn isHex(b: int): bool {
+  return (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+}
+
+export pure fn isAlpha(b: int): bool {
+  return (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+export pure fn isAlnum(b: int): bool {
+  return (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+export pure fn isWs(b: int): bool {
+  return b == 32 || b == 9 || b == 10 || b == 13
+}
+
+export pure fn isAsciiByte(b: int): bool {
+  return b >= 0 && b <= 127
+}
+
+/// Appends an unsigned LEB128 varint to a mutable `bytes.builder` / `u8[]`.
+export pure fn pushUleb128(tb: any, val: float): any {
+  v = val < 0 ? 0 : math.floor(val)
+  while true {
+    lo = int(v % 128)
+    v = math.floor(v / 128)
+    if v != 0 {
+      tb.push.byte(lo.or(128))
+    } else {
+      tb.push.byte(lo)
+      break
+    }
+  }
+  return tb
+}
+
+/// Appends a ZigZag-encoded signed varint to a mutable `bytes.builder` / `u8[]`.
+export pure fn pushZigzag(tb: any, val: float): any {
+  n = math.floor(val)
+  zz = n >= 0 ? n * 2 : (0 - n) * 2 - 1
+  return pushUleb128(tb, zz)
+}

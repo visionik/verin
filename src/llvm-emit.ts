@@ -8286,13 +8286,6 @@ class LlvmFnBuilder {
         }
       }
       const recv = this.emitExpr(expr.callee.object.object);
-      if (ns === "is" && this.isNumeric(expr.callee.object.object) && ["digit", "hex", "alpha", "alnum", "ws", "ascii"].includes(m)) {
-        const bi = this.emitI32Expr(expr.callee.object.object);
-        const c = this.fresh("u8i"); const b = this.fresh("u8ib");
-        this.emit(`${c} = call i32 @verin_u8_is_${m}(i32 ${bi})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
-      }
       if (ns === "peek" && m === "byte") {
         const v = this.fresh("cpb"); const d = this.fresh("cpbd"); const b = this.fresh("cpbb");
         this.emit(`${v} = call i32 @verin_cursor_peek_byte(i64 ${recv})`);
@@ -15175,12 +15168,6 @@ entry:
     `declare i32 @verin_bitset_first_zero(i64)`,
     `declare i64 @verin_bitset_binop(ptr, i64, i64, i32)`,
     `declare i32 @verin_val_count0(i64)`,
-    `declare i32 @verin_u8_is_digit(i32)`,
-    `declare i32 @verin_u8_is_hex(i32)`,
-    `declare i32 @verin_u8_is_alpha(i32)`,
-    `declare i32 @verin_u8_is_alnum(i32)`,
-    `declare i32 @verin_u8_is_ws(i32)`,
-    `declare i32 @verin_u8_is_ascii(i32)`,
     `declare i64 @verin_bytes_xxhash64(ptr, i64, i64)`,
     `declare i64 @verin_bytes_xor(ptr, i64, i64)`,
     `declare void @verin_tbuf_add_i32(ptr, i64, i32, i32, i64)`,

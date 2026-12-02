@@ -520,12 +520,6 @@ int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle);
 int32_t verin_bytes_starts(VerinRtHeader* h, VerinVal bv, VerinVal pfxv);
 int32_t verin_bytes_ends(VerinRtHeader* h, VerinVal bv, VerinVal sfxv);
 VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv);
-int32_t verin_u8_is_digit(int32_t b);
-int32_t verin_u8_is_hex(int32_t b);
-int32_t verin_u8_is_alpha(int32_t b);
-int32_t verin_u8_is_alnum(int32_t b);
-int32_t verin_u8_is_ws(int32_t b);
-int32_t verin_u8_is_ascii(int32_t b);
 VerinVal verin_cursor_take_digits(VerinRtHeader* h, VerinVal cv);
 VerinVal verin_cursor_take_ident(VerinRtHeader* h, VerinVal cv);
 VerinVal verin_cursor_take_until_any(VerinRtHeader* h, VerinVal cv, VerinVal setv);
@@ -535,8 +529,6 @@ VerinVal verin_cursor_read_u64_hex(VerinVal cv);
 VerinVal verin_cursor_read_uleb128(VerinVal cv);
 VerinVal verin_cursor_read_zigzag(VerinVal cv);
 VerinVal verin_cursor_read_bits(VerinVal cv, int32_t nbits);
-VerinVal verin_tbuf_push_uleb128(VerinRtHeader* h, VerinVal tv, double val);
-VerinVal verin_tbuf_push_zigzag(VerinRtHeader* h, VerinVal tv, double val);
 
 /* Opaque FFI helpers (save/restore/clone/emits) */
 VERIN_API int32_t verin_str_copy_out(VerinVal sv, uint8_t* out_buf, size_t cap, size_t* out_len);

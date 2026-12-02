@@ -3059,18 +3059,6 @@ class WasmFnEmitter {
     if (expr.callee.kind === "prop") {
       const p = expr.callee.prop;
       const obj = expr.callee.object;
-      // u8.is.*
-      if (obj.kind === "prop" && obj.prop === "is" && obj.object.kind === "ident" && obj.object.name === "u8" && expr.args.length === 1) {
-        const fnMap: Record<string, string> = {
-          digit: "verin_u8_is_digit", hex: "verin_u8_is_hex", alpha: "verin_u8_is_alpha",
-          alnum: "verin_u8_is_alnum", ws: "verin_u8_is_ws", ascii: "verin_u8_is_ascii",
-        };
-        if (fnMap[p]) {
-          this.emitI32Expr(expr.args[0]);
-          this.callImp(fnMap[p], [I32], [I32]);
-          return true;
-        }
-      }
       // ip.cidr.has / ip.is.loopback
       if (obj.kind === "prop" && obj.object.kind === "ident" && obj.object.name === "ip") {
         if (obj.prop === "cidr" && p === "has" && expr.args.length === 2) {
@@ -3231,9 +3219,6 @@ class WasmFnEmitter {
         return true;
       }
       if (obj.kind === "prop" && obj.prop === "is" && (p === "int" || p === "blank" || p === "ascii") && expr.args.length === 0) {
-        if (p === "ascii" && this.isNumeric(obj.object)) {
-          this.emitI32Expr(obj.object); this.callImp("verin_u8_is_ascii", [I32], [I32]); return true;
-        }
         const fn = p === "int" ? "verin_str_is_int" : p === "blank" ? "verin_str_is_blank" : "verin_str_is_ascii";
         this.pushM(); this.emitValExpr(obj.object); this.callImp(fn, [I32, I64], [I32]); return true;
       }
@@ -4750,14 +4735,6 @@ class WasmFnEmitter {
       if (mName.startsWith("push.") && mName.slice(5) in ENDIAN_MODES && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.i32(ENDIAN_MODES[mName.slice(5)]); this.emitF64Expr(expr.args[0]);
         this.callImp("verin_tbuf_push_endian", [I32, I64, I32, F64], [I64]); return;
-      }
-      if (mName === "push.uleb128" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitF64Expr(expr.args[0]);
-        this.callImp("verin_tbuf_push_uleb128", [I32, I64, F64], [I64]); return;
-      }
-      if (mName === "push.zigzag" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitF64Expr(expr.args[0]);
-        this.callImp("verin_tbuf_push_zigzag", [I32, I64, F64], [I64]); return;
       }
       if (mName === "pop" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_tbuf_pop", [I32, I64], [I64]); return;

@@ -2055,12 +2055,9 @@ static uint8_t verin_ascii_cls(int32_t b) {
   return c;
 }
 
-int32_t verin_u8_is_digit(int32_t b) { return (verin_ascii_cls(b) & VERIN_CLS_DIGIT) != 0; }
-int32_t verin_u8_is_hex(int32_t b)   { return (verin_ascii_cls(b) & VERIN_CLS_HEX) != 0; }
-int32_t verin_u8_is_alpha(int32_t b) { return (verin_ascii_cls(b) & VERIN_CLS_ALPHA) != 0; }
-int32_t verin_u8_is_alnum(int32_t b) { return (verin_ascii_cls(b) & (VERIN_CLS_ALPHA | VERIN_CLS_DIGIT)) != 0; }
-int32_t verin_u8_is_ws(int32_t b)    { return (verin_ascii_cls(b) & VERIN_CLS_WS) != 0; }
-int32_t verin_u8_is_ascii(int32_t b) { return b >= 0 && b <= 127; }
+// u8.is.* predicates migrated to packages/std/{bytes,str}.verin
+static inline int32_t verin_ascii_is_alpha(int32_t b) { return (verin_ascii_cls(b) & VERIN_CLS_ALPHA) != 0; }
+static inline int32_t verin_ascii_is_alnum(int32_t b) { return (verin_ascii_cls(b) & (VERIN_CLS_ALPHA | VERIN_CLS_DIGIT)) != 0; }
 
 VerinVal verin_cursor_take_digits(VerinRtHeader* h, VerinVal cv) {
   if ((cv & VERIN_TAG_MASK) != VERIN_TAG_CURSOR) return verin_tag_ptr(VERIN_TAG_STR, (void*)&VERIN_EMPTY_STR);
@@ -2110,7 +2107,7 @@ VerinVal verin_cursor_take_ident(VerinRtHeader* h, VerinVal cv) {
   VerinCursor* c = (VerinCursor*)(uintptr_t)(cv & VERIN_PTR_MASK);
   uint32_t start = c->pos, pos = start, len = c->len;
   const uint8_t* p = c->base;
-  if (pos < len && (verin_u8_is_alpha(p[pos]) || p[pos] == '_')) {
+  if (pos < len && (verin_ascii_is_alpha(p[pos]) || p[pos] == '_')) {
     pos++;
 #if defined(__AVX2__)
     if (len - pos >= 32u) {
@@ -2167,7 +2164,7 @@ VerinVal verin_cursor_take_ident(VerinRtHeader* h, VerinVal cv) {
       }
     }
 #endif
-    while (pos < len && (verin_u8_is_alnum(p[pos]) || p[pos] == '_')) pos++;
+    while (pos < len && (verin_ascii_is_alnum(p[pos]) || p[pos] == '_')) pos++;
   }
   c->pos = pos;
   return verin_str_view_arena(h, (const char*)(p + start), pos - start);
@@ -2385,22 +2382,7 @@ VerinVal verin_cursor_read_bits(VerinVal cv, int32_t nbits) {
   return verin_box_f64((double)acc);
 }
 
-VerinVal verin_tbuf_push_uleb128(VerinRtHeader* h, VerinVal tv, double val) {
-  uint64_t v = val < 0.0 ? 0ULL : (uint64_t)val;
-  do {
-    uint8_t b = (uint8_t)(v & 0x7fu);
-    v >>= 7;
-    if (v != 0) b |= 0x80u;
-    tv = verin_tbuf_push_byte(h, tv, b);
-  } while (v != 0);
-  return tv;
-}
-
-VerinVal verin_tbuf_push_zigzag(VerinRtHeader* h, VerinVal tv, double val) {
-  int64_t n = (int64_t)val;
-  uint64_t zz = (uint64_t)((n << 1) ^ (n >> 63));
-  return verin_tbuf_push_uleb128(h, tv, (double)zz);
-}
+// verin_tbuf_push_uleb128 and verin_tbuf_push_zigzag migrated to packages/std/bytes.verin
 
 /* ============================================================================
  * 4. Native `VerinMap` / `VerinLruMap`, `VerinBitSet`, & Typed-Array `bsearch` / `heap`
@@ -3234,19 +3216,12 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
     }
   }
 
-  /* `u8.is.*` byte predicates & `n.has.bit(mask)` on numeric values */
+  /* `n.has.bit(mask)` on numeric values (u8.is.* migrated to packages/std/) */
   if ((target & VERIN_QNAN_MASK) != VERIN_QNAN_MASK) {
-    int32_t b = (int32_t)verin_unbox_f64(target);
     if (fn_len == 7 && memcmp(fn, "has.bit", 7) == 0) {
       *out = (((uint32_t)(int64_t)verin_unbox_f64(target)) & ((uint32_t)(int64_t)verin_unbox_f64(a0))) != 0u ? VERIN_TRUE : VERIN_FALSE;
       return 1;
     }
-    if (fn_len == 8 && memcmp(fn, "is.digit", 8) == 0) { *out = verin_u8_is_digit(b) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-    if (fn_len == 6 && memcmp(fn, "is.hex", 6) == 0) { *out = verin_u8_is_hex(b) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-    if (fn_len == 8 && memcmp(fn, "is.alpha", 8) == 0) { *out = verin_u8_is_alpha(b) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-    if (fn_len == 8 && memcmp(fn, "is.alnum", 8) == 0) { *out = verin_u8_is_alnum(b) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-    if (fn_len == 5 && memcmp(fn, "is.ws", 5) == 0) { *out = verin_u8_is_ws(b) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-    if (fn_len == 8 && memcmp(fn, "is.ascii", 8) == 0) { *out = verin_u8_is_ascii(b) ? VERIN_TRUE : VERIN_FALSE; return 1; }
   }
 
   /* `Cursor` extended scanners */
@@ -3264,40 +3239,7 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
     if (fn_len == 9 && memcmp(fn, "read.bits", 9) == 0) { *out = verin_cursor_read_bits(target, (int32_t)verin_unbox_f64(a0)); return 1; }
   }
 
-  // Typed-array bsearch / heap.push / heap.pop migrated to packages/std/collections.verin
-  if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
-    if ((fn_len == 12 && memcmp(fn, "push.uleb128", 12) == 0) || (fn_len == 11 && memcmp(fn, "push.varint", 11) == 0)) {
-      *out = verin_tbuf_push_uleb128(h, target, verin_unbox_f64(a0)); return 1;
-    }
-    if (fn_len == 11 && memcmp(fn, "push.zigzag", 11) == 0) {
-      *out = verin_tbuf_push_zigzag(h, target, verin_unbox_f64(a0)); return 1;
-    }
-  }
-
-  /* Multi-needle string predicates: `s.has.any(list)`, `s.starts.any(list)`, `s.ends.any(list)` */
-  if ((target & VERIN_TAG_MASK) == VERIN_TAG_STR && (a0 & VERIN_TAG_MASK) == VERIN_TAG_LIST) {
-    if (fn_len == 7 && memcmp(fn, "has.any", 7) == 0) {
-      VerinList* nl = verin_as_list(a0);
-      for (uint32_t i = 0; i < nl->len; i++) {
-        if (verin_str_index_of(h, target, nl->items[i], 0) >= 0) { *out = VERIN_TRUE; return 1; }
-      }
-      *out = VERIN_FALSE; return 1;
-    }
-    if (fn_len == 10 && memcmp(fn, "starts.any", 10) == 0) {
-      VerinList* nl = verin_as_list(a0);
-      for (uint32_t i = 0; i < nl->len; i++) {
-        if (verin_str_starts(h, target, nl->items[i])) { *out = VERIN_TRUE; return 1; }
-      }
-      *out = VERIN_FALSE; return 1;
-    }
-    if (fn_len == 8 && memcmp(fn, "ends.any", 8) == 0) {
-      VerinList* nl = verin_as_list(a0);
-      for (uint32_t i = 0; i < nl->len; i++) {
-        if (verin_str_ends(h, target, nl->items[i])) { *out = VERIN_TRUE; return 1; }
-      }
-      *out = VERIN_FALSE; return 1;
-    }
-  }
+  // bsearch, heap.push/pop, push.uleb128/zigzag, has/starts/ends.any migrated to packages/std/
 
   /* `bytes.*` methods (on `bytes`/VerinTypedBuf, also works on `str` for CRC/hex/base64/xor!) */
   if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF || (target & VERIN_TAG_MASK) == VERIN_TAG_STR) {

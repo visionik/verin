@@ -452,6 +452,12 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "bytes.ends": { mod: "bytes", fn: "ends", minArgs: 2, maxArgs: 2 },
   "bytes.copy": { mod: "bytes", fn: "copy", minArgs: 3, maxArgs: 5 },
   "bytes.xor": { mod: "bytes", fn: "xorMask", minArgs: 2, maxArgs: 2 },
+  "u8.is.digit": { mod: "bytes", fn: "isDigit", minArgs: 1, maxArgs: 1 },
+  "u8.is.hex": { mod: "bytes", fn: "isHex", minArgs: 1, maxArgs: 1 },
+  "u8.is.alpha": { mod: "bytes", fn: "isAlpha", minArgs: 1, maxArgs: 1 },
+  "u8.is.alnum": { mod: "bytes", fn: "isAlnum", minArgs: 1, maxArgs: 1 },
+  "u8.is.ws": { mod: "bytes", fn: "isWs", minArgs: 1, maxArgs: 1 },
+  "u8.is.ascii": { mod: "bytes", fn: "isAsciiByte", minArgs: 1, maxArgs: 1 },
 };
 
 /**
@@ -493,6 +499,19 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "eq": { mod: "bytes", fn: "eq", minArgs: 1, maxArgs: 1 },
   "cmp": { mod: "bytes", fn: "cmp", minArgs: 1, maxArgs: 1 },
   "match": { mod: "glob", fn: "matchCompiled", minArgs: 1, maxArgs: 1 },
+  // Cycle 4: ASCII byte predicates, varint push, multi-needle string predicates
+  "is.digit": { mod: "bytes", fn: "isDigit", minArgs: 0, maxArgs: 0 },
+  "is.hex": { mod: "bytes", fn: "isHex", minArgs: 0, maxArgs: 0 },
+  "is.alpha": { mod: "bytes", fn: "isAlpha", minArgs: 0, maxArgs: 0 },
+  "is.alnum": { mod: "bytes", fn: "isAlnum", minArgs: 0, maxArgs: 0 },
+  "is.ws": { mod: "bytes", fn: "isWs", minArgs: 0, maxArgs: 0 },
+  "is.ascii": { mod: "str", fn: "isAscii", minArgs: 0, maxArgs: 0 },
+  "push.uleb128": { mod: "bytes", fn: "pushUleb128", minArgs: 1, maxArgs: 1 },
+  "push.varint": { mod: "bytes", fn: "pushUleb128", minArgs: 1, maxArgs: 1 },
+  "push.zigzag": { mod: "bytes", fn: "pushZigzag", minArgs: 1, maxArgs: 1 },
+  "has.any": { mod: "str", fn: "hasAny", minArgs: 1, maxArgs: 1 },
+  "starts.any": { mod: "str", fn: "startsAny", minArgs: 1, maxArgs: 1 },
+  "ends.any": { mod: "str", fn: "endsAny", minArgs: 1, maxArgs: 1 },
 };
 
 function extractPropChain(e: Expr): { root: Expr; chain: string[] } {
