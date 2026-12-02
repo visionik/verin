@@ -3442,17 +3442,6 @@ class WasmFnEmitter {
         this.callImp("verin_cursor_skip_while_in", [I32, I64, I64], [I32]);
         return 1;
       }
-      if (obj.kind === "prop" && obj.prop === "find" && (p === "any" || p === "bytes") && (expr.args.length === 1 || expr.args.length === 2)) {
-        this.pushM(); this.emitValExpr(obj.object); this.emitValExpr(expr.args[0]);
-        if (expr.args.length === 2) this.emitI32Expr(expr.args[1]); else this.i32(0);
-        this.callImp(p === "any" ? "verin_bytes_find_any" : "verin_bytes_find_bytes", [I32, I64, I64, I32], [I32]);
-        return 1;
-      }
-      if (p === "bsearch" && expr.args.length === 1) {
-        this.emitValExpr(obj); this.emitF64Expr(expr.args[0]);
-        this.callImp("verin_tbuf_bsearch_val", [I64, F64], [I32]);
-        return 1;
-      }
       if (p === "count" && expr.args.length === 0) {
         this.emitValExpr(obj);
         this.callImp("verin_val_count0", [I64], [I32]);
@@ -4512,16 +4501,6 @@ class WasmFnEmitter {
         this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64);
         return;
       }
-      if (mName === "heap.push" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_tbuf_heap_push", [I32, I64, I64], [I64]);
-        return;
-      }
-      if (mName === "heap.pop" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv);
-        this.callImp("verin_tbuf_heap_pop", [I32, I64], [I64]);
-        return;
-      }
       if ((mName === "and" || mName === "or") && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]); this.i32(mName === "or" ? 1 : 0);
         this.callImp("verin_bitset_binop", [I32, I64, I64, I32], [I64]);
@@ -4838,12 +4817,6 @@ class WasmFnEmitter {
       if (mName === "skip.while.in" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_cursor_skip_while_in", [I32, I64, I64], [I32]);
-        this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64); return;
-      }
-      if ((mName === "find.any" || mName === "find.bytes") && (expr.args.length === 1 || expr.args.length === 2)) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        if (expr.args.length === 2) this.emitI32Expr(expr.args[1]); else this.i32(0);
-        this.callImp(mName === "find.any" ? "verin_bytes_find_any" : "verin_bytes_find_bytes", [I32, I64, I64, I32], [I32]);
         this.op(OP_F64_CONVERT_I32_S, OP_I64_REINTERPRET_F64); return;
       }
       if (mName === "hex.encode" && expr.args.length === 0) {

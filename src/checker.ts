@@ -774,10 +774,11 @@ export function check(rawProgram: Program): CheckedProgram {
       case "try":
         if (
           expr.expr.kind === "call" &&
-          expr.expr.callee.kind === "prop" &&
-          expr.expr.callee.object.kind === "ident" &&
-          expr.expr.callee.object.name === "json" &&
-          (expr.expr.callee.prop === "decode" || expr.expr.callee.prop === "parse")
+          ((expr.expr.callee.kind === "prop" &&
+            expr.expr.callee.object.kind === "ident" &&
+            expr.expr.callee.object.name === "json" &&
+            (expr.expr.callee.prop === "decode" || expr.expr.callee.prop === "parse")) ||
+            (expr.expr.callee.kind === "ident" && expr.expr.callee.name === "__std_json__decode"))
         ) {
           diagnostics.push({
             severity: "warning",
@@ -1205,6 +1206,25 @@ export function check(rawProgram: Program): CheckedProgram {
           message: `View '${viewName}' must be read-only and cannot mutate var '${e.callee.object.object.name}' via '.heap.${m}()'`,
           span: e.span,
         });
+      }
+      for (const a of e.args) checkExprViewPurity(viewName, a);
+    } else if (e.kind === "call" && e.callee.kind === "ident") {
+      const fnName = e.callee.name;
+      if (e.args.length >= 1 && e.args[0]!.kind === "ident" && rootVarNames.has(e.args[0]!.name)) {
+        if (fnName === "__std_collections__heapPush" || fnName === "__std_collections__heapPop") {
+          const m = fnName === "__std_collections__heapPush" ? "push" : "pop";
+          diagnostics.push({
+            severity: "error",
+            message: `View '${viewName}' must be read-only and cannot mutate var '${e.args[0]!.name}' via '.heap.${m}()'`,
+            span: e.span,
+          });
+        } else if (fnName === "__std_bytes__copy") {
+          diagnostics.push({
+            severity: "error",
+            message: `View '${viewName}' must be read-only and cannot mutate var '${e.args[0]!.name}' via '.copy()'`,
+            span: e.span,
+          });
+        }
       }
       for (const a of e.args) checkExprViewPurity(viewName, a);
     } else if (e.kind === "binary") {

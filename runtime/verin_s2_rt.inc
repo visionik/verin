@@ -68,100 +68,7 @@ int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle) {
   return verin_rfind_byte_raw(p, n, (uint8_t)(needle & 0xff));
 }
 
-int32_t verin_bytes_find_bytes(VerinRtHeader* h, VerinVal bv, VerinVal subv, int32_t from) {
-  const uint8_t* p = NULL; uint32_t n = 0;
-  const uint8_t* q = NULL; uint32_t m = 0;
-  verin_val_as_bytes(h, bv, &p, &n);
-  verin_val_as_bytes(h, subv, &q, &m);
-  if (from < 0) from = 0;
-  if (m == 0) return (uint32_t)from <= n ? from : -1;
-  return verin_simd_memmem(p, n, q, m, (uint32_t)from);
-}
-
-int32_t verin_bytes_find_any(VerinRtHeader* h, VerinVal bv, VerinVal setv, int32_t from) {
-  const uint8_t* p = NULL; uint32_t n = 0;
-  const uint8_t* s = NULL; uint32_t m = 0;
-  verin_val_as_bytes(h, bv, &p, &n);
-  verin_val_as_bytes(h, setv, &s, &m);
-  if (from < 0) from = 0;
-  if (m == 0 || (uint32_t)from >= n) return -1;
-  uint32_t i = (uint32_t)from;
-#if defined(__wasm_simd128__)
-  if (m <= 4 && n - i >= 16) {
-    v128_t v0 = wasm_i8x16_splat((int8_t)s[0]);
-    v128_t v1 = wasm_i8x16_splat((int8_t)s[m > 1 ? 1 : 0]);
-    v128_t v2 = wasm_i8x16_splat((int8_t)s[m > 2 ? 2 : 0]);
-    v128_t v3 = wasm_i8x16_splat((int8_t)s[m > 3 ? 3 : 0]);
-    for (; i + 16 <= n; i += 16) {
-      v128_t ch = wasm_v128_load(p + i);
-      v128_t eq = wasm_v128_or(
-        wasm_v128_or(wasm_i8x16_eq(ch, v0), wasm_i8x16_eq(ch, v1)),
-        wasm_v128_or(wasm_i8x16_eq(ch, v2), wasm_i8x16_eq(ch, v3))
-      );
-      int32_t mask = wasm_i8x16_bitmask(eq);
-      if (mask != 0) return (int32_t)(i + (uint32_t)__builtin_ctz((unsigned)mask));
-    }
-    for (; i < n; i++) {
-      uint8_t c = p[i];
-      for (uint32_t k = 0; k < m; k++) if (c == s[k]) return (int32_t)i;
-    }
-    return -1;
-  }
-#elif defined(__AVX2__)
-  if (m <= 4u && n - i >= 32u) {
-    __m256i v0 = _mm256_set1_epi8((char)s[0]);
-    __m256i v1 = _mm256_set1_epi8((char)s[m > 1u ? 1u : 0u]);
-    __m256i v2 = _mm256_set1_epi8((char)s[m > 2u ? 2u : 0u]);
-    __m256i v3 = _mm256_set1_epi8((char)s[m > 3u ? 3u : 0u]);
-    for (; i + 32u <= n; i += 32u) {
-      __m256i ch = _mm256_loadu_si256((const __m256i*)(p + i));
-      __m256i eq = _mm256_or_si256(
-        _mm256_or_si256(_mm256_cmpeq_epi8(ch, v0), _mm256_cmpeq_epi8(ch, v1)),
-        _mm256_or_si256(_mm256_cmpeq_epi8(ch, v2), _mm256_cmpeq_epi8(ch, v3))
-      );
-      uint32_t mask = (uint32_t)_mm256_movemask_epi8(eq);
-      if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
-    }
-    for (; i < n; i++) {
-      uint8_t c = p[i];
-      for (uint32_t k = 0; k < m; k++) if (c == s[k]) return (int32_t)i;
-    }
-    return -1;
-  }
-#elif defined(__SSE2__)
-  if (m <= 4u && n - i >= 16u) {
-    __m128i v0 = _mm_set1_epi8((char)s[0]);
-    __m128i v1 = _mm_set1_epi8((char)s[m > 1u ? 1u : 0u]);
-    __m128i v2 = _mm_set1_epi8((char)s[m > 2u ? 2u : 0u]);
-    __m128i v3 = _mm_set1_epi8((char)s[m > 3u ? 3u : 0u]);
-    for (; i + 16u <= n; i += 16u) {
-      __m128i ch = _mm_loadu_si128((const __m128i*)(p + i));
-      __m128i eq = _mm_or_si128(
-        _mm_or_si128(_mm_cmpeq_epi8(ch, v0), _mm_cmpeq_epi8(ch, v1)),
-        _mm_or_si128(_mm_cmpeq_epi8(ch, v2), _mm_cmpeq_epi8(ch, v3))
-      );
-      uint32_t mask = (uint32_t)_mm_movemask_epi8(eq);
-      if (mask != 0u) return (int32_t)(i + (uint32_t)__builtin_ctz(mask));
-    }
-    for (; i < n; i++) {
-      uint8_t c = p[i];
-      for (uint32_t k = 0; k < m; k++) if (c == s[k]) return (int32_t)i;
-    }
-    return -1;
-  }
-#endif
-#if defined(__AVX2__) || defined(__SSSE3__) || defined(__wasm_simd128__)
-  if (m > 4u && m <= 8u) {
-    uint32_t hit = verin_scan_nibble8_first(p, i, n, s, m, 1);
-    return hit < n ? (int32_t)hit : -1;
-  }
-#endif
-  uint8_t bm[32];
-  memset(bm, 0, sizeof(bm));
-  for (uint32_t k = 0; k < m; k++) bm[s[k] >> 3] |= (uint8_t)(1u << (s[k] & 7u));
-  uint32_t hit = verin_scan_bitmap256_first(p, i, n, bm, 1);
-  return hit < n ? (int32_t)hit : -1;
-}
+// verin_bytes_find_bytes, verin_bytes_find_any migrated to packages/std/bytes.verin
 
 int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle) {
   const uint8_t* p = NULL; uint32_t n = 0;
@@ -198,25 +105,7 @@ int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle) {
   return c;
 }
 
-int32_t verin_bytes_eq(VerinRtHeader* h, VerinVal av, VerinVal bv) {
-  const uint8_t* a = NULL; uint32_t na = 0;
-  const uint8_t* b = NULL; uint32_t nb = 0;
-  verin_val_as_bytes(h, av, &a, &na);
-  verin_val_as_bytes(h, bv, &b, &nb);
-  if (na != nb) return 0;
-  return na == 0 || memcmp(a, b, na) == 0;
-}
-
-int32_t verin_bytes_cmp(VerinRtHeader* h, VerinVal av, VerinVal bv) {
-  const uint8_t* a = NULL; uint32_t na = 0;
-  const uint8_t* b = NULL; uint32_t nb = 0;
-  verin_val_as_bytes(h, av, &a, &na);
-  verin_val_as_bytes(h, bv, &b, &nb);
-  uint32_t n = na < nb ? na : nb;
-  int r = n > 0 ? memcmp(a, b, n) : 0;
-  if (r != 0) return r < 0 ? -1 : 1;
-  return na < nb ? -1 : (na > nb ? 1 : 0);
-}
+// verin_bytes_eq, verin_bytes_cmp migrated to packages/std/bytes.verin
 
 int32_t verin_bytes_starts(VerinRtHeader* h, VerinVal bv, VerinVal pfxv) {
   const uint8_t* p = NULL; uint32_t n = 0;
@@ -3109,196 +2998,7 @@ int32_t verin_val_count0(VerinVal v) {
   return verin_val_len(v);
 }
 
-/* --- Typed-Array `bsearch`, `heap.push`, `heap.pop` (Bet 167: direct specialized i32/f64/u32 loops) --- */
-static int32_t verin_tbuf_bsearch(VerinVal tv, double target) {
-  if ((tv & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
-    VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(tv & VERIN_PTR_MASK);
-    int32_t lo = 0, hi = (int32_t)tb->len - 1;
-    if (tb->elem_kind == VERIN_ELEM_I32) {
-      const int32_t* p = (const int32_t*)tb->data;
-      while (lo <= hi) {
-        int32_t mid = lo + ((hi - lo) >> 1);
-        double v = (double)p[mid];
-        if (v == target) return mid;
-        if (v < target) lo = mid + 1; else hi = mid - 1;
-      }
-      return -(lo + 1);
-    }
-    if (tb->elem_kind == VERIN_ELEM_F64) {
-      const double* p = (const double*)tb->data;
-      while (lo <= hi) {
-        int32_t mid = lo + ((hi - lo) >> 1);
-        double v = p[mid];
-        if (v == target) return mid;
-        if (v < target) lo = mid + 1; else hi = mid - 1;
-      }
-      return -(lo + 1);
-    }
-    if (tb->elem_kind == VERIN_ELEM_U32) {
-      const uint32_t* p = (const uint32_t*)tb->data;
-      while (lo <= hi) {
-        int32_t mid = lo + ((hi - lo) >> 1);
-        double v = (double)p[mid];
-        if (v == target) return mid;
-        if (v < target) lo = mid + 1; else hi = mid - 1;
-      }
-      return -(lo + 1);
-    }
-    while (lo <= hi) {
-      int32_t mid = lo + ((hi - lo) >> 1);
-      double v = verin_tbuf_get_f64(tv, mid);
-      if (v == target) return mid;
-      if (v < target) lo = mid + 1; else hi = mid - 1;
-    }
-    return -(lo + 1);
-  }
-  if ((tv & VERIN_TAG_MASK) == VERIN_TAG_LIST) {
-    VerinList* lst = (VerinList*)(uintptr_t)(tv & VERIN_PTR_MASK);
-    int32_t lo = 0, hi = (int32_t)lst->len - 1;
-    while (lo <= hi) {
-      int32_t mid = lo + ((hi - lo) >> 1);
-      double v = verin_unbox_f64(lst->items[mid]);
-      if (v == target) return mid;
-      if (v < target) lo = mid + 1; else hi = mid - 1;
-    }
-    return -(lo + 1);
-  }
-  return -1;
-}
-
-VerinVal verin_tbuf_heap_push(VerinRtHeader* h, VerinVal tv, VerinVal val) {
-  if ((tv & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
-    tv = verin_tbuf_push(h, tv, val);
-    VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(tv & VERIN_PTR_MASK);
-    int32_t i = (int32_t)tb->len - 1;
-    if (tb->elem_kind == VERIN_ELEM_I32) {
-      int32_t* a = (int32_t*)tb->data;
-      int32_t cur = a[i];
-      while (i > 0) {
-        int32_t p = (i - 1) >> 1;
-        if (a[p] <= cur) break;
-        a[i] = a[p];
-        i = p;
-      }
-      a[i] = cur;
-      return tv;
-    }
-    if (tb->elem_kind == VERIN_ELEM_F64) {
-      double* a = (double*)tb->data;
-      double cur = a[i];
-      while (i > 0) {
-        int32_t p = (i - 1) >> 1;
-        if (a[p] <= cur) break;
-        a[i] = a[p];
-        i = p;
-      }
-      a[i] = cur;
-      return tv;
-    }
-    while (i > 0) {
-      int32_t p = (i - 1) >> 1;
-      if (verin_tbuf_get_f64(tv, p) <= verin_tbuf_get_f64(tv, i)) break;
-      verin_tbuf_swap(tv, p, i);
-      i = p;
-    }
-    return tv;
-  }
-  if ((tv & VERIN_TAG_MASK) == VERIN_TAG_LIST) {
-    tv = verin_list_append_local(h, tv, val);
-    VerinList* lst = (VerinList*)(uintptr_t)(tv & VERIN_PTR_MASK);
-    int32_t i = (int32_t)lst->len - 1;
-    while (i > 0) {
-      int32_t p = (i - 1) >> 1;
-      if (verin_unbox_f64(lst->items[p]) <= verin_unbox_f64(lst->items[i])) break;
-      VerinVal tmp = lst->items[p]; lst->items[p] = lst->items[i]; lst->items[i] = tmp;
-      i = p;
-    }
-    return tv;
-  }
-  return tv;
-}
-
-VerinVal verin_tbuf_heap_pop(VerinRtHeader* h, VerinVal tv) {
-  if ((tv & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
-    VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(tv & VERIN_PTR_MASK);
-    if (tb->len == 0) return VERIN_NULL;
-    if (tb->elem_kind == VERIN_ELEM_I32) {
-      int32_t* a = (int32_t*)tb->data;
-      int32_t top = a[0];
-      int32_t n = (int32_t)(--tb->len);
-      if (n > 0) {
-        int32_t last = a[n];
-        int32_t i = 0;
-        for (;;) {
-          int32_t l = i * 2 + 1;
-          if (l >= n) break;
-          int32_t r = l + 1;
-          int32_t best = (r < n && a[r] < a[l]) ? r : l;
-          if (last <= a[best]) break;
-          a[i] = a[best];
-          i = best;
-        }
-        a[i] = last;
-      }
-      return verin_box_f64((double)top);
-    }
-    if (tb->elem_kind == VERIN_ELEM_F64) {
-      double* a = (double*)tb->data;
-      double top = a[0];
-      int32_t n = (int32_t)(--tb->len);
-      if (n > 0) {
-        double last = a[n];
-        int32_t i = 0;
-        for (;;) {
-          int32_t l = i * 2 + 1;
-          if (l >= n) break;
-          int32_t r = l + 1;
-          int32_t best = (r < n && a[r] < a[l]) ? r : l;
-          if (last <= a[best]) break;
-          a[i] = a[best];
-          i = best;
-        }
-        a[i] = last;
-      }
-      return verin_box_f64(top);
-    }
-    VerinVal top = verin_tbuf_get_i32(h, tv, 0);
-    VerinVal last = verin_tbuf_pop(h, tv);
-    if (tb->len > 0) {
-      verin_tbuf_set_i32(h, tv, 0, last);
-      int32_t i = 0, n = (int32_t)tb->len;
-      for (;;) {
-        int32_t best = i, l = i * 2 + 1, r = l + 1;
-        if (l < n && verin_tbuf_get_f64(tv, l) < verin_tbuf_get_f64(tv, best)) best = l;
-        if (r < n && verin_tbuf_get_f64(tv, r) < verin_tbuf_get_f64(tv, best)) best = r;
-        if (best == i) break;
-        verin_tbuf_swap(tv, i, best);
-        i = best;
-      }
-    }
-    return top;
-  }
-  if ((tv & VERIN_TAG_MASK) == VERIN_TAG_LIST) {
-    VerinList* lst = (VerinList*)(uintptr_t)(tv & VERIN_PTR_MASK);
-    if (lst->len == 0) return VERIN_NULL;
-    VerinVal top = lst->items[0];
-    lst->len--;
-    if (lst->len > 0) {
-      lst->items[0] = lst->items[lst->len];
-      int32_t i = 0, n = (int32_t)lst->len;
-      for (;;) {
-        int32_t best = i, l = i * 2 + 1, r = l + 1;
-        if (l < n && verin_unbox_f64(lst->items[l]) < verin_unbox_f64(lst->items[best])) best = l;
-        if (r < n && verin_unbox_f64(lst->items[r]) < verin_unbox_f64(lst->items[best])) best = r;
-        if (best == i) break;
-        VerinVal tmp = lst->items[i]; lst->items[i] = lst->items[best]; lst->items[best] = tmp;
-        i = best;
-      }
-    }
-    return top;
-  }
-  return VERIN_NULL;
-}
+// Typed-array bsearch, heap.push, heap.pop migrated to packages/std/collections.verin
 
 /* ============================================================================
  * 5. Linear-Time `glob`, Pure `path.*`, & Pure `ip.*` / `cidr`
@@ -3573,11 +3273,7 @@ int32_t verin_glob_match(VerinRtHeader* h, VerinVal patv, VerinVal txtv) {
   VerinStr* t = verin_val_to_sstr(h, txtv);
   return verin_glob_match_raw(p->ptr, p->len, t->ptr, t->len);
 }
-int32_t verin_tbuf_bsearch_val(VerinVal tv, double target) {
-  return verin_tbuf_bsearch(tv, target);
-}
-
-/* path.* and ip.* implementations migrated to packages/std/{path,ip}.verin */
+// bsearch/heap/path/ip migrated to packages/std/
 
 /* ============================================================================
  * 6. Unified S2 Dispatchers (hooked into `verin_cap_call` & `verin_method_call`)
@@ -3861,12 +3557,7 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
     if (fn_len == 9 && memcmp(fn, "read.bits", 9) == 0) { *out = verin_cursor_read_bits(target, (int32_t)verin_unbox_f64(a0)); return 1; }
   }
 
-  /* Typed-array `bsearch` / `heap.push` / `heap.pop` & `bytes.builder` varints */
-  if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF || (target & VERIN_TAG_MASK) == VERIN_TAG_LIST) {
-    if (fn_len == 7 && memcmp(fn, "bsearch", 7) == 0) { *out = verin_box_f64((double)verin_tbuf_bsearch(target, verin_unbox_f64(a0))); return 1; }
-    if (fn_len == 9 && memcmp(fn, "heap.push", 9) == 0) { *out = verin_tbuf_heap_push(h, target, a0); return 1; }
-    if (fn_len == 8 && memcmp(fn, "heap.pop", 8) == 0) { *out = verin_tbuf_heap_pop(h, target); return 1; }
-  }
+  // Typed-array bsearch / heap.push / heap.pop migrated to packages/std/collections.verin
   if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
     if ((fn_len == 12 && memcmp(fn, "push.uleb128", 12) == 0) || (fn_len == 11 && memcmp(fn, "push.varint", 11) == 0)) {
       *out = verin_tbuf_push_uleb128(h, target, verin_unbox_f64(a0)); return 1;
@@ -3907,8 +3598,7 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
       if (fn_len == 4 && memcmp(fn, "find", 4) == 0) { *out = verin_box_f64((double)verin_bytes_find(h, target, (int32_t)verin_unbox_f64(a0), n >= 2 ? (int32_t)verin_unbox_f64(a1) : 0)); return 1; }
       if (fn_len == 9 && memcmp(fn, "find.last", 9) == 0) { *out = verin_box_f64((double)verin_bytes_find_last(h, target, (int32_t)verin_unbox_f64(a0))); return 1; }
       if (fn_len == 5 && memcmp(fn, "count", 5) == 0) { *out = verin_box_f64((double)verin_bytes_count(h, target, (int32_t)verin_unbox_f64(a0))); return 1; }
-      if (fn_len == 2 && memcmp(fn, "eq", 2) == 0) { *out = verin_bytes_eq(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-      if (fn_len == 3 && memcmp(fn, "cmp", 3) == 0) { *out = verin_box_f64((double)verin_bytes_cmp(h, target, a0)); return 1; }
+      // eq, cmp migrated to packages/std/bytes.verin
       if (fn_len == 6 && memcmp(fn, "starts", 6) == 0) { *out = verin_bytes_starts(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
       if (fn_len == 4 && memcmp(fn, "ends", 4) == 0) { *out = verin_bytes_ends(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
       if (fn_len == 4 && memcmp(fn, "copy", 4) == 0) {
@@ -3917,8 +3607,7 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
         return 1;
       }
     }
-    if (fn_len == 10 && memcmp(fn, "find.bytes", 10) == 0) { *out = verin_box_f64((double)verin_bytes_find_bytes(h, target, a0, n >= 2 ? (int32_t)verin_unbox_f64(a1) : 0)); return 1; }
-    if (fn_len == 8 && memcmp(fn, "find.any", 8) == 0) { *out = verin_box_f64((double)verin_bytes_find_any(h, target, a0, n >= 2 ? (int32_t)verin_unbox_f64(a1) : 0)); return 1; }
+    // find.bytes, find.any migrated to packages/std/bytes.verin
     if (fn_len == 3 && memcmp(fn, "xor", 3) == 0) { *out = verin_bytes_xor(h, target, a0); return 1; }
     // hex.encode, base64.encode, utf8.valid, crc32, crc32c, xxhash32 migrated to packages/std/
     if (fn_len == 8 && memcmp(fn, "xxhash64", 8) == 0) { *out = verin_bytes_xxhash64(h, target, n >= 1 ? (uint64_t)verin_unbox_f64(a0) : 0ULL); return 1; }

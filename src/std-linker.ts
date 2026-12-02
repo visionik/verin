@@ -437,12 +437,27 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "str.stripSuffix": { mod: "str", fn: "stripSuffix", minArgs: 2, maxArgs: 2 },
   "str.before": { mod: "str", fn: "before", minArgs: 2, maxArgs: 2 },
   "str.after": { mod: "str", fn: "after", minArgs: 2, maxArgs: 2 },
+
+  // Tier 2: packages/std/{json,bytes}.verin
+  "json.decode": { mod: "json", fn: "decode", minArgs: 1, maxArgs: 1 },
+  "bytes.find": { mod: "bytes", fn: "find", minArgs: 2, maxArgs: 3 },
+  "bytes.find.last": { mod: "bytes", fn: "findLast", minArgs: 2, maxArgs: 2 },
+  "bytes.find.bytes": { mod: "bytes", fn: "findBytes", minArgs: 2, maxArgs: 3 },
+  "bytes.find.any": { mod: "bytes", fn: "findAny", minArgs: 2, maxArgs: 3 },
+  "bytes.count": { mod: "bytes", fn: "count", minArgs: 2, maxArgs: 2 },
+  "bytes.eq": { mod: "bytes", fn: "eq", minArgs: 2, maxArgs: 2 },
+  "bytes.cmp": { mod: "bytes", fn: "cmp", minArgs: 2, maxArgs: 2 },
+  "bytes.starts": { mod: "bytes", fn: "starts", minArgs: 2, maxArgs: 2 },
+  "bytes.ends": { mod: "bytes", fn: "ends", minArgs: 2, maxArgs: 2 },
+  "bytes.copy": { mod: "bytes", fn: "copy", minArgs: 3, maxArgs: 5 },
+  "bytes.xor": { mod: "bytes", fn: "xorMask", minArgs: 2, maxArgs: 2 },
 };
 
 /**
  * Unambiguous instance method chains (`recv.hex.encode()`, `recv.base64.encode()`,
  * `recv.base64.url.encode()`, `recv.utf8.valid()`, `recv.crc32()`, `recv.crc32c()`,
- * `recv.xxhash32(...)`, `s.uri.encode()`, `s.eq.nocase(...)`, etc.) rewritten to `fn(recv, ...args)`.
+ * `recv.xxhash32(...)`, `s.uri.encode()`, `s.eq.nocase(...)`, `arr.bsearch(...)`,
+ * `h.heap.push(...)`, `b.find.bytes(...)`, etc.) rewritten to `fn(recv, ...args)`.
  */
 const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "hex.encode": { mod: "encoding", fn: "hexEncode", minArgs: 0, maxArgs: 0 },
@@ -468,6 +483,14 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "trim": { mod: "str", fn: "trim", minArgs: 0, maxArgs: 0 },
   "before": { mod: "str", fn: "before", minArgs: 1, maxArgs: 1 },
   "after": { mod: "str", fn: "after", minArgs: 1, maxArgs: 1 },
+  // Tier 2: packages/std/{collections,bytes}.verin
+  "bsearch": { mod: "collections", fn: "bsearch", minArgs: 1, maxArgs: 1 },
+  "heap.push": { mod: "collections", fn: "heapPush", minArgs: 1, maxArgs: 1 },
+  "heap.pop": { mod: "collections", fn: "heapPop", minArgs: 0, maxArgs: 0 },
+  "find.bytes": { mod: "bytes", fn: "findBytes", minArgs: 1, maxArgs: 2 },
+  "find.any": { mod: "bytes", fn: "findAny", minArgs: 1, maxArgs: 2 },
+  "eq": { mod: "bytes", fn: "eq", minArgs: 1, maxArgs: 1 },
+  "cmp": { mod: "bytes", fn: "cmp", minArgs: 1, maxArgs: 1 },
 };
 
 function extractPropChain(e: Expr): { root: Expr; chain: string[] } {
@@ -581,7 +604,7 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
                 for (let j = 0; j < chain.length - k; j++) r = { kind: "prop", object: r, prop: chain[j]! };
                 return r;
               })();
-              if (recvExpr.kind === "ident" && (recvExpr.name === "bytes" || recvExpr.name === "u8" || recvExpr.name === "str") && !scopeShadow.has(recvExpr.name)) continue;
+              if (recvExpr.kind === "ident" && (recvExpr.name === "bytes" || recvExpr.name === "u8" || recvExpr.name === "str" || recvExpr.name === "crypto" || recvExpr.name === "json") && !scopeShadow.has(recvExpr.name)) continue;
               const okMin = target.minArgs === undefined || newArgs.length >= target.minArgs;
               const okMax = target.maxArgs === undefined || newArgs.length <= target.maxArgs;
               if (okMin && okMax) {

@@ -1,0 +1,257 @@
+/// Pure single-source Verin stdlib: SIMD byte buffer scanning & memory ops (`packages/std/bytes.verin`).
+/// Portable `u8x16` SIMD acceleration across Safe WASM, Fast i64 WASM, and LLVM Native.
+
+/// Portable `u8x16` SIMD single-byte search starting at `from` (returns index or -1).
+export pure fn find(input: any, needle: int, from: int = 0): int {
+  b = bytes(input)
+  n = b.len
+  i = from < 0 ? 0 : from
+  ch = needle.and(255)
+  vn: u8x16 = u8x16.splat(ch)
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(b, i)
+    m: boolx16 = v == vn
+    if m.any() { return i + m.first() }
+    i += 16
+  }
+  while i < n {
+    if b[i] == ch { return i }
+    i += 1
+  }
+  return -1
+}
+
+/// Reverse single-byte search (returns last index of `needle` or -1).
+export pure fn findLast(input: any, needle: int): int {
+  b = bytes(input)
+  ch = needle.and(255)
+  i = b.len - 1
+  while i >= 0 {
+    if b[i] == ch { return i }
+    i -= 1
+  }
+  return -1
+}
+
+/// Subsequence search using `u8x16` SIMD first-byte jump (returns index or -1).
+export pure fn findBytes(input: any, subIn: any, from: int = 0): int {
+  b = bytes(input)
+  sub = bytes(subIn)
+  n = b.len
+  m = sub.len
+  start = from < 0 ? 0 : from
+  if m == 0 { return start <= n ? start : -1 }
+  if m > n - start { return -1 }
+  first = sub[0]
+  limit = n - m
+  i = start
+  while i <= limit {
+    pos = find(b, first, i)
+    if pos < 0 || pos > limit { return -1 }
+    ok = true
+    for j in 1..m {
+      if b[pos + j] != sub[j] { ok = false; break }
+    }
+    if ok { return pos }
+    i = pos + 1
+  }
+  return -1
+}
+
+/// Finds first index in `input` (from `from`) matching any byte in `setIn` (returns index or -1).
+export pure fn findAny(input: any, setIn: any, from: int = 0): int {
+  b = bytes(input)
+  set = bytes(setIn)
+  n = b.len
+  sn = set.len
+  start = from < 0 ? 0 : from
+  if sn == 0 || start >= n { return -1 }
+  tbl = u8[256]
+  for k in 0..sn { tbl[set[k]] = 1 }
+  for i in start..n {
+    if tbl[b[i]] != 0 { return i }
+  }
+  return -1
+}
+
+/// Portable `u8x16` SIMD byte occurrence counter.
+export pure fn count(input: any, needle: int): int {
+  b = bytes(input)
+  n = b.len
+  ch = needle.and(255)
+  vn: u8x16 = u8x16.splat(ch)
+  hits = 0
+  i = 0
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(b, i)
+    hits += (v == vn).count()
+    i += 16
+  }
+  while i < n {
+    if b[i] == ch { hits += 1 }
+    i += 1
+  }
+  return hits
+}
+
+/// Portable `u8x16` SIMD byte equality check.
+export pure fn eq(aIn: any, bIn: any): bool {
+  a = bytes(aIn)
+  b = bytes(bIn)
+  n = a.len
+  if n != b.len { return false }
+  i = 0
+  while i + 16 <= n {
+    va: u8x16 = u8x16.load(a, i)
+    vb: u8x16 = u8x16.load(b, i)
+    if !(va == vb).all() { return false }
+    i += 16
+  }
+  while i < n {
+    if a[i] != b[i] { return false }
+    i += 1
+  }
+  return true
+}
+
+/// Lexicographic unsigned byte comparison returning -1, 0, or 1.
+export pure fn cmp(aIn: any, bIn: any): int {
+  a = bytes(aIn)
+  b = bytes(bIn)
+  na = a.len
+  nb = b.len
+  n = na < nb ? na : nb
+  i = 0
+  while i + 16 <= n {
+    va: u8x16 = u8x16.load(a, i)
+    vb: u8x16 = u8x16.load(b, i)
+    m: boolx16 = va != vb
+    if m.any() {
+      k = i + m.first()
+      return a[k] < b[k] ? -1 : 1
+    }
+    i += 16
+  }
+  while i < n {
+    if a[i] != b[i] { return a[i] < b[i] ? -1 : 1 }
+    i += 1
+  }
+  return na < nb ? -1 : na > nb ? 1 : 0
+}
+
+/// Portable `u8x16` SIMD prefix check.
+export pure fn starts(input: any, pfxIn: any): bool {
+  b = bytes(input)
+  pfx = bytes(pfxIn)
+  pn = pfx.len
+  if pn > b.len { return false }
+  i = 0
+  while i + 16 <= pn {
+    va: u8x16 = u8x16.load(b, i)
+    vb: u8x16 = u8x16.load(pfx, i)
+    if !(va == vb).all() { return false }
+    i += 16
+  }
+  while i < pn {
+    if b[i] != pfx[i] { return false }
+    i += 1
+  }
+  return true
+}
+
+/// Portable `u8x16` SIMD suffix check.
+export pure fn ends(input: any, sfxIn: any): bool {
+  b = bytes(input)
+  sfx = bytes(sfxIn)
+  sn = sfx.len
+  if sn > b.len { return false }
+  off = b.len - sn
+  i = 0
+  while i + 16 <= sn {
+    va: u8x16 = u8x16.load(b, off + i)
+    vb: u8x16 = u8x16.load(sfx, i)
+    if !(va == vb).all() { return false }
+    i += 16
+  }
+  while i < sn {
+    if b[off + i] != sfx[i] { return false }
+    i += 1
+  }
+  return true
+}
+
+/// Bounded byte copy `dst[dstOff..] <- src[srcOff..srcOff+len]`, returning bytes copied.
+export pure fn copy(dst: any, dstOff: int, srcIn: any, srcOff: int = 0, reqLen: int = -1): int {
+  src = bytes(srcIn)
+  if dstOff < 0 || srcOff < 0 || dstOff >= dst.len || srcOff >= src.len { return 0 }
+  maxSrc = src.len - srcOff
+  maxDst = dst.len - dstOff
+  n = reqLen < 0 ? maxSrc : reqLen
+  if n > maxSrc { n = maxSrc }
+  if n > maxDst { n = maxDst }
+  if n <= 0 { return 0 }
+  if dstOff > srcOff && srcOff + n > dstOff {
+    if dstOff - srcOff >= 16 {
+      rem = n
+      while rem >= 16 {
+        rem -= 16
+        v: u8x16 = u8x16.load(src, srcOff + rem)
+        v.store(dst, dstOff + rem)
+      }
+      while rem > 0 {
+        rem -= 1
+        dst[dstOff + rem] = src[srcOff + rem]
+      }
+    } else {
+      rem = n
+      while rem > 0 {
+        rem -= 1
+        dst[dstOff + rem] = src[srcOff + rem]
+      }
+    }
+    return n
+  }
+  i = 0
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(src, srcOff + i)
+    v.store(dst, dstOff + i)
+    i += 16
+  }
+  while i < n {
+    dst[dstOff + i] = src[srcOff + i]
+    i += 1
+  }
+  return n
+}
+
+/// Portable `u8x16` SIMD repeating-key XOR (fast vectorized path for 1/2/4/8/16-byte masks).
+export pure fn xorMask(input: any, maskIn: any): bytes {
+  b = bytes(input)
+  mask = bytes(maskIn)
+  n = b.len
+  mlen = mask.len
+  out = u8[n]
+  if mlen == 0 {
+    copy(out, 0, b, 0, n)
+    return out
+  }
+  if mlen == 1 || mlen == 2 || mlen == 4 || mlen == 8 || mlen == 16 {
+    mBuf = u8[16]
+    for k in 0..16 { mBuf[k] = mask[k % mlen] }
+    vm: u8x16 = u8x16.load(mBuf, 0)
+    i = 0
+    while i < n {
+      v: u8x16 = u8x16.load.pad(b, i)
+      x: u8x16 = v.xor(vm)
+      rem = n - i
+      if rem >= 16 { x.store(out, i) }
+      else { x.store.part(out, i, rem) }
+      i += 16
+    }
+    return out
+  }
+  for i in 0..n {
+    out[i] = b[i].xor(mask[i % mlen])
+  }
+  return out
+}

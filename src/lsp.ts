@@ -277,7 +277,7 @@ const EDGE_VERBS = [
 ];
 
 const CAPABILITIES = ["fs", "os", "net", "web", "sh", "sql", "kv", "git", "clock", "rand", "flags", "pty", "telemetry", "crypto", "stream", "proc", "unsafe.wasm"];
-const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval", "service/manager", "std/path", "std/ip", "std/glob", "std/encoding", "std/checksum", "std/data", "std/str"];
+const STD_PACKAGES = ["acp/client", "mcp/client", "http/router", "slack/approval", "service/manager", "std/path", "std/ip", "std/glob", "std/encoding", "std/checksum", "std/data", "std/str", "std/json", "std/collections", "std/bytes"];
 
 const REFLEX_QUICKFIXES: Array<{ re: RegExp; find: string; replace: string; title: string }> = [
   { re: /\bjson\.parse\(/g, find: "json.parse(", replace: "json.decode(", title: "Replace 'json.parse(' with 'json.decode('" },

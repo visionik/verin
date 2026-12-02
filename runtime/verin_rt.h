@@ -516,11 +516,7 @@ VerinVal verin_bitset_binop(VerinRtHeader* h, VerinVal av, VerinVal bv, int32_t 
 int32_t verin_val_count0(VerinVal v);
 int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t from);
 int32_t verin_bytes_find_last(VerinRtHeader* h, VerinVal bv, int32_t needle);
-int32_t verin_bytes_find_bytes(VerinRtHeader* h, VerinVal bv, VerinVal subv, int32_t from);
-int32_t verin_bytes_find_any(VerinRtHeader* h, VerinVal bv, VerinVal setv, int32_t from);
 int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle);
-int32_t verin_bytes_eq(VerinRtHeader* h, VerinVal av, VerinVal bv);
-int32_t verin_bytes_cmp(VerinRtHeader* h, VerinVal av, VerinVal bv);
 int32_t verin_bytes_starts(VerinRtHeader* h, VerinVal bv, VerinVal pfxv);
 int32_t verin_bytes_ends(VerinRtHeader* h, VerinVal bv, VerinVal sfxv);
 VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv);
@@ -542,9 +538,6 @@ VerinVal verin_cursor_read_bits(VerinVal cv, int32_t nbits);
 VerinVal verin_tbuf_push_uleb128(VerinRtHeader* h, VerinVal tv, double val);
 VerinVal verin_tbuf_push_zigzag(VerinRtHeader* h, VerinVal tv, double val);
 int32_t verin_glob_match(VerinRtHeader* h, VerinVal patv, VerinVal txtv);
-int32_t verin_tbuf_bsearch_val(VerinVal tv, double target);
-VerinVal verin_tbuf_heap_push(VerinRtHeader* h, VerinVal tv, VerinVal val);
-VerinVal verin_tbuf_heap_pop(VerinRtHeader* h, VerinVal tv);
 
 /* Opaque FFI helpers (save/restore/clone/emits) */
 VERIN_API int32_t verin_str_copy_out(VerinVal sv, uint8_t* out_buf, size_t cap, size_t* out_len);
