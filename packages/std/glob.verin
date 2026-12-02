@@ -3,13 +3,25 @@
 
 pure fn hasMeta(s: str, start: int, end: int): bool {
   i = start
-  vStar: u8x16 = u8x16.splat(42)
-  vQ: u8x16 = u8x16.splat(63)
-  vBr: u8x16 = u8x16.splat(91)
-  while i + 16 <= end {
-    v: u8x16 = u8x16.load(s, i)
-    if ((v == vStar) || (v == vQ) || (v == vBr)).any() { return true }
-    i += 16
+  if end - i >= 32 {
+    vStar32: u8x32 = u8x32.splat(42)
+    vQ32: u8x32 = u8x32.splat(63)
+    vBr32: u8x32 = u8x32.splat(91)
+    while i + 32 <= end {
+      v32: u8x32 = u8x32.load(s, i)
+      if ((v32 == vStar32) || (v32 == vQ32) || (v32 == vBr32)).any() { return true }
+      i += 32
+    }
+  }
+  if end - i >= 16 {
+    vStar16: u8x16 = u8x16.splat(42)
+    vQ16: u8x16 = u8x16.splat(63)
+    vBr16: u8x16 = u8x16.splat(91)
+    while i + 16 <= end {
+      v16: u8x16 = u8x16.load(s, i)
+      if ((v16 == vStar16) || (v16 == vQ16) || (v16 == vBr16)).any() { return true }
+      i += 16
+    }
   }
   while i < end {
     c = s.byte(i)
@@ -20,22 +32,42 @@ pure fn hasMeta(s: str, start: int, end: int): bool {
 }
 
 pure fn hasSlash(s: str, start: int, end: int): bool {
-  if end - start >= 16 {
-    idx = s.find("/", start)
-    return idx >= 0 && idx < end
+  i = start
+  if end - i >= 32 {
+    vSl32: u8x32 = u8x32.splat(47)
+    while i + 32 <= end {
+      v32: u8x32 = u8x32.load(s, i)
+      if (v32 == vSl32).any() { return true }
+      i += 32
+    }
   }
-  for i in start..end {
+  if end - i >= 16 {
+    vSl16: u8x16 = u8x16.splat(47)
+    while i + 16 <= end {
+      v16: u8x16 = u8x16.load(s, i)
+      if (v16 == vSl16).any() { return true }
+      i += 16
+    }
+  }
+  while i < end {
     if s.byte(i) == 47 { return true }
+    i += 1
   }
   return false
 }
 
 pure fn eqSlice(a: str, aOff: int, b: str, bOff: int, len: int): bool {
   i = 0
+  while i + 32 <= len {
+    va32: u8x32 = u8x32.load(a, aOff + i)
+    vb32: u8x32 = u8x32.load(b, bOff + i)
+    if !(va32 == vb32).all() { return false }
+    i += 32
+  }
   while i + 16 <= len {
-    va: u8x16 = u8x16.load(a, aOff + i)
-    vb: u8x16 = u8x16.load(b, bOff + i)
-    if !(va == vb).all() { return false }
+    va16: u8x16 = u8x16.load(a, aOff + i)
+    vb16: u8x16 = u8x16.load(b, bOff + i)
+    if !(va16 == vb16).all() { return false }
     i += 16
   }
   while i < len {
@@ -64,14 +96,25 @@ pure fn matchCharClass(pattern: str, cs: int, ce: int, neg: bool, ch: int): bool
 
 pure fn findFirstMeta(s: str, n: int): int {
   i = 0
-  if n >= 16 {
-    vStar: u8x16 = u8x16.splat(42)
-    vQ: u8x16 = u8x16.splat(63)
-    vBr: u8x16 = u8x16.splat(91)
+  if n >= 32 {
+    vStar32: u8x32 = u8x32.splat(42)
+    vQ32: u8x32 = u8x32.splat(63)
+    vBr32: u8x32 = u8x32.splat(91)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      m32: boolx32 = (v32 == vStar32) || (v32 == vQ32) || (v32 == vBr32)
+      if m32.any() { return i + m32.first() }
+      i += 32
+    }
+  }
+  if n - i >= 16 {
+    vStar16: u8x16 = u8x16.splat(42)
+    vQ16: u8x16 = u8x16.splat(63)
+    vBr16: u8x16 = u8x16.splat(91)
     while i + 16 <= n {
-      v: u8x16 = u8x16.load(s, i)
-      m: boolx16 = (v == vStar) || (v == vQ) || (v == vBr)
-      if m.any() { return i + m.first() }
+      v16: u8x16 = u8x16.load(s, i)
+      m16: boolx16 = (v16 == vStar16) || (v16 == vQ16) || (v16 == vBr16)
+      if m16.any() { return i + m16.first() }
       i += 16
     }
   }
@@ -96,8 +139,8 @@ pure fn matchFastPath(pattern: str, text: str, firstMeta: int): int {
   // Fast path 2: `*.ext` (single leading `*`, literal rest without `/`)
   if firstMeta == 0 && pn >= 2 && pattern.byte(0) == 42 && !hasMeta(pattern, 1, pn) && !hasSlash(pattern, 1, pn) {
     sfxLen = pn - 1
-    if tn < sfxLen || hasSlash(text, 0, tn) { return 0 }
-    return eqSlice(pattern, 1, text, tn - sfxLen, sfxLen) ? 1 : 0
+    if tn < sfxLen || !eqSlice(pattern, 1, text, tn - sfxLen, sfxLen) { return 0 }
+    return hasSlash(text, 0, tn - sfxLen) ? 0 : 1
   }
 
   // Fast path 3: `prefix/**` (literal prefix + `/**`)
@@ -169,8 +212,8 @@ pure fn matchFastPath(pattern: str, text: str, firstMeta: int): int {
     sfxLen = pn - (firstMeta + 1)
     if tn < firstMeta + sfxLen { return 0 }
     if !eqSlice(pattern, 0, text, 0, firstMeta) { return 0 }
-    if hasSlash(text, firstMeta, tn - sfxLen) { return 0 }
-    return eqSlice(pattern, firstMeta + 1, text, tn - sfxLen, sfxLen) ? 1 : 0
+    if !eqSlice(pattern, firstMeta + 1, text, tn - sfxLen, sfxLen) { return 0 }
+    return hasSlash(text, firstMeta, tn - sfxLen) ? 0 : 1
   }
 
   return -1
@@ -394,10 +437,67 @@ export pure fn match(pattern: str, text: str): bool {
 export pure fn compile(pattern: str): record {
   pn = pattern.len
   firstMeta = findFirstMeta(pattern, pn)
-  // Check if pattern fits fast path or needs pre-compiled bit-parallel NFA table
+
+  // Mode 2: pure literal (no *, ?, [)
   if firstMeta < 0 {
-    return { __ssGlob: true, pattern: pattern, mode: 0, firstMeta: -1 }
+    meta = i32[2]
+    meta[0] = 2
+    return { __ssGlob: true, pattern: pattern, meta: meta }
   }
+
+  // Mode 5: `*.ext` (single leading `*`, literal rest without `/`)
+  if firstMeta == 0 && pn >= 2 && pattern.byte(0) == 42 && !hasMeta(pattern, 1, pn) && !hasSlash(pattern, 1, pn) {
+    meta = i32[2]
+    meta[0] = 5
+    meta[1] = pn - 1
+    return { __ssGlob: true, pattern: pattern, meta: meta }
+  }
+
+  // Mode 4: `prefix/**` (literal prefix + `/**`)
+  if firstMeta == pn - 2 && pn >= 3 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
+    meta = i32[2]
+    meta[0] = 4
+    meta[1] = pn - 3
+    return { __ssGlob: true, pattern: pattern, meta: meta }
+  }
+
+  // Modes 6 / 3 / 7: `**/...` patterns
+  if firstMeta == 0 && pn >= 4 && pattern.byte(0) == 42 && pattern.byte(1) == 42 && pattern.byte(2) == 47 {
+    // Mode 6: `**/seg/**`
+    if pn >= 7 && pattern.byte(pn - 3) == 47 && pattern.byte(pn - 2) == 42 && pattern.byte(pn - 1) == 42 {
+      segLen = pn - 6
+      if segLen > 0 && !hasMeta(pattern, 3, 3 + segLen) && !hasSlash(pattern, 3, 3 + segLen) {
+        meta = i32[2]
+        meta[0] = 6
+        meta[1] = segLen
+        return { __ssGlob: true, pattern: pattern, seg: pattern.slice(3, 3 + segLen), meta: meta }
+      }
+    }
+    // Mode 3: `**/*.ext`
+    if pattern.byte(3) == 42 && pn >= 5 && !hasMeta(pattern, 4, pn) && !hasSlash(pattern, 4, pn) {
+      meta = i32[2]
+      meta[0] = 3
+      meta[1] = pn - 4
+      return { __ssGlob: true, pattern: pattern, meta: meta }
+    }
+    // Mode 7: `**/literal`
+    if !hasMeta(pattern, 3, pn) && !hasSlash(pattern, 3, pn) {
+      meta = i32[2]
+      meta[0] = 7
+      meta[1] = pn - 3
+      return { __ssGlob: true, pattern: pattern, meta: meta }
+    }
+  }
+
+  // Mode 8: single `*` between two literals (`prefix*suffix`, no `?`, `[`, `**`)
+  if firstMeta >= 0 && pattern.byte(firstMeta) == 42 && !hasMeta(pattern, firstMeta + 1, pn) {
+    meta = i32[3]
+    meta[0] = 8
+    meta[1] = firstMeta
+    meta[2] = pn - (firstMeta + 1)
+    return { __ssGlob: true, pattern: pattern, meta: meta }
+  }
+
   kinds = u8[pn + 2]
   chs = u8[pn + 2]
   clsStart = i32[pn + 2]
@@ -442,36 +542,98 @@ export pure fn compile(pattern: str): record {
         }
       }
     }
-    initMask = epsClose(1, eps1Mask, ds0Mask)
+    preLit = 0
+    while preLit < m && kinds[preLit] == 0 { preLit += 1 }
+    sfxLit = 0
+    while sfxLit < m - preLit && kinds[m - 1 - sfxLit] == 0 { sfxLit += 1 }
+    initMask = epsClose(1.shl(preLit), eps1Mask, ds0Mask)
+    meta = i32[11]
+    meta[0] = 1
+    meta[1] = initMask
+    meta[2] = 1.shl(m)
+    meta[3] = starMask
+    meta[4] = dstarMask
+    meta[5] = ds0Mask
+    meta[6] = ds1Mask
+    meta[7] = eps1Mask
+    meta[8] = preLit
+    meta[9] = sfxLit
+    meta[10] = pn - sfxLit
     return {
       __ssGlob: true,
       pattern: pattern,
-      mode: 1,
       charTab: charTab,
-      initMask: initMask,
-      acceptBit: 1.shl(m),
-      starMask: starMask,
-      dstarMask: dstarMask,
-      ds0Mask: ds0Mask,
-      ds1Mask: ds1Mask,
-      eps1Mask: eps1Mask
+      meta: meta
     }
   }
-  return { __ssGlob: true, pattern: pattern, mode: 0, firstMeta: firstMeta }
+  meta = i32[2]
+  meta[0] = 0
+  return { __ssGlob: true, pattern: pattern, meta: meta }
 }
 
 export pure fn matchCompiled(g: any, text: str): bool {
-  if g.mode == 1 {
+  meta: i32[] = g.meta
+  mode = meta[0]
+  pat: str = g.pattern
+  tn = text.len
+  if mode == 3 {
+    sfxLen = meta[1]
+    return tn >= sfxLen && eqSlice(pat, 4, text, tn - sfxLen, sfxLen)
+  }
+  if mode == 4 {
+    preLen = meta[1]
+    return tn > preLen && text.byte(preLen) == 47 && eqSlice(pat, 0, text, 0, preLen)
+  }
+  if mode == 5 {
+    sfxLen = meta[1]
+    if tn < sfxLen || !eqSlice(pat, 1, text, tn - sfxLen, sfxLen) { return false }
+    return !hasSlash(text, 0, tn - sfxLen)
+  }
+  if mode == 6 {
+    seg: str = g.seg
+    segLen = meta[1]
+    pos = 0
+    while pos + segLen < tn {
+      hit = text.find(seg, pos)
+      if hit < 0 || hit + segLen >= tn { return false }
+      if (hit == 0 || text.byte(hit - 1) == 47) && text.byte(hit + segLen) == 47 { return true }
+      pos = hit + 1
+    }
+    return false
+  }
+  if mode == 7 {
+    sfxLen = meta[1]
+    if tn < sfxLen { return false }
+    if tn > sfxLen && text.byte(tn - sfxLen - 1) != 47 { return false }
+    return eqSlice(pat, 3, text, tn - sfxLen, sfxLen)
+  }
+  if mode == 8 {
+    preLen = meta[1]
+    sfxLen = meta[2]
+    if tn < preLen + sfxLen { return false }
+    if !eqSlice(pat, 0, text, 0, preLen) { return false }
+    if !eqSlice(pat, preLen + 1, text, tn - sfxLen, sfxLen) { return false }
+    return !hasSlash(text, preLen, tn - sfxLen)
+  }
+  if mode == 2 {
+    return pat == text
+  }
+  if mode == 1 {
+    preLit = meta[8]
+    sfxLit = meta[9]
+    if tn < preLit + sfxLit { return false }
+    if preLit > 0 && !eqSlice(pat, 0, text, 0, preLit) { return false }
+    if sfxLit > 0 && !eqSlice(pat, meta[10], text, tn - sfxLit, sfxLit) { return false }
     charTab: i32[] = g.charTab
-    cur = g.initMask
-    acceptBit = g.acceptBit
-    starMask = g.starMask
-    dstarMask = g.dstarMask
-    ds0Mask = g.ds0Mask
-    ds1Mask = g.ds1Mask
-    eps1Mask = g.eps1Mask
-    tn = text.len
-    for ti in 0..tn {
+    cur = meta[1]
+    acceptBit = meta[2]
+    starMask = meta[3]
+    dstarMask = meta[4]
+    ds0Mask = meta[5]
+    ds1Mask = meta[6]
+    eps1Mask = meta[7]
+    epsAny = eps1Mask.or(ds0Mask)
+    for ti in preLit..tn {
       c = text.byte(ti)
       nxt = cur.and(charTab[c]).shl(1).or(cur.and(dstarMask))
       if c != 47 { nxt = nxt.or(cur.and(starMask)) }
@@ -488,9 +650,13 @@ export pure fn matchCompiled(g: any, text: str): bool {
         }
       }
       if nxt == 0 { return false }
-      cur = epsClose(nxt, eps1Mask, ds0Mask)
+      if epsAny != 0 && nxt.and(epsAny) != 0 {
+        cur = epsClose(nxt, eps1Mask, ds0Mask)
+      } else {
+        cur = nxt
+      }
     }
     return cur.and(acceptBit) != 0
   }
-  return matchImpl(g.pattern, text)
+  return matchImpl(pat, text)
 }

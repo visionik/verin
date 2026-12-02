@@ -335,6 +335,12 @@ fn testGlob(): record {
   g1 = glob.compile("src/**/test_[0-9]?_*.verin")
   g2 = glob.compile("foo/[!a-z]*/bar")
   gLit = glob.compile("exact/path/file.txt")
+  gExt = glob.compile("**/*.verin")
+  gPre = glob.compile("packages/std/components/**")
+  gFlat = glob.compile("*.verin")
+  gSeg = glob.compile("**/node_modules/**")
+  gLeaf = glob.compile("**/Makefile")
+  gMid = glob.compile("src/*.verin")
   gLong = glob.compile("a*b*c*d*e*f*g*h*i*j*k*l*m*n*o*p*q")
   gRedos = glob.compile("a*a*a*a*a*a*a*a*b")
   return {
@@ -345,6 +351,21 @@ fn testGlob(): record {
     c2Miss: g2.match("foo/abc/bar"),
     litHit: gLit.match("exact/path/file.txt"),
     litMiss: gLit.match("exact/path/other.txt"),
+    extHit: gExt.match("a/b/c/very_long_filename_for_32byte_simd_path_check.verin"),
+    extMiss: gExt.match("a/b/c/file.ts"),
+    preHit: gPre.match("packages/std/components/widgets/very_deep_nested_file.verin"),
+    preMiss: gPre.match("packages/std/components"),
+    flatHit: gFlat.match("very_long_flat_filename_exceeding_32_bytes_for_simd_hasSlash.verin"),
+    flatMiss: gFlat.match("dir/very_long_flat_filename_exceeding_32_bytes_for_simd.verin"),
+    segStart: gSeg.match("node_modules/pkg/index.js"),
+    segMid: gSeg.match("a/b/node_modules/c/d.js"),
+    segNoTrail: gSeg.match("a/b/node_modules"),
+    segPart: gSeg.match("a/my_node_modules_dir/index.js"),
+    leafRoot: gLeaf.match("Makefile"),
+    leafSub: gLeaf.match("a/b/Makefile"),
+    leafMiss: gLeaf.match("a/b/MyMakefile"),
+    midHit: gMid.match("src/parser_very_long_name_0123456789abcdef.verin"),
+    midMiss: gMid.match("src/sub/parser.verin"),
     longHit: gLong.match("a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q"),
     longMiss: gLong.match("a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6z"),
     redosFalse: gRedos.match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
@@ -364,6 +385,21 @@ final state Done(res)
     c2Miss: false,
     litHit: true,
     litMiss: false,
+    extHit: true,
+    extMiss: false,
+    preHit: true,
+    preMiss: false,
+    flatHit: true,
+    flatMiss: false,
+    segStart: true,
+    segMid: true,
+    segNoTrail: false,
+    segPart: false,
+    leafRoot: true,
+    leafSub: true,
+    leafMiss: false,
+    midHit: true,
+    midMiss: false,
     longHit: true,
     longMiss: false,
     redosFalse: false,
