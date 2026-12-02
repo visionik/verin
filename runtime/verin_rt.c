@@ -556,6 +556,36 @@ static void verin_init_small_ints(void) {
   verin_small_int_inited = true;
 }
 
+/* Exact IEEE-754 fast formatter for finite short decimals (0.0001 <= |d| < 1e9, <= 4 frac digits).
+ * Returns byte length written to `tmp` if exact round-trip matches `d`, else 0 (caller falls back to snprintf). */
+static inline int verin_fmt_f64_short(char* tmp, double d) {
+  double ad = d < 0.0 ? -d : d;
+  if (!(ad >= 0.0001 && ad < 1000000000.0)) return 0;
+  int64_t scaled = (int64_t)(ad * 10000.0 + 0.5);
+  if ((double)scaled / 10000.0 != ad) return 0;
+  char* p = tmp;
+  if (d < 0.0) *p++ = '-';
+  int64_t ip = scaled / 10000;
+  uint32_t fp = (uint32_t)(scaled % 10000);
+  p = verin_fmt_i64_to(p, ip);
+  if (fp != 0u) {
+    *p++ = '.';
+    uint32_t d1 = fp / 1000u; fp %= 1000u;
+    uint32_t d2 = fp / 100u;  fp %= 100u;
+    uint32_t d3 = fp / 10u;
+    uint32_t d4 = fp % 10u;
+    *p++ = (char)('0' + d1);
+    if (d2 | d3 | d4) {
+      *p++ = (char)('0' + d2);
+      if (d3 | d4) {
+        *p++ = (char)('0' + d3);
+        if (d4) *p++ = (char)('0' + d4);
+      }
+    }
+  }
+  return (int)(p - tmp);
+}
+
 static __attribute__((noinline, cold)) VerinStr* verin_val_to_sstr_slow(VerinRtHeader* h, VerinVal v) {
   if (verin_is_null(v)) return (VerinStr*)&VERIN_EMPTY_STR;
   if (v == VERIN_TRUE) return (VerinStr*)&VERIN_TRUE_STR;
@@ -586,8 +616,11 @@ static __attribute__((noinline, cold)) VerinStr* verin_val_to_sstr_slow(VerinRtH
       s->ptr = dst;
       return s;
     } else {
-      n = snprintf(tmp, sizeof(tmp), "%.15g", d);
-      if (n < 0) n = 0;
+      n = verin_fmt_f64_short(tmp, d);
+      if (n == 0) {
+        n = snprintf(tmp, sizeof(tmp), "%.15g", d);
+        if (n < 0) n = 0;
+      }
     }
     return verin_str_copy_arena(h, tmp, (uint32_t)n);
   }
@@ -2155,7 +2188,8 @@ static void sb_append_json(VerinStrBuf* sb, VerinVal v) {
       }
     }
     char tmp[64];
-    int n = snprintf(tmp, sizeof(tmp), "%.15g", d);
+    int n = verin_fmt_f64_short(tmp, d);
+    if (n == 0) n = snprintf(tmp, sizeof(tmp), "%.15g", d);
     if (n > 0) sb_append(sb, tmp, (size_t)n);
   } else if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);

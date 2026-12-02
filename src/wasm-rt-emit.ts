@@ -3084,6 +3084,17 @@ class WasmFnEmitter {
               return;
             }
           }
+          // Exact 1-instruction NaN-boxed bit-equality for `null` / `true` / `false` literals!
+          const exactConst = (ex: Expr): bigint | null =>
+            ex.kind === "null" ? VERIN_NULL : ex.kind === "bool" ? (ex.value ? VERIN_TRUE : VERIN_FALSE) : null;
+          const cR = exactConst(expr.right);
+          const cL = cR === null ? exactConst(expr.left) : null;
+          if (cR !== null || cL !== null) {
+            this.emitValExpr(cR !== null ? expr.left : expr.right);
+            this.i64(cR ?? cL!);
+            this.op(expr.op === "==" ? OP_I64_EQ : OP_I64_NE);
+            return;
+          }
           this.emitValExpr(expr.left);
           this.emitValExpr(expr.right);
           this.callImp("verin_val_eq_i32", [I64, I64], [I32]);

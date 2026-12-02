@@ -7041,6 +7041,18 @@ class LlvmFnBuilder {
               return this.emitInlineConstStrEqI1(expr.right, litL, expr.op === "!=");
             }
           }
+          // Exact 1-instruction NaN-boxed bit-equality for `null` / `true` / `false` literals!
+          const exactConstVal = (ex: Expr): string | null =>
+            ex.kind === "null" ? VERIN_NULL : ex.kind === "bool" ? (ex.value ? VERIN_TRUE : VERIN_FALSE) : null;
+          const cR = exactConstVal(expr.right);
+          const cL = cR === null ? exactConstVal(expr.left) : null;
+          if (cR !== null || cL !== null) {
+            const v = this.emitExpr(cR !== null ? expr.left : expr.right);
+            const k = cR ?? cL!;
+            const cmp = this.fresh("eqc");
+            this.emit(`${cmp} = icmp ${expr.op === "==" ? "eq" : "ne"} i64 ${v}, ${k}`);
+            return cmp;
+          }
           const a = this.emitExpr(expr.left);
           const b = this.emitExpr(expr.right);
           const eqI = this.fresh("eqi");

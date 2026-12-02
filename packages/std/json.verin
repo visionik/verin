@@ -231,7 +231,7 @@ pure fn parseVal(s: str, n: int, st: i32[], depth: int): any {
     while p < n {
       el = parseVal(s, n, st, depth + 1)
       if st[1] != 0 { return null }
-      arr = arr.push(el)
+      arr = [...arr, el]
       p = st[0]
       if p < n && s.byte(p) <= 32 { p = skipWs(s, p, n) }
       if p < n && s.byte(p) == 44 {
@@ -366,7 +366,27 @@ pure fn hexLower(v: int): int {
 pure fn appendJsonStr(sb: any, s: str) {
   n = s.len
   sb.push.byte(34)
-  stop = scanStrStop(s, 0, n)
+  if n == 0 {
+    sb.push.byte(34)
+    return
+  }
+  stop = n
+  if n >= 16 {
+    v0: u8x16 = u8x16.load(s, 0)
+    m0: boolx16 = (v0 == u8x16.splat(34)) || (v0 == u8x16.splat(92)) || (v0 < u8x16.splat(32))
+    if m0.any() {
+      stop = m0.first()
+    } else if n > 16 {
+      stop = scanStrStop(s, 16, n)
+    }
+  } else {
+    i = 0
+    while i < n {
+      c = s.byte(i)
+      if c == 34 || c == 92 || c < 32 { stop = i; break }
+      i += 1
+    }
+  }
   if stop == n {
     sb.push(s)
     sb.push.byte(34)
@@ -402,8 +422,9 @@ pure fn appendJsonVal(sb: any, v: any, depth: int) {
   if v is bool { sb.push(v ? "true" : "false"); return }
   if v is str { appendJsonStr(sb, v); return }
   if v is int || v is float {
-    iv = int(v)
-    if iv == v && iv >= -2147483648 && iv <= 2147483647 {
+    fv = float(v)
+    iv = int(fv)
+    if float(iv) == fv && fv >= -2147483648.0 && fv <= 2147483647.0 {
       sb.push.int(iv)
     } else {
       sb.push(str(v))
