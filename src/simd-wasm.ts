@@ -1811,8 +1811,52 @@ export class WasmSimdEmitter {
     return false;
   }
 
-  /** Emits `i64` on WASM stack for `.count()`, `.bitmask()`, `.first()`, or int `v.sum()`. */
+  /** Emits `i32` directly on WASM stack for <=32-bit integer SIMD lane extract `v[k]` (zero f64 roundtrip). */
+  tryEmitScalarI32(expr: Expr): boolean {
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const ot = this.inferType(expr.object);
+      const vi = ot ? getSimdVectorInfo(ot) : undefined;
+      if (!vi || vi.isFloat || vi.elemBits > 32) return false;
+      const chunks = this.emitSimdToLocals(expr.object, vi.name);
+      if (expr.index.kind === "int" && Number.isInteger(expr.index.value) && expr.index.value >= 0 && expr.index.value < vi.lanes) {
+        const k = expr.index.value;
+        const c = Math.floor(k / vi.lanesPer128);
+        const j = k % vi.lanesPer128;
+        this.h.localGet(chunks[c]!);
+        this.h.simdLane(extractOp(vi), j);
+        return true;
+      }
+      const scr = this.h.emitAllocScratch(64);
+      for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.localGet(chunks[c]!); this.h.v128Store(c * 16); }
+      const kL = this.h.allocI32();
+      this.h.emitExprAsI32(expr.index);
+      this.h.i32Const(vi.lanes - 1); this.h.emit(OP_I32_AND);
+      this.h.localSet(kL);
+      const sh = vi.elemBytes === 1 ? 0 : vi.elemBytes === 2 ? 1 : 2;
+      this.h.localGet(scr); this.h.localGet(kL);
+      if (sh > 0) { this.h.i32Const(sh); this.h.emit(OP_I32_SHL); }
+      this.h.emit(OP_I32_ADD);
+      if (vi.elem === "u8") this.h.emit(OP_I32_LOAD8_U, 0x00, 0x00);
+      else if (vi.elem === "i8") this.h.emit(OP_I32_LOAD8_S, 0x00, 0x00);
+      else if (vi.elem === "u16") this.h.emit(OP_I32_LOAD16_U, 0x00, 0x00);
+      else if (vi.elem === "i16") this.h.emit(OP_I32_LOAD16_S, 0x00, 0x00);
+      else this.h.emit(OP_I32_LOAD, 0x00, 0x00);
+      return true;
+    }
+    return false;
+  }
+
+  /** Emits `i64` on WASM stack for `.count()`, `.bitmask()`, `.first()`, int `v.sum()`, or <=32b int `v[k]`. */
   tryEmitScalarI64(expr: Expr): boolean {
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const ot = this.inferType(expr.object);
+      const vi = ot ? getSimdVectorInfo(ot) : undefined;
+      if (!vi || vi.isFloat || vi.elemBits > 32) return false;
+      if (this.tryEmitScalarI32(expr)) {
+        this.h.emit(vi.isSigned ? OP_I64_EXTEND_I32_S : OP_I64_EXTEND_I32_U);
+        return true;
+      }
+    }
     if (expr.kind === "call" && expr.callee.kind === "prop" && expr.args.length === 0 && expr.namedArgs.length === 0) {
       const ot = this.inferType(expr.callee.object);
       if (!ot) return false;

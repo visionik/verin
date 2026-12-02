@@ -676,77 +676,26 @@ export pure fn xxhash32(input: any, seed: int = 0): int {
   return toU32Int(h32)
 }
 
-pure fn add64(var aLo: u32, var aHi: u32, bLo: u32, bHi: u32) {
-  sum: u32 = aLo.wrap.add(bLo)
-  aHi = aHi.wrap.add(bHi).wrap.add(sum < aLo ? 1 : 0)
-  aLo = sum
-}
-
-pure fn mul64(var aLo: u32, var aHi: u32, bLo: u32, bHi: u32) {
-  a0 = aLo.and(65535)
-  a1 = aLo.shr.u(16)
-  b0 = bLo.and(65535)
-  b1 = bLo.shr.u(16)
-  p00 = a0.wrap.mul(b0)
-  p01 = a0.wrap.mul(b1)
-  p10 = a1.wrap.mul(b0)
-  p11 = a1.wrap.mul(b1)
-  mid = p00.shr.u(16).wrap.add(p01.and(65535)).wrap.add(p10.and(65535))
-  nLo = p00.and(65535).or(mid.shl(16))
-  nHi = p11.wrap.add(p01.shr.u(16)).wrap.add(p10.shr.u(16)).wrap.add(mid.shr.u(16)).wrap.add(aLo.wrap.mul(bHi)).wrap.add(aHi.wrap.mul(bLo))
-  aLo = nLo
-  aHi = nHi
-}
-
-pure fn rotl64(var lo: u32, var hi: u32, r: int) {
-  s = 32 - r
-  nLo = lo.shl(r).or(hi.shr.u(s))
-  nHi = hi.shl(r).or(lo.shr.u(s))
-  lo = nLo
-  hi = nHi
-}
-
-pure fn xxh64Round(var aLo: u32, var aHi: u32, iLo: u32, iHi: u32) {
-  mLo: u32 = iLo
-  mHi: u32 = iHi
-  mul64(mLo, mHi, 668265295, 3266489917)
-  add64(aLo, aHi, mLo, mHi)
-  rotl64(aLo, aHi, 31)
-  mul64(aLo, aHi, 2246822535, 2654435761)
-}
-
-pure fn xxh64Merge(var hLo: u32, var hHi: u32, vLo: u32, vHi: u32) {
-  rLo: u32 = 0
-  rHi: u32 = 0
-  xxh64Round(rLo, rHi, vLo, vHi)
-  hLo = hLo.xor(rLo)
-  hHi = hHi.xor(rHi)
-  mul64(hLo, hHi, 2246822535, 2654435761)
-  add64(hLo, hHi, 3266489955, 2246822519)
-}
-
-/// Portable 4-lane `u32x4` SIMD xxHash64 returning 16-char lowercase hex (bit-exact across all 3 engines).
+/// Portable `u64x4` + auto-scalarized `u64x2` SIMD xxHash64 returning 16-char lowercase hex (bit-exact across all 3 engines).
 export pure fn xxhash64(input: any, seed: int = 0): str {
   b = bytes(input)
   n = b.len
   sLo: u32 = seed.and(4294967295)
   sHi: u32 = math.floor(seed / 4294967296).and(4294967295)
+  p1: u64x2 = u32x4(2246822535, 2654435761, 0, 0).as.u64x2()
+  p2: u64x2 = u32x4(668265295, 3266489917, 0, 0).as.u64x2()
+  p3: u64x2 = u32x4(2654435833, 374761393, 0, 0).as.u64x2()
+  p4: u64x2 = u32x4(3266489955, 2246822519, 0, 0).as.u64x2()
+  p5: u64x2 = u32x4(374761413, 668265263, 0, 0).as.u64x2()
+  vSeed: u64x2 = u32x4(sLo, sHi, 0, 0).as.u64x2()
   p = 0
-  hLo: u32 = 0
-  hHi: u32 = 0
+  h: u64x2 = u64x2(0, 0)
+  t: u64x2 = u64x2(0, 0)
   if n >= 32 {
-    v1Lo: u32 = sLo
-    v1Hi: u32 = sHi
-    add64(v1Lo, v1Hi, 2246822535, 2654435761)
-    add64(v1Lo, v1Hi, 668265295, 3266489917)
-    v2Lo: u32 = sLo
-    v2Hi: u32 = sHi
-    add64(v2Lo, v2Hi, 668265295, 3266489917)
-    v4Lo: u32 = sLo
-    v4Hi: u32 = sHi
-    add64(v4Lo, v4Hi, 2048144761, 1640531534)
-
-    vv: u64x4 = u32x8(v1Lo, v1Hi, v2Lo, v2Hi, sLo, sHi, v4Lo, v4Hi).as.u64x4()
+    v1i: u64x2 = vSeed + p1 + p2
+    v2i: u64x2 = vSeed + p2
+    v4i: u64x2 = vSeed - p1
+    vv: u64x4 = u64x4.join(v1i.zip.lo(v2i), vSeed.zip.lo(v4i))
     vp1: u64x4 = u32x8(2246822535, 2654435761, 2246822535, 2654435761, 2246822535, 2654435761, 2246822535, 2654435761).as.u64x4()
     vp2: u64x4 = u32x8(668265295, 3266489917, 668265295, 3266489917, 668265295, 3266489917, 668265295, 3266489917).as.u64x4()
 
@@ -766,84 +715,57 @@ export pure fn xxhash64(input: any, seed: int = 0): str {
       p += 32
     }
 
-    res32: u32x8 = vv.as.u32x8()
-    r1Lo: u32 = res32[0]
-    r1Hi: u32 = res32[1]
-    rotl64(r1Lo, r1Hi, 1)
-    r2Lo: u32 = res32[2]
-    r2Hi: u32 = res32[3]
-    rotl64(r2Lo, r2Hi, 7)
-    r3Lo: u32 = res32[4]
-    r3Hi: u32 = res32[5]
-    rotl64(r3Lo, r3Hi, 12)
-    r4Lo: u32 = res32[6]
-    r4Hi: u32 = res32[7]
-    rotl64(r4Lo, r4Hi, 18)
+    vlo: u64x2 = vv.lo()
+    vhi: u64x2 = vv.hi()
+    v1: u64x2 = vlo
+    v2: u64x2 = vlo.slide(vlo, 1)
+    v3: u64x2 = vhi
+    v4: u64x2 = vhi.slide(vhi, 1)
 
-    hLo = r1Lo
-    hHi = r1Hi
-    add64(hLo, hHi, r2Lo, r2Hi)
-    add64(hLo, hHi, r3Lo, r3Hi)
-    add64(hLo, hHi, r4Lo, r4Hi)
-
-    xxh64Merge(hLo, hHi, res32[0], res32[1])
-    xxh64Merge(hLo, hHi, res32[2], res32[3])
-    xxh64Merge(hLo, hHi, res32[4], res32[5])
-    xxh64Merge(hLo, hHi, res32[6], res32[7])
+    h = v1.shl(1).or(v1.shr.u(63)) + v2.shl(7).or(v2.shr.u(57)) + v3.shl(12).or(v3.shr.u(52)) + v4.shl(18).or(v4.shr.u(46))
+    t = v1 * p2
+    h = h.xor(t.shl(31).or(t.shr.u(33)) * p1) * p1 + p4
+    t = v2 * p2
+    h = h.xor(t.shl(31).or(t.shr.u(33)) * p1) * p1 + p4
+    t = v3 * p2
+    h = h.xor(t.shl(31).or(t.shr.u(33)) * p1) * p1 + p4
+    t = v4 * p2
+    h = h.xor(t.shl(31).or(t.shr.u(33)) * p1) * p1 + p4
   } else {
-    hLo = sLo
-    hHi = sHi
-    add64(hLo, hHi, 374761413, 668265263)
+    h = vSeed + p5
   }
-  add64(hLo, hHi, n, 0)
+  h = h + u32x4(n, 0, 0, 0).as.u64x2()
 
   while p + 8 <= n {
-    tLo: u32 = 0
-    tHi: u32 = 0
-    xxh64Round(tLo, tHi, b.u32le(p), b.u32le(p + 4))
-    hLo = hLo.xor(tLo)
-    hHi = hHi.xor(tHi)
-    rotl64(hLo, hHi, 27)
-    mul64(hLo, hHi, 2246822535, 2654435761)
-    add64(hLo, hHi, 3266489955, 2246822519)
+    t = u32x4(b.u32le(p), b.u32le(p + 4), 0, 0).as.u64x2() * p2
+    h = h.xor(t.shl(31).or(t.shr.u(33)) * p1)
+    h = h.shl(27).or(h.shr.u(37)) * p1 + p4
     p += 8
   }
   if p + 4 <= n {
-    qLo: u32 = b.u32le(p)
-    qHi: u32 = 0
-    mul64(qLo, qHi, 2246822535, 2654435761)
-    hLo = hLo.xor(qLo)
-    hHi = hHi.xor(qHi)
-    rotl64(hLo, hHi, 23)
-    mul64(hLo, hHi, 668265295, 3266489917)
-    add64(hLo, hHi, 2654435833, 374761393)
+    h = h.xor(u32x4(b.u32le(p), 0, 0, 0).as.u64x2() * p1)
+    h = h.shl(23).or(h.shr.u(41)) * p2 + p3
     p += 4
   }
   while p < n {
-    cLo: u32 = b[p]
-    cHi: u32 = 0
-    mul64(cLo, cHi, 374761413, 668265263)
-    hLo = hLo.xor(cLo)
-    hHi = hHi.xor(cHi)
-    rotl64(hLo, hHi, 11)
-    mul64(hLo, hHi, 2246822535, 2654435761)
+    h = h.xor(u32x4(b[p], 0, 0, 0).as.u64x2() * p5)
+    h = h.shl(11).or(h.shr.u(53)) * p1
     p += 1
   }
 
   // Avalanche: h ^= h >> 33; h *= P2; h ^= h >> 29; h *= P3; h ^= h >> 32
-  hLo = hLo.xor(hHi.shr.u(1))
-  mul64(hLo, hHi, 668265295, 3266489917)
-  hLo = hLo.xor(hLo.shr.u(29).or(hHi.shl(3)))
-  hHi = hHi.xor(hHi.shr.u(29))
-  mul64(hLo, hHi, 2654435833, 374761393)
-  hLo = hLo.xor(hHi)
+  h = h.xor(h.shr.u(33)) * p2
+  h = h.xor(h.shr.u(29)) * p3
+  h = h.xor(h.shr.u(32))
 
-  tbl = XXH_HEX_LO
+  mask32: u64x2 = u32x4(4294967295, 0, 0, 0).as.u64x2()
+  hLo: u32 = h.and(mask32)[0]
+  hHi: u32 = h.shr.u(32)[0]
   out = u8[16]
   for k in 0..8 {
     sh = (7 - k).shl(2)
-    out[k] = tbl[hHi.shr.u(sh).and(15)]
-    out[k + 8] = tbl[hLo.shr.u(sh).and(15)]
+    out[k] = XXH_HEX_LO[hHi.shr.u(sh).and(15)]
+    out[k + 8] = XXH_HEX_LO[hLo.shr.u(sh).and(15)]
   }
   return out.str()
 }

@@ -2719,6 +2719,7 @@ class WasmFnEmitter {
   }
 
   emitI32Expr(expr: Expr): void {
+    if (this.simdEmitter.tryEmitScalarI32(expr)) return;
     if (this.simdEmitter.tryEmitScalarI64(expr)) { this.op(OP_I32_WRAP_I64); return; }
     if (expr.kind === "int") { this.i32(expr.value | 0); return; }
     if (expr.kind === "ident") {

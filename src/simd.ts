@@ -1053,12 +1053,18 @@ export function isSimdScalarResultExpr(
   return null;
 }
 
-/** Returns true if `expr` is a SIMD operation producing an exact `i64` scalar (`.count()`, `.bitmask()`, `.first()`, int `.sum()`). */
+/** Returns true if `expr` is a SIMD operation producing an exact `i64` scalar (`.count()`, `.bitmask()`, `.first()`, int `.sum()`, or <=32-bit int lane `v[k]`). */
 export function isSimdScalarI64Expr(
   expr: Expr,
   simdEnv: ReadonlyMap<string, string>,
   fnRetSimd: ReadonlyMap<string, string>,
 ): boolean {
+  if (expr.kind === "index" && expr.index.kind !== "range") {
+    const ot = inferSimdExprType(expr.object, simdEnv, fnRetSimd);
+    const vi = ot ? getSimdVectorInfo(ot) : undefined;
+    if (vi && !vi.isFloat && vi.elemBits <= 32) return true;
+    return false;
+  }
   if (expr.kind === "call" && expr.callee.kind === "prop" && expr.args.length === 0 && expr.namedArgs.length === 0) {
     const ot = inferSimdExprType(expr.callee.object, simdEnv, fnRetSimd);
     if (!ot) return false;

@@ -1169,8 +1169,35 @@ export class LlvmSimdEmitter {
     return null;
   }
 
-  /** Emits scalar `i64` result from integer SIMD reductions / mask queries (`.count()`, `.bitmask()`, `.first()`, int `.sum()`). */
+  /** Emits scalar `i32` directly from an integer SIMD lane extract `v[k]` (elemBits <= 32, zero double roundtrip). */
+  tryEmitScalarI32(expr: Expr): string | null {
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const ot = this.inferType(expr.object);
+      const vi = ot ? getSimdVectorInfo(ot) : undefined;
+      if (!vi || vi.isFloat || vi.elemBits > 32) return null;
+      const v = this.emitSimdExpr(expr.object, vi.name);
+      const k = this.h.emitI32Expr(expr.index);
+      const lane = this.h.fresh("vlane32");
+      this.h.emit(`${lane} = extractelement ${vi.llvmVec} ${v}, i32 ${k}`);
+      if (vi.elemBits === 32) return lane;
+      const r = this.h.fresh("vlaneext");
+      this.h.emit(`${r} = ${vi.isSigned ? "sext" : "zext"} ${vi.llvmElem} ${lane} to i32`);
+      return r;
+    }
+    return null;
+  }
+
+  /** Emits scalar `i64` result from integer SIMD reductions / mask queries / <=32b lane extracts. */
   tryEmitScalarI64(expr: Expr): string | null {
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const ot = this.inferType(expr.object);
+      const vi = ot ? getSimdVectorInfo(ot) : undefined;
+      if (!vi || vi.isFloat || vi.elemBits > 32) return null;
+      const i32v = this.tryEmitScalarI32(expr)!;
+      const r = this.h.fresh("vlane64");
+      this.h.emit(`${r} = ${vi.isSigned ? "sext" : "zext"} i32 ${i32v} to i64`);
+      return r;
+    }
     if (expr.kind === "call" && expr.callee.kind === "prop" && expr.args.length === 0 && expr.namedArgs.length === 0) {
       const ot = this.inferType(expr.callee.object);
       if (!ot) return null;

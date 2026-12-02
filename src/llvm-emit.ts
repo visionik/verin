@@ -2703,6 +2703,8 @@ class LlvmFnBuilder {
 
   /** Rank 10: Keep bitwise/wrapping/u32 expressions in pure LLVM `i32` SSA registers (zero double round-trips!). */
   private emitExprAsU32(e: Expr): string {
+    const simdI32 = this.simdEmitter.tryEmitScalarI32(e);
+    if (simdI32 !== null) return simdI32;
     if (e.kind === "int") {
       return String((Math.trunc(e.value) >>> 0) | 0);
     }
