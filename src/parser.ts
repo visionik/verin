@@ -2559,7 +2559,10 @@ class Parser {
       const body = this.parseTernary();
       stage = { kind: "lambda", params: [param], body };
     } else {
-      let name = this.expect("ident").value;
+      let name =
+        this.isKeyword("parallel") || this.isKeyword("race")
+          ? this.advance().value
+          : this.expect("ident").value;
       while (this.check(".")) {
         this.advance();
         name += "." + this.expect("ident").value;

@@ -25,7 +25,8 @@ export interface LspMessage {
 const PIPE_VERBS = [
   { label: "where", detail: "Filter rows by predicate: where(.lines > 100)" },
   { label: "map", detail: "Transform each item: map({ path: .path })" },
-  { label: "par", detail: "Bounded concurrent map (zero data races): par(x => expr) under concurrency(limit: 4)" },
+  { label: "parallel", detail: "Bounded concurrent map (zero data races): parallel(x => expr) under concurrency(limit: 4)" },
+  { label: "par", detail: "Alias for parallel(x => expr): bounded concurrent map" },
   { label: "select", detail: "Project specific fields: select(\"path\", \"lines\") or select(.path, .lines)" },
   { label: "omit", detail: "Drop specific fields: omit(\"secret\", \"raw\") or omit(.secret, .raw)" },
   { label: "pluck", detail: "Extract one field from each item: pluck(.name) or pluck(\"name\")" },
@@ -81,7 +82,7 @@ const POLICY_CONSTRUCTORS = [
   { label: "cwd", detail: "cwd(\"sub\") — scoped working directory" },
   { label: "grammar", detail: "grammar(max_bytes: 8kb) — grammar size limit" },
   { label: "frame", detail: "frame(max_bytes: 4kb) — binary frame size limit" },
-  { label: "concurrency", detail: "concurrency(limit: 4) — bounded parallel fan-out limit for | par(...)" },
+  { label: "concurrency", detail: "concurrency(limit: 4) — bounded parallel fan-out limit for | parallel(...)" },
 ];
 
 const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> = {

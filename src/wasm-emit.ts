@@ -441,6 +441,7 @@ class StringPool {
   private crcS4Tables = new Map<number, number>();
   private chunks = new ByteWriter(512);
   sharedMeta?: SharedFnMeta;
+  parThunks: Array<{ name: string; body: Uint8Array }> = [];
 
   /** Lazily intern a 4KB slicing-by-4 CRC32 table in WASM .rodata (only emitted if crc32/crc32c is used). */
   internCrc32S4Table(poly: number): number {
@@ -7683,111 +7684,52 @@ class FnBuilder {
           );
           return;
         }
-        if (expr.mode === "parallel") {
-          const recLocal = this.allocI32();
-          const valLocal = this.allocI32();
+        const envLocal = this.emitCaptureWasmLocalsRec();
+        const specList = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(specList);
+        const isRace = expr.mode === "race";
+        for (const br of expr.branches) {
+          const thunkName = this.registerParThunk(br.expr, tryMode, { wrapRaceTry: isRace });
+          const brRec = this.allocI32();
           this.call(FN.rec_new);
-          this.localSet(recLocal);
-          for (const br of expr.branches) {
-            this.call(FN.push_frame);
-            this.emitExpr(br.expr, tryMode);
-            this.localSet(valLocal);
-            this.call(FN.pop_frame);
-            this.localGet(recLocal);
-            this.pushStrPtrLen(br.name);
-            this.localGet(valLocal);
-            this.call(FN.rec_set);
-            this.emit(OP_DROP);
-          }
-          this.localGet(recLocal);
-          return;
-        } else {
-          // `race { a = expr1; b = expr2 }`: first ok branch wins, returns { winner, value }
-          const wonLocal = this.allocI32();
-          const outLocal = this.allocI32();
-          const errsLocal = this.allocI32();
-          const brResLocal = this.allocI32();
-          this.i32Const(0);
-          this.localSet(wonLocal);
-          this.i32Const(0);
-          this.localSet(outLocal);
-          this.call(FN.rec_new);
-          this.localSet(errsLocal);
-
-          for (const br of expr.branches) {
-            this.localGet(wonLocal);
-            this.emit(OP_I32_EQZ);
-            this.emit(OP_IF, BLOCK_VOID);
-            this.call(FN.push_frame);
-            if (br.expr.kind === "transact") {
-              this.emitExpr(br.expr, false);
-            } else {
-              this.emitExpr(
-                { kind: "try_block", body: [{ kind: "expr", expr: br.expr, span: br.span }], span: br.span },
-                false,
-              );
-            }
-            this.localSet(brResLocal);
-            this.call(FN.pop_frame);
-
-            this.localGet(brResLocal);
-            this.pushStrPtrLen("ok");
-            this.call(FN.get_prop);
-            this.call(FN.is_truthy);
-            this.emit(OP_IF, BLOCK_VOID);
-            this.i32Const(1);
-            this.localSet(wonLocal);
-            this.call(FN.rec_new);
-            this.localSet(outLocal);
-            this.localGet(outLocal);
-            this.pushStrPtrLen("winner");
-            this.emitStrHandle(br.name);
-            this.call(FN.rec_set);
-            this.emit(OP_DROP);
-            this.localGet(outLocal);
-            this.pushStrPtrLen("value");
-            this.localGet(brResLocal);
-            this.pushStrPtrLen("value");
-            this.call(FN.get_prop);
-            this.call(FN.rec_set);
-            this.emit(OP_DROP);
-            this.emit(OP_ELSE);
-            this.localGet(errsLocal);
-            this.pushStrPtrLen(br.name);
-            this.localGet(brResLocal);
-            this.call(FN.rec_set);
-            this.emit(OP_DROP);
-            this.emit(OP_END);
-
-            this.emit(OP_END);
-          }
-
-          this.localGet(wonLocal);
-          this.emit(OP_I32_EQZ);
-          this.emit(OP_IF, BLOCK_VOID);
-          this.call(FN.rec_new);
-          this.localSet(outLocal);
-          this.localGet(outLocal);
-          this.pushStrPtrLen("ok");
-          this.i32Const(0);
-          this.call(FN.bool_const);
+          this.localSet(brRec);
+          this.localGet(brRec);
+          this.pushStrPtrLen("name");
+          this.emitStrHandle(br.name);
           this.call(FN.rec_set);
           this.emit(OP_DROP);
-          this.localGet(outLocal);
-          this.pushStrPtrLen("winner");
-          this.i32Const(0);
+          this.localGet(brRec);
+          this.pushStrPtrLen("thunk");
+          this.emitStrHandle(thunkName);
           this.call(FN.rec_set);
           this.emit(OP_DROP);
-          this.localGet(outLocal);
-          this.pushStrPtrLen("errors");
-          this.localGet(errsLocal);
-          this.call(FN.rec_set);
+          this.localGet(specList);
+          this.localGet(brRec);
+          this.call(FN.list_push);
           this.emit(OP_DROP);
-          this.emit(OP_END);
-
-          this.localGet(outLocal);
-          return;
         }
+        const argsList = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(argsList);
+        this.localGet(argsList);
+        this.emitStrHandle(expr.mode);
+        this.call(FN.list_push);
+        this.emit(OP_DROP);
+        this.localGet(argsList);
+        this.localGet(specList);
+        this.call(FN.list_push);
+        this.emit(OP_DROP);
+        this.localGet(argsList);
+        this.localGet(envLocal);
+        this.call(FN.list_push);
+        this.emit(OP_DROP);
+        this.pushStrPtrLen("builtin");
+        this.pushStrPtrLen("__par_run");
+        this.localGet(argsList);
+        this.i32Const(tryMode ? 1 : 0);
+        this.call(FN.call_host);
+        return;
       }
       case "pipe": {
         if (expr.stage.underContexts && expr.stage.underContexts.length > 0) {
@@ -8305,7 +8247,7 @@ class FnBuilder {
       this.emitMapLoop(leftLocal, stage.args[0]);
       return;
     }
-    if (stage.name === "par" && stage.args.length === 1) {
+    if ((stage.name === "parallel" || stage.name === "par") && stage.args.length === 1) {
       this.emitParLoop(leftLocal, stage.args[0]);
       return;
     }
@@ -8473,59 +8415,105 @@ class FnBuilder {
     }
   }
 
+  private emitCaptureWasmLocalsRec(): number {
+    const envLocal = this.allocI32();
+    this.call(FN.rec_new);
+    this.localSet(envLocal);
+    for (const [name, slot] of this.wasmLocals) {
+      this.localGet(envLocal);
+      this.pushStrPtrLen(name);
+      this.localGet(slot);
+      this.call(FN.rec_set);
+      this.emit(OP_DROP);
+    }
+    for (const [name, slot] of this.f64Locals) {
+      this.localGet(envLocal);
+      this.pushStrPtrLen(name);
+      this.localGet(slot);
+      this.call(FN.num_const);
+      this.call(FN.rec_set);
+      this.emit(OP_DROP);
+    }
+    for (const [name, slot] of this.boolLocals) {
+      this.localGet(envLocal);
+      this.pushStrPtrLen(name);
+      this.localGet(slot);
+      this.call(FN.bool_const);
+      this.call(FN.rec_set);
+      this.emit(OP_DROP);
+    }
+    return envLocal;
+  }
+
+  private registerParThunk(
+    expr: Expr,
+    tryMode: boolean,
+    opts: { wrapRaceTry?: boolean; lambdaParam?: string } = {},
+  ): string {
+    const thunkName = `__par_thunk_${this.pool.parThunks.length}`;
+    const tb = new FnBuilder(
+      2,
+      this.pool,
+      this.checked,
+      true,
+      this.userFns,
+      false,
+      this.fuelMetering,
+      this.numericRootGlobals,
+      this.varSpGlobalIdx,
+      this.lm,
+      "val",
+      this.durableTbufGlobals,
+    );
+    // Param 0 = envH (already bound in host frame by caller), Param 1 = itemH
+    tb.localGet(1);
+    tb.call(FN.set_subject);
+    if (opts.lambdaParam) {
+      tb.pushStrPtrLen(opts.lambdaParam);
+      tb.localGet(1);
+      tb.call(FN.set_local);
+    }
+    if (opts.wrapRaceTry && expr.kind !== "transact") {
+      tb.emitExpr(
+        { kind: "try_block", body: [{ kind: "expr", expr, span: expr.span }], span: expr.span },
+        false,
+      );
+    } else {
+      tb.emitExpr(expr, tryMode);
+    }
+    this.pool.parThunks.push({ name: thunkName, body: tb.finish() });
+    return thunkName;
+  }
+
   private emitParLoop(listLocal: number, mapper: Expr): void {
-    const outLocal = this.allocI32();
-    const lenLocal = this.allocI32();
-    const idxLocal = this.allocI32();
-    const itemLocal = this.allocI32();
-    const valLocal = this.allocI32();
-    const prevSubj = this.allocI32();
-
-    this.call(FN.get_subject);
-    this.localSet(prevSubj);
+    const lambdaParam = mapper.kind === "lambda" && mapper.params.length > 0 ? mapper.params[0] : undefined;
+    const bodyExpr = mapper.kind === "lambda" ? mapper.body : mapper;
+    const thunkName = this.registerParThunk(bodyExpr, false, { lambdaParam });
+    const envLocal = this.emitCaptureWasmLocalsRec();
+    const argsList = this.allocI32();
     this.call(FN.list_new);
-    this.localSet(outLocal);
-    this.localGet(listLocal);
-    this.call(FN.iter_len);
-    this.localSet(lenLocal);
-    this.i32Const(0);
-    this.localSet(idxLocal);
-
-    this.emit(OP_BLOCK, BLOCK_VOID);
-    this.emit(OP_LOOP, BLOCK_VOID);
-    this.localGet(idxLocal);
-    this.localGet(lenLocal);
-    this.emit(OP_I32_GE_U);
-    this.emit(OP_BR_IF, ...uleb(1));
-
-    this.emitFuel(1, true);
-    this.localGet(listLocal);
-    this.localGet(idxLocal);
-    this.call(FN.iter_get);
-    this.localTee(itemLocal);
-    this.call(FN.set_subject);
-
-    this.call(FN.push_frame);
-    this.emitItemEval(itemLocal, mapper);
-    this.localSet(valLocal);
-    this.call(FN.pop_frame);
-
-    this.localGet(outLocal);
-    this.localGet(valLocal);
+    this.localSet(argsList);
+    this.localGet(argsList);
+    this.emitStrHandle("map");
     this.call(FN.list_push);
     this.emit(OP_DROP);
-
-    this.localGet(idxLocal);
-    this.i32Const(1);
-    this.emit(OP_I32_ADD);
-    this.localSet(idxLocal);
-    this.emit(OP_BR, ...uleb(0));
-    this.emit(OP_END);
-    this.emit(OP_END);
-
-    this.localGet(prevSubj);
-    this.call(FN.set_subject);
-    this.localGet(outLocal);
+    this.localGet(argsList);
+    this.emitStrHandle(thunkName);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.localGet(argsList);
+    this.localGet(listLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.localGet(argsList);
+    this.localGet(envLocal);
+    this.call(FN.list_push);
+    this.emit(OP_DROP);
+    this.pushStrPtrLen("builtin");
+    this.pushStrPtrLen("__par_run");
+    this.localGet(argsList);
+    this.i32Const(0);
+    this.call(FN.call_host);
   }
 
   private emitWhereLoop(listLocal: number, pred: Expr): void {
@@ -10168,6 +10156,9 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     return b.finish();
   });
 
+  const parThunkTypeId = pool.parThunks.length > 0 ? getType([VAL_I32, VAL_I32], [VAL_I32]) : -1;
+  const parThunkBaseIdx = baseIdx + 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length;
+
   const sections = new ByteWriter(16384);
   sections.bytes([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
 
@@ -10192,7 +10183,20 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   });
   sections.writeSection(2, importPayload.view());
 
-  const defTypes = [tInit, tEnter, tExit, tHandle, tInvariants, tEventually, tMigrate, tEvalView, ...userFnTypeIds, ...directViewTypeIds, ...lm.typeIds];
+  const defTypes = [
+    tInit,
+    tEnter,
+    tExit,
+    tHandle,
+    tInvariants,
+    tEventually,
+    tMigrate,
+    tEvalView,
+    ...userFnTypeIds,
+    ...directViewTypeIds,
+    ...lm.typeIds,
+    ...pool.parThunks.map(() => parThunkTypeId),
+  ];
   const funcPayload = new ByteWriter(256);
   funcPayload.uleb(defTypes.length);
   for (let i = 0; i < defTypes.length; i++) funcPayload.uleb(defTypes[i]!);
@@ -10234,6 +10238,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     { name: "eval_view", kind: 0x00, idx: baseIdx + 7 },
     ...(lm.fns ? [{ name: "__lm_alloc", kind: 0x00, idx: lm.fns.alloc }] : []),
     ...directViewInfos.map((dv) => ({ name: dv.exportName, kind: 0x00, idx: dv.funcIdx })),
+    ...pool.parThunks.map((pt, i) => ({ name: pt.name, kind: 0x00, idx: parThunkBaseIdx + i })),
     ...(isRawMode
       ? checked.program.fns
           .filter((fn) => fn.params.every((p) => !p.mutable))
@@ -10254,7 +10259,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   }
   sections.writeSection(7, exportPayload.view());
 
-  const totalFnCount = 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length;
+  const totalFnCount = 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length + pool.parThunks.length;
   const codePayload = new ByteWriter(16384);
   codePayload.uleb(totalFnCount);
   initFn.finishInto(codePayload);
@@ -10268,6 +10273,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   for (let i = 0; i < userFnBodies.length; i++) codePayload.bytes(userFnBodies[i]!);
   for (let i = 0; i < directViewBodies.length; i++) codePayload.bytes(directViewBodies[i]!);
   for (let i = 0; i < lm.bodies.length; i++) codePayload.bytes(lm.bodies[i]!);
+  for (let i = 0; i < pool.parThunks.length; i++) codePayload.bytes(pool.parThunks[i]!.body);
   sections.writeSection(10, codePayload.view());
 
   if (dataBytes.length > 0) {

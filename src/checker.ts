@@ -589,7 +589,7 @@ export function check(rawProgram: Program): CheckedProgram {
     "assert", "format", "sorted", "reversed", "sum", "any", "all", "zip", "enumerate",
     "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
   ]);
-  const PIPE_CALLABLE_VERBS = new Set(["map", "where", "find", "count", "takeWhile", "unique", "uniq", "par"]);
+  const PIPE_CALLABLE_VERBS = new Set(["map", "where", "find", "count", "takeWhile", "unique", "uniq", "par", "parallel"]);
   const PIPE_BUILTIN_FNS = new Set(["int", "float", "num", "str", "bool", "len", "keys", "values", "type_of"]);
   const PIPE_NS_CALLABLES = new Set([
     ...KNOWN_CAPABILITIES,
@@ -911,7 +911,9 @@ export function check(rawProgram: Program): CheckedProgram {
           }
           for (const a of expr.stage.args) {
             checkExpr(a, fromState);
-            if (expr.stage.name === "par") checkNoConcurrentMutation(a, "par", "item");
+            if (expr.stage.name === "par" || expr.stage.name === "parallel") {
+              checkNoConcurrentMutation(a, expr.stage.name, "item");
+            }
           }
           for (const na of expr.stage.namedArgs) checkExpr(na.value, fromState);
         } else {

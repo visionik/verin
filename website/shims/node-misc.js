@@ -25,3 +25,5 @@ export function runShellSync(req) {
   const stdout = execFileSync(req.cmd, req.args ?? []);
   return { ok: true, code: 0, exitCode: 0, stdout, stderr: "" };
 }
+export function isWasmWorkerPoolAvailable() { return false; }
+export function runWasmPoolSync() { throw new Error("WASM worker pool unavailable in browser shim"); }

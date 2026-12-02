@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync 
 import { resolve, relative, join, basename } from "node:path";
 import type { NodeCapAttenuation } from "./ast.ts";
 import { runShellSync } from "./shell-worker.ts";
+import { isWasmWorkerPoolAvailable, runWasmPoolSync } from "./wasm-pool.ts";
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
 import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 import {
@@ -226,6 +227,10 @@ export interface HostOptions {
   killGraceMs?: number;
   /** Optional shared Int32Array(1) backed by SharedArrayBuffer; setting index 0 to non-zero cancels in-flight subprocesses. */
   cancelFlag?: Int32Array;
+  /** Enable real Node `worker_threads` parallel execution for `parallel`, `race`, and `| parallel(...)` (default: `true` in Node). */
+  parallelWorkers?: boolean;
+  /** Optional absolute epoch-ms deadline inherited by worker-thread WASM thunks from an enclosing `within`/`budget(time:)`. */
+  deadlineEpochMs?: number;
   /** Read-only virtual files overlaid before disk lookup in `fs.read` (respects `caps(fs: "none")`). */
   virtualFiles?: Record<string, string | (() => string)>;
   /** Optional read-only live runtime telemetry callback exposed to StateScript via `host.stats()`. */
@@ -1396,7 +1401,7 @@ function createRuntime(
   };
   let callLimit = Infinity;
   let callsUsed = 0;
-  let deadlineMs = Infinity;
+  let deadlineMs = options.deadlineEpochMs ?? Infinity;
   let fsMode: "rw" | "ro" | "none" = (options.fsReadOnly || options.capAttenuation?.fsReadOnly !== undefined) ? "ro" : "rw";
   let webAllowedHosts: Set<string> | null = null;
   let scopedFlags: Record<string, unknown> = {};
@@ -2286,6 +2291,166 @@ function createRuntime(
         `Host function '${args[0]}' violated ensures #${args[1]} (returned ${JSON.stringify(args[2])})`,
         snapshot,
       );
+    }
+    if (ns === "builtin" && fn === "__par_run") {
+      const parMode = String(args[0] ?? "parallel") as "parallel" | "race" | "map";
+      const mergedEnv: Record<string, unknown> = {};
+      for (let fi = 0; fi < localFrameDepth; fi++) {
+        const frame = localFrames[fi];
+        if (frame) {
+          for (const [k, v] of frame.entries()) mergedEnv[k] = v;
+        }
+      }
+      const rawEnv = (parMode === "map" ? args[3] : args[2]) as Record<string, unknown> | undefined;
+      if (rawEnv && typeof rawEnv === "object") {
+        for (const [k, v] of Object.entries(rawEnv)) mergedEnv[k] = v;
+      }
+
+      const invokeLocalThunk = (thunkName: string, item: unknown): unknown => {
+        const prevSubj = subjectHandle;
+        const fnExport = exports[thunkName] as ((envH: number, itemH: number) => number) | undefined;
+        if (typeof fnExport !== "function") {
+          throw new Error(`Missing WASM parallel thunk '${thunkName}'`);
+        }
+        const frame = new Map<string, unknown>();
+        for (const [k, v] of Object.entries(mergedEnv)) frame.set(k, v);
+        localFrames[localFrameDepth] = frame;
+        localFrameDepth++;
+        try {
+          const itemH = item !== null && item !== undefined ? alloc(item) : 0;
+          const resH = fnExport(0, itemH);
+          return deref(resH);
+        } finally {
+          localFrameDepth--;
+          subjectHandle = prevSubj;
+        }
+      };
+
+      const canUseWorkers =
+        options.parallelWorkers !== false &&
+        isWasmWorkerPoolAvailable() &&
+        txStack.length === 0 &&
+        !anySecretCreated &&
+        options.sqlHandle === undefined &&
+        options.flagProvider === undefined &&
+        options.telemetry === undefined &&
+        options.statsProvider === undefined &&
+        options.clockNow === undefined &&
+        options.virtualFiles === undefined &&
+        options.shMocks === undefined &&
+        options.webMocks === undefined &&
+        options.hostFns === undefined;
+
+      const buildWorkerOpts = (): HostOptions => ({
+        cwd: cwdStack[cwdStack.length - 1],
+        allow: options.allow,
+        fsReadOnly: options.fsReadOnly || fsMode === "ro",
+        capAttenuation: options.capAttenuation,
+        mode: options.mode,
+        fuelLimit: Math.max(1000, fuelLimit - fuelUsed),
+        webPolicy: options.webPolicy,
+        stderrTailBytes: options.stderrTailBytes,
+        killGraceMs: options.killGraceMs,
+        recordJournal: false,
+        checkInvariants: false,
+        parallelWorkers: false,
+        ...(deadlineMs !== Infinity ? { deadlineEpochMs: deadlineMs } : {}),
+      });
+
+      if (parMode === "map") {
+        const thunkName = String(args[1] ?? "");
+        const rawList = args[2];
+        const items: unknown[] = Array.isArray(rawList)
+          ? rawList
+          : rawList && typeof (rawList as Iterable<unknown>)[Symbol.iterator] === "function"
+            ? Array.from(rawList as Iterable<unknown>)
+            : [];
+        if (items.length === 0) return [];
+        if (canUseWorkers && items.length >= 2) {
+          flushNumGlobals();
+          const snapCopy = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+          const poolRes = runWasmPoolSync({
+            mode: "map",
+            wasmBytes,
+            snapshot: snapCopy,
+            tasks: items.map((item) => ({ thunkName, env: mergedEnv, item })),
+            hostOpts: buildWorkerOpts(),
+            cancelFlag: options.cancelFlag,
+          });
+          const out: unknown[] = [];
+          for (const oc of poolRes.outcomes) {
+            if (oc.ptyOutput) {
+              ptyBuf += oc.ptyOutput;
+              options.onPtyWrite?.(oc.ptyOutput);
+            }
+            if (oc.error) throw new Error(oc.error);
+            out.push(oc.value);
+          }
+          return out;
+        }
+        return items.map((item) => invokeLocalThunk(thunkName, item));
+      }
+
+      const specs = (Array.isArray(args[1]) ? args[1] : []) as Array<{ name: string; thunk: string }>;
+      if (specs.length === 0) {
+        return parMode === "race" ? { ok: false, winner: null, errors: {} } : {};
+      }
+
+      if (canUseWorkers && specs.length >= 2) {
+        flushNumGlobals();
+        const snapCopy = JSON.parse(JSON.stringify(snapshot)) as Snapshot;
+        const poolRes = runWasmPoolSync({
+          mode: parMode,
+          wasmBytes,
+          snapshot: snapCopy,
+          tasks: specs.map((sp) => ({ thunkName: sp.thunk, branchName: sp.name, env: mergedEnv, item: null })),
+          hostOpts: buildWorkerOpts(),
+          cancelFlag: options.cancelFlag,
+        });
+        for (const oc of poolRes.outcomes) {
+          if (oc.ptyOutput) {
+            ptyBuf += oc.ptyOutput;
+            options.onPtyWrite?.(oc.ptyOutput);
+          }
+        }
+        if (parMode === "parallel") {
+          const out: Record<string, unknown> = {};
+          for (let i = 0; i < specs.length; i++) {
+            const oc = poolRes.outcomes[i]!;
+            if (oc.error) throw new Error(oc.error);
+            out[specs[i]!.name] = oc.value;
+          }
+          return out;
+        }
+        if (poolRes.winnerIdx >= 0 && poolRes.winnerIdx < specs.length) {
+          const winOc = poolRes.outcomes[poolRes.winnerIdx]!;
+          const winRec = winOc.value as Record<string, unknown>;
+          return { winner: specs[poolRes.winnerIdx]!.name, value: winRec?.value };
+        }
+        const errs: Record<string, unknown> = {};
+        for (let i = 0; i < specs.length; i++) {
+          errs[specs[i]!.name] = poolRes.outcomes[i]?.value ?? { ok: false, error: poolRes.outcomes[i]?.error ?? "failed" };
+        }
+        return { ok: false, winner: null, errors: errs };
+      }
+
+      // Sequential fallback (browser, nested worker, single branch, or non-cloneable host callbacks)
+      if (parMode === "parallel") {
+        const out: Record<string, unknown> = {};
+        for (const sp of specs) {
+          out[sp.name] = invokeLocalThunk(sp.thunk, null);
+        }
+        return out;
+      }
+      const errs: Record<string, unknown> = {};
+      for (const sp of specs) {
+        const brRes = invokeLocalThunk(sp.thunk, null) as Record<string, unknown> | null;
+        if (brRes && typeof brRes === "object" && brRes.ok) {
+          return { winner: sp.name, value: brRes.value };
+        }
+        errs[sp.name] = brRes;
+      }
+      return { ok: false, winner: null, errors: errs };
     }
     if (ns === "host" && fn === "secret") {
       anySecretCreated = true;
@@ -4404,6 +4569,24 @@ function createRuntime(
       syncFuelFromWasm();
       return fuelUsed;
     },
+    invokeParThunk: (thunkName: string, env: Record<string, unknown>, item: unknown): { value: unknown; ptyOutput: string } => {
+      loadNumGlobals();
+      const fnExport = exports[thunkName] as ((envH: number, itemH: number) => number) | undefined;
+      if (typeof fnExport !== "function") {
+        throw new Error(`Missing WASM parallel thunk '${thunkName}'`);
+      }
+      const frame = new Map<string, unknown>();
+      for (const [k, v] of Object.entries(env)) frame.set(k, v);
+      localFrames[localFrameDepth] = frame;
+      localFrameDepth++;
+      try {
+        const itemH = item !== null && item !== undefined ? alloc(item) : 0;
+        const resH = fnExport(0, itemH);
+        return { value: deref(resH), ptyOutput: ptyBuf };
+      } finally {
+        localFrameDepth--;
+      }
+    },
     toStepResult: (ok: boolean, refused?: StepResult["refused"], lazyViews = false): StepResult => {
       syncFuelFromWasm();
       const res: StepResult = {
@@ -4433,4 +4616,20 @@ function createRuntime(
       return res;
     },
   };
+}
+
+export function runWasmThunk(
+  wasmBytes: Uint8Array,
+  savedSnapshot: Snapshot,
+  thunkName: string,
+  env: Record<string, unknown>,
+  item: unknown,
+  options: HostOptions = {},
+): { value: unknown; ptyOutput: string } {
+  const cached = getCompiledModule(wasmBytes);
+  const snapshot: Snapshot = JSON.parse(JSON.stringify(savedSnapshot)) as Snapshot;
+  if (!Array.isArray(snapshot.postponed)) snapshot.postponed = [];
+  if (!snapshot.pinnedFlags) snapshot.pinnedFlags = {};
+  const rt = createRuntime(wasmBytes, cached.manifest, snapshot, options);
+  return rt.invokeParThunk(thunkName, env, item);
 }

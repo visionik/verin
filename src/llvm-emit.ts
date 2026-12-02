@@ -9469,8 +9469,8 @@ class LlvmFnBuilder {
 
     const left = this.emitExpr(expr.left);
     if (expr.stage.kind === "verb") {
-      // Native bounded persistent worker pool for `xs | par(x => expr)` (preserves deterministic order)
-      if (expr.stage.name === "par" && expr.stage.args.length >= 1) {
+      // Native bounded persistent worker pool for `xs | parallel(x => expr)` (and alias `| par(...)`, deterministic order)
+      if ((expr.stage.name === "parallel" || expr.stage.name === "par") && expr.stage.args.length >= 1) {
         this.autoStructs.parThunks.used = true;
         const arg0 = expr.stage.args[0]!;
         const lambdaParam = arg0.kind === "lambda" ? arg0.params[0] : undefined;

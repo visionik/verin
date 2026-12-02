@@ -877,7 +877,7 @@ function inferExpr(
         if (expr.stage.name === "sum") return "num";
         if (expr.stage.name === "any" || expr.stage.name === "all") return "bool";
         if (expr.stage.name === "crlf") return "str";
-        if (expr.stage.name === "par") return "list";
+        if (expr.stage.name === "par" || expr.stage.name === "parallel") return "list";
       }
       return "any";
     }
