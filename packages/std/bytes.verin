@@ -9,6 +9,19 @@ export pure fn find(input: any, needle: int, from: int = 0): int {
   ch = needle.and(255)
   if i + 32 <= n {
     vn32: u8x32 = u8x32.splat(ch)
+    while i + 128 <= n {
+      m0: boolx32 = u8x32.load(b, i) == vn32
+      m1: boolx32 = u8x32.load(b, i + 32) == vn32
+      m2: boolx32 = u8x32.load(b, i + 64) == vn32
+      m3: boolx32 = u8x32.load(b, i + 96) == vn32
+      if (m0 || m1 || m2 || m3).any() {
+        if m0.any() { return i + m0.first() }
+        if m1.any() { return i + 32 + m1.first() }
+        if m2.any() { return i + 64 + m2.first() }
+        return i + 96 + m3.first()
+      }
+      i += 128
+    }
     while i + 32 <= n {
       v32: u8x32 = u8x32.load(b, i)
       m32: boolx32 = v32 == vn32
@@ -334,55 +347,27 @@ export pure fn cmp(aIn: any, bIn: any): int {
   return na < nb ? -1 : na > nb ? 1 : 0
 }
 
-/// Portable `u8x32`/`u8x16` SIMD prefix check.
+/// Compact prefix check (auto-vectorized on Native, minimal Safe WASM footprint).
 export pure fn starts(input: any, pfxIn: any): bool {
   b = bytes(input)
   pfx = bytes(pfxIn)
   pn = pfx.len
   if pn > b.len { return false }
-  i = 0
-  while i + 32 <= pn {
-    va32: u8x32 = u8x32.load(b, i)
-    vb32: u8x32 = u8x32.load(pfx, i)
-    if !(va32 == vb32).all() { return false }
-    i += 32
-  }
-  while i + 16 <= pn {
-    va16: u8x16 = u8x16.load(b, i)
-    vb16: u8x16 = u8x16.load(pfx, i)
-    if !(va16 == vb16).all() { return false }
-    i += 16
-  }
-  while i < pn {
+  for i in 0..pn {
     if b[i] != pfx[i] { return false }
-    i += 1
   }
   return true
 }
 
-/// Portable `u8x32`/`u8x16` SIMD suffix check.
+/// Compact suffix check (auto-vectorized on Native, minimal Safe WASM footprint).
 export pure fn ends(input: any, sfxIn: any): bool {
   b = bytes(input)
   sfx = bytes(sfxIn)
   sn = sfx.len
   if sn > b.len { return false }
   off = b.len - sn
-  i = 0
-  while i + 32 <= sn {
-    va32: u8x32 = u8x32.load(b, off + i)
-    vb32: u8x32 = u8x32.load(sfx, i)
-    if !(va32 == vb32).all() { return false }
-    i += 32
-  }
-  while i + 16 <= sn {
-    va16: u8x16 = u8x16.load(b, off + i)
-    vb16: u8x16 = u8x16.load(sfx, i)
-    if !(va16 == vb16).all() { return false }
-    i += 16
-  }
-  while i < sn {
+  for i in 0..sn {
     if b[off + i] != sfx[i] { return false }
-    i += 1
   }
   return true
 }
@@ -481,6 +466,11 @@ export pure fn xorMask(input: any, maskIn: any): bytes {
       vm16 = u8x16.load(mBuf, 0)
     }
     i = 0
+    while i + 64 <= n {
+      u8x32.load(b, i).xor(vm32).store(out, i)
+      u8x32.load(b, i + 32).xor(vm32).store(out, i + 32)
+      i += 64
+    }
     while i + 32 <= n {
       v32: u8x32 = u8x32.load(b, i)
       x32: u8x32 = v32.xor(vm32)

@@ -612,11 +612,52 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
     return mName;
   };
 
-  const rewriteExpr = (expr: Expr, scopeShadow: Set<string>): Expr => {
+  const isBytesTypeName = (t?: string): boolean => t === "bytes" || t === "u8[]";
+  const BYTES_RETURNING_STD = new Set([
+    "__std_bytes_xorMask",
+    "__std_encoding_hexDecode",
+    "__std_encoding_base64Decode",
+    "__std_encoding_base64UrlDecode",
+    "__std_crypto_sha256Bytes",
+    "__std_crypto_sha512Bytes",
+    "__std_crypto_blake3Bytes",
+    "__std_crypto_hmacSha256Bytes",
+    "__std_crypto_hmacSha512Bytes",
+    "__std_crypto_hkdfSha256",
+    "__std_crypto_scrypt",
+    "__std_crypto_aeadChacha20Seal",
+    "__std_crypto_aeadChacha20Open",
+  ]);
+  const isBytesExpr = (e: Expr, bVars: ReadonlySet<string>): boolean => {
+    if (e.kind === "ident") return bVars.has(e.name);
+    if (e.kind === "typed_array") return e.elemType === "u8" && !e.soa;
+    if (e.kind === "call") {
+      if (e.callee.kind === "ident") {
+        if (e.callee.name === "bytes" || BYTES_RETURNING_STD.has(e.callee.name)) return true;
+      } else if (e.callee.kind === "prop") {
+        if (e.callee.prop === "bytes" && e.args.length === 0) return true;
+        if (e.callee.prop === "randomBytes" && e.callee.object.kind === "ident" && e.callee.object.name === "crypto") return true;
+      }
+    }
+    return false;
+  };
+
+  const topBytesVars = new Set<string>();
+  for (const inp of program.inputs) {
+    if (isBytesTypeName(inp.typeName)) topBytesVars.add(inp.name);
+  }
+  for (const co of program.consts ?? []) {
+    if (isBytesTypeName(co.typeName) || isBytesExpr(co.value, topBytesVars)) topBytesVars.add(co.name);
+  }
+  for (const v of program.vars) {
+    if (isBytesTypeName(v.typeName) || isBytesExpr(v.init, topBytesVars)) topBytesVars.add(v.name);
+  }
+
+  const rewriteExpr = (expr: Expr, scopeShadow: Set<string>, bytesVars: ReadonlySet<string> = topBytesVars): Expr => {
     switch (expr.kind) {
       case "call": {
-        const newArgs = expr.args.map((a) => rewriteExpr(a, scopeShadow));
-        const newNamed = expr.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeShadow) }));
+        const newArgs = expr.args.map((a) => rewriteExpr(a, scopeShadow, bytesVars));
+        const newNamed = expr.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeShadow, bytesVars) }));
 
         if (newNamed.length === 0 && expr.callee.kind === "prop") {
           const { root, chain } = extractPropChain(expr.callee);
@@ -667,7 +708,7 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
             for (let j = 0; j < chain.length - 2; j++) {
               recvExpr = { kind: "prop", object: recvExpr, prop: chain[j]!, span: expr.callee.span };
             }
-            const newRecv = rewriteExpr(recvExpr, scopeShadow);
+            const newRecv = rewriteExpr(recvExpr, scopeShadow, bytesVars);
             return {
               kind: "binary",
               op: "!=",
@@ -702,7 +743,7 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
               if (okMin && okMax) {
                 const mName = requestFn(target.mod, target.fn);
                 if (mName) {
-                  const newRecv = rewriteExpr(recvExpr, scopeShadow);
+                  const newRecv = rewriteExpr(recvExpr, scopeShadow, bytesVars);
                   return {
                     kind: "call",
                     callee: { kind: "ident", name: mName, span: expr.callee.span },
@@ -713,70 +754,110 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
                 }
               }
             }
+
+            // 2b. Cycle 65: Type-disambiguated `bytes` instance methods (`b.xor`, `b.find`, `b.starts`, `b.ends`) -> packages/std/bytes.verin!
+            const lastMethod = chain[chain.length - 1]!;
+            if (lastMethod === "xor" || lastMethod === "find" || lastMethod === "starts" || lastMethod === "ends") {
+              const recvExpr = chain.length === 1 ? root : (() => {
+                let r = root;
+                for (let j = 0; j < chain.length - 1; j++) r = { kind: "prop", object: r, prop: chain[j]! };
+                return r;
+              })();
+              const isBareNs =
+                recvExpr.kind === "ident" &&
+                (recvExpr.name === "bytes" || recvExpr.name === "u8" || recvExpr.name === "str" || recvExpr.name === "crypto" || recvExpr.name === "json" || recvExpr.name === "glob" || recvExpr.name === "fs") &&
+                !scopeShadow.has(recvExpr.name);
+              if (!isBareNs) {
+                const newRecv = rewriteExpr(recvExpr, scopeShadow, bytesVars);
+                const recvIsBytes = isBytesExpr(newRecv, bytesVars);
+                let stdFnName: string | null = null;
+                if (lastMethod === "xor" && newArgs.length === 1 && (recvIsBytes || isBytesExpr(newArgs[0]!, bytesVars))) {
+                  stdFnName = "xorMask";
+                } else if (lastMethod === "find" && (newArgs.length === 1 || newArgs.length === 2) && (recvIsBytes || newArgs[0]!.kind === "int")) {
+                  stdFnName = "find";
+                } else if (lastMethod === "starts" && newArgs.length === 1 && (recvIsBytes || isBytesExpr(newArgs[0]!, bytesVars))) {
+                  stdFnName = "starts";
+                } else if (lastMethod === "ends" && newArgs.length === 1 && (recvIsBytes || isBytesExpr(newArgs[0]!, bytesVars))) {
+                  stdFnName = "ends";
+                }
+                if (stdFnName) {
+                  const mName = requestFn("bytes", stdFnName);
+                  if (mName) {
+                    return {
+                      kind: "call",
+                      callee: { kind: "ident", name: mName, span: expr.callee.span },
+                      args: [newRecv, ...newArgs],
+                      namedArgs: [],
+                      span: expr.span,
+                    };
+                  }
+                }
+              }
+            }
           }
         }
 
         return {
           ...expr,
-          callee: rewriteExpr(expr.callee, scopeShadow),
+          callee: rewriteExpr(expr.callee, scopeShadow, bytesVars),
           args: newArgs,
           namedArgs: newNamed,
         };
       }
       case "binary":
-        return { ...expr, left: rewriteExpr(expr.left, scopeShadow), right: rewriteExpr(expr.right, scopeShadow) };
+        return { ...expr, left: rewriteExpr(expr.left, scopeShadow, bytesVars), right: rewriteExpr(expr.right, scopeShadow, bytesVars) };
       case "unary":
       case "spread":
       case "try":
       case "try_propagate":
-        return { ...expr, expr: rewriteExpr(expr.expr, scopeShadow) };
+        return { ...expr, expr: rewriteExpr(expr.expr, scopeShadow, bytesVars) };
       case "ternary":
         return {
           ...expr,
-          cond: rewriteExpr(expr.cond, scopeShadow),
-          thenExpr: rewriteExpr(expr.thenExpr, scopeShadow),
-          elseExpr: rewriteExpr(expr.elseExpr, scopeShadow),
+          cond: rewriteExpr(expr.cond, scopeShadow, bytesVars),
+          thenExpr: rewriteExpr(expr.thenExpr, scopeShadow, bytesVars),
+          elseExpr: rewriteExpr(expr.elseExpr, scopeShadow, bytesVars),
         };
       case "if_expr":
         return {
           ...expr,
-          cond: rewriteExpr(expr.cond, scopeShadow),
-          thenExpr: rewriteExpr(expr.thenExpr, scopeShadow),
-          elseExpr: rewriteExpr(expr.elseExpr, scopeShadow),
+          cond: rewriteExpr(expr.cond, scopeShadow, bytesVars),
+          thenExpr: rewriteExpr(expr.thenExpr, scopeShadow, bytesVars),
+          elseExpr: rewriteExpr(expr.elseExpr, scopeShadow, bytesVars),
         };
       case "prop":
-        return { ...expr, object: rewriteExpr(expr.object, scopeShadow) };
+        return { ...expr, object: rewriteExpr(expr.object, scopeShadow, bytesVars) };
       case "index":
-        return { ...expr, object: rewriteExpr(expr.object, scopeShadow), index: rewriteExpr(expr.index, scopeShadow) };
+        return { ...expr, object: rewriteExpr(expr.object, scopeShadow, bytesVars), index: rewriteExpr(expr.index, scopeShadow, bytesVars) };
       case "range":
-        return { ...expr, start: rewriteExpr(expr.start, scopeShadow), end: rewriteExpr(expr.end, scopeShadow) };
+        return { ...expr, start: rewriteExpr(expr.start, scopeShadow, bytesVars), end: rewriteExpr(expr.end, scopeShadow, bytesVars) };
       case "list":
-        return { ...expr, items: expr.items.map((it) => rewriteExpr(it, scopeShadow)) };
+        return { ...expr, items: expr.items.map((it) => rewriteExpr(it, scopeShadow, bytesVars)) };
       case "record":
-        return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeShadow) })) };
+        return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeShadow, bytesVars) })) };
       case "struct_lit":
-        return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeShadow) })) };
+        return { ...expr, entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeShadow, bytesVars) })) };
       case "struct_with":
         return {
           ...expr,
-          base: rewriteExpr(expr.base, scopeShadow),
-          entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeShadow) })),
+          base: rewriteExpr(expr.base, scopeShadow, bytesVars),
+          entries: expr.entries.map((en) => ({ ...en, value: rewriteExpr(en.value, scopeShadow, bytesVars) })),
         };
       case "typed_array":
         return {
           ...expr,
-          sizeExpr: expr.sizeExpr ? rewriteExpr(expr.sizeExpr, scopeShadow) : undefined,
-          capExpr: expr.capExpr ? rewriteExpr(expr.capExpr, scopeShadow) : undefined,
-          fillExpr: expr.fillExpr ? rewriteExpr(expr.fillExpr, scopeShadow) : undefined,
+          sizeExpr: expr.sizeExpr ? rewriteExpr(expr.sizeExpr, scopeShadow, bytesVars) : undefined,
+          capExpr: expr.capExpr ? rewriteExpr(expr.capExpr, scopeShadow, bytesVars) : undefined,
+          fillExpr: expr.fillExpr ? rewriteExpr(expr.fillExpr, scopeShadow, bytesVars) : undefined,
         };
       case "string":
       case "shell":
         return {
           ...expr,
-          parts: expr.parts.map((p) => (p.kind === "expr" ? { ...p, expr: rewriteExpr(p.expr, scopeShadow) } : p)),
+          parts: expr.parts.map((p) => (p.kind === "expr" ? { ...p, expr: rewriteExpr(p.expr, scopeShadow, bytesVars) } : p)),
         };
       case "pipe": {
-        const left = rewriteExpr(expr.left, scopeShadow);
+        const left = rewriteExpr(expr.left, scopeShadow, bytesVars);
         if (expr.stage.kind === "verb") {
           if (
             (expr.stage.name === "reverse" || expr.stage.name === "flat" || expr.stage.name === "flatten") &&
@@ -801,44 +882,48 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
             left,
             stage: {
               ...expr.stage,
-              args: expr.stage.args.map((a) => rewriteExpr(a, scopeShadow)),
-              namedArgs: expr.stage.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeShadow) })),
+              args: expr.stage.args.map((a) => rewriteExpr(a, scopeShadow, bytesVars)),
+              namedArgs: expr.stage.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeShadow, bytesVars) })),
             },
           };
         }
         if (expr.stage.kind === "lambda") {
           const sub = new Set(scopeShadow);
-          for (const p of expr.stage.params) sub.add(p);
-          return { ...expr, left, stage: { ...expr.stage, body: rewriteExpr(expr.stage.body, sub) } };
+          const subB = new Set(bytesVars);
+          for (const p of expr.stage.params) { sub.add(p); subB.delete(p); }
+          return { ...expr, left, stage: { ...expr.stage, body: rewriteExpr(expr.stage.body, sub, subB) } };
         }
         return {
           ...expr,
           left,
           stage: {
             ...expr.stage,
-            parts: expr.stage.parts.map((p) => (p.kind === "expr" ? { ...p, expr: rewriteExpr(p.expr, scopeShadow) } : p)),
+            parts: expr.stage.parts.map((p) => (p.kind === "expr" ? { ...p, expr: rewriteExpr(p.expr, scopeShadow, bytesVars) } : p)),
           },
         };
       }
       case "lambda": {
         const sub = new Set(scopeShadow);
-        for (const p of expr.params) sub.add(p);
-        return { ...expr, body: rewriteExpr(expr.body, sub) };
+        const subB = new Set(bytesVars);
+        for (const p of expr.params) { sub.add(p); subB.delete(p); }
+        return { ...expr, body: rewriteExpr(expr.body, sub, subB) };
       }
       case "quantifier": {
-        const dom = rewriteExpr(expr.domain, scopeShadow);
+        const dom = rewriteExpr(expr.domain, scopeShadow, bytesVars);
         const sub = new Set(scopeShadow);
+        const subB = new Set(bytesVars);
         sub.add(expr.iterVar);
-        return { ...expr, domain: dom, body: rewriteExpr(expr.body, sub) };
+        subB.delete(expr.iterVar);
+        return { ...expr, domain: dom, body: rewriteExpr(expr.body, sub, subB) };
       }
       case "match":
         return {
           ...expr,
-          subject: rewriteExpr(expr.subject, scopeShadow),
+          subject: rewriteExpr(expr.subject, scopeShadow, bytesVars),
           arms: expr.arms.map((a) => ({
             ...a,
-            guard: a.guard ? rewriteExpr(a.guard, scopeShadow) : undefined,
-            body: rewriteStmts(a.body, scopeShadow),
+            guard: a.guard ? rewriteExpr(a.guard, scopeShadow, bytesVars) : undefined,
+            body: rewriteStmts(a.body, scopeShadow, bytesVars),
           })),
         };
       case "transact":
@@ -846,103 +931,110 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
       case "within":
       case "with_ctx":
       case "cd":
-        return { ...expr, body: rewriteStmts(expr.body, scopeShadow) };
+        return { ...expr, body: rewriteStmts(expr.body, scopeShadow, bytesVars) };
       case "concurrent_expr":
         return {
           ...expr,
-          branches: expr.branches.map((b) => ({ ...b, expr: rewriteExpr(b.expr, scopeShadow) })),
+          branches: expr.branches.map((b) => ({ ...b, expr: rewriteExpr(b.expr, scopeShadow, bytesVars) })),
         };
       default:
         return expr;
     }
   };
 
-  const rewriteStmts = (stmts: Stmt[], scopeShadow: Set<string>): Stmt[] => {
+  const rewriteStmts = (stmts: Stmt[], scopeShadow: Set<string>, bytesVars: ReadonlySet<string> = topBytesVars): Stmt[] => {
     const localShadow = new Set(scopeShadow);
+    const localBytes = new Set(bytesVars);
     const out: Stmt[] = [];
     for (const s of stmts) {
       switch (s.kind) {
         case "assign": {
-          const v = rewriteExpr(s.value, localShadow);
+          const v = rewriteExpr(s.value, localShadow, localBytes);
           localShadow.add(s.name);
+          if (s.op === "=" && isBytesExpr(v, localBytes)) localBytes.add(s.name);
+          else if (s.op === "=") localBytes.delete(s.name);
           out.push({ ...s, value: v });
           break;
         }
         case "multi_assign": {
-          const v = rewriteExpr(s.value, localShadow);
-          for (const n of s.names) localShadow.add(n);
+          const v = rewriteExpr(s.value, localShadow, localBytes);
+          for (const n of s.names) { localShadow.add(n); localBytes.delete(n); }
           out.push({ ...s, value: v });
           break;
         }
         case "var": {
-          const init = rewriteExpr(s.decl.init, localShadow);
+          const init = rewriteExpr(s.decl.init, localShadow, localBytes);
           localShadow.add(s.decl.name);
+          if (isBytesTypeName(s.decl.typeName) || isBytesExpr(init, localBytes)) localBytes.add(s.decl.name);
+          else localBytes.delete(s.decl.name);
           out.push({ ...s, decl: { ...s.decl, init } });
           break;
         }
         case "index_assign":
           out.push({
             ...s,
-            target: rewriteExpr(s.target, localShadow),
-            index: rewriteExpr(s.index, localShadow),
-            value: rewriteExpr(s.value, localShadow),
+            target: rewriteExpr(s.target, localShadow, localBytes),
+            index: rewriteExpr(s.index, localShadow, localBytes),
+            value: rewriteExpr(s.value, localShadow, localBytes),
           });
           break;
         case "expr":
-          out.push({ ...s, expr: rewriteExpr(s.expr, localShadow) });
+          out.push({ ...s, expr: rewriteExpr(s.expr, localShadow, localBytes) });
           break;
         case "return":
-          out.push({ ...s, value: s.value ? rewriteExpr(s.value, localShadow) : undefined });
+          out.push({ ...s, value: s.value ? rewriteExpr(s.value, localShadow, localBytes) : undefined });
           break;
         case "if":
           out.push({
             ...s,
-            cond: rewriteExpr(s.cond, localShadow),
-            thenBranch: rewriteStmts(s.thenBranch, localShadow),
-            elseBranch: rewriteStmts(s.elseBranch, localShadow),
+            cond: rewriteExpr(s.cond, localShadow, localBytes),
+            thenBranch: rewriteStmts(s.thenBranch, localShadow, localBytes),
+            elseBranch: rewriteStmts(s.elseBranch, localShadow, localBytes),
           });
           break;
         case "for": {
-          const it = rewriteExpr(s.iterable, localShadow);
+          const it = rewriteExpr(s.iterable, localShadow, localBytes);
           const sub = new Set(localShadow);
+          const subB = new Set(localBytes);
           sub.add(s.iterVar);
-          out.push({ ...s, iterable: it, body: rewriteStmts(s.body, sub) });
+          subB.delete(s.iterVar);
+          out.push({ ...s, iterable: it, body: rewriteStmts(s.body, sub, subB) });
           break;
         }
         case "repeat":
           out.push({
             ...s,
-            until: s.until ? rewriteExpr(s.until, localShadow) : undefined,
-            body: s.body ? rewriteStmts(s.body, localShadow) : undefined,
-            fallbackBlock: s.fallbackBlock ? rewriteStmts(s.fallbackBlock, localShadow) : undefined,
+            until: s.until ? rewriteExpr(s.until, localShadow, localBytes) : undefined,
+            body: s.body ? rewriteStmts(s.body, localShadow, localBytes) : undefined,
+            fallbackBlock: s.fallbackBlock ? rewriteStmts(s.fallbackBlock, localShadow, localBytes) : undefined,
           });
           break;
         case "until":
-          out.push({ ...s, cond: rewriteExpr(s.cond, localShadow) });
+          out.push({ ...s, cond: rewriteExpr(s.cond, localShadow, localBytes) });
           break;
         case "defer":
-          out.push({ ...s, body: rewriteStmts(s.body, localShadow) });
+          out.push({ ...s, body: rewriteStmts(s.body, localShadow, localBytes) });
           break;
         case "emit":
-          out.push({ ...s, args: s.args.map((a) => rewriteExpr(a, localShadow)) });
+          out.push({ ...s, args: s.args.map((a) => rewriteExpr(a, localShadow, localBytes)) });
           break;
         case "transition":
           out.push({
             ...s,
-            target: { ...s.target, args: s.target.args.map((a) => rewriteExpr(a, localShadow)) },
+            target: { ...s.target, args: s.target.args.map((a) => rewriteExpr(a, localShadow, localBytes)) },
           });
           break;
         case "assert":
-          out.push({ ...s, cond: rewriteExpr(s.cond, localShadow) });
+          out.push({ ...s, cond: rewriteExpr(s.cond, localShadow, localBytes) });
           break;
         case "match_stmt":
           out.push({
             ...s,
-            subject: rewriteExpr(s.subject, localShadow),
+            subject: rewriteExpr(s.subject, localShadow, localBytes),
             arms: s.arms.map((a) => ({
               ...a,
-              guard: a.guard ? rewriteExpr(a.guard, localShadow) : undefined,
-              body: rewriteStmts(a.body, localShadow),
+              guard: a.guard ? rewriteExpr(a.guard, localShadow, localBytes) : undefined,
+              body: rewriteStmts(a.body, localShadow, localBytes),
             })),
           });
           break;
@@ -956,45 +1048,65 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
 
   const rewriteState = (st: StateDecl): StateDecl => {
     const stShadow = new Set(topShadow);
-    for (const p of st.params) stShadow.add(p.name);
-    for (const v of st.vars) stShadow.add(v.name);
+    const stBytes = new Set(topBytesVars);
+    for (const p of st.params) {
+      stShadow.add(p.name);
+      if (isBytesTypeName(p.typeName)) stBytes.add(p.name);
+      else stBytes.delete(p.name);
+    }
+    for (const v of st.vars) {
+      stShadow.add(v.name);
+      if (isBytesTypeName(v.typeName) || isBytesExpr(v.init, stBytes)) stBytes.add(v.name);
+      else stBytes.delete(v.name);
+    }
     return {
       ...st,
-      vars: st.vars.map((v) => ({ ...v, init: rewriteExpr(v.init, stShadow) })),
-      entry: rewriteStmts(st.entry, stShadow),
-      body: rewriteStmts(st.body, stShadow),
-      exit: rewriteStmts(st.exit, stShadow),
+      vars: st.vars.map((v) => ({ ...v, init: rewriteExpr(v.init, stShadow, stBytes) })),
+      entry: rewriteStmts(st.entry, stShadow, stBytes),
+      body: rewriteStmts(st.body, stShadow, stBytes),
+      exit: rewriteStmts(st.exit, stShadow, stBytes),
       onHandlers: st.onHandlers.map((h) => {
         const hs = new Set(stShadow);
-        for (const p of h.params) hs.add(p);
+        const hb = new Set(stBytes);
+        for (const p of h.params) { hs.add(p); hb.delete(p); }
         return {
           ...h,
-          guard: h.guard ? rewriteExpr(h.guard, hs) : undefined,
-          action: rewriteStmts(h.action, hs),
-          target: h.target ? { ...h.target, args: h.target.args.map((a) => rewriteExpr(a, hs)) } : undefined,
+          guard: h.guard ? rewriteExpr(h.guard, hs, hb) : undefined,
+          action: rewriteStmts(h.action, hs, hb),
+          target: h.target ? { ...h.target, args: h.target.args.map((a) => rewriteExpr(a, hs, hb)) } : undefined,
         };
       }),
       timers: st.timers.map((tm) => ({
         ...tm,
-        action: rewriteStmts(tm.action, stShadow),
-        target: tm.target ? { ...tm.target, args: tm.target.args.map((a) => rewriteExpr(a, stShadow)) } : undefined,
+        action: rewriteStmts(tm.action, stShadow, stBytes),
+        target: tm.target ? { ...tm.target, args: tm.target.args.map((a) => rewriteExpr(a, stShadow, stBytes)) } : undefined,
       })),
       childStates: st.childStates ? st.childStates.map(rewriteState) : undefined,
     };
   };
 
-  const newVars = program.vars.map((v) => ({ ...v, init: rewriteExpr(v.init, topShadow) }));
-  const newConsts = (program.consts ?? []).map((c) => ({ ...c, value: rewriteExpr(c.value, topShadow) }));
-  const newTopStmts = rewriteStmts(program.topStmts, topShadow);
+  const newVars = program.vars.map((v) => ({ ...v, init: rewriteExpr(v.init, topShadow, topBytesVars) }));
+  const newConsts = (program.consts ?? []).map((c) => ({ ...c, value: rewriteExpr(c.value, topShadow, topBytesVars) }));
+  const newTopStmts = rewriteStmts(program.topStmts, topShadow, topBytesVars);
   const newFns = program.fns.map((fn) => {
     const fs = new Set(topShadow);
-    for (const p of fn.params) fs.add(p.name);
-    return { ...fn, body: rewriteStmts(fn.body, fs) };
+    const fb = new Set(topBytesVars);
+    for (const p of fn.params) {
+      fs.add(p.name);
+      if (isBytesTypeName(p.typeName)) fb.add(p.name);
+      else fb.delete(p.name);
+    }
+    return { ...fn, body: rewriteStmts(fn.body, fs, fb) };
   });
   const newViews = program.views.map((vw) => {
     const vs = new Set(topShadow);
-    for (const p of vw.params) vs.add(p.name);
-    return { ...vw, body: rewriteStmts(vw.body, vs) };
+    const vb = new Set(topBytesVars);
+    for (const p of vw.params) {
+      vs.add(p.name);
+      if (isBytesTypeName(p.typeName)) vb.add(p.name);
+      else vb.delete(p.name);
+    }
+    return { ...vw, body: rewriteStmts(vw.body, vs, vb) };
   });
   const newStates = program.states.map(rewriteState);
   const newGlobalOn = program.globalOnHandlers.map((h) => {

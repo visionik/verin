@@ -130,14 +130,12 @@ export pure fn lower(s: str): str {
   if n == 0 { return "" }
   changed = false
   i = 0
-  if n >= 32 {
-    vA32: u8x32 = u8x32.splat(65)
-    v26_32: u8x32 = u8x32.splat(26)
-    while i + 32 <= n {
-      v32: u8x32 = u8x32.load(s, i)
-      if ((v32 - vA32) < v26_32).any() { changed = true; break }
-      i += 32
-    }
+  vA32: u8x32 = u8x32.splat(65)
+  v26_32: u8x32 = u8x32.splat(26)
+  while i + 32 <= n {
+    v32: u8x32 = u8x32.load(s, i)
+    if ((v32 - vA32) < v26_32).any() { changed = true; break }
+    i += 32
   }
   if !changed {
     while i < n {
@@ -148,21 +146,17 @@ export pure fn lower(s: str): str {
   }
   if !changed { return s }
   out = u8[n]
-  j = 0
-  if n >= 32 {
-    vA32b: u8x32 = u8x32.splat(65)
-    v26_32b: u8x32 = u8x32.splat(26)
-    v32_32: u8x32 = u8x32.splat(32)
-    while j + 32 <= n {
-      v32b: u8x32 = u8x32.load(s, j)
-      ((v32b - vA32b) < v26_32b).select(v32b.or(v32_32), v32b).store(out, j)
-      j += 32
-    }
+  i = 0
+  v32_32: u8x32 = u8x32.splat(32)
+  while i + 32 <= n {
+    v32 = u8x32.load(s, i)
+    ((v32 - vA32) < v26_32).select(v32.or(v32_32), v32).store(out, i)
+    i += 32
   }
-  while j < n {
-    c = s.byte(j)
-    out[j] = (c >= 65 && c <= 90) ? (c + 32) : c
-    j += 1
+  while i < n {
+    c = s.byte(i)
+    out[i] = (c >= 65 && c <= 90) ? (c + 32) : c
+    i += 1
   }
   return out.str()
 }
@@ -272,8 +266,16 @@ export pure fn trimEnd(s: str): str {
 export pure fn trim(s: str): str {
   lo = 0
   hi = s.len
-  while lo < hi && (s.byte(lo) == 32 || s.byte(lo) == 9 || s.byte(lo) == 10 || s.byte(lo) == 13) { lo += 1 }
-  while hi > lo && (s.byte(hi - 1) == 32 || s.byte(hi - 1) == 9 || s.byte(hi - 1) == 10 || s.byte(hi - 1) == 13) { hi -= 1 }
+  while lo < hi {
+    c = s.byte(lo)
+    if c != 32 && c != 9 && c != 10 && c != 13 { break }
+    lo += 1
+  }
+  while hi > lo {
+    c = s.byte(hi - 1)
+    if c != 32 && c != 9 && c != 10 && c != 13 { break }
+    hi -= 1
+  }
   if lo == 0 && hi == s.len { return s }
   return s.slice(lo, hi)
 }

@@ -46,7 +46,6 @@
     "runtime/verin_rt.c",
     "runtime/verin_rt.h",
     "runtime/verin_posix.c",
-    "runtime/verin_s2_rt.inc",
     "packages",
     "LICENSE",
     "README.md"

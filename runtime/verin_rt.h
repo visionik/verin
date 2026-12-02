@@ -485,10 +485,6 @@ int32_t verin_bitset_first_one(VerinVal bv);
 int32_t verin_bitset_first_zero(VerinVal bv);
 VerinVal verin_bitset_binop(VerinRtHeader* h, VerinVal av, VerinVal bv, int32_t is_or);
 int32_t verin_val_count0(VerinVal v);
-int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t from);
-int32_t verin_bytes_starts(VerinRtHeader* h, VerinVal bv, VerinVal pfxv);
-int32_t verin_bytes_ends(VerinRtHeader* h, VerinVal bv, VerinVal sfxv);
-VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv);
 VerinVal verin_cursor_read_bits(VerinVal cv, int32_t nbits);
 
 /* Opaque FFI helpers (save/restore/clone/emits) */

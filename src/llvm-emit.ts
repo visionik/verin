@@ -9213,12 +9213,6 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_type_of(i64 ${obj})`);
         return r;
       }
-      if (m === "xor" && expr.args.length === 1) {
-        const mask = this.emitExpr(expr.args[0]);
-        const r = this.fresh("bxor");
-        this.emit(`${r} = call i64 @verin_bytes_xor(ptr %m, i64 ${obj}, i64 ${mask})`);
-        return r;
-      }
       if (m === "push" && expr.args.length >= 1) {
         if (expr.args.length === 1 && expr.callee.object.kind === "ident" && this.localSoaType.has(expr.callee.object.name)) {
           const decl = this.structDecls.get(this.localSoaType.get(expr.callee.object.name)!)!;
@@ -15861,7 +15855,6 @@ entry:
     `declare i32 @verin_bitset_first_zero(i64)`,
     `declare i64 @verin_bitset_binop(ptr, i64, i64, i32)`,
     `declare i32 @verin_val_count0(i64)`,
-    `declare i64 @verin_bytes_xor(ptr, i64, i64)`,
     `declare void @verin_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
     `declare i64 @verin_tbuf_push(ptr, i64, i64)`,
     `declare i64 @verin_tbuf_push_byte(ptr, i64, i32)`,

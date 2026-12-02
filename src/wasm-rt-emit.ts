@@ -4007,13 +4007,6 @@ class WasmFnEmitter {
           this.callImp("verin_str_index_of_byte", [I32, I64, I32, I32], [I32]);
           return 1;
         }
-        if (expr.args[0].kind === "int") {
-          this.pushM(); this.emitValExpr(obj);
-          this.i32(expr.args[0].value | 0);
-          if (expr.args.length === 2) this.emitI32Expr(expr.args[1]); else this.i32(0);
-          this.callImp("verin_bytes_find", [I32, I64, I32, I32], [I32]);
-          return 1;
-        }
         this.pushM(); this.emitValExpr(obj); this.emitValExpr(expr.args[0]);
         if (expr.args.length === 2) this.emitI32Expr(expr.args[1]); else this.i32(0);
         this.callImp("verin_str_index_of", [I32, I64, I64, I32], [I32]);
@@ -5328,10 +5321,6 @@ class WasmFnEmitter {
       if (mName === "take.until" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
         this.callImp("verin_cursor_take_until", [I32, I64, I32], [I64]); return;
-      }
-      if (mName === "xor" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_bytes_xor", [I32, I64, I64], [I64]); return;
       }
 
       // Universal C11 method dispatcher (`verin_method_call` handles ALL remaining str/bytes/Cursor/Map/LruMap/BitSet/tbuf/list/rec methods!)
