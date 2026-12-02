@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { bytesXxhash32, bytesXxhash64Hex } from "../src/s2-stdlib.ts";
+import { emitLlvm } from "../src/llvm-emit.ts";
 import {
   compile,
   createWasmRtMachine,
@@ -822,6 +823,82 @@ final state Done(res)
   assert.equal(r.safe.mutated, "Xello_Verin_ZeroCopy_View_0123456789!");
   assert.equal(r.safe.utf8, true);
   assert.equal(r.safe.cnt, 4);
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
+
+test("16. Auto full-overwrite `u8[n]` uninit allocation preserves zero-init on partial/read-before-write buffers across all 3 engines", () => {
+  const src = `
+pure fn fullWriteSimd(s: str): str {
+  n = s.len
+  out = u8[n]
+  i = 0
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(s, i)
+    v.xor(u8x16.splat(32)).store(out, i)
+    i += 16
+  }
+  while i < n {
+    out[i] = s.byte(i).xor(32)
+    i += 1
+  }
+  return out.str()
+}
+
+pure fn partialWrite(n: int): int {
+  out = u8[n]
+  i = 0
+  while i < n {
+    out[i] = 77
+    i += 2
+  }
+  sum = 0
+  for k in 0..n { sum += out[k] }
+  return sum
+}
+
+pure fn readBeforeWrite(n: int): int {
+  out = u8[n]
+  before = out[n - 1]
+  for k in 0..n { out[k] = 5 }
+  return before * 1000 + out[n - 1]
+}
+
+state Start {
+  entry {
+    dirty = u8[4096]
+    for k in 0..4096 { dirty[k] = 171 }
+    s = "abcdefghijklmnopqrstuvwxyz_0123456789"
+    -> Done({
+      dirtyLen: dirty.len,
+      full: fullWriteSimd(s),
+      partial: partialWrite(32),
+      rbw: readBeforeWrite(32),
+      lo: "HeLLo_WoRLd_0123456789_ABCDEFGHIJKLMNOP".lower(),
+      hi: "HeLLo_WoRLd_0123456789_abcdefghijklmnop".upper(),
+      hx: bytes.hex.encode(bytes("Verin_ZeroMemset_Test_0123456789!")),
+      rv: "0123456789abcdef0123456789ABCDEF!".reverse(),
+    })
+  }
+}
+final state Done(res)
+`;
+  const compiled = compile(src, { mode: "fast", runtime: "wasm-rt" });
+  const ll = emitLlvm(compiled.checked, { mode: "fast" });
+  const fullFnIr = ll.match(/define internal (?:fastcc )?i64 @verin_fn_fullWriteSimd[\s\S]*?\n\}/)?.[0] ?? "";
+  const partialFnIr = ll.match(/define internal (?:fastcc )?i64 @verin_fn_partialWrite[\s\S]*?\n\}/)?.[0] ?? "";
+  const rbwFnIr = ll.match(/define internal (?:fastcc )?i64 @verin_fn_readBeforeWrite[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.ok(fullFnIr.length > 0 && partialFnIr.length > 0 && rbwFnIr.length > 0);
+  assert.match(fullFnIr, /@verin_tbuf_new_uninit_u8/);
+  assert.doesNotMatch(partialFnIr, /@verin_tbuf_new_uninit_u8/);
+  assert.doesNotMatch(rbwFnIr, /@verin_tbuf_new_uninit_u8/);
+
+  const r = runAllThree(src, 10_000_000);
+  assert.equal(r.safe.partial, 16 * 77);
+  assert.equal(r.safe.rbw, 5);
+  assert.equal(r.safe.lo, "hello_world_0123456789_abcdefghijklmnop");
+  assert.equal(r.safe.hi, "HELLO_WORLD_0123456789_ABCDEFGHIJKLMNOP");
+  assert.equal(r.safe.rv, "!FEDCBA9876543210fedcba9876543210");
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });

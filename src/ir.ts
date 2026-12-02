@@ -1122,6 +1122,802 @@ export function collectReadOnlyBytesViewLocals(
   return cands;
 }
 
+/**
+ * Cycle 64: Automatic static full-overwrite proof for `out = u8[lenExpr]` local buffers.
+ * Proves that along every path from `out = u8[lenExpr]` to any read/escape/return of `out`,
+ * every byte `[0, lenExpr)` is unconditionally overwritten before being observed.
+ * Backends automatically lower proven allocations to `verin_tbuf_new_uninit_u8` (skipping the
+ * redundant zero-fill `memset` while still zeroing the 64B SIMD guard slack + NUL byte).
+ */
+export function collectFullOverwriteU8Locals(
+  paramNames: Iterable<string>,
+  stmts: ReadonlyArray<Stmt>,
+  durableNames?: ReadonlySet<string>,
+  simdEnv?: ReadonlyMap<string, string>,
+): Set<string> {
+  const paramSet = new Set(paramNames);
+  const assignCounts = new Map<string, number>();
+  const countAll = (ss: ReadonlyArray<Stmt>) => {
+    for (const s of ss) {
+      if (s.kind === "assign") {
+        assignCounts.set(s.name, (assignCounts.get(s.name) ?? 0) + 1);
+      } else if (s.kind === "var") {
+        assignCounts.set(s.decl.name, (assignCounts.get(s.decl.name) ?? 0) + 2);
+      } else if (s.kind === "if") {
+        countAll(s.thenBranch);
+        countAll(s.elseBranch);
+      } else if (s.kind === "for" || s.kind === "while") {
+        if (s.kind === "for" && s.iterVar !== "_") {
+          assignCounts.set(s.iterVar, (assignCounts.get(s.iterVar) ?? 0) + 2);
+        }
+        countAll(s.body);
+      } else if (s.kind === "repeat") {
+        if (s.body) countAll(s.body);
+        if (s.fallbackBlock) countAll(s.fallbackBlock);
+      } else if (s.kind === "match_stmt") {
+        for (const a of s.arms) countAll(a.body);
+      } else if (s.kind === "defer") {
+        countAll(s.body);
+      }
+    }
+  };
+  countAll(stmts);
+
+  const exprMentions = (e: Expr, target: string, allowLenProp = false): boolean => {
+    switch (e.kind) {
+      case "ident":
+        return e.name === target;
+      case "prop":
+        if (allowLenProp && e.prop === "len" && e.object.kind === "ident" && e.object.name === target) return false;
+        return exprMentions(e.object, target, allowLenProp);
+      case "index":
+        return (
+          exprMentions(e.object, target, allowLenProp) ||
+          (e.index.kind === "range"
+            ? (e.index.start ? exprMentions(e.index.start, target, allowLenProp) : false) ||
+              (e.index.end ? exprMentions(e.index.end, target, allowLenProp) : false)
+            : exprMentions(e.index, target, allowLenProp))
+        );
+      case "binary":
+        return exprMentions(e.left, target, allowLenProp) || exprMentions(e.right, target, allowLenProp);
+      case "unary":
+      case "spread":
+      case "try":
+      case "try_propagate":
+        return exprMentions(e.expr, target, allowLenProp);
+      case "ternary":
+      case "if_expr":
+        return (
+          exprMentions(e.cond, target, allowLenProp) ||
+          exprMentions(e.thenExpr, target, allowLenProp) ||
+          exprMentions(e.elseExpr, target, allowLenProp)
+        );
+      case "call":
+        return (
+          exprMentions(e.callee, target, allowLenProp) ||
+          e.args.some((a) => exprMentions(a, target, allowLenProp)) ||
+          e.namedArgs.some((na) => exprMentions(na.value, target, allowLenProp))
+        );
+      case "list":
+        return e.items.some((it) => exprMentions(it, target, allowLenProp));
+      case "record":
+      case "struct_lit":
+        return e.entries.some((en) => exprMentions(en.value, target, allowLenProp));
+      case "struct_with":
+        return exprMentions(e.base, target, allowLenProp) || e.entries.some((en) => exprMentions(en.value, target, allowLenProp));
+      case "typed_array":
+        return (
+          (e.sizeExpr ? exprMentions(e.sizeExpr, target, allowLenProp) : false) ||
+          (e.capExpr ? exprMentions(e.capExpr, target, allowLenProp) : false) ||
+          (e.fillExpr ? exprMentions(e.fillExpr, target, allowLenProp) : false)
+        );
+      case "string":
+      case "shell":
+        return e.parts.some((pt) => pt.kind === "expr" && exprMentions(pt.expr, target, allowLenProp));
+      case "pipe":
+        return (
+          exprMentions(e.left, target, allowLenProp) ||
+          (e.stage.kind === "verb"
+            ? e.stage.args.some((a) => exprMentions(a, target, allowLenProp)) ||
+              e.stage.namedArgs.some((na) => exprMentions(na.value, target, allowLenProp))
+            : e.stage.kind === "lambda"
+              ? exprMentions(e.stage.body, target, allowLenProp)
+              : false)
+        );
+      case "lambda":
+        return exprMentions(e.body, target, allowLenProp);
+      case "quantifier":
+        return exprMentions(e.domain, target, allowLenProp) || exprMentions(e.body, target, allowLenProp);
+      case "match":
+        return (
+          exprMentions(e.subject, target, allowLenProp) ||
+          e.arms.some((a) => (a.guard ? exprMentions(a.guard, target, allowLenProp) : false) || stmtsMention(a.body, target, allowLenProp))
+        );
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+      case "cd":
+        return stmtsMention(e.body, target, allowLenProp);
+      case "concurrent_expr":
+        return e.branches.some((b) => exprMentions(b.expr, target, allowLenProp));
+      default:
+        return false;
+    }
+  };
+
+  const stmtsMention = (ss: ReadonlyArray<Stmt>, target: string, allowLenProp = false): boolean => {
+    for (const s of ss) {
+      switch (s.kind) {
+        case "assign":
+          if (s.name === target || exprMentions(s.value, target, allowLenProp)) return true;
+          break;
+        case "var":
+          if (s.decl.name === target || exprMentions(s.decl.init, target, allowLenProp)) return true;
+          break;
+        case "index_assign":
+          if (
+            exprMentions(s.target, target, allowLenProp) ||
+            exprMentions(s.index, target, allowLenProp) ||
+            exprMentions(s.value, target, allowLenProp)
+          ) {
+            return true;
+          }
+          break;
+        case "expr":
+          if (exprMentions(s.expr, target, allowLenProp)) return true;
+          break;
+        case "return":
+          if (s.value && exprMentions(s.value, target, allowLenProp)) return true;
+          break;
+        case "if":
+          if (
+            exprMentions(s.cond, target, allowLenProp) ||
+            stmtsMention(s.thenBranch, target, allowLenProp) ||
+            stmtsMention(s.elseBranch, target, allowLenProp)
+          ) {
+            return true;
+          }
+          break;
+        case "for":
+          if (exprMentions(s.iterable, target, allowLenProp) || stmtsMention(s.body, target, allowLenProp)) return true;
+          break;
+        case "while":
+          if (exprMentions(s.cond, target, allowLenProp) || stmtsMention(s.body, target, allowLenProp)) return true;
+          break;
+        case "repeat":
+          if (
+            (s.until && exprMentions(s.until, target, allowLenProp)) ||
+            (s.body && stmtsMention(s.body, target, allowLenProp)) ||
+            (s.fallbackBlock && stmtsMention(s.fallbackBlock, target, allowLenProp))
+          ) {
+            return true;
+          }
+          break;
+        case "until":
+        case "assert":
+          if (exprMentions(s.cond, target, allowLenProp)) return true;
+          break;
+        case "defer":
+          if (stmtsMention(s.body, target, allowLenProp)) return true;
+          break;
+        case "emit":
+          if (s.args.some((a) => exprMentions(a, target, allowLenProp))) return true;
+          break;
+        case "transition":
+          if (s.target.args.some((a) => exprMentions(a, target, allowLenProp))) return true;
+          break;
+        case "match_stmt":
+          if (
+            exprMentions(s.subject, target, allowLenProp) ||
+            s.arms.some((a) => (a.guard ? exprMentions(a.guard, target, allowLenProp) : false) || stmtsMention(a.body, target, allowLenProp))
+          ) {
+            return true;
+          }
+          break;
+      }
+    }
+    return false;
+  };
+
+  const stmtsAssign = (ss: ReadonlyArray<Stmt>, target: string): boolean => {
+    for (const s of ss) {
+      if (s.kind === "assign" && s.name === target) return true;
+      if (s.kind === "var" && s.decl.name === target) return true;
+      if (s.kind === "if" && (stmtsAssign(s.thenBranch, target) || stmtsAssign(s.elseBranch, target))) return true;
+      if ((s.kind === "for" || s.kind === "while") && (stmtsAssign(s.body, target) || (s.kind === "for" && s.iterVar === target))) return true;
+      if (s.kind === "repeat" && ((s.body && stmtsAssign(s.body, target)) || (s.fallbackBlock && stmtsAssign(s.fallbackBlock, target)))) return true;
+      if (s.kind === "match_stmt" && s.arms.some((a) => stmtsAssign(a.body, target))) return true;
+    }
+    return false;
+  };
+
+  const inferSimdU8Bytes = (e: Expr): number => {
+    if (e.kind === "ident") {
+      const t = simdEnv?.get(e.name);
+      if (t === "u8x16" || t === "i8x16") return 16;
+      if (t === "u8x32" || t === "i8x32") return 32;
+      if (t === "u8x64" || t === "i8x64") return 64;
+      return 0;
+    }
+    if (e.kind === "prop") {
+      if (e.prop === "lo" || e.prop === "hi") {
+        const w = inferSimdU8Bytes(e.object);
+        return w >= 32 ? w >> 1 : 0;
+      }
+      return 0;
+    }
+    if (e.kind === "binary") {
+      if (e.op === "+" || e.op === "-" || e.op === "*") {
+        const wl = inferSimdU8Bytes(e.left);
+        const wr = inferSimdU8Bytes(e.right);
+        return wl > 0 && wl === wr ? wl : 0;
+      }
+      return 0;
+    }
+    if (e.kind === "call" && e.callee.kind === "prop") {
+      const p = e.callee.prop;
+      const obj = e.callee.object;
+      if (p === "select" && e.args.length === 2) {
+        const wa = inferSimdU8Bytes(e.args[0]!);
+        const wb = inferSimdU8Bytes(e.args[1]!);
+        return wa > 0 && wa === wb ? wa : 0;
+      }
+      if (obj.kind === "ident") {
+        if (obj.name === "u8x16" || obj.name === "i8x16") return 16;
+        if (obj.name === "u8x32" || obj.name === "i8x32") return 32;
+        if (obj.name === "u8x64" || obj.name === "i8x64") return 64;
+      }
+      if (obj.kind === "prop" && obj.prop === "as") {
+        if (p === "u8x16" || p === "i8x16") return 16;
+        if (p === "u8x32" || p === "i8x32") return 32;
+        if (p === "u8x64" || p === "i8x64") return 64;
+      }
+      if (obj.kind === "prop" && (obj.prop === "zip" || obj.prop === "unzip" || obj.prop === "shr" || obj.prop === "add" || obj.prop === "sub")) {
+        return inferSimdU8Bytes(obj.object);
+      }
+      if (p === "and" || p === "or" || p === "xor" || p === "not" || p === "shl" || p === "shr" || p === "swizzle") {
+        return inferSimdU8Bytes(obj);
+      }
+    }
+    return 0;
+  };
+
+  const matchScaledVar = (e: Expr, vName: string, scale: number): boolean => {
+    if (scale === 1) return e.kind === "ident" && e.name === vName;
+    if (e.kind === "binary" && e.op === "*") {
+      if (e.left.kind === "ident" && e.left.name === vName && e.right.kind === "int" && e.right.value === scale) return true;
+      if (e.right.kind === "ident" && e.right.name === vName && e.left.kind === "int" && e.left.value === scale) return true;
+    }
+    return false;
+  };
+
+  const matchRelOff = (e: Expr, curVar: string, scale: number, outVar: string | null): number | null => {
+    if (matchScaledVar(e, curVar, scale)) return 0;
+    if (outVar !== null && e.kind === "ident" && e.name === outVar) return 0;
+    if (e.kind === "binary" && e.op === "+") {
+      if (e.right.kind === "int" && Number.isInteger(e.right.value) && e.right.value >= 0) {
+        if (matchScaledVar(e.left, curVar, scale)) return Math.trunc(e.right.value);
+        if (outVar !== null && e.left.kind === "ident" && e.left.name === outVar) return Math.trunc(e.right.value);
+      }
+      if (e.left.kind === "int" && Number.isInteger(e.left.value) && e.left.value >= 0) {
+        if (matchScaledVar(e.right, curVar, scale)) return Math.trunc(e.left.value);
+        if (outVar !== null && e.right.kind === "ident" && e.right.name === outVar) return Math.trunc(e.left.value);
+      }
+    }
+    return null;
+  };
+
+  const matchDesugaredWhile = (s: Stmt): { cond: Expr; bodyRest: Stmt[] } | null => {
+    if (
+      s.kind === "for" &&
+      s.iterable.kind === "range" &&
+      s.noFuelHoist &&
+      s.iterVar === "_" &&
+      s.body.length >= 2 &&
+      s.body[0]?.kind === "if" &&
+      s.body[0].thenBranch.length === 1 &&
+      s.body[0].thenBranch[0]?.kind === "break" &&
+      s.body[0].elseBranch.length === 0 &&
+      s.body[0].cond.kind === "unary" &&
+      s.body[0].cond.op === "!"
+    ) {
+      return { cond: s.body[0].cond.expr, bodyRest: s.body.slice(1) };
+    }
+    return null;
+  };
+
+  const matchVarPlusKLe = (cond: Expr, curVar: string): { k: number; bound: Expr } | null => {
+    if (cond.kind !== "binary" || cond.op !== "<=") return null;
+    const lhs = cond.left;
+    if (lhs.kind === "binary" && lhs.op === "+") {
+      if (lhs.left.kind === "ident" && lhs.left.name === curVar && lhs.right.kind === "int" && Number.isInteger(lhs.right.value) && lhs.right.value >= 1) {
+        return { k: Math.trunc(lhs.right.value), bound: cond.right };
+      }
+      if (lhs.right.kind === "ident" && lhs.right.name === curVar && lhs.left.kind === "int" && Number.isInteger(lhs.left.value) && lhs.left.value >= 1) {
+        return { k: Math.trunc(lhs.left.value), bound: cond.right };
+      }
+    }
+    return null;
+  };
+
+  const matchVarLt = (cond: Expr, curVar: string): Expr | null => {
+    if (cond.kind === "binary" && cond.op === "<" && cond.left.kind === "ident" && cond.left.name === curVar) {
+      return cond.right;
+    }
+    return null;
+  };
+
+  const intervalsCover = (intervals: Array<[number, number]>, targetLen: number): boolean => {
+    if (targetLen <= 0) return true;
+    intervals.sort((a, b) => a[0] - b[0]);
+    let reach = 0;
+    for (const [lo, hi] of intervals) {
+      if (lo > reach) return false;
+      if (hi > reach) reach = hi;
+      if (reach >= targetLen) return true;
+    }
+    return reach >= targetLen;
+  };
+
+  const verifyStepBlock = (
+    body: ReadonlyArray<Stmt>,
+    bufName: string,
+    lenVar: string,
+    curVar: string,
+    scale: number,
+    outVar: string | null,
+    expectedStep: number,
+  ): boolean => {
+    if (expectedStep <= 0) return false;
+    // Collect trailing step updates (curVar += expectedStep, optionally outVar += expectedStep * scale)
+    let curStepSeen = false;
+    let outStepSeen = outVar === null;
+    let stopIdx = body.length;
+    for (let i = body.length - 1; i >= 0; i--) {
+      const st = body[i]!;
+      if (
+        st.kind === "assign" &&
+        st.op === "+=" &&
+        st.value.kind === "int" &&
+        Number.isInteger(st.value.value)
+      ) {
+        if (!curStepSeen && st.name === curVar && st.value.value === expectedStep) {
+          curStepSeen = true;
+          stopIdx = i;
+          continue;
+        }
+        if (!outStepSeen && outVar !== null && st.name === outVar && st.value.value === expectedStep * scale) {
+          outStepSeen = true;
+          stopIdx = i;
+          continue;
+        }
+      }
+      break;
+    }
+    if (!curStepSeen || !outStepSeen) return false;
+
+    const intervals: Array<[number, number]> = [];
+    for (let i = 0; i < stopIdx; i++) {
+      const st = body[i]!;
+      if (st.kind === "break" || st.kind === "continue" || st.kind === "for" || st.kind === "while" || st.kind === "repeat" || st.kind === "match_stmt") {
+        return false;
+      }
+      if (st.kind === "assign") {
+        if (st.name === bufName || st.name === lenVar || st.name === curVar || (outVar !== null && st.name === outVar)) return false;
+        if (exprMentions(st.value, bufName, true)) return false;
+      } else if (st.kind === "var") {
+        if (st.decl.name === bufName || st.decl.name === lenVar || st.decl.name === curVar || (outVar !== null && st.decl.name === outVar)) return false;
+        if (exprMentions(st.decl.init, bufName, true)) return false;
+      } else if (st.kind === "index_assign") {
+        if (exprMentions(st.value, bufName, true) || exprMentions(st.index, bufName, true)) return false;
+        if (st.target.kind === "ident" && st.target.name === bufName) {
+          const off = matchRelOff(st.index, curVar, scale, outVar);
+          if (off !== null) intervals.push([off, off + 1]);
+        } else if (exprMentions(st.target, bufName, true)) {
+          return false;
+        }
+      } else if (st.kind === "expr") {
+        // Check `vec.store(bufName, off)`
+        const e = st.expr;
+        if (
+          e.kind === "call" &&
+          e.namedArgs.length === 0 &&
+          e.args.length === 2 &&
+          e.callee.kind === "prop" &&
+          e.callee.prop === "store" &&
+          e.args[0]!.kind === "ident" &&
+          e.args[0]!.name === bufName
+        ) {
+          if (exprMentions(e.callee.object, bufName, true) || exprMentions(e.args[1]!, bufName, true)) return false;
+          const w = inferSimdU8Bytes(e.callee.object);
+          const off = matchRelOff(e.args[1]!, curVar, scale, outVar);
+          if (w > 0 && off !== null) intervals.push([off, off + w]);
+        } else if (exprMentions(e, bufName, true)) {
+          return false;
+        }
+      } else if (st.kind === "return") {
+        // Early return is safe iff it does not observe `bufName`
+        if (st.value && exprMentions(st.value, bufName, false)) return false;
+      } else if (st.kind === "if") {
+        // Allow pure guard `if cond { return ... }` without touching buf/cursors
+        if (exprMentions(st.cond, bufName, true)) return false;
+        if (stmtsMention(st.thenBranch, bufName, false) || stmtsMention(st.elseBranch, bufName, false)) return false;
+        if (
+          stmtsAssign(st.thenBranch, curVar) ||
+          stmtsAssign(st.elseBranch, curVar) ||
+          stmtsAssign(st.thenBranch, lenVar) ||
+          stmtsAssign(st.elseBranch, lenVar) ||
+          (outVar !== null && (stmtsAssign(st.thenBranch, outVar) || stmtsAssign(st.elseBranch, outVar)))
+        ) {
+          return false;
+        }
+        // Must not break/continue inside
+        const hasCtrl = (xs: ReadonlyArray<Stmt>): boolean =>
+          xs.some(
+            (x) =>
+              x.kind === "break" ||
+              x.kind === "continue" ||
+              (x.kind === "if" && (hasCtrl(x.thenBranch) || hasCtrl(x.elseBranch))),
+          );
+        if (hasCtrl(st.thenBranch) || hasCtrl(st.elseBranch)) return false;
+      } else {
+        if (stmtsMention([st], bufName, false)) return false;
+      }
+    }
+    return intervalsCover(intervals, expectedStep * scale);
+  };
+
+  type TrackState = {
+    curVar: string | null;
+    outVar: string | null;
+    curAtZero: boolean;
+    maxRem: number;
+    covered: boolean;
+    terminated: boolean;
+    ok: boolean;
+  };
+
+  const walkBlock = (
+    ss: ReadonlyArray<Stmt>,
+    startIdx: number,
+    bufName: string,
+    lenVar: string,
+    scale: number,
+    init: TrackState,
+  ): TrackState => {
+    const st: TrackState = { ...init };
+    for (let idx = startIdx; idx < ss.length; idx++) {
+      if (!st.ok || st.terminated) return st;
+      if (st.covered) return st;
+      const s = ss[idx]!;
+      if (s.kind === "assign") {
+        if (s.name === bufName || s.name === lenVar) { st.ok = false; return st; }
+        if (exprMentions(s.value, bufName, true)) { st.ok = false; return st; }
+        if (s.op === "=" && s.value.kind === "int" && s.value.value === 0) {
+          if (st.curVar === null) {
+            st.curVar = s.name;
+            st.outVar = null;
+            st.curAtZero = true;
+            st.maxRem = Infinity;
+            continue;
+          }
+          if (st.curVar === s.name) {
+            // Re-zeroing curVar is safe (still covered [0, 0))
+            st.outVar = null;
+            st.curAtZero = true;
+            st.maxRem = Infinity;
+            continue;
+          }
+          if (st.curAtZero && st.outVar === null) {
+            st.outVar = s.name;
+            continue;
+          }
+        }
+        if (st.curVar !== null && s.op === "=" && matchScaledVar(s.value, st.curVar, scale) && s.name !== st.curVar) {
+          st.outVar = s.name;
+          continue;
+        }
+        if (s.name === st.curVar || (st.outVar !== null && s.name === st.outVar)) {
+          st.ok = false;
+          return st;
+        }
+        continue;
+      }
+      if (s.kind === "var") {
+        if (s.decl.name === bufName || s.decl.name === lenVar || s.decl.name === st.curVar || (st.outVar !== null && s.decl.name === st.outVar)) {
+          st.ok = false;
+          return st;
+        }
+        if (exprMentions(s.decl.init, bufName, true)) { st.ok = false; return st; }
+        continue;
+      }
+      if (s.kind === "return") {
+        // Reaching return while !covered is only safe if return value does not mention bufName
+        if (s.value && exprMentions(s.value, bufName, false)) { st.ok = false; return st; }
+        st.terminated = true;
+        return st;
+      }
+      const wh = matchDesugaredWhile(s);
+      if (wh && st.curVar !== null) {
+        if (exprMentions(wh.cond, bufName, true)) { st.ok = false; return st; }
+        const plusK = matchVarPlusKLe(wh.cond, st.curVar);
+        if (plusK) {
+          if (verifyStepBlock(wh.bodyRest, bufName, lenVar, st.curVar, scale, st.outVar, plusK.k)) {
+            st.curAtZero = false;
+            if (plusK.bound.kind === "ident" && plusK.bound.name === lenVar) {
+              st.maxRem = Math.min(st.maxRem, plusK.k - 1);
+            }
+            continue;
+          }
+          st.ok = false;
+          return st;
+        }
+        const ltBound = matchVarLt(wh.cond, st.curVar);
+        if (ltBound) {
+          if (verifyStepBlock(wh.bodyRest, bufName, lenVar, st.curVar, scale, st.outVar, 1)) {
+            st.curAtZero = false;
+            if (ltBound.kind === "ident" && ltBound.name === lenVar) {
+              st.covered = true;
+              st.maxRem = 0;
+            }
+            continue;
+          }
+          st.ok = false;
+          return st;
+        }
+        st.ok = false;
+        return st;
+      }
+      // `for k in 0..lenVar { ...; bufName[k] = ... }` (scale === 1)
+      if (
+        s.kind === "for" &&
+        !s.noFuelHoist &&
+        scale === 1 &&
+        s.iterable.kind === "range" &&
+        !s.iterable.inclusive &&
+        s.iterable.start.kind === "int" &&
+        s.iterable.start.value === 0 &&
+        s.iterable.end.kind === "ident" &&
+        s.iterable.end.name === lenVar &&
+        s.iterVar !== "_"
+      ) {
+        let wroteIter = false;
+        let badFor = false;
+        for (const bs of s.body) {
+          if (bs.kind === "break" || bs.kind === "continue" || bs.kind === "for" || bs.kind === "while" || bs.kind === "repeat" || bs.kind === "match_stmt") {
+            badFor = true;
+            break;
+          }
+          if (bs.kind === "index_assign") {
+            if (exprMentions(bs.value, bufName, true) || exprMentions(bs.index, bufName, true)) { badFor = true; break; }
+            if (bs.target.kind === "ident" && bs.target.name === bufName && bs.index.kind === "ident" && bs.index.name === s.iterVar) {
+              wroteIter = true;
+            } else if (exprMentions(bs.target, bufName, true)) {
+              badFor = true;
+              break;
+            }
+          } else if (bs.kind === "assign") {
+            if (bs.name === bufName || bs.name === lenVar || bs.name === s.iterVar || exprMentions(bs.value, bufName, true)) {
+              badFor = true;
+              break;
+            }
+          } else if (bs.kind === "return") {
+            if (bs.value && exprMentions(bs.value, bufName, false)) { badFor = true; break; }
+          } else if (stmtsMention([bs], bufName, false)) {
+            badFor = true;
+            break;
+          }
+        }
+        if (badFor) { st.ok = false; return st; }
+        if (wroteIter) { st.covered = true; st.maxRem = 0; continue; }
+        continue;
+      }
+      if (s.kind === "if") {
+        if (exprMentions(s.cond, bufName, true)) { st.ok = false; return st; }
+        if (s.elseBranch.length === 0) {
+          // Case A: `if curVar < lenVar { ... }`
+          const ltB = st.curVar !== null ? matchVarLt(s.cond, st.curVar) : null;
+          if (ltB && ltB.kind === "ident" && ltB.name === lenVar && st.curVar !== null) {
+            // Subcase A1: `store.part(bufName, curVar, lenVar - curVar)` when `maxRem < W`
+            if (scale === 1 && Number.isFinite(st.maxRem)) {
+              let partCovered = false;
+              let badPart = false;
+              for (const ts of s.thenBranch) {
+                if (ts.kind === "expr") {
+                  const e = ts.expr;
+                  if (
+                    e.kind === "call" &&
+                    e.namedArgs.length === 0 &&
+                    e.args.length === 3 &&
+                    e.callee.kind === "prop" &&
+                    e.callee.prop === "part" &&
+                    e.callee.object.kind === "prop" &&
+                    e.callee.object.prop === "store" &&
+                    e.args[0]!.kind === "ident" &&
+                    e.args[0]!.name === bufName &&
+                    e.args[1]!.kind === "ident" &&
+                    e.args[1]!.name === st.curVar &&
+                    e.args[2]!.kind === "binary" &&
+                    e.args[2]!.op === "-" &&
+                    e.args[2]!.left.kind === "ident" &&
+                    e.args[2]!.left.name === lenVar &&
+                    e.args[2]!.right.kind === "ident" &&
+                    e.args[2]!.right.name === st.curVar
+                  ) {
+                    const w = inferSimdU8Bytes(e.callee.object.object);
+                    if (w > 0 && st.maxRem <= w && !exprMentions(e.callee.object.object, bufName, true)) {
+                      partCovered = true;
+                      continue;
+                    }
+                  }
+                }
+                if (ts.kind === "assign" && ts.name !== bufName && ts.name !== lenVar && ts.name !== st.curVar && !exprMentions(ts.value, bufName, true)) {
+                  continue;
+                }
+                if (ts.kind === "var" && ts.decl.name !== bufName && ts.decl.name !== lenVar && ts.decl.name !== st.curVar && !exprMentions(ts.decl.init, bufName, true)) {
+                  continue;
+                }
+                badPart = true;
+                break;
+              }
+              if (!badPart && partCovered) {
+                st.covered = true;
+                st.maxRem = 0;
+                continue;
+              }
+            }
+            // Subcase A2: `thenBranch` itself proves `covered = true` (e.g. `o = i * 2; while i < n { ... }`)
+            const thenSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, st);
+            if (!thenSt.ok) { st.ok = false; return st; }
+            if (thenSt.covered) {
+              st.covered = true;
+              st.maxRem = 0;
+              continue;
+            }
+          }
+          // Case B: `if curVar + K <= lenVar { ...; curVar += K }` (single chunk!)
+          const pk = st.curVar !== null ? matchVarPlusKLe(s.cond, st.curVar) : null;
+          if (pk && st.curVar !== null && verifyStepBlock(s.thenBranch, bufName, lenVar, st.curVar, scale, st.outVar, pk.k)) {
+            st.curAtZero = false;
+            continue;
+          }
+          // Case C: guarded sub-block (e.g. `if n >= 32 { while j + 32 <= n { ... } }` or `if mlen == ... { ...; return out }`)
+          const thenSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, st);
+          if (!thenSt.ok) { st.ok = false; return st; }
+          if (thenSt.terminated || (thenSt.covered && s.thenBranch.length > 0 && s.thenBranch[s.thenBranch.length - 1]!.kind === "return")) {
+            // `thenBranch` exited via return (either covered or didn't observe bufName); fallthrough state unchanged!
+            continue;
+          }
+          if (thenSt.curVar === st.curVar) {
+            st.curAtZero = st.curAtZero && thenSt.curAtZero;
+            if (thenSt.outVar !== st.outVar) st.outVar = null;
+            // If `cond` is `lenVar >= K` and thenBranch left `maxRem <= K - 1`, then on BOTH paths `lenVar - curVar < K`!
+            if (
+              s.cond.kind === "binary" &&
+              s.cond.op === ">=" &&
+              s.cond.left.kind === "ident" &&
+              s.cond.left.name === lenVar &&
+              s.cond.right.kind === "int" &&
+              Number.isInteger(s.cond.right.value) &&
+              thenSt.maxRem <= s.cond.right.value - 1
+            ) {
+              st.maxRem = Math.min(st.maxRem, Math.trunc(s.cond.right.value) - 1);
+            }
+            continue;
+          }
+          // If thenBranch didn't touch bufName or curVar/outVar/lenVar at all, safe to skip
+          if (
+            !stmtsMention(s.thenBranch, bufName, false) &&
+            !stmtsAssign(s.thenBranch, lenVar) &&
+            (st.curVar === null || !stmtsAssign(s.thenBranch, st.curVar)) &&
+            (st.outVar === null || !stmtsAssign(s.thenBranch, st.outVar))
+          ) {
+            continue;
+          }
+          st.ok = false;
+          return st;
+        } else {
+          // `if ... { then } else { else }`: safe if neither touches buf/cursors/lenVar, OR both terminate safely/cover
+          if (
+            !stmtsMention(s.thenBranch, bufName, false) &&
+            !stmtsMention(s.elseBranch, bufName, false) &&
+            !stmtsAssign(s.thenBranch, lenVar) &&
+            !stmtsAssign(s.elseBranch, lenVar) &&
+            (st.curVar === null || (!stmtsAssign(s.thenBranch, st.curVar) && !stmtsAssign(s.elseBranch, st.curVar))) &&
+            (st.outVar === null || (!stmtsAssign(s.thenBranch, st.outVar) && !stmtsAssign(s.elseBranch, st.outVar)))
+          ) {
+            continue;
+          }
+          const tSt = walkBlock(s.thenBranch, 0, bufName, lenVar, scale, st);
+          const eSt = walkBlock(s.elseBranch, 0, bufName, lenVar, scale, st);
+          if (!tSt.ok || !eSt.ok) { st.ok = false; return st; }
+          if (tSt.covered && eSt.covered) { st.covered = true; st.maxRem = 0; continue; }
+          if (tSt.terminated && eSt.terminated) { st.terminated = true; return st; }
+          if (tSt.terminated && eSt.covered) { st.covered = true; st.maxRem = 0; continue; }
+          if (eSt.terminated && tSt.covered) { st.covered = true; st.maxRem = 0; continue; }
+          st.ok = false;
+          return st;
+        }
+      }
+      // Any other statement: safe iff it does not mention bufName or mutate curVar/outVar/lenVar
+      if (
+        stmtsMention([s], bufName, false) ||
+        stmtsAssign([s], lenVar) ||
+        (st.curVar !== null && stmtsAssign([s], st.curVar)) ||
+        (st.outVar !== null && stmtsAssign([s], st.outVar))
+      ) {
+        st.ok = false;
+        return st;
+      }
+    }
+    return st;
+  };
+
+  const result = new Set<string>();
+  const scanBlocks = (ss: ReadonlyArray<Stmt>) => {
+    for (let i = 0; i < ss.length; i++) {
+      const s = ss[i]!;
+      if (
+        s.kind === "assign" &&
+        s.op === "=" &&
+        !paramSet.has(s.name) &&
+        !durableNames?.has(s.name) &&
+        assignCounts.get(s.name) === 1 &&
+        s.value.kind === "typed_array" &&
+        s.value.elemType === "u8" &&
+        !s.value.soa &&
+        !s.value.fillExpr &&
+        !s.value.capExpr &&
+        s.value.sizeExpr
+      ) {
+        let lenVar: string | null = null;
+        let scale = 1;
+        const sz = s.value.sizeExpr;
+        if (sz.kind === "ident") {
+          lenVar = sz.name;
+          scale = 1;
+        } else if (sz.kind === "binary" && sz.op === "*") {
+          if (sz.left.kind === "ident" && sz.right.kind === "int" && (sz.right.value === 2 || sz.right.value === 3 || sz.right.value === 4)) {
+            lenVar = sz.left.name;
+            scale = sz.right.value;
+          } else if (sz.right.kind === "ident" && sz.left.kind === "int" && (sz.left.value === 2 || sz.left.value === 3 || sz.left.value === 4)) {
+            lenVar = sz.right.name;
+            scale = sz.left.value;
+          }
+        }
+        if (lenVar && !stmtsMention(ss.slice(0, i), s.name, false)) {
+          const endSt = walkBlock(ss, i + 1, s.name, lenVar, scale, {
+            curVar: null,
+            outVar: null,
+            curAtZero: false,
+            maxRem: Infinity,
+            covered: false,
+            terminated: false,
+            ok: true,
+          });
+          if (endSt.ok && (endSt.covered || endSt.terminated)) {
+            result.add(s.name);
+          }
+        }
+      }
+      if (s.kind === "if") {
+        scanBlocks(s.thenBranch);
+        scanBlocks(s.elseBranch);
+      } else if (s.kind === "for" || s.kind === "while") {
+        scanBlocks(s.body);
+      } else if (s.kind === "repeat") {
+        if (s.body) scanBlocks(s.body);
+        if (s.fallbackBlock) scanBlocks(s.fallbackBlock);
+      } else if (s.kind === "match_stmt") {
+        for (const a of s.arms) scanBlocks(a.body);
+      }
+    }
+  };
+  scanBlocks(stmts);
+  return result;
+}
+
 export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): IrModule {
   const mode: ExecutionMode = options.mode ?? "safe";
   const fuelMetering: FuelMeteringMode =

@@ -3033,8 +3033,11 @@ VerinVal verin_tbuf_new(VerinRtHeader* h, int32_t elem_kind, int32_t len, int32_
   return verin_tag_ptr(VERIN_TAG_TBUF, tb);
 }
 
-static inline VerinVal verin_tbuf_new_uninit_u8(VerinRtHeader* h, uint32_t len, uint32_t cap) {
-  if (cap < len) cap = len;
+VerinVal verin_tbuf_new_uninit_u8(VerinRtHeader* h, int32_t len_i, int32_t cap_i) {
+  if (len_i < 0) len_i = 0;
+  if (cap_i < len_i) cap_i = len_i;
+  uint32_t len = (uint32_t)len_i;
+  uint32_t cap = (uint32_t)cap_i;
   if (cap < 8u) cap = 8u;
   VerinTypedBuf* tb = (VerinTypedBuf*)verin_arena_alloc(&h->arena, sizeof(VerinTypedBuf));
   tb->rc = 1;

@@ -8,7 +8,7 @@
  */
 import type { Expr, FnDecl, MatchArm, MatchPattern, PipeStage, Stmt, ViewDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { buildIr, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { buildIr, collectFullOverwriteU8Locals, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, type CompileTarget } from "./target.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
@@ -678,6 +678,7 @@ class WasmFnEmitter {
   private simdScalarLocals = new Map<string, { slot: number; simdType: string }>();
   private ownedU8MoveLocals = new Set<string>();
   private readOnlyBytesViewLocals = new Set<string>();
+  private fullOverwriteU8Locals = new Set<string>();
   private hoistedTbufs = new Map<string, { dpSlot: number; lenSlot: number }>();
   private hoistedLocalTbufInit = new Set<string>();
   private currentParamNames = new Set<string>();
@@ -1816,6 +1817,12 @@ class WasmFnEmitter {
       params.map((p) => p.name),
       stmts,
       durableSet,
+    );
+    this.fullOverwriteU8Locals = collectFullOverwriteU8Locals(
+      params.map((p) => p.name),
+      stmts,
+      durableSet,
+      this.simdEnv,
     );
     const lane0ScalarU64 = collectLane0ScalarU64Locals(params, stmts, this.simdEnv, this.fnRetSimd);
     for (const [name, simdType] of inferredSimd) {
@@ -6457,6 +6464,31 @@ class WasmFnEmitter {
               this.pushM();
               this.emitValExpr(stmt.value.args[0]!);
               this.callImp("verin_tbuf_view_str", [I32, I64], [I64]);
+              this.lset(loc.slot);
+              if (this.hoistedLocalTbufInit.has(stmt.name)) {
+                const ht = this.hoistedTbufs.get(stmt.name)!;
+                const ptr = this.simdEmitter.allocI32();
+                this.lget(loc.slot); this.op(OP_I32_WRAP_I64); this.ltee(ptr);
+                this.i32Load(4); this.lset(ht.lenSlot);
+                this.lget(ptr); this.i32Load(20); this.lset(ht.dpSlot);
+              }
+              return;
+            }
+            if (
+              this.fullOverwriteU8Locals.has(stmt.name) &&
+              stmt.value.kind === "typed_array" &&
+              stmt.value.elemType === "u8" &&
+              !stmt.value.soa &&
+              !stmt.value.fillExpr &&
+              !stmt.value.capExpr &&
+              stmt.value.sizeExpr
+            ) {
+              const szSlot = this.simdEmitter.allocI32();
+              this.pushM();
+              this.emitI32Expr(stmt.value.sizeExpr);
+              this.ltee(szSlot);
+              this.lget(szSlot);
+              this.callImp("verin_tbuf_new_uninit_u8", [I32, I32, I32], [I64]);
               this.lset(loc.slot);
               if (this.hoistedLocalTbufInit.has(stmt.name)) {
                 const ht = this.hoistedTbufs.get(stmt.name)!;
