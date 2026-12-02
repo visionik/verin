@@ -5,6 +5,23 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-02
+
+### Added
+- **Zero-Vtable Static Structural Protocols (`impl Display`, `Encode`, `Decode`):** Compile-time checked protocol implementations across Safe WASM, Fast i64 WASM, LLVM Native, formal verification backends, and Nova (v0.3.1) / VS Code editor grammars.
+- **Single-Source Pure-Verin Stdlib (`packages/std/{glob,path,ip}.verin`):** Zero-capability stdlib modules compiled from one `.verin` source that beat hand-written C (`glob` `1.83x`, `path` `1.52x`, `ip` `1.08x`), plus AVX2/NEON/WASM-SIMD128 batch IPv4 & 128-bit IPv6 CIDR table matchers (`cidrMatchCount`, `cidrV6MatchCount`).
+- **3-Engine SIMD & Auto-Vectorization Overhaul (70 `@deft/accretive` Bets Certified Across Waves 1-8, `evals/SIMD-ACCRETIVE-LEDGER.md`):**
+  - **C11 Runtime (`runtime/verin_rt.c`, `runtime/verin_s2_rt.inc`, `runtime/verin_rt.wasm`):** AVX2, SSSE3, SSE2, AES-NI, PCLMULQDQ, and WASM-SIMD128 acceleration for crypto (8-way AVX2 BLAKE3, 4-block ChaCha20, 4-way Poly1305, AES-256-GCM + PCLMUL GHASH, SHA-256/SHA-512, 3-way parallel hardware CRC32C at `19.6 GB/s`), 16-way SwissTable `VerinMap`/`LruMap`/`list.uniq` (`91.1x`), 6-op `vpshufb` 256-bit bitmap URI encode (`20.9 GB/s`) & regex/cursor charclasses (`13.0 GB/s`), single-pass SIMD `str.replace`/`split`/`lines`/JSON encode & decode (`5.03x`), Lemire/Mula 8-digit SWAR integer parsing, and portable non-SIMD `-Wall -Wextra -Werror` fallbacks.
+  - **Safe WASM & Fast i64 WASM `v128` Auto-Vectorizers (`src/wasm-emit.ts`, `src/wasm-rt-emit.ts`, `src/wasm-lm.ts`):** Loop-invariant affine `(dp, len)` hoisting and 2x-unrolled `v128` SIMD auto-vectorization for `f64[]`, `f32[]` (8-wide `f32x4` with full `f64x2` sum/dot accumulation and 1-instruction `pmin`/`pmax`), `i32[]`/`u32[]` (including 8-wide `i32x4` bitwise-mask/CIDR count), `u8[]`/`str.byte(i)` (including 32B/iter 2-array equal/diff count), and columnar `soa Struct[]`. Added linear-memory `v128` kernels in Safe WASM for `LmStr`, `LmBitSet`, `bytes.*` hex/base64/utf8/xxHash32/xxHash64/CRC32/find/replace/URI, `bsearch`, `heap.push`/`pop`, `reverse`, SWAR `parse.i64`/`u64`/`hex`, and 1-instruction zero-call `== null`/`!= null` checks.
+  - **LLVM Native (`src/llvm-emit.ts`):** Affine strided loop hoisting, `reassoc contract` FMA, branchless `select` (`88-96 GB/s` AVX2 `vmaxpd`/`vpminub`), basic-block fuel coalescing, quantifier fuel hoisting, and direct zero-alloc SIMD/BitSet/Map/Heap calls.
+- **LSP & CLI Tooling Upgrades:** Full LSP v0.7/v0.8 catch-up (mid-edit resilient hover, `host fn`, `impl`, 1-click quick-fixes), `verin fmt` reflex normalizations, `verin test --filter`/`--seed`/`--json`, `verin diff` `host fn` ABI checks, `verin doc` protocol/purity docs, and static verification of OTP `flow supervise` policies.
+
+### Fixed
+- Fixed latent `f64CmpOp` WebAssembly SIMD128 opcode bug (`0x41..0x46` -> `0x47..0x4c`) for `f64[]` `if/else` thresholds in both Safe WASM and Fast i64 WASM.
+- Fixed missing `VerinTypedBuf` branch in `verin_list_reverse` (Fast WASM / LLVM Native `tbuf.reverse()` parity).
+- Fixed Safe WASM `LM_TAG` guards across linear-memory `tbuf` helpers and JS list `pop`/`swap`/`fill` fallbacks.
+- Fixed Safe WASM local variable emission in `fn`/`view` and added DX warning for stray `let` bindings.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

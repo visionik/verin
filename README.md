@@ -9,6 +9,11 @@
 2. **Full-LTO LLVM Native binaries (`--target native`):** ~65.9 KB average standalone executables and C/Python/Go/Rust FFI libraries with no garbage collector and no borrow checker.
 3. **Formal verification models:** built-in BFS model checking (`verin verify`) on the compiled `.wasm` binary plus 1:1 exports to **Lean 4**, **TLA+**, and **Z3 SMT-LIB2**.
 
+### New in `v0.7.1`
+- **70 Certified SIMD & Auto-Vectorizer Wins across All 3 Engines:** Full AVX2/AES-NI/PCLMUL/WASM-SIMD128 C11 runtime (8-way BLAKE3, 3-way PCLMUL CRC32C at `19.6 GB/s`, 16-way SwissTable `Map`/`LruMap`/`list.uniq`, 6-op bitmap URI & charclass scanners, `5x` faster JSON), plus Safe & Fast WASM `v128` auto-vectorizers for `f64[]`, 8-wide `f32[]` (`f32x4` + `pmin`/`pmax`), 8-wide `i32[]`/`u32[]` CIDR/bitmask count, `u8[]`/`str.byte(i)` diff/threshold/clamp, columnar `soa Struct[]`, and Safe-WASM `v128` linear-memory `BitSet`/hash/codec/SWAR parse kernels (`evals/SIMD-ACCRETIVE-LEDGER.md`).
+- **Zero-Vtable Protocols & Pure-Verin Stdlib:** Compile-time `impl Display`, `Encode`, `Decode` across WASM, LLVM, and formal backends, plus single-source `packages/std/{glob,path,ip}.verin` stdlib modules beating hand-written C (`1.83x`, `1.52x`, `1.08x`).
+- **LSP & CLI Tooling Catch-Up:** Resilient mid-edit LSP hover & quick-fixes, `verin test --filter`/`--seed`/`--json`, `verin fmt` reflex normalizations, `verin diff` `host fn` checks, static OTP `supervise` checks, and `f64x2` threshold + `tbuf.reverse()` parity fixes.
+
 ### New in `v0.7.0`
 - **Self-hosted native durable services (`verin service`):** zero-downtime verified upgrades with pre-flight snapshot migration, auto-rollback, `transient var`, `LISTEN_FDS` socket activation, and live Observer-lite introspection (`verin service inspect <name>`). Powers `verin-lang.org` at `2.4 MB RSS`.
 - **Multi-module native FFI & opaque C-buffer ABI:** `--prefix <name>`, static `.a` archives, multi-file `verin compile a.verin b.verin --target native -o libbundle.a`, Rust `--dlopen` bindgen, and thread-isolated `save` / `restore` / `clone` / `emit_json`.
