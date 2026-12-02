@@ -13,7 +13,7 @@ import {
   isSimdScalarResultExpr,
   isUnsignedBitwiseExpr,
 } from "./simd.ts";
-import { WasmSimdEmitter } from "./simd-wasm.ts";
+import { buildWasmAesRoundHelperBody, buildWasmClmul64HelperBody, scanCryptoSimdUsage, WasmSimdEmitter } from "./simd-wasm.ts";
 
 const VAL_I32 = 0x7f;
 const VAL_I64 = 0x7e;
@@ -453,6 +453,8 @@ class StringPool {
   private chunks = new ByteWriter(512);
   sharedMeta?: SharedFnMeta;
   parThunks: Array<{ name: string; body: Uint8Array }> = [];
+  aesHelperFuncIdx = -1;
+  clmulHelperFuncIdx = -1;
 
   /** Lazily intern a 4KB slicing-by-4 CRC32 table in WASM .rodata (only emitted if crc32/crc32c is used). */
   internCrc32S4Table(poly: number): number {
@@ -788,6 +790,8 @@ class FnBuilder {
       emitFuel: (c) => self.emitFuel(c),
       getSimdLocalSlots: (n) => self.simdLocals.get(n),
       emitUserFnCallSimd: (fnName, args) => self.emitUserFnCallSimd(fnName, args),
+      callAesRoundHelper: () => self.call(self.pool.aesHelperFuncIdx),
+      callClmul64Helper: () => self.call(self.pool.clmulHelperFuncIdx),
       get simdEnv() { return self.simdEnv; },
       get fnRetSimd() { return self.fnRetSimd; },
     });
@@ -10075,6 +10079,21 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
       })
     : { fns: null as LmFnTable | null, typeIds: [] as number[], bodies: [] as Uint8Array[] };
 
+  const cryptoSimd = scanCryptoSimdUsage(checked.program);
+  const cryptoHelperBaseIdx = baseIdx + 8 + checked.program.fns.length + directViewInfos.length + lm.bodies.length;
+  const cryptoHelperTypeIds: number[] = [];
+  const cryptoHelperBodies: Uint8Array[] = [];
+  if (cryptoSimd.usesAes) {
+    pool.aesHelperFuncIdx = cryptoHelperBaseIdx + cryptoHelperBodies.length;
+    cryptoHelperTypeIds.push(getType([VAL_V128, VAL_V128, VAL_I32], [VAL_V128]));
+    cryptoHelperBodies.push(buildWasmAesRoundHelperBody());
+  }
+  if (cryptoSimd.usesClmul) {
+    pool.clmulHelperFuncIdx = cryptoHelperBaseIdx + cryptoHelperBodies.length;
+    cryptoHelperTypeIds.push(getType([VAL_I64, VAL_I64], [VAL_V128]));
+    cryptoHelperBodies.push(buildWasmClmul64HelperBody());
+  }
+
   // 1. init_machine()
   const initFn = new FnBuilder(0, pool, checked, false, userFns, false, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, "val", durableTbufGlobals);
   for (const inp of checked.program.inputs) {
@@ -10448,7 +10467,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   });
 
   const parThunkTypeId = pool.parThunks.length > 0 ? getType([VAL_I32, VAL_I32], [VAL_I32]) : -1;
-  const parThunkBaseIdx = baseIdx + 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length;
+  const parThunkBaseIdx = baseIdx + 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length + cryptoHelperBodies.length;
 
   const sections = new ByteWriter(16384);
   sections.bytes([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -10486,6 +10505,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     ...userFnTypeIds,
     ...directViewTypeIds,
     ...lm.typeIds,
+    ...cryptoHelperTypeIds,
     ...pool.parThunks.map(() => parThunkTypeId),
   ];
   const funcPayload = new ByteWriter(256);
@@ -10550,7 +10570,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   }
   sections.writeSection(7, exportPayload.view());
 
-  const totalFnCount = 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length + pool.parThunks.length;
+  const totalFnCount = 8 + userFnBodies.length + directViewBodies.length + lm.bodies.length + cryptoHelperBodies.length + pool.parThunks.length;
   const codePayload = new ByteWriter(16384);
   codePayload.uleb(totalFnCount);
   initFn.finishInto(codePayload);
@@ -10564,6 +10584,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   for (let i = 0; i < userFnBodies.length; i++) codePayload.bytes(userFnBodies[i]!);
   for (let i = 0; i < directViewBodies.length; i++) codePayload.bytes(directViewBodies[i]!);
   for (let i = 0; i < lm.bodies.length; i++) codePayload.bytes(lm.bodies[i]!);
+  for (let i = 0; i < cryptoHelperBodies.length; i++) codePayload.bytes(cryptoHelperBodies[i]!);
   for (let i = 0; i < pool.parThunks.length; i++) codePayload.bytes(pool.parThunks[i]!.body);
   sections.writeSection(10, codePayload.view());
 

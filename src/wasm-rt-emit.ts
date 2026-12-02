@@ -27,7 +27,7 @@ import {
   isSimdVoidExpr,
   isUnsignedBitwiseExpr,
 } from "./simd.ts";
-import { WasmSimdEmitter } from "./simd-wasm.ts";
+import { buildWasmAesRoundHelperBody, buildWasmClmul64HelperBody, scanCryptoSimdUsage, WasmSimdEmitter } from "./simd-wasm.ts";
 
 // WASM value types
 const I32 = 0x7f;
@@ -441,6 +441,8 @@ class WasmDataPool {
   private sstrCache = new Map<string, { sstrAddr: number; ptr: number; len: number; hash: number }>();
   private bytesCache = new Map<string, { addr: number; dataPtr: number; byteLen: number }>();
   private simdScratchAddr = 0;
+  aesHelperDefIdx = -1;
+  clmulHelperDefIdx = -1;
 
   get size(): number {
     return this.buf.length;
@@ -792,6 +794,8 @@ class WasmFnEmitter {
         }
         return out;
       },
+      callAesRoundHelper: () => this.callDef(this.pool.aesHelperDefIdx),
+      callClmul64Helper: () => this.callDef(this.pool.clmulHelperDefIdx),
       simdEnv: this.simdEnv,
       fnRetSimd: this.fnRetSimd,
     });
@@ -8891,8 +8895,25 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     viewDefIdxs.set(vw.name, { defIdx: nextDef++, paramAbis, retAbi, view: vw });
   }
 
+  const cryptoSimd = scanCryptoSimdUsage(checked.program);
+  const cryptoRawBodies = new Map<number, Uint8Array>();
+  if (cryptoSimd.usesAes) {
+    pool.aesHelperDefIdx = nextDef++;
+    cryptoRawBodies.set(pool.aesHelperDefIdx, buildWasmAesRoundHelperBody());
+  }
+  if (cryptoSimd.usesClmul) {
+    pool.clmulHelperDefIdx = nextDef++;
+    cryptoRawBodies.set(pool.clmulHelperDefIdx, buildWasmClmul64HelperBody());
+  }
+
   const defTypeIds: number[] = new Array(nextDef);
   const defEmitters: WasmFnEmitter[] = new Array(nextDef);
+  if (pool.aesHelperDefIdx >= 0) {
+    defTypeIds[pool.aesHelperDefIdx] = tbl.getType([V128, V128, I32], [V128]);
+  }
+  if (pool.clmulHelperDefIdx >= 0) {
+    defTypeIds[pool.clmulHelperDefIdx] = tbl.getType([I64, I64], [V128]);
+  }
 
   const makeEmitter = (paramCount: number, inUserFn: boolean, retAbi: RetAbi | "void", inStdFn = false) =>
     new WasmFnEmitter({
@@ -9461,7 +9482,11 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   // Section 10: Code
   const codePayload = new RtByteWriter(16384);
   codePayload.uleb(defEmitters.length);
-  for (let i = 0; i < defEmitters.length; i++) defEmitters[i]!.finishInto(codePayload, importCount);
+  for (let i = 0; i < defEmitters.length; i++) {
+    const raw = cryptoRawBodies.get(i);
+    if (raw) codePayload.bytes(raw);
+    else defEmitters[i]!.finishInto(codePayload, importCount);
+  }
   sections.writeSection(10, codePayload.view());
 
   // Section 11: Active Data Segment at USER_DATA_BASE (131072)

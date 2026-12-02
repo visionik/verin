@@ -7,8 +7,9 @@
  *   boolx2 -> 1x i64x2, boolx4 -> 1x i32x4, boolx8 -> 1x i16x8,
  *   boolx16 -> 1x i8x16, boolx32 -> 2x i8x16, boolx64 -> 4x i8x16.
  */
-import type { Expr } from "./ast.ts";
+import type { Expr, Program, Stmt } from "./ast.ts";
 import {
+  AES_SBOX,
   ALL_SIMD_TYPES,
   getSimdMaskInfo,
   getSimdVectorInfo,
@@ -151,8 +152,231 @@ export interface WasmSimdHost {
   getSimdLocalSlots(name: string): { slots: number[]; simdType: string } | undefined;
   getSimdScalarSlot?(name: string): { slot: number; simdType: string } | undefined;
   emitUserFnCallSimd(fnName: string, args: Expr[]): number[] | null;
+  /** Calls module-private `(v128, v128, i32) -> v128` constant-time WASM SIMD128 AES round helper. */
+  callAesRoundHelper?(): void;
+  /** Calls module-private `(i64, i64) -> v128` constant-time WASM 64x64->128b GF(2) clmul helper. */
+  callClmul64Helper?(): void;
   simdEnv: ReadonlyMap<string, string>;
   fnRetSimd: ReadonlyMap<string, string>;
+}
+
+/** Scans an AST program to see whether module-private WASM AES / CLMUL SIMD helpers are needed. */
+export function scanCryptoSimdUsage(prog: Program): { usesAes: boolean; usesClmul: boolean } {
+  let usesAes = false;
+  let usesClmul = false;
+  const scanE = (e: Expr | undefined): void => {
+    if (!e || (usesAes && usesClmul)) return;
+    switch (e.kind) {
+      case "call":
+        if (e.callee.kind === "prop") {
+          const p = e.callee.prop;
+          if (p === "clmul" && e.args.length === 2) usesClmul = true;
+          else if ((p === "enc" || p === "enclast") && e.callee.object.kind === "prop" && e.callee.object.prop === "aes" && e.args.length === 1) {
+            usesAes = true;
+          }
+        }
+        scanE(e.callee);
+        for (const a of e.args) scanE(a);
+        for (const na of e.namedArgs) scanE(na.value);
+        break;
+      case "binary": scanE(e.left); scanE(e.right); break;
+      case "unary": case "spread": case "try": case "try_propagate": scanE(e.expr); break;
+      case "ternary": case "if_expr": scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); break;
+      case "prop": scanE(e.object); break;
+      case "index": scanE(e.object); scanE(e.index); break;
+      case "range": scanE(e.start); scanE(e.end); break;
+      case "list": for (const it of e.items) scanE(it); break;
+      case "record": case "struct_lit": for (const en of e.entries) scanE(en.value); break;
+      case "struct_with": scanE(e.base); for (const en of e.entries) scanE(en.value); break;
+      case "typed_array": scanE(e.sizeExpr); scanE(e.capExpr); scanE(e.fillExpr); break;
+      case "string": case "shell": for (const pt of e.parts) if (pt.kind === "expr") scanE(pt.expr); break;
+      case "pipe":
+        scanE(e.left);
+        if (e.stage.kind === "verb") { for (const a of e.stage.args) scanE(a); for (const na of e.stage.namedArgs) scanE(na.value); }
+        else if (e.stage.kind === "lambda") scanE(e.stage.body);
+        break;
+      case "lambda": scanE(e.body); break;
+      case "quantifier": scanE(e.domain); scanE(e.body); break;
+      case "match":
+        scanE(e.subject);
+        for (const a of e.arms) { scanE(a.guard); scanS(a.body); }
+        break;
+      case "transact": case "try_block": case "within": case "with_ctx": case "cd": scanS(e.body); break;
+      case "concurrent_expr": for (const b of e.branches) scanE(b.expr); break;
+    }
+  };
+  const scanS = (ss: ReadonlyArray<Stmt> | undefined): void => {
+    if (!ss || (usesAes && usesClmul)) return;
+    for (const s of ss) {
+      if (usesAes && usesClmul) return;
+      switch (s.kind) {
+        case "assign": scanE(s.value); break;
+        case "multi_assign": scanE(s.value); break;
+        case "var": scanE(s.decl.init); break;
+        case "index_assign": scanE(s.target); scanE(s.index); scanE(s.value); break;
+        case "expr": scanE(s.expr); break;
+        case "return": scanE(s.value); break;
+        case "if": scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch); break;
+        case "for": scanE(s.iterable); scanS(s.body); break;
+        case "while": scanE(s.cond); scanS(s.body); break;
+        case "repeat": scanE(s.until); scanS(s.body); scanS(s.fallbackBlock); break;
+        case "until": case "assert": scanE(s.cond); break;
+        case "defer": scanS(s.body); break;
+        case "emit": for (const a of s.args) scanE(a); break;
+        case "transition": for (const a of s.target.args) scanE(a); break;
+        case "match_stmt": scanE(s.subject); for (const a of s.arms) { scanE(a.guard); scanS(a.body); } break;
+      }
+    }
+  };
+  for (const fn of prog.fns) scanS(fn.body);
+  for (const vw of prog.views) scanS(vw.body);
+  scanS(prog.topStmts);
+  const scanState = (st: Program["states"][number]): void => {
+    scanS(st.entry); scanS(st.body); scanS(st.exit);
+    for (const h of st.onHandlers) { scanE(h.guard); scanS(h.action); }
+    for (const t of st.timers) scanS(t.action);
+    if (st.childStates) for (const cs of st.childStates) scanState(cs);
+  };
+  for (const st of prog.states) scanState(st);
+  for (const h of prog.globalOnHandlers) { scanE(h.guard); scanS(h.action); }
+  return { usesAes, usesClmul };
+}
+
+function encodeUlebLocal(v: number): number[] {
+  const out: number[] = [];
+  let x = v >>> 0;
+  do {
+    let b = x & 0x7f;
+    x >>>= 7;
+    if (x !== 0) b |= 0x80;
+    out.push(b);
+  } while (x !== 0);
+  return out;
+}
+
+function encodeSlebI64(v: number): number[] {
+  const out: number[] = [];
+  let x = BigInt(v);
+  while (true) {
+    const b = Number(x & 0x7fn);
+    x >>= 7n;
+    const done = (x === 0n && (b & 0x40) === 0) || (x === -1n && (b & 0x40) !== 0);
+    out.push(done ? b : b | 0x80);
+    if (done) break;
+  }
+  return out;
+}
+
+function wrapWasmFuncBody(localDecls: number[], instrs: number[]): Uint8Array {
+  const payload = [...localDecls, ...instrs, 0x0b];
+  const len = encodeUlebLocal(payload.length);
+  const out = new Uint8Array(len.length + payload.length);
+  out.set(len, 0);
+  out.set(payload, len.length);
+  return out;
+}
+
+/**
+ * Pure register-only, constant-time WASM SIMD128 AES round helper:
+ *   `(st: v128, rk: v128, do_mc: i32) -> v128`
+ * Uses 16x `i8x16.swizzle` over the 256-byte FIPS-197 S-box (zero memory loads,
+ * zero cache-timing side channels), 1x `i8x16.shuffle` ShiftRows, and 9-op parallel
+ * SIMD128 MixColumns (`xt ^ x1 ^ r1 ^ r2 ^ r3`) + `v128.xor` AddRoundKey.
+ */
+export function buildWasmAesRoundHelperBody(): Uint8Array {
+  const b: number[] = [];
+  const simdOp = (op: number) => b.push(0xfd, ...encodeUlebLocal(op));
+  const v128Const = (bytes16: readonly number[]) => {
+    b.push(0xfd, 0x0c);
+    for (let i = 0; i < 16; i++) b.push(bytes16[i]! & 0xff);
+  };
+  const v128SplatByte = (val: number) => {
+    b.push(0xfd, 0x0c);
+    for (let i = 0; i < 16; i++) b.push(val & 0xff);
+  };
+  const shuffle = (lanes: readonly number[]) => {
+    b.push(0xfd, 0x0d);
+    for (let i = 0; i < 16; i++) b.push(lanes[i]! & 0xff);
+  };
+  // Params: 0=st (v128), 1=rk (v128), 2=do_mc (i32). Locals: 3=acc, 4=sr, 5=xt (3x v128).
+  // SubBytes via 16x i8x16.swizzle
+  v128Const(AES_SBOX.slice(0, 16));
+  b.push(0x20, 0x00); // local.get 0 (st)
+  simdOp(0x0e); // i8x16.swizzle
+  b.push(0x21, 0x03); // local.set 3 (acc)
+  for (let k = 1; k < 16; k++) {
+    b.push(0x20, 0x03); // local.get 3 (acc)
+    v128Const(AES_SBOX.slice(k * 16, k * 16 + 16));
+    b.push(0x20, 0x00); // local.get 0 (st)
+    v128SplatByte(k * 16);
+    simdOp(0x71); // i8x16.sub
+    simdOp(0x0e); // i8x16.swizzle
+    simdOp(0x50); // v128.or
+    b.push(0x21, 0x03); // local.set 3 (acc)
+  }
+  // ShiftRows
+  b.push(0x20, 0x03, 0x20, 0x03);
+  shuffle([0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11]);
+  b.push(0x21, 0x04); // local.set 4 (sr)
+  // Conditional MixColumns
+  b.push(0x20, 0x02); // local.get 2 (do_mc)
+  b.push(0x04, 0x7b); // if (result v128)
+  // xt = i8x16.shl(sr, 1) ^ (i8x16.shr_s(sr, 7) & splat(0x1b))
+  b.push(0x20, 0x04, 0x41, 0x01); simdOp(0x6b); // i8x16.shl(sr, 1)
+  b.push(0x20, 0x04, 0x41, 0x07); simdOp(0x6c); // i8x16.shr_s(sr, 7)
+  v128SplatByte(0x1b); simdOp(0x4e); // v128.and
+  simdOp(0x51); // v128.xor -> xt
+  b.push(0x22, 0x05); // local.tee 5 (xt)
+  // ^ x1
+  b.push(0x20, 0x05, 0x20, 0x05);
+  shuffle([1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]);
+  simdOp(0x51);
+  // ^ r1
+  b.push(0x20, 0x04, 0x20, 0x04);
+  shuffle([1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12]);
+  simdOp(0x51);
+  // ^ r2
+  b.push(0x20, 0x04, 0x20, 0x04);
+  shuffle([2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13]);
+  simdOp(0x51);
+  // ^ r3
+  b.push(0x20, 0x04, 0x20, 0x04);
+  shuffle([3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14]);
+  simdOp(0x51);
+  b.push(0x05); // else
+  b.push(0x20, 0x04); // local.get 4 (sr)
+  b.push(0x0b); // end if
+  // AddRoundKey
+  b.push(0x20, 0x01); // local.get 1 (rk)
+  simdOp(0x51); // v128.xor
+  return wrapWasmFuncBody([0x01, 0x03, 0x7b], b);
+}
+
+/**
+ * Pure register-only, constant-time WASM 64x64->128-bit GF(2) carry-less multiply helper:
+ *   `(x: i64, y: i64) -> v128` (`[lo64, hi64]`).
+ */
+export function buildWasmClmul64HelperBody(): Uint8Array {
+  const b: number[] = [];
+  // Params: 0=x (i64), 1=y (i64). Locals: 2=lo, 3=hi, 4=k, 5=m (4x i64).
+  // lo = (0 - (x & 1)) & y
+  b.push(0x42, 0x00, 0x20, 0x00, 0x42, 0x01, 0x83, 0x7d, 0x20, 0x01, 0x83, 0x21, 0x02);
+  // hi = 0; k = 1
+  b.push(0x42, 0x00, 0x21, 0x03, 0x42, 0x01, 0x21, 0x04);
+  // loop
+  b.push(0x03, 0x40);
+  // m = 0 - ((x >>> k) & 1)
+  b.push(0x42, 0x00, 0x20, 0x00, 0x20, 0x04, 0x88, 0x42, 0x01, 0x83, 0x7d, 0x21, 0x05);
+  // lo ^= (y << k) & m
+  b.push(0x20, 0x02, 0x20, 0x01, 0x20, 0x04, 0x86, 0x20, 0x05, 0x83, 0x85, 0x21, 0x02);
+  // hi ^= (y >>> (64 - k)) & m
+  b.push(0x20, 0x03, 0x20, 0x01, 0x42, ...encodeSlebI64(64), 0x20, 0x04, 0x7d, 0x88, 0x20, 0x05, 0x83, 0x85, 0x21, 0x03);
+  // k += 1; br_if 0 (k < 64)
+  b.push(0x20, 0x04, 0x42, 0x01, 0x7c, 0x22, 0x04, 0x42, ...encodeSlebI64(64), 0x54, 0x0d, 0x00);
+  b.push(0x0b); // end loop
+  // pack [lo, hi] as v128
+  b.push(0x20, 0x02, 0xfd, 0x12, 0x20, 0x03, 0xfd, 0x1e, 0x01);
+  return wrapWasmFuncBody([0x01, 0x04, 0x7e], b);
 }
 
 function splatOp(vi: SimdVectorInfo): number {
@@ -887,6 +1111,17 @@ export class WasmSimdEmitter {
                 // Zero-cost bitwise reinterpret: same K v128 locals!
                 return this.emitSimdToLocals(recvExpr, rvi.name, validDest);
               }
+              if (ns === "aes" && (p === "enc" || p === "enclast") && rvi.name === "u8x16" && expr.args.length === 1) {
+                const st = this.emitSimdToLocals(recvExpr, "u8x16");
+                const rk = this.emitSimdToLocals(expr.args[0]!, "u8x16");
+                const out = validDest ?? this.allocChunks(1);
+                this.h.localGet(st[0]!);
+                this.h.localGet(rk[0]!);
+                this.h.i32Const(p === "enclast" ? 0 : 1);
+                this.h.callAesRoundHelper!();
+                this.h.localSet(out[0]!);
+                return out;
+              }
             }
           }
 
@@ -1009,6 +1244,19 @@ export class WasmSimdEmitter {
             }
             if (p === "slide" && expr.args.length === 2) {
               return this.emitSlide(rvi, obj, expr.args[0]!, expr.args[1]!);
+            }
+            if (p === "clmul" && expr.args.length === 2 && rvi.name === "u64x2") {
+              const a = this.emitSimdToLocals(obj, "u64x2");
+              const b = this.emitSimdToLocals(expr.args[0]!, "u64x2");
+              const imm = expr.args[1]!.kind === "int" ? Math.trunc(expr.args[1]!.value) : 0;
+              const out = validDest ?? this.allocChunks(1);
+              this.h.localGet(a[0]!);
+              this.h.simdLane(0x1d, imm & 1); // i64x2.extract_lane
+              this.h.localGet(b[0]!);
+              this.h.simdLane(0x1d, (imm >> 4) & 1); // i64x2.extract_lane
+              this.h.callClmul64Helper!();
+              this.h.localSet(out[0]!);
+              return out;
             }
             if (p === "swizzle" && expr.args.length === 1 && rvi.name === "u8x16" && vi) {
               const lut = this.emitSimdToLocals(obj, "u8x16");

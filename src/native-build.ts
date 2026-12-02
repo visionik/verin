@@ -981,8 +981,16 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         : targetAttrs && (targetAttrs.targetFeatures.includes("+neon") || /aarch64|arm64/.test(targetAttrs.triple))
           ? "neon"
           : "portable");
+  const tf = targetAttrs?.targetFeatures ?? "";
+  const isArm64Target = !!(targetAttrs && /aarch64|arm64/.test(targetAttrs.triple));
+  const detectedCryptoTarget = options.cryptoTarget ?? {
+    aesni: !isArm64Target && tf.includes("+aes"),
+    pclmul: !isArm64Target && tf.includes("+pclmul"),
+    armAes: isArm64Target && tf.includes("+aes"),
+    armPmull: isArm64Target && (tf.includes("+pmull") || tf.includes("+aes")),
+  };
 
-  const ll = emitLlvm(checked, { ...options, simdTarget: detectedSimdTarget });
+  const ll = emitLlvm(checked, { ...options, simdTarget: detectedSimdTarget, cryptoTarget: detectedCryptoTarget });
   const hdr = emitCHeader(checked, options);
   if (options.headerOutPath) {
     writeFileSync(options.headerOutPath, hdr, "utf8");

@@ -6,12 +6,14 @@
  */
 import type { Expr } from "./ast.ts";
 import {
+  AES_SBOX,
   ALL_SIMD_TYPES,
   SIMD_MASK_MAP,
   SIMD_VECTOR_MAP,
   getSimdMaskInfo,
   getSimdVectorInfo,
   inferSimdExprType,
+  type LlvmCryptoTarget,
   type SimdElemType,
   type SimdMaskInfo,
   type SimdVectorInfo,
@@ -39,6 +41,7 @@ export interface LlvmSimdHost {
   emitBufPtrLen(e: Expr): { dpReg: string; lenReg: string };
   emitOobTrap(): void;
   simdTarget?: LlvmSimdTarget;
+  cryptoTarget?: LlvmCryptoTarget;
   simdEnv: ReadonlyMap<string, string>;
   fnRetSimd: ReadonlyMap<string, string>;
 }
@@ -416,6 +419,9 @@ export class LlvmSimdEmitter {
                 this.h.emit(`${r} = bitcast ${rvi.llvmVec} ${a} to ${vi.llvmVec}`);
                 return r;
               }
+              if (ns === "aes" && (p === "enc" || p === "enclast") && rvi.name === "u8x16" && expr.args.length === 1) {
+                return this.emitAesRound(recvExpr, expr.args[0]!, p === "enclast");
+              }
             }
           }
 
@@ -529,6 +535,10 @@ export class LlvmSimdEmitter {
             }
             if (p === "swizzle" && expr.args.length === 1 && rvi.name === "u8x16" && vi) {
               return this.emitSwizzle(obj, expr.args[0]!, vi);
+            }
+            if (p === "clmul" && expr.args.length === 2 && rvi.name === "u64x2") {
+              const imm = expr.args[1]!.kind === "int" ? Math.trunc(expr.args[1]!.value) : 0;
+              return this.emitClmul(obj, expr.args[0]!, imm);
             }
           }
 
@@ -903,6 +913,150 @@ export class LlvmSimdEmitter {
     this.h.emit(`${pOut} = getelementptr inbounds ${vi.llvmElem}, ptr ${buf}, i32 ${kClamped}`);
     this.h.emit(`${res} = load ${vi.llvmVec}, ptr ${pOut}, align 1`);
     return res;
+  }
+
+  private emitAesRound(stateExpr: Expr, rkExpr: Expr, isLast: boolean): string {
+    const st = this.emitSimdExpr(stateExpr, "u8x16");
+    const rk = this.emitSimdExpr(rkExpr, "u8x16");
+    const ct = this.h.cryptoTarget;
+    if (ct?.aesni) {
+      const intr = isLast ? "@llvm.x86.aesni.aesenclast" : "@llvm.x86.aesni.aesenc";
+      this.h.declareIntrinsic(`declare <2 x i64> ${intr}(<2 x i64>, <2 x i64>)`);
+      const st64 = this.h.fresh("aes_s64");
+      const rk64 = this.h.fresh("aes_k64");
+      const r64 = this.h.fresh("aes_r64");
+      const r = this.h.fresh("aes_r");
+      this.h.emit(`${st64} = bitcast <16 x i8> ${st} to <2 x i64>`);
+      this.h.emit(`${rk64} = bitcast <16 x i8> ${rk} to <2 x i64>`);
+      this.h.emit(`${r64} = call <2 x i64> ${intr}(<2 x i64> ${st64}, <2 x i64> ${rk64})`);
+      this.h.emit(`${r} = bitcast <2 x i64> ${r64} to <16 x i8>`);
+      return r;
+    }
+    if (ct?.armAes) {
+      this.h.declareIntrinsic(`declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>)`);
+      const s1 = this.h.fresh("aes_e");
+      this.h.emit(`${s1} = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> ${st}, <16 x i8> zeroinitializer)`);
+      let s2 = s1;
+      if (!isLast) {
+        this.h.declareIntrinsic(`declare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>)`);
+        s2 = this.h.fresh("aes_mc");
+        this.h.emit(`${s2} = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> ${s1})`);
+      }
+      const r = this.h.fresh("aes_r");
+      this.h.emit(`${r} = xor <16 x i8> ${s2}, ${rk}`);
+      return r;
+    }
+    // Portable software AES round helper (emitted lazily into module IR, zero C runtime dependency)
+    const sboxElems = AES_SBOX.map((b) => `i8 ${b}`).join(", ");
+    this.h.declareIntrinsic(`@__verin_aes_sbox = private unnamed_addr constant [256 x i8] [${sboxElems}], align 16`);
+    const shiftRows = [0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11];
+    const sbLines: string[] = [];
+    let acc = "poison";
+    for (let k = 0; k < 16; k++) {
+      const si = shiftRows[k]!;
+      sbLines.push(
+        `  %b${k} = extractelement <16 x i8> %st, i32 ${si}`,
+        `  %z${k} = zext i8 %b${k} to i64`,
+        `  %p${k} = getelementptr inbounds [256 x i8], ptr @__verin_aes_sbox, i64 0, i64 %z${k}`,
+        `  %v${k} = load i8, ptr %p${k}, align 1`,
+        `  %sr${k} = insertelement <16 x i8> ${acc}, i8 %v${k}, i32 ${k}`,
+      );
+      acc = `%sr${k}`;
+    }
+    const splat1 = `<${Array.from({ length: 16 }, () => "i8 1").join(", ")}>`;
+    const splat7 = `<${Array.from({ length: 16 }, () => "i8 7").join(", ")}>`;
+    const splat27 = `<${Array.from({ length: 16 }, () => "i8 27").join(", ")}>`;
+    this.h.declareIntrinsic(
+      [
+        `define internal <16 x i8> @__verin_aes_round_sw(<16 x i8> %st, <16 x i8> %rk, i1 %do_mc) nounwind readonly {`,
+        `entry:`,
+        ...sbLines,
+        `  br i1 %do_mc, label %mc, label %nomc`,
+        `mc:`,
+        `  %sh1 = shl <16 x i8> %sr15, ${splat1}`,
+        `  %hi = ashr <16 x i8> %sr15, ${splat7}`,
+        `  %red = and <16 x i8> %hi, ${splat27}`,
+        `  %xt = xor <16 x i8> %sh1, %red`,
+        `  %r1 = shufflevector <16 x i8> %sr15, <16 x i8> poison, <16 x i32> <i32 1, i32 2, i32 3, i32 0, i32 5, i32 6, i32 7, i32 4, i32 9, i32 10, i32 11, i32 8, i32 13, i32 14, i32 15, i32 12>`,
+        `  %r2 = shufflevector <16 x i8> %sr15, <16 x i8> poison, <16 x i32> <i32 2, i32 3, i32 0, i32 1, i32 6, i32 7, i32 4, i32 5, i32 10, i32 11, i32 8, i32 9, i32 14, i32 15, i32 12, i32 13>`,
+        `  %r3 = shufflevector <16 x i8> %sr15, <16 x i8> poison, <16 x i32> <i32 3, i32 0, i32 1, i32 2, i32 7, i32 4, i32 5, i32 6, i32 11, i32 8, i32 9, i32 10, i32 15, i32 12, i32 13, i32 14>`,
+        `  %x1 = shufflevector <16 x i8> %xt, <16 x i8> poison, <16 x i32> <i32 1, i32 2, i32 3, i32 0, i32 5, i32 6, i32 7, i32 4, i32 9, i32 10, i32 11, i32 8, i32 13, i32 14, i32 15, i32 12>`,
+        `  %m0 = xor <16 x i8> %xt, %x1`,
+        `  %m1 = xor <16 x i8> %m0, %r1`,
+        `  %m2 = xor <16 x i8> %m1, %r2`,
+        `  %m3 = xor <16 x i8> %m2, %r3`,
+        `  %res_mc = xor <16 x i8> %m3, %rk`,
+        `  ret <16 x i8> %res_mc`,
+        `nomc:`,
+        `  %res_last = xor <16 x i8> %sr15, %rk`,
+        `  ret <16 x i8> %res_last`,
+        `}`,
+      ].join("\n"),
+    );
+    const r = this.h.fresh("aes_sw");
+    this.h.emit(`${r} = call <16 x i8> @__verin_aes_round_sw(<16 x i8> ${st}, <16 x i8> ${rk}, i1 ${isLast ? "false" : "true"})`);
+    return r;
+  }
+
+  private emitClmul(aExpr: Expr, bExpr: Expr, imm: number): string {
+    const a = this.emitSimdExpr(aExpr, "u64x2");
+    const b = this.emitSimdExpr(bExpr, "u64x2");
+    const ct = this.h.cryptoTarget;
+    if (ct?.pclmul) {
+      this.h.declareIntrinsic(`declare <2 x i64> @llvm.x86.pclmulqdq(<2 x i64>, <2 x i64>, i8)`);
+      const r = this.h.fresh("clm");
+      this.h.emit(`${r} = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> ${a}, <2 x i64> ${b}, i8 ${imm & 0x11})`);
+      return r;
+    }
+    const laneA = imm & 1;
+    const laneB = (imm >> 4) & 1;
+    const la = this.h.fresh("clm_a");
+    const lb = this.h.fresh("clm_b");
+    this.h.emit(`${la} = extractelement <2 x i64> ${a}, i32 ${laneA}`);
+    this.h.emit(`${lb} = extractelement <2 x i64> ${b}, i32 ${laneB}`);
+    if (ct?.armPmull) {
+      this.h.declareIntrinsic(`declare i128 @llvm.aarch64.neon.pmull64(i64, i64)`);
+      const p128 = this.h.fresh("clm_p");
+      const r = this.h.fresh("clm");
+      this.h.emit(`${p128} = call i128 @llvm.aarch64.neon.pmull64(i64 ${la}, i64 ${lb})`);
+      this.h.emit(`${r} = bitcast i128 ${p128} to <2 x i64>`);
+      return r;
+    }
+    this.h.declareIntrinsic(
+      [
+        `define internal <2 x i64> @__verin_clmul64_sw(i64 %x, i64 %y) nounwind readnone {`,
+        `entry:`,
+        `  %b0 = and i64 %x, 1`,
+        `  %m0 = sub i64 0, %b0`,
+        `  %lo0 = and i64 %y, %m0`,
+        `  br label %loop`,
+        `loop:`,
+        `  %k = phi i64 [ 1, %entry ], [ %kn, %loop ]`,
+        `  %lo = phi i64 [ %lo0, %entry ], [ %lon, %loop ]`,
+        `  %hi = phi i64 [ 0, %entry ], [ %hin, %loop ]`,
+        `  %xk = lshr i64 %x, %k`,
+        `  %bk = and i64 %xk, 1`,
+        `  %mk = sub i64 0, %bk`,
+        `  %yl = shl i64 %y, %k`,
+        `  %ylm = and i64 %yl, %mk`,
+        `  %lon = xor i64 %lo, %ylm`,
+        `  %rk = sub i64 64, %k`,
+        `  %yh = lshr i64 %y, %rk`,
+        `  %yhm = and i64 %yh, %mk`,
+        `  %hin = xor i64 %hi, %yhm`,
+        `  %kn = add nuw nsw i64 %k, 1`,
+        `  %cond = icmp ult i64 %kn, 64`,
+        `  br i1 %cond, label %loop, label %done`,
+        `done:`,
+        `  %v0 = insertelement <2 x i64> poison, i64 %lon, i32 0`,
+        `  %v1 = insertelement <2 x i64> %v0, i64 %hin, i32 1`,
+        `  ret <2 x i64> %v1`,
+        `}`,
+      ].join("\n"),
+    );
+    const r = this.h.fresh("clm_sw");
+    this.h.emit(`${r} = call <2 x i64> @__verin_clmul64_sw(i64 ${la}, i64 ${lb})`);
+    return r;
   }
 
   private emitSwizzle(lutExpr: Expr, idxExpr: Expr, dstVi: SimdVectorInfo): string {

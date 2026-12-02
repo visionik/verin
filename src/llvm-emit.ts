@@ -27,6 +27,7 @@ export interface EmitLlvmOptions extends EmitWasmOptions {
   symbolPrefix?: string;
   /** Target SIMD instruction set for hardware swizzle intrinsics (defaults to `"portable"`). */
   simdTarget?: LlvmSimdTarget;
+  cryptoTarget?: import("./simd.ts").LlvmCryptoTarget;
 }
 
 /** Normalizes a native C symbol prefix (defaults to `"verin_"`). */
@@ -196,6 +197,7 @@ class AutoStructPool {
   readonly parThunks: { fns: string[]; nextId: number; used: boolean } = { fns: [], nextId: 0, used: false };
   readonly extraIntrinsics = new Set<string>();
   simdTarget: LlvmSimdTarget = "portable";
+  cryptoTarget?: import("./simd.ts").LlvmCryptoTarget;
 
   intern(fields: string[]): string {
     const key = fields.join("\0");
@@ -779,6 +781,7 @@ class LlvmFnBuilder {
         self.emitTerm(`unreachable`);
       },
       get simdTarget() { return self.autoStructs.simdTarget; },
+      get cryptoTarget() { return self.autoStructs.cryptoTarget; },
       get simdEnv() { return self.simdEnv; },
       get fnRetSimd() { return self.fnRetSimd; },
     });
@@ -13743,6 +13746,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const strings = new LlvmStringPool();
   const autoStructs = new AutoStructPool();
   if (options.simdTarget) autoStructs.simdTarget = options.simdTarget;
+  if (options.cryptoTarget) autoStructs.cryptoTarget = options.cryptoTarget;
   if (isOptBetEnabled("mono_struct_prop_ic", true)) {
     autoStructs.preScanProgram(checked);
   }

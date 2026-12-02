@@ -262,3 +262,99 @@ state Ready {
   assert.match(smt, /\(Array Int Bool\)/);
   assert.match(smt, /\(exists \(\(_i Int\)\)/);
 });
+
+test("6. Portable crypto-SIMD ops (u8x16.aes.enc/enclast + u64x2.clmul): FIPS-197 & all 4 imm modes match across Safe WASM, Fast WASM, LLVM HW, & LLVM SW fallback", () => {
+  const src = `
+const RK: bytes = bytes.hex.decode(<<<hex
+2b7e151628aed2a6abf7158809cf4f3c
+a0fafe1788542cb123a339392a6c7605
+f2c295f27a96b9435935807a7359f67f
+3d80477d4716fe3e1e237e446d7a883b
+ef44a541a8525b7fb671253bdb0bad00
+d4d1c6f87c839d87caf2b8bc11f915bc
+6d88a37a110b3efddbf98641ca0093fd
+4e54f70e5f5fc9f384a64fb24ea6dc4f
+ead27321b58dbad2312bf5607f8d292f
+ac7766f319fadc2128d12941575c006e
+d014f9a8c9ee2589e13f0cc8b6630ca6
+hex>>>)
+
+pure fn runCryptoSimd(): record {
+  pt = bytes.hex.decode("3243f6a8885a308d313198a2e0370734")
+  st: u8x16 = u8x16.load(pt, 0).xor(u8x16.load(RK, 0))
+  for r in 1..10 {
+    st = st.aes.enc(u8x16.load(RK, r * 16))
+  }
+  st = st.aes.enclast(u8x16.load(RK, 160))
+  out = u8[16]
+  st.store(out, 0)
+
+  vaB = bytes.hex.decode("0102030405060708ffffffffffffffff")
+  vbB = bytes.hex.decode("8070605040302010deadbeefcafebabe")
+  va: u64x2 = u8x16.load(vaB, 0).as.u64x2()
+  vb: u64x2 = u8x16.load(vbB, 0).as.u64x2()
+  c00: u8x16 = va.clmul(vb, 0).as.u8x16()
+  c01: u8x16 = va.clmul(vb, 1).as.u8x16()
+  c10: u8x16 = va.clmul(vb, 16).as.u8x16()
+  c11: u8x16 = va.clmul(vb, 17).as.u8x16()
+  co = u8[64]
+  c00.store(co, 0)
+  c01.store(co, 16)
+  c10.store(co, 32)
+  c11.store(co, 48)
+  return { aesCt: bytes.hex.encode(out), clmul: bytes.hex.encode(co) }
+}
+
+state Start { entry { -> Done(runCryptoSimd()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.equal(r.safe.aesCt, "3925841d02dc09fbdc118597196a0b32");
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) {
+    assert.deepEqual(r.native, r.safe);
+    // Also verify portable LLVM software fallback (-mno-aes / -mno-pclmul equivalent) matches bit-for-bit!
+    const { checked } = compile(src, { mode: "fast", runtime: "wasm-rt" });
+    const dir = mkdtempSync(join(tmpdir(), "verin-csimd-sw-"));
+    try {
+      const exe = join(dir, "sw_bin");
+      const driver = `#include "machine.h"
+#include <stdio.h>
+int main(void) {
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinVal j = verin_json_encode((VerinRtHeader*)m, ((VerinRtHeader*)m)->output);
+  VerinStr* s = verin_as_str(j);
+  fwrite(s->ptr, 1, s->len, stdout);
+  verin_machine_free(m);
+  return 0;
+}`;
+      buildNativeBinary(checked, {
+        mode: "fast",
+        kind: "exe",
+        outPath: exe,
+        driverCSource: driver,
+        cryptoTarget: { aesni: false, pclmul: false, armAes: false, armPmull: false },
+      });
+      const sw = JSON.parse(execFileSync(exe, { encoding: "utf8" }));
+      assert.deepEqual(sw, r.safe);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Strict compile-time validation rejects wrong receiver & invalid clmul imm
+  const badAes = check(parse(`
+pure fn f(v: u32x4, rk: u8x16): u8x16 { return v.aes.enc(rk) }
+state S { entry { -> D } }
+final state D
+`));
+  assert.ok(badAes.diagnostics.some((d) => d.severity === "error" && d.message.includes("aes.enc")));
+
+  const badClmul = check(parse(`
+pure fn f(a: u64x2, b: u64x2): u64x2 { return a.clmul(b, 2) }
+state S { entry { -> D } }
+final state D
+`));
+  assert.ok(badClmul.diagnostics.some((d) => d.severity === "error" && d.message.includes("clmul")));
+});
