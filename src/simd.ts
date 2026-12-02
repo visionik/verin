@@ -1113,6 +1113,189 @@ export function collectSimdLocals(
   return env;
 }
 
+/**
+ * Cycle 41: Automatic dead-lane scalarization analysis for `u64x2`/`i64x2` locals.
+ * Returns the subset of local (non-param) `u64x2`/`i64x2` variables whose upper lane (lane 1)
+ * is mathematically unobservable everywhere in `stmts` (e.g., SHA-512 serial 64-bit round registers
+ * `va..vh`, `t1`). Backends automatically lower these locals to native scalar `i64` GPRs with
+ * single-cycle `rorq` / `i64.rotl` rotations!
+ */
+export function collectLane0ScalarU64Locals(
+  params: ReadonlyArray<{ name: string; typeName?: string }>,
+  stmts: ReadonlyArray<Stmt>,
+  simdEnv: ReadonlyMap<string, string>,
+  fnRetSimd: ReadonlyMap<string, string>,
+): Set<string> {
+  const paramSet = new Set(params.map((p) => p.name));
+  const cand = new Set<string>();
+  for (const [name, ty] of simdEnv) {
+    if (!paramSet.has(name) && (ty === "u64x2" || ty === "i64x2")) {
+      cand.add(name);
+    }
+  }
+  if (cand.size === 0) return cand;
+
+  const isU64x2Expr = (e: Expr): boolean => {
+    const t = inferSimdExprType(e, simdEnv, fnRetSimd);
+    return t === "u64x2" || t === "i64x2";
+  };
+
+  let changed = true;
+  const drop = (name: string) => {
+    if (cand.delete(name)) changed = true;
+  };
+
+  const visitExpr = (e: Expr | undefined, lane0Only: boolean) => {
+    if (!e) return;
+    switch (e.kind) {
+      case "ident":
+        if (!lane0Only) drop(e.name);
+        return;
+      case "binary":
+        if (lane0Only && (e.op === "+" || e.op === "-" || e.op === "*") && isU64x2Expr(e)) {
+          visitExpr(e.left, true);
+          visitExpr(e.right, true);
+        } else {
+          visitExpr(e.left, false);
+          visitExpr(e.right, false);
+        }
+        return;
+      case "unary":
+        if (lane0Only && e.op === "-" && isU64x2Expr(e)) {
+          visitExpr(e.expr, true);
+        } else {
+          visitExpr(e.expr, false);
+        }
+        return;
+      case "ternary":
+        visitExpr(e.cond, false);
+        visitExpr(e.thenExpr, lane0Only && isU64x2Expr(e));
+        visitExpr(e.elseExpr, lane0Only && isU64x2Expr(e));
+        return;
+      case "index":
+        if (e.index.kind === "int" && e.index.value === 0 && isU64x2Expr(e.object)) {
+          visitExpr(e.object, true);
+        } else {
+          visitExpr(e.object, false);
+          if (e.index.kind !== "range") visitExpr(e.index, false);
+          else { visitExpr(e.index.start, false); visitExpr(e.index.end, false); }
+        }
+        return;
+      case "call": {
+        if (e.namedArgs.length === 0 && e.callee.kind === "prop") {
+          const p = e.callee.prop;
+          const obj = e.callee.object;
+          // `a.zip.lo(b)` on u64x2/i64x2 ONLY reads lane 0 of `a` and lane 0 of `b`!
+          if (p === "lo" && obj.kind === "prop" && obj.prop === "zip" && e.args.length === 1 && isU64x2Expr(obj.object)) {
+            visitExpr(obj.object, true);
+            visitExpr(e.args[0], true);
+            return;
+          }
+          // `a.and.not(b)` / `a.shr.u(k)` in lane-0-only context
+          if (lane0Only && obj.kind === "prop" && e.args.length === 1 && isU64x2Expr(obj.object)) {
+            if ((obj.prop === "and" && p === "not") || (obj.prop === "shr" && p === "u")) {
+              visitExpr(obj.object, true);
+              visitExpr(e.args[0], obj.prop === "and");
+              return;
+            }
+          }
+          // Single-dot pure lane-wise ops in lane-0-only context
+          if (lane0Only && isU64x2Expr(obj)) {
+            if ((p === "and" || p === "or" || p === "xor") && e.args.length === 1) {
+              visitExpr(obj, true);
+              visitExpr(e.args[0], true);
+              return;
+            }
+            if (p === "not" && e.args.length === 0) {
+              visitExpr(obj, true);
+              return;
+            }
+            if ((p === "shl" || p === "shr") && e.args.length === 1) {
+              visitExpr(obj, true);
+              visitExpr(e.args[0], false);
+              return;
+            }
+          }
+        }
+        visitExpr(e.callee, false);
+        for (const a of e.args) visitExpr(a, false);
+        for (const na of e.namedArgs) visitExpr(na.value, false);
+        return;
+      }
+      case "prop":
+        visitExpr(e.object, false);
+        return;
+      case "list":
+        for (const el of e.items) visitExpr(el, false);
+        return;
+      case "record":
+        for (const f of e.entries) visitExpr(f.value, false);
+        return;
+      case "struct_lit":
+        for (const f of e.entries) visitExpr(f.value, false);
+        return;
+      case "struct_with":
+        visitExpr(e.base, false);
+        for (const f of e.entries) visitExpr(f.value, false);
+        return;
+      default:
+        return;
+    }
+  };
+
+  const visitStmts = (ss: ReadonlyArray<Stmt>) => {
+    for (const s of ss) {
+      if (s.kind === "assign") {
+        if (cand.has(s.name)) {
+          if (s.op === "=" || s.op === "+=" || s.op === "-=" || s.op === "*=") {
+            visitExpr(s.value, true);
+          } else {
+            drop(s.name);
+            visitExpr(s.value, false);
+          }
+        } else {
+          visitExpr(s.value, false);
+        }
+      } else if (s.kind === "index_assign") {
+        visitExpr(s.target, false);
+        visitExpr(s.index, false);
+        visitExpr(s.value, false);
+      } else if (s.kind === "prop_assign") {
+        visitExpr(s.object, false);
+        visitExpr(s.value, false);
+      } else if (s.kind === "expr") {
+        visitExpr(s.expr, false);
+      } else if (s.kind === "return") {
+        visitExpr(s.value, false);
+      } else if (s.kind === "if") {
+        visitExpr(s.cond, false);
+        visitStmts(s.thenBranch);
+        visitStmts(s.elseBranch);
+      } else if (s.kind === "for") {
+        visitExpr(s.iter, false);
+        visitStmts(s.body);
+      } else if (s.kind === "while") {
+        visitExpr(s.cond, false);
+        visitStmts(s.body);
+      } else if (s.kind === "repeat") {
+        visitExpr(s.count, false);
+        if (s.body) visitStmts(s.body);
+        if (s.fallbackBlock) visitStmts(s.fallbackBlock);
+      } else if (s.kind === "match_stmt") {
+        visitExpr(s.subject, false);
+        for (const arm of s.arms) visitStmts(arm.body);
+      }
+    }
+  };
+
+  let iter = 0;
+  while (changed && iter++ < 12) {
+    changed = false;
+    visitStmts(stmts);
+  }
+  return cand;
+}
+
 export function validateSimdProgram(prog: Program, diagnostics: Diagnostic[]): void {
   const fnRetSimd = collectSimdFnReturnTypes(prog);
   const fnPurity = analyzeFnPurity(prog);

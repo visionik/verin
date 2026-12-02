@@ -6,6 +6,7 @@ import { emitWatToLlvm, parseAndValidateWat } from "./wat.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts";
 import {
   ALL_SIMD_TYPES,
+  collectLane0ScalarU64Locals,
   collectSimdFnReturnTypes,
   collectSimdLocals,
   collectUnsignedVarNames,
@@ -496,6 +497,7 @@ class LlvmFnBuilder {
   private returnStructName?: string;
   private simdEnv = new Map<string, string>();
   private simdSlots = new Map<string, { ptr: string; simdType: string }>();
+  private simdScalarSlots = new Map<string, { ptr: string; simdType: string }>();
   private fnRetSimd = new Map<string, string>();
   private simdEmitter!: LlvmSimdEmitter;
   private localSlots = new Map<string, { ptr: string; ty: "f64" | "u32" | "i64" | "i1" | "val" | "sval"; structName?: string }>();
@@ -760,6 +762,7 @@ class LlvmFnBuilder {
       emitBoolExpr: (e) => self.emitBoolExpr(e),
       emitUserFnCallSimd: (fnName, args) => self.emitUserFnCallSimd(fnName, args),
       getSimdLocalSlot: (name) => self.simdSlots.get(name),
+      getSimdScalarSlot: (name) => self.simdScalarSlots.get(name),
       declareIntrinsic: (decl) => self.autoStructs.extraIntrinsics.add(decl),
       emitBufPtrLen: (e) => self.emitSimdBufPtrLen(e),
       emitOobTrap: () => {
@@ -1118,7 +1121,9 @@ class LlvmFnBuilder {
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
     this.simdSlots.clear();
+    this.simdScalarSlots.clear();
     this.simdEnv = collectSimdLocals(paramRegs, stmts, this.fnRetSimd);
+    const lane0ScalarU64 = collectLane0ScalarU64Locals(paramRegs, stmts, this.simdEnv, this.fnRetSimd);
     const markExprAliased = (e: Expr, targetName: string) => {
       switch (e.kind) {
         case "ident": if (e.name !== targetName) this.aliasedLocals.add(e.name); break;
@@ -1338,7 +1343,7 @@ class LlvmFnBuilder {
           case "prop": checkE(e.object); break;
           case "index": checkE(e.object); if (e.index.kind !== "range") checkE(e.index); else { if (e.index.start) checkE(e.index.start); if (e.index.end) checkE(e.index.end); } break;
           case "binary": checkE(e.left); checkE(e.right); break;
-          case "unary": checkE(e.operand); break;
+          case "unary": checkE(e.expr); break;
           case "ternary": checkE(e.cond); checkE(e.thenExpr); checkE(e.elseExpr); break;
           case "list": for (const el of e.items) checkE(el); break;
           case "record": for (const f of e.entries) checkE(f.value); break;
@@ -1414,7 +1419,7 @@ class LlvmFnBuilder {
         case "prop": scanSimdBufE(e.object); break;
         case "index": scanSimdBufE(e.object); if (e.index.kind !== "range") scanSimdBufE(e.index); else { if (e.index.start) scanSimdBufE(e.index.start); if (e.index.end) scanSimdBufE(e.index.end); } break;
         case "binary": scanSimdBufE(e.left); scanSimdBufE(e.right); break;
-        case "unary": scanSimdBufE(e.operand); break;
+        case "unary": scanSimdBufE(e.expr); break;
         case "ternary": scanSimdBufE(e.cond); scanSimdBufE(e.thenExpr); scanSimdBufE(e.elseExpr); break;
         case "list": for (const el of e.items) scanSimdBufE(el); break;
         case "record": for (const f of e.entries) scanSimdBufE(f.value); break;
@@ -2129,7 +2134,13 @@ class LlvmFnBuilder {
     }
 
     for (const [name, simdType] of this.simdEnv) {
-      if (this.simdSlots.has(name)) continue;
+      if (this.simdSlots.has(name) || this.simdScalarSlots.has(name)) continue;
+      if (lane0ScalarU64.has(name)) {
+        const slot = this.allocaSlot("i64", `sv0_${sanitizeSym(name)}_`, 8);
+        this.emit(`store i64 0, ptr ${slot}, align 8`);
+        this.simdScalarSlots.set(name, { ptr: slot, simdType });
+        continue;
+      }
       const sinfo = getSimdTypeInfo(simdType)!;
       const align = sinfo.kind === "vector" ? sinfo.totalBytes : 8;
       const slot = this.allocaSlot(sinfo.llvmVec, `sv_${sanitizeSym(name)}_`, align);
@@ -2138,7 +2149,7 @@ class LlvmFnBuilder {
     }
 
     for (const [name, ty] of localTypes) {
-      if (this.localSlots.has(name) || this.localStackArrays.has(name) || this.simdSlots.has(name)) continue;
+      if (this.localSlots.has(name) || this.localStackArrays.has(name) || this.simdSlots.has(name) || this.simdScalarSlots.has(name)) continue;
       if (ty === "f64" && u32TypedNames.has(name)) {
         const slot = this.allocaSlot("i32", `u_${sanitizeSym(name)}_`);
         this.emit(`store i32 0, ptr ${slot}, align 4`);
@@ -2622,6 +2633,7 @@ class LlvmFnBuilder {
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
     this.simdSlots.clear();
+    this.simdScalarSlots.clear();
     this.simdEnv.clear();
   }
 
@@ -10908,6 +10920,22 @@ class LlvmFnBuilder {
   emitStmt(stmt: Stmt): void {
     switch (stmt.kind) {
       case "assign": {
+        const simdScalarSlot = this.simdScalarSlots.get(stmt.name);
+        if (simdScalarSlot) {
+          const vi = getSimdVectorInfo(simdScalarSlot.simdType)!;
+          const rhs = this.simdEmitter.emitLane0I64(stmt.value, vi);
+          if (stmt.op === "=") {
+            this.emit(`store i64 ${rhs}, ptr ${simdScalarSlot.ptr}, align 8`);
+          } else {
+            const cur = this.fresh("sv0c");
+            const upd = this.fresh("sv0u");
+            const op = stmt.op === "+=" ? "add" : stmt.op === "-=" ? "sub" : "mul";
+            this.emit(`${cur} = load i64, ptr ${simdScalarSlot.ptr}, align 8`);
+            this.emit(`${upd} = ${op} i64 ${cur}, ${rhs}`);
+            this.emit(`store i64 ${upd}, ptr ${simdScalarSlot.ptr}, align 8`);
+          }
+          return;
+        }
         const simdSlot = this.simdSlots.get(stmt.name);
         if (simdSlot && stmt.op === "=") {
           const sinfo = getSimdTypeInfo(simdSlot.simdType)!;

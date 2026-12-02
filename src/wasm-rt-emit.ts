@@ -15,10 +15,12 @@ import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
 import { emitWatToWasm, parseAndValidateWat, type WatValType } from "./wat.ts";
 import {
   ALL_SIMD_TYPES,
+  collectLane0ScalarU64Locals,
   collectSimdFnReturnTypes,
   collectSimdLocals,
   collectUnsignedVarNames,
   getSimdChunkCount,
+  getSimdVectorInfo,
   inferSimdExprType,
   isSimdScalarResultExpr,
   isSimdVoidExpr,
@@ -672,6 +674,7 @@ class WasmFnEmitter {
   private pipeSubjectUnsigned: boolean[] = [];
   private simdEnv = new Map<string, string>();
   private simdLocals = new Map<string, { slots: number[]; simdType: string }>();
+  private simdScalarLocals = new Map<string, { slot: number; simdType: string }>();
   private fnRetSimd: ReadonlyMap<string, string>;
   private simdEmitter: WasmSimdEmitter;
   private machineBytes: number;
@@ -750,6 +753,7 @@ class WasmFnEmitter {
         return p;
       },
       getSimdLocalSlots: (name) => this.simdLocals.get(name),
+      getSimdScalarSlot: (name) => this.simdScalarLocals.get(name),
       emitUserFnCallSimd: (fnName, args) => {
         const fn = this.userFns.get(fnName);
         if (!fn || !fn.retAbi.startsWith("simd:")) return null;
@@ -1750,6 +1754,7 @@ class WasmFnEmitter {
     this.locals.clear();
     this.simdEnv.clear();
     this.simdLocals.clear();
+    this.simdScalarLocals.clear();
     this.hoistedStrParams.clear();
     this.hoistedFuelLoops.clear();
     this.localStrBuilders.clear();
@@ -1771,13 +1776,18 @@ class WasmFnEmitter {
       }
     }
     const inferredSimd = collectSimdLocals(params, stmts, this.fnRetSimd);
+    for (const [name, simdType] of inferredSimd) this.simdEnv.set(name, simdType);
+    const lane0ScalarU64 = collectLane0ScalarU64Locals(params, stmts, this.simdEnv, this.fnRetSimd);
     for (const [name, simdType] of inferredSimd) {
-      this.simdEnv.set(name, simdType);
-      if (!this.simdLocals.has(name)) {
-        const k = getSimdChunkCount(simdType);
-        const slots: number[] = [];
-        for (let c = 0; c < k; c++) slots.push(this.allocLocal(V128));
-        this.simdLocals.set(name, { slots, simdType });
+      if (!this.simdLocals.has(name) && !this.simdScalarLocals.has(name)) {
+        if (lane0ScalarU64.has(name)) {
+          this.simdScalarLocals.set(name, { slot: this.allocLocal(I64), simdType });
+        } else {
+          const k = getSimdChunkCount(simdType);
+          const slots: number[] = [];
+          for (let c = 0; c < k; c++) slots.push(this.allocLocal(V128));
+          this.simdLocals.set(name, { slots, simdType });
+        }
       }
     }
 
@@ -2214,7 +2224,7 @@ class WasmFnEmitter {
     }
 
     for (const name of allNames) {
-      if (this.locals.has(name) || this.simdLocals.has(name)) continue;
+      if (this.locals.has(name) || this.simdLocals.has(name) || this.simdScalarLocals.has(name)) continue;
       const ty = inferred.get(name);
       if (ty === "f64" && u32Names.has(name)) {
         const slot = this.allocLocal(I32);
@@ -5728,6 +5738,20 @@ class WasmFnEmitter {
         return;
       }
       case "assign": {
+        const ssl = this.simdScalarLocals.get(stmt.name);
+        if (ssl) {
+          const vi = getSimdVectorInfo(ssl.simdType)!;
+          if (stmt.op === "=") {
+            this.simdEmitter.emitLane0I64(stmt.value, vi);
+            this.lset(ssl.slot);
+          } else {
+            this.lget(ssl.slot);
+            this.simdEmitter.emitLane0I64(stmt.value, vi);
+            this.op(stmt.op === "+=" ? OP_I64_ADD : stmt.op === "-=" ? OP_I64_SUB : OP_I64_MUL);
+            this.lset(ssl.slot);
+          }
+          return;
+        }
         const sl = this.simdLocals.get(stmt.name);
         if (sl) {
           const rhsExpr: Expr =

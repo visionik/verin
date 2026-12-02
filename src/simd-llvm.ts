@@ -34,6 +34,7 @@ export interface LlvmSimdHost {
   emitBoolExpr(e: Expr): string;
   emitUserFnCallSimd(fnName: string, args: Expr[]): string | null;
   getSimdLocalSlot(name: string): { ptr: string; simdType: string } | undefined;
+  getSimdScalarSlot?(name: string): { ptr: string; simdType: string } | undefined;
   declareIntrinsic(decl: string): void;
   emitBufPtrLen(e: Expr): { dpReg: string; lenReg: string };
   emitOobTrap(): void;
@@ -371,6 +372,19 @@ export class LlvmSimdEmitter {
                 return r;
               }
               if (ns === "zip" && (p === "lo" || p === "hi") && expr.args.length === 1) {
+                if (
+                  p === "lo" &&
+                  (rvi.name === "u64x2" || rvi.name === "i64x2") &&
+                  (this.hasScalarLane0(recvExpr) || this.hasScalarLane0(expr.args[0]!))
+                ) {
+                  const la = this.emitLane0I64(recvExpr, rvi);
+                  const lb = this.emitLane0I64(expr.args[0]!, rvi);
+                  const v0 = this.h.fresh("szp0");
+                  const v1 = this.h.fresh("szp1");
+                  this.h.emit(`${v0} = insertelement <2 x i64> poison, i64 ${la}, i32 0`);
+                  this.h.emit(`${v1} = insertelement <2 x i64> ${v0}, i64 ${lb}, i32 1`);
+                  return v1;
+                }
                 const a = this.emitSimdExpr(recvExpr, rvi.name);
                 const b = this.emitSimdExpr(expr.args[0]!, rvi.name);
                 const half = rvi.lanes / 2;
@@ -550,6 +564,173 @@ export class LlvmSimdEmitter {
       }
     }
     throw new Error(`LLVM SIMD: unsupported expression kind '${expr.kind}' for type '${ty}'`);
+  }
+
+  private hasScalarLane0(e: Expr): boolean {
+    if (e.kind === "ident") return !!this.h.getSimdScalarSlot?.(e.name);
+    if (e.kind === "binary") return this.hasScalarLane0(e.left) || this.hasScalarLane0(e.right);
+    if (e.kind === "unary") return this.hasScalarLane0(e.expr);
+    if (e.kind === "call") {
+      if (e.callee.kind === "prop") {
+        let cur: Expr = e.callee;
+        while (cur.kind === "prop") cur = cur.object;
+        if (this.hasScalarLane0(cur)) return true;
+      }
+      for (const a of e.args) if (this.hasScalarLane0(a)) return true;
+    }
+    return false;
+  }
+
+  /** Cycle 41: Emit lane-0 of a `u64x2`/`i64x2` expression directly as native scalar `i64` GPR ops with `@llvm.fshl.i64` (`rorq`). */
+  emitLane0I64(expr: Expr, vi: SimdVectorInfo): string {
+    if (expr.kind === "ident") {
+      const ss = this.h.getSimdScalarSlot?.(expr.name);
+      if (ss) {
+        const r = this.h.fresh("sl0");
+        this.h.emit(`${r} = load i64, ptr ${ss.ptr}, align 8`);
+        return r;
+      }
+      if (!this.h.simdEnv.has(expr.name)) {
+        return this.h.emitI64Expr(expr);
+      }
+      const v = this.emitSimdExpr(expr, vi.name);
+      const r = this.h.fresh("slex");
+      this.h.emit(`${r} = extractelement <2 x i64> ${v}, i32 0`);
+      return r;
+    }
+    if (expr.kind === "int") {
+      return String(Math.trunc(expr.value));
+    }
+    if (!this.inferType(expr)) {
+      return this.h.emitI64Expr(expr);
+    }
+    if (expr.kind === "binary" && (expr.op === "+" || expr.op === "-" || expr.op === "*")) {
+      const a = this.emitLane0I64(expr.left, vi);
+      const b = this.emitLane0I64(expr.right, vi);
+      const op = expr.op === "+" ? "add" : expr.op === "-" ? "sub" : "mul";
+      const r = this.h.fresh("s64");
+      this.h.emit(`${r} = ${op} i64 ${a}, ${b}`);
+      return r;
+    }
+    if (expr.kind === "unary" && expr.op === "-") {
+      const a = this.emitLane0I64(expr.expr, vi);
+      const r = this.h.fresh("s64neg");
+      this.h.emit(`${r} = sub i64 0, ${a}`);
+      return r;
+    }
+    if (expr.kind === "ternary") {
+      const cond = this.h.emitBoolExpr(expr.cond);
+      const t = this.emitLane0I64(expr.thenExpr, vi);
+      const f = this.emitLane0I64(expr.elseExpr, vi);
+      const r = this.h.fresh("s64sel");
+      this.h.emit(`${r} = select i1 ${cond}, i64 ${t}, i64 ${f}`);
+      return r;
+    }
+    if (expr.kind === "call" && expr.namedArgs.length === 0 && expr.callee.kind === "prop") {
+      const p = expr.callee.prop;
+      const obj = expr.callee.object;
+      // `v.slide(w, 1)` lane 0 == lane 1 of `v`!
+      if (p === "slide" && expr.args.length === 2 && expr.args[1]!.kind === "int" && expr.args[1]!.value === 1) {
+        const v = this.emitSimdExpr(obj, vi.name);
+        const r = this.h.fresh("slex1");
+        this.h.emit(`${r} = extractelement <2 x i64> ${v}, i32 1`);
+        return r;
+      }
+      // Two-dot methods: `and.not`, `shr.u`
+      if (obj.kind === "prop" && expr.args.length === 1) {
+        if (obj.prop === "and" && p === "not") {
+          const a = this.emitLane0I64(obj.object, vi);
+          const b = this.emitLane0I64(expr.args[0]!, vi);
+          const nb = this.h.fresh("s64nb");
+          const r = this.h.fresh("s64an");
+          this.h.emit(`${nb} = xor i64 ${b}, -1`);
+          this.h.emit(`${r} = and i64 ${a}, ${nb}`);
+          return r;
+        }
+        if (obj.prop === "shr" && p === "u") {
+          const a = this.emitLane0I64(obj.object, vi);
+          const sh = this.emitShift64Scalar(expr.args[0]!);
+          const r = this.h.fresh("s64sru");
+          this.h.emit(`${r} = lshr i64 ${a}, ${sh}`);
+          return r;
+        }
+      }
+      // Single-dot bitwise & shift methods (with automatic 64-bit rotate -> @llvm.fshl.i64 / rorq!)
+      if ((p === "and" || p === "or" || p === "xor") && expr.args.length === 1) {
+        if (p === "or" || p === "xor") {
+          const rot = this.tryEmitScalarI64Rotate(obj, expr.args[0]!, vi);
+          if (rot) return rot;
+        }
+        const a = this.emitLane0I64(obj, vi);
+        const b = this.emitLane0I64(expr.args[0]!, vi);
+        const r = this.h.fresh("s64bw");
+        this.h.emit(`${r} = ${p} i64 ${a}, ${b}`);
+        return r;
+      }
+      if (p === "not" && expr.args.length === 0) {
+        const a = this.emitLane0I64(obj, vi);
+        const r = this.h.fresh("s64not");
+        this.h.emit(`${r} = xor i64 ${a}, -1`);
+        return r;
+      }
+      if ((p === "shl" || p === "shr") && expr.args.length === 1) {
+        const a = this.emitLane0I64(obj, vi);
+        const sh = this.emitShift64Scalar(expr.args[0]!);
+        const r = this.h.fresh("s64sh");
+        const op = p === "shl" ? "shl" : vi.isSigned ? "ashr" : "lshr";
+        this.h.emit(`${r} = ${op} i64 ${a}, ${sh}`);
+        return r;
+      }
+    }
+    const v = this.emitSimdExpr(expr, vi.name);
+    const r = this.h.fresh("slexf");
+    this.h.emit(`${r} = extractelement <2 x i64> ${v}, i32 0`);
+    return r;
+  }
+
+  private emitShift64Scalar(arg: Expr): string {
+    if (arg.kind === "int" && Number.isInteger(arg.value)) {
+      return String(arg.value & 63);
+    }
+    const raw = this.h.emitI64Expr(arg);
+    const m = this.h.fresh("sh64m");
+    this.h.emit(`${m} = and i64 ${raw}, 63`);
+    return m;
+  }
+
+  private tryEmitScalarI64Rotate(lhs: Expr, rhs: Expr, vi: SimdVectorInfo): string | null {
+    const matchShift = (e: Expr): { ident: string; dir: "shl" | "lshr"; k: number } | null => {
+      if (e.kind !== "call" || e.namedArgs.length > 0 || e.args.length !== 1) return null;
+      const arg = e.args[0]!;
+      if (arg.kind !== "int" || !Number.isInteger(arg.value)) return null;
+      const k = arg.value;
+      if (k <= 0 || k >= 64) return null;
+      if (e.callee.kind !== "prop") return null;
+      if (e.callee.prop === "shl" && e.callee.object.kind === "ident") {
+        return { ident: e.callee.object.name, dir: "shl", k };
+      }
+      if (e.callee.prop === "shr" && !vi.isSigned && e.callee.object.kind === "ident") {
+        return { ident: e.callee.object.name, dir: "lshr", k };
+      }
+      if (
+        e.callee.prop === "u" &&
+        e.callee.object.kind === "prop" &&
+        e.callee.object.prop === "shr" &&
+        e.callee.object.object.kind === "ident"
+      ) {
+        return { ident: e.callee.object.object.name, dir: "lshr", k };
+      }
+      return null;
+    };
+    const m1 = matchShift(lhs);
+    const m2 = matchShift(rhs);
+    if (!m1 || !m2 || m1.ident !== m2.ident || m1.dir === m2.dir || m1.k + m2.k !== 64) return null;
+    const shlAmt = m1.dir === "shl" ? m1.k : m2.k;
+    const a = this.emitLane0I64({ kind: "ident", name: m1.ident, span: lhs.span }, vi);
+    this.h.declareIntrinsic(`declare i64 @llvm.fshl.i64(i64, i64, i64)`);
+    const r = this.h.fresh("s64rot");
+    this.h.emit(`${r} = call i64 @llvm.fshl.i64(i64 ${a}, i64 ${a}, i64 ${shlAmt})`);
+    return r;
   }
 
   /** Automatic rotate peephole: `x.shl(k).or(x.shr.u(W-k))` / `x.shr.u(k).or(x.shl(W-k))` -> `@llvm.fshl`. */
@@ -1044,6 +1225,15 @@ export class LlvmSimdEmitter {
       const ot = this.inferType(expr.object);
       const vi = ot ? getSimdVectorInfo(ot) : undefined;
       if (!vi) return null;
+      if (
+        (vi.name === "u64x2" || vi.name === "i64x2") &&
+        expr.index.kind === "int" &&
+        expr.index.value === 0 &&
+        this.hasScalarLane0(expr.object)
+      ) {
+        const lane = this.emitLane0I64(expr.object, vi);
+        return this.emitLaneToDouble(lane, vi);
+      }
       const v = this.emitSimdExpr(expr.object, vi.name);
       const k = this.h.emitI32Expr(expr.index);
       const lane = this.h.fresh("vlane");
