@@ -273,7 +273,7 @@ pure fn b64DecodeImpl(s: str, urlSafe: bool): any {
   out = u8[outLen]
   i = lo
   o = 0
-  if n >= 20 {
+  if n >= 22 {
     v15: u8x16 = u8x16.splat(15)
     vZero: u8x16 = u8x16.zero()
     vCh63: u8x16 = u8x16.splat(urlSafe ? 95 : 47)
@@ -286,7 +286,7 @@ pure fn b64DecodeImpl(s: str, urlSafe: bool): any {
     m0f00: u32x4 = u32x4.splat(3840)
     m030000: u32x4 = u32x4.splat(196608)
     m3f0000: u32x4 = u32x4.splat(4128768)
-    while i + 20 <= hi {
+    while i + 16 <= hi && o + 16 <= outLen {
       v: u8x16 = u8x16.load(s, i)
       hiN: u8x16 = v.shr.u(4)
       loN: u8x16 = v.and(v15)

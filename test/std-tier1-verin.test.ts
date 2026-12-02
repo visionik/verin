@@ -102,6 +102,11 @@ fn testEncoding(): record {
   b64_u = bytes("foo?bar>baz").base64.url.encode()
   b64Ok = bytes.base64.decode(" " + b64_1 + "\\n").str() == "a" && bytes.base64.decode(b64_2).str() == "ab"
   b64uOk = bytes.base64.url.decode(b64_u).str() == "foo?bar>baz"
+  // Boundary lengths (15B -> 20 b64 chars, 16B -> 22 url chars, 17B -> 23 url chars, 33B -> 44 chars)
+  b64Bnd = bytes.base64.url.decode(bytes("0123456789abcde").base64.url.encode()).str() == "0123456789abcde"
+    && bytes.base64.url.decode(bytes("0123456789abcdef").base64.url.encode()).str() == "0123456789abcdef"
+    && bytes.base64.decode(bytes("0123456789abcdefg").base64.encode()).str() == "0123456789abcdefg"
+    && bytes.base64.decode(bytes("0123456789abcdef0123456789abcdefX").base64.encode()).str() == "0123456789abcdef0123456789abcdefX"
   b64Bad = bytes.base64.decode("@@@!") == null
 
   // SIMD UTF-8 fast-skip (>32B ASCII) + valid multibyte + invalid overlong/surrogate
@@ -116,7 +121,7 @@ fn testEncoding(): record {
   uEnc = "hello world/a?b=1&c=2~_-.!".uri.encode()
   uDec = uEnc.uri.decode()
 
-  return { h0, h3, h19, hdOk, hdOdd, hdBad, b64_0, b64_1, b64_2, b64_u, b64Ok, b64uOk, b64Bad, longAscii, surInvalid, uEnc, uDec }
+  return { h0, h3, h19, hdOk, hdOdd, hdBad, b64_0, b64_1, b64_2, b64_u, b64Ok, b64uOk, b64Bnd, b64Bad, longAscii, surInvalid, uEnc, uDec }
 }
 state Start { entry { -> Done(testEncoding()) } }
 final state Done(res)
@@ -134,6 +139,7 @@ final state Done(res)
   assert.equal(r.safe.b64_u, Buffer.from("foo?bar>baz").toString("base64url"));
   assert.equal(r.safe.b64Ok, true);
   assert.equal(r.safe.b64uOk, true);
+  assert.equal(r.safe.b64Bnd, true);
   assert.equal(r.safe.b64Bad, true);
   assert.equal(r.safe.longAscii, true);
   assert.equal(r.safe.surInvalid, false);
