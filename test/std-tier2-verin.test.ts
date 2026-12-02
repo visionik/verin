@@ -235,6 +235,12 @@ fn testCollections(): record {
   p5 = h.heap.pop()
   pEmpty = h.heap.pop()
 
+  revList = [1, 2, 3, 4].reverse()
+  revPipe = [10, 20, 30] | reverse
+  revEmpty = "".reverse()
+  revShort = "verin".reverse()
+  revSimd = "0123456789abcdefABCDEFGHIJKLMNOPxyz".reverse()
+
   return {
     hit0: hit0,
     hitMid: hitMid,
@@ -247,6 +253,11 @@ fn testCollections(): record {
     fMiss: fMiss,
     popped: [p0, p1, p2, p3, p4, p5],
     emptyPopNull: pEmpty == null,
+    revList: revList,
+    revPipe: revPipe,
+    revEmpty: revEmpty,
+    revShort: revShort,
+    revSimd: revSimd,
   }
 }
 
@@ -267,6 +278,11 @@ final state Done(res)
     fMiss: -3,
     popped: [10, 15, 20, 30, 40, 50],
     emptyPopNull: true,
+    revList: [4, 3, 2, 1],
+    revPipe: [30, 20, 10],
+    revEmpty: "",
+    revShort: "nirev",
+    revSimd: "zyxPONMLKJIHGFEDCBAfedcba9876543210",
   };
   assert.deepEqual(safe, expected, "Safe WASM collections mismatch");
   assert.deepEqual(fast, expected, "Fast i64 WASM collections mismatch");

@@ -443,6 +443,8 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "str.after": { mod: "str", fn: "after", minArgs: 2, maxArgs: 2 },
   "str.replace": { mod: "str", fn: "replace", minArgs: 3, maxArgs: 3 },
   "str.find.last": { mod: "str", fn: "findLast", minArgs: 2, maxArgs: 2 },
+  "str.reverse": { mod: "collections", fn: "reverse", minArgs: 1, maxArgs: 1 },
+  "collections.reverse": { mod: "collections", fn: "reverse", minArgs: 1, maxArgs: 1 },
 
   // Tier 2: packages/std/{json,bytes}.verin
   "json.decode": { mod: "json", fn: "decode", minArgs: 1, maxArgs: 1 },
@@ -503,6 +505,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "bsearch": { mod: "collections", fn: "bsearch", minArgs: 1, maxArgs: 1 },
   "heap.push": { mod: "collections", fn: "heapPush", minArgs: 1, maxArgs: 1 },
   "heap.pop": { mod: "collections", fn: "heapPop", minArgs: 0, maxArgs: 0 },
+  "reverse": { mod: "collections", fn: "reverse", minArgs: 0, maxArgs: 0 },
   "find.bytes": { mod: "bytes", fn: "findBytes", minArgs: 1, maxArgs: 2 },
   "find.any": { mod: "bytes", fn: "findAny", minArgs: 1, maxArgs: 2 },
   "count": { mod: "bytes", fn: "count", minArgs: 1, maxArgs: 1 },
@@ -732,6 +735,23 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
       case "pipe": {
         const left = rewriteExpr(expr.left, scopeShadow);
         if (expr.stage.kind === "verb") {
+          if (
+            expr.stage.name === "reverse" &&
+            expr.stage.args.length === 0 &&
+            expr.stage.namedArgs.length === 0 &&
+            !scopeShadow.has("reverse")
+          ) {
+            const sym = requestFn("collections", "reverse");
+            if (sym) {
+              return {
+                kind: "call",
+                callee: { kind: "ident", name: sym, span: expr.span },
+                args: [left],
+                namedArgs: [],
+                span: expr.span,
+              };
+            }
+          }
           return {
             ...expr,
             left,

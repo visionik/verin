@@ -4514,9 +4514,6 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_list_join", [I32, I64, I64], [I64]); return;
       }
-      if (mName === "reverse" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_list_reverse", [I32, I64], [I64]); return;
-      }
       if (mName === "keys" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_rec_keys", [I32, I64], [I64]); return;
       }

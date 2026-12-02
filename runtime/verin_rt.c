@@ -2519,166 +2519,7 @@ VerinVal verin_list_join(VerinRtHeader* h, VerinVal lv, VerinVal sep_v) {
   return verin_tag_ptr(VERIN_TAG_STR, out);
 }
 
-VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v) {
-  if (verin_is_list_v(v)) {
-    VerinList* l = verin_as_list(v);
-    uint32_t n = l->len;
-    uint32_t cap = n > 8u ? n : 8u;
-    size_t list_sz = (sizeof(VerinList) + 7u) & ~7u;
-    uint8_t* mem = (uint8_t*)verin_arena_alloc(&h->arena, list_sz + sizeof(VerinVal) * (size_t)cap);
-    VerinList* o = (VerinList*)mem;
-    o->rc = 1;
-    o->len = n;
-    o->cap = cap;
-    o->flags = VERIN_STR_ARENA;
-    o->items = (VerinVal*)(mem + list_sz);
-    const VerinVal* src = l->items;
-    VerinVal* dst = o->items;
-    uint32_t i = 0;
-#if defined(__AVX2__)
-    for (; i + 4u <= n; i += 4u) {
-      __m256i x = _mm256_loadu_si256((const __m256i*)(src + (n - i - 4u)));
-      _mm256_storeu_si256((__m256i*)(dst + i), _mm256_permute4x64_epi64(x, 0x1B));
-    }
-#elif defined(__SSE2__)
-    for (; i + 2u <= n; i += 2u) {
-      __m128i x = _mm_loadu_si128((const __m128i*)(src + (n - i - 2u)));
-      _mm_storeu_si128((__m128i*)(dst + i), _mm_shuffle_epi32(x, 0x4E));
-    }
-#elif defined(__wasm_simd128__)
-    for (; i + 2u <= n; i += 2u) {
-      v128_t x = wasm_v128_load(src + (n - i - 2u));
-      wasm_v128_store(dst + i, wasm_i64x2_shuffle(x, x, 1, 0));
-    }
-#endif
-    for (; i < n; i++) dst[i] = src[n - 1u - i];
-    return verin_tag_ptr(VERIN_TAG_LIST, o);
-  }
-  if (verin_is_tbuf_v(v)) {
-    VerinTypedBuf* tb = verin_as_tbuf(v);
-    uint32_t n = tb->len;
-    uint8_t es = tb->elem_size;
-    uint32_t cap = n > 8u ? n : 8u;
-    VerinTypedBuf* o = (VerinTypedBuf*)verin_arena_alloc(&h->arena, sizeof(VerinTypedBuf));
-    o->rc = 1;
-    o->len = n;
-    o->cap = cap;
-    o->flags = VERIN_STR_ARENA;
-    o->elem_kind = tb->elem_kind;
-    o->elem_size = es;
-    o->_pad = 0;
-    size_t total_bytes = (size_t)cap * (size_t)es;
-    o->data = (uint8_t*)verin_arena_alloc_aligned(&h->arena, total_bytes + VERIN_SIMD_GUARD, VERIN_SIMD_ALIGN);
-    memset(o->data + (size_t)n * (size_t)es, 0, (total_bytes - (size_t)n * (size_t)es) + VERIN_SIMD_GUARD);
-    VerinVal outv = verin_tag_ptr(VERIN_TAG_TBUF, o);
-    const uint8_t* src = tb->data;
-    uint8_t* dst = o->data;
-    uint32_t i = 0;
-    if (es == 1u) {
-#if defined(__AVX2__)
-      const __m256i rev16 = _mm256_setr_epi8(
-        15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,
-        15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
-      for (; i + 32u <= n; i += 32u) {
-        __m256i x = _mm256_loadu_si256((const __m256i*)(src + (n - i - 32u)));
-        __m256i r = _mm256_shuffle_epi8(x, rev16);
-        _mm256_storeu_si256((__m256i*)(dst + i), _mm256_permute2x128_si256(r, r, 0x01));
-      }
-#elif defined(__SSSE3__)
-      const __m128i rev16 = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
-      for (; i + 16u <= n; i += 16u) {
-        __m128i x = _mm_loadu_si128((const __m128i*)(src + (n - i - 16u)));
-        _mm_storeu_si128((__m128i*)(dst + i), _mm_shuffle_epi8(x, rev16));
-      }
-#elif defined(__wasm_simd128__)
-      const v128_t rev16 = wasm_i8x16_const(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
-      for (; i + 16u <= n; i += 16u) {
-        v128_t x = wasm_v128_load(src + (n - i - 16u));
-        wasm_v128_store(dst + i, wasm_i8x16_swizzle(x, rev16));
-      }
-#endif
-      for (; i < n; i++) dst[i] = src[n - 1u - i];
-    } else if (es == 4u) {
-      const uint32_t* s32 = (const uint32_t*)src;
-      uint32_t* d32 = (uint32_t*)dst;
-#if defined(__AVX2__)
-      for (; i + 8u <= n; i += 8u) {
-        __m256i x = _mm256_loadu_si256((const __m256i*)(s32 + (n - i - 8u)));
-        __m256i r = _mm256_shuffle_epi32(x, 0x1B);
-        _mm256_storeu_si256((__m256i*)(d32 + i), _mm256_permute2x128_si256(r, r, 0x01));
-      }
-#elif defined(__SSE2__)
-      for (; i + 4u <= n; i += 4u) {
-        __m128i x = _mm_loadu_si128((const __m128i*)(s32 + (n - i - 4u)));
-        _mm_storeu_si128((__m128i*)(d32 + i), _mm_shuffle_epi32(x, 0x1B));
-      }
-#elif defined(__wasm_simd128__)
-      for (; i + 4u <= n; i += 4u) {
-        v128_t x = wasm_v128_load(s32 + (n - i - 4u));
-        wasm_v128_store(d32 + i, wasm_i32x4_shuffle(x, x, 3, 2, 1, 0));
-      }
-#endif
-      for (; i < n; i++) d32[i] = s32[n - 1u - i];
-    } else if (es == 8u) {
-      const uint64_t* s64 = (const uint64_t*)src;
-      uint64_t* d64 = (uint64_t*)dst;
-#if defined(__AVX2__)
-      for (; i + 4u <= n; i += 4u) {
-        __m256i x = _mm256_loadu_si256((const __m256i*)(s64 + (n - i - 4u)));
-        _mm256_storeu_si256((__m256i*)(d64 + i), _mm256_permute4x64_epi64(x, 0x1B));
-      }
-#elif defined(__SSE2__)
-      for (; i + 2u <= n; i += 2u) {
-        __m128i x = _mm_loadu_si128((const __m128i*)(s64 + (n - i - 2u)));
-        _mm_storeu_si128((__m128i*)(d64 + i), _mm_shuffle_epi32(x, 0x4E));
-      }
-#elif defined(__wasm_simd128__)
-      for (; i + 2u <= n; i += 2u) {
-        v128_t x = wasm_v128_load(s64 + (n - i - 2u));
-        wasm_v128_store(d64 + i, wasm_i64x2_shuffle(x, x, 1, 0));
-      }
-#endif
-      for (; i < n; i++) d64[i] = s64[n - 1u - i];
-    } else {
-      const uint16_t* s16 = (const uint16_t*)src;
-      uint16_t* d16 = (uint16_t*)dst;
-      for (; i < n; i++) d16[i] = s16[n - 1u - i];
-    }
-    return outv;
-  }
-  VerinStr* s = verin_val_to_sstr(h, v);
-  uint32_t n = s->len;
-  char* buf = (char*)verin_arena_alloc(&h->arena, (size_t)n + 1u);
-  const char* src = s->ptr;
-  uint32_t i = 0;
-#if defined(__AVX2__)
-  const __m256i rev16 = _mm256_setr_epi8(
-    15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0,
-    15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
-  for (; i + 32u <= n; i += 32u) {
-    __m256i x = _mm256_loadu_si256((const __m256i*)(src + (n - i - 32u)));
-    __m256i r = _mm256_shuffle_epi8(x, rev16);
-    _mm256_storeu_si256((__m256i*)(buf + i), _mm256_permute2x128_si256(r, r, 0x01));
-  }
-#elif defined(__SSSE3__)
-  const __m128i rev16 = _mm_setr_epi8(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
-  for (; i + 16u <= n; i += 16u) {
-    __m128i x = _mm_loadu_si128((const __m128i*)(src + (n - i - 16u)));
-    _mm_storeu_si128((__m128i*)(buf + i), _mm_shuffle_epi8(x, rev16));
-  }
-#elif defined(__wasm_simd128__)
-  const v128_t rev16 = wasm_i8x16_const(15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0);
-  for (; i + 16u <= n; i += 16u) {
-    v128_t x = wasm_v128_load(src + (n - i - 16u));
-    wasm_v128_store(buf + i, wasm_i8x16_swizzle(x, rev16));
-  }
-#endif
-  for (; i < n; i++) buf[i] = src[n - 1u - i];
-  buf[n] = '\0';
-  VerinStr* ns = verin_str_alloc_arena(h, buf, n, s->flags & VERIN_STR_ASCII);
-  ns->hash = 0;
-  return verin_tag_ptr(VERIN_TAG_STR, ns);
-}
+// verin_list_reverse migrated to packages/std/collections.verin
 
 /* ===================== Open-Addressed CoW Records ===================== */
 
@@ -3552,10 +3393,6 @@ int32_t verin_cursor_pos(VerinVal cv) {
   return verin_is_cursor_v(cv) ? (int32_t)verin_as_cursor(cv)->pos : 0;
 }
 
-int32_t verin_cursor_len(VerinVal cv) {
-  return verin_is_cursor_v(cv) ? (int32_t)verin_as_cursor(cv)->len : 0;
-}
-
 int32_t verin_cursor_eof(VerinVal cv) {
   if (!verin_is_cursor_v(cv)) return 1;
   VerinCursor* c = verin_as_cursor(cv);
@@ -3669,15 +3506,6 @@ VerinVal verin_cursor_take_until(VerinRtHeader* h, VerinVal cv, int32_t b) {
   uint32_t n = c->pos - start;
   if (n == 0) return verin_tag_ptr(VERIN_TAG_STR, &VERIN_EMPTY_STR);
   return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, (const char*)(c->base + start), n, is_all_ascii((const char*)(c->base + start), n) ? VERIN_STR_ASCII : 0u));
-}
-
-VerinVal verin_cursor_slice(VerinRtHeader* h, VerinVal cv, int32_t lo, int32_t hi) {
-  if (!verin_is_cursor_v(cv)) return verin_tag_ptr(VERIN_TAG_STR, &VERIN_EMPTY_STR);
-  VerinCursor* c = verin_as_cursor(cv);
-  clamp_slice((int32_t)c->len, &lo, &hi);
-  uint32_t n = (uint32_t)(hi - lo);
-  if (n == 0) return verin_tag_ptr(VERIN_TAG_STR, &VERIN_EMPTY_STR);
-  return verin_tag_ptr(VERIN_TAG_STR, verin_str_alloc_arena(h, (const char*)(c->base + lo), n, is_all_ascii((const char*)(c->base + lo), n) ? VERIN_STR_ASCII : 0u));
 }
 
 /* ===================== Nominal Packed Structs ===================== */
@@ -5107,9 +4935,8 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
   uint32_t n = args ? args->len : 0;
   VerinVal a0 = n > 0 ? args->items[0] : VERIN_NULL;
 
-  // lower, upper, replace, before, after, uriEncode/Decode, isInt migrated to packages/std/
+  // lower, upper, replace, before, after, uriEncode/Decode, isInt, reverse migrated to packages/std/
   if (fn_len == 4 && memcmp(fn, "join", 4) == 0) return verin_list_join(h, target, a0);
-  if (fn_len == 7 && memcmp(fn, "reverse", 7) == 0) return verin_list_reverse(h, target);
   if (fn_len == 4 && memcmp(fn, "keys", 4) == 0) return verin_rec_keys(h, target);
   if (fn_len == 6 && memcmp(fn, "values", 6) == 0) return verin_rec_values(h, target);
   if (fn_len == 7 && memcmp(fn, "entries", 7) == 0) return verin_rec_entries(h, target);
@@ -5818,7 +5645,6 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
   }
   if (fn_len == 4 && memcmp(fn, "trim", 4) == 0) return verin_str_trim(h, target);
   if (fn_len == 5 && memcmp(fn, "split", 5) == 0) return verin_str_split(h, target, a0);
-  if (fn_len == 5 && memcmp(fn, "lines", 5) == 0) return verin_str_lines(h, target);
   if (fn_len == 5 && memcmp(fn, "chars", 5) == 0) return verin_str_chars(h, target);
   if ((fn_len == 3 && memcmp(fn, "len", 3) == 0) || (fn_len == 5 && memcmp(fn, "count", 5) == 0)) return verin_box_f64((double)verin_val_len(target));
   if (fn_len == 3 && memcmp(fn, "has", 3) == 0) return verin_val_has(h, target, a0) ? VERIN_TRUE : VERIN_FALSE;

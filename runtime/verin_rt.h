@@ -388,7 +388,6 @@ int32_t verin_is_list(VerinVal v);
 int32_t verin_iter_len(VerinVal v);
 VerinVal verin_iter_get(VerinVal v, int32_t idx);
 VerinVal verin_list_join(VerinRtHeader* h, VerinVal list, VerinVal sep);
-VerinVal verin_list_reverse(VerinRtHeader* h, VerinVal v);
 
 VerinVal verin_rec_new(VerinRtHeader* h);
 VerinVal verin_rec_new_cap(VerinRtHeader* h, uint32_t cap);
@@ -447,7 +446,6 @@ VerinVal verin_tbuf_to_str(VerinRtHeader* h, VerinVal tv);
 VerinVal verin_cursor_new(VerinRtHeader* h, VerinVal input);
 int32_t verin_cursor_remaining(VerinVal cv);
 int32_t verin_cursor_pos(VerinVal cv);
-int32_t verin_cursor_len(VerinVal cv);
 int32_t verin_cursor_eof(VerinVal cv);
 int32_t verin_cursor_peek_byte(VerinVal cv);
 int32_t verin_cursor_next_byte(VerinVal cv);
@@ -455,7 +453,6 @@ int32_t verin_cursor_skip_ws(VerinVal cv);
 int32_t verin_cursor_skip_until(VerinVal cv, int32_t b);
 int32_t verin_cursor_eat(VerinVal cv, VerinVal pat);
 VerinVal verin_cursor_take_until(VerinRtHeader* h, VerinVal cv, int32_t b);
-VerinVal verin_cursor_slice(VerinRtHeader* h, VerinVal cv, int32_t lo, int32_t hi);
 
 /* Polymorphic operators & builtins */
 int32_t verin_val_len(VerinVal v);

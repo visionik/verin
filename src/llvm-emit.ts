@@ -9103,11 +9103,6 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_list_join(ptr %m, i64 ${obj}, i64 ${sep})`);
         return r;
       }
-      if (m === "reverse" && expr.args.length === 0) {
-        const r = this.fresh("rv");
-        this.emit(`${r} = call i64 @verin_list_reverse(ptr %m, i64 ${obj})`);
-        return r;
-      }
       if (m === "keys" && expr.args.length === 0) {
         const r = this.fresh("ks");
         this.emit(`${r} = call i64 @verin_rec_keys(ptr %m, i64 ${obj})`);
@@ -15111,7 +15106,6 @@ entry:
     `declare i32 @verin_iter_len(i64)`,
     `declare i64 @verin_iter_get(i64, i32)`,
     `declare i64 @verin_list_join(ptr, i64, i64)`,
-    `declare i64 @verin_list_reverse(ptr, i64)`,
     `declare i64 @verin_rec_new(ptr)`,
     `declare i64 @verin_rec_new_cap(ptr, i32)`,
     `declare i64 @verin_rec_make2(ptr, ptr, i64, ptr, i64)`,
@@ -15177,7 +15171,6 @@ entry:
     `declare i64 @verin_cursor_new(ptr, i64)`,
     `declare i32 @verin_cursor_remaining(i64)`,
     `declare i32 @verin_cursor_pos(i64)`,
-    `declare i32 @verin_cursor_len(i64)`,
     `declare i32 @verin_cursor_eof(i64)`,
     `declare i32 @verin_cursor_peek_byte(i64)`,
     `declare i32 @verin_cursor_next_byte(i64)`,
@@ -15185,7 +15178,6 @@ entry:
     `declare i32 @verin_cursor_skip_until(i64, i32)`,
     `declare i32 @verin_cursor_eat(i64, i64)`,
     `declare i64 @verin_cursor_take_until(ptr, i64, i32)`,
-    `declare i64 @verin_cursor_slice(ptr, i64, i32, i32)`,
     `declare i32 @verin_val_len(i64)`,
     `declare i32 @verin_val_eq_i32(i64, i64)`,
     `declare i32 @verin_val_has(ptr, i64, i64)`,
