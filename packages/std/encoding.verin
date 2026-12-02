@@ -45,12 +45,11 @@ export pure fn hexEncode(input: any): str {
     i += 16
   }
   if i < n {
-    tbl = HEX_LO_ALPHA
     o = i * 2
     while i < n {
       v = b[i]
-      out[o] = tbl[v.shr.u(4)]
-      out[o + 1] = tbl[v.and(15)]
+      out[o] = HEX_LO_ALPHA[v.shr.u(4)]
+      out[o + 1] = HEX_LO_ALPHA[v.and(15)]
       i += 1
       o += 2
     }
@@ -58,7 +57,7 @@ export pure fn hexEncode(input: any): str {
   return out.str()
 }
 
-/// Portable `u8x16` SIMD strict hex decoder (16 ASCII hex chars -> 8 bytes per vector iter),
+/// Portable 256-bit `u8x32` + `u8x16` SIMD strict hex decoder (32 ASCII hex chars -> 16 bytes per vector iter),
 /// with automatic whitespace-tolerant fallback for multi-line `<<<hex ... hex>>>` blocks.
 export pure fn hexDecode(s: str): any {
   n = s.len
@@ -69,28 +68,57 @@ export pure fn hexDecode(s: str): any {
     i = 0
     o = 0
     fastOk = true
-    v0: u8x16 = u8x16.splat(48)
-    v9: u8x16 = u8x16.splat(57)
-    va: u8x16 = u8x16.splat(97)
-    vf: u8x16 = u8x16.splat(102)
-    vA: u8x16 = u8x16.splat(65)
-    vF: u8x16 = u8x16.splat(70)
-    v87: u8x16 = u8x16.splat(87)
-    v55: u8x16 = u8x16.splat(55)
-    while i + 16 <= n {
-      v: u8x16 = u8x16.load(s, i)
-      isDig: boolx16 = (v >= v0) && (v <= v9)
-      isLo: boolx16 = (v >= va) && (v <= vf)
-      isUp: boolx16 = (v >= vA) && (v <= vF)
-      valid: boolx16 = isDig || isLo || isUp
-      if !valid.all() { fastOk = false; break }
-      nibV: u8x16 = isDig.select(v - v0, isLo.select(v - v87, v - v55))
-      hiV: u8x16 = nibV.unzip.even(nibV)
-      loV: u8x16 = nibV.unzip.odd(nibV)
-      packed: u8x16 = hiV.shl(4).or(loV)
-      packed.store.part(out, o, 8)
-      i += 16
-      o += 8
+    if n >= 32 {
+      v0_32: u8x32 = u8x32.splat(48)
+      v9_32: u8x32 = u8x32.splat(57)
+      va_32: u8x32 = u8x32.splat(97)
+      vf_32: u8x32 = u8x32.splat(102)
+      vA_32: u8x32 = u8x32.splat(65)
+      vF_32: u8x32 = u8x32.splat(70)
+      v87_32: u8x32 = u8x32.splat(87)
+      v55_32: u8x32 = u8x32.splat(55)
+      while i + 32 <= n {
+        v32: u8x32 = u8x32.load(s, i)
+        isDig32: boolx32 = (v32 >= v0_32) && (v32 <= v9_32)
+        isLo32: boolx32 = (v32 >= va_32) && (v32 <= vf_32)
+        isUp32: boolx32 = (v32 >= vA_32) && (v32 <= vF_32)
+        valid32: boolx32 = isDig32 || isLo32 || isUp32
+        if !valid32.all() { fastOk = false; break }
+        nib32: u8x32 = isDig32.select(v32 - v0_32, isLo32.select(v32 - v87_32, v32 - v55_32))
+        nibLo: u8x16 = nib32.lo()
+        nibHi: u8x16 = nib32.hi()
+        hi16: u8x16 = nibLo.unzip.even(nibHi)
+        lo16: u8x16 = nibLo.unzip.odd(nibHi)
+        packed16: u8x16 = hi16.shl(4).or(lo16)
+        packed16.store(out, o)
+        i += 32
+        o += 16
+      }
+    }
+    if fastOk && i + 16 <= n {
+      v0: u8x16 = u8x16.splat(48)
+      v9: u8x16 = u8x16.splat(57)
+      va: u8x16 = u8x16.splat(97)
+      vf: u8x16 = u8x16.splat(102)
+      vA: u8x16 = u8x16.splat(65)
+      vF: u8x16 = u8x16.splat(70)
+      v87: u8x16 = u8x16.splat(87)
+      v55: u8x16 = u8x16.splat(55)
+      while i + 16 <= n {
+        v: u8x16 = u8x16.load(s, i)
+        isDig: boolx16 = (v >= v0) && (v <= v9)
+        isLo: boolx16 = (v >= va) && (v <= vf)
+        isUp: boolx16 = (v >= vA) && (v <= vF)
+        valid: boolx16 = isDig || isLo || isUp
+        if !valid.all() { fastOk = false; break }
+        nibV: u8x16 = isDig.select(v - v0, isLo.select(v - v87, v - v55))
+        hiV: u8x16 = nibV.unzip.even(nibV)
+        loV: u8x16 = nibV.unzip.odd(nibV)
+        packed: u8x16 = hiV.shl(4).or(loV)
+        packed.store.part(out, o, 8)
+        i += 16
+        o += 8
+      }
     }
     if fastOk {
       while i < n {
@@ -162,24 +190,16 @@ const B64_URL_DEC1: bytes = bytes.hex.decode(<<<hex
 hex>>>)
 
 pure fn b64Char(idx: int, urlSafe: bool): int {
-  if urlSafe {
-    tbl = B64_URL_ALPHA
-    return tbl[idx]
-  }
-  tbl = B64_STD_ALPHA
-  return tbl[idx]
+  if urlSafe { return B64_URL_ALPHA[idx] }
+  return B64_STD_ALPHA[idx]
 }
 
 pure fn b64Val(c: int, urlSafe: bool): int {
-  if urlSafe {
-    tbl = B64_URL_DEC1
-    return tbl[c] - 1
-  }
-  tbl = B64_STD_DEC1
-  return tbl[c] - 1
+  if urlSafe { return B64_URL_DEC1[c] - 1 }
+  return B64_STD_DEC1[c] - 1
 }
 
-/// Portable `u8x16`/`u32x4` SIMD Base64/Base64URL encoder (12 bytes -> 16 ASCII chars via 1-swizzle LUT).
+/// Portable 256-bit `u8x32`/`u32x8` + `u8x16` SIMD Base64/Base64URL encoder (24 bytes -> 32 ASCII chars per iter).
 pure fn b64EncodeImpl(input: any, urlSafe: bool): str {
   b = bytes(input)
   n = b.len
@@ -193,24 +213,48 @@ pure fn b64EncodeImpl(input: any, urlSafe: bool): str {
   i = 0
   o = 0
   if n >= 16 {
-    m63: u32x4 = u32x4.splat(63)
-    v26: u8x16 = u8x16.splat(26)
-    v51: u8x16 = u8x16.splat(51)
-    v13: u8x16 = u8x16.splat(13)
+    shuf: u8x16 = u8x16(2, 1, 0, 255, 5, 4, 3, 255, 8, 7, 6, 255, 11, 10, 9, 255)
     offLut: u8x16 = u8x16(71, 252, 252, 252, 252, 252, 252, 252, 252, 252, 252, urlSafe ? 239 : 237, urlSafe ? 32 : 240, 65, 0, 0)
-    while i + 16 <= n {
-      raw: u8x16 = u8x16.load(b, i)
-      w: u32x4 = raw.swizzle(u8x16(2, 1, 0, 255, 5, 4, 3, 255, 8, 7, 6, 255, 11, 10, 9, 255)).as.u32x4()
-      c0: u32x4 = w.shr.u(18).and(m63)
-      c1: u32x4 = w.shr.u(12).and(m63).shl(8)
-      c2: u32x4 = w.shr.u(6).and(m63).shl(16)
-      c3: u32x4 = w.and(m63).shl(24)
-      idx: u8x16 = c0.or(c1).or(c2).or(c3).as.u8x16()
-      key: u8x16 = (idx < v26).select(v13, idx.sub.sat(v51))
-      ascii: u8x16 = idx + offLut.swizzle(key)
-      ascii.store(out, o)
-      i += 12
-      o += 16
+    if n >= 28 {
+      m63_8: u32x8 = u32x8.splat(63)
+      v26_32: u8x32 = u8x32.splat(26)
+      v51_32: u8x32 = u8x32.splat(51)
+      v13_32: u8x32 = u8x32.splat(13)
+      while i + 28 <= n {
+        raw0: u8x16 = u8x16.load(b, i)
+        raw1: u8x16 = u8x16.load(b, i + 12)
+        w32: u32x8 = u8x32.join(raw0.swizzle(shuf), raw1.swizzle(shuf)).as.u32x8()
+        c0_8: u32x8 = w32.shr.u(18).and(m63_8)
+        c1_8: u32x8 = w32.shr.u(12).and(m63_8).shl(8)
+        c2_8: u32x8 = w32.shr.u(6).and(m63_8).shl(16)
+        c3_8: u32x8 = w32.and(m63_8).shl(24)
+        idx32: u8x32 = c0_8.or(c1_8).or(c2_8).or(c3_8).as.u8x32()
+        key32: u8x32 = (idx32 < v26_32).select(v13_32, idx32.sub.sat(v51_32))
+        ascii32: u8x32 = idx32 + offLut.swizzle(key32)
+        ascii32.store(out, o)
+        i += 24
+        o += 32
+      }
+    }
+    if i + 16 <= n {
+      m63: u32x4 = u32x4.splat(63)
+      v26: u8x16 = u8x16.splat(26)
+      v51: u8x16 = u8x16.splat(51)
+      v13: u8x16 = u8x16.splat(13)
+      while i + 16 <= n {
+        raw: u8x16 = u8x16.load(b, i)
+        w: u32x4 = raw.swizzle(shuf).as.u32x4()
+        c0: u32x4 = w.shr.u(18).and(m63)
+        c1: u32x4 = w.shr.u(12).and(m63).shl(8)
+        c2: u32x4 = w.shr.u(6).and(m63).shl(16)
+        c3: u32x4 = w.and(m63).shl(24)
+        idx: u8x16 = c0.or(c1).or(c2).or(c3).as.u8x16()
+        key: u8x16 = (idx < v26).select(v13, idx.sub.sat(v51))
+        ascii: u8x16 = idx + offLut.swizzle(key)
+        ascii.store(out, o)
+        i += 12
+        o += 16
+      }
     }
   }
   while i + 3 <= n {
@@ -274,35 +318,69 @@ pure fn b64DecodeImpl(s: str, urlSafe: bool): any {
   i = lo
   o = 0
   if n >= 22 {
-    v15: u8x16 = u8x16.splat(15)
-    vZero: u8x16 = u8x16.zero()
-    vCh63: u8x16 = u8x16.splat(urlSafe ? 95 : 47)
-    v63: u8x16 = u8x16.splat(63)
     lutLo: u8x16 = u8x16(26, 31, 31, 31, 31, 31, 31, 31, 31, 31, 15, urlSafe ? 5 : 37, 5, urlSafe ? 37 : 5, 5, 69)
     lutHi: u8x16 = u8x16(0, 0, urlSafe ? 32 : 96, 16, 1, urlSafe ? 66 : 2, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0)
     lutOff: u8x16 = u8x16(0, 0, urlSafe ? 17 : 19, 4, 191, 191, 185, 185, 0, 0, 0, 0, 0, 0, 0, 0)
-    m63: u32x4 = u32x4.splat(63)
-    m3: u32x4 = u32x4.splat(3)
-    m0f00: u32x4 = u32x4.splat(3840)
-    m030000: u32x4 = u32x4.splat(196608)
-    m3f0000: u32x4 = u32x4.splat(4128768)
-    while i + 16 <= hi && o + 16 <= outLen {
-      v: u8x16 = u8x16.load(s, i)
-      hiN: u8x16 = v.shr.u(4)
-      loN: u8x16 = v.and(v15)
-      hit: u8x16 = lutLo.swizzle(loN).and(lutHi.swizzle(hiN))
-      bad: boolx16 = hit == vZero
-      if bad.any() { return null }
-      val: u8x16 = (v == vCh63).select(v63, v + lutOff.swizzle(hiN))
-      val32: u32x4 = val.as.u32x4()
-      p0: u32x4 = val32.and(m63).shl(2).or(val32.shr.u(12).and(m3))
-      p1: u32x4 = val32.and(m0f00).shl(4).or(val32.shr.u(10).and(m0f00))
-      p2: u32x4 = val32.and(m030000).shl(6).or(val32.shr.u(8).and(m3f0000))
-      packed: u8x16 = p0.or(p1).or(p2).as.u8x16()
-      compact: u8x16 = packed.swizzle(u8x16(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 255, 255, 255, 255))
-      compact.store(out, o)
-      i += 16
-      o += 12
+    packShuf: u8x16 = u8x16(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 255, 255, 255, 255)
+    if n >= 38 {
+      v15_32: u8x32 = u8x32.splat(15)
+      vCh63_32: u8x32 = u8x32.splat(urlSafe ? 95 : 47)
+      v63_32: u8x32 = u8x32.splat(63)
+      m63: u32x4 = u32x4.splat(63)
+      m3: u32x4 = u32x4.splat(3)
+      m0f00: u32x4 = u32x4.splat(3840)
+      m030000: u32x4 = u32x4.splat(196608)
+      m3f0000: u32x4 = u32x4.splat(4128768)
+      while i + 32 <= hi && o + 28 <= outLen {
+        v32: u8x32 = u8x32.load(s, i)
+        hiN32: u8x32 = v32.shr.u(4)
+        loN32: u8x32 = v32.and(v15_32)
+        hit32: u8x32 = lutLo.swizzle(loN32).and(lutHi.swizzle(hiN32))
+        bad32: boolx32 = hit32 == u8x32.zero()
+        if bad32.any() { return null }
+        val32b: u8x32 = (v32 == vCh63_32).select(v63_32, v32 + lutOff.swizzle(hiN32))
+        w0: u32x4 = val32b.lo().as.u32x4()
+        p0a: u32x4 = w0.and(m63).shl(2).or(w0.shr.u(12).and(m3))
+        p1a: u32x4 = w0.and(m0f00).shl(4).or(w0.shr.u(10).and(m0f00))
+        p2a: u32x4 = w0.and(m030000).shl(6).or(w0.shr.u(8).and(m3f0000))
+        p0a.or(p1a).or(p2a).as.u8x16().swizzle(packShuf).store(out, o)
+        w1: u32x4 = val32b.hi().as.u32x4()
+        p0b: u32x4 = w1.and(m63).shl(2).or(w1.shr.u(12).and(m3))
+        p1b: u32x4 = w1.and(m0f00).shl(4).or(w1.shr.u(10).and(m0f00))
+        p2b: u32x4 = w1.and(m030000).shl(6).or(w1.shr.u(8).and(m3f0000))
+        p0b.or(p1b).or(p2b).as.u8x16().swizzle(packShuf).store(out, o + 12)
+        i += 32
+        o += 24
+      }
+    }
+    if i + 16 <= hi && o + 16 <= outLen {
+      v15: u8x16 = u8x16.splat(15)
+      vZero: u8x16 = u8x16.zero()
+      vCh63: u8x16 = u8x16.splat(urlSafe ? 95 : 47)
+      v63: u8x16 = u8x16.splat(63)
+      m63: u32x4 = u32x4.splat(63)
+      m3: u32x4 = u32x4.splat(3)
+      m0f00: u32x4 = u32x4.splat(3840)
+      m030000: u32x4 = u32x4.splat(196608)
+      m3f0000: u32x4 = u32x4.splat(4128768)
+      while i + 16 <= hi && o + 16 <= outLen {
+        v: u8x16 = u8x16.load(s, i)
+        hiN: u8x16 = v.shr.u(4)
+        loN: u8x16 = v.and(v15)
+        hit: u8x16 = lutLo.swizzle(loN).and(lutHi.swizzle(hiN))
+        bad: boolx16 = hit == vZero
+        if bad.any() { return null }
+        val: u8x16 = (v == vCh63).select(v63, v + lutOff.swizzle(hiN))
+        val32: u32x4 = val.as.u32x4()
+        p0: u32x4 = val32.and(m63).shl(2).or(val32.shr.u(12).and(m3))
+        p1: u32x4 = val32.and(m0f00).shl(4).or(val32.shr.u(10).and(m0f00))
+        p2: u32x4 = val32.and(m030000).shl(6).or(val32.shr.u(8).and(m3f0000))
+        packed: u8x16 = p0.or(p1).or(p2).as.u8x16()
+        compact: u8x16 = packed.swizzle(packShuf)
+        compact.store(out, o)
+        i += 16
+        o += 12
+      }
     }
   }
   while i + 4 <= hi {
@@ -426,45 +504,19 @@ const URI_UNRES_LUT: bytes = bytes.hex.decode(<<<hex
 0000000000000000000000000000000000000000000000000000000000000000
 hex>>>)
 
-/// Portable 6-op `u8x16.swizzle` 256-bit bitmap scan (`u8x32` + `u8x16` + `.rodata` LUT) to next byte requiring percent-encoding.
-pure fn scanUriStop(s: str, posIn: int, n: int): int {
-  i = posIn
-  if n - i >= 16 {
-    uriLo: u8x16 = u8x16(42, 62, 62, 62, 62, 62, 62, 62, 62, 62, 60, 20, 20, 21, 53, 28)
-    uriHi: u8x16 = u8x16(0, 0, 1, 2, 4, 8, 16, 32, 0, 0, 0, 0, 0, 0, 0, 0)
-    if n - i >= 32 {
-      m15_32: u8x32 = u8x32.splat(15)
-      z32: u8x32 = u8x32.zero()
-      while i + 32 <= n {
-        v32: u8x32 = u8x32.load(s, i)
-        bad32: boolx32 = uriLo.swizzle(v32.and(m15_32)).and(uriHi.swizzle(v32.shr.u(4))) == z32
-        if bad32.any() { return i + bad32.first() }
-        i += 32
-      }
-    }
-    if i + 16 <= n {
-      m15_16: u8x16 = u8x16.splat(15)
-      z16: u8x16 = u8x16.zero()
-      while i + 16 <= n {
-        v16: u8x16 = u8x16.load(s, i)
-        bad16: boolx16 = uriLo.swizzle(v16.and(m15_16)).and(uriHi.swizzle(v16.shr.u(4))) == z16
-        if bad16.any() { return i + bad16.first() }
-        i += 16
-      }
-    }
-  }
-  tbl = URI_UNRES_LUT
-  while i < n {
-    if tbl[s.byte(i)] == 0 { return i }
-    i += 1
-  }
-  return i
-}
-
-/// Portable `u8x16` SIMD scan to next `%` byte.
+/// Portable 256-bit `u8x32` + `u8x16` SIMD scan to next `%` byte.
 pure fn scanPct(s: str, posIn: int, n: int): int {
   i = posIn
-  if n - i >= 16 {
+  if n - i >= 32 {
+    vPct32: u8x32 = u8x32.splat(37)
+    while i + 32 <= n {
+      v32: u8x32 = u8x32.load(s, i)
+      m32: boolx32 = v32 == vPct32
+      if m32.any() { return i + m32.first() }
+      i += 32
+    }
+  }
+  if i + 16 <= n {
     vPct: u8x16 = u8x16.splat(37)
     while i + 16 <= n {
       v: u8x16 = u8x16.load(s, i)
@@ -480,28 +532,56 @@ pure fn scanPct(s: str, posIn: int, n: int): int {
   return i
 }
 
-/// RFC 3986 percent-encoder with 256-bit `u8x32` SIMD zero-copy fast path and zero-alloc `.rodata` LUT escaping.
+/// RFC 3986 percent-encoder with 256-bit `u8x32` SIMD exact-size count pass & zero-call direct `u8[]` emit.
 export pure fn uriEncode(s: str): str {
   n = s.len
-  first = scanUriStop(s, 0, n)
-  if first == n { return s }
-  sb = str.builder(cap: n + 24)
-  if first > 0 { sb.push(s.slice(0, first)) }
-  hx = HEX_UP_ALPHA
-  tbl = URI_UNRES_LUT
-  i = first
-  while i < n {
-    c = s.byte(i)
-    if tbl[c] != 0 {
-      sb.push.byte(c)
-    } else {
-      sb.push.byte(37)
-      sb.push.byte(hx[c.shr.u(4)])
-      sb.push.byte(hx[c.and(15)])
+  if n == 0 { return s }
+  escCnt = 0
+  i = 0
+  if n >= 16 {
+    uriLo: u8x16 = u8x16(42, 62, 62, 62, 62, 62, 62, 62, 62, 62, 60, 20, 20, 21, 53, 28)
+    uriHi: u8x16 = u8x16(0, 0, 1, 2, 4, 8, 16, 32, 0, 0, 0, 0, 0, 0, 0, 0)
+    if n >= 32 {
+      m15_32: u8x32 = u8x32.splat(15)
+      z32: u8x32 = u8x32.zero()
+      while i + 32 <= n {
+        v32: u8x32 = u8x32.load(s, i)
+        bad32: boolx32 = uriLo.swizzle(v32.and(m15_32)).and(uriHi.swizzle(v32.shr.u(4))) == z32
+        if bad32.any() { escCnt += bad32.count() }
+        i += 32
+      }
     }
+    if i + 16 <= n {
+      m15_16: u8x16 = u8x16.splat(15)
+      z16: u8x16 = u8x16.zero()
+      while i + 16 <= n {
+        v16: u8x16 = u8x16.load(s, i)
+        bad16: boolx16 = uriLo.swizzle(v16.and(m15_16)).and(uriHi.swizzle(v16.shr.u(4))) == z16
+        if bad16.any() { escCnt += bad16.count() }
+        i += 16
+      }
+    }
+  }
+  while i < n {
+    if URI_UNRES_LUT[s.byte(i)] == 0 { escCnt += 1 }
     i += 1
   }
-  return sb.str()
+  if escCnt == 0 { return s }
+  out = u8[n + escCnt * 2]
+  o = 0
+  for k in 0..n {
+    c = s.byte(k)
+    if URI_UNRES_LUT[c] != 0 {
+      out[o] = c
+      o += 1
+    } else {
+      out[o] = 37
+      out[o + 1] = HEX_UP_ALPHA[c.shr.u(4)]
+      out[o + 2] = HEX_UP_ALPHA[c.and(15)]
+      o += 3
+    }
+  }
+  return out.str()
 }
 
 /// RFC 3986 percent-decoder with `u8x16` SIMD `%` fast-skip and chunked slice copying.
