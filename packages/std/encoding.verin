@@ -1,6 +1,6 @@
 /// Pure single-source Verin stdlib: Binary/text encodings (`packages/std/encoding.verin`).
-/// Hardware-portable `u8x16` SIMD hex encoder & ASCII UTF-8 fast-skip validator,
-/// plus Base64, Base64URL, and RFC 3986 URI percent-encoding. Zero capabilities.
+/// Hardware-portable `u8x16`/`u32x4` SIMD hex & Base64/Base64URL codecs,
+/// `u8x16` SIMD ASCII UTF-8 fast-skip validator, and RFC 3986 URI percent-encoding. Zero capabilities.
 
 pure fn hexNib(c: int): int {
   if c >= 48 && c <= 57 { return c - 48 }
@@ -40,34 +40,59 @@ export pure fn hexEncode(input: any): str {
   return out.str()
 }
 
-/// Strict hex decoder ignoring ASCII whitespace, returning `u8[]` (or `null` on odd digit count or invalid char).
+/// Portable `u8x16` SIMD strict hex decoder (16 ASCII hex chars -> 8 bytes per vector iter),
+/// with automatic whitespace-tolerant fallback for multi-line `<<<hex ... hex>>>` blocks.
 export pure fn hexDecode(s: str): any {
   n = s.len
-  // Count hex digits (ignoring spaces, tabs, CR, LF) so multi-line `<<<hex ... hex>>>` blocks work!
+  if n == 0 { return u8[0] }
+  if n.and(1) == 0 {
+    outLen = n.shr.u(1)
+    out = u8[outLen]
+    i = 0
+    o = 0
+    fastOk = true
+    v0: u8x16 = u8x16.splat(48)
+    v9: u8x16 = u8x16.splat(57)
+    va: u8x16 = u8x16.splat(97)
+    vf: u8x16 = u8x16.splat(102)
+    vA: u8x16 = u8x16.splat(65)
+    vF: u8x16 = u8x16.splat(70)
+    v87: u8x16 = u8x16.splat(87)
+    v55: u8x16 = u8x16.splat(55)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      isDig: boolx16 = (v >= v0) && (v <= v9)
+      isLo: boolx16 = (v >= va) && (v <= vf)
+      isUp: boolx16 = (v >= vA) && (v <= vF)
+      valid: boolx16 = isDig || isLo || isUp
+      if !valid.all() { fastOk = false; break }
+      nibV: u8x16 = isDig.select(v - v0, isLo.select(v - v87, v - v55))
+      hiV: u8x16 = nibV.unzip.even(nibV)
+      loV: u8x16 = nibV.unzip.odd(nibV)
+      packed: u8x16 = hiV.shl(4).or(loV)
+      packed.store.part(out, o, 8)
+      i += 16
+      o += 8
+    }
+    if fastOk {
+      while i < n {
+        hiB = hexNib(s.byte(i))
+        loB = hexNib(s.byte(i + 1))
+        if hiB < 0 || loB < 0 { fastOk = false; break }
+        out[o] = hiB.shl(4).or(loB)
+        i += 2
+        o += 1
+      }
+      if fastOk { return out }
+    }
+  }
   digits = 0
-  hasWs = false
   for i in 0..n {
     c = s.byte(i)
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      hasWs = true
-    } else {
-      digits += 1
-    }
+    if c != 32 && c != 9 && c != 10 && c != 13 { digits += 1 }
   }
   if digits.and(1) != 0 { return null }
-  outLen = digits.shr.u(1)
-  out = u8[outLen]
-  if !hasWs {
-    i = 0
-    while i < outLen {
-      hi = hexNib(s.byte(i * 2))
-      lo = hexNib(s.byte(i * 2 + 1))
-      if hi < 0 || lo < 0 { return null }
-      out[i] = hi.shl(4).or(lo)
-      i += 1
-    }
-    return out
-  }
+  out2 = u8[digits.shr.u(1)]
   o = 0
   hiNib = -1
   for i in 0..n {
@@ -78,12 +103,12 @@ export pure fn hexDecode(s: str): any {
     if hiNib < 0 {
       hiNib = nib
     } else {
-      out[o] = hiNib.shl(4).or(nib)
+      out2[o] = hiNib.shl(4).or(nib)
       o += 1
       hiNib = -1
     }
   }
-  return out
+  return out2
 }
 
 pure fn b64Char(idx: int, urlSafe: bool): int {
@@ -108,6 +133,7 @@ pure fn b64Val(c: int, urlSafe: bool): int {
   return -1
 }
 
+/// Portable `u8x16`/`u32x4` SIMD Base64/Base64URL encoder (12 bytes -> 16 ASCII chars per vector iter).
 pure fn b64EncodeImpl(input: any, urlSafe: bool): str {
   b = bytes(input)
   n = b.len
@@ -120,6 +146,35 @@ pure fn b64EncodeImpl(input: any, urlSafe: bool): str {
   out = u8[outLen]
   i = 0
   o = 0
+  if n >= 16 {
+    shufIdx: u8x16 = u8x16(2, 1, 0, 255, 5, 4, 3, 255, 8, 7, 6, 255, 11, 10, 9, 255)
+    m63: u32x4 = u32x4.splat(63)
+    v26: u8x16 = u8x16.splat(26)
+    v52: u8x16 = u8x16.splat(52)
+    v62: u8x16 = u8x16.splat(62)
+    v65: u8x16 = u8x16.splat(65)
+    v71: u8x16 = u8x16.splat(71)
+    v4: u8x16 = u8x16.splat(4)
+    vCh62: u8x16 = u8x16.splat(urlSafe ? 45 : 43)
+    vCh63: u8x16 = u8x16.splat(urlSafe ? 95 : 47)
+    while i + 16 <= n {
+      raw: u8x16 = u8x16.load(b, i)
+      w: u32x4 = raw.swizzle(shufIdx).as.u32x4()
+      c0: u32x4 = w.shr.u(18).and(m63)
+      c1: u32x4 = w.shr.u(12).and(m63).shl(8)
+      c2: u32x4 = w.shr.u(6).and(m63).shl(16)
+      c3: u32x4 = w.and(m63).shl(24)
+      idx: u8x16 = c0.or(c1).or(c2).or(c3).as.u8x16()
+      isAZ: boolx16 = idx < v26
+      isaz: boolx16 = idx < v52
+      is09: boolx16 = idx < v62
+      is62: boolx16 = idx == v62
+      ascii: u8x16 = isAZ.select(idx + v65, isaz.select(idx + v71, is09.select(idx - v4, is62.select(vCh62, vCh63))))
+      ascii.store(out, o)
+      i += 12
+      o += 16
+    }
+  }
   while i + 3 <= n {
     b0 = b[i]
     b1 = b[i + 1]
@@ -160,12 +215,12 @@ export pure fn base64UrlEncode(input: any): str {
   return b64EncodeImpl(input, true)
 }
 
+/// Portable `u8x16`/`u32x4` SIMD Base64/Base64URL decoder (16 ASCII chars -> 12 bytes per vector iter).
 pure fn b64DecodeImpl(s: str, urlSafe: bool): any {
   lo = 0
   hi = s.len
   while lo < hi && (s.byte(lo) == 32 || s.byte(lo) == 9 || s.byte(lo) == 10 || s.byte(lo) == 13) { lo += 1 }
   while hi > lo && (s.byte(hi - 1) == 32 || s.byte(hi - 1) == 9 || s.byte(hi - 1) == 10 || s.byte(hi - 1) == 13) { hi -= 1 }
-  // Strip up to 2 trailing '=' padding chars
   pad = 0
   while hi > lo && pad < 2 && s.byte(hi - 1) == 61 {
     hi -= 1
@@ -180,6 +235,46 @@ pure fn b64DecodeImpl(s: str, urlSafe: bool): any {
   out = u8[outLen]
   i = lo
   o = 0
+  if n >= 16 {
+    vA: u8x16 = u8x16.splat(65)
+    vZ: u8x16 = u8x16.splat(90)
+    va: u8x16 = u8x16.splat(97)
+    vz: u8x16 = u8x16.splat(122)
+    v0c: u8x16 = u8x16.splat(48)
+    v9c: u8x16 = u8x16.splat(57)
+    vCh62: u8x16 = u8x16.splat(urlSafe ? 45 : 43)
+    vCh63: u8x16 = u8x16.splat(urlSafe ? 95 : 47)
+    v71: u8x16 = u8x16.splat(71)
+    v4: u8x16 = u8x16.splat(4)
+    v62: u8x16 = u8x16.splat(62)
+    v63: u8x16 = u8x16.splat(63)
+    m63: u32x4 = u32x4.splat(63)
+    m3: u32x4 = u32x4.splat(3)
+    m0f00: u32x4 = u32x4.splat(3840)
+    m030000: u32x4 = u32x4.splat(196608)
+    m3f0000: u32x4 = u32x4.splat(4128768)
+    compactIdx: u8x16 = u8x16(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 255, 255, 255, 255)
+    while i + 16 <= hi {
+      v: u8x16 = u8x16.load(s, i)
+      isAZ: boolx16 = (v >= vA) && (v <= vZ)
+      isaz: boolx16 = (v >= va) && (v <= vz)
+      is09: boolx16 = (v >= v0c) && (v <= v9c)
+      is62: boolx16 = v == vCh62
+      is63: boolx16 = v == vCh63
+      valid: boolx16 = isAZ || isaz || is09 || is62 || is63
+      if !valid.all() { return null }
+      val: u8x16 = isAZ.select(v - vA, isaz.select(v - v71, is09.select(v + v4, is62.select(v62, v63))))
+      val32: u32x4 = val.as.u32x4()
+      p0: u32x4 = val32.and(m63).shl(2).or(val32.shr.u(12).and(m3))
+      p1: u32x4 = val32.and(m0f00).shl(4).or(val32.shr.u(10).and(m0f00))
+      p2: u32x4 = val32.and(m030000).shl(6).or(val32.shr.u(8).and(m3f0000))
+      packed: u8x16 = p0.or(p1).or(p2).as.u8x16()
+      compact: u8x16 = packed.swizzle(compactIdx)
+      compact.store.part(out, o, 12)
+      i += 16
+      o += 12
+    }
+  }
   while i + 4 <= hi {
     v0 = b64Val(s.byte(i), urlSafe)
     v1 = b64Val(s.byte(i + 1), urlSafe)
@@ -288,8 +383,9 @@ export pure fn uriEncode(s: str): str {
   return sb.str()
 }
 
-/// RFC 3986 percent-decoder.
+/// RFC 3986 percent-decoder (zero-copy fast path when no `%` is present).
 export pure fn uriDecode(s: str): str {
+  if s.indexOf("%") < 0 { return s }
   n = s.len
   sb = str.builder(cap: n)
   i = 0

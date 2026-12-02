@@ -820,6 +820,25 @@ function evalExprCt(expr: Expr, env: Map<string, CtVal>, ctx: CtContext): CtVal 
         const arg = evalExprCt(expr.args[0], env, ctx);
         return new TextEncoder().encode(String(arg ?? ""));
       }
+      // Fast-path stdlib encoding calls in const initializers (supports SIMD runtime bodies!)
+      if (expr.callee.kind === "ident" && expr.callee.name.startsWith("__std_encoding__") && expr.args.length === 1) {
+        const fn = expr.callee.name.slice("__std_encoding__".length);
+        const a0 = evalExprCt(expr.args[0], env, ctx);
+        if (fn === "hexDecode") {
+          const clean = String(a0 ?? "").replace(/[\s]+/g, "");
+          if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) return null;
+          return new Uint8Array(Buffer.from(clean, "hex"));
+        }
+        if (fn === "base64Decode" || fn === "base64UrlDecode") {
+          let s = String(a0 ?? "").trim();
+          if (fn === "base64UrlDecode") s = s.replace(/-/g, "+").replace(/_/g, "/");
+          return new Uint8Array(Buffer.from(s, "base64"));
+        }
+        if (fn === "hexEncode") {
+          const buf = a0 instanceof Uint8Array ? a0 : new TextEncoder().encode(String(a0 ?? ""));
+          return Buffer.from(buf).toString("hex");
+        }
+      }
       // Pure user `fn` call!
       if (expr.callee.kind === "ident" && ctx.fns.has(expr.callee.name)) {
         const fnDecl = ctx.fns.get(expr.callee.name)!;
