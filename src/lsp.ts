@@ -123,7 +123,7 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
   ],
   git: [
     { label: "status", detail: "git.status() -> { branch, dirty, files }" },
-    { label: "diff", detail: "git.diff(ref?) -> str" },
+    { label: "diff", detail: "git.diff(base?, head?) -> str" },
     { label: "log", detail: "git.log(limit?) -> commits[]" },
     { label: "branch", detail: "git.branch() -> str" },
     { label: "sha", detail: "git.sha(ref?) -> str" },

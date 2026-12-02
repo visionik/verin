@@ -33,7 +33,7 @@
 #include <sys/un.h>
 #endif
 
-#ifdef VERIN_CAP_PROC
+#if defined(VERIN_CAP_PROC) || defined(VERIN_CAP_GIT)
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -43,6 +43,7 @@
 #define VERIN_MASK_FS   (1u << 1)
 #define VERIN_MASK_NET  (1u << 2)
 #define VERIN_MASK_PROC (1u << 3)
+#define VERIN_MASK_GIT  (1u << 4)
 
 #ifndef VERIN_POSIX_CAP_MASK
 #define VERIN_POSIX_CAP_MASK 0u
@@ -66,7 +67,7 @@ static VerinVal px_str_copy(VerinRtHeader* h, const char* s, size_t len) {
 }
 #endif
 
-#if defined(VERIN_CAP_OS) || defined(VERIN_CAP_FS) || defined(VERIN_CAP_NET) || defined(VERIN_CAP_PROC)
+#if defined(VERIN_CAP_OS) || defined(VERIN_CAP_FS) || defined(VERIN_CAP_NET) || defined(VERIN_CAP_PROC) || defined(VERIN_CAP_GIT)
 static void px_val_to_buf(VerinRtHeader* h, VerinVal v, char* out, size_t cap) {
   VerinVal sv = verin_is_str(v) ? v : verin_to_str(h, v);
   VerinStr* s = verin_as_str(sv);
@@ -76,7 +77,7 @@ static void px_val_to_buf(VerinRtHeader* h, VerinVal v, char* out, size_t cap) {
 }
 #endif
 
-#if defined(VERIN_CAP_FS) || defined(VERIN_CAP_PROC)
+#if defined(VERIN_CAP_FS) || defined(VERIN_CAP_PROC) || defined(VERIN_CAP_GIT)
 static int px_write_all(int fd, const char* data, size_t len) {
   size_t off = 0;
   while (off < len) {
@@ -277,6 +278,113 @@ static VerinVal px_net_read_line(VerinRtHeader* h, int fd) {
   }
   if (cpos > 0) sb = verin_str_builder_push(h, sb, verin_str_lit(h, chunk, (uint32_t)cpos));
   return verin_str_builder_str(h, sb);
+}
+#endif
+
+#if defined(VERIN_CAP_PROC) || defined(VERIN_CAP_GIT)
+static VerinVal px_exec_argv(
+  VerinRtHeader* h,
+  char* const* argv_exec,
+  const char* stdin_ptr,
+  size_t stdin_len
+) {
+  VerinVal res = verin_rec_new(h);
+  int in_p[2] = { -1, -1 }, out_p[2] = { -1, -1 }, err_p[2] = { -1, -1 };
+  if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
+    if (in_p[0] >= 0) close(in_p[0]);
+    if (in_p[1] >= 0) close(in_p[1]);
+    if (out_p[0] >= 0) close(out_p[0]);
+    if (out_p[1] >= 0) close(out_p[1]);
+    if (err_p[0] >= 0) close(err_p[0]);
+    if (err_p[1] >= 0) close(err_p[1]);
+    verin_rec_set_lit(h, res, "ok", 2, VERIN_FALSE);
+    verin_rec_set_lit(h, res, "code", 4, verin_box_f64(-1));
+    verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64(-1));
+    verin_rec_set_lit(h, res, "stdout", 6, verin_str_lit(h, "", 0));
+    verin_rec_set_lit(h, res, "stderr", 6, verin_str_lit(h, "", 0));
+    return res;
+  }
+  signal(SIGPIPE, SIG_IGN);
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(in_p[0]); close(in_p[1]);
+    close(out_p[0]); close(out_p[1]);
+    close(err_p[0]); close(err_p[1]);
+    verin_rec_set_lit(h, res, "ok", 2, VERIN_FALSE);
+    verin_rec_set_lit(h, res, "code", 4, verin_box_f64(-1));
+    verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64(-1));
+    verin_rec_set_lit(h, res, "stdout", 6, verin_str_lit(h, "", 0));
+    verin_rec_set_lit(h, res, "stderr", 6, verin_str_lit(h, "", 0));
+    return res;
+  }
+  if (pid == 0) {
+    signal(SIGPIPE, SIG_DFL);
+    dup2(in_p[0], STDIN_FILENO);
+    dup2(out_p[1], STDOUT_FILENO);
+    dup2(err_p[1], STDERR_FILENO);
+    close(in_p[0]); close(in_p[1]);
+    close(out_p[0]); close(out_p[1]);
+    close(err_p[0]); close(err_p[1]);
+    execvp(argv_exec[0], argv_exec);
+    _exit(127);
+  }
+  close(in_p[0]); close(out_p[1]); close(err_p[1]);
+  if (stdin_ptr && stdin_len > 0) {
+    (void)px_write_all(in_p[1], stdin_ptr, stdin_len);
+  }
+  close(in_p[1]);
+
+  /* Poll-multiplex stdout and stderr simultaneously to prevent 64 KB pipe deadlocks */
+  VerinVal out_sb = verin_str_builder_new(h);
+  VerinVal err_sb = verin_str_builder_new(h);
+  struct pollfd pfds[2] = {
+    { out_p[0], POLLIN, 0 },
+    { err_p[0], POLLIN, 0 },
+  };
+  int open_pipes = 2;
+  size_t out_total = 0, err_total = 0;
+  const size_t max_cap = 16u * 1024u * 1024u;
+  char tmp[4096];
+  while (open_pipes > 0) {
+    int pr = poll(pfds, 2, -1);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    for (int k = 0; k < 2; k++) {
+      if (pfds[k].fd < 0 || pfds[k].revents == 0) continue;
+      ssize_t r = read(pfds[k].fd, tmp, sizeof(tmp));
+      if (r > 0) {
+        if (k == 0 && out_total < max_cap) {
+          size_t take = (size_t)r;
+          if (out_total + take > max_cap) take = max_cap - out_total;
+          out_sb = verin_str_builder_push(h, out_sb, verin_str_lit(h, tmp, (uint32_t)take));
+          out_total += take;
+        } else if (k == 1 && err_total < max_cap) {
+          size_t take = (size_t)r;
+          if (err_total + take > max_cap) take = max_cap - err_total;
+          err_sb = verin_str_builder_push(h, err_sb, verin_str_lit(h, tmp, (uint32_t)take));
+          err_total += take;
+        }
+      } else if (r == 0 || (r < 0 && errno != EINTR && errno != EAGAIN)) {
+        close(pfds[k].fd);
+        pfds[k].fd = -1;
+        open_pipes--;
+      }
+    }
+  }
+  if (pfds[0].fd >= 0) close(pfds[0].fd);
+  if (pfds[1].fd >= 0) close(pfds[1].fd);
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+
+  verin_rec_set_lit(h, res, "ok", 2, code == 0 ? VERIN_TRUE : VERIN_FALSE);
+  verin_rec_set_lit(h, res, "code", 4, verin_box_f64((double)code));
+  verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64((double)code));
+  verin_rec_set_lit(h, res, "stdout", 6, verin_str_builder_str(h, out_sb));
+  verin_rec_set_lit(h, res, "stderr", 6, verin_str_builder_str(h, err_sb));
+  return res;
 }
 #endif
 
@@ -681,109 +789,71 @@ VERIN_API VerinVal verin_posix_cap_call(
       }
       argv_exec[alloc_args + 1] = NULL;
 
-      VerinVal res = verin_rec_new(h);
-      int in_p[2] = { -1, -1 }, out_p[2] = { -1, -1 }, err_p[2] = { -1, -1 };
-      if (!alloc_ok || pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
-        if (in_p[0] >= 0) close(in_p[0]);
-        if (in_p[1] >= 0) close(in_p[1]);
-        if (out_p[0] >= 0) close(out_p[0]);
-        if (out_p[1] >= 0) close(out_p[1]);
-        if (err_p[0] >= 0) close(err_p[0]);
-        if (err_p[1] >= 0) close(err_p[1]);
+      if (!alloc_ok) {
+        VerinVal res = verin_rec_new(h);
         for (int32_t i = 0; i < alloc_args; i++) free(argv_exec[i + 1]);
         verin_rec_set_lit(h, res, "ok", 2, VERIN_FALSE);
+        verin_rec_set_lit(h, res, "code", 4, verin_box_f64(-1));
         verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64(-1));
         verin_rec_set_lit(h, res, "stdout", 6, verin_str_lit(h, "", 0));
         verin_rec_set_lit(h, res, "stderr", 6, verin_str_lit(h, "", 0));
         return res;
       }
-      signal(SIGPIPE, SIG_IGN);
-      pid_t pid = fork();
-      if (pid < 0) {
-        close(in_p[0]); close(in_p[1]);
-        close(out_p[0]); close(out_p[1]);
-        close(err_p[0]); close(err_p[1]);
-        for (int32_t i = 0; i < alloc_args; i++) free(argv_exec[i + 1]);
-        verin_rec_set_lit(h, res, "ok", 2, VERIN_FALSE);
-        verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64(-1));
-        verin_rec_set_lit(h, res, "stdout", 6, verin_str_lit(h, "", 0));
-        verin_rec_set_lit(h, res, "stderr", 6, verin_str_lit(h, "", 0));
-        return res;
-      }
-      if (pid == 0) {
-        signal(SIGPIPE, SIG_DFL);
-        dup2(in_p[0], STDIN_FILENO);
-        dup2(out_p[1], STDOUT_FILENO);
-        dup2(err_p[1], STDERR_FILENO);
-        close(in_p[0]); close(in_p[1]);
-        close(out_p[0]); close(out_p[1]);
-        close(err_p[0]); close(err_p[1]);
-        execvp(bin, argv_exec);
-        _exit(127);
-      }
-      close(in_p[0]); close(out_p[1]); close(err_p[1]);
+      const char* stdin_ptr = NULL;
+      size_t stdin_len = 0;
       if (n > 2 && !verin_is_null(a2)) {
         VerinVal sv = verin_is_str(a2) ? a2 : verin_to_str(h, a2);
         VerinStr* s = verin_as_str(sv);
-        if (s->len > 0) (void)px_write_all(in_p[1], s->ptr, s->len);
+        stdin_ptr = s->ptr;
+        stdin_len = s->len;
       }
-      close(in_p[1]);
-
-      /* Poll-multiplex stdout and stderr simultaneously to prevent 64 KB pipe deadlocks */
-      VerinVal out_sb = verin_str_builder_new(h);
-      VerinVal err_sb = verin_str_builder_new(h);
-      struct pollfd pfds[2] = {
-        { out_p[0], POLLIN, 0 },
-        { err_p[0], POLLIN, 0 },
-      };
-      int open_pipes = 2;
-      size_t out_total = 0, err_total = 0;
-      const size_t max_cap = 16u * 1024u * 1024u;
-      char tmp[4096];
-      while (open_pipes > 0) {
-        int pr = poll(pfds, 2, -1);
-        if (pr < 0) {
-          if (errno == EINTR) continue;
-          break;
-        }
-        for (int k = 0; k < 2; k++) {
-          if (pfds[k].fd < 0 || pfds[k].revents == 0) continue;
-          ssize_t r = read(pfds[k].fd, tmp, sizeof(tmp));
-          if (r > 0) {
-            if (k == 0 && out_total < max_cap) {
-              size_t take = (size_t)r;
-              if (out_total + take > max_cap) take = max_cap - out_total;
-              out_sb = verin_str_builder_push(h, out_sb, verin_str_lit(h, tmp, (uint32_t)take));
-              out_total += take;
-            } else if (k == 1 && err_total < max_cap) {
-              size_t take = (size_t)r;
-              if (err_total + take > max_cap) take = max_cap - err_total;
-              err_sb = verin_str_builder_push(h, err_sb, verin_str_lit(h, tmp, (uint32_t)take));
-              err_total += take;
-            }
-          } else if (r == 0 || (r < 0 && errno != EINTR && errno != EAGAIN)) {
-            close(pfds[k].fd);
-            pfds[k].fd = -1;
-            open_pipes--;
-          }
-        }
-      }
-      if (pfds[0].fd >= 0) close(pfds[0].fd);
-      if (pfds[1].fd >= 0) close(pfds[1].fd);
-      int status = 0;
-      while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-      int code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+      VerinVal res = px_exec_argv(h, argv_exec, stdin_ptr, stdin_len);
       for (int32_t i = 0; i < alloc_args; i++) free(argv_exec[i + 1]);
-
-      verin_rec_set_lit(h, res, "ok", 2, code == 0 ? VERIN_TRUE : VERIN_FALSE);
-      verin_rec_set_lit(h, res, "exitCode", 8, verin_box_f64((double)code));
-      verin_rec_set_lit(h, res, "stdout", 6, verin_str_builder_str(h, out_sb));
-      verin_rec_set_lit(h, res, "stderr", 6, verin_str_builder_str(h, err_sb));
       return res;
     }
   }
 #endif
 
+#ifdef VERIN_CAP_GIT
+  if ((VERIN_POSIX_CAP_MASK & VERIN_MASK_GIT) && ns_len == 3 && memcmp(ns, "git", 3) == 0) {
+    if (fn_len == 4 && memcmp(fn, "diff", 4) == 0) {
+      char r0[512], r1[512];
+      char* argv_git[5];
+      argv_git[0] = (char*)"git";
+      argv_git[1] = (char*)"diff";
+      if (n >= 2 && !verin_is_null(a0) && !verin_is_null(a1)) {
+        px_val_to_buf(h, a0, r0, sizeof(r0));
+        px_val_to_buf(h, a1, r1, sizeof(r1));
+        argv_git[2] = r0;
+        argv_git[3] = r1;
+        argv_git[4] = NULL;
+      } else if (n >= 1 && !verin_is_null(a0)) {
+        px_val_to_buf(h, a0, r0, sizeof(r0));
+        argv_git[2] = r0;
+        argv_git[3] = NULL;
+      } else {
+        argv_git[2] = NULL;
+      }
+      VerinVal r = px_exec_argv(h, argv_git, NULL, 0);
+      return verin_get_prop_lit(h, r, "stdout", 6);
+    }
+    if (fn_len == 6 && memcmp(fn, "branch", 6) == 0) {
+      char* argv_git[5] = { (char*)"git", (char*)"rev-parse", (char*)"--abbrev-ref", (char*)"HEAD", NULL };
+      VerinVal r = px_exec_argv(h, argv_git, NULL, 0);
+      return verin_str_trim(h, verin_get_prop_lit(h, r, "stdout", 6));
+    }
+    if (fn_len == 3 && memcmp(fn, "sha", 3) == 0) {
+      char refbuf[512];
+      if (n >= 1 && !verin_is_null(a0)) px_val_to_buf(h, a0, refbuf, sizeof(refbuf));
+      else strcpy(refbuf, "HEAD");
+      char* argv_git[4] = { (char*)"git", (char*)"rev-parse", refbuf, NULL };
+      VerinVal r = px_exec_argv(h, argv_git, NULL, 0);
+      return verin_str_trim(h, verin_get_prop_lit(h, r, "stdout", 6));
+    }
+  }
+#endif
+
+  (void)h; (void)ns; (void)ns_len; (void)fn; (void)fn_len;
   (void)a0; (void)a1; (void)a2;
   return VERIN_NULL;
 }

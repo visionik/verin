@@ -1,5 +1,6 @@
-import type { Expr, FlowDecl, FlowEdgeDecl, FlowNodeDecl, Program, SemanticEdgeVerb, SuperviseEscalate, SuperviseStrategy } from "./ast.ts";
-import { check } from "./checker.ts";
+import { availableParallelism } from "node:os";
+import type { Expr, FlowDecl, FlowEdgeDecl, FlowNodeDecl, NodeCapAttenuation, Program, SemanticEdgeVerb, SuperviseEscalate, SuperviseStrategy } from "./ast.ts";
+import { check, lowerNodeCapAttenuation, type Diagnostic } from "./checker.ts";
 import { checkMachineContract, expandTraits } from "./compose.ts";
 import { buildPolicyTable, type PolicyTable } from "./policy.ts";
 import { emitWasm } from "./wasm-emit.ts";
@@ -13,10 +14,43 @@ import {
   type StepEvent,
 } from "./host.ts";
 
+export function resolveReplicaCount(replicas: number | "auto", override?: number): number {
+  if (override !== undefined && Number.isInteger(override) && override >= 1) return override;
+  if (replicas === "auto") {
+    const envVal = process.env.VERIN_WORKERS ? Number(process.env.VERIN_WORKERS) : NaN;
+    if (Number.isInteger(envVal) && envVal >= 1) return envVal;
+    return Math.max(1, availableParallelism());
+  }
+  return Math.max(1, replicas);
+}
+
+export function mergeCapAttenuation(
+  outer?: NodeCapAttenuation,
+  inner?: NodeCapAttenuation,
+): NodeCapAttenuation | undefined {
+  if (!outer && !inner) return undefined;
+  const out: NodeCapAttenuation = {};
+  const narrow = (a?: string[], b?: string[]): string[] | undefined => {
+    if (a === undefined) return b ? [...b] : undefined;
+    if (b === undefined) return [...a];
+    // Monotonic narrowing: inner cannot add entries outside outer
+    const setA = new Set(a);
+    return b.filter((x) => setA.has(x));
+  };
+  if (outer?.shAllow !== undefined || inner?.shAllow !== undefined) out.shAllow = narrow(outer?.shAllow, inner?.shAllow);
+  if (outer?.fsReadOnly !== undefined || inner?.fsReadOnly !== undefined) out.fsReadOnly = narrow(outer?.fsReadOnly, inner?.fsReadOnly);
+  if (outer?.fsAllow !== undefined || inner?.fsAllow !== undefined) out.fsAllow = narrow(outer?.fsAllow, inner?.fsAllow);
+  if (outer?.webAllow !== undefined || inner?.webAllow !== undefined) out.webAllow = narrow(outer?.webAllow, inner?.webAllow);
+  if (outer?.netListen !== undefined || inner?.netListen !== undefined) out.netListen = narrow(outer?.netListen, inner?.netListen);
+  return out;
+}
+
 export interface FlowNodeRuntime {
   name: string;
   machineName: string;
   wasm: Uint8Array;
+  replicas: number;
+  hostOptions: HostOptions;
   snapshot: Snapshot | null; // null if dormant (waiting on `triggers`)
   gatedBy: Set<string>;
   dormant: boolean;
@@ -107,7 +141,7 @@ function resolveEdgeConfig(
   const out: Record<string, unknown> = {};
   if (wire.edgeTypeName) {
     for (const ent of edgeDefs.get(wire.edgeTypeName) ?? []) {
-      out[ent.key] = evalConstExpr(ent.value);
+      out[ent.key === "buffer" ? "cap" : ent.key] = evalConstExpr(ent.value);
     }
   }
   if (wire.policyRef) {
@@ -132,7 +166,10 @@ export function flowToMermaid(flow: FlowDecl): string {
     lines.push(`  %% supervise: strategy=${s.strategy} maxRestarts=${s.maxRestarts} window=${s.windowMs}ms onEscalate=${s.onEscalate}`);
   }
   for (const n of flow.nodes) {
-    const label = n.replicas > 1 ? `${n.name}["${n.name}: ${n.machine} x${n.replicas}"]` : `${n.name}["${n.name}: ${n.machine}"]`;
+    const label =
+      n.replicas === "auto" || n.replicas > 1
+        ? `${n.name}["${n.name}: ${n.machine} x${n.replicas}"]`
+        : `${n.name}["${n.name}: ${n.machine}"]`;
     lines.push(`  ${label}`);
   }
   for (const w of flow.wires) {
@@ -285,10 +322,26 @@ export class FlowRunner {
       const dormant = triggeredNodes.has(n.name);
       const gatedBy = gatedByMap.get(n.name) ?? new Set<string>();
 
+      let nodeAtt = n.capAttenuation;
+      if (!nodeAtt && n.withCaps && n.withCaps.length > 0) {
+        const capDiags: Diagnostic[] = [];
+        nodeAtt = lowerNodeCapAttenuation(n.withCaps, capDiags, flow.name, n.name);
+        const capErrs = capDiags.filter((d) => d.severity === "error");
+        if (capErrs.length > 0) {
+          throw new Error(`Invalid 'with' caps on node '${n.name}': ${capErrs.map((e) => e.message).join("; ")}`);
+        }
+      }
+      const mergedAtt = mergeCapAttenuation(this.hostOptions.capAttenuation, nodeAtt);
+      const nodeHostOptions: HostOptions = mergedAtt
+        ? { ...this.hostOptions, capAttenuation: mergedAtt, fsReadOnly: this.hostOptions.fsReadOnly || mergedAtt.fsReadOnly !== undefined }
+        : this.hostOptions;
+
       const rt: FlowNodeRuntime = {
         name: n.name,
         machineName: n.machine,
         wasm,
+        replicas: resolveReplicaCount(n.replicas),
+        hostOptions: nodeHostOptions,
         snapshot: null,
         gatedBy,
         dormant,
@@ -343,7 +396,7 @@ export class FlowRunner {
     const rt = this.nodes.get(nodeName)!;
     if (rt.cancelled) return;
     rt.dormant = false;
-    const res = initMachine(rt.wasm, this.getNodeInputs(nodeName, extraInputs), this.hostOptions);
+    const res = initMachine(rt.wasm, this.getNodeInputs(nodeName, extraInputs), rt.hostOptions);
     rt.snapshot = res.snapshot;
     rt.ptyOutput += res.ptyOutput;
     this.routeEmits(nodeName, res.emits);
@@ -426,7 +479,7 @@ export class FlowRunner {
     if (rt.gatedBy.size > 0 || !rt.snapshot || rt.snapshot.done) return;
 
     try {
-      const res = stepMachine(rt.wasm, rt.snapshot, event, this.hostOptions);
+      const res = stepMachine(rt.wasm, rt.snapshot, event, rt.hostOptions);
       rt.snapshot = res.snapshot;
       rt.ptyOutput += res.ptyOutput;
       this.routeEmits(nodeName, res.emits);
@@ -482,7 +535,7 @@ export class FlowRunner {
             if (!targetRt.cancelled) {
               targetRt.cancelled = true;
               if (targetRt.snapshot && !targetRt.snapshot.done) {
-                const cancelled = cancelMachine(targetRt.wasm, targetRt.snapshot, `cancelled by ${fromNode}.${em.port}`, this.hostOptions);
+                const cancelled = cancelMachine(targetRt.wasm, targetRt.snapshot, `cancelled by ${fromNode}.${em.port}`, targetRt.hostOptions);
                 targetRt.snapshot = cancelled.snapshot;
                 targetRt.ptyOutput += cancelled.ptyOutput;
               }
@@ -493,7 +546,7 @@ export class FlowRunner {
               this.bootNode(t.node);
             }
             if (t.port && targetRt.snapshot && !targetRt.snapshot.done) {
-              const res = stepMachine(targetRt.wasm, targetRt.snapshot, { name: t.port, args: em.args }, this.hostOptions);
+              const res = stepMachine(targetRt.wasm, targetRt.snapshot, { name: t.port, args: em.args }, targetRt.hostOptions);
               targetRt.snapshot = res.snapshot;
               targetRt.ptyOutput += res.ptyOutput;
               this.routeEmits(t.node, res.emits);
@@ -516,7 +569,7 @@ export class FlowRunner {
         const ev = q.items.shift()!;
         progressed = true;
         try {
-          const res = stepMachine(target.wasm, target.snapshot, ev, this.hostOptions);
+          const res = stepMachine(target.wasm, target.snapshot, ev, target.hostOptions);
           target.snapshot = res.snapshot;
           target.ptyOutput += res.ptyOutput;
           this.routeEmits(target.name, res.emits);

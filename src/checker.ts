@@ -2368,6 +2368,89 @@ function desugarRepeats(
   };
 }
 
+export function lowerNodeCapAttenuation(
+  withCaps: Array<{ key: string; value: Expr }>,
+  diagnostics: Diagnostic[],
+  flowName: string,
+  nodeName: string,
+): import("./ast.ts").NodeCapAttenuation {
+  const att: import("./ast.ts").NodeCapAttenuation = {};
+  const extractStrList = (arg: Expr | undefined, desc: string, span: Span): string[] | null => {
+    if (!arg) {
+      diagnostics.push({ severity: "error", message: `${desc} in flow '${flowName}' node '${nodeName}' requires an argument`, span });
+      return null;
+    }
+    const readStr = (e: Expr): string | null => {
+      if (e.kind === "string" && e.parts.every((p) => p.kind === "text")) {
+        return e.parts.map((p) => (p.kind === "text" ? p.value : "")).join("");
+      }
+      return null;
+    };
+    const single = readStr(arg);
+    if (single !== null) return [single];
+    if (arg.kind === "list") {
+      const out: string[] = [];
+      for (const item of arg.items) {
+        const s = readStr(item);
+        if (s === null) {
+          diagnostics.push({ severity: "error", message: `${desc} in flow '${flowName}' node '${nodeName}' expects literal string patterns`, span: item.span });
+          return null;
+        }
+        out.push(s);
+      }
+      return out;
+    }
+    diagnostics.push({ severity: "error", message: `${desc} in flow '${flowName}' node '${nodeName}' expects a string or list of strings`, span: arg.span });
+    return null;
+  };
+
+  for (const ent of withCaps) {
+    const k = ent.key;
+    const v = ent.value;
+    if (v.kind !== "call" || v.callee.kind !== "prop" || v.callee.object.kind !== "ident") {
+      diagnostics.push({
+        severity: "error",
+        message: `Invalid 'with' capability entry '${k}' on node '${nodeName}' in flow '${flowName}' (expected e.g. sh.allow([...]), fs.readonly("..."), web.allow([...]), net.listen("..."))`,
+        span: v.span,
+      });
+      continue;
+    }
+    const ns = v.callee.object.name;
+    const fn = v.callee.prop;
+    if (ns !== k) {
+      diagnostics.push({
+        severity: "error",
+        message: `Mismatched 'with' capability key '${k}' vs '${ns}.${fn}(...)' on node '${nodeName}' in flow '${flowName}'`,
+        span: v.span,
+      });
+      continue;
+    }
+    if (k === "sh" && fn === "allow") {
+      const list = extractStrList(v.args[0], "sh.allow", v.span);
+      if (list) att.shAllow = list;
+    } else if (k === "fs" && fn === "readonly") {
+      const list = extractStrList(v.args[0], "fs.readonly", v.span);
+      if (list) att.fsReadOnly = list;
+    } else if (k === "fs" && fn === "allow") {
+      const list = extractStrList(v.args[0], "fs.allow", v.span);
+      if (list) att.fsAllow = list;
+    } else if (k === "web" && fn === "allow") {
+      const list = extractStrList(v.args[0], "web.allow", v.span);
+      if (list) att.webAllow = list;
+    } else if (k === "net" && fn === "listen") {
+      const list = extractStrList(v.args[0], "net.listen", v.span);
+      if (list) att.netListen = list;
+    } else {
+      diagnostics.push({
+        severity: "error",
+        message: `Unsupported 'with' capability attenuation '${ns}.${fn}' on node '${nodeName}' in flow '${flowName}'`,
+        span: v.span,
+      });
+    }
+  }
+  return att;
+}
+
 function checkFlow(
   flow: FlowDecl,
   prog: Program,
@@ -2389,6 +2472,9 @@ function checkFlow(
     }
     if (n.withPolicy) {
       policyTable.resolveRefAs(n.withPolicy, "caps");
+    }
+    if (n.withCaps && n.withCaps.length > 0) {
+      n.capAttenuation = lowerNodeCapAttenuation(n.withCaps, diagnostics, flow.name, n.name);
     }
     nodeNames.add(n.name);
     symbols.defs.push({ name: n.name, kind: "node", detail: `${n.name} = ${n.machine}()`, span: n.span });
@@ -2431,8 +2517,12 @@ function checkFlow(
     mergedCfg.push(...w.config);
 
     // Semantic safety rule: `informs` forbids blocking backpressure!
+    // Effective config uses precedence: named edge type < under Policy < inline config (last wins).
     if (w.verb === "informs") {
-      const ov = mergedCfg.find((c) => c.key === "overflow");
+      let ov: { key: string; value: Expr } | undefined;
+      for (const c of mergedCfg) {
+        if (c.key === "overflow") ov = c;
+      }
       if (ov && ov.value.kind === "string" && ov.value.parts[0]?.kind === "text" && ov.value.parts[0].value === "block") {
         diagnostics.push({
           severity: "error",

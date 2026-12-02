@@ -70,7 +70,14 @@ import {
   type StepEvent,
   type StepResult,
 } from "./host.ts";
-import { FlowRunner, flowToMermaid, type FlowRunResult, type FlowSupervisionEvent } from "./flow.ts";
+import {
+  FlowRunner,
+  flowToMermaid,
+  mergeCapAttenuation,
+  resolveReplicaCount,
+  type FlowRunResult,
+  type FlowSupervisionEvent,
+} from "./flow.ts";
 import { simulateWasm, type SimOptions, type SimResult } from "./sim.ts";
 import { LspServer, encodeLspFrame, startStdioLsp, type LspMessage } from "./lsp.ts";
 import {
@@ -220,6 +227,8 @@ export {
   InvariantViolationError,
   FlowRunner,
   flowToMermaid,
+  mergeCapAttenuation,
+  resolveReplicaCount,
   simulateWasm,
   LspServer,
   encodeLspFrame,

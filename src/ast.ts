@@ -305,13 +305,22 @@ export interface EdgeDefDecl {
   span: Span;
 }
 
+export interface NodeCapAttenuation {
+  shAllow?: string[];
+  fsReadOnly?: string[];
+  fsAllow?: string[];
+  webAllow?: string[];
+  netListen?: string[];
+}
+
 export interface FlowNodeDecl {
   name: string;
   machine: string;
   args: Expr[];
   namedArgs: Array<{ name: string; value: Expr }>;
-  replicas: number;
+  replicas: number | "auto";
   withCaps?: Array<{ key: string; value: Expr }>;
+  capAttenuation?: NodeCapAttenuation;
   withPolicy?: PolicyRef;
   span: Span;
 }

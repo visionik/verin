@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from "node:fs";
-import { resolve, relative, join } from "node:path";
+import { resolve, relative, join, basename } from "node:path";
+import type { NodeCapAttenuation } from "./ast.ts";
 import type { CapabilityManifest, StateManifestEntry } from "./checker.ts";
 import { decodeFrame, encodeFrame, parseWithGrammar, type CompiledGrammar, type FrameSpec } from "./codec.ts";
 import {
@@ -217,6 +218,8 @@ export interface HostOptions {
   allow?: string[];
   /** Enforce monotonic read-only filesystem mode (`caps(fs: "ro")`) at the outermost host boundary. */
   fsReadOnly?: boolean;
+  /** Declarative per-node capability attenuation (from `flow` `with { sh: ..., fs: ..., web: ..., net: ... }`). */
+  capAttenuation?: NodeCapAttenuation;
   /** Read-only virtual files overlaid before disk lookup in `fs.read` (respects `caps(fs: "none")`). */
   virtualFiles?: Record<string, string | (() => string)>;
   /** Optional read-only live runtime telemetry callback exposed to StateScript via `host.stats()`. */
@@ -1388,7 +1391,7 @@ function createRuntime(
   let callLimit = Infinity;
   let callsUsed = 0;
   let deadlineMs = Infinity;
-  let fsMode: "rw" | "ro" | "none" = options.fsReadOnly ? "ro" : "rw";
+  let fsMode: "rw" | "ro" | "none" = (options.fsReadOnly || options.capAttenuation?.fsReadOnly !== undefined) ? "ro" : "rw";
   let webAllowedHosts: Set<string> | null = null;
   let scopedFlags: Record<string, unknown> = {};
   let scopedRng: SeededRng | null = null;
@@ -1467,9 +1470,20 @@ function createRuntime(
     const root = cwdStack[0];
     const base = cwdStack[cwdStack.length - 1];
     const full = resolve(base, p);
-    const rel = relative(root, full);
+    const rel = relative(root, full).replace(/\\/g, "/");
     if (rel.startsWith("..") || rel.includes("/../")) {
       throw new Error(`Path '${p}' escapes confined root '${root}'`);
+    }
+    const att = options.capAttenuation;
+    if (att?.fsReadOnly) {
+      if (!att.fsReadOnly.some((pat) => globMatch(pat, rel))) {
+        throw new Error(`Capability denied: path '${rel}' blocked by 'with { fs: fs.readonly(...) }'`);
+      }
+    }
+    if (att?.fsAllow) {
+      if (!att.fsAllow.some((pat) => globMatch(pat, rel))) {
+        throw new Error(`Capability denied: path '${rel}' blocked by 'with { fs: fs.allow(...) }'`);
+      }
     }
     return full;
   };
@@ -2135,6 +2149,17 @@ function createRuntime(
       }
       const cmdLine = argv.join(" ");
       const shStart = Date.now();
+      const attSh = options.capAttenuation?.shAllow;
+      if (attSh !== undefined) {
+        const execCmd = argv[0] ?? "";
+        const execBase = basename(execCmd);
+        const allowed = attSh.some((pat) =>
+          pat.includes("/") ? globMatch(pat, execCmd) : (execCmd === pat || execBase === pat || globMatch(pat, execBase)),
+        );
+        if (!allowed) {
+          throw new Error(`Capability denied: shell command '${execCmd}' blocked by 'with { sh: sh.allow(...) }'`);
+        }
+      }
 
       // Support deterministic shell mocking (used by inline `test` blocks!)
       if (options.shMocks && cmdLine in options.shMocks) {
@@ -2409,6 +2434,12 @@ function createRuntime(
 
     if (ns === "web") {
       const checkWebHostAllowed = (urlStr: string) => {
+        const attWeb = options.capAttenuation?.webAllow;
+        if (attWeb !== undefined) {
+          if (!attWeb.some((pat) => globMatch(pat, urlStr))) {
+            throw new Error(`Capability denied: URL '${urlStr}' blocked by 'with { web: web.allow(...) }'`);
+          }
+        }
         if (webAllowedHosts === null) return;
         let host = "";
         try {
@@ -2482,7 +2513,15 @@ function createRuntime(
     if (ns === "git") {
       const cwd = cwdStack[cwdStack.length - 1];
       if (fn === "status") return gitStatus(cwd);
-      if (fn === "diff") return gitExec(cwd, args[0] ? ["diff", String(args[0])] : ["diff"]);
+      if (fn === "diff") {
+        const gitArgs =
+          args[0] !== undefined && args[1] !== undefined
+            ? ["diff", String(args[0]), String(args[1])]
+            : args[0] !== undefined
+              ? ["diff", String(args[0])]
+              : ["diff"];
+        return gitExec(cwd, gitArgs);
+      }
       if (fn === "log") return gitLog(cwd, args[0] !== undefined ? Number(args[0]) : 10);
       if (fn === "branch") return gitExec(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
       if (fn === "sha") return gitExec(cwd, ["rev-parse", String(args[0] ?? "HEAD")]).trim();

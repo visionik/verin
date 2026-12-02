@@ -305,6 +305,9 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         prog.contracts.push(d);
+      } else if (this.isKeyword("edge") && this.peek(1).kind === "ident" && this.peek(2).kind === "=") {
+        pendingDoc = undefined;
+        prog.edges.push(this.parseEdgeDefDecl());
       } else if (this.isKeyword("has") && this.peek(1).kind === "ident") {
         pendingDoc = undefined;
         this.advance();
@@ -972,15 +975,38 @@ class Parser {
         const args: Expr[] = [];
         const namedArgs: Array<{ name: string; value: Expr }> = [];
         if (this.check("(")) this.parseCallArgs(args, namedArgs);
-        let replicas = 1;
+        let replicas: number | "auto" = 1;
         if (this.check("*")) {
           this.advance();
-          replicas = Number(this.expect("int").value);
+          if (this.isKeyword("auto")) {
+            this.advance();
+            replicas = "auto";
+          } else {
+            const rTok = this.expect("int");
+            replicas = Number(rTok.value);
+            if (!Number.isInteger(replicas) || replicas < 1) {
+              throw new ParseError(`Replica count must be a positive integer or 'auto', got '${rTok.value}'`, rTok.span);
+            }
+          }
         }
+        let withCaps: Array<{ key: string; value: Expr }> | undefined;
         let withPolicy: PolicyRef | undefined;
-        if (this.isKeyword("under")) {
-          this.advance();
-          withPolicy = this.parsePolicyRef();
+        while (true) {
+          if (!withCaps && this.isKeyword("with") && this.peek(1).kind === "{") {
+            this.advance();
+            withCaps = this.parseRecordEntries().map(({ key, value }) => ({ key, value }));
+          } else if (!withPolicy && this.isKeyword("under")) {
+            this.advance();
+            withPolicy = this.parsePolicyRef();
+          } else if (
+            this.check("newline") &&
+            ((!withCaps && this.peek(1).kind === "ident" && this.peek(1).value === "with" && this.peek(2).kind === "{") ||
+              (!withPolicy && this.peek(1).kind === "ident" && this.peek(1).value === "under"))
+          ) {
+            this.advance();
+          } else {
+            break;
+          }
         }
         nodes.push({
           name: nTok.value,
@@ -988,11 +1014,12 @@ class Parser {
           args,
           namedArgs,
           replicas,
+          withCaps,
           withPolicy,
           span: nTok.span,
         });
       } else {
-        // Wire: `node[.port] <verb|>>|~>|<-> target1[, target2] [under Policy]`
+        // Wire: `node[.port] <verb|>>|~>|<-> target1[, target2] [: EdgeType] [under Policy]`
         const from = this.parsePortRef();
         const verb = this.parseEdgeVerb();
         const targets: PortRef[] = [this.parsePortRef()];
@@ -1000,12 +1027,20 @@ class Parser {
           this.advance();
           targets.push(this.parsePortRef());
         }
+        let edgeTypeName: string | undefined;
         let policyRef: PolicyRef | undefined;
-        if (this.isKeyword("under")) {
-          this.advance();
-          policyRef = this.parsePolicyRef();
+        while (true) {
+          if (!edgeTypeName && this.check(":")) {
+            this.advance();
+            edgeTypeName = this.expect("ident").value;
+          } else if (!policyRef && this.isKeyword("under")) {
+            this.advance();
+            policyRef = this.parsePolicyRef();
+          } else {
+            break;
+          }
         }
-        wires.push({ from, verb, targets, policyRef, config: [], span: from.span });
+        wires.push({ from, verb, targets, edgeTypeName, policyRef, config: [], span: from.span });
       }
       this.skipSeps();
     }
