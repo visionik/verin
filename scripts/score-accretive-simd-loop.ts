@@ -688,6 +688,51 @@ const registry = acc.defineBets({
     evidence:
       "Safe WASM (18 edge lengths 0..131 bit-exact with Fast i64 WASM + 9/9 tests pass): xxh64_4KB 571,151.3 -> 732.9 ns/rep (779.30x, 5.59 GB/s); xxh64_64B 22,678.9 -> 43.9 ns/rep (516.60x, 1.46 GB/s); crc32c_4KB 343,107.4 -> 5,895.4 ns/rep (58.20x, 695 MB/s); crc32_4KB 281,564.4 -> 5,962.1 ns/rep (47.23x, 687 MB/s).",
   },
+  bet167_3engine_bsearch_heap_and_simd_reverse: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding Safe-WASM linear-memory lm_tbuf_bsearch, lm_tbuf_heap_push/pop, and v128 i8x16.swizzle lm_reverse (eliminating O(N^2) JS copies), C runtime AVX2/SSE2/WASM-SIMD128 TypedBuf reversal (also fixing a pre-existing Fast/LLVM tbuf.reverse() parity bug) with zero redundant memset and specialized i32/f64/u32 bsearch/heap kernels, and direct zero-alloc LLVM/Fast WASM heap.push/pop and unboxed i64 bsearch eliminates host boundary and allocation overhead across all 3 engines.",
+    metric: "bsearchNs, heapSortNs, reverseThroughputGBs, crossEngineParity",
+    evidence:
+      "3-engine bit-exact parity (22/22 tests pass, portable -Werror clean): bsearch4K Safe 8,152,223 -> 5,934.2 ns (1,373.77x), LLVM 5,726.6 -> 2,973.2 ns (1.93x); strReverse4K Safe 121,246.6 -> 897.2 ns (135.14x, 4.56 GB/s); heapSort512 Safe 28,003,835 -> 283,183 ns (98.89x), Fast 351,778 -> 42,837 ns (8.21x), LLVM 280,846 -> 37,667 ns (7.46x); tbufReverse4K fixed broken Fast/LLVM parity (0 -> 8190), Safe 4,371 ns (3.75 GB/s).",
+  },
+  bet168_safe_wasm_swar_parse_int_hex_and_zero_call_null: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Implementing Lemire/Mula 8-digit SWAR i64 lm_str_parse_dec and 1..13-digit lm_str_parse_hex in Safe WASM plus lowering boxed `x == null` / `x != null` to 1-instruction `i32.eqz` / `i32.ne 0` (handle 0 is exclusively null/undefined) eliminates JS host calls and regex parsing overhead.",
+    metric: "safeWasmParseNs, crossEngineParity",
+    evidence:
+      "Safe WASM (20/20 edge cases 3-engine bit-exact parity, 34/34 tests pass including <10KB TCP HTTP binary check): parseHexBatch 7,503.0 -> 895.1 ns (8.38x); parseU64Batch 3,902.3 -> 648.8 ns (6.01x); parseI64Batch 6,056.8 -> 1,323.0 ns (4.58x).",
+  },
+  bet169_safe_fast_wasm_f32x4_autovec_pminmax_u8diff_and_f64cmp_fix: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding f32[] loop hoisting (ek=8) and 8-wide f32x4 SIMD auto-vectorization (SAXPY, elementwise, scale, full-f64-precision f64x2.promote_low_f32x4 sum/dot, copy/fill, ReLU/clamp, min/max, bitselect threshold), upgrading f32x4/f64x2 ReLU/min/max to 1-instruction pmin/pmax, adding 32B/iter 2-array u8[] equal/diff count, and fixing the latent f64CmpOp opcode bug (0x41..0x46 -> 0x47..0x4c) delivers massive single-precision float and diff-count speedups in both Safe and Fast WASM.",
+    metric: "f32SimdSpeedup, u8DiffNs, f64ThreshExactParity",
+    evidence:
+      "Safe & Fast WASM 3-engine parity (34/34 tests pass; fixed live f64ThreshExact bug safe=0/fast=0 -> 7/7 matching llvm=7): f32Thresh4K Fast 56,854.7 -> 1,370.3 ns (41.49x), Safe 106,214.4 -> 3,398.7 ns (31.25x); f32ScaleCopy4K Safe 259,175.8 -> 7,009.4 ns (36.98x), Fast 129,495.0 -> 3,672.4 ns (35.26x); f32ReluMax4K Fast 50,849.3 -> 1,760.2 ns (28.89x), Safe 114,000.3 -> 4,924.0 ns (23.15x); f32Saxpy4K Fast 73,020.3 -> 2,835.5 ns (25.75x), Safe 137,382.1 -> 5,645.4 ns (24.34x); f32Sum4K Safe 57,517.2 -> 2,067.8 ns (27.82x), Fast 24,741.2 -> 1,968.3 ns (12.57x); f32Dot4K Safe 90,982.9 -> 4,667.9 ns (19.49x), Fast 45,948.1 -> 3,844.0 ns (11.95x); u8Diff4K Safe 21,552.6 -> 834.9 ns (25.81x, 12.8 GB/s steady), Fast 4,351.4 -> 1,156.9 ns (3.76x).",
+  },
+  bet170_wasm_i32x4_bitwise_cidr_autovec_and_branchless_std_ip: {
+    status: "accretive",
+    default: true,
+    hypothesis:
+      "Adding a general 8-wide i32x4 bitwise-mask/CIDR/2-array count auto-vectorizer in Safe and Fast WASM (evaluating arbitrary &, |, ^ trees over hoisted u32[]/i32[] arrays and scalars via v128.and/or/xor + i32x4.eq/ne + i32x4.bitmask + popcnt) and rewriting std/ip cidrV6MatchCount as a single branchless .bor(...) expression closes the 5x-24x WASM-vs-LLVM CIDR table gap while preserving full LLVM AVX2 vectorization.",
+    metric: "cidrV4Ns, cidrV6Ns, crossEngineParity",
+    evidence:
+      "3-engine parity across 4096-rule CIDR tables (28/28 tests pass including high-bit IPv4 & 8-array IPv6 stdlib tests): cidrV6Bench Safe 59,507.0 -> 4,853.2 ns (12.26x), Fast 23,765.3 -> 4,520.3 ns (5.26x), LLVM 3,137.6 -> 3,127.0 ns (0% regression); cidrV4Bench Safe 20,566.5 -> 2,334.5 ns (8.81x), Fast 4,438.8 -> 1,739.7 ns (2.55x), LLVM 868.7 -> 827.1 ns (1.05x).",
+  },
+  bet170b_std_path_norm_simd_find_slash_reverted: {
+    status: "reverted",
+    default: false,
+    hypothesis:
+      "Calling SIMD p.find(\"/\", i) inside packages/std/path.verin norm() on remaining spans >= 16..64 bytes would accelerate 245B POSIX path normalization across all 3 engines.",
+    metric: "pathNormShortNs, pathNormLong245Ns",
+    evidence:
+      "REJECTED & REVERTED: Speeded up Safe WASM pathNormLong245 (100,022 -> 81,724 ns, 1.22x) and Fast WASM pathNormLong245 (6,694 -> 4,683 ns, 1.43x), but REGRESSED LLVM Native pathNormLong245 (1,345 -> 1,544 ns, -13%) and Fast WASM pathNormShort (1,125 -> 1,464 ns, -23%) because POSIX path segments average ~10 bytes where verin_str_index_of call setup costs more than inline byte scanning. Reverted cleanly.",
+  },
 });
 
 const md = acc.renderLedgerMarkdown(registry, {
