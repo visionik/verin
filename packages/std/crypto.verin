@@ -6,6 +6,146 @@ const CRYPTO_HEX_LUT: bytes = bytes.hex.decode(<<<hex
 30313233343536373839616263646566
 hex>>>)
 
+const SHA256_K: bytes = bytes.hex.decode(<<<hex
+982f8a4291443771cffbc0b5a5dbb5e95bc25639f111f159a4823f92d55e1cab
+98aa07d8015b8312be853124c37d0c55745dbe72feb1de80a706dc9b74f19bc1
+c1699be48647beefc69dc10fcca10c246f2ce92daa84744adca9b05cda88f976
+52513e986dc631a8c82703b0c77f59bff30be0c64791a7d55163ca0667292914
+850ab72738211b2efc6d2c4d130d385354730a65bb0a6a762ec9c281852c7292
+a1e8bfa24b661aa8708b4bc2a3516cc719e892d1240699d685350ef470a06a10
+16c1a419086c371e4c774827b5bcb034b30c1c394aaad84e4fca9c5bf36f2e68
+ee828f746f63a5781478c8840802c78cfaffbe90eb6c50a4f7a3f9bef27871c6
+hex>>>)
+
+/// Raw 32-byte FIPS 180-4 SHA-256 digest (zero-escape stack `w`/`wk`, `u32x4` SIMD schedule, 8x unrolled `u32` `rotr` rounds).
+export pure fn sha256Bytes(input: any): bytes {
+  data = bytes(input)
+  len = data.len
+  mainEnd = len.and(-64)
+  rem = len - mainEnd
+  total = rem + 9 <= 64 ? 64 : 128
+  tail = u8[128]
+  j = 0
+  while j + 16 <= rem {
+    u8x16.load(data, mainEnd + j).store(tail, j)
+    j += 16
+  }
+  while j < rem {
+    tail[j] = data[mainEnd + j]
+    j += 1
+  }
+  tail[rem] = 128
+  hi = math.floor(len / 536870912)
+  lo = len.shl(3)
+  tail[total - 8] = hi.shr.u(24).and(255)
+  tail[total - 7] = hi.shr.u(16).and(255)
+  tail[total - 6] = hi.shr.u(8).and(255)
+  tail[total - 5] = hi.and(255)
+  tail[total - 4] = lo.shr.u(24).and(255)
+  tail[total - 3] = lo.shr.u(16).and(255)
+  tail[total - 2] = lo.shr.u(8).and(255)
+  tail[total - 1] = lo.and(255)
+
+  h0: u32 = 1779033703
+  h1: u32 = 3144134277
+  h2: u32 = 1013904242
+  h3: u32 = 2773480762
+  h4: u32 = 1359893119
+  h5: u32 = 2600822924
+  h6: u32 = 528734635
+  h7: u32 = 1541459225
+
+  wk = u32[64]
+  bswap: u8x16 = u8x16(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)
+  z0: u32x4 = u32x4.zero()
+
+  for phase in 0..2 {
+    lim = phase == 0 ? mainEnd : total
+    off = 0
+    while off + 64 <= lim {
+      // Words 0..15: 4-register u32x4 (zero w[] array!) + hardware vpshufb/swizzle byte-swap
+      w0: u32x4 = z0; w1: u32x4 = z0; w2: u32x4 = z0; w3: u32x4 = z0
+      if phase == 0 {
+        w0 = u8x16.load(data, off).swizzle(bswap).as.u32x4()
+        w1 = u8x16.load(data, off + 16).swizzle(bswap).as.u32x4()
+        w2 = u8x16.load(data, off + 32).swizzle(bswap).as.u32x4()
+        w3 = u8x16.load(data, off + 48).swizzle(bswap).as.u32x4()
+      } else {
+        w0 = u8x16.load(tail, off).swizzle(bswap).as.u32x4()
+        w1 = u8x16.load(tail, off + 16).swizzle(bswap).as.u32x4()
+        w2 = u8x16.load(tail, off + 32).swizzle(bswap).as.u32x4()
+        w3 = u8x16.load(tail, off + 48).swizzle(bswap).as.u32x4()
+      }
+      (w0 + u8x16.load(SHA256_K, 0).as.u32x4()).store(wk, 0)
+      (w1 + u8x16.load(SHA256_K, 16).as.u32x4()).store(wk, 4)
+      (w2 + u8x16.load(SHA256_K, 32).as.u32x4()).store(wk, 8)
+      (w3 + u8x16.load(SHA256_K, 48).as.u32x4()).store(wk, 12)
+
+      // Words 16..63: pure 4-register u32x4 message schedule (zero w[] loads/stores!)
+      for gi in 4..16 {
+        i = gi.shl(2)
+        v15: u32x4 = w0.slide(w1, 1)
+        s0: u32x4 = v15.shr.u(7).or(v15.shl(25)).xor(v15.shr.u(18).or(v15.shl(14))).xor(v15.shr.u(3))
+        base: u32x4 = w0 + s0 + w2.slide(w3, 1)
+
+        v2a: u32x4 = w3.slide(z0, 2)
+        s1a: u32x4 = v2a.shr.u(17).or(v2a.shl(15)).xor(v2a.shr.u(19).or(v2a.shl(13))).xor(v2a.shr.u(10))
+        wLo: u32x4 = base + s1a
+
+        v2b: u32x4 = z0.slide(wLo, 2)
+        s1b: u32x4 = v2b.shr.u(17).or(v2b.shl(15)).xor(v2b.shr.u(19).or(v2b.shl(13))).xor(v2b.shr.u(10))
+        wn: u32x4 = wLo + s1b
+        (wn + u8x16.load(SHA256_K, i.shl(2)).as.u32x4()).store(wk, i)
+        w0 = w1; w1 = w2; w2 = w3; w3 = wn
+      }
+
+      // 64 rounds (8x unrolled) on native 32-bit GPRs with single-cycle rotr/wrap.add
+      a: u32 = h0; b: u32 = h1; c: u32 = h2; d: u32 = h3
+      e: u32 = h4; f: u32 = h5; g: u32 = h6; h: u32 = h7
+      t1: u32 = 0
+      for rg in 0..8 {
+        r = rg.shl(3)
+        t1 = h.wrap.add(e.rotr(6).xor(e.rotr(11)).xor(e.rotr(25))).wrap.add(f.xor(g).and(e).xor(g)).wrap.add(wk[r])
+        d = d.wrap.add(t1); h = t1.wrap.add(a.rotr(2).xor(a.rotr(13)).xor(a.rotr(22))).wrap.add(a.and(b).or(c.and(a.or(b))))
+
+        t1 = g.wrap.add(d.rotr(6).xor(d.rotr(11)).xor(d.rotr(25))).wrap.add(e.xor(f).and(d).xor(f)).wrap.add(wk[r + 1])
+        c = c.wrap.add(t1); g = t1.wrap.add(h.rotr(2).xor(h.rotr(13)).xor(h.rotr(22))).wrap.add(h.and(a).or(b.and(h.or(a))))
+
+        t1 = f.wrap.add(c.rotr(6).xor(c.rotr(11)).xor(c.rotr(25))).wrap.add(d.xor(e).and(c).xor(e)).wrap.add(wk[r + 2])
+        b = b.wrap.add(t1); f = t1.wrap.add(g.rotr(2).xor(g.rotr(13)).xor(g.rotr(22))).wrap.add(g.and(h).or(a.and(g.or(h))))
+
+        t1 = e.wrap.add(b.rotr(6).xor(b.rotr(11)).xor(b.rotr(25))).wrap.add(c.xor(d).and(b).xor(d)).wrap.add(wk[r + 3])
+        a = a.wrap.add(t1); e = t1.wrap.add(f.rotr(2).xor(f.rotr(13)).xor(f.rotr(22))).wrap.add(f.and(g).or(h.and(f.or(g))))
+
+        t1 = d.wrap.add(a.rotr(6).xor(a.rotr(11)).xor(a.rotr(25))).wrap.add(b.xor(c).and(a).xor(c)).wrap.add(wk[r + 4])
+        h = h.wrap.add(t1); d = t1.wrap.add(e.rotr(2).xor(e.rotr(13)).xor(e.rotr(22))).wrap.add(e.and(f).or(g.and(e.or(f))))
+
+        t1 = c.wrap.add(h.rotr(6).xor(h.rotr(11)).xor(h.rotr(25))).wrap.add(a.xor(b).and(h).xor(b)).wrap.add(wk[r + 5])
+        g = g.wrap.add(t1); c = t1.wrap.add(d.rotr(2).xor(d.rotr(13)).xor(d.rotr(22))).wrap.add(d.and(e).or(f.and(d.or(e))))
+
+        t1 = b.wrap.add(g.rotr(6).xor(g.rotr(11)).xor(g.rotr(25))).wrap.add(h.xor(a).and(g).xor(a)).wrap.add(wk[r + 6])
+        f = f.wrap.add(t1); b = t1.wrap.add(c.rotr(2).xor(c.rotr(13)).xor(c.rotr(22))).wrap.add(c.and(d).or(e.and(c.or(d))))
+
+        t1 = a.wrap.add(f.rotr(6).xor(f.rotr(11)).xor(f.rotr(25))).wrap.add(g.xor(h).and(f).xor(h)).wrap.add(wk[r + 7])
+        e = e.wrap.add(t1); a = t1.wrap.add(b.rotr(2).xor(b.rotr(13)).xor(b.rotr(22))).wrap.add(b.and(c).or(d.and(b.or(c))))
+      }
+      h0 = h0.wrap.add(a); h1 = h1.wrap.add(b); h2 = h2.wrap.add(c); h3 = h3.wrap.add(d)
+      h4 = h4.wrap.add(e); h5 = h5.wrap.add(f); h6 = h6.wrap.add(g); h7 = h7.wrap.add(h)
+      off += 64
+    }
+  }
+
+  out = u8[32]
+  u32x4(h0, h1, h2, h3).as.u8x16().swizzle(bswap).store(out, 0)
+  u32x4(h4, h5, h6, h7).as.u8x16().swizzle(bswap).store(out, 16)
+  return out
+}
+
+/// FIPS 180-4 SHA-256 cryptographic hash returning 64-char lowercase hex (pure Verin SIMD, zero C calls!).
+export pure fn sha256(input: any): str {
+  return bytesToHex(sha256Bytes(input))
+}
+
 const SHA512_K: bytes = bytes.hex.decode(<<<hex
 22ae28d7982f8a42cd65ef23914437712f3b4deccffbc0b5bcdb8981a5dbb5e9
 38b548f35bc2563919d005b6f111f1599b4f19afa4823f9218816ddad55e1cab
@@ -209,7 +349,7 @@ export fn hmacSha256Bytes(keyIn: any, msgIn: any): bytes {
   k0: u8x32 = u8x32.zero()
   k1: u8x32 = u8x32.zero()
   if kl > 64 {
-    kh = crypto.sha256.bytes(key)
+    kh = sha256Bytes(key)
     k0 = u8x32.load(kh, 0)
   } else {
     k0 = u8x32.load.pad(key, 0)
@@ -222,13 +362,13 @@ export fn hmacSha256Bytes(keyIn: any, msgIn: any): bytes {
   k0.xor(v36).store(inBuf, 0)
   k1.xor(v36).store(inBuf, 32)
   if ml > 0 { copyBytes(inBuf, 64, msg, 0, ml) }
-  inner = crypto.sha256.bytes(inBuf)
+  inner = sha256Bytes(inBuf)
 
   outBuf = u8[96]
   k0.xor(v5c).store(outBuf, 0)
   k1.xor(v5c).store(outBuf, 32)
   u8x32.load(inner, 0).store(outBuf, 64)
-  return crypto.sha256.bytes(outBuf)
+  return sha256Bytes(outBuf)
 }
 
 /// RFC 2104 HMAC-SHA256 returning 64-char lowercase hex.
@@ -309,8 +449,8 @@ export fn hkdfSha256(ikmIn: any, saltIn: any, infoIn: any, outLen: int = 32): by
   v36.store(in1, 32)
   if infoLen > 0 { copyBytes(in1, 64, info, 0, infoLen) }
   in1[64 + infoLen] = 1
-  u8x32.load(crypto.sha256.bytes(in1), 0).store(outBuf, 64)
-  prev = crypto.sha256.bytes(outBuf)
+  u8x32.load(sha256Bytes(in1), 0).store(outBuf, 64)
+  prev = sha256Bytes(outBuf)
   take1 = outLen < 32 ? outLen : 32
   copyBytes(out, 0, prev, 0, take1)
   written = take1
@@ -326,8 +466,8 @@ export fn hkdfSha256(ikmIn: any, saltIn: any, infoIn: any, outLen: int = 32): by
     u8x32.load(prev, 0).store(inN, 64)
     inN[96 + infoLen] = ctr
     ctr += 1
-    u8x32.load(crypto.sha256.bytes(inN), 0).store(outBuf, 64)
-    prev = crypto.sha256.bytes(outBuf)
+    u8x32.load(sha256Bytes(inN), 0).store(outBuf, 64)
+    prev = sha256Bytes(outBuf)
     rem = outLen - written
     take = rem < 32 ? rem : 32
     copyBytes(out, written, prev, 0, take)
@@ -343,7 +483,7 @@ fn pbkdf2Sha256Iter1(pw: bytes, salt: bytes, outLen: int): bytes {
   k0: u8x32 = u8x32.zero()
   k1: u8x32 = u8x32.zero()
   if kl > 64 {
-    kh = crypto.sha256.bytes(pw)
+    kh = sha256Bytes(pw)
     k0 = u8x32.load(kh, 0)
   } else {
     k0 = u8x32.load.pad(pw, 0)
@@ -374,9 +514,9 @@ fn pbkdf2Sha256Iter1(pw: bytes, salt: bytes, outLen: int): bytes {
     inBuf[64 + sl + 1] = blk.shr.u(16).and(255)
     inBuf[64 + sl + 2] = blk.shr.u(8).and(255)
     inBuf[64 + sl + 3] = blk.and(255)
-    inner = crypto.sha256.bytes(inBuf)
+    inner = sha256Bytes(inBuf)
     u8x32.load(inner, 0).store(outBuf, 64)
-    u = crypto.sha256.bytes(outBuf)
+    u = sha256Bytes(outBuf)
     rem = outLen - written
     take = rem < 32 ? rem : 32
     copyBytes(out, written, u, 0, take)

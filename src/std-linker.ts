@@ -482,6 +482,8 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "u8.is.ws": { mod: "bytes", fn: "isWs", minArgs: 1, maxArgs: 1 },
   "u8.is.ascii": { mod: "bytes", fn: "isAsciiByte", minArgs: 1, maxArgs: 1 },
   "crypto.eq": { mod: "crypto", fn: "eq", minArgs: 2, maxArgs: 2 },
+  "crypto.sha256": { mod: "crypto", fn: "sha256", minArgs: 1, maxArgs: 1 },
+  "crypto.sha256.bytes": { mod: "crypto", fn: "sha256Bytes", minArgs: 1, maxArgs: 1 },
 };
 
 /**

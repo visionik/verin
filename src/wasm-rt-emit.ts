@@ -2024,7 +2024,8 @@ class WasmFnEmitter {
           const p = e.callee.prop;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(p)) return true;
-          if (e.callee.object.kind === "prop" && BIT_METHODS.has(`${e.callee.object.prop}.${p}`)) return true;
+          if (e.callee.object.kind === "prop" && (BIT_METHODS.has(`${e.callee.object.prop}.${p}`) || (e.callee.object.prop === "wrap" && (p === "add" || p === "sub" || p === "mul")))) return true;
+          if (p === "rotl" || p === "rotr") return true;
           if (p === "shr") return isUnsignedBitwiseExpr(e.callee.object, this.unsignedVars);
           if (p === "xor") return this.isNumeric(e.callee.object) || (e.args.length === 1 && this.isNumeric(e.args[0]!));
           if (BIT_METHODS.has(p)) return true;
@@ -2035,6 +2036,10 @@ class WasmFnEmitter {
         if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 0xffffffff;
         if (isBitwiseE(e)) return true;
         if (e.kind === "ident" && paramNameSet.has(e.name)) return true;
+        if (e.kind === "index" && e.index.kind !== "range" && e.object.kind === "ident") {
+          const el = this.localNumArrays.get(e.object.name);
+          if (el === "u32" || el === "u16" || el === "u8") return true;
+        }
         if (e.kind === "call" && e.callee.kind === "prop" && e.callee.prop === "charCode") return true;
         return false;
       };

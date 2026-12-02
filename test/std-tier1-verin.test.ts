@@ -627,3 +627,59 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("12. Tier 1 packages/std/crypto.verin: FIPS 180-4 SHA-256 (u32x4 SIMD + u32 rotr) & u8x32 crypto.eq across all boundary sizes match OpenSSL on all 3 engines", () => {
+  const src = `
+use crypto
+fn makePat(n: int): bytes {
+  b = u8[n]
+  for i in 0..n { b[i] = (i * 37 + 11).and(255) }
+  return b
+}
+fn flipAt(src: bytes, idx: int): bytes {
+  b = u8[src.len]
+  for i in 0..src.len { b[i] = src[i] }
+  b[idx] = b[idx].xor(1)
+  return b
+}
+fn testSha256AndEq() {
+  rawAbc = crypto.sha256.bytes("abc")
+  p32 = makePat(32)
+  p65 = makePat(65)
+  p15 = makePat(15)
+  eqOk = crypto.eq("", "") &&
+    crypto.eq(p15, makePat(15)) && !crypto.eq(p15, flipAt(p15, 0)) && !crypto.eq(p15, flipAt(p15, 14)) &&
+    crypto.eq(p32, makePat(32)) && !crypto.eq(p32, flipAt(p32, 0)) && !crypto.eq(p32, flipAt(p32, 31)) &&
+    crypto.eq(p65, makePat(65)) && !crypto.eq(p65, flipAt(p65, 64)) && !crypto.eq(p32, p65)
+  return {
+    empty: crypto.sha256(""),
+    abc: crypto.sha256("abc"),
+    s55: crypto.sha256(makePat(55)),
+    s56: crypto.sha256(makePat(56)),
+    s64: crypto.sha256(makePat(64)),
+    s1000: crypto.sha256(makePat(1000)),
+    rawLen: rawAbc.len,
+    raw0: rawAbc[0],
+    raw31: rawAbc[31],
+    eqOk: eqOk
+  }
+}
+state Start { entry { -> Done(testSha256AndEq()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src, 10_000_000);
+  assert.deepEqual(r.safe, {
+    empty: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    abc: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    s55: "2900465fcb533e05a158fd2b3be0e5e3b03740d83060aa3580e0d98a96bf2384",
+    s56: "31454ff48ef36af2f08fd511bdc37d9d5855ac23e992e5ff5445cb6b7674a674",
+    s64: "94eb5de4943613fd048dc93393ab06877405faa39c11f53e9386083339833e7e",
+    s1000: "57799de80e3dd6e2ac4d40c41a150d1662f7f87d0d994776a2fdc37c39b0ea4e",
+    rawLen: 32,
+    raw0: 0xba,
+    raw31: 0xad,
+    eqOk: true,
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});

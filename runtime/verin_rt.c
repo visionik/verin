@@ -6405,15 +6405,7 @@ VerinVal verin_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, const
       return verin_box_f64(floor(lo + u * (hi - lo + 1.0)));
     }
   }
-  if (ns_len == 6 && memcmp(ns, "crypto", 6) == 0) {
-    if (fn_len == 6 && memcmp(fn, "sha256", 6) == 0) {
-      VerinStr* s = verin_val_to_sstr(h, a0);
-      char hex[65];
-      verin_sha256_hex((const uint8_t*)s->ptr, s->len, hex);
-      return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, hex, 64));
-    }
-    // crypto.eq, crypto.hmacSha256 handled by verin_s2_cap_call; crypto.base64Encode/Decode migrated to packages/std/encoding.verin
-  }
+  // crypto.sha256, crypto.sha256.bytes, crypto.eq, crypto.hmacSha256 migrated to packages/std/crypto.verin; crypto.base64* migrated to packages/std/encoding.verin
 #if defined(__GNUC__) || defined(__clang__)
 extern VerinVal verin_posix_cap_call(
   VerinRtHeader* h,

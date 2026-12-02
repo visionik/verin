@@ -13,6 +13,7 @@ import {
   getSimdMaskInfo,
   getSimdTypeInfo,
   getSimdVectorInfo,
+  inferSimdExprType,
   isSimdScalarResultExpr,
   isUnsignedBitwiseExpr,
 } from "./simd.ts";
@@ -1567,7 +1568,8 @@ class LlvmFnBuilder {
         const p = e.callee.prop;
         if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
           ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
-        if (e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u"))) return true;
+        if (e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u") || (e.callee.object.prop === "wrap" && (p === "add" || p === "sub" || p === "mul")))) return true;
+        if (p === "rotl" || p === "rotr") return true;
         if (p === "shr") return isUnsignedBitwiseExpr(e.callee.object, this.unsignedVars);
         if (p === "xor") return this.isNumeric(e.callee.object) || (e.args.length === 1 && this.isNumeric(e.args[0]!));
         if (["and", "or", "not", "band", "bor", "bxor", "bnot", "shl", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
@@ -1578,6 +1580,10 @@ class LlvmFnBuilder {
       if (e.kind === "int") return Number.isInteger(e.value) && e.value >= 0 && e.value <= 0xffffffff;
       if (isBitwiseExpr(e)) return true;
       if (e.kind === "ident" && paramNameSet.has(e.name)) return true;
+      if (e.kind === "index" && e.index.kind !== "range" && e.object.kind === "ident") {
+        const el = this.localNumArrayElem.get(e.object.name);
+        if (el === "u32" || el === "u16" || el === "u8") return true;
+      }
       if (e.kind === "call" && e.callee.kind === "prop" && e.callee.prop === "charCode") return true;
       return false;
     };
@@ -2062,7 +2068,30 @@ class LlvmFnBuilder {
         case "binary": markEscapeExpr(e.left); markEscapeExpr(e.right); break;
         case "unary": case "try": case "try_propagate": case "spread": markEscapeExpr(e.expr); break;
         case "ternary": markEscapeExpr(e.cond); markEscapeExpr(e.thenExpr); markEscapeExpr(e.elseExpr); break;
-        case "call": markEscapeExpr(e.callee); for (const a of e.args) markEscapeExpr(a); for (const na of e.namedArgs) markEscapeExpr(na.value); break;
+        case "call": {
+          // Cycle 42: SIMD `.load`/`.load.pad`/`.store`/`.store.part` never escape their buffer arg (enables zero-alloc stack arrays!).
+          let skipBufArg0 = false;
+          if (e.namedArgs.length === 0 && e.callee.kind === "prop" && e.args.length >= 2 && e.args[0]!.kind === "ident") {
+            const p = e.callee.prop;
+            const obj = e.callee.object;
+            if (p === "load" && obj.kind === "ident" && ALL_SIMD_TYPES.has(obj.name)) {
+              skipBufArg0 = true;
+            } else if (p === "pad" && obj.kind === "prop" && obj.prop === "load" && obj.object.kind === "ident" && ALL_SIMD_TYPES.has(obj.object.name)) {
+              skipBufArg0 = true;
+            } else if (p === "store" && inferSimdExprType(obj, this.simdEnv, this.fnRetSimd)) {
+              skipBufArg0 = true;
+            } else if (p === "part" && obj.kind === "prop" && obj.prop === "store" && inferSimdExprType(obj.object, this.simdEnv, this.fnRetSimd)) {
+              skipBufArg0 = true;
+            }
+          }
+          markEscapeExpr(e.callee);
+          for (let ai = 0; ai < e.args.length; ai++) {
+            if (skipBufArg0 && ai === 0) continue;
+            markEscapeExpr(e.args[ai]!);
+          }
+          for (const na of e.namedArgs) markEscapeExpr(na.value);
+          break;
+        }
         case "list": for (const it of e.items) markEscapeExpr(it); break;
         case "record": for (const en of e.entries) markEscapeExpr(en.value); break;
         case "struct_lit": for (const f of e.entries) markEscapeExpr(f.value); break;
@@ -2651,7 +2680,8 @@ class LlvmFnBuilder {
       if (e.callee.kind === "ident" && (e.callee.name === "u32" || e.callee.name === "u8" || e.callee.name === "u16")) return true;
       if (e.callee.kind === "prop") {
         const p = e.callee.prop;
-        if (e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u"))) return true;
+        if (e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u") || (e.callee.object.prop === "wrap" && (p === "add" || p === "sub" || p === "mul")))) return true;
+        if (p === "rotl" || p === "rotr") return true;
         if (p === "shr") return isUnsignedBitwiseExpr(e.callee.object, this.unsignedVars);
         if (p === "xor") return this.isNumeric(e.callee.object) || (e.args.length === 1 && this.isNumeric(e.args[0]!));
         if (["and", "or", "not", "band", "bor", "bxor", "bnot", "shl", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
