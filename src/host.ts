@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from "node:fs";
 import { resolve, relative, join, basename } from "node:path";
 import type { NodeCapAttenuation } from "./ast.ts";
@@ -2527,6 +2527,10 @@ function createRuntime(
     }
 
     if (ns === "crypto") {
+      if (fn === "randomBytes") {
+        const n = Math.max(0, Math.trunc(Number(args[0] ?? 32)));
+        return new Uint8Array(randomBytes(n));
+      }
       if (fn === "eq") return cryptoEqBytes(toBytes(args[0]), toBytes(args[1]));
       if (fn === "hmac_sha256" || fn === "hmacSha256" || fn === "hmac.sha256") {
         return cryptoHmacSha256Hex(toBytes(args[0]), toBytes(args[1]));

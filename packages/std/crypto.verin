@@ -1451,3 +1451,523 @@ export pure fn chacha20Open(keyIn: any, nonceIn: any, ctIn: any, aadIn: any = nu
   chacha20Xor(key, 1, nonce, ct, out, pl)
   return out
 }
+
+// --- Curve25519: X25519 (RFC 7748) & Ed25519 (RFC 8032) with i64x4 SIMD ---
+// Packed .rodata constants (192B): [0..31: D, 32..63: D2, 64..95: X, 96..127: Y, 128..159: I, 160..191: L]
+const ED25519_CONSTS: bytes = bytes.hex.decode(<<<hex
+a3785913ca4deb75abd841414d0a700098e879777940c78c73fe6f2bee6c0352
+59f1b226949bd6eb56b183829a14e00030d1f3eef2808e19e7fcdf56dcd90624
+1ad5258f602d56c9b2a7259560c72c695cdcd6fd31e2a4c0fe536ecdd3366921
+5866666666666666666666666666666666666666666666666666666666666666
+b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b
+edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010
+hex>>>)
+
+/// Serial carry pass for 16-limb `fe` in `i32[]` (used only in `fePack`).
+pure fn feCarSerial(ws: i32[], o: int) {
+  for i in 0..15 {
+    v = ws[o + i] + 65536
+    c = v.shr(16)
+    ws[o + i + 1] = ws[o + i + 1] + c - 1
+    ws[o + i] = v - c.shl(16)
+  }
+  v15 = ws[o + 15] + 65536
+  c15 = v15.shr(16)
+  ws[o] = ws[o] + 38 * (c15 - 1)
+  ws[o + 15] = v15 - c15.shl(16)
+}
+
+/// Constant-time conditional swap of two 16-limb `fe` values using `i32x4` SIMD (`b` is 0 or 1).
+pure fn feSel(ws: i32[], p: int, q: int, b: int) {
+  if p < 0 || q < 0 || p + 16 > ws.len || q + 16 > ws.len { return }
+  vc: i32x4 = i32x4.zero() - i32x4.splat(b)
+  vp0: i32x4 = i32x4.load(ws, p); vq0: i32x4 = i32x4.load(ws, q); vt0: i32x4 = vc.and(vp0.xor(vq0))
+  vp0.xor(vt0).store(ws, p); vq0.xor(vt0).store(ws, q)
+  vp1: i32x4 = i32x4.load(ws, p + 4); vq1: i32x4 = i32x4.load(ws, q + 4); vt1: i32x4 = vc.and(vp1.xor(vq1))
+  vp1.xor(vt1).store(ws, p + 4); vq1.xor(vt1).store(ws, q + 4)
+  vp2: i32x4 = i32x4.load(ws, p + 8); vq2: i32x4 = i32x4.load(ws, q + 8); vt2: i32x4 = vc.and(vp2.xor(vq2))
+  vp2.xor(vt2).store(ws, p + 8); vq2.xor(vt2).store(ws, q + 8)
+  vp3: i32x4 = i32x4.load(ws, p + 12); vq3: i32x4 = i32x4.load(ws, q + 12); vt3: i32x4 = vc.and(vp3.xor(vq3))
+  vp3.xor(vt3).store(ws, p + 12); vq3.xor(vt3).store(ws, q + 12)
+}
+
+pure fn feAdd(ws: i32[], o: int, a: int, b: int) {
+  if o < 0 || a < 0 || b < 0 || o + 16 > ws.len || a + 16 > ws.len || b + 16 > ws.len { return }
+  (i32x4.load(ws, a) + i32x4.load(ws, b)).store(ws, o)
+  (i32x4.load(ws, a + 4) + i32x4.load(ws, b + 4)).store(ws, o + 4)
+  (i32x4.load(ws, a + 8) + i32x4.load(ws, b + 8)).store(ws, o + 8)
+  (i32x4.load(ws, a + 12) + i32x4.load(ws, b + 12)).store(ws, o + 12)
+}
+
+pure fn feSub(ws: i32[], o: int, a: int, b: int) {
+  if o < 0 || a < 0 || b < 0 || o + 16 > ws.len || a + 16 > ws.len || b + 16 > ws.len { return }
+  (i32x4.load(ws, a) - i32x4.load(ws, b)).store(ws, o)
+  (i32x4.load(ws, a + 4) - i32x4.load(ws, b + 4)).store(ws, o + 4)
+  (i32x4.load(ws, a + 8) - i32x4.load(ws, b + 8)).store(ws, o + 8)
+  (i32x4.load(ws, a + 12) - i32x4.load(ws, b + 12)).store(ws, o + 12)
+}
+
+pure fn feCopy(ws: i32[], o: int, a: int) {
+  if o < 0 || a < 0 || o + 16 > ws.len || a + 16 > ws.len { return }
+  i32x4.load(ws, a).store(ws, o)
+  i32x4.load(ws, a + 4).store(ws, o + 4)
+  i32x4.load(ws, a + 8).store(ws, o + 8)
+  i32x4.load(ws, a + 12).store(ws, o + 12)
+}
+
+pure fn feZero(ws: i32[], o: int) {
+  if o < 0 || o + 16 > ws.len { return }
+  z: i32x4 = i32x4.zero()
+  z.store(ws, o); z.store(ws, o + 4); z.store(ws, o + 8); z.store(ws, o + 12)
+}
+
+pure fn feUnpackAt(ws: i32[], o: int, src: bytes, srcOff: int) {
+  for i in 0..16 {
+    ws[o + i] = src[srcOff + i * 2] + src[srcOff + i * 2 + 1].shl(8)
+  }
+  ws[o + 15] = ws[o + 15].and(32767)
+}
+
+pure fn fePack(out: bytes, outOff: int, ws: i32[], nOff: int) {
+  tmp = i32[32]
+  i32x4.load(ws, nOff).store(tmp, 0)
+  i32x4.load(ws, nOff + 4).store(tmp, 4)
+  i32x4.load(ws, nOff + 8).store(tmp, 8)
+  i32x4.load(ws, nOff + 12).store(tmp, 12)
+  feCarSerial(tmp, 0); feCarSerial(tmp, 0); feCarSerial(tmp, 0)
+  for j in 0..2 {
+    tmp[16] = tmp[0] - 65517
+    for i in 1..15 {
+      prev = tmp[16 + i - 1]
+      tmp[16 + i] = tmp[i] - 65535 - prev.shr(16).and(1)
+      tmp[16 + i - 1] = prev.and(65535)
+    }
+    tmp[31] = tmp[15] - 32767 - tmp[30].shr(16).and(1)
+    b = tmp[31].shr(16).and(1)
+    tmp[30] = tmp[30].and(65535)
+    feSel(tmp, 0, 16, 1 - b)
+  }
+  for i in 0..16 {
+    v = tmp[i]
+    out[outOff + i * 2] = v.and(255)
+    out[outOff + i * 2 + 1] = v.shr.u(8).and(255)
+  }
+}
+
+/// Pure-register `i32x4 -> i64x4` SIMD field multiply mod `2^255 - 19` (ZERO scratch memory, single-cycle `vpmuldq` + unsigned `vpsrlq` carry!).
+pure fn feMul(ws: i32[], o: int, a: int, b: int) {
+  if o < 0 || a < 0 || b < 0 || o + 16 > ws.len || a + 16 > ws.len || b + 16 > ws.len { return }
+  r0: i32x4 = i32x4.load(ws, b)
+  r1: i32x4 = i32x4.load(ws, b + 4)
+  r2: i32x4 = i32x4.load(ws, b + 8)
+  r3: i32x4 = i32x4.load(ws, b + 12)
+  v38: i32x4 = i32x4.splat(38)
+
+  t0: i64x4 = i64x4.zero(); t1: i64x4 = i64x4.zero()
+  t2: i64x4 = i64x4.zero(); t3: i64x4 = i64x4.zero()
+
+  // Unrolled 16 steps (zero inner loop, zero fuel ticks/bounds checks inside feMul!)
+  ag: i32x4 = i32x4.load(ws, a)
+  va: i64x4 = i32x4.splat(ag[0]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3: i32x4 = r3 * v38; n0: i32x4 = w3.slide(r0, 3); n1: i32x4 = r0.slide(r1, 3); n2: i32x4 = r1.slide(r2, 3); n3: i32x4 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[1]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[2]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[3]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+
+  ag = i32x4.load(ws, a + 4)
+  va = i32x4.splat(ag[0]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[1]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[2]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[3]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+
+  ag = i32x4.load(ws, a + 8)
+  va = i32x4.splat(ag[0]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[1]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[2]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[3]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+
+  ag = i32x4.load(ws, a + 12)
+  va = i32x4.splat(ag[0]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[1]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[2]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+  w3 = r3 * v38; n0 = w3.slide(r0, 3); n1 = r0.slide(r1, 3); n2 = r1.slide(r2, 3); n3 = r2.slide(r3, 3); r0 = n0; r1 = n1; r2 = n2; r3 = n3
+  va = i32x4.splat(ag[3]).to.i64()
+  t0 = t0 + va * r0.to.i64(); t1 = t1 + va * r1.to.i64(); t2 = t2 + va * r2.to.i64(); t3 = t3 + va * r3.to.i64()
+
+  // 2x biased unsigned parallel carry reduction (single-cycle vpsrlq + vpand, zero signed 64-bit shr!)
+  // Bias = 2^52 guarantees s = t + Bias > 0; (s & 0xffff) + ((s >> 16) - 2^36) * 2^16 == t identically!
+  vBias: i64x4 = i64x4.splat(4503599627370496)
+  vBiasSh: i64x4 = i64x4.splat(68719476736)
+  vMask16: i64x4 = i64x4.splat(65535)
+
+  // Pass 1
+  s0: i64x4 = t0 + vBias; cm0: i64x4 = s0.shr.u(16) - vBiasSh; t0 = s0.and(vMask16)
+  s1: i64x4 = t1 + vBias; cm1: i64x4 = s1.shr.u(16) - vBiasSh; t1 = s1.and(vMask16)
+  s2: i64x4 = t2 + vBias; cm2: i64x4 = s2.shr.u(16) - vBiasSh; t2 = s2.and(vMask16)
+  s3: i64x4 = t3 + vBias; cm3: i64x4 = s3.shr.u(16) - vBiasSh; t3 = s3.and(vMask16)
+  t0 = t0 + i64x4(0, 0, 0, cm3[3] * 38).slide(cm0, 3)
+  t1 = t1 + cm0.slide(cm1, 3)
+  t2 = t2 + cm1.slide(cm2, 3)
+  t3 = t3 + cm2.slide(cm3, 3)
+
+  // Pass 2
+  s0 = t0 + vBias; cm0 = s0.shr.u(16) - vBiasSh; t0 = s0.and(vMask16)
+  s1 = t1 + vBias; cm1 = s1.shr.u(16) - vBiasSh; t1 = s1.and(vMask16)
+  s2 = t2 + vBias; cm2 = s2.shr.u(16) - vBiasSh; t2 = s2.and(vMask16)
+  s3 = t3 + vBias; cm3 = s3.shr.u(16) - vBiasSh; t3 = s3.and(vMask16)
+  t0 = t0 + i64x4(0, 0, 0, cm3[3] * 38).slide(cm0, 3)
+  t1 = t1 + cm0.slide(cm1, 3)
+  t2 = t2 + cm1.slide(cm2, 3)
+  t3 = t3 + cm2.slide(cm3, 3)
+
+  t0.to.i32().store(ws, o); t1.to.i32().store(ws, o + 4)
+  t2.to.i32().store(ws, o + 8); t3.to.i32().store(ws, o + 12)
+  // Final 2-limb scalar carry on o[0] -> o[1] -> o[2] keeps EVERY limb strictly <= 2^19!
+  v0 = ws[o] + 65536; c0s = v0.shr(16); ws[o] = v0 - c0s.shl(16)
+  v1 = ws[o + 1] + c0s - 1 + 65536; c1s = v1.shr(16); ws[o + 1] = v1 - c1s.shl(16)
+  ws[o + 2] = ws[o + 2] + c1s - 1
+}
+
+pure fn feInv(ws: i32[], o: int, inp: int, cOff: int) {
+  feCopy(ws, cOff, inp)
+  a = 253
+  while a >= 0 {
+    feMul(ws, cOff, cOff, cOff)
+    if a != 2 && a != 4 { feMul(ws, cOff, cOff, inp) }
+    a -= 1
+  }
+  feCopy(ws, o, cOff)
+}
+
+pure fn fePow2523(ws: i32[], o: int, inp: int, cOff: int) {
+  feCopy(ws, cOff, inp)
+  a = 250
+  while a >= 0 {
+    feMul(ws, cOff, cOff, cOff)
+    if a != 1 { feMul(ws, cOff, cOff, inp) }
+    a -= 1
+  }
+  feCopy(ws, o, cOff)
+}
+
+/// RFC 7748 X25519 scalar multiplication (`q = n * p`) with single-arena zero-inner-alloc `i32x4`/`i64x4` SIMD.
+pure fn x25519Scalarmult(n: bytes, p: bytes): bytes {
+  z = u8[32]
+  u8x32.load(n, 0).store(z, 0)
+  z[0] = z[0].and(248)
+  z[31] = z[31].and(127).or(64)
+
+  // Flat workspace: [0:x, 16:a, 32:b, 48:c, 64:d, 80:e, 96:f, 112:k121665, 128:invTmp]
+  ws = i32[144]
+  ws[16] = 1
+  ws[64] = 1
+  ws[112] = 56129
+  ws[113] = 1
+  feUnpackAt(ws, 0, p, 0)
+  feCopy(ws, 32, 0)
+
+  i = 254
+  while i >= 0 {
+    r = z[i.shr.u(3)].shr.u(i.and(7)).and(1)
+    feSel(ws, 16, 32, r); feSel(ws, 48, 64, r)
+    feAdd(ws, 80, 16, 48); feSub(ws, 16, 16, 48)
+    feAdd(ws, 48, 32, 64); feSub(ws, 32, 32, 64)
+    feMul(ws, 64, 80, 80); feMul(ws, 96, 16, 16)
+    feMul(ws, 16, 48, 16); feMul(ws, 48, 32, 80)
+    feAdd(ws, 80, 16, 48); feSub(ws, 16, 16, 48)
+    feMul(ws, 32, 16, 16); feSub(ws, 48, 64, 96)
+    feMul(ws, 16, 48, 112); feAdd(ws, 16, 16, 64)
+    feMul(ws, 48, 48, 16); feMul(ws, 16, 64, 96)
+    feMul(ws, 64, 32, 0); feMul(ws, 32, 80, 80)
+    feSel(ws, 16, 32, r); feSel(ws, 48, 64, r)
+    i -= 1
+  }
+  feInv(ws, 48, 48, 128)
+  feMul(ws, 16, 16, 48)
+  q = u8[32]
+  fePack(q, 0, ws, 16)
+  return q
+}
+
+/// RFC 7748 X25519 ephemeral keypair generation (`{ publicKey, secretKey }`).
+export fn x25519Keygen(): record {
+  sk = crypto.randomBytes(32)
+  base = u8[32]
+  base[0] = 9
+  pk = x25519Scalarmult(sk, base)
+  return { publicKey: pk, secretKey: sk }
+}
+
+/// RFC 7748 X25519 Diffie-Hellman shared secret (32 bytes), or `null` if key lengths != 32.
+export pure fn x25519Shared(skIn: any, pkIn: any): any {
+  sk = bytes(skIn)
+  pk = bytes(pkIn)
+  if sk.len != 32 || pk.len != 32 { return null }
+  return x25519Scalarmult(sk, pk)
+}
+
+/// Ed25519 extended twisted Edwards point addition `p += q` using pre-allocated workspace scratch `tmp` (9 fe slots = 144 i32s).
+pure fn edAdd(ws: i32[], p: int, q: int, tmp: int, d2: int) {
+  a = tmp; b = tmp + 16; c = tmp + 32; d = tmp + 48; t = tmp + 64
+  e = tmp + 80; f = tmp + 96; g = tmp + 112; h = tmp + 128
+  feSub(ws, a, p + 16, p); feSub(ws, t, q + 16, q); feMul(ws, a, a, t)
+  feAdd(ws, b, p, p + 16); feAdd(ws, t, q, q + 16); feMul(ws, b, b, t)
+  feMul(ws, c, p + 48, q + 48); feMul(ws, c, c, d2)
+  feMul(ws, d, p + 32, q + 32); feAdd(ws, d, d, d)
+  feSub(ws, e, b, a); feSub(ws, f, d, c); feAdd(ws, g, d, c); feAdd(ws, h, b, a)
+  feMul(ws, p, e, f); feMul(ws, p + 16, h, g)
+  feMul(ws, p + 32, g, f); feMul(ws, p + 48, e, h)
+}
+
+pure fn edCswap(ws: i32[], p: int, q: int, b: int) {
+  feSel(ws, p, q, b)
+  feSel(ws, p + 16, q + 16, b)
+  feSel(ws, p + 32, q + 32, b)
+  feSel(ws, p + 48, q + 48, b)
+}
+
+pure fn edScalarmult(ws: i32[], p: int, q: int, s: bytes, sOff: int, tmp: int, d2: int) {
+  feZero(ws, p); feZero(ws, p + 16); feZero(ws, p + 32); feZero(ws, p + 48)
+  ws[p + 16] = 1
+  ws[p + 32] = 1
+  i = 255
+  while i >= 0 {
+    b = s[sOff + i.shr.u(3)].shr.u(i.and(7)).and(1)
+    edCswap(ws, p, q, b)
+    edAdd(ws, q, p, tmp, d2)
+    edAdd(ws, p, p, tmp, d2)
+    edCswap(ws, p, q, b)
+    i -= 1
+  }
+}
+
+pure fn edScalarbase(ws: i32[], p: int, q: int, s: bytes, sOff: int, tmp: int, d2: int) {
+  feUnpackAt(ws, q, ED25519_CONSTS, 64)
+  feUnpackAt(ws, q + 16, ED25519_CONSTS, 96)
+  feZero(ws, q + 32); ws[q + 32] = 1
+  feMul(ws, q + 48, q, q + 16)
+  edScalarmult(ws, p, q, s, sOff, tmp, d2)
+}
+
+pure fn edPack(out: bytes, outOff: int, ws: i32[], p: int, tmp: int) {
+  feInv(ws, tmp, p + 32, tmp + 48)
+  feMul(ws, tmp + 16, p, tmp)
+  feMul(ws, tmp + 32, p + 16, tmp)
+  fePack(out, outOff, ws, tmp + 32)
+  xb = u8[32]
+  fePack(xb, 0, ws, tmp + 16)
+  out[outOff + 31] = out[outOff + 31].xor(xb[0].and(1).shl(7))
+}
+
+pure fn edUnpackneg(ws: i32[], r: int, pk: bytes, tmp: int): bool {
+  t = tmp; chk = tmp + 16; num = tmp + 32; den = tmp + 48
+  den2 = tmp + 64; den4 = tmp + 80; den6 = tmp + 96
+  one = tmp + 112; edD = tmp + 128; edI = tmp + 144; powTmp = tmp + 160
+  feZero(ws, r); feZero(ws, r + 16); feZero(ws, r + 32); feZero(ws, r + 48)
+  ws[r + 32] = 1
+  feUnpackAt(ws, r + 16, pk, 0)
+  feUnpackAt(ws, edD, ED25519_CONSTS, 0)
+  feUnpackAt(ws, edI, ED25519_CONSTS, 128)
+  feZero(ws, one); ws[one] = 1
+
+  feMul(ws, num, r + 16, r + 16)
+  feMul(ws, den, num, edD)
+  feSub(ws, num, num, one)
+  feAdd(ws, den, den, one)
+  feMul(ws, den2, den, den)
+  feMul(ws, den4, den2, den2)
+  feMul(ws, den6, den4, den2)
+  feMul(ws, t, den6, num); feMul(ws, t, t, den)
+  fePow2523(ws, t, t, powTmp)
+  feMul(ws, t, t, num); feMul(ws, t, t, den); feMul(ws, t, t, den)
+  feMul(ws, r, t, den)
+
+  feMul(ws, chk, r, r); feMul(ws, chk, chk, den)
+  c1 = u8[32]; c2 = u8[32]
+  fePack(c1, 0, ws, chk); fePack(c2, 0, ws, num)
+  if !c1.eq(c2) { feMul(ws, r, r, edI) }
+  feMul(ws, chk, r, r); feMul(ws, chk, chk, den)
+  fePack(c1, 0, ws, chk)
+  if !c1.eq(c2) { return false }
+
+  xb = u8[32]
+  fePack(xb, 0, ws, r)
+  if xb[0].and(1) == pk[31].shr.u(7) {
+    feZero(ws, one)
+    feSub(ws, r, one, r)
+  }
+  feMul(ws, r + 48, r, r + 16)
+  return true
+}
+
+pure fn edModL(r: bytes, rOff: int, x: i64[]) {
+  tbl = ED25519_CONSTS
+  i = 63
+  while i >= 32 {
+    carry = 0
+    xi = x[i]
+    j = i - 32
+    end = i - 12
+    while j < end {
+      v = x[j] + carry - 16 * xi * tbl[160 + j - (i - 32)]
+      carry = math.floor((v + 128) * 0.00390625)
+      x[j] = v - carry * 256
+      j += 1
+    }
+    x[end] = x[end] + carry
+    x[i] = 0
+    i -= 1
+  }
+  carry = 0
+  x31q = math.floor(x[31] * 0.0625)
+  for j in 0..32 {
+    v = x[j] + carry - x31q * tbl[160 + j]
+    carry = math.floor(v * 0.00390625)
+    x[j] = v - carry * 256
+  }
+  for j in 0..32 {
+    x[j] = x[j] - carry * tbl[160 + j]
+  }
+  for k in 0..32 {
+    xk = x[k]
+    q = math.floor(xk * 0.00390625)
+    if k + 1 < 64 { x[k + 1] = x[k + 1] + q }
+    r[rOff + k] = (xk - q * 256).and(255)
+  }
+}
+
+pure fn edReduce(r: bytes): bytes {
+  x = i64[64]
+  for i in 0..64 { x[i] = r[i] }
+  out = u8[32]
+  edModL(out, 0, x)
+  return out
+}
+
+/// Derives 32-byte Ed25519 public key from 32-byte secret key seed.
+fn ed25519Pubkey(sk: bytes): bytes {
+  dRaw = crypto.sha512.bytes(sk)
+  d = u8[64]
+  for i in 0..64 { d[i] = dRaw[i] }
+  d[0] = d[0].and(248)
+  d[31] = d[31].and(63).or(64)
+  // ws layout: p=0(64), q=64(64), d2=128(16), tmp=144(144) => 288 i32s
+  ws = i32[288]
+  feUnpackAt(ws, 128, ED25519_CONSTS, 32)
+  edScalarbase(ws, 0, 64, d, 0, 144, 128)
+  pk = u8[32]
+  edPack(pk, 0, ws, 0, 144)
+  return pk
+}
+
+/// RFC 8032 Ed25519 keypair generation (`{ publicKey, secretKey }`).
+export fn ed25519Keygen(): record {
+  sk = crypto.randomBytes(32)
+  pk = ed25519Pubkey(sk)
+  return { publicKey: pk, secretKey: sk }
+}
+
+/// RFC 8032 Ed25519 deterministic signature (64 bytes), or `null` if `sk.len != 32`.
+export fn ed25519Sign(skIn: any, msgIn: any): any {
+  sk = bytes(skIn)
+  msg = bytes(msgIn)
+  if sk.len != 32 { return null }
+  mlen = msg.len
+  dRaw = crypto.sha512.bytes(sk)
+  d = u8[64]
+  for i in 0..64 { d[i] = dRaw[i] }
+  d[0] = d[0].and(248)
+  d[31] = d[31].and(63).or(64)
+
+  ws = i32[288]
+  feUnpackAt(ws, 128, ED25519_CONSTS, 32)
+  edScalarbase(ws, 0, 64, d, 0, 144, 128)
+  pk = u8[32]
+  edPack(pk, 0, ws, 0, 144)
+
+  buf1 = u8[32 + mlen]
+  u8x32.load(d, 32).store(buf1, 0)
+  if mlen > 0 { copyBytes(buf1, 32, msg, 0, mlen) }
+  r = edReduce(crypto.sha512.bytes(buf1))
+
+  sig = u8[64]
+  edScalarbase(ws, 0, 64, r, 0, 144, 128)
+  edPack(sig, 0, ws, 0, 144)
+
+  buf2 = u8[64 + mlen]
+  u8x32.load(sig, 0).store(buf2, 0)
+  u8x32.load(pk, 0).store(buf2, 32)
+  if mlen > 0 { copyBytes(buf2, 64, msg, 0, mlen) }
+  hram = edReduce(crypto.sha512.bytes(buf2))
+
+  x = i64[64]
+  for i in 0..32 { x[i] = r[i] }
+  for i in 0..32 {
+    hi = hram[i]
+    for j in 0..32 {
+      x[i + j] = x[i + j] + hi * d[j]
+    }
+  }
+  edModL(sig, 32, x)
+  return sig
+}
+
+/// RFC 8032 Ed25519 constant-time signature verification.
+export fn ed25519Verify(pkIn: any, msgIn: any, sigIn: any): bool {
+  pk = bytes(pkIn)
+  msg = bytes(msgIn)
+  sig = bytes(sigIn)
+  if pk.len != 32 || sig.len != 64 { return false }
+  mlen = msg.len
+
+  // ws layout: p=0(64), q=64(64), d2=128(16), tmp=144(176 for unpackneg), q2=320(64) => 384 i32s
+  ws = i32[384]
+  if !edUnpackneg(ws, 64, pk, 144) { return false }
+  feUnpackAt(ws, 128, ED25519_CONSTS, 32)
+
+  buf = u8[64 + mlen]
+  u8x32.load(sig, 0).store(buf, 0)
+  u8x32.load(pk, 0).store(buf, 32)
+  if mlen > 0 { copyBytes(buf, 64, msg, 0, mlen) }
+  hram = edReduce(crypto.sha512.bytes(buf))
+
+  edScalarmult(ws, 0, 64, hram, 0, 144, 128)
+  edScalarbase(ws, 64, 320, sig, 32, 144, 128)
+  edAdd(ws, 0, 64, 144, 128)
+  t = u8[32]
+  edPack(t, 0, ws, 0, 144)
+
+  // Constant-time 32-byte compare via u32x4 XOR + OR
+  d0: u32x4 = u8x16.load(t, 0).xor(u8x16.load(sig, 0)).as.u32x4()
+  d1: u32x4 = u8x16.load(t, 16).xor(u8x16.load(sig, 16)).as.u32x4()
+  d: u32x4 = d0.or(d1)
+  return d[0].or(d[1]).or(d[2]).or(d[3]) == 0
+}

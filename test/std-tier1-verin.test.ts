@@ -17,9 +17,9 @@ import {
 
 const tc = detectLlvmToolchain();
 
-function runAllThree(src: string): { safe: any; fast: any; native?: any } {
+function runAllThree(src: string, fuelLimit?: number): { safe: any; fast: any; native?: any } {
   const { wasm: wSafe } = compile(src, { mode: "safe" });
-  const safe = initMachine(wSafe, {}).output;
+  const safe = initMachine(wSafe, {}, fuelLimit ? { fuelLimit } : undefined).output;
 
   const { wasm: wFast, checked } = compile(src, { mode: "fast", runtime: "wasm-rt" });
   const fm = createWasmRtMachine(wFast);
@@ -521,6 +521,73 @@ final state Done(res)
     rejectShort: true,
     rejectBadKey: true,
     noAadOk: true,
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
+
+test("10. Tier 1 packages/std/crypto.verin: Curve25519 (X25519 RFC 7748 + Ed25519 RFC 8032) with i32x4->i64x4 SIMD matches across all 3 engines", () => {
+  const src = `
+use crypto
+fn testCurve25519() {
+  // RFC 7748 Section 6.1 official X25519 Diffie-Hellman vector
+  skA = bytes.hex.decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+  pkB = bytes.hex.decode("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+  sh = crypto.x25519.shared(skA, pkB)
+
+  // Live X25519 keygen DH agreement
+  ka = crypto.x25519.keygen()
+  kb = crypto.x25519.keygen()
+  shAB = crypto.x25519.shared(ka.secretKey, kb.publicKey)
+  shBA = crypto.x25519.shared(kb.secretKey, ka.publicKey)
+
+  // RFC 8032 Section 7.1 TEST 1 (empty message) & TEST 2 (1-byte 0x72)
+  edSk1 = bytes.hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+  edPk1 = bytes.hex.decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+  sig1 = crypto.ed25519.sign(edSk1, u8[0])
+  edSk2 = bytes.hex.decode("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+  edPk2 = bytes.hex.decode("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+  msg2 = bytes.hex.decode("72")
+  sig2 = crypto.ed25519.sign(edSk2, msg2)
+
+  // Tampered sig & message rejection + live keygen roundtrip
+  badSig = u8[64]
+  for i in 0..64 { badSig[i] = sig1[i] }
+  badSig[10] = badSig[10].xor(1)
+  ek = crypto.ed25519.keygen()
+  em = bytes("verin-ed25519-live-msg")
+  esig = crypto.ed25519.sign(ek.secretKey, em)
+
+  return {
+    x25519Rfc: bytes.hex.encode(sh),
+    x25519Agree: shAB != null && shBA != null && shAB.len == 32 && shAB.eq(shBA),
+    x25519BadLen: crypto.x25519.shared(u8[16], pkB) == null,
+    edSig1: bytes.hex.encode(sig1),
+    edVerify1: crypto.ed25519.verify(edPk1, u8[0], sig1),
+    edSig2Head: bytes.hex.encode(sig2.slice(0, 16)),
+    edVerify2: crypto.ed25519.verify(edPk2, msg2, sig2),
+    edRejectBadSig: !crypto.ed25519.verify(edPk1, u8[0], badSig),
+    edRejectBadMsg: !crypto.ed25519.verify(edPk1, msg2, sig1),
+    edRejectBadLen: !crypto.ed25519.verify(u8[16], u8[0], sig1),
+    edLiveOk: crypto.ed25519.verify(ek.publicKey, em, esig)
+  }
+}
+state Start { entry { -> Done(testCurve25519()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src, 200_000_000);
+  assert.deepEqual(r.safe, {
+    x25519Rfc: "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
+    x25519Agree: true,
+    x25519BadLen: true,
+    edSig1: "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    edVerify1: true,
+    edSig2Head: "92a009a9f0d4cab8720e820b5f642540",
+    edVerify2: true,
+    edRejectBadSig: true,
+    edRejectBadMsg: true,
+    edRejectBadLen: true,
+    edLiveOk: true,
   });
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
