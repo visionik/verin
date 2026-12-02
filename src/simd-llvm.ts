@@ -18,6 +18,8 @@ import {
   vectorNameFor,
 } from "./simd.ts";
 
+export type LlvmSimdTarget = "portable" | "ssse3" | "avx2" | "neon";
+
 export interface LlvmSimdHost {
   emit(line: string): void;
   emitTerm(line: string): void;
@@ -35,6 +37,7 @@ export interface LlvmSimdHost {
   declareIntrinsic(decl: string): void;
   emitBufPtrLen(e: Expr): { dpReg: string; lenReg: string };
   emitOobTrap(): void;
+  simdTarget?: LlvmSimdTarget;
   simdEnv: ReadonlyMap<string, string>;
   fnRetSimd: ReadonlyMap<string, string>;
 }
@@ -670,7 +673,85 @@ export class LlvmSimdEmitter {
 
   private emitSwizzle(lutExpr: Expr, idxExpr: Expr, dstVi: SimdVectorInfo): string {
     const lut = this.emitSimdExpr(lutExpr, "u8x16");
+    // Fast path 1 (100% portable): constant u8x16/u8x32/u8x64 index literal -> single shufflevector!
+    if (
+      idxExpr.kind === "call" &&
+      idxExpr.callee.kind === "ident" &&
+      idxExpr.callee.name === dstVi.name &&
+      idxExpr.args.length === dstVi.lanes &&
+      idxExpr.args.every((a) => a.kind === "int")
+    ) {
+      const idxs = idxExpr.args.map((a) => {
+        const v = (a as { kind: "int"; value: number }).value & 0xff;
+        return `i32 ${v < 16 ? v : 16}`;
+      });
+      const r = this.h.fresh("swz_c");
+      this.h.emit(`${r} = shufflevector <16 x i8> ${lut}, <16 x i8> zeroinitializer, <${dstVi.lanes} x i32> <${idxs.join(", ")}>`);
+      return r;
+    }
     const idx = this.emitSimdExpr(idxExpr, dstVi.name);
+    const tgt = this.h.simdTarget ?? "portable";
+    const i8Splat = (lanes: number, val: number) => `<${Array.from({ length: lanes }, () => `i8 ${val}`).join(", ")}>`;
+
+    // Fast path 2: Hardware 1-cycle SSSE3 / AVX2 vpshufb (clamp idx >= 16 to -128 so OOB lanes zero identically to WASM i8x16.swizzle!)
+    if ((tgt === "ssse3" || tgt === "avx2") && dstVi.lanes === 16) {
+      this.h.declareIntrinsic(`declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)`);
+      const ok = this.h.fresh("swz_ok");
+      const m = this.h.fresh("swz_m");
+      const r = this.h.fresh("swz_r");
+      this.h.emit(`${ok} = icmp ult <16 x i8> ${idx}, ${i8Splat(16, 16)}`);
+      this.h.emit(`${m} = select <16 x i1> ${ok}, <16 x i8> ${idx}, <16 x i8> ${i8Splat(16, -128)}`);
+      this.h.emit(`${r} = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> ${lut}, <16 x i8> ${m})`);
+      return r;
+    }
+    if (tgt === "avx2" && dstVi.lanes === 32) {
+      this.h.declareIntrinsic(`declare <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8>, <32 x i8>)`);
+      const lut32 = this.h.fresh("swz_l32");
+      const ok = this.h.fresh("swz_ok");
+      const m = this.h.fresh("swz_m");
+      const r = this.h.fresh("swz_r");
+      const dupIdx = Array.from({ length: 32 }, (_, k) => `i32 ${k & 15}`).join(", ");
+      this.h.emit(`${lut32} = shufflevector <16 x i8> ${lut}, <16 x i8> poison, <32 x i32> <${dupIdx}>`);
+      this.h.emit(`${ok} = icmp ult <32 x i8> ${idx}, ${i8Splat(32, 16)}`);
+      this.h.emit(`${m} = select <32 x i1> ${ok}, <32 x i8> ${idx}, <32 x i8> ${i8Splat(32, -128)}`);
+      this.h.emit(`${r} = call <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8> ${lut32}, <32 x i8> ${m})`);
+      return r;
+    }
+    if (tgt === "avx2" && dstVi.lanes === 64) {
+      this.h.declareIntrinsic(`declare <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8>, <32 x i8>)`);
+      const lut32 = this.h.fresh("swz_l32");
+      const dupIdx = Array.from({ length: 32 }, (_, k) => `i32 ${k & 15}`).join(", ");
+      const loMask = Array.from({ length: 32 }, (_, k) => `i32 ${k}`).join(", ");
+      const hiMask = Array.from({ length: 32 }, (_, k) => `i32 ${k + 32}`).join(", ");
+      const joinMask = Array.from({ length: 64 }, (_, k) => `i32 ${k}`).join(", ");
+      const idxLo = this.h.fresh("swz_ilo");
+      const idxHi = this.h.fresh("swz_ihi");
+      const okLo = this.h.fresh("swz_oklo");
+      const okHi = this.h.fresh("swz_okhi");
+      const mLo = this.h.fresh("swz_mlo");
+      const mHi = this.h.fresh("swz_mhi");
+      const rLo = this.h.fresh("swz_rlo");
+      const rHi = this.h.fresh("swz_rhi");
+      const r = this.h.fresh("swz_r");
+      this.h.emit(`${lut32} = shufflevector <16 x i8> ${lut}, <16 x i8> poison, <32 x i32> <${dupIdx}>`);
+      this.h.emit(`${idxLo} = shufflevector <64 x i8> ${idx}, <64 x i8> poison, <32 x i32> <${loMask}>`);
+      this.h.emit(`${idxHi} = shufflevector <64 x i8> ${idx}, <64 x i8> poison, <32 x i32> <${hiMask}>`);
+      this.h.emit(`${okLo} = icmp ult <32 x i8> ${idxLo}, ${i8Splat(32, 16)}`);
+      this.h.emit(`${okHi} = icmp ult <32 x i8> ${idxHi}, ${i8Splat(32, 16)}`);
+      this.h.emit(`${mLo} = select <32 x i1> ${okLo}, <32 x i8> ${idxLo}, <32 x i8> ${i8Splat(32, -128)}`);
+      this.h.emit(`${mHi} = select <32 x i1> ${okHi}, <32 x i8> ${idxHi}, <32 x i8> ${i8Splat(32, -128)}`);
+      this.h.emit(`${rLo} = call <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8> ${lut32}, <32 x i8> ${mLo})`);
+      this.h.emit(`${rHi} = call <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8> ${lut32}, <32 x i8> ${mHi})`);
+      this.h.emit(`${r} = shufflevector <32 x i8> ${rLo}, <32 x i8> ${rHi}, <64 x i32> <${joinMask}>`);
+      return r;
+    }
+    if (tgt === "neon" && dstVi.lanes === 16) {
+      this.h.declareIntrinsic(`declare <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8>, <16 x i8>)`);
+      const r = this.h.fresh("swz_r");
+      this.h.emit(`${r} = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> ${lut}, <16 x i8> ${idx})`);
+      return r;
+    }
+
     // Portable exact swizzle: idx[j] < 16 ? lut[idx[j]] : 0 (zero UB, works on x86/ARM/-mno-ssse3!)
     const lutSlot = this.h.allocaSlot("<16 x i8>", "swz_lut_", 16);
     this.h.emit(`store <16 x i8> ${lut}, ptr ${lutSlot}, align 16`);

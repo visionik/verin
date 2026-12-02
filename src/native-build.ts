@@ -963,17 +963,31 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     throw new Error(`Native runtime not found at ${rtC}`);
   }
 
-  const ll = emitLlvm(checked, options);
-  const hdr = emitCHeader(checked, options);
-  if (options.headerOutPath) {
-    writeFileSync(options.headerOutPath, hdr, "utf8");
-  }
-
   const preset = resolveBuildProfile(options.profile);
   const optLevel: NativeOptLevel = options.optLevel ?? preset.optLevel;
   const opt = `-${optLevel}`;
   const marchNative = options.marchNative !== false;
   const march = marchNative ? ["-march=native"] : [];
+  const targetAttrs =
+    !options.targetTriple && isOptBetEnabled("native_lto_target_attrs", true)
+      ? probeNativeTargetAttrs(tc.clangPath, marchNative)
+      : null;
+  const detectedSimdTarget =
+    options.simdTarget ??
+    (targetAttrs?.targetFeatures.includes("+avx2")
+      ? "avx2"
+      : targetAttrs?.targetFeatures.includes("+ssse3")
+        ? "ssse3"
+        : targetAttrs && (targetAttrs.targetFeatures.includes("+neon") || /aarch64|arm64/.test(targetAttrs.triple))
+          ? "neon"
+          : "portable");
+
+  const ll = emitLlvm(checked, { ...options, simdTarget: detectedSimdTarget });
+  const hdr = emitCHeader(checked, options);
+  if (options.headerOutPath) {
+    writeFileSync(options.headerOutPath, hdr, "utf8");
+  }
+
   const kind = options.kind ?? "shared";
   const ltoMode: LtoMode =
     kind === "static"
@@ -993,11 +1007,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
   try {
     const llPath = join(workDir, "module.ll");
     const hdrPath = join(workDir, "machine.h");
-    let finalLl = ll;
-    if (!options.targetTriple && isOptBetEnabled("native_lto_target_attrs", true)) {
-      const targetAttrs = probeNativeTargetAttrs(tc.clangPath, marchNative);
-      if (targetAttrs) finalLl = stampNativeTargetAttrs(ll, targetAttrs);
-    }
+    const finalLl = targetAttrs ? stampNativeTargetAttrs(ll, targetAttrs) : ll;
     writeFileSync(llPath, finalLl, "utf8");
     writeFileSync(hdrPath, hdr, "utf8");
 

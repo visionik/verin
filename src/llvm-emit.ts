@@ -15,13 +15,15 @@ import {
   isSimdScalarResultExpr,
   isUnsignedBitwiseExpr,
 } from "./simd.ts";
-import { LlvmSimdEmitter } from "./simd-llvm.ts";
+import { LlvmSimdEmitter, type LlvmSimdTarget } from "./simd-llvm.ts";
 
 export interface EmitLlvmOptions extends EmitWasmOptions {
   /** Optional LLVM target triple (defaults to host / unspecified so `clang` picks native target). */
   targetTriple?: string;
   /** Prefix for exported C symbols (defaults to `"verin_"` -> `verin_machine_*`, `verin_view_*`). */
   symbolPrefix?: string;
+  /** Target SIMD instruction set for hardware swizzle intrinsics (defaults to `"portable"`). */
+  simdTarget?: LlvmSimdTarget;
 }
 
 /** Normalizes a native C symbol prefix (defaults to `"verin_"`). */
@@ -190,6 +192,7 @@ class AutoStructPool {
   readonly polyPropMap = new Map<string, Array<{ descSym: string; slotIdx: number }>>();
   readonly parThunks: { fns: string[]; nextId: number; used: boolean } = { fns: [], nextId: 0, used: false };
   readonly extraIntrinsics = new Set<string>();
+  simdTarget: LlvmSimdTarget = "portable";
 
   intern(fields: string[]): string {
     const key = fields.join("\0");
@@ -761,6 +764,7 @@ class LlvmFnBuilder {
         self.emit(`call void @verin_trap_fuel(ptr %m)`);
         self.emitTerm(`unreachable`);
       },
+      get simdTarget() { return self.autoStructs.simdTarget; },
       get simdEnv() { return self.simdEnv; },
       get fnRetSimd() { return self.fnRetSimd; },
     });
@@ -13043,6 +13047,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   });
   const strings = new LlvmStringPool();
   const autoStructs = new AutoStructPool();
+  if (options.simdTarget) autoStructs.simdTarget = options.simdTarget;
   if (isOptBetEnabled("mono_struct_prop_ic", true)) {
     autoStructs.preScanProgram(checked);
   }
@@ -15005,9 +15010,6 @@ entry:
     ...Array.from(autoStructs.extraIntrinsics),
     `declare i32 @llvm.ctpop.i32(i32)`,
     `declare i32 @llvm.ctlz.i32(i32, i1)`,
-    ...(fnsOut.some((f) => f.includes("@llvm.x86.ssse3.pshuf.b.128"))
-      ? [`declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)`]
-      : []),
     `declare i32 @llvm.cttz.i32(i32, i1)`,
     `declare i16 @llvm.bswap.i16(i16)`,
     `declare i32 @llvm.bswap.i32(i32)`,
