@@ -790,9 +790,16 @@ export class LlvmSimdEmitter {
     return r;
   }
 
+  private emitLen64(lenReg: string): string {
+    if (/^\d+$/.test(lenReg)) return lenReg;
+    const r = this.h.fresh("sl_l64");
+    this.h.emit(`${r} = zext i32 ${lenReg} to i64`);
+    return r;
+  }
+
   private emitLoad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr): string {
     const { dpReg, lenReg } = this.h.emitBufPtrLen(srcExpr);
-    const idx = this.h.emitI32Expr(idxExpr);
+    const idx64 = this.h.emitI64Expr(idxExpr);
     const constSafe =
       idxExpr.kind === "int" &&
       Number.isInteger(idxExpr.value) &&
@@ -800,17 +807,20 @@ export class LlvmSimdEmitter {
       /^\d+$/.test(lenReg) &&
       idxExpr.value + vi.lanes <= Number(lenReg);
     if (!constSafe) {
+      const len64 = this.emitLen64(lenReg);
+      const maxOff = /^\d+$/.test(len64) ? String(Number(len64) - vi.lanes) : this.h.fresh("sl_max");
+      if (!/^-?\d+$/.test(maxOff)) {
+        this.h.emit(`${maxOff} = sub nsw i64 ${len64}, ${vi.lanes}`);
+      }
       const ge0 = this.h.fresh("sl_ge0");
-      const end = this.h.fresh("sl_end");
-      const leLen = this.h.fresh("sl_le");
+      const leMax = this.h.fresh("sl_le");
       const ok = this.h.fresh("sl_ok");
       const exp = this.h.fresh("sl_exp");
       const okLbl = this.h.freshLabel("sl_ok");
       const trapLbl = this.h.freshLabel("sl_oob");
-      this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
-      this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
-      this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
-      this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
+      this.h.emit(`${ge0} = icmp sge i64 ${idx64}, 0`);
+      this.h.emit(`${leMax} = icmp sle i64 ${idx64}, ${maxOff}`);
+      this.h.emit(`${ok} = and i1 ${ge0}, ${leMax}`);
       this.h.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${ok}, i1 true)`);
       this.h.emitTerm(`br i1 ${exp}, label %${okLbl}, label %${trapLbl}`);
       this.h.label(trapLbl);
@@ -819,45 +829,48 @@ export class LlvmSimdEmitter {
     }
     const ptr = this.h.fresh("sl_p");
     const res = this.h.fresh("sl_v");
-    this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+    this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i64 ${idx64}`);
     this.h.emit(`${res} = load ${vi.llvmVec}, ptr ${ptr}, align 1`);
     return res;
   }
 
   private emitLoadPad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr, padExpr?: Expr): string {
     const { dpReg, lenReg } = this.h.emitBufPtrLen(srcExpr);
-    const idx = this.h.emitI32Expr(idxExpr);
+    const idx64 = this.h.emitI64Expr(idxExpr);
+    const len64 = this.emitLen64(lenReg);
+    const maxOff = /^\d+$/.test(len64) ? String(Number(len64) - vi.lanes) : this.h.fresh("slp_max");
+    if (!/^-?\d+$/.test(maxOff)) {
+      this.h.emit(`${maxOff} = sub nsw i64 ${len64}, ${vi.lanes}`);
+    }
     const padVec = padExpr ? this.emitSplatVal(this.emitScalarAsLane(padExpr, vi), vi) : "zeroinitializer";
     const slot = this.h.allocaSlot(vi.llvmVec, "slp_", vi.totalBytes);
     const ge0 = this.h.fresh("slp_ge0");
-    const end = this.h.fresh("slp_end");
-    const leLen = this.h.fresh("slp_le");
+    const leMax = this.h.fresh("slp_le");
     const fastOk = this.h.fresh("slp_fast");
     const fastLbl = this.h.freshLabel("slp_fast");
     const tailLbl = this.h.freshLabel("slp_tail");
     const copyLbl = this.h.freshLabel("slp_copy");
     const doneLbl = this.h.freshLabel("slp_done");
 
-    this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
-    this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
-    this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
-    this.h.emit(`${fastOk} = and i1 ${ge0}, ${leLen}`);
+    this.h.emit(`${ge0} = icmp sge i64 ${idx64}, 0`);
+    this.h.emit(`${leMax} = icmp sle i64 ${idx64}, ${maxOff}`);
+    this.h.emit(`${fastOk} = and i1 ${ge0}, ${leMax}`);
     this.h.emitTerm(`br i1 ${fastOk}, label %${fastLbl}, label %${tailLbl}`);
 
     this.h.label(fastLbl);
     const fp = this.h.fresh("slp_fp");
     const fv = this.h.fresh("slp_fv");
-    this.h.emit(`${fp} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+    this.h.emit(`${fp} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i64 ${idx64}`);
     this.h.emit(`${fv} = load ${vi.llvmVec}, ptr ${fp}, align 1`);
     this.h.emit(`store ${vi.llvmVec} ${fv}, ptr ${slot}, align ${vi.totalBytes}`);
     this.h.emitTerm(`br label %${doneLbl}`);
 
     this.h.label(tailLbl);
     this.h.emit(`store ${vi.llvmVec} ${padVec}, ptr ${slot}, align ${vi.totalBytes}`);
-    // Safe bounded copy for 0 <= idx < len: rem = min(len - idx, N)
+    // Safe bounded copy for 0 <= idx64 < len64: rem = min(len64 - idx64, N)
     const ltLen = this.h.fresh("slp_ltl");
     const hasSome = this.h.fresh("slp_has");
-    this.h.emit(`${ltLen} = icmp slt i32 ${idx}, ${lenReg}`);
+    this.h.emit(`${ltLen} = icmp slt i64 ${idx64}, ${len64}`);
     this.h.emit(`${hasSome} = and i1 ${ge0}, ${ltLen}`);
     this.h.emitTerm(`br i1 ${hasSome}, label %${copyLbl}, label %${doneLbl}`);
 
@@ -865,15 +878,15 @@ export class LlvmSimdEmitter {
     const rem0 = this.h.fresh("slp_rem0");
     const gtN = this.h.fresh("slp_gtn");
     const rem = this.h.fresh("slp_rem");
-    const nBytes32 = this.h.fresh("slp_nb32");
-    const nBytes64 = this.h.fresh("slp_nb64");
+    const nBytes64 = vi.elemBytes === 1 ? rem : this.h.fresh("slp_nb64");
     const srcP = this.h.fresh("slp_sp");
-    this.h.emit(`${rem0} = sub i32 ${lenReg}, ${idx}`);
-    this.h.emit(`${gtN} = icmp sgt i32 ${rem0}, ${vi.lanes}`);
-    this.h.emit(`${rem} = select i1 ${gtN}, i32 ${vi.lanes}, i32 ${rem0}`);
-    this.h.emit(`${nBytes32} = mul i32 ${rem}, ${vi.elemBytes}`);
-    this.h.emit(`${nBytes64} = zext i32 ${nBytes32} to i64`);
-    this.h.emit(`${srcP} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+    this.h.emit(`${rem0} = sub nsw i64 ${len64}, ${idx64}`);
+    this.h.emit(`${gtN} = icmp sgt i64 ${rem0}, ${vi.lanes}`);
+    this.h.emit(`${rem} = select i1 ${gtN}, i64 ${vi.lanes}, i64 ${rem0}`);
+    if (vi.elemBytes !== 1) {
+      this.h.emit(`${nBytes64} = mul nuw nsw i64 ${rem}, ${vi.elemBytes}`);
+    }
+    this.h.emit(`${srcP} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i64 ${idx64}`);
     this.h.declareIntrinsic(`declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)`);
     this.h.emit(`call void @llvm.memcpy.p0.p0.i64(ptr align 1 ${slot}, ptr align 1 ${srcP}, i64 ${nBytes64}, i1 false)`);
     this.h.emitTerm(`br label %${doneLbl}`);
@@ -1247,7 +1260,7 @@ export class LlvmSimdEmitter {
       if (!vi) return false;
       const vec = this.emitSimdExpr(expr.callee.object, vi.name);
       const { dpReg, lenReg } = this.h.emitBufPtrLen(expr.args[0]!);
-      const idx = this.h.emitI32Expr(expr.args[1]!);
+      const idx64 = this.h.emitI64Expr(expr.args[1]!);
       const idxArg = expr.args[1]!;
       const constSafe =
         idxArg.kind === "int" &&
@@ -1256,17 +1269,20 @@ export class LlvmSimdEmitter {
         /^\d+$/.test(lenReg) &&
         idxArg.value + vi.lanes <= Number(lenReg);
       if (!constSafe) {
+        const len64 = this.emitLen64(lenReg);
+        const maxOff = /^\d+$/.test(len64) ? String(Number(len64) - vi.lanes) : this.h.fresh("ss_max");
+        if (!/^-?\d+$/.test(maxOff)) {
+          this.h.emit(`${maxOff} = sub nsw i64 ${len64}, ${vi.lanes}`);
+        }
         const ge0 = this.h.fresh("ss_ge0");
-        const end = this.h.fresh("ss_end");
-        const leLen = this.h.fresh("ss_le");
+        const leMax = this.h.fresh("ss_le");
         const ok = this.h.fresh("ss_ok");
         const exp = this.h.fresh("ss_exp");
         const okLbl = this.h.freshLabel("ss_ok");
         const trapLbl = this.h.freshLabel("ss_oob");
-        this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
-        this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
-        this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
-        this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
+        this.h.emit(`${ge0} = icmp sge i64 ${idx64}, 0`);
+        this.h.emit(`${leMax} = icmp sle i64 ${idx64}, ${maxOff}`);
+        this.h.emit(`${ok} = and i1 ${ge0}, ${leMax}`);
         this.h.emit(`${exp} = call i1 @llvm.expect.i1(i1 ${ok}, i1 true)`);
         this.h.emitTerm(`br i1 ${exp}, label %${okLbl}, label %${trapLbl}`);
         this.h.label(trapLbl);
@@ -1274,7 +1290,7 @@ export class LlvmSimdEmitter {
         this.h.label(okLbl);
       }
       const ptr = this.h.fresh("ss_p");
-      this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+      this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i64 ${idx64}`);
       this.h.emit(`store ${vi.llvmVec} ${vec}, ptr ${ptr}, align 1`);
       return true;
     }
@@ -1285,12 +1301,13 @@ export class LlvmSimdEmitter {
       if (!vi) return false;
       const vec = this.emitSimdExpr(expr.callee.object.object, vi.name);
       const { dpReg, lenReg } = this.h.emitBufPtrLen(expr.args[0]!);
-      const idx = this.h.emitI32Expr(expr.args[1]!);
-      const cntRaw = this.h.emitI32Expr(expr.args[2]!);
+      const idx64 = this.h.emitI64Expr(expr.args[1]!);
+      const cnt64 = this.h.emitI64Expr(expr.args[2]!);
+      const len64 = this.emitLen64(lenReg);
       const slot = this.h.allocaSlot(vi.llvmVec, "ssp_", vi.totalBytes);
       this.h.emit(`store ${vi.llvmVec} ${vec}, ptr ${slot}, align ${vi.totalBytes}`);
 
-      // n = min(max(cntRaw, 0), N, max(len - idx, 0)) if idx >= 0 else 0
+      // n = min(max(cnt64, 0), N, max(len64 - idx64, 0)) if idx64 >= 0 else 0
       const ge0 = this.h.fresh("ssp_ge0");
       const ltLen = this.h.fresh("ssp_ltl");
       const cGt0 = this.h.fresh("ssp_cg0");
@@ -1298,9 +1315,9 @@ export class LlvmSimdEmitter {
       const can2 = this.h.fresh("ssp_can2");
       const writeLbl = this.h.freshLabel("ssp_wr");
       const doneLbl = this.h.freshLabel("ssp_done");
-      this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
-      this.h.emit(`${ltLen} = icmp slt i32 ${idx}, ${lenReg}`);
-      this.h.emit(`${cGt0} = icmp sgt i32 ${cntRaw}, 0`);
+      this.h.emit(`${ge0} = icmp sge i64 ${idx64}, 0`);
+      this.h.emit(`${ltLen} = icmp slt i64 ${idx64}, ${len64}`);
+      this.h.emit(`${cGt0} = icmp sgt i64 ${cnt64}, 0`);
       this.h.emit(`${can} = and i1 ${ge0}, ${ltLen}`);
       this.h.emit(`${can2} = and i1 ${can}, ${cGt0}`);
       this.h.emitTerm(`br i1 ${can2}, label %${writeLbl}, label %${doneLbl}`);
@@ -1311,17 +1328,17 @@ export class LlvmSimdEmitter {
       const rem = this.h.fresh("ssp_rem");
       const c2Gt = this.h.fresh("ssp_c2g");
       const n = this.h.fresh("ssp_n");
-      const nb32 = this.h.fresh("ssp_nb32");
-      const nb64 = this.h.fresh("ssp_nb64");
+      const nb64 = vi.elemBytes === 1 ? n : this.h.fresh("ssp_nb64");
       const dstP = this.h.fresh("ssp_dp");
-      this.h.emit(`${c1Gt} = icmp sgt i32 ${cntRaw}, ${vi.lanes}`);
-      this.h.emit(`${c1} = select i1 ${c1Gt}, i32 ${vi.lanes}, i32 ${cntRaw}`);
-      this.h.emit(`${rem} = sub i32 ${lenReg}, ${idx}`);
-      this.h.emit(`${c2Gt} = icmp sgt i32 ${c1}, ${rem}`);
-      this.h.emit(`${n} = select i1 ${c2Gt}, i32 ${rem}, i32 ${c1}`);
-      this.h.emit(`${nb32} = mul i32 ${n}, ${vi.elemBytes}`);
-      this.h.emit(`${nb64} = zext i32 ${nb32} to i64`);
-      this.h.emit(`${dstP} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+      this.h.emit(`${c1Gt} = icmp sgt i64 ${cnt64}, ${vi.lanes}`);
+      this.h.emit(`${c1} = select i1 ${c1Gt}, i64 ${vi.lanes}, i64 ${cnt64}`);
+      this.h.emit(`${rem} = sub nsw i64 ${len64}, ${idx64}`);
+      this.h.emit(`${c2Gt} = icmp sgt i64 ${c1}, ${rem}`);
+      this.h.emit(`${n} = select i1 ${c2Gt}, i64 ${rem}, i64 ${c1}`);
+      if (vi.elemBytes !== 1) {
+        this.h.emit(`${nb64} = mul nuw nsw i64 ${n}, ${vi.elemBytes}`);
+      }
+      this.h.emit(`${dstP} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i64 ${idx64}`);
       this.h.declareIntrinsic(`declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)`);
       this.h.emit(`call void @llvm.memcpy.p0.p0.i64(ptr align 1 ${dstP}, ptr align 1 ${slot}, i64 ${nb64}, i1 false)`);
       this.h.emitTerm(`br label %${doneLbl}`);
