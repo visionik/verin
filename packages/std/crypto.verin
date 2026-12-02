@@ -1,0 +1,495 @@
+/// Pure single-source Verin stdlib: HMAC-SHA256/512, HKDF-SHA256, & SIMD scrypt (`packages/std/crypto.verin`).
+/// Built on core `crypto.sha256.bytes` / `crypto.sha512.bytes` primitives with portable
+/// `u8x32` / `u32x4` / `u32x16` SIMD across Safe WASM, Fast i64 WASM, and LLVM Native.
+
+const CRYPTO_HEX_LUT: bytes = bytes.hex.decode(<<<hex
+30313233343536373839616263646566
+hex>>>)
+
+pure fn copyBytes(dst: bytes, dstOff: int, src: bytes, srcOff: int, n: int) {
+  i = 0
+  while i + 32 <= n {
+    v32: u8x32 = u8x32.load(src, srcOff + i)
+    v32.store(dst, dstOff + i)
+    i += 32
+  }
+  while i + 16 <= n {
+    v16: u8x16 = u8x16.load(src, srcOff + i)
+    v16.store(dst, dstOff + i)
+    i += 16
+  }
+  while i < n {
+    dst[dstOff + i] = src[srcOff + i]
+    i += 1
+  }
+}
+
+pure fn bytesToHex(b: bytes): str {
+  n = b.len
+  out = u8[n * 2]
+  lut: u8x16 = u8x16.load(CRYPTO_HEX_LUT, 0)
+  vMask: u8x16 = u8x16.splat(15)
+  i = 0
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(b, i)
+    hi: u8x16 = lut.swizzle(v.shr.u(4))
+    lo: u8x16 = lut.swizzle(v.and(vMask))
+    hi.zip.lo(lo).store(out, i * 2)
+    hi.zip.hi(lo).store(out, i * 2 + 16)
+    i += 16
+  }
+  tbl = CRYPTO_HEX_LUT
+  while i < n {
+    x = b[i]
+    out[i * 2] = tbl[x.shr.u(4)]
+    out[i * 2 + 1] = tbl[x.and(15)]
+    i += 1
+  }
+  return out.str()
+}
+
+/// Raw 32-byte RFC 2104 HMAC-SHA256 digest (zero-alloc key-pad via `u8x32.load.pad`).
+export fn hmacSha256Bytes(keyIn: any, msgIn: any): bytes {
+  key = bytes(keyIn)
+  msg = bytes(msgIn)
+  kl = key.len
+  ml = msg.len
+  k0: u8x32 = u8x32.zero()
+  k1: u8x32 = u8x32.zero()
+  if kl > 64 {
+    kh = crypto.sha256.bytes(key)
+    k0 = u8x32.load(kh, 0)
+  } else {
+    k0 = u8x32.load.pad(key, 0)
+    k1 = u8x32.load.pad(key, 32)
+  }
+  v36: u8x32 = u8x32.splat(54)
+  v5c: u8x32 = u8x32.splat(92)
+
+  inBuf = u8[64 + ml]
+  k0.xor(v36).store(inBuf, 0)
+  k1.xor(v36).store(inBuf, 32)
+  if ml > 0 { copyBytes(inBuf, 64, msg, 0, ml) }
+  inner = crypto.sha256.bytes(inBuf)
+
+  outBuf = u8[96]
+  k0.xor(v5c).store(outBuf, 0)
+  k1.xor(v5c).store(outBuf, 32)
+  u8x32.load(inner, 0).store(outBuf, 64)
+  return crypto.sha256.bytes(outBuf)
+}
+
+/// RFC 2104 HMAC-SHA256 returning 64-char lowercase hex.
+export fn hmacSha256(keyIn: any, msgIn: any): str {
+  return bytesToHex(hmacSha256Bytes(keyIn, msgIn))
+}
+
+/// Raw 64-byte RFC 2104 HMAC-SHA512 digest (zero-alloc key-pad via `u8x32.load.pad`).
+export fn hmacSha512Bytes(keyIn: any, msgIn: any): bytes {
+  key = bytes(keyIn)
+  msg = bytes(msgIn)
+  kl = key.len
+  ml = msg.len
+  k0: u8x32 = u8x32.zero()
+  k1: u8x32 = u8x32.zero()
+  k2: u8x32 = u8x32.zero()
+  k3: u8x32 = u8x32.zero()
+  if kl > 128 {
+    kh = crypto.sha512.bytes(key)
+    k0 = u8x32.load(kh, 0)
+    k1 = u8x32.load(kh, 32)
+  } else {
+    k0 = u8x32.load.pad(key, 0)
+    k1 = u8x32.load.pad(key, 32)
+    k2 = u8x32.load.pad(key, 64)
+    k3 = u8x32.load.pad(key, 96)
+  }
+  v36: u8x32 = u8x32.splat(54)
+  v5c: u8x32 = u8x32.splat(92)
+
+  inBuf = u8[128 + ml]
+  k0.xor(v36).store(inBuf, 0)
+  k1.xor(v36).store(inBuf, 32)
+  k2.xor(v36).store(inBuf, 64)
+  k3.xor(v36).store(inBuf, 96)
+  if ml > 0 { copyBytes(inBuf, 128, msg, 0, ml) }
+  inner = crypto.sha512.bytes(inBuf)
+
+  outBuf = u8[192]
+  k0.xor(v5c).store(outBuf, 0)
+  k1.xor(v5c).store(outBuf, 32)
+  k2.xor(v5c).store(outBuf, 64)
+  k3.xor(v5c).store(outBuf, 96)
+  u8x32.load(inner, 0).store(outBuf, 128)
+  u8x32.load(inner, 32).store(outBuf, 160)
+  return crypto.sha512.bytes(outBuf)
+}
+
+/// RFC 2104 HMAC-SHA512 returning 128-char lowercase hex.
+export fn hmacSha512(keyIn: any, msgIn: any): str {
+  return bytesToHex(hmacSha512Bytes(keyIn, msgIn))
+}
+
+/// RFC 5869 HKDF-SHA256 (Extract + Expand with precomputed PRK pads & buffer reuse).
+export fn hkdfSha256(ikmIn: any, saltIn: any, infoIn: any, outLen: int = 32): bytes {
+  if outLen <= 0 { return u8[0] }
+  ikm = bytes(ikmIn)
+  salt = saltIn == null ? u8[32] : bytes(saltIn)
+  if salt.len == 0 { salt = u8[32] }
+  info = infoIn == null ? u8[0] : bytes(infoIn)
+  infoLen = info.len
+  prk = hmacSha256Bytes(salt, ikm)
+
+  k0: u8x32 = u8x32.load(prk, 0)
+  v36: u8x32 = u8x32.splat(54)
+  v5c: u8x32 = u8x32.splat(92)
+  ip0: u8x32 = k0.xor(v36)
+  op0: u8x32 = k0.xor(v5c)
+
+  outBuf = u8[96]
+  op0.store(outBuf, 0)
+  v5c.store(outBuf, 32)
+
+  out = u8[outLen]
+  // Block 1: T(1) = HMAC(PRK, info || 0x01)
+  in1 = u8[64 + infoLen + 1]
+  ip0.store(in1, 0)
+  v36.store(in1, 32)
+  if infoLen > 0 { copyBytes(in1, 64, info, 0, infoLen) }
+  in1[64 + infoLen] = 1
+  u8x32.load(crypto.sha256.bytes(in1), 0).store(outBuf, 64)
+  prev = crypto.sha256.bytes(outBuf)
+  take1 = outLen < 32 ? outLen : 32
+  copyBytes(out, 0, prev, 0, take1)
+  written = take1
+  if written >= outLen { return out }
+
+  // Blocks 2..N: T(i) = HMAC(PRK, T(i-1) || info || i) reusing a single buffer
+  inN = u8[96 + infoLen + 1]
+  ip0.store(inN, 0)
+  v36.store(inN, 32)
+  if infoLen > 0 { copyBytes(inN, 96, info, 0, infoLen) }
+  ctr = 2
+  while written < outLen {
+    u8x32.load(prev, 0).store(inN, 64)
+    inN[96 + infoLen] = ctr
+    ctr += 1
+    u8x32.load(crypto.sha256.bytes(inN), 0).store(outBuf, 64)
+    prev = crypto.sha256.bytes(outBuf)
+    rem = outLen - written
+    take = rem < 32 ? rem : 32
+    copyBytes(out, written, prev, 0, take)
+    written += take
+  }
+  return out
+}
+
+/// Single-iteration PBKDF2-HMAC-SHA256 (used by RFC 7914 scrypt).
+fn pbkdf2Sha256Iter1(pw: bytes, salt: bytes, outLen: int): bytes {
+  if outLen <= 0 { return u8[0] }
+  kl = pw.len
+  k0: u8x32 = u8x32.zero()
+  k1: u8x32 = u8x32.zero()
+  if kl > 64 {
+    kh = crypto.sha256.bytes(pw)
+    k0 = u8x32.load(kh, 0)
+  } else {
+    k0 = u8x32.load.pad(pw, 0)
+    k1 = u8x32.load.pad(pw, 32)
+  }
+  v36: u8x32 = u8x32.splat(54)
+  v5c: u8x32 = u8x32.splat(92)
+  ip0: u8x32 = k0.xor(v36)
+  ip1: u8x32 = k1.xor(v36)
+  op0: u8x32 = k0.xor(v5c)
+  op1: u8x32 = k1.xor(v5c)
+
+  sl = salt.len
+  inBuf = u8[64 + sl + 4]
+  ip0.store(inBuf, 0)
+  ip1.store(inBuf, 32)
+  if sl > 0 { copyBytes(inBuf, 64, salt, 0, sl) }
+
+  outBuf = u8[96]
+  op0.store(outBuf, 0)
+  op1.store(outBuf, 32)
+
+  out = u8[outLen]
+  written = 0
+  blk = 1
+  while written < outLen {
+    inBuf[64 + sl] = blk.shr.u(24).and(255)
+    inBuf[64 + sl + 1] = blk.shr.u(16).and(255)
+    inBuf[64 + sl + 2] = blk.shr.u(8).and(255)
+    inBuf[64 + sl + 3] = blk.and(255)
+    inner = crypto.sha256.bytes(inBuf)
+    u8x32.load(inner, 0).store(outBuf, 64)
+    u = crypto.sha256.bytes(outBuf)
+    rem = outLen - written
+    take = rem < 32 ? rem : 32
+    copyBytes(out, written, u, 0, take)
+    written += take
+    blk += 1
+  }
+  return out
+}
+
+/// Unrolled pure-register diagonal `u32x4`/`u64x2` SIMD Salsa20/8 + `u32x16` BlockMix (r = 8, 256 u32 words).
+pure fn scryptBlockMix8(b: u32[], y: u32[]) {
+  r0: u32x4 = u32x4.load(b, 240)
+  r1: u32x4 = u32x4.load(b, 244)
+  r2: u32x4 = u32x4.load(b, 248)
+  r3: u32x4 = u32x4.load(b, 252)
+  for i in 0..16 {
+    off = i.shl(4)
+    r0 = r0.xor(u32x4.load(b, off))
+    r1 = r1.xor(u32x4.load(b, off + 4))
+    r2 = r2.xor(u32x4.load(b, off + 8))
+    r3 = r3.xor(u32x4.load(b, off + 12))
+
+    // Pure-register 4x4 row -> diagonal transpose via u32x4.zip + u64x2.zip + slide (zero scalar memory!)
+    r1s: u32x4 = r1.slide(r1, 1)
+    r2s: u32x4 = r2.slide(r2, 2)
+    r3s: u32x4 = r3.slide(r3, 3)
+    t0: u32x4 = r0.zip.lo(r1s)
+    t1: u32x4 = r0.zip.hi(r1s)
+    t2: u32x4 = r2s.zip.lo(r3s)
+    t3: u32x4 = r2s.zip.hi(r3s)
+    d0: u32x4 = t0.as.u64x2().zip.lo(t2.as.u64x2()).as.u32x4()
+    c1: u32x4 = t0.as.u64x2().zip.hi(t2.as.u64x2()).as.u32x4()
+    c2: u32x4 = t1.as.u64x2().zip.lo(t3.as.u64x2()).as.u32x4()
+    c3: u32x4 = t1.as.u64x2().zip.hi(t3.as.u64x2()).as.u32x4()
+    d3: u32x4 = c1.slide(c1, 3)
+    d2: u32x4 = c2.slide(c2, 2)
+    d1: u32x4 = c3.slide(c3, 1)
+
+    x0: u32x4 = d0
+    x1: u32x4 = d1
+    x2: u32x4 = d2
+    x3: u32x4 = d3
+
+    // Double round 1
+    t: u32x4 = x0 + x3
+    x1 = x1.xor(t.shl(7).or(t.shr.u(25)))
+    t = x1 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x1
+    x3 = x3.xor(t.shl(13).or(t.shr.u(19)))
+    t = x3 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 3)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 1)
+    t = x0 + x1
+    x3 = x3.xor(t.shl(7).or(t.shr.u(25)))
+    t = x3 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x3
+    x1 = x1.xor(t.shl(13).or(t.shr.u(19)))
+    t = x1 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 1)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 3)
+
+    // Double round 2
+    t = x0 + x3
+    x1 = x1.xor(t.shl(7).or(t.shr.u(25)))
+    t = x1 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x1
+    x3 = x3.xor(t.shl(13).or(t.shr.u(19)))
+    t = x3 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 3)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 1)
+    t = x0 + x1
+    x3 = x3.xor(t.shl(7).or(t.shr.u(25)))
+    t = x3 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x3
+    x1 = x1.xor(t.shl(13).or(t.shr.u(19)))
+    t = x1 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 1)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 3)
+
+    // Double round 3
+    t = x0 + x3
+    x1 = x1.xor(t.shl(7).or(t.shr.u(25)))
+    t = x1 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x1
+    x3 = x3.xor(t.shl(13).or(t.shr.u(19)))
+    t = x3 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 3)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 1)
+    t = x0 + x1
+    x3 = x3.xor(t.shl(7).or(t.shr.u(25)))
+    t = x3 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x3
+    x1 = x1.xor(t.shl(13).or(t.shr.u(19)))
+    t = x1 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 1)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 3)
+
+    // Double round 4
+    t = x0 + x3
+    x1 = x1.xor(t.shl(7).or(t.shr.u(25)))
+    t = x1 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x1
+    x3 = x3.xor(t.shl(13).or(t.shr.u(19)))
+    t = x3 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 3)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 1)
+    t = x0 + x1
+    x3 = x3.xor(t.shl(7).or(t.shr.u(25)))
+    t = x3 + x0
+    x2 = x2.xor(t.shl(9).or(t.shr.u(23)))
+    t = x2 + x3
+    x1 = x1.xor(t.shl(13).or(t.shr.u(19)))
+    t = x1 + x2
+    x0 = x0.xor(t.shl(18).or(t.shr.u(14)))
+    x1 = x1.slide(x1, 1)
+    x2 = x2.slide(x2, 2)
+    x3 = x3.slide(x3, 3)
+
+    o0: u32x4 = x0 + d0
+    o1: u32x4 = x1 + d1
+    o2: u32x4 = x2 + d2
+    o3: u32x4 = x3 + d3
+
+    // Pure-register 4x4 diagonal -> row inverse transpose
+    p1: u32x4 = o3.slide(o3, 1)
+    p2: u32x4 = o2.slide(o2, 2)
+    p3: u32x4 = o1.slide(o1, 3)
+    u0: u32x4 = o0.zip.lo(p1)
+    u1: u32x4 = o0.zip.hi(p1)
+    u2: u32x4 = p2.zip.lo(p3)
+    u3: u32x4 = p2.zip.hi(p3)
+    r0 = u0.as.u64x2().zip.lo(u2.as.u64x2()).as.u32x4()
+    w1: u32x4 = u0.as.u64x2().zip.hi(u2.as.u64x2()).as.u32x4()
+    w2: u32x4 = u1.as.u64x2().zip.lo(u3.as.u64x2()).as.u32x4()
+    w3: u32x4 = u1.as.u64x2().zip.hi(u3.as.u64x2()).as.u32x4()
+    r1 = w1.slide(w1, 3)
+    r2 = w2.slide(w2, 2)
+    r3 = w3.slide(w3, 1)
+
+    dst = (i.and(1) != 0 ? (8 + i.shr.u(1)) : i.shr.u(1)).shl(4)
+    r0.store(y, dst)
+    r1.store(y, dst + 4)
+    r2.store(y, dst + 8)
+    r3.store(y, dst + 12)
+  }
+}
+
+/// RFC 7914 scrypt KDF (r = 8, p = 1) with pure-register `u32x4`/`u64x2` SIMD Salsa20/8 & ping-pong `u32x16` ROMix.
+export fn scrypt(pwIn: any, saltIn: any, outLen: int = 32, nCost: int = 16384): bytes {
+  if outLen <= 0 { return u8[0] }
+  pw = bytes(pwIn)
+  salt = bytes(saltIn)
+  n = nCost > 0 ? nCost : 16384
+  bInit = pbkdf2Sha256Iter1(pw, salt, 1024)
+
+  xi = u32[256]
+  y = u32[256]
+  v = u32[n * 256]
+
+  // Little-endian bytes -> u32[256] via 32B SIMD loads
+  w = 0
+  while w < 256 {
+    u8x32.load(bInit, w.shl(2)).as.u32x8().store(xi, w)
+    w += 8
+  }
+
+  // ROMix phase 1: 2x ping-pong (xi -> y -> xi) eliminates 1KB y->b copy every round!
+  k = 0
+  while k + 2 <= n {
+    vOff0 = k.shl(8)
+    m = 0
+    while m < 256 {
+      u32x16.load(xi, m).store(v, vOff0 + m)
+      m += 16
+    }
+    scryptBlockMix8(xi, y)
+    vOff1 = (k + 1).shl(8)
+    m = 0
+    while m < 256 {
+      u32x16.load(y, m).store(v, vOff1 + m)
+      m += 16
+    }
+    scryptBlockMix8(y, xi)
+    k += 2
+  }
+  if k < n {
+    vOffT = k.shl(8)
+    m = 0
+    while m < 256 {
+      u32x16.load(xi, m).store(v, vOffT + m)
+      m += 16
+    }
+    scryptBlockMix8(xi, y)
+    m = 0
+    while m < 256 {
+      u32x16.load(y, m).store(xi, m)
+      m += 16
+    }
+  }
+
+  // ROMix phase 2: 2x ping-pong data-dependent lookup & XOR
+  nMask = n - 1
+  k = 0
+  while k + 2 <= n {
+    j0 = xi[240].and(nMask)
+    vOff0 = j0.shl(8)
+    m = 0
+    while m < 256 {
+      u32x16.load(xi, m).xor(u32x16.load(v, vOff0 + m)).store(xi, m)
+      m += 16
+    }
+    scryptBlockMix8(xi, y)
+    j1 = y[240].and(nMask)
+    vOff1 = j1.shl(8)
+    m = 0
+    while m < 256 {
+      u32x16.load(y, m).xor(u32x16.load(v, vOff1 + m)).store(y, m)
+      m += 16
+    }
+    scryptBlockMix8(y, xi)
+    k += 2
+  }
+  if k < n {
+    jT = xi[240].and(nMask)
+    vOffT = jT.shl(8)
+    m = 0
+    while m < 256 {
+      u32x16.load(xi, m).xor(u32x16.load(v, vOffT + m)).store(xi, m)
+      m += 16
+    }
+    scryptBlockMix8(xi, y)
+    m = 0
+    while m < 256 {
+      u32x16.load(y, m).store(xi, m)
+      m += 16
+    }
+  }
+
+  // Little-endian u32[256] -> bytes via 32B SIMD stores
+  bFinal = u8[1024]
+  w = 0
+  while w < 256 {
+    u32x8.load(xi, w).as.u8x32().store(bFinal, w.shl(2))
+    w += 8
+  }
+  return pbkdf2Sha256Iter1(pw, bFinal, outLen)
+}

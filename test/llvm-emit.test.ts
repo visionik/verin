@@ -624,7 +624,8 @@ test("9. Zero-dependency pure-TS i64 NaN-boxed WASM emitter (`emitWasmRt`) links
   const cookieBuilt = emitWasmRt(compile(cookieSrc, { baseDir: join(process.cwd(), "ports"), mode: "raw" }).checked, {
     mode: "raw",
   });
-  assert.ok(cookieBuilt.wasm.byteLength < 10_000, `Expected tiny user .wasm, got ${cookieBuilt.wasm.byteLength}B`);
+  // cookie.verin embeds tree-shaken pure-Verin SIMD uriEncode/uriDecode/lower/trim (migrated out of verin_rt.wasm)
+  assert.ok(cookieBuilt.wasm.byteLength < 20_000, `Expected tiny user .wasm, got ${cookieBuilt.wasm.byteLength}B`);
   const cm = createWasmRtMachine(cookieBuilt);
   const parsed = cm.view("parse", "session=abc; theme=dark") as Record<string, string>;
   assert.equal(parsed.session, "abc");

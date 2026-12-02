@@ -418,6 +418,11 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "encoding.uriDecode": { mod: "encoding", fn: "uriDecode", minArgs: 1, maxArgs: 1 },
   "crypto.base64Encode": { mod: "encoding", fn: "base64Encode", minArgs: 1, maxArgs: 1 },
   "crypto.base64Decode": { mod: "encoding", fn: "base64DecodeStr", minArgs: 1, maxArgs: 1 },
+  "crypto.hmac.sha256": { mod: "crypto", fn: "hmacSha256", minArgs: 2, maxArgs: 2 },
+  "crypto.hmacSha256": { mod: "crypto", fn: "hmacSha256", minArgs: 2, maxArgs: 2 },
+  "crypto.hmac.sha512": { mod: "crypto", fn: "hmacSha512", minArgs: 2, maxArgs: 2 },
+  "crypto.hkdf.sha256": { mod: "crypto", fn: "hkdfSha256", minArgs: 3, maxArgs: 4 },
+  "crypto.scrypt": { mod: "crypto", fn: "scrypt", minArgs: 2, maxArgs: 4 },
 
   // Tier 1b: packages/std/data.verin & packages/std/checksum.verin
   "data.csv": { mod: "data", fn: "csv", minArgs: 1, maxArgs: 1 },
