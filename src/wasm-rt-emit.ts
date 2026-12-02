@@ -739,6 +739,7 @@ class WasmFnEmitter {
       simdLane: (op, lane) => this.simdLane(op, lane),
       simdShuffle: (lanes) => this.simdShuffle(lanes),
       emitExprAsI32: (e) => this.emitI32Expr(e),
+      emitExprAsI64: (e) => this.emitI64Expr(e),
       emitExprAsF64: (e) => this.emitF64Expr(e),
       emitBoolExpr: (e) => this.emitBoolExpr(e),
       emitBufPtrLen: (e) => this.emitSimdBufPtrLen(e),

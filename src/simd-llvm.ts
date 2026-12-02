@@ -960,9 +960,12 @@ export class LlvmSimdEmitter {
       const vi = getSimdVectorInfo(ot);
       if (vi && !vi.isFloat && p === "sum") {
         const v = this.emitSimdExpr(expr.callee.object, vi.name);
-        const w = this.h.fresh("sw64");
+        let w = v;
+        if (vi.elemBits < 64) {
+          w = this.h.fresh("sw64");
+          this.h.emit(`${w} = ${vi.isSigned ? "sext" : "zext"} ${vi.llvmVec} ${v} to <${vi.lanes} x i64>`);
+        }
         const r = this.h.fresh("ssum");
-        this.h.emit(`${w} = ${vi.isSigned ? "sext" : "zext"} ${vi.llvmVec} ${v} to <${vi.lanes} x i64>`);
         this.h.declareIntrinsic(`declare i64 @llvm.vector.reduce.add.v${vi.lanes}i64(<${vi.lanes} x i64>)`);
         this.h.emit(`${r} = call i64 @llvm.vector.reduce.add.v${vi.lanes}i64(<${vi.lanes} x i64> ${w})`);
         return r;
@@ -1000,7 +1003,7 @@ export class LlvmSimdEmitter {
           if (!vi.isFloat) {
             const i64v = this.tryEmitScalarI64(expr)!;
             const d = this.h.fresh("s2d");
-            this.h.emit(`${d} = sitofp i64 ${i64v} to double`);
+            this.h.emit(`${d} = ${vi.elem === "u64" ? "uitofp" : "sitofp"} i64 ${i64v} to double`);
             return d;
           }
           // Deterministic left-to-right f64 sum for bit-exact parity with WASM & Simulator

@@ -531,7 +531,23 @@ export pure fn crc32(input: any): int {
   tbl = CRC32_IEEE_S8
   c: u32 = 4294967295
   i = 0
-  while i + 16 <= n {
+  while i + 32 <= n {
+    w32: u32x8 = u8x32.load(b, i).as.u32x8()
+    d0 = c.xor(w32[0])
+    d1 = w32[1]
+    c = tbl.u32le(7168 + d0.and(255).shl(2)).xor(tbl.u32le(6144 + d0.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d0.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d0.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d1.and(255).shl(2))).xor(tbl.u32le(2048 + d1.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d1.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d1.shr.u(24).shl(2)))
+    d2 = c.xor(w32[2])
+    d3 = w32[3]
+    c = tbl.u32le(7168 + d2.and(255).shl(2)).xor(tbl.u32le(6144 + d2.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d2.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d2.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d3.and(255).shl(2))).xor(tbl.u32le(2048 + d3.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d3.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d3.shr.u(24).shl(2)))
+    d4 = c.xor(w32[4])
+    d5 = w32[5]
+    c = tbl.u32le(7168 + d4.and(255).shl(2)).xor(tbl.u32le(6144 + d4.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d4.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d4.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d5.and(255).shl(2))).xor(tbl.u32le(2048 + d5.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d5.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d5.shr.u(24).shl(2)))
+    d6 = c.xor(w32[6])
+    d7 = w32[7]
+    c = tbl.u32le(7168 + d6.and(255).shl(2)).xor(tbl.u32le(6144 + d6.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d6.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d6.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d7.and(255).shl(2))).xor(tbl.u32le(2048 + d7.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d7.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d7.shr.u(24).shl(2)))
+    i += 32
+  }
+  if i + 16 <= n {
     w: u32x4 = u8x16.load(b, i).as.u32x4()
     d0 = c.xor(w[0])
     d1 = w[1]
@@ -560,7 +576,23 @@ export pure fn crc32c(input: any): int {
   tbl = CRC32C_S8
   c: u32 = 4294967295
   i = 0
-  while i + 16 <= n {
+  while i + 32 <= n {
+    w32: u32x8 = u8x32.load(b, i).as.u32x8()
+    d0 = c.xor(w32[0])
+    d1 = w32[1]
+    c = tbl.u32le(7168 + d0.and(255).shl(2)).xor(tbl.u32le(6144 + d0.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d0.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d0.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d1.and(255).shl(2))).xor(tbl.u32le(2048 + d1.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d1.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d1.shr.u(24).shl(2)))
+    d2 = c.xor(w32[2])
+    d3 = w32[3]
+    c = tbl.u32le(7168 + d2.and(255).shl(2)).xor(tbl.u32le(6144 + d2.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d2.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d2.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d3.and(255).shl(2))).xor(tbl.u32le(2048 + d3.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d3.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d3.shr.u(24).shl(2)))
+    d4 = c.xor(w32[4])
+    d5 = w32[5]
+    c = tbl.u32le(7168 + d4.and(255).shl(2)).xor(tbl.u32le(6144 + d4.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d4.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d4.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d5.and(255).shl(2))).xor(tbl.u32le(2048 + d5.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d5.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d5.shr.u(24).shl(2)))
+    d6 = c.xor(w32[6])
+    d7 = w32[7]
+    c = tbl.u32le(7168 + d6.and(255).shl(2)).xor(tbl.u32le(6144 + d6.shr.u(8).and(255).shl(2))).xor(tbl.u32le(5120 + d6.shr.u(16).and(255).shl(2))).xor(tbl.u32le(4096 + d6.shr.u(24).shl(2))).xor(tbl.u32le(3072 + d7.and(255).shl(2))).xor(tbl.u32le(2048 + d7.shr.u(8).and(255).shl(2))).xor(tbl.u32le(1024 + d7.shr.u(16).and(255).shl(2))).xor(tbl.u32le(d7.shr.u(24).shl(2)))
+    i += 32
+  }
+  if i + 16 <= n {
     w: u32x4 = u8x16.load(b, i).as.u32x4()
     d0 = c.xor(w[0])
     d1 = w[1]
@@ -714,70 +746,38 @@ export pure fn xxhash64(input: any, seed: int = 0): str {
     v4Hi: u32 = sHi
     add64(v4Lo, v4Hi, 2048144761, 1640531534)
 
-    vvLo: u32x4 = u32x4(v1Lo, v2Lo, sLo, v4Lo)
-    vvHi: u32x4 = u32x4(v1Hi, v2Hi, sHi, v4Hi)
-    vMask: u32x4 = u32x4.splat(65535)
-    vOne: u32x4 = u32x4.splat(1)
-    vZero: u32x4 = u32x4.zero()
-    vp2L0: u32x4 = u32x4.splat(60239)
-    vp2L1: u32x4 = u32x4.splat(10196)
-    vp2L: u32x4 = u32x4.splat(668265295)
-    vp2H: u32x4 = u32x4.splat(3266489917)
-    vp1L0: u32x4 = u32x4.splat(51847)
-    vp1L1: u32x4 = u32x4.splat(34283)
-    vp1L: u32x4 = u32x4.splat(2246822535)
-    vp1H: u32x4 = u32x4.splat(2654435761)
+    vv: u64x4 = u32x8(v1Lo, v1Hi, v2Lo, v2Hi, sLo, sHi, v4Lo, v4Hi).as.u64x4()
+    vp1: u64x4 = u32x8(2246822535, 2654435761, 2246822535, 2654435761, 2246822535, 2654435761, 2246822535, 2654435761).as.u64x4()
+    vp2: u64x4 = u32x8(668265295, 3266489917, 668265295, 3266489917, 668265295, 3266489917, 668265295, 3266489917).as.u64x4()
 
-    limit = n - 32
-    while p <= limit {
-      w32: u32x8 = u8x32.load(b, p).as.u32x8()
-      w0: u32x4 = w32.lo()
-      w1: u32x4 = w32.hi()
-      kLo: u32x4 = w0.unzip.even(w1)
-      kHi: u32x4 = w0.unzip.odd(w1)
-
-      // k = k * P2 (direct low multiply + exact carry-high)
-      mkLo: u32x4 = kLo * vp2L
-      ka0: u32x4 = kLo.and(vMask)
-      ka1: u32x4 = kLo.shr.u(16)
-      kp00: u32x4 = ka0 * vp2L0
-      kp01: u32x4 = ka0 * vp2L1
-      kp10: u32x4 = ka1 * vp2L0
-      kmid: u32x4 = kp00.shr.u(16) + kp01.and(vMask) + kp10.and(vMask)
-      mkHi: u32x4 = ka1 * vp2L1 + kp01.shr.u(16) + kp10.shr.u(16) + kmid.shr.u(16) + kLo * vp2H + kHi * vp2L
-
-      // vv = vv + mk (4-op exact unsigned-carry 64-bit add across 4 lanes)
-      sumLo: u32x4 = vvLo + mkLo
-      carry: u32x4 = (sumLo < vvLo).select(vOne, vZero)
-      sumHi: u32x4 = vvHi + mkHi + carry
-
-      // rotl64(sum, 31)
-      rotLo: u32x4 = sumLo.shl(31).or(sumHi.shr.u(1))
-      rotHi: u32x4 = sumHi.shl(31).or(sumLo.shr.u(1))
-
-      // vv = rot * P1
-      vvLo = rotLo * vp1L
-      ra0: u32x4 = rotLo.and(vMask)
-      ra1: u32x4 = rotLo.shr.u(16)
-      rp00: u32x4 = ra0 * vp1L0
-      rp01: u32x4 = ra0 * vp1L1
-      rp10: u32x4 = ra1 * vp1L0
-      rmid: u32x4 = rp00.shr.u(16) + rp01.and(vMask) + rp10.and(vMask)
-      vvHi = ra1 * vp1L1 + rp01.shr.u(16) + rp10.shr.u(16) + rmid.shr.u(16) + rotLo * vp1H + rotHi * vp1L
+    while p + 64 <= n {
+      k0: u64x4 = u8x32.load(b, p).as.u64x4()
+      k1: u64x4 = u8x32.load(b, p + 32).as.u64x4()
+      vv = vv + k0 * vp2
+      vv = vv.shl(31).or(vv.shr.u(33)) * vp1
+      vv = vv + k1 * vp2
+      vv = vv.shl(31).or(vv.shr.u(33)) * vp1
+      p += 64
+    }
+    if p + 32 <= n {
+      kv: u64x4 = u8x32.load(b, p).as.u64x4()
+      vv = vv + kv * vp2
+      vv = vv.shl(31).or(vv.shr.u(33)) * vp1
       p += 32
     }
 
-    r1Lo: u32 = vvLo[0]
-    r1Hi: u32 = vvHi[0]
+    res32: u32x8 = vv.as.u32x8()
+    r1Lo: u32 = res32[0]
+    r1Hi: u32 = res32[1]
     rotl64(r1Lo, r1Hi, 1)
-    r2Lo: u32 = vvLo[1]
-    r2Hi: u32 = vvHi[1]
+    r2Lo: u32 = res32[2]
+    r2Hi: u32 = res32[3]
     rotl64(r2Lo, r2Hi, 7)
-    r3Lo: u32 = vvLo[2]
-    r3Hi: u32 = vvHi[2]
+    r3Lo: u32 = res32[4]
+    r3Hi: u32 = res32[5]
     rotl64(r3Lo, r3Hi, 12)
-    r4Lo: u32 = vvLo[3]
-    r4Hi: u32 = vvHi[3]
+    r4Lo: u32 = res32[6]
+    r4Hi: u32 = res32[7]
     rotl64(r4Lo, r4Hi, 18)
 
     hLo = r1Lo
@@ -786,10 +786,10 @@ export pure fn xxhash64(input: any, seed: int = 0): str {
     add64(hLo, hHi, r3Lo, r3Hi)
     add64(hLo, hHi, r4Lo, r4Hi)
 
-    xxh64Merge(hLo, hHi, vvLo[0], vvHi[0])
-    xxh64Merge(hLo, hHi, vvLo[1], vvHi[1])
-    xxh64Merge(hLo, hHi, vvLo[2], vvHi[2])
-    xxh64Merge(hLo, hHi, vvLo[3], vvHi[3])
+    xxh64Merge(hLo, hHi, res32[0], res32[1])
+    xxh64Merge(hLo, hHi, res32[2], res32[3])
+    xxh64Merge(hLo, hHi, res32[4], res32[5])
+    xxh64Merge(hLo, hHi, res32[6], res32[7])
   } else {
     hLo = sLo
     hHi = sHi

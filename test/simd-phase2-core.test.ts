@@ -289,3 +289,128 @@ final state D(x)
     );
   }
 });
+
+test("5. 64-bit integer SIMD (u64x2, i64x2, u64x4, i64x4, u64x8, i64x8): arithmetic, unsigned/signed cmp, sat, shifts, casts, & bitcasts match across all 3 engines", () => {
+  const src = `
+pure fn runI64Simd(): record {
+  // Exact 64-bit wraparound & high-bit unsigned comparison via u32x4 -> u64x2 bitcast
+  ua: u64x2 = u32x4(1, 0, 4294967295, 2147483648).as.u64x2() // [1, 0x80000000ffffffff]
+  ub: u64x2 = u32x4(2, 0, 10, 0).as.u64x2()                  // [2, 10]
+  ucmpLt: boolx2 = ua < ub   // [true, false] (unsigned: 0x80000000ffffffff > 10!)
+  ucmpGt: boolx2 = ua > ub   // [false, true]
+  umax: u64x2 = ua.max(ub)   // [2, 0x80000000ffffffff]
+  umin: u64x2 = ua.min(ub)   // [1, 10]
+  umax32: u32x4 = umax.as.u32x4()
+  umin32: u32x4 = umin.as.u32x4()
+
+  // Signed i64x2 arithmetic, neg, abs, div (incl. div-by-zero -> 0), sat add/sub, shifts
+  sa: i64x2 = i64x2(-100, 42)
+  sb: i64x2 = i64x2(3, 0)
+  sadd: i64x2 = sa + i64x2(20, -10)
+  ssub: i64x2 = sa - i64x2(5, 2)
+  smul: i64x2 = i64x2(100000, -7) * i64x2(200000, 6)
+  sdiv: i64x2 = sa / sb
+  sabs: i64x2 = sa.abs()
+  sneg: i64x2 = -sa
+  sshr: i64x2 = i64x2(-16, 64).shr(2)
+  ushr: u64x2 = u64x2(16, 64).shr.u(2)
+  vshl: u64x2 = u64x2(1, 3).shl(u64x2(4, 2))
+  sfma: i64x2 = i64x2(3, 4).fma(i64x2(5, 6), i64x2(1, 2))
+  usatSub: u64x2 = u64x2(5, 20).sub.sat(u64x2(10, 7))
+  uMaxVec: u64x2 = u32x4(4294967295, 4294967295, 10, 0).as.u64x2()
+  usatAdd: u64x2 = uMaxVec.add.sat(u64x2(5, 7))
+  usatAdd32: u32x4 = usatAdd.as.u32x4()
+
+  // 256-bit u64x4 + join/lo/hi + casts + sum/min/max + with
+  qLo: u64x2 = u64x2(10, 20)
+  qHi: u64x2 = u64x2(30, 40)
+  q4: u64x4 = u64x4.join(qLo, qHi)
+  q4m: u64x4 = (q4 * u64x4.splat(2)).with(1, 99)
+  q4ToI32: i32x4 = q4m.to.i32()
+  q4ToF64: f64x4 = q4.to.f64()
+  fromI32: i64x4 = i32x4(-5, 0, 7, 11).to.i64()
+
+  // 512-bit u64x8 load/store round-trip
+  raw = u8[64]
+  for i in 0..64 { raw[i] = i + 1 }
+  v8: u64x8 = u8x64.load(raw, 0).as.u64x8()
+  v8x: u64x8 = v8.xor(u64x8.splat(0))
+  out8 = u8[64]
+  v8x.as.u8x64().store(out8, 0)
+
+  return {
+    ucmpLtBm: ucmpLt.bitmask(),
+    ucmpGtBm: ucmpGt.bitmask(),
+    umaxHi: umax32[3],
+    umin1: umin32[2],
+    sadd0: sadd[0],
+    sadd1: sadd[1],
+    ssub0: ssub[0],
+    smul0: smul[0],
+    smul1: smul[1],
+    sdiv0: sdiv[0],
+    sdiv1: sdiv[1],
+    sabs0: sabs[0],
+    sneg0: sneg[0],
+    sshr0: sshr[0],
+    sshr1: sshr[1],
+    ushr0: ushr[0],
+    vshl0: vshl[0],
+    vshl1: vshl[1],
+    sfma0: sfma[0],
+    sfma1: sfma[1],
+    usatSub0: usatSub[0],
+    usatSub1: usatSub[1],
+    usatAdd0Lo: usatAdd32[0],
+    usatAdd0Hi: usatAdd32[1],
+    usatAdd1Lo: usatAdd32[2],
+    q4Sum: q4m.sum(),
+    q4Min: q4m.min(),
+    q4Max: q4m.max(),
+    q4ToI32_1: q4ToI32[1],
+    q4ToF64_3: q4ToF64[3],
+    fromI32Sum: fromI32.sum(),
+    out8Last: out8[63]
+  }
+}
+state S { entry { -> D(runI64Simd()) } }
+final state D(res)
+`;
+  const r = runAllThree(src);
+  assert.deepEqual(r.safe, {
+    ucmpLtBm: 1,
+    ucmpGtBm: 2,
+    umaxHi: 2147483648,
+    umin1: 10,
+    sadd0: -80,
+    sadd1: 32,
+    ssub0: -105,
+    smul0: 20000000000,
+    smul1: -42,
+    sdiv0: -33,
+    sdiv1: 0,
+    sabs0: 100,
+    sneg0: 100,
+    sshr0: -4,
+    sshr1: 16,
+    ushr0: 4,
+    vshl0: 16,
+    vshl1: 12,
+    sfma0: 16,
+    sfma1: 26,
+    usatSub0: 0,
+    usatSub1: 13,
+    usatAdd0Lo: 4294967295,
+    usatAdd0Hi: 4294967295,
+    usatAdd1Lo: 17,
+    q4Sum: 259,
+    q4Min: 20,
+    q4Max: 99,
+    q4ToI32_1: 99,
+    q4ToF64_3: 40,
+    fromI32Sum: 13,
+    out8Last: 64,
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});

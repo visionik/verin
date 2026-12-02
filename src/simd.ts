@@ -2,7 +2,7 @@ import type { Expr, FnDecl, Program, Span, Stmt, StructDecl } from "./ast.ts";
 import type { CheckedProgram, Diagnostic } from "./checker.ts";
 import { analyzeFnPurity, findImpureInExpr } from "./comptime.ts";
 
-export type SimdElemType = "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "f32" | "f64";
+export type SimdElemType = "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64" | "f32" | "f64";
 
 export interface SimdVectorInfo {
   kind: "vector";
@@ -46,6 +46,8 @@ const VECTOR_DEFS: Array<[string, SimdElemType, number, 8 | 16 | 32 | 64]> = [
   ["i16x8", "i16", 8, 16],
   ["u32x4", "u32", 4, 32],
   ["i32x4", "i32", 4, 32],
+  ["u64x2", "u64", 2, 64],
+  ["i64x2", "i64", 2, 64],
   ["f32x4", "f32", 4, 32],
   ["f64x2", "f64", 2, 64],
   // 256-bit (K = 2)
@@ -55,6 +57,8 @@ const VECTOR_DEFS: Array<[string, SimdElemType, number, 8 | 16 | 32 | 64]> = [
   ["i16x16", "i16", 16, 16],
   ["u32x8", "u32", 8, 32],
   ["i32x8", "i32", 8, 32],
+  ["u64x4", "u64", 4, 64],
+  ["i64x4", "i64", 4, 64],
   ["f32x8", "f32", 8, 32],
   ["f64x4", "f64", 4, 64],
   // 512-bit (K = 4)
@@ -64,6 +68,8 @@ const VECTOR_DEFS: Array<[string, SimdElemType, number, 8 | 16 | 32 | 64]> = [
   ["i16x32", "i16", 32, 16],
   ["u32x16", "u32", 16, 32],
   ["i32x16", "i32", 16, 32],
+  ["u64x8", "u64", 8, 64],
+  ["i64x8", "i64", 8, 64],
   ["f32x16", "f32", 16, 32],
   ["f64x8", "f64", 8, 64],
 ];
@@ -79,6 +85,9 @@ function llvmElemType(elem: SimdElemType): string {
     case "u32":
     case "i32":
       return "i32";
+    case "u64":
+    case "i64":
+      return "i64";
     case "f32":
       return "float";
     case "f64":
@@ -107,7 +116,7 @@ for (const [name, elem, lanes, elemBits] of VECTOR_DEFS) {
     k128,
     lanesPer128: lanes / k128,
     isFloat: elem === "f32" || elem === "f64",
-    isSigned: elem === "i8" || elem === "i16" || elem === "i32" || elem === "f32" || elem === "f64",
+    isSigned: elem === "i8" || elem === "i16" || elem === "i32" || elem === "i64" || elem === "f32" || elem === "f64",
     maskName: `boolx${lanes}`,
     llvmElem: le,
     llvmVec: `<${lanes} x ${le}>`,
@@ -878,7 +887,7 @@ export function lowerSimdLayouts(prog: Program): Program {
 
 const SIMD_CMP_OPS = new Set(["==", "!=", "<", "<=", ">", ">="]);
 const SIMD_ARITH_OPS = new Set(["+", "-", "*", "/"]);
-const SIMD_ELEM_CAST_TARGETS = new Set<SimdElemType>(["u8", "i8", "u16", "i16", "u32", "i32", "f32", "f64"]);
+const SIMD_ELEM_CAST_TARGETS = new Set<SimdElemType>(["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"]);
 
 export function collectSimdFnReturnTypes(prog: Program): Map<string, string> {
   const out = new Map<string, string>();

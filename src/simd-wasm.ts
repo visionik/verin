@@ -25,6 +25,7 @@ const OP_END = 0x0b;
 const OP_DROP = 0x1a;
 const OP_SELECT = 0x1b;
 const OP_I32_LOAD = 0x28;
+const OP_I64_LOAD = 0x29;
 const OP_F32_LOAD = 0x2a;
 const OP_F64_LOAD = 0x2b;
 const OP_I32_LOAD8_S = 0x2c;
@@ -32,6 +33,7 @@ const OP_I32_LOAD8_U = 0x2d;
 const OP_I32_LOAD16_S = 0x2e;
 const OP_I32_LOAD16_U = 0x2f;
 const OP_I32_STORE = 0x36;
+const OP_I64_STORE = 0x37;
 const OP_F32_STORE = 0x38;
 const OP_F64_STORE = 0x39;
 const OP_I32_STORE8 = 0x3a;
@@ -46,6 +48,10 @@ const OP_I32_GE_S = 0x4e;
 const OP_I64_EQZ = 0x50;
 const OP_I64_EQ = 0x51;
 const OP_I64_NE = 0x52;
+const OP_I64_LT_S = 0x53;
+const OP_I64_LT_U = 0x54;
+const OP_I64_GT_S = 0x55;
+const OP_I64_GT_U = 0x56;
 const OP_F64_LT = 0x63;
 const OP_I32_CTZ = 0x68;
 const OP_I32_POPCNT = 0x69;
@@ -64,8 +70,14 @@ const OP_I64_CTZ = 0x7a;
 const OP_I64_POPCNT = 0x7b;
 const OP_I64_ADD = 0x7c;
 const OP_I64_SUB = 0x7d;
+const OP_I64_DIV_S = 0x7f;
+const OP_I64_DIV_U = 0x80;
+const OP_I64_AND = 0x83;
 const OP_I64_OR = 0x84;
+const OP_I64_XOR = 0x85;
 const OP_I64_SHL = 0x86;
+const OP_I64_SHR_S = 0x87;
+const OP_I64_SHR_U = 0x88;
 const OP_F32_ADD = 0x92;
 const OP_F32_MUL = 0x94;
 const OP_F64_ADD = 0xa0;
@@ -123,6 +135,7 @@ export interface WasmSimdHost {
   simdLane(op: number, lane: number): void;
   simdShuffle(lanes: number[]): void;
   emitExprAsI32(e: Expr): void;
+  emitExprAsI64?(e: Expr): void;
   emitExprAsF64(e: Expr): void;
   emitBoolExpr(e: Expr): void;
   /** Emits buffer `{ dpLocal, lenLocal }` (i32 byte ptr, i32 elem length) for `str` or `TypedBuf` / SoA col. */
@@ -148,6 +161,9 @@ function splatOp(vi: SimdVectorInfo): number {
     case "u32":
     case "i32":
       return S_SPLAT_I32;
+    case "u64":
+    case "i64":
+      return S_SPLAT_I64;
     case "f32":
       return S_SPLAT_F32;
     case "f64":
@@ -163,6 +179,8 @@ function extractOp(vi: SimdVectorInfo): number {
     case "u16": return 0x19;
     case "i32":
     case "u32": return 0x1b;
+    case "i64":
+    case "u64": return 0x1d;
     case "f32": return 0x1f;
     case "f64": return 0x21;
   }
@@ -176,6 +194,8 @@ function replaceOp(vi: SimdVectorInfo): number {
     case "u16": return 0x1a;
     case "i32":
     case "u32": return 0x1c;
+    case "i64":
+    case "u64": return 0x1e;
     case "f32": return 0x20;
     case "f64": return 0x22;
   }
@@ -211,6 +231,27 @@ export class WasmSimdEmitter {
     } else if (vi.elem === "f32") {
       this.h.emitExprAsF64(e);
       this.h.emit(OP_F32_DEMOTE_F64);
+    } else if (vi.elem === "i64" || vi.elem === "u64") {
+      if (this.h.emitExprAsI64) {
+        this.h.emitExprAsI64(e);
+      } else if (e.kind === "int" && Number.isSafeInteger(e.value)) {
+        this.h.i64Const(BigInt(e.value));
+      } else if (vi.isSigned) {
+        this.h.emitExprAsF64(e);
+        this.h.emit(OP_PREFIX_MISC, 0x06); // i64.trunc_sat_f64_s
+      } else {
+        const tmp = this.h.allocF64();
+        this.h.emitExprAsF64(e);
+        this.h.localTee(tmp);
+        this.h.f64Const(0);
+        this.h.emit(OP_F64_LT, OP_IF, VAL_I64);
+        this.h.localGet(tmp);
+        this.h.emit(OP_PREFIX_MISC, 0x06); // i64.trunc_sat_f64_s
+        this.h.emit(OP_ELSE);
+        this.h.localGet(tmp);
+        this.h.emit(OP_PREFIX_MISC, 0x07); // i64.trunc_sat_f64_u
+        this.h.emit(OP_END);
+      }
     } else {
       this.h.emitExprAsI32(e);
     }
@@ -345,6 +386,28 @@ export class WasmSimdEmitter {
   }
 
   private emitChunkPMinMax(a: number, b: number, vi: SimdVectorInfo, isMax: boolean): void {
+    if (vi.elem === "i64") {
+      this.h.localGet(a);
+      this.h.localGet(b);
+      this.h.localGet(a);
+      this.h.localGet(b);
+      this.h.simd(isMax ? 0xd9 : 0xd8); // i64x2.gt_s / lt_s
+      this.h.simd(S_VBITSELECT);
+      return;
+    }
+    if (vi.elem === "u64") {
+      const sign = this.h.allocV128();
+      this.h.i64Const(-9223372036854775808n); // 0x8000000000000000
+      this.h.simd(S_SPLAT_I64);
+      this.h.localSet(sign);
+      this.h.localGet(a);
+      this.h.localGet(b);
+      this.h.localGet(a); this.h.localGet(sign); this.h.simd(S_VXOR);
+      this.h.localGet(b); this.h.localGet(sign); this.h.simd(S_VXOR);
+      this.h.simd(isMax ? 0xd9 : 0xd8);
+      this.h.simd(S_VBITSELECT);
+      return;
+    }
     this.h.localGet(a);
     this.h.localGet(b);
     switch (vi.elem) {
@@ -396,7 +459,8 @@ export class WasmSimdEmitter {
             vi.elemBits === 8 ? 0x61 :
             vi.elemBits === 16 ? 0x81 :
             vi.elem === "f32" ? 0xe1 :
-            vi.elem === "f64" ? 0xed : 0xa1;
+            vi.elem === "f64" ? 0xed :
+            vi.elemBits === 64 ? 0xc1 : 0xa1;
           for (let c = 0; c < vi.k128; c++) {
             this.h.localGet(a[c]!);
             this.h.simd(negOp);
@@ -429,6 +493,7 @@ export class WasmSimdEmitter {
                 vi.elemBits === 16 ? (expr.op === "+" ? 0x8e : 0x91) :
                 vi.elem === "f32" ? (expr.op === "+" ? 0xe4 : 0xe5) :
                 vi.elem === "f64" ? (expr.op === "+" ? 0xf0 : 0xf1) :
+                vi.elemBits === 64 ? (expr.op === "+" ? 0xce : 0xd1) :
                 (expr.op === "+" ? 0xae : 0xb1);
               this.h.localGet(a[c]!);
               this.h.localGet(b[c]!);
@@ -449,7 +514,11 @@ export class WasmSimdEmitter {
                 this.h.simdShuffle([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]);
                 this.h.localSet(out[c]!);
               } else {
-                const op = vi.elemBits === 16 ? 0x95 : vi.elem === "f32" ? 0xe6 : vi.elem === "f64" ? 0xf2 : 0xb5;
+                const op =
+                  vi.elemBits === 16 ? 0x95 :
+                  vi.elem === "f32" ? 0xe6 :
+                  vi.elem === "f64" ? 0xf2 :
+                  vi.elemBits === 64 ? 0xd5 : 0xb5;
                 this.h.localGet(a[c]!); this.h.localGet(b[c]!); this.h.simd(op); this.h.localSet(out[c]!);
               }
             } else {
@@ -458,6 +527,29 @@ export class WasmSimdEmitter {
                 this.h.localGet(a[c]!); this.h.localGet(b[c]!);
                 this.h.simd(vi.elem === "f32" ? 0xe7 : 0xf3);
                 this.h.localSet(out[c]!);
+              } else if (vi.elemBits === 64) {
+                // Safe 64-bit integer lane-wise division (div-by-zero lane -> 0)
+                const divOp = vi.isSigned ? OP_I64_DIV_S : OP_I64_DIV_U;
+                const bL = this.h.allocI64();
+                const qL = this.h.allocI64();
+                this.h.v128Zero();
+                this.h.localSet(out[c]!);
+                for (let j = 0; j < 2; j++) {
+                  this.h.localGet(b[c]!); this.h.simdLane(0x1d, j); this.h.localTee(bL);
+                  this.h.emit(OP_I64_EQZ);
+                  this.h.emit(OP_IF, VAL_I64);
+                  this.h.i64Const(0n);
+                  this.h.emit(OP_ELSE);
+                  this.h.localGet(a[c]!); this.h.simdLane(0x1d, j);
+                  this.h.localGet(bL);
+                  this.h.emit(divOp);
+                  this.h.emit(OP_END);
+                  this.h.localSet(qL);
+                  this.h.localGet(out[c]!);
+                  this.h.localGet(qL);
+                  this.h.simdLane(0x1e, j);
+                  this.h.localSet(out[c]!);
+                }
               } else {
                 // Safe integer lane-wise division (div-by-zero lane -> 0)
                 const exOp = extractOp(vi);
@@ -510,8 +602,22 @@ export class WasmSimdEmitter {
             const b = this.emitVecOrSplat(expr.right, cvi);
             const raw = this.allocChunks(cvi.k128);
             const cmpOp = this.getCmpOpcode(cvi, expr.op);
-            for (let c = 0; c < cvi.k128; c++) {
-              this.h.localGet(a[c]!); this.h.localGet(b[c]!); this.h.simd(cmpOp); this.h.localSet(raw[c]!);
+            if (cvi.elem === "u64" && expr.op !== "==" && expr.op !== "!=") {
+              // Unsigned 64-bit order via sign-bit flip + signed i64x2 cmp!
+              const sign = this.h.allocV128();
+              this.h.i64Const(-9223372036854775808n);
+              this.h.simd(S_SPLAT_I64);
+              this.h.localSet(sign);
+              for (let c = 0; c < cvi.k128; c++) {
+                this.h.localGet(a[c]!); this.h.localGet(sign); this.h.simd(S_VXOR);
+                this.h.localGet(b[c]!); this.h.localGet(sign); this.h.simd(S_VXOR);
+                this.h.simd(cmpOp);
+                this.h.localSet(raw[c]!);
+              }
+            } else {
+              for (let c = 0; c < cvi.k128; c++) {
+                this.h.localGet(a[c]!); this.h.localGet(b[c]!); this.h.simd(cmpOp); this.h.localSet(raw[c]!);
+              }
             }
             return this.normalizeCmpToMask(raw, cvi, mi);
           }
@@ -704,9 +810,9 @@ export class WasmSimdEmitter {
                 } else if (rvi.elem === "f64") {
                   this.h.localGet(a[c]!); this.h.localGet(b[c]!); this.h.simd(0xf2);
                   this.h.localGet(d[c]!); this.h.simd(0xf0); this.h.localSet(out[c]!);
-                } else if (rvi.elemBits === 16 || rvi.elemBits === 32) {
-                  const mulOp = rvi.elemBits === 16 ? 0x95 : 0xb5;
-                  const addOp = rvi.elemBits === 16 ? 0x8e : 0xae;
+                } else if (rvi.elemBits === 16 || rvi.elemBits === 32 || rvi.elemBits === 64) {
+                  const mulOp = rvi.elemBits === 16 ? 0x95 : rvi.elemBits === 32 ? 0xb5 : 0xd5;
+                  const addOp = rvi.elemBits === 16 ? 0x8e : rvi.elemBits === 32 ? 0xae : 0xce;
                   this.h.localGet(a[c]!); this.h.localGet(b[c]!); this.h.simd(mulOp);
                   this.h.localGet(d[c]!); this.h.simd(addOp); this.h.localSet(out[c]!);
                 } else {
@@ -754,6 +860,7 @@ export class WasmSimdEmitter {
                 rvi.elem === "i8" ? 0x60 :
                 rvi.elem === "i16" ? 0x80 :
                 rvi.elem === "i32" ? 0xa0 :
+                rvi.elem === "i64" ? 0xc0 :
                 rvi.elem === "f32" ? 0xe0 : 0xec;
               for (let c = 0; c < rvi.k128; c++) {
                 this.h.localGet(a[c]!); this.h.simd(absOp); this.h.localSet(out[c]!);
@@ -871,6 +978,10 @@ export class WasmSimdEmitter {
     if (vi.elem === "f64") {
       return op === "==" ? 0x47 : op === "!=" ? 0x48 : op === "<" ? 0x49 : op === ">" ? 0x4a : op === "<=" ? 0x4b : 0x4c;
     }
+    if (vi.elemBits === 64) {
+      // i64x2.eq/ne/lt_s/gt_s/le_s/ge_s (u64 order flips sign bit before calling this)
+      return op === "==" ? 0xd6 : op === "!=" ? 0xd7 : op === "<" ? 0xd8 : op === ">" ? 0xd9 : op === "<=" ? 0xda : 0xdb;
+    }
     const base = vi.elemBits === 8 ? 0x23 : vi.elemBits === 16 ? 0x2d : 0x37;
     if (op === "==") return base + 0;
     if (op === "!=") return base + 1;
@@ -893,6 +1004,54 @@ export class WasmSimdEmitter {
         (isSub ? 0x93 : 0x90);
       for (let c = 0; c < vi.k128; c++) {
         this.h.localGet(a[c]!); this.h.localGet(b[c]!); this.h.simd(op); this.h.localSet(out[c]!);
+      }
+      return out;
+    }
+    if (vi.elemBits === 64) {
+      const aL = this.h.allocI64();
+      const bL = this.h.allocI64();
+      const sL = this.h.allocI64();
+      const rL = this.h.allocI64();
+      for (let c = 0; c < vi.k128; c++) {
+        this.h.v128Zero();
+        this.h.localSet(out[c]!);
+        for (let j = 0; j < 2; j++) {
+          this.h.localGet(a[c]!); this.h.simdLane(0x1d, j); this.h.localSet(aL);
+          this.h.localGet(b[c]!); this.h.simdLane(0x1d, j); this.h.localSet(bL);
+          if (!vi.isSigned) {
+            if (!isSub) {
+              this.h.localGet(aL); this.h.localGet(bL); this.h.emit(OP_I64_ADD); this.h.localTee(sL);
+              this.h.localGet(aL); this.h.emit(OP_I64_LT_U, OP_IF, VAL_I64);
+              this.h.i64Const(-1n);
+              this.h.emit(OP_ELSE);
+              this.h.localGet(sL);
+              this.h.emit(OP_END);
+            } else {
+              this.h.localGet(aL); this.h.localGet(bL); this.h.emit(OP_I64_LT_U, OP_IF, VAL_I64);
+              this.h.i64Const(0n);
+              this.h.emit(OP_ELSE);
+              this.h.localGet(aL); this.h.localGet(bL); this.h.emit(OP_I64_SUB);
+              this.h.emit(OP_END);
+            }
+          } else {
+            this.h.localGet(aL); this.h.localGet(bL); this.h.emit(isSub ? OP_I64_SUB : OP_I64_ADD); this.h.localSet(sL);
+            // ovf: isSub ? ((a^b) & (a^s)) < 0 : (~(a^b) & (s^a)) < 0
+            this.h.localGet(aL); this.h.localGet(bL); this.h.emit(OP_I64_XOR);
+            if (!isSub) { this.h.i64Const(-1n); this.h.emit(OP_I64_XOR); }
+            this.h.localGet(aL); this.h.localGet(sL); this.h.emit(OP_I64_XOR, OP_I64_AND);
+            this.h.i64Const(0n); this.h.emit(OP_I64_LT_S, OP_IF, VAL_I64);
+            this.h.localGet(aL); this.h.i64Const(0n); this.h.emit(OP_I64_LT_S, OP_IF, VAL_I64);
+            this.h.i64Const(-9223372036854775808n);
+            this.h.emit(OP_ELSE);
+            this.h.i64Const(9223372036854775807n);
+            this.h.emit(OP_END);
+            this.h.emit(OP_ELSE);
+            this.h.localGet(sL);
+            this.h.emit(OP_END);
+          }
+          this.h.localSet(rL);
+          this.h.localGet(out[c]!); this.h.localGet(rL); this.h.simdLane(0x1e, j); this.h.localSet(out[c]!);
+        }
       }
       return out;
     }
@@ -946,7 +1105,7 @@ export class WasmSimdEmitter {
       this.h.i32Const(vi.elemBits - 1);
       this.h.emit(OP_I32_AND);
       this.h.localSet(shL);
-      const base = vi.elemBits === 8 ? 0x6b : vi.elemBits === 16 ? 0x8b : 0xab;
+      const base = vi.elemBits === 8 ? 0x6b : vi.elemBits === 16 ? 0x8b : vi.elemBits === 32 ? 0xab : 0xcb;
       const op = kind === "shl" ? base : kind === "shr.s" ? base + 1 : base + 2;
       for (let c = 0; c < vi.k128; c++) {
         this.h.localGet(a[c]!); this.h.localGet(shL); this.h.simd(op); this.h.localSet(out[c]!);
@@ -955,6 +1114,20 @@ export class WasmSimdEmitter {
     }
     // Per-lane vector shift
     const shVec = this.emitSimdToLocals(shExpr, vi.name);
+    if (vi.elemBits === 64) {
+      const scOp = kind === "shl" ? OP_I64_SHL : kind === "shr.s" ? OP_I64_SHR_S : OP_I64_SHR_U;
+      for (let c = 0; c < vi.k128; c++) {
+        this.h.v128Zero();
+        for (let j = 0; j < 2; j++) {
+          this.h.localGet(a[c]!); this.h.simdLane(0x1d, j);
+          this.h.localGet(shVec[c]!); this.h.simdLane(0x1d, j);
+          this.h.i64Const(63n); this.h.emit(OP_I64_AND, scOp);
+          this.h.simdLane(0x1e, j);
+        }
+        this.h.localSet(out[c]!);
+      }
+      return out;
+    }
     const exOp = kind === "shr.s" ? (vi.elemBits === 8 ? 0x15 : vi.elemBits === 16 ? 0x18 : 0x1b) : (vi.elemBits === 8 ? 0x16 : vi.elemBits === 16 ? 0x19 : 0x1b);
     const rpOp = replaceOp(vi);
     const scOp = kind === "shl" ? OP_I32_SHL : kind === "shr.s" ? OP_I32_SHR_S : OP_I32_SHR_U;
@@ -1076,7 +1249,10 @@ export class WasmSimdEmitter {
     this.h.emitExprAsI32(kExpr);
     this.h.i32Const(vi.lanes - 1); this.h.emit(OP_I32_AND);
     this.h.localSet(kL);
-    const valL = vi.elem === "f32" ? this.h.allocF32() : vi.elem === "f64" ? this.h.allocF64() : this.h.allocI32();
+    const valL =
+      vi.elem === "f32" ? this.h.allocF32() :
+      vi.elem === "f64" ? this.h.allocF64() :
+      vi.elemBits === 64 ? this.h.allocI64() : this.h.allocI32();
     this.emitScalarForLane(valExpr, vi);
     this.h.localSet(valL);
     const scr = this.h.emitAllocScratch(64);
@@ -1090,7 +1266,8 @@ export class WasmSimdEmitter {
       vi.elemBytes === 1 ? OP_I32_STORE8 :
       vi.elemBytes === 2 ? OP_I32_STORE16 :
       vi.elem === "f32" ? OP_F32_STORE :
-      vi.elem === "f64" ? OP_F64_STORE : OP_I32_STORE;
+      vi.elem === "f64" ? OP_F64_STORE :
+      vi.elemBits === 64 ? OP_I64_STORE : OP_I32_STORE;
     this.h.emit(stOp, 0x00, 0x00);
     const out = this.allocChunks(vi.k128);
     for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.v128Load(c * 16); this.h.localSet(out[c]!); }
@@ -1221,28 +1398,41 @@ export class WasmSimdEmitter {
         } else if (src.elem === "f64" && dst.elem === "f32") {
           this.h.emit(OP_F32_DEMOTE_F64);
         } else if (!src.isFloat && dst.elem === "f32") {
-          this.h.emit(src.isSigned ? 0xb2 : 0xb3); // f32.convert_i32_s / u
+          if (src.elemBits === 64) this.h.emit(src.isSigned ? 0xb4 : 0xb5); // f32.convert_i64_s / u
+          else this.h.emit(src.isSigned ? 0xb2 : 0xb3); // f32.convert_i32_s / u
         } else if (!src.isFloat && dst.elem === "f64") {
-          this.h.emit(src.isSigned ? OP_F64_CONVERT_I32_S : OP_F64_CONVERT_I32_U);
+          if (src.elemBits === 64) this.h.emit(src.isSigned ? OP_F64_CONVERT_I64_S : OP_F64_CONVERT_I64_U);
+          else this.h.emit(src.isSigned ? OP_F64_CONVERT_I32_S : OP_F64_CONVERT_I32_U);
         } else if (src.isFloat && !dst.isFloat) {
-          // Saturating trunc to i32 (matches LLVM fptosi.sat / fptoui.sat!)
-          const satSub =
-            src.elem === "f32" ? (dst.isSigned ? 0x00 : 0x01) : (dst.isSigned ? 0x02 : 0x03);
-          this.h.emit(OP_PREFIX_MISC, satSub);
-          // Clamp narrow dst ranges if 8/16-bit
-          if (dst.elemBits < 32) {
-            const lo = dst.isSigned ? -(1 << (dst.elemBits - 1)) : 0;
-            const hi = dst.isSigned ? (1 << (dst.elemBits - 1)) - 1 : (1 << dst.elemBits) - 1;
-            const tmp = this.h.allocI32();
-            this.h.localTee(tmp);
-            this.h.i32Const(lo); this.h.emit(OP_I32_LT_S);
-            this.h.emit(OP_IF, VAL_I32); this.h.i32Const(lo);
-            this.h.emit(OP_ELSE);
-            this.h.localGet(tmp); this.h.i32Const(hi); this.h.emit(OP_I32_GT_S);
-            this.h.emit(OP_IF, VAL_I32); this.h.i32Const(hi);
-            this.h.emit(OP_ELSE); this.h.localGet(tmp);
-            this.h.emit(OP_END);
-            this.h.emit(OP_END);
+          if (dst.elemBits === 64) {
+            const satSub = src.elem === "f32" ? (dst.isSigned ? 0x04 : 0x05) : (dst.isSigned ? 0x06 : 0x07);
+            this.h.emit(OP_PREFIX_MISC, satSub);
+          } else {
+            // Saturating trunc to i32 (matches LLVM fptosi.sat / fptoui.sat!)
+            const satSub =
+              src.elem === "f32" ? (dst.isSigned ? 0x00 : 0x01) : (dst.isSigned ? 0x02 : 0x03);
+            this.h.emit(OP_PREFIX_MISC, satSub);
+            // Clamp narrow dst ranges if 8/16-bit
+            if (dst.elemBits < 32) {
+              const lo = dst.isSigned ? -(1 << (dst.elemBits - 1)) : 0;
+              const hi = dst.isSigned ? (1 << (dst.elemBits - 1)) - 1 : (1 << dst.elemBits) - 1;
+              const tmp = this.h.allocI32();
+              this.h.localTee(tmp);
+              this.h.i32Const(lo); this.h.emit(OP_I32_LT_S);
+              this.h.emit(OP_IF, VAL_I32); this.h.i32Const(lo);
+              this.h.emit(OP_ELSE);
+              this.h.localGet(tmp); this.h.i32Const(hi); this.h.emit(OP_I32_GT_S);
+              this.h.emit(OP_IF, VAL_I32); this.h.i32Const(hi);
+              this.h.emit(OP_ELSE); this.h.localGet(tmp);
+              this.h.emit(OP_END);
+              this.h.emit(OP_END);
+            }
+          }
+        } else if (!src.isFloat && !dst.isFloat) {
+          if (src.elemBits === 64 && dst.elemBits < 64) {
+            this.h.emit(OP_I32_WRAP_I64);
+          } else if (src.elemBits < 64 && dst.elemBits === 64) {
+            this.h.emit(src.isSigned ? OP_I64_EXTEND_I32_S : OP_I64_EXTEND_I32_U);
           }
         }
         // Int -> Int: extract_lane_s/u already sign/zero extended into i32, replace_lane truncates cleanly!
@@ -1423,7 +1613,8 @@ export class WasmSimdEmitter {
           for (let j = 0; j < vi.lanesPer128; j++) {
             this.h.localGet(chunks[c]!);
             this.h.simdLane(exOp, j);
-            this.h.emit(ext, OP_I64_ADD);
+            if (vi.elemBits === 64) this.h.emit(OP_I64_ADD);
+            else this.h.emit(ext, OP_I64_ADD);
           }
         }
         return true;
@@ -1446,7 +1637,10 @@ export class WasmSimdEmitter {
         this.h.localGet(chunks[c]!);
         this.h.simdLane(extractOp(vi), j);
         if (vi.elem === "f32") this.h.emit(OP_F64_PROMOTE_F32);
-        else if (!vi.isFloat) this.h.emit(vi.isSigned ? OP_F64_CONVERT_I32_S : OP_F64_CONVERT_I32_U);
+        else if (!vi.isFloat) {
+          if (vi.elemBits === 64) this.h.emit(vi.isSigned ? OP_F64_CONVERT_I64_S : OP_F64_CONVERT_I64_U);
+          else this.h.emit(vi.isSigned ? OP_F64_CONVERT_I32_S : OP_F64_CONVERT_I32_U);
+        }
         return true;
       }
       // Dynamic lane extract via scratch
@@ -1467,6 +1661,8 @@ export class WasmSimdEmitter {
       else if (vi.elem === "u16") { this.h.emit(OP_I32_LOAD16_U, 0x00, 0x00, OP_F64_CONVERT_I32_U); }
       else if (vi.elem === "i16") { this.h.emit(OP_I32_LOAD16_S, 0x00, 0x00, OP_F64_CONVERT_I32_S); }
       else if (vi.elem === "u32") { this.h.emit(OP_I32_LOAD, 0x00, 0x00, OP_F64_CONVERT_I32_U); }
+      else if (vi.elem === "u64") { this.h.emit(OP_I64_LOAD, 0x00, 0x00, OP_F64_CONVERT_I64_U); }
+      else if (vi.elem === "i64") { this.h.emit(OP_I64_LOAD, 0x00, 0x00, OP_F64_CONVERT_I64_S); }
       else { this.h.emit(OP_I32_LOAD, 0x00, 0x00, OP_F64_CONVERT_I32_S); }
       return true;
     }
@@ -1485,7 +1681,7 @@ export class WasmSimdEmitter {
         if (p === "sum") {
           if (!vi.isFloat) {
             this.tryEmitScalarI64(expr);
-            this.h.emit(OP_F64_CONVERT_I64_S);
+            this.h.emit(vi.elem === "u64" ? OP_F64_CONVERT_I64_U : OP_F64_CONVERT_I64_S);
             return true;
           }
           const chunks = this.emitSimdToLocals(expr.callee.object, vi.name);
@@ -1506,6 +1702,33 @@ export class WasmSimdEmitter {
           const chunks = this.emitSimdToLocals(expr.callee.object, vi.name);
           const isMax = p === "max";
           const exOp = extractOp(vi);
+          if (!vi.isFloat && vi.elemBits === 64) {
+            const accI = this.h.allocI64();
+            const curI = this.h.allocI64();
+            const cmpOp = vi.isSigned ? (isMax ? OP_I64_GT_S : OP_I64_LT_S) : (isMax ? OP_I64_GT_U : OP_I64_LT_U);
+            let first = true;
+            for (let c = 0; c < vi.k128; c++) {
+              for (let j = 0; j < vi.lanesPer128; j++) {
+                this.h.localGet(chunks[c]!);
+                this.h.simdLane(exOp, j);
+                if (first) {
+                  this.h.localSet(accI);
+                  first = false;
+                } else {
+                  this.h.localSet(curI);
+                  this.h.localGet(curI);
+                  this.h.localGet(accI);
+                  this.h.localGet(curI);
+                  this.h.localGet(accI);
+                  this.h.emit(cmpOp, OP_SELECT);
+                  this.h.localSet(accI);
+                }
+              }
+            }
+            this.h.localGet(accI);
+            this.h.emit(vi.isSigned ? OP_F64_CONVERT_I64_S : OP_F64_CONVERT_I64_U);
+            return true;
+          }
           const accF = this.h.allocF64();
           const curF = this.h.allocF64();
           let first = true;
