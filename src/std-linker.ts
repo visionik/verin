@@ -485,6 +485,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "trim.end": { mod: "str", fn: "trimEnd", minArgs: 0, maxArgs: 0 },
   "is.blank": { mod: "str", fn: "isBlank", minArgs: 0, maxArgs: 0 },
   "is.int": { mod: "str", fn: "isInt", minArgs: 0, maxArgs: 0 },
+  "isInt": { mod: "str", fn: "isInt", minArgs: 0, maxArgs: 0 },
   "lower": { mod: "str", fn: "lower", minArgs: 0, maxArgs: 0 },
   "upper": { mod: "str", fn: "upper", minArgs: 0, maxArgs: 0 },
   "trim": { mod: "str", fn: "trim", minArgs: 0, maxArgs: 0 },

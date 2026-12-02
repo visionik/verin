@@ -3218,14 +3218,6 @@ class WasmFnEmitter {
         this.callImp("verin_str_ends", [I32, I64, I64], [I32]);
         return true;
       }
-      if (obj.kind === "prop" && obj.prop === "is" && (p === "int" || p === "blank" || p === "ascii") && expr.args.length === 0) {
-        const fn = p === "int" ? "verin_str_is_int" : p === "blank" ? "verin_str_is_blank" : "verin_str_is_ascii";
-        this.pushM(); this.emitValExpr(obj.object); this.callImp(fn, [I32, I64], [I32]); return true;
-      }
-      if (obj.kind === "prop" && obj.prop === "eq" && p === "nocase" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(obj.object); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_str_eq_nocase", [I32, I64, I64], [I32]); return true;
-      }
       if (obj.kind === "prop" && obj.prop === "utf8" && p === "valid" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(obj.object);
         this.callImp("verin_bytes_utf8_valid", [I32, I64], [I32]); return true;
@@ -4355,18 +4347,6 @@ class WasmFnEmitter {
       if (mName === "trim" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_trim", [I32, I64], [I64]); return;
       }
-      if (mName === "trim.start" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_trim_start", [I32, I64], [I64]); return;
-      }
-      if (mName === "trim.end" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_trim_end", [I32, I64], [I64]); return;
-      }
-      if (mName === "lower" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_lower", [I32, I64], [I64]); return;
-      }
-      if (mName === "upper" && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_upper", [I32, I64], [I64]); return;
-      }
       if (mName === "split" && expr.args.length === 1) {
         const bLit = WasmFnEmitter.getSingleAsciiByteLit(expr.args[0]);
         if (bLit !== null) {
@@ -4385,14 +4365,6 @@ class WasmFnEmitter {
       if (mName === "replace" && expr.args.length === 2) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]); this.emitValExpr(expr.args[1]);
         this.callImp("verin_str_replace", [I32, I64, I64, I64], [I64]); return;
-      }
-      if (mName === "before" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_str_before", [I32, I64, I64], [I64]); return;
-      }
-      if (mName === "after" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_str_after", [I32, I64, I64], [I64]); return;
       }
       if (mName === "join" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
@@ -4478,14 +4450,6 @@ class WasmFnEmitter {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]); this.i32(mName === "or" ? 1 : 0);
         this.callImp("verin_bitset_binop", [I32, I64, I64, I32], [I64]);
         return;
-      }
-      if (mName === "strip.prefix" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_str_strip_prefix", [I32, I64, I64], [I64]); return;
-      }
-      if (mName === "strip.suffix" && expr.args.length === 1) {
-        this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
-        this.callImp("verin_str_strip_suffix", [I32, I64, I64], [I64]); return;
       }
       if (mName === "parse.i64" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.callImp("verin_str_parse_i64", [I32, I64], [I64]); return;
@@ -4787,14 +4751,6 @@ class WasmFnEmitter {
       if (mName === "hex.encode" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv);
         this.callImp("verin_bytes_hex_encode", [I32, I64], [I64]); return;
-      }
-      if ((mName === "uri.encode" || mName === "uriEncode") && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv);
-        this.callImp("verin_str_uri_encode", [I32, I64], [I64]); return;
-      }
-      if ((mName === "uri.decode" || mName === "uriDecode") && expr.args.length === 0) {
-        this.pushM(); this.emitValExpr(recv);
-        this.callImp("verin_str_uri_decode", [I32, I64], [I64]); return;
       }
       if (mName === "base64.encode" && expr.args.length === 0) {
         this.pushM(); this.emitValExpr(recv); this.i32(0);

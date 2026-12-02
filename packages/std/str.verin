@@ -132,13 +132,13 @@ export pure fn trim(s: str): str {
   return s.slice(lo, hi)
 }
 
-export pure fn stripPrefix(s: str, pre: str): str {
-  if pre.len == 0 || !s.starts(pre) { return s }
+export pure fn stripPrefix(s: str, pre: str): any {
+  if !s.starts(pre) { return null }
   return s.slice(pre.len, s.len)
 }
 
-export pure fn stripSuffix(s: str, suf: str): str {
-  if suf.len == 0 || !s.ends(suf) { return s }
+export pure fn stripSuffix(s: str, suf: str): any {
+  if !s.ends(suf) { return null }
   return s.slice(0, s.len - suf.len)
 }
 

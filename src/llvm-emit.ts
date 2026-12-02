@@ -6487,14 +6487,6 @@ class LlvmFnBuilder {
             this.emit(`${b} = icmp ne i32 ${c}, 0`);
             return b;
           }
-          if (m === "isInt" && expr.args.length === 0) {
-            const obj = this.emitExpr(expr.callee.object);
-            const c = this.fresh("ii");
-            const b = this.fresh("b");
-            this.emit(`${c} = call i32 @verin_str_is_int(ptr %m, i64 ${obj})`);
-            this.emit(`${b} = icmp ne i32 ${c}, 0`);
-            return b;
-          }
           if (m === "matches" && expr.args.length === 1) {
             const fast = this.tryEmitConstRegexMatchI1(expr.callee.object, null, expr.args[0]);
             if (fast) return fast;
@@ -8354,26 +8346,6 @@ class LlvmFnBuilder {
         this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
-      if (ns === "uri" && m === "encode") {
-        const r = this.fresh("ue"); this.emit(`${r} = call i64 @verin_str_uri_encode(ptr %m, i64 ${recv})`); return r;
-      }
-      if (ns === "uri" && m === "decode") {
-        const r = this.fresh("ud"); this.emit(`${r} = call i64 @verin_str_uri_decode(ptr %m, i64 ${recv})`); return r;
-      }
-      if (ns === "trim" && m === "start") {
-        const r = this.fresh("ts"); this.emit(`${r} = call i64 @verin_str_trim_start(ptr %m, i64 ${recv})`); return r;
-      }
-      if (ns === "trim" && m === "end") {
-        const r = this.fresh("te"); this.emit(`${r} = call i64 @verin_str_trim_end(ptr %m, i64 ${recv})`); return r;
-      }
-      if (ns === "strip" && m === "prefix" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("sp"); this.emit(`${r} = call i64 @verin_str_strip_prefix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
-      }
-      if (ns === "strip" && m === "suffix" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const r = this.fresh("ss"); this.emit(`${r} = call i64 @verin_str_strip_suffix(ptr %m, i64 ${recv}, i64 ${a0})`); return r;
-      }
       if (ns === "has" && m === "bit" && expr.args.length === 1) {
         const a = this.emitI32Expr(expr.callee.object.object);
         const mask = this.emitI32Expr(expr.args[0]);
@@ -8382,13 +8354,6 @@ class LlvmFnBuilder {
         this.emit(`${masked} = and i32 ${a}, ${mask}`);
         this.emit(`${nz} = icmp ne i32 ${masked}, 0`);
         return this.emitBoxBool(nz);
-      }
-      if (ns === "eq" && m === "nocase" && expr.args.length === 1) {
-        const a0 = this.emitExpr(expr.args[0]);
-        const c = this.fresh("eqc"); const b = this.fresh("eqb");
-        this.emit(`${c} = call i32 @verin_str_eq_nocase(ptr %m, i64 ${recv}, i64 ${a0})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
       }
       if (ns === "find" && m === "last" && expr.args.length === 1) {
         const byteCh = LlvmFnBuilder.getAsciiSingleByte(expr.args[0]);
@@ -8407,24 +8372,6 @@ class LlvmFnBuilder {
         const l = this.emitInlineValLenI32(recv);
         const b = this.fresh("eb");
         this.emit(`${b} = icmp eq i32 ${l}, 0`);
-        return this.emitBoxBool(b);
-      }
-      if (ns === "is" && m === "blank") {
-        const c = this.fresh("ib"); const b = this.fresh("ibb");
-        this.emit(`${c} = call i32 @verin_str_is_blank(ptr %m, i64 ${recv})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
-      }
-      if (ns === "is" && m === "int") {
-        const c = this.fresh("ii"); const b = this.fresh("iib");
-        this.emit(`${c} = call i32 @verin_str_is_int(ptr %m, i64 ${recv})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
-      }
-      if (ns === "is" && m === "ascii") {
-        const c = this.fresh("ia"); const b = this.fresh("iab");
-        this.emit(`${c} = call i32 @verin_str_is_ascii(ptr %m, i64 ${recv})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
         return this.emitBoxBool(b);
       }
       if (ns === "parse" && m === "i64") {
@@ -9025,51 +8972,12 @@ class LlvmFnBuilder {
         this.emit(`${r} = call i64 @verin_str_lines(ptr %m, i64 ${obj})`);
         return r;
       }
-      if (m === "lower" && expr.args.length === 0) {
-        const r = this.fresh("lw");
-        this.emit(`${r} = call i64 @verin_str_lower(ptr %m, i64 ${obj})`);
-        return r;
-      }
-      if (m === "upper" && expr.args.length === 0) {
-        const r = this.fresh("up");
-        this.emit(`${r} = call i64 @verin_str_upper(ptr %m, i64 ${obj})`);
-        return r;
-      }
       if (m === "replace" && expr.args.length === 2) {
         const f = this.emitExpr(expr.args[0]);
         const t = this.emitExpr(expr.args[1]);
         const r = this.fresh("rp");
         this.emit(`${r} = call i64 @verin_str_replace(ptr %m, i64 ${obj}, i64 ${f}, i64 ${t})`);
         return r;
-      }
-      if (m === "before" && expr.args.length === 1) {
-        const d = this.emitExpr(expr.args[0]);
-        const r = this.fresh("bf");
-        this.emit(`${r} = call i64 @verin_str_before(ptr %m, i64 ${obj}, i64 ${d})`);
-        return r;
-      }
-      if (m === "after" && expr.args.length === 1) {
-        const d = this.emitExpr(expr.args[0]);
-        const r = this.fresh("af");
-        this.emit(`${r} = call i64 @verin_str_after(ptr %m, i64 ${obj}, i64 ${d})`);
-        return r;
-      }
-      if (m === "uriEncode" && expr.args.length === 0) {
-        const r = this.fresh("ue");
-        this.emit(`${r} = call i64 @verin_str_uri_encode(ptr %m, i64 ${obj})`);
-        return r;
-      }
-      if (m === "uriDecode" && expr.args.length === 0) {
-        const r = this.fresh("ud");
-        this.emit(`${r} = call i64 @verin_str_uri_decode(ptr %m, i64 ${obj})`);
-        return r;
-      }
-      if (m === "isInt" && expr.args.length === 0) {
-        const c = this.fresh("ii");
-        const b = this.fresh("b");
-        this.emit(`${c} = call i32 @verin_str_is_int(ptr %m, i64 ${obj})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
-        return this.emitBoxBool(b);
       }
       if (m === "matches" && expr.args.length === 1) {
         const fast = this.tryEmitConstRegexMatchI1(expr.callee.object, obj, expr.args[0]);
@@ -15060,23 +14968,9 @@ entry:
     `declare i32 @verin_str_split_byte_len(ptr, i64, i32)`,
     `declare i64 @verin_str_lines(ptr, i64)`,
     `declare i64 @verin_str_chars(ptr, i64)`,
-    `declare i64 @verin_str_lower(ptr, i64)`,
-    `declare i64 @verin_str_upper(ptr, i64)`,
     `declare i64 @verin_str_replace(ptr, i64, i64, i64)`,
-    `declare i64 @verin_str_before(ptr, i64, i64)`,
-    `declare i64 @verin_str_after(ptr, i64, i64)`,
-    `declare i64 @verin_str_uri_encode(ptr, i64)`,
-    `declare i64 @verin_str_uri_decode(ptr, i64)`,
-    `declare i32 @verin_str_is_int(ptr, i64)`,
-    `declare i32 @verin_str_is_blank(ptr, i64)`,
-    `declare i32 @verin_str_is_ascii(ptr, i64)`,
-    `declare i32 @verin_str_eq_nocase(ptr, i64, i64)`,
     `declare i32 @verin_str_find_last(ptr, i64, i64)`,
     `declare i32 @verin_str_find_last_byte(ptr, i64, i32)`,
-    `declare i64 @verin_str_trim_start(ptr, i64)`,
-    `declare i64 @verin_str_trim_end(ptr, i64)`,
-    `declare i64 @verin_str_strip_prefix(ptr, i64, i64)`,
-    `declare i64 @verin_str_strip_suffix(ptr, i64, i64)`,
     `declare i64 @verin_str_parse_i64(ptr, i64)`,
     `declare i64 @verin_str_parse_u64(ptr, i64)`,
     `declare i64 @verin_str_parse_f64(ptr, i64)`,
