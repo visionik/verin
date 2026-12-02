@@ -434,7 +434,7 @@ class WasmDataPool {
   private buf: number[] = [];
   private rawCache = new Map<string, { ptr: number; len: number }>();
   private sstrCache = new Map<string, { sstrAddr: number; ptr: number; len: number; hash: number }>();
-  private bytesCache = new Map<string, number>();
+  private bytesCache = new Map<string, { addr: number; dataPtr: number; byteLen: number }>();
   private simdScratchAddr = 0;
 
   get size(): number {
@@ -497,7 +497,7 @@ class WasmDataPool {
     return entry;
   }
 
-  internSsBytes(hex: string): number {
+  internSsBytesInfo(hex: string): { addr: number; dataPtr: number; byteLen: number } {
     const existing = this.bytesCache.get(hex);
     if (existing !== undefined) return existing;
     const raw: number[] = [];
@@ -511,8 +511,13 @@ class WasmDataPool {
     this.writeU32At(hdr, 256);        // elem_kind=0 (u8), elem_size=1, _pad=0
     this.writeU32At(hdr, dataPtr);    // data ptr (wasm32 4B)
     const addr = this.allocRawBytes(hdr, 4);
-    this.bytesCache.set(hex, addr);
-    return addr;
+    const entry = { addr, dataPtr, byteLen: raw.length };
+    this.bytesCache.set(hex, entry);
+    return entry;
+  }
+
+  internSsBytes(hex: string): number {
+    return this.internSsBytesInfo(hex).addr;
   }
 
   internStructDesc(name: string, fieldNames: string[]): number {
@@ -611,6 +616,7 @@ class WasmFnEmitter {
   private hoistedFuelLoops = new Set<Stmt>();
   private localStrBuilders = new Map<string, { ptrSlot: number; lenSlot: number; capSlot: number; ascSlot: number }>();
   private localNumArrays = new Map<string, string>();
+  private localBytesLits = new Map<string, { dataPtr: number; byteLen: number }>();
   private localSoaType = new Map<string, string>();
   private localCursors = new Set<string>();
   private numericLocalNames = new Set<string>();
@@ -1622,6 +1628,7 @@ class WasmFnEmitter {
     this.hoistedFuelLoops.clear();
     this.localStrBuilders.clear();
     this.localNumArrays.clear();
+    this.localBytesLits.clear();
     this.localSoaType.clear();
     this.localCursors.clear();
     this.numericLocalNames.clear();
@@ -1807,6 +1814,29 @@ class WasmFnEmitter {
       }
     };
     scanTyped(stmts);
+    const bytesLitMutated = new Set<string>();
+    const scanBlitMut = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "index_assign" && s.target.kind === "ident") bytesLitMutated.add(s.target.name);
+        else if (s.kind === "if") { scanBlitMut(s.thenBranch); scanBlitMut(s.elseBranch); }
+        else if (s.kind === "for" || s.kind === "while") scanBlitMut(s.body);
+        else if (s.kind === "repeat" && s.body) scanBlitMut(s.body);
+      }
+    };
+    scanBlitMut(stmts);
+    for (const s of stmts) {
+      if (
+        s.kind === "assign" &&
+        s.value.kind === "bytes_lit" &&
+        !paramNameSet.has(s.name) &&
+        !bytesLitMutated.has(s.name) &&
+        !mutRefPassed.has(s.name) &&
+        assignCounts.get(s.name) === 1
+      ) {
+        const bi = this.pool.internSsBytesInfo(s.value.hex);
+        this.localBytesLits.set(s.name, { dataPtr: bi.dataPtr, byteLen: bi.byteLen });
+      }
+    }
 
     const numArrNames = new Set<string>(this.localNumArrays.keys());
     if (isWasmBetEnabled("wasm_i64_byte_tbuf_divmod", true) && !this.inUserFn) {
@@ -3337,6 +3367,77 @@ class WasmFnEmitter {
       }
       if ((p === "u32le" || p === "u16le" || p === "u32be" || p === "u16be") && expr.args.length === 1 && !(obj.kind === "prop" && obj.prop === "push")) {
         const bytes = p === "u32le" || p === "u32be" ? 4 : 2;
+        const blit =
+          obj.kind === "bytes_lit"
+            ? this.pool.internSsBytesInfo(obj.hex)
+            : obj.kind === "ident"
+              ? this.localBytesLits.get(obj.name)
+              : undefined;
+        if (blit) {
+          if (blit.byteLen < bytes) { this.i32(0); return 2; }
+          const maxU32Bound = (ex: Expr): number | null => {
+            if (ex.kind === "int" && Number.isInteger(ex.value) && ex.value >= 0 && ex.value <= 0x7fffffff) return ex.value;
+            if (ex.kind === "binary" && ex.op === "+") {
+              const ml = maxU32Bound(ex.left);
+              const mr = maxU32Bound(ex.right);
+              if (ml !== null && mr !== null && ml + mr <= 0x7fffffff) return ml + mr;
+            }
+            if (ex.kind === "call" && ex.callee.kind === "prop" && ex.args.length === 1 && ex.args[0].kind === "int") {
+              const c = ex.args[0].value;
+              const prop = ex.callee.prop;
+              if ((prop === "and" || prop === "band") && c >= 0 && c <= 0x7fffffff) return c;
+              if (prop === "u" && ex.callee.object.kind === "prop" && ex.callee.object.prop === "shr" && c >= 1 && c <= 31) {
+                return 0xffffffff >>> c;
+              }
+              if ((prop === "shl" || prop === "bshl") && c >= 0 && c <= 31) {
+                const mi = maxU32Bound(ex.callee.object);
+                if (mi !== null && mi <= (0x7fffffff >>> c)) return mi << c;
+              }
+            }
+            return null;
+          };
+          const argE = expr.args[0];
+          const emitDirectLoad = (baseAddr: number) => {
+            if (p === "u32le") {
+              this.i32Load(baseAddr, 0);
+            } else if (p === "u16le") {
+              this.u16Load(baseAddr, 0);
+            } else if (p === "u16be") {
+              const v = this.allocLocal(I32);
+              this.u16Load(baseAddr, 0); this.ltee(v);
+              this.i32(255); this.op(OP_I32_AND); this.i32(8); this.op(OP_I32_SHL);
+              this.lget(v); this.i32(8); this.op(OP_I32_SHR_U, OP_I32_OR);
+            } else {
+              const v = this.allocLocal(I32);
+              this.i32Load(baseAddr, 0); this.ltee(v);
+              this.i32(255); this.op(OP_I32_AND); this.i32(24); this.op(OP_I32_SHL);
+              this.lget(v); this.i32(0xff00); this.op(OP_I32_AND); this.i32(8); this.op(OP_I32_SHL, OP_I32_OR);
+              this.lget(v); this.i32(8); this.op(OP_I32_SHR_U); this.i32(0xff00); this.op(OP_I32_AND, OP_I32_OR);
+              this.lget(v); this.i32(24); this.op(OP_I32_SHR_U, OP_I32_OR);
+            }
+          };
+          const staticMax = maxU32Bound(argE);
+          if (staticMax !== null && staticMax <= blit.byteLen - bytes) {
+            if (argE.kind === "binary" && argE.op === "+" && argE.left.kind === "int" && argE.left.value >= 0) {
+              this.emitI32Expr(argE.right);
+              emitDirectLoad(blit.dataPtr + argE.left.value);
+              return 2;
+            }
+            this.emitI32Expr(argE);
+            emitDirectLoad(blit.dataPtr);
+            return 2;
+          }
+          const off = this.allocLocal(I32);
+          this.emitI32Expr(argE); this.ltee(off);
+          this.i32(blit.byteLen - bytes); this.op(OP_I32_LE_U);
+          this.enterIf(I32);
+          this.lget(off);
+          emitDirectLoad(blit.dataPtr);
+          this.emitElse();
+          this.i32(0);
+          this.endBlock();
+          return 2;
+        }
         const rv = this.allocLocal(I64);
         const off = this.allocLocal(I32);
         this.emitValExpr(obj); this.lset(rv);

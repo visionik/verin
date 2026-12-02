@@ -501,6 +501,7 @@ class LlvmFnBuilder {
   private suppressFuelDepth = 0;
   private numericLocalNames = new Set<string>();
   private localNumArrayElem = new Map<string, string>();
+  private localBytesLits = new Map<string, { sym: string; byteLen: number }>();
   private hoistedLoopTbufs = new Map<string, { dpReg: string; elemType: string; iterVar: string; stride: number; minOff: number; maxOff: number }>();
   private inFastVecLoop = false;
 
@@ -979,7 +980,9 @@ class LlvmFnBuilder {
     this.hoistedStrParams.clear();
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
+    this.localBytesLits.clear();
     this.localNumArrayElem.clear();
+    this.localBytesLits.clear();
     this.hoistedLoopTbufs.clear();
     this.hoistedLoopStrs.clear();
     this.localStackArrays.clear();
@@ -1060,6 +1063,31 @@ class LlvmFnBuilder {
     }
     for (const [name, set] of cursorAssigns) {
       if (set.size === 1 && set.has(true)) this.localCursors.add(name);
+    }
+    const blParamNames = new Set(paramRegs.map((p) => p.name));
+    const bytesLitAssignCount = new Map<string, number>();
+    const bytesLitMutated = new Set<string>();
+    const countAssignsForBytesLit = (ss: Stmt[]) => {
+      for (const s of ss) {
+        if (s.kind === "assign") bytesLitAssignCount.set(s.name, (bytesLitAssignCount.get(s.name) ?? 0) + 1);
+        else if (s.kind === "index_assign" && s.target.kind === "ident") bytesLitMutated.add(s.target.name);
+        else if (s.kind === "if") { countAssignsForBytesLit(s.thenBranch); countAssignsForBytesLit(s.elseBranch); }
+        else if (s.kind === "for" || s.kind === "while") countAssignsForBytesLit(s.body);
+        else if (s.kind === "repeat" && s.body) countAssignsForBytesLit(s.body);
+      }
+    };
+    countAssignsForBytesLit(stmts);
+    for (const s of stmts) {
+      if (
+        s.kind === "assign" &&
+        s.value.kind === "bytes_lit" &&
+        !blParamNames.has(s.name) &&
+        !bytesLitMutated.has(s.name) &&
+        bytesLitAssignCount.get(s.name) === 1
+      ) {
+        const info = this.strings.internBytes(s.value.hex);
+        this.localBytesLits.set(s.name, { sym: info.sym, byteLen: info.byteLen });
+      }
     }
     const assignedNames = new Set<string>();
     const assignCounts = new Map<string, number>();
@@ -2309,6 +2337,7 @@ class LlvmFnBuilder {
     this.hoistedStrParams.clear();
     this.hoistedFuelLoops.clear();
     this.numericLocalNames.clear();
+    this.localBytesLits.clear();
     this.aliasedLocals.clear();
     this.localStructType.clear();
     this.localSoaType.clear();
@@ -2391,8 +2420,17 @@ class LlvmFnBuilder {
         ["u16be", "u16le", "u24be", "u24le", "u32be", "u32le"].includes(e.callee.prop) &&
         !(e.callee.object.kind === "prop" && e.callee.object.prop === "push")
       ) {
-        const obj = this.emitExpr(e.callee.object);
         const off = this.emitI32Expr(e.args[0]);
+        const blit =
+          e.callee.object.kind === "bytes_lit"
+            ? this.strings.internBytes(e.callee.object.hex)
+            : e.callee.object.kind === "ident"
+              ? this.localBytesLits.get(e.callee.object.name)
+              : undefined;
+        if (blit && (e.callee.prop === "u32le" || e.callee.prop === "u32be" || e.callee.prop === "u16le" || e.callee.prop === "u16be")) {
+          return this.emitInlineRodataBytesReadI32(blit.sym, blit.byteLen, e.callee.prop, off);
+        }
+        const obj = this.emitExpr(e.callee.object);
         return this.emitInlineBytesReadU32I32(obj, e.callee.prop, off);
       }
       const bw = this.tryEmitBitwiseCallI32(e);
@@ -3545,6 +3583,52 @@ class LlvmFnBuilder {
     this.label(doneLbl);
     const out = this.fresh("be_out");
     this.emit(`${out} = load double, ptr ${slot}, align 8`);
+    return out;
+  }
+
+  /** Direct .rodata constant bytes_lit endian read (zero tag/hdr/dp loads; LLVM proves bounds statically!). */
+  private emitInlineRodataBytesReadI32(sym: string, byteLen: number, op: string, off: string): string {
+    const bytes = op === "u32le" || op === "u32be" ? 4 : 2;
+    const be = op === "u32be" || op === "u16be";
+    if (byteLen < bytes) return "0";
+    const lim = byteLen - bytes;
+    const inbLbl = this.freshLabel("bro_inb");
+    const doneLbl = this.freshLabel("bro_done");
+    const slot = this.allocaSlot("i32", "bro_r_");
+    this.emit(`store i32 0, ptr ${slot}, align 4`);
+    const ok = this.fresh("bro_ok");
+    this.emit(`${ok} = icmp ule i32 ${off}, ${lim}`);
+    this.emitTerm(`br i1 ${ok}, label %${inbLbl}, label %${doneLbl}`);
+    this.label(inbLbl);
+    const ep = this.fresh("bro_ep");
+    this.emit(`${ep} = getelementptr inbounds i8, ptr ${sym}, i32 ${off}`);
+    if (bytes === 2) {
+      const lv = this.fresh("bro_lv");
+      this.emit(`${lv} = load i16, ptr ${ep}, align 1`);
+      let val = lv;
+      if (be) {
+        const sw = this.fresh("bro_sw");
+        this.emit(`${sw} = call i16 @llvm.bswap.i16(i16 ${lv})`);
+        val = sw;
+      }
+      const z = this.fresh("bro_z");
+      this.emit(`${z} = zext i16 ${val} to i32`);
+      this.emit(`store i32 ${z}, ptr ${slot}, align 4`);
+    } else {
+      const lv = this.fresh("bro_lv");
+      this.emit(`${lv} = load i32, ptr ${ep}, align 1`);
+      let val = lv;
+      if (be) {
+        const sw = this.fresh("bro_sw");
+        this.emit(`${sw} = call i32 @llvm.bswap.i32(i32 ${lv})`);
+        val = sw;
+      }
+      this.emit(`store i32 ${val}, ptr ${slot}, align 4`);
+    }
+    this.emitTerm(`br label %${doneLbl}`);
+    this.label(doneLbl);
+    const out = this.fresh("bro_out");
+    this.emit(`${out} = load i32, ptr ${slot}, align 4`);
     return out;
   }
 
