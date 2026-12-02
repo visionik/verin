@@ -1,5 +1,5 @@
 /// Pure single-source Verin stdlib: Structured text parsers (`packages/std/data.verin`).
-/// RFC 4180 CSV parser & NDJSON parser across Safe WASM, Fast i64 WASM, and LLVM Native.
+/// Portable `u8x16` SIMD zero-copy RFC 4180 CSV parser & NDJSON parser across all 3 engines.
 
 pure fn trimCell(s: str): str {
   lo = 0
@@ -10,88 +10,229 @@ pure fn trimCell(s: str): str {
   return s.slice(lo, hi)
 }
 
+/// Portable `u8x16` SIMD scan to next `,`, `"`, `\n`, or `\r`.
+pure fn scanCsvStop(s: str, posIn: int, n: int): int {
+  i = posIn
+  vCom: u8x16 = u8x16.splat(44)
+  vQ: u8x16 = u8x16.splat(34)
+  vLf: u8x16 = u8x16.splat(10)
+  vCr: u8x16 = u8x16.splat(13)
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(s, i)
+    m: boolx16 = (v == vCom) || (v == vQ) || (v == vLf) || (v == vCr)
+    if m.any() { return i + m.first() }
+    i += 16
+  }
+  while i < n {
+    c = s.byte(i)
+    if c == 44 || c == 34 || c == 10 || c == 13 { return i }
+    i += 1
+  }
+  return i
+}
+
+/// Portable `u8x16` SIMD scan to next `"` inside a quoted CSV field.
+pure fn scanQuote(s: str, posIn: int, n: int): int {
+  i = posIn
+  vQ: u8x16 = u8x16.splat(34)
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(s, i)
+    m: boolx16 = v == vQ
+    if m.any() { return i + m.first() }
+    i += 16
+  }
+  while i < n {
+    if s.byte(i) == 34 { return i }
+    i += 1
+  }
+  return i
+}
+
+/// Portable `u8x16` SIMD scan to next `\n`.
+pure fn scanLf(s: str, posIn: int, n: int): int {
+  i = posIn
+  vLf: u8x16 = u8x16.splat(10)
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(s, i)
+    m: boolx16 = v == vLf
+    if m.any() { return i + m.first() }
+    i += 16
+  }
+  while i < n {
+    if s.byte(i) == 10 { return i }
+    i += 1
+  }
+  return i
+}
+
 /// Parses RFC 4180 CSV text into a list of records keyed by the trimmed header row.
 export pure fn csv(text: str): any {
   n = text.len
+  if n == 0 { return [] }
   rows = []
   row = []
-  cell = str.builder()
-  cellLen = 0
-  inQuotes = false
   i = 0
   while i < n {
     ch = text.byte(i)
-    if ch == 13 && i + 1 < n && text.byte(i + 1) == 10 {
+    if ch == 34 {
+      // Quoted field
       i += 1
-      ch = 10
-    }
-    if inQuotes {
-      if ch == 34 && i + 1 < n && text.byte(i + 1) == 34 {
-        cell.push.byte(34)
-        cellLen += 1
-        i += 2
-        continue
-      } else if ch == 34 {
-        inQuotes = false
+      qStart = i
+      qStop = scanQuote(text, i, n)
+      if qStop < n && !(qStop + 1 < n && text.byte(qStop + 1) == 34) {
+        // Fast path: no escaped "" inside quotes -> zero-copy slice!
+        cellStr = text.slice(qStart, qStop)
+        i = qStop + 1
+        // Consume any trailing chars until delimiter
+        if i < n {
+          nx = text.byte(i)
+          if nx == 44 {
+            row = row.push(cellStr)
+            i += 1
+          } else if nx == 13 || nx == 10 {
+            row = row.push(cellStr)
+            rows = rows.push(row)
+            row = []
+            if nx == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+          } else {
+            sb = str.builder(cap: cellStr.len + 16)
+            sb.push(cellStr)
+            while i < n {
+              cc = text.byte(i)
+              if cc == 44 { row = row.push(sb.str()); i += 1; break }
+              if cc == 13 || cc == 10 {
+                row = row.push(sb.str())
+                rows = rows.push(row)
+                row = []
+                if cc == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+                break
+              }
+              sb.push.byte(cc)
+              i += 1
+            }
+            if i >= n { row = row.push(sb.str()) }
+          }
+        } else {
+          row = row.push(cellStr)
+        }
       } else {
-        cell.push.byte(ch)
-        cellLen += 1
+        // Escaped "" path
+        sb = str.builder(cap: 64)
+        if qStop > qStart { sb.push(text.slice(qStart, qStop)) }
+        i = qStop
+        while i < n {
+          if text.byte(i) == 34 {
+            if i + 1 < n && text.byte(i + 1) == 34 {
+              sb.push.byte(34)
+              i += 2
+            } else {
+              i += 1
+              break
+            }
+          } else {
+            segEnd = scanQuote(text, i, n)
+            if segEnd > i { sb.push(text.slice(i, segEnd)) }
+            i = segEnd
+          }
+        }
+        row = row.push(sb.str())
+        if i < n {
+          nx = text.byte(i)
+          if nx == 44 { i += 1 }
+          else if nx == 13 || nx == 10 {
+            rows = rows.push(row)
+            row = []
+            if nx == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+          }
+        }
       }
-    } else if ch == 34 {
-      inQuotes = true
-    } else if ch == 44 {
-      row = [...row, cell.str()]
-      cell = str.builder()
-      cellLen = 0
-    } else if ch == 10 {
-      row = [...row, cell.str()]
-      rows = [...rows, row]
-      row = []
-      cell = str.builder()
-      cellLen = 0
     } else {
-      cell.push.byte(ch)
-      cellLen += 1
+      // Unquoted field: zero-copy SIMD scan to next delimiter!
+      start = i
+      stop = scanCsvStop(text, i, n)
+      if stop < n && text.byte(stop) == 34 {
+        // Rare mid-field quote fallback: copy up to quote then scan to delim
+        sb = str.builder(cap: 64)
+        if stop > start { sb.push(text.slice(start, stop)) }
+        i = stop + 1
+        inQ = true
+        while i < n {
+          cc = text.byte(i)
+          if inQ {
+            if cc == 34 && i + 1 < n && text.byte(i + 1) == 34 { sb.push.byte(34); i += 2; continue }
+            if cc == 34 { inQ = false; i += 1; continue }
+            sb.push.byte(cc); i += 1
+          } else {
+            if cc == 44 { row = row.push(sb.str()); i += 1; break }
+            if cc == 13 || cc == 10 {
+              row = row.push(sb.str())
+              rows = rows.push(row)
+              row = []
+              if cc == 13 && i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+              break
+            }
+            sb.push.byte(cc); i += 1
+          }
+        }
+        if i >= n { row = row.push(sb.str()) }
+      } else {
+        row = row.push(text.slice(start, stop))
+        i = stop
+        if i < n {
+          delim = text.byte(i)
+          if delim == 44 {
+            i += 1
+            if i == n { row = row.push("") }
+          } else if delim == 13 {
+            rows = rows.push(row)
+            row = []
+            if i + 1 < n && text.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+          } else if delim == 10 {
+            rows = rows.push(row)
+            row = []
+            i += 1
+          }
+        }
+      }
     }
-    i += 1
   }
-  if cellLen > 0 || row.len > 0 {
-    row = [...row, cell.str()]
-    rows = [...rows, row]
+  if row.len > 0 {
+    rows = rows.push(row)
   }
   if rows.len == 0 { return [] }
   rawHdr = rows[0]
+  hdrLen = rawHdr.len
   hdr = []
-  for h in 0..rawHdr.len {
-    hdr = [...hdr, trimCell(rawHdr[h])]
+  for h in 0..hdrLen {
+    hdr = hdr.push(trimCell(rawHdr[h]))
   }
   out = []
   for r in 1..rows.len {
     cur = rows[r]
     if cur.len == 1 && cur[0] == "" { continue }
     obj = {}
-    for c in 0..hdr.len {
-      obj[hdr[c]] = c < cur.len ? cur[c] : ""
+    curLen = cur.len
+    for c in 0..hdrLen {
+      obj[hdr[c]] = c < curLen ? cur[c] : ""
     }
-    out = [...out, obj]
+    out = out.push(obj)
   }
   return out
 }
 
-/// Parses newline-delimited JSON (NDJSON) into a list of decoded values.
+/// Parses newline-delimited JSON (NDJSON) into a list of decoded values using SIMD `\n` scanning.
 export pure fn ndjson(text: str): any {
   n = text.len
   out = []
   i = 0
   while i < n {
     start = i
-    while i < n && text.byte(i) != 10 { i += 1 }
-    end = i
-    if i < n && text.byte(i) == 10 { i += 1 }
+    end = scanLf(text, i, n)
+    i = end < n ? end + 1 : end
     if end > start && text.byte(end - 1) == 13 { end -= 1 }
     line = trimCell(text.slice(start, end))
     if line.len > 0 {
-      out = [...out, json.decode(line)]
+      out = out.push(json.decode(line))
     }
   }
   return out

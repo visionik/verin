@@ -19,17 +19,31 @@ export pure fn isAscii(x: any): bool {
   return true
 }
 
-/// Returns true if `s` contains only ASCII whitespace (` `, `\t`, `\n`, `\r`).
+/// Portable `u8x16` SIMD check whether `s` contains only ASCII whitespace (` `, `\t`, `\n`, `\r`).
 export pure fn isBlank(s: str): bool {
   n = s.len
-  for i in 0..n {
+  i = 0
+  if n >= 16 {
+    vSp: u8x16 = u8x16.splat(32)
+    vTb: u8x16 = u8x16.splat(9)
+    vLf: u8x16 = u8x16.splat(10)
+    vCr: u8x16 = u8x16.splat(13)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      ws: boolx16 = (v == vSp) || (v == vTb) || (v == vLf) || (v == vCr)
+      if !ws.all() { return false }
+      i += 16
+    }
+  }
+  while i < n {
     c = s.byte(i)
     if c != 32 && c != 9 && c != 10 && c != 13 { return false }
+    i += 1
   }
   return true
 }
 
-/// Returns true if `s` is a valid base-10 integer string (optional leading `+`/`-`).
+/// Portable `u8x16` SIMD check whether `s` is a valid base-10 integer string (optional leading `+`/`-`).
 export pure fn isInt(s: str): bool {
   n = s.len
   if n == 0 { return false }
@@ -39,6 +53,16 @@ export pure fn isInt(s: str): bool {
     if n == 1 { return false }
     i = 1
   }
+  if n - i >= 16 {
+    v0: u8x16 = u8x16.splat(48)
+    v9: u8x16 = u8x16.splat(57)
+    while i + 16 <= n {
+      v: u8x16 = u8x16.load(s, i)
+      dig: boolx16 = (v >= v0) && (v <= v9)
+      if !dig.all() { return false }
+      i += 16
+    }
+  }
   while i < n {
     c = s.byte(i)
     if c < 48 || c > 57 { return false }
@@ -47,44 +71,95 @@ export pure fn isInt(s: str): bool {
   return true
 }
 
-/// Portable `u8x16` SIMD branchless ASCII lowercase conversion.
+/// Portable `u8x16` SIMD branchless ASCII lowercase conversion with zero-copy fast path.
 export pure fn lower(s: str): str {
   n = s.len
   if n == 0 { return "" }
-  out = u8[n]
   vA: u8x16 = u8x16.splat(65)
   vZ: u8x16 = u8x16.splat(90)
   v32: u8x16 = u8x16.splat(32)
+  // Fast scan: return original string without allocation if already lowercase!
+  first = n
   i = 0
-  while i < n {
-    v: u8x16 = u8x16.load.pad(s, i)
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(s, i)
+    m: boolx16 = (v >= vA) && (v <= vZ)
+    if m.any() { first = i; break }
+    i += 16
+  }
+  if first == n {
+    while i < n {
+      c = s.byte(i)
+      if c >= 65 && c <= 90 { first = i; break }
+      i += 1
+    }
+  }
+  if first == n { return s }
+  out = u8[n]
+  j = 0
+  while j + 16 <= first {
+    v: u8x16 = u8x16.load(s, j)
+    v.store(out, j)
+    j += 16
+  }
+  while j < first {
+    out[j] = s.byte(j)
+    j += 1
+  }
+  while j < n {
+    v: u8x16 = u8x16.load.pad(s, j)
     m: boolx16 = (v >= vA) && (v <= vZ)
     folded: u8x16 = m.select(v + v32, v)
-    rem = n - i
-    if rem >= 16 { folded.store(out, i) }
-    else { folded.store.part(out, i, rem) }
-    i += 16
+    rem = n - j
+    if rem >= 16 { folded.store(out, j) }
+    else { folded.store.part(out, j, rem) }
+    j += 16
   }
   return out.str()
 }
 
-/// Portable `u8x16` SIMD branchless ASCII uppercase conversion.
+/// Portable `u8x16` SIMD branchless ASCII uppercase conversion with zero-copy fast path.
 export pure fn upper(s: str): str {
   n = s.len
   if n == 0 { return "" }
-  out = u8[n]
   va: u8x16 = u8x16.splat(97)
   vz: u8x16 = u8x16.splat(122)
   v32: u8x16 = u8x16.splat(32)
+  first = n
   i = 0
-  while i < n {
-    v: u8x16 = u8x16.load.pad(s, i)
+  while i + 16 <= n {
+    v: u8x16 = u8x16.load(s, i)
+    m: boolx16 = (v >= va) && (v <= vz)
+    if m.any() { first = i; break }
+    i += 16
+  }
+  if first == n {
+    while i < n {
+      c = s.byte(i)
+      if c >= 97 && c <= 122 { first = i; break }
+      i += 1
+    }
+  }
+  if first == n { return s }
+  out = u8[n]
+  j = 0
+  while j + 16 <= first {
+    v: u8x16 = u8x16.load(s, j)
+    v.store(out, j)
+    j += 16
+  }
+  while j < first {
+    out[j] = s.byte(j)
+    j += 1
+  }
+  while j < n {
+    v: u8x16 = u8x16.load.pad(s, j)
     m: boolx16 = (v >= va) && (v <= vz)
     folded: u8x16 = m.select(v - v32, v)
-    rem = n - i
-    if rem >= 16 { folded.store(out, i) }
-    else { folded.store.part(out, i, rem) }
-    i += 16
+    rem = n - j
+    if rem >= 16 { folded.store(out, j) }
+    else { folded.store.part(out, j, rem) }
+    j += 16
   }
   return out.str()
 }
