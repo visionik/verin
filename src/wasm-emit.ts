@@ -2822,6 +2822,22 @@ class FnBuilder {
           else this.emit(OP_F64_NE);
           return;
         }
+        if (
+          (expr.op === "==" || expr.op === "!=") &&
+          (expr.left.kind === "null" || expr.right.kind === "null")
+        ) {
+          const other = expr.left.kind === "null" ? expr.right : expr.left;
+          if (!this.isKnownNumeric(other) && !this.isKnownBool(other)) {
+            this.emitExpr(other, false);
+            if (expr.op === "==") {
+              this.emit(OP_I32_EQZ);
+            } else {
+              this.i32Const(0);
+              this.emit(OP_I32_NE);
+            }
+            return;
+          }
+        }
         if (this.lm && (expr.op === "==" || expr.op === "!=")) {
           this.emitExpr(expr.left, false);
           this.emitExpr(expr.right, false);
@@ -6377,6 +6393,29 @@ class FnBuilder {
             this.emit(OP_END);
             return;
           }
+          if (ns === "parse" && (m === "i64" || m === "u64" || m === "hex") && expr.args.length === 0 && expr.namedArgs.length === 0) {
+            const oL = this.allocI32();
+            const rL = this.allocI32();
+            this.emitExpr(expr.callee.object.object, false); this.localSet(oL);
+            this.localGet(oL);
+            if (m === "hex") {
+              this.call(this.lm.str_parse_hex);
+            } else {
+              this.i32Const(m === "i64" ? 1 : 0);
+              this.call(this.lm.str_parse_dec);
+            }
+            this.localTee(rL); this.i32Const(-1); this.emit(OP_I32_NE);
+            this.emit(OP_IF, VAL_I32);
+            this.localGet(rL);
+            this.emit(OP_ELSE);
+            const lL = this.allocI32();
+            this.call(FN.list_new); this.localTee(lL);
+            this.localGet(oL); this.call(FN.list_push); this.emit(OP_DROP);
+            this.pushStrPtrLen("method"); this.pushStrPtrLen(`parse.${m}`);
+            this.localGet(lL); this.i32Const(tryMode ? 1 : 0); this.call(FN.call_host);
+            this.emit(OP_END);
+            return;
+          }
           if (ns === "eq" && m === "nocase" && expr.args.length === 1 && expr.namedArgs.length === 0) {
             const oL = this.allocI32();
             const aL = this.allocI32();
@@ -9344,7 +9383,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "call":
           if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes" || e.callee.name === "bitset" || e.callee.name === "BitSet")) return true;
           if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && (e.callee.prop === "builder" || e.callee.prop === "from")) return true;
-          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "xxhash64" || e.callee.prop === "crc32" || e.callee.prop === "crc32c")) return true;
+          if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "xxhash64" || e.callee.prop === "crc32" || e.callee.prop === "crc32c" || (e.callee.object.kind === "prop" && e.callee.object.prop === "parse" && (e.callee.prop === "i64" || e.callee.prop === "u64" || e.callee.prop === "hex")))) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
         case "binary": return checkE(e.left) || checkE(e.right);
         case "unary": case "try": case "try_propagate": case "spread": return checkE(e.expr);

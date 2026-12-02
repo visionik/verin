@@ -108,9 +108,11 @@ const OP_I32_SHL = 0x74;
 const OP_I32_SHR_U = 0x76;
 const OP_I32_ROTL = 0x77;
 
+const OP_I64_EQZ = 0x50;
 const OP_I64_ADD = 0x7c;
 const OP_I64_SUB = 0x7d;
 const OP_I64_MUL = 0x7e;
+const OP_I64_AND = 0x83;
 const OP_I64_OR = 0x84;
 const OP_I64_XOR = 0x85;
 const OP_I64_SHL = 0x86;
@@ -507,6 +509,8 @@ export interface LmFnTable {
   tbuf_heap_push: number;
   tbuf_heap_pop: number;
   lm_reverse: number;
+  str_parse_dec: number;
+  str_parse_hex: number;
 }
 
 export interface LmCompiled {
@@ -605,6 +609,8 @@ export function buildLmRuntime(
     tbuf_heap_push: nextIdx++,
     tbuf_heap_pop: nextIdx++,
     lm_reverse: nextIdx++,
+    str_parse_dec: nextIdx++,
+    str_parse_hex: nextIdx++,
   };
 
   const typeIds: number[] = [];
@@ -6370,6 +6376,121 @@ export function buildLmRuntime(
     w.e(OP_END);
     w.e(OP_END);
     w.get(outH);
+  });
+
+  // 83. lm_str_parse_dec(h: i32, is_signed: i32) -> i32 (Lemire/Mula 8-digit SWAR i64; -1 fallback, 0=null invalid, else boxed num)
+  addFn([VAL_I32, VAL_I32], [VAL_I32], (w) => {
+    const p = w.allocI32();
+    const len = w.allocI32();
+    const dp = w.allocI32();
+    const i = w.allocI32();
+    const neg = w.allocI32();
+    const c = w.allocI32();
+    const rem = w.allocI32();
+    const acc = w.allocI64();
+    const qw = w.allocI64();
+    const d = w.allocI64();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.tee(p); w.load32(0); w.i32(5); w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(p); w.load32(4); w.tee(len); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(p); w.load32(8); w.set(dp);
+    w.i32(0); w.set(i);
+    w.i32(0); w.set(neg);
+    w.get(1);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.load8u(0); w.tee(c); w.i32(45); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(1); w.set(neg); w.i32(1); w.set(i);
+    w.e(OP_ELSE);
+    w.get(c); w.i32(43); w.e(OP_I32_EQ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(1); w.set(i); w.e(OP_END);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(len); w.get(i); w.e(OP_I32_SUB); w.tee(rem);
+    w.i32(0); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(rem); w.i32(15); w.e(OP_I32_GT_S);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.i64(0n); w.set(acc);
+    // Lemire/Mula 8-digit SWAR when >= 8 digits remain
+    w.get(rem); w.i32(8); w.e(OP_I32_GE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.e(OP_I32_ADD); w.load64(0); w.tee(qw);
+    w.i64(0x3030303030303030n); w.e(OP_I64_SUB); w.tee(d);
+    w.i64(0x3939393939393939n); w.get(qw); w.e(OP_I64_SUB, OP_I64_OR);
+    w.i64(0x8080808080808080n); w.e(OP_I64_AND, OP_I64_EQZ, OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(d); w.i64(2561n); w.e(OP_I64_MUL); w.i64(8n); w.e(OP_I64_SHR_U); w.i64(0x00ff00ff00ff00ffn); w.e(OP_I64_AND);
+    w.i64(6553601n); w.e(OP_I64_MUL); w.i64(16n); w.e(OP_I64_SHR_U); w.i64(0x0000ffff0000ffffn); w.e(OP_I64_AND);
+    w.i64(42949672960001n); w.e(OP_I64_MUL); w.i64(32n); w.e(OP_I64_SHR_U); w.set(acc);
+    w.get(i); w.i32(8); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_END);
+    // Scalar tail (remaining < 8 digits)
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(len); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.e(OP_I32_ADD); w.load8u(0); w.i32(48); w.e(OP_I32_SUB); w.tee(c);
+    w.i32(10); w.e(OP_I32_GE_U);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(acc); w.i64(10n); w.e(OP_I64_MUL); w.get(c); w.e(OP_I64_EXTEND_I32_U, OP_I64_ADD); w.set(acc);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(neg);
+    w.e(OP_IF, BLOCK_VOID); w.i64(0n); w.get(acc); w.e(OP_I64_SUB); w.set(acc); w.e(OP_END);
+    w.get(acc); w.e(OP_F64_CONVERT_I64_S); w.call(imp.box_f64);
+  });
+
+  // 84. lm_str_parse_hex(h: i32) -> i32 (-1 fallback, 0=null invalid, else boxed f64; handles optional 0x/0X)
+  addFn([VAL_I32], [VAL_I32], (w) => {
+    const p = w.allocI32();
+    const len = w.allocI32();
+    const dp = w.allocI32();
+    const i = w.allocI32();
+    const rem = w.allocI32();
+    const c = w.allocI32();
+    const nib = w.allocI32();
+    const acc = w.allocI64();
+    w.get(0); w.i32(LM_TAG); w.e(OP_I32_AND); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.tee(p); w.load32(0); w.i32(5); w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.get(p); w.load32(4); w.tee(len); w.e(OP_I32_EQZ);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(p); w.load32(8); w.set(dp);
+    w.i32(0); w.set(i);
+    w.get(len); w.i32(2); w.e(OP_I32_GE_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.load8u(0); w.i32(48); w.e(OP_I32_EQ);
+    w.get(dp); w.load8u(1); w.i32(32); w.e(OP_I32_OR); w.i32(120); w.e(OP_I32_EQ, OP_I32_AND);
+    w.e(OP_IF, BLOCK_VOID); w.i32(2); w.set(i); w.e(OP_END);
+    w.e(OP_END);
+    w.get(len); w.get(i); w.e(OP_I32_SUB); w.tee(rem);
+    w.i32(0); w.e(OP_I32_LE_S);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(rem); w.i32(13); w.e(OP_I32_GT_S);
+    w.e(OP_IF, BLOCK_VOID); w.i32(-1); w.e(OP_RETURN); w.e(OP_END);
+    w.i64(0n); w.set(acc);
+    w.e(OP_LOOP, BLOCK_VOID);
+    w.get(i); w.get(len); w.e(OP_I32_LT_S);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(dp); w.get(i); w.e(OP_I32_ADD); w.load8u(0); w.tee(c); w.i32(48); w.e(OP_I32_SUB); w.tee(nib);
+    w.i32(10); w.e(OP_I32_GE_U);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(c); w.i32(32); w.e(OP_I32_OR); w.i32(97); w.e(OP_I32_SUB); w.tee(nib);
+    w.i32(6); w.e(OP_I32_GE_U);
+    w.e(OP_IF, BLOCK_VOID); w.i32(0); w.e(OP_RETURN); w.e(OP_END);
+    w.get(nib); w.i32(10); w.e(OP_I32_ADD); w.set(nib);
+    w.e(OP_END);
+    w.get(acc); w.i64(4n); w.e(OP_I64_SHL); w.get(nib); w.e(OP_I64_EXTEND_I32_U, OP_I64_OR); w.set(acc);
+    w.get(i); w.i32(1); w.e(OP_I32_ADD); w.set(i);
+    w.e(OP_BR, 1);
+    w.e(OP_END);
+    w.e(OP_END);
+    w.get(acc); w.e(OP_F64_CONVERT_I64_U); w.call(imp.box_f64);
   });
 
   return { fns, typeIds, bodies };
