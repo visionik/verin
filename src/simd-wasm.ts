@@ -213,9 +213,71 @@ function maskBitmaskOp(elemBits: 8 | 16 | 32 | 64): number {
 
 export class WasmSimdEmitter {
   private readonly h: WasmSimdHost;
+  private v128Pool: number[] = [];
+  private v128Cursor = 0;
+  private i32Pool: number[] = [];
+  private i32Cursor = 0;
+  private i64Pool: number[] = [];
+  private i64Cursor = 0;
+  private f32Pool: number[] = [];
+  private f32Cursor = 0;
+  private f64Pool: number[] = [];
+  private f64Cursor = 0;
 
   constructor(host: WasmSimdHost) {
     this.h = host;
+  }
+
+  saveScratch(): [number, number, number, number, number] {
+    return [this.v128Cursor, this.i32Cursor, this.i64Cursor, this.f32Cursor, this.f64Cursor];
+  }
+
+  restoreScratch(mark: [number, number, number, number, number]): void {
+    this.v128Cursor = mark[0];
+    this.i32Cursor = mark[1];
+    this.i64Cursor = mark[2];
+    this.f32Cursor = mark[3];
+    this.f64Cursor = mark[4];
+  }
+
+  allocV128(): number {
+    if (this.v128Cursor < this.v128Pool.length) return this.v128Pool[this.v128Cursor++]!;
+    const s = this.h.allocV128();
+    this.v128Pool.push(s);
+    this.v128Cursor = this.v128Pool.length;
+    return s;
+  }
+
+  allocI32(): number {
+    if (this.i32Cursor < this.i32Pool.length) return this.i32Pool[this.i32Cursor++]!;
+    const s = this.h.allocI32();
+    this.i32Pool.push(s);
+    this.i32Cursor = this.i32Pool.length;
+    return s;
+  }
+
+  allocI64(): number {
+    if (this.i64Cursor < this.i64Pool.length) return this.i64Pool[this.i64Cursor++]!;
+    const s = this.h.allocI64();
+    this.i64Pool.push(s);
+    this.i64Cursor = this.i64Pool.length;
+    return s;
+  }
+
+  allocF32(): number {
+    if (this.f32Cursor < this.f32Pool.length) return this.f32Pool[this.f32Cursor++]!;
+    const s = this.h.allocF32();
+    this.f32Pool.push(s);
+    this.f32Cursor = this.f32Pool.length;
+    return s;
+  }
+
+  allocF64(): number {
+    if (this.f64Cursor < this.f64Pool.length) return this.f64Pool[this.f64Cursor++]!;
+    const s = this.h.allocF64();
+    this.f64Pool.push(s);
+    this.f64Cursor = this.f64Pool.length;
+    return s;
   }
 
   inferType(e: Expr): string | null {
@@ -224,7 +286,7 @@ export class WasmSimdEmitter {
 
   private allocChunks(k128: number): number[] {
     const out: number[] = [];
-    for (let c = 0; c < k128; c++) out.push(this.h.allocV128());
+    for (let c = 0; c < k128; c++) out.push(this.allocV128());
     return out;
   }
 
@@ -243,7 +305,7 @@ export class WasmSimdEmitter {
         this.h.emitExprAsF64(e);
         this.h.emit(OP_PREFIX_MISC, 0x06); // i64.trunc_sat_f64_s
       } else {
-        const tmp = this.h.allocF64();
+        const tmp = this.allocF64();
         this.h.emitExprAsF64(e);
         this.h.localTee(tmp);
         this.h.f64Const(0);
@@ -261,7 +323,7 @@ export class WasmSimdEmitter {
   }
 
   private emitSplatExpr(e: Expr, vi: SimdVectorInfo): number[] {
-    const s = this.h.allocV128();
+    const s = this.allocV128();
     this.emitScalarForLane(e, vi);
     this.h.simd(splatOp(vi));
     this.h.localSet(s);
@@ -301,7 +363,7 @@ export class WasmSimdEmitter {
       // Narrow each pair of i64x2 -> 1x i32x4 via i8x16.shuffle taking low 32 bits of each 64-bit lane
       const next: number[] = [];
       for (let i = 0; i < cur.length; i += 2) {
-        const dst = this.h.allocV128();
+        const dst = this.allocV128();
         this.h.localGet(cur[i]!);
         this.h.localGet(cur[i + 1]!);
         this.h.simdShuffle([0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27]);
@@ -315,7 +377,7 @@ export class WasmSimdEmitter {
       // Narrow pairs of i32x4 -> i16x8 via i16x8.narrow_i32x4_s (0x85)
       const next: number[] = [];
       for (let i = 0; i < cur.length; i += 2) {
-        const dst = this.h.allocV128();
+        const dst = this.allocV128();
         this.h.localGet(cur[i]!);
         this.h.localGet(cur[i + 1]!);
         this.h.simd(0x85);
@@ -329,7 +391,7 @@ export class WasmSimdEmitter {
       // Narrow pairs of i16x8 -> i8x16 via i8x16.narrow_i16x8_s (0x65)
       const next: number[] = [];
       for (let i = 0; i < cur.length; i += 2) {
-        const dst = this.h.allocV128();
+        const dst = this.allocV128();
         this.h.localGet(cur[i]!);
         this.h.localGet(cur[i + 1]!);
         this.h.simd(0x65);
@@ -352,8 +414,8 @@ export class WasmSimdEmitter {
     if (bits === 8 && dstVi.elemBits > 8) {
       const next: number[] = [];
       for (const c of cur) {
-        const lo = this.h.allocV128();
-        const hi = this.h.allocV128();
+        const lo = this.allocV128();
+        const hi = this.allocV128();
         this.h.localGet(c); this.h.simd(0x87); this.h.localSet(lo); // i16x8.extend_low_i8x16_s
         this.h.localGet(c); this.h.simd(0x88); this.h.localSet(hi); // i16x8.extend_high_i8x16_s
         next.push(lo, hi);
@@ -364,8 +426,8 @@ export class WasmSimdEmitter {
     if (bits === 16 && dstVi.elemBits > 16) {
       const next: number[] = [];
       for (const c of cur) {
-        const lo = this.h.allocV128();
-        const hi = this.h.allocV128();
+        const lo = this.allocV128();
+        const hi = this.allocV128();
         this.h.localGet(c); this.h.simd(0xa7); this.h.localSet(lo); // i32x4.extend_low_i16x8_s
         this.h.localGet(c); this.h.simd(0xa8); this.h.localSet(hi); // i32x4.extend_high_i16x8_s
         next.push(lo, hi);
@@ -376,8 +438,8 @@ export class WasmSimdEmitter {
     if (bits === 32 && dstVi.elemBits > 32) {
       const next: number[] = [];
       for (const c of cur) {
-        const lo = this.h.allocV128();
-        const hi = this.h.allocV128();
+        const lo = this.allocV128();
+        const hi = this.allocV128();
         this.h.localGet(c); this.h.simd(0xc7); this.h.localSet(lo); // i64x2.extend_low_i32x4_s
         this.h.localGet(c); this.h.simd(0xc8); this.h.localSet(hi); // i64x2.extend_high_i32x4_s
         next.push(lo, hi);
@@ -399,7 +461,7 @@ export class WasmSimdEmitter {
       return;
     }
     if (vi.elem === "u64") {
-      const sign = this.h.allocV128();
+      const sign = this.allocV128();
       this.h.i64Const(-9223372036854775808n); // 0x8000000000000000
       this.h.simd(S_SPLAT_I64);
       this.h.localSet(sign);
@@ -425,13 +487,14 @@ export class WasmSimdEmitter {
     }
   }
 
-  /** Evaluates a SIMD expression into `K` fresh `v128` locals and returns their local indices. */
-  emitSimdToLocals(expr: Expr, expectedType?: string): number[] {
+  /** Evaluates a SIMD expression into `K` `v128` locals (writing directly into `dest` when safe). */
+  emitSimdToLocals(expr: Expr, expectedType?: string, dest?: number[]): number[] {
     const ty = expectedType ?? this.inferType(expr);
     if (!ty) throw new Error(`WASM SIMD: cannot infer SIMD type for expr '${expr.kind}'`);
     const vi = getSimdVectorInfo(ty);
     const mi = getSimdMaskInfo(ty);
     const k128 = vi ? vi.k128 : mi!.k128;
+    const validDest = dest && dest.length === k128 ? dest : undefined;
     if (this.h.emitFuel) this.h.emitFuel(1);
 
     switch (expr.kind) {
@@ -516,7 +579,7 @@ export class WasmSimdEmitter {
                 vi.elemBits === 32 ? (wl.signed ? 0xbc : 0xbe) :
                 (wl.signed ? 0x9c : 0x9e);
               const hiOp = loOp + 1;
-              const out = this.allocChunks(vi.k128);
+              const out = validDest ?? this.allocChunks(vi.k128);
               for (let c = 0; c < wl.srcVi.k128; c++) {
                 this.h.localGet(la[c]!); this.h.localGet(rb[c]!); this.h.simd(loOp); this.h.localSet(out[c * 2]!);
                 this.h.localGet(la[c]!); this.h.localGet(rb[c]!); this.h.simd(hiOp); this.h.localSet(out[c * 2 + 1]!);
@@ -526,7 +589,7 @@ export class WasmSimdEmitter {
           }
           const a = this.emitVecOrSplat(expr.left, vi);
           const b = this.emitVecOrSplat(expr.right, vi);
-          const out = this.allocChunks(vi.k128);
+          const out = validDest ?? this.allocChunks(vi.k128);
           for (let c = 0; c < vi.k128; c++) {
             if (expr.op === "+" || expr.op === "-") {
               const op =
@@ -543,8 +606,8 @@ export class WasmSimdEmitter {
             } else if (expr.op === "*") {
               if (vi.elemBits === 8) {
                 // Emulate i8x16.mul via i16x8 widen-low/high + mul + pack low bytes
-                const lo = this.h.allocV128();
-                const hi = this.h.allocV128();
+                const lo = this.allocV128();
+                const hi = this.allocV128();
                 this.h.localGet(a[c]!); this.h.simd(0x89); // i16x8.extend_low_i8x16_u
                 this.h.localGet(b[c]!); this.h.simd(0x89);
                 this.h.simd(0x95); this.h.localSet(lo);
@@ -571,8 +634,8 @@ export class WasmSimdEmitter {
               } else if (vi.elemBits === 64) {
                 // Safe 64-bit integer lane-wise division (div-by-zero lane -> 0)
                 const divOp = vi.isSigned ? OP_I64_DIV_S : OP_I64_DIV_U;
-                const bL = this.h.allocI64();
-                const qL = this.h.allocI64();
+                const bL = this.allocI64();
+                const qL = this.allocI64();
                 this.h.v128Zero();
                 this.h.localSet(out[c]!);
                 for (let j = 0; j < 2; j++) {
@@ -596,8 +659,8 @@ export class WasmSimdEmitter {
                 const exOp = extractOp(vi);
                 const rpOp = replaceOp(vi);
                 const divOp = vi.isSigned ? OP_I32_DIV_S : OP_I32_DIV_U;
-                const bL = this.h.allocI32();
-                const qL = this.h.allocI32();
+                const bL = this.allocI32();
+                const qL = this.allocI32();
                 this.h.v128Zero();
                 this.h.localSet(out[c]!);
                 for (let j = 0; j < vi.lanesPer128; j++) {
@@ -645,7 +708,7 @@ export class WasmSimdEmitter {
             const cmpOp = this.getCmpOpcode(cvi, expr.op);
             if (cvi.elem === "u64" && expr.op !== "==" && expr.op !== "!=") {
               // Unsigned 64-bit order via sign-bit flip + signed i64x2 cmp!
-              const sign = this.h.allocV128();
+              const sign = this.allocV128();
               this.h.i64Const(-9223372036854775808n);
               this.h.simd(S_SPLAT_I64);
               this.h.localSet(sign);
@@ -695,7 +758,7 @@ export class WasmSimdEmitter {
             if (mi) {
               if (mi.defaultElemBits === 64) {
                 const out2 = this.allocChunks(1);
-                const bTmp = this.h.allocI32();
+                const bTmp = this.allocI32();
                 this.h.v128Zero();
                 for (let j = 0; j < 2; j++) {
                   this.h.emitBoolExpr(expr.args[j]!);
@@ -711,7 +774,7 @@ export class WasmSimdEmitter {
               }
               const out = this.allocChunks(mi.k128);
               const rpOp = mi.defaultElemBits === 8 ? 0x17 : mi.defaultElemBits === 16 ? 0x1a : 0x1c;
-              const tmp = this.h.allocI32();
+              const tmp = this.allocI32();
               for (let c = 0; c < mi.k128; c++) {
                 this.h.v128Zero();
                 for (let j = 0; j < mi.lanesPer128; j++) {
@@ -745,8 +808,8 @@ export class WasmSimdEmitter {
             if (p === "splat" && expr.args.length === 1) {
               if (vi) return this.emitSplatExpr(expr.args[0]!, vi);
               if (mi) {
-                const bL = this.h.allocI32();
-                const s = this.h.allocV128();
+                const bL = this.allocI32();
+                const s = this.allocV128();
                 this.h.emitBoolExpr(expr.args[0]!);
                 this.h.localSet(bL);
                 this.h.i32Const(0); this.h.localGet(bL); this.h.emit(OP_I32_SUB);
@@ -794,7 +857,7 @@ export class WasmSimdEmitter {
                 return out;
               }
               if (ns === "shr" && p === "u" && expr.args.length === 1) {
-                return this.emitShift(rvi, recvExpr, expr.args[0]!, "shr.u");
+                return this.emitShift(rvi, recvExpr, expr.args[0]!, "shr.u", validDest);
               }
               if (ns === "zip" && (p === "lo" || p === "hi") && expr.args.length === 1) {
                 if (
@@ -833,12 +896,12 @@ export class WasmSimdEmitter {
           if (rvi) {
             if (p === "and" || p === "or" || p === "xor") {
               if ((p === "or" || p === "xor") && !rvi.isFloat && expr.args.length === 1) {
-                const rot = this.tryEmitByteRotate(obj, expr.args[0]!, rvi);
+                const rot = this.tryEmitByteRotate(obj, expr.args[0]!, rvi, validDest);
                 if (rot) return rot;
               }
               const a = this.emitSimdToLocals(obj, rvi.name);
               const b = this.emitVecOrSplat(expr.args[0]!, rvi);
-              const out = this.allocChunks(rvi.k128);
+              const out = validDest ?? this.allocChunks(rvi.k128);
               const op = p === "and" ? S_VAND : p === "or" ? S_VOR : S_VXOR;
               for (let c = 0; c < rvi.k128; c++) {
                 this.h.localGet(a[c]!); this.h.localGet(b[c]!); this.h.simd(op); this.h.localSet(out[c]!);
@@ -847,14 +910,14 @@ export class WasmSimdEmitter {
             }
             if (p === "not" && expr.args.length === 0) {
               const a = this.emitSimdToLocals(obj, rvi.name);
-              const out = this.allocChunks(rvi.k128);
+              const out = validDest ?? this.allocChunks(rvi.k128);
               for (let c = 0; c < rvi.k128; c++) {
                 this.h.localGet(a[c]!); this.h.simd(S_VNOT); this.h.localSet(out[c]!);
               }
               return out;
             }
             if ((p === "shl" || p === "shr") && expr.args.length === 1) {
-              return this.emitShift(rvi, obj, expr.args[0]!, p === "shl" ? "shl" : rvi.isSigned ? "shr.s" : "shr.u");
+              return this.emitShift(rvi, obj, expr.args[0]!, p === "shl" ? "shl" : rvi.isSigned ? "shr.s" : "shr.u", validDest);
             }
             if (p === "fma" && expr.args.length === 2) {
               const a = this.emitSimdToLocals(obj, rvi.name);
@@ -875,8 +938,8 @@ export class WasmSimdEmitter {
                   this.h.localGet(d[c]!); this.h.simd(addOp); this.h.localSet(out[c]!);
                 } else {
                   // u8/i8 fma
-                  const lo = this.h.allocV128();
-                  const hi = this.h.allocV128();
+                  const lo = this.allocV128();
+                  const hi = this.allocV128();
                   this.h.localGet(a[c]!); this.h.simd(0x89); this.h.localGet(b[c]!); this.h.simd(0x89); this.h.simd(0x95); this.h.localSet(lo);
                   this.h.localGet(a[c]!); this.h.simd(0x8a); this.h.localGet(b[c]!); this.h.simd(0x8a); this.h.simd(0x95); this.h.localSet(hi);
                   this.h.localGet(lo); this.h.localGet(hi);
@@ -901,7 +964,7 @@ export class WasmSimdEmitter {
               const lo = this.emitVecOrSplat(expr.args[0]!, rvi);
               const hi = this.emitVecOrSplat(expr.args[1]!, rvi);
               const out = this.allocChunks(rvi.k128);
-              const tmp = this.h.allocV128();
+              const tmp = this.allocV128();
               for (let c = 0; c < rvi.k128; c++) {
                 this.emitChunkPMinMax(v[c]!, lo[c]!, rvi, true);
                 this.h.localSet(tmp);
@@ -977,8 +1040,8 @@ export class WasmSimdEmitter {
             }
             if (p === "with" && expr.args.length === 2) {
               const m = this.emitSimdToLocals(obj, rmi.name);
-              const kL = this.h.allocI32();
-              const bL = this.h.allocI32();
+              const kL = this.allocI32();
+              const bL = this.allocI32();
               this.h.emitExprAsI32(expr.args[0]!);
               this.h.i32Const(rmi.lanes - 1); this.h.emit(OP_I32_AND);
               this.h.localSet(kL);
@@ -1066,10 +1129,10 @@ export class WasmSimdEmitter {
       return out;
     }
     if (vi.elemBits === 64) {
-      const aL = this.h.allocI64();
-      const bL = this.h.allocI64();
-      const sL = this.h.allocI64();
-      const rL = this.h.allocI64();
+      const aL = this.allocI64();
+      const bL = this.allocI64();
+      const sL = this.allocI64();
+      const rL = this.allocI64();
       for (let c = 0; c < vi.k128; c++) {
         this.h.v128Zero();
         this.h.localSet(out[c]!);
@@ -1114,7 +1177,7 @@ export class WasmSimdEmitter {
       return out;
     }
     // 32-bit saturating add/sub via exact i64 clamp per lane
-    const s64 = this.h.allocI64();
+    const s64 = this.allocI64();
     const minV = vi.isSigned ? -2147483648n : 0n;
     const maxV = vi.isSigned ? 2147483647n : 4294967295n;
     const ext = vi.isSigned ? OP_I64_EXTEND_I32_S : OP_I64_EXTEND_I32_U;
@@ -1141,7 +1204,7 @@ export class WasmSimdEmitter {
         this.h.emit(OP_END);
         this.h.emit(OP_END);
         this.h.emit(OP_I32_WRAP_I64);
-        const clamped = this.h.allocI32();
+        const clamped = this.allocI32();
         this.h.localSet(clamped);
         this.h.localGet(out[c]!);
         this.h.localGet(clamped);
@@ -1152,19 +1215,26 @@ export class WasmSimdEmitter {
     return out;
   }
 
-  private emitShift(vi: SimdVectorInfo, aExpr: Expr, shExpr: Expr, kind: "shl" | "shr.s" | "shr.u"): number[] {
+  private emitShift(vi: SimdVectorInfo, aExpr: Expr, shExpr: Expr, kind: "shl" | "shr.s" | "shr.u", dest?: number[]): number[] {
     const a = this.emitSimdToLocals(aExpr, vi.name);
-    const out = this.allocChunks(vi.k128);
+    const out = dest ?? this.allocChunks(vi.k128);
     const shTy = this.inferType(shExpr);
     if (!shTy) {
       // Scalar shift amount -> fast single WASM SIMD shift opcode per chunk!
-      const shL = this.h.allocI32();
+      const base = vi.elemBits === 8 ? 0x6b : vi.elemBits === 16 ? 0x8b : vi.elemBits === 32 ? 0xab : 0xcb;
+      const op = kind === "shl" ? base : kind === "shr.s" ? base + 1 : base + 2;
+      if (shExpr.kind === "int" && Number.isInteger(shExpr.value)) {
+        const imm = shExpr.value & (vi.elemBits - 1);
+        for (let c = 0; c < vi.k128; c++) {
+          this.h.localGet(a[c]!); this.h.i32Const(imm); this.h.simd(op); this.h.localSet(out[c]!);
+        }
+        return out;
+      }
+      const shL = this.allocI32();
       this.h.emitExprAsI32(shExpr);
       this.h.i32Const(vi.elemBits - 1);
       this.h.emit(OP_I32_AND);
       this.h.localSet(shL);
-      const base = vi.elemBits === 8 ? 0x6b : vi.elemBits === 16 ? 0x8b : vi.elemBits === 32 ? 0xab : 0xcb;
-      const op = kind === "shl" ? base : kind === "shr.s" ? base + 1 : base + 2;
       for (let c = 0; c < vi.k128; c++) {
         this.h.localGet(a[c]!); this.h.localGet(shL); this.h.simd(op); this.h.localSet(out[c]!);
       }
@@ -1205,7 +1275,7 @@ export class WasmSimdEmitter {
 
   private emitLoad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr): number[] {
     const { dpLocal, lenLocal } = this.h.emitBufPtrLen(srcExpr);
-    const idxL = this.h.allocI32();
+    const idxL = this.allocI32();
     this.h.emitExprAsI32(idxExpr);
     this.h.localSet(idxL);
     // Bounds check: idx >= 0 && idx + N <= len
@@ -1215,7 +1285,7 @@ export class WasmSimdEmitter {
     this.h.emit(OP_IF, BLOCK_VOID);
     this.h.emit(OP_UNREACHABLE);
     this.h.emit(OP_END);
-    const pL = this.h.allocI32();
+    const pL = this.allocI32();
     this.h.localGet(dpLocal);
     this.h.localGet(idxL);
     if (vi.elemBytes > 1) {
@@ -1235,7 +1305,7 @@ export class WasmSimdEmitter {
 
   private emitLoadPad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr, padExpr?: Expr): number[] {
     const { dpLocal, lenLocal } = this.h.emitBufPtrLen(srcExpr);
-    const idxL = this.h.allocI32();
+    const idxL = this.allocI32();
     this.h.emitExprAsI32(idxExpr);
     this.h.localSet(idxL);
     const out = this.allocChunks(vi.k128);
@@ -1246,7 +1316,7 @@ export class WasmSimdEmitter {
     this.h.localGet(idxL); this.h.i32Const(vi.lanes); this.h.emit(OP_I32_ADD); this.h.localGet(lenLocal); this.h.emit(OP_I32_LE_S);
     this.h.emit(OP_I32_AND);
     this.h.emit(OP_IF, BLOCK_VOID);
-    const fp = this.h.allocI32();
+    const fp = this.allocI32();
     this.h.localGet(dpLocal); this.h.localGet(idxL);
     if (sh > 0) { this.h.i32Const(sh); this.h.emit(OP_I32_SHL); }
     this.h.emit(OP_I32_ADD); this.h.localSet(fp);
@@ -1268,7 +1338,7 @@ export class WasmSimdEmitter {
     this.h.localGet(idxL); this.h.localGet(lenLocal); this.h.emit(OP_I32_LT_S);
     this.h.emit(OP_I32_AND);
     this.h.emit(OP_IF, BLOCK_VOID);
-    const remL = this.h.allocI32();
+    const remL = this.allocI32();
     this.h.localGet(lenLocal); this.h.localGet(idxL); this.h.emit(OP_I32_SUB); this.h.localTee(remL);
     this.h.i32Const(vi.lanes); this.h.emit(OP_I32_GT_S);
     this.h.emit(OP_IF, BLOCK_VOID); this.h.i32Const(vi.lanes); this.h.localSet(remL); this.h.emit(OP_END);
@@ -1294,7 +1364,7 @@ export class WasmSimdEmitter {
       const chunkIdx = Math.floor(k / vi.lanesPer128);
       const laneInChunk = k % vi.lanesPer128;
       const out = [...a];
-      const nv = this.h.allocV128();
+      const nv = this.allocV128();
       this.h.localGet(a[chunkIdx]!);
       this.emitScalarForLane(valExpr, vi);
       this.h.simdLane(replaceOp(vi), laneInChunk);
@@ -1303,14 +1373,14 @@ export class WasmSimdEmitter {
       return out;
     }
     // Dynamic lane replace via scratch (evaluate k and val BEFORE touching static scratch!)
-    const kL = this.h.allocI32();
+    const kL = this.allocI32();
     this.h.emitExprAsI32(kExpr);
     this.h.i32Const(vi.lanes - 1); this.h.emit(OP_I32_AND);
     this.h.localSet(kL);
     const valL =
-      vi.elem === "f32" ? this.h.allocF32() :
-      vi.elem === "f64" ? this.h.allocF64() :
-      vi.elemBits === 64 ? this.h.allocI64() : this.h.allocI32();
+      vi.elem === "f32" ? this.allocF32() :
+      vi.elem === "f64" ? this.allocF64() :
+      vi.elemBits === 64 ? this.allocI64() : this.allocI32();
     this.emitScalarForLane(valExpr, vi);
     this.h.localSet(valL);
     const scr = this.h.emitAllocScratch(64);
@@ -1494,7 +1564,7 @@ export class WasmSimdEmitter {
   }
 
   /** Automatic byte-aligned rotate peephole: `x.shl(k).or(x.shr.u(W-k))` -> single `i8x16.shuffle` per v128 chunk. */
-  private tryEmitByteRotate(lhs: Expr, rhs: Expr, rvi: SimdVectorInfo): number[] | null {
+  private tryEmitByteRotate(lhs: Expr, rhs: Expr, rvi: SimdVectorInfo, dest?: number[]): number[] | null {
     if (rvi.elemBytes < 2) return null;
     const matchShift = (e: Expr): { ident: string; dir: "shl" | "lshr"; k: number } | null => {
       if (e.kind !== "call" || e.namedArgs.length > 0 || e.args.length !== 1) return null;
@@ -1532,7 +1602,7 @@ export class WasmSimdEmitter {
     }
     const targetExpr: Expr = { kind: "ident", name: m1.ident, span: lhs.span };
     const a = this.emitSimdToLocals(targetExpr, rvi.name);
-    const out = this.allocChunks(rvi.k128);
+    const out = dest ?? this.allocChunks(rvi.k128);
     for (let c = 0; c < rvi.k128; c++) {
       this.h.localGet(a[c]!);
       this.h.localGet(a[c]!);
@@ -1568,7 +1638,7 @@ export class WasmSimdEmitter {
       return out;
     }
     // Multi-chunk or dynamic slide -> evaluate k BEFORE storing [a, b] to 128B scratch
-    const kL = this.h.allocI32();
+    const kL = this.allocI32();
     this.h.emitExprAsI32(kExpr); this.h.localTee(kL);
     this.h.i32Const(0); this.h.emit(OP_I32_LT_S);
     this.h.emit(OP_IF, BLOCK_VOID); this.h.i32Const(0); this.h.localSet(kL); this.h.emit(OP_END);
@@ -1578,7 +1648,7 @@ export class WasmSimdEmitter {
     for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.localGet(a[c]!); this.h.v128Store(c * 16); }
     for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.localGet(b[c]!); this.h.v128Store((vi.k128 + c) * 16); }
     const sh = vi.elemBytes === 1 ? 0 : vi.elemBytes === 2 ? 1 : vi.elemBytes === 4 ? 2 : 3;
-    const baseP = this.h.allocI32();
+    const baseP = this.allocI32();
     this.h.localGet(scr); this.h.localGet(kL);
     if (sh > 0) { this.h.i32Const(sh); this.h.emit(OP_I32_SHL); }
     this.h.emit(OP_I32_ADD); this.h.localSet(baseP);
@@ -1696,7 +1766,7 @@ export class WasmSimdEmitter {
             if (dst.elemBits < 32) {
               const lo = dst.isSigned ? -(1 << (dst.elemBits - 1)) : 0;
               const hi = dst.isSigned ? (1 << (dst.elemBits - 1)) - 1 : (1 << dst.elemBits) - 1;
-              const tmp = this.h.allocI32();
+              const tmp = this.allocI32();
               this.h.localTee(tmp);
               this.h.i32Const(lo); this.h.emit(OP_I32_LT_S);
               this.h.emit(OP_IF, VAL_I32); this.h.i32Const(lo);
@@ -1725,6 +1795,15 @@ export class WasmSimdEmitter {
 
   /** Emits `v.store(dst, i)` or `v.store.part(dst, i, count)`. Returns true if handled. */
   tryEmitVoidStore(expr: Expr): boolean {
+    const mark = this.saveScratch();
+    try {
+      return this.tryEmitVoidStoreInner(expr);
+    } finally {
+      this.restoreScratch(mark);
+    }
+  }
+
+  private tryEmitVoidStoreInner(expr: Expr): boolean {
     if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
     const p = expr.callee.prop;
     if (p === "store" && expr.args.length === 2) {
@@ -1733,14 +1812,14 @@ export class WasmSimdEmitter {
       if (!vi) return false;
       const vec = this.emitSimdToLocals(expr.callee.object, vi.name);
       const { dpLocal, lenLocal } = this.h.emitBufPtrLen(expr.args[0]!);
-      const idxL = this.h.allocI32();
+      const idxL = this.allocI32();
       this.h.emitExprAsI32(expr.args[1]!);
       this.h.localSet(idxL);
       this.h.localGet(idxL); this.h.i32Const(0); this.h.emit(OP_I32_LT_S);
       this.h.localGet(idxL); this.h.i32Const(vi.lanes); this.h.emit(OP_I32_ADD); this.h.localGet(lenLocal); this.h.emit(OP_I32_GT_S);
       this.h.emit(OP_I32_OR);
       this.h.emit(OP_IF, BLOCK_VOID); this.h.emit(OP_UNREACHABLE); this.h.emit(OP_END);
-      const pL = this.h.allocI32();
+      const pL = this.allocI32();
       const sh = vi.elemBytes === 1 ? 0 : vi.elemBytes === 2 ? 1 : vi.elemBytes === 4 ? 2 : 3;
       this.h.localGet(dpLocal); this.h.localGet(idxL);
       if (sh > 0) { this.h.i32Const(sh); this.h.emit(OP_I32_SHL); }
@@ -1756,8 +1835,8 @@ export class WasmSimdEmitter {
       if (!vi) return false;
       const vec = this.emitSimdToLocals(expr.callee.object.object, vi.name);
       const { dpLocal, lenLocal } = this.h.emitBufPtrLen(expr.args[0]!);
-      const idxL = this.h.allocI32();
-      const cntL = this.h.allocI32();
+      const idxL = this.allocI32();
+      const cntL = this.allocI32();
       this.h.emitExprAsI32(expr.args[1]!); this.h.localSet(idxL);
       this.h.emitExprAsI32(expr.args[2]!); this.h.localSet(cntL);
       this.h.localGet(idxL); this.h.i32Const(0); this.h.emit(OP_I32_GE_S);
@@ -1768,7 +1847,7 @@ export class WasmSimdEmitter {
       for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.localGet(vec[c]!); this.h.v128Store(c * 16); }
       this.h.localGet(cntL); this.h.i32Const(vi.lanes); this.h.emit(OP_I32_GT_S);
       this.h.emit(OP_IF, BLOCK_VOID); this.h.i32Const(vi.lanes); this.h.localSet(cntL); this.h.emit(OP_END);
-      const remL = this.h.allocI32();
+      const remL = this.allocI32();
       this.h.localGet(lenLocal); this.h.localGet(idxL); this.h.emit(OP_I32_SUB); this.h.localSet(remL);
       this.h.localGet(cntL); this.h.localGet(remL); this.h.emit(OP_I32_GT_S);
       this.h.emit(OP_IF, BLOCK_VOID); this.h.localGet(remL); this.h.localSet(cntL); this.h.emit(OP_END);
@@ -1816,6 +1895,15 @@ export class WasmSimdEmitter {
 
   /** Emits `i32` (0/1) bool on WASM stack for `m.any()`, `m.all()`, `m.none()`, `m[k]`. */
   tryEmitScalarBool(expr: Expr): boolean {
+    const mark = this.saveScratch();
+    try {
+      return this.tryEmitScalarBoolInner(expr);
+    } finally {
+      this.restoreScratch(mark);
+    }
+  }
+
+  private tryEmitScalarBoolInner(expr: Expr): boolean {
     if (expr.kind === "index" && expr.index.kind !== "range") {
       const ot = this.inferType(expr.object);
       const mi = ot ? getSimdMaskInfo(ot) : undefined;
@@ -1851,6 +1939,15 @@ export class WasmSimdEmitter {
 
   /** Emits `i32` directly on WASM stack for <=32-bit integer SIMD lane extract `v[k]` (zero f64 roundtrip). */
   tryEmitScalarI32(expr: Expr): boolean {
+    const mark = this.saveScratch();
+    try {
+      return this.tryEmitScalarI32Inner(expr);
+    } finally {
+      this.restoreScratch(mark);
+    }
+  }
+
+  private tryEmitScalarI32Inner(expr: Expr): boolean {
     if (expr.kind === "index" && expr.index.kind !== "range") {
       const ot = this.inferType(expr.object);
       const vi = ot ? getSimdVectorInfo(ot) : undefined;
@@ -1866,7 +1963,7 @@ export class WasmSimdEmitter {
       }
       const scr = this.h.emitAllocScratch(64);
       for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.localGet(chunks[c]!); this.h.v128Store(c * 16); }
-      const kL = this.h.allocI32();
+      const kL = this.allocI32();
       this.h.emitExprAsI32(expr.index);
       this.h.i32Const(vi.lanes - 1); this.h.emit(OP_I32_AND);
       this.h.localSet(kL);
@@ -1886,6 +1983,15 @@ export class WasmSimdEmitter {
 
   /** Emits `i64` on WASM stack for `.count()`, `.bitmask()`, `.first()`, int `v.sum()`, or <=32b int `v[k]`. */
   tryEmitScalarI64(expr: Expr): boolean {
+    const mark = this.saveScratch();
+    try {
+      return this.tryEmitScalarI64Inner(expr);
+    } finally {
+      this.restoreScratch(mark);
+    }
+  }
+
+  private tryEmitScalarI64Inner(expr: Expr): boolean {
     if (expr.kind === "index" && expr.index.kind !== "range") {
       const ot = this.inferType(expr.object);
       const vi = ot ? getSimdVectorInfo(ot) : undefined;
@@ -1914,7 +2020,7 @@ export class WasmSimdEmitter {
         }
         if (p === "first") {
           const chunks = this.emitSimdToLocals(expr.callee.object, mi.name);
-          const bmL = this.h.allocI64();
+          const bmL = this.allocI64();
           this.emitMaskBitmaskI64(chunks, mi);
           this.h.localTee(bmL);
           this.h.emit(OP_I64_EQZ);
@@ -1949,6 +2055,15 @@ export class WasmSimdEmitter {
 
   /** Emits `f64` on WASM stack for any numeric SIMD query (`v[k]`, `v.sum()`, `v.min()`, `v.max()`, `m.count()`, `m.bitmask()`, `m.first()`). */
   tryEmitScalarF64(expr: Expr): boolean {
+    const mark = this.saveScratch();
+    try {
+      return this.tryEmitScalarF64Inner(expr);
+    } finally {
+      this.restoreScratch(mark);
+    }
+  }
+
+  private tryEmitScalarF64Inner(expr: Expr): boolean {
     if (expr.kind === "index" && expr.index.kind !== "range") {
       const ot = this.inferType(expr.object);
       const vi = ot ? getSimdVectorInfo(ot) : undefined;
@@ -1980,7 +2095,7 @@ export class WasmSimdEmitter {
       // Dynamic lane extract via scratch
       const scr = this.h.emitAllocScratch(64);
       for (let c = 0; c < vi.k128; c++) { this.h.localGet(scr); this.h.localGet(chunks[c]!); this.h.v128Store(c * 16); }
-      const kL = this.h.allocI32();
+      const kL = this.allocI32();
       this.h.emitExprAsI32(expr.index);
       this.h.i32Const(vi.lanes - 1); this.h.emit(OP_I32_AND);
       this.h.localSet(kL);
@@ -2037,8 +2152,8 @@ export class WasmSimdEmitter {
           const isMax = p === "max";
           const exOp = extractOp(vi);
           if (!vi.isFloat && vi.elemBits === 64) {
-            const accI = this.h.allocI64();
-            const curI = this.h.allocI64();
+            const accI = this.allocI64();
+            const curI = this.allocI64();
             const cmpOp = vi.isSigned ? (isMax ? OP_I64_GT_S : OP_I64_LT_S) : (isMax ? OP_I64_GT_U : OP_I64_LT_U);
             let first = true;
             for (let c = 0; c < vi.k128; c++) {
@@ -2063,8 +2178,8 @@ export class WasmSimdEmitter {
             this.h.emit(vi.isSigned ? OP_F64_CONVERT_I64_S : OP_F64_CONVERT_I64_U);
             return true;
           }
-          const accF = this.h.allocF64();
-          const curF = this.h.allocF64();
+          const accF = this.allocF64();
+          const curF = this.allocF64();
           let first = true;
           for (let c = 0; c < vi.k128; c++) {
             for (let j = 0; j < vi.lanesPer128; j++) {

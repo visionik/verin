@@ -3359,6 +3359,15 @@ class FnBuilder {
   }
 
   emitStmt(stmt: Stmt): void {
+    const simdMark = this.simdEmitter.saveScratch();
+    try {
+      this.emitStmtInner(stmt);
+    } finally {
+      this.simdEmitter.restoreScratch(simdMark);
+    }
+  }
+
+  private emitStmtInner(stmt: Stmt): void {
     this.emitFuel(1);
     switch (stmt.kind) {
       case "var": {
@@ -3389,10 +3398,12 @@ class FnBuilder {
       case "assign": {
         const sSlot = this.simdLocals.get(stmt.name);
         if (sSlot && stmt.op === "=") {
-          const cs = this.simdEmitter.emitSimdToLocals(stmt.value, sSlot.simdType);
-          for (let k = 0; k < sSlot.slots.length; k++) {
-            this.localGet(cs[k]!);
-            this.localSet(sSlot.slots[k]!);
+          const cs = this.simdEmitter.emitSimdToLocals(stmt.value, sSlot.simdType, sSlot.slots);
+          if (cs !== sSlot.slots) {
+            for (let k = 0; k < sSlot.slots.length; k++) {
+              this.localGet(cs[k]!);
+              this.localSet(sSlot.slots[k]!);
+            }
           }
           return;
         }

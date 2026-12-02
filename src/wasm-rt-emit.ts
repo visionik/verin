@@ -751,7 +751,7 @@ class WasmFnEmitter {
       emitBoolExpr: (e) => this.emitBoolExpr(e),
       emitBufPtrLen: (e) => this.emitSimdBufPtrLen(e),
       emitAllocScratch: (bytes) => {
-        const p = this.allocLocal(I32);
+        const p = this.simdEmitter.allocI32();
         this.i32(this.pool.allocSimdScratch(bytes));
         this.lset(p);
         return p;
@@ -765,7 +765,7 @@ class WasmFnEmitter {
         const k = getSimdChunkCount(fn.retAbi.slice(5));
         const out: number[] = new Array(k);
         for (let c = k - 1; c >= 0; c--) {
-          const s = this.allocLocal(V128);
+          const s = this.simdEmitter.allocV128();
           this.lset(s);
           out[c] = s;
         }
@@ -777,8 +777,14 @@ class WasmFnEmitter {
   }
 
   private emitSimdBufPtrLen(e: Expr): { dpLocal: number; lenLocal: number } {
-    const dpLocal = this.allocLocal(I32);
-    const lenLocal = this.allocLocal(I32);
+    if (e.kind === "ident") {
+      const sb = this.localStrBuilders.get(e.name);
+      if (sb) return { dpLocal: sb.ptrSlot, lenLocal: sb.lenSlot };
+      const h = this.hoistedStrParams.get(e.name);
+      if (h && h.constDp === undefined) return { dpLocal: h.dpSlot, lenLocal: h.lenSlot };
+    }
+    const dpLocal = this.simdEmitter.allocI32();
+    const lenLocal = this.simdEmitter.allocI32();
     if (e.kind === "bytes_lit") {
       const info = this.pool.internSsBytesInfo(e.hex);
       this.i32(info.dataPtr); this.lset(dpLocal);
@@ -792,26 +798,15 @@ class WasmFnEmitter {
         this.i32(bl.byteLen); this.lset(lenLocal);
         return { dpLocal, lenLocal };
       }
-      const sb = this.localStrBuilders.get(e.name);
-      if (sb) {
-        this.lget(sb.ptrSlot); this.lset(dpLocal);
-        this.lget(sb.lenSlot); this.lset(lenLocal);
-        return { dpLocal, lenLocal };
-      }
       const h = this.hoistedStrParams.get(e.name);
-      if (h) {
-        if (h.constDp !== undefined && h.constLen !== undefined) {
-          this.i32(h.constDp); this.lset(dpLocal);
-          this.i32(h.constLen); this.lset(lenLocal);
-          return { dpLocal, lenLocal };
-        }
-        this.lget(h.dpSlot); this.lset(dpLocal);
-        this.lget(h.lenSlot); this.lset(lenLocal);
+      if (h && h.constDp !== undefined && h.constLen !== undefined) {
+        this.i32(h.constDp); this.lset(dpLocal);
+        this.i32(h.constLen); this.lset(lenLocal);
         return { dpLocal, lenLocal };
       }
       const locElem = this.localNumArrays.get(e.name);
       if (locElem && locElem !== "u8") {
-        const ptr = this.allocLocal(I32);
+        const ptr = this.simdEmitter.allocI32();
         this.emitValExpr(e);
         this.op(OP_I32_WRAP_I64);
         this.ltee(ptr);
@@ -823,8 +818,8 @@ class WasmFnEmitter {
         return { dpLocal, lenLocal };
       }
     }
-    const v = this.allocLocal(I64);
-    const ptr = this.allocLocal(I32);
+    const v = this.simdEmitter.allocI64();
+    const ptr = this.simdEmitter.allocI32();
     this.emitValExpr(e);
     this.ltee(v);
     this.op(OP_I32_WRAP_I64);
@@ -5749,6 +5744,15 @@ class WasmFnEmitter {
   }
 
   emitStmt(stmt: Stmt, chargeFuel = true): void {
+    const simdMark = this.simdEmitter.saveScratch();
+    try {
+      this.emitStmtInner(stmt, chargeFuel);
+    } finally {
+      this.simdEmitter.restoreScratch(simdMark);
+    }
+  }
+
+  private emitStmtInner(stmt: Stmt, chargeFuel = true): void {
     if (chargeFuel) this.emitFuel(1, false);
     switch (stmt.kind) {
       case "var": {
@@ -5776,10 +5780,12 @@ class WasmFnEmitter {
             stmt.op === "+=" || stmt.op === "-="
               ? { kind: "binary", op: stmt.op === "+=" ? "+" : "-", left: { kind: "ident", name: stmt.name }, right: stmt.value }
               : stmt.value;
-          const res = this.simdEmitter.emitSimdToLocals(rhsExpr, sl.simdType);
-          for (let c = 0; c < sl.slots.length; c++) {
-            this.lget(res[c]!);
-            this.lset(sl.slots[c]!);
+          const res = this.simdEmitter.emitSimdToLocals(rhsExpr, sl.simdType, sl.slots);
+          if (res !== sl.slots) {
+            for (let c = 0; c < sl.slots.length; c++) {
+              this.lget(res[c]!);
+              this.lset(sl.slots[c]!);
+            }
           }
           return;
         }
