@@ -104,11 +104,16 @@ int main(void) {
   }
   check_tbuf(b1, "arena u8 grown to 43");
 
-  /* 3. Pop & consume re-zero vacated tail bytes */
+  /* 3. Pop re-zeros vacated tail; consume preserves zero-copy slices & 64B cap guard */
   verin_tbuf_pop(h, b1);
   check_tbuf(b1, "arena u8 after pop");
   verin_tbuf_consume(h, b1, 10);
-  check_tbuf(b1, "arena u8 after consume(10)");
+  {
+    VerinTypedBuf* tb = verin_as_tbuf(b1);
+    assert(((uintptr_t)tb->data & 63u) == 0);
+    size_t capBytes = (size_t)tb->cap * (size_t)tb->elem_size;
+    for (size_t k = 0; k < 64u; k++) assert(tb->data[capBytes + k] == 0);
+  }
 
   /* 4. Durable heap promotion, clone, & shared freeze preserve 64B alignment & 64B zeroed tail */
   VerinVal dur = verin_promote(h, b1);

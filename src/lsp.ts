@@ -2,6 +2,7 @@ import { check, type CheckedProgram, type Diagnostic } from "./checker.ts";
 import { parseResilient } from "./parser.ts";
 import { formatVerifyExplanation, verifyWasm, type VerifyResult } from "./verify.ts";
 import { emitWasm } from "./wasm-emit.ts";
+import { ALL_SIMD_TYPES, getSimdTypeInfo } from "./simd.ts";
 
 export interface LspPosition {
   line: number; // 0-based
@@ -645,7 +646,14 @@ export class LspServer {
         detail: d.detail,
       }));
     const kwItems = CORE_KEYWORDS.map((k) => ({ label: k, kind: 14, detail: "Verin keyword" }));
-    return [...symItems, ...kwItems];
+    const simdItems = Array.from(ALL_SIMD_TYPES).map((t) => {
+      const info = getSimdTypeInfo(t);
+      const detail = info?.kind === "mask"
+        ? `SIMD mask (${info.lanes} bool lanes)`
+        : `SIMD vector (${info?.lanes}x${info?.elem}, ${info?.totalBits}-bit)`;
+      return { label: t, kind: 7, detail };
+    });
+    return [...symItems, ...kwItems, ...simdItems];
   }
 
   private wordAt(text: string, pos: LspPosition): string | null {

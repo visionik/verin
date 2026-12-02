@@ -1089,6 +1089,9 @@ export function collectSimdLocals(
         scan(s.elseBranch);
       } else if (s.kind === "for" || s.kind === "while") {
         scan(s.body);
+      } else if (s.kind === "repeat") {
+        if (s.body) scan(s.body);
+        if (s.fallbackBlock) scan(s.fallbackBlock);
       } else if (s.kind === "match_stmt") {
         for (const a of s.arms) scan(a.body);
       }

@@ -322,13 +322,24 @@ export pure fn cidrMask(cidr: str): int {
   return v < 0 ? v + 4294967296 : v
 }
 
-/// AVX2/NEON auto-vectorized IPv4 CIDR table match count (0.20 ns/rule on LLVM Native).
+/// Portable native SIMD (`u32x4`) IPv4 CIDR table match count across Safe WASM, Fast WASM, and LLVM Native.
 export pure fn cidrMatchCount(nets: u32[], masks: u32[], ip: int): int {
   n = nets.len
   if masks.len < n { n = masks.len }
   hits = 0
-  for i in 0..n {
+  vip: u32x4 = u32x4.splat(ip)
+  vz: u32x4 = u32x4.zero()
+  i = 0
+  while i + 4 <= n {
+    vn: u32x4 = u32x4.load(nets, i)
+    vm: u32x4 = u32x4.load(masks, i)
+    m: boolx4 = vip.and(vm).xor(vn) == vz
+    hits += m.count()
+    i += 4
+  }
+  while i < n {
     if ip.and(masks[i]).xor(nets[i]) == 0 { hits += 1 }
+    i += 1
   }
   return hits
 }

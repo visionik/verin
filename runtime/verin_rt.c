@@ -4457,7 +4457,6 @@ VerinVal verin_tbuf_consume(VerinRtHeader* h, VerinVal tv, int32_t n) {
   }
   uint32_t rem = tb->len - un;
   memmove(tb->data, tb->data + (size_t)un * (size_t)tb->elem_size, (size_t)rem * (size_t)tb->elem_size);
-  memset(tb->data + (size_t)rem * (size_t)tb->elem_size, 0, (size_t)un * (size_t)tb->elem_size);
   tb->len = rem;
   return tv;
 }

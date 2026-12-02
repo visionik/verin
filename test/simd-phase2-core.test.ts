@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
   compile,
+  createWasmRtMachine,
   initMachine,
   parse,
   check,
@@ -16,11 +17,17 @@ import {
 const tc = detectLlvmToolchain();
 
 function runAllThree(src: string): { safe: any; fast: any; native?: any } {
-  const { wasm: wSafe } = compile(src, { mode: "wasm_safe" });
+  const { wasm: wSafe } = compile(src, { mode: "safe" });
   const safe = initMachine(wSafe, {}).output;
 
-  const { wasm: wFast, checked } = compile(src, { mode: "wasm_fast" });
-  const fast = initMachine(wFast, {}).output;
+  const { wasm: wFast, checked } = compile(src, { mode: "fast", runtime: "wasm-rt" });
+  const fm = createWasmRtMachine(wFast);
+  let fast: any;
+  try {
+    fast = fm.snapshot.output;
+  } finally {
+    (fm as any).destroy?.();
+  }
 
   let native: any = undefined;
   if (tc.available) {
