@@ -1507,14 +1507,26 @@ export class WasmSimdEmitter {
   private emitSlide(vi: SimdVectorInfo, aExpr: Expr, bExpr: Expr, kExpr: Expr): number[] {
     const a = this.emitSimdToLocals(aExpr, vi.name);
     const b = this.emitSimdToLocals(bExpr, vi.name);
-    // Single-chunk constant slide -> direct hardware `i8x16.shuffle`!
-    if (vi.k128 === 1 && kExpr.kind === "int" && Number.isInteger(kExpr.value) && kExpr.value >= 0 && kExpr.value <= vi.lanes) {
+    // Cycle 43: Any-width (128/256/512b) constant slide -> direct `i8x16.shuffle` / chunk copy (zero scratch memory!).
+    if (kExpr.kind === "int" && Number.isInteger(kExpr.value) && kExpr.value >= 0 && kExpr.value <= vi.lanes) {
       const byteOff = kExpr.value * vi.elemBytes;
-      const lanes = Array.from({ length: 16 }, (_, j) => byteOff + j);
-      const out = this.allocChunks(1);
-      this.h.localGet(a[0]!); this.h.localGet(b[0]!);
-      this.h.simdShuffle(lanes);
-      this.h.localSet(out[0]!);
+      const all = [...a, ...b];
+      const out = this.allocChunks(vi.k128);
+      for (let c = 0; c < vi.k128; c++) {
+        const startByte = byteOff + c * 16;
+        const ci = startByte >>> 4;
+        const rem = startByte & 15;
+        if (rem === 0) {
+          this.h.localGet(all[ci]!);
+          this.h.localSet(out[c]!);
+        } else {
+          const lanes = Array.from({ length: 16 }, (_, j) => rem + j);
+          this.h.localGet(all[ci]!);
+          this.h.localGet(all[ci + 1]!);
+          this.h.simdShuffle(lanes);
+          this.h.localSet(out[c]!);
+        }
+      }
       return out;
     }
     // Multi-chunk or dynamic slide -> evaluate k BEFORE storing [a, b] to 128B scratch

@@ -2139,6 +2139,9 @@ class LlvmFnBuilder {
           markEscapeExpr(s.value);
         } else if (s.kind === "if") { markEscapeExpr(s.cond); scanStackEscape(s.thenBranch); scanStackEscape(s.elseBranch); }
         else if (s.kind === "for") { markEscapeExpr(s.iterable); scanStackEscape(s.body); }
+        else if (s.kind === "while") { markEscapeExpr(s.cond); scanStackEscape(s.body); }
+        else if (s.kind === "repeat") { if (s.count) markEscapeExpr(s.count); if (s.body) scanStackEscape(s.body); if (s.fallbackBlock) scanStackEscape(s.fallbackBlock); }
+        else if (s.kind === "match_stmt") { markEscapeExpr(s.subject); for (const arm of s.arms) scanStackEscape(arm.body); }
         else if (s.kind === "return") { if (s.value) markEscapeExpr(s.value); }
         else if (s.kind === "expr") { markEscapeExpr(s.expr); }
         else if (s.kind === "emit") { for (const a of s.args) markEscapeExpr(a); }

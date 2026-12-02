@@ -173,123 +173,126 @@ const SHA512_IV: bytes = bytes.hex.decode(<<<hex
 08c9bcf367e6096a3ba7ca8485ae67bb2bf894fe72f36e3cf1361d5f3af54fa5d182e6ad7f520e511f6c3e2b8c68059b6bbd41fbabd9831f79217e1319cde05b
 hex>>>)
 
-/// FIPS 180-4 SHA-512 128-byte block compression using `u64x4`/`u64x2` SIMD message expansion & 8x unrolled rounds.
-/// `ws` layout (168 u64s): `[0..8: H, 8..88: w[80], 88..168: wk[80]]`.
-pure fn sha512Block(ws: u64[], data: bytes, baseOff: int) {
-  if baseOff < 0 || baseOff + 128 > data.len || ws.len < 168 { return }
-  bswap: u8x16 = u8x16(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8)
-
-  // Words 0..15: hardware vpshufb/swizzle byte-swap + direct .rodata SHA512_K add
-  for g in 0..4 {
-    i = g.shl(2)
-    lo: u64x2 = u8x16.load(data, baseOff + i.shl(3)).swizzle(bswap).as.u64x2()
-    hi: u64x2 = u8x16.load(data, baseOff + i.shl(3) + 16).swizzle(bswap).as.u64x2()
-    v: u64x4 = u64x4.join(lo, hi)
-    v.store(ws, 8 + i)
-    (v + u8x32.load(SHA512_K, i.shl(3)).as.u64x4()).store(ws, 88 + i)
-  }
-
-  // Words 16..79: 4-wide u64x4 s0 + 2-wide u64x2 s1 message expansion
-  for g in 4..20 {
-    i = g.shl(2)
-    v16: u64x4 = u64x4.load(ws, 8 + i - 16)
-    v15: u64x4 = u64x4.load(ws, 8 + i - 15)
-    v7: u64x4 = u64x4.load(ws, 8 + i - 7)
-    s0: u64x4 = v15.shr.u(1).or(v15.shl(63)).xor(v15.shr.u(8).or(v15.shl(56))).xor(v15.shr.u(7))
-    base: u64x4 = v16 + s0 + v7
-
-    v2a: u64x2 = u64x2.load(ws, 8 + i - 2)
-    s1a: u64x2 = v2a.shr.u(19).or(v2a.shl(45)).xor(v2a.shr.u(61).or(v2a.shl(3))).xor(v2a.shr.u(6))
-    wLo: u64x2 = base.lo() + s1a
-    wLo.store(ws, 8 + i)
-
-    s1b: u64x2 = wLo.shr.u(19).or(wLo.shl(45)).xor(wLo.shr.u(61).or(wLo.shl(3))).xor(wLo.shr.u(6))
-    wHi: u64x2 = base.hi() + s1b
-    wHi.store(ws, 8 + i + 2)
-
-    (u64x4.join(wLo, wHi) + u8x32.load(SHA512_K, i.shl(3)).as.u64x4()).store(ws, 88 + i)
-  }
-
-  // 80 rounds (8x unrolled) with full 64-bit u64x2 registers (lane 0)
-  h01: u64x2 = u64x2.load(ws, 0)
-  h23: u64x2 = u64x2.load(ws, 2)
-  h45: u64x2 = u64x2.load(ws, 4)
-  h67: u64x2 = u64x2.load(ws, 6)
-  va: u64x2 = h01; vb: u64x2 = h01.slide(h01, 1)
-  vc: u64x2 = h23; vd: u64x2 = h23.slide(h23, 1)
-  ve: u64x2 = h45; vf: u64x2 = h45.slide(h45, 1)
-  vg: u64x2 = h67; vh: u64x2 = h67.slide(h67, 1)
-
-  for rg in 0..10 {
-    r = rg.shl(3)
-    w01: u64x2 = u64x2.load(ws, 88 + r)
-    w23: u64x2 = u64x2.load(ws, 90 + r)
-    w45: u64x2 = u64x2.load(ws, 92 + r)
-    w67: u64x2 = u64x2.load(ws, 94 + r)
-
-    // +0: (a,b,c,d,e,f,g,h, w0)
-    t1: u64x2 = vh + ve.shr.u(14).or(ve.shl(50)).xor(ve.shr.u(18).or(ve.shl(46))).xor(ve.shr.u(41).or(ve.shl(23))) + vf.xor(vg).and(ve).xor(vg) + w01
-    vd = vd + t1; vh = t1 + va.shr.u(28).or(va.shl(36)).xor(va.shr.u(34).or(va.shl(30))).xor(va.shr.u(39).or(va.shl(25))) + va.and(vb).or(vc.and(va.or(vb)))
-    // +1: (h,a,b,c,d,e,f,g, w1)
-    t1 = vg + vd.shr.u(14).or(vd.shl(50)).xor(vd.shr.u(18).or(vd.shl(46))).xor(vd.shr.u(41).or(vd.shl(23))) + ve.xor(vf).and(vd).xor(vf) + w01.slide(w01, 1)
-    vc = vc + t1; vg = t1 + vh.shr.u(28).or(vh.shl(36)).xor(vh.shr.u(34).or(vh.shl(30))).xor(vh.shr.u(39).or(vh.shl(25))) + vh.and(va).or(vb.and(vh.or(va)))
-    // +2: (g,h,a,b,c,d,e,f, w2)
-    t1 = vf + vc.shr.u(14).or(vc.shl(50)).xor(vc.shr.u(18).or(vc.shl(46))).xor(vc.shr.u(41).or(vc.shl(23))) + vd.xor(ve).and(vc).xor(ve) + w23
-    vb = vb + t1; vf = t1 + vg.shr.u(28).or(vg.shl(36)).xor(vg.shr.u(34).or(vg.shl(30))).xor(vg.shr.u(39).or(vg.shl(25))) + vg.and(vh).or(va.and(vg.or(vh)))
-    // +3: (f,g,h,a,b,c,d,e, w3)
-    t1 = ve + vb.shr.u(14).or(vb.shl(50)).xor(vb.shr.u(18).or(vb.shl(46))).xor(vb.shr.u(41).or(vb.shl(23))) + vc.xor(vd).and(vb).xor(vd) + w23.slide(w23, 1)
-    va = va + t1; ve = t1 + vf.shr.u(28).or(vf.shl(36)).xor(vf.shr.u(34).or(vf.shl(30))).xor(vf.shr.u(39).or(vf.shl(25))) + vf.and(vg).or(vh.and(vf.or(vg)))
-    // +4: (e,f,g,h,a,b,c,d, w4)
-    t1 = vd + va.shr.u(14).or(va.shl(50)).xor(va.shr.u(18).or(va.shl(46))).xor(va.shr.u(41).or(va.shl(23))) + vb.xor(vc).and(va).xor(vc) + w45
-    vh = vh + t1; vd = t1 + ve.shr.u(28).or(ve.shl(36)).xor(ve.shr.u(34).or(ve.shl(30))).xor(ve.shr.u(39).or(ve.shl(25))) + ve.and(vf).or(vg.and(ve.or(vf)))
-    // +5: (d,e,f,g,h,a,b,c, w5)
-    t1 = vc + vh.shr.u(14).or(vh.shl(50)).xor(vh.shr.u(18).or(vh.shl(46))).xor(vh.shr.u(41).or(vh.shl(23))) + va.xor(vb).and(vh).xor(vb) + w45.slide(w45, 1)
-    vg = vg + t1; vc = t1 + vd.shr.u(28).or(vd.shl(36)).xor(vd.shr.u(34).or(vd.shl(30))).xor(vd.shr.u(39).or(vd.shl(25))) + vd.and(ve).or(vf.and(vd.or(ve)))
-    // +6: (c,d,e,f,g,h,a,b, w6)
-    t1 = vb + vg.shr.u(14).or(vg.shl(50)).xor(vg.shr.u(18).or(vg.shl(46))).xor(vg.shr.u(41).or(vg.shl(23))) + vh.xor(va).and(vg).xor(va) + w67
-    vf = vf + t1; vb = t1 + vc.shr.u(28).or(vc.shl(36)).xor(vc.shr.u(34).or(vc.shl(30))).xor(vc.shr.u(39).or(vc.shl(25))) + vc.and(vd).or(ve.and(vc.or(vd)))
-    // +7: (b,c,d,e,f,g,h,a, w7)
-    t1 = va + vf.shr.u(14).or(vf.shl(50)).xor(vf.shr.u(18).or(vf.shl(46))).xor(vf.shr.u(41).or(vf.shl(23))) + vg.xor(vh).and(vf).xor(vh) + w67.slide(w67, 1)
-    ve = ve + t1; va = t1 + vb.shr.u(28).or(vb.shl(36)).xor(vb.shr.u(34).or(vb.shl(30))).xor(vb.shr.u(39).or(vb.shl(25))) + vb.and(vc).or(vd.and(vb.or(vc)))
-  }
-
-  (h01 + va.zip.lo(vb)).store(ws, 0)
-  (h23 + vc.zip.lo(vd)).store(ws, 2)
-  (h45 + ve.zip.lo(vf)).store(ws, 4)
-  (h67 + vg.zip.lo(vh)).store(ws, 6)
-}
-
-/// Raw 64-byte FIPS 180-4 SHA-512 digest (`u64x4`/`u64x2` SIMD, zero C calls!).
+/// Raw 64-byte FIPS 180-4 SHA-512 digest (zero-escape stack `wk`/`tail`, 4-reg `u64x4` schedule, auto-scalarized `i64` GPR rounds).
 export pure fn sha512Bytes(input: any): bytes {
   data = bytes(input)
   len = data.len
-  ws = u64[168]
-  u8x32.load(SHA512_IV, 0).as.u64x4().store(ws, 0)
-  u8x32.load(SHA512_IV, 32).as.u64x4().store(ws, 4)
-
-  pos = 0
-  while pos + 128 <= len {
-    sha512Block(ws, data, pos)
-    pos += 128
-  }
-
-  rem = len - pos
+  mainEnd = len.and(-128)
+  rem = len - mainEnd
   total = rem + 17 <= 128 ? 128 : 256
-  tail = u8[total]
-  if rem > 0 { copyBytes(tail, 0, data, pos, rem) }
+  tail = u8[256]
+  j = 0
+  while j + 16 <= rem {
+    u8x16.load(data, mainEnd + j).store(tail, j)
+    j += 16
+  }
+  while j < rem {
+    tail[j] = data[mainEnd + j]
+    j += 1
+  }
   tail[rem] = 128
-  // 128-bit big-endian bit length at tail[total-16..total] (bitsHi = 0 for len < 2^61, bitsLo = len * 8)
   bswap: u8x16 = u8x16(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8)
   bitsV: u64x2 = u64x2(0, len).shl(3)
   bitsV.as.u8x16().swizzle(bswap).store(tail, total - 16)
-  sha512Block(ws, tail, 0)
-  if total == 256 { sha512Block(ws, tail, 128) }
+
+  iv0: u64x2 = u8x16.load(SHA512_IV, 0).as.u64x2()
+  iv1: u64x2 = u8x16.load(SHA512_IV, 16).as.u64x2()
+  iv2: u64x2 = u8x16.load(SHA512_IV, 32).as.u64x2()
+  iv3: u64x2 = u8x16.load(SHA512_IV, 48).as.u64x2()
+  h0: u64x2 = iv0; h1: u64x2 = iv0.slide(iv0, 1)
+  h2: u64x2 = iv1; h3: u64x2 = iv1.slide(iv1, 1)
+  h4: u64x2 = iv2; h5: u64x2 = iv2.slide(iv2, 1)
+  h6: u64x2 = iv3; h7: u64x2 = iv3.slide(iv3, 1)
+
+  wk = u64[80]
+  z4: u64x4 = u64x4.zero()
+
+  for phase in 0..2 {
+    lim = phase == 0 ? mainEnd : total
+    off = 0
+    while off + 128 <= lim {
+      // Words 0..15: 4-register u64x4 (zero w[] array!) + hardware vpshufb/swizzle byte-swap
+      w0: u64x4 = z4; w1: u64x4 = z4; w2: u64x4 = z4; w3: u64x4 = z4
+      if phase == 0 {
+        w0 = u64x4.join(u8x16.load(data, off).swizzle(bswap).as.u64x2(), u8x16.load(data, off + 16).swizzle(bswap).as.u64x2())
+        w1 = u64x4.join(u8x16.load(data, off + 32).swizzle(bswap).as.u64x2(), u8x16.load(data, off + 48).swizzle(bswap).as.u64x2())
+        w2 = u64x4.join(u8x16.load(data, off + 64).swizzle(bswap).as.u64x2(), u8x16.load(data, off + 80).swizzle(bswap).as.u64x2())
+        w3 = u64x4.join(u8x16.load(data, off + 96).swizzle(bswap).as.u64x2(), u8x16.load(data, off + 112).swizzle(bswap).as.u64x2())
+      } else {
+        w0 = u64x4.join(u8x16.load(tail, off).swizzle(bswap).as.u64x2(), u8x16.load(tail, off + 16).swizzle(bswap).as.u64x2())
+        w1 = u64x4.join(u8x16.load(tail, off + 32).swizzle(bswap).as.u64x2(), u8x16.load(tail, off + 48).swizzle(bswap).as.u64x2())
+        w2 = u64x4.join(u8x16.load(tail, off + 64).swizzle(bswap).as.u64x2(), u8x16.load(tail, off + 80).swizzle(bswap).as.u64x2())
+        w3 = u64x4.join(u8x16.load(tail, off + 96).swizzle(bswap).as.u64x2(), u8x16.load(tail, off + 112).swizzle(bswap).as.u64x2())
+      }
+      (w0 + u8x32.load(SHA512_K, 0).as.u64x4()).store(wk, 0)
+      (w1 + u8x32.load(SHA512_K, 32).as.u64x4()).store(wk, 4)
+      (w2 + u8x32.load(SHA512_K, 64).as.u64x4()).store(wk, 8)
+      (w3 + u8x32.load(SHA512_K, 96).as.u64x4()).store(wk, 12)
+
+      // Words 16..79: pure 4-register u64x4 s0 + 2-wide u64x2 s1 message expansion (zero w[] loads/stores!)
+      for gi in 4..20 {
+        i = gi.shl(2)
+        v15: u64x4 = w0.slide(w1, 1)
+        s0: u64x4 = v15.shr.u(1).or(v15.shl(63)).xor(v15.shr.u(8).or(v15.shl(56))).xor(v15.shr.u(7))
+        base: u64x4 = w0 + s0 + w2.slide(w3, 1)
+
+        v2a: u64x2 = w3.hi()
+        s1a: u64x2 = v2a.shr.u(19).or(v2a.shl(45)).xor(v2a.shr.u(61).or(v2a.shl(3))).xor(v2a.shr.u(6))
+        wLo: u64x2 = base.lo() + s1a
+
+        s1b: u64x2 = wLo.shr.u(19).or(wLo.shl(45)).xor(wLo.shr.u(61).or(wLo.shl(3))).xor(wLo.shr.u(6))
+        wHi: u64x2 = base.hi() + s1b
+
+        wn: u64x4 = u64x4.join(wLo, wHi)
+        (wn + u8x32.load(SHA512_K, i.shl(3)).as.u64x4()).store(wk, i)
+        w0 = w1; w1 = w2; w2 = w3; w3 = wn
+      }
+
+      // 80 rounds (8x unrolled) automatically lowered to native 64-bit GPRs + single-cycle rorx/i64.rotl!
+      va: u64x2 = h0; vb: u64x2 = h1; vc: u64x2 = h2; vd: u64x2 = h3
+      ve: u64x2 = h4; vf: u64x2 = h5; vg: u64x2 = h6; vh: u64x2 = h7
+      for rg in 0..10 {
+        r = rg.shl(3)
+        w01: u64x2 = u64x2.load(wk, r)
+        w23: u64x2 = u64x2.load(wk, r + 2)
+        w45: u64x2 = u64x2.load(wk, r + 4)
+        w67: u64x2 = u64x2.load(wk, r + 6)
+
+        t1: u64x2 = vh + ve.shr.u(14).or(ve.shl(50)).xor(ve.shr.u(18).or(ve.shl(46))).xor(ve.shr.u(41).or(ve.shl(23))) + vf.xor(vg).and(ve).xor(vg) + w01
+        vd = vd + t1; vh = t1 + va.shr.u(28).or(va.shl(36)).xor(va.shr.u(34).or(va.shl(30))).xor(va.shr.u(39).or(va.shl(25))) + va.and(vb).or(vc.and(va.or(vb)))
+
+        t1 = vg + vd.shr.u(14).or(vd.shl(50)).xor(vd.shr.u(18).or(vd.shl(46))).xor(vd.shr.u(41).or(vd.shl(23))) + ve.xor(vf).and(vd).xor(vf) + w01.slide(w01, 1)
+        vc = vc + t1; vg = t1 + vh.shr.u(28).or(vh.shl(36)).xor(vh.shr.u(34).or(vh.shl(30))).xor(vh.shr.u(39).or(vh.shl(25))) + vh.and(va).or(vb.and(vh.or(va)))
+
+        t1 = vf + vc.shr.u(14).or(vc.shl(50)).xor(vc.shr.u(18).or(vc.shl(46))).xor(vc.shr.u(41).or(vc.shl(23))) + vd.xor(ve).and(vc).xor(ve) + w23
+        vb = vb + t1; vf = t1 + vg.shr.u(28).or(vg.shl(36)).xor(vg.shr.u(34).or(vg.shl(30))).xor(vg.shr.u(39).or(vg.shl(25))) + vg.and(vh).or(va.and(vg.or(vh)))
+
+        t1 = ve + vb.shr.u(14).or(vb.shl(50)).xor(vb.shr.u(18).or(vb.shl(46))).xor(vb.shr.u(41).or(vb.shl(23))) + vc.xor(vd).and(vb).xor(vd) + w23.slide(w23, 1)
+        va = va + t1; ve = t1 + vf.shr.u(28).or(vf.shl(36)).xor(vf.shr.u(34).or(vf.shl(30))).xor(vf.shr.u(39).or(vf.shl(25))) + vf.and(vg).or(vh.and(vf.or(vg)))
+
+        t1 = vd + va.shr.u(14).or(va.shl(50)).xor(va.shr.u(18).or(va.shl(46))).xor(va.shr.u(41).or(va.shl(23))) + vb.xor(vc).and(va).xor(vc) + w45
+        vh = vh + t1; vd = t1 + ve.shr.u(28).or(ve.shl(36)).xor(ve.shr.u(34).or(ve.shl(30))).xor(ve.shr.u(39).or(ve.shl(25))) + ve.and(vf).or(vg.and(ve.or(vf)))
+
+        t1 = vc + vh.shr.u(14).or(vh.shl(50)).xor(vh.shr.u(18).or(vh.shl(46))).xor(vh.shr.u(41).or(vh.shl(23))) + va.xor(vb).and(vh).xor(vb) + w45.slide(w45, 1)
+        vg = vg + t1; vc = t1 + vd.shr.u(28).or(vd.shl(36)).xor(vd.shr.u(34).or(vd.shl(30))).xor(vd.shr.u(39).or(vd.shl(25))) + vd.and(ve).or(vf.and(vd.or(ve)))
+
+        t1 = vb + vg.shr.u(14).or(vg.shl(50)).xor(vg.shr.u(18).or(vg.shl(46))).xor(vg.shr.u(41).or(vg.shl(23))) + vh.xor(va).and(vg).xor(va) + w67
+        vf = vf + t1; vb = t1 + vc.shr.u(28).or(vc.shl(36)).xor(vc.shr.u(34).or(vc.shl(30))).xor(vc.shr.u(39).or(vc.shl(25))) + vc.and(vd).or(ve.and(vc.or(vd)))
+
+        t1 = va + vf.shr.u(14).or(vf.shl(50)).xor(vf.shr.u(18).or(vf.shl(46))).xor(vf.shr.u(41).or(vf.shl(23))) + vg.xor(vh).and(vf).xor(vh) + w67.slide(w67, 1)
+        ve = ve + t1; va = t1 + vb.shr.u(28).or(vb.shl(36)).xor(vb.shr.u(34).or(vb.shl(30))).xor(vb.shr.u(39).or(vb.shl(25))) + vb.and(vc).or(vd.and(vb.or(vc)))
+      }
+      h0 = h0 + va; h1 = h1 + vb; h2 = h2 + vc; h3 = h3 + vd
+      h4 = h4 + ve; h5 = h5 + vf; h6 = h6 + vg; h7 = h7 + vh
+      off += 128
+    }
+  }
 
   out = u8[64]
-  u64x2.load(ws, 0).as.u8x16().swizzle(bswap).store(out, 0)
-  u64x2.load(ws, 2).as.u8x16().swizzle(bswap).store(out, 16)
-  u64x2.load(ws, 4).as.u8x16().swizzle(bswap).store(out, 32)
-  u64x2.load(ws, 6).as.u8x16().swizzle(bswap).store(out, 48)
+  h0.zip.lo(h1).as.u8x16().swizzle(bswap).store(out, 0)
+  h2.zip.lo(h3).as.u8x16().swizzle(bswap).store(out, 16)
+  h4.zip.lo(h5).as.u8x16().swizzle(bswap).store(out, 32)
+  h6.zip.lo(h7).as.u8x16().swizzle(bswap).store(out, 48)
   return out
 }
 
