@@ -424,6 +424,7 @@ VerinVal verin_with_set_sstr(VerinRtHeader* h, VerinVal obj, VerinStr* key, Veri
 /* Contiguous Typed Arrays (`i32[]`, `u32[]`, `i64[]`, `f64[]`, `u8[]`/`bytes`, `Struct[]`) & `bytes.builder()` */
 VerinVal verin_tbuf_new(VerinRtHeader* h, int32_t elem_kind, int32_t len, int32_t cap, int32_t has_fill, VerinVal fill_val);
 VerinVal verin_tbuf_from_str(VerinRtHeader* h, VerinVal sv);
+VerinVal verin_tbuf_view_str(VerinRtHeader* h, VerinVal sv);
 VerinVal verin_tbuf_get_i32(VerinRtHeader* h, VerinVal tv, int32_t idx);
 double verin_tbuf_get_f64(VerinVal tv, int32_t idx);
 void verin_tbuf_set_i32(VerinRtHeader* h, VerinVal tv, int32_t idx, VerinVal val);

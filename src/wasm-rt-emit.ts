@@ -8,7 +8,7 @@
  */
 import type { Expr, FnDecl, MatchArm, MatchPattern, PipeStage, Stmt, ViewDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { buildIr, collectNonEscapingOwnedU8Locals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { buildIr, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, type CompileTarget } from "./target.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
@@ -677,6 +677,7 @@ class WasmFnEmitter {
   private simdLocals = new Map<string, { slots: number[]; simdType: string }>();
   private simdScalarLocals = new Map<string, { slot: number; simdType: string }>();
   private ownedU8MoveLocals = new Set<string>();
+  private readOnlyBytesViewLocals = new Set<string>();
   private fnRetSimd: ReadonlyMap<string, string>;
   private simdEmitter: WasmSimdEmitter;
   private machineBytes: number;
@@ -1793,13 +1794,19 @@ class WasmFnEmitter {
     }
     const inferredSimd = collectSimdLocals(params, stmts, this.fnRetSimd);
     for (const [name, simdType] of inferredSimd) this.simdEnv.set(name, simdType);
+    const durableSet = this.inStdFn ? undefined : new Set(this.ir.fields.map((f) => f.name));
     this.ownedU8MoveLocals = this.inUserFn
       ? collectNonEscapingOwnedU8Locals(
           params.map((p) => p.name),
           stmts,
-          this.inStdFn ? undefined : new Set(this.ir.fields.map((f) => f.name)),
+          durableSet,
         )
       : new Set();
+    this.readOnlyBytesViewLocals = collectReadOnlyBytesViewLocals(
+      params.map((p) => p.name),
+      stmts,
+      durableSet,
+    );
     const lane0ScalarU64 = collectLane0ScalarU64Locals(params, stmts, this.simdEnv, this.fnRetSimd);
     for (const [name, simdType] of inferredSimd) {
       if (!this.simdLocals.has(name) && !this.simdScalarLocals.has(name)) {
@@ -6210,6 +6217,20 @@ class WasmFnEmitter {
             if (stmt.value.kind === "list" && stmt.value.items.length === 2 && stmt.value.items[0].kind === "spread" && stmt.value.items[0].expr.kind === "ident" && stmt.value.items[0].expr.name === stmt.name) {
               this.pushM(); this.lget(loc.slot); this.emitValExpr(stmt.value.items[1]);
               this.callImp("verin_list_append_local", [I32, I64, I64], [I64]);
+              this.lset(loc.slot);
+              return;
+            }
+            if (
+              this.readOnlyBytesViewLocals.has(stmt.name) &&
+              stmt.value.kind === "call" &&
+              stmt.value.callee.kind === "ident" &&
+              stmt.value.callee.name === "bytes" &&
+              stmt.value.args.length === 1 &&
+              stmt.value.namedArgs.length === 0
+            ) {
+              this.pushM();
+              this.emitValExpr(stmt.value.args[0]!);
+              this.callImp("verin_tbuf_view_str", [I32, I64], [I64]);
               this.lset(loc.slot);
               return;
             }

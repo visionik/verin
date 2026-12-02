@@ -909,6 +909,219 @@ export function collectNonEscapingOwnedU8Locals(
   return cands;
 }
 
+const READONLY_BYTES_METHODS = new Set([
+  "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le",
+  "i16be", "i16le", "i32be", "i32le", "f32be", "f32le", "f64be", "f64le",
+]);
+
+/**
+ * Cycle 61: Automatic non-escaping read-only `b = bytes(expr)` view analysis.
+ * Returns local variable names exclusively assigned `bytes(arg)` and ONLY read via `.len`, `b[i]`,
+ * endian readers (`b.u32le(...)`), or SIMD loads (`T.load(b, i)` / `T.load.pad(b, i, ...)`).
+ * Backends automatically lower `b = bytes(arg)` to O(1) zero-copy `verin_tbuf_view_str` when `arg` is a `str`!
+ */
+export function collectReadOnlyBytesViewLocals(
+  paramNames: Iterable<string>,
+  stmts: ReadonlyArray<Stmt>,
+  durableNames?: ReadonlySet<string>,
+): Set<string> {
+  const paramSet = new Set(paramNames);
+  const cands = new Set<string>();
+  const disqualified = new Set<string>();
+
+  const isBytesCtor = (e: Expr): boolean =>
+    e.kind === "call" &&
+    e.callee.kind === "ident" &&
+    e.callee.name === "bytes" &&
+    e.args.length === 1 &&
+    e.namedArgs.length === 0;
+
+  const collectCands = (ss: ReadonlyArray<Stmt>) => {
+    for (const s of ss) {
+      if (s.kind === "assign") {
+        if (s.op === "=" && isBytesCtor(s.value) && !paramSet.has(s.name) && !durableNames?.has(s.name)) {
+          cands.add(s.name);
+        } else {
+          disqualified.add(s.name);
+        }
+      } else if (s.kind === "if") {
+        collectCands(s.thenBranch);
+        collectCands(s.elseBranch);
+      } else if (s.kind === "for" || s.kind === "while") {
+        if (s.kind === "for") disqualified.add(s.iterVar);
+        collectCands(s.body);
+      } else if (s.kind === "repeat") {
+        if (s.body) collectCands(s.body);
+        if (s.fallbackBlock) collectCands(s.fallbackBlock);
+      } else if (s.kind === "match_stmt") {
+        for (const a of s.arms) collectCands(a.body);
+      } else if (s.kind === "defer") {
+        collectCands(s.body);
+      }
+    }
+  };
+  collectCands(stmts);
+  for (const d of disqualified) cands.delete(d);
+  if (cands.size === 0) return cands;
+
+  const scanExpr = (e: Expr): void => {
+    switch (e.kind) {
+      case "ident":
+        cands.delete(e.name);
+        return;
+      case "prop":
+        if (e.prop === "len" && e.object.kind === "ident" && cands.has(e.object.name)) return;
+        scanExpr(e.object);
+        return;
+      case "index":
+        if (e.object.kind === "ident" && cands.has(e.object.name)) {
+          if (e.index.kind === "range") {
+            if (e.index.start) scanExpr(e.index.start);
+            if (e.index.end) scanExpr(e.index.end);
+          } else {
+            scanExpr(e.index);
+          }
+          return;
+        }
+        scanExpr(e.object);
+        if (e.index.kind === "range") {
+          if (e.index.start) scanExpr(e.index.start);
+          if (e.index.end) scanExpr(e.index.end);
+        } else {
+          scanExpr(e.index);
+        }
+        return;
+      case "call": {
+        // Read-only endian readers (`b.u32le(i)`, etc.)
+        if (
+          e.namedArgs.length === 0 &&
+          e.args.length === 1 &&
+          e.callee.kind === "prop" &&
+          READONLY_BYTES_METHODS.has(e.callee.prop) &&
+          e.callee.object.kind === "ident" &&
+          cands.has(e.callee.object.name)
+        ) {
+          scanExpr(e.args[0]!);
+          return;
+        }
+        // Read-only SIMD loads (`T.load(b, i)` / `T.load.pad(b, i, ...)`)
+        let safeLoadArg0 = false;
+        if (e.namedArgs.length === 0 && e.args.length >= 2 && e.args[0]!.kind === "ident" && cands.has(e.args[0]!.name)) {
+          if (e.callee.kind === "prop") {
+            const p = e.callee.prop;
+            if (p === "load" && e.args.length === 2 && e.callee.object.kind === "ident" && SIMD_VECTOR_TYPES.has(e.callee.object.name)) {
+              safeLoadArg0 = true;
+            } else if (
+              p === "pad" &&
+              (e.args.length === 2 || e.args.length === 3) &&
+              e.callee.object.kind === "prop" &&
+              e.callee.object.prop === "load" &&
+              e.callee.object.object.kind === "ident" &&
+              SIMD_VECTOR_TYPES.has(e.callee.object.object.name)
+            ) {
+              safeLoadArg0 = true;
+            }
+          }
+        }
+        scanExpr(e.callee);
+        for (let i = 0; i < e.args.length; i++) {
+          if (i === 0 && safeLoadArg0) continue;
+          scanExpr(e.args[i]!);
+        }
+        for (const na of e.namedArgs) scanExpr(na.value);
+        return;
+      }
+      case "binary": scanExpr(e.left); scanExpr(e.right); return;
+      case "unary": case "spread": case "try": case "try_propagate": scanExpr(e.expr); return;
+      case "ternary": scanExpr(e.cond); scanExpr(e.thenExpr); scanExpr(e.elseExpr); return;
+      case "if_expr": scanExpr(e.cond); scanExpr(e.thenExpr); scanExpr(e.elseExpr); return;
+      case "list": for (const it of e.items) scanExpr(it); return;
+      case "record": for (const en of e.entries) scanExpr(en.value); return;
+      case "struct_lit": for (const en of e.entries) scanExpr(en.value); return;
+      case "struct_with": scanExpr(e.base); for (const en of e.entries) scanExpr(en.value); return;
+      case "typed_array":
+        if (e.sizeExpr) scanExpr(e.sizeExpr);
+        if (e.capExpr) scanExpr(e.capExpr);
+        if (e.fillExpr) scanExpr(e.fillExpr);
+        return;
+      case "string":
+      case "shell":
+        for (const pt of e.parts) if (pt.kind === "expr") scanExpr(pt.expr);
+        return;
+      case "pipe":
+        scanExpr(e.left);
+        if (e.stage.kind === "verb") {
+          for (const a of e.stage.args) scanExpr(a);
+          for (const na of e.stage.namedArgs) scanExpr(na.value);
+        } else if (e.stage.kind === "lambda") {
+          scanExpr(e.stage.body);
+        }
+        return;
+      case "lambda": scanExpr(e.body); return;
+      case "quantifier": scanExpr(e.domain); scanExpr(e.body); return;
+      case "match":
+        scanExpr(e.subject);
+        for (const arm of e.arms) {
+          if (arm.guard) scanExpr(arm.guard);
+          scanStmts(arm.body);
+        }
+        return;
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+      case "cd":
+        scanStmts(e.body);
+        return;
+      case "concurrent_expr":
+        for (const b of e.branches) scanExpr(b.expr);
+        return;
+      default:
+        return;
+    }
+  };
+
+  const scanStmts = (ss: ReadonlyArray<Stmt>): void => {
+    for (const s of ss) {
+      switch (s.kind) {
+        case "assign": scanExpr(s.value); break;
+        case "var": scanExpr(s.decl.init); break;
+        case "index_assign":
+          scanExpr(s.target); // Any index_assign to `b[i] = ...` disqualifies `b`!
+          scanExpr(s.index);
+          scanExpr(s.value);
+          break;
+        case "expr": scanExpr(s.expr); break;
+        case "return": if (s.value) scanExpr(s.value); break;
+        case "if": scanExpr(s.cond); scanStmts(s.thenBranch); scanStmts(s.elseBranch); break;
+        case "for": scanExpr(s.iterable); scanStmts(s.body); break;
+        case "while": scanExpr(s.cond); scanStmts(s.body); break;
+        case "repeat":
+          if (s.until) scanExpr(s.until);
+          if (s.body) scanStmts(s.body);
+          if (s.fallbackBlock) scanStmts(s.fallbackBlock);
+          break;
+        case "until": scanExpr(s.cond); break;
+        case "defer": scanStmts(s.body); break;
+        case "emit": for (const a of s.args) scanExpr(a); break;
+        case "transition": for (const a of s.target.args) scanExpr(a); break;
+        case "assert": scanExpr(s.cond); break;
+        case "match_stmt":
+          scanExpr(s.subject);
+          for (const arm of s.arms) {
+            if (arm.guard) scanExpr(arm.guard);
+            scanStmts(arm.body);
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  };
+  scanStmts(stmts);
+  return cands;
+}
+
 export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): IrModule {
   const mode: ExecutionMode = options.mode ?? "safe";
   const fuelMetering: FuelMeteringMode =

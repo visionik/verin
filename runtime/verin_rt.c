@@ -3033,11 +3033,28 @@ VerinVal verin_tbuf_new(VerinRtHeader* h, int32_t elem_kind, int32_t len, int32_
   return verin_tag_ptr(VERIN_TAG_TBUF, tb);
 }
 
+static inline VerinVal verin_tbuf_new_uninit_u8(VerinRtHeader* h, uint32_t len, uint32_t cap) {
+  if (cap < len) cap = len;
+  if (cap < 8u) cap = 8u;
+  VerinTypedBuf* tb = (VerinTypedBuf*)verin_arena_alloc(&h->arena, sizeof(VerinTypedBuf));
+  tb->rc = 1;
+  tb->len = len;
+  tb->cap = cap;
+  tb->flags = VERIN_STR_ARENA;
+  tb->elem_kind = VERIN_ELEM_U8;
+  tb->elem_size = 1;
+  tb->_pad = 0;
+  size_t alloc_bytes = (size_t)cap + VERIN_SIMD_GUARD;
+  tb->data = (uint8_t*)verin_arena_alloc_aligned(&h->arena, alloc_bytes, VERIN_SIMD_ALIGN);
+  memset(tb->data + len, 0, alloc_bytes - (size_t)len);
+  return verin_tag_ptr(VERIN_TAG_TBUF, tb);
+}
+
 VerinVal verin_tbuf_from_str(VerinRtHeader* h, VerinVal sv) {
   if (verin_is_tbuf_v(sv)) return sv;
   if (verin_is_str(sv)) {
     VerinStr* s = verin_as_str(sv);
-    VerinVal out = verin_tbuf_new(h, VERIN_ELEM_U8, (int32_t)s->len, (int32_t)(s->len > 8 ? s->len : 8), 0, VERIN_NULL);
+    VerinVal out = verin_tbuf_new_uninit_u8(h, s->len, s->len > 8u ? s->len : 8u);
     if (s->len > 0) memcpy(verin_as_tbuf(out)->data, s->ptr, s->len);
     return out;
   }
@@ -3045,6 +3062,26 @@ VerinVal verin_tbuf_from_str(VerinRtHeader* h, VerinVal sv) {
     return verin_tbuf_new(h, VERIN_ELEM_U8, verin_unbox_i32(sv), verin_unbox_i32(sv), 0, VERIN_NULL);
   }
   return verin_tbuf_new(h, VERIN_ELEM_U8, 0, 16, 0, VERIN_NULL);
+}
+
+/* Zero-copy read-only bytes view over an immutable VerinStr (used when escape analysis proves `b = bytes(s)`
+ * is strictly read-only and non-escaping). Allocates only the 24-byte VerinTypedBuf header in the step arena! */
+VerinVal verin_tbuf_view_str(VerinRtHeader* h, VerinVal sv) {
+  if (__builtin_expect(verin_is_tbuf_v(sv), 1)) return sv;
+  if (__builtin_expect(verin_is_str(sv), 1)) {
+    VerinStr* s = verin_as_str(sv);
+    VerinTypedBuf* tb = (VerinTypedBuf*)verin_arena_alloc(&h->arena, sizeof(VerinTypedBuf));
+    tb->rc = 1;
+    tb->len = s->len;
+    tb->cap = s->len;
+    tb->flags = VERIN_STR_ARENA | VERIN_TBUF_SLICE;
+    tb->elem_kind = VERIN_ELEM_U8;
+    tb->elem_size = 1;
+    tb->_pad = 0;
+    tb->data = (uint8_t*)s->ptr;
+    return verin_tag_ptr(VERIN_TAG_TBUF, tb);
+  }
+  return verin_tbuf_from_str(h, sv);
 }
 
 VerinVal verin_tbuf_get_i32(VerinRtHeader* h, VerinVal tv, int32_t idx) {

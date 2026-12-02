@@ -27,9 +27,12 @@ static int verin_val_as_bytes(VerinRtHeader* h, VerinVal v, const uint8_t** out_
 }
 
 static VerinVal verin_make_bytes(VerinRtHeader* h, const uint8_t* src, uint32_t len) {
-  VerinVal tv = verin_tbuf_new(h, VERIN_ELEM_U8, (int32_t)len, (int32_t)len, 0, VERIN_NULL);
+  VerinVal tv = verin_tbuf_new_uninit_u8(h, len, len);
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(tv & VERIN_PTR_MASK);
-  if (len > 0 && src) memcpy(tb->data, src, len);
+  if (len > 0) {
+    if (src) memcpy(tb->data, src, len);
+    else memset(tb->data, 0, len);
+  }
   return tv;
 }
 
@@ -87,7 +90,7 @@ VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv) {
   const uint8_t* m = NULL; uint32_t ml = 0;
   verin_val_as_bytes(h, bv, &p, &n);
   verin_val_as_bytes(h, maskv, &m, &ml);
-  VerinVal outv = verin_tbuf_new(h, VERIN_ELEM_U8, (int32_t)n, (int32_t)n, 0, VERIN_NULL);
+  VerinVal outv = verin_tbuf_new_uninit_u8(h, n, n);
   VerinTypedBuf* out = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
   if (n == 0) return outv;
   if (ml == 0) { memcpy(out->data, p, n); return outv; }
@@ -1105,7 +1108,7 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
       if (n >= 4 && a3 != VERIN_NULL) verin_val_as_bytes(h, a3, &ad, &al);
       if (kl != 32 || nl != 12) { *out = VERIN_NULL; return 1; }
       uint8_t rk[240]; verin_aes256_expand(k, rk);
-      VerinVal outv = verin_tbuf_new(h, VERIN_ELEM_U8, (int32_t)(pl + 16), (int32_t)(pl + 16), 0, VERIN_NULL);
+      VerinVal outv = verin_tbuf_new_uninit_u8(h, pl + 16u, pl + 16u);
       VerinTypedBuf* ob = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
       verin_aes256_gcm_crypt(rk, nc, pt, ob->data, pl);
       verin_aes256_gcm_tag(rk, nc, ad, al, ob->data, pl, ob->data + pl);
@@ -1121,7 +1124,7 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
       verin_aes256_gcm_tag(rk, nc, ad, al, ct, pl, exp_tag);
       volatile uint8_t diff = 0; for (int i = 0; i < 16; i++) diff |= exp_tag[i] ^ ct[pl + i];
       if (diff != 0) { *out = VERIN_NULL; return 1; }
-      VerinVal outv = verin_tbuf_new(h, VERIN_ELEM_U8, (int32_t)pl, (int32_t)pl, 0, VERIN_NULL);
+      VerinVal outv = verin_tbuf_new_uninit_u8(h, pl, pl);
       VerinTypedBuf* ob = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
       verin_aes256_gcm_crypt(rk, nc, ct, ob->data, pl);
       *out = outv; return 1;
@@ -1129,7 +1132,7 @@ static int verin_s2_cap_call(VerinRtHeader* h, const char* ns, uint32_t ns_len, 
     if (fn_len == 11 && memcmp(fn, "randomBytes", 11) == 0) {
       int32_t rlen = n > 0 ? (int32_t)verin_unbox_f64(a0) : 32;
       if (rlen < 0) rlen = 0;
-      VerinVal outv = verin_tbuf_new(h, VERIN_ELEM_U8, rlen, rlen, 0, VERIN_NULL);
+      VerinVal outv = verin_tbuf_new_uninit_u8(h, (uint32_t)rlen, (uint32_t)rlen);
       VerinTypedBuf* ob = (VerinTypedBuf*)(uintptr_t)(outv & VERIN_PTR_MASK);
       if (rlen > 0) verin_random_bytes_os(h, ob->data, (size_t)rlen);
       *out = outv; return 1;

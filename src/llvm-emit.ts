@@ -1,6 +1,6 @@
 import type { EnumDecl, Expr, MatchArm, MatchPattern, Stmt, StructDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { buildIr, collectNonEscapingOwnedU8Locals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { buildIr, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultLlvmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 import { emitWatToLlvm, parseAndValidateWat } from "./wat.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts";
@@ -566,6 +566,7 @@ class LlvmFnBuilder {
   private localStrBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; ascSlot: string }>();
   private localListBuilders = new Map<string, { ptrSlot: string; lenSlot: string; capSlot: string; escapes: boolean }>();
   private ownedU8MoveLocals = new Set<string>();
+  private readOnlyBytesViewLocals = new Set<string>();
   private localNonNegI64 = new Set<string>();
   private fnReturnStruct = new Map<string, string>();
   private static readonly INT_TBUF_ELEMS = new Set(["u8", "i8", "u16", "i16", "u32", "i32"]);
@@ -1127,15 +1128,22 @@ class LlvmFnBuilder {
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
     this.ownedU8MoveLocals.clear();
+    this.readOnlyBytesViewLocals.clear();
     this.simdSlots.clear();
     this.simdScalarSlots.clear();
+    const durableSet = this.inStdFn ? undefined : new Set(this.ir.fields.map((f) => f.name));
     this.ownedU8MoveLocals = this.inUserFn
       ? collectNonEscapingOwnedU8Locals(
           paramRegs.map((p) => p.name),
           stmts,
-          this.inStdFn ? undefined : new Set(this.ir.fields.map((f) => f.name)),
+          durableSet,
         )
       : new Set();
+    this.readOnlyBytesViewLocals = collectReadOnlyBytesViewLocals(
+      paramRegs.map((p) => p.name),
+      stmts,
+      durableSet,
+    );
     this.simdEnv = collectSimdLocals(paramRegs, stmts, this.fnRetSimd);
     const lane0ScalarU64 = collectLane0ScalarU64Locals(paramRegs, stmts, this.simdEnv, this.fnRetSimd);
     const markExprAliased = (e: Expr, targetName: string) => {
@@ -2679,6 +2687,7 @@ class LlvmFnBuilder {
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
     this.ownedU8MoveLocals.clear();
+    this.readOnlyBytesViewLocals.clear();
     this.simdSlots.clear();
     this.simdScalarSlots.clear();
     this.simdEnv.clear();
@@ -11540,6 +11549,20 @@ class LlvmFnBuilder {
                   return;
                 }
               }
+              if (
+                this.readOnlyBytesViewLocals.has(stmt.name) &&
+                stmt.value.kind === "call" &&
+                stmt.value.callee.kind === "ident" &&
+                stmt.value.callee.name === "bytes" &&
+                stmt.value.args.length === 1 &&
+                stmt.value.namedArgs.length === 0
+              ) {
+                const a0 = this.emitExpr(stmt.value.args[0]!);
+                const vw = this.fresh("tbview");
+                this.emit(`${vw} = call i64 @verin_tbuf_view_str(ptr %m, i64 ${a0})`);
+                this.emit(`store i64 ${vw}, ptr ${loc.ptr}, align 8`);
+                return;
+              }
               const v = this.emitExpr(stmt.value);
               this.emit(`store i64 ${v}, ptr ${loc.ptr}, align 8`);
             } else {
@@ -15648,6 +15671,7 @@ entry:
     `declare i64 @verin_with_set_sstr(ptr, i64, ptr, i64)`,
     `declare i64 @verin_tbuf_new(ptr, i32, i32, i32, i32, i64)`,
     `declare i64 @verin_tbuf_from_str(ptr, i64)`,
+    `declare i64 @verin_tbuf_view_str(ptr, i64)`,
     `declare i64 @verin_tbuf_get_i32(ptr, i64, i32)`,
     `declare double @verin_tbuf_get_f64(i64, i32)`,
     `declare void @verin_tbuf_set_i32(ptr, i64, i32, i64)`,

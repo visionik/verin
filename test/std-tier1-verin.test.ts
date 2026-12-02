@@ -780,3 +780,48 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("15. Auto zero-copy read-only `bytes(str)` view preserves string immutability on mutation across all 3 engines", () => {
+  const src = `
+use crypto
+
+pure fn sumReadOnly(s: str): int {
+  b = bytes(s)
+  tot = 0
+  for i in 0..b.len { tot += b[i] }
+  return tot
+}
+
+pure fn mutateBytesCopy(s: str): str {
+  b = bytes(s)
+  b[0] = 88
+  return b.str()
+}
+
+state Start {
+  entry {
+    orig = "Hello_Verin_ZeroCopy_View_0123456789!"
+    roSum = sumReadOnly(orig)
+    mutated = mutateBytesCopy(orig)
+    -> Done({
+      orig: orig,
+      mutated: mutated,
+      roSum: roSum,
+      crc: bytes.crc32(orig),
+      utf8: bytes.utf8.valid(orig),
+      cnt: bytes.count(orig, 95),
+      hex: bytes.hex.encode(orig),
+      sha: crypto.sha256(orig),
+    })
+  }
+}
+final state Done(res)
+`;
+  const r = runAllThree(src, 10_000_000);
+  assert.equal(r.safe.orig, "Hello_Verin_ZeroCopy_View_0123456789!");
+  assert.equal(r.safe.mutated, "Xello_Verin_ZeroCopy_View_0123456789!");
+  assert.equal(r.safe.utf8, true);
+  assert.equal(r.safe.cnt, 4);
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
