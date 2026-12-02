@@ -8471,15 +8471,15 @@ class LlvmFnBuilder {
       }
       const recv = this.emitExpr(expr.callee.object.object);
       if (ns === "peek" && m === "byte") {
-        const v = this.fresh("cpb"); const d = this.fresh("cpbd"); const b = this.fresh("cpbb");
-        this.emit(`${v} = call i32 @verin_cursor_peek_byte(i64 ${recv})`);
+        const v = this.emitInlineCursorByteI32(recv, false);
+        const d = this.fresh("cpbd"); const b = this.fresh("cpbb");
         this.emit(`${d} = sitofp i32 ${v} to double`);
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (ns === "next" && m === "byte") {
-        const v = this.fresh("cnb"); const d = this.fresh("cnbd"); const b = this.fresh("cnbb");
-        this.emit(`${v} = call i32 @verin_cursor_next_byte(i64 ${recv})`);
+        const v = this.emitInlineCursorByteI32(recv, true);
+        const d = this.fresh("cnbd"); const b = this.fresh("cnbb");
         this.emit(`${d} = sitofp i32 ${v} to double`);
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
@@ -8918,16 +8918,14 @@ class LlvmFnBuilder {
         return b;
       }
       if (m === "remaining" && expr.args.length === 0) {
-        const n = this.fresh("rem"); const d = this.fresh("remd"); const b = this.fresh("remb");
-        this.emit(`${n} = call i32 @verin_cursor_remaining(i64 ${obj})`);
+        const n = this.emitInlineCursorRemI32(obj);
+        const d = this.fresh("remd"); const b = this.fresh("remb");
         this.emit(`${d} = sitofp i32 ${n} to double`);
         this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
         return b;
       }
       if (m === "eof" && expr.args.length === 0) {
-        const c = this.fresh("eof"); const b = this.fresh("eofb");
-        this.emit(`${c} = call i32 @verin_cursor_eof(i64 ${obj})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        const b = this.emitInlineCursorEofI1(obj);
         return this.emitBoxBool(b);
       }
       if (m === "eat" && expr.args.length === 1) {
@@ -15169,11 +15167,6 @@ entry:
     `declare double @verin_bytes_read_endian(i64, i32, i32)`,
     `declare i64 @verin_tbuf_to_str(ptr, i64)`,
     `declare i64 @verin_cursor_new(ptr, i64)`,
-    `declare i32 @verin_cursor_remaining(i64)`,
-    `declare i32 @verin_cursor_pos(i64)`,
-    `declare i32 @verin_cursor_eof(i64)`,
-    `declare i32 @verin_cursor_peek_byte(i64)`,
-    `declare i32 @verin_cursor_next_byte(i64)`,
     `declare i32 @verin_cursor_skip_ws(i64)`,
     `declare i32 @verin_cursor_skip_until(i64, i32)`,
     `declare i32 @verin_cursor_eat(i64, i64)`,

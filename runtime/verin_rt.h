@@ -444,11 +444,6 @@ VerinVal verin_tbuf_to_str(VerinRtHeader* h, VerinVal tv);
 
 /* Forward Scanner `Cursor(input)` */
 VerinVal verin_cursor_new(VerinRtHeader* h, VerinVal input);
-int32_t verin_cursor_remaining(VerinVal cv);
-int32_t verin_cursor_pos(VerinVal cv);
-int32_t verin_cursor_eof(VerinVal cv);
-int32_t verin_cursor_peek_byte(VerinVal cv);
-int32_t verin_cursor_next_byte(VerinVal cv);
 int32_t verin_cursor_skip_ws(VerinVal cv);
 int32_t verin_cursor_skip_until(VerinVal cv, int32_t b);
 int32_t verin_cursor_eat(VerinVal cv, VerinVal pat);

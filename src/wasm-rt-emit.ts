@@ -1318,6 +1318,76 @@ class WasmFnEmitter {
     return null;
   }
 
+  /** Inline `%VerinCursor` (wasm32 layout: base@0, pos@4, len@8, flags@12) -> zero WASM->rt call overhead! */
+  private emitInlineCursorPosI32(objExpr: Expr): void {
+    const cv = this.allocLocal(I64);
+    this.emitValExpr(objExpr); this.ltee(cv);
+    this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_CURSOR); this.op(OP_I64_EQ);
+    this.enterIf(I32);
+    this.lget(cv); this.op(OP_I32_WRAP_I64); this.i32Load(4);
+    this.emitElse();
+    this.i32(0);
+    this.endBlock();
+  }
+
+  private emitInlineCursorEofI32(objExpr: Expr): void {
+    const cv = this.allocLocal(I64);
+    const cp = this.allocLocal(I32);
+    this.emitValExpr(objExpr); this.ltee(cv);
+    this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_CURSOR); this.op(OP_I64_EQ);
+    this.enterIf(I32);
+    this.lget(cv); this.op(OP_I32_WRAP_I64); this.ltee(cp);
+    this.i32Load(4); this.lget(cp); this.i32Load(8); this.op(OP_I32_GE_U);
+    this.emitElse();
+    this.i32(1);
+    this.endBlock();
+  }
+
+  private emitInlineCursorRemI32(objExpr: Expr): void {
+    const cv = this.allocLocal(I64);
+    const cp = this.allocLocal(I32);
+    const pos = this.allocLocal(I32);
+    const len = this.allocLocal(I32);
+    this.emitValExpr(objExpr); this.ltee(cv);
+    this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_CURSOR); this.op(OP_I64_EQ);
+    this.enterIf(I32);
+    this.lget(cv); this.op(OP_I32_WRAP_I64); this.ltee(cp);
+    this.i32Load(4); this.ltee(pos);
+    this.lget(cp); this.i32Load(8); this.ltee(len);
+    this.op(OP_I32_LT_U);
+    this.enterIf(I32);
+    this.lget(len); this.lget(pos); this.op(OP_I32_SUB);
+    this.emitElse();
+    this.i32(0);
+    this.endBlock();
+    this.emitElse();
+    this.i32(0);
+    this.endBlock();
+  }
+
+  private emitInlineCursorByteI32(objExpr: Expr, advance: boolean): void {
+    const cv = this.allocLocal(I64);
+    const cp = this.allocLocal(I32);
+    const pos = this.allocLocal(I32);
+    this.emitValExpr(objExpr); this.ltee(cv);
+    this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_CURSOR); this.op(OP_I64_EQ);
+    this.enterIf(I32);
+    this.lget(cv); this.op(OP_I32_WRAP_I64); this.ltee(cp);
+    this.i32Load(4); this.ltee(pos);
+    this.lget(cp); this.i32Load(8); this.op(OP_I32_LT_U);
+    this.enterIf(I32);
+    if (advance) {
+      this.lget(cp); this.lget(pos); this.i32(1); this.op(OP_I32_ADD); this.i32Store(4);
+    }
+    this.lget(cp); this.i32Load(0); this.lget(pos); this.op(OP_I32_ADD); this.u8Load(0);
+    this.emitElse();
+    this.i32(-1);
+    this.endBlock();
+    this.emitElse();
+    this.i32(-1);
+    this.endBlock();
+  }
+
   private isKnownI64Expr(e: Expr): boolean {
     if (e.kind === "int") return Number.isInteger(e.value) && Math.abs(e.value) <= 9007199254740991;
     if (e.kind === "ident") {
@@ -2464,8 +2534,7 @@ class WasmFnEmitter {
           return;
         }
         if (expr.prop === "pos" && expr.object.kind === "ident" && this.localCursors.has(expr.object.name)) {
-          this.emitValExpr(expr.object);
-          this.callImp("verin_cursor_pos", [I64], [I32]);
+          this.emitInlineCursorPosI32(expr.object);
           this.op(OP_F64_CONVERT_I32_S);
           return;
         }
@@ -3343,8 +3412,7 @@ class WasmFnEmitter {
         return true;
       }
       if (p === "eof" && expr.args.length === 0) {
-        this.emitValExpr(obj);
-        this.callImp("verin_cursor_eof", [I64], [I32]);
+        this.emitInlineCursorEofI32(obj);
         return true;
       }
       if (p === "eat" && expr.args.length === 1) {
@@ -3547,13 +3615,11 @@ class WasmFnEmitter {
         return 1;
       }
       if (p === "remaining" && expr.args.length === 0) {
-        this.emitValExpr(obj);
-        this.callImp("verin_cursor_remaining", [I64], [I32]);
+        this.emitInlineCursorRemI32(obj);
         return 1;
       }
       if (obj.kind === "prop" && p === "byte" && (obj.prop === "peek" || obj.prop === "next") && expr.args.length === 0) {
-        this.emitValExpr(obj.object);
-        this.callImp(obj.prop === "peek" ? "verin_cursor_peek_byte" : "verin_cursor_next_byte", [I64], [I32]);
+        this.emitInlineCursorByteI32(obj.object, obj.prop === "next");
         return 1;
       }
       if (obj.kind === "prop" && obj.prop === "skip" && p === "ws" && expr.args.length === 0) {

@@ -3383,33 +3383,7 @@ VerinVal verin_cursor_new(VerinRtHeader* h, VerinVal input) {
   return verin_tag_ptr(VERIN_TAG_CURSOR, c);
 }
 
-int32_t verin_cursor_remaining(VerinVal cv) {
-  if (!verin_is_cursor_v(cv)) return 0;
-  VerinCursor* c = verin_as_cursor(cv);
-  return c->pos < c->len ? (int32_t)(c->len - c->pos) : 0;
-}
-
-int32_t verin_cursor_pos(VerinVal cv) {
-  return verin_is_cursor_v(cv) ? (int32_t)verin_as_cursor(cv)->pos : 0;
-}
-
-int32_t verin_cursor_eof(VerinVal cv) {
-  if (!verin_is_cursor_v(cv)) return 1;
-  VerinCursor* c = verin_as_cursor(cv);
-  return c->pos >= c->len ? 1 : 0;
-}
-
-int32_t verin_cursor_peek_byte(VerinVal cv) {
-  if (!verin_is_cursor_v(cv)) return -1;
-  VerinCursor* c = verin_as_cursor(cv);
-  return c->pos < c->len ? (int32_t)c->base[c->pos] : -1;
-}
-
-int32_t verin_cursor_next_byte(VerinVal cv) {
-  if (!verin_is_cursor_v(cv)) return -1;
-  VerinCursor* c = verin_as_cursor(cv);
-  return c->pos < c->len ? (int32_t)c->base[c->pos++] : -1;
-}
+// verin_cursor_{remaining,pos,eof,peek_byte,next_byte} inlined directly in both Fast WASM & LLVM Native emitters
 
 int32_t verin_cursor_skip_ws(VerinVal cv) {
   if (!verin_is_cursor_v(cv)) return 0;
