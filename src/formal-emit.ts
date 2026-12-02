@@ -1,13 +1,18 @@
 import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
 import { formalTarget, isInternalCompilerVar, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
-import { resolveBitwiseMethodCall } from "./simd.ts";
+import { getSimdMaskInfo, getSimdTypeInfo, getSimdVectorInfo, resolveBitwiseMethodCall } from "./simd.ts";
 
 function leanDefaultForType(ty: string): string {
   if (ty === "Bool") return "false";
   if (ty === "String") return '""';
   if (ty === "Float") return "0.0";
   if (ty === "ByteArray") return "ByteArray.empty";
+  if (ty.startsWith("Fin ")) {
+    const arrow = ty.indexOf(" -> ");
+    const elemTy = arrow >= 0 ? ty.slice(arrow + 4) : "Int";
+    return `(fun _ => ${leanDefaultForType(elemTy)})`;
+  }
   if (ty.startsWith("Array ")) return "#[]";
   if (ty.startsWith("Option ")) return "none";
   return "0";
@@ -429,8 +434,23 @@ function leanTypeFromName(typeName?: string): string {
   const isOpt = base.endsWith("?");
   if (isOpt) base = base.slice(0, -1).trim();
   if (base.startsWith("soa ")) base = base.slice(4).trim();
+  if (base.startsWith("aos ")) base = base.slice(4).trim();
   const isArr = base.endsWith("[]");
   if (isArr) base = base.slice(0, -2).trim();
+  const svi = getSimdVectorInfo(base);
+  if (svi) {
+    let t = `Fin ${svi.lanes} -> ${leanTypeFromName(svi.elem)}`;
+    if (isArr) t = `Array (${t})`;
+    if (isOpt) t = `Option (${t})`;
+    return t;
+  }
+  const smi = getSimdMaskInfo(base);
+  if (smi) {
+    let t = `Fin ${smi.lanes} -> Bool`;
+    if (isArr) t = `Array (${t})`;
+    if (isOpt) t = `Option (${t})`;
+    return t;
+  }
   const scalarMap: Record<string, string> = {
     bool: "Bool", boolean: "Bool",
     str: "String", string: "String",
@@ -447,8 +467,12 @@ function leanTypeFromName(typeName?: string): string {
 
 function tlaDomainForType(typeName?: string): string {
   if (!typeName) return "Int";
-  let base = typeName.trim().replace(/\?$/, "").replace(/^soa\s+/, "");
+  let base = typeName.trim().replace(/\?$/, "").replace(/^(soa|aos)\s+/, "");
   if (base.endsWith("[]")) return `Seq(${tlaDomainForType(base.slice(0, -2))})`;
+  const svi = getSimdVectorInfo(base);
+  if (svi) return `[0..${svi.lanes - 1} -> ${tlaDomainForType(svi.elem)}]`;
+  const smi = getSimdMaskInfo(base);
+  if (smi) return `[0..${smi.lanes - 1} -> BOOLEAN]`;
   if (base === "bool" || base === "boolean") return "BOOLEAN";
   if (base === "str" || base === "string") return "STRING";
   if (base === "u8") return "0..255";
@@ -597,6 +621,53 @@ function exprToLean(
         if (expr.callee.prop === "band") return `(Int.ofNat (Int.toNat ${a} &&& Int.toNat ${b}))`;
         if (expr.callee.prop === "bor") return `(Int.ofNat (Int.toNat ${a} ||| Int.toNat ${b}))`;
       }
+      if (expr.callee.kind === "ident") {
+        const sti = getSimdTypeInfo(expr.callee.name);
+        if (sti) {
+          const vals = expr.args.map((a) => exprToLean(a, useCtx, viewNames, stringVars, paramEnv)).join(", ");
+          return `(fun (i : Fin ${sti.lanes}) => #[${vals}][i.val]!)`;
+        }
+      }
+      if (expr.callee.kind === "prop") {
+        const p = expr.callee.prop;
+        const obj = expr.callee.object;
+        if (obj.kind === "ident") {
+          const sti = getSimdTypeInfo(obj.name);
+          if (sti) {
+            if (p === "zero") {
+              const def = sti.kind === "mask" ? "false" : sti.isFloat ? "0.0" : "0";
+              return `(fun (_ : Fin ${sti.lanes}) => ${def})`;
+            }
+            if (p === "splat" && expr.args.length === 1) {
+              return `(fun (_ : Fin ${sti.lanes}) => ${exprToLean(expr.args[0]!, useCtx, viewNames, stringVars, paramEnv)})`;
+            }
+          }
+        }
+        if (p === "any" && expr.args.length === 0) {
+          const m = exprToLean(obj, useCtx, viewNames, stringVars, paramEnv);
+          return `(List.finRange _ |>.any ${m})`;
+        }
+        if (p === "all" && expr.args.length === 0) {
+          const m = exprToLean(obj, useCtx, viewNames, stringVars, paramEnv);
+          return `(List.finRange _ |>.all ${m})`;
+        }
+        if (p === "none" && expr.args.length === 0) {
+          const m = exprToLean(obj, useCtx, viewNames, stringVars, paramEnv);
+          return `(!(List.finRange _ |>.any ${m}))`;
+        }
+        if (p === "select" && expr.args.length === 2) {
+          const m = exprToLean(obj, useCtx, viewNames, stringVars, paramEnv);
+          const a = exprToLean(expr.args[0]!, useCtx, viewNames, stringVars, paramEnv);
+          const b = exprToLean(expr.args[1]!, useCtx, viewNames, stringVars, paramEnv);
+          return `(fun i => if ${m} i then ${a} i else ${b} i)`;
+        }
+        if (p === "with" && expr.args.length === 2) {
+          const v = exprToLean(obj, useCtx, viewNames, stringVars, paramEnv);
+          const k = exprToLean(expr.args[0]!, useCtx, viewNames, stringVars, paramEnv);
+          const val = exprToLean(expr.args[1]!, useCtx, viewNames, stringVars, paramEnv);
+          return `(fun i => if i.val == Int.toNat (${k}) then ${val} else ${v} i)`;
+        }
+      }
       {
         const bw = resolveBitwiseMethodCall(expr);
         if (bw) {
@@ -693,6 +764,12 @@ function exprToLeanProp(expr: Expr, viewNames?: Set<string>, stringVars?: Set<st
         expr.args[0]?.kind === "ident"
       ) {
         return `(ms.state = State.${leanIdent(expr.args[0].name)})`;
+      }
+      if (expr.callee.kind === "prop" && expr.args.length === 0) {
+        const p = expr.callee.prop;
+        if (p === "any" || p === "all" || p === "none") {
+          return `(${exprToLean(expr, true, viewNames, stringVars, paramEnv)} = true)`;
+        }
       }
       return "True";
     case "ident":
@@ -834,6 +911,53 @@ function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, 
         const b = expr.args[1];
         if (expr.callee.prop === "band" && b.kind === "int") return tlaBitAndConst(a, Math.trunc(b.value));
         if (expr.callee.prop === "bor" && b.kind === "int") return tlaBitOrConst(a, Math.trunc(b.value));
+      }
+      if (expr.callee.kind === "ident") {
+        const sti = getSimdTypeInfo(expr.callee.name);
+        if (sti) {
+          const vals = expr.args.map((a) => exprToTla(a, stringVars, paramEnv)).join(", ");
+          return `<<${vals}>>`;
+        }
+      }
+      if (expr.callee.kind === "prop") {
+        const p = expr.callee.prop;
+        const obj = expr.callee.object;
+        if (obj.kind === "ident") {
+          const sti = getSimdTypeInfo(obj.name);
+          if (sti) {
+            if (p === "zero") {
+              const def = sti.kind === "mask" ? "FALSE" : "0";
+              return `[i \\in 0..${sti.lanes - 1} |-> ${def}]`;
+            }
+            if (p === "splat" && expr.args.length === 1) {
+              return `[i \\in 0..${sti.lanes - 1} |-> ${exprToTla(expr.args[0]!, stringVars, paramEnv)}]`;
+            }
+          }
+        }
+        if (p === "any" && expr.args.length === 0) {
+          const m = exprToTla(obj, stringVars, paramEnv);
+          return `(\\E i \\in DOMAIN ${m} : ${m}[i])`;
+        }
+        if (p === "all" && expr.args.length === 0) {
+          const m = exprToTla(obj, stringVars, paramEnv);
+          return `(\\A i \\in DOMAIN ${m} : ${m}[i])`;
+        }
+        if (p === "none" && expr.args.length === 0) {
+          const m = exprToTla(obj, stringVars, paramEnv);
+          return `(~(\\E i \\in DOMAIN ${m} : ${m}[i]))`;
+        }
+        if (p === "select" && expr.args.length === 2) {
+          const m = exprToTla(obj, stringVars, paramEnv);
+          const a = exprToTla(expr.args[0]!, stringVars, paramEnv);
+          const b = exprToTla(expr.args[1]!, stringVars, paramEnv);
+          return `[i \\in DOMAIN ${m} |-> IF ${m}[i] THEN ${a}[i] ELSE ${b}[i]]`;
+        }
+        if (p === "with" && expr.args.length === 2) {
+          const v = exprToTla(obj, stringVars, paramEnv);
+          const k = exprToTla(expr.args[0]!, stringVars, paramEnv);
+          const val = exprToTla(expr.args[1]!, stringVars, paramEnv);
+          return `[${v} EXCEPT ![${k}] = ${val}]`;
+        }
       }
       {
         const bw = resolveBitwiseMethodCall(expr);

@@ -1,5 +1,6 @@
-import type { Expr, Program, Stmt, StructDecl } from "./ast.ts";
-import type { CheckedProgram } from "./checker.ts";
+import type { Expr, FnDecl, Program, Span, Stmt, StructDecl } from "./ast.ts";
+import type { CheckedProgram, Diagnostic } from "./checker.ts";
+import { analyzeFnPurity, findImpureInExpr } from "./comptime.ts";
 
 export type SimdElemType = "u8" | "i8" | "u16" | "i16" | "u32" | "i32" | "f32" | "f64";
 
@@ -152,6 +153,10 @@ export function getSimdMaskInfo(name: string): SimdMaskInfo | undefined {
 
 export function getSimdTypeInfo(name: string): SimdTypeInfo | undefined {
   return SIMD_VECTOR_MAP.get(name) ?? SIMD_MASK_MAP.get(name);
+}
+
+export function getSimdChunkCount(name: string): number {
+  return getSimdTypeInfo(name)?.k128 ?? 1;
 }
 
 export function isSimdType(name: string): boolean {
@@ -865,4 +870,450 @@ export function lowerSimdLayouts(prog: Program): Program {
     tests: prog.tests.map((t) => ({ ...t, body: ls(t.body) })),
     topStmts: ls(prog.topStmts),
   };
+}
+
+// ============================================================================
+// #20 Phases 2 & 3: Portable SIMD Type Inference, Local Discovery, & Validation
+// ============================================================================
+
+const SIMD_CMP_OPS = new Set(["==", "!=", "<", "<=", ">", ">="]);
+const SIMD_ARITH_OPS = new Set(["+", "-", "*", "/"]);
+const SIMD_ELEM_CAST_TARGETS = new Set<SimdElemType>(["u8", "i8", "u16", "i16", "u32", "i32", "f32", "f64"]);
+
+export function collectSimdFnReturnTypes(prog: Program): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const fn of prog.fns) {
+    const rt = fn.returnType?.trim();
+    if (rt && ALL_SIMD_TYPES.has(rt)) out.set(fn.name, rt);
+  }
+  return out;
+}
+
+export function inferSimdExprType(
+  expr: Expr,
+  simdEnv: ReadonlyMap<string, string>,
+  fnRetSimd: ReadonlyMap<string, string>,
+): string | null {
+  switch (expr.kind) {
+    case "ident":
+      return simdEnv.get(expr.name) ?? null;
+    case "unary": {
+      const inner = inferSimdExprType(expr.expr, simdEnv, fnRetSimd);
+      if (!inner) return null;
+      if (expr.op === "-" && SIMD_VECTOR_TYPES.has(inner)) return inner;
+      if (expr.op === "!" && SIMD_MASK_TYPES.has(inner)) return inner;
+      return null;
+    }
+    case "binary": {
+      const lt = inferSimdExprType(expr.left, simdEnv, fnRetSimd);
+      const rt = inferSimdExprType(expr.right, simdEnv, fnRetSimd);
+      if (!lt && !rt) return null;
+      if (SIMD_ARITH_OPS.has(expr.op)) {
+        const vt = lt ?? rt!;
+        if (SIMD_VECTOR_TYPES.has(vt)) return vt;
+        return null;
+      }
+      if (SIMD_CMP_OPS.has(expr.op)) {
+        const vt = lt ?? rt!;
+        const vInfo = SIMD_VECTOR_MAP.get(vt);
+        if (vInfo) return vInfo.maskName;
+        if (SIMD_MASK_TYPES.has(vt) && (expr.op === "==" || expr.op === "!=")) return vt;
+        return null;
+      }
+      if (expr.op === "&&" || expr.op === "||") {
+        const mt = lt ?? rt!;
+        if (SIMD_MASK_TYPES.has(mt)) return mt;
+        return null;
+      }
+      return null;
+    }
+    case "ternary": {
+      const tt = inferSimdExprType(expr.thenExpr, simdEnv, fnRetSimd);
+      if (tt) return tt;
+      return inferSimdExprType(expr.elseExpr, simdEnv, fnRetSimd);
+    }
+    case "call": {
+      if (expr.namedArgs.length > 0) return null;
+      // Direct lane constructor: `u8x16(a, b, ...)`, `f32x4(1.0, 2.0, 3.0, 4.0)`, `boolx4(true, ...)`
+      if (expr.callee.kind === "ident") {
+        if (ALL_SIMD_TYPES.has(expr.callee.name)) return expr.callee.name;
+        return fnRetSimd.get(expr.callee.name) ?? null;
+      }
+      if (expr.callee.kind !== "prop") return null;
+      const p = expr.callee.prop;
+      const obj = expr.callee.object;
+
+      // Static type-namespace constructors & loads: `T.splat(x)`, `T.zero()`, `T.load(src, i)`, `T.join(lo, hi)`
+      if (obj.kind === "ident" && ALL_SIMD_TYPES.has(obj.name)) {
+        if (p === "splat" || p === "zero" || p === "load" || p === "join") return obj.name;
+        return null;
+      }
+      // Static two-dot loads: `T.load.pad(src, i, pad?)`
+      if (obj.kind === "prop" && obj.object.kind === "ident" && ALL_SIMD_TYPES.has(obj.object.name)) {
+        if (obj.prop === "load" && p === "pad") return obj.object.name;
+        return null;
+      }
+
+      // Two-dot instance methods: `a.add.sat(b)`, `a.sub.sat(b)`, `a.and.not(b)`, `a.shr.u(n)`,
+      // `a.zip.lo(b)`, `a.zip.hi(b)`, `a.unzip.even(b)`, `a.unzip.odd(b)`, `v.to.<elem>()`, `v.as.<T>()`
+      if (obj.kind === "prop") {
+        const recvTy = inferSimdExprType(obj.object, simdEnv, fnRetSimd);
+        if (!recvTy) return null;
+        const ns = obj.prop;
+        if ((ns === "add" || ns === "sub") && p === "sat" && SIMD_VECTOR_TYPES.has(recvTy)) return recvTy;
+        if (ns === "and" && p === "not" && SIMD_VECTOR_TYPES.has(recvTy)) return recvTy;
+        if (ns === "shr" && p === "u" && SIMD_VECTOR_TYPES.has(recvTy)) return recvTy;
+        if (ns === "zip" && (p === "lo" || p === "hi") && SIMD_VECTOR_TYPES.has(recvTy)) return recvTy;
+        if (ns === "unzip" && (p === "even" || p === "odd") && SIMD_VECTOR_TYPES.has(recvTy)) return recvTy;
+        if (ns === "to" && SIMD_ELEM_CAST_TARGETS.has(p as SimdElemType)) {
+          const vi = SIMD_VECTOR_MAP.get(recvTy);
+          if (vi) return vectorNameFor(p as SimdElemType, vi.lanes) ?? null;
+        }
+        if (ns === "as" && SIMD_VECTOR_TYPES.has(p)) {
+          const vi = SIMD_VECTOR_MAP.get(recvTy);
+          const ti = SIMD_VECTOR_MAP.get(p);
+          if (vi && ti && vi.totalBits === ti.totalBits) return p;
+        }
+        return null;
+      }
+
+      // Single-dot instance methods
+      const recvTy = inferSimdExprType(obj, simdEnv, fnRetSimd);
+      if (!recvTy) return null;
+      const vi = SIMD_VECTOR_MAP.get(recvTy);
+      const mi = SIMD_MASK_MAP.get(recvTy);
+
+      if (vi) {
+        if ((p === "and" || p === "or" || p === "xor" || p === "not" || p === "shl" || p === "shr") && !vi.isFloat) {
+          return recvTy;
+        }
+        if (p === "fma" && expr.args.length === 2) return recvTy;
+        if ((p === "min" || p === "max") && expr.args.length === 1) return recvTy;
+        if (p === "clamp" && expr.args.length === 2) return recvTy;
+        if ((p === "abs" || p === "sqrt") && expr.args.length === 0) return recvTy;
+        if (p === "with" && expr.args.length === 2) return recvTy;
+        if (p === "slide" && expr.args.length === 2) return recvTy;
+        if (p === "swizzle" && expr.args.length === 1 && recvTy === "u8x16") {
+          const idxTy = inferSimdExprType(expr.args[0]!, simdEnv, fnRetSimd);
+          if (idxTy === "u8x16" || idxTy === "u8x32" || idxTy === "u8x64") return idxTy;
+        }
+        if ((p === "lo" || p === "hi") && expr.args.length === 0 && vi.halfName) return vi.halfName;
+        return null;
+      }
+
+      if (mi) {
+        if (p === "select" && expr.args.length === 2) {
+          const t0 = inferSimdExprType(expr.args[0]!, simdEnv, fnRetSimd);
+          const t1 = inferSimdExprType(expr.args[1]!, simdEnv, fnRetSimd);
+          return t0 ?? t1 ?? null;
+        }
+        if (p === "with" && expr.args.length === 2) return recvTy;
+        if ((p === "lo" || p === "hi") && expr.args.length === 0 && mi.halfName) return mi.halfName;
+        return null;
+      }
+      return null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Returns `"num"` or `"bool"` if `expr` is a SIMD operation producing a scalar value, else `null`. */
+export function isSimdScalarResultExpr(
+  expr: Expr,
+  simdEnv: ReadonlyMap<string, string>,
+  fnRetSimd: ReadonlyMap<string, string>,
+): "num" | "bool" | null {
+  if (expr.kind === "index" && expr.index.kind !== "range") {
+    const ot = inferSimdExprType(expr.object, simdEnv, fnRetSimd);
+    if (!ot) return null;
+    return SIMD_MASK_TYPES.has(ot) ? "bool" : "num";
+  }
+  if (expr.kind === "call" && expr.callee.kind === "prop" && expr.namedArgs.length === 0) {
+    const ot = inferSimdExprType(expr.callee.object, simdEnv, fnRetSimd);
+    if (!ot) return null;
+    const p = expr.callee.prop;
+    if (SIMD_VECTOR_TYPES.has(ot)) {
+      if ((p === "sum" || p === "min" || p === "max") && expr.args.length === 0) return "num";
+    }
+    if (SIMD_MASK_TYPES.has(ot)) {
+      if ((p === "any" || p === "all" || p === "none") && expr.args.length === 0) return "bool";
+      if ((p === "count" || p === "bitmask" || p === "first") && expr.args.length === 0) return "num";
+    }
+  }
+  return null;
+}
+
+export function isSimdVoidExpr(
+  expr: Expr,
+  simdEnv: ReadonlyMap<string, string>,
+  fnRetSimd: ReadonlyMap<string, string>,
+): boolean {
+  if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
+  const p = expr.callee.prop;
+  if (p === "store" && expr.args.length === 2) {
+    const ot = inferSimdExprType(expr.callee.object, simdEnv, fnRetSimd);
+    return !!(ot && SIMD_VECTOR_TYPES.has(ot));
+  }
+  if (p === "part" && expr.callee.object.kind === "prop" && expr.callee.object.prop === "store" && expr.args.length === 3) {
+    const ot = inferSimdExprType(expr.callee.object.object, simdEnv, fnRetSimd);
+    return !!(ot && SIMD_VECTOR_TYPES.has(ot));
+  }
+  return false;
+}
+
+/** Collects all SIMD-typed local variables & parameters in a statement block (fixed-point). */
+export function collectSimdLocals(
+  params: ReadonlyArray<{ name: string; typeName?: string }>,
+  stmts: ReadonlyArray<Stmt>,
+  fnRetSimd: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const env = new Map<string, string>();
+  for (const p of params) {
+    const tn = p.typeName?.trim();
+    if (tn && ALL_SIMD_TYPES.has(tn)) env.set(p.name, tn);
+  }
+  let changed = true;
+  let pass = 0;
+  const scan = (ss: ReadonlyArray<Stmt>) => {
+    for (const s of ss) {
+      if (s.kind === "assign") {
+        const ann = s.typeName?.trim();
+        const inferred = ann && ALL_SIMD_TYPES.has(ann) ? ann : inferSimdExprType(s.value, env, fnRetSimd);
+        if (inferred && env.get(s.name) !== inferred) {
+          env.set(s.name, inferred);
+          changed = true;
+        }
+      } else if (s.kind === "if") {
+        scan(s.thenBranch);
+        scan(s.elseBranch);
+      } else if (s.kind === "for" || s.kind === "while") {
+        scan(s.body);
+      } else if (s.kind === "match_stmt") {
+        for (const a of s.arms) scan(a.body);
+      }
+    }
+  };
+  while (changed && pass++ < 8) {
+    changed = false;
+    scan(stmts);
+  }
+  return env;
+}
+
+export function validateSimdProgram(prog: Program, diagnostics: Diagnostic[]): void {
+  const fnRetSimd = collectSimdFnReturnTypes(prog);
+  const fnPurity = analyzeFnPurity(prog);
+  const hostFnNames = new Set((prog.hostFns ?? []).map((h) => h.name));
+
+  const err = (message: string, span?: Span) => {
+    diagnostics.push({ severity: "error", message, span });
+  };
+
+  const validateBlock = (params: ReadonlyArray<{ name: string; typeName?: string }>, stmts: ReadonlyArray<Stmt>) => {
+    const simdEnv = collectSimdLocals(params, stmts, fnRetSimd);
+
+    const checkExpr = (e: Expr | undefined): void => {
+      if (!e) return;
+      switch (e.kind) {
+        case "unary": {
+          checkExpr(e.expr);
+          const it = inferSimdExprType(e.expr, simdEnv, fnRetSimd);
+          if (e.op === "!" && it && SIMD_MASK_TYPES.has(it)) {
+            const imp = findImpureInExpr(e.expr, fnPurity, hostFnNames);
+            if (imp) err(`SIMD mask '!' operand must be pure (eager evaluation): ${imp}`, e.span);
+          }
+          return;
+        }
+        case "binary": {
+          checkExpr(e.left);
+          checkExpr(e.right);
+          const lt = inferSimdExprType(e.left, simdEnv, fnRetSimd);
+          const rt = inferSimdExprType(e.right, simdEnv, fnRetSimd);
+          if (!lt && !rt) return;
+          if (lt && rt && lt !== rt) {
+            err(`SIMD type mismatch in '${e.op}': cannot combine '${lt}' and '${rt}'`, e.span);
+            return;
+          }
+          if ((e.op === "&&" || e.op === "||") && (SIMD_MASK_TYPES.has(lt ?? "") || SIMD_MASK_TYPES.has(rt ?? ""))) {
+            if (!lt || !rt) {
+              err(`SIMD mask '${e.op}' requires both operands to be '${lt ?? rt}'`, e.span);
+            }
+            const impL = findImpureInExpr(e.left, fnPurity, hostFnNames);
+            if (impL) err(`SIMD mask '${e.op}' left operand must be pure (eager evaluation): ${impL}`, e.span);
+            const impR = findImpureInExpr(e.right, fnPurity, hostFnNames);
+            if (impR) err(`SIMD mask '${e.op}' right operand must be pure (eager evaluation): ${impR}`, e.span);
+          }
+          return;
+        }
+        case "call": {
+          for (const a of e.args) checkExpr(a);
+          for (const na of e.namedArgs) checkExpr(na.value);
+          if (e.callee.kind === "ident" && ALL_SIMD_TYPES.has(e.callee.name)) {
+            const info = getSimdTypeInfo(e.callee.name)!;
+            if (e.args.length !== info.lanes) {
+              err(`SIMD constructor '${info.name}(...)' expects exactly ${info.lanes} lane arguments, got ${e.args.length}`, e.span);
+            }
+            return;
+          }
+          if (e.callee.kind === "prop") {
+            const p = e.callee.prop;
+            const obj = e.callee.object;
+            if (obj.kind === "ident" && ALL_SIMD_TYPES.has(obj.name)) {
+              const vi = SIMD_VECTOR_MAP.get(obj.name);
+              if (p === "join" && vi) {
+                if (!vi.halfName) {
+                  err(`'${vi.name}.join(lo, hi)' requires a 256-bit or 512-bit vector type`, e.span);
+                } else if (e.args.length !== 2) {
+                  err(`'${vi.name}.join(lo, hi)' expects 2 arguments`, e.span);
+                } else {
+                  const t0 = inferSimdExprType(e.args[0]!, simdEnv, fnRetSimd);
+                  const t1 = inferSimdExprType(e.args[1]!, simdEnv, fnRetSimd);
+                  if (t0 !== vi.halfName || t1 !== vi.halfName) {
+                    err(`'${vi.name}.join(lo, hi)' requires two '${vi.halfName}' arguments (got '${t0 ?? "scalar"}', '${t1 ?? "scalar"}')`, e.span);
+                  }
+                }
+              }
+              return;
+            }
+            if (obj.kind === "prop") {
+              checkExpr(obj.object);
+              const rt = inferSimdExprType(obj.object, simdEnv, fnRetSimd);
+              if (rt) {
+                const vi = SIMD_VECTOR_MAP.get(rt);
+                if (obj.prop === "and" && p === "not" && vi?.isFloat) {
+                  err(`Bitwise '.and.not()' is not valid on float SIMD vector '${rt}'`, e.span);
+                } else if (obj.prop === "shr" && p === "u" && vi?.isFloat) {
+                  err(`Bitwise '.shr.u()' is not valid on float SIMD vector '${rt}'`, e.span);
+                } else if (obj.prop === "as" && vi) {
+                  const dst = SIMD_VECTOR_MAP.get(p);
+                  if (!dst || dst.totalBits !== vi.totalBits) {
+                    err(`Invalid SIMD bitcast '${rt}.as.${p}()': target must be a vector type with identical total width (${vi.totalBits} bits)`, e.span);
+                  }
+                } else if (obj.prop === "to" && vi) {
+                  if (!SIMD_ELEM_CAST_TARGETS.has(p as SimdElemType) || !vectorNameFor(p as SimdElemType, vi.lanes)) {
+                    err(`Invalid SIMD lane cast '${rt}.to.${p}()': no portable vector type '${p}x${vi.lanes}'`, e.span);
+                  }
+                }
+              }
+              return;
+            }
+            checkExpr(obj);
+            const rt = inferSimdExprType(obj, simdEnv, fnRetSimd);
+            if (rt) {
+              const vi = SIMD_VECTOR_MAP.get(rt);
+              const mi = SIMD_MASK_MAP.get(rt);
+              if (vi) {
+                if (["and", "or", "xor", "not", "shl", "shr"].includes(p) && vi.isFloat) {
+                  err(`Bitwise '.${p}()' is not valid on float SIMD vector '${rt}'`, e.span);
+                }
+                if ((p === "lo" || p === "hi") && !vi.halfName) {
+                  err(`'${rt}.${p}()' is only valid on 256-bit and 512-bit vectors`, e.span);
+                }
+                if (p === "swizzle") {
+                  if (rt !== "u8x16") {
+                    err(`'.swizzle(idx)' requires a 'u8x16' 16-byte lookup table receiver (got '${rt}')`, e.span);
+                  } else if (e.args.length === 1) {
+                    const idxTy = inferSimdExprType(e.args[0]!, simdEnv, fnRetSimd);
+                    if (idxTy !== "u8x16" && idxTy !== "u8x32" && idxTy !== "u8x64") {
+                      err(`'u8x16.swizzle(idx)' requires 'idx' of type 'u8x16', 'u8x32', or 'u8x64' (got '${idxTy ?? "scalar"}')`, e.span);
+                    }
+                  }
+                }
+              } else if (mi) {
+                if (p === "select" && e.args.length === 2) {
+                  const t0 = inferSimdExprType(e.args[0]!, simdEnv, fnRetSimd);
+                  const t1 = inferSimdExprType(e.args[1]!, simdEnv, fnRetSimd);
+                  const vt = t0 ?? t1;
+                  const vInfo = vt ? SIMD_VECTOR_MAP.get(vt) : undefined;
+                  if (!vInfo || vInfo.lanes !== mi.lanes) {
+                    err(`'${mi.name}.select(a, b)' requires ${mi.lanes}-lane vector operands`, e.span);
+                  } else if (t0 && t1 && t0 !== t1) {
+                    err(`'${mi.name}.select(a, b)' branch types must match (got '${t0}' and '${t1}')`, e.span);
+                  }
+                }
+              }
+            }
+          }
+          return;
+        }
+        case "prop":
+          checkExpr(e.object);
+          return;
+        case "index":
+          checkExpr(e.object);
+          checkExpr(e.index);
+          return;
+        case "ternary":
+          checkExpr(e.cond);
+          checkExpr(e.thenExpr);
+          checkExpr(e.elseExpr);
+          return;
+        case "list":
+          for (const it of e.items) checkExpr(it.kind === "spread" ? it.expr : it);
+          return;
+        case "record":
+          for (const en of e.entries) checkExpr(en.kind === "spread" ? en.expr : en.value);
+          return;
+        case "struct_lit":
+          for (const en of e.entries) checkExpr(en.value);
+          return;
+        case "pipe":
+          checkExpr(e.left);
+          if (e.stage.kind === "verb") for (const a of e.stage.args) checkExpr(a);
+          return;
+        default:
+          return;
+      }
+    };
+
+    const checkStmts = (ss: ReadonlyArray<Stmt>) => {
+      for (const s of ss) {
+        if (s.kind === "assign") {
+          checkExpr(s.value);
+          const ann = s.typeName?.trim();
+          const valTy = inferSimdExprType(s.value, simdEnv, fnRetSimd);
+          if (ann && ALL_SIMD_TYPES.has(ann) && valTy && ann !== valTy) {
+            err(`Cannot assign SIMD '${valTy}' to variable '${s.name}: ${ann}'`, s.span);
+          }
+        } else if (s.kind === "index_assign") {
+          checkExpr(s.target);
+          checkExpr(s.index);
+          checkExpr(s.value);
+        } else if (s.kind === "if") {
+          checkExpr(s.cond);
+          checkStmts(s.thenBranch);
+          checkStmts(s.elseBranch);
+        } else if (s.kind === "for") {
+          checkExpr(s.iterable);
+          checkStmts(s.body);
+        } else if (s.kind === "while") {
+          checkExpr(s.cond);
+          checkStmts(s.body);
+        } else if (s.kind === "return") {
+          checkExpr(s.value);
+        } else if (s.kind === "expr") {
+          checkExpr(s.expr);
+        } else if (s.kind === "match_stmt") {
+          checkExpr(s.subject);
+          for (const a of s.arms) {
+            checkExpr(a.guard);
+            checkStmts(a.body);
+          }
+        }
+      }
+    };
+    checkStmts(stmts);
+  };
+
+  for (const fn of prog.fns) validateBlock(fn.params, fn.body);
+  for (const vw of prog.views) validateBlock(vw.params, vw.body);
+  for (const oh of prog.globalOnHandlers) validateBlock(oh.params.map((n, i) => ({ name: n, typeName: oh.paramTypes?.[i] })), oh.action);
+  for (const tm of prog.globalTimers) validateBlock([], tm.action);
+  for (const st of prog.states) {
+    validateBlock(st.params, [...st.entry, ...st.body, ...st.exit]);
+    for (const oh of st.onHandlers) validateBlock(oh.params.map((n, i) => ({ name: n, typeName: oh.paramTypes?.[i] })), oh.action);
+    for (const tm of st.timers) validateBlock([], tm.action);
+  }
+  validateBlock([], prog.topStmts);
 }

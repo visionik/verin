@@ -13,11 +13,23 @@ import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInSta
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
 import { emitWatToWasm, parseAndValidateWat, type WatValType } from "./wat.ts";
-import { collectUnsignedVarNames, isUnsignedBitwiseExpr } from "./simd.ts";
+import {
+  ALL_SIMD_TYPES,
+  collectSimdFnReturnTypes,
+  collectSimdLocals,
+  collectUnsignedVarNames,
+  getSimdChunkCount,
+  inferSimdExprType,
+  isSimdScalarResultExpr,
+  isSimdVoidExpr,
+  isUnsignedBitwiseExpr,
+} from "./simd.ts";
+import { WasmSimdEmitter } from "./simd-wasm.ts";
 
 // WASM value types
 const I32 = 0x7f;
 const I64 = 0x7e;
+const F32 = 0x7d;
 const F64 = 0x7c;
 const V128 = 0x7b;
 const VOID = 0x40;
@@ -422,9 +434,18 @@ class WasmDataPool {
   private rawCache = new Map<string, { ptr: number; len: number }>();
   private sstrCache = new Map<string, { sstrAddr: number; ptr: number; len: number; hash: number }>();
   private bytesCache = new Map<string, number>();
+  private simdScratchAddr = 0;
 
   get size(): number {
     return this.buf.length;
+  }
+
+  allocSimdScratch(bytes: number): number {
+    if (this.simdScratchAddr === 0) {
+      const sz = Math.max(128, bytes);
+      this.simdScratchAddr = this.allocRawBytes(new Array(sz).fill(0), 16);
+    }
+    return this.simdScratchAddr;
   }
 
   align(a: number): void {
@@ -543,14 +564,15 @@ class TypeAndImportTable {
   }
 }
 
-type ValAbi = "f64" | "i64" | "bool" | "val" | "mutptr";
+type ValAbi = "f64" | "i64" | "bool" | "val" | "mutptr" | `simd:${string}`;
+type RetAbi = "f64" | "i64" | "bool" | "val" | `simd:${string}`;
 
 interface UserFnSig {
   defIdx: number;
   name: string;
   params: FnDecl["params"];
   paramAbis: ValAbi[];
-  retAbi: "f64" | "i64" | "bool" | "val";
+  retAbi: RetAbi;
 }
 
 interface HoistedStrInfo {
@@ -639,6 +661,10 @@ class WasmFnEmitter {
   private deferStack: Array<{ onErrorOnly: boolean; body: Stmt[]; armedLocal: number }> = [];
   private unsignedVars: Set<string> = new Set();
   private pipeSubjectUnsigned: boolean[] = [];
+  private simdEnv = new Map<string, string>();
+  private simdLocals = new Map<string, { slots: number[]; simdType: string }>();
+  private fnRetSimd: ReadonlyMap<string, string>;
+  private simdEmitter: WasmSimdEmitter;
   private machineBytes: number;
   private txActive = false;
 
@@ -650,7 +676,7 @@ class WasmFnEmitter {
   readonly enumValues: Map<string, Map<string, number>>;
   readonly viewDefIdxs: Map<string, { defIdx: number; paramAbis: ValAbi[]; retAbi: "f64" | "bool" | "val"; view: ViewDecl }>;
   readonly inUserFn: boolean;
-  readonly retAbi: "f64" | "i64" | "bool" | "val" | "void";
+  readonly retAbi: RetAbi | "void";
   readonly spGlobalIdx: number;
 
   constructor(ctx: {
@@ -663,9 +689,10 @@ class WasmFnEmitter {
     enumValues: Map<string, Map<string, number>>;
     viewDefIdxs: Map<string, { defIdx: number; paramAbis: ValAbi[]; retAbi: "f64" | "bool" | "val"; view: ViewDecl }>;
     inUserFn: boolean;
-    retAbi: "f64" | "i64" | "bool" | "val" | "void";
+    retAbi: RetAbi | "void";
     machineBytes: number;
     spGlobalIdx: number;
+    fnRetSimd: ReadonlyMap<string, string>;
   }) {
     this.paramCount = ctx.paramCount;
     this.ir = ctx.ir;
@@ -680,6 +707,102 @@ class WasmFnEmitter {
     this.retAbi = ctx.retAbi;
     this.machineBytes = ctx.machineBytes;
     this.spGlobalIdx = ctx.spGlobalIdx;
+    this.fnRetSimd = ctx.fnRetSimd;
+    this.simdEmitter = new WasmSimdEmitter({
+      emit: (...bytes: number[]) => {
+        for (const b of bytes) this.cur.u8(b);
+      },
+      allocI32: () => this.allocLocal(I32),
+      allocI64: () => this.allocLocal(I64),
+      allocF32: () => this.allocLocal(F32),
+      allocF64: () => this.allocLocal(F64),
+      allocV128: () => this.allocLocal(V128),
+      localGet: (idx) => this.lget(idx),
+      localSet: (idx) => this.lset(idx),
+      localTee: (idx) => this.ltee(idx),
+      i32Const: (v) => this.i32(v),
+      i64Const: (v) => this.i64(v),
+      f64Const: (v) => this.f64(v),
+      v128Load: (off = 0) => this.v128Load(off),
+      v128Store: (off = 0) => this.v128Store(off),
+      v128Zero: () => this.v128Zero(),
+      simd: (op) => this.simd(op),
+      simdLane: (op, lane) => this.simdLane(op, lane),
+      simdShuffle: (lanes) => this.simdShuffle(lanes),
+      emitExprAsI32: (e) => this.emitI32Expr(e),
+      emitExprAsF64: (e) => this.emitF64Expr(e),
+      emitBoolExpr: (e) => this.emitBoolExpr(e),
+      emitBufPtrLen: (e) => this.emitSimdBufPtrLen(e),
+      emitAllocScratch: (bytes) => {
+        const p = this.allocLocal(I32);
+        this.i32(this.pool.allocSimdScratch(bytes));
+        this.lset(p);
+        return p;
+      },
+      getSimdLocalSlots: (name) => this.simdLocals.get(name),
+      emitUserFnCallSimd: (fnName, args) => {
+        const fn = this.userFns.get(fnName);
+        if (!fn || !fn.retAbi.startsWith("simd:")) return null;
+        this.emitUserFnCall(fn, args);
+        const k = getSimdChunkCount(fn.retAbi.slice(5));
+        const out: number[] = new Array(k);
+        for (let c = k - 1; c >= 0; c--) {
+          const s = this.allocLocal(V128);
+          this.lset(s);
+          out[c] = s;
+        }
+        return out;
+      },
+      simdEnv: this.simdEnv,
+      fnRetSimd: this.fnRetSimd,
+    });
+  }
+
+  private emitSimdBufPtrLen(e: Expr): { dpLocal: number; lenLocal: number } {
+    const dpLocal = this.allocLocal(I32);
+    const lenLocal = this.allocLocal(I32);
+    if (e.kind === "ident") {
+      const sb = this.localStrBuilders.get(e.name);
+      if (sb) {
+        this.lget(sb.ptrSlot); this.lset(dpLocal);
+        this.lget(sb.lenSlot); this.lset(lenLocal);
+        return { dpLocal, lenLocal };
+      }
+      const h = this.hoistedStrParams.get(e.name);
+      if (h) {
+        if (h.constDp !== undefined && h.constLen !== undefined) {
+          this.i32(h.constDp); this.lset(dpLocal);
+          this.i32(h.constLen); this.lset(lenLocal);
+          return { dpLocal, lenLocal };
+        }
+        this.lget(h.dpSlot); this.lset(dpLocal);
+        this.lget(h.lenSlot); this.lset(lenLocal);
+        return { dpLocal, lenLocal };
+      }
+    }
+    const v = this.allocLocal(I64);
+    const ptr = this.allocLocal(I32);
+    this.emitValExpr(e);
+    this.ltee(v);
+    this.op(OP_I32_WRAP_I64);
+    this.lset(ptr);
+    this.lget(ptr);
+    this.i32Load(4);
+    this.lset(lenLocal);
+    this.lget(v);
+    this.i64(VERIN_TAG_MASK);
+    this.op(OP_I64_AND);
+    this.i64(VERIN_TAG_STR);
+    this.op(OP_I64_EQ);
+    this.enterIf(I32);
+    this.lget(ptr);
+    this.i32Load(16);
+    this.emitElse();
+    this.lget(ptr);
+    this.i32Load(20);
+    this.endBlock();
+    this.lset(dpLocal);
+    return { dpLocal, lenLocal };
   }
 
   // Raw byte emission
@@ -1472,6 +1595,8 @@ class WasmFnEmitter {
   }
 
   isNumeric(expr: Expr): boolean {
+    if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "num") return true;
+    if (inferSimdExprType(expr, this.simdEnv, this.fnRetSimd)) return false;
     const numNames = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames]);
     const arrNames = new Set<string>([...this.ir.durableNumArrays.keys(), ...this.localNumArrays.keys()]);
     return isExprNumericWith(
@@ -1485,10 +1610,12 @@ class WasmFnEmitter {
   }
 
   bindLocals(
-    params: Array<{ name: string; slot: number; abi: ValAbi; typeName?: string }>,
+    params: Array<{ name: string; slot: number; slots?: number[]; abi: ValAbi; typeName?: string }>,
     stmts: Stmt[],
   ): void {
     this.locals.clear();
+    this.simdEnv.clear();
+    this.simdLocals.clear();
     this.hoistedStrParams.clear();
     this.hoistedFuelLoops.clear();
     this.localStrBuilders.clear();
@@ -1498,6 +1625,26 @@ class WasmFnEmitter {
     this.numericLocalNames.clear();
     this.hoistedLoopTbufs.clear();
     this.unsignedVars = collectUnsignedVarNames(this.ir.checked, params, stmts);
+
+    for (const p of params) {
+      if (p.abi.startsWith("simd:")) {
+        const simdType = p.abi.slice(5);
+        this.simdEnv.set(p.name, simdType);
+        const k = getSimdChunkCount(simdType);
+        const slots = p.slots ?? Array.from({ length: k }, (_, i) => p.slot + i);
+        this.simdLocals.set(p.name, { slots, simdType });
+      }
+    }
+    const inferredSimd = collectSimdLocals(stmts, this.simdEnv, this.fnRetSimd);
+    for (const [name, simdType] of inferredSimd) {
+      this.simdEnv.set(name, simdType);
+      if (!this.simdLocals.has(name)) {
+        const k = getSimdChunkCount(simdType);
+        const slots: number[] = [];
+        for (let c = 0; c < k; c++) slots.push(this.allocLocal(V128));
+        this.simdLocals.set(name, { slots, simdType });
+      }
+    }
 
     const assignedNames = new Set<string>();
     const assignCounts = new Map<string, number>();
@@ -1560,6 +1707,7 @@ class WasmFnEmitter {
     for (const p of params) {
       paramNames.push(p.name);
       paramNameSet.add(p.name);
+      if (p.abi.startsWith("simd:")) continue;
       if (p.abi === "f64") {
         this.locals.set(p.name, { slot: p.slot, kind: "f64" });
         this.numericLocalNames.add(p.name);
@@ -1905,7 +2053,7 @@ class WasmFnEmitter {
     }
 
     for (const name of allNames) {
-      if (this.locals.has(name)) continue;
+      if (this.locals.has(name) || this.simdLocals.has(name)) continue;
       const ty = inferred.get(name);
       if (ty === "f64" && u32Names.has(name)) {
         const slot = this.allocLocal(I32);
@@ -2176,6 +2324,10 @@ class WasmFnEmitter {
   // ==================== EXPRESSION EMITTERS ====================
 
   emitF64Expr(expr: Expr): void {
+    if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "num") {
+      this.simdEmitter.tryEmitScalarF64(expr);
+      return;
+    }
     switch (expr.kind) {
       case "int":
       case "float":
@@ -2518,6 +2670,10 @@ class WasmFnEmitter {
   }
 
   emitBoolExpr(expr: Expr): void {
+    if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "bool") {
+      this.simdEmitter.tryEmitScalarBool(expr);
+      return;
+    }
     switch (expr.kind) {
       case "bool":
         this.i32(expr.value ? 1 : 0);
@@ -3456,6 +3612,15 @@ class WasmFnEmitter {
         // Pass pointer
         this.lget(slotAddr);
         if (arg && arg.kind === "ident") mutFixups.push({ argName: arg.name, slotAddr });
+      } else if (abi.startsWith("simd:")) {
+        const st = abi.slice(5);
+        const k = getSimdChunkCount(st);
+        if (arg) {
+          const slots = this.simdEmitter.emitSimdToLocals(arg, st);
+          for (const s of slots) this.lget(s);
+        } else {
+          for (let c = 0; c < k; c++) this.v128Zero();
+        }
       } else if (abi === "f64") {
         if (arg) this.emitF64Expr(arg); else this.f64(0);
       } else if (abi === "i64") {
@@ -3541,6 +3706,24 @@ class WasmFnEmitter {
   }
 
   emitValExpr(expr: Expr): void {
+    const simdScalar = isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd);
+    if (simdScalar === "num") {
+      this.simdEmitter.tryEmitScalarF64(expr);
+      this.boxF64OnStack();
+      return;
+    }
+    if (simdScalar === "bool") {
+      const bTmp = this.allocLocal(I32);
+      this.simdEmitter.tryEmitScalarBool(expr);
+      this.lset(bTmp);
+      this.emitBoxBool(bTmp);
+      return;
+    }
+    if (isSimdVoidExpr(expr, this.simdEnv, this.fnRetSimd)) {
+      this.simdEmitter.tryEmitVoidStore(expr);
+      this.i64(VERIN_NULL);
+      return;
+    }
     switch (expr.kind) {
       case "int":
       case "float":
@@ -5388,6 +5571,19 @@ class WasmFnEmitter {
         return;
       }
       case "assign": {
+        const sl = this.simdLocals.get(stmt.name);
+        if (sl) {
+          const rhsExpr: Expr =
+            stmt.op === "+=" || stmt.op === "-="
+              ? { kind: "binary", op: stmt.op === "+=" ? "+" : "-", left: { kind: "ident", name: stmt.name }, right: stmt.value }
+              : stmt.value;
+          const res = this.simdEmitter.emitSimdToLocals(rhsExpr, sl.simdType);
+          for (let c = 0; c < sl.slots.length; c++) {
+            this.lget(res[c]!);
+            this.lset(sl.slots[c]!);
+          }
+          return;
+        }
         const loc = this.locals.get(stmt.name);
         if (loc) {
           if (loc.kind === "i1") {
@@ -7647,7 +7843,16 @@ class WasmFnEmitter {
       case "return": {
         this.runDefers(false);
         if (this.inUserFn) {
-          if (this.retAbi === "f64") {
+          if (this.retAbi.startsWith("simd:")) {
+            const st = this.retAbi.slice(5);
+            const k = getSimdChunkCount(st);
+            if (stmt.value) {
+              const slots = this.simdEmitter.emitSimdToLocals(stmt.value, st);
+              for (const s of slots) this.lget(s);
+            } else {
+              for (let c = 0; c < k; c++) this.v128Zero();
+            }
+          } else if (this.retAbi === "f64") {
             if (stmt.value) this.emitF64Expr(stmt.value); else this.f64(0);
           } else if (this.retAbi === "i64") {
             if (stmt.value) this.emitI64Expr(stmt.value); else this.i64(0n);
@@ -7719,6 +7924,15 @@ class WasmFnEmitter {
         return;
       }
       case "expr": {
+        if (isSimdVoidExpr(stmt.expr, this.simdEnv, this.fnRetSimd)) {
+          this.simdEmitter.tryEmitVoidStore(stmt.expr);
+          return;
+        }
+        const simdTy = inferSimdExprType(stmt.expr, this.simdEnv, this.fnRetSimd);
+        if (simdTy) {
+          this.simdEmitter.emitSimdToLocals(stmt.expr, simdTy);
+          return;
+        }
         this.emitValExpr(stmt.expr);
         this.op(OP_DROP);
         return;
@@ -7776,6 +7990,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   const paramAbiOf = (p: { typeName?: string; mutable?: boolean }): ValAbi => {
     if (p.mutable) return "mutptr";
     const t = (p.typeName ?? "").trim();
+    if (ALL_SIMD_TYPES.has(t)) return `simd:${t}`;
     if (SCALAR_NUM_TYPES.has(t) || enumNames.has(t)) return "f64";
     if (t === "bool") return "bool";
     return "val";
@@ -7806,7 +8021,12 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     return "val";
   };
 
+  const fnRetSimd = collectSimdFnReturnTypes(checked.program);
   const abiToWasm = (a: ValAbi): number => (a === "f64" ? F64 : a === "bool" || a === "mutptr" ? I32 : I64);
+  const abiToWasmVals = (a: ValAbi): number[] => {
+    if (a.startsWith("simd:")) return Array(getSimdChunkCount(a.slice(5))).fill(V128);
+    return [abiToWasm(a)];
+  };
   const machineBytes = HDR_SIZE + ir.fields.length * 8;
   const spGlobalIdx = 0; // Global 0 = mutable scratch SP, Global 1 = immutable __heap_base
 
@@ -7913,8 +8133,11 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       if (useWasmI64FnAbi && t && INT_ABI_TYPES.has(t) && !reassigned.has(p.name)) return "i64";
       return paramAbiOf(p);
     });
-    let retAbi: "f64" | "i64" | "bool" | "val" = retAbiOf(fn.returnType, fn.body);
-    if (useWasmI64FnAbi && retAbi === "f64" && fn.returnType && INT_ABI_TYPES.has(fn.returnType.trim()) && fnReturnsCleanInt(fn.body)) {
+    let retAbi: RetAbi = retAbiOf(fn.returnType, fn.body);
+    const simdRet = fn.returnType?.trim();
+    if (simdRet && ALL_SIMD_TYPES.has(simdRet)) {
+      retAbi = `simd:${simdRet}`;
+    } else if (useWasmI64FnAbi && retAbi === "f64" && fn.returnType && INT_ABI_TYPES.has(fn.returnType.trim()) && fnReturnsCleanInt(fn.body)) {
       retAbi = "i64";
     }
     userFns.set(fn.name, { defIdx: nextDef++, name: fn.name, params: fn.params, paramAbis, retAbi });
@@ -7930,7 +8153,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   const defTypeIds: number[] = new Array(nextDef);
   const defEmitters: WasmFnEmitter[] = new Array(nextDef);
 
-  const makeEmitter = (paramCount: number, inUserFn: boolean, retAbi: "f64" | "i64" | "bool" | "val" | "void") =>
+  const makeEmitter = (paramCount: number, inUserFn: boolean, retAbi: RetAbi | "void") =>
     new WasmFnEmitter({
       paramCount,
       ir,
@@ -7944,6 +8167,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
       retAbi,
       machineBytes,
       spGlobalIdx,
+      fnRetSimd,
     });
 
   // 0. verin_machine_init(m: i32)
@@ -8305,14 +8529,50 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   // User fns
   for (const fn of checked.program.fns) {
     const info = userFns.get(fn.name)!;
-    const pTypes = [I32, ...info.paramAbis.map(abiToWasm)];
-    const rType = abiToWasm(info.retAbi);
-    defTypeIds[info.defIdx] = tbl.getType(pTypes, [rType]);
+    const pTypes: number[] = [I32];
+    const boundParams: Array<{ name: string; slot: number; slots?: number[]; abi: ValAbi; typeName?: string }> = [];
+    for (let idx = 0; idx < fn.params.length; idx++) {
+      const p = fn.params[idx]!;
+      const abi = info.paramAbis[idx]!;
+      const startSlot = pTypes.length;
+      const wVals = abiToWasmVals(abi);
+      for (const wv of wVals) pTypes.push(wv);
+      boundParams.push({
+        name: p.name,
+        slot: startSlot,
+        slots: wVals.length > 1 ? Array.from({ length: wVals.length }, (_, k) => startSlot + k) : undefined,
+        abi,
+        typeName: p.typeName,
+      });
+    }
+    const rTypes = abiToWasmVals(info.retAbi);
+    defTypeIds[info.defIdx] = tbl.getType(pTypes, rTypes);
     const b = makeEmitter(pTypes.length, true, info.retAbi);
-    b.bindLocals(
-      fn.params.map((p, idx) => ({ name: p.name, slot: idx + 1, abi: info.paramAbis[idx], typeName: p.typeName })),
-      fn.body,
-    );
+    b.bindLocals(boundParams, fn.body);
+    if (info.retAbi.startsWith("simd:")) {
+      const st = info.retAbi.slice(5);
+      const k = getSimdChunkCount(st);
+      const retSlots: number[] = [];
+      for (let c = 0; c < k; c++) {
+        const s = b.allocLocal(V128);
+        b.v128Zero();
+        b.lset(s);
+        retSlots.push(s);
+      }
+      for (let i = 0; i < fn.body.length; i++) {
+        const stNode = fn.body[i]!;
+        if (i === fn.body.length - 1 && stNode.kind === "expr") {
+          const res = (b as unknown as { simdEmitter: WasmSimdEmitter }).simdEmitter.emitSimdToLocals(stNode.expr, st);
+          for (let c = 0; c < k; c++) { b.lget(res[c]!); b.lset(retSlots[c]!); }
+        } else {
+          b.emitStmt(stNode);
+        }
+      }
+      for (let c = 0; c < k; c++) b.lget(retSlots[c]!);
+      defEmitters[info.defIdx] = b;
+      continue;
+    }
+    const rType = rTypes[0]!;
     const retSlot = b.allocLocal(rType);
     if (info.retAbi === "f64") { b.f64(0); b.lset(retSlot); }
     else if (info.retAbi === "i64") { b.i64(0n); b.lset(retSlot); }

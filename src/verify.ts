@@ -1,6 +1,6 @@
 import type { Expr } from "./ast.ts";
 import type { CapabilityManifest, CheckedProgram } from "./checker.ts";
-import { resolveBitwiseMethodCall } from "./simd.ts";
+import { getSimdMaskInfo, getSimdTypeInfo, getSimdVectorInfo, resolveBitwiseMethodCall } from "./simd.ts";
 import { formalTarget, isInternalCompilerVar, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 import {
   initMachine,
@@ -618,7 +618,11 @@ function smtIdent(name: string): string {
 
 function smtSortFromTypeName(typeName?: string): string {
   if (!typeName) return "Int";
-  const base = typeName.trim().replace(/\?$/, "").replace(/^soa\s+/, "");
+  const base = typeName.trim().replace(/\?$/, "").replace(/^(soa|aos)\s+/, "");
+  const svi = getSimdVectorInfo(base);
+  if (svi) return `(Array Int ${smtSortFromTypeName(svi.elem)})`;
+  const smi = getSimdMaskInfo(base);
+  if (smi) return "(Array Int Bool)";
   if (base === "bool" || base === "boolean") return "Bool";
   if (base === "str" || base === "string") return "String";
   if (base === "u8" || base === "i8") return "(_ BitVec 8)";
@@ -642,6 +646,10 @@ function smtDefaultForSort(sort: string): string {
   if (sort === "Bool") return "false";
   if (sort === "String") return '""';
   if (sort === "Real") return "0.0";
+  if (sort.startsWith("(Array Int ")) {
+    const inner = sort.slice(11, -1);
+    return `((as const ${sort}) ${smtDefaultForSort(inner)})`;
+  }
   if (sort.startsWith("(_ BitVec ")) {
     const bits = Number(sort.slice(10, -1));
     return `(_ bv0 ${bits})`;
@@ -806,6 +814,48 @@ function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string
         const bits: string[] = [];
         for (let b = 0; b < 31; b++) bits.push(`(mod (div ${a} ${1 << b}) 2)`);
         return `(+ ${bits.join(" ")})`;
+      }
+      if (expr.callee.kind === "ident") {
+        const sti = getSimdTypeInfo(expr.callee.name);
+        if (sti) {
+          const elemSort = sti.kind === "mask" ? "Bool" : smtSortFromTypeName(sti.elem);
+          const arrSort = `(Array Int ${elemSort})`;
+          let acc = `((as const ${arrSort}) ${smtDefaultForSort(elemSort)})`;
+          for (let i = 0; i < expr.args.length; i++) {
+            acc = `(store ${acc} ${i} ${exprToSmtTyped(expr.args[i]!, elemSort, structFieldSorts)})`;
+          }
+          return acc;
+        }
+      }
+      if (expr.callee.kind === "prop") {
+        const p = expr.callee.prop;
+        const obj = expr.callee.object;
+        if (obj.kind === "ident") {
+          const sti = getSimdTypeInfo(obj.name);
+          if (sti) {
+            const elemSort = sti.kind === "mask" ? "Bool" : smtSortFromTypeName(sti.elem);
+            const arrSort = `(Array Int ${elemSort})`;
+            if (p === "zero") return `((as const ${arrSort}) ${smtDefaultForSort(elemSort)})`;
+            if (p === "splat" && expr.args.length === 1) {
+              return `((as const ${arrSort}) ${exprToSmtTyped(expr.args[0]!, elemSort, structFieldSorts)})`;
+            }
+          }
+        }
+        if (p === "any" && expr.args.length === 0) {
+          const m = exprToSmt(obj, structFieldSorts);
+          return `(exists ((_i Int)) (and (<= 0 _i) (select ${m} _i)))`;
+        }
+        if (p === "all" && expr.args.length === 0) {
+          const m = exprToSmt(obj, structFieldSorts);
+          return `(forall ((_i Int)) (=> (<= 0 _i) (select ${m} _i)))`;
+        }
+        if (p === "none" && expr.args.length === 0) {
+          const m = exprToSmt(obj, structFieldSorts);
+          return `(not (exists ((_i Int)) (and (<= 0 _i) (select ${m} _i))))`;
+        }
+        if (p === "with" && expr.args.length === 2) {
+          return `(store ${exprToSmt(obj, structFieldSorts)} ${exprToSmt(expr.args[0]!, structFieldSorts)} ${exprToSmt(expr.args[1]!, structFieldSorts)})`;
+        }
       }
       {
         const bw = resolveBitwiseMethodCall(expr);

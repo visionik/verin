@@ -15,7 +15,7 @@ import { getTargetMatchKind, matchArmHasWildcard } from "./target.ts";
 import { parseAndValidateWat } from "./wat.ts";
 import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
 import { lowerImplProtocols } from "./protocols.ts";
-import { lowerSimdLayouts } from "./simd.ts";
+import { ALL_SIMD_TYPES, lowerSimdLayouts, validateSimdProgram } from "./simd.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -666,6 +666,7 @@ export function check(rawProgram: Program): CheckedProgram {
             !declaredViewNames.has(cn) &&
             !declaredTypeNames.has(cn) &&
             !KNOWN_BARE_BUILTINS.has(cn) &&
+            !ALL_SIMD_TYPES.has(cn) &&
             !activeLocals.has(cn)
           ) {
             diagnostics.push({
@@ -1268,6 +1269,7 @@ export function check(rawProgram: Program): CheckedProgram {
 
   // Gradual static type checking (catches type mismatches on annotated inputs/vars/fns/views and operators)
   typecheckProgram(effectiveProgram, diagnostics);
+  validateSimdProgram(effectiveProgram, diagnostics);
 
   const manifest: CapabilityManifest = {
     version: effectiveProgram.version ?? "0.1.0",

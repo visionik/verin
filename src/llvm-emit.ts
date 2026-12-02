@@ -4,7 +4,18 @@ import { buildIr, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, typ
 import { defaultLlvmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 import { emitWatToLlvm, parseAndValidateWat } from "./wat.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts";
-import { collectUnsignedVarNames, isUnsignedBitwiseExpr } from "./simd.ts";
+import {
+  ALL_SIMD_TYPES,
+  collectSimdFnReturnTypes,
+  collectSimdLocals,
+  collectUnsignedVarNames,
+  getSimdMaskInfo,
+  getSimdTypeInfo,
+  getSimdVectorInfo,
+  isSimdScalarResultExpr,
+  isUnsignedBitwiseExpr,
+} from "./simd.ts";
+import { LlvmSimdEmitter } from "./simd-llvm.ts";
 
 export interface EmitLlvmOptions extends EmitWasmOptions {
   /** Optional LLVM target triple (defaults to host / unspecified so `clang` picks native target). */
@@ -60,8 +71,8 @@ const VERIN_TAG_STRUCT_S = "-844424930131968";    // 0xfffd000000000000LL
 const VERIN_TAG_TBUF_S = "-562949953421312";      // 0xfffe000000000000LL
 const VERIN_TAG_CURSOR_S = "-281474976710656";    // 0xffff000000000000LL
 
-type LlvmParamAbi = "val" | "f64" | "i64" | "i1" | "str" | "mutptr";
-type LlvmRetAbi = "val" | "f64" | "i64" | "i1" | `struct:${string}`;
+type LlvmParamAbi = "val" | "f64" | "i64" | "i1" | "str" | "mutptr" | `simd:${string}`;
+type LlvmRetAbi = "val" | "f64" | "i64" | "i1" | `struct:${string}` | `simd:${string}`;
 
 interface ScalarStructField {
   name: string;
@@ -178,6 +189,7 @@ class AutoStructPool {
   readonly monoPropMap = new Map<string, { descSym: string; slotIdx: number }>();
   readonly polyPropMap = new Map<string, Array<{ descSym: string; slotIdx: number }>>();
   readonly parThunks: { fns: string[]; nextId: number; used: boolean } = { fns: [], nextId: 0, used: false };
+  readonly extraIntrinsics = new Set<string>();
 
   intern(fields: string[]): string {
     const key = fields.join("\0");
@@ -477,8 +489,12 @@ class LlvmFnBuilder {
   private lblId = 0;
   private terminated = false;
   private inUserFn: boolean;
-  private returnType: "void" | "i32" | "i64" | "i64int" | "double" | "i1";
+  private returnType: "void" | "i32" | "i64" | "i64int" | "double" | "i1" | `simd:${string}`;
   private returnStructName?: string;
+  private simdEnv = new Map<string, string>();
+  private simdSlots = new Map<string, { ptr: string; simdType: string }>();
+  private fnRetSimd = new Map<string, string>();
+  private simdEmitter!: LlvmSimdEmitter;
   private localSlots = new Map<string, { ptr: string; ty: "f64" | "u32" | "i64" | "i1" | "val" | "sval"; structName?: string }>();
   private hoistedStrParams = new Map<string, { valReg: string; dpReg: string; lenReg: string; isStrReg: string }>();
   private hoistedFuelLoops = new Set<Stmt>();
@@ -663,7 +679,7 @@ class LlvmFnBuilder {
   constructor(
     ir: IrModule,
     strings: LlvmStringPool,
-    returnType: "void" | "i32" | "i64" | "i64int" | "double" | "i1",
+    returnType: "void" | "i32" | "i64" | "i64int" | "double" | "i1" | `simd:${string}`,
     inUserFn = false,
     userFnAbis: Map<string, LlvmUserFnAbi> = new Map(),
     autoStructs: AutoStructPool = new AutoStructPool(),
@@ -706,6 +722,31 @@ class LlvmFnBuilder {
         if (this.structDecls.has(base)) this.fnReturnStruct.set(fn.name, base);
       }
     }
+    this.fnRetSimd = collectSimdFnReturnTypes(ir.checked.program);
+    const self = this;
+    this.simdEmitter = new LlvmSimdEmitter({
+      emit: (line) => self.emit(line),
+      emitTerm: (line) => self.emitTerm(line),
+      label: (name) => self.label(name),
+      fresh: (p) => self.fresh(p),
+      freshLabel: (p) => self.freshLabel(p),
+      allocaSlot: (ty, p, align) => self.allocaSlot(ty, p, align),
+      emitExpr: (e) => self.emitExpr(e),
+      emitNumExpr: (e) => self.emitNumExpr(e),
+      emitI32Expr: (e) => self.emitI32Expr(e),
+      emitI64Expr: (e) => self.emitI64Expr(e),
+      emitBoolExpr: (e) => self.emitBoolExpr(e),
+      emitUserFnCallSimd: (fnName, args) => self.emitUserFnCallSimd(fnName, args),
+      getSimdLocalSlot: (name) => self.simdSlots.get(name),
+      declareIntrinsic: (decl) => self.autoStructs.extraIntrinsics.add(decl),
+      emitBufPtrLen: (e) => self.emitSimdBufPtrLen(e),
+      emitOobTrap: () => {
+        self.emit(`call void @verin_trap_fuel(ptr %m)`);
+        self.emitTerm(`unreachable`);
+      },
+      get simdEnv() { return self.simdEnv; },
+      get fnRetSimd() { return self.fnRetSimd; },
+    });
   }
 
   private resolveEnumConst(enumName: string, variant: string): number | undefined {
@@ -758,10 +799,101 @@ class LlvmFnBuilder {
     return this.terminated;
   }
 
-  allocaSlot(ty: "double" | "i64" | "i32" | "i1", hint = "loc"): string {
+  allocaSlot(ty: string, hint = "loc", align?: number): string {
     const p = this.fresh(hint);
-    this.allocas.push(`  ${p} = alloca ${ty}, align ${ty === "i1" ? 1 : ty === "i32" ? 4 : 8}`);
+    const a = align ?? (ty === "i1" || ty === "i8" ? 1 : ty === "i32" ? 4 : 8);
+    this.allocas.push(`  ${p} = alloca ${ty}, align ${a}`);
     return p;
+  }
+
+  private emitSimdBufPtrLen(e: Expr): { dpReg: string; lenReg: string } {
+    if (e.kind === "ident") {
+      const hs = this.hoistedStrParams.get(e.name);
+      if (hs) return { dpReg: hs.dpReg, lenReg: hs.lenReg };
+      const sa = this.localStackArrays.get(e.name);
+      if (sa) return { dpReg: sa.ptr, lenReg: String(sa.len) };
+    }
+    const val = this.emitExpr(e);
+    const tag = this.fresh("sbl_tag");
+    const isStr = this.fresh("sbl_is");
+    const raw = this.fresh("sbl_raw");
+    const basePtr = this.fresh("sbl_bp");
+    const strLbl = this.freshLabel("sbl_str");
+    const tbLbl = this.freshLabel("sbl_tb");
+    const doneLbl = this.freshLabel("sbl_done");
+    this.emit(`${tag} = and i64 ${val}, ${VERIN_TAG_MASK_S}`);
+    this.emit(`${isStr} = icmp eq i64 ${tag}, ${VERIN_TAG_STR_S}`);
+    this.emit(`${raw} = and i64 ${val}, 281474976710655`);
+    this.emit(`${basePtr} = inttoptr i64 ${raw} to ptr`);
+    this.emitTerm(`br i1 ${isStr}, label %${strLbl}, label %${tbLbl}`);
+
+    this.label(strLbl);
+    const slp = this.fresh("sbl_slp");
+    const sl = this.fresh("sbl_sl");
+    const sdp = this.fresh("sbl_sdp");
+    const sd = this.fresh("sbl_sd");
+    this.emit(`${slp} = getelementptr inbounds %VerinStr, ptr ${basePtr}, i32 0, i32 1`);
+    this.emit(`${sl} = load i32, ptr ${slp}, align 4`);
+    this.emit(`${sdp} = getelementptr inbounds %VerinStr, ptr ${basePtr}, i32 0, i32 4`);
+    this.emit(`${sd} = load ptr, ptr ${sdp}, align 8`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(tbLbl);
+    const tlp = this.fresh("sbl_tlp");
+    const tl = this.fresh("sbl_tl");
+    const tdp = this.fresh("sbl_tdp");
+    const td = this.fresh("sbl_td");
+    this.emit(`${tlp} = getelementptr inbounds %VerinTypedBuf, ptr ${basePtr}, i32 0, i32 1`);
+    this.emit(`${tl} = load i32, ptr ${tlp}, align 4`);
+    this.emit(`${tdp} = getelementptr inbounds %VerinTypedBuf, ptr ${basePtr}, i32 0, i32 7`);
+    this.emit(`${td} = load ptr, ptr ${tdp}, align 8`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const lenReg = this.fresh("sbl_len");
+    const dpReg = this.fresh("sbl_dp");
+    this.emit(`${lenReg} = phi i32 [ ${sl}, %${strLbl} ], [ ${tl}, %${tbLbl} ]`);
+    this.emit(`${dpReg} = phi ptr [ ${sd}, %${strLbl} ], [ ${td}, %${tbLbl} ]`);
+    return { dpReg, lenReg };
+  }
+
+  emitSimdTopExpr(e: Expr, simdType: string): string {
+    return this.simdEmitter.emitSimdExpr(e, simdType);
+  }
+
+  private emitUserFnCallSimd(fnName: string, callArgs: Expr[]): string | null {
+    const abi = this.userFnAbis.get(fnName);
+    if (!abi || !abi.retAbi.startsWith("simd:")) return null;
+    const retSimd = abi.retAbi.slice(5);
+    const retInfo = getSimdTypeInfo(retSimd)!;
+    const fnDecl = this.ir.checked.program.fns.find((f) => f.name === fnName);
+    if (!fnDecl) return null;
+    const args: string[] = ["ptr %m"];
+    for (let i = 0; i < fnDecl.params.length; i++) {
+      const pAbi = abi.paramAbis[i]!;
+      const argE = i < callArgs.length ? callArgs[i] : fnDecl.params[i]!.defaultExpr;
+      if (pAbi.startsWith("simd:")) {
+        const ps = pAbi.slice(5);
+        const pi = getSimdTypeInfo(ps)!;
+        const vr = argE ? this.simdEmitter.emitSimdExpr(argE, ps) : "zeroinitializer";
+        args.push(`${pi.llvmVec} ${vr}`);
+      } else if (pAbi === "f64") {
+        args.push(`double ${argE ? this.emitNumExpr(argE) : "0.0"}`);
+      } else if (pAbi === "i64") {
+        args.push(`i64 ${argE ? this.emitI64Expr(argE) : "0"}`);
+      } else if (pAbi === "i1") {
+        args.push(`i1 ${argE ? this.emitBoolExpr(argE) : "false"}`);
+      } else if (pAbi === "str") {
+        const sv = argE ? this.emitExpr(argE) : VERIN_NULL;
+        const h = this.emitHoistStrValue(sv, "ssa");
+        args.push(`i64 ${sv}`, `ptr ${h.dpReg}`, `i32 ${h.lenReg}`, `i1 ${h.isStrReg}`);
+      } else {
+        args.push(`i64 ${argE ? this.emitExpr(argE) : VERIN_NULL}`);
+      }
+    }
+    const r = this.fresh("sfnr");
+    this.emit(`${r} = call fastcc ${retInfo.llvmVec} @verin_fn_${sanitizeSym(fnName)}(${args.join(", ")})`);
+    return r;
   }
 
   /** Round 3 Bet (`hoist_str_param_ptr_len` / `str_fn_abi`): Extract `(dp, len, isStr)` once from a NaN-boxed value. */
@@ -857,6 +989,8 @@ class LlvmFnBuilder {
     this.localSoaType.clear();
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
+    this.simdSlots.clear();
+    this.simdEnv = collectSimdLocals(paramRegs, stmts, this.fnRetSimd);
     const markExprAliased = (e: Expr, targetName: string) => {
       switch (e.kind) {
         case "ident": if (e.name !== targetName) this.aliasedLocals.add(e.name); break;
@@ -1015,6 +1149,13 @@ class LlvmFnBuilder {
     for (const p of paramRegs) {
       if (p.isMutPtr || p.abi === "mutptr") {
         this.localSlots.set(p.name, { ptr: p.reg, ty: "val" });
+      } else if (p.abi && p.abi.startsWith("simd:")) {
+        const st = p.abi.slice(5);
+        const sinfo = getSimdTypeInfo(st)!;
+        const align = sinfo.kind === "vector" ? sinfo.totalBytes : 8;
+        const slot = this.allocaSlot(sinfo.llvmVec, `ps_${sanitizeSym(p.name)}_`, align);
+        this.emit(`store ${sinfo.llvmVec} ${p.reg}, ptr ${slot}, align ${align}`);
+        this.simdSlots.set(p.name, { ptr: slot, simdType: st });
       } else if (p.abi === "f64") {
         const slot = this.allocaSlot("double", `pf_${sanitizeSym(p.name)}_`);
         this.emit(`store double ${p.reg}, ptr ${slot}, align 8`);
@@ -1687,8 +1828,17 @@ class LlvmFnBuilder {
       this.localStackArrays.set(name, { ptr, len: info.len, elemType: info.elemType, irTy: spec.irTy, align: spec.align });
     }
 
+    for (const [name, simdType] of this.simdEnv) {
+      if (this.simdSlots.has(name)) continue;
+      const sinfo = getSimdTypeInfo(simdType)!;
+      const align = sinfo.kind === "vector" ? sinfo.totalBytes : 8;
+      const slot = this.allocaSlot(sinfo.llvmVec, `sv_${sanitizeSym(name)}_`, align);
+      this.emit(`store ${sinfo.llvmVec} zeroinitializer, ptr ${slot}, align ${align}`);
+      this.simdSlots.set(name, { ptr: slot, simdType });
+    }
+
     for (const [name, ty] of localTypes) {
-      if (this.localSlots.has(name) || this.localStackArrays.has(name)) continue;
+      if (this.localSlots.has(name) || this.localStackArrays.has(name) || this.simdSlots.has(name)) continue;
       if (ty === "f64" && u32TypedNames.has(name)) {
         const slot = this.allocaSlot("i32", `u_${sanitizeSym(name)}_`);
         this.emit(`store i32 0, ptr ${slot}, align 4`);
@@ -2168,6 +2318,8 @@ class LlvmFnBuilder {
     this.localSoaType.clear();
     this.localStrBuilders.clear();
     this.localListBuilders.clear();
+    this.simdSlots.clear();
+    this.simdEnv.clear();
   }
 
   private u32PipeSubjects: string[] = [];
@@ -2777,6 +2929,7 @@ class LlvmFnBuilder {
   }
 
   private isNumeric(expr: Expr): boolean {
+    if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "num") return true;
     if (expr.kind === "prop" && expr.object.kind === "ident") {
       const loc = this.localSlots.get(expr.object.name);
       if (loc?.ty === "sval" && loc.structName) {
@@ -2911,6 +3064,8 @@ class LlvmFnBuilder {
   }
 
   private emitI64Expr(e: Expr): string {
+    const simdI64 = this.simdEmitter.tryEmitScalarI64(e);
+    if (simdI64 !== null) return simdI64;
     if (e.kind === "int") return String(Math.trunc(e.value));
     if (e.kind === "ident") {
       const loc = this.localSlots.get(e.name);
@@ -4297,6 +4452,12 @@ class LlvmFnBuilder {
         const av = argExpr ? this.emitExpr(argExpr) : VERIN_NULL;
         this.emit(`store i64 ${av}, ptr ${tmpSlot}, align 8`);
         args.push(`ptr ${tmpSlot}`);
+      } else if (pAbi.startsWith("simd:")) {
+        const ps = pAbi.slice(5);
+        const pi = getSimdTypeInfo(ps)!;
+        const argE = i < expr.args.length ? expr.args[i] : param.defaultExpr;
+        const vr = argE ? this.simdEmitter.emitSimdExpr(argE, ps) : "zeroinitializer";
+        args.push(`${pi.llvmVec} ${vr}`);
       } else if (pAbi === "f64") {
         const argE = i < expr.args.length ? expr.args[i] : param.defaultExpr;
         const dv = argE ? this.emitNumExpr(argE) : "0.0";
@@ -5018,6 +5179,8 @@ class LlvmFnBuilder {
   }
 
   emitNumExpr(expr: Expr): string {
+    const simdNum = this.simdEmitter.tryEmitScalarNum(expr);
+    if (simdNum !== null) return simdNum;
     switch (expr.kind) {
       case "int":
       case "float":
@@ -5790,6 +5953,8 @@ class LlvmFnBuilder {
   }
 
   emitBoolExpr(expr: Expr): string {
+    const simdBool = this.simdEmitter.tryEmitScalarBool(expr);
+    if (simdBool !== null) return simdBool;
     switch (expr.kind) {
       case "bool":
         return expr.value ? "true" : "false";
@@ -6403,6 +6568,15 @@ class LlvmFnBuilder {
   }
 
   emitExpr(expr: Expr): string {
+    if (this.simdEmitter.tryEmitVoidStore(expr)) return VERIN_NULL;
+    const simdBool = this.simdEmitter.tryEmitScalarBool(expr);
+    if (simdBool !== null) return this.emitBoxBool(simdBool);
+    const simdNum = this.simdEmitter.tryEmitScalarNum(expr);
+    if (simdNum !== null) {
+      const r = this.fresh("snb");
+      this.emit(`${r} = call i64 @verin_box_f64(double ${simdNum})`);
+      return r;
+    }
     switch (expr.kind) {
       case "int":
       case "float": {
@@ -10393,6 +10567,14 @@ class LlvmFnBuilder {
   emitStmt(stmt: Stmt): void {
     switch (stmt.kind) {
       case "assign": {
+        const simdSlot = this.simdSlots.get(stmt.name);
+        if (simdSlot && stmt.op === "=") {
+          const sinfo = getSimdTypeInfo(simdSlot.simdType)!;
+          const align = sinfo.kind === "vector" ? sinfo.totalBytes : 8;
+          const vr = this.simdEmitter.emitSimdExpr(stmt.value, simdSlot.simdType);
+          this.emit(`store ${sinfo.llvmVec} ${vr}, ptr ${simdSlot.ptr}, align ${align}`);
+          return;
+        }
         const sa = this.localStackArrays.get(stmt.name);
         if (sa && stmt.op === "=" && stmt.value.kind === "typed_array") {
           // Rank 12: Zero-init or fill-init stack-allocated fixed array (ZERO arena allocation!)
@@ -11348,6 +11530,13 @@ class LlvmFnBuilder {
             const sLayout = this.scalarStructs.get(this.returnStructName)!;
             const sv = stmt.value ? this.emitScalarStructExpr(stmt.value, this.returnStructName) : "zeroinitializer";
             this.emitTerm(`ret ${sLayout.llTypeName} ${sv}`);
+            return;
+          }
+          if (this.returnType.startsWith("simd:")) {
+            const rs = this.returnType.slice(5);
+            const rinfo = getSimdTypeInfo(rs)!;
+            const vr = stmt.value ? this.simdEmitter.emitSimdExpr(stmt.value, rs) : "zeroinitializer";
+            this.emitTerm(`ret ${rinfo.llvmVec} ${vr}`);
             return;
           }
           if (this.returnType === "double") {
@@ -12855,6 +13044,7 @@ class LlvmFnBuilder {
         return;
       }
       case "expr":
+        if (this.simdEmitter.tryEmitVoidStore(stmt.expr)) return;
         this.emitExpr(stmt.expr);
         return;
       case "commit":
@@ -12978,6 +13168,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (p.mutable) return "mutptr";
     if (!p.typeName) return "val";
     const t = p.typeName.trim();
+    if (ALL_SIMD_TYPES.has(t)) return `simd:${t}`;
     if (LLVM_SCALAR_NUM_TYPES.has(t) || enumNameSet.has(t)) return "f64";
     if (t === "bool") return "i1";
     return "val";
@@ -12985,6 +13176,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   const typeToRetAbi = (t: string | undefined, body: Stmt[]): LlvmRetAbi => {
     if (!t) return "val";
     const clean = t.trim();
+    if (ALL_SIMD_TYPES.has(clean)) return `simd:${clean}`;
     if (llvmBodyHasTryPropagateOrNullReturn(body)) return "val";
     if (LLVM_SCALAR_NUM_TYPES.has(clean) || enumNameSet.has(clean)) return "f64";
     if (clean === "bool") return "i1";
@@ -13336,12 +13528,24 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     const abi = userFnAbis.get(fn.name)!;
     const retStructName = abi.retAbi.startsWith("struct:") ? abi.retAbi.slice(7) : undefined;
     const retSLayout = retStructName ? scalarStructs.get(retStructName) : undefined;
-    const llRet: string = retSLayout ? retSLayout.llTypeName : abi.retAbi === "f64" ? "double" : abi.retAbi === "i1" ? "i1" : "i64";
-    const builderRet: "double" | "i1" | "i64" | "i64int" = retSLayout
-      ? "i64"
-      : abi.retAbi === "i64"
-        ? "i64int"
-        : (llRet as "double" | "i1" | "i64");
+    const retSimdName = abi.retAbi.startsWith("simd:") ? abi.retAbi.slice(5) : undefined;
+    const retSimdInfo = retSimdName ? getSimdTypeInfo(retSimdName) : undefined;
+    const llRet: string = retSimdInfo
+      ? retSimdInfo.llvmVec
+      : retSLayout
+        ? retSLayout.llTypeName
+        : abi.retAbi === "f64"
+          ? "double"
+          : abi.retAbi === "i1"
+            ? "i1"
+            : "i64";
+    const builderRet: "double" | "i1" | "i64" | "i64int" | `simd:${string}` = retSimdName
+      ? `simd:${retSimdName}`
+      : retSLayout
+        ? "i64"
+        : abi.retAbi === "i64"
+          ? "i64int"
+          : (llRet as "double" | "i1" | "i64");
     const b = new LlvmFnBuilder(
       ir,
       strings,
@@ -13364,8 +13568,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         : {}),
     }));
     b.bindLocals(paramRegs, fn.body);
-    const retSlot = b.allocaSlot(llRet, "ret_");
-    if (retSLayout) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align 8`);
+    const retAlign = retSimdInfo ? (retSimdInfo.kind === "vector" ? retSimdInfo.totalBytes : 8) : llRet === "i1" ? 1 : 8;
+    const retSlot = b.allocaSlot(llRet, "ret_", retAlign);
+    if (retSimdInfo) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align ${retAlign}`);
+    else if (retSLayout) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align 8`);
     else if (llRet === "double") b.emit(`store double 0.0, ptr ${retSlot}, align 8`);
     else if (llRet === "i1") b.emit(`store i1 false, ptr ${retSlot}, align 1`);
     else if (abi.retAbi === "i64") b.emit(`store i64 0, ptr ${retSlot}, align 8`);
@@ -13374,7 +13580,10 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       if (b.isTerminated()) break;
       const st = fn.body[i];
       if (i === fn.body.length - 1 && st.kind === "expr") {
-        if (retSLayout) {
+        if (retSimdName) {
+          const sv = b.emitSimdTopExpr(st.expr, retSimdName);
+          b.emit(`store ${llRet} ${sv}, ptr ${retSlot}, align ${retAlign}`);
+        } else if (retSLayout) {
           const sv = b.emitScalarStructExpr(st.expr, retStructName!);
           b.emit(`store ${llRet} ${sv}, ptr ${retSlot}, align 8`);
         } else if (llRet === "double") {
@@ -13396,7 +13605,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     }
     if (!b.isTerminated()) {
       const rv = b.fresh("rv");
-      b.emit(`${rv} = load ${llRet}, ptr ${retSlot}, align ${llRet === "i1" ? 1 : 8}`);
+      b.emit(`${rv} = load ${llRet}, ptr ${retSlot}, align ${retAlign}`);
       b.emitTerm(`ret ${llRet} ${rv}`);
     }
     const sigParams = [
@@ -13404,6 +13613,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       ...fn.params.flatMap((_, i) => {
         const pa = abi.paramAbis[i];
         if (pa === "mutptr") return [`ptr %arg${i}`];
+        if (pa.startsWith("simd:")) return [`${getSimdTypeInfo(pa.slice(5))!.llvmVec} %arg${i}`];
         if (pa === "f64") return [`double %arg${i}`];
         if (pa === "i64") return [`i64 %arg${i}`];
         if (pa === "i1") return [`i1 %arg${i}`];
@@ -14849,6 +15059,7 @@ entry:
     `declare double @llvm.maxnum.f64(double, double)`,
     `declare i32 @llvm.fshl.i32(i32, i32, i32)`,
     `declare i32 @llvm.fshr.i32(i32, i32, i32)`,
+    ...Array.from(autoStructs.extraIntrinsics),
     `declare i32 @llvm.ctpop.i32(i32)`,
     `declare i32 @llvm.ctlz.i32(i32, i1)`,
     ...(fnsOut.some((f) => f.includes("@llvm.x86.ssse3.pshuf.b.128"))

@@ -4,7 +4,16 @@ import { buildPolicyTable, type PolicyTable } from "./policy.ts";
 import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, stmtsUseUnsafeWasm, type CompileTarget } from "./target.ts";
 import { emitWatToWasm, parseAndValidateWat, type WatValType } from "./wat.ts";
 import { buildLmRuntime, LM_PTR_MASK, LM_TAG, type LmFnTable } from "./wasm-lm.ts";
-import { collectUnsignedVarNames, isUnsignedBitwiseExpr } from "./simd.ts";
+import {
+  ALL_SIMD_TYPES,
+  collectSimdFnReturnTypes,
+  collectSimdLocals,
+  collectUnsignedVarNames,
+  getSimdTypeInfo,
+  isSimdScalarResultExpr,
+  isUnsignedBitwiseExpr,
+} from "./simd.ts";
+import { WasmSimdEmitter } from "./simd-wasm.ts";
 
 const VAL_I32 = 0x7f;
 const VAL_I64 = 0x7e;
@@ -553,7 +562,7 @@ class StringPool {
   }
 }
 
-type ValueAbi = "val" | "num" | "bool";
+type ValueAbi = "val" | "num" | "bool" | `simd:${string}`;
 
 const DOT_METHOD_NS = new Set([
   "uri", "parse", "is", "eq", "trim", "strip", "find", "push",
@@ -743,6 +752,44 @@ class FnBuilder {
     this.pool = pool;
     this.checked = checked;
     this.unsignedVars = collectUnsignedVarNames(checked);
+    this.fnRetSimd = collectSimdFnReturnTypes(checked.program);
+    const self = this;
+    this.simdEmitter = new WasmSimdEmitter({
+      emit: (...b) => self.emit(...b),
+      allocI32: () => self.allocI32(),
+      allocI64: () => self.allocLocalOfType(VAL_I64),
+      allocF32: () => self.allocLocalOfType(0x7d),
+      allocF64: () => self.allocF64(),
+      allocV128: () => self.allocV128(),
+      localGet: (i) => self.localGet(i),
+      localSet: (i) => self.localSet(i),
+      localTee: (i) => self.localTee(i),
+      i32Const: (v) => self.i32Const(v),
+      i64Const: (v) => self.i64Const(v),
+      f64Const: (v) => self.f64Const(v),
+      v128Load: (o) => self.v128Load(o),
+      v128Store: (o) => self.v128Store(o),
+      v128Zero: () => self.v128Zero(),
+      simd: (op) => self.simd(op),
+      simdLane: (op, l) => self.simdLane(op, l),
+      simdShuffle: (ls) => self.simdShuffle(ls),
+      emitExprAsI32: (e) => self.emitExprAsI32(e),
+      emitExprAsF64: (e) => self.emitNumExpr(e),
+      emitBoolExpr: (e) => self.emitBoolExpr(e),
+      emitBufPtrLen: (e) => self.emitSimdBufPtrLen(e),
+      emitAllocScratch: (bytes) => {
+        const p = self.allocI32();
+        self.i32Const(bytes);
+        self.call(self.lm!.alloc);
+        self.localSet(p);
+        return p;
+      },
+      emitFuel: (c) => self.emitFuel(c),
+      getSimdLocalSlots: (n) => self.simdLocals.get(n),
+      emitUserFnCallSimd: (fnName, args) => self.emitUserFnCallSimd(fnName, args),
+      get simdEnv() { return self.simdEnv; },
+      get fnRetSimd() { return self.fnRetSimd; },
+    });
     this.userFns = userFns;
     this.evalViewFuncIdx = IMPORTS.length + 7;
     this.defaultDoneId =
@@ -872,6 +919,78 @@ class FnBuilder {
   private f64PipeSubjects: number[] = [];
   private f64PipeSubjectUnsigned: boolean[] = [];
   private unsignedVars: Set<string> = new Set();
+  private simdEnv: Map<string, string> = new Map();
+  private simdLocals = new Map<string, { slots: number[]; simdType: string }>();
+  private fnRetSimd: Map<string, string> = new Map();
+  private simdEmitter!: WasmSimdEmitter;
+
+  emitSimdTopLocals(e: Expr, simdType: string): number[] {
+    return this.simdEmitter.emitSimdToLocals(e, simdType);
+  }
+
+  private emitSimdBufPtrLen(e: Expr): { dpLocal: number; lenLocal: number } {
+    const hL = this.allocI32();
+    const pL = this.allocI32();
+    const dpL = this.allocI32();
+    const lenL = this.allocI32();
+    this.emitExpr(e, false);
+    this.localTee(hL);
+    this.i32Const(LM_TAG);
+    this.emit(OP_I32_AND);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.localGet(hL); this.i32Const(LM_PTR_MASK); this.emit(OP_I32_AND); this.localTee(pL);
+    this.emit(OP_I32_LOAD, 0x00, 0x04); this.localSet(lenL);
+    this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 0x00); this.i32Const(1); this.emit(OP_I32_EQ);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 16); this.localSet(dpL);
+    this.emit(OP_ELSE);
+    this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 0x00); this.i32Const(5); this.emit(OP_I32_EQ);
+    this.emit(OP_IF, BLOCK_VOID);
+    this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 8); this.localSet(dpL);
+    this.emit(OP_ELSE);
+    this.localGet(pL); this.emit(OP_I32_LOAD, 0x00, 12); this.localSet(dpL);
+    this.emit(OP_END);
+    this.emit(OP_END);
+    this.emit(OP_ELSE);
+    // Host-boxed JS string: query byte len & copy into linear memory (+16B tail pad)
+    this.localGet(hL); this.i32Const(0); this.i32Const(0); this.call(FN.lm_copy_bytes); this.localTee(lenL);
+    this.i32Const(16); this.emit(OP_I32_ADD); this.call(this.lm!.alloc); this.localSet(dpL);
+    this.localGet(hL); this.localGet(dpL); this.localGet(lenL); this.call(FN.lm_copy_bytes); this.emit(OP_DROP);
+    this.emit(OP_END);
+    return { dpLocal: dpL, lenLocal: lenL };
+  }
+
+  private emitUserFnCallSimd(fnName: string, callArgs: Expr[]): number[] | null {
+    const info = this.userFns.get(fnName);
+    if (!info || !info.retAbi.startsWith("simd:")) return null;
+    const retSimd = info.retAbi.slice(5);
+    const retInfo = getSimdTypeInfo(retSimd)!;
+    for (let i = 0; i < info.params.length; i++) {
+      const pa = info.paramAbis[i] ?? "val";
+      const argE = i < callArgs.length ? callArgs[i] : info.params[i]!.defaultExpr;
+      if (pa.startsWith("simd:")) {
+        const ps = pa.slice(5);
+        const pi = getSimdTypeInfo(ps)!;
+        if (argE) {
+          const cs = this.simdEmitter.emitSimdToLocals(argE, ps);
+          for (const c of cs) this.localGet(c);
+        } else {
+          for (let k = 0; k < pi.k128; k++) this.v128Zero();
+        }
+      } else if (pa === "num") {
+        if (argE) this.emitNumExpr(argE); else this.f64Const(0);
+      } else if (pa === "bool") {
+        if (argE) this.emitBoolExpr(argE); else this.i32Const(0);
+      } else {
+        if (argE) this.emitExpr(argE, false); else this.i32Const(0);
+      }
+    }
+    this.call(info.funcIdx);
+    const out: number[] = [];
+    for (let k = 0; k < retInfo.k128; k++) out.push(this.allocV128());
+    for (let k = retInfo.k128 - 1; k >= 0; k--) this.localSet(out[k]!);
+    return out;
+  }
 
   setPushedHostFrame(pushed: boolean): void {
     this.pushedHostFrame = pushed;
@@ -1032,7 +1151,9 @@ class FnBuilder {
     this.hoistedLoopIterI32.clear();
     this.localStructType.clear();
     this.localSoaType.clear();
+    this.simdLocals.clear();
     this.unsignedVars = collectUnsignedVarNames(this.checked, paramBindings, body);
+    this.simdEnv = collectSimdLocals(paramBindings, body, this.fnRetSimd);
 
     const paramNames = new Set<string>();
     const paramNumNames = new Set<string>();
@@ -1040,6 +1161,12 @@ class FnBuilder {
     for (const pb of paramBindings) {
       if (pb.mutable) {
         this.varParamSlots.set(pb.name, pb.slot);
+      } else if (pb.abi && pb.abi.startsWith("simd:")) {
+        const st = pb.abi.slice(5);
+        const sinfo = getSimdTypeInfo(st)!;
+        const slots: number[] = [];
+        for (let k = 0; k < sinfo.k128; k++) slots.push(pb.slot + k);
+        this.simdLocals.set(pb.name, { slots, simdType: st });
       } else if (pb.abi === "num") {
         this.f64Locals.set(pb.name, pb.slot);
         paramNumNames.add(pb.name);
@@ -1297,8 +1424,16 @@ class FnBuilder {
       }
     }
 
+    for (const [name, simdType] of this.simdEnv) {
+      if (this.simdLocals.has(name)) continue;
+      const sinfo = getSimdTypeInfo(simdType)!;
+      const slots: number[] = [];
+      for (let k = 0; k < sinfo.k128; k++) slots.push(this.allocV128());
+      this.simdLocals.set(name, { slots, simdType });
+    }
+
     for (const name of allLocalCandidates) {
-      if (paramNames.has(name)) continue;
+      if (paramNames.has(name) || this.simdLocals.has(name)) continue;
       if (numSet.has(name)) {
         this.f64Locals.set(name, this.allocF64());
       } else if (boolSet.has(name)) {
@@ -1321,6 +1456,7 @@ class FnBuilder {
   }
 
   private isKnownBoolWith(expr: Expr, boolSet: Set<string>): boolean {
+    if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "bool") return true;
     switch (expr.kind) {
       case "bool":
         return true;
@@ -1368,6 +1504,7 @@ class FnBuilder {
   }
 
   private isKnownNumericWith(expr: Expr, numSet: Set<string>): boolean {
+    if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "num") return true;
     switch (expr.kind) {
       case "int":
       case "float":
@@ -1428,7 +1565,7 @@ class FnBuilder {
             (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
               !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
             (["and", "or", "not", "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p) ||
-              (p === "xor" && (this.isKnownNumericWith(expr.callee.object, knownNums) || (expr.args.length === 1 && this.isKnownNumericWith(expr.args[0]!, knownNums)))))
+              (p === "xor" && (this.isKnownNumericWith(expr.callee.object, numSet) || (expr.args.length === 1 && this.isKnownNumericWith(expr.args[0]!, numSet)))))
           ) return true;
           if (expr.callee.object.kind === "prop" || expr.callee.object.kind === "subject_prop") {
             const ns = expr.callee.object.prop;
@@ -1492,7 +1629,16 @@ class FnBuilder {
       for (let i = 0; i < directFn.params.length; i++) {
         const abi = directFn.paramAbis[i] ?? "val";
         const argE = i < expr.args.length ? expr.args[i] : directFn.params[i].defaultExpr;
-        if (abi === "num") {
+        if (abi.startsWith("simd:")) {
+          const ps = abi.slice(5);
+          const pi = getSimdTypeInfo(ps)!;
+          if (argE) {
+            const cs = this.simdEmitter.emitSimdToLocals(argE, ps);
+            for (const c of cs) this.localGet(c);
+          } else {
+            for (let k = 0; k < pi.k128; k++) this.v128Zero();
+          }
+        } else if (abi === "num") {
           if (argE) this.emitNumExpr(argE);
           else this.f64Const(0);
         } else if (abi === "bool") {
@@ -1844,6 +1990,7 @@ class FnBuilder {
   }
 
   emitNumExpr(expr: Expr): void {
+    if (this.simdEmitter.tryEmitScalarF64(expr)) return;
     switch (expr.kind) {
       case "int":
       case "float":
@@ -2478,6 +2625,7 @@ class FnBuilder {
   }
 
   emitBoolExpr(expr: Expr): void {
+    if (this.simdEmitter.tryEmitScalarBool(expr)) return;
     switch (expr.kind) {
       case "bool":
         this.i32Const(expr.value ? 1 : 0);
@@ -3238,6 +3386,15 @@ class FnBuilder {
         return;
       }
       case "assign": {
+        const sSlot = this.simdLocals.get(stmt.name);
+        if (sSlot && stmt.op === "=") {
+          const cs = this.simdEmitter.emitSimdToLocals(stmt.value, sSlot.simdType);
+          for (let k = 0; k < sSlot.slots.length; k++) {
+            this.localGet(cs[k]!);
+            this.localSet(sSlot.slots[k]!);
+          }
+          return;
+        }
         const fSlot = this.f64Locals.get(stmt.name);
         if (fSlot !== undefined) {
           if (stmt.op === "=") {
@@ -3554,6 +3711,20 @@ class FnBuilder {
       }
       case "return": {
         if (this.inUserFn) {
+          if (this.currentFnRetAbi.startsWith("simd:")) {
+            const rs = this.currentFnRetAbi.slice(5);
+            const rinfo = getSimdTypeInfo(rs)!;
+            const cs = stmt.value ? this.simdEmitter.emitSimdToLocals(stmt.value, rs) : [];
+            for (let d = 0; d < this.activeWithDepth; d++) this.call(FN.within_pop);
+            if (this.pushedHostFrame) this.call(FN.pop_frame);
+            if (cs.length > 0) {
+              for (const c of cs) this.localGet(c);
+            } else {
+              for (let k = 0; k < rinfo.k128; k++) this.v128Zero();
+            }
+            this.emit(OP_RETURN);
+            return;
+          }
           if (this.currentFnRetAbi === "num") {
             const retLocal = this.allocF64();
             if (stmt.value) this.emitNumExpr(stmt.value);
@@ -5149,6 +5320,7 @@ class FnBuilder {
         return;
       }
       case "expr": {
+        if (this.simdEmitter.tryEmitVoidStore(stmt.expr)) return;
         this.emitExpr(stmt.expr, false);
         this.emit(OP_DROP);
         return;
@@ -5157,6 +5329,9 @@ class FnBuilder {
   }
 
   emitExpr(expr: Expr, tryMode: boolean): void {
+    if (this.simdEmitter.tryEmitVoidStore(expr)) { this.i32Const(0); return; }
+    if (this.simdEmitter.tryEmitScalarBool(expr)) { this.call(FN.bool_const); return; }
+    if (this.simdEmitter.tryEmitScalarF64(expr)) { this.call(FN.float_const); return; }
     switch (expr.kind) {
       case "int":
         this.i64Const(BigInt(Math.trunc(expr.value)));
@@ -9734,11 +9909,18 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   const typeToAbi = (t?: string): ValueAbi => {
     if (!t) return "val";
     const clean = t.trim();
+    if (ALL_SIMD_TYPES.has(clean)) return `simd:${clean}`;
     if (WASM_SCALAR_NUM_TYPES.has(clean) || enumNameSet.has(clean)) return "num";
     if (clean === "bool") return "bool";
     return "val";
   };
-  const abiToWasmVal = (a: ValueAbi): number => (a === "num" ? VAL_F64 : VAL_I32);
+  const abiToWasmVals = (a: ValueAbi): number[] => {
+    if (a.startsWith("simd:")) {
+      const k = getSimdTypeInfo(a.slice(5))!.k128;
+      return Array.from({ length: k }, () => VAL_V128);
+    }
+    return [a === "num" ? VAL_F64 : VAL_I32];
+  };
 
   const baseIdx = IMPORTS.length;
   const userFns = new Map<string, UserFnInfo>();
@@ -9749,7 +9931,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     const rawRetAbi = typeToAbi(fn.returnType);
     const retAbi: ValueAbi = rawRetAbi !== "val" && !exprHasTryPropagateOrNullReturn(fn.body) ? rawRetAbi : "val";
     userFns.set(fn.name, { funcIdx, params: fn.params, paramAbis, retAbi });
-    userFnTypeIds.push(getType(paramAbis.map(abiToWasmVal), [abiToWasmVal(retAbi)]));
+    userFnTypeIds.push(getType(paramAbis.flatMap(abiToWasmVals), abiToWasmVals(retAbi)));
   });
 
   // Tree-shake WASM linear-memory runtime: emit only if the program actually uses v0.5 linear-memory features!
@@ -9766,7 +9948,9 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
         case "index":
           return e.index.kind === "range" || checkE(e.object) || checkE(e.index);
         case "call":
-          if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes" || e.callee.name === "bitset" || e.callee.name === "BitSet")) return true;
+          if (e.callee.kind === "ident" && (e.callee.name === "Cursor" || e.callee.name === "bytes" || e.callee.name === "bitset" || e.callee.name === "BitSet" || ALL_SIMD_TYPES.has(e.callee.name))) return true;
+          if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && ALL_SIMD_TYPES.has(e.callee.object.name)) return true;
+          if (e.callee.kind === "prop" && e.callee.object.kind === "prop" && e.callee.object.object.kind === "ident" && ALL_SIMD_TYPES.has(e.callee.object.object.name)) return true;
           if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && (e.callee.object.name === "str" || e.callee.object.name === "bytes") && (e.callee.prop === "builder" || e.callee.prop === "from")) return true;
           if (e.callee.kind === "prop" && (e.callee.prop === "byte" || e.callee.prop === "charCode" || e.callee.prop === "xxhash32" || e.callee.prop === "xxhash64" || e.callee.prop === "crc32" || e.callee.prop === "crc32c" || (e.callee.object.kind === "prop" && e.callee.object.prop === "parse" && (e.callee.prop === "i64" || e.callee.prop === "u64" || e.callee.prop === "hex")))) return true;
           return checkE(e.callee) || e.args.some(checkE) || e.namedArgs.some((n) => checkE(n.value));
@@ -9822,7 +10006,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     const paramAbis: ValueAbi[] = vw.params.map((p) => typeToAbi(p.typeName));
     const rawRetAbi = typeToAbi(vw.typeName);
     const retAbi: ValueAbi = rawRetAbi !== "val" && !exprHasTryPropagateOrNullReturn(vw.body) ? rawRetAbi : "val";
-    const typeId = getType(paramAbis.map(abiToWasmVal), [abiToWasmVal(retAbi)]);
+    const typeId = getType(paramAbis.flatMap(abiToWasmVals), abiToWasmVals(retAbi));
     const sigChar = (a: ValueAbi, typeName?: string) =>
       a === "num" ? "f" : a === "bool" ? "b" : usesLm && typeName?.trim() === "str" ? "s" : "h";
     const pSig = vw.params.map((p, i) => sigChar(paramAbis[i], p.typeName)).join("");
@@ -10160,12 +10344,33 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
   // 9+. User-defined `fn` declarations compiled as native typed WASM functions!
   const userFnBodies: Uint8Array[] = checked.program.fns.map((fn) => {
     const info = userFns.get(fn.name)!;
-    const b = new FnBuilder(fn.params.length, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, info.retAbi, durableTbufGlobals);
+    let totalWasmParams = 0;
+    const paramBindings = fn.params.map((p, idx) => {
+      const abi = info.paramAbis[idx];
+      const slot = totalWasmParams;
+      totalWasmParams += abi.startsWith("simd:") ? getSimdTypeInfo(abi.slice(5))!.k128 : 1;
+      return { name: p.name, slot, mutable: p.mutable, typeName: p.typeName, abi };
+    });
+    const b = new FnBuilder(totalWasmParams, pool, checked, true, userFns, true, fuelMetering, numericRootGlobals, varSpGlobalIdx, lm.fns, info.retAbi, durableTbufGlobals);
     b.setPushedHostFrame(false);
-    b.bindFastLocals(
-      fn.params.map((p, idx) => ({ name: p.name, slot: idx, mutable: p.mutable, typeName: p.typeName, abi: info.paramAbis[idx] })),
-      fn.body,
-    );
+    b.bindFastLocals(paramBindings, fn.body);
+    if (info.retAbi.startsWith("simd:")) {
+      const rs = info.retAbi.slice(5);
+      const rinfo = getSimdTypeInfo(rs)!;
+      const retSlots: number[] = [];
+      for (let k = 0; k < rinfo.k128; k++) { const s = b.allocV128(); b.v128Zero(); b.localSet(s); retSlots.push(s); }
+      for (let i = 0; i < fn.body.length; i++) {
+        const st = fn.body[i];
+        if (i === fn.body.length - 1 && st.kind === "expr") {
+          const cs = b.emitSimdTopLocals(st.expr, rs);
+          for (let k = 0; k < rinfo.k128; k++) { b.localGet(cs[k]!); b.localSet(retSlots[k]!); }
+        } else {
+          b.emitStmt(st);
+        }
+      }
+      for (const s of retSlots) b.localGet(s);
+      return b.finish();
+    }
     const retLocal = info.retAbi === "num" ? b.allocF64() : b.allocI32();
     if (info.retAbi === "num") b.f64Const(0);
     else if (info.retAbi === "bool") b.i32Const(0);

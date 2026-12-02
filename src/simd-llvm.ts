@@ -1,0 +1,970 @@
+/**
+ * #20 Phases 2 & 3: Portable LLVM Native SIMD Vector Emitter.
+ * Lowers all 24 fixed-width vector types (`u8x16`..`f64x8`) and 6 mask types
+ * (`boolx2`..`boolx64`) directly to unboxed LLVM SSA `<N x T>` / `<N x i1>`
+ * registers with zero heap boxing and portable LLVM intrinsics.
+ */
+import type { Expr } from "./ast.ts";
+import {
+  ALL_SIMD_TYPES,
+  SIMD_MASK_MAP,
+  SIMD_VECTOR_MAP,
+  getSimdMaskInfo,
+  getSimdVectorInfo,
+  inferSimdExprType,
+  type SimdElemType,
+  type SimdMaskInfo,
+  type SimdVectorInfo,
+  vectorNameFor,
+} from "./simd.ts";
+
+export interface LlvmSimdHost {
+  emit(line: string): void;
+  emitTerm(line: string): void;
+  label(name: string): void;
+  fresh(prefix: string): string;
+  freshLabel(prefix: string): string;
+  allocaSlot(llTy: string, prefix: string, align?: number): string;
+  emitExpr(e: Expr): string;
+  emitNumExpr(e: Expr): string;
+  emitI32Expr(e: Expr): string;
+  emitI64Expr(e: Expr): string;
+  emitBoolExpr(e: Expr): string;
+  emitUserFnCallSimd(fnName: string, args: Expr[]): string | null;
+  getSimdLocalSlot(name: string): { ptr: string; simdType: string } | undefined;
+  declareIntrinsic(decl: string): void;
+  emitBufPtrLen(e: Expr): { dpReg: string; lenReg: string };
+  emitOobTrap(): void;
+  simdEnv: ReadonlyMap<string, string>;
+  fnRetSimd: ReadonlyMap<string, string>;
+}
+
+function llvmIntrinsicSuffix(vi: SimdVectorInfo): string {
+  const e = vi.isFloat ? (vi.elem === "f32" ? "f32" : "f64") : `i${vi.elemBits}`;
+  return `v${vi.lanes}${e}`;
+}
+
+export class LlvmSimdEmitter {
+  private readonly h: LlvmSimdHost;
+
+  constructor(host: LlvmSimdHost) {
+    this.h = host;
+  }
+
+  inferType(e: Expr): string | null {
+    return inferSimdExprType(e, this.h.simdEnv, this.h.fnRetSimd);
+  }
+
+  private emitScalarAsLane(e: Expr, vi: SimdVectorInfo): string {
+    if (vi.elem === "f64") {
+      return this.h.emitNumExpr(e);
+    }
+    if (vi.elem === "f32") {
+      const d = this.h.emitNumExpr(e);
+      const r = this.h.fresh("sf32");
+      this.h.emit(`${r} = fptrunc double ${d} to float`);
+      return r;
+    }
+    const i32v = this.h.emitI32Expr(e);
+    if (vi.elemBits === 32) return i32v;
+    const r = this.h.fresh("slane");
+    this.h.emit(`${r} = trunc i32 ${i32v} to ${vi.llvmElem}`);
+    return r;
+  }
+
+  private emitSplatVal(laneReg: string, vi: SimdVectorInfo): string {
+    const ins = this.h.fresh("spl_i");
+    const res = this.h.fresh("spl_v");
+    this.h.emit(`${ins} = insertelement ${vi.llvmVec} poison, ${vi.llvmElem} ${laneReg}, i32 0`);
+    this.h.emit(`${res} = shufflevector ${vi.llvmVec} ${ins}, ${vi.llvmVec} poison, <${vi.lanes} x i32> zeroinitializer`);
+    return res;
+  }
+
+  private emitSplatMask(bitReg: string, mi: SimdMaskInfo): string {
+    const ins = this.h.fresh("mspl_i");
+    const res = this.h.fresh("mspl_v");
+    this.h.emit(`${ins} = insertelement ${mi.llvmVec} poison, i1 ${bitReg}, i32 0`);
+    this.h.emit(`${res} = shufflevector ${mi.llvmVec} ${ins}, ${mi.llvmVec} poison, <${mi.lanes} x i32> zeroinitializer`);
+    return res;
+  }
+
+  private emitVecOrSplat(e: Expr, vi: SimdVectorInfo): string {
+    const t = this.inferType(e);
+    if (t === vi.name) return this.emitSimdExpr(e, vi.name);
+    const s = this.emitScalarAsLane(e, vi);
+    return this.emitSplatVal(s, vi);
+  }
+
+  private emitLaneToDouble(laneReg: string, vi: SimdVectorInfo): string {
+    if (vi.elem === "f64") return laneReg;
+    const d = this.h.fresh("l2d");
+    if (vi.elem === "f32") {
+      this.h.emit(`${d} = fpext float ${laneReg} to double`);
+    } else if (vi.isSigned) {
+      this.h.emit(`${d} = sitofp ${vi.llvmElem} ${laneReg} to double`);
+    } else {
+      this.h.emit(`${d} = uitofp ${vi.llvmElem} ${laneReg} to double`);
+    }
+    return d;
+  }
+
+  private emitMaskBitmaskI64(maskReg: string, mi: SimdMaskInfo): string {
+    const rawTy = `i${mi.lanes}`;
+    const bm = this.h.fresh("bm");
+    this.h.emit(`${bm} = bitcast ${mi.llvmVec} ${maskReg} to ${rawTy}`);
+    if (mi.lanes === 64) return bm;
+    const z = this.h.fresh("bm64");
+    this.h.emit(`${z} = zext ${rawTy} ${bm} to i64`);
+    return z;
+  }
+
+  private emitPMinMax(a: string, b: string, vi: SimdVectorInfo, isMax: boolean): string {
+    const cmp = this.h.fresh("pm_c");
+    const out = this.h.fresh("pm_r");
+    if (vi.isFloat) {
+      // Canonical WASM pmin/pmax: pmin(a,b) = (b < a) ? b : a; pmax(a,b) = (a < b) ? b : a
+      if (isMax) {
+        this.h.emit(`${cmp} = fcmp olt ${vi.llvmVec} ${a}, ${b}`);
+        this.h.emit(`${out} = select <${vi.lanes} x i1> ${cmp}, ${vi.llvmVec} ${b}, ${vi.llvmVec} ${a}`);
+      } else {
+        this.h.emit(`${cmp} = fcmp olt ${vi.llvmVec} ${b}, ${a}`);
+        this.h.emit(`${out} = select <${vi.lanes} x i1> ${cmp}, ${vi.llvmVec} ${b}, ${vi.llvmVec} ${a}`);
+      }
+    } else {
+      const pred = vi.isSigned ? (isMax ? "sgt" : "slt") : (isMax ? "ugt" : "ult");
+      this.h.emit(`${cmp} = icmp ${pred} ${vi.llvmVec} ${a}, ${b}`);
+      this.h.emit(`${out} = select <${vi.lanes} x i1> ${cmp}, ${vi.llvmVec} ${a}, ${vi.llvmVec} ${b}`);
+    }
+    return out;
+  }
+
+  /** Emits a SIMD vector or mask expression, returning the LLVM SSA register of type `expectedType`. */
+  emitSimdExpr(expr: Expr, expectedType?: string): string {
+    const ty = expectedType ?? this.inferType(expr);
+    if (!ty) {
+      throw new Error(`LLVM SIMD: cannot infer SIMD type for expression kind '${expr.kind}'`);
+    }
+    const vi = getSimdVectorInfo(ty);
+    const mi = getSimdMaskInfo(ty);
+
+    switch (expr.kind) {
+      case "ident": {
+        const slot = this.h.getSimdLocalSlot(expr.name);
+        if (!slot) throw new Error(`LLVM SIMD: unknown SIMD local '${expr.name}'`);
+        const r = this.h.fresh("sv");
+        const llTy = vi ? vi.llvmVec : mi!.llvmVec;
+        const align = vi ? vi.totalBytes : 8;
+        this.h.emit(`${r} = load ${llTy}, ptr ${slot.ptr}, align ${align}`);
+        return r;
+      }
+
+      case "ternary": {
+        const c = this.h.emitBoolExpr(expr.cond);
+        const llTy = vi ? vi.llvmVec : mi!.llvmVec;
+        const align = vi ? vi.totalBytes : 8;
+        const slot = this.h.allocaSlot(llTy, "st_res_", align);
+        const tLbl = this.h.freshLabel("st_then");
+        const eLbl = this.h.freshLabel("st_else");
+        const dLbl = this.h.freshLabel("st_done");
+        this.h.emitTerm(`br i1 ${c}, label %${tLbl}, label %${eLbl}`);
+        this.h.label(tLbl);
+        const tv = this.emitSimdExpr(expr.thenExpr, ty);
+        this.h.emit(`store ${llTy} ${tv}, ptr ${slot}, align ${align}`);
+        this.h.emitTerm(`br label %${dLbl}`);
+        this.h.label(eLbl);
+        const ev = this.emitSimdExpr(expr.elseExpr, ty);
+        this.h.emit(`store ${llTy} ${ev}, ptr ${slot}, align ${align}`);
+        this.h.emitTerm(`br label %${dLbl}`);
+        this.h.label(dLbl);
+        const out = this.h.fresh("st_v");
+        this.h.emit(`${out} = load ${llTy}, ptr ${slot}, align ${align}`);
+        return out;
+      }
+
+      case "unary": {
+        if (expr.op === "-" && vi) {
+          const v = this.emitSimdExpr(expr.expr, vi.name);
+          const r = this.h.fresh("sneg");
+          if (vi.isFloat) this.h.emit(`${r} = fneg ${vi.llvmVec} ${v}`);
+          else this.h.emit(`${r} = sub ${vi.llvmVec} zeroinitializer, ${v}`);
+          return r;
+        }
+        if (expr.op === "!" && mi) {
+          const v = this.emitSimdExpr(expr.expr, mi.name);
+          const ones = this.emitSplatMask("true", mi);
+          const r = this.h.fresh("mnot");
+          this.h.emit(`${r} = xor ${mi.llvmVec} ${v}, ${ones}`);
+          return r;
+        }
+        throw new Error(`LLVM SIMD: unsupported unary '${expr.op}' on '${ty}'`);
+      }
+
+      case "binary": {
+        if (vi && ["+", "-", "*", "/"].includes(expr.op)) {
+          const a = this.emitVecOrSplat(expr.left, vi);
+          const b = this.emitVecOrSplat(expr.right, vi);
+          const r = this.h.fresh("sar");
+          if (vi.isFloat) {
+            const op = expr.op === "+" ? "fadd" : expr.op === "-" ? "fsub" : expr.op === "*" ? "fmul" : "fdiv";
+            this.h.emit(`${r} = ${op} ${vi.llvmVec} ${a}, ${b}`);
+          } else if (expr.op === "/") {
+            // Safe integer division: guard div-by-zero lane -> 0 (matches WASM/Sim deterministic semantics)
+            const zc = this.h.fresh("dzc");
+            const safeB = this.h.fresh("dzb");
+            const ones = this.emitSplatVal("1", vi);
+            const q = this.h.fresh("dzq");
+            this.h.emit(`${zc} = icmp eq ${vi.llvmVec} ${b}, zeroinitializer`);
+            this.h.emit(`${safeB} = select <${vi.lanes} x i1> ${zc}, ${vi.llvmVec} ${ones}, ${vi.llvmVec} ${b}`);
+            this.h.emit(`${q} = ${vi.isSigned ? "sdiv" : "udiv"} ${vi.llvmVec} ${a}, ${safeB}`);
+            this.h.emit(`${r} = select <${vi.lanes} x i1> ${zc}, ${vi.llvmVec} zeroinitializer, ${vi.llvmVec} ${q}`);
+          } else {
+            const op = expr.op === "+" ? "add" : expr.op === "-" ? "sub" : "mul";
+            this.h.emit(`${r} = ${op} ${vi.llvmVec} ${a}, ${b}`);
+          }
+          return r;
+        }
+        if (mi && (expr.op === "&&" || expr.op === "||")) {
+          const a = this.emitSimdExpr(expr.left, mi.name);
+          const b = this.emitSimdExpr(expr.right, mi.name);
+          const r = this.h.fresh("mlog");
+          this.h.emit(`${r} = ${expr.op === "&&" ? "and" : "or"} ${mi.llvmVec} ${a}, ${b}`);
+          return r;
+        }
+        if (mi && ["==", "!=", "<", "<=", ">", ">="].includes(expr.op)) {
+          const lt = this.inferType(expr.left);
+          const rt = this.inferType(expr.right);
+          const opTy = lt ?? rt!;
+          const cvi = getSimdVectorInfo(opTy);
+          if (cvi) {
+            const a = this.emitVecOrSplat(expr.left, cvi);
+            const b = this.emitVecOrSplat(expr.right, cvi);
+            const r = this.h.fresh("scmp");
+            if (cvi.isFloat) {
+              const pred =
+                expr.op === "==" ? "oeq" :
+                expr.op === "!=" ? "une" :
+                expr.op === "<" ? "olt" :
+                expr.op === "<=" ? "ole" :
+                expr.op === ">" ? "ogt" : "oge";
+              this.h.emit(`${r} = fcmp ${pred} ${cvi.llvmVec} ${a}, ${b}`);
+            } else {
+              const pred =
+                expr.op === "==" ? "eq" :
+                expr.op === "!=" ? "ne" :
+                expr.op === "<" ? (cvi.isSigned ? "slt" : "ult") :
+                expr.op === "<=" ? (cvi.isSigned ? "sle" : "ule") :
+                expr.op === ">" ? (cvi.isSigned ? "sgt" : "ugt") :
+                (cvi.isSigned ? "sge" : "uge");
+              this.h.emit(`${r} = icmp ${pred} ${cvi.llvmVec} ${a}, ${b}`);
+            }
+            return r;
+          }
+          // Mask equality `m1 == m2` / `m1 != m2`
+          const a = this.emitSimdExpr(expr.left, mi.name);
+          const b = this.emitSimdExpr(expr.right, mi.name);
+          const r = this.h.fresh("mcmp");
+          this.h.emit(`${r} = icmp ${expr.op === "==" ? "eq" : "ne"} ${mi.llvmVec} ${a}, ${b}`);
+          return r;
+        }
+        throw new Error(`LLVM SIMD: unsupported binary '${expr.op}' for '${ty}'`);
+      }
+
+      case "call": {
+        // Direct lane constructor: `u8x16(a, b, ...)` or user fn call returning SIMD
+        if (expr.callee.kind === "ident") {
+          if (ALL_SIMD_TYPES.has(expr.callee.name)) {
+            if (vi) {
+              let acc = "poison";
+              for (let k = 0; k < vi.lanes; k++) {
+                const lv = this.emitScalarAsLane(expr.args[k]!, vi);
+                const nxt = this.h.fresh("vc");
+                this.h.emit(`${nxt} = insertelement ${vi.llvmVec} ${acc}, ${vi.llvmElem} ${lv}, i32 ${k}`);
+                acc = nxt;
+              }
+              return acc;
+            }
+            if (mi) {
+              let acc = "poison";
+              for (let k = 0; k < mi.lanes; k++) {
+                const bv = this.h.emitBoolExpr(expr.args[k]!);
+                const nxt = this.h.fresh("mc");
+                this.h.emit(`${nxt} = insertelement ${mi.llvmVec} ${acc}, i1 ${bv}, i32 ${k}`);
+                acc = nxt;
+              }
+              return acc;
+            }
+          }
+          const callRes = this.h.emitUserFnCallSimd(expr.callee.name, expr.args);
+          if (callRes !== null) return callRes;
+        }
+
+        if (expr.callee.kind === "prop") {
+          const p = expr.callee.prop;
+          const obj = expr.callee.object;
+
+          // Static type methods: `T.zero()`, `T.splat(x)`, `T.load(src, i)`, `T.join(lo, hi)`
+          if (obj.kind === "ident" && ALL_SIMD_TYPES.has(obj.name)) {
+            if (p === "zero") return "zeroinitializer";
+            if (p === "splat" && expr.args.length === 1) {
+              if (vi) return this.emitSplatVal(this.emitScalarAsLane(expr.args[0]!, vi), vi);
+              if (mi) return this.emitSplatMask(this.h.emitBoolExpr(expr.args[0]!), mi);
+            }
+            if (p === "load" && vi && expr.args.length === 2) {
+              return this.emitLoad(vi, expr.args[0]!, expr.args[1]!);
+            }
+            if (p === "join" && vi && vi.halfName && expr.args.length === 2) {
+              const halfVi = getSimdVectorInfo(vi.halfName)!;
+              const lo = this.emitSimdExpr(expr.args[0]!, halfVi.name);
+              const hi = this.emitSimdExpr(expr.args[1]!, halfVi.name);
+              const mask = Array.from({ length: vi.lanes }, (_, k) => `i32 ${k}`).join(", ");
+              const r = this.h.fresh("sjoin");
+              this.h.emit(`${r} = shufflevector ${halfVi.llvmVec} ${lo}, ${halfVi.llvmVec} ${hi}, <${vi.lanes} x i32> <${mask}>`);
+              return r;
+            }
+          }
+
+          // Static two-dot: `T.load.pad(src, i, pad?)`
+          if (obj.kind === "prop" && obj.object.kind === "ident" && ALL_SIMD_TYPES.has(obj.object.name)) {
+            if (obj.prop === "load" && p === "pad" && vi && (expr.args.length === 2 || expr.args.length === 3)) {
+              return this.emitLoadPad(vi, expr.args[0]!, expr.args[1]!, expr.args[2]);
+            }
+          }
+
+          // Instance two-dot methods
+          if (obj.kind === "prop") {
+            const ns = obj.prop;
+            const recvExpr = obj.object;
+            const recvTy = this.inferType(recvExpr);
+            const rvi = recvTy ? getSimdVectorInfo(recvTy) : undefined;
+            if (rvi) {
+              if ((ns === "add" || ns === "sub") && p === "sat" && expr.args.length === 1) {
+                const a = this.emitSimdExpr(recvExpr, rvi.name);
+                const b = this.emitVecOrSplat(expr.args[0]!, rvi);
+                const sfx = llvmIntrinsicSuffix(rvi);
+                const intr = `@llvm.${rvi.isSigned ? "s" : "u"}${ns}.sat.${sfx}`;
+                this.h.declareIntrinsic(`declare ${rvi.llvmVec} ${intr}(${rvi.llvmVec}, ${rvi.llvmVec})`);
+                const r = this.h.fresh("ssat");
+                this.h.emit(`${r} = call ${rvi.llvmVec} ${intr}(${rvi.llvmVec} ${a}, ${rvi.llvmVec} ${b})`);
+                return r;
+              }
+              if (ns === "and" && p === "not" && expr.args.length === 1) {
+                const a = this.emitSimdExpr(recvExpr, rvi.name);
+                const b = this.emitVecOrSplat(expr.args[0]!, rvi);
+                const ones = this.emitSplatVal("-1", rvi);
+                const nb = this.h.fresh("snb");
+                const r = this.h.fresh("sandn");
+                this.h.emit(`${nb} = xor ${rvi.llvmVec} ${b}, ${ones}`);
+                this.h.emit(`${r} = and ${rvi.llvmVec} ${a}, ${nb}`);
+                return r;
+              }
+              if (ns === "shr" && p === "u" && expr.args.length === 1) {
+                const a = this.emitSimdExpr(recvExpr, rvi.name);
+                const sh = this.emitShiftAmountVec(expr.args[0]!, rvi);
+                const r = this.h.fresh("sshru");
+                this.h.emit(`${r} = lshr ${rvi.llvmVec} ${a}, ${sh}`);
+                return r;
+              }
+              if (ns === "zip" && (p === "lo" || p === "hi") && expr.args.length === 1) {
+                const a = this.emitSimdExpr(recvExpr, rvi.name);
+                const b = this.emitSimdExpr(expr.args[0]!, rvi.name);
+                const half = rvi.lanes / 2;
+                const base = p === "lo" ? 0 : half;
+                const idxs: string[] = [];
+                for (let k = 0; k < half; k++) {
+                  idxs.push(`i32 ${base + k}`, `i32 ${rvi.lanes + base + k}`);
+                }
+                const r = this.h.fresh("szip");
+                this.h.emit(`${r} = shufflevector ${rvi.llvmVec} ${a}, ${rvi.llvmVec} ${b}, <${rvi.lanes} x i32> <${idxs.join(", ")}>`);
+                return r;
+              }
+              if (ns === "unzip" && (p === "even" || p === "odd") && expr.args.length === 1) {
+                const a = this.emitSimdExpr(recvExpr, rvi.name);
+                const b = this.emitSimdExpr(expr.args[0]!, rvi.name);
+                const off = p === "even" ? 0 : 1;
+                const idxs = Array.from({ length: rvi.lanes }, (_, k) => `i32 ${k * 2 + off}`).join(", ");
+                const r = this.h.fresh("sunzip");
+                this.h.emit(`${r} = shufflevector ${rvi.llvmVec} ${a}, ${rvi.llvmVec} ${b}, <${rvi.lanes} x i32> <${idxs}>`);
+                return r;
+              }
+              if (ns === "to" && expr.args.length === 0 && vi) {
+                return this.emitCast(recvExpr, rvi, vi);
+              }
+              if (ns === "as" && expr.args.length === 0 && vi) {
+                const a = this.emitSimdExpr(recvExpr, rvi.name);
+                if (rvi.llvmVec === vi.llvmVec) return a;
+                const r = this.h.fresh("sbc");
+                this.h.emit(`${r} = bitcast ${rvi.llvmVec} ${a} to ${vi.llvmVec}`);
+                return r;
+              }
+            }
+          }
+
+          // Instance single-dot methods
+          const recvTy = this.inferType(obj);
+          const rvi = recvTy ? getSimdVectorInfo(recvTy) : undefined;
+          const rmi = recvTy ? getSimdMaskInfo(recvTy) : undefined;
+
+          if (rvi) {
+            if (p === "and" || p === "or" || p === "xor") {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const b = this.emitVecOrSplat(expr.args[0]!, rvi);
+              const r = this.h.fresh("sbw");
+              this.h.emit(`${r} = ${p} ${rvi.llvmVec} ${a}, ${b}`);
+              return r;
+            }
+            if (p === "not" && expr.args.length === 0) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const ones = this.emitSplatVal("-1", rvi);
+              const r = this.h.fresh("snot");
+              this.h.emit(`${r} = xor ${rvi.llvmVec} ${a}, ${ones}`);
+              return r;
+            }
+            if (p === "shl" && expr.args.length === 1) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const sh = this.emitShiftAmountVec(expr.args[0]!, rvi);
+              const r = this.h.fresh("sshl");
+              this.h.emit(`${r} = shl ${rvi.llvmVec} ${a}, ${sh}`);
+              return r;
+            }
+            if (p === "shr" && expr.args.length === 1) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const sh = this.emitShiftAmountVec(expr.args[0]!, rvi);
+              const r = this.h.fresh("sshr");
+              this.h.emit(`${r} = ${rvi.isSigned ? "ashr" : "lshr"} ${rvi.llvmVec} ${a}, ${sh}`);
+              return r;
+            }
+            if (p === "fma" && expr.args.length === 2) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const b = this.emitVecOrSplat(expr.args[0]!, rvi);
+              const c = this.emitVecOrSplat(expr.args[1]!, rvi);
+              const r = this.h.fresh("sfma");
+              if (rvi.isFloat) {
+                const intr = `@llvm.fma.${llvmIntrinsicSuffix(rvi)}`;
+                this.h.declareIntrinsic(`declare ${rvi.llvmVec} ${intr}(${rvi.llvmVec}, ${rvi.llvmVec}, ${rvi.llvmVec})`);
+                this.h.emit(`${r} = call ${rvi.llvmVec} ${intr}(${rvi.llvmVec} ${a}, ${rvi.llvmVec} ${b}, ${rvi.llvmVec} ${c})`);
+              } else {
+                const m = this.h.fresh("sfmam");
+                this.h.emit(`${m} = mul ${rvi.llvmVec} ${a}, ${b}`);
+                this.h.emit(`${r} = add ${rvi.llvmVec} ${m}, ${c}`);
+              }
+              return r;
+            }
+            if ((p === "min" || p === "max") && expr.args.length === 1) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const b = this.emitVecOrSplat(expr.args[0]!, rvi);
+              return this.emitPMinMax(a, b, rvi, p === "max");
+            }
+            if (p === "clamp" && expr.args.length === 2) {
+              const v = this.emitSimdExpr(obj, rvi.name);
+              const lo = this.emitVecOrSplat(expr.args[0]!, rvi);
+              const hi = this.emitVecOrSplat(expr.args[1]!, rvi);
+              const m1 = this.emitPMinMax(v, lo, rvi, true);
+              return this.emitPMinMax(m1, hi, rvi, false);
+            }
+            if (p === "abs" && expr.args.length === 0) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              if (!rvi.isSigned) return a;
+              const r = this.h.fresh("sabs");
+              const sfx = llvmIntrinsicSuffix(rvi);
+              if (rvi.isFloat) {
+                this.h.declareIntrinsic(`declare ${rvi.llvmVec} @llvm.fabs.${sfx}(${rvi.llvmVec})`);
+                this.h.emit(`${r} = call ${rvi.llvmVec} @llvm.fabs.${sfx}(${rvi.llvmVec} ${a})`);
+              } else {
+                this.h.declareIntrinsic(`declare ${rvi.llvmVec} @llvm.abs.${sfx}(${rvi.llvmVec}, i1)`);
+                this.h.emit(`${r} = call ${rvi.llvmVec} @llvm.abs.${sfx}(${rvi.llvmVec} ${a}, i1 false)`);
+              }
+              return r;
+            }
+            if (p === "sqrt" && expr.args.length === 0 && rvi.isFloat) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const sfx = llvmIntrinsicSuffix(rvi);
+              this.h.declareIntrinsic(`declare ${rvi.llvmVec} @llvm.sqrt.${sfx}(${rvi.llvmVec})`);
+              const r = this.h.fresh("ssqrt");
+              this.h.emit(`${r} = call ${rvi.llvmVec} @llvm.sqrt.${sfx}(${rvi.llvmVec} ${a})`);
+              return r;
+            }
+            if (p === "with" && expr.args.length === 2) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const k = this.h.emitI32Expr(expr.args[0]!);
+              const val = this.emitScalarAsLane(expr.args[1]!, rvi);
+              const r = this.h.fresh("swith");
+              this.h.emit(`${r} = insertelement ${rvi.llvmVec} ${a}, ${rvi.llvmElem} ${val}, i32 ${k}`);
+              return r;
+            }
+            if ((p === "lo" || p === "hi") && expr.args.length === 0 && rvi.halfName) {
+              const a = this.emitSimdExpr(obj, rvi.name);
+              const half = rvi.lanes / 2;
+              const base = p === "lo" ? 0 : half;
+              const idxs = Array.from({ length: half }, (_, k) => `i32 ${base + k}`).join(", ");
+              const r = this.h.fresh("shalf");
+              this.h.emit(`${r} = shufflevector ${rvi.llvmVec} ${a}, ${rvi.llvmVec} poison, <${half} x i32> <${idxs}>`);
+              return r;
+            }
+            if (p === "slide" && expr.args.length === 2) {
+              return this.emitSlide(rvi, obj, expr.args[0]!, expr.args[1]!);
+            }
+            if (p === "swizzle" && expr.args.length === 1 && rvi.name === "u8x16" && vi) {
+              return this.emitSwizzle(obj, expr.args[0]!, vi);
+            }
+          }
+
+          if (rmi) {
+            if (p === "select" && expr.args.length === 2 && vi) {
+              const m = this.emitSimdExpr(obj, rmi.name);
+              const a = this.emitVecOrSplat(expr.args[0]!, vi);
+              const b = this.emitVecOrSplat(expr.args[1]!, vi);
+              const r = this.h.fresh("ssel");
+              this.h.emit(`${r} = select ${rmi.llvmVec} ${m}, ${vi.llvmVec} ${a}, ${vi.llvmVec} ${b}`);
+              return r;
+            }
+            if (p === "with" && expr.args.length === 2) {
+              const m = this.emitSimdExpr(obj, rmi.name);
+              const k = this.h.emitI32Expr(expr.args[0]!);
+              const bv = this.h.emitBoolExpr(expr.args[1]!);
+              const r = this.h.fresh("mwith");
+              this.h.emit(`${r} = insertelement ${rmi.llvmVec} ${m}, i1 ${bv}, i32 ${k}`);
+              return r;
+            }
+            if ((p === "lo" || p === "hi") && expr.args.length === 0 && rmi.halfName) {
+              const m = this.emitSimdExpr(obj, rmi.name);
+              const half = rmi.lanes / 2;
+              const base = p === "lo" ? 0 : half;
+              const idxs = Array.from({ length: half }, (_, k) => `i32 ${base + k}`).join(", ");
+              const r = this.h.fresh("mhalf");
+              this.h.emit(`${r} = shufflevector ${rmi.llvmVec} ${m}, ${rmi.llvmVec} poison, <${half} x i32> <${idxs}>`);
+              return r;
+            }
+          }
+        }
+        break;
+      }
+    }
+    throw new Error(`LLVM SIMD: unsupported expression kind '${expr.kind}' for type '${ty}'`);
+  }
+
+  private emitShiftAmountVec(arg: Expr, vi: SimdVectorInfo): string {
+    const raw = this.emitVecOrSplat(arg, vi);
+    const mask = this.emitSplatVal(String(vi.elemBits - 1), vi);
+    const r = this.h.fresh("shv");
+    this.h.emit(`${r} = and ${vi.llvmVec} ${raw}, ${mask}`);
+    return r;
+  }
+
+  private emitLoad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr): string {
+    const { dpReg, lenReg } = this.h.emitBufPtrLen(srcExpr);
+    const idx = this.h.emitI32Expr(idxExpr);
+    const ge0 = this.h.fresh("sl_ge0");
+    const end = this.h.fresh("sl_end");
+    const leLen = this.h.fresh("sl_le");
+    const ok = this.h.fresh("sl_ok");
+    const okLbl = this.h.freshLabel("sl_ok");
+    const trapLbl = this.h.freshLabel("sl_oob");
+    this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
+    this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
+    this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
+    this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
+    this.h.emitTerm(`br i1 ${ok}, label %${okLbl}, label %${trapLbl}`);
+    this.h.label(trapLbl);
+    this.h.emitOobTrap();
+    this.h.label(okLbl);
+    const ptr = this.h.fresh("sl_p");
+    const res = this.h.fresh("sl_v");
+    this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+    this.h.emit(`${res} = load ${vi.llvmVec}, ptr ${ptr}, align 1`);
+    return res;
+  }
+
+  private emitLoadPad(vi: SimdVectorInfo, srcExpr: Expr, idxExpr: Expr, padExpr?: Expr): string {
+    const { dpReg, lenReg } = this.h.emitBufPtrLen(srcExpr);
+    const idx = this.h.emitI32Expr(idxExpr);
+    const padVec = padExpr ? this.emitSplatVal(this.emitScalarAsLane(padExpr, vi), vi) : "zeroinitializer";
+    const slot = this.h.allocaSlot(vi.llvmVec, "slp_", vi.totalBytes);
+    const ge0 = this.h.fresh("slp_ge0");
+    const end = this.h.fresh("slp_end");
+    const leLen = this.h.fresh("slp_le");
+    const fastOk = this.h.fresh("slp_fast");
+    const fastLbl = this.h.freshLabel("slp_fast");
+    const tailLbl = this.h.freshLabel("slp_tail");
+    const copyLbl = this.h.freshLabel("slp_copy");
+    const doneLbl = this.h.freshLabel("slp_done");
+
+    this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
+    this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
+    this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
+    this.h.emit(`${fastOk} = and i1 ${ge0}, ${leLen}`);
+    this.h.emitTerm(`br i1 ${fastOk}, label %${fastLbl}, label %${tailLbl}`);
+
+    this.h.label(fastLbl);
+    const fp = this.h.fresh("slp_fp");
+    const fv = this.h.fresh("slp_fv");
+    this.h.emit(`${fp} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+    this.h.emit(`${fv} = load ${vi.llvmVec}, ptr ${fp}, align 1`);
+    this.h.emit(`store ${vi.llvmVec} ${fv}, ptr ${slot}, align ${vi.totalBytes}`);
+    this.h.emitTerm(`br label %${doneLbl}`);
+
+    this.h.label(tailLbl);
+    this.h.emit(`store ${vi.llvmVec} ${padVec}, ptr ${slot}, align ${vi.totalBytes}`);
+    // Safe bounded copy for 0 <= idx < len: rem = min(len - idx, N)
+    const ltLen = this.h.fresh("slp_ltl");
+    const hasSome = this.h.fresh("slp_has");
+    this.h.emit(`${ltLen} = icmp slt i32 ${idx}, ${lenReg}`);
+    this.h.emit(`${hasSome} = and i1 ${ge0}, ${ltLen}`);
+    this.h.emitTerm(`br i1 ${hasSome}, label %${copyLbl}, label %${doneLbl}`);
+
+    this.h.label(copyLbl);
+    const rem0 = this.h.fresh("slp_rem0");
+    const gtN = this.h.fresh("slp_gtn");
+    const rem = this.h.fresh("slp_rem");
+    const nBytes32 = this.h.fresh("slp_nb32");
+    const nBytes64 = this.h.fresh("slp_nb64");
+    const srcP = this.h.fresh("slp_sp");
+    this.h.emit(`${rem0} = sub i32 ${lenReg}, ${idx}`);
+    this.h.emit(`${gtN} = icmp sgt i32 ${rem0}, ${vi.lanes}`);
+    this.h.emit(`${rem} = select i1 ${gtN}, i32 ${vi.lanes}, i32 ${rem0}`);
+    this.h.emit(`${nBytes32} = mul i32 ${rem}, ${vi.elemBytes}`);
+    this.h.emit(`${nBytes64} = zext i32 ${nBytes32} to i64`);
+    this.h.emit(`${srcP} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+    this.h.declareIntrinsic(`declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)`);
+    this.h.emit(`call void @llvm.memcpy.p0.p0.i64(ptr align 1 ${slot}, ptr align 1 ${srcP}, i64 ${nBytes64}, i1 false)`);
+    this.h.emitTerm(`br label %${doneLbl}`);
+
+    this.h.label(doneLbl);
+    const out = this.h.fresh("slp_out");
+    this.h.emit(`${out} = load ${vi.llvmVec}, ptr ${slot}, align ${vi.totalBytes}`);
+    return out;
+  }
+
+  private emitSlide(vi: SimdVectorInfo, aExpr: Expr, bExpr: Expr, kExpr: Expr): string {
+    const a = this.emitSimdExpr(aExpr, vi.name);
+    const b = this.emitSimdExpr(bExpr, vi.name);
+    if (kExpr.kind === "int" && Number.isInteger(kExpr.value) && kExpr.value >= 0 && kExpr.value <= vi.lanes) {
+      const k = kExpr.value;
+      const idxs = Array.from({ length: vi.lanes }, (_, j) => `i32 ${k + j}`).join(", ");
+      const r = this.h.fresh("sslide");
+      this.h.emit(`${r} = shufflevector ${vi.llvmVec} ${a}, ${vi.llvmVec} ${b}, <${vi.lanes} x i32> <${idxs}>`);
+      return r;
+    }
+    const k = this.h.emitI32Expr(kExpr);
+    const kPos0 = this.h.fresh("sk_p0");
+    const kPos = this.h.fresh("sk_p");
+    const kLe = this.h.fresh("sk_le");
+    const kClamped = this.h.fresh("sk_cl");
+    this.h.emit(`${kPos0} = icmp slt i32 ${k}, 0`);
+    this.h.emit(`${kPos} = select i1 ${kPos0}, i32 0, i32 ${k}`);
+    this.h.emit(`${kLe} = icmp sgt i32 ${kPos}, ${vi.lanes}`);
+    this.h.emit(`${kClamped} = select i1 ${kLe}, i32 ${vi.lanes}, i32 ${kPos}`);
+    const buf = this.h.allocaSlot(`[2 x ${vi.llvmVec}]`, "sslbuf_", vi.totalBytes);
+    const p1 = this.h.fresh("sslp1");
+    this.h.emit(`store ${vi.llvmVec} ${a}, ptr ${buf}, align ${vi.totalBytes}`);
+    this.h.emit(`${p1} = getelementptr inbounds ${vi.llvmVec}, ptr ${buf}, i32 1`);
+    this.h.emit(`store ${vi.llvmVec} ${b}, ptr ${p1}, align ${vi.totalBytes}`);
+    const pOut = this.h.fresh("sslpo");
+    const res = this.h.fresh("sslres");
+    this.h.emit(`${pOut} = getelementptr inbounds ${vi.llvmElem}, ptr ${buf}, i32 ${kClamped}`);
+    this.h.emit(`${res} = load ${vi.llvmVec}, ptr ${pOut}, align 1`);
+    return res;
+  }
+
+  private emitSwizzle(lutExpr: Expr, idxExpr: Expr, dstVi: SimdVectorInfo): string {
+    const lut = this.emitSimdExpr(lutExpr, "u8x16");
+    const idx = this.emitSimdExpr(idxExpr, dstVi.name);
+    // Portable exact swizzle: idx[j] < 16 ? lut[idx[j]] : 0 (zero UB, works on x86/ARM/-mno-ssse3!)
+    const lutSlot = this.h.allocaSlot("<16 x i8>", "swz_lut_", 16);
+    this.h.emit(`store <16 x i8> ${lut}, ptr ${lutSlot}, align 16`);
+    let acc = "zeroinitializer";
+    for (let j = 0; j < dstVi.lanes; j++) {
+      const iv = this.h.fresh("swz_i");
+      const ok = this.h.fresh("swz_ok");
+      const cl = this.h.fresh("swz_cl");
+      const cl32 = this.h.fresh("swz_c32");
+      const ep = this.h.fresh("swz_ep");
+      const lv = this.h.fresh("swz_lv");
+      const rv = this.h.fresh("swz_rv");
+      const nxt = this.h.fresh("swz_v");
+      this.h.emit(`${iv} = extractelement ${dstVi.llvmVec} ${idx}, i32 ${j}`);
+      this.h.emit(`${ok} = icmp ult i8 ${iv}, 16`);
+      this.h.emit(`${cl} = select i1 ${ok}, i8 ${iv}, i8 0`);
+      this.h.emit(`${cl32} = zext i8 ${cl} to i32`);
+      this.h.emit(`${ep} = getelementptr inbounds i8, ptr ${lutSlot}, i32 ${cl32}`);
+      this.h.emit(`${lv} = load i8, ptr ${ep}, align 1`);
+      this.h.emit(`${rv} = select i1 ${ok}, i8 ${lv}, i8 0`);
+      this.h.emit(`${nxt} = insertelement ${dstVi.llvmVec} ${acc}, i8 ${rv}, i32 ${j}`);
+      acc = nxt;
+    }
+    return acc;
+  }
+
+  private emitCast(srcExpr: Expr, src: SimdVectorInfo, dst: SimdVectorInfo): string {
+    const a = this.emitSimdExpr(srcExpr, src.name);
+    if (src.name === dst.name) return a;
+    if (src.llvmVec === dst.llvmVec) return a; // u8x16 -> i8x16 etc.
+    const r = this.h.fresh("scast");
+    if (src.isFloat && dst.isFloat) {
+      this.h.emit(`${r} = ${dst.elemBits > src.elemBits ? "fpext" : "fptrunc"} ${src.llvmVec} ${a} to ${dst.llvmVec}`);
+      return r;
+    }
+    if (!src.isFloat && dst.isFloat) {
+      this.h.emit(`${r} = ${src.isSigned ? "sitofp" : "uitofp"} ${src.llvmVec} ${a} to ${dst.llvmVec}`);
+      return r;
+    }
+    if (src.isFloat && !dst.isFloat) {
+      const dstSfx = llvmIntrinsicSuffix(dst);
+      const srcSfx = llvmIntrinsicSuffix(src);
+      const intr = `@llvm.${dst.isSigned ? "fptosi" : "fptoui"}.sat.${dstSfx}.${srcSfx}`;
+      this.h.declareIntrinsic(`declare ${dst.llvmVec} ${intr}(${src.llvmVec})`);
+      this.h.emit(`${r} = call ${dst.llvmVec} ${intr}(${src.llvmVec} ${a})`);
+      return r;
+    }
+    // Int -> Int
+    if (dst.elemBits > src.elemBits) {
+      this.h.emit(`${r} = ${src.isSigned ? "sext" : "zext"} ${src.llvmVec} ${a} to ${dst.llvmVec}`);
+    } else {
+      this.h.emit(`${r} = trunc ${src.llvmVec} ${a} to ${dst.llvmVec}`);
+    }
+    return r;
+  }
+
+  /** Emits `v.store(dst, i)` or `v.store.part(dst, i, count)`. Returns true if handled. */
+  tryEmitVoidStore(expr: Expr): boolean {
+    if (expr.kind !== "call" || expr.callee.kind !== "prop" || expr.namedArgs.length > 0) return false;
+    const p = expr.callee.prop;
+    // `v.store(dst, i)`
+    if (p === "store" && expr.args.length === 2) {
+      const rt = this.inferType(expr.callee.object);
+      const vi = rt ? getSimdVectorInfo(rt) : undefined;
+      if (!vi) return false;
+      const vec = this.emitSimdExpr(expr.callee.object, vi.name);
+      const { dpReg, lenReg } = this.h.emitBufPtrLen(expr.args[0]!);
+      const idx = this.h.emitI32Expr(expr.args[1]!);
+      const ge0 = this.h.fresh("ss_ge0");
+      const end = this.h.fresh("ss_end");
+      const leLen = this.h.fresh("ss_le");
+      const ok = this.h.fresh("ss_ok");
+      const okLbl = this.h.freshLabel("ss_ok");
+      const trapLbl = this.h.freshLabel("ss_oob");
+      this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
+      this.h.emit(`${end} = add i32 ${idx}, ${vi.lanes}`);
+      this.h.emit(`${leLen} = icmp sle i32 ${end}, ${lenReg}`);
+      this.h.emit(`${ok} = and i1 ${ge0}, ${leLen}`);
+      this.h.emitTerm(`br i1 ${ok}, label %${okLbl}, label %${trapLbl}`);
+      this.h.label(trapLbl);
+      this.h.emitOobTrap();
+      this.h.label(okLbl);
+      const ptr = this.h.fresh("ss_p");
+      this.h.emit(`${ptr} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+      this.h.emit(`store ${vi.llvmVec} ${vec}, ptr ${ptr}, align 1`);
+      return true;
+    }
+    // `v.store.part(dst, i, count)`
+    if (p === "part" && expr.callee.object.kind === "prop" && expr.callee.object.prop === "store" && expr.args.length === 3) {
+      const rt = this.inferType(expr.callee.object.object);
+      const vi = rt ? getSimdVectorInfo(rt) : undefined;
+      if (!vi) return false;
+      const vec = this.emitSimdExpr(expr.callee.object.object, vi.name);
+      const { dpReg, lenReg } = this.h.emitBufPtrLen(expr.args[0]!);
+      const idx = this.h.emitI32Expr(expr.args[1]!);
+      const cntRaw = this.h.emitI32Expr(expr.args[2]!);
+      const slot = this.h.allocaSlot(vi.llvmVec, "ssp_", vi.totalBytes);
+      this.h.emit(`store ${vi.llvmVec} ${vec}, ptr ${slot}, align ${vi.totalBytes}`);
+
+      // n = min(max(cntRaw, 0), N, max(len - idx, 0)) if idx >= 0 else 0
+      const ge0 = this.h.fresh("ssp_ge0");
+      const ltLen = this.h.fresh("ssp_ltl");
+      const cGt0 = this.h.fresh("ssp_cg0");
+      const can = this.h.fresh("ssp_can1");
+      const can2 = this.h.fresh("ssp_can2");
+      const writeLbl = this.h.freshLabel("ssp_wr");
+      const doneLbl = this.h.freshLabel("ssp_done");
+      this.h.emit(`${ge0} = icmp sge i32 ${idx}, 0`);
+      this.h.emit(`${ltLen} = icmp slt i32 ${idx}, ${lenReg}`);
+      this.h.emit(`${cGt0} = icmp sgt i32 ${cntRaw}, 0`);
+      this.h.emit(`${can} = and i1 ${ge0}, ${ltLen}`);
+      this.h.emit(`${can2} = and i1 ${can}, ${cGt0}`);
+      this.h.emitTerm(`br i1 ${can2}, label %${writeLbl}, label %${doneLbl}`);
+
+      this.h.label(writeLbl);
+      const c1Gt = this.h.fresh("ssp_c1g");
+      const c1 = this.h.fresh("ssp_c1");
+      const rem = this.h.fresh("ssp_rem");
+      const c2Gt = this.h.fresh("ssp_c2g");
+      const n = this.h.fresh("ssp_n");
+      const nb32 = this.h.fresh("ssp_nb32");
+      const nb64 = this.h.fresh("ssp_nb64");
+      const dstP = this.h.fresh("ssp_dp");
+      this.h.emit(`${c1Gt} = icmp sgt i32 ${cntRaw}, ${vi.lanes}`);
+      this.h.emit(`${c1} = select i1 ${c1Gt}, i32 ${vi.lanes}, i32 ${cntRaw}`);
+      this.h.emit(`${rem} = sub i32 ${lenReg}, ${idx}`);
+      this.h.emit(`${c2Gt} = icmp sgt i32 ${c1}, ${rem}`);
+      this.h.emit(`${n} = select i1 ${c2Gt}, i32 ${rem}, i32 ${c1}`);
+      this.h.emit(`${nb32} = mul i32 ${n}, ${vi.elemBytes}`);
+      this.h.emit(`${nb64} = zext i32 ${nb32} to i64`);
+      this.h.emit(`${dstP} = getelementptr inbounds ${vi.llvmElem}, ptr ${dpReg}, i32 ${idx}`);
+      this.h.declareIntrinsic(`declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)`);
+      this.h.emit(`call void @llvm.memcpy.p0.p0.i64(ptr align 1 ${dstP}, ptr align 1 ${slot}, i64 ${nb64}, i1 false)`);
+      this.h.emitTerm(`br label %${doneLbl}`);
+
+      this.h.label(doneLbl);
+      return true;
+    }
+    return false;
+  }
+
+  /** Emits scalar `i1` bool result from a SIMD mask op (`m.any()`, `m.all()`, `m.none()`, `m[k]`). */
+  tryEmitScalarBool(expr: Expr): string | null {
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const ot = this.inferType(expr.object);
+      const mi = ot ? getSimdMaskInfo(ot) : undefined;
+      if (!mi) return null;
+      const m = this.emitSimdExpr(expr.object, mi.name);
+      const k = this.h.emitI32Expr(expr.index);
+      const r = this.h.fresh("mlane");
+      this.h.emit(`${r} = extractelement ${mi.llvmVec} ${m}, i32 ${k}`);
+      return r;
+    }
+    if (expr.kind === "call" && expr.callee.kind === "prop" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+      const ot = this.inferType(expr.callee.object);
+      const mi = ot ? getSimdMaskInfo(ot) : undefined;
+      if (!mi) return null;
+      const p = expr.callee.prop;
+      if (p !== "any" && p !== "all" && p !== "none") return null;
+      const m = this.emitSimdExpr(expr.callee.object, mi.name);
+      const rawTy = `i${mi.lanes}`;
+      const bm = this.h.fresh("mbm");
+      const r = this.h.fresh("mchk");
+      this.h.emit(`${bm} = bitcast ${mi.llvmVec} ${m} to ${rawTy}`);
+      if (p === "any") this.h.emit(`${r} = icmp ne ${rawTy} ${bm}, 0`);
+      else if (p === "none") this.h.emit(`${r} = icmp eq ${rawTy} ${bm}, 0`);
+      else this.h.emit(`${r} = icmp eq ${rawTy} ${bm}, -1`);
+      return r;
+    }
+    return null;
+  }
+
+  /** Emits scalar `i64` result from integer SIMD reductions / mask queries (`.count()`, `.bitmask()`, `.first()`, int `.sum()`). */
+  tryEmitScalarI64(expr: Expr): string | null {
+    if (expr.kind === "call" && expr.callee.kind === "prop" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+      const ot = this.inferType(expr.callee.object);
+      if (!ot) return null;
+      const p = expr.callee.prop;
+      const mi = getSimdMaskInfo(ot);
+      if (mi) {
+        if (p === "bitmask") {
+          const m = this.emitSimdExpr(expr.callee.object, mi.name);
+          return this.emitMaskBitmaskI64(m, mi);
+        }
+        if (p === "count") {
+          const m = this.emitSimdExpr(expr.callee.object, mi.name);
+          const bm = this.emitMaskBitmaskI64(m, mi);
+          this.h.declareIntrinsic(`declare i64 @llvm.ctpop.i64(i64)`);
+          const r = this.h.fresh("mcnt");
+          this.h.emit(`${r} = call i64 @llvm.ctpop.i64(i64 ${bm})`);
+          return r;
+        }
+        if (p === "first") {
+          const m = this.emitSimdExpr(expr.callee.object, mi.name);
+          const bm = this.emitMaskBitmaskI64(m, mi);
+          this.h.declareIntrinsic(`declare i64 @llvm.cttz.i64(i64, i1 immarg)`);
+          const isZ = this.h.fresh("mfz");
+          const tz = this.h.fresh("mftz");
+          const r = this.h.fresh("mfirst");
+          this.h.emit(`${isZ} = icmp eq i64 ${bm}, 0`);
+          this.h.emit(`${tz} = call i64 @llvm.cttz.i64(i64 ${bm}, i1 true)`);
+          this.h.emit(`${r} = select i1 ${isZ}, i64 -1, i64 ${tz}`);
+          return r;
+        }
+      }
+      const vi = getSimdVectorInfo(ot);
+      if (vi && !vi.isFloat && p === "sum") {
+        const v = this.emitSimdExpr(expr.callee.object, vi.name);
+        const w = this.h.fresh("sw64");
+        const r = this.h.fresh("ssum");
+        this.h.emit(`${w} = ${vi.isSigned ? "sext" : "zext"} ${vi.llvmVec} ${v} to <${vi.lanes} x i64>`);
+        this.h.declareIntrinsic(`declare i64 @llvm.vector.reduce.add.v${vi.lanes}i64(<${vi.lanes} x i64>)`);
+        this.h.emit(`${r} = call i64 @llvm.vector.reduce.add.v${vi.lanes}i64(<${vi.lanes} x i64> ${w})`);
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /** Emits scalar `double` result from any numeric SIMD query (`v[k]`, `v.sum()`, `v.min()`, `v.max()`, `m.count()`, `m.bitmask()`, `m.first()`). */
+  tryEmitScalarNum(expr: Expr): string | null {
+    if (expr.kind === "index" && expr.index.kind !== "range") {
+      const ot = this.inferType(expr.object);
+      const vi = ot ? getSimdVectorInfo(ot) : undefined;
+      if (!vi) return null;
+      const v = this.emitSimdExpr(expr.object, vi.name);
+      const k = this.h.emitI32Expr(expr.index);
+      const lane = this.h.fresh("vlane");
+      this.h.emit(`${lane} = extractelement ${vi.llvmVec} ${v}, i32 ${k}`);
+      return this.emitLaneToDouble(lane, vi);
+    }
+    if (expr.kind === "call" && expr.callee.kind === "prop" && expr.args.length === 0 && expr.namedArgs.length === 0) {
+      const ot = this.inferType(expr.callee.object);
+      if (!ot) return null;
+      const p = expr.callee.prop;
+      const mi = getSimdMaskInfo(ot);
+      if (mi && (p === "count" || p === "bitmask" || p === "first")) {
+        const i64v = this.tryEmitScalarI64(expr)!;
+        const d = this.h.fresh("m2d");
+        this.h.emit(`${d} = ${p === "bitmask" ? "uitofp" : "sitofp"} i64 ${i64v} to double`);
+        return d;
+      }
+      const vi = getSimdVectorInfo(ot);
+      if (vi) {
+        if (p === "sum") {
+          if (!vi.isFloat) {
+            const i64v = this.tryEmitScalarI64(expr)!;
+            const d = this.h.fresh("s2d");
+            this.h.emit(`${d} = sitofp i64 ${i64v} to double`);
+            return d;
+          }
+          // Deterministic left-to-right f64 sum for bit-exact parity with WASM & Simulator
+          const v = this.emitSimdExpr(expr.callee.object, vi.name);
+          let acc = "";
+          for (let k = 0; k < vi.lanes; k++) {
+            const l = this.h.fresh("fsl");
+            this.h.emit(`${l} = extractelement ${vi.llvmVec} ${v}, i32 ${k}`);
+            const ld = this.emitLaneToDouble(l, vi);
+            if (k === 0) {
+              acc = ld;
+            } else {
+              const nxt = this.h.fresh("fsa");
+              this.h.emit(`${nxt} = fadd double ${acc}, ${ld}`);
+              acc = nxt;
+            }
+          }
+          return acc;
+        }
+        if (p === "min" || p === "max") {
+          const v = this.emitSimdExpr(expr.callee.object, vi.name);
+          const isMax = p === "max";
+          let acc = this.h.fresh("hrm0");
+          this.h.emit(`${acc} = extractelement ${vi.llvmVec} ${v}, i32 0`);
+          for (let k = 1; k < vi.lanes; k++) {
+            const l = this.h.fresh("hrml");
+            const cmp = this.h.fresh("hrmc");
+            const nxt = this.h.fresh("hrmn");
+            this.h.emit(`${l} = extractelement ${vi.llvmVec} ${v}, i32 ${k}`);
+            if (vi.isFloat) {
+              if (isMax) {
+                this.h.emit(`${cmp} = fcmp olt ${vi.llvmElem} ${acc}, ${l}`);
+                this.h.emit(`${nxt} = select i1 ${cmp}, ${vi.llvmElem} ${l}, ${vi.llvmElem} ${acc}`);
+              } else {
+                this.h.emit(`${cmp} = fcmp olt ${vi.llvmElem} ${l}, ${acc}`);
+                this.h.emit(`${nxt} = select i1 ${cmp}, ${vi.llvmElem} ${l}, ${vi.llvmElem} ${acc}`);
+              }
+            } else {
+              const pred = vi.isSigned ? (isMax ? "sgt" : "slt") : (isMax ? "ugt" : "ult");
+              this.h.emit(`${cmp} = icmp ${pred} ${vi.llvmElem} ${l}, ${acc}`);
+              this.h.emit(`${nxt} = select i1 ${cmp}, ${vi.llvmElem} ${l}, ${vi.llvmElem} ${acc}`);
+            }
+            acc = nxt;
+          }
+          return this.emitLaneToDouble(acc, vi);
+        }
+      }
+    }
+    return null;
+  }
+}
