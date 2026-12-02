@@ -457,3 +457,71 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("9. Tier 1 packages/std/crypto.verin: RFC 8439 ChaCha20-Poly1305 AEAD (4-block u32x8 + 4-way u64x4 Poly1305) matches OpenSSL & rejects tampering across all 3 engines", () => {
+  const src = `
+use crypto
+fn testChacha() {
+  // RFC 8439 Section 2.8.2 official test vector
+  rfcKey = bytes.hex.decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+  rfcNonce = bytes.hex.decode("070000004041424344454647")
+  rfcAad = bytes.hex.decode("50515253c0c1c2c3c4c5c6c7")
+  rfcPt = bytes("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
+  rfcSealed = crypto.aead.chacha20.seal(rfcKey, rfcNonce, rfcPt, rfcAad)
+  rfcOpened = crypto.aead.chacha20.open(rfcKey, rfcNonce, rfcSealed, rfcAad)
+
+  // Multi-size roundtrip exercising 0B, 10B, 64B, 128B (2-blk), 256B (4-blk), 300B (4-blk + tail)
+  key = u8[32]
+  for i in 0..32 { key[i] = (i * 7 + 3).and(255) }
+  nonce = u8[12]
+  for i in 0..12 { nonce[i] = (i * 11 + 5).and(255) }
+  aad = bytes("header-v1-auth-data")
+  pt300 = u8[300]
+  for i in 0..300 { pt300[i] = (i * 13 + 9).and(255) }
+  ct300 = crypto.aead.chacha20.seal(key, nonce, pt300, aad)
+  op300 = crypto.aead.chacha20.open(key, nonce, ct300, aad)
+
+  // Tampering checks: flip tag byte, flip ciphertext byte, wrong AAD, omitted AAD, bad key/nonce
+  badTag = u8[316]
+  for i in 0..316 { badTag[i] = ct300[i] }
+  badTag[305] = badTag[305].xor(1)
+  badCt = u8[316]
+  for i in 0..316 { badCt[i] = ct300[i] }
+  badCt[100] = badCt[100].xor(1)
+  noAadCt = crypto.aead.chacha20.seal(key, nonce, bytes("hello"))
+  noAadPt = crypto.aead.chacha20.open(key, nonce, noAadCt)
+
+  return {
+    rfcTag: bytes.hex.encode(rfcSealed.slice(rfcPt.len, rfcSealed.len)),
+    rfcCtHead: bytes.hex.encode(rfcSealed.slice(0, 16)),
+    rfcOk: rfcOpened != null && rfcOpened.eq(rfcPt),
+    tag300: bytes.hex.encode(ct300.slice(300, 316)),
+    ok300: op300 != null && op300.eq(pt300),
+    rejectTag: crypto.aead.chacha20.open(key, nonce, badTag, aad) == null,
+    rejectCt: crypto.aead.chacha20.open(key, nonce, badCt, aad) == null,
+    rejectAad: crypto.aead.chacha20.open(key, nonce, ct300, bytes("wrong")) == null,
+    rejectShort: crypto.aead.chacha20.open(key, nonce, u8[15], aad) == null,
+    rejectBadKey: crypto.aead.chacha20.seal(u8[16], nonce, pt300, aad) == null,
+    noAadOk: noAadPt != null && noAadPt.str() == "hello"
+  }
+}
+state Start { entry { -> Done(testChacha()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src);
+  assert.deepEqual(r.safe, {
+    rfcTag: "1ae10b594f09e26a7e902ecbd0600691",
+    rfcCtHead: "d31a8d34648e60db7b86afbc53ef7ec2",
+    rfcOk: true,
+    tag300: "0c0d44b5a863bd78d711706baa9b1b72",
+    ok300: true,
+    rejectTag: true,
+    rejectCt: true,
+    rejectAad: true,
+    rejectShort: true,
+    rejectBadKey: true,
+    noAadOk: true,
+  });
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});

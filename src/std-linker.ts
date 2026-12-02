@@ -420,6 +420,8 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "crypto.base64Decode": { mod: "encoding", fn: "base64DecodeStr", minArgs: 1, maxArgs: 1 },
   "crypto.blake3": { mod: "crypto", fn: "blake3", minArgs: 1, maxArgs: 1 },
   "crypto.blake3.bytes": { mod: "crypto", fn: "blake3Bytes", minArgs: 1, maxArgs: 1 },
+  "crypto.aead.chacha20.seal": { mod: "crypto", fn: "chacha20Seal", minArgs: 3, maxArgs: 4 },
+  "crypto.aead.chacha20.open": { mod: "crypto", fn: "chacha20Open", minArgs: 3, maxArgs: 4 },
   "crypto.hmac.sha256": { mod: "crypto", fn: "hmacSha256", minArgs: 2, maxArgs: 2 },
   "crypto.hmacSha256": { mod: "crypto", fn: "hmacSha256", minArgs: 2, maxArgs: 2 },
   "crypto.hmac.sha512": { mod: "crypto", fn: "hmacSha512", minArgs: 2, maxArgs: 2 },

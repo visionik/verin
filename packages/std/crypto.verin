@@ -1007,3 +1007,447 @@ export pure fn blake3(input: any): str {
   }
   return bytesToHex(blake3Bytes(data))
 }
+
+/// 4-block (256B) interleaved `u32x8` + 1-block `u32x4` SIMD ChaCha20 stream cipher (RFC 8439).
+pure fn chacha20Xor(key: bytes, ctrInit: int, nonce: bytes, inp: bytes, out: bytes, n: int) {
+  if n <= 0 || key.len < 32 || nonce.len < 12 || inp.len < n || out.len < n { return }
+  k0: u32x4 = u32x4(1634760805, 857760878, 2036477234, 1797285236)
+  k1: u32x4 = u8x16.load(key, 0).as.u32x4()
+  k2: u32x4 = u8x16.load(key, 16).as.u32x4()
+  nv: u32x4 = u8x16.load.pad(nonce, 0).as.u32x4()
+  nw0 = nv[0]; nw1 = nv[1]; nw2 = nv[2]
+
+  pos = 0
+  ctr = ctrInit
+
+  // 4-block (256-byte) interleaved 256-bit u32x8 SIMD loop (zero transposes!)
+  if n >= 128 {
+    s0: u32x8 = u32x8.join(k0, k0)
+    s1: u32x8 = u32x8.join(k1, k1)
+    s2: u32x8 = u32x8.join(k2, k2)
+    while pos + 256 <= n {
+      s3a: u32x8 = u32x8(ctr, nw0, nw1, nw2, ctr + 1, nw0, nw1, nw2)
+      s3b: u32x8 = u32x8(ctr + 2, nw0, nw1, nw2, ctr + 3, nw0, nw1, nw2)
+      a0: u32x8 = s0; a1: u32x8 = s1; a2: u32x8 = s2; a3: u32x8 = s3a
+      b0: u32x8 = s0; b1: u32x8 = s1; b2: u32x8 = s2; b3: u32x8 = s3b
+      for rd in 0..10 {
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(16).or(a3.shr.u(16))
+        b0 = b0 + b1; b3 = b3.xor(b0); b3 = b3.shl(16).or(b3.shr.u(16))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(12).or(a1.shr.u(20))
+        b2 = b2 + b3; b1 = b1.xor(b2); b1 = b1.shl(12).or(b1.shr.u(20))
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(8).or(a3.shr.u(24))
+        b0 = b0 + b1; b3 = b3.xor(b0); b3 = b3.shl(8).or(b3.shr.u(24))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(7).or(a1.shr.u(25))
+        b2 = b2 + b3; b1 = b1.xor(b2); b1 = b1.shl(7).or(b1.shr.u(25))
+
+        a1 = u32x8.join(a1.lo().slide(a1.lo(), 1), a1.hi().slide(a1.hi(), 1))
+        a2 = u32x8.join(a2.lo().slide(a2.lo(), 2), a2.hi().slide(a2.hi(), 2))
+        a3 = u32x8.join(a3.lo().slide(a3.lo(), 3), a3.hi().slide(a3.hi(), 3))
+        b1 = u32x8.join(b1.lo().slide(b1.lo(), 1), b1.hi().slide(b1.hi(), 1))
+        b2 = u32x8.join(b2.lo().slide(b2.lo(), 2), b2.hi().slide(b2.hi(), 2))
+        b3 = u32x8.join(b3.lo().slide(b3.lo(), 3), b3.hi().slide(b3.hi(), 3))
+
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(16).or(a3.shr.u(16))
+        b0 = b0 + b1; b3 = b3.xor(b0); b3 = b3.shl(16).or(b3.shr.u(16))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(12).or(a1.shr.u(20))
+        b2 = b2 + b3; b1 = b1.xor(b2); b1 = b1.shl(12).or(b1.shr.u(20))
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(8).or(a3.shr.u(24))
+        b0 = b0 + b1; b3 = b3.xor(b0); b3 = b3.shl(8).or(b3.shr.u(24))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(7).or(a1.shr.u(25))
+        b2 = b2 + b3; b1 = b1.xor(b2); b1 = b1.shl(7).or(b1.shr.u(25))
+
+        a1 = u32x8.join(a1.lo().slide(a1.lo(), 3), a1.hi().slide(a1.hi(), 3))
+        a2 = u32x8.join(a2.lo().slide(a2.lo(), 2), a2.hi().slide(a2.hi(), 2))
+        a3 = u32x8.join(a3.lo().slide(a3.lo(), 1), a3.hi().slide(a3.hi(), 1))
+        b1 = u32x8.join(b1.lo().slide(b1.lo(), 3), b1.hi().slide(b1.hi(), 3))
+        b2 = u32x8.join(b2.lo().slide(b2.lo(), 2), b2.hi().slide(b2.hi(), 2))
+        b3 = u32x8.join(b3.lo().slide(b3.lo(), 1), b3.hi().slide(b3.hi(), 1))
+      }
+      a0 = a0 + s0; a1 = a1 + s1; a2 = a2 + s2; a3 = a3 + s3a
+      b0 = b0 + s0; b1 = b1 + s1; b2 = b2 + s2; b3 = b3 + s3b
+      a0.lo().as.u8x16().xor(u8x16.load(inp, pos)).store(out, pos)
+      a1.lo().as.u8x16().xor(u8x16.load(inp, pos + 16)).store(out, pos + 16)
+      a2.lo().as.u8x16().xor(u8x16.load(inp, pos + 32)).store(out, pos + 32)
+      a3.lo().as.u8x16().xor(u8x16.load(inp, pos + 48)).store(out, pos + 48)
+      a0.hi().as.u8x16().xor(u8x16.load(inp, pos + 64)).store(out, pos + 64)
+      a1.hi().as.u8x16().xor(u8x16.load(inp, pos + 80)).store(out, pos + 80)
+      a2.hi().as.u8x16().xor(u8x16.load(inp, pos + 96)).store(out, pos + 96)
+      a3.hi().as.u8x16().xor(u8x16.load(inp, pos + 112)).store(out, pos + 112)
+      b0.lo().as.u8x16().xor(u8x16.load(inp, pos + 128)).store(out, pos + 128)
+      b1.lo().as.u8x16().xor(u8x16.load(inp, pos + 144)).store(out, pos + 144)
+      b2.lo().as.u8x16().xor(u8x16.load(inp, pos + 160)).store(out, pos + 160)
+      b3.lo().as.u8x16().xor(u8x16.load(inp, pos + 176)).store(out, pos + 176)
+      b0.hi().as.u8x16().xor(u8x16.load(inp, pos + 192)).store(out, pos + 192)
+      b1.hi().as.u8x16().xor(u8x16.load(inp, pos + 208)).store(out, pos + 208)
+      b2.hi().as.u8x16().xor(u8x16.load(inp, pos + 224)).store(out, pos + 224)
+      b3.hi().as.u8x16().xor(u8x16.load(inp, pos + 240)).store(out, pos + 240)
+      pos += 256
+      ctr += 4
+    }
+    if pos + 128 <= n {
+      s3a: u32x8 = u32x8(ctr, nw0, nw1, nw2, ctr + 1, nw0, nw1, nw2)
+      a0: u32x8 = s0; a1: u32x8 = s1; a2: u32x8 = s2; a3: u32x8 = s3a
+      for rd in 0..10 {
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(16).or(a3.shr.u(16))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(12).or(a1.shr.u(20))
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(8).or(a3.shr.u(24))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(7).or(a1.shr.u(25))
+        a1 = u32x8.join(a1.lo().slide(a1.lo(), 1), a1.hi().slide(a1.hi(), 1))
+        a2 = u32x8.join(a2.lo().slide(a2.lo(), 2), a2.hi().slide(a2.hi(), 2))
+        a3 = u32x8.join(a3.lo().slide(a3.lo(), 3), a3.hi().slide(a3.hi(), 3))
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(16).or(a3.shr.u(16))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(12).or(a1.shr.u(20))
+        a0 = a0 + a1; a3 = a3.xor(a0); a3 = a3.shl(8).or(a3.shr.u(24))
+        a2 = a2 + a3; a1 = a1.xor(a2); a1 = a1.shl(7).or(a1.shr.u(25))
+        a1 = u32x8.join(a1.lo().slide(a1.lo(), 3), a1.hi().slide(a1.hi(), 3))
+        a2 = u32x8.join(a2.lo().slide(a2.lo(), 2), a2.hi().slide(a2.hi(), 2))
+        a3 = u32x8.join(a3.lo().slide(a3.lo(), 1), a3.hi().slide(a3.hi(), 1))
+      }
+      a0 = a0 + s0; a1 = a1 + s1; a2 = a2 + s2; a3 = a3 + s3a
+      a0.lo().as.u8x16().xor(u8x16.load(inp, pos)).store(out, pos)
+      a1.lo().as.u8x16().xor(u8x16.load(inp, pos + 16)).store(out, pos + 16)
+      a2.lo().as.u8x16().xor(u8x16.load(inp, pos + 32)).store(out, pos + 32)
+      a3.lo().as.u8x16().xor(u8x16.load(inp, pos + 48)).store(out, pos + 48)
+      a0.hi().as.u8x16().xor(u8x16.load(inp, pos + 64)).store(out, pos + 64)
+      a1.hi().as.u8x16().xor(u8x16.load(inp, pos + 80)).store(out, pos + 80)
+      a2.hi().as.u8x16().xor(u8x16.load(inp, pos + 96)).store(out, pos + 96)
+      a3.hi().as.u8x16().xor(u8x16.load(inp, pos + 112)).store(out, pos + 112)
+      pos += 128
+      ctr += 2
+    }
+  }
+
+  // 1-block (64B) zero-alloc u32x4 SIMD loop + partial tail
+  while pos < n {
+    k3: u32x4 = u32x4(ctr, nw0, nw1, nw2)
+    r0: u32x4 = k0; r1: u32x4 = k1; r2: u32x4 = k2; r3: u32x4 = k3
+    for rd in 0..10 {
+      r0 = r0 + r1; r3 = r3.xor(r0); r3 = r3.shl(16).or(r3.shr.u(16))
+      r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shl(12).or(r1.shr.u(20))
+      r0 = r0 + r1; r3 = r3.xor(r0); r3 = r3.shl(8).or(r3.shr.u(24))
+      r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shl(7).or(r1.shr.u(25))
+      r1 = r1.slide(r1, 1); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 3)
+      r0 = r0 + r1; r3 = r3.xor(r0); r3 = r3.shl(16).or(r3.shr.u(16))
+      r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shl(12).or(r1.shr.u(20))
+      r0 = r0 + r1; r3 = r3.xor(r0); r3 = r3.shl(8).or(r3.shr.u(24))
+      r2 = r2 + r3; r1 = r1.xor(r2); r1 = r1.shl(7).or(r1.shr.u(25))
+      r1 = r1.slide(r1, 3); r2 = r2.slide(r2, 2); r3 = r3.slide(r3, 1)
+    }
+    r0 = r0 + k0; r1 = r1 + k1; r2 = r2 + k2; r3 = r3 + k3
+    if pos + 64 <= n {
+      r0.as.u8x16().xor(u8x16.load(inp, pos)).store(out, pos)
+      r1.as.u8x16().xor(u8x16.load(inp, pos + 16)).store(out, pos + 16)
+      r2.as.u8x16().xor(u8x16.load(inp, pos + 32)).store(out, pos + 32)
+      r3.as.u8x16().xor(u8x16.load(inp, pos + 48)).store(out, pos + 48)
+      pos += 64
+    } else {
+      blk = u8[64]
+      r0.as.u8x16().store(blk, 0)
+      r1.as.u8x16().store(blk, 16)
+      r2.as.u8x16().store(blk, 32)
+      r3.as.u8x16().store(blk, 48)
+      rem = n - pos
+      j = 0
+      while j + 16 <= rem {
+        u8x16.load(blk, j).xor(u8x16.load(inp, pos + j)).store(out, pos + j)
+        j += 16
+      }
+      while j < rem {
+        out[pos + j] = inp[pos + j].xor(blk[j])
+        j += 1
+      }
+      pos = n
+    }
+    ctr += 1
+  }
+}
+
+/// Exact 64-bit 5-limb Poly1305 carry reduction from `(d0123: u64x4, d4v: u64x2)` into `out[outOff..outOff+5]` (all limbs < 2^26).
+pure fn polyReduceTo(out: u32[], outOff: int, d0123: u64x4, d4v: u64x2) {
+  m26: u64x2 = u64x2.splat(67108863)
+  v01: u64x2 = d0123.lo()
+  v23: u64x2 = d0123.hi()
+  d0: u64x2 = v01
+  o0v: u64x2 = d0.and(m26)
+  d1: u64x2 = v01.slide(v01, 1) + d0.shr.u(26)
+  o1v: u64x2 = d1.and(m26)
+  d2: u64x2 = v23 + d1.shr.u(26)
+  o2v: u64x2 = d2.and(m26)
+  d3: u64x2 = v23.slide(v23, 1) + d2.shr.u(26)
+  o3v: u64x2 = d3.and(m26)
+  d4: u64x2 = d4v + d3.shr.u(26)
+  o4v: u64x2 = d4.and(m26)
+  c4: u64x2 = d4.shr.u(26)
+  t0: u64x2 = o0v + c4 + c4.shl(2)
+  o0f: u64x2 = t0.and(m26)
+  t1: u64x2 = o1v + t0.shr.u(26)
+  o1f: u64x2 = t1.and(m26)
+  o2f: u64x2 = o2v + t1.shr.u(26)
+  out[outOff] = o0f[0]
+  out[outOff + 1] = o1f[0]
+  out[outOff + 2] = o2f[0]
+  out[outOff + 3] = o3v[0]
+  out[outOff + 4] = o4v[0]
+}
+
+/// Radix-2^26 Poly1305 field multiply using exact 64-bit `u64x4` SIMD: `out[outOff..+5] = a * b mod (2^130 - 5)`.
+pure fn polyMul26(out: u32[], outOff: int, a: u32[], aOff: int, b: u32[], bOff: int) {
+  a0 = a[aOff]; a1 = a[aOff + 1]; a2 = a[aOff + 2]; a3 = a[aOff + 3]; a4 = a[aOff + 4]
+  b0 = b[bOff]; b1 = b[bOff + 1]; b2 = b[bOff + 2]; b3 = b[bOff + 3]; b4 = b[bOff + 4]
+  s1 = b1 * 5; s2 = b2 * 5; s3 = b3 * 5; s4 = b4 * 5
+  d0123: u64x4 = u64x4.splat(a0) * u64x4(b0, b1, b2, b3) +
+    u64x4.splat(a1) * u64x4(s4, b0, b1, b2) +
+    u64x4.splat(a2) * u64x4(s3, s4, b0, b1) +
+    u64x4.splat(a3) * u64x4(s2, s3, s4, b0) +
+    u64x4.splat(a4) * u64x4(s1, s2, s3, s4)
+  d4v: u64x2 = u64x2(a0, 0) * u64x2(b4, 0) +
+    u64x2(a1, 0) * u64x2(b3, 0) +
+    u64x2(a2, 0) * u64x2(b2, 0) +
+    u64x2(a3, 0) * u64x2(b1, 0) +
+    u64x2(a4, 0) * u64x2(b0, 0)
+  polyReduceTo(out, outOff, d0123, d4v)
+}
+
+/// Feeds one full 16-byte block `blk: u64x2` (with `hibit = 1<<24`) into Poly1305 state `st[0..5]` using exact 64-bit `u64x4` SIMD.
+pure fn polyBlock1(st: u32[], rp: u32[], blk: u64x2) {
+  m26: u64x2 = u64x2.splat(67108863)
+  lo: u64x2 = blk
+  hi: u64x2 = blk.slide(blk, 1)
+  h0 = st[0] + lo.and(m26)[0]
+  h1 = st[1] + lo.shr.u(26).and(m26)[0]
+  h2 = st[2] + lo.shr.u(52).or(hi.shl(12)).and(m26)[0]
+  h3 = st[3] + hi.shr.u(14).and(m26)[0]
+  h4 = st[4] + hi.shr.u(40).or(u64x2.splat(16777216))[0]
+
+  r0 = rp[0]; r1 = rp[1]; r2 = rp[2]; r3 = rp[3]; r4 = rp[4]
+  s1 = r1 * 5; s2 = r2 * 5; s3 = r3 * 5; s4 = r4 * 5
+  d0123: u64x4 = u64x4.splat(h0) * u64x4(r0, r1, r2, r3) +
+    u64x4.splat(h1) * u64x4(s4, r0, r1, r2) +
+    u64x4.splat(h2) * u64x4(s3, s4, r0, r1) +
+    u64x4.splat(h3) * u64x4(s2, s3, s4, r0) +
+    u64x4.splat(h4) * u64x4(s1, s2, s3, s4)
+  d4v: u64x2 = u64x2(h0, 0) * u64x2(r4, 0) +
+    u64x2(h1, 0) * u64x2(r3, 0) +
+    u64x2(h2, 0) * u64x2(r2, 0) +
+    u64x2(h3, 0) * u64x2(r1, 0) +
+    u64x2(h4, 0) * u64x2(r0, 0)
+  polyReduceTo(st, 0, d0123, d4v)
+}
+
+/// Feeds `buf[0..bufLen]` (plus zero padding to 16B boundary per RFC 8439) into Poly1305 state `st[0..5]` (h) using 4-way `u64x4` SIMD!
+/// `rp` holds `[r0..r4, p2[0..4], p3[0..4], p4[0..4]]` (20 u32s, lazily computed when `bufLen >= 128`).
+pure fn polyFeedPadded(st: u32[], rp: u32[], hasPow: bool, buf: bytes, bufLen: int): bool {
+  if bufLen <= 0 || bufLen > buf.len { return hasPow }
+  pos = 0
+  powReady = hasPow
+
+  // 4-way u64x4 SIMD Poly1305 (64 bytes per iteration; >=128B amortizes r^2..r^4 precompute)
+  if bufLen >= 128 {
+    if !powReady {
+      polyMul26(rp, 5, rp, 0, rp, 0)
+      polyMul26(rp, 10, rp, 5, rp, 0)
+      polyMul26(rp, 15, rp, 5, rp, 5)
+      powReady = true
+    }
+    mask26: u64x4 = u64x4.splat(67108863)
+    vHibit: u64x4 = u64x4.splat(16777216)
+
+    // Load first 4 blocks (64 bytes) and add incoming scalar h into lane 0
+    la: u64x2 = u8x16.load(buf, 0).as.u64x2()
+    lb: u64x2 = u8x16.load(buf, 16).as.u64x2()
+    lc: u64x2 = u8x16.load(buf, 32).as.u64x2()
+    ld: u64x2 = u8x16.load(buf, 48).as.u64x2()
+    lo: u64x4 = u64x4.join(la.zip.lo(lb), lc.zip.lo(ld))
+    hi: u64x4 = u64x4.join(la.zip.hi(lb), lc.zip.hi(ld))
+    vH0: u64x4 = lo.and(mask26) + u32x4(st[0], 0, 0, 0).to.u64()
+    vH1: u64x4 = lo.shr.u(26).and(mask26) + u32x4(st[1], 0, 0, 0).to.u64()
+    vH2: u64x4 = lo.shr.u(52).or(hi.shl(12)).and(mask26) + u32x4(st[2], 0, 0, 0).to.u64()
+    vH3: u64x4 = hi.shr.u(14).and(mask26) + u32x4(st[3], 0, 0, 0).to.u64()
+    vH4: u64x4 = hi.shr.u(40).or(vHibit) + u32x4(st[4], 0, 0, 0).to.u64()
+    pos = 64
+
+    p40 = rp[15]; p41 = rp[16]; p42 = rp[17]; p43 = rp[18]; p44 = rp[19]
+    vR0: u64x4 = u32x4.splat(p40).to.u64(); vR1: u64x4 = u32x4.splat(p41).to.u64(); vR2: u64x4 = u32x4.splat(p42).to.u64()
+    vR3: u64x4 = u32x4.splat(p43).to.u64(); vR4: u64x4 = u32x4.splat(p44).to.u64()
+    vS1: u64x4 = u32x4.splat(p41 * 5).to.u64(); vS2: u64x4 = u32x4.splat(p42 * 5).to.u64()
+    vS3: u64x4 = u32x4.splat(p43 * 5).to.u64(); vS4: u64x4 = u32x4.splat(p44 * 5).to.u64()
+
+    while pos + 64 <= bufLen {
+      vD0: u64x4 = vH0 * vR0 + vH1 * vS4 + vH2 * vS3 + vH3 * vS2 + vH4 * vS1
+      vD1: u64x4 = vH0 * vR1 + vH1 * vR0 + vH2 * vS4 + vH3 * vS3 + vH4 * vS2
+      vD2: u64x4 = vH0 * vR2 + vH1 * vR1 + vH2 * vR0 + vH3 * vS4 + vH4 * vS3
+      vD3: u64x4 = vH0 * vR3 + vH1 * vR2 + vH2 * vR1 + vH3 * vR0 + vH4 * vS4
+      vD4: u64x4 = vH0 * vR4 + vH1 * vR3 + vH2 * vR2 + vH3 * vR1 + vH4 * vR0
+
+      la = u8x16.load(buf, pos).as.u64x2()
+      lb = u8x16.load(buf, pos + 16).as.u64x2()
+      lc = u8x16.load(buf, pos + 32).as.u64x2()
+      ld = u8x16.load(buf, pos + 48).as.u64x2()
+      lo = u64x4.join(la.zip.lo(lb), lc.zip.lo(ld))
+      hi = u64x4.join(la.zip.hi(lb), lc.zip.hi(ld))
+
+      vc: u64x4 = vD0.shr.u(26); vH0 = vD0.and(mask26); vD1 = vD1 + vc
+      vc = vD1.shr.u(26); vH1 = vD1.and(mask26); vD2 = vD2 + vc
+      vc = vD2.shr.u(26); vH2 = vD2.and(mask26); vD3 = vD3 + vc
+      vc = vD3.shr.u(26); vH3 = vD3.and(mask26); vD4 = vD4 + vc
+      vc = vD4.shr.u(26); vH4 = vD4.and(mask26)
+      vH0 = vH0 + vc + vc.shl(2)
+      vc = vH0.shr.u(26); vH0 = vH0.and(mask26)
+      vH1 = vH1 + vc
+
+      vH0 = vH0 + lo.and(mask26)
+      vH1 = vH1 + lo.shr.u(26).and(mask26)
+      vH2 = vH2 + lo.shr.u(52).or(hi.shl(12)).and(mask26)
+      vH3 = vH3 + hi.shr.u(14).and(mask26)
+      vH4 = vH4 + hi.shr.u(40).or(vHibit)
+      pos += 64
+    }
+
+    // Final 4-lane combine: L[0]*r^4 + L[1]*r^3 + L[2]*r^2 + L[3]*r (exact 64-bit horizontal sum!)
+    vF0: u64x4 = u32x4(p40, rp[10], rp[5], rp[0]).to.u64()
+    vF1: u64x4 = u32x4(p41, rp[11], rp[6], rp[1]).to.u64()
+    vF2: u64x4 = u32x4(p42, rp[12], rp[7], rp[2]).to.u64()
+    vF3: u64x4 = u32x4(p43, rp[13], rp[8], rp[3]).to.u64()
+    vF4: u64x4 = u32x4(p44, rp[14], rp[9], rp[4]).to.u64()
+    vG1: u64x4 = u32x4(p41 * 5, rp[11] * 5, rp[6] * 5, rp[1] * 5).to.u64()
+    vG2: u64x4 = u32x4(p42 * 5, rp[12] * 5, rp[7] * 5, rp[2] * 5).to.u64()
+    vG3: u64x4 = u32x4(p43 * 5, rp[13] * 5, rp[8] * 5, rp[3] * 5).to.u64()
+    vG4: u64x4 = u32x4(p44 * 5, rp[14] * 5, rp[9] * 5, rp[4] * 5).to.u64()
+    fD0: u64x4 = vH0 * vF0 + vH1 * vG4 + vH2 * vG3 + vH3 * vG2 + vH4 * vG1
+    fD1: u64x4 = vH0 * vF1 + vH1 * vF0 + vH2 * vG4 + vH3 * vG3 + vH4 * vG2
+    fD2: u64x4 = vH0 * vF2 + vH1 * vF1 + vH2 * vF0 + vH3 * vG4 + vH4 * vG3
+    fD3: u64x4 = vH0 * vF3 + vH1 * vF2 + vH2 * vF1 + vH3 * vF0 + vH4 * vG4
+    fD4: u64x4 = vH0 * vF4 + vH1 * vF3 + vH2 * vF2 + vH3 * vF1 + vH4 * vF0
+
+    p0: u64x2 = fD0.lo() + fD0.hi()
+    p1: u64x2 = fD1.lo() + fD1.hi()
+    p2: u64x2 = fD2.lo() + fD2.hi()
+    p3: u64x2 = fD3.lo() + fD3.hi()
+    p4: u64x2 = fD4.lo() + fD4.hi()
+    s01: u64x2 = p0.zip.lo(p1) + p0.zip.hi(p1)
+    s23: u64x2 = p2.zip.lo(p3) + p2.zip.hi(p3)
+    s4: u64x2 = p4 + p4.slide(p4, 1)
+    polyReduceTo(st, 0, u64x4.join(s01, s23), s4)
+  }
+
+  // Remaining full 16-byte blocks
+  while pos + 16 <= bufLen {
+    polyBlock1(st, rp, u8x16.load(buf, pos).as.u64x2())
+    pos += 16
+  }
+
+  // Final partial block (1..15 bytes) zero-padded to 16 bytes (zero-alloc SIMD mask, safe even when bufLen < buf.len!)
+  if pos < bufLen {
+    rem = bufLen - pos
+    vTail: u8x16 = u8x16.load.pad(buf, pos)
+    if bufLen < buf.len {
+      vIdx: u8x16 = u8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+      vTail = (vIdx < u8x16.splat(rem)).select(vTail, u8x16.zero())
+    }
+    polyBlock1(st, rp, vTail.as.u64x2())
+  }
+  return powReady
+}
+
+/// Computes RFC 8439 ChaCha20-Poly1305 16-byte authentication tag into `outTag[outOff..outOff+16]`.
+pure fn chacha20Poly1305Tag(key: bytes, nonce: bytes, aad: bytes, aadLen: int, ct: bytes, ctLen: int, outTag: bytes, outOff: int) {
+  // Generate 32-byte Poly1305 OTK (block ctr=0) directly in u32x4 registers (zero alloc!)
+  k0: u32x4 = u32x4(1634760805, 857760878, 2036477234, 1797285236)
+  k1: u32x4 = u8x16.load(key, 0).as.u32x4()
+  k2: u32x4 = u8x16.load(key, 16).as.u32x4()
+  nv: u32x4 = u8x16.load.pad(nonce, 0).as.u32x4()
+  k3: u32x4 = u32x4(0, nv[0], nv[1], nv[2])
+  r0v: u32x4 = k0; r1v: u32x4 = k1; r2v: u32x4 = k2; r3v: u32x4 = k3
+  for rd in 0..10 {
+    r0v = r0v + r1v; r3v = r3v.xor(r0v); r3v = r3v.shl(16).or(r3v.shr.u(16))
+    r2v = r2v + r3v; r1v = r1v.xor(r2v); r1v = r1v.shl(12).or(r1v.shr.u(20))
+    r0v = r0v + r1v; r3v = r3v.xor(r0v); r3v = r3v.shl(8).or(r3v.shr.u(24))
+    r2v = r2v + r3v; r1v = r1v.xor(r2v); r1v = r1v.shl(7).or(r1v.shr.u(25))
+    r1v = r1v.slide(r1v, 1); r2v = r2v.slide(r2v, 2); r3v = r3v.slide(r3v, 3)
+    r0v = r0v + r1v; r3v = r3v.xor(r0v); r3v = r3v.shl(16).or(r3v.shr.u(16))
+    r2v = r2v + r3v; r1v = r1v.xor(r2v); r1v = r1v.shl(12).or(r1v.shr.u(20))
+    r0v = r0v + r1v; r3v = r3v.xor(r0v); r3v = r3v.shl(8).or(r3v.shr.u(24))
+    r2v = r2v + r3v; r1v = r1v.xor(r2v); r1v = r1v.shl(7).or(r1v.shr.u(25))
+    r1v = r1v.slide(r1v, 3); r2v = r2v.slide(r2v, 2); r3v = r3v.slide(r3v, 1)
+  }
+  ot0: u32x4 = r0v + k0
+  ot1: u32x4 = r1v + k1
+  t0 = ot0[0]; t1 = ot0[1]; t2 = ot0[2]; t3 = ot0[3]
+  pad0 = ot1[0]; pad1 = ot1[1]; pad2 = ot1[2]; pad3 = ot1[3]
+
+  st = u32[5]
+  rp = u32[20]
+  rp[0] = t0.and(67108863)
+  rp[1] = t0.shr.u(26).or(t1.shl(6)).and(67108611)
+  rp[2] = t1.shr.u(20).or(t2.shl(12)).and(67092735)
+  rp[3] = t2.shr.u(14).or(t3.shl(18)).and(66076671)
+  rp[4] = t3.shr.u(8).and(1048575)
+
+  hasPow = false
+  if aadLen > 0 { hasPow = polyFeedPadded(st, rp, hasPow, aad, aadLen) }
+  if ctLen > 0 { hasPow = polyFeedPadded(st, rp, hasPow, ct, ctLen) }
+  // Final 16-byte length block [aadLen_u64le, ctLen_u64le] in exact 64-bit u64x2!
+  polyBlock1(st, rp, u64x2(aadLen, ctLen))
+
+  // Constant-time final reduction mod (2^130 - 5) (all limbs < 2^27, exact in 32-bit!)
+  h0 = st[0]; h1 = st[1]; h2 = st[2]; h3 = st[3]; h4 = st[4]
+  c = h1.shr.u(26); h1 = h1.and(67108863); h2 += c
+  c = h2.shr.u(26); h2 = h2.and(67108863); h3 += c
+  c = h3.shr.u(26); h3 = h3.and(67108863); h4 += c
+  c = h4.shr.u(26); h4 = h4.and(67108863); h0 += c * 5
+  c = h0.shr.u(26); h0 = h0.and(67108863); h1 += c
+  g0 = h0 + 5; c = g0.shr.u(26); g0 = g0.and(67108863)
+  g1 = h1 + c; c = g1.shr.u(26); g1 = g1.and(67108863)
+  g2 = h2 + c; c = g2.shr.u(26); g2 = g2.and(67108863)
+  g3 = h3 + c; c = g3.shr.u(26); g3 = g3.and(67108863)
+  g4 = h4 + c - 67108864
+  mask = g4.shr.u(31) - 1
+  invMask = mask.not()
+  h0 = h0.and(invMask).or(g0.and(mask))
+  h1 = h1.and(invMask).or(g1.and(mask))
+  h2 = h2.and(invMask).or(g2.and(mask))
+  h3 = h3.and(invMask).or(g3.and(mask))
+  h4 = h4.and(invMask).or(g4.and(mask))
+
+  // 128-bit addition h + pad mod 2^128 using exact 53-bit f64 sums (< 2^33) with branchless carry!
+  f = h0.or(h1.shl(26)) + pad0
+  w0 = f.and(4294967295)
+  f = h1.shr.u(6).or(h2.shl(20)) + pad1 + (f >= 4294967296 ? 1 : 0)
+  w1 = f.and(4294967295)
+  f = h2.shr.u(12).or(h3.shl(14)) + pad2 + (f >= 4294967296 ? 1 : 0)
+  w2 = f.and(4294967295)
+  f = h3.shr.u(18).or(h4.shl(8)) + pad3 + (f >= 4294967296 ? 1 : 0)
+  w3 = f.and(4294967295)
+  u32x4(w0, w1, w2, w3).as.u8x16().store(outTag, outOff)
+}
+
+/// RFC 8439 ChaCha20-Poly1305 AEAD seal (`ciphertext || 16B tag`), or `null` if key/nonce lengths are invalid.
+export pure fn chacha20Seal(keyIn: any, nonceIn: any, ptIn: any, aadIn: any = null): any {
+  key = bytes(keyIn)
+  nonce = bytes(nonceIn)
+  pt = bytes(ptIn)
+  if key.len != 32 || nonce.len != 12 { return null }
+  aad = aadIn != null ? bytes(aadIn) : u8[0]
+  pl = pt.len
+  out = u8[pl + 16]
+  chacha20Xor(key, 1, nonce, pt, out, pl)
+  chacha20Poly1305Tag(key, nonce, aad, aad.len, out, pl, out, pl)
+  return out
+}
+
+/// RFC 8439 ChaCha20-Poly1305 AEAD open (constant-time 128-bit tag verify), returning plaintext `bytes` or `null` on failure.
+export pure fn chacha20Open(keyIn: any, nonceIn: any, ctIn: any, aadIn: any = null): any {
+  key = bytes(keyIn)
+  nonce = bytes(nonceIn)
+  ct = bytes(ctIn)
+  if key.len != 32 || nonce.len != 12 || ct.len < 16 { return null }
+  aad = aadIn != null ? bytes(aadIn) : u8[0]
+  pl = ct.len - 16
+  expTag = u8[16]
+  chacha20Poly1305Tag(key, nonce, aad, aad.len, ct, pl, expTag, 0)
+  diffV: u32x4 = u8x16.load(expTag, 0).xor(u8x16.load(ct, pl)).as.u32x4()
+  if diffV[0].or(diffV[1]).or(diffV[2]).or(diffV[3]) != 0 { return null }
+  out = u8[pl]
+  chacha20Xor(key, 1, nonce, ct, out, pl)
+  return out
+}
