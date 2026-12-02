@@ -1,6 +1,7 @@
 import type { Expr, MatchPattern, Stmt } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
 import { formalTarget, isInternalCompilerVar, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
+import { resolveBitwiseMethodCall } from "./simd.ts";
 
 function leanDefaultForType(ty: string): string {
   if (ty === "Bool") return "false";
@@ -596,6 +597,21 @@ function exprToLean(
         if (expr.callee.prop === "band") return `(Int.ofNat (Int.toNat ${a} &&& Int.toNat ${b}))`;
         if (expr.callee.prop === "bor") return `(Int.ofNat (Int.toNat ${a} ||| Int.toNat ${b}))`;
       }
+      {
+        const bw = resolveBitwiseMethodCall(expr);
+        if (bw) {
+          const a = exprToLean(bw.receiver, useCtx, viewNames, stringVars, paramEnv);
+          const b = bw.arg ? exprToLean(bw.arg, useCtx, viewNames, stringVars, paramEnv) : "";
+          if (bw.op === "and") return `(Int.ofNat (Int.toNat ${a} &&& Int.toNat ${b}))`;
+          if (bw.op === "or") return `(Int.ofNat (Int.toNat ${a} ||| Int.toNat ${b}))`;
+          if (bw.op === "xor") return `(Int.ofNat (Int.toNat ${a} ^^^ Int.toNat ${b}))`;
+          if (bw.op === "not") return `(Int.ofNat (UInt32.toNat (~~~ (UInt32.ofNat (Int.toNat ${a})))))`;
+          if (bw.op === "and.not") return `(Int.ofNat (UInt32.toNat ((UInt32.ofNat (Int.toNat ${a})) &&& (~~~ (UInt32.ofNat (Int.toNat ${b}))))))`;
+          if (bw.op === "shl") return `(Int.ofNat ((Int.toNat ${a}) <<< (Int.toNat ${b} % 32)))`;
+          if (bw.op === "shr") return `(${a} / (Int.ofNat (2 ^ (Int.toNat ${b} % 32))))`;
+          if (bw.op === "shr.u") return `(Int.ofNat (UInt32.toNat ((UInt32.ofNat (Int.toNat ${a})) >>> (UInt32.ofNat (Int.toNat ${b} % 32)))))`;
+        }
+      }
       return "true";
     case "match": {
       const subj = exprToLean(expr.subject, useCtx, viewNames, stringVars, paramEnv);
@@ -818,6 +834,19 @@ function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, 
         const b = expr.args[1];
         if (expr.callee.prop === "band" && b.kind === "int") return tlaBitAndConst(a, Math.trunc(b.value));
         if (expr.callee.prop === "bor" && b.kind === "int") return tlaBitOrConst(a, Math.trunc(b.value));
+      }
+      {
+        const bw = resolveBitwiseMethodCall(expr);
+        if (bw) {
+          const a = exprToTla(bw.receiver, stringVars, paramEnv);
+          const b = bw.arg;
+          if (bw.op === "and" && b?.kind === "int") return tlaBitAndConst(a, Math.trunc(b.value));
+          if (bw.op === "or" && b?.kind === "int") return tlaBitOrConst(a, Math.trunc(b.value));
+          if (bw.op === "shl" && b?.kind === "int") return `((${a} * ${2 ** (Math.trunc(b.value) & 31)}) % 4294967296)`;
+          if (bw.op === "shr" && b?.kind === "int") return `(${a} \\div ${2 ** (Math.trunc(b.value) & 31)})`;
+          if (bw.op === "shr.u" && b?.kind === "int") return `(((${a}) % 4294967296) \\div ${2 ** (Math.trunc(b.value) & 31)})`;
+          if (bw.op === "not") return `(4294967295 - ((${a}) % 4294967296))`;
+        }
       }
       return "TRUE";
     case "match": {

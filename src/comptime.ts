@@ -767,18 +767,32 @@ function evalExprCt(expr: Expr, env: Map<string, CtVal>, ctx: CtContext): CtVal 
         }
         throw new CtEvalError(`Unsupported stdlib call '${ns}.${fn}' in compile-time const evaluation`);
       }
-      // Method calls on values (e.g., x.shl(n), x.shr(n), x.band(m), x.bor(m), x.bxor(m), list.push(v))
+      // Dotted bitwise sub-methods (`x.and.not(m)`, `x.shr.u(n)`)
+      if (expr.callee.kind === "prop" && expr.callee.object.kind === "prop" && expr.args.length === 1) {
+        const ns = expr.callee.object.prop;
+        const sub = expr.callee.prop;
+        if ((ns === "and" && sub === "not") || (ns === "shr" && sub === "u")) {
+          const recv = evalExprCt(expr.callee.object.object, env, ctx);
+          const a0 = toNum(evalExprCt(expr.args[0], env, ctx));
+          if (typeof recv === "number") {
+            if (ns === "and" && sub === "not") return ((recv | 0) & ~(a0 | 0)) >>> 0;
+            if (ns === "shr" && sub === "u") return ((recv | 0) >>> (a0 & 31)) >>> 0;
+          }
+        }
+      }
+      // Method calls on values (e.g., x.shl(n), x.shr(n), x.and(m), x.or(m), x.xor(m), x.not(), list.push(v))
       if (expr.callee.kind === "prop") {
         const recv = evalExprCt(expr.callee.object, env, ctx);
         const m = expr.callee.prop;
         const args = expr.args.map((a) => evalExprCt(a, env, ctx));
         if (typeof recv === "number") {
           const a0 = args.length > 0 ? toNum(args[0]) : 0;
-          if (m === "shl") return (recv << a0) >>> 0;
-          if (m === "shr") return recv >>> a0;
-          if (m === "band") return (recv & a0) >>> 0;
-          if (m === "bor") return (recv | a0) >>> 0;
-          if (m === "bxor") return (recv ^ a0) >>> 0;
+          if (m === "shl") return ((recv | 0) << (a0 & 31)) >>> 0;
+          if (m === "shr") return (recv | 0) >> (a0 & 31);
+          if (m === "and" || m === "band") return ((recv | 0) & (a0 | 0)) >>> 0;
+          if (m === "or" || m === "bor") return ((recv | 0) | (a0 | 0)) >>> 0;
+          if (m === "xor" || m === "bxor") return ((recv | 0) ^ (a0 | 0)) >>> 0;
+          if (m === "not" || m === "bnot") return (~(recv | 0)) >>> 0;
         }
         if (typeof recv === "string") {
           if (m === "charCodeAt" || m === "char_code_at") return recv.charCodeAt(Math.trunc(toNum(args[0])));

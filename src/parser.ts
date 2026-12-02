@@ -2565,7 +2565,8 @@ class Parser {
           : this.expect("ident").value;
       while (this.check(".")) {
         this.advance();
-        name += "." + this.expect("ident").value;
+        const seg = this.check("keyword") ? this.advance().value : this.expect("ident").value;
+        name += "." + seg;
       }
 
       const args: Expr[] = [];
@@ -2724,53 +2725,44 @@ class Parser {
   }
 
   private parseBitXor(): Expr {
-    let left = this.parseBitAnd();
-    while (this.check("^")) {
+    const left = this.parseBitAnd();
+    if (this.check("^")) {
       const op = this.advance();
-      this.skipNewlines();
-      const right = this.parseBitAnd();
-      left = {
-        kind: "call",
-        callee: { kind: "prop", object: { kind: "ident", name: "math", span: op.span }, prop: "bxor", span: op.span },
-        args: [left, right],
-        namedArgs: [],
-        span: op.span,
-      };
+      throw new ParseError(
+        `Bitwise '^' is not used in Verin; write 'a.xor(b)' instead (or run 'verin fmt' to auto-migrate).`,
+        op.span,
+      );
     }
     return left;
   }
 
   private parseBitAnd(): Expr {
-    let left = this.parseShift();
-    while (this.check("&")) {
+    const left = this.parseShift();
+    if (this.check("&")) {
       const op = this.advance();
-      this.skipNewlines();
-      const right = this.parseShift();
-      left = {
-        kind: "call",
-        callee: { kind: "prop", object: { kind: "ident", name: "math", span: op.span }, prop: "band", span: op.span },
-        args: [left, right],
-        namedArgs: [],
-        span: op.span,
-      };
+      throw new ParseError(
+        `Bitwise '&' is not used in Verin; write 'a.and(b)' instead (or run 'verin fmt' to auto-migrate).`,
+        op.span,
+      );
     }
     return left;
   }
 
   private parseShift(): Expr {
-    let left = this.parseAdd();
-    while (this.check("<<") || this.check(">>")) {
+    const left = this.parseAdd();
+    if (this.check("<<")) {
       const op = this.advance();
-      this.skipNewlines();
-      const right = this.parseAdd();
-      const fnName = op.kind === "<<" ? "bshl" : "bshr";
-      left = {
-        kind: "call",
-        callee: { kind: "prop", object: { kind: "ident", name: "math", span: op.span }, prop: fnName, span: op.span },
-        args: [left, right],
-        namedArgs: [],
-        span: op.span,
-      };
+      throw new ParseError(
+        `Bitwise '<<' is not used in Verin; write 'a.shl(n)' instead (or run 'verin fmt' to auto-migrate).`,
+        op.span,
+      );
+    }
+    if (this.check(">>")) {
+      const op = this.advance();
+      throw new ParseError(
+        `Bitwise '>>' is not used in Verin; write 'a.shr(n)' or 'a.shr.u(n)' instead (or run 'verin fmt' to auto-migrate).`,
+        op.span,
+      );
     }
     return left;
   }
@@ -2821,7 +2813,10 @@ class Parser {
       ) {
         this.skipNewlines();
         const span = this.advance().span;
-        const prop = this.expect("ident").value;
+        const prop =
+          this.check("ident") || this.check("keyword")
+            ? this.advance().value
+            : this.expect("ident").value;
         expr = { kind: "prop", object: expr, prop, span };
       } else if (this.check("[")) {
         const span = this.advance().span;

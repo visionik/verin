@@ -13,6 +13,7 @@ import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInSta
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 import type { WasmRtBuildResult, WasmRtModuleMeta } from "./wasm-rt.ts";
 import { emitWatToWasm, parseAndValidateWat, type WatValType } from "./wat.ts";
+import { collectUnsignedVarNames, isUnsignedBitwiseExpr } from "./simd.ts";
 
 // WASM value types
 const I32 = 0x7f;
@@ -188,6 +189,7 @@ const ENDIAN_MODES: Record<string, number> = {
 };
 
 const BIT_METHODS = new Set([
+  "and", "or", "xor", "not", "and.not", "shr.u",
   "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr",
   "popcnt", "clz", "ctz", "bswap",
   "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub",
@@ -635,6 +637,8 @@ class WasmFnEmitter {
     return undefined;
   }
   private deferStack: Array<{ onErrorOnly: boolean; body: Stmt[]; armedLocal: number }> = [];
+  private unsignedVars: Set<string> = new Set();
+  private pipeSubjectUnsigned: boolean[] = [];
   private machineBytes: number;
   private txActive = false;
 
@@ -665,6 +669,7 @@ class WasmFnEmitter {
   }) {
     this.paramCount = ctx.paramCount;
     this.ir = ctx.ir;
+    this.unsignedVars = collectUnsignedVarNames(ctx.ir.checked);
     this.pool = ctx.pool;
     this.tbl = ctx.tbl;
     this.userFns = ctx.userFns;
@@ -1116,18 +1121,20 @@ class WasmFnEmitter {
   }
 
   private static readonly INT_TBUF_ELEMS = new Set(["u8", "i32", "u32"]);
-  private static readonly METHOD_BITWISE_BIN = new Set(["band", "bor", "bxor", "shl", "shr", "rotl", "rotr"]);
-  private static readonly METHOD_BITWISE_UN = new Set(["bnot", "popcnt", "clz", "ctz", "bswap"]);
+  private static readonly METHOD_BITWISE_BIN = new Set(["and", "or", "xor", "band", "bor", "bxor", "shl", "shr", "rotl", "rotr"]);
+  private static readonly METHOD_BITWISE_UN = new Set(["not", "bnot", "popcnt", "clz", "ctz", "bswap"]);
   private static readonly METHOD_SUB_NS = new Set([
     "trim", "strip", "parse", "find", "is", "eq", "push", "write", "read", "take", "skip", "peek", "next",
     "hex", "base64", "url", "utf8", "uri", "heap", "bit", "wrap", "clamp",
-    "while", "until", "u64", "first", "has", "starts", "ends",
+    "while", "until", "u64", "first", "has", "starts", "ends", "and", "shr",
   ]);
 
   private isMethodBitwiseI32Call(e: Expr): boolean {
     if (e.kind !== "call" || e.callee.kind !== "prop" || e.namedArgs.length > 0) return false;
     if (e.callee.object.kind === "ident" && CAP_NAMESPACES.has(e.callee.object.name) && !this.locals.has(e.callee.object.name)) return false;
     const p = e.callee.prop;
+    if (p === "xor" && !this.isNumeric(e.callee.object) && !(e.args.length === 1 && this.isNumeric(e.args[0]!))) return false;
+    if (e.args.length === 1 && e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u"))) return true;
     if (e.args.length === 1 && WasmFnEmitter.METHOD_BITWISE_BIN.has(p)) return true;
     if (e.args.length === 0 && WasmFnEmitter.METHOD_BITWISE_UN.has(p)) return true;
     return false;
@@ -1490,6 +1497,7 @@ class WasmFnEmitter {
     this.localCursors.clear();
     this.numericLocalNames.clear();
     this.hoistedLoopTbufs.clear();
+    this.unsignedVars = collectUnsignedVarNames(this.ir.checked, params, stmts);
 
     const assignedNames = new Set<string>();
     const assignCounts = new Map<string, number>();
@@ -1698,6 +1706,9 @@ class WasmFnEmitter {
           const p = e.callee.prop;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(p)) return true;
+          if (e.callee.object.kind === "prop" && BIT_METHODS.has(`${e.callee.object.prop}.${p}`)) return true;
+          if (p === "shr") return isUnsignedBitwiseExpr(e.callee.object, this.unsignedVars);
+          if (p === "xor") return this.isNumeric(e.callee.object) || (e.args.length === 1 && this.isNumeric(e.args[0]!));
           if (BIT_METHODS.has(p)) return true;
         }
         return false;
@@ -2325,8 +2336,8 @@ class WasmFnEmitter {
         return;
       case "pipe": {
         if (expr.stage.kind === "verb" && BIT_METHODS.has(expr.stage.name)) {
-          this.emitBitOpI32(expr.left, expr.stage.name, expr.stage.args, true);
-          this.op(OP_F64_CONVERT_I32_U);
+          const k = this.emitBitOpI32(expr.left, expr.stage.name, expr.stage.args, true);
+          this.op(k === 2 ? OP_F64_CONVERT_I32_U : OP_F64_CONVERT_I32_S);
           return;
         }
         break;
@@ -2746,6 +2757,22 @@ class WasmFnEmitter {
         },
       };
     }
+    if (expr.callee.kind === "prop" && expr.callee.object.kind === "subject_prop") {
+      return {
+        ...expr,
+        callee: {
+          kind: "prop",
+          object: {
+            kind: "prop",
+            object: { kind: "subject", span: expr.callee.object.span },
+            prop: expr.callee.object.prop,
+            span: expr.callee.object.span,
+          },
+          prop: expr.callee.prop,
+          span: expr.callee.span,
+        },
+      };
+    }
     if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident") {
       const qual = `${expr.callee.object.name}__${expr.callee.prop}`;
       if (this.userFns.has(qual)) {
@@ -2758,7 +2785,12 @@ class WasmFnEmitter {
     return expr;
   }
 
-  private emitBitOpI32(lhs: Expr, op: string, args: Expr[], bindSubject = false): void {
+  private emitBitOpI32(lhs: Expr, rawOp: string, args: Expr[], bindSubject = false): 1 | 2 {
+    const curSubjUnsigned = this.pipeSubjectUnsigned.length > 0
+      ? this.pipeSubjectUnsigned[this.pipeSubjectUnsigned.length - 1]
+      : false;
+    const lhsUnsigned = isUnsignedBitwiseExpr(lhs, this.unsignedVars, curSubjUnsigned);
+    const op = rawOp === "shr" ? (lhsUnsigned ? "shr.u" : "shr.s") : rawOp;
     const needsSubj = bindSubject && args.length > 0 && this.exprUsesSubject(args[0]);
     if (needsSubj) {
       const lhsLoc = this.allocLocal(I32);
@@ -2767,18 +2799,20 @@ class WasmFnEmitter {
       this.emitI32Expr(lhs);
       this.lset(lhsLoc);
       this.pushM(); this.i64Load(HDR_SUBJECT); this.lset(savedSubj);
-      this.pushM(); this.lget(lhsLoc); this.op(OP_F64_CONVERT_I32_U); this.op(OP_I64_REINTERPRET_F64); this.i64Store(HDR_SUBJECT);
+      this.pushM(); this.lget(lhsLoc); this.op(lhsUnsigned ? OP_F64_CONVERT_I32_U : OP_F64_CONVERT_I32_S); this.op(OP_I64_REINTERPRET_F64); this.i64Store(HDR_SUBJECT);
+      this.pipeSubjectUnsigned.push(lhsUnsigned);
       this.emitI32Expr(args[0]);
+      this.pipeSubjectUnsigned.pop();
       this.lset(rhsLoc);
       this.pushM(); this.lget(savedSubj); this.i64Store(HDR_SUBJECT);
       this.lget(lhsLoc);
       this.lget(rhsLoc);
     } else {
       this.emitI32Expr(lhs);
-      if (op === "bnot") { this.i32(-1); this.op(OP_I32_XOR); return; }
-      if (op === "popcnt") { this.op(OP_I32_POPCNT); return; }
-      if (op === "clz") { this.op(OP_I32_CLZ); return; }
-      if (op === "ctz") { this.op(OP_I32_CTZ); return; }
+      if (op === "not" || op === "bnot") { this.i32(-1); this.op(OP_I32_XOR); return 2; }
+      if (op === "popcnt") { this.op(OP_I32_POPCNT); return 2; }
+      if (op === "clz") { this.op(OP_I32_CLZ); return 2; }
+      if (op === "ctz") { this.op(OP_I32_CTZ); return 2; }
       if (op === "bswap") {
         const x = this.allocLocal(I32);
         this.ltee(x);
@@ -2787,15 +2821,17 @@ class WasmFnEmitter {
         this.lget(x); this.i32(0xff00); this.op(OP_I32_AND); this.i32(8); this.op(OP_I32_SHL); this.op(OP_I32_OR);
         this.lget(x); this.i32(8); this.op(OP_I32_SHR_U); this.i32(0xff00); this.op(OP_I32_AND); this.op(OP_I32_OR);
         this.lget(x); this.i32(24); this.op(OP_I32_SHR_U); this.op(OP_I32_OR);
-        return;
+        return 2;
       }
       this.emitI32Expr(args[0]);
     }
-    if (op === "band") this.op(OP_I32_AND);
-    else if (op === "bor") this.op(OP_I32_OR);
-    else if (op === "bxor") this.op(OP_I32_XOR);
+    if (op === "and" || op === "band") this.op(OP_I32_AND);
+    else if (op === "or" || op === "bor") this.op(OP_I32_OR);
+    else if (op === "xor" || op === "bxor") this.op(OP_I32_XOR);
+    else if (op === "and.not") { this.i32(-1); this.op(OP_I32_XOR); this.op(OP_I32_AND); }
     else if (op === "shl") this.op(OP_I32_SHL);
-    else if (op === "shr") this.op(OP_I32_SHR_U);
+    else if (op === "shr.u") this.op(OP_I32_SHR_U);
+    else if (op === "shr.s") { this.op(OP_I32_SHR_S); return 1; }
     else if (op === "rotl") this.op(OP_I32_ROTL);
     else if (op === "rotr") this.op(OP_I32_ROTR);
     else if (op === "wrap.add") this.op(OP_I32_ADD);
@@ -2819,6 +2855,7 @@ class WasmFnEmitter {
       this.lget(a); this.lget(b); this.op(OP_I32_GE_U);
       this.op(OP_SELECT);
     }
+    return 2;
   }
 
   private tryEmitBoolCall(expr: Extract<Expr, { kind: "call" }>): boolean {
@@ -3177,13 +3214,15 @@ class WasmFnEmitter {
           return 2;
         }
       }
-      if (!isMathNs && BIT_METHODS.has(p)) {
-        this.emitBitOpI32(obj, p, expr.args);
-        return 2;
-      }
       if (obj.kind === "prop" && BIT_METHODS.has(`${obj.prop}.${p}`)) {
-        this.emitBitOpI32(obj.object, `${obj.prop}.${p}`, expr.args);
-        return 2;
+        return this.emitBitOpI32(obj.object, `${obj.prop}.${p}`, expr.args);
+      }
+      if (!isMathNs && BIT_METHODS.has(p)) {
+        if (p === "xor" && !this.isNumeric(obj) && !(expr.args.length === 1 && this.isNumeric(expr.args[0]!))) {
+          // Leave `bytes.xor(mask)` for typed-buffer / runtime dispatch
+        } else {
+          return this.emitBitOpI32(obj, p, expr.args);
+        }
       }
       if ((p === "charCode" || p === "byte") && expr.args.length <= 1 && !(obj.kind === "prop" && (obj.prop === "push" || obj.prop === "peek" || obj.prop === "next"))) {
         this.emitStrByteI32(obj, expr.args[0]);
@@ -5056,8 +5095,8 @@ class WasmFnEmitter {
     if (stage.kind === "verb") {
       const name = stage.name;
       if (BIT_METHODS.has(name)) {
-        this.emitBitOpI32(expr.left, name, stage.args);
-        this.op(OP_F64_CONVERT_I32_S);
+        const k = this.emitBitOpI32(expr.left, name, stage.args, true);
+        this.op(k === 2 ? OP_F64_CONVERT_I32_U : OP_F64_CONVERT_I32_S);
         this.op(OP_I64_REINTERPRET_F64);
         return;
       }
@@ -6774,11 +6813,12 @@ class WasmFnEmitter {
                         lhsE = b0.value.left; rhsE = b0.value.right;
                       } else if (b0.value.kind === "call" && b0.value.callee.kind === "prop" && b0.value.namedArgs.length === 0) {
                         const bp = b0.value.callee.prop;
-                        if (bp === "bxor" || bp === "band" || bp === "bor") {
+                        const normOp = bp === "xor" ? "bxor" : bp === "and" ? "band" : bp === "or" ? "bor" : bp;
+                        if (normOp === "bxor" || normOp === "band" || normOp === "bor") {
                           if (b0.value.callee.object.kind === "ident" && b0.value.callee.object.name === "math" && b0.value.args.length === 2) {
-                            bitOp = bp; lhsE = b0.value.args[0]!; rhsE = b0.value.args[1]!;
+                            bitOp = normOp; lhsE = b0.value.args[0]!; rhsE = b0.value.args[1]!;
                           } else if (b0.value.args.length === 1) {
-                            bitOp = bp; lhsE = b0.value.callee.object; rhsE = b0.value.args[0]!;
+                            bitOp = normOp; lhsE = b0.value.callee.object; rhsE = b0.value.args[0]!;
                           }
                         }
                       }
@@ -7183,8 +7223,8 @@ class WasmFnEmitter {
                         }
                         if (ex.kind === "call" && ex.callee.kind === "prop" && ex.namedArgs.length === 0) {
                           const bp = ex.callee.prop;
-                          if (bp === "band" || bp === "bor" || bp === "bxor") {
-                            const sop = bp === "band" ? 0x4e : bp === "bor" ? 0x50 : 0x51;
+                          if (bp === "and" || bp === "or" || bp === "xor" || bp === "band" || bp === "bor" || bp === "bxor") {
+                            const sop = (bp === "and" || bp === "band") ? 0x4e : (bp === "or" || bp === "bor") ? 0x50 : 0x51;
                             if (ex.callee.object.kind === "ident" && ex.callee.object.name === "math" && ex.args.length === 2) {
                               const l = parseBitNode(ex.args[0]!);
                               const r = parseBitNode(ex.args[1]!);

@@ -182,10 +182,10 @@ test("2. Compile-time evaluation folds pure fn const initializers (CRC32 lookup 
       for n in 0..256 {
         var c: int = n
         for k in 0..8 {
-          if (c & 1) != 0 {
-            c = 3988292384 ^ (c >> 1)
+          if c.and(1) != 0 {
+            c = 3988292384.xor(c.shr.u(1))
           } else {
-            c = c >> 1
+            c = c.shr.u(1)
           }
         }
         tbl[n] = c

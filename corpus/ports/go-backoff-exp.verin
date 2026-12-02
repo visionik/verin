@@ -9,11 +9,11 @@ fn next_backoff(initialMs: float, maxMs: float, mult: float, attempt: int): int 
   e = attempt
   for _k in 0..32 {
     if e <= 0 { break }
-    if (e & 1) != 0 {
+    if e.and(1) != 0 {
       cur = cur * b
       if cur >= maxMs { return math.floor(maxMs) }
     }
-    e = e >> 1
+    e = e.shr(1)
     if e > 0 {
       b = b * b
       if b > maxMs && cur >= 1.0 { return math.floor(maxMs) }

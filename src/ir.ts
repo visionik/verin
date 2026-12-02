@@ -71,6 +71,7 @@ export interface BuildIrOptions {
 }
 
 const BIT_METHOD_NAMES = new Set([
+  "and", "or", "xor", "not", "and.not", "shr.u",
   "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr",
   "popcnt", "clz", "ctz", "bswap",
   "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub",
@@ -137,9 +138,12 @@ export function isExprNumericWith(
           (p === "byte" && !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
           (["u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le"].includes(p) &&
             !(expr.callee.object.kind === "prop" && expr.callee.object.prop === "push")) ||
-          BIT_METHOD_NAMES.has(p)
+          (BIT_METHOD_NAMES.has(p) &&
+            (p !== "xor" ||
+              isExprNumericWith(expr.callee.object, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric) ||
+              (expr.args.length === 1 && isExprNumericWith(expr.args[0]!, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric))))
         ) return true;
-        if (expr.callee.object.kind === "prop") {
+        if (expr.callee.object.kind === "prop" || expr.callee.object.kind === "subject_prop") {
           const ns = expr.callee.object.prop;
           if (
             BIT_METHOD_NAMES.has(`${ns}.${p}`) ||

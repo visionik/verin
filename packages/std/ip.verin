@@ -105,17 +105,17 @@ pure fn parseV6Words(raw: str, start: int, endIn: int): IpV6Words {
     if i < end && raw.byte(i) != 58 {
       h1 = hexVal(raw.byte(i))
       if h1 < 0 { return bad }
-      val = (val << 4) + h1
+      val = val.shl(4) + h1
       i += 1
       if i < end && raw.byte(i) != 58 {
         h2 = hexVal(raw.byte(i))
         if h2 < 0 { return bad }
-        val = (val << 4) + h2
+        val = val.shl(4) + h2
         i += 1
         if i < end && raw.byte(i) != 58 {
           h3 = hexVal(raw.byte(i))
           if h3 < 0 { return bad }
-          val = (val << 4) + h3
+          val = val.shl(4) + h3
           i += 1
           if i < end && raw.byte(i) != 58 { return bad }
         }
@@ -159,22 +159,22 @@ export pure fn parseV6(raw: str): u8[] {
   v = parseV6Words(raw, 0, raw.len)
   if v.g0 < 0 { return emptyV6 }
   out = u8[16]
-  out[0] = (v.g0 >> 8) & 255
-  out[1] = v.g0 & 255
-  out[2] = (v.g1 >> 8) & 255
-  out[3] = v.g1 & 255
-  out[4] = (v.g2 >> 8) & 255
-  out[5] = v.g2 & 255
-  out[6] = (v.g3 >> 8) & 255
-  out[7] = v.g3 & 255
-  out[8] = (v.g4 >> 8) & 255
-  out[9] = v.g4 & 255
-  out[10] = (v.g5 >> 8) & 255
-  out[11] = v.g5 & 255
-  out[12] = (v.g6 >> 8) & 255
-  out[13] = v.g6 & 255
-  out[14] = (v.g7 >> 8) & 255
-  out[15] = v.g7 & 255
+  out[0] = v.g0.shr.u(8).and(255)
+  out[1] = v.g0.and(255)
+  out[2] = v.g1.shr.u(8).and(255)
+  out[3] = v.g1.and(255)
+  out[4] = v.g2.shr.u(8).and(255)
+  out[5] = v.g2.and(255)
+  out[6] = v.g3.shr.u(8).and(255)
+  out[7] = v.g3.and(255)
+  out[8] = v.g4.shr.u(8).and(255)
+  out[9] = v.g4.and(255)
+  out[10] = v.g5.shr.u(8).and(255)
+  out[11] = v.g5.and(255)
+  out[12] = v.g6.shr.u(8).and(255)
+  out[13] = v.g6.and(255)
+  out[14] = v.g7.shr.u(8).and(255)
+  out[15] = v.g7.and(255)
   return out
 }
 
@@ -208,8 +208,8 @@ pure fn looksLikeV6(s: str, start: int, end: int): bool {
 pure fn matchWord(a: int, b: int, bits: int): bool {
   if bits <= 0 { return true }
   if bits >= 16 { return a == b }
-  mask = (65535 << (16 - bits)) & 65535
-  return (a & mask) == (b & mask)
+  mask = 65535.shl(16 - bits).and(65535)
+  return a.and(mask) == b.and(mask)
 }
 
 export pure fn cidrHas(cidr: str, addr: str): bool {
@@ -231,8 +231,8 @@ export pure fn cidrHas(cidr: str, addr: str): bool {
     pfx = parseUint(cidr, slash + 1, clen)
     if pfx < 0 || pfx > 32 { return false }
     if pfx == 0 { return true }
-    mask = -1 << (32 - pfx)
-    return (n4 & mask) == (a4 & mask)
+    mask = (-1).shl(32 - pfx)
+    return n4.and(mask) == a4.and(mask)
   }
   a6 = parseV6Words(addr, 0, addr.len)
   if a6.g0 < 0 { return false }
@@ -260,7 +260,7 @@ export pure fn cidrHas(cidr: str, addr: str): bool {
 export pure fn isLoopback(addr: str): bool {
   if !looksLikeV6(addr, 0, addr.len) {
     v4 = parseV4Range(addr, 0, addr.len)
-    return v4 >= 0 && ((v4 >> 24) & 255) == 127
+    return v4 >= 0 && v4.shr.u(24).and(255) == 127
   }
   v6 = parseV6Words(addr, 0, addr.len)
   if v6.g0 < 0 { return false }
@@ -271,14 +271,14 @@ export pure fn isPrivate(addr: str): bool {
   if !looksLikeV6(addr, 0, addr.len) {
     v4 = parseV4Range(addr, 0, addr.len)
     if v4 < 0 { return false }
-    a = (v4 >> 24) & 255
-    b = (v4 >> 16) & 255
+    a = v4.shr.u(24).and(255)
+    b = v4.shr.u(16).and(255)
     return a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254) || a == 127
   }
   v6 = parseV6Words(addr, 0, addr.len)
   if v6.g0 < 0 { return false }
-  if (v6.g0 & 65024) == 64512 { return true }
-  if (v6.g0 & 65472) == 65152 { return true }
+  if v6.g0.and(65024) == 64512 { return true }
+  if v6.g0.and(65472) == 65152 { return true }
   return v6.g0 == 0 && v6.g1 == 0 && v6.g2 == 0 && v6.g3 == 0 && v6.g4 == 0 && v6.g5 == 0 && v6.g6 == 0 && v6.g7 == 1
 }
 
@@ -299,8 +299,8 @@ export pure fn cidrNet(cidr: str): int {
   pfx = parseUint(cidr, slash + 1, clen)
   if pfx < 0 || pfx > 32 { return -1 }
   if pfx == 0 { return 0 }
-  mask = -1 << (32 - pfx)
-  v = n4 & mask
+  mask = (-1).shl(32 - pfx)
+  v = n4.and(mask)
   return v < 0 ? v + 4294967296 : v
 }
 
@@ -318,7 +318,7 @@ export pure fn cidrMask(cidr: str): int {
   pfx = parseUint(cidr, slash + 1, clen)
   if pfx < 0 || pfx > 32 { return -1 }
   if pfx == 0 { return 0 }
-  v = -1 << (32 - pfx)
+  v = (-1).shl(32 - pfx)
   return v < 0 ? v + 4294967296 : v
 }
 
@@ -328,7 +328,7 @@ export pure fn cidrMatchCount(nets: u32[], masks: u32[], ip: int): int {
   if masks.len < n { n = masks.len }
   hits = 0
   for i in 0..n {
-    if ((ip & masks[i]) ^ nets[i]) == 0 { hits += 1 }
+    if ip.and(masks[i]).xor(nets[i]) == 0 { hits += 1 }
   }
   return hits
 }
@@ -355,7 +355,7 @@ export pure fn cidrV6MatchCount(
   if m3.len < n { n = m3.len }
   hits = 0
   for i in 0..n {
-    if ((a0 & m0[i]) ^ n0[i]).bor((a1 & m1[i]) ^ n1[i]).bor((a2 & m2[i]) ^ n2[i]).bor((a3 & m3[i]) ^ n3[i]) == 0 {
+    if a0.and(m0[i]).xor(n0[i]).or(a1.and(m1[i]).xor(n1[i])).or(a2.and(m2[i]).xor(n2[i])).or(a3.and(m3[i]).xor(n3[i])) == 0 {
       hits += 1
     }
   }

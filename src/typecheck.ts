@@ -745,7 +745,7 @@ function inferExpr(
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
         if ([
-          "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
+          "and", "or", "xor", "not", "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
           "byte", "find", "remaining", "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le",
         ].includes(p)) return "int";
         if (p === "eat" || p === "eof") return "bool";
@@ -753,6 +753,8 @@ function inferExpr(
         if (expr.callee.object.kind === "prop") {
           const ns = expr.callee.object.prop;
           if ((ns === "wrap" || ns === "clamp") && ["add", "sub", "mul"].includes(p)) return "int";
+          if (ns === "and" && p === "not") return "int";
+          if (ns === "shr" && p === "u") return "int";
           if (ns === "is" && ["empty", "blank", "int", "ascii"].includes(p)) return "bool";
           if (ns === "eq" && p === "nocase") return "bool";
           if ((ns === "has" || ns === "starts" || ns === "ends") && p === "any") return "bool";
@@ -871,7 +873,7 @@ function inferExpr(
         if (
           expr.stage.name === "len" ||
           expr.stage.name === "count" ||
-          ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
+          ["and", "or", "xor", "not", "and.not", "band", "bor", "bxor", "bnot", "shl", "shr", "shr.u", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
             "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(expr.stage.name)
         ) return "int";
         if (expr.stage.name === "sum") return "num";

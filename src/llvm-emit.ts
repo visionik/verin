@@ -4,6 +4,7 @@ import { buildIr, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, typ
 import { defaultLlvmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 import { emitWatToLlvm, parseAndValidateWat } from "./wat.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts";
+import { collectUnsignedVarNames, isUnsignedBitwiseExpr } from "./simd.ts";
 
 export interface EmitLlvmOptions extends EmitWasmOptions {
   /** Optional LLVM target triple (defaults to host / unspecified so `clang` picks native target). */
@@ -541,15 +542,28 @@ class LlvmFnBuilder {
   private fnReturnStruct = new Map<string, string>();
   private static readonly INT_TBUF_ELEMS = new Set(["u8", "i8", "u16", "i16", "u32", "i32"]);
   private static readonly UINT_TBUF_ELEMS = new Set(["u8", "u16", "u32"]);
-  private static readonly METHOD_BITWISE_BIN = new Set(["band", "bor", "bxor", "shl", "shr", "rotl", "rotr"]);
-  private static readonly METHOD_BITWISE_UN = new Set(["bnot", "popcnt", "clz", "ctz", "bswap"]);
+  private static readonly METHOD_BITWISE_BIN = new Set(["and", "or", "xor", "band", "bor", "bxor", "shl", "shr", "rotl", "rotr"]);
+  private static readonly METHOD_BITWISE_UN = new Set(["not", "bnot", "popcnt", "clz", "ctz", "bswap"]);
+  private unsignedVars: Set<string> = new Set();
+  private u32PipeSubjectUnsigned: boolean[] = [];
 
   private isMethodBitwiseI32Call(e: Expr): boolean {
     if (e.kind !== "call" || e.callee.kind !== "prop" || e.namedArgs.length > 0 || !this.isNonCapMethodCall(e)) return false;
     const p = e.callee.prop;
+    if (p === "xor" && !this.isNumeric(e.callee.object) && !(e.args.length === 1 && this.isNumeric(e.args[0]!))) return false;
+    if (e.args.length === 1 && e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u"))) return true;
     if (e.args.length === 1 && LlvmFnBuilder.METHOD_BITWISE_BIN.has(p)) return true;
     if (e.args.length === 0 && LlvmFnBuilder.METHOD_BITWISE_UN.has(p)) return true;
     return false;
+  }
+
+  private isSignedBitwiseI32Call(e: Expr): boolean {
+    if (e.kind !== "call" || e.callee.kind !== "prop" || e.namedArgs.length > 0) return false;
+    if (e.callee.prop !== "shr" || e.args.length !== 1) return false;
+    const curSubjUnsigned = this.u32PipeSubjectUnsigned.length > 0
+      ? this.u32PipeSubjectUnsigned[this.u32PipeSubjectUnsigned.length - 1]
+      : false;
+    return !isUnsignedBitwiseExpr(e.callee.object, this.unsignedVars, curSubjUnsigned);
   }
 
   private matchIntTruncDivConstWith(e: Expr, isIntLhs: (lhs: Expr) => boolean): { lhs: Expr; k: number } | null {
@@ -1093,6 +1107,7 @@ class LlvmFnBuilder {
       }
     }
     // Rank 10: Track locals explicitly typed `u32` (pure i32 SSA register, zero double round-trips!)
+    this.unsignedVars = collectUnsignedVarNames(this.ir.checked, paramRegs, stmts);
     const u32TypedNames = new Set<string>();
     const paramNameSet = new Set<string>(paramNames);
     const forLoopVarNames = new Set<string>();
@@ -1102,7 +1117,10 @@ class LlvmFnBuilder {
         const p = e.callee.prop;
         if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
           ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
-        if (["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
+        if (e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u"))) return true;
+        if (p === "shr") return isUnsignedBitwiseExpr(e.callee.object, this.unsignedVars);
+        if (p === "xor") return this.isNumeric(e.callee.object) || (e.args.length === 1 && this.isNumeric(e.args[0]!));
+        if (["and", "or", "not", "band", "bor", "bxor", "bnot", "shl", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
       }
       return false;
     };
@@ -1427,7 +1445,7 @@ class LlvmFnBuilder {
         if (isOptBetEnabled("i64_byte_and_int_tbuf", true)) {
           const idxElem = this.getIntIndexElemType(e, shadowForDurNN);
           if (idxElem && LlvmFnBuilder.UINT_TBUF_ELEMS.has(idxElem)) return true;
-          if (this.isMethodBitwiseI32Call(e)) return true;
+          if (this.isMethodBitwiseI32Call(e) && !this.isSignedBitwiseI32Call(e)) return true;
           if (this.matchIntTruncDivConstWith(e, (l) => isNonNegWith(l, known)) !== null) return true;
           if (this.matchIntModConstWith(e, (l) => isNonNegWith(l, known)) !== null) return true;
         }
@@ -2166,13 +2184,17 @@ class LlvmFnBuilder {
       if (e.callee.kind === "ident" && (e.callee.name === "u32" || e.callee.name === "u8" || e.callee.name === "u16")) return true;
       if (e.callee.kind === "prop") {
         const p = e.callee.prop;
-        if (["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
+        if (e.callee.object.kind === "prop" && ((e.callee.object.prop === "and" && p === "not") || (e.callee.object.prop === "shr" && p === "u"))) return true;
+        if (p === "shr") return isUnsignedBitwiseExpr(e.callee.object, this.unsignedVars);
+        if (p === "xor") return this.isNumeric(e.callee.object) || (e.args.length === 1 && this.isNumeric(e.args[0]!));
+        if (["and", "or", "not", "band", "bor", "bxor", "bnot", "shl", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap"].includes(p)) return true;
         if (e.callee.object.kind === "prop" && (e.callee.object.prop === "wrap" || e.callee.object.prop === "clamp") && ["add", "sub", "mul"].includes(p)) return true;
         if (e.callee.object.kind === "ident" && e.callee.object.name === "math" && ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
       }
     }
     if (e.kind === "pipe" && e.stage.kind === "verb") {
-      return ["band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(e.stage.name);
+      if (e.stage.name === "shr") return isUnsignedBitwiseExpr(e.left, this.unsignedVars);
+      return ["and", "or", "xor", "not", "and.not", "shr.u", "band", "bor", "bxor", "bnot", "shl", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(e.stage.name);
     }
     return false;
   }
@@ -2237,23 +2259,31 @@ class LlvmFnBuilder {
   }
 
   private emitBitwiseOpI32(op: string, emitA: () => string, emitB?: () => string): string | null {
-    const isBin = ["band", "bor", "bxor", "shl", "bshl", "shr", "bshr", "rotl", "rotr", "imul", "uadd",
+    const isBin = ["and", "or", "xor", "and.not", "shr.u", "shr.s", "band", "bor", "bxor", "shl", "bshl", "shr", "bshr", "rotl", "rotr", "imul", "uadd",
       "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(op);
     if (isBin && emitB) {
       const a = emitA();
       const b = emitB();
       const r = this.fresh("bw");
-      if (op === "band") this.emit(`${r} = and i32 ${a}, ${b}`);
-      else if (op === "bor") this.emit(`${r} = or i32 ${a}, ${b}`);
-      else if (op === "bxor") this.emit(`${r} = xor i32 ${a}, ${b}`);
-      else if (op === "shl" || op === "bshl") {
+      if (op === "and" || op === "band") this.emit(`${r} = and i32 ${a}, ${b}`);
+      else if (op === "or" || op === "bor") this.emit(`${r} = or i32 ${a}, ${b}`);
+      else if (op === "xor" || op === "bxor") this.emit(`${r} = xor i32 ${a}, ${b}`);
+      else if (op === "and.not") {
+        const nb = this.fresh("nb");
+        this.emit(`${nb} = xor i32 ${b}, -1`);
+        this.emit(`${r} = and i32 ${a}, ${nb}`);
+      } else if (op === "shl" || op === "bshl") {
         const sh = this.fresh("sh");
         this.emit(`${sh} = and i32 ${b}, 31`);
         this.emit(`${r} = shl i32 ${a}, ${sh}`);
-      } else if (op === "shr" || op === "bshr") {
+      } else if (op === "shr" || op === "bshr" || op === "shr.u") {
         const sh = this.fresh("sh");
         this.emit(`${sh} = and i32 ${b}, 31`);
         this.emit(`${r} = lshr i32 ${a}, ${sh}`);
+      } else if (op === "shr.s") {
+        const sh = this.fresh("sh");
+        this.emit(`${sh} = and i32 ${b}, 31`);
+        this.emit(`${r} = ashr i32 ${a}, ${sh}`);
       } else if (op === "rotl") {
         this.emit(`${r} = call i32 @llvm.fshl.i32(i32 ${a}, i32 ${a}, i32 ${b})`);
       } else if (op === "rotr") {
@@ -2271,10 +2301,10 @@ class LlvmFnBuilder {
       }
       return r;
     }
-    if (["bnot", "popcnt", "clz", "ctz", "bswap"].includes(op)) {
+    if (["not", "bnot", "popcnt", "clz", "ctz", "bswap"].includes(op)) {
       const a = emitA();
       const r = this.fresh("bw");
-      if (op === "bnot") this.emit(`${r} = xor i32 ${a}, -1`);
+      if (op === "not" || op === "bnot") this.emit(`${r} = xor i32 ${a}, -1`);
       else if (op === "popcnt") this.emit(`${r} = call i32 @llvm.ctpop.i32(i32 ${a})`);
       else if (op === "clz") this.emit(`${r} = call i32 @llvm.ctlz.i32(i32 ${a}, i1 false)`);
       else if (op === "ctz") this.emit(`${r} = call i32 @llvm.cttz.i32(i32 ${a}, i1 false)`);
@@ -2284,30 +2314,58 @@ class LlvmFnBuilder {
     return null;
   }
 
-  private tryEmitBitwiseCallI32(expr: Extract<Expr, { kind: "call" }>): string | null {
+  private tryEmitBitwiseCallTypedI32(expr: Extract<Expr, { kind: "call" }>): { reg: string; signed: boolean } | null {
     if (expr.namedArgs.length > 0) return null;
+    const curSubjUnsigned = this.u32PipeSubjectUnsigned.length > 0
+      ? this.u32PipeSubjectUnsigned[this.u32PipeSubjectUnsigned.length - 1]
+      : false;
+    const resolveShrOp = (recv: Expr, op: string): { op: string; signed: boolean } => {
+      if (op !== "shr") return { op, signed: false };
+      return isUnsignedBitwiseExpr(recv, this.unsignedVars, curSubjUnsigned)
+        ? { op: "shr.u", signed: false }
+        : { op: "shr.s", signed: true };
+    };
     if (expr.callee.kind === "subject_prop") {
       const subj: Expr = { kind: "subject", span: expr.span };
-      if (expr.args.length === 0) return this.emitBitwiseOpI32(expr.callee.prop, () => this.emitExprAsU32(subj));
-      if (expr.args.length === 1) return this.emitBitwiseOpI32(expr.callee.prop, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+      if (expr.args.length === 0) {
+        const reg = this.emitBitwiseOpI32(expr.callee.prop, () => this.emitExprAsU32(subj));
+        return reg !== null ? { reg, signed: false } : null;
+      }
+      if (expr.args.length === 1) {
+        const { op, signed } = resolveShrOp(subj, expr.callee.prop);
+        const reg = this.emitBitwiseOpI32(op, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+        return reg !== null ? { reg, signed } : null;
+      }
     }
     if (
       expr.callee.kind === "prop" &&
       expr.callee.object.kind === "subject_prop" &&
-      (expr.callee.object.prop === "wrap" || expr.callee.object.prop === "clamp") &&
+      (
+        expr.callee.object.prop === "wrap" ||
+        expr.callee.object.prop === "clamp" ||
+        (expr.callee.object.prop === "and" && expr.callee.prop === "not") ||
+        (expr.callee.object.prop === "shr" && expr.callee.prop === "u")
+      ) &&
       expr.args.length === 1
     ) {
       const subj: Expr = { kind: "subject", span: expr.span };
-      return this.emitBitwiseOpI32(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+      const reg = this.emitBitwiseOpI32(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(subj), () => this.emitExprAsU32(expr.args[0]));
+      return reg !== null ? { reg, signed: false } : null;
     }
     if (
       expr.callee.kind === "prop" &&
       expr.callee.object.kind === "prop" &&
-      (expr.callee.object.prop === "wrap" || expr.callee.object.prop === "clamp") &&
+      (
+        expr.callee.object.prop === "wrap" ||
+        expr.callee.object.prop === "clamp" ||
+        (expr.callee.object.prop === "and" && expr.callee.prop === "not") ||
+        (expr.callee.object.prop === "shr" && expr.callee.prop === "u")
+      ) &&
       expr.args.length === 1
     ) {
       const recv = expr.callee.object.object;
-      return this.emitBitwiseOpI32(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+      const reg = this.emitBitwiseOpI32(`${expr.callee.object.prop}.${expr.callee.prop}`, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+      return reg !== null ? { reg, signed: false } : null;
     }
     if (
       isOptBetEnabled("math_bitwise_i32_fusion", true) &&
@@ -2318,46 +2376,72 @@ class LlvmFnBuilder {
     ) {
       const fn = expr.callee.prop;
       if (["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(fn)) {
-        return this.emitBitwiseOpI32(fn, () => this.emitExprAsU32(expr.args[0]), () => this.emitExprAsU32(expr.args[1]));
+        const reg = this.emitBitwiseOpI32(fn, () => this.emitExprAsU32(expr.args[0]), () => this.emitExprAsU32(expr.args[1]));
+        return reg !== null ? { reg, signed: false } : null;
       }
     }
     if (expr.callee.kind === "prop" && this.isNonCapMethodCall(expr)) {
-      const op = expr.callee.prop;
       const recv = expr.callee.object;
-      if (expr.args.length === 0) return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv));
-      if (expr.args.length === 1) return this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+      if (expr.callee.prop === "xor" && !this.isNumeric(recv) && !(expr.args.length === 1 && this.isNumeric(expr.args[0]!))) {
+        return null;
+      }
+      if (expr.args.length === 0) {
+        const reg = this.emitBitwiseOpI32(expr.callee.prop, () => this.emitExprAsU32(recv));
+        return reg !== null ? { reg, signed: false } : null;
+      }
+      if (expr.args.length === 1) {
+        const { op, signed } = resolveShrOp(recv, expr.callee.prop);
+        const reg = this.emitBitwiseOpI32(op, () => this.emitExprAsU32(recv), () => this.emitExprAsU32(expr.args[0]));
+        return reg !== null ? { reg, signed } : null;
+      }
     }
     return null;
   }
 
-  private tryEmitPipeBitwiseI32(left: Expr, stage: PipeStage): string | null {
+  private tryEmitBitwiseCallI32(expr: Extract<Expr, { kind: "call" }>): string | null {
+    return this.tryEmitBitwiseCallTypedI32(expr)?.reg ?? null;
+  }
+
+  private tryEmitPipeBitwiseTypedI32(left: Expr, stage: PipeStage): { reg: string; signed: boolean } | null {
     if (stage.kind !== "verb" || stage.namedArgs.length > 0) return null;
-    const op = stage.name;
-    const isUn = ["bnot", "popcnt", "clz", "ctz", "bswap"].includes(op) && stage.args.length === 0;
-    const isBin = ["band", "bor", "bxor", "shl", "shr", "rotl", "rotr", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(op) && stage.args.length === 1;
+    const rawOp = stage.name;
+    const isUn = ["not", "bnot", "popcnt", "clz", "ctz", "bswap"].includes(rawOp) && stage.args.length === 0;
+    const isBin = ["and", "or", "xor", "and.not", "shr.u", "band", "bor", "bxor", "shl", "shr", "rotl", "rotr", "wrap.add", "wrap.sub", "wrap.mul", "clamp.add", "clamp.sub"].includes(rawOp) && stage.args.length === 1;
     if (!isUn && !isBin) return null;
+    const curSubjUnsigned = this.u32PipeSubjectUnsigned.length > 0
+      ? this.u32PipeSubjectUnsigned[this.u32PipeSubjectUnsigned.length - 1]
+      : false;
+    const leftUnsigned = isUnsignedBitwiseExpr(left, this.unsignedVars, curSubjUnsigned);
+    const signed = rawOp === "shr" && !leftUnsigned;
+    const op = rawOp === "shr" ? (leftUnsigned ? "shr.u" : "shr.s") : rawOp;
     const subjU32 = this.emitExprAsU32(left);
     this.u32PipeSubjects.push(subjU32);
-    const res = isUn
+    this.u32PipeSubjectUnsigned.push(leftUnsigned);
+    const reg = isUn
       ? this.emitBitwiseOpI32(op, () => subjU32)
       : this.emitBitwiseOpI32(op, () => subjU32, () => this.emitExprAsU32(stage.args[0]));
     this.u32PipeSubjects.pop();
-    return res;
+    this.u32PipeSubjectUnsigned.pop();
+    return reg !== null ? { reg, signed } : null;
+  }
+
+  private tryEmitPipeBitwiseI32(left: Expr, stage: PipeStage): string | null {
+    return this.tryEmitPipeBitwiseTypedI32(left, stage)?.reg ?? null;
   }
 
   private tryEmitBitwiseCallNum(expr: Extract<Expr, { kind: "call" }>): string | null {
-    const r = this.tryEmitBitwiseCallI32(expr);
+    const r = this.tryEmitBitwiseCallTypedI32(expr);
     if (r === null) return null;
     const d = this.fresh("bwd");
-    this.emit(`${d} = uitofp i32 ${r} to double`);
+    this.emit(`${d} = ${r.signed ? "sitofp" : "uitofp"} i32 ${r.reg} to double`);
     return d;
   }
 
   private tryEmitPipeBitwiseNum(left: Expr, stage: PipeStage): string | null {
-    const r = this.tryEmitPipeBitwiseI32(left, stage);
+    const r = this.tryEmitPipeBitwiseTypedI32(left, stage);
     if (r === null) return null;
     const d = this.fresh("bwd");
-    this.emit(`${d} = uitofp i32 ${r} to double`);
+    this.emit(`${d} = ${r.signed ? "sitofp" : "uitofp"} i32 ${r.reg} to double`);
     return d;
   }
 
@@ -2759,7 +2843,7 @@ class LlvmFnBuilder {
     if (isOptBetEnabled("i64_byte_and_int_tbuf", true)) {
       const idxElem = this.getIntIndexElemType(e);
       if (idxElem && LlvmFnBuilder.UINT_TBUF_ELEMS.has(idxElem)) return true;
-      if (this.isMethodBitwiseI32Call(e)) return true;
+      if (this.isMethodBitwiseI32Call(e) && !this.isSignedBitwiseI32Call(e)) return true;
       if (this.matchIntTruncDivConstWith(e, (l) => this.isNonNegI64Expr(l)) !== null) return true;
       if (this.matchIntModConstWith(e, (l) => this.isNonNegI64Expr(l)) !== null) return true;
     }
@@ -3014,7 +3098,8 @@ class LlvmFnBuilder {
       if (this.isMethodBitwiseI32Call(e)) {
         const u = this.emitExprAsU32(e);
         const r = this.fresh("imbw");
-        this.emit(`${r} = zext i32 ${u} to i64`);
+        const ext = this.isSignedBitwiseI32Call(e) ? "sext" : "zext";
+        this.emit(`${r} = ${ext} i32 ${u} to i64`);
         return r;
       }
     }

@@ -22,7 +22,7 @@ fn parse_ipv4(s: str): int {
     dlen = i - start
     if dlen == 0 || dlen > 3 { return -1 }
     if dlen > 1 && s.byte(start) == 48 { return -1 }
-    out = (out << 8) + val
+    out = out.shl(8) + val
     if oct < 3 {
       if i >= n || s.byte(i) != 46 { return -1 }
       i += 1

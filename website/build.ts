@@ -98,6 +98,7 @@ const ENGINE_FILES = [
   "ast.ts",
   "lexer.ts",
   "parser.ts",
+  "simd.ts",
   "compose.ts",
   "comptime.ts",
   "protocols.ts",

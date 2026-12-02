@@ -2731,19 +2731,43 @@ function foldConstExpr(expr: Expr, env: Map<string, Expr>, diagnostics: Diagnost
           return { kind: "bytes_lit", hex: clean.toLowerCase(), span: sp };
         }
       }
-      // Bitwise shifts/masks on constant ints: `(1).shl(14)` -> `16384`
-      if (expr.callee.kind === "prop" && args.length === 1 && namedArgs.length === 0) {
-        const obj = foldConstExpr(expr.callee.object, env, diagnostics);
-        const on = asNum(obj);
-        const an = asNum(args[0]);
-        if (on !== null && an !== null && Number.isInteger(on) && Number.isInteger(an)) {
-          if (expr.callee.prop === "shl") return mkNum((on << an) >>> 0);
-          if (expr.callee.prop === "shr") return mkNum(on >>> an);
-          if (expr.callee.prop === "band") return mkNum((on & an) >>> 0);
-          if (expr.callee.prop === "bor") return mkNum((on | an) >>> 0);
-          if (expr.callee.prop === "bxor") return mkNum((on ^ an) >>> 0);
+      // Bitwise shifts/masks on constant ints: `(1).shl(14)` -> `16384`, `(-16).shr(2)` -> `-4`, `(-16).shr.u(2)` -> `1073741820`
+      if (expr.callee.kind === "prop" && namedArgs.length === 0) {
+        if (expr.callee.object.kind === "prop" && args.length === 1) {
+          const ns = expr.callee.object.prop;
+          const fn = expr.callee.prop;
+          if ((ns === "and" && fn === "not") || (ns === "shr" && fn === "u")) {
+            const obj = foldConstExpr(expr.callee.object.object, env, diagnostics);
+            const on = asNum(obj);
+            const an = asNum(args[0]);
+            if (on !== null && an !== null && Number.isInteger(on) && Number.isInteger(an)) {
+              if (ns === "and" && fn === "not") return mkNum(((on | 0) & ~(an | 0)) >>> 0);
+              if (ns === "shr" && fn === "u") return mkNum(((on | 0) >>> (an & 31)) >>> 0);
+            }
+            return { ...expr, callee: { ...expr.callee, object: { ...expr.callee.object, object: obj } }, args, namedArgs };
+          }
         }
-        return { ...expr, callee: { ...expr.callee, object: obj }, args, namedArgs };
+        if (args.length === 0 && (expr.callee.prop === "not" || expr.callee.prop === "bnot")) {
+          const obj = foldConstExpr(expr.callee.object, env, diagnostics);
+          const on = asNum(obj);
+          if (on !== null && Number.isInteger(on)) return mkNum((~(on | 0)) >>> 0);
+          return { ...expr, callee: { ...expr.callee, object: obj }, args, namedArgs };
+        }
+        if (args.length === 1) {
+          const isUns = expr.callee.object.kind === "call" && expr.callee.object.callee.kind === "ident" &&
+            ["u8", "u16", "u32", "u64"].includes(expr.callee.object.callee.name);
+          const obj = foldConstExpr(expr.callee.object, env, diagnostics);
+          const on = asNum(obj);
+          const an = asNum(args[0]);
+          if (on !== null && an !== null && Number.isInteger(on) && Number.isInteger(an)) {
+            if (expr.callee.prop === "shl") return mkNum(((on | 0) << (an & 31)) >>> 0);
+            if (expr.callee.prop === "shr") return mkNum(isUns ? (((on | 0) >>> (an & 31)) >>> 0) : ((on | 0) >> (an & 31)));
+            if (expr.callee.prop === "and" || expr.callee.prop === "band") return mkNum(((on | 0) & (an | 0)) >>> 0);
+            if (expr.callee.prop === "or" || expr.callee.prop === "bor") return mkNum(((on | 0) | (an | 0)) >>> 0);
+            if (expr.callee.prop === "xor" || expr.callee.prop === "bxor") return mkNum(((on | 0) ^ (an | 0)) >>> 0);
+          }
+          return { ...expr, callee: { ...expr.callee, object: obj }, args, namedArgs };
+        }
       }
       return { ...expr, callee: foldConstExpr(expr.callee, env, diagnostics), args, namedArgs };
     }

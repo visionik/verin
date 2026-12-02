@@ -1,5 +1,6 @@
 import type { Expr } from "./ast.ts";
 import type { CapabilityManifest, CheckedProgram } from "./checker.ts";
+import { resolveBitwiseMethodCall } from "./simd.ts";
 import { formalTarget, isInternalCompilerVar, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 import {
   initMachine,
@@ -805,6 +806,29 @@ function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string
         const bits: string[] = [];
         for (let b = 0; b < 31; b++) bits.push(`(mod (div ${a} ${1 << b}) 2)`);
         return `(+ ${bits.join(" ")})`;
+      }
+      {
+        const bw = resolveBitwiseMethodCall(expr);
+        if (bw) {
+          const a = exprToSmt(bw.receiver, structFieldSorts);
+          const b = bw.arg;
+          if (bw.op === "and" && b?.kind === "int") return smtBitAndConst(a, Math.trunc(b.value));
+          if (bw.op === "or" && b?.kind === "int") return smtBitOrConst(a, Math.trunc(b.value));
+          if (bw.op === "shl" && b?.kind === "int") return `(mod (* ${a} ${2 ** (Math.trunc(b.value) & 31)}) 4294967296)`;
+          if (bw.op === "shr" && b?.kind === "int") return `(div ${a} ${2 ** (Math.trunc(b.value) & 31)})`;
+          if (bw.op === "shr.u" && b?.kind === "int") return `(div (mod ${a} 4294967296) ${2 ** (Math.trunc(b.value) & 31)})`;
+          if (bw.op === "not") return `(- 4294967295 (mod ${a} 4294967296))`;
+          if (b) {
+            const bs = exprToSmt(b, structFieldSorts);
+            if (bw.op === "and") return `(bv2int (bvand ((_ int2bv 32) ${a}) ((_ int2bv 32) ${bs})))`;
+            if (bw.op === "or") return `(bv2int (bvor ((_ int2bv 32) ${a}) ((_ int2bv 32) ${bs})))`;
+            if (bw.op === "xor") return `(bv2int (bvxor ((_ int2bv 32) ${a}) ((_ int2bv 32) ${bs})))`;
+            if (bw.op === "and.not") return `(bv2int (bvand ((_ int2bv 32) ${a}) (bvnot ((_ int2bv 32) ${bs}))))`;
+            if (bw.op === "shl") return `(bv2int (bvshl ((_ int2bv 32) ${a}) (bvand ((_ int2bv 32) ${bs}) (_ bv31 32))))`;
+            if (bw.op === "shr") return `(bv2int (bvashr ((_ int2bv 32) ${a}) (bvand ((_ int2bv 32) ${bs}) (_ bv31 32))))`;
+            if (bw.op === "shr.u") return `(bv2int (bvlshr ((_ int2bv 32) ${a}) (bvand ((_ int2bv 32) ${bs}) (_ bv31 32))))`;
+          }
+        }
       }
       return "true";
     default:

@@ -47,16 +47,16 @@ int main(void) {
   }
 }
 
-test("1. #6: fuel-bounded while, while..max, and bitwise &, ^, <<, >> match across all 3 engines", () => {
+test("1. #6/#20: fuel-bounded while, while..max, and unified bitwise .and/.or/.xor/.shl/.shr/.shr.u match across all 3 engines", () => {
   const src = `
 fn encode_int(val: int, prefix_bits: int, prefix_mask: int): list {
-  max_prefix = (1 << prefix_bits) - 1
-  if val < max_prefix { return [math.bor(prefix_mask, val)] }
-  out = [math.bor(prefix_mask, max_prefix)]
+  max_prefix = 1.shl(prefix_bits) - 1
+  if val < max_prefix { return [prefix_mask.or(val)] }
+  out = [prefix_mask.or(max_prefix)]
   rem = val - max_prefix
   while rem >= 128 {
-    out.push(math.bor(rem & 127, 128))
-    rem = rem >> 7
+    out.push(rem.and(127).or(128))
+    rem = rem.shr(7)
   }
   out.push(rem)
   return out
@@ -65,16 +65,16 @@ fn encode_int(val: int, prefix_bits: int, prefix_mask: int): list {
 fn crc16_modbus(s: str): int {
   crc = 0xFFFF
   for i in 0..s.len {
-    crc = crc ^ s.charCode(i)
+    crc = crc.xor(s.charCode(i))
     for _b in 0..8 {
-      if crc & 1 != 0 {
-        crc = (crc >> 1) ^ 0xA001
+      if crc.and(1) != 0 {
+        crc = crc.shr.u(1).xor(0xA001)
       } else {
-        crc = crc >> 1
+        crc = crc.shr.u(1)
       }
     }
   }
-  return crc & 0xFFFF
+  return crc.and(0xFFFF)
 }
 
 // Test while + continue + max bound
@@ -82,7 +82,7 @@ n = 0
 sum = 0
 while n < 100 max 10 {
   n += 1
-  if (n & 1) == 0 { continue }
+  if n.and(1) == 0 { continue }
   sum += n
 }
 
