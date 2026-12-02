@@ -6,6 +6,158 @@ const CRYPTO_HEX_LUT: bytes = bytes.hex.decode(<<<hex
 30313233343536373839616263646566
 hex>>>)
 
+const SHA512_K: bytes = bytes.hex.decode(<<<hex
+22ae28d7982f8a42cd65ef23914437712f3b4deccffbc0b5bcdb8981a5dbb5e9
+38b548f35bc2563919d005b6f111f1599b4f19afa4823f9218816ddad55e1cab
+420203a398aa07d8be6f7045015b83128cb2e44ebe853124e2b4ffd5c37d0c55
+6f897bf2745dbe72b196163bfeb1de803512c725a706dc9b942669cf74f19bc1
+d24af19ec1699be4e3254f388647beefb5d58c8bc69dc10f659cac77cca10c24
+75022b596f2ce92d83e4a66eaa84744ad4fb41bddca9b05cb5531183da88f976
+abdf66ee52513e981032b42d6dc631a83f21fb98c82703b0e40eefbec77f59bf
+c28fa83df30be0c625a70a934791a7d56f8203e05163ca06706e0e0a67292914
+fc2fd246850ab72726c9265c38211b2eed2ac45afc6d2c4ddfb3959d130d3853
+de63af8b54730a65a8b2773cbb0a6a76e6aeed472ec9c2813b358214852c7292
+6403f14ca1e8bfa2013042bc4b661aa89197f8d0708b4bc230be5406a3516cc7
+1852efd619e892d110a96555240699d62a20715785350ef4b8d1bb3270a06a10
+c8d0d2b816c1a41953ab4151086c371e99eb8edf4c774827a8489be1b5bcb034
+635ac9c5b30c1c39cb8a41e34aaad84e73e363774fca9c5ba3b8b2d6f36f2e68
+fcb2ef5dee828f74602f17436f63a57872abf0a11478c884ec39641a0802c78c
+281e6323faffbe90e9bd82deeb6c50a41579c6b2f7a3f9be2b5372e3f27871c6
+9c6126eace3e27ca07c2c021c7b886d11eebe0cdd67ddaea78d16eee7f4f7df5
+ba6f1772aa67f006a698c8a2c57d630aae0df9be04983f111b471c13350b711b
+847d0423f577db289324c7407babca32bcbec9150abe9e3c4c0d109cc4671d43
+b6423ecbbed4c54c2a7e65fc9c297f59ecfad63aab6fcb5f1758474a8c19446c
+hex>>>)
+
+const SHA512_IV: bytes = bytes.hex.decode(<<<hex
+08c9bcf367e6096a3ba7ca8485ae67bb2bf894fe72f36e3cf1361d5f3af54fa5d182e6ad7f520e511f6c3e2b8c68059b6bbd41fbabd9831f79217e1319cde05b
+hex>>>)
+
+/// FIPS 180-4 SHA-512 128-byte block compression using `u64x4`/`u64x2` SIMD message expansion & 8x unrolled rounds.
+/// `ws` layout (168 u64s): `[0..8: H, 8..88: w[80], 88..168: wk[80]]`.
+pure fn sha512Block(ws: u64[], data: bytes, baseOff: int) {
+  if baseOff < 0 || baseOff + 128 > data.len || ws.len < 168 { return }
+  bswap: u8x16 = u8x16(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8)
+
+  // Words 0..15: hardware vpshufb/swizzle byte-swap + direct .rodata SHA512_K add
+  for g in 0..4 {
+    i = g.shl(2)
+    lo: u64x2 = u8x16.load(data, baseOff + i.shl(3)).swizzle(bswap).as.u64x2()
+    hi: u64x2 = u8x16.load(data, baseOff + i.shl(3) + 16).swizzle(bswap).as.u64x2()
+    v: u64x4 = u64x4.join(lo, hi)
+    v.store(ws, 8 + i)
+    (v + u8x32.load(SHA512_K, i.shl(3)).as.u64x4()).store(ws, 88 + i)
+  }
+
+  // Words 16..79: 4-wide u64x4 s0 + 2-wide u64x2 s1 message expansion
+  for g in 4..20 {
+    i = g.shl(2)
+    v16: u64x4 = u64x4.load(ws, 8 + i - 16)
+    v15: u64x4 = u64x4.load(ws, 8 + i - 15)
+    v7: u64x4 = u64x4.load(ws, 8 + i - 7)
+    s0: u64x4 = v15.shr.u(1).or(v15.shl(63)).xor(v15.shr.u(8).or(v15.shl(56))).xor(v15.shr.u(7))
+    base: u64x4 = v16 + s0 + v7
+
+    v2a: u64x2 = u64x2.load(ws, 8 + i - 2)
+    s1a: u64x2 = v2a.shr.u(19).or(v2a.shl(45)).xor(v2a.shr.u(61).or(v2a.shl(3))).xor(v2a.shr.u(6))
+    wLo: u64x2 = base.lo() + s1a
+    wLo.store(ws, 8 + i)
+
+    s1b: u64x2 = wLo.shr.u(19).or(wLo.shl(45)).xor(wLo.shr.u(61).or(wLo.shl(3))).xor(wLo.shr.u(6))
+    wHi: u64x2 = base.hi() + s1b
+    wHi.store(ws, 8 + i + 2)
+
+    (u64x4.join(wLo, wHi) + u8x32.load(SHA512_K, i.shl(3)).as.u64x4()).store(ws, 88 + i)
+  }
+
+  // 80 rounds (8x unrolled) with full 64-bit u64x2 registers (lane 0)
+  h01: u64x2 = u64x2.load(ws, 0)
+  h23: u64x2 = u64x2.load(ws, 2)
+  h45: u64x2 = u64x2.load(ws, 4)
+  h67: u64x2 = u64x2.load(ws, 6)
+  va: u64x2 = h01; vb: u64x2 = h01.slide(h01, 1)
+  vc: u64x2 = h23; vd: u64x2 = h23.slide(h23, 1)
+  ve: u64x2 = h45; vf: u64x2 = h45.slide(h45, 1)
+  vg: u64x2 = h67; vh: u64x2 = h67.slide(h67, 1)
+
+  for rg in 0..10 {
+    r = rg.shl(3)
+    w01: u64x2 = u64x2.load(ws, 88 + r)
+    w23: u64x2 = u64x2.load(ws, 90 + r)
+    w45: u64x2 = u64x2.load(ws, 92 + r)
+    w67: u64x2 = u64x2.load(ws, 94 + r)
+
+    // +0: (a,b,c,d,e,f,g,h, w0)
+    t1: u64x2 = vh + ve.shr.u(14).or(ve.shl(50)).xor(ve.shr.u(18).or(ve.shl(46))).xor(ve.shr.u(41).or(ve.shl(23))) + vf.xor(vg).and(ve).xor(vg) + w01
+    vd = vd + t1; vh = t1 + va.shr.u(28).or(va.shl(36)).xor(va.shr.u(34).or(va.shl(30))).xor(va.shr.u(39).or(va.shl(25))) + va.and(vb).or(vc.and(va.or(vb)))
+    // +1: (h,a,b,c,d,e,f,g, w1)
+    t1 = vg + vd.shr.u(14).or(vd.shl(50)).xor(vd.shr.u(18).or(vd.shl(46))).xor(vd.shr.u(41).or(vd.shl(23))) + ve.xor(vf).and(vd).xor(vf) + w01.slide(w01, 1)
+    vc = vc + t1; vg = t1 + vh.shr.u(28).or(vh.shl(36)).xor(vh.shr.u(34).or(vh.shl(30))).xor(vh.shr.u(39).or(vh.shl(25))) + vh.and(va).or(vb.and(vh.or(va)))
+    // +2: (g,h,a,b,c,d,e,f, w2)
+    t1 = vf + vc.shr.u(14).or(vc.shl(50)).xor(vc.shr.u(18).or(vc.shl(46))).xor(vc.shr.u(41).or(vc.shl(23))) + vd.xor(ve).and(vc).xor(ve) + w23
+    vb = vb + t1; vf = t1 + vg.shr.u(28).or(vg.shl(36)).xor(vg.shr.u(34).or(vg.shl(30))).xor(vg.shr.u(39).or(vg.shl(25))) + vg.and(vh).or(va.and(vg.or(vh)))
+    // +3: (f,g,h,a,b,c,d,e, w3)
+    t1 = ve + vb.shr.u(14).or(vb.shl(50)).xor(vb.shr.u(18).or(vb.shl(46))).xor(vb.shr.u(41).or(vb.shl(23))) + vc.xor(vd).and(vb).xor(vd) + w23.slide(w23, 1)
+    va = va + t1; ve = t1 + vf.shr.u(28).or(vf.shl(36)).xor(vf.shr.u(34).or(vf.shl(30))).xor(vf.shr.u(39).or(vf.shl(25))) + vf.and(vg).or(vh.and(vf.or(vg)))
+    // +4: (e,f,g,h,a,b,c,d, w4)
+    t1 = vd + va.shr.u(14).or(va.shl(50)).xor(va.shr.u(18).or(va.shl(46))).xor(va.shr.u(41).or(va.shl(23))) + vb.xor(vc).and(va).xor(vc) + w45
+    vh = vh + t1; vd = t1 + ve.shr.u(28).or(ve.shl(36)).xor(ve.shr.u(34).or(ve.shl(30))).xor(ve.shr.u(39).or(ve.shl(25))) + ve.and(vf).or(vg.and(ve.or(vf)))
+    // +5: (d,e,f,g,h,a,b,c, w5)
+    t1 = vc + vh.shr.u(14).or(vh.shl(50)).xor(vh.shr.u(18).or(vh.shl(46))).xor(vh.shr.u(41).or(vh.shl(23))) + va.xor(vb).and(vh).xor(vb) + w45.slide(w45, 1)
+    vg = vg + t1; vc = t1 + vd.shr.u(28).or(vd.shl(36)).xor(vd.shr.u(34).or(vd.shl(30))).xor(vd.shr.u(39).or(vd.shl(25))) + vd.and(ve).or(vf.and(vd.or(ve)))
+    // +6: (c,d,e,f,g,h,a,b, w6)
+    t1 = vb + vg.shr.u(14).or(vg.shl(50)).xor(vg.shr.u(18).or(vg.shl(46))).xor(vg.shr.u(41).or(vg.shl(23))) + vh.xor(va).and(vg).xor(va) + w67
+    vf = vf + t1; vb = t1 + vc.shr.u(28).or(vc.shl(36)).xor(vc.shr.u(34).or(vc.shl(30))).xor(vc.shr.u(39).or(vc.shl(25))) + vc.and(vd).or(ve.and(vc.or(vd)))
+    // +7: (b,c,d,e,f,g,h,a, w7)
+    t1 = va + vf.shr.u(14).or(vf.shl(50)).xor(vf.shr.u(18).or(vf.shl(46))).xor(vf.shr.u(41).or(vf.shl(23))) + vg.xor(vh).and(vf).xor(vh) + w67.slide(w67, 1)
+    ve = ve + t1; va = t1 + vb.shr.u(28).or(vb.shl(36)).xor(vb.shr.u(34).or(vb.shl(30))).xor(vb.shr.u(39).or(vb.shl(25))) + vb.and(vc).or(vd.and(vb.or(vc)))
+  }
+
+  (h01 + va.zip.lo(vb)).store(ws, 0)
+  (h23 + vc.zip.lo(vd)).store(ws, 2)
+  (h45 + ve.zip.lo(vf)).store(ws, 4)
+  (h67 + vg.zip.lo(vh)).store(ws, 6)
+}
+
+/// Raw 64-byte FIPS 180-4 SHA-512 digest (`u64x4`/`u64x2` SIMD, zero C calls!).
+export pure fn sha512Bytes(input: any): bytes {
+  data = bytes(input)
+  len = data.len
+  ws = u64[168]
+  u8x32.load(SHA512_IV, 0).as.u64x4().store(ws, 0)
+  u8x32.load(SHA512_IV, 32).as.u64x4().store(ws, 4)
+
+  pos = 0
+  while pos + 128 <= len {
+    sha512Block(ws, data, pos)
+    pos += 128
+  }
+
+  rem = len - pos
+  total = rem + 17 <= 128 ? 128 : 256
+  tail = u8[total]
+  if rem > 0 { copyBytes(tail, 0, data, pos, rem) }
+  tail[rem] = 128
+  // 128-bit big-endian bit length at tail[total-16..total] (bitsHi = 0 for len < 2^61, bitsLo = len * 8)
+  bswap: u8x16 = u8x16(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8)
+  bitsV: u64x2 = u64x2(0, len).shl(3)
+  bitsV.as.u8x16().swizzle(bswap).store(tail, total - 16)
+  sha512Block(ws, tail, 0)
+  if total == 256 { sha512Block(ws, tail, 128) }
+
+  out = u8[64]
+  u64x2.load(ws, 0).as.u8x16().swizzle(bswap).store(out, 0)
+  u64x2.load(ws, 2).as.u8x16().swizzle(bswap).store(out, 16)
+  u64x2.load(ws, 4).as.u8x16().swizzle(bswap).store(out, 32)
+  u64x2.load(ws, 6).as.u8x16().swizzle(bswap).store(out, 48)
+  return out
+}
+
+/// FIPS 180-4 SHA-512 cryptographic hash returning 128-char lowercase hex (pure Verin SIMD, zero C calls!).
+export pure fn sha512(input: any): str {
+  return bytesToHex(sha512Bytes(input))
+}
+
 pure fn copyBytes(dst: bytes, dstOff: int, src: bytes, srcOff: int, n: int) {
   i = 0
   while i + 32 <= n {
@@ -95,7 +247,7 @@ export fn hmacSha512Bytes(keyIn: any, msgIn: any): bytes {
   k2: u8x32 = u8x32.zero()
   k3: u8x32 = u8x32.zero()
   if kl > 128 {
-    kh = crypto.sha512.bytes(key)
+    kh = sha512Bytes(key)
     k0 = u8x32.load(kh, 0)
     k1 = u8x32.load(kh, 32)
   } else {
@@ -113,7 +265,7 @@ export fn hmacSha512Bytes(keyIn: any, msgIn: any): bytes {
   k2.xor(v36).store(inBuf, 64)
   k3.xor(v36).store(inBuf, 96)
   if ml > 0 { copyBytes(inBuf, 128, msg, 0, ml) }
-  inner = crypto.sha512.bytes(inBuf)
+  inner = sha512Bytes(inBuf)
 
   outBuf = u8[192]
   k0.xor(v5c).store(outBuf, 0)
@@ -122,7 +274,7 @@ export fn hmacSha512Bytes(keyIn: any, msgIn: any): bytes {
   k3.xor(v5c).store(outBuf, 96)
   u8x32.load(inner, 0).store(outBuf, 128)
   u8x32.load(inner, 32).store(outBuf, 160)
-  return crypto.sha512.bytes(outBuf)
+  return sha512Bytes(outBuf)
 }
 
 /// RFC 2104 HMAC-SHA512 returning 128-char lowercase hex.
@@ -1874,7 +2026,7 @@ pure fn edReduce(r: bytes): bytes {
 
 /// Derives 32-byte Ed25519 public key from 32-byte secret key seed.
 fn ed25519Pubkey(sk: bytes): bytes {
-  dRaw = crypto.sha512.bytes(sk)
+  dRaw = sha512Bytes(sk)
   d = u8[64]
   for i in 0..64 { d[i] = dRaw[i] }
   d[0] = d[0].and(248)
@@ -1901,7 +2053,7 @@ export fn ed25519Sign(skIn: any, msgIn: any): any {
   msg = bytes(msgIn)
   if sk.len != 32 { return null }
   mlen = msg.len
-  dRaw = crypto.sha512.bytes(sk)
+  dRaw = sha512Bytes(sk)
   d = u8[64]
   for i in 0..64 { d[i] = dRaw[i] }
   d[0] = d[0].and(248)
@@ -1916,7 +2068,7 @@ export fn ed25519Sign(skIn: any, msgIn: any): any {
   buf1 = u8[32 + mlen]
   u8x32.load(d, 32).store(buf1, 0)
   if mlen > 0 { copyBytes(buf1, 32, msg, 0, mlen) }
-  r = edReduce(crypto.sha512.bytes(buf1))
+  r = edReduce(sha512Bytes(buf1))
 
   sig = u8[64]
   edScalarbase(ws, 0, 64, r, 0, 144, 128)
@@ -1926,7 +2078,7 @@ export fn ed25519Sign(skIn: any, msgIn: any): any {
   u8x32.load(sig, 0).store(buf2, 0)
   u8x32.load(pk, 0).store(buf2, 32)
   if mlen > 0 { copyBytes(buf2, 64, msg, 0, mlen) }
-  hram = edReduce(crypto.sha512.bytes(buf2))
+  hram = edReduce(sha512Bytes(buf2))
 
   x = i64[64]
   for i in 0..32 { x[i] = r[i] }
@@ -1957,7 +2109,7 @@ export fn ed25519Verify(pkIn: any, msgIn: any, sigIn: any): bool {
   u8x32.load(sig, 0).store(buf, 0)
   u8x32.load(pk, 0).store(buf, 32)
   if mlen > 0 { copyBytes(buf, 64, msg, 0, mlen) }
-  hram = edReduce(crypto.sha512.bytes(buf))
+  hram = edReduce(sha512Bytes(buf))
 
   edScalarmult(ws, 0, 64, hram, 0, 144, 128)
   edScalarbase(ws, 64, 320, sig, 32, 144, 128)

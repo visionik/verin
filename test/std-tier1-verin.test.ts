@@ -592,3 +592,38 @@ final state Done(res)
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });
+
+test("11. Tier 1 packages/std/crypto.verin: FIPS 180-4 SHA-512 (u64x4/u64x2 SIMD) across 0B, 3B, 111B, 112B (2-blk pad), 128B, 1000B matches across all 3 engines", () => {
+  const src = `
+use crypto
+fn makePat(n: int): bytes {
+  b = u8[n]
+  for i in 0..n { b[i] = (i * 37 + 11).and(255) }
+  return b
+}
+fn testSha512() {
+  rawAbc = crypto.sha512.bytes("abc")
+  return {
+    empty: crypto.sha512(""),
+    abc: crypto.sha512("abc"),
+    s111: crypto.sha512(makePat(111)),
+    s112: crypto.sha512(makePat(112)),
+    s128: crypto.sha512(makePat(128)),
+    s1000: crypto.sha512(makePat(1000)),
+    rawLen: rawAbc.len,
+    raw0: rawAbc[0],
+    raw63: rawAbc[63]
+  }
+}
+state Start { entry { -> Done(testSha512()) } }
+final state Done(res)
+`;
+  const r = runAllThree(src, 10_000_000);
+  assert.equal(r.safe.empty, "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e");
+  assert.equal(r.safe.abc, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+  assert.equal(r.safe.rawLen, 64);
+  assert.equal(r.safe.raw0, 0xdd);
+  assert.equal(r.safe.raw63, 0x9f);
+  assert.deepEqual(r.fast, r.safe);
+  if (tc.available) assert.deepEqual(r.native, r.safe);
+});
