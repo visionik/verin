@@ -111,3 +111,22 @@ export pure fn reverse(v: any): any {
   }
   return outB.str()
 }
+
+/// Flattens nested lists one level (`xs | flat`, `xs | flatten`, `xs.flat()`).
+export pure fn flat(xs: any): list {
+  if xs.type() != "list" { return [] }
+  n = xs.len
+  out = []
+  for i in 0..n {
+    it = xs[i]
+    if it.type() == "list" {
+      m = it.len
+      for j in 0..m {
+        out = out.push(it[j])
+      }
+    } else {
+      out = out.push(it)
+    }
+  }
+  return out
+}

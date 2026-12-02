@@ -112,8 +112,10 @@ const OP_I64_MUL = 0x7e;
 const OP_I64_DIV_S = 0x7f;
 const OP_I64_REM_S = 0x81;
 const OP_I64_AND = 0x83;
-const OP_I64_SHR_U = 0x88;
 const OP_I64_OR = 0x84;
+const OP_I64_XOR = 0x85;
+const OP_I64_SHL = 0x86;
+const OP_I64_SHR_U = 0x88;
 const OP_F64_ABS = 0x99;
 const OP_F64_NEG = 0x9a;
 const OP_F64_CEIL = 0x9b;
@@ -3452,12 +3454,66 @@ class WasmFnEmitter {
         return true;
       }
       if (p === "test" && expr.args.length === 1) {
-        this.emitValExpr(obj); this.emitI32Expr(expr.args[0]);
-        this.callImp("verin_bitset_test", [I64, I32], [I32]);
+        this.emitBitsetTestInline(obj, expr.args[0]);
         return true;
       }
     }
     return false;
+  }
+
+  /** Inline `bs.set(i)` / `bs.clear(i)` on wasm32 VerinTypedBuf (len@4, data@20), pushing `bs` (I64). */
+  private emitBitsetMutateInline(recv: Expr, idxExpr: Expr, isSet: boolean): void {
+    const bv = this.allocLocal(I64);
+    const idx = this.allocLocal(I32);
+    const ptr = this.allocLocal(I32);
+    const waddr = this.allocLocal(I32);
+    this.emitValExpr(recv); this.lset(bv);
+    this.emitI32Expr(idxExpr); this.lset(idx);
+    this.lget(bv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+    this.enterIf(VOID);
+    this.lget(bv); this.op(OP_I32_WRAP_I64); this.lset(ptr);
+    this.lget(idx); this.lget(ptr); this.i32Load(4); this.op(OP_I32_LT_U);
+    this.enterIf(VOID);
+    this.lget(ptr); this.i32Load(20);
+    this.lget(idx); this.i32(6); this.op(OP_I32_SHR_U); this.i32(3); this.op(OP_I32_SHL);
+    this.op(OP_I32_ADD); this.ltee(waddr);
+    this.lget(waddr); this.i64Load(0);
+    this.i64(1n); this.lget(idx); this.op(OP_I64_EXTEND_I32_U); this.op(OP_I64_SHL);
+    if (isSet) {
+      this.op(OP_I64_OR);
+    } else {
+      this.i64(-1n); this.op(OP_I64_XOR); this.op(OP_I64_AND);
+    }
+    this.i64Store(0);
+    this.endBlock();
+    this.endBlock();
+    this.lget(bv);
+  }
+
+  /** Inline `bs.test(i)` on wasm32 VerinTypedBuf (len@4, data@20), pushing i32 (0 or 1). */
+  private emitBitsetTestInline(recv: Expr, idxExpr: Expr): void {
+    const bv = this.allocLocal(I64);
+    const idx = this.allocLocal(I32);
+    const ptr = this.allocLocal(I32);
+    const res = this.allocLocal(I32);
+    this.emitValExpr(recv); this.lset(bv);
+    this.emitI32Expr(idxExpr); this.lset(idx);
+    this.i32(0); this.lset(res);
+    this.lget(bv); this.i64(VERIN_TAG_MASK); this.op(OP_I64_AND); this.i64(VERIN_TAG_TBUF); this.op(OP_I64_EQ);
+    this.enterIf(VOID);
+    this.lget(bv); this.op(OP_I32_WRAP_I64); this.lset(ptr);
+    this.lget(idx); this.lget(ptr); this.i32Load(4); this.op(OP_I32_LT_U);
+    this.enterIf(VOID);
+    this.lget(ptr); this.i32Load(20);
+    this.lget(idx); this.i32(6); this.op(OP_I32_SHR_U); this.i32(3); this.op(OP_I32_SHL);
+    this.op(OP_I32_ADD);
+    this.i64Load(0);
+    this.lget(idx); this.op(OP_I64_EXTEND_I32_U); this.op(OP_I64_SHR_U);
+    this.op(OP_I32_WRAP_I64); this.i32(1); this.op(OP_I32_AND);
+    this.lset(res);
+    this.endBlock();
+    this.endBlock();
+    this.lget(res);
   }
 
   /** Returns 0 if not handled, 1 if signed i32, 2 if unsigned u32. */
@@ -4650,20 +4706,17 @@ class WasmFnEmitter {
         return;
       }
       if (mName === "set" && expr.args.length === 1) {
-        this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
-        this.callImp("verin_bitset_set", [I64, I32], [I64]);
+        this.emitBitsetMutateInline(recv, expr.args[0], true);
         return;
       }
       if (mName === "clear" && expr.args.length === 1) {
-        this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
-        this.callImp("verin_bitset_clear", [I64, I32], [I64]);
+        this.emitBitsetMutateInline(recv, expr.args[0], false);
         return;
       }
       if (mName === "test" && expr.args.length === 1) {
         const c = this.allocLocal(I32);
-        this.emitValExpr(recv); this.emitI32Expr(expr.args[0]);
-        this.callImp("verin_bitset_test", [I64, I32], [I32]);
-        this.i32(0); this.op(OP_I32_NE); this.lset(c);
+        this.emitBitsetTestInline(recv, expr.args[0]);
+        this.lset(c);
         this.emitBoxBool(c);
         return;
       }

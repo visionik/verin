@@ -2383,19 +2383,20 @@ VerinVal verin_bitset_new(VerinRtHeader* h, int32_t nbits) {
   return tv;
 }
 
-VerinVal verin_bitset_set(VerinVal bv, int32_t i) {
+// Direct calls inlined in Fast WASM & LLVM Native; static inline kept for dynamic verin_s2_method_call fallback.
+static inline VerinVal verin_bitset_set(VerinVal bv, int32_t i) {
   if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return bv;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   if (i >= 0 && (uint32_t)i < tb->len) ((uint64_t*)tb->data)[(uint32_t)i >> 6] |= 1ULL << (i & 63);
   return bv;
 }
-VerinVal verin_bitset_clear(VerinVal bv, int32_t i) {
+static inline VerinVal verin_bitset_clear(VerinVal bv, int32_t i) {
   if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return bv;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   if (i >= 0 && (uint32_t)i < tb->len) ((uint64_t*)tb->data)[(uint32_t)i >> 6] &= ~(1ULL << (i & 63));
   return bv;
 }
-int32_t verin_bitset_test(VerinVal bv, int32_t i) {
+static inline int32_t verin_bitset_test(VerinVal bv, int32_t i) {
   if (__builtin_expect((bv & VERIN_TAG_MASK) != VERIN_TAG_TBUF, 0)) return 0;
   VerinTypedBuf* tb = (VerinTypedBuf*)(uintptr_t)(bv & VERIN_PTR_MASK);
   if (i < 0 || (uint32_t)i >= tb->len) return 0;

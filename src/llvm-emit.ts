@@ -3830,6 +3830,120 @@ class LlvmFnBuilder {
     return out;
   }
 
+  /** Inline `bs.set(i)` / `bs.clear(i)` directly on `%VerinTypedBuf` (zero C call, enables LICM & `bts`/`btr`). */
+  private emitInlineBitsetMutate(obj: string, idx: string, isSet: boolean): string {
+    const tag = this.fresh("bs_tag");
+    const isTb = this.fresh("bs_istb");
+    const chkLbl = this.freshLabel("bs_chk");
+    const doLbl = this.freshLabel("bs_do");
+    const doneLbl = this.freshLabel("bs_done");
+    this.emit(`${tag} = and i64 ${obj}, -281474976710656`);
+    this.emit(`${isTb} = icmp eq i64 ${tag}, -562949953421312`);
+    this.emitTerm(`br i1 ${isTb}, label %${chkLbl}, label %${doneLbl}`);
+
+    this.label(chkLbl);
+    const raw = this.fresh("bs_raw");
+    const tp = this.fresh("bs_tp");
+    const lp = this.fresh("bs_lp");
+    const len = this.fresh("bs_len");
+    const inb = this.fresh("bs_inb");
+    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
+    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    this.emitTerm(`br i1 ${inb}, label %${doLbl}, label %${doneLbl}`);
+
+    this.label(doLbl);
+    const dpP = this.fresh("bs_dpp");
+    const dp = this.fresh("bs_dp");
+    const wi = this.fresh("bs_wi");
+    const wi64 = this.fresh("bs_wi64");
+    const wp = this.fresh("bs_wp");
+    const cur = this.fresh("bs_cur");
+    const sh32 = this.fresh("bs_sh32");
+    const sh = this.fresh("bs_sh");
+    const bit = this.fresh("bs_bit");
+    const nxt = this.fresh("bs_nxt");
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    this.emit(`${wi} = lshr i32 ${idx}, 6`);
+    this.emit(`${wi64} = zext i32 ${wi} to i64`);
+    this.emit(`${wp} = getelementptr inbounds i64, ptr ${dp}, i64 ${wi64}`);
+    this.emit(`${cur} = load i64, ptr ${wp}, align 8`);
+    this.emit(`${sh32} = and i32 ${idx}, 63`);
+    this.emit(`${sh} = zext i32 ${sh32} to i64`);
+    this.emit(`${bit} = shl i64 1, ${sh}`);
+    if (isSet) {
+      this.emit(`${nxt} = or i64 ${cur}, ${bit}`);
+    } else {
+      const inv = this.fresh("bs_inv");
+      this.emit(`${inv} = xor i64 ${bit}, -1`);
+      this.emit(`${nxt} = and i64 ${cur}, ${inv}`);
+    }
+    this.emit(`store i64 ${nxt}, ptr ${wp}, align 8`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    return obj;
+  }
+
+  /** Inline `bs.test(i)` directly on `%VerinTypedBuf` returning `i1` (zero C call, enables LICM & `bt`). */
+  private emitInlineBitsetTest(obj: string, idx: string): string {
+    const slot = this.allocaSlot("i1", "bst_r_");
+    this.emit(`store i1 false, ptr ${slot}, align 1`);
+    const tag = this.fresh("bst_tag");
+    const isTb = this.fresh("bst_istb");
+    const chkLbl = this.freshLabel("bst_chk");
+    const doLbl = this.freshLabel("bst_do");
+    const doneLbl = this.freshLabel("bst_done");
+    this.emit(`${tag} = and i64 ${obj}, -281474976710656`);
+    this.emit(`${isTb} = icmp eq i64 ${tag}, -562949953421312`);
+    this.emitTerm(`br i1 ${isTb}, label %${chkLbl}, label %${doneLbl}`);
+
+    this.label(chkLbl);
+    const raw = this.fresh("bst_raw");
+    const tp = this.fresh("bst_tp");
+    const lp = this.fresh("bst_lp");
+    const len = this.fresh("bst_len");
+    const inb = this.fresh("bst_inb");
+    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
+    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    this.emitTerm(`br i1 ${inb}, label %${doLbl}, label %${doneLbl}`);
+
+    this.label(doLbl);
+    const dpP = this.fresh("bst_dpp");
+    const dp = this.fresh("bst_dp");
+    const wi = this.fresh("bst_wi");
+    const wi64 = this.fresh("bst_wi64");
+    const wp = this.fresh("bst_wp");
+    const cur = this.fresh("bst_cur");
+    const sh32 = this.fresh("bst_sh32");
+    const sh = this.fresh("bst_sh");
+    const shr = this.fresh("bst_shr");
+    const bit = this.fresh("bst_bit");
+    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    this.emit(`${wi} = lshr i32 ${idx}, 6`);
+    this.emit(`${wi64} = zext i32 ${wi} to i64`);
+    this.emit(`${wp} = getelementptr inbounds i64, ptr ${dp}, i64 ${wi64}`);
+    this.emit(`${cur} = load i64, ptr ${wp}, align 8`);
+    this.emit(`${sh32} = and i32 ${idx}, 63`);
+    this.emit(`${sh} = zext i32 ${sh32} to i64`);
+    this.emit(`${shr} = lshr i64 ${cur}, ${sh}`);
+    this.emit(`${bit} = trunc i64 ${shr} to i1`);
+    this.emit(`store i1 ${bit}, ptr ${slot}, align 1`);
+    this.emitTerm(`br label %${doneLbl}`);
+
+    this.label(doneLbl);
+    const res = this.fresh("bst_res");
+    this.emit(`${res} = load i1, ptr ${slot}, align 1`);
+    return res;
+  }
+
   /** Ranks 1 & 8: Inline `%VerinTypedBuf` element load directly to `double` (zero C call!). */
   private emitInlineTbufGetF64(obj: string, idx: string, elemType: string): string {
     const raw = this.fresh("tg_raw");
@@ -6782,11 +6896,7 @@ class LlvmFnBuilder {
           if (m === "test" && expr.args.length === 1) {
             const obj = this.emitExpr(expr.callee.object);
             const idx = this.emitI32Expr(expr.args[0]);
-            const c = this.fresh("bst");
-            const b = this.fresh("b");
-            this.emit(`${c} = call i32 @verin_bitset_test(i64 ${obj}, i32 ${idx})`);
-            this.emit(`${b} = icmp ne i32 ${c}, 0`);
-            return b;
+            return this.emitInlineBitsetTest(obj, idx);
           }
           if (m === "matches" && expr.args.length === 1) {
             const fast = this.tryEmitConstRegexMatchI1(expr.callee.object, null, expr.args[0]);
@@ -9091,22 +9201,15 @@ class LlvmFnBuilder {
       }
       if (m === "set" && expr.args.length === 1) {
         const idx = this.emitI32Expr(expr.args[0]);
-        const r = this.fresh("bss");
-        this.emit(`${r} = call i64 @verin_bitset_set(i64 ${obj}, i32 ${idx})`);
-        return r;
+        return this.emitInlineBitsetMutate(obj, idx, true);
       }
       if (m === "clear" && expr.args.length === 1) {
         const idx = this.emitI32Expr(expr.args[0]);
-        const r = this.fresh("bsc");
-        this.emit(`${r} = call i64 @verin_bitset_clear(i64 ${obj}, i32 ${idx})`);
-        return r;
+        return this.emitInlineBitsetMutate(obj, idx, false);
       }
       if (m === "test" && expr.args.length === 1) {
         const idx = this.emitI32Expr(expr.args[0]);
-        const c = this.fresh("bst");
-        const b = this.fresh("b");
-        this.emit(`${c} = call i32 @verin_bitset_test(i64 ${obj}, i32 ${idx})`);
-        this.emit(`${b} = icmp ne i32 ${c}, 0`);
+        const b = this.emitInlineBitsetTest(obj, idx);
         return this.emitBoxBool(b);
       }
       if (m === "count" && expr.args.length === 0) {
@@ -15187,9 +15290,6 @@ entry:
     `declare i64 @verin_map_peek(ptr, i64, i64)`,
     `declare i64 @verin_map_evict(ptr, i64)`,
     `declare i64 @verin_bitset_new(ptr, i32)`,
-    `declare i64 @verin_bitset_set(i64, i32)`,
-    `declare i64 @verin_bitset_clear(i64, i32)`,
-    `declare i32 @verin_bitset_test(i64, i32)`,
     `declare i32 @verin_bitset_count(i64)`,
     `declare i32 @verin_bitset_first_one(i64)`,
     `declare i32 @verin_bitset_first_zero(i64)`,

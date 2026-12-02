@@ -5534,15 +5534,7 @@ VerinVal verin_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_len, Ve
   if (fn_len == 12 && memcmp(fn, "uniq_by_keys", 12) == 0 && verin_is_list_v(target) && verin_is_list_v(a0)) {
     return verin_list_uniq_core(h, verin_as_list(target), verin_as_list(a0));
   }
-  if (((fn_len == 4 && memcmp(fn, "flat", 4) == 0) || (fn_len == 7 && memcmp(fn, "flatten", 7) == 0)) && verin_is_list_v(target)) {
-    VerinList* l = verin_as_list(target);
-    VerinVal out = verin_list_new(h);
-    for (uint32_t i = 0; i < l->len; i++) {
-      if (verin_is_list_v(l->items[i])) verin_list_extend(h, out, l->items[i]);
-      else verin_list_push(h, out, l->items[i]);
-    }
-    return out;
-  }
+  // flat, flatten migrated to packages/std/collections.verin
   if (fn_len == 5 && memcmp(fn, "lines", 5) == 0) {
     return verin_str_lines(h, target);
   }

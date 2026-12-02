@@ -506,6 +506,8 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "heap.push": { mod: "collections", fn: "heapPush", minArgs: 1, maxArgs: 1 },
   "heap.pop": { mod: "collections", fn: "heapPop", minArgs: 0, maxArgs: 0 },
   "reverse": { mod: "collections", fn: "reverse", minArgs: 0, maxArgs: 0 },
+  "flat": { mod: "collections", fn: "flat", minArgs: 0, maxArgs: 0 },
+  "flatten": { mod: "collections", fn: "flat", minArgs: 0, maxArgs: 0 },
   "find.bytes": { mod: "bytes", fn: "findBytes", minArgs: 1, maxArgs: 2 },
   "find.any": { mod: "bytes", fn: "findAny", minArgs: 1, maxArgs: 2 },
   "count": { mod: "bytes", fn: "count", minArgs: 1, maxArgs: 1 },
@@ -736,12 +738,13 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
         const left = rewriteExpr(expr.left, scopeShadow);
         if (expr.stage.kind === "verb") {
           if (
-            expr.stage.name === "reverse" &&
+            (expr.stage.name === "reverse" || expr.stage.name === "flat" || expr.stage.name === "flatten") &&
             expr.stage.args.length === 0 &&
             expr.stage.namedArgs.length === 0 &&
-            !scopeShadow.has("reverse")
+            !scopeShadow.has(expr.stage.name)
           ) {
-            const sym = requestFn("collections", "reverse");
+            const stdFn = expr.stage.name === "reverse" ? "reverse" : "flat";
+            const sym = requestFn("collections", stdFn);
             if (sym) {
               return {
                 kind: "call",
