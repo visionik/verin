@@ -39,24 +39,70 @@ pure fn normLarge(p: str, n: int, isAbs: bool): str {
   return sb.str()
 }
 
-/// Zero-allocation fast check: returns true iff `p` is guaranteed already normalized
+/// Zero-allocation SIMD fast check: returns true iff `p` is guaranteed already normalized
 /// (no trailing `/`, no `//`, and no `.` or `..` path segments).
 pure fn isCleanPath(p: str, n: int): bool {
   if n == 1 { return true }
   if p.byte(n - 1) == 47 { return false }
-  i = p.byte(0) == 47 ? 1 : 0
-  while i < n {
-    c = p.byte(i)
-    if c == 47 { return false }
-    if c == 46 {
-      if i + 1 == n { return false }
+  if p.byte(0) == 46 {
+    c1 = p.byte(1)
+    if c1 == 47 { return false }
+    if c1 == 46 && (n == 2 || p.byte(2) == 47) { return false }
+  }
+  m = n - 1
+  i = 0
+  if m >= 32 {
+    vs32: u8x32 = u8x32.splat(47)
+    vd32: u8x32 = u8x32.splat(46)
+    while i + 32 <= m {
+      v0: u8x32 = u8x32.load(p, i)
+      v1: u8x32 = u8x32.load(p, i + 1)
+      hit32: boolx32 = (v0 == vs32) && ((v1 == vs32) || (v1 == vd32))
+      if hit32.any() {
+        k = i + hit32.first()
+        if p.byte(k + 1) == 47 { return false }
+        if k + 2 == n { return false }
+        c2 = p.byte(k + 2)
+        if c2 == 47 { return false }
+        if c2 == 46 && (k + 3 == n || p.byte(k + 3) == 47) { return false }
+        i = k + 2
+      } else {
+        i += 32
+      }
+    }
+  }
+  if i + 16 <= m {
+    vs16: u8x16 = u8x16.splat(47)
+    vd16: u8x16 = u8x16.splat(46)
+    while i + 16 <= m {
+      w0: u8x16 = u8x16.load(p, i)
+      w1: u8x16 = u8x16.load(p, i + 1)
+      hit16: boolx16 = (w0 == vs16) && ((w1 == vs16) || (w1 == vd16))
+      if hit16.any() {
+        k = i + hit16.first()
+        if p.byte(k + 1) == 47 { return false }
+        if k + 2 == n { return false }
+        c2 = p.byte(k + 2)
+        if c2 == 47 { return false }
+        if c2 == 46 && (k + 3 == n || p.byte(k + 3) == 47) { return false }
+        i = k + 2
+      } else {
+        i += 16
+      }
+    }
+  }
+  while i < m {
+    if p.byte(i) == 47 {
       c1 = p.byte(i + 1)
       if c1 == 47 { return false }
-      if c1 == 46 && (i + 2 == n || p.byte(i + 2) == 47) { return false }
+      if c1 == 46 {
+        if i + 2 == n { return false }
+        c2 = p.byte(i + 2)
+        if c2 == 47 { return false }
+        if c2 == 46 && (i + 3 == n || p.byte(i + 3) == 47) { return false }
+      }
     }
     i += 1
-    while i < n && p.byte(i) != 47 { i += 1 }
-    if i < n { i += 1 }
   }
   return true
 }
@@ -125,15 +171,15 @@ export pure fn join(a: str, b: str): str {
 
 pure fn rfindSlash(p: str, end: int): int {
   i = end
-  if i >= 16 {
-    vs: u8x16 = u8x16.splat(47)
-    while i >= 16 {
-      i -= 16
-      v: u8x16 = u8x16.load(p, i)
-      eq: boolx16 = v == vs
-      if eq.any() {
-        bm = eq.bitmask()
-        return i + (31 - bm.clz())
+  if i >= 32 {
+    vs32: u8x32 = u8x32.splat(47)
+    while i >= 32 {
+      i -= 32
+      v32: u8x32 = u8x32.load(p, i)
+      eq32: boolx32 = v32 == vs32
+      if eq32.any() {
+        bm32 = eq32.bitmask()
+        return i + (31 - bm32.clz())
       }
     }
   }

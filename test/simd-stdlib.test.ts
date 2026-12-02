@@ -103,7 +103,14 @@ var acc: int = 0
 
 view testLongPath(): str {
   longP = "/home/visionik/projects/org/monorepo/services/edge-router/packages/core/middleware/auth/jwt/verify/handlers/v2/internal/cache/shard/bucket/region/us-east-1/az-a/cluster-04/node-19/runtime/sandbox/assets/static/js/chunks/vendor-react-dom-client.min.js"
-  return spath.norm(longP) + "|" + spath.dir(longP) + "|" + spath.base(longP) + "|" + spath.ext(longP) + "|" + spath.norm("/a/b/../c//d/")
+  dotClean = "/home/visionik/.config/verin/..hidden/cache/.gitignore"
+  bit31Slash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/tail.txt"
+  dirty32a = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/./b"
+  dirty32b = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/../b"
+  dirty32c = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa//b"
+  dirty32d = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/."
+  dirty32e = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/.."
+  return spath.norm(longP) + "|" + spath.dir(longP) + "|" + spath.base(longP) + "|" + spath.ext(longP) + "|" + spath.norm("/a/b/../c//d/") + "|" + spath.norm(dotClean) + "|" + spath.dir(bit31Slash) + "|" + spath.base(bit31Slash) + "|" + spath.norm(dirty32a) + "|" + spath.norm(dirty32b) + "|" + spath.norm(dirty32c) + "|" + spath.norm(dirty32d) + "|" + spath.norm(dirty32e)
 }
 
 state s { on noop { acc += 1 } }
@@ -111,7 +118,7 @@ state s { on noop { acc += 1 } }
   const safe = compile(src, { baseDir: ROOT, mode: "safe" });
   const sm = initMachine(safe.wasm);
   const want = String(evalView(safe.wasm, sm.snapshot, "testLongPath"));
-  assert.ok(want.endsWith("|vendor-react-dom-client.min.js|.js|/a/c/d"));
+  assert.ok(want.endsWith("|vendor-react-dom-client.min.js|.js|/a/c/d|/home/visionik/.config/verin/..hidden/cache/.gitignore|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|tail.txt|/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/b|/b|/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/b|/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|/"));
 
   const fast = compile(src, { baseDir: ROOT, mode: "fast", runtime: "wasm-rt", fuelMetering: "loops" });
   const fm = createWasmRtMachine(fast.wasm, { fuel: 1_000_000 });
