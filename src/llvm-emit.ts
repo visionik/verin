@@ -1349,8 +1349,9 @@ class LlvmFnBuilder {
       }
     }
     const localTypes = inferBlockLocalTypes(this.ir, paramNames, stmts, this.inUserFn, extraNumParams, allNumArrays, this.simdEnv, this.fnRetSimd, this.inStdFn);
-    // Cycle 40: Scan SIMD buffer param usage & prove non-resizing so TypedBuf/bytes params can be hoisted once at entry.
+    // Cycle 40 / Cycle 70: Scan SIMD & scalar indexed buffer usage & prove non-resizing so TypedBuf/bytes params & locals can be hoisted once.
     const simdBufParamUsed = new Set<string>();
+    const tbufWritten = new Set<string>();
     const tbufParamMaybeResized = new Set<string>();
     const TBUF_RESIZE_METHODS = new Set(["push", "pop", "extend", "consume", "clear", "resize", "append", "shift", "splice"]);
     const userFnResizeCache = new Map<string, boolean>();
@@ -1460,7 +1461,12 @@ class LlvmFnBuilder {
           break;
         }
         case "prop": scanSimdBufE(e.object); break;
-        case "index": scanSimdBufE(e.object); if (e.index.kind !== "range") scanSimdBufE(e.index); else { if (e.index.start) scanSimdBufE(e.index.start); if (e.index.end) scanSimdBufE(e.index.end); } break;
+        case "index":
+          if (e.object.kind === "ident" && e.index.kind !== "range") simdBufParamUsed.add(e.object.name);
+          scanSimdBufE(e.object);
+          if (e.index.kind !== "range") scanSimdBufE(e.index);
+          else { if (e.index.start) scanSimdBufE(e.index.start); if (e.index.end) scanSimdBufE(e.index.end); }
+          break;
         case "binary": scanSimdBufE(e.left); scanSimdBufE(e.right); break;
         case "unary": scanSimdBufE(e.expr); break;
         case "ternary": scanSimdBufE(e.cond); scanSimdBufE(e.thenExpr); scanSimdBufE(e.elseExpr); break;
@@ -1474,12 +1480,18 @@ class LlvmFnBuilder {
     const scanSimdBufS = (ss: Stmt[]) => {
       for (const s of ss) {
         if (s.kind === "assign") scanSimdBufE(s.value);
-        else if (s.kind === "index_assign") { scanSimdBufE(s.target); scanSimdBufE(s.index); scanSimdBufE(s.value); }
+        else if (s.kind === "index_assign") {
+          if (s.target.kind === "ident") {
+            simdBufParamUsed.add(s.target.name);
+            tbufWritten.add(s.target.name);
+          }
+          scanSimdBufE(s.target); scanSimdBufE(s.index); scanSimdBufE(s.value);
+        }
         else if (s.kind === "prop_assign") { scanSimdBufE(s.object); scanSimdBufE(s.value); }
         else if (s.kind === "expr") scanSimdBufE(s.expr);
         else if (s.kind === "return" && s.value) scanSimdBufE(s.value);
         else if (s.kind === "if") { scanSimdBufE(s.cond); scanSimdBufS(s.thenBranch); scanSimdBufS(s.elseBranch); }
-        else if (s.kind === "for") { scanSimdBufE(s.iter); scanSimdBufS(s.body); }
+        else if (s.kind === "for") { scanSimdBufE(s.iterable); scanSimdBufS(s.body); }
         else if (s.kind === "while") { scanSimdBufE(s.cond); scanSimdBufS(s.body); }
         else if (s.kind === "repeat") { if (s.count) scanSimdBufE(s.count); if (s.body) scanSimdBufS(s.body); }
         else if (s.kind === "match_stmt") { scanSimdBufE(s.subject); for (const arm of s.arms) scanSimdBufS(arm.body); }
@@ -1546,7 +1558,7 @@ class LlvmFnBuilder {
             simdBufParamUsed.has(p.name) &&
             !tbufParamMaybeResized.has(p.name)
           ) {
-            const ht = this.emitHoistTbufValue(p.reg, `ht_${sanitizeSym(p.name)}`, arrElem === "u8");
+            const ht = this.emitHoistTbufValue(p.reg, `ht_${sanitizeSym(p.name)}`, arrElem === "u8" && !tbufWritten.has(p.name));
             this.hoistedTbufParams.set(p.name, ht);
           }
         }
@@ -3679,9 +3691,10 @@ class LlvmFnBuilder {
       }
       const elemType = this.localNumArrayElem.get(e.object.name) ?? (!this.localSlots.has(e.object.name) ? this.ir.durableNumArrays.get(e.object.name) : undefined);
       if (elemType && LlvmFnBuilder.INT_TBUF_ELEMS.has(elemType)) {
-        const obj = this.emitExpr(e.object);
-        const idx = this.emitI32Expr(e.index);
-        return this.emitInlineTbufGetI64(obj, idx, elemType);
+        const hoisted = this.resolveHoistedTbufPtrLen(e.object);
+        const obj = hoisted ? "" : this.emitExpr(e.object);
+        const idx64 = this.emitI64Expr(e.index);
+        return this.emitInlineTbufGetI64(obj, idx64, elemType, hoisted);
       }
     }
     if (e.kind === "index" && e.object.kind === "prop" && e.index.kind !== "range") {
@@ -3690,7 +3703,7 @@ class LlvmFnBuilder {
         const ht = this.hoistedLoopTbufs.get(col.key);
         const hAff = ht ? this.matchHoistedIterAffine(e.index, ht.iterVar) : undefined;
         if (ht && hAff !== undefined && hAff.stride === ht.stride && hAff.off >= ht.minOff && hAff.off <= ht.maxOff) {
-          const idx = this.emitI32Expr(e.index);
+          const idx64 = this.emitI64Expr(e.index);
           const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
             u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
             u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
@@ -3700,14 +3713,14 @@ class LlvmFnBuilder {
           const ep = this.fresh("ht_ep");
           const lv = this.fresh("ht_lv");
           const iv = this.fresh("ht_iv");
-          this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i32 ${idx}`);
+          this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${ht.dpReg}, i64 ${idx64}`);
           this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
           this.emit(`${iv} = ${spec.ext} ${spec.ty} ${lv} to i64`);
           return iv;
         }
         const obj = this.emitExpr(e.object);
-        const idx = this.emitI32Expr(e.index);
-        return this.emitInlineTbufGetI64(obj, idx, col.elemType);
+        const idx64 = this.emitI64Expr(e.index);
+        return this.emitInlineTbufGetI64(obj, idx64, col.elemType);
       }
     }
     if (isOptBetEnabled("i64_floor_div_const", true)) {
@@ -4353,29 +4366,58 @@ class LlvmFnBuilder {
     return res;
   }
 
-  /** Ranks 1 & 8: Inline `%VerinTypedBuf` element load directly to `double` (zero C call!). */
-  private emitInlineTbufGetF64(obj: string, idx: string, elemType: string): string {
-    const raw = this.fresh("tg_raw");
-    const tp = this.fresh("tg_tp");
-    const lp = this.fresh("tg_lp");
-    const len = this.fresh("tg_len");
+  private resolveHoistedTbufPtrLen(targetExpr: Expr): { dpReg: string; lenReg: string } | undefined {
+    if (targetExpr.kind !== "ident") return undefined;
+    const ht = this.hoistedTbufParams.get(targetExpr.name);
+    if (ht) return ht;
+    const hlt = this.hoistedLocalTbufs.get(targetExpr.name);
+    if (hlt) {
+      const dpReg = this.fresh("hlt_dp");
+      const lenReg = this.fresh("hlt_len");
+      this.emit(`${dpReg} = load ptr, ptr ${hlt.dpSlot}, align 8`);
+      this.emit(`${lenReg} = load i32, ptr ${hlt.lenSlot}, align 4`);
+      return { dpReg, lenReg };
+    }
+    return undefined;
+  }
+
+  /** Ranks 1 & 8 / Cycle 70: Inline `%VerinTypedBuf` element load directly to `double` using hoisted `(dp, len)` & native `i64` GEP. */
+  private emitInlineTbufGetF64(obj: string, idx64: string, elemType: string, hoisted?: { dpReg: string; lenReg: string }): string {
     const inb = this.fresh("tg_ok");
     const inbLbl = this.freshLabel("tg_inb");
     const doneLbl = this.freshLabel("tg_done");
     const slot = this.allocaSlot("double", "tg_r_");
     this.emit(`store double 0.0, ptr ${slot}, align 8`);
-    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
-    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
-    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
-    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    let tp = "";
+    let len: string;
+    if (hoisted) {
+      len = hoisted.lenReg;
+    } else {
+      const raw = this.fresh("tg_raw");
+      tp = this.fresh("tg_tp");
+      const lp = this.fresh("tg_lp");
+      len = this.fresh("tg_len");
+      const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+      this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+      this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+      this.emit(`${len} = load i32, ptr ${lp}, align 4${lenMd}`);
+    }
+    const len64 = this.fresh("tg_l64");
+    this.emit(`${len64} = zext i32 ${len} to i64`);
+    this.emit(`${inb} = icmp ult i64 ${idx64}, ${len64}`);
     this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
 
     this.label(inbLbl);
-    const dpP = this.fresh("tg_dpp");
-    const dp = this.fresh("tg_dp");
-    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
-    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    let dp: string;
+    if (hoisted) {
+      dp = hoisted.dpReg;
+    } else {
+      const dpP = this.fresh("tg_dpp");
+      dp = this.fresh("tg_dp");
+      this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+      this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    }
     const ep = this.fresh("tg_ep");
     const lv = this.fresh("tg_lv");
     const dv = this.fresh("tg_dv");
@@ -4387,7 +4429,7 @@ class LlvmFnBuilder {
       f32: { ty: "float", align: 4, conv: "fpext" }, f64: { ty: "double", align: 8, conv: "" },
     };
     const spec = irMap[elemType] ?? irMap.i32;
-    this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${dp}, i32 ${idx}`);
+    this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${dp}, i64 ${idx64}`);
     this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
     if (spec.conv) {
       this.emit(`${dv} = ${spec.conv} ${spec.ty} ${lv} to double`);
@@ -4403,40 +4445,54 @@ class LlvmFnBuilder {
     return out;
   }
 
-  /** Ranks 1 & 8: Inline `%VerinTypedBuf` element store directly from `double` (zero C call!). */
-  private emitInlineTbufSetF64(obj: string, idx: string, valD: string, elemType: string): void {
-    const raw = this.fresh("ts_raw");
-    const tp = this.fresh("ts_tp");
-    const lp = this.fresh("ts_lp");
-    const len = this.fresh("ts_len");
+  /** Ranks 1 & 8 / Cycle 70: Inline `%VerinTypedBuf` element store directly from `double` using hoisted `(dp, len)` & native `i64` GEP. */
+  private emitInlineTbufSetF64(obj: string, idx64: string, valD: string, elemType: string, hoisted?: { dpReg: string; lenReg: string }): void {
     const inb = this.fresh("ts_ok");
     const inbLbl = this.freshLabel("ts_inb");
     const doneLbl = this.freshLabel("ts_done");
-    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
-    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
-    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
-    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    let tp = "";
+    let len: string;
+    if (hoisted) {
+      len = hoisted.lenReg;
+    } else {
+      const raw = this.fresh("ts_raw");
+      tp = this.fresh("ts_tp");
+      const lp = this.fresh("ts_lp");
+      len = this.fresh("ts_len");
+      const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+      this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+      this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+      this.emit(`${len} = load i32, ptr ${lp}, align 4${lenMd}`);
+    }
+    const len64 = this.fresh("ts_l64");
+    this.emit(`${len64} = zext i32 ${len} to i64`);
+    this.emit(`${inb} = icmp ult i64 ${idx64}, ${len64}`);
     this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
 
     this.label(inbLbl);
-    const dpP = this.fresh("ts_dpp");
-    const dp = this.fresh("ts_dp");
+    let dp: string;
+    if (hoisted) {
+      dp = hoisted.dpReg;
+    } else {
+      const dpP = this.fresh("ts_dpp");
+      dp = this.fresh("ts_dp");
+      this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+      this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    }
     const ep = this.fresh("ts_ep");
-    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
-    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
     if (elemType === "f64") {
-      this.emit(`${ep} = getelementptr inbounds double, ptr ${dp}, i32 ${idx}`);
+      this.emit(`${ep} = getelementptr inbounds double, ptr ${dp}, i64 ${idx64}`);
       this.emit(`store double ${valD}, ptr ${ep}, align 8`);
     } else if (elemType === "f32") {
       const fv = this.fresh("ts_f32");
       this.emit(`${fv} = fptrunc double ${valD} to float`);
-      this.emit(`${ep} = getelementptr inbounds float, ptr ${dp}, i32 ${idx}`);
+      this.emit(`${ep} = getelementptr inbounds float, ptr ${dp}, i64 ${idx64}`);
       this.emit(`store float ${fv}, ptr ${ep}, align 4`);
     } else if (elemType === "i64" || elemType === "u64") {
       const iv = this.fresh("ts_i64");
       this.emit(`${iv} = ${elemType === "u64" ? "fptoui" : "fptosi"} double ${valD} to i64`);
-      this.emit(`${ep} = getelementptr inbounds i64, ptr ${dp}, i32 ${idx}`);
+      this.emit(`${ep} = getelementptr inbounds i64, ptr ${dp}, i64 ${idx64}`);
       this.emit(`store i64 ${iv}, ptr ${ep}, align 8`);
     } else {
       const iv64 = this.fresh("ts_i64");
@@ -4445,49 +4501,70 @@ class LlvmFnBuilder {
       const align = irTy === "i8" ? 1 : irTy === "i16" ? 2 : 4;
       const tr = this.fresh("ts_tr");
       this.emit(`${tr} = trunc i64 ${iv64} to ${irTy}`);
-      this.emit(`${ep} = getelementptr inbounds ${irTy}, ptr ${dp}, i32 ${idx}`);
+      this.emit(`${ep} = getelementptr inbounds ${irTy}, ptr ${dp}, i64 ${idx64}`);
       this.emit(`store ${irTy} ${tr}, ptr ${ep}, align ${align}`);
     }
     this.emitTerm(`br label %${doneLbl}`);
     this.label(doneLbl);
   }
 
-  /** Cycle 59 Bet (`i64_byte_and_int_tbuf`): Inline `%VerinTypedBuf` integer element load directly to `i64` (zero FP!). */
-  private emitInlineTbufGetI64(obj: string, idx: string, elemType: string): string {
-    const raw = this.fresh("tgi_raw");
-    const tp = this.fresh("tgi_tp");
-    const lp = this.fresh("tgi_lp");
-    const len = this.fresh("tgi_len");
+  /** Cycle 59 / Cycle 70: Inline `%VerinTypedBuf` integer element load directly to `i64` using hoisted `(dp, len)` & native `i64` GEP. */
+  private emitInlineTbufGetI64(obj: string, idx64: string, elemType: string, hoisted?: { dpReg: string; lenReg: string }): string {
     const inb = this.fresh("tgi_ok");
     const inbLbl = this.freshLabel("tgi_inb");
     const doneLbl = this.freshLabel("tgi_done");
     const slot = this.allocaSlot("i64", "tgi_r_");
     this.emit(`store i64 0, ptr ${slot}, align 8`);
-    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
-    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
-    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
-    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    let tp = "";
+    let len: string;
+    if (hoisted) {
+      len = hoisted.lenReg;
+    } else {
+      const raw = this.fresh("tgi_raw");
+      tp = this.fresh("tgi_tp");
+      const lp = this.fresh("tgi_lp");
+      len = this.fresh("tgi_len");
+      const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+      this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+      this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+      this.emit(`${len} = load i32, ptr ${lp}, align 4${lenMd}`);
+    }
+    const len64 = this.fresh("tgi_l64");
+    this.emit(`${len64} = zext i32 ${len} to i64`);
+    this.emit(`${inb} = icmp ult i64 ${idx64}, ${len64}`);
     this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
 
     this.label(inbLbl);
-    const dpP = this.fresh("tgi_dpp");
-    const dp = this.fresh("tgi_dp");
-    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
-    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    let dp: string;
+    if (hoisted) {
+      dp = hoisted.dpReg;
+    } else {
+      const dpP = this.fresh("tgi_dpp");
+      dp = this.fresh("tgi_dp");
+      this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+      this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    }
     const ep = this.fresh("tgi_ep");
-    const lv = this.fresh("tgi_lv");
-    const iv = this.fresh("tgi_iv");
-    const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
-      u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
-      u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
-      u32: { ty: "i32", align: 4, ext: "zext" }, i32: { ty: "i32", align: 4, ext: "sext" },
-    };
-    const spec = irMap[elemType] ?? irMap.i32;
-    this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${dp}, i32 ${idx}`);
-    this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
-    this.emit(`${iv} = ${spec.ext} ${spec.ty} ${lv} to i64`);
-    this.emit(`store i64 ${iv}, ptr ${slot}, align 8`);
+    if (elemType === "i64" || elemType === "u64") {
+      const lv = this.fresh("tgi_lv");
+      this.emit(`${ep} = getelementptr inbounds i64, ptr ${dp}, i64 ${idx64}`);
+      this.emit(`${lv} = load i64, ptr ${ep}, align 8`);
+      this.emit(`store i64 ${lv}, ptr ${slot}, align 8`);
+    } else {
+      const lv = this.fresh("tgi_lv");
+      const iv = this.fresh("tgi_iv");
+      const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
+        u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
+        u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
+        u32: { ty: "i32", align: 4, ext: "zext" }, i32: { ty: "i32", align: 4, ext: "sext" },
+      };
+      const spec = irMap[elemType] ?? irMap.i32;
+      this.emit(`${ep} = getelementptr inbounds ${spec.ty}, ptr ${dp}, i64 ${idx64}`);
+      this.emit(`${lv} = load ${spec.ty}, ptr ${ep}, align ${spec.align}`);
+      this.emit(`${iv} = ${spec.ext} ${spec.ty} ${lv} to i64`);
+      this.emit(`store i64 ${iv}, ptr ${slot}, align 8`);
+    }
     this.emitTerm(`br label %${doneLbl}`);
 
     this.label(doneLbl);
@@ -4496,37 +4573,51 @@ class LlvmFnBuilder {
     return out;
   }
 
-  /** Cycle 59 Bet (`i64_byte_and_int_tbuf`): Inline `%VerinTypedBuf` integer element store directly from `i64` (zero FP!). */
-  private emitInlineTbufSetI64(obj: string, idx: string, valI64: string, elemType: string): void {
-    const raw = this.fresh("tsi_raw");
-    const tp = this.fresh("tsi_tp");
-    const lp = this.fresh("tsi_lp");
-    const len = this.fresh("tsi_len");
+  /** Cycle 59 / Cycle 70: Inline `%VerinTypedBuf` integer element store directly from `i64` using hoisted `(dp, len)` & native `i64` GEP. */
+  private emitInlineTbufSetI64(obj: string, idx64: string, valI64: string, elemType: string, hoisted?: { dpReg: string; lenReg: string }): void {
     const inb = this.fresh("tsi_ok");
     const inbLbl = this.freshLabel("tsi_inb");
     const doneLbl = this.freshLabel("tsi_done");
-    this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
-    this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
-    this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
-    this.emit(`${len} = load i32, ptr ${lp}, align 4`);
-    this.emit(`${inb} = icmp ult i32 ${idx}, ${len}`);
+    let tp = "";
+    let len: string;
+    if (hoisted) {
+      len = hoisted.lenReg;
+    } else {
+      const raw = this.fresh("tsi_raw");
+      tp = this.fresh("tsi_tp");
+      const lp = this.fresh("tsi_lp");
+      len = this.fresh("tsi_len");
+      const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+      this.emit(`${raw} = and i64 ${obj}, 281474976710655`);
+      this.emit(`${tp} = inttoptr i64 ${raw} to ptr`);
+      this.emit(`${lp} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 1`);
+      this.emit(`${len} = load i32, ptr ${lp}, align 4${lenMd}`);
+    }
+    const len64 = this.fresh("tsi_l64");
+    this.emit(`${len64} = zext i32 ${len} to i64`);
+    this.emit(`${inb} = icmp ult i64 ${idx64}, ${len64}`);
     this.emitTerm(`br i1 ${inb}, label %${inbLbl}, label %${doneLbl}`);
 
     this.label(inbLbl);
-    const dpP = this.fresh("tsi_dpp");
-    const dp = this.fresh("tsi_dp");
+    let dp: string;
+    if (hoisted) {
+      dp = hoisted.dpReg;
+    } else {
+      const dpP = this.fresh("tsi_dpp");
+      dp = this.fresh("tsi_dp");
+      this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
+      this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
+    }
     const ep = this.fresh("tsi_ep");
-    this.emit(`${dpP} = getelementptr inbounds %VerinTypedBuf, ptr ${tp}, i32 0, i32 7`);
-    this.emit(`${dp} = load ptr, ptr ${dpP}, align 8`);
     if (elemType === "i64" || elemType === "u64") {
-      this.emit(`${ep} = getelementptr inbounds i64, ptr ${dp}, i32 ${idx}`);
+      this.emit(`${ep} = getelementptr inbounds i64, ptr ${dp}, i64 ${idx64}`);
       this.emit(`store i64 ${valI64}, ptr ${ep}, align 8`);
     } else {
       const irTy = (elemType === "u8" || elemType === "i8") ? "i8" : (elemType === "u16" || elemType === "i16") ? "i16" : "i32";
       const align = irTy === "i8" ? 1 : irTy === "i16" ? 2 : 4;
       const tr = this.fresh("tsi_tr");
       this.emit(`${tr} = trunc i64 ${valI64} to ${irTy}`);
-      this.emit(`${ep} = getelementptr inbounds ${irTy}, ptr ${dp}, i32 ${idx}`);
+      this.emit(`${ep} = getelementptr inbounds ${irTy}, ptr ${dp}, i64 ${idx64}`);
       this.emit(`store ${irTy} ${tr}, ptr ${ep}, align ${align}`);
     }
     this.emitTerm(`br label %${doneLbl}`);
@@ -6135,9 +6226,10 @@ class LlvmFnBuilder {
           }
           const elemType = this.localNumArrayElem.get(expr.object.name) ?? (!this.localSlots.has(expr.object.name) ? this.ir.durableNumArrays.get(expr.object.name) : undefined);
           if (elemType) {
-            const obj = this.emitExpr(expr.object);
-            const idx = this.emitI32Expr(expr.index);
-            return this.emitInlineTbufGetF64(obj, idx, elemType);
+            const hoisted = this.resolveHoistedTbufPtrLen(expr.object);
+            const obj = hoisted ? "" : this.emitExpr(expr.object);
+            const idx64 = this.emitI64Expr(expr.index);
+            return this.emitInlineTbufGetF64(obj, idx64, elemType, hoisted);
           }
         }
         if (expr.object.kind === "prop" && expr.index.kind !== "range") {
@@ -6177,8 +6269,8 @@ class LlvmFnBuilder {
               return dv;
             }
             const obj = this.emitExpr(expr.object);
-            const idx = this.emitI32Expr(expr.index);
-            return this.emitInlineTbufGetF64(obj, idx, col.elemType);
+            const idx64 = this.emitI64Expr(expr.index);
+            return this.emitInlineTbufGetF64(obj, idx64, col.elemType);
           }
         }
         if (expr.index.kind !== "range" && this.isNumeric(expr.index)) {
@@ -11973,10 +12065,11 @@ class LlvmFnBuilder {
             return;
           }
         }
-        const obj = this.emitExpr(stmt.target);
         const knownElem = stmt.target.kind === "ident" ? (this.localNumArrayElem.get(stmt.target.name) ?? durableElemType) : undefined;
         if (knownElem && this.isNumeric(stmt.value)) {
-          const idx = this.emitI32Expr(stmt.index);
+          const hoisted = this.resolveHoistedTbufPtrLen(stmt.target);
+          const obj = hoisted ? "" : this.emitExpr(stmt.target);
+          const idx64 = this.emitI64Expr(stmt.index);
           if (
             isOptBetEnabled("i64_byte_and_int_tbuf", true) &&
             this.isKnownI64Expr(stmt.value) &&
@@ -11986,28 +12079,29 @@ class LlvmFnBuilder {
           ) {
             if (stmt.op === "=") {
               const iv = this.emitI64Expr(stmt.value);
-              this.emitInlineTbufSetI64(obj, idx, iv, knownElem);
+              this.emitInlineTbufSetI64(obj, idx64, iv, knownElem, hoisted);
             } else {
-              const cur = this.emitInlineTbufGetI64(obj, idx, knownElem);
+              const cur = this.emitInlineTbufGetI64(obj, idx64, knownElem, hoisted);
               const rhs = this.emitI64Expr(stmt.value);
               const nxt = this.fresh("tbai");
               this.emit(`${nxt} = ${stmt.op === "+=" ? "add" : "sub"} i64 ${cur}, ${rhs}`);
-              this.emitInlineTbufSetI64(obj, idx, nxt, knownElem);
+              this.emitInlineTbufSetI64(obj, idx64, nxt, knownElem, hoisted);
             }
             return;
           }
           if (stmt.op === "=") {
             const d = this.emitNumExpr(stmt.value);
-            this.emitInlineTbufSetF64(obj, idx, d, knownElem);
+            this.emitInlineTbufSetF64(obj, idx64, d, knownElem, hoisted);
           } else {
-            const cur = this.emitInlineTbufGetF64(obj, idx, knownElem);
+            const cur = this.emitInlineTbufGetF64(obj, idx64, knownElem, hoisted);
             const rhs = this.emitNumExpr(stmt.value);
             const nxt = this.fresh("tba");
             this.emit(`${nxt} = ${stmt.op === "+=" ? "fadd" : "fsub"} double ${cur}, ${rhs}`);
-            this.emitInlineTbufSetF64(obj, idx, nxt, knownElem);
+            this.emitInlineTbufSetF64(obj, idx64, nxt, knownElem, hoisted);
           }
           return;
         }
+        const obj = this.emitExpr(stmt.target);
         if (stmt.target.kind === "ident" && !this.localSlots.has(stmt.target.name)) {
           const df = this.lookupDurable(stmt.target.name);
           if (df && !df.unboxedF64) {
