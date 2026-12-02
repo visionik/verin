@@ -254,9 +254,9 @@ function encodeUlebLocal(v: number): number[] {
   return out;
 }
 
-function encodeSlebI64(v: number): number[] {
+function encodeSlebI64(v: number | bigint): number[] {
   const out: number[] = [];
-  let x = BigInt(v);
+  let x = BigInt.asIntN(64, BigInt(v));
   while (true) {
     const b = Number(x & 0x7fn);
     x >>= 7n;
@@ -279,8 +279,9 @@ function wrapWasmFuncBody(localDecls: number[], instrs: number[]): Uint8Array {
 /**
  * Pure register-only, constant-time WASM SIMD128 AES round helper:
  *   `(st: v128, rk: v128, do_mc: i32) -> v128`
- * Uses 16x `i8x16.swizzle` over the 256-byte FIPS-197 S-box (zero memory loads,
- * zero cache-timing side channels), 1x `i8x16.shuffle` ShiftRows, and 9-op parallel
+ * Uses 16x `i8x16.swizzle` over the 256-byte FIPS-197 S-box reduced via a
+ * 4-level balanced binary `v128.or` tree (zero memory loads, zero cache-timing
+ * side channels, max ILP), 1x `i8x16.shuffle` ShiftRows, and 9-op parallel
  * SIMD128 MixColumns (`xt ^ x1 ^ r1 ^ r2 ^ r3`) + `v128.xor` AddRoundKey.
  */
 export function buildWasmAesRoundHelperBody(): Uint8Array {
@@ -299,21 +300,25 @@ export function buildWasmAesRoundHelperBody(): Uint8Array {
     for (let i = 0; i < 16; i++) b.push(lanes[i]! & 0xff);
   };
   // Params: 0=st (v128), 1=rk (v128), 2=do_mc (i32). Locals: 3=acc, 4=sr, 5=xt (3x v128).
-  // SubBytes via 16x i8x16.swizzle
-  v128Const(AES_SBOX.slice(0, 16));
-  b.push(0x20, 0x00); // local.get 0 (st)
-  simdOp(0x0e); // i8x16.swizzle
-  b.push(0x21, 0x03); // local.set 3 (acc)
-  for (let k = 1; k < 16; k++) {
-    b.push(0x20, 0x03); // local.get 3 (acc)
-    v128Const(AES_SBOX.slice(k * 16, k * 16 + 16));
-    b.push(0x20, 0x00); // local.get 0 (st)
-    v128SplatByte(k * 16);
-    simdOp(0x71); // i8x16.sub
-    simdOp(0x0e); // i8x16.swizzle
+  // SubBytes via 16x i8x16.swizzle with 4-level balanced binary reduction tree
+  const emitSubTree = (lo: number, hi: number): void => {
+    if (lo === hi) {
+      v128Const(AES_SBOX.slice(lo * 16, lo * 16 + 16));
+      b.push(0x20, 0x00); // local.get 0 (st)
+      if (lo > 0) {
+        v128SplatByte(lo * 16);
+        simdOp(0x71); // i8x16.sub
+      }
+      simdOp(0x0e); // i8x16.swizzle
+      return;
+    }
+    const mid = (lo + hi) >> 1;
+    emitSubTree(lo, mid);
+    emitSubTree(mid + 1, hi);
     simdOp(0x50); // v128.or
-    b.push(0x21, 0x03); // local.set 3 (acc)
-  }
+  };
+  emitSubTree(0, 15);
+  b.push(0x21, 0x03); // local.set 3 (acc)
   // ShiftRows
   b.push(0x20, 0x03, 0x20, 0x03);
   shuffle([0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11]);
@@ -353,30 +358,70 @@ export function buildWasmAesRoundHelperBody(): Uint8Array {
 }
 
 /**
- * Pure register-only, constant-time WASM 64x64->128-bit GF(2) carry-less multiply helper:
- *   `(x: i64, y: i64) -> v128` (`[lo64, hi64]`).
+ * Pure register-only, branchless, constant-time WASM 64x64->128-bit GF(2)
+ * carry-less multiply helper: `(a: i64, b: i64) -> v128` (`[lo64, hi64]`).
+ * Uses Karatsuba decomposition into three 32x32->64-bit Pornin/BearSSL
+ * 4-bit-spaced `i64.mul` carry-less products (zero loops, zero branches, zero memory).
  */
 export function buildWasmClmul64HelperBody(): Uint8Array {
   const b: number[] = [];
-  // Params: 0=x (i64), 1=y (i64). Locals: 2=lo, 3=hi, 4=k, 5=m (4x i64).
-  // lo = (0 - (x & 1)) & y
-  b.push(0x42, 0x00, 0x20, 0x00, 0x42, 0x01, 0x83, 0x7d, 0x20, 0x01, 0x83, 0x21, 0x02);
-  // hi = 0; k = 1
-  b.push(0x42, 0x00, 0x21, 0x03, 0x42, 0x01, 0x21, 0x04);
-  // loop
-  b.push(0x03, 0x40);
-  // m = 0 - ((x >>> k) & 1)
-  b.push(0x42, 0x00, 0x20, 0x00, 0x20, 0x04, 0x88, 0x42, 0x01, 0x83, 0x7d, 0x21, 0x05);
-  // lo ^= (y << k) & m
-  b.push(0x20, 0x02, 0x20, 0x01, 0x20, 0x04, 0x86, 0x20, 0x05, 0x83, 0x85, 0x21, 0x02);
-  // hi ^= (y >>> (64 - k)) & m
-  b.push(0x20, 0x03, 0x20, 0x01, 0x42, ...encodeSlebI64(64), 0x20, 0x04, 0x7d, 0x88, 0x20, 0x05, 0x83, 0x85, 0x21, 0x03);
-  // k += 1; br_if 0 (k < 64)
-  b.push(0x20, 0x04, 0x42, 0x01, 0x7c, 0x22, 0x04, 0x42, ...encodeSlebI64(64), 0x54, 0x0d, 0x00);
-  b.push(0x0b); // end loop
-  // pack [lo, hi] as v128
-  b.push(0x20, 0x02, 0xfd, 0x12, 0x20, 0x03, 0xfd, 0x1e, 0x01);
-  return wrapWasmFuncBody([0x01, 0x04, 0x7e], b);
+  const i64Const = (v: number | bigint) => b.push(0x42, ...encodeSlebI64(v));
+  const get = (idx: number) => b.push(0x20, idx);
+  const set = (idx: number) => b.push(0x21, idx);
+  const mul = () => b.push(0x7e);
+  const and = () => b.push(0x83);
+  const or = () => b.push(0x84);
+  const xor = () => b.push(0x85);
+  const shl = () => b.push(0x86);
+  const shru = () => b.push(0x88);
+
+  // Params: 0=a, 1=b (i64)
+  // Locals (15x i64): 2=al, 3=ah, 4=bl, 5=bh, 6=lo, 7=hi, 8=mid,
+  //                   9=x0, 10=x1, 11=x2, 12=x3, 13=y0, 14=y1, 15=y2, 16=y3
+  const emitClmul32 = (xLoc: number, yLoc: number, dstLoc: number) => {
+    const masks32 = [0x11111111n, 0x22222222n, 0x44444444n, 0x88888888n];
+    const masks64 = [0x1111111111111111n, 0x2222222222222222n, 0x4444444444444444n, 0x8888888888888888n];
+    for (let k = 0; k < 4; k++) {
+      get(xLoc); i64Const(masks32[k]!); and(); set(9 + k);
+      get(yLoc); i64Const(masks32[k]!); and(); set(13 + k);
+    }
+    const pairs: Array<Array<[number, number]>> = [
+      [[0, 0], [1, 3], [2, 2], [3, 1]],
+      [[0, 1], [1, 0], [2, 3], [3, 2]],
+      [[0, 2], [1, 1], [2, 0], [3, 3]],
+      [[0, 3], [1, 2], [2, 1], [3, 0]],
+    ];
+    for (let z = 0; z < 4; z++) {
+      const ps = pairs[z]!;
+      for (let p = 0; p < 4; p++) {
+        get(9 + ps[p]![0]); get(13 + ps[p]![1]); mul();
+        if (p > 0) xor();
+      }
+      i64Const(masks64[z]!); and();
+      if (z > 0) or();
+    }
+    set(dstLoc);
+  };
+
+  // al = a & 0xffffffff; ah = a >>> 32; bl = b & 0xffffffff; bh = b >>> 32
+  get(0); i64Const(0xffffffffn); and(); set(2);
+  get(0); i64Const(32); shru(); set(3);
+  get(1); i64Const(0xffffffffn); and(); set(4);
+  get(1); i64Const(32); shru(); set(5);
+
+  emitClmul32(2, 4, 6); // lo = clmul32(al, bl)
+  emitClmul32(3, 5, 7); // hi = clmul32(ah, bh)
+  get(2); get(3); xor(); set(2); // al ^= ah
+  get(4); get(5); xor(); set(4); // bl ^= bh
+  emitClmul32(2, 4, 8); // mid = clmul32(al ^ ah, bl ^ bh)
+  // mid = mid ^ lo ^ hi
+  get(8); get(6); xor(); get(7); xor(); set(8);
+  // res_lo = lo ^ (mid << 32); res_hi = hi ^ (mid >>> 32)
+  get(6); get(8); i64Const(32); shl(); xor();
+  b.push(0xfd, 0x12); // i64x2.splat(res_lo)
+  get(7); get(8); i64Const(32); shru(); xor();
+  b.push(0xfd, 0x1e, 0x01); // i64x2.replace_lane 1 (res_hi)
+  return wrapWasmFuncBody([0x01, 0x0f, 0x7e], b);
 }
 
 function splatOp(vi: SimdVectorInfo): number {
