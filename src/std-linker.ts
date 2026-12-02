@@ -423,6 +423,7 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "bytes.crc32": { mod: "checksum", fn: "crc32", minArgs: 1, maxArgs: 1 },
   "bytes.crc32c": { mod: "checksum", fn: "crc32c", minArgs: 1, maxArgs: 1 },
   "bytes.xxhash32": { mod: "checksum", fn: "xxhash32", minArgs: 1, maxArgs: 2 },
+  "bytes.xxhash64": { mod: "checksum", fn: "xxhash64", minArgs: 1, maxArgs: 2 },
 
   // Tier 1c: packages/std/str.verin
   "str.isAscii": { mod: "str", fn: "isAscii", minArgs: 1, maxArgs: 1 },
@@ -480,6 +481,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "crc32": { mod: "checksum", fn: "crc32", minArgs: 0, maxArgs: 0 },
   "crc32c": { mod: "checksum", fn: "crc32c", minArgs: 0, maxArgs: 0 },
   "xxhash32": { mod: "checksum", fn: "xxhash32", minArgs: 0, maxArgs: 1 },
+  "xxhash64": { mod: "checksum", fn: "xxhash64", minArgs: 0, maxArgs: 1 },
   "eq.nocase": { mod: "str", fn: "eqNocase", minArgs: 1, maxArgs: 1 },
   "strip.prefix": { mod: "str", fn: "stripPrefix", minArgs: 1, maxArgs: 1 },
   "strip.suffix": { mod: "str", fn: "stripSuffix", minArgs: 1, maxArgs: 1 },
@@ -501,6 +503,7 @@ const STD_METHOD_CHAINS: Record<string, StdCallTarget> = {
   "heap.pop": { mod: "collections", fn: "heapPop", minArgs: 0, maxArgs: 0 },
   "find.bytes": { mod: "bytes", fn: "findBytes", minArgs: 1, maxArgs: 2 },
   "find.any": { mod: "bytes", fn: "findAny", minArgs: 1, maxArgs: 2 },
+  "count": { mod: "bytes", fn: "count", minArgs: 1, maxArgs: 1 },
   "eq": { mod: "bytes", fn: "eq", minArgs: 1, maxArgs: 1 },
   "cmp": { mod: "bytes", fn: "cmp", minArgs: 1, maxArgs: 1 },
   "match": { mod: "glob", fn: "matchCompiled", minArgs: 1, maxArgs: 1 },

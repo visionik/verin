@@ -2944,7 +2944,7 @@ class LlvmFnBuilder {
         if (f && f.kind === "f64") return true;
       }
     }
-    const combined = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames]);
+    const combined = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames, ...this.unsignedVars]);
     const numArrs = new Set<string>([...this.localNumArrayElem.keys(), ...this.ir.durableNumArrays.keys()]);
     for (const [soaVar, sName] of this.localSoaType) {
       const decl = this.structDecls.get(sName);
@@ -4506,7 +4506,7 @@ class LlvmFnBuilder {
       retAbi: "val" as LlvmRetAbi,
     };
     const args: string[] = ["ptr %m"];
-    const f64WriteBacks: Array<{ tmpSlot: string; dstPtr: string }> = [];
+    const mutWriteBacks: Array<{ tmpSlot: string; dstPtr: string; ty: "f64" | "i64" | "u32" | "i1" }> = [];
     for (let i = 0; i < decl.params.length; i++) {
       const param = decl.params[i];
       const pAbi = abi.paramAbis[i] ?? "val";
@@ -4518,15 +4518,37 @@ class LlvmFnBuilder {
             args.push(`ptr ${loc.ptr}`);
             continue;
           }
-          if (loc && loc.ty === "f64") {
+          if (loc && (loc.ty === "f64" || loc.ty === "i64" || loc.ty === "u32" || loc.ty === "i1")) {
             const tmpSlot = this.allocaSlot("i64", "varg_");
-            const dv = this.fresh("vd");
-            const bv = this.fresh("vb");
-            this.emit(`${dv} = load double, ptr ${loc.ptr}, align 8`);
-            this.emit(`${bv} = call i64 @verin_box_f64(double ${dv})`);
+            let bv: string;
+            if (loc.ty === "f64") {
+              const dv = this.fresh("vd");
+              bv = this.fresh("vb");
+              this.emit(`${dv} = load double, ptr ${loc.ptr}, align 8`);
+              this.emit(`${bv} = call i64 @verin_box_f64(double ${dv})`);
+            } else if (loc.ty === "i64") {
+              const iv = this.fresh("vi");
+              const dv = this.fresh("vid");
+              bv = this.fresh("vb");
+              this.emit(`${iv} = load i64, ptr ${loc.ptr}, align 8`);
+              this.emit(`${dv} = sitofp i64 ${iv} to double`);
+              this.emit(`${bv} = call i64 @verin_box_f64(double ${dv})`);
+            } else if (loc.ty === "u32") {
+              const uv = this.fresh("vu");
+              const dv = this.fresh("vud");
+              bv = this.fresh("vb");
+              this.emit(`${uv} = load i32, ptr ${loc.ptr}, align 4`);
+              this.emit(`${dv} = uitofp i32 ${uv} to double`);
+              this.emit(`${bv} = call i64 @verin_box_f64(double ${dv})`);
+            } else {
+              const bi = this.fresh("vbi");
+              bv = this.fresh("vb");
+              this.emit(`${bi} = load i1, ptr ${loc.ptr}, align 1`);
+              this.emit(`${bv} = select i1 ${bi}, i64 ${VERIN_TRUE}, i64 ${VERIN_FALSE}`);
+            }
             this.emit(`store i64 ${bv}, ptr ${tmpSlot}, align 8`);
             args.push(`ptr ${tmpSlot}`);
-            f64WriteBacks.push({ tmpSlot, dstPtr: loc.ptr });
+            mutWriteBacks.push({ tmpSlot, dstPtr: loc.ptr, ty: loc.ty });
             continue;
           }
         }
@@ -4589,12 +4611,34 @@ class LlvmFnBuilder {
               : "i64";
     const r = this.fresh("fnr");
     this.emit(`${r} = call fastcc ${llRet} @verin_fn_${sanitizeSym(name)}(${args.join(", ")})`);
-    for (const wb of f64WriteBacks) {
+    for (const wb of mutWriteBacks) {
       const nv = this.fresh("vwb");
-      const nd = this.fresh("vwbd");
       this.emit(`${nv} = load i64, ptr ${wb.tmpSlot}, align 8`);
-      this.emit(`${nd} = call double @verin_unbox_f64(i64 ${nv})`);
-      this.emit(`store double ${nd}, ptr ${wb.dstPtr}, align 8`);
+      if (wb.ty === "f64") {
+        const nd = this.fresh("vwbd");
+        this.emit(`${nd} = call double @verin_unbox_f64(i64 ${nv})`);
+        this.emit(`store double ${nd}, ptr ${wb.dstPtr}, align 8`);
+      } else if (wb.ty === "i64") {
+        const nd = this.fresh("vwbd");
+        const ni = this.fresh("vwbi");
+        this.emit(`${nd} = call double @verin_unbox_f64(i64 ${nv})`);
+        this.emit(`${ni} = fptosi double ${nd} to i64`);
+        this.emit(`store i64 ${ni}, ptr ${wb.dstPtr}, align 8`);
+      } else if (wb.ty === "u32") {
+        const nd = this.fresh("vwbd");
+        const n64 = this.fresh("vwb64");
+        const n32 = this.fresh("vwb32");
+        this.emit(`${nd} = call double @verin_unbox_f64(i64 ${nv})`);
+        this.emit(`${n64} = fptosi double ${nd} to i64`);
+        this.emit(`${n32} = trunc i64 ${n64} to i32`);
+        this.emit(`store i32 ${n32}, ptr ${wb.dstPtr}, align 4`);
+      } else {
+        const nt = this.fresh("vwbt");
+        const nb = this.fresh("vwbb");
+        this.emit(`${nt} = call i32 @verin_is_truthy(i64 ${nv})`);
+        this.emit(`${nb} = icmp ne i32 ${nt}, 0`);
+        this.emit(`store i1 ${nb}, ptr ${wb.dstPtr}, align 1`);
+      }
     }
     return { reg: r, retAbi: abi.retAbi };
   }
@@ -8456,12 +8500,6 @@ class LlvmFnBuilder {
         const mask = this.emitExpr(expr.args[0]);
         const r = this.fresh("bxor");
         this.emit(`${r} = call i64 @verin_bytes_xor(ptr %m, i64 ${obj}, i64 ${mask})`);
-        return r;
-      }
-      if (m === "xxhash64" && (expr.args.length === 0 || expr.args.length === 1)) {
-        const seed = expr.args.length === 1 ? (this.isKnownI64Expr(expr.args[0]) ? this.emitI64Expr(expr.args[0]) : (() => { const d = this.emitNumExpr(expr.args[0]); const s = this.fresh("xxs"); this.emit(`${s} = fptoui double ${d} to i64`); return s; })()) : "0";
-        const r = this.fresh("xx64");
-        this.emit(`${r} = call i64 @verin_bytes_xxhash64(ptr %m, i64 ${obj}, i64 ${seed})`);
         return r;
       }
       if (m === "push" && expr.args.length >= 1) {
@@ -14979,7 +15017,6 @@ entry:
     `declare i32 @verin_bitset_first_zero(i64)`,
     `declare i64 @verin_bitset_binop(ptr, i64, i64, i32)`,
     `declare i32 @verin_val_count0(i64)`,
-    `declare i64 @verin_bytes_xxhash64(ptr, i64, i64)`,
     `declare i64 @verin_bytes_xor(ptr, i64, i64)`,
     `declare void @verin_tbuf_add_i32(ptr, i64, i32, i32, i64)`,
     `declare i64 @verin_tbuf_push(ptr, i64, i64)`,

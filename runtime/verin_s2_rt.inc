@@ -62,44 +62,7 @@ int32_t verin_bytes_find(VerinRtHeader* h, VerinVal bv, int32_t needle, int32_t 
 #endif
 }
 
-// verin_bytes_find_last, verin_bytes_find_bytes, verin_bytes_find_any migrated to packages/std/
-
-int32_t verin_bytes_count(VerinRtHeader* h, VerinVal bv, int32_t needle) {
-  const uint8_t* p = NULL; uint32_t n = 0;
-  verin_val_as_bytes(h, bv, &p, &n);
-  uint8_t b = (uint8_t)(needle & 0xff);
-  int32_t c = 0;
-  uint32_t i = 0;
-#if defined(__wasm_simd128__)
-  if (n >= 16) {
-    v128_t vb = wasm_i8x16_splat((int8_t)b);
-    for (; i + 16 <= n; i += 16) {
-      int32_t mask = wasm_i8x16_bitmask(wasm_i8x16_eq(wasm_v128_load(p + i), vb));
-      c += __builtin_popcount((unsigned)mask);
-    }
-  }
-#elif defined(__AVX2__)
-  if (n >= 32u) {
-    __m256i vb = _mm256_set1_epi8((char)b);
-    for (; i + 32u <= n; i += 32u) {
-      uint32_t mask = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(p + i)), vb));
-      c += __builtin_popcount(mask);
-    }
-  }
-#elif defined(__SSE2__)
-  if (n >= 16u) {
-    __m128i vb = _mm_set1_epi8((char)b);
-    for (; i + 16u <= n; i += 16u) {
-      uint32_t mask = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i*)(p + i)), vb));
-      c += __builtin_popcount(mask);
-    }
-  }
-#endif
-  for (; i < n; i++) c += (p[i] == b);
-  return c;
-}
-
-// verin_bytes_eq, verin_bytes_cmp migrated to packages/std/bytes.verin
+// verin_bytes_find_last, verin_bytes_find_bytes, verin_bytes_find_any, verin_bytes_count, verin_bytes_eq, verin_bytes_cmp migrated to packages/std/
 
 int32_t verin_bytes_starts(VerinRtHeader* h, VerinVal bv, VerinVal pfxv) {
   const uint8_t* p = NULL; uint32_t n = 0;
@@ -166,48 +129,8 @@ VerinVal verin_bytes_xor(VerinRtHeader* h, VerinVal bv, VerinVal maskv) {
 // verin_hex_nib, verin_bytes_{hex,base64,utf8,crc32,crc32c} migrated to packages/std/
 
 static inline uint32_t verin_rotl32(uint32_t x, int r) { return (x << r) | (x >> (32 - r)); }
-static inline uint64_t verin_rotl64(uint64_t x, int r) { return (x << r) | (x >> (64 - r)); }
 
-/* verin_bytes_xxhash32 migrated to packages/std/checksum.verin */
-
-static inline uint64_t verin_xxh64_round(uint64_t acc, uint64_t inp) {
-  return verin_rotl64(acc + inp * 14029467366897019727ULL, 31) * 11400714785074694791ULL;
-}
-static inline uint64_t verin_xxh64_merge(uint64_t acc, uint64_t val) {
-  return (acc ^ verin_xxh64_round(0, val)) * 11400714785074694791ULL + 9650029242287828579ULL;
-}
-
-VerinVal verin_bytes_xxhash64(VerinRtHeader* h, VerinVal bv, uint64_t seed) {
-  const uint64_t P1 = 11400714785074694791ULL, P2 = 14029467366897019727ULL, P3 = 1609587929392839161ULL,
-                 P4 = 9650029242287828579ULL, P5 = 2870177450012600261ULL;
-  const uint8_t* p = NULL; uint32_t n = 0;
-  verin_val_as_bytes(h, bv, &p, &n);
-  uint32_t i = 0; uint64_t h64;
-  if (n >= 32) {
-    uint64_t v1 = seed + P1 + P2, v2 = seed + P2, v3 = seed, v4 = seed - P1;
-    while (i + 32 <= n) {
-      uint64_t k1, k2, k3, k4;
-      memcpy(&k1, p + i, 8); memcpy(&k2, p + i + 8, 8); memcpy(&k3, p + i + 16, 8); memcpy(&k4, p + i + 24, 8);
-      i += 32;
-      v1 = verin_xxh64_round(v1, k1); v2 = verin_xxh64_round(v2, k2);
-      v3 = verin_xxh64_round(v3, k3); v4 = verin_xxh64_round(v4, k4);
-    }
-    h64 = verin_rotl64(v1, 1) + verin_rotl64(v2, 7) + verin_rotl64(v3, 12) + verin_rotl64(v4, 18);
-    h64 = verin_xxh64_merge(h64, v1); h64 = verin_xxh64_merge(h64, v2);
-    h64 = verin_xxh64_merge(h64, v3); h64 = verin_xxh64_merge(h64, v4);
-  } else h64 = seed + P5;
-  h64 += (uint64_t)n;
-  while (i + 8 <= n) { uint64_t k; memcpy(&k, p + i, 8); i += 8; h64 = verin_rotl64(h64 ^ verin_xxh64_round(0, k), 27) * P1 + P4; }
-  if (i + 4 <= n) { uint32_t k; memcpy(&k, p + i, 4); i += 4; h64 = verin_rotl64(h64 ^ ((uint64_t)k * P1), 23) * P2 + P3; }
-  while (i < n) { h64 = verin_rotl64(h64 ^ ((uint64_t)p[i++] * P5), 11) * P1; }
-  h64 = (h64 ^ (h64 >> 33)) * P2;
-  h64 = (h64 ^ (h64 >> 29)) * P3;
-  h64 ^= h64 >> 32;
-  static const char H[] = "0123456789abcdef";
-  char hex[16];
-  for (int k = 15; k >= 0; k--) { hex[k] = H[h64 & 0xfu]; h64 >>= 4; }
-  return verin_tag_ptr(VERIN_TAG_STR, verin_str_copy_arena(h, hex, 16));
-}
+// verin_bytes_xxhash32, verin_bytes_xxhash64 migrated to packages/std/checksum.verin
 
 /* ============================================================================
  * 2. `crypto.*` — Zero-Dep C11 BLAKE3, SHA-512, HMAC, HKDF, scrypt,
@@ -2882,17 +2805,13 @@ static int verin_s2_method_call(VerinRtHeader* h, const char* fn, uint32_t fn_le
   if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF || (target & VERIN_TAG_MASK) == VERIN_TAG_STR) {
     if ((target & VERIN_TAG_MASK) == VERIN_TAG_TBUF) {
       if (fn_len == 4 && memcmp(fn, "find", 4) == 0) { *out = verin_box_f64((double)verin_bytes_find(h, target, (int32_t)verin_unbox_f64(a0), n >= 2 ? (int32_t)verin_unbox_f64(a1) : 0)); return 1; }
-      // find.last migrated to packages/std/str.verin
-      if (fn_len == 5 && memcmp(fn, "count", 5) == 0) { *out = verin_box_f64((double)verin_bytes_count(h, target, (int32_t)verin_unbox_f64(a0))); return 1; }
-      // eq, cmp migrated to packages/std/bytes.verin
+      // find.last, count, eq, cmp, copy migrated to packages/std/
       if (fn_len == 6 && memcmp(fn, "starts", 6) == 0) { *out = verin_bytes_starts(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
       if (fn_len == 4 && memcmp(fn, "ends", 4) == 0) { *out = verin_bytes_ends(h, target, a0) ? VERIN_TRUE : VERIN_FALSE; return 1; }
-      // copy migrated to packages/std/bytes.verin
     }
     // find.bytes, find.any migrated to packages/std/bytes.verin
     if (fn_len == 3 && memcmp(fn, "xor", 3) == 0) { *out = verin_bytes_xor(h, target, a0); return 1; }
-    // hex.encode, base64.encode, utf8.valid, crc32, crc32c, xxhash32 migrated to packages/std/
-    if (fn_len == 8 && memcmp(fn, "xxhash64", 8) == 0) { *out = verin_bytes_xxhash64(h, target, n >= 1 ? (uint64_t)verin_unbox_f64(a0) : 0ULL); return 1; }
+    // hex.encode, base64.encode, utf8.valid, crc32, crc32c, xxhash32, xxhash64 migrated to packages/std/
   }
 
   return 0;

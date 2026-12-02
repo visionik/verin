@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { bytesXxhash32 } from "../src/s2-stdlib.ts";
+import { bytesXxhash32, bytesXxhash64Hex } from "../src/s2-stdlib.ts";
 import {
   compile,
   createWasmRtMachine,
@@ -154,7 +154,12 @@ fn testChecksums(): record {
     xxShort: v.xxhash32(0),
     xxSeed: v.xxhash32(42),
     xxLong: longV.xxhash32(0),
-    c32Empty: bytes("").crc32()
+    c32Empty: bytes("").crc32(),
+    xx64Empty: bytes("").xxhash64(0),
+    xx64Short: v.xxhash64(0),
+    xx64Seed: v.xxhash64(42),
+    xx64Long: longV.xxhash64(0),
+    xx64LongSeed: longV.xxhash64(42)
   }
 }
 state Start { entry { -> Done(testChecksums()) } }
@@ -167,6 +172,11 @@ final state Done(res)
   assert.equal(r.safe.xxShort, 0x937bad67);
   assert.equal(r.safe.xxSeed, bytesXxhash32(Buffer.from("123456789"), 42));
   assert.equal(r.safe.xxLong, bytesXxhash32(Buffer.from("The quick brown fox jumps over the lazy dog!"), 0));
+  assert.equal(r.safe.xx64Empty, bytesXxhash64Hex(Buffer.from(""), 0));
+  assert.equal(r.safe.xx64Short, bytesXxhash64Hex(Buffer.from("123456789"), 0));
+  assert.equal(r.safe.xx64Seed, bytesXxhash64Hex(Buffer.from("123456789"), 42));
+  assert.equal(r.safe.xx64Long, bytesXxhash64Hex(Buffer.from("The quick brown fox jumps over the lazy dog!"), 0));
+  assert.equal(r.safe.xx64LongSeed, bytesXxhash64Hex(Buffer.from("The quick brown fox jumps over the lazy dog!"), 42));
   assert.deepEqual(r.fast, r.safe);
   if (tc.available) assert.deepEqual(r.native, r.safe);
 });

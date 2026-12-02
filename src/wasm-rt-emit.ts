@@ -1599,7 +1599,7 @@ class WasmFnEmitter {
   isNumeric(expr: Expr): boolean {
     if (isSimdScalarResultExpr(expr, this.simdEnv, this.fnRetSimd) === "num") return true;
     if (inferSimdExprType(expr, this.simdEnv, this.fnRetSimd)) return false;
-    const numNames = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames]);
+    const numNames = new Set<string>([...this.ir.numericRootVars, ...this.numericLocalNames, ...this.unsignedVars]);
     const arrNames = new Set<string>([...this.ir.durableNumArrays.keys(), ...this.localNumArrays.keys()]);
     return isExprNumericWith(
       expr,
@@ -4727,11 +4727,6 @@ class WasmFnEmitter {
       if (mName === "xor" && expr.args.length === 1) {
         this.pushM(); this.emitValExpr(recv); this.emitValExpr(expr.args[0]);
         this.callImp("verin_bytes_xor", [I32, I64, I64], [I64]); return;
-      }
-      if (mName === "xxhash64" && (expr.args.length === 0 || expr.args.length === 1)) {
-        this.pushM(); this.emitValExpr(recv);
-        if (expr.args.length === 1) { this.emitI64Expr(expr.args[0]); } else { this.i64(0n); }
-        this.callImp("verin_bytes_xxhash64", [I32, I64, I64], [I64]); return;
       }
 
       // Universal C11 method dispatcher (`verin_method_call` handles ALL remaining str/bytes/Cursor/Map/LruMap/BitSet/tbuf/list/rec methods!)
