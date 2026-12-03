@@ -1,5 +1,5 @@
 // Interactive Jupyter-Notebook-Style Verin Tutorial
-// Runs 100% client-side in WebAssembly via /engine/browser-entry.js!
+// Runs 100% client-side in WebAssembly via /engine/browser-entry.js.
 import {
   compileInBrowser,
   createBrowserSession,
@@ -739,7 +739,7 @@ function renderIntroChapter(navTo) {
           <strong>Full-LTO LLVM Native</strong> binaries, and <strong>formally verified GPU shaders</strong> (WebGPU WGSL, CUDA NVPTX, ROCm AMDGPU).
         </p>
         <div class="nb-ch-actions">
-          <button type="button" class="btn btn-primary" id="nb-start-ch1">Start Chapter 1: Hello, World! &rarr;</button>
+          <button type="button" class="btn btn-primary" id="nb-start-ch1">Start Chapter 1: Hello, World &rarr;</button>
           <a class="btn" href="/playground">Open Playground</a>
           <a class="btn btn-ghost" href="/corpus">Full ${s.count}-Port Corpus</a>
           <a class="btn btn-ghost" href="/evals">Agent Evals</a>
@@ -845,7 +845,7 @@ function renderIntroChapter(navTo) {
         <h2>Speed, Footprint &amp; Code Compression</h2>
         <p class="nb-intro-p">
           Every chart below is generated live from our <strong>${s.count}-library open-source benchmark corpus</strong>
-          (comparing original JS, TS, Python, Go, Rust, and C libraries against Verin compiled to LLVM Native with fuel metering, bounds safety, and sandboxing still enabled!).
+          (comparing original JS, TS, Python, Go, Rust, and C libraries against Verin compiled to LLVM Native with fuel metering, bounds safety, and sandboxing still enabled).
         </p>
 
         <div class="nb-charts-grid">
@@ -879,7 +879,7 @@ function renderIntroChapter(navTo) {
           <code>Shift+Enter</code> to run and advance, or click <strong>Open in Playground</strong> to go deeper.
         </p>
         <div class="nb-ch-actions">
-          <button type="button" class="btn btn-primary" id="nb-start-ch1-bot">Begin Chapter 1: Hello, World! &rarr;</button>
+          <button type="button" class="btn btn-primary" id="nb-start-ch1-bot">Begin Chapter 1: Hello, World &rarr;</button>
         </div>
       </section>
     `;
@@ -952,7 +952,7 @@ function renderChapter() {
     chapterHostEl.appendChild(handle.card);
   });
 
-  // Auto-run the very first cell of Chapter 1 ("Hello, world!") so newcomers see live output immediately!
+  // Auto-run the very first cell of Chapter 1 ("Hello, world!") so newcomers see live output immediately.
   if (ch.id === "code-mode" && cellHandles[0]) {
     cellHandles[0].runCell();
   }

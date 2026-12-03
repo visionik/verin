@@ -2493,7 +2493,8 @@ const tutorialMd = `# Verin Interactive Notebook Tutorial
 
 ## Chapters
 
-1. **Hello, World! & Code Mode** (\`/tutorial#code-mode\`): PTY output (\`use pty\`, \`pty.writeln\`), variables & Verin's 5 Laws, \`fn\`/\`pure fn\` & data pipelines (\`|\`), bounded loops & pattern \`match\`.
+0. **Welcome: What is Verin?** (\`/tutorial#intro\`): Why Verin exists, its core capabilities, live benchmark/compression charts from the 53-library corpus, and quick comparison table.
+1. **Hello, World & Code Mode** (\`/tutorial#code-mode\`): PTY output (\`use pty\`, \`pty.writeln\`), variables & Verin's 5 Laws, \`fn\`/\`pure fn\` & data pipelines (\`|\`), bounded loops & pattern \`match\`.
 2. **The Standard Library** (\`/tutorial#stdlib\`): Single-source \`packages/std/\` (\`str.*\`, \`path.*\`, \`glob.match\`, \`encoding\`, \`bytes.crc32\`, \`json.decode\`, \`data.csv\`, pure-Verin \`crypto.*\` & \`ip.cidr.has\`).
 3. **CLI Tools & Capability Sandboxing** (\`/tutorial#cli-sandbox\`): Typed \`input\` args, \`use fs\`, monotonic \`policy\` budgets (\`under\`), \`try\` error handling & inline \`test\` blocks.
 4. **Protocols, Binary Frames & Parsers** (\`/tutorial#protocols-parsers\`): Zero-copy \`frame\` wire codecs, declarative \`grammar\` parsers, and exhaustive \`protocol\` contracts.

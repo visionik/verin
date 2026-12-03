@@ -1,5 +1,5 @@
 // Interactive Verin Browser Playground + Live Telemetry HUD
-// Compiles, executes, verifies, diagrams, formats, and exports Lean 4 / TLA+ / Z3 100% client-side!
+// Compiles, executes, verifies, diagrams, formats, and exports Lean 4 / TLA+ / Z3 100% client-side.
 import {
   compileInBrowser,
   createBrowserSession,
@@ -15,7 +15,7 @@ import { highlightVerin } from "/assets/highlight.js";
 const EXAMPLES = [
   {
     id: "hello-world",
-    title: "0. Hello, World! (PTY Output & Code Mode)",
+    title: "0. Hello, World (PTY Output & Code Mode)",
     ogSloc: 0,
     desc: "Your first Verin program: explicit `use pty` capability streams lines to the PTY console while returning structured JSON.",
     source: `/// Hello, world! Explicit PTY terminal output + structured return.
@@ -29,7 +29,7 @@ return { greeting: "Hello, world!", capabilities: ["pty"] }`,
     id: "ai-audit",
     title: "1. AI Agent Read-Only Audit Pipeline (policy + under + |)",
     ogSloc: 0,
-    desc: "Runs live over an in-browser virtual repo under strict `caps(fs: \"ro\")` and a 50,000-fuel budget. Try changing `fs.read` to `fs.write`: the sandbox blocks it!",
+    desc: "Runs live over an in-browser virtual repo under strict `caps(fs: \"ro\")` and a 50,000-fuel budget. Try changing `fs.read` to `fs.write`: the sandbox blocks it.",
     source: `/// AI Agent Code-Mode: read-only repo audit with a monotonic policy budget.
 /// Bulk file text stays inside the WASM host; only the compact JSON summary returns.
 use fs                                     // Request filesystem capability (manifest)
@@ -52,7 +52,7 @@ return under audit {                       // Enforce \`audit\` policy for this 
     id: "verified-deploy",
     title: "2. Verified Deploy Gate (invariant + eventually)",
     ogSloc: 0,
-    desc: "BFS model checking (verifyWasm) explores all reachable states to check `invariant` and `eventually` rules. Click `approve` / `reject` / `+24h`, or delete `approved = true` and click Verify Proof!",
+    desc: "BFS model checking (verifyWasm) explores all reachable states to check `invariant` and `eventually` rules. Click `approve` / `reject` / `+24h`, or delete `approved = true` and click Verify Proof.",
     source: `/// Safety-verified production deploy gate with durable human approval.
 /// Pauses as a JSON snapshot while waiting for events or timers.
 use pty                                    // Terminal output capability only
@@ -91,11 +91,11 @@ state deploying {
     pty.write("Deploying build to production...\\n")
   }
   on health_ok {
-    pty.write("Health checks passed -> LIVE!\\n")
+    pty.write("Health checks passed -> LIVE.\\n")
   } -> live
   on health_fail {
     rolledBack = true
-    pty.write("Health check failed -> automatic rollback!\\n")
+    pty.write("Health check failed -> automatic rollback.\\n")
   } -> aborted
 }
 
@@ -201,7 +201,7 @@ state closed {
     failures += 1
     pty.write("[closed] failure #" + str(failures) + "\\n")
     if failures >= max_failures {
-      pty.write("[closed -> open] circuit tripped!\\n")
+      pty.write("[closed -> open] circuit tripped.\\n")
       -> open                              // Explicit transition inside handler
     }
   }
@@ -222,14 +222,14 @@ state half_open {
   on ok {
     failures = 0
     successes += 1
-    pty.write("[half_open -> closed] probe succeeded, recovered!\\n")
+    pty.write("[half_open -> closed] probe succeeded, recovered.\\n")
   } -> closed
   on fail {
-    pty.write("[half_open -> open] probe failed, re-opening!\\n")
+    pty.write("[half_open -> open] probe failed, re-opening.\\n")
   } -> open
 }
 
-// Inline test using \`run.advance(30s)\` virtual clock (no real sleeping!)
+// Inline test using \`run.advance(30s)\` virtual clock (no real sleeping)
 test "trips after 3 failures and recovers after 30s probe" {
   run = start
   run.send(fail)
@@ -275,7 +275,7 @@ state ready {
         charged += amt                     // Commits together with \`reserved\`
         tx
       }
-      pty.write("Committed! ledger=" + str(ledger) + "\\n")
+      pty.write("Committed. ledger=" + str(ledger) + "\\n")
     }
   }
 
@@ -290,7 +290,7 @@ state ready {
         charged += amt                     // Never reached
         tx
       }
-      pty.write("Rolled back cleanly! ledger=" + str(ledger) + "\\n")
+      pty.write("Rolled back cleanly. ledger=" + str(ledger) + "\\n")
     }
   }
 }
@@ -371,7 +371,7 @@ var retries = 0                            // Existing durable var carried over 
 var maxRetries = 5                         // New durable var introduced in v2
 
 view attempts_left: int = maxRetries - retries // Pure read-only view
-invariant retries >= 0 && retries <= maxRetries // Checked on every step & migration!
+invariant retries >= 0 && retries <= maxRetries // Checked on every step & migration.
 
 // Runs once when host calls migrateMachine(wasmV2, v1Snapshot)
 migrate from v1 {
@@ -554,7 +554,7 @@ test "hierarchical SCXML pipeline with bitset, raise err.*, history, and final p
     ogSloc: 0,
     desc: "New in v0.7.0: fixed-point `pure fn`, compile-time `const` `.rodata` evaluation, bounded `forall`/`exists` quantifiers, assume-guarantee `host fn ... ensures`, and deterministic `simulate`/`mock` tests.",
     source: `/// Verin v0.7.0: Pure Compile-Time Tables, Bounded Quantifiers, Host Contracts & Simulation
-/// Click "Verify" to see assume-guarantee BFS proof + assumptions, or "Run Tests" for simulate/mock!
+/// Click "Verify" to see assume-guarantee BFS proof + assumptions, or "Run Tests" for simulate/mock.
 
 // 1. Platform callback contract: enforced at runtime FFI boundary & modeled symbolically in verifyWasm
 host fn allocFrame(order: int): int ensures result >= -1 && result < 4
@@ -627,7 +627,7 @@ test "deterministic allocation simulation respects invariants" {
     id: "light-oop-generics",
     title: "Light-OOP (object/impl), Payload Enums & Generics [T]",
     ogSloc: 0,
-    desc: "Light-OOP (`object`, `readonly`/`private`, `var self`), algebraic payload `enum`s with exhaustive `match`, and zero-cost bracket-free generics `Matrix[T, rows: int, cols: int]`. Open the GPU & Interface tab to inspect `verin doc --interface` output!",
+    desc: "Light-OOP (`object`, `readonly`/`private`, `var self`), algebraic payload `enum`s with exhaustive `match`, and zero-cost bracket-free generics `Matrix[T, rows: int, cols: int]`. Open the GPU & Interface tab to inspect `verin doc --interface` output.",
     source: `/// Light-OOP + Payload Enums + Zero-Cost Bracket-Free Generics [T]
 use pty
 
@@ -681,7 +681,7 @@ return demo()`,
     id: "race-free-concurrency",
     title: "Race-Free Concurrency (parallel for + priority + Flow place)",
     ogSloc: 0,
-    desc: "Data-race-free `parallel for` with compile-time disjointness proofs AND deterministic `priority { ... }` selection. Try mutating `total += out[i]` inside `parallel for` to see the race checker block it!",
+    desc: "Data-race-free `parallel for` with compile-time disjointness proofs AND deterministic `priority { ... }` selection. Try mutating `total += out[i]` inside `parallel for` to see the race checker block it.",
     source: `/// Race-free concurrency: static disjoint-write proofs + deterministic priority.
 use pty
 
@@ -701,17 +701,17 @@ fn saxpy(n: int): f64 {
 state Ready {
   entry {
     pty.writeln("parallel for saxpy(128) = " + str(saxpy(128)))
-    pty.writeln("Click 'alert' below to test strict top-to-bottom priority { ... }!")
+    pty.writeln("Click 'alert' below to test strict top-to-bottom priority { ... }.")
   }
   priority {
     on alert(level: int) when level >= 10 {
       chosen = "URGENT"
-      pty.writeln("[PRI 0] Urgent alert handled first!")
+      pty.writeln("[PRI 0] Urgent alert handled first.")
       -> Done
     }
     on alert(level: int) when level >= 5 {
       chosen = "HIGH"
-      pty.writeln("[PRI 1] High-priority alert handled!")
+      pty.writeln("[PRI 1] High-priority alert handled.")
       -> Done
     }
     on alert(level: int) {
@@ -728,7 +728,7 @@ final state Done { return chosen }`,
     id: "gpu-kernels",
     title: "Verified GPU Kernels (Tiled matmul + WGSL / NVPTX / AMDGPU)",
     ogSloc: 0,
-    desc: "Formally verified 2D tiled `kernel(tile: 4x4) fn matmul` with `shared` workgroup memory and `gpu.barrier()`. Open the GPU / WGSL tab to inspect the live WebGPU WGSL, LLVM NVPTX, and AMDGPU output, or move `gpu.barrier()` inside `if row < n` to see the warp-deadlock proof catch it!",
+    desc: "Formally verified 2D tiled `kernel(tile: 4x4) fn matmul` with `shared` workgroup memory and `gpu.barrier()`. Open the GPU / WGSL tab to inspect the live WebGPU WGSL, LLVM NVPTX, and AMDGPU output, or move `gpu.barrier()` inside `if row < n` to see the warp-deadlock proof catch it.",
     source: `/// Verified portable GPU kernel: 2D tiled matmul with shared memory + gpu.barrier().
 use gpu, pty
 
@@ -769,7 +769,7 @@ fn runMatmul(): record {
   total = 0.0
   for i in 0..36 { total += out[i] }
   pty.writeln("Tiled 6x6 GPU matmul sum = " + str(total) + " (exact: 2646)")
-  pty.writeln("Open the 'GPU / WGSL' tab to inspect WebGPU WGSL, NVPTX & AMDGPU shaders!")
+  pty.writeln("Open the 'GPU / WGSL' tab to inspect WebGPU WGSL, NVPTX & AMDGPU shaders.")
   return { grid: "6x6 (4x4 tiles)", sum: total }
 }
 
@@ -779,7 +779,7 @@ return runMatmul()`,
     id: "gpu-linalg-fusion",
     title: "Auto GPU Offload, Kernel Fusion & linalg.* Tensors",
     ogSloc: 0,
-    desc: "Automatic 3-stage element-wise kernel fusion inside `gpu.batch` (eliminating dead intermediates `t1`/`t2`) + single-source `packages/std/linalg.verin` (`softmax`, `conv2d`, `fft`, `radixSort`). Check the GPU / WGSL tab!",
+    desc: "Automatic 3-stage element-wise kernel fusion inside `gpu.batch` (eliminating dead intermediates `t1`/`t2`) + single-source `packages/std/linalg.verin` (`softmax`, `conv2d`, `fft`, `radixSort`). Check the GPU / WGSL tab.",
     source: `/// Automatic GPU kernel fusion + single-source linalg.* stdlib.
 use gpu, pty
 
@@ -788,7 +788,7 @@ fn runPipeline(): record {
   a = f32[n]; b = f32[n]; out = f32[n]
   for i in 0..n { a[i] = i * 1.0; b[i] = 2.0 }
 
-  // 3 consecutive parallel for loops fuse into ONE GPU kernel; t1 & t2 disappear!
+  // 3 consecutive parallel for loops fuse into ONE GPU kernel; t1 & t2 disappear.
   gpu.batch(a, b, var out) {
     t1 = f32[n]
     t2 = f32[n]
@@ -806,7 +806,7 @@ fn runPipeline(): record {
   xs[0] = 50000; xs[1] = 3; xs[2] = 999; xs[3] = 0; xs[4] = 42
   sorted = linalg.radixSort(xs)
 
-  pty.writeln("Fused 3-loop GPU batch sum: " + str(fusedSum) + " (t1 & t2 eliminated!)")
+  pty.writeln("Fused 3-loop GPU batch sum: " + str(fusedSum) + " (t1 & t2 eliminated)")
   pty.writeln("linalg.softmax max prob:    " + str(probs[3]))
   pty.writeln("linalg.radixSort:           [" + str(sorted[0]) + ", " + str(sorted[1]) + ", " + str(sorted[2]) + ", " + str(sorted[3]) + ", " + str(sorted[4]) + "]")
   return { fusedSum: fusedSum, softmaxTop: probs[3], sorted: [sorted[0], sorted[1], sorted[2], sorted[3], sorted[4]] }
@@ -1287,7 +1287,7 @@ function compileAndRun(restoredSnapshot) {
           `=== LLVM NVPTX (CUDA PTX) ===\n${curCompiled.nvptx}\n` +
           `=== LLVM AMDGPU (ROCm) ===\n${curCompiled.amdgpu}`;
       } else {
-        outGpu.textContent = "No GPU kernels in this snippet. Try the Verified GPU Kernels or Auto-Offload & linalg examples!";
+        outGpu.textContent = "No GPU kernels in this snippet. Try the Verified GPU Kernels or Auto-Offload & linalg examples.";
       }
     }
     if (outIface) {
@@ -1308,7 +1308,7 @@ function compileAndRun(restoredSnapshot) {
 
 function runVerify(quiet = false) {
   if (!quiet) {
-    // Recompile current editor text first so edits (e.g., deleting `approved = true`) are verified!
+    // Recompile current editor text first so edits (e.g., deleting `approved = true`) are verified.
     compileAndRun();
     document.querySelector('.pg-tab[data-tab="proof"]')?.click();
     return;
@@ -1332,12 +1332,12 @@ function runVerify(quiet = false) {
         `  Eventually props: ${curCompiled.graph.eventually}\n` +
         `  Verification ms : ${v.verifyMs.toFixed(1)} ms (local in browser)`;
     } else {
-      hudProof.textContent = "VIOLATION!";
+      hudProof.textContent = "VIOLATION";
       hudProof.className = "hud-value";
       hudProof.style.color = "#f87171";
       outProof.textContent = v.explanation
         ? `${v.explanation}\n  Verification ms : ${v.verifyMs.toFixed(1)} ms (local in browser)`
-        : (`✗ COUNTEREXAMPLE FOUND BY MODEL CHECKER!\n` +
+        : (`✗ COUNTEREXAMPLE FOUND BY MODEL CHECKER.\n` +
           `  Kind    : ${v.violation?.kind ?? "safety"}\n` +
           `  Message : ${v.violation?.message ?? JSON.stringify(v)}\n` +
           `  Trace   : ${JSON.stringify(v.violation?.counterexample ?? v.violation?.trace ?? [], null, 2)}`);
@@ -1383,7 +1383,7 @@ shareBtn.addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(url);
     const orig = shareBtn.textContent;
-    shareBtn.textContent = "Copied URL!";
+    shareBtn.textContent = "Copied URL";
     setTimeout(() => { shareBtn.textContent = orig; }, 1400);
   } catch {}
 });
@@ -1406,7 +1406,7 @@ crashBtn.addEventListener("click", () => {
   if (!curSession || !curCompiled) return;
   const savedSnap = JSON.parse(JSON.stringify(curSession.live.snapshot));
   curSession = createBrowserSession(curCompiled, {}, savedSnap);
-  curSession.logs.push(`[durability] Simulated process crash & resumed cleanly in state '${savedSnap.state}' from ${JSON.stringify(savedSnap).length}B JSON snapshot!\n`);
+  curSession.logs.push(`[durability] Simulated process crash & resumed cleanly in state '${savedSnap.state}' from ${JSON.stringify(savedSnap).length}B JSON snapshot.\n`);
   updateLiveUI();
 });
 
@@ -1434,7 +1434,7 @@ if (hash.startsWith("#code=")) {
   const id = hash.slice(9);
   loadExample(EXAMPLES.find((e) => e.id === id) || EXAMPLES[0]);
 } else {
-  loadExample(EXAMPLES[1]); // Open on Verified Deploy Gate (shows HUD + Statechart + Proof + Events!)
+  loadExample(EXAMPLES[1]); // Open on Verified Deploy Gate (shows HUD + Statechart + Proof + Events)
 }
 
 function esc(s) {

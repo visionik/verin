@@ -1,5 +1,5 @@
 // Interactive Verin Notebook Tutorial Curriculum (9 Chapters, 27 Live Runnable Cells)
-// Every cell compiles & runs 100% client-side in WebAssembly via /engine/browser-entry.js!
+// Every cell compiles & runs 100% client-side in WebAssembly via /engine/browser-entry.js.
 
 export const TUTORIAL_CHAPTERS = [
   {
@@ -14,14 +14,14 @@ export const TUTORIAL_CHAPTERS = [
   {
     id: "code-mode",
     num: 1,
-    title: "Hello, World! & Code Mode",
+    title: "Hello, World & Code Mode",
     badge: "Basics",
     summary: "Start from zero: write to the PTY terminal, learn Verin's 5 Laws, functions, data pipelines, loops, and pattern matching.",
     cells: [
       {
         id: "hello-world",
-        title: "1.1 Hello, World! (PTY Output)",
-        prose: "Welcome to Verin! Even writing to a terminal is an explicit capability (`use pty`). Call `pty.writeln(...)` (or `pty.write(...)` without a trailing newline) to print to the PTY console, and `return` a structured JSON value. Press **Run Cell** (or `Ctrl+Enter`) to compile to WebAssembly and run right in your browser.",
+        title: "1.1 Hello, World (PTY Output)",
+        prose: "Welcome to Verin. Even writing to a terminal is an explicit capability (`use pty`). Call `pty.writeln(...)` (or `pty.write(...)` without a trailing newline) to print to the PTY console, and `return` a structured JSON value. Press **Run Cell** (or `Ctrl+Enter`) to compile to WebAssembly and run right in your browser.",
         tryNext: "Try changing `\"Hello, world!\"` or adding a second `pty.writeln(...)` line, then press `Ctrl+Enter`.",
         source: `/// Your first Verin program: explicit PTY output + structured return.
 use pty
@@ -33,7 +33,7 @@ return { greeting: "Hello, world!", ready: true }`,
         id: "vars-five-laws",
         title: "1.2 Variables, Types & The 5 Laws",
         prose: "Verin is designed to be compact for humans and AI agents alike. Notice the **5 Laws** in the code below: (1) `:` for types and return types (`score: f64`), (2) `->` ONLY for state transitions (never return types), (3) NO `let` keyword (assign locals directly), (4) `camelCase` identifiers (`passedCheck`), and (5) zero angle brackets (`[T]` for generics later in Chapter 5).",
-        tryNext: "Try adding `bonus = 1.5` and computing `finalScore = score + bonus` (remember: no `let`!), then return `finalScore`.",
+        tryNext: "Try adding `bonus = 1.5` and computing `finalScore = score + bonus` (remember: no `let`), then return `finalScore`.",
         source: `use pty
 
 name: str = "Verin"
@@ -86,7 +86,7 @@ return { doubled: double(21), slowest: slow }`,
         id: "loops-and-match",
         title: "1.4 Bounded Loops (`for 0..n`) & Pattern `match`",
         prose: "Verin loops (`for i in 0..n` and `while`) are fuel-metered so runaway scripts can never hang a host. Pattern `match` works as an expression with literal arms (`404`), OR arms (`200 | 201 | 204`), and a wildcard fallback (`_`).",
-        tryNext: "Add a `418 => \"teapot\"` arm in `classify` so `418` stops falling through to `_`!",
+        tryNext: "Add a `418 => \"teapot\"` arm in `classify` so `418` stops falling through to `_`.",
         source: `use pty
 
 pure fn classify(code: int): str {
@@ -221,7 +221,7 @@ return files`,
         id: "cli-policy-budget",
         title: "3.2 Monotonic `policy` Budgets & `under`",
         prose: "Attach hard resource limits (`fuel`, `calls`, `time`) and capability attenuation (`caps(fs: \"ro\")`) with `policy` + `under`. Policies are strictly monotonic: inner scopes can only tighten limits, never widen them.",
-        tryNext: "Try adding `fs.write(\"hack.txt\", \"nope\")` inside `under safeScan { ... }` to watch the WASM sandbox block the write!",
+        tryNext: "Try adding `fs.write(\"hack.txt\", \"nope\")` inside `under safeScan { ... }` to watch the WASM sandbox block the write.",
         source: `use fs, pty
 
 policy safeScan = budget(fuel: 50000, calls: 100, time: 2s), caps(fs: "ro")
@@ -234,7 +234,7 @@ report = under safeScan {
     | take(3)
 }
 
-pty.writeln("Read-only audit succeeded under strict fuel + fs:ro policy!")
+pty.writeln("Read-only audit succeeded under strict fuel + fs:ro policy.")
 for r in report {
   pty.writeln("  " + r.path + ": " + str(r.lines) + " lines")
 }
@@ -244,7 +244,7 @@ return { policy: "safeScan (fs:ro)", top3: report }`,
       {
         id: "cli-try-test",
         title: "3.3 `try` Error Handling & Inline `test` Blocks",
-        prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` defaults). Embed unit tests directly in the file with `test \"...\" { ... }` and expose a pure `view` for tests to query. Click **Run Tests** below to execute the embedded test suite against the compiled `.wasm`!",
+        prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` defaults). Embed unit tests directly in the file with `test \"...\" { ... }` and expose a pure `view` for tests to query. Click **Run Tests** below to execute the embedded test suite against the compiled `.wasm`.",
         tryNext: "Add `assert run.checkPort(\"not-json\") == 8080` inside the `test` block and click **Run Tests**.",
         runTests: true,
         source: `use pty
@@ -343,7 +343,7 @@ return { first: parsed[0], counts: counts }`,
         id: "protocol-contract",
         title: "4.3 Exhaustive Protocol Contracts (`accept` + `when`)",
         prose: "Declare accepted messages with `accept` to enforce an exhaustive protocol: every non-final state must handle every accepted event (or explicitly catch `on _`), preventing silently dropped messages. Guards like `when token.len >= 4` validate payloads before transitioning.",
-        tryNext: "Run the cell, then use the interactive event inputs below to send **hello**, then **auth** (try a short 2-char token vs a 4+ char token!), then **close**.",
+        tryNext: "Run the cell, then use the interactive event inputs below to send **hello**, then **auth** (try a short 2-char token vs a 4+ char token), then **close**.",
         source: `use pty
 
 accept hello(client: str)
@@ -367,7 +367,7 @@ state waitingHello {
 
 state waitingAuth {
   on auth(token: str) when token.len >= 4 {
-    pty.writeln("[handshake] Authenticated " + peer + "!")
+    pty.writeln("[handshake] Authenticated " + peer + ".")
   } -> active
   on close -> closed
   on _ {
@@ -396,8 +396,8 @@ final state closed`,
       {
         id: "light-oop-interface",
         title: "5.1 Encapsulated `object`s (`readonly`, `private`, `var self`)",
-        prose: "Verin's Light-OOP gives you clean value-type encapsulation with zero class hierarchies or vtable overhead. Declare `object` (synonym for `struct`) with `readonly` / `private` fields, `var self` for mutating methods, and `///` doc comments. After running, click the **Interface (--interface)** tab to inspect what `verin doc --interface` extracts!",
-        tryNext: "Try adding a `withdraw(var self, amount: int): bool` method on `Account` (or try mutating `acc.balance = 999` inside `demo()` to see the `private` check block it!).",
+        prose: "Verin's Light-OOP gives you clean value-type encapsulation with zero class hierarchies or vtable overhead. Declare `object` (synonym for `struct`) with `readonly` / `private` fields, `var self` for mutating methods, and `///` doc comments. After running, click the **Interface (--interface)** tab to inspect what `verin doc --interface` extracts.",
+        tryNext: "Try adding a `withdraw(var self, amount: int): bool` method on `Account` (or try mutating `acc.balance = 999` inside `demo()` to see the `private` check block it).",
         showInterface: true,
         source: `use pty
 
@@ -434,7 +434,7 @@ return demo()`,
         id: "payload-enums",
         title: "5.2 Payload-Bearing `enum` & Exhaustive `match`",
         prose: "Algebraic data types (sum types) attach typed fields to `enum` variants (`Approved(txId: str, cents: int)`) and enforce compile-time exhaustiveness in `match` using `.Variant(...)` shorthand.",
-        tryNext: "Try deleting the `.Pending` arm from `describe`: the compiler immediately catches the missing variant!",
+        tryNext: "Try deleting the `.Pending` arm from `describe`: the compiler immediately catches the missing variant.",
         source: `use pty
 
 enum Payment {
@@ -465,7 +465,7 @@ return [describe(p1), describe(p2), describe(p3)]`,
         id: "bracket-free-generics",
         title: "5.3 Zero-Cost Bracket-Free Generics `[T]`",
         prose: "Verin uses `[T]` (never `<T>`) for monomorphized zero-cost generics: generic `enum Option[T]`, generic `fn unwrapOr[T]` with automatic type inference, and compile-time `const` size parameters on `object Matrix[T, rows: int, cols: int]` with fixed `T[rows * cols]` storage.",
-        tryNext: "Try adding `msg = unwrapOr(Option[str].Some(\"hello\"), \"default\")` or changing `Matrix` to `3x3`!",
+        tryNext: "Try adding `msg = unwrapOr(Option[str].Some(\"hello\"), \"default\")` or changing `Matrix` to `3x3`.",
         source: `use pty
 
 enum Option[T] {
@@ -511,7 +511,7 @@ return demo()`,
       {
         id: "statechart-basics",
         title: "6.1 States, Events & `->` Transitions",
-        prose: "When a workflow pauses for humans, webhooks, or timers, declare explicit `state` blocks, `entry` hooks, `on` event handlers, and `->` transitions. Run the cell and use the interactive event controls below to step the state machine live!",
+        prose: "When a workflow pauses for humans, webhooks, or timers, declare explicit `state` blocks, `entry` hooks, `on` event handlers, and `->` transitions. Run the cell and use the interactive event controls below to step the state machine live.",
         tryNext: "Click **submit**, then type a reviewer name and click **approve** (or **reject** to bounce back to `draft`).",
         source: `use pty
 
@@ -520,7 +520,7 @@ var reviewer = "none"
 state draft {
   entry { pty.writeln("[state] Draft ready for submission.") }
   on submit {
-    pty.writeln("[event] Submitted for review!")
+    pty.writeln("[event] Submitted for review.")
   } -> inReview
 }
 
@@ -535,14 +535,14 @@ state inReview {
 }
 
 final state published {
-  entry { pty.writeln("[done] Published! Approved by " + reviewer) }
+  entry { pty.writeln("[done] Published. Approved by " + reviewer) }
 }`,
       },
       {
         id: "durable-views-timers",
         title: "6.2 Durable `var`s, Live `view`s & Virtual Timers",
-        prose: "Top-level `var` declarations are durable workflow state persisted in JSON snapshots. Expose pure read-only `view` queries (`count`, `dollars`) and declarative `after 24h` timers. Click **Open in Playground** to also inspect the JSON Durability Snapshot and simulate a crash & restore!",
-        tryNext: "Send **addItem** a couple of times (edit the label & cents!), watch the live `count` and `dollars` views update, then click **checkout** or **+24h**.",
+        prose: "Top-level `var` declarations are durable workflow state persisted in JSON snapshots. Expose pure read-only `view` queries (`count`, `dollars`) and declarative `after 24h` timers. Click **Open in Playground** to also inspect the JSON Durability Snapshot and simulate a crash & restore.",
+        tryNext: "Send **addItem** a couple of times (edit the label & cents), watch the live `count` and `dollars` views update, then click **checkout** or **+24h**.",
         source: `use pty
 
 var items = []
@@ -571,8 +571,8 @@ final state expired`,
       {
         id: "formal-verification",
         title: "6.3 Formal Proofs (`invariant`, `eventually`, Lean 4 / TLA+ / Z3)",
-        prose: "Declare safety (`invariant`) and liveness (`eventually`) rules directly in source. Click **Verify Proof** to run Verin's built-in BFS model checker on the compiled `.wasm` binary AND inspect the generated **TLA+**, **Lean 4**, and **Z3 SMT-LIB2** specs in the **Formal Proofs** tab!",
-        tryNext: "Delete `approved = true` inside `on approve` and click **Verify Proof**: watch the model checker immediately find a counterexample violating the safety invariant!",
+        prose: "Declare safety (`invariant`) and liveness (`eventually`) rules directly in source. Click **Verify Proof** to run Verin's built-in BFS model checker on the compiled `.wasm` binary AND inspect the generated **TLA+**, **Lean 4**, and **Z3 SMT-LIB2** specs in the **Formal Proofs** tab.",
+        tryNext: "Delete `approved = true` inside `on approve` and click **Verify Proof**: watch the model checker immediately find a counterexample violating the safety invariant.",
         verify: true,
         showFormal: true,
         source: `use pty
@@ -585,7 +585,7 @@ eventually inState(live) || inState(aborted)
 state review {
   on approve {
     approved = true
-    pty.writeln("Approved! Transitioning to deploy.")
+    pty.writeln("Approved. Transitioning to deploy.")
   } -> deploying
   on reject -> aborted
   after 24h -> aborted
@@ -615,11 +615,11 @@ state checkout {
     res = transact {
       stock -= 1
       pty.writeln("1. Reserved 1 unit (stock=" + str(stock) + ")")
-      unwind { pty.writeln("   [unwind] Released warehouse reservation!") }
+      unwind { pty.writeln("   [unwind] Released warehouse reservation.") }
 
       charged += 49
       pty.writeln("2. Attempting card charge ($49)...")
-      unwind { pty.writeln("   [unwind] Voided pending card hold!") }
+      unwind { pty.writeln("   [unwind] Voided pending card hold.") }
 
       if cardFails {
         rollback "card_declined"
@@ -645,7 +645,7 @@ final state done(summary)`,
       {
         id: "flow-place",
         title: "7.1 Multi-Machine `flow` Pipelines & `place { ... }`",
-        prose: "Wire independent `machine` actors together with `A >> B >> C` (with automatic zero-copy ownership transfer on dead local buffers!) and declare hardware placement with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`. Run the cell to send `start(5)` into `A` and inspect the **Flow Diagram (Mermaid)** tab!",
+        prose: "Wire independent `machine` actors together with `A >> B >> C` (with automatic zero-copy ownership transfer on dead local buffers) and declare hardware placement with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`. Run the cell to send `start(5)` into `A` and inspect the **Flow Diagram (Mermaid)** tab.",
         tryNext: "Change `B -> pool(4)` to `B -> pool(8)` or change `doubled = v * 2` in `StageB` to `v * 3` and re-run.",
         flowEvents: [{ node: "A", name: "start", args: [5] }],
         source: `use pty, gpu
@@ -700,8 +700,8 @@ flow Pipeline {
       {
         id: "priority-select",
         title: "7.2 Deterministic `priority { ... }` Selection",
-        prose: "Inside a `priority { ... }` block, Verin guarantees strict top-to-bottom deterministic selection across all 3 runtimes AND emits `~(higher_guard)` exclusion clauses in TLA+ formal specs (check the **Formal Proofs** tab!).",
-        tryNext: "Run the cell, then type `12` (URGENT), re-run and type `6` (HIGH), or type `1` (NORMAL) into the `level` box and click **alert**!",
+        prose: "Inside a `priority { ... }` block, Verin guarantees strict top-to-bottom deterministic selection across all 3 runtimes AND emits `~(higher_guard)` exclusion clauses in TLA+ formal specs (check the **Formal Proofs** tab).",
+        tryNext: "Run the cell, then type `12` (URGENT), re-run and type `6` (HIGH), or type `1` (NORMAL) into the `level` box and click **alert**.",
         showFormal: true,
         source: `use pty
 
@@ -735,7 +735,7 @@ final state Resolved {
         id: "parallel-for-disjoint",
         title: "7.3 Data-Race-Free `parallel for` (Disjointness Proof)",
         prose: "`parallel for i in 0..n` proves at compile time that every iteration writes to disjoint buffer slots (`out[i]`, `out[i + C]`, or `out[i * K + off]`) and mutates zero outer scalars. On LLVM Native it lowers directly to multithreaded `@verin_pool_par_for` static chunking.",
-        tryNext: "Try adding `total += out[i]` INSIDE the `parallel for` loop: watch the compiler immediately reject the outer-variable data race before a single instruction runs!",
+        tryNext: "Try adding `total += out[i]` INSIDE the `parallel for` loop: watch the compiler immediately reject the outer-variable data race before a single instruction runs.",
         source: `use pty
 
 fn saxpy(n: int): f64 {
@@ -799,8 +799,8 @@ return { simdDot: dot, square6: SQUARES[6] }`,
       {
         id: "gpu-saxpy-soa",
         title: "8.2 Verified `kernel fn` & Auto-SoA inside `gpu.batch`",
-        prose: "Write portable GPU kernels with zero CUDA ceremony! Verin checks **3 compile-time proofs** (bounds elimination, disjoint-write race freedom, barrier uniformity) and emits **WebGPU WGSL**, **LLVM NVPTX**, and **LLVM AMDGPU** (open the **GPU / WGSL** tab below!), while executing deterministically on CPU/WASM fallback.",
-        tryNext: "Try changing `ps.px[i] += ...` to `ps.px[0] += 1.0` inside `stepParticles`: watch the compile-time GPU data-race proof reject it!",
+        prose: "Write portable GPU kernels with zero CUDA ceremony. Verin checks **3 compile-time proofs** (bounds elimination, disjoint-write race freedom, barrier uniformity) and emits **WebGPU WGSL**, **LLVM NVPTX**, and **LLVM AMDGPU** (open the **GPU / WGSL** tab below), while executing deterministically on CPU/WASM fallback.",
+        tryNext: "Try changing `ps.px[i] += ...` to `ps.px[0] += 1.0` inside `stepParticles`: watch the compile-time GPU data-race proof reject it.",
         showGpu: true,
         source: `use gpu, pty
 
@@ -847,8 +847,8 @@ return simulate()`,
       {
         id: "gpu-tiled-matmul",
         title: "8.3 Tiled `kernel(tile: 4x4)` with `shared` & `gpu.barrier()`",
-        prose: "Use `kernel(tile: 4x4)` + `shared` on-chip workgroup scratchpad + `gpu.barrier()` for tiled algorithms like matrix multiply. Verin's **Barrier-Uniformity Proof** taint-tracks `gid`/`lid` so `gpu.barrier()` can never run inside thread-divergent control flow!",
-        tryNext: "Try adding `gpu.barrier()` inside `if row < n && col < n { ... }`: watch the warp-deadlock proof reject it at compile time!",
+        prose: "Use `kernel(tile: 4x4)` + `shared` on-chip workgroup scratchpad + `gpu.barrier()` for tiled algorithms like matrix multiply. Verin's **Barrier-Uniformity Proof** taint-tracks `gid`/`lid` so `gpu.barrier()` can never run inside thread-divergent control flow.",
+        tryNext: "Try adding `gpu.barrier()` inside `if row < n && col < n { ... }`: watch the warp-deadlock proof reject it at compile time.",
         showGpu: true,
         source: `use gpu, pty
 
@@ -897,13 +897,13 @@ return runMatmul()`,
       {
         id: "gpu-fusion-linalg",
         title: "8.4 Kernel Fusion & GPU-Accelerated `linalg.*` Stdlib",
-        prose: "Under `use gpu`, consecutive element-wise `parallel for` loops inside `gpu.batch` automatically **fuse into a single GPU kernel**, eliminating dead intermediate buffers (`t1` below)! Plus `packages/std/linalg.verin` provides single-source `linalg.softmax`, `linalg.radixSort`, `linalg.matmul`, `linalg.conv2d`, and `linalg.fft`.",
-        tryNext: "Run the cell and open the **GPU / WGSL** tab: notice `t1` is completely eliminated and fused into `__fused_t1` inside one single WGSL shader!",
+        prose: "Under `use gpu`, consecutive element-wise `parallel for` loops inside `gpu.batch` automatically **fuse into a single GPU kernel**, eliminating dead intermediate buffers (`t1` below). Plus `packages/std/linalg.verin` provides single-source `linalg.softmax`, `linalg.radixSort`, `linalg.matmul`, `linalg.conv2d`, and `linalg.fft`.",
+        tryNext: "Run the cell and open the **GPU / WGSL** tab: notice `t1` is completely eliminated and fused into `__fused_t1` inside one single WGSL shader.",
         showGpu: true,
         source: `use gpu, pty
 
 fn tensorDemo(): record {
-  // 1. Automatic 2-stage kernel fusion inside gpu.batch (eliminates t1!)
+  // 1. Automatic 2-stage kernel fusion inside gpu.batch (eliminates t1)
   n = 16
   a = f32[n]; b = f32[n]; out = f32[n]
   for i in 0..n { a[i] = i * 1.0; b[i] = 2.0 }
@@ -964,8 +964,8 @@ return { rawMask: f.raw(), hasTls: hasTls, hasGzip: hasGzip }`,
       {
         id: "next-steps-cli",
         title: "9.2 Production Toolkit & Next Steps",
-        prose: "You just explored all 27 live Verin cells across 9 chapters in your browser! Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
-        tryNext: "Click **Open in Playground** on any cell to experiment freely, share a URL, or download the compiled `.wasm` binary!",
+        prose: "You just explored all 27 live Verin cells across 9 chapters in your browser. Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
+        tryNext: "Click **Open in Playground** on any cell to experiment freely, share a URL, or download the compiled `.wasm` binary.",
         source: `use pty
 
 commands = [
@@ -977,7 +977,7 @@ commands = [
   { cmd: "npx verin-lang compile app.verin --target native --pgo -o app", what: "2-pass Auto-PGO binary" }
 ]
 
-pty.writeln("Congratulations on completing the Verin Interactive Notebook!")
+pty.writeln("Congratulations on completing the Verin Interactive Notebook.")
 for c in commands {
   pty.writeln("  $ " + c.cmd + "   // " + c.what)
 }
