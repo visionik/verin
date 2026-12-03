@@ -767,6 +767,10 @@ function inferExpr(
       }
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
+        if (expr.callee.object.kind === "ident" && expr.callee.object.name === "f64") {
+          if (p === "toBits" || p === "bitsLo" || p === "bitsHi") return "int";
+          if (p === "fromBits" || p === "fromHalves") return "float";
+        }
         if ([
           "and", "or", "xor", "not", "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
           "byte", "find", "remaining", "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le",

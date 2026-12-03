@@ -95,13 +95,21 @@ const OP_F64_DIV = 0xa3;
 const OP_F64_MIN = 0xa4;
 const OP_F64_MAX = 0xa5;
 const OP_I32_WRAP_I64 = 0xa7;
+const OP_I32_TRUNC_F64_S = 0xaa;
+const OP_I64_EXTEND_I32_U = 0xad;
 const OP_I64_TRUNC_F64_S = 0xb0;
 const OP_PREFIX_MISC = 0xfc;
 const OP_I64_TRUNC_SAT_F64_S_SUB = 0x06;
 const OP_F32_DEMOTE_F64 = 0xb6;
 const OP_F64_CONVERT_I32_S = 0xb7;
 const OP_F64_CONVERT_I32_U = 0xb8;
+const OP_F64_CONVERT_I64_S = 0xb9;
 const OP_F64_PROMOTE_F32 = 0xbb;
+const OP_I64_REINTERPRET_F64 = 0xbd;
+const OP_F64_REINTERPRET_I64 = 0xbf;
+const OP_I64_OR = 0x84;
+const OP_I64_SHL = 0x86;
+const OP_I64_SHR_U = 0x88;
 
 export const BIN_OP_CODES: Record<string, number> = {
   "+": 1, "-": 2, "*": 3, "/": 4, "%": 5,
@@ -1588,6 +1596,11 @@ class FnBuilder {
             if (ns === "skip" && (p === "ws" || p === "until")) return true;
           }
           if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
+          if (
+            expr.callee.object.kind === "ident" &&
+            expr.callee.object.name === "f64" &&
+            ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves"].includes(expr.callee.prop)
+          ) return true;
         }
         if (
           expr.callee.kind === "subject_prop" &&
@@ -2143,6 +2156,41 @@ class FnBuilder {
           return;
         }
         if (this.tryEmitMathBitwiseAsF64(expr)) return;
+        // Hardware WASM f64 bitcast intrinsics: f64.toBits/fromBits/bitsLo/bitsHi/fromHalves
+        if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "f64" && expr.namedArgs.length === 0) {
+          const fp = expr.callee.prop;
+          if (fp === "toBits" && expr.args.length === 1) {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(OP_I64_REINTERPRET_F64, OP_F64_CONVERT_I64_S);
+            return;
+          }
+          if (fp === "fromBits" && expr.args.length === 1) {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_F64_REINTERPRET_I64);
+            return;
+          }
+          if (fp === "bitsLo" && expr.args.length === 1) {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(OP_I64_REINTERPRET_F64, OP_I32_WRAP_I64, OP_F64_CONVERT_I32_U);
+            return;
+          }
+          if (fp === "bitsHi" && expr.args.length === 1) {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(OP_I64_REINTERPRET_F64);
+            this.i64Const(32n);
+            this.emit(OP_I64_SHR_U, OP_I32_WRAP_I64, OP_F64_CONVERT_I32_U);
+            return;
+          }
+          if (fp === "fromHalves" && expr.args.length === 2) {
+            this.emitExprAsU32(expr.args[1]);
+            this.emit(OP_I64_EXTEND_I32_U);
+            this.i64Const(32n);
+            this.emit(OP_I64_SHL);
+            this.emitExprAsU32(expr.args[0]);
+            this.emit(OP_I64_EXTEND_I32_U, OP_I64_OR, OP_F64_REINTERPRET_I64);
+            return;
+          }
+        }
         // Hardware WASM f64 math intrinsics (ZERO JS call_host!)
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math" && expr.namedArgs.length === 0) {
           const mf = expr.callee.prop;
@@ -6458,6 +6506,20 @@ class FnBuilder {
           }
         }
 
+        // Direct WASM f64 bitcast intrinsics (zero host call!)
+        if (
+          expr.callee.kind === "prop" &&
+          expr.callee.object.kind === "ident" &&
+          expr.callee.object.name === "f64" &&
+          expr.namedArgs.length === 0 &&
+          ((["toBits", "fromBits", "bitsLo", "bitsHi"].includes(expr.callee.prop) && expr.args.length === 1) ||
+            (expr.callee.prop === "fromHalves" && expr.args.length === 2))
+        ) {
+          this.emitNumExpr(expr);
+          this.call(FN.float_const);
+          return;
+        }
+
         // Direct WASM bitwise ops for math.bxor/band/bor/bshl/bshr (zero host call!)
         if (this.tryEmitMathBitwiseAsF64(expr)) {
           this.call(FN.float_const);
@@ -9327,7 +9389,181 @@ class FnBuilder {
     this.localGet(matched);
   }
 
+  private tryEmitMatchBrTable(subject: Expr, arms: MatchArm[], isBool: boolean): boolean {
+    if (arms.length < 2 || !this.isKnownNumeric(subject)) return false;
+
+    const intArms: Array<{ keys: number[]; arm: MatchArm }> = [];
+    let defaultArm: MatchArm | null = null;
+    const seenKeys = new Set<number>();
+    const collectIntKeys = (p: MatchPattern, out: number[]): boolean => {
+      if (p.kind === "literal" && typeof p.value === "number" && Number.isInteger(p.value) && p.value >= -2147483648 && p.value <= 2147483647) {
+        if (seenKeys.has(p.value)) return false;
+        seenKeys.add(p.value);
+        out.push(p.value);
+        return true;
+      }
+      if (p.kind === "enum_variant") {
+        const ev = this.resolveEnumConst(p.enumName, p.variant);
+        if (ev === undefined || !Number.isInteger(ev) || ev < -2147483648 || ev > 2147483647 || seenKeys.has(ev)) return false;
+        seenKeys.add(ev);
+        out.push(ev);
+        return true;
+      }
+      if (p.kind === "range" && Number.isInteger(p.start) && Number.isInteger(p.end)) {
+        const hi = p.inclusive ? p.end : p.end - 1;
+        const count = hi - p.start + 1;
+        if (count < 1 || count > 256 || p.start < -2147483648 || hi > 2147483647) return false;
+        for (let v = p.start; v <= hi; v++) {
+          if (seenKeys.has(v)) return false;
+          seenKeys.add(v);
+          out.push(v);
+        }
+        return true;
+      }
+      if (p.kind === "or") {
+        if (p.patterns.length === 0) return false;
+        for (const sp of p.patterns) {
+          if (!collectIntKeys(sp, out)) return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    for (let idx = 0; idx < arms.length; idx++) {
+      const arm = arms[idx];
+      if (arm.guard) return false;
+      const p = arm.pattern;
+      if (p.kind === "wildcard" || p.kind === "binding") {
+        if (idx !== arms.length - 1) return false;
+        defaultArm = arm;
+      } else {
+        const ks: number[] = [];
+        if (!collectIntKeys(p, ks) || ks.length === 0) return false;
+        intArms.push({ keys: ks, arm });
+      }
+    }
+
+    if (intArms.length < 2) return false;
+    let minKey = Infinity;
+    let maxKey = -Infinity;
+    let totalKeys = 0;
+    for (const ia of intArms) {
+      for (const k of ia.keys) {
+        if (k < minKey) minKey = k;
+        if (k > maxKey) maxKey = k;
+        totalKeys++;
+      }
+    }
+    const span = maxKey - minKey;
+    if (span < 0 || span > 512 || span > totalKeys * 4 + 16) return false;
+
+    const n = intArms.length;
+    const targets = new Array<number>(span + 1).fill(n);
+    for (let i = 0; i < n; i++) {
+      for (const k of intArms[i].keys) targets[k - minKey] = i;
+    }
+
+    const subjF = this.allocF64();
+    const subjI = this.allocI32();
+    const resLocal = this.allocI32();
+    this.emitNumExpr(subject);
+    this.localSet(subjF);
+    this.i32Const(0);
+    this.localSet(resLocal);
+
+    const emitBoolBody = (stmts: Stmt[]) => {
+      for (let i = 0; i < stmts.length; i++) {
+        const st = stmts[i];
+        if (i === stmts.length - 1 && st.kind === "expr") {
+          this.emitBoolExpr(st.expr);
+          this.localSet(resLocal);
+        } else if (i === stmts.length - 1 && st.kind === "if") {
+          this.emitBoolExpr(st.cond);
+          this.emit(OP_IF, BLOCK_VOID);
+          emitBoolBody(st.thenBranch);
+          if (st.elseBranch.length > 0) {
+            this.emit(OP_ELSE);
+            emitBoolBody(st.elseBranch);
+          }
+          this.emit(OP_END);
+        } else {
+          this.emitStmt(st);
+        }
+      }
+    };
+
+    this.emit(OP_BLOCK, BLOCK_VOID); // $done
+    const doneDepth = this.blockDepth;
+    this.emit(OP_BLOCK, BLOCK_VOID); // $default
+    const defDepth = this.blockDepth;
+    for (let i = 0; i < n; i++) this.emit(OP_BLOCK, BLOCK_VOID);
+
+    // Range check [minKey, maxKey] (auto-rejects NaN / Inf so i32.trunc_f64_s never traps)
+    this.localGet(subjF);
+    this.f64Const(minKey);
+    this.emit(OP_F64_GE);
+    this.localGet(subjF);
+    this.f64Const(maxKey);
+    this.emit(OP_F64_LE);
+    this.emit(OP_I32_AND);
+    this.emit(OP_I32_EQZ);
+    this.emit(OP_BR_IF, ...uleb(this.blockDepth - defDepth));
+
+    this.localGet(subjF);
+    this.emit(OP_I32_TRUNC_F64_S);
+    this.localSet(subjI);
+    this.localGet(subjI);
+    this.emit(OP_F64_CONVERT_I32_S);
+    this.localGet(subjF);
+    this.emit(OP_F64_NE);
+    this.emit(OP_BR_IF, ...uleb(this.blockDepth - defDepth));
+
+    this.localGet(subjI);
+    if (minKey !== 0) {
+      this.i32Const(minKey);
+      this.emit(OP_I32_SUB);
+    }
+    const brTableBytes: number[] = [...uleb(targets.length)];
+    for (const t of targets) brTableBytes.push(...uleb(t));
+    brTableBytes.push(...uleb(n));
+    this.emit(OP_BR_TABLE, ...brTableBytes);
+
+    for (let i = 0; i < n; i++) {
+      this.emit(OP_END);
+      if (isBool) emitBoolBody(intArms[i].arm.body);
+      else this.emitMatchArmBody(intArms[i].arm.body, resLocal);
+      this.emit(OP_BR, ...uleb(this.blockDepth - doneDepth));
+    }
+    this.emit(OP_END); // $default
+    if (defaultArm) {
+      if (defaultArm.pattern.kind === "binding") {
+        const wSlot = this.wasmLocals.get(defaultArm.pattern.name);
+        const fSlot = this.f64Locals.get(defaultArm.pattern.name);
+        if (fSlot !== undefined) {
+          this.localGet(subjF);
+          this.localSet(fSlot);
+        } else if (wSlot !== undefined) {
+          this.localGet(subjF);
+          this.call(FN.box_f64);
+          this.localSet(wSlot);
+        } else {
+          this.pushStrPtrLen(defaultArm.pattern.name);
+          this.localGet(subjF);
+          this.call(FN.box_f64);
+          this.call(FN.set_local);
+        }
+      }
+      if (isBool) emitBoolBody(defaultArm.body);
+      else this.emitMatchArmBody(defaultArm.body, resLocal);
+    }
+    this.emit(OP_END); // $done
+    this.localGet(resLocal);
+    return true;
+  }
+
   private emitMatchBool(subject: Expr, arms: MatchArm[]): void {
+    if (this.tryEmitMatchBrTable(subject, arms, true)) return;
     const subjLocal = this.allocI32();
     const resLocal = this.allocI32();
     this.emitExpr(subject, false);
@@ -9390,6 +9626,7 @@ class FnBuilder {
   }
 
   private emitMatch(subject: Expr, arms: MatchArm[]): void {
+    if (this.tryEmitMatchBrTable(subject, arms, false)) return;
     const subjLocal = this.allocI32();
     const resLocal = this.allocI32();
     this.emitExpr(subject, false);
@@ -9890,6 +10127,11 @@ function analyzeNumericRootGlobals(checked: CheckedProgram): {
           const p = expr.callee.prop;
           if (p === "indexOf" || p === "charCode") return true;
           if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
+          if (
+            expr.callee.object.kind === "ident" &&
+            expr.callee.object.name === "f64" &&
+            ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves"].includes(expr.callee.prop)
+          ) return true;
         }
         return false;
       default:

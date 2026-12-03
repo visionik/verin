@@ -954,6 +954,12 @@ class WasmFnEmitter {
   endBlock(): void { this.cur.u8(OP_END); this.depth--; }
   br(rel: number): void { this.cur.u8(OP_BR); this.cur.uleb(rel); }
   brIf(rel: number): void { this.cur.u8(OP_BR_IF); this.cur.uleb(rel); }
+  brTable(targets: number[], defaultTarget: number): void {
+    this.cur.u8(OP_BR_TABLE);
+    this.cur.uleb(targets.length);
+    for (const t of targets) this.cur.uleb(t);
+    this.cur.uleb(defaultTarget);
+  }
 
   finishInto(out: RtByteWriter, importCount: number): void {
     if (this.cur.len > 0) {
@@ -1478,6 +1484,8 @@ class WasmFnEmitter {
       if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(p)) return true;
+      if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" &&
+        (p === "toBits" || p === "bitsLo" || p === "bitsHi") && e.args.length === 1) return true;
     }
     if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
       return this.isKnownI64Expr(e.left) && this.isKnownI64Expr(e.right);
@@ -1598,6 +1606,25 @@ class WasmFnEmitter {
       }
       if (norm.callee.kind === "prop") {
         const p = norm.callee.prop;
+        if (norm.callee.object.kind === "ident" && norm.callee.object.name === "f64" && norm.args.length === 1) {
+          if (p === "toBits") {
+            this.emitF64Expr(norm.args[0]);
+            this.op(OP_I64_REINTERPRET_F64);
+            return;
+          }
+          if (p === "bitsLo") {
+            this.emitF64Expr(norm.args[0]);
+            this.op(OP_I64_REINTERPRET_F64, OP_I32_WRAP_I64, OP_I64_EXTEND_I32_U);
+            return;
+          }
+          if (p === "bitsHi") {
+            this.emitF64Expr(norm.args[0]);
+            this.op(OP_I64_REINTERPRET_F64);
+            this.i64(32n);
+            this.op(OP_I64_SHR_U, OP_I32_WRAP_I64, OP_I64_EXTEND_I32_U);
+            return;
+          }
+        }
         if ((p === "charCode" || p === "byte") && norm.args.length <= 1 && !(norm.callee.object.kind === "prop" && ["push", "peek", "next"].includes(norm.callee.object.prop))) {
           this.emitStrByteI32(norm.callee.object, norm.args[0]);
           this.op(OP_I64_EXTEND_I32_S);
@@ -2366,6 +2393,8 @@ class WasmFnEmitter {
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(p)) return true;
+          if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" &&
+            (p === "toBits" || p === "bitsLo" || p === "bitsHi") && e.args.length === 1) return true;
         }
         if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
           return isIntWith(e.left, known) && isIntWith(e.right, known);
@@ -3849,6 +3878,20 @@ class WasmFnEmitter {
     if (expr.callee.kind === "prop") {
       const p = expr.callee.prop;
       const obj = expr.callee.object;
+      if (obj.kind === "ident" && obj.name === "f64" && expr.args.length === 1) {
+        if (p === "bitsLo") {
+          this.emitF64Expr(expr.args[0]);
+          this.op(OP_I64_REINTERPRET_F64, OP_I32_WRAP_I64);
+          return 2;
+        }
+        if (p === "bitsHi") {
+          this.emitF64Expr(expr.args[0]);
+          this.op(OP_I64_REINTERPRET_F64);
+          this.i64(32n);
+          this.op(OP_I64_SHR_U, OP_I32_WRAP_I64);
+          return 2;
+        }
+      }
       const isMathNs = obj.kind === "ident" && obj.name === "math" && !this.locals.has("math") && !this.isDurableField("math");
       if (isMathNs && isWasmBetEnabled("wasm_math_bitwise_i32", true)) {
         if ((p === "bxor" || p === "band" || p === "bor" || p === "bshl" || p === "bshr" || p === "imul" || p === "uadd" || p === "rotl" || p === "rotr") && expr.args.length === 2) {
@@ -4106,6 +4149,39 @@ class WasmFnEmitter {
     if (expr.callee.kind === "prop") {
       const p = expr.callee.prop;
       const obj = expr.callee.object;
+      if (obj.kind === "ident" && obj.name === "f64") {
+        if (p === "toBits" && expr.args.length === 1) {
+          this.emitF64Expr(expr.args[0]);
+          this.op(OP_I64_REINTERPRET_F64, OP_F64_CONVERT_I64_S);
+          return true;
+        }
+        if (p === "fromBits" && expr.args.length === 1) {
+          this.emitI64Expr(expr.args[0]);
+          this.op(OP_F64_REINTERPRET_I64);
+          return true;
+        }
+        if (p === "bitsLo" && expr.args.length === 1) {
+          this.emitF64Expr(expr.args[0]);
+          this.op(OP_I64_REINTERPRET_F64, OP_I32_WRAP_I64, OP_F64_CONVERT_I32_U);
+          return true;
+        }
+        if (p === "bitsHi" && expr.args.length === 1) {
+          this.emitF64Expr(expr.args[0]);
+          this.op(OP_I64_REINTERPRET_F64);
+          this.i64(32n);
+          this.op(OP_I64_SHR_U, OP_I32_WRAP_I64, OP_F64_CONVERT_I32_U);
+          return true;
+        }
+        if (p === "fromHalves" && expr.args.length === 2) {
+          this.emitI32Expr(expr.args[1]);
+          this.op(OP_I64_EXTEND_I32_U);
+          this.i64(32n);
+          this.op(OP_I64_SHL);
+          this.emitI32Expr(expr.args[0]);
+          this.op(OP_I64_EXTEND_I32_U, OP_I64_OR, OP_F64_REINTERPRET_I64);
+          return true;
+        }
+      }
       if (obj.kind === "ident" && obj.name === "math") {
         if ((p === "bxor" || p === "band" || p === "bor" || p === "bshl" || p === "bshr" || p === "imul" || p === "uadd" || p === "rotl" || p === "rotr") && expr.args.length === 2) {
           this.emitF64Expr(expr.args[0]); this.f64ToI32();
@@ -5351,6 +5427,8 @@ class WasmFnEmitter {
   }
 
   private emitMatchExpr(expr: Extract<Expr, { kind: "match" }>): void {
+    if (this.tryEmitMatchBrTable(expr)) return;
+
     const subj = this.allocLocal(I64);
     const res = this.allocLocal(I64);
     this.emitValExpr(expr.subject);
@@ -5377,6 +5455,308 @@ class WasmFnEmitter {
     }
     this.endBlock();
     this.lget(res);
+  }
+
+  private tryEmitMatchBrTable(expr: Extract<Expr, { kind: "match" }>): boolean {
+    const arms = expr.arms;
+    if (arms.length < 2) return false;
+
+    // Fast path #1: integer / enum / compact-range / or-pattern `match` -> O(1) WASM `br_table`
+    const intArms: Array<{ keys: number[]; arm: MatchArm }> = [];
+    let defaultArm: MatchArm | null = null;
+    let canInt = true;
+    const seenKeys = new Set<number>();
+    const collectIntKeys = (p: MatchPattern, out: number[]): boolean => {
+      if (p.kind === "literal" && typeof p.value === "number" && Number.isInteger(p.value) && p.value >= -2147483648 && p.value <= 2147483647) {
+        if (seenKeys.has(p.value)) return false;
+        seenKeys.add(p.value);
+        out.push(p.value);
+        return true;
+      }
+      if (p.kind === "enum_variant") {
+        const ev = this.enumValues.get(p.enumName)?.get(p.variant);
+        if (ev === undefined || !Number.isInteger(ev) || ev < -2147483648 || ev > 2147483647 || seenKeys.has(ev)) return false;
+        seenKeys.add(ev);
+        out.push(ev);
+        return true;
+      }
+      if (p.kind === "range" && Number.isInteger(p.start) && Number.isInteger(p.end)) {
+        const hi = p.inclusive ? p.end : p.end - 1;
+        const count = hi - p.start + 1;
+        if (count < 1 || count > 256 || p.start < -2147483648 || hi > 2147483647) return false;
+        for (let v = p.start; v <= hi; v++) {
+          if (seenKeys.has(v)) return false;
+          seenKeys.add(v);
+          out.push(v);
+        }
+        return true;
+      }
+      if (p.kind === "or") {
+        if (p.patterns.length === 0) return false;
+        for (const sp of p.patterns) {
+          if (!collectIntKeys(sp, out)) return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    for (let idx = 0; idx < arms.length; idx++) {
+      const arm = arms[idx];
+      if (arm.guard) { canInt = false; break; }
+      const p = arm.pattern;
+      if (p.kind === "wildcard" || p.kind === "binding") {
+        if (idx !== arms.length - 1) { canInt = false; break; }
+        defaultArm = arm;
+      } else {
+        const ks: number[] = [];
+        if (!collectIntKeys(p, ks) || ks.length === 0) { canInt = false; break; }
+        intArms.push({ keys: ks, arm });
+      }
+    }
+
+    if (canInt && intArms.length >= 2) {
+      let minKey = Infinity;
+      let maxKey = -Infinity;
+      let totalKeys = 0;
+      for (const ia of intArms) {
+        for (const k of ia.keys) {
+          if (k < minKey) minKey = k;
+          if (k > maxKey) maxKey = k;
+          totalKeys++;
+        }
+      }
+      const span = maxKey - minKey;
+      if (span >= 0 && span <= 512 && span <= totalKeys * 4 + 16) {
+        const n = intArms.length;
+        const targets = new Array<number>(span + 1).fill(n);
+        for (let i = 0; i < n; i++) {
+          for (const k of intArms[i].keys) {
+            targets[k - minKey] = i;
+          }
+        }
+        const res = this.allocLocal(I64);
+        this.i64(VERIN_NULL);
+        this.lset(res);
+
+        const knownI64 = this.isKnownI64Expr(expr.subject);
+        const subjI64 = knownI64 ? this.allocLocal(I64) : -1;
+        const subjVal = !knownI64 || defaultArm?.pattern.kind === "binding" ? this.allocLocal(I64) : -1;
+        if (knownI64) {
+          this.emitI64Expr(expr.subject);
+          this.lset(subjI64);
+        } else {
+          this.emitValExpr(expr.subject);
+          this.lset(subjVal);
+        }
+
+        this.enterBlock(VOID);
+        const doneDepth = this.depth;
+        this.enterBlock(VOID);
+        const defDepth = this.depth;
+        for (let i = 0; i < n; i++) this.enterBlock(VOID);
+
+        if (knownI64) {
+          const shifted = this.allocLocal(I64);
+          this.lget(subjI64);
+          if (minKey !== 0) {
+            this.i64(BigInt(minKey));
+            this.op(OP_I64_SUB);
+          }
+          this.ltee(shifted);
+          this.i64(BigInt(span));
+          this.op(OP_I64_GT_U);
+          this.brIf(this.depth - defDepth);
+          this.lget(shifted);
+          this.op(OP_I32_WRAP_I64);
+          this.brTable(targets, n);
+        } else {
+          // Reject non-numeric NaN-boxed tags (null, bool, str, list, struct, tbuf, cursor)
+          this.lget(subjVal);
+          this.i64(VERIN_NULL);
+          this.op(OP_I64_LT_U);
+          this.op(OP_I32_EQZ);
+          this.brIf(this.depth - defDepth);
+          const subjF = this.allocLocal(F64);
+          this.lget(subjVal);
+          this.op(OP_F64_REINTERPRET_I64);
+          this.ltee(subjF);
+          this.f64(minKey);
+          this.op(OP_F64_GE);
+          this.lget(subjF);
+          this.f64(maxKey);
+          this.op(OP_F64_LE);
+          this.op(OP_I32_AND);
+          this.op(OP_I32_EQZ);
+          this.brIf(this.depth - defDepth);
+          const subjI = this.allocLocal(I32);
+          this.lget(subjF);
+          this.op(OP_I32_TRUNC_F64_S);
+          this.ltee(subjI);
+          this.op(OP_F64_CONVERT_I32_S);
+          this.lget(subjF);
+          this.op(OP_F64_NE);
+          this.brIf(this.depth - defDepth);
+          this.lget(subjI);
+          if (minKey !== 0) {
+            this.i32(minKey);
+            this.op(OP_I32_SUB);
+          }
+          this.brTable(targets, n);
+        }
+
+        for (let i = 0; i < n; i++) {
+          this.endBlock();
+          this.emitMatchArmBody(intArms[i].arm.body, res);
+          this.br(this.depth - doneDepth);
+        }
+        this.endBlock(); // $default
+        if (defaultArm) {
+          if (defaultArm.pattern.kind === "binding") {
+            if (knownI64) {
+              this.lget(subjI64);
+              this.op(OP_F64_CONVERT_I64_S);
+              this.op(OP_I64_REINTERPRET_F64);
+              this.lset(subjVal);
+            }
+            this.emitPatternBind(subjVal, defaultArm.pattern);
+          }
+          this.emitMatchArmBody(defaultArm.body, res);
+        }
+        this.endBlock(); // $done
+        this.lget(res);
+        return true;
+      }
+    }
+
+    // Fast path #2: single-byte ASCII string `match` -> O(1) WASM `br_table`
+    const strArms: Array<{ keys: number[]; arm: MatchArm }> = [];
+    let strDefaultArm: MatchArm | null = null;
+    let canStr = true;
+    const seenChars = new Set<number>();
+    const asciiByte = (v: unknown): number | null => {
+      if (typeof v !== "string" || v.length !== 1) return null;
+      const c = v.charCodeAt(0);
+      return c < 128 ? c : null;
+    };
+    const collectCharKeys = (p: MatchPattern, out: number[]): boolean => {
+      if (p.kind === "literal") {
+        const b = asciiByte(p.value);
+        if (b === null || seenChars.has(b)) return false;
+        seenChars.add(b);
+        out.push(b);
+        return true;
+      }
+      if (p.kind === "or") {
+        if (p.patterns.length === 0) return false;
+        for (const sp of p.patterns) {
+          if (!collectCharKeys(sp, out)) return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    for (let idx = 0; idx < arms.length; idx++) {
+      const arm = arms[idx];
+      if (arm.guard) { canStr = false; break; }
+      const p = arm.pattern;
+      if (p.kind === "wildcard" || p.kind === "binding") {
+        if (idx !== arms.length - 1) { canStr = false; break; }
+        strDefaultArm = arm;
+      } else {
+        const ks: number[] = [];
+        if (!collectCharKeys(p, ks) || ks.length === 0) { canStr = false; break; }
+        strArms.push({ keys: ks, arm });
+      }
+    }
+
+    if (canStr && strArms.length >= 2) {
+      let minKey = 127;
+      let maxKey = 0;
+      for (const sa of strArms) {
+        for (const k of sa.keys) {
+          if (k < minKey) minKey = k;
+          if (k > maxKey) maxKey = k;
+        }
+      }
+      const span = maxKey - minKey;
+      const n = strArms.length;
+      const targets = new Array<number>(span + 1).fill(n);
+      for (let i = 0; i < n; i++) {
+        for (const k of strArms[i].keys) targets[k - minKey] = i;
+      }
+      const res = this.allocLocal(I64);
+      this.i64(VERIN_NULL);
+      this.lset(res);
+
+      const slSubj = strDefaultArm?.pattern.kind !== "binding" ? WasmFnEmitter.matchSingleByteSlice(expr.subject) : null;
+      const subjVal = slSubj ? -1 : this.allocLocal(I64);
+      const chLocal = slSubj ? this.allocLocal(I32) : -1;
+      if (slSubj) {
+        this.emitStrByteI32(slSubj.obj, slSubj.start);
+        this.lset(chLocal);
+      } else {
+        this.emitValExpr(expr.subject);
+        this.lset(subjVal);
+      }
+
+      this.enterBlock(VOID);
+      const doneDepth = this.depth;
+      this.enterBlock(VOID);
+      const defDepth = this.depth;
+      for (let i = 0; i < n; i++) this.enterBlock(VOID);
+
+      if (slSubj) {
+        this.lget(chLocal);
+        if (minKey !== 0) {
+          this.i32(minKey);
+          this.op(OP_I32_SUB);
+        }
+        this.brTable(targets, n);
+      } else {
+        this.lget(subjVal);
+        this.i64(VERIN_TAG_MASK);
+        this.op(OP_I64_AND);
+        this.i64(VERIN_TAG_STR);
+        this.op(OP_I64_NE);
+        this.brIf(this.depth - defDepth);
+        const sp = this.allocLocal(I32);
+        this.lget(subjVal);
+        this.op(OP_I32_WRAP_I64);
+        this.ltee(sp);
+        this.i32Load(4);
+        this.i32(1);
+        this.op(OP_I32_NE);
+        this.brIf(this.depth - defDepth);
+        this.lget(sp);
+        this.i32Load(16);
+        this.u8Load(0);
+        if (minKey !== 0) {
+          this.i32(minKey);
+          this.op(OP_I32_SUB);
+        }
+        this.brTable(targets, n);
+      }
+
+      for (let i = 0; i < n; i++) {
+        this.endBlock();
+        this.emitMatchArmBody(strArms[i].arm.body, res);
+        this.br(this.depth - doneDepth);
+      }
+      this.endBlock(); // $default
+      if (strDefaultArm) {
+        if (strDefaultArm.pattern.kind === "binding") {
+          this.emitPatternBind(subjVal, strDefaultArm.pattern);
+        }
+        this.emitMatchArmBody(strDefaultArm.body, res);
+      }
+      this.endBlock(); // $done
+      this.lget(res);
+      return true;
+    }
+
+    return false;
   }
 
   private emitMatchArmBody(body: Stmt[], res: number): void {
@@ -8844,6 +9224,9 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     if (e.kind === "call" && e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "math") {
       if (["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl", "rotr", "bnot"].includes(e.callee.prop)) return false;
       return true;
+    }
+    if (e.kind === "call" && e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "f64") {
+      return e.callee.prop === "fromBits" || e.callee.prop === "fromHalves";
     }
     return false;
   };

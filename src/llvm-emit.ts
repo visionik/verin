@@ -1958,6 +1958,8 @@ class LlvmFnBuilder {
           if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && (this.isStrByteCall(e) || this.isCursorByteCall(e) !== null)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
             ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
+          if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" &&
+            (p === "toBits" || p === "bitsLo" || p === "bitsHi") && e.args.length === 1) return true;
         }
         if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
           return isIntExprWith(e.left, knownInts) && isIntExprWith(e.right, knownInts);
@@ -3558,6 +3560,8 @@ class LlvmFnBuilder {
       const p = e.callee.prop;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
+      if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" &&
+        (p === "bitsLo" || p === "bitsHi") && e.args.length === 1) return true;
     }
     if (e.kind === "binary" && (e.op === "+" || e.op === "*")) {
       return this.isNonNegI64Expr(e.left) && this.isNonNegI64Expr(e.right);
@@ -3599,6 +3603,8 @@ class LlvmFnBuilder {
       if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && (this.isStrByteCall(e) || this.isCursorByteCall(e) !== null)) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
+      if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" &&
+        (p === "toBits" || p === "bitsLo" || p === "bitsHi") && e.args.length === 1) return true;
     }
     if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
       return this.isKnownI64Expr(e.left) && this.isKnownI64Expr(e.right);
@@ -3915,6 +3921,30 @@ class LlvmFnBuilder {
         const r = this.fresh("ibw");
         this.emit(`${r} = zext i32 ${u} to i64`);
         return r;
+      }
+      if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" && e.args.length === 1) {
+        if (p === "toBits") {
+          const d = this.emitNumExpr(e.args[0]);
+          const r = this.fresh("fbits");
+          this.emit(`${r} = bitcast double ${d} to i64`);
+          return r;
+        }
+        if (p === "bitsLo") {
+          const d = this.emitNumExpr(e.args[0]);
+          const b = this.fresh("fbl");
+          const r = this.fresh("fblm");
+          this.emit(`${b} = bitcast double ${d} to i64`);
+          this.emit(`${r} = and i64 ${b}, 4294967295`);
+          return r;
+        }
+        if (p === "bitsHi") {
+          const d = this.emitNumExpr(e.args[0]);
+          const b = this.fresh("fbh");
+          const r = this.fresh("fbhs");
+          this.emit(`${b} = bitcast double ${d} to i64`);
+          this.emit(`${r} = lshr i64 ${b}, 32`);
+          return r;
+        }
       }
     }
     if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
@@ -6581,6 +6611,61 @@ class LlvmFnBuilder {
           this.emit(`${d} = call double @verin_unbox_f64(i64 ${v})`);
           return d;
         }
+        // Hardware LLVM f64 bitcast intrinsics: f64.toBits/fromBits/bitsLo/bitsHi/fromHalves
+        if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "f64") {
+          const fp = expr.callee.prop;
+          if (fp === "toBits" && expr.args.length === 1) {
+            const d = this.emitNumExpr(expr.args[0]);
+            const b = this.fresh("fb");
+            const r = this.fresh("fbd");
+            this.emit(`${b} = bitcast double ${d} to i64`);
+            this.emit(`${r} = sitofp i64 ${b} to double`);
+            return r;
+          }
+          if (fp === "fromBits" && expr.args.length === 1) {
+            const b = this.emitI64Expr(expr.args[0]);
+            const r = this.fresh("ffb");
+            this.emit(`${r} = bitcast i64 ${b} to double`);
+            return r;
+          }
+          if (fp === "bitsLo" && expr.args.length === 1) {
+            const d = this.emitNumExpr(expr.args[0]);
+            const b = this.fresh("fbl");
+            const lo = this.fresh("fbl32");
+            const r = this.fresh("fbld");
+            this.emit(`${b} = bitcast double ${d} to i64`);
+            this.emit(`${lo} = trunc i64 ${b} to i32`);
+            this.emit(`${r} = uitofp i32 ${lo} to double`);
+            return r;
+          }
+          if (fp === "bitsHi" && expr.args.length === 1) {
+            const d = this.emitNumExpr(expr.args[0]);
+            const b = this.fresh("fbh");
+            const sh = this.fresh("fbhs");
+            const hi = this.fresh("fbh32");
+            const r = this.fresh("fbhd");
+            this.emit(`${b} = bitcast double ${d} to i64`);
+            this.emit(`${sh} = lshr i64 ${b}, 32`);
+            this.emit(`${hi} = trunc i64 ${sh} to i32`);
+            this.emit(`${r} = uitofp i32 ${hi} to double`);
+            return r;
+          }
+          if (fp === "fromHalves" && expr.args.length === 2) {
+            const lo = this.emitExprAsU32(expr.args[0]);
+            const hi = this.emitExprAsU32(expr.args[1]);
+            const lo64 = this.fresh("flo64");
+            const hi64 = this.fresh("fhi64");
+            const hiSh = this.fresh("fhish");
+            const comb = this.fresh("fcomb");
+            const r = this.fresh("ffh");
+            this.emit(`${lo64} = zext i32 ${lo} to i64`);
+            this.emit(`${hi64} = zext i32 ${hi} to i64`);
+            this.emit(`${hiSh} = shl i64 ${hi64}, 32`);
+            this.emit(`${comb} = or i64 ${hiSh}, ${lo64}`);
+            this.emit(`${r} = bitcast i64 ${comb} to double`);
+            return r;
+          }
+        }
         // Hardware LLVM math intrinsics (zero VerinList allocation, single SSE/AVX/ALU instruction!)
         if (expr.callee.kind === "prop" && expr.callee.object.kind === "ident" && expr.callee.object.name === "math") {
           const fn = expr.callee.prop;
@@ -9124,6 +9209,20 @@ class LlvmFnBuilder {
       return r;
     }
 
+    // Hardware LLVM f64 bitcast intrinsics
+    if (
+      expr.callee.kind === "prop" &&
+      expr.callee.object.kind === "ident" &&
+      expr.callee.object.name === "f64" &&
+      ((["toBits", "fromBits", "bitsLo", "bitsHi"].includes(expr.callee.prop) && expr.args.length === 1) ||
+        (expr.callee.prop === "fromHalves" && expr.args.length === 2))
+    ) {
+      const d = this.emitNumExpr(expr);
+      const b = this.fresh("fbb");
+      this.emit(`${b} = call i64 @verin_box_f64(double ${d})`);
+      return b;
+    }
+
     // v0.5 Bitwise / Wrapping / Clamping method calls (zero VerinList alloc!)
     {
       const bw = this.tryEmitBitwiseCallNum(expr);
@@ -10841,63 +10940,121 @@ class LlvmFnBuilder {
   }
 
   private emitMatch(subject: Expr, arms: MatchArm[]): string {
-    // Fast path: direct LLVM `switch i32` for integer-literal match expressions (enables .rodata LUT / jump table!)
+    // Fast path: direct LLVM `switch i32` for integer/enum/compact-range match expressions (enables .rodata LUT / jump table!)
     const intArms: Array<{ keys: number[]; arm: MatchArm }> = [];
     let defaultArm: MatchArm | null = null;
     let canSwitch = arms.length >= 2;
     const seenKeys = new Set<number>();
-    const patternToInt = (p: MatchPattern): number | null => {
+    const collectIntKeys = (p: MatchPattern, out: number[]): boolean => {
       if (p.kind === "literal" && typeof p.value === "number" && Number.isInteger(p.value) && p.value >= -2147483648 && p.value <= 2147483647) {
-        return p.value;
+        if (seenKeys.has(p.value)) return false;
+        seenKeys.add(p.value);
+        out.push(p.value);
+        return true;
       }
       if (p.kind === "enum_variant") {
         const ev = this.resolveEnumConst(p.enumName, p.variant);
-        if (ev !== undefined && Number.isInteger(ev)) return ev;
+        if (ev === undefined || !Number.isInteger(ev) || ev < -2147483648 || ev > 2147483647 || seenKeys.has(ev)) return false;
+        seenKeys.add(ev);
+        out.push(ev);
+        return true;
       }
-      return null;
+      if (p.kind === "range" && Number.isInteger(p.start) && Number.isInteger(p.end)) {
+        const hi = p.inclusive ? p.end : p.end - 1;
+        const count = hi - p.start + 1;
+        if (count < 1 || count > 256 || p.start < -2147483648 || hi > 2147483647) return false;
+        for (let v = p.start; v <= hi; v++) {
+          if (seenKeys.has(v)) return false;
+          seenKeys.add(v);
+          out.push(v);
+        }
+        return true;
+      }
+      if (p.kind === "or") {
+        if (p.patterns.length === 0) return false;
+        for (const sp of p.patterns) {
+          if (!collectIntKeys(sp, out)) return false;
+        }
+        return true;
+      }
+      return false;
     };
     for (let idx = 0; idx < arms.length && canSwitch; idx++) {
       const arm = arms[idx];
       if (arm.guard) { canSwitch = false; break; }
       const p = arm.pattern;
-      if (p.kind === "wildcard") {
+      if (p.kind === "wildcard" || p.kind === "binding") {
         if (idx !== arms.length - 1) { canSwitch = false; break; }
         defaultArm = arm;
       } else {
-        const single = patternToInt(p);
-        if (single !== null) {
-          if (seenKeys.has(single)) { canSwitch = false; break; }
-          seenKeys.add(single);
-          intArms.push({ keys: [single], arm });
-        } else if (p.kind === "or") {
-          const ks: number[] = [];
-          for (const sp of p.patterns) {
-            const v = patternToInt(sp);
-            if (v === null || seenKeys.has(v)) { canSwitch = false; break; }
-            seenKeys.add(v);
-            ks.push(v);
-          }
-          if (canSwitch) intArms.push({ keys: ks, arm });
-        } else {
-          canSwitch = false;
-        }
+        const ks: number[] = [];
+        if (!collectIntKeys(p, ks) || ks.length === 0) { canSwitch = false; break; }
+        intArms.push({ keys: ks, arm });
       }
     }
 
     if (canSwitch && intArms.length >= 2) {
+      let minKey = Infinity;
+      let maxKey = -Infinity;
+      for (const ia of intArms) {
+        for (const k of ia.keys) {
+          if (k < minKey) minKey = k;
+          if (k > maxKey) maxKey = k;
+        }
+      }
       const resSlot = this.allocaSlot("i64", "mres_");
       this.emit(`store i64 ${VERIN_NULL}, ptr ${resSlot}, align 8`);
       const endLbl = this.freshLabel("sw_end");
       const defLbl = this.freshLabel("sw_def");
       const swLbl = this.freshLabel("sw_go");
-      const subjD = this.emitNumExpr(subject);
-      const subjI = this.fresh("swi");
-      const backD = this.fresh("swb");
-      const exact = this.fresh("swe");
-      this.emit(`${subjI} = fptosi double ${subjD} to i32`);
-      this.emit(`${backD} = sitofp i32 ${subjI} to double`);
-      this.emit(`${exact} = fcmp oeq double ${subjD}, ${backD}`);
-      this.emitTerm(`br i1 ${exact}, label %${swLbl}, label %${defLbl}`);
+
+      const knownI64 = this.isKnownI64Expr(subject);
+      const knownNum = !knownI64 && this.isNumeric(subject);
+      let subj64 = "";
+      let subjD = "";
+      let subjV = "";
+      let subjI = "";
+
+      if (knownI64) {
+        subj64 = this.emitI64Expr(subject);
+        subjI = this.fresh("swi");
+        const back64 = this.fresh("swb64");
+        const exact = this.fresh("swe");
+        this.emit(`${subjI} = trunc i64 ${subj64} to i32`);
+        this.emit(`${back64} = sext i32 ${subjI} to i64`);
+        this.emit(`${exact} = icmp eq i64 ${subj64}, ${back64}`);
+        this.emitTerm(`br i1 ${exact}, label %${swLbl}, label %${defLbl}`);
+      } else {
+        if (knownNum) {
+          subjD = this.emitNumExpr(subject);
+        } else {
+          subjV = this.emitExpr(subject);
+          const isNum = this.fresh("swn");
+          const numLbl = this.freshLabel("sw_num");
+          this.emit(`${isNum} = icmp ult i64 ${subjV}, ${VERIN_QNAN_MASK_S}`);
+          this.emitTerm(`br i1 ${isNum}, label %${numLbl}, label %${defLbl}`);
+          this.label(numLbl);
+          subjD = this.fresh("swd");
+          this.emit(`${subjD} = bitcast i64 ${subjV} to double`);
+        }
+        // Guard [minKey, maxKey] before fptosi so NaN / Inf / out-of-range never trigger LLVM fptosi poison
+        const geMin = this.fresh("swge");
+        const leMax = this.fresh("swle");
+        const inRng = this.fresh("swrng");
+        const rngLbl = this.freshLabel("sw_rng");
+        this.emit(`${geMin} = fcmp oge double ${subjD}, ${llvmDouble(minKey)}`);
+        this.emit(`${leMax} = fcmp ole double ${subjD}, ${llvmDouble(maxKey)}`);
+        this.emit(`${inRng} = and i1 ${geMin}, ${leMax}`);
+        this.emitTerm(`br i1 ${inRng}, label %${rngLbl}, label %${defLbl}`);
+        this.label(rngLbl);
+        subjI = this.fresh("swi");
+        const backD = this.fresh("swb");
+        const exact = this.fresh("swe");
+        this.emit(`${subjI} = fptosi double ${subjD} to i32`);
+        this.emit(`${backD} = sitofp i32 ${subjI} to double`);
+        this.emit(`${exact} = fcmp oeq double ${subjD}, ${backD}`);
+        this.emitTerm(`br i1 ${exact}, label %${swLbl}, label %${defLbl}`);
+      }
 
       this.label(swLbl);
       const armLbls = intArms.map(() => this.freshLabel("sw_arm"));
@@ -10920,6 +11077,54 @@ class LlvmFnBuilder {
       }
       this.label(defLbl);
       if (defaultArm) {
+        if (defaultArm.pattern.kind === "binding") {
+          const loc = this.localSlots.get(defaultArm.pattern.name);
+          if (loc) {
+            if (knownI64) {
+              if (loc.ty === "i64") {
+                this.emit(`store i64 ${subj64}, ptr ${loc.ptr}, align 8`);
+              } else if (loc.ty === "u32") {
+                const t32 = this.fresh("swu");
+                this.emit(`${t32} = trunc i64 ${subj64} to i32`);
+                this.emit(`store i32 ${t32}, ptr ${loc.ptr}, align 4`);
+              } else if (loc.ty === "f64") {
+                const bd = this.fresh("swdf");
+                this.emit(`${bd} = sitofp i64 ${subj64} to double`);
+                this.emit(`store double ${bd}, ptr ${loc.ptr}, align 8`);
+              } else {
+                const bd = this.fresh("swdf");
+                const bv = this.fresh("swbv");
+                this.emit(`${bd} = sitofp i64 ${subj64} to double`);
+                this.emit(`${bv} = call i64 @verin_box_f64(double ${bd})`);
+                this.emit(`store i64 ${bv}, ptr ${loc.ptr}, align 8`);
+              }
+            } else if (knownNum) {
+              if (loc.ty === "f64") {
+                this.emit(`store double ${subjD}, ptr ${loc.ptr}, align 8`);
+              } else if (loc.ty === "i64") {
+                const bi = this.fresh("swdi");
+                this.emit(`${bi} = fptosi double ${subjD} to i64`);
+                this.emit(`store i64 ${bi}, ptr ${loc.ptr}, align 8`);
+              } else if (loc.ty === "u32") {
+                const bu = this.fresh("swdu");
+                this.emit(`${bu} = fptoui double ${subjD} to i32`);
+                this.emit(`store i32 ${bu}, ptr ${loc.ptr}, align 4`);
+              } else {
+                const bv = this.fresh("swbv");
+                this.emit(`${bv} = call i64 @verin_box_f64(double ${subjD})`);
+                this.emit(`store i64 ${bv}, ptr ${loc.ptr}, align 8`);
+              }
+            } else {
+              if (loc.ty === "f64") {
+                const bd = this.fresh("swdu");
+                this.emit(`${bd} = call double @verin_unbox_f64(i64 ${subjV})`);
+                this.emit(`store double ${bd}, ptr ${loc.ptr}, align 8`);
+              } else {
+                this.emit(`store i64 ${subjV}, ptr ${loc.ptr}, align 8`);
+              }
+            }
+          }
+        }
         emitArmBody(defaultArm);
       } else {
         this.emitTerm(`br label %${endLbl}`);
@@ -14019,6 +14224,9 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     if (e.kind === "call" && e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "math") {
       if (["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(e.callee.prop)) return false;
       return true;
+    }
+    if (e.kind === "call" && e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "f64") {
+      return e.callee.prop === "fromBits" || e.callee.prop === "fromHalves";
     }
     return false;
   };

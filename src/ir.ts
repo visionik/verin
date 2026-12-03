@@ -162,6 +162,11 @@ export function isExprNumericWith(
           ) return true;
         }
         if (expr.callee.object.kind === "ident" && expr.callee.object.name === "math") return true;
+        if (
+          expr.callee.object.kind === "ident" &&
+          expr.callee.object.name === "f64" &&
+          ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves"].includes(expr.callee.prop)
+        ) return true;
       }
       if (expr.callee.kind === "subject_prop" && BIT_METHOD_NAMES.has(expr.callee.prop)) return true;
       return false;
