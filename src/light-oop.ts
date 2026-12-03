@@ -912,6 +912,29 @@ export function prepareUnitModule(
     prog = resolveUnitExportsInProgram(prog, prog.unitExports, diagnostics);
   }
 
+  // 1b. Enforce strict TP7 `unit <name>` + `interface { ... }` structure
+  if (prog.unitName) {
+    if (!prog.hasUnitInterface) {
+      diagnostics.push({
+        severity: "error",
+        message: `Unit '${prog.unitName}' requires an 'interface { ... }' block declaring its public API`,
+        span: prog.unitImpl?.span,
+      });
+    }
+    for (const stray of prog.unitDeclsOutsideInterface ?? []) {
+      diagnostics.push({
+        severity: "error",
+        message: `Declaration '${stray.kind} ${stray.name}' in unit '${prog.unitName}' must be inside 'interface { ... }' (public) or 'impl { ... }' (private)`,
+        span: stray.span,
+      });
+    }
+  } else if (prog.hasUnitInterface) {
+    diagnostics.push({
+      severity: "error",
+      message: `'interface { ... }' block requires a 'unit <name>' declaration at the top of the file`,
+    });
+  }
+
   // 2. Validate & attach deferred bodies from `impl { ... }`
   // Only consider declarations belonging to THIS unit (not already-merged imported unit symbols)
   const ownStructMap = new Map<string, StructDecl>();
@@ -985,14 +1008,26 @@ export function prepareUnitModule(
           });
           continue;
         }
-        validateSignatureMatch(pubFn, fn, fn.name, undefined, diagnostics);
-        // Merge parameter defaults from declaration if omitted in impl
-        pubFn.params = fn.params.map((ip, idx) => ({
-          ...ip,
-          defaultExpr: ip.defaultExpr ?? pubFn.params[idx]?.defaultExpr,
-        }));
-        pubFn.body = fn.body;
-        pubFn.isBodyless = false;
+        if (fn.omittedSig) {
+          if (fn.explicitPure && !pubFn.isPure) {
+            diagnostics.push({
+              severity: "error",
+              message: `Function '${fn.name}' is marked 'pure' in 'impl { ... }' but not in 'interface { ... }'`,
+              span: fn.span,
+            });
+          }
+          pubFn.body = fn.body;
+          pubFn.isBodyless = false;
+        } else {
+          validateSignatureMatch(pubFn, fn, fn.name, undefined, diagnostics);
+          // Merge parameter defaults from declaration if omitted in impl
+          pubFn.params = fn.params.map((ip, idx) => ({
+            ...ip,
+            defaultExpr: ip.defaultExpr ?? pubFn.params[idx]?.defaultExpr,
+          }));
+          pubFn.body = fn.body;
+          pubFn.isBodyless = false;
+        }
         fulfilledFns.add(fn.name);
         continue;
       }
@@ -1027,18 +1062,38 @@ export function prepareUnitModule(
           });
           continue;
         }
-        validateSignatureMatch(entry.method, fn, fn.name, maybeStruct, diagnostics);
-        entry.method.params = fn.params.map((ip, idx) => ({
-          ...ip,
-          defaultExpr: ip.defaultExpr ?? entry.method.params[idx]?.defaultExpr,
-        }));
-        entry.method.body = fn.body;
-        entry.method.isBodyless = false;
+        if (fn.omittedSig) {
+          if (fn.explicitPure && !entry.method.isPure) {
+            diagnostics.push({
+              severity: "error",
+              message: `Struct method '${fn.name}' is marked 'pure' in 'impl { ... }' but not in 'interface { ... }'`,
+              span: fn.span,
+            });
+          }
+          entry.method.body = fn.body;
+          entry.method.isBodyless = false;
+        } else {
+          validateSignatureMatch(entry.method, fn, fn.name, maybeStruct, diagnostics);
+          entry.method.params = fn.params.map((ip, idx) => ({
+            ...ip,
+            defaultExpr: ip.defaultExpr ?? entry.method.params[idx]?.defaultExpr,
+          }));
+          entry.method.body = fn.body;
+          entry.method.isBodyless = false;
+        }
         fulfilledMethods.add(methodKey);
         continue;
       }
 
       // Case 3: private helper function inside `impl { ... }`
+      if (fn.omittedSig) {
+        diagnostics.push({
+          severity: "error",
+          message: `Private function '${fn.name}' in 'impl { ... }' omits its parameter list, but has no matching declaration in 'interface { ... }'`,
+          span: fn.span,
+        });
+        continue;
+      }
       privateFns.push(fn);
     }
 

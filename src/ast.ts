@@ -33,8 +33,12 @@ export interface FnDecl {
   body: Stmt[];
   /** Explicitly declared `pure fn`: compiler enforces zero capabilities, zero durable writes, zero host fns. */
   isPure?: boolean;
+  /** True when `pure` was explicitly written on this declaration (used to check omitted-sig impl bodies). */
+  explicitPure?: boolean;
   /** True for body-less public signatures fulfilled inside a unit's `impl { ... }` block. */
   isBodyless?: boolean;
+  /** True for TP7 omitted-signature impl bodies (`fn Store.get.cost { ... }`) inheriting signature from `interface { ... }`. */
+  omittedSig?: boolean;
   /** Declaring unit identity for `readonly` / `private` field visibility checks. */
   unitOwner?: string;
   /** Struct name when lowered from a struct method. */
@@ -234,6 +238,9 @@ export interface Program {
   doc?: string;
   unitName?: string;
   unitOwner?: string;
+  hasUnitInterface?: boolean;
+  unitInterfaceDoc?: string;
+  unitDeclsOutsideInterface?: Array<{ kind: string; name: string; span: Span }>;
   unitImpl?: UnitImplBlock;
   unitExports?: Record<string, UnitExportTable>;
   pendingDiagnostics?: Array<{ severity: "error" | "warning"; message: string; span?: Span }>;

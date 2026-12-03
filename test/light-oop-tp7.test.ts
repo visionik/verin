@@ -13,7 +13,9 @@ import {
   emitLean4,
   emitSmtLib,
   emitTlaPlus,
+  extractDoctests,
   formatVerin,
+  generateMarkdownDocs,
   initMachine,
   InvariantViolationError,
   type CompileOptions,
@@ -85,36 +87,35 @@ function assertCompileFails(src: string, pattern: RegExp, opts: CompileOptions =
 }
 
 // ============================================================================
-// 1. Small inline `unit` + `impl { ... }` + dotted fns + value struct methods
+// 1. Strict TP7 `unit` + `interface { ... }` + omitted-sig `impl { ... }`
 // ============================================================================
-test("1. Small inline unit cart with private impl helpers, dotted fns, and value struct methods (3-engine parity)", () => {
+test("1. Strict TP7 unit cart with interface, omitted-sig impl bodies, private helpers, dotted fns, and value struct methods (3-engine parity)", () => {
   const cartUnit = `
+/// Shopping cart unit with clamped cent totals.
 unit cart
 
-const CURRENCY: str = "USD"
+interface {
+  /// Default billing currency.
+  const CURRENCY: str = "USD"
 
-struct Cart {
-  readonly items: int = 0
-  readonly totalCents: int = 0
-  private auditTag: int = 7
+  /// Value-type shopping cart.
+  struct Cart {
+    readonly items: int = 0
+    readonly totalCents: int = 0
+    private auditTag: int = 7
 
-  pure fn new(): Cart {
-    return Cart { items: 0, totalCents: 0 }
+    /// Construct an empty Cart.
+    pure fn new(): Cart
+    /// Add cents to the cart (clamped non-negative).
+    fn add(var self, cents: int)
+    /// Current total in cents.
+    pure fn get.total(self): int
+    /// Internal audit tag.
+    pure fn get.tag(self): int
   }
-  fn add(var self, cents: int) {
-    self.items += 1
-    self.totalCents += clamp(cents)
-  }
-  pure fn get.total(self): int {
-    return self.totalCents
-  }
-  pure fn get.tag(self): int {
-    return self.auditTag
-  }
-}
 
-pure fn format.cents(c: int): str {
-  return "$" + str(c / 100)
+  /// Format integer cents as whole dollars.
+  pure fn format.cents(c: int): str
 }
 
 impl {
@@ -123,6 +124,24 @@ impl {
     if n < 0 { return 0 }
     if n > MAX_CENTS { return MAX_CENTS }
     return n
+  }
+
+  // TP7 omitted-signature bodies: inherit pure, params, self/var self, and return type from interface!
+  fn Cart.new {
+    return Cart { items: 0, totalCents: 0 }
+  }
+  fn Cart.add {
+    self.items += 1
+    self.totalCents += clamp(cents)
+  }
+  fn Cart.get.total {
+    return self.totalCents
+  }
+  fn Cart.get.tag {
+    return self.auditTag
+  }
+  fn format.cents {
+    return "$" + str(c / 100)
   }
 }
 `;
@@ -150,33 +169,35 @@ return { total, items, tag, label, cur }
 });
 
 // ============================================================================
-// 2. Large deferred-body TP7 unit + struct Child(Parent) + super.* + aliasing
+// 2. Large TP7 unit + struct Child(Parent) + super.* + mixed short/full impl
 // ============================================================================
-test("2. Deferred-body TP7 unit store + struct PromoStore(Store) embedding, inherited methods, overrides & super.* (3-engine parity)", () => {
+test("2. Strict TP7 unit store + struct PromoStore(Store) embedding, inherited methods, overrides, super.*, & mixed short/full impl (3-engine parity)", () => {
   const storeUnit = `
 unit store
 
-const DEFAULT_TAX: float = 0.08
+interface {
+  const DEFAULT_TAX: float = 0.08
 
-struct Store {
-  taxRate: float = 0.08
-  basePrice: int
+  struct Store {
+    taxRate: float = 0.08
+    basePrice: int
 
-  pure fn new(taxRate: float, basePrice: int): Store
-  pure fn get.cost(self, qty: int): int
-  fn set.price(var self, price: int)
-  pure fn get.price(self): int
+    pure fn new(taxRate: float, basePrice: int): Store
+    pure fn get.cost(self, qty: int): int
+    fn set.price(var self, price: int)
+    pure fn get.price(self): int
+  }
+
+  struct PromoStore(Store) {
+    discount: int = 0
+
+    pure fn new(taxRate: float, basePrice: int, discount: int): PromoStore
+    pure fn get.cost(self, qty: int): int
+    fn apply.bump(var self, delta: int)
+  }
+
+  pure fn calc.bulk(price: int, qty: int): int
 }
-
-struct PromoStore(Store) {
-  discount: int = 0
-
-  pure fn new(taxRate: float, basePrice: int, discount: int): PromoStore
-  pure fn get.cost(self, qty: int): int
-  fn apply.bump(var self, delta: int)
-}
-
-pure fn calc.bulk(price: int, qty: int): int
 
 impl {
   const FLOOR_PRICE: int = 1
@@ -184,31 +205,33 @@ impl {
     return p < FLOOR_PRICE ? FLOOR_PRICE : p
   }
 
-  pure fn Store.new(taxRate: float, basePrice: int): Store {
+  // Short omitted-signature bodies
+  fn Store.new {
     return Store { taxRate, basePrice: clampPrice(basePrice) }
   }
-  pure fn Store.get.cost(self, qty: int): int {
+  fn Store.get.cost {
     return self.basePrice * qty
   }
-  fn Store.set.price(var self, price: int) {
+  fn Store.set.price {
     self.basePrice = clampPrice(price)
   }
+  // Full signature optionally repeated & verified against interface
   pure fn Store.get.price(self): int {
     return self.basePrice
   }
 
-  pure fn PromoStore.new(taxRate: float, basePrice: int, discount: int): PromoStore {
+  fn PromoStore.new {
     return PromoStore { taxRate, basePrice: clampPrice(basePrice), discount }
   }
-  pure fn PromoStore.get.cost(self, qty: int): int {
+  fn PromoStore.get.cost {
     raw = super.get.cost(qty) - self.discount
     return raw > 0 ? raw : 0
   }
-  fn PromoStore.apply.bump(var self, delta: int) {
+  fn PromoStore.apply.bump {
     super.set.price(self.basePrice + delta)
   }
 
-  pure fn calc.bulk(price: int, qty: int): int {
+  fn calc.bulk {
     return clampPrice(price) * qty
   }
 }
@@ -256,8 +279,13 @@ pure fn addTen(x: int): int { return x + FLAT_K }
 `;
   const unitMod = `
 unit umath
-pure fn double.val(x: int): int { return x * 2 }
+
+interface {
+  pure fn double.val(x: int): int
+}
+
 impl {
+  fn double.val { return x * 2 }
   pure fn secretHelper(x: int): int { return x + 999 }
 }
 `;
@@ -283,25 +311,31 @@ test("4. Visibility enforcement: readonly, private fields, and private impl help
   const vaultUnit = `
 unit vault
 
-struct Account {
-  readonly balance: int = 0
-  private pin: int = 1234
-  label: str = "main"
+interface {
+  struct Account {
+    readonly balance: int = 0
+    private pin: int = 1234
+    label: str = "main"
 
-  pure fn new(balance: int, pin: int): Account {
-    return Account { balance, pin, label: "ok" }
-  }
-  fn deposit(var self, n: int) {
-    self.balance += clamp(n)
-  }
-  pure fn check.pin(self, guess: int): bool {
-    return self.pin == guess
+    pure fn new(balance: int, pin: int): Account
+    fn deposit(var self, n: int)
+    pure fn check.pin(self, guess: int): bool
   }
 }
 
 impl {
   const SECRET_CAP: int = 5000
   pure fn clamp(n: int): int { return n < 0 ? 0 : n }
+
+  fn Account.new {
+    return Account { balance, pin, label: "ok" }
+  }
+  fn Account.deposit {
+    self.balance += clamp(n)
+  }
+  fn Account.check.pin {
+    return self.pin == guess
+  }
 }
 `;
 
@@ -382,31 +416,31 @@ return { bal: a.balance, ok: a.check.pin(4321), l1: a.label, l2: a2.label }
 test("5. Compile errors: missing/mismatched deferred bodies, immutable self mutation, cyclic embedding, nested with", () => {
   // Missing deferred public fn body
   assertCompileFails(
-    `unit m\npure fn calc(x: int): int\nimpl {}`,
+    `unit m\ninterface { pure fn calc(x: int): int }\nimpl {}`,
     /Missing implementation body in 'impl \{ \.\.\. \}' for public function 'calc'/,
   );
 
   // Missing deferred struct method body
   assertCompileFails(
-    `unit m\nstruct Box { v: int; pure fn get(self): int }\nimpl {}`,
+    `unit m\ninterface { struct Box { v: int; pure fn get(self): int } }\nimpl {}`,
     /Missing implementation body in 'impl \{ \.\.\. \}' for struct method 'Box\.get'/,
   );
 
   // Signature mismatch: pure vs impure
   assertCompileFails(
-    `unit m\npure fn calc(x: int): int\nimpl { fn calc(x: int): int { return x } }`,
+    `unit m\ninterface { pure fn calc(x: int): int }\nimpl { fn calc(x: int): int { return x } }`,
     /Signature mismatch for 'calc'/,
   );
 
   // Signature mismatch: return type mismatch
   assertCompileFails(
-    `unit m\nstruct Box { v: int; pure fn get(self): int }\nimpl { pure fn Box.get(self): str { return "x" } }`,
+    `unit m\ninterface { struct Box { v: int; pure fn get(self): int } }\nimpl { pure fn Box.get(self): str { return "x" } }`,
     /Signature mismatch for 'Box\.get'/,
   );
 
   // Signature mismatch: var self vs self
   assertCompileFails(
-    `unit m\nstruct Box { v: int; fn set(var self, n: int) }\nimpl { fn Box.set(self, n: int) { return } }`,
+    `unit m\ninterface { struct Box { v: int; fn set(var self, n: int) } }\nimpl { fn Box.set(self, n: int) { return } }`,
     /Signature mismatch for 'Box\.set'/,
   );
 
@@ -570,44 +604,53 @@ test("7. Unified leading-dot: with unit, with struct, pipe preservation, and .En
   const orderUnit = `
 unit orders
 
-const BASE_FEE: int = 5
+interface {
+  const BASE_FEE: int = 5
 
-enum OrderStatus {
-  Pending
-  Paid
-  Shipped
-  Cancelled
+  enum OrderStatus {
+    Pending
+    Paid
+    Shipped
+    Cancelled
+  }
+
+  struct Order {
+    status: OrderStatus = .Pending
+    qty: int
+    unitPrice: int
+    items: list = []
+
+    pure fn new(qty: int, unitPrice: int): Order
+    fn set.status(var self, st: OrderStatus)
+    pure fn get.total(self): int
+  }
+
+  pure fn status.code(st: OrderStatus): int
+  pure fn next.status(st: OrderStatus): OrderStatus
 }
 
-struct Order {
-  status: OrderStatus = .Pending
-  qty: int
-  unitPrice: int
-  items: list = []
-
-  pure fn new(qty: int, unitPrice: int): Order {
+impl {
+  fn Order.new {
     return Order { status: .Pending, qty, unitPrice, items: [1, 3, 5, 2] }
   }
-  fn set.status(var self, st: OrderStatus) {
+  fn Order.set.status {
     self.status = st
   }
-  pure fn get.total(self): int {
+  fn Order.get.total {
     return self.qty * self.unitPrice + BASE_FEE
   }
-}
-
-pure fn status.code(st: OrderStatus): int {
-  return match st {
-    .Pending => 0
-    .Paid | .Shipped => 1
-    .Cancelled => -1
+  fn status.code {
+    return match st {
+      .Pending => 0
+      .Paid | .Shipped => 1
+      .Cancelled => -1
+    }
   }
-}
-
-pure fn next.status(st: OrderStatus): OrderStatus {
-  if st == .Pending { return .Paid }
-  if .Paid == st { return .Shipped }
-  return .Cancelled
+  fn next.status {
+    if st == .Pending { return .Paid }
+    if .Paid == st { return .Shipped }
+    return .Cancelled
+  }
 }
 `;
 
@@ -726,8 +769,10 @@ final state done(out)
 // ============================================================================
 test("10. formatVerin roundtrip and idempotency on full TP7-slim syntax", () => {
   const messy = `
+/// Retail store pricing unit.
 unit store
 
+interface {
 enum Tier {
 Basic
 Pro
@@ -748,18 +793,19 @@ struct PromoStore(Store) {
 discount: int = 0
 pure fn get.cost(self, qty: int): int
 }
+}
 
 impl {
-pure fn Store.new(taxRate: float, basePrice: int): Store {
+fn Store.new {
 return Store { taxRate, basePrice }
 }
-pure fn Store.get.cost(self, qty: int): int {
+fn Store.get.cost {
 return self.basePrice * qty
 }
-fn Store.set.price(var self, price: int) {
+fn Store.set.price {
 self.basePrice = price
 }
-pure fn PromoStore.get.cost(self, qty: int): int {
+fn PromoStore.get.cost {
 raw = super.get.cost(qty) - self.discount
 return raw > 0 ? raw : 0
 }
@@ -776,10 +822,118 @@ return { c, t }
   const formatted1 = formatVerin(messy);
   const formatted2 = formatVerin(formatted1);
   assert.equal(formatted1, formatted2, "formatVerin must be idempotent");
-  assert.ok(formatted1.includes("  readonly taxRate: float = 0.08"));
-  assert.ok(formatted1.includes("  invariant self.basePrice >= 0"));
-  assert.ok(formatted1.includes("struct PromoStore(Store) {"));
+  assert.ok(formatted1.includes("interface {"));
+  assert.ok(formatted1.includes("    readonly taxRate: float = 0.08"));
+  assert.ok(formatted1.includes("    invariant self.basePrice >= 0"));
+  assert.ok(formatted1.includes("  struct PromoStore(Store) {"));
+  assert.ok(formatted1.includes("  fn Store.new {"));
   assert.ok(formatted1.includes("  .set.price(30)"));
   // Formatted code must also compile & run cleanly!
   assertAllThreeEqual(formatted1, { c: 120, t: 1 });
+});
+
+// ============================================================================
+// 11. Strict TP7 interface rules, omitted-sig errors, and /// docgen/doctests
+// ============================================================================
+test("11. Strict TP7 interface enforcement, omitted-signature errors, and /// docgen + doctests", () => {
+  // Error 1: unit without interface { ... }
+  assertCompileFails(
+    `unit m\nimpl { pure fn f(x: int): int { return x } }`,
+    /Unit 'm' requires an 'interface \{ \.\.\. \}' block/,
+  );
+
+  // Error 2: stray declaration outside interface/impl in unit file
+  assertCompileFails(
+    `unit m\nconst LEAK: int = 1\ninterface {}\nimpl {}`,
+    /Declaration 'const LEAK' in unit 'm' must be inside 'interface \{ \.\.\. \}'/,
+  );
+
+  // Error 3: inline body on fn inside interface { ... }
+  assertCompileFails(
+    `unit m\ninterface {\n  pure fn bad(x: int): int { return x }\n}\nimpl {}`,
+    /inside 'interface \{ \.\.\. \}' must be signature-only/,
+  );
+
+  // Error 4: inline body on struct method inside interface { ... }
+  assertCompileFails(
+    `unit m\ninterface {\n  struct S {\n    v: int\n    pure fn get(self): int { return self.v }\n  }\n}\nimpl {}`,
+    /inside 'interface \{ \.\.\. \}' must be signature-only/,
+  );
+
+  // Error 5: interface { ... } without unit <name>
+  assertCompileFails(
+    `interface {\n  const K: int = 1\n}`,
+    /'interface \{ \.\.\. \}' block requires a 'unit <name>' declaration/,
+  );
+
+  // Error 6: private helper in impl { ... } omitting signature
+  assertCompileFails(
+    `unit m\ninterface {}\nimpl {\n  fn secretHelper { return 1 }\n}`,
+    /Private function 'secretHelper' in 'impl \{ \.\.\. \}' omits its parameter list/,
+  );
+
+  // Error 7: pure mismatch on omitted-sig impl body when interface fn is impure
+  assertCompileFails(
+    `unit m\ninterface {\n  fn bump(x: int): int\n}\nimpl {\n  pure fn bump { return x + 1 }\n}`,
+    /Function 'bump' is marked 'pure' in 'impl \{ \.\.\. \}' but not in 'interface \{ \.\.\. \}'/,
+  );
+
+  // Positive: /// doc comments on unit, interface, struct, methods, and public fn
+  const docUnit = `
+/// Retail billing unit for calculating order totals.
+unit billing
+
+/// Public billing API with doctest:
+/// \`\`\`verin
+/// return 40 + 2
+/// \`\`\`
+interface {
+  /// Immutable line item with validated price.
+  struct LineItem {
+    readonly sku: str
+    price: int
+    invariant self.price >= 0
+
+    /// Construct a validated line item.
+    pure fn new(sku: str, price: int): LineItem
+    /// Update item price in place.
+    fn set.price(var self, next: int)
+  }
+
+  /// Apply a flat discount, clamped at zero.
+  pure fn apply.discount(amount: int, off: int): int
+}
+
+impl {
+  fn LineItem.new {
+    return LineItem { sku, price }
+  }
+  fn LineItem.set.price {
+    self.price = next
+  }
+  fn apply.discount {
+    d = amount - off
+    return d > 0 ? d : 0
+  }
+}
+
+item = LineItem.new("SKU-1", 50)
+item.set.price(45)
+return apply.discount(item.price, 5)
+`;
+  const { checked } = compile(docUnit);
+  const md = generateMarkdownDocs(checked, "Billing Unit");
+  assert.ok(md.includes("## Unit `billing`"), "docgen should emit Unit heading");
+  assert.ok(md.includes("Retail billing unit for calculating order totals."), "docgen should include unit doc");
+  assert.ok(md.includes("Public billing API with doctest:"), "docgen should include interface doc");
+  assert.ok(md.includes("### `struct LineItem`"), "docgen should emit Struct section");
+  assert.ok(md.includes("Immutable line item with validated price."), "docgen should include struct doc");
+  assert.ok(md.includes("| `new` | pure | `(sku: str, price: int): LineItem` | Construct a validated line item. |"), "docgen should include static method doc & sig");
+  assert.ok(md.includes("| `set.price` | fn | `(var self: LineItem, next: int)` | Update item price in place. |"), "docgen should include var self method doc & sig");
+  assert.ok(md.includes("| `apply.discount` | `(amount: int, off: int): int` | Apply a flat discount, clamped at zero. |"), "docgen should include public dotted fn doc");
+
+  const doctests = extractDoctests(checked);
+  assert.equal(doctests.length, 1);
+  assert.equal(doctests[0]!.source, "return 40 + 2");
+  assertAllThreeEqual(docUnit, 40);
 });

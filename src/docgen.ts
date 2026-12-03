@@ -83,6 +83,14 @@ export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Mod
     out.push(prog.doc);
     out.push("");
   }
+  if (prog.unitName) {
+    out.push(`## Unit \`${prog.unitName}\``);
+    out.push("");
+    if (prog.unitInterfaceDoc) {
+      out.push(prog.unitInterfaceDoc);
+      out.push("");
+    }
+  }
 
   // Diagram section
   out.push("## Architecture Diagram");
@@ -170,16 +178,52 @@ export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Mod
     out.push("");
   }
 
-  // Pure Functions (excluding internal lowered __impl_ helpers)
-  const pureFns = prog.fns.filter((f) => f.isPure && !f.name.startsWith("__impl_"));
+  // Structs & Value Methods (v0.8+ TP7-slim)
+  if ((prog.structs?.length ?? 0) > 0) {
+    out.push("## Structs");
+    out.push("");
+    for (const st of prog.structs!) {
+      const hdr = st.parent ? `struct ${st.name}(${st.parent})` : `struct ${st.name}`;
+      out.push(`### \`${hdr}\``);
+      if (st.doc) out.push(`\n${st.doc}`);
+      out.push("");
+      if (st.fields.length > 0) {
+        out.push("| Field | Type | Visibility | Default |");
+        out.push("| :--- | :--- | :--- | :--- |");
+        for (const f of st.fields) {
+          out.push(`| \`${f.name}\` | \`${f.typeName}\` | ${f.visibility ?? "public"} | ${f.defaultExpr ? "yes" : "required"} |`);
+        }
+        out.push("");
+      }
+      if ((st.invariants?.length ?? 0) > 0) {
+        out.push(`- **Invariants:** ${st.invariants!.length}`);
+        out.push("");
+      }
+      const stMethods = prog.fns.filter((f) => f.methodOf === st.name && !f.name.startsWith("__inv_check_"));
+      if (stMethods.length > 0) {
+        out.push("| Method | Purity | Signature | Description |");
+        out.push("| :--- | :--- | :--- | :--- |");
+        for (const m of stMethods) {
+          const shortName = m.name.startsWith(`${st.name}__`) ? m.name.slice(st.name.length + 2).replace(/__/g, ".") : m.name;
+          const sig = `(${m.params.map((p) => `${p.mutable ? "var " : ""}${p.name}${p.typeName ? `: ${p.typeName}` : ""}`).join(", ")})${m.returnType ? `: ${m.returnType}` : ""}`;
+          out.push(`| \`${shortName}\` | ${m.isPure ? "pure" : "fn"} | \`${sig}\` | ${oneLine(m.doc)} |`);
+        }
+        out.push("");
+      }
+    }
+  }
+
+  // Pure Functions (excluding internal lowered __impl_ / __inv_check_ / __u_ helpers)
+  const pureFns = prog.fns.filter((f) => f.isPure && !f.name.startsWith("__impl_") && !f.name.startsWith("__inv_check_") && !f.name.startsWith("__u_") && !f.methodOf);
   if (pureFns.length > 0) {
     out.push("## Pure Functions");
     out.push("");
     out.push("| Name | Signature | Description |");
     out.push("| :--- | :--- | :--- |");
     for (const fn of pureFns) {
-      const sig = `(${fn.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${fn.returnType ? `: ${fn.returnType}` : ""}`;
-      out.push(`| \`${fn.name}\` | \`${sig}\` | ${oneLine(fn.doc)} |`);
+      const displayName = fn.name.replace(/__/g, ".");
+      const sig = `(${fn.params.map((p) => `${p.mutable ? "var " : ""}${p.name}${p.typeName ? `: ${p.typeName}` : ""}`).join(", ")})${fn.returnType ? `: ${fn.returnType}` : ""}`;
+      out.push(`| \`${displayName}\` | \`${sig}\` | ${oneLine(fn.doc)} |`);
     }
     out.push("");
   }
@@ -237,9 +281,12 @@ export function extractDoctests(checked: CheckedProgram): DoctestCase[] {
   const cases: DoctestCase[] = [];
   const docSources: Array<{ owner: string; doc?: string }> = [
     { owner: "module", doc: checked.program.doc },
+    { owner: "interface", doc: checked.program.unitInterfaceDoc },
     ...checked.states.map((s) => ({ owner: `state ${s.name}`, doc: s.doc })),
     ...checked.program.machines.map((m) => ({ owner: `machine ${m.name}`, doc: m.doc })),
     ...checked.program.protocols.map((p) => ({ owner: `protocol ${p.name}`, doc: p.doc })),
+    ...(checked.program.structs ?? []).map((s) => ({ owner: `struct ${s.name}`, doc: s.doc })),
+    ...checked.program.fns.map((f) => ({ owner: `fn ${f.name}`, doc: f.doc })),
   ];
 
   const fenceRe = /```(?:verin|statescript|st)\n([\s\S]*?)```/g;

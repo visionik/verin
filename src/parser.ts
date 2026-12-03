@@ -329,15 +329,34 @@ class Parser {
             prog.uses.push(readCapName());
           }
         }
+      } else if (!stopAtBrace && this.isKeyword("interface") && this.peekPastNewlinesFrom(1, "{")) {
+        if (prog.hasUnitInterface) {
+          throw new ParseError("Duplicate 'interface { ... }' block in file", this.peek().span);
+        }
+        prog.hasUnitInterface = true;
+        prog.unitInterfaceDoc = pendingDoc;
+        pendingDoc = undefined;
+        const ifaceBlock = this.parseUnitInterfaceBlock();
+        prog.consts!.push(...ifaceBlock.consts);
+        prog.enums!.push(...ifaceBlock.enums);
+        prog.bitsets!.push(...ifaceBlock.bitsets);
+        prog.structs!.push(...ifaceBlock.structs);
+        prog.impls!.push(...ifaceBlock.impls);
+        prog.policies.push(...ifaceBlock.policies);
+        prog.traits.push(...ifaceBlock.traits);
+        prog.contracts.push(...ifaceBlock.contracts);
+        prog.fns.push(...ifaceBlock.fns);
       } else if (this.isKeyword("const") && this.peek(1).kind === "ident") {
         const d = this.parseConstDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "const", name: d.name, span: d.span });
         prog.consts!.push(d);
       } else if (this.isKeyword("enum") && this.peek(1).kind === "ident") {
         const d = this.parseEnumDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "enum", name: d.name, span: d.span });
         prog.enums!.push(d);
       } else if (
         this.isKeyword("bitset") &&
@@ -347,11 +366,13 @@ class Parser {
         const d = this.parseBitsetDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "bitset", name: d.name, span: d.span });
         prog.bitsets!.push(d);
       } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
         const d = this.parseStructDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "struct", name: d.name, span: d.span });
         prog.structs!.push(d);
       } else if (
         this.peek().kind === "ident" &&
@@ -363,6 +384,7 @@ class Parser {
         const d = this.parseImplDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "impl", name: `${d.protocol} for ${d.targetType}`, span: d.span });
         prog.impls!.push(d);
       } else if (!stopAtBrace && this.isKeyword("impl") && this.peekPastNewlinesFrom(1, "{")) {
         pendingDoc = undefined;
@@ -375,6 +397,7 @@ class Parser {
         const d = this.parsePolicyDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "policy", name: d.name, span: d.span });
         prog.policies.push(d);
       } else if (this.isKeyword("trait")) {
         const d = this.parseTraitDecl();
@@ -425,9 +448,11 @@ class Parser {
         const pureSpan = this.advance().span;
         const d = this.parseFnDecl(!stopAtBrace);
         d.isPure = true;
+        d.explicitPure = true;
         d.span = pureSpan;
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "fn", name: d.name, span: d.span });
         prog.fns.push(d);
       } else if (this.isKeyword("host") && this.isKeyword("fn", 1)) {
         const d = this.parseHostFnDecl();
@@ -438,6 +463,7 @@ class Parser {
         const d = this.parseFnDecl(!stopAtBrace);
         d.doc = pendingDoc;
         pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "fn", name: d.name, span: d.span });
         prog.fns.push(d);
       } else if (this.isKeyword("version") && (this.peek(1).kind === "string" || this.peek(1).kind === "ident")) {
         pendingDoc = undefined;
@@ -620,18 +646,38 @@ class Parser {
     return { specifier, alias, span };
   }
 
-  private parseFnDecl(allowBodyless = false): FnDecl {
+  private parseFnDecl(allowBodyless = false, allowOmittedSig = false, mustBeBodyless = false): FnDecl {
     const span = this.expectKeyword("fn").span;
     let name = this.expect("ident").value;
     while (this.check(".") && this.peek(1).kind === "ident") {
       this.advance();
       name += "." + this.expect("ident").value;
     }
+    // TP7 omitted-signature implementation body: `fn Store.get.cost { ... }` or `fn get.cost = expr`
+    if (allowOmittedSig && !this.check("(") && (this.check("{") || this.check("="))) {
+      if (this.check("=")) {
+        this.advance();
+        this.skipNewlines();
+        const expr = this.parseExpr();
+        return { name, params: [], returnType: undefined, body: [{ kind: "expr", expr, span: expr.span }], omittedSig: true, span };
+      }
+      const body = this.parseBlock();
+      return { name, params: [], returnType: undefined, body, omittedSig: true, span };
+    }
     const params = this.parseParamList();
     let returnType: string | undefined;
     if (this.check(":")) {
       this.advance();
       returnType = this.parseTypeName();
+    }
+    if (mustBeBodyless) {
+      if (this.check("{") || this.check("=")) {
+        throw new ParseError(
+          `Function '${name}' inside 'interface { ... }' must be signature-only (move its body into 'impl { ... }')`,
+          this.peek().span,
+        );
+      }
+      return { name, params, returnType, body: [], isBodyless: true, span };
     }
     if (this.check("=")) {
       this.advance();
@@ -1343,6 +1389,114 @@ class Parser {
     };
   }
 
+  private parseUnitInterfaceBlock(): UnitImplBlock & { traits: TraitDecl[]; contracts: ContractDecl[] } {
+    const span = this.expectKeyword("interface").span;
+    this.skipNewlines();
+    this.expect("{");
+    const block: UnitImplBlock & { traits: TraitDecl[]; contracts: ContractDecl[] } = {
+      consts: [],
+      enums: [],
+      bitsets: [],
+      structs: [],
+      impls: [],
+      policies: [],
+      traits: [],
+      contracts: [],
+      fns: [],
+      span,
+    };
+    const collectDoc = (): string | undefined => {
+      const lines: string[] = [];
+      while (this.check("doc_comment")) {
+        lines.push(this.advance().value);
+        while (this.check("newline")) this.advance();
+      }
+      return lines.length > 0 ? lines.join("\n") : undefined;
+    };
+    this.skipSeps();
+    let pendingDoc = collectDoc();
+    while (!this.check("}") && !this.check("eof")) {
+      if (this.check("doc_comment")) {
+        const extra = collectDoc();
+        pendingDoc = pendingDoc && extra ? `${pendingDoc}\n${extra}` : extra ?? pendingDoc;
+        continue;
+      }
+      if (this.isKeyword("const") && this.peek(1).kind === "ident") {
+        const d = this.parseConstDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.consts.push(d);
+      } else if (this.isKeyword("enum") && this.peek(1).kind === "ident") {
+        const d = this.parseEnumDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.enums.push(d);
+      } else if (
+        this.isKeyword("bitset") &&
+        this.peek(1).kind === "ident" &&
+        (this.peek(2).kind === "{" || this.peek(2).kind === ":")
+      ) {
+        const d = this.parseBitsetDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.bitsets.push(d);
+      } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
+        const d = this.parseStructDecl(true);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.structs.push(d);
+      } else if (
+        this.peek().kind === "ident" &&
+        this.peek().value === "impl" &&
+        this.peek(1).kind === "ident" &&
+        this.peek(2).kind === "ident" &&
+        this.peek(2).value === "for"
+      ) {
+        const d = this.parseImplDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.impls.push(d);
+      } else if (this.isKeyword("policy")) {
+        const d = this.parsePolicyDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.policies.push(d);
+      } else if (this.isKeyword("trait")) {
+        const d = this.parseTraitDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.traits.push(d);
+      } else if (this.isKeyword("contract")) {
+        const d = this.parseContractDecl();
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.contracts.push(d);
+      } else if (this.isKeyword("pure") && this.isKeyword("fn", 1)) {
+        const pureSpan = this.advance().span;
+        const d = this.parseFnDecl(true, false, true);
+        d.isPure = true;
+        d.explicitPure = true;
+        d.span = pureSpan;
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.fns.push(d);
+      } else if (this.isKeyword("fn")) {
+        const d = this.parseFnDecl(true, false, true);
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        block.fns.push(d);
+      } else {
+        throw new ParseError(
+          `Unexpected declaration '${this.peek().value}' inside 'interface { ... }' block (expected fn, pure fn, struct, const, enum, bitset, policy, trait, contract, or impl Protocol for Type)`,
+          this.peek().span,
+        );
+      }
+      this.skipSeps();
+    }
+    this.expect("}");
+    return block;
+  }
+
   private parseUnitImplBlock(): UnitImplBlock {
     const span = this.expectKeyword("impl").span;
     this.skipNewlines();
@@ -1393,7 +1547,7 @@ class Parser {
         pendingDoc = undefined;
         block.bitsets.push(d);
       } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
-        const d = this.parseStructDecl();
+        const d = this.parseStructDecl(false);
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.structs.push(d);
@@ -1415,14 +1569,15 @@ class Parser {
         block.policies.push(d);
       } else if (this.isKeyword("pure") && this.isKeyword("fn", 1)) {
         const pureSpan = this.advance().span;
-        const d = this.parseFnDecl(false);
+        const d = this.parseFnDecl(false, true, false);
         d.isPure = true;
+        d.explicitPure = true;
         d.span = pureSpan;
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.fns.push(d);
       } else if (this.isKeyword("fn")) {
-        const d = this.parseFnDecl(false);
+        const d = this.parseFnDecl(false, true, false);
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.fns.push(d);
@@ -1438,7 +1593,7 @@ class Parser {
     return block;
   }
 
-  private parseStructDecl(): StructDecl {
+  private parseStructDecl(methodsMustBeBodyless = false): StructDecl {
     const span = this.expectKeyword("struct").span;
     const name = this.expect("ident").value;
     let parent: string | undefined;
@@ -1475,14 +1630,15 @@ class Parser {
       }
       if (this.isKeyword("pure") && this.isKeyword("fn", 1)) {
         const pureSpan = this.advance().span;
-        const m = this.parseFnDecl(true);
+        const m = this.parseFnDecl(true, false, methodsMustBeBodyless);
         m.isPure = true;
+        m.explicitPure = true;
         m.span = pureSpan;
         m.doc = pendingDoc;
         pendingDoc = undefined;
         methods.push(m);
       } else if (this.isKeyword("fn") && this.peek(1).kind === "ident") {
-        const m = this.parseFnDecl(true);
+        const m = this.parseFnDecl(true, false, methodsMustBeBodyless);
         m.doc = pendingDoc;
         pendingDoc = undefined;
         methods.push(m);
