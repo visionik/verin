@@ -143,11 +143,26 @@ export interface FlowParamDecl {
   span: Span;
 }
 
+export interface EnumVariantField {
+  name: string;
+  typeName: string;
+  span?: Span;
+}
+
+export interface EnumVariantDecl {
+  name: string;
+  value: number;
+  fields?: EnumVariantField[];
+  span?: Span;
+}
+
 export interface EnumDecl {
   doc?: string;
   name: string;
   backingType?: string;
-  variants: Array<{ name: string; value: number }>;
+  variants: EnumVariantDecl[];
+  /** True when at least one variant carries typed payload fields (algebraic tagged union). */
+  isPayloadEnum?: boolean;
   span: Span;
 }
 
@@ -188,6 +203,7 @@ export interface StructDecl {
   invariants?: Expr[];
   unitOwner?: string;
   hasSubtypes?: boolean;
+  isPayloadEnumStruct?: boolean;
   span: Span;
 }
 
@@ -559,7 +575,7 @@ export type ShellPart =
 export type MatchPattern =
   | { kind: "wildcard"; span: Span }
   | { kind: "literal"; value: number | string | boolean | null; span: Span }
-  | { kind: "enum_variant"; enumName: string; variant: string; span: Span }
+  | { kind: "enum_variant"; enumName: string; variant: string; args?: MatchPattern[]; span: Span }
   | { kind: "range"; start: number; end: number; inclusive: boolean; span: Span }
   | { kind: "binding"; name: string; span: Span }
   | { kind: "record"; structName?: string; fields: Array<{ key: string; pattern: MatchPattern }>; span: Span }
@@ -588,7 +604,7 @@ export type Expr =
   | { kind: "list"; items: Expr[]; span: Span }
   | { kind: "spread"; expr: Expr; span: Span }
   | { kind: "record"; entries: Array<{ key: string; spread?: boolean; value: Expr }>; span: Span }
-  | { kind: "struct_lit"; structName: string; entries: Array<{ key: string; value: Expr }>; span: Span }
+  | { kind: "struct_lit"; structName: string; entries: Array<{ key: string; value: Expr }>; payloadVariant?: string; span: Span }
   | { kind: "struct_with"; base: Expr; entries: Array<{ key: string; value: Expr }>; span: Span }
   | {
       kind: "typed_array";

@@ -734,6 +734,7 @@ class LlvmFnBuilder {
     this.defaultDoneId =
       ir.checked.stateIds.get("done") ?? ir.states.find((s) => s.isFinal)?.id ?? 0;
     for (const en of ir.checked.program.enums ?? []) {
+      if (en.isPayloadEnum) continue;
       const m = new Map<string, number>();
       for (const v of en.variants) m.set(v.name, v.value);
       this.enumValues.set(en.name, m);
@@ -8891,7 +8892,7 @@ class LlvmFnBuilder {
       if (hfIdx >= 0) {
         const hf = hostFns[hfIdx]!;
         const enumNamesSet = new Set([
-          ...(this.ir.checked.program.enums ?? []).map((e) => e.name),
+          ...(this.ir.checked.program.enums ?? []).filter((e) => !e.isPayloadEnum).map((e) => e.name),
           ...(this.ir.checked.program.bitsets ?? []).map((b) => b.name),
         ]);
         const hfAbi = (t?: string): "f64" | "i1" | "val" => {
@@ -14135,7 +14136,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
 
   // 1. User `fn` definitions (internal typed fastcc — unboxed double/i1/%VerinValStruct_* params & returns + `alwaysinline`!)
   const enumNameSet = new Set([
-    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.enums ?? []).filter((e) => !e.isPayloadEnum).map((e) => e.name),
     ...(checked.program.bitsets ?? []).map((b) => b.name),
   ]);
   const scalarStructs = buildScalarStructLayouts(checked, enumNameSet);
@@ -16332,7 +16333,7 @@ export function emitCHeader(checked: CheckedProgram, options: EmitLlvmOptions = 
   const macroPfx = pfx.toUpperCase();
   const guard = `VERIN_GEN_${sanitizeSym(pfx.slice(0, -1) || "MACHINE").toUpperCase()}_H`;
   const enumNamesHdr = new Set([
-    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.enums ?? []).filter((e) => !e.isPayloadEnum).map((e) => e.name),
     ...(checked.program.bitsets ?? []).map((b) => b.name),
   ]);
   const scalarStructsHdr = buildScalarStructLayouts(checked, enumNamesHdr);

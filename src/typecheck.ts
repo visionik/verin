@@ -132,7 +132,6 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
     if (enumMap.has(en.name)) {
       diagnostics.push({ severity: "error", message: `Duplicate enum declaration '${en.name}'`, span: en.span });
     }
-    enumMap.set(en.name, en);
     const seen = new Set<string>();
     for (const v of en.variants) {
       if (seen.has(v.name)) {
@@ -144,6 +143,9 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
       }
       seen.add(v.name);
     }
+    // Payload-bearing enums lower to flat [tag | payload] structs (checked in light-oop.ts & structMap)
+    if (en.isPayloadEnum) continue;
+    enumMap.set(en.name, en);
   }
   // Treat named `bitset` types as integer-backed nominal types for type checking
   for (const bs of prog.bitsets ?? []) {

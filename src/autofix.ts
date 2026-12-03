@@ -344,6 +344,9 @@ export function enrichDiagnostic(diag: {
   } else if ((m = msg.match(/pure fn '([^']+)' is not pure: (.+)/))) {
     expected = `zero capabilities, zero host calls, and zero durable mutations inside 'pure fn ${m[1]}'`;
     tryAction = `remove 'pure' from '${m[1]}' or refactor out: ${m[2]}`;
+  } else if ((m = msg.match(/Non-exhaustive match on enum '([^']+)': missing variant\(s\) ([^()]+)/))) {
+    expected = `match arms covering all variants of '${m[1]}' (missing ${m[2]!.trim()})`;
+    tryAction = `add arms for ${m[2]!.trim()} or a wildcard '_' arm`;
   } else if ((m = msg.match(/Expected ([^,]+), got (.+)/i))) {
     expected = m[1]!.trim();
     tryAction = `replace ${m[2]!.trim()} with ${m[1]!.trim()} (or run 'verin check --fix <file>')`;

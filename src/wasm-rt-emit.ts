@@ -9118,6 +9118,7 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   // Enums
   const enumValues = new Map<string, Map<string, number>>();
   for (const en of checked.program.enums ?? []) {
+    if (en.isPayloadEnum) continue;
     const m = new Map<string, number>();
     for (const v of en.variants) m.set(v.name, v.value);
     enumValues.set(en.name, m);

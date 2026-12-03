@@ -815,6 +815,7 @@ class FnBuilder {
     if (!meta) {
       const enumValues = new Map<string, Map<string, number>>();
       for (const en of checked.program.enums ?? []) {
+        if (en.isPayloadEnum) continue;
         const m = new Map<string, number>();
         for (const v of en.variants) m.set(v.name, v.value);
         enumValues.set(en.name, m);
@@ -871,7 +872,7 @@ class FnBuilder {
       }
       const numTypeNames = new Set([
         "int", "float", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
-        ...(checked.program.enums ?? []).map((e) => e.name),
+        ...(checked.program.enums ?? []).filter((e) => !e.isPayloadEnum).map((e) => e.name),
       ]);
       const numericFnNames = new Set<string>(["int", "float", "len", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64"]);
       for (const fn of checked.program.fns) {
@@ -10235,7 +10236,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
 
   // Register native WASM indices for all user `fn` declarations with unboxed scalar ABIs!
   const enumNameSet = new Set([
-    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.enums ?? []).filter((e) => !e.isPayloadEnum).map((e) => e.name),
     ...(checked.program.bitsets ?? []).map((b) => b.name),
   ]);
   const typeToAbi = (t?: string): ValueAbi => {

@@ -55,10 +55,17 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
     "",
   ];
 
-  // 0. User-declared nominal enums, named bitsets & structs (v0.5)
+  // 0. User-declared nominal enums, named bitsets & structs (v0.5 / v0.9 payload enums)
   for (const en of checked.program.enums ?? []) {
     lines.push(`inductive ${leanIdent(en.name)} where`);
-    for (const v of en.variants) lines.push(`  | ${leanIdent(v.name)}`);
+    for (const v of en.variants) {
+      if (v.fields && v.fields.length > 0) {
+        const fSig = v.fields.map((f) => `(${leanIdent(f.name)} : ${leanTypeFromName(f.typeName)})`).join(" ");
+        lines.push(`  | ${leanIdent(v.name)} ${fSig}`);
+      } else {
+        lines.push(`  | ${leanIdent(v.name)}`);
+      }
+    }
     lines.push("  deriving Repr, DecidableEq");
     lines.push("");
   }
@@ -70,6 +77,7 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   }
   const structsWithInvs = new Set<string>();
   for (const st of checked.program.structs ?? []) {
+    if (st.isPayloadEnumStruct) continue;
     lines.push(`structure ${leanIdent(st.name)} where`);
     for (const f of st.fields) {
       const ty = leanTypeFromName(f.typeName);
@@ -320,9 +328,20 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
     "",
   ];
 
-  // Nominal enum, named bitset & struct type definitions (v0.5)
+  // Nominal enum, named bitset & struct type definitions (v0.5 / v0.9 payload enums)
   for (const en of checked.program.enums ?? []) {
-    lines.push(`${sanitizeIdent(en.name)} == { ${en.variants.map((v) => `"${v.name}"`).join(", ")} }`);
+    if (en.isPayloadEnum) {
+      const parts = en.variants.map((v) => {
+        if (v.fields && v.fields.length > 0) {
+          const fs = v.fields.map((f) => `${sanitizeIdent(f.name)} : ${tlaDomainForType(f.typeName)}`).join(", ");
+          return `[ tag : {"${v.name}"}, ${fs} ]`;
+        }
+        return `[ tag : {"${v.name}"} ]`;
+      });
+      lines.push(`${sanitizeIdent(en.name)} == ${parts.join(" \\cup ")}`);
+    } else {
+      lines.push(`${sanitizeIdent(en.name)} == { ${en.variants.map((v) => `"${v.name}"`).join(", ")} }`);
+    }
   }
   for (const bs of checked.program.bitsets ?? []) {
     const legend = bs.flags.map((f) => `${f.name}=${f.mask} (bit ${f.bit})`).join(", ");
@@ -331,6 +350,7 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
   }
   const tlaStructsWithInvs = new Set<string>();
   for (const st of checked.program.structs ?? []) {
+    if (st.isPayloadEnumStruct) continue;
     const fs = st.fields.map((f) => `${sanitizeIdent(f.name)} : ${tlaDomainForType(f.typeName)}`).join(", ");
     lines.push(`${sanitizeIdent(st.name)} == [ ${fs} ]`);
     if (st.invariants && st.invariants.length > 0) {
@@ -640,6 +660,14 @@ function exprToLean(
       return `(${dom}.${qFn} fun ${iv} => ${body})`;
     }
     case "struct_lit": {
+      if (expr.payloadVariant) {
+        const prefix = `__${expr.payloadVariant}_`;
+        const pArgs = expr.entries
+          .filter((e) => e.key !== "__tag")
+          .map((e) => exprToLean(e.value, useCtx, viewNames, stringVars, paramEnv));
+        const ctor = `${leanIdent(expr.structName)}.${leanIdent(expr.payloadVariant)}`;
+        return pArgs.length > 0 ? `(${ctor} ${pArgs.join(" ")})` : ctor;
+      }
       const fs = expr.entries.map((e) => `${leanIdent(e.key)} := ${exprToLean(e.value, useCtx, viewNames, stringVars, paramEnv)}`).join(", ");
       return `{ ${fs} : ${leanIdent(expr.structName)} }`;
     }
@@ -933,6 +961,19 @@ function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, 
       return `(${qSym} ${iv} \\in DOMAIN ${dom} : ${body})`;
     }
     case "struct_lit": {
+      if (expr.payloadVariant) {
+        const prefix = `__${expr.payloadVariant}_`;
+        const fields = [
+          `tag |-> "${expr.payloadVariant}"`,
+          ...expr.entries
+            .filter((e) => e.key !== "__tag")
+            .map((e) => {
+              const fn = e.key.startsWith(prefix) ? e.key.slice(prefix.length) : e.key;
+              return `${sanitizeIdent(fn)} |-> ${exprToTla(e.value, stringVars, paramEnv)}`;
+            }),
+        ];
+        return `[ ${fields.join(", ")} ]`;
+      }
       const fs = expr.entries.map((e) => `${sanitizeIdent(e.key)} |-> ${exprToTla(e.value, stringVars, paramEnv)}`).join(", ");
       return `[ ${fs} ]`;
     }

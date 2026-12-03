@@ -514,9 +514,20 @@ export function emitSmtLib(checked: CheckedProgram): string {
   const stateConstructors = checked.states.map((s) => `(${smtIdent(s.name)})`).join(" ");
   lines.push(`(declare-datatypes ((State 0)) ((${stateConstructors})))`);
 
-  // User-declared v0.5 nominal enums, named bitsets & structs
+  // User-declared v0.5 nominal enums, v0.9 payload enums, named bitsets & structs
   for (const en of checked.program.enums ?? []) {
-    const ctors = en.variants.map((v) => `(${smtIdent(en.name)}_${smtIdent(v.name)})`).join(" ");
+    const ctors = en.variants
+      .map((v) => {
+        const ctorName = `${smtIdent(en.name)}_${smtIdent(v.name)}`;
+        if (v.fields && v.fields.length > 0) {
+          const fs = v.fields
+            .map((f) => `(${ctorName}_${smtIdent(f.name)} ${smtSortFromTypeName(f.typeName)})`)
+            .join(" ");
+          return `(${ctorName} ${fs})`;
+        }
+        return `(${ctorName})`;
+      })
+      .join(" ");
     lines.push(`(declare-datatypes ((${smtIdent(en.name)} 0)) ((${ctors})))`);
   }
   for (const bs of checked.program.bitsets ?? []) {
@@ -527,6 +538,7 @@ export function emitSmtLib(checked: CheckedProgram): string {
   const structFieldSorts = new Map<string, Map<string, string>>();
   const smtStructsWithInvs = new Set<string>();
   for (const st of checked.program.structs ?? []) {
+    if (st.isPayloadEnumStruct) continue;
     const fm = new Map<string, string>();
     const fields = st.fields.map((f) => {
       const s = smtSortFromTypeName(f.typeName);
@@ -765,6 +777,13 @@ function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string
       }
       return `(${smtIdent(expr.prop)} ${exprToSmt(expr.object, structFieldSorts, selfStructName)})`;
     case "struct_lit": {
+      if (expr.payloadVariant) {
+        const ctor = `${smtIdent(expr.structName)}_${smtIdent(expr.payloadVariant)}`;
+        const pArgs = expr.entries
+          .filter((e) => e.key !== "__tag")
+          .map((e) => exprToSmt(e.value, structFieldSorts, selfStructName));
+        return pArgs.length > 0 ? `(${ctor} ${pArgs.join(" ")})` : ctor;
+      }
       const fm = structFieldSorts?.get(expr.structName);
       const entryMap = new Map(expr.entries.map((e) => [e.key, e.value]));
       if (fm && fm.size > 0) {

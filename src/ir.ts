@@ -1981,7 +1981,7 @@ export function buildIr(checked: CheckedProgram, options: BuildIrOptions = {}): 
     options.fuelMetering ?? (mode === "raw" ? "off" : mode === "fast" ? "loops" : "full");
 
   const enumNames = new Set<string>([
-    ...(checked.program.enums ?? []).map((e) => e.name),
+    ...(checked.program.enums ?? []).filter((e) => !e.isPayloadEnum).map((e) => e.name),
     ...(checked.program.bitsets ?? []).map((b) => b.name),
   ]);
   const isNumRet = (t?: string) => !!t && (SCALAR_CAST_NAMES.has(t) || enumNames.has(t));

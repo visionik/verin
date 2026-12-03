@@ -1292,24 +1292,65 @@ class Parser {
       backingType = this.parseTypeName();
     }
     this.expect("{");
-    const variants: Array<{ name: string; value: number }> = [];
+    const variants: Array<{
+      name: string;
+      value: number;
+      fields?: Array<{ name: string; typeName: string; span?: Span }>;
+      span?: Span;
+    }> = [];
+    let isPayloadEnum = false;
     let nextVal = 0;
     this.skipSeps();
     while (!this.check("}") && !this.check("eof")) {
-      const vName = this.expect("ident").value;
+      const vTok = this.expect("ident");
+      const vName = vTok.value;
       let val = nextVal;
+      let fields: Array<{ name: string; typeName: string; span?: Span }> | undefined;
+      if (this.check("(")) {
+        this.advance();
+        this.skipNewlines();
+        fields = [];
+        let posIdx = 0;
+        while (!this.check(")") && !this.check("eof")) {
+          if (this.peek().kind === "ident" && this.peek(1).kind === ":") {
+            const fTok = this.expect("ident");
+            this.expect(":");
+            const typeName = this.parseTypeName();
+            fields.push({ name: fTok.value, typeName, span: fTok.span });
+          } else {
+            const fSpan = this.peek().span;
+            const typeName = this.parseTypeName();
+            fields.push({ name: `_${posIdx}`, typeName, span: fSpan });
+          }
+          posIdx++;
+          this.skipNewlines();
+          if (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+          } else {
+            break;
+          }
+        }
+        this.expect(")");
+        if (fields.length > 0) isPayloadEnum = true;
+      }
       if (this.check("=")) {
         this.advance();
         const neg = this.check("-") ? (this.advance(), -1) : 1;
         val = neg * Number(this.expect("int").value);
       }
-      variants.push({ name: vName, value: val });
+      variants.push({
+        name: vName,
+        value: val,
+        ...(fields && fields.length > 0 ? { fields } : {}),
+        span: vTok.span,
+      });
       nextVal = val + 1;
       if (this.check(",")) this.advance();
       this.skipSeps();
     }
     this.expect("}");
-    return { name, backingType, variants, span };
+    return { name, backingType, variants, ...(isPayloadEnum ? { isPayloadEnum: true } : {}), span };
   }
 
   private parseBitsetDecl(): BitsetDecl {
@@ -2705,7 +2746,16 @@ class Parser {
       return this.parseRepeatStmt();
     }
 
-    if (this.isKeyword("retry")) {
+    if (
+      this.isKeyword("retry") &&
+      (this.peek(1).kind === "{" ||
+        this.peek(1).kind === "(" ||
+        this.isKeyword("after", 1) ||
+        this.isKeyword("max", 1) ||
+        this.isKeyword("until", 1) ||
+        this.isKeyword("under", 1) ||
+        this.isKeyword("with", 1))
+    ) {
       return this.parseRetryStmt();
     }
 
@@ -3891,10 +3941,30 @@ class Parser {
       return { kind: "record", fields, span: t.span };
     }
 
+    const parseOptionalVariantArgs = (): MatchPattern[] | undefined => {
+      if (!this.check("(")) return undefined;
+      this.advance();
+      this.skipNewlines();
+      const args: MatchPattern[] = [];
+      while (!this.check(")") && !this.check("eof")) {
+        args.push(this.parseMatchPattern());
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+      return args;
+    };
+
     if (t.kind === "." && this.peek(1).kind === "ident") {
       this.advance();
       const variant = this.expect("ident").value;
-      return { kind: "enum_variant", enumName: "", variant, span: t.span };
+      const args = parseOptionalVariantArgs();
+      return { kind: "enum_variant", enumName: "", variant, ...(args ? { args } : {}), span: t.span };
     }
 
     if (t.kind === "ident") {
@@ -3910,7 +3980,8 @@ class Parser {
         if (this.check(".") && this.peek(1).kind === "ident") {
           this.advance();
           const variant = this.expect("ident").value;
-          return { kind: "enum_variant", enumName: `${t.value}.${seg2}`, variant, span: t.span };
+          const args = parseOptionalVariantArgs();
+          return { kind: "enum_variant", enumName: `${t.value}.${seg2}`, variant, ...(args ? { args } : {}), span: t.span };
         }
         if (/^[A-Z]/.test(seg2) && this.check("{")) {
           this.advance();
@@ -3936,7 +4007,8 @@ class Parser {
           this.expect("}");
           return { kind: "record", structName: `${t.value}.${seg2}`, fields, span: t.span };
         }
-        return { kind: "enum_variant", enumName: t.value, variant: seg2, span: t.span };
+        const args = parseOptionalVariantArgs();
+        return { kind: "enum_variant", enumName: t.value, variant: seg2, ...(args ? { args } : {}), span: t.span };
       }
       // Struct destructuring pattern: `Token { kind: TokenKind.Keyword, start }`
       if (/^[A-Z]/.test(t.value) && this.check("{")) {

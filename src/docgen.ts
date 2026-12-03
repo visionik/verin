@@ -181,10 +181,11 @@ export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Mod
   }
 
   // Structs & Value Methods (v0.8+ TP7-slim)
-  if ((prog.structs?.length ?? 0) > 0) {
+  const visibleStructs = (prog.structs ?? []).filter((s) => !s.isPayloadEnumStruct);
+  if (visibleStructs.length > 0) {
     out.push("## Structs");
     out.push("");
-    for (const st of prog.structs!) {
+    for (const st of visibleStructs) {
       const hdr = st.parent ? `struct ${st.name}(${st.parent})` : `struct ${st.name}`;
       out.push(`### \`${hdr}\``);
       if (st.doc) out.push(`\n${st.doc}`);
@@ -390,7 +391,11 @@ export function extractInterfaceData(source: string, fileLabel?: string): Interf
     })),
     enums: (prog.enums ?? []).map((e) => ({
       name: e.name,
-      variants: e.variants.map((v) => v.name),
+      variants: e.variants.map((v) =>
+        v.fields && v.fields.length > 0
+          ? `${v.name}(${v.fields.map((f) => `${f.name}: ${f.typeName}`).join(", ")})`
+          : v.name,
+      ),
       ...(firstLine(e.doc) ? { doc: firstLine(e.doc) } : {}),
     })),
     bitsets: (prog.bitsets ?? []).map((b) => ({

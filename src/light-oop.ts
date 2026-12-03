@@ -199,6 +199,8 @@ interface AstMapHooks {
 function mapPattern(p: MatchPattern, hooks: AstMapHooks): MatchPattern {
   const recurse = (x: MatchPattern): MatchPattern => {
     switch (x.kind) {
+      case "enum_variant":
+        return x.args ? { ...x, args: x.args.map((a) => mapPattern(a, hooks)) } : x;
       case "record":
         return {
           ...x,
@@ -483,6 +485,18 @@ function mapProgramBodies(prog: Program, hooks: AstMapHooks, filterOwner?: strin
       typeName: hooks.mapType ? hooks.mapType(c.typeName) : c.typeName,
       value: mapExpr(c.value, hooks),
     })),
+    enums: (prog.enums ?? []).map((en) =>
+      en.isPayloadEnum && hooks.mapType
+        ? {
+            ...en,
+            variants: en.variants.map((v) =>
+              v.fields
+                ? { ...v, fields: v.fields.map((f) => ({ ...f, typeName: hooks.mapType!(f.typeName) ?? f.typeName })) }
+                : v,
+            ),
+          }
+        : en,
+    ),
     structs: (prog.structs ?? []).map((st) => {
       if (!matchOwner(st.unitOwner)) return st;
       return {
@@ -784,10 +798,10 @@ function resolveUnitExportsInProgram(
             namedArgs: newNamed,
           };
         }
-        // 2. Public struct static method: `store.Store.new(...)` or `store.Store.from.raw(...)`
-        if (parts.length >= 3 && ex.publicStructs[parts[1]!]) {
-          const canonStruct = ex.publicStructs[parts[1]!]!;
-          let callee: Expr = { kind: "ident", name: canonStruct, span: e.callee.span };
+        // 2. Public struct static method or payload enum constructor: `store.Store.new(...)` or `billing.Payment.Authorized(...)`
+        if (parts.length >= 3 && (ex.publicStructs[parts[1]!] || ex.publicEnums[parts[1]!])) {
+          const canonTarget = ex.publicStructs[parts[1]!] ?? ex.publicEnums[parts[1]!]!;
+          let callee: Expr = { kind: "ident", name: canonTarget, span: e.callee.span };
           for (let k = 2; k < parts.length; k++) {
             callee = { kind: "prop", object: callee, prop: parts[k]!, span: e.callee.span };
           }
@@ -1382,7 +1396,64 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     structMap.set(st.name, st);
   }
   const enumMap = new Map<string, EnumDecl>();
-  for (const en of prog.enums ?? []) enumMap.set(en.name, en);
+  const payloadEnumMap = new Map<string, EnumDecl>();
+  const defaultZeroForPayloadField = (typeName: string, span: Span): { storageType: string; defaultExpr: Expr } => {
+    const t = typeName.trim();
+    if (t === "int" || t === "i8" || t === "u8" || t === "i16" || t === "u16" || t === "i32" || t === "u32" || t === "i64" || t === "u64") {
+      return { storageType: t, defaultExpr: { kind: "int", value: 0, span } };
+    }
+    if (t === "float" || t === "f32" || t === "f64") {
+      return { storageType: t, defaultExpr: { kind: "float", value: 0, span } };
+    }
+    if (t === "bool") {
+      return { storageType: "bool", defaultExpr: { kind: "bool", value: false, span } };
+    }
+    if (t === "str") {
+      return { storageType: "str", defaultExpr: { kind: "string", parts: [{ kind: "text", value: "" }], span } };
+    }
+    return { storageType: "any", defaultExpr: { kind: "null", span } };
+  };
+
+  const synthesizedPayloadStructs: StructDecl[] = [];
+  for (const en of prog.enums ?? []) {
+    enumMap.set(en.name, en);
+    if (en.isPayloadEnum || en.variants.some((v) => v.fields && v.fields.length > 0)) {
+      en.isPayloadEnum = true;
+      payloadEnumMap.set(en.name, en);
+      if (!structMap.has(en.name)) {
+        const fields: StructFieldDecl[] = [
+          {
+            name: "__tag",
+            typeName: "int",
+            defaultExpr: { kind: "int", value: 0, span: en.span },
+            span: en.span,
+          },
+        ];
+        for (const v of en.variants) {
+          for (const f of v.fields ?? []) {
+            const { storageType, defaultExpr } = defaultZeroForPayloadField(f.typeName, f.span ?? en.span);
+            fields.push({
+              name: `__${v.name}_${f.name}`,
+              typeName: storageType,
+              defaultExpr,
+              span: f.span ?? en.span,
+            });
+          }
+        }
+        const syn: StructDecl = {
+          name: en.name,
+          fields,
+          isPayloadEnumStruct: true,
+          span: en.span,
+        };
+        structMap.set(en.name, syn);
+        synthesizedPayloadStructs.push(syn);
+      }
+    }
+  }
+  if (synthesizedPayloadStructs.length > 0) {
+    prog = { ...prog, structs: [...(prog.structs ?? []), ...synthesizedPayloadStructs] };
+  }
   for (const bs of prog.bitsets ?? []) {
     if (!enumMap.has(bs.name)) {
       enumMap.set(bs.name, {
@@ -1594,6 +1665,9 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
             const bt = extractBaseType(fn.returnType);
             if (bt && (structMap.has(bt) || enumMap.has(bt))) return bt;
           }
+          if (parts.length === 2 && payloadEnumMap.has(parts[0]!)) {
+            return parts[0]!;
+          }
           if (parts.length >= 2 && structMap.has(parts[0]!)) {
             const mName = parts.slice(1).join(".");
             const entry = methodsByStruct.get(parts[0]!)?.get(mName);
@@ -1724,9 +1798,103 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     }
   };
 
+  const buildPayloadEnumUnitLit = (en: EnumDecl, variant: string, span: Span): Expr => {
+    const v = en.variants.find((vr) => vr.name === variant);
+    if (!v) {
+      const hint = closestName(variant, en.variants.map((vr) => vr.name));
+      diagnostics.push({
+        severity: "error",
+        message: `Enum '${en.name}' has no variant '${variant}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+        span,
+      });
+      return { kind: "struct_lit", structName: en.name, entries: [{ key: "__tag", value: { kind: "int", value: 0, span } }], span };
+    }
+    if (v.fields && v.fields.length > 0) {
+      diagnostics.push({
+        severity: "error",
+        message: `Variant '${en.name}.${variant}' requires ${v.fields.length} payload argument(s): (${v.fields.map((f) => `${f.name}: ${f.typeName}`).join(", ")})`,
+        span,
+      });
+    }
+    return {
+      kind: "struct_lit",
+      structName: en.name,
+      entries: [{ key: "__tag", value: { kind: "int", value: v.value, span } }],
+      payloadVariant: v.name,
+      span,
+    };
+  };
+
+  const buildPayloadEnumCallLit = (
+    en: EnumDecl,
+    variant: string,
+    args: Expr[],
+    namedArgs: Array<{ name: string; value: Expr }>,
+    span: Span,
+    env: Map<string, string>,
+    bctx: BlockCtx,
+  ): Expr => {
+    const v = en.variants.find((vr) => vr.name === variant);
+    if (!v) {
+      const hint = closestName(variant, en.variants.map((vr) => vr.name));
+      diagnostics.push({
+        severity: "error",
+        message: `Enum '${en.name}' has no variant '${variant}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+        span,
+      });
+      return { kind: "struct_lit", structName: en.name, entries: [{ key: "__tag", value: { kind: "int", value: 0, span } }], span };
+    }
+    const pFields = v.fields ?? [];
+    const entries: Array<{ key: string; value: Expr }> = [
+      { key: "__tag", value: { kind: "int", value: v.value, span } },
+    ];
+    if (namedArgs.length > 0 && args.length === 0) {
+      const byName = new Map(namedArgs.map((na) => [na.name, na.value]));
+      for (const na of namedArgs) {
+        if (!pFields.some((f) => f.name === na.name)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Variant '${en.name}.${variant}' has no payload field '${na.name}'`,
+            span,
+          });
+        }
+      }
+      for (const f of pFields) {
+        const val = byName.get(f.name);
+        if (!val) {
+          diagnostics.push({
+            severity: "error",
+            message: `Missing payload field '${f.name}' for '${en.name}.${variant}'`,
+            span,
+          });
+        } else {
+          const fldNom = extractBaseType(f.typeName);
+          entries.push({ key: `__${v.name}_${f.name}`, value: rewriteExprTyped(val, env, bctx, fldNom) });
+        }
+      }
+    } else {
+      if (args.length !== pFields.length) {
+        diagnostics.push({
+          severity: "error",
+          message: `Variant '${en.name}.${variant}' expects ${pFields.length} payload argument(s), got ${args.length}`,
+          span,
+        });
+      }
+      for (let i = 0; i < Math.min(args.length, pFields.length); i++) {
+        const f = pFields[i]!;
+        const fldNom = extractBaseType(f.typeName);
+        entries.push({ key: `__${v.name}_${f.name}`, value: rewriteExprTyped(args[i]!, env, bctx, fldNom) });
+      }
+    }
+    return { kind: "struct_lit", structName: en.name, entries, payloadVariant: v.name, span };
+  };
+
   const resolveEnumVariant = (variant: string, expectedNom: string | undefined, span: Span): Expr | null => {
     if (!expectedNom || !enumMap.has(expectedNom)) return null;
     const en = enumMap.get(expectedNom)!;
+    if (payloadEnumMap.has(en.name)) {
+      return buildPayloadEnumUnitLit(en, variant, span);
+    }
     if (!en.variants.some((v) => v.name === variant)) {
       const hint = closestName(variant, en.variants.map((v) => v.name));
       diagnostics.push({
@@ -1774,18 +1942,68 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
   ): MatchPattern => {
     switch (pat.kind) {
       case "enum_variant": {
-        if (pat.enumName === "") {
-          if (!expectedNom || !enumMap.has(expectedNom)) {
+        const resolvedEnumName = pat.enumName === "" ? expectedNom : pat.enumName;
+        if (!resolvedEnumName || !enumMap.has(resolvedEnumName)) {
+          if (pat.enumName === "") {
             diagnostics.push({
               severity: "error",
               message: `Cannot infer enum type for pattern '.${pat.variant}'; match subject must have a known enum type`,
               span: pat.span,
             });
+          }
+          return pat;
+        }
+        const en = enumMap.get(resolvedEnumName)!;
+        if (payloadEnumMap.has(en.name)) {
+          const v = en.variants.find((vr) => vr.name === pat.variant);
+          if (!v) {
+            const hint = closestName(pat.variant, en.variants.map((vr) => vr.name));
+            diagnostics.push({
+              severity: "error",
+              message: `Enum '${en.name}' has no variant '${pat.variant}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+              span: pat.span,
+            });
             return pat;
           }
-          return { ...pat, enumName: expectedNom };
+          const pFields = v.fields ?? [];
+          const pArgs = pat.args ?? [];
+          if (pArgs.length !== pFields.length) {
+            diagnostics.push({
+              severity: "error",
+              message: `Pattern '${en.name}.${v.name}' expects ${pFields.length} payload argument(s), got ${pArgs.length}`,
+              span: pat.span,
+            });
+          }
+          const recFields: Array<{ key: string; pattern: MatchPattern }> = [
+            { key: "__tag", pattern: { kind: "literal", value: v.value, span: pat.span } },
+          ];
+          for (let i = 0; i < Math.min(pArgs.length, pFields.length); i++) {
+            const fld = pFields[i]!;
+            const subPat = pArgs[i]!;
+            const fldNom = extractBaseType(fld.typeName);
+            if (subPat.kind === "binding" && fldNom && (structMap.has(fldNom) || enumMap.has(fldNom))) {
+              armNom.set(subPat.name, fldNom);
+            }
+            recFields.push({
+              key: `__${v.name}_${fld.name}`,
+              pattern: rewritePatternTyped(subPat, fldNom, armNom, bctx),
+            });
+          }
+          return {
+            kind: "record",
+            structName: en.name,
+            fields: recFields,
+            span: pat.span,
+          };
         }
-        return pat;
+        if (pat.args && pat.args.length > 0) {
+          diagnostics.push({
+            severity: "error",
+            message: `Plain enum variant '${en.name}.${pat.variant}' carries no payload fields`,
+            span: pat.span,
+          });
+        }
+        return { ...pat, enumName: resolvedEnumName };
       }
       case "record": {
         const stName = pat.structName ?? (expectedNom && structMap.has(expectedNom) ? expectedNom : undefined);
@@ -1918,6 +2136,10 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
           capExpr: expr.capExpr ? rewriteExprTyped(expr.capExpr, env, bctx) : undefined,
         };
       case "prop": {
+        // Payload enum unit variant construction: `Payment.Pending` -> `Payment { __tag: 0 }`
+        if (expr.object.kind === "ident" && payloadEnumMap.has(expr.object.name) && !env.has(expr.object.name) && !rootNominal.has(expr.object.name)) {
+          return buildPayloadEnumUnitLit(payloadEnumMap.get(expr.object.name)!, expr.prop, expr.span);
+        }
         // Inside `with <target>`: `.a.b` has `object = subject_prop("a")`; rewrite object first!
         const objNomBefore = inferNominal(expr.object, env);
         const newObj = rewriteExprTyped(expr.object, env, bctx);
@@ -1934,19 +2156,52 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
           index: rewriteExprTyped(expr.index, env, bctx),
         };
       case "binary": {
-        // Bidirectional `.Enum` shorthand for `==` / `!=` (including `.field == .Variant` inside `with`)!
+        // Bidirectional `.Enum` shorthand for `==` / `!=` (including `.field == .Variant` inside `with`, and payload-enum unit variant tag checks!)
         if (expr.op === "==" || expr.op === "!=") {
+          const extractUnitVariantName = (e: Expr, enName: string): string | null => {
+            if (e.kind === "subject_prop") return e.prop;
+            if (e.kind === "prop" && e.object.kind === "ident" && e.object.name === enName) return e.prop;
+            return null;
+          };
           let lNom = inferNominal(expr.left, env);
           let rNom = inferNominal(expr.right, env);
           if (expr.left.kind !== "subject_prop") {
             const newLeft = rewriteExprTyped(expr.left, env, bctx);
             lNom = lNom ?? inferNominal(newLeft, env);
+            if (lNom && payloadEnumMap.has(lNom)) {
+              const uv = extractUnitVariantName(expr.right, lNom);
+              if (uv) {
+                const en = payloadEnumMap.get(lNom)!;
+                const vr = en.variants.find((v) => v.name === uv);
+                if (vr && (!vr.fields || vr.fields.length === 0)) {
+                  return {
+                    ...expr,
+                    left: { kind: "prop", object: newLeft, prop: "__tag", span: expr.left.span },
+                    right: { kind: "int", value: vr.value, span: expr.right.span },
+                  };
+                }
+              }
+            }
             const newRight = rewriteExprTyped(expr.right, env, bctx, lNom && enumMap.has(lNom) ? lNom : undefined);
             return { ...expr, left: newLeft, right: newRight };
           }
           if (expr.right.kind !== "subject_prop") {
             const newRight = rewriteExprTyped(expr.right, env, bctx);
             rNom = rNom ?? inferNominal(newRight, env);
+            if (rNom && payloadEnumMap.has(rNom)) {
+              const uv = extractUnitVariantName(expr.left, rNom);
+              if (uv) {
+                const en = payloadEnumMap.get(rNom)!;
+                const vr = en.variants.find((v) => v.name === uv);
+                if (vr && (!vr.fields || vr.fields.length === 0)) {
+                  return {
+                    ...expr,
+                    left: { kind: "prop", object: newRight, prop: "__tag", span: expr.right.span },
+                    right: { kind: "int", value: vr.value, span: expr.left.span },
+                  };
+                }
+              }
+            }
             const newLeft = rewriteExprTyped(expr.left, env, bctx, rNom && enumMap.has(rNom) ? rNom : undefined);
             return { ...expr, left: newLeft, right: newRight };
           }
@@ -2020,7 +2275,58 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
       case "match": {
         const subjNomBefore = inferNominal(expr.subject, env);
         const newSubj = rewriteExprTyped(expr.subject, env, bctx);
-        const subjNom = subjNomBefore ?? inferNominal(newSubj, env);
+        let subjNom = subjNomBefore ?? inferNominal(newSubj, env);
+        // If subject nominal type wasn't inferred directly, check if any arm explicitly names a payload enum
+        if (!subjNom || !payloadEnumMap.has(subjNom)) {
+          const findArmPayloadEnum = (p: MatchPattern): string | undefined => {
+            if (p.kind === "enum_variant" && p.enumName && payloadEnumMap.has(p.enumName)) return p.enumName;
+            if (p.kind === "or") {
+              for (const sp of p.patterns) {
+                const found = findArmPayloadEnum(sp);
+                if (found) return found;
+              }
+            }
+            return undefined;
+          };
+          for (const arm of expr.arms) {
+            const found = findArmPayloadEnum(arm.pattern);
+            if (found) {
+              subjNom = found;
+              break;
+            }
+          }
+        }
+        // Exhaustiveness check for payload-bearing enums
+        if (subjNom && payloadEnumMap.has(subjNom)) {
+          const en = payloadEnumMap.get(subjNom)!;
+          const covered = new Set<string>();
+          let hasCatchAll = false;
+          const isIrrefutable = (p: MatchPattern): boolean => p.kind === "wildcard" || p.kind === "binding";
+          const collectCovered = (p: MatchPattern): void => {
+            if (p.kind === "wildcard" || p.kind === "binding") {
+              hasCatchAll = true;
+            } else if (p.kind === "or") {
+              for (const sp of p.patterns) collectCovered(sp);
+            } else if (p.kind === "enum_variant") {
+              if (!p.args || p.args.every(isIrrefutable)) {
+                covered.add(p.variant);
+              }
+            }
+          };
+          for (const arm of expr.arms) {
+            if (!arm.guard) collectCovered(arm.pattern);
+          }
+          if (!hasCatchAll) {
+            const missing = en.variants.filter((v) => !covered.has(v.name)).map((v) => `.${v.name}`);
+            if (missing.length > 0) {
+              diagnostics.push({
+                severity: "error",
+                message: `Non-exhaustive match on enum '${en.name}': missing variant(s) ${missing.join(", ")} (handle all variants or add a '_' arm)`,
+                span: expr.span,
+              });
+            }
+          }
+        }
         const newArms = expr.arms.map((arm) => {
           const armNom = new Map(env);
           const newPat = rewritePatternTyped(arm.pattern, subjNom, armNom, bctx);
@@ -2052,7 +2358,7 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
           branches: expr.branches.map((br) => ({ ...br, expr: rewriteExprTyped(br.expr, env, bctx) })),
         };
       case "call": {
-        return rewriteCallExpr(expr, env, bctx);
+        return rewriteCallExpr(expr, env, bctx, expectedNom);
       }
       default:
         return expr;
@@ -2084,7 +2390,24 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     expr: Extract<Expr, { kind: "call" }>,
     env: Map<string, string>,
     bctx: BlockCtx,
+    expectedNom?: string,
   ): Expr => {
+    // 0. Leading-dot payload enum constructor `.Authorized("abc", 100)` when expectedNom is a payload enum
+    if (expr.callee.kind === "subject_prop" && !bctx.inPipeStage && expectedNom && payloadEnumMap.has(expectedNom)) {
+      const tNom = bctx.withTarget?.nomType;
+      if (!tNom || !structHasMemberOrPrefix(tNom, expr.callee.prop)) {
+        return buildPayloadEnumCallLit(
+          payloadEnumMap.get(expectedNom)!,
+          expr.callee.prop,
+          expr.args,
+          expr.namedArgs,
+          expr.span,
+          env,
+          bctx,
+        );
+      }
+    }
+
     // Expand leading-dot callee inside `with <target>`: `.get.cost(4)` -> `target.get.cost(4)`
     let callee = expr.callee;
     if (bctx.withTarget && !bctx.inPipeStage) {
@@ -2101,6 +2424,19 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     }
 
     const parts = extractDotted(callee);
+
+    // 0b. Explicit payload enum constructor: `Payment.Authorized("abc", 100)`
+    if (parts && parts.length === 2 && payloadEnumMap.has(parts[0]!) && !env.has(parts[0]!) && !rootNominal.has(parts[0]!)) {
+      return buildPayloadEnumCallLit(
+        payloadEnumMap.get(parts[0]!)!,
+        parts[1]!,
+        expr.args,
+        expr.namedArgs,
+        expr.span,
+        env,
+        bctx,
+      );
+    }
 
     // 1. `super.method(...)` inside a Child struct method!
     if (parts && parts.length >= 2 && parts[0] === "super") {
