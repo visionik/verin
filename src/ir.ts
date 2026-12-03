@@ -893,6 +893,7 @@ export function collectNonEscapingOwnedU8Locals(
         case "emit": for (const a of s.args) scanExpr(a); break;
         case "transition": for (const a of s.target.args) scanExpr(a); break;
         case "assert": scanExpr(s.cond); break;
+        case "struct_inv_check": scanExpr(s.cond); break;
         case "match_stmt":
           scanExpr(s.subject);
           for (const arm of s.arms) {
@@ -1106,6 +1107,7 @@ export function collectReadOnlyBytesViewLocals(
         case "emit": for (const a of s.args) scanExpr(a); break;
         case "transition": for (const a of s.target.args) scanExpr(a); break;
         case "assert": scanExpr(s.cond); break;
+        case "struct_inv_check": scanExpr(s.cond); break;
         case "match_stmt":
           scanExpr(s.subject);
           for (const arm of s.arms) {
@@ -1296,6 +1298,7 @@ export function collectFullOverwriteU8Locals(
           break;
         case "until":
         case "assert":
+        case "struct_inv_check":
           if (exprMentions(s.cond, target, allowLenProp)) return true;
           break;
         case "defer":

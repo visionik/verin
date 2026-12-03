@@ -33,6 +33,12 @@ export interface FnDecl {
   body: Stmt[];
   /** Explicitly declared `pure fn`: compiler enforces zero capabilities, zero durable writes, zero host fns. */
   isPure?: boolean;
+  /** True for body-less public signatures fulfilled inside a unit's `impl { ... }` block. */
+  isBodyless?: boolean;
+  /** Declaring unit identity for `readonly` / `private` field visibility checks. */
+  unitOwner?: string;
+  /** Struct name when lowered from a struct method. */
+  methodOf?: string;
   span: Span;
 }
 
@@ -157,18 +163,53 @@ export interface BitsetDecl {
   span: Span;
 }
 
+export type FieldVisibility = "public" | "readonly" | "private";
+
 export interface StructFieldDecl {
+  doc?: string;
   name: string;
   typeName: string;
   defaultExpr?: Expr;
+  visibility?: FieldVisibility;
+  unitOwner?: string;
   span: Span;
 }
 
 export interface StructDecl {
   doc?: string;
   name: string;
+  parent?: string;
   fields: StructFieldDecl[];
+  methods?: FnDecl[];
+  invariants?: Expr[];
+  unitOwner?: string;
+  hasSubtypes?: boolean;
   span: Span;
+}
+
+export interface UnitImplBlock {
+  consts: ConstDecl[];
+  enums: EnumDecl[];
+  bitsets: BitsetDecl[];
+  structs: StructDecl[];
+  impls: ImplDecl[];
+  policies: PolicyDecl[];
+  fns: FnDecl[];
+  span: Span;
+}
+
+export interface UnitExportTable {
+  alias: string;
+  unitName: string;
+  unitId: string;
+  prefix: string;
+  publicFns: Record<string, string>;
+  publicConsts: Record<string, string>;
+  publicStructs: Record<string, string>;
+  publicEnums: Record<string, string>;
+  publicBitsets: Record<string, string>;
+  publicPolicies: Record<string, string>;
+  privateNames: string[];
 }
 
 export interface ConstDecl {
@@ -191,6 +232,12 @@ export interface ImplDecl {
 
 export interface Program {
   doc?: string;
+  unitName?: string;
+  unitOwner?: string;
+  unitImpl?: UnitImplBlock;
+  unitExports?: Record<string, UnitExportTable>;
+  pendingDiagnostics?: Array<{ severity: "error" | "warning"; message: string; span?: Span }>;
+  unitPrepared?: boolean;
   version?: string;
   uses: string[];
   imports: ImportDecl[];
@@ -490,6 +537,8 @@ export type Stmt =
   | { kind: "continue"; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
   | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; noFuelHoist?: boolean; span: Span }
+  | { kind: "with_scope"; target: Expr; body: Stmt[]; span: Span }
+  | { kind: "struct_inv_check"; structName: string; index: number; cond: Expr; span: Span }
   | { kind: "expr"; expr: Expr; span: Span };
 
 export type StringPart =

@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
-import type { ConstDecl, ContractDecl, EnumDecl, FnDecl, PolicyDecl, Program, StructDecl, TraitDecl } from "./ast.ts";
+import type { ConstDecl, ContractDecl, EnumDecl, FnDecl, PolicyDecl, Program, StructDecl, TraitDecl, UnitExportTable } from "./ast.ts";
 import { parse } from "./parser.ts";
 import { linkStdlib } from "./std-linker.ts";
+import { mangleDotName, prepareUnitModule, type LightOopDiagnostic } from "./light-oop.ts";
 
 export interface ModuleResolveOptions {
   baseDir?: string;
@@ -85,12 +86,28 @@ function resolveModuleFile(
  * into the target Program. Functions are registered both directly (`fnName`) and under their
  * module namespace (`alias.fnName` -> `alias__fnName`).
  */
+interface ResolveState {
+  visited: Set<string>;
+  unitCache: Map<string, { prog: Program; exports: UnitExportTable }>;
+  usedUnitPrefixes: Set<string>;
+  pendingDiagnostics: LightOopDiagnostic[];
+}
+
 export function resolveProgramImports(
   program: Program,
   options: ModuleResolveOptions = {},
-  visited = new Set<string>(),
+  visitedOrState?: Set<string> | ResolveState,
 ): Program {
-  const isRootCall = visited.size === 0;
+  const isRootCall = !visitedOrState || (visitedOrState instanceof Set && visitedOrState.size === 0);
+  const state: ResolveState =
+    visitedOrState && !(visitedOrState instanceof Set)
+      ? visitedOrState
+      : {
+          visited: visitedOrState instanceof Set ? visitedOrState : new Set<string>(),
+          unitCache: new Map(),
+          usedUnitPrefixes: new Set(),
+          pendingDiagnostics: [],
+        };
   if (!program.imports || program.imports.length === 0) {
     return isRootCall ? linkStdlib(program, options) : program;
   }
@@ -116,6 +133,7 @@ export function resolveProgramImports(
   const importedMachines: typeof program.machines = [];
   const importedProtocols = [...program.protocols];
   const importedEdges = [...program.edges];
+  const unitExports: Record<string, UnitExportTable> = { ...(program.unitExports ?? {}) };
 
   const seenConstNames = new Set((program.consts ?? []).map((c) => c.name));
   const seenEnumNames = new Set((program.enums ?? []).map((e) => e.name));
@@ -133,14 +151,141 @@ export function resolveProgramImports(
 
   for (const imp of program.imports) {
     const resolved = resolveModuleFile(imp.specifier, baseDir, modulePaths, options.virtualModules);
-    if (visited.has(resolved.key)) continue;
-    visited.add(resolved.key);
 
+    // If this is a cached `unit` module (diamond import), still bind the alias in `unitExports`!
+    const cachedUnit = state.unitCache.get(resolved.key);
+    if (cachedUnit) {
+      const alias = imp.alias ?? cachedUnit.exports.unitName;
+      unitExports[alias] = { ...cachedUnit.exports, alias };
+      continue;
+    }
+
+    if (state.visited.has(resolved.key)) continue;
+    state.visited.add(resolved.key);
+
+    const parsedMod = parse(resolved.source);
     const modProg = resolveProgramImports(
-      parse(resolved.source),
+      parsedMod,
       { ...options, baseDir: resolved.dir },
-      visited,
+      state,
     );
+
+    // TP7-slim `unit <name>` module: strictly namespaced under `<alias>.*`, zero private or flat leakage!
+    if (modProg.unitName) {
+      let canonPfx = modProg.unitName;
+      let suffix = 2;
+      while (state.usedUnitPrefixes.has(canonPfx)) {
+        canonPfx = `${modProg.unitName}_${suffix++}`;
+      }
+      state.usedUnitPrefixes.add(canonPfx);
+
+      const prepared = prepareUnitModule(modProg, {
+        unitId: `unit:${resolved.key}`,
+        canonicalPrefix: canonPfx,
+        isImportedUnit: true,
+        diagnostics: state.pendingDiagnostics,
+      });
+      state.unitCache.set(resolved.key, { prog: prepared.program, exports: prepared.exports });
+
+      const alias = imp.alias ?? modProg.unitName;
+      unitExports[alias] = { ...prepared.exports, alias };
+      const uProg = prepared.program;
+
+      for (const cap of uProg.uses) mergedUses.add(cap);
+      for (const pol of uProg.policies ?? []) {
+        if (!seenPolicyNames.has(pol.name)) {
+          seenPolicyNames.add(pol.name);
+          importedPolicies.push(pol);
+        }
+      }
+      for (const co of uProg.consts ?? []) {
+        if (!seenConstNames.has(co.name)) {
+          seenConstNames.add(co.name);
+          importedConsts.push(co);
+        }
+      }
+      for (const en of uProg.enums ?? []) {
+        if (!seenEnumNames.has(en.name)) {
+          seenEnumNames.add(en.name);
+          importedEnums.push(en);
+        }
+      }
+      for (const bs of uProg.bitsets ?? []) {
+        if (!seenBitsetNames.has(bs.name)) {
+          seenBitsetNames.add(bs.name);
+          importedBitsets.push(bs);
+        }
+      }
+      for (const st of uProg.structs ?? []) {
+        if (!seenStructNames.has(st.name)) {
+          seenStructNames.add(st.name);
+          importedStructs.push(st);
+        }
+      }
+      for (const im of uProg.impls ?? []) {
+        const k = `${im.protocol}:${im.targetType}`;
+        if (!seenImplKeys.has(k)) {
+          seenImplKeys.add(k);
+          importedImpls.push(im);
+        }
+      }
+      for (const tr of uProg.traits ?? []) {
+        if (!seenTraitNames.has(tr.name)) {
+          seenTraitNames.add(tr.name);
+          importedTraits.push(tr);
+        }
+      }
+      for (const co of uProg.contracts ?? []) {
+        if (!seenContractNames.has(co.name)) {
+          seenContractNames.add(co.name);
+          importedContracts.push(co);
+        }
+      }
+      for (const fn of uProg.fns) {
+        if (!seenFnNames.has(fn.name)) {
+          seenFnNames.add(fn.name);
+          importedFns.push(fn);
+        }
+      }
+      for (const hf of uProg.hostFns ?? []) {
+        if (!seenHostFnNames.has(hf.name)) {
+          seenHostFnNames.add(hf.name);
+          importedHostFns.push(hf);
+        }
+      }
+      for (const fr of uProg.frames) {
+        if (!seenFrameNames.has(fr.name)) {
+          seenFrameNames.add(fr.name);
+          importedFrames.push(fr);
+        }
+      }
+      for (const gr of uProg.grammars) {
+        if (!seenGrammarNames.has(gr.name)) {
+          seenGrammarNames.add(gr.name);
+          importedGrammars.push(gr);
+        }
+      }
+      for (const m of uProg.machines) {
+        if (!seenMachineNames.has(m.name)) {
+          seenMachineNames.add(m.name);
+          importedMachines.push(m);
+        }
+      }
+      for (const p of uProg.protocols) {
+        if (!seenProtocolNames.has(p.name)) {
+          seenProtocolNames.add(p.name);
+          importedProtocols.push(p);
+        }
+      }
+      for (const e of uProg.edges) {
+        if (!seenEdgeNames.has(e.name)) {
+          seenEdgeNames.add(e.name);
+          importedEdges.push(e);
+        }
+      }
+      continue;
+    }
+
     const alias = imp.alias ?? defaultAlias(basename(imp.specifier, extname(imp.specifier)));
 
     for (const cap of modProg.uses) mergedUses.add(cap);
@@ -218,7 +363,7 @@ export function resolveProgramImports(
         seenFnNames.add(fn.name);
         importedFns.push(fn);
       }
-      const qualified = `${alias}__${fn.name}`;
+      const qualified = `${alias}__${mangleDotName(fn.name)}`;
       if (!seenFnNames.has(qualified)) {
         seenFnNames.add(qualified);
         importedFns.push({ ...fn, name: qualified });
@@ -280,6 +425,10 @@ export function resolveProgramImports(
     machines: [...importedMachines, ...program.machines],
     protocols: importedProtocols,
     edges: importedEdges,
+    ...(Object.keys(unitExports).length > 0 ? { unitExports } : {}),
+    ...(isRootCall && state.pendingDiagnostics.length > 0
+      ? { pendingDiagnostics: [...(program.pendingDiagnostics ?? []), ...state.pendingDiagnostics] }
+      : {}),
   };
   return isRootCall ? linkStdlib(merged, options) : merged;
 }

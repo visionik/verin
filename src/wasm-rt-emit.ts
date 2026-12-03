@@ -4684,6 +4684,15 @@ class WasmFnEmitter {
         return;
       }
       case "call": {
+        if (
+          this.ir.mode === "raw" &&
+          expr.callee.kind === "ident" &&
+          expr.callee.name.startsWith("__inv_check_") &&
+          expr.args.length === 1
+        ) {
+          this.emitValExpr(expr.args[0]!);
+          return;
+        }
         this.emitCallVal(expr);
         return;
       }
@@ -6705,6 +6714,12 @@ class WasmFnEmitter {
         const storeBack = (target: Expr, valSlot: number) => {
           if (target.kind === "ident") {
             const loc = this.locals.get(target.name);
+            if (loc && loc.kind === "mutptr") {
+              this.lget(loc.slot);
+              this.lget(valSlot);
+              this.i64Store(0);
+              return;
+            }
             if (loc && loc.kind === "val") {
               this.lget(valSlot);
               this.lset(loc.slot);
@@ -8684,6 +8699,18 @@ class WasmFnEmitter {
       }
       case "assert":
         return;
+      case "struct_inv_check": {
+        if (this.ir.mode === "raw") return;
+        this.emitBoolExpr(stmt.cond);
+        this.op(OP_I32_EQZ);
+        this.enterIf(VOID);
+        this.pushM();
+        this.i32(8000 + stmt.index);
+        this.callImp("verin_trap_invariant", [I32, I32], []);
+        this.op(OP_UNREACHABLE);
+        this.endBlock();
+        return;
+      }
     }
   }
 }

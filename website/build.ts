@@ -103,6 +103,7 @@ const ENGINE_FILES = [
   "compose.ts",
   "comptime.ts",
   "protocols.ts",
+  "light-oop.ts",
   "checker.ts",
   "typecheck.ts",
   "policy.ts",

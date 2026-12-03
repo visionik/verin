@@ -200,7 +200,7 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
     }
   }
 
-  // Validate struct field defaults now that enums/structs/fns are registered
+  // Validate struct field defaults and struct invariants now that enums/structs/fns are registered
   for (const st of prog.structs ?? []) {
     for (const f of st.fields) {
       if (f.defaultExpr) {
@@ -211,6 +211,22 @@ export function typecheckProgram(prog: Program, diagnostics: TypeDiagnostic[]): 
             severity: "error",
             message: `Type error: default value for '${st.name}.${f.name}' expects '${expected}', got '${actual}'`,
             span: f.span,
+          });
+        }
+      }
+    }
+    if (st.invariants && st.invariants.length > 0) {
+      const invEnv = new Map<string, TypeTag>(globalTypes);
+      const invNom = new Map<string, string>(globalNominal);
+      invEnv.set("self", "record");
+      invNom.set("self", st.name);
+      for (const inv of st.invariants) {
+        const it = inferExpr(inv, invEnv, invNom, durableNames, ctx);
+        if (it !== "any" && it !== "bool") {
+          diagnostics.push({
+            severity: "error",
+            message: `Type error: invariant on struct '${st.name}' must evaluate to 'bool', got '${it}'`,
+            span: inv.span,
           });
         }
       }
@@ -529,6 +545,9 @@ function checkStmts(
         break;
       case "defer":
         checkStmts(s.body, new Map(env), new Map(nomEnv), durableNames, ctx);
+        break;
+      case "struct_inv_check":
+        inferExpr(s.cond, env, nomEnv, durableNames, ctx);
         break;
       default:
         break;

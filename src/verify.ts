@@ -525,6 +525,7 @@ export function emitSmtLib(checked: CheckedProgram): string {
     lines.push(`(define-sort ${smtIdent(bs.name)} () Int)`);
   }
   const structFieldSorts = new Map<string, Map<string, string>>();
+  const smtStructsWithInvs = new Set<string>();
   for (const st of checked.program.structs ?? []) {
     const fm = new Map<string, string>();
     const fields = st.fields.map((f) => {
@@ -534,6 +535,12 @@ export function emitSmtLib(checked: CheckedProgram): string {
     }).join(" ");
     structFieldSorts.set(st.name, fm);
     lines.push(`(declare-datatypes ((${smtIdent(st.name)} 0)) (((mk_${smtIdent(st.name)} ${fields}))))`);
+    if (st.invariants && st.invariants.length > 0) {
+      smtStructsWithInvs.add(st.name);
+      const invTerms = st.invariants.map((inv) => exprToSmt(inv, structFieldSorts, st.name));
+      const invBody = invTerms.length === 1 ? invTerms[0]! : `(and ${invTerms.join(" ")})`;
+      lines.push(`(define-fun ${smtIdent(st.name)}_invariant ((self ${smtIdent(st.name)})) Bool ${invBody})`);
+    }
   }
   lines.push("");
 
@@ -593,14 +600,32 @@ export function emitSmtLib(checked: CheckedProgram): string {
   }
   lines.push(`(define-fun init () Bool (and ${initClauses.join(" ")}))`);
 
-  // Safety invariant (`invariant` + `ensure`)
+  // Safety invariant (`invariant` + `ensure` + struct invariants on durable struct vars)
   const safetyExprs = [...checked.program.invariants, ...checked.program.ensures];
+  const smtSafetyTerms: string[] = safetyExprs.map((e) => exprToSmt(e, structFieldSorts));
+  for (const v of userVars) {
+    const rawT = v.typeName?.replace(/\?$/, "").trim();
+    const sName =
+      rawT && smtStructsWithInvs.has(rawT)
+        ? rawT
+        : v.init.kind === "struct_lit" && smtStructsWithInvs.has(v.init.structName)
+          ? v.init.structName
+          : v.init.kind === "call" &&
+              v.init.callee.kind === "ident" &&
+              v.init.callee.name.startsWith("__inv_check_") &&
+              smtStructsWithInvs.has(v.init.callee.name.slice(12))
+            ? v.init.callee.name.slice(12)
+            : undefined;
+    if (sName) {
+      smtSafetyTerms.push(`(${smtIdent(sName)}_invariant ${smtIdent(v.name)})`);
+    }
+  }
   const safetyBody =
-    safetyExprs.length === 0
+    smtSafetyTerms.length === 0
       ? "true"
-      : safetyExprs.length === 1
-        ? exprToSmt(safetyExprs[0], structFieldSorts)
-        : `(and ${safetyExprs.map((e) => exprToSmt(e, structFieldSorts)).join(" ")})`;
+      : smtSafetyTerms.length === 1
+        ? smtSafetyTerms[0]!
+        : `(and ${smtSafetyTerms.join(" ")})`;
   lines.push(`(define-fun safety () Bool ${safetyBody})`);
   lines.push("");
 
@@ -636,6 +661,9 @@ function smtSortFromTypeName(typeName?: string): string {
 
 function inferSmtSort(expr: Expr, typeName?: string): string {
   if (typeName) return smtSortFromTypeName(typeName);
+  if (expr.kind === "call" && expr.callee.kind === "ident" && expr.callee.name.startsWith("__inv_check_") && expr.args.length === 1) {
+    return inferSmtSort(expr.args[0]!, typeName);
+  }
   if (expr.kind === "bool") return "Bool";
   if (expr.kind === "string" || expr.kind === "raw") return "String";
   if (expr.kind === "struct_lit") return smtIdent(expr.structName);
@@ -717,7 +745,7 @@ function isSingleBitBand(expr: Expr): { x: Expr; bitVal: number } | null {
   return null;
 }
 
-function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string>>): string {
+function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string>>, selfStructName?: string): string {
   switch (expr.kind) {
     case "int":
     case "float":
@@ -732,19 +760,30 @@ function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string
       if (expr.object.kind === "ident" && /^[A-Z]/.test(expr.object.name)) {
         return `${smtIdent(expr.object.name)}_${smtIdent(expr.prop)}`;
       }
-      return `(${smtIdent(expr.prop)} ${exprToSmt(expr.object, structFieldSorts)})`;
+      if (selfStructName && expr.object.kind === "ident" && expr.object.name === "self") {
+        return `(${smtIdent(selfStructName)}_${smtIdent(expr.prop)} self)`;
+      }
+      return `(${smtIdent(expr.prop)} ${exprToSmt(expr.object, structFieldSorts, selfStructName)})`;
     case "struct_lit": {
       const fm = structFieldSorts?.get(expr.structName);
+      const entryMap = new Map(expr.entries.map((e) => [e.key, e.value]));
+      if (fm && fm.size > 0) {
+        const args = Array.from(fm.entries()).map(([k, fs]) => {
+          const val = entryMap.get(k);
+          return val ? exprToSmtTyped(val, fs, structFieldSorts) : smtDefaultForSort(fs);
+        });
+        return `(mk_${smtIdent(expr.structName)} ${args.join(" ")})`;
+      }
       const args = expr.entries.map((e) => {
         const fs = fm?.get(e.key);
-        return fs ? exprToSmtTyped(e.value, fs, structFieldSorts) : exprToSmt(e.value, structFieldSorts);
+        return fs ? exprToSmtTyped(e.value, fs, structFieldSorts) : exprToSmt(e.value, structFieldSorts, selfStructName);
       });
       return `(mk_${smtIdent(expr.structName)} ${args.join(" ")})`;
     }
     case "unary":
-      return expr.op === "!" ? `(not ${exprToSmt(expr.expr)})` : `(- ${exprToSmt(expr.expr)})`;
+      return expr.op === "!" ? `(not ${exprToSmt(expr.expr, structFieldSorts, selfStructName)})` : `(- ${exprToSmt(expr.expr, structFieldSorts, selfStructName)})`;
     case "ternary":
-      return `(ite ${exprToSmt(expr.cond, structFieldSorts)} ${exprToSmt(expr.thenExpr, structFieldSorts)} ${exprToSmt(expr.elseExpr, structFieldSorts)})`;
+      return `(ite ${exprToSmt(expr.cond, structFieldSorts, selfStructName)} ${exprToSmt(expr.thenExpr, structFieldSorts, selfStructName)} ${exprToSmt(expr.elseExpr, structFieldSorts, selfStructName)})`;
     case "quantifier": {
       const iv = smtIdent(expr.iterVar);
       const qKw = expr.op === "forall" ? "forall" : "exists";
@@ -782,11 +821,18 @@ function exprToSmt(expr: Expr, structFieldSorts?: Map<string, Map<string, string
         ">": ">",
         ">=": ">=",
       };
-      if (expr.op === "!=") return `(not (= ${exprToSmt(expr.left)} ${exprToSmt(expr.right)}))`;
+      if (expr.op === "!=") return `(not (= ${exprToSmt(expr.left, structFieldSorts, selfStructName)} ${exprToSmt(expr.right, structFieldSorts, selfStructName)}))`;
       const op = map[expr.op] ?? expr.op;
-      return `(${op} ${exprToSmt(expr.left)} ${exprToSmt(expr.right)})`;
+      return `(${op} ${exprToSmt(expr.left, structFieldSorts, selfStructName)} ${exprToSmt(expr.right, structFieldSorts, selfStructName)})`;
     }
     case "call":
+      if (
+        expr.callee.kind === "ident" &&
+        expr.callee.name.startsWith("__inv_check_") &&
+        expr.args.length === 1
+      ) {
+        return exprToSmt(expr.args[0]!, structFieldSorts, selfStructName);
+      }
       if (
         expr.callee.kind === "ident" &&
         (expr.callee.name === "inState" || expr.callee.name === "in_state") &&

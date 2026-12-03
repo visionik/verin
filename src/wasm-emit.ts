@@ -437,6 +437,7 @@ interface SharedFnMeta {
       id: number;
       name: string;
       byteSize: number;
+      hasSubtypes?: boolean;
       fields: Array<{ name: string; typeName: string; defaultExpr?: Expr; kind: "f" | "b" | "h"; offset: number }>;
     }
   >;
@@ -452,6 +453,7 @@ class StringPool {
   private crcS4Tables = new Map<number, number>();
   private chunks = new ByteWriter(512);
   sharedMeta?: SharedFnMeta;
+  execMode?: ExecutionMode;
   parThunks: Array<{ name: string; body: Uint8Array }> = [];
   aesHelperFuncIdx = -1;
   clmulHelperFuncIdx = -1;
@@ -706,6 +708,7 @@ class FnBuilder {
     id: number;
     name: string;
     byteSize: number;
+    hasSubtypes?: boolean;
     fields: Array<{ name: string; typeName: string; defaultExpr?: Expr; kind: "f" | "b" | "h"; offset: number }>;
   }>();
   private localStructType = new Map<string, string>();
@@ -837,7 +840,7 @@ class FnBuilder {
           return { name: f.name, typeName: f.typeName, defaultExpr: f.defaultExpr, kind, offset };
         });
         const byteSize = (off + 7) & ~7;
-        structDecls.set(st.name, { id, name: st.name, byteSize, fields });
+        structDecls.set(st.name, { id, name: st.name, byteSize, ...(st.hasSubtypes ? { hasSubtypes: true } : {}), fields });
       });
       const fnReturnStruct = new Map<string, string>();
       for (const fn of checked.program.fns) {
@@ -3686,6 +3689,32 @@ class FnBuilder {
       case "assert":
         // Inline `assert` statements only run in `test` blocks (stripped from production .wasm)
         return;
+      case "struct_inv_check": {
+        if (this.pool.execMode === "raw") return;
+        this.emitBoolExpr(stmt.cond);
+        this.emit(OP_I32_EQZ);
+        this.emit(OP_IF, BLOCK_VOID);
+        const errArgs = this.allocI32();
+        this.call(FN.list_new);
+        this.localSet(errArgs);
+        this.localGet(errArgs);
+        this.emitStrHandle(stmt.structName);
+        this.call(FN.list_push);
+        this.emit(OP_DROP);
+        this.localGet(errArgs);
+        this.i32Const(stmt.index + 1);
+        this.call(FN.box_i32);
+        this.call(FN.list_push);
+        this.emit(OP_DROP);
+        this.pushStrPtrLen("builtin");
+        this.pushStrPtrLen("struct_inv_fail");
+        this.localGet(errArgs);
+        this.i32Const(0);
+        this.call(FN.call_host);
+        this.emit(OP_DROP);
+        this.emit(OP_END);
+        return;
+      }
       case "defer": {
         if (this.activeDeferList) {
           const armedLocal = this.allocI32();
@@ -5581,14 +5610,47 @@ class FnBuilder {
           this.i32Const(LM_PTR_MASK);
           this.emit(OP_I32_AND);
           this.localSet(srcPtr);
-          this.i32Const(decl.byteSize);
-          this.call(this.lm.alloc);
-          this.localSet(dstPtr);
-          for (let off = 0; off < decl.byteSize; off += 4) {
-            this.localGet(dstPtr);
+          if (decl.hasSubtypes) {
+            const szL = this.allocI32();
+            const offL = this.allocI32();
             this.localGet(srcPtr);
-            this.emit(OP_I32_LOAD, 0x00, ...uleb(off));
-            this.emit(OP_I32_STORE, 0x00, ...uleb(off));
+            this.emit(OP_I32_LOAD, 0x00, 0x0c);
+            this.localTee(szL);
+            this.call(this.lm.alloc);
+            this.localSet(dstPtr);
+            this.i32Const(0);
+            this.localSet(offL);
+            this.emit(OP_BLOCK, BLOCK_VOID);
+            this.emit(OP_LOOP, BLOCK_VOID);
+            this.localGet(offL);
+            this.localGet(szL);
+            this.emit(OP_I32_GE_S);
+            this.emit(OP_BR_IF, 1);
+            this.localGet(dstPtr);
+            this.localGet(offL);
+            this.emit(OP_I32_ADD);
+            this.localGet(srcPtr);
+            this.localGet(offL);
+            this.emit(OP_I32_ADD);
+            this.emit(OP_I32_LOAD, 0x00, 0x00);
+            this.emit(OP_I32_STORE, 0x00, 0x00);
+            this.localGet(offL);
+            this.i32Const(4);
+            this.emit(OP_I32_ADD);
+            this.localSet(offL);
+            this.emit(OP_BR, 0);
+            this.emit(OP_END);
+            this.emit(OP_END);
+          } else {
+            this.i32Const(decl.byteSize);
+            this.call(this.lm.alloc);
+            this.localSet(dstPtr);
+            for (let off = 0; off < decl.byteSize; off += 4) {
+              this.localGet(dstPtr);
+              this.localGet(srcPtr);
+              this.emit(OP_I32_LOAD, 0x00, ...uleb(off));
+              this.emit(OP_I32_STORE, 0x00, ...uleb(off));
+            }
           }
           for (const f of expr.entries) {
             const fld = decl.fields.find((d) => d.name === f.key);
@@ -6237,6 +6299,15 @@ class FnBuilder {
         return;
       }
       case "call": {
+        if (
+          this.pool.execMode === "raw" &&
+          expr.callee.kind === "ident" &&
+          expr.callee.name.startsWith("__inv_check_") &&
+          expr.args.length === 1
+        ) {
+          this.emitExpr(expr.args[0]!, tryMode);
+          return;
+        }
         // Built-in `inState(stateName)` / `in_state(stateName)` predicate for invariants & eventually!
         if (
           expr.callee.kind === "ident" &&
@@ -9895,6 +9966,7 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
     options.fuelMetering ?? (isRawMode ? "off" : mode === "fast" ? "loops" : "full");
   const { names: numericRootNames, map: numericRootGlobals } = analyzeNumericRootGlobals(checked);
   const pool = new StringPool();
+  pool.execMode = mode;
 
   const types: Array<{ params: number[]; results: number[] }> = [];
   const typeIndex = new Map<string, number>();

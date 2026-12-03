@@ -289,10 +289,14 @@ export interface LiveMachine {
 export class InvariantViolationError extends Error {
   invariantIndex: number;
   state: string;
-  constructor(invariantIndex: number, state: string) {
-    super(`Invariant #${invariantIndex + 1} violated in state '${state}'`);
-    this.invariantIndex = invariantIndex;
-    this.state = state;
+  constructor(invariantIndex: number | string, state: string) {
+    super(
+      typeof invariantIndex === "string"
+        ? invariantIndex
+        : `Invariant #${invariantIndex + 1} violated in state '${state}'`,
+    );
+    this.invariantIndex = typeof invariantIndex === "number" ? invariantIndex : -1;
+    this.state = typeof state === "string" ? state : "";
   }
 }
 
@@ -2289,7 +2293,13 @@ function createRuntime(
     if (ns === "builtin" && fn === "host_ensures_fail") {
       throw new InvariantViolationError(
         `Host function '${args[0]}' violated ensures #${args[1]} (returned ${JSON.stringify(args[2])})`,
-        snapshot,
+        snapshot.state,
+      );
+    }
+    if (ns === "builtin" && fn === "struct_inv_fail") {
+      throw new InvariantViolationError(
+        `Struct '${args[0]}' violated invariant #${args[1]}`,
+        snapshot.state,
       );
     }
     if (ns === "builtin" && fn === "__par_run") {

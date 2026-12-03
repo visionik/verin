@@ -277,6 +277,9 @@ export function analyzeFnPurity(prog: Program): PurityAnalysis {
           case "defer":
             scanStmts(s.body);
             break;
+          case "struct_inv_check":
+            scanExpr(s.cond);
+            break;
           default:
             break;
         }
@@ -987,6 +990,11 @@ function evalBlockCt(stmts: Stmt[], env: Map<string, CtVal>, ctx: CtContext): Ct
         throw new CtReturn(s.value ? evalExprCt(s.value, env, ctx) : null);
       case "expr":
         last = evalExprCt(s.expr, env, ctx);
+        break;
+      case "struct_inv_check":
+        if (!toBool(evalExprCt(s.cond, env, ctx))) {
+          throw new CtEvalError(`Struct '${s.structName}' violated invariant #${s.index + 1}`);
+        }
         break;
       default:
         throw new CtEvalError(`Unsupported statement '${s.kind}' in compile-time const evaluation`);

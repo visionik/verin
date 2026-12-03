@@ -15,6 +15,7 @@ import { getTargetMatchKind, matchArmHasWildcard } from "./target.ts";
 import { parseAndValidateWat } from "./wat.ts";
 import { analyzeFnPurity, astLiteralToCtVal, findImpureInExpr, tryEvalComptimeConst } from "./comptime.ts";
 import { lowerImplProtocols } from "./protocols.ts";
+import { lowerLightOop } from "./light-oop.ts";
 import { ALL_SIMD_TYPES, lowerSimdLayouts, validateSimdProgram } from "./simd.ts";
 import { linkStdlib, pruneUnusedStdFns } from "./std-linker.ts";
 
@@ -300,6 +301,7 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = expandTraits(effectiveProgram, rawProgram.traits ?? [], diagnostics);
   effectiveProgram = lowerCompoundStates(effectiveProgram, diagnostics);
   effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
+  effectiveProgram = lowerLightOop(effectiveProgram, diagnostics);
   effectiveProgram = lowerImplProtocols(effectiveProgram, diagnostics);
   effectiveProgram = linkStdlib(effectiveProgram);
   effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
@@ -971,6 +973,9 @@ export function check(rawProgram: Program): CheckedProgram {
       case "defer":
         for (const s of stmt.body) checkStmt(fromState, s);
         return;
+      case "struct_inv_check":
+        checkExpr(stmt.cond, fromState);
+        return;
       case "return":
         stateHasTransitionOrReturn = true;
         if (stmt.value) checkExpr(stmt.value, fromState);
@@ -1614,6 +1619,9 @@ function collectReferencedVars(stmts: Stmt[], extraExprs: Expr[] = [], out = new
       case "assert":
         walkExpr(s.cond);
         if (s.message) walkExpr(s.message);
+        break;
+      case "struct_inv_check":
+        walkExpr(s.cond);
         break;
       case "return":
         if (s.value) walkExpr(s.value);
@@ -3068,6 +3076,9 @@ function lowerConsts(prog: Program, diagnostics: Diagnostic[]): Program {
         case "assert":
           out.push({ ...s, cond: substExpr(s.cond, shadowed), message: s.message ? substExpr(s.message, shadowed) : undefined });
           break;
+        case "struct_inv_check":
+          out.push({ ...s, cond: substExpr(s.cond, shadowed) });
+          break;
         case "defer":
           out.push({ ...s, body: substStmts(s.body, new Set(shadowed)) });
           break;
@@ -3247,6 +3258,7 @@ function synthesizeFrameCodecs(prog: Program): Program {
           break;
         case "until": scanE(s.cond); break;
         case "assert": scanE(s.cond); scanE(s.message); break;
+        case "struct_inv_check": scanE(s.cond); break;
         case "defer": scanS(s.body); break;
         case "rollback": scanE(s.reason); break;
         case "expr": scanE(s.expr); break;
@@ -4077,6 +4089,10 @@ function lowerBitsets(prog: Program, diagnostics: Diagnostic[]): Program {
             cond: lowerExpr(s.cond, scope),
             message: s.message ? lowerExpr(s.message, scope) : undefined,
           });
+          break;
+        case "struct_inv_check":
+          pending = flushPending(pending, out);
+          out.push({ ...s, cond: lowerExpr(s.cond, scope) });
           break;
         case "defer":
           pending = flushPending(pending, out);

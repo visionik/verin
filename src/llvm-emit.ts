@@ -1179,13 +1179,71 @@ class LlvmFnBuilder {
         default: break;
       }
     };
+    const scanExprAliases = (e: Expr | undefined) => {
+      if (!e) return;
+      switch (e.kind) {
+        case "call": {
+          if (e.callee.kind === "ident") {
+            const abi = this.userFnAbis.get(e.callee.name);
+            if (abi) {
+              for (let ai = 0; ai < e.args.length; ai++) {
+                if (abi.paramAbis[ai] === "mutptr" && e.args[ai]?.kind === "ident") {
+                  this.aliasedLocals.add((e.args[ai] as Extract<Expr, { kind: "ident" }>).name);
+                }
+              }
+            }
+          }
+          scanExprAliases(e.callee);
+          for (const a of e.args) scanExprAliases(a);
+          for (const na of e.namedArgs) scanExprAliases(na.value);
+          break;
+        }
+        case "prop": scanExprAliases(e.object); break;
+        case "index": scanExprAliases(e.object); scanExprAliases(e.index); break;
+        case "binary": scanExprAliases(e.left); scanExprAliases(e.right); break;
+        case "unary": case "try": case "try_propagate": case "spread": scanExprAliases(e.expr); break;
+        case "ternary": scanExprAliases(e.cond); scanExprAliases(e.thenExpr); scanExprAliases(e.elseExpr); break;
+        case "list": for (const it of e.items) scanExprAliases(it); break;
+        case "record": case "struct_lit": for (const en of e.entries) scanExprAliases(en.value); break;
+        case "struct_with": scanExprAliases(e.base); for (const en of e.entries) scanExprAliases(en.value); break;
+        case "string": for (const p of e.parts) if (p.kind === "expr") scanExprAliases(p.expr); break;
+        case "match":
+          scanExprAliases(e.subject);
+          for (const arm of e.arms) { if (arm.guard) scanExprAliases(arm.guard); scanAliases(arm.body); }
+          break;
+        case "transact": case "try_block": case "with_ctx": case "within": case "cd":
+          scanAliases(e.body);
+          break;
+        default: break;
+      }
+    };
     const scanAliases = (ss: Stmt[]) => {
       for (const s of ss) {
-        if (s.kind === "assign" && s.op === "=") {
-          markExprAliased(s.value, s.name);
-        } else if (s.kind === "if") { scanAliases(s.thenBranch); scanAliases(s.elseBranch); }
-        else if (s.kind === "for") { scanAliases(s.body); }
-        else if (s.kind === "match_stmt") { for (const arm of s.arms) scanAliases(arm.body); }
+        if (s.kind === "assign") {
+          if (s.op === "=") markExprAliased(s.value, s.name);
+          scanExprAliases(s.value);
+        } else if (s.kind === "index_assign") {
+          let root: Expr = s.target;
+          while (root.kind === "prop" || root.kind === "index") root = root.object;
+          if (root.kind === "ident") this.aliasedLocals.add(root.name);
+          scanExprAliases(s.target);
+          scanExprAliases(s.index);
+          scanExprAliases(s.value);
+        } else if (s.kind === "expr") {
+          scanExprAliases(s.expr);
+        } else if (s.kind === "return") {
+          scanExprAliases(s.value);
+        } else if (s.kind === "if") {
+          scanExprAliases(s.cond);
+          scanAliases(s.thenBranch);
+          scanAliases(s.elseBranch);
+        } else if (s.kind === "for") {
+          scanExprAliases(s.iterable);
+          scanAliases(s.body);
+        } else if (s.kind === "match_stmt") {
+          scanExprAliases(s.subject);
+          for (const arm of s.arms) scanAliases(arm.body);
+        }
       }
     };
     scanAliases(stmts);
@@ -5054,6 +5112,15 @@ class LlvmFnBuilder {
 
   /** Opt #4: Emit a scalar struct directly as an unboxed LLVM `%VerinValStruct_<Name>` SSA value (zero heap alloc, SROA!). */
   emitScalarStructExpr(expr: Expr, structName: string): string {
+    if (
+      this.ir.mode === "raw" &&
+      expr.kind === "call" &&
+      expr.callee.kind === "ident" &&
+      expr.callee.name.startsWith("__inv_check_") &&
+      expr.args.length === 1
+    ) {
+      return this.emitScalarStructExpr(expr.args[0]!, structName);
+    }
     const layout = this.scalarStructs.get(structName)!;
     if (expr.kind === "struct_lit" && expr.structName === structName) {
       const provided = new Map<string, Expr>();
@@ -8706,6 +8773,9 @@ class LlvmFnBuilder {
       }
       // User-defined `fn` direct typed fastcc call!
       if (this.userFnNames.has(name)) {
+        if (this.ir.mode === "raw" && name.startsWith("__inv_check_") && expr.args.length === 1) {
+          return this.emitExpr(expr.args[0]!);
+        }
         const { reg, retAbi } = this.emitUserFnCallRaw(name, expr);
         if (retAbi === "f64") {
           const b = this.fresh("fnb");
@@ -13801,6 +13871,18 @@ class LlvmFnBuilder {
       case "assert":
       case "defer":
         return;
+      case "struct_inv_check": {
+        if (this.ir.mode === "raw") return;
+        const ok = this.emitBoolExpr(stmt.cond);
+        const failLbl = this.freshLabel("sinv_fail");
+        const okLbl = this.freshLabel("sinv_ok");
+        this.emitTerm(`br i1 ${ok}, label %${okLbl}, label %${failLbl}`);
+        this.label(failLbl);
+        this.emit(`call void @verin_trap_invariant(ptr %m, i32 ${8000 + stmt.index}) cold`);
+        this.emitTerm(`unreachable`);
+        this.label(okLbl);
+        return;
+      }
     }
   }
 

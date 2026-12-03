@@ -68,6 +68,7 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
     lines.push(`abbrev ${leanIdent(bs.name)} := Int`);
     lines.push("");
   }
+  const structsWithInvs = new Set<string>();
   for (const st of checked.program.structs ?? []) {
     lines.push(`structure ${leanIdent(st.name)} where`);
     for (const f of st.fields) {
@@ -77,6 +78,14 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
     }
     lines.push("  deriving Repr, DecidableEq");
     lines.push("");
+    if (st.invariants && st.invariants.length > 0) {
+      structsWithInvs.add(st.name);
+      const selfEnv = new Map<string, string>([["self", "self"]]);
+      const invProp = st.invariants.map((inv) => exprToLeanProp(inv, undefined, stringVars, selfEnv)).join(" ∧ ");
+      lines.push(`def ${leanIdent(st.name)}_invariant (self : ${leanIdent(st.name)}) : Prop :=`);
+      lines.push(`  ${invProp}`);
+      lines.push("");
+    }
   }
 
   // 1. State inductive
@@ -116,9 +125,16 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   } else {
     for (const v of userVars) {
       const ty = inferLeanType(v.init, v.typeName);
+      const rawInit =
+        v.init.kind === "call" &&
+        v.init.callee.kind === "ident" &&
+        v.init.callee.name.startsWith("__inv_check_") &&
+        v.init.args.length === 1
+          ? v.init.args[0]!
+          : v.init;
       const initStr =
-        v.init.kind === "int" || v.init.kind === "float" || v.init.kind === "bool" || v.init.kind === "string" || v.init.kind === "struct_lit"
-          ? exprToLean(v.init, false, undefined, stringVars)
+        rawInit.kind === "int" || rawInit.kind === "float" || rawInit.kind === "bool" || rawInit.kind === "string" || rawInit.kind === "struct_lit"
+          ? exprToLean(rawInit, false, undefined, stringVars)
           : leanDefaultForType(ty);
       lines.push(`  ${leanIdent(v.name)} : ${ty} := ${initStr}`);
     }
@@ -233,12 +249,27 @@ export function emitLean4(checked: CheckedProgram, moduleName = "VerinModel"): s
   lines.push("  | _, _ => ms");
   lines.push("");
 
-  // 6. Safety Invariant (`invariant` + `ensure`)
+  // 6. Safety Invariant (`invariant` + `ensure` + struct invariants on durable struct vars)
   const safetyProps = [...checked.program.invariants, ...checked.program.ensures];
-  const safetyExpr =
-    safetyProps.length === 0
-      ? "True"
-      : safetyProps.map((e) => exprToLeanProp(e, viewNames, stringVars)).join(" ∧ ");
+  const safetyTerms: string[] = safetyProps.map((e) => exprToLeanProp(e, viewNames, stringVars));
+  for (const v of userVars) {
+    const rawT = v.typeName?.replace(/\?$/, "").trim();
+    const sName =
+      rawT && structsWithInvs.has(rawT)
+        ? rawT
+        : v.init.kind === "struct_lit" && structsWithInvs.has(v.init.structName)
+          ? v.init.structName
+          : v.init.kind === "call" &&
+              v.init.callee.kind === "ident" &&
+              v.init.callee.name.startsWith("__inv_check_") &&
+              structsWithInvs.has(v.init.callee.name.slice(12))
+            ? v.init.callee.name.slice(12)
+            : undefined;
+    if (sName) {
+      safetyTerms.push(`${leanIdent(sName)}_invariant ms.ctx.${leanIdent(v.name)}`);
+    }
+  }
+  const safetyExpr = safetyTerms.length === 0 ? "True" : safetyTerms.join(" ∧ ");
   lines.push(`def safetyInvariant (ms : MachineState) : Prop :=`);
   lines.push(`  ${safetyExpr}`);
   lines.push("");
@@ -298,9 +329,16 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
     lines.push(`\\* bitset ${bs.name}${bs.backingType ? ` : ${bs.backingType}` : ""}: ${legend}; ALL=${bs.allMask}`);
     lines.push(`${sanitizeIdent(bs.name)} == 0..${bs.allMask}`);
   }
+  const tlaStructsWithInvs = new Set<string>();
   for (const st of checked.program.structs ?? []) {
     const fs = st.fields.map((f) => `${sanitizeIdent(f.name)} : ${tlaDomainForType(f.typeName)}`).join(", ");
     lines.push(`${sanitizeIdent(st.name)} == [ ${fs} ]`);
+    if (st.invariants && st.invariants.length > 0) {
+      tlaStructsWithInvs.add(st.name);
+      const selfEnv = new Map<string, string>([["self", "self"]]);
+      const invTla = st.invariants.map((inv) => `(${exprToTla(inv, stringVars, selfEnv)})`).join(" /\\ ");
+      lines.push(`${sanitizeIdent(st.name)}_Invariant(self) == ${invTla}`);
+    }
   }
   if ((checked.program.enums?.length ?? 0) > 0 || (checked.program.bitsets?.length ?? 0) > 0 || (checked.program.structs?.length ?? 0) > 0) {
     lines.push("");
@@ -398,9 +436,27 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
 
   // SafetyInv
   const safety = [...checked.program.invariants, ...checked.program.ensures];
+  const tlaSafetyTerms = safety.map((s) => exprToTla(s, stringVars));
+  for (const v of userVars) {
+    const rawT = v.typeName?.replace(/\?$/, "").trim();
+    const sName =
+      rawT && tlaStructsWithInvs.has(rawT)
+        ? rawT
+        : v.init.kind === "struct_lit" && tlaStructsWithInvs.has(v.init.structName)
+          ? v.init.structName
+          : v.init.kind === "call" &&
+              v.init.callee.kind === "ident" &&
+              v.init.callee.name.startsWith("__inv_check_") &&
+              tlaStructsWithInvs.has(v.init.callee.name.slice(12))
+            ? v.init.callee.name.slice(12)
+            : undefined;
+    if (sName) {
+      tlaSafetyTerms.push(`${sanitizeIdent(sName)}_Invariant(${sanitizeIdent(v.name)})`);
+    }
+  }
   lines.push("SafetyInv ==");
-  if (safety.length === 0) lines.push("  TRUE");
-  else for (const s of safety) lines.push(`  /\\ ${exprToTla(s, stringVars)}`);
+  if (tlaSafetyTerms.length === 0) lines.push("  TRUE");
+  else for (const s of tlaSafetyTerms) lines.push(`  /\\ ${s}`);
   lines.push("");
 
   // Liveness
@@ -622,6 +678,9 @@ function exprToLean(
         if (expr.callee.prop === "bor") return `(Int.ofNat (Int.toNat ${a} ||| Int.toNat ${b}))`;
       }
       if (expr.callee.kind === "ident") {
+        if (expr.callee.name.startsWith("__inv_check_") && expr.args.length === 1) {
+          return exprToLean(expr.args[0]!, useCtx, viewNames, stringVars, paramEnv);
+        }
         const sti = getSimdTypeInfo(expr.callee.name);
         if (sti) {
           const vals = expr.args.map((a) => exprToLean(a, useCtx, viewNames, stringVars, paramEnv)).join(", ");
@@ -913,6 +972,9 @@ function exprToTla(expr: Expr, stringVars?: Set<string>, paramEnv?: Map<string, 
         if (expr.callee.prop === "bor" && b.kind === "int") return tlaBitOrConst(a, Math.trunc(b.value));
       }
       if (expr.callee.kind === "ident") {
+        if (expr.callee.name.startsWith("__inv_check_") && expr.args.length === 1) {
+          return exprToTla(expr.args[0]!, stringVars, paramEnv);
+        }
         const sti = getSimdTypeInfo(expr.callee.name);
         if (sti) {
           const vals = expr.args.map((a) => exprToTla(a, stringVars, paramEnv)).join(", ");
