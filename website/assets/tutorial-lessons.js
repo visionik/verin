@@ -17,6 +17,24 @@ export const TUTORIAL_CHAPTERS = [
     title: "Hello, World & Code Mode",
     badge: "Basics",
     summary: "Start from zero: write to the PTY terminal, learn Verin's 5 Laws, functions, data pipelines, loops, and pattern matching.",
+    concepts: [
+      {
+        term: "Capabilities (`use pty`, `use fs`, `use web`)",
+        tag: "Before Cell 1.1",
+        what: "A **capability** is an explicit permission to interact with the outside world: printing to a terminal (`pty`), reading files (`fs`), calling HTTP APIs (`web`), running shell commands (`sh`), or reading the clock (`clock`). By default, a Verin file has **zero capabilities** and can only compute values from its inputs.",
+        why: "In Python, JavaScript, or C, any function or dependency inherits all permissions of the process and can silently read files or open network connections. That is risky when running third-party scripts or AI-generated code.",
+        how: "Declare every capability a file needs at the top (`use pty`, `use fs, pty`). The compiler records that exact list inside the compiled `.wasm` manifest so the host checks permissions before executing the first instruction.",
+        wow: "Even `Hello, world!` declares `use pty`. Reviewers and hosts never have to guess what a module can touch: if `use web` is absent, the compiled module cannot make a network request.",
+      },
+      {
+        term: "Side Effects & `pure fn`",
+        tag: "Before Cell 1.3",
+        what: "A **side effect** is anything a function does besides computing and returning a result from its arguments, such as printing to `pty`, reading or writing files (`fs`), calling the network (`web`), reading the clock, or modifying outside variables. A **pure function** has **zero side effects** and uses **zero capabilities**: same inputs always produce the exact same output.",
+        why: "Even when a file declares `use pty` or `use fs` at the top, you want to know which functions inside that file are strictly deterministic math/data helpers versus which ones actually perform I/O or touch external state.",
+        how: "Verin's compiler already infers purity automatically for every `fn`. Writing `pure fn` turns that into an explicit **compiler-enforced guarantee** on that function: if anyone later adds `pty.writeln(...)`, a capability call, or an outer-state mutation inside it, the compiler rejects the build at that line.",
+        wow: "File-level `use` restricts what the whole module can touch, while `pure fn` locks down individual functions so neither a human nor an AI agent can accidentally sneak I/O or nondeterminism into core logic. Pure functions can also evaluate at compile time (`const`) and run inside `view`s and `invariant`s.",
+      },
+    ],
     cells: [
       {
         id: "hello-world",
@@ -49,8 +67,8 @@ return { name: name, year: year, score: score, passedCheck: passedCheck }`,
       {
         id: "fns-and-pipes",
         title: "1.3 Pure Functions, Helper `fn`s & Data Pipelines (`|`)",
-        prose: "Use `pure fn` when you want the compiler to guarantee zero side effects and zero capabilities (`double` below), and regular `fn` when a helper uses a capability like `pty` (`logJob` below). Pipe data left-to-right with `|`, using `.` for the current item in `where(.ms > 20)`, `sort(-.ms)`, and `take(2)`.",
-        tryNext: "Change `where(.ms > 20)` to `where(.ms > 5)` or `take(2)` to `take(4)` to see the pipeline update live.",
+        prose: "Mark calculation helpers with `pure fn` (`double` below) when you want the compiler to enforce zero side effects and zero capability calls, and use regular `fn` (`logJob` below) when a helper uses a capability like `pty`. Pipe data left-to-right with `|`, using `.` for the current item in `where(.ms > 20)`, `sort(-.ms)`, and `take(2)`.",
+        tryNext: "Try adding `pty.writeln(\"hi\")` inside `pure fn double` to see the compiler reject the side effect, or change `where(.ms > 20)` to `where(.ms > 5)`.",
         source: `use pty
 
 pure fn double(x: int): int {
