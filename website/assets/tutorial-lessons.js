@@ -473,7 +473,7 @@ final state closed`,
       {
         term: "Algebraic Data Types (Payload `enum`s / Sum Types)",
         tag: "Before Cell 5.2",
-        what: "An algebraic data type (also called a **sum type** or **tagged union**) lets one type represent a fixed set of distinct cases where each case carries its own typed fields. For example, a `Payment` is strictly one of `Pending`, `Approved(txId, cents)`, or `Declined(reason, retryable)`.",
+        what: "The name comes from simple **algebra** (`*` and `+`): an `object`/`struct` is a **product type** (fields exist together as A **AND** B, multiplying possibilities), while a payload `enum` is a **sum type** (a value is **EITHER** case A **OR** case B **OR** case C, adding the possibilities together, never two at once). For example, a `Payment` is strictly one of `Pending`, `Approved(txId, cents)`, or `Declined(reason, retryable)`.",
         why: "Without payload enums, code often stuffs every case into one flat object full of optional fields (`{ status, txId?, cents?, reason?, retryable? }`), making illegal combinations easy to build and new cases easy to forget in `if`/`else` chains.",
         how: "Declare `enum Payment { Pending, Approved(txId: str, cents: int), Declined(reason: str, retryable: bool) }`, construct values with `Payment.Approved(...)`, and branch cleanly with `match` using `.Variant(...)` shorthand.",
         wow: "The compiler enforces **exhaustive `match`**: if you add a new variant like `Refunded(txId: str)` later, every `match` that forgets `.Refunded` fails at compile time. Payload enums compile to compact tagged memory with zero class hierarchies.",
