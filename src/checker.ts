@@ -18,6 +18,7 @@ import { lowerImplProtocols } from "./protocols.ts";
 import { lowerLightOop } from "./light-oop.ts";
 import { ALL_SIMD_TYPES, lowerSimdLayouts, validateSimdProgram } from "./simd.ts";
 import { linkStdlib, pruneUnusedStdFns } from "./std-linker.ts";
+import { analyzeAndLowerGpu, type GpuProgramMeta } from "./gpu.ts";
 
 export interface Diagnostic {
   severity: "error" | "warning";
@@ -115,6 +116,7 @@ export interface CheckedProgram {
   implicitTerminalState?: string;
   manifest: CapabilityManifest;
   symbols: SymbolIndex;
+  gpuMeta?: GpuProgramMeta;
   diagnostics: Diagnostic[];
 }
 
@@ -310,6 +312,9 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = synthesizeFrameCodecs(effectiveProgram);
   effectiveProgram = lowerBitsets(effectiveProgram, diagnostics);
   effectiveProgram = lowerSimdLayouts(effectiveProgram);
+  const gpuResult = analyzeAndLowerGpu(effectiveProgram, diagnostics);
+  effectiveProgram = gpuResult.program;
+  const gpuMeta = gpuResult.meta;
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({
@@ -1089,6 +1094,7 @@ export function check(rawProgram: Program): CheckedProgram {
       return;
     }
     const iterVar = stmt.iterVar;
+    const iterAliases = new Set<string>([iterVar]);
     const loopLocals = new Set<string>([iterVar]);
     // Track bounded inner loop vars: varName -> upperBound (when `for j in 0..K` with constant integer K > 0)
     const innerBound = new Map<string, number>();
@@ -1113,7 +1119,7 @@ export function check(rawProgram: Program): CheckedProgram {
       return null;
     };
 
-    const isIterVar = (e: Expr): boolean => e.kind === "ident" && e.name === iterVar;
+    const isIterVar = (e: Expr): boolean => e.kind === "ident" && iterAliases.has(e.name);
 
     // Classify an index expression relative to `iterVar`.
     // Returns a disjointness pattern key if provably injective across distinct `iterVar` values, or null.
@@ -1183,7 +1189,7 @@ export function check(rawProgram: Program): CheckedProgram {
             const decl = fnByName.get(cname);
             if (decl) {
               for (let pi = 0; pi < decl.params.length && pi < e.args.length; pi++) {
-                if (decl.params[pi]?.isVar) {
+                if (decl.params[pi]?.mutable) {
                   const r = rootIdentOf(e.args[pi]!);
                   if (r && !locals.has(r) && outerVars.has(r)) {
                     diagnostics.push({
@@ -1316,7 +1322,11 @@ export function check(rawProgram: Program): CheckedProgram {
               } else {
                 // First assignment introduces a loop-body local
                 locals.add(s.name);
+                if (s.op === "=" && isIterVar(s.value)) iterAliases.add(s.name);
               }
+            } else if (iterAliases.has(s.name)) {
+              // Mutated alias is no longer equal to iterVar
+              iterAliases.delete(s.name);
             }
             break;
           case "index_assign": {
@@ -2493,6 +2503,7 @@ export function check(rawProgram: Program): CheckedProgram {
     implicitTerminalState,
     manifest,
     symbols,
+    ...(gpuMeta.kernels.length > 0 || gpuMeta.dispatches.length > 0 || gpuMeta.batchCount > 0 ? { gpuMeta } : {}),
     diagnostics: dedupedDiagnostics,
   };
 }

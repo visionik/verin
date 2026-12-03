@@ -60,6 +60,7 @@ import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } fr
 import { StreamHandle, StreamTap, type StreamStats } from "./stream.ts";
 import { verifyWasm, emitSmtLib, formatVerifyExplanation, type VerifyOptions, type VerifyResult, type CounterexampleStep } from "./verify.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
+import { emitAmdgpuIr, emitGpuFormalProofs, emitNvptxIr, emitWgsl } from "./gpu.ts";
 import { handleMcpJsonRpc, startMcpHttpServer, startMcpStdioServer, type McpGuardStats, type McpServerOptions } from "./mcp-server.ts";
 export type { McpGuardStats, McpServerOptions };
 import {
@@ -235,6 +236,10 @@ export {
   emitSmtLib,
   emitLean4,
   emitTlaPlus,
+  emitWgsl,
+  emitNvptxIr,
+  emitAmdgpuIr,
+  emitGpuFormalProofs,
   encodeFrame,
   decodeFrame,
   compileGrammar,

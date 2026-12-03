@@ -104,6 +104,8 @@ const ENGINE_FILES = [
   "comptime.ts",
   "protocols.ts",
   "light-oop.ts",
+  "generics.ts",
+  "gpu.ts",
   "checker.ts",
   "typecheck.ts",
   "policy.ts",

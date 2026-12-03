@@ -542,6 +542,50 @@ class Parser {
         pendingDoc = undefined;
         if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "fn", name: d.name, span: d.span });
         prog.fns.push(d);
+      } else if (
+        this.isKeyword("kernel") &&
+        (this.isKeyword("fn", 1) || this.peek(1).kind === "(")
+      ) {
+        const kSpan = this.advance().span;
+        let tileSize: [number, number, number] | undefined;
+        if (this.check("(")) {
+          this.advance(); // '('
+          this.skipNewlines();
+          if (this.isKeyword("tile")) {
+            this.advance();
+            this.expect(":");
+          }
+          const dims: number[] = [];
+          const first = this.expect("int");
+          dims.push(Number(first.value));
+          while (this.peek().kind === "ident" && this.peek().value.startsWith("x")) {
+            const xTok = this.advance().value;
+            const parts = xTok.slice(1).split("x").filter(Boolean);
+            if (parts.length === 0) {
+              dims.push(Number(this.expect("int").value));
+            } else {
+              for (const p of parts) {
+                const n = Number(p);
+                if (!Number.isInteger(n) || n <= 0) {
+                  throw new ParseError(`Invalid tile dimension '${xTok}' in kernel(...)`, kSpan);
+                }
+                dims.push(n);
+              }
+            }
+          }
+          this.skipNewlines();
+          this.expect(")");
+          tileSize = [dims[0] ?? 64, dims[1] ?? 1, dims[2] ?? 1];
+        }
+        const d = this.parseFnDecl(!stopAtBrace);
+        d.isKernel = true;
+        d.isPure = true;
+        if (tileSize) d.tileSize = tileSize;
+        d.span = kSpan;
+        d.doc = pendingDoc;
+        pendingDoc = undefined;
+        if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "fn", name: d.name, span: d.span });
+        prog.fns.push(d);
       } else if (this.isKeyword("host") && this.isKeyword("fn", 1)) {
         const d = this.parseHostFnDecl();
         d.doc = pendingDoc;
@@ -3142,6 +3186,51 @@ class Parser {
       };
     }
 
+    if (this.isKeyword("shared") && this.peek(1).kind === "ident" && this.peek(2).kind === "=") {
+      this.advance(); // 'shared'
+      const name = this.expect("ident").value;
+      this.expect("=");
+      const elemType = this.expect("ident").value;
+      this.expect("[");
+      const szTok = this.expect("int");
+      this.expect("]");
+      return { kind: "shared_decl", name, elemType, size: Number(szTok.value), span: t.span };
+    }
+
+    if (
+      this.isKeyword("gpu") &&
+      this.peek(1).kind === "." &&
+      this.peek(2).kind === "ident" &&
+      this.peek(2).value === "batch" &&
+      this.peek(3).kind === "("
+    ) {
+      this.advance(); // 'gpu'
+      this.advance(); // '.'
+      this.advance(); // 'batch'
+      this.expect("(");
+      const vars: Array<{ name: string; isVar: boolean }> = [];
+      this.skipNewlines();
+      while (!this.check(")") && !this.check("eof")) {
+        let isVar = false;
+        if (this.isKeyword("var")) {
+          this.advance();
+          isVar = true;
+        }
+        const vName = this.expect("ident").value;
+        vars.push({ name: vName, isVar });
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect(")");
+      const body = this.parseBlock();
+      return { kind: "gpu_batch", vars, body, span: t.span };
+    }
+
     if (this.isKeyword("parallel") && this.isKeyword("for", 1)) {
       this.advance();
       this.advance();
@@ -3849,6 +3938,18 @@ class Parser {
       this.skipNewlines();
       const inner = this.parseExpr();
       this.skipNewlines();
+      if (this.check(",")) {
+        const items: Expr[] = [inner];
+        while (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+          if (this.check(")")) break;
+          items.push(this.parseExpr());
+          this.skipNewlines();
+        }
+        this.expect(")");
+        return { kind: "tuple", items, span: t.span };
+      }
       this.expect(")");
       return inner;
     }

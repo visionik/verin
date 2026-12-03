@@ -43,6 +43,10 @@ export interface FnDecl {
   isPure?: boolean;
   /** True when `pure` was explicitly written on this declaration (used to check omitted-sig impl bodies). */
   explicitPure?: boolean;
+  /** True for `kernel fn` / `kernel(tile: WxH) fn` portable verified GPU kernels (#26). */
+  isKernel?: boolean;
+  /** Workgroup tile dimensions [x, y, z] for `kernel(tile: ...)` (default [64, 1, 1]). */
+  tileSize?: [number, number, number];
   /** True for body-less public signatures fulfilled inside a unit's `impl { ... }` block. */
   isBodyless?: boolean;
   /** True for TP7 omitted-signature impl bodies (`fn Store.get.cost { ... }`) inheriting signature from `interface { ... }`. */
@@ -588,6 +592,8 @@ export type Stmt =
   | { kind: "continue"; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
   | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; isParallel?: boolean; noFuelHoist?: boolean; span: Span }
+  | { kind: "shared_decl"; name: string; elemType: string; size: number; span: Span }
+  | { kind: "gpu_batch"; vars: Array<{ name: string; isVar: boolean }>; body: Stmt[]; span: Span }
   | { kind: "with_scope"; target: Expr; body: Stmt[]; span: Span }
   | { kind: "struct_inv_check"; structName: string; index: number; cond: Expr; span: Span }
   | { kind: "expr"; expr: Expr; span: Span };
