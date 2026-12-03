@@ -30,6 +30,7 @@ import type {
   UnitExportTable,
   ViewDecl,
 } from "./ast.ts";
+import { monomorphizeGenerics, splitGenericArgs } from "./generics.ts";
 
 export interface LightOopDiagnostic {
   severity: "error" | "warning";
@@ -85,6 +86,15 @@ function splitTypeModifiers(typeName: string): { prefix: string; base: string; s
 function rewriteTypeName(typeName: string | undefined, mapBase: (base: string) => string): string | undefined {
   if (!typeName) return typeName;
   const { prefix, base, suffix } = splitTypeModifiers(typeName);
+  const openIdx = base.indexOf("[");
+  if (openIdx > 0 && base.endsWith("]")) {
+    const outer = base.slice(0, openIdx).trim();
+    const inner = base.slice(openIdx + 1, -1).trim();
+    const mappedOuter = mapBase(outer);
+    const mappedArgs = splitGenericArgs(inner).map((a) => rewriteTypeName(a, mapBase) ?? a);
+    const rebuilt = `${mappedOuter}[${mappedArgs.join(", ")}]`;
+    return rebuilt === base ? typeName : `${prefix}${rebuilt}${suffix}`;
+  }
   const mapped = mapBase(base);
   return mapped === base ? typeName : `${prefix}${mapped}${suffix}`;
 }
@@ -754,17 +764,20 @@ function resolveUnitExportsInProgram(
         const rest = e.structName.slice(dot + 1);
         const ex = unitExports[ns];
         if (ex) {
-          if (ex.publicStructs[rest]) {
+          const bIdx = rest.indexOf("[");
+          const baseRest = bIdx > 0 ? rest.slice(0, bIdx) : rest;
+          const restSuffix = bIdx > 0 ? rest.slice(bIdx) : "";
+          if (ex.publicStructs[baseRest]) {
             return {
               ...e,
-              structName: ex.publicStructs[rest]!,
+              structName: `${ex.publicStructs[baseRest]!}${restSuffix}`,
               entries: e.entries.map((en) => ({ ...en, value: mapExpr(en.value, resolveHooks) })),
             };
           }
-          if (ex.privateNames.includes(rest)) {
+          if (ex.privateNames.includes(baseRest)) {
             diagnostics.push({
               severity: "error",
-              message: `Cannot construct private struct '${rest}' of unit '${ex.unitName}'`,
+              message: `Cannot construct private struct '${baseRest}' of unit '${ex.unitName}'`,
               span: e.span,
             });
           }
@@ -798,14 +811,20 @@ function resolveUnitExportsInProgram(
             namedArgs: newNamed,
           };
         }
-        // 2. Public struct static method or payload enum constructor: `store.Store.new(...)` or `billing.Payment.Authorized(...)`
-        if (parts.length >= 3 && (ex.publicStructs[parts[1]!] || ex.publicEnums[parts[1]!])) {
-          const canonTarget = ex.publicStructs[parts[1]!] ?? ex.publicEnums[parts[1]!]!;
-          let callee: Expr = { kind: "ident", name: canonTarget, span: e.callee.span };
-          for (let k = 2; k < parts.length; k++) {
-            callee = { kind: "prop", object: callee, prop: parts[k]!, span: e.callee.span };
+        // 2. Public struct static method or payload enum constructor: `store.Store.new(...)`, `ds.RingBuf[f32].new(...)`, `billing.Payment.Authorized(...)`
+        if (parts.length >= 3) {
+          const p1 = parts[1]!;
+          const bIdx = p1.indexOf("[");
+          const baseP1 = bIdx > 0 ? p1.slice(0, bIdx) : p1;
+          const suffixP1 = bIdx > 0 ? p1.slice(bIdx) : "";
+          if (ex.publicStructs[baseP1] || ex.publicEnums[baseP1]) {
+            const canonTarget = `${ex.publicStructs[baseP1] ?? ex.publicEnums[baseP1]!}${suffixP1}`;
+            let callee: Expr = { kind: "ident", name: canonTarget, span: e.callee.span };
+            for (let k = 2; k < parts.length; k++) {
+              callee = { kind: "prop", object: callee, prop: parts[k]!, span: e.callee.span };
+            }
+            return { ...e, callee, args: newArgs, namedArgs: newNamed };
           }
-          return { ...e, callee, args: newArgs, namedArgs: newNamed };
         }
         // 3. Private symbol access error
         if (ex.privateNames.includes(rest) || ex.privateNames.includes(parts[1]!)) {
@@ -1380,6 +1399,9 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     prog = expandUnitWithScopes(prog, prog.unitExports, diagnostics, rootUnitId);
     prog = resolveUnitExportsInProgram(prog, prog.unitExports, diagnostics, rootUnitId);
   }
+
+  // 1b. Compile-time monomorphization of bracket-free generics `[T]` (#32)
+  prog = monomorphizeGenerics(prog, diagnostics);
 
   // Fast exit if the program uses none of the TP7-slim features
   const hasStructs = (prog.structs?.length ?? 0) > 0;

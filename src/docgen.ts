@@ -313,13 +313,19 @@ function oneLine(doc?: string): string {
   return doc.split("\n")[0].replace(/\|/g, "\\|").trim() || "—";
 }
 
+function formatGenericParams(typeParams?: Array<{ name: string; constType?: string }>): string {
+  if (!typeParams || typeParams.length === 0) return "";
+  return `[${typeParams.map((p) => (p.constType ? `${p.name}: ${p.constType}` : p.name)).join(", ")}]`;
+}
+
 function formatFnSignature(fn: FnDecl): string {
   const prefix = fn.isPure ? "pure fn" : "fn";
+  const tp = formatGenericParams(fn.typeParams);
   const params = fn.params
     .map((p) => `${p.mutable ? "var " : ""}${p.name}${p.typeName ? `: ${p.typeName}` : ""}${p.defaultExpr ? " = ..." : ""}`)
     .join(", ");
   const ret = fn.returnType ? `: ${fn.returnType}` : "";
-  return `${prefix} ${fn.name}(${params})${ret}`;
+  return `${prefix} ${fn.name}${tp}(${params})${ret}`;
 }
 
 export interface InterfaceSummaryData {
@@ -390,7 +396,7 @@ export function extractInterfaceData(source: string, fileLabel?: string): Interf
       ...(firstLine(c.doc) ? { doc: firstLine(c.doc) } : {}),
     })),
     enums: (prog.enums ?? []).map((e) => ({
-      name: e.name,
+      name: `${e.name}${formatGenericParams(e.typeParams)}`,
       variants: e.variants.map((v) =>
         v.fields && v.fields.length > 0
           ? `${v.name}(${v.fields.map((f) => `${f.name}: ${f.typeName}`).join(", ")})`
@@ -405,7 +411,7 @@ export function extractInterfaceData(source: string, fileLabel?: string): Interf
       ...(firstLine(b.doc) ? { doc: firstLine(b.doc) } : {}),
     })),
     structs: (prog.structs ?? []).map((st) => ({
-      name: st.name,
+      name: `${st.name}${formatGenericParams(st.typeParams)}`,
       ...(st.parent ? { parent: st.parent } : {}),
       ...(firstLine(st.doc) ? { doc: firstLine(st.doc) } : {}),
       fields: st.fields.map((f) => ({

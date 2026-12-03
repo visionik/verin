@@ -25,9 +25,17 @@ export interface ImportDecl {
   span: Span;
 }
 
+export interface GenericParam {
+  name: string;
+  /** Set for compile-time const size/integer parameters, e.g. `rows: int`. */
+  constType?: string;
+  span: Span;
+}
+
 export interface FnDecl {
   doc?: string;
   name: string;
+  typeParams?: GenericParam[];
   params: Param[];
   returnType?: string;
   body: Stmt[];
@@ -159,6 +167,7 @@ export interface EnumVariantDecl {
 export interface EnumDecl {
   doc?: string;
   name: string;
+  typeParams?: GenericParam[];
   backingType?: string;
   variants: EnumVariantDecl[];
   /** True when at least one variant carries typed payload fields (algebraic tagged union). */
@@ -197,6 +206,7 @@ export interface StructFieldDecl {
 export interface StructDecl {
   doc?: string;
   name: string;
+  typeParams?: GenericParam[];
   parent?: string;
   fields: StructFieldDecl[];
   methods?: FnDecl[];
@@ -618,7 +628,7 @@ export type Expr =
     }
   | { kind: "prop"; object: Expr; prop: string; span: Span }
   | { kind: "index"; object: Expr; index: Expr; span: Span }
-  | { kind: "call"; callee: Expr; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; span: Span }
+  | { kind: "call"; callee: Expr; typeArgs?: string[]; args: Expr[]; namedArgs: Array<{ name: string; value: Expr }>; span: Span }
   | { kind: "shell"; parts: ShellPart[]; span: Span }
   | { kind: "cd"; dir: Expr; body: Stmt[]; span: Span }
   | { kind: "transact"; mode: "transact" | "sandbox"; body: Stmt[]; span: Span }
