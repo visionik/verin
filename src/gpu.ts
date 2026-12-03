@@ -1368,6 +1368,14 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
       case "ternary":
         return `select(${emitExprWgsl(e.elseExpr)}, ${emitExprWgsl(e.thenExpr)}, ${emitExprWgsl(e.cond)})`;
       case "call": {
+        if (e.callee.kind === "prop" && e.callee.prop === "u" && e.callee.object.kind === "prop" && e.callee.object.prop === "shr" && e.args.length === 1) {
+          return `(${emitExprWgsl(e.callee.object.object)} >> u32(${emitExprWgsl(e.args[0]!)}))`;
+        }
+        if (e.callee.kind === "prop" && e.args.length === 1) {
+          const bwMap: Record<string, string> = { and: "&", or: "|", xor: "^", shl: "<<", shr: ">>", wrappingMul: "*", wrappingAdd: "+" };
+          const op = bwMap[e.callee.prop];
+          if (op) return `(${emitExprWgsl(e.callee.object)} ${op} ${emitExprWgsl(e.args[0]!)})`;
+        }
         const fnName =
           e.callee.kind === "ident"
             ? e.callee.name

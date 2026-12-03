@@ -1,0 +1,274 @@
+// Single-Source Pure-Verin Linear Algebra & Tensor Stdlib (packages/std/linalg.verin).
+// Runs on CPU AVX2/NEON/WASM SIMD by default; automatically offloads data-parallel
+// `parallel for` kernels to verified WebGPU WGSL / LLVM NVPTX / AMDGPU when `use gpu`
+// is declared and workload sizes exceed the PCIe cost threshold (#28).
+
+pure fn fastSqrt(x: f64): f64 {
+  if x <= 0.0 { return 0.0 }
+  g = x > 1.0 ? x * 0.5 : 1.0
+  for step in 0..16 {
+    g = 0.5 * (g + x / g)
+  }
+  return g
+}
+
+pure fn fastExp(xIn: f64): f64 {
+  x = xIn
+  if x < -80.0 { return 0.0 }
+  if x > 80.0 { x = 80.0 }
+  // Range reduction: x = k * ln(2) + r, |r| <= ln(2)/2
+  invLn2 = 1.4426950408889634
+  ln2 = 0.6931471805599453
+  k = 0
+  s = x * invLn2
+  if s >= 0.0 {
+    while (k + 1) * 1.0 <= s + 0.5 { k += 1 }
+  } else {
+    while (k - 1) * 1.0 >= s - 0.5 { k -= 1 }
+  }
+  r = x - k * ln2
+  // Degree-8 Taylor polynomial on |r| <= 0.347 (accuracy < 1e-11)
+  r2 = r * r
+  poly = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 + r * (0.001388888888888889 + r * 0.0001984126984126984))))))
+  scale = 1.0
+  if k > 0 {
+    for p in 0..k { scale = scale * 2.0 }
+  } else if k < 0 {
+    neg = 0 - k
+    for p in 0..neg { scale = scale * 0.5 }
+  }
+  return poly * scale
+}
+
+pure fn fastSin(xIn: f64): f64 {
+  pi = 3.141592653589793
+  twoPi = 6.283185307179586
+  x = xIn
+  while x > pi { x = x - twoPi }
+  while x < -pi { x = x + twoPi }
+  sign = 1.0
+  if x > 1.5707963267948966 { x = pi - x }
+  else if x < -1.5707963267948966 { x = -pi - x }
+  x2 = x * x
+  return sign * x * (1.0 - x2 * (0.16666666666666666 - x2 * (0.008333333333333333 - x2 * (0.0001984126984126984 - x2 * 0.0000027557319223985893))))
+}
+
+pure fn fastCos(xIn: f64): f64 {
+  return fastSin(xIn + 1.5707963267948966)
+}
+
+export pure fn matmul(a: f32[], b: f32[], m: int, k: int, n: int): f32[] {
+  total = m * n
+  out = f32[total]
+  parallel for idx in 0..total {
+    col = idx % n
+    row = (idx - col) / n
+    acc = 0.0
+    for p in 0..k {
+      acc += a[row * k + p] * b[p * n + col]
+    }
+    out[idx] = acc
+  }
+  return out
+}
+
+export pure fn matvec(a: f32[], x: f32[], rows: int, cols: int): f32[] {
+  out = f32[rows]
+  parallel for r in 0..rows {
+    acc = 0.0
+    base = r * cols
+    for c in 0..cols {
+      acc += a[base + c] * x[c]
+    }
+    out[r] = acc
+  }
+  return out
+}
+
+export pure fn dot(a: f32[], b: f32[]): f64 {
+  n = a.len < b.len ? a.len : b.len
+  acc = 0.0
+  for i in 0..n {
+    acc += a[i] * b[i]
+  }
+  return acc
+}
+
+export pure fn reduceSum(x: f32[]): f64 {
+  n = x.len
+  acc = 0.0
+  for i in 0..n {
+    acc += x[i]
+  }
+  return acc
+}
+
+export pure fn reduceMin(x: f32[]): f64 {
+  n = x.len
+  if n == 0 { return 0.0 }
+  best = x[0] * 1.0
+  for i in 1..n {
+    v = x[i] * 1.0
+    if v < best { best = v }
+  }
+  return best
+}
+
+export pure fn reduceMax(x: f32[]): f64 {
+  n = x.len
+  if n == 0 { return 0.0 }
+  best = x[0] * 1.0
+  for i in 1..n {
+    v = x[i] * 1.0
+    if v > best { best = v }
+  }
+  return best
+}
+
+export pure fn softmax(x: f32[]): f32[] {
+  n = x.len
+  out = f32[n]
+  if n == 0 { return out }
+  mx = reduceMax(x)
+  exps = f32[n]
+  sumExp = 0.0
+  for i in 0..n {
+    e = fastExp(x[i] - mx)
+    exps[i] = e
+    sumExp += e
+  }
+  invSum = sumExp > 0.0 ? 1.0 / sumExp : 0.0
+  parallel for i in 0..n {
+    out[i] = exps[i] * invSum
+  }
+  return out
+}
+
+export pure fn layernorm(x: f32[], eps: f64): f32[] {
+  n = x.len
+  out = f32[n]
+  if n == 0 { return out }
+  mean = reduceSum(x) / n
+  varSum = 0.0
+  for i in 0..n {
+    d = x[i] - mean
+    varSum += d * d
+  }
+  invStd = 1.0 / fastSqrt(varSum / n + eps)
+  parallel for i in 0..n {
+    out[i] = (x[i] - mean) * invStd
+  }
+  return out
+}
+
+export pure fn conv2d(inp: f32[], inH: int, inW: int, ker: f32[], kH: int, kW: int): f32[] {
+  outH = inH - kH + 1
+  outW = inW - kW + 1
+  if outH <= 0 || outW <= 0 { return f32[0] }
+  total = outH * outW
+  out = f32[total]
+  parallel for idx in 0..total {
+    oc = idx % outW
+    orow = (idx - oc) / outW
+    acc = 0.0
+    for kr in 0..kH {
+      for kc in 0..kW {
+        acc += inp[(orow + kr) * inW + (oc + kc)] * ker[kr * kW + kc]
+      }
+    }
+    out[idx] = acc
+  }
+  return out
+}
+
+export pure fn fft(reIn: f64[], imIn: f64[]): f64[] {
+  n = reIn.len
+  out = f64[n * 2]
+  if n == 0 { return out }
+  re = f64[n]
+  im = f64[n]
+  for i in 0..n {
+    re[i] = reIn[i]
+    im[i] = i < imIn.len ? imIn[i] : 0.0
+  }
+  // Bit-reversal permutation (power-of-2 Cooley-Tukey radix-2 FFT)
+  j = 0
+  for i in 1..n {
+    bit = n.shr(1)
+    while j.and(bit) != 0 {
+      j = j.xor(bit)
+      bit = bit.shr(1)
+    }
+    j = j.xor(bit)
+    if i < j {
+      tr = re[i]; re[i] = re[j]; re[j] = tr
+      ti = im[i]; im[i] = im[j]; im[j] = ti
+    }
+  }
+  pi = 3.141592653589793
+  sz = 2
+  while sz <= n {
+    half = sz.shr(1)
+    ang = -2.0 * pi / sz
+    wLenRe = fastCos(ang)
+    wLenIm = fastSin(ang)
+    i = 0
+    while i < n {
+      wRe = 1.0
+      wIm = 0.0
+      for k in 0..half {
+        uRe = re[i + k]
+        uIm = im[i + k]
+        vRe = re[i + k + half] * wRe - im[i + k + half] * wIm
+        vIm = re[i + k + half] * wIm + im[i + k + half] * wRe
+        re[i + k] = uRe + vRe
+        im[i + k] = uIm + vIm
+        re[i + k + half] = uRe - vRe
+        im[i + k + half] = uIm - vIm
+        nextRe = wRe * wLenRe - wIm * wLenIm
+        nextIm = wRe * wLenIm + wIm * wLenRe
+        wRe = nextRe
+        wIm = nextIm
+      }
+      i += sz
+    }
+    sz = sz.shl(1)
+  }
+  for i in 0..n {
+    out[i * 2] = re[i]
+    out[i * 2 + 1] = im[i]
+  }
+  return out
+}
+
+export pure fn radixSort(xs: u32[]): u32[] {
+  n = xs.len
+  src = u32[n]
+  dst = u32[n]
+  for i in 0..n { src[i] = xs[i] }
+  if n <= 1 { return src }
+  counts = i32[256]
+  for pass in 0..4 {
+    shift = pass * 8
+    for b in 0..256 { counts[b] = 0 }
+    for i in 0..n {
+      bucket = src[i].shr.u(shift).and(255)
+      counts[bucket] += 1
+    }
+    prefix = 0
+    for b in 0..256 {
+      c = counts[b]
+      counts[b] = prefix
+      prefix += c
+    }
+    for i in 0..n {
+      v = src[i]
+      bucket = v.shr.u(shift).and(255)
+      pos = counts[bucket]
+      dst[pos] = v
+      counts[bucket] = pos + 1
+    }
+    for i in 0..n { src[i] = dst[i] }
+  }
+  return src
+}

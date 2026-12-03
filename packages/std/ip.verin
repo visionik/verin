@@ -519,3 +519,22 @@ export pure fn cidrV6MatchAny(
   }
   return false
 }
+
+// High-intensity batch CIDR table filter over flat u32[] tables (#28).
+// Runs on CPU SIMD without `use gpu` or below cost threshold; auto-offloads to GPU above threshold.
+export pure fn cidrFilterBatch(ips: u32[], nets: u32[], masks: u32[]): u32[] {
+  nIps = ips.len
+  nRules = nets.len < masks.len ? nets.len : masks.len
+  out = u32[nIps]
+  parallel for i in 0..nIps {
+    ip = ips[i]
+    matched = 0
+    for r in 0..nRules {
+      if ip.and(masks[r]).xor(nets[r]) == 0 {
+        matched = 1
+      }
+    }
+    out[i] = matched
+  }
+  return out
+}

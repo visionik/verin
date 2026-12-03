@@ -2878,3 +2878,30 @@ export pure fn aes256GcmOpen(keyIn: any, nonceIn: any, ctIn: any, aadIn: any = n
   if pl == 0 { return u8[0] }
   return aes256GcmCryptAlloc(rk, nonce, ct, pl)
 }
+
+// Selective high-intensity batch crypto kernels (#28).
+// Single-message SHA/BLAKE3/AEAD/Ed25519/X25519 stay strictly on CPU SIMD;
+// large on-device counter XOR and high-round key-stretching batches support GPU offload under `use gpu`.
+export pure fn batchXorCtr(data: u32[], keystream: u32[]): u32[] {
+  n = data.len < keystream.len ? data.len : keystream.len
+  out = u32[n]
+  parallel for i in 0..n {
+    out[i] = data[i].xor(keystream[i])
+  }
+  return out
+}
+
+export pure fn batchPbkdf2Mix(salts: u32[], rounds: int): u32[] {
+  n = salts.len
+  out = u32[n]
+  parallel for i in 0..n {
+    h = salts[i].xor(0x9e3779b9)
+    for r in 0..rounds {
+      h = h.xor(h.shl(13).and(0xffffffff))
+      h = h.xor(h.shr.u(17))
+      h = h.xor(h.shl(5).and(0xffffffff))
+    }
+    out[i] = h
+  }
+  return out
+}

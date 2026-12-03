@@ -486,6 +486,25 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "crypto.eq": { mod: "crypto", fn: "eq", minArgs: 2, maxArgs: 2 },
   "crypto.sha256": { mod: "crypto", fn: "sha256", minArgs: 1, maxArgs: 1 },
   "crypto.sha256.bytes": { mod: "crypto", fn: "sha256Bytes", minArgs: 1, maxArgs: 1 },
+  "crypto.batch.xorCtr": { mod: "crypto", fn: "batchXorCtr", minArgs: 2, maxArgs: 2 },
+  "crypto.batch.pbkdf2Mix": { mod: "crypto", fn: "batchPbkdf2Mix", minArgs: 2, maxArgs: 2 },
+
+  // GPU-accelerated stdlib (#28): packages/std/linalg.verin + selective high-intensity batch offload
+  "linalg.matmul": { mod: "linalg", fn: "matmul", minArgs: 5, maxArgs: 5 },
+  "linalg.matvec": { mod: "linalg", fn: "matvec", minArgs: 4, maxArgs: 4 },
+  "linalg.dot": { mod: "linalg", fn: "dot", minArgs: 2, maxArgs: 2 },
+  "linalg.softmax": { mod: "linalg", fn: "softmax", minArgs: 1, maxArgs: 1 },
+  "linalg.layernorm": { mod: "linalg", fn: "layernorm", minArgs: 2, maxArgs: 2 },
+  "linalg.conv2d": { mod: "linalg", fn: "conv2d", minArgs: 6, maxArgs: 6 },
+  "linalg.fft": { mod: "linalg", fn: "fft", minArgs: 2, maxArgs: 2 },
+  "linalg.reduce.sum": { mod: "linalg", fn: "reduceSum", minArgs: 1, maxArgs: 1 },
+  "linalg.reduce.min": { mod: "linalg", fn: "reduceMin", minArgs: 1, maxArgs: 1 },
+  "linalg.reduce.max": { mod: "linalg", fn: "reduceMax", minArgs: 1, maxArgs: 1 },
+  "linalg.radixSort": { mod: "linalg", fn: "radixSort", minArgs: 1, maxArgs: 1 },
+  "ip.cidr.filterBatch": { mod: "ip", fn: "cidrFilterBatch", minArgs: 3, maxArgs: 3 },
+  "data.col.whereGt": { mod: "data", fn: "colWhereGt", minArgs: 2, maxArgs: 2 },
+  "data.col.sumWhereGt": { mod: "data", fn: "colSumWhereGt", minArgs: 2, maxArgs: 2 },
+  "data.col.countWhereGt": { mod: "data", fn: "colCountWhereGt", minArgs: 2, maxArgs: 2 },
 };
 
 /**

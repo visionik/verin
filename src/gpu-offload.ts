@@ -19,6 +19,7 @@ const GPU_OFFLOAD_MATH_FNS = new Set([
   "floor", "ceil", "round", "fma", "clamp", "f32", "f64", "i32", "u32", "i64",
 ]);
 
+const GPU_BITWISE_METHODS = new Set(["and", "or", "xor", "shl", "shr", "rotl", "rotr", "wrappingMul", "wrappingAdd"]);
 const FLAT_SCALAR_TYPES = new Set(["f32", "f64", "float", "i32", "i64", "int", "u32", "u8", "bool"]);
 
 function isFlatScalarStruct(sd: StructDecl): boolean {
@@ -157,6 +158,12 @@ function isGpuLegalParallelFor(
         }
         if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "math" && GPU_OFFLOAD_MATH_FNS.has(e.callee.prop)) {
           return e.args.every(checkE);
+        }
+        if (e.callee.kind === "prop" && GPU_BITWISE_METHODS.has(e.callee.prop)) {
+          return checkE(e.callee.object) && e.args.every(checkE);
+        }
+        if (e.callee.kind === "prop" && e.callee.prop === "u" && e.callee.object.kind === "prop" && e.callee.object.prop === "shr") {
+          return checkE(e.callee.object.object) && e.args.every(checkE);
         }
         return false;
       }

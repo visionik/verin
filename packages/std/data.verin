@@ -347,3 +347,34 @@ export pure fn ndjson(text: str): any {
   }
   return out
 }
+
+// High-intensity columnar scan & structural mask indexing (#28).
+// Runs on CPU SIMD by default; eligible for automatic GPU offload under `use gpu` above cost threshold.
+export pure fn colWhereGt(col: f64[], threshold: f64): u8[] {
+  n = col.len
+  mask = u8[n]
+  parallel for i in 0..n {
+    mask[i] = col[i] > threshold ? 1 : 0
+  }
+  return mask
+}
+
+export pure fn colSumWhereGt(col: f64[], threshold: f64): f64 {
+  n = col.len
+  mask = colWhereGt(col, threshold)
+  acc = 0.0
+  for i in 0..n {
+    if mask[i] != 0 { acc += col[i] }
+  }
+  return acc
+}
+
+export pure fn colCountWhereGt(col: f64[], threshold: f64): int {
+  n = col.len
+  mask = colWhereGt(col, threshold)
+  cnt = 0
+  for i in 0..n {
+    cnt += mask[i]
+  }
+  return cnt
+}
