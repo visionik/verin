@@ -5,6 +5,29 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-03
+
+### Added
+- **First-Class Portable Native SIMD & Unified Bitwise Methods (#20, Phases 0-3 + Portable Crypto-SIMD):**
+  - **Unified Bitwise Methods (Phase 0):** `.and`, `.or`, `.xor`, `.not`, `.and.not`, `.shl`, type-directed `.shr`, and `.shr.u` across Safe WASM, Fast i64 WASM, LLVM Native, `verin fmt` auto-migration, and Lean 4 / TLA+ / Z3 prover export.
+  - **64B-Aligned SIMD Memory & Auto-SoA (Phase 1):** 64B-aligned `VerinTypedBuf` with 64B zeroed tail slack and arena slab guard zones (ASAN+UBSAN+LSan verified), Auto-SoA for non-escaping primitive `Struct[]`, and static unboxed typed lists & packed `bool[]`.
+  - **24 Vector Types & 6 Mask Types (Phase 2):** Full 128/256/512-bit SIMD (`u8x16`..`f64x8`, `boolx2`..`boolx64`), FMA, saturating ops, reductions, and SIMD function parameters/returns with 3-engine + prover parity.
+  - **Safe Tails, Shuffles, Casts, & Portable Crypto-SIMD (Phase 3):** `load.pad`, `store.part`, `swizzle`, `slide`, `zip`/`unzip`, `.to.<T>()`, `.as.<T>()`, `.lo()`/`.hi()`/`T.join`, plus portable `u8x16.aes.enc`/`enclast` and `u64x2.clmul` lowering to x86-64 AES-NI/PCLMULQDQ, ARM64 Crypto/PMULL, constant-time WASM SIMD128 (`i8x16.swizzle` balanced reduction tree + branchless Karatsuba `i64.mul`), and zero-C-dep portable LLVM SW fallbacks.
+- **100% Pure-Verin System Library (`8,044 LOC` across 12 modules in `packages/std/*.verin`) & Zero C Crypto:**
+  - Migrated the entire system library (`bytes`, `checksum`, `collections`, `crypto`, `cursor`, `data`, `encoding`, `glob`, `ip`, `json`, `path`, `str`) to single-source `.verin` via tree-shaking `src/std-linker.ts` with strict lexical isolation from user durable variables.
+  - **Retired `runtime/verin_s2_rt.inc` completely (`4,687 -> 0 LOC`, -100%)** and deleted all remaining C cryptography (`runtime/verin_rt.c` down to `7,778 LOC` with 0 crypto algorithms in C; **`runtime/verin_rt.wasm` shrunk -51.5% from `347,987 B` to `168,735 B` / `164.8 KB`**).
+  - **100% of cryptography is now pure `.verin` and beats the retired C runtime:** AES-256-GCM (**`1.92 GB/s`** Native = **1.07x** faster than C AES-NI+PCLMULQDQ; **3.66x** faster & constant-time on FastWASM), ChaCha20-Poly1305 (**`0.95 GB/s`** Native / **`61 MB/s`** FastWASM), 8-way SIMD BLAKE3 (**`1.61 GB/s`**), SHA-256, SHA-512, HMAC, HKDF, PBKDF2, scrypt, Curve25519 (X25519 + Ed25519), and `crypto.eq`.
+- **Race-Free Concurrency, Native Multi-Machine `flow` Supervisor & Parallel Worker Pools (#19):**
+  - Native POSIX parallel worker pool (`runtime/verin_pool.c`, `src/native-flow.ts`), WASM worker pool (`src/wasm-pool.ts`, `src/wasm-pool-worker.ts`), hardened subprocess cancellation & stderr draining (`runtime/verin_posix.c`, `src/shell-worker.ts`), and flow capability attenuation & supervision.
+- **Automatic Compiler Zero-Copy & SIMD Optimizations (applies automatically to all user code):**
+  - Automatic zero-copy `return buf.str()` move (`verin_tbuf_to_str_move`), read-only `bytes(str)` view (`verin_tbuf_view_str`), and static full-overwrite `u8[n]` / `u8[n*k]` / `u8[n+const]` zero-`memset` allocation (`verin_tbuf_new_uninit_u8`, reaching **`11.79 GB/s`** across warm SIMD stdlib kernels).
+  - Generalized monotonic bounded `while` hoisted-fuel fast-path, scalar & SIMD typed-buffer `(dp, len)` hoisting (unlocking automatic LLVM AVX2 vectorization of pure scalar Verin loops), overflow-free `i64` SIMD/scalar bounds checks & GEPs, dead-lane `u64x2` scalarization (`rorx` / `i64.rotl`), and WASM `extmul` + scratch-local pooling (-88% `v128` locals).
+
+### Fixed
+- Fixed Safe WASM numeric inference for `const` `bytes_lit[i]` indexing (`.xor(...)` lowering cleanly as scalar `i32.xor`).
+- Fixed `i32` overflow wraparound edge cases in LLVM SIMD and scalar typed-buffer bounds checks by moving bounds checks and GEPs to native `i64`.
+- Hardened POSIX subprocess 128 KB stderr/stdout draining, `SIGPIPE` handling, and SCXML snapshot leak checks under ASAN+UBSAN+LSan.
+
 ## [0.7.1] - 2026-12-02
 
 ### Added

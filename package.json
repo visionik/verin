@@ -1,6 +1,6 @@
 {
   "name": "verin-lang",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Verin — durable statechart, capability-sandboxed, formally verified language compiling to WebAssembly & LLVM native binaries",
   "license": "MIT",
   "author": "Viz <visionik@pobox.com>",
@@ -46,6 +46,7 @@
     "runtime/verin_rt.c",
     "runtime/verin_rt.h",
     "runtime/verin_posix.c",
+    "runtime/verin_pool.c",
     "packages",
     "LICENSE",
     "README.md"
