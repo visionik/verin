@@ -1513,4 +1513,112 @@ td.num, th.num { text-align: right; font-family: var(--font-mono); font-size: 0.
 @media (max-width: 960px) {
   .nb-layout { grid-template-columns: 1fr; }
   .nb-sidebar { position: static; max-height: none; }
+  .nb-kpi-grid, .nb-why-grid, .nb-super-grid, .nb-charts-grid { grid-template-columns: 1fr !important; }
 }
+
+/* Tutorial Chapter 0 Intro & Live SVG Benchmark Charts */
+.nb-intro { display: flex; flex-direction: column; gap: 1.35rem; }
+.nb-intro-hero, .nb-intro-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.65rem 1.8rem;
+  box-shadow: var(--shadow-sm);
+}
+.nb-intro-hero h1 { font-size: 1.95rem; margin: 0 0 0.65rem; line-height: 1.15; }
+.nb-intro-card h2 { font-size: 1.35rem; margin: 0 0 0.55rem; line-height: 1.25; }
+.nb-intro-lead { color: var(--ink-muted); font-size: 1.02rem; line-height: 1.65; margin: 0 0 1.15rem; }
+.nb-intro-p { color: var(--ink-muted); font-size: 0.94rem; line-height: 1.6; margin: 0 0 1.1rem; }
+.nb-intro-p code, .nb-why-item code, .nb-super-card code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  background: var(--bg-subtle);
+  padding: 0.08rem 0.32rem;
+  border-radius: 4px;
+}
+.nb-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+  padding-top: 1.15rem;
+  border-top: 1px solid var(--border);
+}
+.nb-kpi {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 0.85rem;
+}
+.nb-kpi-val { font-family: var(--font-mono); font-size: 1.4rem; font-weight: 800; line-height: 1.15; margin-bottom: 0.25rem; }
+.nb-kpi-lbl { font-size: 0.75rem; color: var(--ink-muted); line-height: 1.35; }
+
+.nb-why-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+.nb-why-item {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.95rem 1.05rem;
+}
+.nb-why-bad {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--err);
+  margin-bottom: 0.2rem;
+}
+.nb-why-good {
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 0.35rem;
+}
+.nb-why-item p { margin: 0; font-size: 0.84rem; color: var(--ink-muted); line-height: 1.5; }
+
+.nb-super-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+.nb-super-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  gap: 0.35rem;
+  padding: 0.95rem 1rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.12s;
+}
+.nb-super-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+.nb-super-num { font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700; color: var(--accent); }
+.nb-super-card strong { font-size: 0.9rem; line-height: 1.25; }
+.nb-super-card span:not(.nb-super-num) { font-size: 0.8rem; color: var(--ink-muted); line-height: 1.45; flex: 1; }
+.nb-super-card em { font-style: normal; font-family: var(--font-mono); font-size: 0.74rem; color: var(--accent); margin-top: 0.25rem; }
+
+.nb-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+.nb-chart-box {
+  background: var(--panel-bg);
+  color: var(--panel-ink);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-sm);
+  padding: 1rem 1.1rem;
+}
+.nb-chart-title { font-weight: 700; font-size: 0.9rem; color: #f8fafc; margin-bottom: 0.2rem; }
+.nb-chart-sub { font-size: 0.76rem; color: var(--panel-muted); margin-bottom: 0.75rem; line-height: 1.4; }
+.nb-chart-sub a { color: #7dd3fc; }
+.nb-svg-lbl { font-family: var(--font-mono); font-size: 11px; fill: #cbd5e1; }
+.nb-svg-val { font-family: var(--font-mono); font-size: 11px; font-weight: 700; }
+.nb-svg-axis { font-family: var(--font-mono); font-size: 10px; fill: #94a3b8; }
+.nb-svg-sect { font-family: var(--font-sans); font-size: 12px; font-weight: 700; fill: #e2e8f0; }
+.nb-svg-track { fill: #1e293b; }

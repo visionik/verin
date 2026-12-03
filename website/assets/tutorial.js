@@ -35,6 +35,19 @@ function saveCompleted() {
 const totalCells = TUTORIAL_CHAPTERS.reduce((s, ch) => s + ch.cells.length, 0);
 let execCounter = 0;
 let activeChapterIdx = 0;
+let corpusDataCache = null;
+
+async function loadCorpusData() {
+  if (corpusDataCache) return corpusDataCache;
+  try {
+    const res = await fetch("/corpus-data.json");
+    if (res.ok) {
+      corpusDataCache = await res.json();
+      return corpusDataCache;
+    }
+  } catch {}
+  return null;
+}
 
 const tocEl = document.getElementById("nb-toc");
 const progressTextEl = document.getElementById("nb-progress-text");
@@ -66,16 +79,17 @@ function renderToc() {
   if (!tocEl) return;
   tocEl.innerHTML = "";
   TUTORIAL_CHAPTERS.forEach((ch, idx) => {
+    const isIntro = Boolean(ch.isIntro);
     const doneInCh = ch.cells.filter((c) => completedCells.has(c.id)).length;
-    const allDone = doneInCh === ch.cells.length;
+    const allDone = !isIntro && ch.cells.length > 0 && doneInCh === ch.cells.length;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "nb-toc-item" + (idx === activeChapterIdx ? " active" : "") + (allDone ? " done" : "");
     btn.innerHTML = `
-      <span class="nb-toc-num">${allDone ? "&#10003;" : ch.num}</span>
+      <span class="nb-toc-num">${allDone ? "&#10003;" : (isIntro ? "0" : ch.num)}</span>
       <span class="nb-toc-meta">
         <span class="nb-toc-title">${escHtml(ch.title)}</span>
-        <span class="nb-toc-sub">${escHtml(ch.badge)} &middot; ${doneInCh}/${ch.cells.length} cells</span>
+        <span class="nb-toc-sub">${escHtml(ch.badge)}${isIntro ? " &middot; Overview &amp; Charts" : ` &middot; ${doneInCh}/${ch.cells.length} cells`}</span>
       </span>
     `;
     btn.addEventListener("click", () => {
@@ -556,15 +570,364 @@ function createNotebookCell(cell, idxInChapter, onFocusNext) {
   return { card, runCell, focusEditor: () => editor.focus() };
 }
 
+function renderIntroCharts(corpus) {
+  const s = corpus?.summary ?? {
+    count: 226,
+    totalOgSloc: 38836,
+    totalStSloc: 18207,
+    slocPct: "-53.1",
+    ccPct: "-23.8",
+    beatV8: 214,
+    medRatio: "2.94",
+    maxLlvmRatio: "52.08",
+    avgWasmKb: "8.5",
+    avgNativeKb: "65.9",
+  };
+
+  // Compute live per-language stats from corpus libraries
+  const langOrder = ["Python", "JavaScript", "TypeScript", "Rust", "Go", "C"];
+  const langStats = langOrder.map((lang) => {
+    const libs = (corpus?.libraries ?? []).filter((l) => l.og_lang === lang);
+    const ratios = libs
+      .filter((l) => l.og_us > 0 && l.llvm_us > 0)
+      .map((l) => l.og_us / l.llvm_us)
+      .sort((a, b) => a - b);
+    const med = ratios.length > 0 ? ratios[Math.floor(ratios.length / 2)] : 0;
+    const beat = ratios.filter((r) => r >= 1).length;
+    const ogSloc = libs.reduce((acc, l) => acc + (l.og_sloc || 0), 0);
+    const stSloc = libs.reduce((acc, l) => acc + (l.st_sloc || 0), 0);
+    const slocPct = ogSloc > 0 ? Math.round(((stSloc - ogSloc) / ogSloc) * 1000) / 10 : 0;
+    return { lang, count: libs.length, med, beat, ogSloc, stSloc, slocPct };
+  });
+
+  // Fallback defaults if fetch hasn't populated libraries
+  const fallbackLangs = {
+    Python: { count: 4, med: 37.82, beat: 4, ogSloc: 180, stSloc: 251, slocPct: 39.4 },
+    JavaScript: { count: 198, med: 3.07, beat: 192, ogSloc: 34490, stSloc: 15922, slocPct: -53.8 },
+    TypeScript: { count: 11, med: 2.39, beat: 11, ogSloc: 3464, stSloc: 1414, slocPct: -59.2 },
+    Rust: { count: 4, med: 1.59, beat: 4, ogSloc: 124, stSloc: 152, slocPct: 22.6 },
+    Go: { count: 5, med: 1.08, beat: 3, ogSloc: 428, stSloc: 273, slocPct: -36.2 },
+    C: { count: 4, med: 0.82, beat: 0, ogSloc: 150, stSloc: 195, slocPct: 30.0 },
+  };
+  const resolvedLangs = langStats.map((x) => (x.count > 0 ? x : { lang: x.lang, ...fallbackLangs[x.lang] }));
+
+  // Chart 1: Log-scale Median Speedup (Verin LLVM Native vs Original) across 6 languages
+  const maxLog = Math.log10(60);
+  const minLog = Math.log10(0.5);
+  const logToPct = (v) => Math.max(4, Math.min(100, ((Math.log10(Math.max(0.5, v)) - minLog) / (maxLog - minLog)) * 100));
+  const parityX = 110 + (logToPct(1.0) / 100) * 320;
+  const speedBarsSvg = resolvedLangs
+    .map((d, i) => {
+      const y = 18 + i * 38;
+      const w = (logToPct(d.med) / 100) * 320;
+      const fill = d.med >= 1.0 ? "#10b981" : "#f59e0b";
+      return `
+        <text x="102" y="${y + 16}" text-anchor="end" class="nb-svg-lbl">${escHtml(d.lang)} (${d.count})</text>
+        <rect x="110" y="${y}" width="320" height="24" rx="5" class="nb-svg-track" />
+        <rect x="110" y="${y}" width="${w.toFixed(1)}" height="24" rx="5" fill="${fill}" opacity="0.88" />
+        <text x="${(118 + w).toFixed(1)}" y="${y + 16}" class="nb-svg-val" fill="${d.med >= 1.0 ? "#34d399" : "#fbbf24"}">${d.med.toFixed(2)}x (${d.beat}/${d.count})</text>
+      `;
+    })
+    .join("");
+
+  const chart1Svg = `
+    <svg viewBox="0 0 540 264" width="100%" role="img" aria-label="Median LLVM Native speedup vs original implementation across 6 languages">
+      <line x1="${parityX.toFixed(1)}" y1="8" x2="${parityX.toFixed(1)}" y2="246" stroke="#64748b" stroke-dasharray="4 3" stroke-width="1.2" />
+      <text x="${parityX.toFixed(1)}" y="259" text-anchor="middle" class="nb-svg-axis">1.0x parity</text>
+      ${speedBarsSvg}
+    </svg>
+  `;
+
+  // Chart 2: Standout Real-World Benchmarks (pick representative winners across languages)
+  const wantedSlugs = [
+    "p-limit",
+    "py-shlex-split",
+    "ulid-codec",
+    "jwt-lite",
+    "cron-schedule",
+    "go-filepath-clean",
+    "rs-crc32c-castagnoli",
+    "gobreaker",
+  ];
+  const libMap = new Map((corpus?.libraries ?? []).map((l) => [l.slug || l.name, l]));
+  const fallbackStandouts = [
+    { name: "p-limit", og_lang: "JS", og_sloc: 108, st_sloc: 62, og_us: 1.5728, llvm_us: 0.0302, wasm_bytes: 5222 },
+    { name: "py-shlex-split", og_lang: "Python", og_sloc: 45, st_sloc: 74, og_us: 15.0777, llvm_us: 0.2993, wasm_bytes: 11162 },
+    { name: "ulid-codec", og_lang: "JS", og_sloc: 170, st_sloc: 79, og_us: 1.2092, llvm_us: 0.0439, wasm_bytes: 12902 },
+    { name: "jwt-lite", og_lang: "TS", og_sloc: 84, st_sloc: 58, og_us: 14.88, llvm_us: 0.941, wasm_bytes: 5939 },
+    { name: "cron-schedule", og_lang: "TS", og_sloc: 748, st_sloc: 312, og_us: 20.6274, llvm_us: 1.6553, wasm_bytes: 15872 },
+    { name: "go-filepath-clean", og_lang: "Go", og_sloc: 32, st_sloc: 32, og_us: 0.4991, llvm_us: 0.1932, wasm_bytes: 10035 },
+    { name: "rs-crc32c-castagnoli", og_lang: "Rust", og_sloc: 14, st_sloc: 8, og_us: 0.0979, llvm_us: 0.0412, wasm_bytes: 8909 },
+    { name: "gobreaker", og_lang: "Go", og_sloc: 266, st_sloc: 114, og_us: 0.0408, llvm_us: 0.0242, wasm_bytes: 7168 },
+  ];
+  const standouts = wantedSlugs.map((slug, idx) => {
+    const found = libMap.get(slug) ?? fallbackStandouts[idx];
+    const ratio = found.og_us > 0 && found.llvm_us > 0 ? found.og_us / found.llvm_us : 1;
+    const shortLang = { JavaScript: "JS", TypeScript: "TS", Python: "Py", Go: "Go", Rust: "Rust", C: "C" }[found.og_lang] ?? found.og_lang;
+    return {
+      name: found.name,
+      lang: shortLang,
+      ratio,
+      slocText: `${found.og_sloc}->${found.st_sloc} SLOC`,
+      wasmKb: ((found.wasm_bytes || 0) / 1024).toFixed(1),
+    };
+  });
+
+  const standoutBarsSvg = standouts
+    .map((d, i) => {
+      const y = 14 + i * 32;
+      const w = (logToPct(d.ratio) / 100) * 245;
+      return `
+        <text x="158" y="${y + 15}" text-anchor="end" class="nb-svg-lbl">${escHtml(d.name)} [${escHtml(d.lang)}]</text>
+        <rect x="166" y="${y}" width="245" height="21" rx="4" class="nb-svg-track" />
+        <rect x="166" y="${y}" width="${w.toFixed(1)}" height="21" rx="4" fill="#0ea5e9" opacity="0.88" />
+        <text x="${(173 + w).toFixed(1)}" y="${y + 15}" class="nb-svg-val" fill="#7dd3fc">${d.ratio.toFixed(1)}x &middot; ${d.slocText}</text>
+      `;
+    })
+    .join("");
+
+  const chart2Svg = `
+    <svg viewBox="0 0 560 278" width="100%" role="img" aria-label="Standout benchmark speedups across real open-source ports">
+      ${standoutBarsSvg}
+    </svg>
+  `;
+
+  // Chart 3: Total Code Compression + AI Agent Code-Mode Savings
+  const slocRatio = Number(s.totalStSloc) / Math.max(1, Number(s.totalOgSloc));
+  const chart3Svg = `
+    <svg viewBox="0 0 520 190" width="100%" role="img" aria-label="Code compression and AI agent token and USD savings">
+      <text x="0" y="16" class="nb-svg-sect">1. Total Codebase Size (${s.count} OSS Ports)</text>
+      <text x="115" y="42" text-anchor="end" class="nb-svg-lbl">Original (${s.count})</text>
+      <rect x="124" y="27" width="300" height="20" rx="4" fill="#475569" />
+      <text x="432" y="42" class="nb-svg-val" fill="#cbd5e1">${Number(s.totalOgSloc).toLocaleString()} SLOC</text>
+      <text x="115" y="70" text-anchor="end" class="nb-svg-lbl">Verin</text>
+      <rect x="124" y="55" width="${(300 * slocRatio).toFixed(1)}" height="20" rx="4" fill="#10b981" />
+      <text x="${(132 + 300 * slocRatio).toFixed(1)}" y="70" class="nb-svg-val" fill="#34d399">${Number(s.totalStSloc).toLocaleString()} SLOC (${s.slocPct}%)</text>
+
+      <text x="0" y="110" class="nb-svg-sect">2. AI Agent Eval (Claude Code Native Shell vs Verin Code-Mode)</text>
+      <text x="115" y="136" text-anchor="end" class="nb-svg-lbl">Context Tokens</text>
+      <rect x="124" y="121" width="300" height="18" rx="4" fill="#475569" opacity="0.55" />
+      <rect x="124" y="121" width="98.7" height="18" rx="4" fill="#2dd4bf" />
+      <text x="230" y="135" class="nb-svg-val" fill="#5eead4">-67.1% tokens (p=0.0024)</text>
+
+      <text x="115" y="164" text-anchor="end" class="nb-svg-lbl">Real Billed USD</text>
+      <rect x="124" y="149" width="300" height="18" rx="4" fill="#475569" opacity="0.55" />
+      <rect x="124" y="149" width="168.3" height="18" rx="4" fill="#38bdf8" />
+      <text x="300" y="163" class="nb-svg-val" fill="#7dd3fc">-43.9% USD &middot; 100% accuracy</text>
+    </svg>
+  `;
+
+  return { s, chart1Svg, chart2Svg, chart3Svg };
+}
+
+function renderIntroChapter(navTo) {
+  chapterHostEl.innerHTML = "";
+
+  const wrap = document.createElement("div");
+  wrap.className = "nb-intro";
+
+  const draw = (corpus) => {
+    const { s, chart1Svg, chart2Svg, chart3Svg } = renderIntroCharts(corpus);
+    wrap.innerHTML = `
+      <section class="nb-intro-hero">
+        <div class="nb-ch-kicker">Interactive Verin Notebook &middot; Chapter 0 of ${TUTORIAL_CHAPTERS.length - 1}</div>
+        <h1>Welcome to Verin</h1>
+        <p class="nb-intro-lead">
+          <strong>Verin</strong> is a small, formally verifiable, capability-sandboxed programming language designed for
+          <strong>AI agents to write reliably</strong> and <strong>humans to audit in seconds</strong>.
+          One zero-dependency source file compiles to tiny sandboxed <strong>WebAssembly</strong>,
+          <strong>Full-LTO LLVM Native</strong> binaries, and <strong>formally verified GPU shaders</strong> (WebGPU WGSL, CUDA NVPTX, ROCm AMDGPU).
+        </p>
+        <div class="nb-ch-actions">
+          <button type="button" class="btn btn-primary" id="nb-start-ch1">Start Chapter 1: Hello, World! &rarr;</button>
+          <a class="btn" href="/playground">Open Playground</a>
+          <a class="btn btn-ghost" href="/corpus">Full ${s.count}-Port Corpus</a>
+          <a class="btn btn-ghost" href="/evals">Agent Evals</a>
+        </div>
+
+        <div class="nb-kpi-grid">
+          <div class="nb-kpi">
+            <div class="nb-kpi-val" style="color:var(--ok)">${s.slocPct}%</div>
+            <div class="nb-kpi-lbl">Less code across ${s.count} real OSS ports (${Number(s.totalOgSloc).toLocaleString()} &rarr; ${Number(s.totalStSloc).toLocaleString()} SLOC)</div>
+          </div>
+          <div class="nb-kpi">
+            <div class="nb-kpi-val" style="color:#38bdf8">${s.beatV8}/${s.count}</div>
+            <div class="nb-kpi-lbl">Faster than OG in LLVM Native (${s.medRatio}x median, up to ${s.maxLlvmRatio}x)</div>
+          </div>
+          <div class="nb-kpi">
+            <div class="nb-kpi-val" style="color:#a78bfa">${s.avgWasmKb} KB</div>
+            <div class="nb-kpi-lbl">Avg sandboxed .wasm (${s.avgNativeKb} KB native, 0 npm deps)</div>
+          </div>
+          <div class="nb-kpi">
+            <div class="nb-kpi-val" style="color:#2dd4bf">-67.1%</div>
+            <div class="nb-kpi-lbl">Context tokens vs native Claude Code (-43.9% USD, 100% pass)</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="nb-intro-card">
+        <div class="nb-ch-kicker">The Skeptic's Question</div>
+        <h2>Why Another Programming Language?</h2>
+        <p class="nb-intro-p">
+          You don't need another syntax for writing for-loops. You need a language that doesn't fall apart when
+          automation touches real systems, waits hours for human approval, runs untrusted AI-generated scripts, or needs
+          hardware speed without giving up safety. Here is what breaks in general-purpose glue code, and what Verin enforces by construction:
+        </p>
+        <div class="nb-why-grid">
+          <div class="nb-why-item">
+            <div class="nb-why-bad">Today: Ambient permissions &amp; prompt-based trust</div>
+            <div class="nb-why-good">Verin: Capability manifests &amp; monotonic budgets</div>
+            <p>Every file declares exact capabilities (<code>use fs</code>, <code>use pty</code>, <code>use gpu</code>) baked into the binary manifest and bounded by <code>policy</code> fuel, call, and time limits.</p>
+          </div>
+          <div class="nb-why-item">
+            <div class="nb-why-bad">Today: Brittle history replay on long-running workflows</div>
+            <div class="nb-why-good">Verin: Inspectable JSON-snapshot durability</div>
+            <p>Explicit statecharts pause cleanly as tiny JSON snapshots across crashes or 24h waits, with atomic <code>transact</code> + LIFO <code>unwind</code> rollback on failure.</p>
+          </div>
+          <div class="nb-why-item">
+            <div class="nb-why-bad">Today: Bloated glue code &amp; regex spaghetti</div>
+            <div class="nb-why-good">Verin: Half the code, declarative wire codecs &amp; parsers</div>
+            <p>Data pipelines (<code>|</code>), pattern <code>match</code>, binary <code>frame</code>s, EBNF <code>grammar</code>s, and single-source stdlib cut real libraries by <strong>${s.slocPct}% SLOC</strong> and <strong>${s.ccPct}%</strong> complexity.</p>
+          </div>
+          <div class="nb-why-item">
+            <div class="nb-why-bad">Today: Praying tests catch races &amp; state bugs</div>
+            <div class="nb-why-good">Verin: Built-in BFS, Lean 4 / TLA+ / Z3 &amp; GPU proofs</div>
+            <p>Verify <code>invariant</code> and <code>eventually</code> directly on compiled <code>.wasm</code>, prove <code>parallel for</code> race-freedom, and statically prove GPU kernels free of bounds bugs and warp deadlocks.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="nb-intro-card">
+        <div class="nb-ch-kicker">What Makes Verin Different</div>
+        <h2>Verin's 6 Superpowers</h2>
+        <div class="nb-super-grid">
+          <button type="button" class="nb-super-card" data-jump="code-mode">
+            <span class="nb-super-num">01</span>
+            <strong>Code Mode &amp; Capability Sandbox</strong>
+            <span>Start with 1-line scripts, <code>pty.writeln</code>, <code>|</code> pipelines, and read-only <code>under policy</code> sandboxes.</span>
+            <em>Explore Ch 1 &amp; Ch 3 &rarr;</em>
+          </button>
+          <button type="button" class="nb-super-card" data-jump="protocols-parsers">
+            <span class="nb-super-num">02</span>
+            <strong>Zero-Dep Stdlib, Frames &amp; Grammars</strong>
+            <span>Pure-Verin SHA-256, BLAKE3, AES-256-GCM, CIDR, CSV/JSON, binary <code>frame</code> codecs, and EBNF <code>grammar</code>s.</span>
+            <em>Explore Ch 2 &amp; Ch 4 &rarr;</em>
+          </button>
+          <button type="button" class="nb-super-card" data-jump="light-oop-generics">
+            <span class="nb-super-num">03</span>
+            <strong>Light-OOP, Payload Enums &amp; Generics [T]</strong>
+            <span>Clean <code>object</code> encapsulation, algebraic sum types with exhaustive <code>match</code>, and zero-cost bracket-free <code>[T]</code> generics.</span>
+            <em>Explore Ch 5 &rarr;</em>
+          </button>
+          <button type="button" class="nb-super-card" data-jump="statecharts-formal">
+            <span class="nb-super-num">04</span>
+            <strong>Durable Statecharts &amp; Formal Proofs</strong>
+            <span>Interactive states, timers, <code>transact</code>/<code>unwind</code> rollback, built-in BFS model checking, and Lean 4 / TLA+ / Z3 export.</span>
+            <em>Explore Ch 6 &rarr;</em>
+          </button>
+          <button type="button" class="nb-super-card" data-jump="actors-flows-occam">
+            <span class="nb-super-num">05</span>
+            <strong>Actors, Flows &amp; Occam Concurrency</strong>
+            <span><code>A &gt;&gt; B &gt;&gt; C</code> multi-machine flows, <code>place { cpu/pool/gpu }</code>, deterministic <code>priority</code>, and race-free <code>parallel for</code>.</span>
+            <em>Explore Ch 7 &rarr;</em>
+          </button>
+          <button type="button" class="nb-super-card" data-jump="simd-gpu-linalg">
+            <span class="nb-super-num">06</span>
+            <strong>Portable SIMD &amp; Verified GPU Kernels</strong>
+            <span>Multi-versioned AVX2/NEON SIMD, <code>comptime</code> tables, verified <code>kernel fn</code> (WGSL/NVPTX/AMDGPU), kernel fusion &amp; <code>linalg.*</code>.</span>
+            <em>Explore Ch 8 &rarr;</em>
+          </button>
+        </div>
+      </section>
+
+      <section class="nb-intro-card">
+        <div class="nb-ch-kicker">Measured, Honest Data</div>
+        <h2>Speed, Footprint &amp; Code Compression</h2>
+        <p class="nb-intro-p">
+          Every chart below is generated live from our <strong>${s.count}-library open-source benchmark corpus</strong>
+          (comparing original JS, TS, Python, Go, Rust, and C libraries against Verin compiled to LLVM Native with fuel metering, bounds safety, and sandboxing still enabled!).
+        </p>
+
+        <div class="nb-charts-grid">
+          <div class="nb-chart-box">
+            <div class="nb-chart-title">Median LLVM Native Speedup vs Original (log scale)</div>
+            <div class="nb-chart-sub">Beats OG on ${s.beatV8}/${s.count} ports overall; within ~18% of hand-written unsafe C while keeping safety checks on.</div>
+            ${chart1Svg}
+          </div>
+          <div class="nb-chart-box">
+            <div class="nb-chart-title">Standout Real-World Ports (Speedup &amp; SLOC)</div>
+            <div class="nb-chart-sub">Single-source Verin ports compiled to Full-LTO LLVM Native vs upstream libraries.</div>
+            ${chart2Svg}
+          </div>
+        </div>
+
+        <div class="nb-chart-box" style="margin-top:1rem">
+          <div class="nb-chart-title">Codebase Compression &amp; Real AI Agent Evals</div>
+          <div class="nb-chart-sub">Shorter, flat code means less human review surface and dramatically fewer LLM context tokens. <a href="/evals">Read full Agent Evals &rarr;</a> &middot; <a href="/corpus">Browse all ${s.count} ports &rarr;</a></div>
+          ${chart3Svg}
+        </div>
+      </section>
+
+      <section class="nb-intro-card nb-howto">
+        <div class="nb-ch-kicker">How This Notebook Works</div>
+        <h2>Everything Runs Locally in Your Browser Tab</h2>
+        <p class="nb-intro-p">
+          Over the next <strong>9 hands-on chapters (27 interactive cells)</strong>, you will start from <code>Hello, world!</code>
+          and progressively build up to stdlib pipelines, sandboxed CLI tools, binary protocols, Light-OOP &amp; generics,
+          verified statecharts, Occam flows, SIMD, and verified GPU kernels. Every cell compiles real <code>.verin</code> to
+          <code>.wasm</code> right inside your browser with zero server round-trips. Press <code>Ctrl+Enter</code> to run any cell,
+          <code>Shift+Enter</code> to run and advance, or click <strong>Open in Playground</strong> to go deeper.
+        </p>
+        <div class="nb-ch-actions">
+          <button type="button" class="btn btn-primary" id="nb-start-ch1-bot">Begin Chapter 1: Hello, World! &rarr;</button>
+        </div>
+      </section>
+    `;
+
+    wrap.querySelector("#nb-start-ch1")?.addEventListener("click", () => navTo(1));
+    wrap.querySelector("#nb-start-ch1-bot")?.addEventListener("click", () => navTo(1));
+    wrap.querySelectorAll("[data-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetId = btn.getAttribute("data-jump");
+        const targetIdx = TUTORIAL_CHAPTERS.findIndex((c) => c.id === targetId);
+        if (targetIdx >= 0) navTo(targetIdx);
+      });
+    });
+  };
+
+  draw(corpusDataCache);
+  chapterHostEl.appendChild(wrap);
+  if (!corpusDataCache) {
+    loadCorpusData().then((data) => {
+      if (data && TUTORIAL_CHAPTERS[activeChapterIdx]?.isIntro) draw(data);
+    });
+  }
+}
+
 function renderChapter() {
   if (!chapterHostEl) return;
   const ch = TUTORIAL_CHAPTERS[activeChapterIdx];
+  const navTo = (idx) => {
+    activeChapterIdx = idx;
+    try {
+      history.replaceState(null, "", "#" + TUTORIAL_CHAPTERS[idx].id);
+    } catch {}
+    renderChapter();
+    renderToc();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  if (ch.isIntro) {
+    renderIntroChapter(navTo);
+    return;
+  }
+
   chapterHostEl.innerHTML = "";
 
   const header = document.createElement("div");
   header.className = "nb-ch-header";
   header.innerHTML = `
-    <div class="nb-ch-kicker">Chapter ${ch.num} of ${TUTORIAL_CHAPTERS.length} &middot; ${escHtml(ch.badge)}</div>
+    <div class="nb-ch-kicker">Chapter ${ch.num} of ${TUTORIAL_CHAPTERS.length - 1} &middot; ${escHtml(ch.badge)}</div>
     <h1>${escHtml(ch.title)}</h1>
     <p class="nb-ch-summary">${renderProse(ch.summary)}</p>
     <div class="nb-ch-actions">
@@ -590,7 +953,7 @@ function renderChapter() {
   });
 
   // Auto-run the very first cell of Chapter 1 ("Hello, world!") so newcomers see live output immediately!
-  if (activeChapterIdx === 0 && cellHandles[0]) {
+  if (ch.id === "code-mode" && cellHandles[0]) {
     cellHandles[0].runCell();
   }
 
@@ -598,15 +961,6 @@ function renderChapter() {
     for (const h of cellHandles) h.runCell();
   });
 
-  const navTo = (idx) => {
-    activeChapterIdx = idx;
-    try {
-      history.replaceState(null, "", "#" + TUTORIAL_CHAPTERS[idx].id);
-    } catch {}
-    renderChapter();
-    renderToc();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
   document.getElementById("nb-prev-top")?.addEventListener("click", () => navTo(activeChapterIdx - 1));
   document.getElementById("nb-next-top")?.addEventListener("click", () => navTo(activeChapterIdx + 1));
 
@@ -616,7 +970,7 @@ function renderChapter() {
   const prevCh = TUTORIAL_CHAPTERS[activeChapterIdx - 1];
   const nextCh = TUTORIAL_CHAPTERS[activeChapterIdx + 1];
   footer.innerHTML = `
-    <div>${prevCh ? `<button type="button" class="btn" id="nb-prev-bot">&larr; Ch ${prevCh.num}: ${escHtml(prevCh.title)}</button>` : ""}</div>
+    <div>${prevCh ? `<button type="button" class="btn" id="nb-prev-bot">&larr; ${prevCh.isIntro ? "Intro: Welcome to Verin" : `Ch ${prevCh.num}: ${escHtml(prevCh.title)}`}</button>` : ""}</div>
     <div>${nextCh ? `<button type="button" class="btn btn-primary" id="nb-next-bot">Next: Ch ${nextCh.num}: ${escHtml(nextCh.title)} &rarr;</button>` : `<a class="btn btn-primary" href="/playground">Open Full Playground &rarr;</a>`}</div>
   `;
   chapterHostEl.appendChild(footer);

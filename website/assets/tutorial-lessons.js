@@ -3,6 +3,15 @@
 
 export const TUTORIAL_CHAPTERS = [
   {
+    id: "welcome",
+    num: 0,
+    title: "Welcome: What is Verin?",
+    badge: "Intro & Data",
+    isIntro: true,
+    summary: "Why another language, Verin's 6 superpowers, and live benchmark charts across 226 real open-source ports and AI agent evals.",
+    cells: [],
+  },
+  {
     id: "code-mode",
     num: 1,
     title: "Hello, World! & Code Mode",

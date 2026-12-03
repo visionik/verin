@@ -27,7 +27,9 @@ describe("Website Update & Interactive Notebook Tutorial (/tutorial)", () => {
 
     const entry = await import(entryUrl);
     const { TUTORIAL_CHAPTERS } = await import(lessonsUrl);
-    assert.equal(TUTORIAL_CHAPTERS.length, 9, "Expected 9 progressive tutorial chapters");
+    assert.equal(TUTORIAL_CHAPTERS.length, 10, "Expected Welcome intro (Ch 0) + 9 progressive tutorial chapters");
+    assert.equal(TUTORIAL_CHAPTERS[0].id, "welcome");
+    assert.equal(TUTORIAL_CHAPTERS[0].isIntro, true);
 
     let totalChecked = 0;
     for (const ch of TUTORIAL_CHAPTERS) {
