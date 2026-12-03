@@ -5,6 +5,23 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-03
+
+### Added
+- **Light-OOP TP7-slim (`unit`, strict `interface { ... }`, omitted-signature `impl { ... }`, value `struct` methods & embedding, #23):**
+  - **Strict TP7 Units:** `unit <name>` files require an explicit top-level `interface { ... }` block with signature-only `fn` and `struct` method declarations, plus `impl { ... }` for private helpers/types and deferred bodies. Public functions and methods in `impl { ... }` may omit `pure`, `(params)`, and `: returnType` (`fn Store.get.cost { ... }`), inheriting their exact signature from `interface { ... }` as the single source of truth. Existing flat `.verin` modules remain 100% backward compatible.
+  - **Dotted Function Names & Value Struct Methods:** Dotted `fn` names (`pure fn get.cost(...)`), value `struct` methods (`self`, `var self`, static constructors), single static embedding (`struct PromoStore(Store)` with `super.*`), `readonly` and `private` field visibility enforcement, and struct `invariant` runtime lowering across Safe WASM, Fast i64 WASM, LLVM Native, `--mode raw` stripping, and Lean 4 / TLA+ / Z3 prover export.
+  - **Unified Leading-`.` Idiom & Field Punning:** Non-nested `with <unit|struct> { .member }` blocks (preserving pipe `.` subjects), `.Enum` shorthand across all 6 typed contexts, struct/record field punning (`Item { taxRate, basePrice }`), `verin fmt` roundtrip/idempotency, and `///` unit/interface/struct/method docgen + doctests.
+- **Agent-First CLI Tooling (`verin doc --interface` & `verin check --fix`, #30):**
+  - **`verin doc --interface <file|dir> [--json]`:** Emits a compact, signature-only API view of any `.verin` file, `unit`, or directory (structs, visibility, invariants, method/fn signatures, enums, states, views, `///` summaries) with zero `impl { ... }` leakage.
+  - **`verin check --fix <file> [--json]`:** Auto-applies safe mechanical fixes (removes `let`, rewrites `===`/`!==`, migrates legacy bitwise operators, normalizes JS/Python method aliases without touching strings/comments/raw blocks, and generates missing deferred `impl { ... }` method/fn stubs).
+  - **Machine-Readable `Expected` / `Try` JSON Hints:** Every error emitted by `verin check --json` now includes structured `expected`, `try`, and `hint` (`Expected: ...; Try: ...`) fields.
+- **Compiler Codegen Optimizations:**
+  - Automatic `br_table` / LLVM `switch` jump-table lowering for dense integer/enum `match` expressions and `f64` bitcast intrinsics across Safe WASM, Fast i64 WASM, and LLVM Native.
+
+### Fixed
+- **Static Zero-Data-Race Hardening (`checkNoConcurrentMutation`, #24):** Closed 3 race-check gaps for `parallel`, `race`, and `| par(...)` branches: closed-world transitive `fn` durable mutation analysis, enclosing handler-local capture protection (while allowing fresh branch-local temps and shadowed loop vars), and in-place mutation detection on captured collections/structs (`index_assign`, mutating methods like `.push`/`.set`, mutable `var` params including `var self` struct methods, and `while`/`repeat`/`match` nesting).
+
 ## [0.8.0] - 2026-12-03
 
 ### Added
