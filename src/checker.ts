@@ -533,49 +533,543 @@ export function check(rawProgram: Program): CheckedProgram {
   };
 
   // Static zero-data-race check for `parallel { ... }`, `race { ... }`, and `| par(...)`
-  const outerDurableVars = new Set(effectiveProgram.vars.map((v) => v.name));
-  const checkNoConcurrentMutationStmts = (stmts: Stmt[], kindLabel: string, branchName: string) => {
+  const outerDurableVars = new Set<string>();
+  for (const v of effectiveProgram.vars) outerDurableVars.add(v.name);
+  const collectStateDurableVars = (sts: StateDecl[]) => {
+    for (const st of sts) {
+      for (const v of st.vars ?? []) outerDurableVars.add(v.name);
+      if (st.children) collectStateDurableVars(st.children);
+    }
+  };
+  collectStateDurableVars(effectiveProgram.states);
+
+  const fnByName = new Map<string, FnDecl>();
+  for (const fn of effectiveProgram.fns) fnByName.set(fn.name, fn);
+
+  const MUTATING_METHODS = new Set([
+    "push",
+    "pop",
+    "set",
+    "delete",
+    "clear",
+    "extend",
+    "consume",
+    "resize",
+    "swap",
+    "fill",
+    "reverse",
+    "sort",
+    "shift",
+    "unshift",
+    "splice",
+    "append",
+  ]);
+
+  const rootIdentOf = (e: Expr): string | null => {
+    if (e.kind === "ident") return e.name;
+    if (e.kind === "prop") return rootIdentOf(e.object);
+    if (e.kind === "index") return rootIdentOf(e.object);
+    return null;
+  };
+
+  // Fixed-point closed-world analysis: which user `fn`s transitively mutate durable state?
+  const fnMutatesDurable = new Map<string, string>();
+  const fnDirectCalls = new Map<string, Set<string>>();
+  for (const fn of effectiveProgram.fns) {
+    if (fn.name.startsWith("__std_")) continue;
+    const fnLocals = new Set<string>(fn.params.map((p) => p.name));
+    const called = new Set<string>();
+    let mutReason: string | null = null;
+    const setMut = (r: string) => {
+      if (!mutReason) mutReason = r;
+    };
+    const isOuterDurable = (name: string | null): boolean =>
+      Boolean(name && outerDurableVars.has(name) && !fnLocals.has(name));
+
+    const scanFnExpr = (e: Expr | undefined): void => {
+      if (!e) return;
+      switch (e.kind) {
+        case "call": {
+          if (e.callee.kind === "ident") {
+            const cname = e.callee.name;
+            if (fnByName.has(cname)) {
+              called.add(cname);
+              const calleeDecl = fnByName.get(cname)!;
+              for (let i = 0; i < calleeDecl.params.length; i++) {
+                const p = calleeDecl.params[i]!;
+                if (p.mutable && e.args[i]) {
+                  const r = rootIdentOf(e.args[i]!);
+                  if (isOuterDurable(r)) setMut(`mutates durable var '${r}' via 'var ${p.name}' of '${cname}'`);
+                }
+              }
+            }
+          } else if (e.callee.kind === "prop") {
+            if (MUTATING_METHODS.has(e.callee.prop)) {
+              const r = rootIdentOf(e.callee.object);
+              if (isOuterDurable(r)) setMut(`mutates durable var '${r}' via '.${e.callee.prop}(...)'`);
+            }
+            scanFnExpr(e.callee.object);
+          } else {
+            scanFnExpr(e.callee);
+          }
+          for (const a of e.args) scanFnExpr(a);
+          for (const na of e.namedArgs) scanFnExpr(na.value);
+          return;
+        }
+        case "string":
+        case "shell":
+          for (const p of e.parts) if (p.kind === "expr") scanFnExpr(p.expr);
+          return;
+        case "unary":
+        case "try":
+        case "try_propagate":
+        case "spread":
+          scanFnExpr(e.expr);
+          return;
+        case "binary":
+          scanFnExpr(e.left);
+          scanFnExpr(e.right);
+          return;
+        case "range":
+          scanFnExpr(e.start);
+          scanFnExpr(e.end);
+          return;
+        case "quantifier":
+          scanFnExpr(e.domain);
+          scanFnExpr(e.body);
+          return;
+        case "ternary":
+          scanFnExpr(e.cond);
+          scanFnExpr(e.thenExpr);
+          scanFnExpr(e.elseExpr);
+          return;
+        case "list":
+          for (const it of e.items) scanFnExpr(it);
+          return;
+        case "record":
+        case "struct_lit":
+          for (const en of e.entries) scanFnExpr(en.value);
+          return;
+        case "struct_with":
+          scanFnExpr(e.base);
+          for (const en of e.entries) scanFnExpr(en.value);
+          return;
+        case "typed_array":
+          scanFnExpr(e.sizeExpr);
+          scanFnExpr(e.fillExpr);
+          scanFnExpr(e.capExpr);
+          return;
+        case "prop":
+          scanFnExpr(e.object);
+          return;
+        case "index":
+          scanFnExpr(e.object);
+          scanFnExpr(e.index);
+          return;
+        case "lambda":
+          scanFnExpr(e.body);
+          return;
+        case "pipe":
+          scanFnExpr(e.left);
+          if (e.stage.kind === "lambda") scanFnExpr(e.stage.body);
+          else if (e.stage.kind === "verb") {
+            if (e.stage.args.length === 1 && e.stage.args[0]?.kind === "ident" && fnByName.has(e.stage.args[0].name)) {
+              called.add(e.stage.args[0].name);
+            }
+            for (const a of e.stage.args) scanFnExpr(a);
+            for (const na of e.stage.namedArgs) scanFnExpr(na.value);
+          } else if (e.stage.kind === "shell") {
+            for (const p of e.stage.parts) if (p.kind === "expr") scanFnExpr(p.expr);
+          }
+          return;
+        case "match":
+          scanFnExpr(e.subject);
+          for (const arm of e.arms) {
+            scanFnExpr(arm.guard);
+            scanFnStmts(arm.body);
+          }
+          return;
+        case "transact":
+        case "try_block":
+        case "with_ctx":
+        case "within":
+        case "cd":
+          if (e.kind === "within") {
+            for (const b of e.budget) scanFnExpr(b.value);
+          }
+          if (e.kind === "cd") scanFnExpr(e.dir);
+          scanFnStmts(e.body);
+          return;
+        case "concurrent_expr":
+          for (const br of e.branches) scanFnExpr(br.expr);
+          return;
+        default:
+          return;
+      }
+    };
+
+    const scanFnStmts = (stmts: Stmt[] | undefined): void => {
+      if (!stmts) return;
+      for (const s of stmts) {
+        const anyS = s as any;
+        switch (s.kind) {
+          case "assign":
+            scanFnExpr(s.value);
+            if (isOuterDurable(s.name)) {
+              setMut(`mutates durable var '${s.name}'`);
+            } else {
+              fnLocals.add(s.name);
+            }
+            break;
+          case "index_assign": {
+            scanFnExpr(s.target);
+            scanFnExpr(s.index);
+            scanFnExpr(s.value);
+            const r = rootIdentOf(s.target);
+            if (isOuterDurable(r)) setMut(`mutates durable var '${r}'`);
+            break;
+          }
+          case "var":
+            scanFnExpr(s.decl.init);
+            fnLocals.add(s.decl.name);
+            break;
+          case "if":
+            scanFnExpr(s.cond);
+            scanFnStmts(s.thenBranch);
+            scanFnStmts(s.elseBranch);
+            break;
+          case "for":
+            scanFnExpr(s.iterable);
+            fnLocals.add(s.iterVar);
+            scanFnStmts(s.body);
+            break;
+          case "repeat":
+            scanFnExpr(s.until);
+            scanFnExpr(s.max);
+            if (s.args) for (const a of s.args) scanFnExpr(a);
+            scanFnStmts(s.body);
+            scanFnStmts(s.fallbackBlock);
+            break;
+          case "defer":
+          case "simulate":
+            if (s.kind === "simulate") scanFnExpr(s.seed);
+            scanFnStmts(s.body);
+            break;
+          case "with_scope":
+            scanFnExpr(s.target);
+            scanFnStmts(s.body);
+            break;
+          case "return":
+            scanFnExpr(s.value);
+            break;
+          case "rollback":
+            scanFnExpr(s.reason);
+            break;
+          case "assert":
+            scanFnExpr(s.cond);
+            scanFnExpr(s.message);
+            break;
+          case "emit":
+          case "raise":
+            for (const a of s.args) scanFnExpr(a);
+            break;
+          case "expr":
+            scanFnExpr(s.expr);
+            break;
+          default:
+            if (anyS.kind === "prop_assign") {
+              scanFnExpr(anyS.target);
+              scanFnExpr(anyS.value);
+              const r = rootIdentOf(anyS.target);
+              if (isOuterDurable(r)) setMut(`mutates durable var '${r}'`);
+            } else if (anyS.kind === "while") {
+              scanFnExpr(anyS.cond);
+              scanFnStmts(anyS.body);
+            } else if (anyS.kind === "match_stmt") {
+              scanFnExpr(anyS.subject);
+              for (const arm of anyS.arms ?? []) {
+                scanFnExpr(arm.guard);
+                scanFnStmts(arm.body);
+              }
+            }
+            break;
+        }
+      }
+    };
+
+    scanFnStmts(fn.body);
+    if (mutReason) fnMutatesDurable.set(fn.name, mutReason);
+    fnDirectCalls.set(fn.name, called);
+  }
+
+  // Fixed-point propagation through the call graph
+  let mutChanged = true;
+  while (mutChanged) {
+    mutChanged = false;
+    for (const [fname, calls] of fnDirectCalls) {
+      if (fnMutatesDurable.has(fname)) continue;
+      for (const callee of calls) {
+        const cr = fnMutatesDurable.get(callee);
+        if (cr) {
+          fnMutatesDurable.set(fname, `calls '${callee}' which ${cr}`);
+          mutChanged = true;
+          break;
+        }
+      }
+    }
+  }
+
+  const checkNoConcurrentMutationStmts = (
+    stmts: Stmt[],
+    kindLabel: string,
+    branchName: string,
+    outerVars: Set<string>,
+    branchLocals: Set<string>,
+  ) => {
+    const isOuterCaptured = (name: string | null): boolean =>
+      Boolean(name && outerVars.has(name) && !branchLocals.has(name));
+
     for (const s of stmts) {
-      if (s.kind === "assign" && outerDurableVars.has(s.name)) {
-        diagnostics.push({
-          severity: "error",
-          message: `Cannot mutate outer var '${s.name}' inside '${kindLabel}' branch '${branchName}' — return a value and combine after the join`,
-          span: s.span,
-        });
+      const anyS = s as any;
+      if (s.kind === "assign") {
+        checkNoConcurrentMutation(s.value, kindLabel, branchName, outerVars, branchLocals);
+        if (isOuterCaptured(s.name)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Cannot mutate outer var '${s.name}' inside '${kindLabel}' branch '${branchName}' - return a value and combine after the join`,
+            span: s.span,
+          });
+        } else {
+          branchLocals.add(s.name);
+        }
+      } else if (s.kind === "index_assign") {
+        checkNoConcurrentMutation(s.target, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(s.index, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(s.value, kindLabel, branchName, outerVars, branchLocals);
+        const root = rootIdentOf(s.target);
+        if (isOuterCaptured(root)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Cannot mutate outer var '${root}' via index/property assignment inside '${kindLabel}' branch '${branchName}' - return a value and combine after the join`,
+            span: s.span,
+          });
+        }
+      } else if (anyS.kind === "prop_assign") {
+        checkNoConcurrentMutation(anyS.target, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(anyS.value, kindLabel, branchName, outerVars, branchLocals);
+        const root = rootIdentOf(anyS.target);
+        if (isOuterCaptured(root)) {
+          diagnostics.push({
+            severity: "error",
+            message: `Cannot mutate outer var '${root}' via property assignment inside '${kindLabel}' branch '${branchName}' - return a value and combine after the join`,
+            span: s.span,
+          });
+        }
+      } else if (s.kind === "var") {
+        checkNoConcurrentMutation(s.decl.init, kindLabel, branchName, outerVars, branchLocals);
+        branchLocals.add(s.decl.name);
       } else if (s.kind === "transition") {
         diagnostics.push({
           severity: "error",
-          message: `Cannot transition directly ('-> ${s.target.state}') inside expression '${kindLabel}' branch '${branchName}' — transition after the join`,
+          message: `Cannot transition directly ('-> ${s.target.state}') inside expression '${kindLabel}' branch '${branchName}' - transition after the join`,
           span: s.span,
         });
       } else if (s.kind === "if") {
-        checkNoConcurrentMutationStmts(s.thenBranch, kindLabel, branchName);
-        checkNoConcurrentMutationStmts(s.elseBranch, kindLabel, branchName);
+        checkNoConcurrentMutation(s.cond, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutationStmts(s.thenBranch, kindLabel, branchName, outerVars, new Set(branchLocals));
+        checkNoConcurrentMutationStmts(s.elseBranch, kindLabel, branchName, outerVars, new Set(branchLocals));
       } else if (s.kind === "for") {
-        checkNoConcurrentMutationStmts(s.body, kindLabel, branchName);
+        checkNoConcurrentMutation(s.iterable, kindLabel, branchName, outerVars, branchLocals);
+        const loopLocals = new Set(branchLocals);
+        loopLocals.add(s.iterVar);
+        checkNoConcurrentMutationStmts(s.body, kindLabel, branchName, outerVars, loopLocals);
+      } else if (anyS.kind === "while") {
+        checkNoConcurrentMutation(anyS.cond, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutationStmts(anyS.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+      } else if (s.kind === "repeat") {
+        if (s.until) checkNoConcurrentMutation(s.until, kindLabel, branchName, outerVars, branchLocals);
+        if (s.max) checkNoConcurrentMutation(s.max, kindLabel, branchName, outerVars, branchLocals);
+        if (s.args) for (const a of s.args) checkNoConcurrentMutation(a, kindLabel, branchName, outerVars, branchLocals);
+        if (s.body) checkNoConcurrentMutationStmts(s.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+        if (s.fallbackBlock) checkNoConcurrentMutationStmts(s.fallbackBlock, kindLabel, branchName, outerVars, new Set(branchLocals));
+      } else if (anyS.kind === "match_stmt") {
+        checkNoConcurrentMutation(anyS.subject, kindLabel, branchName, outerVars, branchLocals);
+        for (const arm of anyS.arms ?? []) {
+          if (arm.guard) checkNoConcurrentMutation(arm.guard, kindLabel, branchName, outerVars, branchLocals);
+          checkNoConcurrentMutationStmts(arm.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+        }
+      } else if (s.kind === "defer") {
+        checkNoConcurrentMutationStmts(s.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+      } else if (s.kind === "simulate") {
+        if (s.seed) checkNoConcurrentMutation(s.seed, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutationStmts(s.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+      } else if (s.kind === "with_scope") {
+        checkNoConcurrentMutation(s.target, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutationStmts(s.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+      } else if (s.kind === "return") {
+        if (s.value) checkNoConcurrentMutation(s.value, kindLabel, branchName, outerVars, branchLocals);
+      } else if (s.kind === "rollback") {
+        if (s.reason) checkNoConcurrentMutation(s.reason, kindLabel, branchName, outerVars, branchLocals);
+      } else if (s.kind === "assert") {
+        checkNoConcurrentMutation(s.cond, kindLabel, branchName, outerVars, branchLocals);
+        if (s.message) checkNoConcurrentMutation(s.message, kindLabel, branchName, outerVars, branchLocals);
+      } else if (s.kind === "emit" || s.kind === "raise") {
+        for (const a of s.args) checkNoConcurrentMutation(a, kindLabel, branchName, outerVars, branchLocals);
       } else if (s.kind === "expr") {
-        checkNoConcurrentMutation(s.expr, kindLabel, branchName);
+        checkNoConcurrentMutation(s.expr, kindLabel, branchName, outerVars, branchLocals);
       }
     }
   };
-  const checkNoConcurrentMutation = (e: Expr, kindLabel: string, branchName: string) => {
-    if (e.kind === "transact" || e.kind === "try_block" || e.kind === "with_ctx" || e.kind === "within" || e.kind === "cd") {
-      checkNoConcurrentMutationStmts(e.body, kindLabel, branchName);
-    } else if (e.kind === "match") {
-      for (const arm of e.arms) checkNoConcurrentMutationStmts(arm.body, kindLabel, branchName);
-    } else if (e.kind === "lambda") {
-      checkNoConcurrentMutation(e.body, kindLabel, branchName);
-    } else if (e.kind === "try" || e.kind === "try_propagate" || e.kind === "unary") {
-      checkNoConcurrentMutation(e.expr, kindLabel, branchName);
-    } else if (e.kind === "binary") {
-      checkNoConcurrentMutation(e.left, kindLabel, branchName);
-      checkNoConcurrentMutation(e.right, kindLabel, branchName);
-    } else if (e.kind === "pipe") {
-      checkNoConcurrentMutation(e.left, kindLabel, branchName);
-      if (e.stage.kind === "lambda") checkNoConcurrentMutation(e.stage.body, kindLabel, branchName);
-      else if (e.stage.kind === "verb") {
-        for (const a of e.stage.args) checkNoConcurrentMutation(a, kindLabel, branchName);
+
+  const checkNoConcurrentMutation = (
+    e: Expr,
+    kindLabel: string,
+    branchName: string,
+    outerVars: Set<string>,
+    branchLocals: Set<string> = new Set<string>(),
+  ) => {
+    const isOuterCaptured = (name: string | null): boolean =>
+      Boolean(name && outerVars.has(name) && !branchLocals.has(name));
+
+    switch (e.kind) {
+      case "call": {
+        if (e.callee.kind === "ident") {
+          const cname = e.callee.name;
+          const mutReason = fnMutatesDurable.get(cname);
+          if (mutReason) {
+            diagnostics.push({
+              severity: "error",
+              message: `Cannot call mutating fn '${cname}' (${mutReason}) inside '${kindLabel}' branch '${branchName}' - return a value and combine after the join`,
+              span: e.span,
+            });
+          }
+          const calleeDecl = fnByName.get(cname);
+          if (calleeDecl) {
+            for (let i = 0; i < calleeDecl.params.length; i++) {
+              const p = calleeDecl.params[i]!;
+              if (p.mutable && e.args[i]) {
+                const root = rootIdentOf(e.args[i]!);
+                if (isOuterCaptured(root)) {
+                  diagnostics.push({
+                    severity: "error",
+                    message: `Cannot mutate outer var '${root}' via mutable 'var' parameter '${p.name}' of '${cname}' inside '${kindLabel}' branch '${branchName}' - return a value and combine after the join`,
+                    span: e.span,
+                  });
+                }
+              }
+            }
+          }
+        } else if (e.callee.kind === "prop") {
+          if (MUTATING_METHODS.has(e.callee.prop)) {
+            const root = rootIdentOf(e.callee.object);
+            if (isOuterCaptured(root)) {
+              diagnostics.push({
+                severity: "error",
+                message: `Cannot mutate outer var '${root}' via '.${e.callee.prop}(...)' inside '${kindLabel}' branch '${branchName}' - return a value and combine after the join`,
+                span: e.span,
+              });
+            }
+          }
+          checkNoConcurrentMutation(e.callee.object, kindLabel, branchName, outerVars, branchLocals);
+        } else {
+          checkNoConcurrentMutation(e.callee, kindLabel, branchName, outerVars, branchLocals);
+        }
+        for (const a of e.args) checkNoConcurrentMutation(a, kindLabel, branchName, outerVars, branchLocals);
+        for (const na of e.namedArgs) checkNoConcurrentMutation(na.value, kindLabel, branchName, outerVars, branchLocals);
+        return;
       }
+      case "transact":
+      case "try_block":
+      case "with_ctx":
+      case "within":
+      case "cd":
+        if (e.kind === "within") {
+          for (const b of e.budget) checkNoConcurrentMutation(b.value, kindLabel, branchName, outerVars, branchLocals);
+        }
+        if (e.kind === "cd") checkNoConcurrentMutation(e.dir, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutationStmts(e.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+        return;
+      case "match":
+        checkNoConcurrentMutation(e.subject, kindLabel, branchName, outerVars, branchLocals);
+        for (const arm of e.arms) {
+          if (arm.guard) checkNoConcurrentMutation(arm.guard, kindLabel, branchName, outerVars, branchLocals);
+          checkNoConcurrentMutationStmts(arm.body, kindLabel, branchName, outerVars, new Set(branchLocals));
+        }
+        return;
+      case "lambda": {
+        const lamLocals = new Set(branchLocals);
+        for (const p of e.params) lamLocals.add(p);
+        checkNoConcurrentMutation(e.body, kindLabel, branchName, outerVars, lamLocals);
+        return;
+      }
+      case "try":
+      case "try_propagate":
+      case "unary":
+      case "spread":
+        checkNoConcurrentMutation(e.expr, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "binary":
+        checkNoConcurrentMutation(e.left, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(e.right, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "range":
+        checkNoConcurrentMutation(e.start, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(e.end, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "quantifier":
+        checkNoConcurrentMutation(e.domain, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(e.body, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "ternary":
+        checkNoConcurrentMutation(e.cond, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(e.thenExpr, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(e.elseExpr, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "list":
+        for (const it of e.items) checkNoConcurrentMutation(it, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "record":
+      case "struct_lit":
+        for (const en of e.entries) checkNoConcurrentMutation(en.value, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "struct_with":
+        checkNoConcurrentMutation(e.base, kindLabel, branchName, outerVars, branchLocals);
+        for (const en of e.entries) checkNoConcurrentMutation(en.value, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "typed_array":
+        if (e.sizeExpr) checkNoConcurrentMutation(e.sizeExpr, kindLabel, branchName, outerVars, branchLocals);
+        if (e.fillExpr) checkNoConcurrentMutation(e.fillExpr, kindLabel, branchName, outerVars, branchLocals);
+        if (e.capExpr) checkNoConcurrentMutation(e.capExpr, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "prop":
+        checkNoConcurrentMutation(e.object, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "index":
+        checkNoConcurrentMutation(e.object, kindLabel, branchName, outerVars, branchLocals);
+        checkNoConcurrentMutation(e.index, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "string":
+      case "shell":
+        for (const p of e.parts) if (p.kind === "expr") checkNoConcurrentMutation(p.expr, kindLabel, branchName, outerVars, branchLocals);
+        return;
+      case "pipe":
+        checkNoConcurrentMutation(e.left, kindLabel, branchName, outerVars, branchLocals);
+        if (e.stage.kind === "lambda") {
+          const lamLocals = new Set(branchLocals);
+          for (const p of e.stage.params) lamLocals.add(p);
+          checkNoConcurrentMutation(e.stage.body, kindLabel, branchName, outerVars, lamLocals);
+        } else if (e.stage.kind === "verb") {
+          for (const a of e.stage.args) checkNoConcurrentMutation(a, kindLabel, branchName, outerVars, branchLocals);
+          for (const na of e.stage.namedArgs) checkNoConcurrentMutation(na.value, kindLabel, branchName, outerVars, branchLocals);
+        } else if (e.stage.kind === "shell") {
+          for (const p of e.stage.parts) if (p.kind === "expr") checkNoConcurrentMutation(p.expr, kindLabel, branchName, outerVars, branchLocals);
+        }
+        return;
+      case "concurrent_expr":
+        for (const br of e.branches) checkNoConcurrentMutation(br.expr, kindLabel, branchName, outerVars, new Set(branchLocals));
+        return;
+      default:
+        return;
     }
   };
 
@@ -766,9 +1260,12 @@ export function check(rawProgram: Program): CheckedProgram {
             }
           }
         }
+        const outerVars = new Set<string>([...outerDurableVars, ...activeLocals]);
         for (const br of expr.branches) {
-          checkExpr(br.expr, fromState);
-          checkNoConcurrentMutation(br.expr, expr.mode, br.name);
+          withLocalScope([], () => {
+            checkExpr(br.expr, fromState);
+          });
+          checkNoConcurrentMutation(br.expr, expr.mode, br.name, outerVars);
         }
         return;
       }
@@ -918,10 +1415,18 @@ export function check(rawProgram: Program): CheckedProgram {
             const ns = expr.stage.name.slice(0, dotIdx);
             if (KNOWN_CAPABILITIES.has(ns)) requireCap(ns, expr.span, expr.stage.name);
           }
+          const parOuterVars =
+            expr.stage.name === "par" || expr.stage.name === "parallel"
+              ? new Set<string>([...outerDurableVars, ...activeLocals])
+              : null;
           for (const a of expr.stage.args) {
-            checkExpr(a, fromState);
-            if (expr.stage.name === "par" || expr.stage.name === "parallel") {
-              checkNoConcurrentMutation(a, expr.stage.name, "item");
+            if (parOuterVars) {
+              withLocalScope([], () => {
+                checkExpr(a, fromState);
+              });
+              checkNoConcurrentMutation(a, expr.stage.name, "item", parOuterVars);
+            } else {
+              checkExpr(a, fromState);
             }
           }
           for (const na of expr.stage.namedArgs) checkExpr(na.value, fromState);
