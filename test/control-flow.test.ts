@@ -8,6 +8,7 @@ import {
   compile,
   emitLean4,
   emitTlaPlus,
+  formatVerin,
   initMachine,
   parse,
   stepMachine,
@@ -442,4 +443,56 @@ final state rollback
   }
   assert.equal(failCur.snapshot.state, "rollback");
   assert.equal(failCur.done, true);
+});
+
+test("9. comma-separated match patterns (200, 201, 204) + deprecated '|' warning & verin fmt auto-migration", () => {
+  const commaSrc = `
+input code: int = 200
+input route: str = "/"
+
+cls = match code {
+  200, 201, 204 => "ok"
+  301, 302 => "redirect"
+  401, 403 => "auth"
+  _ => "other"
+}
+
+page = match route {
+  "/", "/index.html" => "home"
+  _ => "other"
+}
+
+return { cls: cls, page: page }
+`;
+  const checkedComma = check(parse(commaSrc));
+  assert.equal(checkedComma.diagnostics.length, 0, `expected zero diagnostics, got: ${JSON.stringify(checkedComma.diagnostics)}`);
+  const { wasm } = compile(commaSrc);
+  assert.deepEqual(initMachine(wasm, { code: 204, route: "/index.html" }).output, { cls: "ok", page: "home" });
+  assert.deepEqual(initMachine(wasm, { code: 302, route: "/about" }).output, { cls: "redirect", page: "other" });
+  assert.deepEqual(initMachine(wasm, { code: 403, route: "/" }).output, { cls: "auth", page: "home" });
+
+  // Deprecated `|` still works with a warning, and `formatVerin` migrates it to `,` while preserving `|` pipelines
+  const legacySrc = `
+fn demo(code: int, xs: list): record {
+  cls = match code {
+    200 | 201 | 204 => "ok"
+    _ => "other"
+  }
+  total = xs | where(. > 0) | sum
+  return { cls: cls, total: total }
+}
+return demo(201, [1, -2, 3])
+`;
+  const checkedLegacy = check(parse(legacySrc));
+  assert.equal(checkedLegacy.diagnostics.filter((d) => d.severity === "error").length, 0);
+  assert.ok(
+    checkedLegacy.diagnostics.some((d) => d.severity === "warning" && d.message.includes("Deprecated '|' in match pattern")),
+    `expected deprecation warning, got: ${JSON.stringify(checkedLegacy.diagnostics)}`,
+  );
+  const formatted = formatVerin(legacySrc);
+  assert.match(formatted, /200, 201, 204 => "ok"/);
+  assert.match(formatted, /xs \| where\(\. > 0\) \| sum/);
+  const checkedFormatted = check(parse(formatted));
+  assert.equal(checkedFormatted.diagnostics.length, 0);
+  assert.deepEqual(initMachine(compile(formatted).wasm).output, { cls: "ok", total: 4 });
 });

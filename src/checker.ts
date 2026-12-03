@@ -1835,6 +1835,24 @@ export function check(rawProgram: Program): CheckedProgram {
         checkExpr(expr.body, fromState);
         return;
       case "match": {
+        const warnDeprecatedPipe = (p: MatchPattern): void => {
+          if (p.kind === "or") {
+            if (p.deprecatedPipe) {
+              diagnostics.push({
+                severity: "warning",
+                message: "Deprecated '|' in match pattern: use ',' to separate match patterns (e.g. '200, 201 => ...') so '|' stays reserved for Verin pipelines (run 'verin fmt' to migrate).",
+                span: p.span,
+              });
+            }
+            for (const sub of p.patterns) warnDeprecatedPipe(sub);
+          } else if (p.kind === "record") {
+            for (const f of p.fields) warnDeprecatedPipe(f.pattern);
+          } else if (p.kind === "list") {
+            for (const it of p.items) warnDeprecatedPipe(it);
+          } else if (p.kind === "enum_variant" && p.args) {
+            for (const a of p.args) warnDeprecatedPipe(a);
+          }
+        };
         const tKind = getTargetMatchKind(expr.subject);
         if (tKind) {
           if (!expr.arms.some((a) => matchArmHasWildcard(a.pattern))) {
@@ -1845,6 +1863,7 @@ export function check(rawProgram: Program): CheckedProgram {
             });
           }
           for (const arm of expr.arms) {
+            warnDeprecatedPipe(arm.pattern);
             if (arm.guard) checkExpr(arm.guard, fromState);
             for (const s of arm.body) checkStmt(fromState, s);
           }
@@ -1852,6 +1871,7 @@ export function check(rawProgram: Program): CheckedProgram {
         }
         checkExpr(expr.subject, fromState);
         for (const arm of expr.arms) {
+          warnDeprecatedPipe(arm.pattern);
           if (arm.guard) checkExpr(arm.guard, fromState);
           for (const s of arm.body) checkStmt(fromState, s);
         }

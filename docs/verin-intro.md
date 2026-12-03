@@ -107,7 +107,7 @@ Uniquely, Verin includes its own zero-dependency WAT translator that compiles th
 
 ```mermaid
 flowchart TD
-  mt["match target (Pruned at Compile Time, 0 Runtime Cost)"] --> arm1["wasm.simd | llvm => unsafe wasm (v128 SIMD Kernel)"]
+  mt["match target (Pruned at Compile Time, 0 Runtime Cost)"] --> arm1["wasm.simd, llvm => unsafe wasm (v128 SIMD Kernel)"]
   mt --> arm2["_ => Portable Verin Fallback (Mandatory)"]
   arm1 --> wsimd["WebAssembly Binary (WASM v128 SIMD + Manifest: unsafe.wasm)"]
   arm1 --> lsimd["LLVM Native IR (16x i8 / 4x i32 Hardware Vectors)"]
@@ -299,7 +299,7 @@ fn hamming_distance(a: u32, b: u32): i32 {
 // strips out unused branches (0 runtime cost), and keeps `_` for portability & proofs.
 fn find_byte(buf: bytes, needle: u8): i32 {
   match target {
-    wasm.simd | llvm => unsafe wasm {
+    wasm.simd, llvm => unsafe wasm {
       (local $i i32)
       (local $v_needle v128)      // 16-byte SIMD vector register
       (local $mask i32)

@@ -151,8 +151,68 @@ export function migrateLegacyBitwise(source: string): string {
 }
 
 /**
+ * Automatically migrates deprecated top-level `|` separators in `match` arm patterns
+ * (`200 | 201 | 204 => "ok"`) to canonical comma syntax (`200, 201, 204 => "ok"`),
+ * leaving `|` pipelines, strings, comments, and nested record/list patterns untouched.
+ */
+function migrateLegacyMatchOrPipe(source: string, ast: ReturnType<typeof parse>): string {
+  const pairs: Array<[number, number]> = [];
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    if (rec.kind === "match" && Array.isArray(rec.arms)) {
+      for (const arm of rec.arms as Array<{ pattern?: { kind?: string; deprecatedPipe?: boolean; patterns?: Array<{ span?: { offset?: number } }> } }>) {
+        const pat = arm.pattern;
+        if (pat && pat.kind === "or" && pat.deprecatedPipe && Array.isArray(pat.patterns)) {
+          for (let i = 0; i < pat.patterns.length - 1; i++) {
+            const a = pat.patterns[i]?.span?.offset;
+            const b = pat.patterns[i + 1]?.span?.offset;
+            if (typeof a === "number" && typeof b === "number" && a < b) {
+              pairs.push([a, b]);
+            }
+          }
+        }
+      }
+    }
+    for (const v of Object.values(rec)) {
+      if (v && typeof v === "object") visit(v);
+    }
+  };
+  visit(ast);
+  if (pairs.length === 0) return source;
+
+  const toks = lex(source).filter((t) => t.kind === "|");
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  for (const [lo, hi] of pairs) {
+    // Pick the last `|` token strictly between pattern[i] and pattern[i+1]
+    let chosen: Token | undefined;
+    for (const t of toks) {
+      if (t.span.offset > lo && t.span.endOffset <= hi) chosen = t;
+    }
+    if (!chosen) continue;
+    let start = chosen.span.offset;
+    while (start > 0 && (source[start - 1] === " " || source[start - 1] === "\t")) start--;
+    const end = chosen.span.endOffset;
+    const needsSpace = end < source.length && source[end] !== " " && source[end] !== "\t" && source[end] !== "\n" && source[end] !== "\r";
+    edits.push({ start, end, text: needsSpace ? ", " : "," });
+  }
+  if (edits.length === 0) return source;
+  edits.sort((a, b) => b.start - a.start);
+  let out = source;
+  for (const e of edits) {
+    out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  }
+  return out;
+}
+
+/**
  * Canonical zero-dependency formatter for Verin (`verin fmt`).
  * - Auto-migrates legacy `&`, `^`, `<<`, `>>` bitwise operators to `.and()`, `.xor()`, `.shl()`, `.shr()`.
+ * - Auto-migrates deprecated `|` in top-level `match` patterns to `,`.
  * - Normalizes indentation to 2 spaces based on `{}`/`()`/`[]` nesting + pipe continuations.
  * - Preserves `<<<tag ... tag>>>` / `<<<$tag ... tag>>>` raw blocks and comments verbatim.
  * - Idempotent (`format(format(s)) === format(s)`) and parse-verified before returning.
@@ -160,9 +220,11 @@ export function migrateLegacyBitwise(source: string): string {
 export function formatVerin(source: string): string {
   // Auto-migrate legacy `let ` declarations and infix bitwise operators before parsing
   const preLet = source.replace(/^([ \t]*)let\s+([A-Za-z][A-Za-z0-9_]*\s*(?::[^=\n]+)?=)/gm, "$1$2");
-  const migrated = migrateLegacyBitwise(preLet);
+  const migratedBitwise = migrateLegacyBitwise(preLet);
   // Verify input parses cleanly first so we never silently mangle broken syntax
-  parse(migrated);
+  const parsed = parse(migratedBitwise);
+  const migrated = migrateLegacyMatchOrPipe(migratedBitwise, parsed);
+  if (migrated !== migratedBitwise) parse(migrated);
 
   const lines = migrated.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];

@@ -83,12 +83,12 @@ Inside pipe-verb arguments, `.` refers to the current piped item (`.lines > 200`
 ## 3.5 Control Flow, Pattern Matching & Bounded Loops
 
 ### Pattern Matching (`match`)
-`match` works as both an expression and a statement, supporting literals, numeric ranges (`200..300`, `400..=499`), or-patterns (`401 | 403`), bindings with `when` guards, structural record destructuring (`{ kind: "error", code }`), `_` wildcard, block bodies, and direct state transitions (`-> target`):
+`match` works as both an expression and a statement, supporting literals, numeric ranges (`200..300`, `400..=499`), comma-separated multi-patterns (`401, 403`), bindings with `when` guards, structural record destructuring (`{ kind: "error", code }`), `_` wildcard, block bodies, and direct state transitions (`-> target`):
 
 ```js
 label = match status {
   200..300 => "ok"
-  401 | 403 => "auth_error"
+  401, 403 => "auth_error"
   400..=499 => "client_error"
   code when code >= 500 => "server_${code}"
   _ => "unknown"

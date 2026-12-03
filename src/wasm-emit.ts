@@ -9710,6 +9710,12 @@ class FnBuilder {
         return;
       }
       case "literal":
+        if (this.lm && typeof pat.value === "string") {
+          this.localGet(valLocal);
+          this.i32Const(this.pool.internLmStr(pat.value));
+          this.call(this.lm.str_eq);
+          return;
+        }
         this.i32Const(BIN_OP_CODES["=="]);
         this.localGet(valLocal);
         if (pat.value === null) {

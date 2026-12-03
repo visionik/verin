@@ -85,17 +85,17 @@ return { doubled: double(21), slowest: slow }`,
       {
         id: "loops-and-match",
         title: "1.4 Bounded Loops (`for 0..n`) & Pattern `match`",
-        prose: "Verin loops (`for i in 0..n` and `while`) are fuel-metered so runaway scripts can never hang a host. Pattern `match` works as an expression with literal arms (`404`), OR arms (`200 | 201 | 204`), and a wildcard fallback (`_`).",
+        prose: "Verin loops (`for i in 0..n` and `while`) are fuel-metered so runaway scripts can never hang a host. Pattern `match` works as an expression with literal arms (`404`), comma-separated multi-pattern arms (`200, 201, 204`), and a wildcard fallback (`_`). Below, `[...summary, item]` uses the **spread operator (`...`)** to build a new list containing every existing element of `summary` followed by the new item.",
         tryNext: "Add a `418 => \"teapot\"` arm in `classify` so `418` stops falling through to `_`.",
         source: `use pty
 
 pure fn classify(code: int): str {
   return match code {
-    200 | 201 | 204 => "ok"
-    301 | 302       => "redirect"
-    404             => "notFound"
-    500             => "serverError"
-    _               => "other"
+    200, 201, 204 => "ok"
+    301, 302      => "redirect"
+    404           => "notFound"
+    500           => "serverError"
+    _             => "other"
   }
 }
 
@@ -192,11 +192,21 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
     title: "CLI Tools & Capability Sandboxing",
     badge: "CLI",
     summary: "Build safe CLI utilities and AI agent scripts with typed `input` parameters, capability manifests (`use fs`), monotonic `policy` budgets, `try` error handling, and inline `test` blocks.",
+    concepts: [
+      {
+        term: "Inline `test` Blocks (Built-In Testing)",
+        tag: "Before Cell 3.3",
+        what: "A `test \"description\" { ... }` block lives right inside your `.verin` source file next to the functions it verifies. Each test compiles your real module to WebAssembly, runs it (`run = start`), and checks expectations with `assert`.",
+        why: "Setting up external test runners, config files, mocks, and separate test directories slows down small scripts and lets code and tests drift apart. Built-in tests travel with every file and run identically everywhere.",
+        how: "Write `test \"name\" { run = start; assert run.output.valid == 9000; assert run.checkPort(...) == 443 }`. Inside a test, `run.output` reads the script's returned value, and any `view` declared in the file can be called directly on `run` to test helper functions on custom inputs.",
+        wow: "Run `verin test file.verin` with zero npm packages or Jest/pytest configuration. Tests execute against the actual compiled `.wasm` binary (and in later chapters can advance virtual timers like `after 24h` in 0 ms and mock shell/HTTP capabilities deterministically).",
+      },
+    ],
     cells: [
       {
         id: "cli-inputs-fs",
         title: "3.1 Typed `input` Args & Sandboxed `fs`",
-        prose: "Declare CLI / host parameters with `input` (including default values). Capabilities like `use fs` are baked into the compiled `.wasm` manifest so the host knows every permission the script requests before running a single instruction. Here we scan the in-browser virtual repo with `fs.glob` and `fs.read`.",
+        prose: "Declare typed CLI / host parameters with `input` (with optional defaults). On the command line, each `input` maps directly to `--input name=value`, for example: `verin run audit.verin --input pattern=\"lib/**/*.ts\" --input minLines=50` (omitted flags use the declared default, and type mismatches fail before execution). Capabilities like `use fs` are baked into the compiled `.wasm` manifest so the host inspects every requested permission before the first instruction runs.",
         tryNext: "Change `minLines` from `100` to `20` and re-run to inspect more files from the virtual repo.",
         source: `use fs, pty
 
@@ -244,7 +254,7 @@ return { policy: "safeScan (fs:ro)", top3: report }`,
       {
         id: "cli-try-test",
         title: "3.3 `try` Error Handling & Inline `test` Blocks",
-        prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` defaults). Embed unit tests directly in the file with `test \"...\" { ... }` and expose a pure `view` for tests to query. Click **Run Tests** below to execute the embedded test suite against the compiled `.wasm`.",
+        prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` fallback defaults). Declare a pure read-only `view` (`view checkPort(...)`) so inline `test \"...\" { ... }` blocks can assert both the script's `run.output` and edge-case inputs directly against the compiled `.wasm`. Click **Run Tests** below to execute the test block.",
         tryNext: "Add `assert run.checkPort(\"not-json\") == 8080` inside the `test` block and click **Run Tests**.",
         runTests: true,
         source: `use pty
@@ -257,24 +267,21 @@ pure fn extractPort(rawJson: str): int {
 
 view checkPort(rawJson: str): int = extractPort(rawJson)
 
-state ready {
-  entry {
-    p1 = extractPort("{\\"port\\":9000}")
-    p2 = extractPort("{broken json")
-    pty.writeln("Valid JSON port:   " + str(p1))
-    pty.writeln("Broken JSON port:  " + str(p2) + " (recovered via try + fallback)")
-  }
-  on finish -> done({ valid: extractPort("{\\"port\\":9000}"), fallback: extractPort("{broken") })
-}
-
-final state done(res)
+p1 = extractPort("{\\"port\\":9000}")
+p2 = extractPort("{broken json")
+pty.writeln("Valid JSON port:   " + str(p1))
+pty.writeln("Broken JSON port:  " + str(p2) + " (recovered via try + fallback)")
 
 test "extractPort decodes JSON or falls back safely via try" {
   run = start
+  assert run.output.valid == 9000
+  assert run.output.fallback == 8080
   assert run.checkPort("{\\"port\\":443}") == 443
   assert run.checkPort("{\\"host\\":\\"localhost\\"}") == 8080
   assert run.checkPort("{invalid") == 8080
-}`,
+}
+
+return { valid: p1, fallback: p2 }`,
       },
     ],
   },
@@ -293,12 +300,20 @@ test "extractPort decodes JSON or falls back safely via try" {
         how: "You write short named rules (`line = ts \" [\" level \"] \" msg`), list alternatives with `|` (or `/` in ABNF), repeat patterns with `+` or `*`, and match character ranges like `[0-9]+`. Each named sub-rule becomes a typed field in the parsed result.",
         wow: "Most languages require external parser-generator tools (like ANTLR or Yacc), extra build steps, or tangled regex capture groups. In Verin, `grammar Name : ebnf` and `: abnf` are native syntax compiled straight into fast WASM and native code, piping directly into `| lines | parse(LogLine) | tally(.level)`.",
       },
+      {
+        term: "Quick Intro: `state`, `on` Events & `->`",
+        tag: "Before Cell 4.3 (Full Deep-Dive in Ch 6)",
+        what: "A network handshake moves through distinct steps in order (first wait for `hello`, then wait for `auth`, then become `active`, then `closed`). In Verin, each step is a named `state` block, and `-> nextState` moves the program to the next step when a matching `on event(...)` message arrives.",
+        why: "Without explicit states, protocol code turns into fragile `if (gotHello && !authed && !closed)` flag checks where out-of-order packets easily slip through.",
+        how: "Top-level `var` holds state that survives between events. Each `state name { ... }` lists `on event(args) { ... } -> nextState` handlers (and `on _` catches any unexpected event). Execution starts in the first `state`, pauses waiting for events, and ends when it reaches a `final state`.",
+        wow: "When you combine `state` blocks with `accept` declarations in Cell 4.3, the compiler statically checks that every non-final state handles every accepted message. Chapter 6 builds on this same syntax to add JSON crash durability, timers, formal proofs, and atomic rollback.",
+      },
     ],
     cells: [
       {
         id: "binary-frame",
         title: "4.1 Zero-Copy Binary `frame` Codecs",
-        prose: "Declare network packet headers with `frame` using explicit endianness (`u16be`, `u8`, `u32be`). Verin automatically synthesizes both `frame.encode` and `frame.decode` from one schema (and `verin doc` generates RFC-style ASCII wire diagrams from the same declaration).",
+        prose: "Declare network packet headers with `frame` using explicit wire byte order (`u16be`, `u8`, `u32be`). Why `u16be` instead of plain `u16`? Plain `u16` is an in-memory unsigned 16-bit integer whose byte order depends on the CPU (most CPUs store the least-significant byte first). On the wire, protocols must agree on byte order: `u16be` / `u32be` means **big-endian** (most-significant byte first, standard network byte order, so `0x564E` always encodes as `56 4E`; use `u16le` / `u32le` for little-endian). Verin synthesizes both `frame.encode` and `frame.decode` from one schema (and `verin doc` generates RFC-style ASCII wire diagrams).",
         tryNext: "Change `flags` or `streamId` in `pkt` and watch the encoded hex bytes and decoded fields update immediately.",
         source: `use pty
 
@@ -402,6 +417,32 @@ final state closed`,
     title: "Light-OOP, Payload Enums & Generics",
     badge: "Types",
     summary: "Encapsulate data and methods with Light-OOP (`object`, `readonly`/`private`, `var self`), model variants with payload-bearing `enum`s and exhaustive `match`, and write zero-cost bracket-free generics `[T]`.",
+    concepts: [
+      {
+        term: "Mutations & Explicit `var self`",
+        tag: "Before Cell 5.1",
+        what: "A **mutation** means changing a value or field in place after it was created (for example, adding `$50` to an account's `balance` rather than creating a brand-new account). A method that only inspects data without changing anything is read-only (non-mutating).",
+        why: "Silent, unexpected mutations are one of the most common sources of bugs: you pass data into a helper expecting it to only read fields, and it quietly modifies state underneath you.",
+        how: "In Verin, function parameters and `self` are read-only by default. To allow a method to modify fields on an `object`, opt in explicitly with `var self` (`fn deposit(var self, amount: int)`). Read-only methods take plain `self`, and `pure fn` guarantees zero side effects.",
+        wow: "You can tell from the method signature alone whether a call can mutate your data, without reading its body and without fighting borrow-checker lifetime annotations. Pair `var self` with `readonly` and `private` fields, and the compiler blocks unauthorized mutations before the program runs.",
+      },
+      {
+        term: "Algebraic Data Types (Payload `enum`s / Sum Types)",
+        tag: "Before Cell 5.2",
+        what: "An algebraic data type (also called a **sum type** or **tagged union**) lets one type represent a fixed set of distinct cases where each case carries its own typed fields. For example, a `Payment` is strictly one of `Pending`, `Approved(txId, cents)`, or `Declined(reason, retryable)`.",
+        why: "Without payload enums, code often stuffs every case into one flat object full of optional fields (`{ status, txId?, cents?, reason?, retryable? }`), making illegal combinations easy to build and new cases easy to forget in `if`/`else` chains.",
+        how: "Declare `enum Payment { Pending, Approved(txId: str, cents: int), Declined(reason: str, retryable: bool) }`, construct values with `Payment.Approved(...)`, and branch cleanly with `match` using `.Variant(...)` shorthand.",
+        wow: "The compiler enforces **exhaustive `match`**: if you add a new variant like `Refunded(txId: str)` later, every `match` that forgets `.Refunded` fails at compile time. Payload enums compile to compact tagged memory with zero class hierarchies.",
+      },
+      {
+        term: "Generics `[T]` & Compile-Time Const Sizes",
+        tag: "Before Cell 5.3",
+        what: "**Generics** let you write one reusable type or function parameterized by a placeholder type `T` (such as `Option[int]`, `Option[str]`, or `Matrix[f32, 4, 4]`), instead of duplicating `IntOption`, `StrOption`, and `Matrix2x2` by hand.",
+        why: "Copy-pasting type-specific code multiplies bugs, while falling back to untyped dynamic objects loses compile-time type checking and adds runtime boxing overhead.",
+        how: "Place type parameters in square brackets `[T]` (and optional compile-time `const` sizes like `[T, rows: int, cols: int]`). Calling `unwrapOr(Option[int].Some(42), 0)` automatically infers `T = int` and verifies the fallback type matches.",
+        wow: "Verin uses clean `[T]` syntax (never `<T>` angle brackets) and **monomorphizes** generics at compile time into specialized, flat machine code for every concrete type and fixed `T[rows * cols]` array size, with zero runtime boxing or virtual dispatch.",
+      },
+    ],
     cells: [
       {
         id: "light-oop-interface",
@@ -525,6 +566,14 @@ return demo()`,
         why: "Typical software tracks lifecycle state with scattered booleans (`isPaid && !isCancelled && isApproved && !isExpired`). Five booleans create 32 combinations, most of which are impossible edge cases that turn into production bugs. Explicit states make illegal combinations unrepresentable.",
         how: "You declare durable `var` fields, write `state name { ... }` blocks, attach `on event(...) { ... } -> nextState` transitions, and add timers like `after 24h -> expired`. Between events, the machine simply waits.",
         wow: "Because states and transitions are built into Verin itself, you get three capabilities at once: (1) pause-and-resume JSON durability across crashes and restarts, (2) a built-in model checker that exhaustively checks every reachable state against your `invariant` and `eventually` rules (and exports TLA+, Lean 4, and Z3 proofs), and (3) instant virtual-clock testing so `after 24h` runs in under a millisecond.",
+      },
+      {
+        term: "Invariants & Liveness (`invariant` / `eventually`)",
+        tag: "Before Cells 6.2 & 6.3",
+        what: "An **invariant** is a safety rule that must stay `true` at EVERY point in a program's lifetime, no matter what sequence of events arrives (for example, `invariant totalCents >= 0`, or `invariant !(inState(deploying) && !approved)` meaning never deploy without approval). A **liveness** rule (`eventually ...`) states that the workflow can always reach a valid end state instead of getting stuck forever.",
+        why: "Unit tests only check the specific happy paths and edge cases you remembered to script. Rare production failures happen in unexpected event sequences (reject, retry, timeout, double-approve) that no individual test covered.",
+        how: "Write `invariant <condition>` and `eventually <condition>` directly in your `.verin` file. Verin checks invariants on every state transition at runtime and feeds them to its built-in breadth-first model checker (`verin verify`), which explores reachable combinations of states, events, and timers automatically.",
+        wow: "If ANY sequence of events can break your invariant, `verin verify` stops and hands you the **exact shortest failing event trace** before you ship. For unbounded proofs, Verin exports the exact same file directly to **TLA+**, **Lean 4**, and **Z3 SMT-LIB2** with one click.",
       },
     ],
     cells: [

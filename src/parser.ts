@@ -4149,7 +4149,7 @@ class Parser {
     this.skipSeps();
     while (!this.check("}") && !this.check("eof")) {
       const armSpan = this.peek().span;
-      const pattern = this.parseMatchPattern();
+      const pattern = this.parseMatchPattern(true);
       let guard: Expr | undefined;
       if (this.isKeyword("when")) {
         this.advance();
@@ -4200,15 +4200,20 @@ class Parser {
     return false;
   }
 
-  private parseMatchPattern(): MatchPattern {
+  private parseMatchPattern(allowComma = false): MatchPattern {
     const first = this.parseSinglePattern();
-    if (!this.check("|")) return first;
+    if (!(this.check("|") || (allowComma && this.check(",")))) return first;
     const patterns: MatchPattern[] = [first];
-    while (this.check("|")) {
+    let usedPipe = false;
+    while (this.check("|") || (allowComma && this.check(","))) {
+      if (this.check("|")) usedPipe = true;
       this.advance();
+      this.skipNewlines();
       patterns.push(this.parseSinglePattern());
     }
-    return { kind: "or", patterns, span: first.span };
+    return usedPipe
+      ? { kind: "or", patterns, deprecatedPipe: true, span: first.span }
+      : { kind: "or", patterns, span: first.span };
   }
 
   private parseSignedNumber(): { value: number; span: Span } {

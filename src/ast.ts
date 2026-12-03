@@ -614,7 +614,7 @@ export type MatchPattern =
   | { kind: "binding"; name: string; span: Span }
   | { kind: "record"; structName?: string; fields: Array<{ key: string; pattern: MatchPattern }>; span: Span }
   | { kind: "list"; items: MatchPattern[]; rest?: string; span: Span }
-  | { kind: "or"; patterns: MatchPattern[]; span: Span };
+  | { kind: "or"; patterns: MatchPattern[]; deprecatedPipe?: boolean; span: Span };
 
 export interface MatchArm {
   pattern: MatchPattern;

@@ -57,8 +57,8 @@ fn routeToRelFile(rawTarget: str): str {
     return clean.slice(1) + ".html"
   }
   return match clean {
-    "/" | "/index.html" => "index.html"
-    "/tutorial"         => "tutorial.html"
+    "/", "/index.html" => "index.html"
+    "/tutorial"        => "tutorial.html"
     "/playground"       => "playground.html"
     "/docs"             => "docs.html"
     "/faq"              => "faq.html"
@@ -93,7 +93,7 @@ fn cacheControlFor(file: str): str {
     return "public, max-age=300, must-revalidate"
   }
   return match path.ext(file) {
-    ".html" | ".md" => "public, max-age=0, must-revalidate"
+    ".html", ".md" => "public, max-age=0, must-revalidate"
     ".txt"          => "public, max-age=300, must-revalidate"
     ".json"         => "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
     _               => "public, max-age=86400, s-maxage=604800"
@@ -180,32 +180,35 @@ fn serveFile(rel: str, isHead: bool, accept: str): HttpResponse {
 }
 
 fn resolveStatic(method: str, target: str, proto: str, accept: str = ""): HttpResponse {
-  return match { method: method, target: target } {
-    { method: "GET" | "HEAD", target: "/health" } => HttpResponse {
+  if method != "GET" && method != "HEAD" {
+    return HttpResponse {
+      code: "405",
+      type: "text/plain; charset=utf-8",
+      body: "405 Method Not Allowed\n"
+    }
+  }
+  reqPath = target
+  return match reqPath {
+    "/health" => HttpResponse {
       code: "200",
       type: "application/json; charset=utf-8",
       body: "{\"ok\":true,\"site\":\"verin-lang.org\",\"protocol\":\"" + proto + "\",\"engine\":\"verin-wasm\",\"sandbox\":\"fs:ro\"}",
       isHead: method == "HEAD"
     }
-    { method: "GET" | "HEAD", target: "/api/stats" } => HttpResponse {
+    "/api/stats" => HttpResponse {
       code: "200",
       type: "application/json; charset=utf-8",
       cache: "no-store",
       body: json.encode(host.stats()),
       isHead: method == "HEAD"
     }
-    { method: "GET" | "HEAD" } => {
+    _ => {
       rel = routeToRelFile(target)
       if rel == "" {
         HttpResponse { code: "403", type: "text/plain; charset=utf-8", body: "403 Forbidden\n", isHead: method == "HEAD" }
       } else {
         serveFile(rel, method == "HEAD", accept)
       }
-    }
-    _ => HttpResponse {
-      code: "405",
-      type: "text/plain; charset=utf-8",
-      body: "405 Method Not Allowed\n"
     }
   }
 }

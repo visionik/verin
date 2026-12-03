@@ -92,8 +92,8 @@ fn routeToRelFile(rawTarget: str): str {
     return clean.slice(1) + ".html"
   }
   return match clean {
-    "/" | "/index.html" => "index.html"
-    "/tutorial"         => "tutorial.html"
+    "/", "/index.html" => "index.html"
+    "/tutorial"        => "tutorial.html"
     "/playground"       => "playground.html"
     "/docs"             => "docs.html"
     "/faq"              => "faq.html"
@@ -126,7 +126,7 @@ fn mimeFor(file: str): str {
 fn cacheControlFor(file: str): str {
   if file.starts(".well-known/") { return "public, max-age=300, must-revalidate" }
   return match path.ext(file) {
-    ".html" | ".md" => "public, max-age=0, must-revalidate"
+    ".html", ".md" => "public, max-age=0, must-revalidate"
     ".txt"          => "public, max-age=300, must-revalidate"
     ".json"         => "public, max-age=60, s-maxage=3600, stale-while-revalidate=86400"
     _               => "public, max-age=86400, s-maxage=604800"
