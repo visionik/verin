@@ -105,6 +105,7 @@ const ENGINE_FILES = [
   "protocols.ts",
   "light-oop.ts",
   "generics.ts",
+  "gpu-offload.ts",
   "gpu.ts",
   "checker.ts",
   "typecheck.ts",

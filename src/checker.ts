@@ -311,10 +311,10 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = pruneUnusedStdFns(effectiveProgram);
   effectiveProgram = synthesizeFrameCodecs(effectiveProgram);
   effectiveProgram = lowerBitsets(effectiveProgram, diagnostics);
-  effectiveProgram = lowerSimdLayouts(effectiveProgram);
   const gpuResult = analyzeAndLowerGpu(effectiveProgram, diagnostics);
   effectiveProgram = gpuResult.program;
   const gpuMeta = gpuResult.meta;
+  effectiveProgram = lowerSimdLayouts(effectiveProgram);
 
   for (const m of rawProgram.machines) {
     symbols.defs.push({
@@ -1332,6 +1332,21 @@ export function check(rawProgram: Program): CheckedProgram {
           case "index_assign": {
             checkParExpr(s.index, locals);
             checkParExpr(s.value, locals);
+            // Handle `arr[i].field = val` parsed as `index_assign(target: index(arr, i), index: string("field"))`
+            if (
+              s.target.kind === "index" &&
+              s.target.index.kind !== "range" &&
+              s.index.kind === "string" &&
+              s.index.parts.length === 1 &&
+              s.index.parts[0]?.kind === "text"
+            ) {
+              checkParExpr(s.target.index, locals);
+              const root = rootIdentOf(s.target.object);
+              if (root && !locals.has(root) && outerVars.has(root)) {
+                recordDisjointWrite(`${root}.${s.index.parts[0].value}`, s.target.index, s.span);
+              }
+              break;
+            }
             const root = rootIdentOf(s.target);
             if (root && !locals.has(root) && outerVars.has(root)) {
               const bufKey =

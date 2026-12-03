@@ -1,5 +1,6 @@
 import type { Expr, FnDecl, Param, Program, Span, StateDecl, Stmt, StructDecl } from "./ast.ts";
 import type { CheckedProgram, Diagnostic } from "./checker.ts";
+import { runAutoGpuOffload, type GpuOffloadSummary } from "./gpu-offload.ts";
 
 export interface GpuSharedInfo {
   name: string;
@@ -27,6 +28,8 @@ export interface GpuKernelMeta {
   fused?: boolean;
   /** Number of original loops fused into this kernel (#27). */
   fusedLoopCount?: number;
+  /** Intermediate buffer allocations eliminated by fusion (#27). */
+  eliminatedIntermediates?: string[];
   /** Element threshold for automatic CPU SIMD vs GPU dispatch (#27). */
   gpuThreshold?: number;
 }
@@ -43,6 +46,8 @@ export interface GpuProgramMeta {
   dispatches: GpuDispatchInfo[];
   batchCount: number;
   structs: StructDecl[];
+  autoSoaPromoted?: string[];
+  offloadSummary?: GpuOffloadSummary;
 }
 
 const GPU_SCALAR_TYPES = new Set(["f32", "f64", "float", "i32", "i64", "int", "u32", "u8", "bool"]);
@@ -1045,9 +1050,11 @@ function synthesizeCpuFallbackFn(meta: GpuKernelMeta): FnDecl {
  * run all 3 compile-time proofs, and lower dispatches to deterministic CPU fallback fns.
  */
 export function analyzeAndLowerGpu(
-  prog: Program,
+  rawProg: Program,
   diagnostics: Diagnostic[],
 ): { program: Program; meta: GpuProgramMeta } {
+  const { program: prog, summary: offloadSummary } = runAutoGpuOffload(rawProg);
+  const autoByName = new Map(offloadSummary.autoOffloadedKernels.map((a) => [a.name, a]));
   const hasGpuCap = prog.uses.includes("gpu");
   const structMap = new Map<string, StructDecl>();
   for (const s of prog.structs ?? []) structMap.set(s.name, s);
@@ -1068,6 +1075,14 @@ export function analyzeAndLowerGpu(
   for (const fn of prog.fns) {
     if (fn.isKernel) {
       const kMeta = verifyKernelFn(fn, structMap, durableVars, diagnostics);
+      const autoInfo = autoByName.get(fn.name);
+      if (autoInfo) {
+        kMeta.autoOffloaded = true;
+        kMeta.gpuThreshold = autoInfo.gpuThreshold;
+        kMeta.fused = autoInfo.fused;
+        kMeta.fusedLoopCount = autoInfo.fusedLoopCount;
+        kMeta.eliminatedIntermediates = autoInfo.eliminatedIntermediates;
+      }
       kernels.push(kMeta);
       kernelByName.set(fn.name, kMeta);
       newFns.push(synthesizeCpuFallbackFn(kMeta));
@@ -1235,6 +1250,8 @@ export function analyzeAndLowerGpu(
       dispatches,
       batchCount,
       structs: prog.structs ?? [],
+      ...(offloadSummary.autoSoaPromoted.length > 0 ? { autoSoaPromoted: offloadSummary.autoSoaPromoted } : {}),
+      ...(offloadSummary.autoOffloadedKernels.length > 0 || offloadSummary.autoSoaPromoted.length > 0 ? { offloadSummary } : {}),
     },
   };
 }
