@@ -144,6 +144,16 @@ return summary`,
     title: "The Standard Library",
     badge: "Stdlib",
     summary: "Zero-dependency, single-source `.verin` modules in `packages/std/` automatically tree-shaken into your binary: strings, paths, globs, encoding, checksums, JSON, CSV, IP/CIDR, and built-in cryptography.",
+    concepts: [
+      {
+        term: "Tree-Shaking & ReDoS-Free Matching",
+        tag: "Before Cells 2.1 - 2.3",
+        what: "**Tree-shaking** means the compiler inspects your code and includes ONLY the exact standard library functions you actually call, dropping everything else from the compiled binary. **ReDoS** (Regular Expression Denial of Service) is a classic bug where a crafted input string makes a backtracking regex engine freeze for minutes or hours.",
+        why: "Importing a huge standard library or dozens of tiny npm packages bloats binaries and exposes you to supply-chain attacks. Meanwhile, naive wildcard or regex matchers can be frozen by a single malicious filename or header.",
+        how: "Just call `path.norm(...)`, `glob.match(...)`, `encoding.base64Encode(...)`, `data.csv(...)`, `crypto.sha256(...)`, or `ip.cidr.has(...)` with zero `npm install`. Verin auto-links only the needed functions from pure `.verin` sources in `packages/std/`, and `glob.match` uses a linear-time automaton that never backtracks exponentially.",
+        wow: "You get batteries-included CSV, JSON, Hex/Base64, CRC32/xxHash, CIDR IP networking, and full SIMD cryptography (SHA-256, BLAKE3, AES-256-GCM, Ed25519) with zero third-party packages while keeping typical `.wasm` outputs around 8 KB.",
+      },
+    ],
     cells: [
       {
         id: "std-str-path-glob",
@@ -219,6 +229,14 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
     badge: "CLI",
     summary: "Build safe CLI utilities and AI agent scripts with typed `input` parameters, capability manifests (`use fs`), monotonic `policy` budgets, `try` error handling, and inline `test` blocks.",
     concepts: [
+      {
+        term: "Monotonic `policy` & Capability Attenuation",
+        tag: "Before Cell 3.2",
+        what: "**Attenuation** means shrinking a permission before handing it to a sub-task (for example, turning full filesystem access `use fs` into read-only `caps(fs: \"ro\")` with a strict 50,000-fuel cap). **Monotonic** means the restriction is a one-way ratchet: nested code can tighten limits even further, never loosen them back up.",
+        why: "In most languages, once a process has write access to disk or unlimited CPU, any helper or plugin it calls inherits that same full power, and a nested block could override a software check.",
+        how: "Define a named rule with `policy safeScan = budget(fuel: 50000, calls: 100, time: 2s), caps(fs: \"ro\")` and wrap the untrusted or scoped work inside `under safeScan { ... }`.",
+        wow: "The compiler and WASM runtime enforce `policy` boundaries structurally, not via LLM prompts or comments. Even if code inside `under safeScan` tries to add a wider `under` block or call `fs.write(...)`, it is blocked automatically.",
+      },
       {
         term: "Inline `test` Blocks (Built-In Testing)",
         tag: "Before Cell 3.3",
@@ -601,6 +619,14 @@ return demo()`,
         how: "Write `invariant <condition>` and `eventually <condition>` directly in your `.verin` file. Verin checks invariants on every state transition at runtime and feeds them to its built-in breadth-first model checker (`verin verify`), which explores reachable combinations of states, events, and timers automatically.",
         wow: "If ANY sequence of events can break your invariant, `verin verify` stops and hands you the **exact shortest failing event trace** before you ship. For unbounded proofs, Verin exports the exact same file directly to **TLA+**, **Lean 4**, and **Z3 SMT-LIB2** with one click.",
       },
+      {
+        term: "Atomic `transact` & LIFO `unwind` Rollback",
+        tag: "Before Cell 6.4",
+        what: "An **atomic transaction** (`transact { ... }`) is an all-or-nothing block: either every step succeeds and commits together, or if anything fails, all durable `var` changes snap back as if the block never ran. **LIFO** (Last-In, First-Out) means cleanup hooks (`unwind { ... }`) run in reverse order, just like unwinding a stack of plates.",
+        why: "Multi-step workflows routinely fail halfway through (step 1 reserves inventory, step 2 places a card hold, step 3 fails). Forgetting one cleanup branch in nested `try`/`catch` blocks leaves corrupted state and leaked holds in production.",
+        how: "Wrap multi-step updates in `transact { ... }`. Right next to each external action, register its undo step with `unwind { ... }`. If `rollback` runs (or an error propagates), Verin restores every durable `var` automatically and executes each registered `unwind` block in reverse order.",
+        wow: "Cleanup stays right next to the action it undoes instead of scattered across distant `catch` blocks, and durable statechart variables roll back in O(1) via copy-on-write with zero manual bookkeeping.",
+      },
     ],
     cells: [
       {
@@ -906,6 +932,14 @@ return { n: 256, sum: res }`,
         how: "You mark a function `kernel fn`, ask for each thread's unique index (`i = gpu.gid.x()`), and compute element `i`. For cooperative algorithms like tiled matrix multiply (`kernel(tile: 4x4)`), small teams of threads load chunks into ultra-fast on-chip `shared` memory and coordinate with `gpu.barrier()`.",
         wow: "Normally GPU code locks you into vendor-specific toolchains (NVIDIA CUDA, AMD ROCm, or manual WebGPU WGSL) and exposes you to silent out-of-bounds GPU faults, race conditions, and warp deadlocks (threads stuck forever at a barrier). Verin lets you write ONE portable kernel (or plain `parallel for` loops inside `gpu.batch` that automatically fuse into one shader), proves bounds safety, race freedom, and barrier uniformity at compile time, emits WGSL + NVPTX + AMDGPU, and runs deterministically on CPU/WASM fallback when no GPU is present.",
       },
+      {
+        term: "`comptime` Tables & `soa` (Structure of Arrays)",
+        tag: "Before Cells 8.1 & 8.2",
+        what: "**`comptime`** means running a pure function *while compiling* so its result is baked straight into read-only binary data (`.rodata`) before your program ever starts. **`soa` (Structure of Arrays)** flips how an array of structs sits in memory: instead of interleaving `[px0, py0, vx0, vy0, px1, py1, ...]`, it stores all `px` values side by side, all `py` side by side, and so on.",
+        why: "Recomputing static lookup tables on every startup wastes time and memory. Meanwhile, GPUs and SIMD units read memory in wide contiguous chunks: interleaved structs force threads to skip over unused fields, wasting memory bandwidth.",
+        how: "Call any pure function inside a `const` declaration (`const SQUARES = makeSquares()`) to evaluate it at compile time, and declare `soa Particle[n]` (using clean `ps.px[i]` indexing) for coalesced columnar storage.",
+        wow: "You write ordinary readable Verin functions and struct definitions without hand-maintained lookup arrays or manual parallel-array plumbing, and Verin automatically packs `.rodata` tables and coalesced Auto-SoA GPU buffers for you.",
+      },
     ],
     cells: [
       {
@@ -1076,6 +1110,16 @@ return tensorDemo()`,
     title: "Bitsets, Benchmarks & Everything Else",
     badge: "Production",
     summary: "Wrap up with packed zero-allocation `bitset` flags, built-in `bench` blocks & Auto-PGO, CLI self-healing (`verin check --fix`), and native LLVM compilation.",
+    concepts: [
+      {
+        term: "Packed `bitset` Flags & Auto-PGO (`--pgo`)",
+        tag: "Before Cells 9.1 & 9.2",
+        what: "A **`bitset`** packs up to 8, 16, or 32 named boolean flags (`keepAlive`, `gzip`, `chunked`, `tls`) into a single integer byte or word instead of allocating a heap object. **Auto-PGO (Profile-Guided Optimization)** compiles your binary once to measure which loops and branches run most often in your `bench` workloads, then recompiles with LLVM guided by those real execution counts.",
+        why: "Hand-written bitmasks (`flags | (1 << 3)`) are notoriously typo-prone, while plain boolean objects waste memory in hot protocol loops. Similarly, compilers guessing which branches are hot leave 10% to 30% native performance on the table.",
+        how: "Declare `bitset HttpFlags : u8 { keepAlive, gzip, chunked, tls }`, build masks with `HttpFlags { keepAlive, tls }`, test flags with `f.has(HttpFlags.tls)`, and place representative hot workloads inside `bench \"name\" { ... }`.",
+        wow: "`bitset` gives you type-checked named flags with typos caught at compile time AND single-instruction CPU speed. And `verin compile app.verin --target native --pgo` uses your inline `bench` blocks automatically to run a 2-pass Full-LTO Auto-PGO build in one command.",
+      },
+    ],
     cells: [
       {
         id: "bitset-bench",
