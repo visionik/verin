@@ -305,6 +305,7 @@ export interface Program {
   edges: EdgeDefDecl[];
   flows: FlowDecl[];
   tests: TestDecl[];
+  benches?: BenchDecl[];
   topStmts: Stmt[];
   initialState?: string;
   underContexts?: PolicyRef[];
@@ -325,6 +326,13 @@ export interface StateHierarchyNode {
 
 export interface TestDecl {
   name: string;
+  body: Stmt[];
+  span: Span;
+}
+
+export interface BenchDecl {
+  name: string;
+  bytesPerOp?: number;
   body: Stmt[];
   span: Span;
 }

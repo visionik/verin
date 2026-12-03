@@ -48,6 +48,8 @@ import {
   formatSemanticDiff,
   benchmarkVerin,
   formatBenchReport,
+  runBenchBlocks,
+  formatBenchSuiteReport,
   runDoctor,
   formatDoctorReport,
   traceExecution,
@@ -1295,6 +1297,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       if (rest.includes("--hide-runtime")) hideRuntimeSymbols = true;
       if (rest.includes("--export-runtime")) hideRuntimeSymbols = false;
       const noCache = rest.includes("--no-cache");
+      const pgo = rest.includes("--pgo");
       const flowNameIdx = rest.indexOf("--flow");
       const flowName = flowNameIdx >= 0 && rest[flowNameIdx + 1] ? rest[flowNameIdx + 1] : undefined;
       if ((kind === "app" || kind === "exe") && checked.program.flows.length > 0 && checked.program.states.length === 0) {
@@ -1323,10 +1326,11 @@ function runCli(cmd: string, file: string, rest: string[]): void {
           optLevel,
           hideRuntimeSymbols,
           noCache,
+          pgo,
           ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
         });
         console.log(
-          `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
+          `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${res.pgoApplied ? ", PGO" : ""}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
         );
         if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
       }
@@ -1395,6 +1399,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
   } else if (cmd === "bench") {
     const src = readFileSync(file, "utf8");
     let view: string | undefined;
+    let filter: string | undefined;
     let args: unknown[] = [];
     let iters: number | undefined;
     let skipNative = false;
@@ -1402,6 +1407,7 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     let asJson = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === "--view" && rest[i + 1]) view = rest[++i];
+      else if (rest[i] === "--filter" && rest[i + 1]) filter = rest[++i];
       else if (rest[i] === "--args" && rest[i + 1]) {
         const parsed = JSON.parse(rest[++i]);
         args = Array.isArray(parsed) ? parsed : [parsed];
@@ -1410,10 +1416,18 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       else if (rest[i] === "--lto" && rest[i + 1]) lto = rest[++i] as LtoMode;
       else if (rest[i] === "--json") asJson = true;
     }
-    const report = benchmarkVerin(src, { baseDir, view, args, iters, skipNative, lto });
-    if (asJson) console.log(JSON.stringify(report, null, 2));
-    else process.stdout.write(formatBenchReport(report));
-    if (!report.allParityOk) process.exit(1);
+    const parsedAst = parse(src);
+    if (!view && (parsedAst.benches?.length ?? 0) > 0) {
+      const suite = runBenchBlocks(src, { baseDir, filter, iters, skipNative, lto });
+      if (asJson) console.log(JSON.stringify(suite, null, 2));
+      else process.stdout.write(formatBenchSuiteReport(suite));
+      if (!suite.allParityOk) process.exit(1);
+    } else {
+      const report = benchmarkVerin(src, { baseDir, view, args, iters, skipNative, lto });
+      if (asJson) console.log(JSON.stringify(report, null, 2));
+      else process.stdout.write(formatBenchReport(report));
+      if (!report.allParityOk) process.exit(1);
+    }
   } else if (cmd === "export") {
     const src = readFileSync(file, "utf8");
     const { checked } = compile(src, { baseDir });

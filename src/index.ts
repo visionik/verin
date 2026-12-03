@@ -140,8 +140,12 @@ import {
 import {
   benchmarkVerin,
   formatBenchReport,
+  runBenchBlocks,
+  formatBenchSuiteReport,
   type BenchOptions,
   type BenchReport,
+  type BenchBlockReport,
+  type BenchSuiteReport,
   type EngineBenchMetric,
 } from "./bench.ts";
 import {
@@ -396,8 +400,10 @@ export {
   extractInterfaceData,
   autoFixVerin,
   enrichDiagnostic,
+  runBenchBlocks,
+  formatBenchSuiteReport,
 };
-export type { InterfaceSummaryData, AutoFixChange, AutoFixResult, EnrichedDiagnostic };
+export type { InterfaceSummaryData, AutoFixChange, AutoFixResult, EnrichedDiagnostic, BenchBlockReport, BenchSuiteReport };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */

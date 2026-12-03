@@ -1792,7 +1792,9 @@ export function check(rawProgram: Program): CheckedProgram {
       detail: `view ${vw.name}${paramSig}${vw.typeName ? `: ${vw.typeName}` : ""}`,
       span: vw.span,
     });
-    checkViewPurity(vw.name, vw.body);
+    if (!vw.name.startsWith("__verin_bench_")) {
+      checkViewPurity(vw.name, vw.body);
+    }
     withLocalScope(vw.params.map((p) => p.name), () => {
       for (const p of vw.params) {
         if (p.defaultExpr) checkExpr(p.defaultExpr, initialState);

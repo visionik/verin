@@ -8,12 +8,13 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { CheckedProgram } from "./checker.ts";
+import { check, type CheckedProgram } from "./checker.ts";
 import { buildIr } from "./ir.ts";
 import { emitCHeader, emitLlvm, isOptBetEnabled, normalizeSymbolPrefix, type EmitLlvmOptions } from "./llvm-emit.ts";
 
@@ -76,6 +77,7 @@ export interface LlvmToolchainInfo {
   clangPath?: string;
   clangVersion?: string;
   hasLld: boolean;
+  profdataPath?: string;
   installHint: string;
 }
 
@@ -127,6 +129,10 @@ export interface NativeBuildOptions extends EmitLlvmOptions {
   extraCFlags?: string[];
   /** Additional linker flags (e.g. `-lpthread`, `-lssl`, `-lcrypto`). */
   extraLinkerFlags?: string[];
+  /** Enable automatic 2-pass Profile-Guided Optimization (`-fprofile-generate` -> train on bench/views -> `llvm-profdata merge` -> `-fprofile-use`). */
+  pgo?: boolean;
+  /** Number of training iterations per bench/view during Auto-PGO (default: 200). */
+  pgoIters?: number;
 }
 
 export interface NativeBuildResult {
@@ -139,6 +145,8 @@ export interface NativeBuildResult {
   hideRuntimeSymbols: boolean;
   runtimeCacheHit: boolean;
   runtimeCachePath?: string;
+  pgoApplied?: boolean;
+  pgoProfileBytes?: number;
 }
 
 const RUNTIME_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "runtime");
@@ -190,7 +198,14 @@ export function detectLlvmToolchain(): LlvmToolchainInfo {
       } catch {
         hasLld = false;
       }
-      info = { available: true, clangPath, clangVersion, hasLld, installHint };
+      let profdataPath: string | undefined;
+      try {
+        const p = execFileSync("which", ["llvm-profdata"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+        if (p) profdataPath = p;
+      } catch {
+        profdataPath = undefined;
+      }
+      info = { available: true, clangPath, clangVersion, hasLld, profdataPath, installHint };
     }
   } catch {
     info = { available: false, hasLld: false, installHint };
@@ -1072,6 +1087,126 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       (options.extraCFlags ?? []).some((f) => f.startsWith("-fsanitize=")) ||
       (options.extraLinkerFlags ?? []).some((f) => f.startsWith("-fsanitize="));
 
+    // Step 1b: Optional 2-pass Auto-PGO (`--pgo`): instrument -> train on bench/views -> merge -> `-fprofile-use`
+    let pgoApplied = false;
+    let pgoProfileBytes: number | undefined;
+    const pgoUseFlags: string[] = [];
+    if (options.pgo && kind !== "object") {
+      if (!tc.profdataPath) {
+        throw new Error(`Auto-PGO (--pgo) requires 'llvm-profdata' on PATH.\nInstall with: ${tc.installHint}`);
+      }
+      const pgoDir = join(workDir, "pgo");
+      mkdirSync(pgoDir, { recursive: true });
+      const pgoIters = options.pgoIters ?? 200;
+
+      // Build training program: synthesize __verin_bench_* views if bench blocks exist
+      const benches = checked.program.benches ?? [];
+      let trainChecked = checked;
+      let trainViewNames: string[] = [];
+      if (benches.length > 0) {
+        const synViews = benches.map((b, idx) => {
+          const body = [...b.body];
+          const last = body[body.length - 1];
+          if (!last || (last.kind !== "expr" && last.kind !== "return")) {
+            body.push({ kind: "expr", expr: { kind: "int", value: 0, span: b.span }, span: b.span });
+          }
+          const vName = `__verin_bench_${idx}`;
+          trainViewNames.push(vName);
+          return { name: vName, params: [], body, span: b.span };
+        });
+        trainChecked = check({
+          ...checked.program,
+          views: [...checked.program.views, ...synViews],
+        });
+      } else {
+        trainViewNames = (checked.manifest.views ?? []).filter((v) => v.params.length === 0).map((v) => v.name);
+      }
+
+      const rawTrainLl = emitLlvm(trainChecked, options);
+      const trainLl = targetAttrs ? stampNativeTargetAttrs(rawTrainLl, targetAttrs) : rawTrainLl;
+      const trainLlPath = join(pgoDir, "train.ll");
+      const trainHdrPath = join(pgoDir, "machine.h");
+      const trainDriverPath = join(pgoDir, "train_driver.c");
+      const trainBinPath = join(pgoDir, "train_bin");
+      writeFileSync(trainLlPath, trainLl, "utf8");
+      writeFileSync(trainHdrPath, emitCHeader(trainChecked, { symbolPrefix: options.symbolPrefix }), "utf8");
+
+      const pfx = normalizeSymbolPrefix(options.symbolPrefix);
+      const viewMacroPrefix = `${pfx.toUpperCase()}VIEW_`;
+      const evalCalls =
+        trainViewNames.length > 0
+          ? trainViewNames
+              .map(
+                (vn) => `  for (int i = 0; i < ${pgoIters}; i++) {
+    verin_rt_reset_step(h);
+    sink += (uint64_t)${pfx}machine_eval_view(m, ${viewMacroPrefix}${sanitizeCName(vn).toUpperCase()}, NULL, 0);
+  }`,
+              )
+              .join("\n")
+          : `  for (int i = 0; i < ${Math.min(pgoIters, 50)}; i++) {
+    VerinMachine* tm = ${pfx}machine_new(50000000, 1);
+    ${pfx}machine_start(tm);
+    ${pfx}machine_free(tm);
+  }`;
+
+      const trainDriverC = `
+#include <stdint.h>
+#include <stddef.h>
+#include "verin_rt.h"
+#include "machine.h"
+int main(void) {
+  volatile uint64_t sink = 0;
+  VerinMachine* m = ${pfx}machine_new(50000000, 1);
+  ${pfx}machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+${evalCalls}
+  (void)sink;
+  ${pfx}machine_free(m);
+  return 0;
+}
+`;
+      writeFileSync(trainDriverPath, trainDriverC, "utf8");
+      const rtC = join(RUNTIME_DIR, "verin_rt.c");
+      const trainArgs: string[] = [
+        "-O2",
+        ...march,
+        `-fprofile-generate=${pgoDir}`,
+        "-Wno-override-module",
+        `-I${RUNTIME_DIR}`,
+        `-I${pgoDir}`,
+        ...posixFlags,
+        trainLlPath,
+        rtC,
+        ...posixSources,
+        trainDriverPath,
+        "-lm",
+        ...poolLinkFlags,
+        "-o",
+        trainBinPath,
+      ];
+      execFileSync(tc.clangPath, trainArgs, { stdio: "pipe" });
+      execFileSync(trainBinPath, {
+        stdio: "pipe",
+        env: { ...process.env, LLVM_PROFILE_FILE: join(pgoDir, "default_%m.profraw") },
+      });
+      const profraws = readdirSync(pgoDir)
+        .filter((f) => f.endsWith(".profraw"))
+        .map((f) => join(pgoDir, f));
+      if (profraws.length > 0) {
+        const mergedPath = join(pgoDir, "merged.profdata");
+        execFileSync(tc.profdataPath, ["merge", "-output", mergedPath, ...profraws], { stdio: "pipe" });
+        if (existsSync(mergedPath)) {
+          pgoUseFlags.push(
+            `-fprofile-use=${mergedPath}`,
+            "-Wno-profile-instr-unprofiled",
+            "-Wno-profile-instr-out-of-date",
+          );
+          pgoApplied = true;
+          pgoProfileBytes = statSync(mergedPath).size;
+        }
+      }
+    }
+
     // Step 2: Compile & link `.ll` (+ cached runtime + optional gated POSIX runtime + driver C) with selected LTO mode.
     const ltoLinkFlags: string[] =
       ltoMode === "full"
@@ -1081,7 +1216,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
           : [];
 
     const thinCacheFlags: string[] = [];
-    if (ltoMode === "thin" && kind !== "object" && !noCache) {
+    if (ltoMode === "thin" && kind !== "object" && !noCache && !pgoApplied) {
       const thinCacheDir = join(cacheDir, "thinlto");
       mkdirSync(thinCacheDir, { recursive: true });
       if (tc.hasLld && !hasSanitizer && process.platform === "linux") {
@@ -1094,6 +1229,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     const linkArgs: string[] = [
       opt,
       ...march,
+      ...pgoUseFlags,
       ...(options.mode === "raw" ? ["-fno-math-errno"] : []),
       ...(kind !== "object" ? ltoLinkFlags : []),
       ...(tc.hasLld && kind !== "object" && !hasSanitizer ? ["-fuse-ld=lld"] : []),
@@ -1108,7 +1244,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       const modObj = join(workDir, "module.o");
       execFileSync(
         tc.clangPath,
-        [opt, ...march, ...(options.mode === "raw" ? ["-fno-math-errno"] : []), "-Wno-override-module", "-c", "-fPIC", ...(options.extraCFlags ?? []), llPath, "-o", modObj],
+        [opt, ...march, ...pgoUseFlags, ...(options.mode === "raw" ? ["-fno-math-errno"] : []), "-Wno-override-module", "-c", "-fPIC", ...(options.extraCFlags ?? []), llPath, "-o", modObj],
         { stdio: "pipe" },
       );
       const archiveObjs = [modObj, rtArtifactPath!];
@@ -1173,6 +1309,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
       hideRuntimeSymbols,
       runtimeCacheHit,
       runtimeCachePath: !noCache ? rtArtifactPath : undefined,
+      ...(pgoApplied ? { pgoApplied, pgoProfileBytes } : {}),
     };
   } finally {
     rmSync(workDir, { recursive: true, force: true });

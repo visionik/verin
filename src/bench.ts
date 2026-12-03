@@ -23,12 +23,27 @@ export interface BenchOptions {
 export interface EngineBenchMetric {
   engine: "safe-wasm" | "fast-wasm" | "llvm-native";
   usPerOp: number;
+  bestUsPerOp?: number;
+  nsPerOp?: number;
+  bestNsPerOp?: number;
+  mbPerSec?: number;
   opsPerSec: number;
   iters: number;
   artifactBytes: number;
   parityOk: boolean;
   compileMs: number;
   result?: unknown;
+}
+
+export interface BenchBlockReport extends BenchReport {
+  name: string;
+  bytesPerOp?: number;
+}
+
+export interface BenchSuiteReport {
+  blocks: BenchBlockReport[];
+  allParityOk: boolean;
+  llvmAvailable: boolean;
 }
 
 export interface BenchReport {
@@ -85,7 +100,7 @@ function timeWasmView(
   view: string,
   args: unknown[],
   explicitIters?: number,
-): { usPerOp: number; iters: number; result: unknown } {
+): { usPerOp: number; bestUsPerOp: number; iters: number; result: unknown } {
   const result = live.view(view, ...args);
   const warmStart = performance.now();
   let warmCalls = 0;
@@ -104,7 +119,7 @@ function timeWasmView(
     samples.push(((performance.now() - t0) * 1000) / iters);
   }
   samples.sort((a, b) => a - b);
-  return { usPerOp: samples[1], iters, result };
+  return { usPerOp: samples[1]!, bestUsPerOp: samples[0]!, iters, result };
 }
 
 export function benchmarkVerin(source: string, options: BenchOptions = {}): BenchReport {
@@ -335,4 +350,248 @@ export function formatBenchReport(report: BenchReport): string {
     lines.push("(LLVM Native skipped: clang not found on PATH)");
   }
   return lines.join("\n") + "\n";
+}
+
+/**
+ * Runs all first-class `bench "name" { ... }` blocks declared in a `.verin` file
+ * across Safe WASM, Fast i64 WASM, and LLVM Native (with warm arena + throughput MB/s / GB/s).
+ */
+export function runBenchBlocks(
+  source: string,
+  options: BenchOptions & { filter?: string } = {},
+): BenchSuiteReport {
+  const rawAst = resolveProgramImports(parse(source), { baseDir: options.baseDir });
+  const allBenches = rawAst.benches ?? [];
+  const selected = options.filter
+    ? allBenches.filter((b) => b.name.toLowerCase().includes(options.filter!.toLowerCase()))
+    : allBenches;
+  if (selected.length === 0) {
+    throw new Error(
+      allBenches.length === 0
+        ? "No `bench` blocks found in this Verin file."
+        : `No bench blocks matched filter '${options.filter}'.`,
+    );
+  }
+
+  const blocks: BenchBlockReport[] = [];
+  const tc = detectLlvmToolchain();
+
+  for (let bi = 0; bi < selected.length; bi++) {
+    const b = selected[bi]!;
+    const vName = `__verin_bench_${bi}`;
+    const body = [...b.body];
+    const last = body[body.length - 1];
+    if (!last || (last.kind !== "expr" && last.kind !== "return")) {
+      body.push({ kind: "expr", expr: { kind: "int", value: 0, span: b.span }, span: b.span });
+    }
+    const astWithView = {
+      ...rawAst,
+      views: [...rawAst.views, { name: vName, params: [], body, span: b.span }],
+    };
+    const tSafe0 = performance.now();
+    const checked = check(astWithView);
+    const errs = checked.diagnostics.filter((d) => d.severity === "error");
+    if (errs.length > 0) throw new Error(errs.map((d) => d.message).join("\n"));
+    const safeWasm = emitWasm(checked, { mode: "safe" });
+    const safeCompileMs = performance.now() - tSafe0;
+    const safeLive = createLiveMachine(safeWasm, {}, { mode: "safe", recordJournal: false, fuelLimit: 50_000_000 });
+    const safeRun = timeWasmView(safeLive, vName, [], options.iters);
+    const expectedJson = canonicalJson(safeRun.result);
+
+    const makeMetric = (
+      engine: EngineBenchMetric["engine"],
+      usPerOp: number,
+      bestUsPerOp: number,
+      iters: number,
+      artifactBytes: number,
+      parityOk: boolean,
+      compileMs: number,
+      result: unknown,
+    ): EngineBenchMetric => ({
+      engine,
+      usPerOp,
+      bestUsPerOp,
+      nsPerOp: usPerOp * 1000,
+      bestNsPerOp: bestUsPerOp * 1000,
+      ...(b.bytesPerOp ? { mbPerSec: (b.bytesPerOp / Math.max(usPerOp * 1e-6, 1e-12)) / (1024 * 1024) } : {}),
+      opsPerSec: 1_000_000 / Math.max(usPerOp, 1e-9),
+      iters,
+      artifactBytes,
+      parityOk,
+      compileMs,
+      result,
+    });
+
+    const engines: EngineBenchMetric[] = [
+      makeMetric("safe-wasm", safeRun.usPerOp, safeRun.bestUsPerOp, safeRun.iters, safeWasm.length, true, safeCompileMs, safeRun.result),
+    ];
+
+    // Fast i64 WASM
+    const tFast0 = performance.now();
+    let fastWasm: Uint8Array;
+    try {
+      fastWasm = emitWasmRt(checked, { mode: "fast" }).wasm;
+    } catch {
+      fastWasm = emitWasm(checked, { mode: "fast" });
+    }
+    const fastCompileMs = performance.now() - tFast0;
+    const fastLive = createLiveMachine(fastWasm, {}, { mode: "fast", recordJournal: false, fuelLimit: 50_000_000 });
+    const fastRun = timeWasmView(fastLive, vName, [], options.iters);
+    engines.push(
+      makeMetric(
+        "fast-wasm",
+        fastRun.usPerOp,
+        fastRun.bestUsPerOp,
+        fastRun.iters,
+        fastWasm.length,
+        canonicalJson(fastRun.result) === expectedJson,
+        fastCompileMs,
+        fastRun.result,
+      ),
+    );
+
+    // LLVM Native
+    if (!options.skipNative && tc.available) {
+      const tmp = mkdtempSync(join(tmpdir(), "verin-benchblk-"));
+      try {
+        const viewConst = `VERIN_VIEW_${toCUpperSym(vName)}`;
+        const nativeIters = options.iters ?? 200_000;
+        const driverC = `
+#include <stdio.h>
+#include <stdint.h>
+#include <time.h>
+#include "verin_rt.h"
+#include "machine.h"
+
+static double now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+
+int main(void) {
+  VerinMachine* m = verin_machine_new(50000000, 1);
+  verin_machine_start(m);
+  VerinRtHeader* h = (VerinRtHeader*)m;
+  VerinVal first = verin_machine_eval_view(m, ${viewConst}, NULL, 0);
+  VerinVal jv = verin_json_encode(h, first);
+  const VerinStr* js = (const VerinStr*)(uintptr_t)(jv & VERIN_PTR_MASK);
+  printf("RESULT:%.*s\\n", (int)js->len, js->ptr);
+  verin_rt_reset_step(h);
+
+  for (int i = 0; i < 200; i++) {
+    verin_rt_reset_step(h);
+    verin_machine_eval_view(m, ${viewConst}, NULL, 0);
+  }
+  double t_cal0 = now_ns();
+  int cal_n = 200;
+  for (int i = 0; i < cal_n; i++) {
+    verin_rt_reset_step(h);
+    verin_machine_eval_view(m, ${viewConst}, NULL, 0);
+  }
+  double approx_us = ((now_ns() - t_cal0) / 1000.0) / cal_n;
+  int N = ${options.iters ? String(nativeIters) : "200000"};
+  ${options.iters ? "" : "if (approx_us > 0.05) { int target = (int)(25000.0 / approx_us); if (target < 100) target = 100; if (target > 500000) target = 500000; N = target; } else { N = 500000; }"}
+
+  volatile uint64_t sink = 0;
+  for (int s = 0; s < 3; s++) {
+    double t0 = now_ns();
+    for (int i = 0; i < N; i++) {
+      verin_rt_reset_step(h);
+      sink += (uint64_t)verin_machine_eval_view(m, ${viewConst}, NULL, 0);
+    }
+    double dt = now_ns() - t0;
+    printf("SAMPLE:%.6f:%d\\n", (dt / 1000.0) / N, N);
+  }
+  (void)sink;
+  verin_machine_free(m);
+  return 0;
+}
+`;
+        const exePath = join(tmp, "verin_bench_bin");
+        const tLlvm0 = performance.now();
+        buildNativeBinary(checked, {
+          mode: "fast",
+          profile: "release",
+          lto: options.lto ?? "thin",
+          kind: "exe",
+          outPath: exePath,
+          driverCSource: driverC,
+        });
+        const llvmCompileMs = performance.now() - tLlvm0;
+        const binBytes = statSync(exePath).size;
+        const out = execFileSync(exePath, { encoding: "utf8" });
+        let nativeResultJson = "null";
+        const samples: number[] = [];
+        let actualIters = nativeIters;
+        for (const line of out.split(/\r?\n/)) {
+          if (line.startsWith("RESULT:")) nativeResultJson = line.slice(7);
+          else if (line.startsWith("SAMPLE:")) {
+            const [, usStr, nStr] = line.split(":");
+            samples.push(Number(usStr));
+            actualIters = Number(nStr);
+          }
+        }
+        samples.sort((a, b) => a - b);
+        const medUs = samples[Math.floor(samples.length / 2)] ?? 0;
+        const bestUs = samples[0] ?? medUs;
+        let parsedNative: unknown = nativeResultJson;
+        try { parsedNative = JSON.parse(nativeResultJson); } catch { /* keep raw */ }
+        engines.push(
+          makeMetric(
+            "llvm-native",
+            medUs,
+            bestUs,
+            actualIters,
+            binBytes,
+            canonicalJson(parsedNative) === expectedJson,
+            llvmCompileMs,
+            parsedNative,
+          ),
+        );
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+
+    blocks.push({
+      name: b.name,
+      ...(b.bytesPerOp ? { bytesPerOp: b.bytesPerOp } : {}),
+      view: vName,
+      args: [],
+      expectedResult: safeRun.result,
+      allParityOk: engines.every((e) => e.parityOk),
+      engines,
+      llvmAvailable: tc.available,
+    });
+  }
+
+  return {
+    blocks,
+    allParityOk: blocks.every((b) => b.allParityOk),
+    llvmAvailable: tc.available,
+  };
+}
+
+export function formatBenchSuiteReport(suite: BenchSuiteReport): string {
+  const fmtRate = (mbPerSec?: number, opsPerSec?: number) => {
+    if (mbPerSec !== undefined) {
+      return mbPerSec >= 1024 ? `${(mbPerSec / 1024).toFixed(2)} GB/s` : `${mbPerSec.toFixed(1)} MB/s`;
+    }
+    return fmtOps(opsPerSec ?? 0);
+  };
+  const fmtLat = (us: number) => (us < 1 ? `${(us * 1000).toFixed(1)} ns` : `${us.toFixed(2)} us`);
+  const out: string[] = [];
+  for (const b of suite.blocks) {
+    out.push(`bench "${b.name}"${b.bytesPerOp ? ` (${fmtBytes(b.bytesPerOp)}/op)` : ""} | Parity: ${b.allParityOk ? "PASS" : "MISMATCH"}`);
+    out.push(`${"Engine".padEnd(14)} ${"Median".padStart(11)} ${"Best".padStart(11)} ${"Throughput".padStart(12)} ${"Artifact".padStart(10)} ${"Parity".padStart(6)}`);
+    out.push("-".repeat(69));
+    for (const e of b.engines) {
+      out.push(
+        `${e.engine.padEnd(14)} ${fmtLat(e.usPerOp).padStart(11)} ${fmtLat(e.bestUsPerOp ?? e.usPerOp).padStart(11)} ${fmtRate(e.mbPerSec, e.opsPerSec).padStart(12)} ${fmtBytes(e.artifactBytes).padStart(10)} ${(e.parityOk ? "OK" : "FAIL").padStart(6)}`,
+      );
+    }
+    out.push("");
+  }
+  return out.join("\n");
 }

@@ -631,6 +631,40 @@ class Parser {
           this.inTestBlock = prevTest;
         }
         prog.tests.push({ name, body, span });
+      } else if (this.isKeyword("bench") && this.peek(1).kind === "string") {
+        pendingDoc = undefined;
+        const span = this.advance().span;
+        const name = this.expect("string").value;
+        let bytesPerOp: number | undefined;
+        if (this.check("(")) {
+          this.advance();
+          this.skipNewlines();
+          while (!this.check(")") && !this.check("eof")) {
+            const k = this.expect("ident").value;
+            this.expect(":");
+            const vTok = this.advance();
+            if (k === "bytes" || k === "size") {
+              if (vTok.kind === "int") bytesPerOp = Number(vTok.value);
+              else if (vTok.kind === "size") bytesPerOp = parseSizeBytes(vTok.value);
+            }
+            this.skipNewlines();
+            if (this.check(",")) { this.advance(); this.skipNewlines(); } else break;
+          }
+          this.expect(")");
+        }
+        if (bytesPerOp === undefined) {
+          const sm = name.match(/\b(\d+(?:\.\d+)?)\s*(GB|MB|KB|B)\b/i);
+          if (sm) {
+            const mult =
+              sm[2]!.toUpperCase() === "GB" ? 1024 * 1024 * 1024
+              : sm[2]!.toUpperCase() === "MB" ? 1024 * 1024
+              : sm[2]!.toUpperCase() === "KB" ? 1024
+              : 1;
+            bytesPerOp = Math.round(Number(sm[1]) * mult);
+          }
+        }
+        const body = this.parseBlock();
+        (prog.benches ??= []).push({ name, ...(bytesPerOp !== undefined ? { bytesPerOp } : {}), body, span });
       } else if (this.isKeyword("initial") && this.peek(1).kind === ":") {
         pendingDoc = undefined;
         this.advance();
