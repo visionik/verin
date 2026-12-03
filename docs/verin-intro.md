@@ -1,20 +1,22 @@
 # Introduction to Verin
 
-**Verin** is a small, self-contained programming language designed to replace the patchwork of tools teams usually glue together to build modern systems. Instead of combining a scripting language, a workflow engine, a sandbox, a systems language, and a formal verifier, Verin gives you long-running reliability, strict security, mathematical verification, and native performance in one cohesive language, with zero third-party runtime dependencies.
+**Verin** (`v0.9.0`) is a small, self-contained programming language designed to replace the patchwork of tools teams usually combine to build modern systems. Instead of stitching together a scripting language, a workflow engine, a sandbox, a systems language, a GPU shader toolchain, and a formal verifier, Verin gives you long-running reliability, strict security, mathematical verification, race-free concurrency, and native/GPU performance in one cohesive language, with zero third-party runtime dependencies.
 
 Verin is built for both humans and AI agents, with a practical expectation of how modern software is increasingly produced: **AI agents will write most Verin code, while humans review, audit, govern, and verify it.** Every design choice reflects that split: compact, regular syntax that fits cleanly in an agent's context window, paired with explicit permissions, inspectable snapshots, clear state diagrams, and machine-checked safety guarantees so humans can trust what agents ship.
 
-From a single `.verin` source file, Verin compiles to three targets:
-- **WebAssembly (`.wasm`):** a tiny, portable, sandboxed binary format that runs safely anywhere a host embeds it.
-- **Native machine code (via LLVM):** standalone executables, C libraries, or Python extensions compiled straight to your CPU's instructions, like C or Rust, with no garbage-collector pauses.
-- **Formal verification models:** mathematical translations of your program (for tools like Lean 4, TLA+, and Z3) that let you prove safety properties instead of relying on unit tests alone.
+From a single `.verin` source file, Verin compiles to four targets:
+- **WebAssembly (`.wasm`):** a tiny, portable, sandboxed binary format that runs safely anywhere a host embeds it (including directly in your browser in our [Interactive Notebook Tutorial](/tutorial)).
+- **Native machine code (via LLVM):** standalone executables, C libraries, or Python/Go/Rust extensions compiled straight to your CPU's instructions with Full-LTO, Auto-PGO, and `--arch portable` SIMD multi-versioning, with no garbage-collector pauses.
+- **Portable GPU shaders (`use gpu`):** formally verified `kernel fn` compute shaders emitting **WebGPU WGSL**, **LLVM NVPTX (CUDA)**, and **LLVM AMDGPU (ROCm)** with automatic kernel fusion, Auto-SoA coalescing, and deterministic CPU/WASM fallback.
+- **Formal verification models:** mathematical translations of your program (for tools like Lean 4, TLA+, and Z3) plus built-in BFS model checking (`verifyWasm`) that let you prove safety and liveness properties instead of relying on unit tests alone.
 
 ```mermaid
 flowchart LR
-  src["program.verin (Single Source)"] --> fe["Shared Frontend: Parser, Type & Capability Checker"]
-  fe --> mt["Compile-Time 'match target' & WAT Lowering"]
+  src["program.verin (Single Source)"] --> fe["Shared Frontend: Parser, Type, Capability & Concurrency/GPU Proofs"]
+  fe --> mt["Compile-Time 'match target', Comptime & Auto-SoA/Fusion"]
   mt --> wasm["Sandboxed .wasm Binary (Manifest, Fuel, JSON Snapshots, WASM SIMD)"]
-  mt --> llvm["Native LLVM Machine Code (Full-LTO Exe / C / Python FFI, No GC)"]
+  mt --> llvm["Native LLVM Machine Code (Full-LTO Exe / FFI, Portable SIMD, No GC)"]
+  mt --> gpu["Verified GPU Shaders (WebGPU WGSL, CUDA NVPTX, ROCm AMDGPU)"]
   mt --> formal["Formal Verification (BFS Model Checker + Lean 4 / TLA+ / Z3)"]
 ```
 
@@ -83,21 +85,23 @@ flowchart LR
   dvar -- "Read-Only Access in Pure Views" --> vw["view queries (Compile-Time Purity Enforced)"]
 ```
 
-To measure this on real code, we ported **224 open-source libraries** across 6 languages (196 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C) into Verin and recorded 3-way timings in `corpus/benchmarks.sqlite`. Each target has an explicit tradeoff:
-- **LLVM Native (Full-LTO):** Faster than the upstream implementation on **188 of 224 libraries (83.9%)** (median **2.41×**, geometric mean **2.44×**, up to **69.74×** on `p-limit`), including wins against Python, TypeScript, JavaScript, Go, Rust, and C while enforcing fuel metering, bounds safety, capability sandboxing, and durable rollback.
-- **Sandboxed WASM (`i64` Fast):** Faster than upstream on **15 of 224 libraries** (up to **5.42×** on `py-shlex-split`), with a median of **0.20×** vs upstream due to JS-to-WASM marshaling and deterministic fuel metering; WASM optimizes for tiny portable sandboxes (avg **8.3 KB**), while LLVM Native targets hot server loops.
+To measure this on real code, we ported **226 open-source libraries** across 6 languages (198 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C) into Verin and recorded 3-way timings in `corpus/benchmarks.sqlite`. Each target has an explicit tradeoff:
+- **LLVM Native (Full-LTO):** Faster than the upstream implementation on **214 of 226 libraries (94.7%)** (median **2.94x**, up to **52.08x**), including wins against Python, TypeScript, JavaScript, Go, Rust, and C while enforcing fuel metering, bounds safety, capability sandboxing, and durable rollback.
+- **Sandboxed WASM (`i64` Fast):** Faster than upstream on **16 of 226 libraries** (up to **5.42x** on `py-shlex-split`), with a median of **0.20x** vs upstream due to JS-to-WASM marshaling and deterministic fuel metering; WASM optimizes for tiny portable sandboxes (avg **8.5 KB**), while LLVM Native targets hot server loops.
 
 ---
 
-## 4. Platform Specialization and Low-Level SIMD Without Breaking Portability
+## 4. Light-OOP, Generics `[T]`, Race-Free Concurrency, Portable SIMD & Verified GPU Kernels
 
-Eventually, systems programmers hit rare inner loops where they want platform-specific optimizations or **SIMD** (Single Instruction, Multiple Data: CPU instructions that process 16 bytes or multiple numbers at once). In C or Rust, this usually leads to tangled `#ifdef` conditionals that are hard to read and easy to break on other platforms.
+Beyond statecharts and scripting, Verin `v0.9.0` adds clean abstractions for larger systems and high-throughput compute without sacrificing simplicity or safety:
 
-Verin introduces a compile-time **`match target`** construct. You can write specialized branches for WebAssembly SIMD, x86-64, ARM64, or specific operating systems, and the compiler selects the matching branch *at build time*, stripping out the unused branches completely so there is **zero runtime overhead**. Crucially, the compiler statically requires a portable fallback branch (`_`), guaranteeing your code always runs on every platform and giving formal verification tools a clean, portable definition to prove.
+- **Light-OOP, Payload Enums & Generics `[T]`:** Encapsulate state and methods with `object` / `struct` (`readonly`/`private` fields, `var self`, `interface`/`impl`, `verin doc --interface`), model variants with payload-bearing `enum`s and exhaustive `match`, and write zero-cost monomorphized `[T]` generics with compile-time `const` size parameters.
+- **Concurrency Without Threads or Mutexes:** Replace raw OS threads and locks with compile-time disjoint-write `parallel for` loops (lowering to multithreaded native chunking), deterministic top-to-bottom `priority { ... }` selection, automatic zero-copy `emit` ownership transfer, and `flow` pipelines (`A >> B >> C`) with declarative `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }` hardware placement.
+- **Portable SIMD Multi-Versioning & `comptime`:** Write portable `f32x4` / `u8x16` SIMD once: in browsers it compiles to WASM `v128`, and in native builds `--arch portable` emits CPU-specific AVX-512, AVX2, NEON, and portable paths selected automatically at startup. Pure functions in `const` declarations evaluate at compile time into `.rodata` tables, and non-escaping local typed arrays (`<= 4 KB`) lower to stack `alloca`.
+- **Formally Verified Portable GPU Kernels (`use gpu`):** Declare `kernel fn` and tiled `kernel(tile: 4x4) fn` with `shared` scratchpad memory and `gpu.barrier()`. Verin proves bounds elimination, disjoint-write race freedom, and warp-uniform barrier safety at compile time, emits **WebGPU WGSL**, **LLVM NVPTX**, and **LLVM AMDGPU**, automatically fuses consecutive `parallel for` loops inside `gpu.batch` with Auto-SoA coalescing, and powers single-source `packages/std/linalg.verin` (`softmax`, `radixSort`, `matmul`, `conv2d`, `fft`).
+- **Platform Specialization (`match target`) & Two-Tier Inline WASM:** For rare low-level inner loops, `match target` strips non-matching platform branches at compile time while requiring a portable `_` fallback, and safe `wasm { ... }` / explicit `use unsafe.wasm` blocks provide direct WebAssembly instruction control.
 
-For rare low-level compute kernels, Verin also provides **two-tier inline WebAssembly**:
-1. **Safe `wasm { ... }` blocks** let you write pure register math and `v128` SIMD instructions directly in WebAssembly text format (WAT). They require no special permissions, automatically meter loop fuel, and forbid raw memory access.
-2. **`unsafe wasm { ... }` blocks** unlock direct buffer-level SIMD memory operations (such as scanning 16 bytes per cycle), but require an explicit `use unsafe.wasm` permission that gets stamped into the binary manifest and is denied by hosts unless explicitly enabled.
+See [v0.9.0 Light-OOP, Generics, Concurrency & GPU](/docs/v09-features) or walk through live runnable examples in the [Interactive Notebook Tutorial](/tutorial).
 
 Uniquely, Verin includes its own zero-dependency WAT translator that compiles those same inline blocks to **both WebAssembly SIMD and native LLVM vector instructions**, so you write a SIMD kernel once and get native speed on both targets.
 
@@ -225,7 +229,7 @@ return under audit {
   fs.glob("src/**/*.ts")          // 1. Find matching source file paths
     | map(fs.read)                // 2. Read each file inside the sandbox
     | where(.lines > 100)         // 3. Keep only files longer than 100 lines
-    | select("path", "lines", "bytes") // 4. Return metadata only (not full text!)
+    | select("path", "lines", "bytes") // 4. Return metadata only (not full text)
     | sort(-.lines)               // 5. Sort descending by line count
     | take(5)                     // 6. Return only the top 5 entries
 }

@@ -1,6 +1,6 @@
-# Verin Language Specification (v0.5)
+# Verin Language Specification (v0.9.0)
 
-> **v0.5 High-Performance Systems Primitives (Shipped):** See [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) for full details and measured benchmarks across the 224-library corpus.
+> **Release References:** See [v0.9-oop-generics-concurrency-gpu.md](./v0.9-oop-generics-concurrency-gpu.md) for Light-OOP, payload enums, `[T]` generics, race-free `parallel for`/`priority`/`place`, portable SIMD multi-versioning, and verified GPU kernels, plus [v0.5-high-perf-spec.md](./v0.5-high-perf-spec.md) and [v0.7-services-ffi-and-roc.md](./v0.7-services-ffi-and-roc.md).
 
 ## 1. Design Principles
 1. **Great for agents**: minimal syntax, strong Python/JS/Shell priors, explicit `return` vs. silent host-held bindings.
@@ -23,11 +23,13 @@
 - Standard strings: `"Hello, ${name}!"` (supports `${expr}` interpolation and escapes); byte literals: `b"..."`.
 - Scalar primitive types: `bool`, `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64` (`int`), `u64`, `f32`, `f64` (`float`). Lossless widening is automatic; narrowing/sign-changes are explicit (`u8(x)`, `i32(x)`, `u32(x)`).
 
-### Nominal `enum`, `struct`, `var` Parameters & Contiguous Typed Arrays (v0.5)
-- **`enum Name: u8 { A, B, C }`**: 1-byte discriminant, exhaustive `match` lowering to O(1) LLVM `switch i32`, Lean 4 `inductive`, TLA+ finite set, and Z3 `declare-datatypes`.
-- **`struct Name { field: Type [= default], ... }`**: packed LLVM `%Struct` / WASM linear-memory layout with zero-hash-table fixed-offset reads, shorthand construction (`Token { kind, start, end }`), functional update (`tok with { end: i }`), `match` destructuring, compile-time field validation, and automatic JSON serialization at `view`/CLI/`json.encode()` boundaries.
-- **Step-local mutability & `var` parameters:** Fresh locals inside `fn`/`view`/`on` are mutable in-place (`a[i] = v`, `a.push(v)`, `a.swap(i, j)`) with no `mut` keyword. Function parameters and durable `var`s are read-only by default; mark a parameter `var` (`fn heapPush(var h: i32[], v: i32)`) to mutate the caller's collection in-place.
-- **Contiguous typed arrays & `soa`:** `i32[n]`, `i32[n; fill]`, `i32[](cap: 64)`, `u8[]`/`bytes`, `f64[]`, `Struct[]`, and columnar `soa Struct[]`. Supports in-place `a[i] = v`, `.push()`, `.pop()`, `.swap(i, j)`, `.fill()`, `.extend()`, zero-copy slicing `a[lo..hi]`, and safe `a.get(i)` (`T?`).
+### Nominal `enum`, `object` / `struct`, `[T]` Generics, `var` Parameters & Contiguous Typed Arrays
+- **`enum Name` (Unit & Payload-Bearing Algebraic Data Types):** Unit enums (`enum E: u8 { A, B }`) lower to 1-byte discriminants and O(1) LLVM `switch i32`; payload-bearing enums (`enum Payment { Pending, Approved(txId: str, cents: int) }`) support `.Variant(...)` shorthand, compile-time exhaustive `match`, Lean 4 `inductive`, TLA+ finite sets, and Z3 `declare-datatypes`.
+- **`object` / `struct` (Light-OOP Encapsulation):** `object` (first-class synonym for `struct`) supports packed LLVM/WASM layout, `readonly` and `private` field visibility, `var self` mutating methods, `interface { ... }` / `impl { ... }` units, `verin doc --interface` extraction, shorthand construction, functional update (`tok with { end: i }`), `match` destructuring, and automatic JSON serialization.
+- **Zero-Cost Bracket-Free Generics `[T]`:** Monomorphized generic `enum Option[T]`, `fn unwrapOr[T](...)`, and compile-time `const` size parameters (`object Matrix[T, rows: int, cols: int] { data: T[rows * cols] }`).
+- **Step-local mutability, stack `alloca` & `var` parameters:** Fresh locals inside `fn`/`view`/`on` are mutable in-place with no `mut` keyword; non-escaping local typed arrays (`<= 4 KB`) lower to stack `alloca` in LLVM Native. Mark a parameter `var` (`fn heapPush(var h: i32[], v: i32)`) to mutate the caller's collection in-place.
+- **Contiguous typed arrays, `soa` & `comptime`:** `i32[n]`, `i32[n; fill]`, `i32[](cap: 64)`, `u8[]`/`bytes`, `f64[]`, `Struct[]`, and columnar `soa Struct[]`. Pure functions called in `const` declarations evaluate at compile time into `.rodata` tables.
+- **Race-Free Concurrency & Verified GPU Kernels (`v0.9.0`):** `parallel for i in 0..n` (compile-time disjoint-write proof + native multithreaded chunking), `priority { ... }` deterministic selection, zero-copy `emit` transfer, `flow` `A >> B >> C` with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`, and `use gpu` `kernel fn` / `kernel(tile: WxH) fn` / `shared` / `gpu.barrier()` / `gpu.batch` automatic kernel fusion emitting WGSL, NVPTX, and AMDGPU.
 
 ### Zero-Escape Raw Blocks: `<<<tag ... tag>>>`
 Symmetric, collision-proof raw literals usable both inline and multi-line:

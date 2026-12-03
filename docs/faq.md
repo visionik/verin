@@ -8,30 +8,29 @@ Plain-English, evidence-backed answers to the questions engineers, skeptics, and
 
 ### Is Verin object-oriented?
 
-If "object-oriented" means Java/C++ class inheritance hierarchies (`class Dog extends Animal`), then **no**. Verin intentionally omits class inheritance and mutable public fields.
+If "object-oriented" means deep Java/C++ class inheritance hierarchies (`class Dog extends Animal`), then **no**. Verin intentionally omits class inheritance, vtables, and mutable public fields.
 
-If "object-oriented" means the original definition coined by **Alan Kay** (creator of Smalltalk), then **yes, closely**:
+Verin gives you **clean, value-type Light-OOP** plus **actor-style machines**:
 
-> "OOP to me means only messaging, local retention and protection and hiding of state-process, and extreme late-binding of all things."
-> (Alan Kay, email to Stefan Ram, July 23, 2003)
-
-In Verin, every `machine` is a self-contained stateful actor built around those core ideas:
-
-- **Local retention, protection, and hiding of state-process:** A machine's durable `var` fields are strictly private and cannot be mutated from outside. Callers inspect derived state only through pure, read-only `view` queries (`view total: int = ...`), which the compiler statically prevents from mutating state.
-- **Messaging:** All interaction crosses explicit message boundaries via `accepts`, `on event(args)`, `emits`, and `flow` wiring (`feeds`, `exchanges`, `informs`). Because every machine has an explicit statechart lifecycle, illegal messages for the current state are automatically refused without writing a manual "State Design Pattern".
-- **Reuse and polymorphism without fragile inheritance:** Instead of `extends`, Verin composes behavior using hierarchical sub-machines (`run Child(...)`), compile-time `trait` composition (`has Cancellable, Auditable`), and behavioral `contract` interfaces (`machine Stripe : PaymentGateway`).
-
-**Where Verin intentionally differs from Kay's third pillar:** Unlike Smalltalk or Lisp's "extreme late-binding of all things", Verin binds `contract`s, capability manifests, and state graphs statically at compile time. That tradeoff is deliberate: static boundaries allow `verifyWasm` to explore reachable states, allow Lean 4 / TLA+ / Z3 exports to model the system cleanly, and allow LLVM Full-LTO to compile machines into compact native code. You still get clean polymorphism by swapping any machine that satisfies a `contract` when wiring a `flow`.
+- **Encapsulated `object` / `struct` modules:** Declare `object` (synonym for `struct`) with `readonly` and `private` fields, `var self` for mutating methods, `interface { ... }` / `impl { ... }` unit boundaries, and `///` doc comments extracted automatically via `verin doc --interface`. No inheritance chains or hidden heap allocations.
+- **Actor-style `machine`s (Alan Kay's messaging model):** Every `machine` owns strictly private durable `var` state, exposes pure read-only `view` queries, and interacts strictly through explicit messages (`accepts`, `on event(args)`, `emits`, `flow` wiring `A >> B >> C`).
+- **Reuse and polymorphism without fragile inheritance:** Compose behavior using payload-bearing `enum`s with exhaustive `match`, zero-cost monomorphized generics `[T]`, hierarchical sub-machines (`run Child(...)`), compile-time `trait` composition (`has Cancellable, Auditable`), and behavioral `contract` interfaces (`machine Stripe : PaymentGateway`).
 
 ```verin
-// Behavioral interface (polymorphism without class inheritance)
-contract PaymentGateway {
-  accepts charge(amount: int)
-  emits   charged(txId: str), failed(reason: str)
-  view    healthy: bool
+// Encapsulated Light-OOP object (readonly/private fields, var self)
+object Account {
+  readonly owner: str
+  private balance: int
+
+  fn deposit(var self, amount: int): int {
+    if amount > 0 { self.balance += amount }
+    return self.balance
+  }
+
+  pure fn current(self): int { return self.balance }
 }
 
-// Self-contained machine: private state, read-only views, message-only API
+// Self-contained machine: private durable state, read-only views, message-only API
 machine Cart {
   var items = []                     // Private durable state (cannot be mutated externally)
   view count: int = items.len        // Pure read-only view for callers & invariants
@@ -43,6 +42,24 @@ machine Cart {
   final state paid
 }
 ```
+
+---
+
+### Does Verin support generics, algebraic data types, and concurrency?
+
+Yes. All three ship in `v0.9.0` with compile-time static guarantees:
+
+- **Algebraic data types (payload-bearing `enum`s):** Attach typed fields to variants (`enum Payment { Pending, Approved(txId: str, cents: int), Declined(reason: str, retryable: bool) }`) with compile-time exhaustive `match` and `.Variant(...)` shorthand.
+- **Zero-cost bracket-free generics `[T]`:** Monomorphized generic `enum`s, `object`/`struct`s, and `fn`s using `[T]` (never `<T>`), including compile-time `const` size parameters (`object Matrix[T, rows: int, cols: int]`).
+- **Concurrency without threads or mutexes:** Verin replaces manual OS threads and locks with race-free `parallel for i in 0..n` (compile-time disjoint-write proofs lowered to multithreaded native chunking), deterministic top-to-bottom `priority { ... }` selection (reflected in TLA+ specs), automatic zero-copy `emit` ownership transfer, and `flow` pipelines (`A >> B >> C`) with declarative `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }` placement.
+
+---
+
+### How do Verin's verified GPU kernels and portable SIMD work?
+
+- **Portable SIMD:** Write `f32x4`, `i32x4`, `u8x16`, or `u64x2` once. In the browser it lowers to WASM `v128`; in native builds `--arch portable` emits CPU-specific fast paths (AVX-512, AVX2, NEON, portable fallback) selected automatically at startup.
+- **Formally verified portable GPU kernels (`use gpu`):** Declare `kernel fn` or tiled workgroups (`kernel(tile: 4x4) fn`) with on-chip `shared` memory and `gpu.barrier()`. The compiler checks **3 compile-time proofs** (bounds elimination, disjoint-write race freedom, and warp-uniform barrier safety) and emits **WebGPU WGSL**, **LLVM NVPTX (CUDA)**, and **LLVM AMDGPU (ROCm)** from one source, while falling back deterministically to CPU/WASM when no GPU is present.
+- **Automatic kernel fusion & `linalg.*`:** Inside `gpu.batch`, consecutive element-wise `parallel for` loops automatically fuse into a single GPU shader (eliminating intermediate buffers) with Auto-SoA memory coalescing, powering single-source `packages/std/linalg.verin` (`softmax`, `radixSort`, `matmul`, `conv2d`, `fft`).
 
 ---
 
@@ -60,17 +77,17 @@ Verin approaches the cold-start problem with three concrete mechanisms:
 
 ---
 
-### Are the 224-port SLOC and speed numbers really apples-to-apples?
+### Are the 226-port SLOC and speed numbers really apples-to-apples?
 
-Skeptics rightly ask whether porting 224 libraries dropped edge cases, error messages, or ecosystem shims. Here is the transparent breakdown of how the corpus (`corpus/benchmarks.sqlite`) was built:
+Skeptics rightly ask whether porting 226 libraries dropped edge cases, error messages, or ecosystem shims. Here is the transparent breakdown of how the corpus (`corpus/benchmarks.sqlite`) was built:
 
-- **Scope:** Each port targets the core algorithm, parser, state machine, or protocol logic of a permissively licensed library across 6 languages (196 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C). It does not port npm packaging boilerplate, CommonJS/ESM dual-build wrappers, CLI wrappers, or legacy Node/browser polyfills, which accounts for part of the `-53.5%` SLOC reduction alongside Verin's more compact syntax (`|`, `match`, `state`, `frame`).
-- **Parity & provenance:** Every port is parity-tested against upstream behavior and edge cases. On the [224-Port Corpus](/corpus) page, 173 libraries include the vendored upstream source files side by side with the `.verin` port, and 51 show the extracted reference benchmark harness alongside a direct link to the upstream repository so anyone can inspect line by line what is and is not included.
+- **Scope:** Each port targets the core algorithm, parser, state machine, or protocol logic of a permissively licensed library across 6 languages (198 JavaScript, 11 TypeScript, 5 Go, 4 Python, 4 Rust, 4 C). It does not port npm packaging boilerplate, CommonJS/ESM dual-build wrappers, CLI wrappers, or legacy Node/browser polyfills, which accounts for part of the `-53.1%` SLOC reduction alongside Verin's more compact syntax (`|`, `match`, `state`, `frame`).
+- **Parity & provenance:** Every port is parity-tested against upstream behavior and edge cases. On the [226-Port Corpus](/corpus) page, every library shows the vendored upstream source or reference benchmark harness alongside a direct link to the upstream repository so anyone can inspect line by line what is and is not included.
 - **Both targets reported fairly:** We show both **WASM (`i64`) vs OG** and **LLVM Native vs OG** on every row so neither target's tradeoffs are hidden.
 
 ---
 
-### How can I reproduce the 224-library benchmarks and test suite myself?
+### How can I reproduce the 226-library benchmarks and test suite myself?
 
 Every port, benchmark runner, and database row lives directly in the repository:
 
@@ -78,7 +95,7 @@ Every port, benchmark runner, and database row lives directly in the repository:
 git clone https://github.com/visionik/verin
 cd verin
 
-# Run the full 193-test suite (Safe WASM, Fast i64 WASM, LLVM Native, bindgen, verify, plugins, website)
+# Run the full test suite (Safe WASM, Fast i64 WASM, LLVM Native, GPU, concurrency, bindgen, verify, plugins, website)
 npm test
 
 # Inspect any individual port & verify its compiled .wasm binary
@@ -95,14 +112,14 @@ Note that standalone LLVM Native benchmarks require `clang` / LLVM on your machi
 
 ### Why is Verin WASM slower than V8 on many benchmarks while LLVM Native is faster?
 
-Across all 224 libraries in `corpus/benchmarks.sqlite`:
+Across all 226 libraries in `corpus/benchmarks.sqlite`:
 
-- **Verin WASM (`i64` Fast):** Faster than upstream on **15 / 224** libraries (up to **5.42x** on `py-shlex-split`), with a median of **0.20x** vs upstream. Repeatedly invoking a sandboxed `.wasm` module from Node.js pays JS-to-WASM value marshaling overhead on every call plus deterministic fuel metering inside the sandbox.
-- **Verin LLVM Native (Full-LTO):** Faster than upstream on **188 / 224 (83.9%)** libraries, with a median of **2.41x** (geometric mean **2.44x**, range **0.06x to 69.74x**), including wins across all 6 upstream languages (Python, TypeScript, JavaScript, Go, Rust, and C). Native binaries run straight on the CPU with no JS bridge and no garbage-collector pauses.
+- **Verin WASM (`i64` Fast):** Faster than upstream on **16 / 226** libraries (up to **5.42x** on `py-shlex-split`), with a median of **0.20x** vs upstream. Repeatedly invoking a sandboxed `.wasm` module from Node.js pays JS-to-WASM value marshaling overhead on every call plus deterministic fuel metering inside the sandbox.
+- **Verin LLVM Native (Full-LTO):** Faster than upstream on **214 / 226 (94.7%)** libraries, with a median of **2.94x** (up to **52.08x**), including wins across all 6 upstream languages (Python, TypeScript, JavaScript, Go, Rust, and C). Native binaries run straight on the CPU with no JS bridge and no garbage-collector pauses.
 
-**Why these speed numbers matter (not bare-metal benchmarking):** Verin is not racing bare upstream libraries with all safety checks turned off. Every Verin build enforces deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable snapshot and `transact`/`unwind` rollback semantics, and model-checkable statecharts, all while averaging `-53.5%` fewer lines of code.
+**Why these speed numbers matter (not bare-metal benchmarking):** Verin is not racing bare upstream libraries with all safety checks turned off. Every Verin build enforces deterministic fuel metering, memory and bounds safety without a GC or borrow checker, capability sandboxing, durable snapshot and `transact`/`unwind` rollback semantics, and model-checkable statecharts, all while averaging `-53.1%` fewer lines of code.
 
-The two targets serve different jobs: use **`.wasm`** (avg **8.3 KB**, zero C toolchain) when you want portable sandboxing in browsers, edge hosts, or AI-agent runners; use **LLVM Native** (avg **65.3 KB**) when you want standalone executables, C/Python/Go/Rust FFI libraries, or high-throughput server workloads.
+The two targets serve different jobs: use **`.wasm`** (avg **8.5 KB**, zero C toolchain) when you want portable sandboxing in browsers, edge hosts, or AI-agent runners; use **LLVM Native** (avg **65.9 KB**) when you want standalone executables, C/Python/Go/Rust FFI libraries, or high-throughput server workloads.
 
 ---
 
@@ -128,7 +145,7 @@ version v2                                 // Bump module schema version
 var retries = 0                            // Existing durable var carried over from v1
 var maxRetries = 5                         // New durable var introduced in v2
 
-invariant retries <= maxRetries            // Re-checked immediately after migration!
+invariant retries <= maxRetries            // Re-checked immediately after migration
 
 // Runs once when upgrading a paused v1 JSON snapshot into v2
 migrate from v1 {
@@ -211,7 +228,7 @@ Yes. Verin is built to embed into existing systems rather than replace them. `ve
 
 Traditional new languages carry heavy training overhead because every developer has to author large volumes of idiomatic code from scratch. Verin is designed around a different split: **AI agents author most `.verin` code using the `<1,500`-token `verin skill` primer, while human engineers review, govern, and verify it.**
 
-To keep human review fast even for engineers who have never written Verin before, every module stays compact (over 53% fewer lines across our 224-library corpus), auto-generates Mermaid statechart diagrams and RFC-style wire diagrams (`verin doc`), and embeds a plain-English capability manifest right inside the compiled `.wasm` binary.
+To keep human review fast even for engineers who have never written Verin before, every module stays compact (over 53% fewer lines across our 226-library corpus), auto-generates Mermaid statechart diagrams and RFC-style wire diagrams (`verin doc`), extracts concise unit interfaces (`verin doc --interface`), and embeds a plain-English capability manifest right inside the compiled `.wasm` binary.
 
 ---
 
@@ -233,9 +250,9 @@ To keep human review fast even for engineers who have never written Verin before
 
 ### What is Verin's maturity today? Is it ready for production?
 
-Verin is **pre-1.0** and actively evolving, so you should evaluate it accordingly (ideal for internal tooling, sandboxed agent pipelines, protocol prototypes, and isolated workflows before committing mission-critical core systems). Today it ships with:
-- **193/193 passing tests** (verified in GitHub Actions CI with Clang/LLVM and Z3 SMT-LIB2 solver checks) covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, FFI bindgen, MCP Code-Mode Sandbox, Pi / Claude Code / Grok Build plugins, verification, and inline WASM SIMD.
+Verin (`v0.9.0`) is **pre-1.0** and actively evolving, so you should evaluate it accordingly (ideal for internal tooling, sandboxed agent pipelines, protocol parsers, durable workflows, and compute kernels before committing mission-critical core systems). Today it ships with:
+- **Comprehensive CI test coverage (88 test suites)** verified in GitHub Actions with Clang/LLVM and Z3 SMT-LIB2 solver checks covering Safe WASM, Fast `i64` WASM, Full-LTO LLVM Native, Light-OOP, payload enums, `[T]` generics, race-free `parallel for`/`priority`/`place`, verified portable GPU kernels (WGSL/NVPTX/AMDGPU), pure-Verin SIMD crypto & `linalg.*`, FFI bindgen, MCP Code-Mode Sandbox, and Pi / Claude Code / Grok Build plugins.
 - **Instant install via npm:** `npm i -g verin-lang` (or `npx verin-lang`) on Node 22+ with zero third-party runtime dependencies, plus native extensions for Pi (`pi install npm:verin-lang`) and Claude Code / Grok Build.
-- **224 parity-tested open-source library ports** across 6 languages with side-by-side source and 3-way benchmarks on the [224-Port Corpus](/corpus) page.
-- **Live dogfooding:** This website (`verin-lang.org`) is served in production by a verified Verin HTTP/2 + HTTP/1.1 WebAssembly server ([website/server.verin](https://github.com/visionik/verin/blob/main/website/server.verin) + [website/lib/http2.verin](https://github.com/visionik/verin/blob/main/website/lib/http2.verin)) running under `caps(fs: "ro")`, with live telemetry at [/stats](/stats).
-- **Zero-install evaluation:** Try compiling, stepping, crashing/restoring, and verifying directly in your browser in the [Interactive Playground](/playground).
+- **226 parity-tested open-source library ports** across 6 languages with side-by-side source and 3-way benchmarks on the [226-Port Corpus](/corpus) page.
+- **Live dogfooding:** This website (`verin-lang.org`) is served in production by a standalone 248 KB Full-LTO LLVM Native Verin HTTP/2 + HTTP/1.1 server ([website/native-server.verin](https://github.com/visionik/verin/blob/main/website/native-server.verin) + [website/lib/http2.verin](https://github.com/visionik/verin/blob/main/website/lib/http2.verin)) using ~2.6 MB RSS with durable JSON snapshots and scale-to-zero systemd socket activation, with live telemetry at [/stats](/stats).
+- **Zero-install evaluation:** Walk through all 9 hands-on chapters in the [Interactive Notebook Tutorial](/tutorial) or experiment freely in the [Browser Playground](/playground) with 100% client-side WASM compilation, WGSL/NVPTX preview, and formal proof export.

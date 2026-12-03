@@ -771,7 +771,7 @@ function renderIntroChapter(navTo) {
         <p class="nb-intro-p">
           You don't need another syntax for writing for-loops. You need a language that doesn't fall apart when
           automation touches real systems, waits hours for human approval, runs untrusted AI-generated scripts, or needs
-          hardware speed without giving up safety. Here is what breaks in general-purpose glue code, and what Verin enforces by construction:
+          hardware speed without giving up safety. Here is what breaks in general-purpose code, and what Verin enforces by construction:
         </p>
         <div class="nb-why-grid">
           <div class="nb-why-item">
@@ -785,7 +785,7 @@ function renderIntroChapter(navTo) {
             <p>Explicit statecharts pause cleanly as tiny JSON snapshots across crashes or 24h waits, with atomic <code>transact</code> + LIFO <code>unwind</code> rollback on failure.</p>
           </div>
           <div class="nb-why-item">
-            <div class="nb-why-bad">Today: Bloated glue code &amp; regex spaghetti</div>
+            <div class="nb-why-bad">Today: Bloated code &amp; regex spaghetti</div>
             <div class="nb-why-good">Verin: Half the code, declarative wire codecs &amp; parsers</div>
             <p>Data pipelines (<code>|</code>), pattern <code>match</code>, binary <code>frame</code>s, EBNF <code>grammar</code>s, and single-source stdlib cut real libraries by <strong>${s.slocPct}% SLOC</strong> and <strong>${s.ccPct}%</strong> complexity.</p>
           </div>

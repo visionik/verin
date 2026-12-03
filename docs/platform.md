@@ -148,7 +148,7 @@ Doc comments (`///`) attach directly to `input`, `state`, `on`, `machine`, `prot
 
 ---
 
-## 7. CLI Toolkit, Worker Studio, MCP & Agent Plugins (v0.5)
+## 7. CLI Toolkit, Worker Studio, MCP & Agent Plugins (v0.9.0)
 
 Verin ships as a zero-dependency Node 22+ CLI (`npm i -g verin-lang`) covering scaffolding, verification, debugging, benchmarking, durable execution, and AI agent integration:
 
@@ -161,7 +161,9 @@ Verin ships as a zero-dependency Node 22+ CLI (`npm i -g verin-lang`) covering s
 - `verin verify <file.verin> [--explain] [--watch]` : exhaustive/bounded BFS model checking with SCXML bisimulation quotient, typed/bitset symbolic event domains, and plain-English counterexample explanations; `--watch` live re-verifies on every save (also supported on `verin test` and `verin check`).
 - `verin bench <file.verin> [--view name] [--json]` : side-by-side 3-engine benchmark (`safe-wasm`, `fast-wasm`, `llvm-native`) with canonical JSON parity checks.
 - `verin doctor [--dir .] [--verify]` : verify Node 22+, `node:sqlite`, Fast WASM runtime, LLVM toolchain, and workspace `.verin` health.
-- `verin playground [--port 4173]` : local interactive v0.6.0 Playground with Run, Trace (`POST /api/trace`) + live bitset flag decoding, Bench, Proof/Formal export, LSP completions, and 1-click quick-fixes.
+- `verin playground [--port 4173]` : local interactive Playground with Run, Trace (`POST /api/trace`) + live bitset flag decoding, Bench, GPU WGSL/NVPTX/AMDGPU inspector, Proof/Formal export, LSP completions, and 1-click quick-fixes (and hosted interactive notebook tutorial at `/tutorial`).
+- `verin doc <file.verin|dir> [--interface] [--json]` : generates Markdown docs, Mermaid statecharts, ASCII wire diagrams, and concise unit interfaces (`--interface`) from `///` comments.
+- `verin compile <file.verin> --target native [--arch portable] [--lto full] [--pgo]` : compiles standalone Full-LTO native executables with portable multi-versioned CPU SIMD and 2-pass Auto-PGO.
 
 ### Durable Worker & Studio (`verin worker`)
 - SQLite WAL-backed durable workflow runtime (`node:sqlite`, zero dependencies) with SHA-256 hash-chained replay journals.

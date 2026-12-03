@@ -30,11 +30,14 @@ Verin's System Library combines **BODE + Go ergonomics** on the surface with **D
 | **`glob` / `path` / `ip`** | `glob.match(pat, text)`, `glob.compile(pat)`; `path.norm`, `path.join(a, b, c, ...)`, `path.dir`, `path.base`, `path.ext`; `ip.parse`, `ip.cidr.has`, `ip.is.private`, `ip.is.loopback` | Linear-time O(N·M) ReDoS-free glob automaton, variadic POSIX lexical paths, IPv4/IPv6 + CIDR bitmasking |
 | **`map` / `record` & Reflection** | `keys`, `values`, `entries`, `has`, `get`, `set`, `merge`, `pick`, `omit`, `v.type()` | Deterministic key order; `v.type()` returns runtime type name |
 | **`json` / `yaml` / `csv` / `toml`** | `parse`, `encode`, `decode`, `stringify` *(plus `\| json` shorthand)* | Zero-dep codecs; auto-marshals `struct` & `enum` |
-| **`path`** | `join`, `dir`, `base`, `ext`, `norm`, `rel` | Pure lexical only (no FS!) |
+| **`path`** | `join`, `dir`, `base`, `ext`, `norm`, `rel` | Pure lexical only (no FS) |
 | **`url`** | `parse`, `format`, `query` | Web-standard shape |
 | **`re`** | `match`, `findAll`, `replace`, `split` | Linear-time (RE2-style, no ReDoS) |
 | **`math`** | `min`, `max`, `clamp`, `abs`, `floor`, `ceil`, `round`, `sum`, `avg` | Unboxed native f64/i32 |
+| **`linalg`** *(single-source `packages/std/linalg.verin`)* | `linalg.softmax`, `linalg.radixSort`, `linalg.matmul`, `linalg.conv2d`, `linalg.fft` | Pure Verin with automatic GPU offload under `use gpu` and deterministic CPU/WASM fallback |
 | **`time`** | `parse`, `format`, `add`, `diff` | Pure RFC 3339 & durations *(wall clock lives in `use clock`)* |
+
+> **Single-Source Pure-Verin Stdlib (`v0.9.0`):** `packages/std/` (`str`, `encoding`, `checksum`, `glob`, `ip`, `data`, `crypto`, `linalg`) is written in pure `.verin` and auto-linked/tree-shaken identically across Safe WASM, Fast `i64` WASM, and Full-LTO LLVM Native. Zero C crypto remains in the runtime.
 
 ---
 
@@ -62,7 +65,8 @@ Grouped into 4 clean kits so any host (CLI, Node/Bun, Wasmtime, Cloudflare Worke
 | :--- | :--- | :--- | :--- |
 | **`clock`** | `now`, `mono` *(separate from `after`/`every` state timers)* | System clock | Virtual clock (`run.advance`) |
 | **`rand`** | `int`, `float`, `uuid`, `bytes` | CSPRNG | Seeded PRNG (`--seed`) |
-| **`crypto`** | `eq` *(constant-time)*, `blake3` *(+ `.bytes`, `.tap`)*, `sha256` *(+ `.bytes`, `.tap`)*, `sha512` *(+ `.bytes`, `.tap`)*, `hmac.sha256`, `hmac.sha512`, `aead.aes256gcm.seal`/`.open`, `aead.chacha20.seal`/`.open`, `ed25519.keygen`/`.sign`/`.verify`, `x25519.keygen`/`.shared`, `hkdf.sha256`, `scrypt` | `node:crypto` (WASM host) & zero-dep C11 (LLVM Native), accepts `secret` handles directly | Deterministic & cross-verified bit-for-bit |
+| **`crypto`** | `eq` *(constant-time)*, `blake3` *(8-way SIMD + `.bytes`, `.tap`)*, `sha256` *(SIMD + `.bytes`, `.tap`)*, `sha512` *(SIMD + `.bytes`, `.tap`)*, `hmac.sha256`, `hmac.sha512`, `aead.aes256gcm.seal`/`.open`, `aead.chacha20.seal`/`.open`, `ed25519.keygen`/`.sign`/`.verify`, `x25519.keygen`/`.shared`, `hkdf.sha256`, `scrypt` | Single-source pure-Verin `packages/std/crypto.verin` across all 3 engines (portable AES/GHASH/SIMD ops + SW fallback), accepts `secret` handles directly | Deterministic & cross-verified bit-for-bit |
+| **`gpu`** | `gpu.batch`, `gpu.run`, `gpu.barrier()`, `gpu.gid.{x,y,z}()`, `gpu.lid.{x,y,z}()` | Formally verified `kernel fn` / `kernel(tile: WxH)` -> WebGPU WGSL, LLVM NVPTX, LLVM AMDGPU + auto-fusion & Auto-SoA | Deterministic CPU/WASM workgroup barrier-fission fallback |
 | **`host`** | `secret("KEY")`, `env("VAR")` *(allowlisted only)* | Keyring / env | Worker secrets |
 
 ### D. Platform & Agent Kit

@@ -582,6 +582,7 @@ const DOC_MANIFEST = [
   { id: "v05-perf", file: "v0.5-high-perf-spec.md", title: "v0.5 High-Performance Primitives", group: "Performance & Targets" },
   { id: "v06-targets", file: "v0.6-targets-and-inline-wasm.md", title: "v0.6 Targets & Inline WASM SIMD", group: "Performance & Targets" },
   { id: "v07-features", file: "v0.7-services-ffi-and-roc.md", title: "v0.7 Services, FFI, Quantifiers & Roc/Elixir", group: "Performance & Targets" },
+  { id: "v09-features", file: "v0.9-oop-generics-concurrency-gpu.md", title: "v0.9.0 Light-OOP, Generics, Concurrency & GPU", group: "Performance & Targets" },
   { id: "whitepaper", file: "whitepaper.md", title: "Technical Whitepaper", group: "Deep Dive" },
 ];
 
@@ -626,7 +627,7 @@ function renderFooter(): string {
   return `<footer class="footer">
   <div class="container footer-inner">
     <div>
-      <strong>verin-lang.org</strong> &middot; MIT License &middot; Served by a pure-Verin HTTP/2 + HTTP/1.1 server binary (formally BFS analyzed) (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.verin</code></a>) behind Cloudflare.
+      <strong>verin-lang.org</strong> &middot; MIT License &middot; Served by a standalone Full-LTO LLVM Native Verin HTTP/2 + HTTP/1.1 server (<a href="https://github.com/visionik/verin/blob/main/website/native-server.verin" target="_blank" rel="noopener"><code>native-server.verin</code></a>, WASM ref <a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.verin</code></a>) behind Cloudflare.
     </div>
     <div class="footer-links">
       <a href="/tutorial">Interactive Tutorial</a>
@@ -708,9 +709,9 @@ const langBreakdownStr = langShortOrder
 
 const pkgVersion = (() => {
   try {
-    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version ?? "0.6.0";
+    return JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version ?? "0.9.0";
   } catch {
-    return "0.6.0";
+    return "0.9.0";
   }
 })();
 
@@ -726,7 +727,7 @@ const homeJsonLd = JSON.stringify({
   codeRepository: "https://github.com/visionik/verin",
   downloadUrl: "https://www.npmjs.com/package/verin-lang",
   description:
-    "Capability-sandboxed, durable statechart programming language with built-in formal model checking compiling to WebAssembly and Full-LTO LLVM Native binaries.",
+    "Capability-sandboxed, durable statechart programming language with Light-OOP, bracket-free generics, race-free concurrency, built-in formal model checking, and portable WebAssembly, Full-LTO LLVM Native, and verified GPU shader compilation.",
   offers: {
     "@type": "Offer",
     price: "0",
@@ -736,17 +737,17 @@ const homeJsonLd = JSON.stringify({
 
 const indexHtml = pageShell({
   title: "Verin | Software AI Agents Can Write, and Humans Can Actually Trust",
-  description: "Durable workflows, strict capability sandboxing, built-in formal verification, and half the code, compiling to tiny WebAssembly and fast native binaries.",
+  description: "Durable workflows, strict capability sandboxing, Light-OOP & generics, race-free concurrency, built-in formal verification, and verified GPU kernels compiling to tiny WebAssembly and fast LLVM native binaries.",
   active: "home",
   extraHead: `<script type="application/ld+json">${homeJsonLd}</script>`,
   body: `
 <section class="hero">
   <div class="container hero-grid">
     <div>
-      <span class="pill pill-ok"><span class="dot"></span>Built for the AI era &middot; Humans &amp; Agents</span>
+      <span class="pill pill-ok"><span class="dot"></span>v${escHtml(pkgVersion)} &middot; Built for the AI era &middot; Humans &amp; Agents</span>
       <h1>Software AI agents can write, and humans can actually trust.</h1>
       <p class="hero-sub">
-        AI can now generate thousands of lines of glue code in seconds, but reviewing it, sandboxing it,
+        AI can now generate thousands of lines of code in seconds, but reviewing it, sandboxing it,
         and keeping long-running workflows from breaking in production is a nightmare.
         <strong>Verin</strong> gives teams and agents one small, verifiable language that enforces permissions,
         survives crashes cleanly, and cuts codebase size in half.
@@ -800,7 +801,7 @@ const indexHtml = pageShell({
     <p class="section-lead">
       You don&rsquo;t need another syntax for writing for-loops. You need a way to ship reliable automation when
       AI agents are writing code, touching real systems, waiting hours for humans, and burning through context windows.
-      Here is what breaks with general-purpose glue code, and what Verin enforces by construction.
+      Here is what breaks with general-purpose code, and what Verin enforces by construction.
     </p>
     <div class="pillars">
       <div class="card">
@@ -829,7 +830,7 @@ const indexHtml = pageShell({
         <div class="card-kicker">03 &middot; Shorter Code to Review</div>
         <h3>Less boilerplate for humans to audit and agents to generate</h3>
         <p>
-          Verbose glue code slows down human review and fills agent context windows. Data pipelines
+          Verbose code slows down human review and fills agent context windows. Data pipelines
           (<code>|</code>), pattern matching, bounded loops, and explicit statecharts cut real libraries by over half
           while keeping control flow flat and inspectable.
         </p>
@@ -912,7 +913,7 @@ const indexHtml = pageShell({
   <div class="container">
     <div class="section-eyebrow">Real-World Before &amp; After</div>
     <h2 class="section-title">What teams actually replace with Verin</h2>
-    <p class="section-lead">Pick a real scenario to compare typical production glue code against one verifiable Verin module.</p>
+    <p class="section-lead">Pick a real scenario to compare typical production code against one verifiable Verin module.</p>
 
     <div class="tabs" role="tablist">
       <button class="tab-btn active" data-tab="agent">AI Agent Code-Mode Sandbox</button>
@@ -1074,7 +1075,7 @@ transact {
         <button class="btn btn-sm" type="button" data-copy="npm i -g verin-lang && verin skill">Copy</button>
       </div>
       <p style="margin:0.7rem 0 0;font-size:0.86rem;color:var(--ink-muted)">
-        Includes compiler (WASM + LLVM Native), <code>verin verify</code>, <code>verin trace</code>, <code>verin doctor</code>, LSP, and MCP server &middot; <a href="https://www.npmjs.com/package/verin-lang" target="_blank" rel="noopener">npm: verin-lang &#x2197;</a>
+        Includes compiler (WASM + Full-LTO LLVM Native + GPU WGSL/NVPTX/AMDGPU), <code>verin verify</code>, <code>verin trace</code>, <code>verin doc --interface</code>, <code>verin check --fix</code>, <code>verin doctor</code>, LSP, and MCP server &middot; <a href="https://www.npmjs.com/package/verin-lang" target="_blank" rel="noopener">npm: verin-lang &#x2197;</a>
       </p>
     </div>
 
@@ -2355,17 +2356,22 @@ pi install npm:verin-lang
 npx -y verin-lang mcp --stdio --caps fs:ro
 \`\`\`
 
-## Six Core Properties
+## Nine Core Properties
 
 1. **Strict Sandboxing:** Explicit file-level \`use fs\` capabilities and monotonic \`policy\` budgets enforced at the WebAssembly boundary before the first instruction runs.
 2. **Real Durability:** Explicit statechart variables persisted as inspectable JSON snapshots plus atomic \`transact\` and LIFO \`unwind\` rollback on failure.
 3. **Shorter Code to Review:** Pipelines (\`|\`), pattern matching, bounded loops, and statecharts cut real libraries by ${corpusSummary.slocPct}% SLOC.
-4. **Two Compilation Targets:** ~${corpusSummary.avgWasmKb} KB sandboxed \`.wasm\` (zero C toolchain) and ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM Native binaries.
+4. **Multiple Targets, Honest Tradeoffs:** ~${corpusSummary.avgWasmKb} KB sandboxed \`.wasm\` (zero C toolchain), ~${corpusSummary.avgNativeKb} KB Full-LTO LLVM Native binaries with \`--arch portable\` SIMD multi-versioning & Auto-PGO, and verified portable GPU shaders (WGSL/NVPTX/AMDGPU).
 5. **Model Checking & Formal Exports:** Built-in BFS \`verifyWasm\` on the compiled \`.wasm\` binary with shortest counterexamples, plus 1:1 export to Lean 4, TLA+, and Z3.
-6. **Auditable by Humans:** Auto-generated Mermaid state diagrams, RFC-style ASCII packet layouts from declarative \`frame\`/\`grammar\` codecs, and embedded binary capability manifests.
+6. **Auditable by Humans:** Auto-generated Mermaid state diagrams, RFC-style ASCII packet layouts from declarative \`frame\`/\`grammar\` codecs, concise unit interfaces (\`verin doc --interface\`), and embedded binary capability manifests.
+7. **Light-OOP, Payload Enums & Generics \`[T]\`:** Encapsulated \`object\`/\`struct\` modules (\`readonly\`/\`private\`, \`var self\`, \`interface\`/\`impl\`), algebraic payload \`enum\`s with exhaustive \`match\`, and zero-cost bracket-free generics \`[T]\` with const size parameters.
+8. **Race-Free Concurrency & Placement:** Compile-time disjointness proofs for \`parallel for\`, deterministic top-to-bottom \`priority { ... }\` selection, zero-copy \`emit\` ownership transfer, and \`flow\` pipelines (\`A >> B >> C\`) with \`place { ... }\`.
+9. **Verified GPU Kernels, Fusion & Pure-Verin Stdlib:** Portable \`kernel fn\` / \`kernel(tile: WxH)\` with \`shared\` + \`gpu.barrier()\` checked by 3 compile-time proofs, automatic \`gpu.batch\` kernel fusion & Auto-SoA, and single-source \`packages/std/\` (\`crypto\`, \`linalg\`, \`encoding\`, \`glob\`, \`ip\`, \`data\`).
 
 ## Pages (Markdown Available via \`Accept: text/markdown\` or \`.md\` Suffix)
 
+- [Interactive Notebook Tutorial](https://verin-lang.org/tutorial.md)
+- [v0.9.0 Light-OOP, Generics, Concurrency & GPU](https://verin-lang.org/docs/v09-features.md)
 - [Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md)
 - [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md)
 - [${corpusSummary.count}-Port Benchmark Corpus](https://verin-lang.org/corpus.md)
@@ -2493,7 +2499,7 @@ const tutorialMd = `# Verin Interactive Notebook Tutorial
 
 ## Chapters
 
-0. **Welcome: What is Verin?** (\`/tutorial#intro\`): Why Verin exists, its core capabilities, live benchmark/compression charts from the 53-library corpus, and quick comparison table.
+0. **Welcome: What is Verin?** (\`/tutorial#intro\`): Why Verin exists, its core capabilities, live benchmark/compression charts from the ${corpusSummary.count}-library corpus, and quick comparison table.
 1. **Hello, World & Code Mode** (\`/tutorial#code-mode\`): PTY output (\`use pty\`, \`pty.writeln\`), variables & Verin's 5 Laws, \`fn\`/\`pure fn\` & data pipelines (\`|\`), bounded loops & pattern \`match\`.
 2. **The Standard Library** (\`/tutorial#stdlib\`): Single-source \`packages/std/\` (\`str.*\`, \`path.*\`, \`glob.match\`, \`encoding\`, \`bytes.crc32\`, \`json.decode\`, \`data.csv\`, pure-Verin \`crypto.*\` & \`ip.cidr.has\`).
 3. **CLI Tools & Capability Sandboxing** (\`/tutorial#cli-sandbox\`): Typed \`input\` args, \`use fs\`, monotonic \`policy\` budgets (\`under\`), \`try\` error handling & inline \`test\` blocks.
@@ -2508,12 +2514,13 @@ writeFileSync(join(DIST, "tutorial.md"), tutorialMd, "utf8");
 
 const statsMd = `# Verin Live Server Telemetry
 
-> \`verin-lang.org\` is served in production by a verified Verin HTTP/2 (RFC 9113) + HTTP/1.1 WebAssembly server (\`website/server.verin\` + \`website/lib/http2.verin\`) running under strict read-only filesystem capability (\`caps(fs: "ro")\`).
+> \`verin-lang.org\` is served in production by a standalone Full-LTO LLVM Native Verin HTTP/2 (RFC 9113) + HTTP/1.1 server (\`website/native-server.verin\` + \`website/lib/http2.verin\`, paired with the WASM reference server \`website/server.verin\`) running with durable JSON snapshots and scale-to-zero systemd socket activation.
 
 - Live Dashboard (HTML): https://verin-lang.org/stats
 - Live Telemetry JSON: https://verin-lang.org/api/stats
 - Health Check JSON: https://verin-lang.org/health
-- Server Source: https://github.com/visionik/verin/blob/main/website/server.verin
+- Native Server Source: https://github.com/visionik/verin/blob/main/website/native-server.verin
+- WASM Server Source: https://github.com/visionik/verin/blob/main/website/server.verin
 - HTTP/2 Codec Source: https://github.com/visionik/verin/blob/main/website/lib/http2.verin
 `;
 writeFileSync(join(DIST, "stats.md"), statsMd, "utf8");
@@ -2531,7 +2538,7 @@ const optionalDocsLinks = docsData
 
 const llmsTxt = `# Verin
 
-> Verin is an MIT-licensed, zero-dependency programming language built for AI agents to write and humans to audit. It combines capability-sandboxed WebAssembly execution, JSON-snapshot durability with \`transact\`/\`unwind\` rollback, built-in BFS formal model checking (plus Lean 4 / TLA+ / Z3 export), and Full-LTO LLVM Native compilation.
+> Verin (v${pkgVersion}) is an MIT-licensed, zero-dependency programming language built for AI agents to write and humans to audit. It combines capability-sandboxed WebAssembly execution, JSON-snapshot durability with \`transact\`/\`unwind\` rollback, Light-OOP & bracket-free \`[T]\` generics, race-free concurrency (\`parallel for\`, \`priority\`, \`place\`), built-in BFS formal model checking (plus Lean 4 / TLA+ / Z3 export), Full-LTO LLVM Native compilation with portable SIMD multi-versioning, and formally verified portable GPU kernels (WGSL / NVPTX / AMDGPU).
 
 Any page on \`verin-lang.org\` returns clean Markdown when requested with \`Accept: text/markdown\` or by appending \`.md\` to the URL.
 
@@ -2564,7 +2571,7 @@ ${optionalDocsLinks}
 writeFileSync(join(DIST, "llms.txt"), llmsTxt, "utf8");
 
 // Generate /llms-full.txt (focused single-fetch bundle of high-signal docs, excluding 63 KB whitepaper)
-const fullBundleIds = ["agent-primer", "intro", "faq", "language-spec", "stdlib-interop", "protocols", "security", "architecture", "platform"];
+const fullBundleIds = ["agent-primer", "intro", "v09-features", "faq", "language-spec", "stdlib-interop", "protocols", "security", "architecture", "platform"];
 const llmsFullTxt = [
   indexMd.trim(),
   evalsMd.trim(),
@@ -2572,7 +2579,7 @@ const llmsFullTxt = [
   ...fullBundleIds
     .map((id) => rawDocsById.get(id)?.trim())
     .filter((s): s is string => Boolean(s)),
-  `# Additional Deep-Dive References\n\n- [Technical Whitepaper](https://verin-lang.org/docs/whitepaper.md)\n- [v0.5 High-Performance Primitives](https://verin-lang.org/docs/v05-perf.md)\n- [v0.6 Targets & Inline WASM SIMD](https://verin-lang.org/docs/v06-targets.md)\n- [v0.7 Services, FFI, Quantifiers & Roc/Elixir](https://verin-lang.org/docs/v07-features.md)\n- [Full ${corpusSummary.count}-Library Corpus JSON](https://verin-lang.org/corpus-data.json)\n`,
+  `# Additional Deep-Dive References\n\n- [Technical Whitepaper](https://verin-lang.org/docs/whitepaper.md)\n- [v0.5 High-Performance Primitives](https://verin-lang.org/docs/v05-perf.md)\n- [v0.6 Targets & Inline WASM SIMD](https://verin-lang.org/docs/v06-targets.md)\n- [v0.7 Services, FFI, Quantifiers & Roc/Elixir](https://verin-lang.org/docs/v07-features.md)\n- [v0.9.0 Light-OOP, Generics, Concurrency & GPU](https://verin-lang.org/docs/v09-features.md)\n- [Full ${corpusSummary.count}-Library Corpus JSON](https://verin-lang.org/corpus-data.json)\n`,
 ].join("\n\n---\n\n") + "\n";
 writeFileSync(join(DIST, "llms-full.txt"), llmsFullTxt, "utf8");
 

@@ -467,10 +467,10 @@ test "enforces contract bounds and trait cancellation" {
   },
   {
     id: "scxml-bitset",
-    title: "9. W3C SCXML Hierarchy + Packed Bitset (v0.6.0)",
+    title: "9. W3C SCXML Hierarchy + Packed Bitset",
     ogSloc: 0,
-    desc: "New in v0.6.0: nested compound states, shallow/deep history, eventless `always`, FIFO internal `raise`, dot-prefix `on err.*`, compound `final` payloads, and zero-allocation packed `bitset` flags.",
-    source: `/// Verin v0.6.0: W3C SCXML Hierarchical Release Orchestrator + Packed \`bitset\`
+    desc: "Nested compound states, shallow/deep history, eventless `always`, FIFO internal `raise`, dot-prefix `on err.*`, compound `final` payloads, and zero-allocation packed `bitset` flags.",
+    source: `/// Verin: W3C SCXML Hierarchical Release Orchestrator + Packed \`bitset\`
 bitset GateFlags : u8 { built, tested, signed, notified }
 
 var flags = GateFlags {}
@@ -550,10 +550,10 @@ test "hierarchical SCXML pipeline with bitset, raise err.*, history, and final p
   },
   {
     id: "v07-roc-forall-sim",
-    title: "10. v0.7.0: pure fn + Comptime const + forall + host fn + simulate",
+    title: "10. Pure Comptime Tables, Quantifiers, Host Contracts & Simulation",
     ogSloc: 0,
-    desc: "New in v0.7.0: fixed-point `pure fn`, compile-time `const` `.rodata` evaluation, bounded `forall`/`exists` quantifiers, assume-guarantee `host fn ... ensures`, and deterministic `simulate`/`mock` tests.",
-    source: `/// Verin v0.7.0: Pure Compile-Time Tables, Bounded Quantifiers, Host Contracts & Simulation
+    desc: "Fixed-point `pure fn`, compile-time `const` `.rodata` evaluation, bounded `forall`/`exists` quantifiers, assume-guarantee `host fn ... ensures`, and deterministic `simulate`/`mock` tests.",
+    source: `/// Verin: Pure Compile-Time Tables, Bounded Quantifiers, Host Contracts & Simulation
 /// Click "Verify" to see assume-guarantee BFS proof + assumptions, or "Run Tests" for simulate/mock.
 
 // 1. Platform callback contract: enforced at runtime FFI boundary & modeled symbolically in verifyWasm
