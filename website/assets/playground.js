@@ -627,7 +627,7 @@ test "deterministic allocation simulation respects invariants" {
     id: "light-oop-generics",
     title: "Light-OOP (object/impl), Payload Enums & Generics [T]",
     ogSloc: 0,
-    desc: "TP7-slim Light-OOP (`object`, `readonly`/`private`, `var self`), algebraic payload `enum`s with exhaustive `match`, and zero-cost bracket-free generics `Matrix[T, rows: int, cols: int]`. Open the GPU & Interface tab to inspect `verin doc --interface` output!",
+    desc: "Light-OOP (`object`, `readonly`/`private`, `var self`), algebraic payload `enum`s with exhaustive `match`, and zero-cost bracket-free generics `Matrix[T, rows: int, cols: int]`. Open the GPU & Interface tab to inspect `verin doc --interface` output!",
     source: `/// Light-OOP + Payload Enums + Zero-Cost Bracket-Free Generics [T]
 use pty
 
@@ -678,11 +678,11 @@ fn demo(): record {
 return demo()`,
   },
   {
-    id: "occam-concurrency",
-    title: "Occam Concurrency (parallel for + priority + Flow place)",
+    id: "race-free-concurrency",
+    title: "Race-Free Concurrency (parallel for + priority + Flow place)",
     ogSloc: 0,
-    desc: "Data-race-free `parallel for` with compile-time Occam disjointness proofs AND deterministic `priority { ... }` PRI ALT selection. Try mutating `total += out[i]` inside `parallel for` to see the race checker block it!",
-    source: `/// Occam-inspired concurrency: static disjointness + deterministic priority.
+    desc: "Data-race-free `parallel for` with compile-time disjointness proofs AND deterministic `priority { ... }` selection. Try mutating `total += out[i]` inside `parallel for` to see the race checker block it!",
+    source: `/// Race-free concurrency: static disjoint-write proofs + deterministic priority.
 use pty
 
 var chosen = ""

@@ -825,9 +825,9 @@ function renderIntroChapter(navTo) {
             <span>Interactive states, timers, <code>transact</code>/<code>unwind</code> rollback, built-in BFS model checking, and Lean 4 / TLA+ / Z3 export.</span>
             <em>Explore Ch 6 &rarr;</em>
           </button>
-          <button type="button" class="nb-super-card" data-jump="actors-flows-occam">
+          <button type="button" class="nb-super-card" data-jump="actors-flows-concurrency">
             <span class="nb-super-num">05</span>
-            <strong>Actors, Flows &amp; Occam Concurrency</strong>
+            <strong>Actors, Flows &amp; Race-Free Concurrency</strong>
             <span><code>A &gt;&gt; B &gt;&gt; C</code> multi-machine flows, <code>place { cpu/pool/gpu }</code>, deterministic <code>priority</code>, and race-free <code>parallel for</code>.</span>
             <em>Explore Ch 7 &rarr;</em>
           </button>
@@ -874,7 +874,7 @@ function renderIntroChapter(navTo) {
         <p class="nb-intro-p">
           Over the next <strong>9 hands-on chapters (27 interactive cells)</strong>, you will start from <code>Hello, world!</code>
           and progressively build up to stdlib pipelines, sandboxed CLI tools, binary protocols, Light-OOP &amp; generics,
-          verified statecharts, Occam flows, SIMD, and verified GPU kernels. Every cell compiles real <code>.verin</code> to
+          verified statecharts, multi-machine flows, SIMD, and verified GPU kernels. Every cell compiles real <code>.verin</code> to
           <code>.wasm</code> right inside your browser with zero server round-trips. Press <code>Ctrl+Enter</code> to run any cell,
           <code>Shift+Enter</code> to run and advance, or click <strong>Open in Playground</strong> to go deeper.
         </p>

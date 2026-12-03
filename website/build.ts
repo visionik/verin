@@ -874,7 +874,7 @@ const indexHtml = pageShell({
         <div class="card-kicker">07 &middot; Light-OOP, ADTs &amp; Generics [T]</div>
         <h3>Clean modules, payload enums, and zero-cost bracket-free generics</h3>
         <p>
-          Organize code with Turbo Pascal 7-inspired <code>interface { ... }</code> / <code>impl { ... }</code>
+          Organize code with clean <code>interface { ... }</code> / <code>impl { ... }</code>
           units and <code>object</code> encapsulation (<code>readonly</code>/<code>private</code>, <code>var self</code>),
           algebraic payload-bearing <code>enum</code>s with exhaustive <code>match</code>, and monomorphized
           <code>[T]</code> generics with optional compile-time const sizes (<code>Matrix[T, rows: int, cols: int]</code>).
@@ -883,14 +883,14 @@ const indexHtml = pageShell({
       </div>
 
       <div class="card">
-        <div class="card-kicker">08 &middot; Occam Concurrency &amp; Hardware Placement</div>
-        <h3>Race-free <code>parallel for</code>, deterministic <code>priority</code>, and <code>place</code></h3>
+        <div class="card-kicker">08 &middot; Race-Free Concurrency &amp; Hardware Placement</div>
+        <h3>Verified <code>parallel for</code>, deterministic <code>priority</code>, and <code>place</code></h3>
         <p>
-          Write data-parallel loops with compile-time Occam disjointness proofs (<code>parallel for</code> lowering to
-          multithreaded native chunking), strict top-to-bottom <code>priority { ... }</code> PRI ALT handlers reflected in TLA+,
+          Write data-parallel loops with compile-time disjointness proofs (<code>parallel for</code> lowering to
+          multithreaded native chunking), strict top-to-bottom <code>priority { ... }</code> handlers reflected in TLA+,
           automatic zero-copy <code>emit</code> ownership transfer, and declarative <code>place { A -&gt; cpu(0); B -&gt; pool(4); C -&gt; gpu(0) }</code> flows.
         </p>
-        <div class="card-proof"><a href="/tutorial#actors-flows-occam">Try Chapter 7 in Tutorial &rarr;</a> &middot; <a href="/playground#example=occam-concurrency">Playground</a></div>
+        <div class="card-proof"><a href="/tutorial#actors-flows-concurrency">Try Chapter 7 in Tutorial &rarr;</a> &middot; <a href="/playground#example=race-free-concurrency">Playground</a></div>
       </div>
 
       <div class="card">
@@ -1258,7 +1258,7 @@ writeFileSync(join(DIST, "playground.html"), playgroundHtml, "utf8");
 // 7b. Generate `tutorial.html` — Interactive Jupyter-Style Verin Notebook Tutorial
 const tutorialHtml = pageShell({
   title: "Interactive Tutorial | Verin",
-  description: "Learn Verin step by step in an interactive Jupyter-style WebAssembly notebook: from Hello World & Code Mode to stdlib, CLI, protocols, Light-OOP, statecharts, Occam flows, SIMD, and verified GPU kernels.",
+  description: "Learn Verin step by step in an interactive Jupyter-style WebAssembly notebook: from Hello World & Code Mode to stdlib, CLI, protocols, Light-OOP, statecharts, multi-machine flows, SIMD, and verified GPU kernels.",
   active: "tutorial",
   canonicalPath: "/tutorial",
   scripts: ['<script type="module" src="/assets/tutorial.js"></script>'],
@@ -2497,9 +2497,9 @@ const tutorialMd = `# Verin Interactive Notebook Tutorial
 2. **The Standard Library** (\`/tutorial#stdlib\`): Single-source \`packages/std/\` (\`str.*\`, \`path.*\`, \`glob.match\`, \`encoding\`, \`bytes.crc32\`, \`json.decode\`, \`data.csv\`, pure-Verin \`crypto.*\` & \`ip.cidr.has\`).
 3. **CLI Tools & Capability Sandboxing** (\`/tutorial#cli-sandbox\`): Typed \`input\` args, \`use fs\`, monotonic \`policy\` budgets (\`under\`), \`try\` error handling & inline \`test\` blocks.
 4. **Protocols, Binary Frames & Parsers** (\`/tutorial#protocols-parsers\`): Zero-copy \`frame\` wire codecs, declarative \`grammar\` parsers, and exhaustive \`protocol\` contracts.
-5. **Light-OOP, Payload Enums & Generics** (\`/tutorial#light-oop-generics\`): TP7-slim \`object\`/\`interface\`/\`impl\` + \`///\` docgen, algebraic payload \`enum\`s with exhaustive \`match\`, and zero-cost bracket-free generics \`[T]\` + const sizes.
+5. **Light-OOP, Payload Enums & Generics** (\`/tutorial#light-oop-generics\`): Clean \`object\`/\`interface\`/\`impl\` encapsulation + \`///\` docgen, algebraic payload \`enum\`s with exhaustive \`match\`, and zero-cost bracket-free generics \`[T]\` + const sizes.
 6. **State Machines, Invariants & Verification** (\`/tutorial#statecharts-formal\`): Interactive \`state\`/\`->\` stepping, durable \`var\` JSON snapshots, \`view\`s, virtual timers, \`invariant\`/\`eventually\` BFS + Lean 4 / TLA+ / Z3 export, and \`transact\`+\`unwind\` LIFO rollback.
-7. **Actors, Flows & Occam Concurrency** (\`/tutorial#actors-flows-occam\`): Multi-machine \`flow\` pipelines (\`A >> B >> C\`, \`place { ... }\`), deterministic \`priority { ... }\` PRI ALT, and race-free \`parallel for\`.
+7. **Actors, Flows & Race-Free Concurrency** (\`/tutorial#actors-flows-concurrency\`): Multi-machine \`flow\` pipelines (\`A >> B >> C\`, \`place { ... }\`), deterministic \`priority { ... }\` selection, and race-free \`parallel for\`.
 8. **SIMD, Comptime & Verified GPU Kernels** (\`/tutorial#simd-gpu-linalg\`): Portable \`f32x4\` SIMD + \`comptime\` \`.rodata\` tables, verified \`kernel fn\` & tiled \`shared\` + \`gpu.barrier()\` emitting WebGPU WGSL / LLVM NVPTX / AMDGPU, kernel fusion inside \`gpu.batch\`, and \`packages/std/linalg.verin\`.
 9. **Bitsets, Benchmarks & Everything Else** (\`/tutorial#production-extras\`): Packed \`bitset\` flags, \`bench\` blocks & Auto-PGO, \`verin check --fix\`, and native LLVM builds.
 `;
@@ -2543,7 +2543,7 @@ Any page on \`verin-lang.org\` returns clean Markdown when requested with \`Acce
 ## Core
 
 - [Home Overview](https://verin-lang.org/index.md): Value proposition, verified results, and Quick Start for CLI and coding agents.
-- [Interactive Notebook Tutorial](https://verin-lang.org/tutorial.md): 9-chapter hands-on curriculum from Hello World and Code Mode through stdlib, CLI, protocols, Light-OOP, generics, statecharts, Occam flows, SIMD, and verified GPU kernels.
+- [Interactive Notebook Tutorial](https://verin-lang.org/tutorial.md): 9-chapter hands-on curriculum from Hello World and Code Mode through stdlib, CLI, protocols, Light-OOP, generics, statecharts, multi-machine flows, SIMD, and verified GPU kernels.
 - [AI Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md): Compact (<1,000-token) complete syntax, capability, and stdlib primer for writing Verin reliably on the first try.
 - [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md): Paired benchmarks across Claude Sonnet/Haiku, OpenAI Codex, and xAI Grok 4.7 (Code-Mode vs Raw MCP, vs Native Bash/Python, and Cold-Start vs TypeScript).
 - [Frequently Asked Questions](https://verin-lang.org/faq.md): Honest answers on sandboxing, durability, WASM vs LLVM tradeoffs, and production readiness.

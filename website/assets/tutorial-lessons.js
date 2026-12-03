@@ -636,11 +636,11 @@ final state done(summary)`,
     ],
   },
   {
-    id: "actors-flows-occam",
+    id: "actors-flows-concurrency",
     num: 7,
-    title: "Actors, Flows & Occam Concurrency",
+    title: "Actors, Flows & Race-Free Concurrency",
     badge: "Concurrency",
-    summary: "Compose isolated machines into `flow` pipelines with `>>` channels and `place { ... }` hardware placement, deterministic `priority { ... }` PRI ALT handlers, and race-free `parallel for` loops.",
+    summary: "Compose isolated machines into `flow` pipelines with `>>` channels and `place { ... }` hardware placement, deterministic `priority { ... }` handlers, and data-race-free `parallel for` loops.",
     cells: [
       {
         id: "flow-place",
@@ -699,7 +699,7 @@ flow Pipeline {
       },
       {
         id: "priority-select",
-        title: "7.2 Deterministic `priority { ... }` (Occam PRI ALT)",
+        title: "7.2 Deterministic `priority { ... }` Selection",
         prose: "Inside a `priority { ... }` block, Verin guarantees strict top-to-bottom deterministic selection across all 3 runtimes AND emits `~(higher_guard)` exclusion clauses in TLA+ formal specs (check the **Formal Proofs** tab!).",
         tryNext: "Run the cell, then type `12` (URGENT), re-run and type `6` (HIGH), or type `1` (NORMAL) into the `level` box and click **alert**!",
         showFormal: true,
@@ -732,8 +732,8 @@ final state Resolved {
 }`,
       },
       {
-        id: "parallel-for-occam",
-        title: "7.3 Data-Race-Free `parallel for` (Occam Disjointness Proof)",
+        id: "parallel-for-disjoint",
+        title: "7.3 Data-Race-Free `parallel for` (Disjointness Proof)",
         prose: "`parallel for i in 0..n` proves at compile time that every iteration writes to disjoint buffer slots (`out[i]`, `out[i + C]`, or `out[i * K + off]`) and mutates zero outer scalars. On LLVM Native it lowers directly to multithreaded `@verin_pool_par_for` static chunking.",
         tryNext: "Try adding `total += out[i]` INSIDE the `parallel for` loop: watch the compiler immediately reject the outer-variable data race before a single instruction runs!",
         source: `use pty
@@ -799,7 +799,7 @@ return { simdDot: dot, square6: SQUARES[6] }`,
       {
         id: "gpu-saxpy-soa",
         title: "8.2 Verified `kernel fn` & Auto-SoA inside `gpu.batch`",
-        prose: "Write portable GPU kernels with zero CUDA ceremony! Verin checks **3 compile-time proofs** (bounds elimination, Occam disjoint writes, barrier uniformity) and emits **WebGPU WGSL**, **LLVM NVPTX**, and **LLVM AMDGPU** (open the **GPU / WGSL** tab below!), while executing deterministically on CPU/WASM fallback.",
+        prose: "Write portable GPU kernels with zero CUDA ceremony! Verin checks **3 compile-time proofs** (bounds elimination, disjoint-write race freedom, barrier uniformity) and emits **WebGPU WGSL**, **LLVM NVPTX**, and **LLVM AMDGPU** (open the **GPU / WGSL** tab below!), while executing deterministically on CPU/WASM fallback.",
         tryNext: "Try changing `ps.px[i] += ...` to `ps.px[0] += 1.0` inside `stepParticles`: watch the compile-time GPU data-race proof reject it!",
         showGpu: true,
         source: `use gpu, pty
