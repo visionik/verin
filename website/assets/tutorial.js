@@ -299,23 +299,65 @@ function createNotebookCell(cell, idxInChapter, onFocusNext) {
       lbl.textContent = `State "${snap.state}" events:`;
       eventsEl.appendChild(lbl);
 
+      const seenEvents = new Set();
       for (const ev of stObj.events) {
-        if (ev.name === "*") continue;
-        const eb = document.createElement("button");
-        eb.type = "button";
-        eb.className = "pg-ev-btn";
-        const args = defaultEventArgs(ev.params);
-        eb.textContent = ev.params.length > 0 ? `${ev.name}(${args.map((a) => JSON.stringify(a)).join(", ")})` : ev.name;
-        eb.addEventListener("click", () => {
-          try {
-            live.step({ name: ev.name, args });
-            renderSessionState();
-          } catch (e) {
-            curSession.logs.push(`[error] ${e.message || e}\n`);
-            renderSessionState();
-          }
-        });
-        eventsEl.appendChild(eb);
+        if (ev.name === "*" || seenEvents.has(ev.name)) continue;
+        seenEvents.add(ev.name);
+        const defaults = defaultEventArgs(ev.params);
+        if (ev.params.length === 0) {
+          const eb = document.createElement("button");
+          eb.type = "button";
+          eb.className = "pg-ev-btn";
+          eb.textContent = ev.name;
+          eb.addEventListener("click", () => {
+            try {
+              live.step({ name: ev.name, args: [] });
+              renderSessionState();
+            } catch (e) {
+              curSession.logs.push(`[error] ${e.message || e}\n`);
+              renderSessionState();
+            }
+          });
+          eventsEl.appendChild(eb);
+        } else {
+          const form = document.createElement("form");
+          form.className = "nb-ev-form";
+          const inputs = [];
+          ev.params.forEach((pName, pi) => {
+            const inp = document.createElement("input");
+            inp.type = "text";
+            inp.className = "nb-ev-input";
+            inp.placeholder = String(pName);
+            inp.title = String(pName);
+            inp.value = String(defaults[pi] ?? "");
+            inp.size = Math.max(4, Math.min(14, String(defaults[pi] ?? pName).length + 2));
+            form.appendChild(inp);
+            inputs.push(inp);
+          });
+          const eb = document.createElement("button");
+          eb.type = "submit";
+          eb.className = "pg-ev-btn";
+          eb.textContent = ev.name;
+          form.appendChild(eb);
+          form.addEventListener("submit", (se) => {
+            se.preventDefault();
+            const parsedArgs = inputs.map((el) => {
+              const v = el.value.trim();
+              if (v === "true") return true;
+              if (v === "false") return false;
+              if (v !== "" && !Number.isNaN(Number(v))) return Number(v);
+              return v;
+            });
+            try {
+              live.step({ name: ev.name, args: parsedArgs });
+              renderSessionState();
+            } catch (e) {
+              curSession.logs.push(`[error] ${e.message || e}\n`);
+              renderSessionState();
+            }
+          });
+          eventsEl.appendChild(form);
+        }
       }
       for (const tm of stObj.timers) {
         const tb = document.createElement("button");

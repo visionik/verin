@@ -1470,6 +1470,26 @@ td.num, th.num { text-align: right; font-family: var(--font-mono); font-size: 0.
   border-top: 1px dashed #1f2937;
 }
 .nb-ev-label { font-family: var(--font-mono); font-size: 0.74rem; color: #94a3b8; }
+.nb-ev-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  background: #151e2c;
+  border: 1px solid #263348;
+  border-radius: 6px;
+  padding: 0.15rem 0.25rem 0.15rem 0.35rem;
+}
+.nb-ev-input {
+  background: #0b111b;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 4px;
+  padding: 0.18rem 0.4rem;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  outline: none;
+}
+.nb-ev-input:focus { border-color: #38bdf8; }
 .nb-view-chip {
   font-family: var(--font-mono);
   font-size: 0.74rem;

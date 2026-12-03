@@ -12,41 +12,44 @@ export const TUTORIAL_CHAPTERS = [
       {
         id: "hello-world",
         title: "1.1 Hello, World! (PTY Output)",
-        prose: "Welcome to Verin! Even printing to a terminal is an explicit capability (`use pty`). Call `pty.writeln(...)` or `pty.write(...)` to stream text to stdout/PTY, and `return` a structured JSON result. Press **Run Cell** (or `Ctrl+Enter`) to compile to WebAssembly and execute right in your browser.",
-        tryNext: "Try changing the greeting or adding a second `pty.writeln(...)` line, then press `Ctrl+Enter`.",
-        source: `/// Your first Verin program: explicit PTY output + return value.
+        prose: "Welcome to Verin! Even writing to a terminal is an explicit capability (`use pty`). Call `pty.writeln(...)` (or `pty.write(...)` without a trailing newline) to print to the PTY console, and `return` a structured JSON value. Press **Run Cell** (or `Ctrl+Enter`) to compile to WebAssembly and run right in your browser.",
+        tryNext: "Try changing `\"Hello, world!\"` or adding a second `pty.writeln(...)` line, then press `Ctrl+Enter`.",
+        source: `/// Your first Verin program: explicit PTY output + structured return.
 use pty
 
 pty.writeln("Hello, world!")
-pty.writeln("Compiled to WebAssembly right in your browser.")
 return { greeting: "Hello, world!", ready: true }`,
       },
       {
         id: "vars-five-laws",
         title: "1.2 Variables, Types & The 5 Laws",
-        prose: "Verin is designed to be compact for humans and AI agents alike. Remember the **5 Laws**: (1) `:` for types and return types, (2) `->` ONLY for state transitions, (3) NO `let` keyword (assign locals directly), (4) `camelCase` identifiers, and (5) zero angle brackets (`[T]` for generics).",
-        tryNext: "Try adding a new variable `bonus = 25` and including it in `total`.",
+        prose: "Verin is designed to be compact for humans and AI agents alike. Notice the **5 Laws** in the code below: (1) `:` for types and return types (`score: f64`), (2) `->` ONLY for state transitions (never return types), (3) NO `let` keyword (assign locals directly), (4) `camelCase` identifiers (`passedCheck`), and (5) zero angle brackets (`[T]` for generics later in Chapter 5).",
+        tryNext: "Try adding `bonus = 1.5` and computing `finalScore = score + bonus` (remember: no `let`!), then return `finalScore`.",
         source: `use pty
 
 name: str = "Verin"
 year: int = 2026
 score: f64 = 98.5
-passed: bool = score >= 90.0
+passedCheck: bool = score >= 90.0
 
 pty.writeln("Language: " + name + " (" + str(year) + ")")
-pty.writeln("Score: " + str(score) + ", passed: " + str(passed))
+pty.writeln("Score: " + str(score) + ", passed: " + str(passedCheck))
 
-return { name: name, year: year, score: score, passed: passed }`,
+return { name: name, year: year, score: score, passedCheck: passedCheck }`,
       },
       {
         id: "fns-and-pipes",
-        title: "1.3 Pure Functions & Data Pipelines (`|`)",
-        prose: "Use `fn` for helpers and `pure fn` when you want the compiler to guarantee zero side effects and zero capabilities. Pipe data left-to-right with `|` using `.` for the current item, replacing nested loops and temporary arrays.",
-        tryNext: "Change `where(.ms > 20)` to `where(.ms > 5)` or `take(3)` to see the filtered pipeline update live.",
+        title: "1.3 Pure Functions, Helper `fn`s & Data Pipelines (`|`)",
+        prose: "Use `pure fn` when you want the compiler to guarantee zero side effects and zero capabilities (`double` below), and regular `fn` when a helper uses a capability like `pty` (`logJob` below). Pipe data left-to-right with `|`, using `.` for the current item in `where(.ms > 20)`, `sort(-.ms)`, and `take(2)`.",
+        tryNext: "Change `where(.ms > 20)` to `where(.ms > 5)` or `take(2)` to `take(4)` to see the pipeline update live.",
         source: `use pty
 
 pure fn double(x: int): int {
   return x * 2
+}
+
+fn logJob(j: record) {
+  pty.writeln("  - " + j.name + ": " + str(j.ms) + "ms")
 }
 
 jobs = [
@@ -65,16 +68,16 @@ slow = jobs
 pty.writeln("double(21) = " + str(double(21)))
 pty.writeln("Slowest 2 jobs:")
 for j in slow {
-  pty.writeln("  - " + j.name + ": " + str(j.ms) + "ms")
+  logJob(j)
 }
 
 return { doubled: double(21), slowest: slow }`,
       },
       {
         id: "loops-and-match",
-        title: "1.4 Bounded Loops & Pattern `match`",
-        prose: "Verin loops (`for i in 0..n` and `while`) are fuel-metered so runaway agent scripts can never hang a host. Pattern `match` works as an expression with literal, range, OR (`|`), and wildcard (`_`) arms.",
-        tryNext: "Add a new status code like `418` to `codes` and a matching arm in `classify`.",
+        title: "1.4 Bounded Loops (`for 0..n`) & Pattern `match`",
+        prose: "Verin loops (`for i in 0..n` and `while`) are fuel-metered so runaway scripts can never hang a host. Pattern `match` works as an expression with literal arms (`404`), OR arms (`200 | 201 | 204`), and a wildcard fallback (`_`).",
+        tryNext: "Add a `418 => \"teapot\"` arm in `classify` so `418` stops falling through to `_`!",
         source: `use pty
 
 pure fn classify(code: int): str {
@@ -89,9 +92,10 @@ pure fn classify(code: int): str {
 
 codes = [200, 302, 404, 500, 418]
 summary = []
-for c in codes {
+for i in 0..codes.len {
+  c = codes[i]
   label = classify(c)
-  pty.writeln(str(c) + " => " + label)
+  pty.writeln("[" + str(i) + "] " + str(c) + " => " + label)
   summary = [...summary, { code: c, label: label }]
 }
 
@@ -104,17 +108,18 @@ return summary`,
     num: 2,
     title: "The Standard Library",
     badge: "Stdlib",
-    summary: "Zero-dependency, single-source `.verin` modules in `packages/std/` automatically tree-shaken into your binary: strings, paths, globs, encoding, checksums, JSON, CSV, IP/CIDR, and full cryptography.",
+    summary: "Zero-dependency, single-source `.verin` modules in `packages/std/` automatically tree-shaken into your binary: strings, paths, globs, encoding, checksums, JSON, CSV, IP/CIDR, and built-in cryptography.",
     cells: [
       {
         id: "std-str-path-glob",
         title: "2.1 Strings, Paths & ReDoS-Free Globs",
-        prose: "Standard library calls (`str.*`, `path.*`, `glob.match`) link directly from `packages/std/*.verin` and compile into your `.wasm` or native binary with zero external dependencies. `glob.match` uses a bit-parallel NFA that is immune to regex backtracking (ReDoS).",
-        tryNext: "Try changing the glob pattern to `\"src/**/*.verin\"` or testing `path.join` with `\"..\"` segments.",
+        prose: "Standard library calls (`str.trim`, `path.join`, `path.norm`, `path.dir`, `path.base`, `path.ext`, and `glob.match`) link directly from `packages/std/*.verin` with zero external dependencies. `glob.match` runs a bit-parallel NFA that is immune to regex backtracking (ReDoS).",
+        tryNext: "Try changing the glob pattern to `\"/srv/**/*.ts\"` (returns `false`) or `\"/srv/**/*.verin\"` (returns `true`).",
         source: `use pty
 
-raw = "  /srv//app/../app/config/prod.verin  "
-clean = path.norm(str.trim(raw))
+raw = "  /srv//app/../app/config  "
+joined = path.join(str.trim(raw), "prod.verin")
+clean = path.norm(joined)
 dir = path.dir(clean)
 base = path.base(clean)
 ext = path.ext(clean)
@@ -128,31 +133,33 @@ return { clean: clean, dir: dir, base: base, ext: ext, matched: matched }`,
       },
       {
         id: "std-encoding-data",
-        title: "2.2 Hex, Base64, CRC32, JSON & CSV",
-        prose: "Encode/decode hex & base64, compute hardware-accelerated CRC32/xxHash checksums, and parse JSON or CSV with zero third-party packages.",
-        tryNext: "Add another CSV row and inspect the decoded list of records.",
+        title: "2.2 Hex, Base64, CRC32, xxHash, JSON & CSV",
+        prose: "Encode and decode Base64/Hex (`encoding.base64Encode`, `encoding.base64Decode`, `encoding.hexEncode`), compute `bytes.crc32` and `bytes.xxhash32` checksums, and parse CSV (`data.csv`) or JSON (`json.decode`) with zero third-party packages.",
+        tryNext: "Add a third CSV row like `\\nrust,310,true` to `csvText` and inspect the decoded list of records.",
         source: `use pty
 
 msg = "Verin 0.9"
 b64 = encoding.base64Encode(msg)
+roundtrip = encoding.base64Decode(b64).str()
 hex = encoding.hexEncode(msg)
 crc = bytes.crc32(msg)
+xxh = bytes.xxhash32(msg)
 
 csvText = "lang,sloc,safe\\nverin,114,true\\ngo,266,false"
 rows = data.csv(csvText)
 parsed = json.decode("{\\"ok\\":true,\\"version\\":9}")
 
-pty.writeln("Base64: " + b64)
+pty.writeln("Base64: " + b64 + " -> decoded: " + roundtrip)
 pty.writeln("Hex:    " + hex)
-pty.writeln("CRC32:  " + str(crc))
+pty.writeln("CRC32:  " + str(crc) + " | xxHash32: " + str(xxh))
 pty.writeln("CSV rows: " + str(rows.len))
 
-return { b64: b64, hex: hex, crc: crc, rows: rows, parsed: parsed }`,
+return { b64: b64, roundtrip: roundtrip, hex: hex, crc: crc, xxh: xxh, rows: rows, parsed: parsed }`,
       },
       {
         id: "std-crypto-ip",
         title: "2.3 Built-In Pure-Verin Crypto & IP/CIDR",
-        prose: "Verin ships pure-Verin SIMD implementations of SHA-256, SHA-512, BLAKE3, HMAC, AES-256-GCM, ChaCha20-Poly1305, X25519, Ed25519, and CIDR network matching. All of them run identically in browser WebAssembly and native LLVM binaries.",
+        prose: "Verin ships pure-Verin SIMD implementations of SHA-256, SHA-512, BLAKE3, HMAC, AES-256-GCM, ChaCha20-Poly1305, X25519, Ed25519, and CIDR network matching. Below we hash a message with `crypto.sha256` and `crypto.blake3`, and check subnet membership with `ip.cidr.has` and `ip.is.loopback`.",
         tryNext: "Try checking `ip.cidr.has(\"192.168.1.42\", \"192.168.0.0/16\")` or hashing your own string with `crypto.blake3(...)`.",
         source: `use pty
 
@@ -175,13 +182,13 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
     num: 3,
     title: "CLI Tools & Capability Sandboxing",
     badge: "CLI",
-    summary: "Build safe CLI utilities and AI agent scripts with typed `input` parameters, capability manifests (`use fs`), monotonic `policy` budgets, error handling, and inline `test` blocks.",
+    summary: "Build safe CLI utilities and AI agent scripts with typed `input` parameters, capability manifests (`use fs`), monotonic `policy` budgets, `try` error handling, and inline `test` blocks.",
     cells: [
       {
         id: "cli-inputs-fs",
         title: "3.1 Typed `input` Args & Sandboxed `fs`",
-        prose: "Declare CLI / host parameters with `input` (including default values). Capabilities like `use fs` are baked into the compiled `.wasm` manifest so the host knows every permission the script needs before running a single instruction.",
-        tryNext: "Change `minLines` to `50` and re-run to inspect more files from the in-browser virtual repo.",
+        prose: "Declare CLI / host parameters with `input` (including default values). Capabilities like `use fs` are baked into the compiled `.wasm` manifest so the host knows every permission the script requests before running a single instruction. Here we scan the in-browser virtual repo with `fs.glob` and `fs.read`.",
+        tryNext: "Change `minLines` from `100` to `20` and re-run to inspect more files from the virtual repo.",
         source: `use fs, pty
 
 input pattern: str = "src/**/*.ts"
@@ -204,8 +211,8 @@ return files`,
       {
         id: "cli-policy-budget",
         title: "3.2 Monotonic `policy` Budgets & `under`",
-        prose: "Attach hard resource limits (`fuel`, `calls`, `time`) and capability attenuation (`caps(fs: \"ro\")`) with `policy` + `under`. Policies are strictly monotonic: inner blocks can only tighten limits, never widen them.",
-        tryNext: "Try calling `fs.write(\"hack.txt\", \"nope\")` inside `under safeScan { ... }` to watch the WASM sandbox block it!",
+        prose: "Attach hard resource limits (`fuel`, `calls`, `time`) and capability attenuation (`caps(fs: \"ro\")`) with `policy` + `under`. Policies are strictly monotonic: inner scopes can only tighten limits, never widen them.",
+        tryNext: "Try adding `fs.write(\"hack.txt\", \"nope\")` inside `under safeScan { ... }` to watch the WASM sandbox block the write!",
         source: `use fs, pty
 
 policy safeScan = budget(fuel: 50000, calls: 100, time: 2s), caps(fs: "ro")
@@ -228,39 +235,36 @@ return { policy: "safeScan (fs:ro)", top3: report }`,
       {
         id: "cli-try-test",
         title: "3.3 `try` Error Handling & Inline `test` Blocks",
-        prose: "Wrap fallible operations with `try` (returns `{ ok, value, error }` or catches cleanly) and embed unit tests directly alongside your code using `test \"...\" { ... }`. Click **Run Tests** below to execute the embedded test suite against the compiled `.wasm`.",
-        tryNext: "Try adding another `assert` inside the `test` block and click **Run Tests**.",
+        prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` defaults). Embed unit tests directly in the file with `test \"...\" { ... }` and expose a pure `view` for tests to query. Click **Run Tests** below to execute the embedded test suite against the compiled `.wasm`!",
+        tryNext: "Add `assert run.checkPort(\"not-json\") == 8080` inside the `test` block and click **Run Tests**.",
         runTests: true,
         source: `use pty
 
-pure fn parsePort(raw: str): int {
-  if !str.isInt(raw) { return -1 }
-  p = int(raw)
-  if p < 1 || p > 65535 { return -1 }
-  return p
+pure fn extractPort(rawJson: str): int {
+  cfg = try json.decode(rawJson)
+  if cfg == null { return 8080 }
+  return cfg.port ?? 8080
 }
 
-view checkPort(raw: str): int = parsePort(raw)
+view checkPort(rawJson: str): int = extractPort(rawJson)
 
 state ready {
   entry {
-    p1 = parsePort("8080")
-    p2 = parsePort("not-a-port")
-    pty.writeln("parsePort('8080') = " + str(p1))
-    pty.writeln("parsePort('not-a-port') = " + str(p2))
+    p1 = extractPort("{\\"port\\":9000}")
+    p2 = extractPort("{broken json")
+    pty.writeln("Valid JSON port:   " + str(p1))
+    pty.writeln("Broken JSON port:  " + str(p2) + " (recovered via try + fallback)")
   }
-  on finish -> done({ valid: parsePort("8080"), invalid: parsePort("bad") })
+  on finish -> done({ valid: extractPort("{\\"port\\":9000}"), fallback: extractPort("{broken") })
 }
 
 final state done(res)
 
-test "parsePort validates TCP port bounds" {
+test "extractPort decodes JSON or falls back safely via try" {
   run = start
-  assert run.checkPort("80") == 80
-  assert run.checkPort("443") == 443
-  assert run.checkPort("0") == -1
-  assert run.checkPort("70000") == -1
-  assert run.checkPort("abc") == -1
+  assert run.checkPort("{\\"port\\":443}") == 443
+  assert run.checkPort("{\\"host\\":\\"localhost\\"}") == 8080
+  assert run.checkPort("{invalid") == 8080
 }`,
       },
     ],
@@ -270,13 +274,13 @@ test "parsePort validates TCP port bounds" {
     num: 4,
     title: "Protocols, Binary Frames & Parsers",
     badge: "Protocols",
-    summary: "Replace brittle bit-twiddling and regex spaghetti with declarative `frame` binary wire codecs, `grammar` parsers, and exhaustive `protocol` contracts.",
+    summary: "Replace brittle bit-twiddling and regex spaghetti with declarative `frame` binary wire codecs, `grammar` parsers, and exhaustive `accept` protocol contracts.",
     cells: [
       {
         id: "binary-frame",
         title: "4.1 Zero-Copy Binary `frame` Codecs",
-        prose: "Declare network packet headers with `frame` using explicit endianness (`u16be`, `u32be`, `u8`, `bytes[len]`). Verin automatically synthesizes both `frame.encode` and `frame.decode`: plus RFC-style ASCII wire diagrams.",
-        tryNext: "Change `flags` or `streamId` and watch the encoded hex bytes update immediately.",
+        prose: "Declare network packet headers with `frame` using explicit endianness (`u16be`, `u8`, `u32be`). Verin automatically synthesizes both `frame.encode` and `frame.decode` from one schema (and `verin doc` generates RFC-style ASCII wire diagrams from the same declaration).",
+        tryNext: "Change `flags` or `streamId` in `pkt` and watch the encoded hex bytes and decoded fields update immediately.",
         source: `use pty
 
 frame TelemetryPacket {
@@ -298,8 +302,8 @@ return { wireHex: encoding.hexEncode(wire), decoded: decoded }`,
       {
         id: "grammar-parser",
         title: "4.2 Declarative `grammar` Parsers (`ebnf` + `| parse`)",
-        prose: "Define structured EBNF or ABNF parsers directly with `grammar Name : ebnf <<<ebnf ... ebnf>>>` and pipe text straight through `| lines | parse(LogLine) | tally(.level)`: zero regex spaghetti!",
-        tryNext: "Add another `[ERROR]` or `[WARN]` log line to `raw` and watch the live tally update.",
+        prose: "Define structured EBNF or ABNF parsers directly with `grammar Name : ebnf <<<ebnf ... ebnf>>>` and pipe multi-line text straight through `| lines | parse(LogLine) | tally(.level)` with zero regex spaghetti.",
+        tryNext: "Add another `[ERROR]` or `[WARN]` line inside `<<<log ... log>>>` and watch the live tally update.",
         source: `use pty
 
 grammar LogLine : ebnf <<<ebnf
@@ -328,9 +332,9 @@ return { first: parsed[0], counts: counts }`,
       },
       {
         id: "protocol-contract",
-        title: "4.3 Exhaustive `protocol` State Contracts",
-        prose: "Use `accept` declarations to make a state machine an exhaustive protocol: every non-final state must handle every accepted event (or explicitly catch `_`), eliminating dropped messages by construction. Click the event buttons in the output tray to drive the handshake!",
-        tryNext: "Click **hello**, then **auth**, then **close** in the interactive event tray below.",
+        title: "4.3 Exhaustive Protocol Contracts (`accept` + `when`)",
+        prose: "Declare accepted messages with `accept` to enforce an exhaustive protocol: every non-final state must handle every accepted event (or explicitly catch `on _`), preventing silently dropped messages. Guards like `when token.len >= 4` validate payloads before transitioning.",
+        tryNext: "Run the cell, then use the interactive event inputs below to send **hello**, then **auth** (try a short 2-char token vs a 4+ char token!), then **close**.",
         source: `use pty
 
 accept hello(client: str)
@@ -358,7 +362,7 @@ state waitingAuth {
   } -> active
   on close -> closed
   on _ {
-    pty.writeln("[handshake] Expected auth(token)")
+    pty.writeln("[handshake] Rejected: expected auth(token) with len >= 4")
   }
 }
 
@@ -378,13 +382,13 @@ final state closed`,
     num: 5,
     title: "Light-OOP, Payload Enums & Generics",
     badge: "Types",
-    summary: "Structure clean modules with Turbo Pascal 7-inspired Light-OOP (`object`, `interface`, `impl`), algebraic payload `enum`s with exhaustive `match`, and zero-cost bracket-free generics `[T]`.",
+    summary: "Encapsulate data and methods with Light-OOP (`object`, `readonly`/`private`, `var self`), model variants with payload-bearing `enum`s and exhaustive `match`, and write zero-cost bracket-free generics `[T]`.",
     cells: [
       {
         id: "light-oop-interface",
-        title: "5.1 Light-OOP (`object` + `interface` / `impl`)",
-        prose: "Verin's Light-OOP gives you clean encapsulation with zero class hierarchies or vtable bloat. Use `object` (alias for `struct`) with `readonly` / `private` fields, `var self` for mutating methods, and `///` doc comments. Inspect the **Interface Summary** tab to see what `verin doc --interface` generates!",
-        tryNext: "Try adding a `debit(var self, amount: int): bool` method to `Account`.",
+        title: "5.1 Encapsulated `object`s (`readonly`, `private`, `var self`)",
+        prose: "Verin's Light-OOP gives you clean value-type encapsulation with zero class hierarchies or vtable overhead. Declare `object` (synonym for `struct`) with `readonly` / `private` fields, `var self` for mutating methods, and `///` doc comments. After running, click the **Interface (--interface)** tab to inspect what `verin doc --interface` extracts!",
+        tryNext: "Try adding a `withdraw(var self, amount: int): bool` method on `Account` (or try mutating `acc.balance = 999` inside `demo()` to see the `private` check block it!).",
         showInterface: true,
         source: `use pty
 
@@ -420,8 +424,8 @@ return demo()`,
       {
         id: "payload-enums",
         title: "5.2 Payload-Bearing `enum` & Exhaustive `match`",
-        prose: "Algebraic data types (sum types) carry typed payloads on variants and enforce compile-time exhaustiveness in `match`. Use `.Variant(...)` shorthand when constructing or matching.",
-        tryNext: "Try deleting the `.Pending` arm from `describe`: the compiler catches the missing case immediately!",
+        prose: "Algebraic data types (sum types) attach typed fields to `enum` variants (`Approved(txId: str, cents: int)`) and enforce compile-time exhaustiveness in `match` using `.Variant(...)` shorthand.",
+        tryNext: "Try deleting the `.Pending` arm from `describe`: the compiler immediately catches the missing variant!",
         source: `use pty
 
 enum Payment {
@@ -451,8 +455,8 @@ return [describe(p1), describe(p2), describe(p3)]`,
       {
         id: "bracket-free-generics",
         title: "5.3 Zero-Cost Bracket-Free Generics `[T]`",
-        prose: "Verin uses `[T]` (never `<T>`) for monomorphized zero-cost generics: supporting generic `object`/`struct`, generic `enum` (`Option[T]`), generic `fn` with type inference, AND optional compile-time `const` size parameters like `Matrix[T, rows: int, cols: int]`!",
-        tryNext: "Try instantiating `Option[str].Some(\"hello\")` or a `3x3` `Matrix[f64, 3, 3]`.",
+        prose: "Verin uses `[T]` (never `<T>`) for monomorphized zero-cost generics: generic `enum Option[T]`, generic `fn unwrapOr[T]` with automatic type inference, and compile-time `const` size parameters on `object Matrix[T, rows: int, cols: int]` with fixed `T[rows * cols]` storage.",
+        tryNext: "Try adding `msg = unwrapOr(Option[str].Some(\"hello\"), \"default\")` or changing `Matrix` to `3x3`!",
         source: `use pty
 
 enum Option[T] {
@@ -493,13 +497,13 @@ return demo()`,
     num: 6,
     title: "State Machines, Invariants & Verification",
     badge: "Statecharts",
-    summary: "Model long-running workflows with explicit states, durable JSON snapshots, timers, atomic `transact`+`unwind` rollback, built-in BFS model checking, and 1:1 Lean 4 / TLA+ / Z3 export.",
+    summary: "Model long-running workflows with explicit states, durable `var`s, live `view`s, timers, built-in BFS model checking with Lean 4 / TLA+ / Z3 export, and atomic `transact` + `unwind` rollback.",
     cells: [
       {
         id: "statechart-basics",
         title: "6.1 States, Events & `->` Transitions",
-        prose: "When a workflow waits for humans, webhooks, or timers, declare explicit `state` blocks and `->` transitions. Step the machine interactively using the event buttons in the output tray!",
-        tryNext: "Click **submit**, then **approve** (or **reject**) in the interactive event bar below.",
+        prose: "When a workflow pauses for humans, webhooks, or timers, declare explicit `state` blocks, `entry` hooks, `on` event handlers, and `->` transitions. Run the cell and use the interactive event controls below to step the state machine live!",
+        tryNext: "Click **submit**, then type a reviewer name and click **approve** (or **reject** to bounce back to `draft`).",
         source: `use pty
 
 var reviewer = "none"
@@ -528,8 +532,8 @@ final state published {
       {
         id: "durable-views-timers",
         title: "6.2 Durable `var`s, Live `view`s & Virtual Timers",
-        prose: "Every top-level `var` is persisted automatically in a tiny JSON snapshot across pauses and crashes. Expose pure read-only `view` queries and declarative `after` timers (testable instantaneously with a virtual clock!).",
-        tryNext: "Click **addItem** a few times, then click **checkout** or **+24h** to trigger the expiration timer.",
+        prose: "Top-level `var` declarations are durable workflow state persisted in JSON snapshots. Expose pure read-only `view` queries (`count`, `dollars`) and declarative `after 24h` timers. Click **Open in Playground** to also inspect the JSON Durability Snapshot and simulate a crash & restore!",
+        tryNext: "Send **addItem** a couple of times (edit the label & cents!), watch the live `count` and `dollars` views update, then click **checkout** or **+24h**.",
         source: `use pty
 
 var items = []
@@ -558,8 +562,8 @@ final state expired`,
       {
         id: "formal-verification",
         title: "6.3 Formal Proofs (`invariant`, `eventually`, Lean 4 / TLA+ / Z3)",
-        prose: "Declare safety (`invariant`) and liveness (`eventually`) rules directly in source. Click **Verify Proof** to run Verin's built-in BFS model checker on the compiled `.wasm` binary AND inspect the generated **Lean 4**, **TLA+**, and **Z3 SMT-LIB2** specs!",
-        tryNext: "Delete `approved = true` on line 13 and click **Verify Proof**: watch the model checker immediately produce a counterexample!",
+        prose: "Declare safety (`invariant`) and liveness (`eventually`) rules directly in source. Click **Verify Proof** to run Verin's built-in BFS model checker on the compiled `.wasm` binary AND inspect the generated **TLA+**, **Lean 4**, and **Z3 SMT-LIB2** specs in the **Formal Proofs** tab!",
+        tryNext: "Delete `approved = true` inside `on approve` and click **Verify Proof**: watch the model checker immediately find a counterexample violating the safety invariant!",
         verify: true,
         showFormal: true,
         source: `use pty
@@ -589,8 +593,8 @@ final state aborted`,
       {
         id: "transact-unwind",
         title: "6.4 Atomic `transact` + `unwind` LIFO Rollback",
-        prose: "Inside `transact { ... }`, mutations to durable `var`s commit atomically: if a step fails or calls `rollback`, all durable variables snap back and `unwind { ... }` compensation hooks execute automatically in reverse (LIFO) order.",
-        tryNext: "Change `cardFails` from `true` to `false` to see the transaction commit cleanly instead of unwinding.",
+        prose: "Inside `transact { ... }`, mutations to durable `var`s commit atomically: when `rollback` executes, all durable variables (`stock`, `charged`) snap back to their pre-transaction values and `unwind { ... }` hooks run in reverse (LIFO) order.",
+        tryNext: "Change `cardFails = true` to `cardFails = false` and re-run to watch the transaction commit (`stock=9, charged=49`) with zero unwinds.",
         source: `use pty
 
 var stock = 10
@@ -627,13 +631,13 @@ final state done(summary)`,
     num: 7,
     title: "Actors, Flows & Occam Concurrency",
     badge: "Concurrency",
-    summary: "Compose isolated machines into supervised `flow` pipelines with `>>` channels and `place { ... }` hardware placement, deterministic `priority { ... }` PRI ALT handlers, and race-free `parallel for` loops.",
+    summary: "Compose isolated machines into `flow` pipelines with `>>` channels and `place { ... }` hardware placement, deterministic `priority { ... }` PRI ALT handlers, and race-free `parallel for` loops.",
     cells: [
       {
         id: "flow-place",
         title: "7.1 Multi-Machine `flow` Pipelines & `place { ... }`",
-        prose: "Wire independent state machines together with `A >> B >> C` (automatic zero-copy ownership transfer on dead local buffers!) and declare hardware placement with `place { Node -> cpu(0) | pool(4) | gpu(0) }`. Click **Run Cell** to execute the live multi-machine flow and inspect its placement-annotated Mermaid diagram!",
-        tryNext: "Change `B -> pool(4)` to `B -> pool(8)` or modify the transform multiplier in `StageB`.",
+        prose: "Wire independent `machine` actors together with `A >> B >> C` (with automatic zero-copy ownership transfer on dead local buffers!) and declare hardware placement with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`. Run the cell to send `start(5)` into `A` and inspect the **Flow Diagram (Mermaid)** tab!",
+        tryNext: "Change `B -> pool(4)` to `B -> pool(8)` or change `doubled = v * 2` in `StageB` to `v * 3` and re-run.",
         flowEvents: [{ node: "A", name: "start", args: [5] }],
         source: `use pty, gpu
 
@@ -687,8 +691,8 @@ flow Pipeline {
       {
         id: "priority-select",
         title: "7.2 Deterministic `priority { ... }` (Occam PRI ALT)",
-        prose: "Inside a `priority { ... }` block, Verin guarantees strict top-to-bottom deterministic tie-breaking across all 3 runtimes AND emits `~(higher_guard)` exclusion clauses in TLA+ formal models.",
-        tryNext: "Click **alert** with level `12` (urgent), `6` (high), or `1` (normal), and check the **Formal** tab to see TLA+ priority exclusion!",
+        prose: "Inside a `priority { ... }` block, Verin guarantees strict top-to-bottom deterministic selection across all 3 runtimes AND emits `~(higher_guard)` exclusion clauses in TLA+ formal specs (check the **Formal Proofs** tab!).",
+        tryNext: "Run the cell, then type `12` (URGENT), re-run and type `6` (HIGH), or type `1` (NORMAL) into the `level` box and click **alert**!",
         showFormal: true,
         source: `use pty
 
@@ -722,7 +726,7 @@ final state Resolved {
         id: "parallel-for-occam",
         title: "7.3 Data-Race-Free `parallel for` (Occam Disjointness Proof)",
         prose: "`parallel for i in 0..n` proves at compile time that every iteration writes to disjoint buffer slots (`out[i]`, `out[i + C]`, or `out[i * K + off]`) and mutates zero outer scalars. On LLVM Native it lowers directly to multithreaded `@verin_pool_par_for` static chunking.",
-        tryNext: "Try adding `total += out[i]` INSIDE the `parallel for` loop: watch the compiler reject the data race before a single instruction runs!",
+        tryNext: "Try adding `total += out[i]` INSIDE the `parallel for` loop: watch the compiler immediately reject the outer-variable data race before a single instruction runs!",
         source: `use pty
 
 fn saxpy(n: int): f64 {
@@ -733,10 +737,10 @@ fn saxpy(n: int): f64 {
     xs[i] = i * 1.5
     ys[i] = 1.0
   }
+  total = 0.0
   parallel for i in 0..n {
     out[i] = 2.0 * xs[i] + ys[i]
   }
-  total = 0.0
   for i in 0..n {
     total += out[i]
   }
@@ -754,13 +758,13 @@ return { n: 256, sum: res }`,
     num: 8,
     title: "SIMD, Comptime & Verified GPU Kernels",
     badge: "HPC & GPU",
-    summary: "Write one portable Verin source and get portable SIMD (`f32x4`/`u8x16`), `comptime` `.rodata` tables, formally verified `kernel fn` GPU shaders (WebGPU WGSL + LLVM NVPTX/AMDGPU), kernel fusion, and `linalg.*` tensors.",
+    summary: "Write one portable Verin source and get portable SIMD (`f32x4`), `comptime` `.rodata` tables, formally verified `kernel fn` GPU shaders (WebGPU WGSL + LLVM NVPTX/AMDGPU), kernel fusion, and `linalg.*` tensors.",
     cells: [
       {
         id: "simd-comptime",
         title: "8.1 Portable SIMD (`f32x4`) & `comptime` Pure Tables",
-        prose: "Verin compiles `f32x4`/`u8x16`/`i32x4` to WASM `v128` in the browser and runtime multi-versioned AVX2/AVX-512/NEON on Native (`--arch portable`). Pure functions evaluated in `const` declarations fold at compile time into zero-allocation `.rodata` tables.",
-        tryNext: "Modify the `f32x4` vectors or table size and see the SIMD dot product recompute live.",
+        prose: "Verin compiles `f32x4` to WASM `v128` in the browser and runtime multi-versioned AVX2/AVX-512/NEON on Native (`--arch portable`). Pure functions called in `const` declarations (`const SQUARES = makeSquares()`) evaluate at compile time into zero-allocation `.rodata` tables.",
+        tryNext: "Change the numbers in `f32x4(...)` or read `SQUARES[7]` and re-run.",
         source: `use pty
 
 pure fn makeSquares(): i32[] {
@@ -786,8 +790,8 @@ return { simdDot: dot, square6: SQUARES[6] }`,
       {
         id: "gpu-saxpy-soa",
         title: "8.2 Verified `kernel fn` & Auto-SoA inside `gpu.batch`",
-        prose: "Write portable GPU kernels with zero CUDA ceremony! Verin checks **3 compile-time proofs** (bounds elimination, Occam disjoint writes, barrier uniformity) and emits **WebGPU WGSL**, **LLVM NVPTX**, and **LLVM AMDGPU**, while executing deterministically on CPU/WASM fallback. Open the **GPU / WGSL** tab below to inspect the real generated shaders!",
-        tryNext: "Try writing `ps.px[0] += 1.0` inside `stepParticles` to see the compile-time GPU data-race proof catch it!",
+        prose: "Write portable GPU kernels with zero CUDA ceremony! Verin checks **3 compile-time proofs** (bounds elimination, Occam disjoint writes, barrier uniformity) and emits **WebGPU WGSL**, **LLVM NVPTX**, and **LLVM AMDGPU** (open the **GPU / WGSL** tab below!), while executing deterministically on CPU/WASM fallback.",
+        tryNext: "Try changing `ps.px[i] += ...` to `ps.px[0] += 1.0` inside `stepParticles`: watch the compile-time GPU data-race proof reject it!",
         showGpu: true,
         source: `use gpu, pty
 
@@ -834,8 +838,8 @@ return simulate()`,
       {
         id: "gpu-tiled-matmul",
         title: "8.3 Tiled `kernel(tile: 4x4)` with `shared` & `gpu.barrier()`",
-        prose: "Use `kernel(tile: WxH)` + `shared` on-chip workgroup scratchpad + `gpu.barrier()` for high-bandwidth tiled algorithms like matrix multiply. Verin's **Barrier-Uniformity Proof** taint-tracks `gid`/`lid` to prevent warp deadlocks at compile time!",
-        tryNext: "Try moving `gpu.barrier()` inside `if row < n { ... }`: watch the warp-deadlock proof reject it immediately!",
+        prose: "Use `kernel(tile: 4x4)` + `shared` on-chip workgroup scratchpad + `gpu.barrier()` for tiled algorithms like matrix multiply. Verin's **Barrier-Uniformity Proof** taint-tracks `gid`/`lid` so `gpu.barrier()` can never run inside thread-divergent control flow!",
+        tryNext: "Try adding `gpu.barrier()` inside `if row < n && col < n { ... }`: watch the warp-deadlock proof reject it at compile time!",
         showGpu: true,
         source: `use gpu, pty
 
@@ -884,13 +888,13 @@ return runMatmul()`,
       {
         id: "gpu-fusion-linalg",
         title: "8.4 Kernel Fusion & GPU-Accelerated `linalg.*` Stdlib",
-        prose: "Under `use gpu`, consecutive element-wise `parallel for` loops inside `gpu.batch` automatically **fuse into a single GPU kernel**, eliminating dead intermediate allocations! Plus `packages/std/linalg.verin` gives you single-source `matmul`, `matvec`, `dot`, `softmax`, `layernorm`, `conv2d`, `fft`, and `radixSort`.",
-        tryNext: "Inspect the **GPU / WGSL** tab: notice `t1` is completely eliminated and fused into `__fused_t1` inside one kernel!",
+        prose: "Under `use gpu`, consecutive element-wise `parallel for` loops inside `gpu.batch` automatically **fuse into a single GPU kernel**, eliminating dead intermediate buffers (`t1` below)! Plus `packages/std/linalg.verin` provides single-source `linalg.softmax`, `linalg.radixSort`, `linalg.matmul`, `linalg.conv2d`, and `linalg.fft`.",
+        tryNext: "Run the cell and open the **GPU / WGSL** tab: notice `t1` is completely eliminated and fused into `__fused_t1` inside one single WGSL shader!",
         showGpu: true,
         source: `use gpu, pty
 
 fn tensorDemo(): record {
-  // 1. Automatic 2-stage kernel fusion inside gpu.batch (eliminates tmp!)
+  // 1. Automatic 2-stage kernel fusion inside gpu.batch (eliminates t1!)
   n = 16
   a = f32[n]; b = f32[n]; out = f32[n]
   for i in 0..n { a[i] = i * 1.0; b[i] = 2.0 }
@@ -923,13 +927,13 @@ return tensorDemo()`,
     num: 9,
     title: "Bitsets, Benchmarks & Everything Else",
     badge: "Production",
-    summary: "Wrap up with packed zero-allocation `bitset` flags, built-in `bench` blocks & Auto-PGO, CLI self-healing (`verin check --fix`), and native LLVM builds.",
+    summary: "Wrap up with packed zero-allocation `bitset` flags, built-in `bench` blocks & Auto-PGO, CLI self-healing (`verin check --fix`), and native LLVM compilation.",
     cells: [
       {
         id: "bitset-bench",
         title: "9.1 Packed `bitset` Flags & Built-in `bench` Blocks",
-        prose: "Use `bitset` for type-safe packed integer bitflags (zero allocation, compiles to single CPU instructions) and `bench \"name\" { ... }` for first-class microbenchmarks across Safe WASM, Fast WASM, and LLVM Native (with 2-pass `--pgo` Auto-PGO!).",
-        tryNext: "Try adding a `Compress` flag to `HttpFlags` and checking `f.has(.Compress)`.",
+        prose: "Use `bitset` for type-safe packed integer bitflags (zero allocation, compiles to single CPU instructions) and `bench \"name\" { ... }` for first-class microbenchmarks across Safe WASM, Fast WASM, and LLVM Native (with 2-pass `--pgo` Auto-PGO via `verin compile --target native --pgo`).",
+        tryNext: "Try adding a `compress` flag to `HttpFlags`, including it in `f = HttpFlags { keepAlive, tls, compress }`, and checking `f.has(HttpFlags.compress)`.",
         source: `use pty
 
 bitset HttpFlags : u8 { keepAlive, gzip, chunked, tls }
@@ -951,17 +955,17 @@ return { rawMask: f.raw(), hasTls: hasTls, hasGzip: hasGzip }`,
       {
         id: "next-steps-cli",
         title: "9.2 Production Toolkit & Next Steps",
-        prose: "You just ran 25+ live Verin programs compiled to WebAssembly right in your browser! Ready to build locally? Install the CLI (`npm i -g verin-lang`) to compile native Full-LTO LLVM binaries (`verin build --target native --arch portable --pgo`), auto-fix code (`verin check --fix`), generate unit interfaces (`verin doc --interface`), and connect your AI agent (`verin mcp`).",
+        prose: "You just explored all 27 live Verin cells across 9 chapters in your browser! Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
         tryNext: "Click **Open in Playground** on any cell to experiment freely, share a URL, or download the compiled `.wasm` binary!",
         source: `use pty
 
 commands = [
-  { cmd: "npx verin-lang run app.verin",                      what: "Run sandboxed WASM" },
-  { cmd: "npx verin-lang verify app.verin",                   what: "BFS formal model check" },
-  { cmd: "npx verin-lang check --fix app.verin",              what: "Auto-fix reflex errors" },
-  { cmd: "npx verin-lang doc --interface lib.verin",          what: "Emit compact unit API" },
-  { cmd: "npx verin-lang bench app.verin --target native",    what: "Run native benchmarks" },
-  { cmd: "npx verin-lang build app.verin --target native --pgo", what: "2-pass Auto-PGO binary" }
+  { cmd: "npx verin-lang run app.verin",                                 what: "Run sandboxed WASM" },
+  { cmd: "npx verin-lang verify app.verin",                              what: "BFS formal model check" },
+  { cmd: "npx verin-lang check --fix app.verin",                         what: "Auto-fix reflex errors" },
+  { cmd: "npx verin-lang doc --interface lib.verin",                     what: "Emit compact unit API" },
+  { cmd: "npx verin-lang bench app.verin --target native",               what: "Run native benchmarks" },
+  { cmd: "npx verin-lang compile app.verin --target native --pgo -o app", what: "2-pass Auto-PGO binary" }
 ]
 
 pty.writeln("Congratulations on completing the Verin Interactive Notebook!")
