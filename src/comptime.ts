@@ -594,6 +594,49 @@ function evalExprCt(expr: Expr, env: Map<string, CtVal>, ctx: CtContext): CtVal 
       }
       return obj;
     }
+    case "struct_with": {
+      const base = evalExprCt(expr.base, env, ctx);
+      const out: Record<string, CtVal> =
+        base && typeof base === "object" && !Array.isArray(base) && !(base instanceof Uint8Array) && !isTypedTag(base)
+          ? { ...(base as Record<string, CtVal>) }
+          : {};
+      for (const en of expr.entries) {
+        out[en.key] = evalExprCt(en.value, env, ctx);
+      }
+      return out;
+    }
+    case "match": {
+      const subj = evalExprCt(expr.subject, env, ctx);
+      const matchPat = (pat: import("./ast.ts").MatchPattern, val: CtVal, bindings: Map<string, CtVal>): boolean => {
+        switch (pat.kind) {
+          case "wildcard": return true;
+          case "binding": bindings.set(pat.name, val); return true;
+          case "literal": return val === pat.value;
+          case "range": {
+            if (typeof val !== "number") return false;
+            return pat.inclusive ? val >= pat.start && val <= pat.end : val >= pat.start && val < pat.end;
+          }
+          case "or": return pat.patterns.some((sp) => matchPat(sp, val, bindings));
+          case "record": {
+            if (!val || typeof val !== "object" || Array.isArray(val) || val instanceof Uint8Array || isTypedTag(val)) return false;
+            const rec = val as Record<string, CtVal>;
+            for (const f of pat.fields) {
+              if (!(f.key in rec)) return false;
+              if (!matchPat(f.pattern, rec[f.key]!, bindings)) return false;
+            }
+            return true;
+          }
+          default: return false;
+        }
+      };
+      for (const arm of expr.arms) {
+        const armEnv = new Map(env);
+        if (!matchPat(arm.pattern, subj, armEnv)) continue;
+        if (arm.guard && !toBool(evalExprCt(arm.guard, armEnv, ctx))) continue;
+        return evalBlockCt(arm.body, armEnv, ctx);
+      }
+      return null;
+    }
     case "typed_array": {
       const len = expr.sizeExpr ? Math.max(0, Math.trunc(toNum(evalExprCt(expr.sizeExpr, env, ctx)))) : 0;
       if (len > 65536) {
@@ -819,10 +862,48 @@ function evalExprCt(expr: Expr, env: Map<string, CtVal>, ctx: CtContext): CtVal 
         }
         throw new CtEvalError(`Unsupported method '.${m}' in compile-time const evaluation`);
       }
-      // Built-in `bytes("...")`
-      if (expr.callee.kind === "ident" && expr.callee.name === "bytes" && expr.args.length === 1) {
-        const arg = evalExprCt(expr.args[0], env, ctx);
-        return new TextEncoder().encode(String(arg ?? ""));
+      // Built-in pure scalar/collection helpers: int, float, str, bool, len, u8..f64, min, max, abs, floor, ceil, round, bytes
+      if (expr.callee.kind === "ident" && !ctx.fns.has(expr.callee.name)) {
+        const bn = expr.callee.name;
+        const evalArgs = () => expr.args.map((a) => evalExprCt(a, env, ctx));
+        if (bn === "bytes" && expr.args.length === 1) {
+          const arg = evalExprCt(expr.args[0]!, env, ctx);
+          return new TextEncoder().encode(String(arg ?? ""));
+        }
+        if (bn === "len" && expr.args.length === 1) {
+          const a0 = evalExprCt(expr.args[0]!, env, ctx);
+          if (typeof a0 === "string" || a0 instanceof Uint8Array || Array.isArray(a0)) return a0.length;
+          if (isTypedTag(a0)) return a0.data.length;
+          if (a0 && typeof a0 === "object") return Object.keys(a0).length;
+          return 0;
+        }
+        if (bn === "str" && expr.args.length === 1) {
+          const a0 = evalExprCt(expr.args[0]!, env, ctx);
+          return a0 === null ? "null" : String(a0);
+        }
+        if (bn === "bool" && expr.args.length === 1) return toBool(evalExprCt(expr.args[0]!, env, ctx));
+        if (bn === "int" || bn === "i64") return Math.trunc(toNum(evalArgs()[0] ?? 0));
+        if (bn === "float" || bn === "num" || bn === "f64") return toNum(evalArgs()[0] ?? 0);
+        if (bn === "f32") return Math.fround(toNum(evalArgs()[0] ?? 0));
+        if (bn === "u8") return Math.trunc(toNum(evalArgs()[0] ?? 0)) & 0xff;
+        if (bn === "i8") return (Math.trunc(toNum(evalArgs()[0] ?? 0)) << 24) >> 24;
+        if (bn === "u16") return Math.trunc(toNum(evalArgs()[0] ?? 0)) & 0xffff;
+        if (bn === "i16") return (Math.trunc(toNum(evalArgs()[0] ?? 0)) << 16) >> 16;
+        if (bn === "u32") return Math.trunc(toNum(evalArgs()[0] ?? 0)) >>> 0;
+        if (bn === "i32") return Math.trunc(toNum(evalArgs()[0] ?? 0)) | 0;
+        if (bn === "u64") return Math.max(0, Math.trunc(toNum(evalArgs()[0] ?? 0)));
+        if (bn === "abs") return Math.abs(toNum(evalArgs()[0] ?? 0));
+        if (bn === "floor") return Math.floor(toNum(evalArgs()[0] ?? 0));
+        if (bn === "ceil") return Math.ceil(toNum(evalArgs()[0] ?? 0));
+        if (bn === "round") return Math.round(toNum(evalArgs()[0] ?? 0));
+        if (bn === "min" && expr.args.length >= 2) {
+          const av = evalArgs();
+          return Math.min(...av.map(toNum));
+        }
+        if (bn === "max" && expr.args.length >= 2) {
+          const av = evalArgs();
+          return Math.max(...av.map(toNum));
+        }
       }
       // Fast-path stdlib encoding calls in const initializers (supports SIMD runtime bodies!)
       if (expr.callee.kind === "ident" && expr.callee.name.startsWith("__std_encoding__") && expr.args.length === 1) {
@@ -912,12 +993,17 @@ function evalBlockCt(stmts: Stmt[], env: Map<string, CtVal>, ctx: CtContext): Ct
         const target = evalExprCt(s.target, env, ctx);
         const idx = Math.trunc(toNum(evalExprCt(s.index, env, ctx)));
         const val = evalExprCt(s.value, env, ctx);
+        const applyOp = (cur: CtVal): number => {
+          if (s.op === "+=") return toNum(cur) + toNum(val);
+          if (s.op === "-=") return toNum(cur) - toNum(val);
+          return toNum(val);
+        };
         if (target instanceof Uint8Array) {
-          if (idx >= 0 && idx < target.length) target[idx] = toNum(val) & 0xff;
+          if (idx >= 0 && idx < target.length) target[idx] = applyOp(target[idx]!) & 0xff;
         } else if (isTypedTag(target)) {
-          if (idx >= 0 && idx < target.data.length) target.data[idx] = coerceTypedElem(target.__ctTyped, val);
+          if (idx >= 0 && idx < target.data.length) target.data[idx] = coerceTypedElem(target.__ctTyped, applyOp(target.data[idx]!));
         } else if (Array.isArray(target)) {
-          if (idx >= 0 && idx < target.length) target[idx] = val;
+          if (idx >= 0 && idx < target.length) target[idx] = s.op === "=" ? val : applyOp(target[idx]!);
         } else {
           throw new CtEvalError("Invalid index assignment target in compile-time const evaluation");
         }

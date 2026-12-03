@@ -3458,7 +3458,7 @@ class Parser {
         // Unit-qualified generic struct/enum instantiation: `ds.RingBuf[f32].new(64)` or `ds.RingBuf[f32] { ... }`
         if (
           expr.kind === "prop" &&
-          /^[A-Z]/.test(expr.prop) &&
+          /^[A-Z][A-Za-z0-9]*[a-z]/.test(expr.prop) &&
           closeOff > 1 &&
           (this.peek(closeOff + 1).kind === "." || this.peek(closeOff + 1).kind === "{")
         ) {
@@ -3833,10 +3833,14 @@ class Parser {
         this.peek(1).kind === "[" &&
         this.peek(2).kind !== "]" &&
         (this.parsedGenericTypeNames.has(t.value) ||
-          (/^[A-Z]/.test(t.value) && !this.activeTypeParams.has(t.value) && !this.parsedStructNames.has(t.value)))
+          (/^[A-Z][A-Za-z0-9]*[a-z]/.test(t.value) && !this.activeTypeParams.has(t.value) && !this.parsedStructNames.has(t.value)))
       ) {
         const closeOff = this.peekBracketCloseOffset(1);
-        if (closeOff > 1 && (this.peek(closeOff + 1).kind === "." || this.peek(closeOff + 1).kind === "{")) {
+        const nextKind = closeOff > 1 ? this.peek(closeOff + 1).kind : "";
+        if (
+          closeOff > 1 &&
+          (nextKind === "{" || (this.parsedGenericTypeNames.has(t.value) && nextKind === "."))
+        ) {
           const span = this.advance().span;
           const inner = this.parseBracketArgsRaw();
           const instName = `${t.value}[${inner}]`;

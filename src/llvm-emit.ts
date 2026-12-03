@@ -2185,9 +2185,11 @@ class LlvmFnBuilder {
         case "unary": case "try": case "try_propagate": case "spread": markEscapeExpr(e.expr); break;
         case "ternary": markEscapeExpr(e.cond); markEscapeExpr(e.thenExpr); markEscapeExpr(e.elseExpr); break;
         case "call": {
-          // Cycle 42: SIMD `.load`/`.load.pad`/`.store`/`.store.part` never escape their buffer arg (enables zero-alloc stack arrays!).
+          // Cycle 42 + #34: SIMD `.load`/`.load.pad`/`.store`/`.store.part` and `len(arr)` never escape their buffer arg (enables zero-alloc stack arrays!).
           let skipBufArg0 = false;
-          if (e.namedArgs.length === 0 && e.callee.kind === "prop" && e.args.length >= 2 && e.args[0]!.kind === "ident") {
+          if (e.namedArgs.length === 0 && e.callee.kind === "ident" && e.callee.name === "len" && e.args.length === 1 && e.args[0]!.kind === "ident") {
+            skipBufArg0 = true;
+          } else if (e.namedArgs.length === 0 && e.callee.kind === "prop" && e.args.length >= 2 && e.args[0]!.kind === "ident") {
             const p = e.callee.prop;
             const obj = e.callee.object;
             if (p === "load" && obj.kind === "ident" && ALL_SIMD_TYPES.has(obj.name)) {
@@ -2231,6 +2233,10 @@ class LlvmFnBuilder {
       for (const s of ss) {
         if (s.kind === "assign") {
           stackArrCount.set(s.name, (stackArrCount.get(s.name) ?? 0) + 1);
+          const stackElemBytes: Record<string, number> = {
+            u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4, u64: 8, i64: 8, f32: 4, f64: 8,
+          };
+          const elemBytes = s.value.kind === "typed_array" ? (stackElemBytes[s.value.elemType] ?? 0) : 0;
           if (
             s.op === "=" &&
             !this.lookupDurable(s.name) &&
@@ -2240,8 +2246,8 @@ class LlvmFnBuilder {
             s.value.sizeExpr?.kind === "int" &&
             Number.isInteger(s.value.sizeExpr.value) &&
             s.value.sizeExpr.value >= 1 &&
-            s.value.sizeExpr.value <= 256 &&
-            ["u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64"].includes(s.value.elemType)
+            elemBytes > 0 &&
+            s.value.sizeExpr.value * elemBytes <= 4096
           ) {
             stackArrCandidates.set(s.name, { len: s.value.sizeExpr.value, elemType: s.value.elemType });
             if (s.value.fillExpr) markEscapeExpr(s.value.fillExpr);
@@ -2250,7 +2256,7 @@ class LlvmFnBuilder {
             markEscapeExpr(s.value);
           }
         } else if (s.kind === "index_assign") {
-          if (s.op !== "=" || s.target.kind !== "ident") markEscapeExpr(s.target);
+          if ((s.op !== "=" && s.op !== "+=" && s.op !== "-=") || s.target.kind !== "ident") markEscapeExpr(s.target);
           markEscapeExpr(s.index);
           markEscapeExpr(s.value);
         } else if (s.kind === "if") { markEscapeExpr(s.cond); scanStackEscape(s.thenBranch); scanStackEscape(s.elseBranch); }
@@ -2276,8 +2282,10 @@ class LlvmFnBuilder {
     for (const [name, info] of stackArrCandidates) {
       if (stackArrEscaped.has(name) || (stackArrCount.get(name) ?? 0) !== 1) continue;
       const spec = stackIrMap[info.elemType]!;
+      const totalBytes = info.len * spec.align;
+      const stackAlign = totalBytes >= 64 ? 64 : totalBytes >= 32 ? 32 : 16;
       const ptr = this.fresh(`sarr_${sanitizeSym(name)}_`);
-      this.allocas.push(`  ${ptr} = alloca [${info.len} x ${spec.irTy}], align ${Math.max(spec.align, 8)}`);
+      this.allocas.push(`  ${ptr} = alloca [${info.len} x ${spec.irTy}], align ${stackAlign}`);
       this.localStackArrays.set(name, { ptr, len: info.len, elemType: info.elemType, irTy: spec.irTy, align: spec.align });
     }
 
@@ -3219,6 +3227,9 @@ class LlvmFnBuilder {
   private emitStrValLenI32(objExpr: Expr): string {
     if (objExpr.kind === "string" && objExpr.parts.length === 1 && objExpr.parts[0].kind === "text") {
       return String(Buffer.byteLength(objExpr.parts[0].value, "utf8"));
+    }
+    if (objExpr.kind === "ident" && this.localStackArrays.has(objExpr.name)) {
+      return String(this.localStackArrays.get(objExpr.name)!.len);
     }
     if (objExpr.kind === "ident" && this.constRodataLists.has(objExpr.name)) {
       return String(this.constRodataLists.get(objExpr.name)!.len);
@@ -11521,7 +11532,13 @@ class LlvmFnBuilder {
             this.emitTerm(`br label %${hLbl}`);
             this.label(eLbl);
           } else {
-            this.emit(`store [${sa.len} x ${sa.irTy}] zeroinitializer, ptr ${sa.ptr}, align ${Math.max(sa.align, 8)}`);
+            const totalBytes = sa.len * sa.align;
+            const stackAlign = totalBytes >= 64 ? 64 : totalBytes >= 32 ? 32 : 16;
+            if (totalBytes <= 64) {
+              this.emit(`store [${sa.len} x ${sa.irTy}] zeroinitializer, ptr ${sa.ptr}, align ${stackAlign}`);
+            } else {
+              this.emit(`call void @llvm.memset.p0.i64(ptr align ${stackAlign} ${sa.ptr}, i8 0, i64 ${totalBytes}, i1 false)`);
+            }
           }
           return;
         }
@@ -12173,7 +12190,7 @@ class LlvmFnBuilder {
         return;
       }
       case "index_assign": {
-        if (stmt.op === "=" && stmt.target.kind === "ident") {
+        if ((stmt.op === "=" || stmt.op === "+=" || stmt.op === "-=") && stmt.target.kind === "ident") {
           const sa = this.localStackArrays.get(stmt.target.name);
           if (sa) {
             const idx = this.emitI32Expr(stmt.index);
@@ -12190,35 +12207,87 @@ class LlvmFnBuilder {
             this.label(inbLbl);
             const ep = this.fresh("sas_ep");
             this.emit(`${ep} = getelementptr inbounds [${sa.len} x ${sa.irTy}], ptr ${sa.ptr}, i32 0, i32 ${idx}`);
+            const isComp = stmt.op === "+=" || stmt.op === "-=";
+            const intOp = stmt.op === "+=" ? "add" : "sub";
+            const fpOp = stmt.op === "+=" ? "fadd" : "fsub";
             if (useI64) {
               if (sa.elemType === "i64" || sa.elemType === "u64") {
-                this.emit(`store i64 ${valReg}, ptr ${ep}, align 8`);
+                if (isComp) {
+                  const old = this.fresh("sas_old");
+                  const nxt = this.fresh("sas_nxt");
+                  this.emit(`${old} = load i64, ptr ${ep}, align 8`);
+                  this.emit(`${nxt} = ${intOp} i64 ${old}, ${valReg}`);
+                  this.emit(`store i64 ${nxt}, ptr ${ep}, align 8`);
+                } else {
+                  this.emit(`store i64 ${valReg}, ptr ${ep}, align 8`);
+                }
               } else {
                 const tr = this.fresh("sas_tr");
                 this.emit(`${tr} = trunc i64 ${valReg} to ${sa.irTy}`);
-                this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
+                if (isComp) {
+                  const old = this.fresh("sas_old");
+                  const nxt = this.fresh("sas_nxt");
+                  this.emit(`${old} = load ${sa.irTy}, ptr ${ep}, align ${sa.align}`);
+                  this.emit(`${nxt} = ${intOp} ${sa.irTy} ${old}, ${tr}`);
+                  this.emit(`store ${sa.irTy} ${nxt}, ptr ${ep}, align ${sa.align}`);
+                } else {
+                  this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
+                }
               }
             } else if (sa.elemType === "f64") {
-              this.emit(`store double ${valReg}, ptr ${ep}, align 8`);
+              if (isComp) {
+                const old = this.fresh("sas_old");
+                const nxt = this.fresh("sas_nxt");
+                this.emit(`${old} = load double, ptr ${ep}, align 8`);
+                this.emit(`${nxt} = ${fpOp} double ${old}, ${valReg}`);
+                this.emit(`store double ${nxt}, ptr ${ep}, align 8`);
+              } else {
+                this.emit(`store double ${valReg}, ptr ${ep}, align 8`);
+              }
             } else if (sa.elemType === "f32") {
               const fv = this.fresh("sas_f32");
               this.emit(`${fv} = fptrunc double ${valReg} to float`);
-              this.emit(`store float ${fv}, ptr ${ep}, align 4`);
+              if (isComp) {
+                const old = this.fresh("sas_old");
+                const nxt = this.fresh("sas_nxt");
+                this.emit(`${old} = load float, ptr ${ep}, align 4`);
+                this.emit(`${nxt} = ${fpOp} float ${old}, ${fv}`);
+                this.emit(`store float ${nxt}, ptr ${ep}, align 4`);
+              } else {
+                this.emit(`store float ${fv}, ptr ${ep}, align 4`);
+              }
             } else if (sa.elemType === "i64" || sa.elemType === "u64") {
               const iv = this.fresh("sas_i64");
               this.emit(`${iv} = ${sa.elemType === "u64" ? "fptoui" : "fptosi"} double ${valReg} to i64`);
-              this.emit(`store i64 ${iv}, ptr ${ep}, align 8`);
+              if (isComp) {
+                const old = this.fresh("sas_old");
+                const nxt = this.fresh("sas_nxt");
+                this.emit(`${old} = load i64, ptr ${ep}, align 8`);
+                this.emit(`${nxt} = ${intOp} i64 ${old}, ${iv}`);
+                this.emit(`store i64 ${nxt}, ptr ${ep}, align 8`);
+              } else {
+                this.emit(`store i64 ${iv}, ptr ${ep}, align 8`);
+              }
             } else {
               const iv64 = this.fresh("sas_i64");
               const tr = this.fresh("sas_tr");
               this.emit(`${iv64} = fptosi double ${valReg} to i64`);
               this.emit(`${tr} = trunc i64 ${iv64} to ${sa.irTy}`);
-              this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
+              if (isComp) {
+                const old = this.fresh("sas_old");
+                const nxt = this.fresh("sas_nxt");
+                this.emit(`${old} = load ${sa.irTy}, ptr ${ep}, align ${sa.align}`);
+                this.emit(`${nxt} = ${intOp} ${sa.irTy} ${old}, ${tr}`);
+                this.emit(`store ${sa.irTy} ${nxt}, ptr ${ep}, align ${sa.align}`);
+              } else {
+                this.emit(`store ${sa.irTy} ${tr}, ptr ${ep}, align ${sa.align}`);
+              }
             }
             this.emitTerm(`br label %${doneLbl}`);
             this.label(doneLbl);
             return;
           }
+          if (stmt.op === "=") {
           const lb = this.localListBuilders.get(stmt.target.name);
           if (lb) {
             const idx = this.emitI32Expr(stmt.index);
@@ -12239,6 +12308,7 @@ class LlvmFnBuilder {
             this.emitTerm(`br label %${doneLbl}`);
             this.label(doneLbl);
             return;
+          }
           }
         }
         // Opt D: If mutating a durable `var` typed array, trigger O(1) CoW check if machine uses `transact`!
@@ -16227,6 +16297,7 @@ entry:
     `declare i64 @verin_with_set_sstr(ptr, i64, ptr, i64)`,
     `declare i64 @verin_tbuf_new(ptr, i32, i32, i32, i32, i64)`,
     `declare i64 @verin_tbuf_new_uninit_u8(ptr, i32, i32)`,
+    `declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)`,
     `declare i64 @verin_tbuf_from_str(ptr, i64)`,
     `declare i64 @verin_tbuf_view_str(ptr, i64)`,
     `declare i64 @verin_tbuf_get_i32(ptr, i64, i32)`,
