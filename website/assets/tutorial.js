@@ -776,8 +776,8 @@ function renderIntroChapter(navTo) {
         <div class="nb-why-grid">
           <div class="nb-why-item">
             <div class="nb-why-bad">Today: Ambient permissions &amp; prompt-based trust</div>
-            <div class="nb-why-good">Verin: Capability manifests &amp; monotonic budgets</div>
-            <p>Every file declares exact capabilities (<code>use fs</code>, <code>use pty</code>, <code>use gpu</code>) baked into the binary manifest and bounded by <code>policy</code> fuel, call, and time limits.</p>
+            <div class="nb-why-good">Verin: Capability manifests &amp; one-way (monotonic) budgets</div>
+            <p>Every file declares exact capabilities (<code>use fs</code>, <code>use pty</code>, <code>use gpu</code>) baked into the binary manifest and bounded by strictly <strong>monotonic</strong> <code>policy</code> limits (meaning permissions and budgets move in one direction only: nested blocks can tighten limits further, never widen them back up).</p>
           </div>
           <div class="nb-why-item">
             <div class="nb-why-bad">Today: Brittle history replay on long-running workflows</div>

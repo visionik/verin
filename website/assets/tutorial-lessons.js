@@ -232,7 +232,7 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
       {
         term: "Monotonic `policy` & Capability Attenuation",
         tag: "Before Cell 3.2",
-        what: "**Attenuation** means shrinking a permission before handing it to a sub-task (for example, turning full filesystem access `use fs` into read-only `caps(fs: \"ro\")` with a strict 50,000-fuel cap). **Monotonic** means the restriction is a one-way ratchet: nested code can tighten limits even further, never loosen them back up.",
+        what: "**Monotonic** means moving strictly in one direction without ever reversing (like a one-way ratchet). **Attenuation** means shrinking permissions before handing them to a sub-task (for example, turning full `use fs` into read-only `caps(fs: \"ro\")` with a 50,000-fuel budget). Put together: an inner block inside `under` can lower fuel from `50000` to `10000` or drop `fs` completely, but can NEVER raise fuel to `100000` or switch `fs` back to read-write.",
         why: "In most languages, once a process has write access to disk or unlimited CPU, any helper or plugin it calls inherits that same full power, and a nested block could override a software check.",
         how: "Define a named rule with `policy safeScan = budget(fuel: 50000, calls: 100, time: 2s), caps(fs: \"ro\")` and wrap the untrusted or scoped work inside `under safeScan { ... }`.",
         wow: "The compiler and WASM runtime enforce `policy` boundaries structurally, not via LLM prompts or comments. Even if code inside `under safeScan` tries to add a wider `under` block or call `fs.write(...)`, it is blocked automatically.",
@@ -274,7 +274,7 @@ return files`,
       {
         id: "cli-policy-budget",
         title: "3.2 Monotonic `policy` Budgets & `under`",
-        prose: "Attach hard resource limits (`fuel`, `calls`, `time`) and capability attenuation (`caps(fs: \"ro\")`) with `policy` + `under`. Policies are strictly monotonic: inner scopes can only tighten limits, never widen them.",
+        prose: "Attach hard resource limits (`fuel`, `calls`, `time`) and capability attenuation (`caps(fs: \"ro\")`) with `policy` + `under`. Policies are strictly **monotonic** (one-way only): if an outer scope grants `fuel: 50000` and read-only `fs`, an inner `under` block can tighten fuel down to `10000`, but can never raise it back up or re-enable writes.",
         tryNext: "Try adding `fs.write(\"hack.txt\", \"nope\")` inside `under safeScan { ... }` to watch the WASM sandbox block the write.",
         source: `use fs, pty
 
