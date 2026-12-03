@@ -50,6 +50,9 @@ fn wantsMarkdown(accept: str): bool {
 fn routeToRelFile(rawTarget: str): str {
   clean = rawTarget | before("?") | trim
   if !isSafePath(clean) { return "" }
+  if clean.len > 1 && clean.ends("/") {
+    clean = clean.slice(0, clean.len - 1)
+  }
   if clean.starts("/docs/") && !clean.has(".") {
     return clean.slice(1) + ".html"
   }

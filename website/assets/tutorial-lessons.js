@@ -284,6 +284,16 @@ test "extractPort decodes JSON or falls back safely via try" {
     title: "Protocols, Binary Frames & Parsers",
     badge: "Protocols",
     summary: "Replace brittle bit-twiddling and regex spaghetti with declarative `frame` binary wire codecs, `grammar` parsers, and exhaustive `accept` protocol contracts.",
+    concepts: [
+      {
+        term: "EBNF & ABNF (Formal Grammars)",
+        tag: "Before Cell 4.2",
+        what: "A formal grammar is a readable blueprint for structured text. EBNF (Extended Backus-Naur Form) and ABNF (Augmented Backus-Naur Form, the standard notation used in Internet RFCs like HTTP, DNS, and JSON) describe a format as small, named building blocks instead of one cryptic line of punctuation.",
+        why: "Regular expressions become unreadable and fragile the moment a text format has multiple named fields, optional pieces, or alternatives. Writing a parser by hand with string slicing is tedious and full of off-by-one bugs.",
+        how: "You write short named rules (`line = ts \" [\" level \"] \" msg`), list alternatives with `|` (or `/` in ABNF), repeat patterns with `+` or `*`, and match character ranges like `[0-9]+`. Each named sub-rule becomes a typed field in the parsed result.",
+        wow: "Most languages require external parser-generator tools (like ANTLR or Yacc), extra build steps, or tangled regex capture groups. In Verin, `grammar Name : ebnf` and `: abnf` are native syntax compiled straight into fast WASM and native code, piping directly into `| lines | parse(LogLine) | tally(.level)`.",
+      },
+    ],
     cells: [
       {
         id: "binary-frame",
@@ -507,6 +517,16 @@ return demo()`,
     title: "State Machines, Invariants & Verification",
     badge: "Statecharts",
     summary: "Model long-running workflows with explicit states, durable `var`s, live `view`s, timers, built-in BFS model checking with Lean 4 / TLA+ / Z3 export, and atomic `transact` + `unwind` rollback.",
+    concepts: [
+      {
+        term: "State Machines (Statecharts)",
+        tag: "Before Cells 6.1 - 6.4",
+        what: "A state machine models a process as a fixed set of named modes (states such as `draft`, `inReview`, `published`, or `review`, `deploying`, `live`, `aborted`) plus explicit rules for which events move it from one state to another (`->`). Think of a traffic light or an order lifecycle: it can only be in one valid mode at a time.",
+        why: "Typical software tracks lifecycle state with scattered booleans (`isPaid && !isCancelled && isApproved && !isExpired`). Five booleans create 32 combinations, most of which are impossible edge cases that turn into production bugs. Explicit states make illegal combinations unrepresentable.",
+        how: "You declare durable `var` fields, write `state name { ... }` blocks, attach `on event(...) { ... } -> nextState` transitions, and add timers like `after 24h -> expired`. Between events, the machine simply waits.",
+        wow: "Because states and transitions are built into Verin itself, you get three capabilities at once: (1) pause-and-resume JSON durability across crashes and restarts, (2) a built-in model checker that exhaustively checks every reachable state against your `invariant` and `eventually` rules (and exports TLA+, Lean 4, and Z3 proofs), and (3) instant virtual-clock testing so `after 24h` runs in under a millisecond.",
+      },
+    ],
     cells: [
       {
         id: "statechart-basics",
@@ -641,6 +661,32 @@ final state done(summary)`,
     title: "Actors, Flows & Race-Free Concurrency",
     badge: "Concurrency",
     summary: "Compose isolated machines into `flow` pipelines with `>>` channels and `place { ... }` hardware placement, deterministic `priority { ... }` handlers, and data-race-free `parallel for` loops.",
+    concepts: [
+      {
+        term: "Actors (Isolated Machines)",
+        tag: "Before Cell 7.1",
+        what: "An actor is an independent, self-contained component that owns its own private state and talks to other components ONLY by sending and receiving messages (`emit` / `on`). No external code can reach in and overwrite its variables.",
+        why: "When different parts of a program share and mutate the same memory, a bug in one piece silently corrupts another. Actors give you clean isolation like separate microservices, but running inside a single fast binary.",
+        how: "You define reusable blueprints with `machine Name { ... }`. Each instance handles one incoming message at a time in deterministic order and emits outgoing events (`emit out(payload)`) when its step finishes.",
+        wow: "Every Verin actor is also a formally verifiable state machine. Better yet, when an actor passes a local buffer to `emit out(buf)` and never uses `buf` again, the compiler proves ownership transfer statically and hands off the pointer with zero copies.",
+      },
+      {
+        term: "Flows (Flow-Based Programming)",
+        tag: "Before Cell 7.1",
+        what: "A flow is a declarative wiring diagram (`A >> B >> C`) that links independent actors into a data pipeline. Each stage focuses solely on transforming its inputs and emitting outputs, without hard-coding who sits upstream or downstream.",
+        why: "Nested callbacks and tangled function calls hide how data actually moves through an application. Flows separate what each stage computes (`machine`) from how stages connect (`flow`) and which hardware runs them (`place`).",
+        how: "Inside `flow Pipeline { ... }`, you instantiate machines (`A = StageA()`), connect channels with `A >> B >> C`, and assign execution targets with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`.",
+        wow: "One `flow` declaration runs live, automatically generates a Mermaid architecture diagram, and lets you move a stage from a single CPU core to a worker pool or GPU just by editing the `place` block without rewriting the stage logic.",
+      },
+      {
+        term: "Concurrency Without Threads or Mutexes",
+        tag: "Before Cells 7.2 & 7.3",
+        what: "Concurrency means doing multiple tasks across multiple CPU cores at the same time. Traditional languages make you manually spawn OS threads and guard shared data with locks (mutexes). Verin eliminates raw threads and locks completely.",
+        why: "Shared-memory locks are one of the hardest sources of bugs in software: miss one lock and you get random data corruption (a data race); take two locks in the wrong order and the program freezes forever (a deadlock).",
+        how: "Verin gives you two safe, structured tools instead: (1) message-passing actors with `priority { ... }` for deterministic top-to-bottom event selection, and (2) `parallel for i in 0..n` for splitting array loops across all CPU cores.",
+        wow: "For every `parallel for`, Verin mathematically checks at compile time that each loop iteration writes only to its own disjoint slot (`out[i]`) and never mutates outer variables. Try writing `total += out[i]` inside the loop and the compiler blocks the data race before a single instruction runs, giving you full multicore speed with zero locks and zero deadlocks.",
+      },
+    ],
     cells: [
       {
         id: "flow-place",
@@ -768,6 +814,24 @@ return { n: 256, sum: res }`,
     title: "SIMD, Comptime & Verified GPU Kernels",
     badge: "HPC & GPU",
     summary: "Write one portable Verin source and get portable SIMD (`f32x4`), `comptime` `.rodata` tables, formally verified `kernel fn` GPU shaders (WebGPU WGSL + LLVM NVPTX/AMDGPU), kernel fusion, and `linalg.*` tensors.",
+    concepts: [
+      {
+        term: "SIMD (Single Instruction, Multiple Data)",
+        tag: "Before Cell 8.1",
+        what: "Modern CPUs contain wide vector registers that can add, multiply, or compare 4, 8, or 16 numbers in ONE single hardware instruction instead of looping through them one at a time. Picture a 4-lane highway carrying 4 cars side by side instead of a single-lane road.",
+        why: "Audio, video, physics, cryptography, search, and numerical workloads repeat the same math over thousands of values. SIMD unlocks 4x to 16x speedups on the exact same CPU without adding cores.",
+        how: "You pack 4 floats into a vector value such as `f32x4(1.0, 2.0, 3.0, 4.0)` and multiply `a * b` in one vector operation, then combine lanes with `.sum()`.",
+        wow: "In C or Rust, portable SIMD often means maintaining separate intrinsics for Intel AVX2, AVX-512, Apple Silicon NEON, and WebAssembly `v128`. In Verin you write plain `f32x4` once: in the browser it compiles to WASM `v128`, and in portable native binaries (`--arch portable`) Verin automatically compiles multiple fast paths and picks the best CPU instruction set at startup.",
+      },
+      {
+        term: "GPU Kernels (Massively Parallel Compute)",
+        tag: "Before Cells 8.2 - 8.4",
+        what: "A CPU has a small number of very fast cores (often 8 to 16) built for complex branching logic. A GPU has thousands of smaller cores designed to run one small function (called a kernel) simultaneously on thousands or millions of array elements at once.",
+        why: "Particle simulations, matrix multiplication, image filters, and AI layers perform millions of independent calculations. Running them sequentially on a CPU takes seconds; launching them across thousands of GPU threads takes milliseconds.",
+        how: "You mark a function `kernel fn`, ask for each thread's unique index (`i = gpu.gid.x()`), and compute element `i`. For cooperative algorithms like tiled matrix multiply (`kernel(tile: 4x4)`), small teams of threads load chunks into ultra-fast on-chip `shared` memory and coordinate with `gpu.barrier()`.",
+        wow: "Normally GPU code locks you into vendor-specific toolchains (NVIDIA CUDA, AMD ROCm, or manual WebGPU WGSL) and exposes you to silent out-of-bounds GPU faults, race conditions, and warp deadlocks (threads stuck forever at a barrier). Verin lets you write ONE portable kernel (or plain `parallel for` loops inside `gpu.batch` that automatically fuse into one shader), proves bounds safety, race freedom, and barrier uniformity at compile time, emits WGSL + NVPTX + AMDGPU, and runs deterministically on CPU/WASM fallback when no GPU is present.",
+      },
+    ],
     cells: [
       {
         id: "simd-comptime",

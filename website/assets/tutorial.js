@@ -938,6 +938,50 @@ function renderChapter() {
   `;
   chapterHostEl.appendChild(header);
 
+  if (Array.isArray(ch.concepts) && ch.concepts.length > 0) {
+    const primer = document.createElement("section");
+    primer.className = "nb-primer";
+    primer.innerHTML = `
+      <div class="nb-primer-hdr">
+        <div class="nb-ch-kicker">Before You Dive In &middot; Concept Primer</div>
+        <h2>Key Ideas for Chapter ${ch.num}</h2>
+      </div>
+      <div class="nb-concept-list">
+        ${ch.concepts
+          .map(
+            (c) => `
+          <article class="nb-concept-card">
+            <div class="nb-concept-top">
+              <h3>${escHtml(c.term)}</h3>
+              ${c.tag ? `<span class="nb-chip">${escHtml(c.tag)}</span>` : ""}
+            </div>
+            <div class="nb-concept-grid">
+              <div class="nb-concept-block">
+                <div class="nb-concept-lbl">What it is</div>
+                <p>${renderProse(c.what)}</p>
+              </div>
+              <div class="nb-concept-block">
+                <div class="nb-concept-lbl">Why it matters</div>
+                <p>${renderProse(c.why)}</p>
+              </div>
+              <div class="nb-concept-block">
+                <div class="nb-concept-lbl">How it works</div>
+                <p>${renderProse(c.how)}</p>
+              </div>
+              <div class="nb-concept-block nb-concept-wow">
+                <div class="nb-concept-lbl">The WOW in Verin</div>
+                <p>${renderProse(c.wow)}</p>
+              </div>
+            </div>
+          </article>
+        `,
+          )
+          .join("")}
+      </div>
+    `;
+    chapterHostEl.appendChild(primer);
+  }
+
   const cellHandles = [];
   const onFocusNext = (nextIdx) => {
     if (cellHandles[nextIdx]) {

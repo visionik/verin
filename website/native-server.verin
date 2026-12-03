@@ -1,9 +1,9 @@
-/// Standalone Full-LTO LLVM Native HTTP/2 (RFC 9113 h2c) + HTTP/1.1 Server for verin-lang.org!
-/// 100% Pure Verin — ZERO Node.js, ZERO custom C driver, single-threaded `net.poll()` event loop,
-/// automatic O(1) per-tick arena reset via Verin's durable `on tick` statechart!
+/// Standalone Full-LTO LLVM Native HTTP/2 (RFC 9113 h2c) + HTTP/1.1 Server for verin-lang.org.
+/// 100% Pure Verin: zero Node.js, zero custom C driver, single-threaded `net.poll()` event loop,
+/// automatic O(1) per-tick arena reset via Verin's durable `on tick` statechart.
 ///
 /// Build:
-///   verin build website/native-server.verin --target native --app --allow-cap os,fs,net --lto full -o website/dist/verin-web
+///   verin compile website/native-server.verin --target native --app --allow-cap clock,fs,net,os --lto full -o website/dist/verin-web
 /// Run:
 ///   ./website/dist/verin-web --root website/dist --host 0.0.0.0 --port 8080
 
@@ -85,6 +85,9 @@ fn wantsMarkdown(accept: str): bool {
 fn routeToRelFile(rawTarget: str): str {
   clean = rawTarget | before("?") | trim
   if !isSafePath(clean) { return "" }
+  if clean.len > 1 && clean.ends("/") {
+    clean = clean.slice(0, clean.len - 1)
+  }
   if clean.starts("/docs/") && !clean.has(".") {
     return clean.slice(1) + ".html"
   }

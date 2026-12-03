@@ -1622,3 +1622,73 @@ td.num, th.num { text-align: right; font-family: var(--font-mono); font-size: 0.
 .nb-svg-axis { font-family: var(--font-mono); font-size: 10px; fill: #94a3b8; }
 .nb-svg-sect { font-family: var(--font-sans); font-size: 12px; font-weight: 700; fill: #e2e8f0; }
 .nb-svg-track { fill: #1e293b; }
+
+/* Concept Primer cards before advanced tutorial chapters */
+.nb-primer {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.35rem 1.55rem;
+  margin-bottom: 1.4rem;
+  box-shadow: var(--shadow-sm);
+}
+.nb-primer-hdr h2 { font-size: 1.2rem; margin: 0 0 0.9rem; line-height: 1.25; }
+.nb-concept-list { display: flex; flex-direction: column; gap: 1rem; }
+.nb-concept-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 1rem 1.1rem;
+}
+.nb-concept-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+.nb-concept-top h3 { margin: 0; font-size: 1.02rem; }
+.nb-concept-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.nb-concept-block {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 0.85rem;
+}
+.nb-concept-block p {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--ink-muted);
+  line-height: 1.55;
+}
+.nb-concept-block code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  background: var(--bg-subtle);
+  padding: 0.08rem 0.3rem;
+  border-radius: 4px;
+}
+.nb-concept-lbl {
+  font-family: var(--font-mono);
+  font-size: 0.71rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-soft);
+  margin-bottom: 0.3rem;
+}
+.nb-concept-wow {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.nb-concept-wow .nb-concept-lbl { color: var(--accent); }
+.nb-concept-wow p { color: var(--ink); }
+
+@media (max-width: 960px) {
+  .nb-concept-grid { grid-template-columns: 1fr; }
+}

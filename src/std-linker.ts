@@ -882,22 +882,33 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
       case "pipe": {
         const left = rewriteExpr(expr.left, scopeShadow, bytesVars);
         if (expr.stage.kind === "verb") {
-          if (
-            (expr.stage.name === "reverse" || expr.stage.name === "flat" || expr.stage.name === "flatten") &&
-            expr.stage.args.length === 0 &&
-            expr.stage.namedArgs.length === 0 &&
-            !scopeShadow.has(expr.stage.name)
-          ) {
-            const stdFn = expr.stage.name === "reverse" ? "reverse" : "flat";
-            const sym = requestFn("collections", stdFn);
-            if (sym) {
-              return {
-                kind: "call",
-                callee: { kind: "ident", name: sym, span: expr.span },
-                args: [left],
-                namedArgs: [],
-                span: expr.span,
-              };
+          const newArgs = expr.stage.args.map((a) => rewriteExpr(a, scopeShadow, bytesVars));
+          const newNamed = expr.stage.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeShadow, bytesVars) }));
+          if (newNamed.length === 0 && !scopeShadow.has(expr.stage.name)) {
+            const target = STD_METHOD_CHAINS[expr.stage.name];
+            if (
+              target &&
+              (target.mod === "str" ||
+                target.mod === "encoding" ||
+                target.mod === "checksum" ||
+                expr.stage.name === "reverse" ||
+                expr.stage.name === "flat" ||
+                expr.stage.name === "flatten")
+            ) {
+              const okMin = target.minArgs === undefined || newArgs.length >= target.minArgs;
+              const okMax = target.maxArgs === undefined || newArgs.length <= target.maxArgs;
+              if (okMin && okMax) {
+                const sym = requestFn(target.mod, target.fn);
+                if (sym) {
+                  return {
+                    kind: "call",
+                    callee: { kind: "ident", name: sym, span: expr.span },
+                    args: [left, ...newArgs],
+                    namedArgs: [],
+                    span: expr.span,
+                  };
+                }
+              }
             }
           }
           return {
@@ -905,8 +916,8 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
             left,
             stage: {
               ...expr.stage,
-              args: expr.stage.args.map((a) => rewriteExpr(a, scopeShadow, bytesVars)),
-              namedArgs: expr.stage.namedArgs.map((na) => ({ ...na, value: rewriteExpr(na.value, scopeShadow, bytesVars) })),
+              args: newArgs,
+              namedArgs: newNamed,
             },
           };
         }
