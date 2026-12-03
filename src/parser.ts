@@ -15,6 +15,7 @@ import type {
   FlowEdgeDecl,
   FlowNodeDecl,
   FlowParamDecl,
+  FlowPlacementDecl,
   FlowSupervisePolicy,
   FnDecl,
   FrameDecl,
@@ -1181,12 +1182,40 @@ class Parser {
     this.expect("{");
     const nodes: FlowNodeDecl[] = [];
     const wires: FlowEdgeDecl[] = [];
+    const placements: FlowPlacementDecl[] = [];
     let supervise: FlowSupervisePolicy | undefined;
     this.skipSeps();
 
     while (!this.check("}") && !this.check("eof")) {
-      // Optional OTP-style supervision policy: `supervise { strategy: oneForOne | oneForAll | restForOne, maxRestarts: 3, window: 10s, onEscalate: halt | alert | drain }`
-      if (this.isKeyword("supervise") && this.peek(1).kind === "{") {
+      // Optional topology placement block (occam PLACED PAR): `place { Ingest -> cpu(0); Decode -> pool(4); Filter -> gpu(0) }`
+      if (this.isKeyword("place") && this.peek(1).kind === "{") {
+        this.advance();
+        this.expect("{");
+        this.skipSeps();
+        while (!this.check("}") && !this.check("eof")) {
+          const nTok = this.expect("ident");
+          this.expect("->");
+          const tTok = this.expect("ident");
+          if (tTok.value !== "cpu" && tTok.value !== "pool" && tTok.value !== "gpu") {
+            throw new ParseError(
+              `Invalid placement target '${tTok.value}' in 'place { ... }' (expected 'cpu(n)', 'pool(n)', or 'gpu(n)')`,
+              tTok.span,
+            );
+          }
+          this.expect("(");
+          const idxTok = this.expect("int");
+          this.expect(")");
+          placements.push({
+            node: nTok.value,
+            target: tTok.value,
+            deviceOrWorkers: Number(idxTok.value),
+            span: nTok.span,
+          });
+          if (this.check(",")) this.advance();
+          this.skipSeps();
+        }
+        this.expect("}");
+      } else if (this.isKeyword("supervise") && this.peek(1).kind === "{") {
         const supSpan = this.advance().span;
         this.expect("{");
         let strategy: FlowSupervisePolicy["strategy"] = "oneForOne";
@@ -1279,34 +1308,49 @@ class Parser {
           span: nTok.span,
         });
       } else {
-        // Wire: `node[.port] <verb|>>|~>|<-> target1[, target2] [: EdgeType] [under Policy]`
-        const from = this.parsePortRef();
-        const verb = this.parseEdgeVerb();
-        const targets: PortRef[] = [this.parsePortRef()];
-        while (this.check(",")) {
-          this.advance();
-          targets.push(this.parsePortRef());
-        }
-        let edgeTypeName: string | undefined;
-        let policyRef: PolicyRef | undefined;
+        // Wire (including chained `A >> B >> C`): `node[.port] <verb|>>|~>|<-> target1[, target2] [: EdgeType] [under Policy]`
+        let from = this.parsePortRef();
         while (true) {
-          if (!edgeTypeName && this.check(":")) {
+          const verb = this.parseEdgeVerb();
+          const targets: PortRef[] = [this.parsePortRef()];
+          while (this.check(",")) {
             this.advance();
-            edgeTypeName = this.expect("ident").value;
-          } else if (!policyRef && this.isKeyword("under")) {
-            this.advance();
-            policyRef = this.parsePolicyRef();
-          } else {
-            break;
+            targets.push(this.parsePortRef());
           }
+          let edgeTypeName: string | undefined;
+          let policyRef: PolicyRef | undefined;
+          while (true) {
+            if (!edgeTypeName && this.check(":")) {
+              this.advance();
+              edgeTypeName = this.expect("ident").value;
+            } else if (!policyRef && this.isKeyword("under")) {
+              this.advance();
+              policyRef = this.parsePolicyRef();
+            } else {
+              break;
+            }
+          }
+          wires.push({ from, verb, targets, edgeTypeName, policyRef, config: [], span: from.span });
+          if (targets.length === 1 && (this.check(">>") || this.check("~>") || this.check("<->"))) {
+            from = targets[0]!;
+            continue;
+          }
+          break;
         }
-        wires.push({ from, verb, targets, edgeTypeName, policyRef, config: [], span: from.span });
       }
       this.skipSeps();
     }
 
     this.expect("}");
-    return { name, params: params.length > 0 ? params : undefined, ...(supervise ? { supervise } : {}), nodes, wires, span };
+    return {
+      name,
+      params: params.length > 0 ? params : undefined,
+      ...(supervise ? { supervise } : {}),
+      ...(placements.length > 0 ? { placements } : {}),
+      nodes,
+      wires,
+      span,
+    };
   }
 
   private parsePortRef(): PortRef {
@@ -2334,6 +2378,31 @@ class Parser {
         state.childRun = this.parseChildRunDecl();
       } else if (this.isConcurrentRegionAhead()) {
         state.concurrentRegion = this.parseConcurrentRegionDecl();
+      } else if (this.isKeyword("priority") && this.peek(1).kind === "{") {
+        this.advance();
+        this.expect("{");
+        this.skipSeps();
+        let rank = 0;
+        while (!this.check("}") && !this.check("eof")) {
+          if (this.isKeyword("on")) {
+            const hs = this.parseOnHandlers();
+            for (const h of hs) {
+              h.priorityOrder = rank++;
+              state.onHandlers.push(h);
+            }
+          } else if (this.isKeyword("after") || this.isKeyword("every")) {
+            const tm = this.parseTimerHandler();
+            tm.priorityOrder = rank++;
+            state.timers.push(tm);
+          } else {
+            throw new ParseError(
+              `Unexpected token '${this.peek().value}' inside 'priority { ... }' block (expected 'on', 'after', or 'every')`,
+              this.peek().span,
+            );
+          }
+          this.skipSeps();
+        }
+        this.expect("}");
       } else if (this.isKeyword("on")) {
         state.onHandlers.push(...this.parseOnHandlers());
       } else if (this.isKeyword("after") || this.isKeyword("every")) {
@@ -3071,6 +3140,16 @@ class Parser {
         noFuelHoist: true,
         span: t.span,
       };
+    }
+
+    if (this.isKeyword("parallel") && this.isKeyword("for", 1)) {
+      this.advance();
+      this.advance();
+      const iterVar = this.expect("ident").value;
+      this.expectKeyword("in");
+      const iterable = this.parseExpr();
+      const body = this.parseBlock();
+      return { kind: "for", iterVar, iterable, body, isParallel: true, span: t.span };
     }
 
     if (this.isKeyword("for")) {

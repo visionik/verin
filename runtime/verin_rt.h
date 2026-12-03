@@ -560,6 +560,17 @@ VERIN_API VerinVal verin_pool_par_map(
   int32_t max_workers
 );
 
+typedef void (*VerinParForFn)(VerinRtHeader* parent_h, int64_t chunk_lo, int64_t chunk_hi, void* env);
+
+VERIN_API void verin_pool_par_for(
+  VerinRtHeader* parent_h,
+  int64_t lo,
+  int64_t hi,
+  VerinParForFn fn,
+  void* env,
+  int32_t max_workers
+);
+
 /* Runtime CPU feature detection & multi-version SIMD dispatch (#29) */
 #define VERIN_CPU_CAP_BASELINE   0u
 #define VERIN_CPU_CAP_AVX2       (1u << 0)

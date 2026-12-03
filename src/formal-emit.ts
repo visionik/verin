@@ -429,6 +429,20 @@ export function emitTlaPlus(checked: CheckedProgram, moduleName = "VerinSpec"): 
       const nextState = h.target?.state ?? findTransitionTarget(h.action) ?? st.name;
       lines.push(`${act} ==`);
       lines.push(`  /\\ state = "${st.name}"`);
+      if (h.priorityOrder !== undefined) {
+        // Occam PRI ALT strict priority: exclude higher-priority handlers' guards on the same event
+        for (const higher of st.onHandlers) {
+          if (
+            higher.priorityOrder !== undefined &&
+            higher.priorityOrder < h.priorityOrder &&
+            (higher.event === h.event || higher.event === "*") &&
+            higher.guard
+          ) {
+            const hEnv = tlaParamEnv(higher);
+            lines.push(`  /\\ ~(${exprToTla(higher.guard, stringVars, hEnv)})`);
+          }
+        }
+      }
       if (h.guard) lines.push(`  /\\ ${exprToTla(h.guard, stringVars, pEnv)}`);
       lines.push(`  /\\ state' = "${nextState}"`);
       emitTlaVarUpdates(lines, userVars.map((v) => v.name), h.action, stringVars, pEnv);

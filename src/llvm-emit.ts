@@ -8695,6 +8695,161 @@ class LlvmFnBuilder {
     return thunkSym;
   }
 
+  private isParForAllocFree(stmts: Stmt[], iterVar: string): boolean {
+    const pureMathFns = new Set(["abs", "min", "max", "floor", "ceil", "round", "sqrt", "sin", "cos", "tan", "exp", "log", "pow", "f32", "f64", "i32", "i64", "u32", "u8"]);
+    const checkE = (e: Expr): boolean => {
+      switch (e.kind) {
+        case "int":
+        case "float":
+        case "bool":
+        case "null":
+          return true;
+        case "ident":
+          if (e.name !== iterVar && this.localStackArrays.has(e.name)) return false;
+          if (this.hoistedStrParams.has(e.name)) return false;
+          return true;
+        case "unary":
+          return checkE(e.expr);
+        case "binary":
+          if (e.op === "+" && (this.isKnownStrExpr(e.left) || this.isKnownStrExpr(e.right))) return false;
+          return checkE(e.left) && checkE(e.right);
+        case "ternary":
+          return checkE(e.cond) && checkE(e.thenExpr) && checkE(e.elseExpr);
+        case "index":
+          return checkE(e.object) && e.index.kind !== "range" && checkE(e.index);
+        case "prop":
+          return checkE(e.object);
+        case "call": {
+          if (e.callee.kind === "ident" && pureMathFns.has(e.callee.name)) {
+            return e.args.every(checkE);
+          }
+          if (e.callee.kind === "prop" && e.callee.object.kind === "ident" && e.callee.object.name === "math" && pureMathFns.has(e.callee.prop)) {
+            return e.args.every(checkE);
+          }
+          return false;
+        }
+        default:
+          return false;
+      }
+    };
+    const checkS = (ss: Stmt[]): boolean => {
+      for (const s of ss) {
+        switch (s.kind) {
+          case "assign":
+            if (!checkE(s.value)) return false;
+            break;
+          case "var":
+            if (!checkE(s.decl.init)) return false;
+            break;
+          case "index_assign":
+            if (!checkE(s.target) || !checkE(s.index) || !checkE(s.value)) return false;
+            break;
+          case "prop_assign":
+            if (!checkE((s as any).target) || !checkE((s as any).value)) return false;
+            break;
+          case "if":
+            if (!checkE(s.cond) || !checkS(s.thenBranch) || !checkS(s.elseBranch)) return false;
+            break;
+          case "for":
+            if (s.isParallel || s.iterable.kind !== "range") return false;
+            if (!checkE(s.iterable.start) || !checkE(s.iterable.end) || !checkS(s.body)) return false;
+            break;
+          default:
+            return false;
+        }
+      }
+      return true;
+    };
+    return checkS(stmts);
+  }
+
+  private emitParForChunkThunk(stmt: Extract<Stmt, { kind: "for" }>): { thunkSym: string; envPtr: string } {
+    this.autoStructs.parThunks.used = true;
+    const capNames = Array.from(this.localSlots.keys()).filter(
+      (n) => n !== stmt.iterVar && !this.localStackArrays.has(n),
+    );
+    let envPtr = "null";
+    if (capNames.length > 0) {
+      const envArr = this.allocaSlot(`[${capNames.length} x i64]`, "pfenv_");
+      for (let i = 0; i < capNames.length; i++) {
+        const name = capNames[i]!;
+        const rawV = this.emitExpr({
+          kind: "ident",
+          name,
+          span: stmt.span,
+        });
+        const gep = this.fresh("pfenvp");
+        this.emit(`${gep} = getelementptr inbounds [${capNames.length} x i64], ptr ${envArr}, i32 0, i32 ${i}`);
+        this.emit(`store i64 ${rawV}, ptr ${gep}, align 8`);
+      }
+      envPtr = envArr;
+    }
+
+    const thunkId = this.autoStructs.parThunks.nextId++;
+    const thunkSym = `@verin_par_for_thunk_${thunkId}`;
+    const tb = new LlvmFnBuilder(
+      this.ir,
+      this.strings,
+      "void",
+      true,
+      this.userFnAbis,
+      this.autoStructs,
+      undefined,
+      this.scalarStructs,
+    );
+    tb.suppressFuelDepth = 1;
+
+    const thunkParams: Array<{ name: string; reg: string; abi?: "f64" | "i64" | "i1" | "val" }> = [];
+    for (let i = 0; i < capNames.length; i++) {
+      const name = capNames[i]!;
+      const gep = tb.fresh("pfcgep");
+      const val = tb.fresh("pfcval");
+      tb.emit(`${gep} = getelementptr inbounds i64, ptr %env, i32 ${i}`);
+      tb.emit(`${val} = load i64, ptr ${gep}, align 8`);
+      const origLoc = this.localSlots.get(name);
+      if (origLoc && origLoc.ty === "f64") {
+        const d = tb.fresh("pfcd");
+        tb.emit(`${d} = call double @verin_unbox_f64(i64 ${val})`);
+        thunkParams.push({ name, reg: d, abi: "f64" });
+      } else if (origLoc && origLoc.ty === "i64") {
+        const d = tb.fresh("pfcd");
+        const iv = tb.fresh("pfci");
+        tb.emit(`${d} = call double @verin_unbox_f64(i64 ${val})`);
+        tb.emit(`${iv} = fptosi double ${d} to i64`);
+        thunkParams.push({ name, reg: iv, abi: "i64" });
+      } else {
+        thunkParams.push({ name, reg: val, abi: "val" });
+      }
+    }
+    // Bind chunk bounds as local i64s and run a standard range loop inside the thunk
+    const loName = "__pf_lo";
+    const hiName = "__pf_hi";
+    thunkParams.push({ name: loName, reg: "%chunk_lo", abi: "i64" });
+    thunkParams.push({ name: hiName, reg: "%chunk_hi", abi: "i64" });
+    const innerFor: Extract<Stmt, { kind: "for" }> = {
+      ...stmt,
+      isParallel: false,
+      noFuelHoist: true,
+      iterable: {
+        kind: "range",
+        start: { kind: "ident", name: loName, span: stmt.span },
+        end: { kind: "ident", name: hiName, span: stmt.span },
+        inclusive: false,
+        span: stmt.span,
+      },
+    };
+    tb.bindLocals(thunkParams, [innerFor]);
+    // Propagate typed-array element type hints and SoA annotations after bindLocals for full LLVM vectorization
+    for (const [k, v] of this.localNumArrayElem) tb.localNumArrayElem.set(k, v);
+    for (const [k, v] of this.localSoaType) tb.localSoaType.set(k, v);
+    tb.emitStmt(innerFor);
+    if (!tb.isTerminated()) tb.emitTerm("ret void");
+    this.autoStructs.parThunks.fns.push(
+      tb.finish(`define internal void ${thunkSym}(ptr noalias %m, i64 %chunk_lo, i64 %chunk_hi, ptr %env)`),
+    );
+    return { thunkSym, envPtr };
+  }
+
   private emitConcurrentExpr(expr: Extract<Expr, { kind: "concurrent_expr" }>): string {
     if (expr.underContexts && expr.underContexts.length > 0) {
       return this.emitExpr({
@@ -13286,6 +13441,34 @@ class LlvmFnBuilder {
           const idxSlot = this.allocaSlot("i32", "fi_");
           const s = this.emitI32Expr(stmt.iterable.start);
           const e = this.emitI32Expr(stmt.iterable.end);
+          if (
+            stmt.isParallel &&
+            this.ir.mode === "fast" &&
+            this.suppressFuelDepth === 0 &&
+            this.isParForAllocFree(stmt.body, stmt.iterVar)
+          ) {
+            const hiExcl = stmt.iterable.inclusive
+              ? (() => {
+                  const r = this.fresh("pfhi");
+                  this.emit(`${r} = add nsw i32 ${e}, 1`);
+                  return r;
+                })()
+              : e;
+            if (this.ir.fuelMetering !== "off") {
+              const span = this.fresh("pfspan");
+              this.emit(`${span} = sub i32 ${hiExcl}, ${s}`);
+              this.emitFuelDyn(span, false);
+            }
+            const lo64 = this.fresh("pflo64");
+            const hi64 = this.fresh("pfhi64");
+            this.emit(`${lo64} = sext i32 ${s} to i64`);
+            this.emit(`${hi64} = sext i32 ${hiExcl} to i64`);
+            const { thunkSym, envPtr } = this.emitParForChunkThunk(stmt);
+            this.emit(
+              `call void @verin_pool_par_for(ptr %m, i64 ${lo64}, i64 ${hi64}, ptr ${thunkSym}, ptr ${envPtr}, i32 0)`,
+            );
+            return;
+          }
           let suppressBodyFuel = false;
           if (this.ir.mode === "fast" && this.ir.fuelMetering !== "off" && !stmt.noFuelHoist && !this.hoistedFuelLoops.has(stmt) && this.suppressFuelDepth === 0) {
             let innerExtra = 0;
@@ -16640,6 +16823,7 @@ entry:
           `declare i64 @verin_pool_parallel(ptr, i64, ptr, i32, ptr, i32, i32)`,
           `declare i64 @verin_pool_race(ptr, i64, ptr, i32, ptr, i32, i32)`,
           `declare i64 @verin_pool_par_map(ptr, i64, ptr, i32, i64, ptr, ptr, i32)`,
+          `declare void @verin_pool_par_for(ptr, i64, i64, ptr, ptr, i32)`,
         ]
       : []),
     ...(mvGlobalsOut.length > 0

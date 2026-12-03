@@ -440,10 +440,18 @@ export interface FlowSupervisePolicy {
   span: Span;
 }
 
+export interface FlowPlacementDecl {
+  node: string;
+  target: "cpu" | "pool" | "gpu";
+  deviceOrWorkers: number;
+  span: Span;
+}
+
 export interface FlowDecl {
   name: string;
   params?: FlowParamDecl[];
   supervise?: FlowSupervisePolicy;
+  placements?: FlowPlacementDecl[];
   nodes: FlowNodeDecl[];
   wires: FlowEdgeDecl[];
   span: Span;
@@ -515,6 +523,7 @@ export interface OnHandler {
   underContexts?: PolicyRef[];
   action: Stmt[];
   target?: TransitionTarget;
+  priorityOrder?: number;
   span: Span;
 }
 
@@ -530,6 +539,7 @@ export interface TimerHandler {
   guard?: Expr;
   action: Stmt[];
   target?: TransitionTarget;
+  priorityOrder?: number;
   span: Span;
 }
 
@@ -564,7 +574,7 @@ export type Stmt =
       span: Span;
     }
   | { kind: "until"; cond: Expr; span: Span }
-  | { kind: "emit"; port: string; args: Expr[]; span: Span }
+  | { kind: "emit"; port: string; args: Expr[]; moveArgIndices?: number[]; span: Span }
   | { kind: "raise"; event: string; args: Expr[]; span: Span }
   | { kind: "postpone"; span: Span }
   | { kind: "assert"; cond: Expr; message?: Expr; span: Span }
@@ -577,7 +587,7 @@ export type Stmt =
   | { kind: "break"; span: Span }
   | { kind: "continue"; span: Span }
   | { kind: "if"; cond: Expr; thenBranch: Stmt[]; elseBranch: Stmt[]; span: Span }
-  | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; noFuelHoist?: boolean; span: Span }
+  | { kind: "for"; iterVar: string; iterable: Expr; body: Stmt[]; isParallel?: boolean; noFuelHoist?: boolean; span: Span }
   | { kind: "with_scope"; target: Expr; body: Stmt[]; span: Span }
   | { kind: "struct_inv_check"; structName: string; index: number; cond: Expr; span: Span }
   | { kind: "expr"; expr: Expr; span: Span };

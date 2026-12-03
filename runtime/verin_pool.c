@@ -487,3 +487,77 @@ VERIN_API VerinVal verin_pool_par_map(
   free(ok_flags);
   return out;
 }
+
+typedef struct {
+  VerinRtHeader* parent_h;
+  VerinParForFn fn;
+  int64_t lo;
+  int64_t hi;
+  void* env;
+} ParForTask;
+
+static void* par_for_worker(void* arg) {
+  ParForTask* t = (ParForTask*)arg;
+  if (t && t->fn && t->hi > t->lo) {
+    t->fn(t->parent_h, t->lo, t->hi, t->env);
+  }
+  return NULL;
+}
+
+VERIN_API void verin_pool_par_for(
+  VerinRtHeader* parent_h,
+  int64_t lo,
+  int64_t hi,
+  VerinParForFn fn,
+  void* env,
+  int32_t max_workers
+) {
+  if (!fn || hi <= lo) return;
+  int64_t total = hi - lo;
+  if (total < 64 || max_workers == 1) {
+    fn(parent_h, lo, hi, env);
+    return;
+  }
+  long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+  int32_t nw = max_workers > 0 ? max_workers : (ncpu > 0 ? (int32_t)ncpu : 4);
+  if (nw > 16) nw = 16;
+  if ((int64_t)nw > total / 32) nw = (int32_t)(total / 32);
+  if (nw <= 1) {
+    fn(parent_h, lo, hi, env);
+    return;
+  }
+
+  pthread_t tids[16];
+  ParForTask tasks[16];
+  int64_t base_chunk = total / nw;
+  int64_t rem = total % nw;
+  int64_t cur = lo;
+  for (int32_t i = 0; i < nw; i++) {
+    int64_t sz = base_chunk + (i < rem ? 1 : 0);
+    tasks[i].parent_h = parent_h;
+    tasks[i].fn = fn;
+    tasks[i].lo = cur;
+    tasks[i].hi = cur + sz;
+    tasks[i].env = env;
+    cur += sz;
+  }
+
+  int32_t spawned = 0;
+  for (int32_t i = 1; i < nw; i++) {
+    if (pthread_create(&tids[i], NULL, par_for_worker, &tasks[i]) == 0) {
+      spawned++;
+    } else {
+      /* Fallback: execute chunk inline if thread creation fails */
+      tasks[i].fn(parent_h, tasks[i].lo, tasks[i].hi, tasks[i].env);
+      tasks[i].hi = tasks[i].lo;
+    }
+  }
+  /* Execute chunk 0 on calling thread */
+  tasks[0].fn(parent_h, tasks[0].lo, tasks[0].hi, tasks[0].env);
+  for (int32_t i = 1; i < nw; i++) {
+    if (tasks[i].hi > tasks[i].lo) {
+      pthread_join(tids[i], NULL);
+    }
+  }
+  (void)spawned;
+}

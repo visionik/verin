@@ -1,5 +1,5 @@
 import { availableParallelism } from "node:os";
-import type { Expr, FlowDecl, FlowEdgeDecl, FlowNodeDecl, NodeCapAttenuation, Program, SemanticEdgeVerb, SuperviseEscalate, SuperviseStrategy } from "./ast.ts";
+import type { Expr, FlowDecl, FlowEdgeDecl, FlowNodeDecl, FlowPlacementDecl, NodeCapAttenuation, Program, SemanticEdgeVerb, SuperviseEscalate, SuperviseStrategy } from "./ast.ts";
 import { check, lowerNodeCapAttenuation, type Diagnostic } from "./checker.ts";
 import { checkMachineContract, expandTraits } from "./compose.ts";
 import { buildPolicyTable, type PolicyTable } from "./policy.ts";
@@ -112,6 +112,8 @@ export interface FlowRunResult {
   >;
   trace: FlowTraceEntry[];
   droppedPackets: number;
+  zeroCopyTransfers?: number;
+  placements?: Record<string, { target: "cpu" | "pool" | "gpu"; index: number }>;
   mermaid: string;
 }
 
@@ -165,11 +167,15 @@ export function flowToMermaid(flow: FlowDecl): string {
     const s = flow.supervise;
     lines.push(`  %% supervise: strategy=${s.strategy} maxRestarts=${s.maxRestarts} window=${s.windowMs}ms onEscalate=${s.onEscalate}`);
   }
+  const placeByNode = new Map<string, FlowPlacementDecl>();
+  for (const pl of flow.placements ?? []) placeByNode.set(pl.node, pl);
   for (const n of flow.nodes) {
+    const pl = placeByNode.get(n.name);
+    const plBadge = pl ? ` @${pl.target}(${pl.deviceOrWorkers})` : "";
     const label =
       n.replicas === "auto" || n.replicas > 1
-        ? `${n.name}["${n.name}: ${n.machine} x${n.replicas}"]`
-        : `${n.name}["${n.name}: ${n.machine}"]`;
+        ? `${n.name}["${n.name}: ${n.machine} x${n.replicas}${plBadge}"]`
+        : `${n.name}["${n.name}: ${n.machine}${plBadge}"]`;
     lines.push(`  ${label}`);
   }
   for (const w of flow.wires) {
@@ -203,9 +209,11 @@ export function flowToMermaid(flow: FlowDecl): string {
 export class FlowRunner {
   readonly flow: FlowDecl;
   readonly nodes = new Map<string, FlowNodeRuntime>();
+  readonly nodePlacements = new Map<string, FlowPlacementDecl>();
   readonly queues: FlowQueue[] = [];
   readonly trace: FlowTraceEntry[] = [];
   readonly supervisionLog: FlowSupervisionEvent[] = [];
+  zeroCopyTransfers = 0;
   halted = false;
   draining = false;
   private restartTimestamps: number[] = [];
@@ -253,6 +261,9 @@ export class FlowRunner {
     }
     const flow: FlowDecl = { ...rawFlow, nodes: [...paramNodes, ...rawFlow.nodes] };
     this.flow = flow;
+    for (const pl of flow.placements ?? []) {
+      this.nodePlacements.set(pl.node, pl);
+    }
 
     const edgeDefs = new Map(program.edges.map((e) => [e.name, e.config]));
     const policyTable = buildPolicyTable(program);
@@ -363,7 +374,7 @@ export class FlowRunner {
             fromNode: w.from.node,
             fromPort: w.from.port ?? "*",
             toNode: t.node,
-            toPort: t.port ?? w.from.port ?? "msg",
+            toPort: t.port ?? w.from.port ?? "",
             verb: w.verb,
             cap: Number(cfg.cap ?? 64),
             overflow: (cfg.overflow as FlowQueue["overflow"]) ?? (w.verb === "informs" ? "drop_oldest" : "block"),
@@ -509,7 +520,9 @@ export class FlowRunner {
           if (w.verb === "feeds" || w.verb === "informs" || w.verb === "exchanges") {
             const q = this.queues.find((x) => x.wireIndex === wireIdx && x.toNode === t.node);
             if (!q) continue;
-            const packet: StepEvent = { name: q.toPort, args: em.args };
+            // Zero-copy direct handoff of emitted arguments without cloning when single-target
+            if (w.targets.length === 1 && em.args.length > 0) this.zeroCopyTransfers++;
+            const packet: StepEvent = { name: q.toPort || em.port, args: em.args };
             if (q.items.length >= q.cap) {
               if (q.overflow === "drop_oldest") {
                 q.items.shift();
@@ -597,6 +610,10 @@ export class FlowRunner {
         restarts: rt.restarts,
       };
     }
+    const placementsOut: Record<string, { target: "cpu" | "pool" | "gpu"; index: number }> = {};
+    for (const [k, pl] of this.nodePlacements) {
+      placementsOut[k] = { target: pl.target, index: pl.deviceOrWorkers };
+    }
     return {
       flowName: this.flow.name,
       ...(this.halted ? { halted: true } : {}),
@@ -605,6 +622,8 @@ export class FlowRunner {
       nodes: nodesOut,
       trace: this.trace,
       droppedPackets: this.queues.reduce((sum, q) => sum + q.dropped, 0),
+      ...(this.zeroCopyTransfers > 0 ? { zeroCopyTransfers: this.zeroCopyTransfers } : {}),
+      ...(Object.keys(placementsOut).length > 0 ? { placements: placementsOut } : {}),
       mermaid: flowToMermaid(this.flow),
     };
   }

@@ -165,6 +165,7 @@ const KNOWN_CAPABILITIES = new Set([
   "sql",
   "clock",
   "rand",
+  "gpu",
 ]);
 const WRITE_OPS = new Set([
   "fs.write",
@@ -1073,6 +1074,512 @@ export function check(rawProgram: Program): CheckedProgram {
     }
   };
 
+  // Occam-inspired compile-time disjointness proof for `parallel for i in lo..hi { ... }`.
+  // Proves every iteration writes to a disjoint index of any outer buffer and mutates no outer scalars or durable state.
+  const checkParallelForDisjoint = (
+    stmt: Extract<Stmt, { kind: "for" }>,
+    outerVars: Set<string>,
+  ) => {
+    if (stmt.iterable.kind !== "range") {
+      diagnostics.push({
+        severity: "error",
+        message: `'parallel for' requires a numeric range iterable (e.g. 'parallel for ${stmt.iterVar} in 0..n')`,
+        span: stmt.span,
+      });
+      return;
+    }
+    const iterVar = stmt.iterVar;
+    const loopLocals = new Set<string>([iterVar]);
+    // Track bounded inner loop vars: varName -> upperBound (when `for j in 0..K` with constant integer K > 0)
+    const innerBound = new Map<string, number>();
+    // Track per-buffer write affine pattern to detect conflicting shifts like `a[i] = ...; a[i + 1] = ...`
+    // Pattern key:
+    //   stride=1 => `s1:<shiftKey>` (all writes to same buf must share identical shiftKey)
+    //   stride=K => `sK:<K>` (each write must have offset in [0, K-1])
+    const bufWritePattern = new Map<string, string>();
+
+    const exprKey = (e: Expr): string | null => {
+      if (e.kind === "int") return String(e.value);
+      if (e.kind === "ident") return loopLocals.has(e.name) ? null : e.name;
+      if (e.kind === "unary" && e.op === "-") {
+        const inner = exprKey(e.expr);
+        return inner ? `(-${inner})` : null;
+      }
+      if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
+        const lk = exprKey(e.left);
+        const rk = exprKey(e.right);
+        return lk && rk ? `(${lk}${e.op}${rk})` : null;
+      }
+      return null;
+    };
+
+    const isIterVar = (e: Expr): boolean => e.kind === "ident" && e.name === iterVar;
+
+    // Classify an index expression relative to `iterVar`.
+    // Returns a disjointness pattern key if provably injective across distinct `iterVar` values, or null.
+    const classifyDisjointIndex = (idx: Expr): string | null => {
+      if (isIterVar(idx)) return "s1:0";
+      if (idx.kind === "binary" && (idx.op === "+" || idx.op === "-")) {
+        // i + C, C + i, i - C (where C is loop-invariant)
+        if (isIterVar(idx.left)) {
+          const rk = exprKey(idx.right);
+          if (rk !== null) return `s1:${idx.op}${rk}`;
+        }
+        if (idx.op === "+" && isIterVar(idx.right)) {
+          const lk = exprKey(idx.left);
+          if (lk !== null) return `s1:+${lk}`;
+        }
+        // (i * K) + off or (K * i) + off where K > 0 integer constant and 0 <= off < K
+        const checkTiled = (mulSide: Expr, offSide: Expr): string | null => {
+          if (mulSide.kind !== "binary" || mulSide.op !== "*") return null;
+          let stride: number | null = null;
+          if (isIterVar(mulSide.left) && mulSide.right.kind === "int" && Number.isInteger(mulSide.right.value) && mulSide.right.value > 0) {
+            stride = mulSide.right.value;
+          } else if (isIterVar(mulSide.right) && mulSide.left.kind === "int" && Number.isInteger(mulSide.left.value) && mulSide.left.value > 0) {
+            stride = mulSide.left.value;
+          }
+          if (stride === null) return null;
+          if (offSide.kind === "int" && Number.isInteger(offSide.value) && offSide.value >= 0 && offSide.value < stride) {
+            return `sK:${stride}`;
+          }
+          if (offSide.kind === "ident") {
+            const bnd = innerBound.get(offSide.name);
+            if (bnd !== undefined && bnd <= stride) return `sK:${stride}`;
+          }
+          return null;
+        };
+        if (idx.op === "+") {
+          const t1 = checkTiled(idx.left, idx.right);
+          if (t1) return t1;
+          const t2 = checkTiled(idx.right, idx.left);
+          if (t2) return t2;
+        }
+      }
+      if (idx.kind === "binary" && idx.op === "*") {
+        // i * K or K * i where K > 0 integer constant (offset 0)
+        if (isIterVar(idx.left) && idx.right.kind === "int" && Number.isInteger(idx.right.value) && idx.right.value > 0) {
+          return `sK:${idx.right.value}`;
+        }
+        if (isIterVar(idx.right) && idx.left.kind === "int" && Number.isInteger(idx.left.value) && idx.left.value > 0) {
+          return `sK:${idx.left.value}`;
+        }
+      }
+      return null;
+    };
+
+    const checkParExpr = (e: Expr, locals: Set<string>): void => {
+      switch (e.kind) {
+        case "call": {
+          if (e.callee.kind === "ident") {
+            const cname = e.callee.name;
+            const mutReason = fnMutatesDurable.get(cname);
+            if (mutReason) {
+              diagnostics.push({
+                severity: "error",
+                message: `Data race in 'parallel for': call to '${cname}' ${mutReason}`,
+                span: e.span,
+              });
+            }
+            const decl = fnByName.get(cname);
+            if (decl) {
+              for (let pi = 0; pi < decl.params.length && pi < e.args.length; pi++) {
+                if (decl.params[pi]?.isVar) {
+                  const r = rootIdentOf(e.args[pi]!);
+                  if (r && !locals.has(r) && outerVars.has(r)) {
+                    diagnostics.push({
+                      severity: "error",
+                      message: `Data race in 'parallel for': cannot pass outer variable '${r}' to 'var' parameter '${decl.params[pi]!.name}' of '${cname}'`,
+                      span: e.args[pi]!.span,
+                    });
+                  }
+                }
+              }
+            }
+          } else if (e.callee.kind === "prop") {
+            if (MUTATING_METHODS.has(e.callee.prop)) {
+              const r = rootIdentOf(e.callee.object);
+              if (r && !locals.has(r) && outerVars.has(r)) {
+                diagnostics.push({
+                  severity: "error",
+                  message: `Data race in 'parallel for': cannot call mutating method '.${e.callee.prop}(...)' on outer variable '${r}'`,
+                  span: e.span,
+                });
+              }
+            }
+            checkParExpr(e.callee.object, locals);
+          } else {
+            checkParExpr(e.callee, locals);
+          }
+          for (const a of e.args) checkParExpr(a, locals);
+          for (const na of e.namedArgs) checkParExpr(na.value, locals);
+          return;
+        }
+        case "binary":
+          checkParExpr(e.left, locals);
+          checkParExpr(e.right, locals);
+          return;
+        case "unary":
+          checkParExpr(e.expr, locals);
+          return;
+        case "ternary":
+          checkParExpr(e.cond, locals);
+          checkParExpr(e.thenExpr, locals);
+          checkParExpr(e.elseExpr, locals);
+          return;
+        case "prop":
+          checkParExpr(e.object, locals);
+          return;
+        case "index":
+          checkParExpr(e.object, locals);
+          if (e.index.kind === "range") {
+            checkParExpr(e.index.start, locals);
+            checkParExpr(e.index.end, locals);
+          } else {
+            checkParExpr(e.index, locals);
+          }
+          return;
+        case "list":
+        case "tuple":
+          for (const it of e.items) checkParExpr(it, locals);
+          return;
+        case "record":
+        case "struct_lit":
+          for (const en of e.entries) checkParExpr(en.value, locals);
+          return;
+        case "struct_with":
+          checkParExpr(e.base, locals);
+          for (const en of e.entries) checkParExpr(en.value, locals);
+          return;
+        case "string":
+          for (const p of e.parts) if (p.kind === "expr") checkParExpr(p.expr, locals);
+          return;
+        case "pipe":
+          checkParExpr(e.left, locals);
+          if (e.stage.kind === "verb") {
+            for (const a of e.stage.args) checkParExpr(a, locals);
+            for (const na of e.stage.namedArgs) checkParExpr(na.value, locals);
+          }
+          return;
+        default:
+          return;
+      }
+    };
+
+    const recordDisjointWrite = (bufKey: string, idx: Expr, span: Span) => {
+      const pat = classifyDisjointIndex(idx);
+      if (!pat) {
+        diagnostics.push({
+          severity: "error",
+          message: `Data race in 'parallel for': write to outer buffer '${bufKey}' is not provably disjoint by loop index '${iterVar}' (use '${iterVar}', '${iterVar} + C', or '${iterVar} * K + offset')`,
+          span,
+        });
+        return;
+      }
+      const prev = bufWritePattern.get(bufKey);
+      if (prev && prev !== pat) {
+        diagnostics.push({
+          severity: "error",
+          message: `Data race in 'parallel for': conflicting write index patterns on outer buffer '${bufKey}' ('${prev}' vs '${pat}') may alias across iterations`,
+          span,
+        });
+      } else {
+        bufWritePattern.set(bufKey, pat);
+      }
+    };
+
+    const walkParStmts = (ss: Stmt[], locals: Set<string>): void => {
+      for (const s of ss) {
+        switch (s.kind) {
+          case "break":
+          case "return":
+          case "transition":
+          case "rollback":
+            diagnostics.push({
+              severity: "error",
+              message: `'${s.kind}' is not allowed inside 'parallel for'`,
+              span: s.span,
+            });
+            break;
+          case "var":
+            checkParExpr(s.decl.init, locals);
+            locals.add(s.decl.name);
+            break;
+          case "assign":
+            checkParExpr(s.value, locals);
+            if (!locals.has(s.name)) {
+              if (outerVars.has(s.name)) {
+                diagnostics.push({
+                  severity: "error",
+                  message: `Data race in 'parallel for': cannot mutate outer variable '${s.name}' (disjoint buffer writes only)`,
+                  span: s.span,
+                });
+              } else {
+                // First assignment introduces a loop-body local
+                locals.add(s.name);
+              }
+            }
+            break;
+          case "index_assign": {
+            checkParExpr(s.index, locals);
+            checkParExpr(s.value, locals);
+            const root = rootIdentOf(s.target);
+            if (root && !locals.has(root) && outerVars.has(root)) {
+              const bufKey =
+                s.target.kind === "prop" && s.target.object.kind === "ident"
+                  ? `${s.target.object.name}.${s.target.prop}`
+                  : root;
+              recordDisjointWrite(bufKey, s.index, s.span);
+            }
+            break;
+          }
+          case "prop_assign": {
+            const anyS = s as any;
+            checkParExpr(anyS.value, locals);
+            // Allow SoA/AoS element field write `arr[i].field = ...` if `arr` is indexed disjointly by `iterVar`
+            if (anyS.target.kind === "index") {
+              checkParExpr(anyS.target.index, locals);
+              const root = rootIdentOf(anyS.target.object);
+              if (root && !locals.has(root) && outerVars.has(root)) {
+                recordDisjointWrite(`${root}.${anyS.prop}`, anyS.target.index, s.span);
+              }
+            } else {
+              const root = rootIdentOf(anyS.target);
+              if (root && !locals.has(root) && outerVars.has(root)) {
+                diagnostics.push({
+                  severity: "error",
+                  message: `Data race in 'parallel for': cannot mutate property '${anyS.prop}' of outer variable '${root}'`,
+                  span: s.span,
+                });
+              }
+            }
+            break;
+          }
+          case "if":
+            checkParExpr(s.cond, locals);
+            walkParStmts(s.thenBranch, new Set(locals));
+            walkParStmts(s.elseBranch, new Set(locals));
+            break;
+          case "for": {
+            checkParExpr(s.iterable, locals);
+            const innerLocals = new Set(locals);
+            innerLocals.add(s.iterVar);
+            let addedBound = false;
+            if (
+              s.iterable.kind === "range" &&
+              !s.iterable.inclusive &&
+              s.iterable.start.kind === "int" &&
+              s.iterable.start.value === 0 &&
+              s.iterable.end.kind === "int" &&
+              Number.isInteger(s.iterable.end.value) &&
+              s.iterable.end.value > 0
+            ) {
+              innerBound.set(s.iterVar, s.iterable.end.value);
+              addedBound = true;
+            }
+            walkParStmts(s.body, innerLocals);
+            if (addedBound) innerBound.delete(s.iterVar);
+            break;
+          }
+          case "while": {
+            const anyS = s as any;
+            checkParExpr(anyS.cond, locals);
+            walkParStmts(anyS.body, new Set(locals));
+            break;
+          }
+          case "match_stmt": {
+            const anyS = s as any;
+            checkParExpr(anyS.subject, locals);
+            for (const arm of anyS.arms) {
+              if (arm.guard) checkParExpr(arm.guard, locals);
+              walkParStmts(arm.body, new Set(locals));
+            }
+            break;
+          }
+          case "expr":
+            checkParExpr(s.expr, locals);
+            break;
+          case "emit":
+            diagnostics.push({
+              severity: "error",
+              message: `'emit' is not allowed inside 'parallel for'`,
+              span: s.span,
+            });
+            break;
+          default:
+            break;
+        }
+      }
+    };
+
+    walkParStmts(stmt.body, loopLocals);
+  };
+
+  // Static backward liveness pass for zero-copy `emit` ownership transfer:
+  // If a local non-durable variable is passed to `emit port(buf)` and never read afterward,
+  // record its argument index in `stmt.moveArgIndices` so runtimes/FlowRunner transfer ownership without cloning.
+  const markZeroCopyEmits = (stmts: Stmt[]): void => {
+    const collectExprReads = (e: Expr, out: Set<string>): void => {
+      switch (e.kind) {
+        case "ident": out.add(e.name); return;
+        case "binary": collectExprReads(e.left, out); collectExprReads(e.right, out); return;
+        case "unary": collectExprReads(e.expr, out); return;
+        case "ternary": collectExprReads(e.cond, out); collectExprReads(e.thenExpr, out); collectExprReads(e.elseExpr, out); return;
+        case "prop": collectExprReads(e.object, out); return;
+        case "index":
+          collectExprReads(e.object, out);
+          if (e.index.kind === "range") { collectExprReads(e.index.start, out); collectExprReads(e.index.end, out); }
+          else collectExprReads(e.index, out);
+          return;
+        case "call":
+          collectExprReads(e.callee, out);
+          for (const a of e.args) collectExprReads(a, out);
+          for (const na of e.namedArgs) collectExprReads(na.value, out);
+          return;
+        case "list":
+        case "tuple":
+          for (const it of e.items) collectExprReads(it, out);
+          return;
+        case "record":
+        case "struct_lit":
+          for (const en of e.entries) collectExprReads(en.value, out);
+          return;
+        case "struct_with":
+          collectExprReads(e.base, out);
+          for (const en of e.entries) collectExprReads(en.value, out);
+          return;
+        case "string":
+          for (const p of e.parts) if (p.kind === "expr") collectExprReads(p.expr, out);
+          return;
+        case "pipe":
+          collectExprReads(e.left, out);
+          if (e.stage.kind === "verb") {
+            for (const a of e.stage.args) collectExprReads(a, out);
+            for (const na of e.stage.namedArgs) collectExprReads(na.value, out);
+          } else if (e.stage.kind === "lambda") {
+            collectExprReads(e.stage.body, out);
+          }
+          return;
+        case "lambda":
+          collectExprReads(e.body, out);
+          return;
+        case "range":
+          collectExprReads(e.start, out);
+          collectExprReads(e.end, out);
+          return;
+        case "typed_array":
+          if (e.sizeExpr) collectExprReads(e.sizeExpr, out);
+          if (e.fillExpr) collectExprReads(e.fillExpr, out);
+          if (e.capExpr) collectExprReads(e.capExpr, out);
+          return;
+        default:
+          return;
+      }
+    };
+
+    const analyzeBlock = (ss: Stmt[], liveAfter: Set<string>): Set<string> => {
+      const live = new Set(liveAfter);
+      for (let i = ss.length - 1; i >= 0; i--) {
+        const s = ss[i]!;
+        switch (s.kind) {
+          case "emit": {
+            const moveIdxs: number[] = [];
+            const seenInThisEmit = new Set<string>();
+            for (let ai = 0; ai < s.args.length; ai++) {
+              const a = s.args[ai]!;
+              if (
+                a.kind === "ident" &&
+                !outerDurableVars.has(a.name) &&
+                !live.has(a.name) &&
+                !seenInThisEmit.has(a.name)
+              ) {
+                // Check if any OTHER argument in the same emit also reads `a.name`
+                let usedInOtherArg = false;
+                for (let aj = 0; aj < s.args.length; aj++) {
+                  if (aj === ai) continue;
+                  const r = new Set<string>();
+                  collectExprReads(s.args[aj]!, r);
+                  if (r.has(a.name)) { usedInOtherArg = true; break; }
+                }
+                if (!usedInOtherArg) {
+                  moveIdxs.push(ai);
+                  seenInThisEmit.add(a.name);
+                }
+              }
+            }
+            if (moveIdxs.length > 0) s.moveArgIndices = moveIdxs;
+            for (const a of s.args) collectExprReads(a, live);
+            break;
+          }
+          case "assign":
+            if (s.op === "=") live.delete(s.name);
+            else live.add(s.name);
+            collectExprReads(s.value, live);
+            break;
+          case "var":
+            live.delete(s.decl.name);
+            collectExprReads(s.decl.init, live);
+            break;
+          case "index_assign":
+            collectExprReads(s.target, live);
+            collectExprReads(s.index, live);
+            collectExprReads(s.value, live);
+            break;
+          case "prop_assign":
+            collectExprReads((s as any).target, live);
+            collectExprReads((s as any).value, live);
+            break;
+          case "if": {
+            const lThen = analyzeBlock(s.thenBranch, live);
+            const lElse = analyzeBlock(s.elseBranch, live);
+            live.clear();
+            for (const v of lThen) live.add(v);
+            for (const v of lElse) live.add(v);
+            collectExprReads(s.cond, live);
+            break;
+          }
+          case "for": {
+            // Variables read in loop body are live across iterations!
+            const bodyReads = new Set<string>();
+            analyzeBlock(s.body, new Set(live));
+            const collectAll = (list: Stmt[]) => {
+              for (const x of list) {
+                if (x.kind === "expr") collectExprReads(x.expr, bodyReads);
+                else if (x.kind === "assign") { collectExprReads(x.value, bodyReads); if (x.op !== "=") bodyReads.add(x.name); }
+                else if (x.kind === "emit") for (const a of x.args) collectExprReads(a, bodyReads);
+                else if (x.kind === "if") { collectExprReads(x.cond, bodyReads); collectAll(x.thenBranch); collectAll(x.elseBranch); }
+              }
+            };
+            collectAll(s.body);
+            const loopLive = new Set([...live, ...bodyReads]);
+            const afterBody = analyzeBlock(s.body, loopLive);
+            for (const v of afterBody) live.add(v);
+            live.delete(s.iterVar);
+            collectExprReads(s.iterable, live);
+            break;
+          }
+          case "return":
+            if (s.value) collectExprReads(s.value, live);
+            break;
+          case "transition":
+            for (const a of s.target.args) collectExprReads(a, live);
+            break;
+          case "expr":
+            collectExprReads(s.expr, live);
+            break;
+          case "assert":
+            collectExprReads(s.cond, live);
+            if (s.message) collectExprReads(s.message, live);
+            break;
+          default:
+            break;
+        }
+      }
+      return live;
+    };
+
+    analyzeBlock(stmts, new Set());
+  };
+
   const declaredFnNames = new Set<string>([
     ...effectiveProgram.fns.map((f) => f.name),
     ...(effectiveProgram.hostFns ?? []).map((h) => h.name),
@@ -1492,6 +1999,9 @@ export function check(rawProgram: Program): CheckedProgram {
         return;
       case "for":
         checkExpr(stmt.iterable, fromState);
+        if (stmt.isParallel) {
+          checkParallelForDisjoint(stmt, new Set([...activeLocals, ...outerDurableVars]));
+        }
         withLocalScope([stmt.iterVar], () => {
           for (const s of stmt.body) checkStmt(fromState, s);
         });
@@ -1556,6 +2066,7 @@ export function check(rawProgram: Program): CheckedProgram {
     }
     withLocalScope(fn.params.map((p) => p.name), () => {
       for (const s of fn.body) checkStmt("", s);
+      markZeroCopyEmits(fn.body);
     });
   }
 
@@ -1610,8 +2121,11 @@ export function check(rawProgram: Program): CheckedProgram {
     stateHasTransitionOrReturn = false;
     for (const v of st.vars) checkExpr(v.init);
     for (const s of st.entry) checkStmt(st.name, s);
+    markZeroCopyEmits(st.entry);
     for (const s of st.body) checkStmt(st.name, s);
+    markZeroCopyEmits(st.body);
     for (const s of st.exit) checkStmt(st.name, s);
+    markZeroCopyEmits(st.exit);
 
     const handledEvents = new Set<string>();
     for (const h of st.onHandlers) {
@@ -1620,6 +2134,7 @@ export function check(rawProgram: Program): CheckedProgram {
       withLocalScope(h.params, () => {
         if (h.guard) checkExpr(h.guard);
         for (const s of h.action) checkStmt(st.name, s);
+        markZeroCopyEmits(h.action);
         if (h.target) {
           stateHasTransitionOrReturn = true;
           checkTransition(st.name, h.target);
@@ -1631,6 +2146,7 @@ export function check(rawProgram: Program): CheckedProgram {
       ensureEvent(`__timer_${st.name}_${idx}__`);
       if (tm.guard) checkExpr(tm.guard);
       for (const s of tm.action) checkStmt(st.name, s);
+      markZeroCopyEmits(tm.action);
       if (tm.target) {
         stateHasTransitionOrReturn = true;
         checkTransition(st.name, tm.target);
@@ -3148,6 +3664,49 @@ function checkFlow(
         message: `supervise strategy 'restForOne' on single-node flow '${flow.name}' is equivalent to 'oneForOne'`,
         span: sup.span,
       });
+    }
+  }
+
+  // Static validation of occam `place { Node -> cpu(0) | pool(4) | gpu(0) }` hardware placement
+  if (flow.placements && flow.placements.length > 0) {
+    const placedNodes = new Set<string>();
+    const progHasGpuCap = prog.uses.includes("gpu");
+    for (const pl of flow.placements) {
+      if (!nodeNames.has(pl.node)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Unknown flow node '${pl.node}' in 'place' block of flow '${flow.name}'`,
+          span: pl.span,
+        });
+      }
+      if (placedNodes.has(pl.node)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Duplicate 'place' target for node '${pl.node}' in flow '${flow.name}'`,
+          span: pl.span,
+        });
+      }
+      placedNodes.add(pl.node);
+      if (pl.target === "pool" && (!Number.isInteger(pl.deviceOrWorkers) || pl.deviceOrWorkers < 1)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Invalid placement 'pool(${pl.deviceOrWorkers})' for node '${pl.node}': pool size must be >= 1`,
+          span: pl.span,
+        });
+      } else if ((pl.target === "cpu" || pl.target === "gpu") && (!Number.isInteger(pl.deviceOrWorkers) || pl.deviceOrWorkers < 0)) {
+        diagnostics.push({
+          severity: "error",
+          message: `Invalid placement '${pl.target}(${pl.deviceOrWorkers})' for node '${pl.node}': device index must be >= 0`,
+          span: pl.span,
+        });
+      }
+      if (pl.target === "gpu" && !progHasGpuCap) {
+        diagnostics.push({
+          severity: "error",
+          message: `Placement '${pl.node} -> gpu(${pl.deviceOrWorkers})' in flow '${flow.name}' requires capability 'use gpu'`,
+          span: pl.span,
+        });
+      }
     }
   }
 }
