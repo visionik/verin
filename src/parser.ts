@@ -172,10 +172,10 @@ class Parser {
     for (let i = 0; i + 1 < tokens.length; i++) {
       const kw = tokens[i]!;
       const nm = tokens[i + 1]!;
-      if (kw.kind === "ident" && (kw.value === "struct" || kw.value === "enum") && nm.kind === "ident") {
+      if (kw.kind === "ident" && (kw.value === "struct" || kw.value === "object" || kw.value === "enum") && nm.kind === "ident") {
         if (tokens[i + 2]?.kind === "[") {
           this.parsedGenericTypeNames.add(nm.value);
-        } else if (kw.value === "struct") {
+        } else if (kw.value === "struct" || kw.value === "object") {
           this.parsedStructNames.add(nm.value);
         }
       }
@@ -456,7 +456,7 @@ class Parser {
         pendingDoc = undefined;
         if (!stopAtBrace && prog.unitName) (prog.unitDeclsOutsideInterface ??= []).push({ kind: "bitset", name: d.name, span: d.span });
         prog.bitsets!.push(d);
-      } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
+      } else if ((this.isKeyword("struct") || this.isKeyword("object")) && this.peek(1).kind === "ident") {
         const d = this.parseStructDecl();
         d.doc = pendingDoc;
         pendingDoc = undefined;
@@ -1708,7 +1708,7 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.bitsets.push(d);
-      } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
+      } else if ((this.isKeyword("struct") || this.isKeyword("object")) && this.peek(1).kind === "ident") {
         const d = this.parseStructDecl(true);
         d.doc = pendingDoc;
         pendingDoc = undefined;
@@ -1814,7 +1814,7 @@ class Parser {
         d.doc = pendingDoc;
         pendingDoc = undefined;
         block.bitsets.push(d);
-      } else if (this.isKeyword("struct") && this.peek(1).kind === "ident") {
+      } else if ((this.isKeyword("struct") || this.isKeyword("object")) && this.peek(1).kind === "ident") {
         const d = this.parseStructDecl(false);
         d.doc = pendingDoc;
         pendingDoc = undefined;
@@ -1862,7 +1862,7 @@ class Parser {
   }
 
   private parseStructDecl(methodsMustBeBodyless = false): StructDecl {
-    const span = this.expectKeyword("struct").span;
+    const span = this.isKeyword("object") ? this.expectKeyword("object").span : this.expectKeyword("struct").span;
     const name = this.expect("ident").value;
     const typeParams = this.parseGenericParams();
     if (typeParams) this.parsedGenericTypeNames.add(name);

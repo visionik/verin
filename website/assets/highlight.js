@@ -5,27 +5,31 @@
 const STATE_KEYWORDS = new Set([
   "state", "initial", "final", "on", "entry", "exit", "after", "every",
   "invariant", "ensure", "ensures", "eventually", "always", "history", "deepHistory",
-  "internal", "raise", "when", "postpone",
-  "machine", "protocol", "flow", "supervise", "parallel", "race",
-  "transact", "unwind", "migrate", "test", "assert", "simulate", "mock",
-  "view", "policy", "under", "emit", "inState", "start",
-  "run", "ask", "inform", "step",
+  "internal", "raise", "when", "postpone", "priority", "place",
+  "machine", "protocol", "contract", "trait", "flow", "supervise", "parallel", "race",
+  "feeds", "informs", "gates", "cancels", "triggers", "compensates", "exchanges", "supervises",
+  "transact", "unwind", "commit", "rollback", "defer", "migrate", "test", "assert", "simulate", "mock",
+  "view", "policy", "under", "emit", "accept", "inState", "start",
+  "run", "ask", "inform", "step", "bench",
 ]);
 
 const CORE_KEYWORDS = new Set([
-  "use", "const", "var", "transient", "input", "pure", "host", "fn", "return", "while",
-  "if", "else", "match", "for", "in", "forall", "exists", "repeat", "until", "retry",
-  "break", "continue", "try", "enum", "struct", "bitset", "frame", "grammar", "impl",
+  "use", "const", "var", "transient", "input", "pure", "host", "kernel", "shared", "comptime",
+  "fn", "return", "while", "if", "else", "match", "for", "in", "forall", "exists", "repeat", "until", "retry",
+  "break", "continue", "try", "enum", "struct", "object", "unit", "interface", "impl", "bitset", "frame", "grammar",
+  "readonly", "private", "self", "super", "tile", "gpu", "linalg",
   "wasm", "unsafe", "export", "from", "as", "sealed", "flags",
-  "true", "false", "null", "soa", "target", "budget", "caps",
+  "true", "false", "null", "soa", "aos", "target", "budget", "caps",
   "where", "map", "select", "sort", "take", "group", "sum",
 ]);
 
 const TYPE_KEYWORDS = new Set([
-  "int", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64",
+  "int", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "float",
   "bool", "str", "bytes", "list", "record", "void", "any",
   "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le",
   "i16be", "i16le", "i32be", "i32le", "i64be", "i64le", "v128",
+  "f32x4", "f32x8", "f64x2", "f64x4", "i32x4", "i32x8", "u32x4", "u32x8",
+  "u8x16", "u8x32", "u64x2", "u64x4", "boolx4", "boolx8", "boolx16",
   "Cursor", "Map", "LruMap", "BitSet",
 ]);
 

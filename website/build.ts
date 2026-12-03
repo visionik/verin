@@ -33,7 +33,7 @@ const buildHasher = createHash("sha256");
 for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.js", "node-misc.js"]) {
   buildHasher.update(readFileSync(join(HERE, "shims", f)));
 }
-for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
+for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "tutorial.js", "tutorial-lessons.js", "docs.js", "corpus.js", "stats.js"]) {
   buildHasher.update(readFileSync(join(HERE, "assets", f)));
 }
 for (const f of readdirSync(DOCS).sort()) {
@@ -50,7 +50,7 @@ for (const f of ["browser-init.js", "node-crypto.js", "node-fs.js", "node-path.j
     .replace(/(import\s+["']\.\/[^"']+\.js)(["'])/g, `$1?v=${BUILD_VER}$2`);
   writeFileSync(join(DIST, "engine", "shims", f), bust, "utf8");
 }
-for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "docs.js", "corpus.js", "stats.js"]) {
+for (const f of ["styles.css", "site.js", "highlight.js", "playground.js", "tutorial.js", "tutorial-lessons.js", "docs.js", "corpus.js", "stats.js"]) {
   if (f.endsWith(".js")) {
     const raw = readFileSync(join(HERE, "assets", f), "utf8");
     const bust = raw
@@ -596,7 +596,7 @@ const docsData = DOC_MANIFEST.filter((d) => existsSync(join(DOCS, d.file))).map(
 writeFileSync(join(DIST, "docs-data.json"), JSON.stringify({ docs: docsData }), "utf8");
 
 // 5. Shared chrome (navbar & footer)
-function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "evals" | "stats"): string {
+function renderNav(active: "home" | "tutorial" | "playground" | "docs" | "faq" | "corpus" | "evals" | "stats"): string {
   return `<header class="nav">
   <div class="container nav-inner">
     <a class="brand" href="/">
@@ -605,6 +605,7 @@ function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "
     </a>
     <nav class="nav-links" aria-label="Primary">
       <a href="/" class="${active === "home" ? "active" : ""}">Why Verin</a>
+      <a href="/tutorial" class="${active === "tutorial" ? "active" : ""}">Tutorial</a>
       <a href="/playground" class="${active === "playground" ? "active" : ""}">Playground</a>
       <a href="/docs" id="nav-docs" class="${active === "docs" ? "active" : ""}">Docs</a>
       <a href="/faq" id="nav-faq" class="${active === "faq" ? "active" : ""}">FAQ</a>
@@ -614,7 +615,7 @@ function renderNav(active: "home" | "playground" | "docs" | "faq" | "corpus" | "
     </nav>
     <div class="nav-actions">
       <a class="btn btn-sm btn-ghost" href="https://github.com/visionik/verin" target="_blank" rel="noopener">GitHub</a>
-      <a class="btn btn-sm btn-primary" href="/playground">Try Live</a>
+      <a class="btn btn-sm btn-primary" href="/tutorial">Start Tutorial</a>
       <button id="theme-toggle" class="theme-toggle" type="button" title="Toggle theme">☾</button>
     </div>
   </div>
@@ -628,6 +629,7 @@ function renderFooter(): string {
       <strong>verin-lang.org</strong> &middot; MIT License &middot; Served by a pure-Verin HTTP/2 + HTTP/1.1 server binary (formally BFS analyzed) (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> + <a href="${HTTP2_ST_URL}" target="_blank" rel="noopener"><code>http2.verin</code></a>) behind Cloudflare.
     </div>
     <div class="footer-links">
+      <a href="/tutorial">Interactive Tutorial</a>
       <a href="/playground">Playground</a>
       <a href="/docs">Documentation</a>
       <a href="/faq">FAQ</a>
@@ -645,7 +647,7 @@ function renderFooter(): string {
 function pageShell(opts: {
   title: string;
   description: string;
-  active: "home" | "playground" | "docs" | "faq" | "corpus" | "evals" | "stats";
+  active: "home" | "tutorial" | "playground" | "docs" | "faq" | "corpus" | "evals" | "stats";
   canonicalPath?: string;
   extraHead?: string;
   body: string;
@@ -750,8 +752,9 @@ const indexHtml = pageShell({
         survives crashes cleanly, and cuts codebase size in half.
       </p>
       <div class="hero-cta">
-        <a class="btn btn-primary" href="/playground">Launch Interactive Playground &rarr;</a>
-        <a class="btn" href="/docs">Read the Docs</a>
+        <a class="btn btn-primary" href="/tutorial">Interactive Notebook Tutorial &rarr;</a>
+        <a class="btn" href="/playground">Launch Playground</a>
+        <a class="btn btn-ghost" href="/docs">Docs</a>
         <a class="btn btn-ghost" href="/corpus">See ${corpusSummary.count} Real Ports</a>
       </div>
       <div class="hero-stats">
@@ -865,6 +868,41 @@ const indexHtml = pageShell({
           <code>frame</code> and <code>grammar</code> rules, and an embedded binary capability manifest.
         </p>
         <div class="card-proof">See it live on this site&rsquo;s own HTTP/2 server (<a href="${SERVER_ST_URL}" target="_blank" rel="noopener"><code>website/server.verin</code></a> &middot; <a href="/stats">Live Stats</a>).</div>
+      </div>
+
+      <div class="card">
+        <div class="card-kicker">07 &middot; Light-OOP, ADTs &amp; Generics [T]</div>
+        <h3>Clean modules, payload enums, and zero-cost bracket-free generics</h3>
+        <p>
+          Organize code with Turbo Pascal 7-inspired <code>interface { ... }</code> / <code>impl { ... }</code>
+          units and <code>object</code> encapsulation (<code>readonly</code>/<code>private</code>, <code>var self</code>),
+          algebraic payload-bearing <code>enum</code>s with exhaustive <code>match</code>, and monomorphized
+          <code>[T]</code> generics with optional compile-time const sizes (<code>Matrix[T, rows: int, cols: int]</code>).
+        </p>
+        <div class="card-proof"><a href="/tutorial#light-oop-generics">Walk through Chapter 5 in Tutorial &rarr;</a> &middot; <a href="/playground#example=light-oop-generics">Playground</a></div>
+      </div>
+
+      <div class="card">
+        <div class="card-kicker">08 &middot; Occam Concurrency &amp; Hardware Placement</div>
+        <h3>Race-free <code>parallel for</code>, deterministic <code>priority</code>, and <code>place</code></h3>
+        <p>
+          Write data-parallel loops with compile-time Occam disjointness proofs (<code>parallel for</code> lowering to
+          multithreaded native chunking), strict top-to-bottom <code>priority { ... }</code> PRI ALT handlers reflected in TLA+,
+          automatic zero-copy <code>emit</code> ownership transfer, and declarative <code>place { A -&gt; cpu(0); B -&gt; pool(4); C -&gt; gpu(0) }</code> flows.
+        </p>
+        <div class="card-proof"><a href="/tutorial#actors-flows-occam">Try Chapter 7 in Tutorial &rarr;</a> &middot; <a href="/playground#example=occam-concurrency">Playground</a></div>
+      </div>
+
+      <div class="card">
+        <div class="card-kicker">09 &middot; Verified GPU Kernels, Auto-Offload &amp; SIMD</div>
+        <h3>Portable <code>kernel fn</code> (WGSL + NVPTX + AMDGPU), fusion &amp; <code>linalg.*</code></h3>
+        <p>
+          Write portable GPU kernels (<code>kernel(tile: 16x16) fn</code>, <code>shared</code>, <code>gpu.barrier()</code>)
+          checked by 3 compile-time proofs (bounds elimination, disjoint writes, warp-uniform barriers). Under <code>use gpu</code>,
+          <code>parallel for</code> loops auto-offload above cost thresholds, promote to Auto-SoA, fuse inside <code>gpu.batch</code>,
+          and power single-source <code>packages/std/linalg.verin</code> alongside portable multi-versioned CPU SIMD &amp; Auto-PGO.
+        </p>
+        <div class="card-proof"><a href="/tutorial#simd-gpu-linalg">Try Chapter 8 in Tutorial &rarr;</a> &middot; <a href="/playground#example=gpu-kernels">Inspect live WGSL/NVPTX &rarr;</a></div>
       </div>
     </div>
   </div>
@@ -1081,7 +1119,8 @@ transact {
     </div>
 
     <div style="display:flex;flex-wrap:wrap;gap:0.75rem;margin-top:1.25rem">
-      <a class="btn btn-primary" href="/playground">Try in Browser Playground &rarr;</a>
+      <a class="btn btn-primary" href="/tutorial">Start Interactive Notebook Tutorial &rarr;</a>
+      <a class="btn" href="/playground">Open Browser Playground</a>
       <a class="btn" href="/evals">Agent Evals</a>
       <a class="btn" href="/docs/intro">Read Introduction</a>
       <a class="btn" href="/faq">Read FAQ</a>
@@ -1145,6 +1184,7 @@ const playgroundHtml = pageShell({
         <button class="pg-tab" data-tab="diagram">Statechart</button>
         <button class="pg-tab" data-tab="snapshot">Durability Snapshot</button>
         <button class="pg-tab" data-tab="proof">Proof &amp; Formal</button>
+        <button class="pg-tab" data-tab="gpu">GPU / WGSL &amp; Interface</button>
         <button class="pg-tab" data-tab="tests">Inline Tests</button>
       </div>
 
@@ -1197,6 +1237,13 @@ const playgroundHtml = pageShell({
         <pre id="out-smt" class="pg-console" style="max-height:180px"></pre>
       </div>
 
+      <div class="pg-tab-panel" data-panel="gpu">
+        <div class="pg-section-hdr">Verified GPU Shaders (WebGPU WGSL / LLVM NVPTX / AMDGPU)</div>
+        <pre id="out-gpu" class="pg-console" style="max-height:300px"></pre>
+        <div class="pg-section-hdr">Unit &amp; Type Interface Summary (verin doc --interface)</div>
+        <pre id="out-iface" class="pg-console" style="max-height:220px"></pre>
+      </div>
+
       <div class="pg-tab-panel" data-panel="tests">
         <div class="pg-section-hdr">Embedded Inline Tests</div>
         <pre id="out-tests" class="pg-console" style="max-height:440px"></pre>
@@ -1207,6 +1254,37 @@ const playgroundHtml = pageShell({
 `,
 });
 writeFileSync(join(DIST, "playground.html"), playgroundHtml, "utf8");
+
+// 7b. Generate `tutorial.html` — Interactive Jupyter-Style Verin Notebook Tutorial
+const tutorialHtml = pageShell({
+  title: "Interactive Tutorial | Verin",
+  description: "Learn Verin step by step in an interactive Jupyter-style WebAssembly notebook: from Hello World & Code Mode to stdlib, CLI, protocols, Light-OOP, statecharts, Occam flows, SIMD, and verified GPU kernels.",
+  active: "tutorial",
+  canonicalPath: "/tutorial",
+  scripts: ['<script type="module" src="/assets/tutorial.js"></script>'],
+  body: `
+<div class="container nb-layout">
+  <aside class="nb-sidebar" aria-label="Tutorial Chapters">
+    <div class="nb-sidebar-hdr">
+      <strong>Verin Notebook</strong>
+      <span id="nb-progress-text" class="nb-progress-text">0 / 26 cells run</span>
+    </div>
+    <div class="nb-progress-bar"><div id="nb-progress-fill" class="nb-progress-fill"></div></div>
+    <div id="nb-toc" class="nb-toc"></div>
+    <div style="margin-top:0.9rem;padding-top:0.75rem;border-top:1px solid var(--border);font-size:0.76rem;color:var(--ink-soft);line-height:1.45">
+      <strong>Shortcuts:</strong> <code>Ctrl+Enter</code> runs a cell; <code>Shift+Enter</code> runs &amp; advances. 100% client-side <code>.verin &rarr; .wasm</code>.
+    </div>
+  </aside>
+  <main id="nb-chapter-host" class="nb-main" aria-live="polite">
+    <div class="nb-ch-header">
+      <h1>Loading Interactive Verin Notebook&hellip;</h1>
+      <p class="nb-ch-summary">Booting client-side WebAssembly compiler.</p>
+    </div>
+  </main>
+</div>
+`,
+});
+writeFileSync(join(DIST, "tutorial.html"), tutorialHtml, "utf8");
 
 // 8. Generate `docs.html`, `faq.html`, and individual SEO-friendly `docs/<id>.html` pages!
 function renderDocsPage(doc: typeof docsData[number], canonicalPath: string, navActive: "docs" | "faq" = "docs"): string {
@@ -2409,6 +2487,24 @@ verin compile file.verin --target native -o ./app # Full-LTO LLVM Native binary
 `;
 writeFileSync(join(DIST, "playground.md"), playgroundMd, "utf8");
 
+const tutorialMd = `# Verin Interactive Notebook Tutorial
+
+> Step-by-step Jupyter-style interactive WebAssembly notebook running 100% client-side in your browser at https://verin-lang.org/tutorial.
+
+## Chapters
+
+1. **Hello, World! & Code Mode** (\`/tutorial#code-mode\`): PTY output (\`use pty\`, \`pty.writeln\`), variables & Verin's 5 Laws, \`fn\`/\`pure fn\` & data pipelines (\`|\`), bounded loops & pattern \`match\`.
+2. **The Standard Library** (\`/tutorial#stdlib\`): Single-source \`packages/std/\` (\`str.*\`, \`path.*\`, \`glob.match\`, \`encoding\`, \`bytes.crc32\`, \`json.decode\`, \`data.csv\`, pure-Verin \`crypto.*\` & \`ip.cidr.has\`).
+3. **CLI Tools & Capability Sandboxing** (\`/tutorial#cli-sandbox\`): Typed \`input\` args, \`use fs\`, monotonic \`policy\` budgets (\`under\`), \`try\` error handling & inline \`test\` blocks.
+4. **Protocols, Binary Frames & Parsers** (\`/tutorial#protocols-parsers\`): Zero-copy \`frame\` wire codecs, declarative \`grammar\` parsers, and exhaustive \`protocol\` contracts.
+5. **Light-OOP, Payload Enums & Generics** (\`/tutorial#light-oop-generics\`): TP7-slim \`object\`/\`interface\`/\`impl\` + \`///\` docgen, algebraic payload \`enum\`s with exhaustive \`match\`, and zero-cost bracket-free generics \`[T]\` + const sizes.
+6. **State Machines, Invariants & Verification** (\`/tutorial#statecharts-formal\`): Interactive \`state\`/\`->\` stepping, durable \`var\` JSON snapshots, \`view\`s, virtual timers, \`invariant\`/\`eventually\` BFS + Lean 4 / TLA+ / Z3 export, and \`transact\`+\`unwind\` LIFO rollback.
+7. **Actors, Flows & Occam Concurrency** (\`/tutorial#actors-flows-occam\`): Multi-machine \`flow\` pipelines (\`A >> B >> C\`, \`place { ... }\`), deterministic \`priority { ... }\` PRI ALT, and race-free \`parallel for\`.
+8. **SIMD, Comptime & Verified GPU Kernels** (\`/tutorial#simd-gpu-linalg\`): Portable \`f32x4\` SIMD + \`comptime\` \`.rodata\` tables, verified \`kernel fn\` & tiled \`shared\` + \`gpu.barrier()\` emitting WebGPU WGSL / LLVM NVPTX / AMDGPU, kernel fusion inside \`gpu.batch\`, and \`packages/std/linalg.verin\`.
+9. **Bitsets, Benchmarks & Everything Else** (\`/tutorial#production-extras\`): Packed \`bitset\` flags, \`bench\` blocks & Auto-PGO, \`verin check --fix\`, and native LLVM builds.
+`;
+writeFileSync(join(DIST, "tutorial.md"), tutorialMd, "utf8");
+
 const statsMd = `# Verin Live Server Telemetry
 
 > \`verin-lang.org\` is served in production by a verified Verin HTTP/2 (RFC 9113) + HTTP/1.1 WebAssembly server (\`website/server.verin\` + \`website/lib/http2.verin\`) running under strict read-only filesystem capability (\`caps(fs: "ro")\`).
@@ -2447,6 +2543,7 @@ Any page on \`verin-lang.org\` returns clean Markdown when requested with \`Acce
 ## Core
 
 - [Home Overview](https://verin-lang.org/index.md): Value proposition, verified results, and Quick Start for CLI and coding agents.
+- [Interactive Notebook Tutorial](https://verin-lang.org/tutorial.md): 9-chapter hands-on curriculum from Hello World and Code Mode through stdlib, CLI, protocols, Light-OOP, generics, statecharts, Occam flows, SIMD, and verified GPU kernels.
 - [AI Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md): Compact (<1,000-token) complete syntax, capability, and stdlib primer for writing Verin reliably on the first try.
 - [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md): Paired benchmarks across Claude Sonnet/Haiku, OpenAI Codex, and xAI Grok 4.7 (Code-Mode vs Raw MCP, vs Native Bash/Python, and Cold-Start vs TypeScript).
 - [Frequently Asked Questions](https://verin-lang.org/faq.md): Honest answers on sandboxing, durability, WASM vs LLVM tradeoffs, and production readiness.

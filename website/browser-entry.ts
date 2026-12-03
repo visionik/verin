@@ -9,6 +9,9 @@ import { verifyWasm, emitSmtLib, formatVerifyExplanation } from "./verify.js";
 import { toMermaid } from "./diagram.js";
 import { formatVerin } from "./fmt.js";
 import { emitLean4, emitTlaPlus } from "./formal-emit.js";
+import { emitWgsl, emitNvptxIr, emitAmdgpuIr, emitGpuFormalProofs } from "./gpu.js";
+import { FlowRunner, flowToMermaid } from "./flow.js";
+import { generateInterfaceSummary } from "./docgen.js";
 import { runInlineTests } from "./test-runner.js";
 import { traceExecution, formatTraceTimeline } from "./trace.js";
 import { resetVirtualFs, listVirtualFiles } from "./shims/node-fs.js";
@@ -17,10 +20,21 @@ export function compileInBrowser(source: string) {
   const t0 = performance.now();
   const ast = resolveProgramImports(parse(source), { baseDir: "/workspace" });
   const checked = check(ast);
+  const errs = checked.diagnostics.filter((d: any) => d.severity === "error");
+  if (errs.length > 0) {
+    const formatted = errs
+      .map((e: any) => {
+        const loc = e.span?.line ? `Line ${e.span.line}:${e.span.col ?? 1}: ` : "";
+        return `${loc}${e.message}`;
+      })
+      .join("\n");
+    throw new Error(formatted);
+  }
+  const hasFlows = (ast.flows?.length ?? 0) > 0;
   const wasm = emitWasm(checked, { mode: "safe" });
   const compileMs = performance.now() - t0;
   const manifest = readManifest(wasm);
-  const mermaid = toMermaid(checked);
+  const mermaid = hasFlows && (ast.states?.length ?? 0) === 0 ? flowToMermaid(ast.flows[0]!) : toMermaid(checked);
   const sloc = source.split(/\r?\n/).filter((l) => {
     const t = l.trim();
     return t.length > 0 && !t.startsWith("//");
@@ -58,6 +72,17 @@ export function compileInBrowser(source: string) {
     capabilities: manifest.capabilities ?? [],
   };
 
+  const gpuMeta = checked.gpuMeta;
+  const hasGpu = Boolean(gpuMeta && gpuMeta.kernels.length > 0);
+  const wgsl = hasGpu ? emitWgsl(checked) : "";
+  const nvptx = hasGpu ? emitNvptxIr(checked) : "";
+  const amdgpu = hasGpu ? emitAmdgpuIr(checked) : "";
+  const gpuProofs = hasGpu ? emitGpuFormalProofs(checked) : null;
+  const interfaceSummary =
+    (ast.structs?.length ?? 0) > 0 || (ast.enums?.length ?? 0) > 0 || Boolean(ast.unitName)
+      ? generateInterfaceSummary(source)
+      : "";
+
   return {
     ast,
     checked,
@@ -68,6 +93,13 @@ export function compileInBrowser(source: string) {
     compileMs,
     wasmBytes: wasm.byteLength,
     sloc,
+    hasFlows,
+    gpuMeta,
+    wgsl,
+    nvptx,
+    amdgpu,
+    gpuProofs,
+    interfaceSummary,
   };
 }
 
@@ -86,7 +118,7 @@ export function createBrowserSession(
       mode: "safe",
       recordJournal: true,
       fuelLimit: 500_000,
-      ptyWrite: (chunk: string) => {
+      onPtyWrite: (chunk: string) => {
         logs.push(chunk);
       },
       shExec: (cmd: string) => {
@@ -105,6 +137,28 @@ export function createBrowserSession(
     restoredSnapshot,
   );
   return { live, logs, listVirtualFiles };
+}
+
+export function runFlowInBrowser(
+  source: string,
+  events: Array<{ node: string; name: string; args?: unknown[] }> = [],
+) {
+  resetVirtualFs();
+  const ast = resolveProgramImports(parse(source), { baseDir: "/workspace" });
+  const checked = check(ast);
+  const errs = checked.diagnostics.filter((d: any) => d.severity === "error");
+  if (errs.length > 0) throw new Error(errs.map((e: any) => e.message).join("\n"));
+  const logs: string[] = [];
+  const runner = new FlowRunner(ast, undefined, {
+    cwd: "/workspace",
+    mode: "safe",
+    fuelLimit: 500_000,
+    onPtyWrite: (chunk: string) => logs.push(chunk),
+  });
+  for (const ev of events) {
+    runner.send(ev.node, { name: ev.name, args: ev.args ?? [] });
+  }
+  return { summary: runner.summary(), logs };
 }
 
 export function verifyInBrowser(compiled: ReturnType<typeof compileInBrowser>) {
@@ -188,4 +242,15 @@ export function traceInBrowser(
   return { trace, timeline: formatTraceTimeline(trace) };
 }
 
-export { formatVerin, formatVerin as formatStateScript, listVirtualFiles, resetVirtualFs };
+export {
+  formatVerin,
+  formatVerin as formatStateScript,
+  listVirtualFiles,
+  resetVirtualFs,
+  emitWgsl,
+  emitNvptxIr,
+  emitAmdgpuIr,
+  emitGpuFormalProofs,
+  generateInterfaceSummary,
+  flowToMermaid,
+};

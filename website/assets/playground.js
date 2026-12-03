@@ -14,6 +14,18 @@ import { highlightVerin } from "/assets/highlight.js";
 
 const EXAMPLES = [
   {
+    id: "hello-world",
+    title: "0. Hello, World! (PTY Output & Code Mode)",
+    ogSloc: 0,
+    desc: "Your first Verin program: explicit `use pty` capability streams lines to the PTY console while returning structured JSON.",
+    source: `/// Hello, world! Explicit PTY terminal output + structured return.
+use pty
+
+pty.writeln("Hello, world!")
+pty.writeln("Welcome to Verin, compiled to WebAssembly right in your browser.")
+return { greeting: "Hello, world!", capabilities: ["pty"] }`,
+  },
+  {
     id: "ai-audit",
     title: "1. AI Agent Read-Only Audit Pipeline (policy + under + |)",
     ogSloc: 0,
@@ -611,6 +623,197 @@ test "deterministic allocation simulation respects invariants" {
   }
 }`,
   },
+  {
+    id: "light-oop-generics",
+    title: "Light-OOP (object/impl), Payload Enums & Generics [T]",
+    ogSloc: 0,
+    desc: "TP7-slim Light-OOP (`object`, `readonly`/`private`, `var self`), algebraic payload `enum`s with exhaustive `match`, and zero-cost bracket-free generics `Matrix[T, rows: int, cols: int]`. Open the GPU & Interface tab to inspect `verin doc --interface` output!",
+    source: `/// Light-OOP + Payload Enums + Zero-Cost Bracket-Free Generics [T]
+use pty
+
+/// Generic algebraic option type.
+enum Option[T] {
+  None
+  Some(value: T)
+}
+
+/// Fixed-size compile-time generic matrix.
+object Matrix[T, rows: int, cols: int] {
+  data: T[rows * cols]
+
+  /// Read element at (r, c).
+  fn get(self, r: int, c: int): T {
+    return self.data[r * cols + c]
+  }
+}
+
+/// Encapsulated bank account with readonly owner & private balance.
+object Account {
+  readonly owner: str
+  private balance: int
+
+  fn deposit(var self, amount: int): int {
+    if amount > 0 { self.balance += amount }
+    return self.balance
+  }
+  pure fn current(self): int { return self.balance }
+}
+
+pure fn unwrapOr[T](opt: Option[T], fallback: T): T {
+  return match opt {
+    .Some(v) => v
+    .None    => fallback
+  }
+}
+
+fn demo(): record {
+  acc = Account { owner: "Ada", balance: 100 }
+  acc.deposit(75)
+  m = Matrix[int, 2, 2] { data: [10, 20, 30, 40] }
+  v = unwrapOr(Option[int].Some(m.get(0, 0) + m.get(1, 1)), 0)
+  pty.writeln(acc.owner + " balance = $" + str(acc.current()) + ", matrix trace = " + str(v))
+  return { owner: acc.owner, balance: acc.current(), matrixTrace: v }
+}
+
+return demo()`,
+  },
+  {
+    id: "occam-concurrency",
+    title: "Occam Concurrency (parallel for + priority + Flow place)",
+    ogSloc: 0,
+    desc: "Data-race-free `parallel for` with compile-time Occam disjointness proofs AND deterministic `priority { ... }` PRI ALT selection. Try mutating `total += out[i]` inside `parallel for` to see the race checker block it!",
+    source: `/// Occam-inspired concurrency: static disjointness + deterministic priority.
+use pty
+
+var chosen = ""
+
+fn saxpy(n: int): f64 {
+  xs = f64[n]; ys = f64[n]; out = f64[n]
+  for i in 0..n { xs[i] = i * 1.5; ys[i] = 1.0 }
+  parallel for i in 0..n {
+    out[i] = 2.0 * xs[i] + ys[i]
+  }
+  total = 0.0
+  for i in 0..n { total += out[i] }
+  return total
+}
+
+state Ready {
+  entry {
+    pty.writeln("parallel for saxpy(128) = " + str(saxpy(128)))
+    pty.writeln("Click 'alert' below to test strict top-to-bottom priority { ... }!")
+  }
+  priority {
+    on alert(level: int) when level >= 10 {
+      chosen = "URGENT"
+      pty.writeln("[PRI 0] Urgent alert handled first!")
+      -> Done
+    }
+    on alert(level: int) when level >= 5 {
+      chosen = "HIGH"
+      pty.writeln("[PRI 1] High-priority alert handled!")
+      -> Done
+    }
+    on alert(level: int) {
+      chosen = "NORMAL"
+      pty.writeln("[PRI 2] Normal alert handled.")
+      -> Done
+    }
+  }
+}
+
+final state Done { return chosen }`,
+  },
+  {
+    id: "gpu-kernels",
+    title: "Verified GPU Kernels (Tiled matmul + WGSL / NVPTX / AMDGPU)",
+    ogSloc: 0,
+    desc: "Formally verified 2D tiled `kernel(tile: 4x4) fn matmul` with `shared` workgroup memory and `gpu.barrier()`. Open the GPU / WGSL tab to inspect the live WebGPU WGSL, LLVM NVPTX, and AMDGPU output, or move `gpu.barrier()` inside `if row < n` to see the warp-deadlock proof catch it!",
+    source: `/// Verified portable GPU kernel: 2D tiled matmul with shared memory + gpu.barrier().
+use gpu, pty
+
+kernel(tile: 4x4) fn matmul(a: f32[], b: f32[], out: f32[], n: int) {
+  shared ta = f32[16]
+  shared tb = f32[16]
+  tx = gpu.lid.x()
+  ty = gpu.lid.y()
+  row = gpu.gid.y()
+  col = gpu.gid.x()
+  acc: f32 = 0.0
+  t = 0
+  while t < n {
+    ta[ty * 4 + tx] = (row < n && t + tx < n) ? a[row * n + t + tx] : 0.0
+    tb[ty * 4 + tx] = (col < n && t + ty < n) ? b[(t + ty) * n + col] : 0.0
+    gpu.barrier()
+    for k in 0..4 {
+      acc += ta[ty * 4 + k] * tb[k * 4 + tx]
+    }
+    gpu.barrier()
+    t += 4
+  }
+  if row < n && col < n {
+    out[row * n + col] = acc
+  }
+}
+
+fn runMatmul(): record {
+  n = 6
+  a = f32[36]; b = f32[36]; out = f32[36]
+  for r in 0..n {
+    for c in 0..n {
+      a[r * n + c] = (r + 1) * 1.0
+      b[r * n + c] = (c + 1) * 1.0
+    }
+  }
+  gpu.run(matmul, grid: (n, n), args: (a, b, out, n))
+  total = 0.0
+  for i in 0..36 { total += out[i] }
+  pty.writeln("Tiled 6x6 GPU matmul sum = " + str(total) + " (exact: 2646)")
+  pty.writeln("Open the 'GPU / WGSL' tab to inspect WebGPU WGSL, NVPTX & AMDGPU shaders!")
+  return { grid: "6x6 (4x4 tiles)", sum: total }
+}
+
+return runMatmul()`,
+  },
+  {
+    id: "gpu-linalg-fusion",
+    title: "Auto GPU Offload, Kernel Fusion & linalg.* Tensors",
+    ogSloc: 0,
+    desc: "Automatic 3-stage element-wise kernel fusion inside `gpu.batch` (eliminating dead intermediates `t1`/`t2`) + single-source `packages/std/linalg.verin` (`softmax`, `conv2d`, `fft`, `radixSort`). Check the GPU / WGSL tab!",
+    source: `/// Automatic GPU kernel fusion + single-source linalg.* stdlib.
+use gpu, pty
+
+fn runPipeline(): record {
+  n = 32
+  a = f32[n]; b = f32[n]; out = f32[n]
+  for i in 0..n { a[i] = i * 1.0; b[i] = 2.0 }
+
+  // 3 consecutive parallel for loops fuse into ONE GPU kernel; t1 & t2 disappear!
+  gpu.batch(a, b, var out) {
+    t1 = f32[n]
+    t2 = f32[n]
+    parallel for i in 0..n { t1[i] = a[i] * 2.0 }
+    parallel for i in 0..n { t2[i] = t1[i] + 1.0 }
+    parallel for i in 0..n { out[i] = t2[i] * b[i] }
+  }
+  fusedSum = linalg.reduce.sum(out)
+
+  logits = f32[4]
+  logits[0] = 1.0; logits[1] = 2.0; logits[2] = 3.0; logits[3] = 4.0
+  probs = linalg.softmax(logits)
+
+  xs = u32[5]
+  xs[0] = 50000; xs[1] = 3; xs[2] = 999; xs[3] = 0; xs[4] = 42
+  sorted = linalg.radixSort(xs)
+
+  pty.writeln("Fused 3-loop GPU batch sum: " + str(fusedSum) + " (t1 & t2 eliminated!)")
+  pty.writeln("linalg.softmax max prob:    " + str(probs[3]))
+  pty.writeln("linalg.radixSort:           [" + str(sorted[0]) + ", " + str(sorted[1]) + ", " + str(sorted[2]) + ", " + str(sorted[3]) + ", " + str(sorted[4]) + "]")
+  return { fusedSum: fusedSum, softmaxTop: probs[3], sorted: [sorted[0], sorted[1], sorted[2], sorted[3], sorted[4]] }
+}
+
+return runPipeline()`,
+  },
 ];
 
 // DOM refs
@@ -650,6 +853,8 @@ const outLean = document.getElementById("out-lean");
 const outTla = document.getElementById("out-tla");
 const outSmt = document.getElementById("out-smt");
 const outTests = document.getElementById("out-tests");
+const outGpu = document.getElementById("out-gpu");
+const outIface = document.getElementById("out-iface");
 
 let curExample = EXAMPLES[0];
 let curCompiled = null;
@@ -1053,15 +1258,44 @@ function compileAndRun(restoredSnapshot) {
       : `${curCompiled.sloc} lines`;
 
     // Run automatic verification & inline tests
-    runVerify(true);
-    runTestsQuiet(src);
-    const formal = formalExportsInBrowser(curCompiled);
-    outLean.textContent = formal.lean4;
-    outTla.textContent = formal.tlaPlus;
-    outSmt.textContent = formal.smtLib;
+    if (!curCompiled.hasFlowsOnly) {
+      runVerify(true);
+      runTestsQuiet(src);
+      const formal = formalExportsInBrowser(curCompiled);
+      outLean.textContent = formal.lean4;
+      outTla.textContent = formal.tlaPlus;
+      outSmt.textContent = formal.smtLib;
+    } else {
+      hudProof.textContent = "FLOW";
+      hudProof.className = "hud-value hud-info";
+      outProof.textContent = "Multi-machine flow compiled & executed via FlowRunner.";
+      outLean.textContent = "// Open individual machines to export Lean 4.";
+      outTla.textContent = "// Open individual machines to export TLA+.";
+      outSmt.textContent = "// Open individual machines to export Z3 SMT-LIB2.";
+      outTests.textContent = "No inline test blocks in this flow.";
+    }
+
+    if (outGpu) {
+      if (curCompiled.wgsl) {
+        const km = curCompiled.gpuMeta?.kernels ?? [];
+        const proofSummary = km.map((k) =>
+          `Kernel '${k.name}' [tile ${k.tileSize.join("x")}] | bounds proven: ${k.provenBoundsChecks}/${k.totalBoundsChecks} | disjoint writes: [${k.disjointWriteBuffers.join(", ")}] | barrier uniform: ${k.usesBarrier ? "PROVEN" : "trivial"}${k.fused ? ` | FUSED (${k.fusedLoopCount} loops)` : ""}`
+        ).join("\n");
+        outGpu.textContent =
+          `=== GPU COMPILE-TIME PROOFS ===\n${proofSummary}\n\n` +
+          `=== WEBGPU WGSL ===\n${curCompiled.wgsl}\n` +
+          `=== LLVM NVPTX (CUDA PTX) ===\n${curCompiled.nvptx}\n` +
+          `=== LLVM AMDGPU (ROCm) ===\n${curCompiled.amdgpu}`;
+      } else {
+        outGpu.textContent = "No GPU kernels in this snippet. Try the Verified GPU Kernels or Auto-Offload & linalg examples!";
+      }
+    }
+    if (outIface) {
+      outIface.textContent = curCompiled.interfaceSummary || "No structs/objects/enums/unit interface declarations in this snippet.";
+    }
 
     updateLiveUI();
-    updateTraceUI();
+    if (!curCompiled.hasFlowsOnly) updateTraceUI();
   } catch (err) {
     hudCompile.textContent = "ERROR";
     hudCompile.className = "hud-value";

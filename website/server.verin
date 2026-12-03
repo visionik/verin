@@ -55,6 +55,7 @@ fn routeToRelFile(rawTarget: str): str {
   }
   return match clean {
     "/" | "/index.html" => "index.html"
+    "/tutorial"         => "tutorial.html"
     "/playground"       => "playground.html"
     "/docs"             => "docs.html"
     "/faq"              => "faq.html"
