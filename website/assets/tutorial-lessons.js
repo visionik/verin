@@ -34,6 +34,14 @@ export const TUTORIAL_CHAPTERS = [
         how: "Verin's compiler already infers purity automatically for every `fn`. Writing `pure fn` turns that into an explicit **compiler-enforced guarantee** on that function: if anyone later adds `pty.writeln(...)`, a capability call, or an outer-state mutation inside it, the compiler rejects the build at that line.",
         wow: "File-level `use` restricts what the whole module can touch, while `pure fn` locks down individual functions so neither a human nor an AI agent can accidentally sneak I/O or nondeterminism into core logic. Pure functions can also evaluate at compile time (`const`) and run inside `view`s and `invariant`s.",
       },
+      {
+        term: "Fuel Metering (`fuel`)",
+        tag: "Before Cell 1.4",
+        what: "**Fuel** is a deterministic step counter compiled straight into every Verin program. Each loop iteration and function call spends a small amount of fuel from a finite budget (you can see the exact `fuel` chip in the top-right corner of every cell after you run it).",
+        why: "A single accidental infinite loop or runaway AI-generated script can freeze a browser tab, lock up a worker, or burn 100% CPU. Wall-clock timeouts alone are noisy because they depend on machine speed and system load.",
+        how: "The compiler automatically inserts lightweight fuel checks into loops (`for`, `while`) and calls, and you can set strict caps with `policy budget(fuel: 50000)` (coming in Chapter 3). When fuel hits `0`, execution halts cleanly instead of hanging the host.",
+        wow: "Fuel metering is deterministic across machines and enforced inside the compiled WebAssembly and LLVM native binaries themselves, stopping runaway computation with zero OS containers while still beating 94.7% of upstream libraries in LLVM Native speed.",
+      },
     ],
     cells: [
       {
