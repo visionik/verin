@@ -39,7 +39,22 @@ import {
   type WasmRtMachine,
   type WasmRtModuleMeta,
 } from "./wasm-rt.ts";
-import { generateMarkdownDocs, renderFrameAscii, extractDoctests, type DoctestCase } from "./docgen.ts";
+import {
+  generateMarkdownDocs,
+  generateInterfaceSummary,
+  extractInterfaceData,
+  renderFrameAscii,
+  extractDoctests,
+  type DoctestCase,
+  type InterfaceSummaryData,
+} from "./docgen.ts";
+import {
+  autoFixVerin,
+  enrichDiagnostic,
+  type AutoFixChange,
+  type AutoFixResult,
+  type EnrichedDiagnostic,
+} from "./autofix.ts";
 import { MemoryTelemetryCollector, formatTraceparent, type OtelSpan, type OtelMetric, type TelemetrySink } from "./otel.ts";
 import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } from "./test-runner.ts";
 import { StreamHandle, StreamTap, type StreamStats } from "./stream.ts";
@@ -365,7 +380,24 @@ export type {
   TraceVarDiff,
 };
 
-export { DurableRuntime, startWorkerHttpServer, initProject, INIT_TEMPLATES, diffManifests, formatSemanticDiff, formatVerifyExplanation, runDoctor, formatDoctorReport, traceExecution, formatTraceTimeline };
+export {
+  DurableRuntime,
+  startWorkerHttpServer,
+  initProject,
+  INIT_TEMPLATES,
+  diffManifests,
+  formatSemanticDiff,
+  formatVerifyExplanation,
+  runDoctor,
+  formatDoctorReport,
+  traceExecution,
+  formatTraceTimeline,
+  generateInterfaceSummary,
+  extractInterfaceData,
+  autoFixVerin,
+  enrichDiagnostic,
+};
+export type { InterfaceSummaryData, AutoFixChange, AutoFixResult, EnrichedDiagnostic };
 
 export interface CompileOptions extends ModuleResolveOptions, EmitWasmOptions {
   /** WASM runtime target: `"auto"` (default — uses `i64` `verin_rt.wasm` in `fast`/`raw` for eligible programs), `"wasm-rt"`, or `"legacy"`. */

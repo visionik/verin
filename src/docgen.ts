@@ -1,5 +1,7 @@
 import type { CheckedProgram } from "./checker.ts";
 import type { FrameSpec } from "./codec.ts";
+import type { FnDecl, Program, StateDecl } from "./ast.ts";
+import { parse } from "./parser.ts";
 import { toMermaid } from "./diagram.ts";
 import { flowToMermaid } from "./flow.ts";
 
@@ -308,4 +310,233 @@ export function extractDoctests(checked: CheckedProgram): DoctestCase[] {
 function oneLine(doc?: string): string {
   if (!doc) return "—";
   return doc.split("\n")[0].replace(/\|/g, "\\|").trim() || "—";
+}
+
+function formatFnSignature(fn: FnDecl): string {
+  const prefix = fn.isPure ? "pure fn" : "fn";
+  const params = fn.params
+    .map((p) => `${p.mutable ? "var " : ""}${p.name}${p.typeName ? `: ${p.typeName}` : ""}${p.defaultExpr ? " = ..." : ""}`)
+    .join(", ");
+  const ret = fn.returnType ? `: ${fn.returnType}` : "";
+  return `${prefix} ${fn.name}(${params})${ret}`;
+}
+
+export interface InterfaceSummaryData {
+  file?: string;
+  unit?: string;
+  doc?: string;
+  interfaceDoc?: string;
+  uses: string[];
+  consts: Array<{ name: string; typeName?: string; doc?: string }>;
+  enums: Array<{ name: string; variants: string[]; doc?: string }>;
+  bitsets: Array<{ name: string; backingType: string; flags: string[]; doc?: string }>;
+  structs: Array<{
+    name: string;
+    parent?: string;
+    doc?: string;
+    fields: Array<{ name: string; typeName: string; visibility: string; hasDefault: boolean }>;
+    invariantCount: number;
+    methods: Array<{ name: string; signature: string; pure: boolean; doc?: string }>;
+  }>;
+  impls: Array<{ protocol: string; targetType: string; methods: string[] }>;
+  fns: Array<{ name: string; signature: string; pure: boolean; doc?: string }>;
+  hostFns: Array<{ name: string; signature: string; ensuresCount: number; doc?: string }>;
+  inputs: Array<{ name: string; typeName?: string; hasDefault: boolean; doc?: string }>;
+  accepts: Array<{ name: string; params: string[] }>;
+  emits: Array<{ name: string; params: string[] }>;
+  views: Array<{ name: string; signature: string; doc?: string }>;
+  states: Array<{ name: string; isFinal: boolean; params: string[]; events: string[]; timers: string[]; doc?: string }>;
+  flows: string[];
+}
+
+/**
+ * Extracts a structured signature-only interface representation from a `.verin` source string
+ * without executing lowering/WASM codegen or leaking private `impl { ... }` internals.
+ */
+export function extractInterfaceData(source: string, fileLabel?: string): InterfaceSummaryData {
+  const prog: Program = parse(source);
+  const firstLine = (d?: string) => (d ? d.split("\n")[0]?.trim() || undefined : undefined);
+
+  const collectStates = (sts: StateDecl[]): InterfaceSummaryData["states"] => {
+    const out: InterfaceSummaryData["states"] = [];
+    for (const st of sts) {
+      if (st.name === "__main__") continue;
+      out.push({
+        name: st.name,
+        isFinal: st.isFinal,
+        params: st.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)),
+        events: st.onHandlers.map((h) => h.event),
+        timers: st.timers.map((t) => `${t.kind} ${t.durationRaw}`),
+        ...(firstLine(st.doc) ? { doc: firstLine(st.doc) } : {}),
+      });
+      if (st.children && st.children.length > 0) out.push(...collectStates(st.children));
+    }
+    return out;
+  };
+
+  return {
+    ...(fileLabel ? { file: fileLabel } : {}),
+    ...(prog.unitName ? { unit: prog.unitName } : {}),
+    ...(firstLine(prog.doc) ? { doc: firstLine(prog.doc) } : {}),
+    ...(firstLine(prog.unitInterfaceDoc) ? { interfaceDoc: firstLine(prog.unitInterfaceDoc) } : {}),
+    uses: [
+      ...prog.uses.map((u) => u.capability),
+      ...(prog.imports ?? []).map((i) => i.alias ? `${i.specifier} as ${i.alias}` : i.specifier),
+    ],
+    consts: (prog.consts ?? []).map((c) => ({
+      name: c.name,
+      ...(c.typeName ? { typeName: c.typeName } : {}),
+      ...(firstLine(c.doc) ? { doc: firstLine(c.doc) } : {}),
+    })),
+    enums: (prog.enums ?? []).map((e) => ({
+      name: e.name,
+      variants: e.variants.map((v) => v.name),
+      ...(firstLine(e.doc) ? { doc: firstLine(e.doc) } : {}),
+    })),
+    bitsets: (prog.bitsets ?? []).map((b) => ({
+      name: b.name,
+      backingType: b.backingType,
+      flags: b.flags.map((f) => f.name),
+      ...(firstLine(b.doc) ? { doc: firstLine(b.doc) } : {}),
+    })),
+    structs: (prog.structs ?? []).map((st) => ({
+      name: st.name,
+      ...(st.parent ? { parent: st.parent } : {}),
+      ...(firstLine(st.doc) ? { doc: firstLine(st.doc) } : {}),
+      fields: st.fields.map((f) => ({
+        name: f.name,
+        typeName: f.typeName,
+        visibility: f.visibility ?? "public",
+        hasDefault: Boolean(f.defaultExpr),
+      })),
+      invariantCount: st.invariants?.length ?? 0,
+      methods: (st.methods ?? []).map((m) => ({
+        name: m.name,
+        signature: formatFnSignature(m),
+        pure: Boolean(m.isPure),
+        ...(firstLine(m.doc) ? { doc: firstLine(m.doc) } : {}),
+      })),
+    })),
+    impls: (prog.impls ?? []).map((im) => ({
+      protocol: im.protocol,
+      targetType: im.targetType,
+      methods: im.methods.map((m) => m.name),
+    })),
+    fns: prog.fns.map((fn) => ({
+      name: fn.name,
+      signature: formatFnSignature(fn),
+      pure: Boolean(fn.isPure),
+      ...(firstLine(fn.doc) ? { doc: firstLine(fn.doc) } : {}),
+    })),
+    hostFns: (prog.hostFns ?? []).map((hf) => ({
+      name: hf.name,
+      signature: `host fn ${hf.name}(${hf.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})${hf.returnType ? `: ${hf.returnType}` : ""}`,
+      ensuresCount: hf.ensures.length,
+      ...(firstLine(hf.doc) ? { doc: firstLine(hf.doc) } : {}),
+    })),
+    inputs: prog.inputs.map((inp) => ({
+      name: inp.name,
+      ...(inp.typeName ? { typeName: inp.typeName } : {}),
+      hasDefault: Boolean(inp.defaultExpr),
+      ...(firstLine(inp.doc) ? { doc: firstLine(inp.doc) } : {}),
+    })),
+    accepts: prog.accepts.map((a) => ({
+      name: a.name,
+      params: a.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)),
+    })),
+    emits: prog.emits.map((e) => ({
+      name: e.name,
+      params: e.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)),
+    })),
+    views: prog.views.map((vw) => ({
+      name: vw.name,
+      signature: `view ${vw.name}${vw.params.length > 0 ? `(${vw.params.map((p) => (p.typeName ? `${p.name}: ${p.typeName}` : p.name)).join(", ")})` : ""}${vw.typeName ? `: ${vw.typeName}` : ""}`,
+      ...(firstLine(vw.doc) ? { doc: firstLine(vw.doc) } : {}),
+    })),
+    states: collectStates(prog.states),
+    flows: prog.flows.map((fl) => fl.name),
+  };
+}
+
+/**
+ * Generates a compact, token-frugal signature-only view of any `.verin` file or `unit`
+ * (`verin doc --interface <file|dir>`), omitting all function bodies and private `impl { ... }` internals.
+ */
+export function generateInterfaceSummary(source: string, fileLabel?: string): string {
+  const data = extractInterfaceData(source, fileLabel);
+  const out: string[] = [];
+
+  if (fileLabel) out.push(`// interface: ${fileLabel}`);
+  if (data.doc) out.push(`/// ${data.doc}`);
+  if (data.unit) out.push(`unit ${data.unit}`);
+  if (data.interfaceDoc) out.push(`/// ${data.interfaceDoc}`);
+  if (data.uses.length > 0) out.push(`use ${data.uses.join(", ")}`);
+
+  for (const c of data.consts) {
+    if (c.doc) out.push(`/// ${c.doc}`);
+    out.push(`const ${c.name}${c.typeName ? `: ${c.typeName}` : ""}`);
+  }
+  for (const e of data.enums) {
+    if (e.doc) out.push(`/// ${e.doc}`);
+    out.push(`enum ${e.name} { ${e.variants.join(", ")} }`);
+  }
+  for (const b of data.bitsets) {
+    if (b.doc) out.push(`/// ${b.doc}`);
+    out.push(`bitset ${b.name}: ${b.backingType} { ${b.flags.join(", ")} }`);
+  }
+  for (const st of data.structs) {
+    if (st.doc) out.push(`/// ${st.doc}`);
+    const hdr = st.parent ? `struct ${st.name}(${st.parent})` : `struct ${st.name}`;
+    out.push(`${hdr} {`);
+    for (const f of st.fields) {
+      const vis = f.visibility !== "public" ? `${f.visibility} ` : "";
+      const def = f.hasDefault ? " = ..." : "";
+      out.push(`  ${vis}${f.name}: ${f.typeName}${def}`);
+    }
+    if (st.invariantCount > 0) {
+      out.push(`  invariant (${st.invariantCount})`);
+    }
+    for (const m of st.methods) {
+      if (m.doc) out.push(`  /// ${m.doc}`);
+      out.push(`  ${m.signature}`);
+    }
+    out.push("}");
+  }
+  for (const im of data.impls) {
+    out.push(`impl ${im.protocol} for ${im.targetType} { ${im.methods.join(", ")} }`);
+  }
+  for (const fn of data.fns) {
+    if (fn.doc) out.push(`/// ${fn.doc}`);
+    out.push(fn.signature);
+  }
+  for (const hf of data.hostFns) {
+    if (hf.doc) out.push(`/// ${hf.doc}`);
+    out.push(`${hf.signature}${hf.ensuresCount > 0 ? ` // ensures(${hf.ensuresCount})` : ""}`);
+  }
+  for (const inp of data.inputs) {
+    if (inp.doc) out.push(`/// ${inp.doc}`);
+    out.push(`input ${inp.name}${inp.typeName ? `: ${inp.typeName}` : ""}${inp.hasDefault ? " = ..." : ""}`);
+  }
+  if (data.accepts.length > 0) {
+    out.push(`accepts ${data.accepts.map((a) => `${a.name}${a.params.length ? `(${a.params.join(", ")})` : ""}`).join(", ")}`);
+  }
+  if (data.emits.length > 0) {
+    out.push(`emits ${data.emits.map((e) => `${e.name}${e.params.length ? `(${e.params.join(", ")})` : ""}`).join(", ")}`);
+  }
+  for (const vw of data.views) {
+    if (vw.doc) out.push(`/// ${vw.doc}`);
+    out.push(vw.signature);
+  }
+  for (const st of data.states) {
+    if (st.doc) out.push(`/// ${st.doc}`);
+    const prefix = st.isFinal ? "final state" : "state";
+    const params = st.params.length > 0 ? `(${st.params.join(", ")})` : "";
+    const triggers = [...st.events.map((ev) => `on ${ev}`), ...st.timers];
+    out.push(`${prefix} ${st.name}${params}${triggers.length > 0 ? ` { ${triggers.join("; ")} }` : ""}`);
+  }
+  for (const fl of data.flows) {
+    out.push(`flow ${fl}`);
+  }
+
+  return out.join("\n") + "\n";
 }

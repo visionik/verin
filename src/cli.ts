@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync, watch, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   compile,
@@ -21,6 +21,10 @@ import {
   FlowRunner,
   startStdioLsp,
   generateMarkdownDocs,
+  generateInterfaceSummary,
+  extractInterfaceData,
+  autoFixVerin,
+  enrichDiagnostic,
   runInlineTests,
   verifyWasm,
   formatVerifyExplanation,
@@ -71,14 +75,14 @@ function usage(exitCode = 1): never {
       "  verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
       "  verin serve <file.verin> [--port 8080] [--host 127.0.0.1] [--root dir] [--binary] [--verify] [--tls-cert cert.pem --tls-key key.pem] [--site name] [--snapshot store.json] [mode flags]",
       "  verin bindgen <file.verin|file.wasm> [-o out.ts] [--name Machine] [--inline] [--target wasm|native --lang python|go|rust|node --lib ./libm.so --prefix pfx_ --dlopen]",
-      "  verin check <file.verin> [--json] [--watch]",
+      "  verin check <file.verin> [--fix] [--json] [--watch]",
       "  verin fmt <file.verin> [--write|-w] [--check]",
       "  verin skill",
       "  verin compile <file.verin...> [-o out.wasm|out.ll|out.so|libout.a] [--target wasm|wasm-rt|llvm|native] [--prefix pfx_] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain] [--watch]",
       "  verin export <file.verin> --format lean|tla|smt",
       "  verin diagram <file.verin>",
-      "  verin doc <file.verin>",
+      "  verin doc <file.verin|dir> [--interface] [--json]",
       "  verin test <file.verin> [--doc] [--watch]",
       "  verin inspect <file.wasm>",
       "  verin sim <file.verin> [--seed 42] [--steps 500]",
@@ -627,9 +631,19 @@ if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
     runtime.close();
   }
 } else {
-  const file = args[1];
-  if (!cmd || !file) usage();
-  runCli(cmd, file, args.slice(2));
+  if (!cmd) usage();
+  const tail = args.slice(1);
+  if (cmd === "doc" || cmd === "check") {
+    const fileIdx = tail.findIndex((a) => !a.startsWith("-"));
+    if (fileIdx < 0) usage();
+    const file = tail[fileIdx]!;
+    const rest = [...tail.slice(0, fileIdx), ...tail.slice(fileIdx + 1)];
+    runCli(cmd, file, rest);
+  } else {
+    const file = args[1];
+    if (!file) usage();
+    runCli(cmd, file, args.slice(2));
+  }
 }
 
 function parseScalar(raw: string): unknown {
@@ -917,20 +931,39 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const manifestMode = rest.includes("--manifest");
     const prettyMode = rest.includes("--pretty");
     const watchMode = rest.includes("--watch");
+    const fixMode = rest.includes("--fix");
     const fmtJson = (v: unknown) => (prettyMode ? JSON.stringify(v, null, 2) : JSON.stringify(v));
     const runOnce = () => {
+      let appliedFixes: ReturnType<typeof autoFixVerin> | null = null;
       try {
-        const src = readFileSync(file, "utf8");
+        let src = readFileSync(file, "utf8");
+        if (fixMode) {
+          appliedFixes = autoFixVerin(src);
+          if (appliedFixes.changed) {
+            writeFileSync(file, appliedFixes.fixed, "utf8");
+            src = appliedFixes.fixed;
+            if (!jsonMode && !manifestMode) {
+              console.log(`Fixed ${file} (${appliedFixes.changes.length} change${appliedFixes.changes.length === 1 ? "" : "s"})`);
+            }
+          }
+        }
         const prog = resolveProgramImports(parse(src), { baseDir });
         const checked = check(prog);
-        const errors = checked.diagnostics.filter((d) => d.severity === "error");
+        const rawErrors = checked.diagnostics.filter((d) => d.severity === "error");
         const warnings = checked.diagnostics.filter((d) => d.severity === "warning");
-        if (errors.length > 0) {
+        if (rawErrors.length > 0) {
+          const errors = rawErrors.map((e) => enrichDiagnostic(e));
           if (jsonMode || manifestMode) {
-            console.log(fmtJson({ ok: false, errors, warnings }));
+            const payload: Record<string, unknown> = { ok: false, errors, warnings };
+            if (fixMode) {
+              payload.fixed = Boolean(appliedFixes?.changed);
+              payload.changes = appliedFixes?.changes ?? [];
+            }
+            console.log(fmtJson(payload));
           } else {
             for (const e of errors) {
               console.error(`Error${e.span ? ` (${e.span.line}:${e.span.col})` : ""}: ${e.message}`);
+              console.error(`  ${e.hint}`);
             }
           }
           return false;
@@ -943,6 +976,10 @@ function runCli(cmd: string, file: string, rest: string[]): void {
             states: checked.manifest.states.length,
             capabilities: checked.manifest.capabilities,
           };
+          if (fixMode) {
+            out.fixed = Boolean(appliedFixes?.changed);
+            out.changes = appliedFixes?.changes ?? [];
+          }
           if (warnings.length > 0) out.warnings = warnings;
           console.log(fmtJson(out));
         } else {
@@ -953,13 +990,21 @@ function runCli(cmd: string, file: string, rest: string[]): void {
         }
         return true;
       } catch (err: any) {
-        const span = err?.span;
+        const enriched = enrichDiagnostic({
+          severity: "error",
+          message: err?.message ?? String(err),
+          span: err?.span,
+        });
         if (jsonMode || manifestMode) {
-          console.log(
-            fmtJson({ ok: false, errors: [{ severity: "error", message: err?.message ?? String(err), span }], warnings: [] }),
-          );
+          const payload: Record<string, unknown> = { ok: false, errors: [enriched], warnings: [] };
+          if (fixMode) {
+            payload.fixed = Boolean(appliedFixes?.changed);
+            payload.changes = appliedFixes?.changes ?? [];
+          }
+          console.log(fmtJson(payload));
         } else {
-          console.error(err?.message ?? String(err));
+          console.error(enriched.message);
+          console.error(`  ${enriched.hint}`);
         }
         return false;
       }
@@ -999,9 +1044,46 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     const { mermaid } = compile(src, { baseDir });
     process.stdout.write(mermaid);
   } else if (cmd === "doc") {
-    const src = readFileSync(file, "utf8");
-    const { checked } = compile(src, { baseDir });
-    process.stdout.write(generateMarkdownDocs(checked, file));
+    const ifaceMode = rest.includes("--interface");
+    const jsonMode = rest.includes("--json");
+    if (ifaceMode) {
+      const targetPath = resolve(file);
+      const st = statSync(targetPath);
+      const collectFiles = (dir: string): string[] => {
+        const found: string[] = [];
+        const skip = new Set(["node_modules", ".git", "dist", "target", ".cache"]);
+        for (const ent of readdirSync(dir, { withFileTypes: true })) {
+          if (skip.has(ent.name)) continue;
+          const full = join(dir, ent.name);
+          if (ent.isDirectory()) found.push(...collectFiles(full));
+          else if (ent.isFile() && /\.(?:verin|st)$/i.test(ent.name)) found.push(full);
+        }
+        return found.sort();
+      };
+      if (st.isDirectory()) {
+        const files = collectFiles(targetPath);
+        if (jsonMode) {
+          const items = files.map((f) => extractInterfaceData(readFileSync(f, "utf8"), relative(targetPath, f)));
+          console.log(JSON.stringify(items));
+        } else {
+          const blocks = files.map((f) =>
+            generateInterfaceSummary(readFileSync(f, "utf8"), relative(targetPath, f)).trimEnd(),
+          );
+          process.stdout.write(blocks.join("\n\n") + (blocks.length > 0 ? "\n" : ""));
+        }
+      } else {
+        const src = readFileSync(targetPath, "utf8");
+        if (jsonMode) {
+          console.log(JSON.stringify(extractInterfaceData(src, file)));
+        } else {
+          process.stdout.write(generateInterfaceSummary(src, file));
+        }
+      }
+    } else {
+      const src = readFileSync(file, "utf8");
+      const { checked } = compile(src, { baseDir });
+      process.stdout.write(generateMarkdownDocs(checked, file));
+    }
   } else if (cmd === "test") {
     const includeDoctests = rest.includes("--doc");
     const watchMode = rest.includes("--watch");
