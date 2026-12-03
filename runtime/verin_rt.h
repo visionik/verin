@@ -560,6 +560,19 @@ VERIN_API VerinVal verin_pool_par_map(
   int32_t max_workers
 );
 
+/* Runtime CPU feature detection & multi-version SIMD dispatch (#29) */
+#define VERIN_CPU_CAP_BASELINE   0u
+#define VERIN_CPU_CAP_AVX2       (1u << 0)
+#define VERIN_CPU_CAP_AES        (1u << 1)
+#define VERIN_CPU_CAP_PCLMUL     (1u << 2)
+#define VERIN_CPU_CAP_AVX512     (1u << 3)
+#define VERIN_CPU_CAP_VAES       (1u << 4)
+#define VERIN_CPU_CAP_ARM_CRYPTO (1u << 5)
+#define VERIN_CPU_CAP_SVE2       (1u << 6)
+
+VERIN_API uint32_t verin_cpu_caps(void);
+VERIN_API int32_t  verin_cpu_tier_id(void);
+
 /* Formatting / debug */
 void verin_val_print(VerinVal v);
 

@@ -119,8 +119,10 @@ export interface NativeBuildOptions extends EmitLlvmOptions {
    * dead-strip unused runtime functions for ~10x faster cold `.so` links and smaller shared libraries.
    */
   hideRuntimeSymbols?: boolean;
-  /** Tune for current CPU (`-march=native`, `true` default). */
+  /** Tune for current CPU (`-march=native`, `true` default unless `arch === "portable"`). */
   marchNative?: boolean;
+  /** Target binary portability preset: `"native"` (single-tier `-march=native`, default) or `"portable"` (no `-march=native` + automatic SIMD multi-versioning). */
+  arch?: "native" | "portable";
   /** Custom directory for content-hashed runtime & ThinLTO caches (defaults to `getDefaultRuntimeCacheDir()`). */
   cacheDir?: string;
   /** Disable reading/writing the shared runtime & ThinLTO cache (`false` default). */
@@ -981,8 +983,10 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
   const preset = resolveBuildProfile(options.profile);
   const optLevel: NativeOptLevel = options.optLevel ?? preset.optLevel;
   const opt = `-${optLevel}`;
-  const marchNative = options.marchNative !== false;
+  const marchNative = options.arch === "portable" ? false : options.marchNative !== false;
   const march = marchNative ? ["-march=native"] : [];
+  const effectiveSimdDispatch: "auto" | "off" =
+    options.simdDispatch ?? (options.arch === "portable" ? "auto" : "off");
   const targetAttrs =
     !options.targetTriple && isOptBetEnabled("native_lto_target_attrs", true)
       ? probeNativeTargetAttrs(tc.clangPath, marchNative)
@@ -1005,7 +1009,13 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     armPmull: isArm64Target && (tf.includes("+pmull") || tf.includes("+aes")),
   };
 
-  const ll = emitLlvm(checked, { ...options, simdTarget: detectedSimdTarget, cryptoTarget: detectedCryptoTarget });
+  const ll = emitLlvm(checked, {
+    ...options,
+    simdTarget: detectedSimdTarget,
+    cryptoTarget: detectedCryptoTarget,
+    simdDispatch: effectiveSimdDispatch,
+    mvArch: options.mvArch ?? (isArm64Target ? "arm64" : "x86_64"),
+  });
   const hdr = emitCHeader(checked, options);
   if (options.headerOutPath) {
     writeFileSync(options.headerOutPath, hdr, "utf8");

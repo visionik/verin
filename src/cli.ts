@@ -1298,6 +1298,14 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       if (rest.includes("--export-runtime")) hideRuntimeSymbols = false;
       const noCache = rest.includes("--no-cache");
       const pgo = rest.includes("--pgo");
+      const archIdx = rest.indexOf("--arch");
+      const arch = archIdx >= 0 && (rest[archIdx + 1] === "portable" || rest[archIdx + 1] === "native")
+        ? (rest[archIdx + 1] as "portable" | "native")
+        : undefined;
+      const sdEq = rest.find((a) => a.startsWith("--simd-dispatch="));
+      const sdIdx = rest.indexOf("--simd-dispatch");
+      const sdRaw = sdEq ? sdEq.slice("--simd-dispatch=".length) : sdIdx >= 0 ? rest[sdIdx + 1] : undefined;
+      const simdDispatch = sdRaw === "auto" || sdRaw === "off" ? sdRaw : undefined;
       const flowNameIdx = rest.indexOf("--flow");
       const flowName = flowNameIdx >= 0 && rest[flowNameIdx + 1] ? rest[flowNameIdx + 1] : undefined;
       if ((kind === "app" || kind === "exe") && checked.program.flows.length > 0 && checked.program.states.length === 0) {
@@ -1327,10 +1335,12 @@ function runCli(cmd: string, file: string, rest: string[]): void {
           hideRuntimeSymbols,
           noCache,
           pgo,
+          ...(arch ? { arch } : {}),
+          ...(simdDispatch ? { simdDispatch } : {}),
           ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
         });
         console.log(
-          `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${res.pgoApplied ? ", PGO" : ""}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
+          `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${arch ? `, arch=${arch}` : ""}${res.pgoApplied ? ", PGO" : ""}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
         );
         if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
       }

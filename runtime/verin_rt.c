@@ -7776,3 +7776,117 @@ VERIN_API void verin_rt_within_pop(VerinRtHeader* h, int64_t prev_deadline_ns) {
   if (!h || !h->extra) return;
   h->extra->within_deadline_ns = prev_deadline_ns;
 }
+
+/* ============================================================================
+ * Runtime CPU Feature Detection & Portable SIMD Multi-Versioning Dispatch (#29)
+ * ============================================================================ */
+#ifdef __wasm__
+VERIN_API uint32_t verin_cpu_caps(void) { return 0u; }
+VERIN_API int32_t verin_cpu_tier_id(void) { return 0; }
+#else
+#if defined(__linux__) && (defined(__aarch64__) || defined(__arm64__))
+#include <sys/auxv.h>
+#ifndef HWCAP_AES
+#define HWCAP_AES (1UL << 3)
+#endif
+#ifndef HWCAP_PMULL
+#define HWCAP_PMULL (1UL << 4)
+#endif
+#ifndef HWCAP_SHA2
+#define HWCAP_SHA2 (1UL << 6)
+#endif
+#elif defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+#include <sys/sysctl.h>
+#endif
+
+static uint32_t g_verin_cpu_caps_cached = 0u;
+static int32_t  g_verin_cpu_tier_cached = -1;
+
+static uint32_t verin_probe_hw_caps(void) {
+  uint32_t caps = VERIN_CPU_CAP_BASELINE;
+#if defined(__x86_64__) || defined(_M_X64)
+  __builtin_cpu_init();
+  if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2")) {
+    caps |= VERIN_CPU_CAP_AVX2;
+  }
+  if (__builtin_cpu_supports("aes")) {
+    caps |= VERIN_CPU_CAP_AES;
+  }
+  if (__builtin_cpu_supports("pclmul")) {
+    caps |= VERIN_CPU_CAP_PCLMUL;
+  }
+  if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+      __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("avx512dq")) {
+    caps |= VERIN_CPU_CAP_AVX512;
+  }
+#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 9)
+  if (__builtin_cpu_supports("vaes") && __builtin_cpu_supports("vpclmulqdq")) {
+    caps |= VERIN_CPU_CAP_VAES;
+  }
+#endif
+#elif defined(__aarch64__) || defined(__arm64__)
+#if defined(__linux__)
+  unsigned long hwcap = getauxval(AT_HWCAP);
+  if ((hwcap & (HWCAP_AES | HWCAP_PMULL | HWCAP_SHA2)) == (HWCAP_AES | HWCAP_PMULL | HWCAP_SHA2)) {
+    caps |= VERIN_CPU_CAP_ARM_CRYPTO;
+  }
+#elif defined(__APPLE__)
+  int val = 0;
+  size_t len = sizeof(val);
+  if (sysctlbyname("hw.optional.arm.FEAT_AES", &val, &len, NULL, 0) == 0 && val) {
+    caps |= VERIN_CPU_CAP_ARM_CRYPTO;
+  }
+#endif
+#endif
+  return caps;
+}
+
+VERIN_API uint32_t verin_cpu_caps(void) {
+  if (g_verin_cpu_tier_cached < 0) {
+    (void)verin_cpu_tier_id();
+  }
+  return g_verin_cpu_caps_cached;
+}
+
+VERIN_API int32_t verin_cpu_tier_id(void) {
+  int32_t cached = g_verin_cpu_tier_cached;
+  if (cached >= 0) return cached;
+
+  uint32_t hw = verin_probe_hw_caps();
+  int32_t hw_tier = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+  if ((hw & (VERIN_CPU_CAP_AVX512 | VERIN_CPU_CAP_AVX2 | VERIN_CPU_CAP_AES | VERIN_CPU_CAP_PCLMUL | VERIN_CPU_CAP_VAES)) ==
+      (VERIN_CPU_CAP_AVX512 | VERIN_CPU_CAP_AVX2 | VERIN_CPU_CAP_AES | VERIN_CPU_CAP_PCLMUL | VERIN_CPU_CAP_VAES)) {
+    hw_tier = 3;
+  } else if ((hw & (VERIN_CPU_CAP_AVX2 | VERIN_CPU_CAP_AES | VERIN_CPU_CAP_PCLMUL)) ==
+             (VERIN_CPU_CAP_AVX2 | VERIN_CPU_CAP_AES | VERIN_CPU_CAP_PCLMUL)) {
+    hw_tier = 2;
+  } else if (hw & VERIN_CPU_CAP_AVX2) {
+    hw_tier = 1;
+  } else {
+    hw_tier = 0;
+  }
+#elif defined(__aarch64__) || defined(__arm64__)
+  hw_tier = (hw & VERIN_CPU_CAP_ARM_CRYPTO) ? 1 : 0;
+#endif
+
+  /* Optional deterministic test override: VERIN_CPU_TIER=baseline|avx2|avx2_crypto|avx512|arm_crypto
+     Capped safely at hw_tier so forcing a higher tier than host hardware never causes SIGILL. */
+  const char* env = getenv("VERIN_CPU_TIER");
+  int32_t tier = hw_tier;
+  if (env && env[0] != '\0') {
+    int32_t req = -1;
+    if (strcmp(env, "baseline") == 0 || strcmp(env, "0") == 0) req = 0;
+    else if (strcmp(env, "avx2") == 0 || strcmp(env, "arm_crypto") == 0 || strcmp(env, "crypto") == 0 || strcmp(env, "1") == 0) req = 1;
+    else if (strcmp(env, "avx2_crypto") == 0 || strcmp(env, "2") == 0) req = 2;
+    else if (strcmp(env, "avx512") == 0 || strcmp(env, "3") == 0) req = 3;
+    if (req >= 0) {
+      tier = req <= hw_tier ? req : hw_tier;
+    }
+  }
+
+  g_verin_cpu_caps_cached = hw;
+  g_verin_cpu_tier_cached = tier;
+  return tier;
+}
+#endif

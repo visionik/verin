@@ -28,6 +28,10 @@ export interface EmitLlvmOptions extends EmitWasmOptions {
   /** Target SIMD instruction set for hardware swizzle intrinsics (defaults to `"portable"`). */
   simdTarget?: LlvmSimdTarget;
   cryptoTarget?: import("./simd.ts").LlvmCryptoTarget;
+  /** Enable selective SIMD multi-versioning & one-time startup CPU dispatch (`"auto"` vs `"off"`, #29). */
+  simdDispatch?: "auto" | "off";
+  /** Target CPU architecture family for multi-versioned clones (`"x86_64"` or `"arm64"`). */
+  mvArch?: "x86_64" | "arm64";
 }
 
 /** Normalizes a native C symbol prefix (defaults to `"verin_"`). */
@@ -553,6 +557,8 @@ class LlvmFnBuilder {
   private localStackArrays = new Map<string, { ptr: string; len: number; elemType: string; irTy: string; align: number }>();
   private constRodataLists = new Map<string, { sym: string; len: number; kind: "i64" | "str" }>();
   private localCursors = new Set<string>();
+  private mvClonedNames?: Set<string>;
+  private mvTierSuffix = "";
   private userFnNames: Set<string>;
   private userFnAbis: Map<string, LlvmUserFnAbi>;
   private viewIdByName: Map<string, number>;
@@ -719,6 +725,8 @@ class LlvmFnBuilder {
     returnStructName?: string,
     scalarStructs: Map<string, ScalarStructLayout> = new Map(),
     inStdFn = false,
+    mvClonedNames?: Set<string>,
+    mvTierSuffix = "",
   ) {
     this.ir = ir;
     this.strings = strings;
@@ -728,6 +736,8 @@ class LlvmFnBuilder {
     this.scalarStructs = scalarStructs;
     this.inUserFn = inUserFn;
     this.inStdFn = inStdFn;
+    this.mvClonedNames = mvClonedNames;
+    this.mvTierSuffix = mvTierSuffix;
     this.userFnNames = new Set(ir.fns.map((f) => f.name));
     this.userFnAbis = userFnAbis;
     this.viewIdByName = new Map(ir.views.map((v) => [v.name, v.id]));
@@ -965,7 +975,8 @@ class LlvmFnBuilder {
       }
     }
     const r = this.fresh("sfnr");
-    this.emit(`${r} = call fastcc ${retInfo.llvmVec} @verin_fn_${sanitizeSym(fnName)}(${args.join(", ")})`);
+    const mvSfx = this.mvTierSuffix && this.mvClonedNames?.has(fnName) ? this.mvTierSuffix : "";
+    this.emit(`${r} = call fastcc ${retInfo.llvmVec} @verin_fn_${sanitizeSym(fnName)}${mvSfx}(${args.join(", ")})`);
     return r;
   }
 
@@ -5493,7 +5504,8 @@ class LlvmFnBuilder {
               ? this.scalarStructs.get(abi.retAbi.slice(7))!.llTypeName
               : "i64";
     const r = this.fresh("fnr");
-    this.emit(`${r} = call fastcc ${llRet} @verin_fn_${sanitizeSym(name)}(${args.join(", ")})`);
+    const mvSfx = this.mvTierSuffix && this.mvClonedNames?.has(name) ? this.mvTierSuffix : "";
+    this.emit(`${r} = call fastcc ${llRet} @verin_fn_${sanitizeSym(name)}${mvSfx}(${args.join(", ")})`);
     for (const wb of mutWriteBacks) {
       const nv = this.fresh("vwb");
       this.emit(`${nv} = load i64, ptr ${wb.tmpSlot}, align 8`);
@@ -14626,7 +14638,169 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     }
   }
   const isSmallLeafFn = (fnName: string): boolean => inlineFnNames.has(fnName);
-  for (const fn of checked.program.fns) {
+
+  // Portable Native SIMD Multi-Versioning (#29): selectively clone ONLY SIMD/crypto/loop fns across ISA tiers
+  interface MvTierSpec {
+    name: string;
+    tierId: number;
+    attrId: number;
+    simdTarget: LlvmSimdTarget;
+    cryptoTarget: import("./simd.ts").LlvmCryptoTarget;
+    targetFeatures: string;
+  }
+  const mvEnabled = options.simdDispatch === "auto";
+  const mvArch: "x86_64" | "arm64" =
+    options.mvArch ??
+    (/aarch64|arm64/i.test(options.targetTriple ?? "") || process.arch === "arm64" ? "arm64" : "x86_64");
+  const mvTiers: MvTierSpec[] = mvEnabled
+    ? mvArch === "arm64"
+      ? [
+          {
+            name: "baseline",
+            tierId: 0,
+            attrId: 101,
+            simdTarget: "neon",
+            cryptoTarget: { aesni: false, pclmul: false, armAes: false, armPmull: false },
+            targetFeatures: "+neon",
+          },
+          {
+            name: "crypto",
+            tierId: 1,
+            attrId: 102,
+            simdTarget: "neon",
+            cryptoTarget: { aesni: false, pclmul: false, armAes: true, armPmull: true },
+            targetFeatures: "+neon,+aes,+pmull,+sha2",
+          },
+        ]
+      : [
+          {
+            name: "baseline",
+            tierId: 0,
+            attrId: 101,
+            simdTarget: "portable",
+            cryptoTarget: { aesni: false, pclmul: false, armAes: false, armPmull: false },
+            targetFeatures: "+sse2",
+          },
+          {
+            name: "avx2",
+            tierId: 1,
+            attrId: 102,
+            simdTarget: "avx2",
+            cryptoTarget: { aesni: false, pclmul: false, armAes: false, armPmull: false },
+            targetFeatures: "+avx2,+fma,+bmi2",
+          },
+          {
+            name: "avx2_crypto",
+            tierId: 2,
+            attrId: 103,
+            simdTarget: "avx2",
+            cryptoTarget: { aesni: true, pclmul: true, armAes: false, armPmull: false },
+            targetFeatures: "+avx2,+fma,+bmi2,+aes,+pclmul",
+          },
+          {
+            name: "avx512",
+            tierId: 3,
+            attrId: 104,
+            simdTarget: "avx2",
+            cryptoTarget: { aesni: true, pclmul: true, armAes: false, armPmull: false },
+            targetFeatures: "+avx512f,+avx512bw,+avx512vl,+avx512dq,+avx2,+fma,+bmi2,+aes,+pclmul,+vaes,+vpclmulqdq",
+          },
+        ]
+    : [];
+
+  const mvClonedNames = new Set<string>();
+  const mvGlobalsOut: string[] = [];
+  if (mvEnabled) {
+    const directCalls = new Map<string, Set<string>>();
+    const fnHasSimdOrHotLoop = (fn: (typeof checked.program.fns)[number]): boolean => {
+      if (fn.returnType && ALL_SIMD_TYPES.has(fn.returnType.trim())) return true;
+      if (fn.params.some((p) => p.typeName && ALL_SIMD_TYPES.has(p.typeName.trim()))) return true;
+      let hit = false;
+      let inLoop = false;
+      const calls = new Set<string>();
+      const scanE = (e: Expr | undefined): void => {
+        if (!e) return;
+        switch (e.kind) {
+          case "ident":
+            if (ALL_SIMD_TYPES.has(e.name)) hit = true;
+            break;
+          case "prop":
+            if (e.object.kind === "ident" && ALL_SIMD_TYPES.has(e.object.name)) hit = true;
+            scanE(e.object);
+            break;
+          case "index":
+            if (inLoop) hit = true;
+            scanE(e.object);
+            scanE(e.index);
+            break;
+          case "call":
+            if (e.callee.kind === "ident" && allUserFnNames.has(e.callee.name)) calls.add(e.callee.name);
+            scanE(e.callee);
+            for (const a of e.args) scanE(a);
+            for (const na of e.namedArgs) scanE(na.value);
+            break;
+          case "binary": scanE(e.left); scanE(e.right); break;
+          case "unary": case "try": case "try_propagate": case "spread": scanE(e.expr); break;
+          case "ternary": scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); break;
+          case "list": for (const it of e.items) scanE(it); break;
+          case "record": case "struct_lit": for (const en of e.entries) scanE(en.value); break;
+          case "struct_with": scanE(e.base); for (const en of e.entries) scanE(en.value); break;
+          case "match": scanE(e.subject); for (const a of e.arms) { scanE(a.guard); scanS(a.body); } break;
+          case "transact": case "try_block": case "with_ctx": case "within": case "cd": scanS(e.body); break;
+          default: break;
+        }
+      };
+      const scanS = (ss: Stmt[]): void => {
+        for (const s of ss) {
+          if (s.kind === "assign") {
+            if (s.typeName && ALL_SIMD_TYPES.has(s.typeName.trim())) hit = true;
+            scanE(s.value);
+          } else if (s.kind === "index_assign") {
+            if (inLoop) hit = true;
+            scanE(s.target); scanE(s.index); scanE(s.value);
+          } else if (s.kind === "for") {
+            scanE(s.iterable);
+            const prev = inLoop;
+            inLoop = true;
+            scanS(s.body);
+            inLoop = prev;
+          } else if (s.kind === "if") {
+            scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch);
+          } else if (s.kind === "return") {
+            scanE(s.value);
+          } else if (s.kind === "expr") {
+            scanE(s.expr);
+          }
+        }
+      };
+      scanS(fn.body);
+      directCalls.set(fn.name, calls);
+      return hit;
+    };
+    for (const fn of checked.program.fns) {
+      if (fnHasSimdOrHotLoop(fn)) mvClonedNames.add(fn.name);
+    }
+    // Propagate through call graph so wrapper functions calling SIMD kernels also dispatch once at entry
+    let mvChanged = true;
+    while (mvChanged) {
+      mvChanged = false;
+      for (const [fname, calls] of directCalls) {
+        if (mvClonedNames.has(fname)) continue;
+        for (const c of calls) {
+          if (mvClonedNames.has(c)) {
+            mvClonedNames.add(fname);
+            mvChanged = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const emitOneUserFn = (
+    fn: (typeof checked.program.fns)[number],
+    tier?: MvTierSpec,
+  ): string => {
     const abi = userFnAbis.get(fn.name)!;
     const retStructName = abi.retAbi.startsWith("struct:") ? abi.retAbi.slice(7) : undefined;
     const retSLayout = retStructName ? scalarStructs.get(retStructName) : undefined;
@@ -14648,84 +14822,182 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         : abi.retAbi === "i64"
           ? "i64int"
           : (llRet as "double" | "i1" | "i64");
-    const b = new LlvmFnBuilder(
-      ir,
-      strings,
-      builderRet,
-      true,
-      userFnAbis,
-      autoStructs,
-      retStructName,
-      scalarStructs,
-      fn.name.startsWith("__std_"),
-    );
-    const paramRegs = fn.params.map((p, idx) => ({
-      name: p.name,
-      reg: `%arg${idx}`,
-      isMutPtr: !!p.mutable,
-      typeName: p.typeName,
-      abi: abi.paramAbis[idx],
-      nonNeg: abi.nonNegParams?.has(p.name) ?? false,
-      ...(abi.paramAbis[idx] === "str"
-        ? { strDpReg: `%arg${idx}_dp`, strLenReg: `%arg${idx}_len`, strOkReg: `%arg${idx}_ok` }
-        : {}),
-    }));
-    b.bindLocals(paramRegs, fn.body);
-    const retAlign = retSimdInfo ? (retSimdInfo.kind === "vector" ? retSimdInfo.totalBytes : 8) : llRet === "i1" ? 1 : 8;
-    const retSlot = b.allocaSlot(llRet, "ret_", retAlign);
-    if (retSimdInfo) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align ${retAlign}`);
-    else if (retSLayout) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align 8`);
-    else if (llRet === "double") b.emit(`store double 0.0, ptr ${retSlot}, align 8`);
-    else if (llRet === "i1") b.emit(`store i1 false, ptr ${retSlot}, align 1`);
-    else if (abi.retAbi === "i64") b.emit(`store i64 0, ptr ${retSlot}, align 8`);
-    else b.emit(`store i64 ${VERIN_NULL}, ptr ${retSlot}, align 8`);
-    for (let i = 0; i < fn.body.length; i++) {
-      if (b.isTerminated()) break;
-      const st = fn.body[i];
-      if (i === fn.body.length - 1 && st.kind === "expr") {
-        if (retSimdName) {
-          const sv = b.emitSimdTopExpr(st.expr, retSimdName);
-          b.emit(`store ${llRet} ${sv}, ptr ${retSlot}, align ${retAlign}`);
-        } else if (retSLayout) {
-          const sv = b.emitScalarStructExpr(st.expr, retStructName!);
-          b.emit(`store ${llRet} ${sv}, ptr ${retSlot}, align 8`);
-        } else if (llRet === "double") {
-          const d = b.emitNumExpr(st.expr);
-          b.emit(`store double ${d}, ptr ${retSlot}, align 8`);
-        } else if (abi.retAbi === "i64") {
-          const iv = b.emitI64Expr(st.expr);
-          b.emit(`store i64 ${iv}, ptr ${retSlot}, align 8`);
-        } else if (llRet === "i1") {
-          const bv = b.emitBoolExpr(st.expr);
-          b.emit(`store i1 ${bv}, ptr ${retSlot}, align 1`);
+    const prevSimdTarget = autoStructs.simdTarget;
+    const prevCryptoTarget = autoStructs.cryptoTarget;
+    if (tier) {
+      autoStructs.simdTarget = tier.simdTarget;
+      autoStructs.cryptoTarget = tier.cryptoTarget;
+    }
+    try {
+      const b = new LlvmFnBuilder(
+        ir,
+        strings,
+        builderRet,
+        true,
+        userFnAbis,
+        autoStructs,
+        retStructName,
+        scalarStructs,
+        fn.name.startsWith("__std_"),
+        tier ? mvClonedNames : undefined,
+        tier ? `__tier_${tier.name}` : "",
+      );
+      const paramRegs = fn.params.map((p, idx) => ({
+        name: p.name,
+        reg: `%arg${idx}`,
+        isMutPtr: !!p.mutable,
+        typeName: p.typeName,
+        abi: abi.paramAbis[idx],
+        nonNeg: abi.nonNegParams?.has(p.name) ?? false,
+        ...(abi.paramAbis[idx] === "str"
+          ? { strDpReg: `%arg${idx}_dp`, strLenReg: `%arg${idx}_len`, strOkReg: `%arg${idx}_ok` }
+          : {}),
+      }));
+      b.bindLocals(paramRegs, fn.body);
+      const retAlign = retSimdInfo ? (retSimdInfo.kind === "vector" ? retSimdInfo.totalBytes : 8) : llRet === "i1" ? 1 : 8;
+      const retSlot = b.allocaSlot(llRet, "ret_", retAlign);
+      if (retSimdInfo) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align ${retAlign}`);
+      else if (retSLayout) b.emit(`store ${llRet} zeroinitializer, ptr ${retSlot}, align 8`);
+      else if (llRet === "double") b.emit(`store double 0.0, ptr ${retSlot}, align 8`);
+      else if (llRet === "i1") b.emit(`store i1 false, ptr ${retSlot}, align 1`);
+      else if (abi.retAbi === "i64") b.emit(`store i64 0, ptr ${retSlot}, align 8`);
+      else b.emit(`store i64 ${VERIN_NULL}, ptr ${retSlot}, align 8`);
+      for (let i = 0; i < fn.body.length; i++) {
+        if (b.isTerminated()) break;
+        const st = fn.body[i];
+        if (i === fn.body.length - 1 && st.kind === "expr") {
+          if (retSimdName) {
+            const sv = b.emitSimdTopExpr(st.expr, retSimdName);
+            b.emit(`store ${llRet} ${sv}, ptr ${retSlot}, align ${retAlign}`);
+          } else if (retSLayout) {
+            const sv = b.emitScalarStructExpr(st.expr, retStructName!);
+            b.emit(`store ${llRet} ${sv}, ptr ${retSlot}, align 8`);
+          } else if (llRet === "double") {
+            const d = b.emitNumExpr(st.expr);
+            b.emit(`store double ${d}, ptr ${retSlot}, align 8`);
+          } else if (abi.retAbi === "i64") {
+            const iv = b.emitI64Expr(st.expr);
+            b.emit(`store i64 ${iv}, ptr ${retSlot}, align 8`);
+          } else if (llRet === "i1") {
+            const bv = b.emitBoolExpr(st.expr);
+            b.emit(`store i1 ${bv}, ptr ${retSlot}, align 1`);
+          } else {
+            const v = b.emitReturnValExpr(st.expr);
+            b.emit(`store i64 ${v}, ptr ${retSlot}, align 8`);
+          }
         } else {
-          const v = b.emitReturnValExpr(st.expr);
-          b.emit(`store i64 ${v}, ptr ${retSlot}, align 8`);
+          b.emitStmt(st);
         }
-      } else {
-        b.emitStmt(st);
       }
+      if (!b.isTerminated()) {
+        const rv = b.fresh("rv");
+        b.emit(`${rv} = load ${llRet}, ptr ${retSlot}, align ${retAlign}`);
+        b.emitTerm(`ret ${llRet} ${rv}`);
+      }
+      const sigParams = [
+        "ptr noalias %m",
+        ...fn.params.flatMap((_, i) => {
+          const pa = abi.paramAbis[i];
+          if (pa === "mutptr") return [`ptr %arg${i}`];
+          if (pa.startsWith("simd:")) return [`${getSimdTypeInfo(pa.slice(5))!.llvmVec} %arg${i}`];
+          if (pa === "f64") return [`double %arg${i}`];
+          if (pa === "i64") return [`i64 %arg${i}`];
+          if (pa === "i1") return [`i1 %arg${i}`];
+          if (pa === "str") return [`i64 %arg${i}`, `ptr %arg${i}_dp`, `i32 %arg${i}_len`, `i1 %arg${i}_ok`];
+          return [`i64 %arg${i}`];
+        }),
+      ].join(", ");
+      const sym = sanitizeSym(fn.name);
+      if (tier) {
+        const inlineAttr = isSmallLeafFn(fn.name) ? " alwaysinline" : " noinline";
+        return b.finish(`define internal fastcc ${llRet} @verin_fn_${sym}__tier_${tier.name}(${sigParams})${inlineAttr} #${tier.attrId}`);
+      }
+      const inlineAttr = isSmallLeafFn(fn.name) ? " alwaysinline" : "";
+      return b.finish(`define internal fastcc ${llRet} @verin_fn_${sym}(${sigParams})${inlineAttr}`);
+    } finally {
+      autoStructs.simdTarget = prevSimdTarget;
+      autoStructs.cryptoTarget = prevCryptoTarget;
     }
-    if (!b.isTerminated()) {
-      const rv = b.fresh("rv");
-      b.emit(`${rv} = load ${llRet}, ptr ${retSlot}, align ${retAlign}`);
-      b.emitTerm(`ret ${llRet} ${rv}`);
+  };
+
+  for (const fn of checked.program.fns) {
+    if (mvEnabled && mvClonedNames.has(fn.name)) {
+      const abi = userFnAbis.get(fn.name)!;
+      const retStructName = abi.retAbi.startsWith("struct:") ? abi.retAbi.slice(7) : undefined;
+      const retSLayout = retStructName ? scalarStructs.get(retStructName) : undefined;
+      const retSimdName = abi.retAbi.startsWith("simd:") ? abi.retAbi.slice(5) : undefined;
+      const retSimdInfo = retSimdName ? getSimdTypeInfo(retSimdName) : undefined;
+      const llRet: string = retSimdInfo
+        ? retSimdInfo.llvmVec
+        : retSLayout
+          ? retSLayout.llTypeName
+          : abi.retAbi === "f64"
+            ? "double"
+            : abi.retAbi === "i1"
+              ? "i1"
+              : "i64";
+      const sigParams = [
+        "ptr noalias %m",
+        ...fn.params.flatMap((_, i) => {
+          const pa = abi.paramAbis[i];
+          if (pa === "mutptr") return [`ptr %arg${i}`];
+          if (pa.startsWith("simd:")) return [`${getSimdTypeInfo(pa.slice(5))!.llvmVec} %arg${i}`];
+          if (pa === "f64") return [`double %arg${i}`];
+          if (pa === "i64") return [`i64 %arg${i}`];
+          if (pa === "i1") return [`i1 %arg${i}`];
+          if (pa === "str") return [`i64 %arg${i}`, `ptr %arg${i}_dp`, `i32 %arg${i}_len`, `i1 %arg${i}_ok`];
+          return [`i64 %arg${i}`];
+        }),
+      ].join(", ");
+      const callArgs = [
+        "ptr %m",
+        ...fn.params.flatMap((_, i) => {
+          const pa = abi.paramAbis[i];
+          if (pa === "mutptr") return [`ptr %arg${i}`];
+          if (pa.startsWith("simd:")) return [`${getSimdTypeInfo(pa.slice(5))!.llvmVec} %arg${i}`];
+          if (pa === "f64") return [`double %arg${i}`];
+          if (pa === "i64") return [`i64 %arg${i}`];
+          if (pa === "i1") return [`i1 %arg${i}`];
+          if (pa === "str") return [`i64 %arg${i}`, `ptr %arg${i}_dp`, `i32 %arg${i}_len`, `i1 %arg${i}_ok`];
+          return [`i64 %arg${i}`];
+        }),
+      ].join(", ");
+      const sym = sanitizeSym(fn.name);
+      for (const tier of mvTiers) {
+        fnsOut.push(emitOneUserFn(fn, tier));
+      }
+      mvGlobalsOut.push(`@verin_mv_slot_${sym} = internal global ptr null, align 8`);
+      // Emit one-time cached startup dispatch trampoline
+      const selectLines: string[] = [];
+      let curReg = `@verin_fn_${sym}__tier_${mvTiers[0]!.name}`;
+      for (let ti = 1; ti < mvTiers.length; ti++) {
+        const t = mvTiers[ti]!;
+        const cmpReg = `%mv_c${ti}`;
+        const selReg = `%mv_s${ti}`;
+        selectLines.push(`  ${cmpReg} = icmp eq i32 %mv_tid, ${t.tierId}`);
+        selectLines.push(`  ${selReg} = select i1 ${cmpReg}, ptr @verin_fn_${sym}__tier_${t.name}, ptr ${curReg}`);
+        curReg = selReg;
+      }
+      fnsOut.push([
+        `define internal fastcc ${llRet} @verin_fn_${sym}(${sigParams}) {`,
+        `entry:`,
+        `  %mv_fp0 = load ptr, ptr @verin_mv_slot_${sym}, align 8`,
+        `  %mv_null = icmp eq ptr %mv_fp0, null`,
+        `  br i1 %mv_null, label %init, label %call_it`,
+        `init:`,
+        `  %mv_tid = call i32 @verin_cpu_tier_id()`,
+        ...selectLines,
+        `  store ptr ${curReg}, ptr @verin_mv_slot_${sym}, align 8`,
+        `  br label %call_it`,
+        `call_it:`,
+        `  %mv_fp = phi ptr [ %mv_fp0, %entry ], [ ${curReg}, %init ]`,
+        `  %mv_res = musttail call fastcc ${llRet} %mv_fp(${callArgs})`,
+        `  ret ${llRet} %mv_res`,
+        `}`,
+      ].join("\n"));
+    } else {
+      fnsOut.push(emitOneUserFn(fn));
     }
-    const sigParams = [
-      "ptr noalias %m",
-      ...fn.params.flatMap((_, i) => {
-        const pa = abi.paramAbis[i];
-        if (pa === "mutptr") return [`ptr %arg${i}`];
-        if (pa.startsWith("simd:")) return [`${getSimdTypeInfo(pa.slice(5))!.llvmVec} %arg${i}`];
-        if (pa === "f64") return [`double %arg${i}`];
-        if (pa === "i64") return [`i64 %arg${i}`];
-        if (pa === "i1") return [`i1 %arg${i}`];
-        if (pa === "str") return [`i64 %arg${i}`, `ptr %arg${i}_dp`, `i32 %arg${i}_len`, `i1 %arg${i}_ok`];
-        return [`i64 %arg${i}`];
-      }),
-    ].join(", ");
-    const inlineAttr = isSmallLeafFn(fn.name) ? " alwaysinline" : "";
-    fnsOut.push(b.finish(`define internal fastcc ${llRet} @verin_fn_${sanitizeSym(fn.name)}(${sigParams})${inlineAttr}`));
   }
 
   // 2. verin_machine_init(ptr %m)
@@ -16370,12 +16642,25 @@ entry:
           `declare i64 @verin_pool_par_map(ptr, i64, ptr, i32, i64, ptr, ptr, i32)`,
         ]
       : []),
+    ...(mvGlobalsOut.length > 0
+      ? [
+          ``,
+          `declare i32 @verin_cpu_tier_id()`,
+          ...mvGlobalsOut,
+        ]
+      : []),
     ``,
     ...fnsOut,
     ...(autoStructs.parThunks.fns.length > 0 ? ["", ...autoStructs.parThunks.fns] : []),
     ``,
     lifecycleIr,
     inputSetters ? `\n${inputSetters}` : "",
+    ...(mvGlobalsOut.length > 0
+      ? [
+          ``,
+          ...mvTiers.map((t) => `attributes #${t.attrId} = { "target-features"="${t.targetFeatures}" }`),
+        ]
+      : []),
     isOptBetEnabled("str_len_nonneg_range", true) ? `\n!0 = !{i32 0, i32 2147483647}` : "",
     ``,
   ];
