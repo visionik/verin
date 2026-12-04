@@ -216,10 +216,26 @@ impl {
       if lt == "boolx16" || lt == "boolx32" { return lt }
       return ""
     }
-    if k == ast.ExprKind.Call && e.callee.kind == ast.ExprKind.Prop && e.callee.obj.kind == ast.ExprKind.Ident {
-      objName = e.callee.obj.name
-      if (objName == "u8x16" || objName == "u8x32") && (e.callee.prop == "splat" || e.callee.prop == "load" || e.callee.prop == "zero") {
-        return objName
+    if k == ast.ExprKind.Call {
+      if e.callee.kind == ast.ExprKind.Ident && (e.callee.name == "u8x16" || e.callee.name == "u8x32") {
+        return e.callee.name
+      }
+      if e.callee.kind == ast.ExprKind.Prop {
+        pr = e.callee.prop
+        if e.callee.obj.kind == ast.ExprKind.Ident {
+          objName = e.callee.obj.name
+          if (objName == "u8x16" || objName == "u8x32") && (pr == "splat" || pr == "load" || pr == "zero") {
+            return objName
+          }
+        }
+        if e.callee.obj.kind == ast.ExprKind.Prop {
+          bt = inferSimdExprType(e.callee.obj.obj, f)
+          if bt == "u8x16" || bt == "u8x32" { return bt }
+        }
+        ot = inferSimdExprType(e.callee.obj, f)
+        if (ot == "u8x16" || ot == "u8x32") && (pr == "and" || pr == "or" || pr == "xor" || pr == "shl" || pr == "shr" || pr == "swizzle") {
+          return ot
+        }
       }
     }
     return ""
@@ -268,48 +284,139 @@ impl {
       emitLine(f, "  " + r + " = " + bop + " " + llT + " " + lv.reg + ", " + rv.reg)
       return { reg: r, ty: lv.ty }
     }
-    if k == ast.ExprKind.Call && e.callee.kind == ast.ExprKind.Prop && e.callee.obj.kind == ast.ExprKind.Ident {
-      ty = e.callee.obj.name
-      pr = e.callee.prop
-      llT = simdLlvmType(ty)
-      lanes = ty == "u8x32" ? 32 : 16
-      if pr == "zero" {
-        r = freshReg(f)
-        emitLine(f, "  " + r + " = bitcast " + llT + " zeroinitializer to " + llT)
-        return { reg: r, ty }
+    if k == ast.ExprKind.Call {
+      if e.callee.kind == ast.ExprKind.Ident && (e.callee.name == "u8x16" || e.callee.name == "u8x32") {
+        ty = e.callee.name
+        llT = simdLlvmType(ty)
+        cur = "zeroinitializer"
+        for ai in 0..e.args.len {
+          vReg = emitExpr(e.args[ai], f, m)
+          iReg = emitI32Unbox(vReg, f)
+          bReg = freshReg(f)
+          nxt = freshReg(f)
+          emitLine(f, "  " + bReg + " = trunc i32 " + iReg + " to i8")
+          emitLine(f, "  " + nxt + " = insertelement " + llT + " " + cur + ", i8 " + bReg + ", i32 " + str(ai))
+          cur = nxt
+        }
+        return { reg: cur, ty }
       }
-      if pr == "splat" {
-        vReg = emitExpr(e.args[0], f, m)
-        iReg = freshReg(f)
-        bReg = freshReg(f)
-        v0 = freshReg(f)
-        vr = freshReg(f)
-        emitLine(f, "  " + iReg + " = call i32 @verin_unbox_i32(i64 " + vReg + ")")
-        emitLine(f, "  " + bReg + " = trunc i32 " + iReg + " to i8")
-        emitLine(f, "  " + v0 + " = insertelement " + llT + " poison, i8 " + bReg + ", i32 0")
-        emitLine(f, "  " + vr + " = shufflevector " + llT + " " + v0 + ", " + llT + " poison, <" + str(lanes) + " x i32> zeroinitializer")
-        return { reg: vr, ty }
+      if e.callee.kind == ast.ExprKind.Prop && e.callee.obj.kind == ast.ExprKind.Ident && (e.callee.obj.name == "u8x16" || e.callee.obj.name == "u8x32") {
+        ty = e.callee.obj.name
+        pr = e.callee.prop
+        llT = simdLlvmType(ty)
+        lanes = ty == "u8x32" ? 32 : 16
+        if pr == "zero" {
+          r = freshReg(f)
+          emitLine(f, "  " + r + " = bitcast " + llT + " zeroinitializer to " + llT)
+          return { reg: r, ty }
+        }
+        if pr == "splat" {
+          vReg = emitExpr(e.args[0], f, m)
+          iReg = freshReg(f)
+          bReg = freshReg(f)
+          v0 = freshReg(f)
+          vr = freshReg(f)
+          emitLine(f, "  " + iReg + " = call i32 @verin_unbox_i32(i64 " + vReg + ")")
+          emitLine(f, "  " + bReg + " = trunc i32 " + iReg + " to i8")
+          emitLine(f, "  " + v0 + " = insertelement " + llT + " poison, i8 " + bReg + ", i32 0")
+          emitLine(f, "  " + vr + " = shufflevector " + llT + " " + v0 + ", " + llT + " poison, <" + str(lanes) + " x i32> zeroinitializer")
+          return { reg: vr, ty }
+        }
+        if pr == "load" {
+          sReg = emitExpr(e.args[0], f, m)
+          idxReg = emitExpr(e.args[1], f, m)
+          idx32 = freshReg(f)
+          idx64 = freshReg(f)
+          dataPtr = freshReg(f)
+          elemPtr = freshReg(f)
+          vec = freshReg(f)
+          emitLine(f, "  " + idx32 + " = call i32 @verin_unbox_i32(i64 " + idxReg + ")")
+          emitLine(f, "  " + idx64 + " = sext i32 " + idx32 + " to i64")
+          emitLine(f, "  " + dataPtr + " = call ptr @verin_emit_data_ptr(i64 " + sReg + ")")
+          emitLine(f, "  " + elemPtr + " = getelementptr inbounds i8, ptr " + dataPtr + ", i64 " + idx64)
+          emitLine(f, "  " + vec + " = load " + llT + ", ptr " + elemPtr + ", align 1")
+          return { reg: vec, ty }
+        }
       }
-      if pr == "load" {
-        sReg = emitExpr(e.args[0], f, m)
-        idxReg = emitExpr(e.args[1], f, m)
-        idx32 = freshReg(f)
-        idx64 = freshReg(f)
-        masked = freshReg(f)
-        sPtr = freshReg(f)
-        fldPtr = freshReg(f)
-        dataPtr = freshReg(f)
-        elemPtr = freshReg(f)
-        vec = freshReg(f)
-        emitLine(f, "  " + idx32 + " = call i32 @verin_unbox_i32(i64 " + idxReg + ")")
-        emitLine(f, "  " + idx64 + " = sext i32 " + idx32 + " to i64")
-        emitLine(f, "  " + masked + " = and i64 " + sReg + ", " + V_PTR_MASK)
-        emitLine(f, "  " + sPtr + " = inttoptr i64 " + masked + " to ptr")
-        emitLine(f, "  " + fldPtr + " = getelementptr inbounds i8, ptr " + sPtr + ", i64 16")
-        emitLine(f, "  " + dataPtr + " = load ptr, ptr " + fldPtr + ", align 8")
-        emitLine(f, "  " + elemPtr + " = getelementptr inbounds i8, ptr " + dataPtr + ", i64 " + idx64)
-        emitLine(f, "  " + vec + " = load " + llT + ", ptr " + elemPtr + ", align 1")
-        return { reg: vec, ty }
+      // 3-level vector methods: `v.shr.u(k)`, `v.zip.lo(b)`, `v.zip.hi(b)`
+      if e.callee.kind == ast.ExprKind.Prop && e.callee.obj.kind == ast.ExprKind.Prop {
+        mid = e.callee.obj.prop
+        pr = e.callee.prop
+        lv = emitSimdExpr(e.callee.obj.obj, f, m)
+        llT = simdLlvmType(lv.ty)
+        lanes = lv.ty == "u8x32" ? 32 : 16
+        if mid == "shr" && pr == "u" && e.args.len >= 1 {
+          k32 = emitI32Unbox(emitExpr(e.args[0], f, m), f)
+          kb = freshReg(f)
+          v0 = freshReg(f)
+          vk = freshReg(f)
+          r = freshReg(f)
+          emitLine(f, "  " + kb + " = trunc i32 " + k32 + " to i8")
+          emitLine(f, "  " + v0 + " = insertelement " + llT + " poison, i8 " + kb + ", i32 0")
+          emitLine(f, "  " + vk + " = shufflevector " + llT + " " + v0 + ", " + llT + " poison, <" + str(lanes) + " x i32> zeroinitializer")
+          emitLine(f, "  " + r + " = lshr " + llT + " " + lv.reg + ", " + vk)
+          return { reg: r, ty: lv.ty }
+        }
+        if mid == "zip" && (pr == "lo" || pr == "hi") && e.args.len >= 1 {
+          rv = emitSimdExpr(e.args[0], f, m)
+          r = freshReg(f)
+          mask = pr == "lo" ? "<16 x i32> <i32 0, i32 16, i32 1, i32 17, i32 2, i32 18, i32 3, i32 19, i32 4, i32 20, i32 5, i32 21, i32 6, i32 22, i32 7, i32 23>" : "<16 x i32> <i32 8, i32 24, i32 9, i32 25, i32 10, i32 26, i32 11, i32 27, i32 12, i32 28, i32 13, i32 29, i32 14, i32 30, i32 15, i32 31>"
+          emitLine(f, "  " + r + " = shufflevector " + llT + " " + lv.reg + ", " + llT + " " + rv.reg + ", " + mask)
+          return { reg: r, ty: lv.ty }
+        }
+      }
+      // 2-level vector methods: `v.and(k)`, `v.or(k)`, `v.xor(k)`, `lut.swizzle(idx)`
+      if e.callee.kind == ast.ExprKind.Prop && e.args.len >= 1 {
+        pr = e.callee.prop
+        lv = emitSimdExpr(e.callee.obj, f, m)
+        llT = simdLlvmType(lv.ty)
+        lanes = lv.ty == "u8x32" ? 32 : 16
+        if pr == "and" || pr == "or" || pr == "xor" {
+          argSimd = inferSimdExprType(e.args[0], f)
+          rhsReg = ""
+          if argSimd.len > 0 {
+            rv = emitSimdExpr(e.args[0], f, m)
+            rhsReg = rv.reg
+          } else {
+            k32 = emitI32Unbox(emitExpr(e.args[0], f, m), f)
+            kb = freshReg(f)
+            v0 = freshReg(f)
+            vk = freshReg(f)
+            emitLine(f, "  " + kb + " = trunc i32 " + k32 + " to i8")
+            emitLine(f, "  " + v0 + " = insertelement " + llT + " poison, i8 " + kb + ", i32 0")
+            emitLine(f, "  " + vk + " = shufflevector " + llT + " " + v0 + ", " + llT + " poison, <" + str(lanes) + " x i32> zeroinitializer")
+            rhsReg = vk
+          }
+          r = freshReg(f)
+          emitLine(f, "  " + r + " = " + pr + " " + llT + " " + lv.reg + ", " + rhsReg)
+          return { reg: r, ty: lv.ty }
+        }
+        if pr == "swizzle" {
+          idxV = emitSimdExpr(e.args[0], f, m)
+          lutSlot = emitAlloca(f, "<16 x i8>", 16)
+          emitLine(f, "  store <16 x i8> " + lv.reg + ", ptr " + lutSlot + ", align 16")
+          cur = "zeroinitializer"
+          for li in 0..16 {
+            ix8 = freshReg(f)
+            inb = freshReg(f)
+            ixm = freshReg(f)
+            ix64 = freshReg(f)
+            ep = freshReg(f)
+            lv8 = freshReg(f)
+            sel = freshReg(f)
+            nxt = freshReg(f)
+            emitLine(f, "  " + ix8 + " = extractelement <16 x i8> " + idxV.reg + ", i32 " + str(li))
+            emitLine(f, "  " + inb + " = icmp ult i8 " + ix8 + ", 16")
+            emitLine(f, "  " + ixm + " = and i8 " + ix8 + ", 15")
+            emitLine(f, "  " + ix64 + " = zext i8 " + ixm + " to i64")
+            emitLine(f, "  " + ep + " = getelementptr inbounds i8, ptr " + lutSlot + ", i64 " + ix64)
+            emitLine(f, "  " + lv8 + " = load i8, ptr " + ep + ", align 1")
+            emitLine(f, "  " + sel + " = select i1 " + inb + ", i8 " + lv8 + ", i8 0")
+            emitLine(f, "  " + nxt + " = insertelement <16 x i8> " + cur + ", i8 " + sel + ", i32 " + str(li))
+            cur = nxt
+          }
+          return { reg: cur, ty: "u8x16" }
+        }
       }
     }
     return { reg: "zeroinitializer", ty: "u8x16" }
@@ -317,17 +424,21 @@ impl {
 
   fn emitI32Unbox(valReg: str, f: record): str {
     d = freshReg(f)
+    i64v = freshReg(f)
     r = freshReg(f)
     emitLine(f, "  " + d + " = call double @verin_unbox_f64(i64 " + valReg + ")")
-    emitLine(f, "  " + r + " = fptosi double " + d + " to i32")
+    emitLine(f, "  " + i64v + " = fptosi double " + d + " to i64")
+    emitLine(f, "  " + r + " = trunc i64 " + i64v + " to i32")
     return r
   }
 
   fn emitU32Unbox(valReg: str, f: record): str {
     d = freshReg(f)
+    i64v = freshReg(f)
     r = freshReg(f)
     emitLine(f, "  " + d + " = call double @verin_unbox_f64(i64 " + valReg + ")")
-    emitLine(f, "  " + r + " = fptoui double " + d + " to i32")
+    emitLine(f, "  " + i64v + " = fptosi double " + d + " to i64")
+    emitLine(f, "  " + r + " = trunc i64 " + i64v + " to i32")
     return r
   }
 
@@ -396,6 +507,29 @@ impl {
         r = freshReg(f)
         emitLine(f, "  " + r + " = call i32 @llvm.ctlz.i32(i32 " + a + ", i1 false)")
         stack[stack.len - 1] = r
+        i += 1
+        continue
+      }
+      if (op == "i32.add" || op == "i32.sub" || op == "i32.mul" || op == "i32.and" || op == "i32.or" || op == "i32.xor" || op == "i32.shl" || op == "i32.shr_u" || op == "i32.shr_s") && stack.len >= 2 {
+        a = stack[stack.len - 2]
+        b = stack[stack.len - 1]
+        llOp = match op {
+          "i32.add" => "add"
+          "i32.sub" => "sub"
+          "i32.mul" => "mul"
+          "i32.and" => "and"
+          "i32.or" => "or"
+          "i32.xor" => "xor"
+          "i32.shl" => "shl"
+          "i32.shr_u" => "lshr"
+          _ => "ashr"
+        }
+        r = freshReg(f)
+        emitLine(f, "  " + r + " = " + llOp + " i32 " + a + ", " + b)
+        nextStack = []
+        for si in 0..stack.len - 2 { nextStack.push(stack[si]) }
+        nextStack.push(r)
+        stack = nextStack
         i += 1
         continue
       }
@@ -592,8 +726,9 @@ impl {
       szVal = emitExpr(e.sizeExpr, f, m)
       sz32 = emitI32Unbox(szVal, f)
       ek = elemKindCode(e.elemType)
+      initLen = e.isDyn ? "0" : sz32
       r = freshReg(f)
-      emitLine(f, "  " + r + " = call i64 @verin_tbuf_new(ptr %rt, i32 " + str(ek) + ", i32 " + sz32 + ", i32 " + sz32 + ", i32 0, i64 " + V_NULL + ")")
+      emitLine(f, "  " + r + " = call i64 @verin_tbuf_new(ptr %rt, i32 " + str(ek) + ", i32 " + initLen + ", i32 " + sz32 + ", i32 0, i64 " + V_NULL + ")")
       return r
     }
 
@@ -627,9 +762,24 @@ impl {
       } else {
         acc = ""
         for pi in 0..arm.pats.len {
-          pv = emitExpr(arm.pats[pi].expr, f, m)
+          pat = arm.pats[pi]
           eq32 = freshReg(f)
-          emitLine(f, "  " + eq32 + " = call i32 @verin_val_eq_i32(i64 " + subj + ", i64 " + pv + ")")
+          if pat.isRange {
+            loV = emitExpr(pat.expr, f, m)
+            hiV = emitExpr(pat.endExpr, f, m)
+            geV = freshReg(f)
+            leV = freshReg(f)
+            geT = freshReg(f)
+            leT = freshReg(f)
+            emitLine(f, "  " + geV + " = call i64 @verin_bin_op(ptr %rt, i32 11, i64 " + subj + ", i64 " + loV + ")")
+            emitLine(f, "  " + leV + " = call i64 @verin_bin_op(ptr %rt, i32 " + (pat.inclusive ? "9" : "8") + ", i64 " + subj + ", i64 " + hiV + ")")
+            emitLine(f, "  " + geT + " = call i32 @verin_is_truthy(i64 " + geV + ")")
+            emitLine(f, "  " + leT + " = call i32 @verin_is_truthy(i64 " + leV + ")")
+            emitLine(f, "  " + eq32 + " = and i32 " + geT + ", " + leT)
+          } else {
+            pv = emitExpr(pat.expr, f, m)
+            emitLine(f, "  " + eq32 + " = call i32 @verin_val_eq_i32(i64 " + subj + ", i64 " + pv + ")")
+          }
           if pi == 0 {
             acc = eq32
           } else {
@@ -715,11 +865,18 @@ impl {
         emitLine(f, "  " + l32 + " = call i32 @verin_val_len(i64 " + av + ")")
         return emitI32Box(l32, f)
       }
+      if nm == "bytes" && e.args.len >= 1 {
+        av = emitExpr(e.args[0], f, m)
+        r = freshReg(f)
+        emitLine(f, "  " + r + " = call i64 @verin_tbuf_from_str(ptr %rt, i64 " + av + ")")
+        return r
+      }
 
-      // User function call (respecting `var` mutable ptr params)
+      // User function call (respecting `var` mutable ptr params, including writeback for `a.field`)
       meta = m.fnMeta[nm]
       argList = str.builder()
       argList.push("ptr %rt")
+      mutWriteBacks = []
       for ai in 0..e.args.len {
         isMut = meta != null && ai < meta.params.len && meta.params[ai].isMut
         argList.push(", ")
@@ -732,6 +889,9 @@ impl {
             tmp = emitAlloca(f, "i64", 8)
             emitLine(f, "  store i64 " + av + ", ptr " + tmp + ", align 8")
             argList.push("ptr " + tmp)
+            if aExpr.kind == ast.ExprKind.Prop {
+              mutWriteBacks.push({ expr: aExpr, slot: tmp })
+            }
           }
         } else {
           av = emitExpr(e.args[ai], f, m)
@@ -740,6 +900,12 @@ impl {
       }
       r = freshReg(f)
       emitLine(f, "  " + r + " = call i64 @vfn_" + nm + "(" + argList.str() + ")")
+      for wi in 0..mutWriteBacks.len {
+        wb = mutWriteBacks[wi]
+        updV = freshReg(f)
+        emitLine(f, "  " + updV + " = load i64, ptr " + wb.slot + ", align 8")
+        emitWriteBack(wb.expr, updV, f, m)
+      }
       return r
     }
 
@@ -769,6 +935,15 @@ impl {
           emitLine(f, "  " + sh + " = lshr i32 " + a32 + ", " + b32)
           return emitU32Box(sh, f)
         }
+        if mid == "wrap" && (pr == "mul" || pr == "add" || pr == "sub") && e.args.len >= 1 {
+          av = emitExpr(base, f, m)
+          bv = emitExpr(e.args[0], f, m)
+          a32 = emitI32Unbox(av, f)
+          b32 = emitI32Unbox(bv, f)
+          wr = freshReg(f)
+          emitLine(f, "  " + wr + " = " + pr + " i32 " + a32 + ", " + b32)
+          return emitU32Box(wr, f)
+        }
       }
 
       // 2b. Namespace calls: `json.encode`, `str.builder`, `os.*`, `fs.*`, `pty.*`, `proc.*`
@@ -791,6 +966,55 @@ impl {
           emitLine(f, "  " + r + " = call i64 @verin_str_builder_new(ptr %rt)")
           return r
         }
+        if ns == "f64" {
+          if (pr == "bitsLo" || pr == "bitsHi") && e.args.len >= 1 {
+            av = emitExpr(e.args[0], f, m)
+            d = freshReg(f)
+            b = freshReg(f)
+            emitLine(f, "  " + d + " = call double @verin_unbox_f64(i64 " + av + ")")
+            emitLine(f, "  " + b + " = bitcast double " + d + " to i64")
+            if pr == "bitsHi" {
+              sh = freshReg(f)
+              hi = freshReg(f)
+              emitLine(f, "  " + sh + " = lshr i64 " + b + ", 32")
+              emitLine(f, "  " + hi + " = trunc i64 " + sh + " to i32")
+              return emitU32Box(hi, f)
+            }
+            lo = freshReg(f)
+            emitLine(f, "  " + lo + " = trunc i64 " + b + " to i32")
+            return emitU32Box(lo, f)
+          }
+          if pr == "fromHalves" && e.args.len >= 2 {
+            lo32 = emitU32Unbox(emitExpr(e.args[0], f, m), f)
+            hi32 = emitU32Unbox(emitExpr(e.args[1], f, m), f)
+            lo64 = freshReg(f)
+            hi64 = freshReg(f)
+            hiSh = freshReg(f)
+            comb = freshReg(f)
+            dbl = freshReg(f)
+            r = freshReg(f)
+            emitLine(f, "  " + lo64 + " = zext i32 " + lo32 + " to i64")
+            emitLine(f, "  " + hi64 + " = zext i32 " + hi32 + " to i64")
+            emitLine(f, "  " + hiSh + " = shl i64 " + hi64 + ", 32")
+            emitLine(f, "  " + comb + " = or i64 " + hiSh + ", " + lo64)
+            emitLine(f, "  " + dbl + " = bitcast i64 " + comb + " to double")
+            emitLine(f, "  " + r + " = call i64 @verin_box_f64(double " + dbl + ")")
+            return r
+          }
+        }
+        if ns == "math" && e.args.len >= 1 {
+          if pr == "floor" || pr == "ceil" || pr == "abs" || pr == "sqrt" {
+            av = emitExpr(e.args[0], f, m)
+            d = freshReg(f)
+            dr = freshReg(f)
+            r = freshReg(f)
+            intr = pr == "abs" ? "@llvm.fabs.f64" : "@llvm." + pr + ".f64"
+            emitLine(f, "  " + d + " = call double @verin_unbox_f64(i64 " + av + ")")
+            emitLine(f, "  " + dr + " = call double " + intr + "(double " + d + ")")
+            emitLine(f, "  " + r + " = call i64 @verin_box_f64(double " + dr + ")")
+            return r
+          }
+        }
         if isCapNs(ns) {
           al = freshReg(f)
           emitLine(f, "  " + al + " = call i64 @verin_list_new(ptr %rt)")
@@ -809,8 +1033,21 @@ impl {
         }
       }
 
-      // 2c. SIMD mask methods: `.all()`, `.any()`, `.bitmask()`
+      // 2c. SIMD vector store (`vec.store(buf, off)`) and mask methods (`.all()`, `.any()`, `.bitmask()`)
       simdTy = inferSimdExprType(obj, f)
+      if (simdTy == "u8x16" || simdTy == "u8x32") && pr == "store" && e.args.len >= 2 {
+        sv = emitSimdExpr(obj, f, m)
+        bReg = emitExpr(e.args[0], f, m)
+        idx32 = emitI32Unbox(emitExpr(e.args[1], f, m), f)
+        idx64 = freshReg(f)
+        dataPtr = freshReg(f)
+        elemPtr = freshReg(f)
+        emitLine(f, "  " + idx64 + " = sext i32 " + idx32 + " to i64")
+        emitLine(f, "  " + dataPtr + " = call ptr @verin_emit_data_ptr(i64 " + bReg + ")")
+        emitLine(f, "  " + elemPtr + " = getelementptr inbounds i8, ptr " + dataPtr + ", i64 " + idx64)
+        emitLine(f, "  store " + simdLlvmType(simdTy) + " " + sv.reg + ", ptr " + elemPtr + ", align 1")
+        return V_NULL
+      }
       if simdTy == "boolx16" || simdTy == "boolx32" {
         sv = emitSimdExpr(obj, f, m)
         is32 = simdTy == "boolx32"
@@ -845,6 +1082,11 @@ impl {
         r = freshReg(f)
         emitLine(f, "  " + r + " = call i64 @verin_emit_push(ptr %rt, i64 " + recv + ", i64 " + av + ")")
         emitWriteBack(obj, r, f, m)
+        return r
+      }
+      if pr == "pop" {
+        r = freshReg(f)
+        emitLine(f, "  " + r + " = call i64 @verin_tbuf_pop(ptr %rt, i64 " + recv + ")")
         return r
       }
       if pr == "str" {
@@ -923,7 +1165,8 @@ impl {
         llOp = pr == "shr" ? "ashr" : pr
         r = freshReg(f)
         emitLine(f, "  " + r + " = " + llOp + " i32 " + a32 + ", " + b32)
-        return emitI32Box(r, f)
+        if pr == "shr" { return emitI32Box(r, f) }
+        return emitU32Box(r, f)
       }
     }
 
@@ -1327,7 +1570,13 @@ impl {
     out.push("declare i64 @verin_get_index(ptr, i64, i64)\n")
     out.push("declare i64 @verin_index_set_dyn(ptr, i64, i64, i32, i64)\n")
     out.push("declare i64 @verin_tbuf_new(ptr, i32, i32, i32, i32, i64)\n")
+    out.push("declare i64 @verin_tbuf_from_str(ptr, i64)\n")
+    out.push("declare i64 @verin_tbuf_pop(ptr, i64)\n")
     out.push("declare i64 @verin_cap_call(ptr, ptr, i32, ptr, i32, i64)\n")
+    out.push("declare double @llvm.floor.f64(double)\n")
+    out.push("declare double @llvm.ceil.f64(double)\n")
+    out.push("declare double @llvm.fabs.f64(double)\n")
+    out.push("declare double @llvm.sqrt.f64(double)\n")
     out.push("declare i32 @llvm.ctpop.i32(i32)\n")
     out.push("declare i32 @llvm.cttz.i32(i32, i1)\n")
     out.push("declare i32 @llvm.ctlz.i32(i32, i1)\n\n")
@@ -1344,6 +1593,18 @@ impl {
     out.push("lst:\n")
     out.push("  %r2 = call i64 @verin_list_append_local(ptr %rt, i64 %target, i64 %val)\n")
     out.push("  ret i64 %r2\n")
+    out.push("}\n\n")
+
+    out.push("define internal ptr @verin_emit_data_ptr(i64 %v) alwaysinline {\n")
+    out.push("entry:\n")
+    out.push("  %tag = and i64 %v, " + V_TAG_MASK + "\n")
+    out.push("  %raw = and i64 %v, " + V_PTR_MASK + "\n")
+    out.push("  %p = inttoptr i64 %raw to ptr\n")
+    out.push("  %is_tb = icmp eq i64 %tag, " + V_TAG_TBUF + "\n")
+    out.push("  %off = select i1 %is_tb, i64 24, i64 16\n")
+    out.push("  %fp = getelementptr inbounds i8, ptr %p, i64 %off\n")
+    out.push("  %dp = load ptr, ptr %fp, align 8\n")
+    out.push("  ret ptr %dp\n")
     out.push("}\n\n")
 
     out.push("define internal i32 @verin_emit_str_byte(ptr %rt, i64 %sv, i32 %idx) alwaysinline {\n")

@@ -316,7 +316,7 @@ impl {
     }
 
     if k == ast.ExprKind.TypedArray {
-      return ast.expr.typed.array(e.elemType, rewriteExpr(e.sizeExpr, ctx), e.line)
+      return ast.expr.typed.array(e.elemType, rewriteExpr(e.sizeExpr, ctx), e.isDyn, e.line)
     }
 
     if k == ast.ExprKind.Pipe {
@@ -351,8 +351,10 @@ impl {
           pt = arm.pats[pi]
           if pt.isWildcard {
             newPats.push(pt)
+          } else if pt.isRange {
+            newPats.push({ isWildcard: false, isRange: true, inclusive: pt.inclusive, expr: rewriteExpr(pt.expr, ctx), endExpr: rewriteExpr(pt.endExpr, ctx) })
           } else {
-            newPats.push({ isWildcard: false, expr: rewriteExpr(pt.expr, ctx) })
+            newPats.push({ isWildcard: false, isRange: false, inclusive: false, expr: rewriteExpr(pt.expr, ctx), endExpr: null })
           }
         }
         if arm.isBlock {

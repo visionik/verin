@@ -6,23 +6,23 @@
 
 ## 1. Architecture & Line Count (`compiler/`)
 
-The self-hosted compiler consists of 12 Verin `0.9.1` files totaling **6,139 LOC** (10 Light-OOP `unit` modules with strict `interface { ... }` and deferred `impl { ... }`, 1 formally verified compound Harel/SCXML statechart pipeline, and 1 Docopt CLI entrypoint):
+The self-hosted compiler consists of 12 Verin `0.9.1` files totaling **6,480 LOC** (10 Light-OOP `unit` modules with strict `interface { ... }` and deferred `impl { ... }`, 1 formally verified compound Harel/SCXML statechart pipeline, and 1 Docopt CLI entrypoint):
 
 | File | LOC | Role | Verin 0.9.1 Idioms |
 |---|---:|---|---|
 | `compiler/tokens.verin` | 306 | Token enum (`TokKind`), `Token` value struct, keyword & precedence tables | `unit`, `interface`/`impl`, `enum`, `readonly` fields, comma `match` |
 | `compiler/lexer.verin` | 589 | SIMD lexer (`Lexer` + zero-alloc SoA `tokenize.compact`), string escapes, line counter | `u8x32`/`u8x16` SIMD, inline `wasm { i32.popcnt }`, `i32[]` SoA buffers |
 | `compiler/ast.verin` | 297 | Lossless AST node kinds (`ExprKind`, `StmtKind`) and typed constructors | `unit`, `enum`, `readonly` structs, builders |
-| `compiler/parser.verin` | 984 | Recursive-descent + Pratt parser for full Verin 0.9.1 compiler syntax | `unit`, `struct Parser` (`var self`), precedence climbing, block `match` arms |
+| `compiler/parser.verin` | 1,054 | Recursive-descent + Pratt parser for full Verin 0.9.1 compiler syntax | `unit`, `struct Parser` (`var self`), `noStructLit` condition headers, range/comma/pipe `match`, collection `for`, multi-line ternary |
 | `compiler/modules.verin` | 149 | Recursive multi-file `use ./path as alias` loader and diamond-import deduplicator | `unit`, topological DFS loader, `fs.read` |
 | `compiler/docopt.verin` | 311 | Compile-time Docopt grammar parser, AST literal serializer, and pure-Verin runtime CLI parser | `unit`, static option/arg/subcommand parsing, `runtime.parse` |
-| `compiler/light_oop.verin` | 916 | Multi-unit Light-OOP + Docopt lowering pass | `unit` symbol prefixing, omitted-sig `impl` matching, `self`/`var self` lowering, enum ordinals, Docopt lowering |
-| `compiler/checker.verin` | 273 | Semantic, capability, purity, local shadowing, and statechart target checker | `unit`, `struct Checker`, recursive compound state validation |
+| `compiler/light_oop.verin` | 918 | Multi-unit Light-OOP + Docopt lowering pass | `unit` symbol prefixing, omitted-sig `impl` matching, `self`/`var self` lowering, enum ordinals, Docopt lowering |
+| `compiler/checker.verin` | 281 | Semantic, capability, purity, local/param shadowing, and statechart target checker | `unit`, `struct Checker`, recursive compound state validation |
 | `compiler/wasm_emit.verin` | 469 | Direct binary WebAssembly (`.wasm`) encoder (LEB128, Type/Func/Export/Code sections) | `unit`, `struct ByteBuf`, bitwise methods, `u8[]` binary emission |
-| `compiler/llvm_emit.verin` | 1,414 | Deterministic native LLVM IR (`.ll`) backend targeting the C11 NaN-boxed `VerinVal` ABI | `unit`, entry-hoisted `alloca`, `var` `ptr` params, CoW writeback, `<16 x i8>`/`<32 x i8>` SIMD, `@llvm.ctpop.i32`, inline `@verin_emit_str_byte`, C driver generator |
+| `compiler/llvm_emit.verin` | 1,675 | Deterministic native LLVM IR (`.ll`) backend targeting the C11 NaN-boxed `VerinVal` ABI | `unit`, entry-hoisted `alloca`, `var` `ptr` params + prop writeback, `<16 x i8>`/`<32 x i8>` SIMD (`swizzle`/`zip`/`store`), inline `wasm { i32.* }`, `f64.*`, `math.*`, `@verin_emit_str_byte`, C driver generator |
 | `compiler/pipeline.verin` | 138 | Formally verified 3-level compound Harel/SCXML compiler pipeline | Compound states, shallow `history` pause/resume, `on err.*`, `invariant`/`eventually`, inline `test` blocks |
 | `compiler/verinc.verin` | 293 | Standalone CLI (`lex`, `parse`, `check`, `compile`, `build`, `bench`, `self-test`) | `grammar VerincCli : docopt`, `os.args() \| parse(VerincCli)`, `use os, fs, pty, proc` |
-| **Total** | **6,139** | Complete multi-unit self-hosted compiler (native LLVM + binary WASM backends) | |
+| **Total** | **6,480** | Complete multi-unit self-hosted compiler (native LLVM + binary WASM backends) | |
 
 ## 2. 3-Stage Bootstrap & Fixed-Point Proof
 
@@ -31,13 +31,13 @@ All Stage 1, Stage 2, and Stage 3 builds run with `node`, `nodejs`, `npm`, `npx`
 | Stage | Compiler Used | Command | Build Time | Binary Size | Emitted `.ll` Size | Emitted `.ll` SHA-256 |
 |---|---|---|---:|---:|---:|---|
 | Stage 0 (`verinc0`) | Node/TS (`src/cli.ts`, `-O3 -flto=thin`) | `compile compiler/verinc.verin --target native --app` | 28,078 ms | 973,256 B (950 KB) | n/a | n/a |
-| Stage 1 (`verinc1`) | `verinc0` (zero Node.js) | `verinc0 build compiler/verinc.verin` | 8,817 ms | 519,016 B (507 KB) | 1,854,238 B | `cbbbad958fcab5b23e39f58fe2c4c3688cb9380c4d49745dff15e4cf432e0a58` |
-| Stage 2 (`verinc2`) | `verinc1` (zero Node.js) | `verinc1 build compiler/verinc.verin` | 8,968 ms | 519,016 B (507 KB) | 1,854,238 B | `cbbbad958fcab5b23e39f58fe2c4c3688cb9380c4d49745dff15e4cf432e0a58` |
-| Stage 3 (`verinc3`) | `verinc2` (zero Node.js) | `verinc2 build compiler/verinc.verin` | 9,014 ms | 519,016 B (507 KB) | 1,854,238 B | `cbbbad958fcab5b23e39f58fe2c4c3688cb9380c4d49745dff15e4cf432e0a58` |
+| Stage 1 (`verinc1`) | `verinc0` (zero Node.js) | `verinc0 build compiler/verinc.verin` | 8,817 ms | 519,016 B (507 KB) | 2,045,311 B | `e8b77ff3d3bb7c5feb6d760be7790a777a26d9a56438a7c33f9e2b9d44d2ff04` |
+| Stage 2 (`verinc2`) | `verinc1` (zero Node.js) | `verinc1 build compiler/verinc.verin` | 8,968 ms | 519,016 B (507 KB) | 2,045,311 B | `e8b77ff3d3bb7c5feb6d760be7790a777a26d9a56438a7c33f9e2b9d44d2ff04` |
+| Stage 3 (`verinc3`) | `verinc2` (zero Node.js) | `verinc2 build compiler/verinc.verin` | 9,014 ms | 519,016 B (507 KB) | 2,045,311 B | `e8b77ff3d3bb7c5feb6d760be7790a777a26d9a56438a7c33f9e2b9d44d2ff04` |
 
 ### Fixed-Point Result
-- `sha256(verinc1.ll) == sha256(verinc2.ll) == sha256(verinc3.ll) == cbbbad958fcab5b23e39f58fe2c4c3688cb9380c4d49745dff15e4cf432e0a58`
-- Exact byte comparison `Buffer.compare(verinc2.ll, verinc3.ll) === 0` across 1,854,238 bytes of LLVM IR covering all 11 linked modules (182 functions).
+- `sha256(verinc1.ll) == sha256(verinc2.ll) == sha256(verinc3.ll) == e8b77ff3d3bb7c5feb6d760be7790a777a26d9a56438a7c33f9e2b9d44d2ff04`
+- Exact byte comparison `Buffer.compare(verinc2.ll, verinc3.ll) === 0` across 2,045,311 bytes of LLVM IR covering all 11 linked modules (183 functions).
 - Stage 1/2/3 standalone native binaries are 507 KB each (47% smaller than Stage 0's 950 KB binary).
 
 ## 3. Benchmarks (`verinc2` Self-Hosted vs Node/TS `src/cli.ts`)
@@ -51,6 +51,18 @@ Measured on the same Linux host (Ubuntu `clang 22.1.8`, Node 22 / V8):
 | 136 KB UTF-8 file (`packages/std/crypto.verin`) x 50 SoA SIMD lex (2.79M tokens) | 500.0 ms (warm V8) | 1,382.5 ms | 0.36x |
 
 **Performance Note on Tight Integer Loops:** `verinc2` compiles all 11 compiler units to LLVM IR **11.83x faster** than Node/TS and builds full native executables **3.11x faster**. In the micro-benchmark (`tokenize.compact` over 2.79M tokens), Stage 0 (`verinc0`, compiled by `src/llvm-emit.ts` with its unboxed `i64` integer local + direct `VerinTypedBuf` pointer pass) ran in 134 ms (3.7x-6.25x faster than V8), whereas `verinc2` currently keeps scalar loop counters as uniform NaN-boxed `VerinVal` (`i64` boxed `f64`). Adding the unboxed `i64` scalar + direct typed-array indexing pass to `compiler/llvm_emit.verin` is the clear next optimization to match Stage 0's tight-loop throughput while keeping the compiler self-hosted.
+
+### Real-World Stress Test: Exocomp (28 files, 33,318 LOC, 886 functions)
+
+Compiled the external `exocomp` JS/TS runtime, Braun SSA middle-end, linear-scan register allocator, and pure-Verin x86-64 SSE2 machine-code JIT with both Stage-2 `verinc2` (zero Node.js) and `src/cli.ts`:
+
+| Metric | Node/TS (`src/cli.ts`) | Self-Hosted `verinc2` | Ratio |
+|---|---:|---:|---|
+| Per-file `check` across all 28 `exocomp` files | 28/28 in 68,075 ms | **28/28 in 1,414 ms** | **48.1x faster** |
+| Full 27-module LLVM IR emit (`exocomp.verin`) | 11,695 ms (38.85 MB) | **2,491 ms (13.41 MB)** | **4.70x faster, 2.90x smaller IR** |
+| Full 25-module live native binary build (886 fns) | 133,674 ms (3.07 MB) | **28,531 ms (1.73 MB)** | **4.69x faster, 43.6% smaller binary** |
+| Runtime execution (5-test VM + `Map` + x86-64 JIT) | 7.4 ms | 20.7 ms | 2.8x (uniform NaN-boxed scalars) |
+| Output parity across VM, `Map`, and 168-byte `EXOJ` x86-64 JIT hex | Reference | **5/5 bit-for-bit identical** | 100% parity |
 
 ## 4. Feature Parity Matrix
 

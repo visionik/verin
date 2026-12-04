@@ -217,7 +217,7 @@ interface {
   pure fn expr.list(items: list, line: int): record
   pure fn expr.record(entries: list, line: int): record
   pure fn expr.struct.lit(structName: str, entries: list, line: int): record
-  pure fn expr.typed.array(elemType: str, sizeExpr: record, line: int): record
+  pure fn expr.typed.array(elemType: str, sizeExpr: record, isDyn: bool, line: int): record
   pure fn expr.pipe(left: record, right: record, line: int): record
   pure fn expr.match(subject: record, arms: list, line: int): record
   pure fn expr.wat(ops: list, line: int): record
@@ -278,7 +278,7 @@ impl {
   fn expr.list { return { kind: ExprKind.List, items, line } }
   fn expr.record { return { kind: ExprKind.Record, entries, line } }
   fn expr.struct.lit { return { kind: ExprKind.StructLit, structName, entries, line } }
-  fn expr.typed.array { return { kind: ExprKind.TypedArray, elemType, sizeExpr, line } }
+  fn expr.typed.array { return { kind: ExprKind.TypedArray, elemType, sizeExpr, isDyn, line } }
   fn expr.pipe { return { kind: ExprKind.Pipe, left, right, line } }
   fn expr.match { return { kind: ExprKind.Match, subject, arms, line } }
   fn expr.wat { return { kind: ExprKind.WasmBlock, ops, line } }

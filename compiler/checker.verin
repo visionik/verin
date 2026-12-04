@@ -235,6 +235,14 @@ impl {
       if f.body.len > 0 {
         fLocs = []
         for pi in 0..f.params.len { fLocs.push(f.params[pi].name) }
+        if f.omittedSig && self.prog.ifaceFns != null {
+          for ii in 0..self.prog.ifaceFns.len {
+            sf = self.prog.ifaceFns[ii]
+            if sf.name == f.name {
+              for pi in 0..sf.params.len { fLocs.push(sf.params[pi].name) }
+            }
+          }
+        }
         checkStmts(self, f.body, f.isPure, f.name, fLocs)
       }
     }
