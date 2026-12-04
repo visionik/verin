@@ -104,7 +104,7 @@ return { ok: res.ok, hex: res.hex, byteLength: res.byteLength, fns: res.fnNames.
           "--fuel",
           "off",
           "--allow-cap",
-          "fs,os,pty",
+          "fs,os,pty,proc",
           "-o",
           bin,
         ],
