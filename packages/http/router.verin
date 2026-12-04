@@ -8,7 +8,7 @@ fn response(status: str, contentType: str, body: str, keepAlive: bool = true): s
     Content-Type: ${contentType}
     Content-Length: ${body.byteLen}
     Connection: ${conn}
-  http>>> | crlf(body)
+  http>>> |> crlf(body)
 }
 
 fn jsonOk(data, keepAlive: bool = true): str = response("200 OK", "application/json", json.encode(data), keepAlive)

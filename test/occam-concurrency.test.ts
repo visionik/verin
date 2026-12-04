@@ -313,7 +313,7 @@ describe("Issue #25: Occam-Inspired Concurrency", () => {
         A = StageA()
         B = StageB()
         C = StageC()
-        A >> B >> C
+        A ==> B ==> C
         place {
           A -> cpu(0)
           B -> pool(4)

@@ -149,14 +149,110 @@ export function resolveProgramImports(
   const seenProtocolNames = new Set(program.protocols.map((p) => p.name));
   const seenEdgeNames = new Set(program.edges.map((e) => e.name));
 
+  const mergeUnitProgram = (uProg: Program): void => {
+    for (const cap of uProg.uses) mergedUses.add(cap);
+    for (const pol of uProg.policies ?? []) {
+      if (!seenPolicyNames.has(pol.name)) {
+        seenPolicyNames.add(pol.name);
+        importedPolicies.push(pol);
+      }
+    }
+    for (const co of uProg.consts ?? []) {
+      if (!seenConstNames.has(co.name)) {
+        seenConstNames.add(co.name);
+        importedConsts.push(co);
+      }
+    }
+    for (const en of uProg.enums ?? []) {
+      if (!seenEnumNames.has(en.name)) {
+        seenEnumNames.add(en.name);
+        importedEnums.push(en);
+      }
+    }
+    for (const bs of uProg.bitsets ?? []) {
+      if (!seenBitsetNames.has(bs.name)) {
+        seenBitsetNames.add(bs.name);
+        importedBitsets.push(bs);
+      }
+    }
+    for (const st of uProg.structs ?? []) {
+      if (!seenStructNames.has(st.name)) {
+        seenStructNames.add(st.name);
+        importedStructs.push(st);
+      }
+    }
+    for (const im of uProg.impls ?? []) {
+      const k = `${im.protocol}:${im.targetType}`;
+      if (!seenImplKeys.has(k)) {
+        seenImplKeys.add(k);
+        importedImpls.push(im);
+      }
+    }
+    for (const tr of uProg.traits ?? []) {
+      if (!seenTraitNames.has(tr.name)) {
+        seenTraitNames.add(tr.name);
+        importedTraits.push(tr);
+      }
+    }
+    for (const co of uProg.contracts ?? []) {
+      if (!seenContractNames.has(co.name)) {
+        seenContractNames.add(co.name);
+        importedContracts.push(co);
+      }
+    }
+    for (const fn of uProg.fns) {
+      if (!seenFnNames.has(fn.name)) {
+        seenFnNames.add(fn.name);
+        importedFns.push(fn);
+      }
+    }
+    for (const hf of uProg.hostFns ?? []) {
+      if (!seenHostFnNames.has(hf.name)) {
+        seenHostFnNames.add(hf.name);
+        importedHostFns.push(hf);
+      }
+    }
+    for (const fr of uProg.frames) {
+      if (!seenFrameNames.has(fr.name)) {
+        seenFrameNames.add(fr.name);
+        importedFrames.push(fr);
+      }
+    }
+    for (const gr of uProg.grammars) {
+      if (!seenGrammarNames.has(gr.name)) {
+        seenGrammarNames.add(gr.name);
+        importedGrammars.push(gr);
+      }
+    }
+    for (const m of uProg.machines) {
+      if (!seenMachineNames.has(m.name)) {
+        seenMachineNames.add(m.name);
+        importedMachines.push(m);
+      }
+    }
+    for (const p of uProg.protocols) {
+      if (!seenProtocolNames.has(p.name)) {
+        seenProtocolNames.add(p.name);
+        importedProtocols.push(p);
+      }
+    }
+    for (const e of uProg.edges) {
+      if (!seenEdgeNames.has(e.name)) {
+        seenEdgeNames.add(e.name);
+        importedEdges.push(e);
+      }
+    }
+  };
+
   for (const imp of program.imports) {
     const resolved = resolveModuleFile(imp.specifier, baseDir, modulePaths, options.virtualModules);
 
-    // If this is a cached `unit` module (diamond import), still bind the alias in `unitExports`!
+    // If this is a cached `unit` module (diamond import), bind the alias AND propagate its declarations!
     const cachedUnit = state.unitCache.get(resolved.key);
     if (cachedUnit) {
       const alias = imp.alias ?? cachedUnit.exports.unitName;
       unitExports[alias] = { ...cachedUnit.exports, alias };
+      mergeUnitProgram(cachedUnit.prog);
       continue;
     }
 
@@ -189,100 +285,7 @@ export function resolveProgramImports(
 
       const alias = imp.alias ?? modProg.unitName;
       unitExports[alias] = { ...prepared.exports, alias };
-      const uProg = prepared.program;
-
-      for (const cap of uProg.uses) mergedUses.add(cap);
-      for (const pol of uProg.policies ?? []) {
-        if (!seenPolicyNames.has(pol.name)) {
-          seenPolicyNames.add(pol.name);
-          importedPolicies.push(pol);
-        }
-      }
-      for (const co of uProg.consts ?? []) {
-        if (!seenConstNames.has(co.name)) {
-          seenConstNames.add(co.name);
-          importedConsts.push(co);
-        }
-      }
-      for (const en of uProg.enums ?? []) {
-        if (!seenEnumNames.has(en.name)) {
-          seenEnumNames.add(en.name);
-          importedEnums.push(en);
-        }
-      }
-      for (const bs of uProg.bitsets ?? []) {
-        if (!seenBitsetNames.has(bs.name)) {
-          seenBitsetNames.add(bs.name);
-          importedBitsets.push(bs);
-        }
-      }
-      for (const st of uProg.structs ?? []) {
-        if (!seenStructNames.has(st.name)) {
-          seenStructNames.add(st.name);
-          importedStructs.push(st);
-        }
-      }
-      for (const im of uProg.impls ?? []) {
-        const k = `${im.protocol}:${im.targetType}`;
-        if (!seenImplKeys.has(k)) {
-          seenImplKeys.add(k);
-          importedImpls.push(im);
-        }
-      }
-      for (const tr of uProg.traits ?? []) {
-        if (!seenTraitNames.has(tr.name)) {
-          seenTraitNames.add(tr.name);
-          importedTraits.push(tr);
-        }
-      }
-      for (const co of uProg.contracts ?? []) {
-        if (!seenContractNames.has(co.name)) {
-          seenContractNames.add(co.name);
-          importedContracts.push(co);
-        }
-      }
-      for (const fn of uProg.fns) {
-        if (!seenFnNames.has(fn.name)) {
-          seenFnNames.add(fn.name);
-          importedFns.push(fn);
-        }
-      }
-      for (const hf of uProg.hostFns ?? []) {
-        if (!seenHostFnNames.has(hf.name)) {
-          seenHostFnNames.add(hf.name);
-          importedHostFns.push(hf);
-        }
-      }
-      for (const fr of uProg.frames) {
-        if (!seenFrameNames.has(fr.name)) {
-          seenFrameNames.add(fr.name);
-          importedFrames.push(fr);
-        }
-      }
-      for (const gr of uProg.grammars) {
-        if (!seenGrammarNames.has(gr.name)) {
-          seenGrammarNames.add(gr.name);
-          importedGrammars.push(gr);
-        }
-      }
-      for (const m of uProg.machines) {
-        if (!seenMachineNames.has(m.name)) {
-          seenMachineNames.add(m.name);
-          importedMachines.push(m);
-        }
-      }
-      for (const p of uProg.protocols) {
-        if (!seenProtocolNames.has(p.name)) {
-          seenProtocolNames.add(p.name);
-          importedProtocols.push(p);
-        }
-      }
-      for (const e of uProg.edges) {
-        if (!seenEdgeNames.has(e.name)) {
-          seenEdgeNames.add(e.name);
-          importedEdges.push(e);
-        }
-      }
+      mergeUnitProgram(prepared.program);
       continue;
     }
 

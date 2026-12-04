@@ -19,36 +19,36 @@ machine PipeParity {
     empty = []
     dyn_key = "svc"
     return {
-      sum_dot: rows | sum(.ms),
-      sum_str: rows | sum("ms"),
-      avg_dot: rows | avg(.ms),
-      avg_str: rows | avg("ms"),
-      mean_nums: nums | mean,
-      avg_empty: empty | avg,
-      min_dot: rows | min(.ms),
-      min_str: rows | min("ms"),
-      max_dot: rows | max(.ms),
-      max_str: rows | max("ms"),
-      min_str_val: ["pear", "apple", "fig"] | min,
-      max_str_val: ["pear", "apple", "fig"] | max,
-      cnt_all: rows | count,
-      cnt_pred: rows | count(.ok),
-      cnt_gt50: rows | count(.ms >= 60),
-      first_item: nums | first,
-      last_item: nums | last,
-      first_two: nums | first(2),
-      last_two: nums | last(2),
-      first_empty: empty | first,
-      last_empty: empty | last,
-      skip_two: nums | skip(2),
-      pluck_dot: rows | pluck(.id),
-      pluck_str: rows | pluck("svc"),
-      pluck_dyn: rows | pluck(dyn_key),
-      uniq_vals: [1, 2, 1, 3, 2] | unique,
-      uniq_dot: rows | unique(.id) | pluck(.ms),
-      uniq_str: rows | unique("svc") | pluck("svc"),
-      flattened: [[1, 2], [3], 4] | flatten,
-      compacted: [1, null, 2, null, 3] | compact
+      sum_dot: rows |> sum(.ms),
+      sum_str: rows |> sum("ms"),
+      avg_dot: rows |> avg(.ms),
+      avg_str: rows |> avg("ms"),
+      mean_nums: nums |> mean,
+      avg_empty: empty |> avg,
+      min_dot: rows |> min(.ms),
+      min_str: rows |> min("ms"),
+      max_dot: rows |> max(.ms),
+      max_str: rows |> max("ms"),
+      min_str_val: ["pear", "apple", "fig"] |> min,
+      max_str_val: ["pear", "apple", "fig"] |> max,
+      cnt_all: rows |> count,
+      cnt_pred: rows |> count(.ok),
+      cnt_gt50: rows |> count(.ms >= 60),
+      first_item: nums |> first,
+      last_item: nums |> last,
+      first_two: nums |> first(2),
+      last_two: nums |> last(2),
+      first_empty: empty |> first,
+      last_empty: empty |> last,
+      skip_two: nums |> skip(2),
+      pluck_dot: rows |> pluck(.id),
+      pluck_str: rows |> pluck("svc"),
+      pluck_dyn: rows |> pluck(dyn_key),
+      uniq_vals: [1, 2, 1, 3, 2] |> unique,
+      uniq_dot: rows |> unique(.id) |> pluck(.ms),
+      uniq_str: rows |> unique("svc") |> pluck("svc"),
+      flattened: [[1, 2], [3], 4] |> flatten,
+      compacted: [1, null, 2, null, 3] |> compact
     }
   }
 }
@@ -99,15 +99,15 @@ machine PipeParity {
 
 test("pipe reflex aliases work directly and remaining JS/SQL habits emit reflex hints", () => {
   // Zero-ambiguity aliases (#7 Tier 1) now execute cleanly without retry turns
-  assert.deepEqual(runSource(`return [1, 2, 3] | filter(. > 1)`).output, [2, 3]);
-  assert.deepEqual(runSource(`return [1, 2, 2, 1] | distinct`).output, [1, 2]);
-  assert.deepEqual(runSource(`return [1, 2, 3, 4] | offset(1) | limit(2)`).output, [2, 3]);
+  assert.deepEqual(runSource(`return [1, 2, 3] |> filter(. > 1)`).output, [2, 3]);
+  assert.deepEqual(runSource(`return [1, 2, 2, 1] |> distinct`).output, [1, 2]);
+  assert.deepEqual(runSource(`return [1, 2, 3, 4] |> offset(1) |> limit(2)`).output, [2, 3]);
 
   // Remaining non-aliased JS/SQL habits still emit zero-token-cost reflex hints
   const cases: Array<[string, string]> = [
-    [`[{a: 1}] | groupBy("a")`, "group"],
-    [`[{a: 1}] | sortBy("a")`, "sort"],
-    [`[1, 2] | reduce(0)`, "sum / min / max / avg"],
+    [`[{a: 1}] |> groupBy("a")`, "group"],
+    [`[{a: 1}] |> sortBy("a")`, "sort"],
+    [`[1, 2] |> reduce(0)`, "sum / min / max / avg"],
   ];
   for (const [expr, expectedHint] of cases) {
     const src = `out = ${expr}\noutput out\n`;
@@ -125,13 +125,13 @@ test("pipe reflex aliases work directly and remaining JS/SQL habits emit reflex 
 test("LSP pipe completions advertise ergonomic verbs", () => {
   const lsp = new LspServer(() => {});
   const uri = "file:///tmp/pipes.verin";
-  const text = `xs = [1, 2, 3]\ny = xs | \n`;
+  const text = `xs = [1, 2, 3]\ny = xs |> \n`;
   lsp.handleMessage({ jsonrpc: "2.0", method: "textDocument/didOpen", params: { textDocument: { uri, text } } });
   const resp = lsp.handleMessage({
     jsonrpc: "2.0",
     id: 1,
     method: "textDocument/completion",
-    params: { textDocument: { uri }, position: { line: 1, character: 9 } },
+    params: { textDocument: { uri }, position: { line: 1, character: 10 } },
   });
   const items = Array.isArray(resp?.result) ? resp.result : resp?.result?.items ?? [];
   const labels = new Set<string>(items.map((item: any) => item.label));
@@ -156,11 +156,11 @@ view run(): record {
   return {
     joined3: path.join("src", "core", "ledger.ts"),
     joined4: path.join("/var", "log", "app", "out.ndjson"),
-    omitted_list: rows | omit("secret", "raw"),
-    omitted_dot: rows | omit(.secret, .raw),
-    omitted_rec: { a: 1, b: 2, c: 3 } | omit(.b),
-    selected_dot: rows | select(.name, .score),
-    selected_rec: { a: 1, b: 2, c: 3 } | select(.a, "c")
+    omitted_list: rows |> omit("secret", "raw"),
+    omitted_dot: rows |> omit(.secret, .raw),
+    omitted_rec: { a: 1, b: 2, c: 3 } |> omit(.b),
+    selected_dot: rows |> select(.name, .score),
+    selected_rec: { a: 1, b: 2, c: 3 } |> select(.a, "c")
   }
 }
 
@@ -185,8 +185,8 @@ final state ready {}
       { name: "c", score: 20 }
     ]
     return {
-      by_dot: rows | sort(-.score, .name) | pluck(.name),
-      by_str: rows | sort("-score", "name") | pluck(.name)
+      by_dot: rows |> sort(-.score, .name) |> pluck(.name),
+      by_str: rows |> sort("-score", "name") |> pluck(.name)
     }
   `);
   const sortOut = sortRes.snapshot.output as any;
@@ -222,14 +222,14 @@ return {
   }
 });
 
-test("bare function references in pipes (| map(fn), | where(pred), | map(int), | map(json.decode)) have 3-engine parity and AX hints catch fn(...) and # comments", () => {
+test("bare function references in pipes (|> map(fn), |> where(pred), |> map(int), |> map(json.decode)) have 3-engine parity and AX hints catch fn(...) and # comments", () => {
   const src = `
 fn double(x: int): int = x * 2
 fn is_big(x: int): bool = x >= 6
 
 view run(): record {
-  nums = ["1", "3", "5"] | map(int) | map(double) | where(is_big)
-  objs = ["{\\"v\\":10}", "{\\"v\\":20}"] | map(json.decode) | pluck(.v)
+  nums = ["1", "3", "5"] |> map(int) |> map(double) |> where(is_big)
+  objs = ["{\\"v\\":10}", "{\\"v\\":20}"] |> map(json.decode) |> pluck(.v)
   return { nums: nums, objs: objs }
 }
 
@@ -240,7 +240,7 @@ final state ready {}
   assert.deepEqual(rep.expectedResult, { nums: [6, 10], objs: [10, 20] });
 
   assert.throws(
-    () => runSource(`return [1, 2] | map(fn(x) { x + 1 })`),
+    () => runSource(`return [1, 2] |> map(fn(x) { x + 1 })`),
     (err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       return msg.includes("Inline 'fn(...) { ... }' lambdas are not supported") && msg.includes("map(myFn)");

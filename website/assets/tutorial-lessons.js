@@ -96,9 +96,9 @@ jobs = [
 ]
 
 slow = jobs
-  | where(.ms > 20)
-  | sort(-.ms)
-  | take(2)
+  |> where(.ms > 20)
+  |> sort(-.ms)
+  |> take(2)
 
 pty.writeln("double(21) = " + str(double(21)))
 pty.writeln("Slowest 2 jobs:")
@@ -234,7 +234,7 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
         tag: "Before Cell 3.2",
         what: "**Docopt** turns standard Unix `--help` text (`Usage:` + `Options:` + `Arguments:`) directly into a typed CLI parser. Just like `grammar Name : ebnf` parses text logs, `grammar Name : docopt` parses command-line arguments.",
         why: "In most languages, you define flags in code AND maintain a separate `--help` string, so documentation drifts out of sync and flag name typos only fail at runtime.",
-        how: "Write `grammar AuditCli : docopt <<<docopt ... docopt>>>` using standard POSIX syntax (`-p <glob>, --pattern=<glob>`, `<n: int>`, `[default: 100]`, `[<dir>]`) and pipe arguments straight through `os.args() | parse(AuditCli)`.",
+        how: "Write `grammar AuditCli : docopt <<<docopt ... docopt>>>` using standard POSIX syntax (`-p <glob>, --pattern=<glob>`, `<n: int>`, `[default: 100]`, `[<dir>]`) and pipe arguments straight through `os.args() |> parse(AuditCli)`.",
         wow: "Zero new keywords and zero drift: the help screen literally IS the parser spec. At compile time, Verin validates your Docopt block AND catches typos like `cmd.flags.pattrn`, `cmd.named.dirr`, or `match cmd.sub { \"scna\" => ... }` before a single instruction runs, while `verin doc` generates a full CLI reference automatically.",
       },
       {
@@ -266,11 +266,11 @@ input pattern: str = "src/**/*.ts"
 input minLines: int = 100
 
 files = fs.glob(pattern)
-  | map(fs.read(.))
-  | where(.lines >= minLines)
-  | select("path", "lines", "bytes")
-  | sort(-.lines)
-  | take(5)
+  |> map(fs.read(.))
+  |> where(.lines >= minLines)
+  |> select("path", "lines", "bytes")
+  |> sort(-.lines)
+  |> take(5)
 
 pty.writeln("Matched " + str(files.len) + " files (>= " + str(minLines) + " lines):")
 for f in files {
@@ -281,8 +281,8 @@ return files`,
       },
       {
         id: "cli-argv-parse",
-        title: "3.2 Full CLI Specs (`grammar : docopt` + `os.args() | parse`)",
-        prose: "For full POSIX CLIs (subcommands, short/long flags, typed values `<n: int>`, defaults, positionals, `--` passthrough, and verbatim `--help`), declare `grammar AuditCli : docopt <<<docopt ... docopt>>>` and pipe `os.args() | parse(AuditCli)`. From the terminal, pass arguments with `verin run audit.verin -- scan -v --min=50 packages` or directly to a compiled native binary (`./audit scan -v ...`).",
+        title: "3.2 Full CLI Specs (`grammar : docopt` + `os.args() |> parse`)",
+        prose: "For full POSIX CLIs (subcommands, short/long flags, typed values `<n: int>`, defaults, positionals, `--` passthrough, and verbatim `--help`), declare `grammar AuditCli : docopt <<<docopt ... docopt>>>` and pipe `os.args() |> parse(AuditCli)`. From the terminal, pass arguments with `verin run audit.verin -- scan -v --min=50 packages` or directly to a compiled native binary (`./audit scan -v ...`).",
         tryNext: "Try changing `cmd.flags.pattern` to `cmd.flags.pattrn` (a typo) to watch the compiler catch it statically, or change `argv` to `[\"--help\"]` to print the verbatim Docopt help screen.",
         source: `use os, pty
 
@@ -308,7 +308,7 @@ docopt>>>
 rawArgs = os.args()
 argv = rawArgs.len > 0 ? rawArgs : ["scan", "-v", "-p", "lib/**/*.verin", "--min=50", "packages"]
 
-cmd = argv | parse(AuditCli)
+cmd = argv |> parse(AuditCli)
 if cmd.help {
   pty.writeln(cmd.helpText)
   return { help: true }
@@ -337,10 +337,10 @@ policy safeScan = budget(fuel: 50000, calls: 100, time: 2s), caps(fs: "ro")
 
 report = under safeScan {
   fs.glob("src/**/*.ts")
-    | map(fs.read(.))
-    | select("path", "lines")
-    | sort(-.lines)
-    | take(3)
+    |> map(fs.read(.))
+    |> select("path", "lines")
+    |> sort(-.lines)
+    |> take(3)
 }
 
 pty.writeln("Read-only audit succeeded under strict fuel + fs:ro policy.")
@@ -397,7 +397,7 @@ return { valid: p1, fallback: p2 }`,
         what: "A formal grammar is a readable blueprint for structured text. EBNF (Extended Backus-Naur Form) and ABNF (Augmented Backus-Naur Form, the standard notation used in Internet RFCs like HTTP, DNS, and JSON) describe a format as small, named building blocks instead of one cryptic line of punctuation.",
         why: "Regular expressions become unreadable and fragile the moment a text format has multiple named fields, optional pieces, or alternatives. Writing a parser by hand with string slicing is tedious and full of off-by-one bugs.",
         how: "You write short named rules (`line = ts \" [\" level \"] \" msg`), list alternatives with `|` (or `/` in ABNF), repeat patterns with `+` or `*`, and match character ranges like `[0-9]+`. Each named sub-rule becomes a typed field in the parsed result.",
-        wow: "Most languages require external parser-generator tools (like ANTLR or Yacc), extra build steps, or tangled regex capture groups. In Verin, `grammar Name : ebnf` and `: abnf` are native syntax compiled straight into fast WASM and native code, piping directly into `| lines | parse(LogLine) | tally(.level)`.",
+        wow: "Most languages require external parser-generator tools (like ANTLR or Yacc), extra build steps, or tangled regex capture groups. In Verin, `grammar Name : ebnf` and `: abnf` are native syntax compiled straight into fast WASM and native code, piping directly into `|> lines |> parse(LogLine) |> tally(.level)`.",
       },
       {
         term: "Quick Intro: `state`, `on` Events & `->`",
@@ -435,7 +435,7 @@ return { wireHex: encoding.hexEncode(wire), decoded: decoded }`,
       {
         id: "grammar-parser",
         title: "4.2 Declarative `grammar` Parsers (`ebnf` + `| parse`)",
-        prose: "Define structured EBNF or ABNF parsers directly with `grammar Name : ebnf <<<ebnf ... ebnf>>>` and pipe multi-line text straight through `| lines | parse(LogLine) | tally(.level)` with zero regex spaghetti.",
+        prose: "Define structured EBNF or ABNF parsers directly with `grammar Name : ebnf <<<ebnf ... ebnf>>>` and pipe multi-line text straight through `|> lines |> parse(LogLine) |> tally(.level)` with zero regex spaghetti.",
         tryNext: "Add another `[ERROR]` or `[WARN]` line inside `<<<log ... log>>>` and watch the live tally update.",
         source: `use pty
 
@@ -453,8 +453,8 @@ raw = <<<log
 2026-12-03 [ERROR] connection reset
 log>>>
 
-parsed = raw | lines | parse(LogLine)
-counts = parsed | tally(.level)
+parsed = raw |> lines |> parse(LogLine)
+counts = parsed |> tally(.level)
 
 pty.writeln("Parsed " + str(parsed.len) + " structured log lines:")
 for c in counts {
@@ -880,7 +880,7 @@ final state failed {
     num: 7,
     title: "Actors, Flows & Race-Free Concurrency",
     badge: "Concurrency",
-    summary: "Compose isolated machines into `flow` pipelines with `>>` channels and `place { ... }` hardware placement, deterministic `priority { ... }` handlers, and data-race-free `parallel for` loops.",
+    summary: "Compose isolated machines into `flow` pipelines with `==>` channels and `place { ... }` hardware placement, deterministic `priority { ... }` handlers, and data-race-free `parallel for` loops.",
     concepts: [
       {
         term: "Actors (Isolated Machines)",
@@ -893,9 +893,9 @@ final state failed {
       {
         term: "Flows (Flow-Based Programming)",
         tag: "Before Cell 7.1",
-        what: "A flow is a declarative wiring diagram (`A >> B >> C`) that links independent actors into a data pipeline. Each stage focuses solely on transforming its inputs and emitting outputs, without hard-coding who sits upstream or downstream.",
+        what: "A flow is a declarative wiring diagram (`A ==> B ==> C`) that links independent actors into a data pipeline. Each stage focuses solely on transforming its inputs and emitting outputs, without hard-coding who sits upstream or downstream.",
         why: "Nested callbacks and tangled function calls hide how data actually moves through an application. Flows separate what each stage computes (`machine`) from how stages connect (`flow`) and which hardware runs them (`place`).",
-        how: "Inside `flow Pipeline { ... }`, you instantiate machines (`A = StageA()`), connect channels with `A >> B >> C`, and assign execution targets with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`.",
+        how: "Inside `flow Pipeline { ... }`, you instantiate machines (`A = StageA()`), connect channels with `A ==> B ==> C`, and assign execution targets with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`.",
         wow: "One `flow` declaration runs live, automatically generates a Mermaid architecture diagram, and lets you move a stage from a single CPU core to a worker pool or GPU just by editing the `place` block without rewriting the stage logic.",
       },
       {
@@ -911,7 +911,7 @@ final state failed {
       {
         id: "flow-place",
         title: "7.1 Multi-Machine `flow` Pipelines & `place { ... }`",
-        prose: "Wire independent `machine` actors together with `A >> B >> C` (with automatic zero-copy ownership transfer on dead local buffers) and declare hardware placement with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`. Run the cell to send `start(5)` into `A` and inspect the **Flow Diagram (Mermaid)** tab.",
+        prose: "Wire independent `machine` actors together with `A ==> B ==> C` (with automatic zero-copy ownership transfer on dead local buffers) and declare hardware placement with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`. Run the cell to send `start(5)` into `A` and inspect the **Flow Diagram (Mermaid)** tab.",
         tryNext: "Change `B -> pool(4)` to `B -> pool(8)` or change `doubled = v * 2` in `StageB` to `v * 3` and re-run.",
         flowEvents: [{ node: "A", name: "start", args: [5] }],
         source: `use pty, gpu
@@ -955,7 +955,7 @@ flow Pipeline {
   A = StageA()
   B = StageB()
   C = StageC()
-  A >> B >> C
+  A ==> B ==> C
   place {
     A -> cpu(0)
     B -> pool(4)

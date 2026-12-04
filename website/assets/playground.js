@@ -41,11 +41,11 @@ policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
 // \`|\` pipes each stage left-to-right; \`.\` refers to the current item.
 return under audit {                       // Enforce \`audit\` policy for this block
   fs.glob("src/**/*.ts")                   // 1. Match file paths in the sandbox
-    | map(fs.read(.))                      // 2. Read each file inside the host
-    | where(.lines > 100)                  // 3. Keep files longer than 100 lines
-    | select("path", "lines", "bytes")     // 4. Keep metadata only (drop raw text)
-    | sort(-.lines)                        // 5. Sort descending by line count
-    | take(4)                              // 6. Return top 4 entries as JSON
+    |> map(fs.read(.))                      // 2. Read each file inside the host
+    |> where(.lines > 100)                  // 3. Keep files longer than 100 lines
+    |> select("path", "lines", "bytes")     // 4. Keep metadata only (drop raw text)
+    |> sort(-.lines)                        // 5. Sort descending by line count
+    |> take(4)                              // 6. Return top 4 entries as JSON
 }`,
   },
   {
@@ -130,7 +130,7 @@ var discount = 0
 
 // Pure read-only views (recomputed on demand; cannot mutate state)
 view count: int = items.len
-view subtotal: int = items | sum("price")  // Pipe list into built-in \`sum\`
+view subtotal: int = items |> sum("price")  // Pipe list into built-in \`sum\`
 view total: int = subtotal - discount
 
 // Checked on every reachable state transition by verifyWasm
@@ -818,7 +818,7 @@ return runPipeline()`,
     id: "docopt-cli",
     title: "Compile-Time Docopt CLI (grammar : docopt + os.args)",
     ogSloc: 0,
-    desc: "Declare a typed CLI grammar with `grammar Name : docopt <<<docopt ... docopt>>>`, parse `os.args() | parse(Name)` with compile-time flag/subcommand typo checking, and dispatch cleanly with comma `match`.",
+    desc: "Declare a typed CLI grammar with `grammar Name : docopt <<<docopt ... docopt>>>`, parse `os.args() |> parse(Name)` with compile-time flag/subcommand typo checking, and dispatch cleanly with comma `match`.",
     source: `/// Compile-time Docopt CLI grammar + portable os.args()
 use os, pty
 
@@ -837,7 +837,7 @@ Options:
 docopt>>>
 
 argv = ["ship", "api", "--env=staging", "--retries=5", "--dry-run"]
-parsed = argv | parse(DeployCli)
+parsed = argv |> parse(DeployCli)
 
 if !parsed.ok {
   pty.writeln(parsed.error)

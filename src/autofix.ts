@@ -1,5 +1,4 @@
 import type { FnDecl, Span } from "./ast.ts";
-import { migrateLegacyBitwise } from "./fmt.ts";
 import { parse } from "./parser.ts";
 
 export interface AutoFixChange {
@@ -65,7 +64,6 @@ function buildStubLines(name: string, fn: FnDecl): string[] {
  *   `.toLowerCase` -> `.lower`, `.toUpperCase` -> `.upper`, `.includes`/`.contains` -> `.has`,
  *   `.substring` -> `.slice`, `.strip` -> `.trim`, `.append` -> `.push`, `.charCodeAt` -> `.charCode`,
  *   `json.parse` -> `json.decode`, `json.stringify` -> `json.encode`, `.band`/`.bor`/`.bxor`/`.bnot`)
- * - Migrates legacy bitwise operators (`&`, `^`, `<<`, `>>`) to `.and()`/`.xor()`/`.shl()`/`.shr()`
  * - Inserts missing deferred TP7 omitted-signature `fn Name { ... }` stubs in `impl { ... }` for `unit` files
  */
 export function autoFixVerin(source: string): AutoFixResult {
@@ -196,21 +194,7 @@ export function autoFixVerin(source: string): AutoFixResult {
 
   let fixed = outLines.join("\n");
 
-  // 4. Legacy bitwise operators (`&`, `^`, `<<`, `>>`) -> `.and()`/`.xor()`/`.shl()`/`.shr()`
-  try {
-    const afterBitwise = migrateLegacyBitwise(fixed);
-    if (afterBitwise !== fixed) {
-      changes.push({
-        kind: "bitwise",
-        description: "Migrated legacy bitwise operators (&, ^, <<, >>) to .and()/.xor()/.shl()/.shr()",
-      });
-      fixed = afterBitwise;
-    }
-  } catch {
-    // Source may still have syntax errors; leave bitwise pass untouched.
-  }
-
-  // 5. Missing deferred `impl { ... }` method/fn stubs for `unit` files
+  // 4. Missing deferred `impl { ... }` method/fn stubs for `unit` files
   try {
     const prog = parse(fixed);
     if (prog.unitName && prog.hasUnitInterface) {

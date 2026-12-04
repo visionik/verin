@@ -95,7 +95,7 @@ test("2. Verin MCP Streamable HTTP server runs sandboxed code, verifies proofs, 
       arguments: {
         source: `
 use fs
-return fs.glob("*.txt") | map(fs.read(.)) | select("path", "lines") | sort(-.lines)
+return fs.glob("*.txt") |> map(fs.read(.)) |> select("path", "lines") |> sort(-.lines)
 `,
       },
     });

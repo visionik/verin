@@ -22,12 +22,12 @@ var log = ""
 
 view pipes_check {
   nums = [1, 2, 3, 4, 5]
-  doubled = nums | map(. * 2)
-  evens = nums | where(. % 2 == 0)
-  total = doubled | sum
-  has4 = nums | any(. == 4)
-  allPos = nums | all(. > 0)
-  firstBig = nums | find(. > 3)
+  doubled = nums |> map(. * 2)
+  evens = nums |> where(. % 2 == 0)
+  total = doubled |> sum
+  has4 = nums |> any(. == 4)
+  allPos = nums |> all(. > 0)
+  firstBig = nums |> find(. > 3)
   decoded = json.decode("{\\"k\\":42}")
   digest = crypto.sha256("hello")
   eqOk = crypto.eq("abc", "abc")

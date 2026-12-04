@@ -13,7 +13,7 @@ invariant item_count >= 0
 fn hash_fnv(s: str, seed: u32): u32 {
   h: u32 = u32(0x811C_9DC5).wrap.add(seed)
   for i in 0..s.len {
-    h = h | bxor(s.byte(i)) | wrap.mul(0x0100_0193)
+    h = h |> bxor(s.byte(i)) |> wrap.mul(0x0100_0193)
   }
   return h
 }
@@ -21,7 +21,7 @@ fn hash_fnv(s: str, seed: u32): u32 {
 fn hash_rot(s: str, seed: u32): u32 {
   h: u32 = u32(0x1656_67B1).wrap.add(seed)
   for i in 0..s.len {
-    h = h | wrap.add(s.byte(i)) | rotl(7) | wrap.mul(0x9E37_79B1)
+    h = h |> wrap.add(s.byte(i)) |> rotl(7) |> wrap.mul(0x9E37_79B1)
   }
   return h
 }

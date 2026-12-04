@@ -1788,13 +1788,48 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     inPipeStage?: boolean;
     skipStructInvWrap?: boolean;
     durableSet: Set<string>;
+    immutableStructParams?: Set<string>;
   }
+
+  const implMethodsByStruct = new Map<string, Set<string>>();
+  for (const im of rawProg.impls ?? []) {
+    let set = implMethodsByStruct.get(im.targetType);
+    if (!set) {
+      set = new Set<string>();
+      implMethodsByStruct.set(im.targetType, set);
+    }
+    for (const m of im.methods ?? []) set.add(m.name);
+    if (im.protocol === "Display") set.add("toString");
+    if (im.protocol === "Encode") set.add("toJson");
+    if (im.protocol === "Decode") {
+      set.add("fromJson");
+      set.add("decode");
+      set.add("decodeJson");
+    }
+  }
+
+  const STRUCT_META_PROPS = new Set(["len", "length", "keys", "values", "entries"]);
 
   const checkFieldRead = (stName: string, fieldName: string, span: Span, bctx: BlockCtx): void => {
     const st = structMap.get(stName);
-    const fld = st?.fields.find((f) => f.name === fieldName);
-    if (!fld) return;
-    const fldOwner = fld.unitOwner ?? st?.unitOwner;
+    if (!st) return;
+    const fld = st.fields.find((f) => f.name === fieldName);
+    if (!fld) {
+      if (
+        !STRUCT_META_PROPS.has(fieldName) &&
+        !methodsByStruct.get(stName)?.has(fieldName) &&
+        !implMethodsByStruct.get(stName)?.has(fieldName)
+      ) {
+        const hint = closestName(fieldName, st.fields.map((f) => f.name));
+        diagnostics.push({
+          severity: "error",
+          message: `Struct '${stName}' has no field '${fieldName}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+          span,
+        });
+      }
+      return;
+    }
+    const fldOwner = fld.unitOwner ?? st.unitOwner;
     if (fld.visibility === "private" && fldOwner && bctx.owner !== fldOwner) {
       diagnostics.push({
         severity: "error",
@@ -1806,9 +1841,18 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
 
   const checkFieldWrite = (stName: string, fieldName: string, span: Span, bctx: BlockCtx, isConstruct = false): void => {
     const st = structMap.get(stName);
-    const fld = st?.fields.find((f) => f.name === fieldName);
-    if (!fld) return;
-    const fldOwner = fld.unitOwner ?? st?.unitOwner;
+    if (!st) return;
+    const fld = st.fields.find((f) => f.name === fieldName);
+    if (!fld) {
+      const hint = closestName(fieldName, st.fields.map((f) => f.name));
+      diagnostics.push({
+        severity: "error",
+        message: `Struct '${stName}' has no field '${fieldName}'${hint ? `. Did you mean '${hint}'?` : ""}`,
+        span,
+      });
+      return;
+    }
+    const fldOwner = fld.unitOwner ?? st.unitOwner;
     if (fld.visibility === "private" && fldOwner && bctx.owner !== fldOwner) {
       diagnostics.push({
         severity: "error",
@@ -2647,11 +2691,17 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     const leafField = leafStruct.fields.find((f) => f.name === fieldName);
     const leafFieldNom = leafField ? extractBaseType(leafField.typeName) : undefined;
 
-    // Enforce immutable `self` check inside non-`var self` methods!
+    // Enforce immutable `self` check inside non-`var self` methods, and immutable non-`var` struct params (Issue #38)!
     if (rootName === "self" && bctx.currentMethod && bctx.currentMethod.kind === "self") {
       diagnostics.push({
         severity: "error",
         message: `Cannot mutate field '${leafStruct.name}.${fieldName}' on immutable 'self' in method '${bctx.currentMethod.structName}.${bctx.currentMethod.methodName}' (use 'var self')`,
+        span,
+      });
+    } else if (bctx.immutableStructParams?.has(rootName)) {
+      diagnostics.push({
+        severity: "error",
+        message: `Cannot mutate field '${leafStruct.name}.${fieldName}' on non-var struct parameter '${rootName}' (use 'var ${rootName}: ${leafStruct.name}' or return an updated struct)`,
         span,
       });
     }
@@ -2986,16 +3036,23 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     if (!mmap) continue;
     for (const entry of mmap.values()) {
       const m = entry.decl;
-      const mEnv = new Map(rootNominal);
       const owner = m.unitOwner ?? st.unitOwner ?? rootUnitId;
+      const isIsolated = owner !== rootUnitId;
+      const mEnv = isIsolated ? new Map<string, string>() : new Map(rootNominal);
+      const mDurable = isIsolated ? new Set<string>() : durableVars;
+      const immStructParams = new Set<string>();
       const params = m.params.map((p) => {
         const pNom = extractBaseType(p.typeName);
-        if (pNom && (structMap.has(pNom) || enumMap.has(pNom))) mEnv.set(p.name, pNom);
-        else mEnv.delete(p.name);
+        if (pNom && (structMap.has(pNom) || enumMap.has(pNom))) {
+          mEnv.set(p.name, pNom);
+          if (p.name !== "self" && !p.mutable && structMap.has(pNom)) immStructParams.add(p.name);
+        } else {
+          mEnv.delete(p.name);
+        }
         return {
           ...p,
           defaultExpr: p.defaultExpr
-            ? rewriteExprTyped(p.defaultExpr, new Map(rootNominal), { owner, durableSet: durableVars }, pNom)
+            ? rewriteExprTyped(p.defaultExpr, new Map(mEnv), { owner, durableSet: mDurable }, pNom)
             : undefined,
         };
       });
@@ -3010,7 +3067,8 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
           parentName: st.parent,
           inheritedFrom: entry.inheritedFrom,
         },
-        durableSet: durableVars,
+        durableSet: mDurable,
+        immutableStructParams: immStructParams,
       };
       let body = rewriteStmtsTyped(m.body, mEnv, bctx, retNom);
       // Append struct invariant checks at exit of `var self` methods!
@@ -3059,13 +3117,18 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
   // Lower free `fn` declarations (including dotted fn name mangling!)
   const loweredFreeFns: FnDecl[] = prog.fns.map((fn) => {
     const owner = fn.unitOwner ?? rootUnitId;
-    const isStd = fn.name.startsWith("__std_");
+    const isStd = fn.name.startsWith("__std_") || owner !== rootUnitId;
     const fEnv = isStd ? new Map<string, string>() : new Map(rootNominal);
     const fDurable = isStd ? new Set<string>() : durableVars;
+    const immStructParams = new Set<string>();
     const params = fn.params.map((p) => {
       const pNom = extractBaseType(p.typeName);
-      if (pNom && (structMap.has(pNom) || enumMap.has(pNom))) fEnv.set(p.name, pNom);
-      else fEnv.delete(p.name);
+      if (pNom && (structMap.has(pNom) || enumMap.has(pNom))) {
+        fEnv.set(p.name, pNom);
+        if (!p.mutable && structMap.has(pNom)) immStructParams.add(p.name);
+      } else {
+        fEnv.delete(p.name);
+      }
       return {
         ...p,
         defaultExpr: p.defaultExpr
@@ -3074,7 +3137,7 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
       };
     });
     const retNom = extractBaseType(fn.returnType);
-    const bctx: BlockCtx = { owner, expectedReturnNom: retNom, durableSet: fDurable };
+    const bctx: BlockCtx = { owner, expectedReturnNom: retNom, durableSet: fDurable, immutableStructParams: immStructParams };
     const body = rewriteStmtsTyped(fn.body, fEnv, bctx, retNom);
     return {
       ...fn,

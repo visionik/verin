@@ -28,8 +28,8 @@ test("1. pull-based fs.read.stream stops early on take(3) and closes OS fd immed
       `
         use fs, stream
         return fs.read.stream("big.log", { chunkSize: 1024 })
-          | stream.lines()
-          | take(3)
+          |> stream.lines()
+          |> take(3)
       `,
       {},
       { cwd: tmp },
@@ -54,14 +54,14 @@ test("2. zero-copy fs.read.stream | crypto.sha256.tap | stream.gzip | fs.write.s
 
         hasher = crypto.sha256.tap()
         written = fs.read.stream("backup.txt")
-          | hasher
-          | stream.gzip()
-          | fs.write.stream("backup.txt.gz")
+          |> hasher
+          |> stream.gzip()
+          |> fs.write.stream("backup.txt.gz")
 
         restored = fs.read.stream("backup.txt.gz")
-          | stream.gunzip()
-          | stream.lines()
-          | take(3)
+          |> stream.gunzip()
+          |> stream.lines()
+          |> take(3)
 
         return {
           sha: hasher.digest(),
@@ -108,13 +108,13 @@ test("3. Tokio-style Framed binary streaming survives brutal 3-byte chunk fragme
 
     // Encode -> fragment into tiny 3-byte chunks -> stream.decode -> filter -> batch(2)
     decoded = stream.from(packets)
-      | stream.encode(Packet)
-      | stream.chunks(3)
-      | stream.decode(Packet)
-      | where(.kind == 4)
-      | map(.body)
-      | stream.batch(2)
-      | stream.collect()
+      |> stream.encode(Packet)
+      |> stream.chunks(3)
+      |> stream.decode(Packet)
+      |> where(.kind == 4)
+      |> map(.body)
+      |> stream.batch(2)
+      |> stream.collect()
 
     return decoded
   `);
@@ -142,9 +142,9 @@ test("4. streaming grammar parsing + fs.read.batch dot-modifier hierarchy", () =
 
         batch = fs.read.batch(["a.log", "b.log", "missing.log"])
         parsed = fs.read.stream("a.log")
-          | stream.lines()
-          | stream.parse(LogLine)
-          | tally(.level)
+          |> stream.lines()
+          |> stream.parse(LogLine)
+          |> tally(.level)
 
         return { okCount: batch.ok.len, failedCount: batch.failed.len, parsed }
       `,
@@ -199,7 +199,7 @@ test("5. zero-keyword user-defined `: Source`, `: Transform`, and `: Sink` machi
     }
 
     // 1..5 -> doubled (2,4,6,8,10) -> summed = 30!
-    return Counter(5) | Double() | Sum()
+    return Counter(5) |> Double() |> Sum()
   `);
 
   assert.equal(res.done, true);

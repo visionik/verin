@@ -81,14 +81,12 @@ test("2. @deft/accretive SQLite WAL store records factor-stamped paired eval run
   }
 });
 
-test("3. Compiler & host support unified bitwise methods, aliases, and emit migration/reflex hints", () => {
-  // Unified bitwise method `.and()` compiles & evaluates directly (#20), while legacy `&` emits a targeted migration error
+test("3. Compiler & host support unified bitwise methods, infix bitwise, aliases, and emit reflex hints", () => {
+  // Both unified bitwise method `.and()` and infix `&` compile & evaluate directly
   const { wasm: wBit } = compile(`return 3.and(1)`);
   assert.equal(initMachine(wBit, {}).output, 1);
-  assert.throws(
-    () => compile(`return 3 & 1`),
-    /a\.and\(b\)/,
-  );
+  const { wasm: wInfix } = compile(`return 3 & 1`);
+  assert.equal(initMachine(wInfix, {}).output, 1);
 
   // Unambiguous reflex aliases (.startsWith -> .starts, json.parse -> json.decode) work directly (#7 Tier 1)
   const { wasm: w1 } = compile(`input s: str\nreturn s.startsWith("a")`);

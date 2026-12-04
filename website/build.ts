@@ -953,11 +953,11 @@ policy audit = budget(fuel: 50000, calls: 200, time: 5s),
 // Filter inside the sandbox; \`|\` pipes output, \`.\` is the current item
 return under audit {                      // Run block under strict policy
   fs.glob("src/**/*.ts")                  // List matching paths
-    | map(fs.read(.))                     // Read each file in host
-    | where(.lines > 100)                 // Keep files > 100 lines
-    | select("path", "lines", "bytes")    // Metadata only, no raw text
-    | sort(-.lines)                       // Descending by line count
-    | take(5)                             // Return top 5 as JSON
+    |> map(fs.read(.))                     // Read each file in host
+    |> where(.lines > 100)                 // Keep files > 100 lines
+    |> select("path", "lines", "bytes")    // Metadata only, no raw text
+    |> sort(-.lines)                       // Descending by line count
+    |> take(5)                             // Return top 5 as JSON
 }`)}</pre>
           <div class="panel-hud">
             <span><span class="hud-ok">Bulk file text stays inside the WASM host</span></span>

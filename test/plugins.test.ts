@@ -38,7 +38,7 @@ test("Pi native extension registers in-process WASM tools (verin_run/verify/trac
     const runRes = await tools.get("verin_run")!.execute(
       "t1",
       {
-        source: `use fs\nreturn fs.glob("src/*.ts") | map(fs.read) | where(.text.has("TODO")) | pluck(.path)`,
+        source: `use fs\nreturn fs.glob("src/*.ts") |> map(fs.read) |> where(.text.has("TODO")) |> pluck(.path)`,
       },
       undefined,
       undefined,

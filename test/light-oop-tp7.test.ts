@@ -672,7 +672,7 @@ with orders {
 with o {
   .set.status(.Paid)
   .qty += 2
-  bigSum = .items | where(. > 2) | sum
+  bigSum = .items |> where(. > 2) |> sum
   isPaid = .status == .Paid
   .status = .Shipped
   tot = .get.total()

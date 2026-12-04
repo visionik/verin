@@ -28,10 +28,10 @@ fn xxhash32_str(s: str, seed: u32): u32 {
     v4: u32 = seed.wrap.sub(p1)
     lim = n - 16
     repeat until p > lim limit 1_000_000 {
-      v1 = v1 | wrap.add(read_u32_le(s, p).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
-      v2 = v2 | wrap.add(read_u32_le(s, p + 4).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
-      v3 = v3 | wrap.add(read_u32_le(s, p + 8).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
-      v4 = v4 | wrap.add(read_u32_le(s, p + 12).wrap.mul(p2)) | rotl(13) | wrap.mul(p1)
+      v1 = v1 |> wrap.add(read_u32_le(s, p).wrap.mul(p2)) |> rotl(13) |> wrap.mul(p1)
+      v2 = v2 |> wrap.add(read_u32_le(s, p + 4).wrap.mul(p2)) |> rotl(13) |> wrap.mul(p1)
+      v3 = v3 |> wrap.add(read_u32_le(s, p + 8).wrap.mul(p2)) |> rotl(13) |> wrap.mul(p1)
+      v4 = v4 |> wrap.add(read_u32_le(s, p + 12).wrap.mul(p2)) |> rotl(13) |> wrap.mul(p1)
       p += 16
     }
     h = v1.rotl(1).wrap.add(v2.rotl(7)).wrap.add(v3.rotl(12).wrap.add(v4.rotl(18)))
@@ -40,17 +40,17 @@ fn xxhash32_str(s: str, seed: u32): u32 {
   }
   h = h.wrap.add(n)
   repeat until p + 4 > n limit 4 {
-    h = h | wrap.add(read_u32_le(s, p).wrap.mul(p3)) | rotl(17) | wrap.mul(p4)
+    h = h |> wrap.add(read_u32_le(s, p).wrap.mul(p3)) |> rotl(17) |> wrap.mul(p4)
     p += 4
   }
   repeat until p >= n limit 4 {
-    h = h | wrap.add(s.byte(p).wrap.mul(p5)) | rotl(11) | wrap.mul(p1)
+    h = h |> wrap.add(s.byte(p).wrap.mul(p5)) |> rotl(11) |> wrap.mul(p1)
     p += 1
   }
   return h
-    | bxor(.shr(15)) | wrap.mul(p2)
-    | bxor(.shr(13)) | wrap.mul(p3)
-    | bxor(.shr(16))
+    |> bxor(.shr(15)) |> wrap.mul(p2)
+    |> bxor(.shr(13)) |> wrap.mul(p3)
+    |> bxor(.shr(16))
 }
 
 view hash32(s: str, seed: u32 = 0): u32 = xxhash32_str(s, seed)

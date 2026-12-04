@@ -106,9 +106,9 @@ test("2. Playground supports interactive stepping, virtual timers, edited tests,
     assert.ok(compFs.data.items.some((it: any) => it.label === "glob"));
 
     const compPipe = await postJson(`${srv.url}/api/lsp/complete`, {
-      source: "state a {\n  x = [1, 2] | \n}\n",
+      source: "state a {\n  x = [1, 2] |> \n}\n",
       line: 1,
-      character: 15,
+      character: 16,
     });
     assert.ok(compPipe.data.items.some((it: any) => it.label === "where"));
     assert.ok(compPipe.data.items.some((it: any) => it.label === "tally"));

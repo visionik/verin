@@ -28,14 +28,14 @@ const PIPE_VERBS = [
   { label: "map", detail: "Transform each item: map({ path: .path })" },
   { label: "parallel", detail: "Bounded concurrent map (zero data races): parallel(x => expr) under concurrency(limit: 4)" },
   { label: "par", detail: "Alias for parallel(x => expr): bounded concurrent map" },
-  { label: "and", detail: "Bitwise AND: a.and(b) or x | and(mask)" },
-  { label: "or", detail: "Bitwise OR: a.or(b) or x | or(mask)" },
-  { label: "xor", detail: "Bitwise XOR: a.xor(b) or x | xor(mask)" },
-  { label: "not", detail: "Bitwise NOT: a.not() or x | not" },
+  { label: "and", detail: "Bitwise AND: a & b, a.and(b), or x |> and(mask)" },
+  { label: "or", detail: "Bitwise OR: a | b, a.or(b), or x |> or(mask)" },
+  { label: "xor", detail: "Bitwise XOR: a ^ b, a.xor(b), or x |> xor(mask)" },
+  { label: "not", detail: "Bitwise NOT: ~a, a.not(), or x |> not" },
   { label: "and.not", detail: "Bitwise AND-NOT (a & ~b): a.and.not(b)" },
-  { label: "shl", detail: "Bitwise shift left: a.shl(n)" },
-  { label: "shr", detail: "Type-directed right shift (signed arithmetic / unsigned logical): a.shr(n)" },
-  { label: "shr.u", detail: "Unsigned logical (zero-fill) right shift on any integer/vector: a.shr.u(n)" },
+  { label: "shl", detail: "Bitwise shift left: a << n or a.shl(n)" },
+  { label: "shr", detail: "Type-directed right shift (signed arithmetic / unsigned logical): a >> n or a.shr(n)" },
+  { label: "shr.u", detail: "Unsigned logical (zero-fill) right shift on any integer/vector: a >>> n or a.shr.u(n)" },
   { label: "select", detail: "Project specific fields: select(\"path\", \"lines\") or select(.path, .lines)" },
   { label: "omit", detail: "Drop specific fields: omit(\"secret\", \"raw\") or omit(.secret, .raw)" },
   { label: "pluck", detail: "Extract one field from each item: pluck(.name) or pluck(\"name\")" },
@@ -263,7 +263,7 @@ const V08_KEYWORD_HOVER: Record<string, string> = {
   oneForAll: "**`oneForAll`** — OTP supervision strategy: restart all nodes in the flow when any node crashes.",
   restForOne: "**`restForOne`** — OTP supervision strategy: restart the crashed node and all downstream nodes declared after it.",
   onEscalate: "**`onEscalate: halt | alert | drain`** — Action taken when restart intensity exceeds `maxRestarts` within `window`.",
-  docopt: "**`grammar Name : docopt <<<docopt ... docopt>>>`** — Compile-time typed CLI grammar parsed via `os.args() | parse(Name)` with static flag/arg/subcommand typo checking and verbatim `--help`.",
+  docopt: "**`grammar Name : docopt <<<docopt ... docopt>>>`** — Compile-time typed CLI grammar parsed via `os.args() |> parse(Name)` with static flag/arg/subcommand typo checking and verbatim `--help`.",
   unit: "**`unit <name>`** — Encapsulated Light-OOP module separating public `interface { ... }` signatures from deferred `impl { ... }` bodies.",
   kernel: "**`kernel fn` / `kernel(tile: WxH) fn`** — Formally verified portable GPU compute kernel emitting WebGPU WGSL, LLVM NVPTX, and LLVM AMDGPU.",
   impl: "**`impl Display | Encode | Decode for MyStruct { pure fn ... }`** — Zero-vtable static structural protocol hook lowered at compile time to pure functions.",
@@ -284,7 +284,7 @@ const BITSET_METHODS = [
 ];
 
 const EDGE_VERBS = [
-  { label: "feeds", detail: "Bounded backpressured dataflow channel (alias: >>)" },
+  { label: "feeds", detail: "Bounded backpressured dataflow channel (alias: ==>)" },
   { label: "informs", detail: "Non-blocking fire-and-forget observation tap (alias: ~>)" },
   { label: "gates", detail: "Precondition/approval barrier blocking target until emitted" },
   { label: "cancels", detail: "Preemptive teardown running target exit blocks" },
@@ -612,8 +612,8 @@ export class LspServer {
       }
     }
 
-    // 3. After `| ` -> suggest pipe verbs!
-    if (/\|\s*[A-Za-z0-9_.]*$/.test(lineText)) {
+    // 3. After `|> ` -> suggest pipe verbs!
+    if (/\|>\s*[A-Za-z0-9_.]*$/.test(lineText)) {
       return PIPE_VERBS.map((v) => ({ label: v.label, kind: 3, detail: v.detail }));
     }
 

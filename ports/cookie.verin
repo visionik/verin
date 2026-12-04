@@ -54,7 +54,7 @@ fn parse_cookie(header: str): record {
 
 fn stringify_cookie(cookies: record): str {
   pairs = []
-  for ent in cookies | entries {
+  for ent in cookies |> entries {
     if ent.value != null {
       if !is_valid_cookie_name(ent.key) { fail("cookie name is invalid: " + ent.key)? }
       pairs = [...pairs, ent.key + "=" + encode_val(str(ent.value))]

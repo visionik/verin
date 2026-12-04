@@ -42,25 +42,25 @@ rows = [
   { team: "edge", name: "c", score: 5,  secretNote: "z" },
 ]
 
-slim = rows | select("name", "score")
-grouped = rows | group(.team)
-totalScore = rows | sum("score")
-hasHigh = rows | any(.score >= 20)
-allPositive = rows | all(.score > 0)
-afterDrop = 0..6 | dropWhile(. < 3)
-nested = [[1, 2], [3, 4]] | flat
-chunks = 0..5 | chunk(2)
-rev = [1, 2, 3] | reverse
-recKeys = { a: 1, b: 2 } | keys
-recVals = { a: 1, b: 2 } | values
+slim = rows |> select("name", "score")
+grouped = rows |> group(.team)
+totalScore = rows |> sum("score")
+hasHigh = rows |> any(.score >= 20)
+allPositive = rows |> all(.score > 0)
+afterDrop = 0..6 |> dropWhile(. < 3)
+nested = [[1, 2], [3, 4]] |> flat
+chunks = 0..5 |> chunk(2)
+rev = [1, 2, 3] |> reverse
+recKeys = { a: 1, b: 2 } |> keys
+recVals = { a: 1, b: 2 } |> values
 
 return {
   slim: slim,
   coreCount: grouped.core.len,
   edgeCount: grouped.edge.len,
   totalScore: totalScore,
-  minScore: [10, 20, 5] | min,
-  maxScore: [10, 20, 5] | max,
+  minScore: [10, 20, 5] |> min,
+  maxScore: [10, 20, 5] |> max,
   hasHigh: hasHigh,
   allPositive: allPositive,
   afterDrop: afterDrop,
@@ -287,11 +287,11 @@ final state aborted(reason)
 test("6. 0-arg pipe sort, sort(desc: true), builtin sort(), tuple-key sort, and 0-arg tally", () => {
   const src = `
 return {
-  alpha: ["webhooks", "invoices", "payments"] | sort,
-  descNums: [3, 1, 2] | sort(desc: true),
+  alpha: ["webhooks", "invoices", "payments"] |> sort,
+  descNums: [3, 1, 2] |> sort(desc: true),
   builtinSorted: sort(["b", "a", "c"]),
-  tupleSorted: [{ p: "b", n: 2 }, { p: "a", n: 10 }, { p: "a", n: 2 }] | sort([.p, .n]),
-  tallied: ["a", "b", "a"] | tally,
+  tupleSorted: [{ p: "b", n: 2 }, { p: "a", n: 10 }, { p: "a", n: 2 }] |> sort([.p, .n]),
+  tallied: ["a", "b", "a"] |> tally,
 }
 `;
   const { wasm } = compile(src);

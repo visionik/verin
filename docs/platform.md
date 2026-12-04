@@ -12,11 +12,11 @@ Every Verin `machine` or `protocol` is already an isolated black-box FBP compone
 - Scoped `var`s + `state`s → isolated private state (zero shared memory)
 - Compiled `.wasm` → capability-isolated black box with per-node WASM fuel fairness
 
-To avoid overloading `->` (reserved for state transitions) or `|` (reserved for inline data pipes), **`flow`** connects machines using **8 first-class semantic edge verbs**:
+To avoid overloading `->` (reserved for state transitions), `|>` (reserved for inline data pipes), or `>>` (reserved for bitwise right shift), **`flow`** connects machines using **8 first-class semantic edge verbs** and a multi-port wiring DSL (`==>`):
 
 | Verb | Optional Shorthand | Runtime & Static-Checker Semantics |
 | :--- | :--- | :--- |
-| **`feeds`** | `>>` | **Dataflow channel:** typed payload stream with bounded queue, backpressure, batching, rate-limiting, or pool partitioning. |
+| **`feeds`** | `==>` | **Dataflow channel:** typed payload stream with bounded queue, backpressure, batching, rate-limiting, fan-out (`a.out ==> [b.in, c.in]`), fan-in (`[a.out, b.out] ==> c.in`), or per-node port blocks (`fetch { ok ==> build.in; err ==> dlq.in }`). |
 | **`informs`** | `~>` | **Non-blocking observation:** fire-and-forget tap; compiler **forbids** blocking backpressure so telemetry/logging can never stall a producer. |
 | **`triggers`** |; | **Activation:** spawns or wakes a dormant machine when the source event fires. |
 | **`gates`** |; | **Precondition barrier:** holds target machine/state until source emits matching approval/proof (integrates with Duran `require`). |
@@ -77,7 +77,7 @@ flow ReleaseSystem {
 
 ### LSP Capabilities (`JSON-RPC 2.0` over stdio)
 1. **Live diagnostics**: unknown `->` targets, state arg arity mismatches, trap/unreachable states, missing `use <cap>`, unwired `flow` ports, gate deadlocks.
-2. **Context-aware completions**: state names + signatures after `-> `, pipe verbs after `| `, semantic edge verbs inside `flow`, capabilities after `use `.
+2. **Context-aware completions**: state names + signatures after `-> `, pipe verbs after `|> `, semantic edge verbs inside `flow`, capabilities after `use `.
 3. **Go-to-definition, find references & safe rename** across states, events, vars, and ports.
 4. **Hover**: state signatures, durable `var`s, timers, and capability effect classes (`read`/`write`/`exec`).
 5. **Semantic tokens & embedded highlighting**: color-coded edge verbs (`cancels`, `gates`, `feeds`) + TextMate injection for `<<<ts ... ts>>>`, `<<<sh ... sh>>>`, `<<<abnf ... abnf>>>`.

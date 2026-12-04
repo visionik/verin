@@ -17,15 +17,15 @@ Top=script;\`state\`s=durable.\`[transient] var x=0\` persists;\`x=0\` local.Raw
 - Decls:\`unit u;interface{sigs};impl{fn T.m{}}\`;\`use c1,c2\`/\`./u\`;\`policy p=budget(fuel:,calls:,time:),retry(after:,backoff:,cap:,max:),caps(fs:"ro"|"none",web:[...])\`;\`bitset B:u8{a,b}\`;\`struct C(P){[readonly|private] f:T=v;invariant e;[pure] fn m([var] self)}\`+\`super.*\`;\`[pure] fn get.cost(a):T=e|{...}\`;\`host fn f(a):T ensures e\`;\`const c=pureFn()\`;\`grammar G:docopt<<<...>>>\`;\`[initial|final] state s(a){entry|exit|var|invariant|always->d|history->d|state c|on a,b|on *[when g]{raise ev}->d|after 5s->d|repeat}\`;\`flow{supervise{...}}\`;\`trait/contract/migrate\`.
 - OOP/Dot:\`with x{.m();.f=v}\`(no nest);\`.Variant\` enum;\`S{a,b}\`/\`s with{a}\` pun.
 - Caps/Std:\`fs/web/sh($\`...\`),os.args/net/proc/sql/kv/git/clock/rand/flags/pty/gpu\`;\`cli/json/data/math/bytes/map/glob/path/ip/crypto\`;\`int/num/str/bool/len/keys/entries/uniq/in(a,b)\`;\`x is T\`.
-- Methods:\`.len/.starts/.ends/.has/.indexOf/.slice/.split/.trim/.lower/.upper/.charCode/.push\`;bit:\`.and/.or/.xor/.not/.and.not/.shl/.shr/.shr.u\`;bitset:\`.all/.any/.none/.raw/.count/.clear/.fill\`.
+- Methods:\`.len/.starts/.ends/.has/.indexOf/.slice/.split/.trim/.lower/.upper/.charCode/.push\`;bit:\`&|^~<<>>>>>/.and/.or/.xor/.not/.and.not/.shl/.shr/.shr.u\`;bs:\`.all/.any/.none/.raw/.count/.clear/.fill\`.
 - SIMD:\`u8/i8x16..64,u16/i16x8..32,u32/i32/f32x4..16,f64x2..8,boolx2..64\`;\`T.splat/zero/load/load.pad/join\`,\`.store/.store.part/.add.sat/.sub.sat/.fma/.min/.max/.clamp/.abs/.sqrt/.sum/.with/.swizzle/.slide/.zip.lo|hi/.unzip.even|odd/.to.<e>/.lo/.hi/.as.<T>\`,mask\`.any/.all/.none/.count/.bitmask/.first/.select\`+\`&&/||/!\`;\`aos T[]\`.
-- Pipes:\`where/map/parallel/select/sort/group/tally/take/find/any/all/sum/min/max/flat/chunk/reverse/lines/len/parse(G)\`;\`parallel/race{...}\`,\`match x{1,2=>a;[h,...t]=>s}\`,\`.history/.deepHistory\`.
+- Pipes(\`|>\`):\`where/map/par/select/sort/group/tally/take/find/any/all/sum/min/max/flat/chunk/reverse/lines/len/parse(G)\`;\`flow{a==>b}\`;\`match{1,2=>a;[h,...t]=>s}\`,\`.history\`.
 
 ## Examples
 \`\`\`verin
 use fs
 policy a=budget(fuel:50000,calls:200,time:5s),caps(fs:"ro")
-return under a{fs.glob("src/*.ts")|map(fs.read)|where(.lines>100)|select("path","lines")|take(5)}
+return under a{fs.glob("src/*.ts")|>map(fs.read)|>where(.lines>100)|>select("path","lines")|>take(5)}
 \`\`\`
 \`\`\`verin
 use fs,sh,web

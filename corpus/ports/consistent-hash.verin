@@ -17,7 +17,7 @@ invariant node_count >= 0
 fn fnv1a_32(s: str): u32 {
   h: u32 = 0x811C_9DC5
   for i in 0..s.len {
-    h = h.bxor(s.byte(i)) | wrap.mul(0x0100_0193)
+    h = h.bxor(s.byte(i)) |> wrap.mul(0x0100_0193)
   }
   return h
 }

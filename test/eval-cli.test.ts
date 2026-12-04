@@ -22,11 +22,11 @@ test("2. verin eval / -e executes one-liners, piped NDJSON stdin, --raw, and --j
   const r1 = execFileSync(process.execPath, [CLI, "-e", "return 21 * 2"], { encoding: "utf8" }).trim();
   assert.equal(r1, "42");
 
-  // Piped stdin auto-binding (`stdin | data.ndjson | tally(.svc)`)
+  // Piped stdin auto-binding (`stdin |> data.ndjson |> tally(.svc)`)
   const ndjson = '{"svc":"api","ms":120}\n{"svc":"auth","ms":40}\n{"svc":"api","ms":310}\n';
   const rPipe = spawnSync(
     process.execPath,
-    [CLI, "-e", "return stdin | data.ndjson | tally(.svc)"],
+    [CLI, "-e", "return stdin |> data.ndjson |> tally(.svc)"],
     { input: ndjson, encoding: "utf8" },
   );
   assert.equal(rPipe.status, 0, rPipe.stderr);
@@ -45,7 +45,7 @@ test("2. verin eval / -e executes one-liners, piped NDJSON stdin, --raw, and --j
 
   // --json metadata envelope
   const rJson = JSON.parse(
-    execFileSync(process.execPath, [CLI, "eval", "return [1, 2, 3] | sum", "--json"], { encoding: "utf8" }),
+    execFileSync(process.execPath, [CLI, "eval", "return [1, 2, 3] |> sum", "--json"], { encoding: "utf8" }),
   );
   assert.equal(rJson.ok, true);
   assert.equal(rJson.output, 6);
@@ -95,20 +95,20 @@ test("4. Pipe verbs sort, tally, group, sum, min, max support BOTH string field 
     '{"svc":"db","ms":80}',
   ].join("\n");
   const script = `
-    rows = stdin | data.ndjson
+    rows = stdin |> data.ndjson
     return {
-      tallyStr: rows | tally("svc"),
-      tallyDot: rows | tally(.svc),
-      sortStrDesc: rows | sort("-ms") | map(.svc),
-      sortDotDesc: rows | sort(-.ms) | map(.svc),
-      groupStr: keys(rows | group("svc")) | sort,
-      groupDot: keys(rows | group(.svc)) | sort,
-      sumStr: rows | sum("ms"),
-      sumDot: rows | sum(.ms),
-      minStr: rows | min("ms"),
-      minDot: rows | min(.ms),
-      maxStr: rows | max("ms"),
-      maxDot: rows | max(.ms)
+      tallyStr: rows |> tally("svc"),
+      tallyDot: rows |> tally(.svc),
+      sortStrDesc: rows |> sort("-ms") |> map(.svc),
+      sortDotDesc: rows |> sort(-.ms) |> map(.svc),
+      groupStr: keys(rows |> group("svc")) |> sort,
+      groupDot: keys(rows |> group(.svc)) |> sort,
+      sumStr: rows |> sum("ms"),
+      sumDot: rows |> sum(.ms),
+      minStr: rows |> min("ms"),
+      minDot: rows |> min(.ms),
+      maxStr: rows |> max("ms"),
+      maxDot: rows |> max(.ms)
     }
   `;
   const r = spawnSync(process.execPath, [CLI, "-e", script], { input: ndjson, encoding: "utf8" });

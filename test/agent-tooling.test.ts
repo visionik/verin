@@ -142,7 +142,7 @@ final state expired
   }
 });
 
-test("2. autoFixVerin fixes let, ===/!==, legacy bitwise, and JS/Python aliases without touching strings or comments", () => {
+test("2. autoFixVerin fixes let, ===/!==, and JS/Python aliases while preserving infix bitwise, strings, and comments", () => {
   const broken = `
 // Keep comment: let a === b && s.startsWith("x")
 let name = "let x === 1; .startsWith(a)"
@@ -158,14 +158,13 @@ return { mask, same, diff, n: len(items), parsed }
   assert.equal(changed, true);
   assert.ok(changes.some((c) => c.kind === "let"));
   assert.ok(changes.some((c) => c.kind === "strict_eq"));
-  assert.ok(changes.some((c) => c.kind === "bitwise"));
   assert.ok(changes.some((c) => c.kind === "method_alias"));
 
   // Comment & string literal preserved verbatim!
   assert.ok(fixed.includes('// Keep comment: let a === b && s.startsWith("x")'));
   assert.ok(fixed.includes('name = "let x === 1; .startsWith(a)"'));
-  // Mechanical fixes applied in code
-  assert.ok(fixed.includes("mask = (flags.and(0xff)).shl(2)"));
+  // Mechanical fixes applied in code (infix bitwise preserved)
+  assert.ok(fixed.includes("mask = (flags & 0xff) << 2"));
   assert.ok(fixed.includes('same = name.lower().starts("let") == true'));
   assert.ok(fixed.includes("diff = mask != 0"));
   assert.ok(fixed.includes("items.push(3)"));

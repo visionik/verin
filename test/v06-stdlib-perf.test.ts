@@ -647,8 +647,8 @@ fn test_all_five(x: int): record {
     _ => 99
   }
 
-  // User fn pipelines: a | b | c
-  piped = x | mul_add(3, 2) | inc
+  // User fn pipelines: a |> b |> c
+  piped = x |> mul_add(3, 2) |> inc
 
   // Inline bitfield frame encode/decode
   bw = BitPkt.encode({ ver: 5, flags: 11, payload: HEX_DATA })

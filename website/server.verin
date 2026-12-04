@@ -48,7 +48,7 @@ fn wantsMarkdown(accept: str): bool {
 }
 
 fn routeToRelFile(rawTarget: str): str {
-  clean = rawTarget | before("?") | trim
+  clean = rawTarget |> before("?") |> trim
   if !isSafePath(clean) { return "" }
   if clean.len > 1 && clean.ends("/") {
     clean = clean.slice(0, clean.len - 1)
@@ -131,7 +131,7 @@ fn formatH1Response(resp: HttpResponse, keepAlive: bool): str {
     "X-Powered-By: Verin-H2",
     "Connection: " + conn,
   ]
-  return (hdrLines | join("\n")) | crlf(outBody)
+  return (hdrLines |> join("\n")) |> crlf(outBody)
 }
 
 fn serveFile(rel: str, isHead: bool, accept: str): HttpResponse {
@@ -249,7 +249,7 @@ fn processH2Tick(bufIn: u8[], dynIn: list, connWinIn: int, pendingIn: list, incl
           if sid == 0 {
             connWin += inc
           } else {
-            pending = pending | map(st => int(st.sid) == sid ? { ...st, win: int(st.win) + inc } : st)
+            pending = pending |> map(st => int(st.sid) == sid ? { ...st, win: int(st.win) + inc } : st)
           }
         }
       }
@@ -295,13 +295,13 @@ fn processH1Tick(h1In: str): record {
   return match http.tryReadRequest(h1In) {
     { status: "needMore" } => { out: "", rest: h1In, served: 0, close: false }
     { status: "bad" } => {
-      out: HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } | formatH1Response(false),
+      out: HttpResponse { code: "400", type: "text/plain; charset=utf-8", body: "400 Bad Request\n" } |> formatH1Response(false),
       rest: "",
       served: 0,
       close: true,
     }
     { status: "ok", req, rest } => {
-      out: resolveStatic(req.method, req.target, "http/1.1", req.accept) | formatH1Response(req.keepAlive),
+      out: resolveStatic(req.method, req.target, "http/1.1", req.accept) |> formatH1Response(req.keepAlive),
       rest: rest,
       served: 1,
       close: !req.keepAlive,

@@ -8,8 +8,8 @@
 4. `->` = state transitions ONLY (`-> review`, `after 24h -> timedOut`).
 5. `under` = apply compile-time `policy` monotonically (inner `under` only tightens budgets/caps).
 - Top-level stmts = Level-1 script; top-level `state`s = Level-2 durable statechart.
-- `var x = 0` persists in JSON snapshots; bare `x = 0` is local. No `while` (use `for i in 0..n`, `|` pipes, or `repeat { ...; until cond; retry(...) }`).
-- Raw blocks: `<<<tag ... tag>>>` (raw, auto-dedented) & `<<<$tag ... tag>>>` (with `${expr}`). In `|` pipes, `.` = current item.
+- `var x = 0` persists in JSON snapshots; bare `x = 0` is local. Use `for i in 0..n`, fuel-bounded `while cond [max N]`, `|>` pipes, or `repeat { ...; until cond; retry(...) }`.
+- Raw blocks: `<<<tag ... tag>>>` (raw, auto-dedented) & `<<<$tag ... tag>>>` (with `${expr}`). In `|>` pipes, `.` = current item.
 
 ## Compact EBNF
 ```ebnf
@@ -43,17 +43,17 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 - **Policies:** `budget(fuel:, calls:, time:)`, `retry(after:, backoff:, cap:, jitter:, max:)`, `caps(fs: "ro"|"none", web: [...])`, `channel(buffer:, overflow: "block"|"drop_oldest"|"drop_newest")`, `concurrency(limit:)`, `flags(k: v)`, `seed(n)`, `cwd(dir)`, `grammar(max_bytes:)`, `frame(max_bytes:)`.
 - **Caps (`use` line 1):** `fs` (read/stream, write, edit, glob, list, exists, stat, mkdir, remove, append), `os` (args, exe, cwd, stdout, stderr, env), `web` (get/stream, post, put, patch, delete; SSRF-safe), `sh` (`$`cmd``), `sql` (exec, query, one), `kv` (get, set, del, has, keys, incr), `git` (status, diff, log, branch, sha), `clock` (now, iso), `rand` (int, float, uuid), `flags` (bool, str, int, live), `pty` (write, writeln), `gpu` (batch, run, barrier, gid, lid).
 - **Built-in:** `json`, `data` (csv, ndjson), `cli` (parse, help), `math`, `linalg` (softmax, radixSort, matmul, conv2d, fft), `crypto` (sha256, sha512, blake3, hmacSha256, aes256gcm, chacha20, ed25519, x25519, eq, base64Encode/Decode), `str/int/float/bool/len/fail/ok`, `inState(s)`, `v.type()`.
-- **Pipes (`|`):** `where`, `map`, `par`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `count`, `min`, `max`, `flat`, `chunk`, `reverse`, `lines`, `parse`, `parse.prefix`, `crlf`, `len` (single-loop fused for `where`/`map`/`take`/`sum`/`count`).
+- **Pipes (`|>`):** `where`, `map`, `par`, `select`, `sort`, `group`, `tally`, `take`, `takeWhile`, `dropWhile`, `find`, `any`, `all`, `sum`, `count`, `min`, `max`, `flat`, `chunk`, `reverse`, `lines`, `parse`, `parse.prefix`, `crlf`, `len` (single-loop fused for `where`/`map`/`take`/`sum`/`count`).
 - **Systems Primitives (LLVM + WASM linear memory):**
   - Scalars & literals: `bool`, `i8`/`u8`, `i16`/`u16`, `i32`/`u32`, `i64`/`u64`, `f32`/`f64`, `0xFF`, `0b1010`, `1_000`, `b'a'`.
   - Nominal types, packed bitsets & `var` params: `enum E: u8 { A, B }`, `bitset Flags : u8 { ready, armed }` (direct `f.ready` reads, coalesced multi-flag writes, `.all()`/`.any()`/`.none()`/`.count()`/`.raw()`/`.has()`/`.clear()`/`.fill()`), `struct S { x: i32 = 0 }` (supports `with { ... }`, `S { ...base, x: 1 }`, destructuring, auto-JSON), `fn f(var a: i32[], v: i32)`.
   - W3C SCXML Hierarchical Statecharts: `initial state`, nested compound `state`s, state-scoped `invariant`, parent-scoped RAII `var`s, `internal ->` vs external `->`, shallow `.history` / deep `.deepHistory` (`history { ... } -> fallback`), compound `final state ok(v)` -> `on done(v)`, eventless `always`, FIFO internal `raise ev(arg)`, `on *` / `on a, b` / `on err.*`, multi-target `-> par(a2, b2)`, direct `parallel` branch escape, and `in(S)` subtree/parallel predicates.
   - Flat typed arrays & builders: `i32[n]`, `i32[n; fill]`, `i32[](cap: n)`, `u8[]`/`bytes`, `Struct[]`, `soa Struct[]`, `a[i] = v`, `a[lo..hi]`, `a.push`/`pop`/`swap`/`fill`/`extend`/`get`, `bytes.builder(cap:)` (`.push.u16be`/`u32le`/`u64be`, `.bytes()`), `str.builder(cap:)` (`.push`, `.push.byte`/`int`/`hex`, `.str()`).
-  - Bitwise/wrapping/clamping (method & `|` pipe): `band`/`bor`/`bxor`/`bnot`/`shl`/`shr`/`rotl`/`rotr`/`wrap.add`/`sub`/`mul`/`clamp.add`/`sub`/`popcnt`/`clz`/`ctz`/`bswap`.
+  - Bitwise/wrapping/clamping (infix `& | ^ ~ << >> >>>` with comparison-safe precedence, method, & `|>` pipe): `.and`/`.or`/`.xor`/`.not`/`.and.not`/`.shl`/`.shr`/`.shr.u`/`rotl`/`rotr`/`wrap.add`/`sub`/`mul`/`clamp.add`/`sub`/`popcnt`/`clz`/`ctz`/`bswap`.
   - Zero-copy `str` & bounded loops: `s[a..b]`, `s.byte(i)`, `s.find`/`find.last`, `s.trim.start`/`end`, `s.strip.prefix`/`suffix`, `s.uri.encode`/`decode`, `s.parse.i64`/`u64`/`f64`/`hex`, `s.is.empty`/`blank`/`int`/`ascii`, `s.eq.nocase`, lazy `s.lines()`/`split()`/`chars()`, `repeat until cond limit N { ... }`, `Cursor(input)` (`.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`/`until()`, `.eat()`, `.take.until()`).
 - **Concurrency, Light-OOP, Generics & GPU (`v0.9.0`):**
   - Light-OOP & ADTs: `object S { readonly a: str; private b: int; fn inc(var self) { self.b += 1 } }`, `interface { ... }` / `impl { ... }`, payload `enum Result { Ok(v: int), Err(msg: str) }` with exhaustive `.Ok(v)` `match`, zero-cost generics `[T]` + const sizes (`object Matrix[T, r: int, c: int]`).
-  - Race-free concurrency: `parallel for i in 0..n { out[i] = ... }` (disjoint-write proof), `priority { on ... }` (strict top-to-bottom + TLA+ exclusion), `flow { A >> B >> C; place { A -> cpu(0); B -> pool(4); C -> gpu(0) } }`, `parallel { a = e1; b = e2 }`, `race { ... }`.
+  - Race-free concurrency: `parallel for i in 0..n { out[i] = ... }` (disjoint-write proof), `priority { on ... }` (strict top-to-bottom + TLA+ exclusion), `flow { nodes { ... }; wire { A ==> B ==> C; fetch { ok ==> build.in; err ==> dlq.in }; [a.out, b.out] ==> merge.in; split.out ==> [w1.in, w2.in] }; place { A -> cpu(0); B -> pool(4); C -> gpu(0) } }`, `parallel { a = e1; b = e2 }`, `race { ... }`.
   - Portable SIMD & GPU (`use gpu`): `f32x4` / `u8x16` (`--arch portable` multi-versioning), `kernel fn` & `kernel(tile: 4x4) fn` with `shared` + `gpu.barrier()` (3 compile-time proofs -> WGSL/NVPTX/AMDGPU + CPU/WASM fallback), `gpu.batch(...)` auto-fusion + Auto-SoA, single-source `linalg.{softmax,radixSort,matmul,conv2d,fft}` & pure-Verin `packages/std/`.
 
 ## 3 Canonical Examples
@@ -61,7 +61,7 @@ flow       = "flow" ident [ "(" flow_params ")" ] "{" { node | port verb port [ 
 // 1. Level-1 Agent Script
 use fs
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
-return under audit { fs.glob("src/**/*.ts") | map(fs.read) | where(.lines > 100) | select("path", "lines") | take(5) }
+return under audit { fs.glob("src/**/*.ts") |> map(fs.read) |> where(.lines > 100) |> select("path", "lines") |> take(5) }
 ```
 ```verin
 // 2. Verified Durable Statechart

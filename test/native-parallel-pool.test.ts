@@ -17,7 +17,7 @@ function isPidAlive(pid: number): boolean {
 }
 
 describe("Phase 4: VERIN_FLAG_SHARED Freeze-on-Share & Bounded Persistent Worker Pool", () => {
-  it("1. Native parallel { ... }, race { ... }, & | par(...) match WASM semantics with local & durable captures", () => {
+  it("1. Native parallel { ... }, race { ... }, & |> par(...) match WASM semantics with local & durable captures", () => {
     const tc = detectLlvmToolchain();
     if (!tc.available) return;
 
@@ -49,8 +49,8 @@ describe("Phase 4: VERIN_FLAG_SHARED Freeze-on-Share & Bounded Persistent Worker
               broken = alwaysFail()
               steady = computeB(base)
             }
-            mapped = [1, 2, 3, 4, 5, 6] | parallel(x => prefix + str(x * base + scale))
-            mappedAlias = [1, 2, 3] | par(x => x * base)
+            mapped = [1, 2, 3, 4, 5, 6] |> parallel(x => prefix + str(x * base + scale))
+            mappedAlias = [1, 2, 3] |> par(x => x * base)
             last = { par: parRes, race: raceRes, mapped: mapped, mappedAlias: mappedAlias }
             -> done
           }
@@ -149,7 +149,7 @@ describe("Phase 4: VERIN_FLAG_SHARED Freeze-on-Share & Bounded Persistent Worker
 
         state idle {
           on run() {
-            xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] | parallel(i => work(i))
+            xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] |> parallel(i => work(i))
             p = parallel {
               first = xs[0].key
               lastItem = xs[11].val
@@ -203,7 +203,7 @@ describe("Phase 4: VERIN_FLAG_SHARED Freeze-on-Share & Bounded Persistent Worker
     }
   });
 
-  it("4. JS/WASM worker_threads executes parallel, | parallel(...), & live race loser reaping concurrently", () => {
+  it("4. JS/WASM worker_threads executes parallel, |> parallel(...), & live race loser reaping concurrently", () => {
     const dir = mkdtempSync(join(tmpdir(), "verin-p4-wasmpool-"));
     try {
       const pidFile = join(dir, "wasm-loser.pid");
@@ -217,7 +217,7 @@ describe("Phase 4: VERIN_FLAG_SHARED Freeze-on-Share & Bounded Persistent Worker
               b = proc.exec("sh", ["-c", "sleep 0.25; printf B"])
               c = proc.exec("sh", ["-c", "sleep 0.25; printf C"])
             }
-            mapped = [1, 2, 3, 4] | parallel(x => x * factor + 1)
+            mapped = [1, 2, 3, 4] |> parallel(x => x * factor + 1)
             -> done({ a: res.a.stdout, b: res.b.stdout, c: res.c.stdout, mapped: mapped })
           }
           on runRace() {

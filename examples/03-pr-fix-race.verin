@@ -29,7 +29,7 @@ state claim_and_triage {
 
 state triage {
   on pr_loaded(mentioned_file: str) {
-    parsed = mentioned_file | parse.prefix(SafePath)
+    parsed = mentioned_file |> parse.prefix(SafePath)
     if !parsed.ok {
       -> escalate("unsafe path rejected by ABNF: " + mentioned_file)
     }

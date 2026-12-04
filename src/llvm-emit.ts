@@ -15031,7 +15031,7 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
         autoStructs,
         retStructName,
         scalarStructs,
-        fn.name.startsWith("__std_"),
+        fn.name.startsWith("__std_") || (Boolean(fn.unitOwner) && fn.unitOwner !== (ir.checked.program.unitOwner ?? (ir.checked.program.unitName ? `unit:${ir.checked.program.unitName}` : "__root__"))),
         tier ? mvClonedNames : undefined,
         tier ? `__tier_${tier.name}` : "",
       );

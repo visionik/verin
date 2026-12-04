@@ -207,15 +207,15 @@ test("3. Parameterized views compile to WASM, work in guards/tests/LiveMachine/e
       var stock = { tea: 10, coffee: 3 }
       var reserved = { tea: 2 }
 
-      view sku_count: int = stock | keys | len
+      view sku_count: int = stock |> keys |> len
       view qty(sku: str): int = stock[sku] ?? 0
       view available(sku: str): int = qty(sku) - (reserved[sku] ?? 0)
       view can_fill(sku: str, n: int): bool = n > 0 && available(sku) >= n
       view low_stock(threshold: int = 5): list {
         stock
-          | entries
-          | where(e => available(e.key) <= threshold)
-          | map(e => e.key)
+          |> entries
+          |> where(e => available(e.key) <= threshold)
+          |> map(e => e.key)
       }
 
       state ready {
@@ -430,7 +430,7 @@ test("5. Durable statechart `race` picks first winner, cancels loser exit hook, 
   assert.deepEqual(r3.output, { primary: "timeout", backup: "down" });
 });
 
-test("6. Expression-level `parallel`/`race`, pipeline `| par(...)`, and static zero-data-race checker", () => {
+test("6. Expression-level `parallel`/`race`, pipeline `|> par(...)`, and static zero-data-race checker", () => {
   const src = `
     policy bounded = concurrency(limit: 4), budget(fuel: 100000)
 
@@ -455,7 +455,7 @@ test("6. Expression-level `parallel`/`race`, pipeline `| par(...)`, and static z
       } under bounded
 
       // Homogeneous pipe par with concurrency policy (preserves deterministic order)
-      doubled = [1, 2, 3, 4] | par(x => x * 10) under bounded
+      doubled = [1, 2, 3, 4] |> par(x => x * 10) under bounded
 
       -> done({ par: par_res, race: race_res, doubled: doubled })
     }
@@ -488,7 +488,7 @@ test("6. Expression-level `parallel`/`race`, pipeline `| par(...)`, and static z
   const racyPar = `
     var counter = 0
     state bad {
-      xs = [1, 2] | par(x => sandbox { counter = x })
+      xs = [1, 2] |> par(x => sandbox { counter = x })
       -> done(xs)
     }
     final state done(out)

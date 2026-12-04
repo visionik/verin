@@ -27,7 +27,7 @@ protocol MiniSession {
   state handshake {
     on hello(line, sig) {
       expected = crypto.hmac_sha256(shared_key, line)
-      parsed = line | parse(HelloLine)
+      parsed = line |> parse(HelloLine)
       if parsed.ok && crypto.eq(sig, expected) {
         authed = true
         emit tx("OK/1")

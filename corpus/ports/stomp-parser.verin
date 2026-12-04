@@ -44,7 +44,7 @@ fn unescape_hdr(s: str): str {
 
 fn encode_stomp(cmd: str, headers: record, body: str): str {
   lines = [cmd]
-  for ent in headers | entries {
+  for ent in headers |> entries {
     k = ent.key.replace("\\", "\\\\").replace(":", "\\c").replace("\n", "\\n").replace("\r", "\\r")
     v = str(ent.value).replace("\\", "\\\\").replace(":", "\\c").replace("\n", "\\n").replace("\r", "\\r")
     lines = [...lines, k + ":" + v]

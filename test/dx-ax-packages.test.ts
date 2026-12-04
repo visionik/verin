@@ -128,20 +128,20 @@ fn greet(name: str): str {
     msg = <<<$http
       HTTP/1.1 200 OK
       X-Who: \${name}
-    http>>> | crlf("ok")
+    http>>> |> crlf("ok")
   return msg
 }
 
 
 
 return fs.glob("src/**")
-| take(3)
+|> take(3)
 `;
   const f1 = formatVerin(messy);
   const f2 = formatVerin(f1);
   assert.equal(f1, f2, "formatter must be idempotent");
   assert.ok(f1.includes("  msg = <<<$http\n"));
-  assert.ok(f1.includes("  | take(3)\n"));
+  assert.ok(f1.includes("  |> take(3)\n"));
   assert.ok(!f1.includes("\n\n\n"));
 });
 
