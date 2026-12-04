@@ -1,0 +1,311 @@
+/// Verin Self-Hosted Compiler: Compile-Time & Runtime Docopt CLI Support (`unit docopt`).
+/// Parses `grammar Name : docopt <<<docopt ... docopt>>>` specs at compile time into
+/// structured AST spec literals, and provides the portable pure-Verin `runtime.parse`
+/// function so self-hosted binaries parse `os.args() | parse(Name)` natively.
+unit docopt
+
+use ./ast as ast
+
+interface {
+  /// Compile a raw Docopt specification string into a structured spec record.
+  pure fn compile.spec(name: str, raw: str): record
+
+  /// Convert a compiled Docopt spec record into an AST record literal expression.
+  pure fn spec.to.ast(spec: record, line: int): record
+
+  /// Portable pure-Verin runtime Docopt parser invoked by `argv | parse(Name)`.
+  pure fn runtime.parse(argv: list, spec: record): record
+}
+
+impl {
+  pure fn trimStr(s: str): str {
+    return s.trim()
+  }
+
+  pure fn parseIntSafe(s: str): int {
+    t = s.trim()
+    n = t.len
+    if n == 0 { return 0 }
+    neg = false
+    i = 0
+    if t.byte(0) == 45 { neg = true; i = 1 }
+    acc = 0
+    while i < n {
+      c = t.byte(i)
+      if c >= 48 && c <= 57 { acc = acc * 10 + (c - 48) }
+      else { break }
+      i += 1
+    }
+    return neg ? 0 - acc : acc
+  }
+
+  pure fn isIntStr(s: str): bool {
+    t = s.trim()
+    if t.len == 0 { return false }
+    i = t.byte(0) == 45 ? 1 : 0
+    if i >= t.len { return false }
+    while i < t.len {
+      c = t.byte(i)
+      if c < 48 || c > 57 { return false }
+      i += 1
+    }
+    return true
+  }
+
+  pure fn splitSpaces(s: str): list {
+    out = []
+    n = s.len
+    i = 0
+    while i < n {
+      while i < n && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
+      if i >= n { break }
+      start = i
+      // Keep `<name: int>` together inside angle brackets
+      depth = 0
+      while i < n {
+        c = s.byte(i)
+        if c == 60 { depth += 1 }
+        else if c == 62 && depth > 0 { depth -= 1 }
+        else if (c == 32 || c == 9) && depth == 0 { break }
+        i += 1
+      }
+      out.push(s.slice(start, i))
+    }
+    return out
+  }
+
+  pure fn cleanFlagKey(tok: str): str {
+    s = tok
+    if s.starts("[") { s = s.slice(1, s.len) }
+    if s.ends("]") { s = s.slice(0, s.len - 1) }
+    eq = s.indexOf("=")
+    if eq >= 0 { s = s.slice(0, eq) }
+    if s.starts("--") { return s.slice(2, s.len) }
+    if s.starts("-") { return s.slice(1, s.len) }
+    return s
+  }
+
+  pure fn extractTypeHint(tok: str): str {
+    if tok.indexOf(": int") >= 0 || tok.indexOf(":int") >= 0 { return "int" }
+    if tok.indexOf("=") >= 0 { return "str" }
+    return "bool"
+  }
+
+  pure fn findFlagIdx(flags: list, name: str): int {
+    for i in 0..flags.len {
+      if flags[i].name == name { return i }
+    }
+    return -1
+  }
+
+  fn compile.spec {
+    lines = raw.lines()
+    section = "none"
+    subs = []
+    flags = []
+
+    for i in 0..lines.len {
+      ln = lines[i]
+      tr = trimStr(ln)
+      if tr.len == 0 { continue }
+      if tr == "Usage:" || tr.starts("Usage:") { section = "usage"; continue }
+      if tr == "Options:" || tr.starts("Options:") { section = "options"; continue }
+
+      if section == "usage" {
+        // Format: `prog subcmd <pos1> [--flag=<v: int>]`
+        toks = splitSpaces(tr)
+        if toks.len < 2 { continue }
+        first = toks[1]
+        if first.starts("(") || first.starts("-") || first.starts("[") { continue }
+        subName = first
+        posNames = []
+        for j in 2..toks.len {
+          tk = toks[j]
+          if tk.starts("<") && tk.ends(">") {
+            inner = tk.slice(1, tk.len - 1)
+            col = inner.indexOf(":")
+            pName = col >= 0 ? trimStr(inner.slice(0, col)) : inner
+            posNames.push(pName)
+          } else if tk.starts("[-") || tk.starts("-") {
+            fk = cleanFlagKey(tk)
+            ft = extractTypeHint(tk)
+            if fk.len > 0 && fk != "h" && fk != "help" && findFlagIdx(flags, fk) < 0 {
+              flags.push({ name: fk, ftype: ft, defStr: "", defInt: 0, hasDef: false })
+            }
+          }
+        }
+        subs.push({ name: subName, pos: posNames })
+      } else if section == "options" {
+        if !tr.starts("-") { continue }
+        // Split option header from description (separated by >= 2 spaces)
+        descIdx = tr.indexOf("  ")
+        head = descIdx >= 0 ? tr.slice(0, descIdx) : tr
+        desc = descIdx >= 0 ? tr.slice(descIdx, tr.len) : ""
+        fk = cleanFlagKey(head)
+        if fk.len == 0 || fk == "h" || fk == "help" { continue }
+        ft = extractTypeHint(head)
+        defStr = ""
+        defInt = 0
+        hasDef = false
+        dStart = desc.indexOf("[default:")
+        if dStart >= 0 {
+          dEnd = desc.indexOf("]", dStart)
+          if dEnd > dStart {
+            rawDef = trimStr(desc.slice(dStart + 9, dEnd))
+            hasDef = true
+            defStr = rawDef
+            if ft == "int" { defInt = parseIntSafe(rawDef) }
+          }
+        }
+        idx = findFlagIdx(flags, fk)
+        if idx >= 0 {
+          flags[idx] = { name: fk, ftype: ft, defStr, defInt, hasDef }
+        } else {
+          flags.push({ name: fk, ftype: ft, defStr, defInt, hasDef })
+        }
+      }
+    }
+
+    return { name, helpText: raw, subs, flags }
+  }
+
+  fn spec.to.ast {
+    subExprs = []
+    for i in 0..spec.subs.len {
+      sb = spec.subs[i]
+      posExprs = []
+      for j in 0..sb.pos.len {
+        posExprs.push(ast.expr.str(sb.pos[j], line))
+      }
+      subExprs.push(ast.expr.record([
+        { key: "name", val: ast.expr.str(sb.name, line) },
+        { key: "pos", val: ast.expr.list(posExprs, line) }
+      ], line))
+    }
+
+    flagExprs = []
+    for i in 0..spec.flags.len {
+      fl = spec.flags[i]
+      flagExprs.push(ast.expr.record([
+        { key: "name", val: ast.expr.str(fl.name, line) },
+        { key: "ftype", val: ast.expr.str(fl.ftype, line) },
+        { key: "defStr", val: ast.expr.str(fl.defStr, line) },
+        { key: "defInt", val: ast.expr.int(fl.defInt, line) },
+        { key: "hasDef", val: ast.expr.bool(fl.hasDef, line) }
+      ], line))
+    }
+
+    return ast.expr.record([
+      { key: "name", val: ast.expr.str(spec.name, line) },
+      { key: "helpText", val: ast.expr.str(spec.helpText, line) },
+      { key: "subs", val: ast.expr.list(subExprs, line) },
+      { key: "flags", val: ast.expr.list(flagExprs, line) }
+    ], line)
+  }
+
+  fn runtime.parse {
+    helpText = spec.helpText
+    // Initialize default flags record
+    flags = {}
+    for i in 0..spec.flags.len {
+      fl = spec.flags[i]
+      if fl.ftype == "bool" {
+        flags[fl.name] = false
+      } else if fl.ftype == "int" {
+        flags[fl.name] = fl.hasDef ? fl.defInt : 0
+      } else {
+        flags[fl.name] = fl.hasDef ? fl.defStr : null
+      }
+    }
+
+    if argv.len == 0 {
+      return { ok: false, help: true, helpText, error: "", sub: "", flags, named: {}, pos: [], rest: [] }
+    }
+
+    sub = ""
+    pos = []
+    rest = []
+    afterDash = false
+    i = 0
+    while i < argv.len {
+      a = str(argv[i])
+      if afterDash {
+        rest.push(a)
+        i += 1
+        continue
+      }
+      if a == "--" {
+        afterDash = true
+        i += 1
+        continue
+      }
+      if a == "-h" || a == "--help" {
+        return { ok: true, help: true, helpText, error: "", sub, flags, named: {}, pos, rest }
+      }
+      if a.starts("-") && a.len > 1 {
+        eq = a.indexOf("=")
+        rawKey = eq >= 0 ? a.slice(0, eq) : a
+        fName = rawKey.starts("--") ? rawKey.slice(2, rawKey.len) : rawKey.slice(1, rawKey.len)
+        fIdx = findFlagIdx(spec.flags, fName)
+        if fIdx < 0 {
+          return { ok: false, help: false, helpText, error: "Unknown flag '" + rawKey + "'", sub, flags, named: {}, pos, rest }
+        }
+        fl = spec.flags[fIdx]
+        if fl.ftype == "bool" {
+          flags[fName] = true
+          i += 1
+        } else {
+          valStr = ""
+          if eq >= 0 {
+            valStr = a.slice(eq + 1, a.len)
+            i += 1
+          } else if i + 1 < argv.len {
+            valStr = str(argv[i + 1])
+            i += 2
+          } else {
+            return { ok: false, help: false, helpText, error: "Flag '" + rawKey + "' requires a value", sub, flags, named: {}, pos, rest }
+          }
+          if fl.ftype == "int" {
+            if !isIntStr(valStr) {
+              return { ok: false, help: false, helpText, error: "Flag '" + rawKey + "' expects an integer, got '" + valStr + "'", sub, flags, named: {}, pos, rest }
+            }
+            flags[fName] = parseIntSafe(valStr)
+          } else {
+            flags[fName] = valStr
+          }
+        }
+        continue
+      }
+      // First non-flag token selects subcommand if spec defines subcommands
+      if sub.len == 0 && spec.subs.len > 0 {
+        sub = a
+      } else {
+        pos.push(a)
+      }
+      i += 1
+    }
+
+    named = {}
+    if spec.subs.len > 0 {
+      matchedSub = null
+      for si in 0..spec.subs.len {
+        if spec.subs[si].name == sub {
+          matchedSub = spec.subs[si]
+          break
+        }
+      }
+      if matchedSub == null {
+        return { ok: false, help: false, helpText, error: "Unknown command '" + sub + "'", sub, flags, named, pos, rest }
+      }
+      reqPos = matchedSub.pos
+      if pos.len < reqPos.len {
+        return { ok: false, help: false, helpText, error: "Missing required argument <" + reqPos[pos.len] + "> for '" + sub + "'", sub, flags, named, pos, rest }
+      }
+      for pi in 0..reqPos.len {
+        named[reqPos[pi]] = pos[pi]
+      }
+    }
+
+    return { ok: true, help: false, helpText, error: "", sub, flags, named, pos, rest }
+  }
+}

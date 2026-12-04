@@ -1,0 +1,883 @@
+/// Verin Self-Hosted Compiler: Multi-Unit Light-OOP & Docopt Lowering (`unit light_oop`).
+/// Resolves transitive `unit` modules (`interface`/`impl`), matches omitted-signature deferred
+/// methods/functions, lowers value `struct` methods (`self`/`var self`) and defaults,
+/// resolves `enum` variants (including `.Variant` shorthand) to integer ordinals, and
+/// lowers `argv | parse(DocoptGrammar)` into `docopt__runtime__parse(argv, spec)`.
+unit light_oop
+
+use ./ast as ast
+use ./docopt as docopt
+
+interface {
+  /// Mangle dotted Verin names (`parse.program` -> `parse__program`).
+  pure fn mangle.dots(name: str): str
+
+  /// Lower a topologically ordered module graph from `modules.load.graph` into one flat program.
+  fn lower.graph(graph: record): record
+}
+
+impl {
+  fn mangle.dots {
+    sb = str.builder()
+    for i in 0..name.len {
+      c = name.byte(i)
+      if c == 46 {
+        sb.push("__")
+      } else {
+        sb.push.byte(c)
+      }
+    }
+    return sb.str()
+  }
+
+  pure fn listHasStr(xs: list, s: str): bool {
+    for i in 0..xs.len {
+      if xs[i] == s { return true }
+    }
+    return false
+  }
+
+  pure fn findImportTarget(importLinks: list, alias: str): str {
+    for i in 0..importLinks.len {
+      if importLinks[i].alias == alias { return importLinks[i].targetPath }
+    }
+    return ""
+  }
+
+  pure fn extractDottedExpr(e: record): list {
+    if e.kind == ast.ExprKind.Ident {
+      return [e.name]
+    }
+    if e.kind == ast.ExprKind.Prop {
+      base = extractDottedExpr(e.obj)
+      if base.len > 0 {
+        out = []
+        for i in 0..base.len { out.push(base[i]) }
+        out.push(e.prop)
+        return out
+      }
+    }
+    return []
+  }
+
+  pure fn joinParts(parts: list, start: int): str {
+    sb = str.builder()
+    for i in start..parts.len {
+      if i > start { sb.push(".") }
+      sb.push(parts[i])
+    }
+    return sb.str()
+  }
+
+  pure fn firstDotIdx(s: str): int {
+    return s.indexOf(".")
+  }
+
+  pure fn resolveTypeToStruct(ty: str, modInfo: record, byPath: record): str {
+    if ty.len == 0 || ty == "any" || ty == "int" || ty == "str" || ty == "bool" || ty == "list" || ty == "record" {
+      return ""
+    }
+    dot = ty.indexOf(".")
+    if dot > 0 {
+      al = ty.slice(0, dot)
+      rest = ty.slice(dot + 1, ty.len)
+      tPath = findImportTarget(modInfo.importLinks, al)
+      if tPath.len > 0 {
+        dep = byPath[tPath]
+        if dep != null {
+          st = dep.pubStructs[rest]
+          if st != null { return st.canonName }
+        }
+      }
+      return ""
+    }
+    ownSt = modInfo.pubStructs[ty]
+    if ownSt != null { return ownSt.canonName }
+    privSt = modInfo.privStructs[ty]
+    if privSt != null { return privSt.canonName }
+    return ""
+  }
+
+  pure fn lookupEnumOrdinal(enumObj: record, variantName: str): int {
+    if enumObj == null { return -1 }
+    for i in 0..enumObj.variants.len {
+      if enumObj.variants[i] == variantName { return i }
+    }
+    return -1
+  }
+
+  pure fn lookupShortVariant(modInfo: record, variantName: str): int {
+    for i in 0..modInfo.enumList.len {
+      ord = lookupEnumOrdinal(modInfo.enumList[i], variantName)
+      if ord >= 0 { return ord }
+    }
+    return -1
+  }
+
+  fn inferExprStruct(e: record, ctx: record): str {
+    if e == null { return "" }
+    k = e.kind
+    if k == ast.ExprKind.Ident {
+      lt = ctx.localStructs[e.name]
+      return lt != null ? str(lt) : ""
+    }
+    if k == ast.ExprKind.StructLit {
+      return resolveTypeToStruct(e.structName, ctx.modInfo, ctx.byPath)
+    }
+    if k == ast.ExprKind.Call {
+      if e.callee.kind == ast.ExprKind.Ident {
+        rt = ctx.fnRetStruct[e.callee.name]
+        return rt != null ? str(rt) : ""
+      }
+      parts = extractDottedExpr(e.callee)
+      if parts.len >= 2 {
+        // Resolve alias.fn or alias.Struct.method or own Struct.method or recv.method
+        tPath = findImportTarget(ctx.modInfo.importLinks, parts[0])
+        if tPath.len > 0 {
+          dep = ctx.byPath[tPath]
+          if dep != null {
+            rest = joinParts(parts, 1)
+            fnCanon = dep.pubFns[rest]
+            if fnCanon != null {
+              rt = ctx.fnRetStruct[fnCanon]
+              return rt != null ? str(rt) : ""
+            }
+            if parts.len >= 3 {
+              st = dep.pubStructs[parts[1]]
+              if st != null {
+                mName = joinParts(parts, 2)
+                m = st.methods[mName]
+                if m != null {
+                  rt = ctx.fnRetStruct[m.canonFn]
+                  return rt != null ? str(rt) : ""
+                }
+              }
+            }
+          }
+        }
+        ownSt = ctx.modInfo.pubStructs[parts[0]]
+        if ownSt == null { ownSt = ctx.modInfo.privStructs[parts[0]] }
+        if ownSt != null {
+          mName = joinParts(parts, 1)
+          m = ownSt.methods[mName]
+          if m != null {
+            rt = ctx.fnRetStruct[m.canonFn]
+            return rt != null ? str(rt) : ""
+          }
+        }
+        fullOwn = joinParts(parts, 0)
+        ownFn = ctx.modInfo.pubFns[fullOwn]
+        if ownFn == null { ownFn = ctx.modInfo.privFns[fullOwn] }
+        if ownFn != null {
+          rt = ctx.fnRetStruct[ownFn]
+          return rt != null ? str(rt) : ""
+        }
+      }
+    }
+    if k == ast.ExprKind.Prop {
+      objSt = inferExprStruct(e.obj, ctx)
+      if objSt.len > 0 {
+        stObj = ctx.structsByCanon[objSt]
+        if stObj != null {
+          for fi in 0..stObj.fields.len {
+            if stObj.fields[fi].name == e.prop {
+              return resolveTypeToStruct(stObj.fields[fi].typeName, stObj.ownerMod, ctx.byPath)
+            }
+          }
+        }
+      }
+    }
+    return ""
+  }
+
+  fn rewriteExpr(e: record, ctx: record): record {
+    if e == null { return null }
+    k = e.kind
+
+    if k == ast.ExprKind.Int || k == ast.ExprKind.Float || k == ast.ExprKind.Bool || k == ast.ExprKind.Str || k == ast.ExprKind.Null || k == ast.ExprKind.WasmBlock {
+      return e
+    }
+
+    if k == ast.ExprKind.Ident {
+      nm = e.name
+      // Short enum literal `.KwUse`
+      if nm.len > 1 && nm.byte(0) == 46 {
+        vName = nm.slice(1, nm.len)
+        ord = lookupShortVariant(ctx.modInfo, vName)
+        if ord >= 0 { return ast.expr.int(ord, e.line) }
+      }
+      // Own const
+      cPub = ctx.modInfo.pubConsts[nm]
+      if cPub != null { return ast.expr.ident(str(cPub), e.line) }
+      cPriv = ctx.modInfo.privConsts[nm]
+      if cPriv != null { return ast.expr.ident(str(cPriv), e.line) }
+      return e
+    }
+
+    if k == ast.ExprKind.Prop {
+      parts = extractDottedExpr(e)
+      if parts.len == 3 {
+        // `alias.Enum.Variant`
+        tPath = findImportTarget(ctx.modInfo.importLinks, parts[0])
+        if tPath.len > 0 {
+          dep = ctx.byPath[tPath]
+          if dep != null {
+            en = dep.pubEnums[parts[1]]
+            if en != null {
+              ord = lookupEnumOrdinal(en, parts[2])
+              if ord >= 0 { return ast.expr.int(ord, e.line) }
+            }
+          }
+        }
+      }
+      if parts.len == 2 {
+        // `Enum.Variant` (own) or `alias.CONST`
+        ownEn = ctx.modInfo.pubEnums[parts[0]]
+        if ownEn == null { ownEn = ctx.modInfo.privEnums[parts[0]] }
+        if ownEn != null {
+          ord = lookupEnumOrdinal(ownEn, parts[1])
+          if ord >= 0 { return ast.expr.int(ord, e.line) }
+        }
+        tPath = findImportTarget(ctx.modInfo.importLinks, parts[0])
+        if tPath.len > 0 {
+          dep = ctx.byPath[tPath]
+          if dep != null {
+            cName = dep.pubConsts[parts[1]]
+            if cName != null { return ast.expr.ident(str(cName), e.line) }
+          }
+        }
+      }
+      return ast.expr.prop(rewriteExpr(e.obj, ctx), e.prop, e.line)
+    }
+
+    if k == ast.ExprKind.Unary {
+      return ast.expr.unary(e.op, rewriteExpr(e.operand, ctx), e.line)
+    }
+
+    if k == ast.ExprKind.Binary {
+      return ast.expr.binary(e.op, rewriteExpr(e.left, ctx), rewriteExpr(e.right, ctx), e.line)
+    }
+
+    if k == ast.ExprKind.Ternary {
+      return ast.expr.ternary(
+        rewriteExpr(e.cond, ctx),
+        rewriteExpr(e.thenExpr, ctx),
+        rewriteExpr(e.elseExpr, ctx),
+        e.line
+      )
+    }
+
+    if k == ast.ExprKind.Index {
+      return ast.expr.index(rewriteExpr(e.obj, ctx), rewriteExpr(e.idx, ctx), e.line)
+    }
+
+    if k == ast.ExprKind.List {
+      items = []
+      for i in 0..e.items.len { items.push(rewriteExpr(e.items[i], ctx)) }
+      return ast.expr.list(items, e.line)
+    }
+
+    if k == ast.ExprKind.Record {
+      entries = []
+      for i in 0..e.entries.len {
+        en = e.entries[i]
+        entries.push({ key: en.key, val: rewriteExpr(en.val, ctx) })
+      }
+      return ast.expr.record(entries, e.line)
+    }
+
+    if k == ast.ExprKind.StructLit {
+      // Lower struct literal to record literal, filling in declared default fields
+      entries = []
+      provided = []
+      for i in 0..e.entries.len {
+        en = e.entries[i]
+        provided.push(en.key)
+        entries.push({ key: en.key, val: rewriteExpr(en.val, ctx) })
+      }
+      stCanon = resolveTypeToStruct(e.structName, ctx.modInfo, ctx.byPath)
+      if stCanon.len > 0 {
+        stObj = ctx.structsByCanon[stCanon]
+        if stObj != null {
+          for fi in 0..stObj.fields.len {
+            fd = stObj.fields[fi]
+            if !listHasStr(provided, fd.name) {
+              defVal = fd.defaultExpr != null ? rewriteExpr(fd.defaultExpr, ctx) : ast.expr.null(e.line)
+              entries.push({ key: fd.name, val: defVal })
+            }
+          }
+        }
+      }
+      return ast.expr.record(entries, e.line)
+    }
+
+    if k == ast.ExprKind.TypedArray {
+      return ast.expr.typed.array(e.elemType, rewriteExpr(e.sizeExpr, ctx), e.line)
+    }
+
+    if k == ast.ExprKind.Pipe {
+      // Lower `argv | parse(DocoptGrammar)` -> `docopt__runtime__parse(argv, specAst)`
+      lhs = rewriteExpr(e.left, ctx)
+      rhs = e.right
+      if rhs.kind == ast.ExprKind.Call && rhs.callee.kind == ast.ExprKind.Ident && rhs.callee.name == "parse" && rhs.args.len == 1 {
+        gArg = rhs.args[0]
+        if gArg.kind == ast.ExprKind.Ident {
+          specAst = ctx.docoptSpecs[gArg.name]
+          if specAst != null {
+            ctx.usedDocopt[0] = true
+            return ast.expr.call(
+              ast.expr.ident("docopt__runtime__parse", e.line),
+              [lhs, specAst],
+              [],
+              e.line
+            )
+          }
+        }
+      }
+      return ast.expr.pipe(lhs, rewriteExpr(rhs, ctx), e.line)
+    }
+
+    if k == ast.ExprKind.Match {
+      subj = rewriteExpr(e.subject, ctx)
+      newArms = []
+      for i in 0..e.arms.len {
+        arm = e.arms[i]
+        newPats = []
+        for pi in 0..arm.pats.len {
+          pt = arm.pats[pi]
+          if pt.isWildcard {
+            newPats.push(pt)
+          } else {
+            newPats.push({ isWildcard: false, expr: rewriteExpr(pt.expr, ctx) })
+          }
+        }
+        if arm.isBlock {
+          newArms.push({ pats: newPats, isBlock: true, bodyStmts: rewriteStmts(arm.bodyStmts, ctx), body: ast.expr.null(e.line) })
+        } else {
+          newArms.push({ pats: newPats, isBlock: false, bodyStmts: [], body: rewriteExpr(arm.body, ctx) })
+        }
+      }
+      return ast.expr.match(subj, newArms, e.line)
+    }
+
+    if k == ast.ExprKind.Call {
+      newArgs = []
+      for i in 0..e.args.len { newArgs.push(rewriteExpr(e.args[i], ctx)) }
+      newNamed = []
+      for i in 0..e.namedArgs.len {
+        na = e.namedArgs[i]
+        newNamed.push({ name: na.name, val: rewriteExpr(na.val, ctx) })
+      }
+
+      parts = extractDottedExpr(e.callee)
+      if parts.len >= 1 {
+        // 1. Imported unit call: `alias.fn.name(...)` or `alias.Struct.staticMethod(...)`
+        if parts.len >= 2 {
+          tPath = findImportTarget(ctx.modInfo.importLinks, parts[0])
+          if tPath.len > 0 {
+            dep = ctx.byPath[tPath]
+            if dep != null {
+              rest = joinParts(parts, 1)
+              fnCanon = dep.pubFns[rest]
+              if fnCanon != null {
+                return ast.expr.call(ast.expr.ident(str(fnCanon), e.line), newArgs, newNamed, e.line)
+              }
+              if parts.len >= 3 {
+                st = dep.pubStructs[parts[1]]
+                if st != null {
+                  mName = joinParts(parts, 2)
+                  m = st.methods[mName]
+                  if m != null {
+                    return ast.expr.call(ast.expr.ident(m.canonFn, e.line), newArgs, newNamed, e.line)
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // 2. Own struct static method: `Lexer.new(...)`
+        if parts.len >= 2 {
+          ownSt = ctx.modInfo.pubStructs[parts[0]]
+          if ownSt == null { ownSt = ctx.modInfo.privStructs[parts[0]] }
+          if ownSt != null {
+            mName = joinParts(parts, 1)
+            m = ownSt.methods[mName]
+            if m != null {
+              return ast.expr.call(ast.expr.ident(m.canonFn, e.line), newArgs, newNamed, e.line)
+            }
+          }
+        }
+
+        // 3. Own unit function (public or private): `scan.ws(...)`, `parseExpr(...)`
+        fullName = joinParts(parts, 0)
+        ownPub = ctx.modInfo.pubFns[fullName]
+        if ownPub != null {
+          return ast.expr.call(ast.expr.ident(str(ownPub), e.line), newArgs, newNamed, e.line)
+        }
+        ownPriv = ctx.modInfo.privFns[fullName]
+        if ownPriv != null {
+          return ast.expr.call(ast.expr.ident(str(ownPriv), e.line), newArgs, newNamed, e.line)
+        }
+
+        // 4. Receiver method on a local variable or dotted path: `lx.tokenize()`, `lx.get.simd.chunks()`, `self.error.count()`
+        if parts.len >= 2 {
+          recvSt = ctx.localStructs[parts[0]]
+          if recvSt != null {
+            stObj = ctx.structsByCanon[str(recvSt)]
+            if stObj != null {
+              mName = joinParts(parts, 1)
+              m = stObj.methods[mName]
+              if m != null {
+                callArgs = [ast.expr.ident(parts[0], e.line)]
+                for ai in 0..newArgs.len { callArgs.push(newArgs[ai]) }
+                return ast.expr.call(ast.expr.ident(m.canonFn, e.line), callArgs, newNamed, e.line)
+              }
+            }
+          }
+        }
+      }
+
+      // 5. Receiver method on an arbitrary expression: `curTok(p).is.keyword()`
+      if e.callee.kind == ast.ExprKind.Prop {
+        // Walk back chained props (`a().get.total()`) to find base expression with a known struct type
+        mParts = [e.callee.prop]
+        baseExpr = e.callee.obj
+        while baseExpr.kind == ast.ExprKind.Prop {
+          candSt = inferExprStruct(baseExpr, ctx)
+          if candSt.len > 0 { break }
+          mParts.push(baseExpr.prop)
+          baseExpr = baseExpr.obj
+        }
+        baseSt = inferExprStruct(baseExpr, ctx)
+        if baseSt.len > 0 {
+          stObj = ctx.structsByCanon[baseSt]
+          if stObj != null {
+            // Reverse mParts
+            sb = str.builder()
+            mi = mParts.len - 1
+            while mi >= 0 {
+              if mi < mParts.len - 1 { sb.push(".") }
+              sb.push(mParts[mi])
+              mi -= 1
+            }
+            mName = sb.str()
+            m = stObj.methods[mName]
+            if m != null {
+              callArgs = [rewriteExpr(baseExpr, ctx)]
+              for ai in 0..newArgs.len { callArgs.push(newArgs[ai]) }
+              return ast.expr.call(ast.expr.ident(m.canonFn, e.line), callArgs, newNamed, e.line)
+            }
+          }
+        }
+      }
+
+      return ast.expr.call(rewriteExpr(e.callee, ctx), newArgs, newNamed, e.line)
+    }
+
+    return e
+  }
+
+  fn rewriteStmts(stmts: list, ctx: record): list {
+    out = []
+    for i in 0..stmts.len {
+      s = stmts[i]
+      sk = s.kind
+      if sk == ast.StmtKind.Return {
+        rv = s.val != null ? rewriteExpr(s.val, ctx) : null
+        out.push(ast.stmt.return(rv, s.line))
+      } else if sk == ast.StmtKind.Assign {
+        // Track struct type of local variable before rewriting value
+        inferredSt = ""
+        if s.typeName.len > 0 {
+          inferredSt = resolveTypeToStruct(s.typeName, ctx.modInfo, ctx.byPath)
+        }
+        if inferredSt.len == 0 && s.op == "=" {
+          inferredSt = inferExprStruct(s.val, ctx)
+        }
+        nv = rewriteExpr(s.val, ctx)
+        if inferredSt.len > 0 {
+          ctx.localStructs[s.name] = inferredSt
+        }
+        out.push(ast.stmt.assign(s.name, s.typeName, s.op, nv, s.line))
+      } else if sk == ast.StmtKind.PropAssign {
+        out.push(ast.stmt.prop.assign(rewriteExpr(s.obj, ctx), s.prop, s.op, rewriteExpr(s.val, ctx), s.line))
+      } else if sk == ast.StmtKind.IndexAssign {
+        out.push(ast.stmt.index.assign(rewriteExpr(s.obj, ctx), rewriteExpr(s.idx, ctx), s.op, rewriteExpr(s.val, ctx), s.line))
+      } else if sk == ast.StmtKind.If {
+        out.push(ast.stmt.if(
+          rewriteExpr(s.cond, ctx),
+          rewriteStmts(s.thenBody, ctx),
+          rewriteStmts(s.elseBody, ctx),
+          s.line
+        ))
+      } else if sk == ast.StmtKind.While {
+        out.push(ast.stmt.while(rewriteExpr(s.cond, ctx), rewriteStmts(s.body, ctx), s.line))
+      } else if sk == ast.StmtKind.For {
+        out.push(ast.stmt.for(
+          s.iterVar,
+          rewriteExpr(s.start, ctx),
+          rewriteExpr(s.end, ctx),
+          s.inclusive,
+          rewriteStmts(s.body, ctx),
+          s.line
+        ))
+      } else if sk == ast.StmtKind.Expr {
+        out.push(ast.stmt.expr(rewriteExpr(s.expr, ctx), s.line))
+      } else {
+        out.push(s)
+      }
+    }
+    return out
+  }
+
+  fn lower.graph {
+    errors = []
+    for i in 0..graph.errors.len { errors.push(graph.errors[i]) }
+
+    byPath = {}
+    structsByCanon = {}
+    fnRetStruct = {}
+    modInfos = []
+    allCaps = []
+    docoptSpecs = {}
+
+    // Pass 1: Build symbol tables & export maps for every module in dependency order
+    for mi in 0..graph.modules.len {
+      m = graph.modules[mi]
+      prog = m.prog
+      uName = m.unitName
+      isUnit = uName.len > 0
+
+      for ci in 0..prog.caps.len {
+        if !listHasStr(allCaps, prog.caps[ci]) { allCaps.push(prog.caps[ci]) }
+      }
+
+      pubFns = {}
+      privFns = {}
+      pubConsts = {}
+      privConsts = {}
+      pubEnums = {}
+      privEnums = {}
+      enumList = []
+      pubStructs = {}
+      privStructs = {}
+
+      for ei in 0..prog.enums.len {
+        en = prog.enums[ei]
+        enumList.push(en)
+        if en.isPrivate { privEnums[en.name] = en } else { pubEnums[en.name] = en }
+      }
+
+      for ci in 0..prog.consts.len {
+        co = prog.consts[ci]
+        canon = isUnit ? (co.isPrivate ? "__u_" + uName + "__" + co.name : uName + "__" + co.name) : co.name
+        if co.isPrivate { privConsts[co.name] = canon } else { pubConsts[co.name] = canon }
+      }
+
+      for fi in 0..prog.ifaceFns.len {
+        f = prog.ifaceFns[fi]
+        canon = isUnit ? uName + "__" + mangle.dots(f.name) : mangle.dots(f.name)
+        pubFns[f.name] = canon
+      }
+
+      modInfo = {
+        path: m.path,
+        unitName: uName,
+        isUnit,
+        prog,
+        importLinks: m.importLinks,
+        pubFns,
+        privFns,
+        pubConsts,
+        privConsts,
+        pubEnums,
+        privEnums,
+        enumList,
+        pubStructs,
+        privStructs
+      }
+
+      for si in 0..prog.structs.len {
+        st = prog.structs[si]
+        canonSt = isUnit ? (st.isPrivate ? "__u_" + uName + "__" + st.name : uName + "__" + st.name) : st.name
+        mMap = {}
+        for k in 0..st.methods.len {
+          md = st.methods[k]
+          canonMethod = canonSt + "__" + mangle.dots(md.name)
+          isStatic = md.params.len == 0 || md.params[0].name != "self"
+          isMutSelf = md.params.len > 0 && md.params[0].name == "self" && md.params[0].isMut
+          mMap[md.name] = {
+            name: md.name,
+            canonFn: canonMethod,
+            isStatic,
+            isMutSelf,
+            params: md.params,
+            retType: md.retType,
+            isPure: md.isPure,
+            decl: md
+          }
+        }
+        stRec = {
+          name: st.name,
+          canonName: canonSt,
+          fields: st.fields,
+          methods: mMap,
+          ownerMod: modInfo
+        }
+        structsByCanon[canonSt] = stRec
+        if st.isPrivate { privStructs[st.name] = stRec } else { pubStructs[st.name] = stRec }
+      }
+
+      // Register private helper fns inside `impl { ... }`
+      for ii in 0..prog.implFns.len {
+        imf = prog.implFns[ii]
+        dot = firstDotIdx(imf.name)
+        isStructImpl = false
+        if dot > 0 {
+          sPrefix = imf.name.slice(0, dot)
+          if pubStructs[sPrefix] != null || privStructs[sPrefix] != null {
+            isStructImpl = true
+          }
+        }
+        if !isStructImpl && pubFns[imf.name] == null {
+          canonPriv = isUnit ? "__u_" + uName + "__" + mangle.dots(imf.name) : mangle.dots(imf.name)
+          privFns[imf.name] = canonPriv
+        }
+      }
+
+      // Compile Docopt grammars
+      for gi in 0..prog.grammars.len {
+        gr = prog.grammars[gi]
+        if gr.kind == "docopt" {
+          sp = docopt.compile.spec(gr.name, gr.raw)
+          docoptSpecs[gr.name] = docopt.spec.to.ast(sp, gr.line)
+        }
+      }
+
+      byPath[m.path] = modInfo
+      modInfos.push(modInfo)
+    }
+
+    // Pass 1b: Resolve return struct types for every function & struct method
+    for mi in 0..modInfos.len {
+      modInfo = modInfos[mi]
+      prog = modInfo.prog
+      for fi in 0..prog.ifaceFns.len {
+        f = prog.ifaceFns[fi]
+        canon = modInfo.pubFns[f.name]
+        rs = resolveTypeToStruct(f.retType, modInfo, byPath)
+        if rs.len > 0 { fnRetStruct[str(canon)] = rs }
+      }
+      for si in 0..prog.structs.len {
+        st = prog.structs[si]
+        stRec = st.isPrivate ? modInfo.privStructs[st.name] : modInfo.pubStructs[st.name]
+        for k in 0..st.methods.len {
+          md = st.methods[k]
+          m = stRec.methods[md.name]
+          rs = resolveTypeToStruct(md.retType, modInfo, byPath)
+          if rs.len > 0 { fnRetStruct[m.canonFn] = rs }
+        }
+      }
+      for ii in 0..prog.implFns.len {
+        imf = prog.implFns[ii]
+        pCanon = modInfo.privFns[imf.name]
+        if pCanon != null {
+          rs = resolveTypeToStruct(imf.retType, modInfo, byPath)
+          if rs.len > 0 { fnRetStruct[str(pCanon)] = rs }
+        }
+      }
+    }
+
+    // Pass 2: Lower all consts, functions, struct methods, and root topStmts
+    outConsts = []
+    outFns = []
+    fnMeta = {}
+    outTopStmts = []
+    usedDocopt = [false]
+
+    for mi in 0..modInfos.len {
+      modInfo = modInfos[mi]
+      prog = modInfo.prog
+      baseCtx = {
+        modInfo,
+        byPath,
+        structsByCanon,
+        fnRetStruct,
+        docoptSpecs,
+        usedDocopt,
+        localStructs: {}
+      }
+
+      // Lower constants
+      for ci in 0..prog.consts.len {
+        co = prog.consts[ci]
+        canon = co.isPrivate ? modInfo.privConsts[co.name] : modInfo.pubConsts[co.name]
+        outConsts.push({
+          name: str(canon),
+          typeName: co.typeName,
+          val: rewriteExpr(co.val, baseCtx),
+          line: co.line
+        })
+      }
+
+      // Build map of interface function signatures for omitted-sig impl matching
+      ifaceFnByName = {}
+      for fi in 0..prog.ifaceFns.len {
+        f = prog.ifaceFns[fi]
+        ifaceFnByName[f.name] = f
+        if f.body.len > 0 {
+          canon = str(modInfo.pubFns[f.name])
+          locMap = {}
+          for pi in 0..f.params.len {
+            ps = resolveTypeToStruct(f.params[pi].typeName, modInfo, byPath)
+            if ps.len > 0 { locMap[f.params[pi].name] = ps }
+          }
+          fCtx = { modInfo, byPath, structsByCanon, fnRetStruct, docoptSpecs, usedDocopt, localStructs: locMap }
+          outFns.push({
+            name: canon,
+            isPure: f.isPure,
+            params: f.params,
+            retType: f.retType,
+            body: rewriteStmts(f.body, fCtx),
+            line: f.line
+          })
+          fnMeta[canon] = { params: f.params, retType: f.retType }
+        }
+      }
+
+      // Inline struct method bodies declared directly inside `struct { fn m(...) { ... } }`
+      for si in 0..prog.structs.len {
+        st = prog.structs[si]
+        stRec = st.isPrivate ? modInfo.privStructs[st.name] : modInfo.pubStructs[st.name]
+        for k in 0..st.methods.len {
+          md = st.methods[k]
+          if md.body.len > 0 {
+            m = stRec.methods[md.name]
+            locMap = {}
+            for pi in 0..md.params.len {
+              pm = md.params[pi]
+              if pm.name == "self" {
+                locMap["self"] = stRec.canonName
+              } else {
+                ps = resolveTypeToStruct(pm.typeName, modInfo, byPath)
+                if ps.len > 0 { locMap[pm.name] = ps }
+              }
+            }
+            fCtx = { modInfo, byPath, structsByCanon, fnRetStruct, docoptSpecs, usedDocopt, localStructs: locMap }
+            outFns.push({
+              name: m.canonFn,
+              isPure: md.isPure,
+              params: md.params,
+              retType: md.retType,
+              body: rewriteStmts(md.body, fCtx),
+              line: md.line
+            })
+            fnMeta[m.canonFn] = { params: md.params, retType: md.retType }
+          }
+        }
+      }
+
+      // Lower `impl { ... }` bodies (deferred struct methods, deferred public fns, and private helpers)
+      for ii in 0..prog.implFns.len {
+        imf = prog.implFns[ii]
+        dot = firstDotIdx(imf.name)
+        matched = false
+        if dot > 0 {
+          sPrefix = imf.name.slice(0, dot)
+          stRec = modInfo.pubStructs[sPrefix]
+          if stRec == null { stRec = modInfo.privStructs[sPrefix] }
+          if stRec != null {
+            mName = imf.name.slice(dot + 1, imf.name.len)
+            m = stRec.methods[mName]
+            if m != null {
+              matched = true
+              useParams = imf.omittedSig ? m.params : imf.params
+              useRet = imf.omittedSig ? m.retType : imf.retType
+              usePure = imf.omittedSig ? m.isPure : imf.isPure
+              locMap = {}
+              for pi in 0..useParams.len {
+                pm = useParams[pi]
+                if pm.name == "self" {
+                  locMap["self"] = stRec.canonName
+                } else {
+                  ps = resolveTypeToStruct(pm.typeName, modInfo, byPath)
+                  if ps.len > 0 { locMap[pm.name] = ps }
+                }
+              }
+              fCtx = { modInfo, byPath, structsByCanon, fnRetStruct, docoptSpecs, usedDocopt, localStructs: locMap }
+              outFns.push({
+                name: m.canonFn,
+                isPure: usePure,
+                params: useParams,
+                retType: useRet,
+                body: rewriteStmts(imf.body, fCtx),
+                line: imf.line
+              })
+              fnMeta[m.canonFn] = { params: useParams, retType: useRet }
+            }
+          }
+        }
+        if !matched {
+          sig = ifaceFnByName[imf.name]
+          if sig != null {
+            canon = str(modInfo.pubFns[imf.name])
+            useParams = imf.omittedSig ? sig.params : imf.params
+            useRet = imf.omittedSig ? sig.retType : imf.retType
+            usePure = imf.omittedSig ? sig.isPure : imf.isPure
+            locMap = {}
+            for pi in 0..useParams.len {
+              ps = resolveTypeToStruct(useParams[pi].typeName, modInfo, byPath)
+              if ps.len > 0 { locMap[useParams[pi].name] = ps }
+            }
+            fCtx = { modInfo, byPath, structsByCanon, fnRetStruct, docoptSpecs, usedDocopt, localStructs: locMap }
+            outFns.push({
+              name: canon,
+              isPure: usePure,
+              params: useParams,
+              retType: useRet,
+              body: rewriteStmts(imf.body, fCtx),
+              line: imf.line
+            })
+            fnMeta[canon] = { params: useParams, retType: useRet }
+          } else {
+            canon = str(modInfo.privFns[imf.name])
+            locMap = {}
+            for pi in 0..imf.params.len {
+              ps = resolveTypeToStruct(imf.params[pi].typeName, modInfo, byPath)
+              if ps.len > 0 { locMap[imf.params[pi].name] = ps }
+            }
+            fCtx = { modInfo, byPath, structsByCanon, fnRetStruct, docoptSpecs, usedDocopt, localStructs: locMap }
+            outFns.push({
+              name: canon,
+              isPure: imf.isPure,
+              params: imf.params,
+              retType: imf.retType,
+              body: rewriteStmts(imf.body, fCtx),
+              line: imf.line
+            })
+            fnMeta[canon] = { params: imf.params, retType: imf.retType }
+          }
+        }
+      }
+
+      // Root module top-level statements
+      if mi == modInfos.len - 1 && prog.topStmts.len > 0 {
+        topCtx = { modInfo, byPath, structsByCanon, fnRetStruct, docoptSpecs, usedDocopt, localStructs: {} }
+        outTopStmts = rewriteStmts(prog.topStmts, topCtx)
+      }
+    }
+
+    return {
+      ok: errors.len == 0,
+      errors,
+      caps: allCaps,
+      consts: outConsts,
+      fns: outFns,
+      fnMeta,
+      topStmts: outTopStmts,
+      usedDocopt: usedDocopt[0],
+      moduleCount: modInfos.len
+    }
+  }
+}

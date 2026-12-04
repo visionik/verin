@@ -26,6 +26,8 @@ interface {
     KwWhile,
     KwFor,
     KwIn,
+    KwBreak,
+    KwContinue,
     KwMatch,
     KwState,
     KwInitial,
@@ -133,7 +135,7 @@ impl {
     return match self.kind {
       TokKind.KwUse, TokKind.KwAs, TokKind.KwUnit, TokKind.KwInterface, TokKind.KwImpl, TokKind.KwStruct, TokKind.KwEnum,
       TokKind.KwFn, TokKind.KwPure, TokKind.KwVar, TokKind.KwConst, TokKind.KwReadonly, TokKind.KwPrivate,
-      TokKind.KwReturn, TokKind.KwIf, TokKind.KwElse, TokKind.KwWhile, TokKind.KwFor, TokKind.KwIn, TokKind.KwMatch,
+      TokKind.KwReturn, TokKind.KwIf, TokKind.KwElse, TokKind.KwWhile, TokKind.KwFor, TokKind.KwIn, TokKind.KwBreak, TokKind.KwContinue, TokKind.KwMatch,
       TokKind.KwState, TokKind.KwInitial, TokKind.KwFinal, TokKind.KwEntry, TokKind.KwExit, TokKind.KwOn, TokKind.KwWhen,
       TokKind.KwHistory, TokKind.KwRaise, TokKind.KwEmit, TokKind.KwView, TokKind.KwInvariant, TokKind.KwEventually,
       TokKind.KwGrammar, TokKind.KwPolicy, TokKind.KwUnder, TokKind.KwTest, TokKind.KwAssert,
@@ -167,6 +169,8 @@ impl {
       TokKind.KwWhile => "while"
       TokKind.KwFor => "for"
       TokKind.KwIn => "in"
+      TokKind.KwBreak => "break"
+      TokKind.KwContinue => "continue"
       TokKind.KwMatch => "match"
       TokKind.KwState => "state"
       TokKind.KwInitial => "initial"
@@ -256,6 +260,8 @@ impl {
       "while" => TokKind.KwWhile
       "for" => TokKind.KwFor
       "in" => TokKind.KwIn
+      "break" => TokKind.KwBreak
+      "continue" => TokKind.KwContinue
       "match" => TokKind.KwMatch
       "state" => TokKind.KwState
       "initial" => TokKind.KwInitial

@@ -306,9 +306,12 @@ impl {
         }
       }
 
-      // 6. String literal `"..."` using SIMD interior scan
+      // 6. String literal `"..."` using SIMD interior scan + escape decoding
       if c == 34 {
         i = p + 1
+        sb = str.builder()
+        hasEsc = false
+        segStart = i
         while i < n {
           stop = scan.str.stop(self.src, i)
           if stop - i >= 16 { self.scannedChunks += 1 }
@@ -316,11 +319,27 @@ impl {
           if i >= n { break }
           sc = self.src.byte(i)
           if sc == 34 {
+            if hasEsc && i > segStart {
+              sb.push(self.src.slice(segStart, i))
+            }
             i += 1
             break
           }
           if sc == 92 {
+            hasEsc = true
+            if i > segStart {
+              sb.push(self.src.slice(segStart, i))
+            }
+            esc = i + 1 < n ? self.src.byte(i + 1) : 0
+            if esc == 110 { sb.push.byte(10) }
+            else if esc == 114 { sb.push.byte(13) }
+            else if esc == 116 { sb.push.byte(9) }
+            else if esc == 48 { sb.push.byte(0) }
+            else if esc == 34 { sb.push.byte(34) }
+            else if esc == 92 { sb.push.byte(92) }
+            else { sb.push.byte(esc) }
             i += 2
+            segStart = i
             continue
           }
           // newline inside string
@@ -328,8 +347,8 @@ impl {
           self.col = 1
           i += 1
         }
-        raw = self.src.slice(p + 1, i > p + 1 ? i - 1 : p + 1)
-        out.push(tok.Token.new(tok.TokKind.StrLit, raw, startLine, startCol, p))
+        valStr = hasEsc ? sb.str() : self.src.slice(p + 1, i > p + 1 ? i - 1 : p + 1)
+        out.push(tok.Token.new(tok.TokKind.StrLit, valStr, startLine, startCol, p))
         self.col += i - p
         self.pos = i
         continue

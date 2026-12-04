@@ -351,7 +351,7 @@ impl {
       }
     }
     if prog.topStmts.len > 0 {
-      compFns.push(ast.FnDecl.new("__main", false, [], "int", prog.topStmts, 1))
+      compFns.push(ast.FnDecl.new("__main", false, false, false, [], "int", prog.topStmts, 1))
       fnNames.push("__main")
     }
 
