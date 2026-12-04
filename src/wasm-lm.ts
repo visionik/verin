@@ -765,6 +765,10 @@ export function buildLmRuntime(
     w.get(0); w.get(1); w.call(imp.box_i32); w.call(imp.get_index); w.call(imp.unbox_f64); w.e(OP_RETURN);
     w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
+    w.get(p); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.get(1); w.call(imp.box_i32); w.call(imp.get_index); w.call(imp.unbox_f64); w.e(OP_RETURN);
+    w.e(OP_END);
     w.get(p); w.load32(4); w.set(len);
     w.get(1); w.i32(0); w.e(OP_I32_LT_S);
     w.e(OP_IF, BLOCK_VOID); w.get(1); w.get(len); w.e(OP_I32_ADD); w.set(1); w.e(OP_END);
@@ -817,6 +821,10 @@ export function buildLmRuntime(
     w.get(0); w.get(1); w.get(2); w.call(imp.box_f64); w.call(imp.lm_host_index_set); w.e(OP_RETURN);
     w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
+    w.get(p); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.get(1); w.get(2); w.call(imp.box_f64); w.call(imp.lm_host_index_set); w.e(OP_RETURN);
+    w.e(OP_END);
     w.get(p); w.load32(4); w.set(len);
     w.get(1); w.i32(0); w.e(OP_I32_LT_S);
     w.e(OP_IF, BLOCK_VOID); w.get(1); w.get(len); w.e(OP_I32_ADD); w.set(1); w.e(OP_END);
@@ -874,6 +882,10 @@ export function buildLmRuntime(
     w.get(0); w.get(1); w.call(imp.box_i32); w.call(imp.get_index); w.e(OP_RETURN);
     w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
+    w.get(p); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.get(1); w.call(imp.box_i32); w.call(imp.get_index); w.e(OP_RETURN);
+    w.e(OP_END);
     w.get(p); w.load32(4); w.set(len);
     w.get(1); w.i32(0); w.e(OP_I32_LT_S);
     w.e(OP_IF, BLOCK_VOID); w.get(1); w.get(len); w.e(OP_I32_ADD); w.set(1); w.e(OP_END);
@@ -899,6 +911,10 @@ export function buildLmRuntime(
     w.get(0); w.get(1); w.get(2); w.call(imp.lm_host_index_set); w.e(OP_RETURN);
     w.e(OP_END);
     w.get(0); w.i32(LM_PTR_MASK); w.e(OP_I32_AND); w.set(p);
+    w.get(p); w.load32(0); w.i32(1); w.e(OP_I32_NE);
+    w.e(OP_IF, BLOCK_VOID);
+    w.get(0); w.get(1); w.get(2); w.call(imp.lm_host_index_set); w.e(OP_RETURN);
+    w.e(OP_END);
     w.get(p); w.load32(4); w.set(len);
     w.get(1); w.i32(0); w.e(OP_I32_LT_S);
     w.e(OP_IF, BLOCK_VOID); w.get(1); w.get(len); w.e(OP_I32_ADD); w.set(1); w.e(OP_END);
