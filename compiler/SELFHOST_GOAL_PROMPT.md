@@ -30,7 +30,7 @@ Take the Verin 0.9.1 self-hosted compiler spike on branch `spike/verinc-selfhost
 1. Expand `compiler/lexer.verin` and `compiler/parser.verin` to parse 100% of the Verin syntax used by `compiler/*.verin` (full `unit`/`interface`/`impl`, `struct` fields/defaults/methods/embedding, `enum`, `const`, `var`, `use ./mod as alias`, `grammar Name : docopt <<<docopt ... docopt>>>`, `match` with comma patterns and block arms, `u8x16`/`u8x32`/`boolx16`/`boolx32` SIMD types & method calls, `wasm { ... }` inline blocks, `i32[n]`/`u8[n]` typed arrays, record/struct literals with field punning, string escapes, `for ..` / `for ..=`, `while`, `break`/`continue`, `if`/`else`, ternary `? :`, pipe `|`, named call args `k: v`, and compound `state` charts).
 2. Add `compiler/modules.verin` (`unit modules`): recursive multi-file `use ./path as alias` loader and diamond-import deduplicator.
 3. Add `compiler/light_oop.verin` (`unit light_oop`): `unit` symbol prefixing, omitted-signature `impl` body matching, `struct` method lowering (`self`/`var self`), `readonly`/`private` visibility enforcement, and `.Enum` shorthand resolution.
-4. Add `compiler/docopt.verin` (`unit docopt`): compile-time Docopt grammar parser + static flag/arg/subcommand validation + runtime parser lowering so `verinc.verin`'s own `grammar VerincCli : docopt` compiles natively through `verinc`!
+4. Add `compiler/docopt.verin` (`unit docopt`): compile-time Docopt grammar parser + static flag/arg/subcommand validation + runtime parser lowering so `verinc.verin`'s own `grammar VerincCli : docopt` compiles natively through `verinc`.
 5. Upgrade `compiler/checker.verin` (`unit checker`): full scope, capability, purity, struct/enum/SIMD type inference, and statechart target checking.
 - **Gate 1:** All `compiler/*.verin` files parse, resolve multi-file imports, lower Light-OOP + Docopt, and typecheck cleanly via `verinc0` with 0 errors.
 
@@ -43,7 +43,7 @@ Take the Verin 0.9.1 self-hosted compiler spike on branch `spike/verinc-selfhost
    - SIMD (`u8x16`, `u8x32`, `boolx16`, `boolx32`: `splat`, `load`, `==`, `>=`, `<=`, `||`, `&&`, `!`, `.all()`, `.any()`, `.bitmask()`) lowered to native LLVM vector IR.
    - Inline `wasm { i32.popcnt }` lowered to `@llvm.ctpop.i32`.
    - Native POSIX capabilities (`os.args`, `fs.read`, `fs.write`, `pty.writeln`, `proc`/exec for invoking `clang`).
-2. Add `verinc build <file> [-o=<out>] [--emit-ll=<out.ll>] [--allow-cap=<caps>]` to `compiler/verinc.verin` that runs the full Verin pipeline -> writes `.ll` + driver C -> invokes `clang -O2` linking `runtime/verin_rt.c` + `runtime/verin_posix.c` -> outputs a standalone native binary!
+2. Add `verinc build <file> [-o=<out>] [--emit-ll=<out.ll>] [--allow-cap=<caps>]` to `compiler/verinc.verin` that runs the full Verin pipeline -> writes `.ll` + driver C -> invokes `clang -O2` linking `runtime/verin_rt.c` + `runtime/verin_posix.c` -> outputs a standalone native binary.
 3. Keep `verinc compile` (`.wasm` emitter in `compiler/wasm_emit.verin`) working and passing all existing tests.
 - **Gate 2:** `verinc0` compiles a multi-unit Verin program (using `unit`, `struct`, `enum`, SIMD, Docopt, `fs`/`pty`) to a standalone native binary that runs and matches the `.ts` compiler output 100%.
 
@@ -53,13 +53,13 @@ Run the complete bootstrap ladder in an automated test (`test/selfhost-bootstrap
 2. **Stage 1 (`verinc1`):** Compiled by `verinc0` with ZERO Node.js on PATH (`./verinc0 build compiler/verinc.verin --emit-ll=<tmp>/verinc1.ll -o <tmp>/verinc1`).
 3. **Stage 2 (`verinc2`):** Compiled by `verinc1` (`./verinc1 build compiler/verinc.verin --emit-ll=<tmp>/verinc2.ll -o <tmp>/verinc2`).
 4. **Stage 3 (`verinc3`):** Compiled by `verinc2` (`./verinc2 build compiler/verinc.verin --emit-ll=<tmp>/verinc3.ll -o <tmp>/verinc3`).
-5. **Fixed-Point Assertion:** Assert `sha256(verinc2.ll) === sha256(verinc3.ll)` (byte-identical LLVM IR output!) AND assert `verinc2` passes every functional test:
+5. **Fixed-Point Assertion:** Assert `sha256(verinc2.ll) === sha256(verinc3.ll)` (byte-identical LLVM IR output) AND assert `verinc2` passes every functional test:
    - `verinc2 --help` (Docopt)
    - `verinc2 self-test`
    - `verinc2 check` on every `compiler/*.verin` file
    - `verinc2 compile` emitting valid V8-executable `.wasm` (`fib`, comma `match`, `sumRange`, `gcd`, `combo`)
    - `verinc2 build` compiling real Verin programs to native binaries with exact output parity against the `.ts` compiler
-   - Benchmark `verinc2` compile time & lexer/parser speed vs `node src/cli.ts`!
+   - Benchmark `verinc2` compile time & lexer/parser speed vs `node src/cli.ts`.
 
 ### Phase 4: Report, Clean Verification & Commit
 1. Write `compiler/BOOTSTRAP_REPORT.md` documenting:
