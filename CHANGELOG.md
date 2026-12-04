@@ -5,6 +5,22 @@ All notable changes to **Verin** (formerly StateScript) will be documented in th
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-04
+
+### Added
+- **Portable CLI & Compile-Time Docopt (`os.args()`, `packages/std/cli.verin`, `grammar Name : docopt`):**
+  - `os.args()` returns the raw argument vector across Safe WASM, CLI (`verin run ... -- <args>`), browser, and LLVM Native (`runtime/verin_posix.c`).
+  - `packages/std/cli.verin` provides dynamic runtime CLI parsing (`cli.parse`, `cli.help`).
+  - `grammar Name : docopt <<<docopt ... docopt>>>` provides compile-time typed CLI specs with `os.args() | parse(Name)`, static flag/arg/subcommand typo checking, verbatim `--help`, and `verin doc` CLI tables.
+- **Comma-Separated `match` Patterns (`200, 201, 204 => "ok"`):**
+  - Comma-separated multi-patterns in `match` expressions and statements, deprecating `|` in `match` patterns with compiler warnings and `verin fmt` auto-migration.
+- **11-Chapter Interactive Tutorial (Chapters 0 to 10, 32 Live Cells) & Playground Presets:**
+  - Expanded `verin-lang.org/tutorial` with What/Why/How/WOW Concept Primer cards, full Harel/W3C SCXML compound statecharts (`history`, 100% pass rate on ported W3C SCXML tests), and a dedicated Chapter 9 on inline WebAssembly Anywhere (`wasm { ... }` Tier 1 safe scalar/`v128` SIMD and Tier 2 `unsafe wasm { ... }` 16-byte/cycle scanner compiled to WASM bytecode or LLVM IR).
+  - Updated `src/skill.ts` (`AGENT_PRIMER`), `src/lsp.ts` (`0.9.1`), Nova & VS Code grammars, `docs/language-spec.md`, and `/playground` presets (`docopt-cli`, `wasm-anywhere`).
+
+### Fixed
+- Fixed `src/std-linker.ts` stdlib pipe verb rewriting inside `PipeExpr`, trailing-slash route normalization in `website/native-server.verin` / `website/server.verin`, and Safe WASM string `match` lowering.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

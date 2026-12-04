@@ -814,6 +814,78 @@ fn runPipeline(): record {
 
 return runPipeline()`,
   },
+  {
+    id: "docopt-cli",
+    title: "Compile-Time Docopt CLI (grammar : docopt + os.args)",
+    ogSloc: 0,
+    desc: "Declare a typed CLI grammar with `grammar Name : docopt <<<docopt ... docopt>>>`, parse `os.args() | parse(Name)` with compile-time flag/subcommand typo checking, and dispatch cleanly with comma `match`.",
+    source: `/// Compile-time Docopt CLI grammar + portable os.args()
+use os, pty
+
+grammar DeployCli : docopt <<<docopt
+verin-deploy - Zero-dependency release runner.
+
+Usage:
+  verin-deploy ship <service> [--env=<name: str>] [--retries=<n: int>] [--dry-run]
+  verin-deploy status <service>
+  verin-deploy (-h | --help)
+
+Options:
+  --env=<name: str>   Target environment [default: prod]
+  --retries=<n: int>  Retry budget [default: 3]
+  --dry-run           Preview plan without deploying
+docopt>>>
+
+argv = ["ship", "api", "--env=staging", "--retries=5", "--dry-run"]
+parsed = argv | parse(DeployCli)
+
+if !parsed.ok {
+  pty.writeln(parsed.error)
+  return { ok: false, error: parsed.error }
+}
+
+action = match parsed.sub {
+  "ship" => "shipping " + parsed.named.service + " to " + parsed.flags.env
+  "status" => "checking " + parsed.named.service
+  _ => "help"
+}
+
+pty.writeln(action + " (retries=" + str(parsed.flags.retries) + ", dry-run=" + str(parsed.flags["dry-run"]) + ")")
+return { sub: parsed.sub, service: parsed.named.service, env: parsed.flags.env, retries: parsed.flags.retries, dryRun: parsed.flags["dry-run"] }`,
+  },
+  {
+    id: "wasm-anywhere",
+    title: "WebAssembly Anywhere (Inline wasm { ... } -> WASM & LLVM)",
+    ogSloc: 0,
+    desc: "Write raw WebAssembly assembly directly inside Verin functions (`wasm { ... }`), including scalar bitops and `v128` SIMD. Compiles to native WASM bytecode OR LLVM IR/x86-64/ARM64 machine code.",
+    source: `/// Inline WebAssembly Anywhere: Tier 1 safe wasm { ... } (scalar + v128 SIMD)
+use pty
+
+pure fn hammingDist(a: i32, b: i32): i32 {
+  return wasm {
+    local.get $a
+    local.get $b
+    i32.xor
+    i32.popcnt
+  }
+}
+
+pure fn simdAdd4(a: i32, b: i32): i32 {
+  return wasm {
+    local.get $a
+    i32x4.splat
+    local.get $b
+    i32x4.splat
+    i32x4.add
+    i32x4.extract_lane 0
+  }
+}
+
+dist = hammingDist(0b1011001, 0b0110011)
+sum4 = simdAdd4(19, 23)
+pty.writeln("hammingDist = " + str(dist) + ", simdAdd4 lane0 = " + str(sum4))
+return { hamming: dist, simdSum: sum4 }`,
+  },
 ];
 
 // DOM refs

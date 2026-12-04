@@ -2,7 +2,7 @@
   "name": "verin-lang",
   "displayName": "Verin",
   "description": "Syntax highlighting and Language Server (LSP) support for Verin (.verin / .st)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "visionik",
   "license": "MIT",
   "repository": {

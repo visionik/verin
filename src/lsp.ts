@@ -220,15 +220,30 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
     { label: "match", detail: "glob.match(pattern, text) -> bool (linear-time O(N*M) NFA)" },
     { label: "compile", detail: "glob.compile(pattern) -> compiled glob matcher" },
   ],
+  os: [
+    { label: "args", detail: "os.args() -> str[] (portable CLI argument vector across WASM, CLI, browser, and Native)" },
+    { label: "env", detail: "os.env(name) -> str | null" },
+    { label: "cwd", detail: "os.cwd() -> str" },
+    { label: "exit", detail: "os.exit(code: int)" },
+  ],
+  cli: [
+    { label: "parse", detail: "cli.parse(spec, argv?) -> { ok, sub, flags, pos, named, rest, help, error }" },
+    { label: "help", detail: "cli.help(spec) -> formatted CLI usage text" },
+  ],
+  gpu: [
+    { label: "run", detail: "gpu.run(kernel, grid, ...args) -> verified GPU kernel dispatch" },
+    { label: "batch", detail: "gpu.batch(in..., var out...) { ... } -> fused multi-kernel GPU batch" },
+    { label: "barrier", detail: "gpu.barrier() -> workgroup barrier (statically verified warp-uniform)" },
+  ],
 };
 
 const CORE_KEYWORDS = [
-  "use", "as", "policy", "under", "state", "initial", "final", "on", "when", "always", "after", "every", "entry", "exit",
+  "use", "as", "unit", "interface", "readonly", "private", "policy", "under", "state", "initial", "final", "on", "when", "always", "after", "every", "entry", "exit",
   "history", "deepHistory", "internal", "raise",
-  "var", "transient", "const", "input", "sealed", "secret", "view", "pure", "host", "fn", "struct", "enum", "bitset", "soa", "with", "impl", "Display", "Encode", "Decode",
-  "trait", "has", "contract", "run", "parallel", "race",
+  "var", "transient", "const", "input", "sealed", "secret", "view", "pure", "host", "kernel", "shared", "fn", "struct", "enum", "bitset", "soa", "with", "impl", "Display", "Encode", "Decode",
+  "trait", "has", "contract", "run", "parallel", "race", "priority", "place",
   "machine", "protocol", "flow", "supervise", "oneForOne", "oneForAll", "restForOne", "maxRestarts", "onEscalate",
-  "frame", "grammar", "accepts", "emits", "emit", "postpone",
+  "frame", "grammar", "docopt", "accepts", "emits", "emit", "postpone",
   "repeat", "until", "retry", "while", "break", "continue", "transact", "sandbox", "defer", "unwind", "errdefer", "commit", "rollback",
   "invariant", "ensure", "ensures", "eventually", "forall", "exists", "migrate", "from", "version", "match", "target", "wasm", "unsafe",
   "if", "else", "for", "in", "try", "return", "test", "assert", "simulate", "mock", "start",
@@ -248,6 +263,9 @@ const V08_KEYWORD_HOVER: Record<string, string> = {
   oneForAll: "**`oneForAll`** — OTP supervision strategy: restart all nodes in the flow when any node crashes.",
   restForOne: "**`restForOne`** — OTP supervision strategy: restart the crashed node and all downstream nodes declared after it.",
   onEscalate: "**`onEscalate: halt | alert | drain`** — Action taken when restart intensity exceeds `maxRestarts` within `window`.",
+  docopt: "**`grammar Name : docopt <<<docopt ... docopt>>>`** — Compile-time typed CLI grammar parsed via `os.args() | parse(Name)` with static flag/arg/subcommand typo checking and verbatim `--help`.",
+  unit: "**`unit <name>`** — Encapsulated Light-OOP module separating public `interface { ... }` signatures from deferred `impl { ... }` bodies.",
+  kernel: "**`kernel fn` / `kernel(tile: WxH) fn`** — Formally verified portable GPU compute kernel emitting WebGPU WGSL, LLVM NVPTX, and LLVM AMDGPU.",
   impl: "**`impl Display | Encode | Decode for MyStruct { pure fn ... }`** — Zero-vtable static structural protocol hook lowered at compile time to pure functions.",
   Display: "**`impl Display for T`** — Implement `pure fn toString(self): str` to customize `str(x)`, `\"${x}\"`, and `x.toString()`.",
   Encode: "**`impl Encode for T`** — Implement `pure fn toJson(self): record` to customize `json.encode(x)` (e.g. secret redaction or wire key mapping).",
@@ -335,7 +353,7 @@ export class LspServer {
             codeActionProvider: true,
             codeLensProvider: { resolveProvider: false },
           },
-          serverInfo: { name: "verin-lsp", version: "0.9.0" },
+          serverInfo: { name: "verin-lsp", version: "0.9.1" },
         },
       };
     }

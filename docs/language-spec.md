@@ -208,7 +208,8 @@ Verin compiles hierarchical statecharts statically via LCA flattening across Saf
 - **`defer { ... }` / `unwind { ... }` (alias `errdefer`):** Scope-exit cleanup (`defer` runs unconditionally like `finally`; `unwind` runs only on error, `rollback`, or uncommitted `sandbox` discard, enables concise Saga compensation for external APIs).
 - **`within { time, fuel, calls, cost } { ... }`:** Hard host-enforced resource and cost budgets.
 - **`secret name = host.secret("KEY")`:** Opaque, non-inspectable credential handle.
-- **`grammar Name : abnf|ebnf [{ max_bytes }] <<<...>>>`:** Unified comptime streaming parser supporting both RFC 5234 ABNF and PEG-style EBNF.
+- **`grammar Name : abnf|ebnf|docopt [{ max_bytes }] <<<...>>>`:** Unified comptime parser supporting RFC 5234 ABNF, PEG-style EBNF, and compile-time typed Docopt CLI specs (`os.args() | parse(Name)` with static flag/argument/subcommand typo checking and verbatim `--help`).
+- **Portable CLI (`use os`, `os.args()`, `cli.parse` / `cli.help`):** `os.args()` returns the raw argument vector across WASM, CLI (`verin run ... -- <args>`), browser, and LLVM Native; `packages/std/cli.verin` provides dynamic runtime parsing alongside compile-time `grammar Name : docopt`.
 
 ---
 

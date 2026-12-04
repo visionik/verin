@@ -269,6 +269,15 @@
           <string>errdefer</string>
           <string>assert</string>
           <string>start</string>
+          <string>unit</string>
+          <string>interface</string>
+          <string>readonly</string>
+          <string>private</string>
+          <string>kernel</string>
+          <string>shared</string>
+          <string>priority</string>
+          <string>place</string>
+          <string>always</string>
         </strings>
       </scope>
 
@@ -319,6 +328,7 @@
           <string>BitSet</string>
           <string>abnf</string>
           <string>ebnf</string>
+          <string>docopt</string>
           <string>Source</string>
           <string>Transform</string>
           <string>Sink</string>
