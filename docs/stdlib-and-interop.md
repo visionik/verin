@@ -34,7 +34,7 @@ Verin's System Library combines **BODE + Go ergonomics** on the surface with **D
 | **`url`** | `parse`, `format`, `query` | Web-standard shape |
 | **`re`** | `match`, `findAll`, `replace`, `split` | Linear-time (RE2-style, no ReDoS) |
 | **`math`** | `min`, `max`, `clamp`, `abs`, `floor`, `ceil`, `round`, `sum`, `avg` | Unboxed native f64/i32 |
-| **`cli`** *(single-source `packages/std/cli.verin`)* | `cli.parse(args, spec)`, `cli.help(spec)` | Declarative POSIX/GNU flag, subcommand, typed value (`str`/`int`/`f64`/`bool`/`list`), positional, `--` passthrough, `--help`, and typo-suggestion parser across all 3 engines |
+| **`cli`** *(single-source `packages/std/cli.verin` + `grammar : docopt`)* | `os.args() \| parse(MyCli)`, `cli.parse(args, spec)`, `cli.help(spec)` | Compile-time POSIX/Docopt CLI specs (`grammar Name : docopt <<<docopt ... docopt>>>`) with static flag/arg/subcommand typo checking, verbatim `--help`, and `verin doc` CLI reference tables across all 3 engines |
 | **`linalg`** *(single-source `packages/std/linalg.verin`)* | `linalg.softmax`, `linalg.radixSort`, `linalg.matmul`, `linalg.conv2d`, `linalg.fft` | Pure Verin with automatic GPU offload under `use gpu` and deterministic CPU/WASM fallback |
 | **`time`** | `parse`, `format`, `add`, `diff` | Pure RFC 3339 & durations *(wall clock lives in `use clock`)* |
 

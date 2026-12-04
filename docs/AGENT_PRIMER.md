@@ -23,7 +23,7 @@ view       = "view" ident [ "(" [ params ] ")" ] [ ":" type ] ( "=" expr | block
 trait      = "trait" ident "{" program "}" ;  (* attach via: has TraitA, TraitB *)
 contract   = "contract" ident "{" { "accepts" sigs | "emits" sigs | "view" ident [":" type] } "}" ;
 frame      = "frame" ident [ "(" pargs ")" | "under" pref ] "{" { ident ":" ftype [","] } "}" ;
-grammar    = "grammar" ident ":" ("abnf"|"ebnf") [ "(" pargs ")" | "under" pref ] raw ;
+grammar    = "grammar" ident ":" ("abnf"|"ebnf"|"docopt") [ "(" pargs ")" | "under" pref ] raw ;
 state      = [ "initial" | "final" ] "state" ident [ "(" params ")" ] [ "under" pref ] [ "{" { entry | exit | var | invariant | history | always | state | child_run | region | on | timer | stmt } "}" ] ;
 child_run  = "run" ident [ "(" args ")" ] [ "{" { on } "}" ] ;
 region     = ("parallel"|"race") "{" { ident ( "=" "run" ident ["(" args ")"] | "{" program "}" ) } "}" [ "{" { on | timer } "}" ] ;

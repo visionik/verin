@@ -169,7 +169,7 @@ function toBytes(val: unknown): Uint8Array {
 // Shared Streaming Parser IR for both RFC 5234 ABNF and PEG-style EBNF
 // ============================================================================
 
-export type GrammarDialect = "abnf" | "ebnf";
+export type GrammarDialect = "abnf" | "ebnf" | "docopt";
 
 export type GrammarNode =
   | { kind: "lit"; value: string; caseInsensitive: boolean }

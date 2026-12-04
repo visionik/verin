@@ -18,6 +18,7 @@ import { lowerImplProtocols } from "./protocols.ts";
 import { lowerLightOop } from "./light-oop.ts";
 import { ALL_SIMD_TYPES, lowerSimdLayouts, validateSimdProgram } from "./simd.ts";
 import { linkStdlib, pruneUnusedStdFns } from "./std-linker.ts";
+import { lowerDocoptGrammars } from "./docopt.ts";
 import { analyzeAndLowerGpu, type GpuProgramMeta } from "./gpu.ts";
 
 export interface Diagnostic {
@@ -306,6 +307,7 @@ export function check(rawProgram: Program): CheckedProgram {
   effectiveProgram = applyDurableUnderPolicies(effectiveProgram);
   effectiveProgram = lowerLightOop(effectiveProgram, diagnostics);
   effectiveProgram = lowerImplProtocols(effectiveProgram, diagnostics);
+  effectiveProgram = lowerDocoptGrammars(effectiveProgram, diagnostics);
   effectiveProgram = linkStdlib(effectiveProgram);
   effectiveProgram = lowerConsts(effectiveProgram, diagnostics);
   effectiveProgram = pruneUnusedStdFns(effectiveProgram);
@@ -404,6 +406,7 @@ export function check(rawProgram: Program): CheckedProgram {
       detail: `grammar ${gr.name} : ${gr.dialect}`,
       span: gr.span,
     });
+    if (gr.dialect === "docopt") continue;
     try {
       grammars.push(compileGrammar(gr.name, gr.dialect, gr.source, maxBytes));
     } catch (err: any) {

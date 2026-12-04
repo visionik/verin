@@ -1,4 +1,5 @@
 import type { CheckedProgram } from "./checker.ts";
+import { formatDocoptMarkdown } from "./docopt.ts";
 import type { FrameSpec } from "./codec.ts";
 import type { FnDecl, Program, StateDecl } from "./ast.ts";
 import { parse } from "./parser.ts";
@@ -262,11 +263,15 @@ export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Mod
     }
   }
 
-  // Grammars (ABNF / EBNF)
+  // Grammars (ABNF / EBNF / Docopt)
   if (prog.grammars.length > 0) {
-    out.push("## Streaming Grammars");
+    out.push("## Grammars & CLI Specifications");
     out.push("");
     for (const gr of prog.grammars) {
+      if (gr.dialect === "docopt") {
+        out.push(formatDocoptMarkdown(gr));
+        continue;
+      }
       out.push(`### \`grammar ${gr.name} : ${gr.dialect}\``);
       if (gr.doc) out.push(`\n${gr.doc}`);
       out.push("");

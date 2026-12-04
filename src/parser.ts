@@ -1102,8 +1102,8 @@ class Parser {
     const name = this.expect("ident").value;
     this.expect(":");
     const dialectTok = this.expect("ident");
-    if (dialectTok.value !== "abnf" && dialectTok.value !== "ebnf") {
-      throw new ParseError(`Grammar dialect must be 'abnf' or 'ebnf', got '${dialectTok.value}'`, dialectTok.span);
+    if (dialectTok.value !== "abnf" && dialectTok.value !== "ebnf" && dialectTok.value !== "docopt") {
+      throw new ParseError(`Grammar dialect must be 'abnf', 'ebnf', or 'docopt', got '${dialectTok.value}'`, dialectTok.span);
     }
     const dialect = dialectTok.value as GrammarDialect;
     let maxBytes: number | undefined;

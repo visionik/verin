@@ -171,6 +171,9 @@ pure fn flagTypeOf(f: record): str {
 }
 
 pure fn help(spec: record): str {
+  if spec["helpText"] is str && spec["helpText"] != "" {
+    return spec["helpText"]
+  }
   progName = spec["name"] is str && spec["name"] != "" ? spec["name"] : "app"
   about = spec["about"] is str ? spec["about"] : ""
   subs = getSpecSubs(spec)

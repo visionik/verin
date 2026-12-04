@@ -111,6 +111,7 @@ const ENGINE_FILES = [
   "typecheck.ts",
   "policy.ts",
   "codec.ts",
+  "docopt.ts",
   "target.ts",
   "wat.ts",
   "wasm-lm.ts",

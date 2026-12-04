@@ -230,6 +230,14 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
     summary: "Build safe CLI utilities and AI agent scripts with typed `input` parameters, capability manifests (`use fs`), monotonic `policy` budgets, `try` error handling, and inline `test` blocks.",
     concepts: [
       {
+        term: "Docopt CLI Grammars (`grammar Name : docopt`)",
+        tag: "Before Cell 3.2",
+        what: "**Docopt** turns standard Unix `--help` text (`Usage:` + `Options:` + `Arguments:`) directly into a typed CLI parser. Just like `grammar Name : ebnf` parses text logs, `grammar Name : docopt` parses command-line arguments.",
+        why: "In most languages, you define flags in code AND maintain a separate `--help` string, so documentation drifts out of sync and flag name typos only fail at runtime.",
+        how: "Write `grammar AuditCli : docopt <<<docopt ... docopt>>>` using standard POSIX syntax (`-p <glob>, --pattern=<glob>`, `<n: int>`, `[default: 100]`, `[<dir>]`) and pipe arguments straight through `os.args() | parse(AuditCli)`.",
+        wow: "Zero new keywords and zero drift: the help screen literally IS the parser spec. At compile time, Verin validates your Docopt block AND catches typos like `cmd.flags.pattrn`, `cmd.named.dirr`, or `match cmd.sub { \"scna\" => ... }` before a single instruction runs, while `verin doc` generates a full CLI reference automatically.",
+      },
+      {
         term: "Monotonic `policy` & Capability Attenuation",
         tag: "Before Cell 3.3",
         what: "**Monotonic** means moving strictly in one direction without ever reversing (like a one-way ratchet). **Attenuation** means shrinking permissions before handing them to a sub-task (for example, turning full `use fs` into read-only `caps(fs: \"ro\")` with a 50,000-fuel budget). Put together: an inner block inside `under` can lower fuel from `50000` to `10000` or drop `fs` completely, but can NEVER raise fuel to `100000` or switch `fs` back to read-write.",
@@ -273,30 +281,34 @@ return files`,
       },
       {
         id: "cli-argv-parse",
-        title: "3.2 Arbitrary CLI Args (`os.args()` + `cli.parse`)",
-        prose: "For full POSIX CLIs (subcommands, short flags like `-v` or `-p`, `--flag=val`, `--no-flag`, positionals, `--` passthrough, and auto-generated `--help`), declare `use os` to read the raw argument list with `os.args()` (passed via `verin run tool.verin -- scan -v --min=50 packages` or directly to a compiled native binary `./tool scan -v ...`). You can `match os.args()` directly for tiny tools, or pass it to Verin's pure-Verin `cli.parse(argv, spec)` stdlib parser.",
-        tryNext: "Change the sample `argv` list to `[\"--help\"]` to print the auto-generated help text, or try a typo like `[\"--pattrn\", \"foo\"]` to see the built-in suggestion.",
+        title: "3.2 Full CLI Specs (`grammar : docopt` + `os.args() | parse`)",
+        prose: "For full POSIX CLIs (subcommands, short/long flags, typed values `<n: int>`, defaults, positionals, `--` passthrough, and verbatim `--help`), declare `grammar AuditCli : docopt <<<docopt ... docopt>>>` and pipe `os.args() | parse(AuditCli)`. From the terminal, pass arguments with `verin run audit.verin -- scan -v --min=50 packages` or directly to a compiled native binary (`./audit scan -v ...`).",
+        tryNext: "Try changing `cmd.flags.pattern` to `cmd.flags.pattrn` (a typo) to watch the compiler catch it statically, or change `argv` to `[\"--help\"]` to print the verbatim Docopt help screen.",
         source: `use os, pty
 
-spec = {
-  name: "audit",
-  about: "Scan source files by line count",
-  subcommands: ["scan", "stats"],
-  flags: [
-    { name: "pattern", short: "p", type: "str",  default: "src/**/*.ts", help: "Glob pattern" },
-    { name: "min",     short: "m", type: "int",  default: 100,           help: "Minimum lines" },
-    { name: "verbose", short: "v", type: "bool", default: false,         help: "Verbose output" }
-  ],
-  positionals: [
-    { name: "dir", default: ".", help: "Root directory" }
-  ]
-}
+grammar AuditCli : docopt <<<docopt
+Scan source files by line count.
+
+Usage:
+  audit scan [-v] [-p <glob>] [--min=<n>] [<dir>]
+  audit stats [-v] [<dir>]
+  audit (-h | --help)
+
+Options:
+  -p <glob>, --pattern=<glob>  Glob pattern [default: src/**/*.ts]
+  -m <n: int>, --min=<n: int>  Minimum lines [default: 100]
+  -v, --verbose                Verbose output
+  -h, --help                   Show this help message
+
+Arguments:
+  <dir>  Root directory [default: .]
+docopt>>>
 
 // In CLI / native binaries, os.args() holds real argv; fallback lets this cell run in-browser:
 rawArgs = os.args()
 argv = rawArgs.len > 0 ? rawArgs : ["scan", "-v", "-p", "lib/**/*.verin", "--min=50", "packages"]
 
-cmd = cli.parse(argv, spec)
+cmd = argv | parse(AuditCli)
 if cmd.help {
   pty.writeln(cmd.helpText)
   return { help: true }

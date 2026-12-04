@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { compile, initMachine, parse, check } from "../src/index.ts";
+import { compile, initMachine, parse, check, generateMarkdownDocs } from "../src/index.ts";
 import { emitWasmRt } from "../src/wasm-rt-emit.ts";
 import { createWasmRtMachine } from "../src/wasm-rt.ts";
 
@@ -229,4 +229,185 @@ return cmd.ok
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("4. Idiomatic `grammar Name : docopt` compiles to typed spec, works with `| parse(Name)` across Safe WASM, Fast WASM & LLVM Native, and emits `verin doc` reference", () => {
+  const src = `use os, pty
+
+grammar AuditCli : docopt <<<docopt
+Scan source files by line count.
+
+Usage:
+  audit scan [-v] [-p <glob>] [--min=<n>] [-t <tag>]... [<dir>]
+  audit stats [-v] [<dir>]
+  audit (-h | --help)
+
+Options:
+  -p <glob>, --pattern=<glob>  Glob pattern [default: src/**/*.ts]
+  -m <n: int>, --min=<n: int>  Minimum lines [default: 100]
+  -v, --verbose                Verbose output
+  -t <tag>, --tag=<tag>        Repeatable tag
+  -h, --help                   Show this help message
+
+Arguments:
+  <dir>  Root directory [default: .]
+docopt>>>
+
+cmd = os.args() | parse(AuditCli)
+action = match cmd.sub {
+  "scan"  => "scan:" + cmd.named.dir + ":" + cmd.flags.pattern
+  "stats" => "stats:" + cmd.named.dir
+  _       => "none"
+}
+res = {
+  ok: cmd.ok,
+  help: cmd.help,
+  sub: cmd.sub,
+  pattern: cmd.flags.pattern,
+  min: cmd.flags.min,
+  verbose: cmd.flags.verbose,
+  tags: cmd.flags.tag,
+  dir: cmd.named.dir,
+  action: action,
+  verbatimHelp: cmd.helpText == cli.help(AuditCli),
+  hasUsage: cmd.helpText.has("audit scan [-v]")
+}
+pty.writeln(json.encode(res))
+return res
+`;
+
+  const checked = check(parse(src));
+  assert.equal(checked.diagnostics.filter((d) => d.severity === "error").length, 0, JSON.stringify(checked.diagnostics));
+
+  // Verify `verin doc` generates a CLI Specification section with subcommands & options table
+  const docMd = generateMarkdownDocs(checked, "audit.verin");
+  assert.match(docMd, /grammar AuditCli : docopt/);
+  assert.match(docMd, /`scan`, `stats`/);
+  assert.match(docMd, /`-m`, `--min`/);
+  assert.match(docMd, /`int`/);
+
+  // Safe WASM
+  const { wasm } = compile(src);
+  const out = initMachine(wasm, {}, { args: ["scan", "-v", "-p", "lib/**/*.verin", "--min=50", "-t", "a", "-t", "b", "packages"] }).output;
+  assert.deepEqual(out, {
+    ok: true,
+    help: false,
+    sub: "scan",
+    pattern: "lib/**/*.verin",
+    min: 50,
+    verbose: true,
+    tags: ["a", "b"],
+    dir: "packages",
+    action: "scan:packages:lib/**/*.verin",
+    verbatimHelp: true,
+    hasUsage: true,
+  });
+
+  // Verbatim --help preservation
+  const helpOut = initMachine(wasm, {}, { args: ["--help"] }).output as any;
+  assert.equal(helpOut.help, true);
+  assert.equal(helpOut.verbatimHelp, true);
+
+  // Fast i64 WASM parity (literal args inside a fn + view)
+  const pureSrc = `
+grammar AuditCli : docopt <<<docopt
+Scan source files by line count.
+
+Usage:
+  audit scan [-v] [-p <glob>] [--min=<n>] [-t <tag>]... [<dir>]
+  audit stats [-v] [<dir>]
+  audit (-h | --help)
+
+Options:
+  -p <glob>, --pattern=<glob>  Glob pattern [default: src/**/*.ts]
+  -m <n: int>, --min=<n: int>  Minimum lines [default: 100]
+  -v, --verbose                Verbose output
+  -t <tag>, --tag=<tag>        Repeatable tag
+  -h, --help                   Show this help message
+
+Arguments:
+  <dir>  Root directory [default: .]
+docopt>>>
+
+fn evalDocopt(): record {
+  cmd = ["stats", "-v", "src"] | parse(AuditCli)
+  return {
+    sub: cmd.sub,
+    dir: cmd.named.dir,
+    min: cmd.flags.min,
+    verbose: cmd.flags.verbose,
+    verbatimHelp: cmd.helpText == cli.help(AuditCli)
+  }
+}
+view out: record = evalDocopt()
+return evalDocopt()
+`;
+  const pureChecked = check(parse(pureSrc));
+  const { wasm: rtWasm, meta } = emitWasmRt(pureChecked);
+  const rtOut = createWasmRtMachine(rtWasm, meta).view("out") as any;
+  assert.equal(rtOut.sub, "stats");
+  assert.equal(rtOut.dir, "src");
+  assert.equal(rtOut.min, 100);
+  assert.equal(rtOut.verbose, true);
+  assert.equal(rtOut.verbatimHelp, true);
+
+  // LLVM Native standalone binary parity
+  const tmp = mkdtempSync(join(tmpdir(), "verin-docopt-native-"));
+  try {
+    const srcPath = join(tmp, "audit.verin");
+    const binPath = join(tmp, "audit");
+    writeFileSync(srcPath, src, "utf8");
+    execFileSync(process.execPath, [CLI_BIN, "compile", srcPath, "--target", "native", "--app", "--allow-cap", "os,pty", "--lto", "off", "-o", binPath]);
+    const natOut = JSON.parse(execFileSync(binPath, ["scan", "-v", "-p", "lib/**/*.verin", "--min=50", "-t", "a", "-t", "b", "packages"], { encoding: "utf8" }).trim());
+    assert.deepEqual(natOut, out);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("5. Compile-time static validation catches flag typos, arg typos, subcommand typos, and malformed docopt specs", () => {
+  const baseDocopt = `
+grammar AppCli : docopt <<<docopt
+Usage:
+  app scan [--pattern=<glob>] [<dir>]
+  app stats [<dir>]
+
+Options:
+  -p <glob>, --pattern=<glob>  Glob [default: *.verin]
+docopt>>>
+`;
+
+  // 1. Flag typo
+  const c1 = check(parse(baseDocopt + `\ncmd = ["scan"] | parse(AppCli)\nreturn cmd.flags.pattrn\n`));
+  assert.ok(c1.diagnostics.some((d) => d.severity === "error" && d.message.includes("Unknown CLI flag 'pattrn'") && d.message.includes("Did you mean 'pattern'?")));
+
+  // 2. Positional arg typo
+  const c2 = check(parse(baseDocopt + `\ncmd = ["scan"] | parse(AppCli)\nreturn cmd.named.dirr\n`));
+  assert.ok(c2.diagnostics.some((d) => d.severity === "error" && d.message.includes("Unknown CLI argument 'dirr'") && d.message.includes("Did you mean 'dir'?")));
+
+  // 3. Subcommand typo in `match cmd.sub`
+  const c3 = check(parse(baseDocopt + `\ncmd = ["scan"] | parse(AppCli)\nreturn match cmd.sub { "scna" => 1; _ => 0 }\n`));
+  assert.ok(c3.diagnostics.some((d) => d.severity === "error" && d.message.includes("Unknown subcommand 'scna'") && d.message.includes("Did you mean 'scan'?")));
+
+  // 4. Invalid int default in docopt spec
+  const c4 = check(parse(`
+grammar BadCli : docopt <<<docopt
+Usage:
+  bad [--min=<n>]
+Options:
+  --min=<n: int>  Min [default: notanumber]
+docopt>>>
+return 0
+`));
+  assert.ok(c4.diagnostics.some((d) => d.severity === "error" && d.message.includes("Invalid int default")));
+
+  // 5. Missing Usage section
+  const c5 = check(parse(`
+grammar EmptyCli : docopt <<<docopt
+Options:
+  -v, --verbose  Verbose
+docopt>>>
+return 0
+`));
+  assert.ok(c5.diagnostics.some((d) => d.severity === "error" && d.message.includes("must contain a 'Usage:' section")));
 });
