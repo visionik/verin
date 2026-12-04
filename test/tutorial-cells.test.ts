@@ -27,7 +27,7 @@ describe("Website Update & Interactive Notebook Tutorial (/tutorial)", () => {
 
     const entry = await import(entryUrl);
     const { TUTORIAL_CHAPTERS } = await import(lessonsUrl);
-    assert.equal(TUTORIAL_CHAPTERS.length, 10, "Expected Welcome intro (Ch 0) + 9 progressive tutorial chapters");
+    assert.equal(TUTORIAL_CHAPTERS.length, 11, "Expected Welcome intro (Ch 0) + 10 progressive tutorial chapters");
     assert.equal(TUTORIAL_CHAPTERS[0].id, "welcome");
     assert.equal(TUTORIAL_CHAPTERS[0].isIntro, true);
 
@@ -44,13 +44,21 @@ describe("Website Update & Interactive Notebook Tutorial (/tutorial)", () => {
           assert.ok(flowRes.summary.mermaid.includes("@cpu(0)"), `Flow cell ${cell.id} expected @cpu(0) placement in Mermaid`);
           assert.ok(flowRes.summary.mermaid.includes("@gpu(0)"), `Flow cell ${cell.id} expected @gpu(0) placement in Mermaid`);
         } else {
-          const session = entry.createBrowserSession(compiled);
+          const session = entry.createBrowserSession(compiled, {}, undefined, [], Boolean(cell.allowUnsafeWasm));
           assert.ok(session.live.snapshot, `Cell ${cell.id} missing snapshot`);
 
           if (cell.id === "hello-world") {
             const ptyText = session.logs.join("");
             assert.ok(ptyText.includes("Hello, world!"), `hello-world cell must emit 'Hello, world!' to PTY logs, got: ${JSON.stringify(ptyText)}`);
             assert.deepEqual(session.live.snapshot.output, { greeting: "Hello, world!", ready: true });
+          }
+
+          if (cell.id === "inline-wasm-safe") {
+            assert.deepEqual(session.live.snapshot.output, { hamming: 4, simdSum: 42 });
+          }
+
+          if (cell.id === "inline-wasm-unsafe") {
+            assert.deepEqual(session.live.snapshot.output, { index: 29 });
           }
 
           if (cell.showGpu) {
@@ -75,6 +83,6 @@ describe("Website Update & Interactive Notebook Tutorial (/tutorial)", () => {
         }
       }
     }
-    assert.ok(totalChecked >= 25, `Expected >= 25 verified tutorial cells, checked ${totalChecked}`);
+    assert.ok(totalChecked >= 30, `Expected >= 30 verified tutorial cells, checked ${totalChecked}`);
   });
 });

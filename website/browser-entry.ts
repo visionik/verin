@@ -108,6 +108,7 @@ export function createBrowserSession(
   inputs: Record<string, unknown> = {},
   restoredSnapshot?: any,
   args: string[] = [],
+  allowUnsafeWasm = false,
 ) {
   resetVirtualFs();
   const logs: string[] = [];
@@ -117,6 +118,7 @@ export function createBrowserSession(
     {
       cwd: "/workspace",
       args,
+      ...(allowUnsafeWasm ? { allow: ["pty", "fs", "os", "gpu", "unsafe.wasm"] } : {}),
       mode: "safe",
       recordJournal: true,
       fuelLimit: 500_000,

@@ -1,4 +1,4 @@
-// Interactive Verin Notebook Tutorial Curriculum (9 Chapters, 30 Live Runnable Cells)
+// Interactive Verin Notebook Tutorial Curriculum (Chapters 0-10, 32 Live Runnable Cells)
 // Every cell compiles & runs 100% client-side in WebAssembly via /engine/browser-entry.js.
 
 export const TUTORIAL_CHAPTERS = [
@@ -1224,35 +1224,156 @@ return tensorDemo()`,
     ],
   },
   {
-    id: "production-extras",
+    id: "wasm-anywhere",
     num: 9,
-    title: "WebAssembly Anywhere, LLVM Native & Production",
-    badge: "Production",
-    summary: "Run one `.verin` file across browsers, WASM hosts, and standalone Full-LTO LLVM native binaries with `match target`, packed `bitset` flags, built-in `bench` blocks & Auto-PGO, and `verin bindgen`.",
+    title: "WebAssembly Anywhere (Inline `wasm` -> WASM & LLVM)",
+    badge: "WASM Anywhere",
+    summary: "Embed raw WebAssembly text (`wasm { ... }` and `unsafe wasm { ... }`) including `v128` SIMD right inside `.verin` functions, compiled directly to WASM bytecode OR native LLVM IR/machine code with `match target`.",
     concepts: [
       {
-        term: "WebAssembly Anywhere & Native LLVM (Write Once, Run Everywhere)",
-        tag: "Before Cell 9.1",
-        what: "One single `.verin` source file compiles with zero rewrites to **every major target**: (1) **Web Browsers** (sandboxed `.wasm`, like this tutorial and Playground), (2) **WASM Hosts & Edge Runtimes** (Node.js, Deno, Bun, Cloudflare Workers, Wasmtime, and AI agent MCP sandboxes via `verin bindgen --target wasm`), and (3) **Standalone Native Binaries & FFI Libraries** via Full-LTO LLVM (`verin compile --target native --lto full --arch portable` for Linux/macOS/Windows executables, `.so`/`.dylib` libraries with C/Python/Go/Rust wrappers via `verin bindgen --target native`, and scale-to-zero `verin service` daemons).",
-        why: "Teams usually rewrite the exact same parsers, validation logic, and state machines three times: TypeScript for the browser, Go/Python/Rust for servers, and C for hot paths. Every rewrite doubles maintenance and causes client/server behavior to drift.",
-        how: "Write portable Verin once. When a hot path benefits from platform-specific specialization, use compile-time `match target { wasm.simd => ..., llvm => ..., _ => ... }` (or `match target.backend` / `match target.os`): the compiler picks the matching branch at build time with **0 bytes of runtime overhead** and statically requires a portable `_` fallback.",
-        wow: "The exact same Verin code runs inside a browser tab (~8.5 KB `.wasm`, zero C toolchain), inside an edge worker or AI sandbox, OR as a 248 KB standalone Full-LTO LLVM native binary (like `verin-lang.org` itself, using 2.6 MB RAM and scaling to zero between requests) with zero npm runtime dependencies.",
-      },
-      {
-        term: "Packed `bitset` Flags & Auto-PGO (`--pgo`)",
-        tag: "Before Cells 9.2 & 9.3",
-        what: "A **`bitset`** packs up to 8, 16, or 32 named boolean flags (`keepAlive`, `gzip`, `chunked`, `tls`) into a single integer byte or word instead of allocating a heap object. **Auto-PGO (Profile-Guided Optimization)** compiles your binary once to measure which loops and branches run most often in your `bench` workloads, then recompiles with LLVM guided by those real execution counts.",
-        why: "Hand-written bitmasks (`flags | (1 << 3)`) are notoriously typo-prone, while plain boolean objects waste memory in hot protocol loops. Similarly, compilers guessing which branches are hot leave 10% to 30% native performance on the table.",
-        how: "Declare `bitset HttpFlags : u8 { keepAlive, gzip, chunked, tls }`, build masks with `HttpFlags { keepAlive, tls }`, test flags with `f.has(HttpFlags.tls)`, and place representative hot workloads inside `bench \"name\" { ... }`.",
-        wow: "`bitset` gives you type-checked named flags with typos caught at compile time AND single-instruction CPU speed. And `verin compile app.verin --target native --pgo` uses your inline `bench` blocks automatically to run a 2-pass Full-LTO Auto-PGO build in one command.",
+        term: "Inline WebAssembly Anywhere (`wasm { ... }` -> WASM & LLVM Native)",
+        tag: "Before Cells 9.1 - 9.3",
+        what: "Verin lets you write raw WebAssembly instructions (WAT syntax like `i32.popcnt`, `i32x4.add`, `i8x16.eq`, `v128.load`) directly inside `.verin` functions. When compiling to WebAssembly, Verin emits real WASM bytecode; when compiling to native (`--target native`), Verin translates those exact same WASM instructions directly into **LLVM IR and native x86-64 / ARM64 machine code** (including AVX2 / NEON SIMD).",
+        why: "Dropping down to hand-written CPU assembly normally locks your hot loop to ONE processor family (`x86` asm breaks on ARM64 and browsers). WebAssembly gives you a clean, portable low-level instruction set with 128-bit SIMD that maps 1-to-1 onto modern CPUs everywhere.",
+        how: "Verin enforces **two safety tiers**: (1) **Tier 1 Safe `wasm { ... }`** allows pure scalar & `v128` register math with automatic loop fuel metering, zero raw memory loads/stores, and zero special capabilities; (2) **Tier 2 `unsafe wasm { ... }`** unlocks base-relative linear-memory access (`$buf.ptr`, `$buf.len`, `v128.load`) to scan 16 bytes per cycle, requires explicit `use unsafe.wasm` stamped into the binary manifest, and is denied by default unless granted by the host. Pair with compile-time `match target { wasm.simd, llvm => ...; _ => ... }` (which requires a portable `_` fallback).",
+        wow: "Write portable low-level SIMD assembly ONCE in standard WebAssembly text format and run it everywhere: as real `.wasm` in browsers and edge/WASM hosts, AND as native Full-LTO LLVM machine code on Linux/macOS/Windows servers with zero `#ifdef` soup.",
       },
     ],
     cells: [
       {
-        id: "wasm-anywhere-llvm",
-        title: "9.1 WebAssembly Anywhere (Browsers, WASM Hosts & LLVM Native)",
-        prose: "Use compile-time `match target` (plus `target.backend` and `target.os`) to specialize behavior with zero runtime cost while guaranteeing portability via `_`. Running this cell in your browser resolves the WebAssembly branch; compiling the exact same file locally with `verin compile --target native` resolves the LLVM branch and produces a standalone binary or C/Python/Go/Rust library via `verin bindgen`.",
-        tryNext: "Try deleting the `_ => ...` fallback arm in `match target`: watch the compiler require a portable fallback so your module always builds for browsers, WASM hosts, and LLVM native.",
+        id: "inline-wasm-safe",
+        title: "9.1 Tier 1 Safe Inline `wasm { ... }` (Scalar + `v128` SIMD)",
+        prose: "Tier 1 `wasm { ... }` embeds pure register math (`i32.xor`, `i32.popcnt`) and `v128` SIMD (`i32x4.splat`, `i32x4.add`) with **zero special capabilities** (no `use unsafe.wasm`). Verin automatically enforces fuel metering, forbids raw memory ops (`i32.load`, `v128.load`), and compiles the exact same block to WASM bytecode here in your browser OR to native LLVM IR locally.",
+        tryNext: "Try inserting `i32.load` inside `wasm { ... }`: watch the compiler statically reject raw memory access in Tier 1 safe blocks and direct you to Tier 2 `unsafe wasm`.",
+        source: `use pty
+
+fn hammingDist(a: u32, b: u32): i32 {
+  return wasm {
+    local.get $a
+    local.get $b
+    i32.xor
+    i32.popcnt
+  }
+}
+
+fn simdAdd4(x: i32, y: i32): i32 {
+  return wasm {
+    local.get $x
+    i32x4.splat
+    local.get $y
+    i32x4.splat
+    i32x4.add
+    i32x4.extract_lane 0
+  }
+}
+
+h = hammingDist(0b10101010, 0b11110000)
+s = simdAdd4(19, 23)
+pty.writeln("Tier 1 safe wasm hammingDist(0b10101010, 0b11110000) = " + str(h))
+pty.writeln("Tier 1 safe wasm v128 i32x4.add(19, 23) lane 0       = " + str(s))
+return { hamming: h, simdSum: s }`,
+      },
+      {
+        id: "inline-wasm-unsafe",
+        title: "9.2 Tier 2 `unsafe wasm { ... }` + `match target` (16-Byte `v128` Scanner)",
+        prose: "For raw linear-memory SIMD kernels (scanning 16 bytes per cycle with `v128.load`, `i8x16.eq`, `i8x16.bitmask`, and `i32.ctz`), declare `use unsafe.wasm` and wrap the block inside compile-time `match target { wasm.simd, llvm => unsafe wasm { ... }; _ => ... }`. The compiler stamps `unsafe.wasm` into the capability manifest (default-denied by hosts unless explicitly allowed, granted here for this cell) and translates the exact same block to native LLVM `<16 x i8>` SIMD on `--target native`.",
+        tryNext: "Try removing `unsafe.wasm` from line 1 (`use pty`) or deleting the portable `_ =>` fallback arm to see both compile-time safety gates trigger.",
+        allowUnsafeWasm: true,
+        source: `use pty, unsafe.wasm
+
+fn findByte(buf: u8[], needle: u8): i32 {
+  return match target {
+    wasm.simd, llvm => unsafe wasm {
+      (local $i i32)
+      (local $v_needle v128)
+      (local $mask i32)
+
+      local.get $needle
+      i8x16.splat
+      local.set $v_needle
+
+      (block $done
+        (loop $simd
+          local.get $i
+          i32.const 16
+          i32.add
+          local.get $buf.len
+          i32.gt_u
+          br_if $done
+
+          local.get $buf.ptr
+          local.get $i
+          i32.add
+          v128.load
+          local.get $v_needle
+          i8x16.eq
+          i8x16.bitmask
+          local.tee $mask
+          (if (then
+            local.get $i
+            local.get $mask
+            i32.ctz
+            i32.add
+            return
+          ))
+
+          local.get $i
+          i32.const 16
+          i32.add
+          local.set $i
+          br $simd
+        )
+      )
+
+      (block $tail_done
+        (loop $tail
+          local.get $i
+          local.get $buf.len
+          i32.ge_u
+          br_if $tail_done
+
+          local.get $buf.ptr
+          local.get $i
+          i32.add
+          i32.load8_u
+          local.get $needle
+          i32.eq
+          (if (then local.get $i return))
+
+          local.get $i
+          i32.const 1
+          i32.add
+          local.set $i
+          br $tail
+        )
+      )
+      i32.const -1
+    }
+    _ => {
+      for i in 0..buf.len {
+        if buf[i] == needle { return i }
+      }
+      return -1
+    }
+  }
+}
+
+fn demo(): record {
+  data = u8[36]
+  for i in 0..36 { data[i] = 65 + (i % 26) }
+  data[29] = 44
+  idx = findByte(data, 44)
+  pty.writeln("Tier 2 unsafe wasm v128 SIMD findByte(comma) = index " + str(idx))
+  return { index: idx }
+}
+
+return demo()`,
+      },
+      {
+        id: "wasm-anywhere-targets",
+        title: "9.3 Compile-Time `match target` & Deployment Surfaces",
+        prose: "Use compile-time `match target` (plus `target.backend` and `target.os`) to specialize code with 0 bytes of runtime overhead while requiring a portable `_` fallback. The exact same `.verin` file runs in browsers, WASM hosts (Node/Deno/Edge/MCP via `verin bindgen --target wasm`), standalone Full-LTO LLVM native executables, native C/Python/Go/Rust libraries, and scale-to-zero Linux services.",
+        tryNext: "Try deleting the `_ => ...` fallback arm in `match target`: watch the compiler enforce portability across every target.",
         source: `use pty
 
 pure fn runtimeProfile(): record {
@@ -1273,7 +1394,7 @@ pure fn runtimeProfile(): record {
 prof = runtimeProfile()
 pty.writeln("Active build target: " + prof.engine + " (backend=" + prof.backend + ")")
 pty.writeln("")
-pty.writeln("Same .verin source -> 3 deployment surfaces:")
+pty.writeln("Same .verin source -> 5 deployment surfaces:")
 targets = [
   { where: "Browsers",     how: "verin compile app.verin -o app.wasm (zero-install client .wasm)" },
   { where: "WASM Hosts",   how: "verin bindgen app.verin --target wasm -o app.ts (Node/Deno/Edge/MCP)" },
@@ -1287,9 +1408,28 @@ for t in targets {
 
 return { active: prof, targets: targets }`,
       },
+    ],
+  },
+  {
+    id: "production-extras",
+    num: 10,
+    title: "Bitsets, Benchmarks & Production",
+    badge: "Production",
+    summary: "Wrap up with packed zero-allocation `bitset` flags, built-in `bench` blocks & 2-pass Auto-PGO, CLI self-healing (`verin check --fix`), and production native builds.",
+    concepts: [
+      {
+        term: "Packed `bitset` Flags & Auto-PGO (`--pgo`)",
+        tag: "Before Cells 10.1 & 10.2",
+        what: "A **`bitset`** packs up to 8, 16, or 32 named boolean flags (`keepAlive`, `gzip`, `chunked`, `tls`) into a single integer byte or word instead of allocating a heap object. **Auto-PGO (Profile-Guided Optimization)** compiles your binary once to measure which loops and branches run most often in your `bench` workloads, then recompiles with LLVM guided by those real execution counts.",
+        why: "Hand-written bitmasks (`flags | (1 << 3)`) are notoriously typo-prone, while plain boolean objects waste memory in hot protocol loops. Similarly, compilers guessing which branches are hot leave 10% to 30% native performance on the table.",
+        how: "Declare `bitset HttpFlags : u8 { keepAlive, gzip, chunked, tls }`, build masks with `HttpFlags { keepAlive, tls }`, test flags with `f.has(HttpFlags.tls)`, and place representative hot workloads inside `bench \"name\" { ... }`.",
+        wow: "`bitset` gives you type-checked named flags with typos caught at compile time AND single-instruction CPU speed. And `verin compile app.verin --target native --pgo` uses your inline `bench` blocks automatically to run a 2-pass Full-LTO Auto-PGO build in one command.",
+      },
+    ],
+    cells: [
       {
         id: "bitset-bench",
-        title: "9.2 Packed `bitset` Flags & Built-in `bench` Blocks",
+        title: "10.1 Packed `bitset` Flags & Built-in `bench` Blocks",
         prose: "Use `bitset` for type-safe packed integer bitflags (zero allocation, compiles to single CPU instructions) and `bench \"name\" { ... }` for first-class microbenchmarks across Safe WASM, Fast WASM, and LLVM Native (with 2-pass `--pgo` Auto-PGO via `verin compile --target native --pgo`).",
         tryNext: "Try adding a `compress` flag to `HttpFlags`, including it in `f = HttpFlags { keepAlive, tls, compress }`, and checking `f.has(HttpFlags.compress)`.",
         source: `use pty
@@ -1312,8 +1452,8 @@ return { rawMask: f.raw(), hasTls: hasTls, hasGzip: hasGzip }`,
       },
       {
         id: "next-steps-cli",
-        title: "9.3 Production Toolkit & Next Steps",
-        prose: "You just explored all 30 live Verin cells across 9 chapters in your browser. Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
+        title: "10.2 Production Toolkit & Next Steps",
+        prose: "You just explored all 32 live Verin cells across Chapters 0 through 10 in your browser. Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
         tryNext: "Click **Open in Playground** on any cell to experiment freely, share a URL, or download the compiled `.wasm` binary (or compile locally to a standalone native binary with `verin compile --target native`).",
         source: `use pty
 
@@ -1326,12 +1466,12 @@ commands = [
   { cmd: "npx verin-lang compile app.verin --target native --pgo -o app", what: "2-pass Auto-PGO binary" }
 ]
 
-pty.writeln("Congratulations on completing the Verin Interactive Notebook.")
+pty.writeln("Congratulations on completing all 11 chapters (0 to 10) of the Verin Interactive Notebook.")
 for c in commands {
   pty.writeln("  $ " + c.cmd + "   // " + c.what)
 }
 
-return { completed: true, chapters: 9, cli: "npx verin-lang" }`,
+return { completed: true, chapters: 11, cli: "npx verin-lang" }`,
       },
     ],
   },

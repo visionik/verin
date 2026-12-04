@@ -473,7 +473,7 @@ function createNotebookCell(cell, idxInChapter, onFocusNext) {
           content: flowRes.summary.mermaid,
         };
       } else {
-        curSession = createBrowserSession(curCompiled);
+        curSession = createBrowserSession(curCompiled, {}, undefined, [], Boolean(cell.allowUnsafeWasm));
         renderSessionState();
       }
 
@@ -874,7 +874,7 @@ function renderIntroChapter(navTo) {
         <div class="nb-ch-kicker">How This Notebook Works</div>
         <h2>Everything Runs Locally in Your Browser Tab</h2>
         <p class="nb-intro-p">
-          Over the next <strong>9 hands-on chapters (${totalCells} interactive cells)</strong>, you will start from <code>Hello, world!</code>
+          Over the next <strong>${TUTORIAL_CHAPTERS.length - 1} hands-on chapters (${totalCells} interactive cells)</strong>, you will start from <code>Hello, world!</code>
           and progressively build up to stdlib pipelines, sandboxed CLI tools, binary protocols, Light-OOP &amp; generics,
           verified statecharts, multi-machine flows, SIMD, and verified GPU kernels. Every cell compiles real <code>.verin</code> to
           <code>.wasm</code> right inside your browser with zero server round-trips (and locally compiles to standalone Full-LTO LLVM native binaries and verified GPU shaders from the exact same source). Press <code>Ctrl+Enter</code> to run any cell,

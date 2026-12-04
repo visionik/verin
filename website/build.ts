@@ -2509,7 +2509,8 @@ const tutorialMd = `# Verin Interactive Notebook Tutorial
 6. **State Machines, Invariants & Verification** (\`/tutorial#statecharts-formal\`): Interactive \`state\`/\`->\` stepping, durable \`var\` JSON snapshots, \`view\`s, virtual timers, \`invariant\`/\`eventually\` BFS + Lean 4 / TLA+ / Z3 export, \`transact\`+\`unwind\` LIFO rollback, and full Harel / W3C SCXML compound statecharts with \`history\`, \`raise\`, and \`on err.*\` wildcards (100% of ported W3C SCXML tests passing).
 7. **Actors, Flows & Race-Free Concurrency** (\`/tutorial#actors-flows-concurrency\`): Multi-machine \`flow\` pipelines (\`A >> B >> C\`, \`place { ... }\`), deterministic \`priority { ... }\` selection, and race-free \`parallel for\`.
 8. **SIMD, Comptime & Verified GPU Kernels** (\`/tutorial#simd-gpu-linalg\`): Portable \`f32x4\` SIMD + \`comptime\` \`.rodata\` tables, verified \`kernel fn\` & tiled \`shared\` + \`gpu.barrier()\` emitting WebGPU WGSL / LLVM NVPTX / AMDGPU, kernel fusion inside \`gpu.batch\`, and \`packages/std/linalg.verin\`.
-9. **WebAssembly Anywhere, LLVM Native & Production** (\`/tutorial#production-extras\`): Compile-time \`match target\` across browsers, WASM hosts (\`verin bindgen\`), and standalone Full-LTO LLVM native binaries, packed \`bitset\` flags, \`bench\` blocks & Auto-PGO, and \`verin check --fix\`.
+9. **WebAssembly Anywhere (Inline \`wasm { ... }\` -> WASM & LLVM)** (\`/tutorial#wasm-anywhere\`): Embed raw WebAssembly text (\`wasm { ... }\` Tier 1 safe scalar + \`v128\` SIMD and \`unsafe wasm { ... }\` Tier 2 16-byte/cycle \`v128.load\` byte scanner with \`use unsafe.wasm\`) compiled directly to WASM bytecode OR native LLVM IR/machine code via compile-time \`match target\`.
+10. **Bitsets, Benchmarks & Production** (\`/tutorial#production-extras\`): Packed \`bitset\` flags, \`bench\` blocks & 2-pass Auto-PGO, \`verin check --fix\`, \`verin doc --interface\`, and native LLVM builds.
 `;
 writeFileSync(join(DIST, "tutorial.md"), tutorialMd, "utf8");
 
@@ -2552,7 +2553,7 @@ Any page on \`verin-lang.org\` returns clean Markdown when requested with \`Acce
 ## Core
 
 - [Home Overview](https://verin-lang.org/index.md): Value proposition, verified results, and Quick Start for CLI and coding agents.
-- [Interactive Notebook Tutorial](https://verin-lang.org/tutorial.md): 9-chapter hands-on curriculum from Hello World and Code Mode through stdlib, CLI, protocols, Light-OOP, generics, statecharts, multi-machine flows, SIMD, and verified GPU kernels.
+- [Interactive Notebook Tutorial](https://verin-lang.org/tutorial.md): 11-chapter (0 to 10) hands-on curriculum from Hello World and Code Mode through stdlib, Docopt CLI, protocols, Light-OOP, generics, Harel/SCXML compound statecharts, multi-machine flows, SIMD, verified GPU kernels, inline WebAssembly Anywhere (\`wasm { ... }\` -> WASM & LLVM), and production bitsets/Auto-PGO.
 - [AI Agent Primer (SKILL.md)](https://verin-lang.org/docs/agent-primer.md): Compact (<1,000-token) complete syntax, capability, and stdlib primer for writing Verin reliably on the first try.
 - [Can AI Agents Write Verin? (Agent Evals)](https://verin-lang.org/evals.md): Paired benchmarks across Claude Sonnet/Haiku, OpenAI Codex, and xAI Grok 4.7 (Code-Mode vs Raw MCP, vs Native Bash/Python, and Cold-Start vs TypeScript).
 - [Frequently Asked Questions](https://verin-lang.org/faq.md): Honest answers on sandboxing, durability, WASM vs LLVM tradeoffs, and production readiness.
