@@ -1,0 +1,138 @@
+/// Verin Self-Hosted Compiler Spike: Formally Verified Compound Statechart Pipeline (`pipeline.verin`).
+/// Models the multi-stage compiler lifecycle (`Lexing -> Parsing -> Checking (compound) -> Emitting`)
+/// with W3C SCXML compound states, shallow `history` pause/resume, `on err.*` wildcard error handling,
+/// and formal BFS `invariant` + `eventually` liveness verification (`verin verify compiler/pipeline.verin`).
+
+var stageCount: int = 0
+var pauseCount: int = 0
+var tokensLexed: int = 0
+var astNodes: int = 0
+var diagErrors: int = 0
+var wasmBytes: int = 0
+var lastError: str = ""
+
+view status: record = {
+  stageCount,
+  tokensLexed,
+  astNodes,
+  diagErrors,
+  wasmBytes,
+  lastError
+}
+
+// Formal safety & liveness properties proven exhaustively by `verin verify`:
+invariant diagErrors >= 0 && wasmBytes >= 0 && stageCount >= 0
+invariant !(in(Succeeded) && diagErrors > 0)
+invariant !(in(Succeeded) && wasmBytes == 0)
+eventually in(Succeeded, Failed)
+
+initial state Idle {
+  on begin {
+    stageCount = 0
+    pauseCount = 0
+    tokensLexed = 0
+    astNodes = 0
+    diagErrors = 0
+    wasmBytes = 0
+    lastError = ""
+  } -> Compiling
+}
+
+/// Compound Harel / W3C SCXML parent state covering all 4 compilation phases.
+state Compiling {
+  history -> Lexing
+
+  on pause when pauseCount < 2 {
+    pauseCount += 1
+  } -> Paused
+  on err.* {
+    diagErrors += 1
+    lastError = "compile error"
+  } -> Failed
+
+  initial state Lexing {
+    entry { stageCount += 1 }
+    on lex_ok(toks: int) {
+      tokensLexed = toks
+    } -> Parsing
+  }
+
+  state Parsing {
+    entry { stageCount += 1 }
+    on parse_ok(nodes: int) {
+      astNodes = nodes
+    } -> Checking
+  }
+
+  // Nested 3-phase compound semantic checker statechart.
+  state Checking {
+    history -> CollectSymbols
+
+    initial state CollectSymbols {
+      entry { stageCount += 1 }
+      on symbols_ok -> CheckCapsAndPurity
+    }
+
+    state CheckCapsAndPurity {
+      entry { stageCount += 1 }
+      on caps_ok -> CheckStatecharts
+    }
+
+    state CheckStatecharts {
+      entry { stageCount += 1 }
+      on check_ok -> Emitting
+    }
+  }
+
+  state Emitting {
+    entry { stageCount += 1 }
+    on emit_ok(size: int) when size > 0 {
+      wasmBytes = size
+    } -> Succeeded
+  }
+}
+
+state Paused {
+  on resume -> Compiling.history
+  on abort {
+    diagErrors += 1
+    lastError = "aborted"
+  } -> Failed
+}
+
+final state Succeeded
+final state Failed
+
+test "Happy path traverses compound Compiling -> Checking -> Succeeded" {
+  run = start
+  run.send(begin)
+  assert run.state == "Compiling.Lexing"
+  run.send(lex_ok(120))
+  assert run.state == "Compiling.Parsing"
+  run.send(parse_ok(24))
+  assert run.state == "Compiling.Checking.CollectSymbols"
+  run.send(symbols_ok)
+  assert run.state == "Compiling.Checking.CheckCapsAndPurity"
+  run.send(caps_ok)
+  assert run.state == "Compiling.Checking.CheckStatecharts"
+  run.send(check_ok)
+  assert run.state == "Compiling.Emitting"
+  run.send(emit_ok(64))
+  assert run.state == "Succeeded"
+  assert run.status.wasmBytes == 64
+  assert run.status.diagErrors == 0
+}
+
+test "Pause and resume via Compiling.history preserves active child state" {
+  run = start
+  run.send(begin)
+  run.send(lex_ok(80))
+  assert run.state == "Compiling.Parsing"
+  run.send(pause)
+  assert run.state == "Paused"
+  run.send(resume)
+  assert run.state == "Compiling.Parsing"
+  run.send(err.parse)
+  assert run.state == "Failed"
+  assert run.status.diagErrors == 1
+}

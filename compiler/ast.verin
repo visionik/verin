@@ -1,0 +1,195 @@
+/// Verin Self-Hosted Compiler Spike: AST Nodes, Declarations & Diagnostics (`unit ast`).
+/// Uses Light-OOP `unit` + `interface`/`impl`, `readonly` structs, algebraic `enum` tags,
+/// and value methods for formatting diagnostics and summarizing parsed programs.
+unit ast
+
+interface {
+  /// Expression node kinds.
+  enum ExprKind {
+    Int,
+    Float,
+    Bool,
+    Str,
+    Null,
+    Ident,
+    Unary,
+    Binary,
+    Call,
+    Prop,
+    Index,
+    List,
+    Pipe,
+    Match
+  }
+
+  /// Statement node kinds.
+  enum StmtKind {
+    Return,
+    Assign,
+    If,
+    While,
+    For,
+    Match,
+    Transition,
+    Raise,
+    Emit,
+    Expr
+  }
+
+  /// Typed function parameter.
+  struct Param {
+    readonly name: str
+    readonly typeName: str
+    pure fn new(name: str, typeName: str): Param
+  }
+
+  /// Parsed function declaration.
+  struct FnDecl {
+    readonly name: str
+    readonly isPure: bool
+    readonly params: list
+    readonly retType: str
+    readonly body: list
+    readonly line: int
+    pure fn new(name: str, isPure: bool, params: list, retType: str, body: list, line: int): FnDecl
+  }
+
+  /// Parsed statechart event transition.
+  struct TransitionSpec {
+    readonly event: str
+    readonly target: str
+    readonly line: int
+    pure fn new(event: str, target: str, line: int): TransitionSpec
+  }
+
+  /// Parsed statechart node (flat or compound parent with nested child states and history).
+  struct StateDecl {
+    readonly name: str
+    readonly isInitial: bool
+    readonly isFinal: bool
+    readonly parent: str
+    readonly children: list
+    readonly transitions: list
+    readonly hasHistory: bool
+    readonly historyTarget: str
+    readonly line: int
+    pure fn new(
+      name: str,
+      isInitial: bool,
+      isFinal: bool,
+      parent: str,
+      children: list,
+      transitions: list,
+      hasHistory: bool,
+      historyTarget: str,
+      line: int
+    ): StateDecl
+  }
+
+  /// Structured compiler diagnostic with actionable Expected / Try hint.
+  struct Diagnostic {
+    readonly severity: str
+    readonly line: int
+    readonly col: int
+    readonly message: str
+    readonly hint: str
+
+    pure fn error(line: int, col: int, message: str, hint: str): Diagnostic
+    pure fn warn(line: int, col: int, message: str, hint: str): Diagnostic
+    pure fn format(self): str
+  }
+
+  /// Summary counts for a parsed Verin program.
+  struct ProgramSummary {
+    readonly unitName: str
+    readonly useCount: int
+    readonly fnCount: int
+    readonly structCount: int
+    readonly enumCount: int
+    readonly stateCount: int
+    readonly compoundStateCount: int
+    readonly grammarCount: int
+    readonly topStmtCount: int
+    pure fn new(
+      unitName: str,
+      useCount: int,
+      fnCount: int,
+      structCount: int,
+      enumCount: int,
+      stateCount: int,
+      compoundStateCount: int,
+      grammarCount: int,
+      topStmtCount: int
+    ): ProgramSummary
+  }
+
+  // Expression builders
+  pure fn expr.int(val: int, line: int): record
+  pure fn expr.float(raw: str, line: int): record
+  pure fn expr.bool(val: bool, line: int): record
+  pure fn expr.str(val: str, line: int): record
+  pure fn expr.null(line: int): record
+  pure fn expr.ident(name: str, line: int): record
+  pure fn expr.unary(op: str, operand: record, line: int): record
+  pure fn expr.binary(op: str, left: record, right: record, line: int): record
+  pure fn expr.call(callee: record, args: list, line: int): record
+  pure fn expr.prop(obj: record, prop: str, line: int): record
+  pure fn expr.index(obj: record, idx: record, line: int): record
+  pure fn expr.list(items: list, line: int): record
+  pure fn expr.pipe(left: record, right: record, line: int): record
+  pure fn expr.match(subject: record, arms: list, line: int): record
+
+  // Statement builders
+  pure fn stmt.return(val: any, line: int): record
+  pure fn stmt.assign(name: str, op: str, val: record, line: int): record
+  pure fn stmt.if(cond: record, thenBody: list, elseBody: list, line: int): record
+  pure fn stmt.while(cond: record, body: list, line: int): record
+  pure fn stmt.for(iterVar: str, start: record, end: record, inclusive: bool, body: list, line: int): record
+  pure fn stmt.transition(target: str, line: int): record
+  pure fn stmt.expr(expr: record, line: int): record
+}
+
+impl {
+  fn Param.new { return Param { name, typeName } }
+  fn FnDecl.new { return FnDecl { name, isPure, params, retType, body, line } }
+  fn TransitionSpec.new { return TransitionSpec { event, target, line } }
+  fn StateDecl.new {
+    return StateDecl { name, isInitial, isFinal, parent, children, transitions, hasHistory, historyTarget, line }
+  }
+  fn Diagnostic.error { return Diagnostic { severity: "error", line, col, message, hint } }
+  fn Diagnostic.warn { return Diagnostic { severity: "warning", line, col, message, hint } }
+  fn Diagnostic.format {
+    prefix = self.severity == "error" ? "Error" : "Warning"
+    base = prefix + " (" + str(self.line) + ":" + str(self.col) + "): " + self.message
+    if self.hint.len > 0 { return base + " [" + self.hint + "]" }
+    return base
+  }
+  fn ProgramSummary.new {
+    return ProgramSummary {
+      unitName, useCount, fnCount, structCount, enumCount, stateCount, compoundStateCount, grammarCount, topStmtCount
+    }
+  }
+
+  fn expr.int { return { kind: ExprKind.Int, val, line } }
+  fn expr.float { return { kind: ExprKind.Float, raw, line } }
+  fn expr.bool { return { kind: ExprKind.Bool, val, line } }
+  fn expr.str { return { kind: ExprKind.Str, val, line } }
+  fn expr.null { return { kind: ExprKind.Null, line } }
+  fn expr.ident { return { kind: ExprKind.Ident, name, line } }
+  fn expr.unary { return { kind: ExprKind.Unary, op, operand, line } }
+  fn expr.binary { return { kind: ExprKind.Binary, op, left, right, line } }
+  fn expr.call { return { kind: ExprKind.Call, callee, args, line } }
+  fn expr.prop { return { kind: ExprKind.Prop, obj, prop, line } }
+  fn expr.index { return { kind: ExprKind.Index, obj, idx, line } }
+  fn expr.list { return { kind: ExprKind.List, items, line } }
+  fn expr.pipe { return { kind: ExprKind.Pipe, left, right, line } }
+  fn expr.match { return { kind: ExprKind.Match, subject, arms, line } }
+
+  fn stmt.return { return { kind: StmtKind.Return, val, line } }
+  fn stmt.assign { return { kind: StmtKind.Assign, name, op, val, line } }
+  fn stmt.if { return { kind: StmtKind.If, cond, thenBody, elseBody, line } }
+  fn stmt.while { return { kind: StmtKind.While, cond, body, line } }
+  fn stmt.for { return { kind: StmtKind.For, iterVar, start, end, inclusive, body, line } }
+  fn stmt.transition { return { kind: StmtKind.Transition, target, line } }
+  fn stmt.expr { return { kind: StmtKind.Expr, expr, line } }
+}

@@ -1,0 +1,469 @@
+/// Verin Self-Hosted Compiler Spike: Binary WebAssembly (`.wasm`) Code Generator (`unit wasm_emit`).
+/// Encodes parsed & checked Verin functions (integers, locals, recursion, cross-calls,
+/// `if`/`else`, `while`, `for i in a..b`, comma `match`, arithmetic/comparisons) into
+/// spec-compliant executable `.wasm` binary bytecode (magic, Type, Function, Export, Code sections).
+unit wasm_emit
+
+use ./ast as ast
+use ./checker as checker
+
+interface {
+  /// Mutable binary byte buffer with LEB128 and WASM section helpers.
+  struct ByteBuf {
+    bytes: list
+
+    pure fn new(): ByteBuf
+    fn u8(var self, b: int)
+    fn uleb(var self, val: int)
+    fn sleb(var self, val: int)
+    fn str.utf8(var self, s: str)
+    fn append(var self, other: list)
+    fn section(var self, secId: int, payload: list)
+    pure fn to.hex(self): str
+    pure fn to.bytes(self): bytes
+  }
+
+  /// Emit a complete executable `.wasm` binary (as a `ByteBuf`) from a parsed program AST.
+  fn build.module(prog: record): record
+
+  /// Convenience entrypoint: lex + parse + check + emit `.wasm` bytes from Verin source.
+  fn compile.source(src: str): record
+}
+
+impl {
+  const HEX_CHARS: str = "0123456789abcdef"
+
+  fn ByteBuf.new {
+    return ByteBuf { bytes: [] }
+  }
+
+  fn ByteBuf.u8 {
+    self.bytes.push(b.and(255))
+  }
+
+  fn ByteBuf.uleb {
+    v = val
+    if v < 0 { v = 0 }
+    while true {
+      b = v.and(127)
+      v = v.shr.u(7)
+      if v != 0 {
+        self.bytes.push(b.or(128))
+      } else {
+        self.bytes.push(b)
+        break
+      }
+    }
+  }
+
+  fn ByteBuf.sleb {
+    v = val
+    more = true
+    while more {
+      b = v.and(127)
+      v = v.shr(7)
+      signBit = b.and(64)
+      if (v == 0 && signBit == 0) || (v == -1 && signBit != 0) {
+        more = false
+        self.bytes.push(b)
+      } else {
+        self.bytes.push(b.or(128))
+      }
+    }
+  }
+
+  fn ByteBuf.str.utf8 {
+    self.uleb(s.len)
+    for i in 0..s.len {
+      self.bytes.push(s.byte(i))
+    }
+  }
+
+  fn ByteBuf.append {
+    for i in 0..other.len {
+      self.bytes.push(other[i])
+    }
+  }
+
+  fn ByteBuf.section {
+    self.u8(secId)
+    self.uleb(payload.len)
+    self.append(payload)
+  }
+
+  fn ByteBuf.to.hex {
+    sb = str.builder(cap: self.bytes.len * 2)
+    for i in 0..self.bytes.len {
+      b = self.bytes[i]
+      hi = b.shr.u(4).and(15)
+      lo = b.and(15)
+      sb.push.byte(HEX_CHARS.byte(hi))
+      sb.push.byte(HEX_CHARS.byte(lo))
+    }
+    return sb.str()
+  }
+
+  fn ByteBuf.to.bytes {
+    n = self.bytes.len
+    out = u8[n]
+    for i in 0..n {
+      out[i] = self.bytes[i]
+    }
+    return out
+  }
+
+  pure fn indexOfStr(xs: list, name: str): int {
+    for i in 0..xs.len {
+      if xs[i] == name { return i }
+    }
+    return -1
+  }
+
+  fn collectLocalsInStmts(stmts: list, var locals: list) {
+    for i in 0..stmts.len {
+      s = stmts[i]
+      sk = s.kind
+      if sk == ast.StmtKind.Assign {
+        if indexOfStr(locals, s.name) < 0 { locals.push(s.name) }
+      } else if sk == ast.StmtKind.If {
+        collectLocalsInStmts(s.thenBody, locals)
+        collectLocalsInStmts(s.elseBody, locals)
+      } else if sk == ast.StmtKind.While {
+        collectLocalsInStmts(s.body, locals)
+      } else if sk == ast.StmtKind.For {
+        if indexOfStr(locals, s.iterVar) < 0 { locals.push(s.iterVar) }
+        endTmp = "__end_" + s.iterVar
+        if indexOfStr(locals, endTmp) < 0 { locals.push(endTmp) }
+        collectLocalsInStmts(s.body, locals)
+      }
+    }
+  }
+
+  fn emitExpr(var buf: ByteBuf, e: record, locals: list, fnNames: list, matchSlot: int) {
+    k = e.kind
+    if k == ast.ExprKind.Int {
+      buf.u8(0x41) // i32.const
+      buf.sleb(e.val)
+      return
+    }
+    if k == ast.ExprKind.Bool {
+      buf.u8(0x41)
+      buf.sleb(e.val ? 1 : 0)
+      return
+    }
+    if k == ast.ExprKind.Ident {
+      idx = indexOfStr(locals, e.name)
+      if idx >= 0 {
+        buf.u8(0x20) // local.get
+        buf.uleb(idx)
+      } else {
+        buf.u8(0x41)
+        buf.sleb(0)
+      }
+      return
+    }
+    if k == ast.ExprKind.Unary {
+      if e.op == "-" {
+        buf.u8(0x41)
+        buf.sleb(0)
+        emitExpr(buf, e.operand, locals, fnNames, matchSlot)
+        buf.u8(0x6b) // i32.sub
+        return
+      }
+      if e.op == "!" {
+        emitExpr(buf, e.operand, locals, fnNames, matchSlot)
+        buf.u8(0x45) // i32.eqz
+        return
+      }
+      emitExpr(buf, e.operand, locals, fnNames, matchSlot)
+      return
+    }
+    if k == ast.ExprKind.Binary {
+      emitExpr(buf, e.left, locals, fnNames, matchSlot)
+      emitExpr(buf, e.right, locals, fnNames, matchSlot)
+      opByte = match e.op {
+        "+" => 0x6a
+        "-" => 0x6b
+        "*" => 0x6c
+        "/" => 0x6d
+        "%" => 0x6f
+        "==" => 0x46
+        "!=" => 0x47
+        "<" => 0x48
+        ">" => 0x4a
+        "<=" => 0x4c
+        ">=" => 0x4e
+        "&&" => 0x71
+        "||" => 0x72
+        _ => 0x6a
+      }
+      buf.u8(opByte)
+      return
+    }
+    if k == ast.ExprKind.Call {
+      for i in 0..e.args.len {
+        emitExpr(buf, e.args[i], locals, fnNames, matchSlot)
+      }
+      if e.callee.kind == ast.ExprKind.Ident {
+        fIdx = indexOfStr(fnNames, e.callee.name)
+        if fIdx >= 0 {
+          buf.u8(0x10) // call
+          buf.uleb(fIdx)
+          return
+        }
+      }
+      // Unknown callee fallback
+      buf.u8(0x41)
+      buf.sleb(0)
+      return
+    }
+    if k == ast.ExprKind.Match {
+      // Evaluate subject once into scratch local `matchSlot`
+      emitExpr(buf, e.subject, locals, fnNames, matchSlot)
+      buf.u8(0x21) // local.set
+      buf.uleb(matchSlot)
+      emitMatchArms(buf, e.arms, 0, locals, fnNames, matchSlot)
+      return
+    }
+    buf.u8(0x41)
+    buf.sleb(0)
+  }
+
+  fn emitMatchArms(var buf: ByteBuf, arms: list, idx: int, locals: list, fnNames: list, matchSlot: int) {
+    if idx >= arms.len {
+      buf.u8(0x41)
+      buf.sleb(0)
+      return
+    }
+    arm = arms[idx]
+    // Check if any pattern in this arm is wildcard `_`
+    hasWild = false
+    for pi in 0..arm.pats.len {
+      if arm.pats[pi].isWildcard { hasWild = true }
+    }
+    if hasWild {
+      emitExpr(buf, arm.body, locals, fnNames, matchSlot)
+      return
+    }
+    // Emit OR-chain across comma-separated patterns: `(subj == p0) | (subj == p1) | ...`
+    for pi in 0..arm.pats.len {
+      buf.u8(0x20) // local.get $matchSlot
+      buf.uleb(matchSlot)
+      emitExpr(buf, arm.pats[pi].expr, locals, fnNames, matchSlot)
+      buf.u8(0x46) // i32.eq
+      if pi > 0 {
+        buf.u8(0x72) // i32.or
+      }
+    }
+    buf.u8(0x04) // if (result i32)
+    buf.u8(0x7f)
+    emitExpr(buf, arm.body, locals, fnNames, matchSlot)
+    buf.u8(0x05) // else
+    emitMatchArms(buf, arms, idx + 1, locals, fnNames, matchSlot)
+    buf.u8(0x0b) // end
+  }
+
+  fn emitStmts(var buf: ByteBuf, stmts: list, locals: list, fnNames: list, matchSlot: int) {
+    for i in 0..stmts.len {
+      s = stmts[i]
+      sk = s.kind
+      if sk == ast.StmtKind.Return {
+        if s.val != null {
+          emitExpr(buf, s.val, locals, fnNames, matchSlot)
+        } else {
+          buf.u8(0x41)
+          buf.sleb(0)
+        }
+        buf.u8(0x0f) // return
+      } else if sk == ast.StmtKind.Assign {
+        idx = indexOfStr(locals, s.name)
+        if idx >= 0 {
+          if s.op == "+=" {
+            buf.u8(0x20); buf.uleb(idx)
+            emitExpr(buf, s.val, locals, fnNames, matchSlot)
+            buf.u8(0x6a) // i32.add
+          } else if s.op == "-=" {
+            buf.u8(0x20); buf.uleb(idx)
+            emitExpr(buf, s.val, locals, fnNames, matchSlot)
+            buf.u8(0x6b) // i32.sub
+          } else {
+            emitExpr(buf, s.val, locals, fnNames, matchSlot)
+          }
+          buf.u8(0x21) // local.set
+          buf.uleb(idx)
+        }
+      } else if sk == ast.StmtKind.If {
+        emitExpr(buf, s.cond, locals, fnNames, matchSlot)
+        buf.u8(0x04); buf.u8(0x40) // if (void)
+        emitStmts(buf, s.thenBody, locals, fnNames, matchSlot)
+        if s.elseBody.len > 0 {
+          buf.u8(0x05) // else
+          emitStmts(buf, s.elseBody, locals, fnNames, matchSlot)
+        }
+        buf.u8(0x0b) // end
+      } else if sk == ast.StmtKind.While {
+        buf.u8(0x02); buf.u8(0x40) // block
+        buf.u8(0x03); buf.u8(0x40) // loop
+        emitExpr(buf, s.cond, locals, fnNames, matchSlot)
+        buf.u8(0x45) // i32.eqz
+        buf.u8(0x0d); buf.uleb(1) // br_if 1 (break)
+        emitStmts(buf, s.body, locals, fnNames, matchSlot)
+        buf.u8(0x0c); buf.uleb(0) // br 0 (continue)
+        buf.u8(0x0b) // end loop
+        buf.u8(0x0b) // end block
+      } else if sk == ast.StmtKind.For {
+        ivIdx = indexOfStr(locals, s.iterVar)
+        endIdx = indexOfStr(locals, "__end_" + s.iterVar)
+        emitExpr(buf, s.start, locals, fnNames, matchSlot)
+        buf.u8(0x21); buf.uleb(ivIdx)
+        emitExpr(buf, s.end, locals, fnNames, matchSlot)
+        buf.u8(0x21); buf.uleb(endIdx)
+        buf.u8(0x02); buf.u8(0x40) // block
+        buf.u8(0x03); buf.u8(0x40) // loop
+        buf.u8(0x20); buf.uleb(ivIdx)
+        buf.u8(0x20); buf.uleb(endIdx)
+        buf.u8(s.inclusive ? 0x4a : 0x4e) // i32.gt_s (for ..=) or i32.ge_s (for ..)
+        buf.u8(0x0d); buf.uleb(1) // br_if 1
+        emitStmts(buf, s.body, locals, fnNames, matchSlot)
+        buf.u8(0x20); buf.uleb(ivIdx)
+        buf.u8(0x41); buf.sleb(1)
+        buf.u8(0x6a) // i32.add
+        buf.u8(0x21); buf.uleb(ivIdx)
+        buf.u8(0x0c); buf.uleb(0) // br 0
+        buf.u8(0x0b)
+        buf.u8(0x0b)
+      } else if sk == ast.StmtKind.Expr {
+        emitExpr(buf, s.expr, locals, fnNames, matchSlot)
+        buf.u8(0x1a) // drop
+      }
+    }
+  }
+
+  fn build.module {
+    // Collect all compilable functions with bodies + optional synthesized `__main`
+    compFns = []
+    fnNames = []
+    for i in 0..prog.fns.len {
+      f = prog.fns[i]
+      if f.body.len > 0 {
+        compFns.push(f)
+        fnNames.push(f.name)
+      }
+    }
+    if prog.topStmts.len > 0 {
+      compFns.push(ast.FnDecl.new("__main", false, [], "int", prog.topStmts, 1))
+      fnNames.push("__main")
+    }
+
+    mod = ByteBuf.new()
+    // WASM magic `\0asm` + version 1
+    mod.u8(0x00); mod.u8(0x61); mod.u8(0x73); mod.u8(0x6d)
+    mod.u8(0x01); mod.u8(0x00); mod.u8(0x00); mod.u8(0x00)
+
+    if compFns.len == 0 {
+      return { ok: true, wasmBytes: mod.bytes, hex: mod.to.hex(), fnNames, byteLength: mod.bytes.len }
+    }
+
+    // 1. Type Section (id = 1)
+    typeSec = ByteBuf.new()
+    typeSec.uleb(compFns.len)
+    for i in 0..compFns.len {
+      f = compFns[i]
+      typeSec.u8(0x60) // func type
+      typeSec.uleb(f.params.len)
+      for pi in 0..f.params.len { typeSec.u8(0x7f) } // i32
+      typeSec.uleb(1)
+      typeSec.u8(0x7f) // -> i32
+    }
+    mod.section(1, typeSec.bytes)
+
+    // 2. Function Section (id = 3)
+    fnSec = ByteBuf.new()
+    fnSec.uleb(compFns.len)
+    for i in 0..compFns.len { fnSec.uleb(i) }
+    mod.section(3, fnSec.bytes)
+
+    // 3. Export Section (id = 7)
+    expSec = ByteBuf.new()
+    expSec.uleb(compFns.len)
+    for i in 0..compFns.len {
+      expSec.str.utf8(compFns[i].name)
+      expSec.u8(0x00) // func export
+      expSec.uleb(i)
+    }
+    mod.section(7, expSec.bytes)
+
+    // 4. Code Section (id = 10)
+    codeSec = ByteBuf.new()
+    codeSec.uleb(compFns.len)
+    for i in 0..compFns.len {
+      f = compFns[i]
+      locals = []
+      for pi in 0..f.params.len {
+        locals.push(f.params[pi].name)
+      }
+      collectLocalsInStmts(f.body, locals)
+      // Reserve 1 scratch local for `match` expression subjects
+      matchSlot = locals.len
+      locals.push("__match_subj")
+      extraLocals = locals.len - f.params.len
+
+      bodyBuf = ByteBuf.new()
+      if extraLocals > 0 {
+        bodyBuf.uleb(1) // 1 local declaration group
+        bodyBuf.uleb(extraLocals)
+        bodyBuf.u8(0x7f) // i32
+      } else {
+        bodyBuf.uleb(0)
+      }
+      emitStmts(bodyBuf, f.body, locals, fnNames, matchSlot)
+      // Default return 0 in case control reaches end
+      bodyBuf.u8(0x41); bodyBuf.sleb(0)
+      bodyBuf.u8(0x0b) // end function
+
+      codeSec.uleb(bodyBuf.bytes.len)
+      codeSec.append(bodyBuf.bytes)
+    }
+    mod.section(10, codeSec.bytes)
+
+    return {
+      ok: true,
+      wasmBytes: mod.bytes,
+      rawBytes: mod.to.bytes(),
+      hex: mod.to.hex(),
+      fnNames,
+      byteLength: mod.bytes.len
+    }
+  }
+
+  fn compile.source {
+    chk = checker.check.source(src)
+    if !chk.ok {
+      return {
+        ok: false,
+        diagnostics: chk.diagnostics,
+        wasmBytes: [],
+        hex: "",
+        fnNames: [],
+        byteLength: 0,
+        tokenCount: chk.tokenCount,
+        lineCount: chk.lineCount,
+        simdChunks: chk.simdChunks
+      }
+    }
+    em = build.module(chk.prog)
+    return {
+      ok: true,
+      diagnostics: chk.diagnostics,
+      wasmBytes: em.wasmBytes,
+      rawBytes: em.rawBytes,
+      hex: em.hex,
+      fnNames: em.fnNames,
+      byteLength: em.byteLength,
+      tokenCount: chk.tokenCount,
+      lineCount: chk.lineCount,
+      simdChunks: chk.simdChunks,
+      summary: chk.summary
+    }
+  }
+}

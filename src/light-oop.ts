@@ -1222,10 +1222,10 @@ export function prepareUnitModule(
     for (const v of Object.values(ex.publicConsts)) importedConstCanonSet.add(v);
   }
   const ownStructsList = Array.from(ownStructMap.values());
-  const ownEnumsList = (prog.enums ?? []).filter((e) => !importedTypeCanonSet.has(e.name) && !e.name.startsWith("__u_"));
-  const ownBitsetsList = (prog.bitsets ?? []).filter((b) => !importedTypeCanonSet.has(b.name) && !b.name.startsWith("__u_"));
-  const ownConstsList = (prog.consts ?? []).filter((c) => !importedConstCanonSet.has(c.name) && !c.name.startsWith("__u_"));
-  const ownPoliciesList = (prog.policies ?? []).filter((p) => !p.name.includes(".") && !p.name.startsWith("__u_"));
+  const ownEnumsList = (prog.enums ?? []).filter((e) => !importedTypeCanonSet.has(e.name) && !e.name.startsWith("__u_") && !e.name.includes("__"));
+  const ownBitsetsList = (prog.bitsets ?? []).filter((b) => !importedTypeCanonSet.has(b.name) && !b.name.startsWith("__u_") && !b.name.includes("__"));
+  const ownConstsList = (prog.consts ?? []).filter((c) => !importedConstCanonSet.has(c.name) && !c.name.startsWith("__u_") && !c.name.includes("__"));
+  const ownPoliciesList = (prog.policies ?? []).filter((p) => !p.name.includes(".") && !p.name.startsWith("__u_") && !p.name.includes("__"));
 
   for (const st of ownStructsList) {
     const canon = isImportedUnit ? `${pfx}__${st.name}` : st.name;
@@ -1267,6 +1267,12 @@ export function prepareUnitModule(
     policies: [...(prog.policies ?? []), ...privatePolicies],
     fns: [...prog.fns, ...privateFns],
   };
+
+  // Resolve references to imported units inside newly merged `impl { ... }` bodies (scoped to this unit)
+  if (prog.unitExports && Object.keys(prog.unitExports).length > 0) {
+    prog = expandUnitWithScopes(prog, prog.unitExports, diagnostics, unitId);
+    prog = resolveUnitExportsInProgram(prog, prog.unitExports, diagnostics, unitId);
+  }
 
   // Apply renames inside this unit's declarations & bodies
   if (typeRename.size > 0 || constRename.size > 0 || fnRename.size > 0 || policyRename.size > 0) {

@@ -1,0 +1,570 @@
+/// Verin Self-Hosted Compiler Spike: SIMD-Accelerated Lexer (`unit lexer`).
+/// Uses portable Verin native SIMD (`u8x32` + `u8x16`) for 32/16 byte-per-cycle
+/// scanning of horizontal whitespace, `//` line comments, string interiors,
+/// identifiers, and line counting, plus inline `wasm { i32.popcnt }` bit counting.
+unit lexer
+
+use ./tokens as tok
+
+interface {
+  /// Lexer cursor state encapsulated as a Light-OOP value struct.
+  struct Lexer {
+    readonly src: str
+    readonly srcLen: int
+    pos: int = 0
+    line: int = 1
+    col: int = 1
+    private scannedChunks: int = 0
+
+    /// Create a Lexer positioned at the start of `src`.
+    pure fn new(src: str): Lexer
+    /// Tokenize the entire source string into a list of `tok.Token` ending with `Eof`.
+    fn tokenize(var self): list
+    /// Number of SIMD chunks processed during tokenization.
+    pure fn get.simd.chunks(self): int
+  }
+
+  /// SIMD-accelerated horizontal whitespace scanner (32B/16B per step).
+  pure fn scan.ws(src: str, start: int): int
+  /// SIMD-accelerated scan to end-of-line (`\n`) for `//` comments (32B/16B per step).
+  pure fn scan.eol(src: str, start: int): int
+  /// SIMD-accelerated scan inside string literals for `"`, `\`, or `\n` (16B per step).
+  pure fn scan.str.stop(src: str, start: int): int
+  /// SIMD-accelerated scan over `[A-Za-z0-9_]` identifier bytes (16B per step).
+  pure fn scan.ident.end(src: str, start: int): int
+  /// SIMD newline counter using `u8x32` + `u8x16` + inline `wasm { i32.popcnt }`.
+  pure fn count.lines(src: str): int
+  /// Hardware bit-count via inline WebAssembly Anywhere (`wasm { i32.popcnt }`).
+  pure fn popcnt32(x: i32): i32
+  /// Zero-allocation SoA SIMD lexer writing token kinds/starts/lens into flat `i32[]` arrays.
+  /// Returns token count (no per-token heap structs or string slices allocated).
+  pure fn tokenize.compact(src: str): record
+}
+
+impl {
+  fn popcnt32 {
+    return wasm {
+      local.get $x
+      i32.popcnt
+    }
+  }
+
+  pure fn isIdentStart(c: int): bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+  }
+
+  pure fn isIdentCont(c: int): bool {
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+  }
+
+  pure fn isDigit(c: int): bool {
+    return c >= 48 && c <= 57
+  }
+
+  fn scan.ws {
+    n = src.len
+    i = start
+    if i + 32 <= n {
+      vSp32: u8x32 = u8x32.splat(32)
+      vTb32: u8x32 = u8x32.splat(9)
+      vCr32: u8x32 = u8x32.splat(13)
+      while i + 32 <= n {
+        v32: u8x32 = u8x32.load(src, i)
+        ws32: boolx32 = (v32 == vSp32) || (v32 == vTb32) || (v32 == vCr32)
+        if !ws32.all() {
+          bm32 = (!ws32).bitmask()
+          return i + bm32.ctz()
+        }
+        i += 32
+      }
+    }
+    if i + 16 <= n {
+      vSp: u8x16 = u8x16.splat(32)
+      vTb: u8x16 = u8x16.splat(9)
+      vCr: u8x16 = u8x16.splat(13)
+      while i + 16 <= n {
+        v16: u8x16 = u8x16.load(src, i)
+        ws16: boolx16 = (v16 == vSp) || (v16 == vTb) || (v16 == vCr)
+        if !ws16.all() {
+          bm16 = (!ws16).bitmask()
+          return i + bm16.ctz()
+        }
+        i += 16
+      }
+    }
+    while i < n {
+      c = src.byte(i)
+      if c != 32 && c != 9 && c != 13 { return i }
+      i += 1
+    }
+    return i
+  }
+
+  fn scan.eol {
+    n = src.len
+    i = start
+    if i + 32 <= n {
+      vNl32: u8x32 = u8x32.splat(10)
+      while i + 32 <= n {
+        v32: u8x32 = u8x32.load(src, i)
+        eq32: boolx32 = v32 == vNl32
+        if eq32.any() {
+          return i + eq32.bitmask().ctz()
+        }
+        i += 32
+      }
+    }
+    if i + 16 <= n {
+      vNl: u8x16 = u8x16.splat(10)
+      while i + 16 <= n {
+        v16: u8x16 = u8x16.load(src, i)
+        eq16: boolx16 = v16 == vNl
+        if eq16.any() {
+          return i + eq16.bitmask().ctz()
+        }
+        i += 16
+      }
+    }
+    while i < n {
+      if src.byte(i) == 10 { return i }
+      i += 1
+    }
+    return n
+  }
+
+  fn scan.str.stop {
+    n = src.len
+    i = start
+    if i + 16 <= n {
+      vQ: u8x16 = u8x16.splat(34)
+      vB: u8x16 = u8x16.splat(92)
+      vNl: u8x16 = u8x16.splat(10)
+      while i + 16 <= n {
+        v: u8x16 = u8x16.load(src, i)
+        hit: boolx16 = (v == vQ) || (v == vB) || (v == vNl)
+        if hit.any() {
+          return i + hit.bitmask().ctz()
+        }
+        i += 16
+      }
+    }
+    while i < n {
+      c = src.byte(i)
+      if c == 34 || c == 92 || c == 10 { return i }
+      i += 1
+    }
+    return n
+  }
+
+  fn scan.ident.end {
+    n = src.len
+    i = start
+    if i + 16 <= n {
+      vA: u8x16 = u8x16.splat(65)
+      vZ: u8x16 = u8x16.splat(90)
+      va: u8x16 = u8x16.splat(97)
+      vz: u8x16 = u8x16.splat(122)
+      v0: u8x16 = u8x16.splat(48)
+      v9: u8x16 = u8x16.splat(57)
+      vUs: u8x16 = u8x16.splat(95)
+      while i + 16 <= n {
+        v: u8x16 = u8x16.load(src, i)
+        ok: boolx16 = ((v >= vA) && (v <= vZ)) || ((v >= va) && (v <= vz)) || ((v >= v0) && (v <= v9)) || (v == vUs)
+        if !ok.all() {
+          return i + (!ok).bitmask().ctz()
+        }
+        i += 16
+      }
+    }
+    while i < n {
+      if !isIdentCont(src.byte(i)) { return i }
+      i += 1
+    }
+    return i
+  }
+
+  fn count.lines {
+    n = src.len
+    i = 0
+    lines = 1
+    if n >= 32 {
+      vNl32: u8x32 = u8x32.splat(10)
+      while i + 32 <= n {
+        v32: u8x32 = u8x32.load(src, i)
+        eq32: boolx32 = v32 == vNl32
+        bm32 = eq32.bitmask()
+        if bm32 != 0 { lines += popcnt32(bm32) }
+        i += 32
+      }
+    }
+    if i + 16 <= n {
+      vNl: u8x16 = u8x16.splat(10)
+      while i + 16 <= n {
+        v16: u8x16 = u8x16.load(src, i)
+        eq16: boolx16 = v16 == vNl
+        bm16 = eq16.bitmask()
+        if bm16 != 0 { lines += popcnt32(bm16) }
+        i += 16
+      }
+    }
+    while i < n {
+      if src.byte(i) == 10 { lines += 1 }
+      i += 1
+    }
+    return lines
+  }
+
+  fn Lexer.new {
+    return Lexer { src, srcLen: src.len, pos: 0, line: 1, col: 1, scannedChunks: 0 }
+  }
+
+  fn Lexer.get.simd.chunks {
+    return self.scannedChunks
+  }
+
+  fn Lexer.tokenize {
+    out = []
+    n = self.srcLen
+    while self.pos < n {
+      // 1. Fast 1-byte guard before SIMD horizontal whitespace skip
+      c0 = self.src.byte(self.pos)
+      if c0 == 32 || c0 == 9 || c0 == 13 {
+        wsEnd = scan.ws(self.src, self.pos + 1)
+        if wsEnd - self.pos >= 16 { self.scannedChunks += 1 }
+        self.col += wsEnd - self.pos
+        self.pos = wsEnd
+        if self.pos >= n { break }
+      }
+
+      p = self.pos
+      startLine = self.line
+      startCol = self.col
+      c = self.src.byte(p)
+      nxt = p + 1 < n ? self.src.byte(p + 1) : 0
+
+      // 2. Newline
+      if c == 10 {
+        out.push(tok.Token.new(tok.TokKind.Newline, "\n", startLine, startCol, p))
+        self.pos = p + 1
+        self.line += 1
+        self.col = 1
+        continue
+      }
+
+      // 3. Line comment `//` or doc comment `///` -> SIMD scan to EOL
+      if c == 47 && nxt == 47 {
+        eol = scan.eol(self.src, p + 2)
+        if eol - p >= 16 { self.scannedChunks += 1 }
+        self.col += eol - p
+        self.pos = eol
+        continue
+      }
+
+      // 4. Block comment `/* ... */`
+      if c == 47 && nxt == 42 {
+        i = p + 2
+        while i + 1 < n {
+          if self.src.byte(i) == 42 && self.src.byte(i + 1) == 47 {
+            i += 2
+            break
+          }
+          if self.src.byte(i) == 10 {
+            self.line += 1
+            self.col = 1
+          } else {
+            self.col += 1
+          }
+          i += 1
+        }
+        self.pos = i
+        continue
+      }
+
+      // 5. Raw block `<<<tag ... tag>>>`
+      if c == 60 && nxt == 60 && p + 2 < n && self.src.byte(p + 2) == 60 {
+        tagStart = p + 3
+        tagEnd = scan.ident.end(self.src, tagStart)
+        tag = self.src.slice(tagStart, tagEnd)
+        closeMarker = tag + ">>>"
+        bodyStart = tagEnd
+        if bodyStart < n && self.src.byte(bodyStart) == 10 {
+          bodyStart += 1
+          self.line += 1
+          self.col = 1
+        }
+        rest = self.src.slice(bodyStart, n)
+        closeRel = rest.indexOf(closeMarker)
+        if closeRel >= 0 {
+          body = rest.slice(0, closeRel)
+          // Count newlines in raw block via SIMD
+          extraLines = count.lines(body) - 1
+          self.line += extraLines
+          self.pos = bodyStart + closeRel + closeMarker.len
+          self.col = 1
+          out.push(tok.Token.new(tok.TokKind.RawBlock, body, startLine, startCol, p))
+          continue
+        }
+      }
+
+      // 6. String literal `"..."` using SIMD interior scan
+      if c == 34 {
+        i = p + 1
+        while i < n {
+          stop = scan.str.stop(self.src, i)
+          if stop - i >= 16 { self.scannedChunks += 1 }
+          i = stop
+          if i >= n { break }
+          sc = self.src.byte(i)
+          if sc == 34 {
+            i += 1
+            break
+          }
+          if sc == 92 {
+            i += 2
+            continue
+          }
+          // newline inside string
+          self.line += 1
+          self.col = 1
+          i += 1
+        }
+        raw = self.src.slice(p + 1, i > p + 1 ? i - 1 : p + 1)
+        out.push(tok.Token.new(tok.TokKind.StrLit, raw, startLine, startCol, p))
+        self.col += i - p
+        self.pos = i
+        continue
+      }
+
+      // 7. Identifier or Keyword -> SIMD identifier scan
+      if isIdentStart(c) {
+        end = scan.ident.end(self.src, p + 1)
+        if end - p >= 16 { self.scannedChunks += 1 }
+        word = self.src.slice(p, end)
+        kind = tok.classify.keyword(word)
+        out.push(tok.Token.new(kind, word, startLine, startCol, p))
+        self.col += end - p
+        self.pos = end
+        continue
+      }
+
+      // 8. Number literal (hex 0x..., binary 0b..., int, or float with underscores)
+      if isDigit(c) {
+        i = p + 1
+        isFloat = false
+        if c == 48 && (nxt == 120 || nxt == 88) {
+          i = p + 2
+          while i < n {
+            hc = self.src.byte(i)
+            if isDigit(hc) || (hc >= 65 && hc <= 70) || (hc >= 97 && hc <= 102) || hc == 95 {
+              i += 1
+            } else {
+              break
+            }
+          }
+        } else if c == 48 && (nxt == 98 || nxt == 66) {
+          i = p + 2
+          while i < n {
+            bc = self.src.byte(i)
+            if bc == 48 || bc == 49 || bc == 95 { i += 1 } else { break }
+          }
+        } else {
+          while i < n {
+            dc = self.src.byte(i)
+            if isDigit(dc) || dc == 95 {
+              i += 1
+            } else if dc == 46 && !isFloat && i + 1 < n && isDigit(self.src.byte(i + 1)) {
+              isFloat = true
+              i += 1
+            } else {
+              break
+            }
+          }
+        }
+        txt = self.src.slice(p, i)
+        kind = isFloat ? tok.TokKind.FloatLit : tok.TokKind.IntLit
+        out.push(tok.Token.new(kind, txt, startLine, startCol, p))
+        self.col += i - p
+        self.pos = i
+        continue
+      }
+
+      // 9. Multi-char operators (`..=`, `->`, `=>`, `..`, `==`, `!=`, `<=`, `>=`, `&&`, `||`, `+=`, `-=`)
+      if c == 46 && nxt == 46 && p + 2 < n && self.src.byte(p + 2) == 61 {
+        out.push(tok.Token.new(tok.TokKind.DotDotEq, "..=", startLine, startCol, p))
+        self.pos = p + 3
+        self.col += 3
+        continue
+      }
+      if c == 45 && nxt == 62 {
+        out.push(tok.Token.new(tok.TokKind.Arrow, "->", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 61 && nxt == 62 {
+        out.push(tok.Token.new(tok.TokKind.FatArrow, "=>", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 46 && nxt == 46 {
+        out.push(tok.Token.new(tok.TokKind.DotDot, "..", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 61 && nxt == 61 {
+        out.push(tok.Token.new(tok.TokKind.EqEq, "==", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 33 && nxt == 61 {
+        out.push(tok.Token.new(tok.TokKind.BangEq, "!=", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 60 && nxt == 61 {
+        out.push(tok.Token.new(tok.TokKind.LtEq, "<=", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 62 && nxt == 61 {
+        out.push(tok.Token.new(tok.TokKind.GtEq, ">=", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 38 && nxt == 38 {
+        out.push(tok.Token.new(tok.TokKind.AndAnd, "&&", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 124 && nxt == 124 {
+        out.push(tok.Token.new(tok.TokKind.OrOr, "||", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 43 && nxt == 61 {
+        out.push(tok.Token.new(tok.TokKind.PlusEq, "+=", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 45 && nxt == 61 {
+        out.push(tok.Token.new(tok.TokKind.MinusEq, "-=", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+
+      // 10. Single-char punctuation & operators via comma match
+      single = match c {
+        61 => tok.TokKind.Eq
+        43 => tok.TokKind.Plus
+        45 => tok.TokKind.Minus
+        42 => tok.TokKind.Star
+        47 => tok.TokKind.Slash
+        37 => tok.TokKind.Percent
+        60 => tok.TokKind.Lt
+        62 => tok.TokKind.Gt
+        33 => tok.TokKind.Bang
+        124 => tok.TokKind.Pipe
+        63 => tok.TokKind.Question
+        40 => tok.TokKind.LParen
+        41 => tok.TokKind.RParen
+        123 => tok.TokKind.LBrace
+        125 => tok.TokKind.RBrace
+        91 => tok.TokKind.LBracket
+        93 => tok.TokKind.RBracket
+        44 => tok.TokKind.Comma
+        58 => tok.TokKind.Colon
+        59 => tok.TokKind.Semi
+        46 => tok.TokKind.Dot
+        _ => tok.TokKind.Ident
+      }
+      out.push(tok.Token.new(single, self.src.slice(p, p + 1), startLine, startCol, p))
+      self.pos = p + 1
+      self.col += 1
+    }
+    out.push(tok.Token.new(tok.TokKind.Eof, "", self.line, self.col, n))
+    return out
+  }
+
+  fn tokenize.compact {
+    n = src.len
+    cap = n + 2
+    kinds = i32[cap]
+    starts = i32[cap]
+    lens = i32[cap]
+    count = 0
+    pos = 0
+    lines = 1
+    while pos < n {
+      c = src.byte(pos)
+      if c == 32 || c == 9 || c == 13 {
+        pos = scan.ws(src, pos + 1)
+        continue
+      }
+      if c == 10 {
+        kinds[count] = 82
+        starts[count] = pos
+        lens[count] = 1
+        count += 1
+        pos += 1
+        lines += 1
+        continue
+      }
+      nxt = pos + 1 < n ? src.byte(pos + 1) : 0
+      if c == 47 && nxt == 47 {
+        pos = scan.eol(src, pos + 2)
+        continue
+      }
+      if c == 34 {
+        i = pos + 1
+        while i < n {
+          i = scan.str.stop(src, i)
+          if i >= n { break }
+          sc = src.byte(i)
+          if sc == 34 { i += 1; break }
+          if sc == 92 { i += 2; continue }
+          lines += 1
+          i += 1
+        }
+        kinds[count] = 47
+        starts[count] = pos
+        lens[count] = i - pos
+        count += 1
+        pos = i
+        continue
+      }
+      if isIdentStart(c) {
+        end = scan.ident.end(src, pos + 1)
+        kinds[count] = 44
+        starts[count] = pos
+        lens[count] = end - pos
+        count += 1
+        pos = end
+        continue
+      }
+      if isDigit(c) {
+        i = pos + 1
+        while i < n {
+          dc = src.byte(i)
+          if isDigit(dc) || dc == 95 || dc == 120 || dc == 88 || (dc >= 97 && dc <= 102) || (dc >= 65 && dc <= 70) {
+            i += 1
+          } else {
+            break
+          }
+        }
+        kinds[count] = 45
+        starts[count] = pos
+        lens[count] = i - pos
+        count += 1
+        pos = i
+        continue
+      }
+      // 2-char operators
+      if (c == 45 && nxt == 62) || (c == 61 && nxt == 62) || (c == 46 && nxt == 46) || (c == 61 && nxt == 61) || (c == 33 && nxt == 61) || (c == 60 && nxt == 61) || (c == 62 && nxt == 61) || (c == 38 && nxt == 38) || (c == 124 && nxt == 124) || (c == 43 && nxt == 61) || (c == 45 && nxt == 61) {
+        kinds[count] = 50
+        starts[count] = pos
+        lens[count] = 2
+        count += 1
+        pos += 2
+        continue
+      }
+      kinds[count] = c
+      starts[count] = pos
+      lens[count] = 1
+      count += 1
+      pos += 1
+    }
+    kinds[count] = 83
+    starts[count] = n
+    lens[count] = 0
+    count += 1
+    return { count, lines }
+  }
+}

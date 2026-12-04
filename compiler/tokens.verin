@@ -1,0 +1,300 @@
+/// Verin Self-Hosted Compiler Spike: Token Types & Keyword Classifier (`unit tokens`).
+/// Uses Light-OOP `unit` + `interface`/`impl`, `readonly` struct fields, value methods,
+/// algebraic `enum`, and exhaustive comma `match`.
+unit tokens
+
+interface {
+  /// Token kinds covering Verin 0.9.1 syntax.
+  enum TokKind {
+    // Keywords
+    KwUse,
+    KwAs,
+    KwUnit,
+    KwInterface,
+    KwImpl,
+    KwStruct,
+    KwEnum,
+    KwFn,
+    KwPure,
+    KwVar,
+    KwConst,
+    KwReadonly,
+    KwPrivate,
+    KwReturn,
+    KwIf,
+    KwElse,
+    KwWhile,
+    KwFor,
+    KwIn,
+    KwMatch,
+    KwState,
+    KwInitial,
+    KwFinal,
+    KwEntry,
+    KwExit,
+    KwOn,
+    KwWhen,
+    KwHistory,
+    KwRaise,
+    KwEmit,
+    KwView,
+    KwInvariant,
+    KwEventually,
+    KwGrammar,
+    KwPolicy,
+    KwUnder,
+    KwTest,
+    KwAssert,
+    KwTrue,
+    KwFalse,
+    KwNull,
+    KwWasm,
+    KwUnsafe,
+    KwTarget,
+
+    // Literals & Identifiers
+    Ident,
+    IntLit,
+    FloatLit,
+    StrLit,
+    RawBlock,
+
+    // Multi-char Operators
+    Arrow,
+    FatArrow,
+    DotDot,
+    DotDotEq,
+    EqEq,
+    BangEq,
+    LtEq,
+    GtEq,
+    AndAnd,
+    OrOr,
+    PlusEq,
+    MinusEq,
+
+    // Single-char Operators & Punctuation
+    Eq,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Lt,
+    Gt,
+    Bang,
+    Pipe,
+    Question,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Colon,
+    Semi,
+    Dot,
+    Newline,
+    Eof
+  }
+
+  /// Immutable lexical token with 1-based source coordinates.
+  struct Token {
+    readonly kind: TokKind
+    readonly text: str
+    readonly line: int
+    readonly col: int
+    readonly pos: int
+
+    /// Construct a Token.
+    pure fn new(kind: TokKind, text: str, line: int, col: int, pos: int): Token
+    /// True if this token is a language keyword.
+    pure fn is.keyword(self): bool
+    /// True if this token is a binary arithmetic/comparison operator.
+    pure fn is.binop(self): bool
+    /// Human-readable token tag name.
+    pure fn kind.name(self): str
+  }
+
+  /// Classify an identifier string into a keyword `TokKind` or `TokKind.Ident`.
+  pure fn classify.keyword(word: str): TokKind
+
+  /// Integer precedence for binary operators (0 if not a binary operator).
+  pure fn binop.prec(kind: TokKind): int
+}
+
+impl {
+  fn Token.new {
+    return Token { kind, text, line, col, pos }
+  }
+
+  fn Token.is.keyword {
+    return match self.kind {
+      TokKind.KwUse, TokKind.KwAs, TokKind.KwUnit, TokKind.KwInterface, TokKind.KwImpl, TokKind.KwStruct, TokKind.KwEnum,
+      TokKind.KwFn, TokKind.KwPure, TokKind.KwVar, TokKind.KwConst, TokKind.KwReadonly, TokKind.KwPrivate,
+      TokKind.KwReturn, TokKind.KwIf, TokKind.KwElse, TokKind.KwWhile, TokKind.KwFor, TokKind.KwIn, TokKind.KwMatch,
+      TokKind.KwState, TokKind.KwInitial, TokKind.KwFinal, TokKind.KwEntry, TokKind.KwExit, TokKind.KwOn, TokKind.KwWhen,
+      TokKind.KwHistory, TokKind.KwRaise, TokKind.KwEmit, TokKind.KwView, TokKind.KwInvariant, TokKind.KwEventually,
+      TokKind.KwGrammar, TokKind.KwPolicy, TokKind.KwUnder, TokKind.KwTest, TokKind.KwAssert,
+      TokKind.KwTrue, TokKind.KwFalse, TokKind.KwNull, TokKind.KwWasm, TokKind.KwUnsafe, TokKind.KwTarget => true
+      _ => false
+    }
+  }
+
+  fn Token.is.binop {
+    return binop.prec(self.kind) > 0
+  }
+
+  fn Token.kind.name {
+    return match self.kind {
+      TokKind.KwUse => "use"
+      TokKind.KwAs => "as"
+      TokKind.KwUnit => "unit"
+      TokKind.KwInterface => "interface"
+      TokKind.KwImpl => "impl"
+      TokKind.KwStruct => "struct"
+      TokKind.KwEnum => "enum"
+      TokKind.KwFn => "fn"
+      TokKind.KwPure => "pure"
+      TokKind.KwVar => "var"
+      TokKind.KwConst => "const"
+      TokKind.KwReadonly => "readonly"
+      TokKind.KwPrivate => "private"
+      TokKind.KwReturn => "return"
+      TokKind.KwIf => "if"
+      TokKind.KwElse => "else"
+      TokKind.KwWhile => "while"
+      TokKind.KwFor => "for"
+      TokKind.KwIn => "in"
+      TokKind.KwMatch => "match"
+      TokKind.KwState => "state"
+      TokKind.KwInitial => "initial"
+      TokKind.KwFinal => "final"
+      TokKind.KwEntry => "entry"
+      TokKind.KwExit => "exit"
+      TokKind.KwOn => "on"
+      TokKind.KwWhen => "when"
+      TokKind.KwHistory => "history"
+      TokKind.KwRaise => "raise"
+      TokKind.KwEmit => "emit"
+      TokKind.KwView => "view"
+      TokKind.KwInvariant => "invariant"
+      TokKind.KwEventually => "eventually"
+      TokKind.KwGrammar => "grammar"
+      TokKind.KwPolicy => "policy"
+      TokKind.KwUnder => "under"
+      TokKind.KwTest => "test"
+      TokKind.KwAssert => "assert"
+      TokKind.KwTrue => "true"
+      TokKind.KwFalse => "false"
+      TokKind.KwNull => "null"
+      TokKind.KwWasm => "wasm"
+      TokKind.KwUnsafe => "unsafe"
+      TokKind.KwTarget => "target"
+      TokKind.Ident => "Ident"
+      TokKind.IntLit => "Int"
+      TokKind.FloatLit => "Float"
+      TokKind.StrLit => "Str"
+      TokKind.RawBlock => "RawBlock"
+      TokKind.Arrow => "->"
+      TokKind.FatArrow => "=>"
+      TokKind.DotDot => ".."
+      TokKind.DotDotEq => "..="
+      TokKind.EqEq => "=="
+      TokKind.BangEq => "!="
+      TokKind.LtEq => "<="
+      TokKind.GtEq => ">="
+      TokKind.AndAnd => "&&"
+      TokKind.OrOr => "||"
+      TokKind.PlusEq => "+="
+      TokKind.MinusEq => "-="
+      TokKind.Eq => "="
+      TokKind.Plus => "+"
+      TokKind.Minus => "-"
+      TokKind.Star => "*"
+      TokKind.Slash => "/"
+      TokKind.Percent => "%"
+      TokKind.Lt => "<"
+      TokKind.Gt => ">"
+      TokKind.Bang => "!"
+      TokKind.Pipe => "|"
+      TokKind.Question => "?"
+      TokKind.LParen => "("
+      TokKind.RParen => ")"
+      TokKind.LBrace => "{"
+      TokKind.RBrace => "}"
+      TokKind.LBracket => "["
+      TokKind.RBracket => "]"
+      TokKind.Comma => ","
+      TokKind.Colon => ":"
+      TokKind.Semi => ";"
+      TokKind.Dot => "."
+      TokKind.Newline => "NL"
+      TokKind.Eof => "EOF"
+    }
+  }
+
+  fn classify.keyword {
+    return match word {
+      "use" => TokKind.KwUse
+      "as" => TokKind.KwAs
+      "unit" => TokKind.KwUnit
+      "interface" => TokKind.KwInterface
+      "impl" => TokKind.KwImpl
+      "struct" => TokKind.KwStruct
+      "enum" => TokKind.KwEnum
+      "fn" => TokKind.KwFn
+      "pure" => TokKind.KwPure
+      "var" => TokKind.KwVar
+      "const" => TokKind.KwConst
+      "readonly" => TokKind.KwReadonly
+      "private" => TokKind.KwPrivate
+      "return" => TokKind.KwReturn
+      "if" => TokKind.KwIf
+      "else" => TokKind.KwElse
+      "while" => TokKind.KwWhile
+      "for" => TokKind.KwFor
+      "in" => TokKind.KwIn
+      "match" => TokKind.KwMatch
+      "state" => TokKind.KwState
+      "initial" => TokKind.KwInitial
+      "final" => TokKind.KwFinal
+      "entry" => TokKind.KwEntry
+      "exit" => TokKind.KwExit
+      "on" => TokKind.KwOn
+      "when" => TokKind.KwWhen
+      "history" => TokKind.KwHistory
+      "raise" => TokKind.KwRaise
+      "emit" => TokKind.KwEmit
+      "view" => TokKind.KwView
+      "invariant" => TokKind.KwInvariant
+      "eventually" => TokKind.KwEventually
+      "grammar" => TokKind.KwGrammar
+      "policy" => TokKind.KwPolicy
+      "under" => TokKind.KwUnder
+      "test" => TokKind.KwTest
+      "assert" => TokKind.KwAssert
+      "true" => TokKind.KwTrue
+      "false" => TokKind.KwFalse
+      "null" => TokKind.KwNull
+      "wasm" => TokKind.KwWasm
+      "unsafe" => TokKind.KwUnsafe
+      "target" => TokKind.KwTarget
+      _ => TokKind.Ident
+    }
+  }
+
+  fn binop.prec {
+    return match kind {
+      TokKind.Pipe => 1
+      TokKind.OrOr => 2
+      TokKind.AndAnd => 3
+      TokKind.EqEq, TokKind.BangEq => 4
+      TokKind.Lt, TokKind.LtEq, TokKind.Gt, TokKind.GtEq => 5
+      TokKind.Plus, TokKind.Minus => 6
+      TokKind.Star, TokKind.Slash, TokKind.Percent => 7
+      _ => 0
+    }
+  }
+}
