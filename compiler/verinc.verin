@@ -181,7 +181,7 @@ fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDir
   return 0
 }
 
-parsed = os.args() | parse(VerincCli)
+parsed = os.args() |> parse(VerincCli)
 
 if parsed.help {
   pty.writeln(parsed.helpText)

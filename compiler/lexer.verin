@@ -407,12 +407,36 @@ impl {
         continue
       }
 
-      // 9. Multi-char operators (`..=`, `->`, `=>`, `..`, `==`, `!=`, `<=`, `>=`, `&&`, `||`, `+=`, `-=`)
+      // 9. Multi-char operators (`..=`, `==>`, `>>>`, `|>`, `<<`, `>>`, `->`, `=>`, `..`, `==`, `!=`, `<=`, `>=`, `&&`, `||`, `+=`, `-=`)
       if c == 46 && nxt == 46 && p + 2 < n && self.src.byte(p + 2) == 61 {
         out.push(tok.Token.new(tok.TokKind.DotDotEq, "..=", startLine, startCol, p))
         self.pos = p + 3
         self.col += 3
         continue
+      }
+      if c == 61 && nxt == 61 && p + 2 < n && self.src.byte(p + 2) == 62 {
+        out.push(tok.Token.new(tok.TokKind.FlowFeed, "==>", startLine, startCol, p))
+        self.pos = p + 3
+        self.col += 3
+        continue
+      }
+      if c == 62 && nxt == 62 && p + 2 < n && self.src.byte(p + 2) == 62 {
+        out.push(tok.Token.new(tok.TokKind.ShrU, ">>>", startLine, startCol, p))
+        self.pos = p + 3
+        self.col += 3
+        continue
+      }
+      if c == 124 && nxt == 62 {
+        out.push(tok.Token.new(tok.TokKind.PipeGt, "|>", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 60 && nxt == 60 {
+        out.push(tok.Token.new(tok.TokKind.Shl, "<<", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 62 && nxt == 62 {
+        out.push(tok.Token.new(tok.TokKind.Shr, ">>", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
       }
       if c == 45 && nxt == 62 {
         out.push(tok.Token.new(tok.TokKind.Arrow, "->", startLine, startCol, p))
@@ -471,6 +495,9 @@ impl {
         62 => tok.TokKind.Gt
         33 => tok.TokKind.Bang
         124 => tok.TokKind.Pipe
+        38 => tok.TokKind.Amp
+        94 => tok.TokKind.Caret
+        126 => tok.TokKind.Tilde
         63 => tok.TokKind.Question
         40 => tok.TokKind.LParen
         41 => tok.TokKind.RParen
@@ -565,8 +592,17 @@ impl {
         pos = i
         continue
       }
+      // 3-char operators (`==>`, `>>>`, `..=`)
+      if (c == 61 && nxt == 61 && pos + 2 < n && src.byte(pos + 2) == 62) || (c == 62 && nxt == 62 && pos + 2 < n && src.byte(pos + 2) == 62) || (c == 46 && nxt == 46 && pos + 2 < n && src.byte(pos + 2) == 61) {
+        kinds[count] = 51
+        starts[count] = pos
+        lens[count] = 3
+        count += 1
+        pos += 3
+        continue
+      }
       // 2-char operators
-      if (c == 45 && nxt == 62) || (c == 61 && nxt == 62) || (c == 46 && nxt == 46) || (c == 61 && nxt == 61) || (c == 33 && nxt == 61) || (c == 60 && nxt == 61) || (c == 62 && nxt == 61) || (c == 38 && nxt == 38) || (c == 124 && nxt == 124) || (c == 43 && nxt == 61) || (c == 45 && nxt == 61) {
+      if (c == 124 && nxt == 62) || (c == 60 && nxt == 60) || (c == 62 && nxt == 62) || (c == 45 && nxt == 62) || (c == 61 && nxt == 62) || (c == 46 && nxt == 46) || (c == 61 && nxt == 61) || (c == 33 && nxt == 61) || (c == 60 && nxt == 61) || (c == 62 && nxt == 61) || (c == 38 && nxt == 38) || (c == 124 && nxt == 124) || (c == 43 && nxt == 61) || (c == 45 && nxt == 61) {
         kinds[count] = 50
         starts[count] = pos
         lens[count] = 2

@@ -1159,12 +1159,23 @@ impl {
         emitLine(f, "  " + r + " = call i32 @llvm.ctlz.i32(i32 " + a32 + ", i1 false)")
         return emitI32Box(r, f)
       }
+      if pr == "not" && e.args.len == 0 {
+        a32 = emitI32Unbox(recv, f)
+        r = freshReg(f)
+        emitLine(f, "  " + r + " = xor i32 " + a32 + ", -1")
+        return emitU32Box(r, f)
+      }
       if (pr == "and" || pr == "or" || pr == "xor" || pr == "shl" || pr == "shr") && e.args.len >= 1 {
         a32 = emitI32Unbox(recv, f)
         b32 = emitI32Unbox(emitExpr(e.args[0], f, m), f)
+        rhs = b32
+        if pr == "shl" || pr == "shr" {
+          rhs = freshReg(f)
+          emitLine(f, "  " + rhs + " = and i32 " + b32 + ", 31")
+        }
         llOp = pr == "shr" ? "ashr" : pr
         r = freshReg(f)
-        emitLine(f, "  " + r + " = " + llOp + " i32 " + a32 + ", " + b32)
+        emitLine(f, "  " + r + " = " + llOp + " i32 " + a32 + ", " + rhs)
         if pr == "shr" { return emitI32Box(r, f) }
         return emitU32Box(r, f)
       }

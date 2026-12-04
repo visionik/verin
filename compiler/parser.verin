@@ -377,11 +377,11 @@ impl {
           p.pos += 1
           pats.push({ isWildcard: true, isRange: false, inclusive: false, expr: ast.expr.ident("_", pt.line), endExpr: null })
         } else {
-          pe = parseExpr(p, 2)
+          pe = parseExpr(p, 6)
           if curTok(p).kind == tok.TokKind.DotDotEq || curTok(p).kind == tok.TokKind.DotDot {
             incl = curTok(p).kind == tok.TokKind.DotDotEq
             p.pos += 1
-            peEnd = parseExpr(p, 2)
+            peEnd = parseExpr(p, 6)
             pats.push({ isWildcard: false, isRange: true, inclusive: incl, expr: pe, endExpr: peEnd })
           } else {
             pats.push({ isWildcard: false, isRange: false, inclusive: false, expr: pe, endExpr: null })
@@ -416,6 +416,11 @@ impl {
       p.pos += 1
       operand = parseUnary(p)
       return ast.expr.unary(t.text, operand, t.line)
+    }
+    if t.kind == tok.TokKind.Tilde {
+      p.pos += 1
+      operand = parseUnary(p)
+      return ast.expr.call(ast.expr.prop(operand, "not", t.line), [], [], t.line)
     }
     node = parsePrimary(p)
     // Postfix loop: calls `(...)`, property `.foo`, index `[i]`
@@ -469,6 +474,16 @@ impl {
   fn parseExpr(var p: Parser, minPrec: int): record {
     left = parseUnary(p)
     while p.pos < p.count {
+      // Allow multi-line `|>` pipeline continuation
+      if minPrec <= 1 && curTok(p).kind == tok.TokKind.Newline {
+        pPos = p.pos
+        while pPos < p.count && p.tokens[pPos].kind == tok.TokKind.Newline {
+          pPos += 1
+        }
+        if pPos < p.count && p.tokens[pPos].kind == tok.TokKind.PipeGt {
+          p.pos = pPos
+        }
+      }
       opTok = curTok(p)
       prec = tok.binop.prec(opTok.kind)
       if prec == 0 && opTok.kind == tok.TokKind.Ident && opTok.text == "is" {
@@ -478,8 +493,20 @@ impl {
       p.pos += 1
       skipNewlines(p)
       right = parseExpr(p, prec + 1)
-      if opTok.kind == tok.TokKind.Pipe {
+      if opTok.kind == tok.TokKind.PipeGt {
         left = ast.expr.pipe(left, right, opTok.line)
+      } else if opTok.kind == tok.TokKind.Pipe {
+        left = ast.expr.call(ast.expr.prop(left, "or", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Caret {
+        left = ast.expr.call(ast.expr.prop(left, "xor", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Amp {
+        left = ast.expr.call(ast.expr.prop(left, "and", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Shl {
+        left = ast.expr.call(ast.expr.prop(left, "shl", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.Shr {
+        left = ast.expr.call(ast.expr.prop(left, "shr", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.ShrU {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "shr", opTok.line), "u", opTok.line), [right], [], opTok.line)
       } else {
         left = ast.expr.binary(opTok.text, left, right, opTok.line)
       }

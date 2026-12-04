@@ -64,6 +64,11 @@ interface {
     // Multi-char Operators
     Arrow,
     FatArrow,
+    FlowFeed,
+    PipeGt,
+    Shl,
+    Shr,
+    ShrU,
     DotDot,
     DotDotEq,
     EqEq,
@@ -86,6 +91,9 @@ interface {
     Gt,
     Bang,
     Pipe,
+    Amp,
+    Caret,
+    Tilde,
     Question,
     LParen,
     RParen,
@@ -203,6 +211,11 @@ impl {
       TokKind.RawBlock => "RawBlock"
       TokKind.Arrow => "->"
       TokKind.FatArrow => "=>"
+      TokKind.FlowFeed => "==>"
+      TokKind.PipeGt => "|>"
+      TokKind.Shl => "<<"
+      TokKind.Shr => ">>"
+      TokKind.ShrU => ">>>"
       TokKind.DotDot => ".."
       TokKind.DotDotEq => "..="
       TokKind.EqEq => "=="
@@ -223,6 +236,9 @@ impl {
       TokKind.Gt => ">"
       TokKind.Bang => "!"
       TokKind.Pipe => "|"
+      TokKind.Amp => "&"
+      TokKind.Caret => "^"
+      TokKind.Tilde => "~"
       TokKind.Question => "?"
       TokKind.LParen => "("
       TokKind.RParen => ")"
@@ -293,13 +309,16 @@ impl {
 
   fn binop.prec {
     return match kind {
-      TokKind.Pipe => 1
+      TokKind.PipeGt => 1
       TokKind.OrOr => 2
       TokKind.AndAnd => 3
-      TokKind.EqEq, TokKind.BangEq => 4
-      TokKind.Lt, TokKind.LtEq, TokKind.Gt, TokKind.GtEq => 5
-      TokKind.Plus, TokKind.Minus => 6
-      TokKind.Star, TokKind.Slash, TokKind.Percent => 7
+      TokKind.EqEq, TokKind.BangEq, TokKind.Lt, TokKind.LtEq, TokKind.Gt, TokKind.GtEq => 4
+      TokKind.Pipe => 5
+      TokKind.Caret => 6
+      TokKind.Amp => 7
+      TokKind.Shl, TokKind.Shr, TokKind.ShrU => 8
+      TokKind.Plus, TokKind.Minus => 9
+      TokKind.Star, TokKind.Slash, TokKind.Percent => 10
       _ => 0
     }
   }
