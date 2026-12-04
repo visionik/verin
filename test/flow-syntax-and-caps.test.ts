@@ -40,10 +40,10 @@ machine HttpWorker {
 flow ReleaseSystem {
   supervise { strategy: oneForOne, maxRestarts: 3, window: 5m, onEscalate: halt }
 
-  ci       = TestRunner()     with { sh: sh.allow(["npm"]), fs: fs.readonly("src/**") }
-  deployer = ProdDeploy()     with { web: web.allow(["https://deploy.acme.dev/**"]) }
+  ci       = TestRunner()     under caps(sh: sh.allow(["npm"]), fs: fs.readonly("src/**"))
+  deployer = ProdDeploy()     under caps(web: web.allow(["https://deploy.acme.dev/**"]))
   workers  = HttpWorker() * auto
-             with { net: net.listen("0.0.0.0:8080"), fs: fs.readonly("dist/**") }
+             under caps(net: net.listen("0.0.0.0:8080"), fs: fs.readonly("dist/**"))
 
   ci.artifact feeds   deployer.build : FastPipe
   ci.metrics  informs deployer.build : FastPipe under OverrideChan
@@ -119,7 +119,7 @@ machine Runner {
 }
 
 flow Guarded {
-  ci = Runner() with { sh: sh.allow(["npm"]), fs: fs.readonly("src/**") }
+  ci = Runner() under caps(sh: sh.allow(["npm"]), fs: fs.readonly("src/**"))
 }
 `;
 
@@ -147,7 +147,7 @@ flow Guarded {
     });
     assert.throws(
       () => rDenySh.send("ci", { name: "runDenied", args: [] }),
-      /Capability denied: shell command 'curl' blocked by 'with \{ sh: sh\.allow\(\.\.\.\) \}'/,
+      /Capability denied: shell command 'curl' blocked by 'under caps\(sh: sh\.allow\(\.\.\.\)\)'/,
     );
 
     // Allowed fs.read inside src/** succeeds
@@ -159,7 +159,7 @@ flow Guarded {
     const rReadDeny = new FlowRunner(checked.program, undefined, { cwd: dir });
     assert.throws(
       () => rReadDeny.send("ci", { name: "readDenied", args: [] }),
-      /Capability denied: path 'secret\.txt' blocked by 'with \{ fs: fs\.readonly\(\.\.\.\) \}'/,
+      /Capability denied: path 'secret\.txt' blocked by 'under caps\(fs: fs\.readonly\(\.\.\.\)\)'/,
     );
 
     // Disallowed fs.write inside src/** fails because fs.readonly enforces ro mode
@@ -177,14 +177,14 @@ test("3. Issue #19 Phase 1: checker rejects malformed with { ... } attenuation a
   const badSrc = `
 machine M { state s { on go() -> done } final state done }
 flow F {
-  a = M() with { sh: sh.bogus("x"), nope: nope.allow("y") }
+  a = M() under caps(sh: sh.bogus("x"), nope: nope.allow("y"))
   a.out feeds a.go : MissingEdge
 }
 `;
   const checked = check(parse(badSrc));
   const msgs = checked.diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
-  assert.ok(msgs.some((m) => m.includes("Unsupported 'with' capability attenuation 'sh.bogus'")), msgs.join("\n"));
-  assert.ok(msgs.some((m) => m.includes("Unsupported 'with' capability attenuation 'nope.allow'")), msgs.join("\n"));
+  assert.ok(msgs.some((m) => m.includes("Unsupported 'under caps(...)' capability attenuation 'sh.bogus'")), msgs.join("\n"));
+  assert.ok(msgs.some((m) => m.includes("Unsupported 'under caps(...)' capability attenuation 'nope.allow'")), msgs.join("\n"));
   assert.ok(msgs.some((m) => m.includes("Unknown edge type 'MissingEdge'")), msgs.join("\n"));
 });
 

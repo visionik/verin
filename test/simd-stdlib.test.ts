@@ -135,7 +135,7 @@ use unsafe.wasm
 
 fn v6CidrMatch(ip: bytes, net: bytes, mask: bytes): i32 {
   match target {
-    wasm.simd | llvm => unsafe wasm {
+    wasm.simd, llvm => unsafe wasm {
       local.get $ip.ptr
       v128.load
       local.get $mask.ptr
@@ -152,7 +152,7 @@ fn v6CidrMatch(ip: bytes, net: bytes, mask: bytes): i32 {
 
 fn swizzleSum4(src: bytes, idx: bytes): i32 {
   match target {
-    wasm.simd | llvm => unsafe wasm {
+    wasm.simd, llvm => unsafe wasm {
       (local $sw v128)
       local.get $src.ptr
       v128.load

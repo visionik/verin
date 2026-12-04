@@ -445,7 +445,15 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "bytes.xxhash32": { mod: "checksum", fn: "xxhash32", minArgs: 1, maxArgs: 2 },
   "bytes.xxhash64": { mod: "checksum", fn: "xxhash64", minArgs: 1, maxArgs: 2 },
 
-  // Tier 1c: packages/std/str.verin
+  // Tier 1c: packages/std/str.verin (canonical dot-hierarchical lowercase + legacy camelCase)
+  "str.is.ascii": { mod: "str", fn: "isAscii", minArgs: 1, maxArgs: 1 },
+  "str.is.blank": { mod: "str", fn: "isBlank", minArgs: 1, maxArgs: 1 },
+  "str.is.int": { mod: "str", fn: "isInt", minArgs: 1, maxArgs: 1 },
+  "str.eq.nocase": { mod: "str", fn: "eqNocase", minArgs: 2, maxArgs: 2 },
+  "str.trim.start": { mod: "str", fn: "trimStart", minArgs: 1, maxArgs: 1 },
+  "str.trim.end": { mod: "str", fn: "trimEnd", minArgs: 1, maxArgs: 1 },
+  "str.strip.prefix": { mod: "str", fn: "stripPrefix", minArgs: 2, maxArgs: 2 },
+  "str.strip.suffix": { mod: "str", fn: "stripSuffix", minArgs: 2, maxArgs: 2 },
   "str.isAscii": { mod: "str", fn: "isAscii", minArgs: 1, maxArgs: 1 },
   "str.isBlank": { mod: "str", fn: "isBlank", minArgs: 1, maxArgs: 1 },
   "str.isInt": { mod: "str", fn: "isInt", minArgs: 1, maxArgs: 1 },

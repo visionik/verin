@@ -378,8 +378,9 @@ export function check(rawProgram: Program): CheckedProgram {
     let maxBytes = fr.maxBytes;
     if (fr.policyRef) {
       const resolved = policyTable.resolveRefAs(fr.policyRef, "frame");
-      if (resolved?.args.max_bytes && resolved.args.max_bytes.value.kind === "int") {
-        maxBytes = resolved.args.max_bytes.value.value;
+      const mb = resolved?.args.maxBytes ?? resolved?.args.max_bytes;
+      if (mb && mb.value.kind === "int") {
+        maxBytes = mb.value.value;
       }
     }
     symbols.defs.push({
@@ -396,8 +397,9 @@ export function check(rawProgram: Program): CheckedProgram {
     let maxBytes = gr.maxBytes;
     if (gr.policyRef) {
       const resolved = policyTable.resolveRefAs(gr.policyRef, "grammar");
-      if (resolved?.args.max_bytes && resolved.args.max_bytes.value.kind === "int") {
-        maxBytes = resolved.args.max_bytes.value.value;
+      const mb = resolved?.args.maxBytes ?? resolved?.args.max_bytes;
+      if (mb && mb.value.kind === "int") {
+        maxBytes = mb.value.value;
       }
     }
     symbols.defs.push({
@@ -1623,8 +1625,8 @@ export function check(rawProgram: Program): CheckedProgram {
   const KNOWN_BARE_BUILTINS = new Set([
     "int", "float", "num", "str", "bool", "len", "keys", "values", "entries", "type_of",
     "in", "inState", "in_state", "bytes", "Cursor", "bitset", "map", "lru", "range",
-    "ok", "fail", "err", "min", "max", "abs", "floor", "ceil", "round", "print", "log",
-    "assert", "format", "sorted", "reversed", "sum", "any", "all", "zip", "enumerate",
+    "ok", "fail", "min", "max", "abs", "floor", "ceil", "round", "log",
+    "assert", "sum", "any", "all",
     "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64",
   ]);
   const PIPE_CALLABLE_VERBS = new Set(["map", "where", "find", "count", "takeWhile", "unique", "uniq", "par", "parallel"]);
@@ -3555,7 +3557,7 @@ export function lowerNodeCapAttenuation(
     } else {
       diagnostics.push({
         severity: "error",
-        message: `Unsupported 'with' capability attenuation '${ns}.${fn}' on node '${nodeName}' in flow '${flowName}'`,
+        message: `Unsupported 'under caps(...)' capability attenuation '${ns}.${fn}' on node '${nodeName}' in flow '${flowName}'`,
         span: v.span,
       });
     }
@@ -3582,11 +3584,21 @@ function checkFlow(
     if (nodeNames.has(n.name)) {
       diagnostics.push({ severity: "error", message: `Duplicate flow node '${n.name}' in flow '${flow.name}'`, span: n.span });
     }
+    let combinedCaps = n.withCaps ? [...n.withCaps] : [];
     if (n.withPolicy) {
-      policyTable.resolveRefAs(n.withPolicy, "caps");
+      const resolvedEntries = policyTable.resolveRef(n.withPolicy);
+      for (const ent of resolvedEntries) {
+        if (ent.kind === "caps") {
+          for (const [k, v] of Object.entries(ent.args)) {
+            if (v.value.kind === "call") {
+              combinedCaps.push({ key: k, value: v.value });
+            }
+          }
+        }
+      }
     }
-    if (n.withCaps && n.withCaps.length > 0) {
-      n.capAttenuation = lowerNodeCapAttenuation(n.withCaps, diagnostics, flow.name, n.name);
+    if (combinedCaps.length > 0) {
+      n.capAttenuation = lowerNodeCapAttenuation(combinedCaps, diagnostics, flow.name, n.name);
     }
     nodeNames.add(n.name);
     symbols.defs.push({ name: n.name, kind: "node", detail: `${n.name} = ${n.machine}()`, span: n.span });

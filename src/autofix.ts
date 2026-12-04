@@ -106,6 +106,12 @@ export function autoFixVerin(source: string): AutoFixResult {
       [/\.bor\s*\(/g, ".or(", ".bor -> .or"],
       [/\.bxor\s*\(/g, ".xor(", ".bxor -> .xor"],
       [/\.bnot\s*\(\s*\)/g, ".not()", ".bnot -> .not"],
+      [/\berrdefer\b/g, "unwind", "errdefer -> unwind"],
+      [/\bin(?:State|_state)\s*\(/g, "in(", "inState/in_state -> in"],
+      [/\bmax_bytes\s*:/g, "maxBytes:", "max_bytes -> maxBytes"],
+      [/\bcrypto\.hmacSha256\s*\(/g, "crypto.hmac.sha256(", "crypto.hmacSha256 -> crypto.hmac.sha256"],
+      [/\bbytes\.fromHex\s*\(/g, "bytes.hex.decode(", "bytes.fromHex -> bytes.hex.decode"],
+      [/\bbytes\.fromBase64\s*\(/g, "bytes.base64.decode(", "bytes.fromBase64 -> bytes.base64.decode"],
     ];
     for (const [re, repl, label] of aliasRules) {
       const next = cur.replace(re, repl);
@@ -194,9 +200,26 @@ export function autoFixVerin(source: string): AutoFixResult {
 
   let fixed = outLines.join("\n");
 
-  // 4. Missing deferred `impl { ... }` method/fn stubs for `unit` files
+  // 4. Upgrade `struct` with methods/readonly/private/embedding -> `object` & generate missing `impl { ... }` stubs
   try {
     const prog = parse(fixed);
+    const structUpgrades: Array<{ start: number; end: number; name: string }> = [];
+    for (const st of prog.structs ?? []) {
+      if (st.isObject || st.isPayloadEnumStruct) continue;
+      const hasMethods = Boolean(st.methods && st.methods.length > 0);
+      const hasParent = Boolean(st.parent);
+      const hasVis = st.fields.some((f) => f.visibility === "readonly" || f.visibility === "private");
+      if ((hasMethods || hasParent || hasVis) && fixed.slice(st.span.offset, st.span.offset + 6) === "struct") {
+        structUpgrades.push({ start: st.span.offset, end: st.span.offset + 6, name: st.name });
+      }
+    }
+    if (structUpgrades.length > 0) {
+      structUpgrades.sort((a, b) => b.start - a.start);
+      for (const u of structUpgrades) {
+        fixed = fixed.slice(0, u.start) + "object" + fixed.slice(u.end);
+        changes.push({ kind: "method_alias", description: `Upgraded 'struct ${u.name}' with methods/visibility/embedding to 'object ${u.name}'` });
+      }
+    }
     if (prog.unitName && prog.hasUnitInterface) {
       const implemented = new Set<string>((prog.unitImpl?.fns ?? []).map((f) => f.name));
       const missing: Array<{ name: string; fn: FnDecl }> = [];

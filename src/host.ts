@@ -225,7 +225,7 @@ export interface HostOptions {
   allow?: string[];
   /** Enforce monotonic read-only filesystem mode (`caps(fs: "ro")`) at the outermost host boundary. */
   fsReadOnly?: boolean;
-  /** Declarative per-node capability attenuation (from `flow` `with { sh: ..., fs: ..., web: ..., net: ... }`). */
+  /** Declarative per-node capability attenuation (from `flow` `under caps(sh: ..., fs: ..., web: ..., net: ...)`). */
   capAttenuation?: NodeCapAttenuation;
   /** Maximum bytes retained for subprocess stderr circular tail buffer (default: 16384 or VERIN_STDERR_TAIL_BYTES). */
   stderrTailBytes?: number;
@@ -1498,12 +1498,12 @@ function createRuntime(
     const att = options.capAttenuation;
     if (att?.fsReadOnly) {
       if (!att.fsReadOnly.some((pat) => globMatch(pat, rel))) {
-        throw new Error(`Capability denied: path '${rel}' blocked by 'with { fs: fs.readonly(...) }'`);
+        throw new Error(`Capability denied: path '${rel}' blocked by 'under caps(fs: fs.readonly(...))'`);
       }
     }
     if (att?.fsAllow) {
       if (!att.fsAllow.some((pat) => globMatch(pat, rel))) {
-        throw new Error(`Capability denied: path '${rel}' blocked by 'with { fs: fs.allow(...) }'`);
+        throw new Error(`Capability denied: path '${rel}' blocked by 'under caps(fs: fs.allow(...))'`);
       }
     }
     return full;
@@ -2178,7 +2178,7 @@ function createRuntime(
           pat.includes("/") ? globMatch(pat, execCmd) : (execCmd === pat || execBase === pat || globMatch(pat, execBase)),
         );
         if (!allowed) {
-          throw new Error(`Capability denied: shell command '${execCmd}' blocked by 'with { sh: sh.allow(...) }'`);
+          throw new Error(`Capability denied: shell command '${execCmd}' blocked by 'under caps(sh: sh.allow(...))'`);
         }
       }
 
@@ -2628,7 +2628,7 @@ function createRuntime(
         const attWeb = options.capAttenuation?.webAllow;
         if (attWeb !== undefined) {
           if (!attWeb.some((pat) => globMatch(pat, urlStr))) {
-            throw new Error(`Capability denied: URL '${urlStr}' blocked by 'with { web: web.allow(...) }'`);
+            throw new Error(`Capability denied: URL '${urlStr}' blocked by 'under caps(web: web.allow(...))'`);
           }
         }
         if (webAllowedHosts === null) return;
@@ -2717,7 +2717,7 @@ function createRuntime(
               code: -1,
               exitCode: -1,
               stdout: "",
-              stderr: `Capability denied: shell command '${bin}' blocked by 'with { sh: sh.allow(...) }'`,
+              stderr: `Capability denied: shell command '${bin}' blocked by 'under caps(sh: sh.allow(...))'`,
               reason: "denied",
             };
           }
@@ -3991,7 +3991,7 @@ function createRuntime(
       "method.append": "use .extend(bytes) on bytes.builder() or [...list, item] on lists",
       "method.concat": "use .extend(bytes) on bytes.builder() or [...a, ...b] on lists",
       "method.toString": "use .str() on bytes or str(val)",
-      "method.push": "use xs = [...xs, item]",
+      "method.push": "use xs.push(item) or xs = [...xs, item]",
       "method.filter": "use pipe: xs |> where(.cond)",
       "method.map": "use pipe: xs |> map(fn(.))",
       "method.sort": "use pipe: xs |> sort(.key) or sort(xs)",

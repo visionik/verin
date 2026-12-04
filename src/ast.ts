@@ -210,6 +210,7 @@ export interface StructFieldDecl {
 export interface StructDecl {
   doc?: string;
   name: string;
+  isObject?: boolean;
   typeParams?: GenericParam[];
   parent?: string;
   fields: StructFieldDecl[];

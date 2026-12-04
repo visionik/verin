@@ -935,7 +935,7 @@ class Parser {
     if (this.check("(")) {
       const pargs = this.parsePolicyArgs();
       for (const a of pargs) {
-        if (a.key === "max_bytes" && a.value.kind === "int") maxBytes = a.value.value;
+        if ((a.key === "maxBytes" || a.key === "max_bytes") && a.value.kind === "int") maxBytes = a.value.value;
       }
       policyRef = { name: "frame", args: pargs, span };
     } else if (this.isKeyword("under")) {
@@ -1123,7 +1123,7 @@ class Parser {
     if (this.check("(")) {
       const pargs = this.parsePolicyArgs();
       for (const a of pargs) {
-        if (a.key === "max_bytes" && a.value.kind === "int") {
+        if ((a.key === "maxBytes" || a.key === "max_bytes") && a.value.kind === "int") {
           maxBytes = a.value.value;
         }
       }
@@ -1138,7 +1138,7 @@ class Parser {
         const k = this.expect("ident").value;
         this.expect(":");
         const v = this.advance();
-        if (k === "max_bytes") {
+        if (k === "maxBytes" || k === "max_bytes") {
           maxBytes = v.kind === "size" ? parseSizeBytes(v.value) : Number(v.value);
         }
         if (this.check(",")) this.advance();
@@ -1377,16 +1377,31 @@ class Parser {
     let withCaps: Array<{ key: string; value: Expr }> | undefined;
     let withPolicy: PolicyRef | undefined;
     while (true) {
-      if (!withCaps && this.isKeyword("with") && this.peek(1).kind === "{") {
+      if (this.isKeyword("with") && this.peek(1).kind === "{") {
+        throw new ParseError(
+          "Use 'under caps(...)' or 'under <Policy>' instead of 'with { ... }' on flow nodes ('with' is reserved for 'with target { ... }' blocks)",
+          this.peek().span,
+        );
+      } else if (this.isKeyword("under")) {
         this.advance();
-        withCaps = this.parseRecordEntries().map(({ key, value }) => ({ key, value }));
-      } else if (!withPolicy && this.isKeyword("under")) {
-        this.advance();
-        withPolicy = this.parsePolicyRef();
+        const refs: PolicyRef[] = [this.parsePolicyRef()];
+        while (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+          refs.push(this.parsePolicyRef());
+        }
+        for (const ref of refs) {
+          if (ref.name === "caps") {
+            const entries = ref.args.map((a) => ({ key: a.key, value: a.value }));
+            withCaps = withCaps ? [...withCaps, ...entries] : entries;
+          } else {
+            withPolicy = ref;
+          }
+        }
       } else if (
         this.check("newline") &&
-        ((!withCaps && this.peek(1).kind === "ident" && this.peek(1).value === "with" && this.peek(2).kind === "{") ||
-          (!withPolicy && this.peek(1).kind === "ident" && this.peek(1).value === "under"))
+        ((this.peek(1).kind === "ident" && this.peek(1).value === "with" && this.peek(2).kind === "{") ||
+          (this.peek(1).kind === "ident" && this.peek(1).value === "under"))
       ) {
         this.advance();
       } else {
@@ -1994,7 +2009,8 @@ class Parser {
   }
 
   private parseStructDecl(methodsMustBeBodyless = false): StructDecl {
-    const span = this.isKeyword("object") ? this.expectKeyword("object").span : this.expectKeyword("struct").span;
+    const isObject = this.isKeyword("object");
+    const span = isObject ? this.expectKeyword("object").span : this.expectKeyword("struct").span;
     const name = this.expect("ident").value;
     const typeParams = this.parseGenericParams();
     if (typeParams) this.parsedGenericTypeNames.add(name);
@@ -2078,6 +2094,7 @@ class Parser {
       this.expect("}");
       return {
         name,
+        ...(isObject ? { isObject: true } : {}),
         ...(typeParams ? { typeParams } : {}),
         ...(parent ? { parent } : {}),
         fields,
@@ -3159,8 +3176,7 @@ class Parser {
         this.isKeyword("after", 1) ||
         this.isKeyword("max", 1) ||
         this.isKeyword("until", 1) ||
-        this.isKeyword("under", 1) ||
-        this.isKeyword("with", 1))
+        this.isKeyword("under", 1))
     ) {
       return this.parseRetryStmt();
     }
@@ -3176,14 +3192,17 @@ class Parser {
       return { kind: "postpone", span: t.span };
     }
 
+    if (this.isKeyword("errdefer")) {
+      throw new ParseError("Use 'unwind' instead of 'errdefer' for error-only cleanup", t.span);
+    }
+
     if (
       this.isKeyword("defer") ||
-      this.isKeyword("errdefer") ||
       (this.isKeyword("unwind") &&
         !["=", "+=", "-=", "(", ".", "["].includes(this.peek(1).kind))
     ) {
       const kw = this.advance().value;
-      const onErrorOnly = kw === "unwind" || kw === "errdefer";
+      const onErrorOnly = kw === "unwind";
       const body = this.check("{") ? this.parseBlock() : this.parseStmts();
       return { kind: "defer", onErrorOnly, body, span: t.span };
     }
@@ -3886,10 +3905,11 @@ class Parser {
         this.parseCallArgs(args, namedArgs);
         expr = { kind: "call", callee: expr, args, namedArgs, span };
       } else if (!this.disallowPostfixWith && this.isKeyword("with") && this.peek(1).kind === "{") {
-        const span = this.advance().span;
-        const rawEntries = this.parseRecordEntries();
-        const entries = rawEntries.filter((e) => !e.spread).map((e) => ({ key: e.key, value: e.value }));
-        expr = { kind: "struct_with", base: expr, entries, span };
+        const span = this.peek().span;
+        throw new ParseError(
+          "Use spread syntax '{ ...val, field: newVal }' instead of 'val with { ... }' ('with' is reserved for 'with target { ... }' blocks)",
+          span,
+        );
       } else if (
         this.check("?") &&
         ["newline", ";", "}", ")", ",", "]", "|", "eof"].includes(this.peek(1).kind)
@@ -4414,18 +4434,26 @@ class Parser {
 
   private parseMatchPattern(allowComma = false): MatchPattern {
     const first = this.parseSinglePattern();
-    if (!(this.check("|") || (allowComma && this.check(",")))) return first;
+    if (this.check("|")) {
+      throw new ParseError(
+        "Use comma-separated match patterns ('a, b => ...') instead of '|' ('|' is bitwise OR)",
+        this.peek().span,
+      );
+    }
+    if (!(allowComma && this.check(","))) return first;
     const patterns: MatchPattern[] = [first];
-    let usedPipe = false;
-    while (this.check("|") || (allowComma && this.check(","))) {
-      if (this.check("|")) usedPipe = true;
+    while (allowComma && this.check(",")) {
       this.advance();
       this.skipNewlines();
       patterns.push(this.parseSinglePattern());
+      if (this.check("|")) {
+        throw new ParseError(
+          "Use comma-separated match patterns ('a, b => ...') instead of '|' ('|' is bitwise OR)",
+          this.peek().span,
+        );
+      }
     }
-    return usedPipe
-      ? { kind: "or", patterns, deprecatedPipe: true, span: first.span }
-      : { kind: "or", patterns, span: first.span };
+    return { kind: "or", patterns, span: first.span };
   }
 
   private parseSignedNumber(): { value: number; span: Span } {

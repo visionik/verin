@@ -1493,6 +1493,25 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     }
   }
 
+  // 1b. Enforce `struct` (pure data) vs `object` (data + methods/visibility/embedding)
+  for (const st of prog.structs ?? []) {
+    if (st.isObject || st.isPayloadEnumStruct) continue;
+    const hasMethods = Boolean(st.methods && st.methods.length > 0);
+    const hasParent = Boolean(st.parent);
+    const hasVis = st.fields.some((f) => f.visibility === "readonly" || f.visibility === "private");
+    if (hasMethods || hasParent || hasVis) {
+      const reasons: string[] = [];
+      if (hasMethods) reasons.push("methods");
+      if (hasVis) reasons.push("readonly/private fields");
+      if (hasParent) reasons.push("embedding");
+      diagnostics.push({
+        severity: "error",
+        message: `'struct ${st.name}' is for pure data only (found ${reasons.join(", ")}); declare 'object ${st.name}' instead`,
+        span: st.span,
+      });
+    }
+  }
+
   const resolvedEmbedding = new Set<string>();
   const visitingEmbedding = new Set<string>();
   const resolveStructEmbedding = (st: StructDecl): void => {
@@ -1668,6 +1687,13 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
         return structMap.has(e.structName) ? e.structName : undefined;
       case "struct_with":
         return inferNominal(e.base, env);
+      case "record": {
+        if (e.entries.length >= 1 && e.entries[0]!.spread && !e.entries.slice(1).some((en) => en.spread)) {
+          const baseNom = inferNominal(e.entries[0]!.value, env);
+          if (baseNom && structMap.has(baseNom)) return baseNom;
+        }
+        return undefined;
+      }
       case "ident":
         return env.get(e.name) ?? rootNominal.get(e.name);
       case "prop": {
@@ -2167,11 +2193,33 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
       case "try_propagate":
       case "unary":
         return { ...expr, expr: rewriteExprTyped(expr.expr, env, bctx) };
-      case "record":
+      case "record": {
+        // Universal spread syntax `{ ...s, field: val }` on a known struct/object lowers to zero-overhead `struct_with`
+        if (expr.entries.length >= 1 && expr.entries[0]!.spread && !expr.entries.slice(1).some((en) => en.spread)) {
+          const baseExpr = expr.entries[0]!.value;
+          const baseNom = inferNominal(baseExpr, env);
+          if (baseNom && structMap.has(baseNom)) {
+            const st = structMap.get(baseNom)!;
+            const newBase = rewriteExprTyped(baseExpr, env, bctx);
+            const newEntries = expr.entries.slice(1).map((en) => {
+              const fld = st.fields.find((f) => f.name === en.key);
+              checkFieldWrite(st.name, en.key, expr.span, bctx, false);
+              const fldNom = fld ? extractBaseType(fld.typeName) : undefined;
+              return { key: en.key, value: rewriteExprTyped(en.value, env, bctx, fldNom) };
+            });
+            const built: Expr = { kind: "struct_with", base: newBase, entries: newEntries, span: expr.span };
+            const isMutOwnSelf =
+              bctx.currentMethod?.kind === "mut_self" &&
+              baseExpr.kind === "ident" &&
+              baseExpr.name === "self";
+            return isMutOwnSelf ? built : wrapInvIfNeeded(st.name, built, bctx);
+          }
+        }
         return {
           ...expr,
           entries: expr.entries.map((en) => ({ ...en, value: rewriteExprTyped(en.value, env, bctx) })),
         };
+      }
       case "struct_lit": {
         const st = structMap.get(expr.structName);
         const newEntries = expr.entries.map((en) => {

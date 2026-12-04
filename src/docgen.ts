@@ -187,7 +187,8 @@ export function generateMarkdownDocs(checked: CheckedProgram, title = "Verin Mod
     out.push("## Structs");
     out.push("");
     for (const st of visibleStructs) {
-      const hdr = st.parent ? `struct ${st.name}(${st.parent})` : `struct ${st.name}`;
+      const kw = st.isObject ? "object" : "struct";
+      const hdr = st.parent ? `${kw} ${st.name}(${st.parent})` : `${kw} ${st.name}`;
       out.push(`### \`${hdr}\``);
       if (st.doc) out.push(`\n${st.doc}`);
       out.push("");
@@ -344,6 +345,7 @@ export interface InterfaceSummaryData {
   bitsets: Array<{ name: string; backingType: string; flags: string[]; doc?: string }>;
   structs: Array<{
     name: string;
+    isObject?: boolean;
     parent?: string;
     doc?: string;
     fields: Array<{ name: string; typeName: string; visibility: string; hasDefault: boolean }>;
@@ -417,6 +419,7 @@ export function extractInterfaceData(source: string, fileLabel?: string): Interf
     })),
     structs: (prog.structs ?? []).map((st) => ({
       name: `${st.name}${formatGenericParams(st.typeParams)}`,
+      ...(st.isObject ? { isObject: true } : {}),
       ...(st.parent ? { parent: st.parent } : {}),
       ...(firstLine(st.doc) ? { doc: firstLine(st.doc) } : {}),
       fields: st.fields.map((f) => ({
@@ -502,7 +505,8 @@ export function generateInterfaceSummary(source: string, fileLabel?: string): st
   }
   for (const st of data.structs) {
     if (st.doc) out.push(`/// ${st.doc}`);
-    const hdr = st.parent ? `struct ${st.name}(${st.parent})` : `struct ${st.name}`;
+    const kw = st.isObject ? "object" : "struct";
+    const hdr = st.parent ? `${kw} ${st.name}(${st.parent})` : `${kw} ${st.name}`;
     out.push(`${hdr} {`);
     for (const f of st.fields) {
       const vis = f.visibility !== "public" ? `${f.visibility} ` : "";

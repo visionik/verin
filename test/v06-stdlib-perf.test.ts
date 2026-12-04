@@ -640,7 +640,7 @@ fn test_all_five(x: int): record {
   // Expression-valued if / else if / else standalone + inside match arm
   e1 = if x < 0 { -1 } else if x == 0 { 0 } else { x * 10 }
   e2 = match x {
-    1 | 2 => {
+    1, 2 => {
       y = x + 5
       if y > 6 { y * 4 } else { y }
     }

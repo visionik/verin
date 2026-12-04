@@ -150,79 +150,40 @@ export function migrateLegacyBitwise(source: string): string {
   return cur;
 }
 
-/**
- * Automatically migrates deprecated top-level `|` separators in `match` arm patterns
- * (`200 | 201 | 204 => "ok"`) to canonical comma syntax (`200, 201, 204 => "ok"`),
- * leaving `|` pipelines, strings, comments, and nested record/list patterns untouched.
- */
-function migrateLegacyMatchOrPipe(source: string, ast: ReturnType<typeof parse>): string {
-  const pairs: Array<[number, number]> = [];
-  const visit = (node: unknown): void => {
-    if (!node || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const item of node) visit(item);
-      return;
-    }
-    const rec = node as Record<string, unknown>;
-    if (rec.kind === "match" && Array.isArray(rec.arms)) {
-      for (const arm of rec.arms as Array<{ pattern?: { kind?: string; deprecatedPipe?: boolean; patterns?: Array<{ span?: { offset?: number } }> } }>) {
-        const pat = arm.pattern;
-        if (pat && pat.kind === "or" && pat.deprecatedPipe && Array.isArray(pat.patterns)) {
-          for (let i = 0; i < pat.patterns.length - 1; i++) {
-            const a = pat.patterns[i]?.span?.offset;
-            const b = pat.patterns[i + 1]?.span?.offset;
-            if (typeof a === "number" && typeof b === "number" && a < b) {
-              pairs.push([a, b]);
-            }
-          }
-        }
-      }
-    }
-    for (const v of Object.values(rec)) {
-      if (v && typeof v === "object") visit(v);
-    }
-  };
-  visit(ast);
-  if (pairs.length === 0) return source;
-
-  const toks = lex(source).filter((t) => t.kind === "|");
+function migrateStructsWithMethodsToObjects(source: string, ast: ReturnType<typeof parse>): string {
   const edits: Array<{ start: number; end: number; text: string }> = [];
-  for (const [lo, hi] of pairs) {
-    // Pick the last `|` token strictly between pattern[i] and pattern[i+1]
-    let chosen: Token | undefined;
-    for (const t of toks) {
-      if (t.span.offset > lo && t.span.endOffset <= hi) chosen = t;
+  for (const st of ast.structs ?? []) {
+    if (st.isObject || st.isPayloadEnumStruct) continue;
+    const hasMethods = Boolean(st.methods && st.methods.length > 0);
+    const hasParent = Boolean(st.parent);
+    const hasVis = st.fields.some((f) => f.visibility === "readonly" || f.visibility === "private");
+    if ((hasMethods || hasParent || hasVis) && source.slice(st.span.offset, st.span.offset + 6) === "struct") {
+      edits.push({ start: st.span.offset, end: st.span.offset + 6, text: "object" });
     }
-    if (!chosen) continue;
-    let start = chosen.span.offset;
-    while (start > 0 && (source[start - 1] === " " || source[start - 1] === "\t")) start--;
-    const end = chosen.span.endOffset;
-    const needsSpace = end < source.length && source[end] !== " " && source[end] !== "\t" && source[end] !== "\n" && source[end] !== "\r";
-    edits.push({ start, end, text: needsSpace ? ", " : "," });
   }
   if (edits.length === 0) return source;
   edits.sort((a, b) => b.start - a.start);
   let out = source;
-  for (const e of edits) {
-    out = out.slice(0, e.start) + e.text + out.slice(e.end);
-  }
+  for (const e of edits) out = out.slice(0, e.start) + e.text + out.slice(e.end);
   return out;
 }
 
 /**
  * Canonical zero-dependency formatter for Verin (`verin fmt`).
- * - Auto-migrates legacy `&`, `^`, `<<`, `>>` bitwise operators to `.and()`, `.xor()`, `.shl()`, `.shr()`.
- * - Auto-migrates deprecated `|` in top-level `match` patterns to `,`.
+ * - Auto-migrates legacy `let ` and `errdefer` -> `unwind` before parsing.
+ * - Auto-upgrades `struct` with methods/readonly/private/embedding -> `object`.
  * - Normalizes indentation to 2 spaces based on `{}`/`()`/`[]` nesting + pipe continuations.
  * - Preserves `<<<tag ... tag>>>` / `<<<$tag ... tag>>>` raw blocks and comments verbatim.
  * - Idempotent (`format(format(s)) === format(s)`) and parse-verified before returning.
  */
 export function formatVerin(source: string): string {
-  // Auto-migrate legacy `let ` declarations before parsing (infix bitwise `& | ^ ~ << >> >>>` are preserved natively)
-  const preLet = source.replace(/^([ \t]*)let\s+([A-Za-z][A-Za-z0-9_]*\s*(?::[^=\n]+)?=)/gm, "$1$2");
+  // Auto-migrate legacy `let ` and `errdefer` before parsing (infix bitwise `& | ^ ~ << >> >>>` are preserved natively)
+  const preLet = source
+    .replace(/^([ \t]*)let\s+([A-Za-z][A-Za-z0-9_]*\s*(?::[^=\n]+)?=)/gm, "$1$2")
+    .replace(/^([ \t]*)errdefer\b/gm, "$1unwind");
   // Verify input parses cleanly first so we never silently mangle broken syntax
   const parsed = parse(preLet);
-  const migrated = migrateLegacyMatchOrPipe(preLet, parsed);
+  const migrated = migrateStructsWithMethodsToObjects(preLet, parsed);
   if (migrated !== preLet) parse(migrated);
 
   const lines = migrated.replace(/\r\n/g, "\n").split("\n");
@@ -301,7 +262,20 @@ export function formatVerin(source: string): string {
         .replace(/\|>\s*bor\s*\(/g, "|> or(")
         .replace(/\|>\s*bxor\s*\(/g, "|> xor(")
         .replace(/\|>\s*bnot\b/g, "|> not")
-        .replace(/\bin_state\s*\(/g, "inState(")
+        .replace(/\bin_state\s*\(/g, "in(")
+        .replace(/\binState\s*\(/g, "in(")
+        .replace(/\bmax_bytes\s*:/g, "maxBytes:")
+        .replace(/\bcrypto\.hmacSha256\s*\(/g, "crypto.hmac.sha256(")
+        .replace(/\bbytes\.fromHex\s*\(/g, "bytes.hex.decode(")
+        .replace(/\bbytes\.fromBase64\s*\(/g, "bytes.base64.decode(")
+        .replace(/\bstr\.trimStart\s*\(/g, "str.trim.start(")
+        .replace(/\bstr\.trimEnd\s*\(/g, "str.trim.end(")
+        .replace(/\bstr\.stripPrefix\s*\(/g, "str.strip.prefix(")
+        .replace(/\bstr\.stripSuffix\s*\(/g, "str.strip.suffix(")
+        .replace(/\bstr\.eqNocase\s*\(/g, "str.eq.nocase(")
+        .replace(/\bstr\.isAscii\s*\(/g, "str.is.ascii(")
+        .replace(/\bstr\.isBlank\s*\(/g, "str.is.blank(")
+        .replace(/\bstr\.isInt\s*\(/g, "str.is.int(")
         .replace(/\.(?:charCodeAt|char_code_at)\s*\(/g, ".charCode(")
         .replace(/\.index_of\s*\(/g, ".indexOf(")
         .replace(/\.byte_len\b/g, ".byteLen")

@@ -18,7 +18,7 @@ fn expand_shorthand(pat: str): str {
   return match p {
     "json"       => "application/json"
     "html"       => "text/html"
-    "text" | "txt" => "text/plain"
+    "text", "txt" => "text/plain"
     "xml"        => "application/xml"
     "urlencoded" => "application/x-www-form-urlencoded"
     "multipart"  => "multipart/*"

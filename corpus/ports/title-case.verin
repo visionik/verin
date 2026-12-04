@@ -9,10 +9,10 @@
 
 fn is_small_word(w: str): bool {
   return match w {
-    "a" | "an" | "and" | "as" | "at" | "because" | "but" | "by" | "en" | "for" => true,
-    "if" | "in" | "neither" | "nor" | "of" | "on" | "only" | "or" | "over" | "per" => true,
-    "so" | "some" | "than" | "that" | "the" | "to" | "up" | "upon" | "v" | "versus" => true,
-    "via" | "vs" | "when" | "with" | "without" | "yet" => true,
+    "a", "an", "and", "as", "at", "because", "but", "by", "en", "for" => true,
+    "if", "in", "neither", "nor", "of", "on", "only", "or", "over", "per" => true,
+    "so", "some", "than", "that", "the", "to", "up", "upon", "v", "versus" => true,
+    "via", "vs", "when", "with", "without", "yet" => true,
     _ => false,
   }
 }

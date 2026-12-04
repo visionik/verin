@@ -149,14 +149,14 @@ test("2. Compile-time 'match target' resolves with zero runtime overhead on WASM
 fn backend_id(): i32 {
   match target {
     wasm.simd                => 101
-    llvm.x86_64 | llvm.arm64 => 202
+    llvm.x86_64, llvm.arm64 => 202
     _                        => 303
   }
 }
 
 fn os_label(): str {
   match target.os {
-    "linux" | "darwin" => "unix"
+    "linux", "darwin" => "unix"
     "windows"          => "win"
     _                  => "portable"
   }
@@ -306,7 +306,7 @@ use unsafe.wasm
 
 fn find_byte(buf: bytes, needle: u8): i32 {
   match target {
-    wasm.simd | llvm => unsafe wasm {
+    wasm.simd, llvm => unsafe wasm {
       (local $i i32)
       (local $v_needle v128)
       (local $mask i32)

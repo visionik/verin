@@ -17,7 +17,7 @@ const CORE_KEYWORDS = new Set([
   "use", "const", "var", "transient", "input", "pure", "host", "kernel", "shared", "comptime",
   "fn", "return", "while", "if", "else", "match", "for", "in", "forall", "exists", "repeat", "until", "retry",
   "break", "continue", "try", "enum", "struct", "object", "unit", "interface", "impl", "bitset", "frame", "grammar",
-  "readonly", "private", "self", "super", "tile", "gpu", "linalg",
+  "readonly", "private", "self", "super", "with", "tile", "gpu", "linalg",
   "wasm", "unsafe", "export", "from", "as", "sealed", "flags",
   "true", "false", "null", "soa", "aos", "target", "budget", "caps",
   "where", "map", "select", "sort", "take", "group", "sum",

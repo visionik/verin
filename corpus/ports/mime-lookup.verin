@@ -27,16 +27,16 @@ fn extract_ext(raw: str): str {
 fn lookup_mime(path: str): str {
   ext = extract_ext(path)
   return match ext {
-    "html" | "htm" => "text/html"
+    "html", "htm" => "text/html"
     "css"          => "text/css"
-    "js" | "mjs" | "cjs" => "application/javascript"
-    "ts" | "mts"   => "text/typescript"
-    "json" | "map" => "application/json"
+    "js", "mjs", "cjs" => "application/javascript"
+    "ts", "mts"   => "text/typescript"
+    "json", "map" => "application/json"
     "xml"          => "application/xml"
-    "txt" | "log"  => "text/plain"
+    "txt", "log"  => "text/plain"
     "md"           => "text/markdown"
     "csv"          => "text/csv"
-    "yaml" | "yml" => "text/yaml"
+    "yaml", "yml" => "text/yaml"
     "toml"         => "application/toml"
     "wasm"         => "application/wasm"
     "pdf"          => "application/pdf"
@@ -44,7 +44,7 @@ fn lookup_mime(path: str): str {
     "gz"           => "application/gzip"
     "tar"          => "application/x-tar"
     "png"          => "image/png"
-    "jpg" | "jpeg" => "image/jpeg"
+    "jpg", "jpeg" => "image/jpeg"
     "gif"          => "image/gif"
     "webp"         => "image/webp"
     "svg"          => "image/svg+xml"
@@ -59,7 +59,7 @@ fn lookup_mime(path: str): str {
     "woff2"        => "font/woff2"
     "ttf"          => "font/ttf"
     "otf"          => "font/otf"
-    "bin" | "exe"  => "application/octet-stream"
+    "bin", "exe"  => "application/octet-stream"
     _              => ""
   }
 }

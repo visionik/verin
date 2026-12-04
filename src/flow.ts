@@ -334,12 +334,25 @@ export class FlowRunner {
       const gatedBy = gatedByMap.get(n.name) ?? new Set<string>();
 
       let nodeAtt = n.capAttenuation;
-      if (!nodeAtt && n.withCaps && n.withCaps.length > 0) {
-        const capDiags: Diagnostic[] = [];
-        nodeAtt = lowerNodeCapAttenuation(n.withCaps, capDiags, flow.name, n.name);
-        const capErrs = capDiags.filter((d) => d.severity === "error");
-        if (capErrs.length > 0) {
-          throw new Error(`Invalid 'with' caps on node '${n.name}': ${capErrs.map((e) => e.message).join("; ")}`);
+      if (!nodeAtt) {
+        const capEntries = n.withCaps ? [...n.withCaps] : [];
+        if (n.withPolicy) {
+          const resolvedEntries = this.policyTable.resolveRef(n.withPolicy);
+          for (const ent of resolvedEntries) {
+            if (ent.kind === "caps") {
+              for (const [k, v] of Object.entries(ent.args)) {
+                if (v.value.kind === "call") capEntries.push({ key: k, value: v.value });
+              }
+            }
+          }
+        }
+        if (capEntries.length > 0) {
+          const capDiags: Diagnostic[] = [];
+          nodeAtt = lowerNodeCapAttenuation(capEntries, capDiags, flow.name, n.name);
+          const capErrs = capDiags.filter((d) => d.severity === "error");
+          if (capErrs.length > 0) {
+            throw new Error(`Invalid 'under caps(...)' on node '${n.name}': ${capErrs.map((e) => e.message).join("; ")}`);
+          }
         }
       }
       const mergedAtt = mergeCapAttenuation(this.hostOptions.capAttenuation, nodeAtt);

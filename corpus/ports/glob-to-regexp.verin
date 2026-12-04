@@ -49,7 +49,7 @@ fn compile_glob(glob: str, extended: bool, globstar: bool, global_flag: bool): s
       if c == "}" { in_group = false; out = out + ")"; i += 1; continue }
     }
     piece = match c {
-      "/" | "$" | "^" | "+" | "." | "(" | ")" | "=" | "!" | "|" => "\\" + c,
+      "/", "$", "^", "+", ".", "(", ")", "=", "!", "|" => "\\" + c,
       _ => c,
     }
     out = out + piece

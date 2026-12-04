@@ -39,14 +39,14 @@ fn parse_ms(raw: str): record {
   if unit == "" { unit = "ms" }
 
   mult = match unit {
-    "years" | "year" | "yrs" | "yr" | "y" => 31557600000
-    "months" | "month" | "mo"             => 2629800000
-    "weeks" | "week" | "w"                => 604800000
-    "days" | "day" | "d"                  => 86400000
-    "hours" | "hour" | "hrs" | "hr" | "h" => 3600000
-    "minutes" | "minute" | "mins" | "min" | "m" => 60000
-    "seconds" | "second" | "secs" | "sec" | "s" => 1000
-    "milliseconds" | "millisecond" | "msecs" | "msec" | "ms" => 1
+    "years", "year", "yrs", "yr", "y" => 31557600000
+    "months", "month", "mo"             => 2629800000
+    "weeks", "week", "w"                => 604800000
+    "days", "day", "d"                  => 86400000
+    "hours", "hour", "hrs", "hr", "h" => 3600000
+    "minutes", "minute", "mins", "min", "m" => 60000
+    "seconds", "second", "secs", "sec", "s" => 1000
+    "milliseconds", "millisecond", "msecs", "msec", "ms" => 1
     _ => -1
   }
   if mult < 0 { return { ok: false, ms: 0 } }

@@ -25,12 +25,12 @@ frame Packet {
 ```
 
 ### C. Unified Streaming `grammar` (`abnf` + `ebnf`)
-Text wire formats and structured log/CLI formats share one internal linear-time Parser IR (zero ReDoS, explicit `max_bytes` bounds) with two clean frontends:
+Text wire formats and structured log/CLI formats share one internal linear-time Parser IR (zero ReDoS, explicit `maxBytes` bounds) with two clean frontends:
 - **`: abnf` (RFC 5234)**: copy-paste directly from IETF RFCs (`ALPHA`, `DIGIT`, `CRLF`, `SP`, `VCHAR`, `%x00-FF`).
 - **`: ebnf` (PEG-style)**: human-friendly syntax (`|`, `+`, `*`, `?`, `[a-z0-9]`) for custom logs, configs, and DSLs.
 
 ```js
-grammar HttpLine : abnf { max_bytes: 8kb } <<<abnf
+grammar HttpLine : abnf(maxBytes: 8kb) <<<abnf
   request-line   = method SP request-target SP HTTP-version CRLF
   method         = 1*ALPHA
   request-target = 1*VCHAR

@@ -262,7 +262,7 @@ state boot {
     flags.ready = true
     flags.synced = true
     flags.armed = true
-    frame = frame with { flags: flags, seq: frame.seq + 1, tag: "started" }
+    frame = { ...frame, flags: flags, seq: frame.seq + 1, tag: "started" }
   } -> work
 }
 
@@ -282,23 +282,23 @@ state work {
     flags.clear()
     flags.ready = true
     flags.synced = true
-    frame = frame with { flags: flags, seq: frame.seq + 1, tag: "reset" }
+    frame = { ...frame, flags: flags, seq: frame.seq + 1, tag: "reset" }
   }
   on bump(n: int) {
     total += n
-    frame = frame with { seq: frame.seq + 1, tag: "bump:" + str(n) }
+    frame = { ...frame, seq: frame.seq + 1, tag: "bump:" + str(n) }
   }
   on err.io(msg: str) {
     errCount += 1
     lastErr = "io:" + msg
     flags.dirty = true
-    frame = frame with { flags: flags, seq: frame.seq + 1, tag: lastErr }
+    frame = { ...frame, flags: flags, seq: frame.seq + 1, tag: lastErr }
   }
   on err.*(msg: str) {
     errCount += 1
     lastErr = "any:" + msg
     flags.dirty = true
-    frame = frame with { flags: flags, seq: frame.seq + 1, tag: lastErr }
+    frame = { ...frame, flags: flags, seq: frame.seq + 1, tag: lastErr }
   }
   on burst {
     raise bump(10)
@@ -316,7 +316,7 @@ state work {
       on advance {
         flags.verified = true
         flags.dirty = false
-        frame = frame with { flags: flags, seq: frame.seq + 1, tag: "s1->s2" }
+        frame = { ...frame, flags: flags, seq: frame.seq + 1, tag: "s1->s2" }
       } -> s2
       on triggerCascade -> cascade0
     }
@@ -330,7 +330,7 @@ state work {
         flags.armed = true
         flags.verified = true
         flags.dirty = true
-        frame = frame with { flags: flags, seq: frame.seq + 1, tag: "all" }
+        frame = { ...frame, flags: flags, seq: frame.seq + 1, tag: "all" }
       }
     }
 
@@ -348,7 +348,7 @@ state work {
     state cascade2 {
       always {
         cascades += 1
-        frame = frame with { seq: frame.seq + 1, tag: "cascaded" }
+        frame = { ...frame, seq: frame.seq + 1, tag: "cascaded" }
       } -> s2
     }
   }
