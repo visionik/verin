@@ -1,4 +1,4 @@
-// Interactive Verin Notebook Tutorial Curriculum (9 Chapters, 28 Live Runnable Cells)
+// Interactive Verin Notebook Tutorial Curriculum (9 Chapters, 30 Live Runnable Cells)
 // Every cell compiles & runs 100% client-side in WebAssembly via /engine/browser-entry.js.
 
 export const TUTORIAL_CHAPTERS = [
@@ -23,7 +23,7 @@ export const TUTORIAL_CHAPTERS = [
         tag: "Before Cell 1.1",
         what: "A **capability** is an explicit permission to interact with the outside world: printing to a terminal (`pty`), reading files (`fs`), calling HTTP APIs (`web`), running shell commands (`sh`), or reading the clock (`clock`). By default, a Verin file has **zero capabilities** and can only compute values from its inputs.",
         why: "In Python, JavaScript, or C, any function or dependency inherits all permissions of the process and can silently read files or open network connections. That is risky when running third-party scripts or AI-generated code.",
-        how: "Declare every capability a file needs at the top (`use pty`, `use fs, pty`). The compiler records that exact list inside the compiled `.wasm` manifest so the host checks permissions before executing the first instruction.",
+        how: "Declare every capability a file needs at the top (`use pty`, `use fs, pty`). The compiler records that exact list inside the compiled `.wasm` or LLVM native binary manifest so the host checks permissions before executing the first instruction.",
         wow: "Even `Hello, world!` declares `use pty`. Reviewers and hosts never have to guess what a module can touch: if `use web` is absent, the compiled module cannot make a network request.",
       },
       {
@@ -47,7 +47,7 @@ export const TUTORIAL_CHAPTERS = [
       {
         id: "hello-world",
         title: "1.1 Hello, World (PTY Output)",
-        prose: "Welcome to Verin. Even writing to a terminal is an explicit capability (`use pty`). Call `pty.writeln(...)` (or `pty.write(...)` without a trailing newline) to print to the PTY console, and `return` a structured JSON value. Press **Run Cell** (or `Ctrl+Enter`) to compile to WebAssembly and run right in your browser.",
+        prose: "Welcome to Verin. Even writing to a terminal is an explicit capability (`use pty`). Call `pty.writeln(...)` (or `pty.write(...)` without a trailing newline) to print to the PTY console, and `return` a structured JSON value. Press **Run Cell** (or `Ctrl+Enter`) to compile to WebAssembly and run right in your browser (locally, the exact same file also compiles to a standalone Full-LTO LLVM native binary).",
         tryNext: "Try changing `\"Hello, world!\"` or adding a second `pty.writeln(...)` line, then press `Ctrl+Enter`.",
         source: `/// Your first Verin program: explicit PTY output + structured return.
 use pty
@@ -151,7 +151,7 @@ return summary`,
         what: "**Tree-shaking** means the compiler inspects your code and includes ONLY the exact standard library functions you actually call, dropping everything else from the compiled binary. **ReDoS** (Regular Expression Denial of Service) is a classic bug where a crafted input string makes a backtracking regex engine freeze for minutes or hours.",
         why: "Importing a huge standard library or dozens of tiny npm packages bloats binaries and exposes you to supply-chain attacks. Meanwhile, naive wildcard or regex matchers can be frozen by a single malicious filename or header.",
         how: "Just call `path.norm(...)`, `glob.match(...)`, `encoding.base64Encode(...)`, `data.csv(...)`, `crypto.sha256(...)`, or `ip.cidr.has(...)` with zero `npm install`. Verin auto-links only the needed functions from pure `.verin` sources in `packages/std/`, and `glob.match` uses a linear-time automaton that never backtracks exponentially.",
-        wow: "You get batteries-included CSV, JSON, Hex/Base64, CRC32/xxHash, CIDR IP networking, and full SIMD cryptography (SHA-256, BLAKE3, AES-256-GCM, Ed25519) with zero third-party packages while keeping typical `.wasm` outputs around 8 KB.",
+        wow: "You get batteries-included CSV, JSON, Hex/Base64, CRC32/xxHash, CIDR IP networking, and full SIMD cryptography (SHA-256, BLAKE3, AES-256-GCM, Ed25519) with zero third-party packages while keeping typical `.wasm` outputs around 8 KB and standalone Full-LTO LLVM native binaries around 65 KB.",
       },
     ],
     cells: [
@@ -248,17 +248,17 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
       {
         term: "Inline `test` Blocks (Built-In Testing)",
         tag: "Before Cell 3.4",
-        what: "A `test \"description\" { ... }` block lives right inside your `.verin` source file next to the functions it verifies. Each test compiles your real module to WebAssembly, runs it (`run = start`), and checks expectations with `assert`.",
+        what: "A `test \"description\" { ... }` block lives right inside your `.verin` source file next to the functions it verifies. Each test compiles your real module (running in WebAssembly here in the browser, with identical semantics on LLVM native binaries locally), runs it (`run = start`), and checks expectations with `assert`.",
         why: "Setting up external test runners, config files, mocks, and separate test directories slows down small scripts and lets code and tests drift apart. Built-in tests travel with every file and run identically everywhere.",
         how: "Write `test \"name\" { run = start; assert run.output.valid == 9000; assert run.checkPort(...) == 443 }`. Inside a test, `run.output` reads the script's returned value, and any `view` declared in the file can be called directly on `run` to test helper functions on custom inputs.",
-        wow: "Run `verin test file.verin` with zero npm packages or Jest/pytest configuration. Tests execute against the actual compiled `.wasm` binary (and in later chapters can advance virtual timers like `after 24h` in 0 ms and mock shell/HTTP capabilities deterministically).",
+        wow: "Run `verin test file.verin` with zero npm packages or Jest/pytest configuration. Tests execute against the real compiled binary (and in later chapters can advance virtual timers like `after 24h` in 0 ms and mock shell/HTTP capabilities deterministically).",
       },
     ],
     cells: [
       {
         id: "cli-inputs-fs",
         title: "3.1 Typed `input` Args & Sandboxed `fs`",
-        prose: "Declare typed CLI / host parameters with `input` (with optional defaults). On the command line, each `input` maps directly to `--input name=value`, for example: `verin run audit.verin --input pattern=\"lib/**/*.ts\" --input minLines=50` (omitted flags use the declared default, and type mismatches fail before execution). Capabilities like `use fs` are baked into the compiled `.wasm` manifest so the host inspects every requested permission before the first instruction runs.",
+        prose: "Declare typed CLI / host parameters with `input` (with optional defaults). On the command line, each `input` maps directly to `--input name=value`, for example: `verin run audit.verin --input pattern=\"lib/**/*.ts\" --input minLines=50` (omitted flags use the declared default, and type mismatches fail before execution). Capabilities like `use fs` are baked into the compiled `.wasm` or LLVM native binary manifest so the host inspects every requested permission before the first instruction runs.",
         tryNext: "Change `minLines` from `100` to `20` and re-run to inspect more files from the virtual repo.",
         source: `use fs, pty
 
@@ -353,7 +353,7 @@ return { policy: "safeScan (fs:ro)", top3: report }`,
       {
         id: "cli-try-test",
         title: "3.4 `try` Error Handling & Inline `test` Blocks",
-        prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` fallback defaults). Declare a pure read-only `view` (`view checkPort(...)`) so inline `test \"...\" { ... }` blocks can assert both the script's `run.output` and edge-case inputs directly against the compiled `.wasm`. Click **Run Tests** below to execute the test block.",
+        prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` fallback defaults). Declare a pure read-only `view` (`view checkPort(...)`) so inline `test \"...\" { ... }` blocks can assert both the script's `run.output` and edge-case inputs directly against the compiled module (`.wasm` here, matching LLVM native builds locally). Click **Run Tests** below to execute the test block.",
         tryNext: "Add `assert run.checkPort(\"not-json\") == 8080` inside the `test` block and click **Run Tests**.",
         runTests: true,
         source: `use pty
@@ -656,11 +656,11 @@ return demo()`,
     num: 6,
     title: "State Machines, Invariants & Verification",
     badge: "Statecharts",
-    summary: "Model long-running workflows with explicit states, durable `var`s, live `view`s, timers, built-in BFS model checking with Lean 4 / TLA+ / Z3 export, and atomic `transact` + `unwind` rollback.",
+    summary: "Model long-running workflows with explicit states, durable `var`s, live `view`s, timers, built-in BFS model checking with Lean 4 / TLA+ / Z3 export, atomic `transact` + `unwind` rollback, and full Harel / W3C SCXML compound statecharts.",
     concepts: [
       {
         term: "State Machines (Statecharts)",
-        tag: "Before Cells 6.1 - 6.4",
+        tag: "Before Cells 6.1 - 6.5",
         what: "A state machine models a process as a fixed set of named modes (states such as `draft`, `inReview`, `published`, or `review`, `deploying`, `live`, `aborted`) plus explicit rules for which events move it from one state to another (`->`). Think of a traffic light or an order lifecycle: it can only be in one valid mode at a time.",
         why: "Typical software tracks lifecycle state with scattered booleans (`isPaid && !isCancelled && isApproved && !isExpired`). Five booleans create 32 combinations, most of which are impossible edge cases that turn into production bugs. Explicit states make illegal combinations unrepresentable.",
         how: "You declare durable `var` fields, write `state name { ... }` blocks, attach `on event(...) { ... } -> nextState` transitions, and add timers like `after 24h -> expired`. Between events, the machine simply waits.",
@@ -681,6 +681,14 @@ return demo()`,
         why: "Multi-step workflows routinely fail halfway through (step 1 reserves inventory, step 2 places a card hold, step 3 fails). Forgetting one cleanup branch in nested `try`/`catch` blocks leaves corrupted state and leaked holds in production.",
         how: "Wrap multi-step updates in `transact { ... }`. Right next to each external action, register its undo step with `unwind { ... }`. If `rollback` runs (or an error propagates), Verin restores every durable `var` automatically and executes each registered `unwind` block in reverse order.",
         wow: "Cleanup stays right next to the action it undoes instead of scattered across distant `catch` blocks, and durable statechart variables roll back in O(1) via copy-on-write with zero manual bookkeeping.",
+      },
+      {
+        term: "Compound Statecharts (Harel Statecharts & W3C SCXML)",
+        tag: "Before Cell 6.5",
+        what: "A flat state machine can only be in one plain state at a time. A **compound (hierarchical) statechart** (invented by David Harel and standardized by the W3C as **SCXML**) lets you nest child states inside parent states (`state pipeline { initial state build ... state verify ... }`), inherit shared parent transitions, and remember where a sub-workflow left off using `history` or `deepHistory`.",
+        why: "Flat state machines hit state explosion fast: if six active sub-states can all be paused or cancelled on error, you have to duplicate `on pause` and `on err.*` in every single state. Nesting puts shared handlers in ONE parent block and runs outer-to-inner `entry` and inner-to-outer `exit` cleanup automatically.",
+        how: "Nest child `state` blocks inside a parent `state`, mark the starting child with `initial state`, add `history -> defaultChild` and transition back with `-> parent.history`, fire internal FIFO events with `raise`, match error families with `on err.*`, and bubble compound completion with `final state` -> parent `on done`.",
+        wow: "Verin implements **full Harel Statechart and W3C SCXML semantics** (LCA exit/entry order, shallow and deep history, `always` microsteps, internal `raise` queues, `parallel` regions, and compound `final` cascades) statically across WebAssembly AND LLVM Native, passing **100% of ported W3C SCXML conformance tests** (plus 1,000+ differential fuzzed transitions against an SCXML Appendix D reference oracle).",
       },
     ],
     cells: [
@@ -747,7 +755,7 @@ final state expired`,
       {
         id: "formal-verification",
         title: "6.3 Formal Proofs (`invariant`, `eventually`, Lean 4 / TLA+ / Z3)",
-        prose: "Declare safety (`invariant`) and liveness (`eventually`) rules directly in source. Click **Verify Proof** to run Verin's built-in BFS model checker on the compiled `.wasm` binary AND inspect the generated **TLA+**, **Lean 4**, and **Z3 SMT-LIB2** specs in the **Formal Proofs** tab.",
+        prose: "Declare safety (`invariant`) and liveness (`eventually`) rules directly in source. Click **Verify Proof** to run Verin's built-in BFS model checker on the compiled `.wasm` binary (proving properties that hold identically for standalone LLVM native binaries) AND inspect the generated **TLA+**, **Lean 4**, and **Z3 SMT-LIB2** specs in the **Formal Proofs** tab.",
         tryNext: "Delete `approved = true` inside `on approve` and click **Verify Proof**: watch the model checker immediately find a counterexample violating the safety invariant.",
         verify: true,
         showFormal: true,
@@ -808,6 +816,62 @@ state checkout {
 }
 
 final state done(summary)`,
+      },
+      {
+        id: "scxml-compound-history",
+        title: "6.5 Compound Statecharts (Harel / W3C SCXML + `history`)",
+        prose: "Verin supports **full Harel Statechart / W3C SCXML semantics** and passes **100% of ported W3C SCXML conformance tests** across both WebAssembly and LLVM Native. Below, `state pipeline` nests `build`, `verify`, and `releaseOk`, shares `on pause` and `on err.*` on the parent, uses internal `raise complete`, cascades compound `final state releaseOk` into parent `on done -> shipped`, and restores the exact active child via `pipeline.history`.",
+        tryNext: "Click **next** to enter `pipeline.verify`, then click **pause**, then click **resume**: watch `pipeline.history` jump straight back into `pipeline.verify` instead of restarting `build`. Then click **pass** (or try **err.timeout**).",
+        source: `use pty
+
+var stepCount = 0
+
+state pipeline {
+  entry { pty.writeln("[enter] pipeline") }
+  exit  { pty.writeln("[exit]  pipeline (saving history)") }
+
+  history -> build
+
+  initial state build {
+    entry { pty.writeln("  [enter] pipeline.build") }
+    on next {
+      stepCount += 1
+      pty.writeln("  Build ok -> moving to verify")
+    } -> verify
+  }
+
+  state verify {
+    entry { pty.writeln("  [enter] pipeline.verify") }
+    on pass {
+      stepCount += 1
+      pty.writeln("  Tests passed -> raising internal complete")
+      raise complete
+    }
+    on complete -> releaseOk
+  }
+
+  final state releaseOk {
+    entry { pty.writeln("  [done] pipeline.releaseOk") }
+  }
+
+  // Shared parent handlers inherited by ALL nested child states:
+  on pause { pty.writeln("[parent] Pausing pipeline") } -> paused
+  on err.* { pty.writeln("[parent] Caught error wildcard") } -> failed
+  on done -> shipped
+}
+
+state paused {
+  entry { pty.writeln("[state] Paused (click resume to restore via history)") }
+  on resume -> pipeline.history
+}
+
+final state shipped {
+  entry { pty.writeln("[final] Shipped after " + str(stepCount) + " steps.") }
+}
+
+final state failed {
+  entry { pty.writeln("[final] Pipeline failed.") }
+}`,
       },
     ],
   },
@@ -1162,13 +1226,21 @@ return tensorDemo()`,
   {
     id: "production-extras",
     num: 9,
-    title: "Bitsets, Benchmarks & Everything Else",
+    title: "WebAssembly Anywhere, LLVM Native & Production",
     badge: "Production",
-    summary: "Wrap up with packed zero-allocation `bitset` flags, built-in `bench` blocks & Auto-PGO, CLI self-healing (`verin check --fix`), and native LLVM compilation.",
+    summary: "Run one `.verin` file across browsers, WASM hosts, and standalone Full-LTO LLVM native binaries with `match target`, packed `bitset` flags, built-in `bench` blocks & Auto-PGO, and `verin bindgen`.",
     concepts: [
       {
+        term: "WebAssembly Anywhere & Native LLVM (Write Once, Run Everywhere)",
+        tag: "Before Cell 9.1",
+        what: "One single `.verin` source file compiles with zero rewrites to **every major target**: (1) **Web Browsers** (sandboxed `.wasm`, like this tutorial and Playground), (2) **WASM Hosts & Edge Runtimes** (Node.js, Deno, Bun, Cloudflare Workers, Wasmtime, and AI agent MCP sandboxes via `verin bindgen --target wasm`), and (3) **Standalone Native Binaries & FFI Libraries** via Full-LTO LLVM (`verin compile --target native --lto full --arch portable` for Linux/macOS/Windows executables, `.so`/`.dylib` libraries with C/Python/Go/Rust wrappers via `verin bindgen --target native`, and scale-to-zero `verin service` daemons).",
+        why: "Teams usually rewrite the exact same parsers, validation logic, and state machines three times: TypeScript for the browser, Go/Python/Rust for servers, and C for hot paths. Every rewrite doubles maintenance and causes client/server behavior to drift.",
+        how: "Write portable Verin once. When a hot path benefits from platform-specific specialization, use compile-time `match target { wasm.simd => ..., llvm => ..., _ => ... }` (or `match target.backend` / `match target.os`): the compiler picks the matching branch at build time with **0 bytes of runtime overhead** and statically requires a portable `_` fallback.",
+        wow: "The exact same Verin code runs inside a browser tab (~8.5 KB `.wasm`, zero C toolchain), inside an edge worker or AI sandbox, OR as a 248 KB standalone Full-LTO LLVM native binary (like `verin-lang.org` itself, using 2.6 MB RAM and scaling to zero between requests) with zero npm runtime dependencies.",
+      },
+      {
         term: "Packed `bitset` Flags & Auto-PGO (`--pgo`)",
-        tag: "Before Cells 9.1 & 9.2",
+        tag: "Before Cells 9.2 & 9.3",
         what: "A **`bitset`** packs up to 8, 16, or 32 named boolean flags (`keepAlive`, `gzip`, `chunked`, `tls`) into a single integer byte or word instead of allocating a heap object. **Auto-PGO (Profile-Guided Optimization)** compiles your binary once to measure which loops and branches run most often in your `bench` workloads, then recompiles with LLVM guided by those real execution counts.",
         why: "Hand-written bitmasks (`flags | (1 << 3)`) are notoriously typo-prone, while plain boolean objects waste memory in hot protocol loops. Similarly, compilers guessing which branches are hot leave 10% to 30% native performance on the table.",
         how: "Declare `bitset HttpFlags : u8 { keepAlive, gzip, chunked, tls }`, build masks with `HttpFlags { keepAlive, tls }`, test flags with `f.has(HttpFlags.tls)`, and place representative hot workloads inside `bench \"name\" { ... }`.",
@@ -1177,8 +1249,47 @@ return tensorDemo()`,
     ],
     cells: [
       {
+        id: "wasm-anywhere-llvm",
+        title: "9.1 WebAssembly Anywhere (Browsers, WASM Hosts & LLVM Native)",
+        prose: "Use compile-time `match target` (plus `target.backend` and `target.os`) to specialize behavior with zero runtime cost while guaranteeing portability via `_`. Running this cell in your browser resolves the WebAssembly branch; compiling the exact same file locally with `verin compile --target native` resolves the LLVM branch and produces a standalone binary or C/Python/Go/Rust library via `verin bindgen`.",
+        tryNext: "Try deleting the `_ => ...` fallback arm in `match target`: watch the compiler require a portable fallback so your module always builds for browsers, WASM hosts, and LLVM native.",
+        source: `use pty
+
+pure fn runtimeProfile(): record {
+  engine = match target {
+    wasm.simd => "WebAssembly (v128 SIMD)"
+    wasm      => "WebAssembly (sandboxed .wasm)"
+    llvm      => "LLVM Native (Full-LTO machine code)"
+    _         => "Portable fallback"
+  }
+  backend = match target.backend {
+    "wasm" => "wasm"
+    "llvm" => "llvm"
+    _      => "other"
+  }
+  return { engine: engine, backend: backend }
+}
+
+prof = runtimeProfile()
+pty.writeln("Active build target: " + prof.engine + " (backend=" + prof.backend + ")")
+pty.writeln("")
+pty.writeln("Same .verin source -> 3 deployment surfaces:")
+targets = [
+  { where: "Browsers",     how: "verin compile app.verin -o app.wasm (zero-install client .wasm)" },
+  { where: "WASM Hosts",   how: "verin bindgen app.verin --target wasm -o app.ts (Node/Deno/Edge/MCP)" },
+  { where: "LLVM Native",  how: "verin compile app.verin --target native --lto full --arch portable -o app" },
+  { where: "Native FFI",   how: "verin bindgen app.verin --target native --lang python|go|rust|node" },
+  { where: "Linux Daemon", how: "verin service install app.verin --lto full --idle-timeout 1m" }
+]
+for t in targets {
+  pty.writeln("  [" + t.where + "] " + t.how)
+}
+
+return { active: prof, targets: targets }`,
+      },
+      {
         id: "bitset-bench",
-        title: "9.1 Packed `bitset` Flags & Built-in `bench` Blocks",
+        title: "9.2 Packed `bitset` Flags & Built-in `bench` Blocks",
         prose: "Use `bitset` for type-safe packed integer bitflags (zero allocation, compiles to single CPU instructions) and `bench \"name\" { ... }` for first-class microbenchmarks across Safe WASM, Fast WASM, and LLVM Native (with 2-pass `--pgo` Auto-PGO via `verin compile --target native --pgo`).",
         tryNext: "Try adding a `compress` flag to `HttpFlags`, including it in `f = HttpFlags { keepAlive, tls, compress }`, and checking `f.has(HttpFlags.compress)`.",
         source: `use pty
@@ -1201,9 +1312,9 @@ return { rawMask: f.raw(), hasTls: hasTls, hasGzip: hasGzip }`,
       },
       {
         id: "next-steps-cli",
-        title: "9.2 Production Toolkit & Next Steps",
-        prose: "You just explored all 28 live Verin cells across 9 chapters in your browser. Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
-        tryNext: "Click **Open in Playground** on any cell to experiment freely, share a URL, or download the compiled `.wasm` binary.",
+        title: "9.3 Production Toolkit & Next Steps",
+        prose: "You just explored all 30 live Verin cells across 9 chapters in your browser. Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
+        tryNext: "Click **Open in Playground** on any cell to experiment freely, share a URL, or download the compiled `.wasm` binary (or compile locally to a standalone native binary with `verin compile --target native`).",
         source: `use pty
 
 commands = [

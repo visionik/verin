@@ -2506,10 +2506,10 @@ const tutorialMd = `# Verin Interactive Notebook Tutorial
 3. **CLI Tools & Capability Sandboxing** (\`/tutorial#cli-sandbox\`): Typed \`input\` args, \`use fs\`, monotonic \`policy\` budgets (\`under\`), \`try\` error handling & inline \`test\` blocks.
 4. **Protocols, Binary Frames & Parsers** (\`/tutorial#protocols-parsers\`): Zero-copy \`frame\` wire codecs, declarative \`grammar\` parsers, and exhaustive \`protocol\` contracts.
 5. **Light-OOP, Payload Enums & Generics** (\`/tutorial#light-oop-generics\`): Clean \`object\`/\`interface\`/\`impl\` encapsulation + \`///\` docgen, algebraic payload \`enum\`s with exhaustive \`match\`, and zero-cost bracket-free generics \`[T]\` + const sizes.
-6. **State Machines, Invariants & Verification** (\`/tutorial#statecharts-formal\`): Interactive \`state\`/\`->\` stepping, durable \`var\` JSON snapshots, \`view\`s, virtual timers, \`invariant\`/\`eventually\` BFS + Lean 4 / TLA+ / Z3 export, and \`transact\`+\`unwind\` LIFO rollback.
+6. **State Machines, Invariants & Verification** (\`/tutorial#statecharts-formal\`): Interactive \`state\`/\`->\` stepping, durable \`var\` JSON snapshots, \`view\`s, virtual timers, \`invariant\`/\`eventually\` BFS + Lean 4 / TLA+ / Z3 export, \`transact\`+\`unwind\` LIFO rollback, and full Harel / W3C SCXML compound statecharts with \`history\`, \`raise\`, and \`on err.*\` wildcards (100% of ported W3C SCXML tests passing).
 7. **Actors, Flows & Race-Free Concurrency** (\`/tutorial#actors-flows-concurrency\`): Multi-machine \`flow\` pipelines (\`A >> B >> C\`, \`place { ... }\`), deterministic \`priority { ... }\` selection, and race-free \`parallel for\`.
 8. **SIMD, Comptime & Verified GPU Kernels** (\`/tutorial#simd-gpu-linalg\`): Portable \`f32x4\` SIMD + \`comptime\` \`.rodata\` tables, verified \`kernel fn\` & tiled \`shared\` + \`gpu.barrier()\` emitting WebGPU WGSL / LLVM NVPTX / AMDGPU, kernel fusion inside \`gpu.batch\`, and \`packages/std/linalg.verin\`.
-9. **Bitsets, Benchmarks & Everything Else** (\`/tutorial#production-extras\`): Packed \`bitset\` flags, \`bench\` blocks & Auto-PGO, \`verin check --fix\`, and native LLVM builds.
+9. **WebAssembly Anywhere, LLVM Native & Production** (\`/tutorial#production-extras\`): Compile-time \`match target\` across browsers, WASM hosts (\`verin bindgen\`), and standalone Full-LTO LLVM native binaries, packed \`bitset\` flags, \`bench\` blocks & Auto-PGO, and \`verin check --fix\`.
 `;
 writeFileSync(join(DIST, "tutorial.md"), tutorialMd, "utf8");
 

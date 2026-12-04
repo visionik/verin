@@ -319,13 +319,15 @@ function createNotebookCell(cell, idxInChapter, onFocusNext) {
         seenEvents.add(ev.name);
         const defaults = defaultEventArgs(ev.params);
         if (ev.params.length === 0) {
+          const isPrefixWildcard = ev.name.endsWith(".*");
+          const sendName = isPrefixWildcard ? ev.name.slice(0, -1) + "timeout" : ev.name;
           const eb = document.createElement("button");
           eb.type = "button";
           eb.className = "pg-ev-btn";
-          eb.textContent = ev.name;
+          eb.textContent = isPrefixWildcard ? `${sendName} (${ev.name})` : ev.name;
           eb.addEventListener("click", () => {
             try {
-              live.step({ name: ev.name, args: [] });
+              live.step({ name: sendName, args: [] });
               renderSessionState();
             } catch (e) {
               curSession.logs.push(`[error] ${e.message || e}\n`);
@@ -875,7 +877,7 @@ function renderIntroChapter(navTo) {
           Over the next <strong>9 hands-on chapters (${totalCells} interactive cells)</strong>, you will start from <code>Hello, world!</code>
           and progressively build up to stdlib pipelines, sandboxed CLI tools, binary protocols, Light-OOP &amp; generics,
           verified statecharts, multi-machine flows, SIMD, and verified GPU kernels. Every cell compiles real <code>.verin</code> to
-          <code>.wasm</code> right inside your browser with zero server round-trips. Press <code>Ctrl+Enter</code> to run any cell,
+          <code>.wasm</code> right inside your browser with zero server round-trips (and locally compiles to standalone Full-LTO LLVM native binaries and verified GPU shaders from the exact same source). Press <code>Ctrl+Enter</code> to run any cell,
           <code>Shift+Enter</code> to run and advance, or click <strong>Open in Playground</strong> to go deeper.
         </p>
         <div class="nb-ch-actions">
