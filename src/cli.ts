@@ -271,7 +271,12 @@ if (cmd === "--version" || cmd === "-v" || cmd === "-V" || cmd === "version") {
   } else {
     console.log(JSON.stringify(res.output, null, 2));
   }
-  process.exit(0);
+  const evalFailed =
+    res.done &&
+    res.output !== null &&
+    typeof res.output === "object" &&
+    (res.output as { ok?: unknown }).ok === false;
+  process.exit(evalFailed ? 1 : 0);
 } else if (cmd === "lsp") {
   startStdioLsp();
 } else if (cmd === "mcp") {
@@ -1642,6 +1647,14 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       console.log(typeof res.output === "string" ? res.output : JSON.stringify(res.output, null, 2));
     } else if (!res.done) {
       console.log(JSON.stringify({ pausedIn: res.snapshot.state, waiting: res.snapshot.waiting }, null, 2));
+    }
+    if (
+      res.done &&
+      res.output !== null &&
+      typeof res.output === "object" &&
+      (res.output as { ok?: unknown }).ok === false
+    ) {
+      process.exitCode = 1;
     }
   } else {
     usage();

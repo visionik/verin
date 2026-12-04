@@ -6,8 +6,9 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveVerinLauncher } from "./resolve-verin.mjs";
 
 let raw = "";
 try {
@@ -35,13 +36,18 @@ if (!filePath.endsWith(".verin") || !existsSync(filePath)) {
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoCli = resolve(here, "..", "..", "..", "dist", "cli.js");
-const cmd = existsSync(repoCli) ? process.execPath : "npx";
-const args = existsSync(repoCli) ? [repoCli, "check", filePath, "--json"] : ["-y", "verin-lang", "check", filePath, "--json"];
-
-const res = spawnSync(cmd, args, { encoding: "utf8", timeout: 15_000 });
+const launcher = resolveVerinLauncher(here);
+const res = spawnSync(launcher.cmd, [...launcher.prefixArgs, "check", filePath, "--json"], {
+  encoding: "utf8",
+  timeout: 15_000,
+  shell: launcher.shell,
+});
+if (res.status === null && res.error?.code === "ENOENT") {
+  process.stderr.write(`Verin CLI not found (${launcher.cmd}): install globally with 'npm i -g verin-lang'\n`);
+  process.exit(2);
+}
 if (res.status !== 0) {
-  const msg = (res.stderr || res.stdout || "verin check failed").trim();
+  const msg = (res.stderr || res.stdout || res.error?.message || "verin check failed").trim();
   process.stderr.write(`Verin check failed on ${filePath}:\n${msg}\n`);
   process.exit(2);
 }
