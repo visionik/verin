@@ -1257,8 +1257,60 @@ export function analyzeAndLowerGpu(
 }
 
 // ============================================================================
-// Backend 1: WebGPU WGSL Compute Shader Emitter
+// Backend 1: WebGPU WGSL Compute Shader Emitter & Kernel Descriptors
 // ============================================================================
+
+export type WgslScalarType = "f32" | "i32" | "u32";
+
+export interface GpuBindingDesc {
+  binding: number;
+  kind: "storage" | "uniform";
+  paramIndex: number;
+  paramName: string;
+  soaField?: string;
+  elemType: WgslScalarType;
+  access: "read" | "read_write";
+  atomic: boolean;
+  byteStride: number;
+}
+
+export interface GpuUniformFieldDesc {
+  name: string;
+  paramIndex: number;
+  wgslType: WgslScalarType;
+  isBool: boolean;
+  offset: number;
+  size: number;
+}
+
+export interface GpuKernelDescriptor {
+  id: number;
+  name: string;
+  entryPoint: string;
+  wgsl: string;
+  workgroupSize: [number, number, number];
+  gpuThreshold: number;
+  autoOffloaded: boolean;
+  fused: boolean;
+  usesBarrier: boolean;
+  usesAtomics: boolean;
+  params: Array<{
+    name: string;
+    typeName: string;
+    isArray: boolean;
+    isSoa: boolean;
+    soaFields?: Array<{ name: string; elemType: WgslScalarType }>;
+    elemType: WgslScalarType;
+    isBool: boolean;
+    mutable: boolean;
+  }>;
+  bindings: GpuBindingDesc[];
+  uniforms: {
+    binding: number;
+    byteLength: number;
+    fields: GpuUniformFieldDesc[];
+  } | null;
+}
 
 function verinTypeToWgsl(t: string): string {
   switch (t) {
@@ -1270,14 +1322,48 @@ function verinTypeToWgsl(t: string): string {
   }
 }
 
-export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, StructDecl>): string {
+function verinTypeToWgslHostShareable(t: string): WgslScalarType {
+  switch (t) {
+    case "f32": case "f64": case "float": return "f32";
+    case "i32": case "i64": case "int": return "i32";
+    case "u32": case "u8": case "bool": return "u32";
+    default: return "f32";
+  }
+}
+
+function collectWrittenBuffersInStmts(ss: Stmt[], out: Set<string>): void {
+  for (const s of ss) {
+    if (s.kind === "index_assign") {
+      if (s.target.kind === "ident") {
+        out.add(s.target.name);
+      } else if (s.target.kind === "prop" && s.target.object.kind === "ident") {
+        out.add(`${s.target.object.name}.${s.target.prop}`);
+        out.add(s.target.object.name);
+      }
+    } else if (s.kind === "if") {
+      collectWrittenBuffersInStmts(s.thenBranch, out);
+      collectWrittenBuffersInStmts(s.elseBranch, out);
+    } else if (s.kind === "for") {
+      collectWrittenBuffersInStmts(s.body, out);
+    }
+  }
+}
+
+export function buildKernelDescriptor(
+  id: number,
+  meta: GpuKernelMeta,
+  structMap: Map<string, StructDecl>,
+): GpuKernelDescriptor {
   const lines: string[] = [];
   lines.push(`// Verin Verified GPU Kernel '${meta.name}' -> WebGPU WGSL`);
   lines.push(`// Proofs: bounds=${meta.provenBoundsChecks}/${meta.totalBoundsChecks} stripped, disjoint=[${meta.disjointWriteBuffers.join(", ")}], barrierUniform=${!meta.usesBarrier ? "trivial" : "verified"}`);
 
-  const scalarParams: Array<{ name: string; wgslType: string }> = [];
+  const scalarParams: Array<{ name: string; paramIndex: number; wgslType: WgslScalarType; isBool: boolean }> = [];
   const soaFirstCol = new Map<string, string>();
   const atomicBufs = new Set<string>();
+  const writtenBufs = new Set<string>();
+  collectWrittenBuffersInStmts(meta.fn.body, writtenBufs);
+
   if (meta.usesAtomics) {
     const scanAtomics = (ss: Stmt[]) => {
       for (const s of ss) {
@@ -1290,45 +1376,134 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
     scanAtomics(meta.fn.body);
   }
 
+  const bindings: GpuBindingDesc[] = [];
+  const paramDescs: GpuKernelDescriptor["params"] = [];
+
   let binding = 0;
-  for (const p of meta.params) {
+  for (let pi = 0; pi < meta.params.length; pi++) {
+    const p = meta.params[pi]!;
     const info = parseParamArrayInfo(p.typeName, structMap);
     if (info.isArray && info.isSoa && info.structDecl) {
-      // Auto-SoA columnar expansion: 128B warp-coalesced storage buffers!
+      // Auto-SoA columnar expansion: 128B warp-coalesced storage buffers
+      const soaFields: Array<{ name: string; elemType: WgslScalarType }> = [];
       for (let fi = 0; fi < info.structDecl.fields.length; fi++) {
         const f = info.structDecl.fields[fi]!;
         const colName = `${p.name}_${f.name}`;
         if (fi === 0) soaFirstCol.set(p.name, colName);
-        const access = p.mutable || meta.disjointWriteBuffers.some((b) => b.startsWith(`${p.name}.`)) ? "read_write" : "read";
-        lines.push(`@group(0) @binding(${binding++}) var<storage, ${access}> ${colName}: array<${verinTypeToWgsl(f.typeName)}>;`);
+        const isWritten =
+          p.mutable ||
+          meta.disjointWriteBuffers.some((b) => b === `${p.name}.${f.name}` || b.startsWith(`${p.name}.`)) ||
+          writtenBufs.has(`${p.name}.${f.name}`);
+        const access: "read" | "read_write" = isWritten ? "read_write" : "read";
+        const elemType = verinTypeToWgslHostShareable(f.typeName);
+        soaFields.push({ name: f.name, elemType });
+        bindings.push({
+          binding,
+          kind: "storage",
+          paramIndex: pi,
+          paramName: p.name,
+          soaField: f.name,
+          elemType,
+          access,
+          atomic: false,
+          byteStride: 4,
+        });
+        lines.push(`@group(0) @binding(${binding++}) var<storage, ${access}> ${colName}: array<${elemType}>;`);
       }
+      paramDescs.push({
+        name: p.name,
+        typeName: p.typeName,
+        isArray: true,
+        isSoa: true,
+        soaFields,
+        elemType: "f32",
+        isBool: false,
+        mutable: Boolean(p.mutable),
+      });
     } else if (info.isArray) {
-      const elemWgsl = atomicBufs.has(p.name) ? `atomic<${verinTypeToWgsl(info.elemType)}>` : verinTypeToWgsl(info.elemType);
-      const isWritten = p.mutable || meta.disjointWriteBuffers.includes(p.name) || atomicBufs.has(p.name);
-      lines.push(`@group(0) @binding(${binding++}) var<storage, ${isWritten ? "read_write" : "read"}> ${p.name}: array<${elemWgsl}>;`);
+      const elemType = verinTypeToWgslHostShareable(info.elemType);
+      const isAtomic = atomicBufs.has(p.name);
+      const elemWgsl = isAtomic ? `atomic<${elemType}>` : elemType;
+      const isWritten =
+        p.mutable ||
+        meta.disjointWriteBuffers.includes(p.name) ||
+        writtenBufs.has(p.name) ||
+        isAtomic;
+      const access: "read" | "read_write" = isWritten ? "read_write" : "read";
+      bindings.push({
+        binding,
+        kind: "storage",
+        paramIndex: pi,
+        paramName: p.name,
+        elemType,
+        access,
+        atomic: isAtomic,
+        byteStride: 4,
+      });
+      lines.push(`@group(0) @binding(${binding++}) var<storage, ${access}> ${p.name}: array<${elemWgsl}>;`);
+      paramDescs.push({
+        name: p.name,
+        typeName: p.typeName,
+        isArray: true,
+        isSoa: false,
+        elemType,
+        isBool: false,
+        mutable: isWritten,
+      });
     } else {
-      scalarParams.push({ name: p.name, wgslType: verinTypeToWgsl(info.elemType) });
+      const isBool = info.elemType === "bool";
+      const wgslType = verinTypeToWgslHostShareable(info.elemType);
+      scalarParams.push({ name: p.name, paramIndex: pi, wgslType, isBool });
+      paramDescs.push({
+        name: p.name,
+        typeName: p.typeName,
+        isArray: false,
+        isSoa: false,
+        elemType: wgslType,
+        isBool,
+        mutable: false,
+      });
     }
   }
 
-  const scalarParamSet = new Set(scalarParams.map((sp) => sp.name));
+  const scalarParamMap = new Map(scalarParams.map((sp) => [sp.name, sp]));
+  let uniforms: GpuKernelDescriptor["uniforms"] = null;
   if (scalarParams.length > 0) {
+    const fields: GpuUniformFieldDesc[] = [];
+    let offset = 0;
     lines.push(`struct _VerinParams_${meta.name} {`);
-    for (const sp of scalarParams) lines.push(`  ${sp.name}: ${sp.wgslType},`);
+    for (const sp of scalarParams) {
+      fields.push({
+        name: sp.name,
+        paramIndex: sp.paramIndex,
+        wgslType: sp.wgslType,
+        isBool: sp.isBool,
+        offset,
+        size: 4,
+      });
+      lines.push(`  ${sp.name}: ${sp.wgslType},`);
+      offset += 4;
+    }
+    // WGSL uniform buffer size padded to 16-byte alignment for host portability
+    const paddedByteLength = Math.max(16, Math.ceil(offset / 16) * 16);
     lines.push(`}`);
-    lines.push(`@group(0) @binding(${binding++}) var<uniform> _params: _VerinParams_${meta.name};`);
+    const uBinding = binding++;
+    lines.push(`@group(0) @binding(${uBinding}) var<uniform> _params: _VerinParams_${meta.name};`);
+    uniforms = {
+      binding: uBinding,
+      byteLength: paddedByteLength,
+      fields,
+    };
   }
 
   for (const sd of meta.sharedDecls) {
-    lines.push(`var<workgroup> ${sd.name}: array<${verinTypeToWgsl(sd.elemType)}, ${sd.size}>;`);
+    lines.push(`var<workgroup> ${sd.name}: array<${verinTypeToWgslHostShareable(sd.elemType)}, ${sd.size}>;`);
   }
 
   const [tx, ty, tz] = meta.tileSize;
   lines.push("");
   lines.push(`@compute @workgroup_size(${tx}, ${ty}, ${tz})`);
   lines.push(`fn ${meta.name}(@builtin(global_invocation_id) _gid: vec3<u32>, @builtin(local_invocation_id) _lid: vec3<u32>, @builtin(workgroup_id) _wg: vec3<u32>) {`);
-
-  const declaredLocals = new Set<string>();
 
   const emitExprWgsl = (e: Expr): string => {
     const ga = getGpuIntrinsicAxis(e, "gid");
@@ -1348,8 +1523,11 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
       case "int": return String(e.value);
       case "float": return Number.isInteger(e.value) ? `${e.value}.0` : String(e.value);
       case "bool": return e.value ? "true" : "false";
-      case "ident":
-        return scalarParamSet.has(e.name) ? `_params.${e.name}` : e.name;
+      case "ident": {
+        const sp = scalarParamMap.get(e.name);
+        if (sp) return sp.isBool ? `(_params.${e.name} != 0u)` : `_params.${e.name}`;
+        return e.name;
+      }
       case "prop":
         if (e.prop === "len" && e.object.kind === "ident") {
           const target = soaFirstCol.get(e.object.name) ?? e.object.name;
@@ -1369,27 +1547,38 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
         return `select(${emitExprWgsl(e.elseExpr)}, ${emitExprWgsl(e.thenExpr)}, ${emitExprWgsl(e.cond)})`;
       case "call": {
         if (e.callee.kind === "prop" && e.callee.prop === "u" && e.callee.object.kind === "prop" && e.callee.object.prop === "shr" && e.args.length === 1) {
-          return `(${emitExprWgsl(e.callee.object.object)} >> u32(${emitExprWgsl(e.args[0]!)}))`;
+          return `(u32(${emitExprWgsl(e.callee.object.object)}) >> u32(${emitExprWgsl(e.args[0]!)}))`;
         }
         if (e.callee.kind === "prop" && e.args.length === 1) {
-          const bwMap: Record<string, string> = { and: "&", or: "|", xor: "^", shl: "<<", shr: ">>", wrappingMul: "*", wrappingAdd: "+" };
-          const op = bwMap[e.callee.prop];
+          const prop = e.callee.prop;
+          if (prop === "shl") return `(${emitExprWgsl(e.callee.object)} << u32(${emitExprWgsl(e.args[0]!)}))`;
+          if (prop === "shr") return `(${emitExprWgsl(e.callee.object)} >> u32(${emitExprWgsl(e.args[0]!)}))`;
+          const bwMap: Record<string, string> = { and: "&", or: "|", xor: "^", wrappingMul: "*", wrappingAdd: "+" };
+          const op = bwMap[prop];
           if (op) return `(${emitExprWgsl(e.callee.object)} ${op} ${emitExprWgsl(e.args[0]!)})`;
         }
-        const fnName =
+        const rawFnName =
           e.callee.kind === "ident"
             ? e.callee.name
             : e.callee.kind === "prop"
               ? e.callee.prop
               : "fn";
-        return `${fnName}(${e.args.map(emitExprWgsl).join(", ")})`;
+        const wgslFnName =
+          rawFnName === "float" || rawFnName === "f64"
+            ? "f32"
+            : rawFnName === "int" || rawFnName === "i64"
+              ? "i32"
+              : rawFnName === "u8"
+                ? "u32"
+                : rawFnName;
+        return `${wgslFnName}(${e.args.map(emitExprWgsl).join(", ")})`;
       }
       default:
         return "0";
     }
   };
 
-  const emitStmtsWgsl = (ss: Stmt[], indent: string): void => {
+  const emitStmtsWgsl = (ss: Stmt[], indent: string, scopeLocals: Set<string>): void => {
     for (const s of ss) {
       switch (s.kind) {
         case "shared_decl":
@@ -1402,8 +1591,8 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
           }
           break;
         case "assign":
-          if (s.op === "=" && !declaredLocals.has(s.name)) {
-            declaredLocals.add(s.name);
+          if (s.op === "=" && !scopeLocals.has(s.name)) {
+            scopeLocals.add(s.name);
             const tyAnn = s.typeName ? `: ${verinTypeToWgsl(s.typeName)}` : "";
             lines.push(`${indent}var ${s.name}${tyAnn} = ${emitExprWgsl(s.value)};`);
           } else {
@@ -1420,10 +1609,10 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
         }
         case "if":
           lines.push(`${indent}if (${emitExprWgsl(s.cond)}) {`);
-          emitStmtsWgsl(s.thenBranch, indent + "  ");
+          emitStmtsWgsl(s.thenBranch, indent + "  ", new Set(scopeLocals));
           if (s.elseBranch.length > 0) {
             lines.push(`${indent}} else {`);
-            emitStmtsWgsl(s.elseBranch, indent + "  ");
+            emitStmtsWgsl(s.elseBranch, indent + "  ", new Set(scopeLocals));
           }
           lines.push(`${indent}}`);
           break;
@@ -1431,12 +1620,14 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
           const wh = unwrapDesugaredWhile(s);
           if (wh) {
             lines.push(`${indent}while (${emitExprWgsl(wh.cond)}) {`);
-            emitStmtsWgsl(wh.body, indent + "  ");
+            emitStmtsWgsl(wh.body, indent + "  ", new Set(scopeLocals));
             lines.push(`${indent}}`);
           } else if (s.iterable.kind === "range") {
             const cmp = s.iterable.inclusive ? "<=" : "<";
+            const loopScope = new Set(scopeLocals);
+            loopScope.add(s.iterVar);
             lines.push(`${indent}for (var ${s.iterVar}: i32 = ${emitExprWgsl(s.iterable.start)}; ${s.iterVar} ${cmp} ${emitExprWgsl(s.iterable.end)}; ${s.iterVar} += 1) {`);
-            emitStmtsWgsl(s.body, indent + "  ");
+            emitStmtsWgsl(s.body, indent + "  ", loopScope);
             lines.push(`${indent}}`);
           }
           break;
@@ -1450,9 +1641,67 @@ export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, Struc
     }
   };
 
-  emitStmtsWgsl(meta.fn.body, "  ");
+  emitStmtsWgsl(meta.fn.body, "  ", new Set<string>());
   lines.push(`}`);
-  return lines.join("\n") + "\n";
+
+  return {
+    id,
+    name: meta.name,
+    entryPoint: meta.name,
+    wgsl: lines.join("\n") + "\n",
+    workgroupSize: [tx, ty, tz],
+    gpuThreshold: meta.gpuThreshold ?? 0,
+    autoOffloaded: Boolean(meta.autoOffloaded),
+    fused: Boolean(meta.fused),
+    usesBarrier: meta.usesBarrier,
+    usesAtomics: meta.usesAtomics,
+    params: paramDescs,
+    bindings,
+    uniforms,
+  };
+}
+
+export function emitKernelWgsl(meta: GpuKernelMeta, structMap: Map<string, StructDecl>): string {
+  return buildKernelDescriptor(0, meta, structMap).wgsl;
+}
+
+export function emitGpuDescriptors(checked: CheckedProgram): GpuKernelDescriptor[] {
+  const gpu = checked.gpuMeta;
+  if (!gpu || gpu.kernels.length === 0) return [];
+  const structMap = new Map(gpu.structs.map((s) => [s.name, s]));
+  return gpu.kernels.map((k, idx) => buildKernelDescriptor(idx, k, structMap));
+}
+
+export function validateWgslStatic(wgsl: string): { ok: boolean; errors: string[] } {
+  const errors: string[] = [];
+  let depth = 0;
+  for (let i = 0; i < wgsl.length; i++) {
+    if (wgsl[i] === "{") depth++;
+    else if (wgsl[i] === "}") {
+      depth--;
+      if (depth < 0) errors.push("Unbalanced closing brace '}' in WGSL");
+    }
+  }
+  if (depth !== 0) errors.push(`Unbalanced braces in WGSL (net depth=${depth})`);
+  if (!/@compute\s+@workgroup_size\(\d+,\s*\d+,\s*\d+\)/.test(wgsl)) {
+    errors.push("Missing @compute @workgroup_size(x, y, z) attribute");
+  }
+  const seenBindings = new Set<string>();
+  for (const m of wgsl.matchAll(/@group\((\d+)\)\s+@binding\((\d+)\)/g)) {
+    const key = `${m[1]}:${m[2]}`;
+    if (seenBindings.has(key)) errors.push(`Duplicate WGSL resource binding @group(${m[1]}) @binding(${m[2]})`);
+    seenBindings.add(key);
+  }
+  if (/\barray<(f64|i64|u8|bool)>/.test(wgsl)) {
+    errors.push("Non-host-shareable or unsupported WGSL array element type (f64/i64/u8/bool)");
+  }
+  const uniformBlocks = wgsl.matchAll(/struct\s+_VerinParams_[A-Za-z0-9_]+\s*\{([\s\S]*?)\}/g);
+  for (const ub of uniformBlocks) {
+    if (/:\s*(bool|f64|i64|u8)\b/.test(ub[1] ?? "")) {
+      errors.push("Non-host-shareable type inside WGSL uniform struct");
+    }
+  }
+  return { ok: errors.length === 0, errors };
 }
 
 export function emitWgsl(checked: CheckedProgram): string {

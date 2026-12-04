@@ -32,6 +32,8 @@ export interface EmitLlvmOptions extends EmitWasmOptions {
   simdDispatch?: "auto" | "off";
   /** Target CPU architecture family for multi-versioned clones (`"x86_64"` or `"arm64"`). */
   mvArch?: "x86_64" | "arm64";
+  /** Optional native GPU runtime backend (`"cpu"` default fallback, or `"webgpu"` via runtime/verin_gpu_webgpu.c). */
+  gpuBackend?: "cpu" | "webgpu";
 }
 
 /** Normalizes a native C symbol prefix (defaults to `"verin_"`). */
@@ -14980,6 +14982,14 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
     }
   }
 
+  const gpuKernelIdByCpuFn = new Map<string, number>();
+  if (options.gpuBackend === "webgpu" && checked.gpuMeta && checked.gpuMeta.kernels.length > 0) {
+    checked.gpuMeta.kernels.forEach((k, idx) => {
+      gpuKernelIdByCpuFn.set(`__gpu_cpu_${k.name}`, idx);
+    });
+  }
+  let usedNativeGpuDispatch = false;
+
   const emitOneUserFn = (
     fn: (typeof checked.program.fns)[number],
     tier?: MvTierSpec,
@@ -15045,6 +15055,36 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
       else if (llRet === "i1") b.emit(`store i1 false, ptr ${retSlot}, align 1`);
       else if (abi.retAbi === "i64") b.emit(`store i64 0, ptr ${retSlot}, align 8`);
       else b.emit(`store i64 ${VERIN_NULL}, ptr ${retSlot}, align 8`);
+      const nativeGpuKernelId = gpuKernelIdByCpuFn.get(fn.name);
+      if (nativeGpuKernelId !== undefined && fn.params.length >= 3) {
+        usedNativeGpuDispatch = true;
+        const gxReg = b.emitI64Expr({ kind: "ident", name: fn.params[0]!.name, span: fn.span });
+        const gyReg = b.emitI64Expr({ kind: "ident", name: fn.params[1]!.name, span: fn.span });
+        const gzReg = b.emitI64Expr({ kind: "ident", name: fn.params[2]!.name, span: fn.span });
+        const kArgCount = fn.params.length - 3;
+        const arrLen = Math.max(1, kArgCount);
+        const argsSlot = b.allocaSlot(`[${arrLen} x i64]`, "gpu_args_", 8);
+        for (let ai = 0; ai < kArgCount; ai++) {
+          const vReg = b.emitExpr({ kind: "ident", name: fn.params[ai + 3]!.name, span: fn.span });
+          const ptrReg = b.fresh("gp_");
+          b.emit(`${ptrReg} = getelementptr inbounds [${arrLen} x i64], ptr ${argsSlot}, i64 0, i64 ${ai}`);
+          b.emit(`store i64 ${vReg}, ptr ${ptrReg}, align 8`);
+        }
+        const okReg = b.fresh("gpu_ok_");
+        const isOkReg = b.fresh("gpu_is_ok_");
+        const doneLbl = b.freshLabel("gpu_done_");
+        const fbLbl = b.freshLabel("gpu_cpu_fb_");
+        b.emit(
+          `${okReg} = call i32 @verin_gpu_try_dispatch(ptr %m, i32 ${nativeGpuKernelId}, i64 ${gxReg}, i64 ${gyReg}, i64 ${gzReg}, i32 ${kArgCount}, ptr ${argsSlot})`,
+        );
+        b.emit(`${isOkReg} = icmp ne i32 ${okReg}, 0`);
+        b.emitTerm(`br i1 ${isOkReg}, label %${doneLbl}, label %${fbLbl}`);
+        b.label(doneLbl);
+        const grv = b.fresh("grv_");
+        b.emit(`${grv} = load ${llRet}, ptr ${retSlot}, align ${retAlign}`);
+        b.emitTerm(`ret ${llRet} ${grv}`);
+        b.label(fbLbl);
+      }
       for (let i = 0; i < fn.body.length; i++) {
         if (b.isTerminated()) break;
         const st = fn.body[i];
@@ -16824,6 +16864,12 @@ entry:
           `declare i64 @verin_pool_race(ptr, i64, ptr, i32, ptr, i32, i32)`,
           `declare i64 @verin_pool_par_map(ptr, i64, ptr, i32, i64, ptr, ptr, i32)`,
           `declare void @verin_pool_par_for(ptr, i64, i64, ptr, ptr, i32)`,
+        ]
+      : []),
+    ...(usedNativeGpuDispatch
+      ? [
+          ``,
+          `declare i32 @verin_gpu_try_dispatch(ptr, i32, i64, i64, i64, i32, ptr)`,
         ]
       : []),
     ...(mvGlobalsOut.length > 0

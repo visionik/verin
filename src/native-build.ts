@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, type CheckedProgram } from "./checker.ts";
+import { emitGpuDescriptors } from "./gpu.ts";
 import { buildIr } from "./ir.ts";
 import { emitCHeader, emitLlvm, isOptBetEnabled, normalizeSymbolPrefix, type EmitLlvmOptions } from "./llvm-emit.ts";
 
@@ -135,6 +136,8 @@ export interface NativeBuildOptions extends EmitLlvmOptions {
   pgo?: boolean;
   /** Number of training iterations per bench/view during Auto-PGO (default: 200). */
   pgoIters?: number;
+  /** Native GPU backend (`"cpu"` default fallback, or `"webgpu"` via dynamic `wgpu-native` / Dawn). */
+  gpu?: "cpu" | "webgpu";
 }
 
 export interface NativeBuildResult {
@@ -967,6 +970,75 @@ ${tickLoop}${shutdownCall}${useInspect ? "  if (inspect_fd >= 0) {\n    close(in
 `;
 }
 
+function cEscapeString(s: string): string {
+  return JSON.stringify(s);
+}
+
+function emitNativeGpuRegistryC(checked: CheckedProgram): string {
+  const descs = emitGpuDescriptors(checked);
+  const structByName = new Map((checked.gpuMeta?.structs ?? []).map((s) => [s.name, s]));
+  const elemEnum = (t: string): string =>
+    t === "i32" ? "VERIN_GPU_T_I32" : t === "u32" ? "VERIN_GPU_T_U32" : "VERIN_GPU_T_F32";
+
+  const lines: string[] = [
+    `/* Auto-generated Verin Native GPU Kernel Registry */`,
+    `#include "verin_gpu.h"`,
+    ``,
+  ];
+
+  for (const d of descs) {
+    if (d.bindings.length > 0) {
+      lines.push(`static const VerinGpuBufDesc verin_gpu_bufs_${d.id}[] = {`);
+      for (const b of d.bindings) {
+        let soaIdx = -1;
+        if (b.soaField) {
+          const pDesc = d.params[b.paramIndex];
+          const sName = pDesc?.typeName.replace(/^soa\s+/, "").replace(/\[\]$/, "").trim();
+          const st = sName ? structByName.get(sName) : undefined;
+          if (st) {
+            soaIdx = st.fields.findIndex((f) => f.name === b.soaField);
+          }
+        }
+        lines.push(
+          `  { ${b.binding}u, ${b.paramIndex}u, ${soaIdx}, ${elemEnum(b.elemType)}, ${b.access === "read_write" ? 1 : 0}, ${b.atomic ? 1 : 0}, 0 },`,
+        );
+      }
+      lines.push(`};`);
+    }
+    if (d.uniforms && d.uniforms.fields.length > 0) {
+      lines.push(`static const VerinGpuUniformFieldDesc verin_gpu_ufields_${d.id}[] = {`);
+      for (const uf of d.uniforms.fields) {
+        lines.push(
+          `  { ${uf.paramIndex}u, ${uf.offset}u, ${elemEnum(uf.wgslType)}, ${uf.isBool ? 1 : 0}, 0 },`,
+        );
+      }
+      lines.push(`};`);
+    }
+    lines.push(`static const char verin_gpu_wgsl_${d.id}[] = ${cEscapeString(d.wgsl)};`);
+    lines.push(``);
+  }
+
+  lines.push(`const uint32_t verin_gpu_kernel_count = ${descs.length}u;`);
+  lines.push(`const VerinGpuKernelDesc verin_gpu_kernels[${Math.max(1, descs.length)}] = {`);
+  if (descs.length === 0) {
+    lines.push(`  { 0 }`);
+  } else {
+    for (const d of descs) {
+      const bufsRef = d.bindings.length > 0 ? `verin_gpu_bufs_${d.id}` : `NULL`;
+      const uBinding = d.uniforms ? `${d.uniforms.binding}u` : `0xFFFFFFFFu`;
+      const uBytes = d.uniforms ? `${d.uniforms.byteLength}u` : `0u`;
+      const uCount = d.uniforms ? `${d.uniforms.fields.length}u` : `0u`;
+      const uRef = d.uniforms && d.uniforms.fields.length > 0 ? `verin_gpu_ufields_${d.id}` : `NULL`;
+      lines.push(
+        `  { ${cEscapeString(d.name)}, verin_gpu_wgsl_${d.id}, ${d.workgroupSize[0]}u, ${d.workgroupSize[1]}u, ${d.workgroupSize[2]}u, ${d.gpuThreshold}u, ${d.bindings.length}u, ${bufsRef}, ${uBinding}, ${uBytes}, ${uCount}, ${uRef} },`,
+      );
+    }
+  }
+  lines.push(`};`);
+  lines.push(``);
+  return lines.join("\n");
+}
+
 export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildOptions): NativeBuildResult {
   const tc = detectLlvmToolchain();
   if (!tc.available || !tc.clangPath) {
@@ -1009,8 +1081,10 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     armPmull: isArm64Target && (tf.includes("+pmull") || tf.includes("+aes")),
   };
 
+  const effectiveGpuBackend = options.gpu ?? options.gpuBackend ?? "cpu";
   const ll = emitLlvm(checked, {
     ...options,
+    gpuBackend: effectiveGpuBackend,
     simdTarget: detectedSimdTarget,
     cryptoTarget: detectedCryptoTarget,
     simdDispatch: effectiveSimdDispatch,
@@ -1092,7 +1166,19 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
     if (needsPool) {
       posixSources.push(join(RUNTIME_DIR, "verin_pool.c"));
     }
-    const poolLinkFlags = needsPool ? ["-lpthread"] : [];
+    const needsNativeWebGpu =
+      effectiveGpuBackend === "webgpu" &&
+      kind !== "object" &&
+      Boolean(checked.gpuMeta && checked.gpuMeta.kernels.length > 0);
+    if (needsNativeWebGpu) {
+      const gpuRegPath = join(workDir, "verin_gpu_registry.c");
+      writeFileSync(gpuRegPath, emitNativeGpuRegistryC(checked), "utf8");
+      posixSources.push(gpuRegPath, join(RUNTIME_DIR, "verin_gpu_webgpu.c"));
+    }
+    const poolLinkFlags = [
+      ...(needsPool ? ["-lpthread"] : []),
+      ...(needsNativeWebGpu && process.platform === "linux" ? ["-ldl"] : []),
+    ];
     const hasSanitizer =
       (options.extraCFlags ?? []).some((f) => f.startsWith("-fsanitize=")) ||
       (options.extraLinkerFlags ?? []).some((f) => f.startsWith("-fsanitize="));

@@ -80,7 +80,7 @@ function usage(exitCode = 1): never {
       "  verin check <file.verin> [--fix] [--json] [--watch]",
       "  verin fmt <file.verin> [--write|-w] [--check]",
       "  verin skill",
-      "  verin compile <file.verin...> [-o out.wasm|out.ll|out.so|libout.a] [--target wasm|wasm-rt|llvm|native] [--prefix pfx_] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
+      "  verin compile <file.verin...> [-o out.wasm|out.ll|out.so|libout.a] [--target wasm|wasm-rt|llvm|native] [--gpu cpu|webgpu] [--prefix pfx_] [--profile dev|fast|release] [--lto off|thin|full] [--opt O0|O1|O2|O3] [--hide-runtime|--export-runtime] [--no-cache] [--emit-header out.h] [--mode safe|fast|raw] [--fuel full|loops|off] [--emit-lean out.lean] [--emit-tla out.tla] [--emit-smt out.smt2]",
       "  verin verify <file.verin> [--depth 12] [--max-states 1500] [--explain] [--watch]",
       "  verin export <file.verin> --format lean|tla|smt",
       "  verin diagram <file.verin>",
@@ -1154,8 +1154,8 @@ function runCli(cmd: string, file: string, rest: string[]): void {
 
     // Collect additional positional .verin/.st source files for multi-module native bundles
     const compileValueFlags = new Set([
-      "-o", "--target", "--prefix", "--emit-header", "--emit-lean", "--emit-tla", "--emit-smt",
-      "--allow-cap", "--profile", "--lto", "--opt", "--mode", "--fuel", "--fuel-limit",
+      "-o", "--target", "--gpu", "--prefix", "--emit-header", "--emit-lean", "--emit-tla", "--emit-smt",
+      "--allow-cap", "--profile", "--lto", "--opt", "--mode", "--fuel", "--fuel-limit", "--arch", "--simd-dispatch", "--flow",
     ]);
     const extraFiles: string[] = [];
     for (let i = 0; i < rest.length; i++) {
@@ -1312,6 +1312,13 @@ function runCli(cmd: string, file: string, rest: string[]): void {
       const sdIdx = rest.indexOf("--simd-dispatch");
       const sdRaw = sdEq ? sdEq.slice("--simd-dispatch=".length) : sdIdx >= 0 ? rest[sdIdx + 1] : undefined;
       const simdDispatch = sdRaw === "auto" || sdRaw === "off" ? sdRaw : undefined;
+      const gpuEq = rest.find((a) => a.startsWith("--gpu="));
+      const gpuIdx = rest.indexOf("--gpu");
+      const gpuRaw = gpuEq ? gpuEq.slice("--gpu=".length) : gpuIdx >= 0 ? rest[gpuIdx + 1] : undefined;
+      if (gpuRaw !== undefined && gpuRaw !== "cpu" && gpuRaw !== "webgpu") {
+        throw new Error(`Invalid --gpu '${gpuRaw}' (expected 'cpu' or 'webgpu')`);
+      }
+      const gpuBackend = gpuRaw as "cpu" | "webgpu" | undefined;
       const flowNameIdx = rest.indexOf("--flow");
       const flowName = flowNameIdx >= 0 && rest[flowNameIdx + 1] ? rest[flowNameIdx + 1] : undefined;
       if ((kind === "app" || kind === "exe") && checked.program.flows.length > 0 && checked.program.states.length === 0) {
@@ -1343,10 +1350,11 @@ function runCli(cmd: string, file: string, rest: string[]): void {
           pgo,
           ...(arch ? { arch } : {}),
           ...(simdDispatch ? { simdDispatch } : {}),
+          ...(gpuBackend ? { gpu: gpuBackend } : {}),
           ...(allowCapabilities.length > 0 ? { allowCapabilities } : {}),
         });
         console.log(
-          `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${arch ? `, arch=${arch}` : ""}${res.pgoApplied ? ", PGO" : ""}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
+          `Compiled ${file} -> ${res.outPath} (${kind}, ${res.optLevel}, LTO=${res.lto}${arch ? `, arch=${arch}` : ""}${gpuBackend ? `, gpu=${gpuBackend}` : ""}${res.pgoApplied ? ", PGO" : ""}${res.runtimeCacheHit ? ", cached runtime" : ""}, ${res.clangVersion})`,
         );
         if (res.headerPath) console.log(`Emitted C header -> ${res.headerPath}`);
       }

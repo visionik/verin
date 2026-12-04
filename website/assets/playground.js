@@ -1353,11 +1353,25 @@ function compileAndRun(restoredSnapshot) {
         const proofSummary = km.map((k) =>
           `Kernel '${k.name}' [tile ${k.tileSize.join("x")}] | bounds proven: ${k.provenBoundsChecks}/${k.totalBoundsChecks} | disjoint writes: [${k.disjointWriteBuffers.join(", ")}] | barrier uniform: ${k.usesBarrier ? "PROVEN" : "trivial"}${k.fused ? ` | FUSED (${k.fusedLoopCount} loops)` : ""}`
         ).join("\n");
-        outGpu.textContent =
-          `=== GPU COMPILE-TIME PROOFS ===\n${proofSummary}\n\n` +
+        const wgslCheck = (curCompiled.wgslValidation ?? [])
+          .map((v) => `${v.name}: ${v.ok ? "VALID WGSL" : v.errors.join("; ")}`)
+          .join(" | ");
+        const renderGpuText = (webgpuLine) =>
+          `=== GPU COMPILE-TIME PROOFS ===\n${proofSummary}\nWGSL Static Check: ${wgslCheck}\nWebGPU Runtime   : ${webgpuLine}\n\n` +
           `=== WEBGPU WGSL ===\n${curCompiled.wgsl}\n` +
           `=== LLVM NVPTX (CUDA PTX) ===\n${curCompiled.nvptx}\n` +
           `=== LLVM AMDGPU (ROCm) ===\n${curCompiled.amdgpu}`;
+        outGpu.textContent = renderGpuText("probing navigator.gpu...");
+        if (typeof engine?.probeBrowserWebGpu === "function") {
+          engine.probeBrowserWebGpu(curCompiled).then((info) => {
+            if (!outGpu || !curCompiled?.wgsl) return;
+            const line = info.available
+              ? `LIVE (${info.adapter}) | compiled pipelines: [${info.compiledPipelines.join(", ")}]` +
+                (info.errors.length ? ` | errors: ${info.errors.join("; ")}` : "")
+              : "navigator.gpu unavailable in this browser (deterministic CPU/WASM fallback active)";
+            outGpu.textContent = renderGpuText(line);
+          }).catch(() => {});
+        }
       } else {
         outGpu.textContent = "No GPU kernels in this snippet. Try the Verified GPU Kernels or Auto-Offload & linalg examples.";
       }

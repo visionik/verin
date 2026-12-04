@@ -9,7 +9,8 @@ import { verifyWasm, emitSmtLib, formatVerifyExplanation } from "./verify.js";
 import { toMermaid } from "./diagram.js";
 import { formatVerin } from "./fmt.js";
 import { emitLean4, emitTlaPlus } from "./formal-emit.js";
-import { emitWgsl, emitNvptxIr, emitAmdgpuIr, emitGpuFormalProofs } from "./gpu.js";
+import { emitWgsl, emitGpuDescriptors, validateWgslStatic, emitNvptxIr, emitAmdgpuIr, emitGpuFormalProofs } from "./gpu.js";
+import { WebGpuRuntime, getSharedWebGpuRuntime } from "./webgpu-rt.js";
 import { FlowRunner, flowToMermaid } from "./flow.js";
 import { generateInterfaceSummary } from "./docgen.js";
 import { runInlineTests } from "./test-runner.js";
@@ -74,7 +75,9 @@ export function compileInBrowser(source: string) {
 
   const gpuMeta = checked.gpuMeta;
   const hasGpu = Boolean(gpuMeta && gpuMeta.kernels.length > 0);
+  const gpuDescriptors = hasGpu ? emitGpuDescriptors(checked) : [];
   const wgsl = hasGpu ? emitWgsl(checked) : "";
+  const wgslValidation = gpuDescriptors.map((d) => ({ name: d.name, ...validateWgslStatic(d.wgsl) }));
   const nvptx = hasGpu ? emitNvptxIr(checked) : "";
   const amdgpu = hasGpu ? emitAmdgpuIr(checked) : "";
   const gpuProofs = hasGpu ? emitGpuFormalProofs(checked) : null;
@@ -95,7 +98,9 @@ export function compileInBrowser(source: string) {
     sloc,
     hasFlows,
     gpuMeta,
+    gpuDescriptors,
     wgsl,
+    wgslValidation,
     nvptx,
     amdgpu,
     gpuProofs,
@@ -246,12 +251,36 @@ export function traceInBrowser(
   return { trace, timeline: formatTraceTimeline(trace) };
 }
 
+export async function probeBrowserWebGpu(compiled?: ReturnType<typeof compileInBrowser>) {
+  const rt = getSharedWebGpuRuntime();
+  const ok = await rt.init();
+  const status = rt.getStatus();
+  if (!ok || !compiled?.gpuDescriptors?.length) {
+    return { ...status, compiledPipelines: [] as string[], errors: [] as string[] };
+  }
+  const compiledPipelines: string[] = [];
+  const errors: string[] = [];
+  for (const desc of compiled.gpuDescriptors) {
+    try {
+      rt.getPipeline(desc);
+      compiledPipelines.push(desc.name);
+    } catch (err: any) {
+      errors.push(`${desc.name}: ${err?.message ?? String(err)}`);
+    }
+  }
+  return { ...status, compiledPipelines, errors };
+}
+
 export {
   formatVerin,
   formatVerin as formatStateScript,
   listVirtualFiles,
   resetVirtualFs,
   emitWgsl,
+  emitGpuDescriptors,
+  validateWgslStatic,
+  WebGpuRuntime,
+  getSharedWebGpuRuntime,
   emitNvptxIr,
   emitAmdgpuIr,
   emitGpuFormalProofs,

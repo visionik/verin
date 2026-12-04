@@ -107,6 +107,7 @@ const ENGINE_FILES = [
   "generics.ts",
   "gpu-offload.ts",
   "gpu.ts",
+  "webgpu-rt.ts",
   "checker.ts",
   "typecheck.ts",
   "policy.ts",

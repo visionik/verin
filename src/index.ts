@@ -60,7 +60,9 @@ import { runInlineTests, type InlineTestOutcome, type InlineTestSuiteResult } fr
 import { StreamHandle, StreamTap, type StreamStats } from "./stream.ts";
 import { verifyWasm, emitSmtLib, formatVerifyExplanation, type VerifyOptions, type VerifyResult, type CounterexampleStep } from "./verify.ts";
 import { emitLean4, emitTlaPlus } from "./formal-emit.ts";
-import { emitAmdgpuIr, emitGpuFormalProofs, emitNvptxIr, emitWgsl } from "./gpu.ts";
+import { emitAmdgpuIr, emitGpuDescriptors, emitGpuFormalProofs, emitNvptxIr, emitWgsl, validateWgslStatic, type GpuKernelDescriptor } from "./gpu.ts";
+import { WebGpuRuntime, getSharedWebGpuRuntime, packKernelUniforms, GPU_BUF_USAGE, GPU_MAP_MODE, type WebGpuDispatchResult, type WebGpuLike } from "./webgpu-rt.ts";
+export type { GpuKernelDescriptor, WebGpuDispatchResult, WebGpuLike };
 import { handleMcpJsonRpc, startMcpHttpServer, startMcpStdioServer, type McpGuardStats, type McpServerOptions } from "./mcp-server.ts";
 export type { McpGuardStats, McpServerOptions };
 import {
@@ -237,9 +239,16 @@ export {
   emitLean4,
   emitTlaPlus,
   emitWgsl,
+  emitGpuDescriptors,
+  validateWgslStatic,
   emitNvptxIr,
   emitAmdgpuIr,
   emitGpuFormalProofs,
+  WebGpuRuntime,
+  getSharedWebGpuRuntime,
+  packKernelUniforms,
+  GPU_BUF_USAGE,
+  GPU_MAP_MODE,
   encodeFrame,
   decodeFrame,
   compileGrammar,
