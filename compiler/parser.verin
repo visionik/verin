@@ -209,9 +209,13 @@ impl {
         p.pos += 1
         continue
       }
-      // Rejoin dotted WAT instructions like `local.get`, `i32.popcnt`, `i32x4.add`
+      // Rejoin `$var` and dotted WAT instructions like `local.get`, `i32.popcnt`, `i32x4.add`
       word = t.text
       p.pos += 1
+      if word == "$" && p.pos < p.count {
+        word = "$" + curTok(p).text
+        p.pos += 1
+      }
       while curTok(p).kind == tok.TokKind.Dot {
         p.pos += 1
         word = word + "." + curTok(p).text

@@ -126,7 +126,11 @@ impl {
     }
     if k == ast.ExprKind.Call {
       if e.callee.kind == ast.ExprKind.Ident {
-        rt = ctx.fnRetStruct[e.callee.name]
+        nm = e.callee.name
+        ownFn = ctx.modInfo.pubFns[nm]
+        if ownFn == null { ownFn = ctx.modInfo.privFns[nm] }
+        lookup = ownFn != null ? str(ownFn) : nm
+        rt = ctx.fnRetStruct[lookup]
         return rt != null ? str(rt) : ""
       }
       parts = extractDottedExpr(e.callee)
@@ -627,6 +631,35 @@ impl {
         }
         structsByCanon[canonSt] = stRec
         if st.isPrivate { privStructs[st.name] = stRec } else { pubStructs[st.name] = stRec }
+      }
+
+      // Attach interface-level `fn StructName.method(...)` declarations to their struct's method table
+      for fi in 0..prog.ifaceFns.len {
+        f = prog.ifaceFns[fi]
+        dot = firstDotIdx(f.name)
+        if dot > 0 {
+          sPrefix = f.name.slice(0, dot)
+          stRec = pubStructs[sPrefix]
+          if stRec == null { stRec = privStructs[sPrefix] }
+          if stRec != null {
+            mName = f.name.slice(dot + 1, f.name.len)
+            if stRec.methods[mName] == null {
+              canonMethod = stRec.canonName + "__" + mangle.dots(mName)
+              isStatic = f.params.len == 0 || f.params[0].name != "self"
+              isMutSelf = f.params.len > 0 && f.params[0].name == "self" && f.params[0].isMut
+              stRec.methods[mName] = {
+                name: mName,
+                canonFn: canonMethod,
+                isStatic,
+                isMutSelf,
+                params: f.params,
+                retType: f.retType,
+                isPure: f.isPure,
+                decl: f
+              }
+            }
+          }
+        }
       }
 
       // Register private helper fns inside `impl { ... }`

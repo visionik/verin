@@ -1,33 +1,40 @@
-/// Verin Self-Hosted Compiler Spike CLI (`compiler/verinc.verin`).
-/// Compiles to BOTH WASM and a standalone native LLVM binary (`verinc`).
-/// Uses compile-time `grammar VerincCli : docopt`, `os.args() | parse(VerincCli)`,
-/// comma `match`, SIMD lexing (`u8x32`/`u8x16` + inline `wasm { i32.popcnt }`),
-/// recursive-descent parsing, semantic checking, and binary `.wasm` code generation.
-use os, fs, pty
+/// Verin Self-Hosted Compiler CLI (`compiler/verinc.verin`).
+/// Compiles itself and other Verin 0.9.1 programs into standalone native LLVM binaries
+/// (`verinc build`) or executable WebAssembly bytecode (`verinc compile`) with zero
+/// Node.js or TypeScript at runtime.
+use os, fs, pty, proc
 use ./lexer as lex
 use ./parser as parser
 use ./checker as checker
 use ./wasm_emit as wasm_emit
+use ./modules as modules
+use ./docopt as docopt
+use ./light_oop as light_oop
+use ./llvm_emit as llvm_emit
 
 grammar VerincCli : docopt <<<docopt
-verinc - Self-hosted Verin 0.9.1 compiler spike (written in Verin).
+verinc - Self-hosted Verin 0.9.1 compiler spike (stage-3 bootstrap).
 
 Usage:
   verinc lex <file> [--json]
   verinc parse <file> [--json]
   verinc check <file> [--json]
   verinc compile <file> [-o=<out: str>] [--hex]
+  verinc build <file> [-o=<out: str>] [--emit-ll=<ll: str>] [--allow-cap=<caps: str>] [--runtime-dir=<dir: str>]
   verinc bench <file> [--iters=<n: int>] [--compact]
   verinc self-test
   verinc (-h | --help)
 
 Options:
-  -o=<out: str>      Output .wasm file path
-  --iters=<n: int>   Benchmark iterations [default: 50]
-  --compact          Use zero-allocation SoA i32[] SIMD lexer
-  --json             Emit compact JSON summary
-  --hex              Print emitted .wasm bytecode as hex
-  -h --help          Show this help message
+  -o=<out: str>           Output file path (.wasm or native binary)
+  --emit-ll=<ll: str>     Write emitted LLVM IR to path
+  --allow-cap=<caps: str> Comma-separated native POSIX capabilities (os,fs,net,proc)
+  --runtime-dir=<dir: str> Path to Verin C11 runtime directory [default: runtime]
+  --iters=<n: int>        Benchmark iterations [default: 50]
+  --compact               Use zero-allocation SoA i32[] SIMD lexer
+  --json                  Emit compact JSON summary
+  --hex                   Print emitted .wasm bytecode as hex
+  -h --help               Show this help message
 docopt>>>
 
 fn runSelfTest(): record {
@@ -65,6 +72,115 @@ sample>>>
   }
 }
 
+fn listHas(xs: list, needle: str): bool {
+  for i in 0..xs.len {
+    if xs[i] == needle { return true }
+  }
+  return false
+}
+
+fn runBuild(filePath: str, outBin: any, emitLlPath: any, allowCapStr: any, rtDirVal: any): int {
+  rtDir = "runtime"
+  if rtDirVal != null && str(rtDirVal).len > 0 { rtDir = str(rtDirVal) }
+
+  graph = modules.load.graph(filePath)
+  if !graph.ok {
+    for i in 0..graph.errors.len {
+      d = graph.errors[i]
+      pty.writeln(d.severity + " (" + str(d.line) + ":" + str(d.col) + "): " + d.message)
+    }
+    return 1
+  }
+
+  lo = light_oop.lower.graph(graph)
+  if !lo.ok {
+    for i in 0..lo.errors.len {
+      d = lo.errors[i]
+      pty.writeln(d.severity + " (" + str(d.line) + ":" + str(d.col) + "): " + d.message)
+    }
+    return 1
+  }
+
+  // If target program uses `grammar : docopt` without importing compiler/docopt.verin, merge docopt unit automatically
+  if lo.usedDocopt && lo.fnMeta["docopt__runtime__parse"] == null {
+    docGraph = modules.load.graph(rtDir + "/../compiler/docopt.verin")
+    if docGraph.ok {
+      mergedMods = []
+      for i in 0..docGraph.modules.len { mergedMods.push(docGraph.modules[i]) }
+      for i in 0..graph.modules.len {
+        already = false
+        for j in 0..mergedMods.len {
+          if mergedMods[j].path == graph.modules[i].path { already = true; break }
+        }
+        if !already { mergedMods.push(graph.modules[i]) }
+      }
+      lo = light_oop.lower.graph({ ok: true, errors: [], modules: mergedMods })
+    }
+  }
+
+  ll = llvm_emit.emit.module(lo)
+
+  llOut = ""
+  if emitLlPath != null && str(emitLlPath).len > 0 {
+    llOut = str(emitLlPath)
+    fs.write(llOut, ll)
+  }
+
+  hasOutBin = outBin != null && str(outBin).len > 0
+  if !hasOutBin {
+    if llOut.len > 0 {
+      pty.writeln("EMITTED " + filePath + " -> " + llOut + " (" + str(ll.len) + " bytes, modules=" + str(lo.moduleCount) + ", fns=" + str(lo.fns.len) + ")")
+    } else {
+      pty.writeln(ll)
+    }
+    return 0
+  }
+
+  outPath = str(outBin)
+  llWork = llOut.len > 0 ? llOut : outPath + ".ll"
+  if llOut.len == 0 { fs.write(llWork, ll) }
+  drvPath = outPath + ".driver.c"
+  fs.write(drvPath, llvm_emit.emit.driver.c())
+
+  // Determine POSIX capability macros
+  granted = []
+  if allowCapStr != null && str(allowCapStr).len > 0 {
+    parts = str(allowCapStr).split(",")
+    for i in 0..parts.len {
+      p = parts[i].trim()
+      if p.len > 0 { granted.push(p) }
+    }
+  } else {
+    for i in 0..lo.caps.len { granted.push(lo.caps[i]) }
+  }
+
+  capFlags = []
+  capMask = 0
+  if listHas(granted, "os") { capFlags.push("-DVERIN_CAP_OS=1"); capMask += 1 }
+  if listHas(granted, "fs") { capFlags.push("-DVERIN_CAP_FS=1"); capMask += 2 }
+  if listHas(granted, "net") { capFlags.push("-DVERIN_CAP_NET=1"); capMask += 4 }
+  if listHas(granted, "proc") { capFlags.push("-DVERIN_CAP_PROC=1"); capMask += 8 }
+  capFlags.push("-DVERIN_POSIX_CAP_MASK=" + str(capMask) + "u")
+
+  clangArgs = ["-O2", "-Wno-override-module", "-I" + rtDir]
+  for i in 0..capFlags.len { clangArgs.push(capFlags[i]) }
+  clangArgs.push(llWork)
+  clangArgs.push(drvPath)
+  clangArgs.push(rtDir + "/verin_rt.c")
+  clangArgs.push(rtDir + "/verin_posix.c")
+  clangArgs.push("-lm")
+  clangArgs.push("-o")
+  clangArgs.push(outPath)
+
+  res = proc.exec("clang", clangArgs)
+  if !res.ok {
+    pty.writeln("clang failed (code=" + str(res.code) + "):\n" + str(res.stderr))
+    return 1
+  }
+  pty.writeln("BUILT " + filePath + " -> " + outPath + " (modules=" + str(lo.moduleCount) + ", fns=" + str(lo.fns.len) + ", llBytes=" + str(ll.len) + ")")
+  return 0
+}
+
 parsed = os.args() | parse(VerincCli)
 
 if parsed.help {
@@ -83,6 +199,11 @@ if parsed.sub == "self-test" {
 }
 
 filePath = parsed.named.file
+
+if parsed.sub == "build" {
+  return runBuild(filePath, parsed.flags.o, parsed.flags["emit-ll"], parsed.flags["allow-cap"], parsed.flags["runtime-dir"])
+}
+
 src = fs.read(filePath).text
 
 result = match parsed.sub {

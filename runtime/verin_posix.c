@@ -1004,7 +1004,7 @@ VERIN_API VerinVal verin_posix_cap_call(
         verin_rec_set_lit(h, r, "path", 4, a0);
         return r;
       }
-      bool w_ok = (wlen == 0 || (wptr != NULL && px_write_all(fd, wptr, wlen) == 0));
+      bool w_ok = (wlen == 0 || (wptr != NULL && px_write_all(fd, (const char*)wptr, wlen) == 0));
       close(fd);
       if (w_ok && mode > 0) chmod(path, (mode_t)mode);
       verin_rec_set_lit(h, r, "ok", 2, w_ok ? VERIN_TRUE : VERIN_FALSE);
