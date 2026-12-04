@@ -226,7 +226,7 @@ export interface EmitWasmOptions {
 }
 
 const CAP_NAMESPACES = new Set([
-  "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
+  "pty", "fs", "os", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
   "map", "glob", "path", "ip",
 ]);
@@ -583,7 +583,7 @@ const DOT_METHOD_NS = new Set([
 ]);
 
 const EMIT_CAP_NAMESPACES = new Set([
-  "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
+  "pty", "fs", "os", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes", "str",
   "map", "glob", "path", "ip",
 ]);

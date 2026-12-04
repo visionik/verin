@@ -107,6 +107,7 @@ export function createBrowserSession(
   compiled: ReturnType<typeof compileInBrowser>,
   inputs: Record<string, unknown> = {},
   restoredSnapshot?: any,
+  args: string[] = [],
 ) {
   resetVirtualFs();
   const logs: string[] = [];
@@ -115,6 +116,7 @@ export function createBrowserSession(
     inputs,
     {
       cwd: "/workspace",
+      args,
       mode: "safe",
       recordJournal: true,
       fuelLimit: 500_000,

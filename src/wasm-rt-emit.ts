@@ -214,7 +214,7 @@ const BIT_METHODS = new Set([
 ]);
 
 const CAP_NAMESPACES = new Set([
-  "pty", "fs", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
+  "pty", "fs", "os", "git", "web", "sh", "proc", "data", "json", "math", "crypto", "host",
   "frame", "grammar", "flags", "telemetry", "stream", "kv", "sql", "clock", "rand", "bytes",
   "map", "glob", "path", "ip", "u8",
 ]);

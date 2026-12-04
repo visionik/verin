@@ -1,4 +1,4 @@
-// Interactive Verin Notebook Tutorial Curriculum (9 Chapters, 27 Live Runnable Cells)
+// Interactive Verin Notebook Tutorial Curriculum (9 Chapters, 28 Live Runnable Cells)
 // Every cell compiles & runs 100% client-side in WebAssembly via /engine/browser-entry.js.
 
 export const TUTORIAL_CHAPTERS = [
@@ -231,7 +231,7 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
     concepts: [
       {
         term: "Monotonic `policy` & Capability Attenuation",
-        tag: "Before Cell 3.2",
+        tag: "Before Cell 3.3",
         what: "**Monotonic** means moving strictly in one direction without ever reversing (like a one-way ratchet). **Attenuation** means shrinking permissions before handing them to a sub-task (for example, turning full `use fs` into read-only `caps(fs: \"ro\")` with a 50,000-fuel budget). Put together: an inner block inside `under` can lower fuel from `50000` to `10000` or drop `fs` completely, but can NEVER raise fuel to `100000` or switch `fs` back to read-write.",
         why: "In most languages, once a process has write access to disk or unlimited CPU, any helper or plugin it calls inherits that same full power, and a nested block could override a software check.",
         how: "Define a named rule with `policy safeScan = budget(fuel: 50000, calls: 100, time: 2s), caps(fs: \"ro\")` and wrap the untrusted or scoped work inside `under safeScan { ... }`.",
@@ -239,7 +239,7 @@ return { sha256: sha, blake3: b3, inPrivateNet: inPriv, isLoopback: isLoop }`,
       },
       {
         term: "Inline `test` Blocks (Built-In Testing)",
-        tag: "Before Cell 3.3",
+        tag: "Before Cell 3.4",
         what: "A `test \"description\" { ... }` block lives right inside your `.verin` source file next to the functions it verifies. Each test compiles your real module to WebAssembly, runs it (`run = start`), and checks expectations with `assert`.",
         why: "Setting up external test runners, config files, mocks, and separate test directories slows down small scripts and lets code and tests drift apart. Built-in tests travel with every file and run identically everywhere.",
         how: "Write `test \"name\" { run = start; assert run.output.valid == 9000; assert run.checkPort(...) == 443 }`. Inside a test, `run.output` reads the script's returned value, and any `view` declared in the file can be called directly on `run` to test helper functions on custom inputs.",
@@ -272,8 +272,51 @@ for f in files {
 return files`,
       },
       {
+        id: "cli-argv-parse",
+        title: "3.2 Arbitrary CLI Args (`os.args()` + `cli.parse`)",
+        prose: "For full POSIX CLIs (subcommands, short flags like `-v` or `-p`, `--flag=val`, `--no-flag`, positionals, `--` passthrough, and auto-generated `--help`), declare `use os` to read the raw argument list with `os.args()` (passed via `verin run tool.verin -- scan -v --min=50 packages` or directly to a compiled native binary `./tool scan -v ...`). You can `match os.args()` directly for tiny tools, or pass it to Verin's pure-Verin `cli.parse(argv, spec)` stdlib parser.",
+        tryNext: "Change the sample `argv` list to `[\"--help\"]` to print the auto-generated help text, or try a typo like `[\"--pattrn\", \"foo\"]` to see the built-in suggestion.",
+        source: `use os, pty
+
+spec = {
+  name: "audit",
+  about: "Scan source files by line count",
+  subcommands: ["scan", "stats"],
+  flags: [
+    { name: "pattern", short: "p", type: "str",  default: "src/**/*.ts", help: "Glob pattern" },
+    { name: "min",     short: "m", type: "int",  default: 100,           help: "Minimum lines" },
+    { name: "verbose", short: "v", type: "bool", default: false,         help: "Verbose output" }
+  ],
+  positionals: [
+    { name: "dir", default: ".", help: "Root directory" }
+  ]
+}
+
+// In CLI / native binaries, os.args() holds real argv; fallback lets this cell run in-browser:
+rawArgs = os.args()
+argv = rawArgs.len > 0 ? rawArgs : ["scan", "-v", "-p", "lib/**/*.verin", "--min=50", "packages"]
+
+cmd = cli.parse(argv, spec)
+if cmd.help {
+  pty.writeln(cmd.helpText)
+  return { help: true }
+}
+if !cmd.ok {
+  pty.writeln("error: " + cmd.error)
+  return { ok: false, error: cmd.error }
+}
+
+action = match cmd.sub {
+  "scan"  => "Scanning " + cmd.named.dir + " for " + cmd.flags.pattern + " (>= " + str(cmd.flags.min) + " lines)"
+  "stats" => "Showing summary stats for " + cmd.named.dir
+  _       => "No subcommand (pass scan or stats)"
+}
+pty.writeln(action + " [verbose=" + str(cmd.flags.verbose) + "]")
+return { sub: cmd.sub, flags: cmd.flags, dir: cmd.named.dir }`,
+      },
+      {
         id: "cli-policy-budget",
-        title: "3.2 Monotonic `policy` Budgets & `under`",
+        title: "3.3 Monotonic `policy` Budgets & `under`",
         prose: "Attach hard resource limits (`fuel`, `calls`, `time`) and capability attenuation (`caps(fs: \"ro\")`) with `policy` + `under`. Policies are strictly **monotonic** (one-way only): if an outer scope grants `fuel: 50000` and read-only `fs`, an inner `under` block can tighten fuel down to `10000`, but can never raise it back up or re-enable writes.",
         tryNext: "Try adding `fs.write(\"hack.txt\", \"nope\")` inside `under safeScan { ... }` to watch the WASM sandbox block the write.",
         source: `use fs, pty
@@ -297,7 +340,7 @@ return { policy: "safeScan (fs:ro)", top3: report }`,
       },
       {
         id: "cli-try-test",
-        title: "3.3 `try` Error Handling & Inline `test` Blocks",
+        title: "3.4 `try` Error Handling & Inline `test` Blocks",
         prose: "Wrap fallible expressions with `try` (returns the value on success or `null` on error, pairing cleanly with `??` fallback defaults). Declare a pure read-only `view` (`view checkPort(...)`) so inline `test \"...\" { ... }` blocks can assert both the script's `run.output` and edge-case inputs directly against the compiled `.wasm`. Click **Run Tests** below to execute the test block.",
         tryNext: "Add `assert run.checkPort(\"not-json\") == 8080` inside the `test` block and click **Run Tests**.",
         runTests: true,
@@ -1147,7 +1190,7 @@ return { rawMask: f.raw(), hasTls: hasTls, hasGzip: hasGzip }`,
       {
         id: "next-steps-cli",
         title: "9.2 Production Toolkit & Next Steps",
-        prose: "You just explored all 27 live Verin cells across 9 chapters in your browser. Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
+        prose: "You just explored all 28 live Verin cells across 9 chapters in your browser. Ready to build locally? Install the CLI (`npm i -g verin-lang`) to run sandboxed WASM, compile Full-LTO LLVM native binaries (`verin compile --target native --arch portable --pgo`), auto-fix errors (`verin check --fix`), emit unit interfaces (`verin doc --interface`), and connect AI agents (`verin mcp`).",
         tryNext: "Click **Open in Playground** on any cell to experiment freely, share a URL, or download the compiled `.wasm` binary.",
         source: `use pty
 

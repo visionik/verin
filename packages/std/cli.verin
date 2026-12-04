@@ -1,0 +1,578 @@
+/// Pure single-source Verin stdlib: Declarative CLI argument parser (`packages/std/cli.verin`).
+/// Parses POSIX/GNU long & short flags, combined short bools, `--no-flag`, subcommands,
+/// typed values (`str`, `int`, `f64`, `bool`, `list`), positionals, `--` passthrough,
+/// auto-generated `--help`, and Levenshtein typo suggestions across all 3 engines.
+
+pure fn isDigitByte(b: int): bool {
+  return b >= 48 && b <= 57
+}
+
+pure fn parseIntStrict(s: str): record {
+  n = s.len
+  if n == 0 { return { ok: false, value: 0 } }
+  i = 0
+  neg = false
+  b0 = s.byte(0)
+  if b0 == 45 {
+    neg = true
+    i = 1
+  } else if b0 == 43 {
+    i = 1
+  }
+  if i >= n { return { ok: false, value: 0 } }
+  acc = 0
+  while i < n {
+    b = s.byte(i)
+    if !isDigitByte(b) { return { ok: false, value: 0 } }
+    acc = acc * 10 + (b - 48)
+    i += 1
+  }
+  if neg { acc = 0 - acc }
+  return { ok: true, value: acc }
+}
+
+pure fn parseFloatStrict(s: str): record {
+  n = s.len
+  if n == 0 { return { ok: false, value: 0.0 } }
+  i = 0
+  neg = false
+  b0 = s.byte(0)
+  if b0 == 45 {
+    neg = true
+    i = 1
+  } else if b0 == 43 {
+    i = 1
+  }
+  if i >= n { return { ok: false, value: 0.0 } }
+  intPart = 0.0
+  digits = 0
+  while i < n && isDigitByte(s.byte(i)) {
+    intPart = intPart * 10.0 + (s.byte(i) - 48)
+    digits += 1
+    i += 1
+  }
+  fracPart = 0.0
+  fracScale = 1.0
+  if i < n && s.byte(i) == 46 {
+    i += 1
+    while i < n && isDigitByte(s.byte(i)) {
+      fracPart = fracPart * 10.0 + (s.byte(i) - 48)
+      fracScale = fracScale * 10.0
+      digits += 1
+      i += 1
+    }
+  }
+  if digits == 0 { return { ok: false, value: 0.0 } }
+  val = intPart + fracPart / fracScale
+  if i < n && (s.byte(i) == 101 || s.byte(i) == 69) {
+    i += 1
+    expNeg = false
+    if i < n && s.byte(i) == 45 {
+      expNeg = true
+      i += 1
+    } else if i < n && s.byte(i) == 43 {
+      i += 1
+    }
+    expDigits = 0
+    expVal = 0
+    while i < n && isDigitByte(s.byte(i)) {
+      expVal = expVal * 10 + (s.byte(i) - 48)
+      expDigits += 1
+      i += 1
+    }
+    if expDigits == 0 || expVal > 300 { return { ok: false, value: 0.0 } }
+    k = 0
+    while k < expVal {
+      if expNeg { val = val / 10.0 } else { val = val * 10.0 }
+      k += 1
+    }
+  }
+  if i != n { return { ok: false, value: 0.0 } }
+  if neg { val = 0.0 - val }
+  return { ok: true, value: val }
+}
+
+pure fn parseBoolStrict(s: str): record {
+  if s == "true" || s == "1" || s == "yes" || s == "on" || s == "TRUE" || s == "True" {
+    return { ok: true, value: true }
+  }
+  if s == "false" || s == "0" || s == "no" || s == "off" || s == "FALSE" || s == "False" {
+    return { ok: true, value: false }
+  }
+  return { ok: false, value: false }
+}
+
+pure fn editDist(a: str, b: str): int {
+  la = a.len
+  lb = b.len
+  if la == 0 { return lb }
+  if lb == 0 { return la }
+  if la > 48 || lb > 48 { return 99 }
+  prev = i32[lb + 1]
+  curr = i32[lb + 1]
+  j = 0
+  while j <= lb {
+    prev[j] = j
+    j += 1
+  }
+  i = 1
+  while i <= la {
+    curr[0] = i
+    ca = a.byte(i - 1)
+    j = 1
+    while j <= lb {
+      cost = ca == b.byte(j - 1) ? 0 : 1
+      del = prev[j] + 1
+      ins = curr[j - 1] + 1
+      sub = prev[j - 1] + cost
+      best = del < ins ? del : ins
+      if sub < best { best = sub }
+      curr[j] = best
+      j += 1
+    }
+    j = 0
+    while j <= lb {
+      prev[j] = curr[j]
+      j += 1
+    }
+    i += 1
+  }
+  return prev[lb]
+}
+
+pure fn padRight(s: str, width: int): str {
+  out = s
+  while out.len < width {
+    out = out + " "
+  }
+  return out
+}
+
+pure fn getSpecFlags(spec: record): list {
+  if spec["flags"] is list { return spec["flags"] }
+  return []
+}
+
+pure fn getSpecPos(spec: record): list {
+  if spec["positionals"] is list { return spec["positionals"] }
+  return []
+}
+
+pure fn getSpecSubs(spec: record): list {
+  if spec["subcommands"] is list { return spec["subcommands"] }
+  return []
+}
+
+pure fn flagTypeOf(f: record): str {
+  if f["type"] is str && f["type"] != "" { return f["type"] }
+  if f["default"] is bool { return "bool" }
+  if f["default"] is list { return "list" }
+  return "str"
+}
+
+pure fn help(spec: record): str {
+  progName = spec["name"] is str && spec["name"] != "" ? spec["name"] : "app"
+  about = spec["about"] is str ? spec["about"] : ""
+  subs = getSpecSubs(spec)
+  flagDefs = getSpecFlags(spec)
+  posDefs = getSpecPos(spec)
+
+  usage = "Usage: " + progName
+  if subs.len > 0 { usage = usage + " <command>" }
+  usage = usage + " [options]"
+  pi = 0
+  while pi < posDefs.len {
+    pd = posDefs[pi]
+    pname = pd["name"] is str ? pd["name"] : "arg"
+    if pd["required"] == true {
+      usage = usage + " <" + pname + ">"
+    } else {
+      usage = usage + " [" + pname + "]"
+    }
+    pi += 1
+  }
+
+  out = ""
+  if about != "" {
+    out = progName + " - " + about + "\n\n"
+  }
+  out = out + usage + "\n"
+
+  if subs.len > 0 {
+    out = out + "\nCommands:\n"
+    si = 0
+    while si < subs.len {
+      sc = subs[si]
+      if sc is record {
+        sname = sc["name"] is str ? sc["name"] : ""
+        shelp = sc["help"] is str ? sc["help"] : ""
+        out = out + "  " + padRight(sname, 18) + shelp + "\n"
+      } else {
+        out = out + "  " + str(sc) + "\n"
+      }
+      si += 1
+    }
+  }
+
+  if posDefs.len > 0 {
+    out = out + "\nArguments:\n"
+    pi = 0
+    while pi < posDefs.len {
+      pd = posDefs[pi]
+      pname = pd["name"] is str ? pd["name"] : "arg"
+      phelp = pd["help"] is str ? pd["help"] : ""
+      meta = ""
+      if pd["required"] == true {
+        meta = " [required]"
+      } else if pd["default"] != null {
+        meta = " (default: " + str(pd["default"]) + ")"
+      }
+      out = out + "  " + padRight(pname, 18) + phelp + meta + "\n"
+      pi += 1
+    }
+  }
+
+  out = out + "\nOptions:\n"
+  fi = 0
+  while fi < flagDefs.len {
+    fd = flagDefs[fi]
+    fname = fd["name"] is str ? fd["name"] : ""
+    fshort = fd["short"] is str ? fd["short"] : ""
+    ftype = flagTypeOf(fd)
+    fhelp = fd["help"] is str ? fd["help"] : ""
+    lhs = fshort != "" ? ("-" + fshort + ", --" + fname) : ("    --" + fname)
+    if ftype != "bool" {
+      lhs = lhs + " <" + ftype + ">"
+    }
+    meta = ""
+    if fd["required"] == true {
+      meta = " [required]"
+    } else if fd["default"] != null && ftype != "bool" {
+      meta = " (default: " + str(fd["default"]) + ")"
+    }
+    out = out + "  " + padRight(lhs, 24) + fhelp + meta + "\n"
+    fi += 1
+  }
+  out = out + "  " + padRight("-h, --help", 24) + "Show this help message\n"
+  return out
+}
+
+pure fn findFlagByName(flagDefs: list, name: str): int {
+  i = 0
+  while i < flagDefs.len {
+    fd = flagDefs[i]
+    if fd["name"] == name { return i }
+    i += 1
+  }
+  return -1
+}
+
+pure fn findFlagByShort(flagDefs: list, shortName: str): int {
+  i = 0
+  while i < flagDefs.len {
+    fd = flagDefs[i]
+    if fd["short"] == shortName { return i }
+    i += 1
+  }
+  return -1
+}
+
+pure fn suggestFlag(flagDefs: list, raw: str): str {
+  bestName = ""
+  bestDist = 3
+  i = 0
+  while i < flagDefs.len {
+    fd = flagDefs[i]
+    cand = fd["name"] is str ? fd["name"] : ""
+    if cand != "" {
+      d = editDist(raw, cand)
+      if d < bestDist {
+        bestDist = d
+        bestName = cand
+      }
+    }
+    i += 1
+  }
+  return bestName
+}
+
+pure fn hasSubcommand(subs: list, tok: str): bool {
+  i = 0
+  while i < subs.len {
+    sc = subs[i]
+    if sc is record {
+      if sc["name"] == tok { return true }
+    } else if str(sc) == tok {
+      return true
+    }
+    i += 1
+  }
+  return false
+}
+
+pure fn convertValue(ftype: str, raw: str, flagLabel: str): record {
+  if ftype == "int" {
+    r = parseIntStrict(raw)
+    if !r["ok"] {
+      return { ok: false, value: 0, error: "Invalid integer for " + flagLabel + ": '" + raw + "'" }
+    }
+    return { ok: true, value: r["value"], error: "" }
+  }
+  if ftype == "f64" || ftype == "float" {
+    r = parseFloatStrict(raw)
+    if !r["ok"] {
+      return { ok: false, value: 0.0, error: "Invalid number for " + flagLabel + ": '" + raw + "'" }
+    }
+    return { ok: true, value: r["value"], error: "" }
+  }
+  if ftype == "bool" {
+    r = parseBoolStrict(raw)
+    if !r["ok"] {
+      return { ok: false, value: false, error: "Invalid boolean for " + flagLabel + ": '" + raw + "'" }
+    }
+    return { ok: true, value: r["value"], error: "" }
+  }
+  return { ok: true, value: raw, error: "" }
+}
+
+pure fn makeResult(ok: bool, isHelp: bool, err: str, helpText: str, sub: str, flags: record, pos: list, named: record, rest: list): record {
+  return {
+    ok: ok,
+    help: isHelp,
+    error: err,
+    helpText: helpText,
+    sub: sub,
+    flags: flags,
+    pos: pos,
+    named: named,
+    rest: rest
+  }
+}
+
+pure fn parse(args: list, spec: record): record {
+  helpText = help(spec)
+  flagDefs = getSpecFlags(spec)
+  posDefs = getSpecPos(spec)
+  subs = getSpecSubs(spec)
+
+  flags = {}
+  seen = {}
+  fi = 0
+  while fi < flagDefs.len {
+    fd = flagDefs[fi]
+    fname = fd["name"] is str ? fd["name"] : ""
+    ftype = flagTypeOf(fd)
+    if fd["default"] != null {
+      flags[fname] = fd["default"]
+    } else if ftype == "bool" {
+      flags[fname] = false
+    } else if ftype == "int" {
+      flags[fname] = 0
+    } else if ftype == "f64" || ftype == "float" {
+      flags[fname] = 0.0
+    } else if ftype == "list" {
+      flags[fname] = []
+    } else {
+      flags[fname] = ""
+    }
+    fi += 1
+  }
+
+  sub = ""
+  pos = []
+  named = {}
+  rest = []
+
+  i = 0
+  while i < args.len {
+    a = str(args[i])
+    if a == "--" {
+      j = i + 1
+      while j < args.len {
+        rest.push(str(args[j]))
+        j += 1
+      }
+      i = args.len
+    } else if a == "-h" || a == "--help" {
+      return makeResult(true, true, "", helpText, sub, flags, pos, named, rest)
+    } else if a.len > 2 && a.byte(0) == 45 && a.byte(1) == 45 {
+      // Long flag: --name, --name=val, or --no-name
+      body = a.slice(2, a.len)
+      eqIdx = body.find("=")
+      hasEq = eqIdx >= 0
+      rawName = hasEq ? body.slice(0, eqIdx) : body
+      eqVal = hasEq ? body.slice(eqIdx + 1, body.len) : ""
+
+      idx = findFlagByName(flagDefs, rawName)
+      if idx < 0 && !hasEq && rawName.len > 3 && rawName.starts("no-") {
+        negName = rawName.slice(3, rawName.len)
+        negIdx = findFlagByName(flagDefs, negName)
+        if negIdx >= 0 && flagTypeOf(flagDefs[negIdx]) == "bool" {
+          flags[negName] = false
+          seen[negName] = true
+          i += 1
+          continue
+        }
+      }
+      if idx < 0 {
+        hint = suggestFlag(flagDefs, rawName)
+        msg = "Unknown flag '--" + rawName + "'"
+        if hint != "" { msg = msg + ". Did you mean '--" + hint + "'?" }
+        return makeResult(false, false, msg, helpText, sub, flags, pos, named, rest)
+      }
+
+      fd = flagDefs[idx]
+      fname = fd["name"]
+      ftype = flagTypeOf(fd)
+      if ftype == "bool" {
+        if hasEq {
+          cv = convertValue("bool", eqVal, "--" + fname)
+          if !cv["ok"] {
+            return makeResult(false, false, cv["error"], helpText, sub, flags, pos, named, rest)
+          }
+          flags[fname] = cv["value"]
+        } else {
+          flags[fname] = true
+        }
+        seen[fname] = true
+        i += 1
+      } else {
+        rawVal = ""
+        if hasEq {
+          rawVal = eqVal
+          i += 1
+        } else {
+          if i + 1 >= args.len {
+            return makeResult(false, false, "Flag '--" + fname + "' requires a value", helpText, sub, flags, pos, named, rest)
+          }
+          rawVal = str(args[i + 1])
+          i += 2
+        }
+        if ftype == "list" {
+          curList = flags[fname]
+          curList.push(rawVal)
+          flags[fname] = curList
+          seen[fname] = true
+        } else {
+          cv = convertValue(ftype, rawVal, "--" + fname)
+          if !cv["ok"] {
+            return makeResult(false, false, cv["error"], helpText, sub, flags, pos, named, rest)
+          }
+          flags[fname] = cv["value"]
+          seen[fname] = true
+        }
+      }
+    } else if a.len >= 2 && a.byte(0) == 45 && a.byte(1) != 45 {
+      // Short flag: -v, -p val, -p=val, -pVAL, or combined short bools -vh
+      ch = a.slice(1, 2)
+      idx = findFlagByShort(flagDefs, ch)
+      if idx < 0 && (isDigitByte(a.byte(1)) || a.byte(1) == 46) {
+        // Negative numeric positional like -5 or -3.14
+        pos.push(a)
+        i += 1
+      } else if idx < 0 {
+        return makeResult(false, false, "Unknown flag '-" + ch + "'", helpText, sub, flags, pos, named, rest)
+      } else {
+        fd = flagDefs[idx]
+        fname = fd["name"]
+        ftype = flagTypeOf(fd)
+        if ftype == "bool" {
+          if a.len > 2 && a.byte(2) == 61 {
+            cv = convertValue("bool", a.slice(3, a.len), "-" + ch)
+            if !cv["ok"] {
+              return makeResult(false, false, cv["error"], helpText, sub, flags, pos, named, rest)
+            }
+            flags[fname] = cv["value"]
+            seen[fname] = true
+          } else {
+            // Walk combined short bool cluster (e.g. -vf or -vh)
+            ci = 1
+            while ci < a.len {
+              c1 = a.slice(ci, ci + 1)
+              if c1 == "h" {
+                return makeResult(true, true, "", helpText, sub, flags, pos, named, rest)
+              }
+              cIdx = findFlagByShort(flagDefs, c1)
+              if cIdx < 0 {
+                return makeResult(false, false, "Unknown flag '-" + c1 + "' in '" + a + "'", helpText, sub, flags, pos, named, rest)
+              }
+              cfd = flagDefs[cIdx]
+              if flagTypeOf(cfd) != "bool" {
+                return makeResult(false, false, "Flag '-" + c1 + "' requires a value and cannot be combined in '" + a + "'", helpText, sub, flags, pos, named, rest)
+              }
+              flags[cfd["name"]] = true
+              seen[cfd["name"]] = true
+              ci += 1
+            }
+          }
+          i += 1
+        } else {
+          rawVal = ""
+          if a.len > 2 && a.byte(2) == 61 {
+            rawVal = a.slice(3, a.len)
+            i += 1
+          } else if a.len > 2 {
+            rawVal = a.slice(2, a.len)
+            i += 1
+          } else {
+            if i + 1 >= args.len {
+              return makeResult(false, false, "Flag '-" + ch + "' requires a value", helpText, sub, flags, pos, named, rest)
+            }
+            rawVal = str(args[i + 1])
+            i += 2
+          }
+          if ftype == "list" {
+            curList = flags[fname]
+            curList.push(rawVal)
+            flags[fname] = curList
+            seen[fname] = true
+          } else {
+            cv = convertValue(ftype, rawVal, "-" + ch)
+            if !cv["ok"] {
+              return makeResult(false, false, cv["error"], helpText, sub, flags, pos, named, rest)
+            }
+            flags[fname] = cv["value"]
+            seen[fname] = true
+          }
+        }
+      }
+    } else {
+      if sub == "" && pos.len == 0 && subs.len > 0 && hasSubcommand(subs, a) {
+        sub = a
+      } else {
+        pos.push(a)
+      }
+      i += 1
+    }
+  }
+
+  // Validate required flags
+  fi = 0
+  while fi < flagDefs.len {
+    fd = flagDefs[fi]
+    fname = fd["name"] is str ? fd["name"] : ""
+    if fd["required"] == true && seen[fname] != true {
+      return makeResult(false, false, "Missing required flag '--" + fname + "'", helpText, sub, flags, pos, named, rest)
+    }
+    fi += 1
+  }
+
+  // Populate named positionals + validate required positionals
+  pi = 0
+  while pi < posDefs.len {
+    pd = posDefs[pi]
+    pname = pd["name"] is str ? pd["name"] : ""
+    if pi < pos.len {
+      named[pname] = pos[pi]
+    } else if pd["default"] != null {
+      named[pname] = pd["default"]
+    } else if pd["required"] == true {
+      return makeResult(false, false, "Missing required argument '<" + pname + ">'", helpText, sub, flags, pos, named, rest)
+    } else {
+      named[pname] = ""
+    }
+    pi += 1
+  }
+
+  return makeResult(true, false, "", helpText, sub, flags, pos, named, rest)
+}

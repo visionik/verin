@@ -128,7 +128,7 @@ const args = process.argv.slice(2);
 const cmd = args[0];
 
 const SUBCMD_HELP: Record<string, string> = {
-  run: "Usage: verin run <file.verin> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [--mode safe|fast|raw]",
+  run: "Usage: verin run <file.verin> [--input k=v] [--snapshot file.json] [--event name[:arg1,arg2]] [--mode safe|fast|raw] [-- <args...>]",
   trace: "Usage: verin trace <file.verin> [event[:args]...] [--input k=v] [--event name[:arg1,arg2]]... [--events a,b] [--tick] [--view name[:args]] [--strict] [--json]",
   eval: "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
   "-e": "Usage: verin eval|(-e) '<code>|-' [--caps fs:ro,pty] [--root dir] [--fuel 500000] [--input k=v] [--raw|-r] [--json]",
@@ -661,6 +661,7 @@ function parseModeAndPerfFlags(rest: string[]): { emitOptions: EmitWasmOptions; 
   const hostOptions: HostOptions = {};
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i];
+    if (flag === "--") break;
     if (flag === "--mode" && rest[i + 1]) {
       const m = rest[++i];
       if (m !== "safe" && m !== "fast" && m !== "raw") {
@@ -695,7 +696,12 @@ function parseModeAndPerfFlags(rest: string[]): { emitOptions: EmitWasmOptions; 
 
 function runCli(cmd: string, file: string, rest: string[]): void {
   const baseDir = dirname(file);
-  const { emitOptions, hostOptions } = parseModeAndPerfFlags(rest);
+  const ddIdx = rest.indexOf("--");
+  const cliRest = ddIdx >= 0 ? rest.slice(0, ddIdx) : rest;
+  const passthroughArgs = ddIdx >= 0 ? rest.slice(ddIdx + 1) : [];
+  const { emitOptions, hostOptions } = parseModeAndPerfFlags(cliRest);
+  if (passthroughArgs.length > 0) hostOptions.args = passthroughArgs;
+  hostOptions.exe = file;
 
   if (cmd === "serve") {
     const src = readFileSync(file, "utf8");
@@ -1587,15 +1593,15 @@ function runCli(cmd: string, file: string, rest: string[]): void {
     let snapshotPath: string | undefined;
     let eventSpec: string | undefined;
 
-    for (let i = 0; i < rest.length; i++) {
-      if (rest[i] === "--input" && rest[i + 1]) {
-        const kv = rest[++i];
+    for (let i = 0; i < cliRest.length; i++) {
+      if (cliRest[i] === "--input" && cliRest[i + 1]) {
+        const kv = cliRest[++i];
         const eq = kv.indexOf("=");
         if (eq > 0) inputs[kv.slice(0, eq)] = parseScalar(kv.slice(eq + 1));
-      } else if (rest[i] === "--snapshot" && rest[i + 1]) {
-        snapshotPath = rest[++i];
-      } else if (rest[i] === "--event" && rest[i + 1]) {
-        eventSpec = rest[++i];
+      } else if (cliRest[i] === "--snapshot" && cliRest[i + 1]) {
+        snapshotPath = cliRest[++i];
+      } else if (cliRest[i] === "--event" && cliRest[i + 1]) {
+        eventSpec = cliRest[++i];
       }
     }
 

@@ -34,6 +34,7 @@ Verin's System Library combines **BODE + Go ergonomics** on the surface with **D
 | **`url`** | `parse`, `format`, `query` | Web-standard shape |
 | **`re`** | `match`, `findAll`, `replace`, `split` | Linear-time (RE2-style, no ReDoS) |
 | **`math`** | `min`, `max`, `clamp`, `abs`, `floor`, `ceil`, `round`, `sum`, `avg` | Unboxed native f64/i32 |
+| **`cli`** *(single-source `packages/std/cli.verin`)* | `cli.parse(args, spec)`, `cli.help(spec)` | Declarative POSIX/GNU flag, subcommand, typed value (`str`/`int`/`f64`/`bool`/`list`), positional, `--` passthrough, `--help`, and typo-suggestion parser across all 3 engines |
 | **`linalg`** *(single-source `packages/std/linalg.verin`)* | `linalg.softmax`, `linalg.radixSort`, `linalg.matmul`, `linalg.conv2d`, `linalg.fft` | Pure Verin with automatic GPU offload under `use gpu` and deterministic CPU/WASM fallback |
 | **`time`** | `parse`, `format`, `add`, `diff` | Pure RFC 3339 & durations *(wall clock lives in `use clock`)* |
 
@@ -51,6 +52,7 @@ Grouped into 4 clean kits so any host (CLI, Node/Bun, Wasmtime, Cloudflare Worke
 | **`fs`** | `read`, `write`, `edit`, `patch`, `glob(p1, p2, ...)` (`glob.batch`), `grep`, `list`, `stat`, `exists`, `mkdir`, `move`, `copy`, `remove`, `open` | Confined OS FS + CoW `transact`/`sandbox` | Virtual FS / R2 / S3 / in-memory fork |
 | **`git`** | `status`, `diff`, `log`, `show`, `blame`, `branch`, `switch`, `commit`, `restore`, `stash` | Local `git` | GitHub API / git-wasm |
 | **`sh` / `proc`** | `` $`...` `` (`sh.exec`), `proc.start`, `proc.waitFor`, `proc.logs`, `proc.stop` | OS subprocesses | Remote sandbox / disabled |
+| **`os`** | `os.args()`, `os.exe()`, `os.cwd()`, `os.stdout(s)`, `os.stderr(s)`, `os.env(k)` *(allowlisted in WASM)* | Native POSIX argv (`verin run f.verin -- <args>`) | Sandboxed `HostOptions.args` |
 | **`pty`** | `write`, `writeln`, `read`, `spawn`, `match`, `resize`, `close` | Local TTY / `openpty` | WebSocket xterm stream / disabled |
 
 ### B. Network & Storage Kit

@@ -505,6 +505,8 @@ const STD_NS_CALLS: Record<string, StdCallTarget> = {
   "data.col.whereGt": { mod: "data", fn: "colWhereGt", minArgs: 2, maxArgs: 2 },
   "data.col.sumWhereGt": { mod: "data", fn: "colSumWhereGt", minArgs: 2, maxArgs: 2 },
   "data.col.countWhereGt": { mod: "data", fn: "colCountWhereGt", minArgs: 2, maxArgs: 2 },
+  "cli.parse": { mod: "cli", fn: "parse", minArgs: 2, maxArgs: 2 },
+  "cli.help": { mod: "cli", fn: "help", minArgs: 1, maxArgs: 1 },
 };
 
 /**

@@ -216,6 +216,12 @@ export interface FastStepResult {
 
 export interface HostOptions {
   cwd?: string;
+  /** Command-line arguments exposed to `use os` via `os.args()` (excluding program name). */
+  args?: string[];
+  /** Program name/path exposed via `os.exe()` (default: `"verin"`). */
+  exe?: string;
+  /** Explicit allowlisted environment variables exposed via `os.env(key)` (never leaks host `process.env` by default). */
+  env?: Record<string, string>;
   allow?: string[];
   /** Enforce monotonic read-only filesystem mode (`caps(fs: "ro")`) at the outermost host boundary. */
   fsReadOnly?: boolean;
@@ -2955,6 +2961,31 @@ function createRuntime(
       if (fn === "decode") {
         const raw = args[1] instanceof Uint8Array ? args[1] : new TextEncoder().encode(String(args[1] ?? ""));
         return decodeFrame(spec, raw);
+      }
+    }
+
+    if (ns === "os") {
+      if (fn === "args") {
+        return options.args ? [...options.args] : [];
+      }
+      if (fn === "exe") {
+        return options.exe ?? "verin";
+      }
+      if (fn === "cwd") {
+        return cwd;
+      }
+      if (fn === "env") {
+        const key = toText(args[0]);
+        return options.env && Object.prototype.hasOwnProperty.call(options.env, key) ? String(options.env[key]) : "";
+      }
+      if (fn === "hostname") {
+        return "verin-sandbox";
+      }
+      if (fn === "stdout" || fn === "stderr") {
+        const chunk = toText(args[0]);
+        ptyBuf += chunk;
+        options.onPtyWrite?.(chunk);
+        return null;
       }
     }
 
