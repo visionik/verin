@@ -7644,7 +7644,16 @@ class WasmFnEmitter {
                 if (ex.kind === "unary") return exprUsesIter(ex.expr);
                 if (ex.kind === "index") return exprUsesIter(ex.object) || (ex.index.kind === "range" ? exprUsesIter(ex.index.start) || exprUsesIter(ex.index.end) : exprUsesIter(ex.index));
                 if (ex.kind === "prop") return exprUsesIter(ex.object);
-                if (ex.kind === "call") return exprUsesIter(ex.callee) || ex.args.some(exprUsesIter) || ex.namedArgs.some((na) => exprUsesIter(na.value));
+                if (ex.kind === "call") {
+                  // Issue #35: Never hoist/splat user or impure calls across SIMD lanes; allow only pure math.* scalar builtins.
+                  const isPureScalarMath =
+                    ex.callee.kind === "prop" &&
+                    ex.callee.object.kind === "ident" &&
+                    ex.callee.object.name === "math" &&
+                    ["floor", "ceil", "round", "abs", "sqrt", "min", "max", "band", "bor", "bxor", "bshl", "bshr"].includes(ex.callee.prop);
+                  if (!isPureScalarMath) return true;
+                  return exprUsesIter(ex.callee) || ex.args.some(exprUsesIter) || ex.namedArgs.some((na) => exprUsesIter(na.value));
+                }
                 if (ex.kind === "ternary") return exprUsesIter(ex.cond) || exprUsesIter(ex.thenExpr) || exprUsesIter(ex.elseExpr);
                 return false;
               };
@@ -9721,7 +9730,9 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
     }
     const rTypes = abiToWasmVals(info.retAbi);
     defTypeIds[info.defIdx] = tbl.getType(pTypes, rTypes);
-    const b = makeEmitter(pTypes.length, true, info.retAbi, fn.name.startsWith("__std_"));
+    const rootUnitOwner = ir.checked.program.unitOwner ?? (ir.checked.program.unitName ? `unit:${ir.checked.program.unitName}` : "__root__");
+    const isIsolatedFn = fn.name.startsWith("__std_") || (Boolean(fn.unitOwner) && fn.unitOwner !== rootUnitOwner);
+    const b = makeEmitter(pTypes.length, true, info.retAbi, isIsolatedFn);
     b.bindLocals(boundParams, fn.body);
     if (info.retAbi.startsWith("simd:")) {
       const st = info.retAbi.slice(5);

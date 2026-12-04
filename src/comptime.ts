@@ -75,8 +75,9 @@ export function analyzeFnPurity(prog: Program): PurityAnalysis {
     return null;
   };
 
+  const rootUnitOwner = prog.unitOwner ?? (prog.unitName ? `unit:${prog.unitName}` : "__root__");
   for (const fn of prog.fns) {
-    const checkDurable = !fn.name.startsWith("__std_");
+    const checkDurable = !fn.name.startsWith("__std_") && !(Boolean(fn.unitOwner) && fn.unitOwner !== rootUnitOwner);
     const locals = new Set<string>(fn.params.map((p) => p.name));
     const called = new Set<string>();
     let reason: string | null = null;

@@ -582,10 +582,12 @@ export function check(rawProgram: Program): CheckedProgram {
   };
 
   // Fixed-point closed-world analysis: which user `fn`s transitively mutate durable state?
+  const rootUnitOwner = effectiveProgram.unitOwner ?? (effectiveProgram.unitName ? `unit:${effectiveProgram.unitName}` : "__root__");
   const fnMutatesDurable = new Map<string, string>();
   const fnDirectCalls = new Map<string, Set<string>>();
   for (const fn of effectiveProgram.fns) {
     if (fn.name.startsWith("__std_")) continue;
+    const isIsolatedUnitFn = Boolean(fn.unitOwner) && fn.unitOwner !== rootUnitOwner;
     const fnLocals = new Set<string>(fn.params.map((p) => p.name));
     const called = new Set<string>();
     let mutReason: string | null = null;
@@ -593,7 +595,7 @@ export function check(rawProgram: Program): CheckedProgram {
       if (!mutReason) mutReason = r;
     };
     const isOuterDurable = (name: string | null): boolean =>
-      Boolean(name && outerDurableVars.has(name) && !fnLocals.has(name));
+      !isIsolatedUnitFn && Boolean(name && outerDurableVars.has(name) && !fnLocals.has(name));
 
     const scanFnExpr = (e: Expr | undefined): void => {
       if (!e) return;

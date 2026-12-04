@@ -159,6 +159,7 @@ class Parser {
   private pos = 0;
   private disallowArrowLambda = false;
   private disallowPostfixWith = false;
+  private noStructLit = false;
   private inWithScope = 0;
   private multiTempSeq = 0;
 
@@ -314,7 +315,18 @@ class Parser {
     return this.peek(off).kind === kind;
   }
 
+  private parseCondExpr(): Expr {
+    const prev = this.noStructLit;
+    this.noStructLit = true;
+    try {
+      return this.parseExpr();
+    } finally {
+      this.noStructLit = prev;
+    }
+  }
+
   private isStructLitAhead(startOff = 0): boolean {
+    if (this.noStructLit) return false;
     if (this.peek(startOff).kind !== "{") return false;
     let off = startOff + 1;
     while (this.peek(off).kind === "newline") off++;
@@ -2387,6 +2399,12 @@ class Parser {
     this.expect("{");
     this.skipSeps();
     while (!this.check("}") && !this.check("eof")) {
+      // Allow `///` doc comments inside state bodies (Issue #39)
+      if (this.check("doc_comment")) {
+        this.advance();
+        this.skipSeps();
+        continue;
+      }
       if (this.isKeyword("entry") && this.peek(1).kind === "{") {
         this.advance();
         state.entry.push(...this.parseBlock());
@@ -2428,6 +2446,11 @@ class Parser {
         this.skipSeps();
         let rank = 0;
         while (!this.check("}") && !this.check("eof")) {
+          if (this.check("doc_comment")) {
+            this.advance();
+            this.skipSeps();
+            continue;
+          }
           if (this.isKeyword("on")) {
             const hs = this.parseOnHandlers();
             for (const h of hs) {
@@ -2471,7 +2494,7 @@ class Parser {
     let guard: Expr | undefined;
     if (this.isKeyword("when")) {
       this.advance();
-      guard = this.parseExpr();
+      guard = this.parseCondExpr();
     }
     let action: Stmt[] = [];
     let target: TransitionTarget | undefined;
@@ -2569,7 +2592,7 @@ class Parser {
     let guard: Expr | undefined;
     if (this.isKeyword("when")) {
       this.advance();
-      guard = this.parseExpr();
+      guard = this.parseCondExpr();
     }
 
     let underContexts: PolicyRef[] | undefined;
@@ -2611,7 +2634,7 @@ class Parser {
     let guard: Expr | undefined;
     if (this.isKeyword("when")) {
       this.advance();
-      guard = this.parseExpr();
+      guard = this.parseCondExpr();
     }
 
     let action: Stmt[] = [];
@@ -3129,7 +3152,7 @@ class Parser {
 
     if (this.isKeyword("if")) {
       this.advance();
-      const cond = this.parseExpr();
+      const cond = this.parseCondExpr();
       const thenBranch = this.parseBlock();
       let elseBranch: Stmt[] = [];
       let elseOff = 0;
@@ -3155,7 +3178,7 @@ class Parser {
 
     if (this.isKeyword("while")) {
       this.advance();
-      const cond = this.parseExpr();
+      const cond = this.parseCondExpr();
       let maxIter = 2147483647;
       if (this.isKeyword("max")) {
         this.advance();
@@ -3245,7 +3268,7 @@ class Parser {
       this.advance();
       const iterVar = this.expect("ident").value;
       this.expectKeyword("in");
-      const iterable = this.parseExpr();
+      const iterable = this.parseCondExpr();
       const body = this.parseBlock();
       return { kind: "for", iterVar, iterable, body, span: t.span };
     }
@@ -3408,7 +3431,8 @@ class Parser {
       return { kind: "quantifier", op, iterVar, domain, body, span: opTok.span };
     }
     const cond = this.parseRange();
-    if (this.check("?")) {
+    if (this.check("?") || this.peekPastNewlines("?")) {
+      if (!this.check("?")) this.skipNewlines();
       const span = this.advance().span;
       this.skipNewlines();
       const thenExpr = this.parseExpr();
@@ -3704,25 +3728,31 @@ class Parser {
   }
 
   private parseCallArgs(args: Expr[], namedArgs: Array<{ name: string; value: Expr }>): void {
-    this.expect("(");
-    this.skipNewlines();
-    while (!this.check(")") && !this.check("eof")) {
-      if (this.check("ident") && this.peek(1).kind === ":") {
-        const name = this.advance().value;
-        this.advance();
-        namedArgs.push({ name, value: this.parseExpr() });
-      } else {
-        args.push(this.parseExpr());
-      }
+    const prevNsl = this.noStructLit;
+    this.noStructLit = false;
+    try {
+      this.expect("(");
       this.skipNewlines();
-      if (this.check(",")) {
-        this.advance();
+      while (!this.check(")") && !this.check("eof")) {
+        if (this.check("ident") && this.peek(1).kind === ":") {
+          const name = this.advance().value;
+          this.advance();
+          namedArgs.push({ name, value: this.parseExpr() });
+        } else {
+          args.push(this.parseExpr());
+        }
         this.skipNewlines();
-      } else {
-        break;
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
       }
+      this.expect(")");
+    } finally {
+      this.noStructLit = prevNsl;
     }
-    this.expect(")");
   }
 
   private parsePrimary(): Expr {
@@ -3935,23 +3965,29 @@ class Parser {
         return { kind: "lambda", params, body, span: t.span };
       }
       this.advance();
-      this.skipNewlines();
-      const inner = this.parseExpr();
-      this.skipNewlines();
-      if (this.check(",")) {
-        const items: Expr[] = [inner];
-        while (this.check(",")) {
-          this.advance();
-          this.skipNewlines();
-          if (this.check(")")) break;
-          items.push(this.parseExpr());
-          this.skipNewlines();
+      const prevNsl = this.noStructLit;
+      this.noStructLit = false;
+      try {
+        this.skipNewlines();
+        const inner = this.parseExpr();
+        this.skipNewlines();
+        if (this.check(",")) {
+          const items: Expr[] = [inner];
+          while (this.check(",")) {
+            this.advance();
+            this.skipNewlines();
+            if (this.check(")")) break;
+            items.push(this.parseExpr());
+            this.skipNewlines();
+          }
+          this.expect(")");
+          return { kind: "tuple", items, span: t.span };
         }
         this.expect(")");
-        return { kind: "tuple", items, span: t.span };
+        return inner;
+      } finally {
+        this.noStructLit = prevNsl;
       }
-      this.expect(")");
-      return inner;
     }
 
     if (t.kind === "ident") {
@@ -3993,7 +4029,7 @@ class Parser {
       }
       if (t.value === "if") {
         const ifSpan = this.advance().span;
-        const cond = this.parseExpr();
+        const cond = this.parseCondExpr();
         const thenBranch = this.parseBlock();
         let elseBranch: Stmt[] = [];
         let elseOff = 0;
@@ -4143,7 +4179,7 @@ class Parser {
 
   private parseMatch(): Expr {
     const span = this.expectKeyword("match").span;
-    const subject = this.parseExpr();
+    const subject = this.parseCondExpr();
     this.expect("{");
     const arms: MatchArm[] = [];
     this.skipSeps();

@@ -983,8 +983,18 @@ VERIN_API VerinVal verin_posix_cap_call(
       return r;
     }
     if (fn_len == 5 && memcmp(fn, "write", 5) == 0) {
-      VerinVal sv = verin_is_str(a1) ? a1 : verin_to_str(h, a1);
-      VerinStr* body = verin_as_str(sv);
+      const uint8_t* wptr = NULL;
+      size_t wlen = 0;
+      if (verin_is_tbuf_v(a1)) {
+        VerinTypedBuf* tb = verin_as_tbuf(a1);
+        wptr = tb ? tb->data : NULL;
+        wlen = tb ? (size_t)tb->len * (size_t)tb->elem_size : 0;
+      } else {
+        VerinVal sv = verin_is_str(a1) ? a1 : verin_to_str(h, a1);
+        VerinStr* body = verin_as_str(sv);
+        wptr = body ? (const uint8_t*)body->ptr : NULL;
+        wlen = body ? body->len : 0;
+      }
       int32_t mode = n > 2 ? verin_unbox_i32(a2) : 0;
       px_ensure_parent_dir(path);
       int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, mode > 0 ? (mode_t)mode : 0600);
@@ -994,7 +1004,7 @@ VERIN_API VerinVal verin_posix_cap_call(
         verin_rec_set_lit(h, r, "path", 4, a0);
         return r;
       }
-      bool w_ok = px_write_all(fd, body->ptr, body->len) == 0;
+      bool w_ok = (wlen == 0 || (wptr != NULL && px_write_all(fd, (const char*)wptr, wlen) == 0));
       close(fd);
       if (w_ok && mode > 0) chmod(path, (mode_t)mode);
       verin_rec_set_lit(h, r, "ok", 2, w_ok ? VERIN_TRUE : VERIN_FALSE);

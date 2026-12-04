@@ -4153,7 +4153,16 @@ class FnBuilder {
                 if (ex.kind === "unary") return exprUsesIter(ex.expr);
                 if (ex.kind === "index") return exprUsesIter(ex.object) || (ex.index.kind === "range" ? exprUsesIter(ex.index.start) || exprUsesIter(ex.index.end) : exprUsesIter(ex.index));
                 if (ex.kind === "prop") return exprUsesIter(ex.object);
-                if (ex.kind === "call") return exprUsesIter(ex.callee) || ex.args.some(exprUsesIter) || ex.namedArgs.some((na) => exprUsesIter(na.value));
+                if (ex.kind === "call") {
+                  // Issue #35: Never hoist/splat user or impure calls across SIMD lanes; allow only pure math.* scalar builtins.
+                  const isPureScalarMath =
+                    ex.callee.kind === "prop" &&
+                    ex.callee.object.kind === "ident" &&
+                    ex.callee.object.name === "math" &&
+                    ["floor", "ceil", "round", "abs", "sqrt", "min", "max", "band", "bor", "bxor", "bshl", "bshr"].includes(ex.callee.prop);
+                  if (!isPureScalarMath) return true;
+                  return exprUsesIter(ex.callee) || ex.args.some(exprUsesIter) || ex.namedArgs.some((na) => exprUsesIter(na.value));
+                }
                 if (ex.kind === "ternary") return exprUsesIter(ex.cond) || exprUsesIter(ex.thenExpr) || exprUsesIter(ex.elseExpr);
                 return false;
               };
@@ -10705,7 +10714,8 @@ export function emitWasm(checked: CheckedProgram, options: EmitWasmOptions = {})
       totalWasmParams += abi.startsWith("simd:") ? getSimdTypeInfo(abi.slice(5))!.k128 : 1;
       return { name: p.name, slot, mutable: p.mutable, typeName: p.typeName, abi };
     });
-    const isStdFn = fn.name.startsWith("__std_");
+    const rootUnitOwner = checked.program.unitOwner ?? (checked.program.unitName ? `unit:${checked.program.unitName}` : "__root__");
+    const isStdFn = fn.name.startsWith("__std_") || (Boolean(fn.unitOwner) && fn.unitOwner !== rootUnitOwner);
     const b = new FnBuilder(
       totalWasmParams,
       pool,
