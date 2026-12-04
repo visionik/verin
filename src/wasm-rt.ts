@@ -38,22 +38,128 @@ export interface BuildWasmRtOptions extends EmitLlvmOptions {
   outPath?: string;
 }
 
+export interface WasmRtBufferMeta {
+  name: string;
+  kind: "typed_array" | "soa";
+  elemType?: string;
+  ptrExport?: string;
+  lenExport: string;
+  structName?: string;
+  fields?: Array<{ name: string; elemType: string; ptrExport: string }>;
+}
+
 export interface WasmRtModuleMeta {
   states: Array<{ id: number; name: string }>;
-  events: Array<{ id: number; name: string }>;
+  events: Array<{ id: number; name: string; arities?: number[] }>;
   views: Array<{
     id: number;
     name: string;
     exportName: string;
     paramKinds: Array<"f64" | "bool" | "val">;
+    minArity?: number;
     retKind: "f64" | "bool" | "val";
   }>;
+  exportedFns?: Array<{
+    name: string;
+    exportName: string;
+    paramKinds: Array<"f64" | "bool" | "val">;
+    minArity?: number;
+    retKind: "f64" | "bool" | "val";
+  }>;
+  buffers?: WasmRtBufferMeta[];
   inputs: Array<{ name: string; setterName: string }>;
   rootFields?: Array<{ name: string; offset: number; irType: "f64" | "val" }>;
   capabilities?: string[];
   mode: ExecutionMode;
   fuelMetering?: string;
   version?: string;
+}
+
+const ZERO_COPY_ELEM_TYPES = new Set([
+  "u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "f32", "f64", "bool",
+]);
+
+/** Collect all module-level `var` typed arrays & `soa Struct[]` eligible for zero-copy host bindings (#44). */
+export function collectExposedBuffers(checked: CheckedProgram): WasmRtBufferMeta[] {
+  const structByName = new Map((checked.program.structs ?? []).map((s) => [s.name, s]));
+  const out: WasmRtBufferMeta[] = [];
+  for (const v of checked.program.vars) {
+    if (v.name.startsWith("__")) continue;
+    const sym = sanitizeSym(v.name);
+    let soaStructName: string | undefined;
+    let elemType: string | undefined;
+    if (v.init.kind === "typed_array") {
+      if (v.init.soa && structByName.has(v.init.elemType)) {
+        soaStructName = v.init.elemType;
+      } else if (!v.init.soa && ZERO_COPY_ELEM_TYPES.has(v.init.elemType)) {
+        elemType = v.init.elemType;
+      }
+    } else if (v.typeName) {
+      const t = v.typeName.trim();
+      if (t.startsWith("soa ")) {
+        const sn = t.slice(4).replace(/\[\]$/, "").trim();
+        if (structByName.has(sn)) soaStructName = sn;
+      } else if (t === "bytes") {
+        elemType = "u8";
+      } else if (t.endsWith("[]")) {
+        const el = t.slice(0, -2).trim();
+        if (ZERO_COPY_ELEM_TYPES.has(el)) elemType = el;
+      }
+    }
+    if (soaStructName) {
+      const st = structByName.get(soaStructName)!;
+      const fields = st.fields
+        .map((f) => ({
+          name: f.name,
+          elemType: f.typeName.replace(/\?$/, "").trim(),
+          ptrExport: `verin_buf_ptr_${sym}_${sanitizeSym(f.name)}`,
+        }))
+        .filter((f) => ZERO_COPY_ELEM_TYPES.has(f.elemType));
+      if (fields.length === st.fields.length && fields.length > 0) {
+        out.push({
+          name: v.name,
+          kind: "soa",
+          structName: soaStructName,
+          lenExport: `verin_buf_len_${sym}`,
+          fields,
+        });
+      }
+    } else if (elemType) {
+      out.push({
+        name: v.name,
+        kind: "typed_array",
+        elemType,
+        ptrExport: `verin_buf_ptr_${sym}`,
+        lenExport: `verin_buf_len_${sym}`,
+      });
+    }
+  }
+  return out;
+}
+
+/** Collect expected parameter arities per non-wildcard event name across all states and accepts decls. */
+export function collectEventArities(checked: CheckedProgram): Map<string, number[]> {
+  const byName = new Map<string, Set<number>>();
+  const add = (ev: string, n: number) => {
+    if (ev === "*" || ev.endsWith(".*") || ev.startsWith("__timer_")) return;
+    let s = byName.get(ev);
+    if (!s) {
+      s = new Set<number>();
+      byName.set(ev, s);
+    }
+    s.add(n);
+  };
+  for (const acc of checked.program.accepts ?? []) {
+    add(acc.name, acc.params.length);
+  }
+  for (const st of checked.states ?? []) {
+    for (const h of st.onHandlers ?? []) {
+      add(h.event, h.params.length);
+    }
+  }
+  const out = new Map<string, number[]>();
+  for (const [k, s] of byName) out.set(k, Array.from(s).sort((a, b) => a - b));
+  return out;
 }
 
 export function readWasmRtMeta(wasmBytes: Uint8Array): WasmRtModuleMeta | null {
@@ -132,16 +238,31 @@ export function buildWasmRtModule(
     return "val";
   };
 
+  const evArities = collectEventArities(checked);
   const meta: WasmRtModuleMeta = {
     states: ir.states.map((s) => ({ id: s.id, name: s.name })),
-    events: ir.events.map((e) => ({ id: e.id, name: e.name })),
+    events: ir.events.map((e) => {
+      const arities = evArities.get(e.name);
+      return arities ? { id: e.id, name: e.name, arities } : { id: e.id, name: e.name };
+    }),
     views: (checked.program.views ?? []).map((vw, id) => ({
       id,
       name: vw.name,
       exportName: `verin_view_${sanitizeSym(vw.name)}`,
       paramKinds: vw.params.map((p) => paramKind(p.typeName)),
+      minArity: vw.params.filter((p) => p.defaultExpr === undefined).length,
       retKind: paramKind(vw.typeName),
     })),
+    exportedFns: checked.program.fns
+      .filter((fn) => fn.isExported && !fn.typeParams?.length && !fn.methodOf)
+      .map((fn) => ({
+        name: fn.name,
+        exportName: `verin_export_${sanitizeSym(fn.name)}`,
+        paramKinds: fn.params.map((p) => paramKind(p.typeName)),
+        minArity: fn.params.filter((p) => p.defaultExpr === undefined).length,
+        retKind: paramKind(fn.returnType),
+      })),
+    buffers: collectExposedBuffers(checked),
     inputs: ir.fields
       .filter((f) => f.scope === "input")
       .map((f) => ({ name: f.name, setterName: `verin_machine_set_input_${sanitizeSym(f.name)}` })),
@@ -211,6 +332,7 @@ export interface WasmRtMachine {
   readonly manifest?: Record<string, any>;
   readonly snapshot: Record<string, any>;
   readonly initialResult?: Record<string, any>;
+  readonly events: Record<string, (...args: unknown[]) => any>;
   step(event: string | { name: string; args?: unknown[] }, args?: unknown[]): any;
   stepFast(eventName: string, args?: unknown[]): { ok: boolean; state: string; done: boolean; emits: Array<{ port: string; args: unknown[] }>; refused?: { reason: string } };
   stepRaw(eventId: number, a0?: unknown, a1?: unknown, a2?: unknown): boolean;
@@ -222,6 +344,7 @@ export interface WasmRtMachine {
   stateName(): string;
   isDone(): boolean;
   close(): void;
+  [directMethod: string]: any;
 }
 
 export interface WasmRtHostOptions {
@@ -840,7 +963,11 @@ export function createWasmRtMachine(
   modExp.verin_machine_start(mPtr);
 
   const eventIds: Record<string, number> = {};
-  for (const e of meta.events) eventIds[e.name] = e.id;
+  const eventAritiesByName = new Map<string, number[]>();
+  for (const e of meta.events) {
+    eventIds[e.name] = e.id;
+    if (e.arities && e.arities.length > 0) eventAritiesByName.set(e.name, e.arities);
+  }
   const stateNames = new Map<number, string>(meta.states.map((s) => [s.id, s.name]));
   const stateIdByName = new Map<string, number>(meta.states.map((s) => [s.name, s.id]));
   const viewByName = new Map(meta.views.map((v) => [v.name, v]));
@@ -916,9 +1043,26 @@ export function createWasmRtMachine(
     if (!vm) throw new Error(`Unknown view '${name}'`);
     const directFn = modExp[vm.exportName];
     const pKinds = vm.paramKinds;
+    const minArity = vm.minArity ?? pKinds.length;
+    const maxArity = pKinds.length;
     const rKind = vm.retKind;
 
+    const checkViewArgs = (argc: number, argsLike: IArguments | unknown[]): void => {
+      if (argc < minArity || argc > maxArity) {
+        const exp = minArity === maxArity ? `${maxArity}` : `${minArity}..${maxArity}`;
+        throw new TypeError(`view("${name}") expects ${exp} arg(s), got ${argc}`);
+      }
+      for (let i = 0; i < argc; i++) {
+        const k = pKinds[i];
+        const a = argsLike[i];
+        if (k === "f64" && a !== undefined && typeof a !== "number" && typeof a !== "bigint" && typeof a !== "boolean") {
+          throw new TypeError(`view("${name}") arg ${i} expects a number, got ${typeof a}`);
+        }
+      }
+    };
+
     const evalGeneric = (...args: unknown[]) => {
+      checkViewArgs(args.length, args);
       resetStepFast();
       const n = writeArgs(args, false);
       const res = modExp.verin_machine_eval_view(mPtr, vm.id, n > 0 ? argBufPtr : 0, n) as bigint;
@@ -927,9 +1071,14 @@ export function createWasmRtMachine(
 
     // Fast path: direct typed `verin_view_<name>` with specialized monomorphic arg/return converters (0..6 args)
     if (typeof directFn === "function" && directFn.length === pKinds.length + 1) {
-      const convArg = (k: "f64" | "bool" | "val") =>
+      const convArg = (k: "f64" | "bool" | "val", idx: number) =>
         k === "f64"
-          ? (x: unknown) => Number(x)
+          ? (x: unknown) => {
+              if (typeof x !== "number" && typeof x !== "bigint" && typeof x !== "boolean") {
+                throw new TypeError(`view("${name}") arg ${idx} expects a number, got ${typeof x}`);
+              }
+              return Number(x);
+            }
           : k === "bool"
             ? (x: unknown) => (x ? 1 : 0)
             : boxViewVal;
@@ -942,12 +1091,15 @@ export function createWasmRtMachine(
 
       if (pKinds.length === 0) {
         return function () {
+          if (arguments.length !== 0) {
+            throw new TypeError(`view("${name}") expects 0 arg(s), got ${arguments.length}`);
+          }
           resetViewFast();
           return convOut(directFn(mPtr));
         };
       }
       if (pKinds.length === 1) {
-        const c0 = convArg(pKinds[0]);
+        const c0 = convArg(pKinds[0], 0);
         if (rKind === "f64") {
           return function (a0?: unknown) {
             if (arguments.length !== 1) return evalGeneric(...Array.from(arguments));
@@ -964,8 +1116,8 @@ export function createWasmRtMachine(
         };
       }
       if (pKinds.length === 2) {
-        const c0 = convArg(pKinds[0]);
-        const c1 = convArg(pKinds[1]);
+        const c0 = convArg(pKinds[0], 0);
+        const c1 = convArg(pKinds[1], 1);
         return function (a0?: unknown, a1?: unknown) {
           if (arguments.length !== 2) return evalGeneric(...Array.from(arguments));
           resetViewFast();
@@ -974,9 +1126,9 @@ export function createWasmRtMachine(
         };
       }
       if (pKinds.length === 3) {
-        const c0 = convArg(pKinds[0]);
-        const c1 = convArg(pKinds[1]);
-        const c2 = convArg(pKinds[2]);
+        const c0 = convArg(pKinds[0], 0);
+        const c1 = convArg(pKinds[1], 1);
+        const c2 = convArg(pKinds[2], 2);
         return function (a0?: unknown, a1?: unknown, a2?: unknown) {
           if (arguments.length !== 3) return evalGeneric(...Array.from(arguments));
           resetViewFast();
@@ -985,10 +1137,10 @@ export function createWasmRtMachine(
         };
       }
       if (pKinds.length === 4) {
-        const c0 = convArg(pKinds[0]);
-        const c1 = convArg(pKinds[1]);
-        const c2 = convArg(pKinds[2]);
-        const c3 = convArg(pKinds[3]);
+        const c0 = convArg(pKinds[0], 0);
+        const c1 = convArg(pKinds[1], 1);
+        const c2 = convArg(pKinds[2], 2);
+        const c3 = convArg(pKinds[3], 3);
         return function (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown) {
           if (arguments.length !== 4) return evalGeneric(...Array.from(arguments));
           resetViewFast();
@@ -997,11 +1149,11 @@ export function createWasmRtMachine(
         };
       }
       if (pKinds.length === 5) {
-        const c0 = convArg(pKinds[0]);
-        const c1 = convArg(pKinds[1]);
-        const c2 = convArg(pKinds[2]);
-        const c3 = convArg(pKinds[3]);
-        const c4 = convArg(pKinds[4]);
+        const c0 = convArg(pKinds[0], 0);
+        const c1 = convArg(pKinds[1], 1);
+        const c2 = convArg(pKinds[2], 2);
+        const c3 = convArg(pKinds[3], 3);
+        const c4 = convArg(pKinds[4], 4);
         return function (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown) {
           if (arguments.length !== 5) return evalGeneric(...Array.from(arguments));
           resetViewFast();
@@ -1010,12 +1162,12 @@ export function createWasmRtMachine(
         };
       }
       if (pKinds.length === 6) {
-        const c0 = convArg(pKinds[0]);
-        const c1 = convArg(pKinds[1]);
-        const c2 = convArg(pKinds[2]);
-        const c3 = convArg(pKinds[3]);
-        const c4 = convArg(pKinds[4]);
-        const c5 = convArg(pKinds[5]);
+        const c0 = convArg(pKinds[0], 0);
+        const c1 = convArg(pKinds[1], 1);
+        const c2 = convArg(pKinds[2], 2);
+        const c3 = convArg(pKinds[3], 3);
+        const c4 = convArg(pKinds[4], 4);
+        const c5 = convArg(pKinds[5], 5);
         return function (a0?: unknown, a1?: unknown, a2?: unknown, a3?: unknown, a4?: unknown, a5?: unknown) {
           if (arguments.length !== 6) return evalGeneric(...Array.from(arguments));
           resetViewFast();
@@ -1166,7 +1318,34 @@ export function createWasmRtMachine(
     return eventIds["*"];
   };
 
-  return {
+  const validateStepArgs = (
+    method: string,
+    evName: string,
+    rawArgs: unknown,
+    extraArgCount: number,
+  ): unknown[] => {
+    if (extraArgCount > 0) {
+      throw new TypeError(
+        `${method}("${evName}", args) expects an Array as the 2nd argument, got extra positional arguments. Use ${method}("${evName}", [...]) or call m.${evName}(...)`,
+      );
+    }
+    if (rawArgs === undefined) return [];
+    if (!Array.isArray(rawArgs)) {
+      throw new TypeError(
+        `${method}("${evName}", args) expects an Array for args, got ${typeof rawArgs}. Use ${method}("${evName}", [...]) or call m.${evName}(...)`,
+      );
+    }
+    const expected = eventAritiesByName.get(evName);
+    if (expected && expected.length > 0 && !expected.includes(rawArgs.length)) {
+      throw new TypeError(
+        `${method}("${evName}", args) expects ${expected.join(" or ")} arg(s), got ${rawArgs.length}`,
+      );
+    }
+    return rawArgs;
+  };
+
+  const eventsApi: Record<string, (...args: unknown[]) => any> = {};
+  const machine: WasmRtMachine = {
     meta,
     manifest: embeddedManifest,
     memory: memRef,
@@ -1175,12 +1354,19 @@ export function createWasmRtMachine(
     rawExports: modExp,
     rtExports: rtExp,
     eventIds,
+    events: eventsApi,
     snapshot: snapProxy,
     initialResult: { ok: true, state: getStateName(), done: getIsDone(), emits: readEmits(), snapshot: snapProxy, fuelUsed: 0 },
     getSnapshot,
-    step(event: string | { name: string; args?: unknown[] }, args: unknown[] = []): any {
+    step(event: string | { name: string; args?: unknown[] }, args?: unknown[]): any {
+      if (typeof event !== "string" && (typeof event !== "object" || event === null || typeof event.name !== "string")) {
+        throw new TypeError(`step(event, args) expects an event name string or { name, args } object, got ${typeof event}`);
+      }
       const evName = typeof event === "string" ? event : event.name;
-      const evArgs = typeof event === "string" ? args : (event.args ?? []);
+      const evArgs =
+        typeof event === "string"
+          ? validateStepArgs("step", evName, args, Math.max(0, arguments.length - 2))
+          : validateStepArgs("step", evName, event.args, Math.max(0, arguments.length - 1));
       const id = resolveEvId(evName);
       if (id === undefined) {
         return typeof event === "string"
@@ -1207,7 +1393,11 @@ export function createWasmRtMachine(
         ...(ok ? {} : { refused: { reason: `Unhandled event '${evName}' in state '${getStateName()}'` } }),
       };
     },
-    stepFast(eventName: string, args: unknown[] = []) {
+    stepFast(eventName: string, args?: unknown[]) {
+      if (typeof eventName !== "string") {
+        throw new TypeError(`stepFast(eventName, args) expects an event name string, got ${typeof eventName}`);
+      }
+      const evArgs = validateStepArgs("stepFast", eventName, args, Math.max(0, arguments.length - 2));
       const id = resolveEvId(eventName);
       if (id === undefined) {
         return {
@@ -1218,7 +1408,7 @@ export function createWasmRtMachine(
           refused: { reason: `Unhandled event '${eventName}' in state '${getStateName()}'` },
         };
       }
-      const { ok } = runCheckedStep(eventName, id, args, false);
+      const { ok } = runCheckedStep(eventName, id, evArgs, false);
       const dv = getDV();
       const state = stateNames.get(dv.getInt32(mPtr, true)) ?? "unknown";
       const done = u8Ref![mPtr + 16] !== 0;
@@ -1289,4 +1479,134 @@ export function createWasmRtMachine(
       rtExp.verin_wasm_free_bytes(strBufPtr);
     },
   };
+
+  // Attach ergonomic direct methods: m.<viewName>(...args) and m.<eventName>(...args)
+  // (skipping built-in machine properties to avoid collisions; m.events.<name> always available).
+  for (const v of meta.views) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name) && !(v.name in machine)) {
+      const inv = makeViewInvoker(v.name);
+      viewInvokers.set(v.name, inv);
+      machine[v.name] = inv;
+    }
+  }
+  for (const ef of meta.exportedFns ?? []) {
+    const directFn = modExp[ef.exportName];
+    if (typeof directFn !== "function") continue;
+    const pKinds = ef.paramKinds;
+    const minArity = ef.minArity ?? pKinds.length;
+    const maxArity = pKinds.length;
+    const rKind = ef.retKind;
+    const convArg = (k: "f64" | "bool" | "val", idx: number) =>
+      k === "f64"
+        ? (x: unknown) => {
+            if (typeof x !== "number" && typeof x !== "bigint" && typeof x !== "boolean") {
+              throw new TypeError(`${ef.name}() arg ${idx} expects a number, got ${typeof x}`);
+            }
+            return Number(x);
+          }
+        : k === "bool"
+          ? (x: unknown) => (x ? 1 : 0)
+          : boxStepVal;
+    const convOut: (r: any) => unknown =
+      rKind === "f64" ? (r: any) => r : rKind === "bool" ? (r: any) => r !== 0 : unboxVal;
+    const convs = pKinds.map((k, idx) => convArg(k, idx));
+    const wrapper = (...args: unknown[]) => {
+      if (args.length < minArity || args.length > maxArity) {
+        const exp = minArity === maxArity ? `${maxArity}` : `${minArity}..${maxArity}`;
+        throw new TypeError(`${ef.name}() expects ${exp} arg(s), got ${args.length}`);
+      }
+      strCursor = 0;
+      const wasmArgs = convs.map((c, idx) => c(args[idx]));
+      return convOut(directFn(mPtr, ...wasmArgs));
+    };
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(ef.name) && !(ef.name in machine)) {
+      machine[ef.name] = wrapper;
+    }
+  }
+  for (const e of meta.events) {
+    if (e.name === "*" || e.name.endsWith(".*") || e.name.startsWith("__timer_")) continue;
+    const fn = (...args: unknown[]) => machine.step(e.name, args);
+    eventsApi[e.name] = fn;
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name) && !(e.name in machine)) {
+      machine[e.name] = fn;
+    }
+  }
+
+  // Zero-copy host views for declared typed arrays & `soa Struct[]` buffers (#44)
+  const makeTypedView = (elemType: string, ptr: number, len: number): any => {
+    const buf = memRef.buffer;
+    switch (elemType) {
+      case "u8": case "bool": return new Uint8Array(buf, ptr, len);
+      case "i8": return new Int8Array(buf, ptr, len);
+      case "u16": return new Uint16Array(buf, ptr, len);
+      case "i16": return new Int16Array(buf, ptr, len);
+      case "u32": return new Uint32Array(buf, ptr, len);
+      case "i32": return new Int32Array(buf, ptr, len);
+      case "u64": return new BigUint64Array(buf, ptr, len);
+      case "i64": return new BigInt64Array(buf, ptr, len);
+      case "f32": return new Float32Array(buf, ptr, len);
+      default: return new Float64Array(buf, ptr, len);
+    }
+  };
+  const buffersApi: Record<string, any> = {};
+  for (const bm of meta.buffers ?? []) {
+    const lenFn = modExp[bm.lenExport];
+    if (typeof lenFn !== "function") continue;
+    if (bm.kind === "typed_array" && bm.ptrExport && bm.elemType) {
+      const ptrFn = modExp[bm.ptrExport];
+      if (typeof ptrFn !== "function") continue;
+      const getView = () => {
+        const ptr = (ptrFn(mPtr) as number) >>> 0;
+        const len = (lenFn(mPtr) as number) >>> 0;
+        return makeTypedView(bm.elemType!, ptr, len);
+      };
+      Object.defineProperty(buffersApi, bm.name, { enumerable: true, get: getView });
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(bm.name) && !(bm.name in machine)) {
+        Object.defineProperty(machine, bm.name, { enumerable: true, get: getView });
+      }
+    } else if (bm.kind === "soa" && bm.fields) {
+      const fMeta = bm.fields
+        .map((f) => ({ ...f, ptrFn: modExp[f.ptrExport] }))
+        .filter((f) => typeof f.ptrFn === "function");
+      if (fMeta.length !== bm.fields.length) continue;
+      const soaView: Record<string, any> = {
+        get len(): number {
+          return (lenFn(mPtr) as number) >>> 0;
+        },
+        set(index: number, row: Record<string, any>): void {
+          const len = (lenFn(mPtr) as number) >>> 0;
+          if (index < 0 || index >= len) throw new RangeError(`${bm.name}.set(${index}) out of bounds (len=${len})`);
+          for (const f of fMeta) {
+            if (!(f.name in row)) continue;
+            const col = makeTypedView(f.elemType, (f.ptrFn(mPtr) as number) >>> 0, len);
+            const v = row[f.name];
+            col[index] = f.elemType === "i64" || f.elemType === "u64" ? BigInt(v) : f.elemType === "bool" ? (v ? 1 : 0) : v;
+          }
+        },
+        get(index: number): Record<string, any> {
+          const len = (lenFn(mPtr) as number) >>> 0;
+          if (index < 0 || index >= len) throw new RangeError(`${bm.name}.get(${index}) out of bounds (len=${len})`);
+          const out: Record<string, any> = {};
+          for (const f of fMeta) {
+            const col = makeTypedView(f.elemType, (f.ptrFn(mPtr) as number) >>> 0, len);
+            out[f.name] = f.elemType === "bool" ? col[index] !== 0 : col[index];
+          }
+          return out;
+        },
+      };
+      for (const f of fMeta) {
+        Object.defineProperty(soaView, f.name, {
+          enumerable: true,
+          get: () => makeTypedView(f.elemType, (f.ptrFn(mPtr) as number) >>> 0, (lenFn(mPtr) as number) >>> 0),
+        });
+      }
+      buffersApi[bm.name] = soaView;
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(bm.name) && !(bm.name in machine)) {
+        machine[bm.name] = soaView;
+      }
+    }
+  }
+  machine.buffers = buffersApi;
+
+  return machine;
 }

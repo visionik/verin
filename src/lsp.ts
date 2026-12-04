@@ -278,7 +278,7 @@ const STDLIB_MEMBERS: Record<string, Array<{ label: string; detail: string }>> =
 const CORE_KEYWORDS = [
   "use", "as", "unit", "interface", "readonly", "private", "policy", "under", "state", "initial", "final", "on", "when", "always", "after", "every", "entry", "exit",
   "history", "deepHistory", "internal", "raise",
-  "var", "transient", "const", "input", "sealed", "secret", "view", "pure", "host", "kernel", "shared", "fn", "struct", "object", "enum", "bitset", "soa", "with", "impl", "Display", "Encode", "Decode",
+  "var", "transient", "const", "input", "sealed", "secret", "view", "export", "pure", "host", "kernel", "shared", "fn", "struct", "object", "enum", "bitset", "soa", "with", "impl", "Display", "Encode", "Decode",
   "trait", "has", "contract", "run", "parallel", "race", "priority", "place",
   "machine", "protocol", "flow", "supervise", "oneForOne", "oneForAll", "restForOne", "maxRestarts", "onEscalate",
   "frame", "grammar", "docopt", "accepts", "emits", "emit", "postpone",
@@ -288,7 +288,8 @@ const CORE_KEYWORDS = [
 ];
 
 const V08_KEYWORD_HOVER: Record<string, string> = {
-  pure: "**`pure fn`** — Verified by fixed-point analysis: zero capabilities, zero durable writes, zero `host fn` calls. Eligible for compile-time `const` evaluation into `.rodata`.",
+  pure: "**`pure fn`** - Verified by fixed-point analysis: zero capabilities, zero durable writes, zero `host fn` calls. Eligible for compile-time `const` evaluation into `.rodata`.",
+  export: "**`export [pure] fn`** - Directly exported function in WASM (`verin_export_<name>`) and Native C FFI (`<pfx><name>`). Allowed to mutate `transient var` buffers; forbidden from mutating durable `var` statechart fields.",
   host: "**`host fn name(args): Ret [ensures expr]*`** — Typed platform callback supplied by the host runtime (`HostOptions.hostFns` / `<Pfx>HostFns`). Postconditions are checked at FFI return and modeled as assume-guarantee contracts by `verifyWasm`, Lean 4, TLA+, and Z3.",
   ensures: "**`ensures <boolExpr>`** — Postcondition clause on `host fn` declarations (referring to `result` and parameter names), enforced at runtime and assumed by formal verifiers.",
   forall: "**`forall <v> in <lo>..<hi>: <boolExpr>`** — Bounded universal quantifier supported across Safe WASM, Fast `wasm-rt`, LLVM Native, `verifyWasm` BFS, Lean 4 (`∀`), TLA+ (`\\A`), and Z3 (`forall`).",

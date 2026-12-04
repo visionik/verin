@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -150,6 +151,7 @@ export interface NativeBuildResult {
   hideRuntimeSymbols: boolean;
   runtimeCacheHit: boolean;
   runtimeCachePath?: string;
+  moduleCacheHit?: boolean;
   pgoApplied?: boolean;
   pgoProfileBytes?: number;
 }
@@ -508,6 +510,93 @@ function getOrBuildRuntimeArtifact(params: {
     params.cacheDir,
     `.tmp-${process.pid}-${randomBytes(4).toString("hex")}.${ext}`,
   );
+  try {
+    buildInto(tmpPath);
+    renameSync(tmpPath, cachePath);
+  } catch (err) {
+    rmSync(tmpPath, { force: true });
+    throw err;
+  }
+  return { path: cachePath, cacheHit: false };
+}
+
+function getOrBuildModuleArtifact(params: {
+  clangPath: string;
+  clangVersion: string;
+  llContent: string;
+  llPath: string;
+  optLevel: NativeOptLevel;
+  marchNative: boolean;
+  fpic: boolean;
+  ltoMode: LtoMode;
+  noMathErrno: boolean;
+  extraCFlags: string[];
+  workDir: string;
+  cacheDir: string;
+  noCache: boolean;
+}): { path: string; cacheHit: boolean } {
+  const opt = `-${params.optLevel}`;
+  const march = params.marchNative ? ["-march=native"] : [];
+  const ext = params.ltoMode === "full" ? "bc" : "o";
+  const ltoCompileFlags =
+    params.ltoMode === "full"
+      ? ["-emit-llvm", "-c"]
+      : params.ltoMode === "thin"
+        ? ["-flto=thin", "-c"]
+        : ["-c"];
+
+  const buildInto = (outFile: string) => {
+    const args = [
+      opt,
+      ...march,
+      ...(params.noMathErrno ? ["-fno-math-errno"] : []),
+      ...(params.fpic ? ["-fPIC"] : []),
+      "-Wno-override-module",
+      ...params.extraCFlags,
+      ...ltoCompileFlags,
+      params.llPath,
+      "-o",
+      outFile,
+    ];
+    execFileSync(params.clangPath, args, { stdio: "pipe" });
+  };
+
+  if (params.noCache) {
+    const uncachedPath = join(params.workDir, `mod_${randomBytes(4).toString("hex")}.${ext}`);
+    buildInto(uncachedPath);
+    return { path: uncachedPath, cacheHit: false };
+  }
+
+  const modCacheDir = join(params.cacheDir, "modules");
+  mkdirSync(modCacheDir, { recursive: true });
+  const h = createHash("sha256");
+  h.update(RUNTIME_CACHE_SCHEMA);
+  h.update("\0");
+  h.update(params.clangVersion);
+  h.update("\0");
+  h.update(params.optLevel);
+  h.update("\0");
+  h.update(params.marchNative ? "1" : "0");
+  h.update("\0");
+  h.update(params.fpic ? "1" : "0");
+  h.update("\0");
+  h.update(params.ltoMode);
+  h.update("\0");
+  h.update(params.noMathErrno ? "1" : "0");
+  h.update("\0");
+  h.update(params.extraCFlags.join("\0"));
+  h.update("\0");
+  h.update(params.llContent);
+  const key = h.digest("hex").slice(0, 24);
+  const cachePath = join(
+    modCacheDir,
+    `mod-${params.ltoMode}-${params.optLevel}-${params.fpic ? "pic" : "nopic"}-${key}.${ext}`,
+  );
+  if (existsSync(cachePath)) {
+    return { path: cachePath, cacheHit: true };
+  }
+
+  const tmpPath = join(modCacheDir, `.tmp-${process.pid}-${randomBytes(4).toString("hex")}.${ext}`);
   try {
     buildInto(tmpPath);
     renameSync(tmpPath, cachePath);
@@ -1333,16 +1422,53 @@ ${evalCalls}
       "-Wno-override-module",
     ];
 
+    let moduleCacheHit = false;
     if (kind === "object") {
-      linkArgs.push("-c", ...(options.extraCFlags ?? []), llPath, "-o", options.outPath);
-      execFileSync(tc.clangPath, linkArgs, { stdio: "pipe" });
+      const modArt = getOrBuildModuleArtifact({
+        clangPath: tc.clangPath,
+        clangVersion,
+        llContent: ll,
+        llPath,
+        optLevel,
+        marchNative,
+        fpic: (options.extraCFlags ?? []).includes("-fPIC"),
+        ltoMode: "off",
+        noMathErrno: options.mode === "raw",
+        extraCFlags: options.extraCFlags ?? [],
+        workDir,
+        cacheDir,
+        noCache,
+      });
+      moduleCacheHit = modArt.cacheHit;
+      copyFileSync(modArt.path, options.outPath);
     } else if (kind === "static") {
-      const modObj = join(workDir, "module.o");
-      execFileSync(
-        tc.clangPath,
-        [opt, ...march, ...pgoUseFlags, ...(options.mode === "raw" ? ["-fno-math-errno"] : []), "-Wno-override-module", "-c", "-fPIC", ...(options.extraCFlags ?? []), llPath, "-o", modObj],
-        { stdio: "pipe" },
-      );
+      let modObj: string;
+      if (!pgoApplied) {
+        const modArt = getOrBuildModuleArtifact({
+          clangPath: tc.clangPath,
+          clangVersion,
+          llContent: ll,
+          llPath,
+          optLevel,
+          marchNative,
+          fpic: true,
+          ltoMode: "off",
+          noMathErrno: options.mode === "raw",
+          extraCFlags: options.extraCFlags ?? [],
+          workDir,
+          cacheDir,
+          noCache,
+        });
+        modObj = modArt.path;
+        moduleCacheHit = modArt.cacheHit;
+      } else {
+        modObj = join(workDir, "module.o");
+        execFileSync(
+          tc.clangPath,
+          [opt, ...march, ...pgoUseFlags, ...(options.mode === "raw" ? ["-fno-math-errno"] : []), "-Wno-override-module", "-c", "-fPIC", ...(options.extraCFlags ?? []), llPath, "-o", modObj],
+          { stdio: "pipe" },
+        );
+      }
       const archiveObjs = [modObj, rtArtifactPath!];
       for (let pi = 0; pi < posixSources.length; pi++) {
         const po = join(workDir, `posix_${pi}.o`);
@@ -1356,12 +1482,32 @@ ${evalCalls}
       rmSync(options.outPath, { force: true });
       execFileSync("ar", ["rcs", options.outPath, ...archiveObjs], { stdio: "pipe" });
     } else if (kind === "shared") {
+      let modInput = llPath;
+      if (!pgoApplied && !hasSanitizer) {
+        const modArt = getOrBuildModuleArtifact({
+          clangPath: tc.clangPath,
+          clangVersion,
+          llContent: ll,
+          llPath,
+          optLevel,
+          marchNative,
+          fpic: true,
+          ltoMode,
+          noMathErrno: options.mode === "raw",
+          extraCFlags: options.extraCFlags ?? [],
+          workDir,
+          cacheDir,
+          noCache,
+        });
+        modInput = modArt.path;
+        moduleCacheHit = modArt.cacheHit;
+      }
       linkArgs.push(
         "-shared",
         "-fPIC",
         ...(posixSources.length > 0 ? [`-I${RUNTIME_DIR}`, ...posixFlags] : []),
         ...(options.extraCFlags ?? []),
-        llPath,
+        modInput,
         rtArtifactPath!,
         ...posixSources,
         "-lm",
@@ -1377,12 +1523,32 @@ ${evalCalls}
         options.driverCSource ??
         (kind === "app" ? emitNativeAppDriverC(checked, allowSet.has("fs"), allowSet.has("net")) : emitNativeCliDriverC(checked));
       writeFileSync(driverPath, driverSrc, "utf8");
+      let modInput = llPath;
+      if (!pgoApplied && !hasSanitizer) {
+        const modArt = getOrBuildModuleArtifact({
+          clangPath: tc.clangPath,
+          clangVersion,
+          llContent: ll,
+          llPath,
+          optLevel,
+          marchNative,
+          fpic: false,
+          ltoMode,
+          noMathErrno: options.mode === "raw",
+          extraCFlags: options.extraCFlags ?? [],
+          workDir,
+          cacheDir,
+          noCache,
+        });
+        modInput = modArt.path;
+        moduleCacheHit = modArt.cacheHit;
+      }
       linkArgs.push(
         `-I${RUNTIME_DIR}`,
         `-I${workDir}`,
         ...posixFlags,
         ...(options.extraCFlags ?? []),
-        llPath,
+        modInput,
         rtArtifactPath!,
         ...posixSources,
         driverPath,
@@ -1405,6 +1571,7 @@ ${evalCalls}
       hideRuntimeSymbols,
       runtimeCacheHit,
       runtimeCachePath: !noCache ? rtArtifactPath : undefined,
+      moduleCacheHit,
       ...(pgoApplied ? { pgoApplied, pgoProfileBytes } : {}),
     };
   } finally {
@@ -1534,6 +1701,7 @@ export function buildNativeBundle(
     }
 
     const llPaths: string[] = [];
+    const llContents: string[] = [];
     const combinedHeaders: string[] = [];
     const modResults: Array<{ prefix: string; llBytes: number; headerPath?: string }> = [];
     let totalLlBytes = 0;
@@ -1546,6 +1714,7 @@ export function buildNativeBundle(
       const llPath = join(workDir, `mod_${i}_${mod.prefix.replace(/_+$/, "")}.ll`);
       writeFileSync(llPath, ll, "utf8");
       llPaths.push(llPath);
+      llContents.push(ll);
       const llBytes = Buffer.byteLength(ll, "utf8");
       totalLlBytes += llBytes;
 
@@ -1559,16 +1728,27 @@ export function buildNativeBundle(
       writeFileSync(options.headerOutPath, combinedHeaders.join("\n"), "utf8");
     }
 
+    let allBundleModsHit = llPaths.length > 0;
     if (kind === "static") {
       const archiveObjs: string[] = [];
       for (let i = 0; i < llPaths.length; i++) {
-        const objPath = join(workDir, `mod_${i}.o`);
-        execFileSync(
-          tc.clangPath,
-          [opt, ...march, ...(options.mode === "raw" ? ["-fno-math-errno"] : []), "-Wno-override-module", "-c", "-fPIC", ...(options.extraCFlags ?? []), llPaths[i]!, "-o", objPath],
-          { stdio: "pipe" },
-        );
-        archiveObjs.push(objPath);
+        const modArt = getOrBuildModuleArtifact({
+          clangPath: tc.clangPath,
+          clangVersion,
+          llContent: llContents[i]!,
+          llPath: llPaths[i]!,
+          optLevel,
+          marchNative,
+          fpic: true,
+          ltoMode: "off",
+          noMathErrno: options.mode === "raw",
+          extraCFlags: options.extraCFlags ?? [],
+          workDir,
+          cacheDir,
+          noCache,
+        });
+        if (!modArt.cacheHit) allBundleModsHit = false;
+        archiveObjs.push(modArt.path);
       }
       archiveObjs.push(rt.path);
       for (let pi = 0; pi < posixSources.length; pi++) {
@@ -1583,6 +1763,26 @@ export function buildNativeBundle(
       rmSync(options.outPath, { force: true });
       execFileSync("ar", ["rcs", options.outPath, ...archiveObjs], { stdio: "pipe" });
     } else {
+      const modInputs: string[] = [];
+      for (let i = 0; i < llPaths.length; i++) {
+        const modArt = getOrBuildModuleArtifact({
+          clangPath: tc.clangPath,
+          clangVersion,
+          llContent: llContents[i]!,
+          llPath: llPaths[i]!,
+          optLevel,
+          marchNative,
+          fpic: true,
+          ltoMode,
+          noMathErrno: options.mode === "raw",
+          extraCFlags: options.extraCFlags ?? [],
+          workDir,
+          cacheDir,
+          noCache,
+        });
+        if (!modArt.cacheHit) allBundleModsHit = false;
+        modInputs.push(modArt.path);
+      }
       const ltoLinkFlags: string[] =
         ltoMode === "full" ? ["-flto=full"] : ltoMode === "thin" ? ["-flto=thin"] : [];
       const linkArgs: string[] = [
@@ -1596,7 +1796,7 @@ export function buildNativeBundle(
         "-fPIC",
         ...(posixSources.length > 0 ? [`-I${RUNTIME_DIR}`, ...posixFlags] : []),
         ...(options.extraCFlags ?? []),
-        ...llPaths,
+        ...modInputs,
         rt.path,
         ...posixSources,
         "-lm",
@@ -1617,6 +1817,7 @@ export function buildNativeBundle(
       hideRuntimeSymbols,
       runtimeCacheHit: rt.cacheHit,
       runtimeCachePath: !noCache ? rt.path : undefined,
+      moduleCacheHit: allBundleModsHit,
       modules: modResults,
     };
   } finally {

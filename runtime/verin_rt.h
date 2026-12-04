@@ -158,6 +158,33 @@ static inline VerinTypedBuf* verin_as_tbuf(VerinVal v) { return (VerinTypedBuf*)
 static inline VerinCursor* verin_as_cursor(VerinVal v) { return (VerinCursor*)(uintptr_t)(v & VERIN_PTR_MASK); }
 static inline VerinVal verin_tag_ptr(uint64_t tag, const void* p) { return tag | ((uint64_t)(uintptr_t)p & VERIN_PTR_MASK); }
 
+/*
+ * Zero-copy borrowed byte slice view across C FFI (#43).
+ * Valid until the next step(), mutating call, or machine_free().
+ */
+typedef struct VerinBytesView {
+  const uint8_t* ptr;
+  uint32_t len;
+} VerinBytesView;
+
+static inline VerinBytesView verin_as_bytes_view(VerinVal v) {
+  VerinBytesView out = { NULL, 0u };
+  if (verin_is_tbuf_v(v)) {
+    const VerinTypedBuf* tb = verin_as_tbuf(v);
+    if (tb && tb->data && tb->elem_size > 0) {
+      out.ptr = tb->data;
+      out.len = tb->len * (uint32_t)tb->elem_size;
+    }
+  } else if (verin_is_str(v)) {
+    const VerinStr* s = verin_as_str(v);
+    if (s && s->ptr) {
+      out.ptr = (const uint8_t*)s->ptr;
+      out.len = s->len;
+    }
+  }
+  return out;
+}
+
 typedef struct VerinArenaSlab {
   struct VerinArenaSlab* next;
   size_t cap;
@@ -435,6 +462,9 @@ void verin_tbuf_add_i32(VerinRtHeader* h, VerinVal tv, int32_t idx, int32_t op, 
 VerinVal verin_tbuf_push(VerinRtHeader* h, VerinVal tv, VerinVal val);
 VerinVal verin_tbuf_push_byte(VerinRtHeader* h, VerinVal tv, int32_t b);
 VerinVal verin_tbuf_push_endian(VerinRtHeader* h, VerinVal tv, int32_t mode, double val);
+VerinVal verin_tbuf_write_endian(VerinRtHeader* h, VerinVal tv, int32_t mode, int32_t off, double val);
+VerinVal verin_tbuf_align(VerinRtHeader* h, VerinVal tv, int32_t align, int32_t pad);
+VerinVal verin_tbuf_resize(VerinRtHeader* h, VerinVal tv, int32_t new_len);
 VerinVal verin_tbuf_pop(VerinRtHeader* h, VerinVal tv);
 void verin_tbuf_swap(VerinVal tv, int32_t i, int32_t j);
 void verin_tbuf_fill(VerinRtHeader* h, VerinVal tv, VerinVal val);
@@ -442,6 +472,8 @@ VerinVal verin_tbuf_extend(VerinRtHeader* h, VerinVal tv, VerinVal src);
 VerinVal verin_tbuf_consume(VerinRtHeader* h, VerinVal tv, int32_t n);
 VerinVal verin_tbuf_slice(VerinRtHeader* h, VerinVal tv, int32_t lo, int32_t hi);
 double verin_bytes_read_endian(VerinVal tv, int32_t mode, int32_t off);
+int32_t verin_bytes_utf8_at(VerinVal tv, int32_t off);
+int32_t verin_bytes_utf8_len(VerinVal tv, int32_t off);
 VerinVal verin_tbuf_to_str(VerinRtHeader* h, VerinVal tv);
 VerinVal verin_tbuf_into_str(VerinRtHeader* h, VerinVal tv);
 

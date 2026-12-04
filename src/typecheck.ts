@@ -775,12 +775,15 @@ function inferExpr(
         }
         if ([
           "and", "or", "xor", "not", "band", "bor", "bxor", "bnot", "shl", "shr", "rotl", "rotr", "popcnt", "clz", "ctz", "bswap",
-          "byte", "find", "remaining", "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le",
-        ].includes(p)) return "int";
+          "byte", "find", "remaining",
+          "u16be", "u16le", "u24be", "u24le", "u32be", "u32le", "u64be", "u64le",
+          "i16be", "i16le", "i32be", "i32le",
+        ].includes(p) && !(expr.callee.object.kind === "prop" && (expr.callee.object.prop === "push" || expr.callee.object.prop === "write"))) return "int";
         if (p === "eat" || p === "eof") return "bool";
         if (p === "type") return "str";
         if (expr.callee.object.kind === "prop") {
           const ns = expr.callee.object.prop;
+          if (ns === "utf8" && (p === "at" || p === "len")) return "int";
           if ((ns === "wrap" || ns === "clamp") && ["add", "sub", "mul"].includes(p)) return "int";
           if (ns === "and" && p === "not") return "int";
           if (ns === "shr" && p === "u") return "int";

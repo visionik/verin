@@ -274,8 +274,8 @@ bitor_expr      = bitxor_expr { "|" bitxor_expr } ;
 bitxor_expr     = bitand_expr { "^" bitand_expr } ;
 bitand_expr     = shift_expr { "&" shift_expr } ;
 shift_expr      = add_expr { ( "<<" | ">>" | ">>>" ) add_expr } ;
-add_expr        = mul_expr { ( "+" | "-" ) mul_expr } ;
-mul_expr        = unary_expr { ( "*" | "/" | "%" ) unary_expr } ;
+add_expr        = mul_expr { ( "+" | "-" | "+%" | "-%" ) mul_expr } ;
+mul_expr        = unary_expr { ( "*" | "*%" | "/" | "%" ) unary_expr } ;
 unary_expr      = ( "!" | "-" | "~" | "try" ) unary_expr | postfix_expr ;
 
 postfix_expr    = primary { "." ident | "[" expr "]" | "(" [ args ] ")" | "?" } ;

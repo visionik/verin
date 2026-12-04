@@ -53,6 +53,10 @@ export interface FnDecl {
   omittedSig?: boolean;
   /** Declaring unit identity for `readonly` / `private` field visibility checks. */
   unitOwner?: string;
+  /** True when `export fn` (or stateless `unit` `interface` `fn`) is directly exported to WASM/C/host bindings (#46). */
+  isExported?: boolean;
+  /** True when declared inside a `unit` `interface { ... }` block. */
+  isUnitInterface?: boolean;
   /** Struct name when lowered from a struct method. */
   methodOf?: string;
   span: Span;
@@ -224,6 +228,7 @@ export interface StructDecl {
 
 export interface UnitImplBlock {
   consts: ConstDecl[];
+  vars?: VarDecl[];
   enums: EnumDecl[];
   bitsets: BitsetDecl[];
   structs: StructDecl[];

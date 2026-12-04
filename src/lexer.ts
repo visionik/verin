@@ -19,7 +19,7 @@ export type TokenKind =
   | "(" | ")" | "{" | "}" | "[" | "]" | "," | ":" | ";" | "." | ".." | "..=" | "..."
   | "|" | "|>" | "?" | "?." | "??" | "=>" | "==>" | "->" | "<<" | ">>" | ">>>" | "~>" | "<->"
   | "=" | "+=" | "-=" | "==" | "!=" | "<" | "<=" | ">" | ">="
-  | "+" | "-" | "*" | "/" | "%" | "!" | "~" | "&" | "^" | "&&" | "||";
+  | "+" | "-" | "*" | "/" | "%" | "+%" | "-%" | "*%" | "!" | "~" | "&" | "^" | "&&" | "||";
 
 export interface Token {
   kind: TokenKind;
@@ -502,11 +502,17 @@ export function lex(source: string): Token[] {
     if (cc === 45) { // '-'
       if (c1 === 62) { i += 2; col += 2; tokens.push({ kind: "->", value: "->", span: makeSpan(sLine, sCol, sOff) }); continue; }
       if (c1 === 61) { i += 2; col += 2; tokens.push({ kind: "-=", value: "-=", span: makeSpan(sLine, sCol, sOff) }); continue; }
+      if (c1 === 37) { i += 2; col += 2; tokens.push({ kind: "-%", value: "-%", span: makeSpan(sLine, sCol, sOff) }); continue; }
       i++; col++; tokens.push({ kind: "-", value: "-", span: makeSpan(sLine, sCol, sOff) }); continue;
     }
     if (cc === 43) { // '+'
       if (c1 === 61) { i += 2; col += 2; tokens.push({ kind: "+=", value: "+=", span: makeSpan(sLine, sCol, sOff) }); continue; }
+      if (c1 === 37) { i += 2; col += 2; tokens.push({ kind: "+%", value: "+%", span: makeSpan(sLine, sCol, sOff) }); continue; }
       i++; col++; tokens.push({ kind: "+", value: "+", span: makeSpan(sLine, sCol, sOff) }); continue;
+    }
+    if (cc === 42) { // '*'
+      if (c1 === 37) { i += 2; col += 2; tokens.push({ kind: "*%", value: "*%", span: makeSpan(sLine, sCol, sOff) }); continue; }
+      i++; col++; tokens.push({ kind: "*", value: "*", span: makeSpan(sLine, sCol, sOff) }); continue;
     }
     if (cc === 33) { // '!'
       if (c1 === 61) { i += 2; col += 2; tokens.push({ kind: "!=", value: "!=", span: makeSpan(sLine, sCol, sOff) }); continue; }

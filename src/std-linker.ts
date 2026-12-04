@@ -1200,7 +1200,10 @@ export function linkStdlib(program: Program, options: StdLinkOptions = {}): Prog
       const co = mod.consts.get(sym);
       if (co && !seenConst.has(sym)) { seenConst.add(sym); injectedConsts.push(co); }
       const fn = mod.fns.get(sym);
-      if (fn && !seenFn.has(sym)) { seenFn.add(sym); injectedFns.push(fn); }
+      if (fn && !seenFn.has(sym)) {
+        seenFn.add(sym);
+        injectedFns.push(fn.isExported || fn.isUnitInterface ? { ...fn, isExported: false, isUnitInterface: false } : fn);
+      }
     }
   }
 

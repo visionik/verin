@@ -3224,23 +3224,82 @@ VerinVal verin_tbuf_push_byte(VerinRtHeader* h, VerinVal tv, int32_t b) {
   return verin_str_builder_push_byte(h, tv, b);
 }
 
-/* mode: 0=u16be, 1=u16le, 2=u32be, 3=u32le, 4=u64be, 5=u64le, 6=u24be, 7=u24le */
-VerinVal verin_tbuf_push_endian(VerinRtHeader* h, VerinVal tv, int32_t mode, double val) {
-  if (!verin_is_tbuf_v(tv)) return tv;
-  VerinTypedBuf* tb = verin_as_tbuf(tv);
-  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : (mode <= 5) ? 8u : 3u;
-  verin_tbuf_grow(h, tb, tb->len + nb);
-  uint8_t* p = tb->data + tb->len;
+/* mode: 0=u16be, 1=u16le, 2=u32be, 3=u32le, 4=u64be, 5=u64le, 6=u24be, 7=u24le,
+ *       8=i16be, 9=i16le, 10=i32be, 11=i32le */
+static uint32_t verin_endian_width(int32_t mode) {
+  if (mode == 0 || mode == 1 || mode == 8 || mode == 9) return 2u;
+  if (mode == 2 || mode == 3 || mode == 10 || mode == 11) return 4u;
+  if (mode == 4 || mode == 5) return 8u;
+  return 3u;
+}
+
+static void verin_store_endian_bytes(uint8_t* p, int32_t mode, double val) {
   uint64_t u = (uint64_t)(int64_t)val;
-  if (mode == 0) { p[0] = (uint8_t)(u >> 8); p[1] = (uint8_t)u; }
-  else if (mode == 1) { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); }
-  else if (mode == 2) { p[0] = (uint8_t)(u >> 24); p[1] = (uint8_t)(u >> 16); p[2] = (uint8_t)(u >> 8); p[3] = (uint8_t)u; }
-  else if (mode == 3) { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24); }
+  if (mode == 0 || mode == 8) { p[0] = (uint8_t)(u >> 8); p[1] = (uint8_t)u; }
+  else if (mode == 1 || mode == 9) { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); }
+  else if (mode == 2 || mode == 10) { p[0] = (uint8_t)(u >> 24); p[1] = (uint8_t)(u >> 16); p[2] = (uint8_t)(u >> 8); p[3] = (uint8_t)u; }
+  else if (mode == 3 || mode == 11) { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); p[3] = (uint8_t)(u >> 24); }
   else if (mode == 4) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(u >> ((7 - i) * 8)); }
   else if (mode == 5) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(u >> (i * 8)); }
   else if (mode == 6) { p[0] = (uint8_t)(u >> 16); p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)u; }
   else { p[0] = (uint8_t)u; p[1] = (uint8_t)(u >> 8); p[2] = (uint8_t)(u >> 16); }
+}
+
+VerinVal verin_tbuf_push_endian(VerinRtHeader* h, VerinVal tv, int32_t mode, double val) {
+  if (!verin_is_tbuf_v(tv)) return tv;
+  VerinTypedBuf* tb = verin_as_tbuf(tv);
+  uint32_t nb = verin_endian_width(mode);
+  verin_tbuf_grow(h, tb, tb->len + nb);
+  verin_store_endian_bytes(tb->data + tb->len, mode, val);
   tb->len += nb;
+  return tv;
+}
+
+VerinVal verin_tbuf_write_endian(VerinRtHeader* h, VerinVal tv, int32_t mode, int32_t off, double val) {
+  (void)h;
+  if (!verin_is_tbuf_v(tv)) return tv;
+  VerinTypedBuf* tb = verin_as_tbuf(tv);
+  uint32_t nb = verin_endian_width(mode);
+  uint32_t byte_len = tb->len * tb->elem_size;
+  if (off < 0 || (uint32_t)off + nb > byte_len) return tv;
+  verin_store_endian_bytes(tb->data + (uint32_t)off, mode, val);
+  return tv;
+}
+
+VerinVal verin_tbuf_align(VerinRtHeader* h, VerinVal tv, int32_t align, int32_t pad) {
+  if (!verin_is_tbuf_v(tv) || align <= 1) return tv;
+  VerinTypedBuf* tb = verin_as_tbuf(tv);
+  uint32_t a = (uint32_t)align;
+  uint32_t rem = tb->len % a;
+  if (rem == 0) return tv;
+  uint32_t need = a - rem;
+  verin_tbuf_grow(h, tb, tb->len + need);
+  memset(tb->data + tb->len, (uint8_t)(pad & 0xff), need);
+  tb->len += need;
+  return tv;
+}
+
+VerinVal verin_tbuf_resize(VerinRtHeader* h, VerinVal tv, int32_t new_len) {
+  if (new_len < 0) new_len = 0;
+  uint32_t target = (uint32_t)new_len;
+  if (verin_is_tbuf_v(tv)) {
+    VerinTypedBuf* tb = verin_as_tbuf(tv);
+    if (target > tb->len) {
+      verin_tbuf_grow(h, tb, target);
+      memset(tb->data + (size_t)tb->len * (size_t)tb->elem_size, 0, (size_t)(target - tb->len) * (size_t)tb->elem_size);
+    }
+    tb->len = target;
+    return tv;
+  }
+  if (verin_is_list_v(tv)) {
+    VerinList* l = verin_as_list(tv);
+    if (target <= l->len) {
+      l->len = target;
+    } else {
+      while (l->len < target) verin_list_push(h, tv, VERIN_NULL);
+    }
+    return tv;
+  }
   return tv;
 }
 
@@ -3256,19 +3315,85 @@ double verin_bytes_read_endian(VerinVal tv, int32_t mode, int32_t off) {
     base = (const uint8_t*)s->ptr;
     len = s->len;
   } else return 0.0;
-  uint32_t nb = (mode <= 1) ? 2u : (mode <= 3) ? 4u : (mode <= 5) ? 8u : 3u;
+  uint32_t nb = verin_endian_width(mode);
   if (off < 0 || (uint32_t)off + nb > len) return 0.0;
   const uint8_t* p = base + (uint32_t)off;
   if (mode == 0) return (double)(((uint32_t)p[0] << 8) | (uint32_t)p[1]);
   if (mode == 1) return (double)(((uint32_t)p[1] << 8) | (uint32_t)p[0]);
+  if (mode == 8) return (double)(int16_t)(((uint32_t)p[0] << 8) | (uint32_t)p[1]);
+  if (mode == 9) return (double)(int16_t)(((uint32_t)p[1] << 8) | (uint32_t)p[0]);
   if (mode == 2) return (double)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]);
   if (mode == 3) return (double)(((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]);
+  if (mode == 10) return (double)(int32_t)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3]);
+  if (mode == 11) return (double)(int32_t)(((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]);
   if (mode == 6) return (double)(((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[2]);
   if (mode == 7) return (double)(((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | (uint32_t)p[0]);
   uint64_t u = 0;
   if (mode == 4) { for (int i = 0; i < 8; i++) u = (u << 8) | (uint64_t)p[i]; }
   else { for (int i = 7; i >= 0; i--) u = (u << 8) | (uint64_t)p[i]; }
   return (double)u;
+}
+
+static int verin_get_byte_span(VerinVal tv, const uint8_t** out_base, uint32_t* out_len) {
+  if (verin_is_tbuf_v(tv)) {
+    VerinTypedBuf* tb = verin_as_tbuf(tv);
+    *out_base = tb->data;
+    *out_len = tb->len * tb->elem_size;
+    return 1;
+  }
+  if (verin_is_str(tv)) {
+    VerinStr* s = verin_as_str(tv);
+    *out_base = (const uint8_t*)s->ptr;
+    *out_len = s->len;
+    return 1;
+  }
+  return 0;
+}
+
+int32_t verin_bytes_utf8_len(VerinVal tv, int32_t off) {
+  const uint8_t* base = NULL;
+  uint32_t len = 0;
+  if (!verin_get_byte_span(tv, &base, &len)) return 0;
+  if (off < 0 || (uint32_t)off >= len) return 0;
+  uint32_t u = (uint32_t)off;
+  uint8_t b0 = base[u];
+  if (b0 < 0x80u) return 1;
+  if ((b0 & 0xe0u) == 0xc0u && u + 1u < len && (base[u + 1u] & 0xc0u) == 0x80u) {
+    uint32_t cp = ((uint32_t)(b0 & 0x1fu) << 6) | (uint32_t)(base[u + 1u] & 0x3fu);
+    return cp >= 0x80u ? 2 : 1;
+  }
+  if ((b0 & 0xf0u) == 0xe0u && u + 2u < len && (base[u + 1u] & 0xc0u) == 0x80u && (base[u + 2u] & 0xc0u) == 0x80u) {
+    uint32_t cp = ((uint32_t)(b0 & 0x0fu) << 12) | ((uint32_t)(base[u + 1u] & 0x3fu) << 6) | (uint32_t)(base[u + 2u] & 0x3fu);
+    return (cp >= 0x800u && !(cp >= 0xd800u && cp <= 0xdfffu)) ? 3 : 1;
+  }
+  if ((b0 & 0xf8u) == 0xf0u && u + 3u < len && (base[u + 1u] & 0xc0u) == 0x80u && (base[u + 2u] & 0xc0u) == 0x80u && (base[u + 3u] & 0xc0u) == 0x80u) {
+    uint32_t cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(base[u + 1u] & 0x3fu) << 12) | ((uint32_t)(base[u + 2u] & 0x3fu) << 6) | (uint32_t)(base[u + 3u] & 0x3fu);
+    return (cp >= 0x10000u && cp <= 0x10ffffu) ? 4 : 1;
+  }
+  return 1;
+}
+
+int32_t verin_bytes_utf8_at(VerinVal tv, int32_t off) {
+  const uint8_t* base = NULL;
+  uint32_t len = 0;
+  if (!verin_get_byte_span(tv, &base, &len)) return -1;
+  if (off < 0 || (uint32_t)off >= len) return -1;
+  uint32_t u = (uint32_t)off;
+  uint8_t b0 = base[u];
+  if (b0 < 0x80u) return (int32_t)b0;
+  if ((b0 & 0xe0u) == 0xc0u && u + 1u < len && (base[u + 1u] & 0xc0u) == 0x80u) {
+    uint32_t cp = ((uint32_t)(b0 & 0x1fu) << 6) | (uint32_t)(base[u + 1u] & 0x3fu);
+    return cp >= 0x80u ? (int32_t)cp : 0xfffd;
+  }
+  if ((b0 & 0xf0u) == 0xe0u && u + 2u < len && (base[u + 1u] & 0xc0u) == 0x80u && (base[u + 2u] & 0xc0u) == 0x80u) {
+    uint32_t cp = ((uint32_t)(b0 & 0x0fu) << 12) | ((uint32_t)(base[u + 1u] & 0x3fu) << 6) | (uint32_t)(base[u + 2u] & 0x3fu);
+    return (cp >= 0x800u && !(cp >= 0xd800u && cp <= 0xdfffu)) ? (int32_t)cp : 0xfffd;
+  }
+  if ((b0 & 0xf8u) == 0xf0u && u + 3u < len && (base[u + 1u] & 0xc0u) == 0x80u && (base[u + 2u] & 0xc0u) == 0x80u && (base[u + 3u] & 0xc0u) == 0x80u) {
+    uint32_t cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(base[u + 1u] & 0x3fu) << 12) | ((uint32_t)(base[u + 2u] & 0x3fu) << 6) | (uint32_t)(base[u + 3u] & 0x3fu);
+    return (cp >= 0x10000u && cp <= 0x10ffffu) ? (int32_t)cp : 0xfffd;
+  }
+  return 0xfffd;
 }
 
 static void verin_defer_push(VerinRtHeader* h, VerinVal old);
