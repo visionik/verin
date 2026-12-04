@@ -106,7 +106,7 @@ input port: int
 
 h = web.get("http://127.0.0.1:\${port}/health")
 e = web.post("http://127.0.0.1:\${port}/echo", "from-web-cap")
-chunks = web.get.stream("http://127.0.0.1:\${port}/health", chunkSize: 16) | stream.lines | stream.collect
+chunks = web.get.stream("http://127.0.0.1:\${port}/health", chunkSize: 16) |> stream.lines |> stream.collect
 
 return {
   healthStatus: h.status,

@@ -218,13 +218,12 @@ function migrateLegacyMatchOrPipe(source: string, ast: ReturnType<typeof parse>)
  * - Idempotent (`format(format(s)) === format(s)`) and parse-verified before returning.
  */
 export function formatVerin(source: string): string {
-  // Auto-migrate legacy `let ` declarations and infix bitwise operators before parsing
+  // Auto-migrate legacy `let ` declarations before parsing (infix bitwise `& | ^ ~ << >> >>>` are preserved natively)
   const preLet = source.replace(/^([ \t]*)let\s+([A-Za-z][A-Za-z0-9_]*\s*(?::[^=\n]+)?=)/gm, "$1$2");
-  const migratedBitwise = migrateLegacyBitwise(preLet);
   // Verify input parses cleanly first so we never silently mangle broken syntax
-  const parsed = parse(migratedBitwise);
-  const migrated = migrateLegacyMatchOrPipe(migratedBitwise, parsed);
-  if (migrated !== migratedBitwise) parse(migrated);
+  const parsed = parse(preLet);
+  const migrated = migrateLegacyMatchOrPipe(preLet, parsed);
+  if (migrated !== preLet) parse(migrated);
 
   const lines = migrated.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
@@ -289,19 +288,19 @@ export function formatVerin(source: string): string {
         .replace(/\.substring\s*\(/g, ".slice(")
         .replace(/\bjson\.parse\s*\(/g, "json.decode(")
         .replace(/\bjson\.stringify\s*\(/g, "json.encode(")
-        .replace(/\|\s*filter\s*\(/g, "| where(")
-        .replace(/\|\s*limit\s*\(/g, "| take(")
-        .replace(/\|\s*offset\s*\(/g, "| drop(")
-        .replace(/\|\s*distinct\b/g, "| unique")
-        .replace(/\|\s*par\s*\(/g, "| parallel(")
+        .replace(/\|>\s*filter\s*\(/g, "|> where(")
+        .replace(/\|>\s*limit\s*\(/g, "|> take(")
+        .replace(/\|>\s*offset\s*\(/g, "|> drop(")
+        .replace(/\|>\s*distinct\b/g, "|> unique")
+        .replace(/\|>\s*par\s*\(/g, "|> parallel(")
         .replace(/\.band\s*\(/g, ".and(")
         .replace(/\.bor\s*\(/g, ".or(")
         .replace(/\.bxor\s*\(/g, ".xor(")
         .replace(/\.bnot\s*\(\s*\)/g, ".not()")
-        .replace(/\|\s*band\s*\(/g, "| and(")
-        .replace(/\|\s*bor\s*\(/g, "| or(")
-        .replace(/\|\s*bxor\s*\(/g, "| xor(")
-        .replace(/\|\s*bnot\b/g, "| not")
+        .replace(/\|>\s*band\s*\(/g, "|> and(")
+        .replace(/\|>\s*bor\s*\(/g, "|> or(")
+        .replace(/\|>\s*bxor\s*\(/g, "|> xor(")
+        .replace(/\|>\s*bnot\b/g, "|> not")
         .replace(/\bin_state\s*\(/g, "inState(")
         .replace(/\.(?:charCodeAt|char_code_at)\s*\(/g, ".charCode(")
         .replace(/\.index_of\s*\(/g, ".indexOf(")
@@ -398,7 +397,7 @@ export function formatVerin(source: string): string {
     const rawOpen = trimmed.match(/<<<\$?([A-Za-z_][A-Za-z0-9_]*)\s*$/);
     const { leadingCloses, netDelta } = countStructuralDelta(trimmed);
     const lineIndent = Math.max(0, indent - leadingCloses);
-    const pipeExtra = trimmed.startsWith("|") ? 1 : 0;
+    const pipeExtra = trimmed.startsWith("|>") ? 1 : 0;
 
     out.push("  ".repeat(lineIndent + pipeExtra) + trimmed);
 

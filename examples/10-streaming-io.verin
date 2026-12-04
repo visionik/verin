@@ -35,10 +35,10 @@ TypeError: null handle
 log>>>
 
 entries = stream.from(rawLog)
-  | stream.lines()
-  | JoinStackTraces()
-  | grep("TypeError")
-  | take(5)
+  |> stream.lines()
+  |> JoinStackTraces()
+  |> grep("TypeError")
+  |> take(5)
 
-entries | map(. + "\n---\n") | pty.write.stream()
+entries |> map(. + "\n---\n") |> pty.write.stream()
 return { errors: entries.len, first: entries[0] }

@@ -4,7 +4,7 @@ use fs, git, sh
 policy audit = budget(fuel: 200000, calls: 200, time: 30s), caps(fs: "ro")
 
 fn run_audit(): record {
-  raw_tasks = fs.read("bench/tasks.jsonl").text | data.ndjson
+  raw_tasks = fs.read("bench/tasks.jsonl").text |> data.ndjson
   pairs = []
   for t in raw_tasks {
     base = try $`./harness --task ${t.id} --profile baseline`
@@ -29,7 +29,7 @@ fn run_audit(): record {
 
   return {
     total: pairs.len,
-    passed: pairs | where(.pass_ok) | len,
+    passed: pairs |> where(.pass_ok) |> len,
     ci_ok: tampered.len == 0,
     tampered: tampered
   }

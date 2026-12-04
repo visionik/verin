@@ -120,7 +120,7 @@ for j in 1..=5 {
   incSum += j
 }
 empty = 5..3
-evens = 0..10 | where(. % 2 == 0) | map(. * 10)
+evens = 0..10 |> where(. % 2 == 0) |> map(. * 10)
 return { sum: sum, incSum: incSum, empty: empty, evens: evens }
 `;
 
@@ -143,17 +143,17 @@ test("4. takeWhile(pred) and find(pred) stop early on pull-based streams and wor
     const src = `
 use fs
 
-prefix = 0..100 | takeWhile(. < 5)
-hit = 0..100 | find(. > 7 && . % 3 == 0)
-miss = 0..5 | find(. > 99)
+prefix = 0..100 |> takeWhile(. < 5)
+hit = 0..100 |> find(. > 7 && . % 3 == 0)
+miss = 0..5 |> find(. > 99)
 
 streamPrefix = fs.read.stream("events.log", chunkSize: 32)
-  | lines
-  | takeWhile(. != "line-4")
+  |> lines
+  |> takeWhile(. != "line-4")
 
 streamHit = fs.read.stream("events.log", chunkSize: 32)
-  | lines
-  | find(. == "line-6")
+  |> lines
+  |> find(. == "line-6")
 
 return {
   prefix: prefix,
@@ -478,7 +478,7 @@ fn demo(code: int, xs: list): record {
     200 | 201 | 204 => "ok"
     _ => "other"
   }
-  total = xs | where(. > 0) | sum
+  total = xs |> where(. > 0) |> sum
   return { cls: cls, total: total }
 }
 return demo(201, [1, -2, 3])
@@ -491,7 +491,7 @@ return demo(201, [1, -2, 3])
   );
   const formatted = formatVerin(legacySrc);
   assert.match(formatted, /200, 201, 204 => "ok"/);
-  assert.match(formatted, /xs \| where\(\. > 0\) \| sum/);
+  assert.match(formatted, /xs \|> where\(\. > 0\) \|> sum/);
   const checkedFormatted = check(parse(formatted));
   assert.equal(checkedFormatted.diagnostics.length, 0);
   assert.deepEqual(initMachine(compile(formatted).wasm).output, { cls: "ok", total: 4 });

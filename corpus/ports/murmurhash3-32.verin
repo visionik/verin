@@ -14,8 +14,8 @@ fn murmur3_32(s: str, seed: u32): u32 {
       .bor(s.byte(p + 1).shl(8))
       .bor(s.byte(p + 2).shl(16))
       .bor(s.byte(p + 3).shl(24))
-      | wrap.mul(c1) | rotl(15) | wrap.mul(c2)
-    h = h | bxor(k) | rotl(13) | wrap.mul(5) | wrap.add(0xE654_6B64)
+      |> wrap.mul(c1) |> rotl(15) |> wrap.mul(c2)
+    h = h |> bxor(k) |> rotl(13) |> wrap.mul(5) |> wrap.add(0xE654_6B64)
   }
   tail = nblocks * 4
   rem = n - tail
@@ -23,14 +23,14 @@ fn murmur3_32(s: str, seed: u32): u32 {
   if rem == 3 { k1 = k1.bxor(s.byte(tail + 2).shl(16)) }
   if rem >= 2 { k1 = k1.bxor(s.byte(tail + 1).shl(8)) }
   if rem >= 1 {
-    k1 = k1.bxor(s.byte(tail)) | wrap.mul(c1) | rotl(15) | wrap.mul(c2)
+    k1 = k1.bxor(s.byte(tail)) |> wrap.mul(c1) |> rotl(15) |> wrap.mul(c2)
     h = h.bxor(k1)
   }
   return h
-    | bxor(n)
-    | bxor(.shr(16)) | wrap.mul(0x85EB_CA6B)
-    | bxor(.shr(13)) | wrap.mul(0xC2B2_AE35)
-    | bxor(.shr(16))
+    |> bxor(n)
+    |> bxor(.shr(16)) |> wrap.mul(0x85EB_CA6B)
+    |> bxor(.shr(13)) |> wrap.mul(0xC2B2_AE35)
+    |> bxor(.shr(16))
 }
 
 view hash32(s: str, seed: u32 = 0): u32 = murmur3_32(s, seed)

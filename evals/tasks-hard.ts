@@ -994,10 +994,10 @@ state ready {
 policy ro = caps(fs: "ro"), budget(fuel: 50000)
 
 return under ro {
-  counts = fs.glob("*.log") | map(fs.read(.).text.split("\\n") | where(.has("ERROR")) | len)
+  counts = fs.glob("*.log") |> map(fs.read(.).text.split("\\n") |> where(.has("ERROR")) |> len)
   {
-    totalErrors: counts | sum,
-    files: counts | where(. > 0) | len,
+    totalErrors: counts |> sum,
+    files: counts |> where(. > 0) |> len,
   }
 }`,
     goldenTs: `import { readdirSync, readFileSync } from "node:fs";

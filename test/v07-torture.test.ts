@@ -829,7 +829,7 @@ test("7. Flow supervise sliding-window expiration + crash recovery inside drain(
       }
       prod = Producer
       cons = Consumer
-      prod.out >> cons.msg
+      prod.out ==> cons.msg
     }
   `;
   let now = 1000;

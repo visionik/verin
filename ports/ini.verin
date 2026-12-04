@@ -141,7 +141,7 @@ fn safe_ini(v): str {
 fn encode_ini(obj: record, section: str = ""): str {
   lines = []
   children = []
-  for ent in obj | entries {
+  for ent in obj |> entries {
     v = ent.value
     if v != null && json.encode(v).starts("[") {
       for item in v {

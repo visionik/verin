@@ -143,10 +143,10 @@ test("3. #7 Tier 1 + Tier 2: xs.push, reflex aliases, safe .length, and verin fm
   const src = `
 items = json.parse("[{\\"name\\":\\"Alpha\\",\\"score\\":10},{\\"name\\":\\"Beta\\",\\"score\\":30},{\\"name\\":\\"Gamma\\",\\"score\\":20}]")
 top = items
-  | filter(.score >= 15)
-  | sort(-.score)
-  | limit(2)
-  | map(.name.toLowerCase())
+  |> filter(.score >= 15)
+  |> sort(-.score)
+  |> limit(2)
+  |> map(.name.toLowerCase())
 
 xs = []
 for name in top {
@@ -155,7 +155,7 @@ for name in top {
   }
 }
 xs.push("BET", "GAM")
-uniqOut = xs | distinct
+uniqOut = xs |> distinct
 
 // Verify .length works on str/list AND never clobbers a real record .length field
 rec = { length: 99 }
@@ -185,14 +185,14 @@ return {
   const messy = `// keep .startsWith in comment
 msg = "keep .includes() in string"
 if msg.startsWith("k") && msg.includes("string") {
-  out = json.stringify([msg.toLowerCase()] | filter(.endsWith("g")) | limit(1) | distinct)
+  out = json.stringify([msg.toLowerCase()] |> filter(.endsWith("g")) |> limit(1) |> distinct)
 }
 `;
   const formatted = formatVerin(messy);
   assert.match(formatted, /\/\/ keep \.startsWith in comment/);
   assert.match(formatted, /"keep \.includes\(\) in string"/);
   assert.match(formatted, /msg\.starts\("k"\) && msg\.has\("string"\)/);
-  assert.match(formatted, /json\.encode\(\[msg\.lower\(\)\] \| where\(\.ends\("g"\)\) \| take\(1\) \| unique\)/);
+  assert.match(formatted, /json\.encode\(\[msg\.lower\(\)\] \|> where\(\.ends\("g"\)\) \|> take\(1\) \|> unique\)/);
   // Idempotent!
   assert.equal(formatVerin(formatted), formatted);
 });

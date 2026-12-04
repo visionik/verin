@@ -356,10 +356,10 @@
 
     <collection name="operators">
       <scope name="verin.operator.transition">
-        <expression>-&gt;|&lt;-&gt;|&gt;&gt;|~&gt;|=&gt;|\|</expression>
+        <expression>==&gt;|-&gt;|&lt;-&gt;|~&gt;|=&gt;|\|&gt;</expression>
       </scope>
       <scope name="verin.operator">
-        <expression>\.\.\.|\.\.=|\.\.|\?\.|==|!=|&lt;=|&gt;=|&amp;&amp;|\|\||\?\?|\+=|-=|[=+\-*/%!&lt;&gt;?]</expression>
+        <expression>\.\.\.|\.\.=|\.\.|\?\.|&gt;&gt;&gt;|&lt;&lt;|&gt;&gt;|==|!=|&lt;=|&gt;=|&amp;&amp;|\|\||\?\?|\+=|-=|[=+\-*/%!&lt;&gt;?&amp;|^~]</expression>
       </scope>
     </collection>
 

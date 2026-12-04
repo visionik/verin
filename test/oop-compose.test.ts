@@ -22,7 +22,7 @@ test("1. Read-only `view` properties evaluate live in WASM, invariants, inline t
       var discount = 0
 
       view count: int    = items.len
-      view subtotal: int = items | sum("price")
+      view subtotal: int = items |> sum("price")
       view total: int    = subtotal - discount
       view isEmpty: bool = items.len == 0
       view label: str {

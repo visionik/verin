@@ -76,7 +76,7 @@ test("2. unified `grammar` supports both RFC 5234 ABNF and EBNF — including in
     assert.equal(httpRes.fields.version, "1.1");
   }
 
-  // Compiled WASM using `grammar : ebnf` inside `| parse(LogLine) | tally(.level)`!
+  // Compiled WASM using `grammar : ebnf` inside `|> parse(LogLine) |> tally(.level)`!
   const src = `
     grammar LogLine : ebnf <<<ebnf
       line  = ts " [" level "] " msg
@@ -92,10 +92,10 @@ test("2. unified `grammar` supports both RFC 5234 ABNF and EBNF — including in
       2026-11-26 [WARN] slow query
     log>>>
 
-    parsed = raw | lines | parse(LogLine)
+    parsed = raw |> lines |> parse(LogLine)
     return {
       first: parsed[0],
-      counts: parsed | tally(.level)
+      counts: parsed |> tally(.level)
     }
   `;
 

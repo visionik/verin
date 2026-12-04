@@ -123,13 +123,13 @@ fn parse_argv(args: list, opts: record): record {
     }
   }
 
-  for ent in defaults | entries {
+  for ent in defaults |> entries {
     if !out.has(ent.key) && !is_unsafe_key(ent.key) {
       out = out.set(ent.key, ent.value)
     }
   }
 
-  for ent in aliases | entries {
+  for ent in aliases |> entries {
     src_k = ent.key
     tgt_k = str(ent.value)
     if out.has(src_k) && !out.has(tgt_k) && !is_unsafe_key(tgt_k) {

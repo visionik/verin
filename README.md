@@ -48,11 +48,11 @@ policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
 // Filter inside the WASM sandbox; `|` pipes output, `.` is the current item
 return under audit {                      // Enforce read-only + fuel cap
   fs.glob("src/**/*.ts")                  // 1. Match paths inside sandbox
-    | map(fs.read(.))                     // 2. Read files inside host (not LLM context)
-    | where(.lines > 100)                 // 3. Keep files > 100 lines
-    | select("path", "lines", "bytes")    // 4. Return metadata only
-    | sort(-.lines)                       // 5. Sort descending by line count
-    | take(5)                             // 6. Return top 5 as compact JSON
+    |> map(fs.read(.))                     // 2. Read files inside host (not LLM context)
+    |> where(.lines > 100)                 // 3. Keep files > 100 lines
+    |> select("path", "lines", "bytes")    // 4. Return metadata only
+    |> sort(-.lines)                       // 5. Sort descending by line count
+    |> take(5)                             // 6. Return top 5 as compact JSON
 }
 ```
 
@@ -236,8 +236,8 @@ verin diff v1.verin v2.verin
 verin doctor --verify
 
 # Run a capability-sandboxed one-liner or Unix stdin pipe (like jq, inside WASM)
-verin -e 'use fs; return fs.glob("src/**/*.ts") | map(fs.read(.)) | sort(-.lines) | take(5) | select("path", "lines")' --caps fs:ro
-cat logs.ndjson | verin -e 'rows = data.ndjson(stdin); { errors: rows | count(.level == "ERROR"), avg_ms: rows | avg(.ms), top: rows | sort(-.ms) | first }'
+verin -e 'use fs; return fs.glob("src/**/*.ts") |> map(fs.read(.)) |> sort(-.lines) |> take(5) |> select("path", "lines")' --caps fs:ro
+cat logs.ndjson | verin -e 'rows = data.ndjson(stdin); { errors: rows |> count(.level == "ERROR"), avg_ms: rows |> avg(.ms), top: rows |> sort(-.ms) |> first }'
 
 # Print the <1,000-token AI Agent Primer
 verin skill

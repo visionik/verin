@@ -1791,6 +1791,23 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     immutableStructParams?: Set<string>;
   }
 
+  const implMethodsByStruct = new Map<string, Set<string>>();
+  for (const im of rawProg.impls ?? []) {
+    let set = implMethodsByStruct.get(im.targetType);
+    if (!set) {
+      set = new Set<string>();
+      implMethodsByStruct.set(im.targetType, set);
+    }
+    for (const m of im.methods ?? []) set.add(m.name);
+    if (im.protocol === "Display") set.add("toString");
+    if (im.protocol === "Encode") set.add("toJson");
+    if (im.protocol === "Decode") {
+      set.add("fromJson");
+      set.add("decode");
+      set.add("decodeJson");
+    }
+  }
+
   const STRUCT_META_PROPS = new Set(["len", "length", "keys", "values", "entries"]);
 
   const checkFieldRead = (stName: string, fieldName: string, span: Span, bctx: BlockCtx): void => {
@@ -1798,7 +1815,11 @@ export function lowerLightOop(rawProg: Program, diagnostics: LightOopDiagnostic[
     if (!st) return;
     const fld = st.fields.find((f) => f.name === fieldName);
     if (!fld) {
-      if (!STRUCT_META_PROPS.has(fieldName) && !methodsByStruct.get(stName)?.has(fieldName)) {
+      if (
+        !STRUCT_META_PROPS.has(fieldName) &&
+        !methodsByStruct.get(stName)?.has(fieldName) &&
+        !implMethodsByStruct.get(stName)?.has(fieldName)
+      ) {
         const hint = closestName(fieldName, st.fields.map((f) => f.name));
         diagnostics.push({
           severity: "error",

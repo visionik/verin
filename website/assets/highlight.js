@@ -213,14 +213,14 @@ export function highlightVerin(src) {
 
     // Multi-char operators & arrows
     const three = s.slice(i, i + 3);
-    if (three === "<->" || three === "..=" || three === "...") {
+    if (three === "==>" || three === ">>>" || three === "<->" || three === "..=" || three === "...") {
       out += span("tok-op", three);
       i += 3;
       continue;
     }
     const two = ch + ch1;
     if (
-      two === "->" || two === "=>" || two === "~>" || two === ">>" ||
+      two === "|>" || two === "->" || two === "=>" || two === "~>" || two === "<<" || two === ">>" ||
       two === ".." || two === "?." || two === "??" ||
       two === "==" || two === "!=" || two === "<=" || two === ">=" ||
       two === "+=" || two === "-=" || two === "&&" || two === "||"
@@ -231,7 +231,7 @@ export function highlightVerin(src) {
     }
 
     // Single-char operators vs plain punctuation
-    if ("|?+-*/%!<>=:".includes(ch)) {
+    if ("|&^~?+-*/%!<>=:".includes(ch)) {
       out += span("tok-op", ch);
       i++;
       continue;

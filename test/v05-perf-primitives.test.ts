@@ -111,9 +111,9 @@ fn test_ops(): record {
   // Piped xxHash32 avalanche with '.' subject!
   h0: u32 = 0x1234_5678
   h_piped = h0
-    | bxor(.shr(15)) | wrap.mul(2246822519)
-    | bxor(.shr(13)) | wrap.mul(3266489917)
-    | bxor(.shr(16))
+    |> bxor(.shr(15)) |> wrap.mul(2246822519)
+    |> bxor(.shr(13)) |> wrap.mul(3266489917)
+    |> bxor(.shr(16))
 
   return {
     m_and: m_and, m_or: m_or, m_xor: m_xor, m_not: m_not,
@@ -268,9 +268,9 @@ fn test_phase3_str_and_pipes(): record {
   }
 
   // Single-loop fused pipelines (zero intermediate lists!)
-  fused_sum = 0..100 | where(. % 2 == 0) | map(. * 3) | take(5) | sum()
-  fused_cnt = 1..=20 | where(. % 3 == 0) | count()
-  fused_lst = [1, 2, 3, 4, 5, 6] | where(. % 2 == 1) | map(. * 10) | take(2)
+  fused_sum = 0..100 |> where(. % 2 == 0) |> map(. * 3) |> take(5) |> sum()
+  fused_cnt = 1..=20 |> where(. % 3 == 0) |> count()
+  fused_lst = [1, 2, 3, 4, 5, 6] |> where(. % 2 == 1) |> map(. * 10) |> take(2)
 
   return {
     sub: sub,

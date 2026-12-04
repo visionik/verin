@@ -77,7 +77,7 @@ fn parse_content_type(header: str): record {
 
 fn format_content_type(mtype: str, params: record): str {
   out = mtype.trim().lower()
-  for ent in params | entries {
+  for ent in params |> entries {
     if ent.value != null && !is_unsafe(ent.key) {
       v = str(ent.value)
       needs_q = v.has(" ") || v.has(";") || v.has("\"") || v.has("=") || v.has("/")

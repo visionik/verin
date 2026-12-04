@@ -16,7 +16,7 @@ abnf>>>
 // Extracts a header value by lowercase name (or "" if omitted).
 fn parseHeader(headers: str, lowerName: str): str {
   prefix = lowerName + ":"
-  hit = headers | lines | find(.lower().starts(prefix))
+  hit = headers |> lines |> find(.lower().starts(prefix))
   if hit {
     return hit.after(":").trim()
   }
@@ -38,7 +38,7 @@ fn parseContentLength(headers: str): int {
 //   - `{ status: "bad" }`                — malformed HTTP request line (send 400)
 //   - `{ status: "ok", req, rest }`      — complete request + unconsumed trailing bytes for keep-alive
 fn tryReadRequest(buf: str) {
-  parsed = buf | parse.prefix(HttpHead)
+  parsed = buf |> parse.prefix(HttpHead)
   if !parsed.ok {
     if parsed.needMore { return { status: "needMore" } }
     return { status: "bad" }
@@ -65,7 +65,7 @@ fn tryReadRequest(buf: str) {
   }
 }
 
-// Formats a valid HTTP/1.1 response visually using `<<<$http ... http>>> | crlf(body)`.
+// Formats a valid HTTP/1.1 response visually using `<<<$http ... http>>> |> crlf(body)`.
 // `crlf(body)` converts the header block to CRLF, adds the blank CRLF separator, and appends `body` verbatim.
 fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = true): str {
   conn = keepAlive ? "keep-alive" : "close"
@@ -74,5 +74,5 @@ fn formatResponse(status: str, contentType: str, body: str, keepAlive: bool = tr
     Content-Type: ${contentType}
     Content-Length: ${body.byteLen}
     Connection: ${conn}
-  http>>> | crlf(body)
+  http>>> |> crlf(body)
 }

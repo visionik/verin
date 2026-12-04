@@ -167,7 +167,7 @@ fn satisfies(version: str, range: str): bool {
     return compare_op(version, parts[0].trim(), ">=") && compare_op(version, parts[1].trim(), "<=")
   }
   clean = range.trim().replace(">= ", ">=").replace("<= ", "<=").replace("> ", ">").replace("< ", "<").replace("= ", "=")
-  tokens = clean.split(" ") | where(. != "")
+  tokens = clean.split(" ") |> where(. != "")
   for tok in tokens {
     if !satisfies_single(version, tok) { return false }
   }

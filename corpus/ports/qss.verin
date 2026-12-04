@@ -54,7 +54,7 @@ fn decode_qs(raw: str): record {
 
 fn encode_qs(obj: record, pfx: str): str {
   parts = []
-  for ent in obj | entries {
+  for ent in obj |> entries {
     if ent.value != null {
       ek = ent.key.uriEncode()
       v = ent.value

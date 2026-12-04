@@ -141,7 +141,7 @@ test("1. website/build.ts generates static site, docs JSON, 208-port corpus JSON
 use fs
 policy audit = budget(fuel: 50000, calls: 200, time: 5s), caps(fs: "ro")
 return under audit {
-  fs.glob("src/**/*.ts") | map(fs.read(.)) | where(.lines > 100) | select("path", "lines") | sort(-.lines) | take(3)
+  fs.glob("src/**/*.ts") |> map(fs.read(.)) |> where(.lines > 100) |> select("path", "lines") |> sort(-.lines) |> take(3)
 }
 `;
   const cAudit = browserEntry.compileInBrowser(auditSrc);

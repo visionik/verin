@@ -99,7 +99,7 @@ fn list_slice(xs: list): list {
 
 view run_all(): record {
   return {
-    cmps: ["", "a", "b", "c", "ab", "ba", "bb", "B", "Z"] | map(cmp_one(.)),
+    cmps: ["", "a", "b", "c", "ab", "ba", "bb", "B", "Z"] |> map(cmp_one(.)),
     utf8_gt: "é" > "b",
     utf8_lt: "é" < "b",
     utf8_ch0: "aéb".slice(0, 1),
@@ -109,8 +109,8 @@ view run_all(): record {
     idx_neg: "hello"[-1],
     split0: "abc".split(""),
     chars_arr: "xyz".chars(),
-    first_s: "hello" | first,
-    last_s: "hello" | last,
+    first_s: "hello" |> first,
+    last_s: "hello" |> last,
     lslice: list_slice([10, 20, 30])
   }
 }

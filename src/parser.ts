@@ -1313,86 +1313,30 @@ class Parser {
         }
         this.expect("}");
         supervise = { strategy, maxRestarts, windowMs, onEscalate, span: supSpan };
+      } else if (this.check("ident") && this.peek().value === "nodes" && this.peek(1).kind === "{") {
+        // Optional grouped `nodes { ... }` block inside `flow`
+        this.advance();
+        this.expect("{");
+        this.skipSeps();
+        while (!this.check("}") && !this.check("eof")) {
+          nodes.push(this.parseFlowNodeDecl());
+          this.skipSeps();
+        }
+        this.expect("}");
+      } else if (this.check("ident") && (this.peek().value === "wire" || this.peek().value === "wires") && this.peek(1).kind === "{") {
+        // Optional grouped `wire { ... }` block inside `flow`
+        this.advance();
+        this.expect("{");
+        this.skipSeps();
+        while (!this.check("}") && !this.check("eof")) {
+          this.parseFlowWireStmt(wires);
+          this.skipSeps();
+        }
+        this.expect("}");
       } else if (this.check("ident") && this.peek(1).kind === "=") {
-        const nTok = this.advance();
-        this.expect("=");
-        const machineName = this.expect("ident").value;
-        const args: Expr[] = [];
-        const namedArgs: Array<{ name: string; value: Expr }> = [];
-        if (this.check("(")) this.parseCallArgs(args, namedArgs);
-        let replicas: number | "auto" = 1;
-        if (this.check("*")) {
-          this.advance();
-          if (this.isKeyword("auto")) {
-            this.advance();
-            replicas = "auto";
-          } else {
-            const rTok = this.expect("int");
-            replicas = Number(rTok.value);
-            if (!Number.isInteger(replicas) || replicas < 1) {
-              throw new ParseError(`Replica count must be a positive integer or 'auto', got '${rTok.value}'`, rTok.span);
-            }
-          }
-        }
-        let withCaps: Array<{ key: string; value: Expr }> | undefined;
-        let withPolicy: PolicyRef | undefined;
-        while (true) {
-          if (!withCaps && this.isKeyword("with") && this.peek(1).kind === "{") {
-            this.advance();
-            withCaps = this.parseRecordEntries().map(({ key, value }) => ({ key, value }));
-          } else if (!withPolicy && this.isKeyword("under")) {
-            this.advance();
-            withPolicy = this.parsePolicyRef();
-          } else if (
-            this.check("newline") &&
-            ((!withCaps && this.peek(1).kind === "ident" && this.peek(1).value === "with" && this.peek(2).kind === "{") ||
-              (!withPolicy && this.peek(1).kind === "ident" && this.peek(1).value === "under"))
-          ) {
-            this.advance();
-          } else {
-            break;
-          }
-        }
-        nodes.push({
-          name: nTok.value,
-          machine: machineName,
-          args,
-          namedArgs,
-          replicas,
-          withCaps,
-          withPolicy,
-          span: nTok.span,
-        });
+        nodes.push(this.parseFlowNodeDecl());
       } else {
-        // Wire (including chained `A >> B >> C`): `node[.port] <verb|>>|~>|<-> target1[, target2] [: EdgeType] [under Policy]`
-        let from = this.parsePortRef();
-        while (true) {
-          const verb = this.parseEdgeVerb();
-          const targets: PortRef[] = [this.parsePortRef()];
-          while (this.check(",")) {
-            this.advance();
-            targets.push(this.parsePortRef());
-          }
-          let edgeTypeName: string | undefined;
-          let policyRef: PolicyRef | undefined;
-          while (true) {
-            if (!edgeTypeName && this.check(":")) {
-              this.advance();
-              edgeTypeName = this.expect("ident").value;
-            } else if (!policyRef && this.isKeyword("under")) {
-              this.advance();
-              policyRef = this.parsePolicyRef();
-            } else {
-              break;
-            }
-          }
-          wires.push({ from, verb, targets, edgeTypeName, policyRef, config: [], span: from.span });
-          if (targets.length === 1 && (this.check(">>") || this.check("~>") || this.check("<->"))) {
-            from = targets[0]!;
-            continue;
-          }
-          break;
-        }
+        this.parseFlowWireStmt(wires);
       }
       this.skipSeps();
     }
@@ -1409,6 +1353,176 @@ class Parser {
     };
   }
 
+  private parseFlowNodeDecl(): FlowNodeDecl {
+    const nTok = this.expect("ident");
+    this.expect("=");
+    const machineName = this.expect("ident").value;
+    const args: Expr[] = [];
+    const namedArgs: Array<{ name: string; value: Expr }> = [];
+    if (this.check("(")) this.parseCallArgs(args, namedArgs);
+    let replicas: number | "auto" = 1;
+    if (this.check("*")) {
+      this.advance();
+      if (this.isKeyword("auto")) {
+        this.advance();
+        replicas = "auto";
+      } else {
+        const rTok = this.expect("int");
+        replicas = Number(rTok.value);
+        if (!Number.isInteger(replicas) || replicas < 1) {
+          throw new ParseError(`Replica count must be a positive integer or 'auto', got '${rTok.value}'`, rTok.span);
+        }
+      }
+    }
+    let withCaps: Array<{ key: string; value: Expr }> | undefined;
+    let withPolicy: PolicyRef | undefined;
+    while (true) {
+      if (!withCaps && this.isKeyword("with") && this.peek(1).kind === "{") {
+        this.advance();
+        withCaps = this.parseRecordEntries().map(({ key, value }) => ({ key, value }));
+      } else if (!withPolicy && this.isKeyword("under")) {
+        this.advance();
+        withPolicy = this.parsePolicyRef();
+      } else if (
+        this.check("newline") &&
+        ((!withCaps && this.peek(1).kind === "ident" && this.peek(1).value === "with" && this.peek(2).kind === "{") ||
+          (!withPolicy && this.peek(1).kind === "ident" && this.peek(1).value === "under"))
+      ) {
+        this.advance();
+      } else {
+        break;
+      }
+    }
+    return {
+      name: nTok.value,
+      machine: machineName,
+      args,
+      namedArgs,
+      replicas,
+      withCaps,
+      withPolicy,
+      span: nTok.span,
+    };
+  }
+
+  private parsePortRefList(): PortRef[] {
+    if (this.check("[")) {
+      this.advance();
+      this.skipNewlines();
+      const refs: PortRef[] = [];
+      while (!this.check("]") && !this.check("eof")) {
+        refs.push(this.parsePortRef());
+        this.skipNewlines();
+        if (this.check(",")) {
+          this.advance();
+          this.skipNewlines();
+        } else {
+          break;
+        }
+      }
+      this.expect("]");
+      return refs;
+    }
+    const refs: PortRef[] = [this.parsePortRef()];
+    while (this.check(",")) {
+      this.advance();
+      refs.push(this.parsePortRef());
+    }
+    return refs;
+  }
+
+  private parseFlowWireStmt(wires: FlowEdgeDecl[]): void {
+    // Per-node multi-output port wiring block:
+    //   fetch {
+    //     ok  ==> build.in : FastPipe
+    //     err ==> dlq.in
+    //   }
+    if (this.check("ident") && this.peek(1).kind === "{") {
+      const nodeTok = this.advance();
+      this.expect("{");
+      this.skipSeps();
+      while (!this.check("}") && !this.check("eof")) {
+        const portNames: Array<{ name: string; span: Span }> = [];
+        if (this.check("[")) {
+          this.advance();
+          this.skipNewlines();
+          while (!this.check("]") && !this.check("eof")) {
+            const pTok = this.expect("ident");
+            portNames.push({ name: pTok.value, span: pTok.span });
+            this.skipNewlines();
+            if (this.check(",")) {
+              this.advance();
+              this.skipNewlines();
+            } else {
+              break;
+            }
+          }
+          this.expect("]");
+        } else {
+          const pTok = this.expect("ident");
+          portNames.push({ name: pTok.value, span: pTok.span });
+        }
+        const verb = this.parseEdgeVerb();
+        const targets = this.parsePortRefList();
+        let edgeTypeName: string | undefined;
+        let policyRef: PolicyRef | undefined;
+        while (true) {
+          if (!edgeTypeName && this.check(":")) {
+            this.advance();
+            edgeTypeName = this.expect("ident").value;
+          } else if (!policyRef && this.isKeyword("under")) {
+            this.advance();
+            policyRef = this.parsePolicyRef();
+          } else {
+            break;
+          }
+        }
+        for (const p of portNames) {
+          wires.push({
+            from: { node: nodeTok.value, port: p.name, span: p.span },
+            verb,
+            targets,
+            edgeTypeName,
+            policyRef,
+            config: [],
+            span: p.span,
+          });
+        }
+        this.skipSeps();
+      }
+      this.expect("}");
+      return;
+    }
+
+    // Fan-in `[a.err, b.err] ==> dlq.in` or single/chained `a.out ==> [b.in, c.in]` / `a ==> b ==> c`
+    let sources: PortRef[] = this.check("[") ? this.parsePortRefList() : [this.parsePortRef()];
+    while (true) {
+      const verb = this.parseEdgeVerb();
+      const targets = this.parsePortRefList();
+      let edgeTypeName: string | undefined;
+      let policyRef: PolicyRef | undefined;
+      while (true) {
+        if (!edgeTypeName && this.check(":")) {
+          this.advance();
+          edgeTypeName = this.expect("ident").value;
+        } else if (!policyRef && this.isKeyword("under")) {
+          this.advance();
+          policyRef = this.parsePolicyRef();
+        } else {
+          break;
+        }
+      }
+      for (const from of sources) {
+        wires.push({ from, verb, targets, edgeTypeName, policyRef, config: [], span: from.span });
+      }
+      if (targets.length === 1 && (this.check("==>") || this.check("~>") || this.check("<->"))) {
+        sources = [targets[0]!];
+        continue;
+      }
+      break;
+    }
+  }
+
   private parsePortRef(): PortRef {
     const nodeTok = this.expect("ident");
     let port: string | undefined;
@@ -1421,7 +1535,13 @@ class Parser {
 
   private parseEdgeVerb(): SemanticEdgeVerb {
     const t = this.peek();
-    if (t.kind === ">>") { this.advance(); return "feeds"; }
+    if (t.kind === "==>") { this.advance(); return "feeds"; }
+    if (t.kind === ">>") {
+      throw new ParseError(
+        `Flow feed operator moved from '>>' to '==>' (e.g. 'a.out ==> b.in') so '>>' is reserved for bitwise right shift`,
+        t.span,
+      );
+    }
     if (t.kind === "~>") { this.advance(); return "informs"; }
     if (t.kind === "<->") { this.advance(); return "exchanges"; }
     if (t.kind === "ident" && EDGE_VERBS.has(t.value as SemanticEdgeVerb)) {
@@ -1429,7 +1549,7 @@ class Parser {
       return t.value as SemanticEdgeVerb;
     }
     throw new ParseError(
-      `Expected flow edge verb (feeds, informs, triggers, gates, cancels, supervises, compensates, exchanges, >>, ~>, <->), got '${t.value}'`,
+      `Expected flow edge verb (feeds, informs, triggers, gates, cancels, supervises, compensates, exchanges, ==>, ~>, <->), got '${t.value}'`,
       t.span,
     );
   }
@@ -3030,6 +3150,12 @@ class Parser {
       this.isKeyword("retry") &&
       (this.peek(1).kind === "{" ||
         this.peek(1).kind === "(" ||
+        this.peek(1).kind === "newline" ||
+        this.peek(1).kind === ";" ||
+        this.peek(1).kind === "}" ||
+        this.peek(1).kind === "->" ||
+        this.peek(1).kind === "eof" ||
+        this.isKeyword("else", 1) ||
         this.isKeyword("after", 1) ||
         this.isKeyword("max", 1) ||
         this.isKeyword("until", 1) ||
@@ -3369,10 +3495,9 @@ class Parser {
 
   private parsePipe(): Expr {
     let left = this.parseTernary();
-    while (this.peekPastNewlines("|")) {
+    while (this.peekPastNewlines("|>")) {
       this.skipNewlines();
-      const span = this.expect("|").span;
-      if (this.check(">")) this.advance();
+      const span = this.expect("|>").span;
       this.skipNewlines();
       const stage = this.parsePipeStage();
       left = { kind: "pipe", left, stage, span };
@@ -3479,7 +3604,7 @@ class Parser {
   }
 
   private parseCmp(): Expr {
-    let left = this.parseBitXor();
+    let left = this.parseBitOr();
     const IS_TYPE_MAP: Record<string, string> = {
       str: "string",
       string: "string",
@@ -3506,7 +3631,7 @@ class Parser {
       ) {
         const op = this.advance();
         this.skipNewlines();
-        const right = this.parseBitXor();
+        const right = this.parseBitOr();
         left = { kind: "binary", op: op.value, left, right, span: op.span };
         continue;
       }
@@ -3557,45 +3682,86 @@ class Parser {
     return left;
   }
 
-  private parseBitXor(): Expr {
-    const left = this.parseBitAnd();
-    if (this.check("^")) {
+  private parseBitOr(): Expr {
+    let left = this.parseBitXor();
+    while (this.check("|")) {
       const op = this.advance();
-      throw new ParseError(
-        `Bitwise '^' is not used in Verin; write 'a.xor(b)' instead (or run 'verin fmt' to auto-migrate).`,
-        op.span,
-      );
+      this.skipNewlines();
+      const right = this.parseBitXor();
+      left = {
+        kind: "call",
+        callee: { kind: "prop", object: left, prop: "or", span: op.span },
+        args: [right],
+        namedArgs: [],
+        span: op.span,
+      };
+    }
+    return left;
+  }
+
+  private parseBitXor(): Expr {
+    let left = this.parseBitAnd();
+    while (this.check("^")) {
+      const op = this.advance();
+      this.skipNewlines();
+      const right = this.parseBitAnd();
+      left = {
+        kind: "call",
+        callee: { kind: "prop", object: left, prop: "xor", span: op.span },
+        args: [right],
+        namedArgs: [],
+        span: op.span,
+      };
     }
     return left;
   }
 
   private parseBitAnd(): Expr {
-    const left = this.parseShift();
-    if (this.check("&")) {
+    let left = this.parseShift();
+    while (this.check("&")) {
       const op = this.advance();
-      throw new ParseError(
-        `Bitwise '&' is not used in Verin; write 'a.and(b)' instead (or run 'verin fmt' to auto-migrate).`,
-        op.span,
-      );
+      this.skipNewlines();
+      const right = this.parseShift();
+      left = {
+        kind: "call",
+        callee: { kind: "prop", object: left, prop: "and", span: op.span },
+        args: [right],
+        namedArgs: [],
+        span: op.span,
+      };
     }
     return left;
   }
 
   private parseShift(): Expr {
-    const left = this.parseAdd();
-    if (this.check("<<")) {
+    let left = this.parseAdd();
+    while (this.check("<<") || this.check(">>") || this.check(">>>")) {
       const op = this.advance();
-      throw new ParseError(
-        `Bitwise '<<' is not used in Verin; write 'a.shl(n)' instead (or run 'verin fmt' to auto-migrate).`,
-        op.span,
-      );
-    }
-    if (this.check(">>")) {
-      const op = this.advance();
-      throw new ParseError(
-        `Bitwise '>>' is not used in Verin; write 'a.shr(n)' or 'a.shr.u(n)' instead (or run 'verin fmt' to auto-migrate).`,
-        op.span,
-      );
+      this.skipNewlines();
+      const right = this.parseAdd();
+      if (op.kind === ">>>") {
+        left = {
+          kind: "call",
+          callee: {
+            kind: "prop",
+            object: { kind: "prop", object: left, prop: "shr", span: op.span },
+            prop: "u",
+            span: op.span,
+          },
+          args: [right],
+          namedArgs: [],
+          span: op.span,
+        };
+      } else {
+        const prop = op.kind === "<<" ? "shl" : "shr";
+        left = {
+          kind: "call",
+          callee: { kind: "prop", object: left, prop, span: op.span },
+          args: [right],
+          namedArgs: [],
+          span: op.span,
+        };
+      }
     }
     return left;
   }
@@ -3626,6 +3792,16 @@ class Parser {
     if (this.check("!") || this.check("-")) {
       const op = this.advance();
       return { kind: "unary", op: op.value as "!" | "-", expr: this.parseUnary(), span: op.span };
+    }
+    if (this.check("~")) {
+      const op = this.advance();
+      return {
+        kind: "call",
+        callee: { kind: "prop", object: this.parseUnary(), prop: "not", span: op.span },
+        args: [],
+        namedArgs: [],
+        span: op.span,
+      };
     }
     if (this.isKeyword("try")) {
       const span = this.advance().span;

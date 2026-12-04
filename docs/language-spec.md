@@ -4,7 +4,7 @@
 
 ## 1. Design Principles
 1. **Great for agents**: minimal syntax, strong Python/JS/Shell priors, explicit `return` vs. silent host-held bindings.
-2. **Context-reducing data ops**: unified `|` structured pipelines with `.` implicit subject.
+2. **Context-reducing data ops**: unified `|>` structured pipelines with `.` implicit subject.
 3. **Human-readable**: brace-delimited (resilient in JSON payloads), newline-separated statements, no `ctx.` noise.
 4. **Native shell ergonomics**: argv-safe `` $`...` `` command literals, `pipefail` by default, scoped `cd` and `with env`, and first-class `pty`.
 5. **WASM-native determinism**: explicit `use` capabilities, static effect checking, zero ambient I/O/clock/RNG.
@@ -17,7 +17,7 @@
 
 ### Identifiers, Comments & Literals
 - Line comments: `// ...`
-- Statements are terminated by newlines or `;`. Multi-line `|` pipelines and multi-line `.method()` chains continue across newlines.
+- Statements are terminated by newlines or `;`. Multi-line `|>` pipelines and multi-line `.method()` chains continue across newlines.
 - Durations: `<int>(ms|s|m|h|d)` (e.g. `500ms`, `30s`, `24h`, `14d`).
 - Numeric & byte literals: decimal with optional `_` separators (`1_000_000`), hexadecimal (`0x9E37_79B1`), binary (`0b1100_0000`), and ASCII single-byte `u8` literals (`b'a'`, `b'\n'`, `b'\''`).
 - Standard strings: `"Hello, ${name}!"` (supports `${expr}` interpolation and escapes); byte literals: `b"..."`.
@@ -29,7 +29,7 @@
 - **Zero-Cost Bracket-Free Generics `[T]`:** Monomorphized generic `enum Option[T]`, `fn unwrapOr[T](...)`, and compile-time `const` size parameters (`object Matrix[T, rows: int, cols: int] { data: T[rows * cols] }`).
 - **Step-local mutability, stack `alloca` & `var` parameters:** Fresh locals inside `fn`/`view`/`on` are mutable in-place with no `mut` keyword; non-escaping local typed arrays (`<= 4 KB`) lower to stack `alloca` in LLVM Native. Mark a parameter `var` (`fn heapPush(var h: i32[], v: i32)`) to mutate the caller's collection in-place.
 - **Contiguous typed arrays, `soa` & `comptime`:** `i32[n]`, `i32[n; fill]`, `i32[](cap: 64)`, `u8[]`/`bytes`, `f64[]`, `Struct[]`, and columnar `soa Struct[]`. Pure functions called in `const` declarations evaluate at compile time into `.rodata` tables.
-- **Race-Free Concurrency & Verified GPU Kernels (`v0.9.0`):** `parallel for i in 0..n` (compile-time disjoint-write proof + native multithreaded chunking), `priority { ... }` deterministic selection, zero-copy `emit` transfer, `flow` `A >> B >> C` with `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`, and `use gpu` `kernel fn` / `kernel(tile: WxH) fn` / `shared` / `gpu.barrier()` / `gpu.batch` automatic kernel fusion emitting WGSL, NVPTX, and AMDGPU.
+- **Race-Free Concurrency & Verified GPU Kernels (`v0.9.0`):** `parallel for i in 0..n` (compile-time disjoint-write proof + native multithreaded chunking), `priority { ... }` deterministic selection, zero-copy `emit` transfer, `flow` `A ==> B ==> C` with multi-port wiring (`nodes { ... }`, `wire { ... }`, fan-out/fan-in `[a.out, b.out] ==> c.in`, per-node port blocks) and `place { A -> cpu(0); B -> pool(4); C -> gpu(0) }`, and `use gpu` `kernel fn` / `kernel(tile: WxH) fn` / `shared` / `gpu.barrier()` / `gpu.batch` automatic kernel fusion emitting WGSL, NVPTX, and AMDGPU.
 
 ### Zero-Escape Raw Blocks: `<<<tag ... tag>>>`
 Symmetric, collision-proof raw literals usable both inline and multi-line:
@@ -60,16 +60,16 @@ Command literals parse into an `argv` array (never shell-evaluated strings):
 
 ---
 
-## 3. Unified Pipelines (`|`)
+## 3. Unified Pipelines (`|>`)
 
 Four desugaring rules cover shell-to-data, shell-to-shell, data-to-shell, and data-to-data:
 
 | Syntax | Desugars To |
 | :--- | :--- |
-| `lhs \| verb` | `verb(lhs)` |
-| `lhs \| verb(a, b)` | `verb(lhs, a, b)` |
-| `lhs \| $`cmd args`` | `sh.exec(["cmd", "args"], { stdin: lhs })` |
-| `lhs \| x => expr` | `(x => expr)(lhs)` |
+| `lhs \|> verb` | `verb(lhs)` |
+| `lhs \|> verb(a, b)` | `verb(lhs, a, b)` |
+| `lhs \|> $`cmd args`` | `sh.exec(["cmd", "args"], { stdin: lhs })` |
+| `lhs \|> x => expr` | `(x => expr)(lhs)` |
 
 Inside pipe-verb arguments, `.` refers to the current piped item (`.lines > 200`, `-.bytes`).
 
@@ -102,7 +102,7 @@ match msg {
 ```
 
 ### Bounded Ranges (`..` / `..=`) & Iteration
-- `start..end` (half-open) and `start..=end` (inclusive) produce bounded integer ranges usable in both `for` loops (`for i in 0..5 { ... }`) and pipelines (`0..10 | where(. % 2 == 0) | map(. * 10)`).
+- `start..end` (half-open) and `start..=end` (inclusive) produce bounded integer ranges usable in both `for` loops (`for i in 0..5 { ... }`) and pipelines (`0..10 |> where(. % 2 == 0) |> map(. * 10)`).
 - `takeWhile(pred)` and `find(pred)` work lazily over pull-based streams (stopping immediately and closing underlying file descriptors on match/stop) as well as lists and ranges.
 
 ### Durable Loop Sugar: `repeat` (Block & State-Level, with Backoff & Anti-Storm Jitter)
@@ -158,8 +158,8 @@ Verin intentionally omits unbounded `while` / `loop` constructs so every handler
 1. **Guaranteed handler termination (Lean 4 & `verify`):** Every state handler (`entry`, `exit`, `on`) is a total function guaranteed to finish in finite steps, keeping 1:1 Lean 4 (`--emit-lean`) exports clean without `partial` annotations or termination proofs.
 2. **Statically bounded algorithmic loops (`repeat until cond limit N`):** Non-monotonic algorithms (KMP, DNS pointer jumps, A* heaps, binary search, lexers) use `repeat until cond limit N { ... }` with `break` and `continue`: provably terminating in $\le N$ steps with zero dummy counter variable.
 3. **Zero-copy forward scanner (`Cursor(input)`):** Compiles to a `(ptr, end)` pair in LLVM & WASM linear memory with `.pos`, `.eof()`, `.remaining()`, `.peek.byte()`, `.next.byte()`, `.skip.ws()`, `.skip.until(b)`, `.eat(pat)`, and `.take.until(b)`.
-4. **Durability & streaming:** Long-running polling/retries use durable `repeat { ... } until cond after ... max N` state transitions, and unbounded I/O uses pull-based streams (`fs.read.stream(...) | lines | takeWhile(...)` / `| find(...)`).
-5. **Fused lazy pipelines:** `s.lines()`, `s.split(sep)`, `s.chars()` and `xs | where(...) | map(...) | take(n) | sum()` / `count()` fuse into a single zero-allocation loop.
+4. **Durability & streaming:** Long-running polling/retries use durable `repeat { ... } until cond after ... max N` state transitions, and unbounded I/O uses pull-based streams (`fs.read.stream(...) |> lines |> takeWhile(...)` / `|> find(...)`).
+5. **Fused lazy pipelines:** `s.lines()`, `s.split(sep)`, `s.chars()` and `xs |> where(...) |> map(...) |> take(n) |> sum()` / `count()` fuse into a single zero-allocation loop.
 
 ---
 
@@ -208,7 +208,7 @@ Verin compiles hierarchical statecharts statically via LCA flattening across Saf
 - **`defer { ... }` / `unwind { ... }` (alias `errdefer`):** Scope-exit cleanup (`defer` runs unconditionally like `finally`; `unwind` runs only on error, `rollback`, or uncommitted `sandbox` discard, enables concise Saga compensation for external APIs).
 - **`within { time, fuel, calls, cost } { ... }`:** Hard host-enforced resource and cost budgets.
 - **`secret name = host.secret("KEY")`:** Opaque, non-inspectable credential handle.
-- **`grammar Name : abnf|ebnf|docopt [{ max_bytes }] <<<...>>>`:** Unified comptime parser supporting RFC 5234 ABNF, PEG-style EBNF, and compile-time typed Docopt CLI specs (`os.args() | parse(Name)` with static flag/argument/subcommand typo checking and verbatim `--help`).
+- **`grammar Name : abnf|ebnf|docopt [{ max_bytes }] <<<...>>>`:** Unified comptime parser supporting RFC 5234 ABNF, PEG-style EBNF, and compile-time typed Docopt CLI specs (`os.args() |> parse(Name)` with static flag/argument/subcommand typo checking and verbatim `--help`).
 - **Portable CLI (`use os`, `os.args()`, `cli.parse` / `cli.help`):** `os.args()` returns the raw argument vector across WASM, CLI (`verin run ... -- <args>`), browser, and LLVM Native; `packages/std/cli.verin` provides dynamic runtime parsing alongside compile-time `grammar Name : docopt`.
 
 ---
@@ -262,17 +262,21 @@ block           = "{" { stmt sep } [ expr ] "}" ;
 
 (* --- Expressions (Pratt precedence, low to high) --- *)
 expr            = pipe_expr ;
-pipe_expr       = ternary_expr { "|" pipe_stage } ;
+pipe_expr       = ternary_expr { "|>" pipe_stage } ;
 pipe_stage      = call_expr | ident | shell_cmd | lambda ;
 
 ternary_expr    = range_expr [ "?" expr ":" expr ] ;
 range_expr      = or_expr [ ( ".." | "..=" ) or_expr ] ;
 or_expr         = and_expr { ( "||" | "??" ) and_expr } ;
 and_expr        = cmp_expr { "&&" cmp_expr } ;
-cmp_expr        = add_expr { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) add_expr } ;
+cmp_expr        = bitor_expr { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) bitor_expr } ;
+bitor_expr      = bitxor_expr { "|" bitxor_expr } ;
+bitxor_expr     = bitand_expr { "^" bitand_expr } ;
+bitand_expr     = shift_expr { "&" shift_expr } ;
+shift_expr      = add_expr { ( "<<" | ">>" | ">>>" ) add_expr } ;
 add_expr        = mul_expr { ( "+" | "-" ) mul_expr } ;
 mul_expr        = unary_expr { ( "*" | "/" | "%" ) unary_expr } ;
-unary_expr      = ( "!" | "-" | "try" ) unary_expr | postfix_expr ;
+unary_expr      = ( "!" | "-" | "~" | "try" ) unary_expr | postfix_expr ;
 
 postfix_expr    = primary { "." ident | "[" expr "]" | "(" [ args ] ")" | "?" } ;
 

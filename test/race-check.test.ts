@@ -14,7 +14,7 @@ function assertCompileError(src: string, pattern: RegExp) {
   );
 }
 
-test("1. Direct durable var mutation rejected in parallel, race, and | par(...)", () => {
+test("1. Direct durable var mutation rejected in parallel, race, and |> par(...)", () => {
   assertCompileError(
     `
 var hits = 0
@@ -54,7 +54,7 @@ final state done(out)
 var hits = 0
 state s {
   entry {
-    xs = [1, 2, 3] | par(x => try { hits += x; return x })
+    xs = [1, 2, 3] |> par(x => try { hits += x; return x })
     -> done(xs)
   }
 }
@@ -64,7 +64,7 @@ final state done(out)
   );
 });
 
-test("2. Transitive helper fn mutating durable var rejected (1-hop, 2-hop, and bare | par(fn))", () => {
+test("2. Transitive helper fn mutating durable var rejected (1-hop, 2-hop, and bare |> par(fn))", () => {
   assertCompileError(
     `
 var hits = 0
@@ -119,7 +119,7 @@ fn bumpItem(x: int): int {
 }
 state s {
   entry {
-    xs = [1, 2, 3] | par(bumpItem)
+    xs = [1, 2, 3] |> par(bumpItem)
     -> done(xs)
   }
 }
@@ -129,7 +129,7 @@ final state done(out)
   );
 });
 
-test("3. Enclosing handler-local variable mutation rejected in parallel/race/| par", () => {
+test("3. Enclosing handler-local variable mutation rejected in parallel/race/|> par", () => {
   assertCompileError(
     `
 state s {
@@ -304,7 +304,7 @@ r = parallel {
     acc
   }
 }
-ys = [1, 2, 3] | par(x => try {
+ys = [1, 2, 3] |> par(x => try {
   tmp = x * 2
   tmp += base
   tmp

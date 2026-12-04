@@ -231,7 +231,7 @@ return cmd.ok
   }
 });
 
-test("4. Idiomatic `grammar Name : docopt` compiles to typed spec, works with `| parse(Name)` across Safe WASM, Fast WASM & LLVM Native, and emits `verin doc` reference", () => {
+test("4. Idiomatic `grammar Name : docopt` compiles to typed spec, works with `|> parse(Name)` across Safe WASM, Fast WASM & LLVM Native, and emits `verin doc` reference", () => {
   const src = `use os, pty
 
 grammar AuditCli : docopt <<<docopt
@@ -253,7 +253,7 @@ Arguments:
   <dir>  Root directory [default: .]
 docopt>>>
 
-cmd = os.args() | parse(AuditCli)
+cmd = os.args() |> parse(AuditCli)
 action = match cmd.sub {
   "scan"  => "scan:" + cmd.named.dir + ":" + cmd.flags.pattern
   "stats" => "stats:" + cmd.named.dir
@@ -330,7 +330,7 @@ Arguments:
 docopt>>>
 
 fn evalDocopt(): record {
-  cmd = ["stats", "-v", "src"] | parse(AuditCli)
+  cmd = ["stats", "-v", "src"] |> parse(AuditCli)
   return {
     sub: cmd.sub,
     dir: cmd.named.dir,
@@ -378,15 +378,15 @@ docopt>>>
 `;
 
   // 1. Flag typo
-  const c1 = check(parse(baseDocopt + `\ncmd = ["scan"] | parse(AppCli)\nreturn cmd.flags.pattrn\n`));
+  const c1 = check(parse(baseDocopt + `\ncmd = ["scan"] |> parse(AppCli)\nreturn cmd.flags.pattrn\n`));
   assert.ok(c1.diagnostics.some((d) => d.severity === "error" && d.message.includes("Unknown CLI flag 'pattrn'") && d.message.includes("Did you mean 'pattern'?")));
 
   // 2. Positional arg typo
-  const c2 = check(parse(baseDocopt + `\ncmd = ["scan"] | parse(AppCli)\nreturn cmd.named.dirr\n`));
+  const c2 = check(parse(baseDocopt + `\ncmd = ["scan"] |> parse(AppCli)\nreturn cmd.named.dirr\n`));
   assert.ok(c2.diagnostics.some((d) => d.severity === "error" && d.message.includes("Unknown CLI argument 'dirr'") && d.message.includes("Did you mean 'dir'?")));
 
   // 3. Subcommand typo in `match cmd.sub`
-  const c3 = check(parse(baseDocopt + `\ncmd = ["scan"] | parse(AppCli)\nreturn match cmd.sub { "scna" => 1; _ => 0 }\n`));
+  const c3 = check(parse(baseDocopt + `\ncmd = ["scan"] |> parse(AppCli)\nreturn match cmd.sub { "scna" => 1; _ => 0 }\n`));
   assert.ok(c3.diagnostics.some((d) => d.severity === "error" && d.message.includes("Unknown subcommand 'scna'") && d.message.includes("Did you mean 'scan'?")));
 
   // 4. Invalid int default in docopt spec

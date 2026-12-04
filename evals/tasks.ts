@@ -171,11 +171,11 @@ export const EVAL_TASKS: EvalTask[] = [
 policy audit = budget(fuel: 50000), caps(fs: "ro")
 return under audit {
   fs.glob("*.txt")
-    | map(fs.read(.))
-    | where(.lines > 3)
-    | select("path", "lines")
-    | sort(-.lines)
-    | take(2)
+    |> map(fs.read(.))
+    |> where(.lines > 3)
+    |> select("path", "lines")
+    |> sort(-.lines)
+    |> take(2)
 }`,
     goldenTs: `import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -250,8 +250,8 @@ export function run(cwd: string): Array<{ path: string; lines: number }> {
     },
     goldenVerin: `input raw: str
 return data.ndjson(raw)
-  | where(.level == "ERROR")
-  | tally(.service)`,
+  |> where(.level == "ERROR")
+  |> tally(.service)`,
     goldenTs: `export function run(ndjsonText: string): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const line of ndjsonText.split(/\\r?\\n/)) {
@@ -304,7 +304,7 @@ return data.ndjson(raw)
       }
     },
     goldenVerin: `input raw: str
-paid = data.csv(raw) | where(.status == "paid")
+paid = data.csv(raw) |> where(.status == "paid")
 total = 0
 for r in paid { total += int(r.amount) }
 return { count: paid.len, total: total }`,
@@ -378,7 +378,7 @@ return { count: paid.len, total: total }`,
     goldenVerin: `use fs
 policy scan = budget(fuel: 50000), caps(fs: "ro")
 return under scan {
-  files = fs.glob("*.log") | map(fs.read(.))
+  files = fs.glob("*.log") |> map(fs.read(.))
   hits = 0
   for f in files {
     for ln in f.text.split("\\n") {

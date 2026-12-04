@@ -238,7 +238,7 @@ fn testCollections(): record {
   pEmpty = h.heap.pop()
 
   revList = [1, 2, 3, 4].reverse()
-  revPipe = [10, 20, 30] | reverse
+  revPipe = [10, 20, 30] |> reverse
   revEmpty = "".reverse()
   revShort = "verin".reverse()
   revSimd = "0123456789abcdefABCDEFGHIJKLMNOPxyz".reverse()

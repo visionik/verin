@@ -45,9 +45,9 @@ test "audit executes under read-only fs policy" {
 
 return under roAudit {
   fs.glob("**/*.verin")
-    | map(fs.read(.))
-    | map({ path: .path, lines: .lines, bytes: .bytes })
-    | take(10)
+    |> map(fs.read(.))
+    |> map({ path: .path, lines: .lines, bytes: .bytes })
+    |> take(10)
 }
 `,
       },

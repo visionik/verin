@@ -93,18 +93,18 @@ test("3. unified | pipelines with .field subject, WASM where/map/sort/tally loop
     ]
 
     big = items
-      | where(.lines > 100 && .kind == "code")
-      | sort(-.lines)
-      | map({ file: .path, n: .lines })
-      | take(2)
+      |> where(.lines > 100 && .kind == "code")
+      |> sort(-.lines)
+      |> map({ file: .path, n: .lines })
+      |> take(2)
 
-    counts = items | tally(.kind)
+    counts = items |> tally(.kind)
 
     // Shell command piped straight into structured data verbs!
     shell_hits = $\`printf "alpha\\nbeta-xyz\\ngamma\\ndelta-xyz\\n"\`
-      | lines
-      | grep("xyz")
-      | take(5)
+      |> lines
+      |> grep("xyz")
+      |> take(5)
 
     return { big, counts, shell_hits }
   `;
@@ -202,7 +202,7 @@ test("5. capability manifest embedded in .wasm custom section + host capability 
   // Fuel budget enforcement in WASM loop!
   const loopSrc = `
     xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    return xs | map(. + 1)
+    return xs |> map(. + 1)
   `;
   const loopWasm = compile(loopSrc).wasm;
   assert.throws(() => initMachine(loopWasm, {}, { fuelLimit: 5 }), /Fuel budget exceeded/);

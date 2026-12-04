@@ -45,7 +45,7 @@ var items = []
 var discount = 0
 
 view count: int = items.len
-view subtotal: int = items | sum("price")
+view subtotal: int = items |> sum("price")
 view total: int = subtotal - discount
 
 invariant total >= 0
@@ -241,7 +241,7 @@ fn format_response(status: str, body: str): str {
     HTTP/1.1 \${status}
     Content-Type: text/plain
     Content-Length: \${body.byteLen}
-  http>>> | crlf(body)
+  http>>> |> crlf(body)
 }
 
 var last_path = ""
@@ -249,7 +249,7 @@ var last_response = ""
 
 state ready {
   on recv(raw: str) {
-    parsed = raw | parse.prefix(HttpLine)
+    parsed = raw |> parse.prefix(HttpLine)
     if !parsed.ok {
       last_response = format_response("400 Bad Request", "invalid request line")
       -> closed
@@ -310,15 +310,15 @@ var report = null
 
 state analyze {
   under safeRead {
-    rows = fs.read("logs.json")?.text | json
+    rows = fs.read("logs.json")?.text |> json
     limit = safe_limit("2")
     top = rows
-      | where(.ms >= 100)
-      | sort(-.ms)
-      | take(limit)
-      | select("service", "ms")
-    total_ms = top | sum("ms")
-    report = { slowest: top, total_ms: total_ms, counts: rows | tally("service") }
+      |> where(.ms >= 100)
+      |> sort(-.ms)
+      |> take(limit)
+      |> select("service", "ms")
+    total_ms = top |> sum("ms")
+    report = { slowest: top, total_ms: total_ms, counts: rows |> tally("service") }
   }
   -> done(report)
 }
