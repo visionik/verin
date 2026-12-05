@@ -90,6 +90,7 @@ export function isExprNumericWith(
   subjectIsNumeric = false,
   simdEnv?: ReadonlyMap<string, string>,
   fnRetSimd?: ReadonlyMap<string, string>,
+  resolvePropNumeric?: (e: Expr) => "num" | "num_array" | null,
 ): boolean {
   if (simdEnv && fnRetSimd && isSimdScalarResultExpr(expr, simdEnv, fnRetSimd) === "num") {
     return true;
@@ -108,19 +109,20 @@ export function isExprNumericWith(
       if (expr.op === "-" || expr.op === "*" || expr.op === "/" || expr.op === "%") return true;
       if (expr.op === "+") {
         return (
-          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd) &&
-          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd)
+          isExprNumericWith(expr.left, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd, resolvePropNumeric) &&
+          isExprNumericWith(expr.right, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd, resolvePropNumeric)
         );
       }
       return false;
     case "ternary":
       return (
-        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd) &&
-        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd)
+        isExprNumericWith(expr.thenExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd, resolvePropNumeric) &&
+        isExprNumericWith(expr.elseExpr, numericNames, numericFnNames, enumNames, numericArrayNames, subjectIsNumeric, simdEnv, fnRetSimd, resolvePropNumeric)
       );
     case "prop":
       if (expr.prop === "len" || expr.prop === "byteLen" || expr.prop === "pos") return true;
       if (enumNames && expr.object.kind === "ident" && enumNames.has(expr.object.name)) return true;
+      if (resolvePropNumeric && resolvePropNumeric(expr) === "num") return true;
       return false;
     case "index":
       if (expr.index.kind !== "range") {
@@ -133,6 +135,7 @@ export function isExprNumericWith(
             numericArrayNames.has(`${expr.object.object.name}.${expr.object.prop}`)
           ) return true;
         }
+        if (resolvePropNumeric && expr.object.kind === "prop" && resolvePropNumeric(expr.object) === "num_array") return true;
       }
       return false;
     case "call":
@@ -498,6 +501,7 @@ export function inferBlockLocalTypes(
   simdEnv?: ReadonlyMap<string, string>,
   fnRetSimd?: ReadonlyMap<string, string>,
   ignoreDurables = false,
+  resolvePropNumeric?: (e: Expr) => "num" | "num_array" | null,
 ): Map<string, "f64" | "val"> {
   const paramSet = new Set(paramNames);
   const durable = new Set<string>();
@@ -673,7 +677,7 @@ export function inferBlockLocalTypes(
     changed = false;
     for (const [name, exprs] of assigned) {
       if (!numSet.has(name)) continue;
-      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames, ir.enumNames, numericArrayNames, false, simdEnv, fnRetSimd))) {
+      if (exprs.length === 0 || !exprs.every((ex) => isExprNumericWith(ex, numSet, ir.numericFnNames, ir.enumNames, numericArrayNames, false, simdEnv, fnRetSimd, resolvePropNumeric))) {
         numSet.delete(name);
         changed = true;
       }

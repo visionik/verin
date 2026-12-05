@@ -646,6 +646,9 @@ static inline void verin_freeze_builder(VerinVal v) {
   if (verin_is_str(v)) {
     VerinStr* s = verin_as_str(v);
     if (__builtin_expect((s->flags & VERIN_STR_BUILDER) != 0, 0)) s->rc++;
+  } else if (__builtin_expect(verin_is_struct_v(v), 0)) {
+    VerinStruct* st = verin_as_struct(v);
+    if ((st->flags & VERIN_STR_ARENA) != 0 && st->rc == 1) st->rc = 2;
   }
 }
 
@@ -2470,6 +2473,9 @@ VerinVal verin_list_append_local(VerinRtHeader* h, VerinVal lv, VerinVal item) {
         } else if (__builtin_expect(verin_is_rec_v(item), 0)) {
           VerinRec* ir = verin_as_rec(item);
           if (ir->flags & VERIN_STR_ARENA) ir->rc++;
+        } else if (__builtin_expect(verin_is_struct_v(item), 0)) {
+          VerinStruct* is = verin_as_struct(item);
+          if ((is->flags & VERIN_STR_ARENA) != 0 && is->rc == 1) is->rc = 2;
         }
       }
       return lv;
@@ -3780,7 +3786,12 @@ VerinVal verin_struct_clone(VerinRtHeader* h, VerinVal sv) {
   dst->rc = 1;
   dst->flags = VERIN_STR_ARENA;
   dst->desc = desc;
-  if (desc->nfields > 0) memcpy(dst->fields, src->fields, sizeof(VerinVal) * (size_t)desc->nfields);
+  if (desc->nfields > 0) {
+    memcpy(dst->fields, src->fields, sizeof(VerinVal) * (size_t)desc->nfields);
+    for (uint32_t i = 0; i < desc->nfields; i++) {
+      verin_freeze_builder(src->fields[i]);
+    }
+  }
   return verin_tag_ptr(VERIN_TAG_STRUCT, dst);
 }
 

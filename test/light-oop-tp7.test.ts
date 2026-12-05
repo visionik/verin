@@ -937,3 +937,61 @@ return apply.discount(item.price, 5)
   assert.equal(doctests[0]!.source, "return 40 + 2");
   assertAllThreeEqual(docUnit, 40);
 });
+
+test("12. CoW struct self-update aliasing soundness & struct typed-array fields (3-engine parity)", () => {
+  const src = `
+struct Boxed {
+  x: int
+  y: int
+  nums: u32[]
+  bytes: u8[]
+}
+
+fn idBox(b: Boxed): Boxed {
+  return b
+}
+
+fn mutBoth(var a: Boxed, b: Boxed): int {
+  a.x = 77
+  return b.x * 1000 + a.x
+}
+
+fn bump(var self: Boxed, v: int) {
+  self.x = self.x + v
+  self.nums.push(v)
+  self.bytes.push(v & 255)
+}
+
+a = Boxed { x: 1, y: 2, nums: u32[4], bytes: u8[2] }
+a.nums[0] = 10
+a.nums[1] = 20
+a.bytes[0] = 7
+a.bytes[1] = 9
+// Unaliased in-place self-updates
+bump(a, 5)
+bump(a, 6)
+// Copy aliasing: mutating a MUST NOT mutate b!
+b = a
+a.x = 99
+// Atomic multi-field swap via spread update
+a = { ...a, x: a.y, y: a.x }
+// Returning param via idBox MUST NOT allow caller mutation to corrupt c!
+c = idBox(a)
+a.x = 500
+// Passing same struct to mutptr + by-value arg MUST NOT alias!
+aliasedRes = mutBoth(a, a)
+sum = a.nums[0] + a.nums[1] + a.nums[4] + a.nums[5] + a.bytes[0] + a.bytes[1] + a.bytes[2] + a.bytes[3]
+return b.x + c.x * 100 + a.y * 10000 + aliasedRes + sum + a.nums.len * 10
+`;
+  // Trace expected:
+  // after bump(a,5), bump(a,6): a.x = 12, a.y = 2, nums=[10,20,0,0,5,6] (len=6), bytes=[7,9,5,6]
+  // b = a => b.x = 12
+  // a.x = 99 => a={99, 2}
+  // swap => a={2, 99}
+  // c = idBox(a) => c.x = 2
+  // a.x = 500 => a={500, 99}
+  // mutBoth(a, a): b.x=500, a.x=77 => aliasedRes = 500077
+  // sum = 10 + 20 + 5 + 6 + 7 + 9 + 5 + 6 = 68
+  // total = 12 + 2*100 + 99*10000 + 500077 + 68 + 60 = 12 + 200 + 990000 + 500077 + 128 = 1490417
+  assertAllThreeEqual(src, 1490417);
+});
