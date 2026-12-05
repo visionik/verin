@@ -2229,3 +2229,202 @@ export function formatIrSummary(ir: IrModule): string {
   lines.push(`Functions (${ir.fns.length}): ${ir.fns.map((f) => `${f.name}(${f.params.length})`).join(", ")}`);
   return lines.join("\n");
 }
+
+export function walkPatternBindings(p: MatchPattern, onBinding: (name: string) => void): void {
+  switch (p.kind) {
+    case "binding":
+      onBinding(p.name);
+      break;
+    case "enum_variant":
+      if (p.args) for (const a of p.args) walkPatternBindings(a, onBinding);
+      break;
+    case "record":
+      for (const f of p.fields) walkPatternBindings(f.pattern, onBinding);
+      break;
+    case "list":
+      for (const it of p.items) walkPatternBindings(it, onBinding);
+      if (p.rest) onBinding(p.rest);
+      break;
+    case "or":
+      for (const sub of p.patterns) walkPatternBindings(sub, onBinding);
+      break;
+    default:
+      break;
+  }
+}
+
+export function walkExprTree(
+  e: Expr | undefined,
+  onStmt: (s: Stmt) => void,
+  onExpr?: (e: Expr) => void,
+  onBinding?: (name: string) => void,
+): void {
+  if (!e) return;
+  if (onExpr) onExpr(e);
+  switch (e.kind) {
+    case "match":
+      walkExprTree(e.subject, onStmt, onExpr, onBinding);
+      for (const arm of e.arms) {
+        if (onBinding) walkPatternBindings(arm.pattern, onBinding);
+        if (arm.guard) walkExprTree(arm.guard, onStmt, onExpr, onBinding);
+        walkStmtTree(arm.body, onStmt, onExpr, onBinding);
+      }
+      break;
+    case "cd":
+      walkExprTree(e.dir, onStmt, onExpr, onBinding);
+      walkStmtTree(e.body, onStmt, onExpr, onBinding);
+      break;
+    case "transact":
+    case "with_ctx":
+    case "try_block":
+      walkStmtTree(e.body, onStmt, onExpr, onBinding);
+      break;
+    case "within":
+      for (const b of e.budget) walkExprTree(b.value, onStmt, onExpr, onBinding);
+      walkStmtTree(e.body, onStmt, onExpr, onBinding);
+      break;
+    case "concurrent_expr":
+      for (const br of e.branches) walkExprTree(br.expr, onStmt, onExpr, onBinding);
+      break;
+    case "call":
+      walkExprTree(e.callee, onStmt, onExpr, onBinding);
+      for (const a of e.args) walkExprTree(a, onStmt, onExpr, onBinding);
+      for (const na of e.namedArgs) walkExprTree(na.value, onStmt, onExpr, onBinding);
+      break;
+    case "binary":
+      walkExprTree(e.left, onStmt, onExpr, onBinding);
+      walkExprTree(e.right, onStmt, onExpr, onBinding);
+      break;
+    case "unary":
+    case "spread":
+    case "try":
+    case "try_propagate":
+      walkExprTree(e.expr, onStmt, onExpr, onBinding);
+      break;
+    case "ternary":
+      walkExprTree(e.cond, onStmt, onExpr, onBinding);
+      walkExprTree(e.thenExpr, onStmt, onExpr, onBinding);
+      walkExprTree(e.elseExpr, onStmt, onExpr, onBinding);
+      break;
+    case "prop":
+      walkExprTree(e.object, onStmt, onExpr, onBinding);
+      break;
+    case "index":
+      walkExprTree(e.object, onStmt, onExpr, onBinding);
+      walkExprTree(e.index, onStmt, onExpr, onBinding);
+      break;
+    case "range":
+      walkExprTree(e.start, onStmt, onExpr, onBinding);
+      walkExprTree(e.end, onStmt, onExpr, onBinding);
+      break;
+    case "list":
+      for (const it of e.items) walkExprTree(it, onStmt, onExpr, onBinding);
+      break;
+    case "record":
+    case "struct_lit":
+      for (const en of e.entries) walkExprTree(en.value, onStmt, onExpr, onBinding);
+      break;
+    case "struct_with":
+      walkExprTree(e.base, onStmt, onExpr, onBinding);
+      for (const en of e.entries) walkExprTree(en.value, onStmt, onExpr, onBinding);
+      break;
+    case "typed_array":
+      if (e.sizeExpr) walkExprTree(e.sizeExpr, onStmt, onExpr, onBinding);
+      if (e.fillExpr) walkExprTree(e.fillExpr, onStmt, onExpr, onBinding);
+      if (e.capExpr) walkExprTree(e.capExpr, onStmt, onExpr, onBinding);
+      break;
+    case "string":
+    case "shell":
+      for (const p of e.parts) if (p.kind === "expr") walkExprTree(p.expr, onStmt, onExpr, onBinding);
+      break;
+    case "pipe":
+      walkExprTree(e.left, onStmt, onExpr, onBinding);
+      if (e.stage.kind === "lambda") walkExprTree(e.stage.body, onStmt, onExpr, onBinding);
+      else if (e.stage.kind === "verb") {
+        for (const a of e.stage.args) walkExprTree(a, onStmt, onExpr, onBinding);
+        for (const na of e.stage.namedArgs) walkExprTree(na.value, onStmt, onExpr, onBinding);
+      }
+      break;
+    case "lambda":
+      walkExprTree(e.body, onStmt, onExpr, onBinding);
+      break;
+    case "quantifier":
+      walkExprTree(e.domain, onStmt, onExpr, onBinding);
+      walkExprTree(e.body, onStmt, onExpr, onBinding);
+      break;
+    case "start":
+      if (e.inputs) walkExprTree(e.inputs, onStmt, onExpr, onBinding);
+      if (e.withOpts) for (const o of e.withOpts) walkExprTree(o.value, onStmt, onExpr, onBinding);
+      break;
+    default:
+      break;
+  }
+}
+
+export function walkStmtTree(
+  stmts: Stmt[],
+  onStmt: (s: Stmt) => void,
+  onExpr?: (e: Expr) => void,
+  onBinding?: (name: string) => void,
+): void {
+  for (const s of stmts) {
+    onStmt(s);
+    switch (s.kind) {
+      case "assign":
+        walkExprTree(s.value, onStmt, onExpr, onBinding);
+        break;
+      case "index_assign":
+        walkExprTree(s.target, onStmt, onExpr, onBinding);
+        walkExprTree(s.index, onStmt, onExpr, onBinding);
+        walkExprTree(s.value, onStmt, onExpr, onBinding);
+        break;
+      case "var":
+        if (s.decl.init) walkExprTree(s.decl.init, onStmt, onExpr, onBinding);
+        break;
+      case "expr":
+        walkExprTree(s.expr, onStmt, onExpr, onBinding);
+        break;
+      case "return":
+        if (s.value) walkExprTree(s.value, onStmt, onExpr, onBinding);
+        break;
+      case "if":
+        walkExprTree(s.cond, onStmt, onExpr, onBinding);
+        walkStmtTree(s.thenBranch, onStmt, onExpr, onBinding);
+        walkStmtTree(s.elseBranch, onStmt, onExpr, onBinding);
+        break;
+      case "for":
+        walkExprTree(s.iterable, onStmt, onExpr, onBinding);
+        walkStmtTree(s.body, onStmt, onExpr, onBinding);
+        break;
+      case "repeat":
+        if (s.until) walkExprTree(s.until, onStmt, onExpr, onBinding);
+        if (s.max) walkExprTree(s.max, onStmt, onExpr, onBinding);
+        if (s.args) for (const a of s.args) walkExprTree(a, onStmt, onExpr, onBinding);
+        if (s.body) walkStmtTree(s.body, onStmt, onExpr, onBinding);
+        if (s.fallbackBlock) walkStmtTree(s.fallbackBlock, onStmt, onExpr, onBinding);
+        break;
+      case "defer":
+      case "simulate":
+      case "gpu_batch":
+        walkStmtTree(s.body, onStmt, onExpr, onBinding);
+        break;
+      case "with_scope":
+        walkExprTree(s.target, onStmt, onExpr, onBinding);
+        walkStmtTree(s.body, onStmt, onExpr, onBinding);
+        break;
+      case "until":
+      case "assert":
+        walkExprTree(s.cond, onStmt, onExpr, onBinding);
+        break;
+      case "emit":
+      case "raise":
+        for (const a of s.args) walkExprTree(a, onStmt, onExpr, onBinding);
+        break;
+      case "rollback":
+        if (s.reason) walkExprTree(s.reason, onStmt, onExpr, onBinding);
+        break;
+      default:
+        break;
+    }
+  }
+}

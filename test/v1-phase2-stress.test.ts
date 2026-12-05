@@ -605,3 +605,95 @@ return runAll()
     bSum2: 42,
   });
 });
+
+test("stress 9 (#51): locals & params reassigned inside match arms must not be falsely hoisted", () => {
+  const src = `
+fn strLenHelper(s: str): i32 {
+  return len(s)
+}
+
+fn pickAndCheck(src: str): str {
+  k = src.slice(0, 5)
+  out = ""
+  match k {
+    "realm" => { out = "R_val" }
+    "service" => { out = "S_val" }
+    "scope" => { out = "C_val" }
+    _ => {}
+  }
+  if out == "" { return "EMPTY" }
+  return out + ":" + str(len(out)) + ":" + str(strLenHelper(out)) + ":" + (out.starts("R_") ? "1" : "0")
+}
+
+fn mutateParamInMatch(s: str, tag: str): i32 {
+  match tag {
+    "a" => { s = "override_longer" }
+    "b" => { s = "bb" }
+    "c" => { s = "ccc" }
+    _ => {}
+  }
+  return len(s) + strLenHelper(s)
+}
+
+fn mutateListInMatch(tag: str): i32 {
+  xs = [1, 2, 3]
+  match tag {
+    "a" => { xs = [10, 20] }
+    "b" => { xs = [99] }
+    "c" => { xs = [4, 5, 6, 7] }
+    _ => {}
+  }
+  return xs[0] + len(xs)
+}
+
+fn parseChallenge(hdr: str): str {
+  n = len(hdr)
+  i = 0
+  realm = ""
+  service = ""
+  scope = ""
+  while i < n max 200 {
+    while i < n && (hdr.byte(i) == 32 || hdr.byte(i) == 44) max 200 { i += 1 }
+    ks = i
+    while i < n && hdr.byte(i) != 61 max 200 { i += 1 }
+    if i >= n { break }
+    k = hdr.slice(ks, i)
+    i += 1
+    if i < n && hdr.byte(i) == 34 { i += 1 }
+    vs = i
+    while i < n && hdr.byte(i) != 34 max 200 { i += 1 }
+    v = hdr.slice(vs, i)
+    if i < n && hdr.byte(i) == 34 { i += 1 }
+    match k {
+      "realm" => { realm = v }
+      "service" => { service = v }
+      "scope" => { scope = v }
+      _ => {}
+    }
+  }
+  if realm == "" || service == "" || scope == "" { return "MISSING" }
+  return realm + "|" + service + "|" + scope + "|" + str(len(realm))
+}
+
+return {
+  r1: pickAndCheck("realm=https://auth.example.com"),
+  r2: pickAndCheck("scope=repo:pull"),
+  r3: pickAndCheck("other=123"),
+  p1: mutateParamInMatch("x", "a"),
+  p2: mutateParamInMatch("x", "z"),
+  l1: mutateListInMatch("a"),
+  l2: mutateListInMatch("z"),
+  ch: parseChallenge("realm=\\"https://auth.io\\",service=\\"reg.io\\",scope=\\"repo:pull\\""),
+}
+`;
+  assertAllThreeEqual(src, {
+    r1: "R_val:5:5:1",
+    r2: "C_val:5:5:0",
+    r3: "EMPTY",
+    p1: 30,
+    p2: 2,
+    l1: 12,
+    l2: 4,
+    ch: "https://auth.io|reg.io|repo:pull|15",
+  });
+});

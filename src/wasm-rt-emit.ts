@@ -8,7 +8,7 @@
  */
 import type { Expr, FnDecl, MatchArm, MatchPattern, PipeStage, Stmt, ViewDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { buildIr, collectFullOverwriteU8Locals, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { buildIr, collectFullOverwriteU8Locals, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, walkStmtTree, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultWasmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates, type CompileTarget } from "./target.ts";
 import type { ExecutionMode, FuelMeteringMode } from "./wasm-emit.ts";
 import { collectEventArities, collectExposedBuffers, type WasmRtBuildResult, type WasmRtModuleMeta } from "./wasm-rt.ts";
@@ -2097,9 +2097,23 @@ class WasmFnEmitter {
     const assignCounts = new Map<string, number>();
     const mutRefPassed = new Set<string>();
     const soaNames = new Set<string>();
-    const scanMetaE = (e: Expr) => {
-      if (e.kind === "call") {
-        if (e.callee.kind === "ident") {
+    const bytesLitMutated = new Set<string>();
+    walkStmtTree(
+      stmts,
+      (s) => {
+        if (s.kind === "assign") {
+          assignedNames.add(s.name);
+          assignCounts.set(s.name, (assignCounts.get(s.name) ?? 0) + 1);
+          if (s.value.kind === "typed_array" && s.value.soa) soaNames.add(s.name);
+        } else if (s.kind === "index_assign" && s.target.kind === "ident") {
+          bytesLitMutated.add(s.target.name);
+        } else if (s.kind === "for") {
+          assignedNames.add(s.iterVar);
+          assignCounts.set(s.iterVar, (assignCounts.get(s.iterVar) ?? 0) + 1);
+        }
+      },
+      (e) => {
+        if (e.kind === "call" && e.callee.kind === "ident") {
           const fn = this.userFns.get(e.callee.name);
           if (fn) {
             for (let ai = 0; ai < e.args.length; ai++) {
@@ -2109,48 +2123,12 @@ class WasmFnEmitter {
             }
           }
         }
-        scanMetaE(e.callee);
-        for (const a of e.args) scanMetaE(a);
-        for (const na of e.namedArgs) scanMetaE(na.value);
-      } else if (e.kind === "binary") { scanMetaE(e.left); scanMetaE(e.right); }
-      else if (e.kind === "unary" || e.kind === "spread" || e.kind === "try" || e.kind === "try_propagate") { scanMetaE(e.expr); }
-      else if (e.kind === "ternary") { scanMetaE(e.cond); scanMetaE(e.thenExpr); scanMetaE(e.elseExpr); }
-      else if (e.kind === "prop") { scanMetaE(e.object); }
-      else if (e.kind === "index") { scanMetaE(e.object); if (e.index.kind !== "range") scanMetaE(e.index); }
-      else if (e.kind === "list") { for (const it of e.items) scanMetaE(it); }
-      else if (e.kind === "record") { for (const en of e.entries) scanMetaE(en.value); }
-    };
-    const scanMetaS = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") {
-          assignedNames.add(s.name);
-          assignCounts.set(s.name, (assignCounts.get(s.name) ?? 0) + 1);
-          if (s.value.kind === "typed_array" && s.value.soa) soaNames.add(s.name);
-          scanMetaE(s.value);
-        } else if (s.kind === "expr") {
-          scanMetaE(s.expr);
-        } else if (s.kind === "return" && s.value) {
-          scanMetaE(s.value);
-        } else if (s.kind === "if") {
-          scanMetaE(s.cond); scanMetaS(s.thenBranch); scanMetaS(s.elseBranch);
-        } else if (s.kind === "for") {
-          assignedNames.add(s.iterVar);
-          assignCounts.set(s.iterVar, (assignCounts.get(s.iterVar) ?? 0) + 1);
-          scanMetaE(s.iterable); scanMetaS(s.body);
-        } else if (s.kind === "while") {
-          scanMetaE(s.cond); scanMetaS(s.body);
-        } else if (s.kind === "match_stmt") {
-          scanMetaE(s.subject);
-          for (const arm of s.arms) { if (arm.guard) scanMetaE(arm.guard); scanMetaS(arm.body); }
-        } else if (s.kind === "repeat") {
-          if (s.body) scanMetaS(s.body);
-          if (s.fallbackBlock) scanMetaS(s.fallbackBlock);
-        } else if (s.kind === "defer") {
-          scanMetaS(s.body);
-        }
-      }
-    };
-    scanMetaS(stmts);
+      },
+      (name) => {
+        assignedNames.add(name);
+        assignCounts.set(name, (assignCounts.get(name) ?? 0) + 1);
+      },
+    );
 
     // Cycle 62: Scan SIMD buffer usage & prove non-resizing so bytes/T[] params & single-assign locals hoist dp+len once!
     const simdBufUsed = new Set<string>();
@@ -2406,48 +2384,34 @@ class WasmFnEmitter {
       }
     }
 
-    // Detect typed arrays & cursors assigned in stmts
-    const scanTyped = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") {
-          if (s.value.kind === "typed_array" && s.value.soa && this.structs.has(s.value.elemType)) {
-            this.localSoaType.set(s.name, s.value.elemType);
-          } else if (s.value.kind === "typed_array" && !s.value.soa && SCALAR_NUM_TYPES.has(s.value.elemType)) {
-            this.localNumArrays.set(s.name, s.value.elemType);
-          } else if (s.value.kind === "bytes_lit") {
-            this.localNumArrays.set(s.name, "u8");
-          } else if (
-            s.value.kind === "call" &&
-            ((s.value.callee.kind === "ident" && s.value.callee.name === "bytes") ||
-              (s.value.callee.kind === "prop" && s.value.callee.prop === "bytes" && s.value.args.length === 0))
-          ) {
-            this.localNumArrays.set(s.name, "u8");
-          } else if (s.value.kind === "call" && s.value.callee.kind === "ident" && s.value.callee.name === "Cursor") {
-            this.localCursors.add(s.name);
+    // Detect typed arrays, cursors, and single-assign hoisted local buffers in one walk (#51)
+    walkStmtTree(stmts, (s) => {
+      if (s.kind === "assign") {
+        if (s.value.kind === "typed_array" && s.value.soa && this.structs.has(s.value.elemType)) {
+          this.localSoaType.set(s.name, s.value.elemType);
+        } else if (s.value.kind === "typed_array" && !s.value.soa && SCALAR_NUM_TYPES.has(s.value.elemType)) {
+          this.localNumArrays.set(s.name, s.value.elemType);
+        } else if (s.value.kind === "bytes_lit") {
+          this.localNumArrays.set(s.name, "u8");
+        } else if (
+          s.value.kind === "call" &&
+          ((s.value.callee.kind === "ident" && s.value.callee.name === "bytes") ||
+            (s.value.callee.kind === "prop" && s.value.callee.prop === "bytes" && s.value.args.length === 0))
+        ) {
+          this.localNumArrays.set(s.name, "u8");
+        } else if (s.value.kind === "call" && s.value.callee.kind === "ident" && s.value.callee.name === "Cursor") {
+          this.localCursors.add(s.name);
+        } else {
+          const soaIn = this.resolveSoaExprType(s.value);
+          if (soaIn) {
+            this.localSoaType.set(s.name, soaIn);
           } else {
-            const soaIn = this.resolveSoaExprType(s.value);
-            if (soaIn) {
-              this.localSoaType.set(s.name, soaIn);
-            } else {
-              const ann = s.typeName?.replace(/\?$/, "").trim();
-              const stName = (ann && this.structs.has(ann)) ? ann : this.inferStructType(s.value);
-              if (stName) this.localStructType.set(s.name, stName);
-            }
+            const ann = s.typeName?.replace(/\?$/, "").trim();
+            const stName = (ann && this.structs.has(ann)) ? ann : this.inferStructType(s.value);
+            if (stName) this.localStructType.set(s.name, stName);
           }
-        } else if (s.kind === "if") {
-          scanTyped(s.thenBranch);
-          scanTyped(s.elseBranch);
-        } else if (s.kind === "for" || s.kind === "while") {
-          scanTyped(s.body);
         }
-      }
-    };
-    scanTyped(stmts);
-    // Cycle 62: Allocate hoisted (dpSlot, lenSlot) for single-assign non-resizing local typed buffers used in SIMD ops!
-    const scanHoistLocals = (ss: Stmt[]) => {
-      for (const s of ss) {
         if (
-          s.kind === "assign" &&
           s.op === "=" &&
           !paramNameSet.has(s.name) &&
           !this.isDurableField(s.name) &&
@@ -2468,30 +2432,9 @@ class WasmFnEmitter {
             this.hoistedTbufs.set(s.name, { dpSlot: this.allocLocal(I32), lenSlot: this.allocLocal(I32) });
             this.hoistedLocalTbufInit.add(s.name);
           }
-        } else if (s.kind === "if") {
-          scanHoistLocals(s.thenBranch);
-          scanHoistLocals(s.elseBranch);
-        } else if (s.kind === "for" || s.kind === "while") {
-          scanHoistLocals(s.body);
-        } else if (s.kind === "repeat") {
-          if (s.body) scanHoistLocals(s.body);
-          if (s.fallbackBlock) scanHoistLocals(s.fallbackBlock);
-        } else if (s.kind === "match_stmt") {
-          for (const arm of s.arms) scanHoistLocals(arm.body);
         }
       }
-    };
-    scanHoistLocals(stmts);
-    const bytesLitMutated = new Set<string>();
-    const scanBlitMut = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "index_assign" && s.target.kind === "ident") bytesLitMutated.add(s.target.name);
-        else if (s.kind === "if") { scanBlitMut(s.thenBranch); scanBlitMut(s.elseBranch); }
-        else if (s.kind === "for" || s.kind === "while") scanBlitMut(s.body);
-        else if (s.kind === "repeat" && s.body) scanBlitMut(s.body);
-      }
-    };
-    scanBlitMut(stmts);
+    });
     for (const s of stmts) {
       if (
         s.kind === "assign" &&
@@ -9723,31 +9666,25 @@ export function emitWasmRt(checked: CheckedProgram, options: EmitWasmRtOptions =
   }
   const fnBodyReassigned = (body: Stmt[]): Set<string> => {
     const out = new Set<string>();
-    const scanE = (e: Expr) => {
-      if (e.kind === "call") {
-        if (e.callee.kind === "ident") {
+    walkStmtTree(
+      body,
+      (s) => {
+        if (s.kind === "assign") out.add(s.name);
+        else if (s.kind === "for") out.add(s.iterVar);
+      },
+      (e) => {
+        if (e.kind === "call" && e.callee.kind === "ident") {
           const mp = fnMutParamIndices.get(e.callee.name);
-          if (mp) for (const idx of mp) { const a = e.args[idx]; if (a && a.kind === "ident") out.add(a.name); }
+          if (mp) {
+            for (const idx of mp) {
+              const a = e.args[idx];
+              if (a && a.kind === "ident") out.add(a.name);
+            }
+          }
         }
-        scanE(e.callee); for (const a of e.args) scanE(a); for (const na of e.namedArgs) scanE(na.value);
-      } else if (e.kind === "binary") { scanE(e.left); scanE(e.right); }
-      else if (e.kind === "unary" || e.kind === "spread" || e.kind === "try" || e.kind === "try_propagate") { scanE(e.expr); }
-      else if (e.kind === "ternary") { scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); }
-      else if (e.kind === "prop") { scanE(e.object); }
-      else if (e.kind === "index") { scanE(e.object); if (e.index.kind !== "range") scanE(e.index); }
-      else if (e.kind === "list") { for (const it of e.items) scanE(it); }
-      else if (e.kind === "record") { for (const en of e.entries) scanE(en.value); }
-    };
-    const scanS = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") { out.add(s.name); scanE(s.value); }
-        else if (s.kind === "expr") scanE(s.expr);
-        else if (s.kind === "return" && s.value) scanE(s.value);
-        else if (s.kind === "if") { scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch); }
-        else if (s.kind === "for") { out.add(s.iterVar); scanE(s.iterable); scanS(s.body); }
-      }
-    };
-    scanS(body);
+      },
+      (name) => out.add(name),
+    );
     return out;
   };
   const fnReturnsCleanInt = (body: Stmt[]): boolean => {

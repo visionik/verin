@@ -1,6 +1,6 @@
 import type { EnumDecl, Expr, MatchArm, MatchPattern, Stmt, StructDecl } from "./ast.ts";
 import type { CheckedProgram } from "./checker.ts";
-import { buildIr, collectFullOverwriteU8Locals, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, type IrFieldSlot, type IrModule } from "./ir.ts";
+import { buildIr, collectFullOverwriteU8Locals, collectNonEscapingOwnedU8Locals, collectReadOnlyBytesViewLocals, inferBlockLocalTypes, isExprNumericWith, walkStmtTree, type IrFieldSlot, type IrModule } from "./ir.ts";
 import { defaultLlvmTarget, lowerTargetMatchesInProgram, lowerTargetMatchesInStates } from "./target.ts";
 import { emitWatToLlvm, parseAndValidateWat } from "./wat.ts";
 import { BIN_OP_CODES, UN_OP_CODES, type EmitWasmOptions } from "./wasm-emit.ts";
@@ -1531,16 +1531,51 @@ class LlvmFnBuilder {
     const blParamNames = new Set(paramRegs.map((p) => p.name));
     const bytesLitAssignCount = new Map<string, number>();
     const bytesLitMutated = new Set<string>();
-    const countAssignsForBytesLit = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") bytesLitAssignCount.set(s.name, (bytesLitAssignCount.get(s.name) ?? 0) + 1);
-        else if (s.kind === "index_assign" && s.target.kind === "ident") bytesLitMutated.add(s.target.name);
-        else if (s.kind === "if") { countAssignsForBytesLit(s.thenBranch); countAssignsForBytesLit(s.elseBranch); }
-        else if (s.kind === "for" || s.kind === "while") countAssignsForBytesLit(s.body);
-        else if (s.kind === "repeat" && s.body) countAssignsForBytesLit(s.body);
+    const assignedNames = new Set<string>();
+    const assignCounts = new Map<string, number>();
+    const mutRefPassedAll = new Set<string>();
+    const preSoaTypes = new Map<string, string>();
+    for (const p of paramRegs) {
+      if (p.typeName?.startsWith("soa ")) {
+        const sb = p.typeName.slice(4).replace(/\[\]\??$/, "").trim();
+        if (this.structDecls.has(sb)) preSoaTypes.set(p.name, sb);
       }
-    };
-    countAssignsForBytesLit(stmts);
+    }
+    // Single merged recursive pass over all statements and block expressions (including match arms, repeat/while, defer, try/transact, etc., #51).
+    walkStmtTree(
+      stmts,
+      (s) => {
+        if (s.kind === "assign") {
+          bytesLitAssignCount.set(s.name, (bytesLitAssignCount.get(s.name) ?? 0) + 1);
+          assignedNames.add(s.name);
+          assignCounts.set(s.name, (assignCounts.get(s.name) ?? 0) + 1);
+          if (s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
+            preSoaTypes.set(s.name, s.value.elemType);
+          }
+        } else if (s.kind === "index_assign" && s.target.kind === "ident") {
+          bytesLitMutated.add(s.target.name);
+        } else if (s.kind === "for") {
+          assignedNames.add(s.iterVar);
+          assignCounts.set(s.iterVar, (assignCounts.get(s.iterVar) ?? 0) + 1);
+        }
+      },
+      (e) => {
+        if (e.kind === "call" && e.callee.kind === "ident") {
+          const abi = this.userFnAbis.get(e.callee.name);
+          if (abi) {
+            for (let ai = 0; ai < e.args.length; ai++) {
+              if (abi.paramAbis[ai] === "mutptr" && e.args[ai].kind === "ident") {
+                mutRefPassedAll.add((e.args[ai] as Extract<Expr, { kind: "ident" }>).name);
+              }
+            }
+          }
+        }
+      },
+      (name) => {
+        assignedNames.add(name);
+        assignCounts.set(name, (assignCounts.get(name) ?? 0) + 1);
+      },
+    );
     for (const s of stmts) {
       if (
         s.kind === "assign" &&
@@ -1553,80 +1588,11 @@ class LlvmFnBuilder {
         this.localBytesLits.set(s.name, { sym: info.sym, byteLen: info.byteLen });
       }
     }
-    const assignedNames = new Set<string>();
-    const assignCounts = new Map<string, number>();
-    const scanAssigned = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") {
-          assignedNames.add(s.name);
-          assignCounts.set(s.name, (assignCounts.get(s.name) ?? 0) + 1);
-        } else if (s.kind === "if") {
-          scanAssigned(s.thenBranch);
-          scanAssigned(s.elseBranch);
-        } else if (s.kind === "for") {
-          assignedNames.add(s.iterVar);
-          assignCounts.set(s.iterVar, (assignCounts.get(s.iterVar) ?? 0) + 1);
-          scanAssigned(s.body);
-        }
-      }
-    };
-    scanAssigned(stmts);
-    const mutRefPassedAll = new Set<string>();
-    const scanMutRefAllE = (e: Expr) => {
-      if (e.kind === "call") {
-        if (e.callee.kind === "ident") {
-          const abi = this.userFnAbis.get(e.callee.name);
-          if (abi) {
-            for (let ai = 0; ai < e.args.length; ai++) {
-              if (abi.paramAbis[ai] === "mutptr" && e.args[ai].kind === "ident") {
-                mutRefPassedAll.add((e.args[ai] as Extract<Expr, { kind: "ident" }>).name);
-              }
-            }
-          }
-        }
-        scanMutRefAllE(e.callee);
-        for (const a of e.args) scanMutRefAllE(a);
-        for (const na of e.namedArgs) scanMutRefAllE(na.value);
-      } else if (e.kind === "binary") { scanMutRefAllE(e.left); scanMutRefAllE(e.right); }
-      else if (e.kind === "unary" || e.kind === "spread" || e.kind === "try" || e.kind === "try_propagate") { scanMutRefAllE(e.expr); }
-      else if (e.kind === "ternary") { scanMutRefAllE(e.cond); scanMutRefAllE(e.thenExpr); scanMutRefAllE(e.elseExpr); }
-      else if (e.kind === "prop") { scanMutRefAllE(e.object); }
-      else if (e.kind === "index") { scanMutRefAllE(e.object); if (e.index.kind !== "range") scanMutRefAllE(e.index); }
-      else if (e.kind === "list") { for (const it of e.items) scanMutRefAllE(it); }
-      else if (e.kind === "record") { for (const en of e.entries) scanMutRefAllE(en.value); }
-    };
-    const scanMutRefAllS = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") scanMutRefAllE(s.value);
-        else if (s.kind === "expr") scanMutRefAllE(s.expr);
-        else if (s.kind === "return" && s.value) scanMutRefAllE(s.value);
-        else if (s.kind === "if") { scanMutRefAllE(s.cond); scanMutRefAllS(s.thenBranch); scanMutRefAllS(s.elseBranch); }
-        else if (s.kind === "for") { scanMutRefAllE(s.iterable); scanMutRefAllS(s.body); }
-      }
-    };
-    scanMutRefAllS(stmts);
 
     const allNumArrays = new Set<string>([
       ...this.localNumArrayElem.keys(),
       ...(this.inUserFn ? [] : Array.from(this.ir.durableNumArrays.keys()).filter((k) => !paramNames.includes(k))),
     ]);
-    // Pre-populate SoA numeric column keys (e.g. `pts.x`) so `inferBlockLocalTypes` unboxes `s += pts.x[i]` to f64!
-    const preSoaTypes = new Map<string, string>();
-    for (const p of paramRegs) {
-      if (p.typeName?.startsWith("soa ")) {
-        const sb = p.typeName.slice(4).replace(/\[\]\??$/, "").trim();
-        if (this.structDecls.has(sb)) preSoaTypes.set(p.name, sb);
-      }
-    }
-    const preSoaScan = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign" && s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
-          preSoaTypes.set(s.name, s.value.elemType);
-        } else if (s.kind === "if") { preSoaScan(s.thenBranch); preSoaScan(s.elseBranch); }
-        else if (s.kind === "for") { preSoaScan(s.body); }
-      }
-    };
-    preSoaScan(stmts);
     for (const [soaVar, sName] of preSoaTypes) {
       const decl = this.structDecls.get(sName);
       if (!decl) continue;
@@ -1921,34 +1887,30 @@ class LlvmFnBuilder {
     // Track locals provably assigned a single nominal struct or `soa Struct[]` type
     const structAssigns = new Map<string, Set<string | null>>();
     const soaAssigns = new Map<string, Set<string | null>>();
-    const scanStructAssigns = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") {
-          let set = structAssigns.get(s.name);
-          if (!set) { set = new Set(); structAssigns.set(s.name, set); }
-          const ann = s.typeName ? s.typeName.replace(/\?$/, "").trim() : undefined;
-          if (s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
+    walkStmtTree(stmts, (s) => {
+      if (s.kind === "assign") {
+        let set = structAssigns.get(s.name);
+        if (!set) { set = new Set(); structAssigns.set(s.name, set); }
+        const ann = s.typeName ? s.typeName.replace(/\?$/, "").trim() : undefined;
+        if (s.value.kind === "typed_array" && s.value.soa && this.structDecls.has(s.value.elemType)) {
+          let sset = soaAssigns.get(s.name);
+          if (!sset) { sset = new Set(); soaAssigns.set(s.name, sset); }
+          sset.add(s.value.elemType);
+          set.add(s.value.elemType);
+        } else {
+          const soaIn = this.resolveSoaExprType(s.value);
+          if (soaIn) {
             let sset = soaAssigns.get(s.name);
             if (!sset) { sset = new Set(); soaAssigns.set(s.name, sset); }
-            sset.add(s.value.elemType);
-            set.add(s.value.elemType);
+            sset.add(soaIn);
+            set.add(soaIn);
           } else {
-            const soaIn = this.resolveSoaExprType(s.value);
-            if (soaIn) {
-              let sset = soaAssigns.get(s.name);
-              if (!sset) { sset = new Set(); soaAssigns.set(s.name, sset); }
-              sset.add(soaIn);
-              set.add(soaIn);
-            } else {
-              const st = (ann && this.structDecls.has(ann)) ? ann : this.inferStructType(s.value) ?? null;
-              set.add(st);
-            }
+            const st = (ann && this.structDecls.has(ann)) ? ann : this.inferStructType(s.value) ?? null;
+            set.add(st);
           }
-        } else if (s.kind === "if") { scanStructAssigns(s.thenBranch); scanStructAssigns(s.elseBranch); }
-        else if (s.kind === "for" || s.kind === "while") { scanStructAssigns(s.body); }
+        }
       }
-    };
-    scanStructAssigns(stmts);
+    });
     for (const [name, set] of soaAssigns) {
       if (set.size === 1) {
         const only = Array.from(set)[0];
@@ -1996,29 +1958,22 @@ class LlvmFnBuilder {
       if (e.kind === "call" && e.callee.kind === "prop" && e.callee.prop === "charCode") return true;
       return false;
     };
-    const scanU32 = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") {
-          if (s.typeName?.trim() === "u32") u32TypedNames.add(s.name);
-          if (isOptBetEnabled("auto_infer_u32_locals", true) && !paramNameSet.has(s.name)) {
-            const cur = u32Assigns.get(s.name) ?? { hasBitwise: false, allSafe: true };
-            if (s.op !== "=") cur.allSafe = false;
-            else {
-              if (isBitwiseExpr(s.value)) cur.hasBitwise = true;
-              if (!isSafeU32Init(s.value)) cur.allSafe = false;
-            }
-            u32Assigns.set(s.name, cur);
+    walkStmtTree(stmts, (s) => {
+      if (s.kind === "assign") {
+        if (s.typeName?.trim() === "u32") u32TypedNames.add(s.name);
+        if (isOptBetEnabled("auto_infer_u32_locals", true) && !paramNameSet.has(s.name)) {
+          const cur = u32Assigns.get(s.name) ?? { hasBitwise: false, allSafe: true };
+          if (s.op !== "=") cur.allSafe = false;
+          else {
+            if (isBitwiseExpr(s.value)) cur.hasBitwise = true;
+            if (!isSafeU32Init(s.value)) cur.allSafe = false;
           }
-        } else if (s.kind === "if") {
-          scanU32(s.thenBranch);
-          scanU32(s.elseBranch);
-        } else if (s.kind === "for") {
-          forLoopVarNames.add(s.iterVar);
-          scanU32(s.body);
+          u32Assigns.set(s.name, cur);
         }
+      } else if (s.kind === "for") {
+        forLoopVarNames.add(s.iterVar);
       }
-    };
-    scanU32(stmts);
+    });
     if (isOptBetEnabled("auto_infer_u32_locals", true)) {
       for (const [name, info] of u32Assigns) {
         if (info.hasBitwise && info.allSafe && !forLoopVarNames.has(name)) {
@@ -15069,9 +15024,14 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
   }
   const fnBodyReassigned = (body: Stmt[]): Set<string> => {
     const out = new Set<string>();
-    const scanE = (e: Expr) => {
-      if (e.kind === "call") {
-        if (e.callee.kind === "ident") {
+    walkStmtTree(
+      body,
+      (s) => {
+        if (s.kind === "assign") out.add(s.name);
+        else if (s.kind === "for") out.add(s.iterVar);
+      },
+      (e) => {
+        if (e.kind === "call" && e.callee.kind === "ident") {
           const mp = fnMutParamIndices.get(e.callee.name);
           if (mp) {
             for (const idx of mp) {
@@ -15080,27 +15040,9 @@ export function emitLlvm(checked: CheckedProgram, options: EmitLlvmOptions = {})
             }
           }
         }
-        scanE(e.callee);
-        for (const a of e.args) scanE(a);
-        for (const na of e.namedArgs) scanE(na.value);
-      } else if (e.kind === "binary") { scanE(e.left); scanE(e.right); }
-      else if (e.kind === "unary" || e.kind === "spread" || e.kind === "try" || e.kind === "try_propagate") { scanE(e.expr); }
-      else if (e.kind === "ternary") { scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); }
-      else if (e.kind === "prop") { scanE(e.object); }
-      else if (e.kind === "index") { scanE(e.object); if (e.index.kind !== "range") scanE(e.index); }
-      else if (e.kind === "list") { for (const it of e.items) scanE(it); }
-      else if (e.kind === "record") { for (const en of e.entries) scanE(en.value); }
-    };
-    const scanS = (ss: Stmt[]) => {
-      for (const s of ss) {
-        if (s.kind === "assign") { out.add(s.name); scanE(s.value); }
-        else if (s.kind === "expr") scanE(s.expr);
-        else if (s.kind === "return" && s.value) scanE(s.value);
-        else if (s.kind === "if") { scanE(s.cond); scanS(s.thenBranch); scanS(s.elseBranch); }
-        else if (s.kind === "for") { out.add(s.iterVar); scanE(s.iterable); scanS(s.body); }
-      }
-    };
-    scanS(body);
+      },
+      (name) => out.add(name),
+    );
     return out;
   };
   const fnReturnsCleanInt = (body: Stmt[]): boolean => {
