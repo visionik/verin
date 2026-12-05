@@ -9,7 +9,7 @@ use ./checker as checker
 
 interface {
   /// Mutable binary byte buffer with LEB128 and WASM section helpers.
-  struct ByteBuf {
+  object ByteBuf {
     bytes: list
 
     pure fn new(): ByteBuf
@@ -38,17 +38,17 @@ impl {
   }
 
   fn ByteBuf.u8 {
-    self.bytes.push(b.and(255))
+    self.bytes.push(b & 255)
   }
 
   fn ByteBuf.uleb {
     v = val
     if v < 0 { v = 0 }
     while true {
-      b = v.and(127)
-      v = v.shr.u(7)
+      b = v & 127
+      v = v >>> 7
       if v != 0 {
-        self.bytes.push(b.or(128))
+        self.bytes.push(b | 128)
       } else {
         self.bytes.push(b)
         break
@@ -60,14 +60,14 @@ impl {
     v = val
     more = true
     while more {
-      b = v.and(127)
-      v = v.shr(7)
-      signBit = b.and(64)
+      b = v & 127
+      v = v >> 7
+      signBit = b & 64
       if (v == 0 && signBit == 0) || (v == -1 && signBit != 0) {
         more = false
         self.bytes.push(b)
       } else {
-        self.bytes.push(b.or(128))
+        self.bytes.push(b | 128)
       }
     }
   }

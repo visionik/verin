@@ -8,7 +8,7 @@ use ./parser as parser
 
 interface {
   /// Light-OOP semantic analyzer state.
-  struct Checker {
+  object Checker {
     readonly prog: record
     diagnostics: list
     private declaredCaps: list

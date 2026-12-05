@@ -8,7 +8,7 @@ use ./tokens as tok
 
 interface {
   /// Lexer cursor state encapsulated as a Light-OOP value struct.
-  struct Lexer {
+  object Lexer {
     readonly src: str
     readonly srcLen: int
     pos: int = 0
@@ -480,6 +480,18 @@ impl {
       }
       if c == 45 && nxt == 61 {
         out.push(tok.Token.new(tok.TokKind.MinusEq, "-=", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 43 && nxt == 37 {
+        out.push(tok.Token.new(tok.TokKind.PlusPct, "+%", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 45 && nxt == 37 {
+        out.push(tok.Token.new(tok.TokKind.MinusPct, "-%", startLine, startCol, p))
+        self.pos = p + 2; self.col += 2; continue
+      }
+      if c == 42 && nxt == 37 {
+        out.push(tok.Token.new(tok.TokKind.StarPct, "*%", startLine, startCol, p))
         self.pos = p + 2; self.col += 2; continue
       }
 

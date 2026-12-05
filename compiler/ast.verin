@@ -46,7 +46,7 @@ interface {
   }
 
   /// Typed function parameter (optionally mutable `var`).
-  struct Param {
+  object Param {
     readonly name: str
     readonly typeName: str
     readonly isMut: bool
@@ -54,7 +54,7 @@ interface {
   }
 
   /// Parsed function or method declaration.
-  struct FnDecl {
+  object FnDecl {
     readonly name: str
     readonly isPure: bool
     readonly omittedSig: bool
@@ -76,7 +76,7 @@ interface {
   }
 
   /// Parsed struct field declaration.
-  struct FieldDecl {
+  object FieldDecl {
     readonly name: str
     readonly typeName: str
     readonly defaultExpr: any
@@ -86,7 +86,7 @@ interface {
   }
 
   /// Parsed struct declaration (with fields, optional parent, and method signatures).
-  struct StructDecl {
+  object StructDecl {
     readonly name: str
     readonly parent: str
     readonly fields: list
@@ -97,7 +97,7 @@ interface {
   }
 
   /// Parsed enum declaration with ordered variant names.
-  struct EnumDecl {
+  object EnumDecl {
     readonly name: str
     readonly variants: list
     readonly isPrivate: bool
@@ -106,7 +106,7 @@ interface {
   }
 
   /// Parsed top-level or unit constant declaration.
-  struct ConstDecl {
+  object ConstDecl {
     readonly name: str
     readonly typeName: str
     readonly val: record
@@ -116,7 +116,7 @@ interface {
   }
 
   /// Parsed relative module import (`use ./foo as alias`).
-  struct ImportDecl {
+  object ImportDecl {
     readonly path: str
     readonly alias: str
     readonly line: int
@@ -124,7 +124,7 @@ interface {
   }
 
   /// Parsed grammar declaration (`grammar Name : docopt <<<docopt ... docopt>>>`).
-  struct GrammarDecl {
+  object GrammarDecl {
     readonly name: str
     readonly kind: str
     readonly raw: str
@@ -133,7 +133,7 @@ interface {
   }
 
   /// Parsed statechart event transition.
-  struct TransitionSpec {
+  object TransitionSpec {
     readonly event: str
     readonly target: str
     readonly line: int
@@ -141,7 +141,7 @@ interface {
   }
 
   /// Parsed statechart node (flat or compound parent with nested child states and history).
-  struct StateDecl {
+  object StateDecl {
     readonly name: str
     readonly isInitial: bool
     readonly isFinal: bool
@@ -165,7 +165,7 @@ interface {
   }
 
   /// Structured compiler diagnostic with actionable Expected / Try hint.
-  struct Diagnostic {
+  object Diagnostic {
     readonly severity: str
     readonly line: int
     readonly col: int
@@ -178,7 +178,7 @@ interface {
   }
 
   /// Summary counts for a parsed Verin program.
-  struct ProgramSummary {
+  object ProgramSummary {
     readonly unitName: str
     readonly useCount: int
     readonly fnCount: int

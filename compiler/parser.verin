@@ -13,7 +13,7 @@ use ./ast as ast
 
 interface {
   /// Light-OOP parser state with encapsulated token stream cursor.
-  struct Parser {
+  object Parser {
     readonly tokens: list
     readonly count: int
     pos: int = 0
@@ -507,6 +507,12 @@ impl {
         left = ast.expr.call(ast.expr.prop(left, "shr", opTok.line), [right], [], opTok.line)
       } else if opTok.kind == tok.TokKind.ShrU {
         left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "shr", opTok.line), "u", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.PlusPct {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "wrap", opTok.line), "add", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.MinusPct {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "wrap", opTok.line), "sub", opTok.line), [right], [], opTok.line)
+      } else if opTok.kind == tok.TokKind.StarPct {
+        left = ast.expr.call(ast.expr.prop(ast.expr.prop(left, "wrap", opTok.line), "mul", opTok.line), [right], [], opTok.line)
       } else {
         left = ast.expr.binary(opTok.text, left, right, opTok.line)
       }
@@ -953,6 +959,10 @@ impl {
           skipSeps(self)
           while self.pos < self.count && curTok(self).kind != tok.TokKind.RBrace && curTok(self).kind != tok.TokKind.Eof {
             ik = curTok(self).kind
+            if ik == tok.TokKind.KwExport {
+              self.pos += 1
+              ik = curTok(self).kind
+            }
             if ik == tok.TokKind.KwPure && peekTok(self, 1).kind == tok.TokKind.KwFn {
               self.pos += 1
               fd = parseFnDecl(self, true, isPrivSec)
@@ -960,7 +970,7 @@ impl {
             } else if ik == tok.TokKind.KwFn {
               fd = parseFnDecl(self, false, isPrivSec)
               if isPrivSec { implFns.push(fd) } else { fns.push(fd) }
-            } else if ik == tok.TokKind.KwStruct {
+            } else if ik == tok.TokKind.KwStruct || ik == tok.TokKind.KwObject {
               structs.push(parseStructDecl(self, isPrivSec))
             } else if ik == tok.TokKind.KwEnum {
               enums.push(parseEnumDecl(self, isPrivSec))
@@ -973,12 +983,16 @@ impl {
           }
           expect(self, tok.TokKind.RBrace, "'}' closing unit section")
         }
+      } else if k == tok.TokKind.KwExport {
+        self.pos += 1
+      } else if k == tok.TokKind.KwTransient && peekTok(self, 1).kind == tok.TokKind.KwVar {
+        self.pos += 1
       } else if k == tok.TokKind.KwPure && peekTok(self, 1).kind == tok.TokKind.KwFn {
         self.pos += 1
         fns.push(parseFnDecl(self, true, false))
       } else if k == tok.TokKind.KwFn {
         fns.push(parseFnDecl(self, false, false))
-      } else if k == tok.TokKind.KwStruct {
+      } else if k == tok.TokKind.KwStruct || k == tok.TokKind.KwObject {
         structs.push(parseStructDecl(self, false))
       } else if k == tok.TokKind.KwEnum {
         enums.push(parseEnumDecl(self, false))

@@ -13,10 +13,13 @@ interface {
     KwInterface,
     KwImpl,
     KwStruct,
+    KwObject,
     KwEnum,
     KwFn,
+    KwExport,
     KwPure,
     KwVar,
+    KwTransient,
     KwConst,
     KwReadonly,
     KwPrivate,
@@ -79,6 +82,9 @@ interface {
     OrOr,
     PlusEq,
     MinusEq,
+    PlusPct,
+    MinusPct,
+    StarPct,
 
     // Single-char Operators & Punctuation
     Eq,
@@ -110,7 +116,7 @@ interface {
   }
 
   /// Immutable lexical token with 1-based source coordinates.
-  struct Token {
+  object Token {
     readonly kind: TokKind
     readonly text: str
     readonly line: int
@@ -141,8 +147,8 @@ impl {
 
   fn Token.is.keyword {
     return match self.kind {
-      TokKind.KwUse, TokKind.KwAs, TokKind.KwUnit, TokKind.KwInterface, TokKind.KwImpl, TokKind.KwStruct, TokKind.KwEnum,
-      TokKind.KwFn, TokKind.KwPure, TokKind.KwVar, TokKind.KwConst, TokKind.KwReadonly, TokKind.KwPrivate,
+      TokKind.KwUse, TokKind.KwAs, TokKind.KwUnit, TokKind.KwInterface, TokKind.KwImpl, TokKind.KwStruct, TokKind.KwObject, TokKind.KwEnum,
+      TokKind.KwFn, TokKind.KwExport, TokKind.KwPure, TokKind.KwVar, TokKind.KwTransient, TokKind.KwConst, TokKind.KwReadonly, TokKind.KwPrivate,
       TokKind.KwReturn, TokKind.KwIf, TokKind.KwElse, TokKind.KwWhile, TokKind.KwFor, TokKind.KwIn, TokKind.KwBreak, TokKind.KwContinue, TokKind.KwMatch,
       TokKind.KwState, TokKind.KwInitial, TokKind.KwFinal, TokKind.KwEntry, TokKind.KwExit, TokKind.KwOn, TokKind.KwWhen,
       TokKind.KwHistory, TokKind.KwRaise, TokKind.KwEmit, TokKind.KwView, TokKind.KwInvariant, TokKind.KwEventually,
@@ -164,10 +170,13 @@ impl {
       TokKind.KwInterface => "interface"
       TokKind.KwImpl => "impl"
       TokKind.KwStruct => "struct"
+      TokKind.KwObject => "object"
       TokKind.KwEnum => "enum"
       TokKind.KwFn => "fn"
+      TokKind.KwExport => "export"
       TokKind.KwPure => "pure"
       TokKind.KwVar => "var"
+      TokKind.KwTransient => "transient"
       TokKind.KwConst => "const"
       TokKind.KwReadonly => "readonly"
       TokKind.KwPrivate => "private"
@@ -226,6 +235,9 @@ impl {
       TokKind.OrOr => "||"
       TokKind.PlusEq => "+="
       TokKind.MinusEq => "-="
+      TokKind.PlusPct => "+%"
+      TokKind.MinusPct => "-%"
+      TokKind.StarPct => "*%"
       TokKind.Eq => "="
       TokKind.Plus => "+"
       TokKind.Minus => "-"
@@ -263,10 +275,13 @@ impl {
       "interface" => TokKind.KwInterface
       "impl" => TokKind.KwImpl
       "struct" => TokKind.KwStruct
+      "object" => TokKind.KwObject
       "enum" => TokKind.KwEnum
       "fn" => TokKind.KwFn
+      "export" => TokKind.KwExport
       "pure" => TokKind.KwPure
       "var" => TokKind.KwVar
+      "transient" => TokKind.KwTransient
       "const" => TokKind.KwConst
       "readonly" => TokKind.KwReadonly
       "private" => TokKind.KwPrivate
@@ -317,8 +332,8 @@ impl {
       TokKind.Caret => 6
       TokKind.Amp => 7
       TokKind.Shl, TokKind.Shr, TokKind.ShrU => 8
-      TokKind.Plus, TokKind.Minus => 9
-      TokKind.Star, TokKind.Slash, TokKind.Percent => 10
+      TokKind.Plus, TokKind.Minus, TokKind.PlusPct, TokKind.MinusPct => 9
+      TokKind.Star, TokKind.StarPct, TokKind.Slash, TokKind.Percent => 10
       _ => 0
     }
   }

@@ -205,7 +205,7 @@ pure fn combo(n: int): int {
 interface {
   enum Grade { Low, Mid, High }
 
-  struct Tally {
+  object Tally {
     readonly tag: str
     count: int = 0
     fn new(tag: str): Tally
@@ -302,12 +302,13 @@ gName = match g {
   m.Grade.Mid => "Mid"
   _ => "High"
 }
-// Infix bitwise + comparison-safe precedence parity (verinc2 == .ts)
+// Infix bitwise + wrapping +%/-%/*% + comparison-safe precedence parity (verinc2 == .ts)
 flags = (sc & 0xFF) | (3 << 8) ^ (1 << 4)
 shifted = (-16 >> 2) + (-16 >>> 30)
 masked = (~0xFFFFFFF0) & 0xFF
 precOk = flags & 0xFF != 0
-pty.writeln(t.tag + ":" + str(sc) + ":" + gName + ":" + str(flags) + ":" + str(shifted) + ":" + str(masked) + ":" + str(precOk))
+wrapped = (0 -% 1) +% 2 *% 3
+pty.writeln(t.tag + ":" + str(sc) + ":" + gName + ":" + str(flags) + ":" + str(shifted) + ":" + str(masked) + ":" + str(precOk) + ":" + str(wrapped))
 return 0
 `,
         "utf8",
@@ -330,12 +331,12 @@ return 0
 
       const v2Run = execFileSync(extBinV2, ["run", "alpha", "--bonus=2"], { env: noNodeEnv, encoding: "utf8" });
       const tsRun = execFileSync(extBinTs, ["run", "alpha", "--bonus=2"], { env: noNodeEnv, encoding: "utf8" });
-      assert.equal(v2Run, "alpha:20:High:788:-1:15:true\n");
+      assert.equal(v2Run, "alpha:20:High:788:-1:15:true:5\n");
       assert.equal(v2Run, tsRun, "verinc2 binary output must match .ts compiler binary output");
 
       const v2Def = execFileSync(extBinV2, ["run", "beta"], { env: noNodeEnv, encoding: "utf8" });
       const tsDef = execFileSync(extBinTs, ["run", "beta"], { env: noNodeEnv, encoding: "utf8" });
-      assert.equal(v2Def, "beta:22:High:790:-1:15:true\n");
+      assert.equal(v2Def, "beta:22:High:790:-1:15:true:5\n");
       assert.equal(v2Def, tsDef);
 
       const v2Help = execFileSync(extBinV2, ["--help"], { env: noNodeEnv, encoding: "utf8" });
@@ -349,7 +350,8 @@ return 0
         { cwd: ROOT, env: noNodeEnv, encoding: "utf8" },
       );
       assert.ok(benchOut.includes("BENCH-COMPACT packages/std/crypto.verin: iters=5"));
-      assert.ok(benchOut.includes("bytes=136441"));
+      const cryptoBytes = readFileSync(join(ROOT, "packages/std/crypto.verin")).byteLength;
+      assert.ok(benchOut.includes(`bytes=${cryptoBytes}`));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
