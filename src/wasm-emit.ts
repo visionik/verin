@@ -1655,7 +1655,7 @@ class FnBuilder {
           if (
             expr.callee.object.kind === "ident" &&
             expr.callee.object.name === "f64" &&
-            ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves"].includes(expr.callee.prop)
+            ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves", "truncSat", "truncSat32"].includes(expr.callee.prop)
           ) return true;
         }
         if (
@@ -2261,6 +2261,16 @@ class FnBuilder {
             this.emit(OP_I64_SHL);
             this.emitExprAsU32(expr.args[0]);
             this.emit(OP_I64_EXTEND_I32_U, OP_I64_OR, OP_F64_REINTERPRET_I64);
+            return;
+          }
+          if (fp === "truncSat" && expr.args.length === 1) {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(OP_PREFIX_MISC, OP_I64_TRUNC_SAT_F64_S_SUB, OP_F64_CONVERT_I64_S);
+            return;
+          }
+          if (fp === "truncSat32" && expr.args.length === 1) {
+            this.emitNumExpr(expr.args[0]);
+            this.emit(OP_PREFIX_MISC, 0x02, OP_F64_CONVERT_I32_S);
             return;
           }
         }
@@ -6633,7 +6643,7 @@ class FnBuilder {
           expr.callee.object.kind === "ident" &&
           expr.callee.object.name === "f64" &&
           expr.namedArgs.length === 0 &&
-          ((["toBits", "fromBits", "bitsLo", "bitsHi"].includes(expr.callee.prop) && expr.args.length === 1) ||
+          ((["toBits", "fromBits", "bitsLo", "bitsHi", "truncSat", "truncSat32"].includes(expr.callee.prop) && expr.args.length === 1) ||
             (expr.callee.prop === "fromHalves" && expr.args.length === 2))
         ) {
           this.emitNumExpr(expr);
@@ -10313,7 +10323,7 @@ function analyzeNumericRootGlobals(checked: CheckedProgram): {
           if (
             expr.callee.object.kind === "ident" &&
             expr.callee.object.name === "f64" &&
-            ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves"].includes(expr.callee.prop)
+            ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves", "truncSat", "truncSat32"].includes(expr.callee.prop)
           ) return true;
         }
         return false;

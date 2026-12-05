@@ -202,6 +202,7 @@ class AutoStructPool {
   readonly monoPropMap = new Map<string, { descSym: string; slotIdx: number }>();
   readonly polyPropMap = new Map<string, Array<{ descSym: string; slotIdx: number }>>();
   readonly parThunks: { fns: string[]; nextId: number; used: boolean } = { fns: [], nextId: 0, used: false };
+  readonly inlineHelpers = new Map<string, string>();
   readonly extraIntrinsics = new Set<string>();
   simdTarget: LlvmSimdTarget = "portable";
   cryptoTarget?: import("./simd.ts").LlvmCryptoTarget;
@@ -812,6 +813,31 @@ class LlvmFnBuilder {
   }
 
   private emitInlineUnboxF64(valReg: string): string {
+    if (this.autoStructs) {
+      const sym = "@verin_unbox_f64_fast";
+      if (!this.autoStructs.inlineHelpers.has(sym)) {
+        this.autoStructs.inlineHelpers.set(
+          sym,
+          [
+            `define internal fastcc double ${sym}(i64 %v) inlinehint {`,
+            `entry:`,
+            `  %ok = icmp ult i64 %v, -2251799813685248`,
+            `  %e = call i1 @llvm.expect.i1(i1 %ok, i1 true)`,
+            `  br i1 %e, label %fast, label %slow`,
+            `fast:`,
+            `  %fd = bitcast i64 %v to double`,
+            `  ret double %fd`,
+            `slow:`,
+            `  %sd = call double @verin_unbox_f64(i64 %v) cold`,
+            `  ret double %sd`,
+            `}`,
+          ].join("\n"),
+        );
+      }
+      const out = this.fresh("ubn_o");
+      this.emit(`${out} = call fastcc double ${sym}(i64 ${valReg})`);
+      return out;
+    }
     const isNum = this.fresh("ubn_ok");
     const expNum = this.fresh("ubn_e");
     const fastLbl = this.freshLabel("ubn_f");
@@ -1026,7 +1052,9 @@ class LlvmFnBuilder {
   }
 
   fresh(prefix = "t"): string {
-    return `%${prefix}${this.tmpId++}`;
+    const last = prefix.length > 0 ? prefix.charCodeAt(prefix.length - 1) : 0;
+    const sep = last >= 48 && last <= 57 ? "_" : "";
+    return `%${prefix}${sep}${this.tmpId++}`;
   }
 
   freshLabel(prefix = "bb"): string {
@@ -1928,6 +1956,7 @@ class LlvmFnBuilder {
     const u32TypedNames = new Set<string>();
     const paramNameSet = new Set<string>(paramNames);
     const forLoopVarNames = new Set<string>();
+    const floatAnnotatedNames = new Set<string>();
     const u32Assigns = new Map<string, { hasBitwise: boolean; allSafe: boolean }>();
     const isBitwiseExpr = (e: Expr): boolean => {
       if (e.kind === "call" && e.callee.kind === "prop") {
@@ -1960,8 +1989,10 @@ class LlvmFnBuilder {
     };
     walkStmtTree(stmts, (s) => {
       if (s.kind === "assign") {
-        if (s.typeName?.trim() === "u32") u32TypedNames.add(s.name);
-        if (isOptBetEnabled("auto_infer_u32_locals", true) && !paramNameSet.has(s.name)) {
+        const tn = s.typeName?.replace(/\?$/, "").trim();
+        if (tn === "float" || tn === "f64" || tn === "f32") floatAnnotatedNames.add(s.name);
+        if (tn === "u32") u32TypedNames.add(s.name);
+        if (isOptBetEnabled("auto_infer_u32_locals", true) && !paramNameSet.has(s.name) && !floatAnnotatedNames.has(s.name)) {
           const cur = u32Assigns.get(s.name) ?? { hasBitwise: false, allSafe: true };
           if (s.op !== "=") cur.allSafe = false;
           else {
@@ -1976,7 +2007,7 @@ class LlvmFnBuilder {
     });
     if (isOptBetEnabled("auto_infer_u32_locals", true)) {
       for (const [name, info] of u32Assigns) {
-        if (info.hasBitwise && info.allSafe && !forLoopVarNames.has(name)) {
+        if (info.hasBitwise && info.allSafe && !forLoopVarNames.has(name) && !floatAnnotatedNames.has(name)) {
           u32TypedNames.add(name);
         }
       }
@@ -2152,6 +2183,20 @@ class LlvmFnBuilder {
               checkExprUse(st.iterable); checkStmtsUse(st.body);
             } else if (st.kind === "var") {
               checkExprUse(st.decl.init);
+            } else if (st.kind === "repeat") {
+              if (st.until) checkExprUse(st.until);
+              if (st.max) checkExprUse(st.max);
+              if (st.args) for (const a of st.args) checkExprUse(a);
+              if (st.body) checkStmtsUse(st.body);
+              if (st.fallbackBlock) checkStmtsUse(st.fallbackBlock);
+            } else if (st.kind === "defer" || st.kind === "gpu_batch") {
+              checkStmtsUse(st.body);
+            } else if (st.kind === "simulate") {
+              if (st.seed) checkExprUse(st.seed);
+              checkStmtsUse(st.body);
+            } else if (st.kind === "with_scope") {
+              checkExprUse(st.target);
+              checkStmtsUse(st.body);
             } else if (st.kind === "transition") {
               for (const a of st.target.args) checkExprUse(a);
             }
@@ -2176,7 +2221,7 @@ class LlvmFnBuilder {
     if (isOptBetEnabled("auto_infer_i64_locals", true)) {
       const i64CandidateNames = new Set<string>();
       for (const [name, ty] of localTypes) {
-        if (ty === "f64" && !u32TypedNames.has(name) && !paramNameSet.has(name) && !this.localSlots.has(name)) {
+        if (ty === "f64" && !u32TypedNames.has(name) && !paramNameSet.has(name) && !this.localSlots.has(name) && !floatAnnotatedNames.has(name)) {
           i64CandidateNames.add(name);
         }
       }
@@ -2210,9 +2255,9 @@ class LlvmFnBuilder {
           if (e.callee.object.kind === "prop" && e.callee.object.prop === "first" && (p === "one" || p === "zero") && e.args.length === 0) return true;
           if (isOptBetEnabled("i64_byte_and_int_tbuf", true) && (this.isStrByteCall(e) || this.isCursorByteCall(e) !== null)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
-            ["floor", "ceil", "round", "bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
+            ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p)) return true;
           if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" &&
-            (p === "toBits" || p === "bitsLo" || p === "bitsHi") && e.args.length === 1) return true;
+            (p === "toBits" || p === "bitsLo" || p === "bitsHi" || p === "truncSat" || p === "truncSat32") && e.args.length === 1) return true;
         }
         if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
           return isIntExprWith(e.left, knownInts) && isIntExprWith(e.right, knownInts);
@@ -2222,31 +2267,24 @@ class LlvmFnBuilder {
         }
         return false;
       };
-      // Fixpoint elimination: start assuming all candidate locals are i64, remove any with non-int assignment
+      // Fixpoint elimination: start assuming all candidate locals are i64, remove any with non-int assignment (exhaustive via walkStmtTree)
       const curInts = new Set<string>(i64CandidateNames);
       let changed = true;
       for (let iter = 0; iter < 6 && changed; iter++) {
         changed = false;
-        const checkS = (ss: Stmt[]) => {
-          for (const s of ss) {
-            if (s.kind === "assign" && curInts.has(s.name)) {
-              if ((s.op !== "=" && s.op !== "+=" && s.op !== "-=") || !isIntExprWith(s.value, curInts)) {
-                curInts.delete(s.name);
-                changed = true;
-              }
-            } else if (s.kind === "if") {
-              checkS(s.thenBranch);
-              checkS(s.elseBranch);
-            } else if (s.kind === "for") {
-              if (s.iterable.kind !== "range" && curInts.has(s.iterVar)) {
-                curInts.delete(s.iterVar);
-                changed = true;
-              }
-              checkS(s.body);
+        walkStmtTree(stmts, (s) => {
+          if (s.kind === "assign" && curInts.has(s.name)) {
+            if ((s.op !== "=" && s.op !== "+=" && s.op !== "-=") || !isIntExprWith(s.value, curInts)) {
+              curInts.delete(s.name);
+              changed = true;
+            }
+          } else if (s.kind === "for") {
+            if (s.iterable.kind !== "range" && curInts.has(s.iterVar)) {
+              curInts.delete(s.iterVar);
+              changed = true;
             }
           }
-        };
-        checkS(stmts);
+        });
       }
       for (const n of curInts) i64TypedNames.add(n);
     }
@@ -2303,45 +2341,19 @@ class LlvmFnBuilder {
       let changedNN = true;
       for (let iter = 0; iter < 6 && changedNN; iter++) {
         changedNN = false;
-        const scanE = (e: Expr) => {
-          if (e.kind === "match") {
-            scanE(e.subject);
-            for (const a of e.arms) { if (a.guard) scanE(a.guard); checkNN(a.body); }
-          } else if (e.kind === "binary") { scanE(e.left); scanE(e.right); }
-          else if (e.kind === "unary" || e.kind === "spread") scanE(e.expr);
-          else if (e.kind === "ternary") { scanE(e.cond); scanE(e.thenExpr); scanE(e.elseExpr); }
-          else if (e.kind === "call") { scanE(e.callee); for (const a of e.args) scanE(a); }
-        };
-        const checkNN = (ss: Stmt[]) => {
-          for (const s of ss) {
-            if (s.kind === "assign") {
-              scanE(s.value);
-              if (curNN.has(s.name)) {
-                if ((s.op !== "=" && s.op !== "+=") || !isNonNegWith(s.value, curNN)) {
-                  curNN.delete(s.name);
-                  changedNN = true;
-                }
-              }
-            } else if (s.kind === "if") {
-              scanE(s.cond);
-              checkNN(s.thenBranch);
-              checkNN(s.elseBranch);
-            } else if (s.kind === "for") {
-              if (curNN.has(s.iterVar)) {
-                if (s.iterable.kind !== "range" || !isNonNegWith(s.iterable.start, curNN)) {
-                  curNN.delete(s.iterVar);
-                  changedNN = true;
-                }
-              }
-              checkNN(s.body);
-            } else if (s.kind === "expr") {
-              scanE(s.expr);
-            } else if (s.kind === "return" && s.value) {
-              scanE(s.value);
+        walkStmtTree(stmts, (s) => {
+          if (s.kind === "assign" && curNN.has(s.name)) {
+            if ((s.op !== "=" && s.op !== "+=") || !isNonNegWith(s.value, curNN)) {
+              curNN.delete(s.name);
+              changedNN = true;
+            }
+          } else if (s.kind === "for" && curNN.has(s.iterVar)) {
+            if (s.iterable.kind !== "range" || !isNonNegWith(s.iterable.start, curNN)) {
+              curNN.delete(s.iterVar);
+              changedNN = true;
             }
           }
-        };
-        checkNN(stmts);
+        });
       }
       for (const n of curNN) this.localNonNegI64.add(n);
       for (const n of nonNegParams) this.localNonNegI64.add(n);
@@ -2369,7 +2381,10 @@ class LlvmFnBuilder {
         if (e.kind === "bool") return true;
         if (e.kind === "ident") return knownBools.has(e.name) || i1ParamNames.has(e.name);
         if (e.kind === "unary" && e.op === "!") return true;
-        if (e.kind === "binary" && ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].includes(e.op)) return true;
+        if (e.kind === "binary" && ["==", "!=", "<", "<=", ">", ">="].includes(e.op)) return true;
+        if (e.kind === "binary" && (e.op === "&&" || e.op === "||")) {
+          return isBoolExprWith(e.left, knownBools) && isBoolExprWith(e.right, knownBools);
+        }
         if (e.kind === "call") {
           if (e.callee.kind === "ident" && this.userFnAbis.get(e.callee.name)?.retAbi === "i1") return true;
           if (e.callee.kind === "prop" && ["starts", "ends", "has", "eof", "eat", "isInt"].includes(e.callee.prop)) return true;
@@ -2382,24 +2397,21 @@ class LlvmFnBuilder {
       let changedB = true;
       for (let iter = 0; iter < 5 && changedB; iter++) {
         changedB = false;
-        const checkB = (ss: Stmt[]) => {
-          for (const s of ss) {
-            if (s.kind === "assign" && curBools.has(s.name)) {
-              hasAnyAssign.add(s.name);
-              if (s.op !== "=" || !isBoolExprWith(s.value, curBools)) {
-                curBools.delete(s.name);
-                changedB = true;
-              }
-            } else if (s.kind === "if") {
-              checkB(s.thenBranch);
-              checkB(s.elseBranch);
-            } else if (s.kind === "for") {
-              if (curBools.has(s.iterVar)) { curBools.delete(s.iterVar); changedB = true; }
-              checkB(s.body);
+        walkStmtTree(stmts, (s) => {
+          if (s.kind === "assign" && curBools.has(s.name)) {
+            hasAnyAssign.add(s.name);
+            if (s.op !== "=" || !isBoolExprWith(s.value, curBools)) {
+              curBools.delete(s.name);
+              changedB = true;
             }
+          } else if (s.kind === "var" && curBools.has(s.decl.name)) {
+            curBools.delete(s.decl.name);
+            changedB = true;
+          } else if (s.kind === "for" && curBools.has(s.iterVar)) {
+            curBools.delete(s.iterVar);
+            changedB = true;
           }
-        };
-        checkB(stmts);
+        });
       }
       for (const n of curBools) {
         if (hasAnyAssign.has(n)) i1TypedNames.add(n);
@@ -3917,7 +3929,7 @@ class LlvmFnBuilder {
       if (e.callee.object.kind === "ident" && e.callee.object.name === "math" &&
         ["bxor", "band", "bor", "bshl", "bshr", "imul", "uadd", "rotl"].includes(p) && e.args.length === 2) return true;
       if (e.callee.object.kind === "ident" && e.callee.object.name === "f64" &&
-        (p === "toBits" || p === "bitsLo" || p === "bitsHi") && e.args.length === 1) return true;
+        (p === "toBits" || p === "bitsLo" || p === "bitsHi" || p === "truncSat" || p === "truncSat32") && e.args.length === 1) return true;
     }
     if (e.kind === "binary" && (e.op === "+" || e.op === "-" || e.op === "*")) {
       return this.isKnownI64Expr(e.left) && this.isKnownI64Expr(e.right);
@@ -4273,6 +4285,20 @@ class LlvmFnBuilder {
           const r = this.fresh("fbhs");
           this.emit(`${b} = bitcast double ${d} to i64`);
           this.emit(`${r} = lshr i64 ${b}, 32`);
+          return r;
+        }
+        if (p === "truncSat") {
+          const d = this.emitNumExpr(e.args[0]);
+          const r = this.fresh("fts");
+          this.emit(`${r} = call i64 @llvm.fptosi.sat.i64.f64(double ${d})`);
+          return r;
+        }
+        if (p === "truncSat32") {
+          const d = this.emitNumExpr(e.args[0]);
+          const s32 = this.fresh("fts32");
+          const r = this.fresh("fts64");
+          this.emit(`${s32} = call i32 @llvm.fptosi.sat.i32.f64(double ${d})`);
+          this.emit(`${r} = sext i32 ${s32} to i64`);
           return r;
         }
       }
@@ -4928,6 +4954,58 @@ class LlvmFnBuilder {
 
   /** Cycle 59 / Cycle 70: Inline `%VerinTypedBuf` integer element load directly to `i64` using hoisted `(dp, len)` & native `i64` GEP. */
   private emitInlineTbufGetI64(obj: string, idx64: string, elemType: string, hoisted?: { dpReg: string; lenReg: string }): string {
+    if (!hoisted && this.autoStructs) {
+      const normTy = (elemType === "u8" || elemType === "i8" || elemType === "u16" || elemType === "i16" || elemType === "u32" || elemType === "i32" || elemType === "i64" || elemType === "u64") ? elemType : "i32";
+      const sym = `@verin_tbuf_get_${normTy}_fast`;
+      if (!this.autoStructs.inlineHelpers.has(sym)) {
+        const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+        let loadLines: string[];
+        if (normTy === "i64" || normTy === "u64") {
+          loadLines = [
+            `  %ep = getelementptr inbounds i64, ptr %dp, i64 %idx`,
+            `  %lv = load i64, ptr %ep, align 8`,
+            `  ret i64 %lv`,
+          ];
+        } else {
+          const irMap: Record<string, { ty: string; align: number; ext: "zext" | "sext" }> = {
+            u8: { ty: "i8", align: 1, ext: "zext" }, i8: { ty: "i8", align: 1, ext: "sext" },
+            u16: { ty: "i16", align: 2, ext: "zext" }, i16: { ty: "i16", align: 2, ext: "sext" },
+            u32: { ty: "i32", align: 4, ext: "zext" }, i32: { ty: "i32", align: 4, ext: "sext" },
+          };
+          const spec = irMap[normTy]!;
+          loadLines = [
+            `  %ep = getelementptr inbounds ${spec.ty}, ptr %dp, i64 %idx`,
+            `  %lv = load ${spec.ty}, ptr %ep, align ${spec.align}`,
+            `  %iv = ${spec.ext} ${spec.ty} %lv to i64`,
+            `  ret i64 %iv`,
+          ];
+        }
+        this.autoStructs.inlineHelpers.set(
+          sym,
+          [
+            `define internal fastcc i64 ${sym}(i64 %obj, i64 %idx) inlinehint {`,
+            `entry:`,
+            `  %raw = and i64 %obj, 281474976710655`,
+            `  %tp = inttoptr i64 %raw to ptr`,
+            `  %lp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 1`,
+            `  %len = load i32, ptr %lp, align 4${lenMd}`,
+            `  %len64 = zext i32 %len to i64`,
+            `  %ok = icmp ult i64 %idx, %len64`,
+            `  br i1 %ok, label %inb, label %oob`,
+            `inb:`,
+            `  %dpp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 7`,
+            `  %dp = load ptr, ptr %dpp, align 8`,
+            ...loadLines,
+            `oob:`,
+            `  ret i64 0`,
+            `}`,
+          ].join("\n"),
+        );
+      }
+      const out = this.fresh("tgi_out");
+      this.emit(`${out} = call fastcc i64 ${sym}(i64 ${obj}, i64 ${idx64})`);
+      return out;
+    }
     const inb = this.fresh("tgi_ok");
     const inbLbl = this.freshLabel("tgi_inb");
     const doneLbl = this.freshLabel("tgi_done");
@@ -4993,6 +5071,52 @@ class LlvmFnBuilder {
 
   /** Cycle 59 / Cycle 70: Inline `%VerinTypedBuf` integer element store directly from `i64` using hoisted `(dp, len)` & native `i64` GEP. */
   private emitInlineTbufSetI64(obj: string, idx64: string, valI64: string, elemType: string, hoisted?: { dpReg: string; lenReg: string }): void {
+    if (!hoisted && this.autoStructs) {
+      const normTy = (elemType === "u8" || elemType === "i8" || elemType === "u16" || elemType === "i16" || elemType === "u32" || elemType === "i32" || elemType === "i64" || elemType === "u64") ? elemType : "i32";
+      const sym = `@verin_tbuf_set_${normTy}_fast`;
+      if (!this.autoStructs.inlineHelpers.has(sym)) {
+        const lenMd = isOptBetEnabled("str_len_nonneg_range", true) ? ", !range !0" : "";
+        let storeLines: string[];
+        if (normTy === "i64" || normTy === "u64") {
+          storeLines = [
+            `  %ep = getelementptr inbounds i64, ptr %dp, i64 %idx`,
+            `  store i64 %v, ptr %ep, align 8`,
+          ];
+        } else {
+          const irTy = (normTy === "u8" || normTy === "i8") ? "i8" : (normTy === "u16" || normTy === "i16") ? "i16" : "i32";
+          const align = irTy === "i8" ? 1 : irTy === "i16" ? 2 : 4;
+          storeLines = [
+            `  %tr = trunc i64 %v to ${irTy}`,
+            `  %ep = getelementptr inbounds ${irTy}, ptr %dp, i64 %idx`,
+            `  store ${irTy} %tr, ptr %ep, align ${align}`,
+          ];
+        }
+        this.autoStructs.inlineHelpers.set(
+          sym,
+          [
+            `define internal fastcc void ${sym}(i64 %obj, i64 %idx, i64 %v) inlinehint {`,
+            `entry:`,
+            `  %raw = and i64 %obj, 281474976710655`,
+            `  %tp = inttoptr i64 %raw to ptr`,
+            `  %lp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 1`,
+            `  %len = load i32, ptr %lp, align 4${lenMd}`,
+            `  %len64 = zext i32 %len to i64`,
+            `  %ok = icmp ult i64 %idx, %len64`,
+            `  br i1 %ok, label %inb, label %done`,
+            `inb:`,
+            `  %dpp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 7`,
+            `  %dp = load ptr, ptr %dpp, align 8`,
+            ...storeLines,
+            `  br label %done`,
+            `done:`,
+            `  ret void`,
+            `}`,
+          ].join("\n"),
+        );
+      }
+      this.emit(`call fastcc void ${sym}(i64 ${obj}, i64 ${idx64}, i64 ${valI64})`);
+      return;
+    }
     const inb = this.fresh("tsi_ok");
     const inbLbl = this.freshLabel("tsi_inb");
     const doneLbl = this.freshLabel("tsi_done");
@@ -5284,6 +5408,93 @@ class LlvmFnBuilder {
       (LlvmFnBuilder.INT_TBUF_ELEMS.has(elemType) || elemType === "i64" || elemType === "u64") &&
       this.isKnownI64Expr(argExpr);
     const valReg = useI64 ? this.emitI64Expr(argExpr) : this.emitNumExpr(argExpr);
+    if (this.autoStructs) {
+      const sym = `@verin_tbuf_push_${useI64 ? "i64" : "f64"}_${elemType}_fast`;
+      if (!this.autoStructs.inlineHelpers.has(sym)) {
+        const valTy = useI64 ? "i64" : "double";
+        let storeLines: string[];
+        if (useI64) {
+          if (elemType === "i64" || elemType === "u64") {
+            storeLines = [
+              `  %ep = getelementptr inbounds i64, ptr %dp, i32 %len`,
+              `  store i64 %v, ptr %ep, align 8`,
+            ];
+          } else {
+            const irTy = (elemType === "u8" || elemType === "i8") ? "i8" : (elemType === "u16" || elemType === "i16") ? "i16" : "i32";
+            const align = irTy === "i8" ? 1 : irTy === "i16" ? 2 : 4;
+            storeLines = [
+              `  %tr = trunc i64 %v to ${irTy}`,
+              `  %ep = getelementptr inbounds ${irTy}, ptr %dp, i32 %len`,
+              `  store ${irTy} %tr, ptr %ep, align ${align}`,
+            ];
+          }
+        } else if (elemType === "f64") {
+          storeLines = [
+            `  %ep = getelementptr inbounds double, ptr %dp, i32 %len`,
+            `  store double %v, ptr %ep, align 8`,
+          ];
+        } else if (elemType === "f32") {
+          storeLines = [
+            `  %fv = fptrunc double %v to float`,
+            `  %ep = getelementptr inbounds float, ptr %dp, i32 %len`,
+            `  store float %fv, ptr %ep, align 4`,
+          ];
+        } else if (elemType === "i64" || elemType === "u64") {
+          storeLines = [
+            `  %iv = ${elemType === "u64" ? "fptoui" : "fptosi"} double %v to i64`,
+            `  %ep = getelementptr inbounds i64, ptr %dp, i32 %len`,
+            `  store i64 %iv, ptr %ep, align 8`,
+          ];
+        } else {
+          const irTy = (elemType === "u8" || elemType === "i8") ? "i8" : (elemType === "u16" || elemType === "i16") ? "i16" : "i32";
+          const align = irTy === "i8" ? 1 : irTy === "i16" ? 2 : 4;
+          storeLines = [
+            `  %iv = fptosi double %v to i64`,
+            `  %tr = trunc i64 %iv to ${irTy}`,
+            `  %ep = getelementptr inbounds ${irTy}, ptr %dp, i32 %len`,
+            `  store ${irTy} %tr, ptr %ep, align ${align}`,
+          ];
+        }
+        const slowBox = useI64
+          ? [`  %sd = sitofp i64 %v to double`, `  %bx = call i64 @verin_box_f64(double %sd) cold`]
+          : [`  %bx = call i64 @verin_box_f64(double %v) cold`];
+        this.autoStructs.inlineHelpers.set(
+          sym,
+          [
+            `define internal fastcc void ${sym}(ptr %m, i64 %obj, ${valTy} %v) inlinehint {`,
+            `entry:`,
+            `  %raw = and i64 %obj, 281474976710655`,
+            `  %tp = inttoptr i64 %raw to ptr`,
+            `  %lp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 1`,
+            `  %cp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 2`,
+            `  %fp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 3`,
+            `  %len = load i32, ptr %lp, align 4`,
+            `  %cap = load i32, ptr %cp, align 4`,
+            `  %fl = load i32, ptr %fp, align 4`,
+            `  %hc = icmp ult i32 %len, %cap`,
+            `  %sl = and i32 %fl, 64`,
+            `  %ns = icmp eq i32 %sl, 0`,
+            `  %ok = and i1 %hc, %ns`,
+            `  %eok = call i1 @llvm.expect.i1(i1 %ok, i1 true)`,
+            `  br i1 %eok, label %fast, label %slow`,
+            `fast:`,
+            `  %dpp = getelementptr inbounds %VerinTypedBuf, ptr %tp, i32 0, i32 7`,
+            `  %dp = load ptr, ptr %dpp, align 8`,
+            ...storeLines,
+            `  %nl = add nuw i32 %len, 1`,
+            `  store i32 %nl, ptr %lp, align 4`,
+            `  ret void`,
+            `slow:`,
+            ...slowBox,
+            `  call i64 @verin_tbuf_push(ptr %m, i64 %obj, i64 %bx) cold`,
+            `  ret void`,
+            `}`,
+          ].join("\n"),
+        );
+      }
+      this.emit(`call fastcc void ${sym}(ptr %m, i64 ${obj}, ${useI64 ? "i64" : "double"} ${valReg})`);
+      return;
+    }
     const raw = this.fresh("tp_raw");
     const tp = this.fresh("tp_p");
     const lp = this.fresh("tp_lp");
@@ -7030,6 +7241,22 @@ class LlvmFnBuilder {
             this.emit(`${sh} = lshr i64 ${b}, 32`);
             this.emit(`${hi} = trunc i64 ${sh} to i32`);
             this.emit(`${r} = uitofp i32 ${hi} to double`);
+            return r;
+          }
+          if (fp === "truncSat" && expr.args.length === 1) {
+            const d = this.emitNumExpr(expr.args[0]);
+            const iv = this.fresh("ftsi");
+            const r = this.fresh("ftsd");
+            this.emit(`${iv} = call i64 @llvm.fptosi.sat.i64.f64(double ${d})`);
+            this.emit(`${r} = sitofp i64 ${iv} to double`);
+            return r;
+          }
+          if (fp === "truncSat32" && expr.args.length === 1) {
+            const d = this.emitNumExpr(expr.args[0]);
+            const iv = this.fresh("fts32i");
+            const r = this.fresh("fts32d");
+            this.emit(`${iv} = call i32 @llvm.fptosi.sat.i32.f64(double ${d})`);
+            this.emit(`${r} = sitofp i32 ${iv} to double`);
             return r;
           }
           if (fp === "fromHalves" && expr.args.length === 2) {
@@ -9724,7 +9951,7 @@ class LlvmFnBuilder {
       expr.callee.kind === "prop" &&
       expr.callee.object.kind === "ident" &&
       expr.callee.object.name === "f64" &&
-      ((["toBits", "fromBits", "bitsLo", "bitsHi"].includes(expr.callee.prop) && expr.args.length === 1) ||
+      ((["toBits", "fromBits", "bitsLo", "bitsHi", "truncSat", "truncSat32"].includes(expr.callee.prop) && expr.args.length === 1) ||
         (expr.callee.prop === "fromHalves" && expr.args.length === 2))
     ) {
       const d = this.emitNumExpr(expr);
@@ -17288,6 +17515,8 @@ entry:
     `declare i1 @llvm.expect.i1(i1, i1)`,
     `declare double @llvm.fabs.f64(double)`,
     `declare double @llvm.floor.f64(double)`,
+    `declare i32 @llvm.fptosi.sat.i32.f64(double)`,
+    `declare i64 @llvm.fptosi.sat.i64.f64(double)`,
     `declare double @llvm.trunc.f64(double)`,
     `declare double @llvm.ceil.f64(double)`,
     `declare double @llvm.pow.f64(double, double)`,
@@ -17525,6 +17754,7 @@ entry:
     ``,
     ...fnsOut,
     ...(autoStructs.parThunks.fns.length > 0 ? ["", ...autoStructs.parThunks.fns] : []),
+    ...(autoStructs.inlineHelpers.size > 0 ? ["", ...Array.from(autoStructs.inlineHelpers.values())] : []),
     ``,
     lifecycleIr,
     inputSetters ? `\n${inputSetters}` : "",

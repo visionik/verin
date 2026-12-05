@@ -697,3 +697,95 @@ return {
     ch: "https://auth.io|reg.io|repo:pull|15",
   });
 });
+
+test("stress 10: match-arm local inference, float ternary (: float preservation), and f64.truncSat32/truncSat (3-engine parity)", () => {
+  const src = `
+pure fn bigMod(a: float, b: float): float {
+  qF: float = a / b
+  q: float = qF < 0.0 ? math.ceil(qF) : math.floor(qF)
+  return a - q * b
+}
+
+pure fn matchArmLocals(tag: int, arr: u32[]): int {
+  out = 0
+  match tag {
+    1 => {
+      ks = u32[2]
+      ks[0] = 11
+      ks[1] = 22
+      out = ks[0] + ks[1]
+    }
+    2 => {
+      ks = arr[0] + 5
+      out = ks
+    }
+    3 => {
+      flag = arr[0] > 10
+      out = flag ? 100 : 50
+    }
+    4 => {
+      s = "abcdef"
+      sub = s.slice(1, 4)
+      out = sub.len
+    }
+    _ => {
+      out = -1
+    }
+  }
+  return out
+}
+
+pure fn satChecks(): any {
+  nanV: float = f64.fromHalves(0, 2146959360)
+  posInf: float = f64.fromHalves(0, 2146435072)
+  negInf: float = f64.fromHalves(0, 4293918720)
+  return {
+    nan32: f64.truncSat32(nanV),
+    pinf32: f64.truncSat32(posInf),
+    ninf32: f64.truncSat32(negInf),
+    big32: f64.truncSat32(1000000000000000000000000000000.0),
+    nbig32: f64.truncSat32(-1000000000000000000000000000000.0),
+    pos32: f64.truncSat32(42.9),
+    neg32: f64.truncSat32(-42.9),
+    nan64: f64.truncSat(nanV),
+    pos64: f64.truncSat(123456789012.75),
+    neg64: f64.truncSat(-123456789012.75),
+  }
+}
+
+a = u32[2]
+a[0] = 15
+a[1] = 3
+return {
+  mPos: bigMod(1000000000000000000000000000000.0, 2.0),
+  mNeg: bigMod(-1000000000000000000000000000000.0, 2.0),
+  mFrac: bigMod(7.5, 2.0),
+  k1: matchArmLocals(1, a),
+  k2: matchArmLocals(2, a),
+  k3: matchArmLocals(3, a),
+  k4: matchArmLocals(4, a),
+  sat: satChecks(),
+}
+`;
+  assertAllThreeEqual(src, {
+    mPos: 0,
+    mNeg: 0,
+    mFrac: 1.5,
+    k1: 33,
+    k2: 20,
+    k3: 100,
+    k4: 3,
+    sat: {
+      nan32: 0,
+      pinf32: 2147483647,
+      ninf32: -2147483648,
+      big32: 2147483647,
+      nbig32: -2147483648,
+      pos32: 42,
+      neg32: -42,
+      nan64: 0,
+      pos64: 123456789012,
+      neg64: -123456789012,
+    },
+  });
+});

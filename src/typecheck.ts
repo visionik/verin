@@ -770,7 +770,7 @@ function inferExpr(
       if (expr.callee.kind === "prop") {
         const p = expr.callee.prop;
         if (expr.callee.object.kind === "ident" && expr.callee.object.name === "f64") {
-          if (p === "toBits" || p === "bitsLo" || p === "bitsHi") return "int";
+          if (p === "toBits" || p === "bitsLo" || p === "bitsHi" || p === "truncSat" || p === "truncSat32") return "int";
           if (p === "fromBits" || p === "fromHalves") return "float";
         }
         if ([

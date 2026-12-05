@@ -168,7 +168,7 @@ export function isExprNumericWith(
         if (
           expr.callee.object.kind === "ident" &&
           expr.callee.object.name === "f64" &&
-          ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves"].includes(expr.callee.prop)
+          ["toBits", "fromBits", "bitsLo", "bitsHi", "fromHalves", "truncSat", "truncSat32"].includes(expr.callee.prop)
         ) return true;
       }
       if (expr.callee.kind === "subject_prop" && BIT_METHOD_NAMES.has(expr.callee.prop)) return true;
@@ -654,6 +654,27 @@ export function inferBlockLocalTypes(
         for (const a of s.args) scanExpr(a);
       } else if (s.kind === "defer") {
         scanStmts(s.body);
+      } else if (s.kind === "repeat") {
+        if (s.until) scanExpr(s.until);
+        if (s.max) scanExpr(s.max);
+        if (s.args) for (const a of s.args) scanExpr(a);
+        if (s.body) scanStmts(s.body);
+        if (s.fallbackBlock) scanStmts(s.fallbackBlock);
+      } else if (s.kind === "with_scope") {
+        scanExpr(s.target);
+        scanStmts(s.body);
+      } else if (s.kind === "simulate") {
+        if (s.seed) scanExpr(s.seed);
+        scanStmts(s.body);
+      } else if (s.kind === "gpu_batch") {
+        scanStmts(s.body);
+      } else if (s.kind === "until" || s.kind === "assert" || s.kind === "struct_inv_check") {
+        scanExpr(s.cond);
+        if (s.kind === "assert" && s.message) scanExpr(s.message);
+      } else if (s.kind === "raise") {
+        for (const a of s.args) scanExpr(a);
+      } else if (s.kind === "rollback") {
+        if (s.reason) scanExpr(s.reason);
       } else if (s.kind === "transition") {
         for (const a of s.target.args) scanExpr(a);
       }
@@ -2404,8 +2425,11 @@ export function walkStmtTree(
         if (s.fallbackBlock) walkStmtTree(s.fallbackBlock, onStmt, onExpr, onBinding);
         break;
       case "defer":
-      case "simulate":
       case "gpu_batch":
+        walkStmtTree(s.body, onStmt, onExpr, onBinding);
+        break;
+      case "simulate":
+        if (s.seed) walkExprTree(s.seed, onStmt, onExpr, onBinding);
         walkStmtTree(s.body, onStmt, onExpr, onBinding);
         break;
       case "with_scope":
@@ -2413,8 +2437,15 @@ export function walkStmtTree(
         walkStmtTree(s.body, onStmt, onExpr, onBinding);
         break;
       case "until":
+      case "struct_inv_check":
+        walkExprTree(s.cond, onStmt, onExpr, onBinding);
+        break;
       case "assert":
         walkExprTree(s.cond, onStmt, onExpr, onBinding);
+        if (s.message) walkExprTree(s.message, onStmt, onExpr, onBinding);
+        break;
+      case "transition":
+        for (const a of s.target.args) walkExprTree(a, onStmt, onExpr, onBinding);
         break;
       case "emit":
       case "raise":

@@ -12,7 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, type CheckedProgram } from "./checker.ts";
@@ -520,6 +520,207 @@ function getOrBuildRuntimeArtifact(params: {
   return { path: cachePath, cacheHit: false };
 }
 
+interface LlvmShard {
+  ll: string;
+}
+
+/**
+ * Splits a large Verin-emitted `.ll` module into `numShards` balanced translation units so
+ * `clang -c` can optimize them in parallel across CPU cores and cache each shard independently.
+ * Returns `null` if the IR contains an unexpected global form (safe single-file fallback).
+ */
+function shardLlvmModule(llContent: string, numShards: number): LlvmShard[] | null {
+  if (numShards < 2) return null;
+  const lines = llContent.split("\n");
+  const headerLines: string[] = [];
+  const footerLines: string[] = [];
+  const shard0Globals: string[] = [];
+  const externGlobals: string[] = [];
+  const inlineHelpers: string[] = [];
+
+  interface FnBlock {
+    unit: string;
+    sym: string;
+    defLines: string[];
+    declLine: string;
+  }
+  const fns: FnBlock[] = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    const ln = lines[i]!;
+    if (ln.startsWith("define ")) {
+      const fnLines: string[] = [ln];
+      i++;
+      while (i < lines.length) {
+        fnLines.push(lines[i]!);
+        if (lines[i] === "}") {
+          i++;
+          break;
+        }
+        i++;
+      }
+      // Keep small `inlinehint` runtime helpers duplicated as `internal` in every shard
+      // so LLVM's inliner can still inline them into hot loops in every shard.
+      if (ln.startsWith("define internal ") && /\binlinehint\s*\{$/.test(ln)) {
+        inlineHelpers.push(fnLines.join("\n"));
+        continue;
+      }
+      // Extract symbol + clean declaration header (everything up to closing `)` of params)
+      const closeParen = ln.lastIndexOf(")");
+      if (closeParen < 0) return null;
+      let defHead = ln;
+      let declHead = ln.slice(0, closeParen + 1);
+      if (defHead.startsWith("define internal ")) {
+        defHead = "define hidden " + defHead.slice("define internal ".length);
+        declHead = "declare hidden " + declHead.slice("define internal ".length);
+      } else {
+        declHead = "declare " + declHead.slice("define ".length);
+      }
+      if (/\bcold\b/.test(ln.slice(closeParen + 1))) declHead += " cold";
+      if (/\bnoreturn\b/.test(ln.slice(closeParen + 1))) declHead += " noreturn";
+      fnLines[0] = defHead;
+
+      const symM = ln.match(/@([A-Za-z0-9_$.]+)/);
+      const sym = symM ? symM[1]! : `fn_${fns.length}`;
+      const unitM = sym.match(/^verin_fn_(?:__u_)?([A-Za-z0-9_]+?)__/);
+      const unit = unitM ? unitM[1]! : "__main__";
+      fns.push({ unit, sym, defLines: fnLines, declLine: declHead });
+      continue;
+    }
+
+    if (ln.startsWith("@")) {
+      if (ln.includes("= external ")) {
+        headerLines.push(ln);
+      } else {
+        const pm = ln.match(
+          /^(@[A-Za-z0-9_$.]+)\s*=\s*private\s+(unnamed_addr\s+)?constant\s+((?:\[\d+\s+x\s+[^\]]+\])|%[A-Za-z0-9_$.]+|[a-z0-9]+)\s+/,
+        );
+        if (pm) {
+          shard0Globals.push(ln.replace("= private ", "= hidden "));
+          externGlobals.push(`${pm[1]} = external hidden ${pm[2] ?? ""}constant ${pm[3]}`);
+        } else {
+          const im = ln.match(
+            /^(@[A-Za-z0-9_$.]+)\s*=\s*internal\s+global\s+((?:\[\d+\s+x\s+[^\]]+\])|%[A-Za-z0-9_$.]+|[a-z0-9]+)\s+/,
+          );
+          if (im) {
+            shard0Globals.push(ln.replace("= internal ", "= hidden "));
+            externGlobals.push(`${im[1]} = external hidden global ${im[2]}`);
+          } else {
+            return null;
+          }
+        }
+      }
+      i++;
+      continue;
+    }
+
+    if (ln.startsWith("!") || ln.startsWith("attributes #")) {
+      footerLines.push(ln);
+      i++;
+      continue;
+    }
+
+    if (ln.length > 0) {
+      headerLines.push(ln);
+    }
+    i++;
+  }
+
+  if (fns.length < numShards * 2) return null;
+
+  // Group by Verin unit for intra-unit inlining + incremental cache locality,
+  // splitting any oversized unit whose lines exceed 1.15x ideal shard budget.
+  const totalFnLines = fns.reduce((s, f) => s + f.defLines.length, 0);
+  const maxGroupLines = Math.max(4000, Math.floor((totalFnLines / numShards) * 1.15));
+  const byUnit = new Map<string, FnBlock[]>();
+  for (const fn of fns) {
+    let g = byUnit.get(fn.unit);
+    if (!g) {
+      g = [];
+      byUnit.set(fn.unit, g);
+    }
+    g.push(fn);
+  }
+  const packs: Array<{ fns: FnBlock[]; lines: number }> = [];
+  for (const group of byUnit.values()) {
+    const sum = group.reduce((s, f) => s + f.defLines.length, 0);
+    if (sum <= maxGroupLines) {
+      packs.push({ fns: group, lines: sum });
+    } else {
+      for (const fn of group) packs.push({ fns: [fn], lines: fn.defLines.length });
+    }
+  }
+  // LPT bin-packing (largest packs first into lightest shard)
+  packs.sort((a, b) => b.lines - a.lines);
+  const shardFns: FnBlock[][] = Array.from({ length: numShards }, () => []);
+  const shardLoads = new Array<number>(numShards).fill(0);
+  // Shard 0 also owns module globals, give it a small initial weight
+  shardLoads[0] = Math.floor(shard0Globals.length * 0.5);
+  for (const pack of packs) {
+    let best = 0;
+    for (let s = 1; s < numShards; s++) {
+      if (shardLoads[s]! < shardLoads[best]!) best = s;
+    }
+    for (const fn of pack.fns) shardFns[best]!.push(fn);
+    shardLoads[best]! += pack.lines;
+  }
+
+  const allDecls = fns.map((f) => ({ sym: f.sym, decl: f.declLine }));
+  const headerStr = headerLines.join("\n");
+  const helperStr = inlineHelpers.join("\n\n");
+  const footerStr = footerLines.join("\n");
+
+  const shards: LlvmShard[] = [];
+  for (let s = 0; s < numShards; s++) {
+    const owned = new Set(shardFns[s]!.map((f) => f.sym));
+    const crossDecls = allDecls.filter((d) => !owned.has(d.sym)).map((d) => d.decl);
+    const parts: string[] = [
+      headerStr,
+      s === 0 ? shard0Globals.join("\n") : externGlobals.join("\n"),
+      crossDecls.join("\n"),
+      helperStr,
+      shardFns[s]!.map((f) => f.defLines.join("\n")).join("\n\n"),
+      footerStr,
+      "",
+    ];
+    shards.push({ ll: parts.filter((p) => p.length > 0).join("\n\n") });
+  }
+  return shards;
+}
+
+const PARALLEL_CLANG_RUNNER = `
+const { spawn } = require("node:child_process");
+const jobs = JSON.parse(process.argv[1]);
+const maxConc = Math.max(1, Number(process.argv[2]) || 4);
+let next = 0, running = 0, failed = null;
+function pump() {
+  if (failed) return;
+  while (running < maxConc && next < jobs.length) {
+    const job = jobs[next++];
+    running++;
+    const child = spawn(job.cmd, job.args, { stdio: ["ignore", "pipe", "pipe"] });
+    let errBuf = "";
+    child.stderr.on("data", (d) => { errBuf += d.toString("utf8"); });
+    child.on("close", (code) => {
+      running--;
+      if (code !== 0 && !failed) {
+        failed = errBuf || ("clang exited with code " + code);
+        process.stderr.write(failed);
+        process.exit(code || 1);
+      }
+      if (running === 0 && next >= jobs.length) process.exit(0);
+      pump();
+    });
+    child.on("error", (e) => {
+      if (!failed) { failed = e.message; process.stderr.write(failed); process.exit(1); }
+    });
+  }
+}
+if (jobs.length === 0) process.exit(0);
+pump();
+`;
+
 function getOrBuildModuleArtifact(params: {
   clangPath: string;
   clangVersion: string;
@@ -534,6 +735,7 @@ function getOrBuildModuleArtifact(params: {
   workDir: string;
   cacheDir: string;
   noCache: boolean;
+  hasLld?: boolean;
 }): { path: string; cacheHit: boolean } {
   const opt = `-${params.optLevel}`;
   const march = params.marchNative ? ["-march=native"] : [];
@@ -545,7 +747,7 @@ function getOrBuildModuleArtifact(params: {
         ? ["-flto=thin", "-c"]
         : ["-c"];
 
-  const buildInto = (outFile: string) => {
+  const buildSingleInto = (outFile: string) => {
     const args = [
       opt,
       ...march,
@@ -559,6 +761,87 @@ function getOrBuildModuleArtifact(params: {
       outFile,
     ];
     execFileSync(params.clangPath, args, { stdio: "pipe" });
+  };
+
+  const buildInto = (outFile: string) => {
+    const nCpus = Math.min(cpus().length, 8);
+    if (
+      params.ltoMode === "off" &&
+      params.llContent.length > 1_500_000 &&
+      nCpus >= 2 &&
+      process.env.VERIN_NO_SHARD !== "1"
+    ) {
+      const shards = shardLlvmModule(params.llContent, nCpus);
+      if (shards) {
+        const shardCacheDir = join(params.cacheDir, "shards");
+        if (!params.noCache) mkdirSync(shardCacheDir, { recursive: true });
+        const shardObjs: string[] = [];
+        const jobs: Array<{ cmd: string; args: string[]; tmpOut: string; finalOut: string }> = [];
+        const baseFlags = [
+          opt,
+          ...march,
+          ...(params.noMathErrno ? ["-fno-math-errno"] : []),
+          ...(params.fpic ? ["-fPIC"] : []),
+          "-Wno-override-module",
+          ...params.extraCFlags,
+          "-c",
+        ];
+        const flagKey = [
+          RUNTIME_CACHE_SCHEMA,
+          params.clangVersion,
+          params.optLevel,
+          params.marchNative ? "1" : "0",
+          params.fpic ? "1" : "0",
+          params.noMathErrno ? "1" : "0",
+          params.extraCFlags.join("\0"),
+        ].join("\0");
+
+        for (let si = 0; si < shards.length; si++) {
+          const sLl = shards[si]!.ll;
+          if (!params.noCache) {
+            const sh = createHash("sha256").update(flagKey).update("\0").update(sLl).digest("hex").slice(0, 24);
+            const cachedObj = join(shardCacheDir, `shard-${params.optLevel}-${params.fpic ? "pic" : "nopic"}-${sh}.o`);
+            shardObjs.push(cachedObj);
+            if (!existsSync(cachedObj)) {
+              const sLlPath = join(params.workDir, `shard_${si}.ll`);
+              writeFileSync(sLlPath, sLl, "utf8");
+              const tmpOut = join(shardCacheDir, `.tmp-${process.pid}-${si}-${randomBytes(4).toString("hex")}.o`);
+              jobs.push({ cmd: params.clangPath, args: [...baseFlags, sLlPath, "-o", tmpOut], tmpOut, finalOut: cachedObj });
+            }
+          } else {
+            const sLlPath = join(params.workDir, `shard_${si}.ll`);
+            const sObjPath = join(params.workDir, `shard_${si}.o`);
+            writeFileSync(sLlPath, sLl, "utf8");
+            shardObjs.push(sObjPath);
+            jobs.push({ cmd: params.clangPath, args: [...baseFlags, sLlPath, "-o", sObjPath], tmpOut: sObjPath, finalOut: sObjPath });
+          }
+        }
+
+        if (jobs.length > 0) {
+          try {
+            execFileSync(
+              process.execPath,
+              ["-e", PARALLEL_CLANG_RUNNER, JSON.stringify(jobs.map((j) => ({ cmd: j.cmd, args: j.args }))), String(nCpus)],
+              { stdio: "pipe" },
+            );
+            for (const j of jobs) {
+              if (j.tmpOut !== j.finalOut) renameSync(j.tmpOut, j.finalOut);
+            }
+          } catch (err) {
+            for (const j of jobs) {
+              if (j.tmpOut !== j.finalOut) rmSync(j.tmpOut, { force: true });
+            }
+            throw err;
+          }
+        }
+
+        // Combine shard objects into a single relocatable object file via `ld.lld -r` or `ld -r`
+        const ldBin = params.hasLld && process.platform === "linux" ? "ld.lld" : "ld";
+        execFileSync(ldBin, ["-r", ...shardObjs, "-o", outFile], { stdio: "pipe" });
+        return;
+      }
+    }
+    buildSingleInto(outFile);
   };
 
   if (params.noCache) {
@@ -1224,6 +1507,7 @@ export function buildNativeBinary(checked: CheckedProgram, options: NativeBuildO
         workDir,
         cacheDir,
         noCache,
+        hasLld: tc.hasLld,
       });
       rtArtifactPath = rt.path;
       runtimeCacheHit = rt.cacheHit;
@@ -1438,6 +1722,7 @@ ${evalCalls}
         workDir,
         cacheDir,
         noCache,
+        hasLld: tc.hasLld,
       });
       moduleCacheHit = modArt.cacheHit;
       copyFileSync(modArt.path, options.outPath);
@@ -1458,6 +1743,7 @@ ${evalCalls}
           workDir,
           cacheDir,
           noCache,
+          hasLld: tc.hasLld,
         });
         modObj = modArt.path;
         moduleCacheHit = modArt.cacheHit;
@@ -1498,6 +1784,7 @@ ${evalCalls}
           workDir,
           cacheDir,
           noCache,
+          hasLld: tc.hasLld,
         });
         modInput = modArt.path;
         moduleCacheHit = modArt.cacheHit;
@@ -1539,6 +1826,7 @@ ${evalCalls}
           workDir,
           cacheDir,
           noCache,
+          hasLld: tc.hasLld,
         });
         modInput = modArt.path;
         moduleCacheHit = modArt.cacheHit;
@@ -1746,6 +2034,7 @@ export function buildNativeBundle(
           workDir,
           cacheDir,
           noCache,
+          hasLld: tc.hasLld,
         });
         if (!modArt.cacheHit) allBundleModsHit = false;
         archiveObjs.push(modArt.path);
@@ -1779,6 +2068,7 @@ export function buildNativeBundle(
           workDir,
           cacheDir,
           noCache,
+          hasLld: tc.hasLld,
         });
         if (!modArt.cacheHit) allBundleModsHit = false;
         modInputs.push(modArt.path);
